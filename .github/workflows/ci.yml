@@ -20,6 +20,7 @@ jobs:
       actions: read  # 前の先頭の CI の結果を読む
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      skills: ${{ steps.diff.outputs.skills }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -61,6 +62,7 @@ jobs:
           if [ -z "$from" ]; then
             echo "変更の範囲を決められないので、すべて走らせる"
             echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "skills=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           # 改名は削除と追加として扱う（参照されている元のパスを見落とさないため）。
@@ -68,10 +70,15 @@ jobs:
           if ! files="$(git diff --name-only --no-renames "$from" "$AFTER")"; then
             echo "差分を取れないので、すべて走らせる"
             echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "skills=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           code=false
+          skills=false
           while IFS= read -r file; do
+            case "$file" in
+              skills/* | scripts/link_skills.py | scripts/link-skills.sh | .github/workflows/ci.yml) skills=true ;;
+            esac
             case "$file" in
               "") ;;
               # テストやビルドが読む Markdown は対象に戻す:
@@ -85,8 +92,22 @@ jobs:
               *) code=true ;;
             esac
           done <<< "$files"
-          echo "変更の範囲: $from..$AFTER → code=$code"
+          echo "変更の範囲: $from..$AFTER → code=$code, skills=$skills"
           echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "skills=$skills" >> "$GITHUB_OUTPUT"
+
+  skills-check:
+    needs: changes
+    if: needs.changes.outputs.skills == 'true'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Link skills
+        run: python3 scripts/link_skills.py
+      - name: Check skill links
+        run: python3 scripts/link_skills.py --check
 
   python-tests:
     needs: changes
@@ -131,7 +152,9 @@ jobs:
       - name: Sync Python dependencies
         run: uv sync --all-groups
       - name: Ruff
-        run: uv run ruff check src packages/plugin-api/src packages/plugin-api/tests tests examples scripts/pytest_ci_shard.py
+        run: >-
+          uv run ruff check src packages/plugin-api/src packages/plugin-api/tests tests examples
+          scripts/pytest_ci_shard.py scripts/ci_measure.py scripts/ci_workflow_compare.py
       - name: Mypy
         run: uv run mypy
 

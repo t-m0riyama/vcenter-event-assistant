@@ -16,14 +16,13 @@ disable-model-invocation: true
 2. 最近の正常な実行を複数確認する。実行ごとに最後に終わったジョブを特定し、その依存関係をたどる。依存ジョブの完了から開始までの待ち時間、依存ジョブのない場合はワークフロー作成から開始までの待ち時間、実行中のセットアップやテストなどの内訳を記録する。並列化でマシン時間が増える場合は、ジョブの実行時間の合計も取る。
 3. 全体の完了を繰り返し遅らせている要因から候補を選ぶ。ジョブ内のワーカー追加は CPU、メモリ、最も重いテストグループの影響を見て判断する。複数ジョブへの分割では、偏りの解消と引き換えに増えるセットアップ時間やランナー待ちも見積もる。計画に現状の実行リンク、変更の仮説、期待する効果、維持するチェック、戻し方を書く。
 
-GitHub Actions の実行とジョブの時刻を取得する例。`repo` と `run_id` を対象に合わせて設定する。
+認証済みの `gh` を使い、リポジトリルートで計測する。基準と候補の実行 ID を渡すと、同じコマンドで pytest の成果物も照合できる。計測だけなら `--compare-tests` を省く。成果物名が既定の `pytest-shard-*` と異なる場合は `--artifact-pattern` を指定する。
 
 ```sh
-gh run view "$run_id" --repo "$repo" \
-  --json url,event,headSha,status,conclusion,createdAt,attempt,jobs
+python3 scripts/ci_measure.py "$repo" "$baseline_run_id" "$candidate_run_id" --compare-tests
 ```
 
-比較には新規の実行を使う。完了した初回実行の `createdAt` から、同じ試行のジョブで最も遅い `completedAt` までを秒で集計する。再実行は試行番号と測定の起点を明記し、初回の比較集計から外す。対象試行の時刻やジョブが欠けている場合は GitHub API で補うか、欠測として記録する。
+比較には新規の実行を使う。完了した初回実行の `createdAt` から、同じ試行のジョブで最も遅い `completedAt` までを秒で集計する。コマンドは再実行済みの実行 ID を受け付けない。比較前に `skipped_jobs` を確認し、PR のパス条件で個別ステップが省略されるジョブは GitHub Actions のステップ結果も見る。`--compare-tests` は、照合に必要な成果物が欠けている場合や結果が異なる場合に失敗を返す。
 
 ## 2. 試作を比較計測する
 
@@ -34,10 +33,20 @@ gh run view "$run_id" --repo "$repo" \
 ## 3. 採用を判断し、マージ後に確認する
 
 1. 基準と候補の成功数、目標時間以内に成功した回数、中央値、最短・最長、最後に終わったジョブをまとめる。全体時間の差とジョブ時間の合計を示し、テストの対象・結果と既存チェックを照合する。採用条件を満たさなければ、実行自体が長いのか開始待ちが長いのかを確認し、次の一案を試す。
-2. 採用する構成を実装 PR に反映し、計測用の一時変更は比較記録に残す。ジョブ名を変える場合は必須チェックの設定も確認する。レビュー後は実装 PR の最終コミットで通常 CI が完了し、テスト結果が一致することを確認する。
+2. 採用する構成を実装ブランチに反映し、PR 作成前に計測版とのワークフローの一致を確認する。計測専用の変更は別コミットにし、そこから作ったパッチをレビューして逆適用に使う。ジョブ名を変える場合は必須チェックの設定も確認する。レビュー後は実装 PR の最終コミットで通常 CI が完了し、テスト結果が一致することを確認する。
 3. マージを確認できたら、該当コミットで起動した `main` の CI を同じ定義で測る。目標に対する余裕と最後に終わったジョブを報告する。単発の実行はその回の結果として扱う。
 
 Orca での分担を依頼された場合は、計画と最終レビューを Cursor の Opus 5.5（medium）に、定型的な変更や計測を指定された Terra または Luna に割り当てる。モデルが利用できない場合は、実際に使ったモデルを記録する。
+
+照合例。`instrumentation_commit` に計測専用のコミット、`benchmark_ref` に採用した実行で使われたワークフローのコミット、`implementation_ref` に公開前の実装コミットを指定する。PR でベース側も `ci.yml` を変更している場合は、実行時のマージコミットで確認する。計測専用のワークフロー差分がなければ `--instrumentation-patch` を省く。
+
+```sh
+git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ \
+  "$instrumentation_commit^" "$instrumentation_commit" -- .github/workflows/ci.yml > "$patch_file"
+python3 scripts/ci_workflow_compare.py "$benchmark_ref" "$implementation_ref" --instrumentation-patch "$patch_file"
+git diff --exit-code "$benchmark_ref" "$implementation_ref" -- \
+  scripts/pytest_ci_shard.py scripts/pytest_ci_shard_timings.json
+```
 
 ## このリポジトリでの計測例
 
