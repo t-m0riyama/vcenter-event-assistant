@@ -104,7 +104,7 @@ jobs:
       - name: Mypy
         run: uv run mypy
       - name: Python tests
-        run: uv run pytest -n 2 --dist loadfile --durations=30
+        run: uv run pytest -n 4 --dist loadfile --durations=30
 
       # plugin-api は第三者が単体で pip install する公開パッケージである。
       # 「依存ゼロ」「アプリなしで import できる」は口約束にせず毎 PR で確かめる。
