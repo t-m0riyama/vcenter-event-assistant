@@ -296,7 +296,12 @@ def _highlights(result: IncidentTimelineViewResponse, zone: ZoneInfo) -> list[st
     for pattern in highlights.detected_patterns:
         parts = [_code(pattern.title), _code(pattern.entity_name or pattern.entity_moid)]
         if pattern.subject == "device":
-            parts.append(_code(pattern.device_id) if pattern.device_id else "デバイスを特定できません")
+            if pattern.device_id:
+                parts.append(_code(pattern.device_id))
+            elif pattern.event_ids:
+                parts.append(f"デバイスを特定できません（イベント ID {pattern.event_ids[0]}）")
+            else:
+                parts.append("デバイスを特定できません")
         parts.extend((
             f"{_time(pattern.first_utc, zone)} ～ {_time(pattern.last_utc, zone)}",
             f"{pattern.event_count} 件",
