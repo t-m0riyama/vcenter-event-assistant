@@ -109,7 +109,7 @@ jobs:
           git cat-file -p HEAD | awk '/^parent / { print "benchmark checkout-parent=" $2 }'
           sha256sum uv.lock
       - name: Python tests
-        run: PYTHONPATH="$GITHUB_WORKSPACE/.github${PYTHONPATH:+:$PYTHONPATH}" uv run pytest -p ci_benchmark_workers -n 4 --dist worksteal --durations=30 --junitxml="$RUNNER_TEMP/ci-benchmark.xml"
+        run: PYTHONPATH="$GITHUB_WORKSPACE/.github${PYTHONPATH:+:$PYTHONPATH}" uv run pytest -p ci_benchmark_workers -n 4 --dist loadfile --durations=30 --junitxml="$RUNNER_TEMP/ci-benchmark.xml"
       - name: Record benchmark test results
         if: ${{ always() }}
         run: |
