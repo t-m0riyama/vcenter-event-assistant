@@ -237,13 +237,14 @@ uv run ruff check src tests
 uv run mypy
 uv run pytest -q
 uv run pytest --durations=30  # 逐次実行で遅いテストと setup / teardown を確認
-uv run pytest -n 4 --dist loadfile --durations=30  # CI と同じ並列実行
+uv run pytest -n 4 --dist loadfile --durations=30  # テスト全体を4プロセスで実行
+uv run python -m pytest -p scripts.pytest_ci_shard --ci-shard 1/3 -n 4 --dist loadfile  # CI の第1シャード。残りは 2/3 と 3/3
 uv run pytest --test-db-setup=migrate -n 4 --dist loadfile --durations=30  # 従来の DB 準備と比較
 uv run pytest -m digest_heavy -n 2 --dist loadfile  # 通常は除外するダイジェストテスト
 uv run pytest --cov=vcenter_event_assistant --cov-report=term-missing:skip-covered -q  # カバレッジ確認
 ```
 
-CI の `python` ジョブは依存導入・Ruff・mypy・pytest を個別のステップで実行する。pytest は `pytest-xdist` で4プロセスに分け、同じファイルのテストは同じプロセスに割り当てる。ローカルの `uv run pytest` は従来どおり逐次実行で、`digest_heavy` の既定除外とテストごとの DB 分離は両方の実行方法で共通である。 [2対4ワーカーの比較結果](../plans/2026-11-28-ci-speed-up.md#ワーカー数の比較結果)
+CI の `python-tests` は3ジョブに分かれ、各ジョブで `pytest-xdist` の4プロセスを使う。実測時間を使い、通常のテストはファイルごと、`test_route_policy.py` はケースごとにジョブへ割り当てる。ジョブ内では `loadfile` で同じファイルの担当分を同じプロセスで実行する。Ruff・Mypy・Plugin API 検証は `python-checks` で並列に実行する。ローカルの `uv run pytest` は逐次実行で、`digest_heavy` の既定除外とテストごとの DB 分離は共通。 [CI を3分以内にする計画](../plans/2026-11-29-ci-under-three-minutes.md)
 
 **テスト用 DB の準備:** 既定の `--test-db-setup=template` は worker ごとに一度、pytest の一時ディレクトリに全マイグレーションを適用した空 DB を作成する。接続を閉じたテンプレートを読み取り専用で開き、各テストの新しいインメモリ DB へ SQLite backup API で複製する。テンプレートを実行間で使い回さず、テストのデータやスキーマ変更を次のテストへ持ち越さない。設定の bind／解除、外部キー有効化、エンジンの dispose は従来どおりで、本体の `init_db()` は変更・モックしていない。
 
@@ -294,7 +295,7 @@ CI（[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)）と同じ失
 
 **PostgreSQL のテスト:** CI の `auth-postgres` ジョブの手順は、`uv run python scripts/ci_postgres_local.py` で手元でも同じように流せる（Docker が要る）。スクリプトは `ci.yml` から手順を読むので、テストのファイルや `-k` の条件を写さなくてよい。コンテナ `vea-pg-test`（ポート 55432）が無ければ CI と同じイメージで立て、流し終えたあとも残す。`--list` で流す手順を表示し、`--stop` で流し終えたあとコンテナを止める。
 
-**CI を省く変更:** push で増えたコミットが `docs/` 配下と `*.md` だけ（計画書の更新など）なら、CI の `python`・`frontend-unit`・`e2e` は skipped になる（Issue #262）。判定は `ci.yml` の `changes` ジョブで、PR への追加の push と main への push は push の前の先頭からの差分（同じブランチ・同じ種類の実行で、その先頭の CI が成功しているときだけ。失敗・中断・実行中・照会の失敗なら、PR は main との分岐点からの差分で判定する。成功の後に main が進んでいても省く。push しなくても GitHub は main の前進で PR の CI を走らせ直さないので、それより弱くはならず、マージ後の main への push では全部走る）、PR の作成時は main との分岐点からの差分を見る。改名は削除と追加として扱う（`on.paths` は PR 全体の差分で判定するので、コードを含む PR に後からドキュメントだけを push しても省けないため使わない）。force push などで範囲を決められないとき、差分を取れないときはすべて走らせる。テストやビルドが読む `docs/userguide/`、ヘルプ（`frontend/src/help/tabHelpContent.ts`）が参照するドキュメント（`tabHelpContent.test.ts` が存在と見出しを確かめる。`docs/development/backend.md` など）と `README.md`・`packages/*/README.md`（パッケージのメタデータ）の変更では従来どおり走る。skipped のジョブはブランチ保護の必須チェックでも成功として扱われる。
+**CI を省く変更:** push で増えたコミットが `docs/` 配下と `*.md` だけ（計画書の更新など）なら、CI の `python-tests`・`python-checks`・`frontend-unit`・`e2e` は skipped になる（Issue #262）。判定は `ci.yml` の `changes` ジョブで、PR への追加の push と main への push は push の前の先頭からの差分（同じブランチ・同じ種類の実行で、その先頭の CI が成功しているときだけ。失敗・中断・実行中・照会の失敗なら、PR は main との分岐点からの差分で判定する。成功の後に main が進んでいても省く。push しなくても GitHub は main の前進で PR の CI を走らせ直さないので、それより弱くはならず、マージ後の main への push では全部走る）、PR の作成時は main との分岐点からの差分を見る。改名は削除と追加として扱う（`on.paths` は PR 全体の差分で判定するので、コードを含む PR に後からドキュメントだけを push しても省けないため使わない）。force push などで範囲を決められないとき、差分を取れないときはすべて走らせる。テストやビルドが読む `docs/userguide/`、ヘルプ（`frontend/src/help/tabHelpContent.ts`）が参照するドキュメント（`tabHelpContent.test.ts` が存在と見出しを確かめる。`docs/development/backend.md` など）と `README.md`・`packages/*/README.md`（パッケージのメタデータ）の変更では従来どおり走る。skipped のジョブはブランチ保護の必須チェックでも成功として扱われる。
 
 **よくある CI 失敗:** テストに `rule_id = rule.id` など**未使用の代入**を残すと Ruff **F841** になる。テストだけ直した PR でも `uv run ruff check tests/` を忘れないこと。
 

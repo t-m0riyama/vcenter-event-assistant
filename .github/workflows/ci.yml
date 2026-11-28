@@ -88,7 +88,38 @@ jobs:
           echo "変更の範囲: $from..$AFTER → code=$code"
           echo "code=$code" >> "$GITHUB_OUTPUT"
 
-  python:
+  python-tests:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.8.15"
+      - name: Sync Python dependencies
+        run: uv sync --all-groups
+      - name: Python tests
+        env:
+          PYTEST_SHARD: ${{ matrix.shard }}
+        run: >-
+          uv run python -m pytest -p scripts.pytest_ci_shard
+          --ci-shard "${PYTEST_SHARD}/3" -n 4 --dist loadfile --durations=30
+          --junitxml="${RUNNER_TEMP}/pytest-${PYTEST_SHARD}.xml"
+      - name: Upload Python test results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pytest-shard-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pytest-${{ matrix.shard }}.xml
+          if-no-files-found: ignore
+          retention-days: 7
+
+  python-checks:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04
@@ -100,11 +131,9 @@ jobs:
       - name: Sync Python dependencies
         run: uv sync --all-groups
       - name: Ruff
-        run: uv run ruff check src packages/plugin-api/src packages/plugin-api/tests tests examples
+        run: uv run ruff check src packages/plugin-api/src packages/plugin-api/tests tests examples scripts/pytest_ci_shard.py
       - name: Mypy
         run: uv run mypy
-      - name: Python tests
-        run: uv run pytest -n 4 --dist loadfile --durations=30
 
       # plugin-api は第三者が単体で pip install する公開パッケージである。
       # 「依存ゼロ」「アプリなしで import できる」は口約束にせず毎 PR で確かめる。
