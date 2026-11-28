@@ -90,12 +90,21 @@ vCenter 取得など **ブロッキング処理**は `services/ingestion.py` の
 - **vCenter への要求:**
   - 偽の PropertyCollector を使うテストは、pyVmomi が要求を XML に組み立てる処理を通らない。新しい要求を足したら、`pyVmomi.SoapAdapter.Serialize` で直列化するテストを書く。PropertySpec は `collectors/property_specs.py` の `property_spec()` だけで作る（`tests/collectors/test_property_specs.py` が確かめる）。偽の collector に渡した要求は、`tests/collectors/conftest.py` の `serialize_retrieve_call` で FilterSpec ごと直列化する（`propSet` などほかの配列も、タプルだと同じく失敗する）。
   - vcsim で読めるプロパティのパスが、実機では `InvalidProperty` で拒まれることがある（案 2b の `configurationEx.dasConfig`）。新しいパスは、読み取り専用の確認の道具で実機を確かめてからマージする。
+  - 合成した `EventEx` を収集から API まで通すときは、[vcsim へのイベント投稿](#vcsim-へのイベント投稿)を参照する。
 - **上限と切れ目:**
   - 件数の上限で切るとき、まとめた単位（カード、chain）が複数の対象や vCenter を持つ場合を確かめる。対で出す行（装置の入れ替わりの「減った」と「増えた」）は、並びに対象を含め、対ごとに隣り合わせる。
   - 文字列の並びは、DB の照合順序に頼らない（PostgreSQL は `COLLATE "C"`、SQLite は `BINARY`）。NULL の位置（`nulls_first`・`nulls_last`）も明示する。SQLite と PostgreSQL で、上限に入る行が変わらないようにする。
 - **保存済みの結果の互換:** 応答の項目を足したら、保存済みのスナップショットの JSON（足した項目のキー自体が無い形）を、バックエンドの `model_validate` と画面の zod の両方で読めることをテストする。明示した `null` だけでは、キーが無い形を確かめたことにならない。
 - **画面が前提にする記録の文字列:** 収集の失敗の型や、ワーカーの文言を足したら、`tests/test_collection_error_records.py` の一覧を書き直し、画面の案内（`frontend/src/utils/collectionErrorMessage.ts`）も足す。一覧に無い型（代表の例外は同じテストの `_REPRESENTATIVE_ERRORS`）は、照合されない。
 - **文書の Issue 番号:** CHANGELOG や計画書に書く Issue・PR の番号が、その変更に実際に関係するかを確かめる。作業ディレクトリやブランチの名前にある番号は、関係が無いことがある。
+
+#### vcsim へのイベント投稿
+
+1. ローカルで `TZ=UTC vcsim -l 127.0.0.1:0` を起動し、表示された `GOVC_URL` のポートとテスト用資格情報で pyVmomi のセッションを開く。このシミュレーターと一時 DB を使う。UTC で起動すると、SQLite に保存した時刻と API の検索範囲を合わせやすい。
+2. インベントリから `vim.HostSystem` を 1 台取り、`EventEx` に `eventTypeId`、タイムゾーン付きの `createdTime`、`userName`、`objectId=host._moId`、`objectType=vim.HostSystem`、`host=vim.event.HostEventArgument(host=host)` を指定する。vcsim のアラーム処理は `objectId` と `objectType` の組で対象を探す。vcsim 0.52.0 では `objectType` を省くとアラーム処理がパニックを起こすため、型の無い `objectId` は合成データで確かめる。[イベントパターンの API テスト](../../tests/test_event_patterns_api.py)
+3. PDL の例では、同じホストに対し、5 分以内に 2 種別を各形式で 1 件ずつ `PostEvent(event, None)` で投稿する。一方の形式では `fullFormattedMessage` に `Device naa.123 has been removed or is permanently inaccessible` を設定する。もう一方では本文を空にして `arguments` に `vmodl.KeyAnyValue(key="device", value="eui.456")` を入れる。収集では前者の本文と後者の pyVmomi の `str(e)` が保存される。4 件がデバイス別に 2 件ずつまとまることを確かめる。[PDL の検証計画](../plans/2026-11-27-pdl-pattern.md#5-pr-の分け方)
+4. 接続済みのセッションを [`fetch_events_from_connection_blocking(si, since=...)`](../../src/vcenter_event_assistant/collectors/events.py) に渡す。pytest では、テストモジュール内で [共通の `_mock_vcenter_host_dns`](../../tests/conftest.py) を何もしない fixture で上書きすれば、シミュレーターへの接続に通常のリゾルバーを使える。
+5. 一時 DB に `VCenter` を作り、収集した辞書を `EventInput` に変換して [`persist_events`](../../src/vcenter_event_assistant/services/ingestion.py) で保存する。保存された時刻を基に `POST /api/incident-timeline/view` の期間を指定する。タイムラインの終了時刻は秒単位に切り捨てられるので、最後の保存時刻より後の秒を指定する。
 
 ## 4. 依存関係（概略）
 

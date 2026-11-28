@@ -273,6 +273,7 @@ uv run vcenter-event-assistant
 - 全体アーキテクチャ: `docs/features/architecture.md`
 - 利用開始: `docs/operations/getting-started.md`
 - 内部実装ガイド（API層中心）: `docs/development/backend-internals.md`
+- 合成イベントで収集を検証する手順は [vcsim へのイベント投稿](backend-internals.md#vcsim-へのイベント投稿)を参照。
 - 開発者向けメモ: `docs/development/development.md`
 - チャット機能（利用者向け）: `docs/userguide/chat.md` — 概要・補助: `docs/features/chat.md`
 - 現状実装の整理: `docs/plans/2026-03-21-vcenter-event-assistant-as-built.md`
