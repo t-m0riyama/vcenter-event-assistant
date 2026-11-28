@@ -24,3 +24,5 @@ class NodeReport:
 def pytest_configure(config):
     if not hasattr(config, "workerinput"):
         config.pluginmanager.register(NodeReport(Path(os.environ["BENCHMARK_NODE_REPORT"])))
+
+# Two-versus-three-shard benchmark.
