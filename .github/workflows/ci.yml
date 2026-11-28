@@ -88,7 +88,46 @@ jobs:
           echo "変更の範囲: $from..$AFTER → code=$code"
           echo "code=$code" >> "$GITHUB_OUTPUT"
 
-  python:
+  python-tests:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.8.15"
+      - name: Sync Python dependencies
+        run: uv sync --all-groups
+      - name: Record benchmark runner
+        run: |
+          printf 'benchmark nproc=%s image=%s version=%s\n' "$(nproc)" "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
+          git cat-file -p HEAD | awk '/^parent / { print "benchmark checkout-parent=" $2 }'
+          sha256sum uv.lock
+      - name: Python tests
+        env:
+          BENCHMARK_NODE_REPORT: ${{ runner.temp }}/pytest-nodes.json
+          PYTEST_SHARD: ${{ matrix.shard }}
+        run: >-
+          uv run python -m pytest -p scripts.pytest_ci_shard -p scripts.ci_measure_nodes
+          --ci-shard "${PYTEST_SHARD}/2" -n 4 --dist loadfile --durations=30
+          --junitxml="${RUNNER_TEMP}/pytest-${PYTEST_SHARD}.xml"
+      - name: Upload Python test results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pytest-shard-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/pytest-${{ matrix.shard }}.xml
+            ${{ runner.temp }}/pytest-nodes.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+  python-checks:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04
@@ -100,31 +139,9 @@ jobs:
       - name: Sync Python dependencies
         run: uv sync --all-groups
       - name: Ruff
-        run: uv run ruff check src packages/plugin-api/src packages/plugin-api/tests tests examples
+        run: uv run ruff check src packages/plugin-api/src packages/plugin-api/tests tests examples scripts/pytest_ci_shard.py
       - name: Mypy
         run: uv run mypy
-      - name: Record benchmark runner
-        run: |
-          printf 'benchmark nproc=%s image=%s version=%s\n' "$(nproc)" "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
-          git cat-file -p HEAD | awk '/^parent / { print "benchmark checkout-parent=" $2 }'
-          sha256sum uv.lock
-      - name: Python tests
-        env:
-          BENCHMARK_NODE_REPORT: ${{ runner.temp }}/pytest-nodes.json
-        run: >-
-          uv run python -m pytest -p scripts.ci_measure_nodes
-          -n 4 --dist loadfile --durations=30
-          --junitxml="${RUNNER_TEMP}/pytest.xml"
-      - name: Upload Python test results
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: pytest-baseline-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/pytest.xml
-            ${{ runner.temp }}/pytest-nodes.json
-          if-no-files-found: ignore
-          retention-days: 7
 
       # plugin-api は第三者が単体で pip install する公開パッケージである。
       # 「依存ゼロ」「アプリなしで import できる」は口約束にせず毎 PR で確かめる。
