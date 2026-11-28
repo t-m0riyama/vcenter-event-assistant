@@ -573,33 +573,38 @@ async def test_relation_is_committed_before_config_timeout_and_has_own_timestamp
 ):
     center = await add_center()
     entered, release = Event(), Event()
+    config_waiting = asyncio.Event()
+    expire_config_wait = asyncio.Event()
+    wait_for_config = inventory._wait_for_config
+
+    async def hold_config_wait(future, _expires):
+        config_waiting.set()
+        # 関係のコミットを確認した後、構成の読み取りを待たせたまま期限切れにする。
+        await expire_config_wait.wait()
+        return await wait_for_config(future, inventory.monotonic() - 1)
+
+    monkeypatch.setattr(inventory, "_wait_for_config", hold_config_wait)
     times = iter([T0, T1, T3])
     monkeypatch.setattr(inventory, "utcnow", lambda: next(times))
-    deadlines = []
 
-    def read(*args, deadline, **kwargs):
-        deadlines.append(deadline)
+    def read(*args, **kwargs):
         entered.set()
-        release.wait(5)
+        release.wait()
         return snapshot(T2, {BUILD: {"build": "never stored"}})
 
     wire_workers(monkeypatch, read)
-    settings = require_settings().model_copy(
-        update={"inventory_sync_timeout_seconds": 1}
-    )
-    syncing = asyncio.create_task(inventory.sync_inventory(settings))
+    syncing = asyncio.create_task(inventory.sync_inventory(require_settings()))
     try:
         assert await asyncio.to_thread(entered.wait, 5)
-        async with asyncio.timeout(0.8):
-            while True:
-                async with session_scope() as session:
-                    edge = await session.scalar(select(InventoryRelation))
-                if edge is not None:
-                    break
-                await asyncio.sleep(0.01)
+        await asyncio.wait_for(config_waiting.wait(), 5)
+        async with session_scope() as session:
+            edge = await session.scalar(select(InventoryRelation))
+        assert edge is not None
         assert as_utc(edge.valid_from) == T1
         assert not syncing.done()
-        await asyncio.wait_for(syncing, 2)
+        assert not inventory._reads[center.id].done()
+        expire_config_wait.set()
+        await asyncio.wait_for(syncing, 5)
         rows, diffs, state = await stored(center)
         assert not rows and not diffs
         assert as_utc(state.last_success_at) == T1
@@ -612,6 +617,7 @@ async def test_relation_is_committed_before_config_timeout_and_has_own_timestamp
         )
         assert not inventory._reads[center.id].done()
     finally:
+        expire_config_wait.set()
         release.set()
         await asyncio.wait_for(syncing, 5)
         await asyncio.wait_for(
