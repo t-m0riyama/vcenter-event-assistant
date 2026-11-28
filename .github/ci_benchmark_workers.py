@@ -31,4 +31,4 @@ def pytest_terminal_summary(terminalreporter):
             info["seconds"] = round(info["seconds"], 3)
         terminalreporter.write_line("benchmark workers=" + json.dumps(_workers, sort_keys=True))
 
-# Benchmark trial 2.
+# Benchmark trial 3.
