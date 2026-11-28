@@ -103,8 +103,28 @@ jobs:
         run: uv run ruff check src packages/plugin-api/src packages/plugin-api/tests tests examples
       - name: Mypy
         run: uv run mypy
+      - name: Record benchmark runner
+        run: |
+          printf 'benchmark nproc=%s image=%s version=%s\n' "$(nproc)" "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
+          git cat-file -p HEAD | awk '/^parent / { print "benchmark checkout-parent=" $2 }'
+          sha256sum uv.lock
       - name: Python tests
-        run: uv run pytest -n 4 --dist loadfile --durations=30
+        env:
+          BENCHMARK_NODE_REPORT: ${{ runner.temp }}/pytest-nodes.json
+        run: >-
+          uv run python -m pytest -p scripts.ci_measure_nodes
+          -n 4 --dist loadfile --durations=30
+          --junitxml="${RUNNER_TEMP}/pytest.xml"
+      - name: Upload Python test results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pytest-baseline-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/pytest.xml
+            ${{ runner.temp }}/pytest-nodes.json
+          if-no-files-found: ignore
+          retention-days: 7
 
       # plugin-api は第三者が単体で pip install する公開パッケージである。
       # 「依存ゼロ」「アプリなしで import できる」は口約束にせず毎 PR で確かめる。
