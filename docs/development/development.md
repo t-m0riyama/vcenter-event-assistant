@@ -238,13 +238,13 @@ uv run mypy
 uv run pytest -q
 uv run pytest --durations=30  # 逐次実行で遅いテストと setup / teardown を確認
 uv run pytest -n 4 --dist loadfile --durations=30  # テスト全体を4プロセスで実行
-uv run python -m pytest -p scripts.pytest_ci_shard --ci-shard 1/2 -n 4 --dist loadfile  # CI の前半。後半は 2/2
+uv run python -m pytest -p scripts.pytest_ci_shard --ci-shard 1/3 -n 4 --dist loadfile  # CI の第1シャード。残りは 2/3 と 3/3
 uv run pytest --test-db-setup=migrate -n 4 --dist loadfile --durations=30  # 従来の DB 準備と比較
 uv run pytest -m digest_heavy -n 2 --dist loadfile  # 通常は除外するダイジェストテスト
 uv run pytest --cov=vcenter_event_assistant --cov-report=term-missing:skip-covered -q  # カバレッジ確認
 ```
 
-CI の `python-tests` は2ジョブに分かれ、各ジョブで `pytest-xdist` の4プロセスを使う。実測時間を使い、通常のテストはファイルごと、`test_route_policy.py` はケースごとにジョブへ割り当てる。ジョブ内では `loadfile` で同じファイルの担当分を同じプロセスで実行する。Ruff・Mypy・Plugin API 検証は `python-checks` で並列に実行する。ローカルの `uv run pytest` は逐次実行で、`digest_heavy` の既定除外とテストごとの DB 分離は共通。 [CI を3分以内にする計画](../plans/2026-11-29-ci-under-three-minutes.md)
+CI の `python-tests` は3ジョブに分かれ、各ジョブで `pytest-xdist` の4プロセスを使う。実測時間を使い、通常のテストはファイルごと、`test_route_policy.py` はケースごとにジョブへ割り当てる。ジョブ内では `loadfile` で同じファイルの担当分を同じプロセスで実行する。Ruff・Mypy・Plugin API 検証は `python-checks` で並列に実行する。ローカルの `uv run pytest` は逐次実行で、`digest_heavy` の既定除外とテストごとの DB 分離は共通。 [CI を3分以内にする計画](../plans/2026-11-29-ci-under-three-minutes.md)
 
 **テスト用 DB の準備:** 既定の `--test-db-setup=template` は worker ごとに一度、pytest の一時ディレクトリに全マイグレーションを適用した空 DB を作成する。接続を閉じたテンプレートを読み取り専用で開き、各テストの新しいインメモリ DB へ SQLite backup API で複製する。テンプレートを実行間で使い回さず、テストのデータやスキーマ変更を次のテストへ持ち越さない。設定の bind／解除、外部キー有効化、エンジンの dispose は従来どおりで、本体の `init_db()` は変更・モックしていない。
 
