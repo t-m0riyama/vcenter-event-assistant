@@ -253,21 +253,20 @@ def _plugin_management_enabled(monkeypatch: pytest.MonkeyPatch, no_external_coll
 @pytest.mark.parametrize(("key", "required"), _PROTECTED, ids=lambda x: str(x))
 async def test_route_enforces_role(open_client, key: tuple[str, str], required: str) -> None:
     method, path = key
-    app = create_app()
-    async with open_client(None, app=app) as anon:
+    async with open_client(None) as anon:
         assert (await _call(anon, method, path)).status_code == 401
 
     if required == AUTHENTICATED:
         return
 
     for lower in _ROLE_ORDER[: _ROLE_ORDER.index(required)]:
-        async with open_client(lower, username=f"u-{lower}", app=app) as c:
+        async with open_client(lower, username=f"u-{lower}") as c:
             resp = await _call(c, method, path)
             assert resp.status_code == 403, (lower, resp.text)
 
     if key in _SKIP_SUFFICIENT:
         return
-    async with open_client(required, username=f"u-{required}", app=app) as c:
+    async with open_client(required, username=f"u-{required}") as c:
         resp = await _call(c, method, path)
         assert resp.status_code not in (401, 403), resp.text
 
