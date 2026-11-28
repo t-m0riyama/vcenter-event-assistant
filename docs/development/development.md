@@ -301,6 +301,29 @@ CI（[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)）と同じ失
 
 UI ドキュメント用のスクリーンショットの再取得は、**起動済みのインスタンス**（既定 `http://127.0.0.1:8000`）に向けて `uv run scripts/capture_ui_screenshots.py` を実行する（詳細は本ドキュメントの「UI スクリーンショット」セクションを参照）。一方、**Playwright E2E**（`frontend` で `npm run e2e`）は **テスト専用プロセスを新規起動**して実施する（既定は別ポート `9323`）。
 
+### 依存する PR のマージ確認
+
+先行 PR のブランチを一時的なマージ先にして差分を見せる場合は、後続 PR を下書きで作る。
+
+1. 先行 PR の変更が `main` に入ったら、後続 PR のマージ先を `main` に変える。先行 PR の squash や rebase マージで元のコミットが後続 PR の差分に残る場合は、最新の `main` に後続分のコミットだけを載せ直す。差分に後続分だけが含まれることと、最新の CI の結果を確認してからレビュー可能にする。
+2. `main` に入れる予定の PR は、マージを案内する直前に GitHub 上の `baseRefName` が `main` であることを確かめる。以下の `pr_number` には案内する PR の番号を設定する。
+
+   ```bash
+   gh pr view "$pr_number" --json number,baseRefName,isDraft,mergeStateStatus
+   ```
+
+3. マージ後は GitHub が返すマージコミットを取得し、`origin/main` の履歴に入ったことを確かめる。次のコマンドが終了コード 0 なら反映済み。
+
+   ```bash
+   git fetch origin main &&
+     merge_sha=$(gh pr view "$pr_number" --json state,mergeCommit \
+       --jq 'select(.state == "MERGED") | .mergeCommit.oid // empty') &&
+     test -n "$merge_sha" &&
+     git merge-base --is-ancestor "$merge_sha" origin/main
+   ```
+
+PR #408 は先行 PR の作業ブランチにマージされたため、`main` への取り込みに PR #409 が必要だった。[PR #408](https://github.com/t-m0riyama/vcenter-event-assistant/pull/408) · [PR #409](https://github.com/t-m0riyama/vcenter-event-assistant/pull/409)
+
 ### AD / LDAP の手動確認
 
 AD / LDAP でのログインは、自動テストでは ldap3 の MOCK とスタブで確かめている。AD の入れ子グループの照合、実サーバが返す DN の表記、自己署名の証明書での TLS などは MOCK では再現できないので、ldap3 を更新したときや `auth/directory/`・ディレクトリ管理画面を変えたときは、実際のサーバでも確かめる。
