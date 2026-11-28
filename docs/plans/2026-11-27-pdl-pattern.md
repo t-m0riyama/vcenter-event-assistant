@@ -1,6 +1,6 @@
 # PDL（Permanent Device Loss）の障害パターンを足す
 
-最終更新: 2026-11-28（PR B のレビューと PR C の進捗を反映）
+最終更新: 2026-11-28（PR C のマージと調査資料のイベント ID を反映）
 
 Issue #398 の計画書である。[既知の障害パターンの計画書](2026-11-23-event-patterns.md)（以下「パターンの計画書」）の 10 章で後続に回した「PDL など、種別の名前を確かめられなかったパターン」のうち、PDL を足す。用語（moid・対象・役割）はパターンの計画書に合わせる。コードの場所は、バックエンドを `src/vcenter_event_assistant/` から、画面を `frontend/src/` から書く。行番号は、本書を書いた時点の main のものである。
 
@@ -11,7 +11,8 @@ Issue #398 の計画書である。[既知の障害パターンの計画書](202
 | — | 実機で確かめる道具（`scripts/probe_event_types.py`） | マージ済み [PR #405](https://github.com/t-m0riyama/vcenter-event-assistant/pull/405) |
 | A | 本書 | マージ済み [PR #406](https://github.com/t-m0riyama/vcenter-event-assistant/pull/406) |
 | B | 種類 `occurrence`、デバイスの取り出し、パターン `pdl`、API・通知・調査資料・対応手順、画面のスキーマ、利用者ガイド | `main` にマージ済み [PR #407](https://github.com/t-m0riyama/vcenter-event-assistant/pull/407) |
-| C | タイムラインの画面（デバイスの表示） | [PR #408](https://github.com/t-m0riyama/vcenter-event-assistant/pull/408) でレビューし、[PR #409](https://github.com/t-m0riyama/vcenter-event-assistant/pull/409) で `main` に取り込む |
+| C | タイムラインの画面（デバイスの表示） | [PR #408](https://github.com/t-m0riyama/vcenter-event-assistant/pull/408) でレビューし、[PR #409](https://github.com/t-m0riyama/vcenter-event-assistant/pull/409) で `main` にマージ済み |
+| 後続 | 調査資料のイベント ID | PR 作成済み [PR #410](https://github.com/t-m0riyama/vcenter-event-assistant/pull/410) |
 
 各 PR は単独でマージでき、テストが通る状態にする。
 
@@ -124,7 +125,7 @@ PDL は 1 件で障害を表すので、回数や並びで判定する今の種�
 
 - `PatternDetection` に `device_id: str | None` を足す。`subject` の無いパターンでは常に None である。
 - `IncidentTimelineDetectedPattern` に、`subject: Literal["device"] | None = None` と `device_id: str | None = None` を足す。既定値付きにし、保存済みのスナップショット（キーが無い形）も読めるようにする。画面の zod（`api/schemas/incidentTimelineView.ts`）にも、どちらも `.nullable().default(null)` で足す。
-- **「デバイスを特定できません」を出す規則:** `subject` が `"device"` で `device_id` が null のとき。`subject` が null の検知（ほかのパターン）には何も出さない。画面（PR C）と調査資料（PR B）で同じ規則にする。
+- **「デバイスを特定できません」を出す規則:** `subject` が `"device"` で `device_id` が null または空のとき。画面と調査資料では、`event_ids` に値があれば先頭のイベント ID を併記し、空なら文言だけを表示する。`subject` が null の検知（ほかのパターン）には何も出さない。
 - **並べ方:** 今の順（レベル、`last_utc` の新しい順、`pattern_id`、vCenter、moid）の後に、デバイスが不明の検知を先に、デバイス ID、`first_utc`、先頭のイベントの id を足す。スナップショットと調査資料で順が揺れないようにする。
 - パターンの一覧の API（`api/schemas/event_patterns.py`）の `kind` に `occurrence` を足し、`subject` を返す。画面の zod（`eventPatterns.ts`）も同じ PR で直す（1 章）。
 
@@ -138,7 +139,7 @@ PDL は 1 件で障害を表すので、回数や並びで判定する今の種�
 
 ### 調査資料と対応手順
 
-- 調査資料の出力（`incident_timeline_export.py:296-301`）の検知の行に、デバイス（あれば）か「デバイスを特定できません」を足す（上の規則）。
+- 調査資料の検知の行に、デバイス ID か「デバイスを特定できません」を表示する（PR B）。後続 PR では、デバイス不明の行に上の規則に従ってイベント ID を併記する。単体 Markdown と ZIP 内の `report.md` に同じ内容を出す。
 - 対応手順 `pdl` を `BUILTIN_PROCEDURES` に足す。APD の手順（`_APD_STEPS`）を手本にし、次を並べる。
   1. ホストの照合（`esxi.hostname`）
   2. タイムラインで、同じ時間帯にほかのホストでも同じデバイスの PDL が起きていたかを確かめる

@@ -118,7 +118,10 @@ def _archive(content: bytes) -> dict[str, bytes]:
 
 
 @pytest.mark.asyncio
-async def test_report_reads_legacy_patterns_and_shows_device_for_pdl(viewer_client: AsyncClient) -> None:
+@pytest.mark.parametrize("export_format", ["md", "zip"])
+async def test_report_reads_legacy_patterns_and_distinguishes_pdl(
+    viewer_client: AsyncClient, export_format: str
+) -> None:
     pattern = {
         "pattern_id": "apd-timeout",
         "title": "APD のタイムアウト",
@@ -131,23 +134,30 @@ async def test_report_reads_legacy_patterns_and_shows_device_for_pdl(viewer_clie
         "event_count": 1,
         "event_ids": [1],
     }
+    pdl = {**pattern, "pattern_id": "pdl", "title": "PDL", "subject": "device"}
     payload = _result().model_dump(mode="json")
     payload["highlights"]["detected_patterns"] = [
         pattern,
-        {**pattern, "pattern_id": "pdl", "title": "PDL", "subject": "device", "device_id": "naa.123"},
-        {**pattern, "pattern_id": "pdl", "title": "PDL", "subject": "device", "device_id": None},
+        {**pdl, "device_id": "naa.123"},
+        {**pdl, "device_id": None, "event_ids": [41]},
+        {**pdl, "device_id": None, "event_ids": [42]},
+        {**pdl, "device_id": None, "event_ids": []},
     ]
     parsed = IncidentTimelineViewResponse.model_validate(payload)
     old, *_ = parsed.highlights.detected_patterns
     assert (old.subject, old.device_id) == (None, None)
 
-    response = await viewer_client.get(await _snapshot(payload), params={"format": "md"})
+    response = await viewer_client.get(await _snapshot(payload), params={"format": export_format})
     assert response.status_code == 200
-    pattern_lines = [line for line in response.text.splitlines() if line.startswith("- ` APD") or line.startswith("- ` PDL")]
-    assert len(pattern_lines) == 3
+    report = _archive(response.content)["report.md"].decode() if export_format == "zip" else response.text
+    pattern_lines = [line for line in report.splitlines() if line.startswith(("- ` APD", "- ` PDL"))]
+    assert len(pattern_lines) == 5
     assert "デバイスを特定できません" not in pattern_lines[0]
+    assert all("イベント ID" not in line for line in pattern_lines[:2])
     assert "` naa.123 `" in pattern_lines[1]
-    assert "デバイスを特定できません" in pattern_lines[2]
+    assert "デバイスを特定できません（イベント ID 41）" in pattern_lines[2]
+    assert "デバイスを特定できません（イベント ID 42）" in pattern_lines[3]
+    assert " / デバイスを特定できません / " in pattern_lines[4]
 
 
 @pytest.mark.asyncio
