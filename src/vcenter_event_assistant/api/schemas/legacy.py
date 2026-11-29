@@ -1,6 +1,8 @@
 """Backward-compatible re-exports for legacy ``from .legacy import *`` consumers."""
 
 from vcenter_event_assistant.api.schemas.alerts import (
+    AlertHistoryBulkDeleteRequest,
+    AlertHistoryBulkDeleteResponse,
     AlertHistoryListResponse,
     AlertHistoryRead,
     AlertRuleCreate,
@@ -59,6 +61,8 @@ from vcenter_event_assistant.api.schemas.vcenters import (
 
 __all__ = [
     "_normalize_to_utc",
+    "AlertHistoryBulkDeleteRequest",
+    "AlertHistoryBulkDeleteResponse",
     "AlertHistoryListResponse",
     "AlertHistoryRead",
     "AlertRuleCreate",

@@ -119,6 +119,7 @@ EXPECTED: dict[tuple[str, str], str] = {
     ("POST", "/api/alerts/rules/import"): ADMIN,
     ("GET", "/api/alerts/history"): VIEWER,
     ("POST", "/api/alerts/states/resolve"): OPERATOR,
+    ("POST", "/api/alerts/history/bulk-delete"): ADMIN,
     ("DELETE", "/api/alerts/history/{history_id}"): ADMIN,
     ("POST", "/api/ingest/run"): OPERATOR,
     # プラグイン
