@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { openMainTab } from './helpers'
 
 test.describe('アプリのスモーク', () => {
   test('見出し・タブ遷移・設定の一般でエラーが出ない', async ({ page }) => {
@@ -10,7 +11,7 @@ test.describe('アプリのスモーク', () => {
 
     const tabs = ['概要', 'イベント', 'グラフ', 'ダイジェスト', '設定'] as const
     for (const name of tabs) {
-      await page.getByRole('button', { name }).click()
+      await openMainTab(page, name)
       await expect(page.locator('[role="alert"]')).toHaveCount(0)
     }
 

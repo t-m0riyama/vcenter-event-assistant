@@ -1319,20 +1319,6 @@ describe('App のインシデント画面', () => {
     expect(screen.queryByText(message)).toBeNull()
   })
 
-  it('タブが切り替わると選択したタブをアニメーションなしで表示範囲に入れる', async () => {
-    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView')
-    try {
-      renderApp()
-      await screen.findByRole('heading', { name: INCIDENT_TITLE })
-      fireEvent.click(tab('タイムライン'))
-      fireEvent.click(tab('インシデント'))
-      expect(scroll.mock.instances.at(-1)).toBe(tab('インシデント'))
-      expect(scroll).toHaveBeenLastCalledWith({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
-    } finally {
-      scroll.mockRestore()
-    }
-  })
-
   it('長い表示名を短くしても「自分」のユーザー名を残す', async () => {
     renderApp('operator', true, '名'.repeat(256))
     fireEvent.click(await screen.findByRole('button', { name: '編集' }))

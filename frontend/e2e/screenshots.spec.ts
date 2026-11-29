@@ -3,6 +3,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, test, type Page } from '@playwright/test'
 import { isAuthEnabled } from './credentials'
+import { openMainTab as selectMainTab } from './helpers'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 /** リポジトリにコミットするドキュメント PNG 用（`frontend/e2e` → 2 階層上がルート） */
@@ -33,10 +34,8 @@ async function settleTabChrome(page: Page): Promise<void> {
 }
 
 async function openMainTab(page: Page, name: string): Promise<void> {
-  // 要注意・発火中のドットが付くと「概要 （要注意あり）」のように名前が伸びるので、先頭が一致すればよい
-  const tab = page.locator('nav.tabs').getByRole('button', { name: new RegExp(`^${name}(\\s|$)`) })
-  await tab.click()
-  await expect(tab).toHaveClass(/active/)
+  await selectMainTab(page, name)
+  await expect(page.locator('nav.tabs [aria-current="page"]')).toContainText(name)
   await settleTabChrome(page)
 }
 

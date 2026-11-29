@@ -143,11 +143,17 @@ describe('App のロールによる出し分け', () => {
     await waitFor(() => expect(window.location.hash).toBe('#/summary'))
     expect(within(mainNav()).queryByRole('button', { name: 'チャット' })).not.toBeInTheDocument()
     expect(within(mainNav()).getByRole('button', { name: '概要' })).toHaveClass('active')
+    fireEvent.click(within(mainNav()).getByRole('button', { name: 'タブを切り替え' }))
+    const menu = within(mainNav()).getByRole('menu')
+    expect(within(menu).queryByRole('menuitemradio', { name: 'チャット' })).not.toBeInTheDocument()
+    expect(within(menu).getByRole('menuitemradio', { name: '概要' })).toHaveAttribute('aria-checked', 'true')
   })
 
   it('operator にはチャットタブを出す', async () => {
     renderAs('operator')
     expect(await within(mainNav()).findByRole('button', { name: 'チャット' })).toBeInTheDocument()
+    fireEvent.click(within(mainNav()).getByRole('button', { name: 'タブを切り替え' }))
+    expect(within(mainNav()).getByRole('menuitemradio', { name: 'チャット' })).toBeInTheDocument()
   })
 
   it('viewer もタイムラインの調査資料を出力できる', async () => {

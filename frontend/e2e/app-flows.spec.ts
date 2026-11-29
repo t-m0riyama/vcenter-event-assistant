@@ -1,10 +1,10 @@
 import { expect, test } from '@playwright/test'
-import { expectNoErrorBanner } from './helpers'
+import { expectNoErrorBanner, openMainTab } from './helpers'
 
 test.describe('設定の全サブタブ', () => {
   test('一般・vCenter・スコアルールで代表 UI が表示されエラーが出ない', async ({ page }) => {
     await page.goto('/')
-    await page.getByRole('button', { name: '設定' }).click()
+    await openMainTab(page, '設定')
 
     await page.getByRole('button', { name: '一般' }).click()
     await expect(
@@ -97,7 +97,7 @@ test.describe('グラフ（メトリクス未収集）', () => {
 test.describe('タイムゾーン操作', () => {
   test('別のタイムゾーンに切り替えてもエラーが出ない', async ({ page }) => {
     await page.goto('/')
-    await page.getByRole('button', { name: '設定' }).click()
+    await openMainTab(page, '設定')
     await page.getByRole('button', { name: '一般' }).click()
 
     const select = page.getByLabel('表示タイムゾーン')
