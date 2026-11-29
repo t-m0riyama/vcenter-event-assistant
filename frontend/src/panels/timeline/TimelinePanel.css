@@ -328,6 +328,12 @@
   color: var(--color-text-secondary);
 }
 
+/* 帯チャートは親下端にあるので、自己高さぶん上へずらして overflow:hidden で下部が切れないようにする。
+   wrapperStyle の transform は Recharts の位置用 transform を潰すので使わない。 */
+.timeline-overview__tooltip--band {
+  transform: translateY(calc(-100% - var(--spacing-2)));
+}
+
 /* ---- ハイライト ---- */
 .timeline-highlights__grid {
   display: grid;

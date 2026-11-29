@@ -17,6 +17,7 @@
     "screenshots:spawn": "npm run build && SCREENSHOT_E2E_SEED=1 E2E_RUN_SCREENSHOTS_SPEC=1 WRITE_DOC_SCREENSHOTS_TO_REPO=1 playwright test e2e/screenshots.spec.ts"
   },
   "dependencies": {
+    "hast-util-sanitize": "^5.0.2",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
     "react-markdown": "^10.1.0",
@@ -24,6 +25,7 @@
     "rehype-highlight": "^7.0.2",
     "rehype-sanitize": "^6.0.0",
     "remark-gfm": "^4.0.1",
+    "unified": "^11.0.5",
     "zod": "^4.3.6"
   },
   "devDependencies": {
@@ -35,8 +37,8 @@
     "@types/node": "^24.12.0",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
-    "@vitest/coverage-v8": "^3.2.4",
     "@vitejs/plugin-react": "^4.3.4",
+    "@vitest/coverage-v8": "^3.2.4",
     "eslint": "^9.39.4",
     "eslint-plugin-react-hooks": "^7.0.1",
     "eslint-plugin-react-refresh": "^0.5.2",
