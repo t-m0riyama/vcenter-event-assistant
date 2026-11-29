@@ -76,6 +76,18 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
       if (request !== latestRequestRef.current) return
       setHistory(data.items)
       setTotal(data.total)
+      // 定期更新や手動更新で行がずれても、選択は表示中の ID だけに保つ。
+      const visibleIds = new Set(data.items.map((item) => item.id))
+      setSelectedIds((prev) => {
+        if (prev.size === 0) return prev
+        let changed = false
+        const next = new Set<number>()
+        for (const id of prev) {
+          if (visibleIds.has(id)) next.add(id)
+          else changed = true
+        }
+        return changed ? next : prev
+      })
     } catch (e) {
       if (request !== latestRequestRef.current) return
       onError(String(e))

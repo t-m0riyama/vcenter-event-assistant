@@ -90,6 +90,33 @@ describe('delivery history', () => {
     await waitFor(() => expect(apiGet).toHaveBeenCalledWith('/api/alerts/history?limit=50&offset=50'))
     expect(screen.getByRole('button', { name: '選択した行を削除' })).toBeDisabled()
   })
+
+  it('drops selection for rows that leave the page after a refresh', async () => {
+    vi.mocked(apiGet).mockResolvedValue({ total: 2, items: [
+      { ...base, id: 1, context_key: 'old', delivery_status: 'succeeded', success: true, attempt_count: 1 },
+      { ...base, id: 2, context_key: 'keep', delivery_status: 'succeeded', success: true, attempt_count: 1 },
+    ] })
+    show()
+    fireEvent.click(await screen.findByRole('checkbox', { name: '通知 old を選択' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: '通知 keep を選択' }))
+    expect(screen.getByRole('button', { name: '選択した行を削除' })).toBeEnabled()
+    vi.mocked(apiGet).mockResolvedValue({ total: 2, items: [
+      { ...base, id: 3, context_key: 'new', delivery_status: 'succeeded', success: true, attempt_count: 1 },
+      { ...base, id: 2, context_key: 'keep', delivery_status: 'succeeded', success: true, attempt_count: 1 },
+    ] })
+    fireEvent.click(screen.getByRole('button', { name: '一覧を更新' }))
+    expect(await screen.findByRole('checkbox', { name: '通知 new を選択' })).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '通知 keep を選択' })).toBeChecked()
+    expect(screen.queryByRole('checkbox', { name: '通知 old を選択' })).not.toBeInTheDocument()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    vi.mocked(apiPost).mockResolvedValue({ deleted: 1 })
+    fireEvent.click(screen.getByRole('button', { name: '選択した行を削除' }))
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('1 件'))
+    await waitFor(() =>
+      expect(apiPost).toHaveBeenCalledWith('/api/alerts/history/bulk-delete', { ids: [2] }),
+    )
+    confirm.mockRestore()
+  })
 })
 
 describe('pagination', () => {
