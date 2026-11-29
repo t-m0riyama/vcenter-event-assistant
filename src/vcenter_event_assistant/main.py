@@ -43,6 +43,7 @@ from vcenter_event_assistant.api.routes.vcenters import router as vcenters_route
 from vcenter_event_assistant.api.routes.alerts import router as alerts_router
 from vcenter_event_assistant.api.routes.incidents import router as incidents_router
 from vcenter_event_assistant.api.routes.ingest import router as ingest_router
+from vcenter_event_assistant.api.routes.alarms import router as vcenter_alarms_router
 from vcenter_event_assistant.api.routes.inventory import router as inventory_router
 from vcenter_event_assistant.api.routes.incident_timeline import (
     router as incident_timeline_router,
@@ -189,6 +190,9 @@ async def lifespan(app: FastAPI):
         await app.state.diagnostic_runs.shutdown()
         shutdown_inventory_reads()
         shutdown_scheduler(app)
+        alarm_poller = getattr(app.state, "alarm_poller", None)
+        if alarm_poller is not None:
+            await alarm_poller.shutdown()
         # ホットリロード後は起動時のローカル変数が旧世代を指すため、現行スナップショットを引き直す。
         await shutdown_collector_registry(get_collector_registry())
         set_collector_registry(None)
@@ -333,6 +337,7 @@ def create_app() -> FastAPI:
     api.include_router(alerts_router)
     api.include_router(ingest_router)
     api.include_router(inventory_router)
+    api.include_router(vcenter_alarms_router)
     api.include_router(plugins_router)
 
     app.include_router(api)

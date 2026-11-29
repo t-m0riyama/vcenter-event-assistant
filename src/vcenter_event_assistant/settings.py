@@ -56,6 +56,9 @@ class DatabaseSettingsMixin(BaseModel):
     inventory_sync_enabled: bool = True
     inventory_sync_interval_seconds: int = Field(default=600, ge=60)
     inventory_sync_timeout_seconds: int = Field(default=300, ge=1)
+    alarms_enabled: bool = Field(
+        default=True, validation_alias=AliasChoices("alarms_enabled", "VEA_ALARMS_ENABLED")
+    )
     inventory_config_enabled: bool = True
     inventory_config_retention_days: int = Field(default=30, ge=1)
     event_rate_max_buckets: int = Field(

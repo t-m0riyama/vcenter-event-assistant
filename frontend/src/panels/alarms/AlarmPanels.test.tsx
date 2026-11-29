@@ -1,0 +1,72 @@
+import type { ReactNode } from 'react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { beforeEach, expect, it, vi } from 'vitest'
+import { apiGet, ApiError } from '../../api'
+import { TimeZoneContext } from '../../datetime/timeZoneContext'
+import { AlarmSummary, CurrentAlarms } from './AlarmPanels'
+
+vi.mock('../../api', async (importOriginal) => ({ ...await importOriginal<typeof import('../../api')>(), apiGet: vi.fn() }))
+vi.mock('../../preferences/useAutoRefreshPreferences', () => ({ useAutoRefreshPreferences: () => ({ autoRefreshEnabled: false, autoRefreshIntervalMinutes: 1 }) }))
+const source = { vcenter_id: '11111111-1111-4111-8111-111111111111', vcenter_name: 'source A', status: 'stale', last_success_at: '2026-01-01T00:00:00Z', red_count: 3, yellow_count: 0 }
+const wrap = (child: ReactNode) => <TimeZoneContext.Provider value={{ timeZone: 'UTC', setTimeZone: vi.fn() }}>{child}</TimeZoneContext.Provider>
+beforeEach(() => vi.resetAllMocks())
+
+it('shows current totals and labels previous values, with a vCenter timeline link', async () => {
+  vi.mocked(apiGet).mockResolvedValue({ status: 'partial', red_count: 0, yellow_count: 0, vcenters: [source] })
+  render(wrap(<AlarmSummary />))
+  expect(await screen.findByText(/一部のみ取得.*重大: 0.*警告: 0/)).toBeInTheDocument()
+  expect(screen.getByRole('columnheader', { name: '重大' })).toBeInTheDocument()
+  expect(screen.getByRole('columnheader', { name: '警告' })).toBeInTheDocument()
+  expect(screen.getByText('古い情報（前回値）')).toBeInTheDocument()
+  expect(screen.getByText(/収集アカウントから参照できる/)).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'タイムラインで見る' })).toHaveAttribute('href', expect.stringContaining(`vcenter_id=${source.vcenter_id}`))
+})
+
+it.each(['disabled', 'unavailable'] as const)('does not display counts for %s', async (status) => {
+  vi.mocked(apiGet).mockResolvedValue({ status, red_count: 0, yellow_count: 0, vcenters: [] })
+  render(wrap(<AlarmSummary />))
+  await screen.findByText(status === 'disabled' ? /状態: 無効/ : /状態: 取得できません/)
+  expect(screen.queryByText(/重大: 0/)).not.toBeInTheDocument()
+})
+
+it('shows a healthy zero', async () => {
+  vi.mocked(apiGet).mockResolvedValue({ status: 'ready', red_count: 0, yellow_count: 0, vcenters: [] })
+  render(wrap(<AlarmSummary />))
+  expect(await screen.findByText(/正常.*重大: 0.*警告: 0/)).toBeInTheDocument()
+})
+
+it.each([['stale', 'red', '重大'], ['failed', 'yellow', '警告']] as const)('marks %s alarm rows as previous values and labels %s severity', async (status, severity, label) => {
+  vi.mocked(apiGet).mockResolvedValue({
+    vcenters: [{ ...source, status }],
+    items: [{ vcenter_id: source.vcenter_id, alarm_key: 'key', alarm_name: 'alarm A', alarm_moid: 'alarm-1', entity_name: 'vm', entity_moid: 'vm-1', entity_type: 'VirtualMachine', severity, triggered_at: '2026-01-01T00:00:00Z', acknowledged: false }],
+    next_cursor: null,
+  })
+  render(wrap(<CurrentAlarms active vcenterId={source.vcenter_id} entityMoid={null} />))
+  const row = (await screen.findByText('alarm A')).closest('tr')!
+  expect(within(row).getByText('前回値')).toBeInTheDocument()
+  expect(within(row).getByText(label)).toBeInTheDocument()
+  expect(screen.getByText(/収集アカウントから参照できる/)).toBeInTheDocument()
+})
+
+it('does not render the previous scope while the new scope is loading', async () => {
+  vi.mocked(apiGet).mockResolvedValueOnce({ vcenters: [source], items: [], next_cursor: null })
+    .mockImplementationOnce(() => new Promise(() => {}))
+  const view = render(wrap(<CurrentAlarms active vcenterId={source.vcenter_id} entityMoid={null} />))
+  await screen.findByText('source A')
+  view.rerender(wrap(<CurrentAlarms active vcenterId="other" entityMoid={null} />))
+  expect(screen.queryByText('source A')).not.toBeInTheDocument()
+  expect(screen.getByText('読み込み中…')).toBeInTheDocument()
+})
+
+it('filters by current direct entity, and restarts pagination on 409', async () => {
+  const page = { vcenters: [source], items: [], next_cursor: 'old' }
+  vi.mocked(apiGet).mockResolvedValueOnce(page).mockRejectedValueOnce(new ApiError('conflict', 409)).mockResolvedValueOnce({ ...page, next_cursor: null })
+  render(wrap(<CurrentAlarms active vcenterId={source.vcenter_id} entityMoid="vm-7" />))
+  await screen.findByRole('button', { name: '続きを表示' })
+  expect(vi.mocked(apiGet).mock.calls[0][0]).toContain('entity_moid=vm-7')
+  expect(vi.mocked(apiGet).mock.calls[0][0]).not.toContain('from=')
+  fireEvent.click(screen.getByRole('button', { name: '続きを表示' }))
+  await waitFor(() => expect(apiGet).toHaveBeenCalledTimes(3))
+  expect(vi.mocked(apiGet).mock.calls[1][0]).toContain('cursor=old')
+  expect(vi.mocked(apiGet).mock.calls[2][0]).not.toContain('cursor=')
+})

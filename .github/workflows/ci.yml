@@ -279,7 +279,8 @@ jobs:
           tests/test_diagnostics_api.py tests/test_diagnostics_catalog.py
           tests/test_diagnostics_worker.py tests/test_diagnostics_runs_api.py
           tests/test_diagnostics_ssh_integration.py tests/test_diagnostics_procedures.py
-          -k "postgres and (entity_moid or event_pattern or config_change or config_diff or inventory or log_pattern or incident or diagnostic)"
+          tests/test_vcenter_alarms.py
+          -k "postgres and (entity_moid or event_pattern or config_change or config_diff or inventory or log_pattern or incident or diagnostic or vcenter_alarm)"
         env:
           VEA_TEST_POSTGRES_URL: postgresql+asyncpg://vea_ci:vea_ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/vea_ci
 

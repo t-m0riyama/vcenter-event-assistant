@@ -182,3 +182,21 @@ async def test_log_pattern_backfill_runs_every_five_minutes() -> None:
         assert job.coalesce is True
     finally:
         scheduler.shutdown(wait=False)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_alarm_polling_is_independent_of_inventory(enabled: bool) -> None:
+    scheduler = setup_scheduler(
+        MagicMock(), Settings(scheduler_enabled=True, inventory_sync_enabled=False, alarms_enabled=enabled)
+    )
+    try:
+        job = scheduler.get_job("poll_vcenter_alarms")
+        assert scheduler.get_job("inventory_sync") is None
+        if enabled:
+            assert job is not None
+            assert job.trigger.interval.total_seconds() == 120
+            assert job.max_instances == 1
+        else:
+            assert job is None
+    finally:
+        scheduler.shutdown(wait=False)

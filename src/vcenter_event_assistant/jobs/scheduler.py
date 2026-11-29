@@ -17,7 +17,9 @@ from sqlalchemy import text
 
 from vcenter_event_assistant.auth.service import session_policy
 from vcenter_event_assistant.auth.sessions import purge_expired_sessions
+from vcenter_event_assistant.auth.timeutil import utcnow
 from vcenter_event_assistant.db.session import session_scope
+from vcenter_event_assistant.services.alarms import ALARM_INTERVAL_SECONDS, AlarmPoller
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
 from vcenter_event_assistant.services.alerting.notification_outbox import deliver_notifications
 from vcenter_event_assistant.services.digest.digest_run import run_digest_once
@@ -337,6 +339,17 @@ def setup_scheduler(app: "FastAPI", settings: Settings, *, registry=None) -> Asy
             id="inventory_sync",
             kwargs={"settings": settings},
             **_job_options_for_interval(interval),
+        )
+    if settings.scheduler_enabled and settings.alarms_enabled:
+        poller = AlarmPoller(settings)
+        app.state.alarm_poller = poller
+        scheduler.add_job(
+            poller.poll,
+            "interval",
+            id="poll_vcenter_alarms",
+            seconds=ALARM_INTERVAL_SECONDS,
+            next_run_time=utcnow(),
+            **_job_options_for_interval(ALARM_INTERVAL_SECONDS),
         )
     scheduler.add_job(
         evaluate_alerts,

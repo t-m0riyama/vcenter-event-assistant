@@ -58,6 +58,23 @@ class VCenter(Base):
     )
 
 
+class VCenterAlarmSnapshot(Base):
+    __tablename__ = "vcenter_alarm_snapshots"
+
+    vcenter_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("vcenters.id", ondelete="CASCADE"), primary_key=True
+    )
+    generation: Mapped[int] = mapped_column(Integer, default=0)
+    attempt_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True))
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_failure_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    instance_uuid: Mapped[str | None] = mapped_column(String(256))
+    snapshot_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True))
+    items: Mapped[list[dict]] = mapped_column(JSON, default=list)
+
+
 class InventoryObject(Base):
     __tablename__ = "inventory_objects"
     __table_args__ = (
