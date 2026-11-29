@@ -7,7 +7,7 @@ Cursor、Codex、Claude Code、GitHub Copilot（VS Code 拡張）で同じ Skill
 
 | Skill | 用途 | 呼び方 |
 | --- | --- | --- |
-| [capture-ui-screenshots](capture-ui-screenshots/SKILL.md) | ドキュメント用 UI スクリーンショットを Playwright で取得し `docs/images` に保存する。ログイン画面・利用者ガイド・frontend.md の画面例の更新に使う | Claude Code: `/capture-ui-screenshots`<br>他: 「スクリーンショットを最新化して」「docs/images を取り直して」「ログイン画面のキャプチャ」と依頼 |
+| [capture-ui-screenshots](capture-ui-screenshots/SKILL.md) | UI スクリーンショット。`docs/images` の再取得と、PR レビュー用（設定テーブルの編集行・横幅・列の出し分け）の分岐。後者は `scripts/pr_screenshots/run.py` | Claude Code: `/capture-ui-screenshots`<br>他: 「スクリーンショットを最新化して」「docs/images を取り直して」「編集 UI のスクショを PR に」「ログイン画面のキャプチャ」と依頼 |
 
 各自が `.agents/skills/` などへ個人導入した Skill も一覧には出るが、このディレクトリの
 管轄外であり正本へ取り込まない。
