@@ -295,13 +295,19 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
   await expect(
     page.getByRole('list', { name: '出来事の時系列' }).or(page.getByText('この期間に出来事はありません。')),
   ).toBeVisible()
-  // 俯瞰グラフ（棒・エラーログの破線）、メトリクス超過の帯、ハイライトの描画が終わってから撮る
+  // 俯瞰グラフ（棒・エラーログの破線）とメトリクス超過の帯の描画が終わってから撮る
   const overview = page.getByRole('region', { name: '件数の俯瞰' })
   await expect(overview.locator('.recharts-bar-rectangle').first()).toBeAttached()
   await expect(overview.locator('.recharts-line-curve').first()).toBeAttached()
   await expect(overview.locator('.timeline-overview__band')).toBeVisible()
-  await expect(page.getByRole('region', { name: 'ハイライト' })).toBeVisible()
-  // 1280×720 では条件バーだけで高さが埋まるので、俯瞰グラフがタブの帯の下に来るまで送り、グラフ・メトリクスの帯・ハイライトを撮る（一覧の先頭は 720px に入らない）
+  const alarms = page.locator('details.timeline-current-alarms')
+  const highlights = page.locator('details.timeline-highlights')
+  await expect(alarms).not.toHaveAttribute('open', '')
+  await expect(highlights).not.toHaveAttribute('open', '')
+  const list = page.getByRole('list', { name: '出来事の時系列' })
+  await expect(list).toBeVisible()
+  expect(await overview.evaluate((el, listEl) => Boolean(el.compareDocumentPosition(listEl) & Node.DOCUMENT_POSITION_FOLLOWING), await list.elementHandle())).toBe(true)
+  // 俯瞰をタブの帯の下まで送り、グラフと時系列リストの先頭を撮る
   const target = await overview.evaluate((el) => el.getBoundingClientRect().top + window.scrollY - 56)
   await page.evaluate((y) => window.scrollTo(0, y), target)
   // 見出しへのホバー（settleTabChrome）は先頭へ戻してしまうので使わない
