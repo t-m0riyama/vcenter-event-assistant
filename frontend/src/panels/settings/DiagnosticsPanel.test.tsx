@@ -928,7 +928,7 @@ describe('診断の設定のエラーと操作', () => {
     fireEvent.click(edit)
     click('保存', formAfterOpening())
     await screen.findByText('保存しました。')
-    expect(edit).toHaveFocus()
+    expect(screen.getByRole('button', { name: '変更・削除' })).toHaveFocus()
 
     fireEvent.click(edit)
     click('削除', formAfterOpening())

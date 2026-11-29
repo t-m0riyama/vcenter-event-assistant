@@ -34,12 +34,20 @@ export function useDiagnosticSettings<T extends Setting, Input, Data extends { i
   }, [api])
 
   useEffect(() => {
+    // 保存はエディタを閉じたあとに busy が残ることがある。その描画で開いたボタンはまだ無効なので、
+    // ここで参照を捨てると、次の描画で有効になってもフォーカスが body に残る。
     if (editor || !opener.current) return
     const button = opener.current
+    if (!button.isConnected) {
+      opener.current = null
+      heading.current?.focus()
+      return
+    }
+    if (busy || button.disabled) return
     opener.current = null
-    if (button.isConnected && !button.disabled) button.focus()
+    button.focus()
     if (document.activeElement !== button) heading.current?.focus()
-  }, [editor, heading])
+  }, [editor, busy, heading])
 
   const clearError = () => {
     setError('')
