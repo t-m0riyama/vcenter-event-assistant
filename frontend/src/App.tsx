@@ -25,7 +25,8 @@ import { AlertHistoryPanel } from './panels/alerts/AlertHistoryPanel'
 import { SummaryPanel } from './panels/summary/SummaryPanel'
 import { IncidentsPanel, type IncidentsPanelHandle } from './panels/incidents/IncidentsPanel'
 import { TimelinePanel } from './panels/timeline/TimelinePanel'
-import { MainTabIcon, type MainTabId } from './components/main-tab-icons'
+import type { MainTabId } from './components/main-tab-icons'
+import { MainTabNavigation } from './components/MainTabNavigation'
 import { SettingsSubTabIcon, type SettingsSubTabId } from './components/settings-subtab-icons'
 import { HelpIcon } from './components/help-icon'
 import { TabHelpSection } from './components/TabHelpSection'
@@ -85,13 +86,7 @@ export default function App() {
     { item: IncidentTimelineManualSnapshotListItem } | { focus: MetricsFocus } | null
   >(null)
   const [metricsReplayNonce, setMetricsReplayNonce] = useState(0)
-  const mainTabsRef = useRef<HTMLElement>(null)
   const incidentsRef = useRef<IncidentsPanelHandle>(null)
-  useEffect(() => {
-    mainTabsRef.current?.querySelector('button.active')?.scrollIntoView?.({
-      block: 'nearest', inline: 'nearest', behavior: 'instant',
-    })
-  }, [tab])
   const [snapshotToOpen, setSnapshotToOpen] = useState<{ id: string; nonce: number } | null>(null)
   const snapshotNonce = useRef(0)
   /** チャットのタブへ渡す期間・vCenter。`nonce` が変わるたびにチャット側で差し替える。 */
@@ -429,37 +424,14 @@ export default function App() {
 
         {showHelp && <TabHelpSection entry={helpEntry} />}
 
-        <nav className="tabs" ref={mainTabsRef}>
-          {visibleMainTabs.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              className={tab === t.id ? 'active' : undefined}
-              onClick={() => selectMainTab(t.id)}
-            >
-              <span className="tab-button__inner">
-                <MainTabIcon tabId={t.id} />
-                <span className="tab-button__label">{t.label}</span>
-                {tabAttention[t.id] && (
-                  <span className="tab-attention-dot" title="要注意の項目があります">
-                    <span className="visually-hidden">（要注意あり）</span>
-                  </span>
-                )}
-              </span>
-            </button>
-          ))}
-          <button
-            key="settings"
-            type="button"
-            className={tab === 'settings' ? 'active' : undefined}
-            onClick={() => selectMainTab('settings')}
-          >
-            <span className="tab-button__inner">
-              <MainTabIcon tabId="settings" />
-              <span className="tab-button__label">設定</span>
-            </span>
-          </button>
-        </nav>
+        <MainTabNavigation
+          items={[
+            ...visibleMainTabs.map(({ id, label }) => ({ id, label, attention: tabAttention[id] })),
+            { id: 'settings', label: '設定' },
+          ]}
+          activeTab={tab}
+          onSelect={selectMainTab}
+        />
 
         <main className="main">
           {mountedMainTabs.has('settings') && (

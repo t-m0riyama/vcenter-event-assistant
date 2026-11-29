@@ -156,9 +156,6 @@ html[data-theme='dark'] .header__logo--dark {
   top: 0;
   z-index: 30;
   display: flex;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: thin;
   gap: var(--spacing-1);
   box-shadow: inset 0 -1px var(--color-border);
   margin-bottom: var(--spacing-4);
@@ -167,16 +164,15 @@ html[data-theme='dark'] .header__logo--dark {
   backdrop-filter: blur(12px);
 }
 
-.tabs::-webkit-scrollbar {
-  height: 6px;
+.tabs__track {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  gap: var(--spacing-1);
+  overflow: clip;
 }
 
-.tabs::-webkit-scrollbar-thumb {
-  background: var(--color-gray-400);
-  border-radius: var(--radius-sm);
-}
-
-.tabs button {
+.tabs__tab {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -186,13 +182,74 @@ html[data-theme='dark'] .header__logo--dark {
   border: none;
   background: transparent;
   flex-shrink: 0;
+  white-space: nowrap;
   color: var(--color-text-secondary);
   border-radius: var(--radius-control) var(--radius-control) 0 0;
   transition: color 0.15s ease, background-color 0.15s ease;
 }
 
+/* 幅の再計測に使うため、収まらないボタンも位置とサイズを保持する。 */
+.tabs__tab[data-overflowed] {
+  visibility: hidden;
+}
+
+.tabs__menu {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.tabs__trigger {
+  display: flex;
+  min-width: 44px;
+  padding: 0;
+}
+
+.tabs__menu-panel {
+  position: absolute;
+  top: calc(100% + var(--spacing-1));
+  right: 0;
+  width: min(15rem, calc(100vw - 2 * var(--spacing-6)));
+  max-height: min(26rem, 60dvh);
+  overflow: auto;
+  padding: var(--spacing-1);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-background-elevated);
+  box-shadow: var(--shadow-panel);
+}
+
+.tabs__menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-2);
+  width: 100%;
+  min-height: 36px;
+  padding: var(--spacing-1) var(--spacing-3);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-primary);
+  text-align: left;
+}
+
+.tabs__menu-item[aria-checked='true'] {
+  color: var(--color-primary);
+  font-weight: var(--font-weight-semibold);
+}
+
+.tabs__menu-item[aria-checked='true']::after {
+  content: '';
+  flex-shrink: 0;
+  width: 7px;
+  height: 11px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
 /** アクティブ下線。scaleX で伸縮させてスライド風に見せる */
-.tabs button::after {
+.tabs__tab::after {
   content: '';
   position: absolute;
   left: var(--spacing-3);
@@ -205,7 +262,7 @@ html[data-theme='dark'] .header__logo--dark {
   transition: transform 0.2s ease;
 }
 
-.tabs button.active::after {
+.tabs__tab.active::after {
   transform: scaleX(1);
 }
 
@@ -246,25 +303,28 @@ html[data-theme='dark'] .header__logo--dark {
   white-space: nowrap;
 }
 
-.tabs button:hover {
+.tabs__tab:hover,
+.tabs__menu-item:hover {
   background: var(--color-background-secondary);
 }
 
-.tabs button:focus-visible {
+.tabs__tab:focus-visible,
+.tabs__menu-item:focus-visible,
+.settings-subtabs button:focus-visible {
   outline: none;
   box-shadow:
     inset 0 0 0 2px var(--color-focus-ring-surface),
     inset 0 0 0 4px var(--color-primary-focus-ring);
 }
 
-.tabs button.active {
+.tabs__tab.active {
   color: var(--color-primary);
   font-weight: var(--font-weight-semibold);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .tabs button,
-  .tabs button::after,
+  .tabs__tab,
+  .tabs__tab::after,
   .settings-subtabs button,
   .settings-subtabs button::after,
   .table tbody tr {
@@ -276,7 +336,8 @@ html[data-theme='dark'] .header__logo--dark {
   display: flex;
   gap: var(--spacing-1);
   overflow-x: auto;
-  border-bottom: 1px solid var(--color-border);
+  overflow-y: hidden;
+  box-shadow: inset 0 -1px var(--color-border);
   margin: 0 0 var(--spacing-4);
   font-size: var(--font-size-footnote);
 }
@@ -291,7 +352,6 @@ html[data-theme='dark'] .header__logo--dark {
   padding: 0 var(--spacing-3);
   border: none;
   background: transparent;
-  margin-bottom: -1px;
   color: var(--color-text-secondary);
   border-radius: var(--radius-control) var(--radius-control) 0 0;
   transition: color 0.15s ease, background-color 0.15s ease;
@@ -316,13 +376,6 @@ html[data-theme='dark'] .header__logo--dark {
 
 .settings-subtabs button:hover {
   background: var(--color-background-secondary);
-}
-
-.settings-subtabs button:focus-visible {
-  outline: none;
-  box-shadow:
-    0 0 0 3px var(--color-focus-ring-surface),
-    0 0 0 6px var(--color-primary-focus-ring);
 }
 
 .settings-subtabs button.active {

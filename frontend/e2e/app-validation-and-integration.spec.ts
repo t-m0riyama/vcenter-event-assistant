@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { expectErrorBanner, expectNoErrorBanner } from './helpers'
+import { expectErrorBanner, expectNoErrorBanner, openMainTab } from './helpers'
 
 test.describe('グラフ・表示期間バリデーション（高）', () => {
   test('片側だけ入力するとエラーバナーが出る', async ({ page }) => {
@@ -23,7 +23,7 @@ test.describe('グラフ・表示期間バリデーション（高）', () => {
 test.describe('スコアルール・空追加（高）', () => {
   test('イベント種別が空のまま追加するとバナーが出る', async ({ page }) => {
     await page.goto('/')
-    await page.getByRole('button', { name: '設定' }).click()
+    await openMainTab(page, '設定')
     await page.getByRole('button', { name: 'スコアルール' }).click()
 
     await page.getByRole('button', { name: '追加' }).click()
@@ -89,7 +89,7 @@ test.describe('スコアルール・追加成功（中）', () => {
     const eventType = `e2e.rule.${Date.now()}`
 
     await page.goto('/')
-    await page.getByRole('button', { name: '設定' }).click()
+    await openMainTab(page, '設定')
     await page.getByRole('button', { name: 'スコアルール' }).click()
 
     await page.getByLabel('イベント種別（完全一致）').fill(eventType)
