@@ -17,6 +17,8 @@ type Props = {
   listedIds: ReadonlySet<string>
   includesEvents: boolean
   includesLogs: boolean
+  showingSaved: boolean
+  omittedKinds: readonly string[]
   anchorUtc: string | null
   period: { from: string; to: string }
   timeZone: string
@@ -307,7 +309,8 @@ function NewLogPatternsCard({ highlights, period, timeZone, onSetAnchor }: Pick<
 }
 
 export function TimelineHighlights({
-  highlights, patternTitles, listedIds, includesEvents, includesLogs, anchorUtc, period, timeZone, onRevealItem, onFilterEntity, onSetAnchor,
+  highlights, patternTitles, listedIds, includesEvents, includesLogs, showingSaved, omittedKinds,
+  anchorUtc, period, timeZone, onRevealItem, onFilterEntity, onSetAnchor,
 }: Props) {
   const headingId = useId()
   const first = highlights.first_signal ?? null
@@ -319,111 +322,129 @@ export function TimelineHighlights({
   const showLogPatterns = includesLogs || highlights.log_patterns_backfill_pending || highlights.new_log_patterns !== null
   const showGrouped = patterns.length > 0 || includesEvents || showLogPatterns
   if (!showGrouped && !first && top.length === 0 && fresh.length === 0 && omitted.length === 0) return null
+  const patternTotal = highlights.detected_patterns_total
+  const logPatternsEvaluated = !highlights.log_patterns_backfill_pending && highlights.new_log_patterns !== null
+  const summary = [
+    (patternTotal > 0 || (includesEvents && omitted.length === 0 && !showingSaved)) && `障害パターン ${patternTotal} 件`,
+    showingSaved && includesEvents && patternTotal === 0 && omitted.length === 0 && '障害パターンの検知記録なし',
+    omitted.length > 0 && `障害パターン ${omitted.length} 種類の判定を省略`,
+    (includesEvents || fresh.length > 0) && `初出イベント ${fresh.length} 種類`,
+    logPatternsEvaluated && `初出ログ ${highlights.new_log_patterns_total} 種類`,
+    showLogPatterns && !logPatternsEvaluated && '初出ログは未判定',
+    (highlights.log_patterns_warming_up_total > 0 || highlights.new_log_patterns_out_of_retention) && '初出ログの判定範囲に制限あり',
+    highlights.config_changes_total > 0 && `構成変更 ${highlights.config_changes_total} 件`,
+    omittedKinds.length > 0 && `一覧の${omittedKinds.join('・')}を省略`,
+  ].filter(Boolean).join('・')
 
   return (
-    <section className="timeline-highlights" aria-label="ハイライト">
-      <h3 className="timeline-section-title">ハイライト</h3>
-      <div className="timeline-highlights__grid">
-        {first ? (
-          <div className="timeline-highlights__card">
-            <h4>最初の兆候</h4>
-            <p>
-              {formatIsoInTimeZone(first.timestamp_utc, timeZone)}{' '}
-              <span className={LEVEL_BADGE_CLASS[first.level]}>{LEVEL_LABELS[first.level]}</span>{' '}
-              <span className="timeline-highlights__kind">{KIND_LABELS[first.kind]}</span>
-            </p>
-            {listedIds.has(first.id) ? (
-              <button type="button" className="btn btn--gray timeline-highlights__link" onClick={() => onRevealItem(first.id)}>
-                {firstSignalLabel(first)}
-              </button>
-            ) : (
-              <>
-                <p>{firstSignalLabel(first)}</p>
-                <p className="hint">この出来事は表示件数の上限により一覧に含まれていません。</p>
-              </>
-            )}
-          </div>
-        ) : null}
-        {top.length > 0 ? (
-          <div className="timeline-highlights__card">
-            <h4>影響の大きい対象</h4>
-            <ul>
-              {top.map((e) => (
-                <li key={JSON.stringify([e.vcenter_id, e.entity_name, e.entity_moid])}>
-                  <button
-                    type="button"
-                    className="btn btn--gray timeline-highlights__link"
-                    onClick={() => onFilterEntity(e.entity_name, e.vcenter_id, e.vcenter_id ? e.entity_moid : undefined)}
-                  >
-                    {e.entity_name}
-                  </button>{' '}
-                  <span className="timeline-highlights__meta">
-                    {e.vcenter_name ? `${e.vcenter_name}・` : ''}
-                    {e.item_count} 件・最初 {formatIsoInTimeZone(e.first_seen_utc, timeZone)}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : null}
-        {fresh.length > 0 ? (
-          <div className="timeline-highlights__card">
-            <h4>初めて出たイベント種別</h4>
-            <ul>
-              {fresh.map((t) => (
-                <li key={t.event_type}>
-                  <span className="timeline-highlights__type">{t.event_type}</span>{' '}
-                  <span className="timeline-highlights__meta">
-                    {t.count} 件・最大スコア {t.max_score}・最初 {formatIsoInTimeZone(t.first_seen_utc, timeZone)}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : null}
-      </div>
-      {showGrouped && (
+    <details className="timeline-disclosure timeline-highlights">
+      <summary>
+        <strong>調査の手掛かり</strong>{' '}
+        {summary && <span className="timeline-disclosure__note">{summary}</span>}
+      </summary>
+      <section aria-label="ハイライト">
         <div className="timeline-highlights__grid">
-          {patterns.length > 0 ? (
-            <section className="timeline-highlights__card timeline-highlights__grouped" aria-labelledby={headingId}>
-              <h4 id={headingId}>検知した障害パターン</h4>
+          {first ? (
+            <div className="timeline-highlights__card">
+              <h4>最初の兆候</h4>
+              <p>
+                {formatIsoInTimeZone(first.timestamp_utc, timeZone)}{' '}
+                <span className={LEVEL_BADGE_CLASS[first.level]}>{LEVEL_LABELS[first.level]}</span>{' '}
+                <span className="timeline-highlights__kind">{KIND_LABELS[first.kind]}</span>
+              </p>
+              {listedIds.has(first.id) ? (
+                <button type="button" className="btn btn--gray timeline-highlights__link" onClick={() => onRevealItem(first.id)}>
+                  {firstSignalLabel(first)}
+                </button>
+              ) : (
+                <>
+                  <p>{firstSignalLabel(first)}</p>
+                  <p className="hint">この出来事は表示件数の上限により一覧に含まれていません。</p>
+                </>
+              )}
+            </div>
+          ) : null}
+          {top.length > 0 ? (
+            <div className="timeline-highlights__card">
+              <h4>影響の大きい対象</h4>
               <ul>
-                {patterns.map((pattern) => (
-                  <DetectedPatternItem
-                    key={JSON.stringify([
-                      pattern.pattern_id, pattern.vcenter_id, pattern.entity_moid, pattern.first_utc,
-                      pattern.event_ids[0] ?? pattern.last_utc,
-                    ])}
-                    pattern={pattern}
-                    timeZone={timeZone}
-                    onSetAnchor={onSetAnchor}
-                  />
+                {top.map((e) => (
+                  <li key={JSON.stringify([e.vcenter_id, e.entity_name, e.entity_moid])}>
+                    <button
+                      type="button"
+                      className="btn btn--gray timeline-highlights__link"
+                      onClick={() => onFilterEntity(e.entity_name, e.vcenter_id, e.vcenter_id ? e.entity_moid : undefined)}
+                    >
+                      {e.entity_name}
+                    </button>{' '}
+                    <span className="timeline-highlights__meta">
+                      {e.vcenter_name ? `${e.vcenter_name}・` : ''}
+                      {e.item_count} 件・最初 {formatIsoInTimeZone(e.first_seen_utc, timeZone)}
+                    </span>
+                  </li>
                 ))}
               </ul>
-              {remaining > 0 ? <p className="hint">ほかに {remaining} 件</p> : null}
-            </section>
+            </div>
           ) : null}
-          {includesEvents ? (
-            <ConfigChangesCard
-              highlights={highlights}
-              anchorUtc={anchorUtc}
-              listedIds={listedIds}
-              timeZone={timeZone}
-              onRevealItem={onRevealItem}
-              onFilterEntity={onFilterEntity}
-              onSetAnchor={onSetAnchor}
-            />
+          {fresh.length > 0 ? (
+            <div className="timeline-highlights__card">
+              <h4>初めて出たイベント種別</h4>
+              <ul>
+                {fresh.map((t) => (
+                  <li key={t.event_type}>
+                    <span className="timeline-highlights__type">{t.event_type}</span>{' '}
+                    <span className="timeline-highlights__meta">
+                      {t.count} 件・最大スコア {t.max_score}・最初 {formatIsoInTimeZone(t.first_seen_utc, timeZone)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
           ) : null}
-          {showLogPatterns && (
-            <NewLogPatternsCard highlights={highlights} period={period} timeZone={timeZone} onSetAnchor={onSetAnchor} />
-          )}
         </div>
-      )}
-      {omitted.length > 0 ? (
-        <p className="hint timeline-highlights__omitted" role="note">
-          件数が多すぎるため判定しなかったパターンがあります（{omitted.map((id) => patternTitles.get(id) ?? id).join('、')}）。
-        </p>
-      ) : null}
-    </section>
+        {showGrouped && (
+          <div className="timeline-highlights__grid">
+            {patterns.length > 0 ? (
+              <section className="timeline-highlights__card timeline-highlights__grouped" aria-labelledby={headingId}>
+                <h4 id={headingId}>検知した障害パターン</h4>
+                <ul>
+                  {patterns.map((pattern) => (
+                    <DetectedPatternItem
+                      key={JSON.stringify([
+                        pattern.pattern_id, pattern.vcenter_id, pattern.entity_moid, pattern.first_utc,
+                        pattern.event_ids[0] ?? pattern.last_utc,
+                      ])}
+                      pattern={pattern}
+                      timeZone={timeZone}
+                      onSetAnchor={onSetAnchor}
+                    />
+                  ))}
+                </ul>
+                {remaining > 0 ? <p className="hint">ほかに {remaining} 件</p> : null}
+              </section>
+            ) : null}
+            {includesEvents ? (
+              <ConfigChangesCard
+                highlights={highlights}
+                anchorUtc={anchorUtc}
+                listedIds={listedIds}
+                timeZone={timeZone}
+                onRevealItem={onRevealItem}
+                onFilterEntity={onFilterEntity}
+                onSetAnchor={onSetAnchor}
+              />
+            ) : null}
+            {showLogPatterns && (
+              <NewLogPatternsCard highlights={highlights} period={period} timeZone={timeZone} onSetAnchor={onSetAnchor} />
+            )}
+          </div>
+        )}
+        {omitted.length > 0 ? (
+          <p className="hint timeline-highlights__omitted" role="note">
+            件数が多すぎるため判定しなかったパターンがあります（{omitted.map((id) => patternTitles.get(id) ?? id).join('、')}）。
+          </p>
+        ) : null}
+      </section>
+    </details>
   )
 }

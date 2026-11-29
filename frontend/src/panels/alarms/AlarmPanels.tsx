@@ -1,7 +1,7 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { z } from 'zod'
 import { apiGet, ApiError } from '../../api'
-import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
+import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
 import { useTimeZone } from '../../datetime/useTimeZone'
 import { useIntervalWhenEnabled } from '../../hooks/useIntervalWhenEnabled'
 import { AutoRefreshPreferencesContext } from '../../preferences/autoRefreshPreferencesContext'
@@ -183,6 +183,20 @@ export function CurrentAlarms({ vcenterId, entityMoid, active, refreshRevision =
   const pageCurrent = pageIdentity?.path === path && pageIdentity.data === data
   const visibleExtra = pageCurrent ? extra : []
   const visibleCursor = pageCurrent ? cursor : null
+  const sources = data?.vcenters ?? []
+  const enabledSources = sources.filter(({ status }) => status !== 'disabled')
+  const currentSources = sources.filter(({ status }) => status === 'ready')
+  const alarmCounts = currentSources.length > 0
+    ? `重大 ${currentSources.reduce((sum, source) => sum + (source.red_count ?? 0), 0)} 件・警告 ${currentSources.reduce((sum, source) => sum + (source.yellow_count ?? 0), 0)} 件`
+    : '現在の件数を取得できません'
+  const lastSuccess = enabledSources.reduce<string | null>((latest, { last_success_at: at }) =>
+    at && (!latest || parseApiUtcInstantMs(at) > parseApiUtcInstantMs(latest)) ? at : latest, null)
+  const acquisitionLabel = enabledSources.length > 1 ? '最終取得（最新）' : '最終取得'
+  const summary = error ? '取得失敗' : !data ? '読み込み中…' : [
+    sources.length > 0 && enabledSources.length === 0 ? '収集無効' : alarmCounts,
+    currentSources.length > 0 && currentSources.length < enabledSources.length ? '一部のみ取得' : null,
+    lastSuccess ? `${acquisitionLabel} ${formatIsoInTimeZone(lastSuccess, timeZone)}` : null,
+  ].filter(Boolean).join('・')
 
   const loadMore = async () => {
     if (!visibleCursor || !path || request.current) return
@@ -209,54 +223,58 @@ export function CurrentAlarms({ vcenterId, entityMoid, active, refreshRevision =
   }
 
   return (
-    <section aria-label="現在のアラーム">
-      <h3>現在のアラーム</h3>
-      <p className="hint">{visibilityNote}</p>
-      <p className="hint">表示期間に関係なく現在の状態を表示します。対象は直接指定された MOID に限ります。</p>
-      {loading && <p>読み込み中…</p>}
-      {error && <p>アラームを取得できませんでした。</p>}
-      {data && (
-        <>
-          <Sources sources={data.vcenters} />
-          {data.items.length + visibleExtra.length === 0 ? (
-            <p>現在表示できるアラームはありません。取得状態を確認してください。</p>
-          ) : (
-            <div className="table-scroll">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>vCenter（接続元）</th><th>状態</th><th>重要度</th>
-                    <th>アラーム</th><th>対象</th><th>発生時刻</th><th>確認</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {[...data.items, ...visibleExtra].map((item) => {
-                    const source = data.vcenters.find((s) => s.vcenter_id === item.vcenter_id)
-                    const previous = source?.status === 'stale' || source?.status === 'failed'
-                    return (
-                      <tr key={`${item.vcenter_id}:${item.alarm_key}:${item.entity_moid}`}>
-                        <td>{source?.vcenter_name ?? item.vcenter_id}</td>
-                        <td>{previous ? '前回値' : source?.status === 'ready' ? '現在' : '不明'}</td>
-                        <td>{item.severity === 'red' ? '重大' : '警告'}</td>
-                        <td>{item.alarm_name ?? item.alarm_moid}</td>
-                        <td>{item.entity_name ?? item.entity_moid} ({item.entity_type}, {item.entity_moid})</td>
-                        <td>{formatIsoInTimeZone(item.triggered_at, timeZone)}</td>
-                        <td>{item.acknowledged === null ? '不明' : item.acknowledged ? '確認済み' : '未確認'}</td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-          {pageCurrent && moreError && <p>続きを取得できませんでした。</p>}
-          {visibleCursor && (
-            <button className="btn btn--gray" type="button" disabled={moreLoading} onClick={() => void loadMore()}>
-              続きを表示
-            </button>
-          )}
-        </>
-      )}
-    </section>
+    <details className="timeline-disclosure timeline-current-alarms">
+      <summary>
+        <strong>現在のアラーム</strong>{' '}
+        <span className="timeline-disclosure__note">{summary}</span>
+      </summary>
+      <section aria-label="現在のアラーム">
+        <p className="hint">{visibilityNote}</p>
+        <p className="hint">表示期間に関係なく現在の状態を表示します。対象は直接指定された MOID に限ります。</p>
+        {error && <p>アラームを取得できませんでした。</p>}
+        {data && (
+          <>
+            <Sources sources={data.vcenters} />
+            {data.items.length + visibleExtra.length === 0 ? (
+              <p>現在表示できるアラームはありません。取得状態を確認してください。</p>
+            ) : (
+              <div className="table-scroll">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>vCenter（接続元）</th><th>状態</th><th>重要度</th>
+                      <th>アラーム</th><th>対象</th><th>発生時刻</th><th>確認</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {[...data.items, ...visibleExtra].map((item) => {
+                      const source = data.vcenters.find((s) => s.vcenter_id === item.vcenter_id)
+                      const previous = source?.status === 'stale' || source?.status === 'failed'
+                      return (
+                        <tr key={`${item.vcenter_id}:${item.alarm_key}:${item.entity_moid}`}>
+                          <td>{source?.vcenter_name ?? item.vcenter_id}</td>
+                          <td>{previous ? '前回値' : source?.status === 'ready' ? '現在' : '不明'}</td>
+                          <td>{item.severity === 'red' ? '重大' : '警告'}</td>
+                          <td>{item.alarm_name ?? item.alarm_moid}</td>
+                          <td>{item.entity_name ?? item.entity_moid} ({item.entity_type}, {item.entity_moid})</td>
+                          <td>{formatIsoInTimeZone(item.triggered_at, timeZone)}</td>
+                          <td>{item.acknowledged === null ? '不明' : item.acknowledged ? '確認済み' : '未確認'}</td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {pageCurrent && moreError && <p>続きを取得できませんでした。</p>}
+            {visibleCursor && (
+              <button className="btn btn--gray" type="button" disabled={moreLoading} onClick={() => void loadMore()}>
+                続きを表示
+              </button>
+            )}
+          </>
+        )}
+      </section>
+    </details>
   )
 }

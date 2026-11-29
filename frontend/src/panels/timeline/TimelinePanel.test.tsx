@@ -1103,12 +1103,38 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(harness.calls[1].body.anchor).toBe('2026-03-22T00:30:00.000Z')
     expect(window.location.hash).toContain('anchor=2026-03-22T00%3A30%3A00.000Z')
     expect(screen.getByText('◆ 起点に最も近い')).toBeInTheDocument()
+    const overview = screen.getByRole('region', { name: '件数の俯瞰' })
+    expect(overview.compareDocumentPosition(screen.getByRole('region', { name: '時系列リスト' }))
+      & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '起点の前後 1 時間' }))
     await answer(2, populated({ anchor_utc: '2026-03-22T00:30:00Z' }))
     expect(harness.calls[2].body).toMatchObject({ from: '2026-03-21T23:30:00.000Z', to: '2026-03-22T01:30:00.000Z' })
-    fireEvent.click(screen.getByRole('button', { name: '起点を解除' }))
+    const clearAnchor = screen.getByRole('button', { name: '起点を解除' })
+    clearAnchor.focus()
+    fireEvent.click(clearAnchor)
     await answer(3)
     expect(harness.calls[3].body.anchor).toBeUndefined()
+    expect(screen.getByRole('status', { name: 'タイムラインの読み込み' })).toHaveFocus()
+  })
+
+  it.each([false, true])('起点付きの URL から開いたときだけ時系列を先に配置する（起点あり: %s）', async (anchored) => {
+    const anchor = anchored ? '2026-03-22T00:28:00Z' : null
+    const anchorParam = anchor ? `&anchor=${anchor}` : ''
+    window.history.replaceState(null, '', `/#/timeline?from=2026-03-22T00:00:00Z&to=2026-03-22T01:00:00Z${anchorParam}`)
+    setup()
+    renderTimeline()
+    await answer(0, populated({ anchor_utc: anchor }))
+
+    const items = await screen.findByRole('region', { name: '時系列リスト' })
+    const overview = screen.getByRole('region', { name: '件数の俯瞰' })
+    const [first, second] = anchored ? [items, overview] : [overview, items]
+    expect(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    if (anchored) {
+      fireEvent.click(screen.getByRole('button', { name: '起点付近へ移動' }))
+      const nearest = await rowButton(/CPU 高負荷: 発火/)
+      expect(nearest).toHaveFocus()
+      expect(nearest).toHaveAttribute('aria-expanded', 'true')
+    }
   })
 
   it('検知が無いと「検知した障害パターン」の欄を出さない', async () => {
@@ -1119,6 +1145,24 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     }))
     const highlights = await screen.findByRole('region', { name: 'ハイライト' })
     expect(within(highlights).queryByRole('heading', { name: '検知した障害パターン' })).not.toBeInTheDocument()
+  })
+
+  it('調査の手掛かりの要約で 0 件と判定や表示の省略を区別する', async () => {
+    setup()
+    renderTimeline()
+    await answer(0, populated({ highlights: { ...populated().highlights, new_log_patterns: [] } }))
+    const summary = (await screen.findByText('調査の手掛かり')).closest('summary')
+    expect(summary).toHaveTextContent('障害パターン 0 件')
+    expect(summary).toHaveTextContent('初出ログ 0 種類')
+    fireEvent.click(screen.getByRole('button', { name: '更新' }))
+    await answer(1, populated({
+      highlights: { ...populated().highlights, omitted_patterns: ['sample-pattern'], new_log_patterns: null },
+      omitted_sources: [{ source: 'log', reason: 'row_limit' }],
+    }))
+    expect(summary).not.toHaveTextContent('障害パターン 0 件')
+    expect(summary).toHaveTextContent('障害パターン 1 種類の判定を省略')
+    expect(summary).toHaveTextContent('初出ログは未判定')
+    expect(summary).toHaveTextContent('一覧のログを省略')
   })
 
   it('検知があると既存の 3 つのハイライトと並んで表示し、省いたパターンがなければ定義を取得しない', async () => {
@@ -1149,6 +1193,9 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       detected_patterns: [{ ...DETECTED_PATTERN, level, entity_name }], detected_patterns_total: 1,
     } }))
     const patterns = await screen.findByRole('region', { name: '検知した障害パターン' })
+    const clues = patterns.closest('details')!
+    expect(clues).not.toHaveAttribute('open')
+    fireEvent.click(screen.getByText('調査の手掛かり'))
     const card = within(patterns)
     expect(card.getByText(DETECTED_PATTERN.title)).toBeInTheDocument()
     expect(card.getByText(levelLabel)).toBeInTheDocument()
@@ -1182,6 +1229,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       ],
       detected_patterns_total: 5,
     } }))
+    fireEvent.click(await screen.findByText('調査の手掛かり'))
     const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
     const time = formatIsoInTimeZone(pdl.first_utc, 'UTC')
     for (const text of ['デバイス naa.a01', 'デバイス naa.b02',
@@ -1547,8 +1595,8 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(within(marked).getByText('構成変更')).toBeVisible()
       expect(marked).toHaveAccessibleName(/構成変更/)
       expect(await rowButton(/UserLoginSessionEvent/)).not.toHaveAccessibleName(/構成変更/)
-      const list = within(screen.getByRole('region', { name: '時系列リスト' }))
-      expect(list.getByRole('note')).toHaveTextContent('構成変更の行は、期間の終わりに近い 1 件だけを一覧に出しています')
+      const notices = within(screen.getByRole('region', { name: '表示結果の注記' }))
+      expect(notices.getByRole('note')).toHaveTextContent('構成変更の行は、期間の終わりに近い 1 件だけを一覧に出しています')
     })
 
     it('通常枠と構成変更枠の両方が上限を超えた場合は、別々の件数で注記を出す', async () => {
@@ -1562,8 +1610,8 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         config_change_items_shown: 1,
         config_change_items_truncated: true,
       }))
-      const list = within(screen.getByRole('region', { name: '時系列リスト' }))
-      const notes = list.getAllByRole('note')
+      const notices = within(screen.getByRole('region', { name: '表示結果の注記' }))
+      const notes = notices.getAllByRole('note')
       expect(notes).toHaveLength(2)
       expect(notes[0]).toHaveTextContent('500 件中 2 件を表示しています。期間や対象を絞ってください')
       expect(notes[1]).toHaveTextContent('構成変更の行は、起点に近い 1 件だけを一覧に出しています')
@@ -2006,10 +2054,11 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       if (mocks.impact) harness.extra.set('/api/inventory/impact?', mocks.impact)
       if (mocks.configDiffs) harness.extra.set('/api/inventory/config-diffs?', mocks.configDiffs)
       harness.extra.set(`/api/incident-timeline/snapshots/manual/${SNAPSHOT_ID}`, () => jsonResponse(detail))
-      renderTimeline()
+      const view = renderTimeline()
       await answer(0, emptyViewResponse())
       fireEvent.click(screen.getByRole('button', { name: /スナップショット/ }))
       fireEvent.click(await screen.findByRole('button', { name: '結果つきメモ' }))
+      return view
     }
 
     it('保存した結果を持つスナップショットだけ追加できる', async () => {
@@ -2021,6 +2070,32 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       const conditionsOnly = screen.getByRole('button', { name: '条件のみ' }).closest('li')!
       expect(within(saved).getByRole('button', { name: 'インシデントに追加' })).toBeVisible()
       expect(within(conditionsOnly).queryByRole('button', { name: 'インシデントに追加' })).toBeNull()
+    })
+
+    it('同じ調査条件の URL に履歴で戻ると保存時点の表示から通常表示に戻る', async () => {
+      await openSnapshot(listItem(), detailOf())
+      const banner = await screen.findByRole('note', { name: '保存時点の内容' })
+      expect(banner).toHaveFocus()
+      act(() => { window.dispatchEvent(new PopStateEvent('popstate')) })
+      await answer(1, emptyViewResponse())
+      expect(screen.queryByRole('note', { name: '保存時点の内容' })).not.toBeInTheDocument()
+      expect(harness.calls[1].body).toMatchObject({ entity: 'esx01', vcenter_id: VC })
+    })
+
+    it('保存結果を表示中にタブを往復しても、保存情報へフォーカスを戻さない', async () => {
+      const { rerender } = await openSnapshot(listItem(), detailOf())
+      const row = await rowButton(/VmPoweredOffEvent/)
+      row.focus()
+      for (const active of [false, true]) {
+        rerender(
+          <ThemeProvider>
+            <TimeZoneProvider>
+              <TimelinePanel onError={onError} active={active} />
+            </TimeZoneProvider>
+          </ThemeProvider>,
+        )
+      }
+      expect(row).toHaveFocus()
     })
 
     it('保存した結果を表示中は、表示タイムゾーンを付けて保存結果の ZIP を GET する', async () => {
@@ -2256,6 +2331,10 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(harness.calls[1].body).not.toHaveProperty('entity')
       expect(window.location.hash).not.toContain('entity_moid')
       expect(screen.queryByRole('note', { name: '保存時点の内容' })).not.toBeInTheDocument()
+      expect(screen.getByRole('note', { name: '読み込みの注記' })).toHaveTextContent('保存した条件で現在のデータを集計')
+      fireEvent.click(screen.getByRole('button', { name: '更新' }))
+      await answer(2, emptyViewResponse())
+      expect(screen.queryByRole('note', { name: '読み込みの注記' })).not.toBeInTheDocument()
     })
 
     it.each(['host-20', undefined])('結果の無い旧データは保存済みの moid（%s）を使って再集計する', async (entity_moid) => {

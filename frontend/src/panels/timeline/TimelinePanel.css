@@ -163,6 +163,40 @@
   opacity: 0.55;
 }
 
+.timeline-jump-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-2);
+  margin: var(--spacing-3) 0;
+}
+
+.timeline-disclosure {
+  margin: var(--spacing-3) 0;
+}
+
+.timeline-disclosure > summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.timeline-disclosure__note {
+  margin-inline-start: var(--spacing-2);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-footnote);
+}
+
+.timeline-target-sections__note {
+  grid-column: 1 / -1;
+}
+
+.timeline-records {
+  margin-top: var(--spacing-4);
+}
+
+.timeline-panel [tabindex="-1"] {
+  scroll-margin-top: 4rem;
+}
+
 /* ---- 件数の俯瞰 ---- */
 .timeline-overview__chart {
   width: 100%;

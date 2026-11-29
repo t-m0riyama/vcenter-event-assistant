@@ -49,6 +49,7 @@ import { toErrorMessage } from '../utils/errors'
 export const TIMELINE_SORT_ORDER_STORAGE_KEY = 'vea.timeline.sort_order'
 /** 対象の検索欄の入力が止まってから API を呼ぶまでの待ち時間（ミリ秒）。 */
 export const TIMELINE_ENTITY_DEBOUNCE_MS = 400
+const SNAPSHOT_REAGGREGATED_NOTICE = 'このスナップショットには保存結果がないため、保存した条件で現在のデータを集計します。'
 
 /** `invalid` は期間・URL などの入力の誤り、`busy` は混み合い（503）、`rate_limited` は 429、`error` はそれ以外。 */
 export type TimelineLoadError = {
@@ -119,6 +120,7 @@ export function useTimelineViewController(
   const [conditions, setConditionsRaw] = useState<TimelineConditions>(
     () => initial?.conditions ?? DEFAULT_TIMELINE_CONDITIONS,
   )
+  const [entryHasAnchor, setEntryHasAnchor] = useState(() => conditions.anchor !== null)
   /** URL の条件が読めなかった理由。あるあいだは読み込まず、URL も書き換えない（条件を変えると消える）。 */
   const [urlIssue, setUrlIssue] = useState<string | null>(() => initial?.issue ?? null)
   const [entityDraft, setEntityDraft] = useState({ value: conditions.entity, edited: false })
@@ -135,12 +137,14 @@ export function useTimelineViewController(
   const [loadedRequest, setLoadedRequest] = useState<IncidentTimelineViewRequest | null>(null)
   /** 保存済みスナップショットの結果を表示中なら、その内容。あいだは自動の読み込みを止める。 */
   const [savedView, setSavedView] = useState<SavedViewState | null>(null)
-  /** 保存済みの結果を読めず再集計に落ちたときの注記。条件の変更・再集計・URL の変更で消える。 */
+  /** スナップショットから再集計した経緯。条件の変更・再集計・URL の変更で消える。 */
   const [notice, setNotice] = useState<string | null>(null)
   /** 利用者が条件を決め直した回数。詳細の取得中に条件が変わったかを見分け、古い結果で上書きしないために使う。 */
   const intentRef = useRef(0)
   const savedViewActiveRef = useRef(false)
   savedViewActiveRef.current = savedView !== null
+  const snapshotNoticeRef = useRef(notice)
+  snapshotNoticeRef.current = notice
   const [settledLoad, setSettledLoad] = useState<{
     key: string
     outcome: 'ready' | 'unprocessable' | 'failed'
@@ -284,7 +288,7 @@ export function useTimelineViewController(
   }, [])
 
   /** URL の条件を取り込む。条件が変わったら true。 */
-  const adoptFromLocation = useCallback((): boolean => {
+  const adoptFromLocation = useCallback((fromNavigation = false): boolean => {
     if (!isTimelineHash()) return false
     const incoming = readTimelineHash()
     if (!incoming) {
@@ -292,10 +296,12 @@ export function useTimelineViewController(
       if (!urlIssueRef.current) writeHash(conditionsRef.current)
       return false
     }
-    if (
+    const sameConditions =
       buildTimelineHash(incoming.conditions) === buildTimelineHash(conditionsRef.current) &&
       incoming.issue === urlIssueRef.current
-    ) {
+    if (sameConditions && !fromNavigation) return false
+    setEntryHasAnchor(incoming.conditions.anchor !== null)
+    if (sameConditions && !savedViewActiveRef.current && !snapshotNoticeRef.current) {
       return false
     }
     intentRef.current += 1
@@ -321,11 +327,14 @@ export function useTimelineViewController(
       lastHashWrite.current = null
       // happy-dom は replaceState でも hashchange を送るので、書き戻しの通知は取り込まない。
       if (previousWrite && previousWrite.oldURL === event.oldURL && previousWrite.newURL === event.newURL) return
-      adoptFromLocation()
+      adoptFromLocation(true)
     }
     // ブラウザの履歴移動では hashchange より先に popstate が届く。
     // 記録を消して、利用者が移動した先を自分の書き戻しと誤認しない。
-    const onPopState = () => { lastHashWrite.current = null }
+    const onPopState = () => {
+      lastHashWrite.current = null
+      adoptFromLocation(true)
+    }
     window.addEventListener('hashchange', onHashChange)
     window.addEventListener('popstate', onPopState)
     return () => {
@@ -538,6 +547,7 @@ export function useTimelineViewController(
   const refresh = useCallback(() => {
     // 保存済みの結果の表示中は「更新」で現在のデータに入れ替えない（再集計は専用の操作）
     if (savedViewActiveRef.current) return
+    setNotice(null)
     setReloadNonce((n) => n + 1)
   }, [])
 
@@ -547,6 +557,7 @@ export function useTimelineViewController(
       setEntityDraft({ value: '', edited: false })
       setRangeHistory([])
       setRangeInputError(null)
+      setEntryHasAnchor(false)
       setConditions((c) => ({
         ...c,
         range: { mode: 'fixed', from: range.from, to: range.to },
@@ -555,6 +566,8 @@ export function useTimelineViewController(
         entityMoid: null,
         anchor: null,
       }))
+      setNotice(SNAPSHOT_REAGGREGATED_NOTICE)
+      setReloadNonce((n) => n + 1)
     },
     [setConditions],
   )
@@ -579,6 +592,7 @@ export function useTimelineViewController(
       setRangeHistory([])
       setRangeInputError(null)
       setUrlIssue(null)
+      setEntryHasAnchor(conditions.anchor !== null)
       setConditionsRaw(conditions)
       if (conditions.range.mode !== 'fixed') return
       const range = { from: conditions.range.from, to: conditions.range.to }
@@ -600,9 +614,10 @@ export function useTimelineViewController(
       setEntityDraft({ value: conditions.entity, edited: false })
       setRangeHistory([])
       setRangeInputError(null)
+      setEntryHasAnchor(conditions.anchor !== null)
       setConditions(() => conditions)
-      // setConditions は注記を消すので、あとから入れる
-      if (options.notice) setNotice(options.notice)
+      setNotice(options.notice ?? SNAPSHOT_REAGGREGATED_NOTICE)
+      setReloadNonce((n) => n + 1)
     },
     [setConditions],
   )
@@ -623,6 +638,7 @@ export function useTimelineViewController(
 
   return {
     notice,
+    entryHasAnchor,
     getIntent,
     savedView,
     showSavedResult,

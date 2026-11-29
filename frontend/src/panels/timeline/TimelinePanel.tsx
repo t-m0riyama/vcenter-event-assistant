@@ -1,7 +1,7 @@
 import './TimelinePanel.css'
 import { CurrentAlarms } from '../alarms/AlarmPanels'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { apiGet } from '../../api'
 import type { IncidentTimelineManualSnapshotListItem } from '../../api/schemas'
@@ -33,9 +33,13 @@ import {
   sortTimelineItems,
 } from './timelineModel'
 
+function goTo(target: HTMLElement | null) {
+  target?.focus({ preventScroll: true })
+  target?.scrollIntoView?.({ block: 'start' })
+}
+
 /**
  * タイムライン: 開くと自動で読み込み、期間・対象・種別の条件を URL に持つ。
- * 条件バー → 件数の俯瞰 → ハイライト → 影響範囲と構成の差分（対象を moid で絞ったとき） → 時系列リスト → スナップショット（折りたたみ）の順に並ぶ。
  */
 export function TimelinePanel({
   onError,
@@ -87,6 +91,55 @@ export function TimelinePanel({
   const [patternTitles, setPatternTitles] = useState<ReadonlyMap<string, string>>(() => new Map())
   const requestedPatternTitles = useRef(false)
   const exportActivity = useTimelineExportActivity()
+  const recordsId = useId()
+  const snapshotBanner = useRef<HTMLElement>(null)
+  const focusedSnapshot = useRef<typeof c.savedView | string>(null)
+  const itemsHeading = useRef<HTMLHeadingElement>(null)
+  const overviewSection = useRef<HTMLDivElement>(null)
+  const targetSection = useRef<HTMLDivElement>(null)
+  const recordsHeading = useRef<HTMLHeadingElement>(null)
+  const navigationRef = useRef<HTMLDivElement>(null)
+  const conditionsRef = useRef<HTMLDivElement>(null)
+  const statusRef = useRef<HTMLParagraphElement>(null)
+  const resultsRef = useRef<HTMLDivElement>(null)
+  const focusedControl = useRef<{ target: Element; inResults: boolean } | null>(null)
+
+  useEffect(() => {
+    if (!active) return
+    const rememberFocus = (event: FocusEvent) => {
+      const target = event.target
+      focusedControl.current = target instanceof Element && [
+        snapshotBanner.current, conditionsRef.current, navigationRef.current, resultsRef.current,
+      ].some((section) => section?.contains(target))
+        ? { target, inResults: resultsRef.current?.contains(target) ?? false }
+        : null
+    }
+    document.addEventListener('focusin', rememberFocus)
+    return () => {
+      document.removeEventListener('focusin', rememberFocus)
+      focusedControl.current = null
+    }
+  }, [active])
+
+  useLayoutEffect(() => {
+    const control = focusedControl.current
+    if (!active || !control || control.target.isConnected || document.activeElement !== document.body) return
+    focusedControl.current = null
+    const fallback = control.inResults
+      ? itemsHeading.current ?? statusRef.current
+      : statusRef.current
+    fallback?.focus({ preventScroll: true })
+  })
+
+  useEffect(() => {
+    const snapshot = c.savedView ?? c.notice
+    if (!active || focusedSnapshot.current === snapshot) return
+    focusedSnapshot.current = snapshot
+    if (snapshot) goTo(snapshotBanner.current)
+  }, [active, c.savedView, c.notice])
+  const setSnapshotBanner = useCallback((element: HTMLElement | null) => {
+    snapshotBanner.current = element
+  }, [])
 
   const { data } = c
   const exportSource = c.savedView
@@ -143,7 +196,8 @@ export function TimelinePanel({
   }, [])
 
   // 種別を省いたときは、「N 件の出来事」が省いた種別を含まないことを添える（ライブ領域でも読み上げる）
-  const omittedNote = data && data.omitted_sources.length > 0 ? `（${omittedKindLabels(data.omitted_sources).join('・')}は省いています）` : ''
+  const omittedKinds = omittedKindLabels(data?.omitted_sources ?? [])
+  const omittedNote = omittedKinds.length > 0 ? `（${omittedKinds.join('・')}は省いています）` : ''
   const shownItemCount = data ? data.items.length - data.config_change_items_shown : 0
   const statusText = c.loading
     ? '読み込み中…'
@@ -153,27 +207,86 @@ export function TimelinePanel({
         : `${shownItemCount} 件の出来事を表示しています${omittedNote}。`
       : ''
 
+
+  const overview = data && (
+    <div key="overview" ref={overviewSection} tabIndex={-1}>
+      {c.canUndoZoom ? (
+        <p>
+          <button type="button" className="btn btn--gray" onClick={c.undoZoom}>
+            絞り込み前の期間に戻す
+          </button>
+        </p>
+      ) : null}
+      <TimelineOverviewChart
+        buckets={data.overview}
+        bucketSeconds={data.bucket_seconds}
+        toUtc={data.to_utc}
+        anchorUtc={dataAnchor}
+        timeZone={c.timeZone}
+        metricOmitted={metricOmitted}
+        onSelectRange={(range) => {
+          if (validateApiRange(range) === null) c.zoomTo(range)
+        }}
+      />
+    </div>
+  )
+  const items = data && (
+    <section key="items" className="timeline-items" aria-label="時系列リスト">
+      <div className="timeline-items__head">
+        <h3 ref={itemsHeading} tabIndex={-1} className="timeline-section-title">時系列リスト</h3>
+        <label className="timeline-items__sort">
+          並び順
+          <select value={c.sortOrder} onChange={(e) => c.setSortOrder(e.target.value === 'asc' ? 'asc' : 'desc')}>
+            <option value="asc">古い順</option>
+            <option value="desc">新しい順</option>
+          </select>
+        </label>
+      </div>
+      {data.items.length === 0 ? (
+        <div className="timeline-empty">
+          {omittedMessages.length > 0 ? (
+            // 期間を広げると省かれる件数がさらに増えるので、広げるボタンは出さない
+            <p className="table-empty">この期間に、一覧へ表示できる出来事はありません。期間を短くするか、対象を絞ってください。</p>
+          ) : (
+            <>
+              <p className="table-empty">この期間に出来事はありません。</p>
+              <button type="button" className="btn btn--gray" onClick={c.widen}>
+                期間を広げる
+              </button>
+            </>
+          )}
+        </div>
+      ) : (
+        <TimelineItemList
+          items={sortedItems}
+          timeZone={c.timeZone}
+          nearestAnchorId={nearestAnchorId}
+          expandedIds={expandedIds}
+          onToggle={toggle}
+          reveal={reveal}
+          guideLoader={guideLoader}
+          onFilterEntity={c.filterByEntity}
+          onSetAnchor={c.setAnchor}
+          onOpenInMetrics={onOpenInMetrics}
+        />
+      )}
+    </section>
+  )
+
   return (
     <IncidentLinkDialogProvider active={active} className="panel timeline-panel">
-      <TimelineConditionBar c={c} onRefresh={refresh} />
-      <CurrentAlarms key={JSON.stringify([vcenterId, entityMoid, active])} vcenterId={vcenterId} entityMoid={entityMoid} active={active} refreshRevision={alarmRefreshRevision} />
-
-      <p className="timeline-status" role="status" aria-label="タイムラインの読み込み" aria-live="polite">
-        {statusText}
-      </p>
-      <TimelineExportControls activity={exportActivity} source={exportSource} timeZone={c.timeZone} />
       {c.notice ? (
-        <p className="timeline-truncated" role="note" aria-label="読み込みの注記">
+        <p ref={setSnapshotBanner} tabIndex={-1} className="timeline-truncated" role="note" aria-label="読み込みの注記">
           {c.notice}
         </p>
       ) : null}
       {c.savedView ? (
-        <div className="timeline-saved-banner" role="note" aria-label="保存時点の内容">
+        <div ref={setSnapshotBanner} tabIndex={-1} className="timeline-saved-banner" role="note" aria-label="保存時点の内容">
           <p>
             <strong>保存時点の内容を表示しています。</strong>
             保存した日時: {formatIsoInTimeZone(c.savedView.savedAt, c.timeZone)}（{c.timeZone}）。
-            現在のデータとは異なります。
           </p>
+          <p>保存した期間: {formatIsoInTimeZone(c.savedView.range.from, c.timeZone)} ～ {formatIsoInTimeZone(c.savedView.range.to, c.timeZone)}</p>
           <p className="timeline-saved-banner__hint">
             元のイベント・ログ・メトリクスが保持期間を過ぎていると、行の「イベントで開く」「ログで開く」「グラフで開く」の先は空になります。
             「この対象で絞る」「ここを起点にする」は、現在のデータでの再集計になります。
@@ -184,23 +297,36 @@ export function TimelinePanel({
           </button>
         </div>
       ) : null}
-      {onOpenInChat && c.loadedRange ? (
-        <ChatHandoffButton
-          range={c.loadedRange}
-          // 期間と同じく、表示中の結果の要求から取る（保存済みの結果の表示中は、保存した要求の条件）
-          vcenterId={c.loadedRequest ? (c.loadedRequest.vcenter_id ?? '') : c.conditions.vcenterId}
-          narrowedBy={narrowedConditions({ ...c.conditions, entity: c.entityInput })}
-          fromSavedSnapshot={c.savedView !== null}
-          onOpen={onOpenInChat}
-        />
-      ) : null}
-      {c.loadedRange ? (
+      <div ref={conditionsRef}><TimelineConditionBar c={c} onRefresh={refresh} /></div>
+      {c.loadedRange && !c.savedView ? (
         <p className="timeline-loaded-range">
-          {c.savedView ? '保存した期間' : '読み込んだ期間'}: {formatIsoInTimeZone(c.loadedRange.from, c.timeZone)} ～{' '}
+          読み込んだ期間: {formatIsoInTimeZone(c.loadedRange.from, c.timeZone)} ～{' '}
           {formatIsoInTimeZone(c.loadedRange.to, c.timeZone)}（{c.timeZone}）
         </p>
       ) : null}
 
+      <p ref={statusRef} tabIndex={-1} className="timeline-status" role="status" aria-label="タイムラインの読み込み" aria-live="polite">
+        {statusText}
+      </p>
+      {data && (data.truncated || data.config_change_items_truncated || omittedMessages.length > 0) ? (
+        <section className="timeline-notices" aria-label="表示結果の注記">
+          {data.truncated ? (
+            <p className="timeline-truncated" role="note">
+              {data.total_items} 件中 {shownItemCount} 件を表示しています。期間や対象を絞ってください
+            </p>
+          ) : null}
+          {data.config_change_items_truncated ? (
+            <p className="timeline-truncated" role="note">
+              構成変更の行は、{dataAnchor ? '起点' : '期間の終わり'}に近い {data.config_change_items_shown} 件だけを一覧に出しています
+            </p>
+          ) : null}
+          {omittedMessages.map((message) => (
+            <p key={message} className="timeline-truncated" role="note">
+              {message}
+            </p>
+          ))}
+        </section>
+      ) : null}
       {c.error ? (
         <div className="error-banner timeline-error" role="alert">
           <p>{c.error.message}</p>
@@ -212,44 +338,50 @@ export function TimelinePanel({
         </div>
       ) : null}
 
-      <div className={c.loading ? 'timeline-results timeline-results--loading' : 'timeline-results'} aria-busy={c.loading}>
+      <div ref={navigationRef} className="timeline-jump-controls" role="group" aria-label="調査箇所への移動">
         {data && (
           <>
-            {c.canUndoZoom ? (
-              <p>
-                <button type="button" className="btn btn--gray" onClick={c.undoZoom}>
-                  絞り込み前の期間に戻す
-                </button>
-              </p>
+            {dataAnchor ? (
+              <button type="button" className="btn btn--gray" onClick={() => {
+                if (nearestAnchorId && !c.loading) revealItem(nearestAnchorId)
+                else goTo(itemsHeading.current)
+              }}>
+                起点付近へ移動
+              </button>
             ) : null}
-            <TimelineOverviewChart
-              buckets={data.overview}
-              bucketSeconds={data.bucket_seconds}
-              toUtc={data.to_utc}
-              anchorUtc={dataAnchor}
-              timeZone={c.timeZone}
-              metricOmitted={metricOmitted}
-              onSelectRange={(range) => {
-                if (validateApiRange(range) === null) c.zoomTo(range)
-              }}
-            />
-            <TimelineHighlights
-              highlights={data.highlights}
-              patternTitles={patternTitles}
-              listedIds={listedIds}
-              includesEvents={resultSources.includes('event')}
-              includesLogs={resultSources.includes('log')}
-              anchorUtc={dataAnchor}
-              period={{ from: data.from_utc, to: data.to_utc }}
-              timeZone={c.timeZone}
-              onRevealItem={revealItem}
-              onFilterEntity={c.filterByEntity}
-              onSetAnchor={c.setAnchor}
-            />
+            <button type="button" className="btn btn--gray" onClick={() => goTo(itemsHeading.current)}>時系列リストを見る</button>
+            <button type="button" className="btn btn--gray" onClick={() => goTo(overviewSection.current)}>件数の俯瞰を見る</button>
           </>
         )}
         {showImpact && (
-          <div className="timeline-target-sections">
+          <button type="button" className="btn btn--gray" onClick={() => goTo(targetSection.current)}>影響範囲・構成の差分を見る</button>
+        )}
+        <button type="button" className="btn btn--gray" onClick={() => goTo(recordsHeading.current)}>調査結果へ</button>
+      </div>
+      <CurrentAlarms key={JSON.stringify([vcenterId, entityMoid, active])} vcenterId={vcenterId} entityMoid={entityMoid} active={active} refreshRevision={alarmRefreshRevision} />
+
+      <div ref={resultsRef} className={c.loading ? 'timeline-results timeline-results--loading' : 'timeline-results'} aria-busy={c.loading}>
+        {data && (
+          <TimelineHighlights
+            highlights={data.highlights}
+            patternTitles={patternTitles}
+            listedIds={listedIds}
+            includesEvents={resultSources.includes('event')}
+            includesLogs={resultSources.includes('log')}
+            showingSaved={c.savedView !== null}
+            omittedKinds={omittedKinds}
+            anchorUtc={dataAnchor}
+            period={{ from: data.from_utc, to: data.to_utc }}
+            timeZone={c.timeZone}
+            onRevealItem={revealItem}
+            onFilterEntity={c.filterByEntity}
+            onSetAnchor={c.setAnchor}
+          />
+        )}
+        {c.entryHasAnchor ? [items, overview] : [overview, items]}
+        {showImpact && (
+          <div className="timeline-target-sections" ref={targetSection} tabIndex={-1}>
+            {c.savedView && <p className="hint timeline-target-sections__note">影響範囲と構成の差分は、現在取得できる記録を参照しています。</p>}
             <TimelineImpactSection
               vcenterId={vcenterId}
               entityMoid={entityMoid}
@@ -268,77 +400,30 @@ export function TimelinePanel({
             )}
           </div>
         )}
-        {data && (
-          <section className="timeline-items" aria-label="時系列リスト">
-            <div className="timeline-items__head">
-              <h3 className="timeline-section-title">時系列リスト</h3>
-              <label className="timeline-items__sort">
-                並び順
-                <select value={c.sortOrder} onChange={(e) => c.setSortOrder(e.target.value === 'asc' ? 'asc' : 'desc')}>
-                  <option value="asc">古い順</option>
-                  <option value="desc">新しい順</option>
-                </select>
-              </label>
-            </div>
-            {data.truncated || data.config_change_items_truncated || omittedMessages.length > 0 ? (
-              <div className="timeline-notices">
-                {data.truncated ? (
-                  <p className="timeline-truncated" role="note">
-                    {data.total_items} 件中 {shownItemCount} 件を表示しています。期間や対象を絞ってください
-                  </p>
-                ) : null}
-                {data.config_change_items_truncated ? (
-                  <p className="timeline-truncated" role="note">
-                    構成変更の行は、{dataAnchor ? '起点' : '期間の終わり'}に近い {data.config_change_items_shown} 件だけを一覧に出しています
-                  </p>
-                ) : null}
-                {omittedMessages.map((message) => (
-                  <p key={message} className="timeline-truncated" role="note">
-                    {message}
-                  </p>
-                ))}
-              </div>
-            ) : null}
-            {data.items.length === 0 ? (
-              <div className="timeline-empty">
-                {omittedMessages.length > 0 ? (
-                  // 期間を広げると省かれる件数がさらに増えるので、広げるボタンは出さない
-                  <p className="table-empty">この期間に、一覧へ表示できる出来事はありません。期間を短くするか、対象を絞ってください。</p>
-                ) : (
-                  <>
-                    <p className="table-empty">この期間に出来事はありません。</p>
-                    <button type="button" className="btn btn--gray" onClick={c.widen}>
-                      期間を広げる
-                    </button>
-                  </>
-                )}
-              </div>
-            ) : (
-              <TimelineItemList
-                items={sortedItems}
-                timeZone={c.timeZone}
-                nearestAnchorId={nearestAnchorId}
-                expandedIds={expandedIds}
-                onToggle={toggle}
-                reveal={reveal}
-                guideLoader={guideLoader}
-                onFilterEntity={c.filterByEntity}
-                onSetAnchor={c.setAnchor}
-                onOpenInMetrics={onOpenInMetrics}
-              />
-            )}
-          </section>
-        )}
       </div>
 
-      <TimelineSnapshotSection
-        snapshots={snapshots}
-        exportActivity={exportActivity}
-        canSaveNow={c.loadedRequest !== null && !c.loading}
-        showingSaved={c.savedView !== null}
-        timeZone={c.timeZone}
-        onOpenSnapshotInMetrics={onOpenSnapshotInMetrics}
-      />
+      <section className="timeline-records" aria-labelledby={recordsId}>
+        <h3 id={recordsId} ref={recordsHeading} tabIndex={-1} className="timeline-section-title">調査結果</h3>
+        <TimelineExportControls activity={exportActivity} source={exportSource} timeZone={c.timeZone} />
+        {onOpenInChat && c.loadedRange ? (
+          <ChatHandoffButton
+            range={c.loadedRange}
+            // 期間と同じく、表示中の結果の要求から取る（保存済みの結果の表示中は、保存した要求の条件）
+            vcenterId={c.loadedRequest ? (c.loadedRequest.vcenter_id ?? '') : c.conditions.vcenterId}
+            narrowedBy={narrowedConditions({ ...c.conditions, entity: c.entityInput })}
+            fromSavedSnapshot={c.savedView !== null}
+            onOpen={onOpenInChat}
+          />
+        ) : null}
+        <TimelineSnapshotSection
+          snapshots={snapshots}
+          exportActivity={exportActivity}
+          canSaveNow={c.loadedRequest !== null && !c.loading}
+          showingSaved={c.savedView !== null}
+          timeZone={c.timeZone}
+          onOpenSnapshotInMetrics={onOpenSnapshotInMetrics}
+        />
+      </section>
     </IncidentLinkDialogProvider>
   )
 }

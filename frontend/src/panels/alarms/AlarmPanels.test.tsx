@@ -35,6 +35,34 @@ it('shows a healthy zero', async () => {
   expect(await screen.findByText(/正常.*重大: 0.*警告: 0/)).toBeInTheDocument()
 })
 
+it('summarizes only current alarm counts and keeps previous values in the disclosure', async () => {
+  vi.mocked(apiGet).mockResolvedValue({
+    vcenters: [source, { ...source, vcenter_id: 'source-b', vcenter_name: 'source B', status: 'ready', red_count: 0, yellow_count: 2 }],
+    items: [],
+    next_cursor: null,
+  })
+  render(wrap(<CurrentAlarms active vcenterId="" entityMoid={null} />))
+  const counts = await screen.findByText(/^重大 0 件・警告 2 件・一部のみ取得・最終取得（最新）/)
+  const details = counts.closest('details')!
+  expect(details).not.toHaveAttribute('open')
+  fireEvent.click(counts)
+  expect(details).toHaveAttribute('open')
+  expect(within(details).getByText('古い情報（前回値）')).toBeVisible()
+})
+
+it('excludes disabled vCenters from completeness and labels the disabled scope', async () => {
+  const disabled = { ...source, status: 'disabled', red_count: null, yellow_count: null }
+  const ready = { ...source, vcenter_id: 'source-b', status: 'ready', red_count: 1, yellow_count: 0 }
+  vi.mocked(apiGet)
+    .mockResolvedValueOnce({ vcenters: [disabled, ready], items: [], next_cursor: null })
+    .mockResolvedValueOnce({ vcenters: [disabled], items: [], next_cursor: null })
+  const view = render(wrap(<CurrentAlarms active vcenterId="" entityMoid={null} />))
+  const counts = await screen.findByText(/^重大 1 件・警告 0 件・最終取得/)
+  expect(counts).not.toHaveTextContent('一部のみ取得')
+  view.rerender(wrap(<CurrentAlarms active vcenterId={source.vcenter_id} entityMoid={null} />))
+  expect(await screen.findByText('収集無効')).toBeVisible()
+})
+
 it.each([['stale', 'red', '重大'], ['failed', 'yellow', '警告']] as const)('marks %s alarm rows as previous values and labels %s severity', async (status, severity, label) => {
   vi.mocked(apiGet).mockResolvedValue({
     vcenters: [{ ...source, status }],

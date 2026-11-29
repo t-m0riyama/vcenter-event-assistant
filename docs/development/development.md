@@ -438,7 +438,7 @@ PR の説明に載せる画像は、`docs/images` を更新せずに `uv run pyt
 | `digests.png` | ダイジェスト |
 | `alerts-history.png` | 通知履歴 |
 | `chat.png` | チャット |
-| `timeline.png` | タイムライン（件数の俯瞰・メトリクス超過の帯・ハイライトが写るよう、条件バーを送った位置で撮る。時系列リストの先頭は 720px に入らない） |
+| `timeline.png` | タイムライン（起点なしの既定表示。現在のアラームと調査の手掛かりは閉じ、件数の俯瞰から時系列リストへ続く位置を撮る） |
 | `settings-general.png` | 設定 → 一般 |
 | `settings-vcenters.png` | 設定 → vCenter |
 | `settings-score-rules.png` | 設定 → スコアルール |
