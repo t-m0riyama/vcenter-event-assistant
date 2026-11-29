@@ -384,7 +384,7 @@ export function TimelinePanel({
           </p>
           <p>保存した期間: {formatIsoInTimeZone(c.savedView.range.from, c.timeZone)} ～ {formatIsoInTimeZone(c.savedView.range.to, c.timeZone)}</p>
           <p className="timeline-saved-banner__hint">
-            元のイベント・ログ・メトリクスが保持期間を過ぎていると、行の「イベントで開く」「ログで開く」「グラフで開く」の先は空になります。
+            元のイベント・ログ・メトリクスが保持期間を過ぎていると、行の「イベント」「ログで開く」「グラフ」の先は空になります。
             「この対象で絞る」「ここを起点にする」は、現在のデータでの再集計になります。
           </p>
           <p className="timeline-saved-banner__memo">運用メモ: {c.savedView.note}</p>

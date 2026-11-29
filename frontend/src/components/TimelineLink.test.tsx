@@ -10,7 +10,7 @@ describe('TimelineLink', () => {
   it('「タイムラインで見る」の通常のリンクで、href に起点・vCenter・対象を持つ', () => {
     render(<TimelineLink at="2026-03-22T01:00:00Z" vcenterId={VC} entity="esx01" ariaLabel="esx01 の 01:00 をタイムラインで見る" />)
     const link = screen.getByRole('link', { name: 'esx01 の 01:00 をタイムラインで見る' })
-    expect(link).toHaveTextContent('タイムラインで見る')
+    expect(link).toHaveTextContent('タイムライン')
     const href = link.getAttribute('href')!
     expect(href.startsWith('#/timeline?')).toBe(true)
     const { conditions } = parseTimelineHash(href)!
@@ -21,7 +21,7 @@ describe('TimelineLink', () => {
 
   it('aria-label が無ければ文言がそのまま名前になる', () => {
     render(<TimelineLink at="2026-03-22T01:00:00Z" />)
-    expect(screen.getByRole('link', { name: 'タイムラインで見る' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'タイムライン' })).toBeInTheDocument()
   })
 
   it('時刻が読めないときは何も描画しない', () => {

@@ -68,7 +68,7 @@ describe('App: タイムラインからグラフへ', () => {
     const row = await screen.findByRole('button', { name: /VmPoweredOffEvent/ }, { timeout: 10_000 })
     fireEvent.click(row)
     const region = await screen.findByRole('region', { name: /VmPoweredOffEvent の詳細/ })
-    fireEvent.click(within(region).getByRole('button', { name: 'グラフで開く' }))
+    fireEvent.click(within(region).getByRole('button', { name: 'グラフ' }))
     await waitFor(() => expect(window.location.hash).toBe('#/metrics'))
     expect(within(tabNav()).getByRole('button', { name: 'グラフ' })).toHaveClass('active')
     const replay = JSON.parse((await screen.findByTestId('metrics-replay')).textContent!)

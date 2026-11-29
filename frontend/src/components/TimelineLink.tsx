@@ -14,7 +14,7 @@ export function TimelineLink({ ariaLabel, ...entry }: Props) {
   if (!href) return null
   return (
     <a className="timeline-link" href={href} aria-label={ariaLabel}>
-      タイムラインで見る
+      タイムライン
     </a>
   )
 }

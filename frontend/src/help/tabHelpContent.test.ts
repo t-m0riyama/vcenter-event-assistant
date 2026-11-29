@@ -86,7 +86,7 @@ describe('tabHelpContent', () => {
 
   it('summary, events and alerts help point to the timeline link', () => {
     for (const id of ['summary', 'events', 'alerts'] as const) {
-      expect(MAIN_TAB_HELP[id].summary, id).toContain('タイムラインで見る')
+      expect(MAIN_TAB_HELP[id].summary, id).toContain('「タイムライン」')
     }
   })
 })
