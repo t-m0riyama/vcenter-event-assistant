@@ -290,4 +290,20 @@ describe('VCentersPanel protocol selector', () => {
       expect(fetchMock.mock.calls.filter(([url]) => url === '/api/inventory/status')).toHaveLength(2)
     })
   })
+
+  it('編集行のプロトコル・ホスト・ポートに endpoint 編集用クラスが付く', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) =>
+      url === '/api/inventory/status' ? jsonResponse(inventory) : jsonResponse([center]),
+    ))
+
+    render(<TimeZoneProvider><VCentersPanel onError={vi.fn()} /></TimeZoneProvider>)
+    fireEvent.click(await screen.findByRole('button', { name: '編集' }))
+
+    const endpoint = document.querySelector('.vcenter-endpoint-edit')
+    expect(endpoint).toBeTruthy()
+    const edit = within(endpoint as HTMLElement)
+    expect(edit.getByLabelText('プロトコル')).toHaveClass('vcenter-endpoint-edit__protocol')
+    expect(edit.getByLabelText('ホスト')).toHaveClass('vcenter-endpoint-edit__host')
+    expect(edit.getByLabelText('ポート')).toHaveClass('vcenter-endpoint-edit__port')
+  })
 })

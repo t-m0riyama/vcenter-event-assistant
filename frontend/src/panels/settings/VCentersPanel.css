@@ -1,0 +1,20 @@
+.vcenter-endpoint-edit {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-1);
+  width: 100%;
+  min-width: 0;
+}
+
+.vcenter-endpoint-edit__protocol {
+  flex: 0 0 7rem;
+}
+
+.vcenter-endpoint-edit__host {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.vcenter-endpoint-edit__port {
+  flex: 0 0 7rem;
+}
