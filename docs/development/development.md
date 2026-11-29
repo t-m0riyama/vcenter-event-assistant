@@ -438,6 +438,7 @@ PR の説明に載せる画像は、`docs/images` を更新せずに `uv run pyt
 | `digests.png` | ダイジェスト |
 | `alerts-history.png` | 通知履歴 |
 | `chat.png` | チャット |
+| `timeline-initial.png` | タイムライン（ページ先頭の移動ボタン・調査条件・折りたたんだアラームと手掛かり） |
 | `timeline.png` | タイムライン（起点なしの既定表示。現在のアラームと調査の手掛かりは閉じ、件数の俯瞰から時系列リストへ続く位置を撮る） |
 | `settings-general.png` | 設定 → 一般 |
 | `settings-vcenters.png` | 設定 → vCenter |

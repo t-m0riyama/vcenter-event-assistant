@@ -186,8 +186,9 @@ export function CurrentAlarms({ vcenterId, entityMoid, active, refreshRevision =
   const sources = data?.vcenters ?? []
   const enabledSources = sources.filter(({ status }) => status !== 'disabled')
   const currentSources = sources.filter(({ status }) => status === 'ready')
+  const currentRedCount = currentSources.reduce((sum, source) => sum + (source.red_count ?? 0), 0)
   const alarmCounts = currentSources.length > 0
-    ? `重大 ${currentSources.reduce((sum, source) => sum + (source.red_count ?? 0), 0)} 件・警告 ${currentSources.reduce((sum, source) => sum + (source.yellow_count ?? 0), 0)} 件`
+    ? `重大 ${currentRedCount} 件・警告 ${currentSources.reduce((sum, source) => sum + (source.yellow_count ?? 0), 0)} 件`
     : '現在の件数を取得できません'
   const lastSuccess = enabledSources.reduce<string | null>((latest, { last_success_at: at }) =>
     at && (!latest || parseApiUtcInstantMs(at) > parseApiUtcInstantMs(latest)) ? at : latest, null)
@@ -226,6 +227,7 @@ export function CurrentAlarms({ vcenterId, entityMoid, active, refreshRevision =
     <details className="timeline-disclosure timeline-current-alarms">
       <summary>
         <strong>現在のアラーム</strong>{' '}
+        {data && currentRedCount > 0 && <span className="badge badge--critical">重大アラーム {currentRedCount} 件</span>}{' '}
         <span className="timeline-disclosure__note">{summary}</span>
       </summary>
       <section aria-label="現在のアラーム">

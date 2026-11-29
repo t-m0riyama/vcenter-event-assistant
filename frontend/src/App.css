@@ -5,6 +5,7 @@
 @import "./styles/dialog.css";
 
 .app {
+  --main-tabs-height: 44px;
   max-width: 1200px;
   margin: 0 auto;
   padding: var(--spacing-4) var(--spacing-6) var(--spacing-12);
@@ -177,7 +178,7 @@ html[data-theme='dark'] .header__logo--dark {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 44px;
+  min-height: var(--main-tabs-height);
   padding: 0 var(--spacing-4);
   border: none;
   background: transparent;

@@ -1152,6 +1152,9 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     renderTimeline()
     await answer(0, populated({ highlights: { ...populated().highlights, new_log_patterns: [] } }))
     const summary = (await screen.findByText('調査の手掛かり')).closest('summary')
+    expect(summary?.closest('details')).not.toHaveAttribute('open')
+    expect(summary).toHaveTextContent('最初の兆候')
+    expect(summary).toHaveTextContent('影響の大きい対象 vm-a（3 件）')
     expect(summary).toHaveTextContent('障害パターン 0 件')
     expect(summary).toHaveTextContent('初出ログ 0 種類')
     fireEvent.click(screen.getByRole('button', { name: '更新' }))
@@ -1163,6 +1166,29 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(summary).toHaveTextContent('障害パターン 1 種類の判定を省略')
     expect(summary).toHaveTextContent('初出ログは未判定')
     expect(summary).toHaveTextContent('一覧のログを省略')
+  })
+
+  it('一意の対象では構成変更と構成の差分を同じ移動先に表示する', async () => {
+    window.history.replaceState(null, '', FIXED_IMPACT_HASH)
+    setup()
+    renderTimeline()
+    await answer(0, populated({ highlights: {
+      ...populated().highlights,
+      config_changes: [{ ...CONFIG_CHANGE, entity_moid: 'vm-10' }],
+      config_changes_total: 1,
+    } }))
+    const target = within(screen.getByRole('region', { name: '対象の影響範囲と変更' }))
+    expect(target.getByRole('region', { name: '構成変更' })).toHaveTextContent('VM の構成変更')
+    expect(target.getByRole('region', { name: '構成の差分' })).toBeInTheDocument()
+    const clues = screen.getByText('調査の手掛かり')
+    expect(clues.closest('summary')).toHaveTextContent('構成変更 1 件')
+    fireEvent.click(clues)
+    const highlights = within(screen.getByRole('region', { name: 'ハイライト' }))
+    expect(highlights.queryByRole('region', { name: '構成変更' })).toBeNull()
+    fireEvent.click(highlights.getByRole('button', { name: '対象の構成変更を見る' }))
+    expect(target.getByRole('heading', { name: '対象の影響範囲と変更' })).toHaveFocus()
+    fireEvent.click(screen.getByRole('button', { name: '影響範囲・変更を見る' }))
+    expect(target.getByRole('heading', { name: '対象の影響範囲と変更' })).toHaveFocus()
   })
 
   it('検知があると既存の 3 つのハイライトと並んで表示し、省いたパターンがなければ定義を取得しない', async () => {
@@ -2080,6 +2106,22 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await answer(1, emptyViewResponse())
       expect(screen.queryByRole('note', { name: '保存時点の内容' })).not.toBeInTheDocument()
       expect(harness.calls[1].body).toMatchObject({ entity: 'esx01', vcenter_id: VC })
+    })
+
+    it('同じ節にある構成変更の保存時点と現在取得した差分を区別する', async () => {
+      const request = { ...viewRequest, entity_moid: 'vm-10' }
+      await openSnapshot(listItem({ view_request: request }), detailOf({
+        view_request: request,
+        result: populated({ highlights: {
+          ...populated().highlights,
+          config_changes: [{ ...CONFIG_CHANGE, entity_moid: 'vm-10' }],
+          config_changes_total: 1,
+        } }),
+      }))
+      const target = within(await screen.findByRole('region', { name: '対象の影響範囲と変更' }))
+      const card = within(target.getByRole('region', { name: '構成変更' }))
+      expect(card.getByText('スナップショットの保存時点の構成変更')).toBeInTheDocument()
+      expect(target.getByText('影響範囲と構成の差分は、現在取得できる記録を参照しています。')).toBeInTheDocument()
     })
 
     it('保存結果を表示中にタブを往復しても、保存情報へフォーカスを戻さない', async () => {

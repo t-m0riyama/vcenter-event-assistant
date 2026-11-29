@@ -18,7 +18,7 @@ import { TimelineConditionBar } from './TimelineConditionBar'
 import { createGuideLoader } from './eventTypeGuideLoader'
 import { TimelineExportControls } from './TimelineExportControls'
 import { useTimelineExportActivity } from './useTimelineExportActivity'
-import { TimelineHighlights } from './TimelineHighlights'
+import { ConfigChangesCard, TimelineHighlights } from './TimelineHighlights'
 import { TimelineConfigDiffSection } from './TimelineConfigDiffSection'
 import { TimelineImpactSection } from './TimelineImpactSection'
 import { TimelineItemList } from './TimelineItemList'
@@ -37,6 +37,15 @@ function goTo(target: HTMLElement | null) {
   target?.focus({ preventScroll: true })
   target?.scrollIntoView?.({ block: 'start' })
 }
+
+const JUMP_LABELS = {
+  anchor: '起点付近へ移動',
+  overview: '件数の俯瞰を見る',
+  items: '時系列リストを見る',
+  target: '影響範囲・変更を見る',
+  records: '調査結果へ',
+}
+type JumpDestination = keyof typeof JUMP_LABELS
 
 /**
  * タイムライン: 開くと自動で読み込み、期間・対象・種別の条件を URL に持つ。
@@ -96,13 +105,42 @@ export function TimelinePanel({
   const focusedSnapshot = useRef<typeof c.savedView | string>(null)
   const itemsHeading = useRef<HTMLHeadingElement>(null)
   const overviewSection = useRef<HTMLDivElement>(null)
-  const targetSection = useRef<HTMLDivElement>(null)
+  const targetSection = useRef<HTMLHeadingElement>(null)
   const recordsHeading = useRef<HTMLHeadingElement>(null)
   const navigationRef = useRef<HTMLDivElement>(null)
+  const jumpMenuRef = useRef<HTMLDetailsElement>(null)
+  const [jumpMenuOpen, setJumpMenuOpen] = useState(false)
   const conditionsRef = useRef<HTMLDivElement>(null)
   const statusRef = useRef<HTMLParagraphElement>(null)
   const resultsRef = useRef<HTMLDivElement>(null)
   const focusedControl = useRef<{ target: Element; inResults: boolean } | null>(null)
+
+  useLayoutEffect(() => {
+    const navigation = navigationRef.current
+    const panel = navigation?.parentElement
+    if (!active || !navigation || !panel) return
+    const tabs = panel.closest('.app')?.querySelector<HTMLElement>('.tabs')
+    const updateScrollOffsets = () => {
+      if (navigation.offsetHeight) panel.style.setProperty('--timeline-jump-height', `${navigation.offsetHeight}px`)
+      if (tabs?.offsetHeight) panel.style.setProperty('--timeline-tabs-height', `${tabs.offsetHeight}px`)
+    }
+    updateScrollOffsets()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(updateScrollOffsets)
+    observer.observe(navigation, { box: 'border-box' })
+    if (tabs) observer.observe(tabs, { box: 'border-box' })
+    return () => observer.disconnect()
+  }, [active])
+
+  useEffect(() => {
+    if (!active) return
+    const closeOnOutsidePointer = (event: PointerEvent) => {
+      const menu = jumpMenuRef.current
+      if (menu?.open && event.target instanceof Node && !menu.contains(event.target)) menu.open = false
+    }
+    document.addEventListener('pointerdown', closeOnOutsidePointer)
+    return () => document.removeEventListener('pointerdown', closeOnOutsidePointer)
+  }, [active])
 
   useEffect(() => {
     if (!active) return
@@ -173,6 +211,9 @@ export function TimelinePanel({
   const listedIds = useMemo(() => new Set(data?.items.map((i) => i.id) ?? []), [data])
   // 起点は結果を取ったときのもの。条件を変えた直後に、古い結果の上へ新しい起点を描かない
   const resultSources = c.loadedRequest?.sources ?? c.conditions.sources
+  const includesEvents = resultSources.includes('event')
+  const changesWithTarget = data && includesEvents && showImpact &&
+    (c.savedView !== null || (c.loadedRequest?.vcenter_id === vcenterId && c.loadedRequest.entity_moid === entityMoid))
   const dataAnchor = data?.anchor_utc ?? null
   const nearestAnchorId = useMemo(
     () => (data ? nearestItemIdToAnchor(data.items, dataAnchor) : null),
@@ -272,9 +313,64 @@ export function TimelinePanel({
       )}
     </section>
   )
+  const primaryJump = data && (dataAnchor ? 'anchor' : 'overview')
+  const otherJumps: JumpDestination[] = []
+  if (data) otherJumps.push('items')
+  if (dataAnchor) otherJumps.push('overview')
+  if (showImpact) otherJumps.push('target')
+  otherJumps.push('records')
+
+  const jumpTo = (destination: JumpDestination) => {
+    if (destination === 'anchor' && nearestAnchorId && !c.loading) {
+      revealItem(nearestAnchorId)
+      return
+    }
+    goTo({
+      anchor: itemsHeading.current,
+      overview: overviewSection.current,
+      items: itemsHeading.current,
+      target: targetSection.current,
+      records: recordsHeading.current,
+    }[destination])
+  }
 
   return (
     <IncidentLinkDialogProvider active={active} className="panel timeline-panel">
+      <div ref={navigationRef} className="timeline-jump-controls" role="group" aria-label="調査箇所への移動">
+        {primaryJump && (
+          <button type="button" className="btn btn--filled" onClick={() => jumpTo(primaryJump)}>{JUMP_LABELS[primaryJump]}</button>
+        )}
+        <div className="timeline-jump-controls__buttons">
+          {otherJumps.map((destination) => (
+            <button key={destination} type="button" className="btn btn--gray" onClick={() => jumpTo(destination)}>
+              {JUMP_LABELS[destination]}
+            </button>
+          ))}
+        </div>
+        <details ref={jumpMenuRef} className="timeline-jump-controls__menu"
+          onToggle={(event) => setJumpMenuOpen(event.currentTarget.open)}
+          onBlur={(event) => {
+            if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== 'Escape' || !event.currentTarget.open) return
+            event.preventDefault()
+            event.currentTarget.open = false
+            event.currentTarget.querySelector('summary')?.focus({ preventScroll: true })
+          }}>
+          <summary className="btn btn--gray">移動先</summary>
+          {jumpMenuOpen && (
+            <div className="timeline-jump-controls__options">
+              {otherJumps.map((destination) => (
+                <button key={destination} type="button" className="btn btn--gray" onClick={() => {
+                  if (jumpMenuRef.current) jumpMenuRef.current.open = false
+                  jumpTo(destination)
+                }}>{JUMP_LABELS[destination]}</button>
+              ))}
+            </div>
+          )}
+        </details>
+      </div>
       {c.notice ? (
         <p ref={setSnapshotBanner} tabIndex={-1} className="timeline-truncated" role="note" aria-label="読み込みの注記">
           {c.notice}
@@ -338,26 +434,6 @@ export function TimelinePanel({
         </div>
       ) : null}
 
-      <div ref={navigationRef} className="timeline-jump-controls" role="group" aria-label="調査箇所への移動">
-        {data && (
-          <>
-            {dataAnchor ? (
-              <button type="button" className="btn btn--gray" onClick={() => {
-                if (nearestAnchorId && !c.loading) revealItem(nearestAnchorId)
-                else goTo(itemsHeading.current)
-              }}>
-                起点付近へ移動
-              </button>
-            ) : null}
-            <button type="button" className="btn btn--gray" onClick={() => goTo(itemsHeading.current)}>時系列リストを見る</button>
-            <button type="button" className="btn btn--gray" onClick={() => goTo(overviewSection.current)}>件数の俯瞰を見る</button>
-          </>
-        )}
-        {showImpact && (
-          <button type="button" className="btn btn--gray" onClick={() => goTo(targetSection.current)}>影響範囲・構成の差分を見る</button>
-        )}
-        <button type="button" className="btn btn--gray" onClick={() => goTo(recordsHeading.current)}>調査結果へ</button>
-      </div>
       <CurrentAlarms key={JSON.stringify([vcenterId, entityMoid, active])} vcenterId={vcenterId} entityMoid={entityMoid} active={active} refreshRevision={alarmRefreshRevision} />
 
       <div ref={resultsRef} className={c.loading ? 'timeline-results timeline-results--loading' : 'timeline-results'} aria-busy={c.loading}>
@@ -366,7 +442,8 @@ export function TimelinePanel({
             highlights={data.highlights}
             patternTitles={patternTitles}
             listedIds={listedIds}
-            includesEvents={resultSources.includes('event')}
+            includesEvents={includesEvents}
+            onOpenTargetChanges={changesWithTarget ? () => goTo(targetSection.current) : undefined}
             includesLogs={resultSources.includes('log')}
             showingSaved={c.savedView !== null}
             omittedKinds={omittedKinds}
@@ -380,7 +457,8 @@ export function TimelinePanel({
         )}
         {c.entryHasAnchor ? [items, overview] : [overview, items]}
         {showImpact && (
-          <div className="timeline-target-sections" ref={targetSection} tabIndex={-1}>
+          <section className="timeline-target-sections" aria-label="対象の影響範囲と変更">
+            <h3 className="timeline-section-title timeline-target-sections__note" ref={targetSection} tabIndex={-1}>対象の影響範囲と変更</h3>
             {c.savedView && <p className="hint timeline-target-sections__note">影響範囲と構成の差分は、現在取得できる記録を参照しています。</p>}
             <TimelineImpactSection
               vcenterId={vcenterId}
@@ -398,7 +476,19 @@ export function TimelinePanel({
                 timeZone={c.timeZone}
               />
             )}
-          </div>
+            {changesWithTarget && (
+              <ConfigChangesCard
+                highlights={data.highlights}
+                showingSaved={c.savedView !== null}
+                anchorUtc={dataAnchor}
+                listedIds={listedIds}
+                timeZone={c.timeZone}
+                onRevealItem={revealItem}
+                onFilterEntity={c.filterByEntity}
+                onSetAnchor={c.setAnchor}
+              />
+            )}
+          </section>
         )}
       </div>
 
