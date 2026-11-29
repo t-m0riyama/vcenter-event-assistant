@@ -88,6 +88,8 @@ export function TimelineConditionBar({ c, onRefresh }: { c: Controller; onRefres
   const visibleEntityMoid = c.entityInputEdited ? null : entityMoid
   const entityInputId = useId()
   const entityMoidId = `${entityInputId}-moid`
+  const controlsId = useId()
+  const [compactOpen, setCompactOpen] = useState(false)
   // 入力中の文字列。Enter・フォーカスを外したときに確定する（途中の値で API を呼ばないため）
   const [minScoreDraft, setMinScoreDraft] = useState<string | null>(null)
   const minScoreInput = minScoreDraft ?? String(conditions.minScore)
@@ -105,9 +107,15 @@ export function TimelineConditionBar({ c, onRefresh }: { c: Controller; onRefres
     range.mode === 'rolling'
       ? (TIMELINE_ROLLING_PRESETS.find((p) => p.durationMs === range.durationMs)?.label ?? '直近')
       : `${formatIsoInTimeZone(c.resolvedRange.from, timeZone)} ～ ${formatIsoInTimeZone(c.resolvedRange.to, timeZone)}`
+  const vcenterLabel = conditions.vcenterId &&
+    (c.vcenters.find(({ id }) => id === conditions.vcenterId)?.name ?? `vCenter ${conditions.vcenterId.slice(0, 8)}…`)
+  const scopeLabel = [vcenterLabel, conditions.entity || entityMoid].filter(Boolean).join('・')
+  const sourceLabel = conditions.sources.length < TIMELINE_SOURCE_KINDS.length
+    ? conditions.sources.map((kind) => KIND_LABELS[kind]).join('・')
+    : ''
 
-  return (
-    <section className="timeline-bar" aria-label="タイムラインの条件">
+  const controls = (
+    <>
       <div className="timeline-bar__row" role="group" aria-label="期間のプリセット">
         {TIMELINE_ROLLING_PRESETS.map((p) => (
           <button
@@ -281,6 +289,27 @@ export function TimelineConditionBar({ c, onRefresh }: { c: Controller; onRefres
           />
         </div>
       </details>
+    </>
+  )
+
+  return (
+    <section className="timeline-bar" aria-label="タイムラインの条件">
+      <div className="timeline-bar__compact">
+        <button type="button" className="btn btn--gray" aria-expanded={compactOpen} aria-controls={controlsId}
+          onClick={() => setCompactOpen(!compactOpen)}>
+          調査条件
+        </button>
+        {!compactOpen && (
+          <div className="timeline-bar__compact-context">
+            {anchor ? <strong>起点 {formatIsoInTimeZone(anchor, timeZone)}</strong> : <strong>{rangeLabel}</strong>}
+            {scopeLabel && <span>{scopeLabel}</span>}
+            {sourceLabel && <span>{sourceLabel}</span>}
+          </div>
+        )}
+      </div>
+      <div id={controlsId} className="timeline-bar__controls" data-expanded={compactOpen}>
+        {controls}
+      </div>
     </section>
   )
 }

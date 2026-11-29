@@ -16,6 +16,7 @@ type Props = {
   /** リストに載っている行の id。打ち切りで載っていない行は、クリックで移動できない。 */
   listedIds: ReadonlySet<string>
   includesEvents: boolean
+  onOpenTargetChanges?: () => void
   includesLogs: boolean
   showingSaved: boolean
   omittedKinds: readonly string[]
@@ -176,9 +177,9 @@ function ConfigChangeItem({ change, listedIds, timeZone, onRevealItem, onFilterE
   )
 }
 
-function ConfigChangesCard({ highlights, anchorUtc, ...actions }: Pick<Props,
+export function ConfigChangesCard({ highlights, anchorUtc, showingSaved = false, ...actions }: Pick<Props,
   'highlights' | 'anchorUtc' | 'listedIds' | 'timeZone' | 'onRevealItem' | 'onFilterEntity' | 'onSetAnchor'
->) {
+> & { showingSaved?: boolean }) {
   const headingId = useId()
   const changes = highlights.config_changes
   const counts = highlights.config_change_counts
@@ -189,6 +190,7 @@ function ConfigChangesCard({ highlights, anchorUtc, ...actions }: Pick<Props,
   return (
     <section className="timeline-highlights__card timeline-highlights__grouped" aria-labelledby={headingId}>
       <h4 id={headingId}>構成変更</h4>
+      {showingSaved && <p className="hint">スナップショットの保存時点の構成変更</p>}
       {countedKinds.length > 0 ? (
         <p className="timeline-highlights__meta">
           {countedKinds.map((kind) => `${CONFIG_CHANGE_LABELS.get(kind) ?? kind} ${counts[kind]} 件`).join('・')}
@@ -309,7 +311,7 @@ function NewLogPatternsCard({ highlights, period, timeZone, onSetAnchor }: Pick<
 }
 
 export function TimelineHighlights({
-  highlights, patternTitles, listedIds, includesEvents, includesLogs, showingSaved, omittedKinds,
+  highlights, patternTitles, listedIds, includesEvents, onOpenTargetChanges, includesLogs, showingSaved, omittedKinds,
   anchorUtc, period, timeZone, onRevealItem, onFilterEntity, onSetAnchor,
 }: Props) {
   const headingId = useId()
@@ -320,8 +322,9 @@ export function TimelineHighlights({
   const remaining = highlights.detected_patterns_total - patterns.length
   const omitted = highlights.omitted_patterns
   const showLogPatterns = includesLogs || highlights.log_patterns_backfill_pending || highlights.new_log_patterns !== null
-  const showGrouped = patterns.length > 0 || includesEvents || showLogPatterns
-  if (!showGrouped && !first && top.length === 0 && fresh.length === 0 && omitted.length === 0) return null
+  const showConfigChanges = includesEvents && !onOpenTargetChanges
+  const showGrouped = patterns.length > 0 || showConfigChanges || showLogPatterns
+  if (!showGrouped && !onOpenTargetChanges && !first && top.length === 0 && fresh.length === 0 && omitted.length === 0) return null
   const patternTotal = highlights.detected_patterns_total
   const logPatternsEvaluated = !highlights.log_patterns_backfill_pending && highlights.new_log_patterns !== null
   const summary = [
@@ -332,7 +335,9 @@ export function TimelineHighlights({
     logPatternsEvaluated && `初出ログ ${highlights.new_log_patterns_total} 種類`,
     showLogPatterns && !logPatternsEvaluated && '初出ログは未判定',
     (highlights.log_patterns_warming_up_total > 0 || highlights.new_log_patterns_out_of_retention) && '初出ログの判定範囲に制限あり',
-    highlights.config_changes_total > 0 && `構成変更 ${highlights.config_changes_total} 件`,
+    includesEvents && (highlights.config_changes == null
+      ? '構成変更は未判定'
+      : `構成変更 ${highlights.config_changes_total} 件`),
     omittedKinds.length > 0 && `一覧の${omittedKinds.join('・')}を省略`,
   ].filter(Boolean).join('・')
 
@@ -340,9 +345,18 @@ export function TimelineHighlights({
     <details className="timeline-disclosure timeline-highlights">
       <summary>
         <strong>調査の手掛かり</strong>{' '}
+        {(first || top[0]) && (
+          <span className="timeline-disclosure__clues">
+            {first && <span>最初の兆候 {formatIsoInTimeZone(first.timestamp_utc, timeZone)}</span>}
+            {top[0] && <span>影響の大きい対象 {top[0].entity_name}（{top[0].item_count} 件）</span>}
+          </span>
+        )}
         {summary && <span className="timeline-disclosure__note">{summary}</span>}
       </summary>
       <section aria-label="ハイライト">
+        {onOpenTargetChanges && (
+          <button type="button" className="btn btn--gray" onClick={onOpenTargetChanges}>対象の構成変更を見る</button>
+        )}
         <div className="timeline-highlights__grid">
           {first ? (
             <div className="timeline-highlights__card">
@@ -423,7 +437,7 @@ export function TimelineHighlights({
                 {remaining > 0 ? <p className="hint">ほかに {remaining} 件</p> : null}
               </section>
             ) : null}
-            {includesEvents ? (
+            {showConfigChanges ? (
               <ConfigChangesCard
                 highlights={highlights}
                 anchorUtc={anchorUtc}

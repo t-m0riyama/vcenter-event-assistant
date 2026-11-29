@@ -304,12 +304,24 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
   const highlights = page.locator('details.timeline-highlights')
   await expect(alarms).not.toHaveAttribute('open', '')
   await expect(highlights).not.toHaveAttribute('open', '')
+  // 初期画面はページ先頭の移動ボタン、調査条件、折りたたみ欄を撮る
+  await page.evaluate(() => window.scrollTo(0, 0))
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
+  await expect(page.getByRole('group', { name: '調査箇所への移動' })).toBeInViewport()
+  await expect(page.getByRole('region', { name: 'タイムラインの条件' })).toBeInViewport()
+  await expect(alarms.locator('summary')).toBeInViewport()
+  await expect(highlights.locator(':scope > summary')).toBeInViewport()
+  await page.screenshot({
+    path: path.join(screenshotOutputDir, 'timeline-initial.png'),
+    fullPage: false,
+  })
   const list = page.getByRole('list', { name: '出来事の時系列' })
   await expect(list).toBeVisible()
   expect(await overview.evaluate((el, listEl) => Boolean(el.compareDocumentPosition(listEl) & Node.DOCUMENT_POSITION_FOLLOWING), await list.elementHandle())).toBe(true)
-  // 俯瞰をタブの帯の下まで送り、グラフと時系列リストの先頭を撮る
-  const target = await overview.evaluate((el) => el.getBoundingClientRect().top + window.scrollY - 56)
-  await page.evaluate((y) => window.scrollTo(0, y), target)
+  // 実際の移動ボタンで俯瞰を固定バーの下に表示し、グラフと時系列リストの先頭を撮る
+  await page.getByRole('button', { name: '件数の俯瞰を見る' }).click()
+  await expect(overview.getByRole('heading', { name: '件数の俯瞰' })).toBeInViewport({ ratio: 1 })
+  await page.mouse.move(0, 0)
   // 見出しへのホバー（settleTabChrome）は先頭へ戻してしまうので使わない
   await page.waitForTimeout(250)
   await page.screenshot({

@@ -1,6 +1,8 @@
 /* タイムラインタブ。色・余白は styles/variables.css のトークンだけを使う（ライト・ダークは自動で切り替わる）。 */
 
 .timeline-panel {
+  --timeline-tabs-height: var(--main-tabs-height, 44px);
+  --timeline-jump-height: 61px;
   min-width: 0;
 }
 
@@ -13,10 +15,41 @@
 
 /* ---- 条件バー ---- */
 .timeline-bar {
+  margin-bottom: var(--spacing-3);
+}
+
+.timeline-bar__controls {
   display: flex;
   flex-direction: column;
   gap: var(--spacing-3);
-  margin-bottom: var(--spacing-3);
+}
+
+.timeline-bar__compact {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .timeline-bar__compact {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-2);
+    margin-bottom: var(--spacing-2);
+  }
+
+  .timeline-bar__compact > button {
+    flex-shrink: 0;
+  }
+
+  .timeline-bar__compact-context {
+    display: grid;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: var(--font-size-footnote);
+  }
+
+  .timeline-bar__controls[data-expanded="false"] {
+    display: none;
+  }
 }
 
 .timeline-bar__row,
@@ -164,10 +197,55 @@
 }
 
 .timeline-jump-controls {
+  position: sticky;
+  top: var(--timeline-tabs-height);
+  z-index: 20;
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
   gap: var(--spacing-2);
-  margin: var(--spacing-3) 0;
+  margin-bottom: var(--spacing-3);
+  padding-block: var(--spacing-2);
+  background: var(--color-background-elevated);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.timeline-jump-controls__buttons {
+  display: flex;
+  gap: var(--spacing-2);
+}
+
+.timeline-jump-controls__menu {
+  display: none;
+}
+
+@media (max-width: 1024px) {
+  .timeline-jump-controls__buttons {
+    display: none;
+  }
+
+  .timeline-jump-controls__menu {
+    display: block;
+  }
+
+  .timeline-jump-controls__menu > summary {
+    display: inline-flex;
+  }
+
+  .timeline-jump-controls__options {
+    position: absolute;
+    inset-inline-start: 0;
+    top: 100%;
+    display: grid;
+    gap: var(--spacing-1);
+    max-width: 100%;
+    max-height: 50vh;
+    overflow: auto;
+    padding: var(--spacing-2);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-control);
+    background: var(--color-background-elevated);
+    box-shadow: var(--shadow-panel);
+  }
 }
 
 .timeline-disclosure {
@@ -185,6 +263,15 @@
   font-size: var(--font-size-footnote);
 }
 
+.timeline-disclosure__clues {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0 var(--spacing-3);
+  max-width: 100%;
+  font-size: var(--font-size-footnote);
+  font-weight: var(--font-weight-semibold);
+}
+
 .timeline-target-sections__note {
   grid-column: 1 / -1;
 }
@@ -193,8 +280,8 @@
   margin-top: var(--spacing-4);
 }
 
-.timeline-panel [tabindex="-1"] {
-  scroll-margin-top: 4rem;
+.timeline-panel :is([tabindex], button, a[href], input, select, summary, textarea):not(.timeline-jump-controls *) {
+  scroll-margin-top: calc(var(--timeline-tabs-height) + var(--timeline-jump-height) + var(--spacing-1));
 }
 
 /* ---- 件数の俯瞰 ---- */

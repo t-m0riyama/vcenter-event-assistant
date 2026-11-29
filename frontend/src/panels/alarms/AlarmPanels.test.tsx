@@ -50,6 +50,28 @@ it('summarizes only current alarm counts and keeps previous values in the disclo
   expect(within(details).getByText('古い情報（前回値）')).toBeVisible()
 })
 
+it('highlights a positive current critical count in the collapsed heading', async () => {
+  vi.mocked(apiGet).mockResolvedValue({
+    vcenters: [{ ...source, status: 'ready', red_count: 2, yellow_count: 0 }],
+    items: [],
+    next_cursor: null,
+  })
+  render(wrap(<CurrentAlarms active vcenterId="" entityMoid={null} />))
+  const badge = await screen.findByText('重大アラーム 2 件')
+  expect(badge).toHaveClass('badge', 'badge--critical')
+  expect(badge.closest('details')).not.toHaveAttribute('open')
+})
+
+it.each([
+  { name: 'zero current alarms', sources: [{ ...source, status: 'ready', red_count: 0 }] },
+  { name: 'previous alarms only', sources: [source] },
+])('does not highlight $name in the heading', async ({ sources }) => {
+  vi.mocked(apiGet).mockResolvedValue({ vcenters: sources, items: [], next_cursor: null })
+  render(wrap(<CurrentAlarms active vcenterId="" entityMoid={null} />))
+  await screen.findByText(/現在のアラーム/)
+  expect(screen.queryByText(/重大アラーム \d+ 件/)).not.toBeInTheDocument()
+})
+
 it('excludes disabled vCenters from completeness and labels the disabled scope', async () => {
   const disabled = { ...source, status: 'disabled', red_count: null, yellow_count: null }
   const ready = { ...source, vcenter_id: 'source-b', status: 'ready', red_count: 1, yellow_count: 0 }
