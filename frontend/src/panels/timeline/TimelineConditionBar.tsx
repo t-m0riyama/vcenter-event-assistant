@@ -82,7 +82,7 @@ function ThresholdField({
 }
 
 /** 条件バー: 期間・起点・vCenter・対象・種別・更新。条件を変えると自動で読み込む。 */
-export function TimelineConditionBar({ c }: { c: Controller }) {
+export function TimelineConditionBar({ c, onRefresh }: { c: Controller; onRefresh: () => void }) {
   const { conditions, timeZone } = c
   const { range, anchor, entityMoid } = conditions
   const visibleEntityMoid = c.entityInputEdited ? null : entityMoid
@@ -138,7 +138,7 @@ export function TimelineConditionBar({ c }: { c: Controller }) {
         <button
           type="button"
           className="btn btn--gray timeline-bar__refresh"
-          onClick={c.refresh}
+          onClick={onRefresh}
           disabled={c.savedView !== null}
           title={c.savedView ? '保存済みの結果を表示中です。現在のデータにするには「現在のデータで再集計」を押してください' : undefined}
           aria-busy={c.loading ? 'true' : 'false'}

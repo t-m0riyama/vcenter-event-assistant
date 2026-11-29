@@ -1,4 +1,5 @@
 import './TimelinePanel.css'
+import { CurrentAlarms } from '../alarms/AlarmPanels'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
@@ -57,6 +58,11 @@ export function TimelinePanel({
   active?: boolean
 }) {
   const c = useTimelineViewController(onError, { active })
+  const [alarmRefreshRevision, setAlarmRefreshRevision] = useState(0)
+  const refresh = () => {
+    c.refresh()
+    setAlarmRefreshRevision((revision) => revision + 1)
+  }
   const snapshots = useTimelineSnapshots({
     onError,
     vcenterId: c.conditions.vcenterId,
@@ -149,7 +155,8 @@ export function TimelinePanel({
 
   return (
     <IncidentLinkDialogProvider active={active} className="panel timeline-panel">
-      <TimelineConditionBar c={c} />
+      <TimelineConditionBar c={c} onRefresh={refresh} />
+      <CurrentAlarms key={JSON.stringify([vcenterId, entityMoid, active])} vcenterId={vcenterId} entityMoid={entityMoid} active={active} refreshRevision={alarmRefreshRevision} />
 
       <p className="timeline-status" role="status" aria-label="タイムラインの読み込み" aria-live="polite">
         {statusText}
@@ -198,7 +205,7 @@ export function TimelinePanel({
         <div className="error-banner timeline-error" role="alert">
           <p>{c.error.message}</p>
           {c.error.kind !== 'invalid' ? (
-            <button type="button" className="btn btn--gray" onClick={c.refresh}>
+            <button type="button" className="btn btn--gray" onClick={refresh}>
               再読み込み
             </button>
           ) : null}

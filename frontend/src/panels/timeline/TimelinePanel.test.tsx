@@ -217,6 +217,30 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     vi.unstubAllGlobals()
   })
 
+  it('「更新」で、次の自動更新を待たずにアラームの確認状態を読み直す', async () => {
+    setup()
+    const snapshot = (acknowledged: boolean) => ({
+      vcenters: [{ vcenter_id: VC, vcenter_name: 'vc-main', status: 'ready', last_success_at: '2026-03-22T00:11:00Z', red_count: 1, yellow_count: 0 }],
+      items: [{
+        vcenter_id: VC, alarm_key: 'alarm-key', alarm_name: 'Host health', alarm_moid: 'alarm-1',
+        entity_name: 'esx', entity_moid: 'host-1', entity_type: 'HostSystem', severity: 'red',
+        triggered_at: '2026-03-22T00:10:00Z', acknowledged,
+      }],
+      next_cursor: null,
+    })
+    const alarms = vi.fn(() => jsonResponse(snapshot(true)))
+      .mockReturnValueOnce(jsonResponse(snapshot(false)))
+    harness.extra.set('/api/alarms/active', alarms)
+    renderTimeline()
+    await answer(0)
+    const section = within(screen.getByRole('region', { name: '現在のアラーム' }))
+    expect(await section.findByText('未確認')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '更新' }))
+    await answer(1)
+    expect(await section.findByText('確認済み')).toBeInTheDocument()
+    expect(alarms).toHaveBeenCalledTimes(2)
+  })
+
   it('対象名だけで絞ったときは影響範囲の欄も要求も出さない', async () => {
     setup()
     const impact = vi.fn(() => jsonResponse({}))

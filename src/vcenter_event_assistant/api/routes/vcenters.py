@@ -22,6 +22,7 @@ from vcenter_event_assistant.collectors.connection import (
 )
 from vcenter_event_assistant.db.models import VCenter
 from vcenter_event_assistant.security_startup import passwords_may_be_stored
+from vcenter_event_assistant.services.alarms import CONNECTION_FIELDS, invalidate_snapshot
 from vcenter_event_assistant.services.vcenter_host_validation import validate_vcenter_host
 from vcenter_event_assistant.settings import Settings
 
@@ -119,9 +120,14 @@ async def update_vcenter(
         _ensure_secure_protocol(data["protocol"], settings)
     if "host" in data and data["host"] is not None:
         data["host"] = _validate_vcenter_host_for_settings(data["host"], settings)
+    reset_alarms = any(
+        key in CONNECTION_FIELDS and getattr(vc, key) != value for key, value in data.items()
+    )
     for k, v in data.items():
         setattr(vc, k, v)
     await session.flush()
+    if reset_alarms:
+        await invalidate_snapshot(session, vc.id)
     await session.refresh(vc)
     return vc
 
