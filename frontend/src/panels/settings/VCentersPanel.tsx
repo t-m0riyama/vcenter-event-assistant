@@ -329,20 +329,22 @@ export function VCentersPanel({ onError }: { onError: (e: string | null) => void
                         <option value="https">HTTPS</option>
                         <option value="http">HTTP</option>
                       </select>
-                      <input
-                        value={editForm.host}
-                        onChange={(e) => setEditForm({ ...editForm, host: e.target.value })}
-                        aria-label="ホスト"
-                        className="vcenter-endpoint-edit__host"
-                      />
-                      <span aria-hidden="true">:</span>
-                      <input
-                        type="number"
-                        value={editForm.port}
-                        onChange={(e) => setEditForm({ ...editForm, port: Number(e.target.value) })}
-                        aria-label="ポート"
-                        className="vcenter-endpoint-edit__port"
-                      />
+                      <div className="vcenter-endpoint-edit__host-row">
+                        <input
+                          value={editForm.host}
+                          onChange={(e) => setEditForm({ ...editForm, host: e.target.value })}
+                          aria-label="ホスト"
+                          className="vcenter-endpoint-edit__host"
+                        />
+                        <span aria-hidden="true">:</span>
+                        <input
+                          type="number"
+                          value={editForm.port}
+                          onChange={(e) => setEditForm({ ...editForm, port: Number(e.target.value) })}
+                          aria-label="ポート"
+                          className="vcenter-endpoint-edit__port"
+                        />
+                      </div>
                     </div>
                   </td>
                   <td>
