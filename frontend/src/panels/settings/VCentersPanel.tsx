@@ -9,6 +9,7 @@ import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { useTimeZone } from '../../datetime/useTimeZone'
 import { getCollectionFailureState } from '../../utils/collectionFailureState'
 import { toErrorMessage } from '../../utils/errors'
+import './VCentersPanel.css'
 
 const vcenterListSchema = z.array(vcenterSchema)
 type VCenterProtocol = VCenter['protocol']
@@ -312,35 +313,37 @@ export function VCentersPanel({ onError }: { onError: (e: string | null) => void
                     />
                   </td>
                   <td>
-                    <select
-                      value={editForm.protocol}
-                      onChange={(e) =>
-                        setEditForm({
-                          ...editForm,
-                          protocol: e.target.value === 'http' ? 'http' : 'https',
-                          verify_ssl: e.target.value === 'http' ? false : editForm.verify_ssl,
-                        })
-                      }
-                      aria-label="プロトコル"
-                      style={{ display: 'inline', width: '34%', marginRight: '4px' }}
-                    >
-                      <option value="https">HTTPS</option>
-                      <option value="http">HTTP</option>
-                    </select>
-                    <input
-                      value={editForm.host}
-                      onChange={(e) => setEditForm({ ...editForm, host: e.target.value })}
-                      aria-label="ホスト"
-                      style={{ display: 'inline', width: '40%', marginRight: '4px' }}
-                    />
-                    :
-                    <input
-                      type="number"
-                      value={editForm.port}
-                      onChange={(e) => setEditForm({ ...editForm, port: Number(e.target.value) })}
-                      aria-label="ポート"
-                      style={{ display: 'inline', width: '22%', marginLeft: '4px' }}
-                    />
+                    <div className="vcenter-endpoint-edit">
+                      <select
+                        value={editForm.protocol}
+                        onChange={(e) =>
+                          setEditForm({
+                            ...editForm,
+                            protocol: e.target.value === 'http' ? 'http' : 'https',
+                            verify_ssl: e.target.value === 'http' ? false : editForm.verify_ssl,
+                          })
+                        }
+                        aria-label="プロトコル"
+                        className="vcenter-endpoint-edit__protocol"
+                      >
+                        <option value="https">HTTPS</option>
+                        <option value="http">HTTP</option>
+                      </select>
+                      <input
+                        value={editForm.host}
+                        onChange={(e) => setEditForm({ ...editForm, host: e.target.value })}
+                        aria-label="ホスト"
+                        className="vcenter-endpoint-edit__host"
+                      />
+                      <span aria-hidden="true">:</span>
+                      <input
+                        type="number"
+                        value={editForm.port}
+                        onChange={(e) => setEditForm({ ...editForm, port: Number(e.target.value) })}
+                        aria-label="ポート"
+                        className="vcenter-endpoint-edit__port"
+                      />
+                    </div>
                   </td>
                   <td>
                     <label className="check">
