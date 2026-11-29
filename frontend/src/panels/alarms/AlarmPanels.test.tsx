@@ -19,7 +19,7 @@ it('shows current totals and labels previous values, with a vCenter timeline lin
   expect(screen.getByRole('columnheader', { name: '警告' })).toBeInTheDocument()
   expect(screen.getByText('古い情報（前回値）')).toBeInTheDocument()
   expect(screen.getByText(/収集アカウントから参照できる/)).toBeInTheDocument()
-  expect(screen.getByRole('link', { name: 'タイムラインで見る' })).toHaveAttribute('href', expect.stringContaining(`vcenter_id=${source.vcenter_id}`))
+  expect(screen.getByRole('link', { name: 'タイムライン' })).toHaveAttribute('href', expect.stringContaining(`vcenter_id=${source.vcenter_id}`))
 })
 
 it.each(['disabled', 'unavailable'] as const)('does not display counts for %s', async (status) => {

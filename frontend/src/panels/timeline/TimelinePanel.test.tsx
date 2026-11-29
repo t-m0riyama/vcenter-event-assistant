@@ -983,7 +983,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(region).toHaveTextContent('CPU 高負荷')
     expect(region).toHaveTextContent('発火中')
     // vCenter が無い行にはイベント・ログで開くリンクを出さない
-    expect(within(region).queryByRole('link', { name: 'イベントで開く' })).not.toBeInTheDocument()
+    expect(within(region).queryByRole('link', { name: 'イベント' })).not.toBeInTheDocument()
     expect(within(region).queryByRole('link', { name: 'ログで開く' })).not.toBeInTheDocument()
   })
 
@@ -1644,13 +1644,13 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     })
   })
 
-  it('「イベントで開く」「ログで開く」は行の時刻の前後 5 分と vCenter を渡すリンク', async () => {
+  it('「イベント」「ログで開く」は行の時刻の前後 5 分と vCenter を渡すリンク', async () => {
     setup()
     renderTimeline()
     await answer(0)
     await openFirstRow()
     for (const [name, tab] of [
-      ['イベントで開く', 'events'],
+      ['イベント', 'events'],
       ['ログで開く', 'logs'],
     ] as const) {
       const href = screen.getByRole('link', { name }).getAttribute('href')!
@@ -1663,14 +1663,14 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     }
   })
 
-  it('「グラフで開く」は行の時刻の前後 30 分（まとめた行は end_utc の 30 分後まで）と vCenter と起点の目印を渡す', async () => {
+  it('「グラフ」は行の時刻の前後 30 分（まとめた行は end_utc の 30 分後まで）と vCenter と起点の目印を渡す', async () => {
     const onOpen = vi.fn()
     setup()
     renderTimeline({ onOpenInMetrics: onOpen })
     await answer(0)
     await openFirstRow()
     const region = screen.getByRole('region', { name: /VmPoweredOffEvent の詳細/ })
-    fireEvent.click(within(region).getByRole('button', { name: 'グラフで開く' }))
+    fireEvent.click(within(region).getByRole('button', { name: 'グラフ' }))
     expect(onOpen).toHaveBeenLastCalledWith({
       from: '2026-03-21T23:40:00.000Z',
       to: '2026-03-22T00:44:00.000Z',
@@ -1681,7 +1681,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     // 単発の行
     fireEvent.click(await rowButton(/UserLoginSessionEvent/))
     const single = screen.getByRole('region', { name: /UserLoginSessionEvent の詳細/ })
-    fireEvent.click(within(single).getByRole('button', { name: 'グラフで開く' }))
+    fireEvent.click(within(single).getByRole('button', { name: 'グラフ' }))
     expect(onOpen).toHaveBeenLastCalledWith({
       from: '2026-03-22T00:20:00.000Z',
       to: '2026-03-22T01:20:00.000Z',
@@ -1691,21 +1691,21 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     })
   })
 
-  it('vCenter の無い行と、開く先が無いときには「グラフで開く」を出さない', async () => {
+  it('vCenter の無い行と、開く先が無いときには「グラフ」を出さない', async () => {
     const onOpen = vi.fn()
     setup()
     const { unmount } = renderTimeline({ onOpenInMetrics: onOpen })
     await answer(0)
     fireEvent.click(await screen.findByRole('button', { name: /CPU 高負荷: 発火/ }))
     const region = screen.getByRole('region', { name: /CPU 高負荷: 発火 の詳細/ })
-    expect(within(region).queryByRole('button', { name: 'グラフで開く' })).not.toBeInTheDocument()
+    expect(within(region).queryByRole('button', { name: 'グラフ' })).not.toBeInTheDocument()
     unmount()
     setup()
     renderTimeline()
     await answer(0)
     await openFirstRow()
     const first = screen.getByRole('region', { name: /VmPoweredOffEvent の詳細/ })
-    expect(within(first).queryByRole('button', { name: 'グラフで開く' })).not.toBeInTheDocument()
+    expect(within(first).queryByRole('button', { name: 'グラフ' })).not.toBeInTheDocument()
   })
 
   it('最初の兆候をクリックすると該当行が開いて強調される。影響の大きい対象のクリックで対象を絞る', async () => {
@@ -1999,7 +1999,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       vcenter_id: VC,
     })
     expect(window.location.hash).toContain('from=2026-03-10T00%3A00%3A00.000Z')
-    fireEvent.click(screen.getByRole('button', { name: 'グラフで開く' }))
+    fireEvent.click(screen.getByRole('button', { name: 'グラフ' }))
     expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ snapshot_id: 's1' }))
   })
 
@@ -2569,7 +2569,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await openSnapshot(listItem(), detailOf())
       const note = await screen.findByRole('note', { name: '保存時点の内容' })
       expect(note).toHaveTextContent('保持期間')
-      expect(note).toHaveTextContent('イベントで開く')
+      expect(note).toHaveTextContent('「イベント」')
       expect(note).toHaveTextContent('この対象で絞る')
     })
 
@@ -3066,26 +3066,26 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(row.querySelector('.timeline-row__summary')).toBeInTheDocument()
     })
 
-    it('操作は「この対象で絞る」「ここを起点にする」「イベントで開く」「グラフで開く」。ログで開く・ガイドは出さない', async () => {
+    it('操作は「この対象で絞る」「ここを起点にする」「イベント」「グラフ」。ログで開く・ガイドは出さない', async () => {
       setup()
       renderTimeline({ onOpenInMetrics: vi.fn() })
       await answer(0, withMetricsAndLogs())
       const region = await openRow(METRIC_TITLE)
       expect(within(region).getByRole('button', { name: 'この対象で絞る' })).toBeInTheDocument()
       expect(within(region).getByRole('button', { name: 'ここを起点にする' })).toBeInTheDocument()
-      expect(within(region).getByRole('link', { name: 'イベントで開く' })).toBeInTheDocument()
-      expect(within(region).getByRole('button', { name: 'グラフで開く' })).toBeInTheDocument()
+      expect(within(region).getByRole('link', { name: 'イベント' })).toBeInTheDocument()
+      expect(within(region).getByRole('button', { name: 'グラフ' })).toBeInTheDocument()
       expect(within(region).queryByRole('link', { name: 'ログで開く' })).not.toBeInTheDocument()
       expect(region.querySelector('.timeline-guide')).toBeNull()
     })
 
-    it('「グラフで開く」は区間の開始の 30 分前から終了の 30 分後まで、指標、ピークの時刻の縦線を渡す', async () => {
+    it('「グラフ」は区間の開始の 30 分前から終了の 30 分後まで、指標、ピークの時刻の縦線を渡す', async () => {
       const onOpen = vi.fn()
       setup()
       renderTimeline({ onOpenInMetrics: onOpen })
       await answer(0, withMetricsAndLogs())
       const region = await openRow(METRIC_TITLE)
-      fireEvent.click(within(region).getByRole('button', { name: 'グラフで開く' }))
+      fireEvent.click(within(region).getByRole('button', { name: 'グラフ' }))
       expect(onOpen).toHaveBeenLastCalledWith({
         from: '2026-03-21T23:35:00.000Z',
         to: '2026-03-22T00:45:00.000Z',
@@ -3178,15 +3178,15 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(region).not.toHaveTextContent('1000 文字')
     })
 
-    it('操作は「この対象で絞る」「ここを起点にする」「イベントで開く」「ログで開く」。グラフで開く・ガイドは出さない', async () => {
+    it('操作は「この対象で絞る」「ここを起点にする」「イベント」「ログで開く」。グラフ・ガイドは出さない', async () => {
       setup()
       renderTimeline({ onOpenInMetrics: vi.fn() })
       await answer(0, withMetricsAndLogs())
       const region = await openRow(LOG_TITLE)
       expect(within(region).getByRole('button', { name: 'この対象で絞る' })).toBeInTheDocument()
       expect(within(region).getByRole('button', { name: 'ここを起点にする' })).toBeInTheDocument()
-      expect(within(region).getByRole('link', { name: 'イベントで開く' })).toBeInTheDocument()
-      expect(within(region).queryByRole('button', { name: 'グラフで開く' })).not.toBeInTheDocument()
+      expect(within(region).getByRole('link', { name: 'イベント' })).toBeInTheDocument()
+      expect(within(region).queryByRole('button', { name: 'グラフ' })).not.toBeInTheDocument()
       expect(region.querySelector('.timeline-guide')).toBeNull()
     })
 

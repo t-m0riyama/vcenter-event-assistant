@@ -247,7 +247,7 @@ function ItemRow({
             </button>
             {eventsHref ? (
               <a className="btn btn--gray" href={eventsHref}>
-                イベントで開く
+                イベント
               </a>
             ) : null}
             {logsHref && item.kind !== 'metric' ? (
@@ -257,7 +257,7 @@ function ItemRow({
             ) : null}
             {metricsFocus ? (
               <button type="button" className="btn btn--gray" onClick={() => onOpenInMetrics?.(metricsFocus)}>
-                グラフで開く
+                グラフ
               </button>
             ) : null}
           </div>

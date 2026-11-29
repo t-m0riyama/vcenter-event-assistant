@@ -86,7 +86,7 @@ export function TimelineSnapshotSection({ snapshots: s, exportActivity, canSaveN
                     {item.has_result ? <span className="timeline-snapshots__badge">結果あり</span> : null}{' '}
                     {onOpenSnapshotInMetrics ? (
                       <button type="button" className="btn btn--gray" onClick={() => onOpenSnapshotInMetrics(item)}>
-                        グラフで開く
+                        グラフ
                       </button>
                     ) : null}{' '}
                     {canSave && item.has_result && (

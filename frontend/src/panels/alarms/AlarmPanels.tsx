@@ -69,7 +69,7 @@ function Sources({ sources }: { sources: Source[] }) {
               <td>{source.yellow_count ?? '—'}</td>
               <td>
                 <a href={buildTimelineHash({ ...DEFAULT_TIMELINE_CONDITIONS, vcenterId: source.vcenter_id })}>
-                  タイムラインで見る
+                  タイムライン
                 </a>
               </td>
             </tr>
