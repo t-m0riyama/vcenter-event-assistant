@@ -141,6 +141,22 @@ class AlertStateResolveRequest(BaseModel):
     context_key: str
 
 
+# 通知履歴画面の表示件数上限（EVENT_PAGE_SIZES の最大）に合わせる。
+MAX_ALERT_HISTORY_BULK_DELETE = 200
+
+
+class AlertHistoryBulkDeleteRequest(BaseModel):
+    """選択した通知履歴行をまとめて削除するリクエスト。"""
+
+    ids: list[int] = Field(min_length=1, max_length=MAX_ALERT_HISTORY_BULK_DELETE)
+
+
+class AlertHistoryBulkDeleteResponse(BaseModel):
+    """実際に削除できた件数（存在しない ID は数えない）。"""
+
+    deleted: int
+
+
 class AlertHistoryListResponse(BaseModel):
     items: list[AlertHistoryRead]
     total: int

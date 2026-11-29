@@ -636,6 +636,53 @@ async def test_delete_alert_history_not_found(client: AsyncClient):
     assert resp.status_code == 404
 
 
+@pytest.mark.asyncio
+async def test_bulk_delete_alert_history_rows(client: AsyncClient):
+    async with session_scope() as session:
+        rule = AlertRule(
+            name="Bulk Delete History Rule",
+            rule_type="event_score",
+            alert_level="warning",
+            config={"threshold": 1},
+        )
+        session.add(rule)
+        await session.flush()
+        rows = [
+            AlertHistory(
+                rule_id=rule.id,
+                alert_level="warning",
+                state="firing",
+                context_key=f"ctx-bulk-{i}",
+                notified_at=datetime.now(timezone.utc),
+                channel="email",
+                success=True,
+            )
+            for i in range(3)
+        ]
+        session.add_all(rows)
+        await session.flush()
+        ids = [row.id for row in rows]
+
+    keep_id = ids[2]
+    resp = await client.post(
+        "/api/alerts/history/bulk-delete",
+        json={"ids": [ids[0], ids[1], 999999, ids[0]]},
+    )
+    assert resp.status_code == 200
+    assert resp.json() == {"deleted": 2}
+
+    async with session_scope() as session:
+        assert await session.get(AlertHistory, ids[0]) is None
+        assert await session.get(AlertHistory, ids[1]) is None
+        assert await session.get(AlertHistory, keep_id) is not None
+
+
+@pytest.mark.asyncio
+async def test_bulk_delete_alert_history_rejects_empty_ids(client: AsyncClient):
+    resp = await client.post("/api/alerts/history/bulk-delete", json={"ids": []})
+    assert resp.status_code == 422
+
+
 _T0 = datetime(2026, 3, 22, 0, 0, tzinfo=timezone.utc)
 
 

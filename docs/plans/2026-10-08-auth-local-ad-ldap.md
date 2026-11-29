@@ -252,7 +252,7 @@ P は公開、A はログインしていれば誰でも、V は viewer、O は o
 | `GET /api/auth/me`、`POST /api/auth/logout`、`POST /api/auth/me/password`（ローカルユーザーのみ） | A |
 | すべての GET（config, events, logs, `logs/export.csv`, metrics, dashboard, digests, alerts の rules/history, ルール類, vcenters, `plugins/collectors`）と `POST /api/incident-timeline`（計算するだけ） | V |
 | `PATCH /events/{id}`、`POST /digests/run`、`POST /ingest/run`、chat の 2 本、`POST /incident-timeline/snapshots/manual`、`POST /alerts/states/resolve`、`GET /vcenters/{id}/test` | O |
-| vCenter・スコアルール・イベント種別ガイド・アラートルールの作成・更新・削除・取込、`DELETE /alerts/history/{id}`、plugins collectors の PATCH/reload、`plugins/installed` 全部、plugin_setup 全部（router レベル）、`/api/auth/users*`、`/api/auth/directories*` | Ad |
+| vCenter・スコアルール・イベント種別ガイド・アラートルールの作成・更新・削除・取込、`DELETE /alerts/history/{id}`、`POST /alerts/history/bulk-delete`、plugins collectors の PATCH/reload、`plugins/installed` 全部、plugin_setup 全部（router レベル）、`/api/auth/users*`、`/api/auth/directories*` | Ad |
 
 プラグイン系の既存の 404 gate は残し、その上に admin 要件を重ねる。
 

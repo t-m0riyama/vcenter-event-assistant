@@ -83,6 +83,8 @@
 - `GET/POST/PATCH/DELETE /api/alerts/rules`
 - `POST /api/alerts/rules/import`
 - `GET /api/alerts/history`
+- `POST /api/alerts/history/bulk-delete`（管理者。本文 `{"ids":[...]}`、最大 200 件。存在しない ID は無視し、削除件数を返す）
+- `DELETE /api/alerts/history/{history_id}`（管理者）
 - `POST /api/alerts/states/resolve`（イベントスコア型・障害パターン型）
 
 通知履歴の `entity_moid` は、`metric_threshold` の `context_key` が `{vcenter_id}:{entity_moid}` 形式のときに入る。対象名を解決できない場合も返す。旧形式のキーや `event_score` の通知では `null` になる。

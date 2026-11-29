@@ -62,6 +62,7 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState<(typeof EVENT_PAGE_SIZES)[number]>(50)
   const [loading, setLoading] = useState(true)
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set())
 
   // apiGet は取り消せないので、ページを素早く送ったときや定期の再取得と重なったときに、
   // 古い要求の応答が後から届いて新しいページを上書きしないよう、最新の要求の応答だけを使う。
@@ -88,6 +89,16 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
   useEffect(() => {
     if (page > lastPage) setPage(lastPage)
   }, [page, lastPage])
+
+  // ページをまたいだ選択は持たない（表示中ページの整理用）。
+  useEffect(() => {
+    setSelectedIds(new Set())
+  }, [page, pageSize])
+
+  const selectedCount = selectedIds.size
+  const pageIds = history.map((item) => item.id)
+  const allPageSelected = pageIds.length > 0 && pageIds.every((id) => selectedIds.has(id))
+  const somePageSelected = pageIds.some((id) => selectedIds.has(id))
 
   const pagination = {
     total,
@@ -140,10 +151,57 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
     if (!confirm(message)) return
     try {
       await apiDelete(`/api/alerts/history/${item.id}`)
+      setSelectedIds((prev) => {
+        if (!prev.has(item.id)) return prev
+        const next = new Set(prev)
+        next.delete(item.id)
+        return next
+      })
       reload()
     } catch (e) {
       onError(String(e))
     }
+  }
+
+  const handleBulkDelete = async () => {
+    if (selectedCount === 0) return
+    const ids = [...selectedIds]
+    const hasQueued = history.some(
+      (item) =>
+        selectedIds.has(item.id) &&
+        (item.delivery_status === 'pending' || item.delivery_status === 'retrying'),
+    )
+    const message = hasQueued
+      ? `選択した通知履歴 ${selectedCount} 件を削除しますか？待機中の通知も取り消します。送信開始済みのメールは取り消せません。（発火状態自体は変わりません）`
+      : `選択した通知履歴 ${selectedCount} 件を削除しますか？（発火状態自体は変わりません）`
+    if (!confirm(message)) return
+    try {
+      await apiPost('/api/alerts/history/bulk-delete', { ids })
+      setSelectedIds(new Set())
+      reload()
+    } catch (e) {
+      onError(String(e))
+    }
+  }
+
+  const toggleRowSelected = (id: number, checked: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (checked) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }
+
+  const toggleSelectAllOnPage = (checked: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      for (const id of pageIds) {
+        if (checked) next.add(id)
+        else next.delete(id)
+      }
+      return next
+    })
   }
 
   if (loading && history.length === 0) {
@@ -171,6 +229,16 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
           </select>
         </label>
         <Pagination position="top" {...pagination} />
+        {canDelete && (
+          <button
+            type="button"
+            className="btn btn--danger alert-history-bulk-delete"
+            disabled={selectedCount === 0}
+            onClick={() => void handleBulkDelete()}
+          >
+            選択した行を削除
+          </button>
+        )}
         <button type="button" className="btn btn--gray alert-history-refresh" onClick={reload}>
           一覧を更新
         </button>
@@ -183,6 +251,19 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
           <table className="alert-history-table">
             <thead>
               <tr>
+                {canDelete && (
+                  <th className="col-select">
+                    <input
+                      type="checkbox"
+                      checked={allPageSelected}
+                      ref={(el) => {
+                        if (el) el.indeterminate = somePageSelected && !allPageSelected
+                      }}
+                      onChange={(e) => toggleSelectAllOnPage(e.target.checked)}
+                      aria-label="このページの行をすべて選択"
+                    />
+                  </th>
+                )}
                 <th>日時</th>
                 <th>ルール名</th>
                 <th>レベル</th>
@@ -195,6 +276,16 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
             <tbody>
               {history.map((h) => (
                 <tr key={h.id}>
+                  {canDelete && (
+                    <td className="col-select">
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.has(h.id)}
+                        onChange={(e) => toggleRowSelected(h.id, e.target.checked)}
+                        aria-label={`通知 ${h.context_key} を選択`}
+                      />
+                    </td>
+                  )}
                   <td className="col-time">{formatIsoInTimeZone(h.notified_at, timeZone)}</td>
                   <td className="col-rule">{h.rule_name || `Rule #${h.rule_id}`}</td>
                   <td className="col-level">

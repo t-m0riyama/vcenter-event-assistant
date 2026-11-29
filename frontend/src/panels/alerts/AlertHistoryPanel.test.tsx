@@ -57,6 +57,39 @@ describe('delivery history', () => {
     await waitFor(() => expect(apiDelete).toHaveBeenCalledWith('/api/alerts/history/42'))
     confirm.mockRestore()
   })
+
+  it('selects rows on the page and bulk-deletes them', async () => {
+    vi.mocked(apiGet).mockResolvedValue({ total: 2, items: [
+      { ...base, id: 10, context_key: 'a', delivery_status: 'succeeded', success: true, attempt_count: 1 },
+      { ...base, id: 11, context_key: 'b', delivery_status: 'pending', attempt_count: 0 },
+    ] })
+    vi.mocked(apiPost).mockResolvedValue({ deleted: 2 })
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    show()
+    expect(await screen.findByRole('button', { name: '選択した行を削除' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'このページの行をすべて選択' }))
+    expect(screen.getByRole('checkbox', { name: '通知 a を選択' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '通知 b を選択' })).toBeChecked()
+    fireEvent.click(screen.getByRole('button', { name: '選択した行を削除' }))
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('2 件'))
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('待機中の通知も取り消します'))
+    await waitFor(() =>
+      expect(apiPost).toHaveBeenCalledWith('/api/alerts/history/bulk-delete', { ids: [10, 11] }),
+    )
+    confirm.mockRestore()
+  })
+
+  it('clears selection when the page changes', async () => {
+    vi.mocked(apiGet).mockResolvedValue({ total: 120, items: [
+      { ...base, id: 1, context_key: 'page-1', delivery_status: 'succeeded', success: true, attempt_count: 1 },
+    ] })
+    show()
+    fireEvent.click(await screen.findByRole('checkbox', { name: '通知 page-1 を選択' }))
+    expect(screen.getByRole('button', { name: '選択した行を削除' })).toBeEnabled()
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'ページ切り替え（上）' })).getByRole('button', { name: '次へ' }))
+    await waitFor(() => expect(apiGet).toHaveBeenCalledWith('/api/alerts/history?limit=50&offset=50'))
+    expect(screen.getByRole('button', { name: '選択した行を削除' })).toBeDisabled()
+  })
 })
 
 describe('pagination', () => {

@@ -13,6 +13,7 @@ from vcenter_event_assistant.api.deps import get_app_settings, get_session
 from vcenter_event_assistant.api.import_guards import reject_empty_destructive_import
 from vcenter_event_assistant.api.schemas import (
     AlertRuleRead, AlertRuleCreate, AlertRuleUpdate,
+    AlertHistoryBulkDeleteRequest, AlertHistoryBulkDeleteResponse,
     AlertHistoryListResponse, AlertHistoryRead, AlertRulesImportRequest,
     AlertRulesImportResponse, AlertStateResolveRequest,
 )
@@ -284,6 +285,21 @@ async def resolve_alert_state(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.post(
+    "/history/bulk-delete",
+    dependencies=[RequireAdmin],
+    response_model=AlertHistoryBulkDeleteResponse,
+)
+async def bulk_delete_alert_history(
+    body: AlertHistoryBulkDeleteRequest,
+    session: AsyncSession = Depends(get_session),
+) -> AlertHistoryBulkDeleteResponse:
+    ids = list(dict.fromkeys(body.ids))
+    result = await session.execute(delete(AlertHistory).where(AlertHistory.id.in_(ids)))
+    await session.flush()
+    return AlertHistoryBulkDeleteResponse(deleted=int(result.rowcount or 0))
 
 
 @router.delete("/history/{history_id}", dependencies=[RequireAdmin], status_code=status.HTTP_204_NO_CONTENT)
