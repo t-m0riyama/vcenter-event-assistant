@@ -1,13 +1,25 @@
 .vcenter-endpoint-edit {
   display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--spacing-1);
+  width: 100%;
+  min-width: 0;
+  max-width: 20rem;
+}
+
+.vcenter-endpoint-edit__protocol {
+  flex: 0 0 auto;
+  width: 7rem;
+  max-width: 100%;
+}
+
+.vcenter-endpoint-edit__host-row {
+  display: flex;
   align-items: center;
   gap: var(--spacing-1);
   width: 100%;
   min-width: 0;
-}
-
-.vcenter-endpoint-edit__protocol {
-  flex: 0 0 7rem;
 }
 
 .vcenter-endpoint-edit__host {
@@ -17,4 +29,18 @@
 
 .vcenter-endpoint-edit__port {
   flex: 0 0 7rem;
+}
+
+.vcenter-credentials-edit {
+  min-width: 18rem;
+}
+
+.vcenter-credentials-edit input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.vcenter-credentials-edit input + input {
+  margin-top: var(--spacing-1);
 }
