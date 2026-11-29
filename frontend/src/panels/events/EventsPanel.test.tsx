@@ -1,5 +1,5 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventsPanel } from './EventsPanel'
 import { TimeZoneContext } from '../../datetime/timeZoneContext'
 import { AT, INCIDENT_ID, INCIDENT_LIST, INCIDENT_TITLE } from '../../test/incidentFixtures'
@@ -30,7 +30,12 @@ function linkParams(link: HTMLElement) {
   return new URLSearchParams(link.getAttribute('href')!.split('?')[1])
 }
 
+afterEach(() => {
+  window.history.replaceState(null, '', '/')
+})
+
 beforeEach(() => {
+  window.history.replaceState(null, '', '/')
   vi.clearAllMocks()
   vi.mocked(apiGet).mockImplementation(async (path: string) => {
     if (path.startsWith('/api/vcenters')) return []
@@ -42,6 +47,32 @@ beforeEach(() => {
       ],
     }
   })
+})
+
+it('最小スコアの初期値は 10 で、一覧は min_score=10 で取得する', async () => {
+  show()
+  expect(screen.getByRole('spinbutton', { name: '最小スコア' })).toHaveValue(10)
+  await screen.findByText('HostConnectionLostEvent')
+  const eventPath = vi.mocked(apiGet).mock.calls
+    .map(([path]) => path)
+    .find((path) => path.startsWith('/api/events'))
+  expect(eventPath).toContain('min_score=10')
+})
+
+it('相関リンクで開き直すと最小スコアは 10 に戻る', async () => {
+  show()
+  const input = screen.getByRole('spinbutton', { name: '最小スコア' })
+  fireEvent.change(input, { target: { value: '40' } })
+  expect(input).toHaveValue(40)
+  act(() => {
+    window.history.replaceState(
+      null,
+      '',
+      `/#/events?vcenter_id=${VC}&from=2026-10-03T00:00:00.000Z&to=2026-10-03T03:00:00.000Z`,
+    )
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+  })
+  expect(screen.getByRole('spinbutton', { name: '最小スコア' })).toHaveValue(10)
 })
 
 describe('タイムラインで見る', () => {

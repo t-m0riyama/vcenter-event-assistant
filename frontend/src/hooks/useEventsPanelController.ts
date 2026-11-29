@@ -13,7 +13,7 @@ import {
   type ZonedRangeParts,
 } from '../datetime/zonedRangeParts'
 import { buildEventListSearchParams } from '../events/buildEventListQuery'
-import { EVENT_PAGE_SIZES } from '../events/constants'
+import { DEFAULT_EVENT_LIST_MIN_SCORE, EVENT_PAGE_SIZES } from '../events/constants'
 import { eventRowToCsvRow } from '../events/eventRowToCsv'
 import {
   buildEventExportFilename,
@@ -45,7 +45,7 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
   }, [onError])
   const [rows, setRows] = useState<EventRow[]>([])
   const [total, setTotal] = useState(0)
-  const [minScore, setMinScore] = useState('')
+  const [minScore, setMinScore] = useState(DEFAULT_EVENT_LIST_MIN_SCORE)
   const [filterEventType, setFilterEventType] = useState('')
   const [filterSeverity, setFilterSeverity] = useState('')
   const [filterMessage, setFilterMessage] = useState('')
@@ -62,7 +62,7 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
       if (!link) return
       setLinkedRange(link); setVcenterId(link.vcenterId)
       setRangePartsState(zonedRangePartsFromUtcIsoEndpoints(link.from, link.to, timeZone))
-      setPage(1); setMinScore(''); setFilterEventType(''); setFilterSeverity(''); setFilterMessage(''); setFilterComment('')
+      setPage(1); setMinScore(DEFAULT_EVENT_LIST_MIN_SCORE); setFilterEventType(''); setFilterSeverity(''); setFilterMessage(''); setFilterComment('')
     }
     window.addEventListener('hashchange', sync)
     return () => window.removeEventListener('hashchange', sync)
