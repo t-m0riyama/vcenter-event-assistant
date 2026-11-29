@@ -308,4 +308,22 @@ describe('VCentersPanel protocol selector', () => {
     expect(within(hostRow as HTMLElement).getByLabelText('ホスト')).toHaveClass('vcenter-endpoint-edit__host')
     expect(within(hostRow as HTMLElement).getByLabelText('ポート')).toHaveClass('vcenter-endpoint-edit__port')
   })
+
+  it('編集中は関係の収集・構成の読み取り列を隠し、ユーザーとパスワードを広くする', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) =>
+      url === '/api/inventory/status' ? jsonResponse(inventory) : jsonResponse([center]),
+    ))
+
+    render(<TimeZoneProvider><VCentersPanel onError={vi.fn()} /></TimeZoneProvider>)
+    expect(await screen.findByRole('columnheader', { name: '関係の収集・構成の読み取り' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: '関係の収集' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '編集' }))
+    expect(screen.queryByRole('columnheader', { name: '関係の収集・構成の読み取り' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: '関係の収集' })).not.toBeInTheDocument()
+    const credentials = document.querySelector('.vcenter-credentials-edit')
+    expect(credentials).toBeTruthy()
+    expect(within(credentials as HTMLElement).getByLabelText('ユーザー')).toBeInTheDocument()
+    expect(within(credentials as HTMLElement).getByLabelText('パスワード')).toBeInTheDocument()
+  })
 })

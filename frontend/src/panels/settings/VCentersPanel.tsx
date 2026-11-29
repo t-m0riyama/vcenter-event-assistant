@@ -297,7 +297,7 @@ export function VCentersPanel({ onError }: { onError: (e: string | null) => void
               <th>SSL 検証</th>
               <th>有効</th>
               <th>ユーザー</th>
-              <th>関係の収集・構成の読み取り</th>
+              {!editingId && <th>関係の収集・構成の読み取り</th>}
               <th />
             </tr>
           </thead>
@@ -368,13 +368,12 @@ export function VCentersPanel({ onError }: { onError: (e: string | null) => void
                       />
                     </label>
                   </td>
-                  <td>
+                  <td className="vcenter-credentials-edit">
                     <input
                       value={editForm.username}
                       onChange={(e) => setEditForm({ ...editForm, username: e.target.value })}
                       aria-label="ユーザー"
                       placeholder="ユーザー名"
-                      style={{ marginBottom: '4px', width: '100%', boxSizing: 'border-box' }}
                     />
                     <input
                       type="password"
@@ -382,24 +381,7 @@ export function VCentersPanel({ onError }: { onError: (e: string | null) => void
                       onChange={(e) => setEditForm({ ...editForm, password: e.target.value })}
                       aria-label="パスワード"
                       placeholder="パスワード（変更しない場合は空欄）"
-                      style={{ width: '100%', boxSizing: 'border-box' }}
                     />
-                  </td>
-                  <td>
-                    <InventoryStatusCell
-                      status={inventoryById.get(v.id)}
-                      availability={inventory === 'error' ? 'error' : inventory ? 'ready' : 'loading'}
-                      connectionEnabled={v.is_enabled}
-                      timeZone={timeZone}
-                    />
-                    {inventory && inventory !== 'error' && (
-                      <ConfigReadStatus
-                        status={inventoryById.get(v.id)}
-                        collectionEnabled={inventory.config_enabled}
-                        connectionEnabled={v.is_enabled}
-                        timeZone={timeZone}
-                      />
-                    )}
                   </td>
                   <td className="actions">
                     <button type="button" className="btn btn--filled" onClick={() => void saveEdit()}>
@@ -419,22 +401,24 @@ export function VCentersPanel({ onError }: { onError: (e: string | null) => void
                   <td>{v.protocol === 'https' && v.verify_ssl ? 'はい' : 'いいえ'}</td>
                   <td>{v.is_enabled ? 'はい' : 'いいえ'}</td>
                   <td>{v.username}</td>
-                  <td>
-                    <InventoryStatusCell
-                      status={inventoryById.get(v.id)}
-                      availability={inventory === 'error' ? 'error' : inventory ? 'ready' : 'loading'}
-                      connectionEnabled={v.is_enabled}
-                      timeZone={timeZone}
-                    />
-                    {inventory && inventory !== 'error' && (
-                      <ConfigReadStatus
+                  {!editingId && (
+                    <td>
+                      <InventoryStatusCell
                         status={inventoryById.get(v.id)}
-                        collectionEnabled={inventory.config_enabled}
+                        availability={inventory === 'error' ? 'error' : inventory ? 'ready' : 'loading'}
                         connectionEnabled={v.is_enabled}
                         timeZone={timeZone}
                       />
-                    )}
-                  </td>
+                      {inventory && inventory !== 'error' && (
+                        <ConfigReadStatus
+                          status={inventoryById.get(v.id)}
+                          collectionEnabled={inventory.config_enabled}
+                          connectionEnabled={v.is_enabled}
+                          timeZone={timeZone}
+                        />
+                      )}
+                    </td>
+                  )}
                   <td className="actions">
                     {canTest && (
                       <button type="button" className="btn btn--gray" onClick={() => void test(v.id)}>

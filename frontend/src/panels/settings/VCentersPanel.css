@@ -30,3 +30,17 @@
 .vcenter-endpoint-edit__port {
   flex: 0 0 7rem;
 }
+
+.vcenter-credentials-edit {
+  min-width: 14rem;
+}
+
+.vcenter-credentials-edit input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.vcenter-credentials-edit input + input {
+  margin-top: var(--spacing-1);
+}
