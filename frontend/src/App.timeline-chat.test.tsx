@@ -75,7 +75,7 @@ describe('App: タイムラインからチャットへ', () => {
 
   it('operator は「この範囲をチャットで分析」でチャットのタブに移り、期間と vCenter だけが渡る', async () => {
     renderAs('operator')
-    const button = await screen.findByRole('button', { name: 'この範囲をチャットで分析' })
+    const button = await screen.findByRole('button', { name: 'この範囲をチャットで分析' }, { timeout: 10_000 })
     fireEvent.click(button)
     await waitFor(() => expect(window.location.hash).toBe('#/chat'))
     expect(tabNav().querySelector('button.active')).toHaveTextContent('チャット')
@@ -86,7 +86,7 @@ describe('App: タイムラインからチャットへ', () => {
   it('渡す条件は期間と vCenter と、絞り込みを引き継がないことの印だけ。2 回続けて押すと、独立した連番で 2 回渡る', async () => {
     renderAs('operator')
     const press = async () => {
-      fireEvent.click(await screen.findByRole('button', { name: 'この範囲をチャットで分析' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'この範囲をチャットで分析' }, { timeout: 10_000 }))
       await waitFor(() => expect(window.location.hash).toBe('#/chat'))
       fireEvent.click(within(tabNav()).getByRole('button', { name: 'タイムライン' }))
       await waitFor(() => expect(window.location.hash).toContain('#/timeline'))
@@ -102,7 +102,7 @@ describe('App: タイムラインからチャットへ', () => {
 
   it('viewer にはチャットのタブも「この範囲をチャットで分析」も出さない', async () => {
     renderAs('viewer')
-    await screen.findByText(/読み込んだ期間/)
+    await screen.findByText(/読み込んだ期間/, {}, { timeout: 10_000 })
     expect(screen.queryByRole('button', { name: 'この範囲をチャットで分析' })).not.toBeInTheDocument()
   })
 })

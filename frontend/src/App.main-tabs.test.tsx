@@ -134,9 +134,13 @@ describe('App メインタブ', () => {
     within(tabNav()).getByRole('button', { name: 'タイムライン' }).click()
 
     // 開くと「生成」を押さずに自動で読み込み、条件が URL に出る
-    await waitFor(() => {
-      expect(screen.getByText('この期間に出来事はありません。')).toBeInTheDocument()
-    })
+    // TimelinePanel は lazy のため、初回はチャンク読み込みを待つ
+    await waitFor(
+      () => {
+        expect(screen.getByText('この期間に出来事はありません。')).toBeInTheDocument()
+      },
+      { timeout: 10_000 },
+    )
     expect(window.location.hash).toBe('#/timeline?range=1h')
 
     // 別のタブを開いても、タイムラインは非表示のまま URL を奪わない

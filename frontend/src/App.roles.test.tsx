@@ -159,10 +159,13 @@ describe('App のロールによる出し分け', () => {
   it('viewer もタイムラインの調査資料を出力できる', async () => {
     window.history.replaceState(null, '', '/#/timeline')
     renderAs('viewer')
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: '調査資料を Markdown で出力' })).toBeEnabled()
-      expect(screen.getByRole('button', { name: '調査資料を ZIP で出力' })).toBeEnabled()
-    })
+    await waitFor(
+      () => {
+        expect(screen.getByRole('button', { name: '調査資料を Markdown で出力' })).toBeEnabled()
+        expect(screen.getByRole('button', { name: '調査資料を ZIP で出力' })).toBeEnabled()
+      },
+      { timeout: 10_000 },
+    )
   })
 
   it('viewer にはサーバ保存の設定を閲覧専用で見せ、エクスポートも出さない', async () => {

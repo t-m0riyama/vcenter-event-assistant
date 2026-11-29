@@ -19,12 +19,9 @@ import { UsersPanel } from './panels/settings/UsersPanel'
 import { VCentersPanel } from './panels/settings/VCentersPanel'
 import { AlertRulesPanel } from './panels/settings/AlertRulesPanel'
 import { PluginsPanel } from './panels/settings/PluginsPanel'
-import { ChatPanel } from './panels/chat/ChatPanel'
-import { DigestsPanel } from './panels/digests/DigestsPanel'
 import { AlertHistoryPanel } from './panels/alerts/AlertHistoryPanel'
 import { SummaryPanel } from './panels/summary/SummaryPanel'
 import { IncidentsPanel, type IncidentsPanelHandle } from './panels/incidents/IncidentsPanel'
-import { TimelinePanel } from './panels/timeline/TimelinePanel'
 import type { MainTabId } from './components/main-tab-icons'
 import { MainTabNavigation } from './components/MainTabNavigation'
 import { SettingsSubTabIcon, type SettingsSubTabId } from './components/settings-subtab-icons'
@@ -40,6 +37,21 @@ import './App.css'
 const MetricsPanel = lazy(async () => {
   const m = await import('./panels/metrics/MetricsPanel')
   return { default: m.MetricsPanel }
+})
+
+const DigestsPanel = lazy(async () => {
+  const m = await import('./panels/digests/DigestsPanel')
+  return { default: m.DigestsPanel }
+})
+
+const ChatPanel = lazy(async () => {
+  const m = await import('./panels/chat/ChatPanel')
+  return { default: m.ChatPanel }
+})
+
+const TimelinePanel = lazy(async () => {
+  const m = await import('./panels/timeline/TimelinePanel')
+  return { default: m.TimelinePanel }
 })
 
 type MainTabConfig = {
@@ -244,7 +256,11 @@ export default function App() {
         id: 'digests',
         label: 'ダイジェスト',
         panelLabel: 'ダイジェスト',
-        render: (onError) => <DigestsPanel onError={onError} />,
+        render: (onError) => (
+          <Suspense fallback={<p className="hint">ダイジェストを読み込み中…</p>}>
+            <DigestsPanel onError={onError} />
+          </Suspense>
+        ),
       },
       {
         id: 'alerts',
@@ -256,22 +272,28 @@ export default function App() {
         id: 'chat',
         label: 'チャット',
         panelLabel: 'チャット',
-        render: (onError) => <ChatPanel onError={onError} handoff={chatHandoff} onHandoffApplied={clearChatHandoff} />,
+        render: (onError) => (
+          <Suspense fallback={<p className="hint">チャットを読み込み中…</p>}>
+            <ChatPanel onError={onError} handoff={chatHandoff} onHandoffApplied={clearChatHandoff} />
+          </Suspense>
+        ),
       },
       {
         id: 'timeline',
         label: 'タイムライン',
         panelLabel: 'タイムライン',
         render: (onError, active) => (
-          <TimelinePanel
-            onError={onError}
-            active={active}
-            snapshotToOpen={snapshotToOpen}
-            onSnapshotOpenRequested={clearSnapshotToOpen}
-            onOpenSnapshotInMetrics={(item) => openMetricsReplay({ item })}
-            onOpenInMetrics={(focus) => openMetricsReplay({ focus })}
-            onOpenInChat={canChat ? openChatWithRange : undefined}
-          />
+          <Suspense fallback={<p className="hint">タイムラインを読み込み中…</p>}>
+            <TimelinePanel
+              onError={onError}
+              active={active}
+              snapshotToOpen={snapshotToOpen}
+              onSnapshotOpenRequested={clearSnapshotToOpen}
+              onOpenSnapshotInMetrics={(item) => openMetricsReplay({ item })}
+              onOpenInMetrics={(focus) => openMetricsReplay({ focus })}
+              onOpenInChat={canChat ? openChatWithRange : undefined}
+            />
+          </Suspense>
         ),
       },
       {

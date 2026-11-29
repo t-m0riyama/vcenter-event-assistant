@@ -65,7 +65,7 @@ describe('App: タイムラインからグラフへ', () => {
 
   it('行の「グラフで開く」でグラフのタブに移り、期間・vCenter・起点の目印が渡る', async () => {
     render(<App />)
-    const row = await screen.findByRole('button', { name: /VmPoweredOffEvent/ })
+    const row = await screen.findByRole('button', { name: /VmPoweredOffEvent/ }, { timeout: 10_000 })
     fireEvent.click(row)
     const region = await screen.findByRole('region', { name: /VmPoweredOffEvent の詳細/ })
     fireEvent.click(within(region).getByRole('button', { name: 'グラフで開く' }))
