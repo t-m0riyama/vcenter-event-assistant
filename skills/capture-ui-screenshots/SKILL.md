@@ -1,23 +1,32 @@
 ---
 name: capture-ui-screenshots
 description: >-
-  ドキュメント用 UI スクリーンショットを Playwright で取得し docs/images に保存する。
-  ユーザーガイドの画面説明（ログイン含む）、frontend.md の画面例、docs/images の再取得、
-  スクリーンショット追加・更新を依頼されたときに使う。
+  UI スクリーンショット。docs/images（利用者ガイド・frontend.md）の再取得と、
+  PR レビュー用（設定テーブルの編集行、横幅・折り返し・列の表示／非表示、操作ボタンの見え方）
+  の分岐。前者は capture_ui_screenshots.py、後者は scripts/pr_screenshots/run.py。
 ---
 
 # UI スクリーンショット取得
 
 リポジトリルートで作業する。依頼がなければコミットしない。
 
-## いつ使うか
+## どちらを使うか
+
+| 目的 | 道具 |
+|------|------|
+| `docs/images`・利用者ガイド・frontend.md の画面カタログ | 下の「ドキュメント用」手順（`capture_ui_screenshots.py`） |
+| PR の説明に載せる編集 UI・レイアウト確認（リポジトリの `docs/images` は触らない） | [PR のレビュー用の画像](../../docs/development/development.md#pr-のレビュー用の画像)（`uv run python scripts/pr_screenshots/run.py`） |
+
+設定一覧のインライン編集で幅・折り返し・列の出し分けを変えたときは、完了前に PR レビュー用を撮る。編集状態で保存／キャンセルが見える PNG を PR 説明に載せる。観点は [frontend.md の設定一覧のインライン編集](../../docs/development/frontend.md#設定一覧のインライン編集行全体の見え方) を参照する。
+
+## ドキュメント用: いつ使うか
 
 - `docs/images/*.png` を最新化する
 - 利用者ガイド（`docs/userguide/`）や [docs/development/frontend.md](../../docs/development/frontend.md) に画面画像を載せる
 - 新しいタブ・設定サブタブ・ログイン画面のキャプチャを追加する
 - ログイン画面は未ログイン状態で撮る（`screenshots.spec.ts` 内の `storageState: { cookies: [], origins: [] }`）。資格情報は画像に入れない
 
-## 手順
+## ドキュメント用: 手順
 
 1. **新規画面があるとき**
    - [frontend/e2e/screenshots.spec.ts](../../frontend/e2e/screenshots.spec.ts) にステップを追加する（ビューポート **1280×720**、`fullPage: false`）。
@@ -44,7 +53,7 @@ description: >-
    - 出力 PNG が **1280×720** であること。
    - Markdown の画像パスが `docs/images/` の実ファイルと一致すること。
 
-## 注意
+## ドキュメント用: 注意
 
 - `WRITE_DOC_SCREENSHOTS_TO_REPO=1` が付く経路（`capture_ui_screenshots.py` / `npm run screenshots*`）だけが `docs/images` を更新する。
 - `npm run e2e` は `screenshots.spec.ts` を実行しない。
