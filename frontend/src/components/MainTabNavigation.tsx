@@ -32,7 +32,10 @@ export function MainTabNavigation({ items, activeTab, onSelect }: {
   const menuRef = useRef<HTMLDivElement>(null)
   const menuId = useId()
   const [visibleCount, setVisibleCount] = useState(items.length)
-  const [open, setOpen] = useState(false)
+  const [openAt, setOpenAt] = useState<'first' | 'last' | null>(null)
+  const open = openAt !== null
+  // タブの DOM は ID をキーに再利用される。ラベルや強調表示による幅の変化は ResizeObserver が検出する。
+  const tabOrder = items.map((item) => item.id).join(',')
 
   useLayoutEffect(() => {
     const track = trackRef.current
@@ -52,46 +55,58 @@ export function MainTabNavigation({ items, activeTab, onSelect }: {
     observer.observe(track)
     for (const button of buttons) observer.observe(button)
     return () => observer.disconnect()
-  }, [items])
+  }, [tabOrder])
 
   useEffect(() => {
-    if (!open) return
-    menuRef.current?.querySelector('button')?.focus()
+    if (!openAt) return
+    menuRef.current?.querySelector<HTMLButtonElement>(openAt === 'first' ? 'button' : 'button:last-child')?.focus()
     const onPointerDown = (event: PointerEvent) => {
-      if (!menuRootRef.current?.contains(event.target as Node)) setOpen(false)
+      if (!menuRootRef.current?.contains(event.target as Node)) setOpenAt(null)
     }
     document.addEventListener('pointerdown', onPointerDown)
     return () => document.removeEventListener('pointerdown', onPointerDown)
-  }, [open])
+  }, [openAt])
 
   const closeAndFocusTrigger = () => {
-    setOpen(false)
+    setOpenAt(null)
     triggerRef.current?.focus()
   }
 
   const onMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing) return
+    if (event.key === 'Escape' || event.key === 'Tab') {
+      if (event.key === 'Escape') event.preventDefault()
+      closeAndFocusTrigger()
+      return
+    }
+
+    const buttons = [...event.currentTarget.querySelectorAll('button')]
+    const current = buttons.findIndex((button) => button === document.activeElement)
+    let next: number
     switch (event.key) {
-      case 'Escape':
-        event.preventDefault()
-        closeAndFocusTrigger()
-        break
-      case 'Tab':
-        closeAndFocusTrigger()
-        break
       case 'ArrowDown':
-      case 'ArrowUp':
-      case 'Home':
-      case 'End': {
-        event.preventDefault()
-        const buttons = [...event.currentTarget.querySelectorAll('button')]
-        const current = buttons.findIndex((button) => button === document.activeElement)
-        const step = event.key === 'ArrowDown' ? 1 : -1
-        const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
-          : (current + step + buttons.length) % buttons.length
-        buttons[next]?.focus()
+        next = (current + 1) % buttons.length
         break
+      case 'ArrowUp':
+        next = current <= 0 ? buttons.length - 1 : current - 1
+        break
+      case 'Home':
+        next = 0
+        break
+      case 'End':
+        next = buttons.length - 1
+        break
+      default: {
+        if (event.key.length !== 1 || event.key === ' ' || event.ctrlKey || event.altKey || event.metaKey) return
+        const prefix = event.key.toLocaleLowerCase()
+        const searchOrder = [...items.slice(current + 1), ...items.slice(0, current + 1)]
+        const match = searchOrder.find((item) => item.label.toLocaleLowerCase().startsWith(prefix))
+        if (!match) return
+        next = items.indexOf(match)
       }
     }
+    event.preventDefault()
+    buttons[next]?.focus()
   }
 
   const hiddenActive = items.slice(visibleCount).find((item) => item.id === activeTab)
@@ -116,7 +131,7 @@ export function MainTabNavigation({ items, activeTab, onSelect }: {
         className="tabs__menu"
         ref={menuRootRef}
         onBlur={(event) => {
-          if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false)
+          if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpenAt(null)
         }}
       >
         <button
@@ -127,11 +142,11 @@ export function MainTabNavigation({ items, activeTab, onSelect }: {
           aria-haspopup="menu"
           aria-expanded={open}
           aria-controls={open ? menuId : undefined}
-          onClick={() => setOpen((previous) => !previous)}
+          onClick={() => setOpenAt((previous) => previous ? null : 'first')}
           onKeyDown={(event) => {
-            if (event.key === 'ArrowDown' && !open) {
+            if (!open && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
               event.preventDefault()
-              setOpen(true)
+              setOpenAt(event.key === 'ArrowUp' ? 'last' : 'first')
             }
           }}
         >
