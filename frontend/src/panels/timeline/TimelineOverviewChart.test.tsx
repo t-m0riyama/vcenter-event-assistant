@@ -60,16 +60,14 @@ describe('TimelineOverviewChart', () => {
     await screen.findByRole('application', { name: '件数の俯瞰グラフ' })
 
     const bandTooltip = tooltipCalls.find((p) => p.position?.y === 0)
-    expect(bandTooltip).toMatchObject({
-      allowEscapeViewBox: { x: true },
-      position: { y: 0 },
-    })
+    expect(bandTooltip).toMatchObject({ position: { y: 0 } })
+    // 左右端では Recharts の境界内寄せを残す（allowEscapeViewBox.x は付けない）
+    expect(bandTooltip?.allowEscapeViewBox).toBeUndefined()
     expect(bandTooltip?.wrapperStyle?.transform).toBeUndefined()
 
-    const mainTooltip = tooltipCalls.find((p) => p.position?.y !== 0 && !('allowEscapeViewBox' in p && p.allowEscapeViewBox))
+    const mainTooltip = tooltipCalls.find((p) => p.position?.y !== 0)
     // メイン側は帯用の上寄せ props を持たない
     expect(mainTooltip?.position).toBeUndefined()
-    expect(mainTooltip?.allowEscapeViewBox).toBeUndefined()
 
     const band = document.querySelector('.timeline-overview__band')
     expect(band).toBeTruthy()

@@ -328,7 +328,6 @@ export function TimelineOverviewChart({
               {logSeries ? <YAxis yAxisId={RIGHT_AXIS} orientation="right" width={40} tick={false} tickLine={false} axisLine={false} /> : null}
               <Tooltip
                 cursor={{ fill: colors.grid, fillOpacity: 0.35 }}
-                allowEscapeViewBox={{ x: true }}
                 position={{ y: 0 }}
                 content={({ active, payload, label }) => {
                   const row = payload?.[0]?.payload as Row | undefined
