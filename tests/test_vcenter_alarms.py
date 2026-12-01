@@ -3,20 +3,28 @@
 import asyncio
 import os
 import uuid
-from datetime import timedelta
+from datetime import timedelta, timezone
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from vcenter_event_assistant.api.deps import get_app_settings, get_session
 from vcenter_event_assistant.auth.timeutil import utcnow
 from vcenter_event_assistant.collectors.alarms import AlarmObservation
 from vcenter_event_assistant.db.base import Base
-from vcenter_event_assistant.db.models import VCenter, VCenterAlarmSnapshot
+from vcenter_event_assistant.db.models import (
+    VCenter,
+    VCenterAlarmInterval,
+    VCenterAlarmSnapshot,
+)
 from vcenter_event_assistant.main import create_app
 from vcenter_event_assistant.services import alarms
-from vcenter_event_assistant.services.alarms import claim_alarm_read, store_alarm_result
+from vcenter_event_assistant.services.alarms import (
+    claim_alarm_read,
+    invalidate_snapshot,
+    store_alarm_result,
+)
 from vcenter_event_assistant.settings import get_settings
 
 
@@ -268,3 +276,344 @@ async def test_vcenter_alarm_poller_releases_slot_after_deadline(
         assert calls.count(slow) == 1
     finally:
         await poller.shutdown()
+
+
+# ---- 区間（vcenter_alarm_intervals） ----
+
+T0 = utcnow().replace(microsecond=0) - timedelta(hours=2)
+
+
+def minutes(n):
+    return T0 + timedelta(minutes=n)
+
+
+async def poll(factory, vcenter_id, at, items, *, instance="vc-instance"):
+    """claim してから store する 1 回の取得。items が None なら失敗。"""
+    ticket = await claim(factory, vcenter_id, at)
+    assert ticket is not None
+    async with factory.begin() as db:
+        observation = AlarmObservation(instance, items) if items is not None else None
+        await store_alarm_result(
+            db, vcenter_id, *ticket, observation, at, failed_instance=None
+        )
+    async with factory.begin() as db:
+        await db.execute(
+            text(
+                "UPDATE vcenter_alarm_snapshots SET attempt_id = NULL, lease_until = NULL"
+            )
+        )
+
+
+async def intervals(factory, vcenter_id=None):
+    async with factory.begin() as db:
+        query = select(VCenterAlarmInterval).order_by(
+            VCenterAlarmInterval.first_seen_at, VCenterAlarmInterval.alarm_key
+        )
+        if vcenter_id is not None:
+            query = query.where(VCenterAlarmInterval.vcenter_id == vcenter_id)
+        rows = (await db.scalars(query)).all()
+    for row in rows:
+        for name in (
+            "triggered_at",
+            "last_triggered_at",
+            "first_seen_at",
+            "last_seen_at",
+            "ended_at",
+        ):
+            value = getattr(row, name)
+            if value is not None and value.tzinfo is None:
+                setattr(row, name, value.replace(tzinfo=timezone.utc))
+    return rows
+
+
+async def invalidate(factory, vcenter_id):
+    async with factory.begin() as db:
+        await invalidate_snapshot(db, vcenter_id)
+
+
+async def test_vcenter_alarm_interval_opens_continues_and_clears(alarm_factory):
+    vc = await center(alarm_factory, "iv")
+    trig = minutes(-30)
+    await poll(alarm_factory, vc, minutes(0), [item(1, trig)])
+    (row,) = await intervals(alarm_factory)
+    assert (row.triggered_at, row.last_triggered_at) == (trig, trig)
+    assert (row.first_seen_at, row.last_seen_at) == (minutes(0), minutes(0))
+    assert (row.ended_at, row.end_reason, row.gap_count) == (None, None, 0)
+    assert (row.max_severity, row.last_severity, row.acknowledged) == (
+        "red",
+        "red",
+        False,
+    )
+    assert row.entity_name == "VM" and row.alarm_name == ""
+    # 取得の失敗は区間に触れない。その後に成功してもアラームが残れば区間が続く。
+    await poll(alarm_factory, vc, minutes(2), None)
+    (row,) = await intervals(alarm_factory)
+    assert row.last_seen_at == minutes(0) and row.ended_at is None
+    await poll(alarm_factory, vc, minutes(10), [item(1, trig)])
+    (row,) = await intervals(alarm_factory)
+    assert row.last_seen_at == minutes(10) and row.ended_at is None
+    # 消えると、今回の取得時刻で cleared になる。
+    await poll(alarm_factory, vc, minutes(12), [])
+    (row,) = await intervals(alarm_factory)
+    assert (row.ended_at, row.end_reason) == (minutes(12), "cleared")
+    assert row.last_seen_at == minutes(10)
+
+
+@pytest.mark.parametrize(
+    ("severities", "expected_max"),
+    [(["yellow", "red", "yellow"], "red"), (["red", "yellow"], "red")],
+)
+async def test_vcenter_alarm_interval_severity_change_keeps_one_interval(
+    alarm_factory, severities, expected_max
+):
+    vc = await center(alarm_factory, "sev")
+    first = minutes(-30)
+    times = [first]
+    for i, severity in enumerate(severities):
+        trig = first if i == 0 else minutes(i)
+        times.append(trig)
+        await poll(alarm_factory, vc, minutes(i), [item(1, trig, severity)])
+    (row,) = await intervals(alarm_factory)
+    assert row.ended_at is None
+    assert row.triggered_at == first
+    assert row.last_triggered_at == minutes(len(severities) - 1)
+    assert row.max_severity == expected_max
+    assert row.last_severity == severities[-1]
+    assert row.first_seen_at == minutes(0)
+    assert row.last_seen_at == minutes(len(severities) - 1)
+
+
+async def test_vcenter_alarm_interval_reappearing_with_new_state_time_is_a_new_interval(
+    alarm_factory,
+):
+    vc = await center(alarm_factory, "again")
+    await poll(alarm_factory, vc, minutes(0), [item(1, minutes(-5))])
+    await poll(alarm_factory, vc, minutes(2), [])
+    await poll(alarm_factory, vc, minutes(4), [item(1, minutes(3))])
+    old, new = await intervals(alarm_factory)
+    assert (old.end_reason, old.ended_at) == ("cleared", minutes(2))
+    assert new.ended_at is None and new.triggered_at == minutes(3)
+    assert (old.gap_count, new.gap_count) == (0, 0)
+
+
+async def test_vcenter_alarm_interval_invalidate_closes_as_unknown_and_same_state_time_reopens(
+    alarm_factory,
+):
+    vc = await center(alarm_factory, "inv")
+    trig = minutes(-5)
+    await poll(alarm_factory, vc, minutes(0), [item(1, trig)])
+    await poll(alarm_factory, vc, minutes(2), [item(1, trig), item(2, trig, "yellow")])
+    await invalidate(alarm_factory, vc)
+    first, second = await intervals(alarm_factory)
+    for row in (first, second):
+        assert row.end_reason == "unknown"
+        assert row.ended_at == row.last_seen_at == minutes(2)
+    # 同じ state.time で再取得すると、同じ行が開き直る。
+    await poll(alarm_factory, vc, minutes(4), [item(1, trig), item(2, trig, "yellow")])
+    rows = await intervals(alarm_factory)
+    assert len(rows) == 2
+    assert {r.id for r in rows} == {first.id, second.id}
+    for row in rows:
+        assert (row.ended_at, row.end_reason, row.gap_count) == (None, None, 1)
+        assert row.last_seen_at == minutes(4)
+        assert row.triggered_at == trig
+    assert (first.first_seen_at, second.first_seen_at) == (minutes(0), minutes(2))
+    assert [r.first_seen_at for r in rows] == [minutes(0), minutes(2)]
+
+
+async def test_vcenter_alarm_interval_cleared_interval_reopens_when_same_state_time_returns(
+    alarm_factory,
+):
+    vc = await center(alarm_factory, "blip")
+    trig = minutes(-5)
+    await poll(alarm_factory, vc, minutes(0), [item(1, trig, "yellow")])
+    await poll(alarm_factory, vc, minutes(2), [])
+    await poll(alarm_factory, vc, minutes(4), [item(1, trig, "red")])
+    (row,) = await intervals(alarm_factory)
+    assert (row.ended_at, row.end_reason, row.gap_count) == (None, None, 1)
+    assert (row.max_severity, row.last_severity) == ("red", "red")
+    assert row.last_seen_at == minutes(4)
+
+
+async def test_vcenter_alarm_interval_new_instance_closes_old_interval_without_index_conflict(
+    alarm_factory,
+):
+    vc = await center(alarm_factory, "swap")
+    trig = minutes(-5)
+    await poll(alarm_factory, vc, minutes(0), [item(1, trig)], instance="old")
+    await poll(alarm_factory, vc, minutes(2), [item(1, trig)], instance="new")
+    old, new = await intervals(alarm_factory)
+    assert old.instance_uuid == "old"
+    assert (old.end_reason, old.ended_at) == ("unknown", minutes(0))
+    assert new.instance_uuid == "new" and new.ended_at is None
+    assert new.alarm_key == old.alarm_key and new.gap_count == 0
+
+
+async def test_vcenter_alarm_interval_lost_lease_does_not_touch_intervals(
+    alarm_factory,
+):
+    vc = await center(alarm_factory, "lease")
+    await poll(alarm_factory, vc, minutes(0), [item(1, minutes(-5))])
+    ticket = await claim(alarm_factory, vc, minutes(2))
+    attempt_id, generation = ticket
+    observation = AlarmObservation("vc-instance", [])
+    for bad in ((uuid.uuid4(), generation), (attempt_id, generation + 1)):
+        async with alarm_factory.begin() as db:
+            await store_alarm_result(
+                db, vc, *bad, observation, minutes(2) + timedelta(seconds=10)
+            )
+    # リースの期限切れ
+    async with alarm_factory.begin() as db:
+        await store_alarm_result(
+            db, vc, attempt_id, generation, observation, minutes(2) + timedelta(hours=1)
+        )
+    (row,) = await intervals(alarm_factory)
+    assert row.ended_at is None and row.last_seen_at == minutes(0)
+    # 正しいリースなら閉じる。
+    async with alarm_factory.begin() as db:
+        await store_alarm_result(
+            db,
+            vc,
+            attempt_id,
+            generation,
+            observation,
+            minutes(2) + timedelta(seconds=30),
+        )
+    (row,) = await intervals(alarm_factory)
+    assert row.end_reason == "cleared"
+    assert row.ended_at == minutes(2) + timedelta(seconds=30)
+
+
+async def test_vcenter_alarm_interval_failure_with_changed_instance_leaves_intervals_open(
+    alarm_factory,
+):
+    vc = await center(alarm_factory, "failinst")
+    await poll(alarm_factory, vc, minutes(0), [item(1, minutes(-5))], instance="old")
+    ticket = await claim(alarm_factory, vc, minutes(2))
+    async with alarm_factory.begin() as db:
+        await store_alarm_result(
+            db, vc, *ticket, None, minutes(2), failed_instance="new"
+        )
+    (row,) = await intervals(alarm_factory)
+    assert row.ended_at is None and row.instance_uuid == "old"
+
+
+async def test_vcenter_alarm_interval_purge_old_alarm_intervals_keeps_open_and_recent(
+    alarm_factory,
+):
+    from vcenter_event_assistant.services.ingestion import purge_old_alarm_intervals
+    from vcenter_event_assistant.settings import Settings
+
+    vc = await center(alarm_factory, "purge")
+    now = utcnow()
+    long_ago = now - timedelta(days=100)
+
+    def row(key, ended):
+        return VCenterAlarmInterval(
+            vcenter_id=vc,
+            instance_uuid="vc-instance",
+            alarm_key=key,
+            alarm_moid="alarm-1",
+            alarm_name="",
+            entity_moid="vm-1",
+            entity_type="VirtualMachine",
+            entity_name="",
+            triggered_at=long_ago,
+            last_triggered_at=long_ago,
+            first_seen_at=long_ago,
+            last_seen_at=long_ago,
+            ended_at=ended,
+            end_reason=None if ended is None else "cleared",
+            gap_count=0,
+            max_severity="red",
+            last_severity="red",
+        )
+
+    async with alarm_factory.begin() as db:
+        db.add_all(
+            [
+                row("open", None),
+                row("old", now - timedelta(days=91)),
+                row("recent", now - timedelta(days=89)),
+            ]
+        )
+    async with alarm_factory.begin() as db:
+        removed = await purge_old_alarm_intervals(
+            db, settings=Settings(alarm_history_retention_days=90)
+        )
+    assert removed == 1
+    assert {r.alarm_key for r in await intervals(alarm_factory)} == {"open", "recent"}
+    async with alarm_factory.begin() as db:
+        removed = await purge_old_alarm_intervals(
+            db, settings=Settings(alarm_history_retention_days=0)
+        )
+    assert removed == 0
+
+
+async def test_vcenter_alarm_interval_only_latest_closed_interval_is_a_reopen_candidate(
+    alarm_factory,
+):
+    vc = await center(alarm_factory, "latest")
+    first, second = minutes(-20), minutes(-10)
+    await poll(alarm_factory, vc, minutes(0), [item(1, first)])
+    await poll(alarm_factory, vc, minutes(2), [])
+    await poll(alarm_factory, vc, minutes(4), [item(1, second)])
+    await poll(alarm_factory, vc, minutes(6), [])
+    # 古い方の state.time で現れても、最も新しい閉じた区間と一致しないので開き直さない。
+    await poll(alarm_factory, vc, minutes(8), [item(1, first)])
+    rows = await intervals(alarm_factory)
+    assert len(rows) == 3
+    assert [r.ended_at is None for r in rows] == [False, False, True]
+    assert rows[2].triggered_at == first and rows[2].gap_count == 0
+    assert all(r.gap_count == 0 for r in rows)
+
+
+async def test_vcenter_alarm_interval_opens_new_when_reopen_candidate_vanished(
+    alarm_factory, monkeypatch
+):
+    from sqlalchemy import delete
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    vc = await center(alarm_factory, "vanish")
+    trig = minutes(-5)
+    await poll(alarm_factory, vc, minutes(0), [item(1, trig)])
+    await poll(alarm_factory, vc, minutes(2), [])
+    original = AsyncSession.scalar
+
+    async def scalar(self, statement, *args, **kwargs):
+        if (
+            getattr(statement, "is_update", False)
+            and getattr(statement.table, "name", None) == "vcenter_alarm_intervals"
+        ):
+            # 候補を読んだあと、UPDATE の前に掃除で消えた状況。
+            await self.execute(delete(VCenterAlarmInterval))
+        return await original(self, statement, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncSession, "scalar", scalar)
+    await poll(alarm_factory, vc, minutes(4), [item(1, trig)])
+    monkeypatch.undo()
+    (row,) = await intervals(alarm_factory)
+    assert row.ended_at is None and row.gap_count == 0
+    assert row.first_seen_at == minutes(4) and row.triggered_at == trig
+
+
+async def test_vcenter_alarm_interval_keeps_names_when_a_poll_lacks_them(alarm_factory):
+    vc = await center(alarm_factory, "names")
+    trig = minutes(-5)
+    named = item(1, trig) | {"alarm_name": "CPU usage", "entity_name": "vm-a"}
+    unnamed = item(1, trig) | {"alarm_name": None, "entity_name": None}
+    await poll(alarm_factory, vc, minutes(0), [named])
+    await poll(alarm_factory, vc, minutes(2), [unnamed])
+    (row,) = await intervals(alarm_factory)
+    assert (row.alarm_name, row.entity_name) == ("CPU usage", "vm-a")
+    # 開き直しでも前の名前を残す。
+    await invalidate(alarm_factory, vc)
+    await poll(alarm_factory, vc, minutes(4), [unnamed])
+    (row,) = await intervals(alarm_factory)
+    assert row.gap_count == 1
+    assert (row.alarm_name, row.entity_name) == ("CPU usage", "vm-a")
+    # 新しく開くときに名前が無ければ、空のまま。
+    other = item(2, trig) | {"alarm_name": None, "entity_name": None}
+    await poll(alarm_factory, vc, minutes(6), [unnamed, other])
+    rows = {r.alarm_key: r for r in await intervals(alarm_factory)}
+    assert (rows["2"].alarm_name, rows["2"].entity_name) == ("", "")

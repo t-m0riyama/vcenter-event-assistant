@@ -8,17 +8,22 @@ import json
 import logging
 import uuid
 from datetime import datetime, timedelta
+from typing import Any
 
 from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vcenter_event_assistant.auth.timeutil import utcnow
+from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
 from vcenter_event_assistant.collectors.alarms import (
     AlarmObservation,
     AlarmSnapshotError,
     read_alarms_with_deadline,
 )
-from vcenter_event_assistant.db.models import VCenter, VCenterAlarmSnapshot
+from vcenter_event_assistant.db.models import (
+    VCenter,
+    VCenterAlarmInterval,
+    VCenterAlarmSnapshot,
+)
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.settings import Settings
 
@@ -47,6 +52,14 @@ async def invalidate_snapshot(session: AsyncSession, vcenter_id: uuid.UUID) -> N
             snapshot_id=None,
             items=[],
         )
+    )
+    # 現在値の行を先に更新してから区間を閉じる（store_alarm_result と同じロック順）。
+    interval = VCenterAlarmInterval
+    await session.execute(
+        update(interval)
+        .where(interval.vcenter_id == vcenter_id, interval.ended_at.is_(None))
+        .values(ended_at=interval.last_seen_at, end_reason="unknown")
+        .execution_options(synchronize_session=False)
     )
 
 
@@ -142,7 +155,140 @@ async def store_alarm_result(
             last_success_at=now,
             last_failure_at=None,
         )
-    await session.execute(statement)
+    written = await session.scalar(statement.returning(model.vcenter_id))
+    # リースを失った書き込み（0 行）と失敗した取得は、区間に触れない。
+    if written is not None and observation is not None:
+        await _sync_intervals(session, vcenter_id, observation, now)
+
+
+def _severity_max(left: str, right: str) -> str:
+    return "red" if "red" in (left, right) else right
+
+
+async def _sync_intervals(
+    session: AsyncSession,
+    vcenter_id: uuid.UUID,
+    observation: AlarmObservation,
+    now: datetime,
+) -> None:
+    """成功した取得の一覧と、開いている区間を alarm_key で突き合わせる。"""
+    now = as_utc(now)
+    interval = VCenterAlarmInterval
+    items = {item["alarm_key"]: item for item in observation.items}
+    open_rows = (
+        await session.scalars(
+            select(interval)
+            .where(interval.vcenter_id == vcenter_id, interval.ended_at.is_(None))
+            .execution_options(populate_existing=True)
+        )
+    ).all()
+    matched: set[str] = set()
+    for row in open_rows:
+        item = items.get(row.alarm_key)
+        if item is not None and row.instance_uuid == observation.instance_uuid:
+            matched.add(row.alarm_key)
+            _apply_item(row, item, now)
+        elif row.instance_uuid == observation.instance_uuid:
+            row.ended_at, row.end_reason = now, "cleared"
+        else:
+            # vCenter の入れ替え。最後に見えた時刻より後の状態は分からない。
+            row.ended_at, row.end_reason = row.last_seen_at, "unknown"
+    # 閉じる処理を先に確定し、同じ alarm_key の新しい区間が部分一意索引に当たらないようにする。
+    await session.flush()
+    for key in sorted(items.keys() - matched):
+        item = items[key]
+        triggered = as_utc(datetime.fromisoformat(item["triggered_at"]))
+        if await _reopen(
+            session, vcenter_id, observation.instance_uuid, item, triggered, now
+        ):
+            continue
+        session.add(
+            VCenterAlarmInterval(
+                vcenter_id=vcenter_id,
+                instance_uuid=observation.instance_uuid,
+                alarm_key=key,
+                alarm_moid=item["alarm_moid"],
+                alarm_name=item.get("alarm_name") or "",
+                entity_moid=item["entity_moid"],
+                entity_type=item["entity_type"],
+                entity_name=item.get("entity_name") or "",
+                triggered_at=triggered,
+                last_triggered_at=triggered,
+                first_seen_at=now,
+                last_seen_at=now,
+                gap_count=0,
+                max_severity=item["severity"],
+                last_severity=item["severity"],
+                acknowledged=item.get("acknowledged"),
+            )
+        )
+    await session.flush()
+
+
+def _apply_item(row: VCenterAlarmInterval, item: dict[str, Any], now: datetime) -> None:
+    row.last_seen_at = now
+    row.last_triggered_at = as_utc(datetime.fromisoformat(item["triggered_at"]))
+    row.alarm_moid = item["alarm_moid"]
+    row.alarm_name = item.get("alarm_name") or row.alarm_name
+    row.entity_moid = item["entity_moid"]
+    row.entity_type = item["entity_type"]
+    row.entity_name = item.get("entity_name") or row.entity_name
+    row.last_severity = item["severity"]
+    row.max_severity = _severity_max(row.max_severity, item["severity"])
+    row.acknowledged = item.get("acknowledged")
+
+
+async def _reopen(
+    session: AsyncSession,
+    vcenter_id: uuid.UUID,
+    instance_uuid: str,
+    item: dict[str, Any],
+    triggered: datetime,
+    now: datetime,
+) -> bool:
+    """同じ state.time の閉じた区間があれば開き直す。開き直せなければ False。"""
+    interval = VCenterAlarmInterval
+    latest = (
+        await session.execute(
+            select(interval.id, interval.last_triggered_at, interval.max_severity)
+            .where(
+                interval.vcenter_id == vcenter_id,
+                interval.instance_uuid == instance_uuid,
+                interval.alarm_key == item["alarm_key"],
+                interval.ended_at.is_not(None),
+            )
+            .order_by(interval.ended_at.desc(), interval.last_seen_at.desc())
+            .limit(1)
+        )
+    ).first()
+    if latest is None or as_utc(latest.last_triggered_at) != triggered:
+        return False
+    reopened = await session.scalar(
+        update(interval)
+        .where(interval.id == latest.id, interval.ended_at.is_not(None))
+        .values(
+            ended_at=None,
+            end_reason=None,
+            last_seen_at=now,
+            gap_count=interval.gap_count + 1,
+            last_triggered_at=triggered,
+            alarm_moid=item["alarm_moid"],
+            alarm_name=func.coalesce(
+                func.nullif(item.get("alarm_name") or "", ""), interval.alarm_name
+            ),
+            entity_moid=item["entity_moid"],
+            entity_type=item["entity_type"],
+            entity_name=func.coalesce(
+                func.nullif(item.get("entity_name") or "", ""), interval.entity_name
+            ),
+            last_severity=item["severity"],
+            max_severity=_severity_max(latest.max_severity, item["severity"]),
+            acknowledged=item.get("acknowledged"),
+        )
+        .returning(interval.id)
+        .execution_options(synchronize_session=False)
+    )
+    return reopened is not None
 
 
 class AlarmPoller:
