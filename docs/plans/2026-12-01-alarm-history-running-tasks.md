@@ -15,7 +15,7 @@
 |---|---|---|
 | A | 本書、10 案と利用者ガイドの更新 | マージ済み [PR #430](https://github.com/t-m0riyama/vcenter-event-assistant/pull/430) |
 | B | アラームの区間の保存（表、移行、差分の記録、保持期間、モック、テスト、`.env.example`） | マージ済み [PR #431](https://github.com/t-m0riyama/vcenter-event-assistant/pull/431) |
-| C | 区間の API と画面（タイムラインの「期間中のアラーム」）、利用者ガイド・画面写真の更新 | 作業中 |
+| C | 区間の API と画面（タイムラインの「期間中のアラーム」）、利用者ガイド・画面写真の更新 | レビュー中 [PR #432](https://github.com/t-m0riyama/vcenter-event-assistant/pull/432) |
 | D | 実行中のタスクの収集と保存、API、`.env.example` | 未着手 |
 | E | 実行中のタスクの画面（ダッシュボード、タイムライン、長時間の強調）、利用者ガイド・画面写真の更新 | 未着手 |
 
