@@ -17,7 +17,7 @@
 | B | アラームの区間の保存（表、移行、差分の記録、保持期間、モック、テスト、`.env.example`） | マージ済み [PR #431](https://github.com/t-m0riyama/vcenter-event-assistant/pull/431) |
 | C | 区間の API と画面（タイムラインの「期間中のアラーム」）、利用者ガイド・画面写真の更新 | マージ済み [PR #432](https://github.com/t-m0riyama/vcenter-event-assistant/pull/432) |
 | D | 実行中のタスクの収集と保存、API、`.env.example` | マージ済み [PR #433](https://github.com/t-m0riyama/vcenter-event-assistant/pull/433) |
-| E | 実行中のタスクの画面（ダッシュボード、タイムライン、長時間の強調）、利用者ガイド・画面写真の更新 | 作業中 |
+| E | 実行中のタスクの画面（ダッシュボード、タイムライン、長時間の強調）、利用者ガイド・画面写真の更新 | レビュー中 [PR #434](https://github.com/t-m0riyama/vcenter-event-assistant/pull/434) |
 
 各 PR は単独でマージでき、テストが通る状態にする。B → C、D → E の順は守る。C と D は並べて進めてよい。
 
