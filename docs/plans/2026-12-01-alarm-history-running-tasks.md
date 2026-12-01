@@ -268,6 +268,22 @@ PostgreSQL と SQLite の両方で動くよう、書き込みは今の `store_al
 
 1 が使えるなら 1 を、使えなければ 2 を採る。2 を採る場合は、`time` で絞ると古くから止まっているタスクを取りこぼすので、`time` は付けない。どちらも使えなければ、`ManagedEntity.recentTask` を全対象から読む形を検討し、本書を直してから進める。
 
+**確かめた結果（2026-12-02、UTC、実機 vCenter 8 の `vcenter8-01`）。** 収集アカウントのセッションから読み取りだけで、2 つの方法を 30 秒ごとに約 20 分読み比べた。利用者が vSphere Client（別のセッション）から VM のクローンを起こした。
+
+| 項目 | `TaskManager.recentTask` | `TaskHistoryCollector`（`state=[queued, running]`、`time` なし） |
+|---|---|---|
+| 別のセッションが起こした実行中のタスク | 見える（`task-310`、`VirtualMachine.clone`、`vm-76`） | 見える |
+| 状態・操作・対象・待ち始めと開始の時刻・理由（`TaskReasonUser`） | 取れる | 取れる |
+| `progress` | 取れる（41% → 84%） | 取れない（常に空） |
+| 21 分を超えて動いているタスク | 残り続ける | 残り続ける |
+| 完了したタスク | 完了から約 10 分は `success` などの状態で残る（`VirtualMachine.reconfigure` の 2 件が 17:23 ごろ完了し、17:33 には消えた） | 出ない |
+
+この結果から **1（`recentTask`）を採る**。別のセッションのタスクが見え、6 章で画面に出す進み具合が取れるからである。読み方は、`recentTask` の `vim.Task` の `info` を、`property_spec()` で作った 1 回の `RetrievePropertiesEx` で読む形にする。
+
+- `recentTask` には完了したタスクも約 10 分残るので、`info.state` が `queued` か `running` のものだけを残す。完了したタスクは案 3a のイベントで扱う。
+- クローンには子タスクが無く、`parentTaskKey`・`rootTaskKey` は空だった。子タスクを持つ操作での形は確かめていない。
+- 何日も前から止まっているタスクが `recentTask` に残り続けるかは、確かめていない（21 分までは残った）。残らないと分かった場合は、`TaskHistoryCollector` で補う形を検討する。
+
 ### 収集の場所
 
 アラームと**同じ子プロセス・同じ接続**で読む。
