@@ -98,6 +98,8 @@ class VCenterAlarmInterval(Base):
         ),
         Index("ix_vcenter_alarm_intervals_triggered", "vcenter_id", "triggered_at"),
         Index("ix_vcenter_alarm_intervals_last_seen", "vcenter_id", "last_seen_at"),
+        # vCenter を指定しない履歴（既定の表示）で、期間の重なりを引く。
+        Index("ix_vcenter_alarm_intervals_last_seen_at", "last_seen_at"),
         Index("ix_vcenter_alarm_intervals_ended", "vcenter_id", "ended_at"),
         Index("ix_vcenter_alarm_intervals_entity", "vcenter_id", "entity_moid"),
     )

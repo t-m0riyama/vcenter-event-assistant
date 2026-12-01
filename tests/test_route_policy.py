@@ -82,6 +82,7 @@ EXPECTED: dict[tuple[str, str], str] = {
     ("GET", "/api/inventory/status"): VIEWER,
     ("GET", "/api/alarms/summary"): VIEWER,
     ("GET", "/api/alarms/active"): VIEWER,
+    ("GET", "/api/alarms/history"): VIEWER,
     ("GET", "/api/dashboard/attention"): VIEWER,
     ("GET", "/api/dashboard/summary"): VIEWER,
     ("GET", "/api/digests"): VIEWER,

@@ -617,3 +617,204 @@ async def test_vcenter_alarm_interval_keeps_names_when_a_poll_lacks_them(alarm_f
     await poll(alarm_factory, vc, minutes(6), [unnamed, other])
     rows = {r.alarm_key: r for r in await intervals(alarm_factory)}
     assert (rows["2"].alarm_name, rows["2"].entity_name) == ("", "")
+
+
+# ---- 区間の API（GET /api/alarms/history） ----
+
+
+async def add_interval(factory, vcenter_id, key, triggered, last_seen, **kw):
+    values = dict(
+        vcenter_id=vcenter_id,
+        instance_uuid="vc-instance",
+        alarm_key=str(key),
+        alarm_moid="alarm-1",
+        alarm_name=f"alarm {key}",
+        entity_moid="vm-1",
+        entity_type="VirtualMachine",
+        entity_name="VM",
+        triggered_at=triggered,
+        last_triggered_at=triggered,
+        first_seen_at=triggered,
+        last_seen_at=last_seen,
+        ended_at=None,
+        end_reason=None,
+        gap_count=0,
+        max_severity="red",
+        last_severity="red",
+        acknowledged=False,
+    )
+    values.update(kw)
+    async with factory.begin() as db:
+        row = VCenterAlarmInterval(**values)
+        db.add(row)
+        await db.flush()
+        return row.id
+
+
+def window(start, end):
+    return {"from": start.isoformat(), "to": end.isoformat()}
+
+
+async def test_alarm_history_overlap_condition(alarm_factory, alarms_client):
+    client, _ = alarms_client
+    vc = await center(alarm_factory, "hist")
+    now = utcnow()
+    start, end = now - timedelta(hours=1), now
+    # 期間の前に閉じた区間（last_seen_at が from より前）は出ない
+    await add_interval(
+        alarm_factory, vc, "before", now - timedelta(hours=5), now - timedelta(hours=3),
+        ended_at=now - timedelta(hours=3), end_reason="cleared",
+    )
+    # 収集が止まって開いたまま残った区間は、last_seen_at より後の期間には出ない
+    await add_interval(
+        alarm_factory, vc, "stalled", now - timedelta(hours=9), now - timedelta(hours=8)
+    )
+    # 期間より前に始まり、今も続いている区間は出る
+    await add_interval(
+        alarm_factory, vc, "running", now - timedelta(hours=9), now - timedelta(minutes=1)
+    )
+    # 期間の終わりより後に始まった区間は出ない
+    await add_interval(
+        alarm_factory, vc, "after", now + timedelta(minutes=5), now + timedelta(minutes=6)
+    )
+    # 期間の中で始まって閉じた区間は出る
+    await add_interval(
+        alarm_factory, vc, "inside", now - timedelta(minutes=50), now - timedelta(minutes=40),
+        ended_at=now - timedelta(minutes=38), end_reason="cleared", max_severity="yellow",
+        last_severity="yellow",
+    )
+    body = (await client.get("/api/alarms/history", params=window(start, end))).json()
+    assert sorted(row["alarm_key"] for row in body["items"]) == ["inside", "running"]
+    assert (body["red_count"], body["yellow_count"]) == (1, 1)
+    # 古い期間なら stalled が出る（running は期間の途中でも続いていたので同じく出る）
+    old = (
+        await client.get(
+            "/api/alarms/history",
+            params=window(now - timedelta(hours=9), now - timedelta(hours=8, minutes=30)),
+        )
+    ).json()
+    assert sorted(row["alarm_key"] for row in old["items"]) == ["running", "stalled"]
+
+
+async def test_alarm_history_states(alarm_factory, alarms_client):
+    client, settings = alarms_client
+    ready = await center(alarm_factory, "ready")
+    silent = await center(alarm_factory, "silent")
+    now = utcnow()
+    for vc in (ready, silent):
+        await poll(alarm_factory, vc, now if vc == ready else now - timedelta(minutes=30), [])
+    t = now - timedelta(minutes=20)
+    await add_interval(alarm_factory, ready, "open", t, now)
+    await add_interval(alarm_factory, silent, "stale", t, now - timedelta(minutes=30))
+    await add_interval(
+        alarm_factory, ready, "cleared", t, t, ended_at=now, end_reason="cleared", gap_count=1
+    )
+    await add_interval(
+        alarm_factory, ready, "unk", t, t, ended_at=t, end_reason="unknown"
+    )
+    body = (
+        await client.get("/api/alarms/history", params=window(now - timedelta(hours=1), now + timedelta(minutes=1)))
+    ).json()
+    states = {row["alarm_key"]: row["state"] for row in body["items"]}
+    assert states == {
+        "open": "open",
+        "stale": "open_unknown",
+        "cleared": "cleared",
+        "unk": "unknown",
+    }
+    row = next(r for r in body["items"] if r["alarm_key"] == "cleared")
+    assert row["gap_count"] == 1 and row["vcenter_name"] == "ready"
+    assert row["ended_at"].endswith("Z") or "+00:00" in row["ended_at"]
+    settings.alarms_enabled = False
+    body = (
+        await client.get("/api/alarms/history", params=window(now - timedelta(hours=1), now + timedelta(minutes=1)))
+    ).json()
+    assert {r["alarm_key"]: r["state"] for r in body["items"]}["open"] == "open_unknown"
+
+
+async def test_alarm_history_pages_across_severity_boundary(alarm_factory, alarms_client):
+    client, _ = alarms_client
+    vc = await center(alarm_factory, "pages")
+    now = utcnow()
+    expected = []
+    # red 51 件（同じ triggered_at を含む）→ yellow 3 件
+    for i in range(51):
+        at = now - timedelta(minutes=10 + (i // 2))
+        row_id = await add_interval(alarm_factory, vc, f"r{i}", at, now)
+        expected.append(("red", at, row_id))
+    for i in range(3):
+        at = now - timedelta(minutes=5 + i)
+        row_id = await add_interval(
+            alarm_factory, vc, f"y{i}", at, now, max_severity="yellow", last_severity="yellow"
+        )
+        expected.append(("yellow", at, row_id))
+    # 現在の severity が yellow に下がっていても max_severity で並ぶ
+    down_at = now - timedelta(minutes=1)
+    down_id = await add_interval(
+        alarm_factory, vc, "down", down_at, now, last_severity="yellow"
+    )
+    expected.append(("red", down_at, down_id))
+    params = window(now - timedelta(hours=1), now + timedelta(minutes=1))
+    first = (await client.get("/api/alarms/history", params=params)).json()
+    assert len(first["items"]) == 50 and first["next_cursor"]
+    assert (first["red_count"], first["yellow_count"]) == (52, 3)
+    second = (
+        await client.get("/api/alarms/history", params={**params, "cursor": first["next_cursor"]})
+    ).json()
+    assert second["next_cursor"] is None
+    assert second["red_count"] is None and second["yellow_count"] is None
+    rows = first["items"] + second["items"]
+    assert len(rows) == 55 and len({r["id"] for r in rows}) == 55
+    severities = [r["max_severity"] for r in rows]
+    assert severities == ["red"] * 52 + ["yellow"] * 3
+    assert rows[0]["alarm_key"] == "down"  # red の中で最も新しい
+    # 重大が先、発生の新しい順、同時刻は id の順（ページをまたいでも行が飛ばず重ならない）
+    ordered = sorted(expected, key=lambda e: (e[0] != "red", -e[1].timestamp(), str(e[2])))
+    assert [r["id"] for r in rows] == [str(e[2]) for e in ordered]
+    # 重大の最後と警告の最初の境をまたぐ
+    assert first["items"][-1]["max_severity"] == "red"
+    assert [r["max_severity"] for r in second["items"]][:3] == ["red", "red", "yellow"]
+    only = (
+        await client.get("/api/alarms/history", params={**params, "severity": "yellow"})
+    ).json()
+    assert len(only["items"]) == 3 and only["red_count"] == 52
+    bad = await client.get("/api/alarms/history", params={**params, "cursor": "!!"})
+    assert bad.status_code == 422
+
+
+async def test_alarm_history_filters_and_validation(alarm_factory, alarms_client):
+    client, _ = alarms_client
+    one = await center(alarm_factory, "one")
+    two = await center(alarm_factory, "two")
+    now = utcnow()
+    await add_interval(alarm_factory, one, "a", now - timedelta(minutes=5), now)
+    await add_interval(alarm_factory, one, "b", now - timedelta(minutes=5), now, entity_moid="vm-2")
+    await add_interval(alarm_factory, two, "c", now - timedelta(minutes=5), now, entity_moid="vm-2")
+    params = window(now - timedelta(hours=1), now + timedelta(minutes=1))
+    only_one = (await client.get("/api/alarms/history", params={**params, "vcenter_id": str(one)})).json()
+    assert sorted(r["alarm_key"] for r in only_one["items"]) == ["a", "b"]
+    entity = (
+        await client.get(
+            "/api/alarms/history",
+            params={**params, "vcenter_id": str(one), "entity_moid": "vm-2"},
+        )
+    ).json()
+    assert [r["alarm_key"] for r in entity["items"]] == ["b"]
+    assert (await client.get("/api/alarms/history", params={**params, "entity_moid": "vm-2"})).status_code == 422
+    assert (
+        await client.get("/api/alarms/history", params={**params, "vcenter_id": str(uuid.uuid4())})
+    ).status_code == 404
+    reversed_ = window(now, now - timedelta(hours=1))
+    assert (await client.get("/api/alarms/history", params=reversed_)).status_code == 422
+    too_long = window(now - timedelta(days=91), now)
+    assert (await client.get("/api/alarms/history", params=too_long)).status_code == 422
+    exact = window(now - timedelta(days=90), now)
+    assert (await client.get("/api/alarms/history", params=exact)).status_code == 200
+    assert (await client.get("/api/alarms/history")).status_code == 422
+
+
+async def test_alarm_history_requires_viewer(anon_client, viewer_client):
+    now = utcnow()
+    params = window(now - timedelta(hours=1), now)
+    assert (await anon_client.get("/api/alarms/history", params=params)).status_code == 401
+    assert (await viewer_client.get("/api/alarms/history", params=params)).status_code == 200

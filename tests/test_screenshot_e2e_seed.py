@@ -88,6 +88,21 @@ async def test_screenshot_e2e_seed_inserts_rows_and_api_exposes_guide(
                 [snapshot] = detail["snapshots"]
                 assert snapshot["has_result"]
                 assert "スナップショット 1 件を追加しました。" in link["body"]
+        now = datetime.now(timezone.utc)
+        history = await ac.get(
+            "/api/alarms/history",
+            params={"from": (now - timedelta(hours=1)).isoformat(), "to": now.isoformat()},
+        )
+        assert history.status_code == 200
+        body = history.json()
+        assert len(body["items"]) == 4
+        assert (body["red_count"], body["yellow_count"]) == (3, 1)
+        [open_row] = [row for row in body["items"] if row["state"] == "open_unknown"]
+        last_seen = datetime.fromisoformat(open_row["last_seen_at"].replace("Z", "+00:00"))
+        assert timedelta(minutes=10) <= now - last_seen <= timedelta(minutes=15)
+        assert sorted(row["state"] for row in body["items"]) == [
+            "cleared", "cleared", "open_unknown", "unknown",
+        ]
     assert resp.status_code == 200
     items = resp.json()["items"]
     assert len(items) >= 1

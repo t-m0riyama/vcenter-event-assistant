@@ -1,4 +1,5 @@
 import './TimelinePanel.css'
+import { AlarmHistory } from '../alarms/AlarmHistory'
 import { CurrentAlarms } from '../alarms/AlarmPanels'
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -187,6 +188,16 @@ export function TimelinePanel({
   const showImpact = !c.urlIssue && validateApiRange(c.resolvedRange) === null && entityMoid && vcenterId
   const { configDiffQuery } = c
   const impactRange = c.loadedRange ?? c.resolvedRange
+  // 期間と vCenter・対象は、読み込みが終わった要求から一緒に取る（片方だけ前の読み込みのままにしない）。
+  const alarmLoading = !c.savedView && !c.urlIssue && c.impactTimelineState === 'pending'
+  const alarmFromRequest = !c.savedView && c.loadedRequest !== null && c.impactTimelineState === 'ready'
+  const alarmScope = alarmFromRequest && c.loadedRequest
+    ? {
+      vcenterId: c.loadedRequest.vcenter_id ?? '',
+      entityMoid: c.loadedRequest.entity_moid ?? null,
+      period: { from: c.loadedRequest.from, to: c.loadedRequest.to },
+    }
+    : { vcenterId, entityMoid, period: impactRange }
   const impactPeriod = c.impactTimelineState === 'ready' || c.impactTimelineState === 'unprocessable' ? {
     ...impactRange,
     anchor: c.conditions.anchor,
@@ -435,6 +446,15 @@ export function TimelinePanel({
       ) : null}
 
       <CurrentAlarms key={JSON.stringify([vcenterId, entityMoid, active])} vcenterId={vcenterId} entityMoid={entityMoid} active={active} refreshRevision={alarmRefreshRevision} />
+      <AlarmHistory
+        vcenterId={alarmScope.vcenterId}
+        entityMoid={alarmScope.entityMoid}
+        period={c.urlIssue || validateApiRange(alarmScope.period) !== null ? null : alarmScope.period}
+        loading={alarmLoading}
+        active={active}
+        showingSaved={c.savedView !== null}
+        refreshRevision={alarmRefreshRevision}
+      />
 
       <div ref={resultsRef} className={c.loading ? 'timeline-results timeline-results--loading' : 'timeline-results'} aria-busy={c.loading}>
         {data && (
