@@ -383,7 +383,14 @@ def read_running_tasks(content: Any, deadline: float | None = None) -> TaskObser
     assert rows is not None
     found: dict[str, dict[str, Any]] = {}
     for row in rows:
-        # 読む間に消えたタスクは、missingSet に入るか info が無い。
+        # 読む間に消えたタスクは、missingSet に ManagedObjectNotFound で入る。それ以外の理由
+        # （権限不足など）で info が読めなかったときは、黙って捨てると不完全な一覧を成功として
+        # 保存してしまうので、取得の失敗にして前回の結果を残す。
+        for missing in row.missingSet or []:
+            if missing.path == "info" and not isinstance(
+                missing.fault, vmodl.fault.ManagedObjectNotFound
+            ):
+                raise AlarmSnapshotError("Task info is unavailable")
         for prop in row.propSet or []:
             if prop.name == "info" and (item := _task_item(prop.val)) is not None:
                 found[item["task_key"]] = item

@@ -420,6 +420,32 @@ def test_running_tasks_with_no_recent_task_is_an_empty_success():
     assert result.items == [] and result.instance_uuid == "vc-uuid"
 
 
+def _missing_info(task, fault):
+    return row(
+        task,
+        missing=[vmodl.query.PropertyCollector.MissingProperty(path="info", fault=fault)],
+    )
+
+
+def test_running_tasks_skip_a_task_that_vanished_while_reading():
+    kept = task_info("task-2", vim.TaskInfo.State.running, started=at(2))
+    content, pc = task_content([kept])
+    gone = _missing_info(vim.Task("task-1"), vmodl.fault.ManagedObjectNotFound())
+    pc.RetrievePropertiesEx.return_value = page(gone, *task_rows([kept]).objects)
+    result = alarms.read_running_tasks(content)
+    assert [i["task_key"] for i in result.items] == ["task-2"]
+
+
+def test_running_tasks_fail_when_info_is_unreadable_for_another_reason():
+    # 権限不足などで読めなかったタスクを黙って捨てると、不完全な一覧を成功として保存してしまう。
+    kept = task_info("task-2", vim.TaskInfo.State.running, started=at(2))
+    content, pc = task_content([kept])
+    denied = _missing_info(vim.Task("task-1"), vim.fault.NoPermission(privilegeId="System.Read"))
+    pc.RetrievePropertiesEx.return_value = page(denied, *task_rows([kept]).objects)
+    with pytest.raises(alarms.AlarmSnapshotError, match="Task info is unavailable"):
+        alarms.read_running_tasks(content)
+
+
 def test_running_tasks_none_response_is_an_empty_success():
     # 実機の vCenter 8 は、recentTask が空だと RetrievePropertiesEx に None を返す。
     content, pc = task_content([])
@@ -619,7 +645,16 @@ async def test_parent_reads_lines_longer_than_the_default_stream_limit(monkeypat
     }
     line = json.dumps(big)
     assert len(line) > 64 * 1024 * 2
-    scripted_child(monkeypatch, f"print({ALARM_LINE!r}); print({line!r})")
+    # 大きな行は子の中で組み立てる。台本に埋め込むとコマンドの引数が長くなりすぎ、
+    # Linux では 1 引数の上限（128 KiB）に当たって起動できない。
+    scripted_child(
+        monkeypatch,
+        "import json; "
+        f"print({ALARM_LINE!r}); "
+        'print(json.dumps({"tasks": {"instance_uuid": "i", '
+        '"items": [{"task_key": f"task-{n}", "pad": "x" * 400} for n in range(600)], '
+        '"truncated": False, "dropped_count": 0}}))',
+    )
     result = await alarms.read_alarms_with_deadline(
         VC, Settings(mock_mode=False), timeout=10, read_tasks=True
     )
