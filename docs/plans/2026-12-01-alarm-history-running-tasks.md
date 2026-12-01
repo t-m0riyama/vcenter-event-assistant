@@ -273,7 +273,7 @@ PostgreSQL と SQLite の両方で動くよう、書き込みは今の `store_al
 - ジョブの登録の条件（`jobs/scheduler.py:343`）と、アラームの状態を `disabled` にする条件（`api/routes/alarms.py:104`）を、それぞれの設定で見るように分ける。
 - アラームを読まなかった取得では、`store_alarm_result` は現在値の一覧と区間に触れない。読まなかった結果を「0 件で成功」と扱うと、すべての区間が `cleared` で閉じてしまう。リースの解放と `last_attempt_at` だけは今までどおり更新する。
 - タスクの結果は、現在値の行のリースの条件付き UPDATE が当たったとき（`RETURNING`）だけ、同じトランザクションで書く。失敗の経路でも UPDATE は走る（`services/alarms.py:132,145`）ので、その結果を見てから書く。
-- `vcenter_task_snapshots` の行は、`claim_alarm_read` が現在値の行を作るところ（`services/alarms.py:78-83`）で一緒に作る。こうすると書き込みに upsert が要らない。
+- `vcenter_task_snapshots` の行は、`claim_alarm_read` の中で、vCenter の行のロック（`services/alarms.py:57-62`）を持ったまま、**現在値の行とは別に**有無を確かめて作る。現在値の行を作る分岐（78-83 行の `if existing is None`）に入れるだけでは足りない。アラームをすでに収集している環境では現在値の行がもうあるので、この分岐を通らず、タスクの行が作られないからである。同じロックの中で作るので、書き込みに upsert は要らない。移行で既存の vCenter の行を埋めることはしない（最初の取得で作られる）。テストに「現在値の行が既にある vCenter でも、最初の取得でタスクの行ができて結果が保存される」を足す。
 - 環境変数の名前は既存に合わせる。収集の切り替えは `VEA_ALARMS_ENABLED` にそろえて `VEA_` を付け、保持期間は既存の `*_RETENTION_DAYS` にそろえて付けない。
 
 ### 保存
