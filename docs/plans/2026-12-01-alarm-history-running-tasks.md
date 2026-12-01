@@ -310,7 +310,12 @@ PostgreSQL と SQLite の両方で動くよう、書き込みは今の `store_al
 ### API
 
 - `GET /api/tasks/running/summary`: vCenter ごとの状態、実行中・待ち行列の件数、長時間の件数。
-- `GET /api/tasks/running`: 一覧。`vcenter_id`・`entity_moid` で絞れる。並び順は、親（`root_task_key`、無ければ自分）ごとにまとめ、まとまりの中で長時間のものを持つまとまりを先に、次に開始の古い順にする。ページはまとまりの境で切り、親と子が別のページに分かれないようにする。カーソルは `task_key` を基準にし、指紋が変わっても `task_key` が残っていれば続きを返す。
+- `GET /api/tasks/running`: 一覧。`vcenter_id`・`entity_moid` で絞れる。`task-123` のようなタスクのキーは vCenter ごとの番号で、別の vCenter に同じキーがあり得る（完了したタスクのイベントも `uq_event_collector_vmware_key`、`db/models.py:229` で vCenter ごとに識別している）。そのため、タスクを指す鍵には必ず `vcenter_id` を含める。
+  - 親ごとのまとまりの鍵は `(vcenter_id, root_task_key)`（`root_task_key` が無ければ自分の `task_key`）にする。
+  - 並び順は、長時間のものを含むまとまりを先に、次にまとまりの中で最も古い開始の順にする。まとまりの中は開始の古い順に並べる。
+  - ページはまとまりの境で切り、親と子が別のページに分かれないようにする。
+  - カーソルは `(vcenter_id, task_key)` で位置を示す（`/api/alarms/active` が `(vcenter_id, alarm_key)` で示すのと同じ）。指紋が変わっても、その位置のタスクが残っていれば続きを返す。
+  - テストに「別々の vCenter に同じ `task_key` と `root_task_key` があるとき、まとまりが混ざらず、ページの続きも取り違えない」を足す。
 
 状態（`disabled`・`pending`・`failed`・`stale`・`ready`）の決め方は、アラームの `_status` と同じにする。
 
