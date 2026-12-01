@@ -301,10 +301,12 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
   await expect(overview.locator('.recharts-line-curve').first()).toBeAttached()
   await expect(overview.locator('.timeline-overview__band')).toBeVisible()
   const alarms = page.locator('details.timeline-current-alarms')
+  const runningTasks = page.locator('details.timeline-running-tasks')
   const alarmHistory = page.locator('details.timeline-alarm-history')
   const highlights = page.locator('details.timeline-highlights')
   await expect(alarms).not.toHaveAttribute('open', '')
   await expect(highlights).not.toHaveAttribute('open', '')
+  await expect(runningTasks).not.toHaveAttribute('open', '')
   await expect(alarmHistory).not.toHaveAttribute('open', '')
   // 初期画面はページ先頭の移動ボタン、調査条件、折りたたみ欄を撮る
   await page.evaluate(() => window.scrollTo(0, 0))
@@ -312,6 +314,7 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
   await expect(page.getByRole('group', { name: '調査箇所への移動' })).toBeInViewport()
   await expect(page.getByRole('region', { name: 'タイムラインの条件' })).toBeInViewport()
   await expect(alarms.locator('summary')).toBeInViewport()
+  await expect(runningTasks.locator('summary')).toBeInViewport()
   await expect(alarmHistory.locator('summary')).toBeInViewport()
   await expect(highlights.locator(':scope > summary')).toBeInViewport()
   await page.screenshot({

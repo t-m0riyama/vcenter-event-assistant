@@ -87,6 +87,7 @@ flowchart TB
 - **AD / LDAP でのログイン**: [docs/userguide/directory-auth.md](docs/userguide/directory-auth.md)
 - **アラート**: [docs/userguide/alerts.md](docs/userguide/alerts.md)
 - **発生中の vCenter アラーム**: [docs/userguide/current-vcenter-alarms.md](docs/userguide/current-vcenter-alarms.md)
+- **実行中の vCenter タスク**: [docs/userguide/running-tasks.md](docs/userguide/running-tasks.md)
 - **プラグイン（画面）**: [docs/userguide/plugins.md](docs/userguide/plugins.md)
 - **リモートログ収集**: [docs/userguide/remote-log-collector.md](docs/userguide/remote-log-collector.md)
 - **利用者向けガイド一式**: [docs/userguide/](docs/userguide/)

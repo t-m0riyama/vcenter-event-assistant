@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import './SummaryPanel.css'
 import { AlarmSummary } from '../alarms/AlarmPanels'
+import { RunningTaskSummary } from '../alarms/RunningTasks'
 import { apiGet } from '../../api'
 import {
   parseSummary,
@@ -118,6 +119,7 @@ export function SummaryPanel({ onError }: { onError: (e: string | null) => void 
       </div>
 
       <AlarmSummary />
+      <RunningTaskSummary />
 
       <details open className="toolbar__filters-details summary-panel__notable-details">
         <summary className="toolbar__filters-summary">

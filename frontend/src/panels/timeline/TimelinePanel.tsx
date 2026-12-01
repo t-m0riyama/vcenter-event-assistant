@@ -1,6 +1,7 @@
 import './TimelinePanel.css'
 import { AlarmHistory } from '../alarms/AlarmHistory'
 import { CurrentAlarms } from '../alarms/AlarmPanels'
+import { RunningTasks } from '../alarms/RunningTasks'
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
@@ -445,7 +446,8 @@ export function TimelinePanel({
         </div>
       ) : null}
 
-      <CurrentAlarms key={JSON.stringify([vcenterId, entityMoid, active])} vcenterId={vcenterId} entityMoid={entityMoid} active={active} refreshRevision={alarmRefreshRevision} />
+      <CurrentAlarms key={JSON.stringify([vcenterId, entityMoid, active])} vcenterId={vcenterId} entityMoid={entityMoid} active={active} refreshRevision={alarmRefreshRevision} showingSaved={c.savedView !== null} />
+      <RunningTasks key={JSON.stringify(['running-tasks', vcenterId, entityMoid, active])} vcenterId={vcenterId} entityMoid={entityMoid} active={active} refreshRevision={alarmRefreshRevision} showingSaved={c.savedView !== null} />
       <AlarmHistory
         vcenterId={alarmScope.vcenterId}
         entityMoid={alarmScope.entityMoid}
