@@ -309,13 +309,10 @@ async def alarm_history(
 
     red_count = yellow_count = None
     if cursor is None:
-        counts = dict(
-            (
-                await session.execute(
-                    select(model.max_severity, func.count()).where(*scope).group_by(model.max_severity)
-                )
-            ).all()
+        rows = await session.execute(
+            select(model.max_severity, func.count()).where(*scope).group_by(model.max_severity)
         )
+        counts: dict[str, int] = {severity: count for severity, count in rows.all()}
         red_count = counts.get("red", 0)
         yellow_count = counts.get("yellow", 0)
 
