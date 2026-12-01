@@ -127,6 +127,23 @@ class VCenterAlarmInterval(Base):
     acknowledged: Mapped[bool | None] = mapped_column(Boolean)
 
 
+class VCenterTaskSnapshot(Base):
+    """vCenter ごとの、実行中・待ち行列のタスクの最新の一覧。"""
+
+    __tablename__ = "vcenter_task_snapshots"
+
+    vcenter_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("vcenters.id", ondelete="CASCADE"), primary_key=True
+    )
+    instance_uuid: Mapped[str | None] = mapped_column(String(256))
+    last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_failure_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    snapshot_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True))
+    items: Mapped[list[dict]] = mapped_column(JSON, default=list)
+    truncated: Mapped[bool] = mapped_column(Boolean, default=False)
+    dropped_count: Mapped[int] = mapped_column(Integer, default=0)
+
+
 class InventoryObject(Base):
     __tablename__ = "inventory_objects"
     __table_args__ = (

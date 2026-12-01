@@ -44,6 +44,7 @@ from vcenter_event_assistant.api.routes.alerts import router as alerts_router
 from vcenter_event_assistant.api.routes.incidents import router as incidents_router
 from vcenter_event_assistant.api.routes.ingest import router as ingest_router
 from vcenter_event_assistant.api.routes.alarms import router as vcenter_alarms_router
+from vcenter_event_assistant.api.routes.running_tasks import router as running_tasks_router
 from vcenter_event_assistant.api.routes.inventory import router as inventory_router
 from vcenter_event_assistant.api.routes.incident_timeline import (
     router as incident_timeline_router,
@@ -338,6 +339,7 @@ def create_app() -> FastAPI:
     api.include_router(ingest_router)
     api.include_router(inventory_router)
     api.include_router(vcenter_alarms_router)
+    api.include_router(running_tasks_router)
     api.include_router(plugins_router)
 
     app.include_router(api)

@@ -15,8 +15,8 @@
 |---|---|---|
 | A | 本書、10 案と利用者ガイドの更新 | マージ済み [PR #430](https://github.com/t-m0riyama/vcenter-event-assistant/pull/430) |
 | B | アラームの区間の保存（表、移行、差分の記録、保持期間、モック、テスト、`.env.example`） | マージ済み [PR #431](https://github.com/t-m0riyama/vcenter-event-assistant/pull/431) |
-| C | 区間の API と画面（タイムラインの「期間中のアラーム」）、利用者ガイド・画面写真の更新 | レビュー中 [PR #432](https://github.com/t-m0riyama/vcenter-event-assistant/pull/432) |
-| D | 実行中のタスクの収集と保存、API、`.env.example` | 未着手 |
+| C | 区間の API と画面（タイムラインの「期間中のアラーム」）、利用者ガイド・画面写真の更新 | マージ済み [PR #432](https://github.com/t-m0riyama/vcenter-event-assistant/pull/432) |
+| D | 実行中のタスクの収集と保存、API、`.env.example` | レビュー中 [PR #433](https://github.com/t-m0riyama/vcenter-event-assistant/pull/433) |
 | E | 実行中のタスクの画面（ダッシュボード、タイムライン、長時間の強調）、利用者ガイド・画面写真の更新 | 未着手 |
 
 各 PR は単独でマージでき、テストが通る状態にする。B → C、D → E の順は守る。C と D は並べて進めてよい。
@@ -268,6 +268,22 @@ PostgreSQL と SQLite の両方で動くよう、書き込みは今の `store_al
 
 1 が使えるなら 1 を、使えなければ 2 を採る。2 を採る場合は、`time` で絞ると古くから止まっているタスクを取りこぼすので、`time` は付けない。どちらも使えなければ、`ManagedEntity.recentTask` を全対象から読む形を検討し、本書を直してから進める。
 
+**確かめた結果（2026-12-02、UTC、実機 vCenter 8 の `vcenter8-01`）。** 収集アカウントのセッションから読み取りだけで、2 つの方法を 30 秒ごとに約 20 分読み比べた。利用者が vSphere Client（別のセッション）から VM のクローンを起こした。
+
+| 項目 | `TaskManager.recentTask` | `TaskHistoryCollector`（`state=[queued, running]`、`time` なし） |
+|---|---|---|
+| 別のセッションが起こした実行中のタスク | 見える（`task-310`、`VirtualMachine.clone`、`vm-76`） | 見える |
+| 状態・操作・対象・待ち始めと開始の時刻・理由（`TaskReasonUser`） | 取れる | 取れる |
+| `progress` | 取れる（41% → 84%） | 取れない（常に空） |
+| 21 分を超えて動いているタスク | 残り続ける | 残り続ける |
+| 完了したタスク | 完了から約 10 分は `success` などの状態で残る（`VirtualMachine.reconfigure` の 2 件が 17:23 ごろ完了し、17:33 には消えた） | 出ない |
+
+この結果から **1（`recentTask`）を採る**。別のセッションのタスクが見え、6 章で画面に出す進み具合が取れるからである。読み方は、`recentTask` の `vim.Task` の `info` を、`property_spec()` で作った 1 回の `RetrievePropertiesEx` で読む形にする。
+
+- `recentTask` には完了したタスクも約 10 分残るので、`info.state` が `queued` か `running` のものだけを残す。完了したタスクは案 3a のイベントで扱う。クローンも、完了の直後（17:47）は `state=success`・`progress` が空で残り、17:57 には `recentTask` から消えた。vSphere Client の「最近のタスク」から消えたのと同じころである。
+- クローンには子タスクが無く、`parentTaskKey`・`rootTaskKey` は空だった。子タスクを持つ操作での形は確かめていない。
+- 何日も前から止まっているタスクが `recentTask` に残り続けるかは、確かめていない（21 分までは残った）。残らないと分かった場合は、`TaskHistoryCollector` で補う形を検討する。
+
 ### 収集の場所
 
 アラームと**同じ子プロセス・同じ接続**で読む。
@@ -300,7 +316,7 @@ PostgreSQL と SQLite の両方で動くよう、書き込みは今の `store_al
 | `vcenter_id` | 主キー、`vcenters.id` への外部キー、`ON DELETE CASCADE` |
 | `instance_uuid` | 取得したときの vCenter |
 | `last_success_at`・`last_failure_at` | タスクの取得の成否。アラームとは別に持つ |
-| `snapshot_id` | 一覧の指紋。`progress` は取得のたびに変わるので指紋に含めない（含めると 2 分ごとにカーソルが 409 になる） |
+| `snapshot_id` | 一覧の指紋（`progress` を除く）。最初の案ではカーソルの検証に使う予定だったが、カーソルを keyset にしたので API は読まない。一覧が変わったかを後で見分けるために残す |
 | `truncated`・`dropped_count` | 上限で捨てたかと、捨てた件数 |
 | `items` | JSON の一覧（下の表） |
 
@@ -329,7 +345,7 @@ PostgreSQL と SQLite の両方で動くよう、書き込みは今の `store_al
   - 親ごとのまとまりの鍵は `(vcenter_id, root_task_key)`（`root_task_key` が無ければ自分の `task_key`）にする。
   - 並び順は、長時間のものを含むまとまりを先に、次にまとまりの中で最も古い開始の順にする。まとまりの中は開始の古い順に並べる。
   - ページはまとまりの境で切り、親と子が別のページに分かれないようにする。
-  - カーソルは `(vcenter_id, task_key)` で位置を示す（`/api/alarms/active` が `(vcenter_id, alarm_key)` で示すのと同じ）。指紋が変わっても、その位置のタスクが残っていれば続きを返す。
+  - カーソルは keyset にする。1 ページ目の判定の時刻と、最後に返したまとまりの並びの鍵 `(長時間を含まない, 最古の開始, vcenter_id, 根のキー)` を持ち、2 ページ目以降は同じ時刻で長時間を判定して、その鍵より後のまとまりから返す。位置のタスクが終わっても 409 にはしない。壊れた・改ざんしたカーソルは 422 にする（最初の案は `(vcenter_id, task_key)` で位置を示し、消えたら 409 だったが、実行中のタスクは頻繁に終わるので改めた）。
   - テストに「別々の vCenter に同じ `task_key` と `root_task_key` があるとき、まとまりが混ざらず、ページの続きも取り違えない」を足す。
 
 状態（`disabled`・`pending`・`failed`・`stale`・`ready`）の決め方は、アラームの `_status` と同じにする。
@@ -339,7 +355,7 @@ PostgreSQL と SQLite の両方で動くよう、書き込みは今の `store_al
 - `VEA_RUNNING_TASK_LONG_MINUTES`（既定 30）を足す。`running` で `started_at` からこの時間を超えたもの、`queued` で `queued_at` から 10 分を超えたものを「長時間」とする。待ち行列の 10 分は固定にする。待ちが 10 分続くのは閾値に関係なく異常なので、設定を増やさない。
 - 新しい環境変数（`VEA_RUNNING_TASKS_ENABLED`・`VEA_RUNNING_TASK_LONG_MINUTES`）を `.env.example` に足す。
 - 判定は API の応答のときに行い、保存しない。閾値を変えてもすぐ反映される。
-- 30 分にするのは、通常の vMotion や電源操作は数分で終わり、30 分を超えるものは調査の対象になりやすいからである。大きな VM のクローンやスナップショットの統合では超えることがあるので、README に、閾値を環境に合わせて変えられることを書く。
+- 30 分にするのは、通常の vMotion や電源操作は数分で終わり、30 分を超えるものは調査の対象になりやすいからである。大きな VM のクローンやスナップショットの統合では超えることがあるので、運用の文書（`docs/operations/backend-operations.md`）に、閾値を環境に合わせて変えられることを書く。実機で確かめたクローン（約 25 分）も、この閾値に近い長さだった。
 - 進み具合（`progress`）が止まっているかの判定は、前回の値との比較が要るので本書では扱わない（7 章）。
 
 ### モック

@@ -184,15 +184,24 @@ async def test_log_pattern_backfill_runs_every_five_minutes() -> None:
         scheduler.shutdown(wait=False)
 
 
-@pytest.mark.parametrize("enabled", [True, False])
-async def test_alarm_polling_is_independent_of_inventory(enabled: bool) -> None:
+@pytest.mark.parametrize(
+    ("alarms", "tasks"), [(True, True), (True, False), (False, True), (False, False)]
+)
+async def test_alarm_polling_is_independent_of_inventory(alarms: bool, tasks: bool) -> None:
+    """アラームとタスクは同じジョブで読む。どちらかが有効なら動く。"""
     scheduler = setup_scheduler(
-        MagicMock(), Settings(scheduler_enabled=True, inventory_sync_enabled=False, alarms_enabled=enabled)
+        MagicMock(),
+        Settings(
+            scheduler_enabled=True,
+            inventory_sync_enabled=False,
+            alarms_enabled=alarms,
+            running_tasks_enabled=tasks,
+        ),
     )
     try:
         job = scheduler.get_job("poll_vcenter_alarms")
         assert scheduler.get_job("inventory_sync") is None
-        if enabled:
+        if alarms or tasks:
             assert job is not None
             assert job.trigger.interval.total_seconds() == 120
             assert job.max_instances == 1
