@@ -169,6 +169,14 @@ const withCursor = (params: URLSearchParams, cursor: string) => {
 const taskId = (task: Task) => `${task.vcenter_id}:${task.task_key}`
 
 /** タイムラインの「実行中のタスク」。表示期間に関係なく現在の状態を出す。 */
+/** 続きのページの取得状態が 1 ページ目と同じか（状態と、前回値のときは最終取得の時刻）。 */
+function sameObservations(first: Source[], next: Source[]): boolean {
+  const key = (source: Source) =>
+    `${source.status}|${isPreviousStatus(source.status) ? source.last_success_at ?? '' : ''}`
+  const before = new Map(first.map((source) => [source.vcenter_id, key(source)]))
+  return next.length === first.length && next.every((source) => before.get(source.vcenter_id) === key(source))
+}
+
 export function RunningTasks({ vcenterId, entityMoid, active, refreshRevision = 0, showingSaved = false }: {
   vcenterId: string
   entityMoid: string | null
@@ -209,6 +217,8 @@ export function RunningTasks({ vcenterId, entityMoid, active, refreshRevision = 
     }
   }, [path, data, loading])
 
+  // 経過の基準時刻（asOfMs）は、ページを受け取った直後に決まる。決まるまでは一覧を出さない
+  // （出すと経過が一瞬「—」になる）。
   const pageCurrent = pageIdentity?.path === path && pageIdentity.data === data
   const visibleExtra = pageCurrent ? extra : []
   const visibleCursor = pageCurrent ? cursor : null
@@ -238,7 +248,11 @@ export function RunningTasks({ vcenterId, entityMoid, active, refreshRevision = 
     setMoreLoading(true)
     try {
       const page = parsePage(await apiGet<unknown>(`/api/tasks/running?${withCursor(params, visibleCursor)}`, controller.signal))
-      if (scope.current === id) {
+      if (scope.current === id && data && !sameObservations(data.vcenters, page.vcenters)) {
+        // 1 ページ目のあとに取得状態が変わった。続きの行を 1 ページ目の状態で表示すると、前回値の行が
+        // 正常に見えたり、経過の基準がずれたりするので、最初のページから取り直す。
+        refresh()
+      } else if (scope.current === id) {
         setExtra((old) => [...old, ...page.items])
         setCursor(page.next_cursor)
       }
@@ -271,7 +285,7 @@ export function RunningTasks({ vcenterId, entityMoid, active, refreshRevision = 
         <p className="hint">表示期間に関係なく現在の状態を表示します。対象は直接指定された MOID に限ります。</p>
         <p className="hint">完了したタスクは、イベント（task.*）として一覧に入ります。</p>
         {error && <p>実行中のタスクを取得できませんでした。</p>}
-        {data && (
+        {data && pageCurrent && (
           <>
             <Sources sources={data.vcenters} />
             {anyPrevious && (

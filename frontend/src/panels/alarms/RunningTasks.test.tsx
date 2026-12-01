@@ -200,6 +200,37 @@ it('timeline: loads more by cursor without duplicating or dropping rows', async 
   expect(screen.queryByRole('button', { name: 'さらに表示' })).not.toBeInTheDocument()
 })
 
+it('timeline: restarts from the first page when the acquisition state changed between pages', async () => {
+  // 1 ページ目のあとに取得が失敗した。続きの行を「正常」の状態で出すと、前回値が現在の値に見える。
+  const failed = { vcenters: [source({ status: 'failed', last_success_at: '2026-01-01T00:58:00Z' })] }
+  vi.mocked(apiGet)
+    .mockResolvedValueOnce(page([task({ task_key: 'a', operation: 'op a', is_long: true })], { next_cursor: 'cur' }))
+    .mockResolvedValueOnce(page([task({ task_key: 'b', operation: 'op b', is_long: true })], failed))
+    .mockResolvedValueOnce(page([task({ task_key: 'a', operation: 'op a', is_long: true })], failed))
+  renderTasks()
+  await screen.findByText('op a')
+  fireEvent.click(screen.getByRole('button', { name: 'さらに表示' }))
+  await waitFor(() => expect(vi.mocked(apiGet)).toHaveBeenCalledTimes(3))
+  expect(vi.mocked(apiGet).mock.calls[2][0]).toBe('/api/tasks/running?')
+  await screen.findByText(/最後に成功したときの前回値です/)
+  expect(screen.queryByText('op b')).not.toBeInTheDocument()
+  const cells = within(rowOf('op a')).getAllByRole('cell')
+  expect(cells[5]).toHaveTextContent('48 分')
+  expect(within(cells[5]).queryByText('長時間')).not.toBeInTheDocument()
+})
+
+it('timeline: keeps appending when only the acquisition time of a healthy vCenter moved', async () => {
+  vi.mocked(apiGet)
+    .mockResolvedValueOnce(page([task({ task_key: 'a', operation: 'op a' })], { next_cursor: 'cur' }))
+    .mockResolvedValueOnce(page([task({ task_key: 'b', operation: 'op b' })], { vcenters: [source({ last_success_at: '2026-01-01T01:02:00Z' })] }))
+  renderTasks()
+  await screen.findByText('op a')
+  fireEvent.click(screen.getByRole('button', { name: 'さらに表示' }))
+  await screen.findByText('op b')
+  expect(screen.getByText('op a')).toBeInTheDocument()
+  expect(vi.mocked(apiGet)).toHaveBeenCalledTimes(2)
+})
+
 it('timeline: shows a retry message when the next page fails, and restarts from the first page on an invalid cursor', async () => {
   vi.mocked(apiGet)
     .mockResolvedValueOnce(page([task()], { next_cursor: 'cur' }))
