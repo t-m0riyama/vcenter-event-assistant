@@ -263,10 +263,10 @@ jobs:
         env:
           VEA_TEST_POSTGRES_URL: postgresql+asyncpg://vea_ci:vea_ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/vea_ci
 
-      - name: Verify event entity, log pattern, and incident migrations
+      - name: Verify event entity, log pattern, incident, and alarm interval migrations
         run: >-
           uv run --no-sync pytest -q tests/test_event_entity_ingestion.py
-          tests/test_db_session_migrations.py -k "postgres and (event_entity or event_entities or inventory or log_pattern or incident or diagnostic)"
+          tests/test_db_session_migrations.py -k "postgres and (event_entity or event_entities or inventory or log_pattern or incident or diagnostic or vcenter_alarm)"
         env:
           VEA_TEST_POSTGRES_URL: postgresql+asyncpg://vea_ci:vea_ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/vea_ci
 

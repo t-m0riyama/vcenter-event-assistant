@@ -30,6 +30,7 @@ from vcenter_event_assistant.db.models import (
     IngestionState,
     MetricSample,
     VCenter,
+    VCenterAlarmInterval,
 )
 from vcenter_event_assistant.mocks.mock_collectors import (
     fetch_mock_events_blocking,
@@ -299,6 +300,21 @@ async def purge_old_alert_history(session: AsyncSession, *, settings: Settings) 
         AlertHistory.notified_at < cutoff,
         AlertHistory.delivery_status.notin_(["pending", "retrying"]),
     ))
+    return res.rowcount or 0
+
+
+async def purge_old_alarm_intervals(session: AsyncSession, *, settings: Settings) -> int:
+    """閉じてから保持期間を超えたアラームの区間を削除する。開いている区間は消さない。"""
+    days = settings.alarm_history_retention_days
+    if days <= 0:
+        return 0
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    res = await session.execute(
+        delete(VCenterAlarmInterval).where(
+            VCenterAlarmInterval.ended_at.is_not(None),
+            VCenterAlarmInterval.ended_at < cutoff,
+        )
+    )
     return res.rowcount or 0
 
 

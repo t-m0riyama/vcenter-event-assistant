@@ -172,10 +172,90 @@ def _read(content: Any) -> AlarmObservation:
     return AlarmObservation(uuid, items)
 
 
+_MOCK_EPOCH = 1_767_225_600  # 2026-01-01T00:00:00Z。常に出ているアラームの発生時刻。
+
+
+def _mock_item(
+    key: str,
+    alarm: tuple[str, str],
+    entity: tuple[str, str, str],
+    severity: str,
+    at: int,
+) -> dict[str, Any]:
+    return dict(
+        alarm_key=key,
+        alarm_name=alarm[1],
+        alarm_moid=alarm[0],
+        entity_name=entity[1],
+        entity_moid=entity[0],
+        entity_type=entity[2],
+        severity=severity,
+        triggered_at=datetime.fromtimestamp(at, timezone.utc).isoformat(),
+        acknowledged=False,
+    )
+
+
+def mock_alarm_items(now: datetime) -> list[dict[str, Any]]:
+    """時刻から決まるモックのアラーム。引数の時刻だけで決まるので、テストで固定できる。"""
+    # 子プロセスの起動を軽くするため、モックの定数は使うときに読む。
+    from vcenter_event_assistant.mocks.mock_inventory import (
+        SCREENSHOT_HOSTS,
+        SCREENSHOT_VMS,
+    )
+
+    t = int(now.timestamp())
+    host1, host2 = SCREENSHOT_HOSTS
+    vm1, vm2, _ = SCREENSHOT_VMS
+    items = [
+        # 常に出ている重大・警告。
+        _mock_item(
+            "mock-1.host-1",
+            ("alarm-mock-1", "Host connection and power state"),
+            (*host1, "HostSystem"),
+            "red",
+            _MOCK_EPOCH,
+        ),
+        _mock_item(
+            "mock-2.vm-1",
+            ("alarm-mock-2", "Virtual machine CPU usage"),
+            (*vm1, "VirtualMachine"),
+            "yellow",
+            _MOCK_EPOCH,
+        ),
+    ]
+    # 10 分周期のうち前半の 5 分だけ出る。出るたびに state.time が変わる。
+    if t % 600 < 300:
+        items.append(
+            _mock_item(
+                "mock-3.vm-2",
+                ("alarm-mock-3", "Virtual machine memory usage"),
+                (*vm2, "VirtualMachine"),
+                "yellow",
+                t - t % 600,
+            )
+        )
+    # 40 分周期のうち 30 分だけ出る。警告→重大→警告と変わり、変わるたびに state.time を書き換える。
+    phase = t % 2400
+    if phase < 1800:
+        sub = phase // 600
+        items.append(
+            _mock_item(
+                "mock-4.host-2",
+                ("alarm-mock-4", "Host CPU usage"),
+                (*host2, "HostSystem"),
+                "red" if sub == 1 else "yellow",
+                t - phase + sub * 600,
+            )
+        )
+    return items
+
+
 def read_vcenter_alarms(vcenter: VCenter, settings: Settings) -> AlarmObservation:
     """Collect an authoritative snapshot, or raise a safe typed error."""
     if settings.mock_mode:
-        return AlarmObservation("mock-vcenter", [])
+        return AlarmObservation(
+            "mock-vcenter", mock_alarm_items(datetime.now(timezone.utc))
+        )
     si = None
     instance_uuid = None
     try:

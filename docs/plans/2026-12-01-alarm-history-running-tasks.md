@@ -1,6 +1,6 @@
 # 発生中のアラームの履歴と実行中のタスク
 
-最終更新: 2026-12-01（計画）
+最終更新: 2026-12-02（PR B の実装、実機の確認結果を 2 章に反映）
 
 [障害調査を楽にする機能 10 案](2026-11-22-troubleshooting-ideas.md)（以下「10 案」）の「案 3b」の残りにあたる。案 3b の最初の版（コミット 4372207「feat: show current vCenter alarms」）では、重大・警告のアラームの**現在値**を 2 分ごとに取り、ダッシュボードとタイムラインに出すところまでを作った。本書では、そのとき後続に回した次の 2 つを扱う。
 
@@ -13,8 +13,8 @@
 
 | PR | 内容 | 状態 |
 |---|---|---|
-| A | 本書、10 案と利用者ガイドの更新 | 未着手 |
-| B | アラームの区間の保存（表、移行、差分の記録、保持期間、モック、テスト、`.env.example`） | 未着手 |
+| A | 本書、10 案と利用者ガイドの更新 | マージ済み [PR #430](https://github.com/t-m0riyama/vcenter-event-assistant/pull/430) |
+| B | アラームの区間の保存（表、移行、差分の記録、保持期間、モック、テスト、`.env.example`） | レビュー中 [PR #431](https://github.com/t-m0riyama/vcenter-event-assistant/pull/431) |
 | C | 区間の API と画面（タイムラインの「期間中のアラーム」）、利用者ガイド・画面写真の更新 | 未着手 |
 | D | 実行中のタスクの収集と保存、API、`.env.example` | 未着手 |
 | E | 実行中のタスクの画面（ダッシュボード、タイムライン、長時間の強調）、利用者ガイド・画面写真の更新 | 未着手 |
@@ -69,32 +69,42 @@
 
 2 分ごとの取得結果を前回と比べ、**現れたアラームは区間を開き、消えたアラームは区間を閉じる**。
 
-- 区間を同じとみなす鍵は `(vcenter_id, instance_uuid, alarm_key, triggered_at)` にする。`alarm_key` はアラームと対象の組で決まる。同じ組でも、一度解消して再び発生すると `triggered_at` が変わるので、別の区間になる。取得が途切れている間に解消・再発生していた場合も、ここで見分けられる。
-- 重要度が警告から重大に変わったときは、同じ区間のまま `max_severity` を上げ、`last_severity` を書き換える。重要度ごとに区間を分けると、タイムラインでの行が細切れになるからである。
-- 区間の始まりは vCenter の `triggered_at` を使う。最初の版を入れる前から出ていたアラームも、本当の発生時刻で残る。アプリが最初に見た時刻は `first_seen_at` に別に残す。
+- **開いている区間は、`(vcenter_id, instance_uuid, alarm_key)` ごとに 1 つまで**とする。`alarm_key` はアラームと対象の組で決まる。開いている区間があれば、`state.time` が変わっても同じ区間を続ける。重要度が変わると `state.time` も変わるためである（次節の実機の結果）。
+- 重要度が変わったときは、同じ区間のまま `max_severity` を上げ、`last_severity` を書き換える。重要度ごとに区間を分けると、タイムラインでの行が細切れになるからである。
+- 区間の始まり（`triggered_at`）は、区間を開いたときの `state.time` にし、その後は変えない。最新の `state.time` は `last_triggered_at` に残す。最初の版を入れる前から出ていたアラームも、vCenter の発生時刻で残る。ただし、アプリが最初に見たときにすでに重大へ上がっていたアラームは、警告になった時刻が `triggeredAlarmState` から消えているので、重大になった時刻が始まりになる。アプリが最初に見た時刻は `first_seen_at` に別に残す。
+- 区間が閉じたあとに同じ `alarm_key` が現れたら、原則として新しい区間を開く。例外は次々節の「開き直し」である。
 - 区間の終わりは、正確には分からない。最後に見えた時刻（`last_seen_at`）と、消えていると分かった取得の時刻（`ended_at`）の間のどこかである。両方を保存し、画面では「`last_seen_at` 〜 `ended_at` の間に解消」と出せるようにする。
 
 ### `triggered_at` の動きを先に確かめる
 
-上の鍵は、次の 2 つが成り立つことを前提にしている。型からは決まらないので、PR B の最初に vcsim と実機で確かめ、結果を本節に書き足してから実装する。
+最初の案では、区間の鍵を `(vcenter_id, instance_uuid, alarm_key, triggered_at)` にしていた。これは次の 2 つを前提にしていたので、`scripts/probe_alarm_states.py` で実機（vCenter 8、`vcenter8-01`）の `triggeredAlarmState` を 1 分ごとに記録して確かめた。
 
 1. 警告から重大に変わっても、`state.time` は変わらない。
 2. 一度消えて再び出ると、`state.time` は必ず変わる。
 
-結果ごとの扱いは次のとおりにする。
+**性質 1 は成り立たなかった**（2026-12-01、UTC）。ホストの「Host CPU usage」（`alarm-3`、`alarm_key` は `3.12`）で次のとおりだった。
 
-- **1 が成り立たない（重要度の変化で `time` が変わる）**: 「同じ区間のまま `max_severity` を上げる」は成り立たない。開いている区間を `alarm_key` ごとに 1 つまでにする（`time` が変わっても、開いている区間があれば続ける）か、区間は分けたまま画面でつなげて見せるかを、確認の結果を見て決める。
-- **2 が成り立たない、または一時的な欠落で同じ `triggered_at` のまま再び現れた**: 閉じた区間と同じ鍵になる。この場合も、次節の「開き直し」の規則で扱う。
+| 記録した時刻 | 状態 | `state.time` |
+|---|---|---|
+| 15:12:33 | 警告で現れた | 15:12:15.17 |
+| 15:13:33 | 重大に変わった（`key` は同じ） | 15:12:35.18 に変わった |
+| 15:21:33 | 一覧から消えた | — |
+| 15:35:33 | 重大で再び現れた（1 分の間に警告を経たかは見えない） | 15:34:55.60（前回と違う） |
+| 15:43:33 | 警告に下がった（`key` は同じ） | 15:43:15.75 に変わった |
+
+重要度が上がっても下がっても、`state.time` はその変化の時刻に書き換わり、前の時刻は残らない。そこで、区間を `state.time` で見分けるのをやめ、前節のとおり「開いている区間は `alarm_key` ごとに 1 つまで」とした（利用者の決定、2026-12-01）。区間は分けたまま画面でつなげる案は、API・画面・件数の数え方のすべてにつなげる処理が要るので採らなかった。
+
+**性質 2 は成り立った。** 一度消えたアラームが再び現れたとき、`state.time` は新しい時刻になった（上の表の 15:35:33）。そのため、次節の「開き直し」は、解消と再発生を 1 つの区間にまとめてしまうことはなく、取得の途切れや `invalidate_snapshot` で閉じた区間をつなげるときにだけ働く。
 
 ### 閉じた区間の開き直し
 
-同じ鍵の区間がすでに閉じていたら、`end_reason` を問わず**開き直す**（`ended_at` と `end_reason` を空に戻し、`last_seen_at` を進める）。新しい行は足さない。
+今回の一覧にあるアラームに開いている区間が無く、同じ `(vcenter_id, instance_uuid, alarm_key)` の閉じた区間のうち最も新しいものの `last_triggered_at` が今回の `state.time` と同じなら、新しい区間を開かずに、その区間を**開き直す**（`ended_at` と `end_reason` を空に戻し、`last_seen_at` と `gap_count` を進める）。`end_reason` は問わない。`state.time` が同じなら、vCenter の側では同じ発生が続いていたとみなせるからである。
 
-- `cleared` の開き直しは、上の性質 2 が成り立たない場合や、一時的な欠落で起きる。
-- `unknown` の開き直しは、ほぼ必ず起きる。パスワードの変更や、無効から有効に戻したときは `invalidate_snapshot` を通って区間が `unknown` で閉じるが、次の取得では同じアラームが同じ `triggered_at` のまま返るからである。
+- `unknown` の開き直しは、ほぼ必ず起きる。パスワードの変更や、無効から有効に戻したときは `invalidate_snapshot` を通って区間が `unknown` で閉じるが、次の取得では同じアラームが同じ `state.time` のまま返るからである。
+- `cleared` の開き直しは、一時的な欠落のときに起きる。性質 2 が成り立つので、本当の再発生では `state.time` が変わり、開き直しにはならない。
 - 開き直すと、閉じていた間の記録は区間の上では消える。`last_seen_at` と次に見えた時刻の間が空くので、取得が途切れていたことは `first_seen_at`・`last_seen_at` からは読み取れない。そこで `gap_count`（開き直した回数）を区間に持たせ、1 以上なら画面の状態の列に「途中で取得が途切れた」と添える。
 
-書き込みは `INSERT ... ON CONFLICT (鍵) DO UPDATE` にする（PostgreSQL と SQLite の両方言の `insert` が `on_conflict_do_update` を持つ）。「開いている区間を読んで、閉じた区間があるか先に調べる」手順が要らなくなり、保持期間の掃除と同時に動いても行を取りこぼさない。
+開き直しは、閉じた区間を探して `UPDATE ... WHERE id = :id AND ended_at IS NOT NULL RETURNING id` で行い、1 行も更新されなかったとき（保持期間の掃除で消えていた場合など）は新しい区間を開く。同じ vCenter の区間を書くのは、リースを持つ取得か `invalidate_snapshot` だけで、どちらも先に現在値の行を UPDATE してロックを取る（「更新の手順」）ので、探してから書くまでの間に別の書き込みが割り込むことはない。保持期間の掃除（`purge_retention`）はこのロックを取らずに閉じた古い区間を消すので、90 日を超えて閉じていた区間を同じ取得で 2 件以上開き直すとき（長く無効だった vCenter を有効に戻した直後など）に掃除が重なると、PostgreSQL でデッドロックになり得る。その場合も取得が失敗して 2 分後にやり直されるだけで、記録は壊れないので許容する。
 
 ### 解消と「不明」を分ける
 
@@ -106,9 +116,9 @@
 | 取得に失敗した、または期限切れ | 何もしない。区間は開いたまま、`last_seen_at` は進まない |
 | 成功したが、開いている区間の `instance_uuid` が今回と違う（vCenter の入れ替え） | その区間を `end_reason='unknown'` で閉じる。今回の一覧から新しく区間を開く |
 | `invalidate_snapshot`（接続先や認証情報の変更、無効化） | その vCenter の開いている区間を、すべて `end_reason='unknown'` で閉じる。同じトランザクションで行う |
+| vCenter の削除 | 外部キーの `ON DELETE CASCADE` で区間も消える（現在値の表と同じ） |
 
 `unknown` で閉じるときの `ended_at` は、どの場合も `last_seen_at` と同じ値にする（それより後の状態は分からないため）。比べる `instance_uuid` は**区間の側**の値である。現在値の行の `instance_uuid` は、失敗の分岐で先に書き換わることがある（`services/alarms.py:123-131`）ので使わない。
-| vCenter の削除 | 外部キーの `ON DELETE CASCADE` で区間も消える（現在値の表と同じ） |
 
 `_read` は gray と green を捨てる（`collectors/alarms.py:129-131`）。そのため、重大・警告から gray・green に下がっただけでも、一覧から消えて `cleared` と記録される。本書ではこれを「重大・警告としては解消した」と扱い、画面の説明文にも書く（gray・green の記録は 7 章で範囲外にした）。
 
@@ -126,9 +136,10 @@
 | `vcenter_id` | UUID | `vcenters.id` への外部キー、`ON DELETE CASCADE` |
 | `instance_uuid` | 文字列（256） | 取得したときの vCenter の `instance_uuid` |
 | `alarm_key` | 文字列（256） | `state.key` |
-| `alarm_moid`・`alarm_name` | 文字列 | 最後に見えた値。名前は取れなければ空 |
+| `alarm_moid`・`alarm_name` | 文字列 | 最後に見えた値。名前は、区間を開くときに取れなければ空にし、その後の取得で取れなかったときは前の値を残す（障害の最中に名前の取得だけが失敗しても、表示を空にしないため） |
 | `entity_moid`・`entity_type`・`entity_name` | 文字列 | 同上 |
-| `triggered_at` | 時刻 | vCenter の発生時刻。区間の始まり |
+| `triggered_at` | 時刻 | 区間を開いたときの `state.time`。区間の始まりで、その後は変えない |
+| `last_triggered_at` | 時刻 | 最後に見えた `state.time`。重要度が変わると進む。開き直しの判定に使う |
 | `first_seen_at`・`last_seen_at` | 時刻 | アプリが最初・最後に見た取得の時刻 |
 | `ended_at` | 時刻、空可 | 閉じたときの時刻。開いている間は空 |
 | `end_reason` | 文字列、空可 | `cleared` か `unknown` |
@@ -138,7 +149,8 @@
 
 制約と索引:
 
-- 一意制約 `(vcenter_id, instance_uuid, alarm_key, triggered_at)`。同じ取得を 2 度記録しても行が増えないようにする。
+- 部分一意索引 `(vcenter_id, instance_uuid, alarm_key) WHERE ended_at IS NULL`。開いている区間が `alarm_key` ごとに 1 つまでであることを DB でも守る。PostgreSQL と SQLite のどちらも部分索引を作れる（SQLAlchemy の `Index(..., postgresql_where=..., sqlite_where=...)`）。
+- 開き直しの候補を引くための索引 `(vcenter_id, instance_uuid, alarm_key, ended_at)`。
 - 期間で引くための索引 `(vcenter_id, triggered_at)` と `(vcenter_id, last_seen_at)`（3 章の重なりの条件に使う）。
 - 開いている区間と保持期間の掃除のための索引 `(vcenter_id, ended_at)`。
 - 対象で絞るための索引 `(vcenter_id, entity_moid)`。
@@ -154,12 +166,12 @@
 1. 現在値の `UPDATE` に `RETURNING` を付け、行が更新されたかを確かめる。更新されなかった（リースを失った、`generation` が変わった）ときは、区間に触れない。
 2. 失敗のときは、区間に触れない。`instance_uuid` が前回と違う失敗（`store_alarm_result` の `failed_instance` の分岐）でも、閉じるのは次に成功したときにする。失敗した応答からは、前の vCenter のアラームが本当に消えたかは分からないからである。
 3. 成功のときは、その vCenter の開いている区間を読み、今回の一覧と鍵で突き合わせる。
-   - 両方にある: `last_seen_at`・名前・`last_severity`・`max_severity`・`acknowledged` を更新する。
-   - 今回だけにある: 鍵で upsert する。新しければ区間を開き（`first_seen_at = last_seen_at = 取得時刻`）、閉じた区間があれば開き直す。
-   - 開いている区間だけにある: 同じ `instance_uuid` なら `cleared` で、違えば `unknown` で閉じる。
+   - 両方にある（`alarm_key` で突き合わせる。`state.time` は比べない）: `last_seen_at`・`last_triggered_at`・名前・`last_severity`・`max_severity`・`acknowledged` を更新する。
+   - 開いている区間だけにある: 同じ `instance_uuid` なら `cleared` で、違えば `unknown` で閉じる。閉じる処理は、次の「今回だけにある」より先に行う（vCenter の入れ替えで閉じた区間と同じ `alarm_key` の新しい区間が、部分一意索引に当たらないようにするため）。
+   - 今回だけにある: 「閉じた区間の開き直し」の条件に合えば開き直し、合わなければ区間を開く（`first_seen_at = last_seen_at = 取得時刻`、`triggered_at = last_triggered_at = state.time`）。
 4. `invalidate_snapshot` には、今の UPDATE（`services/alarms.py:36-50`）の**後に**、開いている区間を `unknown` で閉じる処理を足す。
 
-時刻の突き合わせは Python の側で UTC にそろえて行う。SQLite では `DateTime(timezone=True)` の列がタイムゾーンなしで返り（既存のコードは `as_utc` で直している）、`items` の `triggered_at` は ISO の文字列である（`collectors/alarms.py:163`）。一意制約に頼るので、書き込む `triggered_at` も UTC にそろえる。
+時刻の突き合わせは Python の側で UTC にそろえて行う。SQLite では `DateTime(timezone=True)` の列がタイムゾーンなしで返り（既存のコードは `as_utc` で直している）、`items` の `triggered_at` は ISO の文字列である（`collectors/alarms.py:163`）。開き直しの判定は `last_triggered_at` と `state.time` の一致で行うので、書き込む時刻も UTC にそろえる。
 
 PostgreSQL と SQLite の両方で動くよう、書き込みは今の `store_alarm_result` と同じく SQLAlchemy の式で書き、方言ごとの分岐は最小にする。
 
@@ -177,18 +189,21 @@ PostgreSQL と SQLite の両方で動くよう、書き込みは今の `store_al
 
 モックモードの空の一覧を、時刻から決まる数件のアラームに替える。
 
-- 常に出ているもの（重大 1 件・警告 1 件）と、10 分ごとに出たり消えたりするもの（警告 1 件）を用意する。出たり消えたりするものは、再び出るたびに `triggered_at` を変える（実機の想定どおりの動きにし、別の区間として記録されるようにする）。
+- 常に出ているもの（重大 1 件・警告 1 件）と、10 分ごとに出たり消えたりするもの（警告 1 件）を用意する。出たり消えたりするものは、再び出るたびに `state.time` を変える。
+- 出ている間に警告から重大に上がり、また警告に下がるもの（1 件）も用意し、変わった時刻で `state.time` を書き換える（実機で見た動き）。
 - 名前と moid は、モックのインベントリ（`mocks/mock_inventory.py`）の対象に合わせる。画面写真に使う `SCREENSHOT_HOSTS`（`host-9001` など）に合わせる。
 - モックが空の一覧を返す前提のテスト（`tests/test_alarm_collector.py:104-112` の `test_empty_and_mock`）を直す。
-- 「現在のアラーム」の欄を撮る画面写真（`frontend/e2e/screenshots.spec.ts:303-312`、`docs/images`）も変わるので、PR B で再取得する。
+- 画面写真の e2e は `SCHEDULER_ENABLED=false` でバックエンドを起動する（`frontend/playwright.config.ts:72`）ので、アラームの取得は動かず、モックを替えても「現在のアラーム」の欄の画面写真（`frontend/e2e/screenshots.spec.ts:303-312`）は変わらない。PR B では画面写真を撮り直さない。
 
-これで、PR C の画面確認と PR のスクリーンショットで、開いた区間と閉じた区間の両方が見える。
+モックモードで手で起動すれば、開いた区間と閉じた区間の両方が画面で見える。ただし e2e の画面写真では取得が動かないので、PR C で「期間中のアラーム」の欄を撮るときは、e2e の準備で区間の行を DB に入れるか、時刻を固定したモックの取得を流す手当てが要る（PR C で決める）。
 
 ### テスト
 
 - 差分の規則（2 章の表の各行）を、`store_alarm_result` と `invalidate_snapshot` を直接呼んで確かめる。特に「取得失敗の後に成功してもアラームが残っていれば区間は続く」「`instance_uuid` が変わると `unknown` で閉じる」「リースを失った書き込みは区間に触れない」を固定する。
-- 重要度の変化で区間が分かれないこと、再発生で `triggered_at` が変わると別の区間になることを確かめる。
-- 「invalidate → 再取得 → 同じ行が開き直る」「`cleared` の後に同じ鍵で現れると開き直る」を確かめる。
+- 重要度が変わって（上がる場合と下がる場合の両方）`state.time` が変わっても区間が分かれず、`triggered_at` は変わらずに `last_triggered_at` と `max_severity` が進むことを確かめる（実機で見た警告→重大の動きをそのまま使う）。
+- 解消のあと、`state.time` が変わって再び現れると、別の区間になることを確かめる。
+- 「invalidate → 再取得（同じ `state.time`）→ 同じ行が開き直り、`gap_count` が 1 になる」「`cleared` の後に同じ `state.time` で現れると開き直る」を確かめる。
+- vCenter の入れ替え（`instance_uuid` が変わる）で、古い区間を閉じてから同じ `alarm_key` の新しい区間を開き、部分一意索引に当たらないことを確かめる。
 - 保持期間で、閉じた古い区間だけが消え、開いている区間が残ることを確かめる。
 - `.env.example` の保持期間の並び（108-126 行）に `ALARM_HISTORY_RETENTION_DAYS` を足す。
 - PostgreSQL と SQLite の両方で通す（今の `tests/test_vcenter_alarms.py` と同じ扱い）。

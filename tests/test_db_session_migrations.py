@@ -457,6 +457,128 @@ async def test_event_entities_migration_round_trip(tmp_path, backend) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+async def test_vcenter_alarm_intervals_migration_round_trip(tmp_path, backend) -> None:
+    """アラームの区間の表は、戻して再適用でき、開いている区間の部分一意索引を持つ。"""
+    import os
+    from uuid import uuid4
+
+    from alembic import command
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from vcenter_event_assistant.db.alembic_runner import _run_with_connection, alembic_config
+
+    if backend == "postgres":
+        url = os.environ.get("VEA_TEST_POSTGRES_URL")
+        if not url:
+            pytest.skip("VEA_TEST_POSTGRES_URL must point to a dedicated test DB")
+    else:
+        url = f"sqlite+aiosqlite:///{tmp_path / 'alarm_intervals.db'}"
+    settings = get_settings().model_copy(update={"database_url": url})
+    cfg = alembic_config(settings=settings)
+    engine = create_async_engine(url)
+
+    def upgrade(sync_conn) -> None:
+        _run_with_connection(sync_conn, cfg, lambda cc: command.upgrade(cc, "head"))
+
+    def downgrade(sync_conn) -> None:
+        _run_with_connection(sync_conn, cfg, lambda cc: command.downgrade(cc, "06b7c8d9e0f1"))
+        assert not inspect(sync_conn).has_table("vcenter_alarm_intervals")
+        assert inspect(sync_conn).has_table("vcenter_alarm_snapshots")
+
+    def check(sync_conn) -> None:
+        inspector = inspect(sync_conn)
+        columns = {c["name"]: c for c in inspector.get_columns("vcenter_alarm_intervals")}
+        assert set(columns) == {
+            "id", "vcenter_id", "instance_uuid", "alarm_key", "alarm_moid", "alarm_name",
+            "entity_moid", "entity_type", "entity_name", "triggered_at", "last_triggered_at",
+            "first_seen_at", "last_seen_at", "ended_at", "end_reason", "gap_count",
+            "max_severity", "last_severity", "acknowledged",
+        }
+        assert columns["ended_at"]["nullable"] is True
+        assert columns["triggered_at"]["nullable"] is False
+        indexes = {i["name"]: i for i in inspector.get_indexes("vcenter_alarm_intervals")}
+        assert indexes["uq_vcenter_alarm_intervals_open"]["unique"]
+        assert indexes["uq_vcenter_alarm_intervals_open"]["column_names"] == [
+            "vcenter_id", "instance_uuid", "alarm_key",
+        ]
+        assert indexes["ix_vcenter_alarm_intervals_reopen"]["column_names"] == [
+            "vcenter_id", "instance_uuid", "alarm_key", "ended_at",
+        ]
+        assert set(indexes) == {
+            "uq_vcenter_alarm_intervals_open",
+            "ix_vcenter_alarm_intervals_reopen",
+            "ix_vcenter_alarm_intervals_triggered",
+            "ix_vcenter_alarm_intervals_last_seen",
+            "ix_vcenter_alarm_intervals_ended",
+            "ix_vcenter_alarm_intervals_entity",
+        }
+        keys = inspector.get_foreign_keys("vcenter_alarm_intervals")
+        assert len(keys) == 1 and keys[0]["referred_table"] == "vcenters"
+        assert keys[0]["options"]["ondelete"] == "CASCADE"
+
+    vcenter_id = uuid4()
+
+    async def check_open_unique(conn) -> None:
+        """部分一意索引は、開いた行だけを同じ鍵で 1 件に制限する。"""
+        from datetime import datetime, timezone
+
+        from sqlalchemy import DateTime, Uuid, bindparam
+        from sqlalchemy.exc import IntegrityError
+
+        await conn.execute(
+            text("""INSERT INTO vcenters
+                (id, name, host, protocol, port, username, password, verify_ssl, is_enabled, created_at)
+                VALUES (:id, 'iv', 'vc.example', 'https', 443, 'u', 'p', true, true, CURRENT_TIMESTAMP)""")
+            .bindparams(bindparam("id", type_=Uuid())),
+            {"id": vcenter_id},
+        )
+
+        async def insert(ended: bool) -> None:
+            await conn.execute(
+                text("""INSERT INTO vcenter_alarm_intervals
+                    (id, vcenter_id, instance_uuid, alarm_key, alarm_moid, alarm_name, entity_moid,
+                     entity_type, entity_name, triggered_at, last_triggered_at, first_seen_at,
+                     last_seen_at, ended_at, gap_count, max_severity, last_severity)
+                    VALUES (:id, :vc, 'i', 'k', 'a', '', 'm', 'VirtualMachine', '',
+                     CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP,
+                     :ended, 0, 'red', 'red')""").bindparams(
+                    bindparam("id", type_=Uuid()),
+                    bindparam("vc", type_=Uuid()),
+                    bindparam("ended", type_=DateTime(timezone=True)),
+                ),
+                {"id": uuid4(), "vc": vcenter_id, "ended": datetime(2026, 1, 1, tzinfo=timezone.utc) if ended else None},
+            )
+
+        await insert(ended=True)
+        await insert(ended=False)
+        with pytest.raises(IntegrityError):
+            async with conn.begin_nested():
+                await insert(ended=False)
+        assert await conn.scalar(text("SELECT count(*) FROM vcenter_alarm_intervals")) == 2
+        await insert(ended=True)
+        await conn.execute(text("DELETE FROM vcenter_alarm_intervals"))
+        await conn.execute(text("DELETE FROM vcenters"))
+
+    try:
+        async with engine.connect() as conn:
+            async with conn.begin() as transaction:
+                if backend == "postgres":
+                    schema = f"alarm_intervals_{uuid4().hex}"
+                    await conn.execute(text(f"CREATE SCHEMA {schema}"))
+                    await conn.execute(text(f"SET LOCAL search_path TO {schema}"))
+                for _ in range(2):
+                    await conn.run_sync(upgrade)
+                    await conn.run_sync(check)
+                    await check_open_unique(conn)
+                    assert await get_applied_alembic_revision(conn) == get_alembic_head(settings=settings)
+                    await conn.run_sync(downgrade)
+                await transaction.rollback()
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_disk_usage_metric_key_is_renamed_in_samples_rules_and_snapshots(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,

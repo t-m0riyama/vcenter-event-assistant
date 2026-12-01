@@ -75,6 +75,56 @@ class VCenterAlarmSnapshot(Base):
     items: Mapped[list[dict]] = mapped_column(JSON, default=list)
 
 
+class VCenterAlarmInterval(Base):
+    """発生中のアラーム 1 件が続いた区間。開いている区間は alarm_key ごとに 1 つまで。"""
+
+    __tablename__ = "vcenter_alarm_intervals"
+    __table_args__ = (
+        Index(
+            "uq_vcenter_alarm_intervals_open",
+            "vcenter_id",
+            "instance_uuid",
+            "alarm_key",
+            unique=True,
+            sqlite_where=text("ended_at IS NULL"),
+            postgresql_where=text("ended_at IS NULL"),
+        ),
+        Index(
+            "ix_vcenter_alarm_intervals_reopen",
+            "vcenter_id",
+            "instance_uuid",
+            "alarm_key",
+            "ended_at",
+        ),
+        Index("ix_vcenter_alarm_intervals_triggered", "vcenter_id", "triggered_at"),
+        Index("ix_vcenter_alarm_intervals_last_seen", "vcenter_id", "last_seen_at"),
+        Index("ix_vcenter_alarm_intervals_ended", "vcenter_id", "ended_at"),
+        Index("ix_vcenter_alarm_intervals_entity", "vcenter_id", "entity_moid"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    vcenter_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("vcenters.id", ondelete="CASCADE")
+    )
+    instance_uuid: Mapped[str] = mapped_column(String(256))
+    alarm_key: Mapped[str] = mapped_column(String(256))
+    alarm_moid: Mapped[str] = mapped_column(String(256))
+    alarm_name: Mapped[str] = mapped_column(String(1024), default="")
+    entity_moid: Mapped[str] = mapped_column(String(256))
+    entity_type: Mapped[str] = mapped_column(String(256))
+    entity_name: Mapped[str] = mapped_column(String(1024), default="")
+    triggered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_triggered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    end_reason: Mapped[str | None] = mapped_column(String(16))
+    gap_count: Mapped[int] = mapped_column(Integer, default=0)
+    max_severity: Mapped[str] = mapped_column(String(16))
+    last_severity: Mapped[str] = mapped_column(String(16))
+    acknowledged: Mapped[bool | None] = mapped_column(Boolean)
+
+
 class InventoryObject(Base):
     __tablename__ = "inventory_objects"
     __table_args__ = (

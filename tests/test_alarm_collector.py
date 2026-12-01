@@ -108,8 +108,47 @@ def test_empty_and_mock(monkeypatch):
     assert alarms.read_vcenter_alarms(vc, settings).items == []
     connect.reset_mock()
     settings.mock_mode = True
-    assert alarms.read_vcenter_alarms(vc, settings).items == []
+    observation = alarms.read_vcenter_alarms(vc, settings)
+    assert observation.instance_uuid == "mock-vcenter"
+    assert {item["alarm_key"] for item in observation.items} >= {
+        "mock-1.host-1",
+        "mock-2.vm-1",
+    }
     connect.assert_not_called()
+
+
+def at(minute, second=0):
+    return datetime(2026, 3, 1, 0, minute, second, tzinfo=timezone.utc)
+
+
+def by_key(now):
+    return {item["alarm_key"]: item for item in alarms.mock_alarm_items(now)}
+
+
+def test_mock_alarms_are_deterministic_and_use_screenshot_targets():
+    assert alarms.mock_alarm_items(at(3)) == alarms.mock_alarm_items(at(3))
+    items = by_key(at(3))
+    assert {i["severity"] for i in items.values()} == {"red", "yellow"}
+    assert items["mock-1.host-1"]["entity_moid"] == "host-9001"
+    assert items["mock-1.host-1"]["entity_name"] == "demo-esxi-01"
+    assert items["mock-2.vm-1"]["entity_moid"] == "vm-9001"
+
+
+def test_mock_alarm_flaps_every_ten_minutes_with_new_state_time():
+    # 2026-03-01T00:00Z は 600 秒の倍数。前半の 5 分だけ出る。
+    first = by_key(at(1))["mock-3.vm-2"]
+    assert "mock-3.vm-2" not in by_key(at(6))
+    second = by_key(at(11))["mock-3.vm-2"]
+    assert by_key(at(4))["mock-3.vm-2"]["triggered_at"] == first["triggered_at"]
+    assert second["triggered_at"] != first["triggered_at"]
+
+
+def test_mock_alarm_changes_severity_and_state_time():
+    seen = [by_key(at(m)).get("mock-4.host-2") for m in (1, 11, 21, 35)]
+    assert [s and s["severity"] for s in seen] == ["yellow", "red", "yellow", None]
+    times = [s["triggered_at"] for s in seen[:3]]
+    assert len(set(times)) == 3
+    assert by_key(at(5))["mock-4.host-2"]["triggered_at"] == times[0]
 
 
 @pytest.mark.parametrize(

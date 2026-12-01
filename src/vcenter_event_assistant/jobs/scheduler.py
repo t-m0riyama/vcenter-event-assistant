@@ -38,6 +38,7 @@ from vcenter_event_assistant.services.ingest_runner import (
 from vcenter_event_assistant.services.ingestion import (
     lock_incident_snapshot_links_for_purge,
     purge_old_alert_history,
+    purge_old_alarm_intervals,
     purge_old_digest_records,
     purge_old_events,
     purge_old_logs,
@@ -149,6 +150,9 @@ async def purge_retention(settings: Settings) -> None:
             n_ah = await purge_old_alert_history(session, settings=settings)
             if n_ah:
                 logger.info("purged old alert history count=%s", n_ah)
+            n_al = await purge_old_alarm_intervals(session, settings=settings)
+            if n_al:
+                logger.info("purged old alarm intervals count=%s", n_al)
             n_dg = await purge_old_digest_records(session, settings=settings)
             if n_dg:
                 logger.info("purged old digest records count=%s", n_dg)
