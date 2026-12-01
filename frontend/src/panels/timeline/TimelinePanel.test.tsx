@@ -241,6 +241,43 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(alarms).toHaveBeenCalledTimes(2)
   })
 
+  it('「実行中のタスク」は、現在のアラームの下、期間中のアラームの上にあり、「更新」で取り直す', async () => {
+    setup()
+    const tasks = vi.fn((url: string) => {
+      void url
+      return jsonResponse({
+        vcenters: [{ vcenter_id: VC, vcenter_name: 'vc-main', status: 'ready', last_success_at: '2026-03-22T00:11:00Z', running_count: 1, queued_count: 0, long_count: 0, truncated: false, dropped_count: 0 }],
+        items: [{
+          vcenter_id: VC, task_key: 'task-1', operation: `op-${tasks.mock.calls.length}`, state: 'running', entity_moid: 'vm-1', entity_type: 'VirtualMachine', entity_name: 'vm',
+          queued_at: null, started_at: '2026-03-22T00:10:00Z', progress: 10, reason: 'user', is_long: false,
+        }],
+        next_cursor: null,
+      })
+    })
+    harness.extra.set('/api/tasks/running?', tasks)
+    renderTimeline()
+    await answer(0)
+    const section = within(await screen.findByRole('region', { name: '実行中のタスク' }))
+    expect(await section.findByText('op-1')).toBeInTheDocument()
+    const heads = [...document.querySelectorAll('details.timeline-disclosure')].map((el) => el.className)
+    expect(heads.indexOf('timeline-disclosure timeline-current-alarms')).toBeLessThan(heads.indexOf('timeline-disclosure timeline-running-tasks'))
+    expect(heads.indexOf('timeline-disclosure timeline-running-tasks')).toBeLessThan(heads.indexOf('timeline-disclosure timeline-alarm-history'))
+    fireEvent.click(screen.getByRole('button', { name: '更新' }))
+    await answer(1)
+    expect(await section.findByText('op-2')).toBeInTheDocument()
+  })
+
+  it('「実行中のタスク」は、vCenter と直接指定した対象の絞り込みに従う', async () => {
+    const tasks = vi.fn<(url: string) => ReturnType<typeof jsonResponse>>(() => jsonResponse({ vcenters: [], items: [], next_cursor: null }))
+    setup()
+    harness.extra.set('/api/tasks/running?', tasks)
+    window.history.replaceState(null, '', FIXED_IMPACT_HASH)
+    renderTimeline()
+    await answer(0)
+    await waitFor(() => expect(tasks).toHaveBeenCalled())
+    expect(tasks.mock.calls[0][0]).toBe(`/api/tasks/running?vcenter_id=${VC}&entity_moid=vm-10`)
+  })
+
   it('「期間中のアラーム」は、読み込みが終わるまで要求せず、期間と vCenter・対象を同じ読み込みの値で組む', async () => {
     const history = vi.fn<(url: string) => ReturnType<typeof jsonResponse>>(() => jsonResponse({ items: [], next_cursor: null, red_count: 0, yellow_count: 0 }))
     setup()

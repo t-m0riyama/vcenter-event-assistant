@@ -4,12 +4,13 @@ import { apiGet, ApiError } from '../../api'
 import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
 import { useTimeZone } from '../../datetime/useTimeZone'
 import { buildTimelineHash, DEFAULT_TIMELINE_CONDITIONS } from '../../routing/timelineHash'
+import { isPreviousStatus, observationLabels, observationStatusSchema } from './observation'
 import { useAlarmRequest } from './useAlarmRequest'
 
 const sourceSchema = z.object({
   vcenter_id: z.string(),
   vcenter_name: z.string(),
-  status: z.enum(['disabled', 'pending', 'failed', 'stale', 'ready']),
+  status: observationStatusSchema,
   last_success_at: z.string().nullable(),
   red_count: z.number().nullable(),
   yellow_count: z.number().nullable(),
@@ -38,9 +39,6 @@ const activeSchema = z.object({
 })
 type Source = z.infer<typeof sourceSchema>
 type Active = z.infer<typeof activeSchema>
-const sourceLabels: Record<Source['status'], string> = {
-  disabled: '無効', pending: '初回取得待ち', failed: '取得失敗', stale: '古い情報', ready: '正常',
-}
 const summaryLabels = { disabled: '無効', unavailable: '取得できません', partial: '一部のみ取得', ready: '正常' }
 
 function Sources({ sources }: { sources: Source[] }) {
@@ -60,14 +58,17 @@ function Sources({ sources }: { sources: Source[] }) {
             <tr key={source.vcenter_id}>
               <td>{source.vcenter_name}</td>
               <td>
-                {sourceLabels[source.status]}
-                {(source.status === 'stale' || source.status === 'failed') && source.red_count !== null ? '（前回値）' : ''}
+                {observationLabels[source.status]}
+                {isPreviousStatus(source.status) && source.red_count !== null ? '（前回値）' : ''}
               </td>
               <td>{source.last_success_at ? formatIsoInTimeZone(source.last_success_at, timeZone) : '未取得'}</td>
               <td>{source.red_count ?? '—'}</td>
               <td>{source.yellow_count ?? '—'}</td>
               <td>
-                <a href={buildTimelineHash({ ...DEFAULT_TIMELINE_CONDITIONS, vcenterId: source.vcenter_id })}>
+                <a
+                  href={buildTimelineHash({ ...DEFAULT_TIMELINE_CONDITIONS, vcenterId: source.vcenter_id })}
+                  aria-label={`${source.vcenter_name} のアラームをタイムラインで開く`}
+                >
                   タイムライン
                 </a>
               </td>
@@ -106,11 +107,13 @@ export function AlarmSummary() {
   )
 }
 
-export function CurrentAlarms({ vcenterId, entityMoid, active, refreshRevision = 0 }: {
+export function CurrentAlarms({ vcenterId, entityMoid, active, refreshRevision = 0, showingSaved = false }: {
   vcenterId: string
   entityMoid: string | null
   active: boolean
   refreshRevision?: number
+  /** 保存したスナップショットの結果を開いているか。この欄は保存時点ではなく現在の状態。 */
+  showingSaved?: boolean
 }) {
   const { timeZone } = useTimeZone()
   const [extra, setExtra] = useState<Active['items']>([])
@@ -192,7 +195,7 @@ export function CurrentAlarms({ vcenterId, entityMoid, active, refreshRevision =
       <summary>
         <strong>現在のアラーム</strong>{' '}
         {data && currentRedCount > 0 && <span className="badge badge--critical">重大アラーム {currentRedCount} 件</span>}{' '}
-        <span className="timeline-disclosure__note">{summary}</span>
+        <span className="timeline-disclosure__note">{showingSaved && '現在の状態（保存結果の時点ではありません）・'}{summary}</span>
       </summary>
       <section aria-label="現在のアラーム">
         <p className="hint">{visibilityNote}</p>
@@ -215,7 +218,7 @@ export function CurrentAlarms({ vcenterId, entityMoid, active, refreshRevision =
                   <tbody>
                     {[...data.items, ...visibleExtra].map((item) => {
                       const source = data.vcenters.find((s) => s.vcenter_id === item.vcenter_id)
-                      const previous = source?.status === 'stale' || source?.status === 'failed'
+                      const previous = isPreviousStatus(source?.status)
                       return (
                         <tr key={`${item.vcenter_id}:${item.alarm_key}:${item.entity_moid}`}>
                           <td>{source?.vcenter_name ?? item.vcenter_id}</td>

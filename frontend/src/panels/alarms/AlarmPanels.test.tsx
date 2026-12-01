@@ -19,7 +19,7 @@ it('shows current totals and labels previous values, with a vCenter timeline lin
   expect(screen.getByRole('columnheader', { name: '警告' })).toBeInTheDocument()
   expect(screen.getByText('古い情報（前回値）')).toBeInTheDocument()
   expect(screen.getByText(/収集アカウントから参照できる/)).toBeInTheDocument()
-  expect(screen.getByRole('link', { name: 'タイムライン' })).toHaveAttribute('href', expect.stringContaining(`vcenter_id=${source.vcenter_id}`))
+  expect(screen.getByRole('link', { name: 'source A のアラームをタイムラインで開く' })).toHaveAttribute('href', expect.stringContaining(`vcenter_id=${source.vcenter_id}`))
 })
 
 it.each(['disabled', 'unavailable'] as const)('does not display counts for %s', async (status) => {
@@ -119,4 +119,10 @@ it('filters by current direct entity, and restarts pagination on 409', async () 
   await waitFor(() => expect(apiGet).toHaveBeenCalledTimes(3))
   expect(vi.mocked(apiGet).mock.calls[1][0]).toContain('cursor=old')
   expect(vi.mocked(apiGet).mock.calls[2][0]).not.toContain('cursor=')
+})
+
+it('says the current alarms are not the saved result when a saved result is open', async () => {
+  vi.mocked(apiGet).mockResolvedValue({ vcenters: [{ ...source, status: 'ready' }], items: [], next_cursor: null })
+  render(wrap(<CurrentAlarms active vcenterId="" entityMoid={null} showingSaved />))
+  expect(await screen.findByText(/^現在の状態（保存結果の時点ではありません）・重大 3 件/)).toBeInTheDocument()
 })

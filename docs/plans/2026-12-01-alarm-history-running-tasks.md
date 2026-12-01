@@ -16,8 +16,8 @@
 | A | 本書、10 案と利用者ガイドの更新 | マージ済み [PR #430](https://github.com/t-m0riyama/vcenter-event-assistant/pull/430) |
 | B | アラームの区間の保存（表、移行、差分の記録、保持期間、モック、テスト、`.env.example`） | マージ済み [PR #431](https://github.com/t-m0riyama/vcenter-event-assistant/pull/431) |
 | C | 区間の API と画面（タイムラインの「期間中のアラーム」）、利用者ガイド・画面写真の更新 | マージ済み [PR #432](https://github.com/t-m0riyama/vcenter-event-assistant/pull/432) |
-| D | 実行中のタスクの収集と保存、API、`.env.example` | レビュー中 [PR #433](https://github.com/t-m0riyama/vcenter-event-assistant/pull/433) |
-| E | 実行中のタスクの画面（ダッシュボード、タイムライン、長時間の強調）、利用者ガイド・画面写真の更新 | 未着手 |
+| D | 実行中のタスクの収集と保存、API、`.env.example` | マージ済み [PR #433](https://github.com/t-m0riyama/vcenter-event-assistant/pull/433) |
+| E | 実行中のタスクの画面（ダッシュボード、タイムライン、長時間の強調）、利用者ガイド・画面写真の更新 | レビュー中 [PR #434](https://github.com/t-m0riyama/vcenter-event-assistant/pull/434) |
 
 各 PR は単独でマージでき、テストが通る状態にする。B → C、D → E の順は守る。C と D は並べて進めてよい。
 
@@ -371,6 +371,8 @@ PostgreSQL と SQLite の両方で動くよう、書き込みは今の `store_al
   - 子タスクは、親の行の下に字下げして出す。
   - 説明文に「完了したタスクは、イベント（task.*）として一覧に入ります。」と書き、案 3a の行との関係を示す。
 - 確認は 4 章と同じ観点で行い、PR にスクリーンショットを付ける。
+- 経過はブラウザの時刻で、長時間（`is_long`）はサーバーの時刻（1 ページ目の `as_of`）で決まる。前回値（failed・stale）の vCenter の行は、API の並びでは長時間を含むまとまりとして先頭に来ることがあるが、画面ではバッジを出さず、経過も最終取得の時点で数え、取得状態の表の長時間の件数も「—」にする（API は変えない）。
+- e2e は収集を止めて起動するので、画面写真では実行中のタスクは「収集無効」になる。一覧の見た目は Vitest で確かめる。
 
 ## 7. 範囲外（後続）
 
