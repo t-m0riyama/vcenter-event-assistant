@@ -46,6 +46,7 @@ from vcenter_event_assistant.db.models import (
     LogRecord,
     MetricSample,
     VCenter,
+    VCenterAlarmInterval,
 )
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.dev.diagnostics_seed import seed_screenshot_diagnostics
@@ -103,6 +104,7 @@ async def run_screenshot_e2e_seed_if_enabled() -> None:
             if reconfigured_at is not None:
                 await _seed_inventory_config(session, existing, as_utc(reconfigured_at) + timedelta(minutes=45))
             await seed_screenshot_diagnostics(session, existing, now)
+            await _seed_alarm_intervals(session, existing, now)
             return
 
         vc = VCenter(
@@ -234,6 +236,65 @@ async def run_screenshot_e2e_seed_if_enabled() -> None:
         await session.flush()
         await _seed_incidents(session, vc, now, alert)
         await seed_screenshot_diagnostics(session, vc, now)
+        await _seed_alarm_intervals(session, vc, now)
+
+
+_DEMO_INSTANCE = "demo-instance"
+
+
+async def _seed_alarm_intervals(session: AsyncSession, vcenter: VCenter, now: datetime) -> None:
+    """「期間中のアラーム」用の区間を入れる。既定の表示期間（直近 1 時間）に重なるよう、時刻は now からの相対にする。
+
+    e2e は ``SCHEDULER_ENABLED=false`` で起動し、現在値の取得は動かない。そのため、開いている区間は
+    画面では「状態不明（最終確認 …）」と出る（最終確認は 12 分前で、収集が止まっていると読める）。
+    種データの区間（``_DEMO_INSTANCE`` の ``9001.1``）が無いときだけ補う。
+    """
+    if await session.scalar(
+        select(VCenterAlarmInterval.id).where(
+            VCenterAlarmInterval.vcenter_id == vcenter.id,
+            VCenterAlarmInterval.instance_uuid == _DEMO_INSTANCE,
+            VCenterAlarmInterval.alarm_key == "9001.1",
+        ).limit(1)
+    ) is not None:
+        return
+
+    def ago(minutes: float) -> datetime:
+        return now - timedelta(minutes=minutes)
+
+    host_01, host_02 = SCREENSHOT_HOSTS
+    vm_01, vm_02 = SCREENSHOT_VMS[:2]
+    # (alarm_key, alarm_moid, アラーム名, 対象, 種別, 発生, 最後に見た, 解消, 理由, 途切れ, 最大, 最後, 確認)
+    rows = (
+        # 開いている重大。CPU の超過（31〜21 分前）と重なる。
+        ("9001.1", "alarm-9001", "（デモ）ホストの CPU 使用率", host_01, "HostSystem", 31, 12, None, None, 0, "red", "red", False),
+        # 期間の途中で解消した警告。
+        ("9002.1", "alarm-9002", "（デモ）仮想マシンのメモリ使用率", vm_01, "VirtualMachine", 48, 40, 38, "cleared", 0, "yellow", "yellow", True),
+        # 接続先の変更などで閉じた区間。
+        ("9003.1", "alarm-9003", "（デモ）ホストの接続状態", host_02, "HostSystem", 20, 14, 14, "unknown", 0, "red", "yellow", None),
+        # 期間より前に発生し、途中で取得が途切れた重大。重大から警告に下がって解消した。
+        ("9004.1", "alarm-9004", "（デモ）仮想マシンのディスク遅延", vm_02, "VirtualMachine", 75, 18, 16, "cleared", 1, "red", "yellow", False),
+    )
+    for key, alarm_moid, name, (moid, entity), entity_type, start, seen, ended, reason, gaps, high, last, ack in rows:
+        session.add(VCenterAlarmInterval(
+            vcenter_id=vcenter.id,
+            instance_uuid=_DEMO_INSTANCE,
+            alarm_key=key,
+            alarm_moid=alarm_moid,
+            alarm_name=name,
+            entity_moid=moid,
+            entity_type=entity_type,
+            entity_name=entity,
+            triggered_at=ago(start),
+            last_triggered_at=ago(start),
+            first_seen_at=ago(start),
+            last_seen_at=ago(seen),
+            ended_at=ago(ended) if ended is not None else None,
+            end_reason=reason,
+            gap_count=gaps,
+            max_severity=high,
+            last_severity=last,
+            acknowledged=ack,
+        ))
 
 
 async def _seed_inventory_config(session: AsyncSession, vcenter: VCenter, now: datetime) -> None:

@@ -241,6 +241,38 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(alarms).toHaveBeenCalledTimes(2)
   })
 
+  it('「期間中のアラーム」は、読み込みが終わるまで要求せず、期間と vCenter・対象を同じ読み込みの値で組む', async () => {
+    const history = vi.fn<(url: string) => ReturnType<typeof jsonResponse>>(() => jsonResponse({ items: [], next_cursor: null, red_count: 0, yellow_count: 0 }))
+    setup()
+    harness.extra.set('/api/alarms/history', history)
+    window.history.replaceState(null, '', FIXED_IMPACT_HASH)
+    renderTimeline()
+    await answer(0)
+    await waitFor(() => expect(history).toHaveBeenCalledTimes(1))
+    const pairs = () => history.mock.calls.map(([url]) => {
+      const q = new URL(url, 'http://x').searchParams
+      return `${q.get('from')}|${q.get('vcenter_id')}|${q.get('entity_moid')}`
+    })
+    const OTHER_VC = '22222222-2222-4222-8222-222222222222'
+    expect(pairs()).toEqual([`2026-03-22T00:00:00.000Z|${VC}|vm-10`])
+    // 読み込みが終わらないあいだに、期間と vCenter の違う URL へ変える
+    window.history.replaceState(null, '', `/#/timeline?vcenter_id=${OTHER_VC}&from=2026-03-23T00:00:00Z&to=2026-03-23T01:00:00Z`)
+    fireEvent(window, new HashChangeEvent('hashchange'))
+    await waitFor(() => expect(harness.calls.length).toBeGreaterThan(1))
+    expect(history).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('読み込み中…', { selector: '.timeline-disclosure__note' })).toBeInTheDocument()
+    await answer(1)
+    await waitFor(() => expect(history).toHaveBeenCalledTimes(2))
+    expect(pairs()[1]).toBe(`2026-03-23T00:00:00.000Z|${OTHER_VC}|null`)
+    // 更新では、読み込みが終わるまで前の期間の要求を出さない
+    fireEvent.click(screen.getByRole('button', { name: '更新' }))
+    await waitFor(() => expect(harness.calls.length).toBeGreaterThan(2))
+    expect(history).toHaveBeenCalledTimes(2)
+    await answer(2)
+    await waitFor(() => expect(history).toHaveBeenCalledTimes(3))
+    expect(pairs().every((pair) => pair === pairs()[0] || pair.includes(OTHER_VC) || pair.includes('2026-03-22'))).toBe(true)
+  })
+
   it('対象名だけで絞ったときは影響範囲の欄も要求も出さない', async () => {
     setup()
     const impact = vi.fn(() => jsonResponse({}))
@@ -2314,6 +2346,35 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await screen.findByRole('note', { name: '保存時点の内容' })
       fireEvent.change(screen.getByLabelText('運用メモ（必須）'), { target: { value: 'x' } })
       expect(screen.getByRole('button', { name: 'スナップショットを保存' })).toBeDisabled()
+    })
+
+    it('「期間中のアラーム」は、読み込んだ期間と vCenter・対象で取り、保存済みの結果の表示中は別途取得と分かる', async () => {
+      const history = vi.fn<(url: string) => ReturnType<typeof jsonResponse>>(() => jsonResponse({ items: [], next_cursor: null, red_count: 1, yellow_count: 0 }))
+      setup({ snapshots: [listItem()] })
+      harness.extra.set('/api/alarms/history', history)
+      harness.extra.set(`/api/incident-timeline/snapshots/manual/${SNAPSHOT_ID}`, () => jsonResponse(detailOf()))
+      window.history.replaceState(null, '', FIXED_IMPACT_HASH)
+      renderTimeline()
+      await answer(0)
+      const region = within(await screen.findByRole('region', { name: '期間中のアラーム' }))
+      expect(region.getByText(/アプリが 2 分ごとに取得/)).toBeInTheDocument()
+      await waitFor(() => expect(history).toHaveBeenCalled())
+      const url = new URL(history.mock.calls[0][0], 'http://x')
+      expect(url.searchParams.get('from')).toBe('2026-03-22T00:00:00.000Z')
+      expect(url.searchParams.get('to')).toBe('2026-03-22T01:00:00.000Z')
+      expect(url.searchParams.get('vcenter_id')).toBe(VC)
+      expect(url.searchParams.get('entity_moid')).toBe('vm-10')
+      expect(screen.queryByText(/保存時点の内容ではなく、現在の記録から別途取得/)).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: /スナップショット/ }))
+      fireEvent.click(await screen.findByRole('button', { name: '結果つきメモ' }))
+      await screen.findByRole('note', { name: '保存時点の内容' })
+      expect(await screen.findByText(/保存時点の内容ではなく、現在の記録から別途取得/)).toBeInTheDocument()
+      await waitFor(() => {
+        const last = new URL(history.mock.calls[history.mock.calls.length - 1][0], 'http://x')
+        expect(last.searchParams.get('from')).toBe('2026-03-10T00:00:00.000Z')
+        expect(last.searchParams.get('to')).toBe('2026-03-10T03:00:00.000Z')
+        expect(last.searchParams.get('vcenter_id')).toBe(VC)
+      })
     })
 
     it('保存済みの結果の表示中は、保存した期間と vCenter をチャットへ渡す（現在の期間ではない）', async () => {

@@ -1,0 +1,169 @@
+import type { ReactNode } from 'react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { beforeEach, expect, it, vi } from 'vitest'
+import { apiGet } from '../../api'
+import { TimeZoneContext } from '../../datetime/timeZoneContext'
+import { AlarmHistory } from './AlarmHistory'
+
+vi.mock('../../api', async (importOriginal) => ({ ...await importOriginal<typeof import('../../api')>(), apiGet: vi.fn() }))
+const wrap = (child: ReactNode) => <TimeZoneContext.Provider value={{ timeZone: 'UTC', setTimeZone: vi.fn() }}>{child}</TimeZoneContext.Provider>
+beforeEach(() => vi.resetAllMocks())
+
+const VC = '11111111-1111-4111-8111-111111111111'
+const period = { from: '2026-01-01T01:00:00Z', to: '2026-01-01T02:00:00Z' }
+const interval = (overrides: Record<string, unknown> = {}) => ({
+  id: 'row-1', vcenter_id: VC, vcenter_name: 'vc A', alarm_key: 'key-1', alarm_name: 'Host CPU usage', alarm_moid: 'alarm-1',
+  entity_name: 'esx-01', entity_moid: 'host-1', entity_type: 'HostSystem',
+  triggered_at: '2026-01-01T01:10:00Z', last_triggered_at: '2026-01-01T01:10:00Z',
+  first_seen_at: '2026-01-01T01:10:30Z', last_seen_at: '2026-01-01T01:20:00Z',
+  ended_at: '2026-01-01T01:21:00Z', end_reason: 'cleared', gap_count: 0,
+  max_severity: 'red', last_severity: 'red', acknowledged: false, state: 'cleared', ...overrides,
+})
+const page = (items: unknown[], extra: Record<string, unknown> = {}) => ({
+  items, next_cursor: null, red_count: 1, yellow_count: 2, ...extra,
+})
+const renderHistory = (props: Partial<Parameters<typeof AlarmHistory>[0]> = {}) =>
+  render(wrap(<AlarmHistory active vcenterId="" entityMoid={null} period={period} {...props} />))
+
+it('shows the selected-period counts, highlights critical, and stays collapsed', async () => {
+  vi.mocked(apiGet).mockResolvedValue(page([interval()]))
+  renderHistory()
+  const note = await screen.findByText('警告 2 件')
+  const details = note.closest('details')!
+  expect(details).not.toHaveAttribute('open')
+  expect(within(details).getByText('期間中のアラーム（選択期間）')).toBeInTheDocument()
+  const badge = within(details).getByText('重大アラーム 1 件')
+  expect(within(details).queryByText(/重大 1 件/)).not.toBeInTheDocument()
+  expect(badge).toHaveClass('badge', 'badge--critical')
+  expect(vi.mocked(apiGet).mock.calls[0][0]).toContain('/api/alarms/history?from=2026-01-01T01%3A00%3A00Z&to=2026-01-01T02%3A00%3A00Z')
+  expect(screen.getByText(/アプリが 2 分ごとに取得した結果から作った区間です/)).toBeInTheDocument()
+  expect(screen.getByText(/対象は直接指定された MOID に限ります/)).toBeInTheDocument()
+  expect(screen.getByText(/gray・green に下がった場合も、解消として扱います/)).toBeInTheDocument()
+})
+
+it('does not highlight when there is no critical alarm', async () => {
+  vi.mocked(apiGet).mockResolvedValue(page([], { red_count: 0, yellow_count: 1 }))
+  renderHistory()
+  await screen.findByText('重大 0 件・警告 1 件')
+  expect(document.querySelector('.badge--critical')).toBeNull()
+})
+
+it('shows the cleared window as a range, or only the end when it is within two intervals', async () => {
+  vi.mocked(apiGet).mockResolvedValue(page([
+    interval({ id: 'wide', alarm_name: 'wide', last_seen_at: '2026-01-01T01:12:00Z', ended_at: '2026-01-01T01:30:00Z' }),
+    interval({ id: 'narrow', alarm_name: 'narrow', last_seen_at: '2026-01-01T01:20:00Z', ended_at: '2026-01-01T01:24:00Z' }),
+    interval({ id: 'edge', alarm_name: 'edge', last_seen_at: '2026-01-01T01:20:00Z', ended_at: '2026-01-01T01:24:01Z' }),
+  ]))
+  renderHistory()
+  const cell = (name: string) => within(screen.getByText(name).closest('tr')!).getAllByRole('cell')[5]
+  await screen.findByText('wide')
+  expect(cell('wide')).toHaveTextContent(/1:12:00 AM.*〜.*1:30:00 AM.*の間/)
+  expect(cell('narrow')).not.toHaveTextContent('〜')
+  expect(cell('narrow')).toHaveTextContent('1:24:00 AM')
+  expect(cell('edge')).toHaveTextContent('〜')
+})
+
+it('labels each state, the interrupted collection, and intervals that started before the period', async () => {
+  vi.mocked(apiGet).mockResolvedValue(page([
+    interval({ id: 'a', alarm_name: 'open one', state: 'open', ended_at: null, end_reason: null }),
+    interval({ id: 'b', alarm_name: 'stale one', state: 'open_unknown', ended_at: null, end_reason: null, last_seen_at: '2026-01-01T01:30:00Z' }),
+    interval({ id: 'c', alarm_name: 'cleared one', gap_count: 2 }),
+    interval({ id: 'd', alarm_name: 'unknown one', state: 'unknown', end_reason: 'unknown', triggered_at: '2025-12-31T23:00:00Z' }),
+    interval({ id: 'e', alarm_name: 'down one', max_severity: 'red', last_severity: 'yellow' }),
+  ]))
+  renderHistory()
+  const row = async (name: string) => within((await screen.findByText(name)).closest('tr')!)
+  expect((await row('open one')).getByText('発生中')).toBeInTheDocument()
+  expect((await row('stale one')).getByText(/状態不明（最終確認 .*1:30:00 AM）/)).toBeInTheDocument()
+  const cleared = await row('cleared one')
+  expect(cleared.getByText('解消')).toBeInTheDocument()
+  expect(cleared.getByText('途中で取得が途切れた')).toBeInTheDocument()
+  const unknown = await row('unknown one')
+  expect(unknown.getByText('不明（接続先の変更など）')).toBeInTheDocument()
+  expect(unknown.getByText('期間より前')).toBeInTheDocument()
+  expect(unknown.getAllByRole('cell')[5]).toHaveTextContent('—')
+  expect((await row('open one')).queryByText('期間より前')).not.toBeInTheDocument()
+  expect((await row('down one')).getByText('重大（最後は警告）')).toBeInTheDocument()
+})
+
+it('links a row to the timeline around the same entity and start time', async () => {
+  vi.mocked(apiGet).mockResolvedValue(page([interval()]))
+  renderHistory()
+  const link = await screen.findByRole('link', { name: /Host CPU usage.*esx-01.*前後をタイムラインで開く/ })
+  const href = link.getAttribute('href')!
+  expect(href).toContain('#/timeline?')
+  expect(href).toContain(`vcenter_id=${VC}`)
+  expect(href).toContain('entity_moid=host-1')
+  expect(href).toContain('anchor=2026-01-01T01%3A10%3A00.000Z')
+})
+
+it('shows an empty state and a failure message', async () => {
+  vi.mocked(apiGet).mockResolvedValueOnce(page([], { red_count: 0, yellow_count: 0 }))
+  const view = renderHistory()
+  expect(await screen.findByText('この期間に発生していたアラームはありません。')).toBeInTheDocument()
+  view.unmount()
+  vi.mocked(apiGet).mockRejectedValueOnce(new Error('boom'))
+  renderHistory()
+  expect(await screen.findByText('期間中のアラームを取得できませんでした。')).toBeInTheDocument()
+  expect(screen.getAllByText('取得失敗').length).toBeGreaterThan(0)
+})
+
+it('does not request while the timeline load is pending', () => {
+  renderHistory({ loading: true })
+  expect(apiGet).not.toHaveBeenCalled()
+  expect(screen.getByText('読み込み中…')).toBeInTheDocument()
+  expect(screen.queryByText('期間を確認してください')).not.toBeInTheDocument()
+})
+
+it('does not request anything for an unusable period', () => {
+  renderHistory({ period: null })
+  expect(apiGet).not.toHaveBeenCalled()
+  expect(screen.getByText('期間を確認してください')).toBeInTheDocument()
+})
+
+it('loads the next page and keeps earlier rows', async () => {
+  vi.mocked(apiGet)
+    .mockResolvedValueOnce(page([interval({ id: 'p1', alarm_name: 'first page' })], { next_cursor: 'c1' }))
+    .mockResolvedValueOnce(page([interval({ id: 'p2', alarm_name: 'second page' })], { red_count: null, yellow_count: null }))
+  renderHistory({ vcenterId: VC, entityMoid: 'host-1' })
+  await screen.findByText('first page')
+  expect(vi.mocked(apiGet).mock.calls[0][0]).toContain('entity_moid=host-1')
+  fireEvent.click(await screen.findByRole('button', { name: 'さらに表示' }))
+  await screen.findByText('second page')
+  expect(screen.getByText('first page')).toBeInTheDocument()
+  expect(vi.mocked(apiGet).mock.calls[1][0]).toContain('cursor=c1')
+  expect(screen.queryByRole('button', { name: 'さらに表示' })).not.toBeInTheDocument()
+  // 続きのページが件数を上書きしない
+  expect(screen.getByText('警告 2 件')).toBeInTheDocument()
+})
+
+it('reports a failed next page without dropping rows', async () => {
+  vi.mocked(apiGet)
+    .mockResolvedValueOnce(page([interval({ alarm_name: 'first page' })], { next_cursor: 'c1' }))
+    .mockRejectedValueOnce(new Error('boom'))
+  renderHistory()
+  await screen.findByText('first page')
+  fireEvent.click(await screen.findByRole('button', { name: 'さらに表示' }))
+  expect(await screen.findByText('続きを取得できませんでした。')).toBeInTheDocument()
+  expect(screen.getByText('first page')).toBeInTheDocument()
+})
+
+it('refetches when the period changes and never shows the previous period meanwhile', async () => {
+  vi.mocked(apiGet)
+    .mockResolvedValueOnce(page([interval({ alarm_name: 'old period' })]))
+    .mockImplementationOnce(() => new Promise(() => {}))
+  const view = renderHistory()
+  await screen.findByText('old period')
+  view.rerender(wrap(<AlarmHistory active vcenterId="" entityMoid={null} period={{ from: '2026-01-02T01:00:00Z', to: '2026-01-02T02:00:00Z' }} />))
+  await waitFor(() => expect(apiGet).toHaveBeenCalledTimes(2))
+  expect(vi.mocked(apiGet).mock.calls[1][0]).toContain('from=2026-01-02')
+  expect(screen.queryByText('old period')).not.toBeInTheDocument()
+  expect(screen.getByText('読み込み中…')).toBeInTheDocument()
+})
+
+it('labels a saved snapshot view as fetched separately', async () => {
+  vi.mocked(apiGet).mockResolvedValue(page([interval()]))
+  renderHistory({ showingSaved: true })
+  expect(await screen.findByText(/^別途取得・警告 2 件/)).toBeInTheDocument()
+  expect(screen.getByText(/保存時点の内容ではなく、現在の記録から別途取得しています/)).toBeInTheDocument()
+})

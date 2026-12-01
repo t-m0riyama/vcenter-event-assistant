@@ -11,13 +11,18 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.api.auth_deps import RequireViewer
 from vcenter_event_assistant.api.deps import get_app_settings, get_session
 from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
-from vcenter_event_assistant.db.models import VCenter, VCenterAlarmSnapshot
+from vcenter_event_assistant.api.schemas.incident_timeline_view import normalize_time_span
+from vcenter_event_assistant.db.models import (
+    VCenter,
+    VCenterAlarmInterval,
+    VCenterAlarmSnapshot,
+)
 from vcenter_event_assistant.services.alarms import ALARM_INTERVAL_SECONDS
 from vcenter_event_assistant.settings import Settings
 
@@ -217,3 +222,174 @@ async def active_alarms(
             json.dumps([signature, str(last.vcenter_id), last.alarm_key]).encode()
         ).decode()
     return AlarmPage(vcenters=vcenters, items=page, next_cursor=next_cursor)
+
+
+IntervalState = Literal["open", "open_unknown", "cleared", "unknown"]
+
+
+class AlarmIntervalItem(BaseModel):
+    id: uuid.UUID
+    vcenter_id: uuid.UUID
+    vcenter_name: str
+    alarm_key: str
+    alarm_name: str
+    alarm_moid: str
+    entity_name: str
+    entity_moid: str
+    entity_type: str
+    triggered_at: datetime
+    last_triggered_at: datetime
+    first_seen_at: datetime
+    last_seen_at: datetime
+    ended_at: datetime | None
+    end_reason: Literal["cleared", "unknown"] | None
+    gap_count: int
+    max_severity: Literal["red", "yellow"]
+    last_severity: Literal["red", "yellow"]
+    acknowledged: bool | None
+    state: IntervalState
+
+
+class AlarmHistoryPage(BaseModel):
+    items: list[AlarmIntervalItem]
+    next_cursor: str | None
+    # 期間に重なる区間の数（severity で絞る前）。1 ページ目だけ返し、続きのページでは null。
+    red_count: int | None
+    yellow_count: int | None
+
+
+def _severity_rank():
+    return case((VCenterAlarmInterval.max_severity == "red", 0), else_=1)
+
+
+def _decode_history_cursor(cursor: str) -> tuple[int, datetime, uuid.UUID]:
+    try:
+        position = json.loads(base64.b64decode(cursor, altchars=b"-_", validate=True))
+        if not isinstance(position, list) or len(position) != 3:
+            raise ValueError
+        rank, at, row_id = position
+        if rank not in (0, 1) or isinstance(rank, bool):
+            raise ValueError
+        return rank, as_utc(datetime.fromisoformat(at)), uuid.UUID(row_id)
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise HTTPException(422, "Invalid alarm cursor") from exc
+
+
+@router.get("/history")
+async def alarm_history(
+    session: Annotated[AsyncSession, Depends(get_session)],
+    settings: Annotated[Settings, Depends(get_app_settings)],
+    from_time: Annotated[datetime, Query(alias="from")],
+    to_time: Annotated[datetime, Query(alias="to")],
+    vcenter_id: uuid.UUID | None = None,
+    entity_moid: Annotated[str | None, Query(min_length=1, max_length=256)] = None,
+    severity: Literal["red", "yellow"] | None = None,
+    cursor: Annotated[str | None, Query(min_length=1, max_length=4096)] = None,
+) -> AlarmHistoryPage:
+    """期間と重なるアラームの区間を、重大、発生の新しい順に返す。
+
+    重なりの条件は ``triggered_at < to`` かつ ``last_seen_at >= from``。ページを読む間に
+    ``max_severity`` が警告から重大に上がった区間は、続きのページで飛ばされることがある
+    （取りこぼしは再取得で解消できるため、/active と違い 409 にはしない）。
+    """
+    if entity_moid is not None and vcenter_id is None:
+        raise HTTPException(422, "vcenter_id is required with entity_moid")
+    try:
+        start, end = normalize_time_span(from_time, to_time)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    model = VCenterAlarmInterval
+    scope = [model.triggered_at < end, model.last_seen_at >= start]
+    if vcenter_id is not None:
+        if await session.get(VCenter, vcenter_id) is None:
+            raise HTTPException(404, "vCenter not found")
+        scope.append(model.vcenter_id == vcenter_id)
+    if entity_moid is not None:
+        scope.append(model.entity_moid == entity_moid)
+
+    red_count = yellow_count = None
+    if cursor is None:
+        rows = await session.execute(
+            select(model.max_severity, func.count()).where(*scope).group_by(model.max_severity)
+        )
+        counts: dict[str, int] = {severity: count for severity, count in rows.all()}
+        red_count = counts.get("red", 0)
+        yellow_count = counts.get("yellow", 0)
+
+    rank = _severity_rank()
+    statement = (
+        select(model, VCenter.name)
+        .join(VCenter, VCenter.id == model.vcenter_id)
+        .where(*scope)
+        .order_by(rank, model.triggered_at.desc(), model.id)
+        .limit(_PAGE_SIZE + 1)
+    )
+    if severity is not None:
+        statement = statement.where(model.max_severity == severity)
+    if cursor is not None:
+        c_rank, c_at, c_id = _decode_history_cursor(cursor)
+        statement = statement.where(
+            or_(
+                rank > c_rank,
+                and_(
+                    rank == c_rank,
+                    or_(
+                        model.triggered_at < c_at,
+                        and_(model.triggered_at == c_at, model.id > c_id),
+                    ),
+                ),
+            )
+        )
+    rows = (await session.execute(statement)).all()
+    more = len(rows) > _PAGE_SIZE
+    rows = rows[:_PAGE_SIZE]
+
+    statuses = {
+        row.vcenter_id: row.status
+        for row in (await _observations(session, settings, vcenter_id))[0]
+    }
+    items = []
+    for row, name in rows:
+        if row.ended_at is not None:
+            state: IntervalState = "cleared" if row.end_reason == "cleared" else "unknown"
+        else:
+            state = "open" if statuses.get(row.vcenter_id) == "ready" else "open_unknown"
+        items.append(
+            AlarmIntervalItem(
+                id=row.id,
+                vcenter_id=row.vcenter_id,
+                vcenter_name=name,
+                alarm_key=row.alarm_key,
+                alarm_name=row.alarm_name,
+                alarm_moid=row.alarm_moid,
+                entity_name=row.entity_name,
+                entity_moid=row.entity_moid,
+                entity_type=row.entity_type,
+                triggered_at=as_utc(row.triggered_at),
+                last_triggered_at=as_utc(row.last_triggered_at),
+                first_seen_at=as_utc(row.first_seen_at),
+                last_seen_at=as_utc(row.last_seen_at),
+                ended_at=as_utc(row.ended_at) if row.ended_at else None,
+                end_reason=row.end_reason,
+                gap_count=row.gap_count,
+                max_severity=row.max_severity,
+                last_severity=row.last_severity,
+                acknowledged=row.acknowledged,
+                state=state,
+            )
+        )
+    next_cursor = None
+    if more:
+        last = rows[-1][0]
+        next_cursor = base64.urlsafe_b64encode(
+            json.dumps(
+                [
+                    0 if last.max_severity == "red" else 1,
+                    as_utc(last.triggered_at).isoformat(),
+                    str(last.id),
+                ]
+            ).encode()
+        ).decode()
+    return AlarmHistoryPage(
+        items=items, next_cursor=next_cursor, red_count=red_count, yellow_count=yellow_count
+    )

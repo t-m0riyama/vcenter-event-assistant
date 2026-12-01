@@ -505,11 +505,13 @@ async def test_vcenter_alarm_intervals_migration_round_trip(tmp_path, backend) -
         assert indexes["ix_vcenter_alarm_intervals_reopen"]["column_names"] == [
             "vcenter_id", "instance_uuid", "alarm_key", "ended_at",
         ]
+        assert indexes["ix_vcenter_alarm_intervals_last_seen_at"]["column_names"] == ["last_seen_at"]
         assert set(indexes) == {
             "uq_vcenter_alarm_intervals_open",
             "ix_vcenter_alarm_intervals_reopen",
             "ix_vcenter_alarm_intervals_triggered",
             "ix_vcenter_alarm_intervals_last_seen",
+            "ix_vcenter_alarm_intervals_last_seen_at",
             "ix_vcenter_alarm_intervals_ended",
             "ix_vcenter_alarm_intervals_entity",
         }
