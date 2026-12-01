@@ -1,5 +1,6 @@
 """Current alarm persistence, fencing and viewer endpoints."""
 
+import base64
 import asyncio
 import os
 import uuid
@@ -11,12 +12,18 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from vcenter_event_assistant.api.deps import get_app_settings, get_session
 from vcenter_event_assistant.auth.timeutil import utcnow
-from vcenter_event_assistant.collectors.alarms import AlarmObservation
+from vcenter_event_assistant.collectors.alarms import (
+    AlarmObservation,
+    AlarmSnapshotError,
+    CollectionResult,
+    TaskObservation,
+)
 from vcenter_event_assistant.db.base import Base
 from vcenter_event_assistant.db.models import (
     VCenter,
     VCenterAlarmInterval,
     VCenterAlarmSnapshot,
+    VCenterTaskSnapshot,
 )
 from vcenter_event_assistant.main import create_app
 from vcenter_event_assistant.services import alarms
@@ -243,12 +250,14 @@ async def test_vcenter_alarm_poller_releases_slot_after_deadline(
     await center(alarm_factory, "fast-two")
     calls = []
 
-    async def read(vcenter, _settings, *, timeout):
+    async def read(vcenter, _settings, *, timeout, **_kwargs):
         calls.append(vcenter.id)
         if vcenter.id == slow:
             await asyncio.sleep(timeout)
             raise TimeoutError
-        return AlarmObservation("vc-instance", [item(1, utcnow())])
+        return CollectionResult(
+            alarms=AlarmObservation("vc-instance", [item(1, utcnow())])
+        )
 
     monkeypatch.setattr(
         alarms, "session_scope", lambda _settings: alarm_factory.begin()
@@ -818,3 +827,680 @@ async def test_alarm_history_requires_viewer(anon_client, viewer_client):
     params = window(now - timedelta(hours=1), now)
     assert (await anon_client.get("/api/alarms/history", params=params)).status_code == 401
     assert (await viewer_client.get("/api/alarms/history", params=params)).status_code == 200
+
+
+# ---- 実行中のタスク（vcenter_task_snapshots） ----
+
+
+def tk(key, *, state="running", started=None, queued=None, root=None, moid="vm-1", **extra):
+    started = started if state == "running" else None
+    return {
+        "task_key": key,
+        "operation": "VirtualMachine.clone",
+        "state": state,
+        "entity_moid": moid,
+        "entity_type": "VirtualMachine",
+        "entity_name": "VM",
+        "queued_at": (queued or started).isoformat() if (queued or started) else None,
+        "started_at": started.isoformat() if started else None,
+        "progress": extra.get("progress", 10),
+        "cancelable": True,
+        "reason": "user",
+        "user_name": "alice",
+        "parent_task_key": extra.get("parent"),
+        "root_task_key": root,
+    }
+
+
+async def poll_tasks(
+    factory,
+    vcenter_id,
+    at,
+    tasks,
+    *,
+    alarm_items=None,
+    read_alarms=False,
+    instance="vc-instance",
+    truncated=False,
+    dropped=0,
+    failed_instance=None,
+):
+    """タスクだけ（または両方）の取得。tasks が None ならタスクの失敗。"""
+    ticket = await claim(factory, vcenter_id, at)
+    assert ticket is not None
+    observation = (
+        AlarmObservation(instance, alarm_items or []) if read_alarms else None
+    )
+    result = (
+        TaskObservation(instance, tasks, truncated, dropped)
+        if tasks is not None
+        else None
+    )
+    async with factory.begin() as db:
+        await store_alarm_result(
+            db,
+            vcenter_id,
+            *ticket,
+            observation,
+            at,
+            read_alarms=read_alarms,
+            read_tasks=True,
+            tasks=result,
+            tasks_failed_instance=failed_instance,
+        )
+    async with factory.begin() as db:
+        await db.execute(
+            text(
+                "UPDATE vcenter_alarm_snapshots SET attempt_id = NULL, lease_until = NULL"
+            )
+        )
+
+
+async def task_row(factory, vcenter_id):
+    async with factory() as db:
+        return await db.get(VCenterTaskSnapshot, vcenter_id)
+
+
+async def test_vcenter_alarm_running_tasks_row_is_created_even_when_alarm_row_exists(
+    alarm_factory,
+):
+    vc = await center(alarm_factory, "legacy")
+    # アラームの行だけがある既存環境（タスクの行は移行で作られない）。
+    async with alarm_factory.begin() as db:
+        db.add(VCenterAlarmSnapshot(vcenter_id=vc))
+    assert await task_row(alarm_factory, vc) is None
+    at = utcnow()
+    ticket = await claim(alarm_factory, vc, at)
+    assert ticket is not None
+    assert (await task_row(alarm_factory, vc)).items == []
+    async with alarm_factory.begin() as db:
+        await store_alarm_result(
+            db,
+            vc,
+            *ticket,
+            None,
+            at,
+            read_alarms=False,
+            read_tasks=True,
+            tasks=TaskObservation("vc-instance", [tk("task-1", started=at)]),
+        )
+    row = await task_row(alarm_factory, vc)
+    assert [i["task_key"] for i in row.items] == ["task-1"]
+    assert row.last_success_at is not None and row.instance_uuid == "vc-instance"
+    # 2 回目の取得で、行を重複して作らない。
+    await poll_tasks(alarm_factory, vc, at + timedelta(minutes=5), [])
+    async with alarm_factory() as db:
+        count = await db.scalar(text("SELECT count(*) FROM vcenter_task_snapshots"))
+    assert count == 1
+
+
+async def test_vcenter_alarm_running_tasks_failure_keeps_previous_list(alarm_factory):
+    vc = await center(alarm_factory, "keep")
+    await poll_tasks(alarm_factory, vc, minutes(0), [tk("task-1", started=minutes(-5))])
+    first = await task_row(alarm_factory, vc)
+    await poll_tasks(alarm_factory, vc, minutes(2), None)
+    row = await task_row(alarm_factory, vc)
+    assert [i["task_key"] for i in row.items] == ["task-1"]
+    assert row.last_failure_at is not None and row.snapshot_id == first.snapshot_id
+    await poll_tasks(alarm_factory, vc, minutes(4), [])
+    row = await task_row(alarm_factory, vc)
+    assert row.items == [] and row.last_failure_at is None
+
+
+async def test_vcenter_alarm_running_tasks_failure_with_new_instance_clears_list(
+    alarm_factory,
+):
+    vc = await center(alarm_factory, "swap")
+    await poll_tasks(alarm_factory, vc, minutes(0), [tk("task-1", started=minutes(-5))])
+    await poll_tasks(alarm_factory, vc, minutes(2), None, failed_instance="other")
+    row = await task_row(alarm_factory, vc)
+    assert row.items == [] and row.instance_uuid == "other"
+    assert row.last_success_at is None and row.last_failure_at is not None
+
+
+async def test_vcenter_alarm_running_tasks_fingerprint_ignores_progress(alarm_factory):
+    vc = await center(alarm_factory, "fp")
+    started = minutes(-5)
+    await poll_tasks(
+        alarm_factory, vc, minutes(0), [tk("task-1", started=started, progress=10)]
+    )
+    first = (await task_row(alarm_factory, vc)).snapshot_id
+    await poll_tasks(
+        alarm_factory, vc, minutes(2), [tk("task-1", started=started, progress=70)]
+    )
+    row = await task_row(alarm_factory, vc)
+    assert row.snapshot_id == first and row.items[0]["progress"] == 70
+    await poll_tasks(
+        alarm_factory,
+        vc,
+        minutes(4),
+        [tk("task-1", started=started), tk("task-2", started=started)],
+    )
+    assert (await task_row(alarm_factory, vc)).snapshot_id != first
+
+
+async def test_vcenter_alarm_running_tasks_truncation_is_stored(alarm_factory):
+    vc = await center(alarm_factory, "trunc")
+    await poll_tasks(
+        alarm_factory, vc, minutes(0), [tk("task-1", started=minutes(-5))],
+        truncated=True, dropped=7,
+    )
+    row = await task_row(alarm_factory, vc)
+    assert (row.truncated, row.dropped_count) == (True, 7)
+
+
+async def test_vcenter_alarm_tasks_only_poll_does_not_touch_alarms_or_intervals(
+    alarm_factory,
+):
+    vc = await center(alarm_factory, "split")
+    await poll(alarm_factory, vc, minutes(0), [item(1, minutes(-5))])
+    async with alarm_factory() as db:
+        before = await db.get(VCenterAlarmSnapshot, vc)
+        before_items, before_success = before.items, before.last_success_at
+    # アラームを無効にした取得。0 件の成功と扱うと区間がすべて閉じてしまう。
+    await poll_tasks(alarm_factory, vc, minutes(2), [tk("task-1", started=minutes(1))])
+    (interval,) = await intervals(alarm_factory)
+    assert interval.ended_at is None and interval.last_seen_at == minutes(0)
+    async with alarm_factory() as db:
+        after = await db.get(VCenterAlarmSnapshot, vc)
+        assert after.items == before_items
+        assert after.last_success_at == before_success
+        assert after.last_failure_at is None
+        assert after.last_attempt_at is not None
+        # リースは解放されている。
+        assert after.lease_until is None and after.attempt_id is None
+    assert (await task_row(alarm_factory, vc)).items[0]["task_key"] == "task-1"
+
+
+async def test_vcenter_alarm_alarms_only_poll_does_not_touch_tasks(alarm_factory):
+    vc = await center(alarm_factory, "alarmsonly")
+    await poll_tasks(alarm_factory, vc, minutes(0), [tk("task-1", started=minutes(-5))])
+    await poll(alarm_factory, vc, minutes(2), [item(1, minutes(-5))])
+    row = await task_row(alarm_factory, vc)
+    assert [i["task_key"] for i in row.items] == ["task-1"]
+    assert row.last_success_at is not None and row.last_failure_at is None
+
+
+async def test_vcenter_alarm_task_failure_does_not_fail_alarms_and_vice_versa(
+    alarm_factory,
+):
+    vc = await center(alarm_factory, "indep")
+    at = minutes(0)
+    ticket = await claim(alarm_factory, vc, at)
+    async with alarm_factory.begin() as db:
+        await store_alarm_result(
+            db, vc, *ticket, AlarmObservation("vc-instance", [item(1, at)]), at,
+            read_tasks=True, tasks=None,
+        )
+    async with alarm_factory() as db:
+        alarm = await db.get(VCenterAlarmSnapshot, vc)
+        assert alarm.last_success_at is not None and alarm.last_failure_at is None
+    task = await task_row(alarm_factory, vc)
+    assert task.last_success_at is None and task.last_failure_at is not None
+    assert len(await intervals(alarm_factory)) == 1
+    # 逆: アラームが失敗しても、タスクは保存される。
+    async with alarm_factory.begin() as db:
+        await db.execute(
+            text("UPDATE vcenter_alarm_snapshots SET attempt_id = NULL, lease_until = NULL")
+        )
+    at = minutes(2)
+    ticket = await claim(alarm_factory, vc, at)
+    async with alarm_factory.begin() as db:
+        await store_alarm_result(
+            db, vc, *ticket, None, at, read_tasks=True,
+            tasks=TaskObservation("vc-instance", [tk("task-1", started=at)]),
+        )
+    async with alarm_factory() as db:
+        alarm = await db.get(VCenterAlarmSnapshot, vc)
+        assert alarm.last_failure_at is not None and len(alarm.items) == 1
+    assert (await task_row(alarm_factory, vc)).last_success_at is not None
+
+
+async def test_vcenter_alarm_running_tasks_lost_lease_does_not_touch_tasks(
+    alarm_factory,
+):
+    vc = await center(alarm_factory, "tasklease")
+    await poll_tasks(alarm_factory, vc, minutes(0), [tk("task-1", started=minutes(-5))])
+    attempt_id, generation = await claim(alarm_factory, vc, minutes(2))
+    stale = TaskObservation("vc-instance", [])
+    for bad in ((uuid.uuid4(), generation), (attempt_id, generation + 1)):
+        async with alarm_factory.begin() as db:
+            await store_alarm_result(
+                db, vc, *bad, None, minutes(2) + timedelta(seconds=10),
+                read_alarms=False, read_tasks=True, tasks=stale,
+            )
+    async with alarm_factory.begin() as db:
+        await store_alarm_result(
+            db, vc, attempt_id, generation, None, minutes(2) + timedelta(hours=1),
+            read_alarms=False, read_tasks=True, tasks=stale,
+        )
+    assert [i["task_key"] for i in (await task_row(alarm_factory, vc)).items] == ["task-1"]
+    async with alarm_factory.begin() as db:
+        await store_alarm_result(
+            db, vc, attempt_id, generation, None, minutes(2) + timedelta(seconds=30),
+            read_alarms=False, read_tasks=True, tasks=stale,
+        )
+    assert (await task_row(alarm_factory, vc)).items == []
+
+
+async def test_vcenter_alarm_invalidate_empties_running_tasks(alarm_factory):
+    vc = await center(alarm_factory, "inval")
+    await poll_tasks(
+        alarm_factory, vc, minutes(0), [tk("task-1", started=minutes(-5))],
+        truncated=True, dropped=2,
+    )
+    await invalidate(alarm_factory, vc)
+    row = await task_row(alarm_factory, vc)
+    assert row.items == [] and row.snapshot_id is None and row.instance_uuid is None
+    assert row.last_success_at is None and row.last_failure_at is None
+    assert (row.truncated, row.dropped_count) == (False, 0)
+
+
+async def test_vcenter_alarm_poller_reads_only_enabled_sides(
+    alarm_factory, alarms_client, monkeypatch
+):
+    _, settings = alarms_client
+    vc = await center(alarm_factory, "poller")
+    calls = []
+
+    async def read(vcenter, _settings, *, timeout, read_alarms, read_tasks):
+        calls.append((read_alarms, read_tasks))
+        return CollectionResult(
+            alarms=AlarmObservation("vc-instance", []) if read_alarms else None,
+            tasks=TaskObservation("vc-instance", [tk("task-1", started=utcnow())])
+            if read_tasks
+            else None,
+        )
+
+    monkeypatch.setattr(alarms, "session_scope", lambda _s: alarm_factory.begin())
+    monkeypatch.setattr(alarms, "read_alarms_with_deadline", read)
+    settings.alarms_enabled = False
+    poller = alarms.AlarmPoller(settings)
+    await poller._read(vc)
+    assert calls == [(False, True)]
+    async with alarm_factory() as db:
+        snapshot = await db.get(VCenterAlarmSnapshot, vc)
+        assert snapshot.last_success_at is None and snapshot.lease_until is None
+    assert (await task_row(alarm_factory, vc)).last_success_at is not None
+    settings.alarms_enabled, settings.running_tasks_enabled = True, False
+    await poller._read(vc)
+    assert calls[-1] == (True, False)
+    async with alarm_factory() as db:
+        assert (await db.get(VCenterAlarmSnapshot, vc)).last_success_at is not None
+
+
+async def test_vcenter_alarm_poller_keeps_alarms_when_tasks_fail(
+    alarm_factory, alarms_client, monkeypatch
+):
+    _, settings = alarms_client
+    vc = await center(alarm_factory, "partial")
+
+    async def read(vcenter, _settings, *, timeout, **_kwargs):
+        error = AlarmSnapshotError("Running task collection timed out")
+        return CollectionResult(
+            alarms=AlarmObservation("vc-instance", [item(1, utcnow())]),
+            tasks_error=error,
+        )
+
+    monkeypatch.setattr(alarms, "session_scope", lambda _s: alarm_factory.begin())
+    monkeypatch.setattr(alarms, "read_alarms_with_deadline", read)
+    await alarms.AlarmPoller(settings)._read(vc)
+    async with alarm_factory() as db:
+        alarm = await db.get(VCenterAlarmSnapshot, vc)
+        assert alarm.last_success_at is not None and len(alarm.items) == 1
+    task = await task_row(alarm_factory, vc)
+    assert task.last_failure_at is not None and task.last_success_at is None
+    assert len(await intervals(alarm_factory)) == 1
+
+
+async def test_vcenter_alarm_poller_total_timeout_fails_both(
+    alarm_factory, alarms_client, monkeypatch
+):
+    _, settings = alarms_client
+    vc = await center(alarm_factory, "totaltimeout")
+
+    async def read(vcenter, _settings, *, timeout, **_kwargs):
+        raise TimeoutError
+
+    monkeypatch.setattr(alarms, "session_scope", lambda _s: alarm_factory.begin())
+    monkeypatch.setattr(alarms, "read_alarms_with_deadline", read)
+    await alarms.AlarmPoller(settings)._read(vc)
+    async with alarm_factory() as db:
+        assert (await db.get(VCenterAlarmSnapshot, vc)).last_failure_at is not None
+    assert (await task_row(alarm_factory, vc)).last_failure_at is not None
+
+
+# ---- 実行中のタスクの API ----
+
+
+async def put_tasks(factory, vc, tasks, at=None, **kwargs):
+    await poll_tasks(factory, vc, at or utcnow(), tasks, **kwargs)
+
+
+async def test_vcenter_alarm_running_tasks_summary_status_and_counts(
+    alarm_factory, alarms_client
+):
+    client, settings = alarms_client
+    first = await center(alarm_factory, "first")
+    await center(alarm_factory, "second")
+    now = utcnow()
+    summary = (await client.get("/api/tasks/running/summary")).json()
+    assert summary["status"] == "unavailable"
+    assert {v["status"] for v in summary["vcenters"]} == {"pending"}
+    assert summary["vcenters"][0]["running_count"] is None
+    await put_tasks(
+        alarm_factory,
+        first,
+        [
+            tk("task-1", started=now - timedelta(minutes=45)),
+            tk("task-2", started=now - timedelta(minutes=2)),
+            tk("task-3", state="queued", queued=now - timedelta(minutes=1)),
+        ],
+        truncated=True,
+        dropped=4,
+    )
+    summary = (await client.get("/api/tasks/running/summary")).json()
+    assert (summary["status"], summary["running_count"]) == ("partial", 2)
+    assert (summary["queued_count"], summary["long_count"]) == (1, 1)
+    row = summary["vcenters"][0]
+    assert (row["status"], row["truncated"], row["dropped_count"]) == ("ready", True, 4)
+    assert row["long_count"] == 1
+    # 失敗
+    await put_tasks(alarm_factory, first, None)
+    row = (await client.get("/api/tasks/running/summary")).json()["vcenters"][0]
+    assert row["status"] == "failed"
+    # 古い成功は stale
+    await put_tasks(alarm_factory, first, [], at=now - timedelta(minutes=10))
+    row = (await client.get("/api/tasks/running/summary")).json()["vcenters"][0]
+    assert row["status"] == "stale"
+    # タスクの設定で disabled。アラームの設定には影響されない。
+    await put_tasks(alarm_factory, first, [])
+    settings.alarms_enabled = False
+    assert (await client.get("/api/tasks/running/summary")).json()["vcenters"][0][
+        "status"
+    ] == "ready"
+    settings.running_tasks_enabled = False
+    summary = (await client.get("/api/tasks/running/summary")).json()
+    assert summary["status"] == "disabled"
+    assert summary["vcenters"][0]["status"] == "disabled"
+    page = (await client.get("/api/tasks/running")).json()
+    assert page["items"] == []
+
+
+async def test_vcenter_alarm_alarms_status_ignores_task_setting(
+    alarm_factory, alarms_client
+):
+    client, settings = alarms_client
+    vc = await center(alarm_factory, "alarmstatus")
+    await poll(alarm_factory, vc, utcnow(), [item(1, utcnow())])
+    settings.running_tasks_enabled = False
+    summary = (await client.get("/api/alarms/summary")).json()
+    assert summary["status"] == "ready" and summary["red_count"] == 1
+
+
+async def test_vcenter_alarm_running_tasks_long_threshold(alarm_factory, alarms_client):
+    client, settings = alarms_client
+    vc = await center(alarm_factory, "long")
+    now = utcnow()
+    await put_tasks(
+        alarm_factory,
+        vc,
+        [
+            tk("task-a", started=now - timedelta(minutes=31)),
+            tk("task-b", started=now - timedelta(minutes=29)),
+            tk("task-c", state="queued", queued=now - timedelta(minutes=11)),
+            tk("task-d", state="queued", queued=now - timedelta(minutes=9)),
+            # 待ち行列は running の閾値ではなく 10 分で見る。
+            tk("task-e", state="queued", queued=now - timedelta(minutes=20)),
+        ],
+    )
+
+    async def longs():
+        page = (await client.get("/api/tasks/running")).json()
+        return {i["task_key"] for i in page["items"] if i["is_long"]}
+
+    assert await longs() == {"task-a", "task-c", "task-e"}
+    settings.running_task_long_minutes = 60
+    assert await longs() == {"task-c", "task-e"}
+    settings.running_task_long_minutes = 5
+    assert await longs() == {"task-a", "task-b", "task-c", "task-e"}
+
+
+async def test_vcenter_alarm_running_tasks_order_and_groups(alarm_factory, alarms_client):
+    client, _ = alarms_client
+    vc = await center(alarm_factory, "order")
+    now = utcnow()
+
+    def ago(m):
+        return now - timedelta(minutes=m)
+
+    await put_tasks(
+        alarm_factory,
+        vc,
+        [
+            # 長時間のまとまり（親 p1 と子 c1・c2）。最も古い開始は 50 分前。
+            tk("p1", started=ago(50), root=None),
+            tk("c2", started=ago(40), root="p1", parent="p1"),
+            tk("c1", started=ago(45), root="p1", parent="p1"),
+            # 長時間ではない。古い順に並ぶ。
+            tk("n-old", started=ago(20)),
+            tk("n-new", started=ago(2)),
+            tk("q", state="queued", queued=ago(5)),
+            # 子だけで長時間のまとまり（親は一覧に無い）。
+            tk("lonely", started=ago(35), root="gone"),
+        ],
+    )
+    page = (await client.get("/api/tasks/running")).json()
+    assert [i["task_key"] for i in page["items"]] == [
+        "p1", "c1", "c2",  # 50 分前から始まる長時間のまとまり
+        "lonely",  # 35 分前
+        "n-old", "q", "n-new",
+    ]
+    assert page["next_cursor"] is None
+
+
+async def test_vcenter_alarm_running_tasks_pages_break_on_group_boundaries(
+    alarm_factory, alarms_client
+):
+    client, _ = alarms_client
+    vc = await center(alarm_factory, "paging")
+    now = utcnow()
+    tasks = [
+        tk(f"s{i:03}", started=now - timedelta(minutes=29, seconds=-i)) for i in range(48)
+    ]
+    # 48 件の次に 4 件のまとまり。1 ページ目は 50 件を目安に、まとまりの境で切る。
+    tasks += [tk("parent", started=now - timedelta(minutes=1))] + [
+        tk(f"kid{i}", started=now - timedelta(seconds=30 - i), root="parent", parent="parent")
+        for i in range(3)
+    ]
+    tasks += [tk("tail", started=now - timedelta(seconds=5))]
+    await put_tasks(alarm_factory, vc, tasks)
+    first = (await client.get("/api/tasks/running")).json()
+    keys = [i["task_key"] for i in first["items"]]
+    # 48 件では 50 に届かないので、次のまとまり（4 件）を丸ごと足して 52 件になる。
+    assert len(keys) == 52 and keys[-4:] == ["parent", "kid0", "kid1", "kid2"]
+    assert first["next_cursor"] is not None
+    second = (
+        await client.get("/api/tasks/running", params={"cursor": first["next_cursor"]})
+    ).json()
+    assert [i["task_key"] for i in second["items"]] == ["tail"]
+    assert second["next_cursor"] is None
+
+
+async def test_vcenter_alarm_running_tasks_same_keys_in_two_vcenters_do_not_mix(
+    alarm_factory, alarms_client
+):
+    client, _ = alarms_client
+    a = await center(alarm_factory, "aaa")
+    b = await center(alarm_factory, "bbb")
+    now = utcnow()
+    # 同じ task_key・root_task_key を 2 つの vCenter が持つ。まとまりが混ざってはいけない。
+    for vc in (a, b):
+        tasks = [tk("task-1", started=now - timedelta(minutes=40))]
+        tasks += [
+            tk(f"task-{n}", started=now - timedelta(minutes=39 - n), root="task-1")
+            for n in range(2, 30)
+        ]
+        tasks += [tk(f"solo-{n}", started=now - timedelta(minutes=10 - n % 5)) for n in range(40)]
+        await put_tasks(alarm_factory, vc, tasks)
+    seen = []
+    params: dict = {}
+    for _ in range(10):
+        page = (await client.get("/api/tasks/running", params=params)).json()
+        seen.extend((i["vcenter_id"], i["task_key"]) for i in page["items"])
+        if page["next_cursor"] is None:
+            break
+        params = {"cursor": page["next_cursor"]}
+    assert len(seen) == len(set(seen)) == 2 * 69
+    # 長時間のまとまりは vCenter ごとに連続している（混ざらない）。
+    ids = [v for v, key in seen if key.startswith("task-")]
+    assert ids == [str(a)] * 29 + [str(b)] * 29 or ids == [str(b)] * 29 + [str(a)] * 29
+    first_page = (await client.get("/api/tasks/running")).json()
+    cursor_item = first_page["items"][-1]
+    # カーソルは vcenter_id を含み、同じ task_key の別の vCenter と取り違えない。
+    nxt = (
+        await client.get("/api/tasks/running", params={"cursor": first_page["next_cursor"]})
+    ).json()
+    assert cursor_item["task_key"] not in {
+        i["task_key"] for i in nxt["items"] if i["vcenter_id"] == cursor_item["vcenter_id"]
+    }
+
+
+async def test_vcenter_alarm_running_tasks_cursor_survives_fingerprint_change(
+    alarm_factory, alarms_client
+):
+    client, _ = alarms_client
+    vc = await center(alarm_factory, "fpchange")
+    now = utcnow()
+    tasks = [tk(f"t{i:03}", started=now - timedelta(minutes=29, seconds=-i)) for i in range(60)]
+    await put_tasks(alarm_factory, vc, tasks)
+    first = (await client.get("/api/tasks/running")).json()
+    assert first["next_cursor"] is not None and len(first["items"]) == 50
+    # 新しいタスクが増えて指紋が変わる。位置のタスクは残っているので、続きが返る。
+    tasks.append(tk("t-new", started=now - timedelta(seconds=1)))
+    await put_tasks(alarm_factory, vc, tasks, at=now + timedelta(seconds=1))
+    second = (
+        await client.get("/api/tasks/running", params={"cursor": first["next_cursor"]})
+    ).json()
+    assert [i["task_key"] for i in second["items"]] == [f"t{i:03}" for i in range(50, 60)] + ["t-new"]
+    # 位置のタスクが終わっても、409 にせず続きを返す（keyset）。
+    await put_tasks(alarm_factory, vc, tasks[:40], at=now + timedelta(seconds=2))
+    later = await client.get("/api/tasks/running", params={"cursor": first["next_cursor"]})
+    assert later.status_code == 200
+    assert [i["task_key"] for i in later.json()["items"]] == []
+    bad = await client.get("/api/tasks/running", params={"cursor": "not-a-cursor"})
+    assert bad.status_code == 422
+    # 改ざんした開始の位置（巨大な整数・NaN・Infinity）も 500 や素通りにせず 422 にする。
+    as_of = (now + timedelta(seconds=1)).isoformat()
+    for start in ("1" + "0" * 400, "NaN", "Infinity", "-Infinity"):
+        raw = f'["{as_of}", 0, {start}, "{vc}", "t000"]'
+        tampered = base64.urlsafe_b64encode(raw.encode()).decode()
+        response = await client.get("/api/tasks/running", params={"cursor": tampered})
+        assert response.status_code == 422, start
+
+
+async def test_vcenter_alarm_running_tasks_filters(alarm_factory, alarms_client):
+    client, _ = alarms_client
+    a = await center(alarm_factory, "fa")
+    b = await center(alarm_factory, "fb")
+    now = utcnow()
+    await put_tasks(
+        alarm_factory, a,
+        [tk("t1", started=now, moid="vm-1"), tk("t2", started=now, moid="vm-2")],
+    )
+    await put_tasks(alarm_factory, b, [tk("t3", started=now, moid="vm-1")])
+    page = (await client.get("/api/tasks/running", params={"vcenter_id": str(a)})).json()
+    assert {i["task_key"] for i in page["items"]} == {"t1", "t2"}
+    page = (
+        await client.get(
+            "/api/tasks/running", params={"vcenter_id": str(a), "entity_moid": "vm-1"}
+        )
+    ).json()
+    assert [i["task_key"] for i in page["items"]] == ["t1"]
+    assert page["vcenters"][0]["running_count"] == 1
+    # entity_moid は vcenter_id が必須。
+    assert (
+        await client.get("/api/tasks/running", params={"entity_moid": "vm-1"})
+    ).status_code == 422
+    assert (
+        await client.get("/api/tasks/running", params={"vcenter_id": str(uuid.uuid4())})
+    ).status_code == 404
+    both = (await client.get("/api/tasks/running")).json()
+    assert len(both["items"]) == 3
+
+
+async def test_vcenter_alarm_running_tasks_routes_require_viewer(anon_client, viewer_client):
+    for path in ("/api/tasks/running", "/api/tasks/running/summary"):
+        assert (await anon_client.get(path)).status_code == 401
+        assert (await viewer_client.get(path)).status_code == 200
+
+
+async def test_vcenter_alarm_running_tasks_pages_do_not_skip_groups_turning_long(
+    alarm_factory, alarms_client
+):
+    client, settings = alarms_client
+    vc = await center(alarm_factory, "turnlong")
+    now = utcnow()
+    # 29 分 59 秒前から動く 60 件。ページの間に 30 分を超えるが、判定は 1 ページ目の時刻で固定する。
+    near = now - timedelta(minutes=30) + timedelta(seconds=1)
+    tasks = [tk(f"t{i:03}", started=near + timedelta(milliseconds=i)) for i in range(60)]
+    await put_tasks(alarm_factory, vc, tasks)
+    first = (await client.get("/api/tasks/running")).json()
+    assert len(first["items"]) == 50 and not any(i["is_long"] for i in first["items"])
+    await asyncio.sleep(1.2)  # ここで実際には 30 分を超える
+    second = (
+        await client.get("/api/tasks/running", params={"cursor": first["next_cursor"]})
+    ).json()
+    assert not any(i["is_long"] for i in second["items"])
+    keys = [i["task_key"] for i in first["items"] + second["items"]]
+    assert keys == [f"t{i:03}" for i in range(60)]
+    # 新しく取り直せば、全部が長時間になっている。
+    fresh = (await client.get("/api/tasks/running")).json()
+    assert all(i["is_long"] for i in fresh["items"])
+
+
+async def test_vcenter_alarm_running_tasks_cursor_survives_the_cursor_task_finishing(
+    alarm_factory, alarms_client
+):
+    client, _ = alarms_client
+    vc = await center(alarm_factory, "cursorgone")
+    now = utcnow()
+    tasks = [tk(f"s{i:03}", started=now - timedelta(minutes=5, seconds=-i)) for i in range(49)]
+    # 最後のまとまり（親と子 2 件）が 1 ページ目の最後になる。カーソルの位置は子タスク。
+    tasks += [tk("parent", started=now - timedelta(minutes=2))]
+    tasks += [
+        tk(f"kid{i}", started=now - timedelta(minutes=2) + timedelta(seconds=i + 1),
+           root="parent", parent="parent")
+        for i in range(2)
+    ]
+    tasks += [tk("tail1", started=now - timedelta(seconds=20)), tk("tail2", started=now - timedelta(seconds=10))]
+    await put_tasks(alarm_factory, vc, tasks)
+    first = (await client.get("/api/tasks/running")).json()
+    assert [i["task_key"] for i in first["items"]][-3:] == ["parent", "kid0", "kid1"]
+    # カーソルを作った子タスク（kid1）だけが終わる。
+    remaining = [t for t in tasks if t["task_key"] != "kid1"]
+    await put_tasks(alarm_factory, vc, remaining, at=now + timedelta(seconds=1))
+    second = await client.get("/api/tasks/running", params={"cursor": first["next_cursor"]})
+    assert second.status_code == 200
+    assert [i["task_key"] for i in second.json()["items"]] == ["tail1", "tail2"]
+
+
+async def test_vcenter_alarm_running_tasks_cursor_pages_without_duplicates_across_long_boundary(
+    alarm_factory, alarms_client
+):
+    client, _ = alarms_client
+    vc = await center(alarm_factory, "walk")
+    now = utcnow()
+    tasks = [tk(f"l{i:03}", started=now - timedelta(minutes=60, seconds=-i)) for i in range(70)]
+    tasks += [tk(f"n{i:03}", started=now - timedelta(minutes=5, seconds=-i)) for i in range(70)]
+    tasks += [tk("q", state="queued", queued=now - timedelta(minutes=1))]
+    await put_tasks(alarm_factory, vc, tasks)
+    seen, params = [], {}
+    while True:
+        page = (await client.get("/api/tasks/running", params=params)).json()
+        seen += [i["task_key"] for i in page["items"]]
+        if page["next_cursor"] is None:
+            break
+        params = {"cursor": page["next_cursor"]}
+    assert len(seen) == len(set(seen)) == 141
+    assert seen[0] == "l000" and seen[69] == "l069" and seen[-1] == "q"

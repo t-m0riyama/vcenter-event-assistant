@@ -59,6 +59,18 @@ class DatabaseSettingsMixin(BaseModel):
     alarms_enabled: bool = Field(
         default=True, validation_alias=AliasChoices("alarms_enabled", "VEA_ALARMS_ENABLED")
     )
+    running_tasks_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("running_tasks_enabled", "VEA_RUNNING_TASKS_ENABLED"),
+    )
+    running_task_long_minutes: int = Field(
+        default=30,
+        ge=1,
+        validation_alias=AliasChoices(
+            "running_task_long_minutes", "VEA_RUNNING_TASK_LONG_MINUTES"
+        ),
+        description="Running tasks older than this many minutes since start are flagged as long-running.",
+    )
     inventory_config_enabled: bool = True
     inventory_config_retention_days: int = Field(default=30, ge=1)
     event_rate_max_buckets: int = Field(

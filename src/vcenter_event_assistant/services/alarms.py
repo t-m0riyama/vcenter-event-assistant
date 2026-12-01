@@ -17,12 +17,15 @@ from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
 from vcenter_event_assistant.collectors.alarms import (
     AlarmObservation,
     AlarmSnapshotError,
+    CollectionResult,
+    TaskObservation,
     read_alarms_with_deadline,
 )
 from vcenter_event_assistant.db.models import (
     VCenter,
     VCenterAlarmInterval,
     VCenterAlarmSnapshot,
+    VCenterTaskSnapshot,
 )
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.settings import Settings
@@ -53,7 +56,22 @@ async def invalidate_snapshot(session: AsyncSession, vcenter_id: uuid.UUID) -> N
             items=[],
         )
     )
-    # 現在値の行を先に更新してから区間を閉じる（store_alarm_result と同じロック順）。
+    # 現在値の行を先に更新してから、タスクの一覧と区間を書く（store_alarm_result と同じロック順）。
+    tasks = VCenterTaskSnapshot
+    await session.execute(
+        update(tasks)
+        .where(tasks.vcenter_id == vcenter_id)
+        .values(
+            last_success_at=None,
+            last_failure_at=None,
+            instance_uuid=None,
+            snapshot_id=None,
+            items=[],
+            truncated=False,
+            dropped_count=0,
+        )
+        .execution_options(synchronize_session=False)
+    )
     interval = VCenterAlarmInterval
     await session.execute(
         update(interval)
@@ -94,6 +112,16 @@ async def claim_alarm_read(
     if existing is None:
         session.add(VCenterAlarmSnapshot(vcenter_id=locked))
         await session.flush()
+    # タスクの行は現在値の行とは別に確かめる。アラームを収集済みの環境では現在値の行が既にあり、
+    # 上の分岐を通らないため。vCenter の行のロックを持っているので、競合しない。
+    task_row = await session.scalar(
+        select(VCenterTaskSnapshot.vcenter_id).where(
+            VCenterTaskSnapshot.vcenter_id == locked
+        )
+    )
+    if task_row is None:
+        session.add(VCenterTaskSnapshot(vcenter_id=locked, items=[]))
+        await session.flush()
     generation = await session.scalar(
         update(model)
         .where(
@@ -120,7 +148,16 @@ async def store_alarm_result(
     now: datetime,
     *,
     failed_instance: str | None = None,
+    read_alarms: bool = True,
+    read_tasks: bool = False,
+    tasks: TaskObservation | None = None,
+    tasks_failed_instance: str | None = None,
 ) -> None:
+    """取得の結果を書く。アラームとタスクは別々に成否を持つ。
+
+    ``read_alarms`` が False の取得（アラームの収集が無効）では、現在値の一覧と区間に触れない。
+    0 件の成功と扱うと、すべての区間が閉じてしまうため。リースの確認だけは行う。
+    """
     model = VCenterAlarmSnapshot
     statement = (
         update(model)
@@ -132,7 +169,10 @@ async def store_alarm_result(
             model.lease_until > now,
         )
     )
-    if observation is None:
+    if not read_alarms:
+        # 列は変えず、リースが有効かだけを確かめる（行のロックも取る）。
+        statement = statement.values(lease_until=model.lease_until)
+    elif observation is None:
         if failed_instance is not None:
             await session.execute(
                 statement.where(model.instance_uuid != failed_instance).values(
@@ -156,9 +196,83 @@ async def store_alarm_result(
             last_failure_at=None,
         )
     written = await session.scalar(statement.returning(model.vcenter_id))
-    # リースを失った書き込み（0 行）と失敗した取得は、区間に触れない。
-    if written is not None and observation is not None:
+    if written is None:
+        # リースを失った書き込みは、タスクにも区間にも触れない。
+        return
+    if read_tasks:
+        await _store_tasks(session, vcenter_id, tasks, now, tasks_failed_instance)
+    # 失敗した取得と、読まなかった取得は、区間に触れない。
+    if read_alarms and observation is not None:
         await _sync_intervals(session, vcenter_id, observation, now)
+
+
+def task_fingerprint(observation: TaskObservation) -> uuid.UUID:
+    """一覧の指紋。progress は取得のたびに変わるので含めない。"""
+    items = sorted(
+        (
+            {key: value for key, value in item.items() if key != "progress"}
+            for item in observation.items
+        ),
+        key=lambda item: item["task_key"],
+    )
+    digest = hashlib.sha256(
+        json.dumps(
+            [
+                observation.instance_uuid,
+                items,
+                observation.truncated,
+                observation.dropped_count,
+            ],
+            sort_keys=True,
+        ).encode()
+    ).digest()
+    return uuid.UUID(bytes=digest[:16])
+
+
+async def _store_tasks(
+    session: AsyncSession,
+    vcenter_id: uuid.UUID,
+    observation: TaskObservation | None,
+    now: datetime,
+    failed_instance: str | None,
+) -> None:
+    model = VCenterTaskSnapshot
+    statement = (
+        update(model)
+        .execution_options(synchronize_session=False)
+        .where(model.vcenter_id == vcenter_id)
+    )
+    if observation is None:
+        if failed_instance is not None:
+            await session.execute(
+                statement.where(
+                    or_(
+                        model.instance_uuid.is_(None),
+                        model.instance_uuid != failed_instance,
+                    )
+                ).values(
+                    items=[],
+                    instance_uuid=failed_instance,
+                    snapshot_id=None,
+                    last_success_at=None,
+                    truncated=False,
+                    dropped_count=0,
+                )
+            )
+        await session.execute(statement.values(last_failure_at=now))
+        return
+    items = sorted(observation.items, key=lambda item: item["task_key"])
+    await session.execute(
+        statement.values(
+            items=items,
+            instance_uuid=observation.instance_uuid,
+            snapshot_id=task_fingerprint(observation),
+            truncated=observation.truncated,
+            dropped_count=observation.dropped_count,
+            last_success_at=now,
+            last_failure_at=None,
+        )
+    )
 
 
 def _severity_max(left: str, right: str) -> str:
@@ -343,25 +457,44 @@ class AlarmPoller:
             return
         vcenter, generation = claim
         model = VCenterAlarmSnapshot
+        read_alarms = self._settings.alarms_enabled
+        read_tasks = self._settings.running_tasks_enabled
         try:
-            observation = None
+            result = CollectionResult()
             failed_instance = None
+            tasks_failed_instance = None
+            failure = None
             try:
-                observation = await read_alarms_with_deadline(
-                    vcenter, self._settings, timeout=_TIMEOUT_SECONDS
+                result = await read_alarms_with_deadline(
+                    vcenter,
+                    self._settings,
+                    timeout=_TIMEOUT_SECONDS,
+                    read_alarms=read_alarms,
+                    read_tasks=read_tasks,
                 )
             except TimeoutError:
-                logger.warning("vCenter alarm collection timed out for %s", vcenter_id)
+                failure = "timed out"
             except AlarmSnapshotError as exc:
-                failed_instance = exc.instance_uuid
-                logger.warning(
-                    "vCenter alarm collection failed for %s (%s)", vcenter_id, exc
-                )
+                failure = f"failed ({exc})"
             except Exception as exc:
+                failure = f"worker failed ({type(exc).__name__})"
+            if failure is not None:
                 logger.warning(
-                    "vCenter alarm worker failed for %s (%s)",
+                    "vCenter collection %s for %s", failure, vcenter_id
+                )
+            if result.alarms_error is not None:
+                failed_instance = result.alarms_error.instance_uuid
+                logger.warning(
+                    "vCenter alarm collection failed for %s (%s)",
                     vcenter_id,
-                    type(exc).__name__,
+                    result.alarms_error,
+                )
+            if result.tasks_error is not None:
+                tasks_failed_instance = result.tasks_error.instance_uuid
+                logger.warning(
+                    "vCenter running task collection failed for %s (%s)",
+                    vcenter_id,
+                    result.tasks_error,
                 )
             async with session_scope(self._settings) as session:
                 await store_alarm_result(
@@ -369,9 +502,13 @@ class AlarmPoller:
                     vcenter_id,
                     attempt_id,
                     generation,
-                    observation,
+                    result.alarms,
                     utcnow(),
                     failed_instance=failed_instance,
+                    read_alarms=read_alarms,
+                    read_tasks=read_tasks,
+                    tasks=result.tasks,
+                    tasks_failed_instance=tasks_failed_instance,
                 )
         finally:
             async with session_scope(self._settings) as session:

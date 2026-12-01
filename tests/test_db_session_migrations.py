@@ -1369,3 +1369,97 @@ async def test_inventory_config_diff_migration_round_trip(tmp_path, backend) -> 
             await tx.rollback()
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+async def test_vcenter_alarm_task_snapshots_migration_round_trip(tmp_path, backend) -> None:
+    """実行中のタスクの表は、戻して再適用でき、vCenter の削除で行も消える。"""
+    import os
+    from uuid import uuid4
+
+    from alembic import command
+    from sqlalchemy import Uuid, bindparam
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from vcenter_event_assistant.db.alembic_runner import _run_with_connection, alembic_config
+
+    if backend == "postgres":
+        url = os.environ.get("VEA_TEST_POSTGRES_URL")
+        if not url:
+            pytest.skip("VEA_TEST_POSTGRES_URL must point to a dedicated test DB")
+    else:
+        url = f"sqlite+aiosqlite:///{tmp_path / 'task_snapshots.db'}"
+    settings = get_settings().model_copy(update={"database_url": url})
+    cfg = alembic_config(settings=settings)
+    engine = create_async_engine(url)
+    if backend == "sqlite":
+        from sqlalchemy import event
+
+        @event.listens_for(engine.sync_engine, "connect")
+        def _enable_foreign_keys(dbapi_connection, _record) -> None:
+            # SQLite は既定で外部キーを守らない。CASCADE を確かめるため、接続のたびに有効にする。
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+    def upgrade(sync_conn) -> None:
+        _run_with_connection(sync_conn, cfg, lambda cc: command.upgrade(cc, "head"))
+
+    def downgrade(sync_conn) -> None:
+        _run_with_connection(sync_conn, cfg, lambda cc: command.downgrade(cc, "28d9e0f1a2b3"))
+        assert not inspect(sync_conn).has_table("vcenter_task_snapshots")
+        assert inspect(sync_conn).has_table("vcenter_alarm_intervals")
+
+    def check(sync_conn) -> None:
+        inspector = inspect(sync_conn)
+        columns = {c["name"]: c for c in inspector.get_columns("vcenter_task_snapshots")}
+        assert set(columns) == {
+            "vcenter_id", "instance_uuid", "last_success_at", "last_failure_at",
+            "snapshot_id", "items", "truncated", "dropped_count",
+        }
+        assert columns["items"]["nullable"] is False
+        assert inspector.get_pk_constraint("vcenter_task_snapshots")["constrained_columns"] == [
+            "vcenter_id"
+        ]
+        keys = inspector.get_foreign_keys("vcenter_task_snapshots")
+        assert len(keys) == 1 and keys[0]["referred_table"] == "vcenters"
+        assert keys[0]["options"]["ondelete"] == "CASCADE"
+
+    vcenter_id = uuid4()
+
+    async def check_cascade(conn) -> None:
+        await conn.execute(
+            text("""INSERT INTO vcenters
+                (id, name, host, protocol, port, username, password, verify_ssl, is_enabled, created_at)
+                VALUES (:id, 'ts', 'vc.example', 'https', 443, 'u', 'p', true, true, CURRENT_TIMESTAMP)""")
+            .bindparams(bindparam("id", type_=Uuid())),
+            {"id": vcenter_id},
+        )
+        await conn.execute(
+            text("""INSERT INTO vcenter_task_snapshots (vcenter_id, items, truncated, dropped_count)
+                VALUES (:id, '[]', false, 0)""").bindparams(bindparam("id", type_=Uuid())),
+            {"id": vcenter_id},
+        )
+        await conn.execute(
+            text("DELETE FROM vcenters WHERE id = :id").bindparams(bindparam("id", type_=Uuid())),
+            {"id": vcenter_id},
+        )
+        assert await conn.scalar(text("SELECT count(*) FROM vcenter_task_snapshots")) == 0
+
+    try:
+        async with engine.connect() as conn:
+            async with conn.begin() as transaction:
+                if backend == "postgres":
+                    schema = f"task_snapshots_{uuid4().hex}"
+                    await conn.execute(text(f"CREATE SCHEMA {schema}"))
+                    await conn.execute(text(f"SET LOCAL search_path TO {schema}"))
+                for _ in range(2):
+                    await conn.run_sync(upgrade)
+                    await conn.run_sync(check)
+                    await check_cascade(conn)
+                    assert await get_applied_alembic_revision(conn) == get_alembic_head(settings=settings)
+                    await conn.run_sync(downgrade)
+                await transaction.rollback()
+    finally:
+        await engine.dispose()

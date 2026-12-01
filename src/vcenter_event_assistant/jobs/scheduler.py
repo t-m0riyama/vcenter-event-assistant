@@ -344,7 +344,10 @@ def setup_scheduler(app: "FastAPI", settings: Settings, *, registry=None) -> Asy
             kwargs={"settings": settings},
             **_job_options_for_interval(interval),
         )
-    if settings.scheduler_enabled and settings.alarms_enabled:
+    # アラームとタスクは同じ子プロセスで読む。どちらかが有効なら動き、有効な方だけを読む。
+    if settings.scheduler_enabled and (
+        settings.alarms_enabled or settings.running_tasks_enabled
+    ):
         poller = AlarmPoller(settings)
         app.state.alarm_poller = poller
         scheduler.add_job(
