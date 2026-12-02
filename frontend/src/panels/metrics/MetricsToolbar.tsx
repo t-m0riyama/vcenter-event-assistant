@@ -4,6 +4,8 @@ type MetricsToolbarProps = {
   vcenters: VCenter[]
   vcenterId: string
   setVcenterId: (value: string) => void
+  entityFilter: { moid: string; name: string } | null
+  onClearEntityFilter: () => void
   metricKeys: string[]
   metricKey: string
   setMetricKey: (value: string) => void
@@ -24,6 +26,8 @@ export function MetricsToolbar({
   vcenters,
   vcenterId,
   setVcenterId,
+  entityFilter,
+  onClearEntityFilter,
   metricKeys,
   metricKey,
   setMetricKey,
@@ -109,6 +113,12 @@ export function MetricsToolbar({
       >
         CSV をダウンロード
       </button>
+      {entityFilter && (
+        <>
+          <span>対象 {entityFilter.name}（{entityFilter.moid}）</span>
+          <button type="button" className="btn btn--gray" onClick={onClearEntityFilter}>絞り込みを解除</button>
+        </>
+      )}
       {metricTotal !== null && !loading && (
         <span className="metric-total">
           条件一致: {metricTotal} 件（表示: {pointsCount} 件まで）

@@ -1,15 +1,21 @@
 /**
  * @vitest-environment happy-dom
  */
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// グラフのタブへ渡された条件をそのまま表示するスタブ
-vi.mock('./panels/metrics/MetricsPanel', () => ({
-  MetricsPanel: ({ snapshotReplay }: { snapshotReplay?: unknown }) => (
-    <pre data-testid="metrics-replay">{JSON.stringify(snapshotReplay ?? null)}</pre>
-  ),
-}))
+vi.mock('./panels/metrics/MetricsPanel', async (importOriginal) => {
+  const { MetricsPanel } = await importOriginal<typeof import('./panels/metrics/MetricsPanel')>()
+  return {
+    MetricsPanel: (props: Parameters<typeof MetricsPanel>[0]) => (
+      <>
+        <pre data-testid="metrics-replay">{JSON.stringify(props.snapshotReplay ?? null)}</pre>
+        {props.snapshotReplay && 'focus' in props.snapshotReplay && props.snapshotReplay.focus.metricKey?.startsWith('vm.')
+          ? <MetricsPanel {...props} /> : null}
+      </>
+    ),
+  }
+})
 
 import App from './App'
 import { emptyViewResponse, jsonResponse } from './test/timelineViewFixtures'
@@ -71,7 +77,7 @@ describe('App: タイムラインからグラフへ', () => {
     fireEvent.click(within(region).getByRole('button', { name: 'グラフ' }))
     await waitFor(() => expect(window.location.hash).toBe('#/metrics'))
     expect(within(tabNav()).getByRole('button', { name: 'グラフ' })).toHaveClass('active')
-    const replay = JSON.parse((await screen.findByTestId('metrics-replay')).textContent!)
+    const replay = JSON.parse((await screen.findByTestId('metrics-replay', {}, { timeout: 10_000 })).textContent!)
     expect(replay).toEqual({
       focus: {
         from: '2026-03-21T23:40:00.000Z',
@@ -82,4 +88,116 @@ describe('App: タイムラインからグラフへ', () => {
       nonce: 1,
     })
   })
+
+  it('同名の VM のうち選んだ moid・指標・ピークを渡してグラフを開く', async () => {
+    const { peak, metricsRequests } = mockHostTopVms()
+    render(<App />)
+    const target = await screen.findByRole('region', { name: '対象の影響範囲と変更' }, { timeout: 10_000 })
+    const vm = await within(target).findByRole('button', { name: 'worker（vm-42）の CPU Ready をグラフで開く' }, { timeout: 10_000 })
+    expect(vm).toHaveTextContent('vm-42')
+    expect(within(target).getByRole('region', { name: '負荷の高い VM' })).toContainElement(vm)
+    fireEvent.click(vm)
+    await waitFor(() => expect(window.location.hash).toBe('#/metrics'))
+    expect(JSON.parse((await screen.findByTestId('metrics-replay', {}, { timeout: 10_000 })).textContent!)).toEqual({
+      focus: {
+        from: '2026-03-21T23:40:00.000Z', to: '2026-03-22T00:40:00.000Z',
+        vcenterId: VC, entityMoid: 'vm-42', entityName: 'worker', metricKey: 'vm.cpu.ready_pct', markerUtc: peak,
+      },
+      nonce: 1,
+    })
+    await waitFor(() => expect(metricsRequests().at(-1)?.get('entity_moid')).toBe('vm-42'))
+    const query = metricsRequests().at(-1)!
+    expect(query.get('metric_key')).toBe('vm.cpu.ready_pct')
+    expect(query.get('vcenter_id')).toBe(VC)
+  })
+
+  it('絞り込みを解除すると同じ指標と期間で全 VM の系列に戻る', async () => {
+    const { metricsRequests } = mockHostTopVms()
+    render(<App />)
+    fireEvent.click(await screen.findByRole('button', { name: 'worker（vm-42）の CPU Ready をグラフで開く' }, { timeout: 10_000 }))
+    expect(await screen.findByText('対象 worker（vm-42）')).toBeVisible()
+    await waitFor(() => expect(metricsRequests().at(-1)?.get('entity_moid')).toBe('vm-42'))
+    expect(await screen.findByText('条件一致: 1 件（表示: 1 件まで）')).toBeVisible()
+    const filtered = Object.fromEntries(metricsRequests().at(-1)!)
+    fireEvent.click(screen.getByRole('button', { name: '絞り込みを解除' }))
+    await waitFor(() => expect(metricsRequests().at(-1)?.has('entity_moid')).toBe(false))
+    delete filtered.entity_moid
+    expect(Object.fromEntries(metricsRequests().at(-1)!)).toEqual(filtered)
+    expect(await screen.findByText('条件一致: 2 件（表示: 2 件まで）')).toBeVisible()
+    expect(screen.queryByText('対象 worker（vm-42）')).toBeNull()
+    expect(screen.queryByRole('button', { name: '絞り込みを解除' })).toBeNull()
+  })
+
+  it('VM の応答待ちに解除しても、遅れて届いた絞り込み結果に戻らない', async () => {
+    const { metricsRequests, finishFilteredRequest } = mockHostTopVms({ holdFiltered: true })
+    render(<App />)
+    fireEvent.click(await screen.findByRole('button', { name: 'worker（vm-42）の CPU Ready をグラフで開く' }, { timeout: 10_000 }))
+    const clear = await screen.findByRole('button', { name: '絞り込みを解除' }, { timeout: 10_000 })
+    await waitFor(() => expect(metricsRequests().at(-1)?.get('entity_moid')).toBe('vm-42'))
+    fireEvent.click(clear)
+    expect(await screen.findByText('条件一致: 2 件（表示: 2 件まで）')).toBeVisible()
+    expect(metricsRequests().at(-1)?.get('metric_key')).toBe('vm.cpu.ready_pct')
+    await act(async () => finishFilteredRequest())
+    expect(screen.getByText('条件一致: 2 件（表示: 2 件まで）')).toBeVisible()
+  })
+
+  it('VM の指標間は絞り込みを保ち、ホストの指標を選ぶと解除する', async () => {
+    const { metricsRequests } = mockHostTopVms({ metricKeys: ['vm.cpu.costop_pct'] })
+    render(<App />)
+    fireEvent.click(await screen.findByRole('button', { name: 'worker（vm-42）の CPU Ready をグラフで開く' }, { timeout: 10_000 }))
+    await waitFor(() => expect(metricsRequests().at(-1)?.get('entity_moid')).toBe('vm-42'))
+    const key = screen.getByLabelText('メトリクスキー')
+    fireEvent.change(key, { target: { value: 'vm.cpu.costop_pct' } })
+    await waitFor(() => expect(metricsRequests().at(-1)?.get('metric_key')).toBe('vm.cpu.costop_pct'))
+    expect(metricsRequests().at(-1)?.get('entity_moid')).toBe('vm-42')
+    expect(screen.getByRole('button', { name: '絞り込みを解除' })).toBeVisible()
+    fireEvent.change(key, { target: { value: 'host.cpu.usage_pct' } })
+    await waitFor(() => expect(metricsRequests().at(-1)?.get('metric_key')).toBe('host.cpu.usage_pct'))
+    expect(metricsRequests().at(-1)?.has('entity_moid')).toBe(false)
+    expect(screen.queryByRole('button', { name: '絞り込みを解除' })).toBeNull()
+  })
 })
+
+function mockHostTopVms({ holdFiltered = false, metricKeys = [] as string[] } = {}) {
+  const pendingFiltered: Array<() => void> = []
+  window.history.replaceState(null, '', `/#/timeline?vcenter_id=${VC}&entity_moid=host-1&from=2026-03-22T00:00:00Z&to=2026-03-22T01:00:00Z`)
+  localStorage.setItem('vea.displayTimeZone', 'UTC')
+  const peak = '2026-03-22T00:10:00Z'
+  const queries: URLSearchParams[] = []
+  const fetch = vi.mocked(globalThis.fetch)
+  const baseFetch = fetch.getMockImplementation()!
+  fetch.mockImplementation((input, init) => {
+    const url = new URL(String(input), 'http://test')
+    if (url.pathname === '/api/inventory/top-vms') {
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        vcenter_id: VC, host_moid: 'host-1', from: '2026-03-22T00:00:00.000Z', to: '2026-03-22T01:00:00.000Z',
+      })
+      const row = { name: 'worker', peak_at_utc: peak, points: 2 }
+      return Promise.resolve(jsonResponse({
+        host_moid: 'host-1', is_host: true, host_peaks: [],
+        metrics: [{
+          metric_key: 'vm.cpu.ready_pct',
+          vms: [{ ...row, vm_moid: 'vm-41', peak_value: 9 }, { ...row, vm_moid: 'vm-42', peak_value: 7 }],
+        }],
+      }))
+    }
+    // カタログ・キー一覧が VM の指標を返さなくても、選んだ指標を表示できる。
+    if (url.pathname === '/api/metrics/keys') return Promise.resolve(jsonResponse({ metric_keys: metricKeys }))
+    if (url.pathname === '/api/vcenters') return Promise.resolve(jsonResponse([]))
+    if (url.pathname === '/api/metrics') {
+      queries.push(url.searchParams)
+      const entity = url.searchParams.get('entity_moid')
+      const points = ['vm-41', 'vm-42'].filter((moid) => !entity || moid === entity).map((moid) => ({
+        sampled_at: peak, entity_moid: moid, entity_name: 'worker',
+        metric_key: 'vm.cpu.ready_pct', vcenter_id: VC, value: 7,
+      }))
+      const response = jsonResponse({ points, total: points.length })
+      if (entity && holdFiltered) {
+        return new Promise<Response>((resolve) => pendingFiltered.push(() => resolve(response)))
+      }
+      return Promise.resolve(response)
+    }
+    return baseFetch(input, init)
+  })
+  return { peak, metricsRequests: () => queries, finishFilteredRequest: () => pendingFiltered.forEach((finish) => finish()) }
+}

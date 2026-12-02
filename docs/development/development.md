@@ -447,6 +447,8 @@ PR の説明に載せる画像は、`docs/images` を更新せずに `uv run pyt
 | `timeline.png` | タイムライン（起点なしの既定表示。現在のアラームと調査の手掛かりは閉じ、件数の俯瞰から時系列リストへ続く位置を撮る） |
 | `timeline-baseline.png` | タイムライン（調査の手掛かりを開き、平常との比較のカードを撮る） |
 | `timeline-alarm-history.png` | タイムライン（「期間中のアラーム」を開き、区間の状態・解消・期間より前の表示を撮る） |
+| `timeline-top-vms.png` | タイムライン（ESXi ホストで絞った「負荷の高い VM」、明るいテーマ） |
+| `timeline-top-vms-dark.png` | タイムライン（ESXi ホストで絞った「負荷の高い VM」、暗いテーマ） |
 | `settings-general.png` | 設定 → 一般 |
 | `settings-vcenters.png` | 設定 → vCenter |
 | `settings-score-rules.png` | 設定 → スコアルール |

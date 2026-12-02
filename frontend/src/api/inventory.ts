@@ -3,6 +3,8 @@ import {
   inventoryConfigDiffResponseSchema,
   inventoryImpactResponseSchema,
   inventoryStatusResponseSchema,
+  inventoryTopVmsResponseSchema,
+  type InventoryTopVmsResponse,
   type InventoryConfigDiffResponse,
   type InventoryImpactResponse,
   type InventoryStatusResponse,
@@ -17,6 +19,16 @@ export async function getInventoryImpact(query: {
 }, signal?: AbortSignal): Promise<InventoryImpactResponse> {
   const raw = await apiGet<unknown>(`/api/inventory/impact?${new URLSearchParams(query)}`, signal)
   return inventoryImpactResponseSchema.parse(raw)
+}
+
+export async function getInventoryTopVms(query: {
+  vcenter_id: string
+  host_moid: string
+  from: string
+  to: string
+}, signal?: AbortSignal): Promise<InventoryTopVmsResponse> {
+  const raw = await apiGet<unknown>(`/api/inventory/top-vms?${new URLSearchParams(query)}`, signal)
+  return inventoryTopVmsResponseSchema.parse(raw)
 }
 
 export type InventoryConfigDiffQuery = {

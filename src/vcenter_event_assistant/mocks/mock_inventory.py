@@ -24,6 +24,7 @@ SCREENSHOT_VMS = (
     ("vm-9001", "demo-vm-01"),
     ("vm-9002", "demo-vm-02"),
     ("vm-9003", "demo-vm-03"),
+    ("vm-9004", "demo-vm-04"),
 )
 SCREENSHOT_DATASTORE = ("datastore-1001", "demo-datastore")
 

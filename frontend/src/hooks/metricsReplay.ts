@@ -6,9 +6,11 @@ export type MetricsFocus = {
   from: string
   to: string
   vcenterId: string | null
+  entityMoid?: string
+  entityName?: string
   /** グラフに縦線で示す起点の時刻。 */
   markerUtc: string | null
-  /** 指定すれば、その vCenter にあるときだけ系列を選ぶ（無ければ今の指標のまま）。指定が無ければ今の指標を変えない。 */
+  /** 指定した指標が選択肢にあるか、対象の VM で観測されていれば選ぶ。 */
   metricKey?: string | null
   /** 指定すればイベント件数の重ね表示に使う。指定が無ければ空にする。 */
   chartEventType?: string | null
@@ -31,6 +33,8 @@ export type ResolvedMetricsReplay = {
   from: string
   to: string
   vcenterId: string
+  entityMoid: string
+  entityName: string
   /** 空文字は指定なし。 */
   metricKey: string
   chartEventType: string
@@ -53,6 +57,8 @@ export function resolveMetricsReplay(input: MetricsReplayInput | null | undefine
       from: gc?.captured_range?.from ?? br.from,
       to: gc?.captured_range?.to ?? br.to,
       vcenterId: String(gc?.vcenter_id ?? br.vcenter_id ?? ''),
+      entityMoid: '',
+      entityName: '',
       metricKey: gc?.metric_key ?? '',
       chartEventType: gc?.chart_event_type ?? '',
       markerUtc: String(gc?.marker_timestamp_utc ?? item.timestamp_utc),
@@ -67,6 +73,8 @@ export function resolveMetricsReplay(input: MetricsReplayInput | null | undefine
     from: f.from,
     to: f.to,
     vcenterId: f.vcenterId ?? '',
+    entityMoid: f.entityMoid ?? '',
+    entityName: f.entityName ?? f.entityMoid ?? '',
     metricKey: f.metricKey ?? '',
     chartEventType: f.chartEventType ?? '',
     markerUtc: f.markerUtc ?? '',

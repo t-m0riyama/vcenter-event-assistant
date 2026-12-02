@@ -42,7 +42,7 @@ export type MetricChartRowSingle = {
 
 export type MetricChartRowHost = {
   tMs: number
-  /** 平常の帯だけの行（生データの無い時刻）では null。 */
+  /** 生データの無い表示用の行では null。 */
   evCount: number | null
   /** 平常の帯（`[low, high]`）。帯がない時刻は未設定。 */
   baselineBand?: [number, number] | null
@@ -132,7 +132,7 @@ export function formatMetricChartSeriesLegendName(
 
 /**
  * メトリクスグラフ用の行データと左軸系列メタデータを組み立てる。
- * `host.*` または `datastore.*` のときは `entity_moid` ごとに列を分け、同一時刻を 1 行にマージする。
+ * `host.*`、`datastore.*`、`vm.*` などのときは `entity_moid` ごとに列を分け、同一時刻を 1 行にマージする。
  * `splitSeriesByVcenter` が true（vCenter「全て」選択時）のときは `vcenter_id` も系列キーに含める。
  */
 export function buildMetricsChartModel(
@@ -192,6 +192,9 @@ export function buildMetricsChartModel(
   })
 
   const byTime = new Map<number, MetricChartRowHost>()
+  const vmSampleTimes = metricKey.trim().startsWith('vm.')
+    ? new Map(metricSeries.map(({ dataKey }) => [dataKey, new Set<number>()]))
+    : null
   for (const p of valid) {
     const sampled = String(p.sampled_at)
     const tMs = parseApiUtcInstantMs(sampled)
@@ -208,6 +211,24 @@ export function buildMetricsChartModel(
     }
     row[key] = p.value
     row.evCount = evCount
+    vmSampleTimes?.get(key)?.add(tMs)
+  }
+
+  for (const [key, samples] of vmSampleTimes ?? []) {
+    const times = [...samples].sort((a, b) => a - b)
+    let shortestGapMs = Infinity
+    for (let i = 1; i < times.length; i++) {
+      shortestGapMs = Math.min(shortestGapMs, times[i] - times[i - 1])
+    }
+    for (let i = 1; i < times.length; i++) {
+      const previous = times[i - 1]
+      const gapMs = times[i] - previous
+      if (gapMs <= shortestGapMs * 1.5) continue
+      const midpoint = previous + Math.floor(gapMs / 2)
+      const gapRow = byTime.get(midpoint) ?? { tMs: midpoint, evCount: null }
+      gapRow[key] = null
+      byTime.set(midpoint, gapRow)
+    }
   }
 
   const rows = [...byTime.keys()]

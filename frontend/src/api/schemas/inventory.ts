@@ -35,6 +35,28 @@ export const inventoryImpactResponseSchema = z.object({
   }).nullish(),
 })
 
+const hostPeakSchema = z.object({
+  metric_key: z.string(),
+  peak_value: z.number(),
+  peak_at_utc: isoOffsetDateTimeSchema,
+})
+
+export const inventoryTopVmsResponseSchema = z.object({
+  host_moid: z.string(),
+  is_host: z.boolean(),
+  host_peaks: z.array(hostPeakSchema),
+  metrics: z.array(z.object({
+    metric_key: z.string(),
+    vms: z.array(hostPeakSchema.omit({ metric_key: true }).extend({
+      vm_moid: z.string(),
+      name: z.string(),
+      points: countSchema,
+    })),
+  })),
+})
+
+export type InventoryTopVmsResponse = z.infer<typeof inventoryTopVmsResponseSchema>
+
 export const timelineConfigDiffSchema = z.object({
   id: z.number().int(),
   // 対象が入る前に保存したカードの差分も読み込む。

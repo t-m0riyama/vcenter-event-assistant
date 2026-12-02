@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
 from pathlib import Path
 
@@ -156,3 +157,36 @@ def test_only_restores_after_unsuccessful_capture(
         assert exc.value.code == 7
 
     assert edited.read_bytes() == b"local edits"
+
+
+def test_top_vms_screenshot_disables_animations_for_both_themes() -> None:
+    spec = SCRIPT.parents[1] / "frontend" / "e2e" / "screenshots.spec.ts"
+    source = spec.read_text(encoding="utf-8")
+    assert re.search(
+        r"timeline-top-vms-dark\.png[^;]*?await page\.screenshot\(\{[^}]*animations: 'disabled'",
+        source,
+    )
+
+
+def test_top_vms_screenshots_are_documented() -> None:
+    docs = SCRIPT.parents[1] / "docs"
+    guide = (docs / "userguide/timeline.md").read_text(encoding="utf-8")
+    section = guide.split("### 負荷の高い VM\n", 1)[1].split("\n### ", 1)[0]
+    assert re.search(r"!\[[^\]]+\]\(\.\./images/timeline-top-vms\.png\)", section)
+    assert "timeline-top-vms-dark.png" not in section
+    development = (docs / "development/development.md").read_text(encoding="utf-8")
+    output = development.split("### 出力ファイル", 1)[1]
+    for name in ("timeline-top-vms.png", "timeline-top-vms-dark.png"):
+        assert f"| `{name}` |" in output
+
+
+def test_top_vms_changelog_entry_is_in_the_additions_list() -> None:
+    changelog = (SCRIPT.parents[1] / "CHANGELOG.md").read_text(encoding="utf-8")
+    additions = changelog.split("### 追加\n\n", 1)[1]
+    assert re.search(r"^- [^\n]*負荷の高い VM[^\n]*\n- viewer 以上", additions, re.MULTILINE)
+
+
+def test_graph_guide_describes_inferred_vm_sample_interval() -> None:
+    guide = (SCRIPT.parents[1] / "docs/userguide/graph.md").read_text(encoding="utf-8")
+    section = guide.split("### VM の指標と欠け", 1)[1].split("\n### ", 1)[0]
+    assert "同じ VM の最短の観測間隔の 1.5 倍" in section

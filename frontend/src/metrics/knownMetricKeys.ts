@@ -39,9 +39,8 @@ export function installMetricCatalog(definitions: readonly MetricCatalogDefiniti
 export function metricSeriesMode(metricKey: string): 'entity' | 'single' {
   const configured = runtimeCatalog.get(metricKey.trim())?.series_mode
   if (configured) return configured
-  return metricKey.trim().startsWith('host.') || metricKey.trim().startsWith('datastore.')
-    ? 'entity'
-    : 'single'
+  const key = metricKey.trim()
+  return ['host.', 'datastore.', 'vm.'].some((prefix) => key.startsWith(prefix)) ? 'entity' : 'single'
 }
 
 /**

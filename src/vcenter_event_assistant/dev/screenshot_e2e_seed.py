@@ -179,6 +179,7 @@ async def run_screenshot_e2e_seed_if_enabled() -> None:
         )
 
         await _seed_timeline_demo(session, vc.id, now)
+        _seed_top_vms(session, vc.id, now)
 
         # グラフタブはキー一覧の先頭（`datastore.space.used_bytes`）が既定選択になるため、その系列を投入する。
         _doc_metric_key = "datastore.space.used_bytes"
@@ -244,6 +245,44 @@ async def run_screenshot_e2e_seed_if_enabled() -> None:
         await _seed_baseline_history(session, vc.id, now)
     # スケジューラを止めて撮るので、今の時間帯の集計はここで作る。
     await run_rollup(require_settings(), now=now)
+
+
+def _seed_top_vms(session: AsyncSession, vcenter_id: uuid.UUID, now: datetime) -> None:
+    """demo-esxi-02 のメモリ逼迫と、そのホストに所属する上位 VM の観測点を入れる。"""
+    host = SCREENSHOT_HOSTS[1]
+    # demo-vm-01 は 40 分前に demo-esxi-02 へ移動済み。demo-vm-04 は同ホストに常駐。
+    vm_01, vm_04 = SCREENSHOT_VMS[0], SCREENSHOT_VMS[3]
+    host_values = (
+        ("host.cpu.ready_pct", 6.25),
+        ("host.mem.state", 2),
+        ("host.disk.max_latency_ms", 32.5),
+    )
+    vm_values = (
+        ("vm.cpu.ready_pct", 8.75),
+        ("vm.cpu.costop_pct", 3.5),
+        ("vm.mem.balloon_bytes", 512 * 1024**2),
+        ("vm.mem.swapped_bytes", 128 * 1024**2),
+        ("vm.disk.latency_ms", 28.5),
+    )
+    # VM によって上位から外れる回があり、グラフに欠けが出る。
+    for (moid, name), entity_type, values, samples in (
+        (host, "HostSystem", host_values, ((36, 0.75), (31, 1), (26, 0.75))),
+        (vm_01, "VirtualMachine", vm_values, ((36, 0.75), (31, 1), (21, 0.75), (16, 0.5))),
+        (vm_04, "VirtualMachine", vm_values, ((31, 0.5), (26, 0.75), (21, 0.75))),
+    ):
+        session.add_all(
+            MetricSample(
+                vcenter_id=vcenter_id,
+                sampled_at=now - timedelta(minutes=minutes),
+                entity_type=entity_type,
+                entity_moid=moid,
+                entity_name=name,
+                metric_key=key,
+                value=int(peak * scale) if key == "host.mem.state" else peak * scale,
+            )
+            for minutes, scale in samples
+            for key, peak in values
+        )
 
 
 async def _seed_baseline_history(session: AsyncSession, vcenter_id: uuid.UUID, now: datetime) -> None:

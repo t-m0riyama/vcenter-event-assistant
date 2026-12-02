@@ -589,3 +589,47 @@ async def test_screenshot_e2e_seed_shows_baseline_comparison(
         })
     assert band.status_code == 200
     assert len(band.json()["points"]) >= 20
+
+
+@pytest.mark.asyncio
+async def test_screenshot_top_vms_include_ranked_samples_on_the_host(monkeypatch, open_client) -> None:
+    monkeypatch.setenv("SCREENSHOT_E2E_SEED", "1")
+    await run_screenshot_e2e_seed_if_enabled()
+
+    async with open_client(app=create_app()) as ac:
+        [vc] = (await ac.get("/api/vcenters")).json()
+        now = datetime.now(timezone.utc)
+        response = await ac.get("/api/inventory/top-vms", params={
+            "vcenter_id": vc["id"],
+            "host_moid": "host-9002",
+            "from": (now - timedelta(hours=1)).isoformat(),
+            "to": now.isoformat(),
+        })
+        assert response.status_code == 200
+        body = response.json()
+        assert body["is_host"] is True
+        assert {peak["metric_key"]: peak["peak_value"] for peak in body["host_peaks"]} == {
+            "host.cpu.usage_pct": 44.0,
+            "host.cpu.ready_pct": 6.25,
+            "host.mem.state": 2,
+            "host.disk.max_latency_ms": 32.5,
+        }
+        assert [group["metric_key"] for group in body["metrics"]] == [
+            "vm.cpu.costop_pct", "vm.cpu.ready_pct", "vm.disk.latency_ms",
+            "vm.mem.balloon_bytes", "vm.mem.swapped_bytes",
+        ]
+        for group in body["metrics"]:
+            assert [(vm["name"], vm["points"]) for vm in group["vms"]] == [
+                ("demo-vm-01", 4), ("demo-vm-04", 3),
+            ]
+
+        vm = await ac.get("/api/metrics", params={
+            "vcenter_id": vc["id"], "entity_moid": "vm-9001", "metric_key": "vm.cpu.ready_pct",
+        })
+        assert vm.status_code == 200
+        points = vm.json()["points"]
+        assert [row["entity_moid"] for row in points] == ["vm-9001"] * 4
+        times = sorted(datetime.fromisoformat(row["sampled_at"]) for row in points)
+        assert [right - left for left, right in zip(times, times[1:], strict=False)] == [
+            timedelta(minutes=5), timedelta(minutes=10), timedelta(minutes=5),
+        ]
