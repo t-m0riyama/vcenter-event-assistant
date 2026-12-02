@@ -86,8 +86,11 @@ test.describe('グラフ（メトリクス未収集）', () => {
     await expect(page.getByRole('button', { name: '再取得' })).toBeVisible()
 
     // DB にサンプルがなくてもフロントのカタログでキーが選べる（/api/metrics/keys とマージ）
-    await expect(metricSelect.locator('option')).toHaveCount(14)
+    // 組み込みのカタログ 22 件（ホストの quickStats 2、PerformanceManager 10、データストア 2、
+    // 高負荷のホストの VM 8）
+    await expect(metricSelect.locator('option')).toHaveCount(22)
     await expect(metricSelect.locator('option[value="host.cpu.usage_pct"]')).toHaveCount(1)
+    await expect(metricSelect.locator('option[value="vm.cpu.ready_pct"]')).toHaveCount(1)
     await expect(metricSelect).toHaveValue('datastore.space.used_bytes', { timeout: 10_000 })
     await expect(page.getByRole('button', { name: '再取得' })).toBeEnabled()
     await expectNoErrorBanner(page)
