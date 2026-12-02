@@ -11,7 +11,7 @@
 | PR | 内容 | 状態 |
 |---|---|---|
 | A | 本書、10 案の更新 | マージ済み [PR #436](https://github.com/t-m0riyama/vcenter-event-assistant/pull/436) |
-| B | 集計の表、移行、集計のジョブ、追いつき、保持、設定、`/api/config`、`.env.example`、テスト | 作業中 |
+| B | 集計の表、移行、集計のジョブ、追いつき、保持、設定、`/api/config`、`.env.example`、テスト | レビュー中 [PR #437](https://github.com/t-m0riyama/vcenter-event-assistant/pull/437) |
 | C | 平常の判定、タイムラインの `highlights` の項目、調査資料の出力、グラフの帯の API、テスト | 未着手 |
 | D | タイムラインのカード、グラフの帯、モックとシード、利用者ガイド・画面写真 | 未着手 |
 
