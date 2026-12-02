@@ -15,7 +15,15 @@ from sqlalchemy import event, inspect, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from vcenter_event_assistant.api.routes.metrics import list_metrics
-from vcenter_event_assistant.db.models import AlertHistory, AlertRule, EventRecord, MetricSample, VCenter
+from vcenter_event_assistant.db.models import (
+    AlertHistory,
+    AlertRule,
+    EventRecord,
+    InventoryObject,
+    InventoryRelation,
+    MetricSample,
+    VCenter,
+)
 from vcenter_event_assistant.db.session import get_engine, init_db, reset_db, session_scope
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
 from vcenter_event_assistant.services.chat.chat_period_metrics import (
@@ -238,6 +246,47 @@ def _assert_outer_looks_up_by_rowid(captured: list[tuple[str, Any]], plans: list
 async def _first_vcenter_id() -> uuid.UUID:
     async with session_scope() as session:
         return (await session.execute(select(VCenter.id).order_by(VCenter.name).limit(1))).scalar_one()
+
+
+async def test_top_vms_searches_metric_samples_by_entity_key_and_time(
+    two_vcenter_metric_engine: AsyncEngine,
+    open_client,
+) -> None:
+    engine = two_vcenter_metric_engine
+    vcenter_id = await _first_vcenter_id()
+    end = datetime.now(timezone.utc)
+    start = end - timedelta(hours=1)
+    async with session_scope() as session:
+        session.add_all([
+            InventoryObject(
+                vcenter_id=vcenter_id, moid="host-0", entity_type="HostSystem",
+                name="host", first_seen_at=start,
+            ),
+            InventoryRelation(
+                vcenter_id=vcenter_id, kind="vm_host", parent_moid="host-0",
+                child_moid="vm-1", valid_from=start,
+            ),
+            MetricSample(
+                vcenter_id=vcenter_id, entity_moid="vm-1", entity_type="VirtualMachine",
+                metric_key="vm.cpu.ready_pct", sampled_at=start, value=10,
+            ),
+        ])
+
+    async with open_client("viewer") as client:
+        with _capture_metric_sample_selects(engine) as captured:
+            response = await client.get(
+                "/api/inventory/top-vms",
+                params={
+                    "vcenter_id": str(vcenter_id), "host_moid": "host-0",
+                    "from": start.isoformat(), "to": end.isoformat(),
+                },
+            )
+    assert response.status_code == 200, response.text
+    assert len(captured) == 2
+    for (statement, _), plan in zip(captured, await _plans_of(engine, captured), strict=True):
+        assert f"SEARCH metric_samples USING INDEX {METRICS_INDEX}" in plan, plan
+        assert "(vcenter_id=? AND entity_moid=? AND metric_key=? AND sampled_at>? AND sampled_at<?)" in plan, plan
+        assert "metric_samples.metric_key IN" in statement, statement
 
 
 @pytest.mark.asyncio

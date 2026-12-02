@@ -14,6 +14,7 @@ from vcenter_event_assistant.api.schemas.inventory import (
     InventoryConfigDiffResponse,
     InventoryImpactResponse,
     InventoryStatusResponse,
+    InventoryTopVmsResponse,
     InventoryVCenterStatus,
 )
 from vcenter_event_assistant.db.models import InventorySyncState, VCenter
@@ -22,6 +23,11 @@ from vcenter_event_assistant.services.inventory_config_diffs import (
     inventory_config_enabled,
 )
 from vcenter_event_assistant.services.inventory_impact import get_inventory_impact
+from vcenter_event_assistant.services.top_vms import (
+    DEFAULT_TOP_VM_LIMIT,
+    MAX_TOP_VM_LIMIT,
+    get_top_vms,
+)
 from vcenter_event_assistant.settings import Settings
 
 router = APIRouter(prefix="/inventory", tags=["inventory"])
@@ -56,6 +62,30 @@ async def inventory_impact(
         at=at,
         from_time=from_time,
         to_time=to_time,
+    )
+    if result is None:
+        raise HTTPException(status_code=404, detail="vCenter not found")
+    return result
+
+
+@router.get("/top-vms", dependencies=[RequireViewer], response_model=InventoryTopVmsResponse)
+async def inventory_top_vms(
+    vcenter_id: UUID,
+    host_moid: Annotated[str, Query(min_length=1, max_length=256)],
+    from_time: Annotated[UtcDateTime, Query(alias="from")],
+    to_time: Annotated[UtcDateTime, Query(alias="to")],
+    limit: Annotated[int, Query(ge=1, le=MAX_TOP_VM_LIMIT)] = DEFAULT_TOP_VM_LIMIT,
+    session: AsyncSession = Depends(get_session),
+) -> InventoryTopVmsResponse:
+    if from_time > to_time:
+        raise HTTPException(status_code=422, detail="from must not be after to")
+    result = await get_top_vms(
+        session,
+        vcenter_id=vcenter_id,
+        host_moid=host_moid,
+        from_time=from_time,
+        to_time=to_time,
+        limit=limit,
     )
     if result is None:
         raise HTTPException(status_code=404, detail="vCenter not found")
