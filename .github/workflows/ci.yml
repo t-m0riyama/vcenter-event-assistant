@@ -258,19 +258,52 @@ jobs:
       - run: uv run --no-sync pytest -q tests/test_auth_postgres.py
         env:
           VEA_TEST_AUTH_POSTGRES_URL: postgresql+asyncpg://vea_ci:vea_ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/vea_ci
+      # PostgreSQL のテストは名前（パラメータの id を含む）に postgres を入れ、ファイルをここか
+      # data-postgres に載せる。-k は postgres だけで選ぶ（語を足して絞ると、合わない新しいテストが漏れる）。
+      # tests/test_ci_postgres_local.py が、PostgreSQL の URL を読むファイルの載せ忘れを確かめる。
       - name: Verify alert rule revision migration and concurrent saves
-        run: uv run --no-sync pytest -q tests/services/alerting/test_outbox_database.py -k alert_rule_revision
+        run: uv run --no-sync pytest -q tests/services/alerting/test_outbox_database.py -k "alert_rule_revision or postgres"
         env:
           VEA_TEST_POSTGRES_URL: postgresql+asyncpg://vea_ci:vea_ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/vea_ci
 
-      - name: Verify event entity, log pattern, incident, and alarm interval migrations
+      - name: Verify migrations
         run: >-
           uv run --no-sync pytest -q tests/test_event_entity_ingestion.py
-          tests/test_db_session_migrations.py -k "postgres and (event_entity or event_entities or inventory or log_pattern or incident or diagnostic or vcenter_alarm)"
+          tests/test_db_session_migrations.py tests/test_startup_migration.py -k postgres
         env:
           VEA_TEST_POSTGRES_URL: postgresql+asyncpg://vea_ci:vea_ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/vea_ci
 
-      - name: Verify timeline filtering, patterns, config changes, inventory, and incidents
+      - name: Verify baseline rollups
+        run: uv run --no-sync pytest -q tests/test_baseline_rollup.py -k postgres
+        env:
+          VEA_TEST_POSTGRES_URL: postgresql+asyncpg://vea_ci:vea_ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/vea_ci
+
+  # auth-postgres と並べて動かし、CI 全体を 3 分以内に収める（docs/plans/2026-11-29-ci-under-three-minutes.md）。
+  data-postgres:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-26.04
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: vea_ci
+          POSTGRES_PASSWORD: vea_ci
+          POSTGRES_DB: vea_ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U vea_ci -d vea_ci"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.10.4"
+      - run: uv sync --locked --all-groups
+      - name: Verify timeline filtering, patterns, config changes, inventory, incidents, and alarms
         run: >-
           uv run --no-sync pytest -q tests/services/test_aggregation_dialects.py tests/services/test_inventory.py
           tests/test_inventory_api.py tests/services/test_inventory_config.py tests/test_incident_timeline_config_changes.py
@@ -280,7 +313,7 @@ jobs:
           tests/test_diagnostics_worker.py tests/test_diagnostics_runs_api.py
           tests/test_diagnostics_ssh_integration.py tests/test_diagnostics_procedures.py
           tests/test_vcenter_alarms.py
-          -k "postgres and (entity_moid or event_pattern or config_change or config_diff or inventory or log_pattern or incident or diagnostic or vcenter_alarm)"
+          -k postgres
         env:
           VEA_TEST_POSTGRES_URL: postgresql+asyncpg://vea_ci:vea_ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/vea_ci
 

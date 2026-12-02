@@ -48,6 +48,7 @@ from vcenter_event_assistant.services.baseline.hours import hour_start, hour_sta
 from vcenter_event_assistant.services.baseline.rollup import purge_old_baseline, run_rollup
 from vcenter_event_assistant.services.baseline.spans import record_event_range
 from vcenter_event_assistant.services.ingestion import ingest_metrics_for_vcenter
+from vcenter_event_assistant.services.digest.digest_timezone import resolve_digest_timezone
 from vcenter_event_assistant.settings import Settings
 
 # 2026-11-24 12:10 JST。時間帯は 12:00 JST（03:00 UTC）から。
@@ -178,9 +179,16 @@ async def event_marks() -> set[datetime]:
 
 
 async def start_state(settings: Settings, now: datetime = NOW) -> None:
-    """最初の追いつきを済ませ、以降のテストで印の動きだけを見られるようにする。"""
-    await run_rollup(settings, now=now)
+    """最初の追いつきを済ませた状態にし、以降のテストで印の動きだけを見られるようにする。
+
+    空の DB では、追いつきは数え直すものの無い時間帯に印を付けて消すだけなので、状態の行だけを入れる
+    （PostgreSQL では、約 500 の時間帯を 1 つずつ数え直すと 1 件に数秒かかる）。
+    最初の追いつきそのものは ``test_initial_catch_up_counts_raw_rows_within_retention`` で確かめる。
+    """
     assert await marks() == {}
+    _, tz_name = resolve_digest_timezone(settings)
+    async with db.session_scope() as session:
+        session.add(BaselineRollupState(id=rollup._STATE_ID, timezone=tz_name, started_at=now))
 
 
 # --- 時間帯 ---
