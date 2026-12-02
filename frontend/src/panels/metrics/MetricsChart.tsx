@@ -91,7 +91,8 @@ export function MetricsChart({
   chartGuidelineLabel = 'スナップショット',
   baselineWeeks = null,
 }: MetricsChartProps) {
-  const metricDot = chartData.length === 1 ? LINE_CHART_SINGLE_DOT : false
+  // 帯だけの行は数えない（生データが 1 点なら、帯があっても点を出す）
+  const metricDot = chartModel.rows.length === 1 ? LINE_CHART_SINGLE_DOT : false
   const [chartWrapWidthPx, setChartWrapWidthPx] = useState(0)
   useLayoutEffect(() => {
     const el = chartWrapRef.current

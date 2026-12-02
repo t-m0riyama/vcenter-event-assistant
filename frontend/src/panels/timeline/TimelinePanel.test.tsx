@@ -1557,7 +1557,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       const href = events.getByRole('link', { name: /イベントで開く/ }).getAttribute('href')!
       expect(href.split('?')[0]).toBe('#/events')
       expect(Object.fromEntries(new URLSearchParams(href.split('?')[1]))).toEqual({
-        vcenter_id: VC, event_type: 'vim.event.BaseEvent',
+        vcenter_id: VC, event_type: 'vim.event.BaseEvent', min_score: '0',
         from: '2026-03-22T00:00:00.000Z', to: '2026-03-22T01:00:00.000Z',
       })
       const metric = (await card('平常から外れた指標')).getByText('esx-base').closest('li')!

@@ -23,6 +23,24 @@ import { useChartThemeColors } from '../theme/useChartThemeColors'
 /** 系列 `tMs` の幅がこれ以下なら X 軸は月日を省略し時刻のみ */
 const CHART_TIME_SPAN_OMIT_MONTH_DAY_MS = 2 * 86400000
 
+/** 行の時刻の幅から、X 軸の書式（月日を省くか）を決める。平常の帯を重ねた行にも使う。 */
+export function chartAxisTickFormatOptionsForRows(rows: readonly { tMs: number }[]): FormatChartAxisTickOptions {
+  if (rows.length === 0) {
+    return { omitMonthDay: false }
+  }
+  let minT = rows[0].tMs
+  let maxT = rows[0].tMs
+  for (let i = 1; i < rows.length; i++) {
+    const t = rows[i].tMs
+    if (t < minT) minT = t
+    if (t > maxT) maxT = t
+  }
+  return {
+    omitMonthDay: maxT - minT <= CHART_TIME_SPAN_OMIT_MONTH_DAY_MS,
+    nowMs: maxT,
+  }
+}
+
 type UseMetricsChartSeriesParams = {
   timeZone: string
   metricKey: string
@@ -137,23 +155,7 @@ export function useMetricsChartSeries({
 
   const chartData = chartModel.rows
 
-  const chartAxisTickFormatOptions = useMemo((): FormatChartAxisTickOptions => {
-    if (chartData.length === 0) {
-      return { omitMonthDay: false }
-    }
-    let minT = chartData[0].tMs
-    let maxT = chartData[0].tMs
-    for (let i = 1; i < chartData.length; i++) {
-      const t = chartData[i].tMs
-      if (t < minT) minT = t
-      if (t > maxT) maxT = t
-    }
-    const spanMs = maxT - minT
-    return {
-      omitMonthDay: spanMs <= CHART_TIME_SPAN_OMIT_MONTH_DAY_MS,
-      nowMs: maxT,
-    }
-  }, [chartData])
+  const chartAxisTickFormatOptions = useMemo(() => chartAxisTickFormatOptionsForRows(chartData), [chartData])
 
   const vcenterLabelForChart = useMemo(() => {
     if (!vcenterId) return '全て'

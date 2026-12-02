@@ -114,15 +114,20 @@ export function mergeBaselineIntoRows(
   const out = new Map<number, MetricChartRowHost>()
   for (const r of rows) out.set(r.tMs, withBand(r.tMs, { ...r }))
   // 帯だけの行はイベント件数を持たない（null。件数の線は前後の行をつなぐ）。
-  for (const { start } of bands) {
+  // API は期間の終わりまでの帯を返すので、今より先の帯は描かない。
+  const limit = Math.min(range.toMs, nowMs)
+  const shown = bands.filter(({ start }) => Math.max(start, range.fromMs) < limit)
+  for (const { start } of shown) {
     const t = Math.max(start, range.fromMs)
-    if (t >= range.toMs) continue
     if (!out.has(t)) out.set(t, withBand(t, { tMs: t, evCount: null }))
   }
-  const { start: last, band: lastBand } = bands[bands.length - 1]
-  const closeT = Math.min(last + HOUR_MS, range.toMs, nowMs)
-  if (closeT > Math.max(last, range.fromMs) && !out.has(closeT)) {
-    out.set(closeT, { tMs: closeT, evCount: null, baselineBand: [lastBand.low, lastBand.high], baselineMedian: lastBand.median })
+  const lastShown = shown.at(-1)
+  if (lastShown) {
+    const { start: last, band: lastBand } = lastShown
+    const closeT = Math.min(last + HOUR_MS, limit)
+    if (!out.has(closeT)) {
+      out.set(closeT, { tMs: closeT, evCount: null, baselineBand: [lastBand.low, lastBand.high], baselineMedian: lastBand.median })
+    }
   }
   return [...out.values()].sort((a, b) => a.tMs - b.tMs)
 }

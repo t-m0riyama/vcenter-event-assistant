@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { apiGet } from '../api'
-import { parseApiUtcInstantMs } from '../datetime/formatIsoInTimeZone'
+import { formatChartAxisTick, formatChartTooltipLabel, parseApiUtcInstantMs } from '../datetime/formatIsoInTimeZone'
 import { resolveMetricsGraphRange } from '../datetime/graphRange'
 import { useTimeZone } from '../datetime/useTimeZone'
 import {
@@ -14,7 +14,7 @@ import { useGraphRangeState } from './useGraphRangeState'
 import { resolveMetricsReplay, type MetricsReplayInput } from './metricsReplay'
 import { useMetricDataFetch } from './useMetricDataFetch'
 import { useMetricBaselineBand } from './useMetricBaselineBand'
-import { useMetricsChartSeries } from './useMetricsChartSeries'
+import { chartAxisTickFormatOptionsForRows, useMetricsChartSeries } from './useMetricsChartSeries'
 import { useMetricsExport } from './useMetricsExport'
 
 export type {
@@ -203,6 +203,21 @@ export function useMetricsPanelController(
       toMs: Date.parse(baselineRange.to),
     })
   }, [baselineBand, baselineRange, chart.chartModel, chart.chartData])
+  // 帯だけの行で X 軸が広がるので、軸の書式は帯を重ねた行から決め直す。
+  const axisFormatOptions = useMemo(
+    () => (chartDataWithBaseline === chart.chartData
+      ? chart.chartAxisTickFormatOptions
+      : chartAxisTickFormatOptionsForRows(chartDataWithBaseline)),
+    [chartDataWithBaseline, chart.chartData, chart.chartAxisTickFormatOptions],
+  )
+  const formatAxisTimeLabel = useCallback(
+    (value: unknown) => formatChartAxisTick(value, timeZone, axisFormatOptions),
+    [timeZone, axisFormatOptions],
+  )
+  const formatTooltipLabel = useCallback(
+    (value: unknown) => formatChartTooltipLabel(value, timeZone, axisFormatOptions),
+    [timeZone, axisFormatOptions],
+  )
 
   const metricsExport = useMetricsExport({
     vcenterId,
@@ -274,6 +289,9 @@ export function useMetricsPanelController(
     graphRangeDisplayLabel,
     ...chart,
     chartData: chartDataWithBaseline,
+    chartAxisTickFormatOptions: axisFormatOptions,
+    formatAxisTimeLabel,
+    formatTooltipLabel,
     baselineBand,
     baselineSingleSeriesHint,
     ...metricsExport,

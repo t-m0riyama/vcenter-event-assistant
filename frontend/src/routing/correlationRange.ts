@@ -1,4 +1,4 @@
-export type CorrelationRange = { vcenterId: string; from: string; to: string; patternKey?: string; eventType?: string }
+export type CorrelationRange = { vcenterId: string; from: string; to: string; patternKey?: string; eventType?: string; minScore?: string }
 
 export function readCorrelationRange(tab: 'logs' | 'events'): CorrelationRange | null {
   const [path, query] = window.location.hash.split('?', 2)
@@ -13,6 +13,8 @@ export function readCorrelationRange(tab: 'logs' | 'events'): CorrelationRange |
   const range: CorrelationRange = { vcenterId, from, to }
   if (patternKey) range.patternKey = patternKey
   if (eventType) range.eventType = eventType
+  const minScore = tab === 'events' ? params.get('min_score') : null
+  if (minScore && /^\d+$/.test(minScore)) range.minScore = minScore
   return range
 }
 
@@ -20,6 +22,7 @@ export function correlationHash(tab: 'logs' | 'events', range: CorrelationRange)
   const params = new URLSearchParams({ vcenter_id: range.vcenterId, from: range.from, to: range.to })
   if (tab === 'logs' && range.patternKey) params.set('pattern_key', range.patternKey)
   if (tab === 'events' && range.eventType) params.set('event_type', range.eventType)
+  if (tab === 'events' && range.minScore) params.set('min_score', range.minScore)
   return `#/${tab}?${params}`
 }
 

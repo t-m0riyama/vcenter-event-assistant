@@ -131,6 +131,15 @@ describe('mergeBaselineIntoRows', () => {
     expect(out.find((r) => r.tMs === h('2026-01-01T01:30:00Z'))?.evCount).toBeNull()
   })
 
+  it('今より先の時間帯の帯は描かない', () => {
+    const out = mergeBaselineIntoRows(
+      [], [pt('2026-01-01T02:00:00Z', 1, 2), pt('2026-01-01T03:00:00Z', 3, 4), pt('2026-01-01T04:00:00Z', 5, 6)],
+      range, h('2026-01-01T02:30:00Z'),
+    )
+    expect(out.map((r) => r.tMs)).toEqual([h('2026-01-01T02:00:00Z'), h('2026-01-01T02:30:00Z')])
+    expect(out.every((r) => r.baselineBand?.[0] === 1)).toBe(true)
+  })
+
   it('帯が空なら行のコピーだけを返す', () => {
     const rows: MetricChartRowHost[] = [{ tMs: 1, evCount: 0 }]
     const out = mergeBaselineIntoRows(rows, [], range)

@@ -85,7 +85,7 @@ function ListBody<T>({ items, total, render }: { items: readonly T[]; total: num
 function EventTypeItem({ item, period, timeZone }: { item: TimelineUnusualEventType; period: Period; timeZone: string }) {
   const descriptionId = useId()
   const range = openRange(item.hour_start_utc, period)
-  const href = correlationHash('events', { vcenterId: item.vcenter_id, ...range, eventType: item.event_type })
+  const href = correlationHash('events', { vcenterId: item.vcenter_id, ...range, eventType: item.event_type, minScore: '0' })
   return (
     <li>
       <p><strong id={descriptionId}>{item.event_type}</strong></p>
