@@ -1,6 +1,6 @@
 # 平常時との比較
 
-最終更新: 2026-12-02（PR A のレビューを反映: 遅れて届く行の拾い方、メトリクスとログのホストの欠けの扱い）
+最終更新: 2026-12-02（PR B の実装と、実 DB のコピーでの計測を 2 章に反映）
 
 [障害調査を楽にする機能 10 案](2026-11-22-troubleshooting-ideas.md)（以下「10 案」）の「案 6」にあたる。イベント種別の件数・ホストのメトリクス・エラーログの件数を 1 時間単位で集計して長く残し、同じ曜日・同じ時間帯の過去と比べて、平常から外れているものをタイムラインとグラフで目立たせる。
 
@@ -10,8 +10,8 @@
 
 | PR | 内容 | 状態 |
 |---|---|---|
-| A | 本書、10 案の更新 | レビュー中 [PR #436](https://github.com/t-m0riyama/vcenter-event-assistant/pull/436) |
-| B | 集計の表、移行、集計のジョブ、追いつき、保持、設定、`/api/config`、`.env.example`、テスト | 未着手 |
+| A | 本書、10 案の更新 | マージ済み [PR #436](https://github.com/t-m0riyama/vcenter-event-assistant/pull/436) |
+| B | 集計の表、移行、集計のジョブ、追いつき、保持、設定、`/api/config`、`.env.example`、テスト | レビュー中 [PR #437](https://github.com/t-m0riyama/vcenter-event-assistant/pull/437) |
 | C | 平常の判定、タイムラインの `highlights` の項目、調査資料の出力、グラフの帯の API、テスト | 未着手 |
 | D | タイムラインのカード、グラフの帯、モックとシード、利用者ガイド・画面写真 | 未着手 |
 
@@ -90,7 +90,7 @@
 
 | 表 | キー | 値 |
 |---|---|---|
-| `metric_series` | `id`。一意キーは `(vcenter_id, entity_moid, metric_key)` | `entity_type`、`entity_name`（最新） |
+| `metric_series` | `id`。一意キーは `(vcenter_id, entity_moid, metric_key)` | `entity_type`、`entity_name`（最新）、`name_hour`（名前を取った時間帯。遅れて届いた古い時間帯の名前で上書きしない） |
 | `hourly_metric_stats` | `(series_id, hour_start)` | `sample_count`、`value_sum`、`value_min`、`value_max` |
 | `hourly_event_counts` | `(vcenter_id, hour_start, event_type)` | `event_count` |
 | `hourly_log_counts` | `(vcenter_id, hour_start, host)` | `log_count`（全件）、`warning_count`、`error_count` |
@@ -102,6 +102,7 @@
 - メトリクスは、既定で `host.*` の指標のうち、`entity_type` が `HostSystem` のものだけを集計する。NIC・ディスクの複合 moid も含む。データストアの容量には曜日や時間帯の波がないので入れない。
 - `host.net.*_total` は 20 秒間の合計の最新値なので、`value_sum` は 1 時間の合計ではない。比較には `value_max` を使う。
 - 対象の名前は、生データが消えた後も表示できるように `metric_series.entity_name` に持つ。
+- イベントとメトリクスの時刻は、保存する前に UTC に揃える。SQLite は時刻を UTC に直さずに書くので、UTC 以外のオフセットの時刻を渡すプラグインがあると、印の時間帯と行の位置がずれるため。
 - ログは、警告未満の行も `log_count` に数える。その時間帯にホストのログが届いていたかを、集計行の有無で判断するため（3 章）。
 
 ### 集計のジョブ
@@ -111,7 +112,8 @@
   - `DO NOTHING` にはしない。`DO UPDATE` は既存の印の行をロックし `version` を進めるので、集計のジョブは、書き込み中のトランザクションがコミットするまで印を消せず、コミットの後は `version` の違いで新しい書き込みに気づける。
   - デッドロックを避けるため、1 つのトランザクションで複数の時間帯に印を付けるときは、キーの順に並べて upsert する。
   - 印の行は、同じ vCenter・同じ種類の書き込みどうしでだけ取り合う。どの書き込みも短いトランザクションなので、待ちは小さい。
-  - `BASELINE_ENABLED=false` のときは印を付けない。
+  - 1 つのトランザクションで種類の違う印を付けるとき（プラグインの取り込み）は、まとめて 1 回で付ける。種類ごとに付けると、最初の追いつきのように全部の印をキーの順に付ける処理と、ロックの順が逆になる。
+  - `BASELINE_ENABLED=false` の間も印は付ける。止めていた間の時間帯を、再び有効にしたときに数え直すため。印は時間帯ごとに 1 行なので、保持期間の分しか増えない。
 - **数え直す時間帯**: 印の付いた時間帯だけ。印ごとに、次の 3 つを 1 つのトランザクションで行う。
   1. 印の `version` を読む。
   2. その時間帯を数え直す（集計行を消して入れ直す）。
@@ -139,6 +141,7 @@
 | `BASELINE_METRIC_KEYS` | `host.*` | 集計する指標。カンマ区切りで、末尾の `*` は前方一致 |
 
 - 掃除は `purge_retention` に足す。`BASELINE_ENABLED=false` でも掃除は続ける。
+- 集計の行がなくなった `metric_series` も掃除で消す。PostgreSQL では、数え直し中の系列（行がロックされている）は飛ばす。
 - `BASELINE_WEEKS` を後から増やしても、すでに消えた集計は戻らない。利用者ガイドに書く。
 - `/api/config`（`api/schemas/config.py`）から `baseline_enabled` と `baseline_weeks` を返し、画面に「直近 N 週」と書けるようにする。
 
@@ -153,6 +156,7 @@
 | ログ | 約 9 日で 142 万行、ホスト 1 | 時間帯 × ホスト | 約 1,400 行 |
 
 - この環境では、集計の表は生データに比べて無視できる大きさである。
+- PR B の実装で、この DB のコピーに移行をかけ、集計のジョブを流した。最初の追いつき（978 の時間帯）は 7.2 秒、2 回目は印がなく 0 秒だった。集計の合計は、同じ範囲の生データの件数（ログ 1,069,845 件、イベント 33,421 件）と一致した。
 - 大きな環境では、メトリクスが最も増える。行数は「ホストの系列数 × 24 × 保持日数」で、系列数は NIC とディスク（SAN では LUN ごと）の数で大きく変わる。導入する環境では、`SELECT count(DISTINCT entity_moid || '|' || metric_key) FROM metric_samples WHERE metric_key LIKE 'host.%'` で系列数を数えて見積もる。
   - 既定（300 秒間隔、保持 58 日）では、集計の行数は 7 日分の生メトリクスの行数の約 0.7 倍になる（58 / 7 / 12）。
   - SQLite では、1 行と索引で 250〜350 バイトとして見積もる。

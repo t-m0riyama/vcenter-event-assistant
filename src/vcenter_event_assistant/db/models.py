@@ -519,6 +519,112 @@ class IngestionState(Base):
     vcenter: Mapped["VCenter"] = relationship(back_populates="ingestion_states")
 
 
+# 平常時との比較（docs/plans/2026-12-02-baseline-comparison.md）。
+# hour_start は DIGEST_DISPLAY_TIMEZONE の正時を UTC で表した時刻（時間帯の始まり）。
+
+
+class MetricSeries(Base):
+    """集計するメトリクスの系列。生データが消えた後も名前を出せるように、対象の名前を持つ。"""
+
+    __tablename__ = "metric_series"
+    __table_args__ = (
+        UniqueConstraint("vcenter_id", "entity_moid", "metric_key", name="uq_metric_series_key"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    vcenter_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("vcenters.id", ondelete="CASCADE")
+    )
+    entity_moid: Mapped[str] = mapped_column(String(256))
+    metric_key: Mapped[str] = mapped_column(String(256))
+    entity_type: Mapped[str] = mapped_column(String(128))
+    entity_name: Mapped[str] = mapped_column(String(1024), default="")
+    # entity_name を取った時間帯。遅れて届いた古い時間帯の名前で、新しい名前を上書きしないため。
+    name_hour: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class HourlyMetricStat(Base):
+    """系列ごと・時間帯ごとのメトリクスの集計。"""
+
+    __tablename__ = "hourly_metric_stats"
+    __table_args__ = (Index("ix_hourly_metric_stats_hour", "hour_start"),)
+
+    series_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("metric_series.id", ondelete="CASCADE"), primary_key=True
+    )
+    hour_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    sample_count: Mapped[int] = mapped_column(Integer)
+    value_sum: Mapped[float] = mapped_column(Float)
+    value_min: Mapped[float] = mapped_column(Float)
+    value_max: Mapped[float] = mapped_column(Float)
+
+
+class HourlyEventCount(Base):
+    """vCenter ごと・時間帯ごと・イベント種別ごとの件数。0 件の種別は行を持たない。"""
+
+    __tablename__ = "hourly_event_counts"
+    __table_args__ = (Index("ix_hourly_event_counts_hour", "hour_start"),)
+
+    vcenter_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("vcenters.id", ondelete="CASCADE"), primary_key=True
+    )
+    hour_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    event_type: Mapped[str] = mapped_column(String(512), primary_key=True)
+    event_count: Mapped[int] = mapped_column(Integer)
+
+
+class HourlyLogCount(Base):
+    """vCenter ごと・時間帯ごと・ホストごとのログの件数。行があることは、そのホストのログが届いていたことを示す。"""
+
+    __tablename__ = "hourly_log_counts"
+    __table_args__ = (Index("ix_hourly_log_counts_hour", "hour_start"),)
+
+    vcenter_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("vcenters.id", ondelete="CASCADE"), primary_key=True
+    )
+    hour_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    host: Mapped[str] = mapped_column(String(512), primary_key=True)
+    log_count: Mapped[int] = mapped_column(Integer)
+    warning_count: Mapped[int] = mapped_column(Integer)
+    error_count: Mapped[int] = mapped_column(Integer)
+
+
+class HourlyCoverage(Base):
+    """その時間帯に、vCenter からイベントかメトリクスを 1 件以上集めたこと（イベントの 0 件と未収集を分ける）。"""
+
+    __tablename__ = "hourly_coverage"
+    __table_args__ = (Index("ix_hourly_coverage_hour", "hour_start"),)
+
+    vcenter_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("vcenters.id", ondelete="CASCADE"), primary_key=True
+    )
+    hour_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+
+
+class BaselineDirtyHour(Base):
+    """数え直しが要る時間帯の印。生データと同じトランザクションで付け、version は付けるたびに進める。"""
+
+    __tablename__ = "baseline_dirty_hours"
+
+    vcenter_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("vcenters.id", ondelete="CASCADE"), primary_key=True
+    )
+    source: Mapped[str] = mapped_column(String(16), primary_key=True)
+    hour_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    version: Mapped[int] = mapped_column(BigInteger, default=1)
+    marked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class BaselineRollupState(Base):
+    """集計の状態（1 行だけ）。集計に使ったタイムゾーンを覚え、区切りがずれる変更に気づく。"""
+
+    __tablename__ = "baseline_rollup_state"
+
+    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, autoincrement=False)
+    timezone: Mapped[str] = mapped_column(String(64))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class CollectorRunState(Base):
     """Latest execution state for one collector and vCenter."""
 

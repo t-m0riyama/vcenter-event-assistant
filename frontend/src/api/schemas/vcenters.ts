@@ -26,6 +26,9 @@ export const appConfigSchema = z.object({
   /** デモ・開発用モックモード（外部サービス非接続）。旧サーバ互換で optional */
   mock_mode: z.boolean().optional(),
   diagnostics_enabled: z.boolean().optional(),
+  /** 平常時との比較の集計が有効か。旧サーバ互換で optional */
+  baseline_enabled: z.boolean().optional(),
+  baseline_weeks: z.number().optional(),
 })
 
 export type AppConfig = z.infer<typeof appConfigSchema>

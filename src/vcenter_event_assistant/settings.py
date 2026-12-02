@@ -141,11 +141,58 @@ class DatabaseSettingsMixin(BaseModel):
         ),
     )
 
+    baseline_enabled: bool = Field(
+        default=True,
+        description="平常時との比較のための時間帯ごとの集計を行うか。false で集計と比較を止める。",
+    )
+    baseline_weeks: int = Field(
+        default=4,
+        ge=2,
+        le=13,
+        description="平常時として見る過去の週数（同じ曜日・同じ時間帯を比べる）。",
+    )
+    baseline_retention_days: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "時間帯ごとの集計の保持日数。未指定なら BASELINE_WEEKS × 7 + 30 日。"
+            "検証後は必ず int で埋まる（読むときは baseline_retention_days_value() を使う）。"
+        ),
+    )
+    baseline_metric_keys: str = Field(
+        default="host.*",
+        description=(
+            "集計するメトリクスのキー（カンマ区切り）。前後の空白と空の要素は無視する。"
+            "末尾が * の要素は前方一致。"
+        ),
+    )
+
     @model_validator(mode="after")
     def validate_log_pattern_retention(self) -> "DatabaseSettingsMixin":
         if 0 < self.log_pattern_retention_days < self.log_retention_days:
             raise ValueError("LOG_PATTERN_RETENTION_DAYS は 0 か LOG_RETENTION_DAYS 以上にしてください")
         return self
+
+    @model_validator(mode="after")
+    def validate_baseline_settings(self) -> "DatabaseSettingsMixin":
+        minimum = self.baseline_weeks * 7 + 7
+        if self.baseline_retention_days is None:
+            self.baseline_retention_days = self.baseline_weeks * 7 + 30
+        elif self.baseline_retention_days < minimum:
+            raise ValueError("BASELINE_RETENTION_DAYS は BASELINE_WEEKS × 7 + 7 以上にしてください")
+        if not self.baseline_metric_key_patterns():
+            raise ValueError("BASELINE_METRIC_KEYS には 1 つ以上のキーを指定してください")
+        return self
+
+    def baseline_retention_days_value(self) -> int:
+        """集計の保持日数。検証後は必ず埋まっているので int で返す。"""
+        if self.baseline_retention_days is None:
+            return self.baseline_weeks * 7 + 30
+        return self.baseline_retention_days
+
+    def baseline_metric_key_patterns(self) -> tuple[str, ...]:
+        """BASELINE_METRIC_KEYS を、前後の空白を除き空の要素を捨てて分けたもの。末尾 * は前方一致。"""
+        return tuple(p for p in (x.strip() for x in self.baseline_metric_keys.split(",")) if p)
 
 
 class AppLogSettingsMixin(BaseModel):

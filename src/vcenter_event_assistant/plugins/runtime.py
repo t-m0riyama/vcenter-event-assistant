@@ -42,6 +42,7 @@ from vcenter_event_assistant.plugins.remote import (
     RemoteCollectorPlugin,
 )
 from vcenter_event_assistant.plugins.wire import ConnectionParams
+from vcenter_event_assistant.services.baseline.dirty import DirtyKey, dirty_keys, upsert_dirty_hours
 from vcenter_event_assistant.services.ingestion import _insert_on_conflict_do_nothing, persist_events
 from vcenter_event_assistant.services.log_patterns.ledger import LOG_PATTERN_RETURNING, update_ledger
 from vcenter_event_assistant.services.log_patterns.masking import (
@@ -240,10 +241,13 @@ async def _persist_batch(
         log_patterns.append((record, pattern_key(record.log_kind, template), template))
 
     async with session_scope(settings=settings) as session:
+        # 平常時との比較の印は、3 種類をまとめて最後に 1 回で付ける（ロックの順をキーの順に揃える）。
+        dirty: set[DirtyKey] = set()
         events_inserted = await persist_events(
-            session, vcenter_id, registration.plugin_id, batch.events,
+            session, vcenter_id, registration.plugin_id, batch.events, settings=settings, dirty=dirty,
         ) if batch.events else 0
         metrics_inserted = 0
+        metrics_inserted_at = []
         for sample in batch.metrics:
             result = await _insert_on_conflict_do_nothing(
                 session,
@@ -251,7 +255,7 @@ async def _persist_batch(
                 {
                     "collector_id": registration.plugin_id,
                     "vcenter_id": vcenter_id,
-                    "sampled_at": sample.sampled_at,
+                    "sampled_at": as_utc(sample.sampled_at),
                     "entity_type": sample.entity_type,
                     "entity_moid": sample.entity_moid,
                     "entity_name": sample.entity_name,
@@ -265,7 +269,10 @@ async def _persist_batch(
                     "metric_key",
                 ],
             )
-            metrics_inserted += result.rowcount or 0
+            if result.rowcount:
+                metrics_inserted += result.rowcount
+                metrics_inserted_at.append(sample.sampled_at)
+        dirty |= dirty_keys(settings, vcenter_id, "metric", metrics_inserted_at)
         inserted_logs = []
         templates: dict[str, str] = {}
         unparsed = 0
@@ -295,6 +302,8 @@ async def _persist_batch(
                 templates[key] = template
                 unparsed += template == UNPARSED
         logs_inserted = len(inserted_logs)
+        dirty |= dirty_keys(settings, vcenter_id, "log", (row.effective_at for row in inserted_logs))
+        await upsert_dirty_hours(session, dirty)
         if unparsed:
             logger.warning(
                 "log pattern masking failed count=%d plugin_id=%s vcenter_id=%s",
