@@ -293,7 +293,10 @@ CI（[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)）と同じ失
 
 あわせて関連 pytest を実行する（例: `uv run pytest tests/test_alert_eval_events.py -q`）。
 
-**PostgreSQL のテスト:** CI の `auth-postgres` ジョブの手順は、`uv run python scripts/ci_postgres_local.py` で手元でも同じように流せる（Docker が要る）。スクリプトは `ci.yml` から手順を読むので、テストのファイルや `-k` の条件を写さなくてよい。コンテナ `vea-pg-test`（ポート 55432）が無ければ CI と同じイメージで立て、流し終えたあとも残す。`--list` で流す手順を表示し、`--stop` で流し終えたあとコンテナを止める。
+**PostgreSQL のテスト:** CI の `auth-postgres`・`data-postgres` ジョブの手順は、`uv run python scripts/ci_postgres_local.py` で手元でも同じように流せる（Docker が要る）。スクリプトは `ci.yml` から手順を読むので、テストのファイルや `-k` の条件を写さなくてよい。コンテナ `vea-pg-test`（ポート 55432）が無ければ CI と同じイメージで立て、流し終えたあとも残す。`--list` で流す手順を表示し、`--stop` で流し終えたあとコンテナを止める。
+
+- **1 つのファイルだけ流す:** コンテナを残したまま、`VEA_TEST_POSTGRES_URL=postgresql+asyncpg://vea_ci:vea_ci@127.0.0.1:55432/vea_ci uv run pytest -q -k postgres <ファイル>` で流す。PostgreSQL のテストは直列で数十秒〜数分かかるので、Bash のタイムアウト（既定 2 分）を超えそうなら裏で流す。`-n`（並列）は、テスト同士がロックを取り合って止まるので使わない。
+- **新しく足すとき:** テストの名前（パラメータの id を含む）に `postgres` を入れ、ファイルを `ci.yml` のどちらかのジョブに載せる。`-k` は `postgres` だけで選び、語を足して絞らない。`tests/test_ci_postgres_local.py` が、`VEA_TEST_POSTGRES_URL` か `incident_db` を使うファイルの載せ忘れと、`-k` の絞り込みを見つける。
 
 **CI を省く変更:** push で増えたコミットが `docs/` 配下と `*.md` だけ（計画書の更新など）なら、CI の `python-tests`・`python-checks`・`frontend-unit`・`e2e` は skipped になる（Issue #262）。判定は `ci.yml` の `changes` ジョブで、PR への追加の push と main への push は push の前の先頭からの差分（同じブランチ・同じ種類の実行で、その先頭の CI が成功しているときだけ。失敗・中断・実行中・照会の失敗なら、PR は main との分岐点からの差分で判定する。成功の後に main が進んでいても省く。push しなくても GitHub は main の前進で PR の CI を走らせ直さないので、それより弱くはならず、マージ後の main への push では全部走る）、PR の作成時は main との分岐点からの差分を見る。改名は削除と追加として扱う（`on.paths` は PR 全体の差分で判定するので、コードを含む PR に後からドキュメントだけを push しても省けないため使わない）。force push などで範囲を決められないとき、差分を取れないときはすべて走らせる。テストやビルドが読む `docs/userguide/`、ヘルプ（`frontend/src/help/tabHelpContent.ts`）が参照するドキュメント（`tabHelpContent.test.ts` が存在と見出しを確かめる。`docs/development/backend.md` など）と `README.md`・`packages/*/README.md`（パッケージのメタデータ）の変更では従来どおり走る。skipped のジョブはブランチ保護の必須チェックでも成功として扱われる。
 

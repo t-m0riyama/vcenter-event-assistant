@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -85,3 +87,37 @@ def test_skips_steps_that_do_not_use_the_postgres_service():
             env={"URL": "postgresql://u:p@127.0.0.1:6000/d"},
         )
     ]
+
+
+# PostgreSQL の URL を受け取るテストの目印。conftest.py の incident_db は URL を代わりに読む。
+_POSTGRES_MARKERS = ("VEA_TEST_POSTGRES_URL", "incident_db")
+
+
+def _postgres_test_files() -> set[str]:
+    root = ci_postgres_local.REPOSITORY_ROOT
+    return {
+        str(path.relative_to(root))
+        for path in (root / "tests").rglob("test_*.py")
+        if path.name != Path(__file__).name and any(marker in path.read_text() for marker in _POSTGRES_MARKERS)
+    }
+
+
+def test_every_postgres_test_file_runs_in_ci():
+    """PostgreSQL の URL を読むテストファイルが、ci.yml の PostgreSQL の手順に載っている。
+
+    載せ忘れると、PostgreSQL での確認は CI で一度も流れない（Issue #443 の集計のテストで起きた）。
+    """
+    runs = " ".join(step.run for step in ci_postgres_local.postgres_steps(ci_postgres_local.load_workflow(), 55432))
+    missing = sorted(path for path in _postgres_test_files() if path not in runs)
+    assert not missing, f".github/workflows/ci.yml の auth-postgres か data-postgres に足す: {missing}"
+
+
+def test_postgres_steps_select_tests_only_by_the_postgres_keyword():
+    """語を足して -k を絞ると、名前の合わない新しい PostgreSQL のテストが漏れる。"""
+    for step in ci_postgres_local.postgres_steps(ci_postgres_local.load_workflow(), 55432):
+        if "VEA_TEST_POSTGRES_URL" not in step.env:
+            continue
+        expression = re.search(r'-k\s+("[^"]*"|\S+)', step.run)
+        assert expression is not None, step.name
+        terms = expression.group(1).strip('"').split(" or ")
+        assert "postgres" in terms and " and " not in expression.group(1), (step.name, expression.group(1))
