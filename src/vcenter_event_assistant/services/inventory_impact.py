@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import Select, case, func, literal, or_, select, union_all
+from sqlalchemy import Select, case, false, func, literal, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.api.schemas.inventory import (
@@ -146,6 +146,27 @@ def _related_moids(
         source == origin if isinstance(origin, str) else source.in_(origin),
         InventoryRelation.valid_from <= at,
         or_(InventoryRelation.valid_to.is_(None), InventoryRelation.valid_to > at),
+    )
+
+
+def vm_host_intervals(
+    vcenter_id: UUID, host_moid: str, from_time: datetime, to_time: datetime
+) -> Select[tuple[str, datetime, datetime | None]]:
+    """期間 [from_time, to_time) に重なる VM の moid と所属区間を選ぶ。"""
+    from_time, to_time = as_utc(from_time), as_utc(to_time)
+    start, end = InventoryRelation.valid_from, InventoryRelation.valid_to
+    if from_time >= to_time:
+        return select(
+            literal("").label("vm_moid"),
+            literal(None, start.type).label("valid_from"),
+            literal(None, end.type).label("valid_to"),
+        ).where(false())
+    return select(InventoryRelation.child_moid.label("vm_moid"), start, end).where(
+        InventoryRelation.vcenter_id == vcenter_id,
+        InventoryRelation.kind == "vm_host",
+        InventoryRelation.parent_moid == host_moid,
+        start < to_time,
+        or_(end.is_(None), (end > from_time) & (end > start)),
     )
 
 

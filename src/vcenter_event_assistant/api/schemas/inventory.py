@@ -59,6 +59,32 @@ class InventoryImpactResponse(BaseModel):
     changes: InventoryChanges | None = None
 
 
+class HostMetricPeak(BaseModel):
+    metric_key: str
+    peak_value: float
+    peak_at_utc: datetime
+
+
+class TopVm(BaseModel):
+    vm_moid: str
+    name: str
+    peak_value: float
+    peak_at_utc: datetime
+    points: int
+
+
+class TopVmMetric(BaseModel):
+    metric_key: str
+    vms: list[TopVm]
+
+
+class InventoryTopVmsResponse(BaseModel):
+    host_moid: str
+    is_host: bool
+    host_peaks: list[HostMetricPeak]
+    metrics: list[TopVmMetric]
+
+
 class IncidentTimelineConfigDiff(BaseModel):
     id: int
     # 既に保存したスナップショットの差分には対象が含まれない。
