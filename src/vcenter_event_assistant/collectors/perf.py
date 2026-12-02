@@ -30,14 +30,17 @@ def _host_is_connected(host) -> bool:
     return vmware.host_is_connected(host)
 
 
+def host_cpu_usage_pct(used_mhz: int | None, cpu_mhz: int | None, num_cores: int) -> float:
+    total_mhz = float(cpu_mhz or 0) * float(num_cores)
+    return float(used_mhz or 0) / total_mhz * 100.0 if total_mhz else 0.0
+
+
 def host_usage_percentages(
     qs: Any, cpu_mhz: int | None, num_cores: int, memory_bytes: int | None
 ) -> tuple[float, float]:
-    cpu_mhz_used = float(qs.overallCpuUsage or 0)
     mem_mb_used = float(qs.overallMemoryUsage or 0)
     mem_total_mb = float(memory_bytes or 0) / (1024 * 1024)
-    cpu_mhz_total = float(cpu_mhz or 0) * float(num_cores)
-    cpu_pct = (cpu_mhz_used / cpu_mhz_total * 100.0) if cpu_mhz_total else 0.0
+    cpu_pct = host_cpu_usage_pct(qs.overallCpuUsage, cpu_mhz, num_cores)
     mem_pct = (mem_mb_used / mem_total_mb * 100.0) if mem_total_mb else 0.0
     return cpu_pct, mem_pct
 

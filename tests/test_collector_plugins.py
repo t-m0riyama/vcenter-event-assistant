@@ -69,6 +69,7 @@ def test_registry_contains_six_builtin_collectors(
     }
     assert top_vm_metrics == {
         "host.cpu.ready_pct": ("HostSystem", "entity", "cpu"),
+        "host.mem.state": ("HostSystem", "entity", "memory"),
         "host.disk.max_latency_ms": ("HostSystem", "entity", "disk"),
         "vm.cpu.ready_pct": ("VirtualMachine", "entity", "cpu"),
         "vm.cpu.costop_pct": ("VirtualMachine", "entity", "cpu"),
@@ -76,6 +77,10 @@ def test_registry_contains_six_builtin_collectors(
         "vm.mem.swapped_bytes": ("VirtualMachine", "entity", "memory"),
         "vm.disk.latency_ms": ("VirtualMachine", "entity", "disk"),
     }
+    assert next(
+        definition.unit for _, definition in registry.metric_catalog()
+        if definition.key == "host.mem.state"
+    ) == ""
 
 
 @pytest.mark.parametrize(

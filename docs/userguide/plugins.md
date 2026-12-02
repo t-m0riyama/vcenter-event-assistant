@@ -53,7 +53,7 @@ vCenter Event Assistant は、vCenter からデータを取り込む処理を **
 | `builtin.vcenter.host_quickstats` | ESXi ホストの **CPU 利用率**と**メモリ利用率**（`quickStats` 由来。負荷の軽い呼び出し） | **グラフ**タブ、**概要**ダッシュボード、メトリクス閾値のアラート | ホストの CPU / メモリの推移が途切れる |
 | `builtin.vcenter.host_performance` | ESXi ホストの**ネットワーク**（送受信エラー・破棄・スループット）と**ディスク**（I/O の速度。合計・読み・書き） | **グラフ**タブ、メトリクス閾値のアラート | ネットワーク・ディスク系の指標が途切れる。CPU / メモリは残る |
 | `builtin.vcenter.datastore_capacity` | データストアの**使用容量**（使用率 % と使用バイト数） | **グラフ**タブ、メトリクス閾値のアラート | 空き容量の推移と、それを見るアラートが更新されなくなる |
-| `builtin.vcenter.host_top_vms` | ESXi ホストの **CPU Ready** と**ディスク最大遅延**。高負荷のホストでは、CPU Ready・Co-Stop・バルーニング・スワップ・ディスク遅延の指標ごとに上位の VM | **グラフ**タブ | ホストの CPU Ready とディスク最大遅延、VM の各指標が途切れる |
+| `builtin.vcenter.host_top_vms` | ESXi ホストの **CPU Ready**・**メモリ状態**・**ディスク最大遅延**。高負荷のホストでは、CPU Ready・Co-Stop・バルーニング・スワップ・ディスク遅延の指標ごとに上位の VM | **グラフ**タブ | ホストと VM のこれらの指標が途切れる |
 
 メトリクス系の 4 つは集める指標ごとに分かれている。実行間隔を個別に変えられ、失敗時にどの指標の収集が止まったかを切り分けられる。
 
@@ -177,15 +177,15 @@ vCenter Event Assistant は、vCenter からデータを取り込む処理を **
 
 ### 6.1 高負荷ホストの上位 VM を収集する設定
 
-`builtin.vcenter.host_top_vms` は、小数 2 桁に丸めたホストの値が、以下の 4 つの閾値のどれかに達したときに VM の指標を収集する。閾値は 0 以上の有限値を指定する。
+`builtin.vcenter.host_top_vms` は、ホストの値が以下の 4 つの閾値のどれかに達したときに VM の指標を収集する。CPU 使用率・CPU Ready・ディスク遅延には小数 2 桁に丸めた値を使う。閾値は 0 以上の有限値を指定し、メモリ状態の閾値は整数の 0〜4 とする。
 電源が入っている VM を対象に、指標ごとに丸めた値が正になる上位 `top_n` 台を記録する。
 
 | TOML のキー | 既定値 | 意味 |
 |---|---|---|
 | `cpu_threshold_pct` | 80 | ホストの CPU 使用率（%） |
-| `mem_threshold_pct` | 80 | ホストのメモリ使用率（%） |
+| `mem_state_threshold` | 2 | ホストのメモリ状態（0=high、1=clear、2=soft、3=hard、4=low） |
 | `cpu_ready_threshold_pct` | 5 | ホストの CPU Ready（vCPU 1 つあたりの平均、%） |
-| `disk_latency_threshold_ms` | 20 | ホストのディスク最大遅延（ms） |
+| `disk_latency_threshold_ms` | 20 | ホストのディスクとデータストア（NFS を含む）の最大遅延（ms） |
 | `top_n` | 5 | 指標ごとに記録する VM の台数（1〜20） |
 | `window_seconds` | 300 | 1 回の収集で参照する直近の秒数（60〜3600） |
 
@@ -197,7 +197,7 @@ interval_seconds = 600
 
 [collectors."builtin.vcenter.host_top_vms".config]
 cpu_threshold_pct = 80
-mem_threshold_pct = 90
+mem_state_threshold = 2
 cpu_ready_threshold_pct = 5
 disk_latency_threshold_ms = 20
 top_n = 5
@@ -205,16 +205,17 @@ window_seconds = 600
 ```
 
 環境変数では `VEA_COLLECTOR__BUILTIN_VCENTER_HOST_TOP_VMS__` にキーを大文字にして続ける。
-たとえば `VEA_COLLECTOR__BUILTIN_VCENTER_HOST_TOP_VMS__MEM_THRESHOLD_PCT=90` でメモリの閾値を上げられる。
+たとえば `VEA_COLLECTOR__BUILTIN_VCENTER_HOST_TOP_VMS__MEM_STATE_THRESHOLD=3` にすると、メモリ状態が hard（3）以上で条件を満たす。
 実行間隔と取得幅を環境変数で変える場合は、同じ接頭辞で `INTERVAL_SECONDS=600` と `WINDOW_SECONDS=600` を指定する。
 
 実行間隔の既定は `PERF_SAMPLE_INTERVAL_SECONDS`（既定 300 秒）に従う。実行間隔を変更したら `window_seconds` も同じ秒数に合わせ、実行間隔が 3600 秒を超える場合は 3600 秒にする。
 取得幅を実時間サンプルの間隔で割り、端数を切り捨てた値（最低 1 点）が 1 回あたりの最大サンプル数になる。300 秒の幅でサンプル間隔が 20 秒なら最大 15 点を取得する。
-ホストのメモリ使用率が平常時から 80% を超える環境では、VM の収集がほぼ毎回行われるため、平常時の値に合わせて `mem_threshold_pct` を上げる。
+メモリ使用率はメモリ圧迫がない場合も高くなるため、圧迫の判定には取得幅の中で最も悪い `host.mem.state` を使う。
+ディスク遅延には、NFS を含む全データストアの読み書き遅延を含める。
 
-CPU とメモリの使用率には収集時点の quickStats を使うので、収集の合間の一時的な高負荷を見逃すことがある。
+CPU 使用率には収集時点の quickStats を使うので、収集の合間の一時的な CPU 高負荷を見逃すことがある。
 CPU Ready はホスト上の VM 全体と取得幅の平均なので、1 台だけに集中する CPU 待ちや短時間の山は平均に埋もれることがある。
-Co-Stop は VM 側の収集指標で、ホストの判定は使用率・CPU Ready・ディスク遅延で行う。利用できるカウンタは vCenter や ESXi によって異なる。
+Co-Stop は VM 側の収集指標である。利用できるカウンタは vCenter や ESXi によって異なる。
 
 VM の `vm.*` 指標には閾値アラートの設定を推奨しない。ホストが条件を外れるか VM が上位から外れるとデータが途切れ、アラートは「評価の一時停止」になる。
 

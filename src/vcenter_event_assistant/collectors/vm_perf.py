@@ -20,12 +20,13 @@ from vcenter_event_assistant.collectors.host_perf_counters import (
     realtime_interval_id,
     round_metric_value,
 )
-from vcenter_event_assistant.collectors.perf import host_usage_percentages
+from vcenter_event_assistant.collectors.perf import host_cpu_usage_pct
 from vcenter_event_assistant.collectors.property_specs import property_spec
 
 logger = logging.getLogger(__name__)
 
 _HOST_READY = "host.cpu.ready_pct"
+_HOST_MEM_STATE = "host.mem.state"
 _HOST_DISK = "host.disk.max_latency_ms"
 _VM_READY = "vm.cpu.ready_pct"
 _VM_COSTOP = "vm.cpu.costop_pct"
@@ -35,6 +36,7 @@ _VM_DISK = "vm.disk.latency_ms"
 
 METRIC_DEFINITIONS = (
     MetricDefinition(_HOST_READY, "Host CPU ready", "%", "HostSystem", category="cpu"),
+    MetricDefinition(_HOST_MEM_STATE, "Host memory state", "", "HostSystem", category="memory"),
     MetricDefinition(_HOST_DISK, "Host disk max latency", "ms", "HostSystem", category="disk"),
     MetricDefinition(_VM_READY, "VM CPU ready", "%", "VirtualMachine", category="cpu"),
     MetricDefinition(_VM_COSTOP, "VM CPU co-stop", "%", "VirtualMachine", category="cpu"),
@@ -50,7 +52,6 @@ _HOST_PROPERTIES = (
     "summary.quickStats",
     "summary.hardware.cpuMhz",
     "hardware.cpuInfo.numCpuCores",
-    "hardware.memorySize",
 )
 _VM_PROPERTIES = (
     "name",
@@ -61,19 +62,24 @@ _VM_PROPERTIES = (
 )
 
 _HOST_COUNTERS = (
-    (_HOST_READY, ("cpu", "ready", "summation")),
-    (_HOST_DISK, ("disk", "maxTotalLatency", "latest")),
+    (_HOST_READY, ("cpu", "ready", "summation"), ""),
+    (_HOST_MEM_STATE, ("mem", "state", "latest"), ""),
+    (_HOST_DISK, ("disk", "maxTotalLatency", "latest"), ""),
+    (_HOST_DISK, ("datastore", "totalReadLatency", "average"), "*"),
+    (_HOST_DISK, ("datastore", "totalWriteLatency", "average"), "*"),
 )
 _VM_COUNTERS = (
-    (_VM_READY, ("cpu", "ready", "summation")),
-    (_VM_COSTOP, ("cpu", "costop", "summation")),
-    (_VM_BALLOON, ("mem", "vmmemctl", "average")),
-    (_VM_SWAPPED, ("mem", "swapped", "average")),
-    (_VM_DISK, ("virtualDisk", "totalReadLatency", "average")),
-    (_VM_DISK, ("virtualDisk", "totalWriteLatency", "average")),
+    (_VM_READY, ("cpu", "ready", "summation"), ""),
+    (_VM_COSTOP, ("cpu", "costop", "summation"), ""),
+    (_VM_BALLOON, ("mem", "vmmemctl", "average"), ""),
+    (_VM_SWAPPED, ("mem", "swapped", "average"), ""),
+    (_VM_DISK, ("virtualDisk", "totalReadLatency", "average"), "*"),
+    (_VM_DISK, ("virtualDisk", "totalWriteLatency", "average"), "*"),
 )
 
 _Properties = dict[str, Any]
+# Counter ID to (output key, requested instance).
+_CounterSpecs = dict[int, tuple[str, str]]
 
 
 def _threshold(config: Mapping[str, Any], key: str, default: float) -> float:
@@ -86,7 +92,7 @@ def _threshold(config: Mapping[str, Any], key: str, default: float) -> float:
 @dataclass(frozen=True, slots=True)
 class _Options:
     cpu_threshold_pct: float
-    mem_threshold_pct: float
+    mem_state_threshold: int
     cpu_ready_threshold_pct: float
     disk_latency_threshold_ms: float
     top_n: int
@@ -94,9 +100,13 @@ class _Options:
 
     @classmethod
     def from_config(cls, config: Mapping[str, Any]) -> _Options:
+        mem_state = config.get("mem_state_threshold")
+        # get_int accepts floats by truncating them. A memory state is discrete.
+        if isinstance(mem_state, float) and not mem_state.is_integer():
+            raise ConfigError("config key 'mem_state_threshold' must be an integer")
         return cls(
             cpu_threshold_pct=_threshold(config, "cpu_threshold_pct", 80),
-            mem_threshold_pct=_threshold(config, "mem_threshold_pct", 80),
+            mem_state_threshold=cast(int, get_int(config, "mem_state_threshold", 2, minimum=0, maximum=4)),
             cpu_ready_threshold_pct=_threshold(config, "cpu_ready_threshold_pct", 5),
             disk_latency_threshold_ms=_threshold(config, "disk_latency_threshold_ms", 20),
             top_n=cast(int, get_int(config, "top_n", 5, minimum=1, maximum=20)),
@@ -105,13 +115,14 @@ class _Options:
 
 
 def _is_busy(
-    options: _Options, cpu_pct: float, mem_pct: float, host_values: dict[str, float]
+    options: _Options, cpu_pct: float, host_values: dict[str, float]
 ) -> bool:
     ready = host_values.get(_HOST_READY)
+    mem_state = host_values.get(_HOST_MEM_STATE)
     disk = host_values.get(_HOST_DISK)
     return (
         round_metric_value("host.cpu.usage_pct", cpu_pct) >= options.cpu_threshold_pct
-        or round_metric_value("host.mem.usage_pct", mem_pct) >= options.mem_threshold_pct
+        or (mem_state is not None and mem_state >= options.mem_state_threshold)
         or (ready is not None and round_metric_value(_HOST_READY, ready) >= options.cpu_ready_threshold_pct)
         or (disk is not None and round_metric_value(_HOST_DISK, disk) >= options.disk_latency_threshold_ms)
     )
@@ -204,7 +215,7 @@ def _vms_by_host(
 def _query_perf(
     perf: vim.PerformanceManager,
     entities: list[vim.ManagedEntity],
-    counters: dict[int, str],
+    counters: _CounterSpecs,
     interval: int,
     window: int,
     *,
@@ -213,8 +224,8 @@ def _query_perf(
     if not counters:
         return []
     metric_ids = [
-        vim.PerfMetricId(counterId=counter_id, instance="*" if key == _VM_DISK else "")
-        for counter_id, key in counters.items()
+        vim.PerfMetricId(counterId=counter_id, instance=instance)
+        for counter_id, (_, instance) in counters.items()
     ]
     max_sample = max(1, window // interval)
     specs = [
@@ -234,21 +245,23 @@ def _query_perf(
 
 
 def _metric_values(
-    entity_metrics: Any, counters: dict[int, str], interval: int, vcpus: int
+    entity_metrics: Any, counters: _CounterSpecs, interval: int, vcpus: int
 ) -> dict[str, float]:
     values: dict[str, float] = {}
     for series in entity_metrics.value or []:
-        key = counters.get(series.id.counterId)
-        if key is None:
+        counter = counters.get(series.id.counterId)
+        if counter is None:
             continue
+        key, requested_instance = counter
         aggregate = is_aggregate_perf_instance(series.id.instance)
-        if key == _VM_DISK and aggregate:
-            continue
-        if key != _VM_DISK and not aggregate:
+        if aggregate != (requested_instance == ""):
             continue
         samples = series.value or []
         # PerformanceManager may return -1 for an unavailable sample.
-        valid_samples = [sample for sample in samples if sample >= 0]
+        if key == _HOST_MEM_STATE:
+            valid_samples = [sample for sample in samples if sample in range(5)]
+        else:
+            valid_samples = [sample for sample in samples if sample >= 0]
         if not valid_samples:
             continue
         if key in {_VM_BALLOON, _VM_SWAPPED}:
@@ -303,10 +316,12 @@ def sample_host_top_vms(
         (c.groupInfo.key, c.nameInfo.key, c.rollupType): c.key for c in perf.perfCounter
     }
     host_counters = {
-        counter_ids[counter]: key for key, counter in _HOST_COUNTERS if counter in counter_ids
+        counter_ids[counter]: (key, instance)
+        for key, counter, instance in _HOST_COUNTERS if counter in counter_ids
     }
     vm_counters = {
-        counter_ids[counter]: key for key, counter in _VM_COUNTERS if counter in counter_ids
+        counter_ids[counter]: (key, instance)
+        for key, counter, instance in _VM_COUNTERS if counter in counter_ids
     }
 
     rows: list[MetricSampleInput] = []
@@ -319,11 +334,10 @@ def sample_host_top_vms(
         ):
             continue
         vms = by_host.get(moid, [])
-        cpu_pct, mem_pct = host_usage_percentages(
-            props["summary.quickStats"],
+        cpu_pct = host_cpu_usage_pct(
+            props["summary.quickStats"].overallCpuUsage,
             props["summary.hardware.cpuMhz"],
             props["hardware.cpuInfo.numCpuCores"],
-            props["hardware.memorySize"],
         )
         interval = realtime_interval_id(perf, host)
         result = _query_perf(
@@ -337,7 +351,7 @@ def sample_host_top_vms(
             _sample(sampled_at, key, moid, props["name"], value)
             for key, value in host_values.items()
         )
-        if vms and _is_busy(options, cpu_pct, mem_pct, host_values):
+        if vms and _is_busy(options, cpu_pct, host_values):
             busy_hosts.append((moid, interval, vms))
 
     for moid, interval, vms in busy_hosts:
@@ -368,7 +382,7 @@ def sample_mock_host_top_vms(
     sampled_at = datetime.now(timezone.utc)
     observation = mock_inventory(sampled_at, vcenter_name=vcenter_name)
     wobble = (int(sampled_at.timestamp()) // 60) % 20
-    cpu_pct, mem_pct = mock_host_usage_percentages(sampled_at)
+    cpu_pct, _ = mock_host_usage_percentages(sampled_at)
     rows: list[MetricSampleInput] = []
     by_host: dict[str, list[str]] = {}
     for kind, child, parent in sorted(observation.relations):
@@ -381,11 +395,11 @@ def sample_mock_host_top_vms(
     for index, host in enumerate(hosts):
         name = observation.objects[host].name or host
         vm_moids = by_host.get(host, [])
-        host_values = {_HOST_DISK: 14 + wobble / 10}
+        host_values = {_HOST_DISK: 14 + wobble / 10, _HOST_MEM_STATE: 0}
         if vm_moids:
             host_values[_HOST_READY] = (6 if index == 0 else 2) + wobble / 10
         rows.extend(_sample(sampled_at, key, host, name, value) for key, value in host_values.items())
-        if not vm_moids or not _is_busy(options, cpu_pct, mem_pct, host_values):
+        if not vm_moids or not _is_busy(options, cpu_pct, host_values):
             continue
         vm_values = []
         for rank, moid in enumerate(vm_moids):

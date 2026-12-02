@@ -316,7 +316,7 @@ class HostTopVmCollector(MetricCollector):
         data_kinds=frozenset({"metric"}),
         metric_definitions=vm_perf.METRIC_DEFINITIONS,
         description=(
-            "ESXi ホストの CPU Ready とディスク最大遅延を取得し、"
+            "ESXi ホストの CPU Ready・メモリ状態・ディスク最大遅延を取得し、"
             "高負荷のホストでは CPU 待ち・メモリ圧迫・ディスク遅延の大きい VM を記録します。"
         ),
     )

@@ -18,7 +18,7 @@ from vcenter_event_assistant.mocks.mock_inventory import mock_inventory
 from vcenter_event_assistant.plugins.builtin import HostTopVmCollector
 
 PC = vmodl.query.PropertyCollector
-READY, DISK, COSTOP, BALLOON, SWAPPED, READ, WRITE = range(1, 8)
+READY, DISK, COSTOP, BALLOON, SWAPPED, READ, WRITE, MEM_STATE, DS_READ, DS_WRITE = range(1, 11)
 COUNTERS = {
     READY: ("cpu", "ready", "summation"),
     DISK: ("disk", "maxTotalLatency", "latest"),
@@ -27,6 +27,9 @@ COUNTERS = {
     SWAPPED: ("mem", "swapped", "average"),
     READ: ("virtualDisk", "totalReadLatency", "average"),
     WRITE: ("virtualDisk", "totalWriteLatency", "average"),
+    MEM_STATE: ("mem", "state", "latest"),
+    DS_READ: ("datastore", "totalReadLatency", "average"),
+    DS_WRITE: ("datastore", "totalWriteLatency", "average"),
 }
 
 
@@ -187,7 +190,7 @@ def test_paged_properties_and_host_and_vm_queries_serialize(vc, serialize_retrie
     assert {prop.type: set(prop.pathSet) for prop in retrieve_spec.propSet} == {
         vim.HostSystem: {
             "name", "runtime.connectionState", "summary.quickStats", "summary.hardware.cpuMhz",
-            "hardware.cpuInfo.numCpuCores", "hardware.memorySize",
+            "hardware.cpuInfo.numCpuCores",
         },
         vim.VirtualMachine: {
             "name", "runtime.powerState", "runtime.host", "config.hardware.numCPU",
@@ -214,7 +217,8 @@ def test_paged_properties_and_host_and_vm_queries_serialize(vc, serialize_retrie
             assert f'<entity type="{spec.entity._wsdlName}">{spec.entity._moId}</entity>'.encode() in xml
             assert b"<startTime>" not in xml and b"<endTime>" not in xml
             expected = (
-                {READY: "", DISK: ""} if isinstance(spec.entity, vim.HostSystem)
+                {READY: "", DISK: "", MEM_STATE: "", DS_READ: "*", DS_WRITE: "*"}
+                if isinstance(spec.entity, vim.HostSystem)
                 else {READY: "", COSTOP: "", BALLOON: "", SWAPPED: "", READ: "*", WRITE: "*"}
             )
             assert {m.counterId: m.instance for m in spec.metricId} == expected
@@ -302,18 +306,16 @@ def test_conversions_preserve_units_and_use_collection_time(vc):
     assert {row.entity_name for row in rows if row.entity_moid == "vm-1"} == {"VM vm-1"}
 
 
-@pytest.mark.parametrize("condition", ["cpu", "mem", "ready", "disk"])
+@pytest.mark.parametrize("condition", ["cpu", "ready", "disk"])
 @pytest.mark.parametrize("at_threshold", [False, True])
 @pytest.mark.parametrize("configured", [False, True])
 def test_each_threshold_is_inclusive_and_independent(vc, condition, at_threshold, configured):
-    # At default thresholds these raw CPU/memory values give 80%, Ready gives
+    # At default thresholds the raw CPU value gives 80%, Ready gives
     # 5% on two vCPUs, and disk gives 20 ms. The custom thresholds are higher.
-    cpu, mem, ready, disk = 400, 256, 100, 3
+    cpu, ready, disk = 400, 100, 3
     below = 0 if at_threshold else 1
     if condition == "cpu":
         cpu = (1800 if configured else 1600) - below
-    elif condition == "mem":
-        mem = (900 if configured else 800) - below
     elif condition == "ready":
         ready = (3000 if configured else 2000) - 4 * below
     else:
@@ -321,10 +323,10 @@ def test_each_threshold_is_inclusive_and_independent(vc, condition, at_threshold
     config = {}
     if configured:
         config = {
-            "cpu_threshold_pct": "90", "mem_threshold_pct": "90",
+            "cpu_threshold_pct": "90",
             "cpu_ready_threshold_pct": "7.5", "disk_latency_threshold_ms": "25",
         }
-    host = vc.host("host-1", cpu=cpu, mem=mem, memory_mib=1000)
+    host = vc.host("host-1", cpu=cpu)
     vc.vm("vm-1", host)
     vc.responses["host-1"] = [_series(READY, ready), _series(DISK, disk, 0)]
     vc.responses["vm-1"] = [_series(SWAPPED, 9)]
@@ -339,12 +341,12 @@ def test_each_threshold_is_inclusive_and_independent(vc, condition, at_threshold
     assert _values(_vm_rows(rows)) == ({("vm-1", "vm.mem.swapped_bytes"): 9216} if at_threshold else {})
 
 
-@pytest.mark.parametrize("condition", ["cpu", "mem", "ready", "disk"])
+@pytest.mark.parametrize("condition", ["cpu", "ready", "disk"])
 def test_busy_thresholds_use_the_rounded_display_values(vc, condition):
-    # CPU and memory reach 79.998%, Ready 4.9975%, or disk 19.999 ms.
+    # CPU reaches 79.998%, Ready 4.9975%, or disk 19.999 ms.
     host = vc.host(
         "host-1", cpu=39999 if condition == "cpu" else 400,
-        mem=39999 if condition == "mem" else 256, memory_mib=50000, cpu_mhz=25000,
+        cpu_mhz=25000,
     )
     vc.vm("vm-1", host)
     vc.responses["host-1"] = [
@@ -359,6 +361,72 @@ def test_busy_thresholds_use_the_rounded_display_values(vc, condition):
         ("vm-1", "vm.mem.swapped_bytes"): 9216,
     }
     assert vc.query_groups() == [("host-1",), ("vm-1",)]
+
+
+@pytest.mark.parametrize(
+    ("config", "worst", "busy"),
+    [({}, 0, False), ({}, 1, False), ({}, 2, True),
+     ({"mem_state_threshold": "4"}, 3, False), ({"mem_state_threshold": "4"}, 4, True),
+     ({"mem_state_threshold": "0"}, 0, True)],
+)
+def test_memory_pressure_uses_worst_state_even_at_94_percent_usage(vc, config, worst, busy):
+    host = vc.host("host-1", mem=940, memory_mib=1000)
+    vc.vm("vm-1", host)
+    vc.responses["host-1"] = [_series(MEM_STATE, worst, 0, -1, 5), _series(MEM_STATE, 4, instance="0")]
+    vc.responses["vm-1"] = [_series(BALLOON, 4)]
+
+    rows = vc.collect(config)
+    state_row = next(r for r in rows if r.metric_key == "host.mem.state")
+    assert state_row.entity_moid == "host-1"
+    assert state_row.value == worst
+    assert state_row.value == int(state_row.value)
+    assert vc.query_groups() == ([("host-1",), ("vm-1",)] if busy else [("host-1",)])
+    assert _values(_vm_rows(rows)) == ({("vm-1", "vm.mem.balloon_bytes"): 4096} if busy else {})
+
+
+@pytest.mark.parametrize(
+    ("local_disk", "datastore_read", "datastore_write", "expected"),
+    [(0, 46, 27, 46), (0, 19, 27, 27), (50, 46, 27, 50)],
+)
+def test_host_disk_uses_worst_latency_across_windows_and_datastores(
+    vc, local_disk, datastore_read, datastore_write, expected,
+):
+    host = vc.host("host-1")
+    vc.vm("vm-1", host)
+    vc.responses["host-1"] = [
+        _series(DISK, local_disk, 0),
+        _series(DS_READ, datastore_read, 3, instance="nfs-1"),
+        _series(DS_READ, 8, 12, instance="nfs-2"),
+        _series(DS_WRITE, 10, 12, instance="nfs-1"),
+        _series(DS_WRITE, datastore_write, 3, instance="nfs-2"),
+    ]
+    vc.responses["vm-1"] = [_series(BALLOON, 4)]
+
+    assert _values(vc.collect()) == {
+        ("host-1", "host.disk.max_latency_ms"): expected,
+        ("vm-1", "vm.mem.balloon_bytes"): 4096,
+    }
+    assert vc.query_groups() == [("host-1",), ("vm-1",)]
+    host_spec = vc.perf.QueryPerf.call_args_list[0].kwargs["querySpec"][0]
+    assert {m.counterId: m.instance for m in host_spec.metricId if m.counterId in {DISK, DS_READ, DS_WRITE}} == {
+        DISK: "", DS_READ: "*", DS_WRITE: "*",
+    }
+
+
+def test_missing_mem_state_does_not_use_memory_usage_or_block_other_conditions(vc):
+    quiet = vc.host("host-quiet", mem=940, memory_mib=1000)
+    busy = vc.host("host-busy", mem=940, memory_mib=1000)
+    vc.vm("vm-quiet", quiet)
+    vc.vm("vm-busy", busy)
+    vc.counters[:] = [c for c in vc.counters if c.key != MEM_STATE]
+    vc.responses["host-busy"] = [_series(READY, 2200)]
+    vc.responses["vm-busy"] = [_series(BALLOON, 4)]
+
+    assert _values(vc.collect({"mem_state_threshold": "0"})) == {
+        ("host-busy", "host.cpu.ready_pct"): 5.5,
+        ("vm-busy", "vm.mem.balloon_bytes"): 4096,
+    }
+    assert vc.query_groups() == [("host-quiet",), ("host-busy",), ("vm-busy",)]
 
 
 def test_host_ready_counts_only_eligible_vcpus_and_disk_survives_without_them(vc):
@@ -394,9 +462,12 @@ def test_only_connected_readable_hosts_report_disk_even_without_vms(vc):
     unreadable = vc.host("host-unreadable", cpu=1600, missing=("summary.quickStats",))
     vc.vm("vm-disconnected", disconnected)
     vc.vm("vm-unreadable", unreadable)
-    vc.responses["host-empty"] = [_series(READY, 8000), _series(DISK, 23, 8)]
+    vc.responses["host-empty"] = [_series(READY, 8000), _series(DISK, 23, 8), _series(MEM_STATE, 2)]
 
-    assert _values(vc.collect()) == {("host-empty", "host.disk.max_latency_ms"): 23}
+    assert _values(vc.collect()) == {
+        ("host-empty", "host.disk.max_latency_ms"): 23,
+        ("host-empty", "host.mem.state"): 2,
+    }
     vc.perf.QueryPerfProviderSummary.assert_called_once_with(empty)
     assert vc.query_groups() == [("host-empty",)]
 
@@ -490,11 +561,11 @@ def test_missing_counters_and_unavailable_samples_leave_other_metrics(vc):
     assert [
         {metric.counterId for metric in call.kwargs["querySpec"][0].metricId}
         for call in vc.perf.QueryPerf.call_args_list
-    ] == [{DISK}, {SWAPPED, COSTOP, READ}]
+    ] == [{DISK, MEM_STATE, DS_READ, DS_WRITE}, {SWAPPED, COSTOP, READ}]
 
 
 def test_missing_host_counters_still_allow_quickstats_to_trigger_vm_collection(vc):
-    host = vc.host("host-1", mem=900)
+    host = vc.host("host-1", cpu=1600)
     vc.vm("vm-1", host)
     vc.counters[:] = [c for c in vc.counters if c.key == BALLOON]
     vc.responses["vm-1"] = [_series(BALLOON, 4)]
@@ -513,7 +584,11 @@ def test_absent_host_counters_do_not_trigger_zero_thresholds(vc):
 
 @pytest.mark.parametrize(
     ("key", "value"),
-    [("top_n", "0"), ("top_n", "21"), ("window_seconds", "59"), ("window_seconds", "3601")],
+    [
+        ("top_n", "0"), ("top_n", "21"), ("window_seconds", "59"), ("window_seconds", "3601"),
+        ("mem_state_threshold", "-1"), ("mem_state_threshold", "5"),
+        ("mem_state_threshold", "1.5"), ("mem_state_threshold", 1.5),
+    ],
 )
 def test_out_of_range_config_fails_before_reading_vcenter(vc, key, value):
     with pytest.raises(ConfigError, match=key):
@@ -522,7 +597,7 @@ def test_out_of_range_config_fails_before_reading_vcenter(vc, key, value):
 
 
 @pytest.mark.parametrize("key", [
-    "cpu_threshold_pct", "mem_threshold_pct", "cpu_ready_threshold_pct", "disk_latency_threshold_ms",
+    "cpu_threshold_pct", "cpu_ready_threshold_pct", "disk_latency_threshold_ms",
 ])
 @pytest.mark.parametrize("value", ["-0.1", "NaN", "inf", "-inf"])
 def test_threshold_requires_a_nonnegative_finite_number(vc, key, value):
@@ -559,7 +634,7 @@ def test_inclusive_config_bounds_control_query_size_and_output(
     ] == [{expected_samples}, {expected_samples}]
 
 
-def test_mock_only_reports_disk_for_host_without_vms(monkeypatch):
+def test_mock_reports_disk_and_memory_state_for_host_without_vms(monkeypatch):
     now = datetime(2026, 12, 3, tzinfo=timezone.utc)
     monkeypatch.setattr(vm_perf, "datetime", SimpleNamespace(now=lambda _: now))
     observation = mock_inventory(now)
@@ -574,6 +649,7 @@ def test_mock_only_reports_disk_for_host_without_vms(monkeypatch):
 
     assert _values(row for row in rows if row.entity_moid == empty_host) == {
         (empty_host, "host.disk.max_latency_ms"): 14,
+        (empty_host, "host.mem.state"): 0,
     }
     assert _vm_rows(rows)
 
@@ -588,6 +664,8 @@ def test_mock_uses_the_same_thresholds_ranking_and_vm_host_relationships(monkeyp
     assert _values(host_rows) == {
         (MOCK_HOST_MOID, "host.cpu.ready_pct"): 6, (MOCK_HOST_MOID, "host.disk.max_latency_ms"): 14,
         ("host-mock-02", "host.cpu.ready_pct"): 2, ("host-mock-02", "host.disk.max_latency_ms"): 14,
+        (MOCK_HOST_MOID, "host.mem.state"): 0,
+        ("host-mock-02", "host.mem.state"): 0,
     }
     inventory = mock_inventory(now)
     home = {child: parent for kind, child, parent in inventory.relations if kind == "vm_host"}
