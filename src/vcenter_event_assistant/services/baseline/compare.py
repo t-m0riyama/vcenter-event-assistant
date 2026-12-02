@@ -16,8 +16,9 @@
     0 件として帯に入れないため。
   - そうしたコレクタが無い時間帯（記録を始める前、範囲を主張しないプラグインだけ）は、その週の時間帯に集計
     （``hourly_coverage``）があること。
-  - 種別を出したコレクタが、その週の途中から記録を始めていれば、その種別ではその週を使わない
-    （後から足したコレクタの種別を、収集していなかった週の 0 件と比べない）。
+  - 後から足したコレクタの種別も、記録を始める前の週と比べる（その週は集計の有無で選ぶので、収集していなかった
+    週を 0 件として比べうる）。前から動いていて記録だけを今始めたコレクタと区別できず、除くと展開の直後から
+    数週の間、組み込みの種別を判定できなくなるため。
 - エラーログ: そのホストの集計行のある時間帯の数が、今の期間以上であること（ログの届いていない週を 0 で埋めない）。
 - メトリクス: その系列の集計行があること（平均なので、時間帯が欠けていても偏らない）。
 """
@@ -45,7 +46,6 @@ from vcenter_event_assistant.api.schemas.incident_timeline_view import (
 from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
 from vcenter_event_assistant.db.models import (
     EventCollectionSpan,
-    EventRecord,
     HourlyCoverage,
     HourlyEventCount,
     HourlyEventCoverage,
@@ -274,42 +274,6 @@ class _Comparison:
             usable[key] = weeks
         return usable
 
-    async def _late_collector_weeks(self) -> dict[tuple[UUID, str, int], set[int]]:
-        """(vCenter, 種別, 単位) → 種別を出したコレクタが、まだ記録を始めていなかった週。
-
-        今の期間の種別を出したコレクタは生データから引く（今の期間は 7 日以内なので残っている）。
-        範囲を主張しないコレクタは記録の始まりが無いので、今までどおり扱う。
-        """
-        if not self.recorded_since:
-            return {}
-        bounds = self.plan.week_range(0)
-        if bounds is None:
-            return {}
-        query = self._where_vcenter(
-            select(EventRecord.vcenter_id, EventRecord.event_type, EventRecord.collector_id)
-            .where(EventRecord.occurred_at >= bounds[0], EventRecord.occurred_at < bounds[1])
-            .distinct(),
-            EventRecord.vcenter_id,
-        )
-        collectors: dict[tuple[UUID, str], set[str]] = defaultdict(set)
-        for vc, event_type, collector in (await self.session.execute(query)).tuples():
-            if (vc, collector) in self.recorded_since:
-                collectors[(vc, event_type)].add(collector)
-        # 単位ごとの、k 週前の最初の時間帯。
-        earliest: dict[tuple[int, int], datetime] = {}
-        for k in range(1, self.weeks + 1):
-            for hour, past in self.past_of[k].items():
-                key = (self.plan.slot_of[hour], k)
-                if key not in earliest or past < earliest[key]:
-                    earliest[key] = past
-        late: dict[tuple[UUID, str, int], set[int]] = defaultdict(set)
-        for (vc, event_type), names in collectors.items():
-            since = max(self.recorded_since[(vc, name)] for name in names)
-            for (slot, k), first in earliest.items():
-                if since > first:
-                    late[(vc, event_type, slot)].add(k)
-        return late
-
     # --- イベント種別 -----------------------------------------------------------------
 
     async def unusual_event_types(
@@ -330,13 +294,11 @@ class _Comparison:
                     for slot in self.slots_of_row(k, hour):
                         acc[(vc, event_type, slot)] += int(count)
             counts[k] = acc
-        late = await self._late_collector_weeks()
         found: dict[tuple[UUID, str], _Found] = {}
         for (vc, event_type, slot), value in counts[0].items():
             if event_type in exclude:
                 continue
-            skipped = late.get((vc, event_type, slot), set())
-            weeks = [k for k in usable.get((vc, slot), []) if k not in skipped]
+            weeks = usable.get((vc, slot), [])
             band = make_band([float(counts[k].get((vc, event_type, slot), 0)) for k in weeks])
             if band is None or not count_is_unusual(value, band):
                 continue

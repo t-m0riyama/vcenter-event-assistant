@@ -630,14 +630,18 @@ async def test_the_running_hour_with_only_a_partial_record_is_judged(vc) -> None
     assert (item.hour_start_utc, item.band.weeks) == (HOUR0, 4)
 
 
-async def test_event_types_of_a_collector_added_later_skip_weeks_before_it_recorded(vc) -> None:
-    """後から足したコレクタの種別は、そのコレクタが記録を始める前の週を 0 件として使わない。"""
+async def test_types_of_collectors_that_began_recording_recently_keep_earlier_weeks(vc) -> None:
+    """記録を始める前の週は、種別を出したコレクタにかかわらず coverage で選ぶ。
+
+    前から動いていて記録だけを今始めた組み込みのコレクタ（展開の直後）と、後から足したコレクタは区別できない。
+    後から足したコレクタの種別も、記録の前の週と比べる（計画書 docs/plans/2026-12-02-event-collection-coverage.md の 4 章）。
+    """
     hour = HOUR0 - H
     added = "example.plugin"
-    await recording(vc, EVENTS, hour - 5 * W)
+    await recording(vc, EVENTS, hour - timedelta(days=2))
     await recording(vc, added, hour - 3 * W + timedelta(minutes=30))
     await cover(vc, [hour, *weeks_back(hour)])
-    await collected(vc, EVENTS, [hour, *weeks_back(hour)])
+    await collected(vc, EVENTS, [hour])
     await collected(vc, added, [hour, *weeks_back(hour, (1, 2))])
     await add(
         count(vc, hour, "A", 6), count(vc, hour, "X", 6),
@@ -645,7 +649,19 @@ async def test_event_types_of_a_collector_added_later_skip_weeks_before_it_recor
     )
     result = await judge(vc, hour, hour + H)
     weeks = {item.event_type: item.band.weeks for item in result.unusual_event_types or []}
-    assert weeks == {"A": 4, "X": 2}
+    assert weeks == {"A": 4, "X": 4}
+
+
+async def test_recording_that_began_exactly_at_the_past_hour_requires_it(vc) -> None:
+    """記録がちょうどその週の時間帯の始まりから始まっていれば、その時間帯を取りきっていることを求める。"""
+    hour = HOUR0 - H
+    await recording(vc, EVENTS, hour - 2 * W)
+    await cover(vc, [hour, *weeks_back(hour)])
+    await collected(vc, EVENTS, [hour, hour - W])
+    await add(count(vc, hour, "A", 6))
+    [item] = (await judge(vc, hour, hour + H)).unusual_event_types or []
+    # 2 週前は取りきれておらず除く。3・4 週前は記録の前なので coverage で使う。
+    assert item.band.weeks == 3
 
 
 @pytest.mark.parametrize(("missing", "weeks"), [(None, 3), ("after", 2)])
