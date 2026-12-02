@@ -30,6 +30,18 @@ def _host_is_connected(host) -> bool:
     return vmware.host_is_connected(host)
 
 
+def host_usage_percentages(
+    qs: Any, cpu_mhz: int | None, num_cores: int, memory_bytes: int | None
+) -> tuple[float, float]:
+    cpu_mhz_used = float(qs.overallCpuUsage or 0)
+    mem_mb_used = float(qs.overallMemoryUsage or 0)
+    mem_total_mb = float(memory_bytes or 0) / (1024 * 1024)
+    cpu_mhz_total = float(cpu_mhz or 0) * float(num_cores)
+    cpu_pct = (cpu_mhz_used / cpu_mhz_total * 100.0) if cpu_mhz_total else 0.0
+    mem_pct = (mem_mb_used / mem_total_mb * 100.0) if mem_total_mb else 0.0
+    return cpu_pct, mem_pct
+
+
 def _host_metrics(host) -> list[dict[str, Any]]:
     if not _host_is_connected(host):
         return []
@@ -38,12 +50,7 @@ def _host_metrics(host) -> list[dict[str, Any]]:
         return []
     hw = host.summary.hardware
     num_cores = host.hardware.cpuInfo.numCpuCores if host.hardware.cpuInfo else 1
-    cpu_mhz_used = float(qs.overallCpuUsage or 0)
-    mem_mb_used = float(qs.overallMemoryUsage or 0)
-    mem_total_mb = float(host.hardware.memorySize or 0) / (1024 * 1024)
-    cpu_mhz_total = float(hw.cpuMhz or 0) * float(num_cores)
-    cpu_pct = (cpu_mhz_used / cpu_mhz_total * 100.0) if cpu_mhz_total else 0.0
-    mem_pct = (mem_mb_used / mem_total_mb * 100.0) if mem_total_mb else 0.0
+    cpu_pct, mem_pct = host_usage_percentages(qs, hw.cpuMhz, num_cores, host.hardware.memorySize)
 
     moid = host._moId
     name = host.name

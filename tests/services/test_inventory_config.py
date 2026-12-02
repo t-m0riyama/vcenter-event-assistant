@@ -505,7 +505,7 @@ def test_config_mock_uses_same_targets_version_hash_and_exact_thirty_minute_slot
         return config
 
     before = read(T0)
-    assert len(before.objects) == 6 and len(before.values) == 11
+    assert len(before.objects) == 16 and len(before.values) == 21
     baselines = {
         moid: ConfigBaseline(version, 1, T0)
         for moid, version in before.change_versions.items()
@@ -820,8 +820,8 @@ async def test_config_mock_goes_through_sync_and_diffs_at_slot_boundary(monkeypa
     monkeypatch.setattr(inventory, "utcnow", lambda: T0)
     await inventory.sync_inventory(settings)
     rows, diffs, sync = await stored(center)
-    assert len(rows) == 11 and not diffs
-    assert sync.config_object_count == 6 and sync.config_deferred_count == 0
+    assert len(rows) == 21 and not diffs
+    assert sync.config_object_count == 16 and sync.config_deferred_count == 0
     monkeypatch.setattr(inventory, "utcnow", lambda: T0 + timedelta(minutes=30))
     await inventory.sync_inventory(settings)
     _, (diff,), _ = await stored(center)

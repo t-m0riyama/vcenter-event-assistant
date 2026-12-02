@@ -25,6 +25,7 @@ import ssl
 from pathlib import Path
 
 from pyVmomi import vim, vmodl
+from vcenter_event_assistant_plugin_api.config import ConfigError
 from vcenter_event_assistant_plugin_api.validation import BatchValidationError, Issue
 
 from vcenter_event_assistant.collectors.connection import VCENTER_HTTPS_REQUIRED
@@ -66,6 +67,7 @@ _REPRESENTATIVE_ERRORS: tuple[BaseException, ...] = (
     ConnectionResetError(),
     TimeoutError(),
     OSError(),
+    ConfigError("config key 'top_n' must be <= 20"),
     ValueError("x"),
     AttributeError("x"),
     TypeError("x"),

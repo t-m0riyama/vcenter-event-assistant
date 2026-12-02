@@ -433,7 +433,7 @@ async def test_inventory_mock_seed_and_job_share_topology(monkeypatch) -> None:
         state = await session.get(InventorySyncState, vc.id)
         seed = mock_inventory(now)
         assert state.instance_uuid == seed.instance_uuid
-        assert state.object_count == 10
+        assert state.object_count == 20
         objects = {
             item.moid: item.name
             for item in await session.scalars(select(InventoryObject))
