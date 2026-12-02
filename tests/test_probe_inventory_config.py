@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from scripts import _probe_vcenter
 from scripts import probe_inventory_config as probe
 from vcenter_event_assistant.collectors.config_values import VM_DETAIL_PATHS
 from vcenter_event_assistant.collectors.inventory_config import PropertyRow, VMDetails
@@ -43,7 +44,7 @@ def test_probe_reports_paths_aggregate_changes_and_no_object_details(
     async def lookup(name, app_settings):
         return find(name, app_settings)
 
-    monkeypatch.setattr(probe, "connect_vcenter", connect)
+    monkeypatch.setattr(_probe_vcenter, "connect_vcenter", connect)
     monkeypatch.setattr(probe, "disconnect", disconnect)
     monkeypatch.setattr(probe, "sleep", pause)
     monkeypatch.setattr(probe, "_find_vcenter", lookup)
@@ -206,7 +207,7 @@ def test_probe_prints_only_type_when_connection_fails(monkeypatch, capsys):
         return VCenter(host="hidden", username="hidden", password="hidden")
 
     monkeypatch.setattr(probe, "_find_vcenter", lookup)
-    monkeypatch.setattr(probe, "connect_vcenter", Mock(side_effect=OSError("hidden")))
+    monkeypatch.setattr(_probe_vcenter, "connect_vcenter", Mock(side_effect=OSError("hidden")))
     assert probe.main(["hidden"]) == 1
     assert capsys.readouterr().err == "OSError\n"
 
@@ -218,7 +219,7 @@ def test_probe_stops_when_no_stage_one_path_is_readable(monkeypatch, capsys):
     connection = Mock()
     disconnect = Mock()
     monkeypatch.setattr(probe, "_find_vcenter", lookup)
-    monkeypatch.setattr(probe, "connect_vcenter", Mock(return_value=connection))
+    monkeypatch.setattr(_probe_vcenter, "connect_vcenter", Mock(return_value=connection))
     monkeypatch.setattr(probe, "disconnect", disconnect)
     monkeypatch.setattr(probe, "_probe_paths", Mock(return_value=({}, "configurationEx")))
     sample = Mock(side_effect=AssertionError("段 2 に進んだ"))
@@ -255,7 +256,7 @@ async def test_probe_uses_existing_sqlite_db_read_only_and_does_not_create_a_fil
     center = await probe._find_vcenter("target", settings)
     assert center.host == "vc.example"
     assert await probe._find_vcenter("another", settings) is None
-    readonly = create_async_engine(probe._read_only_settings(settings).database_url)
+    readonly = create_async_engine(_probe_vcenter._read_only_settings(settings).database_url)
     try:
         async with readonly.begin() as conn:
             assert await conn.scalar(select(VCenter.name)) == "target"

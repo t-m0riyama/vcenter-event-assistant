@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { missingOrDuplicatedCatalogKeys } from '../src/test/metricCatalogOptions'
 import { expectNoErrorBanner, openMainTab } from './helpers'
 
 test.describe('設定の全サブタブ', () => {
@@ -85,14 +86,20 @@ test.describe('グラフ（メトリクス未収集）', () => {
     await expect(metricSelect).toBeVisible()
     await expect(page.getByRole('button', { name: '再取得' })).toBeVisible()
 
-    // DB にサンプルがなくてもフロントのカタログでキーが選べる（/api/metrics/keys とマージ）
-    // 組み込みのカタログ 22 件（ホストの quickStats 2、PerformanceManager 10、データストア 2、
-    // 高負荷のホストの VM 8）
-    await expect(metricSelect.locator('option')).toHaveCount(22)
+    const catalogResponse = await page.request.get('/api/metrics/catalog')
+    await expect(catalogResponse).toBeOK()
+    const { metrics }: { metrics: { key: string }[] } = await catalogResponse.json()
+    const catalogKeys = metrics.map(metric => metric.key)
+    await expect.poll(() => metricSelect.locator('option').evaluateAll(
+      missingOrDuplicatedCatalogKeys, catalogKeys,
+    )).toEqual([])
     await expect(metricSelect.locator('option[value="host.cpu.usage_pct"]')).toHaveCount(1)
+    await expect(metricSelect.locator('option[value="datastore.space.used_bytes"]')).toHaveCount(1)
     await expect(metricSelect.locator('option[value="vm.cpu.ready_pct"]')).toHaveCount(1)
     await expect(metricSelect).toHaveValue('datastore.space.used_bytes', { timeout: 10_000 })
-    await expect(page.getByRole('button', { name: '再取得' })).toBeEnabled()
+    const refetch = page.getByRole('button', { name: '再取得' })
+    await expect(refetch).toBeEnabled()
+    await refetch.click()
     await expectNoErrorBanner(page)
   })
 })

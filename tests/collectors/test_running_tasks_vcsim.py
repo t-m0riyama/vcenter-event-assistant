@@ -19,7 +19,10 @@ from pyVmomi import vim
 
 from vcenter_event_assistant.collectors import alarms
 
-pytestmark = pytest.mark.skipif(shutil.which("vcsim") is None, reason="vcsim is not installed")
+pytestmark = [
+    pytest.mark.needs_loopback,
+    pytest.mark.skipif(shutil.which("vcsim") is None, reason="vcsim is not installed"),
+]
 
 
 @pytest.fixture(autouse=True)

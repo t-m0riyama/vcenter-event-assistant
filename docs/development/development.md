@@ -293,6 +293,15 @@ CI（[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)）と同じ失
 
 あわせて関連 pytest を実行する（例: `uv run pytest tests/test_alert_eval_events.py -q`）。
 
+**CI のチェックを手元で実行:** `uv run python scripts/ci_local.py --list` で `ci.yml` から読んだコマンドと除外手順を確認できる。引数なしでは Python の Ruff・Mypy・全テスト、フロントの lint・ユニットテスト、e2e、PostgreSQL テストを順に流し、各手順と全体の結果を表示する。依存関係と Playwright の準備は済ませておく。CI の差分判定、セットアップ、配布用 wheel、Docker Compose によるプラグイン分離の検証は省く。PostgreSQL を選んだ場合は下記と同じ Docker コンテナを使う。未分類の手順があれば警告を出し、終了コード 1 を返す。
+
+```bash
+uv run python scripts/ci_local.py --only python-checks,frontend-unit
+uv run python scripts/ci_local.py --skip e2e,auth-postgres,data-postgres
+```
+
+127.0.0.1 で待ち受けできない環境で直接 `pytest` を実行すると、`needs_loopback` を付けた統合テストを理由付きでスキップする。CI と `ci_local.py` は `VEA_REQUIRE_LOOPBACK=1` を渡すので、その環境では失敗する。手元でスキップを許す場合は `ci_local.py --allow-loopback-skip` を使う。
+
 **PostgreSQL のテスト:** CI の `auth-postgres`・`data-postgres` ジョブの手順は、`uv run python scripts/ci_postgres_local.py` で手元でも同じように流せる（Docker が要る）。スクリプトは `ci.yml` から手順を読むので、テストのファイルや `-k` の条件を写さなくてよい。コンテナ `vea-pg-test`（ポート 55432）が無ければ CI と同じイメージで立て、流し終えたあとも残す。`--list` で流す手順を表示し、`--stop` で流し終えたあとコンテナを止める。
 
 - **1 つのファイルだけ流す:** コンテナを残したまま、`VEA_TEST_POSTGRES_URL=postgresql+asyncpg://vea_ci:vea_ci@127.0.0.1:55432/vea_ci uv run pytest -q -k postgres <ファイル>` で流す。PostgreSQL のテストは直列で数十秒〜数分かかるので、Bash のタイムアウト（既定 2 分）を超えそうなら裏で流す。`-n`（並列）は、テスト同士がロックを取り合って止まるので使わない。
@@ -326,6 +335,16 @@ UI ドキュメント用のスクリーンショットの再取得は、**起動
    ```
 
 PR #408 は先行 PR の作業ブランチにマージされたため、`main` への取り込みに PR #409 が必要だった。[PR #408](https://github.com/t-m0riyama/vcenter-event-assistant/pull/408) · [PR #409](https://github.com/t-m0riyama/vcenter-event-assistant/pull/409)
+
+### 組み込みコレクタを実機で 1 回試す
+
+リポジトリルートから、アプリが使う DB と登録済み vCenter を指定して実行する。第 1 引数は組み込みコレクタの ID、第 2 引数は登録済みの vCenter 名。`--config キー=値` は繰り返し指定でき、値は文字列のまま渡す。
+
+```bash
+uv run python scripts/probe_collector.py builtin.vcenter.host_quickstats lab-vcenter --json
+```
+
+メトリクスのサンプルまたはイベントを 1 回取得し、総件数、メトリクスキーまたはイベント種別ごとの件数、先頭 5 件の概要、読み残しがないかを表す `complete`、接続と切断を含む所要時間を表示する。本番と同じ収集・検証を呼び、バッチが拒否された場合は理由を表示して終了する。DB は読み取り専用で開く。結果や収集カーソルは保存せず、イベント本文や認証情報も出力しない。
 
 ### AD / LDAP の手動確認
 

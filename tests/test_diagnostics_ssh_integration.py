@@ -9,6 +9,9 @@ import pytest
 from vcenter_event_assistant.services.diagnostics import ssh
 
 
+pytestmark = pytest.mark.needs_loopback
+
+
 class DiagnosticServer(asyncssh.SSHServer):
     def __init__(self, authorized_key):
         self.authorized_key = authorized_key

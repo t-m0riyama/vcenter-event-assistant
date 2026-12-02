@@ -91,6 +91,7 @@ vCenter 取得など **ブロッキング処理**は `services/ingestion.py` の
   - 偽の PropertyCollector を使うテストは、pyVmomi が要求を XML に組み立てる処理を通らない。新しい要求を足したら、`pyVmomi.SoapAdapter.Serialize` で直列化するテストを書く。PropertySpec は `collectors/property_specs.py` の `property_spec()` だけで作る（`tests/collectors/test_property_specs.py` が確かめる）。偽の collector に渡した要求は、`tests/collectors/conftest.py` の `serialize_retrieve_call` で FilterSpec ごと直列化する（`propSet` などほかの配列も、タプルだと同じく失敗する）。
   - vcsim で読めるプロパティのパスが、実機では `InvalidProperty` で拒まれることがある（案 2b の `configurationEx.dasConfig`）。新しいパスは、読み取り専用の確認の道具で実機を確かめてからマージする。
   - 合成した `EventEx` を収集から API まで通すときは、[vcsim へのイベント投稿](#vcsim-へのイベント投稿)を参照する。
+  - 性能カウンタを足したら、[性能カウンタの落とし穴](collector-plugin-authoring.md#性能カウンタの落とし穴)の表と照らす。メモリ使用率は逼迫を表さず、`disk.*` は NFS を含まない（案 4 で実機の確認まで気づかなかった）。
 - **上限と切れ目:**
   - 件数の上限で切るとき、まとめた単位（カード、chain）が複数の対象や vCenter を持つ場合を確かめる。対で出す行（装置の入れ替わりの「減った」と「増えた」）は、並びに対象を含め、対ごとに隣り合わせる。
   - 文字列の並びは、DB の照合順序に頼らない（PostgreSQL は `COLLATE "C"`、SQLite は `BINARY`）。NULL の位置（`nulls_first`・`nulls_last`）も明示する。SQLite と PostgreSQL で、上限に入る行が変わらないようにする。

@@ -225,26 +225,27 @@ def open_client():
     return _open
 
 
+# 別の DB を選ぶテストでは、ログイン用の利用者を作る前に接続先を切り替える。
 @pytest.fixture
-async def client(open_client) -> AsyncIterator[AsyncClient]:
+async def client(incident_db, open_client) -> AsyncIterator[AsyncClient]:
     async with open_client("admin") as ac:
         yield ac
 
 
 @pytest.fixture
-async def anon_client(open_client) -> AsyncIterator[AsyncClient]:
+async def anon_client(incident_db, open_client) -> AsyncIterator[AsyncClient]:
     async with open_client(None) as ac:
         yield ac
 
 
 @pytest.fixture
-async def viewer_client(open_client) -> AsyncIterator[AsyncClient]:
+async def viewer_client(incident_db, open_client) -> AsyncIterator[AsyncClient]:
     async with open_client("viewer") as ac:
         yield ac
 
 
 @pytest.fixture
-async def operator_client(open_client) -> AsyncIterator[AsyncClient]:
+async def operator_client(incident_db, open_client) -> AsyncIterator[AsyncClient]:
     async with open_client("operator") as ac:
         yield ac
 
