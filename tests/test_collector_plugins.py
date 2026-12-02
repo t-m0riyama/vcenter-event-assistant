@@ -46,7 +46,7 @@ class SampleCollector(StubCollector):
     )
 
 
-def test_registry_contains_five_builtin_collectors(
+def test_registry_contains_six_builtin_collectors(
     no_external_collectors: None,
 ) -> None:
     registry = build_collector_registry(Settings())
@@ -56,11 +56,31 @@ def test_registry_contains_five_builtin_collectors(
         "builtin.vcenter.host_quickstats",
         "builtin.vcenter.host_performance",
         "builtin.vcenter.datastore_capacity",
+        "builtin.vcenter.host_top_vms",
     }
     assert {definition.key for _, definition in registry.metric_catalog()} >= {
         "host.cpu.usage_pct",
         "datastore.space.used_bytes",
     }
+    top_vm_metrics = {
+        definition.key: (definition.entity_type, definition.series_mode, definition.category)
+        for plugin_id, definition in registry.metric_catalog()
+        if plugin_id == "builtin.vcenter.host_top_vms"
+    }
+    assert top_vm_metrics == {
+        "host.cpu.ready_pct": ("HostSystem", "entity", "cpu"),
+        "host.mem.state": ("HostSystem", "entity", "memory"),
+        "host.disk.max_latency_ms": ("HostSystem", "entity", "disk"),
+        "vm.cpu.ready_pct": ("VirtualMachine", "entity", "cpu"),
+        "vm.cpu.costop_pct": ("VirtualMachine", "entity", "cpu"),
+        "vm.mem.balloon_bytes": ("VirtualMachine", "entity", "memory"),
+        "vm.mem.swapped_bytes": ("VirtualMachine", "entity", "memory"),
+        "vm.disk.latency_ms": ("VirtualMachine", "entity", "disk"),
+    }
+    assert next(
+        definition.unit for _, definition in registry.metric_catalog()
+        if definition.key == "host.mem.state"
+    ) == ""
 
 
 @pytest.mark.parametrize(
@@ -71,6 +91,7 @@ def test_registry_contains_five_builtin_collectors(
         ("builtin.vcenter.host_quickstats", 180),
         ("builtin.vcenter.host_performance", 180),
         ("builtin.vcenter.datastore_capacity", 180),
+        ("builtin.vcenter.host_top_vms", 180),
         ("builtin.vcenter.future", 90),
         ("example.host.temperature", 90),
     ],

@@ -352,6 +352,7 @@ def _legacy_interval(
         "builtin.vcenter.host_quickstats",
         "builtin.vcenter.host_performance",
         "builtin.vcenter.datastore_capacity",
+        "builtin.vcenter.host_top_vms",
     }:
         return settings.perf_sample_interval_seconds
     return plugin.manifest.default_interval_seconds

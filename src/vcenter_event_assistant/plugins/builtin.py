@@ -20,6 +20,8 @@ from vcenter_event_assistant_plugin_api.collector import (
 )
 from vcenter_event_assistant_plugin_api.cursors import TimestampCursor
 
+from vcenter_event_assistant.collectors import vm_perf
+
 
 def _metric(row: dict[str, Any]) -> MetricSampleInput:
     return MetricSampleInput(
@@ -306,6 +308,26 @@ class DatastoreCapacityCollector(_MetricCollector):
     mock_keys = frozenset(d.key for d in DATASTORE)
 
 
+class HostTopVmCollector(MetricCollector):
+    manifest = CollectorManifest(
+        "builtin.vcenter.host_top_vms",
+        "Host contention and top VMs",
+        "1.0.0",
+        data_kinds=frozenset({"metric"}),
+        metric_definitions=vm_perf.METRIC_DEFINITIONS,
+        description=(
+            "ESXi ホストの CPU Ready・メモリ状態・ディスク最大遅延を取得し、"
+            "高負荷のホストでは CPU 待ち・メモリ圧迫・ディスク遅延の大きい VM を記録します。"
+        ),
+    )
+
+    def sample(self, si: Any, context: CollectionContext) -> tuple[MetricSampleInput, ...]:
+        return vm_perf.sample_host_top_vms(si, context.config)
+
+    def sample_mock(self, context: CollectionContext) -> tuple[MetricSampleInput, ...]:
+        return vm_perf.sample_mock_host_top_vms(context.config, vcenter_name=context.target.name)
+
+
 def builtin_collectors() -> tuple[CollectorBase, ...]:
     return (
         EventsCollector(),
@@ -313,4 +335,5 @@ def builtin_collectors() -> tuple[CollectorBase, ...]:
         HostQuickStatsCollector(),
         HostPerformanceCollector(),
         DatastoreCapacityCollector(),
+        HostTopVmCollector(),
     )

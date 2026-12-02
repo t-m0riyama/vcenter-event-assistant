@@ -47,6 +47,10 @@ const collectionErrorMessages = [
     message: `接続できなかったため収集できませんでした。${connectionAdvice}`,
   },
   {
+    types: ['ConfigError'],
+    message: 'コレクタの設定値を確認してください。',
+  },
+  {
     types: ['ValueError'],
     message: '接続の設定に問題がある可能性があります。接続先のホスト名、ポート、プロトコル、許可された接続先などの設定を確認してください。'
       + 'SSH を使う場合は、接続先が選択されているか、ホスト鍵が承認されているか、SSH 鍵が登録されているかも確認してください。',

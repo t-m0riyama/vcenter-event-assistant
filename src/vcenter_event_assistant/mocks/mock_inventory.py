@@ -33,6 +33,16 @@ _VMS = (
     (MOCK_VM_MOID, "vm-mock-web-01"),
     ("vm-mock-02", "vm-mock-app-02"),
     ("vm-mock-03", "vm-mock-db-03"),
+    ("vm-mock-04", "vm-mock-cache-04"),
+    ("vm-mock-05", "vm-mock-worker-05"),
+    ("vm-mock-06", "vm-mock-search-06"),
+    ("vm-mock-07", "vm-mock-queue-07"),
+    ("vm-mock-08", "vm-mock-api-08"),
+    ("vm-mock-09", "vm-mock-monitor-09"),
+    ("vm-mock-10", "vm-mock-batch-10"),
+    ("vm-mock-11", "vm-mock-files-11"),
+    ("vm-mock-12", "vm-mock-backup-12"),
+    ("vm-mock-13", "vm-mock-report-13"),
 )
 _DATASTORES = (
     ("datastore-mock-01", "mock-datastore"),

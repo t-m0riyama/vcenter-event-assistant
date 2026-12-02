@@ -64,6 +64,11 @@ describe('collectionErrorMessage', () => {
       .toBe('SSH 接続先のホスト鍵を検証できませんでした。SSH の接続先と登録したホスト鍵を確認してください。（種類: HostKeyNotVerifiable）')
   })
 
+  it('ConfigError はコレクタの設定値の確認を案内する', () => {
+    expect(collectionErrorMessage('ConfigError: collector execution failed'))
+      .toBe('コレクタの設定値を確認してください。（種類: ConfigError）')
+  })
+
   it('ValueError は接続設定と SSH の接続先・ホスト鍵・鍵の確認を案内する', () => {
     expect(collectionErrorMessage('ValueError: collector execution failed'))
       .toBe('接続の設定に問題がある可能性があります。接続先のホスト名、ポート、プロトコル、許可された接続先などの設定を確認してください。SSH を使う場合は、接続先が選択されているか、ホスト鍵が承認されているか、SSH 鍵が登録されているかも確認してください。（種類: ValueError）')

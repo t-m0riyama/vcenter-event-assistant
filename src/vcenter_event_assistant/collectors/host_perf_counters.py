@@ -59,7 +59,7 @@ def _build_metric_key_by_counter_id(perf_manager: vim.PerformanceManager) -> dic
     return out
 
 
-def _realtime_interval_id(perf_manager: vim.PerformanceManager, host: Any) -> int:
+def realtime_interval_id(perf_manager: vim.PerformanceManager, host: Any) -> int:
     try:
         summary = perf_manager.QueryPerfProviderSummary(host)
         if summary is not None and summary.refreshRate and summary.refreshRate > 0:
@@ -76,15 +76,15 @@ def _latest_in_series(series: vim.PerfMetricSeries) -> float:
     return float(vals[-1])
 
 
-def _round_metric_value(metric_key: str, val: float) -> float:
-    if metric_key.endswith("_pct"):
+def round_metric_value(metric_key: str, val: float) -> float:
+    if metric_key.endswith(("_pct", "_ms")):
         return round(val, 2)
     if metric_key.endswith("_kbps") or metric_key.endswith("_total"):
         return round(val, 4)
     return float(val)
 
 
-def _is_aggregate_perf_instance(instance: str) -> bool:
+def is_aggregate_perf_instance(instance: str) -> bool:
     """
     vSphere の集約に相当する instance かどうか。
     空文字、`*`、英字 Total / All（大小無視）を集約とみなす。
@@ -110,10 +110,10 @@ def _drop_aggregate_instances_when_named_exist(by_pair: dict[tuple[int, str], fl
         by_cid.setdefault(cid, set()).add(inst)
     to_drop: list[tuple[int, str]] = []
     for cid, insts in by_cid.items():
-        non_agg = [i for i in insts if not _is_aggregate_perf_instance(i)]
+        non_agg = [i for i in insts if not is_aggregate_perf_instance(i)]
         if len(insts) >= 2 and len(non_agg) >= 1:
             for i in insts:
-                if _is_aggregate_perf_instance(i):
+                if is_aggregate_perf_instance(i):
                     to_drop.append((cid, i))
     for key in to_drop:
         by_pair.pop(key, None)
@@ -156,7 +156,7 @@ def parse_perf_query_result_rows(
         mk = counter_id_to_metric_key.get(cid)
         if not mk:
             continue
-        val = _round_metric_value(mk, float(raw_val))
+        val = round_metric_value(mk, float(raw_val))
         if inst == "":
             emoid = entity_moid
             ename = entity_name
@@ -193,7 +193,7 @@ def collect_host_perf_metric_rows(si: Any, host: Any) -> list[dict[str, Any]]:
             logger.warning("no host perf counter mappings resolved for host=%s", name)
             return []
 
-        interval_id = _realtime_interval_id(perf_manager, host)
+        interval_id = realtime_interval_id(perf_manager, host)
         available = perf_manager.QueryAvailablePerfMetric(host, intervalId=interval_id)
         wanted_ids = set(counter_id_to_metric_key.keys())
         metric_ids: list[vim.PerfMetricId] = []

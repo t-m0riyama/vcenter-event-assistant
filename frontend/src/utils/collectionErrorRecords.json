@@ -39,6 +39,7 @@
     "ConnectionResetError: collector execution failed",
     "TimeoutError: collector execution failed",
     "OSError: collector execution failed",
+    "ConfigError: collector execution failed",
     "ValueError: collector execution failed",
     "AttributeError: collector execution failed",
     "TypeError: collector execution failed",

@@ -162,11 +162,17 @@ def fetch_mock_tasks_blocking(since: datetime | None) -> list[dict[str, Any]]:
     return rows
 
 
+def mock_host_usage_percentages(now: datetime) -> tuple[float, float]:
+    wobble = (int(now.timestamp()) // 60) % 20
+    return float(35 + wobble), float(48 + wobble // 2)
+
+
 def sample_mock_hosts_blocking() -> list[dict[str, Any]]:
     """ホスト／Datastore の合成メトリクス行を返す。"""
     now = datetime.now(timezone.utc)
     # 分単位でわずかに変動させてグラフに動きを出す
     wobble = (int(now.timestamp()) // 60) % 20
+    cpu_pct, mem_pct = mock_host_usage_percentages(now)
     ds_moid = "datastore-mock-01"
     return [
         {
@@ -175,7 +181,7 @@ def sample_mock_hosts_blocking() -> list[dict[str, Any]]:
             "entity_moid": MOCK_HOST_MOID,
             "entity_name": "esxi-mock-01",
             "metric_key": "host.cpu.usage_pct",
-            "value": float(35 + wobble),
+            "value": cpu_pct,
         },
         {
             "sampled_at": now,
@@ -183,7 +189,7 @@ def sample_mock_hosts_blocking() -> list[dict[str, Any]]:
             "entity_moid": MOCK_HOST_MOID,
             "entity_name": "esxi-mock-01",
             "metric_key": "host.mem.usage_pct",
-            "value": float(48 + wobble // 2),
+            "value": mem_pct,
         },
         {
             "sampled_at": now,
