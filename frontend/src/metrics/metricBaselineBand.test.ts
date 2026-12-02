@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { MetricChartRowHost, MetricChartSeriesLine } from './buildMetricsChartModel'
 import {
   fallbackBaselineTarget,
+  nextRememberedBaselineTarget,
   mergeBaselineIntoRows,
   needsSingleSeriesForBaseline,
   pickBaselineTarget,
@@ -33,6 +34,22 @@ describe('fallbackBaselineTarget', () => {
     expect(fallbackBaselineTarget(base({ chartModel: empty, vcenterId: 'vc2' }), remembered)).toBeNull()
     expect(fallbackBaselineTarget(base({ chartModel: empty, metricKey: 'host.mem.usage_pct' }), remembered)).toBeNull()
     expect(fallbackBaselineTarget(base({ chartModel: empty }), null)).toBeNull()
+  })
+})
+
+describe('nextRememberedBaselineTarget', () => {
+  const x = { vcenterId: 'vc1', moid: 'host-1', name: 'h1' }
+  const key = 'host.cpu_usage_pct'
+  it('選んだ対象を覚え、同じなら同じオブジェクトを返す。名前が変われば覚え直す', () => {
+    const r = nextRememberedBaselineTarget(null, x, key, true)
+    expect(r).toEqual({ metricKey: key, target: x })
+    expect(nextRememberedBaselineTarget(r, { ...x }, key, true)).toBe(r)
+    expect(nextRememberedBaselineTarget(r, { ...x, name: 'h1-new' }, key, true)?.target.name).toBe('h1-new')
+  })
+  it('系列があるのに選ばれていなければ忘れ、系列が無ければ残す', () => {
+    const r = { metricKey: key, target: x }
+    expect(nextRememberedBaselineTarget(r, null, key, true)).toBeNull()
+    expect(nextRememberedBaselineTarget(r, null, key, false)).toBe(r)
   })
 })
 
@@ -155,6 +172,15 @@ describe('mergeBaselineIntoRows', () => {
       [h('2026-01-01T03:00:00Z'), [5, 6]],
       [h('2026-01-01T04:00:00Z'), [5, 6]],
     ])
+  })
+
+  it('抜けた時間帯の先頭に生データの行があれば、その行には帯を付けず 1 ms 前で帯を終える', () => {
+    const rows: MetricChartRowHost[] = [{ tMs: h('2026-01-01T02:00:00Z'), evCount: 0, m_a: 9 }]
+    const out = mergeBaselineIntoRows(
+      rows, [pt('2026-01-01T01:00:00Z', 1, 2), pt('2026-01-01T03:00:00Z', 5, 6)], range, h('2026-01-02T00:00:00Z'),
+    )
+    expect(out.find((r) => r.tMs === h('2026-01-01T02:00:00Z'))?.baselineBand).toBeUndefined()
+    expect(out.find((r) => r.tMs === h('2026-01-01T02:00:00Z') - 1)?.baselineBand).toEqual([1, 2])
   })
 
   it('今より先の時間帯の帯は描かない', () => {

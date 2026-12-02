@@ -47,6 +47,25 @@ export function pickBaselineTarget(input: TargetInput): BaselineTarget | null {
 }
 
 /**
+ * 覚えておく対象を更新する。1 系列だけ表示していればそれを覚え、系列があるのに選ばれていなければ忘れる
+ * （複数の系列を見たあとで古い期間へ移ったときに、前に選んだ別の対象の帯を出さない）。系列が無ければそのまま。
+ * 変わらないときは同じオブジェクトを返す。
+ */
+export function nextRememberedBaselineTarget(
+  remembered: RememberedBaselineTarget | null,
+  picked: BaselineTarget | null,
+  metricKey: string,
+  hasSeries: boolean,
+): RememberedBaselineTarget | null {
+  if (picked) {
+    const same = remembered?.metricKey === metricKey && remembered.target.vcenterId === picked.vcenterId &&
+      remembered.target.moid === picked.moid && remembered.target.name === picked.name
+    return same ? remembered : { metricKey, target: picked }
+  }
+  return hasSeries ? null : remembered
+}
+
+/**
  * 期間が生データの保持より古く系列が 1 つも無いときは、同じ vCenter・指標で最後に 1 系列だけ表示した対象の帯を出す。
  * 系列があるとき（どれを表示するかは利用者が選べる）は使わない。
  */
@@ -143,7 +162,9 @@ export function mergeBaselineIntoRows(
     const next = shown[i + 1]
     if (next && next.start === start + HOUR_MS) return
     const closeT = Math.min(start + HOUR_MS, limit)
-    out.set(closeT, { ...(out.get(closeT) ?? { tMs: closeT, evCount: null }), baselineBand: [band.low, band.high], baselineMedian: band.median })
+    // ちょうど次の正時に生データの行があれば、その行（次の時間帯）には帯を付けず、1 ms 前に終わりの行を置く。
+    const endT = out.has(closeT) && closeT > start ? closeT - 1 : closeT
+    out.set(endT, { ...(out.get(endT) ?? { tMs: endT, evCount: null }), baselineBand: [band.low, band.high], baselineMedian: band.median })
     if (next && !out.has(closeT + 1)) out.set(closeT + 1, { tMs: closeT + 1, evCount: null, baselineBand: null, baselineMedian: null })
   })
   return [...out.values()].sort((a, b) => a.tMs - b.tMs)

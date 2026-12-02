@@ -7,6 +7,7 @@ import {
   fallbackBaselineTarget,
   mergeBaselineIntoRows,
   needsSingleSeriesForBaseline,
+  nextRememberedBaselineTarget,
   pickBaselineTarget,
   resolveBaselineRange,
   type RememberedBaselineTarget,
@@ -184,14 +185,10 @@ export function useMetricsPanelController(
   )
   const pickedBaselineTarget = useMemo(() => pickBaselineTarget(baselineInput), [baselineInput])
   const [rememberedBaselineTarget, setRememberedBaselineTarget] = useState<RememberedBaselineTarget | null>(null)
-  if (
-    pickedBaselineTarget &&
-    (rememberedBaselineTarget?.metricKey !== metricKey ||
-      rememberedBaselineTarget.target.vcenterId !== pickedBaselineTarget.vcenterId ||
-      rememberedBaselineTarget.target.moid !== pickedBaselineTarget.moid)
-  ) {
-    setRememberedBaselineTarget({ metricKey, target: pickedBaselineTarget })
-  }
+  const nextRemembered = nextRememberedBaselineTarget(
+    rememberedBaselineTarget, pickedBaselineTarget, metricKey, chart.chartModel.metricSeries.length > 0,
+  )
+  if (nextRemembered !== rememberedBaselineTarget) setRememberedBaselineTarget(nextRemembered)
   const fallbackTarget = useMemo(
     () => fallbackBaselineTarget(baselineInput, rememberedBaselineTarget),
     [baselineInput, rememberedBaselineTarget],
