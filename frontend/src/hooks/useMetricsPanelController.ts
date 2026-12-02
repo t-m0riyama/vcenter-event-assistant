@@ -4,10 +4,12 @@ import { formatChartAxisTick, formatChartTooltipLabel, parseApiUtcInstantMs } fr
 import { resolveMetricsGraphRange } from '../datetime/graphRange'
 import { useTimeZone } from '../datetime/useTimeZone'
 import {
+  fallbackBaselineTarget,
   mergeBaselineIntoRows,
   needsSingleSeriesForBaseline,
   pickBaselineTarget,
   resolveBaselineRange,
+  type RememberedBaselineTarget,
 } from '../metrics/metricBaselineBand'
 import { asArray } from '../utils/asArray'
 import { useGraphRangeState } from './useGraphRangeState'
@@ -180,7 +182,21 @@ export function useMetricsPanelController(
     }),
     [chart.chartModel, metricKey, vcenterId, chart.hiddenSeriesDataKeys],
   )
-  const baselineTarget = useMemo(() => pickBaselineTarget(baselineInput), [baselineInput])
+  const pickedBaselineTarget = useMemo(() => pickBaselineTarget(baselineInput), [baselineInput])
+  const [rememberedBaselineTarget, setRememberedBaselineTarget] = useState<RememberedBaselineTarget | null>(null)
+  if (
+    pickedBaselineTarget &&
+    (rememberedBaselineTarget?.metricKey !== metricKey ||
+      rememberedBaselineTarget.target.vcenterId !== pickedBaselineTarget.vcenterId ||
+      rememberedBaselineTarget.target.moid !== pickedBaselineTarget.moid)
+  ) {
+    setRememberedBaselineTarget({ metricKey, target: pickedBaselineTarget })
+  }
+  const fallbackTarget = useMemo(
+    () => fallbackBaselineTarget(baselineInput, rememberedBaselineTarget),
+    [baselineInput, rememberedBaselineTarget],
+  )
+  const baselineTarget = pickedBaselineTarget ?? fallbackTarget
   const baselineSingleSeriesHint = useMemo(
     () => needsSingleSeriesForBaseline(baselineInput),
     [baselineInput],
@@ -294,6 +310,8 @@ export function useMetricsPanelController(
     formatTooltipLabel,
     baselineBand,
     baselineSingleSeriesHint,
+    /** 生データが無く、最後に表示した対象の帯だけを出しているときの対象名。 */
+    baselineFallbackName: baselineBand && !pickedBaselineTarget && fallbackTarget ? (fallbackTarget.name ?? fallbackTarget.moid) : null,
     ...metricsExport,
   }
 }

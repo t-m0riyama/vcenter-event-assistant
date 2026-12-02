@@ -12,7 +12,10 @@ const HOUR_MS = 3_600_000
 /** API が受け付ける最大の期間。 */
 export const BASELINE_MAX_SPAN_MS = 31 * 86_400_000
 
-export type BaselineTarget = { vcenterId: string; moid: string }
+export type BaselineTarget = { vcenterId: string; moid: string; /** 凡例の対象名 */ name?: string }
+
+/** 最後に 1 系列だけ表示した対象（vCenter と指標ごと）。生データの無い期間で帯を出すのに使う。 */
+export type RememberedBaselineTarget = { metricKey: string; target: BaselineTarget }
 
 type TargetInput = {
   chartModel: Pick<BuildMetricsChartModelResult, 'mode'> & { metricSeries: MetricChartSeriesLine[] }
@@ -38,9 +41,22 @@ export function pickBaselineTarget(input: TargetInput): BaselineTarget | null {
   if (!isHostBandContext(input)) return null
   const visible = visibleSeries(input)
   if (visible.length !== 1) return null
-  const { vcenterId, moid } = visible[0]
+  const { vcenterId, moid, legendName } = visible[0]
   if (!vcenterId || !moid) return null
-  return { vcenterId, moid }
+  return { vcenterId, moid, name: legendName }
+}
+
+/**
+ * 期間が生データの保持より古く系列が 1 つも無いときは、同じ vCenter・指標で最後に 1 系列だけ表示した対象の帯を出す。
+ * 系列があるとき（どれを表示するかは利用者が選べる）は使わない。
+ */
+export function fallbackBaselineTarget(
+  input: TargetInput,
+  remembered: RememberedBaselineTarget | null,
+): BaselineTarget | null {
+  if (!isHostBandContext(input) || input.chartModel.metricSeries.length > 0 || !remembered) return null
+  if (remembered.metricKey !== input.metricKey || remembered.target.vcenterId !== input.vcenterId) return null
+  return remembered.target
 }
 
 /** 帯は出せるが、表示中の系列が複数あるため出ていない状況か（案内文用）。 */
@@ -121,13 +137,14 @@ export function mergeBaselineIntoRows(
     const t = Math.max(start, range.fromMs)
     if (!out.has(t)) out.set(t, withBand(t, { tMs: t, evCount: null }))
   }
-  const lastShown = shown.at(-1)
-  if (lastShown) {
-    const { start: last, band: lastBand } = lastShown
-    const closeT = Math.min(last + HOUR_MS, limit)
-    if (!out.has(closeT)) {
-      out.set(closeT, { tMs: closeT, evCount: null, baselineBand: [lastBand.low, lastBand.high], baselineMedian: lastBand.median })
-    }
-  }
+  // 帯の続く区間の終わりごとに、その時間帯の終わりの行を足す。次の帯が離れていれば（使える週が足りない
+  // 時間帯を挟むとき）、直後に帯の無い行を置いて、前の帯が空いた時間帯へ延びないようにする。
+  shown.forEach(({ start, band }, i) => {
+    const next = shown[i + 1]
+    if (next && next.start === start + HOUR_MS) return
+    const closeT = Math.min(start + HOUR_MS, limit)
+    out.set(closeT, { ...(out.get(closeT) ?? { tMs: closeT, evCount: null }), baselineBand: [band.low, band.high], baselineMedian: band.median })
+    if (next && !out.has(closeT + 1)) out.set(closeT + 1, { tMs: closeT + 1, evCount: null, baselineBand: null, baselineMedian: null })
+  })
   return [...out.values()].sort((a, b) => a.tMs - b.tMs)
 }

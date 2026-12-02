@@ -75,6 +75,7 @@ export function MetricsPanel({
     chartGuidelineLabel,
     baselineBand,
     baselineSingleSeriesHint,
+    baselineFallbackName,
   } = controller
 
   const {
@@ -194,6 +195,7 @@ export function MetricsPanel({
       {baselineBand && (
         <p className="hint">
           灰色の帯は直近 {baselineBand.weeks} 週の同じ曜日・同じ時間帯の範囲（最小〜最大）、点線は中央値です。
+          {baselineFallbackName && `この期間には生データが無いため、最後に表示した ${baselineFallbackName} の帯だけを出しています。`}
         </p>
       )}
       {!baselineBand && baselineSingleSeriesHint && (

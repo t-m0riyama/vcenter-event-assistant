@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { MetricChartRowHost, MetricChartSeriesLine } from './buildMetricsChartModel'
 import {
+  fallbackBaselineTarget,
   mergeBaselineIntoRows,
   needsSingleSeriesForBaseline,
   pickBaselineTarget,
@@ -23,15 +24,27 @@ const base = (over: Partial<Parameters<typeof pickBaselineTarget>[0]> = {}) => (
   ...over,
 })
 
+describe('fallbackBaselineTarget', () => {
+  const remembered = { metricKey: 'host.cpu_usage_pct', target: { vcenterId: 'vc1', moid: 'host-1', name: 'h1' } }
+  const empty = { mode: 'host' as const, metricSeries: [] }
+  it('系列が無いときだけ、同じ vCenter・指標で覚えた対象を返す', () => {
+    expect(fallbackBaselineTarget(base({ chartModel: empty }), remembered)).toEqual(remembered.target)
+    expect(fallbackBaselineTarget(base(), remembered)).toBeNull()
+    expect(fallbackBaselineTarget(base({ chartModel: empty, vcenterId: 'vc2' }), remembered)).toBeNull()
+    expect(fallbackBaselineTarget(base({ chartModel: empty, metricKey: 'host.mem.usage_pct' }), remembered)).toBeNull()
+    expect(fallbackBaselineTarget(base({ chartModel: empty }), null)).toBeNull()
+  })
+})
+
 describe('pickBaselineTarget', () => {
   it('host.* ・vCenter 単独・系列 1 つなら対象を返す', () => {
-    expect(pickBaselineTarget(base())).toEqual({ vcenterId: 'vc1', moid: 'host-0' })
+    expect(pickBaselineTarget(base())).toEqual({ vcenterId: 'vc1', moid: 'host-0', name: 'h0' })
   })
   it('凡例で他を隠して 1 つだけ表示なら対象を返す', () => {
     const t = pickBaselineTarget(
       base({ chartModel: { mode: 'host', metricSeries: series(3) }, hiddenSeriesDataKeys: new Set(['m_h0', 'm_h2']) }),
     )
-    expect(t).toEqual({ vcenterId: 'vc1', moid: 'host-1' })
+    expect(t).toEqual({ vcenterId: 'vc1', moid: 'host-1', name: 'h1' })
   })
   it('複数表示・全て非表示・vCenter 全て・host 以外・single モードは null', () => {
     const three = { mode: 'host' as const, metricSeries: series(3) }
@@ -129,6 +142,19 @@ describe('mergeBaselineIntoRows', () => {
     expect(out.find((r) => r.tMs === h('2026-01-01T01:20:00Z'))?.baselineBand).toEqual([1, 3])
     expect(out.find((r) => r.tMs === h('2026-01-01T01:40:00Z'))?.baselineBand).toEqual([7, 9])
     expect(out.find((r) => r.tMs === h('2026-01-01T01:30:00Z'))?.evCount).toBeNull()
+  })
+
+  it('使える週が足りず抜けた時間帯には、前の帯を延ばさない', () => {
+    const out = mergeBaselineIntoRows(
+      [], [pt('2026-01-01T01:00:00Z', 1, 2), pt('2026-01-01T03:00:00Z', 5, 6)], range, h('2026-01-02T00:00:00Z'),
+    )
+    expect(out.map((r) => [r.tMs, r.baselineBand ?? null])).toEqual([
+      [h('2026-01-01T01:00:00Z'), [1, 2]],
+      [h('2026-01-01T02:00:00Z'), [1, 2]], // 01:00 の帯の終わり
+      [h('2026-01-01T02:00:00Z') + 1, null], // 切れ目
+      [h('2026-01-01T03:00:00Z'), [5, 6]],
+      [h('2026-01-01T04:00:00Z'), [5, 6]],
+    ])
   })
 
   it('今より先の時間帯の帯は描かない', () => {
