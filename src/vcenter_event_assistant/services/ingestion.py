@@ -38,6 +38,8 @@ from vcenter_event_assistant.mocks.mock_collectors import (
 )
 from vcenter_event_assistant.plugins.builtin import EventsCollector, _event
 from vcenter_event_assistant.rules.notable import clamp_notable_total, score_event
+from vcenter_event_assistant.auth.timeutil import as_utc
+from vcenter_event_assistant.services.baseline.dirty import DirtyKey, dirty_keys, mark_dirty_hours, upsert_dirty_hours
 from vcenter_event_assistant.services.event_scores import load_event_score_delta_map
 from vcenter_event_assistant.settings import Settings
 
@@ -115,8 +117,15 @@ async def persist_events(
     vcenter_id: UUID,
     collector_id: str,
     events: Iterable[EventInput],
+    *,
+    settings: Settings,
+    dirty: set[DirtyKey] | None = None,
 ) -> int:
-    """イベントを 1 行ずつ入れ、新規イベントの対象だけをまとめて保存する。"""
+    """イベントを 1 行ずつ入れ、新規イベントの対象だけをまとめて保存する。
+
+    入れた行の時間帯には、同じトランザクションで平常時との比較の数え直しの印を付ける。
+    ``dirty`` を渡したときは、印を付けずにキーをそこへ足す（呼び出し側がほかの印とまとめて付ける）。
+    """
     deltas = await load_event_score_delta_map(session)
     insert = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
     insert_event = insert(EventRecord).on_conflict_do_nothing(
@@ -124,6 +133,7 @@ async def persist_events(
     ).returning(EventRecord.id)
 
     inserted = 0
+    inserted_at: list[datetime] = []
     entity_rows: list[dict[str, Any]] = []
     for event in events:
         notable = score_event(
@@ -135,7 +145,8 @@ async def persist_events(
         event_id = await session.scalar(insert_event.values(
             collector_id=collector_id,
             vcenter_id=vcenter_id,
-            occurred_at=event.occurred_at,
+            # SQLite は時刻を UTC に直さずに書くので、印の時間帯と行の位置がずれないよう UTC に揃える。
+            occurred_at=as_utc(event.occurred_at),
             event_type=event.event_type,
             message=event.message,
             severity=event.severity,
@@ -151,6 +162,7 @@ async def persist_events(
         if event_id is None:
             continue
         inserted += 1
+        inserted_at.append(event.occurred_at)
         entity_rows.extend({
             "event_id": event_id,
             "vcenter_id": vcenter_id,
@@ -166,6 +178,11 @@ async def persist_events(
         # 1 行分の文を executemany で実行し、SQLite のバインド変数上限を避ける。
         stmt = insert(EventEntity.__table__).on_conflict_do_nothing()
         await session.execute(stmt, entity_rows)
+    keys = dirty_keys(settings, vcenter_id, "event", inserted_at)
+    if dirty is None:
+        await upsert_dirty_hours(session, keys)
+    else:
+        dirty |= keys
     return inserted
 
 
@@ -208,6 +225,7 @@ async def ingest_events_for_vcenter(
 
     inserted = await persist_events(
         session, vcenter.id, EventsCollector.manifest.id, (_event(row) for row in normalized),
+        settings=settings,
     ) if normalized else 0
 
     if row is None:
@@ -243,13 +261,14 @@ async def ingest_metrics_for_vcenter(
         )
 
     inserted = 0
+    inserted_at: list[datetime] = []
     for r in rows:
         result = await _insert_on_conflict_do_nothing(
             session,
             MetricSample,
             {
                 "vcenter_id": vcenter.id,
-                "sampled_at": r["sampled_at"],
+                "sampled_at": as_utc(r["sampled_at"]),
                 "entity_type": r["entity_type"],
                 "entity_moid": r["entity_moid"],
                 "entity_name": r["entity_name"],
@@ -258,7 +277,10 @@ async def ingest_metrics_for_vcenter(
             },
             index_elements=["vcenter_id", "sampled_at", "entity_moid", "metric_key"],
         )
-        inserted += result.rowcount or 0
+        if result.rowcount:
+            inserted += result.rowcount
+            inserted_at.append(r["sampled_at"])
+    await mark_dirty_hours(session, settings, vcenter.id, "metric", inserted_at)
     return inserted
 
 

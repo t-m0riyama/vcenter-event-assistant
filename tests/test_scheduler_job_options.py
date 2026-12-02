@@ -209,3 +209,18 @@ async def test_alarm_polling_is_independent_of_inventory(alarms: bool, tasks: bo
             assert job is None
     finally:
         scheduler.shutdown(wait=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("baseline_enabled", "registered"), [(True, True), (False, False)])
+async def test_setup_scheduler_registers_baseline_rollup_only_when_enabled(baseline_enabled, registered) -> None:
+    app = MagicMock()
+    scheduler = setup_scheduler(app, Settings(scheduler_enabled=True, baseline_enabled=baseline_enabled))
+    try:
+        job = scheduler.get_job("baseline_rollup")
+        assert (job is not None) is registered
+        if job is not None:
+            assert job.misfire_grace_time == 300
+            assert job.next_run_time is not None
+    finally:
+        scheduler.shutdown(wait=False)

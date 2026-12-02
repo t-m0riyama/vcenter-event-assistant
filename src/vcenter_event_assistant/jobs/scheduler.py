@@ -21,6 +21,11 @@ from vcenter_event_assistant.auth.timeutil import utcnow
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.alarms import ALARM_INTERVAL_SECONDS, AlarmPoller
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
+from vcenter_event_assistant.services.baseline.rollup import (
+    ROLLUP_INTERVAL_SECONDS,
+    purge_old_baseline,
+    rollup_hourly,
+)
 from vcenter_event_assistant.services.alerting.notification_outbox import deliver_notifications
 from vcenter_event_assistant.services.digest.digest_run import run_digest_once
 from vcenter_event_assistant.services.digest.digest_timezone import (
@@ -153,6 +158,9 @@ async def purge_retention(settings: Settings) -> None:
             n_al = await purge_old_alarm_intervals(session, settings=settings)
             if n_al:
                 logger.info("purged old alarm intervals count=%s", n_al)
+            n_bl = await purge_old_baseline(session, settings=settings)
+            if n_bl:
+                logger.info("purged old baseline rollups count=%s", n_bl)
             n_dg = await purge_old_digest_records(session, settings=settings)
             if n_dg:
                 logger.info("purged old digest records count=%s", n_dg)
@@ -357,6 +365,16 @@ def setup_scheduler(app: "FastAPI", settings: Settings, *, registry=None) -> Asy
             seconds=ALARM_INTERVAL_SECONDS,
             next_run_time=utcnow(),
             **_job_options_for_interval(ALARM_INTERVAL_SECONDS),
+        )
+    if settings.scheduler_enabled and settings.baseline_enabled:
+        scheduler.add_job(
+            rollup_hourly,
+            "interval",
+            id="baseline_rollup",
+            seconds=ROLLUP_INTERVAL_SECONDS,
+            next_run_time=utcnow(),
+            kwargs={"settings": settings},
+            **_job_options_for_interval(ROLLUP_INTERVAL_SECONDS),
         )
     scheduler.add_job(
         evaluate_alerts,

@@ -34,4 +34,6 @@ async def get_app_config(
         chat_attachment_max_text_chars=settings.chat_attachment_max_text_chars,
         mock_mode=settings.mock_mode,
         diagnostics_enabled=settings.diagnostics_enabled,
+        baseline_enabled=settings.baseline_enabled,
+        baseline_weeks=settings.baseline_weeks,
     )

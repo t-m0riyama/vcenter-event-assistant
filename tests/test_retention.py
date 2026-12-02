@@ -43,6 +43,8 @@ async def test_get_app_config(client: AsyncClient) -> None:
     assert data["event_retention_days"] == 7
     assert data["metric_retention_days"] == 7
     assert data["perf_sample_interval_seconds"] == 300
+    assert data["baseline_enabled"] is True
+    assert data["baseline_weeks"] == 4
 
 
 @pytest.mark.asyncio
