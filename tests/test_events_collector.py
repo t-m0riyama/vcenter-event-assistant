@@ -6,7 +6,7 @@ import logging
 import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 from pyVmomi import vim
@@ -334,7 +334,8 @@ def test_fetch_events_blocking_warns_when_max_pages_reached(
         max_pages=2,
     )
 
-    assert mock_collector.ReadNextEvents.call_count == 2
+    # 上限の 2 ページの後に、読み残しがあるかを 1 件だけ読んで確かめる。
+    assert mock_collector.ReadNextEvents.call_args_list == [call(500), call(500), call(1)]
     assert any(
         "event fetch hit max_pages=2" in r.message and "host=vc.example" in r.message
         for r in caplog.records

@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from vcenter_event_assistant_plugin_api import (
+    CollectedRange,
     CollectionBatch,
     CollectionContext,
     CollectorManifest,
@@ -26,6 +27,7 @@ from vcenter_event_assistant_plugin_api import (
 from vcenter_event_assistant_plugin_api.collector import (
     CollectorBase,
     EventCollector,
+    FetchedEvents,
     MetricCollector,
 )
 from vcenter_event_assistant_plugin_api.cursors import TimestampCursor
@@ -376,6 +378,147 @@ async def test_fetch_must_be_implemented() -> None:
 
     with pytest.raises(NotImplementedError, match="must implement fetch"):
         await Unimplemented().collect(make_context())
+
+
+# --- EventCollector の取りきった範囲 ----------------------------------------
+
+_CAPTURED = datetime(2026, 3, 1, 12, 0, tzinfo=timezone.utc)
+_PREVIOUS = "2026-03-01T11:58:00+00:00"
+_SINCE = datetime(2026, 3, 1, 11, 57, 59, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def captured(monkeypatch: pytest.MonkeyPatch) -> datetime:
+    """取得の前に取る時刻を固定する。"""
+    monkeypatch.setattr("vcenter_event_assistant_plugin_api.collector.now_utc", lambda: _CAPTURED)
+    return _CAPTURED
+
+
+class ClaimingEvents(Events):
+    id = "example.events.claiming"
+    claims_event_range = True
+
+
+async def test_the_range_is_not_claimed_by_default(captured: datetime) -> None:
+    """外部プラグインは作者が選ばない限り範囲を主張しない（失敗を空で返すプラグインがある）。"""
+    batch = await Events().collect(make_context(previous_cursor=_PREVIOUS))
+    assert batch.event_range is None
+
+
+async def test_a_claiming_collector_covers_from_since_to_the_capture_time(captured: datetime) -> None:
+    batch = await ClaimingEvents().collect(make_context(previous_cursor=_PREVIOUS))
+    assert batch.event_range == CollectedRange(_SINCE, captured)
+
+
+async def test_an_event_newer_than_the_capture_time_extends_the_range(captured: datetime) -> None:
+    """取得中に起きたイベントでカーソルが進んでも、次の回の始まりと範囲が途切れない。"""
+    late = captured + timedelta(seconds=3)
+    collector = ClaimingEvents()
+    collector.rows = (_event(late),)
+
+    batch = await collector.collect(make_context(previous_cursor=_PREVIOUS))
+
+    assert batch.event_range == CollectedRange(_SINCE, late)
+    assert batch.next_cursor == late.isoformat()
+
+
+async def test_no_range_without_a_window_start(captured: datetime) -> None:
+    """カーソルが無く ``default_lookback`` も無ければ、取得側の範囲が分からない。"""
+    batch = await ClaimingEvents().collect(make_context())
+    assert batch.event_range is None
+
+
+async def test_the_default_lookback_gives_the_first_run_a_range(captured: datetime) -> None:
+    class Lookback(ClaimingEvents):
+        id = "example.events.lookback"
+        cursor = TimestampCursor(default_lookback=timedelta(days=1))
+
+    collector = Lookback()
+    batch = await collector.collect(make_context())
+
+    assert collector.seen_since == captured - timedelta(days=1)
+    assert batch.event_range == CollectedRange(captured - timedelta(days=1), captured)
+
+
+async def test_an_empty_first_run_moves_the_cursor_to_the_capture_time(captured: datetime) -> None:
+    """取得の後の時刻にすると、取得の終わりからその時刻までのイベントを飛ばす。"""
+    batch = await Events().collect(make_context())
+    assert batch.next_cursor == captured.isoformat()
+
+
+class Truncating(ClaimingEvents):
+    id = "example.events.truncating"
+    covered_until: datetime | None = None
+
+    def fetch_window(self, si, context, *, since):
+        return FetchedEvents(tuple(self.rows), complete=False, covered_until=self.covered_until)
+
+
+async def test_a_truncated_run_claims_up_to_covered_until(captured: datetime) -> None:
+    newest = datetime(2026, 3, 1, 11, 59, tzinfo=timezone.utc)
+    collector = Truncating()
+    collector.rows = (_event(newest),)
+    collector.covered_until = newest
+
+    batch = await collector.collect(make_context(previous_cursor=_PREVIOUS))
+
+    assert batch.event_range == CollectedRange(_SINCE, newest)
+    assert batch.next_cursor == newest.isoformat()
+
+
+async def test_a_truncated_run_without_covered_until_claims_nothing(captured: datetime) -> None:
+    newest = datetime(2026, 3, 1, 11, 59, tzinfo=timezone.utc)
+    collector = Truncating()
+    collector.rows = (_event(newest),)
+
+    batch = await collector.collect(make_context(previous_cursor=_PREVIOUS))
+
+    assert batch.event_range is None
+    assert batch.next_cursor == newest.isoformat(), "範囲を主張しなくてもカーソルは進む"
+
+
+async def test_covered_until_at_or_before_since_claims_nothing(captured: datetime) -> None:
+    collector = Truncating()
+    collector.covered_until = _SINCE
+
+    batch = await collector.collect(make_context(previous_cursor=_PREVIOUS))
+
+    assert batch.event_range is None
+
+
+async def test_a_generator_from_fetch_window_is_materialized(captured: datetime) -> None:
+    class Lazy(ClaimingEvents):
+        id = "example.events.lazy"
+
+        def fetch_window(self, si, context, *, since):
+            return FetchedEvents(
+                (event for event in (_event(datetime(2026, 3, 1, 11, 59, tzinfo=timezone.utc)),))  # type: ignore[arg-type]
+            )
+
+    batch = await Lazy().collect(make_context(previous_cursor=_PREVIOUS))
+
+    assert isinstance(batch.events, tuple)
+    assert len(batch.events) == 1
+
+
+async def test_a_naive_cursor_claims_nothing(captured: datetime) -> None:
+    """古いカーソルにタイムゾーンが無いと、範囲の始まりを比べられない。"""
+    batch = await ClaimingEvents().collect(make_context(previous_cursor="2026-03-01T11:58:00"))
+    assert batch.event_range is None
+
+
+async def test_a_naive_event_time_claims_nothing(captured: datetime) -> None:
+    collector = ClaimingEvents()
+    collector.rows = (_event(datetime(2026, 3, 1, 11, 59)),)
+
+    batch = await collector.collect(make_context(previous_cursor=_PREVIOUS))
+
+    assert batch.event_range is None
+
+
+async def test_mock_mode_claims_the_range_too(captured: datetime) -> None:
+    batch = await ClaimingEvents().collect(make_context(previous_cursor=_PREVIOUS, mock_mode=True))
+    assert batch.event_range == CollectedRange(_SINCE, captured)
 
 
 class TestSubclassingAConcreteCollector:

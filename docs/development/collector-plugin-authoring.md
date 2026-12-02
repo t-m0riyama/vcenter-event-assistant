@@ -63,7 +63,7 @@ uv build
 | 出すもの | 時系列の数値（CPU 使用率、温度、容量） | 起きた出来事（電源操作、アラーム、監査ログ） |
 | 実装するメソッド | `sample(si, context)` | `fetch(si, context, *, since)` |
 | 一意性の担保 | `(vcenter_id, sampled_at, entity_moid, metric_key)` | `(vcenter_id, collector_id, vmware_key)` |
-| カーソル | 使わない | 基底が管理する（空バッチでも前進する） |
+| カーソル | 使わない | 基底が管理する（空バッチでもカーソルを返す） |
 | 事前宣言 | `metrics = (MetricDefinition(...),)` が必須 | 不要 |
 
 どちらも実装するのは**同期のメソッド 1 つ**だけです。両方を出したい場合は、
@@ -125,9 +125,23 @@ build_collector = TemperatureCollector   # クラス自体が引数なしファ�
 
 イベントを返す場合は `EventCollector` を継承し、`fetch(si, context, *, since)` を実装します。
 `since` は前回のカーソルから 1 秒戻した時刻で（境界のイベントを取りこぼさないため）、
-`None` なら初回です。次のカーソルは基底が組み立て、**空のバッチでも必ず前進します**。
+`None` なら初回です。次のカーソルは基底が組み立て、**空のバッチでも必ず返します**
+（前回のカーソルを保ち、初回は取得の時刻にします）。
 
 `vmware_key` は情報源が持つ**自然キー**を使ってください（詳細は「バッチが拒否される条件」）。
+
+plugin-api 1.8.0 以降では、取りこぼさずに取った時刻の範囲を `CollectionBatch.event_range` で
+アプリへ伝えられます。`EventCollector` では `claims_event_range = True` にすると、基底が
+`since` から取得の時刻までを範囲として付けます（既定は `False` で、範囲を付けません）。
+`True` にしてよいのは、次をすべて満たす `fetch` だけです。
+
+- `since`（含む）から、少なくとも `fetch` が呼ばれた時刻までを読む。「今 − 5 分」までしか読まない、時刻の窓を区切って少しずつ追いつく、といった取得では主張しない。
+- 失敗を握りつぶして空を返さず、例外にする（空の結果は「その範囲に 0 件」と記録される）。
+- 件数の上限で取得を切ることがあるなら、`fetch_window()` を上書きし、切った回は `FetchedEvents(events, complete=False, covered_until=...)` を返す。`covered_until` には、古い順に読めた分の最大時刻（含まない）を渡す。並びが時刻の順とは限らないなら `None` にする。
+
+カーソルの無い初回は `since` が `None` なので範囲が付きません。初回から主張したいなら、
+`cursor = TimestampCursor(default_lookback=...)` で初回の範囲を決めてください。アプリがこの範囲を
+どう使うかは [Issue #443 の計画書](../plans/2026-12-02-event-collection-coverage.md) を参照してください。
 
 既に `manifest = CollectorManifest(...)` と書いているプラグインは、そのまま基底クラスだけを
 使うこともできます。宣言的な書き方へ一度に移行する必要はありません。
@@ -313,7 +327,7 @@ pyVmomi にも依存していません。
 | 素の `asyncio.to_thread` | タイムアウト時にスレッドと vCenter セッションが残る | 基底が `run_blocking()` を使う。自分で書くなら同じものを使う |
 | `view.Destroy()` の呼び忘れ | ビューが vCenter 側に残り続ける | `vmware.container_view()` / `iter_hosts()` を使う。`run_collect()` が検出 |
 | `print()` を使う | **stdout はワーカーのプロトコル専用**なので、混ざると全プラグインの通信が壊れる | `get_plugin_logger()` を使う（出力は stderr） |
-| カーソルを前進させない | 同じ範囲を永久に読み直す | `EventCollector` が空バッチでも前進させる |
+| カーソルを前進させない | 同じ範囲を永久に読み直す | `EventCollector` が空バッチでもカーソルを返す |
 | 取得範囲の開始を戻さない | 境界上のイベントを取りこぼす | `TimestampCursor` が既定で 1 秒戻す |
 | 機密を TOML や DB に置く | 設定ファイルや DB のバックアップに残る | プラグインが所有する環境変数から読む |
 | entry point 名と `manifest.id` の不一致 | `configured plugin is not installed` として `failed` になる | スキャフォールドが一致を保証する |

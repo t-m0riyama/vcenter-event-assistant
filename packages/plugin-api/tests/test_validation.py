@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 
 import pytest
 from vcenter_event_assistant_plugin_api import (
+    CollectedRange,
     CollectionBatch,
     CollectorManifest,
     EventEntityInput,
@@ -26,6 +27,7 @@ from vcenter_event_assistant_plugin_api.validation import (
     check_manifest,
     manifest_error_message,
     raise_for_issues,
+    usable_event_range,
     validate_batch,
     validate_manifest,
 )
@@ -353,3 +355,47 @@ def test_event_entities_with_exactly_one_primary_have_no_warnings() -> None:
         EventEntityInput("host", entity_moid="host-1"),
     )),))
     assert check_batch(manifest, batch) == ()
+
+
+# --- event_range: 誤りは warning にとどめ、範囲だけを捨てる -----------------
+
+_START = datetime(2026, 1, 1, tzinfo=timezone.utc)
+_END = datetime(2026, 1, 1, 0, 5, tzinfo=timezone.utc)
+_EVENTS = _manifest(data_kinds=frozenset({"event"}), metric_definitions=())
+
+
+def test_a_valid_event_range_has_no_issues_and_is_usable() -> None:
+    batch = CollectionBatch(event_range=CollectedRange(_START, _END))
+    assert check_batch(_EVENTS, batch) == ()
+    assert usable_event_range(_EVENTS, batch) == CollectedRange(_START, _END)
+
+
+def test_an_empty_range_is_usable() -> None:
+    """``start == end`` は誤りではない（アプリ側で空の範囲として捨てる）。"""
+    batch = CollectionBatch(event_range=CollectedRange(_START, _START))
+    assert check_batch(_EVENTS, batch) == ()
+
+
+@pytest.mark.parametrize(
+    ("manifest", "event_range", "code"),
+    [
+        (_EVENTS, CollectedRange(_START.replace(tzinfo=None), _END), "naive_event_range"),
+        (_EVENTS, CollectedRange(_START, _END.replace(tzinfo=None)), "naive_event_range"),
+        (_EVENTS, CollectedRange(_END, _START), "inverted_event_range"),
+        (_manifest(), CollectedRange(_START, _END), "undeclared_event_range"),
+        (_EVENTS, CollectedRange("2026-01-01T00:00:00+00:00", _END), "invalid_event_range"),  # type: ignore[arg-type]
+    ],
+)
+def test_a_bad_event_range_is_only_a_warning(manifest, event_range, code) -> None:
+    """範囲のせいでバッチを拒むと、カーソルが保存されずイベントも取り込まれなくなる。"""
+    batch = CollectionBatch(event_range=event_range)
+    issues = check_batch(manifest, batch)
+
+    assert _codes(issues, "warning") == [code]
+    assert _codes(issues, "error") == []
+    validate_batch(manifest, batch)
+    assert usable_event_range(manifest, batch) is None
+
+
+def test_no_event_range_is_not_usable() -> None:
+    assert usable_event_range(_EVENTS, CollectionBatch()) is None

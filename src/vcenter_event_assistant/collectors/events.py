@@ -12,6 +12,7 @@ from vcenter_event_assistant_plugin_api.timeutils import ensure_aware
 from vcenter_event_assistant_plugin_api.vmware import event_entities
 
 from vcenter_event_assistant.collectors.connection import connect_vcenter, disconnect
+from vcenter_event_assistant.collectors.paging import read_pages
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +64,21 @@ def fetch_events_from_connection_blocking(
     host_label: str | None = None,
 ) -> tuple[list[dict[str, Any]], datetime | None]:
     """Collect events using an existing vCenter session."""
+    normalized, _ = fetch_event_window_blocking(si, since=since, max_pages=max_pages, host_label=host_label)
+    return normalized, max((row["occurred_at"] for row in normalized), default=None)
+
+
+def fetch_event_window_blocking(
+    si: Any,
+    *,
+    since: datetime | None,
+    max_pages: int = 100,
+    host_label: str | None = None,
+) -> tuple[list[dict[str, Any]], bool]:
+    """``since`` から今までのイベントと、``max_pages`` で読み残したかを返す。
+
+    読み残したときは古い順に読んだ分だけを返す（:func:`~.paging.read_pages`）。
+    """
     content = si.RetrieveContent()
     em = content.eventManager
     filt = vim.event.EventFilterSpec()
@@ -75,33 +91,19 @@ def fetch_events_from_connection_blocking(
         filt.time.beginTime = end - timedelta(days=1)
 
     collector = em.CreateCollectorForEvents(filt)
-    raw: list[Any] = []
     try:
-        for _ in range(max_pages):
-            page = collector.ReadNextEvents(500)
-            if not page:
-                break
-            raw.extend(page)
-        else:
-            logger.warning(
-                "event fetch hit max_pages=%s (host=%s); more events may remain in vCenter",
-                max_pages,
-                host_label or "unknown",
-            )
+        raw, truncated = read_pages(collector.ReadNextEvents, max_pages)
     finally:
         collector.DestroyCollector()
+    if truncated:
+        logger.warning(
+            "event fetch hit max_pages=%s (host=%s); more events may remain in vCenter",
+            max_pages,
+            host_label or "unknown",
+        )
 
-    normalized: list[dict[str, Any]] = []
-    max_ts: datetime | None = None
-    for e in raw:
-        row = normalize_event(e)
-        if row is None:
-            continue
-        normalized.append(row)
-        ot = row["occurred_at"]
-        if max_ts is None or ot > max_ts:
-            max_ts = ot
-    return normalized, max_ts
+    normalized = [row for e in raw if (row := normalize_event(e)) is not None]
+    return normalized, truncated
 
 
 def _event_type_of(e: Any) -> str:

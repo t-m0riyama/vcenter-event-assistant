@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Callable
 
 from vcenter_event_assistant_plugin_api import (
@@ -15,8 +15,10 @@ from vcenter_event_assistant_plugin_api import (
 from vcenter_event_assistant_plugin_api.collector import (
     CollectorBase,
     EventCollector,
+    FetchedEvents,
     MetricCollector,
 )
+from vcenter_event_assistant_plugin_api.cursors import TimestampCursor
 
 
 def _metric(row: dict[str, Any]) -> MetricSampleInput:
@@ -27,6 +29,28 @@ def _metric(row: dict[str, Any]) -> MetricSampleInput:
         entity_name=row["entity_name"],
         metric_key=row["metric_key"],
         value=float(row["value"]),
+    )
+
+
+# カーソルが無いときは 1 日前から取る（取得関数の既定と同じ）。範囲の始まりが分かるので、
+# 初回から取りこぼさずに取った範囲を主張できる。
+_BUILTIN_EVENT_CURSOR = TimestampCursor(default_lookback=timedelta(days=1))
+
+
+def _fetched(rows: list[dict[str, Any]], truncated: bool, *, ordered_by_time: bool = True) -> FetchedEvents:
+    """読み残した回は、古い順に読めた分の最大時刻（含まない）までを取りきった範囲とする。
+
+    ``ordered_by_time=False``（並びが時刻の順とは限らない情報源）では、読み残した回は主張しない。
+    """
+    events = tuple(_event(row) for row in rows)
+    if not truncated:
+        return FetchedEvents(events)
+    if not ordered_by_time:
+        return FetchedEvents(events, complete=False)
+    return FetchedEvents(
+        events,
+        complete=False,
+        covered_until=max((event.occurred_at for event in events), default=None),
     )
 
 
@@ -49,11 +73,13 @@ def _event(row: dict[str, Any]) -> EventInput:
 class EventsCollector(EventCollector):
     """vCenter のイベント。
 
-    カーソルの decode / 1 秒のオーバーラップ / 空バッチでの前進は基底が行う。
-    ``max_ts`` は基底が返却イベントの ``occurred_at`` の最大から求めるが、
-    ``fetch_events_from_connection_blocking`` が返していた ``max_ts`` も正規化済み行の
-    最大なので、同じ値になる。
+    カーソルの decode / 1 秒のオーバーラップ / 取りきった範囲は基底が行う。収集は
+    :meth:`fetch_window`（``fetch_event_window_blocking``）を通り、``fetch`` は直接呼ぶ
+    利用者のために残している。
     """
+
+    cursor = _BUILTIN_EVENT_CURSOR
+    claims_event_range = True
 
     manifest = CollectorManifest(
         id="builtin.vcenter.events",
@@ -79,6 +105,13 @@ class EventsCollector(EventCollector):
         rows, _ = fetch_events_from_connection_blocking(si, since=since)
         return tuple(_event(row) for row in rows)
 
+    def fetch_window(
+        self, si: Any, context: CollectionContext, *, since: datetime | None
+    ) -> FetchedEvents:
+        from vcenter_event_assistant.collectors.events import fetch_event_window_blocking
+
+        return _fetched(*fetch_event_window_blocking(si, since=since))
+
     def fetch_mock(
         self, context: CollectionContext, *, since: datetime | None
     ) -> tuple[EventInput, ...]:
@@ -92,6 +125,9 @@ class EventsCollector(EventCollector):
 
 class TasksCollector(EventCollector):
     """vCenter の完了したタスク。"""
+
+    cursor = _BUILTIN_EVENT_CURSOR
+    claims_event_range = True
 
     manifest = CollectorManifest(
         id="builtin.vcenter.tasks",
@@ -114,6 +150,16 @@ class TasksCollector(EventCollector):
 
         rows, _ = fetch_tasks_from_connection_blocking(si, since=since)
         return tuple(_event(row) for row in rows)
+
+    def fetch_window(
+        self, si: Any, context: CollectionContext, *, since: datetime | None
+    ) -> FetchedEvents:
+        from vcenter_event_assistant.collectors.tasks import fetch_task_window_blocking
+
+        # タスクは完了時刻で絞るが、並びはキュー（開始）の順かもしれない。後に始まって先に
+        # 完了したタスクが切れ目の後に残りうるので、読み残した回は範囲を主張しない。
+        rows, truncated = fetch_task_window_blocking(si, since=since)
+        return _fetched(rows, truncated, ordered_by_time=False)
 
     def fetch_mock(
         self, context: CollectionContext, *, since: datetime | None

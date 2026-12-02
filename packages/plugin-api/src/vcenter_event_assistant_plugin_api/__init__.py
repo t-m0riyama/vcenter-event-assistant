@@ -25,7 +25,7 @@ from uuid import UUID
 from vcenter_event_assistant_plugin_api.vmware import EventEntityInput
 
 #: 配布パッケージのバージョン（SemVer）。機能検出に使える。
-__version__ = "1.7.0"
+__version__ = "1.8.0"
 
 #: 契約世代。アプリが ``manifest.api_version`` と突き合わせる。**安易に上げないこと。**
 PLUGIN_API_VERSION = 1
@@ -152,11 +152,26 @@ class LogRecordInput:
 
 
 @dataclass(frozen=True, slots=True)
+class CollectedRange:
+    """イベントを取りこぼさずに取った時刻の範囲（半開区間 ``[start, end)``）。
+
+    アプリは、この範囲を「コレクタがイベントを収集できていた時間」として記録し、平常時との
+    比較で、収集に失敗した時間帯を 0 件と取り違えないようにする。両端は timezone-aware にする。
+    """
+
+    start: datetime
+    end: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class CollectionBatch:
     events: tuple[EventInput, ...] = ()
     metrics: tuple[MetricSampleInput, ...] = ()
     next_cursor: str | None = None
     logs: tuple[LogRecordInput, ...] = ()
+    #: イベントを取りこぼさずに取った範囲。``None`` は「範囲を主張しない」（既定）。
+    #: 主張するのは、範囲の中の失敗を握りつぶさず例外にしているコレクタだけにすること。
+    event_range: CollectedRange | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,6 +233,9 @@ from vcenter_event_assistant_plugin_api.collector import (  # noqa: E402
     EventCollector as EventCollector,
 )
 from vcenter_event_assistant_plugin_api.collector import (  # noqa: E402
+    FetchedEvents as FetchedEvents,
+)
+from vcenter_event_assistant_plugin_api.collector import (  # noqa: E402
     MetricCollector as MetricCollector,
 )
 from vcenter_event_assistant_plugin_api.cursors import (  # noqa: E402
@@ -262,6 +280,7 @@ __all__ = [
     "PLUGIN_API_VERSION",
     "PLUGIN_LOGGER_NAMESPACE",
     "BatchValidationError",
+    "CollectedRange",
     "CollectionBatch",
     "LogRecordInput",
     "CollectionContext",
@@ -277,6 +296,7 @@ __all__ = [
     "EventCollector",
     "EventEntityInput",
     "EventInput",
+    "FetchedEvents",
     "Issue",
     "ManifestValidationError",
     "MetricCollector",
