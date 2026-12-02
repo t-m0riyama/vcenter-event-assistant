@@ -56,6 +56,6 @@ description: >-
 
 ## ドキュメント用: 注意
 
-- `--spawn-server` のサーバはスケジューラを止めて動く（`SCHEDULER_ENABLED=false`）。定期ジョブが作るデータ（集計など）は、シードの中でジョブを 1 回流して作る（例: `screenshot_e2e_seed.py` の `run_rollup`）。
+- `--spawn-server` のサーバはスケジューラを止めて動く（`SCHEDULER_ENABLED=false`）。ただし同じポートで動いているサーバがあれば、CI 以外ではそれをそのまま使う（シードもスケジューラの設定もそのサーバのまま）。定期ジョブが作るデータ（集計など）は、シードの中でジョブを 1 回流して作る（例: `screenshot_e2e_seed.py` の `run_rollup`）。
 - `WRITE_DOC_SCREENSHOTS_TO_REPO=1` が付く経路（`capture_ui_screenshots.py` / `npm run screenshots*`）だけが `docs/images` を更新する。
 - `npm run e2e` は `screenshots.spec.ts` を実行しない。

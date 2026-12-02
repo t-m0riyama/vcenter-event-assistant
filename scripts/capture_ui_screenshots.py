@@ -17,6 +17,8 @@ UI スクリーンショットを `docs/images/` に出力する（Playwright）
   uv run scripts/capture_ui_screenshots.py --spawn-server
   uv run scripts/capture_ui_screenshots.py --only timeline-baseline,metrics-baseline.png
 
+``--only`` の画像名は ``screenshots.spec.ts`` で確認し、指定外の PNG は取得前の状態に戻す。
+
 既存サーバーで認証が有効なときは、ログインに使う admin の資格情報が必要になる。
 ``E2E_USERNAME`` / ``E2E_PASSWORD`` を環境変数で渡すか、``--username`` を指定してパスワードを対話入力する
 （どちらも無ければユーザー名とパスワードを対話入力する）。
@@ -28,11 +30,11 @@ import argparse
 import getpass
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.error
 import urllib.request
-from collections.abc import Callable
 from pathlib import Path
 
 
@@ -56,6 +58,9 @@ def _parse_only(value: str) -> set[str]:
     names = {name.strip().removesuffix(".png") + ".png" for name in value.split(",") if name.strip()}
     if not names:
         raise argparse.ArgumentTypeError("画像名を1つ以上指定してください。")
+    invalid = sorted(name for name in names if "/" in name)
+    if invalid:
+        raise argparse.ArgumentTypeError(f"画像名に / は使えません: {', '.join(invalid)}")
     return names
 
 
@@ -63,23 +68,23 @@ def _png_paths(images_dir: Path) -> set[Path]:
     return {path for path in images_dir.glob("*.png") if path.is_file()}
 
 
-def _run_git(args: list[str], cwd: Path) -> int:
-    return subprocess.run(
-        ["git", "--literal-pathspecs", *args],
-        cwd=cwd,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL if args[0] == "ls-files" else None,
-    ).returncode
+def _validate_only(only: set[str], spec_path: Path, parser: argparse.ArgumentParser) -> None:
+    spec = spec_path.read_text(encoding="utf-8")
+    valid = {match[2] for match in re.finditer(r"""(['"])([^'"/\\\r\n]+\.png)\1""", spec)}
+    unknown = only - valid
+    if unknown:
+        parser.error(
+            f"--only に不明な画像名があります: {', '.join(sorted(unknown))}。"
+            f"指定できる画像名: {', '.join(sorted(valid)) or 'なし'}"
+        )
 
 
 def _restore_unselected_images(
-    repo_root: Path,
     images_dir: Path,
-    before: set[Path],
+    before: dict[Path, bytes],
     only: set[str],
-    run_git: Callable[[list[str], Path], int],
 ) -> None:
-    """指定外の追跡済み PNG を復元し、今回新規作成された指定外の未追跡 PNG を削除する。"""
+    """指定外の PNG の変更を元に戻し、今回新規作成された指定外の PNG を削除する。"""
     kept: set[str] = set()
     restored = 0
     removed = 0
@@ -88,16 +93,13 @@ def _restore_unselected_images(
             kept.add(path.name)
             continue
 
-        relative_path = path.relative_to(repo_root).as_posix()
-        status = run_git(["ls-files", "--error-unmatch", "--", relative_path], repo_root)
-        if status == 0:
-            if run_git(["checkout", "--", relative_path], repo_root) == 0:
-                restored += 1
-        elif status != 1:
-            print(f"警告: {relative_path} の Git 追跡状態を確認できませんでした。", file=sys.stderr)
-        elif path not in before:
+        original = before.get(path)
+        if original is None:
             path.unlink()
             removed += 1
+        elif path.read_bytes() != original:
+            path.write_bytes(original)
+            restored += 1
 
     print(f"docs/images: kept {len(kept)}, restored {restored}, removed {removed}")
     for name in sorted(only - kept):
@@ -184,7 +186,7 @@ def main() -> None:
         "--only",
         type=_parse_only,
         metavar="NAMES",
-        help="更新を残す画像名をカンマ区切りで指定する（.png は省略可）。",
+        help="更新を残す画像名をカンマ区切りで指定する（.png は省略可）。指定外の PNG は取得前の状態に戻す。",
     )
     args = parser.parse_args()
 
@@ -196,6 +198,8 @@ def main() -> None:
 
     spec = "e2e/screenshots.spec.ts"
     play_cmd = ["npx", "playwright", "test", spec]
+    if args.only is not None:
+        _validate_only(args.only, frontend / spec, parser)
 
     if args.build:
         returncode = _run(["npm", "run", "build"], cwd=frontend)
@@ -217,11 +221,15 @@ def main() -> None:
             env["E2E_PORT"] = str(args.port)
         env.update(_login_env(base_url, args.username))
 
-    images_dir = root / "docs" / "images"
-    before = _png_paths(images_dir) if args.only is not None else set()
-    returncode = _run(play_cmd, cwd=frontend, extra_env=env)
-    if args.only is not None:
-        _restore_unselected_images(root, images_dir, before, args.only, _run_git)
+    if args.only is None:
+        returncode = _run(play_cmd, cwd=frontend, extra_env=env)
+    else:
+        images_dir = root / "docs" / "images"
+        before = {path: path.read_bytes() for path in _png_paths(images_dir)}
+        try:
+            returncode = _run(play_cmd, cwd=frontend, extra_env=env)
+        finally:
+            _restore_unselected_images(images_dir, before, args.only)
     if returncode != 0:
         sys.exit(returncode)
 

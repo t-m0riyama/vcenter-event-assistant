@@ -22,7 +22,7 @@ export function readCorrelationRange(tab: 'logs' | 'events'): CorrelationRange |
  * 一覧のタブを、期間・vCenter で絞って開くリンク。
  * - イベントタブは `minScore` を渡さないと、既定の最小スコア（`DEFAULT_EVENT_LIST_MIN_SCORE`、10）で絞る。
  *   注目度に関係なく数えた件数から開くときは `minScore: '0'` を渡す。
- * - イベントタブの `eventType` は部分一致で絞る。
+ * - イベントタブの `eventType` は部分一致（大文字と小文字を区別しない）で絞る。
  * - ログタブにはホストの絞り込みが無い。ホストの件数から開いても、同じ vCenter・期間の別のホストの行が出る。
  */
 export function correlationHash(tab: 'logs' | 'events', range: CorrelationRange): string {
