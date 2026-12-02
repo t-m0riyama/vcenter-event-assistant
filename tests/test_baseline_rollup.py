@@ -309,6 +309,42 @@ async def test_coverage_marks_hours_with_metrics_but_no_events(vc):
     assert [as_utc(row.hour_start) for row in await rows(HourlyCoverage)] == [HOUR0]
 
 
+async def test_events_backfilled_after_a_short_failure_fill_a_metrics_only_hour(vc):
+    """イベントの収集だけが失敗した時間帯も、復旧後に取り直したイベントで数え直す（Issue #439）。"""
+    settings = make_settings()
+    await start_state(settings)
+    yesterday = NOW - timedelta(days=1)
+    await ingest(vc, settings, metrics=[metric(yesterday, 5)])
+    await run_rollup(settings, now=NOW)
+    # メトリクスだけで coverage が付き、比較ではイベント 0 件の時間帯として扱われる。
+    assert [as_utc(row.hour_start) for row in await rows(HourlyCoverage)] == [HOUR0 - timedelta(days=1)]
+    assert await event_counts() == {}
+    await ingest(vc, settings, events=[event(yesterday)])
+    await run_rollup(settings, now=NOW)
+    assert await event_counts() == {(HOUR0 - timedelta(days=1), "VmPoweredOffEvent"): 1}
+
+
+async def test_events_backfilled_after_a_long_failure_leave_the_hour_at_zero(vc):
+    """失敗が凍結の境界を越えて続くと、取り直したイベントで数え直さず、coverage は残る（Issue #439）。
+
+    その時間帯は、過去の週としてイベント 0 件で比較に入る。イベントの収集の成否を記録するようにしたら見直す。
+    """
+    settings = make_settings()
+    await start_state(settings)
+    yesterday = NOW - timedelta(days=1)
+    await ingest(vc, settings, metrics=[metric(yesterday, 5)])
+    await run_rollup(settings, now=NOW)
+    await ingest(vc, settings, events=[event(yesterday)])
+    later = NOW + timedelta(days=7)
+    # 取り直しで印は付くが、集計のジョブが動く時点で凍結の境界より古いので捨てる。
+    assert set(await marks()) == {("event", HOUR0 - timedelta(days=1))}
+    assert yesterday < rollup.freeze_boundary(settings, "event", later)
+    assert await run_rollup(settings, now=later) == 0
+    assert await event_counts() == {}
+    assert [as_utc(row.hour_start) for row in await rows(HourlyCoverage)] == [HOUR0 - timedelta(days=1)]
+    assert await marks() == {}
+
+
 async def test_disabled_baseline_keeps_marking_so_reenabling_catches_up(vc):
     settings = make_settings()
     await start_state(settings)
