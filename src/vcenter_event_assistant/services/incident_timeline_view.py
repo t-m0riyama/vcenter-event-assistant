@@ -89,6 +89,7 @@ from vcenter_event_assistant.services.chat.chat_period_metrics import METRIC_CPU
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
 from vcenter_event_assistant.services.event_patterns.query import query_event_patterns
 from vcenter_event_assistant.services.inventory_config_diffs import config_recorded_since, read_config_diffs
+from vcenter_event_assistant.services.baseline.compare import collect_baseline_comparison
 from vcenter_event_assistant.services.log_patterns.timeline import collect_new_log_patterns
 from vcenter_event_assistant.services.metric_vcenter_filter import metric_vcenter_clause, pin_metric_covering_index
 from vcenter_event_assistant.services.sql_like import contains_case_insensitive, equals_case_insensitive
@@ -965,6 +966,11 @@ async def _build_in_slot(
         highlights.detected_patterns = patterns
         highlights.detected_patterns_total = total
         highlights.omitted_patterns = omitted_patterns
+    await collect_baseline_comparison(
+        session, highlights, settings=require_settings(), from_utc=ft, to_utc=tt, vcenter_id=scope.vcenter_id,
+        entity=scope.entity, entity_moid=scope.entity_moid, sources=requested,
+        exclude_event_types={t.event_type for t in new_types},
+    )
 
     return IncidentTimelineViewResponse(
         from_utc=ft,

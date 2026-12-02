@@ -21,6 +21,7 @@ from pydantic import JsonValue
 
 from vcenter_event_assistant.api.datetime_utils import to_utc
 from vcenter_event_assistant.api.schemas.incident_timeline_view import (
+    BaselineBand,
     IncidentTimelineSavedViewRequest,
     IncidentTimelineViewItem,
     IncidentTimelineViewRequest,
@@ -317,6 +318,8 @@ def _highlights(result: IncidentTimelineViewResponse, zone: ZoneInfo) -> list[st
     lines.append(f"- 判定を省いたパターン: {omitted or '-'}")
     lines.extend(("", "### 構成変更", ""))
     lines.extend(_config_changes_highlight(result, zone))
+    lines.extend(("", "### 平常との比較", ""))
+    lines.extend(_baseline_highlight(result, zone))
     return lines
 
 
@@ -408,6 +411,91 @@ def _config_changes_highlight(result: IncidentTimelineViewResponse, zone: ZoneIn
         f"- 種類ごとの件数: {counts or '-'}",
         f"- 表示の上限を超えた件数: {max(0, highlights.config_changes_total - len(changes))} 件",
         f"- 読み込み上限による打ち切り: {'あり' if highlights.config_changes_truncated else 'なし'}",
+    ))
+    return lines
+
+
+_BASELINE_UNJUDGED = {
+    "disabled": "平常との比較は無効です（BASELINE_ENABLED=false）",
+    "warming_up": "比べられる過去の週が足りないため判定していません（ならし中）",
+    "window_too_long": "期間が 7 日を超えるため判定していません",
+    "out_of_range": "比べる過去が集計の保持期間より古いため判定していません",
+}
+
+
+def _compact(value: float) -> str:
+    """整数は小数点なし、それ以外は小数 1 桁までで表す。"""
+    rounded = round(value, 1)
+    return str(int(rounded)) if rounded == int(rounded) else f"{rounded:.1f}"
+
+
+def _band_text(band: BaselineBand, unit: str = "") -> str:
+    return (
+        f"平常 {_compact(band.low)}〜{_compact(band.high)}{unit}"
+        f"（中央値 {_compact(band.median)}、{band.weeks} 週）"
+    )
+
+
+def _baseline_block(
+    title: str, items: list[str] | None, total: int
+) -> list[str]:
+    lines = ["", title]
+    if items is None:
+        lines.append("判定していません（種別が選ばれていない）")
+        return lines
+    lines.extend(items or ["なし"])
+    if total > len(items):
+        lines.append(f"- 総数 {total} 件")
+    return lines
+
+
+def _baseline_highlight(result: IncidentTimelineViewResponse, zone: ZoneInfo) -> list[str]:
+    highlights = result.highlights
+    status = highlights.baseline_status
+    if status is None:
+        return ["判定していません（この機能の前に保存した結果）"]
+    if status != "ok":
+        return [_BASELINE_UNJUDGED[status]]
+
+    def when(hour: datetime | None) -> str:
+        return _time(hour, zone) if hour is not None else "期間全体"
+
+    events = highlights.unusual_event_types
+    metrics = highlights.unusual_metrics
+    logs = highlights.unusual_log_hosts
+    lines = [f"- 平常の範囲: 直近 {highlights.baseline_weeks} 週の同じ曜日・同じ時間帯"]
+    lines.extend(_baseline_block(
+        "平常より多いイベント種別（vCenter 全体）",
+        None if events is None else [
+            f"- {when(e.hour_start_utc)} / {_code(e.event_type)} / {_code(e.vcenter_name)}"
+            f" / {e.count} 件 / {_band_text(e.band, ' 件')}"
+            for e in events
+        ],
+        highlights.unusual_event_types_total,
+    ))
+    if highlights.unusual_metrics_omitted:
+        lines.extend(("", "平常から外れたメトリクス",
+                      "系列が多すぎるため判定を省きました（BASELINE_METRIC_KEYS で対象を絞れます）"))
+    else:
+        lines.extend(_baseline_block(
+            "平常から外れたメトリクス",
+            None if metrics is None else [
+                f"- {when(m.hour_start_utc)} / {_code(m.entity_name or m.entity_moid)}"
+                f" / {_code(m.metric_key)} / {_code(m.vcenter_name)}"
+                f" / {_compact(m.value)}（平常より{'多い' if m.direction == 'high' else '少ない'}）"
+                f" / {_band_text(m.band)}"
+                for m in metrics
+            ],
+            highlights.unusual_metrics_total,
+        ))
+    lines.extend(_baseline_block(
+        "エラーログが平常より多いホスト",
+        None if logs is None else [
+            f"- {when(h.hour_start_utc)} / {_code(h.host)} / {_code(h.vcenter_name)}"
+            f" / {h.error_count} 件 / {_band_text(h.band, ' 件')}"
+            for h in logs
+        ],
+        highlights.unusual_log_hosts_total,
     ))
     return lines
 

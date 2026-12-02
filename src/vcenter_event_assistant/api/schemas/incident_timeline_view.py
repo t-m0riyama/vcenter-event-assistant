@@ -272,6 +272,56 @@ class IncidentTimelineLogPatternWarmup(BaseModel):
     warmup_ends_at: UtcDateTime | None
 
 
+BaselineStatus = Literal["ok", "warming_up", "disabled", "window_too_long", "out_of_range"]
+
+
+class BaselineBand(BaseModel):
+    """過去の同じ曜日・同じ時間帯の値から作った平常の帯。"""
+
+    low: float
+    median: float
+    high: float
+    weeks: int = Field(description="帯を作るのに使えた過去の週の数")
+
+
+class IncidentTimelineUnusualEventType(BaseModel):
+    """平常より多く出たイベント種別（vCenter 全体で数える）。"""
+
+    vcenter_id: uuid.UUID
+    vcenter_name: str | None = None
+    event_type: str
+    count: int
+    band: BaselineBand
+    hour_start_utc: UtcDateTime | None = Field(
+        default=None, description="外れの大きい時間帯の始まり。期間全体で比べたときは None"
+    )
+
+
+class IncidentTimelineUnusualMetric(BaseModel):
+    """平常から外れたホストのメトリクス。"""
+
+    vcenter_id: uuid.UUID
+    vcenter_name: str | None = None
+    entity_moid: str
+    entity_name: str | None = None
+    metric_key: str
+    value: float
+    direction: Literal["high", "low"]
+    band: BaselineBand
+    hour_start_utc: UtcDateTime | None = None
+
+
+class IncidentTimelineUnusualLogHost(BaseModel):
+    """エラーログが平常より多いホスト。"""
+
+    vcenter_id: uuid.UUID
+    vcenter_name: str | None = None
+    host: str
+    error_count: int
+    band: BaselineBand
+    hour_start_utc: UtcDateTime | None = None
+
+
 class IncidentTimelineHighlights(BaseModel):
     first_signal: IncidentTimelineViewItem | None = None
     top_entities: list[IncidentTimelineTopEntity] = Field(default_factory=list)
@@ -292,6 +342,24 @@ class IncidentTimelineHighlights(BaseModel):
     config_changes_total: int = 0
     config_change_counts: dict[str, int] = Field(default_factory=dict)
     config_changes_truncated: bool = False
+    baseline_status: BaselineStatus | None = Field(
+        default=None,
+        description=(
+            "平常との比較の状態。None は判定していない（古いスナップショット）。"
+            "warming_up: 使える過去の週が足りない、window_too_long: 期間が 7 日を超える、"
+            "out_of_range: 比べる過去が集計の保持期間より古い"
+        ),
+    )
+    baseline_weeks: int | None = Field(default=None, description="平常の範囲の設定（直近 N 週）")
+    unusual_event_types: list[IncidentTimelineUnusualEventType] | None = None
+    unusual_event_types_total: int = 0
+    unusual_metrics: list[IncidentTimelineUnusualMetric] | None = None
+    unusual_metrics_total: int = 0
+    unusual_metrics_omitted: bool = Field(
+        default=False, description="今の期間に値のある系列が多すぎるため、メトリクスの判定を省いた"
+    )
+    unusual_log_hosts: list[IncidentTimelineUnusualLogHost] | None = None
+    unusual_log_hosts_total: int = 0
 
 
 class IncidentTimelineOmittedSource(BaseModel):

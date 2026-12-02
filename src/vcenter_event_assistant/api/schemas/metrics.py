@@ -7,7 +7,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, field_validator
 
-from vcenter_event_assistant.api.schemas.base import _normalize_to_utc
+from vcenter_event_assistant.api.schemas.base import UtcDateTime, _normalize_to_utc
 
 
 class MetricPoint(BaseModel):
@@ -53,3 +53,21 @@ class MetricKeysResponse(BaseModel):
     """Distinct ``metric_key`` values present in stored samples (optionally scoped to one vCenter)."""
 
     metric_keys: list[str]
+
+
+class MetricBaselinePoint(BaseModel):
+    """1 つの時間帯の平常の帯。``hour_start`` は時間帯の始まり（UTC）。"""
+
+    hour_start: UtcDateTime
+    low: float
+    median: float
+    high: float
+    weeks: int
+
+
+class MetricBaselineResponse(BaseModel):
+    """グラフの平常の帯。帯を作れない時間帯（使える週が 2 つ未満）は ``points`` に入らない。"""
+
+    enabled: bool
+    weeks: int
+    points: list[MetricBaselinePoint]
