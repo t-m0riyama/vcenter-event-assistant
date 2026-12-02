@@ -20,7 +20,8 @@ from vcenter_event_assistant.db.models import (
     VCenter,
 )
 from vcenter_event_assistant.services.baseline.compare import collect_baseline_comparison, plan_window
-from vcenter_event_assistant.services.baseline.hours import hour_start
+from vcenter_event_assistant.services.baseline import compare
+from vcenter_event_assistant.services.baseline.hours import hour_start, hour_starts
 from vcenter_event_assistant.services.baseline.judge import (
     Band,
     count_is_unusual,
@@ -98,7 +99,7 @@ def test_plan_window_per_hour_and_multi_day() -> None:
     assert plan is not None and plan.per_hour
     assert [slot[0] for slot in plan.slots] == [HOUR0 - 2 * H, HOUR0 - H, HOUR0]
     assert plan.complete == [True, True, False]
-    assert plan.shifted[2][HOUR0 - 2 * W] == HOUR0
+    assert plan.shifted[2][HOUR0 - 2 * W] == [HOUR0]
 
     long = plan_window(NOW - timedelta(days=3), NOW, tz=TOKYO, weeks=4, now=NOW)
     assert long is not None and not long.per_hour
@@ -154,7 +155,7 @@ async def judge(
             session, highlights, settings=settings or make_settings(), from_utc=from_utc, to_utc=to_utc,
             vcenter_id=kwargs.pop("vcenter_filter", vcenter_id), entity=kwargs.pop("entity", None),
             entity_moid=kwargs.pop("entity_moid", None), sources=kwargs.pop("sources", ALL),
-            exclude_event_types=kwargs.pop("exclude", ()), now=NOW,
+            exclude_event_types=kwargs.pop("exclude", ()), now=kwargs.pop("now", NOW),
         )
     assert not kwargs
     return highlights
@@ -261,13 +262,17 @@ async def test_metrics_high_low_and_new_series(vc) -> None:
     await cover(vc, [done, running, *weeks_back(done), *weeks_back(running)])
     cpu = await series(vc, "host-1", "host.cpu.usage_pct")
     nic = await series(vc, "host-1:vmnic0", "host.net.bytes_rx_kbps")
+    running_only = await series(vc, "host-1:vmnic1", "host.net.bytes_rx_kbps")
     other = await series(vc, "host-2", "host.cpu.usage_pct", name="esx02")
     fresh = await series(vc, "host-3", "host.cpu.usage_pct", name="esx03")
     await add(
         *(stat(cpu, h, 30.0) for h in weeks_back(done)), stat(cpu, done, 55.0),
         *(stat(nic, h, 9000.0) for h in [*weeks_back(done), *weeks_back(running)]),
-        # 終わった時間帯は「少ない」、途中の時間帯は判定しない。
-        stat(nic, done, 100.0), stat(nic, running, 100.0),
+        # 終わった時間帯は「少ない」。
+        stat(nic, done, 100.0), stat(nic, running, 9000.0),
+        # 途中の時間帯だけが少ない系列は、「少ない」を判定しない。
+        *(stat(running_only, h, 9000.0) for h in [*weeks_back(done), *weeks_back(running)]),
+        stat(running_only, done, 9000.0), stat(running_only, running, 100.0),
         *(stat(other, h, 10.0) for h in weeks_back(done)), stat(other, done, 90.0),
         stat(fresh, done, 99.0),
     )
@@ -363,3 +368,74 @@ async def test_timeline_view_returns_baseline_highlights(client) -> None:
     assert highlights["baseline_status"] == "ok"
     assert [t["event_type"] for t in highlights["new_event_types"]] == ["NEW"]
     assert [t["event_type"] for t in highlights["unusual_event_types"]] == ["A"]
+
+
+async def test_metric_judgement_is_skipped_when_too_many_series(vc, monkeypatch) -> None:
+    monkeypatch.setattr(compare, "MAX_METRIC_SERIES", 1)
+    hour = HOUR0 - H
+    await cover(vc, [hour, *weeks_back(hour)])
+    for moid in ("host-1", "host-2"):
+        sid = await series(vc, moid, "host.cpu.usage_pct")
+        await add(*(stat(sid, h, 10.0) for h in weeks_back(hour)), stat(sid, hour, 90.0))
+    result = await judge(vc, hour, hour + H)
+    assert result.unusual_metrics is None and result.unusual_metrics_omitted
+    assert result.unusual_event_types == []
+
+
+async def test_dst_start_two_weeks_back_is_not_out_of_range(vc) -> None:
+    """2 週前の同じ時刻が夏時間の始まりで存在しなくても、保持期間より古いとはしない。"""
+    # 2026-03-22 02:00 EDT（06:00 UTC）。2 週前の 03-08 02:00 は存在しない。
+    hour = datetime(2026, 3, 22, 6, tzinfo=timezone.utc)
+    past = [hour - W, hour - 3 * W + H, hour - 4 * W + H]  # 1・3・4 週前（3・4 週前は EST）
+    await cover(vc, [hour, *past])
+    await add(HourlyEventCount(vcenter_id=vc, hour_start=hour, event_type="A", event_count=9))
+    result = await judge(vc, hour, hour + H, settings=make_settings(digest_display_timezone="America/New_York"),
+                         now=hour + 2 * H)
+    assert result.baseline_status == "ok"
+    [item] = result.unusual_event_types or []
+    assert item.band.weeks == 3
+
+
+def _logs(vc, host, hour, errors):
+    return HourlyLogCount(vcenter_id=vc, hour_start=hour, host=host, log_count=100, warning_count=0,
+                          error_count=errors)
+
+
+async def test_dst_end_first_repeated_hour_is_compared(vc) -> None:
+    """夏時間の終わりの日の 1 回目の 01:00 も、過去の週の 01:00 と比べる。"""
+    ny = make_settings(digest_display_timezone="America/New_York")
+    first = datetime(2026, 11, 1, 5, tzinfo=timezone.utc)  # 01:00 EDT。06:00 UTC が 01:00 EST
+    past = [datetime(2026, 10, 25, 5, tzinfo=timezone.utc) - (k - 1) * W for k in (1, 2, 3, 4)]
+    await cover(vc, [first, first + H, *past])
+    await add(_logs(vc, "esx01", first, 40), _logs(vc, "esx01", first + H, 1),
+              *(_logs(vc, "esx01", h, 1) for h in past))
+    result = await judge(vc, first, first + 2 * H, settings=ny, now=first + 3 * H)
+    [item] = result.unusual_log_hosts or []
+    assert (item.hour_start_utc, item.error_count, item.band.weeks) == (first, 40, 4)
+
+
+async def test_dst_end_multi_day_logs_still_find_usable_weeks(vc) -> None:
+    """夏時間の終わりをまたぐ期間（今は 49 時間帯、過去は 48 時間帯）でも、ログの届いた週を使える。"""
+    ny = make_settings(digest_display_timezone="America/New_York")
+    start = datetime(2026, 10, 31, 4, tzinfo=timezone.utc)  # 10-31 00:00 EDT
+    end = datetime(2026, 11, 2, 5, tzinfo=timezone.utc)  # 11-02 00:00 EST
+    tz = ZoneInfo("America/New_York")
+    hours = list(hour_starts(start, end, tz))
+    assert len(hours) == 49
+    rows = [_logs(vc, "esx01", h, 2) for h in hours]
+    past_hours = {shift for k in (1, 2, 3, 4) for h in hours if (shift := shift_weeks(h, k, tz)) is not None}
+    rows += [_logs(vc, "esx01", h, 0) for h in past_hours]
+    await cover(vc, [*hours, *past_hours])
+    await add(*rows)
+    result = await judge(vc, start, end, settings=ny, now=end + H)
+    [item] = result.unusual_log_hosts or []
+    assert (item.error_count, item.band.weeks) == (98, 4)
+
+
+def test_plan_window_excludes_past_hours_inside_the_window() -> None:
+    """時間帯の単位に広げた 7 日の期間で、1 週前にずらした範囲が今の期間と重なる時間帯は使わない。"""
+    start = HOUR0 - W + timedelta(minutes=30)
+    plan = plan_window(start, start + W, tz=TOKYO, weeks=1, now=NOW + W)
+    assert plan is not None and len(plan.slots[0]) == 169
+    assert HOUR0 - W not in plan.shifted[1]
+    assert set(plan.shifted[1]).isdisjoint(plan.slots[0])

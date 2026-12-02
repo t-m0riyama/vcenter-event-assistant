@@ -72,9 +72,13 @@ def metric_uses_max(metric_key: str) -> bool:
     return metric_key.endswith("_total")
 
 
+# 判定の規則がある指標の接尾辞。ほかの接尾辞の指標は判定しない。
+JUDGED_SUFFIXES = ("_pct", "_kbps", "_total")
+
+
 def metric_is_judged(metric_key: str) -> bool:
-    """判定の規則がある指標か。規則のない接尾辞の指標は判定しない。"""
-    return metric_key.endswith(("_pct", "_kbps", "_total"))
+    """判定の規則がある指標か。"""
+    return metric_key.endswith(JUDGED_SUFFIXES)
 
 
 def metric_direction(metric_key: str, value: float, band: Band, *, allow_low: bool) -> Direction | None:

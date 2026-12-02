@@ -473,17 +473,21 @@ def _baseline_highlight(result: IncidentTimelineViewResponse, zone: ZoneInfo) ->
         ],
         highlights.unusual_event_types_total,
     ))
-    lines.extend(_baseline_block(
-        "平常から外れたメトリクス",
-        None if metrics is None else [
-            f"- {when(m.hour_start_utc)} / {_code(m.entity_name or m.entity_moid)}"
-            f" / {_code(m.metric_key)} / {_code(m.vcenter_name)}"
-            f" / {_compact(m.value)}（平常より{'多い' if m.direction == 'high' else '少ない'}）"
-            f" / {_band_text(m.band)}"
-            for m in metrics
-        ],
-        highlights.unusual_metrics_total,
-    ))
+    if highlights.unusual_metrics_omitted:
+        lines.extend(("", "平常から外れたメトリクス",
+                      "系列が多すぎるため判定を省きました（BASELINE_METRIC_KEYS で対象を絞れます）"))
+    else:
+        lines.extend(_baseline_block(
+            "平常から外れたメトリクス",
+            None if metrics is None else [
+                f"- {when(m.hour_start_utc)} / {_code(m.entity_name or m.entity_moid)}"
+                f" / {_code(m.metric_key)} / {_code(m.vcenter_name)}"
+                f" / {_compact(m.value)}（平常より{'多い' if m.direction == 'high' else '少ない'}）"
+                f" / {_band_text(m.band)}"
+                for m in metrics
+            ],
+            highlights.unusual_metrics_total,
+        ))
     lines.extend(_baseline_block(
         "エラーログが平常より多いホスト",
         None if logs is None else [

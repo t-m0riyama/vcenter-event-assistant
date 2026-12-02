@@ -355,6 +355,9 @@ class IncidentTimelineHighlights(BaseModel):
     unusual_event_types_total: int = 0
     unusual_metrics: list[IncidentTimelineUnusualMetric] | None = None
     unusual_metrics_total: int = 0
+    unusual_metrics_omitted: bool = Field(
+        default=False, description="今の期間に値のある系列が多すぎるため、メトリクスの判定を省いた"
+    )
     unusual_log_hosts: list[IncidentTimelineUnusualLogHost] | None = None
     unusual_log_hosts_total: int = 0
 

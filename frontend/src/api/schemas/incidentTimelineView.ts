@@ -208,6 +208,7 @@ export const timelineHighlightsSchema = z.object({
   unusual_event_types_total: z.number().int().min(0).default(0),
   unusual_metrics: z.array(timelineUnusualMetricSchema).nullable().optional(),
   unusual_metrics_total: z.number().int().min(0).default(0),
+  unusual_metrics_omitted: z.boolean().default(false),
   unusual_log_hosts: z.array(timelineUnusualLogHostSchema).nullable().optional(),
   unusual_log_hosts_total: z.number().int().min(0).default(0),
 })

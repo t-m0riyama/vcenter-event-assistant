@@ -45,6 +45,7 @@ from vcenter_event_assistant.db.models import (
     MetricSeries,
     VCenter,
 )
+from vcenter_event_assistant.services.alerting.alert_entity_resolution import chunks
 from vcenter_event_assistant.services.baseline.hours import HOUR, hour_starts
 from vcenter_event_assistant.services.baseline.judge import (
     MIN_WEEKS,
@@ -52,8 +53,8 @@ from vcenter_event_assistant.services.baseline.judge import (
     count_is_unusual,
     deviation,
     make_band,
+    JUDGED_SUFFIXES,
     metric_direction,
-    metric_is_judged,
     metric_uses_max,
     shift_weeks,
 )
@@ -67,6 +68,10 @@ MAX_WINDOW = timedelta(days=7)
 PER_HOUR_WINDOW = timedelta(hours=24)
 # 一覧に出す件数の上限（保存できる結果の大きさを超えないため）。
 LIST_LIMIT = 10
+# 今の期間に値のあるメトリクスの系列がこれを超えたら、メトリクスの判定を省く（1 回の表示で読む行を抑えるため。
+# 24 時間の期間で 系列数 × 25 時間帯 × (週の数 + 1) 行を読む）。多い環境は BASELINE_METRIC_KEYS で絞る。
+MAX_METRIC_SERIES = 2000
+_SERIES_BATCH_SIZE = 500
 
 
 @dataclass(frozen=True)
@@ -78,8 +83,10 @@ class WindowPlan:
     # 単位が終わっているか（集計のジョブの遅れも見る）。終わっていない単位は「少ない」を判定しない。
     complete: list[bool]
     per_hour: bool
-    # k 週前（k = 0 は今）の時間帯 → 今の時間帯。夏時間で存在しない時刻になった時間帯は入らない。
-    shifted: dict[int, dict[datetime, datetime]]
+    # k 週前（k = 0 は今）の時間帯 → 今の時間帯（複数）。夏時間で存在しない時刻になった時間帯は入らない。
+    # 夏時間の終わりの日は、今の 2 つの時間帯（1 回目と 2 回目の 01:00）が過去の同じ時間帯に対応する。
+    # 今の期間と重なる過去の時間帯（時間帯の単位に広げた 7 日の期間）は入れず、今の値を過去に混ぜない。
+    shifted: dict[int, dict[datetime, list[datetime]]]
     slot_of: dict[datetime, int]
 
     def week_range(self, k: int) -> tuple[datetime, datetime] | None:
@@ -100,14 +107,15 @@ def plan_window(
     slots = [[h] for h in hours] if per_hour else [hours]
     lag = timedelta(seconds=ROLLUP_INTERVAL_SECONDS)
     complete = [slot[-1] + HOUR + lag <= now for slot in slots]
-    shifted: dict[int, dict[datetime, datetime]] = {}
-    for k in range(weeks + 1):
-        mapping: dict[datetime, datetime] = {}
+    current = set(hours)
+    shifted: dict[int, dict[datetime, list[datetime]]] = {0: {h: [h] for h in hours}}
+    for k in range(1, weeks + 1):
+        mapping: dict[datetime, list[datetime]] = defaultdict(list)
         for h in hours:
-            past = h if k == 0 else shift_weeks(h, k, tz)
-            if past is not None:
-                mapping[past] = h
-        shifted[k] = mapping
+            past = shift_weeks(h, k, tz)
+            if past is not None and past not in current:
+                mapping[past].append(h)
+        shifted[k] = dict(mapping)
     slot_of = {h: i for i, slot in enumerate(slots) for h in slot}
     return WindowPlan(slots=slots, complete=complete, per_hour=per_hour, shifted=shifted, slot_of=slot_of)
 
@@ -149,9 +157,16 @@ class _Comparison:
         self.weeks = weeks
         self.vcenter_id = vcenter_id
 
-    def slot_of_row(self, k: int, hour: datetime) -> int | None:
-        current = self.plan.shifted[k].get(as_utc(hour))
-        return None if current is None else self.plan.slot_of[current]
+    def slots_of_row(self, k: int, hour: datetime) -> list[int]:
+        """k 週前の時間帯の行を足す単位。今の 2 つの時間帯に対応する行は、それぞれに足す。"""
+        return [self.plan.slot_of[h] for h in self.current_hours(k, hour)]
+
+    def current_hours(self, k: int, hour: datetime) -> list[datetime]:
+        return self.plan.shifted[k].get(as_utc(hour), [])
+
+    def mapped_hours(self, k: int) -> set[datetime]:
+        """今の時間帯のうち、k 週前の時間帯と対応の付くもの。"""
+        return {h for hours in self.plan.shifted[k].values() for h in hours}
 
     def hour_of_slot(self, slot: int) -> datetime | None:
         return self.plan.slots[slot][0] if self.plan.per_hour else None
@@ -172,14 +187,12 @@ class _Comparison:
             if self.vcenter_id is not None:
                 query = query.where(HourlyCoverage.vcenter_id == self.vcenter_id)
             for vc, hour in (await self.session.execute(query)).tuples():
-                current = self.plan.shifted[k].get(as_utc(hour))
-                if current is not None:
-                    covered[k].add((vc, current))
+                covered[k].update((vc, current) for current in self.current_hours(k, hour))
         current_hours: dict[tuple[UUID, int], list[datetime]] = defaultdict(list)
         for vc, hour in covered[0]:
             current_hours[(vc, self.plan.slot_of[hour])].append(hour)
         # 今の時間帯のうち、k 週前の時刻が存在するもの（夏時間で存在しない時刻の時間帯は、その週では求めない）。
-        mapped_hours = {k: set(self.plan.shifted[k].values()) for k in range(1, self.weeks + 1)}
+        mapped_hours = {k: self.mapped_hours(k) for k in range(1, self.weeks + 1)}
         usable: dict[tuple[UUID, int], list[int]] = {}
         for key, hours in current_hours.items():
             vc = key[0]
@@ -209,8 +222,7 @@ class _Comparison:
                 if self.vcenter_id is not None:
                     query = query.where(HourlyEventCount.vcenter_id == self.vcenter_id)
                 for vc, hour, event_type, count in (await self.session.execute(query)).tuples():
-                    slot = self.slot_of_row(k, hour)
-                    if slot is not None:
+                    for slot in self.slots_of_row(k, hour):
                         acc[(vc, event_type, slot)] += int(count)
             counts[k] = acc
         found: dict[tuple[UUID, str], _Found] = {}
@@ -229,6 +241,8 @@ class _Comparison:
     async def unusual_log_hosts(self, host_filter: ColumnElement[bool] | None) -> dict[tuple[UUID, str], _Found]:
         errors: dict[int, dict[tuple[UUID, str, int], int]] = {}
         present: dict[int, dict[tuple[UUID, str, int], int]] = {}
+        # 今の期間で、ホストの集計行のある時間帯。
+        current_hours: dict[tuple[UUID, str, int], set[datetime]] = defaultdict(set)
         for k in range(self.weeks + 1):
             err_acc: dict[tuple[UUID, str, int], int] = defaultdict(int)
             hours_acc: dict[tuple[UUID, str, int], int] = defaultdict(int)
@@ -243,18 +257,25 @@ class _Comparison:
                 if host_filter is not None:
                     query = query.where(host_filter)
                 for vc, hour, host, error_count in (await self.session.execute(query)).tuples():
-                    slot = self.slot_of_row(k, hour)
-                    if slot is not None:
-                        err_acc[(vc, host, slot)] += int(error_count)
-                        hours_acc[(vc, host, slot)] += 1
+                    for current in self.current_hours(k, hour):
+                        key = (vc, host, self.plan.slot_of[current])
+                        err_acc[key] += int(error_count)
+                        hours_acc[key] += 1
+                        if k == 0:
+                            current_hours[key].add(current)
             errors[k] = err_acc
             present[k] = hours_acc
+        mapped_hours = {k: self.mapped_hours(k) for k in range(1, self.weeks + 1)}
         found: dict[tuple[UUID, str], _Found] = {}
         for key, value in errors[0].items():
             if value <= 0:
                 continue
-            needed = present[0][key]
-            past = [float(errors[k][key]) for k in range(1, self.weeks + 1) if present[k].get(key, 0) >= needed]
+            past: list[float] = []
+            for k in range(1, self.weeks + 1):
+                # 過去の週と対応の付く今の時間帯の数だけ、その週にもログが届いていること。
+                needed = len(current_hours[key] & mapped_hours[k])
+                if needed and present[k].get(key, 0) >= needed:
+                    past.append(float(errors[k][key]))
             band = make_band(past)
             if band is None or not count_is_unusual(value, band):
                 continue
@@ -265,12 +286,30 @@ class _Comparison:
     # --- メトリクス -------------------------------------------------------------------
 
     async def _metric_values(
-        self, k: int, series_filter: list[ColumnElement[bool]]
-    ) -> dict[tuple[int, int], float]:
-        """(系列, 単位) → 単位の値（平均。``_total`` は最大）。"""
+        self, k: int, series_filter: list[ColumnElement[bool]], series_ids: list[int] | None = None
+    ) -> tuple[dict[tuple[int, int], float], dict[int, str]]:
+        """(系列, 単位) → 単位の値（平均。``_total`` は最大）と、系列 → 指標のキー。
+
+        ``series_ids`` を渡すと、その系列だけを読む（過去の週は、今の期間に値のある系列だけを読む）。
+        """
         bounds = self.plan.week_range(k)
         if bounds is None:
-            return {}
+            return {}, {}
+        if series_ids is None:
+            return await self._metric_values_where(k, bounds, list(series_filter))
+        values: dict[tuple[int, int], float] = {}
+        keys: dict[int, str] = {}
+        for batch in chunks(series_ids, _SERIES_BATCH_SIZE):
+            part, part_keys = await self._metric_values_where(
+                k, bounds, [*series_filter, HourlyMetricStat.series_id.in_(batch)]
+            )
+            values.update(part)
+            keys.update(part_keys)
+        return values, keys
+
+    async def _metric_values_where(
+        self, k: int, bounds: tuple[datetime, datetime], clauses: list[ColumnElement[bool]]
+    ) -> tuple[dict[tuple[int, int], float], dict[int, str]]:
         in_range = [HourlyMetricStat.hour_start >= bounds[0], HourlyMetricStat.hour_start < bounds[1]]
         sums: dict[tuple[int, int], list[float]] = defaultdict(lambda: [0.0, 0.0, float("-inf")])
         keys: dict[int, str] = {}
@@ -281,17 +320,15 @@ class _Comparison:
                     HourlyMetricStat.value_sum, HourlyMetricStat.sample_count, HourlyMetricStat.value_max,
                 )
                 .join(MetricSeries, MetricSeries.id == HourlyMetricStat.series_id)
-                .where(*in_range, *series_filter)
+                .where(*in_range, *clauses)
             )
             for sid, metric_key, hour, value_sum, count, value_max in (await self.session.execute(query)).tuples():
-                slot = self.slot_of_row(k, hour)
-                if slot is None:
-                    continue
-                acc = sums[(sid, slot)]
-                acc[0] += float(value_sum)
-                acc[1] += int(count)
-                acc[2] = max(acc[2], float(value_max))
-                keys[sid] = metric_key
+                for slot in self.slots_of_row(k, hour):
+                    acc = sums[(sid, slot)]
+                    acc[0] += float(value_sum)
+                    acc[1] += int(count)
+                    acc[2] = max(acc[2], float(value_max))
+                    keys[sid] = metric_key
         else:
             query = (
                 select(
@@ -300,7 +337,7 @@ class _Comparison:
                     func.max(HourlyMetricStat.value_max),
                 )
                 .join(MetricSeries, MetricSeries.id == HourlyMetricStat.series_id)
-                .where(*in_range, *series_filter)
+                .where(*in_range, *clauses)
                 .group_by(HourlyMetricStat.series_id, MetricSeries.metric_key)
             )
             for sid, metric_key, value_sum, count, value_max in (await self.session.execute(query)).tuples():
@@ -312,31 +349,31 @@ class _Comparison:
                 values[(sid, slot)] = value_max
             elif count > 0:
                 values[(sid, slot)] = value_sum / count
-        return values
+        return values, keys
 
-    async def unusual_metrics(
-        self, series_filter: list[ColumnElement[bool]]
-    ) -> tuple[dict[int, _Found], dict[int, MetricSeries]]:
-        query = select(MetricSeries).where(*series_filter)
-        series = {s.id: s for s in (await self.session.execute(query)).scalars() if metric_is_judged(s.metric_key)}
-        if not series:
-            return {}, {}
-        values = {k: await self._metric_values(k, series_filter) for k in range(self.weeks + 1)}
+    async def unusual_metrics(self, series_filter: list[ColumnElement[bool]]) -> dict[int, _Found] | None:
+        """外れた系列。今の期間に値のある系列が MAX_METRIC_SERIES を超えたら、読む量を抑えるため None を返す。"""
+        current, keys = await self._metric_values(0, series_filter)
+        series_ids = sorted({sid for sid, _ in current})
+        if len(series_ids) > MAX_METRIC_SERIES:
+            return None
+        if not series_ids:
+            return {}
+        past_values = [
+            (await self._metric_values(k, series_filter, series_ids))[0] for k in range(1, self.weeks + 1)
+        ]
         found: dict[int, _Found] = {}
-        for (sid, slot), value in values[0].items():
-            info = series.get(sid)
-            if info is None:
-                continue
-            past = [values[k][(sid, slot)] for k in range(1, self.weeks + 1) if (sid, slot) in values[k]]
+        for (sid, slot), value in current.items():
+            past = [values[(sid, slot)] for values in past_values if (sid, slot) in values]
             band = make_band(past)
             if band is None:
                 continue
-            direction = metric_direction(info.metric_key, value, band, allow_low=self.plan.complete[slot])
+            direction = metric_direction(keys[sid], value, band, allow_low=self.plan.complete[slot])
             if direction is None:
                 continue
             candidate = _Found(deviation(value, band, direction), slot, value, band, direction)
             _keep_largest(found, sid, candidate)
-        return found, series
+        return found
 
 
 def _metric_series_filter(
@@ -353,6 +390,8 @@ def _metric_series_filter(
         ))
     elif entity:
         clauses.append(contains_case_insensitive(MetricSeries.entity_name, entity))
+    # 判定の規則のある接尾辞の指標だけを読む（metric_is_judged と同じ）。
+    clauses.append(or_(*(MetricSeries.metric_key.endswith(suffix, autoescape=True) for suffix in JUDGED_SUFFIXES)))
     return clauses
 
 
@@ -368,6 +407,14 @@ def _log_host_filter(*, entity: str | None, entity_moid: str | None) -> ColumnEl
 
 def _ranked(found: dict[Any, _Found], sort_key: Any) -> list[tuple[Any, _Found]]:
     return sorted(found.items(), key=lambda item: (-item[1].deviation, sort_key(item[0])))[:LIST_LIMIT]
+
+
+async def _series_info(session: AsyncSession, ids: list[int]) -> dict[int, MetricSeries]:
+    """一覧に出す系列だけ、名前などを読む。"""
+    if not ids:
+        return {}
+    rows = await session.execute(select(MetricSeries).where(MetricSeries.id.in_(ids)))
+    return {row.id: row for row in rows.scalars()}
 
 
 async def _vcenter_names(session: AsyncSession, ids: Iterable[UUID]) -> dict[UUID, str]:
@@ -406,9 +453,8 @@ async def collect_baseline_comparison(
     retention_start = now - timedelta(days=settings.baseline_retention_days_value())
     plan = plan_window(from_utc, to_utc, tz=tz, weeks=weeks, now=now)
     if plan is not None:
-        earliest = plan.slots[0][0]
-        enough_past = shift_weeks(earliest, MIN_WEEKS, tz)
-        if enough_past is None or enough_past < retention_start:
+        # 地方時でずらすと、2 週前が夏時間で存在しない時刻のときに判定できない。1 時間の差は影響しないので UTC で比べる。
+        if plan.slots[0][0] - timedelta(weeks=MIN_WEEKS) < retention_start:
             highlights.baseline_status = "out_of_range"
             return
 
@@ -421,22 +467,21 @@ async def collect_baseline_comparison(
 
     events: dict[tuple[UUID, str], _Found] = {}
     logs: dict[tuple[UUID, str], _Found] = {}
-    metrics: dict[int, _Found] = {}
-    series: dict[int, MetricSeries] = {}
+    metrics: dict[int, _Found] | None = {}
     if comparison is not None:
         if "event" in sources:
             events = await comparison.unusual_event_types(usable, exclude_event_types)
         if "log" in sources:
             logs = await comparison.unusual_log_hosts(_log_host_filter(entity=entity, entity_moid=entity_moid))
         if "metric" in sources:
-            metrics, series = await comparison.unusual_metrics(
+            metrics = await comparison.unusual_metrics(
                 _metric_series_filter(vcenter_id=vcenter_id, entity=entity, entity_moid=entity_moid)
             )
 
     top_events = _ranked(events, lambda key: (str(key[0]), key[1]))
     top_logs = _ranked(logs, lambda key: (str(key[0]), key[1]))
-    top_metrics = _ranked(metrics, lambda sid: (str(series[sid].vcenter_id), series[sid].entity_moid,
-                                                series[sid].metric_key))
+    top_metrics = _ranked(metrics or {}, lambda sid: sid)
+    series = await _series_info(session, [sid for sid, _ in top_metrics])
     names = await _vcenter_names(session, [
         *(key[0] for key, _ in top_events), *(key[0] for key, _ in top_logs),
         *(series[sid].vcenter_id for sid, _ in top_metrics),
@@ -463,7 +508,9 @@ async def collect_baseline_comparison(
             for (vc, host), f in top_logs
         ]
         highlights.unusual_log_hosts_total = len(logs)
-    if "metric" in sources:
+    if "metric" in sources and metrics is None:
+        highlights.unusual_metrics_omitted = True
+    elif "metric" in sources:
         highlights.unusual_metrics = [
             IncidentTimelineUnusualMetric(
                 vcenter_id=series[sid].vcenter_id, vcenter_name=names.get(series[sid].vcenter_id),
@@ -474,4 +521,4 @@ async def collect_baseline_comparison(
             )
             for sid, f in top_metrics
         ]
-        highlights.unusual_metrics_total = len(metrics)
+        highlights.unusual_metrics_total = len(metrics or {})
