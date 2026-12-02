@@ -22,9 +22,11 @@ from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
 from vcenter_event_assistant.db.models import (
     BaselineDirtyHour,
     BaselineRollupState,
+    EventCollectionSpan,
     EventRecord,
     HourlyCoverage,
     HourlyEventCount,
+    HourlyEventCoverage,
     HourlyLogCount,
     HourlyMetricStat,
     LogRecord,
@@ -150,7 +152,11 @@ def _same_hour_boundary(previous: str, tz: ZoneInfo, now: datetime) -> bool:
 
 
 async def _delete_all_rollups(session: AsyncSession) -> None:
-    for model in (HourlyMetricStat, MetricSeries, HourlyEventCount, HourlyLogCount, HourlyCoverage, BaselineDirtyHour):
+    # 取りきった範囲（event_collection_spans）は UTC の事実なので残し、数え直す時間帯の記録をそこから作り直す。
+    for model in (
+        HourlyMetricStat, MetricSeries, HourlyEventCount, HourlyLogCount, HourlyCoverage, HourlyEventCoverage,
+        BaselineDirtyHour,
+    ):
         await session.execute(delete(model))
 
 
@@ -200,6 +206,43 @@ async def _recount_events(session: AsyncSession, vcenter_id: UUID, hour: datetim
             for event_type, count in rows
         ])
     await _refresh_coverage(session, vcenter_id, hour)
+    await _refresh_event_coverage(session, vcenter_id, hour)
+
+
+async def _refresh_event_coverage(session: AsyncSession, vcenter_id: UUID, hour: datetime) -> None:
+    """コレクタごとに、その時間帯のイベントを取っていたかを記録する（Issue #443）。
+
+    ``complete`` は、1 つの範囲が時間帯を丸ごと含むか（続いた範囲は 1 行にまとまる）。行は消さず、
+    ``complete`` は下げない。範囲の行が置き換わった後に古い時間帯を数え直しても、記録を失わないため。
+    数え直せない古い時間帯（``freeze_boundary`` より前）には書かないので、長い失敗の後に取り直した
+    時間帯は「0 件」ではなく「記録が無い」になる。
+    """
+    end = hour + HOUR
+    rows = (await session.execute(
+        select(EventCollectionSpan.collector_id, EventCollectionSpan.span_start, EventCollectionSpan.span_end)
+        .where(
+            EventCollectionSpan.vcenter_id == vcenter_id,
+            EventCollectionSpan.span_start < end,
+            EventCollectionSpan.span_end > hour,
+        )
+    )).all()
+    complete: dict[str, bool] = {}
+    for collector_id, span_start, span_end in rows:
+        whole = as_utc(span_start) <= hour and as_utc(span_end) >= end
+        complete[collector_id] = complete.get(collector_id, False) or whole
+    if not complete:
+        return
+    insert = pg_insert if _postgres(session) else sqlite_insert
+    stmt = insert(HourlyEventCoverage)
+    stmt = stmt.on_conflict_do_update(
+        index_elements=["vcenter_id", "collector_id", "hour_start"],
+        set_={"complete": or_(HourlyEventCoverage.complete, stmt.excluded.complete)},
+    )
+    # 行のロックの順を揃える（複数のインスタンスが同じ時間帯を数え直すとき）。
+    await session.execute(stmt, [
+        {"vcenter_id": vcenter_id, "collector_id": collector_id, "hour_start": hour, "complete": whole}
+        for collector_id, whole in sorted(complete.items())
+    ])
 
 
 def _metric_key_condition(settings: Settings) -> ColumnElement[bool]:
@@ -331,9 +374,13 @@ async def purge_old_baseline(session: AsyncSession, *, settings: Settings, now: 
     now = as_utc(now) if now is not None else utcnow()
     cutoff = now - timedelta(days=settings.baseline_retention_days_value())
     deleted = 0
-    for model in (HourlyMetricStat, HourlyEventCount, HourlyLogCount, HourlyCoverage, BaselineDirtyHour):
+    for model in (
+        HourlyMetricStat, HourlyEventCount, HourlyLogCount, HourlyCoverage, HourlyEventCoverage, BaselineDirtyHour,
+    ):
         result = await session.execute(delete(model).where(model.hour_start < cutoff))
         deleted += result.rowcount or 0
+    result = await session.execute(delete(EventCollectionSpan).where(EventCollectionSpan.span_end < cutoff))
+    deleted += result.rowcount or 0
     # 集計行の残っていない系列を消す。数え直し中の系列は行がロックされているので飛ばす（PostgreSQL）。
     # 飛ばさないと、数え直しのコミットを待った後に古いスナップショットで「集計行がない」と判断し、
     # 入れたばかりの集計行ごと消してしまう。

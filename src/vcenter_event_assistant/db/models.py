@@ -601,6 +601,37 @@ class HourlyCoverage(Base):
     hour_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
 
 
+class EventCollectionSpan(Base):
+    """イベントのコレクタが取りこぼさずに取った、続いた時刻の範囲 ``[span_start, span_end)``（Issue #443）。
+
+    取り込みのたびに最新の行を延ばし、途切れたら新しい行を入れる。古い行は履歴として残し、
+    集計のジョブはそこから時間帯ごとの記録（``hourly_event_coverage``）を作る。
+    """
+
+    __tablename__ = "event_collection_spans"
+
+    vcenter_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("vcenters.id", ondelete="CASCADE"), primary_key=True
+    )
+    collector_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    span_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    span_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class HourlyEventCoverage(Base):
+    """コレクタがその時間帯のイベントを取っていたこと。``complete`` は時間帯を丸ごと取りきったか。"""
+
+    __tablename__ = "hourly_event_coverage"
+    __table_args__ = (Index("ix_hourly_event_coverage_hour", "hour_start"),)
+
+    vcenter_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("vcenters.id", ondelete="CASCADE"), primary_key=True
+    )
+    collector_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    hour_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    complete: Mapped[bool] = mapped_column(Boolean)
+
+
 class BaselineDirtyHour(Base):
     """数え直しが要る時間帯の印。生データと同じトランザクションで付け、version は付けるたびに進める。"""
 

@@ -19,6 +19,7 @@ from vcenter_event_assistant_plugin_api.validation import (
     BatchValidationError,
     check_batch,
     raise_for_issues,
+    usable_event_range,
 )
 
 from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
@@ -43,6 +44,7 @@ from vcenter_event_assistant.plugins.remote import (
 )
 from vcenter_event_assistant.plugins.wire import ConnectionParams
 from vcenter_event_assistant.services.baseline.dirty import DirtyKey, dirty_keys, upsert_dirty_hours
+from vcenter_event_assistant.services.baseline.spans import record_event_range
 from vcenter_event_assistant.services.ingestion import _insert_on_conflict_do_nothing, persist_events
 from vcenter_event_assistant.services.log_patterns.ledger import LOG_PATTERN_RETURNING, update_ledger
 from vcenter_event_assistant.services.log_patterns.masking import (
@@ -243,6 +245,12 @@ async def _persist_batch(
     async with session_scope(settings=settings) as session:
         # 平常時との比較の印は、3 種類をまとめて最後に 1 回で付ける（ロックの順をキーの順に揃える）。
         dirty: set[DirtyKey] = set()
+        # 取りきった範囲は、イベントを書く前に記録する（範囲の行のロックで、同じコレクタの取り込みを直列にする）。
+        event_range = usable_event_range(registration.plugin.manifest, batch)
+        if event_range is not None:
+            dirty |= await record_event_range(
+                session, settings, vcenter_id, registration.plugin_id, event_range, now=utcnow(),
+            )
         events_inserted = await persist_events(
             session, vcenter_id, registration.plugin_id, batch.events, settings=settings, dirty=dirty,
         ) if batch.events else 0
