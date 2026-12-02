@@ -95,6 +95,20 @@ class WindowPlan:
             return None
         return min(hours), max(hours) + HOUR
 
+    def unmapped_hours(self, k: int) -> list[datetime]:
+        """``week_range(k)`` の中で、今の時間帯と対応しない時間帯（夏時間の終わりの 2 回目の時刻など）。"""
+        bounds = self.week_range(k)
+        if bounds is None:
+            return []
+        hours = self.shifted[k]
+        gaps: list[datetime] = []
+        hour = bounds[0]
+        while hour < bounds[1]:
+            if hour not in hours:
+                gaps.append(hour)
+            hour += HOUR
+        return gaps
+
 
 def plan_window(
     from_utc: datetime, to_utc: datetime, *, tz: ZoneInfo, weeks: int, now: datetime
@@ -330,6 +344,10 @@ class _Comparison:
                     acc[2] = max(acc[2], float(value_max))
                     keys[sid] = metric_key
         else:
+            # DB で期間全体を足すので、範囲の中で今の時間帯と対応しない時間帯は条件で除く。
+            gaps = self.plan.unmapped_hours(k)
+            if gaps:
+                in_range.append(HourlyMetricStat.hour_start.not_in(gaps))
             query = (
                 select(
                     HourlyMetricStat.series_id, MetricSeries.metric_key,
@@ -351,14 +369,30 @@ class _Comparison:
                 values[(sid, slot)] = value_sum / count
         return values, keys
 
+    async def _current_series_ids(self, series_filter: list[ColumnElement[bool]]) -> list[int] | None:
+        """今の期間に値のある系列。MAX_METRIC_SERIES を超えたら None（値を読む前に数だけ確かめる）。"""
+        bounds = self.plan.week_range(0)
+        if bounds is None:
+            return []
+        query = (
+            select(HourlyMetricStat.series_id)
+            .join(MetricSeries, MetricSeries.id == HourlyMetricStat.series_id)
+            .where(HourlyMetricStat.hour_start >= bounds[0], HourlyMetricStat.hour_start < bounds[1], *series_filter)
+            .distinct()
+            .order_by(HourlyMetricStat.series_id)
+            .limit(MAX_METRIC_SERIES + 1)
+        )
+        ids = list((await self.session.execute(query)).scalars())
+        return None if len(ids) > MAX_METRIC_SERIES else ids
+
     async def unusual_metrics(self, series_filter: list[ColumnElement[bool]]) -> dict[int, _Found] | None:
         """外れた系列。今の期間に値のある系列が MAX_METRIC_SERIES を超えたら、読む量を抑えるため None を返す。"""
-        current, keys = await self._metric_values(0, series_filter)
-        series_ids = sorted({sid for sid, _ in current})
-        if len(series_ids) > MAX_METRIC_SERIES:
+        series_ids = await self._current_series_ids(series_filter)
+        if series_ids is None:
             return None
         if not series_ids:
             return {}
+        current, keys = await self._metric_values(0, series_filter, series_ids)
         past_values = [
             (await self._metric_values(k, series_filter, series_ids))[0] for k in range(1, self.weeks + 1)
         ]

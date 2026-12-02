@@ -439,3 +439,55 @@ def test_plan_window_excludes_past_hours_inside_the_window() -> None:
     assert plan is not None and len(plan.slots[0]) == 169
     assert HOUR0 - W not in plan.shifted[1]
     assert set(plan.shifted[1]).isdisjoint(plan.slots[0])
+
+
+async def test_dst_end_multi_day_metrics_skip_the_unmapped_past_hour(vc) -> None:
+    """期間全体で比べるとき、過去の範囲にある対応しない時間帯（2 回目の 01:00）の値を混ぜない。"""
+    ny = make_settings(digest_display_timezone="America/New_York")
+    tz = ZoneInfo("America/New_York")
+    start = datetime(2026, 11, 14, 5, tzinfo=timezone.utc)  # 11-14 00:00 EST
+    end = datetime(2026, 11, 16, 5, tzinfo=timezone.utc)
+    hours = list(hour_starts(start, end, tz))
+    past_hours = {shift for k in (1, 2, 3, 4) for h in hours if (shift := shift_weeks(h, k, tz)) is not None}
+    second_one_am = datetime(2026, 11, 1, 6, tzinfo=timezone.utc)  # 01:00 EST。どの今の時間帯とも対応しない
+    assert second_one_am not in past_hours
+    await cover(vc, [*hours, *past_hours])
+    sid = await series(vc, "host-1", "host.net.errors_rx_total")
+    await add(
+        *(stat(sid, h, 0.0) for h in past_hours),
+        stat(sid, second_one_am, 0.0, peak=100.0),
+        *(stat(sid, h, 0.0, peak=20.0 if h == hours[10] else 0.0) for h in hours),
+    )
+    result = await judge(vc, start, end, settings=ny, now=end + H)
+    [item] = result.unusual_metrics or []
+    assert (item.value, item.band.high, item.band.weeks) == (20.0, 0.0, 4)
+
+
+async def test_series_cap_is_checked_before_reading_values(vc, monkeypatch) -> None:
+    """系列が上限を超えるときは、値を読まずに省く。"""
+    monkeypatch.setattr(compare, "MAX_METRIC_SERIES", 1)
+    hour = HOUR0 - H
+    await cover(vc, [hour, *weeks_back(hour)])
+    for moid in ("host-1", "host-2"):
+        sid = await series(vc, moid, "host.cpu.usage_pct")
+        await add(stat(sid, hour, 90.0))
+
+    async def fail(*args, **kwargs):
+        raise AssertionError("値を読んだ")
+
+    monkeypatch.setattr(compare._Comparison, "_metric_values", fail)
+    result = await judge(vc, hour, hour + H)
+    assert result.unusual_metrics is None and result.unusual_metrics_omitted
+
+
+async def test_series_at_the_cap_are_still_judged(vc, monkeypatch) -> None:
+    """系列がちょうど上限の数なら、省かずに判定する。"""
+    monkeypatch.setattr(compare, "MAX_METRIC_SERIES", 2)
+    hour = HOUR0 - H
+    await cover(vc, [hour, *weeks_back(hour)])
+    for moid in ("host-1", "host-2"):
+        sid = await series(vc, moid, "host.cpu.usage_pct")
+        await add(*(stat(sid, h, 10.0) for h in weeks_back(hour)), stat(sid, hour, 90.0))
+    result = await judge(vc, hour, hour + H)
+    assert not result.unusual_metrics_omitted
+    assert sorted(i.entity_moid for i in result.unusual_metrics or []) == ["host-1", "host-2"]
