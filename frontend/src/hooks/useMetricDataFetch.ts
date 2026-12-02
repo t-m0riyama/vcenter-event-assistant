@@ -15,8 +15,11 @@ import {
 } from '../metrics/normalizeMetricSeriesResponse'
 import { mergeMetricKeyOptions } from '../metrics/knownMetricKeys'
 
+const EMPTY_POINTS: MetricPoint[] = []
+
 export interface UseMetricDataFetchOptions {
   vcenterId: string
+  entityMoid?: string
   metricKey: string
   rangeFromInput: string
   rangeToInput: string
@@ -30,6 +33,7 @@ export interface UseMetricDataFetchOptions {
 export function useMetricDataFetch(options: UseMetricDataFetchOptions) {
   const {
     vcenterId,
+    entityMoid,
     metricKey,
     rangeFromInput,
     rangeToInput,
@@ -41,8 +45,15 @@ export function useMetricDataFetch(options: UseMetricDataFetchOptions) {
 
   const [vcenters, setVcenters] = useState<VCenter[]>([])
   const [metricKeys, setMetricKeys] = useState<string[]>(() => mergeMetricKeyOptions([]))
-  const [points, setPoints] = useState<MetricPoint[]>([])
-  const [metricTotal, setMetricTotal] = useState<number | null>(null)
+  const entityScope = entityMoid ? JSON.stringify([vcenterId, entityMoid]) : ''
+  const [series, setSeries] = useState<{
+    entityScope: string
+    points: MetricPoint[]
+    total: number | null
+  } | null>(null)
+  const currentSeries = series?.entityScope === entityScope ? series : null
+  const points = currentSeries?.points ?? EMPTY_POINTS
+  const metricTotal = currentSeries?.total ?? null
   const [loading, setLoading] = useState(false)
   const [eventRateBuckets, setEventRateBuckets] = useState<
     Array<{ bucket_start: string; count: number }> | null
@@ -62,22 +73,25 @@ export function useMetricDataFetch(options: UseMetricDataFetchOptions) {
       .catch((e) => onError(toErrorMessage(e)))
   }, [onError])
 
-  const loadMetricKeys = useCallback(async (preferred?: string): Promise<string> => {
+  const loadMetricKeys = useCallback(async (preferred?: string, observed = false): Promise<string> => {
+    let keys: string[]
+    let requestedKey = preferred
     try {
-      const keys = await fetchMetricKeysForVcenter(vcenterId)
-      const prev = metricKeyRef.current
-      // 希望の指標が選択肢にあるときだけ選ぶ。無ければ今の指標を保つ（黙って別の指標にしない）
-      const nextKey = preferred && keys.includes(preferred) ? preferred : pickMetricKeyAfterFetch(prev, keys)
-      setMetricKeys(keys)
-      return nextKey
+      keys = await fetchMetricKeysForVcenter(vcenterId)
     } catch (e) {
       onError(toErrorMessage(e))
-      const keys = mergeMetricKeyOptions([])
-      const prev = metricKeyRef.current
-      const nextKey = pickMetricKeyAfterFetch(prev, keys)
-      setMetricKeys(keys)
-      return nextKey
+      keys = mergeMetricKeyOptions([])
+      if (!observed) requestedKey = undefined
     }
+    // 上位 VM の応答に実測値がある指標は、一覧に無くても選べる。
+    if (observed && requestedKey && !keys.includes(requestedKey)) {
+      keys = [...keys, requestedKey].sort((a, b) => a.localeCompare(b))
+    }
+    const nextKey = requestedKey && keys.includes(requestedKey)
+      ? requestedKey
+      : pickMetricKeyAfterFetch(metricKeyRef.current, keys)
+    setMetricKeys(keys)
+    return nextKey
   }, [vcenterId, onError])
 
   const loadSeries = useCallback(
@@ -88,8 +102,7 @@ export function useMetricDataFetch(options: UseMetricDataFetchOptions) {
       if (graphRange.mode === 'invalid') {
         if (generation !== loadSeriesGenerationRef.current) return false
         onError(graphRange.message)
-        setPoints([])
-        setMetricTotal(null)
+        setSeries(null)
         setLoading(false)
         return false
       }
@@ -97,8 +110,7 @@ export function useMetricDataFetch(options: UseMetricDataFetchOptions) {
       if (!key) {
         if (generation !== loadSeriesGenerationRef.current) return false
         onError(null)
-        setPoints([])
-        setMetricTotal(null)
+        setSeries(null)
         setLoading(false)
         return false
       }
@@ -108,6 +120,7 @@ export function useMetricDataFetch(options: UseMetricDataFetchOptions) {
         const limit = graphRange.mode === 'range' ? '10000' : '500'
         const q = new URLSearchParams({ metric_key: key, limit })
         if (vcenterId) q.set('vcenter_id', vcenterId)
+        if (entityMoid) q.set('entity_moid', entityMoid)
         if (graphRange.mode === 'range') {
           q.set('from', graphRange.from)
           q.set('to', graphRange.to)
@@ -115,8 +128,7 @@ export function useMetricDataFetch(options: UseMetricDataFetchOptions) {
         const data = await apiGet<unknown>(`/api/metrics?${q.toString()}`)
         if (generation !== loadSeriesGenerationRef.current) return false
         const normalized = normalizeMetricSeriesResponse(data)
-        setPoints(normalized.points)
-        setMetricTotal(normalized.total)
+        setSeries({ entityScope, points: normalized.points, total: normalized.total })
         return true
       } catch (e) {
         if (generation !== loadSeriesGenerationRef.current) return false
@@ -128,7 +140,7 @@ export function useMetricDataFetch(options: UseMetricDataFetchOptions) {
         }
       }
     },
-    [vcenterId, metricKey, onError, rangeFromInput, rangeToInput, timeZone],
+    [vcenterId, entityMoid, entityScope, metricKey, onError, rangeFromInput, rangeToInput, timeZone],
   )
 
   useEffect(() => {

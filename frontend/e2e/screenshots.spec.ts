@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { expect, test, type Page } from '@playwright/test'
 import { isAuthEnabled } from './credentials'
 import { openMainTab as selectMainTab } from './helpers'
+import { THEME_STORAGE_KEY } from '../src/theme/themeStorage'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 /** リポジトリにコミットするドキュメント PNG 用（`frontend/e2e` → 2 階層上がルート） */
@@ -379,4 +380,30 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
     path: path.join(screenshotOutputDir, 'timeline.png'),
     fullPage: false,
   })
+
+  const vcenters = await (await page.request.get('/api/vcenters')).json() as Array<{ id: string; name: string }>
+  const screenshotVcenter = vcenters.find(({ name }) => name === 'screenshot-e2e-vc')
+  if (!screenshotVcenter) throw new Error('写真用の vCenter がありません。')
+  const hostQuery = new URLSearchParams({ vcenter_id: screenshotVcenter.id, entity_moid: 'host-9002' })
+  await page.evaluate((key) => localStorage.setItem(key, 'system'), THEME_STORAGE_KEY)
+  await page.goto(`/#/timeline?${hostQuery}`)
+  await page.reload()
+  await page.getByRole('button', { name: '影響範囲・変更を見る' }).click()
+  const topVms = page.getByRole('region', { name: '負荷の高い VM' })
+  await expect(topVms.getByRole('button', { name: /demo-vm-04.*CPU Ready/ })).toBeVisible()
+  await topVms.evaluate((el) => {
+    window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - 120)
+  })
+  await page.mouse.move(0, 0)
+  await expect(topVms.getByRole('heading', { name: '負荷の高い VM' })).toBeInViewport()
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme })
+    await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme)
+    const filename = colorScheme === 'light' ? 'timeline-top-vms.png' : 'timeline-top-vms-dark.png'
+    await page.screenshot({
+      path: path.join(screenshotOutputDir, filename),
+      fullPage: false,
+      animations: 'disabled',
+    })
+  }
 })

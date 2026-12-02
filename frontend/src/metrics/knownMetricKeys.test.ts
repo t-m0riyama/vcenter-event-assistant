@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { KNOWN_METRIC_KEYS, mergeMetricKeyOptions } from './knownMetricKeys'
+import { KNOWN_METRIC_KEYS, mergeMetricKeyOptions, metricSeriesMode } from './knownMetricKeys'
 
 describe('mergeMetricKeyOptions', () => {
   it('merges API keys with catalog and sorts', () => {
@@ -14,4 +14,9 @@ describe('mergeMetricKeyOptions', () => {
     const out = mergeMetricKeyOptions(['host.cpu.usage_pct'])
     expect(out.filter((k) => k === 'host.cpu.usage_pct').length).toBe(1)
   })
+})
+
+it('カタログが無くても VM のキーは対象別系列になり、固定の選択肢には入らない', () => {
+  expect(metricSeriesMode('vm.cpu.ready_pct')).toBe('entity')
+  expect(mergeMetricKeyOptions([])).not.toContain('vm.cpu.ready_pct')
 })

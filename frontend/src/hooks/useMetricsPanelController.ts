@@ -34,6 +34,8 @@ export function useMetricsPanelController(
 ) {
   const { timeZone } = useTimeZone()
   const [vcenterId, setVcenterId] = useState('')
+  const [entityFilter, setEntityFilter] = useState<{ moid: string; name: string } | null>(null)
+  const entityMoid = entityFilter?.moid ?? ''
   const [metricKey, setMetricKey] = useState('')
   const [chartResetKey, setChartResetKey] = useState(0)
   const [chartEventType, setChartEventType] = useState('')
@@ -42,6 +44,7 @@ export function useMetricsPanelController(
     vcenterId: string
     metricKey: string
     rangeKey: string
+    entityMoid: string
   } | null>(null)
   const seriesFetchEffectGenerationRef = useRef(0)
   const [snapshotChartGuidelineMs, setSnapshotChartGuidelineMs] = useState<number | null>(null)
@@ -49,6 +52,7 @@ export function useMetricsPanelController(
   const consumedPendingNonceRef = useRef(0)
   const [chartGuidelineLabel, setChartGuidelineLabel] = useState('スナップショット')
   const replay = resolveMetricsReplay(snapshotReplay)
+  const observedMetric = replay?.entityMoid && replay.vcenterId === vcenterId ? replay.metricKey : ''
   const snapshotItem = replay?.source
   const snapshotNonce = replay?.nonce
   const [appliedSnapshot, setAppliedSnapshot] = useState<{
@@ -86,6 +90,7 @@ export function useMetricsPanelController(
     loadSeries,
   } = useMetricDataFetch({
     vcenterId,
+    entityMoid,
     metricKey,
     rangeFromInput,
     rangeToInput,
@@ -97,6 +102,7 @@ export function useMetricsPanelController(
 
   if (appliedSnapshot.item !== snapshotItem || appliedSnapshot.nonce !== snapshotNonce) {
     setAppliedSnapshot({ item: snapshotItem, nonce: snapshotNonce })
+    setEntityFilter(replay?.entityMoid ? { moid: replay.entityMoid, name: replay.entityName } : null)
     if (!replay) {
       setSnapshotChartGuidelineMs(null)
     } else {
@@ -116,6 +122,16 @@ export function useMetricsPanelController(
     }
   } else if (!metricKey && metricKeys.length > 0) {
     setMetricKey(metricKeys[0])
+  }
+
+  const clearEntityFilter = () => setEntityFilter(null)
+  const changeMetricKey = (key: string) => {
+    setMetricKey(key)
+    if (!key.startsWith('vm.')) clearEntityFilter()
+  }
+  const changeVcenter = (value: string) => {
+    setVcenterId(value)
+    clearEntityFilter()
   }
 
   useEffect(() => {
@@ -138,18 +154,21 @@ export function useMetricsPanelController(
       if (lastSeriesFetchRef.current?.vcenterId !== vcenterId) {
         const want =
           pendingMetricKey && pendingMetricKey.nonce > consumedPendingNonceRef.current ? pendingMetricKey : null
-        key = await loadMetricKeys(want?.key)
+        // 絞り込みを解除しても、その VM で観測した指標を引き続き表示する。
+        const preferred = want?.key ?? (key === observedMetric ? observedMetric : undefined)
+        key = await loadMetricKeys(preferred, Boolean(preferred && preferred === observedMetric))
         if (generation !== seriesFetchEffectGenerationRef.current) return
         if (want) consumedPendingNonceRef.current = want.nonce
         setMetricKey(key)
       }
       const rangeKey = `${rangeParts.fromDate}|${rangeParts.fromTime}|${rangeParts.toDate}|${rangeParts.toTime}`
-      const sig = { vcenterId, metricKey: key, rangeKey }
+      const sig = { vcenterId, metricKey: key, rangeKey, entityMoid }
       const prev = lastSeriesFetchRef.current
       if (
         prev &&
         prev.vcenterId === sig.vcenterId &&
         prev.metricKey === sig.metricKey &&
+        prev.entityMoid === sig.entityMoid &&
         prev.rangeKey === sig.rangeKey
       ) {
         return
@@ -158,7 +177,7 @@ export function useMetricsPanelController(
       if (generation !== seriesFetchEffectGenerationRef.current) return
       if (ok) lastSeriesFetchRef.current = sig
     })()
-  }, [vcenterId, metricKey, loadSeries, loadMetricKeys, rangeParts, pendingMetricKey])
+  }, [vcenterId, entityMoid, metricKey, loadSeries, loadMetricKeys, rangeParts, pendingMetricKey, observedMetric])
 
   const chart = useMetricsChartSeries({
     timeZone,
@@ -275,10 +294,12 @@ export function useMetricsPanelController(
     timeZone,
     vcenters,
     vcenterId,
-    setVcenterId,
+    setVcenterId: changeVcenter,
+    entityFilter,
+    clearEntityFilter,
     metricKeys,
     metricKey,
-    setMetricKey,
+    setMetricKey: changeMetricKey,
     points,
     metricTotal,
     loading,

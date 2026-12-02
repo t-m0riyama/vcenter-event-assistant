@@ -93,6 +93,18 @@ export function MetricsChart({
 }: MetricsChartProps) {
   // 帯だけの行は数えない（生データが 1 点なら、帯があっても点を出す）
   const metricDot = chartModel.rows.length === 1 ? LINE_CHART_SINGLE_DOT : false
+  const vmMetric = metricKey.trim().startsWith('vm.')
+  const vmLineData = useMemo(() => {
+    if (!vmMetric || chartModel.mode !== 'host') return null
+    // 各線には自分の観測点と欠けの目印だけを渡す。
+    const rowsBySeries = new Map<string, MetricChartRowHost[]>(
+      chartModel.metricSeries.map(({ dataKey }) => [dataKey, []]),
+    )
+    for (const row of chartModel.rows) {
+      for (const dataKey of Object.keys(row)) rowsBySeries.get(dataKey)?.push(row)
+    }
+    return rowsBySeries
+  }, [vmMetric, chartModel])
   const [chartWrapWidthPx, setChartWrapWidthPx] = useState(0)
   useLayoutEffect(() => {
     const el = chartWrapRef.current
@@ -177,6 +189,23 @@ export function MetricsChart({
     [metricKey],
   )
 
+  const eventLine = showEventLine && (
+    <Line
+      yAxisId="right"
+      type="monotone"
+      dataKey="evCount"
+      data={vmMetric ? chartData : undefined}
+      name={eventSeriesLegendName}
+      stroke={chartColors.secondary}
+      strokeWidth={2}
+      dot={false}
+      activeDot={LINE_CHART_ACTIVE_DOT}
+      connectNulls
+      isAnimationActive={false}
+      hide={hiddenSeriesDataKeys.has('evCount')}
+    />
+  )
+
   return (
     <MetricsChartErrorBoundary key={chartResetKey}>
       <h2 className="metrics-chart__title">
@@ -198,6 +227,7 @@ export function MetricsChart({
               type="number"
               scale="time"
               domain={['dataMin', 'dataMax']}
+              allowDuplicatedCategory={!(vmMetric && showEventLine)}
               tickFormatter={formatAxisTimeLabel}
               tick={metricsXAxisTick}
               minTickGap={xAxisMinTickGap}
@@ -288,6 +318,8 @@ export function MetricsChart({
                 />
               </>
             ) : null}
+            {/* 最初の系列に全時刻を渡すと、ツールチップの時刻が各 VM の観測順に左右されない。 */}
+            {vmMetric && eventLine}
             {chartModel.mode === 'single' ? (
               <Area
                 yAxisId="left"
@@ -303,38 +335,33 @@ export function MetricsChart({
                 hide={hiddenSeriesDataKeys.has('v')}
               />
             ) : (
-              chartModel.metricSeries.map((s, i) => (
-                <Line
-                  key={s.dataKey}
-                  yAxisId="left"
-                  type="monotone"
-                  dataKey={s.dataKey}
-                  name={formatMetricChartSeriesLegendName(s, vcenterLabelForChart)}
-                  stroke={chartColors.series[i % chartColors.series.length]}
-                  strokeWidth={2}
-                  connectNulls
-                  dot={metricDot}
-                  activeDot={LINE_CHART_ACTIVE_DOT}
-                  isAnimationActive={false}
-                  hide={hiddenSeriesDataKeys.has(s.dataKey)}
-                />
-              ))
+              chartModel.metricSeries.map((s, i) => {
+                const vmRows = vmLineData?.get(s.dataKey)
+                const color = chartColors.series[i % chartColors.series.length]
+                return (
+                  <Line
+                    key={s.dataKey}
+                    yAxisId="left"
+                    type="monotone"
+                    dataKey={s.dataKey}
+                    name={formatMetricChartSeriesLegendName(s, vcenterLabelForChart)}
+                    stroke={color}
+                    strokeWidth={2}
+                    data={vmRows}
+                    connectNulls={!vmMetric}
+                    dot={vmRows ? ({ cx, cy, index }) => {
+                      if (cx == null || cy == null || index == null) return null
+                      if (vmRows[index - 1]?.[s.dataKey] != null || vmRows[index + 1]?.[s.dataKey] != null) return null
+                      return <circle cx={cx} cy={cy} r={LINE_CHART_SINGLE_DOT.r} fill={color} />
+                    } : metricDot}
+                    activeDot={LINE_CHART_ACTIVE_DOT}
+                    isAnimationActive={false}
+                    hide={hiddenSeriesDataKeys.has(s.dataKey)}
+                  />
+                )
+              })
             )}
-            {showEventLine && (
-              <Line
-                yAxisId="right"
-                type="monotone"
-                dataKey="evCount"
-                name={eventSeriesLegendName}
-                stroke={chartColors.secondary}
-                strokeWidth={2}
-                dot={false}
-                activeDot={LINE_CHART_ACTIVE_DOT}
-                connectNulls
-                isAnimationActive={false}
-                hide={hiddenSeriesDataKeys.has('evCount')}
-              />
-            )}
+            {!vmMetric && eventLine}
             {snapshotChartGuidelineMs != null && chartData.length > 0 ? (
               <ReferenceLine
                 yAxisId="left"

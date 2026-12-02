@@ -868,6 +868,20 @@
   margin-block: var(--spacing-4);
 }
 
+.timeline-top-vms {
+  grid-column: 1 / -1;
+}
+
+.timeline-top-vms .timeline-impact__groups {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+}
+
+.timeline-top-vms__ranking {
+  margin: var(--spacing-2) 0 0;
+  padding-inline-start: 0;
+  list-style-position: inside;
+}
+
 .timeline-target-sections > * {
   min-inline-size: 0;
   margin-block: 0;

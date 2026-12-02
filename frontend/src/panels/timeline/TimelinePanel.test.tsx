@@ -2257,10 +2257,12 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     const openSnapshot = async (item: unknown, detail: unknown, mocks: {
       impact?: (url: string) => Response
       configDiffs?: (url: string) => Response
+      topVms?: (url: string) => Response
     } = {}) => {
       setup({ snapshots: [item] })
       if (mocks.impact) harness.extra.set('/api/inventory/impact?', mocks.impact)
       if (mocks.configDiffs) harness.extra.set('/api/inventory/config-diffs?', mocks.configDiffs)
+      if (mocks.topVms) harness.extra.set('/api/inventory/top-vms?', mocks.topVms)
       harness.extra.set(`/api/incident-timeline/snapshots/manual/${SNAPSHOT_ID}`, () => jsonResponse(detail))
       const view = renderTimeline()
       await answer(0, emptyViewResponse())
@@ -2303,7 +2305,27 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       const target = within(await screen.findByRole('region', { name: '対象の影響範囲と変更' }))
       const card = within(target.getByRole('region', { name: '構成変更' }))
       expect(card.getByText('スナップショットの保存時点の構成変更')).toBeInTheDocument()
-      expect(target.getByText('影響範囲と構成の差分は、現在取得できる記録を参照しています。')).toBeInTheDocument()
+      expect(target.getByText('影響範囲・負荷の高い VM・構成の差分は、現在取得できる記録を参照しています。')).toBeInTheDocument()
+    })
+
+    it('保存したホストと期間で現在の上位 VM を取得し、同じ区画に注記を表示する', async () => {
+      const request = { ...viewRequest, entity_moid: 'host-10' }
+      const topVms = vi.fn(() => jsonResponse({
+        host_moid: 'host-10', is_host: true, host_peaks: [], metrics: [],
+      }))
+      await openSnapshot(listItem({ view_request: request }), detailOf({ view_request: request }), { topVms })
+      const target = within(await screen.findByRole('region', { name: '対象の影響範囲と変更' }))
+      const ranking = await target.findByRole('region', { name: '負荷の高い VM' })
+      expect(within(ranking).getByText(/このコレクタで収集していない/)).toBeVisible()
+      expect(target.getAllByRole('region').map((region) => region.getAttribute('aria-labelledby'))).toEqual([
+        target.getByRole('region', { name: '影響範囲' }).getAttribute('aria-labelledby'),
+        target.getByRole('region', { name: '構成の差分' }).getAttribute('aria-labelledby'),
+        target.getByRole('region', { name: '構成変更' }).getAttribute('aria-labelledby'),
+        ranking.getAttribute('aria-labelledby'),
+      ])
+      expect(target.getByText('影響範囲・負荷の高い VM・構成の差分は、現在取得できる記録を参照しています。')).toBeVisible()
+      expect(topVms).toHaveBeenCalledWith(expect.stringContaining('host_moid=host-10'), expect.anything())
+      expect(topVms).toHaveBeenCalledWith(expect.stringContaining('from=2026-03-10T00%3A00%3A00'), expect.anything())
     })
 
     it('保存結果を表示中にタブを往復しても、保存情報へフォーカスを戻さない', async () => {

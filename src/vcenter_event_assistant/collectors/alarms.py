@@ -254,7 +254,7 @@ def mock_alarm_items(now: datetime) -> list[dict[str, Any]]:
 
     t = int(now.timestamp())
     host1, host2 = SCREENSHOT_HOSTS
-    vm1, vm2, _ = SCREENSHOT_VMS
+    vm1, vm2 = SCREENSHOT_VMS[:2]
     items = [
         # 常に出ている重大・警告。
         _mock_item(

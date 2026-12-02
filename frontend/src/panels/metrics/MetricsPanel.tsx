@@ -33,6 +33,8 @@ export function MetricsPanel({
     vcenters,
     vcenterId,
     setVcenterId,
+    entityFilter,
+    clearEntityFilter,
     metricKeys,
     metricKey,
     setMetricKey,
@@ -124,6 +126,8 @@ export function MetricsPanel({
         vcenters={vcenters}
         vcenterId={vcenterId}
         setVcenterId={setVcenterId}
+        entityFilter={entityFilter}
+        onClearEntityFilter={clearEntityFilter}
         metricKeys={metricKeys}
         metricKey={metricKey}
         setMetricKey={setMetricKey}

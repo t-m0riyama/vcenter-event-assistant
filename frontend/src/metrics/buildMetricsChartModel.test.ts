@@ -239,3 +239,63 @@ describe('buildMetricsChartModel', () => {
     expect(row0?.[k2]).toBe(22)
   })
 })
+
+describe('VM の収集間隔', () => {
+  const start = Date.parse('2026-03-22T00:02:13Z')
+  const point = (seconds: number, entity_moid: string, value: number) =>
+    basePoint({ sampled_at: new Date(start + seconds * 1000).toISOString(), entity_moid, value })
+
+  it('同じ VM が上位から外れて戻ると、降順の応答でも欠けに null を入れる', () => {
+    const points = [
+      point(1350, 'vm-1', 15),
+      point(900, 'vm-2', 9), point(600, 'vm-2', 6),
+      point(450, 'vm-1', 7), point(0, 'vm-1', 5),
+    ]
+    const model = buildMetricsChartModel('vm.cpu.ready_pct', points, 300, false, new Map())
+    expect(model.mode).toBe('host')
+    expect(model.metricSeries.map(({ dataKey }) => dataKey)).toEqual(['m_vm_1', 'm_vm_2'])
+    expect(model.rows).toEqual([
+      { tMs: start, evCount: 0, m_vm_1: 5 },
+      { tMs: start + 450_000, evCount: 0, m_vm_1: 7 },
+      { tMs: start + 600_000, evCount: 0, m_vm_2: 6 },
+      { tMs: start + 900_000, evCount: 0, m_vm_2: 9, m_vm_1: null },
+      { tMs: start + 1_350_000, evCount: 0, m_vm_1: 15 },
+    ])
+  })
+
+  it('欠けの目印は観測点の間に置き、イベント件数の行を追加しない', () => {
+    const points = [point(0, 'vm-1', 4), point(300, 'vm-1', 6), point(900, 'vm-1', 8)]
+    const buckets = new Map([[bucketEpochUtcSec(points[0].sampled_at, 300), 3]])
+    const model = buildMetricsChartModel('vm.cpu.ready_pct', points, 300, true, buckets)
+    expect(model.rows).toEqual([
+      { tMs: start, evCount: 3, m_vm_1: 4 },
+      { tMs: start + 300_000, evCount: 0, m_vm_1: 6 },
+      { tMs: start + 600_000, evCount: null, m_vm_1: null },
+      { tMs: start + 900_000, evCount: 0, m_vm_1: 8 },
+    ])
+  })
+
+  it('各 VM の最短の観測間隔を使い、600 秒の系列や間隔が一つだけの系列は切らない', () => {
+    const points = [
+      point(0, 'vm-1', 1), point(600, 'vm-1', 2), point(600, 'vm-1', 2),
+      point(1200, 'vm-1', 3), point(2100, 'vm-1', 4),
+      point(0, 'vm-2', 1), point(300, 'vm-2', 2), point(900, 'vm-2', 3),
+      point(30, 'vm-3', 1), point(1300, 'vm-3', 2),
+      point(80, 'vm-4', 1),
+    ]
+    const model = buildMetricsChartModel('vm.cpu.ready_pct', points, 300, false, new Map())
+    expect(model.rows).toHaveLength(9)
+    expect(model.rows.find(({ tMs }) => tMs === start + 600_000)).toMatchObject({ m_vm_1: 2, m_vm_2: null })
+    expect(model.rows.filter((row) => row.evCount === null)).toEqual([])
+    expect(model.rows.flatMap((row) => Object.entries(row).filter(([, value]) => value === null))).toEqual([['m_vm_2', null]])
+  })
+
+  it('ホストは同じ間隔でも元の点だけを保持する', () => {
+    const points = [point(0, 'host-1', 4), point(600, 'host-1', 8)]
+    const model = buildMetricsChartModel('host.cpu.ready_pct', points, 300, false, new Map())
+    expect(model.rows).toEqual([
+      { tMs: start, evCount: 0, m_host_1: 4 },
+      { tMs: start + 600_000, evCount: 0, m_host_1: 8 },
+    ])
+  })
+})

@@ -23,6 +23,7 @@ import { useTimelineExportActivity } from './useTimelineExportActivity'
 import { ConfigChangesCard, TimelineHighlights } from './TimelineHighlights'
 import { TimelineConfigDiffSection } from './TimelineConfigDiffSection'
 import { TimelineImpactSection } from './TimelineImpactSection'
+import { TimelineTopVmsSection } from './TimelineTopVmsSection'
 import { TimelineItemList } from './TimelineItemList'
 import { TimelineOverviewChart } from './TimelineOverviewChart'
 import { TimelineSnapshotSection } from './TimelineSnapshotSection'
@@ -482,7 +483,7 @@ export function TimelinePanel({
         {showImpact && (
           <section className="timeline-target-sections" aria-label="対象の影響範囲と変更">
             <h3 className="timeline-section-title timeline-target-sections__note" ref={targetSection} tabIndex={-1}>対象の影響範囲と変更</h3>
-            {c.savedView && <p className="hint timeline-target-sections__note">影響範囲と構成の差分は、現在取得できる記録を参照しています。</p>}
+            {c.savedView && <p className="hint timeline-target-sections__note">影響範囲・負荷の高い VM・構成の差分は、現在取得できる記録を参照しています。</p>}
             <TimelineImpactSection
               vcenterId={vcenterId}
               entityMoid={entityMoid}
@@ -511,6 +512,15 @@ export function TimelinePanel({
                 onSetAnchor={c.setAnchor}
               />
             )}
+            <TimelineTopVmsSection
+              key={JSON.stringify(['top-vms', vcenterId, entityMoid])}
+              vcenterId={vcenterId}
+              hostMoid={entityMoid}
+              period={impactPeriod}
+              timelineFailed={c.impactTimelineState === 'failed'}
+              timeZone={c.timeZone}
+              onOpenInMetrics={onOpenInMetrics}
+            />
           </section>
         )}
       </div>
