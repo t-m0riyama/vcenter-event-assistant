@@ -1,6 +1,6 @@
 # イベントの収集の成否の記録（平常時との比較）
 
-最終更新: 2026-12-02（PR C）
+最終更新: 2026-12-02（PR C のマージで完了）
 
 [Issue #443](https://github.com/t-m0riyama/vcenter-event-assistant/issues/443) の計画書。[平常時との比較](2026-12-02-baseline-comparison.md)（10 案の「案 6」）の後続で、イベントの取り込みが成功した範囲をコレクタごとに記録し、収集に失敗した時間帯をイベント種別の比較から除く。
 
@@ -12,7 +12,7 @@
 |---|---|---|
 | A | 本書、plugin-api 1.8.0（取りきった範囲）、組み込みのイベントとタスクのコレクタ、ワーカーとの受け渡し | マージ済み [PR #445](https://github.com/t-m0riyama/vcenter-event-assistant/pull/445) |
 | B | 範囲と時間帯の記録（表 2 つ、移行、取り込み、集計のジョブ） | マージ済み [PR #446](https://github.com/t-m0riyama/vcenter-event-assistant/pull/446) |
-| C | 週の選び方、Issue #439 のテストの見直し、プラグイン作者向けの案内、平常時との比較の計画書の更新 | レビュー中（PR #447） |
+| C | 週の選び方、Issue #439 のテストの見直し、プラグイン作者向けの案内、平常時との比較の計画書の更新 | マージ済み [PR #447](https://github.com/t-m0riyama/vcenter-event-assistant/pull/447) |
 
 各 PR は単独でマージでき、テストが通る状態にする。A → B → C の順に進める。
 
