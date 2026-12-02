@@ -18,6 +18,13 @@ export function readCorrelationRange(tab: 'logs' | 'events'): CorrelationRange |
   return range
 }
 
+/**
+ * 一覧のタブを、期間・vCenter で絞って開くリンク。
+ * - イベントタブは `minScore` を渡さないと、既定の最小スコア（`DEFAULT_EVENT_LIST_MIN_SCORE`、10）で絞る。
+ *   注目度に関係なく数えた件数から開くときは `minScore: '0'` を渡す。
+ * - イベントタブの `eventType` は部分一致で絞る。
+ * - ログタブにはホストの絞り込みが無い。ホストの件数から開いても、同じ vCenter・期間の別のホストの行が出る。
+ */
 export function correlationHash(tab: 'logs' | 'events', range: CorrelationRange): string {
   const params = new URLSearchParams({ vcenter_id: range.vcenterId, from: range.from, to: range.to })
   if (tab === 'logs' && range.patternKey) params.set('pattern_key', range.patternKey)

@@ -15,6 +15,7 @@ UI スクリーンショットを `docs/images/` に出力する（Playwright）
   uv run scripts/capture_ui_screenshots.py --port 9000
   uv run scripts/capture_ui_screenshots.py --base-url http://127.0.0.1:8000
   uv run scripts/capture_ui_screenshots.py --spawn-server
+  uv run scripts/capture_ui_screenshots.py --only timeline-baseline,metrics-baseline.png
 
 既存サーバーで認証が有効なときは、ログインに使う admin の資格情報が必要になる。
 ``E2E_USERNAME`` / ``E2E_PASSWORD`` を環境変数で渡すか、``--username`` を指定してパスワードを対話入力する
@@ -31,6 +32,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 
 
@@ -43,13 +45,63 @@ def _run(
     *,
     cwd: Path,
     extra_env: dict[str, str] | None = None,
-) -> None:
+) -> int:
     env = os.environ.copy()
     if extra_env:
         env.update(extra_env)
-    result = subprocess.run(cmd, cwd=cwd, env=env)
-    if result.returncode != 0:
-        sys.exit(result.returncode)
+    return subprocess.run(cmd, cwd=cwd, env=env).returncode
+
+
+def _parse_only(value: str) -> set[str]:
+    names = {name.strip().removesuffix(".png") + ".png" for name in value.split(",") if name.strip()}
+    if not names:
+        raise argparse.ArgumentTypeError("画像名を1つ以上指定してください。")
+    return names
+
+
+def _png_paths(images_dir: Path) -> set[Path]:
+    return {path for path in images_dir.glob("*.png") if path.is_file()}
+
+
+def _run_git(args: list[str], cwd: Path) -> int:
+    return subprocess.run(
+        ["git", "--literal-pathspecs", *args],
+        cwd=cwd,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL if args[0] == "ls-files" else None,
+    ).returncode
+
+
+def _restore_unselected_images(
+    repo_root: Path,
+    images_dir: Path,
+    before: set[Path],
+    only: set[str],
+    run_git: Callable[[list[str], Path], int],
+) -> None:
+    """指定外の追跡済み PNG を復元し、今回新規作成された指定外の未追跡 PNG を削除する。"""
+    kept: set[str] = set()
+    restored = 0
+    removed = 0
+    for path in sorted(_png_paths(images_dir)):
+        if path.name in only:
+            kept.add(path.name)
+            continue
+
+        relative_path = path.relative_to(repo_root).as_posix()
+        status = run_git(["ls-files", "--error-unmatch", "--", relative_path], repo_root)
+        if status == 0:
+            if run_git(["checkout", "--", relative_path], repo_root) == 0:
+                restored += 1
+        elif status != 1:
+            print(f"警告: {relative_path} の Git 追跡状態を確認できませんでした。", file=sys.stderr)
+        elif path not in before:
+            path.unlink()
+            removed += 1
+
+    print(f"docs/images: kept {len(kept)}, restored {restored}, removed {removed}")
+    for name in sorted(only - kept):
+        print(f"警告: docs/images/{name} が見つかりません。", file=sys.stderr)
 
 
 def _screenshot_playwright_env() -> dict[str, str]:
@@ -128,6 +180,12 @@ def main() -> None:
         default=None,
         help="既存サーバーで認証が有効なときにログインするユーザー（未指定時は E2E_USERNAME か対話入力）。",
     )
+    parser.add_argument(
+        "--only",
+        type=_parse_only,
+        metavar="NAMES",
+        help="更新を残す画像名をカンマ区切りで指定する（.png は省略可）。",
+    )
     args = parser.parse_args()
 
     root = _repo_root()
@@ -140,24 +198,32 @@ def main() -> None:
     play_cmd = ["npx", "playwright", "test", spec]
 
     if args.build:
-        _run(["npm", "run", "build"], cwd=frontend)
+        returncode = _run(["npm", "run", "build"], cwd=frontend)
+        if returncode != 0:
+            sys.exit(returncode)
 
     if args.spawn_server:
-        _run(play_cmd, cwd=frontend, extra_env=_spawn_server_env())
-        return
-
-    env: dict[str, str] = {
-        "PLAYWRIGHT_USE_EXISTING_SERVER": "1",
-        **_screenshot_playwright_env(),
-    }
-    if args.base_url:
-        base_url = args.base_url.rstrip("/")
-        env["E2E_BASE_URL"] = base_url
+        env = _spawn_server_env()
     else:
-        base_url = f"http://127.0.0.1:{args.port}"
-        env["E2E_PORT"] = str(args.port)
-    env.update(_login_env(base_url, args.username))
-    _run(play_cmd, cwd=frontend, extra_env=env)
+        env = {
+            "PLAYWRIGHT_USE_EXISTING_SERVER": "1",
+            **_screenshot_playwright_env(),
+        }
+        if args.base_url:
+            base_url = args.base_url.rstrip("/")
+            env["E2E_BASE_URL"] = base_url
+        else:
+            base_url = f"http://127.0.0.1:{args.port}"
+            env["E2E_PORT"] = str(args.port)
+        env.update(_login_env(base_url, args.username))
+
+    images_dir = root / "docs" / "images"
+    before = _png_paths(images_dir) if args.only is not None else set()
+    returncode = _run(play_cmd, cwd=frontend, extra_env=env)
+    if args.only is not None:
+        _restore_unselected_images(root, images_dir, before, args.only, _run_git)
+    if returncode != 0:
+        sys.exit(returncode)
 
 
 if __name__ == "__main__":

@@ -43,6 +43,7 @@ description: >-
      ```bash
      uv run scripts/capture_ui_screenshots.py --spawn-server --build
      ```
+   - 撮りたい画像だけを更新するときは `--only timeline-baseline,metrics-baseline` のように名前を渡す（ほかの画像は撮ったあと git で戻す）。
    - 詳細・既存サーバー向けの取得は [docs/development/development.md](../../docs/development/development.md) の「UI スクリーンショット」を参照する。
 
 3. **ドキュメントへ埋め込む**
@@ -55,5 +56,6 @@ description: >-
 
 ## ドキュメント用: 注意
 
+- `--spawn-server` のサーバはスケジューラを止めて動く（`SCHEDULER_ENABLED=false`）。定期ジョブが作るデータ（集計など）は、シードの中でジョブを 1 回流して作る（例: `screenshot_e2e_seed.py` の `run_rollup`）。
 - `WRITE_DOC_SCREENSHOTS_TO_REPO=1` が付く経路（`capture_ui_screenshots.py` / `npm run screenshots*`）だけが `docs/images` を更新する。
 - `npm run e2e` は `screenshots.spec.ts` を実行しない。
