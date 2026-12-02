@@ -183,6 +183,15 @@ describe('mergeBaselineIntoRows', () => {
     expect(out.find((r) => r.tMs === h('2026-01-01T02:00:00Z') - 1)?.baselineBand).toEqual([1, 2])
   })
 
+  it('期間より前に終わる時間帯の帯（前の応答の残り）では行を足さない', () => {
+    const out = mergeBaselineIntoRows(
+      [], [pt('2025-12-31T22:00:00Z', 1, 2), pt('2026-01-01T00:00:00Z', 3, 4), pt('2026-01-01T01:00:00Z', 5, 6)],
+      range, h('2026-01-02T00:00:00Z'),
+    )
+    expect(Math.min(...out.map((r) => r.tMs))).toBe(range.fromMs)
+    expect(out.map((r) => r.tMs)).toEqual([range.fromMs, h('2026-01-01T01:00:00Z'), h('2026-01-01T02:00:00Z')])
+  })
+
   it('今より先の時間帯の帯は描かない', () => {
     const out = mergeBaselineIntoRows(
       [], [pt('2026-01-01T02:00:00Z', 1, 2), pt('2026-01-01T03:00:00Z', 3, 4), pt('2026-01-01T04:00:00Z', 5, 6)],

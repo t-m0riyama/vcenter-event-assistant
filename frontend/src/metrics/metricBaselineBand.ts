@@ -151,7 +151,8 @@ export function mergeBaselineIntoRows(
   // 帯だけの行はイベント件数を持たない（null。件数の線は前後の行をつなぐ）。
   // API は期間の終わりまでの帯を返すので、今より先の帯は描かない。
   const limit = Math.min(range.toMs, nowMs)
-  const shown = bands.filter(({ start }) => Math.max(start, range.fromMs) < limit)
+  // 期間が進んだ直後は前の応答の帯が残っているので、今の期間と重なる時間帯だけを使う（軸を前の期間へ広げない）。
+  const shown = bands.filter(({ start }) => start + HOUR_MS > range.fromMs && Math.max(start, range.fromMs) < limit)
   for (const { start } of shown) {
     const t = Math.max(start, range.fromMs)
     if (!out.has(t)) out.set(t, withBand(t, { tMs: t, evCount: null }))
