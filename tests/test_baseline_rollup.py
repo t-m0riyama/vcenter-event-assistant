@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
@@ -12,6 +13,7 @@ from sqlalchemy import delete, select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from vcenter_event_assistant_plugin_api import (
+    CollectedRange,
     CollectionBatch,
     CollectorManifest,
     EventInput,
@@ -26,9 +28,11 @@ from vcenter_event_assistant.db.models import (
     BaselineDirtyHour,
     Base,
     BaselineRollupState,
+    EventCollectionSpan,
     EventRecord,
     HourlyCoverage,
     HourlyEventCount,
+    HourlyEventCoverage,
     HourlyLogCount,
     HourlyMetricStat,
     MetricSample,
@@ -42,6 +46,7 @@ from vcenter_event_assistant.services.baseline import rollup
 from vcenter_event_assistant.services.baseline.dirty import upsert_dirty_hours
 from vcenter_event_assistant.services.baseline.hours import hour_start, hour_starts
 from vcenter_event_assistant.services.baseline.rollup import purge_old_baseline, run_rollup
+from vcenter_event_assistant.services.baseline.spans import record_event_range
 from vcenter_event_assistant.services.ingestion import ingest_metrics_for_vcenter
 from vcenter_event_assistant.settings import Settings
 
@@ -138,6 +143,38 @@ async def marks():
 
 async def event_counts():
     return {(as_utc(row.hour_start), row.event_type): row.event_count for row in await rows(HourlyEventCount)}
+
+
+COLLECTOR = "test.events"
+H = timedelta(hours=1)
+
+
+async def ingest_range(
+    vcenter_id, settings: Settings, monkeypatch, start: datetime, end: datetime, *,
+    now: datetime = NOW, collector: str = COLLECTOR, events=(), data_kinds=frozenset({"event"}),
+):
+    """取りきった範囲を持つバッチを取り込む（Issue #443）。取り込みの時刻は ``now`` にする。"""
+    monkeypatch.setattr("vcenter_event_assistant.plugins.runtime.utcnow", lambda: now)
+    manifest = CollectorManifest(collector, collector, "1", data_kinds=data_kinds)
+    batch = CollectionBatch(events=tuple(events), event_range=CollectedRange(start, end))
+    plugin = StubCollector(manifest, batches=[batch])
+    reg = CollectorRegistration(collector, plugin, "test", CollectorConfig(True, 60), "enabled")
+    result = await run_collector_for_vcenter(settings, reg, vcenter_id)
+    assert result.status == "ok", result
+
+
+async def spans() -> list[tuple[str, datetime, datetime]]:
+    return sorted(
+        (row.collector_id, as_utc(row.span_start), as_utc(row.span_end)) for row in await rows(EventCollectionSpan)
+    )
+
+
+async def event_coverage() -> dict[tuple[str, datetime], bool]:
+    return {(row.collector_id, as_utc(row.hour_start)): row.complete for row in await rows(HourlyEventCoverage)}
+
+
+async def event_marks() -> set[datetime]:
+    return {hour for source, hour in await marks() if source == "event"}
 
 
 async def start_state(settings: Settings, now: datetime = NOW) -> None:
@@ -324,24 +361,29 @@ async def test_events_backfilled_after_a_short_failure_fill_a_metrics_only_hour(
     assert await event_counts() == {(HOUR0 - timedelta(days=1), "VmPoweredOffEvent"): 1}
 
 
-async def test_events_backfilled_after_a_long_failure_leave_the_hour_at_zero(vc):
-    """失敗が凍結の境界を越えて続くと、取り直したイベントで数え直さず、coverage は残る（Issue #439）。
+async def test_events_backfilled_after_a_long_failure_leave_no_collection_record(vc, monkeypatch):
+    """失敗が凍結の境界を越えて続くと、取り直したイベントで数え直さない（Issue #439・#443）。
 
-    その時間帯は、過去の週としてイベント 0 件で比較に入る。イベントの収集の成否を記録するようにしたら見直す。
+    件数は 0 のまま、メトリクスで付いた coverage も残る。ただしコレクタの時間帯の記録
+    （``hourly_event_coverage``）は書かれないので、比較では「0 件」ではなく「収集していない」になる。
     """
     settings = make_settings()
     await start_state(settings)
     yesterday = NOW - timedelta(days=1)
     await ingest(vc, settings, metrics=[metric(yesterday, 5)])
     await run_rollup(settings, now=NOW)
-    await ingest(vc, settings, events=[event(yesterday)])
+    # 復旧後の取り直し。範囲は前回のカーソル（失敗の前）から今まで。
+    await ingest_range(
+        vc, settings, monkeypatch, yesterday - timedelta(hours=1), NOW, events=[event(yesterday)],
+    )
     later = NOW + timedelta(days=7)
     # 取り直しで印は付くが、集計のジョブが動く時点で凍結の境界より古いので捨てる。
-    assert set(await marks()) == {("event", HOUR0 - timedelta(days=1))}
-    assert yesterday < rollup.freeze_boundary(settings, "event", later)
+    assert set(await marks()) == {("event", hour) for hour in hour_starts(yesterday - H, NOW, TOKYO)}
+    assert NOW < rollup.freeze_boundary(settings, "event", later)
     assert await run_rollup(settings, now=later) == 0
     assert await event_counts() == {}
     assert [as_utc(row.hour_start) for row in await rows(HourlyCoverage)] == [HOUR0 - timedelta(days=1)]
+    assert (COLLECTOR, HOUR0 - timedelta(days=1)) not in await event_coverage()
     assert await marks() == {}
 
 
@@ -430,14 +472,381 @@ async def test_purge_removes_old_rollups_and_orphan_series(vc):
     assert await rows(HourlyCoverage) == []
 
 
-async def test_deleting_a_vcenter_cascades_to_rollups(vc):
+async def test_deleting_a_vcenter_cascades_to_rollups(vc, monkeypatch):
     settings = make_settings()
     await start_state(settings)
     await ingest(vc, settings, metrics=[metric(NOW, 5)], events=[event(NOW)], logs=[log(NOW, "error")])
+    await ingest_range(vc, settings, monkeypatch, HOUR0 - timedelta(hours=2), NOW)
     await run_rollup(settings, now=NOW)
     await ingest(vc, settings, events=[event(NOW)])
+    assert await rows(HourlyEventCoverage)
     async with db.session_scope() as session:
         await session.execute(delete(MetricSample))
         await session.execute(delete(VCenter).where(VCenter.id == vc))
-    for model in (MetricSeries, HourlyMetricStat, HourlyEventCount, HourlyLogCount, HourlyCoverage, BaselineDirtyHour):
+    for model in (
+        MetricSeries, HourlyMetricStat, HourlyEventCount, HourlyLogCount, HourlyCoverage, BaselineDirtyHour,
+        EventCollectionSpan, HourlyEventCoverage,
+    ):
         assert await rows(model) == [], model
+
+
+# --- 取りきった範囲（Issue #443） ---
+
+P = HOUR0 - H  # 11:00 JST
+
+
+async def test_runs_across_an_hour_continue_one_span_and_mark_only_what_grew(vc, monkeypatch):
+    settings = make_settings()
+    await start_state(settings)
+    await ingest_range(vc, settings, monkeypatch, P + timedelta(minutes=50), HOUR0 + timedelta(minutes=5),
+                       now=HOUR0 + timedelta(minutes=5))
+    assert await event_marks() == {P, HOUR0}
+    await run_rollup(settings, now=HOUR0 + timedelta(minutes=5))
+    # 次の回は前回のカーソルから 1 秒戻して始まる。範囲は続く。
+    await ingest_range(vc, settings, monkeypatch, HOUR0 + timedelta(minutes=4, seconds=59), NOW)
+    assert await spans() == [(COLLECTOR, P + timedelta(minutes=50), NOW)]
+    assert await event_marks() == {HOUR0}, "延ばした分が触れる時間帯だけに印を付ける"
+    await run_rollup(settings, now=NOW)
+    assert await event_coverage() == {(COLLECTOR, P): False, (COLLECTOR, HOUR0): False}
+
+    # 正時を越えると、その時間帯を丸ごと取りきったことになる。
+    later = HOUR0 + H + timedelta(minutes=1)
+    await ingest_range(vc, settings, monkeypatch, NOW - timedelta(seconds=1), later, now=later)
+    assert await event_marks() == {HOUR0, HOUR0 + H}
+    await run_rollup(settings, now=later)
+    assert await event_coverage() == {
+        (COLLECTOR, P): False, (COLLECTOR, HOUR0): True, (COLLECTOR, HOUR0 + H): False,
+    }
+
+
+async def test_a_run_after_failures_continues_from_the_old_cursor(vc, monkeypatch):
+    """失敗した回は何も書かない。復旧後の回は古いカーソルから始まるので、範囲は続き、間も取りきったことになる。"""
+    settings = make_settings()
+    await start_state(settings)
+    await ingest_range(vc, settings, monkeypatch, P - H, P + timedelta(minutes=2), now=P + timedelta(minutes=2))
+    failing = StubCollector(
+        CollectorManifest(COLLECTOR, COLLECTOR, "1", data_kinds=frozenset({"event"})),
+        fault="raise", error=RuntimeError("vCenter down"),
+    )
+    reg = CollectorRegistration(COLLECTOR, failing, "test", CollectorConfig(True, 60), "enabled")
+    assert (await run_collector_for_vcenter(settings, reg, vc)).status == "failed"
+    await ingest_range(vc, settings, monkeypatch, P + timedelta(minutes=1), NOW)
+    assert await spans() == [(COLLECTOR, P - H, NOW)]
+    await run_rollup(settings, now=NOW)
+    assert await event_coverage() == {
+        (COLLECTOR, P - H): True, (COLLECTOR, P): True, (COLLECTOR, HOUR0): False,
+    }
+
+
+async def test_a_gap_starts_a_new_span_and_keeps_the_old_hours(vc, monkeypatch):
+    """範囲が置き換わってから集計のジョブが動いても、前の範囲が丸ごと含む時間帯の記録は失わない。"""
+    settings = make_settings()
+    await start_state(settings)
+    await ingest_range(vc, settings, monkeypatch, P - timedelta(minutes=5), HOUR0 + timedelta(minutes=1),
+                       now=HOUR0 + timedelta(minutes=1))
+    await ingest_range(vc, settings, monkeypatch, HOUR0 + timedelta(minutes=5), NOW)
+    assert await spans() == [
+        (COLLECTOR, P - timedelta(minutes=5), HOUR0 + timedelta(minutes=1)),
+        (COLLECTOR, HOUR0 + timedelta(minutes=5), NOW),
+    ]
+    await run_rollup(settings, now=NOW)
+    assert await event_coverage() == {
+        (COLLECTOR, P - H): False, (COLLECTOR, P): True, (COLLECTOR, HOUR0): False,
+    }
+
+
+async def test_a_stale_cursor_does_not_claim_hours_that_cannot_be_recounted(vc, monkeypatch):
+    """カーソルが古い静かなコレクタ（3 週前）でも、記録の始まりは凍結の境界にとどめる。"""
+    settings = make_settings()
+    await start_state(settings)
+    stale = NOW - timedelta(days=21)
+    await ingest_range(vc, settings, monkeypatch, stale, NOW)
+    boundary = rollup.freeze_boundary(settings, "event", NOW)
+    assert await spans() == [(COLLECTOR, boundary, NOW)]
+    assert min(await event_marks()) == hour_start(boundary, TOKYO)
+    await run_rollup(settings, now=NOW)
+    # 空の回が続いても、カーソルは古いまま。範囲は続き、印は延ばした分の時間帯だけに付く。
+    later = NOW + timedelta(minutes=2)
+    await ingest_range(vc, settings, monkeypatch, stale, later, now=later)
+    assert await spans() == [(COLLECTOR, boundary, later)]
+    assert await event_marks() == {HOUR0}
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "data_kinds"),
+    [
+        (NOW + timedelta(minutes=1), NOW + timedelta(minutes=5), frozenset({"event"})),  # 未来の範囲
+        (NOW - timedelta(minutes=5), NOW, frozenset({"metric"})),  # event を宣言していない
+        (NOW, NOW, frozenset({"event"})),  # 空の範囲
+    ],
+)
+async def test_unusable_ranges_are_not_recorded(vc, monkeypatch, start, end, data_kinds):
+    settings = make_settings()
+    await start_state(settings)
+    await ingest_range(vc, settings, monkeypatch, start, end, data_kinds=data_kinds)
+    assert await spans() == []
+    assert await event_marks() == set()
+
+
+async def test_a_batch_without_a_range_records_nothing(vc):
+    settings = make_settings()
+    await start_state(settings)
+    await ingest(vc, settings, events=[event(NOW)])
+    assert await spans() == []
+    await run_rollup(settings, now=NOW)
+    assert await event_coverage() == {}
+
+
+async def test_a_future_end_is_clipped_to_now(vc, monkeypatch):
+    settings = make_settings()
+    await start_state(settings)
+    await ingest_range(vc, settings, monkeypatch, NOW - timedelta(minutes=5), NOW + H)
+    assert await spans() == [(COLLECTOR, NOW - timedelta(minutes=5), NOW)]
+
+
+@pytest.mark.parametrize("skew", [timedelta(seconds=5), timedelta(minutes=10)])
+async def test_a_vcenter_clock_ahead_of_the_app_keeps_one_span(vc, monkeypatch, skew):
+    """vCenter の時計が進んでいると、主張の終わり（イベントの時刻）がアプリの今の時刻を越える。
+
+    次の回はそこから 1 秒戻して始まるので、今の時刻で丸めた終わりより後から始まる。それでも範囲は続く。
+    """
+    settings = make_settings()
+    await start_state(settings)
+    since = P + timedelta(minutes=50)
+    app_now = since
+    while app_now < HOUR0 + H + timedelta(minutes=5):
+        app_now += timedelta(minutes=2)
+        # 取得の直前に起きたイベント。vCenter の時計では app_now + skew。
+        max_seen = app_now + skew
+        await ingest_range(vc, settings, monkeypatch, since, max(app_now, max_seen), now=app_now)
+        since = max_seen - timedelta(seconds=1)
+    assert await spans() == [(COLLECTOR, P + timedelta(minutes=50), app_now)]
+    await run_rollup(settings, now=app_now)
+    assert (await event_coverage())[(COLLECTOR, HOUR0)] is True
+
+
+async def test_a_range_starting_exactly_at_the_previous_end_continues(vc, monkeypatch):
+    settings = make_settings()
+    await start_state(settings)
+    await ingest_range(vc, settings, monkeypatch, P, HOUR0, now=HOUR0)
+    await ingest_range(vc, settings, monkeypatch, HOUR0, NOW)
+    assert await spans() == [(COLLECTOR, P, NOW)]
+
+
+async def test_a_span_ending_on_the_hour_does_not_touch_the_next_hour(vc, monkeypatch):
+    settings = make_settings()
+    await start_state(settings)
+    await ingest_range(vc, settings, monkeypatch, P + timedelta(minutes=30), HOUR0)
+    # 次の時間帯にも、別の取り込みで印を付けておく。
+    await ingest(vc, settings, events=[event(NOW)])
+    assert await event_marks() == {P, HOUR0}
+    await run_rollup(settings, now=NOW)
+    assert await event_coverage() == {(COLLECTOR, P): False}
+
+
+@pytest.mark.parametrize(
+    ("zone", "start", "old_end", "end", "expected"),
+    [
+        # +5:30。時間帯は UTC の xx:30 から。延ばした分 [02:20, 02:40) は 01:30 と 02:30 の時間帯に触れる。
+        (
+            "Asia/Kolkata",
+            datetime(2026, 11, 24, 1, tzinfo=timezone.utc),
+            datetime(2026, 11, 24, 2, 20, tzinfo=timezone.utc),
+            datetime(2026, 11, 24, 2, 40, tzinfo=timezone.utc),
+            {datetime(2026, 11, 24, 1, 30, tzinfo=timezone.utc), datetime(2026, 11, 24, 2, 30, tzinfo=timezone.utc)},
+        ),
+        # 夏時間の終わり。1 回目の 1 時台（05:00 UTC）から 2 回目の 1 時台（06:00 UTC）へ延ばす。
+        (
+            "America/New_York",
+            datetime(2026, 11, 1, 4, tzinfo=timezone.utc),
+            datetime(2026, 11, 1, 5, 30, tzinfo=timezone.utc),
+            datetime(2026, 11, 1, 6, 30, tzinfo=timezone.utc),
+            {datetime(2026, 11, 1, 5, tzinfo=timezone.utc), datetime(2026, 11, 1, 6, tzinfo=timezone.utc)},
+        ),
+    ],
+)
+async def test_extending_a_span_marks_local_hours(vc, monkeypatch, zone, start, old_end, end, expected):
+    settings = make_settings(digest_display_timezone=zone)
+    await start_state(settings, now=end)
+    await ingest_range(vc, settings, monkeypatch, start, old_end, now=old_end)
+    await run_rollup(settings, now=end)
+    await ingest_range(vc, settings, monkeypatch, old_end - timedelta(seconds=1), end, now=end)
+    assert await event_marks() == expected
+
+
+async def test_extending_after_a_long_failure_marks_only_hours_that_can_be_recounted(vc, monkeypatch):
+    """失敗が凍結の境界を越えて続いた後、古いカーソルから取り直すと範囲は続く。
+
+    印は数え直せる時間帯（凍結の境界から）にだけ付き、間の古い時間帯の記録は書かれない。
+    """
+    settings = make_settings()
+    await start_state(settings)
+    before = NOW - timedelta(days=8)
+    await ingest_range(vc, settings, monkeypatch, before - timedelta(minutes=5), before, now=before)
+    old_marks = await event_marks()
+    await ingest_range(vc, settings, monkeypatch, before - timedelta(seconds=1), NOW)
+    assert await spans() == [(COLLECTOR, before - timedelta(minutes=5), NOW)]
+    boundary = rollup.freeze_boundary(settings, "event", NOW)
+    assert min(await event_marks() - old_marks) == hour_start(boundary, TOKYO)
+    await run_rollup(settings, now=NOW)
+    coverage = await event_coverage()
+    # 境界を含む時間帯は境界より前に始まるので、数え直されない。
+    assert min(hour for _, hour in coverage) == hour_start(boundary, TOKYO) + H
+    assert coverage[(COLLECTOR, P)] is True
+
+
+async def test_purge_keeps_a_span_that_started_long_ago_but_still_grows(vc, monkeypatch):
+    settings = make_settings()
+    await start_state(settings)
+    await ingest_range(vc, settings, monkeypatch, P, NOW)
+    later = NOW + timedelta(days=settings.baseline_retention_days_value(), hours=2)
+    await ingest_range(vc, settings, monkeypatch, NOW - timedelta(seconds=1), later, now=later)
+    async with db.session_scope() as session:
+        await purge_old_baseline(session, settings=settings, now=later)
+    assert await spans() == [(COLLECTOR, P, later)]
+
+
+async def test_collectors_are_recorded_separately(vc, monkeypatch):
+    settings = make_settings()
+    await start_state(settings)
+    await ingest_range(vc, settings, monkeypatch, P, NOW)
+    await ingest_range(vc, settings, monkeypatch, HOUR0 + timedelta(minutes=5), NOW, collector="test.tasks")
+    await run_rollup(settings, now=NOW)
+    assert await event_coverage() == {
+        (COLLECTOR, P): True, (COLLECTOR, HOUR0): False, ("test.tasks", HOUR0): False,
+    }
+
+
+async def test_disabled_baseline_still_records_spans(vc, monkeypatch):
+    settings = make_settings()
+    await start_state(settings)
+    disabled = make_settings(baseline_enabled=False)
+    await ingest_range(vc, disabled, monkeypatch, P, NOW)
+    assert await run_rollup(disabled, now=NOW) == 0
+    assert await event_coverage() == {}
+    await run_rollup(settings, now=NOW)
+    assert await event_coverage() == {(COLLECTOR, P): True, (COLLECTOR, HOUR0): False}
+
+
+@pytest.mark.parametrize(
+    ("zone", "expected"),
+    [
+        # +5:30。時間帯は UTC の xx:30 から。
+        ("Asia/Kolkata", {
+            datetime(2026, 11, 24, 0, 30, tzinfo=timezone.utc): False,
+            datetime(2026, 11, 24, 1, 30, tzinfo=timezone.utc): True,
+            datetime(2026, 11, 24, 2, 30, tzinfo=timezone.utc): False,
+        }),
+        # +5:45。時間帯は UTC の xx:15 から。
+        ("Asia/Kathmandu", {
+            datetime(2026, 11, 24, 0, 15, tzinfo=timezone.utc): False,
+            datetime(2026, 11, 24, 1, 15, tzinfo=timezone.utc): True,
+            datetime(2026, 11, 24, 2, 15, tzinfo=timezone.utc): True,
+            datetime(2026, 11, 24, 3, 15, tzinfo=timezone.utc): False,
+        }),
+    ],
+)
+async def test_a_timezone_change_rebuilds_the_hours_from_the_kept_spans(vc, monkeypatch, zone, expected):
+    tokyo = make_settings()
+    await start_state(tokyo)
+    end = datetime(2026, 11, 24, 3, 20, tzinfo=timezone.utc)
+    await ingest_range(vc, tokyo, monkeypatch, datetime(2026, 11, 24, 1, tzinfo=timezone.utc), end, now=end)
+    await run_rollup(tokyo, now=end)
+    assert (COLLECTOR, P) in await event_coverage()
+    await run_rollup(make_settings(digest_display_timezone=zone), now=end)
+    assert await event_coverage() == {(COLLECTOR, hour): complete for hour, complete in expected.items()}
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "expected"),
+    [
+        # 夏時間の終わり（2026-11-01）。1 時台が 2 回あり（05:00 と 06:00 UTC）、それぞれ別の時間帯になる。
+        (
+            datetime(2026, 11, 1, 4, 30, tzinfo=timezone.utc), datetime(2026, 11, 1, 7, 30, tzinfo=timezone.utc),
+            {4: False, 5: True, 6: True, 7: False},
+        ),
+        # 夏時間の始まり（2026-03-08）。2 時台が無く、1:00 EST（06:00 UTC）の次は 3:00 EDT（07:00 UTC）。
+        (
+            datetime(2026, 3, 8, 6, tzinfo=timezone.utc), datetime(2026, 3, 8, 8, tzinfo=timezone.utc),
+            {6: True, 7: True},
+        ),
+    ],
+)
+async def test_daylight_saving_hours_get_their_own_records(vc, monkeypatch, start, end, expected):
+    settings = make_settings(digest_display_timezone="America/New_York")
+    await start_state(settings, now=end)
+    await ingest_range(vc, settings, monkeypatch, start, end, now=end)
+    await run_rollup(settings, now=end)
+    assert await event_coverage() == {
+        (COLLECTOR, start.replace(hour=hour, minute=0)): complete for hour, complete in expected.items()
+    }
+
+
+async def test_purge_removes_old_spans_and_hour_records(vc, monkeypatch):
+    settings = make_settings()
+    await start_state(settings)
+    await ingest_range(vc, settings, monkeypatch, P, NOW)
+    await run_rollup(settings, now=NOW)
+    assert await event_coverage()
+    later = NOW + timedelta(days=settings.baseline_retention_days_value(), hours=2)
+    async with db.session_scope() as session:
+        await purge_old_baseline(session, settings=settings, now=later)
+    assert await spans() == []
+    assert await event_coverage() == {}
+
+
+async def test_a_recount_never_lowers_or_drops_an_hour_record(vc, monkeypatch):
+    """範囲の行が無くなった後（掃除や手での削除）に数え直しても、時間帯の記録は下がらず消えない。"""
+    settings = make_settings()
+    await start_state(settings)
+    await ingest_range(vc, settings, monkeypatch, P - H, NOW)
+    await run_rollup(settings, now=NOW)
+    before = await event_coverage()
+    assert before[(COLLECTOR, P)] is True
+    # 一部だけ重なる範囲に置き換えてから数え直す。
+    async with db.session_scope() as session:
+        await session.execute(delete(EventCollectionSpan))
+        session.add(EventCollectionSpan(
+            vcenter_id=vc, collector_id=COLLECTOR, span_start=P + timedelta(minutes=30), span_end=NOW,
+            claimed_end=NOW,
+        ))
+        await upsert_dirty_hours(session, [(vc, "event", P - H), (vc, "event", P)])
+    await run_rollup(settings, now=NOW)
+    assert await event_coverage() == before
+
+
+async def test_concurrent_first_runs_are_serialized(vc):
+    """行がまだ無いときに 2 つのインスタンスが同時に取り込んでも、範囲は 1 行にまとまる（PostgreSQL）。
+
+    カーソルが古いと、始まりは各インスタンスの今の時刻での凍結の境界に切られ、マイクロ秒単位で違う。
+    行のロックだけでは、どちらも行を見ずに別々の始まりの行を入れてしまう。
+    """
+    async with db.session_scope() as session:
+        if session.get_bind().dialect.name != "postgresql":
+            pytest.skip("同時の書き込みは PostgreSQL で確かめる")
+    settings = make_settings()
+    await start_state(settings)
+    stale = NOW - timedelta(days=21)
+    first_recorded = asyncio.Event()
+    release = asyncio.Event()
+
+    async def first() -> None:
+        async with db.session_scope() as session:
+            await record_event_range(session, settings, vc, COLLECTOR, CollectedRange(stale, NOW), now=NOW)
+            first_recorded.set()
+            await release.wait()
+
+    async def second() -> None:
+        await first_recorded.wait()
+        later = NOW + timedelta(seconds=1)
+        async with db.session_scope() as session:
+            await record_event_range(session, settings, vc, COLLECTOR, CollectedRange(stale, later), now=later)
+
+    tasks = [asyncio.create_task(first()), asyncio.create_task(second())]
+    await first_recorded.wait()
+    # ロックが無いと、2 本目はこの間に 1 本目のコミットを待たずに行を入れる。
+    await asyncio.sleep(0.3)
+    release.set()
+    await asyncio.gather(*tasks)
+    boundary = rollup.freeze_boundary(settings, "event", NOW)
+    assert await spans() == [(COLLECTOR, boundary, NOW + timedelta(seconds=1))]
