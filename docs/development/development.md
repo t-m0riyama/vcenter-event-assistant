@@ -391,6 +391,7 @@ AD / LDAP でのログインは、自動テストでは ldap3 の MOCK とスタ
 | `uv run scripts/capture_ui_screenshots.py --port 9000` | 既存サーバーのポートのみ変更 |
 | `uv run scripts/capture_ui_screenshots.py --base-url http://127.0.0.1:8000` | 接続先 URL を明示 |
 | `uv run scripts/capture_ui_screenshots.py --spawn-server` | Playwright が uvicorn（メモリ DB・`SCREENSHOT_E2E_SEED=1`）を起動。単体テストや CI 向け |
+| `uv run scripts/capture_ui_screenshots.py --only timeline-baseline,metrics-baseline.png` | 更新を残す画像名をカンマ区切りで指定（`.png` は省略可）。指定名を取得前に検証し、指定外の PNG は取得前の状態に戻す |
 
 スクリーンショット取得時の接続先は `PLAYWRIGHT_USE_EXISTING_SERVER=1` と `E2E_PORT` または `E2E_BASE_URL` で制御します（上表のドキュメント用キャプチャ向け。E2E 全般の挙動は `frontend/playwright.config.ts` の先頭コメントを参照）。**リポジトリの `docs/images/*.png` を更新するのは `WRITE_DOC_SCREENSHOTS_TO_REPO=1` のときだけ**（`capture_ui_screenshots.py` と `npm run screenshots*` が付与）。未設定で `screenshots.spec.ts` だけを実行した場合は `frontend/test-results/` に出力され、コミット対象の画像は置き換わりません。
 

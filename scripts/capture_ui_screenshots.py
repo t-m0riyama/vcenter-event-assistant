@@ -15,6 +15,9 @@ UI スクリーンショットを `docs/images/` に出力する（Playwright）
   uv run scripts/capture_ui_screenshots.py --port 9000
   uv run scripts/capture_ui_screenshots.py --base-url http://127.0.0.1:8000
   uv run scripts/capture_ui_screenshots.py --spawn-server
+  uv run scripts/capture_ui_screenshots.py --only timeline-baseline,metrics-baseline.png
+
+``--only`` の画像名は ``screenshots.spec.ts`` で確認し、指定外の PNG は取得前の状態に戻す。
 
 既存サーバーで認証が有効なときは、ログインに使う admin の資格情報が必要になる。
 ``E2E_USERNAME`` / ``E2E_PASSWORD`` を環境変数で渡すか、``--username`` を指定してパスワードを対話入力する
@@ -27,6 +30,7 @@ import argparse
 import getpass
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.error
@@ -43,13 +47,63 @@ def _run(
     *,
     cwd: Path,
     extra_env: dict[str, str] | None = None,
-) -> None:
+) -> int:
     env = os.environ.copy()
     if extra_env:
         env.update(extra_env)
-    result = subprocess.run(cmd, cwd=cwd, env=env)
-    if result.returncode != 0:
-        sys.exit(result.returncode)
+    return subprocess.run(cmd, cwd=cwd, env=env).returncode
+
+
+def _parse_only(value: str) -> set[str]:
+    names = {name.strip().removesuffix(".png") + ".png" for name in value.split(",") if name.strip()}
+    if not names:
+        raise argparse.ArgumentTypeError("画像名を1つ以上指定してください。")
+    invalid = sorted(name for name in names if "/" in name)
+    if invalid:
+        raise argparse.ArgumentTypeError(f"画像名に / は使えません: {', '.join(invalid)}")
+    return names
+
+
+def _png_paths(images_dir: Path) -> set[Path]:
+    return {path for path in images_dir.glob("*.png") if path.is_file()}
+
+
+def _validate_only(only: set[str], spec_path: Path, parser: argparse.ArgumentParser) -> None:
+    spec = spec_path.read_text(encoding="utf-8")
+    valid = {match[2] for match in re.finditer(r"""(['"])([^'"/\\\r\n]+\.png)\1""", spec)}
+    unknown = only - valid
+    if unknown:
+        parser.error(
+            f"--only に不明な画像名があります: {', '.join(sorted(unknown))}。"
+            f"指定できる画像名: {', '.join(sorted(valid)) or 'なし'}"
+        )
+
+
+def _restore_unselected_images(
+    images_dir: Path,
+    before: dict[Path, bytes],
+    only: set[str],
+) -> None:
+    """指定外の PNG の変更を元に戻し、今回新規作成された指定外の PNG を削除する。"""
+    kept: set[str] = set()
+    restored = 0
+    removed = 0
+    for path in sorted(_png_paths(images_dir)):
+        if path.name in only:
+            kept.add(path.name)
+            continue
+
+        original = before.get(path)
+        if original is None:
+            path.unlink()
+            removed += 1
+        elif path.read_bytes() != original:
+            path.write_bytes(original)
+            restored += 1
+
+    print(f"docs/images: kept {len(kept)}, restored {restored}, removed {removed}")
+    for name in sorted(only - kept):
+        print(f"警告: docs/images/{name} が見つかりません。", file=sys.stderr)
 
 
 def _screenshot_playwright_env() -> dict[str, str]:
@@ -128,6 +182,12 @@ def main() -> None:
         default=None,
         help="既存サーバーで認証が有効なときにログインするユーザー（未指定時は E2E_USERNAME か対話入力）。",
     )
+    parser.add_argument(
+        "--only",
+        type=_parse_only,
+        metavar="NAMES",
+        help="更新を残す画像名をカンマ区切りで指定する（.png は省略可）。指定外の PNG は取得前の状態に戻す。",
+    )
     args = parser.parse_args()
 
     root = _repo_root()
@@ -138,26 +198,40 @@ def main() -> None:
 
     spec = "e2e/screenshots.spec.ts"
     play_cmd = ["npx", "playwright", "test", spec]
+    if args.only is not None:
+        _validate_only(args.only, frontend / spec, parser)
 
     if args.build:
-        _run(["npm", "run", "build"], cwd=frontend)
+        returncode = _run(["npm", "run", "build"], cwd=frontend)
+        if returncode != 0:
+            sys.exit(returncode)
 
     if args.spawn_server:
-        _run(play_cmd, cwd=frontend, extra_env=_spawn_server_env())
-        return
-
-    env: dict[str, str] = {
-        "PLAYWRIGHT_USE_EXISTING_SERVER": "1",
-        **_screenshot_playwright_env(),
-    }
-    if args.base_url:
-        base_url = args.base_url.rstrip("/")
-        env["E2E_BASE_URL"] = base_url
+        env = _spawn_server_env()
     else:
-        base_url = f"http://127.0.0.1:{args.port}"
-        env["E2E_PORT"] = str(args.port)
-    env.update(_login_env(base_url, args.username))
-    _run(play_cmd, cwd=frontend, extra_env=env)
+        env = {
+            "PLAYWRIGHT_USE_EXISTING_SERVER": "1",
+            **_screenshot_playwright_env(),
+        }
+        if args.base_url:
+            base_url = args.base_url.rstrip("/")
+            env["E2E_BASE_URL"] = base_url
+        else:
+            base_url = f"http://127.0.0.1:{args.port}"
+            env["E2E_PORT"] = str(args.port)
+        env.update(_login_env(base_url, args.username))
+
+    if args.only is None:
+        returncode = _run(play_cmd, cwd=frontend, extra_env=env)
+    else:
+        images_dir = root / "docs" / "images"
+        before = {path: path.read_bytes() for path in _png_paths(images_dir)}
+        try:
+            returncode = _run(play_cmd, cwd=frontend, extra_env=env)
+        finally:
+            _restore_unselected_images(images_dir, before, args.only)
+    if returncode != 0:
+        sys.exit(returncode)
 
 
 if __name__ == "__main__":
