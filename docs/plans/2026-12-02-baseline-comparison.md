@@ -95,7 +95,7 @@
 | `hourly_event_counts` | `(vcenter_id, hour_start, event_type)` | `event_count` |
 | `hourly_log_counts` | `(vcenter_id, hour_start, host)` | `log_count`（全件）、`warning_count`、`error_count` |
 | `hourly_coverage` | `(vcenter_id, hour_start)` | その時間帯に、vCenter からイベントかメトリクスを 1 件以上集めたこと。イベントかメトリクスの時間帯を数え直したときに書く |
-| `baseline_dirty_hours` | `(vcenter_id, source, hour_start)` | `marked_at`。数え直しが要る時間帯の印 |
+| `baseline_dirty_hours` | `(vcenter_id, source, hour_start)` | `version`（印を付けるたびに 1 増える）、`marked_at`。数え直しが要る時間帯の印 |
 | `baseline_rollup_state` | 1 行 | `timezone`（集計に使ったタイムゾーン名）、`started_at` |
 
 - 注目イベントの件数は持たない。スコアは規則を変えると書き換わり、生データが消えた後の集計は直せないため。
@@ -107,15 +107,17 @@
 ### 集計のジョブ
 
 - `rollup_hourly` は 10 分ごとに動く。初回は起動時に動く（`next_run_time`）。動かすのは `scheduler_enabled` と `BASELINE_ENABLED` がどちらも真のときだけ。PostgreSQL では、掃除と同じく advisory lock を取る。
-- **印の付け方**: 1 章の 4 か所で、生データを書くのと同じトランザクションの中で、書いた行の `(vcenter_id, source, hour_start)` を `baseline_dirty_hours` に upsert する（`ON CONFLICT DO UPDATE SET marked_at = 今`）。
-  - `DO NOTHING` にはしない。`DO UPDATE` は既存の印の行をロックするので、集計のジョブが印を消すのは、書き込み中のトランザクションがコミットした後になる。`DO NOTHING` では、コミット前の書き込みの印をジョブが消してしまい、取りこぼす。
+- **印の付け方**: 1 章の 4 か所で、生データを書くのと同じトランザクションの中で、書いた行の `(vcenter_id, source, hour_start)` を `baseline_dirty_hours` に upsert する（`ON CONFLICT DO UPDATE SET version = version + 1, marked_at = 今`）。
+  - `DO NOTHING` にはしない。`DO UPDATE` は既存の印の行をロックし `version` を進めるので、集計のジョブは、書き込み中のトランザクションがコミットするまで印を消せず、コミットの後は `version` の違いで新しい書き込みに気づける。
   - デッドロックを避けるため、1 つのトランザクションで複数の時間帯に印を付けるときは、キーの順に並べて upsert する。
   - 印の行は、同じ vCenter・同じ種類の書き込みどうしでだけ取り合う。どの書き込みも短いトランザクションなので、待ちは小さい。
   - `BASELINE_ENABLED=false` のときは印を付けない。
-- **数え直す時間帯**: 印の付いた時間帯だけ。印ごとに次の順で処理する。
-  1. 印の行を消してコミットする。書き込み中のトランザクションがあれば、そのコミットを待つ。
-  2. その時間帯を数え直してコミットする。1 の後にコミットされた書き込みは新しい印を付けるので、次の回で数え直される。
-  3. 2 で失敗したときは、印を付け直す。
+- **数え直す時間帯**: 印の付いた時間帯だけ。印ごとに、次の 3 つを 1 つのトランザクションで行う。
+  1. 印の `version` を読む。
+  2. その時間帯を数え直す（集計行を消して入れ直す）。
+  3. `version` が 1 で読んだ値のままのときだけ印を消し（`DELETE ... WHERE version = 読んだ値`）、コミットする。
+  - 途中でプロセスが止まっても、トランザクションごと取り消されるので、印は残り、次の回（再起動後を含む）で数え直される。
+  - 2 の最中に別の書き込みがコミットしていれば、その書き込みが `version` を進めているので、3 で印は消えず、次の回で数え直される。PostgreSQL では、書き込み中のトランザクションが印の行をロックしているあいだ、3 の `DELETE` はそのコミットを待ち、条件を新しい行で評価し直す。
 - **数え直し方**:
   - `(vcenter_id, hour_start)` ごとに、集計行を消してから入れ直す。消えたキーも正しく消すため。
   - 時刻の計算は Python（zoneinfo）で行う。集計そのものは、時間帯ごとに範囲の条件（`ts >= h AND ts < h + 1 時間`）で `GROUP BY` を DB で実行する。SQL に方言ごとの時刻の式が要らず、既存の索引が使える。
@@ -163,7 +165,7 @@
 ### テスト
 
 - 時間帯の区切り: 夏時間（存在しない時刻・2 回ある時刻）、15 分刻みのオフセット、タイムゾーンの変更。
-- 4 か所の書き込みで印が付くこと。過去の時刻の行が遅れて届いても数え直されること。印を消した後にコミットされた書き込みが、次の回で数え直されること。消えたキーが入れ直しで消えること。
+- 4 か所の書き込みで印が付くこと。過去の時刻の行が遅れて届いても数え直されること。数え直しの最中にコミットされた書き込みで印が残り、次の回で数え直されること。数え直しが途中で失敗したとき、印が残ること。消えたキーが入れ直しで消えること。
 - 確定の境界より古い時間帯を数え直さないこと。
 - `hourly_coverage` の記録。保持と掃除。vCenter を消したときの連鎖削除。
 - `BASELINE_RETENTION_DAYS` の検査。ジョブの登録条件。
