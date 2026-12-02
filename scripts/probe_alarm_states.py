@@ -17,21 +17,22 @@ import json
 import sys
 from contextlib import suppress
 from datetime import UTC, datetime
-from pathlib import Path
 from time import monotonic, sleep
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pyVmomi import vim, vmodl
-from sqlalchemy import select, text
-from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from vcenter_event_assistant.auth.timeutil import utcnow
-from vcenter_event_assistant.collectors.connection import connect_vcenter, disconnect
+from vcenter_event_assistant.collectors.connection import disconnect
 from vcenter_event_assistant.collectors.property_specs import property_spec
 from vcenter_event_assistant.db.models import VCenter
 from vcenter_event_assistant.settings import Settings, get_settings
 from vcenter_event_assistant.settings_binding import bind_settings
+
+if TYPE_CHECKING or __package__:
+    from ._probe_vcenter import _find_vcenter, connect as _connect
+else:
+    from _probe_vcenter import _find_vcenter, connect as _connect
 
 
 class AlarmReadError(Exception):
@@ -114,49 +115,6 @@ def read_states(content: Any) -> tuple[list[dict], int]:
             "acknowledged_time": _iso(state.acknowledgedTime),
         }
     return [states[key] for key in sorted(states)], dups
-
-
-def _read_only_settings(settings: Settings) -> Settings:
-    url = make_url(settings.database_url)
-    if url.get_backend_name() != "sqlite":
-        return settings
-    database = url.database or ":memory:"
-    if database == ":memory:" or url.query.get("mode") == "memory":
-        raise ValueError("SQLite のファイルが必要です。")
-    uri = (
-        database
-        if url.query.get("uri") == "true" and database.startswith("file:")
-        else Path(database).resolve().as_uri()
-    )
-    url = url.set(database=uri).update_query_dict({"mode": "ro", "uri": "true"})
-    return settings.model_copy(
-        update={"database_url": url.render_as_string(hide_password=False)}
-    )
-
-
-async def _find_vcenter(name: str, settings: Settings) -> VCenter | None:
-    engine = create_async_engine(_read_only_settings(settings).database_url)
-    try:
-        async with async_sessionmaker(engine, expire_on_commit=False)() as session:
-            if session.get_bind().dialect.name == "postgresql":
-                await session.execute(text("SET TRANSACTION READ ONLY"))
-            return await session.scalar(select(VCenter).where(VCenter.name == name))
-    finally:
-        await engine.dispose()
-
-
-def _connect(center: VCenter, settings: Settings):
-    return connect_vcenter(
-        host=center.host,
-        protocol=center.protocol,
-        port=center.port,
-        username=center.username,
-        password=center.password,
-        verify_ssl=center.verify_ssl,
-        proxy_url=settings.vcenter_http_proxy,
-        ca_bundle_path=settings.vcenter_ca_bundle,
-        http_connection_timeout=settings.inventory_sync_timeout_seconds,
-    )
 
 
 def _write(out, record: dict) -> None:
@@ -278,6 +236,7 @@ def summarize(lines) -> list[str]:
         for key in sorted(old.keys() | current.keys()):
             a, b = old.get(key), current.get(key)
             if a is None:
+                assert b is not None
                 label = "INITIAL  " if initial else "APPEAR   "
                 result.append(
                     f"{at} {label} {key} {b.get('status')} time={b.get('time')}"

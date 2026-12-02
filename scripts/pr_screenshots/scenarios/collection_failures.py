@@ -65,7 +65,7 @@ def seed(client: httpx.Client, db_path: Path) -> None:
             (failing, "failed", _time(timedelta(days=1)), _time(timedelta(minutes=4)),
              "ConnectionRefusedError: collector execution failed"),
         )
-        for vcenter_id, status, success, failure, error in runs:
+        for vcenter_id, status, success, failure, run_error in runs:
             connection.execute(
                 """
                 INSERT INTO collector_run_states (vcenter_id, collector_id, collector_version, status, last_started_at,
@@ -75,5 +75,5 @@ def seed(client: httpx.Client, db_path: Path) -> None:
                     last_success_at = excluded.last_success_at, last_failure_at = excluded.last_failure_at,
                     error_message = excluded.error_message
                 """,
-                (vcenter_id, COLLECTOR, status, max(success, failure), success, failure, error),
+                (vcenter_id, COLLECTOR, status, max(success, failure), success, failure, run_error),
             )

@@ -31,9 +31,9 @@ from vcenter_event_assistant.settings_binding import bind_settings
 from vcenter_event_assistant_plugin_api.timeutils import ensure_aware
 
 if __package__:
-    from .probe_inventory_config import _read_only_settings
+    from ._probe_vcenter import _read_only_settings
 else:
-    from probe_inventory_config import _read_only_settings  # type: ignore[no-redef]
+    from _probe_vcenter import _read_only_settings  # type: ignore[no-redef]
 
 PDL_TYPES = (
     "esx.problem.scsi.device.state.permanentloss",

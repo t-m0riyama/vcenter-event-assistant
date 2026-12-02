@@ -1,0 +1,135 @@
+"""CI のローカル実行計画を外部コマンドなしで検証する。"""
+
+import shlex
+import tomllib
+from subprocess import CompletedProcess
+from unittest.mock import Mock
+
+import pytest
+
+from scripts import ci_local, ci_postgres_local
+
+
+def test_frontend_lint_matches_ci_unit_test_conditions():
+    steps = ci_postgres_local.load_workflow()["jobs"]["frontend-unit"]["steps"]
+    lint = next(step for step in steps if step.get("run") == "npm run lint")
+    test = next(step for step in steps if step.get("run") == "npm run test")
+    install = next(step for step in steps if step.get("run") == "npm ci")
+    assert lint["if"] == test["if"] == install["if"]
+    assert lint["working-directory"] == test["working-directory"] == install["working-directory"] == "frontend"
+    assert steps.index(install) < steps.index(lint)
+
+
+@pytest.mark.parametrize("xdist", [True, False])
+def test_workflow_commands_and_exclusions(xdist):
+    workflow = ci_postgres_local.load_workflow()
+    steps = ci_local.workflow_steps(workflow, xdist=xdist)
+    assert not [step for step in steps if step.unclassified]
+    runnable = [step for step in steps if not step.exclusion]
+    ruff, mypy, pytest_step, lint, unit, e2e, *postgres = runnable
+    assert ruff.run.startswith("uv run ruff check")
+    assert mypy.run == "uv run mypy"
+    assert pytest_step.run == "uv run python -m pytest --durations=30" + (" -n auto --dist loadfile" if xdist else "")
+    assert pytest_step.env == {"VEA_REQUIRE_LOOPBACK": "1"}
+    assert [step.run for step in (lint, unit, e2e)] == ["npm run lint", "npm run test", "npm run e2e"]
+    assert all(step.directory == "frontend" for step in (lint, unit, e2e))
+    assert e2e.env == {"CI": "true", "VEA_REQUIRE_LOOPBACK": "1"}
+    assert [(step.job, step.run, step.env) for step in postgres] == [
+        (step.job, step.run, {**workflow["env"], **step.env})
+        for step in ci_postgres_local.postgres_steps(workflow, ci_postgres_local.DEFAULT_PORT)
+    ]
+
+    excluded = {(step.job, step.name) for step in steps if step.exclusion}
+    assert {
+        ("python-tests", "actions/checkout@v4"),
+        ("python-checks", "Sync Python dependencies"),
+        ("python-checks", "Build and verify the plugin API package"),
+        ("frontend-unit", "Install frontend dependencies"),
+        ("e2e", "Install frontend deps and Playwright Chromium"),
+        ("plugin-compose", "Verify plugin service isolation"),
+    } <= excluded
+
+
+def test_only_and_skip_list_selected_jobs_without_running(monkeypatch, capsys):
+    runner = Mock()
+    monkeypatch.setattr(ci_local.subprocess, "run", runner)
+    assert ci_local.main(["--list", "--only", "frontend-unit,e2e", "--skip", "e2e"]) == 0
+    out = capsys.readouterr().out
+    assert "npm run lint" in out and "npm run test" in out
+    assert "除外 frontend-unit / Install frontend dependencies" in out
+    assert "e2e" not in out and "python-tests" not in out
+    runner.assert_not_called()
+
+
+def test_run_reports_each_result(monkeypatch, capsys):
+    runner = Mock(side_effect=[CompletedProcess([], 4), CompletedProcess([], 0)])
+    monkeypatch.setattr(ci_local.subprocess, "run", runner)
+    assert ci_local.main(["--only", "frontend-unit"]) == 1
+    result = capsys.readouterr()
+    assert "結果\n失敗（終了コード 4） frontend-unit / Lint\n成功 frontend-unit / Unit tests" in result.out
+    assert [call.args[0][-1] for call in runner.call_args_list] == ["npm run lint", "npm run test"]
+
+
+@pytest.mark.parametrize("step", [
+    {"name": "New check", "run": "npm run new-check"},
+    {"uses": "./.github/actions/new-check"},
+    {"uses": "actions/checkout-extra@v4"},
+])
+@pytest.mark.parametrize("list_only", [True, False])
+def test_unknown_steps_fail_before_running_any_command(monkeypatch, capsys, step, list_only):
+    workflow = ci_postgres_local.load_workflow()
+    workflow["jobs"]["e2e"]["steps"].append(step)
+    monkeypatch.setattr(ci_postgres_local, "load_workflow", lambda: workflow)
+    runner = Mock()
+    monkeypatch.setattr(ci_local.subprocess, "run", runner)
+
+    argv = ["--only", "frontend-unit"] + (["--list"] if list_only else [])
+    assert ci_local.main(argv) == 1
+    result = capsys.readouterr()
+    assert "警告: 未分類の手順 e2e" in result.err
+    assert next(iter(step.values())) in result.err
+    runner.assert_not_called()
+
+
+@pytest.mark.parametrize("allow_skip", [True, False])
+def test_loopback_skip_requires_opt_in(monkeypatch, capsys, allow_skip):
+    runner = Mock(return_value=CompletedProcess([], 0))
+    monkeypatch.setattr(ci_local.subprocess, "run", runner)
+    monkeypatch.setenv("VEA_REQUIRE_LOOPBACK", "9")
+    argv = ["--only", "python-tests"] + (["--allow-loopback-skip"] if allow_skip else [])
+    assert ci_local.main(argv) == 0
+    env = runner.call_args.kwargs["env"]
+    result = capsys.readouterr().out.split("結果\n", 1)[1]
+    if allow_skip:
+        assert "VEA_REQUIRE_LOOPBACK" not in env
+        assert "待ち受けのテストを飛ばす設定" in result
+    else:
+        assert env["VEA_REQUIRE_LOOPBACK"] == "1"
+        assert "待ち受けのテストを飛ばす設定" not in result
+
+
+@pytest.mark.parametrize("list_only", [True, False])
+def test_only_an_excluded_job_fails_without_running(monkeypatch, capsys, list_only):
+    runner = Mock()
+    monkeypatch.setattr(ci_local.subprocess, "run", runner)
+    argv = ["--only", "plugin-compose"] + (["--list"] if list_only else [])
+    assert ci_local.main(argv) == 1
+    result = capsys.readouterr()
+    assert "何も実行しませんでした（plugin-compose）" in result.err
+    if list_only:
+        assert "除外 plugin-compose / Verify plugin service isolation" in result.out
+    runner.assert_not_called()
+
+
+def test_ci_ruff_covers_scripts_and_root_conftest():
+    steps = ci_postgres_local.load_workflow()["jobs"]["python-checks"]["steps"]
+    ruff = next(shlex.split(step["run"]) for step in steps if step.get("name") == "Ruff")
+    assert {"scripts", "conftest.py"} <= set(ruff)
+
+
+
+def test_mypy_covers_scripts():
+    with (ci_postgres_local.REPOSITORY_ROOT / "pyproject.toml").open("rb") as config:
+        mypy = tomllib.load(config)["tool"]["mypy"]
+    assert "scripts" in mypy["files"]
+    assert mypy["explicit_package_bases"] is True

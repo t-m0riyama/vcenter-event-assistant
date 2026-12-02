@@ -343,6 +343,25 @@ pyVmomi にも依存していません。
 error も warning も**本番で潰される前に**理由付きで分かります。`run_collect()` は
 これを既定で行い、warning でも失敗します。
 
+## 性能カウンタの落とし穴
+
+PerformanceManager の値は、名前から想像する意味と違うことがあります。どれもテストでは見つからず、
+計画のレビューも通り抜けました。案 4（原因 VM の特定、[計画書](../plans/2026-12-03-noisy-vms.md) の 7 章）の実機の確認で分かったものです。
+
+| カウンタ | 思い込み | 実際 | 対処 |
+|---|---|---|---|
+| ホストのメモリ使用率（quickStats の `overallMemoryUsage`） | 高ければメモリが逼迫している | ESXi は VM に割り当てたメモリを使い続けるので、逼迫が無くても 90% を超えたままになる（実機で約 94%） | 逼迫は `mem.state.latest`（0=high・1=clear・2=soft・3=hard・4=low）で見る。ホストのバルーニング（`mem.vmmemctl`）とスワップの使用量（`mem.swapused`）も手掛かりになる |
+| ホストの `disk.maxTotalLatency.latest` | データストアの遅延がすべて入る | ブロックデバイス（VMFS など）だけで、NFS は入らない。NFS だけの環境では常に 0 | ホストの `datastore.totalReadLatency.average`・`datastore.totalWriteLatency.average`（データストアごと）と合わせて見る |
+| VM の `disk.maxTotalLatency.latest` | その VM のディスクの遅延 | ホストが使うデバイスの最大遅延で、同じホストの VM はほぼ同じ値になる | VM ごとの遅延は `virtualDisk.totalReadLatency.average`・`virtualDisk.totalWriteLatency.average`（仮想ディスクごと）で取る |
+| `cpu.ready.summation`・`cpu.costop.summation` | 割合（%） | 間隔（実時間なら 20 秒）のあいだに全 vCPU が待った時間の合計（ms） | `ms ÷ (間隔 × 1000 × vCPU 数) × 100` で vCPU 1 つあたりの % にする。ホストの値は載っている VM の合計なので、電源オンの VM の vCPU 数の合計で割る |
+| `mem.vmmemctl`・VM の `mem.swapped`・ホストの `mem.swapused` | バイト | KB | 1024 を掛ける |
+| 実時間の QueryPerf の `maxSample=1` | 収集の間隔のあいだの代表値 | 20 秒の 1 点だけ（`maxSample` が効くのは実時間の問い合わせだけで、履歴の間隔では無視される）。300 秒おきの収集では、残りの 14 点を捨てている | `maxSample` を「間隔 ÷ 20」にして、平均か最大にまとめる。`refreshRate` が取得の幅より大きいと 0 になり、上限なしの重い問い合わせになるので、1 を下限にする |
+| サンプルの値 `-1` | 0 と同じ | その点が取れなかった印 | 集計の前に除く。最新の点だけを使う指標では、最後の有効な点を使う |
+
+新しいカウンタやプロパティのパスを使うときは、マージの前に `scripts/probe_collector.py` で
+実機から 1 回だけ収集し、返る値と点の数を確かめてください（使い方は
+[development.md](development.md)）。vcsim は性能カウンタを実機どおりには返しません。
+
 ## バッチが拒否される条件
 
 アプリは各バッチを検証し、違反があれば**丸ごと**拒否します。部分保存もカーソル前進も

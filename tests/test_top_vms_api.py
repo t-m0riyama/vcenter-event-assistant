@@ -69,26 +69,6 @@ async def add_center(session, name):
     return center.id
 
 
-# 共通のクライアントはログイン用の利用者を作った DB の上で動く。PostgreSQL に切り替える
-# incident_db より先に作られると、利用者だけが SQLite に入り 401 になるので、ここで順序を固定する。
-@pytest.fixture
-async def client(incident_db, open_client):
-    async with open_client("admin") as ac:
-        yield ac
-
-
-@pytest.fixture
-async def viewer_client(incident_db, open_client):
-    async with open_client("viewer") as ac:
-        yield ac
-
-
-@pytest.fixture
-async def anon_client(incident_db, open_client):
-    async with open_client(None) as ac:
-        yield ac
-
-
 @pytest.fixture
 async def centers(incident_db):
     async with session_scope() as session:

@@ -46,7 +46,7 @@ def seconds_between(start: str | None, end: str | None) -> float | None:
 def summarize_run(run: dict[str, Any], jobs: list[dict[str, Any]]) -> dict[str, Any]:
     completed_jobs = [job for job in jobs if job.get("completed_at")]
     last_job = (
-        max(completed_jobs, key=lambda job: parse_time(job["completed_at"]))
+        max(completed_jobs, key=lambda job: datetime.fromisoformat(job["completed_at"]))
         if completed_jobs
         else None
     )

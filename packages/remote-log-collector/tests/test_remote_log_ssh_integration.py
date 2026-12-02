@@ -13,6 +13,7 @@ from vea_remote_log_collector.config import Source
 from vea_remote_log_collector.transport import RemoteOutputLimitExceeded, open_reader
 
 asyncssh = pytest.importorskip("asyncssh")
+pytestmark = pytest.mark.needs_loopback
 
 
 class KeyServer(asyncssh.SSHServer):

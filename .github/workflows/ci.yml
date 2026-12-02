@@ -5,6 +5,9 @@ on:
     branches: [main, master]
   pull_request:
 
+env:
+  VEA_REQUIRE_LOOPBACK: "1"
+
 jobs:
   # ランナーは Ubuntu の版を明示する（ubuntu-latest にしない）。ubuntu-latest が 24.04 から 26.04 に
   # 黙って変わり、CI が落ちたため（Issue #334）。版を上げるときは、PR で意図して上げる。
@@ -154,7 +157,7 @@ jobs:
       - name: Ruff
         run: >-
           uv run ruff check src packages/plugin-api/src packages/plugin-api/tests tests examples
-          scripts/pytest_ci_shard.py scripts/ci_measure.py scripts/ci_workflow_compare.py
+          scripts conftest.py
       - name: Mypy
         run: uv run mypy
 
@@ -350,10 +353,18 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        if: github.event_name == 'push' || steps.changes.outputs.frontend == 'true'
+        working-directory: frontend
+        run: npm ci
+      - name: Lint
+        if: github.event_name == 'push' || steps.changes.outputs.frontend == 'true'
+        working-directory: frontend
+        run: npm run lint
       - name: Unit tests
         if: github.event_name == 'push' || steps.changes.outputs.frontend == 'true'
         working-directory: frontend
-        run: npm ci && npm run test
+        run: npm run test
 
   e2e:
     needs: changes

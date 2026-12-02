@@ -5,9 +5,11 @@ from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import delete, event as sql_event, text, update
+from sqlalchemy import delete, event as sql_event, select, text, update
 from sqlalchemy.engine import Engine
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from vcenter_event_assistant.db import session as db
 from vcenter_event_assistant.db.models import (
     AlertHistory,
     AlertRule,
@@ -386,3 +388,54 @@ async def test_incident_list_query_count_is_independent_of_page_size(client):
     assert sum("group by" in sql for sql in statements) == 3
     for item in many.json()["items"]:
         assert [item[f"{kind}_count"] for kind in ("event", "alert", "snapshot")] == [1, 1, 1]
+
+
+class TestClientDatabaseOrder:
+    @pytest.fixture(autouse=True)
+    def _original_factory(self):
+        return db._session_factory
+
+    @pytest.fixture
+    async def incident_db(self, monkeypatch, load_db_template):
+        """PostgreSQL の専用スキーマと同じように、別の空の DB に切り替える。"""
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        try:
+            await load_db_template(engine)
+            monkeypatch.setattr(db, "_session_factory", async_sessionmaker(engine, expire_on_commit=False))
+            monkeypatch.setattr(db, "_isolated_memory_engine", None)
+            yield
+        finally:
+            await engine.dispose()
+
+    @pytest.fixture
+    def open_client(self, open_client, _original_factory):
+        def checked_open(*args, **kwargs):
+            assert db._session_factory is not _original_factory
+            return open_client(*args, **kwargs)
+
+        return checked_open
+
+    async def test_admin_before_database(self, client, incident_db):
+        assert (await client.get("/api/auth/me")).json()["role"] == "admin"
+
+    async def test_viewer_before_database(self, viewer_client, incident_db):
+        assert (await viewer_client.get("/api/auth/me")).json()["role"] == "viewer"
+
+    async def test_operator_before_database(self, operator_client, incident_db):
+        assert (await operator_client.get("/api/auth/me")).json()["role"] == "operator"
+
+    async def test_anonymous_before_database(self, anon_client, incident_db):
+        assert (await anon_client.get("/api/auth/me")).status_code == 401
+
+
+class TestDirectOpenClient:
+    @pytest.fixture
+    def incident_db(self):
+        pytest.fail("open_client requested incident_db")
+
+    async def test_uses_current_database(self, open_client):
+        async with open_client("admin", username="direct-client") as client:
+            assert (await client.get("/api/auth/me")).json()["role"] == "admin"
+        async with session_scope() as session:
+            result = await session.execute(select(User).where(User.username == "direct-client"))
+            assert result.scalar_one().role == "admin"

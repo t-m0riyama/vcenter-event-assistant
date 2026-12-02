@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from scripts import _probe_vcenter
 from scripts import probe_alarm_states as probe
 from vcenter_event_assistant.db.base import Base
 from vcenter_event_assistant.db.models import VCenter
@@ -106,7 +107,7 @@ def test_record_writes_start_and_lines_reconnects_after_error_and_hides_names(
     pause = Mock()
     monkeypatch.setattr(probe, "_find_vcenter", lookup)
     monkeypatch.setattr(probe, "get_settings", lambda: settings)
-    monkeypatch.setattr(probe, "connect_vcenter", connect)
+    monkeypatch.setattr(_probe_vcenter, "connect_vcenter", connect)
     monkeypatch.setattr(probe, "disconnect", disconnect)
     monkeypatch.setattr(probe, "sleep", pause)
     # start=0, 先頭の判定、1 回目の後、2 回目の判定と後。
@@ -142,7 +143,7 @@ def test_record_returns_130_on_keyboard_interrupt(monkeypatch, tmp_path, capsys)
     monkeypatch.setattr(probe, "_find_vcenter", lookup)
     connection = Mock()
     connection.RetrieveContent.return_value = _content()
-    monkeypatch.setattr(probe, "connect_vcenter", Mock(return_value=connection))
+    monkeypatch.setattr(_probe_vcenter, "connect_vcenter", Mock(return_value=connection))
     disconnect = Mock()
     monkeypatch.setattr(probe, "disconnect", disconnect)
     monkeypatch.setattr(probe, "sleep", Mock(side_effect=KeyboardInterrupt))
@@ -206,7 +207,7 @@ def test_missing_property_is_written_as_error_line(monkeypatch, tmp_path):
     connection = Mock()
     connection.RetrieveContent.return_value = _content(missing=["triggeredAlarmState"])
     monkeypatch.setattr(probe, "_find_vcenter", lookup)
-    monkeypatch.setattr(probe, "connect_vcenter", Mock(return_value=connection))
+    monkeypatch.setattr(_probe_vcenter, "connect_vcenter", Mock(return_value=connection))
     monkeypatch.setattr(probe, "disconnect", Mock())
     monkeypatch.setattr(probe, "sleep", Mock())
     ticks = iter([0, 0, 100])
@@ -301,7 +302,7 @@ def test_unknown_vcenter_returns_one(monkeypatch, tmp_path, capsys):
 
     connect = Mock()
     monkeypatch.setattr(probe, "_find_vcenter", lookup)
-    monkeypatch.setattr(probe, "connect_vcenter", connect)
+    monkeypatch.setattr(_probe_vcenter, "connect_vcenter", connect)
     assert probe.main(["record", "missing", str(tmp_path / "out.jsonl")]) == 1
     connect.assert_not_called()
     assert "見つかりません" in capsys.readouterr().err
@@ -344,7 +345,7 @@ async def test_probe_uses_existing_sqlite_db_read_only(tmp_path):
     center = await probe._find_vcenter("target", settings)
     assert center.host == "vc.example"
     assert await probe._find_vcenter("another", settings) is None
-    readonly = create_async_engine(probe._read_only_settings(settings).database_url)
+    readonly = create_async_engine(_probe_vcenter._read_only_settings(settings).database_url)
     try:
         async with readonly.begin() as conn:
             assert await conn.scalar(select(VCenter.name)) == "target"

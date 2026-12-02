@@ -239,6 +239,7 @@ async def test_worker_materializes_only_current_request_files(
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux isolated worker supervision")
+@pytest.mark.needs_loopback
 async def test_disconnected_client_stops_worker_with_blocked_stdin(tmp_path: Path) -> None:
     done = asyncio.Event()
     pid_path = tmp_path / "pid"
