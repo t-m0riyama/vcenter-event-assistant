@@ -1509,6 +1509,119 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     })
   })
 
+  describe('平常との比較', () => {
+    const card = async (name: string) => within(await screen.findByRole('region', { name }))
+    const band = { low: 2, median: 3.25, high: 4.5, weeks: 4 }
+    const EVENT_TYPE = {
+      vcenter_id: VC, vcenter_name: 'vc-base', event_type: 'vim.event.BaseEvent', count: 9, band,
+      hour_start_utc: '2026-03-22T00:00:00Z',
+    }
+    const METRIC = {
+      vcenter_id: VC, vcenter_name: 'vc-base', entity_moid: 'host-1', entity_name: 'esx-base',
+      metric_key: 'host.cpu.usage_pct', value: 91, direction: 'high', band: { low: 10, median: 20, high: 30, weeks: 4 },
+      hour_start_utc: null,
+    }
+    const LOG_HOST = {
+      vcenter_id: VC, vcenter_name: 'vc-base', host: 'esx-log', error_count: 12, band, hour_start_utc: '2026-03-22T00:00:00Z',
+    }
+    const okHighlights = (overrides: Record<string, unknown> = {}) => ({
+      baseline_status: 'ok', baseline_weeks: 4,
+      unusual_event_types: [EVENT_TYPE], unusual_event_types_total: 1,
+      unusual_metrics: [METRIC], unusual_metrics_total: 1,
+      unusual_log_hosts: [LOG_HOST], unusual_log_hosts_total: 1,
+      ...overrides,
+    })
+
+    it.each([
+      ['warming_up', '比べられる過去の週が足りないため判定していません（ならし中）', '平常との比較はならし中'],
+      ['disabled', '平常との比較は無効です（BASELINE_ENABLED=false）', '平常との比較は無効'],
+      ['window_too_long', '期間が 7 日を超えるため判定していません', '平常との比較は未判定（期間が長い）'],
+      ['out_of_range', '比べる過去が集計の保持期間より古いため判定していません', '平常との比較は未判定（保持期間外）'],
+    ])('判定していない状態（%s）の文言とまとめを表示する', async (status, text, summary) => {
+      setup()
+      renderTimeline()
+      await answer(0, emptyViewResponse({ highlights: { baseline_status: status } }))
+      expect((await card('平常との比較')).getByText(text)).toBeInTheDocument()
+      expect(document.querySelector('.timeline-highlights > summary')).toHaveTextContent(summary)
+    })
+
+    it('平常の範囲・時間帯・リンクを表示し、まとめにも件数を出す', async () => {
+      setup()
+      renderTimeline()
+      await answer(0, emptyViewResponse({ highlights: okHighlights({ unusual_event_types_total: 3 }) }))
+      const events = await card('平常より多いイベント種別')
+      const item = events.getByText('vim.event.BaseEvent').closest('li')!
+      expect(item).toHaveTextContent('vc-base・9 件・平常 2〜4.5 件（中央値 3.3、4 週）')
+      expect(item).toHaveTextContent(`${formatIsoInTimeZone('2026-03-22T00:00:00Z', 'UTC')} の 1 時間`)
+      expect(events.getByText('ほかに 2 件')).toBeInTheDocument()
+      const href = events.getByRole('link', { name: /イベントで開く/ }).getAttribute('href')!
+      expect(href.split('?')[0]).toBe('#/events')
+      expect(Object.fromEntries(new URLSearchParams(href.split('?')[1]))).toEqual({
+        vcenter_id: VC, event_type: 'vim.event.BaseEvent', min_score: '0',
+        from: '2026-03-22T00:00:00.000Z', to: '2026-03-22T01:00:00.000Z',
+      })
+      const metric = (await card('平常から外れた指標')).getByText('esx-base').closest('li')!
+      expect(metric).toHaveTextContent('host.cpu.usage_pct')
+      expect(metric).toHaveTextContent('91（平常より多い）・平常 10〜30（中央値 20、4 週）・期間全体')
+      const logs = await card('エラーログが多いホスト')
+      const logHref = logs.getByRole('link', { name: /ログで開く/ }).getAttribute('href')!
+      expect(logHref.split('?')[0]).toBe('#/logs')
+      expect(new URLSearchParams(logHref.split('?')[1]).get('to')).toBe('2026-03-22T01:00:00.000Z')
+      expect(screen.getByText('平常との比較は、直近 4 週の同じ曜日・同じ時間帯と比べています。')).toBeInTheDocument()
+      expect(screen.getByText(/平常より多い種別 3 件・平常から外れた指標 1 件・エラーログが多いホスト 1 件/)).toBeInTheDocument()
+    })
+
+    it('期間全体の行は表示中の期間でリンクを作る', async () => {
+      setup()
+      renderTimeline()
+      await answer(0, emptyViewResponse({ highlights: okHighlights({
+        unusual_event_types: [{ ...EVENT_TYPE, hour_start_utc: null }],
+      }) }))
+      const events = await card('平常より多いイベント種別')
+      expect(events.getByText('vim.event.BaseEvent').closest('li')).toHaveTextContent('期間全体')
+      const params = new URLSearchParams(events.getByRole('link', { name: /イベントで開く/ }).getAttribute('href')!.split('?')[1])
+      expect(params.get('from')).toBe('2026-03-22T00:00:00Z')
+      expect(params.get('to')).toBe('2026-03-22T01:00:00Z')
+    })
+
+    it('判定した結果が空なら、該当なしを表示する。判定していない一覧のカードは出さない', async () => {
+      setup()
+      renderTimeline()
+      await answer(0, emptyViewResponse({ highlights: okHighlights({
+        unusual_event_types: [], unusual_log_hosts: null, unusual_metrics: null,
+      }) }))
+      expect((await card('平常より多いイベント種別')).getByText('この期間に該当するものはありません')).toBeInTheDocument()
+      expect(screen.queryByRole('region', { name: '平常から外れた指標' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('region', { name: 'エラーログが多いホスト' })).not.toBeInTheDocument()
+    })
+
+    it('指標を省いたときは、リストが無くても理由を表示する', async () => {
+      setup()
+      renderTimeline()
+      await answer(0, emptyViewResponse({ highlights: okHighlights({ unusual_metrics: null, unusual_metrics_omitted: true }) }))
+      expect((await card('平常から外れた指標')).getByText(/系列が多すぎるため判定を省きました（BASELINE_METRIC_KEYS/)).toBeInTheDocument()
+      expect(screen.getByText(/平常との比較で指標を省略/)).toBeInTheDocument()
+    })
+
+    const hint = '対象を絞っていても、イベント種別は vCenter 全体で比べています。'
+
+    it('対象で絞っていなければ、vCenter 全体で比べている旨は出さない', async () => {
+      setup()
+      renderTimeline()
+      await answer(0, emptyViewResponse({ highlights: okHighlights() }))
+      await card('平常より多いイベント種別')
+      expect(screen.queryByText(hint)).not.toBeInTheDocument()
+    })
+
+    it('対象で絞っているときは、イベント種別は vCenter 全体で比べている旨を表示する', async () => {
+      window.history.replaceState(null, '', `/#/timeline?range=1h&vcenter_id=${VC}&entity=vm-a&entity_moid=vm-10`)
+      setup()
+      renderTimeline()
+      await answer(0, emptyViewResponse({ highlights: okHighlights() }))
+      expect((await card('平常より多いイベント種別')).getByText(hint)).toBeInTheDocument()
+    })
+  })
+
   describe('構成変更のハイライトと一覧', () => {
     const card = async () => within(await screen.findByRole('region', { name: '構成変更' }))
     const highlights = (overrides: Record<string, unknown> = {}) => ({
@@ -2336,6 +2449,13 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await screen.findByRole('note', { name: '保存時点の内容' })
       const card = await screen.findByRole('region', { name: '初めて警告以上で出たログの型' })
       expect(card).toHaveTextContent(highlights.log_patterns_backfill_pending ? '埋め戻し中' : 'この期間に該当する型はありません')
+    })
+
+    it('旧スナップショット（比較の状態なし）では、判定していない旨を表示する', async () => {
+      await openSnapshot(listItem(), detailOf({ result: emptyViewResponse() }))
+      await screen.findByRole('note', { name: '保存時点の内容' })
+      const card = await screen.findByRole('region', { name: '平常との比較' })
+      expect(card).toHaveTextContent('判定していません（この機能の前に保存した結果）')
     })
 
     it.each(['host-20', null, undefined])('保存済みの moid（%s）に置き換え、再集計にも使う', async (entity_moid) => {

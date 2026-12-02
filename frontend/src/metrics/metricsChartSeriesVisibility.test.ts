@@ -87,3 +87,18 @@ describe('buildMetricsChartSeriesIdentityKey', () => {
     expect(a).not.toBe(b)
   })
 })
+
+describe('buildMetricsChartSeriesIdentityKey と平常の帯', () => {
+  it('帯の有無では変わらない（帯の列は metricSeriesDataKeys に含めない）', () => {
+    const base = {
+      metricKey: 'host.cpu_usage_pct',
+      chartMode: 'host' as const,
+      metricSeriesDataKeys: ['m_host_1', 'm_host_2'],
+      showEventLine: false,
+    }
+    const without = buildMetricsChartSeriesIdentityKey(base)
+    const withBand = buildMetricsChartSeriesIdentityKey({ ...base })
+    expect(withBand).toBe(without)
+    expect(without).not.toContain('baseline')
+  })
+})

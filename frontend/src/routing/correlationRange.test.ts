@@ -19,6 +19,26 @@ import { parseAppHash } from './appHashRouting'
     expect(correlationHash('events', { ...range, patternKey: 'v1:retry' })).toBe(correlationHash('events', range))
   })
 
+  it('carries the event type only in event links', () => {
+    const range = { vcenterId: 'vc-1', from: '2026-10-02T10:00:00Z', to: '2026-10-02T11:00:00Z', eventType: 'vim.event.X' }
+    const hash = correlationHash('events', range)
+    expect(new URLSearchParams(hash.split('?')[1]).get('event_type')).toBe('vim.event.X')
+    window.history.replaceState(null, '', hash)
+    expect(readCorrelationRange('events')).toEqual(range)
+    expect(correlationHash('logs', range)).not.toContain('event_type')
+    window.history.replaceState(null, '', hash.replace('#/events', '#/logs'))
+    expect(readCorrelationRange('logs')).not.toHaveProperty('eventType')
+  })
+
+  it('carries the minimum score in event links and ignores non-numeric values', () => {
+    const range = { vcenterId: 'vc-1', from: '2026-10-02T10:00:00Z', to: '2026-10-02T11:00:00Z', eventType: 'vim.event.X', minScore: '0' }
+    const hash = correlationHash('events', range)
+    window.history.replaceState(null, '', hash)
+    expect(readCorrelationRange('events')).toEqual(range)
+    window.history.replaceState(null, '', hash.replace('min_score=0', 'min_score=abc'))
+    expect(readCorrelationRange('events')).not.toHaveProperty('minScore')
+  })
+
   it('rejects invalid or reversed ranges', () => {
     window.history.replaceState(null, '', '#/logs?vcenter_id=vc-1&from=bad&to=bad')
     expect(readCorrelationRange('logs')).toBeNull()

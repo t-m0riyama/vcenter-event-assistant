@@ -148,3 +148,39 @@ describe('useMetricsPanelController', () => {
     })
   })
 })
+
+describe('useMetricsPanelController の平常の帯', () => {
+  it('単独の vCenter で host の系列が 1 つなら帯を取得して行に重ねる', async () => {
+    const hourStart = new Date(Math.floor((Date.now() - 3 * 3_600_000) / 3_600_000) * 3_600_000)
+    const at = (min: number) => new Date(hourStart.getTime() + min * 60_000).toISOString()
+    const hostPoints = [
+      { vcenter_id: vcenterId, entity_moid: 'host-1', entity_name: 'esxi-1', metric_key: 'host.cpu_usage_pct', value: 10, sampled_at: at(5) },
+      { vcenter_id: vcenterId, entity_moid: 'host-1', entity_name: 'esxi-1', metric_key: 'host.cpu_usage_pct', value: 12, sampled_at: at(30) },
+    ]
+    vi.mocked(apiGet).mockReset().mockImplementation(async path => {
+      if (path.startsWith('/api/metrics/keys')) return { metric_keys: ['host.cpu_usage_pct'] }
+      if (path.startsWith('/api/metrics/baseline'))
+        return { enabled: true, weeks: 4, points: [{ hour_start: hourStart.toISOString(), low: 5, median: 9, high: 15, weeks: 4 }] }
+      if (path.startsWith('/api/metrics?')) return { points: hostPoints, total: 2 }
+      if (path.startsWith('/api/events/event-types')) return { event_types: [] }
+      return []
+    })
+    const onError = vi.fn()
+    const { result } = renderHook(() => useMetricsPanelController(onError, 300), { wrapper })
+    act(() => result.current.setVcenterId(vcenterId))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    act(() => result.current.setMetricKey('host.cpu_usage_pct'))
+    await waitFor(() => expect(result.current.points.length).toBe(2))
+    await waitFor(() => expect(result.current.baselineBand?.weeks).toBe(4))
+    const call = vi.mocked(apiGet).mock.calls.map(([u]) => u).find(u => u.startsWith('/api/metrics/baseline'))!
+    const q = new URL(call, 'http://test').searchParams
+    expect(q.get('vcenter_id')).toBe(vcenterId)
+    expect(q.get('entity_moid')).toBe('host-1')
+    expect(q.get('metric_key')).toBe('host.cpu_usage_pct')
+    const metricsQuery = new URL(metricRequests().at(-1)!, 'http://test').searchParams
+    expect(q.get('from')).toBe(metricsQuery.get('from'))
+    expect(q.get('to')).toBe(metricsQuery.get('to'))
+    expect(result.current.chartData.some(r => (r as { baselineBand?: unknown }).baselineBand != null)).toBe(true)
+    expect(result.current.hiddenSeriesDataKeys.size).toBe(0)
+  })
+})

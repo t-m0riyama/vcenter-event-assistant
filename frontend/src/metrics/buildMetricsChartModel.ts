@@ -42,8 +42,13 @@ export type MetricChartRowSingle = {
 
 export type MetricChartRowHost = {
   tMs: number
-  evCount: number
-  [seriesDataKey: string]: number | undefined | null
+  /** 平常の帯だけの行（生データの無い時刻）では null。 */
+  evCount: number | null
+  /** 平常の帯（`[low, high]`）。帯がない時刻は未設定。 */
+  baselineBand?: [number, number] | null
+  /** 平常の中央値。 */
+  baselineMedian?: number | null
+  [seriesDataKey: string]: number | [number, number] | undefined | null
 }
 
 export type MetricChartSeriesLine = {
@@ -52,6 +57,10 @@ export type MetricChartSeriesLine = {
   legendName: string
   /** 複数 vCenter 集約時のみ。凡例の vCenter 接頭辞。 */
   vcenterLegendPrefix?: string
+  /** `host.*` など対象別系列のときの vCenter ID（平常の帯の取得に使う）。 */
+  vcenterId?: string
+  /** 対象別系列のときのエンティティ MOID。 */
+  moid?: string
 }
 
 export type BuildMetricsChartModelResult =
@@ -177,6 +186,8 @@ export function buildMetricsChartModel(
       dataKey: hostMetricSeriesDataKey(moid, splitByVcenter ? vcenterId : undefined),
       legendName: legendBySeriesKey.get(seriesKey) ?? moid,
       vcenterLegendPrefix,
+      vcenterId,
+      moid,
     }
   })
 

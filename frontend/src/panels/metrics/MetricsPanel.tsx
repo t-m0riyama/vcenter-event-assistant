@@ -73,6 +73,9 @@ export function MetricsPanel({
     csvExportOptions,
     snapshotChartGuidelineMs,
     chartGuidelineLabel,
+    baselineBand,
+    baselineSingleSeriesHint,
+    baselineFallbackName,
   } = controller
 
   const {
@@ -153,7 +156,7 @@ export function MetricsPanel({
           この条件で DB に保存されたメトリクスがありません。スケジュール取り込みを待ってから再度開いてください。
         </p>
       )}
-      {!loading && metricTotal === 0 && metricKey && (
+      {!loading && metricTotal === 0 && metricKey && !baselineFallbackName && (
         <div className="empty-metrics">
           <p>該当するメトリクスがありません（条件一致 0 件）。</p>
           <ul>
@@ -187,7 +190,19 @@ export function MetricsPanel({
         leftYAxisLabel={leftYAxisLabel}
         snapshotChartGuidelineMs={snapshotChartGuidelineMs}
         chartGuidelineLabel={chartGuidelineLabel}
+        baselineWeeks={baselineBand ? baselineBand.weeks : null}
       />
+      {baselineBand && (
+        <p className="hint">
+          灰色の帯は直近 {baselineBand.weeks} 週の同じ曜日・同じ時間帯の範囲（最小〜最大）、点線は中央値です。
+          {baselineFallbackName && `この期間にはメトリクスの点が無いため（生データの保持期間より古い期間など）、最後に 1 系列だけ表示した ${baselineFallbackName} の帯だけを出しています。`}
+        </p>
+      )}
+      {!baselineBand && baselineSingleSeriesHint && (
+        <p className="hint">
+          平常の帯は、系列を 1 つだけ表示すると出ます（凡例で他の系列を隠せます）。
+        </p>
+      )}
     </div>
   )
 }

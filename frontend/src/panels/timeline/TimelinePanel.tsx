@@ -468,6 +468,7 @@ export function TimelinePanel({
             onOpenTargetChanges={changesWithTarget ? () => goTo(targetSection.current) : undefined}
             includesLogs={resultSources.includes('log')}
             showingSaved={c.savedView !== null}
+            entityFiltered={c.savedView ? Boolean(c.conditions.entity.trim() || c.conditions.entityMoid) : Boolean(c.loadedRequest?.entity || c.loadedRequest?.entity_moid)}
             omittedKinds={omittedKinds}
             anchorUtc={dataAnchor}
             period={{ from: data.from_utc, to: data.to_utc }}
