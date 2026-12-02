@@ -10,8 +10,15 @@
 
 使える過去の週の決め方:
 
-- イベント種別: 今の期間で集計のある時間帯（``hourly_coverage``）が、その週ですべて集計されていること。
-  種別の集計行がない時間帯は 0 とする。
+- イベント種別: 今の期間の時間帯がすべて、その週でも使えること（種別の集計行がない時間帯は 0 とする）。
+  - 今の時間帯に記録（``hourly_event_coverage``）のあるコレクタのうち、その週の時間帯より前から記録を始めて
+    いたものは、その週の時間帯をすべて取りきっていること（Issue #443）。イベントの収集だけが失敗した時間帯を
+    0 件として帯に入れないため。
+  - そうしたコレクタが無い時間帯（記録を始める前、範囲を主張しないプラグインだけ）は、その週の時間帯に集計
+    （``hourly_coverage``）があること。
+  - 後から足したコレクタの種別も、記録を始める前の週と比べる（その週は集計の有無で選ぶので、収集していなかった
+    週を 0 件として比べうる）。前から動いていて記録だけを今始めたコレクタと区別できず、除くと展開の直後から
+    数週の間、組み込みの種別を判定できなくなるため。
 - エラーログ: そのホストの集計行のある時間帯の数が、今の期間以上であること（ログの届いていない週を 0 で埋めない）。
 - メトリクス: その系列の集計行があること（平均なので、時間帯が欠けていても偏らない）。
 """
@@ -38,8 +45,10 @@ from vcenter_event_assistant.api.schemas.incident_timeline_view import (
 )
 from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
 from vcenter_event_assistant.db.models import (
+    EventCollectionSpan,
     HourlyCoverage,
     HourlyEventCount,
+    HourlyEventCoverage,
     HourlyLogCount,
     HourlyMetricStat,
     MetricSeries,
@@ -170,6 +179,12 @@ class _Comparison:
         self.plan = plan
         self.weeks = weeks
         self.vcenter_id = vcenter_id
+        # (vCenter, コレクタ) → 取りきった範囲の記録の始まり。usable_event_weeks で読む。
+        self.recorded_since: dict[tuple[UUID, str], datetime] = {}
+        # k 週前 → 今の時間帯 → k 週前の時間帯。
+        self.past_of: dict[int, dict[datetime, datetime]] = {
+            k: {h: past for past, hours in plan.shifted[k].items() for h in hours} for k in plan.shifted
+        }
 
     def slots_of_row(self, k: int, hour: datetime) -> list[int]:
         """k 週前の時間帯の行を足す単位。今の 2 つの時間帯に対応する行は、それぞれに足す。"""
@@ -187,34 +202,74 @@ class _Comparison:
 
     # --- coverage --------------------------------------------------------------------
 
+    def _where_vcenter(self, query: Any, column: Any) -> Any:
+        return query if self.vcenter_id is None else query.where(column == self.vcenter_id)
+
+    async def _read_recorded_since(self) -> None:
+        query = self._where_vcenter(
+            select(
+                EventCollectionSpan.vcenter_id, EventCollectionSpan.collector_id, func.min(EventCollectionSpan.span_start)
+            ).group_by(EventCollectionSpan.vcenter_id, EventCollectionSpan.collector_id),
+            EventCollectionSpan.vcenter_id,
+        )
+        self.recorded_since = {
+            (vc, collector): as_utc(since) for vc, collector, since in (await self.session.execute(query)).tuples()
+        }
+
     async def usable_event_weeks(self) -> dict[tuple[UUID, int], list[int]]:
-        """(vCenter, 単位) ごとに、イベント種別の比較に使える過去の週。今の単位に集計が無ければ入らない。"""
+        """(vCenter, 単位) ごとに、イベント種別の比較に使える過去の週。今の単位に集計も記録も無ければ入らない。"""
+        await self._read_recorded_since()
+        # k 週前の時間帯（UTC の時刻のまま）ごとの、集計と、取りきったコレクタ（k = 0 は記録のあるコレクタ）。
         covered: dict[int, set[tuple[UUID, datetime]]] = {}
+        collected: dict[int, dict[tuple[UUID, datetime], set[str]]] = {}
         for k in range(self.weeks + 1):
             covered[k] = set()
+            collected[k] = defaultdict(set)
             bounds = self.plan.week_range(k)
             if bounds is None:
                 continue
-            query = select(HourlyCoverage.vcenter_id, HourlyCoverage.hour_start).where(
-                HourlyCoverage.hour_start >= bounds[0], HourlyCoverage.hour_start < bounds[1]
+            query = self._where_vcenter(
+                select(HourlyCoverage.vcenter_id, HourlyCoverage.hour_start).where(
+                    HourlyCoverage.hour_start >= bounds[0], HourlyCoverage.hour_start < bounds[1]
+                ),
+                HourlyCoverage.vcenter_id,
             )
-            if self.vcenter_id is not None:
-                query = query.where(HourlyCoverage.vcenter_id == self.vcenter_id)
-            for vc, hour in (await self.session.execute(query)).tuples():
-                covered[k].update((vc, current) for current in self.current_hours(k, hour))
+            covered[k] = {(vc, as_utc(hour)) for vc, hour in (await self.session.execute(query)).tuples()}
+            records = self._where_vcenter(
+                select(HourlyEventCoverage.vcenter_id, HourlyEventCoverage.collector_id, HourlyEventCoverage.hour_start)
+                .where(HourlyEventCoverage.hour_start >= bounds[0], HourlyEventCoverage.hour_start < bounds[1]),
+                HourlyEventCoverage.vcenter_id,
+            )
+            if k > 0:
+                # 今の時間帯は進行中でもよいが、過去の週は時間帯を丸ごと取りきっていること。
+                records = records.where(HourlyEventCoverage.complete.is_(True))
+            for vc, collector, hour in (await self.session.execute(records)).tuples():
+                collected[k][(vc, as_utc(hour))].add(collector)
+
+        def past_hour_usable(vc: UUID, hour: datetime, k: int) -> bool:
+            past = self.past_of[k][hour]
+            required = [
+                collector for collector in collected[0].get((vc, hour), ())
+                if (since := self.recorded_since.get((vc, collector))) is not None and since <= past
+            ]
+            if required:
+                done = collected[k].get((vc, past), set())
+                return all(collector in done for collector in required)
+            # 記録を始める前の時間帯と、範囲を主張しないコレクタだけの時間帯は、集計の有無で決める。
+            return (vc, past) in covered[k]
+
         current_hours: dict[tuple[UUID, int], list[datetime]] = defaultdict(list)
-        for vc, hour in covered[0]:
-            current_hours[(vc, self.plan.slot_of[hour])].append(hour)
-        # 今の時間帯のうち、k 週前の時刻が存在するもの（夏時間で存在しない時刻の時間帯は、その週では求めない）。
-        mapped_hours = {k: self.mapped_hours(k) for k in range(1, self.weeks + 1)}
+        for vc, hour in covered[0] | set(collected[0]):
+            if hour in self.plan.slot_of:
+                current_hours[(vc, self.plan.slot_of[hour])].append(hour)
         usable: dict[tuple[UUID, int], list[int]] = {}
         for key, hours in current_hours.items():
             vc = key[0]
             weeks: list[int] = []
             for k in range(1, self.weeks + 1):
-                mapped = mapped_hours[k]
-                needed = [h for h in hours if h in mapped]
-                if needed and all((vc, h) in covered[k] for h in needed):
+                # 今の時間帯のうち、k 週前の時刻が存在するもの（夏時間で存在しない時刻の時間帯は、その週では求めない）。
+                needed = [h for h in hours if h in self.past_of[k]]
+                if needed and all(past_hour_usable(vc, h, k) for h in needed):
                     weeks.append(k)
             usable[key] = weeks
         return usable
