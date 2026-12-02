@@ -14,6 +14,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import pytest
+from vcenter_event_assistant_plugin_api import CollectedRange
 from vcenter_event_assistant_plugin_api.testing import (
     FakeServiceInstance,
     fake_datastore,
@@ -23,10 +25,12 @@ from vcenter_event_assistant_plugin_api.testing import (
     run_collect,
 )
 
+from vcenter_event_assistant.collectors.paging import PAGE_SIZE, read_pages
 from vcenter_event_assistant.plugins.builtin import (
     DatastoreCapacityCollector,
     EventsCollector,
     HostQuickStatsCollector,
+    TasksCollector,
 )
 
 
@@ -142,3 +146,81 @@ async def test_mock_mode_never_opens_a_connection() -> None:
         connection=failing_connection(AssertionError("must not connect")),
     )
     assert batch.metrics
+
+
+# --- 取りきった範囲（Issue #443） ---------------------------------------------
+
+
+async def test_builtin_event_collectors_claim_the_range_from_the_first_run() -> None:
+    """カーソルが無い初回も 1 日前から取るので、その範囲を主張できる。"""
+    si = FakeServiceInstance()
+    before = datetime.now(timezone.utc)
+    batch = await run_collect(EventsCollector(), connection=si)
+    after = datetime.now(timezone.utc)
+
+    assert batch.event_range is not None
+    begin = si.event_filters[0].time.beginTime
+    assert batch.event_range.start == begin
+    assert before - timedelta(days=1) <= begin <= after - timedelta(days=1)
+    assert before <= batch.event_range.end <= after
+
+
+async def test_builtin_event_collectors_continue_the_range_on_the_next_run() -> None:
+    previous = datetime(2026, 3, 1, 10, 0, tzinfo=timezone.utc)
+    batch = await run_collect(
+        EventsCollector(), connection=FakeServiceInstance(), previous_cursor=previous.isoformat()
+    )
+
+    assert batch.event_range is not None
+    assert batch.event_range.start == previous - timedelta(seconds=1)
+
+
+@pytest.mark.parametrize(
+    ("collector", "target"),
+    [
+        (EventsCollector, "vcenter_event_assistant.collectors.events.fetch_event_window_blocking"),
+        (TasksCollector, "vcenter_event_assistant.collectors.tasks.fetch_task_window_blocking"),
+    ],
+)
+async def test_a_truncated_fetch_claims_only_up_to_the_newest_event_read(
+    monkeypatch: pytest.MonkeyPatch, collector, target: str
+) -> None:
+    """古い順に読むので、読み残しは新しい側にある。読めた最大時刻（含まない）までを主張する。"""
+    previous = datetime(2026, 3, 1, 10, 0, tzinfo=timezone.utc)
+    newest = previous + timedelta(minutes=5)
+    row = {
+        "occurred_at": newest, "event_type": "T", "message": "m", "vmware_key": 1,
+    }
+    monkeypatch.setattr(target, lambda si, *, since: ([row], True))
+
+    batch = await run_collect(
+        collector(), connection=FakeServiceInstance(), previous_cursor=previous.isoformat()
+    )
+
+    assert batch.event_range == CollectedRange(previous - timedelta(seconds=1), newest)
+    assert batch.next_cursor == newest.isoformat()
+
+
+async def test_a_truncated_fetch_without_events_claims_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "vcenter_event_assistant.collectors.events.fetch_event_window_blocking",
+        lambda si, *, since: ([], True),
+    )
+    batch = await run_collect(
+        EventsCollector(), connection=FakeServiceInstance(), previous_cursor="2026-03-01T10:00:00+00:00"
+    )
+    assert batch.event_range is None
+
+
+def test_reading_exactly_up_to_the_page_limit_is_not_truncation() -> None:
+    pages = [[1] * PAGE_SIZE, [2] * PAGE_SIZE, []]
+    raw, truncated = read_pages(lambda count: pages.pop(0), max_pages=2)
+    assert len(raw) == 2 * PAGE_SIZE
+    assert truncated is False
+
+
+def test_items_left_after_the_page_limit_are_truncation() -> None:
+    pages = [[1] * PAGE_SIZE, [2] * PAGE_SIZE, [3]]
+    raw, truncated = read_pages(lambda count: pages.pop(0), max_pages=2)
+    assert len(raw) == 2 * PAGE_SIZE, "確かめるために読んだ 1 件は返さない"
+    assert truncated is True

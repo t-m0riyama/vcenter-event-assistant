@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.8.0
+
+- イベントを取りこぼさずに取った範囲を伝える `CollectedRange` と `CollectionBatch.event_range` を追加した（Issue #443）。既定は `None`（範囲を主張しない）。アプリは平常時との比較で、範囲の外の時間帯を「収集できていなかった」として扱う予定である。
+- `EventCollector.claims_event_range` を追加した。`True` にしたコレクタだけが、取得の範囲（`since` から取得の時刻まで）を主張する。既定は `False`。外部プラグインはアプリが同梱する plugin-api で動くので、既定で主張すると、作者が何もしなくても主張が始まってしまうためである。主張するなら、`fetch` で失敗を握りつぶして空を返さず、例外にすること。
+- `EventCollector.fetch_window()` と `FetchedEvents` を追加した。件数の上限で取得を切るコレクタは上書きし、切った回は `complete=False` と、古い順に読めた分の最大時刻（`covered_until`、含まない）を返す。既定は `fetch()` を包み、取りきれたものとして扱う。
+- `EventCollector` は、取得の前に取った時刻を基準にする。カーソルの無い初回に 1 件も取れなかったときのカーソルは、取得の後ではなく前の時刻になる（取得の終わりからその時刻までのイベントを飛ばさないため）。`TimestampCursor.default_lookback` も同じ時刻から数える。
+- 検証は、`event_range` の誤り（タイムゾーンが無い、`start > end`、`data_kinds` に event が無い）を warning にする。バッチは拒否しない。`validation.usable_event_range()` は、誤りが無ければ範囲を返す。
+
 ## 1.7.0
 
 - `EventInput` に主な対象の `entity_moid` と、すべての対象を渡す `entities` を追加した（Issue #347）。どちらも省略できる。

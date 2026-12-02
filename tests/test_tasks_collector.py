@@ -274,7 +274,7 @@ def test_fetch_tasks_warns_at_page_limit(caplog):
     rows, _ = fetch_tasks_from_connection_blocking(si, since=None, max_pages=2)
 
     assert len(rows) == 2
-    assert collector.ReadNextTasks.call_args_list == [call(500)] * 2
+    assert collector.ReadNextTasks.call_args_list == [call(500), call(500), call(1)]
     collector.DestroyCollector.assert_called_once_with()
     assert any(
         record.levelname == "WARNING" and "max_pages=2" in record.message

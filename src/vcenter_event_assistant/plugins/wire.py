@@ -17,6 +17,7 @@ from datetime import datetime
 from typing import Any
 
 from vcenter_event_assistant_plugin_api import (
+    CollectedRange,
     CollectionBatch,
     CollectorManifest,
     EventEntityInput,
@@ -224,7 +225,27 @@ def batch_to_json(batch: CollectionBatch) -> dict[str, Any]:
             for r in batch.logs
         ],
         "next_cursor": batch.next_cursor,
+        "event_range": _event_range_to_json(batch.event_range),
     }
+
+
+def _event_range_to_json(event_range: CollectedRange | None) -> dict[str, str] | None:
+    if event_range is None:
+        return None
+    return {"start": event_range.start.isoformat(), "end": event_range.end.isoformat()}
+
+
+def _event_range_from_json(raw: Any) -> CollectedRange | None:
+    """読めない範囲は捨てる（範囲を主張しなかった扱い）。範囲のせいでバッチを落とさない。
+
+    キーの無い JSON（範囲を知らない版のワーカー）も ``None`` になる。
+    """
+    if not isinstance(raw, dict):
+        return None
+    try:
+        return CollectedRange(_dt_from_json(str(raw["start"])), _dt_from_json(str(raw["end"])))
+    except (KeyError, ValueError):
+        return None
 
 
 def batch_from_json(raw: dict[str, Any]) -> CollectionBatch:
@@ -268,6 +289,7 @@ def batch_from_json(raw: dict[str, Any]) -> CollectionBatch:
             for sample in raw.get("metrics", ())
         ),
         next_cursor=raw.get("next_cursor"),
+        event_range=_event_range_from_json(raw.get("event_range")),
         logs=tuple(LogRecordInput(
             source_id=str(r["source_id"]), host=str(r["host"]), log_kind=str(r["log_kind"]),
             file_generation=str(r["file_generation"]), byte_offset=int(r["byte_offset"]),

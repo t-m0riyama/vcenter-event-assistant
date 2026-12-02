@@ -10,10 +10,11 @@ from __future__ import annotations
 import asyncio
 import textwrap
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
-from vcenter_event_assistant_plugin_api import CollectionContext
+from vcenter_event_assistant_plugin_api import CollectedRange, CollectionContext
 from vcenter_event_assistant_plugin_api.testing import (
     make_context,
     make_target,
@@ -148,6 +149,34 @@ async def test_remote_collect_round_trip(plugin_dir) -> None:
     # context がワーカー側へ正しく渡っている。
     assert sample.entity_name == "Alpha"
     assert sample.sampled_at.tzinfo is not None
+
+
+async def test_event_range_crosses_the_worker(tmp_path) -> None:
+    """プラグインが返した ``event_range`` が、ワーカーを通っても残る（Issue #443）。"""
+    root = tmp_path / "plugins"
+    root.mkdir()
+    target = _install_test_plugin(root)
+    module = target / "example_collector.py"
+    source = module.read_text(encoding="utf-8")
+    claim = (
+        "next_cursor='cursor-1', event_range=__import__('vcenter_event_assistant_plugin_api').CollectedRange("
+        "__import__('datetime').datetime(2026, 3, 1, 10, tzinfo=__import__('datetime').timezone.utc), "
+        "__import__('datetime').datetime(2026, 3, 1, 11, tzinfo=__import__('datetime').timezone.utc))"
+    )
+    assert "next_cursor='cursor-1'" in source
+    module.write_text(source.replace("next_cursor='cursor-1'", claim), encoding="utf-8")
+
+    plugins, _ = build_remote_plugins(str(root), include_environment=False)
+    plugin = plugins[0]
+    await plugin.start()
+    try:
+        batch = await plugin.collect_with_connection(_context(), _params(), timeout=COLLECT_TIMEOUT)
+    finally:
+        await plugin.stop()
+
+    assert batch.event_range == CollectedRange(
+        datetime(2026, 3, 1, 10, tzinfo=timezone.utc), datetime(2026, 3, 1, 11, tzinfo=timezone.utc)
+    )
 
 
 async def test_worker_does_not_see_parent_secrets(

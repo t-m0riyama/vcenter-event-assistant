@@ -29,6 +29,7 @@ from typing import Literal
 
 from vcenter_event_assistant_plugin_api import (
     PLUGIN_API_VERSION,
+    CollectedRange,
     CollectionBatch,
     CollectorManifest,
 )
@@ -222,6 +223,57 @@ def iter_batch_issues(
     """バッチの問題を 1 件ずつ返す。error を先に、warning を後に出す。"""
     yield from _batch_errors(manifest, batch)
     yield from _batch_warnings(batch)
+    yield from _event_range_issues(manifest, batch)
+
+
+def _event_range_issues(
+    manifest: CollectorManifest, batch: CollectionBatch
+) -> Iterator[Issue]:
+    """``event_range`` の誤り。warning にとどめ、アプリは範囲だけを捨ててバッチは受理する。
+
+    範囲の誤りでバッチを拒むと、カーソルが保存されず、そのコレクタのイベントが取り込まれなくなる。
+    """
+    event_range = batch.event_range
+    if event_range is None:
+        return
+    if "event" not in manifest.data_kinds:
+        yield Issue(
+            "undeclared_event_range",
+            "event_range is ignored: the collector does not declare event data",
+            severity="warning",
+            kind="event",
+            field="event_range",
+        )
+    naive = False
+    for name in ("start", "end"):
+        value = getattr(event_range, name)
+        if value.tzinfo is None or value.utcoffset() is None:
+            naive = True
+            yield Issue(
+                "naive_event_range",
+                f"event_range.{name} must be timezone-aware; the range is ignored",
+                severity="warning",
+                kind="event",
+                field="event_range",
+            )
+    if not naive and event_range.start > event_range.end:
+        yield Issue(
+            "inverted_event_range",
+            "event_range.start is after event_range.end; the range is ignored",
+            severity="warning",
+            kind="event",
+            field="event_range",
+        )
+
+
+def usable_event_range(
+    manifest: CollectorManifest, batch: CollectionBatch
+) -> CollectedRange | None:
+    """アプリが記録に使う範囲。範囲に誤りがあれば ``None``（範囲を主張しなかった扱い）。"""
+    event_range = batch.event_range
+    if event_range is None or any(True for _ in _event_range_issues(manifest, batch)):
+        return None
+    return event_range
 
 
 def _batch_errors(

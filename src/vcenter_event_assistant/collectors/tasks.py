@@ -13,6 +13,8 @@ from vcenter_event_assistant_plugin_api import limits
 from vcenter_event_assistant_plugin_api.timeutils import ensure_aware
 from vcenter_event_assistant_plugin_api.vmware import event_entities
 
+from vcenter_event_assistant.collectors.paging import read_pages
+
 logger = logging.getLogger(__name__)
 _TASK_KEY = re.compile(r"task-([0-9]+)")
 _MAX_TASK_KEY_DIGITS = len(str(limits.VMWARE_KEY_MAX))
@@ -22,6 +24,14 @@ def fetch_tasks_from_connection_blocking(
     si: Any, *, since: datetime | None, max_pages: int = 100
 ) -> tuple[list[dict[str, Any]], datetime | None]:
     """Return normalized tasks and the latest completion time in the batch."""
+    rows, _ = fetch_task_window_blocking(si, since=since, max_pages=max_pages)
+    return rows, max((row["occurred_at"] for row in rows), default=None)
+
+
+def fetch_task_window_blocking(
+    si: Any, *, since: datetime | None, max_pages: int = 100
+) -> tuple[list[dict[str, Any]], bool]:
+    """``since`` から今までに完了したタスクと、``max_pages`` で読み残したかを返す。"""
     now = datetime.now(timezone.utc)
     spec = vim.TaskFilterSpec(
         time=vim.TaskFilterSpec.ByTime(
@@ -34,23 +44,18 @@ def fetch_tasks_from_connection_blocking(
         state=[vim.TaskInfo.State.success, vim.TaskInfo.State.error],
     )
     collector = si.RetrieveContent().taskManager.CreateCollectorForTasks(spec)
-    raw: list[vim.TaskInfo] = []
     try:
-        for _ in range(max_pages):
-            page = collector.ReadNextTasks(500)
-            if not page:
-                break
-            raw.extend(page)
-        else:
-            logger.warning(
-                "task fetch hit max_pages=%s; more tasks may remain in vCenter",
-                max_pages,
-            )
+        raw, truncated = read_pages(collector.ReadNextTasks, max_pages)
     finally:
         collector.DestroyCollector()
+    if truncated:
+        logger.warning(
+            "task fetch hit max_pages=%s; more tasks may remain in vCenter",
+            max_pages,
+        )
 
     rows = [row for task in raw if (row := normalize_task(task)) is not None]
-    return rows, max((row["occurred_at"] for row in rows), default=None)
+    return rows, truncated
 
 
 def _operation(info: vim.TaskInfo) -> str:

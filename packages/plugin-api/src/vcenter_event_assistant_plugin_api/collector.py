@@ -51,10 +51,12 @@ build_collector = TemperatureCollector   # クラス自体が引数なしファ�
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, ClassVar
 
 from vcenter_event_assistant_plugin_api import (
+    CollectedRange,
     CollectionBatch,
     CollectionContext,
     CollectorManifest,
@@ -66,6 +68,7 @@ from vcenter_event_assistant_plugin_api import (
 )
 from vcenter_event_assistant_plugin_api.blocking import run_blocking
 from vcenter_event_assistant_plugin_api.cursors import TimestampCursor
+from vcenter_event_assistant_plugin_api.timeutils import is_aware, now_utc
 from vcenter_event_assistant_plugin_api.validation import (
     ManifestValidationError,
     validate_manifest,
@@ -243,11 +246,29 @@ class MetricCollector(CollectorBase):
         return tuple(self.sample(si, context))
 
 
+@dataclass(frozen=True, slots=True)
+class FetchedEvents:
+    """:meth:`EventCollector.fetch_window` の結果。
+
+    Attributes:
+        events: 取ったイベント。
+        complete: 取得の範囲（``since`` から取得の時刻まで）を取りきったか。件数の上限などで
+            途中で切った回は ``False`` にする。
+        covered_until: ``complete=False`` のとき、取りこぼしなく取れた範囲の終わり（含まない）。
+            古い順に読む情報源で、読めた中の最大時刻を渡す（同じ時刻のイベントが切れ目の
+            後に残りうるので、その時刻は含めない）。分からなければ ``None``（範囲を主張しない）。
+    """
+
+    events: tuple[EventInput, ...]
+    complete: bool = True
+    covered_until: datetime | None = None
+
+
 class EventCollector(CollectorBase):
     """イベントを返すコレクタ。実装するのは :meth:`fetch` だけ。
 
-    カーソルは基底が管理する。空のバッチでも必ず前進し、取得範囲の開始は
-    :attr:`cursor` の ``overlap`` だけ戻る。
+    カーソルは基底が管理する。取得範囲の開始は :attr:`cursor` の ``overlap`` だけ戻る。
+    空のバッチでは前回のカーソルを保ち（初回は取得の時刻にし）、同じ範囲を読み直す。
     """
 
     abstract = True
@@ -255,6 +276,13 @@ class EventCollector(CollectorBase):
 
     #: カーソルの規則。既定は 1 秒のオーバーラップ付き。
     cursor: ClassVar[TimestampCursor] = TimestampCursor()
+
+    #: ``True`` にすると、取りこぼさずに取った範囲を :attr:`CollectionBatch.event_range` で
+    #: アプリへ伝える（既定は ``False``）。アプリは平常時との比較で、範囲の外の時間帯を
+    #: 「収集できていなかった」として扱う。``True`` にするなら、:meth:`fetch` で失敗を
+    #: 握りつぶして空を返さず、例外にすること（空の結果は「その範囲に 0 件」と記録される）。
+    #: 件数の上限で切ることがあるなら、:meth:`fetch_window` も上書きする。
+    claims_event_range: ClassVar[bool] = False
 
     def fetch(
         self, si: Any, context: CollectionContext, *, since: datetime | None
@@ -270,6 +298,16 @@ class EventCollector(CollectorBase):
         """
         raise NotImplementedError(f"{type(self).__name__} must implement fetch()")
 
+    def fetch_window(
+        self, si: Any, context: CollectionContext, *, since: datetime | None
+    ) -> FetchedEvents:
+        """:meth:`fetch` を呼び、取りきれたかを添えて返す。**同期でよい。**
+
+        既定では取りきれたものとして扱う。件数の上限で切ることのあるコレクタは上書きし、
+        切った回は ``FetchedEvents(events, complete=False, covered_until=...)`` を返す。
+        """
+        return FetchedEvents(tuple(self.fetch(si, context, since=since)))
+
     def fetch_mock(
         self, context: CollectionContext, *, since: datetime | None
     ) -> Iterable[EventInput]:
@@ -277,22 +315,52 @@ class EventCollector(CollectorBase):
         return ()
 
     async def collect(self, context: CollectionContext) -> CollectionBatch:
-        since = self.cursor.window_start(context.previous_cursor)
+        # 取得の前に時刻を取る。取得側の範囲の終わりはこれより後なので、
+        # ``[since, captured_at)`` は取りきった範囲に含まれる。
+        captured_at = now_utc()
+        since = self.cursor.window_start(context.previous_cursor, now=captured_at)
         if context.mock_mode:
-            events = tuple(self.fetch_mock(context, since=since))
+            fetched = FetchedEvents(tuple(self.fetch_mock(context, since=since)))
         else:
             async with context.open_vcenter_connection() as si:
-                events = await run_blocking(self._fetch_blocking, si, context, since)
+                fetched = await run_blocking(self._fetch_window_blocking, si, context, since)
+        events = fetched.events
         max_seen = max((event.occurred_at for event in events), default=None)
         return CollectionBatch(
             events=events,
-            next_cursor=self.cursor.advance(context.previous_cursor, max_seen),
+            next_cursor=self.cursor.advance(context.previous_cursor, max_seen, now=captured_at),
+            event_range=self._event_range(fetched, since, captured_at, max_seen),
         )
 
-    def _fetch_blocking(
+    def _event_range(
+        self,
+        fetched: FetchedEvents,
+        since: datetime | None,
+        captured_at: datetime,
+        max_seen: datetime | None,
+    ) -> CollectedRange | None:
+        if not self.claims_event_range or since is None or not is_aware(since):
+            return None
+        if fetched.complete:
+            # 取得中に起きたイベントは captured_at より後でありうる。カーソルはその時刻まで
+            # 進むので、範囲の終わりもそこまで延ばす（次の回の始まりと途切れないように）。
+            if max_seen is not None and not is_aware(max_seen):
+                return None
+            end = captured_at if max_seen is None else max(captured_at, max_seen)
+        elif fetched.covered_until is not None and is_aware(fetched.covered_until):
+            end = fetched.covered_until
+        else:
+            return None
+        if end <= since:
+            return None
+        return CollectedRange(start=since, end=end)
+
+    def _fetch_window_blocking(
         self, si: Any, context: CollectionContext, since: datetime | None
-    ) -> tuple[EventInput, ...]:
-        return tuple(self.fetch(si, context, since=since))
+    ) -> FetchedEvents:
+        fetched = self.fetch_window(si, context, since=since)
+        # 上書きした fetch_window がジェネレータを渡しても、スレッドの中で確定させる。
+        return FetchedEvents(tuple(fetched.events), fetched.complete, fetched.covered_until)
 
 
 def _mock_value(key: str, index: int) -> float:

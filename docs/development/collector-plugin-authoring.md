@@ -129,6 +129,13 @@ build_collector = TemperatureCollector   # クラス自体が引数なしファ�
 
 `vmware_key` は情報源が持つ**自然キー**を使ってください（詳細は「バッチが拒否される条件」）。
 
+plugin-api 1.8.0 以降では、取りこぼさずに取った時刻の範囲を `CollectionBatch.event_range` で
+アプリへ伝えられます。`EventCollector` では `claims_event_range = True` にすると、基底が
+`since` から取得の時刻までを範囲として付けます（既定は `False` で、範囲を付けません）。
+件数の上限で取得を切ることがあるなら、`fetch_window()` を上書きし、切った回は
+`FetchedEvents(events, complete=False, covered_until=...)` を返します。アプリがこの範囲を
+どう使うかは [Issue #443 の計画書](../plans/2026-12-02-event-collection-coverage.md) を参照してください。
+
 既に `manifest = CollectorManifest(...)` と書いているプラグインは、そのまま基底クラスだけを
 使うこともできます。宣言的な書き方へ一度に移行する必要はありません。
 
