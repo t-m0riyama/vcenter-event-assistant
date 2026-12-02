@@ -559,3 +559,33 @@ async def test_screenshot_e2e_seed_backfills_config_for_existing_demo(monkeypatc
         assert cards[kind].diffs == []
     assert {diff.attribute for diff in cards["vm_reconfigure"].diffs} == {"num_cpu", "memory_mb"}
     assert cards["vm_reconfigure"].diffs_total == 2
+
+
+@pytest.mark.asyncio
+async def test_screenshot_e2e_seed_shows_baseline_comparison(
+    monkeypatch: pytest.MonkeyPatch,
+    open_client,
+) -> None:
+    """過去の週の集計が入り、タイムラインに平常から外れた指標が、グラフの API に帯が出る。"""
+    monkeypatch.setenv("SCREENSHOT_E2E_SEED", "1")
+    await run_screenshot_e2e_seed_if_enabled()
+
+    now = datetime.now(timezone.utc) + timedelta(minutes=5)
+    period = {"from": (now - timedelta(hours=1)).isoformat(), "to": (now + timedelta(minutes=1)).isoformat()}
+    app = create_app()
+    async with open_client(app=app) as ac:
+        resp = await ac.post("/api/incident-timeline/view", json=period)
+        assert resp.status_code == 200
+        highlights = resp.json()["highlights"]
+        assert highlights["baseline_status"] == "ok"
+        unusual = {(m["entity_name"], m["metric_key"]) for m in highlights["unusual_metrics"]}
+        assert ("demo-esxi-01", "host.cpu.usage_pct") in unusual
+        assert ("demo-esxi-02", "host.cpu.usage_pct") not in unusual
+        item = next(m for m in highlights["unusual_metrics"] if m["entity_name"] == "demo-esxi-01")
+        band = await ac.get("/api/metrics/baseline", params={
+            "vcenter_id": item["vcenter_id"], "entity_moid": item["entity_moid"],
+            "metric_key": "host.cpu.usage_pct",
+            "from": (now - timedelta(hours=24)).isoformat(), "to": now.isoformat(),
+        })
+    assert band.status_code == 200
+    assert len(band.json()["points"]) >= 20

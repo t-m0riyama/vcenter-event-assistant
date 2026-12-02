@@ -435,11 +435,13 @@ PR の説明に載せる画像は、`docs/images` を更新せずに `uv run pyt
 | `events-event-type-guide-expanded.png` | イベント → ガイド列「表示」展開 |
 | `logs.png` | ログ |
 | `metrics.png` | グラフ |
+| `metrics-baseline.png` | グラフ（vCenter を 1 つ選び、`host.cpu.usage_pct` を 1 系列だけ表示して平常の帯を重ねる） |
 | `digests.png` | ダイジェスト |
 | `alerts-history.png` | 通知履歴 |
 | `chat.png` | チャット |
 | `timeline-initial.png` | タイムライン（ページ先頭の移動ボタン・調査条件・折りたたんだ現在のアラーム・期間中のアラーム・手掛かり） |
 | `timeline.png` | タイムライン（起点なしの既定表示。現在のアラームと調査の手掛かりは閉じ、件数の俯瞰から時系列リストへ続く位置を撮る） |
+| `timeline-baseline.png` | タイムライン（調査の手掛かりを開き、平常との比較のカードを撮る） |
 | `timeline-alarm-history.png` | タイムライン（「期間中のアラーム」を開き、区間の状態・解消・期間より前の表示を撮る） |
 | `settings-general.png` | 設定 → 一般 |
 | `settings-vcenters.png` | 設定 → vCenter |

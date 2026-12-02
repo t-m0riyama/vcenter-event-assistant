@@ -2,7 +2,7 @@
 ``MOCK_MODE=1`` 時のデモ用 DB シード。
 
 投入内容: デモ vCenter・イベント種別ガイド・イベント・ホスト／Datastore メトリクス・
-簡易アラートルール。同一 vCenter 名が既にあれば何もしない（冪等）。
+簡易アラートルール・平常との比較用の過去の週の集計。同一 vCenter 名が既にあれば何もしない（冪等）。
 ガイドの ``event_type`` は本番データと衝突しない ``MockDemo*`` 名を使う。
 """
 
@@ -22,6 +22,7 @@ from vcenter_event_assistant.db.models import (
     VCenter,
 )
 from vcenter_event_assistant.db.session import session_scope
+from vcenter_event_assistant.dev.baseline_seed import DemoMetric, seed_baseline_history
 from vcenter_event_assistant.dev.inventory_seed import seed_inventory
 from vcenter_event_assistant.mocks.mock_collectors import MOCK_HOST_MOID, MOCK_VM_MOID
 from vcenter_event_assistant.rules.notable import final_notable_score
@@ -181,6 +182,16 @@ async def run_mock_mode_seed_if_enabled() -> None:
                     value=float(1_000_000_000_000 + i * 12_500_000),
                 ),
             )
+
+        # 平常との比較のデモ。CPU とメモリは、いつもの週より高い（今の時間帯の集計は集計のジョブが作る）。
+        await seed_baseline_history(
+            session, settings, vc.id, now,
+            metrics=(
+                DemoMetric(MOCK_HOST_MOID, "esxi-mock-01", "host.cpu.usage_pct", lambda k, hour: 15.0 + k + hour % 3),
+                DemoMetric(MOCK_HOST_MOID, "esxi-mock-01", "host.mem.usage_pct", lambda k, hour: 28.0 + k + hour % 2),
+            ),
+            event_counts={_EVENT_TYPES[0]: 1},
+        )
 
         for rule in (
             AlertRule(

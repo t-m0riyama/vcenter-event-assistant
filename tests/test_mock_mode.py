@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import delete, func, select
 
 from vcenter_event_assistant.api.schemas.incident_timeline_view import IncidentTimelineViewRequest
-from vcenter_event_assistant.db.models import EventRecord, MetricSample, VCenter
+from vcenter_event_assistant.db.models import EventRecord, HourlyCoverage, HourlyMetricStat, MetricSample, VCenter
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.dev.mock_mode_seed import run_mock_mode_seed_if_enabled
 from vcenter_event_assistant.main import create_app
@@ -43,9 +43,14 @@ async def test_mock_mode_seed_and_config_api(monkeypatch: pytest.MonkeyPatch, op
         n_vc = (await session.execute(select(func.count()).select_from(VCenter))).scalar_one()
         n_ev = (await session.execute(select(func.count()).select_from(EventRecord))).scalar_one()
         n_m = (await session.execute(select(func.count()).select_from(MetricSample))).scalar_one()
+        # 平常との比較のデモ: 過去の週（既定 4 週 × 27 時間帯）の集計行。
+        n_cov = (await session.execute(select(func.count()).select_from(HourlyCoverage))).scalar_one()
+        n_stat = (await session.execute(select(func.count()).select_from(HourlyMetricStat))).scalar_one()
     assert n_vc == 1
     assert n_ev >= 3
     assert n_m >= 1
+    assert n_cov >= 4 * 26
+    assert n_stat == 2 * n_cov
 
     # 冪等: 2 回目は増やさない
     await run_mock_mode_seed_if_enabled()

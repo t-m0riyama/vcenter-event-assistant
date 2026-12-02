@@ -60,6 +60,8 @@ type MetricsChartProps = {
   snapshotChartGuidelineMs: number | null
   /** 縦線の文言（スナップショット由来か、タイムラインの起点か）。 */
   chartGuidelineLabel?: string
+  /** 平常の帯があるときの直近週数。無ければ null。 */
+  baselineWeeks?: number | null
 }
 
 /** メトリクス Recharts グラフ本体。 */
@@ -87,6 +89,7 @@ export function MetricsChart({
   leftYAxisLabel,
   snapshotChartGuidelineMs,
   chartGuidelineLabel = 'スナップショット',
+  baselineWeeks = null,
 }: MetricsChartProps) {
   const metricDot = chartData.length === 1 ? LINE_CHART_SINGLE_DOT : false
   const [chartWrapWidthPx, setChartWrapWidthPx] = useState(0)
@@ -151,6 +154,17 @@ export function MetricsChart({
         item && typeof item === 'object' && item !== null && 'dataKey' in item
           ? String((item as { dataKey?: unknown }).dataKey ?? '')
           : ''
+      if (
+        Array.isArray(value) &&
+        value.length === 2 &&
+        value.every((v) => typeof v === 'number' && Number.isFinite(v))
+      ) {
+        const [low, high] = value as [number, number]
+        return [
+          `${formatChartTooltipNumber(low, { metricKey, dataKey })}〜${formatChartTooltipNumber(high, { metricKey, dataKey })}`,
+          name ?? '',
+        ]
+      }
       if (typeof value === 'number' && Number.isFinite(value)) {
         return [
           formatChartTooltipNumber(value, { metricKey, dataKey }),
@@ -170,7 +184,7 @@ export function MetricsChart({
       </h2>
       <div className="chart-wrap" ref={chartWrapRef}>
         <ResponsiveContainer width="100%" height={380}>
-          <ComposedChart key={timeZone} data={chartData} margin={lineChartMargin}>
+          <ComposedChart key={timeZone} data={chartData as MetricChartRowSingle[]} margin={lineChartMargin}>
             <defs>
               <linearGradient id="metricAreaFill" x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor={chartColors.primary} stopOpacity={0.22} />
@@ -242,6 +256,37 @@ export function MetricsChart({
               wrapperStyle={{ paddingBottom: 6 }}
               onClick={onMetricsLegendClick}
             />
+            {baselineWeeks != null && chartModel.mode === 'host' ? (
+              <>
+                <Area
+                  yAxisId="left"
+                  type="stepAfter"
+                  dataKey="baselineBand"
+                  name={`平常の範囲（直近 ${baselineWeeks} 週）`}
+                  stroke="none"
+                  fill={chartColors.axisTick}
+                  fillOpacity={0.25}
+                  connectNulls={false}
+                  activeDot={false}
+                  isAnimationActive={false}
+                  hide={hiddenSeriesDataKeys.has('baselineBand')}
+                />
+                <Line
+                  yAxisId="left"
+                  type="stepAfter"
+                  dataKey="baselineMedian"
+                  name="平常の中央値"
+                  stroke={chartColors.axisTick}
+                  strokeWidth={1}
+                  strokeDasharray="4 3"
+                  dot={false}
+                  activeDot={false}
+                  connectNulls={false}
+                  isAnimationActive={false}
+                  hide={hiddenSeriesDataKeys.has('baselineMedian')}
+                />
+              </>
+            ) : null}
             {chartModel.mode === 'single' ? (
               <Area
                 yAxisId="left"
@@ -284,6 +329,7 @@ export function MetricsChart({
                 strokeWidth={2}
                 dot={false}
                 activeDot={LINE_CHART_ACTIVE_DOT}
+                connectNulls
                 isAnimationActive={false}
                 hide={hiddenSeriesDataKeys.has('evCount')}
               />

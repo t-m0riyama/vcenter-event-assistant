@@ -1,4 +1,4 @@
-export type CorrelationRange = { vcenterId: string; from: string; to: string; patternKey?: string }
+export type CorrelationRange = { vcenterId: string; from: string; to: string; patternKey?: string; eventType?: string }
 
 export function readCorrelationRange(tab: 'logs' | 'events'): CorrelationRange | null {
   const [path, query] = window.location.hash.split('?', 2)
@@ -9,12 +9,17 @@ export function readCorrelationRange(tab: 'logs' | 'events'): CorrelationRange |
   const to = params.get('to') ?? ''
   if (!vcenterId || !Number.isFinite(Date.parse(from)) || !Number.isFinite(Date.parse(to)) || Date.parse(from) > Date.parse(to)) return null
   const patternKey = tab === 'logs' ? params.get('pattern_key') : null
-  return patternKey ? { vcenterId, from, to, patternKey } : { vcenterId, from, to }
+  const eventType = tab === 'events' ? params.get('event_type') : null
+  const range: CorrelationRange = { vcenterId, from, to }
+  if (patternKey) range.patternKey = patternKey
+  if (eventType) range.eventType = eventType
+  return range
 }
 
 export function correlationHash(tab: 'logs' | 'events', range: CorrelationRange): string {
   const params = new URLSearchParams({ vcenter_id: range.vcenterId, from: range.from, to: range.to })
   if (tab === 'logs' && range.patternKey) params.set('pattern_key', range.patternKey)
+  if (tab === 'events' && range.eventType) params.set('event_type', range.eventType)
   return `#/${tab}?${params}`
 }
 

@@ -152,6 +152,24 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
     path: path.join(screenshotOutputDir, 'metrics.png'),
     fullPage: false,
   })
+  // 平常の帯: vCenter を 1 つ選び、ホストの CPU を 1 系列だけ表示する（シードに過去の週の集計がある）
+  await metricsPanel.getByLabel('vCenter').selectOption({ label: 'screenshot-e2e-vc' })
+  await metricsPanel.getByLabel('メトリクスキー').selectOption('host.cpu.usage_pct')
+  await expect(metricsPanel.getByText('平常の帯は、系列を 1 つだけ表示すると出ます', { exact: false })).toBeVisible({
+    timeout: 20_000,
+  })
+  await metricsPanel.locator('.recharts-legend-item', { hasText: 'demo-esxi-02' }).click()
+  await expect(metricsPanel.getByText('灰色の帯は直近', { exact: false })).toBeVisible({ timeout: 20_000 })
+  await expect(metricsPanel.locator('.recharts-area').first()).toBeVisible()
+  // グラフの見出しから帯の説明までが入る位置にする
+  await metricsPanel.locator('.metrics-chart__title').evaluate((el) => {
+    window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - 16)
+  })
+  await page.waitForTimeout(250)
+  await page.screenshot({
+    path: path.join(screenshotOutputDir, 'metrics-baseline.png'),
+    fullPage: false,
+  })
 
   await openMainTab(page, 'ダイジェスト')
   const digestsPanel = page.locator('.panel:visible')
@@ -332,6 +350,22 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
   })
   await alarmHistory.locator('summary').click()
   await expect(alarmHistory).not.toHaveAttribute('open', '')
+  // 調査の手掛かりを開き、平常との比較のカード（平常から外れた指標）を撮る
+  await highlights.locator(':scope > summary').click()
+  const unusualMetrics = highlights.getByRole('region', { name: '平常から外れた指標' })
+  await expect(unusualMetrics.getByText('host.cpu.usage_pct').first()).toBeVisible()
+  // 固定の移動バーの下に、平常から外れた指標のカードの見出しが来るように置く
+  await unusualMetrics.evaluate((el) => {
+    window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - 120)
+  })
+  await page.mouse.move(0, 0)
+  await page.waitForTimeout(250)
+  await page.screenshot({
+    path: path.join(screenshotOutputDir, 'timeline-baseline.png'),
+    fullPage: false,
+  })
+  await highlights.locator(':scope > summary').click()
+  await expect(highlights).not.toHaveAttribute('open', '')
   const list = page.getByRole('list', { name: '出来事の時系列' })
   await expect(list).toBeVisible()
   expect(await overview.evaluate((el, listEl) => Boolean(el.compareDocumentPosition(listEl) & Node.DOCUMENT_POSITION_FOLLOWING), await list.elementHandle())).toBe(true)

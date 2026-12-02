@@ -73,6 +73,8 @@ export function MetricsPanel({
     csvExportOptions,
     snapshotChartGuidelineMs,
     chartGuidelineLabel,
+    baselineBand,
+    baselineSingleSeriesHint,
   } = controller
 
   const {
@@ -187,7 +189,18 @@ export function MetricsPanel({
         leftYAxisLabel={leftYAxisLabel}
         snapshotChartGuidelineMs={snapshotChartGuidelineMs}
         chartGuidelineLabel={chartGuidelineLabel}
+        baselineWeeks={baselineBand ? baselineBand.weeks : null}
       />
+      {baselineBand && (
+        <p className="hint">
+          灰色の帯は直近 {baselineBand.weeks} 週の同じ曜日・同じ時間帯の範囲（最小〜最大）、点線は中央値です。
+        </p>
+      )}
+      {!baselineBand && baselineSingleSeriesHint && (
+        <p className="hint">
+          平常の帯は、系列を 1 つだけ表示すると出ます（凡例で他の系列を隠せます）。
+        </p>
+      )}
     </div>
   )
 }

@@ -1,11 +1,19 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { apiGet } from '../api'
 import { parseApiUtcInstantMs } from '../datetime/formatIsoInTimeZone'
+import { resolveMetricsGraphRange } from '../datetime/graphRange'
 import { useTimeZone } from '../datetime/useTimeZone'
+import {
+  mergeBaselineIntoRows,
+  needsSingleSeriesForBaseline,
+  pickBaselineTarget,
+  resolveBaselineRange,
+} from '../metrics/metricBaselineBand'
 import { asArray } from '../utils/asArray'
 import { useGraphRangeState } from './useGraphRangeState'
 import { resolveMetricsReplay, type MetricsReplayInput } from './metricsReplay'
 import { useMetricDataFetch } from './useMetricDataFetch'
+import { useMetricBaselineBand } from './useMetricBaselineBand'
 import { useMetricsChartSeries } from './useMetricsChartSeries'
 import { useMetricsExport } from './useMetricsExport'
 
@@ -162,6 +170,40 @@ export function useMetricsPanelController(
     graphRangeDisplayLabel,
   })
 
+  const [baselineRevision, setBaselineRevision] = useState(0)
+  const baselineInput = useMemo(
+    () => ({
+      chartModel: chart.chartModel,
+      metricKey,
+      vcenterId,
+      hiddenSeriesDataKeys: chart.hiddenSeriesDataKeys,
+    }),
+    [chart.chartModel, metricKey, vcenterId, chart.hiddenSeriesDataKeys],
+  )
+  const baselineTarget = useMemo(() => pickBaselineTarget(baselineInput), [baselineInput])
+  const baselineSingleSeriesHint = useMemo(
+    () => needsSingleSeriesForBaseline(baselineInput),
+    [baselineInput],
+  )
+  const baselineRange = useMemo(
+    () =>
+      resolveBaselineRange(resolveMetricsGraphRange(rangeFromInput, rangeToInput, timeZone), points),
+    [rangeFromInput, rangeToInput, timeZone, points],
+  )
+  const baselineBand = useMetricBaselineBand(
+    baselineTarget,
+    metricKey,
+    baselineRange,
+    baselineRevision,
+  )
+  const chartDataWithBaseline = useMemo(() => {
+    if (!baselineBand || !baselineRange || chart.chartModel.mode !== 'host') return chart.chartData
+    return mergeBaselineIntoRows(chart.chartModel.rows, baselineBand.points, {
+      fromMs: Date.parse(baselineRange.from),
+      toMs: Date.parse(baselineRange.to),
+    })
+  }, [baselineBand, baselineRange, chart.chartModel, chart.chartData])
+
   const metricsExport = useMetricsExport({
     vcenterId,
     vcenters,
@@ -176,6 +218,7 @@ export function useMetricsPanelController(
   })
 
   const runMetricsAutoRefresh = useCallback(() => {
+    setBaselineRevision((r) => r + 1)
     invalidateSeriesCache()
     if (graphRangeFollowMode === 'rolling') {
       refreshRollingRange()
@@ -191,6 +234,7 @@ export function useMetricsPanelController(
   ])
 
   const reloadMetricsSeries = useCallback(() => {
+    setBaselineRevision((r) => r + 1)
     invalidateSeriesCache()
     if (graphRangeFollowMode === 'rolling') {
       refreshRollingRange()
@@ -229,6 +273,9 @@ export function useMetricsPanelController(
     chartGuidelineLabel,
     graphRangeDisplayLabel,
     ...chart,
+    chartData: chartDataWithBaseline,
+    baselineBand,
+    baselineSingleSeriesHint,
     ...metricsExport,
   }
 }

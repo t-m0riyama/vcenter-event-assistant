@@ -2,6 +2,7 @@ import { useId } from 'react'
 import type { TimelineConfigChange, TimelineDetectedPattern, TimelineHighlights as Highlights, TimelineViewItem } from '../../api/schemas'
 import type { TimelineNewLogPattern } from '../../api/schemas/logPatterns'
 import { useAuth } from '../../auth/useAuth'
+import { BaselineCards, baselineSummaryParts } from './TimelineBaselineCards'
 import { TimelineConfigDiffList } from './TimelineConfigDiffList'
 import { TimelineCardIncidentButton } from './TimelineIncidentButtons'
 import { SeverityBadge } from '../../components/badges'
@@ -19,6 +20,8 @@ type Props = {
   onOpenTargetChanges?: () => void
   includesLogs: boolean
   showingSaved: boolean
+  /** 読み込んだ条件が対象（entity）で絞られていたか。 */
+  entityFiltered: boolean
   omittedKinds: readonly string[]
   anchorUtc: string | null
   period: { from: string; to: string }
@@ -311,7 +314,7 @@ function NewLogPatternsCard({ highlights, period, timeZone, onSetAnchor }: Pick<
 }
 
 export function TimelineHighlights({
-  highlights, patternTitles, listedIds, includesEvents, onOpenTargetChanges, includesLogs, showingSaved, omittedKinds,
+  highlights, patternTitles, listedIds, includesEvents, onOpenTargetChanges, includesLogs, showingSaved, entityFiltered, omittedKinds,
   anchorUtc, period, timeZone, onRevealItem, onFilterEntity, onSetAnchor,
 }: Props) {
   const headingId = useId()
@@ -323,7 +326,8 @@ export function TimelineHighlights({
   const omitted = highlights.omitted_patterns
   const showLogPatterns = includesLogs || highlights.log_patterns_backfill_pending || highlights.new_log_patterns !== null
   const showConfigChanges = includesEvents && !onOpenTargetChanges
-  const showGrouped = patterns.length > 0 || showConfigChanges || showLogPatterns
+  const showBaseline = highlights.baseline_status != null || showingSaved
+  const showGrouped = patterns.length > 0 || showConfigChanges || showLogPatterns || showBaseline
   if (!showGrouped && !onOpenTargetChanges && !first && top.length === 0 && fresh.length === 0 && omitted.length === 0) return null
   const patternTotal = highlights.detected_patterns_total
   const logPatternsEvaluated = !highlights.log_patterns_backfill_pending && highlights.new_log_patterns !== null
@@ -338,6 +342,7 @@ export function TimelineHighlights({
     includesEvents && (highlights.config_changes == null
       ? '構成変更は未判定'
       : `構成変更 ${highlights.config_changes_total} 件`),
+    ...(showBaseline ? baselineSummaryParts(highlights) : []),
     omittedKinds.length > 0 && `一覧の${omittedKinds.join('・')}を省略`,
   ].filter(Boolean).join('・')
 
@@ -451,7 +456,13 @@ export function TimelineHighlights({
             {showLogPatterns && (
               <NewLogPatternsCard highlights={highlights} period={period} timeZone={timeZone} onSetAnchor={onSetAnchor} />
             )}
+            {showBaseline && (
+              <BaselineCards highlights={highlights} period={period} timeZone={timeZone} entityFiltered={entityFiltered} />
+            )}
           </div>
+        )}
+        {highlights.baseline_status === 'ok' && (
+          <p className="hint">平常との比較は、直近 {highlights.baseline_weeks ?? '-'} 週の同じ曜日・同じ時間帯と比べています。</p>
         )}
         {omitted.length > 0 ? (
           <p className="hint timeline-highlights__omitted" role="note">

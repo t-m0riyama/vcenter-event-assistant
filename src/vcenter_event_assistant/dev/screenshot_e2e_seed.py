@@ -11,6 +11,7 @@ Playwright ドキュメント用スクリーンショット向けの最小 DB �
 デモ用ホストの CPU・メモリのサンプル（期間内で始まって終わる超過区間を 1 つずつ）、重大度 error 以上のログも入れる。
 インシデントには、未解決と解決済みの記録、経過、イベントと通知の写し、保存したタイムラインを入れる。
 モックモードで診断が有効で、暗号化の鍵がある場合は、診断の手順と結果の例も入れる。
+平常との比較が出るよう、過去の週の集計行を入れ、今の時間帯は集計のジョブを 1 回流して作る。
 名前はすべてデモと分かるもの（実在のホスト・アカウントに見えるものは使わない）。
 """
 
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
@@ -49,6 +51,7 @@ from vcenter_event_assistant.db.models import (
     VCenterAlarmInterval,
 )
 from vcenter_event_assistant.db.session import session_scope
+from vcenter_event_assistant.dev.baseline_seed import DemoMetric, seed_baseline_history
 from vcenter_event_assistant.dev.diagnostics_seed import seed_screenshot_diagnostics
 from vcenter_event_assistant.dev.inventory_seed import seed_inventory
 from vcenter_event_assistant.mocks.mock_inventory import (
@@ -62,6 +65,7 @@ from vcenter_event_assistant.mocks.mock_inventory import (
 from vcenter_event_assistant.plugins.builtin import EventsCollector, TasksCollector
 from vcenter_event_assistant.rules.notable import final_notable_score
 from vcenter_event_assistant.services.incident_timeline_view import build_incident_timeline_view
+from vcenter_event_assistant.services.baseline.rollup import run_rollup
 from vcenter_event_assistant.services.incidents import (
     add_alert_links,
     add_links,
@@ -237,6 +241,29 @@ async def run_screenshot_e2e_seed_if_enabled() -> None:
         await _seed_incidents(session, vc, now, alert)
         await seed_screenshot_diagnostics(session, vc, now)
         await _seed_alarm_intervals(session, vc, now)
+        await _seed_baseline_history(session, vc.id, now)
+    # スケジューラを止めて撮るので、今の時間帯の集計はここで作る。
+    await run_rollup(require_settings(), now=now)
+
+
+async def _seed_baseline_history(session: AsyncSession, vcenter_id: uuid.UUID, now: datetime) -> None:
+    """平常との比較のデモ。demo-esxi-01 の CPU と demo-esxi-02 のメモリは、いつもの週より高い。"""
+    (moid1, name1), (moid2, name2), *_ = SCREENSHOT_HOSTS
+
+    def wobble(base: float) -> Callable[[int, int], float]:
+        return lambda k, hour: base + 2.0 * (k % 3) + (hour % 4)
+
+    await seed_baseline_history(
+        session, require_settings(), vcenter_id, now,
+        metrics=(
+            DemoMetric(moid1, name1, "host.cpu.usage_pct", wobble(18.0)),
+            DemoMetric(moid2, name2, "host.cpu.usage_pct", wobble(34.0)),
+            DemoMetric(moid1, name1, "host.mem.usage_pct", wobble(52.0)),
+            DemoMetric(moid2, name2, "host.mem.usage_pct", wobble(40.0)),
+        ),
+        event_counts={_EVENT_TYPES[0]: 1, "vim.event.HostConnectionLostEvent": 0},
+        log_errors={"demo-esxi-01": 1, "demo-esxi-02": 0},
+    )
 
 
 _DEMO_INSTANCE = "demo-instance"
