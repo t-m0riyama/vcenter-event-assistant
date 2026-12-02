@@ -11,9 +11,11 @@ from vcenter_event_assistant.api.schemas.incident_timeline_view import IncidentT
 from vcenter_event_assistant.auth.timeutil import utcnow
 from vcenter_event_assistant.db import session as db
 from vcenter_event_assistant.db.models import (
+    EventCollectionSpan,
     EventRecord,
     HourlyCoverage,
     HourlyEventCount,
+    HourlyEventCoverage,
     HourlyLogCount,
     HourlyMetricStat,
     MetricSeries,
@@ -128,6 +130,35 @@ async def cover(vcenter_id, hours) -> None:
     await add(*(HourlyCoverage(vcenter_id=vcenter_id, hour_start=h) for h in hours))
 
 
+EVENTS = "builtin.vcenter.events"
+TASKS = "builtin.vcenter.tasks"
+
+
+async def recording(vcenter_id, collector: str, since: datetime) -> None:
+    """コレクタが ``since`` から取りきった範囲を記録していたことにする（Issue #443）。"""
+    await add(EventCollectionSpan(
+        vcenter_id=vcenter_id, collector_id=collector, span_start=since, span_end=NOW, claimed_end=NOW,
+    ))
+
+
+async def collected(vcenter_id, collector: str, hours, *, complete: bool = True) -> None:
+    await add(*(
+        HourlyEventCoverage(vcenter_id=vcenter_id, collector_id=collector, hour_start=h, complete=complete)
+        for h in hours
+    ))
+
+
+def count(vcenter_id, hour: datetime, event_type: str, n: int) -> HourlyEventCount:
+    return HourlyEventCount(vcenter_id=vcenter_id, hour_start=hour, event_type=event_type, event_count=n)
+
+
+def raw_event(vcenter_id, hour: datetime, event_type: str, collector: str, key: int) -> EventRecord:
+    return EventRecord(
+        vcenter_id=vcenter_id, collector_id=collector, occurred_at=hour + timedelta(minutes=5), event_type=event_type,
+        message="m", entity_name="esx01", entity_type="HostSystem", notable_score=10, vmware_key=key,
+    )
+
+
 async def series(vcenter_id, moid: str, key: str, name: str = "esx01") -> int:
     async with db.session_scope() as session:
         row = MetricSeries(
@@ -190,12 +221,11 @@ async def test_event_types_over_normal_are_listed_with_band_and_hour(vc) -> None
 
 
 async def test_weeks_without_coverage_are_not_used_and_missing_rows_count_as_zero(vc) -> None:
-    """coverage のある週は、種別の集計行が無ければ 0 件として使う。
+    """収集の記録が無いとき、coverage のある週は、種別の集計行が無ければ 0 件として使う。
 
-    coverage はイベント（どのコレクタのものでも）かメトリクスが届けば付くので、イベントの 0 件と、イベントの収集だけが
-    失敗した時間帯は区別できない（Issue #439）。一時的な失敗は復旧後の取り直しで直り、長く続いた失敗は直らない
-    （``test_baseline_rollup.py`` の ``test_events_backfilled_after_*``、計画書 docs/plans/2026-12-02-baseline-comparison.md の
-    7 章）。イベントの収集の成否を記録するようにしたら、このテストを見直す。
+    coverage はイベント（どのコレクタのものでも）かメトリクスが届けば付くので、記録が無いと、イベントの 0 件と、
+    イベントの収集だけが失敗した時間帯は区別できない（Issue #439）。記録を始める前の時間帯と、範囲を主張しない
+    プラグインだけの時間帯は、この判定に戻る。記録のある時間帯は、下の ``test_*_record_*`` のテストで確かめる（Issue #443）。
     """
     hour = HOUR0 - H
     # 4 週前は集計が無い（収集していない）。1〜3 週前は集計があり、種別 A は 0 件。
@@ -527,3 +557,133 @@ async def test_series_at_the_cap_are_still_judged(vc, monkeypatch) -> None:
     result = await judge(vc, hour, hour + H)
     assert not result.unusual_metrics_omitted
     assert sorted(i.entity_moid for i in result.unusual_metrics or []) == ["host-1", "host-2"]
+
+
+# --- 収集の記録（Issue #443） ------------------------------------------------------------
+
+
+async def test_a_metrics_only_hour_after_recording_began_is_not_used(vc) -> None:
+    """記録を始めた後の週で、メトリクスは届いたがイベントを取りきれなかった時間帯は 0 件として使わない（Issue #439 の欠点）。"""
+    hour = HOUR0 - H
+    await recording(vc, EVENTS, hour - 5 * W)
+    await cover(vc, [hour, *weeks_back(hour)])
+    await collected(vc, EVENTS, [hour, *weeks_back(hour, (1, 2, 3))])
+    # 4 週前はメトリクスの coverage だけがあり、イベントのコレクタは取りきっていない。
+    await collected(vc, EVENTS, [hour - 4 * W], complete=False)
+    await add(count(vc, hour, "A", 6))
+    result = await judge(vc, hour, hour + H)
+    [item] = result.unusual_event_types or []
+    assert (item.band.low, item.band.high, item.band.weeks) == (0, 0, 3)
+
+
+async def test_a_week_where_only_the_tasks_collector_missed_the_hour_is_not_used(vc) -> None:
+    hour = HOUR0 - H
+    for collector in (EVENTS, TASKS):
+        await recording(vc, collector, hour - 5 * W)
+        await collected(vc, collector, [hour], complete=False)
+    await cover(vc, [hour, *weeks_back(hour)])
+    await collected(vc, EVENTS, weeks_back(hour))
+    await collected(vc, TASKS, weeks_back(hour, (1, 3, 4)))
+    await add(count(vc, hour, "A", 6))
+    [item] = (await judge(vc, hour, hour + H)).unusual_event_types or []
+    assert item.band.weeks == 3
+
+
+async def test_a_collector_without_a_record_now_is_not_required(vc) -> None:
+    """今の時間帯に記録の無いコレクタ（無効にした、今は失敗している）は、過去の週でも求めない。"""
+    hour = HOUR0 - H
+    await recording(vc, EVENTS, hour - 5 * W)
+    await recording(vc, TASKS, hour - 5 * W)
+    await cover(vc, [hour, *weeks_back(hour)])
+    await collected(vc, EVENTS, [hour, *weeks_back(hour)])
+    await collected(vc, TASKS, weeks_back(hour, (1,)))
+    await add(count(vc, hour, "A", 6))
+    [item] = (await judge(vc, hour, hour + H)).unusual_event_types or []
+    assert item.band.weeks == 4
+
+
+async def test_weeks_before_recording_began_fall_back_to_coverage(vc) -> None:
+    """記録を始める前の週は coverage で選ぶ。カーソルの古いコレクタを展開した直後も「ならし中」にしない。
+
+    記録が時間帯の途中から始まった週（2 週前）も、その時間帯は記録の前として扱う。
+    """
+    hour = HOUR0 - H
+    await recording(vc, EVENTS, hour - 2 * W + timedelta(minutes=30))
+    await cover(vc, [hour, *weeks_back(hour)])
+    await collected(vc, EVENTS, [hour, hour - W])
+    await collected(vc, EVENTS, [hour - 2 * W], complete=False)
+    await add(count(vc, hour, "A", 6))
+    result = await judge(vc, hour, hour + H)
+    assert result.baseline_status == "ok"
+    [item] = result.unusual_event_types or []
+    assert item.band.weeks == 4
+
+
+async def test_the_running_hour_with_only_a_partial_record_is_judged(vc) -> None:
+    """今の進行中の時間帯は、記録が取りきれていなくても（complete=false）、記録があれば比べる。"""
+    await recording(vc, EVENTS, HOUR0 - 5 * W)
+    await collected(vc, EVENTS, [HOUR0], complete=False)
+    await collected(vc, EVENTS, weeks_back(HOUR0))
+    await add(count(vc, HOUR0, "A", 6))
+    result = await judge(vc, HOUR0, NOW)
+    [item] = result.unusual_event_types or []
+    assert (item.hour_start_utc, item.band.weeks) == (HOUR0, 4)
+
+
+async def test_event_types_of_a_collector_added_later_skip_weeks_before_it_recorded(vc) -> None:
+    """後から足したコレクタの種別は、そのコレクタが記録を始める前の週を 0 件として使わない。"""
+    hour = HOUR0 - H
+    added = "example.plugin"
+    await recording(vc, EVENTS, hour - 5 * W)
+    await recording(vc, added, hour - 3 * W + timedelta(minutes=30))
+    await cover(vc, [hour, *weeks_back(hour)])
+    await collected(vc, EVENTS, [hour, *weeks_back(hour)])
+    await collected(vc, added, [hour, *weeks_back(hour, (1, 2))])
+    await add(
+        count(vc, hour, "A", 6), count(vc, hour, "X", 6),
+        raw_event(vc, hour, "A", EVENTS, 1), raw_event(vc, hour, "X", added, 2),
+    )
+    result = await judge(vc, hour, hour + H)
+    weeks = {item.event_type: item.band.weeks for item in result.unusual_event_types or []}
+    assert weeks == {"A": 4, "X": 2}
+
+
+@pytest.mark.parametrize(("missing", "weeks"), [(None, 3), ("after", 2)])
+async def test_a_multi_day_window_mixing_hours_before_and_after_recording(vc, missing, weeks) -> None:
+    """24 時間を超える期間で、1 週前の範囲の途中から記録が始まった。
+
+    記録の前の時間帯は coverage（取りきった記録は無い）、後の時間帯は取りきった記録で判定し、すべて満たした週だけ使う。
+    3 週前は coverage が 1 時間欠けているので、どの場合も使わない。
+    """
+    start = HOUR0 - timedelta(days=2)
+    hours = [start + i * H for i in range(49)]
+    since = start - W + 10 * H
+    await recording(vc, EVENTS, since)
+    await cover(vc, hours)
+    await collected(vc, EVENTS, hours, complete=False)
+    for k in (1, 2, 3, 4):
+        past = [h - k * W for h in hours]
+        await cover(vc, past[1:] if k == 3 else past)
+        await collected(vc, EVENTS, [h for h in past if h >= since])
+    if missing == "after":
+        async with db.session_scope() as session:
+            row = await session.get(HourlyEventCoverage, (vc, EVENTS, since + 5 * H))
+            row.complete = False
+    await add(*(count(vc, h, "A", 1) for h in hours[:20]))
+    [item] = (await judge(vc, start)).unusual_event_types or []
+    assert item.band.weeks == weeks
+
+
+async def test_dst_end_both_repeated_hours_need_the_shared_past_hour(vc) -> None:
+    """夏時間の終わりの日の 2 つの 01:00 は、どちらも過去の週の同じ 01:00 と比べる。"""
+    ny = make_settings(digest_display_timezone="America/New_York")
+    first = datetime(2026, 11, 1, 5, tzinfo=timezone.utc)  # 01:00 EDT
+    second = first + H  # 01:00 EST
+    past = [datetime(2026, 10, 25, 5, tzinfo=timezone.utc) - (k - 1) * W for k in (1, 2, 3, 4)]
+    await recording(vc, EVENTS, past[-1] - W)
+    await cover(vc, [first, second, *past])
+    await collected(vc, EVENTS, [first, second, *past])
+    await add(count(vc, first, "A", 6), count(vc, second, "B", 6))
+    result = await judge(vc, first, second + H, settings=ny, now=second + 2 * H)
+    weeks = {item.event_type: (item.hour_start_utc, item.band.weeks) for item in result.unusual_event_types or []}
+    assert weeks == {"A": (first, 4), "B": (second, 4)}

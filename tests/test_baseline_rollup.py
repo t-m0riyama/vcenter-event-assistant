@@ -782,16 +782,19 @@ async def test_daylight_saving_hours_get_their_own_records(vc, monkeypatch, star
     }
 
 
-async def test_purge_removes_old_spans_and_hour_records(vc, monkeypatch):
+async def test_purge_removes_old_spans_and_hour_records_but_keeps_where_recording_began(vc, monkeypatch):
+    """古い範囲と時間帯の記録は消すが、コレクタごとに最も古い範囲は残す（記録の始まりを後ろへ動かさない）。"""
     settings = make_settings()
     await start_state(settings)
-    await ingest_range(vc, settings, monkeypatch, P, NOW)
+    await ingest_range(vc, settings, monkeypatch, P - H, P, now=P)
+    await ingest_range(vc, settings, monkeypatch, P + timedelta(minutes=10), NOW)
+    await ingest_range(vc, settings, monkeypatch, P, NOW, collector="test.tasks")
     await run_rollup(settings, now=NOW)
     assert await event_coverage()
     later = NOW + timedelta(days=settings.baseline_retention_days_value(), hours=2)
     async with db.session_scope() as session:
         await purge_old_baseline(session, settings=settings, now=later)
-    assert await spans() == []
+    assert await spans() == [(COLLECTOR, P - H, P), ("test.tasks", P, NOW)]
     assert await event_coverage() == {}
 
 

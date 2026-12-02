@@ -17,6 +17,7 @@ from sqlalchemy import ColumnElement, case, delete, exists, func, or_, select, t
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
 from vcenter_event_assistant.db.models import (
@@ -379,7 +380,17 @@ async def purge_old_baseline(session: AsyncSession, *, settings: Settings, now: 
     ):
         result = await session.execute(delete(model).where(model.hour_start < cutoff))
         deleted += result.rowcount or 0
-    result = await session.execute(delete(EventCollectionSpan).where(EventCollectionSpan.span_end < cutoff))
+    # コレクタごとに最も古い範囲は残す。消すと記録の始まり（平常時との比較で、その週より前から記録して
+    # いたか）が後ろへ動き、長い切れ目の時間帯が「記録の前」として集計の有無の判定に戻ってしまう。
+    earlier = aliased(EventCollectionSpan)
+    has_earlier = exists().where(
+        earlier.vcenter_id == EventCollectionSpan.vcenter_id,
+        earlier.collector_id == EventCollectionSpan.collector_id,
+        earlier.span_start < EventCollectionSpan.span_start,
+    )
+    result = await session.execute(
+        delete(EventCollectionSpan).where(EventCollectionSpan.span_end < cutoff, has_earlier)
+    )
     deleted += result.rowcount or 0
     # 集計行の残っていない系列を消す。数え直し中の系列は行がロックされているので飛ばす（PostgreSQL）。
     # 飛ばさないと、数え直しのコミットを待った後に古いスナップショットで「集計行がない」と判断し、
