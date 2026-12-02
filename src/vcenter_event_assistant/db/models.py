@@ -606,6 +606,10 @@ class EventCollectionSpan(Base):
 
     取り込みのたびに最新の行を延ばし、途切れたら新しい行を入れる。古い行は履歴として残し、
     集計のジョブはそこから時間帯ごとの記録（``hourly_event_coverage``）を作る。
+
+    ``span_end`` はアプリの今の時刻で丸めた終わり、``claimed_end`` はコレクタが主張した丸める前の
+    終わりである。vCenter の時計が進んでいると、次の回の始まりがアプリの今の時刻より後になるので、
+    続いているかは ``claimed_end`` で判定する。
     """
 
     __tablename__ = "event_collection_spans"
@@ -616,6 +620,7 @@ class EventCollectionSpan(Base):
     collector_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     span_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
     span_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    claimed_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class HourlyEventCoverage(Base):

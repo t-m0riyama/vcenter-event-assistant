@@ -20,6 +20,7 @@ def upgrade() -> None:
         sa.Column("collector_id", sa.String(64), primary_key=True),
         sa.Column("span_start", sa.DateTime(timezone=True), primary_key=True),
         sa.Column("span_end", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("claimed_end", sa.DateTime(timezone=True), nullable=False),
         if_not_exists=True,
     )
     op.create_table(
