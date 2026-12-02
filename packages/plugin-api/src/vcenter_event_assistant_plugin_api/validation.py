@@ -25,6 +25,7 @@ import math
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Literal
 
 from vcenter_event_assistant_plugin_api import (
@@ -247,7 +248,16 @@ def _event_range_issues(
     naive = False
     for name in ("start", "end"):
         value = getattr(event_range, name)
-        if value.tzinfo is None or value.utcoffset() is None:
+        if not isinstance(value, datetime):
+            naive = True
+            yield Issue(
+                "invalid_event_range",
+                f"event_range.{name} must be a datetime; the range is ignored",
+                severity="warning",
+                kind="event",
+                field="event_range",
+            )
+        elif value.tzinfo is None or value.utcoffset() is None:
             naive = True
             yield Issue(
                 "naive_event_range",

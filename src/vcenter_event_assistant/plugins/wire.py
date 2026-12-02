@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from dataclasses import asdict, dataclass
 from datetime import datetime
@@ -28,6 +29,8 @@ from vcenter_event_assistant_plugin_api import (
     VCenterTarget,
     SetupAction,
 )
+
+logger = logging.getLogger(__name__)
 
 PROTOCOL_VERSION = 1
 MAX_REQUEST_BYTES = 8 * 1024 * 1024
@@ -230,7 +233,10 @@ def batch_to_json(batch: CollectionBatch) -> dict[str, Any]:
 
 
 def _event_range_to_json(event_range: CollectedRange | None) -> dict[str, str] | None:
-    if event_range is None:
+    """datetime でない範囲は送らない（ワーカーの中で落ちると、バッチもカーソルも失う）。"""
+    if event_range is None or not (
+        isinstance(event_range.start, datetime) and isinstance(event_range.end, datetime)
+    ):
         return None
     return {"start": event_range.start.isoformat(), "end": event_range.end.isoformat()}
 
@@ -240,11 +246,15 @@ def _event_range_from_json(raw: Any) -> CollectedRange | None:
 
     キーの無い JSON（範囲を知らない版のワーカー）も ``None`` になる。
     """
-    if not isinstance(raw, dict):
+    if raw is None:
         return None
     try:
+        if not isinstance(raw, dict):
+            raise ValueError("event_range must be an object")
         return CollectedRange(_dt_from_json(str(raw["start"])), _dt_from_json(str(raw["end"])))
     except (KeyError, ValueError):
+        # 作者が誤りに気づけるように残す（アプリの検証の warning は、捨てた範囲には出ない）。
+        logger.warning("collector returned an unreadable event_range; the range is ignored")
         return None
 
 

@@ -501,6 +501,21 @@ async def test_a_generator_from_fetch_window_is_materialized(captured: datetime)
     assert len(batch.events) == 1
 
 
+async def test_a_naive_cursor_claims_nothing(captured: datetime) -> None:
+    """古いカーソルにタイムゾーンが無いと、範囲の始まりを比べられない。"""
+    batch = await ClaimingEvents().collect(make_context(previous_cursor="2026-03-01T11:58:00"))
+    assert batch.event_range is None
+
+
+async def test_a_naive_event_time_claims_nothing(captured: datetime) -> None:
+    collector = ClaimingEvents()
+    collector.rows = (_event(datetime(2026, 3, 1, 11, 59)),)
+
+    batch = await collector.collect(make_context(previous_cursor=_PREVIOUS))
+
+    assert batch.event_range is None
+
+
 async def test_mock_mode_claims_the_range_too(captured: datetime) -> None:
     batch = await ClaimingEvents().collect(make_context(previous_cursor=_PREVIOUS, mock_mode=True))
     assert batch.event_range == CollectedRange(_SINCE, captured)

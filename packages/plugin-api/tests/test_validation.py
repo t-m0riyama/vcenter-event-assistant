@@ -383,6 +383,7 @@ def test_an_empty_range_is_usable() -> None:
         (_EVENTS, CollectedRange(_START, _END.replace(tzinfo=None)), "naive_event_range"),
         (_EVENTS, CollectedRange(_END, _START), "inverted_event_range"),
         (_manifest(), CollectedRange(_START, _END), "undeclared_event_range"),
+        (_EVENTS, CollectedRange("2026-01-01T00:00:00+00:00", _END), "invalid_event_range"),  # type: ignore[arg-type]
     ],
 )
 def test_a_bad_event_range_is_only_a_warning(manifest, event_range, code) -> None:

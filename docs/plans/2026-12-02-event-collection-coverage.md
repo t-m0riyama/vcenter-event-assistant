@@ -61,6 +61,7 @@
 - 組み込みの events と tasks:
   - `claims_event_range = True`、`cursor = TimestampCursor(default_lookback=timedelta(days=1))`。今の「1 日前から取る」動きのまま、`since` が None にならない。
   - `fetch_window` を上書きする。取得関数は `fetch_event_window_blocking`・`fetch_task_window_blocking` で読み残したかを返す（既存の `fetch_*_from_connection_blocking` はそのまま）。
+  - タスクは完了時刻で絞るが、並びはキュー（開始）の順かもしれない。後に始まって先に完了したタスクが切れ目の後に残りうるので、タスクの上限で切った回は範囲を主張しない。
   - 上限まで読んだら、もう 1 件読んで、ちょうど上限で読みきった回を読み残しと取り違えない（`collectors/paging.py` の `read_pages`）。
 - ワーカーとの受け渡し（`plugins/wire.py`）: `event_range` を JSON の任意のキーにする。キーが無い、または読めない範囲は捨て、バッチは落とさない。
 - PR A のアプリは範囲を受け取っても使わない（受け渡しと検証を通るだけ）。
@@ -116,7 +117,9 @@
   - vCenter の DB への書き込みが遅れ、`max_seen − 1 秒` より古いイベントが後から現れた（今のカーソルでも取りこぼす）。
   - vCenter を作り直した、またはバックアップから戻した。
   - 止めていたコレクタを再び有効にしたとき、その期間のイベントが vCenter から消えていた。
-  - 実機の `ReadNextEvents`・`ReadNextTasks` が新しい順に読む場合（vcsim と API の説明では古い順）。
+  - 実機の `ReadNextEvents` が新しい順に読む場合（vcsim と API の説明では古い順）。
+  - vCenter の時計がアプリより遅れている場合。範囲の終わり（アプリの時計）までのイベントが、後から現れうる。多くは後の回の読み直し（1 秒の重なり）と数え直しで埋まる。
+  - `createdTime` の無いイベントは取得の後の時刻になるので、上限で切った回の `covered_until` が読み残した側まで延びる。
 - `hourly_coverage` を消すこと（記録が保持期間の分たまった後の後続）。
 
 ## 6. テスト

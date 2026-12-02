@@ -37,11 +37,16 @@ def _metric(row: dict[str, Any]) -> MetricSampleInput:
 _BUILTIN_EVENT_CURSOR = TimestampCursor(default_lookback=timedelta(days=1))
 
 
-def _fetched(rows: list[dict[str, Any]], truncated: bool) -> FetchedEvents:
-    """読み残した回は、古い順に読めた分の最大時刻（含まない）までを取りきった範囲とする。"""
+def _fetched(rows: list[dict[str, Any]], truncated: bool, *, ordered_by_time: bool = True) -> FetchedEvents:
+    """読み残した回は、古い順に読めた分の最大時刻（含まない）までを取りきった範囲とする。
+
+    ``ordered_by_time=False``（並びが時刻の順とは限らない情報源）では、読み残した回は主張しない。
+    """
     events = tuple(_event(row) for row in rows)
     if not truncated:
         return FetchedEvents(events)
+    if not ordered_by_time:
+        return FetchedEvents(events, complete=False)
     return FetchedEvents(
         events,
         complete=False,
@@ -68,10 +73,9 @@ def _event(row: dict[str, Any]) -> EventInput:
 class EventsCollector(EventCollector):
     """vCenter のイベント。
 
-    カーソルの decode / 1 秒のオーバーラップ / 取りきった範囲は基底が行う。
-    ``max_ts`` は基底が返却イベントの ``occurred_at`` の最大から求めるが、
-    ``fetch_events_from_connection_blocking`` が返していた ``max_ts`` も正規化済み行の
-    最大なので、同じ値になる。
+    カーソルの decode / 1 秒のオーバーラップ / 取りきった範囲は基底が行う。収集は
+    :meth:`fetch_window`（``fetch_event_window_blocking``）を通り、``fetch`` は直接呼ぶ
+    利用者のために残している。
     """
 
     cursor = _BUILTIN_EVENT_CURSOR
@@ -152,7 +156,10 @@ class TasksCollector(EventCollector):
     ) -> FetchedEvents:
         from vcenter_event_assistant.collectors.tasks import fetch_task_window_blocking
 
-        return _fetched(*fetch_task_window_blocking(si, since=since))
+        # タスクは完了時刻で絞るが、並びはキュー（開始）の順かもしれない。後に始まって先に
+        # 完了したタスクが切れ目の後に残りうるので、読み残した回は範囲を主張しない。
+        rows, truncated = fetch_task_window_blocking(si, since=since)
+        return _fetched(rows, truncated, ordered_by_time=False)
 
     def fetch_mock(
         self, context: CollectionContext, *, since: datetime | None

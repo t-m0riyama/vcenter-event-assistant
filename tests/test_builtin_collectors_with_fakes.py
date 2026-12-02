@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import pytest
 from vcenter_event_assistant_plugin_api import CollectedRange
@@ -175,15 +176,42 @@ async def test_builtin_event_collectors_continue_the_range_on_the_next_run() -> 
     assert batch.event_range.start == previous - timedelta(seconds=1)
 
 
-@pytest.mark.parametrize(
-    ("collector", "target"),
-    [
-        (EventsCollector, "vcenter_event_assistant.collectors.events.fetch_event_window_blocking"),
-        (TasksCollector, "vcenter_event_assistant.collectors.tasks.fetch_task_window_blocking"),
-    ],
-)
-async def test_a_truncated_fetch_claims_only_up_to_the_newest_event_read(
-    monkeypatch: pytest.MonkeyPatch, collector, target: str
+async def test_the_tasks_collector_claims_the_range_from_the_first_run() -> None:
+    manager = MagicMock()
+    manager.CreateCollectorForTasks.return_value.ReadNextTasks.return_value = []
+    si = FakeServiceInstance()
+    before = datetime.now(timezone.utc)
+    with patch.object(si, "RetrieveContent", return_value=SimpleNamespace(taskManager=manager)):
+        batch = await run_collect(TasksCollector(), connection=si)
+
+    spec = manager.CreateCollectorForTasks.call_args.args[0]
+    assert batch.event_range is not None
+    assert batch.event_range.start == spec.time.beginTime
+    assert before - timedelta(days=1) <= spec.time.beginTime
+    # 範囲の終わりは取得の時刻（取得関数の endTime）を越えない。
+    assert before <= batch.event_range.end <= spec.time.endTime
+
+
+async def test_a_truncated_task_fetch_claims_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """タスクの並びは完了時刻の順とは限らないので、読み残した回は主張しない。"""
+    previous = datetime(2026, 3, 1, 10, 0, tzinfo=timezone.utc)
+    newest = previous + timedelta(minutes=5)
+    row = {"occurred_at": newest, "event_type": "T", "message": "m", "vmware_key": 1}
+    monkeypatch.setattr(
+        "vcenter_event_assistant.collectors.tasks.fetch_task_window_blocking",
+        lambda si, *, since: ([row], True),
+    )
+
+    batch = await run_collect(
+        TasksCollector(), connection=FakeServiceInstance(), previous_cursor=previous.isoformat()
+    )
+
+    assert batch.event_range is None
+    assert batch.next_cursor == newest.isoformat()
+
+
+async def test_a_truncated_event_fetch_claims_only_up_to_the_newest_event_read(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """古い順に読むので、読み残しは新しい側にある。読めた最大時刻（含まない）までを主張する。"""
     previous = datetime(2026, 3, 1, 10, 0, tzinfo=timezone.utc)
@@ -191,10 +219,13 @@ async def test_a_truncated_fetch_claims_only_up_to_the_newest_event_read(
     row = {
         "occurred_at": newest, "event_type": "T", "message": "m", "vmware_key": 1,
     }
-    monkeypatch.setattr(target, lambda si, *, since: ([row], True))
+    monkeypatch.setattr(
+        "vcenter_event_assistant.collectors.events.fetch_event_window_blocking",
+        lambda si, *, since: ([row], True),
+    )
 
     batch = await run_collect(
-        collector(), connection=FakeServiceInstance(), previous_cursor=previous.isoformat()
+        EventsCollector(), connection=FakeServiceInstance(), previous_cursor=previous.isoformat()
     )
 
     assert batch.event_range == CollectedRange(previous - timedelta(seconds=1), newest)
@@ -223,4 +254,36 @@ def test_items_left_after_the_page_limit_are_truncation() -> None:
     pages = [[1] * PAGE_SIZE, [2] * PAGE_SIZE, [3]]
     raw, truncated = read_pages(lambda count: pages.pop(0), max_pages=2)
     assert len(raw) == 2 * PAGE_SIZE, "確かめるために読んだ 1 件は返さない"
+    assert truncated is True
+
+
+def test_the_event_window_reports_truncation() -> None:
+    from vcenter_event_assistant.collectors.events import fetch_event_window_blocking
+
+    when = datetime(2026, 3, 1, 10, 0, tzinfo=timezone.utc)
+    si = FakeServiceInstance(
+        events=[fake_event(key, created_time=when + timedelta(seconds=key)) for key in range(1, 4)]
+    )
+    full, full_truncated = fetch_event_window_blocking(si, since=when, max_pages=1)
+    assert (len(full), full_truncated) == (3, False)
+
+    many = FakeServiceInstance(
+        events=[fake_event(key, created_time=when) for key in range(1, PAGE_SIZE + 2)]
+    )
+    rows, truncated = fetch_event_window_blocking(many, since=when, max_pages=1)
+    assert (len(rows), truncated) == (PAGE_SIZE, True)
+
+
+def test_the_task_window_reports_truncation() -> None:
+    from vcenter_event_assistant.collectors.tasks import fetch_task_window_blocking
+
+    manager = MagicMock()
+    manager.CreateCollectorForTasks.return_value.ReadNextTasks.side_effect = [[], ]
+    si = SimpleNamespace(RetrieveContent=lambda: SimpleNamespace(taskManager=manager))
+    rows, truncated = fetch_task_window_blocking(si, since=None, max_pages=1)
+    assert (rows, truncated) == ([], False)
+
+    manager.CreateCollectorForTasks.return_value.ReadNextTasks.side_effect = [["t"] * PAGE_SIZE, ["t"]]
+    with patch("vcenter_event_assistant.collectors.tasks.normalize_task", return_value=None):
+        rows, truncated = fetch_task_window_blocking(si, since=None, max_pages=1)
     assert truncated is True

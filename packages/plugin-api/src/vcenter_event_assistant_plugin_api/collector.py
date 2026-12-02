@@ -279,9 +279,11 @@ class EventCollector(CollectorBase):
 
     #: ``True`` にすると、取りこぼさずに取った範囲を :attr:`CollectionBatch.event_range` で
     #: アプリへ伝える（既定は ``False``）。アプリは平常時との比較で、範囲の外の時間帯を
-    #: 「収集できていなかった」として扱う。``True`` にするなら、:meth:`fetch` で失敗を
-    #: 握りつぶして空を返さず、例外にすること（空の結果は「その範囲に 0 件」と記録される）。
+    #: 「収集できていなかった」として扱う。``True`` にしてよいのは、:meth:`fetch` が
+    #: ``since``（含む）から少なくとも呼ばれた時刻までを読み、失敗を握りつぶして空を返さず
+    #: 例外にするコレクタだけである（空の結果は「その範囲に 0 件」と記録される）。
     #: 件数の上限で切ることがあるなら、:meth:`fetch_window` も上書きする。
+    #: ``since`` が ``None``（カーソルの無い初回）の回は範囲を付けない。
     claims_event_range: ClassVar[bool] = False
 
     def fetch(

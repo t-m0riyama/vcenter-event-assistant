@@ -36,9 +36,21 @@ def test_json_without_the_key_reads_as_no_range() -> None:
         {"start": "not a time", "end": "2026-03-01T11:00:00+00:00"},
     ],
 )
-def test_an_unreadable_range_is_dropped_without_failing_the_batch(bad) -> None:
+def test_an_unreadable_range_is_dropped_without_failing_the_batch(bad, caplog: pytest.LogCaptureFixture) -> None:
     raw = batch_to_json(CollectionBatch(next_cursor="c"))
     raw["event_range"] = bad
     batch = batch_from_json(raw)
     assert batch.event_range is None
     assert batch.next_cursor == "c"
+    assert "unreadable event_range" in caplog.text, "作者が誤りに気づけるように残す"
+
+
+def test_a_range_of_non_datetimes_is_not_sent() -> None:
+    """ワーカーの中で ``isoformat`` が落ちると、バッチもカーソルも失う。"""
+    batch = CollectionBatch(
+        next_cursor="c",
+        event_range=CollectedRange("2026-03-01T10:00:00+00:00", _RANGE.end),  # type: ignore[arg-type]
+    )
+    raw = batch_to_json(batch)
+    assert raw["event_range"] is None
+    assert batch_from_json(raw).next_cursor == "c"

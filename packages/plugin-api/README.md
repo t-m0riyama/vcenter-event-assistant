@@ -75,7 +75,7 @@ dependencies = ["vcenter-event-assistant-plugin-api>=1.7,<2"]
 |---|---|
 | （ルート） | `CollectorPlugin` / `CollectorManifest` / `CollectionBatch` / `EventEntityInput` などの契約 |
 | `collector` | `MetricCollector` / `EventCollector`。宣言的な基底クラス |
-| `cursors` | `TimestampCursor`。空バッチでも前進し、境界を取りこぼさない |
+| `cursors` | `TimestampCursor`。空バッチでもカーソルを返し、境界を取りこぼさない |
 | `config` | 設定値の型を吸収する（環境変数由来は常に `str`） |
 | `validation` | アプリと**同一**の検査規則。`check_batch()` を自分のテストで呼べる |
 | `limits` | DB の列長と `vmware_key` の範囲、安定キー生成 |
