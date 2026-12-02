@@ -190,6 +190,13 @@ async def test_event_types_over_normal_are_listed_with_band_and_hour(vc) -> None
 
 
 async def test_weeks_without_coverage_are_not_used_and_missing_rows_count_as_zero(vc) -> None:
+    """coverage のある週は、種別の集計行が無ければ 0 件として使う。
+
+    coverage はイベント（どのコレクタのものでも）かメトリクスが届けば付くので、イベントの 0 件と、イベントの収集だけが
+    失敗した時間帯は区別できない（Issue #439）。一時的な失敗は復旧後の取り直しで直り、長く続いた失敗は直らない
+    （``test_baseline_rollup.py`` の ``test_events_backfilled_after_*``、計画書 docs/plans/2026-12-02-baseline-comparison.md の
+    7 章）。イベントの収集の成否を記録するようにしたら、このテストを見直す。
+    """
     hour = HOUR0 - H
     # 4 週前は集計が無い（収集していない）。1〜3 週前は集計があり、種別 A は 0 件。
     await cover(vc, [hour, *weeks_back(hour, (1, 2, 3))])
@@ -255,6 +262,35 @@ async def test_log_hosts_use_only_weeks_with_logs(vc) -> None:
     filtered = await judge(vc, hour, hour + H, entity="ESX03")
     assert filtered.unusual_log_hosts == []
     assert [i.host for i in (await judge(vc, hour, hour + H, entity="esx0")).unusual_log_hosts or []] == ["esx01"]
+
+
+async def test_log_host_zero_errors_counts_but_uncollected_weeks_are_dropped(vc) -> None:
+    """エラー 0 件でもログが届いた週は 0 として数え、ログが届いていない週は 0 で埋めない（Issue #439）。
+
+    vCenter 全体の coverage は 4 週ともあり、どのホストにも同じ条件にする。区別はホストの集計行の有無だけで付く。
+    """
+    hour = HOUR0 - H
+    await cover(vc, [hour, *weeks_back(hour)])
+
+    def info_only(host, h):
+        # 情報レベルのログだけが届いた時間帯（log_count > 0、error_count = 0）。
+        return HourlyLogCount(vcenter_id=vc, hour_start=h, host=host, log_count=100, warning_count=0, error_count=0)
+
+    await add(
+        # esx-a: 4 週とも観測済みでエラーは 0 件。0 件の週を有効なサンプルとして数える。
+        *(info_only("esx-a", h) for h in weeks_back(hour)), _logs(vc, "esx-a", hour, 8),
+        # esx-b: 3・4 週前は未収集（集計行なし）。0 で埋めると帯が (0, 1, 2, 4) になる。
+        *(_logs(vc, "esx-b", h, 2) for h in weeks_back(hour, (1, 2))), _logs(vc, "esx-b", hour, 10),
+        # esx-c: 未収集の週を除けば平常どおり。0 で埋めると帯が [6, 6, 0, 0]（中央値 3）になり、多いと出てしまう。
+        *(_logs(vc, "esx-c", h, 6) for h in weeks_back(hour, (1, 2))), _logs(vc, "esx-c", hour, 10),
+    )
+    result = await judge(vc, hour, hour + H)
+    found = {item.host: item for item in result.unusual_log_hosts or []}
+    assert set(found) == {"esx-a", "esx-b"}
+    assert result.unusual_log_hosts_total == 2
+    bands = {host: (i.band.low, i.band.median, i.band.high, i.band.weeks) for host, i in found.items()}
+    assert bands == {"esx-a": (0, 0, 0, 4), "esx-b": (2, 2, 2, 2)}
+    assert (found["esx-a"].error_count, found["esx-a"].hour_start_utc) == (8, hour)
 
 
 async def test_metrics_high_low_and_new_series(vc) -> None:
