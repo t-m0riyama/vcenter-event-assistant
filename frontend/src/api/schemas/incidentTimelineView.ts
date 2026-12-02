@@ -136,6 +136,54 @@ const timelineLogPatternWarmupSchema = z.object({
   warmup_ends_at: z.string().nullable(),
 })
 
+/** 過去の同じ曜日・同じ時間帯の値から作った平常の帯。 */
+export const baselineBandSchema = z.object({
+  low: z.number(),
+  median: z.number(),
+  high: z.number(),
+  weeks: z.number().int(),
+})
+export type BaselineBand = z.infer<typeof baselineBandSchema>
+
+export const baselineStatusSchema = z.enum(['ok', 'warming_up', 'disabled', 'window_too_long', 'out_of_range'])
+export type BaselineStatus = z.infer<typeof baselineStatusSchema>
+
+/** 平常より多く出たイベント種別（vCenter 全体）。 */
+export const timelineUnusualEventTypeSchema = z.object({
+  vcenter_id: z.string(),
+  vcenter_name: z.string().nullable().optional(),
+  event_type: z.string(),
+  count: z.number().int(),
+  band: baselineBandSchema,
+  hour_start_utc: z.string().nullable().optional(),
+})
+export type TimelineUnusualEventType = z.infer<typeof timelineUnusualEventTypeSchema>
+
+/** 平常から外れたホストのメトリクス。 */
+export const timelineUnusualMetricSchema = z.object({
+  vcenter_id: z.string(),
+  vcenter_name: z.string().nullable().optional(),
+  entity_moid: z.string(),
+  entity_name: z.string().nullable().optional(),
+  metric_key: z.string(),
+  value: z.number(),
+  direction: z.enum(['high', 'low']),
+  band: baselineBandSchema,
+  hour_start_utc: z.string().nullable().optional(),
+})
+export type TimelineUnusualMetric = z.infer<typeof timelineUnusualMetricSchema>
+
+/** エラーログが平常より多いホスト。 */
+export const timelineUnusualLogHostSchema = z.object({
+  vcenter_id: z.string(),
+  vcenter_name: z.string().nullable().optional(),
+  host: z.string(),
+  error_count: z.number().int(),
+  band: baselineBandSchema,
+  hour_start_utc: z.string().nullable().optional(),
+})
+export type TimelineUnusualLogHost = z.infer<typeof timelineUnusualLogHostSchema>
+
 export const timelineHighlightsSchema = z.object({
   first_signal: timelineViewItemSchema.nullable().optional(),
   top_entities: z.array(timelineTopEntitySchema).default([]),
@@ -153,6 +201,15 @@ export const timelineHighlightsSchema = z.object({
   config_changes_total: z.number().int().min(0).default(0),
   config_change_counts: z.record(z.string(), z.number().int().min(0)).default({}),
   config_changes_truncated: z.boolean().default(false),
+  // 平常との比較。項目が無い（旧スナップショット）か null のときは未判定。リストは baseline_status が ok のときだけ入る。
+  baseline_status: baselineStatusSchema.nullable().optional(),
+  baseline_weeks: z.number().int().nullable().optional(),
+  unusual_event_types: z.array(timelineUnusualEventTypeSchema).nullable().optional(),
+  unusual_event_types_total: z.number().int().min(0).default(0),
+  unusual_metrics: z.array(timelineUnusualMetricSchema).nullable().optional(),
+  unusual_metrics_total: z.number().int().min(0).default(0),
+  unusual_log_hosts: z.array(timelineUnusualLogHostSchema).nullable().optional(),
+  unusual_log_hosts_total: z.number().int().min(0).default(0),
 })
 export type TimelineHighlights = z.infer<typeof timelineHighlightsSchema>
 

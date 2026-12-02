@@ -35,6 +35,59 @@ describe('incidentTimelineViewResponseSchema', () => {
     })
   })
 
+  it('平常との比較の項目が無い旧スナップショットは未判定として読める', () => {
+    const parsed = incidentTimelineViewResponseSchema.parse({ ...VIEW_RESPONSE_EXAMPLE, highlights: {} })
+    expect(parsed.highlights.baseline_status).toBeUndefined()
+    expect(parsed.highlights.baseline_weeks).toBeUndefined()
+    expect(parsed.highlights.unusual_event_types).toBeUndefined()
+    expect(parsed.highlights.unusual_metrics).toBeUndefined()
+    expect(parsed.highlights.unusual_log_hosts).toBeUndefined()
+    expect(parsed.highlights.unusual_event_types_total).toBe(0)
+    expect(parsed.highlights.unusual_metrics_total).toBe(0)
+    expect(parsed.highlights.unusual_log_hosts_total).toBe(0)
+  })
+
+  it('平常との比較が ok の結果を読める', () => {
+    const band = { low: 1, median: 2.5, high: 4, weeks: 4 }
+    const parsed = incidentTimelineViewResponseSchema.parse({
+      ...VIEW_RESPONSE_EXAMPLE,
+      highlights: {
+        baseline_status: 'ok',
+        baseline_weeks: 4,
+        unusual_event_types: [
+          { vcenter_id: 'vc-1', vcenter_name: null, event_type: 'VmPoweredOffEvent', count: 12, band, hour_start_utc: null },
+        ],
+        unusual_event_types_total: 3,
+        unusual_metrics: [
+          {
+            vcenter_id: 'vc-1',
+            entity_moid: 'host-1',
+            entity_name: 'esx01',
+            metric_key: 'host.cpu.usage_pct',
+            value: 93.4,
+            direction: 'high',
+            band,
+            hour_start_utc: '2026-03-22T00:00:00Z',
+          },
+        ],
+        unusual_metrics_total: 1,
+        unusual_log_hosts: [],
+        unusual_log_hosts_total: 0,
+      },
+    })
+    expect(parsed.highlights.baseline_status).toBe('ok')
+    expect(parsed.highlights.unusual_event_types?.[0].band.median).toBe(2.5)
+    expect(parsed.highlights.unusual_event_types_total).toBe(3)
+    expect(parsed.highlights.unusual_metrics?.[0].direction).toBe('high')
+    expect(parsed.highlights.unusual_log_hosts).toEqual([])
+  })
+
+  it('平常との比較の未知の状態は拒否する', () => {
+    expect(() =>
+      incidentTimelineViewResponseSchema.parse({ ...VIEW_RESPONSE_EXAMPLE, highlights: { baseline_status: 'x' } }),
+    ).toThrow()
+  })
+
   it('未知のレベルは拒否する', () => {
     expect(() =>
       incidentTimelineViewResponseSchema.parse({

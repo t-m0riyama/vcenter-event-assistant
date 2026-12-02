@@ -1,0 +1,365 @@
+"""平常の帯の作り方と外れの判定（純粋関数と、集計の表を読む判定）を検証する。"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from vcenter_event_assistant.api.schemas.incident_timeline_view import IncidentTimelineHighlights
+from vcenter_event_assistant.auth.timeutil import utcnow
+from vcenter_event_assistant.db import session as db
+from vcenter_event_assistant.db.models import (
+    EventRecord,
+    HourlyCoverage,
+    HourlyEventCount,
+    HourlyLogCount,
+    HourlyMetricStat,
+    MetricSeries,
+    VCenter,
+)
+from vcenter_event_assistant.services.baseline.compare import collect_baseline_comparison, plan_window
+from vcenter_event_assistant.services.baseline.hours import hour_start
+from vcenter_event_assistant.services.baseline.judge import (
+    Band,
+    count_is_unusual,
+    make_band,
+    metric_direction,
+    shift_weeks,
+)
+from vcenter_event_assistant.services.digest.digest_timezone import resolve_digest_timezone
+from vcenter_event_assistant.settings import Settings
+from vcenter_event_assistant.settings_binding import require_settings
+
+TOKYO = ZoneInfo("Asia/Tokyo")
+NEW_YORK = ZoneInfo("America/New_York")
+# 2026-11-24（火）12:10 JST。今の時間帯は 12:00 JST（03:00 UTC）から。
+NOW = datetime(2026, 11, 24, 3, 10, tzinfo=timezone.utc)
+HOUR0 = datetime(2026, 11, 24, 3, tzinfo=timezone.utc)
+H = timedelta(hours=1)
+W = timedelta(weeks=1)
+ALL = ("event", "metric", "log")
+
+
+def make_settings(**overrides) -> Settings:
+    return Settings(**{"digest_display_timezone": "Asia/Tokyo", **overrides})
+
+
+# --- 純粋関数 --------------------------------------------------------------------------
+
+
+def test_make_band_needs_two_weeks() -> None:
+    assert make_band([3.0]) is None
+    assert make_band([4.0, 1.0, 3.0]) == Band(low=1.0, median=3.0, high=4.0, weeks=3)
+
+
+def test_shift_weeks_skips_nonexistent_time_and_uses_first_of_repeated() -> None:
+    # 2026-03-15 02:00 EDT の 1 週前は 2026-03-08 02:00 で、夏時間の始まりで存在しない。
+    assert shift_weeks(datetime(2026, 3, 15, 6, tzinfo=timezone.utc), 1, NEW_YORK) is None
+    # 2026-11-08 01:00 EST の 1 週前は 2026-11-01 01:00 で 2 回あり、1 回目（EDT、05:00 UTC）を使う。
+    assert shift_weeks(datetime(2026, 11, 8, 6, tzinfo=timezone.utc), 1, NEW_YORK) == datetime(
+        2026, 11, 1, 5, tzinfo=timezone.utc
+    )
+    assert shift_weeks(HOUR0, 2, TOKYO) == HOUR0 - 2 * W
+
+
+def test_count_rule_ignores_small_counts_over_zero_history() -> None:
+    zero = Band(0, 0, 0, 4)
+    assert not count_is_unusual(4, zero)
+    assert count_is_unusual(5, zero)
+    ten = Band(10, 10, 10, 4)
+    assert not count_is_unusual(19, ten)
+    assert count_is_unusual(20, ten)
+
+
+def test_metric_rules_by_suffix() -> None:
+    band = Band(20.0, 30.0, 40.0, 4)
+    assert metric_direction("host.cpu.usage_pct", 50.0, band, allow_low=True) is None
+    assert metric_direction("host.cpu.usage_pct", 50.1, band, allow_low=True) == "high"
+    assert metric_direction("host.cpu.usage_pct", 0.0, band, allow_low=True) is None
+
+    kbps = Band(5000.0, 6000.0, 8000.0, 4)
+    assert metric_direction("host.net.bytes_rx_kbps", 16001.0, kbps, allow_low=True) == "high"
+    assert metric_direction("host.net.bytes_rx_kbps", 2000.0, kbps, allow_low=True) == "low"
+    assert metric_direction("host.net.bytes_rx_kbps", 2000.0, kbps, allow_low=False) is None
+    # 比率を超えても、差が小さければ出さない。
+    small = Band(100.0, 150.0, 200.0, 4)
+    assert metric_direction("host.net.bytes_rx_kbps", 900.0, small, allow_low=True) is None
+
+    zero = Band(0.0, 0.0, 0.0, 4)
+    assert metric_direction("host.net.errors_rx_total", 9.0, zero, allow_low=True) is None
+    assert metric_direction("host.net.errors_rx_total", 10.0, zero, allow_low=True) == "high"
+    assert metric_direction("datastore.space.used_bytes", 1e12, zero, allow_low=True) is None
+
+
+def test_plan_window_per_hour_and_multi_day() -> None:
+    plan = plan_window(HOUR0 - 2 * H, NOW, tz=TOKYO, weeks=4, now=NOW)
+    assert plan is not None and plan.per_hour
+    assert [slot[0] for slot in plan.slots] == [HOUR0 - 2 * H, HOUR0 - H, HOUR0]
+    assert plan.complete == [True, True, False]
+    assert plan.shifted[2][HOUR0 - 2 * W] == HOUR0
+
+    long = plan_window(NOW - timedelta(days=3), NOW, tz=TOKYO, weeks=4, now=NOW)
+    assert long is not None and not long.per_hour
+    assert len(long.slots) == 1 and len(long.slots[0]) == 73
+    assert plan_window(NOW + H, NOW + 2 * H, tz=TOKYO, weeks=4, now=NOW) is None
+
+
+# --- 集計の表を読む判定 ----------------------------------------------------------------
+
+
+@pytest.fixture
+async def vc():
+    async with db.session_scope() as session:
+        row = VCenter(name="Test VC", host="vc.example", username="u", password="p")
+        session.add(row)
+        await session.flush()
+    return row.id
+
+
+async def add(*rows) -> None:
+    async with db.session_scope() as session:
+        session.add_all(rows)
+
+
+async def cover(vcenter_id, hours) -> None:
+    await add(*(HourlyCoverage(vcenter_id=vcenter_id, hour_start=h) for h in hours))
+
+
+async def series(vcenter_id, moid: str, key: str, name: str = "esx01") -> int:
+    async with db.session_scope() as session:
+        row = MetricSeries(
+            vcenter_id=vcenter_id, entity_moid=moid, metric_key=key, entity_type="HostSystem",
+            entity_name=name, name_hour=HOUR0,
+        )
+        session.add(row)
+        await session.flush()
+        return row.id
+
+
+def stat(series_id: int, hour: datetime, mean: float, *, peak: float | None = None, n: int = 12) -> HourlyMetricStat:
+    return HourlyMetricStat(
+        series_id=series_id, hour_start=hour, sample_count=n, value_sum=mean * n,
+        value_min=mean, value_max=mean if peak is None else peak,
+    )
+
+
+async def judge(
+    vcenter_id, from_utc: datetime, to_utc: datetime = NOW, *, settings: Settings | None = None, **kwargs
+) -> IncidentTimelineHighlights:
+    highlights = IncidentTimelineHighlights()
+    async with db.session_scope() as session:
+        await collect_baseline_comparison(
+            session, highlights, settings=settings or make_settings(), from_utc=from_utc, to_utc=to_utc,
+            vcenter_id=kwargs.pop("vcenter_filter", vcenter_id), entity=kwargs.pop("entity", None),
+            entity_moid=kwargs.pop("entity_moid", None), sources=kwargs.pop("sources", ALL),
+            exclude_event_types=kwargs.pop("exclude", ()), now=NOW,
+        )
+    assert not kwargs
+    return highlights
+
+
+def weeks_back(hour: datetime, weeks=(1, 2, 3, 4)) -> list[datetime]:
+    return [hour - k * W for k in weeks]
+
+
+async def test_event_types_over_normal_are_listed_with_band_and_hour(vc) -> None:
+    hour = HOUR0 - H
+    await cover(vc, [HOUR0 - 2 * H, hour, HOUR0, *weeks_back(HOUR0 - 2 * H), *weeks_back(hour), *weeks_back(HOUR0)])
+    past_a = [1, 2, 1, 3]
+    await add(
+        *(HourlyEventCount(vcenter_id=vc, hour_start=h, event_type="A", event_count=c)
+          for h, c in zip(weeks_back(hour), past_a)),
+        HourlyEventCount(vcenter_id=vc, hour_start=hour, event_type="A", event_count=10),
+        *(HourlyEventCount(vcenter_id=vc, hour_start=h, event_type="B", event_count=5) for h in weeks_back(hour)),
+        HourlyEventCount(vcenter_id=vc, hour_start=hour, event_type="B", event_count=8),
+        # 初めて出た種別（new_event_types）に出るものは除く。
+        HourlyEventCount(vcenter_id=vc, hour_start=hour, event_type="NEW", event_count=50),
+    )
+    result = await judge(vc, HOUR0 - 2 * H, exclude={"NEW"})
+    assert result.baseline_status == "ok"
+    assert result.baseline_weeks == 4
+    assert [i.event_type for i in result.unusual_event_types or []] == ["A"]
+    item = result.unusual_event_types[0]
+    assert (item.count, item.vcenter_name, item.hour_start_utc) == (10, "Test VC", hour)
+    assert (item.band.low, item.band.median, item.band.high, item.band.weeks) == (1, 1.5, 3, 4)
+    assert result.unusual_event_types_total == 1
+    assert result.unusual_metrics == [] and result.unusual_log_hosts == []
+
+
+async def test_weeks_without_coverage_are_not_used_and_missing_rows_count_as_zero(vc) -> None:
+    hour = HOUR0 - H
+    # 4 週前は集計が無い（収集していない）。1〜3 週前は集計があり、種別 A は 0 件。
+    await cover(vc, [hour, *weeks_back(hour, (1, 2, 3))])
+    await add(
+        HourlyEventCount(vcenter_id=vc, hour_start=hour - 4 * W, event_type="A", event_count=40),
+        HourlyEventCount(vcenter_id=vc, hour_start=hour, event_type="A", event_count=6),
+    )
+    result = await judge(vc, hour, hour + H)
+    [item] = result.unusual_event_types or []
+    assert (item.band.low, item.band.high, item.band.weeks) == (0, 0, 3)
+
+
+async def test_one_covered_week_is_warming_up(vc) -> None:
+    hour = HOUR0 - H
+    await cover(vc, [hour, hour - W])
+    await add(HourlyEventCount(vcenter_id=vc, hour_start=hour, event_type="A", event_count=99))
+    result = await judge(vc, hour, hour + H)
+    assert result.baseline_status == "warming_up"
+    assert result.unusual_event_types is None
+
+
+async def test_no_data_in_window_is_ok_with_empty_lists(vc) -> None:
+    result = await judge(vc, HOUR0 - 2 * H)
+    assert result.baseline_status == "ok"
+    assert result.unusual_event_types == []
+
+
+@pytest.mark.parametrize(
+    ("overrides", "start", "end", "status"),
+    [
+        ({"baseline_enabled": False}, HOUR0 - H, NOW, "disabled"),
+        ({}, NOW - timedelta(days=7, seconds=1), NOW, "window_too_long"),
+        # 保持期間（既定 58 日）より古い過去と比べることになる。
+        ({}, NOW - timedelta(days=50), NOW - timedelta(days=49), "out_of_range"),
+    ],
+)
+async def test_status_when_not_judged(vc, overrides, start, end, status) -> None:
+    result = await judge(vc, start, end, settings=make_settings(**overrides))
+    assert result.baseline_status == status
+    assert result.unusual_event_types is None and result.unusual_metrics is None
+
+
+async def test_log_hosts_use_only_weeks_with_logs(vc) -> None:
+    hour = HOUR0 - H
+    await cover(vc, [hour, *weeks_back(hour)])
+
+    def logs(host, h, errors):
+        return HourlyLogCount(vcenter_id=vc, hour_start=h, host=host, log_count=100, warning_count=0,
+                              error_count=errors)
+
+    await add(
+        # esx01: 2 週だけログが届いていた（ほかの週は 0 で埋めない）。
+        logs("esx01", hour - W, 1), logs("esx01", hour - 3 * W, 2), logs("esx01", hour, 30),
+        # esx02: 今の時間帯にしか無い（後から足したホスト）。判定しない。
+        logs("esx02", hour, 99),
+        # esx03: 平常どおり。
+        *(logs("esx03", h, 20) for h in weeks_back(hour)), logs("esx03", hour, 21),
+    )
+    result = await judge(vc, hour, hour + H)
+    [item] = result.unusual_log_hosts or []
+    assert (item.host, item.error_count, item.band.weeks, item.band.high) == ("esx01", 30, 2, 2)
+
+    filtered = await judge(vc, hour, hour + H, entity="ESX03")
+    assert filtered.unusual_log_hosts == []
+    assert [i.host for i in (await judge(vc, hour, hour + H, entity="esx0")).unusual_log_hosts or []] == ["esx01"]
+
+
+async def test_metrics_high_low_and_new_series(vc) -> None:
+    done, running = HOUR0 - H, HOUR0
+    await cover(vc, [done, running, *weeks_back(done), *weeks_back(running)])
+    cpu = await series(vc, "host-1", "host.cpu.usage_pct")
+    nic = await series(vc, "host-1:vmnic0", "host.net.bytes_rx_kbps")
+    other = await series(vc, "host-2", "host.cpu.usage_pct", name="esx02")
+    fresh = await series(vc, "host-3", "host.cpu.usage_pct", name="esx03")
+    await add(
+        *(stat(cpu, h, 30.0) for h in weeks_back(done)), stat(cpu, done, 55.0),
+        *(stat(nic, h, 9000.0) for h in [*weeks_back(done), *weeks_back(running)]),
+        # 終わった時間帯は「少ない」、途中の時間帯は判定しない。
+        stat(nic, done, 100.0), stat(nic, running, 100.0),
+        *(stat(other, h, 10.0) for h in weeks_back(done)), stat(other, done, 90.0),
+        stat(fresh, done, 99.0),
+    )
+    result = await judge(vc, done, NOW)
+    found = {(m.entity_moid, m.metric_key): m for m in result.unusual_metrics or []}
+    assert set(found) == {("host-1", "host.cpu.usage_pct"), ("host-1:vmnic0", "host.net.bytes_rx_kbps"),
+                          ("host-2", "host.cpu.usage_pct")}
+    nic_item = found[("host-1:vmnic0", "host.net.bytes_rx_kbps")]
+    assert (nic_item.direction, nic_item.hour_start_utc, nic_item.value) == ("low", done, 100.0)
+    assert found[("host-1", "host.cpu.usage_pct")].entity_name == "esx01"
+    # 外れの大きい順（host-2 は 10 → 90）。
+    assert result.unusual_metrics[0].entity_moid == "host-2"
+
+    narrowed = await judge(vc, done, NOW, entity_moid="host-1")
+    assert {m.entity_moid for m in narrowed.unusual_metrics or []} == {"host-1", "host-1:vmnic0"}
+
+
+async def test_total_metrics_use_hourly_max(vc) -> None:
+    hour = HOUR0 - H
+    await cover(vc, [hour, *weeks_back(hour)])
+    drops = await series(vc, "host-1:vmnic0", "host.net.dropped_rx_total")
+    await add(*(stat(drops, h, 0.0, peak=1.0) for h in weeks_back(hour)), stat(drops, hour, 0.5, peak=40.0))
+    [item] = (await judge(vc, hour, hour + H)).unusual_metrics or []
+    assert (item.value, item.band.high) == (40.0, 1.0)
+
+
+async def test_multi_day_window_compares_totals_and_needs_full_coverage(vc) -> None:
+    start = HOUR0 - timedelta(days=2)
+    hours = [start + i * H for i in range(49)]
+    await cover(vc, hours)
+    for k in (1, 2, 3, 4):
+        past = [h - k * W for h in hours]
+        # 4 週前は 1 時間だけ集計が欠けているので使わない。
+        await cover(vc, past[1:] if k == 4 else past)
+        await add(
+            HourlyEventCount(vcenter_id=vc, hour_start=past[5], event_type="A", event_count=3),
+            HourlyEventCount(vcenter_id=vc, hour_start=past[6], event_type="A", event_count=k),
+        )
+    await add(*(HourlyEventCount(vcenter_id=vc, hour_start=h, event_type="A", event_count=1) for h in hours[:20]))
+    result = await judge(vc, start)
+    [item] = result.unusual_event_types or []
+    assert item.hour_start_utc is None
+    assert item.count == 20
+    assert (item.band.low, item.band.high, item.band.weeks) == (4, 6, 3)
+
+
+async def test_without_vcenter_filter_each_vcenter_is_judged(vc) -> None:
+    async with db.session_scope() as session:
+        other = VCenter(name="Other VC", host="vc2.example", username="u", password="p")
+        session.add(other)
+        await session.flush()
+        other_id = other.id
+    hour = HOUR0 - H
+    for v in (vc, other_id):
+        await cover(v, [hour, *weeks_back(hour)])
+    await add(
+        HourlyEventCount(vcenter_id=vc, hour_start=hour, event_type="A", event_count=9),
+        *(HourlyEventCount(vcenter_id=other_id, hour_start=h, event_type="A", event_count=9) for h in weeks_back(hour)),
+        HourlyEventCount(vcenter_id=other_id, hour_start=hour, event_type="A", event_count=9),
+    )
+    result = await judge(vc, hour, hour + H, vcenter_filter=None)
+    assert [(i.vcenter_name, i.event_type) for i in result.unusual_event_types or []] == [("Test VC", "A")]
+
+
+async def test_sources_not_requested_stay_none(vc) -> None:
+    result = await judge(vc, HOUR0 - H, sources=("event",))
+    assert result.unusual_event_types == []
+    assert result.unusual_metrics is None and result.unusual_log_hosts is None
+
+
+async def test_timeline_view_returns_baseline_highlights(client) -> None:
+    """タイムラインの API が判定を返し、初めて出た種別は平常より多い種別に重ねない。"""
+    async with db.session_scope() as session:
+        row = VCenter(name="API VC", host="vc.example", username="u", password="p")
+        session.add(row)
+        await session.flush()
+        vid = row.id
+    tz, _ = resolve_digest_timezone(require_settings())
+    hour = hour_start(utcnow(), tz) - 2 * H
+    await cover(vid, [hour, *weeks_back(hour)])
+    await add(
+        *(HourlyEventCount(vcenter_id=vid, hour_start=h, event_type="A", event_count=1) for h in weeks_back(hour)),
+        HourlyEventCount(vcenter_id=vid, hour_start=hour, event_type="A", event_count=12),
+        HourlyEventCount(vcenter_id=vid, hour_start=hour, event_type="NEW", event_count=12),
+        EventRecord(vcenter_id=vid, occurred_at=hour + timedelta(minutes=5), event_type="NEW", message="m",
+                    entity_name="esx01", entity_type="HostSystem", notable_score=10, vmware_key=987_654),
+    )
+    r = await client.post("/api/incident-timeline/view", json={
+        "from": hour.isoformat(), "to": (hour + H).isoformat(), "vcenter_id": str(vid),
+    })
+    assert r.status_code == 200, r.text
+    highlights = r.json()["highlights"]
+    assert highlights["baseline_status"] == "ok"
+    assert [t["event_type"] for t in highlights["new_event_types"]] == ["NEW"]
+    assert [t["event_type"] for t in highlights["unusual_event_types"]] == ["A"]

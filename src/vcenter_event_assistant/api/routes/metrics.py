@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
@@ -13,12 +13,18 @@ from sqlalchemy.sql.elements import ColumnElement
 from vcenter_event_assistant.api.auth_deps import RequireViewer
 from vcenter_event_assistant.api.datetime_utils import to_utc
 from vcenter_event_assistant.api.schemas.base import UtcDateTime
-from vcenter_event_assistant.api.deps import get_session
+from vcenter_event_assistant.api.deps import get_app_settings, get_session
 from vcenter_event_assistant.api.schemas import MetricKeysResponse, MetricPoint, MetricSeriesResponse
-from vcenter_event_assistant.api.schemas.metrics import MetricCatalogResponse, MetricDefinitionRead
+from vcenter_event_assistant.api.schemas.metrics import (
+    MetricBaselineResponse,
+    MetricCatalogResponse,
+    MetricDefinitionRead,
+)
 from vcenter_event_assistant.db.models import MetricSample
 from vcenter_event_assistant.plugins.registry import get_collector_registry
+from vcenter_event_assistant.services.baseline.band import MAX_BAND_SPAN, metric_baseline_band
 from vcenter_event_assistant.services.metric_vcenter_filter import metric_vcenter_clause, pin_metric_covering_index
+from vcenter_event_assistant.settings import Settings
 
 router = APIRouter(prefix="/metrics", tags=["metrics"])
 
@@ -89,6 +95,28 @@ async def list_metric_keys(
     res = await session.execute(q)
     keys = [row[0] for row in res.all()]
     return MetricKeysResponse(metric_keys=keys)
+
+
+@router.get("/baseline", dependencies=[RequireViewer], response_model=MetricBaselineResponse)
+async def metric_baseline(
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_app_settings),
+    vcenter_id: uuid.UUID = Query(...),
+    entity_moid: str = Query(..., min_length=1, max_length=256),
+    metric_key: str = Query(..., min_length=1, max_length=256),
+    from_time: UtcDateTime = Query(..., alias="from"),
+    to_time: UtcDateTime = Query(..., alias="to"),
+) -> MetricBaselineResponse:
+    """1 つの系列の、時間帯ごとの平常の帯（過去の同じ曜日・同じ時間帯の最小・中央値・最大）。"""
+    ft, tt = to_utc(from_time), to_utc(to_time)
+    if ft >= tt:
+        raise HTTPException(status_code=400, detail="from は to より前である必要があります")
+    if tt - ft > MAX_BAND_SPAN:
+        raise HTTPException(status_code=400, detail=f"期間は {MAX_BAND_SPAN.days} 日以内にしてください")
+    return await metric_baseline_band(
+        session, settings, vcenter_id=vcenter_id, entity_moid=entity_moid, metric_key=metric_key,
+        from_utc=ft, to_utc=tt,
+    )
 
 
 @router.get("", dependencies=[RequireViewer], response_model=MetricSeriesResponse)
