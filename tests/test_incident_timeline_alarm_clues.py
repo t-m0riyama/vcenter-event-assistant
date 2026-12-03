@@ -12,9 +12,10 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import event as sa_event
 
 from vcenter_event_assistant.db.models import EventRecord, LogRecord, MetricSample, VCenter, VCenterAlarmInterval
-from vcenter_event_assistant.db.session import session_scope
+from vcenter_event_assistant.db.session import get_engine, session_scope
 from vcenter_event_assistant.services import incident_timeline_view as view_module
 from vcenter_event_assistant.services.chat.aggregation_limiter import aggregation_slot
 from vcenter_event_assistant.services.incident_timeline_view import ALARM_CLUES_LIMIT_MESSAGE, alarm_clues_window
@@ -252,6 +253,35 @@ async def test_does_not_run_the_heavy_highlights(client: AsyncClient, monkeypatc
     # 同じ差し替えで /view は落ちる（差し替えが効いていることの確かめ）
     with pytest.raises(AssertionError):
         await client.post(VIEW_URL, json={"from": "2026-03-22T09:00:00Z", "to": "2026-03-22T10:30:00Z"})
+
+
+@pytest.mark.asyncio
+async def test_does_not_run_the_overview_group_by(client: AsyncClient) -> None:
+    """件数の俯瞰は返さないので、イベントとログの時間帯ごとの GROUP BY（条件に合う全行を読む）を走らせない。"""
+    vid = await _vcenter()
+    interval_id = await _interval(vid)
+    await _event(vid, -20, "TheSignal")
+    await _log(vid, -10, "vmkernel: lost access to volume")
+    engine = get_engine().sync_engine
+    executed: list[str] = []
+
+    def record(_conn: object, _cursor: object, statement: str, *_args: object) -> None:
+        executed.append(statement)
+
+    def overview_queries() -> list[str]:
+        return [sql for sql in executed if "GROUP BY" in sql and "bidx" in sql]
+
+    sa_event.listen(engine, "before_cursor_execute", record)
+    try:
+        data = await _post(client, interval_id)
+        assert data["first_signal"] is not None
+        assert overview_queries() == []
+        # 同じ範囲の /view では俯瞰の GROUP BY が走る（確かめ方が効いていることの確かめ）
+        r = await client.post(VIEW_URL, json={"from": "2026-03-22T09:00:00Z", "to": "2026-03-22T10:30:00Z"})
+        assert r.status_code == 200
+        assert len(overview_queries()) == 2
+    finally:
+        sa_event.remove(engine, "before_cursor_execute", record)
 
 
 # --- 誤り・上限 --------------------------------------------------------------------------

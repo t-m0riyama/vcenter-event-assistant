@@ -168,7 +168,7 @@
 - 窓と対象はサーバーがアラーム区間から決める。対象はその区間の `vcenter_id` と `entity_moid` で、`/view` と同じく区間の対象名（`entity_name`）も組で使う。moid の無いイベントと、ログ（`host` が対象名と完全に一致するもの）は対象名で拾う。
 - 窓は `[発生の 1 時間前, min(発生の 30 分後, いま))` で、秒に切り捨てる。発生がいまより 1 時間以上先（時計のずれ）のときは、発生の 30 分後までにする。
 - 応答（`IncidentTimelineAlarmClues`）は、対象と窓（`anchor_utc` は発生時刻）、`first_signal`、`new_event_types`、構成変更（`config_changes`・`config_changes_total`・`config_change_counts`・`config_changes_truncated`）、`omitted_sources` を持つ。構成変更は窓の始まりから発生まで（発生を含む）で、`sources` に `event` が無いときは `config_changes` が `null` になる。新しい種別は、窓の直前の同じ長さの期間と比べる。
-- 平常との比較、障害パターン、初出のログパターン、影響の大きい対象、件数の俯瞰は計算しない。
+- 平常との比較、障害パターン、初出のログパターン、影響の大きい対象、件数の俯瞰は計算しない。俯瞰のためのイベントとログの時間帯ごとの GROUP BY（条件に合う全行を読む）も走らせない。
 - 同時実行の枠は、本体の集計（`/view`・資料の出力）と別の利用者キー（`<利用者キー>:alarm-clues`）で数え、利用者ごとに 1 本までにする。全体の上限（`CONTEXT_AGGREGATION_CONCURRENCY`）は共有する。空きが無ければ 503（`Retry-After` 付き）、行数が `CONTEXT_AGGREGATION_MAX_ROWS` を超えたら 422、区間が無ければ 404 を返す。全体の上限を共有するので、手掛かりの要求が全体の枠を使い切ると、ほかの利用者の `/view` は 503 になりうる。422 の文言は、窓も対象も利用者が変えられないので、期間や vCenter の指定を案内しない。
 - `entity_moid` の絞り込みは子の対象を含まないので、クラスタやデータセンターのアラームでは、ホストや VM の出来事は手掛かりに入らない。
 

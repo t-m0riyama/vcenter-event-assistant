@@ -293,6 +293,9 @@ class _Scope:
     metric_max_gap_seconds: int = 900
     # 区間を作る前に数える、期間内の閾値以上のサンプル数の上限。超えたらメトリクスを省く。None は数えない。
     metric_breach_sample_limit: int | None = None
+    # 件数の俯瞰（イベントとログの DB 側の GROUP BY）を計算するか。俯瞰を返さない手掛かりでは省く。
+    # 省いたときの俯瞰の件数はすべて 0 になる。
+    with_overview: bool = True
 
 
 @dataclass
@@ -1111,6 +1114,8 @@ async def build_alarm_clues(
         ),
         metric_max_gap_seconds=settings.effective_metric_staleness_window_seconds,
         metric_breach_sample_limit=settings.timeline_metric_breach_sample_limit,
+        # 件数の俯瞰は返さないので、イベントとログの GROUP BY（条件に合う全行を読む）を走らせない
+        with_overview=False,
     )
     requested = set(body.sources)
     config_to = _config_window_end(ft, tt, anchor)
@@ -1429,7 +1434,8 @@ async def _collect_events(session: AsyncSession, scope: _Scope) -> _Collected:
     ).group_by(base.c.bidx)
     totals = [0] * scope.bucket_count
     notables = [0] * scope.bucket_count
-    for bidx, total, notable in (await session.execute(overview_stmt)).all():
+    overview_rows = (await session.execute(overview_stmt)).all() if scope.with_overview else []
+    for bidx, total, notable in overview_rows:
         idx = int(bidx)
         if 0 <= idx < scope.bucket_count:
             totals[idx] = int(total or 0)
@@ -2097,7 +2103,8 @@ async def _collect_logs(session: AsyncSession, scope: _Scope) -> _Collected:
     )
     overview_stmt = select(base.c.bidx, func.count().label("n")).group_by(base.c.bidx)
     counts = [0] * scope.bucket_count
-    for bidx, n in (await session.execute(overview_stmt)).all():
+    overview_rows = (await session.execute(overview_stmt)).all() if scope.with_overview else []
+    for bidx, n in overview_rows:
         idx = int(bidx)
         if 0 <= idx < scope.bucket_count:
             counts[idx] = int(n or 0)
