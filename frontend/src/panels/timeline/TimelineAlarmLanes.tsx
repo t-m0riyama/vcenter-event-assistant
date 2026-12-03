@@ -1,7 +1,7 @@
 import { useState } from 'react'
-import type { AlarmInterval } from '../../api/schemas/alarmHistory'
+import { ALARM_NARROW_CLEAR_WINDOW_MS, type AlarmInterval } from '../../api/schemas/alarmHistory'
 import type { TimelineOverviewBucket } from '../../api/schemas'
-import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
+import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
 import { alarmLaneSegments, type AlarmLaneSegment } from './alarmLanes'
 
 /** 帯に並べるアラームの数の上限。残りは「ほか n 件」にまとめる。 */
@@ -27,8 +27,14 @@ type Props = {
 function stateText(item: AlarmInterval, timeZone: string): string {
   const at = (iso: string) => formatIsoInTimeZone(iso, timeZone)
   switch (item.state) {
-    case 'cleared':
-      return `解消 ${item.ended_at ? at(item.ended_at) : at(item.last_seen_at)}`
+    case 'cleared': {
+      if (!item.ended_at) return `解消 ${at(item.last_seen_at)}`
+      // 表と同じく、最後の確認から解消が分かるまでの幅が広いときは、その間に解消したと書く
+      const gap = parseApiUtcInstantMs(item.ended_at) - parseApiUtcInstantMs(item.last_seen_at)
+      return gap > ALARM_NARROW_CLEAR_WINDOW_MS
+        ? `${at(item.last_seen_at)} 〜 ${at(item.ended_at)} の間に解消`
+        : `解消 ${at(item.ended_at)}`
+    }
     case 'open':
       return '発生中'
     case 'open_unknown':

@@ -100,3 +100,9 @@ it('does not count intervals outside the range as the rest', () => {
   renderLanes({ intervals: [interval('a'), outside], totalCount: 2 })
   expect(screen.queryByRole('button', { name: /ほか/ })).not.toBeInTheDocument()
 })
+
+it('describes a late-found clearance as a window, like the table', () => {
+  renderLanes({ intervals: [interval('a', { last_seen_at: '2026-01-01T01:15:00Z', ended_at: '2026-01-01T01:45:00Z' })] })
+  expect(screen.getAllByRole('button', { name: /Alarm a（esx-01）.*1:15:00 AM 〜 .*1:45:00 AM の間に解消/ })).toHaveLength(2)
+  expect(screen.queryByRole('button', { name: /、解消 / })).not.toBeInTheDocument()
+})
