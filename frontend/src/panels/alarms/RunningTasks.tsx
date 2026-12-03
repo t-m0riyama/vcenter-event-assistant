@@ -282,7 +282,7 @@ export function RunningTasks({ vcenterId, entityMoid, active, refreshRevision = 
       </summary>
       <section aria-label="実行中のタスク">
         <p className="hint">{visibilityNote}</p>
-        <p className="hint">表示期間に関係なく現在の状態を表示します。対象は直接指定された moid に限ります。</p>
+        <p className="hint">対象は直接指定された moid に限ります。</p>
         <p className="hint">完了したタスクは、イベント（task.*）として一覧に入ります。</p>
         {error && <p>実行中のタスクを取得できませんでした。</p>}
         {data && pageCurrent && (

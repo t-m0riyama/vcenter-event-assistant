@@ -689,8 +689,11 @@ export function TimelinePanel({
         </div>
       ) : null}
 
+      {/* 期間の条件に従わない欄と、選んだ期間の結果を見出しで分ける */}
+      <h2 className="timeline-group-title">いまの状態（期間に関係なし）</h2>
       <CurrentAlarms key={JSON.stringify([vcenterId, entityMoid, active])} vcenterId={vcenterId} entityMoid={entityMoid} active={active} refreshRevision={alarmRefreshRevision} showingSaved={c.savedView !== null} />
       <RunningTasks key={JSON.stringify(['running-tasks', vcenterId, entityMoid, active])} vcenterId={vcenterId} entityMoid={entityMoid} active={active} refreshRevision={alarmRefreshRevision} showingSaved={c.savedView !== null} />
+      <h2 className="timeline-group-title">選んだ期間の出来事</h2>
       <AlarmHistoryView
         page={alarmPage}
         period={alarmPeriod}

@@ -312,7 +312,9 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     fireEvent(window, new HashChangeEvent('hashchange'))
     await waitFor(() => expect(harness.calls.length).toBeGreaterThan(1))
     expect(history).toHaveBeenCalledTimes(1)
-    expect(screen.getByText('読み込み中…', { selector: '.timeline-disclosure__note' })).toBeInTheDocument()
+    // 現在のアラームなどの欄も読み込み中のことがあるので、選択期間のアラームの欄に絞る
+    expect(within(document.querySelector<HTMLElement>('details.timeline-alarm-history')!)
+      .getByText('読み込み中…', { selector: '.timeline-disclosure__note' })).toBeInTheDocument()
     await answer(1)
     await waitFor(() => expect(history).toHaveBeenCalledTimes(2))
     expect(pairs()[1]).toBe(`2026-03-23T00:00:00.000Z|${OTHER_VC}|null`)
@@ -1801,6 +1803,34 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(within(screen.getByRole('region', { name: '調査の保存と共有' })).getByText(
       '調査資料（Markdown・ZIP）の出力と、スナップショットの保存ができます。',
     )).toBeInTheDocument()
+  })
+
+  it('期間に関係しない欄と、選んだ期間の欄を小見出しで分ける', async () => {
+    window.history.replaceState(null, '', FIXED_IMPACT_HASH)
+    setup()
+    renderTimeline()
+    await answer(0)
+
+    const groups = screen.getAllByRole('heading', { level: 2 })
+    expect(groups.map((heading) => heading.textContent)).toEqual(['いまの状態（期間に関係なし）', '選んだ期間の出来事'])
+    const [now, period] = groups
+    const after = (a: Element, b: Element) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
+    const summary = (name: string) => screen.getByText(name, { selector: 'summary strong' })
+    // いまの状態の小見出しの下に、現在のアラームと実行中のタスクだけを置く
+    for (const name of ['現在のアラーム', '実行中のタスク']) {
+      expect(after(now, summary(name))).toBe(true)
+      expect(after(summary(name), period)).toBe(true)
+    }
+    // 選んだ期間の小見出しの下に、選択期間のアラームと期間の結果を置く
+    for (const element of [
+      summary('選択期間のアラーム'),
+      summary('自動で見つけた手掛かり'),
+      screen.getByRole('region', { name: '件数の推移' }),
+      screen.getByRole('region', { name: '出来事の一覧' }),
+      screen.getByRole('region', { name: '調査の保存と共有' }),
+    ]) {
+      expect(after(period, element)).toBe(true)
+    }
   })
 
   it('移動ボタンの文言を移動先に合わせる', async () => {
