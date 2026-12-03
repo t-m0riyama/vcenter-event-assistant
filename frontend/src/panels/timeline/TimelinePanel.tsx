@@ -112,6 +112,8 @@ export function TimelinePanel({
     rangeLabel: string
     snapshotId: string | undefined
     conditionsKey: string | null
+    /** 押したときに要求していた条件。これが変わったら、応答を待たずに解除する。 */
+    requestedConditionsKey: string | null
     lastMovedId: string
   } | null>(null)
   const [guideLoader] = useState(createGuideLoader)
@@ -284,10 +286,12 @@ export function TimelinePanel({
   const sortedItems = useMemo(() => (data ? sortTimelineItems(data.items, c.sortOrder) : []), [data, c.sortOrder])
   const listedIds = useMemo(() => new Set(data?.items.map((i) => i.id) ?? []), [data])
   const snapshotId = c.savedView?.snapshotId
-  const snapshotChanged = markerHighlight !== null && markerHighlight.snapshotId !== snapshotId
-  const matchingHighlight = !snapshotChanged && markerHighlight?.conditionsKey === c.loadedConditionsKey ? markerHighlight : null
+  // 条件を変えた要求が失敗して応答が残らなくても、条件を変えた時点で解除する
+  const highlightOutdated = markerHighlight !== null && (markerHighlight.snapshotId !== snapshotId
+    || markerHighlight.requestedConditionsKey !== c.requestedConditionsKey)
+  const matchingHighlight = !highlightOutdated && markerHighlight?.conditionsKey === c.loadedConditionsKey ? markerHighlight : null
   const highlightedItems = matchingHighlight ? sortedItems.filter(({ id }) => matchingHighlight.ids.has(id)) : []
-  if (snapshotChanged) {
+  if (highlightOutdated) {
     setMarkerHighlight(null)
   } else if (data && markerHighlight) {
     // 失敗で応答が無い間は判定を保留し、次の読み込み結果と照合する。
@@ -343,7 +347,10 @@ export function TimelinePanel({
     const idSet = new Set(ids)
     const first = sortedItems.find(({ id }) => idSet.has(id))
     if (!first) return
-    setMarkerHighlight({ ids: idSet, kindLabel, rangeLabel, snapshotId, conditionsKey: c.loadedConditionsKey, lastMovedId: first.id })
+    setMarkerHighlight({
+      ids: idSet, kindLabel, rangeLabel, snapshotId,
+      conditionsKey: c.loadedConditionsKey, requestedConditionsKey: c.requestedConditionsKey, lastMovedId: first.id,
+    })
     revealItem(first.id, false)
   }
   const moveHighlight = (direction: -1 | 1) => {
@@ -486,7 +493,18 @@ export function TimelinePanel({
     </div>
   )
   const items = (
-    <section key="items" ref={itemsSection} className="timeline-items" aria-label={data ? '時系列リスト' : undefined}>
+    <section
+      key="items"
+      ref={itemsSection}
+      className="timeline-items"
+      aria-label={data ? '時系列リスト' : undefined}
+      onFocus={(event) => {
+        // キーボードで強調した行へ移ったときも、そこを「前の行」「次の行」の起点にする
+        const row = event.target.closest<HTMLElement>('.timeline-row--highlighted')
+        const id = row?.dataset.itemId
+        if (id && markerHighlight && markerHighlight.lastMovedId !== id) setMarkerHighlight({ ...markerHighlight, lastMovedId: id })
+      }}
+    >
       {data && <div className="timeline-items__head">
         <h3 ref={itemsHeading} tabIndex={-1} className="timeline-section-title">時系列リスト</h3>
         <label className="timeline-items__sort">

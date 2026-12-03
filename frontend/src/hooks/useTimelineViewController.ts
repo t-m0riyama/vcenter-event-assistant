@@ -275,6 +275,8 @@ export function useTimelineViewController(
   // ---- URL との同期 -----------------------------------------------------------
   /** 直近に予約した条件（`reloadNonce` を除く）。戻ったときの読み直しが二重にならないよう見分ける。 */
   const scheduledConditionsRef = useRef<string | null>(null)
+  /** 最後に要求した読み込み条件の鍵。応答の成否にかかわらず、条件を変えた時点で変わる。 */
+  const [requestedConditionsKey, setRequestedConditionsKey] = useState<string | null>(null)
 
   const isTimelineHash = () => parseAppHash(window.location.hash).tab === 'timeline'
   const urlIssueRef = useRef(urlIssue)
@@ -387,6 +389,7 @@ export function useTimelineViewController(
     const current = conditionsRef.current
     const conditionsKey = JSON.stringify({ conditions: current, urlIssue })
     scheduledConditionsRef.current = conditionsKey
+    setRequestedConditionsKey(conditionsKey)
     // 前の要求の再試行待ちは、新しい条件を待たせないよう中断する
     desiredRef.current?.abort.abort()
     const abort = new AbortController()
@@ -682,6 +685,8 @@ export function useTimelineViewController(
     loadedRequest: savedView ? null : loaded?.request ?? null,
     // 直近 N 時間の更新では要求本文の時刻が動くが、読み込み条件は同じ。
     loadedConditionsKey: savedView ? null : loaded?.conditionsKey ?? null,
+    // 要求の失敗で loaded が消えても、条件を変えたことはこちらで分かる。
+    requestedConditionsKey: savedView ? null : requestedConditionsKey,
     loading: showingSaved ? false : loading,
     // 現在の条件に対する応答だけを影響範囲の時点の決定に使う。
     impactTimelineState: showingSaved ? 'ready' : !loading && settledLoad?.key === loadKey ? settledLoad.outcome : 'pending',

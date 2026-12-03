@@ -750,6 +750,47 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(highlightNotice()).toHaveTextContent(/グラフの印（通知・.*）の 3 行を強調しています$/)
   })
 
+  it('キーボードで強調した行へ移ったあとは、Tab で戻った「次の行」もその行を起点にする', async () => {
+    setup()
+    renderTimeline()
+    await answer(0, markerResponse())
+    fireEvent.click(overviewMarker(/^通知 6 件/))
+    const oldest = await rowButton(/CPU 高負荷: 発火/)
+    const newest = await rowButton(/CPU 高負荷: 再発/)
+    expect(newest).toHaveFocus()
+    const next = screen.getByRole('button', { name: '次の行' })
+    // 新しい順の末尾（発火）へキーボードで移り、Tab で帯のボタンへ戻ったつもりでフォーカスだけ移す
+    act(() => oldest.focus())
+    act(() => next.focus())
+    fireEvent.click(next)
+    expect(newest).toHaveFocus()
+  })
+
+  it('条件を変えた要求が失敗してから元の条件に戻しても、強調を復活させない', async () => {
+    setup()
+    window.history.replaceState(null, '', '/#/timeline?from=2026-03-22T00:00:00Z&to=2026-03-22T01:00:00Z')
+    renderTimeline()
+    await answer(0, markerResponse())
+    fireEvent.click(overviewMarker(/^通知 6 件/))
+    expect(highlights()).toHaveLength(3)
+    const original = window.location.hash
+    window.history.replaceState(null, '', original + '&min_score=40')
+    fireEvent(window, new HashChangeEvent('hashchange'))
+    await waitFor(() => expect(harness.calls).toHaveLength(2))
+    // 応答を待つ間も、前の条件の強調は残さない
+    expect(highlights()).toEqual([])
+    expect(highlightNotice()).toBeNull()
+    await act(async () => {
+      harness.calls[1].resolve(jsonResponse({ detail: '一時的なエラー' }, 500))
+    })
+    window.history.replaceState(null, '', original)
+    fireEvent(window, new HashChangeEvent('hashchange'))
+    await answer(2, markerResponse())
+    expect(harness.calls[2].body.min_score).not.toBe(40)
+    expect(highlights()).toEqual([])
+    expect(highlightNotice()).toBeNull()
+  })
+
   it('読み込み条件が変わると、同じ ID が応答にあっても強調を解除する', async () => {
     setup()
     window.history.replaceState(null, '', '/#/timeline?from=2026-03-22T00:00:00Z&to=2026-03-22T01:00:00Z')
