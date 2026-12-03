@@ -31,7 +31,7 @@ import { TimelineImpactSection } from './TimelineImpactSection'
 import { TimelineTopVmsSection } from './TimelineTopVmsSection'
 import { TimelineItemList } from './TimelineItemList'
 import { TimelineAlarmLanes } from './TimelineAlarmLanes'
-import { TimelineItemMarkers } from './TimelineItemMarkers'
+import { TimelineItemMarkers, type ItemMarkerSelection } from './TimelineItemMarkers'
 import { TimelineOverviewChart } from './TimelineOverviewChart'
 import { TimelineSnapshotSection } from './TimelineSnapshotSection'
 import {
@@ -105,7 +105,17 @@ export function TimelinePanel({
     onSnapshotOpenRequested?.()
   }, [active, snapshotToOpen, selectSnapshot, onSnapshotOpenRequested])
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(new Set())
-  const [reveal, setReveal] = useState<{ id: string; nonce: number } | null>(null)
+  const [reveal, setReveal] = useState<{ id: string; nonce: number; expand: boolean } | null>(null)
+  const [markerHighlight, setMarkerHighlight] = useState<{
+    ids: ReadonlySet<string>
+    kindLabel: string
+    rangeLabel: string
+    snapshotId: string | undefined
+    conditionsKey: string | null
+    /** 押したときに要求していた条件。これが変わったら、応答を待たずに解除する。 */
+    requestedConditionsKey: string | null
+    lastMovedId: string
+  } | null>(null)
   const [guideLoader] = useState(createGuideLoader)
   const [patternTitles, setPatternTitles] = useState<ReadonlyMap<string, string>>(() => new Map())
   const requestedPatternTitles = useRef(false)
@@ -114,6 +124,8 @@ export function TimelinePanel({
   const snapshotBanner = useRef<HTMLElement>(null)
   const focusedSnapshot = useRef<typeof c.savedView | string>(null)
   const itemsHeading = useRef<HTMLHeadingElement>(null)
+  const itemsSection = useRef<HTMLElement>(null)
+  const highlightBanner = useRef<HTMLDivElement>(null)
   const overviewSection = useRef<HTMLDivElement>(null)
   const targetSection = useRef<HTMLHeadingElement>(null)
   const recordsHeading = useRef<HTMLHeadingElement>(null)
@@ -273,6 +285,37 @@ export function TimelinePanel({
 
   const sortedItems = useMemo(() => (data ? sortTimelineItems(data.items, c.sortOrder) : []), [data, c.sortOrder])
   const listedIds = useMemo(() => new Set(data?.items.map((i) => i.id) ?? []), [data])
+  const snapshotId = c.savedView?.snapshotId
+  // 条件を変えた要求が失敗して応答が残らなくても、条件を変えた時点で解除する
+  const highlightOutdated = markerHighlight !== null && (markerHighlight.snapshotId !== snapshotId
+    || markerHighlight.requestedConditionsKey !== c.requestedConditionsKey)
+  const matchingHighlight = !highlightOutdated && markerHighlight?.conditionsKey === c.loadedConditionsKey ? markerHighlight : null
+  const highlightedItems = matchingHighlight ? sortedItems.filter(({ id }) => matchingHighlight.ids.has(id)) : []
+  if (highlightOutdated) {
+    setMarkerHighlight(null)
+  } else if (data && markerHighlight) {
+    // 失敗で応答が無い間は判定を保留し、次の読み込み結果と照合する。
+    if (highlightedItems.length === 0) {
+      setMarkerHighlight(null)
+    } else if ([...markerHighlight.ids].some((id) => !listedIds.has(id))) {
+      setMarkerHighlight({ ...markerHighlight, ids: new Set(highlightedItems.map(({ id }) => id)) })
+    }
+  }
+  const highlightedCount = highlightedItems.reduce((total, item) => total + item.count, 0)
+  const highlightVisible = highlightedItems.length > 0
+  useLayoutEffect(() => {
+    const section = itemsSection.current
+    const banner = highlightBanner.current
+    if (!active || !highlightVisible || !section || !banner) return
+    const measure = () => section.style.setProperty('--timeline-highlight-height', `${banner.offsetHeight}px`)
+    measure()
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    observer?.observe(banner, { box: 'border-box' })
+    return () => {
+      observer?.disconnect()
+      section.style.removeProperty('--timeline-highlight-height')
+    }
+  }, [active, highlightVisible])
   // 起点は結果を取ったときのもの。条件を変えた直後に、古い結果の上へ新しい起点を描かない
   const resultSources = c.loadedRequest?.sources ?? c.conditions.sources
   const includesEvents = resultSources.includes('event')
@@ -295,10 +338,46 @@ export function TimelinePanel({
     })
   }, [])
 
-  const revealItem = useCallback((id: string) => {
-    setExpandedIds((prev) => new Set(prev).add(id))
-    setReveal((prev) => ({ id, nonce: (prev?.nonce ?? 0) + 1 }))
+  const revealItem = useCallback((id: string, expand = true) => {
+    if (expand) setExpandedIds((prev) => new Set(prev).add(id))
+    setReveal((prev) => ({ id, expand, nonce: (prev?.nonce ?? 0) + 1 }))
   }, [])
+
+  const highlightMarker = ({ ids, kindLabel, rangeLabel }: ItemMarkerSelection) => {
+    const idSet = new Set(ids)
+    const first = sortedItems.find(({ id }) => idSet.has(id))
+    if (!first) return
+    setMarkerHighlight({
+      ids: idSet, kindLabel, rangeLabel, snapshotId,
+      conditionsKey: c.loadedConditionsKey, requestedConditionsKey: c.requestedConditionsKey, lastMovedId: first.id,
+    })
+    revealItem(first.id, false)
+  }
+  const moveHighlight = (direction: -1 | 1) => {
+    const rows = Array.from(itemsSection.current?.querySelectorAll<HTMLElement>('.timeline-row--highlighted') ?? [])
+    const focused = document.activeElement
+    const focusedIndex = rows.findIndex((row) => row.contains(focused))
+    const lastMovedIndex = rows.findIndex((row) => row.dataset.itemId === markerHighlight?.lastMovedId)
+    const current = focusedIndex >= 0 ? focusedIndex : lastMovedIndex
+    let target: HTMLElement | undefined
+    if (current >= 0) {
+      target = rows[(current + direction + rows.length) % rows.length]
+    } else {
+      const focusedRow = focused?.closest('.timeline-row')
+      const anchor = focusedRow && itemsSection.current?.contains(focusedRow) ? focusedRow : null
+      const scrollTop = Math.max(0, highlightBanner.current?.getBoundingClientRect().bottom ?? 0)
+      const candidates = direction === 1 ? rows : rows.reverse()
+      const relativePosition = direction === 1 ? Node.DOCUMENT_POSITION_FOLLOWING : Node.DOCUMENT_POSITION_PRECEDING
+      target = candidates.find((row) => anchor
+        ? Boolean(anchor.compareDocumentPosition(row) & relativePosition)
+        : direction === 1 ? row.getBoundingClientRect().top >= scrollTop : row.getBoundingClientRect().top < scrollTop)
+        ?? candidates[0]
+    }
+    const id = target?.dataset.itemId
+    if (!id || !markerHighlight) return
+    setMarkerHighlight({ ...markerHighlight, lastMovedId: id })
+    revealItem(id, false)
+  }
 
   const clueResult = alarmClues.result
   let selectedAlarmClues
@@ -384,6 +463,8 @@ export function TimelinePanel({
           <>
             <TimelineItemMarkers
               items={data.items}
+              sortedItems={sortedItems}
+              highlightedIds={matchingHighlight?.ids}
               buckets={data.overview}
               bucketSeconds={data.bucket_seconds}
               toUtc={data.to_utc}
@@ -391,7 +472,7 @@ export function TimelinePanel({
               anchorUtc={dataAnchor}
               truncatedItemCount={data.truncated ? shownItemCount : null}
               truncatedConfigChangeCount={data.config_change_items_truncated ? data.config_change_items_shown : null}
-              onReveal={revealItem}
+              onHighlight={highlightMarker}
             />
             {alarmPage.lastData && (
               <TimelineAlarmLanes
@@ -411,9 +492,20 @@ export function TimelinePanel({
       />
     </div>
   )
-  const items = data && (
-    <section key="items" className="timeline-items" aria-label="時系列リスト">
-      <div className="timeline-items__head">
+  const items = (
+    <section
+      key="items"
+      ref={itemsSection}
+      className="timeline-items"
+      aria-label={data ? '時系列リスト' : undefined}
+      onFocus={(event) => {
+        // キーボードで強調した行へ移ったときも、そこを「前の行」「次の行」の起点にする
+        const row = event.target.closest<HTMLElement>('.timeline-row--highlighted')
+        const id = row?.dataset.itemId
+        if (id && markerHighlight && markerHighlight.lastMovedId !== id) setMarkerHighlight({ ...markerHighlight, lastMovedId: id })
+      }}
+    >
+      {data && <div className="timeline-items__head">
         <h3 ref={itemsHeading} tabIndex={-1} className="timeline-section-title">時系列リスト</h3>
         <label className="timeline-items__sort">
           並び順
@@ -422,8 +514,27 @@ export function TimelinePanel({
             <option value="desc">新しい順</option>
           </select>
         </label>
+      </div>}
+      <div className="timeline-items__highlight" data-active={highlightVisible || undefined} ref={highlightBanner}>
+        <p role="status" aria-label="グラフの印の強調">
+          {matchingHighlight && highlightVisible && (
+            <>グラフの印（{matchingHighlight.kindLabel}・{matchingHighlight.rangeLabel}）の {highlightedItems.length} 行を強調しています
+              {highlightedCount !== highlightedItems.length && `（出来事 ${highlightedCount} 件）`}</>
+          )}
+        </p>
+        {highlightedItems.length > 1 && (
+          <>
+            {/* ポインターで押すときは、移動の起点を調べるまで現在の行にフォーカスを残す。 */}
+            <button type="button" className="btn btn--gray" onMouseDown={(event) => event.preventDefault()} onClick={() => moveHighlight(-1)}>前の行</button>
+            <button type="button" className="btn btn--gray" onMouseDown={(event) => event.preventDefault()} onClick={() => moveHighlight(1)}>次の行</button>
+          </>
+        )}
+        {highlightVisible && <button type="button" className="btn btn--gray" onClick={() => {
+          setMarkerHighlight(null)
+          itemsHeading.current?.focus({ preventScroll: true })
+        }}>強調を解除</button>}
       </div>
-      {data.items.length === 0 ? (
+      {data && (data.items.length === 0 ? (
         <div className="timeline-empty">
           {omittedMessages.length > 0 ? (
             // 期間を広げると省かれる件数がさらに増えるので、広げるボタンは出さない
@@ -443,6 +554,7 @@ export function TimelinePanel({
           timeZone={c.timeZone}
           nearestAnchorId={nearestAnchorId}
           expandedIds={expandedIds}
+          highlightedIds={matchingHighlight?.ids}
           onToggle={toggle}
           reveal={reveal}
           guideLoader={guideLoader}
@@ -450,7 +562,7 @@ export function TimelinePanel({
           onSetAnchor={c.setAnchor}
           onOpenInMetrics={onOpenInMetrics}
         />
-      )}
+      ))}
     </section>
   )
   const primaryJump = data && (dataAnchor ? 'anchor' : 'overview')

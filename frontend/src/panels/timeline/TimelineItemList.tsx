@@ -17,9 +17,10 @@ type Props = {
   timeZone: string
   nearestAnchorId: string | null
   expandedIds: ReadonlySet<string>
+  highlightedIds: ReadonlySet<string> | undefined
   onToggle: (id: string) => void
   /** 最初の兆候などからの移動の要求。`nonce` が変わるたびにスクロールしてフォーカスする。 */
-  reveal: { id: string; nonce: number } | null
+  reveal: { id: string; nonce: number; expand: boolean } | null
   guideLoader: GuideLoader
   onFilterEntity: (entityName: string, vcenterId: string | null | undefined, entityMoid?: string | null) => void
   onSetAnchor: (timestampUtc: string) => void
@@ -65,6 +66,7 @@ function ItemRow({
   isNearest,
   expanded,
   isRevealed,
+  isHighlighted,
   onToggle,
   guideLoader,
   onFilterEntity,
@@ -76,6 +78,7 @@ function ItemRow({
   isNearest: boolean
   expanded: boolean
   isRevealed: boolean
+  isHighlighted: boolean
   onToggle: () => void
   guideLoader: GuideLoader
   onFilterEntity: Props['onFilterEntity']
@@ -93,12 +96,13 @@ function ItemRow({
     `timeline-row--${item.level}`,
     isNearest ? 'timeline-row--nearest' : '',
     isRevealed ? 'timeline-row--revealed' : '',
+    isHighlighted ? 'timeline-row--highlighted' : '',
   ]
     .filter(Boolean)
     .join(' ')
 
   return (
-    <li id={domId} className={classes}>
+    <li id={domId} className={classes} data-item-id={item.id}>
       <button
         type="button"
         id={`${domId}-button`}
@@ -123,6 +127,7 @@ function ItemRow({
             </span>
           ) : null}
           {isNearest ? <span className="timeline-row__anchor-mark">◆ 起点に最も近い</span> : null}
+          {isHighlighted ? <span className="timeline-row__kind timeline-row__highlight-mark">グラフの印</span> : null}
         </span>
         {item.entity_name ? <span className="timeline-row__entity">{item.entity_name}</span> : null}
         <span className="timeline-row__title">{titleBesideEntity(item.title, item.entity_name)}</span>
@@ -273,6 +278,7 @@ export function TimelineItemList({
   timeZone,
   nearestAnchorId,
   expandedIds,
+  highlightedIds,
   onToggle,
   reveal,
   guideLoader,
@@ -285,9 +291,9 @@ export function TimelineItemList({
     if (!reveal || reveal.nonce === lastNonce.current) return
     lastNonce.current = reveal.nonce
     const button = document.getElementById(`${rowDomId(reveal.id)}-button`)
-    button?.scrollIntoView?.({ block: 'center' })
-    button?.focus()
-  }, [reveal])
+    button?.scrollIntoView?.({ block: highlightedIds?.size ? 'start' : 'center' })
+    button?.focus({ preventScroll: true })
+  }, [reveal, highlightedIds])
 
   return (
     <ol className="timeline-list" aria-label="出来事の時系列">
@@ -298,7 +304,8 @@ export function TimelineItemList({
           timeZone={timeZone}
           isNearest={item.id === nearestAnchorId}
           expanded={expandedIds.has(item.id)}
-          isRevealed={reveal?.id === item.id}
+          isRevealed={reveal?.expand === true && reveal.id === item.id}
+          isHighlighted={highlightedIds?.has(item.id) ?? false}
           onToggle={() => onToggle(item.id)}
           guideLoader={guideLoader}
           onFilterEntity={onFilterEntity}

@@ -60,6 +60,7 @@ export type TimelineLoadError = {
 type Job = {
   readonly id: number
   readonly loadKey: string
+  readonly conditionsKey: string
   readonly body: ReturnType<typeof buildViewRequest> | null
   /** 再試行の待ちを中断するための印。次の要求を予約すると中断する。 */
   readonly abort: AbortController
@@ -134,7 +135,7 @@ export function useTimelineViewController(
   /** `data` を取得したときの期間（保存・スナップショットに使う。応答の時刻表記には頼らない）。 */
   const [loadedRange, setLoadedRange] = useState<ResolvedRange | null>(null)
   /** `data` を取得したときに送った本文。スナップショットの保存で、表示中の条件をそのまま送るのに使う。 */
-  const [loadedRequest, setLoadedRequest] = useState<IncidentTimelineViewRequest | null>(null)
+  const [loaded, setLoaded] = useState<{ request: IncidentTimelineViewRequest; conditionsKey: string } | null>(null)
   /** 保存済みスナップショットの結果を表示中なら、その内容。あいだは自動の読み込みを止める。 */
   const [savedView, setSavedView] = useState<SavedViewState | null>(null)
   /** スナップショットから再集計した経緯。条件の変更・再集計・URL の変更で消える。 */
@@ -247,7 +248,7 @@ export function useTimelineViewController(
           if (isCurrent()) {
             setData(res)
             setLoadedRange({ from: job.body.from, to: job.body.to })
-            setLoadedRequest(job.body)
+            setLoaded({ request: job.body, conditionsKey: job.conditionsKey })
             setError(null)
             setSettledLoad({ key: job.loadKey, outcome: 'ready' })
           }
@@ -256,7 +257,7 @@ export function useTimelineViewController(
           if (isCurrent()) {
             setData(null)
             setLoadedRange(null)
-            setLoadedRequest(null)
+            setLoaded(null)
             setError(toLoadError(e))
             setSettledLoad({
               key: job.loadKey,
@@ -274,6 +275,8 @@ export function useTimelineViewController(
   // ---- URL との同期 -----------------------------------------------------------
   /** 直近に予約した条件（`reloadNonce` を除く）。戻ったときの読み直しが二重にならないよう見分ける。 */
   const scheduledConditionsRef = useRef<string | null>(null)
+  /** 最後に要求した読み込み条件の鍵。応答の成否にかかわらず、条件を変えた時点で変わる。 */
+  const [requestedConditionsKey, setRequestedConditionsKey] = useState<string | null>(null)
 
   const isTimelineHash = () => parseAppHash(window.location.hash).tab === 'timeline'
   const urlIssueRef = useRef(urlIssue)
@@ -383,11 +386,13 @@ export function useTimelineViewController(
     // StrictMode の二重実行や、同じ条件での再実行で同じ要求を重ねない（更新ボタンは reloadNonce で変わる）
     if (lastKeyRef.current === loadKey) return
     lastKeyRef.current = loadKey
-    scheduledConditionsRef.current = JSON.stringify({ conditions: conditionsRef.current, urlIssue })
+    const current = conditionsRef.current
+    const conditionsKey = JSON.stringify({ conditions: current, urlIssue })
+    scheduledConditionsRef.current = conditionsKey
+    setRequestedConditionsKey(conditionsKey)
     // 前の要求の再試行待ちは、新しい条件を待たせないよう中断する
     desiredRef.current?.abort.abort()
     const abort = new AbortController()
-    const current = conditionsRef.current
     const range = resolveTimelineRange(current.range, Date.now())
     setResolvedRange(range)
     setSettledLoad(null)
@@ -395,10 +400,10 @@ export function useTimelineViewController(
     // 構成の差分には、タイムラインの要求と同じ対象・期間を渡す。
     setConfigDiffQuery(invalid ? null : configDiffQueryFor(current, range))
     if (invalid) {
-      desiredRef.current = { id: ++jobCounterRef.current, loadKey, body: null, abort }
+      desiredRef.current = { id: ++jobCounterRef.current, loadKey, conditionsKey, body: null, abort }
       setData(null)
       setLoadedRange(null)
-      setLoadedRequest(null)
+      setLoaded(null)
       setError({ kind: 'invalid', message: invalid })
       void pump()
       return
@@ -406,6 +411,7 @@ export function useTimelineViewController(
     desiredRef.current = {
       id: ++jobCounterRef.current,
       loadKey,
+      conditionsKey,
       body: buildViewRequest(current, range),
       abort,
     }
@@ -586,7 +592,7 @@ export function useTimelineViewController(
       // 外したあとに、開く前の別の条件の結果が出ないよう、通常の表示の結果も捨てる
       setData(null)
       setLoadedRange(null)
-      setLoadedRequest(null)
+      setLoaded(null)
       setNotice(null)
       setEntityDraft({ value: conditions.entity, edited: false })
       setRangeHistory([])
@@ -676,7 +682,11 @@ export function useTimelineViewController(
     data: savedView ? savedView.result : data,
     loadedRange: savedView ? savedView.range : loadedRange,
     // 保存済みの結果の表示中は、保存できない（現在のデータの条件ではないため）
-    loadedRequest: savedView ? null : loadedRequest,
+    loadedRequest: savedView ? null : loaded?.request ?? null,
+    // 直近 N 時間の更新では要求本文の時刻が動くが、読み込み条件は同じ。
+    loadedConditionsKey: savedView ? null : loaded?.conditionsKey ?? null,
+    // 要求の失敗で loaded が消えても、条件を変えたことはこちらで分かる。
+    requestedConditionsKey: savedView ? null : requestedConditionsKey,
     loading: showingSaved ? false : loading,
     // 現在の条件に対する応答だけを影響範囲の時点の決定に使う。
     impactTimelineState: showingSaved ? 'ready' : !loading && settledLoad?.key === loadKey ? settledLoad.outcome : 'pending',

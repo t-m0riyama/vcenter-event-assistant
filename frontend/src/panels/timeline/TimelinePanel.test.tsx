@@ -587,30 +587,308 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(harness.calls).toHaveLength(1)
   })
 
-  it('俯瞰の印を押すと期間を絞らず、同じ時間帯で最新の行を開いてフォーカスする', async () => {
+  function markerResponse() {
+    const response = populated()
+    const [event, first, info] = response.items
+    const middle = { ...first, id: 'alert:3', timestamp_utc: '2026-03-22T00:32:00Z', title: 'CPU 高負荷: 継続', level: 'error' }
+    const last = { ...first, id: 'alert:4', timestamp_utc: '2026-03-22T00:34:00Z', title: 'CPU 高負荷: 再発', level: 'warning', count: 4 }
+    // 別種の印も同じ時間帯に置き、選んだ印の ID だけが対象になることを確かめる。
+    return { ...response, total_items: 5, items: [{ ...event, timestamp_utc: first.timestamp_utc }, first, middle, last, info] }
+  }
+
+  const markerRange = ['2026-03-22T00:20:00Z', '2026-03-22T00:40:00Z']
+    .map((time) => formatIsoInTimeZone(time, 'UTC')).join(' ～ ')
+  const overviewMarker = (name: RegExp) => within(screen.getByRole('region', { name: '時系列リストの項目の印' }))
+    .getByRole('button', { name })
+  const highlightNotice = () => screen.queryByText(/行を強調しています/)
+  const highlights = () => within(screen.getByRole('list', { name: '出来事の時系列' }))
+    .getAllByRole('listitem').filter((row) => row.classList.contains('timeline-row--highlighted'))
+
+  it('俯瞰の印は該当行だけに目印を付け、展開せずに現在の並び順の先頭へ移動する', async () => {
     setup()
     renderTimeline()
-    const response = populated()
-    const previous = response.items[1]
-    const latest = {
-      ...previous, id: 'alert:4', timestamp_utc: '2026-03-22T00:34:00Z',
-      title: 'CPU 高負荷: 継続', level: 'error',
-    }
-    await answer(0, populated({ items: [...response.items.slice(0, 2), latest, response.items[2]] }))
-
-    const overview = screen.getByRole('region', { name: '件数の俯瞰' })
-    const marker = within(overview).getByRole('button', { name: /^通知 2 件（重大 1 件・エラー 1 件）.*CPU 高負荷: 継続/ })
+    await answer(0, markerResponse())
+    const marker = overviewMarker(/^通知 6 件.*この 3 行/)
+    expect(marker.getAttribute('aria-label')).toContain(markerRange)
     expect(marker.closest('[role="application"]')).toBeNull()
-    const latestRow = await rowButton(/CPU 高負荷: 継続/)
-    const scrollIntoView = vi.spyOn(latestRow, 'scrollIntoView')
-    expect(latestRow).toHaveAttribute('aria-expanded', 'false')
+    const first = await rowButton(/CPU 高負荷: 発火/)
+    const middle = await rowButton(/CPU 高負荷: 継続/)
+    const last = await rowButton(/CPU 高負荷: 再発/)
+    const scrollIntoView = vi.spyOn(first, 'scrollIntoView')
+    const sort = screen.getByLabelText('並び順')
+    fireEvent.change(sort, { target: { value: 'asc' } })
     fireEvent.click(marker)
-    expect(latestRow).toHaveAttribute('aria-expanded', 'true')
-    expect(latestRow).toHaveFocus()
-    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'center' })
-    expect(await rowButton(/CPU 高負荷: 発火/)).toHaveAttribute('aria-expanded', 'false')
+
+    expect(highlights()).toEqual([first.closest('li'), middle.closest('li'), last.closest('li')])
+    for (const button of [first, middle, last]) {
+      expect(button).toHaveAccessibleName(/グラフの印/)
+      expect(button).toHaveAttribute('aria-expanded', 'false')
+    }
+    expect(first).toHaveFocus()
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'start' })
+    const markerRegion = screen.getByRole('region', { name: '時系列リストの項目の印' })
+    const previewRows = () => within(markerRegion.querySelector<HTMLElement>('.timeline-item-markers__preview')!)
+      .getAllByRole('listitem', { hidden: true })
+    expect(previewRows()[0]).toHaveTextContent('CPU 高負荷: 発火')
+    const rowTime = within(first).getByText(formatIsoInTimeZone('2026-03-22T00:30:00Z', 'UTC'))
+    expect(within(previewRows()[0]).getByText(rowTime.textContent!)).toBeVisible()
+    expect(highlightNotice()).toHaveTextContent(`グラフの印（通知・${markerRange}）の 3 行を強調しています（出来事 6 件）`)
+    expect(screen.getAllByText('グラフの印', { exact: true })).toHaveLength(3)
+
+    fireEvent.change(sort, { target: { value: 'desc' } })
+    expect(previewRows()[0]).toHaveTextContent('CPU 高負荷: 再発')
+    fireEvent.click(marker)
+    expect(last).toHaveFocus()
+    expect(last).toHaveAttribute('aria-expanded', 'false')
     expect(harness.calls).toHaveLength(1)
     expect(screen.queryByRole('button', { name: '絞り込み前の期間に戻す' })).not.toBeInTheDocument()
+  })
+
+  it('「前の行」「次の行」は強調した行を一覧順に巡って端で折り返し、「強調を解除」で消える', async () => {
+    setup()
+    renderTimeline()
+    await answer(0, markerResponse())
+    fireEvent.click(overviewMarker(/^通知 6 件/))
+    const first = await rowButton(/CPU 高負荷: 発火/)
+    const middle = await rowButton(/CPU 高負荷: 継続/)
+    const last = await rowButton(/CPU 高負荷: 再発/)
+    expect(last).toHaveFocus()
+    for (const [action, target] of [
+      ['次の行', middle], ['次の行', first], ['次の行', last], ['前の行', first], ['前の行', middle],
+    ] as const) {
+      const scroll = vi.spyOn(target, 'scrollIntoView')
+      fireEvent.click(screen.getByRole('button', { name: action }))
+      expect(scroll).toHaveBeenCalledWith({ block: 'start' })
+      expect(target).toHaveFocus()
+      expect(target).toHaveAttribute('aria-expanded', 'false')
+      scroll.mockRestore()
+    }
+    fireEvent.click(screen.getByRole('button', { name: '強調を解除' }))
+    expect(highlightNotice()).toBeNull()
+    expect(highlights()).toEqual([])
+    expect(screen.queryByText('グラフの印', { exact: true })).toBeNull()
+    expect(screen.getByRole('heading', { name: '時系列リスト' })).toHaveFocus()
+  })
+
+  it('並び順を切り替えた後は最後の移動先を、新たに行をフォーカスした場合はその行を起点にする', async () => {
+    setup()
+    renderTimeline()
+    await answer(0, markerResponse())
+    fireEvent.click(overviewMarker(/^通知 6 件/))
+    const oldest = await rowButton(/CPU 高負荷: 発火/)
+    const middle = await rowButton(/CPU 高負荷: 継続/)
+    const newest = await rowButton(/CPU 高負荷: 再発/)
+    const next = screen.getByRole('button', { name: '次の行' })
+    fireEvent.click(next)
+    expect(middle).toHaveFocus()
+
+    fireEvent.change(screen.getByLabelText('並び順'), { target: { value: 'asc' } })
+    act(() => next.focus())
+    fireEvent.click(next)
+    expect(newest).toHaveFocus()
+
+    act(() => oldest.focus())
+    expect(fireEvent.mouseDown(next)).toBe(false)
+    fireEvent.click(next)
+    expect(middle).toHaveFocus()
+  })
+
+  it('強調帯の status を先に用意し、帯の実測と幅変更を行のスクロール余白に反映する', async () => {
+    setup()
+    const observers = new Map<Element, () => void>()
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly resize: () => void) {}
+      observe(element: Element) { observers.set(element, this.resize) }
+      disconnect() {}
+    })
+    renderTimeline()
+    const status = screen.getByRole('status', { name: 'グラフの印の強調' })
+    expect(status).toBeEmptyDOMElement()
+    await answer(0, markerResponse())
+    const section = screen.getByRole('region', { name: '時系列リスト' })
+    const banner = status.parentElement!
+    let height = 80
+    Object.defineProperty(banner, 'offsetHeight', { get: () => height })
+    const target = await rowButton(/CPU 高負荷: 再発/)
+    const scroll = vi.spyOn(target, 'scrollIntoView').mockImplementation(() => {
+      expect(section.style.getPropertyValue('--timeline-highlight-height')).toBe('80px')
+    })
+    fireEvent.click(overviewMarker(/^通知 6 件/))
+    expect(scroll).toHaveBeenCalledWith({ block: 'start' })
+    expect(screen.getByRole('status', { name: 'グラフの印の強調' })).toBe(status)
+    expect(banner).toHaveAttribute('data-active', 'true')
+    expect(status).toHaveTextContent('3 行を強調しています')
+    height = 126
+    act(() => observers.get(banner)!())
+    expect(section.style.getPropertyValue('--timeline-highlight-height')).toBe('126px')
+
+    fireEvent.click(screen.getByRole('button', { name: '強調を解除' }))
+    expect(screen.getByRole('status', { name: 'グラフの印の強調' })).toBe(status)
+    expect(status).toBeEmptyDOMElement()
+    expect(banner).not.toHaveAttribute('data-active')
+    expect(section.style.getPropertyValue('--timeline-highlight-height')).toBe('')
+  })
+
+  it('同じ時間帯の別種の印を押すと強調を置き換え、行数と出来事の件数が等しければ件数を省く', async () => {
+    setup()
+    renderTimeline()
+    const response = markerResponse()
+    await answer(0, { ...response, items: response.items.map((item) => ({ ...item, count: 1 })) })
+    const eventMarker = overviewMarker(/^イベント 1 件.*この 1 行/)
+    const alertMarker = overviewMarker(/^通知 3 件.*この 3 行/)
+    expect(eventMarker.getAttribute('aria-label')).toContain(markerRange)
+    expect(alertMarker.getAttribute('aria-label')).toContain(markerRange)
+    fireEvent.click(eventMarker)
+    const event = await rowButton(/VmPoweredOffEvent/)
+    expect(event).toHaveFocus()
+    expect(highlights()).toEqual([event.closest('li')])
+    expect(screen.queryByRole('button', { name: '前の行' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '次の行' })).not.toBeInTheDocument()
+    fireEvent.click(alertMarker)
+    expect(highlights()).toHaveLength(3)
+    expect(highlights()).not.toContain(event.closest('li'))
+    expect(highlightNotice()).toHaveTextContent(/グラフの印（通知・.*）の 3 行を強調しています$/)
+  })
+
+  it('キーボードで強調した行へ移ったあとは、Tab で戻った「次の行」もその行を起点にする', async () => {
+    setup()
+    renderTimeline()
+    await answer(0, markerResponse())
+    fireEvent.click(overviewMarker(/^通知 6 件/))
+    const oldest = await rowButton(/CPU 高負荷: 発火/)
+    const newest = await rowButton(/CPU 高負荷: 再発/)
+    expect(newest).toHaveFocus()
+    const next = screen.getByRole('button', { name: '次の行' })
+    // 新しい順の末尾（発火）へキーボードで移り、Tab で帯のボタンへ戻ったつもりでフォーカスだけ移す
+    act(() => oldest.focus())
+    act(() => next.focus())
+    fireEvent.click(next)
+    expect(newest).toHaveFocus()
+  })
+
+  it('条件を変えた要求が失敗してから元の条件に戻しても、強調を復活させない', async () => {
+    setup()
+    window.history.replaceState(null, '', '/#/timeline?from=2026-03-22T00:00:00Z&to=2026-03-22T01:00:00Z')
+    renderTimeline()
+    await answer(0, markerResponse())
+    fireEvent.click(overviewMarker(/^通知 6 件/))
+    expect(highlights()).toHaveLength(3)
+    const original = window.location.hash
+    window.history.replaceState(null, '', original + '&min_score=40')
+    fireEvent(window, new HashChangeEvent('hashchange'))
+    await waitFor(() => expect(harness.calls).toHaveLength(2))
+    // 応答を待つ間も、前の条件の強調は残さない
+    expect(highlights()).toEqual([])
+    expect(highlightNotice()).toBeNull()
+    await act(async () => {
+      harness.calls[1].resolve(jsonResponse({ detail: '一時的なエラー' }, 500))
+    })
+    window.history.replaceState(null, '', original)
+    fireEvent(window, new HashChangeEvent('hashchange'))
+    await answer(2, markerResponse())
+    expect(harness.calls[2].body.min_score).not.toBe(40)
+    expect(highlights()).toEqual([])
+    expect(highlightNotice()).toBeNull()
+  })
+
+  it('読み込み条件が変わると、同じ ID が応答にあっても強調を解除する', async () => {
+    setup()
+    window.history.replaceState(null, '', '/#/timeline?from=2026-03-22T00:00:00Z&to=2026-03-22T01:00:00Z')
+    renderTimeline()
+    await answer(0, markerResponse())
+    fireEvent.click(overviewMarker(/^通知 6 件/))
+    expect(highlights()).toHaveLength(3)
+    const url = new URL(window.location.href)
+    window.history.replaceState(null, '', url.hash + '&min_score=40')
+    fireEvent(window, new HashChangeEvent('hashchange'))
+    await answer(1, markerResponse())
+    expect(harness.calls[1].body.min_score).toBe(40)
+    expect(highlightNotice()).toBeNull()
+    expect(highlights()).toEqual([])
+  })
+
+  it.each(['スクロール位置', '非強調行のフォーカス'] as const)(
+    '直近の期間を読み直すと残った ID だけを強調し、移動先が消えたら %s を起点にする',
+    async (position) => {
+      setup()
+      renderTimeline()
+      const original = markerResponse()
+      const [event, oldest, middleAlert, newest, info] = original.items
+      const response = { ...original, items: [
+        event, oldest, { ...info, timestamp_utc: '2026-03-22T00:31:00Z' }, middleAlert, newest,
+      ] }
+      await answer(0, response)
+      fireEvent.click(overviewMarker(/^通知 6 件/))
+      expect(highlights()).toHaveLength(3)
+      const refresh = () => fireEvent.click(screen.getByRole('button', { name: '更新' }))
+      vi.setSystemTime(new Date(Date.now() + 60_000))
+      refresh()
+      await answer(1, { ...response, items: response.items.filter(({ id }) => id !== 'alert:4') })
+      expect(harness.calls[1].body.to).not.toBe(harness.calls[0].body.to)
+      const first = await rowButton(/CPU 高負荷: 発火/)
+      const middle = await rowButton(/CPU 高負荷: 継続/)
+      expect(highlights()).toEqual([middle.closest('li'), first.closest('li')])
+      expect(highlightNotice()).toHaveTextContent(/の 2 行を強調しています$/)
+      const banner = screen.getByRole('status', { name: 'グラフの印の強調' }).parentElement!
+      vi.spyOn(banner, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 50, 200, 40))
+      const scrolling = position === 'スクロール位置'
+      vi.spyOn(middle.closest('li')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, scrolling ? 30 : 110, 200, 30))
+      vi.spyOn(first.closest('li')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, scrolling ? 110 : 30, 200, 30))
+      const next = screen.getByRole('button', { name: '次の行' })
+      const origin = scrolling ? next : await rowButton(/UserLoginSessionEvent/)
+      act(() => origin.focus())
+      fireEvent.click(next)
+      expect(first).toHaveFocus()
+
+      refresh()
+      await answer(2, response)
+      expect(highlights()).toEqual([middle.closest('li'), first.closest('li')])
+      expect(await rowButton(/CPU 高負荷: 再発/)).not.toHaveAccessibleName(/グラフの印/)
+    },
+  )
+
+  it('一時的な読み込み失敗では強調の除外を保留し、再読み込みの応答から残った ID を選ぶ', async () => {
+    setup()
+    renderTimeline()
+    const response = markerResponse()
+    await answer(0, response)
+    fireEvent.click(overviewMarker(/^通知 6 件/))
+    const status = screen.getByRole('status', { name: 'グラフの印の強調' })
+    expect(highlights()).toHaveLength(3)
+
+    fireEvent.click(screen.getByRole('button', { name: '更新' }))
+    await waitFor(() => expect(harness.calls).toHaveLength(2))
+    await act(async () => {
+      harness.calls[1].resolve(jsonResponse({ detail: '一時的なエラー' }, 500))
+    })
+    expect(screen.queryByRole('list', { name: '出来事の時系列' })).not.toBeInTheDocument()
+    expect(screen.getByRole('status', { name: 'グラフの印の強調' })).toBe(status)
+    expect(status).toBeEmptyDOMElement()
+    fireEvent.click(screen.getByRole('button', { name: '再読み込み' }))
+    await answer(2, { ...response, items: response.items.filter(({ id }) => id !== 'alert:4') })
+    expect(highlights().map((row) => row.getAttribute('data-item-id'))).toEqual(['alert:3', 'alert:2'])
+    expect(status).toHaveTextContent('2 行を強調しています')
+
+    fireEvent.click(screen.getByRole('button', { name: '更新' }))
+    await answer(3, response)
+    expect(highlights().map((row) => row.getAttribute('data-item-id'))).toEqual(['alert:3', 'alert:2'])
+  })
+
+  it('新しい応答に強調中の ID が一つもなければ帯を消し、次の応答で ID が戻っても復活させない', async () => {
+    setup()
+    renderTimeline()
+    const response = markerResponse()
+    await answer(0, response)
+    fireEvent.click(overviewMarker(/^通知 6 件/))
+    expect(highlights()).toHaveLength(3)
+    fireEvent.click(screen.getByRole('button', { name: '更新' }))
+    await answer(1, { ...response, items: response.items.filter(({ kind }) => kind !== 'alert') })
+    expect(highlightNotice()).toBeNull()
+    expect(screen.queryByRole('button', { name: '強調を解除' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '更新' }))
+    await answer(2, response)
+    expect(highlightNotice()).toBeNull()
+    expect(highlights()).toEqual([])
   })
 
   it('対象名だけで絞ったときは影響範囲の欄も要求も出さない', async () => {
@@ -2584,6 +2862,28 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       fireEvent.click(await screen.findByRole('button', { name: '結果つきメモ' }))
       return view
     }
+
+    it('保存済みの結果を開くときも現在のデータへ戻るときも、同じ ID の強調を引き継がない', async () => {
+      setup({ snapshots: [listItem()] })
+      const response = markerResponse()
+      harness.extra.set(`/api/incident-timeline/snapshots/manual/${SNAPSHOT_ID}`, () => jsonResponse(detailOf({ result: response })))
+      renderTimeline()
+      await answer(0, response)
+      fireEvent.click(overviewMarker(/^通知 6 件/))
+      expect(highlights()).toHaveLength(3)
+      fireEvent.click(screen.getByRole('button', { name: /スナップショット/ }))
+      fireEvent.click(await screen.findByRole('button', { name: '結果つきメモ' }))
+      await screen.findByRole('note', { name: '保存時点の内容' })
+      expect(highlightNotice()).toBeNull()
+      expect(highlights()).toEqual([])
+
+      fireEvent.click(overviewMarker(/^通知 6 件/))
+      expect(highlights()).toHaveLength(3)
+      fireEvent.click(screen.getByRole('button', { name: '現在のデータで再集計' }))
+      await answer(1, response)
+      expect(highlightNotice()).toBeNull()
+      expect(highlights()).toEqual([])
+    })
 
     it('アラームを選択中に保存済みの結果を開くと、期間全体の保存された手掛かりを表示する', async () => {
       const clues = vi.fn(() => jsonResponse(ALARM_CLUES))
