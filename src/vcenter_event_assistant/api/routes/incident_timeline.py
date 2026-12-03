@@ -36,6 +36,8 @@ from vcenter_event_assistant.api.schemas.chat import (
     IncidentTimelineManualSnapshotListResponse,
 )
 from vcenter_event_assistant.api.schemas.incident_timeline_view import (
+    IncidentTimelineAlarmClues,
+    IncidentTimelineAlarmCluesRequest,
     IncidentTimelineSavedViewRequest,
     IncidentTimelineViewRequest,
     IncidentTimelineViewResponse,
@@ -50,6 +52,7 @@ from vcenter_event_assistant.services.incident_timeline_export import (
     generate_investigation_export,
 )
 from vcenter_event_assistant.services.incident_timeline_view import (
+    build_alarm_clues,
     build_incident_timeline_view,
     timeline_aggregation_slot,
 )
@@ -178,6 +181,16 @@ async def post_incident_timeline_view(
     return await build_incident_timeline_view(
         session, body, owner_key=principal_owner_key(principal)
     )
+
+
+@router.post("/alarm-clues", dependencies=[RequireViewer], response_model=IncidentTimelineAlarmClues)
+async def post_incident_timeline_alarm_clues(
+    body: IncidentTimelineAlarmCluesRequest,
+    session: AsyncSession = Depends(get_session),
+    principal: Principal = Depends(get_current_principal),
+) -> IncidentTimelineAlarmClues:
+    """アラーム区間の発生の前後（1 時間前〜30 分後）と対象に絞った、調査の手掛かり。"""
+    return await build_alarm_clues(session, body, owner_key=principal_owner_key(principal))
 
 
 def _export_time_zone(time_zone: str) -> ZoneInfo:

@@ -11,8 +11,8 @@
 | PR | 内容 | 状態 |
 |---|---|---|
 | A | 本書、アラーム区間の取得の持ち上げ、俯瞰グラフのアラームの帯、利用者ガイド | マージ済み [PR #456](https://github.com/t-m0riyama/vcenter-event-assistant/pull/456) |
-| B | 時系列リストの目立つ項目の印、利用者ガイド | レビュー中 [PR #458](https://github.com/t-m0riyama/vcenter-event-assistant/pull/458) |
-| C1 | 手掛かり専用の API（`POST /api/incident-timeline/alarm-clues`）、テスト | 未着手 |
+| B | 時系列リストの目立つ項目の印、利用者ガイド | マージ済み [PR #458](https://github.com/t-m0riyama/vcenter-event-assistant/pull/458) |
+| C1 | 手掛かり専用の API（`POST /api/incident-timeline/alarm-clues`）、テスト | レビュー中 [PR #459](https://github.com/t-m0riyama/vcenter-event-assistant/pull/459) |
 | C2 | 手掛かりの対象アラームの選択（画面）、利用者ガイド・画面写真 | 未着手 |
 
 各 PR は単独でマージでき、テストが通る状態にする。A → B → C1 → C2 の順に進める。B と C2 の実装は Codex（GPT-6.x Sol）に任せてよい。C1 はサービスの切り出しを含むので Claude が実装する。計画と各 PR の実装後のレビューは、Claude Opus のサブエージェントで行う。
@@ -195,6 +195,8 @@ recharts の 2 つ目のグラフにはせず、**俯瞰グラフの描画域に
 - 結果は鍵ごとに覚えておき、同じアラームに戻ったときは要求しない。
 - 本体の読み込み中は要求しない。503 のときは再試行せず、「混み合っています」と再読み込みのボタンを出す。
 - 選んだアラームが 1 ページ目から消えたとき、本体の条件が変わったときは「期間全体」に戻す。
+- 要求に送るのは `alarm_interval_id` と、`loadedRequest` の `min_score`・`sources`・`metric_threshold_cpu_pct`・`metric_threshold_memory_pct` の 4 項目だけにする。要求は未知の項目を 422 にするので、`loadedRequest` を展開して送ると `metric_threshold_disk_pct` などで落ちる（PR C1 のレビューで判明）。
+- 発生から 30 分たっていないアラームは、窓の終わりが「いま」で決まるので、結果が時間とともに変わる。応答の `to_utc` が `anchor_utc + 30 分` より前の結果は覚えておかない（同じアラームに戻ったら取り直す）。
 
 ### 表示
 

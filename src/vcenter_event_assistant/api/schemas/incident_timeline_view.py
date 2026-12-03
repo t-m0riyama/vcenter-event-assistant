@@ -392,3 +392,43 @@ class IncidentTimelineViewResponse(BaseModel):
             "実際の件数は分からない。省いていなければ空の配列。"
         ),
     )
+
+
+class IncidentTimelineAlarmCluesRequest(BaseModel):
+    """アラーム区間を基準にした手掛かりの要求。窓と対象はサーバーがアラーム区間から決める。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    alarm_interval_id: uuid.UUID
+    min_score: int = Field(default=1, ge=0, le=100)
+    sources: list[TimelineSource] = Field(default_factory=_default_sources, min_length=1)
+    metric_threshold_cpu_pct: float = Field(default=80.0, ge=0, le=100)
+    metric_threshold_memory_pct: float = Field(default=85.0, ge=0, le=100)
+
+    @field_validator("sources")
+    @classmethod
+    def _dedupe_sources(cls, value: list[TimelineSource]) -> list[TimelineSource]:
+        return list(dict.fromkeys(value))
+
+
+class IncidentTimelineAlarmClues(BaseModel):
+    """アラーム区間の発生の前後（窓）に絞った手掛かり。平常との比較・障害パターン・ログの型は含めない。"""
+
+    alarm_interval_id: uuid.UUID
+    vcenter_id: uuid.UUID
+    alarm_name: str
+    entity_moid: str
+    entity_name: str
+    entity_type: str
+    from_utc: datetime = Field(description="窓の始まり（発生の 1 時間前）")
+    to_utc: datetime = Field(description="窓の終わり（発生の 30 分後。いまより後なら、いま）")
+    anchor_utc: datetime = Field(description="アラームの発生時刻")
+    first_signal: IncidentTimelineViewItem | None = None
+    new_event_types: list[IncidentTimelineNewEventType] = Field(default_factory=list)
+    config_changes: list[IncidentTimelineConfigChange] | None = Field(
+        default=None, description="窓の始まりから発生までの構成変更。イベントを種別に含めないときは None"
+    )
+    config_changes_total: int = 0
+    config_change_counts: dict[str, int] = Field(default_factory=dict)
+    config_changes_truncated: bool = False
+    omitted_sources: list[IncidentTimelineOmittedSource] = Field(default_factory=list)
