@@ -38,3 +38,9 @@ export type AlarmHistoryPage = z.infer<typeof alarmHistoryPageSchema>
 export type AlarmSeverity = z.infer<typeof severitySchema>
 
 export const parseAlarmHistoryPage = (value: unknown): AlarmHistoryPage => alarmHistoryPageSchema.parse(value)
+
+/**
+ * 解消の時刻の幅（最後に確認した時刻 〜 消えたと分かった時刻）を 1 つの時刻として扱う上限。
+ * 取得の間隔（120 秒）の 2 倍。これを超える幅は「この間に解消」として扱う。
+ */
+export const ALARM_NARROW_CLEAR_WINDOW_MS = 2 * 120_000

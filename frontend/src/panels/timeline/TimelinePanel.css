@@ -378,11 +378,23 @@
 
 .timeline-alarm-lane__segment {
   --lane-color: var(--color-gray-500);
+  /* 期間の外へ続く端の切り欠き。細い区間では幅の 3 割までに抑え、形が裏返らないようにする */
+  --lane-notch: min(4px, 30%);
   position: absolute;
   top: 0;
   bottom: 0;
+  /* バケットが細い（狭い画面・長い期間）ときも、区間が消えないようにする */
+  min-width: 4px;
+  padding: 0;
+  border: 0;
   background: var(--lane-color);
   border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.timeline-alarm-lane__segment:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
 }
 
 /* 原色を避ける。重大はバッジと同じ彩度を落とした赤、警告は彩度を落とした黄を使う */
@@ -407,17 +419,24 @@
 .timeline-alarm-lane__segment--clipped-start {
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
-  clip-path: polygon(4px 0, 100% 0, 100% 100%, 4px 100%, 0 50%);
+  clip-path: polygon(var(--lane-notch) 0, 100% 0, 100% 100%, var(--lane-notch) 100%, 0 50%);
 }
 
 .timeline-alarm-lane__segment--clipped-end {
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
-  clip-path: polygon(0 0, calc(100% - 4px) 0, 100% 50%, calc(100% - 4px) 100%, 0 100%);
+  clip-path: polygon(0 0, calc(100% - var(--lane-notch)) 0, 100% 50%, calc(100% - var(--lane-notch)) 100%, 0 100%);
 }
 
 .timeline-alarm-lane__segment--clipped-start.timeline-alarm-lane__segment--clipped-end {
-  clip-path: polygon(4px 0, calc(100% - 4px) 0, 100% 50%, calc(100% - 4px) 100%, 4px 100%, 0 50%);
+  clip-path: polygon(var(--lane-notch) 0, calc(100% - var(--lane-notch)) 0, 100% 50%, calc(100% - var(--lane-notch)) 100%, var(--lane-notch) 100%, 0 50%);
+}
+
+.timeline-alarm-lanes__detail {
+  min-height: 1.5em;
+  margin: var(--spacing-1) 0 0 var(--timeline-plot-left, 0);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-caption1);
 }
 
 .timeline-alarm-lanes__more {

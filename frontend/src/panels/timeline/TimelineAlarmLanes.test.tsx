@@ -36,7 +36,7 @@ const renderLanes = (props: Partial<Parameters<typeof TimelineAlarmLanes>[0]> = 
 
 it('places each segment on the buckets it covers', () => {
   renderLanes()
-  const segment = screen.getByRole('img', { name: /Alarm a（esx-01）/ })
+  const segment = screen.getByRole('button', { name: /Alarm a（esx-01）/ })
   // 01:12〜01:32 は 2〜4 本目（添字 1〜3）
   expect(segment.style.left).toBe(`${(1 / 6) * 100}%`)
   expect(segment.style.width).toBe('50%')
@@ -50,11 +50,11 @@ it('shows the severity change, hatches the unknown end, and marks intervals befo
     ],
     totalCount: 2,
   })
-  expect(screen.getByRole('img', { name: /Alarm a（esx-01）、重大（最後は警告）/ })).toBeInTheDocument()
-  const confirmed = screen.getByRole('img', { name: /Alarm b.*状態不明（最終確認 .*）、表示の期間より前から/ })
+  expect(screen.getByRole('button', { name: /Alarm a（esx-01）、重大（最後は警告）/ })).toBeInTheDocument()
+  const confirmed = screen.getByRole('button', { name: /Alarm b.*状態不明（最終確認 .*）、表示の期間より前から/ })
   expect(confirmed).toHaveClass('timeline-alarm-lane__segment--clipped-start')
   expect(confirmed).not.toHaveClass('timeline-alarm-lane__segment--uncertain')
-  const hatch = screen.getByRole('img', { name: /Alarm b.*斜線は終わりが分からない間/ })
+  const hatch = screen.getByRole('button', { name: /Alarm b.*斜線は終わりが分からない間/ })
   expect(hatch).toHaveClass('timeline-alarm-lane__segment--uncertain', 'timeline-alarm-lane__segment--clipped-end')
 })
 
@@ -69,8 +69,8 @@ it(`shows at most ${ALARM_LANE_LIMIT} lanes and counts the rest from the totals`
 })
 
 it('adds the notes and hides itself when nothing falls in the range', () => {
-  const { rerender } = renderLanes({ notes: ['アラームは対象名では絞っていません。'] })
-  expect(screen.getByText('アラームは対象名では絞っていません。')).toBeInTheDocument()
+  const { rerender } = renderLanes({ notes: ['アラームは対象では絞っていません（vCenter と moid の指定が必要です）。'] })
+  expect(screen.getByText('アラームは対象では絞っていません（vCenter と moid の指定が必要です）。')).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: /ほか/ })).not.toBeInTheDocument()
   rerender(
     <TimelineAlarmLanes
@@ -84,4 +84,19 @@ it('adds the notes and hides itself when nothing falls in the range', () => {
     />,
   )
   expect(screen.queryByRole('region', { name: '期間中のアラームの帯' })).not.toBeInTheDocument()
+})
+
+it('shows the description below the lanes for keyboard and touch users', () => {
+  renderLanes()
+  const segment = screen.getByRole('button', { name: /Alarm a（esx-01）/ })
+  fireEvent.focus(segment)
+  expect(screen.getByText(/^Alarm a（esx-01）、重大、発生/, { selector: '.timeline-alarm-lanes__detail' })).toBeInTheDocument()
+  fireEvent.blur(segment)
+  expect(document.querySelector('.timeline-alarm-lanes__detail')).toHaveTextContent('')
+})
+
+it('does not count intervals outside the range as the rest', () => {
+  const outside = interval('old', { triggered_at: '2025-12-31T20:00:00Z', last_seen_at: '2025-12-31T21:00:00Z', ended_at: '2025-12-31T21:01:00Z' })
+  renderLanes({ intervals: [interval('a'), outside], totalCount: 2 })
+  expect(screen.queryByRole('button', { name: /ほか/ })).not.toBeInTheDocument()
 })

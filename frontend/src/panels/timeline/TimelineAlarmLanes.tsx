@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import type { AlarmInterval } from '../../api/schemas/alarmHistory'
 import type { TimelineOverviewBucket } from '../../api/schemas'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
@@ -63,6 +64,8 @@ const entityTitle = (item: AlarmInterval) => item.entity_name || item.entity_moi
  * （左右の余白は、呼び出し元が CSS 変数 `--timeline-plot-left`・`--timeline-plot-right` で渡す）。
  */
 export function TimelineAlarmLanes({ intervals, totalCount, buckets, bucketSeconds, toUtc, timeZone, notes = [], onShowAll }: Props) {
+  // 触れた・フォーカスした・押した区間の説明。title はキーボードやタッチでは見られないので、帯の下に出す
+  const [detail, setDetail] = useState<string | null>(null)
   if (buckets.length === 0 || intervals.length === 0) return null
   const grid = { firstBucketStartUtc: buckets[0].bucket_start_utc, bucketSeconds, bucketCount: buckets.length, toUtc }
   const lanes = intervals
@@ -70,7 +73,9 @@ export function TimelineAlarmLanes({ intervals, totalCount, buckets, bucketSecon
     .filter((lane) => lane.segments.length > 0)
   if (lanes.length === 0) return null
   const shown = lanes.slice(0, ALARM_LANE_LIMIT)
-  const rest = Math.max(0, totalCount, intervals.length) - shown.length
+  // 1 ページ目のうち、表示の期間にかからずに落とした区間は「ほか」に数えない
+  const dropped = intervals.length - lanes.length
+  const rest = Math.max(0, Math.max(totalCount, intervals.length) - dropped - shown.length)
   const pct = (n: number) => `${(n / buckets.length) * 100}%`
   return (
     <section className="timeline-alarm-lanes" aria-label="期間中のアラームの帯">
@@ -80,7 +85,7 @@ export function TimelineAlarmLanes({ intervals, totalCount, buckets, bucketSecon
           <span key={note} className="timeline-alarm-lanes__note">{note}</span>
         ))}
       </p>
-      <ul className="timeline-alarm-lanes__list">
+      <ul className="timeline-alarm-lanes__list" onMouseLeave={() => setDetail(null)}>
         {shown.map(({ item, segments }) => {
           const title = `${alarmTitle(item)} — ${entityTitle(item)}`
           return (
@@ -97,13 +102,17 @@ export function TimelineAlarmLanes({ intervals, totalCount, buckets, bucketSecon
                     segment.clippedEnd && 'timeline-alarm-lane__segment--clipped-end',
                   ].filter(Boolean).join(' ')
                   return (
-                    <span
+                    <button
                       key={`${segment.kind}-${segment.start}`}
+                      type="button"
                       className={classes}
-                      role="img"
                       aria-label={text}
                       title={text}
                       style={{ left: pct(segment.start), width: pct(segment.end - segment.start + 1) }}
+                      onMouseEnter={() => setDetail(text)}
+                      onFocus={() => setDetail(text)}
+                      onBlur={() => setDetail(null)}
+                      onClick={() => setDetail(text)}
                     />
                   )
                 })}
@@ -112,6 +121,7 @@ export function TimelineAlarmLanes({ intervals, totalCount, buckets, bucketSecon
           )
         })}
       </ul>
+      <p className="timeline-alarm-lanes__detail" aria-live="polite">{detail ?? ''}</p>
       {rest > 0 && (
         <button type="button" className="btn btn--gray timeline-alarm-lanes__more" onClick={onShowAll}>
           ほか {rest} 件（期間中のアラームの表で見る）

@@ -1,4 +1,4 @@
-import type { AlarmInterval } from '../../api/schemas/alarmHistory'
+import { ALARM_NARROW_CLEAR_WINDOW_MS, type AlarmInterval } from '../../api/schemas/alarmHistory'
 import { parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
 
 /** 帯の 1 区切り。添字は俯瞰グラフのバケットの位置（`start`・`end` とも含む）。 */
@@ -31,6 +31,13 @@ function spansOf(interval: AlarmInterval, rangeEnd: number): Span[] {
   const ended = interval.ended_at ? parseApiUtcInstantMs(interval.ended_at) : null
   switch (interval.state) {
     case 'cleared':
+      // 収集が止まっていた後に解消を見つけたときは、表と同じく、最後の確認から解消までを分からない間にする
+      if (ended !== null && ended - lastSeen > ALARM_NARROW_CLEAR_WINDOW_MS) {
+        return [
+          { from: triggered, to: lastSeen, kind: 'solid', continues: false },
+          { from: lastSeen, to: ended, kind: 'uncertain', continues: false },
+        ]
+      }
       return [{ from: triggered, to: ended ?? lastSeen, kind: 'solid', continues: false }]
     case 'open':
       return [{ from: triggered, to: rangeEnd, kind: 'solid', continues: true }]
@@ -58,14 +65,17 @@ export function alarmLaneSegments(interval: AlarmInterval, grid: AlarmLaneGrid):
   const rangeEnd = parseApiUtcInstantMs(grid.toUtc)
   const bucketMs = grid.bucketSeconds * 1000
   const last = bucketCount - 1
-  const indexOf = (t: number) => Math.min(last, Math.max(0, Math.floor((t - rangeStart) / bucketMs)))
+  const clamp = (i: number) => Math.min(last, Math.max(0, i))
+  const indexOf = (t: number) => clamp(Math.floor((t - rangeStart) / bucketMs))
+  // 終わりの時刻はそのバケットに含まない（ちょうど境目で終わった区間を 1 本分長く描かない）
+  const endIndexOf = (t: number) => clamp(Math.ceil((t - rangeStart) / bucketMs) - 1)
   const out: AlarmLaneSegment[] = []
   for (const span of spansOf(interval, rangeEnd)) {
     if (span.to < span.from || span.to < rangeStart || span.from >= rangeEnd) continue
     const clippedStart = span.from < rangeStart
     const clippedEnd = span.continues || span.to > rangeEnd
     let start = clippedStart ? 0 : indexOf(span.from)
-    const end = span.to >= rangeEnd ? last : indexOf(span.to)
+    const end = span.to >= rangeEnd ? last : Math.max(start, endIndexOf(span.to))
     const prev = out[out.length - 1]
     // 塗りと斜線が同じバケットにかかるときは、そのバケットを塗りの側に残す
     if (prev && start <= prev.end) start = prev.end + 1

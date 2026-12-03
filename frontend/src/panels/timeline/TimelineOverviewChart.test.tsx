@@ -43,6 +43,26 @@ const buckets = [
 ]
 
 describe('TimelineOverviewChart', () => {
+  it('帯の位置合わせに、左の軸の幅と、右の軸があるときだけその幅を足した右の余白を渡す', () => {
+    const props = {
+      bucketSeconds: 1200,
+      toUtc: '2026-03-22T00:40:00.000Z',
+      anchorUtc: null,
+      timeZone: 'UTC',
+      onSelectRange: vi.fn(),
+      lanes: <p>lanes</p>,
+    }
+    const { rerender } = render(<ThemeProvider><TimelineOverviewChart buckets={buckets} {...props} /></ThemeProvider>)
+    const wrap = () => screen.getByText('lanes').parentElement as HTMLElement
+    expect(wrap().style.getPropertyValue('--timeline-plot-left')).toBe('32px')
+    expect(wrap().style.getPropertyValue('--timeline-plot-right')).toBe('8px')
+    rerender(<ThemeProvider><TimelineOverviewChart buckets={buckets.map((b) => ({ ...b, log_error: 3 }))} {...props} /></ThemeProvider>)
+    expect(wrap().style.getPropertyValue('--timeline-plot-right')).toBe('48px')
+    // 帯は押す・ドラッグする操作の外（キーボードで期間を絞る領域の外）に置く
+    expect(screen.getByRole('application', { name: '件数の俯瞰グラフ' }).contains(wrap())).toBe(false)
+  })
+
+
   it('メトリクス超過帯のツールチップは上寄せ設定とクラスを持つ', async () => {
     tooltipCalls.length = 0
     render(

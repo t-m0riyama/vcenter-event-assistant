@@ -330,8 +330,8 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     await answer(0)
     const lanes = within(await screen.findByRole('region', { name: '期間中のアラームの帯' }))
     expect(lanes.getByText('VM CPU usage — vm-a')).toBeInTheDocument()
-    expect(lanes.getByRole('img', { name: /VM CPU usage（vm-a）、重大、発生 .*、解消/ })).toHaveClass('timeline-alarm-lane__segment--red')
-    expect(lanes.getByRole('img', { name: /VM memory usage（vm-a）、警告、発生 .*、発生中/ })).toHaveClass('timeline-alarm-lane__segment--clipped-end')
+    expect(lanes.getByRole('button', { name: /VM CPU usage（vm-a）、重大、発生 .*、解消/ })).toHaveClass('timeline-alarm-lane__segment--red')
+    expect(lanes.getByRole('button', { name: /VM memory usage（vm-a）、警告、発生 .*、発生中/ })).toHaveClass('timeline-alarm-lane__segment--clipped-end')
     expect(history).toHaveBeenCalledTimes(1)
     const details = document.getElementById('timeline-alarm-history') as HTMLDetailsElement
     expect(details.open).toBe(false)

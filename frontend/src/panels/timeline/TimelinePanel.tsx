@@ -210,9 +210,12 @@ export function TimelinePanel({
     alarmRefreshRevision,
   )
   const alarmLaneNotes: string[] = []
-  // アラームは moid でしか絞れない。対象名の文字列だけで絞っているときは、vCenter の範囲のアラームが並ぶ
-  if (alarmScope.entityMoid === null && (c.savedView ? c.conditions.entity.trim() : c.loadedRequest?.entity)) {
-    alarmLaneNotes.push('アラームは対象名では絞っていません。')
+  // アラームは vCenter と moid の組でしか絞れない。対象名だけ（または vCenter なしの moid）で絞っているときは、
+  // 対象で絞られていないアラームが並ぶ
+  const alarmEntityName = alarmFromRequest ? c.loadedRequest?.entity : c.conditions.entity.trim()
+  const alarmFilteredByMoid = Boolean(alarmScope.vcenterId && alarmScope.entityMoid)
+  if (!alarmFilteredByMoid && (alarmEntityName || alarmScope.entityMoid)) {
+    alarmLaneNotes.push('アラームは対象では絞っていません（vCenter と moid の指定が必要です）。')
   }
   if (c.savedView) alarmLaneNotes.push('保存時点ではなく、現在の記録から取得しています。')
   const impactPeriod = c.impactTimelineState === 'ready' || c.impactTimelineState === 'unprocessable' ? {

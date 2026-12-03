@@ -7,4 +7,9 @@ export async function shots(page, { base, save }) {
   await overview.evaluate((element) => element.scrollIntoView({ block: 'center' }))
   await page.waitForTimeout(800)
   await save('overview-lanes', overview)
+  // 区間にフォーカスすると、帯の下に説明が出る（キーボードとタッチの利用者向け）
+  const lanes = overview.getByRole('region', { name: '期間中のアラームの帯' })
+  await lanes.getByRole('button').nth(1).focus()
+  await page.waitForTimeout(300)
+  await save('lanes-focused', lanes)
 }

@@ -86,4 +86,18 @@ describe('alarmLaneSegments', () => {
     expect(alarmLaneSegments(before, grid)).toEqual([])
     expect(alarmLaneSegments(interval(), { ...grid, bucketCount: 0 })).toEqual([])
   })
+  it('does not paint the bucket that starts exactly at the end time', () => {
+    const exact = interval({ last_seen_at: '2026-01-01T01:29:00Z', ended_at: '2026-01-01T01:30:00Z' })
+    expect(alarmLaneSegments(exact, grid)).toEqual([
+      { start: 1, end: 2, kind: 'solid', clippedStart: false, clippedEnd: false },
+    ])
+  })
+
+  it('hatches a cleared interval whose end was found long after the last confirmation, like the table', () => {
+    const late = interval({ last_seen_at: '2026-01-01T01:15:00Z', ended_at: '2026-01-01T01:45:00Z' })
+    expect(alarmLaneSegments(late, grid)).toEqual([
+      { start: 1, end: 1, kind: 'solid', clippedStart: false, clippedEnd: false },
+      { start: 2, end: 4, kind: 'uncertain', clippedStart: false, clippedEnd: false },
+    ])
+  })
 })

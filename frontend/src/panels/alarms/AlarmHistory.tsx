@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { apiGet } from '../../api'
-import { parseAlarmHistoryPage, type AlarmHistoryPage, type AlarmInterval } from '../../api/schemas/alarmHistory'
+import { ALARM_NARROW_CLEAR_WINDOW_MS, parseAlarmHistoryPage, type AlarmHistoryPage, type AlarmInterval } from '../../api/schemas/alarmHistory'
 import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
 import { useTimeZone } from '../../datetime/useTimeZone'
 import { timelineEntryHash } from '../../routing/timelineHash'
@@ -9,8 +9,6 @@ import { useAlarmIntervals, type AlarmIntervalsState } from './useAlarmIntervals
 
 type Interval = AlarmInterval
 
-/** 取得の間隔（120 秒）の 2 倍。これ以下なら、解消の時刻の幅は 1 つの時刻として出す。 */
-const NARROW_CLEAR_WINDOW_MS = 2 * 120_000
 const severityLabel = { red: '重大', yellow: '警告' } as const
 
 function ClearedCell({ item }: { item: Interval }) {
@@ -18,7 +16,7 @@ function ClearedCell({ item }: { item: Interval }) {
   if (item.state !== 'cleared' || !item.ended_at) return <>—</>
   const ended = formatIsoInTimeZone(item.ended_at, timeZone)
   const gap = parseApiUtcInstantMs(item.ended_at) - parseApiUtcInstantMs(item.last_seen_at)
-  if (gap <= NARROW_CLEAR_WINDOW_MS) return <>{ended}</>
+  if (gap <= ALARM_NARROW_CLEAR_WINDOW_MS) return <>{ended}</>
   return <>{formatIsoInTimeZone(item.last_seen_at, timeZone)} 〜 {ended} の間</>
 }
 

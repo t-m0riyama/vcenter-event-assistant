@@ -28,8 +28,8 @@ export type AlarmIntervalsState = {
   error: boolean
   loading: boolean
   /**
-   * グラフの帯に使う 1 ページ目。読み直しの間は前の結果を返し続け、帯がちらつかないようにする。
-   * 要求しない状態（期間の誤りなど）や取得の失敗では null にする。
+   * グラフの帯に使う 1 ページ目。同じ範囲の読み直し（自動更新や「更新」）の間は前の結果を返し続け、
+   * 帯がちらつかないようにする。範囲が変わったとき・要求しない状態・取得の失敗では null にする。
    */
   lastData: AlarmHistoryPage | null
 }
@@ -38,10 +38,12 @@ export type AlarmIntervalsState = {
 export function useAlarmIntervals(scope: AlarmIntervalsScope, refreshRevision = 0): AlarmIntervalsState {
   const path = alarmHistoryPath(scope)
   const { data, error, loading } = useAlarmRequest(path, parseAlarmHistoryPage, refreshRevision)
-  const [last, setLast] = useState<AlarmHistoryPage | null>(null)
-  // 描画中に前の結果を覚え直す（effect を挟むと、取得の直後に 1 回だけ古い帯が出る）
-  if (data && data !== last) setLast(data)
+  // 前の結果は、同じ範囲（期間・vCenter・対象）のときだけ使い回す。範囲が変わったら、
+  // 新しいグラフに前の範囲の帯を重ねないよう、届くまで出さない
+  const scopeKey = alarmHistoryPath({ ...scope, loading: false })
+  const [last, setLast] = useState<{ key: string | null; data: AlarmHistoryPage } | null>(null)
+  if (data && path !== null && last?.data !== data) setLast({ key: path, data })
   const keepLast = scope.loading || (path !== null && loading)
-  const lastData = data ?? (keepLast && !error ? last : null)
+  const lastData = data ?? (keepLast && !error && last !== null && last.key === scopeKey ? last.data : null)
   return { path, data, error, loading, lastData }
 }
