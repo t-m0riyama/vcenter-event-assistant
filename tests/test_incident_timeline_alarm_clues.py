@@ -13,11 +13,11 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from httpx import AsyncClient
 
-from vcenter_event_assistant.db.models import EventRecord, VCenter, VCenterAlarmInterval
+from vcenter_event_assistant.db.models import EventRecord, LogRecord, MetricSample, VCenter, VCenterAlarmInterval
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services import incident_timeline_view as view_module
 from vcenter_event_assistant.services.chat.aggregation_limiter import aggregation_slot
-from vcenter_event_assistant.services.incident_timeline_view import alarm_clues_window
+from vcenter_event_assistant.services.incident_timeline_view import ALARM_CLUES_LIMIT_MESSAGE, alarm_clues_window
 from vcenter_event_assistant.settings_binding import require_settings
 
 URL = "/api/incident-timeline/alarm-clues"
@@ -52,12 +52,32 @@ async def _interval(vid: uuid.UUID, *, moid: str = "host-1", triggered: datetime
     return row_id
 
 
-async def _event(vid: uuid.UUID, minutes: float, event_type: str, *, moid: str = "host-1", score: int = 70) -> None:
+async def _event(
+    vid: uuid.UUID, minutes: float, event_type: str, *, moid: str | None = "host-1", score: int = 70,
+    entity_name: str | None = None,
+) -> None:
     async with session_scope() as session:
         session.add(EventRecord(
             vcenter_id=vid, occurred_at=_at(minutes), event_type=event_type, message=f"{event_type} message",
-            entity_name="esx-01" if moid == "host-1" else moid, entity_type="HostSystem", entity_moid=moid,
-            notable_score=score, vmware_key=next(_keys),
+            entity_name=entity_name or ("esx-01" if moid == "host-1" else moid), entity_type="HostSystem",
+            entity_moid=moid, notable_score=score, vmware_key=next(_keys),
+        ))
+
+
+async def _log(vid: uuid.UUID, minutes: float, message: str, *, host: str = "esx-01") -> None:
+    async with session_scope() as session:
+        session.add(LogRecord(
+            vcenter_id=vid, collector_id="test.logs", source_id="src-1", host=host, log_kind="vmkernel",
+            file_generation="g1", byte_offset=next(_keys), occurred_at=None,
+            collected_at=_at(minutes), effective_at=_at(minutes), severity="critical", message=message,
+        ))
+
+
+async def _cpu(vid: uuid.UUID, minutes: float, value: float) -> None:
+    async with session_scope() as session:
+        session.add(MetricSample(
+            vcenter_id=vid, sampled_at=_at(minutes), entity_type="HostSystem", entity_moid="host-1",
+            entity_name="esx-01", metric_key="host.cpu.usage_pct", value=value,
         ))
 
 
@@ -137,10 +157,46 @@ async def test_first_signal_is_limited_to_the_alarm_target_and_window(client: As
     await _event(vid, 40, "AfterWindow")  # 窓の後
     data = await _post(client, interval_id)
     signal = data["first_signal"]
-    assert signal["title"].startswith("TheSignal") or "TheSignal" in signal["title"]
+    assert "TheSignal" in signal["title"]
     assert signal["ref"]["entity_moid"] == "host-1"
     # 本文は後から引いて入れる
     assert signal["detail"] == "TheSignal message"
+
+
+@pytest.mark.asyncio
+async def test_logs_and_events_without_moid_are_matched_by_the_target_name(client: AsyncClient) -> None:
+    vid = await _vcenter()
+    interval_id = await _interval(vid)
+    await _log(vid, -40, "vmkernel: lost access to volume")
+    await _log(vid, -50, "other host", host="esx-02")  # 別のホストのログ
+    data = await _post(client, interval_id)
+    assert data["first_signal"]["kind"] == "log"
+    assert data["first_signal"]["detail"] == "vmkernel: lost access to volume"
+
+    # moid の無いイベントも、対象名の完全一致で拾う
+    no_moid_vid = await _vcenter("vc-3")
+    no_moid_interval = await _interval(no_moid_vid)
+    await _event(no_moid_vid, -30, "NoMoid", moid=None, entity_name="esx-01")
+    await _event(no_moid_vid, -35, "NoMoidOtherName", moid=None, entity_name="esx-01-old")
+    assert "NoMoid" in (await _post(client, no_moid_interval))["first_signal"]["title"]
+    assert "NoMoidOtherName" not in (await _post(client, no_moid_interval))["first_signal"]["title"]
+
+
+@pytest.mark.asyncio
+async def test_min_score_and_metric_thresholds_come_from_the_request(client: AsyncClient) -> None:
+    vid = await _vcenter()
+    interval_id = await _interval(vid)
+    await _event(vid, -30, "LowScore", score=45)
+    assert "LowScore" in (await _post(client, interval_id))["first_signal"]["title"]
+    assert (await _post(client, interval_id, min_score=50))["first_signal"] is None
+
+    metric_vid = await _vcenter("vc-metric")
+    metric_interval = await _interval(metric_vid)
+    for minute in (-20, -19, -18):
+        await _cpu(metric_vid, minute, 85.0)
+    signal = (await _post(client, metric_interval, sources=["metric"]))["first_signal"]
+    assert signal is not None and signal["kind"] == "metric"
+    assert (await _post(client, metric_interval, sources=["metric"], metric_threshold_cpu_pct=90))["first_signal"] is None
 
 
 @pytest.mark.asyncio
@@ -231,6 +287,8 @@ async def test_too_many_rows_is_422(client: AsyncClient, monkeypatch: pytest.Mon
     monkeypatch.setattr(require_settings(), "context_aggregation_max_rows", 2)
     r = await client.post(URL, json={"alarm_interval_id": str(interval_id)})
     assert r.status_code == 422
+    # 窓も対象も利用者が変えられないので、/view の対処（期間・vCenter）は案内しない
+    assert r.json()["detail"] == ALARM_CLUES_LIMIT_MESSAGE
 
 
 @pytest.mark.asyncio

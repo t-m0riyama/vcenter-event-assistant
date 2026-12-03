@@ -112,6 +112,10 @@ ALARM_CLUES_AFTER = timedelta(minutes=30)
 # 本体と枠を取り合って、本体が 503 になるのを避けるため。
 _ALARM_CLUES_SLOT_SUFFIX = ":alarm-clues"
 _ALARM_CLUES_PER_OWNER_LIMIT = 1
+ALARM_CLUES_LIMIT_MESSAGE = (
+    "このアラームの前後の出来事が多すぎて、手掛かりを計算できません。"
+    "期間全体の手掛かりか、時系列リストで確かめてください。"
+)
 
 # 俯瞰グラフのバケット幅の候補（秒）。棒の数が _MAX_OVERVIEW_BUCKETS 以下になる最小の幅を選ぶ。
 # 隣り合う候補の比は 2.5 倍以下なので棒は 48 本以上になる。例外は 30 分〜1 時間の期間で、1 分未満の幅を
@@ -1091,7 +1095,9 @@ async def build_alarm_clues(
         from_utc=ft,
         to_utc=tt,
         vcenter_id=interval.vcenter_id,
-        entity=None,
+        # /view と同じく moid と対象名を組で渡す。moid の無いイベントと、ホスト名で照合するログは
+        # 対象名（完全一致）で拾う。名前が無いと、ログは 1 件も入らない
+        entity=interval.entity_name or None,
         entity_moid=interval.entity_moid,
         min_score=body.min_score,
         bucket_sec=bucket_sec,
@@ -1144,10 +1150,9 @@ async def build_alarm_clues(
                 clues.config_change_counts = counts
                 clues.config_changes_truncated = gathered.config_truncated_from is not None
             return clues
-    except AggregationLimitExceeded as exc:
-        raise HTTPException(
-            status_code=422, detail=_limit_message(exc, entity_moid=interval.entity_moid)
-        ) from None
+    except AggregationLimitExceeded:
+        # 窓も対象もサーバーが決めるので、/view の文言（期間を短く・vCenter を指定）は案内しない
+        raise HTTPException(status_code=422, detail=ALARM_CLUES_LIMIT_MESSAGE) from None
 
 
 # --- 構成変更のまとめ -------------------------------------------------------------------
