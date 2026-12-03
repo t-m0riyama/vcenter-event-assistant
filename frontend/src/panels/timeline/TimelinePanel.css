@@ -335,31 +335,37 @@
 }
 
 /* ---- アラームの帯（俯瞰グラフの描画域に位置を合わせる） ---- */
-.timeline-alarm-lanes {
+.timeline-alarm-lanes,
+.timeline-item-markers {
   margin-top: var(--spacing-2);
 }
 
-.timeline-alarm-lanes__label {
+.timeline-alarm-lanes__label,
+.timeline-item-markers__label {
   margin: 0;
   color: var(--color-text-secondary);
   font-size: var(--font-size-caption1);
 }
 
-.timeline-alarm-lanes__note {
+.timeline-alarm-lanes__note,
+.timeline-item-markers__note {
   margin-left: var(--spacing-2);
 }
 
-.timeline-alarm-lanes__list {
+.timeline-alarm-lanes__list,
+.timeline-item-markers__list {
   margin: var(--spacing-1) 0 0;
   padding: 0;
   list-style: none;
 }
 
-.timeline-alarm-lane + .timeline-alarm-lane {
+.timeline-alarm-lane + .timeline-alarm-lane,
+.timeline-item-marker-lane + .timeline-item-marker-lane {
   margin-top: var(--spacing-1);
 }
 
-.timeline-alarm-lane__title {
+.timeline-alarm-lane__title,
+.timeline-item-marker-lane__title {
   overflow: hidden;
   margin-left: var(--timeline-plot-left, 0);
   color: var(--color-text-primary);
@@ -368,7 +374,8 @@
   text-overflow: ellipsis;
 }
 
-.timeline-alarm-lane__track {
+.timeline-alarm-lane__track,
+.timeline-item-marker-lane__track {
   position: relative;
   height: 10px;
   margin: 0 var(--timeline-plot-right, 0) 0 var(--timeline-plot-left, 0);
@@ -432,7 +439,8 @@
   clip-path: polygon(var(--lane-notch) 0, calc(100% - var(--lane-notch)) 0, 100% 50%, calc(100% - var(--lane-notch)) 100%, var(--lane-notch) 100%, 0 50%);
 }
 
-.timeline-alarm-lanes__detail {
+.timeline-alarm-lanes__detail,
+.timeline-item-markers__detail {
   min-height: 1.5em;
   margin: var(--spacing-1) 0 0 var(--timeline-plot-left, 0);
   color: var(--color-text-secondary);
@@ -442,6 +450,89 @@
 .timeline-alarm-lanes__more {
   margin-top: var(--spacing-1);
   margin-left: var(--timeline-plot-left, 0);
+}
+
+.timeline-item-marker-lane__track {
+  height: 24px;
+}
+
+.timeline-item-marker {
+  --marker-color: var(--color-text-secondary);
+  --marker-fill: var(--color-background-elevated);
+  --marker-text: var(--marker-color);
+  position: absolute;
+  inset-block: 0;
+  display: grid;
+  place-items: center;
+  min-width: 24px;
+  transform: translateX(-50%);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.timeline-item-marker--critical {
+  --marker-color: var(--color-critical);
+  --marker-fill: var(--color-critical);
+  --marker-text: var(--color-on-critical);
+}
+
+.timeline-item-marker--error {
+  --marker-color: var(--color-error);
+  --marker-fill: var(--color-error-surface);
+  --marker-text: var(--color-error);
+}
+
+.timeline-item-marker--warning {
+  --marker-color: var(--color-warning-fill);
+  --marker-fill: var(--color-warning-fill);
+  --marker-text: var(--color-warning-text);
+}
+
+.timeline-item-marker__dot {
+  position: absolute;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding-inline: 1px;
+  border: 1px solid var(--marker-color);
+  border-radius: 999px;
+  background: var(--marker-fill);
+  color: var(--marker-text);
+  font-size: var(--font-size-caption2);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.timeline-item-marker__dot:empty {
+  width: min(10px, 100%);
+  min-width: 3px;
+  height: auto;
+  aspect-ratio: 1;
+  padding: 0;
+}
+
+.timeline-item-marker--info .timeline-item-marker__dot:empty {
+  /* 情報の点は中抜きにすると暗いテーマで地に沈むので、灰色で塗る */
+  background: var(--marker-color);
+}
+
+.timeline-item-marker:is(:hover, :focus-visible) {
+  z-index: 1;
+}
+
+.timeline-item-marker:focus-visible {
+  outline: none;
+}
+
+.timeline-item-marker:focus-visible .timeline-item-marker__dot {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
 }
 
 /* ---- ハイライト ---- */

@@ -10,8 +10,8 @@
 
 | PR | 内容 | 状態 |
 |---|---|---|
-| A | 本書、アラーム区間の取得の持ち上げ、俯瞰グラフのアラームの帯、利用者ガイド | レビュー中 [PR #456](https://github.com/t-m0riyama/vcenter-event-assistant/pull/456) |
-| B | 時系列リストの目立つ項目の印、利用者ガイド | 未着手 |
+| A | 本書、アラーム区間の取得の持ち上げ、俯瞰グラフのアラームの帯、利用者ガイド | マージ済み [PR #456](https://github.com/t-m0riyama/vcenter-event-assistant/pull/456) |
+| B | 時系列リストの目立つ項目の印、利用者ガイド | 作業中 |
 | C1 | 手掛かり専用の API（`POST /api/incident-timeline/alarm-clues`）、テスト | 未着手 |
 | C2 | 手掛かりの対象アラームの選択（画面）、利用者ガイド・画面写真 | 未着手 |
 

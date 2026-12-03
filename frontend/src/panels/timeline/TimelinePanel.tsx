@@ -28,6 +28,7 @@ import { TimelineImpactSection } from './TimelineImpactSection'
 import { TimelineTopVmsSection } from './TimelineTopVmsSection'
 import { TimelineItemList } from './TimelineItemList'
 import { TimelineAlarmLanes } from './TimelineAlarmLanes'
+import { TimelineItemMarkers } from './TimelineItemMarkers'
 import { TimelineOverviewChart } from './TimelineOverviewChart'
 import { TimelineSnapshotSection } from './TimelineSnapshotSection'
 import {
@@ -299,18 +300,33 @@ export function TimelinePanel({
         onSelectRange={(range) => {
           if (validateApiRange(range) === null) c.zoomTo(range)
         }}
-        lanes={alarmPage.lastData ? (
-          <TimelineAlarmLanes
-            intervals={alarmPage.lastData.items}
-            totalCount={(alarmPage.lastData.red_count ?? 0) + (alarmPage.lastData.yellow_count ?? 0)}
-            buckets={data.overview}
-            bucketSeconds={data.bucket_seconds}
-            toUtc={data.to_utc}
-            timeZone={c.timeZone}
-            notes={alarmLaneNotes}
-            onShowAll={openAlarmHistory}
-          />
-        ) : null}
+        lanes={
+          <>
+            <TimelineItemMarkers
+              items={data.items}
+              buckets={data.overview}
+              bucketSeconds={data.bucket_seconds}
+              toUtc={data.to_utc}
+              timeZone={c.timeZone}
+              anchorUtc={dataAnchor}
+              truncatedItemCount={data.truncated ? shownItemCount : null}
+              truncatedConfigChangeCount={data.config_change_items_truncated ? data.config_change_items_shown : null}
+              onReveal={revealItem}
+            />
+            {alarmPage.lastData && (
+              <TimelineAlarmLanes
+                intervals={alarmPage.lastData.items}
+                totalCount={(alarmPage.lastData.red_count ?? 0) + (alarmPage.lastData.yellow_count ?? 0)}
+                buckets={data.overview}
+                bucketSeconds={data.bucket_seconds}
+                toUtc={data.to_utc}
+                timeZone={c.timeZone}
+                notes={alarmLaneNotes}
+                onShowAll={openAlarmHistory}
+              />
+            )}
+          </>
+        }
       />
     </div>
   )
