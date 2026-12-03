@@ -22,7 +22,7 @@ export async function shots(page, { base, save }) {
   await diffs.getByText(/CPU/).first().waitFor()
   await page.waitForTimeout(800)
   await save('vm-section', diffs)
-  const highlights = page.locator('section[aria-label="ハイライト"]').first()
+  const highlights = page.locator('section[aria-label="期間全体の手掛かり"]').first()
   const card = highlights.locator('section.timeline-highlights__card').filter({ has: page.getByRole('heading', { name: '構成変更', level: 4 }) }).first()
   // 固定のヘッダーに上端が隠れないよう、カードを画面の中ほどに置いてから撮る。
   await card.evaluate((element) => element.scrollIntoView({ block: 'center' }))

@@ -60,7 +60,7 @@ export function FirstSignalCard({ first, listedIds, timeZone, onRevealItem, onSe
       {(!inList || onSetAnchor) && <p>{label}</p>}
       {inList ? (
         <button type="button" className="btn btn--gray timeline-highlights__link" onClick={() => onRevealItem(first.id)}>
-          {onSetAnchor ? 'リストで見る' : label}
+          {onSetAnchor ? '一覧で見る' : label}
         </button>
       ) : onSetAnchor ? (
         canSetAnchor && (
@@ -429,7 +429,7 @@ export function TimelineHighlights({
   ].filter(Boolean).join('・')
 
   const periodContent = (
-    <section aria-label="ハイライト">
+    <section aria-label="期間全体の手掛かり">
       {onOpenTargetChanges && (
         <button type="button" className="btn btn--gray" onClick={onOpenTargetChanges}>対象の構成変更を見る</button>
       )}
@@ -515,7 +515,7 @@ export function TimelineHighlights({
   return (
     <details ref={detailsRef} className="timeline-disclosure timeline-highlights">
       <summary>
-        <strong>調査の手掛かり</strong>{' '}
+        <strong>自動で見つけた手掛かり</strong>{' '}
         {!selectedAlarmClues && (first || top[0]) && (
           <span className="timeline-disclosure__clues">
             {first && <span>最初の兆候 {formatIsoInTimeZone(first.timestamp_utc, timeZone)}</span>}
@@ -526,6 +526,10 @@ export function TimelineHighlights({
           <span className="timeline-disclosure__note">{selectedAlarmClues?.summary ?? summary}</span>
         )}
       </summary>
+      <p className="hint">
+        最初の兆候・影響の大きい対象・障害パターン・構成変更などを自動で抽出します。
+        {alarmPicker && 'アラームを選ぶと、その発生前後に絞った手掛かりを出します。'}
+      </p>
       {alarmPicker}
       {selectedAlarmClues ? selectedAlarmClues.content : periodContent}
     </details>

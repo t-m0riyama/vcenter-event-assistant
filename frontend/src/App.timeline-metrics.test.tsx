@@ -92,7 +92,7 @@ describe('App: タイムラインからグラフへ', () => {
   it('同名の VM のうち選んだ moid・指標・ピークを渡してグラフを開く', async () => {
     const { peak, metricsRequests } = mockHostTopVms()
     render(<App />)
-    const target = await screen.findByRole('region', { name: '対象の影響範囲と変更' }, { timeout: 10_000 })
+    const target = await screen.findByRole('region', { name: '絞った対象の影響範囲と変更' }, { timeout: 10_000 })
     const vm = await within(target).findByRole('button', { name: 'worker（vm-42）の CPU Ready をグラフで開く' }, { timeout: 10_000 })
     expect(vm).toHaveTextContent('vm-42')
     expect(within(target).getByRole('region', { name: '負荷の高い VM' })).toContainElement(vm)

@@ -312,10 +312,10 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
   await expect(page.getByRole('region', { name: 'タイムラインの条件' })).toBeVisible()
   // 自動で読み込む。一覧か空の状態が出るまで待ってから撮る
   await expect(
-    page.getByRole('list', { name: '出来事の時系列' }).or(page.getByText('この期間に出来事はありません。')),
+    page.getByRole('list', { name: '出来事の一覧' }).or(page.getByText('この期間に出来事はありません。')),
   ).toBeVisible()
-  // 俯瞰グラフ（棒・エラーログの破線）とメトリクス超過の帯の描画が終わってから撮る
-  const overview = page.getByRole('region', { name: '件数の俯瞰' })
+  // 件数の推移グラフ（棒・エラーログの破線）とメトリクス超過の帯の描画が終わってから撮る
+  const overview = page.getByRole('region', { name: '件数の推移' })
   await expect(overview.locator('.recharts-bar-rectangle').first()).toBeAttached()
   await expect(overview.locator('.recharts-line-curve').first()).toBeAttached()
   await expect(overview.locator('.timeline-overview__band')).toBeVisible()
@@ -340,7 +340,7 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
     path: path.join(screenshotOutputDir, 'timeline-initial.png'),
     fullPage: false,
   })
-  // 期間中のアラームを開いた状態（種データの区間は 4 件。取得は動かないので、開いた区間は「状態不明」になる）
+  // 選択期間のアラームを開いた状態（種データの区間は 4 件。取得は動かないので、開いた区間は「状態不明」になる）
   await alarmHistory.locator('summary').click()
   await expect(alarmHistory.getByRole('row')).toHaveCount(5)
   await alarmHistory.scrollIntoViewIfNeeded()
@@ -351,7 +351,7 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
   })
   await alarmHistory.locator('summary').click()
   await expect(alarmHistory).not.toHaveAttribute('open', '')
-  // 調査の手掛かりを開き、平常との比較のカード（平常から外れた指標）を撮る
+  // 自動で見つけた手掛かりを開き、平常との比較のカード（平常から外れた指標）を撮る
   await highlights.locator(':scope > summary').click()
   const unusualMetrics = highlights.getByRole('region', { name: '平常から外れた指標' })
   await expect(unusualMetrics.getByText('host.cpu.usage_pct').first()).toBeVisible()
@@ -367,15 +367,15 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
   })
   await highlights.locator(':scope > summary').click()
   await expect(highlights).not.toHaveAttribute('open', '')
-  const list = page.getByRole('list', { name: '出来事の時系列' })
+  const list = page.getByRole('list', { name: '出来事の一覧' })
   await expect(list).toBeVisible()
   expect(await overview.evaluate(
     (el, listEl) => listEl !== null && Boolean(el.compareDocumentPosition(listEl) & Node.DOCUMENT_POSITION_FOLLOWING),
     await list.elementHandle(),
   )).toBe(true)
-  // 実際の移動ボタンで俯瞰を固定バーの下に表示し、グラフと時系列リストの先頭を撮る
-  await page.getByRole('button', { name: '件数の俯瞰を見る' }).click()
-  await expect(overview.getByRole('heading', { name: '件数の俯瞰' })).toBeInViewport({ ratio: 1 })
+  // 実際の移動ボタンで件数の推移を固定バーの下に表示し、グラフと出来事の一覧の先頭を撮る
+  await page.getByRole('button', { name: '件数の推移を見る' }).click()
+  await expect(overview.getByRole('heading', { name: '件数の推移' })).toBeInViewport({ ratio: 1 })
   await page.mouse.move(0, 0)
   // 見出しへのホバー（settleTabChrome）は先頭へ戻してしまうので使わない
   await page.waitForTimeout(250)
@@ -391,7 +391,7 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
   await page.evaluate((key) => localStorage.setItem(key, 'system'), THEME_STORAGE_KEY)
   await page.goto(`/#/timeline?${hostQuery}`)
   await page.reload()
-  await page.getByRole('button', { name: '影響範囲・変更を見る' }).click()
+  await page.getByRole('button', { name: '影響範囲と変更を見る' }).click()
   const topVms = page.getByRole('region', { name: '負荷の高い VM' })
   await expect(topVms.getByRole('button', { name: /demo-vm-04.*CPU Ready/ })).toBeVisible()
   await topVms.evaluate((el) => {

@@ -31,13 +31,13 @@ it('shows the selected-period counts, highlights critical, and stays collapsed',
   const note = await screen.findByText('警告 2 件')
   const details = note.closest('details')!
   expect(details).not.toHaveAttribute('open')
-  expect(within(details).getByText('期間中のアラーム（選択期間）')).toBeInTheDocument()
+  expect(within(details).getByText('選択期間のアラーム')).toBeInTheDocument()
   const badge = within(details).getByText('重大アラーム 1 件')
   expect(within(details).queryByText(/重大 1 件/)).not.toBeInTheDocument()
   expect(badge).toHaveClass('badge', 'badge--critical')
   expect(vi.mocked(apiGet).mock.calls[0][0]).toContain('/api/alarms/history?from=2026-01-01T01%3A00%3A00Z&to=2026-01-01T02%3A00%3A00Z')
   expect(screen.getByText(/アプリが 2 分ごとに取得した結果から作った区間です/)).toBeInTheDocument()
-  expect(screen.getByText(/対象は直接指定された MOID に限ります/)).toBeInTheDocument()
+  expect(screen.getByText(/^選んだ期間に発生していた vCenter アラームを、発生から解消までの区間で並べます。対象は直接指定された moid に限ります/)).toBeInTheDocument()
   expect(screen.getByText(/gray・green に下がった場合も、解消として扱います/)).toBeInTheDocument()
 })
 
@@ -104,7 +104,7 @@ it('shows an empty state and a failure message', async () => {
   view.unmount()
   vi.mocked(apiGet).mockRejectedValueOnce(new Error('boom'))
   renderHistory()
-  expect(await screen.findByText('期間中のアラームを取得できませんでした。')).toBeInTheDocument()
+  expect(await screen.findByText('選択期間のアラームを取得できませんでした。')).toBeInTheDocument()
   expect(screen.getAllByText('取得失敗').length).toBeGreaterThan(0)
 })
 

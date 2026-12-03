@@ -1,7 +1,7 @@
-// 場面 timeline-alarm-clues: 帯の区間を押して、調査の手掛かりの対象をそのアラームにする。
+// 場面 timeline-alarm-clues: 帯の区間を押して、自動で見つけた手掛かりの対象をそのアラームにする。
 export async function shots(page, { base, save }) {
   await page.goto(`${base}/#/timeline?range=1h`)
-  const lanes = page.getByRole('region', { name: '期間中のアラームの帯' })
+  const lanes = page.getByRole('region', { name: 'アラームが発生していた期間' })
   await lanes.waitFor()
   const highlights = page.locator('details.timeline-highlights').first()
   await highlights.waitFor()

@@ -137,7 +137,7 @@ function itemMarkerBucketSpans(bucketCount: number, trackWidth: number): ItemMar
   })
 }
 
-/** 時系列リストの項目を、開始時刻で俯瞰グラフのバケットに割り当てる。 */
+/** 出来事の一覧の項目を、開始時刻で件数の推移グラフのバケットに割り当てる。 */
 export function buildItemMarkers(
   items: readonly TimelineViewItem[],
   buckets: readonly TimelineOverviewBucket[],
@@ -340,7 +340,7 @@ export function intervalDurationMs(item: Pick<TimelineViewItem, 'timestamp_utc' 
   return Number.isFinite(start) && Number.isFinite(end) ? Math.max(0, end - start) : null
 }
 
-/** メトリクスを省いたか。省いたときの `metric_breach` は当てにならないので、俯瞰に系列を出さない。 */
+/** メトリクスを省いたか。省いたときの `metric_breach` は当てにならないので、件数の推移に系列を出さない。 */
 export function isMetricOmitted(omitted: readonly TimelineOmittedSource[]): boolean {
   return omitted.some((o) => o.source === 'metric')
 }

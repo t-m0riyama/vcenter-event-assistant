@@ -52,7 +52,7 @@ export function AlarmHistory({ vcenterId, entityMoid, period, loading: periodLoa
   return <AlarmHistoryView page={page} period={period} periodLoading={periodLoading} showingSaved={showingSaved} />
 }
 
-/** 期間中のアラームの表。1 ページ目は呼び出し元が取り（グラフの帯と共有する）、続きだけをここで取る。 */
+/** 選択期間のアラームの表。1 ページ目は呼び出し元が取り（グラフの帯と共有する）、続きだけをここで取る。 */
 export function AlarmHistoryView({ page, period, periodLoading = false, showingSaved = false }: {
   page: AlarmIntervalsState
   period: { from: string; to: string } | null
@@ -123,15 +123,15 @@ export function AlarmHistoryView({ page, period, periodLoading = false, showingS
   return (
     <details id={ALARM_HISTORY_ID} className="timeline-disclosure timeline-alarm-history">
       <summary>
-        <strong>期間中のアラーム（選択期間）</strong>{' '}
+        <strong>選択期間のアラーム</strong>{' '}
         {data && red > 0 && <span className="badge badge--critical">重大アラーム {red} 件</span>}{' '}
         <span className="timeline-disclosure__note">
           {showingSaved && '別途取得・'}{summary}
         </span>
       </summary>
-      <section aria-label="期間中のアラーム">
+      <section aria-label="選択期間のアラーム">
         <p className="hint">
-          対象は直接指定された MOID に限ります。
+          選んだ期間に発生していた vCenter アラームを、発生から解消までの区間で並べます。対象は直接指定された moid に限ります。
           アプリが 2 分ごとに取得した結果から作った区間です。収集を始める前の状態と、収集が止まっていた間の変化は分かりません。
           重大・警告から gray・green に下がった場合も、解消として扱います。
         </p>
@@ -140,7 +140,7 @@ export function AlarmHistoryView({ page, period, periodLoading = false, showingS
             保存時点の内容ではなく、現在の記録から別途取得しています。区間が保持期間を過ぎて消えている場合は表示されません。
           </p>
         )}
-        {error && <p>期間中のアラームを取得できませんでした。</p>}
+        {error && <p>選択期間のアラームを取得できませんでした。</p>}
         {!periodLoading && data && (rows.length === 0 ? (
           <p>この期間に発生していたアラームはありません。</p>
         ) : (

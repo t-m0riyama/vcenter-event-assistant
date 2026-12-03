@@ -1,11 +1,11 @@
 import { ALARM_NARROW_CLEAR_WINDOW_MS, type AlarmInterval } from '../../api/schemas/alarmHistory'
 import { parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
 
-/** 帯の 1 区切り。添字は俯瞰グラフのバケットの位置（`start`・`end` とも含む）。 */
+/** 帯の 1 区切り。添字は件数の推移グラフのバケットの位置（`start`・`end` とも含む）。 */
 export type AlarmLaneSegment = {
   start: number
   end: number
-  /** solid: 鳴っていたと分かっている間。uncertain: 終わりが分からない間（斜線で描く）。 */
+  /** solid: 発生していたと分かっている間。uncertain: 終わりが分からない間（斜線で描く）。 */
   kind: 'solid' | 'uncertain'
   /** 表示の期間より前から続いている。 */
   clippedStart: boolean
@@ -55,7 +55,7 @@ function spansOf(interval: AlarmInterval, rangeEnd: number): Span[] {
 }
 
 /**
- * アラーム区間を、俯瞰グラフのバケットの位置に直す。期間の外にはみ出す端は最初・最後のバケットに寄せ、
+ * アラーム区間を、件数の推移グラフのバケットの位置に直す。期間の外にはみ出す端は最初・最後のバケットに寄せ、
  * はみ出したことを `clippedStart`・`clippedEnd` で返す。期間に 1 つもかからない区切りは返さない。
  */
 export function alarmLaneSegments(interval: AlarmInterval, grid: AlarmLaneGrid): AlarmLaneSegment[] {

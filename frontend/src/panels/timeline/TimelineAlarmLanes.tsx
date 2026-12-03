@@ -12,7 +12,7 @@ const SEVERITY_LABEL = { red: '重大', yellow: '警告' } as const
 type Props = {
   /** API の並び順（重いものが先、次に発生の新しい順）のアラーム区間。 */
   intervals: readonly AlarmInterval[]
-  /** 期間中のアラームの総数（重大と警告の件数の合計）。1 ページ目に収まらない分を数えるのに使う。 */
+  /** 選択期間のアラームの総数（重大と警告の件数の合計）。1 ページ目に収まらない分を数えるのに使う。 */
   totalCount: number
   buckets: readonly TimelineOverviewBucket[]
   bucketSeconds: number
@@ -20,7 +20,7 @@ type Props = {
   timeZone: string
   /** 帯の見出しに添える注記（対象名では絞っていない、現在の記録から取得、など）。 */
   notes?: readonly string[]
-  /** 「ほか n 件」を押したとき。期間中のアラームの表を開く。 */
+  /** 「ほか n 件」を押したとき。選択期間のアラームの表を開く。 */
   onShowAll: () => void
   onSelectAlarm?: (id: string) => void
 }
@@ -67,7 +67,7 @@ const alarmTitle = (item: AlarmInterval) => item.alarm_name || item.alarm_moid
 const entityTitle = (item: AlarmInterval) => item.entity_name || item.entity_moid
 
 /**
- * 俯瞰グラフの下に、アラーム 1 件を 1 行にした横棒を並べる。位置はグラフの描画域に合わせる
+ * 件数の推移グラフの下に、アラーム 1 件を 1 行にした横棒を並べる。位置はグラフの描画域に合わせる
  * （左右の余白は、呼び出し元が CSS 変数 `--timeline-plot-left`・`--timeline-plot-right` で渡す）。
  */
 export function TimelineAlarmLanes({ intervals, totalCount, buckets, bucketSeconds, toUtc, timeZone, notes = [], onShowAll, onSelectAlarm }: Props) {
@@ -85,9 +85,10 @@ export function TimelineAlarmLanes({ intervals, totalCount, buckets, bucketSecon
   const rest = Math.max(0, Math.max(totalCount, intervals.length) - dropped - shown.length)
   const pct = (n: number) => `${(n / buckets.length) * 100}%`
   return (
-    <section className="timeline-alarm-lanes" aria-label="期間中のアラームの帯">
+    <section className="timeline-alarm-lanes" aria-label="アラームが発生していた期間">
       <p className="timeline-alarm-lanes__label">
-        アラーム（vCenter のアラームが鳴っていた期間。斜線は終わりが分からない間）
+        アラームが発生していた期間{' '}
+        <span className="timeline-alarm-lanes__note">斜線は終わりが分からない間</span>
         {notes.map((note) => (
           <span key={note} className="timeline-alarm-lanes__note">{note}</span>
         ))}
@@ -101,7 +102,7 @@ export function TimelineAlarmLanes({ intervals, totalCount, buckets, bucketSecon
               <div className="timeline-alarm-lane__track">
                 {segments.map((segment) => {
                   const description = describe(item, timeZone, segment)
-                  const text = onSelectAlarm ? `${description}。押すと調査の手掛かりの対象にします` : description
+                  const text = onSelectAlarm ? `${description}。押すと自動で見つけた手掛かりの対象にします` : description
                   const classes = [
                     'timeline-alarm-lane__segment',
                     `timeline-alarm-lane__segment--${item.max_severity}`,
@@ -135,7 +136,7 @@ export function TimelineAlarmLanes({ intervals, totalCount, buckets, bucketSecon
       <p className="timeline-alarm-lanes__detail" aria-live="polite">{detail ?? ''}</p>
       {rest > 0 && (
         <button type="button" className="btn btn--gray timeline-alarm-lanes__more" onClick={onShowAll}>
-          ほか {rest} 件（期間中のアラームの表で見る）
+          ほか {rest} 件（選択期間のアラームの表で見る）
         </button>
       )}
     </section>

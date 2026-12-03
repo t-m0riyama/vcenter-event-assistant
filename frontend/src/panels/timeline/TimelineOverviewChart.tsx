@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import {
   Bar,
   Cell,
@@ -72,7 +72,7 @@ const RIGHT_AXIS_WIDTH = 40
 const CHART_MARGIN_RIGHT = 8
 
 /**
- * 件数の俯瞰。種別ごとの積み上げ棒。棒のクリックでその範囲、ドラッグで選んだ範囲に絞る。
+ * 件数の推移。種別ごとの積み上げ棒。棒のクリックでその範囲、ドラッグで選んだ範囲に絞る。
  * キーボード: グラフにフォーカスして左右の矢印（Shift で範囲を広げる）、Enter で絞る。
  */
 export function TimelineOverviewChart({
@@ -85,6 +85,7 @@ export function TimelineOverviewChart({
   onSelectRange,
   lanes,
 }: Props) {
+  const headingId = useId()
   const colors = useChartThemeColors()
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const [width, setWidth] = useState(0)
@@ -237,8 +238,9 @@ export function TimelineOverviewChart({
   } as CSSProperties
 
   return (
-    <section className="timeline-overview" aria-label="件数の俯瞰">
-      <h3 className="timeline-section-title">件数の俯瞰</h3>
+    <section className="timeline-overview" aria-labelledby={headingId}>
+      <h3 id={headingId} className="timeline-section-title">件数の推移</h3>
+      <p className="hint">増えている時間帯を見つけ、クリックやドラッグで期間を絞れます。</p>
       <p id="timeline-overview-help" className="visually-hidden">
         クリックでその時間帯、ドラッグで選んだ範囲に期間を絞ります。キーボードでは、左右の矢印で時間帯を選び、Shift を押しながら矢印で範囲を広げ、Enter で期間を絞ります。Escape で選択をやめます。
       </p>
@@ -247,7 +249,7 @@ export function TimelineOverviewChart({
         className="timeline-overview__chart"
         tabIndex={0}
         role="application"
-        aria-label="件数の俯瞰グラフ"
+        aria-label="件数の推移グラフ"
         aria-describedby="timeline-overview-help"
         onKeyDown={onKeyDown}
         onBlur={() => setSelection({ key: bucketKey, active: null, start: null })}
@@ -327,7 +329,8 @@ export function TimelineOverviewChart({
         {hasMetric ? (
           <div className="timeline-overview__band">
             <p className="timeline-overview__band-label">
-              {METRIC_LABEL}（グラフの下の帯。色が濃いほど、その時間帯にかかっている超過区間の数が多い。出来事の件数とは別の数です）
+              {METRIC_LABEL}{' '}
+              <span className="timeline-overview__band-note">色が濃いほど、その時間帯にかかる超過区間が多い。出来事の件数とは別に数えます</span>
             </p>
             <ComposedChart
               width={chartWidth}

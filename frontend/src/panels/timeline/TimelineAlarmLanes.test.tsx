@@ -62,9 +62,11 @@ it(`shows at most ${ALARM_LANE_LIMIT} lanes and counts the rest from the totals`
   const onShowAll = vi.fn()
   const many = Array.from({ length: 8 }, (_, i) => interval(String(i)))
   renderLanes({ intervals: many, totalCount: 20, onShowAll })
-  const region = within(screen.getByRole('region', { name: '期間中のアラームの帯' }))
+  const region = within(screen.getByRole('region', { name: 'アラームが発生していた期間' }))
+  expect(region.getByText('斜線は終わりが分からない間')).toBeVisible()
+  expect(region.getByText(/^アラームが発生していた期間/)).toBeVisible()
   expect(region.getAllByRole('listitem')).toHaveLength(ALARM_LANE_LIMIT)
-  fireEvent.click(region.getByRole('button', { name: 'ほか 14 件（期間中のアラームの表で見る）' }))
+  fireEvent.click(region.getByRole('button', { name: 'ほか 14 件（選択期間のアラームの表で見る）' }))
   expect(onShowAll).toHaveBeenCalledTimes(1)
 })
 
@@ -83,7 +85,7 @@ it('adds the notes and hides itself when nothing falls in the range', () => {
       onShowAll={vi.fn()}
     />,
   )
-  expect(screen.queryByRole('region', { name: '期間中のアラームの帯' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('region', { name: 'アラームが発生していた期間' })).not.toBeInTheDocument()
 })
 
 it('shows the description below the lanes for keyboard and touch users', () => {

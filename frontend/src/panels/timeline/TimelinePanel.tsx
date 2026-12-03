@@ -50,10 +50,10 @@ function goTo(target: HTMLElement | null) {
 
 const JUMP_LABELS = {
   anchor: '起点付近へ移動',
-  overview: '件数の俯瞰を見る',
-  items: '時系列リストを見る',
-  target: '影響範囲・変更を見る',
-  records: '調査結果へ',
+  overview: '件数の推移を見る',
+  items: '出来事の一覧を見る',
+  target: '影響範囲と変更を見る',
+  records: '保存と共有へ',
 }
 type JumpDestination = keyof typeof JUMP_LABELS
 
@@ -120,6 +120,8 @@ export function TimelinePanel({
   const [patternTitles, setPatternTitles] = useState<ReadonlyMap<string, string>>(() => new Map())
   const requestedPatternTitles = useRef(false)
   const exportActivity = useTimelineExportActivity()
+  const itemsHeadingId = useId()
+  const targetHeadingId = useId()
   const recordsId = useId()
   const snapshotBanner = useRef<HTMLElement>(null)
   const focusedSnapshot = useRef<typeof c.savedView | string>(null)
@@ -497,7 +499,7 @@ export function TimelinePanel({
       key="items"
       ref={itemsSection}
       className="timeline-items"
-      aria-label={data ? '時系列リスト' : undefined}
+      aria-labelledby={data ? itemsHeadingId : undefined}
       onFocus={(event) => {
         // キーボードで強調した行へ移ったときも、そこを「前の行」「次の行」の起点にする
         const row = event.target.closest<HTMLElement>('.timeline-row--highlighted')
@@ -506,7 +508,7 @@ export function TimelinePanel({
       }}
     >
       {data && <div className="timeline-items__head">
-        <h3 ref={itemsHeading} tabIndex={-1} className="timeline-section-title">時系列リスト</h3>
+        <h3 id={itemsHeadingId} ref={itemsHeading} tabIndex={-1} className="timeline-section-title">出来事の一覧</h3>
         <label className="timeline-items__sort">
           並び順
           <select value={c.sortOrder} onChange={(e) => c.setSortOrder(e.target.value === 'asc' ? 'asc' : 'desc')}>
@@ -515,10 +517,11 @@ export function TimelinePanel({
           </select>
         </label>
       </div>}
+      {data && <p className="hint">イベント・アラート・メトリクスの超過・ログを時刻順に並べます。続けて起きた同じ種類の項目は 1 行にまとめます。行を開くと詳細と操作が出ます。</p>}
       <div className="timeline-items__highlight" data-active={highlightVisible || undefined} ref={highlightBanner}>
-        <p role="status" aria-label="グラフの印の強調">
+        <p role="status" aria-label="マーカーの強調">
           {matchingHighlight && highlightVisible && (
-            <>グラフの印（{matchingHighlight.kindLabel}・{matchingHighlight.rangeLabel}）の {highlightedItems.length} 行を強調しています
+            <>{matchingHighlight.kindLabel}・{matchingHighlight.rangeLabel} の {highlightedItems.length} 行を強調しています
               {highlightedCount !== highlightedItems.length && `（出来事 ${highlightedCount} 件）`}</>
           )}
         </p>
@@ -702,7 +705,7 @@ export function TimelinePanel({
             detailsRef={highlightsRef}
             alarmPicker={selectableAlarms.length > 0 && (
               <label className="timeline-highlights__alarm-picker">
-                手掛かりの対象アラーム
+                手掛かりを探すアラーム
                 <select ref={alarmPickerRef} value={selectedAlarm?.id ?? ''} onChange={(event) => selectAlarm(event.target.value)}>
                   <option value="">期間全体</option>
                   {selectableAlarms.map((alarm) => (
@@ -732,8 +735,9 @@ export function TimelinePanel({
         )}
         {c.entryHasAnchor ? [items, overview] : [overview, items]}
         {showImpact && (
-          <section className="timeline-target-sections" aria-label="対象の影響範囲と変更">
-            <h3 className="timeline-section-title timeline-target-sections__note" ref={targetSection} tabIndex={-1}>対象の影響範囲と変更</h3>
+          <section className="timeline-target-sections" aria-labelledby={targetHeadingId}>
+            <h3 id={targetHeadingId} className="timeline-section-title timeline-target-sections__note" ref={targetSection} tabIndex={-1}>絞った対象の影響範囲と変更</h3>
+            <p className="hint timeline-target-sections__note">指定した対象（moid）に関係する構成要素、構成の差分、構成変更などを確かめられます。</p>
             {c.savedView && <p className="hint timeline-target-sections__note">影響範囲・負荷の高い VM・構成の差分は、現在取得できる記録を参照しています。</p>}
             <TimelineImpactSection
               vcenterId={vcenterId}
@@ -777,7 +781,12 @@ export function TimelinePanel({
       </div>
 
       <section className="timeline-records" aria-labelledby={recordsId}>
-        <h3 id={recordsId} ref={recordsHeading} tabIndex={-1} className="timeline-section-title">調査結果</h3>
+        <h3 id={recordsId} ref={recordsHeading} tabIndex={-1} className="timeline-section-title">調査の保存と共有</h3>
+        <p className="hint">
+          {onOpenInChat
+            ? '調査資料（Markdown・ZIP）の出力、チャットへの引き継ぎ、スナップショットの保存ができます。'
+            : '調査資料（Markdown・ZIP）の出力と、スナップショットの保存ができます。'}
+        </p>
         <TimelineExportControls activity={exportActivity} source={exportSource} timeZone={c.timeZone} />
         {onOpenInChat && c.loadedRange ? (
           <ChatHandoffButton

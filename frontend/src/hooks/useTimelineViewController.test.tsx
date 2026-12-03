@@ -368,7 +368,7 @@ describe('useTimelineViewController', () => {
     await waitFor(() => expect(harness.calls).toHaveLength(2))
   })
 
-  it('絞り込み（俯瞰からの期間指定）を元に戻せる', async () => {
+  it('絞り込み（件数の推移からの期間指定）を元に戻せる', async () => {
     const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
     await answer(0)
     expect(result.current.canUndoZoom).toBe(false)
