@@ -1,0 +1,100 @@
+import type { ComponentProps } from 'react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+
+import { timelineConfigChangeSchema } from '../../api/schemas/incidentTimelineView'
+import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
+import { ALARM_CLUES, ALARM_VCENTER } from '../../test/alarmCluesFixtures'
+import { AlarmClueCards } from './AlarmClueCards'
+
+describe('AlarmClueCards', () => {
+  const props: ComponentProps<typeof AlarmClueCards> = {
+    clues: ALARM_CLUES,
+    listedIds: new Set<string>(),
+    timeZone: 'Asia/Tokyo',
+    loadedPeriod: { from: '2026-03-21T23:00:00Z', to: '2026-03-22T01:00:00Z' },
+    clueConditions: {
+      min_score: 40,
+      sources: ['event', 'metric'],
+      metric_threshold_cpu_pct: 90,
+      metric_threshold_memory_pct: 70.5,
+    },
+    onRevealItem: vi.fn(),
+    onSetAnchor: vi.fn(),
+  }
+
+  it('利用者の時刻で対象と窓を示し、リンクを応答の期間と対象で組む', () => {
+    render(<AlarmClueCards {...props} />)
+    const occurrence = formatIsoInTimeZone(ALARM_CLUES.anchor_utc, 'Asia/Tokyo')
+    expect(screen.getByRole('heading', { name: `対象: VM CPU usage（alarm-vm）の発生 ${occurrence} の 1 時間前〜30 分後` })).toBeVisible()
+    const href = screen.getByRole('link', { name: 'この期間と対象でタイムラインを開く' }).getAttribute('href')!
+    expect(href.split('?')[0]).toBe('#/timeline')
+    expect(Object.fromEntries(new URLSearchParams(href.split('?')[1]))).toMatchObject({
+      from: '2026-03-21T23:10:00Z',
+      to: '2026-03-22T00:40:00Z',
+      vcenter_id: ALARM_VCENTER,
+      entity: 'alarm-vm',
+      entity_moid: 'vm-clue',
+      min_score: '40',
+      sources: 'event,metric',
+      cpu_threshold: '90',
+      memory_threshold: '70.5',
+    })
+    expect(screen.getByRole('heading', { name: '初めて出たイベント種別' })).toBeVisible()
+  })
+
+  it('窓が現在で切れたときは、取得時の終了時刻を示す', () => {
+    render(<AlarmClueCards {...props} clues={{ ...ALARM_CLUES, to_utc: '2026-03-22T00:21:00Z' }} />)
+    expect(screen.getByRole('heading', { name: /発生 .+ の 1 時間前〜現在（取得時の 09:21）まで/ })).toBeVisible()
+  })
+
+  it('最初の兆候は本体に同じ ID がある場合だけリストに移動できる', () => {
+    const onSetAnchor = vi.fn()
+    const onRevealItem = vi.fn()
+    const { rerender } = render(<AlarmClueCards {...props} onSetAnchor={onSetAnchor} onRevealItem={onRevealItem} />)
+    expect(screen.queryByRole('button', { name: 'リストで見る' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'ここを起点にする' }))
+    expect(onSetAnchor).toHaveBeenCalledWith('2026-03-21T23:45:00Z')
+    rerender(<AlarmClueCards {...props} onSetAnchor={onSetAnchor} onRevealItem={onRevealItem} listedIds={new Set(['event:91'])} />)
+    expect(screen.queryByRole('button', { name: 'ここを起点にする' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'リストで見る' }))
+    expect(onRevealItem).toHaveBeenCalledWith('event:91')
+  })
+
+  it.each([
+    ['前', { from: '2026-03-22T00:00:00Z', to: '2026-03-22T01:00:00Z' }],
+    ['後', { from: '2026-03-21T22:00:00Z', to: '2026-03-21T23:30:00Z' }],
+  ])('本体の期間の%sにある最初の兆候と構成変更に起点ボタンを出さず、窓へのリンクを案内する', (_, loadedPeriod) => {
+    const change = timelineConfigChangeSchema.parse({
+      kind: 'vm_reconfigure',
+      label: 'VM の構成変更',
+      first_utc: '2026-03-21T23:50:00Z',
+      last_utc: '2026-03-21T23:50:00Z',
+    })
+    const clues = { ...ALARM_CLUES, config_changes: [change], config_changes_total: 1 }
+    const { rerender } = render(<AlarmClueCards
+      {...props}
+      clues={clues}
+      loadedPeriod={loadedPeriod}
+    />)
+    expect(screen.queryByRole('button', { name: /ここを起点にする/ })).toBeNull()
+    expect(screen.getByText(/現在のタイムラインの期間外/)).toBeVisible()
+    expect(screen.getByRole('link', { name: 'この期間と対象でタイムラインを開く' })).toBeVisible()
+
+    rerender(<AlarmClueCards {...props} clues={clues} />)
+    fireEvent.click(screen.getByRole('button', { name: /ここを起点にする（VM の構成変更/ }))
+    expect(props.onSetAnchor).toHaveBeenCalledWith(change.last_utc)
+  })
+
+  it('構成変更が 0 件ならアラームの発生までに無かったと示す', () => {
+    render(<AlarmClueCards {...props} clues={{ ...ALARM_CLUES, config_changes: [] }} />)
+    expect(screen.getByText('発生までに構成変更はありません')).toBeVisible()
+  })
+
+  it('構成変更の未判定と、省略した手掛かりの種別を示す', () => {
+    render(<AlarmClueCards {...props} clues={{ ...ALARM_CLUES, omitted_sources: [{ source: 'log', reason: 'limit' }] }} />)
+    const changes = within(screen.getByRole('region', { name: '構成変更' }))
+    expect(changes.getByText('判定していません')).toBeVisible()
+    expect(screen.getByRole('note')).toHaveTextContent('ログの手掛かりを省きました。')
+  })
+})

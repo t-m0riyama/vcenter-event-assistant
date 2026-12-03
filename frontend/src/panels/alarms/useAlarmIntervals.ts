@@ -35,7 +35,10 @@ export type AlarmIntervalsState = {
 }
 
 /** 期間中のアラーム区間の 1 ページ目を取る。表（AlarmHistory）とグラフの帯で同じ結果を使う。 */
-export function useAlarmIntervals(scope: AlarmIntervalsScope, refreshRevision = 0): AlarmIntervalsState {
+export function useAlarmIntervals(scope: AlarmIntervalsScope, refreshRevision = 0): AlarmIntervalsState & {
+  /** 選択欄に使う最後の成功応答。読み込み中や失敗でも選んだ区間を表示できる。 */
+  lastArrivedData: AlarmHistoryPage | null
+} {
   const path = alarmHistoryPath(scope)
   const { data, error, loading } = useAlarmRequest(path, parseAlarmHistoryPage, refreshRevision)
   // 前の結果は、同じ範囲（期間・vCenter・対象）のときだけ使い回す。範囲が変わったら、
@@ -45,5 +48,5 @@ export function useAlarmIntervals(scope: AlarmIntervalsScope, refreshRevision = 
   if (data && path !== null && last?.data !== data) setLast({ key: path, data })
   const keepLast = scope.loading || (path !== null && loading)
   const lastData = data ?? (keepLast && !error && last !== null && last.key === scopeKey ? last.data : null)
-  return { path, data, error, loading, lastData }
+  return { path, data, error, loading, lastData, lastArrivedData: data ?? last?.data ?? null }
 }

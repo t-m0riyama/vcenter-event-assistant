@@ -12,8 +12,8 @@
 |---|---|---|
 | A | 本書、アラーム区間の取得の持ち上げ、俯瞰グラフのアラームの帯、利用者ガイド | マージ済み [PR #456](https://github.com/t-m0riyama/vcenter-event-assistant/pull/456) |
 | B | 時系列リストの目立つ項目の印、利用者ガイド | マージ済み [PR #458](https://github.com/t-m0riyama/vcenter-event-assistant/pull/458) |
-| C1 | 手掛かり専用の API（`POST /api/incident-timeline/alarm-clues`）、テスト | レビュー中 [PR #459](https://github.com/t-m0riyama/vcenter-event-assistant/pull/459) |
-| C2 | 手掛かりの対象アラームの選択（画面）、利用者ガイド・画面写真 | 未着手 |
+| C1 | 手掛かり専用の API（`POST /api/incident-timeline/alarm-clues`）、テスト | マージ済み [PR #459](https://github.com/t-m0riyama/vcenter-event-assistant/pull/459) |
+| C2 | 手掛かりの対象アラームの選択（画面）、利用者ガイド・画面写真 | レビュー中 [PR #460](https://github.com/t-m0riyama/vcenter-event-assistant/pull/460) |
 
 各 PR は単独でマージでき、テストが通る状態にする。A → B → C1 → C2 の順に進める。B と C2 の実装は Codex（GPT-6.x Sol）に任せてよい。C1 はサービスの切り出しを含むので Claude が実装する。計画と各 PR の実装後のレビューは、Claude Opus のサブエージェントで行う。
 

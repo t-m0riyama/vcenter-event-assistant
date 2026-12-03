@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { TimelineDetectedPattern, TimelineViewItem } from '../../api/schemas'
 import { AUTH_DISABLED_ME, AuthContext } from '../../auth/authContext'
+import { ALARM_CLUES, ALARM_ID, OTHER_ALARM_ID, alarmInterval } from '../../test/alarmCluesFixtures'
 import { INCIDENT_ID, INCIDENT_LIST, INCIDENT_TITLE } from '../../test/incidentFixtures'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { TimeZoneProvider } from '../../datetime/TimeZoneProvider'
@@ -194,6 +195,20 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       harness.calls[index].resolve(jsonResponse(data))
     })
   }
+  const alarmPicker = () => screen.getByRole<HTMLSelectElement>('combobox', { name: '手掛かりの対象アラーム' })
+  const alarmHistoryResponse = (items = [alarmInterval()]) => jsonResponse({
+    items, next_cursor: null, red_count: items.length, yellow_count: 0,
+  })
+  const setupAlarmClues = () => {
+    setup()
+    const history = vi.fn(() => alarmHistoryResponse())
+    const clues = vi.fn<(url: string, init?: RequestInit) => Response>(() => jsonResponse(ALARM_CLUES))
+    // view の応答を制御する harness.calls には専用 API の呼び出しを含めない。
+    harness.extra.set('/api/alarms/history', history)
+    harness.extra.set('/api/incident-timeline/alarm-clues', clues)
+    window.history.replaceState(null, '', FIXED_IMPACT_HASH)
+    return { history, clues }
+  }
   const mainExport = () => within(screen.getByRole('group', { name: '調査資料を出力' }))
   const markdownExport = { name: '調査資料を Markdown で出力' }
   const zipExport = { name: '調査資料を ZIP で出力' }
@@ -340,6 +355,236 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(details.open).toBe(false)
     fireEvent.click(lanes.getByRole('button', { name: 'ほか 7 件（期間中のアラームの表で見る）' }))
     expect(details.open).toBe(true)
+  })
+
+  it('手掛かりの選択は区間 ID と一致し、本体の一覧と俯瞰グラフを保つ', async () => {
+    const { history, clues } = setupAlarmClues()
+    history.mockImplementation(() => alarmHistoryResponse([
+      alarmInterval(OTHER_ALARM_ID, { entity_name: 'other-vm' }), alarmInterval(),
+    ]))
+    localStorage.setItem(DISPLAY_TIME_ZONE_STORAGE_KEY, 'Asia/Tokyo')
+    renderTimeline()
+    await answer(0)
+    const picker = await screen.findByRole('combobox', { name: '手掛かりの対象アラーム' })
+    const details = picker.closest('details')!
+    expect(picker.closest('summary')).toBeNull()
+    expect(picker).toHaveValue('')
+    const options = within(picker).getAllByRole('option')
+    expect(options.map((option) => option.textContent)).toEqual([
+      '期間全体',
+      `VM CPU usage — other-vm — ${formatIsoInTimeZone(ALARM_CLUES.anchor_utc, 'Asia/Tokyo')}`,
+      `VM CPU usage — alarm-vm — ${formatIsoInTimeZone(ALARM_CLUES.anchor_utc, 'Asia/Tokyo')}`,
+    ])
+    const rows = screen.getByRole('list', { name: '出来事の時系列' })
+    const overview = screen.getByRole('region', { name: '件数の俯瞰' })
+    const before = [rows.innerHTML, overview.innerHTML]
+    expect(details.querySelector('summary')).toHaveTextContent('影響の大きい対象 vm-a')
+    fireEvent.change(picker, { target: { value: ALARM_ID } })
+    const cards = await screen.findByRole('region', { name: 'アラームの手掛かり' })
+    expect(cards).toHaveTextContent('VM CPU usage（alarm-vm）')
+    const summary = details.querySelector('summary')
+    expect(summary).toHaveTextContent(/VM CPU usage.*初出イベント 1 種類.*構成変更は未判定/)
+    expect(summary).not.toHaveTextContent('影響の大きい対象 vm-a')
+    expect(screen.queryByRole('region', { name: 'ハイライト' })).toBeNull()
+    expect([rows.innerHTML, overview.innerHTML]).toEqual(before)
+    expect(harness.calls).toHaveLength(1)
+    expect(JSON.parse(String(clues.mock.calls[0][1]?.body))).toMatchObject({ alarm_interval_id: ALARM_ID })
+    const href = within(cards).getByRole('link', { name: 'この期間と対象でタイムラインを開く' }).getAttribute('href')!
+    expect(Object.fromEntries(new URLSearchParams(href.split('?')[1]))).toMatchObject({
+      from: ALARM_CLUES.from_utc, to: ALARM_CLUES.to_utc,
+      vcenter_id: ALARM_CLUES.vcenter_id, entity_moid: ALARM_CLUES.entity_moid,
+    })
+    fireEvent.change(picker, { target: { value: '' } })
+    expect(screen.getByRole('region', { name: 'ハイライト' })).toBeInTheDocument()
+  })
+
+  it('アラームの手掛かりを表示中も、調査資料は本体の読み込み条件で出力する', async () => {
+    setupAlarmClues()
+    const exportRequest = vi.fn<(url: string, init?: RequestInit) => Response>(() => jsonResponse({ detail: '失敗' }, 422))
+    harness.extra.set('/api/incident-timeline/export?', exportRequest)
+    renderTimeline()
+    await answer(0)
+    fireEvent.change(await screen.findByRole('combobox', { name: '手掛かりの対象アラーム' }), { target: { value: ALARM_ID } })
+    await screen.findByRole('region', { name: 'アラームの手掛かり' })
+    fireEvent.click(mainExport().getByRole('button', markdownExport))
+    await waitFor(() => expect(exportRequest).toHaveBeenCalledTimes(1))
+    expect(JSON.parse(String(exportRequest.mock.calls[0][1]?.body))).toEqual(harness.calls[0].body)
+  })
+
+  it('期間全体の手掛かりが空でも、帯から手掛かりを開いて選択欄に移れる', async () => {
+    const { clues } = setupAlarmClues()
+    window.history.replaceState(null, '', FIXED_IMPACT_HASH + '&sources=alert')
+    renderTimeline()
+    await answer(0, populated({ highlights: {} }))
+    const picker = await screen.findByRole('combobox', { name: '手掛かりの対象アラーム' })
+    const details = picker.closest('details')!
+    expect(details.open).toBe(false)
+    const scroll = vi.spyOn(details, 'scrollIntoView')
+    const lane = await screen.findByRole('button', { name: /VM CPU usage.*押すと調査の手掛かりの対象にします/ })
+    expect(lane).toHaveAttribute('title', expect.stringContaining('押すと調査の手掛かりの対象にします'))
+    act(() => lane.focus())
+    fireEvent.click(lane)
+    expect(details.open).toBe(true)
+    expect(scroll).toHaveBeenCalledWith({ block: 'start' })
+    expect(picker).toHaveFocus()
+    expect(picker).toHaveValue(ALARM_ID)
+    expect(within(lane.closest('section')!).getByText(/押すと調査の手掛かりの対象にします/)).toBeVisible()
+    await waitFor(() => expect(clues).toHaveBeenCalledTimes(1))
+  })
+
+  it('帯の自動更新で同じ区間を取り直しても、選択中の短い窓は再取得しない', async () => {
+    const { history, clues } = setupAlarmClues()
+    history.mockImplementationOnce(() => alarmHistoryResponse())
+      .mockImplementation(() => alarmHistoryResponse([alarmInterval(ALARM_ID, { acknowledged: true })]))
+    clues.mockImplementation(() => jsonResponse({ ...ALARM_CLUES, to_utc: '2026-03-22T00:21:00Z' }))
+    renderTimeline()
+    await answer(0)
+    fireEvent.change(await screen.findByRole('combobox', { name: '手掛かりの対象アラーム' }), { target: { value: ALARM_ID } })
+    await screen.findByRole('region', { name: 'アラームの手掛かり' })
+    await act(async () => vi.advanceTimersByTimeAsync(5 * 60_000))
+    await waitFor(() => expect(history).toHaveBeenCalledTimes(2))
+    expect(alarmPicker()).toHaveValue(ALARM_ID)
+    expect(clues).toHaveBeenCalledTimes(1)
+  })
+
+  it('タブから離れて戻っても、同じアラームの選択と結果を保つ', async () => {
+    const { history, clues } = setupAlarmClues()
+    clues.mockImplementation(() => jsonResponse({ ...ALARM_CLUES, to_utc: '2026-03-22T00:21:00Z' }))
+    const { rerender } = renderTimeline()
+    await answer(0)
+    fireEvent.change(await screen.findByRole('combobox', { name: '手掛かりの対象アラーム' }), { target: { value: ALARM_ID } })
+    await screen.findByRole('region', { name: 'アラームの手掛かり' })
+    const showTab = (active: boolean) => rerender(
+      <ThemeProvider><TimeZoneProvider><TimelinePanel onError={onError} active={active} /></TimeZoneProvider></ThemeProvider>,
+    )
+    window.history.replaceState(null, '', '/#/settings/vcenters')
+    showTab(false)
+    window.history.replaceState(null, '', FIXED_IMPACT_HASH)
+    showTab(true)
+    await waitFor(() => expect(history).toHaveBeenCalledTimes(2))
+    expect(alarmPicker()).toHaveValue(ALARM_ID)
+    expect(screen.getByRole('region', { name: 'アラームの手掛かり' })).toBeInTheDocument()
+    expect(clues).toHaveBeenCalledTimes(1)
+  })
+
+  it('帯の 2 回目の自動更新が 500 でも、選択と手掛かりを保つ', async () => {
+    const { history, clues } = setupAlarmClues()
+    history.mockImplementationOnce(() => alarmHistoryResponse())
+      .mockImplementationOnce(() => jsonResponse({}, 500))
+    renderTimeline()
+    await answer(0)
+    fireEvent.change(await screen.findByRole('combobox', { name: '手掛かりの対象アラーム' }), { target: { value: ALARM_ID } })
+    await screen.findByRole('region', { name: 'アラームの手掛かり' })
+    await act(async () => vi.advanceTimersByTimeAsync(5 * 60_000))
+    expect(await screen.findByText('期間中のアラームを取得できませんでした。')).toBeInTheDocument()
+    expect(history).toHaveBeenCalledTimes(2)
+    expect(alarmPicker()).toHaveValue(ALARM_ID)
+    expect(screen.getByRole('region', { name: 'アラームの手掛かり' })).toBeInTheDocument()
+    expect(clues).toHaveBeenCalledTimes(1)
+  })
+
+  it('直近 1 時間を更新して期間がずれても、同じアラームの選択を保つ', async () => {
+    const { clues } = setupAlarmClues()
+    const fetchWithMocks = globalThis.fetch
+    let finishHistory!: (response: Response) => void
+    const pendingHistory = vi.fn<typeof fetch>(() => new Promise((resolve) => { finishHistory = resolve }))
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      return url.startsWith('/api/alarms/history?') && url.includes('00%3A03')
+        ? pendingHistory(input, init)
+        : fetchWithMocks(input, init)
+    }))
+    window.history.replaceState(null, '', '/#/timeline?range=1h')
+    vi.setSystemTime(new Date('2026-03-22T01:00:00Z'))
+    renderTimeline()
+    await answer(0)
+    fireEvent.change(await screen.findByRole('combobox', { name: '手掛かりの対象アラーム' }), { target: { value: ALARM_ID } })
+    await screen.findByRole('region', { name: 'アラームの手掛かり' })
+    vi.setSystemTime(new Date('2026-03-22T01:03:00Z'))
+    fireEvent.click(screen.getByRole('button', { name: '更新' }))
+    expect(alarmPicker()).toHaveValue(ALARM_ID)
+    await answer(1, populated({ from_utc: '2026-03-22T00:03:00Z', to_utc: '2026-03-22T01:03:00Z' }))
+    expect(harness.calls[1].body.from).toBe('2026-03-22T00:03:00.000Z')
+    await waitFor(() => expect(pendingHistory).toHaveBeenCalledTimes(1))
+    expect(alarmPicker()).toHaveValue(ALARM_ID)
+    await act(async () => finishHistory(alarmHistoryResponse()))
+    expect(alarmPicker()).toHaveValue(ALARM_ID)
+    expect(screen.getByRole('region', { name: 'アラームの手掛かり' })).toBeInTheDocument()
+    expect(clues).toHaveBeenCalledTimes(1)
+  })
+
+  it('アラームの最初の兆候を起点にしても、選択と手掛かりを保つ', async () => {
+    const { clues } = setupAlarmClues()
+    const anchor = '2026-03-22T00:05:00Z'
+    clues.mockImplementation(() => jsonResponse({
+      ...ALARM_CLUES, first_signal: { ...ALARM_CLUES.first_signal, timestamp_utc: anchor },
+    }))
+    renderTimeline()
+    await answer(0)
+    fireEvent.change(await screen.findByRole('combobox', { name: '手掛かりの対象アラーム' }), { target: { value: ALARM_ID } })
+    const cards = within(await screen.findByRole('region', { name: 'アラームの手掛かり' }))
+    fireEvent.click(cards.getByRole('button', { name: 'ここを起点にする' }))
+    await answer(1, populated({ anchor_utc: anchor }))
+    expect(harness.calls[1].body.anchor).toBe('2026-03-22T00:05:00.000Z')
+    expect(alarmPicker()).toHaveValue(ALARM_ID)
+    expect(screen.getByRole('region', { name: 'アラームの手掛かり' })).toBeInTheDocument()
+    expect(clues).toHaveBeenCalledTimes(1)
+  })
+
+  it('選んだ区間が 1 ページ目から消えたら期間全体に戻す', async () => {
+    const { history, clues } = setupAlarmClues()
+    history.mockImplementationOnce(() => alarmHistoryResponse())
+      .mockImplementation(() => alarmHistoryResponse([alarmInterval(OTHER_ALARM_ID)]))
+    renderTimeline()
+    await answer(0)
+    fireEvent.change(await screen.findByRole('combobox', { name: '手掛かりの対象アラーム' }), { target: { value: ALARM_ID } })
+    await screen.findByRole('region', { name: 'アラームの手掛かり' })
+    await act(async () => vi.advanceTimersByTimeAsync(5 * 60_000))
+    await waitFor(() => expect(history).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(alarmPicker()).toHaveValue(''))
+    expect(screen.getByRole('region', { name: 'ハイライト' })).toBeInTheDocument()
+    history.mockImplementation(() => alarmHistoryResponse())
+    await act(async () => vi.advanceTimersByTimeAsync(5 * 60_000))
+    await waitFor(() => expect(within(alarmPicker()).getByRole('option', { name: /VM CPU usage/ })).toHaveValue(ALARM_ID))
+    expect(alarmPicker()).toHaveValue('')
+    expect(clues).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['min_score=40', 'min_score', 40],
+    ['sources=event', 'sources', ['event']],
+    ['cpu_threshold=90', 'metric_threshold_cpu_pct', 90],
+    ['memory_threshold=70.5', 'metric_threshold_memory_pct', 70.5],
+  ])('条件 %s の変更で同じ区間が残っていても期間全体に戻す', async (query, field, value) => {
+    const { clues } = setupAlarmClues()
+    renderTimeline()
+    await answer(0)
+    fireEvent.change(await screen.findByRole('combobox', { name: '手掛かりの対象アラーム' }), { target: { value: ALARM_ID } })
+    await screen.findByRole('region', { name: 'アラームの手掛かり' })
+    window.history.replaceState(null, '', FIXED_IMPACT_HASH + '&' + query)
+    fireEvent(window, new HashChangeEvent('hashchange'))
+    await answer(1)
+    expect(harness.calls[1].body[field]).toEqual(value)
+    expect(alarmPicker()).toHaveValue('')
+    expect(screen.getByRole('region', { name: 'ハイライト' })).toBeInTheDocument()
+    expect(clues).toHaveBeenCalledTimes(1)
+  })
+
+  it('手掛かりの 503 を伝え、再読み込みでだけ取得する', async () => {
+    const { clues } = setupAlarmClues()
+    clues.mockImplementationOnce(() => jsonResponse({}, 503, { 'Retry-After': '1' }))
+    renderTimeline()
+    await answer(0)
+    const picker = await screen.findByRole('combobox', { name: '手掛かりの対象アラーム' })
+    picker.closest('details')!.open = true
+    fireEvent.change(picker, { target: { value: ALARM_ID } })
+    expect(await screen.findByText(/サーバが混み合っています/)).toBeVisible()
+    await act(async () => vi.advanceTimersByTimeAsync(10_000))
+    expect(clues).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: '手掛かりを再読み込み' }))
+    await screen.findByRole('region', { name: 'アラームの手掛かり' })
+    expect(clues).toHaveBeenCalledTimes(2)
+    expect(harness.calls).toHaveLength(1)
   })
 
   it('俯瞰の印を押すと期間を絞らず、同じ時間帯で最新の行を開いてフォーカスする', async () => {
@@ -2254,7 +2499,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
 
   it('スナップショットの保存は、表示中の条件を view_request として送り（結果は送らず）、運用メモが必須', async () => {
     let saved: Record<string, unknown> | null = null
-    setup()
+    setupAlarmClues()
     harness.extra.set('/api/incident-timeline/snapshots/manual', (_url, init) => {
       saved = JSON.parse(String(init?.body)) as Record<string, unknown>
       return jsonResponse(
@@ -2270,7 +2515,9 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     renderTimeline()
     await answer(0, emptyViewResponse())
     fireEvent.click(screen.getByLabelText('ログ'))
-    await answer(1, emptyViewResponse())
+    await answer(1, populated())
+    fireEvent.change(await screen.findByRole('combobox', { name: '手掛かりの対象アラーム' }), { target: { value: ALARM_ID } })
+    await screen.findByRole('region', { name: 'アラームの手掛かり' })
     fireEvent.click(screen.getByRole('button', { name: /スナップショット/ }))
     const save = await screen.findByRole('button', { name: 'スナップショットを保存' })
     await waitFor(() => expect(save).toBeDisabled())
@@ -2337,6 +2584,33 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       fireEvent.click(await screen.findByRole('button', { name: '結果つきメモ' }))
       return view
     }
+
+    it('アラームを選択中に保存済みの結果を開くと、期間全体の保存された手掛かりを表示する', async () => {
+      const clues = vi.fn(() => jsonResponse(ALARM_CLUES))
+      setup({ snapshots: [listItem()] })
+      harness.extra.set('/api/alarms/history', () => alarmHistoryResponse())
+      harness.extra.set('/api/incident-timeline/alarm-clues', clues)
+      harness.extra.set(`/api/incident-timeline/snapshots/manual/${SNAPSHOT_ID}`, () => jsonResponse(detailOf({ result: populated() })))
+      window.history.replaceState(null, '', FIXED_IMPACT_HASH + '&min_score=40&sources=event,alert&cpu_threshold=90&memory_threshold=88')
+      renderTimeline()
+      await answer(0)
+      fireEvent.change(await screen.findByRole('combobox', { name: '手掛かりの対象アラーム' }), { target: { value: ALARM_ID } })
+      await screen.findByRole('region', { name: 'アラームの手掛かり' })
+      fireEvent.click(screen.getByRole('button', { name: /スナップショット/ }))
+      fireEvent.click(await screen.findByRole('button', { name: '結果つきメモ' }))
+      await screen.findByRole('note', { name: '保存時点の内容' })
+      const lane = await screen.findByRole('button', { name: /VM CPU usage（alarm-vm）、重大/ })
+      expect(lane).not.toHaveAccessibleName(/押すと調査の手掛かりの対象にします/)
+      expect(screen.queryByRole('combobox', { name: '手掛かりの対象アラーム' })).toBeNull()
+      expect(screen.getByRole('region', { name: 'ハイライト' })).toHaveTextContent('VmPoweredOffEvent')
+      fireEvent.click(lane)
+      expect(clues).toHaveBeenCalledTimes(1)
+      expect(screen.queryByRole('region', { name: 'アラームの手掛かり' })).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: '現在のデータで再集計' }))
+      await answer(1)
+      expect(await screen.findByRole('combobox', { name: '手掛かりの対象アラーム' })).toHaveValue('')
+      expect(clues).toHaveBeenCalledTimes(1)
+    })
 
     it('保存した結果を持つスナップショットだけ追加できる', async () => {
       setup({ snapshots: [listItem(), listItem({ snapshot_id: VC, operator_note: '条件のみ', has_result: false })] })

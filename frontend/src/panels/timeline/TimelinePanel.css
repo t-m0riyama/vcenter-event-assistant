@@ -280,7 +280,7 @@
   margin-top: var(--spacing-4);
 }
 
-.timeline-panel :is([tabindex], button, a[href], input, select, summary, textarea):not(.timeline-jump-controls *) {
+.timeline-panel :is([tabindex], button, a[href], input, select, summary, textarea, details):not(.timeline-jump-controls *) {
   scroll-margin-top: calc(var(--timeline-tabs-height) + var(--timeline-jump-height) + var(--spacing-1));
 }
 
@@ -536,6 +536,17 @@
 }
 
 /* ---- ハイライト ---- */
+.timeline-highlights__alarm-picker {
+  display: grid;
+  justify-items: start;
+  gap: var(--spacing-1);
+  margin-bottom: var(--spacing-3);
+}
+
+.timeline-highlights__alarm-picker select {
+  max-width: 100%;
+}
+
 .timeline-highlights__grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
