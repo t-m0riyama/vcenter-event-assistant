@@ -22,6 +22,7 @@ type Props = {
   notes?: readonly string[]
   /** 「ほか n 件」を押したとき。期間中のアラームの表を開く。 */
   onShowAll: () => void
+  onSelectAlarm?: (id: string) => void
 }
 
 function stateText(item: AlarmInterval, timeZone: string): string {
@@ -69,7 +70,7 @@ const entityTitle = (item: AlarmInterval) => item.entity_name || item.entity_moi
  * 俯瞰グラフの下に、アラーム 1 件を 1 行にした横棒を並べる。位置はグラフの描画域に合わせる
  * （左右の余白は、呼び出し元が CSS 変数 `--timeline-plot-left`・`--timeline-plot-right` で渡す）。
  */
-export function TimelineAlarmLanes({ intervals, totalCount, buckets, bucketSeconds, toUtc, timeZone, notes = [], onShowAll }: Props) {
+export function TimelineAlarmLanes({ intervals, totalCount, buckets, bucketSeconds, toUtc, timeZone, notes = [], onShowAll, onSelectAlarm }: Props) {
   // 触れた・フォーカスした・押した区間の説明。title はキーボードやタッチでは見られないので、帯の下に出す
   const [detail, setDetail] = useState<string | null>(null)
   if (buckets.length === 0 || intervals.length === 0) return null
@@ -99,7 +100,8 @@ export function TimelineAlarmLanes({ intervals, totalCount, buckets, bucketSecon
               <div className="timeline-alarm-lane__title" title={title}>{title}</div>
               <div className="timeline-alarm-lane__track">
                 {segments.map((segment) => {
-                  const text = describe(item, timeZone, segment)
+                  const description = describe(item, timeZone, segment)
+                  const text = onSelectAlarm ? `${description}。押すと調査の手掛かりの対象にします` : description
                   const classes = [
                     'timeline-alarm-lane__segment',
                     `timeline-alarm-lane__segment--${item.max_severity}`,
@@ -118,7 +120,10 @@ export function TimelineAlarmLanes({ intervals, totalCount, buckets, bucketSecon
                       onMouseEnter={() => setDetail(text)}
                       onFocus={() => setDetail(text)}
                       onBlur={() => setDetail(null)}
-                      onClick={() => setDetail(text)}
+                      onClick={() => {
+                        onSelectAlarm?.(item.id)
+                        setDetail(text)
+                      }}
                     />
                   )
                 })}

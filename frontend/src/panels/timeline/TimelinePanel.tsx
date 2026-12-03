@@ -9,6 +9,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 
 import { apiGet } from '../../api'
 import type { IncidentTimelineManualSnapshotListItem } from '../../api/schemas'
+import { pickAlarmClueConditions } from '../../api/schemas/incidentTimelineAlarmClues'
 import { eventPatternsResponseSchema } from '../../api/schemas/eventPatterns'
 import { validateApiRange } from '../../datetime/apiRangeLimit'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
@@ -23,6 +24,8 @@ import { createGuideLoader } from './eventTypeGuideLoader'
 import { TimelineExportControls } from './TimelineExportControls'
 import { useTimelineExportActivity } from './useTimelineExportActivity'
 import { ConfigChangesCard, TimelineHighlights } from './TimelineHighlights'
+import { AlarmClueCards } from './AlarmClueCards'
+import { useAlarmClues } from './useAlarmClues'
 import { TimelineConfigDiffSection } from './TimelineConfigDiffSection'
 import { TimelineImpactSection } from './TimelineImpactSection'
 import { TimelineTopVmsSection } from './TimelineTopVmsSection'
@@ -120,6 +123,9 @@ export function TimelinePanel({
   const conditionsRef = useRef<HTMLDivElement>(null)
   const statusRef = useRef<HTMLParagraphElement>(null)
   const resultsRef = useRef<HTMLDivElement>(null)
+  const highlightsRef = useRef<HTMLDetailsElement>(null)
+  const alarmPickerRef = useRef<HTMLSelectElement>(null)
+  const [alarmSelection, setAlarmSelection] = useState<{ id: string; requestKey: string } | null>(null)
   const focusedControl = useRef<{ target: Element; inResults: boolean } | null>(null)
 
   useLayoutEffect(() => {
@@ -210,6 +216,32 @@ export function TimelinePanel({
     { vcenterId: alarmScope.vcenterId, entityMoid: alarmScope.entityMoid, period: alarmPeriod, loading: alarmLoading, active },
     alarmRefreshRevision,
   )
+  const clueConditions = c.loadedRequest ? pickAlarmClueConditions(c.loadedRequest) : null
+  const alarmSelectionKey = JSON.stringify(clueConditions)
+  // 選択中は、次のページを受け取るまで最後に取得できた候補を保つ。
+  const alarmOptionsPage = alarmSelection ? alarmPage.lastArrivedData : alarmPage.lastData
+  const selectableAlarms = c.savedView ? [] : alarmOptionsPage?.items ?? []
+  const selectedAlarm = alarmSelection?.requestKey === alarmSelectionKey
+    ? selectableAlarms.find((alarm) => alarm.id === alarmSelection.id)
+    : undefined
+  const clueConditionsChanged = clueConditions !== null && alarmSelection?.requestKey !== alarmSelectionKey
+  const alarmDisappeared = alarmPage.data !== null
+    && !alarmPage.data.items.some((alarm) => alarm.id === alarmSelection?.id)
+  if (alarmSelection && (c.savedView || clueConditionsChanged || alarmDisappeared)) setAlarmSelection(null)
+  const selectAlarm = (id: string) => setAlarmSelection(id ? { id, requestKey: alarmSelectionKey } : null)
+  const alarmClues = useAlarmClues(
+    selectedAlarm?.id ?? null,
+    c.loadedRequest,
+    !active || c.impactTimelineState === 'pending',
+  )
+  const openAlarmClues = (id: string) => {
+    selectAlarm(id)
+    const details = highlightsRef.current
+    if (!details) return
+    details.open = true
+    details.scrollIntoView?.({ block: 'start' })
+    alarmPickerRef.current?.focus({ preventScroll: true })
+  }
   const alarmLaneNotes: string[] = []
   // アラームは vCenter と moid の組でしか絞れない。対象名だけ（または vCenter なしの moid）で絞っているときは、
   // 対象で絞られていないアラームが並ぶ
@@ -268,6 +300,54 @@ export function TimelinePanel({
     setReveal((prev) => ({ id, nonce: (prev?.nonce ?? 0) + 1 }))
   }, [])
 
+  const clueResult = alarmClues.result
+  let selectedAlarmClues
+  if (selectedAlarm && data && clueConditions) {
+    const name = selectedAlarm.alarm_name || selectedAlarm.alarm_moid
+    if (clueResult?.status === 'ready') {
+      const { clues } = clueResult
+      const omitted = omittedKindLabels(clues.omitted_sources)
+      selectedAlarmClues = {
+        summary: [
+          name,
+          clues.first_signal && `最初の兆候 ${formatIsoInTimeZone(clues.first_signal.timestamp_utc, c.timeZone)}`,
+          `初出イベント ${clues.new_event_types.length} 種類`,
+          clues.config_changes === null ? '構成変更は未判定' : `構成変更 ${clues.config_changes_total} 件`,
+          omitted.length > 0 && `${omitted.join('・')}を省略`,
+        ].filter(Boolean).join('・'),
+        content: <AlarmClueCards
+          clues={clues}
+          clueConditions={clueConditions}
+          loadedPeriod={{ from: data.from_utc, to: data.to_utc }}
+          listedIds={listedIds}
+          timeZone={c.timeZone}
+          onRevealItem={revealItem}
+          onSetAnchor={c.setAnchor}
+        />,
+      }
+    } else if (clueResult?.status === 'busy') {
+      selectedAlarmClues = {
+        summary: `${name}・混み合っています`,
+        content: (
+          <>
+            <p role="status">サーバが混み合っています。しばらく待ってから再読み込みしてください。</p>
+            <button type="button" className="btn btn--gray" onClick={alarmClues.reload}>手掛かりを再読み込み</button>
+          </>
+        ),
+      }
+    } else if (clueResult?.status === 'error') {
+      selectedAlarmClues = {
+        summary: `${name}・読み込みに失敗しました`,
+        content: <p role="status">{clueResult.message}</p>,
+      }
+    } else {
+      selectedAlarmClues = {
+        summary: `${name}・読み込み中…`,
+        content: <p role="status">アラームの手掛かりを読み込み中…</p>,
+      }
+    }
+  }
+
   // 種別を省いたときは、「N 件の出来事」が省いた種別を含まないことを添える（ライブ領域でも読み上げる）
   const omittedKinds = omittedKindLabels(data?.omitted_sources ?? [])
   const omittedNote = omittedKinds.length > 0 ? `（${omittedKinds.join('・')}は省いています）` : ''
@@ -323,6 +403,7 @@ export function TimelinePanel({
                 timeZone={c.timeZone}
                 notes={alarmLaneNotes}
                 onShowAll={openAlarmHistory}
+                onSelectAlarm={selectableAlarms.length > 0 ? openAlarmClues : undefined}
               />
             )}
           </>
@@ -506,6 +587,21 @@ export function TimelinePanel({
         {data && (
           <TimelineHighlights
             highlights={data.highlights}
+            detailsRef={highlightsRef}
+            alarmPicker={selectableAlarms.length > 0 && (
+              <label className="timeline-highlights__alarm-picker">
+                手掛かりの対象アラーム
+                <select ref={alarmPickerRef} value={selectedAlarm?.id ?? ''} onChange={(event) => selectAlarm(event.target.value)}>
+                  <option value="">期間全体</option>
+                  {selectableAlarms.map((alarm) => (
+                    <option key={alarm.id} value={alarm.id}>
+                      {alarm.alarm_name || alarm.alarm_moid} — {alarm.entity_name || alarm.entity_moid} — {formatIsoInTimeZone(alarm.triggered_at, c.timeZone)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            selectedAlarmClues={selectedAlarmClues}
             patternTitles={patternTitles}
             listedIds={listedIds}
             includesEvents={includesEvents}
