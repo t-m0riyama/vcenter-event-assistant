@@ -369,7 +369,10 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
   await expect(highlights).not.toHaveAttribute('open', '')
   const list = page.getByRole('list', { name: '出来事の時系列' })
   await expect(list).toBeVisible()
-  expect(await overview.evaluate((el, listEl) => Boolean(el.compareDocumentPosition(listEl) & Node.DOCUMENT_POSITION_FOLLOWING), await list.elementHandle())).toBe(true)
+  expect(await overview.evaluate(
+    (el, listEl) => listEl !== null && Boolean(el.compareDocumentPosition(listEl) & Node.DOCUMENT_POSITION_FOLLOWING),
+    await list.elementHandle(),
+  )).toBe(true)
   // 実際の移動ボタンで俯瞰を固定バーの下に表示し、グラフと時系列リストの先頭を撮る
   await page.getByRole('button', { name: '件数の俯瞰を見る' }).click()
   await expect(overview.getByRole('heading', { name: '件数の俯瞰' })).toBeInViewport({ ratio: 1 })
