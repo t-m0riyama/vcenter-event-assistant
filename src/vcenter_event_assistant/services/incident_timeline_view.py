@@ -30,6 +30,8 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from vcenter_event_assistant.api.datetime_utils import to_utc
 from vcenter_event_assistant.api.schemas.incident_timeline_view import (
+    IncidentTimelineAlarmClues,
+    IncidentTimelineAlarmCluesRequest,
     IncidentTimelineConfigChange,
     IncidentTimelineDetectedPattern,
     IncidentTimelineHighlights,
@@ -54,6 +56,7 @@ from vcenter_event_assistant.db.models import (
     LogRecord,
     MetricSample,
     VCenter,
+    VCenterAlarmInterval,
 )
 from vcenter_event_assistant.plugins.builtin import EventsCollector, TasksCollector
 from vcenter_event_assistant.rules.config_changes import (
@@ -102,6 +105,13 @@ from vcenter_event_assistant.settings_binding import require_settings
 
 # 同時実行数の上限に達したときに、再試行までの目安として返す秒数（chat_context_payloads と同じ値）。
 _BUSY_RETRY_AFTER_SECONDS = 5
+# アラーム区間を基準にした手掛かりの窓（発生の前後）。
+ALARM_CLUES_BEFORE = timedelta(hours=1)
+ALARM_CLUES_AFTER = timedelta(minutes=30)
+# 手掛かりは本体の集計（/view・資料の出力）と別の利用者キーで数え、利用者ごとに 1 本までにする。
+# 本体と枠を取り合って、本体が 503 になるのを避けるため。
+_ALARM_CLUES_SLOT_SUFFIX = ":alarm-clues"
+_ALARM_CLUES_PER_OWNER_LIMIT = 1
 
 # 俯瞰グラフのバケット幅の候補（秒）。棒の数が _MAX_OVERVIEW_BUCKETS 以下になる最小の幅を選ぶ。
 # 隣り合う候補の比は 2.5 倍以下なので棒は 48 本以上になる。例外は 30 分〜1 時間の期間で、1 分未満の幅を
@@ -788,14 +798,19 @@ def pick_new_event_types(
 
 
 @contextmanager
-def timeline_aggregation_slot(owner_key: str) -> Iterator[None]:
-    """集計と資料の生成で共通の枠を使い、空きが無ければ 503 を返す。"""
+def timeline_aggregation_slot(owner_key: str, *, per_owner_limit: int | None = None) -> Iterator[None]:
+    """集計と資料の生成で共通の枠を使い、空きが無ければ 503 を返す。
+
+    ``per_owner_limit`` を省くと、利用者ごとの上限は設定（``context_aggregation_concurrency_per_user``）に従う。
+    """
     settings = require_settings()
     try:
         with aggregation_slot(
             owner_key,
             global_limit=settings.context_aggregation_concurrency,
-            per_owner_limit=settings.context_aggregation_concurrency_per_user,
+            per_owner_limit=(
+                settings.context_aggregation_concurrency_per_user if per_owner_limit is None else per_owner_limit
+            ),
         ):
             yield
     except AggregationBusy:
@@ -858,6 +873,84 @@ def _limit_message(exc: AggregationLimitExceeded, *, entity_moid: str | None) ->
     )
 
 
+def _config_window_end(ft: datetime, tt: datetime, anchor: datetime | None) -> datetime:
+    """構成変更を集める窓の終わり。起点があれば起点まで（起点を含む）に切る。"""
+    if anchor is not None and anchor < tt:
+        return ft if anchor < ft else min(tt, anchor + timedelta(milliseconds=1))
+    return tt
+
+
+@dataclass
+class _Gathered:
+    """収集の結果。``named`` は ``entries`` と ``added`` を合わせて vCenter 名を入れたもの。"""
+
+    named: list[TimelineEntry]
+    entries: list[TimelineEntry]
+    added: list[TimelineEntry]
+    overview_counts: dict[str, list[int]]
+    omitted: list[IncidentTimelineOmittedSource]
+    config_truncated_from: datetime | None
+    new_types: list[IncidentTimelineNewEventType]
+
+
+async def _gather_entries(
+    session: AsyncSession, scope: _Scope, requested: set[str], config_to: datetime
+) -> _Gathered:
+    """種別ごとの収集、構成変更の補い、新しい種別の判定、vCenter 名の付与。/view と手掛かりで共有する。"""
+    entries: list[TimelineEntry] = []
+    overview_counts: dict[str, list[int]] = {}
+    omitted: list[IncidentTimelineOmittedSource] = []
+    added: list[TimelineEntry] = []
+    config_truncated_from: datetime | None = None
+    for source, collector in _COLLECTORS.items():
+        if source not in requested:
+            continue
+        collected = await collector(session, scope)
+        entries.extend(collected.entries)
+        overview_counts.update(collected.overview)
+        if collected.omitted:
+            omitted.append(IncidentTimelineOmittedSource(source=source, reason="too_many_rows"))
+        if source == "event" and scope.from_utc < config_to:
+            added, config_truncated_from = await _collect_config_change_events(
+                session, scope, config_to, {e.source_id for e in collected.entries}
+            )
+
+    new_types: list[IncidentTimelineNewEventType] = []
+    stats = summarize_event_types(entries)
+    if stats:
+        seen = await _event_types_seen_in_previous_period(session, scope, stats.keys())
+        new_types = pick_new_event_types(stats, seen)
+
+    named = await _attach_vcenter_names(session, [*entries, *added])
+    return _Gathered(
+        named=named,
+        entries=[e for e in named if not e.added_config_change],
+        added=[e for e in named if e.added_config_change],
+        overview_counts=overview_counts,
+        omitted=omitted,
+        config_truncated_from=config_truncated_from,
+        new_types=new_types,
+    )
+
+
+async def _config_change_cards(
+    session: AsyncSession,
+    named: Iterable[TimelineEntry],
+    *,
+    card_from: datetime,
+    config_to: datetime,
+    config_retention_days: int,
+) -> tuple[list[IncidentTimelineConfigChange], dict[str, int]]:
+    """構成変更のカード（差分付き）と、種類ごとの件数。"""
+    groups, counts = _summarize_config_changes(
+        e for e in named if e.config_change_kind is not None and card_from <= e.timestamp_utc < config_to
+    )
+    cards = await _attach_config_diffs(
+        session, groups, retention_start=utcnow() - timedelta(days=config_retention_days),
+    )
+    return cards, counts
+
+
 async def _build_in_slot(
     session: AsyncSession,
     body: IncidentTimelineViewRequest,
@@ -893,38 +986,13 @@ async def _build_in_slot(
         metric_breach_sample_limit=metric_breach_sample_limit,
     )
 
-    entries: list[TimelineEntry] = []
-    overview_counts: dict[str, list[int]] = {}
-    omitted: list[IncidentTimelineOmittedSource] = []
     requested = set(body.sources)
     anchor = to_utc(body.anchor_time) if body.anchor_time is not None else None
-    config_to = tt
-    if anchor is not None and anchor < tt:
-        config_to = ft if anchor < ft else min(tt, anchor + timedelta(milliseconds=1))
-    added: list[TimelineEntry] = []
-    config_truncated_from: datetime | None = None
-    for source, collector in _COLLECTORS.items():
-        if source not in requested:
-            continue
-        collected = await collector(session, scope)
-        entries.extend(collected.entries)
-        overview_counts.update(collected.overview)
-        if collected.omitted:
-            omitted.append(IncidentTimelineOmittedSource(source=source, reason="too_many_rows"))
-        if source == "event" and ft < config_to:
-            added, config_truncated_from = await _collect_config_change_events(
-                session, scope, config_to, {e.source_id for e in collected.entries}
-            )
-
-    new_types: list[IncidentTimelineNewEventType] = []
-    stats = summarize_event_types(entries)
-    if stats:
-        seen = await _event_types_seen_in_previous_period(session, scope, stats.keys())
-        new_types = pick_new_event_types(stats, seen)
-
-    named = await _attach_vcenter_names(session, [*entries, *added])
-    entries = [e for e in named if not e.added_config_change]
-    added = [e for e in named if e.added_config_change]
+    config_to = _config_window_end(ft, tt, anchor)
+    gathered = await _gather_entries(session, scope, requested, config_to)
+    named, entries, added = gathered.named, gathered.entries, gathered.added
+    overview_counts, omitted = gathered.overview_counts, gathered.omitted
+    config_truncated_from, new_types = gathered.config_truncated_from, gathered.new_types
     max_gap = merge_max_gap(bucket_sec)
     merged = merge_consecutive(sort_entries(entries), max_gap=max_gap)
     kept, truncated = select_within_limit(merged, body.item_limit, anchor)
@@ -952,13 +1020,11 @@ async def _build_in_slot(
             session, highlights, _log_filters(scope), from_utc=ft, to_utc=tt, vcenter_id=scope.vcenter_id,
         )
     if "event" in requested:
-        card_from = config_truncated_from or ft
-        groups, counts = _summarize_config_changes(
-            e for e in named if e.config_change_kind is not None and card_from <= e.timestamp_utc < config_to
+        cards, counts = await _config_change_cards(
+            session, named, card_from=config_truncated_from or ft, config_to=config_to,
+            config_retention_days=config_retention_days,
         )
-        highlights.config_changes = await _attach_config_diffs(
-            session, groups, retention_start=utcnow() - timedelta(days=config_retention_days),
-        )
+        highlights.config_changes = cards
         highlights.config_changes_total = sum(counts.values())
         highlights.config_change_counts = counts
         highlights.config_changes_truncated = config_truncated_from is not None
@@ -987,6 +1053,101 @@ async def _build_in_slot(
         highlights=highlights,
         omitted_sources=omitted,
     )
+
+
+
+def alarm_clues_window(triggered_at: datetime, now: datetime) -> tuple[datetime, datetime]:
+    """手掛かりの窓 ``[発生の 1 時間前, min(発生の 30 分後, いま))``。秒に揃える。
+
+    発生がいまより 1 時間以上先（時計のずれ）でも窓が空にならないよう、そのときは発生の 30 分後までにする。
+    """
+    anchor = to_utc(triggered_at)
+    ft = truncate_to_second(anchor - ALARM_CLUES_BEFORE)
+    tt = truncate_to_second(min(anchor + ALARM_CLUES_AFTER, to_utc(now)))
+    if tt <= ft:
+        tt = truncate_to_second(anchor + ALARM_CLUES_AFTER)
+    return ft, tt
+
+
+async def build_alarm_clues(
+    session: AsyncSession,
+    body: IncidentTimelineAlarmCluesRequest,
+    *,
+    owner_key: str,
+) -> IncidentTimelineAlarmClues:
+    """アラーム区間の対象（vCenter と moid）と発生の前後に絞って、最初の兆候・新しい種別・構成変更を返す。
+
+    平常との比較・障害パターン・ログの型・影響の大きい対象・件数の俯瞰は計算しない（重いため）。
+    """
+    interval = await session.get(VCenterAlarmInterval, body.alarm_interval_id)
+    if interval is None:
+        raise HTTPException(status_code=404, detail="アラームの区間が見つかりません")
+    anchor = to_utc(interval.triggered_at)
+    ft, tt = alarm_clues_window(anchor, utcnow())
+    settings = require_settings()
+    bucket_sec = choose_bucket_seconds(ft, tt)
+    bind = session.get_bind()
+    scope = _Scope(
+        from_utc=ft,
+        to_utc=tt,
+        vcenter_id=interval.vcenter_id,
+        entity=None,
+        entity_moid=interval.entity_moid,
+        min_score=body.min_score,
+        bucket_sec=bucket_sec,
+        bucket_count=overview_bucket_count(ft, tt, bucket_sec),
+        max_rows=settings.context_aggregation_max_rows,
+        dialect_name=bind.dialect.name if bind is not None else "sqlite",
+        metric_name_lookback=metric_name_lookback(settings.perf_sample_interval_seconds),
+        metric_thresholds=(
+            (METRIC_CPU, body.metric_threshold_cpu_pct),
+            (METRIC_MEM, body.metric_threshold_memory_pct),
+        ),
+        metric_max_gap_seconds=settings.effective_metric_staleness_window_seconds,
+        metric_breach_sample_limit=settings.timeline_metric_breach_sample_limit,
+    )
+    requested = set(body.sources)
+    config_to = _config_window_end(ft, tt, anchor)
+    try:
+        with timeline_aggregation_slot(
+            f"{owner_key}{_ALARM_CLUES_SLOT_SUFFIX}", per_owner_limit=_ALARM_CLUES_PER_OWNER_LIMIT
+        ):
+            gathered = await _gather_entries(session, scope, requested, config_to)
+            merged = merge_consecutive(sort_entries(gathered.entries), max_gap=merge_max_gap(bucket_sec))
+            signal = first_signal(merged)
+            if signal is not None:
+                ids = [signal.source_id]
+                events = await _event_messages(session, ids if signal.kind == "event" else [])
+                logs = await _log_messages(session, ids if signal.kind == "log" else [])
+                signal = _with_log_detail(_with_event_detail(signal, events), logs)
+            clues = IncidentTimelineAlarmClues(
+                alarm_interval_id=interval.id,
+                vcenter_id=interval.vcenter_id,
+                alarm_name=interval.alarm_name or interval.alarm_moid,
+                entity_moid=interval.entity_moid,
+                entity_name=interval.entity_name,
+                entity_type=interval.entity_type,
+                from_utc=ft,
+                to_utc=tt,
+                anchor_utc=anchor,
+                first_signal=signal.to_item() if signal is not None else None,
+                new_event_types=gathered.new_types,
+                omitted_sources=gathered.omitted,
+            )
+            if "event" in requested:
+                cards, counts = await _config_change_cards(
+                    session, gathered.named, card_from=gathered.config_truncated_from or ft,
+                    config_to=config_to, config_retention_days=settings.inventory_config_retention_days,
+                )
+                clues.config_changes = cards
+                clues.config_changes_total = sum(counts.values())
+                clues.config_change_counts = counts
+                clues.config_changes_truncated = gathered.config_truncated_from is not None
+            return clues
+    except AggregationLimitExceeded as exc:
+        raise HTTPException(
+            status_code=422, detail=_limit_message(exc, entity_moid=interval.entity_moid)
+        ) from None
 
 
 # --- 構成変更のまとめ -------------------------------------------------------------------
