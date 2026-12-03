@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { TimelineViewItem } from '../../api/schemas'
@@ -23,8 +23,10 @@ const older: TimelineViewItem = {
 const latest: TimelineViewItem = {
   ...older, id: 'event:2', timestamp_utc: '2026-03-22T00:52:00Z', title: '再接続に失敗した', level: 'error',
 }
+const exampleItems = [older, latest, { ...older, title: '接続を再試行した', id: 'event:3', timestamp_utc: '2026-03-22T00:31:00Z', level: 'error' as const }]
 const props = {
-  items: [older, latest, { ...older, id: 'event:3', timestamp_utc: '2026-03-22T00:31:00Z', level: 'error' as const }],
+  items: exampleItems,
+  sortedItems: [exampleItems[2], older, latest],
   buckets,
   bucketSeconds: 600,
   toUtc: '2026-03-22T00:55:00Z',
@@ -32,10 +34,11 @@ const props = {
   anchorUtc: null,
   truncatedItemCount: null,
   truncatedConfigChangeCount: null,
-  onReveal: vi.fn(),
+  onHighlight: vi.fn(),
 }
 
 const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'TimelinePanel.css'), 'utf8')
+const tooltip = (container: HTMLElement) => container.querySelector<HTMLElement>('.timeline-item-markers__detail')
 const declarations = (selector: string) => css.split(`\n${selector} {`)[1]?.split('}')[0] ?? ''
 
 describe('TimelineItemMarkers', () => {
@@ -45,7 +48,7 @@ describe('TimelineItemMarkers', () => {
     const { container } = render(<TimelineItemMarkers {...props} />)
     const single = screen.getByRole('button', { name: /^イベント 1 件（エラー）/ })
     const group = screen.getByRole('button', {
-      name: /^イベント 2 件（重大 1 件・エラー 1 件）、.*0?6:20:00.* ～ .*0?6:25:00.*、最新: 再接続に失敗した。押すと時系列リストのこの行へ移動します$/,
+      name: /^イベント 2 件（クリティカル 1 件・エラー 1 件）、.*0?6:20:00.* ～ .*0?6:25:00.*。押すと時系列リストでこの 2 行を強調します$/,
     })
     expect(parseFloat(single.style.left)).toBeCloseTo(16.667)
     expect(parseFloat(group.style.left)).toBeCloseTo(83.333)
@@ -54,27 +57,89 @@ describe('TimelineItemMarkers', () => {
     expect(single).toHaveClass('timeline-item-marker--error')
     expect(group).toHaveClass('timeline-item-marker--critical')
 
-    const detail = container.querySelector('.timeline-item-markers__detail')!
-    expect(detail).toHaveAttribute('aria-hidden', 'true')
-    expect(detail).not.toHaveAttribute('role')
-    expect(detail).not.toHaveAttribute('aria-live')
-    expect(detail).toBeEmptyDOMElement()
+    expect(tooltip(container)).toBeNull()
     fireEvent.mouseEnter(single)
-    expect(detail).toHaveTextContent(single.getAttribute('aria-label')!)
-    fireEvent.mouseLeave(screen.getByRole('list'))
-    expect(detail).toBeEmptyDOMElement()
+    const detail = tooltip(container)!
+    expect(detail).toHaveAttribute('aria-hidden', 'true')
+    expect(detail).not.toHaveAttribute('aria-live')
+    expect(detail).not.toHaveAttribute('tabindex')
+    expect(detail.querySelector('.timeline-item-markers__detail-scroll')).toHaveAttribute('tabindex', '-1')
+    expect(within(detail).getAllByRole('listitem', { hidden: true })).toHaveLength(1)
+    fireEvent.mouseLeave(screen.getByRole('region', { name: '時系列リストの項目の印' }))
+    expect(tooltip(container)).toBeNull()
     act(() => group.focus())
-    expect(detail).toHaveTextContent(group.getAttribute('aria-label')!)
+    expect(group).toHaveFocus()
+    expect(tooltip(container)).toHaveTextContent(/イベント 2 件（クリティカル 1 件・エラー 1 件）.*0?6:20:00.*0?6:25:00.*2 行/)
+    expect(within(tooltip(container)!).getAllByRole('listitem', { hidden: true })).toHaveLength(2)
     act(() => group.blur())
-    expect(detail).toBeEmptyDOMElement()
+    expect(tooltip(container)).toBeNull()
     act(() => group.focus())
     fireEvent.click(group)
     act(() => group.blur())
-    expect(detail).toHaveTextContent(group.getAttribute('aria-label')!)
-    expect(props.onReveal).toHaveBeenCalledExactlyOnceWith('event:2')
+    expect(within(tooltip(container)!).getAllByRole('listitem', { hidden: true })).toHaveLength(2)
+    expect(props.onHighlight).toHaveBeenCalledExactlyOnceWith({
+      ids: ['event:1', 'event:2'],
+      kindLabel: 'イベント',
+      rangeLabel: expect.stringMatching(/0?6:20:00.* ～ .*0?6:25:00/),
+      count: 2,
+    })
   })
 
-  it('幅を測れないときは 640px を使い、実測後に全行を同じ区切りで集約して最新の項目に移動する', () => {
+  it('説明の一覧は時刻・重大度・対象・タイトルを含み、まとめた行だけに ×n が付く', () => {
+    const items = [
+      { ...older, title: 'esx-a 接続が切断された', entity_name: 'esx-a', count: 2 },
+      latest,
+    ]
+    const { container } = render(<TimelineItemMarkers {...props} items={items} sortedItems={items} />)
+    const marker = screen.getByRole('button', { name: /^イベント 3 件.*この 2 行を強調します$/ })
+    act(() => marker.focus())
+    const detail = tooltip(container)!
+    const rows = within(detail).getAllByRole('listitem', { hidden: true })
+
+    expect(rows[0]).toHaveTextContent(/0?6:20:00.*クリティカル.*esx-a 接続が切断された ×2$/)
+    expect(rows[0].textContent?.match(/esx-a/g)).toHaveLength(1)
+    expect(rows[1]).toHaveTextContent(/0?6:22:00.*エラー.*再接続に失敗した$/)
+    expect(rows[1]).not.toHaveTextContent(/×/)
+    expect(marker).not.toHaveAccessibleName(/接続が切断された|再接続に失敗した/)
+    expect(within(detail).queryByText(/ほか .* 行/)).not.toBeInTheDocument()
+  })
+
+  it('先頭の 5 行と残りの行数を表示し、説明を開いたまま並び順を切り替えられる', () => {
+    const items = Array.from({ length: 7 }, (_, index) => ({
+      ...older,
+      id: `event:${index}`,
+      timestamp_utc: `2026-03-22T00:5${index}:00Z`,
+      title: `接続エラー ${index + 1}`,
+      count: 3,
+    }))
+    const options = { ...props, items, sortedItems: items, toUtc: '2026-03-22T01:00:00Z' }
+    const { container, rerender } = render(<TimelineItemMarkers {...options} />)
+    const marker = screen.getByRole('button', { name: /この 7 行を強調します$/ })
+    fireEvent.mouseEnter(marker)
+    const titles = () => within(tooltip(container)!).getAllByRole('listitem', { hidden: true }).map(
+      (row) => within(row).getByText(/^接続エラー /).textContent,
+    )
+
+    expect(titles()).toEqual([1, 2, 3, 4, 5].map((index) => `接続エラー ${index} ×3`))
+    expect(within(tooltip(container)!).getByText('ほか 2 行（押すとリストで強調します）')).toBeVisible()
+    const newestFirst = [...items].reverse()
+    rerender(<TimelineItemMarkers {...options} sortedItems={newestFirst} />)
+    expect(titles()).toEqual([7, 6, 5, 4, 3].map((index) => `接続エラー ${index} ×3`))
+    expect(within(tooltip(container)!).getByText('ほか 2 行（押すとリストで強調します）')).toBeVisible()
+
+    fireEvent.click(marker)
+    rerender(<TimelineItemMarkers {...options} sortedItems={newestFirst} highlightedIds={new Set(items.map(({ id }) => id))} />)
+    expect(within(tooltip(container)!).getByText('ほか 2 行（リストで強調中）')).toBeVisible()
+    expect(marker).toHaveAccessibleDescription(/ほか 2 行（リストで強調中）$/)
+    fireEvent.mouseEnter(marker)
+    expect(within(tooltip(container)!).getByText('ほか 2 行（リストで強調中）')).toBeVisible()
+    rerender(<TimelineItemMarkers {...options} items={items.slice(0, 5)} sortedItems={items.slice(0, 5)} />)
+    fireEvent.mouseEnter(screen.getByRole('button', { name: /この 5 行を強調します$/ }))
+    expect(titles()).toHaveLength(5)
+    expect(within(tooltip(container)!).queryByText(/ほか .* 行/)).not.toBeInTheDocument()
+  })
+
+  it('幅を測れないときは 640px を使い、実測後に全行を同じ区切りで集約して集約した印の全行を渡す', () => {
     let resize: () => void = () => { throw new Error('ResizeObserver is not connected') }
     const observe = vi.fn()
     vi.stubGlobal('ResizeObserver', class {
@@ -85,7 +150,7 @@ describe('TimelineItemMarkers', () => {
     const start = Date.parse('2026-03-22T00:30:00Z')
     const at = (i: number) => new Date(start + 1000 * i).toISOString()
     const denseGrid = Array.from({ length: 120 }, (_, i) => ({ ...buckets[0], bucket_start_utc: at(i) }))
-    const onReveal = vi.fn()
+    const onHighlight = vi.fn()
     const items: TimelineViewItem[] = [
       { ...older, id: 'earliest', timestamp_utc: at(1) },
       { ...latest, id: 'latest', timestamp_utc: at(9), count: 2 },
@@ -93,7 +158,7 @@ describe('TimelineItemMarkers', () => {
       { ...latest, id: 'alert', timestamp_utc: at(5), kind: 'alert', count: 1234 },
     ]
     const { container } = render(
-      <TimelineItemMarkers {...props} items={items} buckets={denseGrid} bucketSeconds={1} toUtc={at(120)} onReveal={onReveal} />,
+      <TimelineItemMarkers {...props} items={items} sortedItems={items} buckets={denseGrid} bucketSeconds={1} toUtc={at(120)} onHighlight={onHighlight} />,
     )
     const track = container.querySelector('.timeline-item-marker-lane__track')!
     expect(observe).toHaveBeenCalledWith(track)
@@ -105,7 +170,7 @@ describe('TimelineItemMarkers', () => {
     act(() => resize())
 
     const merged = screen.getByRole('button', {
-      name: /^イベント 5 件（重大 1 件・エラー 4 件）、.*0?6:00:00.* ～ .*0?6:00:12.*最新: 再接続に失敗した/,
+      name: /^イベント 5 件（クリティカル 1 件・エラー 4 件）、.*0?6:00:00.* ～ .*0?6:00:12.*この 3 行/,
     })
     const alert = screen.getByRole('button', { name: /^通知 1234 件（エラー 1234 件）/ })
     expect(merged.style.left).toBe('5%')
@@ -117,28 +182,47 @@ describe('TimelineItemMarkers', () => {
     expect(declarations('.timeline-item-marker')).toContain('min-width: 24px')
     expect(declarations('.timeline-item-marker')).not.toMatch(/max-width:/)
     fireEvent.click(merged)
-    expect(onReveal).toHaveBeenCalledExactlyOnceWith('latest')
+    expect(onHighlight).toHaveBeenCalledExactlyOnceWith({
+      ids: ['earliest', 'latest', 'middle'],
+      kindLabel: 'イベント',
+      rangeLabel: expect.stringMatching(/0?6:00:00.* ～ .*0?6:00:12/),
+      count: 5,
+    })
+    expect(merged).toHaveAccessibleName(/この 3 行を強調します$/)
+    expect(alert).toHaveAccessibleName(/この 1 行を強調します$/)
   })
 
   it('行ごとに Tab の停止位置を一つに絞り、左右・Home・End で移動する', () => {
-    render(<TimelineItemMarkers {...props} items={[
+    const items: TimelineViewItem[] = [
       ...props.items,
-      { ...latest, id: 'event:4', timestamp_utc: '2026-03-22T00:42:00Z' },
-      { ...latest, id: 'alert:1', kind: 'alert' },
-    ]} />)
+      { ...latest, id: 'event:4', timestamp_utc: '2026-03-22T00:42:00Z', title: '再接続した' },
+      { ...latest, id: 'alert:1', kind: 'alert', title: 'アラート発火' },
+    ]
+    render(<TimelineItemMarkers {...props} items={items} sortedItems={items} />)
     const [first, middle, last] = screen.getAllByRole('button', { name: /^イベント/ })
     const alert = screen.getByRole('button', { name: /^通知/ })
     const tabStops = () => [first, middle, last, alert].filter((button) => button.tabIndex === 0)
     expect(tabStops()).toEqual([first, alert])
+    const firstDescription = first.getAttribute('aria-describedby')
+    const descriptions = [first, middle, last, alert].map((marker) => marker.getAttribute('aria-describedby'))
+    expect(new Set(descriptions).size).toBe(4)
+    expect(document.getElementById(firstDescription!)).toHaveClass('visually-hidden')
     act(() => first.focus())
-    for (const [key, from, to] of [
-      ['ArrowRight', first, middle], ['End', middle, last], ['ArrowLeft', last, middle], ['Home', middle, first],
-      ['ArrowLeft', first, first],
+    expect(first).toHaveAccessibleDescription(/接続を再試行した/)
+    for (const [key, from, to, description] of [
+      ['ArrowRight', first, middle, '再接続した'], ['End', middle, last, '接続が切断された.*再接続に失敗した'],
+      ['ArrowLeft', last, middle, '再接続した'], ['Home', middle, first, '接続を再試行した'],
+      ['ArrowLeft', first, first, '接続を再試行した'],
     ] as const) {
       fireEvent.keyDown(from, { key })
       expect(to).toHaveFocus()
+      expect(to).toHaveAccessibleDescription(new RegExp(description))
       expect(tabStops()).toEqual([to, alert])
     }
+    // happy-dom は Tab の既定動作を実行しないので、次の Tab 停止先にフォーカスを移す。
+    act(() => alert.focus())
+    expect(alert).toHaveAccessibleDescription(/アラート発火/)
+    expect(alert).not.toHaveAccessibleDescription(/接続を再試行した/)
   })
 
   it('重大を塗りつぶし、エラーは淡い地にエラー色の縁と文字を使う', () => {
@@ -148,6 +232,24 @@ describe('TimelineItemMarkers', () => {
     expect(declarations('.timeline-item-marker--error')).toContain('--marker-color: var(--color-error)')
     expect(declarations('.timeline-item-marker--error')).toContain('--marker-text: var(--color-error)')
     expect(declarations('.timeline-item-marker__dot:empty')).not.toMatch(/background:/)
+  })
+
+  it('強調帯は固定操作の下に不透明に表示し、行のスクロール余白に帯の高さを足す', () => {
+    const banner = declarations('.timeline-items__highlight[data-active]')
+    expect(banner).toContain('position: sticky')
+    expect(banner).toContain('top: calc(var(--timeline-tabs-height) + var(--timeline-jump-height))')
+    expect(banner).toContain('background: var(--color-background-elevated)')
+    expect(declarations('.timeline-row')).toContain('--timeline-row-scroll-offset: var(--timeline-highlight-height, 0px)')
+    expect(css).toContain('.timeline-panel .timeline-row,\n.timeline-panel :is([tabindex], button,')
+    expect(declarations('.timeline-panel :is([tabindex], button, a[href], input, select, summary, textarea, details):not(.timeline-jump-controls *)'))
+      .toContain('+ var(--timeline-row-scroll-offset, 0px)')
+  })
+
+  it('強調行を本文色の破線で囲い、重大度の色や背景を上書きしない', () => {
+    const highlight = declarations('.timeline-row--highlighted')
+    expect(highlight).toContain('outline: 2px dashed var(--color-text-primary)')
+    expect(highlight).not.toMatch(/background|border-left/)
+    expect(css).not.toMatch(/,\s*\.timeline-row--highlighted\s*\{/)
   })
 
   it('警告は淡い地に警告の縁と文字を使う（明るいテーマでは塗りと文字が同じ色になるので、塗りに数字を載せない）', () => {
@@ -167,12 +269,11 @@ describe('TimelineItemMarkers', () => {
 
   it('打ち切り注記は打ち切られたときだけ出し、前の結果の説明を残さない', () => {
     const { container, rerender } = render(<TimelineItemMarkers {...props} truncatedItemCount={42} />)
-    const detail = container.querySelector('.timeline-item-markers__detail')!
     fireEvent.mouseEnter(screen.getByRole('button', { name: /^イベント 2 件/ }))
-    expect(detail).toHaveTextContent('再接続に失敗した')
+    expect(tooltip(container)).toHaveTextContent('再接続に失敗した')
 
-    rerender(<TimelineItemMarkers {...props} items={[older]} />)
+    rerender(<TimelineItemMarkers {...props} items={[older]} sortedItems={[older]} />)
     expect(screen.queryByText(/印もその分だけです/)).not.toBeInTheDocument()
-    expect(detail).toBeEmptyDOMElement()
+    expect(tooltip(container)).toBeNull()
   })
 })

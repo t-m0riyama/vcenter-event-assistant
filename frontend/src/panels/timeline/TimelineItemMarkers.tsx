@@ -1,13 +1,22 @@
-import { useEffect, useMemo, useState, type KeyboardEvent } from 'react'
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 
 import type { TimelineOverviewBucket, TimelineViewItem } from '../../api/schemas'
-import { LEVEL_LABELS } from './timelineLabels'
+import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
+import { LEVEL_LABELS, titleBesideEntity } from './timelineLabels'
 import { bucketRangeLabel, buildItemMarkers } from './timelineModel'
 
 const LANE_LABELS = { event: 'イベント', configChange: '構成変更', alert: '通知', log: 'ログ' } as const
 const COUNT_LEVELS = ['critical', 'error', 'warning', 'info'] as const
 const FALLBACK_WIDTH = 640
+const PREVIEW_LIMIT = 5
 type LaneKind = keyof typeof LANE_LABELS
+
+export type ItemMarkerSelection = {
+  ids: readonly string[]
+  kindLabel: string
+  rangeLabel: string
+  count: number
+}
 
 type Props = {
   items: readonly TimelineViewItem[]
@@ -15,12 +24,14 @@ type Props = {
   bucketSeconds: number
   toUtc: string
   timeZone: string
+  sortedItems: readonly TimelineViewItem[]
+  highlightedIds?: ReadonlySet<string>
   anchorUtc: string | null
   /** 打ち切られた時系列リストで表示中の件数。打ち切りがなければ null。 */
   truncatedItemCount: number | null
   /** 別枠で打ち切られた構成変更の表示件数。打ち切りがなければ null。 */
   truncatedConfigChangeCount: number | null
-  onReveal: (id: string) => void
+  onHighlight: (selection: ItemMarkerSelection) => void
 }
 
 function moveMarkerFocus(event: KeyboardEvent<HTMLButtonElement>, index: number, last: number) {
@@ -45,7 +56,7 @@ function moveMarkerFocus(event: KeyboardEvent<HTMLButtonElement>, index: number,
 }
 
 export function TimelineItemMarkers({
-  items, buckets, bucketSeconds, toUtc, timeZone, anchorUtc, truncatedItemCount, truncatedConfigChangeCount, onReveal,
+  items, buckets, bucketSeconds, toUtc, timeZone, sortedItems, highlightedIds, anchorUtc, truncatedItemCount, truncatedConfigChangeCount, onHighlight,
 }: Props) {
   // すべてのトラックは同じ描画域を使うので、先頭の行だけを測る。
   const [track, setTrack] = useState<HTMLDivElement | null>(null)
@@ -65,29 +76,77 @@ export function TimelineItemMarkers({
     () => buildItemMarkers(items, buckets, bucketSeconds, toUtc, trackWidth).map(({ kind, markers }) => ({
       kind,
       markers: markers.map((marker) => {
-        const { bucketIndex, bucketCount, count, level, levelCounts, latest } = marker
+        const { bucketIndex, bucketCount, count, level, levelCounts, itemIds } = marker
         const range = bucketRangeLabel(
           buckets[bucketIndex].bucket_start_utc, bucketSeconds, toUtc, timeZone,
           buckets[bucketIndex + bucketCount - 1].bucket_start_utc,
         )
         const severity = count === 1 ? LEVEL_LABELS[level] : COUNT_LEVELS
           .filter((key) => levelCounts[key] > 0)
-          .map((key) => `${key === 'critical' ? '重大' : LEVEL_LABELS[key]} ${levelCounts[key]} 件`)
+          .map((key) => `${LEVEL_LABELS[key]} ${levelCounts[key]} 件`)
           .join('・')
-        const text = `${LANE_LABELS[kind]} ${count} 件（${severity}）、${range}、最新: ${latest.title}。押すと時系列リストのこの行へ移動します`
-        return { ...marker, text }
+        const kindLabel = LANE_LABELS[kind]
+        const summary = `${kindLabel} ${count} 件（${severity}）、${range}`
+        return { ...marker, summary, selection: { ids: itemIds, kindLabel, rangeLabel: range, count } }
       }),
     })),
     [items, buckets, bucketSeconds, toUtc, timeZone, trackWidth],
   )
-  const [detail, setDetail] = useState<{ lanes: typeof lanes; text: string; activated: boolean } | null>(null)
+  const previewBySelection = useMemo(() => {
+    const byId = new Map<string, TimelineViewItem[]>()
+    const previews = new Map<ItemMarkerSelection, TimelineViewItem[]>()
+    for (const { markers } of lanes) {
+      for (const { selection } of markers) {
+        const rows: TimelineViewItem[] = []
+        previews.set(selection, rows)
+        for (const id of selection.ids) byId.set(id, rows)
+      }
+    }
+    for (const item of sortedItems) {
+      const rows = byId.get(item.id)
+      if (rows && rows.length < PREVIEW_LIMIT) rows.push(item)
+    }
+    return new Map(Array.from(previews, ([selection, rows]) => [selection, rows.map((item) => ({
+      id: item.id,
+      time: formatIsoInTimeZone(item.timestamp_utc, timeZone),
+      level: LEVEL_LABELS[item.level],
+      entity: item.entity_name,
+      title: titleBesideEntity(item.title, item.entity_name),
+      count: item.count >= 2 ? ` ×${item.count}` : '',
+    }))]))
+  }, [lanes, sortedItems, timeZone])
+  const descriptionId = useId()
+  const [detail, setDetail] = useState<{
+    summary: string
+    selection: ItemMarkerSelection
+    activated: boolean
+  } | null>(null)
   const [activeItems, setActiveItems] = useState<Partial<Record<LaneKind, string>>>({})
   // 押したあとにリストへフォーカスが移っても、その印の説明を残す。
   const clearPreview = () => setDetail((current) => current?.activated ? current : null)
+  const previewItems = detail && previewBySelection.get(detail.selection)
+  const preview = previewItems ? detail : null
+  const remainder = (selection: ItemMarkerSelection) => {
+    const count = selection.ids.length - PREVIEW_LIMIT
+    if (count <= 0) return ''
+    const highlighted = selection.ids.every((id) => highlightedIds?.has(id))
+    return `ほか ${count} 行（${highlighted ? 'リストで強調中' : '押すとリストで強調します'}）`
+  }
+  const detailRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (detailRef.current) detailRef.current.scrollTop = 0
+  }, [preview, sortedItems])
   if (lanes.length === 0 && truncatedItemCount === null && truncatedConfigChangeCount === null) return null
 
   return (
-    <section className="timeline-item-markers" aria-label="時系列リストの項目の印">
+    <section
+      className="timeline-item-markers"
+      aria-label="時系列リストの項目の印"
+      onMouseLeave={clearPreview}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) clearPreview()
+      }}
+    >
       <p className="timeline-item-markers__label">
         時系列リストの項目の印
         {truncatedItemCount !== null && (
@@ -103,7 +162,7 @@ export function TimelineItemMarkers({
       </p>
       {lanes.length > 0 && (
         <>
-          <ul className="timeline-item-markers__list" onMouseLeave={clearPreview}>
+          <ul className="timeline-item-markers__list">
             {lanes.map(({ kind, markers }, laneIndex) => {
               const activeItem = activeItems[kind]
               const tabStop = Math.max(0, markers.findIndex(({ itemIds }) => activeItem !== undefined && itemIds.includes(activeItem)))
@@ -111,39 +170,47 @@ export function TimelineItemMarkers({
                 <li key={kind} className="timeline-item-marker-lane">
                   <div className="timeline-item-marker-lane__title">{LANE_LABELS[kind]}</div>
                   <div className="timeline-item-marker-lane__track" ref={laneIndex === 0 ? setTrack : undefined}>
-                    {markers.map(({ bucketIndex, bucketCount, count, level, latest, text }, index) => {
-                      const showDetail = (activated: boolean) => setDetail({ lanes, text, activated })
+                    {markers.map(({ bucketIndex, bucketCount, count, level, latest, summary, selection }, index) => {
+                      const showDetail = (activated: boolean) => setDetail({ summary, selection, activated })
+                      const id = `${descriptionId}-${kind}-${bucketIndex}`
                       return (
-                        <button
-                          key={bucketIndex}
-                          type="button"
-                          className={`timeline-item-marker timeline-item-marker--${level}`}
-                          aria-label={text}
-                          tabIndex={index === tabStop ? 0 : -1}
-                          style={{
-                            left: `${((bucketIndex + bucketCount / 2) / buckets.length) * 100}%`,
-                            width: `${(bucketCount / buckets.length) * 100}%`,
-                          }}
-                          onMouseEnter={() => showDetail(false)}
-                          onFocus={() => {
-                            setActiveItems((current) => ({ ...current, [kind]: latest.id }))
-                            showDetail(false)
-                          }}
-                          onBlur={clearPreview}
-                          onKeyDown={(event) => moveMarkerFocus(event, index, markers.length - 1)}
-                          onClick={() => {
-                            showDetail(true)
-                            onReveal(latest.id)
-                          }}
-                        >
-                          <span
-                            className="timeline-item-marker__dot"
-                            aria-hidden="true"
-                            style={count >= 1000 ? { fontSize: `${32 / String(count).length}px` } : undefined}
+                        <Fragment key={bucketIndex}>
+                          <button
+                            type="button"
+                            className={`timeline-item-marker timeline-item-marker--${level}`}
+                            aria-label={`${summary}。押すと時系列リストでこの ${selection.ids.length} 行を強調します`}
+                            aria-describedby={id}
+                            tabIndex={index === tabStop ? 0 : -1}
+                            style={{
+                              left: `${((bucketIndex + bucketCount / 2) / buckets.length) * 100}%`,
+                              width: `${(bucketCount / buckets.length) * 100}%`,
+                            }}
+                            onMouseEnter={() => showDetail(false)}
+                            onFocus={() => {
+                              setActiveItems((current) => ({ ...current, [kind]: latest.id }))
+                              showDetail(false)
+                            }}
+                            onKeyDown={(event) => moveMarkerFocus(event, index, markers.length - 1)}
+                            onClick={() => {
+                              showDetail(true)
+                              onHighlight(selection)
+                            }}
                           >
-                            {count > 1 ? count : null}
+                            <span
+                              className="timeline-item-marker__dot"
+                              aria-hidden="true"
+                              style={count >= 1000 ? { fontSize: `${32 / String(count).length}px` } : undefined}
+                            >
+                              {count > 1 ? count : null}
+                            </span>
+                          </button>
+                          {/* フォーカスが入る前から参照先を用意し、説明文はボタンの説明としてだけ読む。 */}
+                          <span id={id} className="visually-hidden" aria-hidden="true">
+                            {previewBySelection.get(selection)?.map(({ time, level, entity, title, count }) =>
+                              [time, level, entity, `${title}${count}`].filter(Boolean).join('、'),
+                            ).join('。')}。{remainder(selection)}
                           </span>
-                        </button>
+                        </Fragment>
                       )
                     })}
                   </div>
@@ -151,9 +218,28 @@ export function TimelineItemMarkers({
               )
             })}
           </ul>
-          <p className="timeline-item-markers__detail" aria-hidden="true">
-            {detail?.lanes === lanes ? detail.text : ''}
-          </p>
+          {preview && previewItems && (
+            <div className="timeline-item-markers__detail" aria-hidden="true">
+              {/* スクロール領域を自動で Tab の停止先にするブラウザーでも、説明の読み上げは印にまとめる。 */}
+              <div ref={detailRef} className="timeline-item-markers__detail-scroll" tabIndex={-1}>
+                <p>{preview.summary}、{preview.selection.ids.length} 行</p>
+                <ul className="timeline-item-markers__preview">
+                  {previewItems.map((item) => (
+                    <li key={item.id}>
+                      <span className="timeline-item-markers__time">{item.time}</span>
+                      <span>{item.level}</span>
+                      <span className="timeline-item-markers__item">
+                        {item.entity && <><strong>{item.entity}</strong>{' '}</>}
+                        {item.title}
+                        {item.count && <span className="timeline-row__count">{item.count}</span>}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                {remainder(preview.selection) && <p>{remainder(preview.selection)}</p>}
+              </div>
+            </div>
+          )}
         </>
       )}
     </section>
