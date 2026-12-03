@@ -3,6 +3,7 @@ import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/format
 import type {
   IncidentTimelineViewRequest,
   SavedIncidentTimelineViewRequest,
+  TimelineLevel,
   TimelineOmittedSource,
   TimelineOverviewBucket,
   TimelineViewItem,
@@ -106,6 +107,98 @@ export function bucketStartContaining(
   return null
 }
 
+const ITEM_MARKER_KINDS = ['event', 'configChange', 'alert', 'log'] as const
+const ITEM_MARKER_LEVEL_RANK: Record<TimelineLevel, number> = { info: 0, warning: 1, error: 2, critical: 3 }
+const MIN_ITEM_MARKER_WIDTH = 24
+
+type ItemMarkerKind = (typeof ITEM_MARKER_KINDS)[number]
+type ItemMarkerBucketSpan = { bucketIndex: number; bucketCount: number }
+type ItemMarker = ItemMarkerBucketSpan & {
+  count: number
+  levelCounts: Record<TimelineLevel, number>
+  level: TimelineLevel
+  latest: Pick<TimelineViewItem, 'id' | 'title'>
+  itemIds: string[]
+}
+
+type ItemMarkerLane = { kind: ItemMarkerKind; markers: ItemMarker[] }
+
+/** 各バケットが属する組の開始位置と幅。短い端は直前の組に含め、押せる範囲を確保する。 */
+function itemMarkerBucketSpans(bucketCount: number, trackWidth: number): ItemMarkerBucketSpan[] {
+  const pixelsPerBucket = trackWidth / bucketCount
+  const groupSize = Math.min(bucketCount, Math.max(1, Math.ceil(MIN_ITEM_MARKER_WIDTH / pixelsPerBucket)))
+  const tailStart = Math.floor((bucketCount - 1) / groupSize) * groupSize
+  const lastStart = tailStart > 0 && (bucketCount - tailStart) * pixelsPerBucket < MIN_ITEM_MARKER_WIDTH
+    ? tailStart - groupSize
+    : tailStart
+  return Array.from({ length: bucketCount }, (_, i) => {
+    const bucketIndex = Math.min(Math.floor(i / groupSize) * groupSize, lastStart)
+    return { bucketIndex, bucketCount: bucketIndex === lastStart ? bucketCount - lastStart : groupSize }
+  })
+}
+
+/** 時系列リストの項目を、開始時刻で俯瞰グラフのバケットに割り当てる。 */
+export function buildItemMarkers(
+  items: readonly TimelineViewItem[],
+  buckets: readonly TimelineOverviewBucket[],
+  bucketSeconds: number,
+  toUtc: string,
+  trackWidth = Infinity,
+): ItemMarkerLane[] {
+  if (buckets.length === 0) return []
+  const starts = buckets.map((bucket) => parseApiUtcInstantMs(bucket.bucket_start_utc))
+  const width = bucketSeconds * 1000
+  const end = parseApiUtcInstantMs(toUtc)
+  const spans = itemMarkerBucketSpans(buckets.length, trackWidth)
+  const groups = new Map<ItemMarkerKind, Map<number, { marker: ItemMarker; latestTime: number }>>()
+  for (const item of items) {
+    if (item.kind === 'metric') continue
+    if (!item.config_change_kind && item.level !== 'critical' && item.level !== 'error') continue
+    const time = parseApiUtcInstantMs(item.timestamp_utc)
+    if (!(time < end)) continue
+    const index = starts.findIndex((start) => time >= start && time < start + width)
+    if (index < 0) continue
+    const span = spans[index]
+    const { bucketIndex } = span
+
+    const kind = item.config_change_kind ? 'configChange' : item.kind
+    let lane = groups.get(kind)
+    if (!lane) {
+      lane = new Map()
+      groups.set(kind, lane)
+    }
+    const { id, title, level, count } = item
+    const group = lane.get(bucketIndex)
+    if (!group) {
+      lane.set(bucketIndex, {
+        latestTime: time,
+        marker: {
+          ...span, count, level, levelCounts: { critical: 0, error: 0, warning: 0, info: 0, [level]: count },
+          latest: { id, title }, itemIds: [id],
+        },
+      })
+      continue
+    }
+
+    const { marker } = group
+    marker.count += count
+    marker.levelCounts[level] += count
+    marker.itemIds.push(id)
+    if (ITEM_MARKER_LEVEL_RANK[level] > ITEM_MARKER_LEVEL_RANK[marker.level]) marker.level = level
+    if (time >= group.latestTime) {
+      group.latestTime = time
+      marker.latest = { id, title }
+    }
+  }
+
+  return ITEM_MARKER_KINDS.flatMap((kind) => {
+    const lane = groups.get(kind)
+    if (!lane) return []
+    const markers = [...lane.values()].map(({ marker }) => marker).sort((a, b) => a.bucketIndex - b.bucketIndex)
+    return [{ kind, markers }]
+  })
+}
+
 export type TimelineSortOrder = 'asc' | 'desc'
 
 /** API は古い順で返す。新しい順のときだけ反転する。 */
@@ -203,15 +296,17 @@ export function metricsFocusForItem(item: TimelineViewItem): MetricsFocus | null
   return focus
 }
 
-/** 棒のツールチップに出す範囲。最後の棒は期間の終わりで切れるので `min(開始 + バケット幅, to)`。 */
+/** 棒または隣り合う棒の範囲。最後の棒の終わりは `min(開始 + バケット幅, to)`。 */
 export function bucketRangeLabel(
   bucketStartUtc: string,
   bucketSeconds: number,
   toUtc: string,
   timeZone: string,
+  lastBucketStartUtc = bucketStartUtc,
 ): string {
   const r = bucketRange(bucketStartUtc, bucketSeconds, toUtc)
-  return `${formatIsoInTimeZone(r.from, timeZone)} ～ ${formatIsoInTimeZone(r.to, timeZone)}`
+  const end = lastBucketStartUtc === bucketStartUtc ? r.to : bucketRange(lastBucketStartUtc, bucketSeconds, toUtc).to
+  return `${formatIsoInTimeZone(r.from, timeZone)} ～ ${formatIsoInTimeZone(end, timeZone)}`
 }
 
 /** 継続時間を「10 分」「1 時間 5 分」「1 日 3 時間」のように書く。負の値は 0 秒。 */

@@ -7,6 +7,7 @@ import {
   anchorWindow,
   bucketRange,
   bucketStartContaining,
+  buildItemMarkers,
   buildViewRequest,
   conditionsFromViewRequest,
   correlationHashForItem,
@@ -26,6 +27,108 @@ import {
 function item(id: string, ts: string, extra: Partial<TimelineViewItem> = {}): TimelineViewItem {
   return { id, kind: 'event', timestamp_utc: ts, level: 'info', title: id, count: 1, ref: {}, ...extra }
 }
+
+describe('buildItemMarkers', () => {
+  const buckets = ['00:30', '00:40', '00:50'].map((time) => ({
+    bucket_start_utc: `2026-03-22T${time}:00`,
+    event_total: 0,
+    event_notable: 0,
+    alert: 0,
+    metric_breach: 0,
+    log_error: 0,
+  }))
+  const toUtc = '2026-03-22T00:55:00Z'
+  const at = (id: string, time: string, extra: Partial<TimelineViewItem> = {}) =>
+    item(id, `2026-03-22T${time}`, { level: 'error', ...extra })
+  const build = (...items: TimelineViewItem[]) => buildItemMarkers(items, buckets, 600, toUtc)
+
+  it('イベント・構成変更・通知・ログの順で振り分け、構成変更をイベントに重ねない', () => {
+    const lanes = build(
+      at('log', '00:31:00', { kind: 'log', level: 'critical' }),
+      at('change-info', '00:31:00', { level: 'info', config_change_kind: 'vm_reconfigure' }),
+      at('alert', '00:31:00', { kind: 'alert' }),
+      at('change-error', '00:31:00', { config_change_kind: 'vm_reconfigure' }),
+      at('event', '00:31:00'),
+    )
+    expect(lanes.map(({ kind, markers }) => [kind, markers.map(({ itemIds }) => itemIds)])).toEqual([
+      ['event', [['event']]],
+      ['configChange', [['change-info', 'change-error']]],
+      ['alert', [['alert']]],
+      ['log', [['log']]],
+    ])
+  })
+
+  it('メトリクスのほか、構成変更以外の情報・警告と印のない行を省く', () => {
+    expect(build(
+      at('metric', '00:31:00', { kind: 'metric', level: 'critical' }),
+      at('metric-with-config-kind', '00:31:00', { kind: 'metric', level: 'critical', config_change_kind: 'vm_reconfigure' }),
+      at('info', '00:31:00', { level: 'info' }),
+      at('warning', '00:31:00', { kind: 'alert', level: 'warning' }),
+      at('log', '00:31:00', { kind: 'log' }),
+    ).map(({ kind, markers }) => [kind, markers[0].itemIds])).toEqual([['log', ['log']]])
+  })
+
+  it('同じ時間帯の行をまとめ、最大の重大度と件数を出す。最新は開始時刻、同時刻は後の要素で選ぶ', () => {
+    const [lane] = build(
+      at('tied-first', '00:35:00.123900Z', { count: 7 }),
+      at('tied-last', '01:35:00.123100+01:00', { title: '最新のタイトル' }),
+      at('slightly-older', '00:35:00.122999Z', { level: 'critical' }),
+      at('older', '00:32:00', { end_utc: '2026-03-22T00:52:00Z', level: 'critical', count: 2 }),
+    )
+    expect(lane.markers).toHaveLength(1)
+    expect(lane.markers[0]).toMatchObject({
+      bucketIndex: 0,
+      count: 11,
+      levelCounts: { critical: 3, error: 8, warning: 0, info: 0 },
+      level: 'critical',
+      latest: { id: 'tied-last', title: '最新のタイトル' },
+      itemIds: ['tied-first', 'tied-last', 'slightly-older', 'older'],
+    })
+  })
+
+  it('全行で共通の幅でバケットをまとめ、短い端は手前の組に含める', () => {
+    const grid = Array.from({ length: 9 }, (_, i) => ({
+      ...buckets[0], bucket_start_utc: `2026-03-22T00:${30 + i}:00Z`,
+    }))
+    const [events, alerts] = buildItemMarkers([
+      at('first', '00:30:30', { level: 'critical' }),
+      at('latest', '00:32:59', { count: 2 }),
+      at('older', '00:31:50'),
+      at('next', '00:33:00'),
+      at('alert', '00:31:40', { kind: 'alert' }),
+    ], grid, 60, '2026-03-22T00:39:00Z', 80)
+    expect(events.markers.map(({ bucketIndex, bucketCount, count, latest, levelCounts }) => (
+      [bucketIndex, bucketCount, count, latest.id, levelCounts]
+    ))).toEqual([
+      [0, 3, 4, 'latest', { critical: 1, error: 3, warning: 0, info: 0 }],
+      [3, 3, 1, 'next', { critical: 0, error: 1, warning: 0, info: 0 }],
+    ])
+    expect(alerts.markers[0]).toMatchObject({ bucketIndex: 0, bucketCount: 3 })
+
+    const [tail] = buildItemMarkers([at('tail', '00:38:00')], grid, 60, '2026-03-22T00:39:00Z', 60)
+    expect(tail.markers[0]).toMatchObject({ bucketIndex: 4, bucketCount: 5 })
+  })
+
+  it('開始とバケットの境界を含み、期間の終わりとその前後の期間外を除く', () => {
+    const [lane] = build(
+      at('last', '00:54:59.999999Z'),
+      at('before', '00:29:59.999999Z', { end_utc: '2026-03-22T00:32:00Z' }),
+      at('start', '00:30:00'),
+      at('next', '00:40:00'),
+      at('end', '00:55:00'),
+      at('after', '00:56:00'),
+    )
+    expect(lane.markers.map(({ bucketIndex, itemIds }) => [bucketIndex, itemIds])).toEqual([
+      [0, ['start']], [1, ['next']], [2, ['last']],
+    ])
+  })
+
+  it('値のない時間帯に印を伸ばさず、バケットがなければ行を返さない', () => {
+    const entries = [at('first', '00:31:00'), at('last', '00:51:00')]
+    expect(build(...entries)[0].markers.map(({ bucketIndex }) => bucketIndex)).toEqual([0, 2])
+    expect(buildItemMarkers(entries, [], 600, toUtc)).toEqual([])
+  })
+})
 
 describe('timelineModel', () => {
   it('直近 N 時間は今を終わりに解決し、固定はそのまま', () => {

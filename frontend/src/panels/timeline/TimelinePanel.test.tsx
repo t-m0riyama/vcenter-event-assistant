@@ -328,7 +328,10 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     window.history.replaceState(null, '', FIXED_IMPACT_HASH)
     renderTimeline()
     await answer(0)
-    const lanes = within(await screen.findByRole('region', { name: '期間中のアラームの帯' }))
+    const alarmLanes = await screen.findByRole('region', { name: '期間中のアラームの帯' })
+    const lanes = within(alarmLanes)
+    const markers = screen.getByRole('region', { name: '時系列リストの項目の印' })
+    expect(markers.compareDocumentPosition(alarmLanes) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(lanes.getByText('VM CPU usage — vm-a')).toBeInTheDocument()
     expect(lanes.getByRole('button', { name: /VM CPU usage（vm-a）、重大、発生 .*、解消/ })).toHaveClass('timeline-alarm-lane__segment--red')
     expect(lanes.getByRole('button', { name: /VM memory usage（vm-a）、警告、発生 .*、発生中/ })).toHaveClass('timeline-alarm-lane__segment--clipped-end')
@@ -337,6 +340,32 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(details.open).toBe(false)
     fireEvent.click(lanes.getByRole('button', { name: 'ほか 7 件（期間中のアラームの表で見る）' }))
     expect(details.open).toBe(true)
+  })
+
+  it('俯瞰の印を押すと期間を絞らず、同じ時間帯で最新の行を開いてフォーカスする', async () => {
+    setup()
+    renderTimeline()
+    const response = populated()
+    const previous = response.items[1]
+    const latest = {
+      ...previous, id: 'alert:4', timestamp_utc: '2026-03-22T00:34:00Z',
+      title: 'CPU 高負荷: 継続', level: 'error',
+    }
+    await answer(0, populated({ items: [...response.items.slice(0, 2), latest, response.items[2]] }))
+
+    const overview = screen.getByRole('region', { name: '件数の俯瞰' })
+    const marker = within(overview).getByRole('button', { name: /^通知 2 件（重大 1 件・エラー 1 件）.*CPU 高負荷: 継続/ })
+    expect(marker.closest('[role="application"]')).toBeNull()
+    const latestRow = await rowButton(/CPU 高負荷: 継続/)
+    const scrollIntoView = vi.spyOn(latestRow, 'scrollIntoView')
+    expect(latestRow).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(marker)
+    expect(latestRow).toHaveAttribute('aria-expanded', 'true')
+    expect(latestRow).toHaveFocus()
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'center' })
+    expect(await rowButton(/CPU 高負荷: 発火/)).toHaveAttribute('aria-expanded', 'false')
+    expect(harness.calls).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: '絞り込み前の期間に戻す' })).not.toBeInTheDocument()
   })
 
   it('対象名だけで絞ったときは影響範囲の欄も要求も出さない', async () => {
@@ -1008,7 +1037,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(within(row).getByText('vm-a')).toBeInTheDocument()
     expect(within(row).getByText('vm-a was powered off by operator')).toBeInTheDocument()
     expect(within(row).getByText(/×3（最後 .*12:14:00/)).toBeInTheDocument()
-    const alertRow = screen.getByRole('button', { name: /CPU 高負荷: 発火/ }).closest('li')!
+    const alertRow = (await rowButton(/CPU 高負荷: 発火/)).closest('li')!
     expect(within(alertRow).getByText('クリティカル')).toBeInTheDocument()
     expect(within(alertRow).getByText('アラート')).toBeInTheDocument()
   })
@@ -1075,7 +1104,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     setup()
     renderTimeline()
     await answer(0)
-    fireEvent.click(await screen.findByRole('button', { name: /CPU 高負荷: 発火/ }))
+    fireEvent.click(await rowButton(/CPU 高負荷: 発火/))
     const region = screen.getByRole('region', { name: /CPU 高負荷: 発火 の詳細/ })
     expect(region).toHaveTextContent('ルール名')
     expect(region).toHaveTextContent('CPU 高負荷')
@@ -1192,7 +1221,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     renderTimeline()
     await answer(0)
     expect(screen.queryByRole('button', { name: '起点を解除' })).not.toBeInTheDocument()
-    fireEvent.click(await screen.findByRole('button', { name: /CPU 高負荷: 発火/ }))
+    fireEvent.click(await rowButton(/CPU 高負荷: 発火/))
     fireEvent.click(screen.getByRole('button', { name: 'ここを起点にする' }))
     expect(harness.calls.length).toBe(2)
     // 結果が来るまでは、古い結果の上に新しい起点の目印を描かない
@@ -1834,6 +1863,9 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(await rowButton(/UserLoginSessionEvent/)).not.toHaveAccessibleName(/構成変更/)
       const notices = within(screen.getByRole('region', { name: '表示結果の注記' }))
       expect(notices.getByRole('note')).toHaveTextContent('構成変更の行は、期間の終わりに近い 1 件だけを一覧に出しています')
+      const markerNotes = screen.getByRole('region', { name: '時系列リストの項目の印' })
+      expect(markerNotes).toHaveTextContent('構成変更は期間の終わりに近い 1 件だけです')
+      expect(markerNotes).not.toHaveTextContent('印もその分だけです')
     })
 
     it('通常枠と構成変更枠の両方が上限を超えた場合は、別々の件数で注記を出す', async () => {
@@ -1852,6 +1884,9 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(notes).toHaveLength(2)
       expect(notes[0]).toHaveTextContent('500 件中 2 件を表示しています。期間や対象を絞ってください')
       expect(notes[1]).toHaveTextContent('構成変更の行は、起点に近い 1 件だけを一覧に出しています')
+      const markerNotes = screen.getByRole('region', { name: '時系列リストの項目の印' })
+      expect(within(markerNotes).getByText('時系列リストは起点の近くの 2 件だけを表示しているため、印もその分だけです')).toBeInTheDocument()
+      expect(within(markerNotes).getByText('構成変更は起点に近い 1 件だけです')).toBeInTheDocument()
     })
   })
 
@@ -1907,7 +1942,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     setup()
     const { unmount } = renderTimeline({ onOpenInMetrics: onOpen })
     await answer(0)
-    fireEvent.click(await screen.findByRole('button', { name: /CPU 高負荷: 発火/ }))
+    fireEvent.click(await rowButton(/CPU 高負荷: 発火/))
     const region = screen.getByRole('region', { name: /CPU 高負荷: 発火 の詳細/ })
     expect(within(region).queryByRole('button', { name: 'グラフ' })).not.toBeInTheDocument()
     unmount()
@@ -2028,6 +2063,9 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     )
     if (truncated) {
       expect(screen.getByRole('note')).toHaveTextContent('500 件中 3 件を表示しています。')
+      expect(screen.getByRole('region', { name: '時系列リストの項目の印' })).toHaveTextContent(
+        '時系列リストは起点が無いときの優先順（重大度の高い順など）で選んだ 3 件だけを表示しているため、印もその分だけです',
+      )
     }
   })
 
