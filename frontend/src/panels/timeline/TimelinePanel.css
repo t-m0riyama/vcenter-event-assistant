@@ -13,6 +13,22 @@
   color: var(--color-text-primary);
 }
 
+/* 「いまの状態」「選んだ期間の出来事」「調査の保存と共有」のまとまりの見出し（各欄の折りたたみや h3 の節の上の階層）。
+   App.css の .panel h2（大きな見出し）より優先させる */
+.timeline-panel h2.timeline-group-title {
+  margin: var(--spacing-3) 0 var(--spacing-2);
+  padding-top: var(--spacing-2);
+  border-top: 1px solid var(--color-border);
+  font-size: var(--font-size-footnote);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-secondary);
+}
+
+/* 小見出しの直後の折りたたみ欄は、上の余白を詰める */
+.timeline-group-title + .timeline-disclosure {
+  margin-top: var(--spacing-2);
+}
+
 /* ---- 条件バー ---- */
 .timeline-bar {
   margin-bottom: var(--spacing-3);

@@ -327,15 +327,17 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
   await expect(highlights).not.toHaveAttribute('open', '')
   await expect(runningTasks).not.toHaveAttribute('open', '')
   await expect(alarmHistory).not.toHaveAttribute('open', '')
-  // 初期画面はページ先頭の移動ボタン、調査条件、折りたたみ欄を撮る
+  // 初期画面はページ先頭の移動ボタン、調査条件、いまの状態の折りたたみ欄と、選んだ期間の先頭（選択期間のアラーム）を撮る。
+  // 自動で見つけた手掛かりは 1 画面に収まらないので、開いた状態を timeline-baseline で撮る
   await page.evaluate(() => window.scrollTo(0, 0))
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
   await expect(page.getByRole('group', { name: '調査箇所への移動' })).toBeInViewport()
   await expect(page.getByRole('region', { name: 'タイムラインの条件' })).toBeInViewport()
+  await expect(page.getByRole('heading', { level: 2, name: 'いまの状態（期間に関係なし）' })).toBeInViewport()
   await expect(alarms.locator('summary')).toBeInViewport()
   await expect(runningTasks.locator('summary')).toBeInViewport()
-  await expect(alarmHistory.locator('summary')).toBeInViewport()
-  await expect(highlights.locator(':scope > summary')).toBeInViewport()
+  await expect(page.getByRole('heading', { level: 2, name: '選んだ期間の出来事' })).toBeInViewport()
+  await expect(alarmHistory.locator('summary')).toBeInViewport({ ratio: 1 })
   await page.screenshot({
     path: path.join(screenshotOutputDir, 'timeline-initial.png'),
     fullPage: false,
