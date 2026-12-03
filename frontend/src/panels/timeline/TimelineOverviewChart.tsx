@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import {
   Bar,
   Cell,
@@ -33,6 +33,11 @@ type Props = {
   /** メトリクスを一覧から省いたとき true。`metric_breach` は当てにならないので系列を出さない。 */
   metricOmitted?: boolean
   onSelectRange: (range: ResolvedRange) => void
+  /**
+   * グラフの下に並べる帯（アラームなど）。押す・ドラッグする操作の外に置き、描画域の左右の余白を
+   * CSS 変数 `--timeline-plot-left`・`--timeline-plot-right` で渡す。
+   */
+  lanes?: ReactNode
 }
 
 const CHART_HEIGHT = 220
@@ -61,6 +66,10 @@ const BAND_HEIGHT = 40
 /** 帯の濃さの下限（区間が 1 つでも、色が見える濃さ）。 */
 const BAND_MIN_OPACITY = 0.35
 const RIGHT_AXIS = 'right'
+/** 軸の幅と余白。下の帯の位置合わせにも使うので、グラフと帯で同じ値を使う。 */
+const LEFT_AXIS_WIDTH = 32
+const RIGHT_AXIS_WIDTH = 40
+const CHART_MARGIN_RIGHT = 8
 
 /**
  * 件数の俯瞰。種別ごとの積み上げ棒。棒のクリックでその範囲、ドラッグで選んだ範囲に絞る。
@@ -74,6 +83,7 @@ export function TimelineOverviewChart({
   timeZone,
   metricOmitted = false,
   onSelectRange,
+  lanes,
 }: Props) {
   const colors = useChartThemeColors()
   const wrapRef = useRef<HTMLDivElement | null>(null)
@@ -221,6 +231,10 @@ export function TimelineOverviewChart({
   const highlightFrom = dragging ? dragging[0] : activeIndex === null ? null : Math.min(selectionStart ?? activeIndex, activeIndex)
   const highlightTo = dragging ? dragging[1] : activeIndex === null ? null : Math.max(selectionStart ?? activeIndex, activeIndex)
   const chartWidth = width > 0 ? width : FALLBACK_WIDTH
+  const plotInsets = {
+    '--timeline-plot-left': `${LEFT_AXIS_WIDTH}px`,
+    '--timeline-plot-right': `${CHART_MARGIN_RIGHT + (logSeries ? RIGHT_AXIS_WIDTH : 0)}px`,
+  } as CSSProperties
 
   return (
     <section className="timeline-overview" aria-label="件数の俯瞰">
@@ -242,7 +256,7 @@ export function TimelineOverviewChart({
           width={chartWidth}
           height={CHART_HEIGHT}
           data={rows}
-          margin={{ top: 8, right: 8, left: 0, bottom: 0 }}
+          margin={{ top: 8, right: CHART_MARGIN_RIGHT, left: 0, bottom: 0 }}
           barCategoryGap={1}
           {...pointerHandlers}
         >
@@ -254,13 +268,13 @@ export function TimelineOverviewChart({
             minTickGap={24}
             stroke={colors.grid}
           />
-          <YAxis allowDecimals={false} width={32} tick={{ fill: colors.axisTick, fontSize: 11 }} stroke={colors.grid} />
+          <YAxis allowDecimals={false} width={LEFT_AXIS_WIDTH} tick={{ fill: colors.axisTick, fontSize: 11 }} stroke={colors.grid} />
           {logSeries ? (
             <YAxis
               yAxisId={RIGHT_AXIS}
               orientation="right"
               allowDecimals={false}
-              width={40}
+              width={RIGHT_AXIS_WIDTH}
               tick={{ fill: logSeries.color, fontSize: 11 }}
               stroke={logSeries.color}
             />
@@ -319,13 +333,13 @@ export function TimelineOverviewChart({
               width={chartWidth}
               height={BAND_HEIGHT}
               data={rows}
-              margin={{ top: 0, right: 8, left: 0, bottom: 0 }}
+              margin={{ top: 0, right: CHART_MARGIN_RIGHT, left: 0, bottom: 0 }}
               barCategoryGap={1}
               {...pointerHandlers}
             >
               <XAxis dataKey="start" hide />
-              <YAxis width={32} domain={[0, 1]} tick={false} tickLine={false} axisLine={false} />
-              {logSeries ? <YAxis yAxisId={RIGHT_AXIS} orientation="right" width={40} tick={false} tickLine={false} axisLine={false} /> : null}
+              <YAxis width={LEFT_AXIS_WIDTH} domain={[0, 1]} tick={false} tickLine={false} axisLine={false} />
+              {logSeries ? <YAxis yAxisId={RIGHT_AXIS} orientation="right" width={RIGHT_AXIS_WIDTH} tick={false} tickLine={false} axisLine={false} /> : null}
               <Tooltip
                 cursor={{ fill: colors.grid, fillOpacity: 0.35 }}
                 position={{ y: 0 }}
@@ -366,6 +380,7 @@ export function TimelineOverviewChart({
           {activeIndex === null ? '' : describe(selectionStart ?? activeIndex, activeIndex)}
         </div>
       </div>
+      {lanes ? <div className="timeline-overview__lanes" style={plotInsets}>{lanes}</div> : null}
     </section>
   )
 }

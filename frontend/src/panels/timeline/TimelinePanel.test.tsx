@@ -310,6 +310,35 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(pairs().every((pair) => pair === pairs()[0] || pair.includes(OTHER_VC) || pair.includes('2026-03-22'))).toBe(true)
   })
 
+  it('アラーム区間を俯瞰グラフの下に帯で並べ、表と同じ 1 回の要求を使う。ほかの件数は表で見られる', async () => {
+    const alarm = (id: string, name: string, overrides: Record<string, unknown> = {}) => ({
+      id, vcenter_id: VC, vcenter_name: 'vc A', alarm_key: `key-${id}`, alarm_name: name, alarm_moid: `alarm-${id}`,
+      entity_name: 'vm-a', entity_moid: 'vm-10', entity_type: 'VirtualMachine',
+      triggered_at: '2026-03-22T00:10:00Z', last_triggered_at: '2026-03-22T00:10:00Z',
+      first_seen_at: '2026-03-22T00:10:30Z', last_seen_at: '2026-03-22T00:20:00Z',
+      ended_at: '2026-03-22T00:21:00Z', end_reason: 'cleared', gap_count: 0,
+      max_severity: 'red', last_severity: 'red', acknowledged: false, state: 'cleared', ...overrides,
+    })
+    const history = vi.fn<(url: string) => ReturnType<typeof jsonResponse>>(() => jsonResponse({
+      items: [alarm('a', 'VM CPU usage'), alarm('b', 'VM memory usage', { max_severity: 'yellow', last_severity: 'yellow', state: 'open', ended_at: null, end_reason: null })],
+      next_cursor: 'next', red_count: 1, yellow_count: 8,
+    }))
+    setup()
+    harness.extra.set('/api/alarms/history', history)
+    window.history.replaceState(null, '', FIXED_IMPACT_HASH)
+    renderTimeline()
+    await answer(0)
+    const lanes = within(await screen.findByRole('region', { name: '期間中のアラームの帯' }))
+    expect(lanes.getByText('VM CPU usage — vm-a')).toBeInTheDocument()
+    expect(lanes.getByRole('button', { name: /VM CPU usage（vm-a）、重大、発生 .*、解消/ })).toHaveClass('timeline-alarm-lane__segment--red')
+    expect(lanes.getByRole('button', { name: /VM memory usage（vm-a）、警告、発生 .*、発生中/ })).toHaveClass('timeline-alarm-lane__segment--clipped-end')
+    expect(history).toHaveBeenCalledTimes(1)
+    const details = document.getElementById('timeline-alarm-history') as HTMLDetailsElement
+    expect(details.open).toBe(false)
+    fireEvent.click(lanes.getByRole('button', { name: 'ほか 7 件（期間中のアラームの表で見る）' }))
+    expect(details.open).toBe(true)
+  })
+
   it('対象名だけで絞ったときは影響範囲の欄も要求も出さない', async () => {
     setup()
     const impact = vi.fn(() => jsonResponse({}))

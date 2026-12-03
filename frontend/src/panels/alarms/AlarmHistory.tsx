@@ -1,45 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
-import { z } from 'zod'
 import { apiGet } from '../../api'
+import { ALARM_NARROW_CLEAR_WINDOW_MS, parseAlarmHistoryPage, type AlarmHistoryPage, type AlarmInterval } from '../../api/schemas/alarmHistory'
 import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
 import { useTimeZone } from '../../datetime/useTimeZone'
 import { timelineEntryHash } from '../../routing/timelineHash'
-import { useAlarmRequest } from './useAlarmRequest'
+import { ALARM_HISTORY_ID } from './alarmHistoryAnchor'
+import { useAlarmIntervals, type AlarmIntervalsState } from './useAlarmIntervals'
 
-const severitySchema = z.enum(['red', 'yellow'])
-const historySchema = z.object({
-  items: z.array(z.object({
-    id: z.string(),
-    vcenter_id: z.string(),
-    vcenter_name: z.string(),
-    alarm_key: z.string(),
-    alarm_name: z.string(),
-    alarm_moid: z.string(),
-    entity_name: z.string(),
-    entity_moid: z.string(),
-    entity_type: z.string(),
-    triggered_at: z.string(),
-    last_triggered_at: z.string(),
-    first_seen_at: z.string(),
-    last_seen_at: z.string(),
-    ended_at: z.string().nullable(),
-    end_reason: z.enum(['cleared', 'unknown']).nullable(),
-    gap_count: z.number(),
-    max_severity: severitySchema,
-    last_severity: severitySchema,
-    acknowledged: z.boolean().nullable(),
-    state: z.enum(['open', 'open_unknown', 'cleared', 'unknown']),
-  })),
-  next_cursor: z.string().nullable(),
-  red_count: z.number().nullable(),
-  yellow_count: z.number().nullable(),
-})
-type History = z.infer<typeof historySchema>
-type Interval = History['items'][number]
-const parseHistory = (value: unknown) => historySchema.parse(value)
+type Interval = AlarmInterval
 
-/** 取得の間隔（120 秒）の 2 倍。これ以下なら、解消の時刻の幅は 1 つの時刻として出す。 */
-const NARROW_CLEAR_WINDOW_MS = 2 * 120_000
 const severityLabel = { red: '重大', yellow: '警告' } as const
 
 function ClearedCell({ item }: { item: Interval }) {
@@ -47,7 +16,7 @@ function ClearedCell({ item }: { item: Interval }) {
   if (item.state !== 'cleared' || !item.ended_at) return <>—</>
   const ended = formatIsoInTimeZone(item.ended_at, timeZone)
   const gap = parseApiUtcInstantMs(item.ended_at) - parseApiUtcInstantMs(item.last_seen_at)
-  if (gap <= NARROW_CLEAR_WINDOW_MS) return <>{ended}</>
+  if (gap <= ALARM_NARROW_CLEAR_WINDOW_MS) return <>{ended}</>
   return <>{formatIsoInTimeZone(item.last_seen_at, timeZone)} 〜 {ended} の間</>
 }
 
@@ -79,22 +48,26 @@ export function AlarmHistory({ vcenterId, entityMoid, period, loading: periodLoa
   showingSaved?: boolean
   refreshRevision?: number
 }) {
+  const page = useAlarmIntervals({ vcenterId, entityMoid, period, loading: periodLoading, active }, refreshRevision)
+  return <AlarmHistoryView page={page} period={period} periodLoading={periodLoading} showingSaved={showingSaved} />
+}
+
+/** 期間中のアラームの表。1 ページ目は呼び出し元が取り（グラフの帯と共有する）、続きだけをここで取る。 */
+export function AlarmHistoryView({ page, period, periodLoading = false, showingSaved = false }: {
+  page: AlarmIntervalsState
+  period: { from: string; to: string } | null
+  periodLoading?: boolean
+  showingSaved?: boolean
+}) {
+  const { path, data, error, loading } = page
   const { timeZone } = useTimeZone()
   const [extra, setExtra] = useState<Interval[]>([])
   const [cursor, setCursor] = useState<string | null>(null)
   const [moreError, setMoreError] = useState(false)
   const [moreLoading, setMoreLoading] = useState(false)
-  const [pageIdentity, setPageIdentity] = useState<{ path: string | null; data: History | null } | null>(null)
+  const [pageIdentity, setPageIdentity] = useState<{ path: string | null; data: AlarmHistoryPage | null } | null>(null)
   const request = useRef<AbortController | null>(null)
   const scope = useRef(0)
-  let path: string | null = null
-  if (active && period && !periodLoading) {
-    const params = new URLSearchParams({ from: period.from, to: period.to })
-    if (vcenterId) params.set('vcenter_id', vcenterId)
-    if (vcenterId && entityMoid) params.set('entity_moid', entityMoid)
-    path = `/api/alarms/history?${params}`
-  }
-  const { data, error, loading } = useAlarmRequest(path, parseHistory, refreshRevision)
   useEffect(() => {
     const id = ++scope.current
     request.current?.abort()
@@ -128,10 +101,10 @@ export function AlarmHistory({ vcenterId, entityMoid, period, loading: periodLoa
     const id = scope.current
     setMoreLoading(true)
     try {
-      const page = parseHistory(await apiGet<unknown>(`${path}&cursor=${encodeURIComponent(visibleCursor)}`, controller.signal))
+      const next = parseAlarmHistoryPage(await apiGet<unknown>(`${path}&cursor=${encodeURIComponent(visibleCursor)}`, controller.signal))
       if (scope.current === id) {
-        setExtra((old) => [...old, ...page.items])
-        setCursor(page.next_cursor)
+        setExtra((old) => [...old, ...next.items])
+        setCursor(next.next_cursor)
       }
     } catch {
       if (scope.current === id && !controller.signal.aborted) setMoreError(true)
@@ -148,7 +121,7 @@ export function AlarmHistory({ vcenterId, entityMoid, period, loading: periodLoa
         : !data ? '読み込み中…'
           : red > 0 ? warnings : `重大 0 件・${warnings}`
   return (
-    <details className="timeline-disclosure timeline-alarm-history">
+    <details id={ALARM_HISTORY_ID} className="timeline-disclosure timeline-alarm-history">
       <summary>
         <strong>期間中のアラーム（選択期間）</strong>{' '}
         {data && red > 0 && <span className="badge badge--critical">重大アラーム {red} 件</span>}{' '}

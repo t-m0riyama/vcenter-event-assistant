@@ -1,0 +1,49 @@
+import { useState } from 'react'
+import { parseAlarmHistoryPage, type AlarmHistoryPage } from '../../api/schemas/alarmHistory'
+import { useAlarmRequest } from './useAlarmRequest'
+
+export type AlarmIntervalsScope = {
+  vcenterId: string
+  entityMoid: string | null
+  /** 表示期間（UTC の ISO 8601）。API が受け付けない期間のときは null。 */
+  period: { from: string; to: string } | null
+  /** タイムラインの読み込みが終わるまで（期間と対象が確定するまで）は要求しない。 */
+  loading: boolean
+  active: boolean
+}
+
+/** 期間中のアラーム区間の 1 ページ目のパス。要求しないときは null。 */
+export function alarmHistoryPath({ vcenterId, entityMoid, period, loading, active }: AlarmIntervalsScope): string | null {
+  if (!active || !period || loading) return null
+  const params = new URLSearchParams({ from: period.from, to: period.to })
+  if (vcenterId) params.set('vcenter_id', vcenterId)
+  if (vcenterId && entityMoid) params.set('entity_moid', entityMoid)
+  return `/api/alarms/history?${params}`
+}
+
+export type AlarmIntervalsState = {
+  path: string | null
+  /** 今のパスの 1 ページ目。読み込み中や失敗のときは null。 */
+  data: AlarmHistoryPage | null
+  error: boolean
+  loading: boolean
+  /**
+   * グラフの帯に使う 1 ページ目。同じ範囲の読み直し（自動更新や「更新」）の間は前の結果を返し続け、
+   * 帯がちらつかないようにする。範囲が変わったとき・要求しない状態・取得の失敗では null にする。
+   */
+  lastData: AlarmHistoryPage | null
+}
+
+/** 期間中のアラーム区間の 1 ページ目を取る。表（AlarmHistory）とグラフの帯で同じ結果を使う。 */
+export function useAlarmIntervals(scope: AlarmIntervalsScope, refreshRevision = 0): AlarmIntervalsState {
+  const path = alarmHistoryPath(scope)
+  const { data, error, loading } = useAlarmRequest(path, parseAlarmHistoryPage, refreshRevision)
+  // 前の結果は、同じ範囲（期間・vCenter・対象）のときだけ使い回す。範囲が変わったら、
+  // 新しいグラフに前の範囲の帯を重ねないよう、届くまで出さない
+  const scopeKey = alarmHistoryPath({ ...scope, loading: false })
+  const [last, setLast] = useState<{ key: string | null; data: AlarmHistoryPage } | null>(null)
+  if (data && path !== null && last?.data !== data) setLast({ key: path, data })
+  const keepLast = scope.loading || (path !== null && loading)
+  const lastData = data ?? (keepLast && !error && last !== null && last.key === scopeKey ? last.data : null)
+  return { path, data, error, loading, lastData }
+}

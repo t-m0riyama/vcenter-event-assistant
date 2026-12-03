@@ -334,6 +334,116 @@
   transform: translateY(calc(-100% - var(--spacing-2)));
 }
 
+/* ---- アラームの帯（俯瞰グラフの描画域に位置を合わせる） ---- */
+.timeline-alarm-lanes {
+  margin-top: var(--spacing-2);
+}
+
+.timeline-alarm-lanes__label {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-caption1);
+}
+
+.timeline-alarm-lanes__note {
+  margin-left: var(--spacing-2);
+}
+
+.timeline-alarm-lanes__list {
+  margin: var(--spacing-1) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.timeline-alarm-lane + .timeline-alarm-lane {
+  margin-top: var(--spacing-1);
+}
+
+.timeline-alarm-lane__title {
+  overflow: hidden;
+  margin-left: var(--timeline-plot-left, 0);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-caption2);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.timeline-alarm-lane__track {
+  position: relative;
+  height: 10px;
+  margin: 0 var(--timeline-plot-right, 0) 0 var(--timeline-plot-left, 0);
+  background: var(--color-gray-100);
+  border-radius: var(--radius-sm);
+}
+
+.timeline-alarm-lane__segment {
+  --lane-color: var(--color-gray-500);
+  /* 期間の外へ続く端の切り欠き。細い区間では幅の 3 割までに抑え、形が裏返らないようにする */
+  --lane-notch: min(4px, 30%);
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  /* バケットが細い（狭い画面・長い期間）ときも、区間が消えないようにする */
+  min-width: 4px;
+  padding: 0;
+  border: 0;
+  background: var(--lane-color);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.timeline-alarm-lane__segment:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+/* 原色を避ける。重大はバッジと同じ彩度を落とした赤、警告は彩度を落とした黄を使う */
+.timeline-alarm-lane__segment--red {
+  --lane-color: var(--color-critical);
+}
+
+.timeline-alarm-lane__segment--yellow {
+  --lane-color: var(--color-warning-fill);
+}
+
+.timeline-alarm-lane__segment--uncertain {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--lane-color) 0 3px,
+    transparent 3px 6px
+  );
+  box-shadow: inset 0 0 0 1px var(--lane-color);
+}
+
+/* 期間の外へ続く端は角を落とさず、矢印のように切り欠く */
+.timeline-alarm-lane__segment--clipped-start {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  clip-path: polygon(var(--lane-notch) 0, 100% 0, 100% 100%, var(--lane-notch) 100%, 0 50%);
+}
+
+.timeline-alarm-lane__segment--clipped-end {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  clip-path: polygon(0 0, calc(100% - var(--lane-notch)) 0, 100% 50%, calc(100% - var(--lane-notch)) 100%, 0 100%);
+}
+
+.timeline-alarm-lane__segment--clipped-start.timeline-alarm-lane__segment--clipped-end {
+  clip-path: polygon(var(--lane-notch) 0, calc(100% - var(--lane-notch)) 0, 100% 50%, calc(100% - var(--lane-notch)) 100%, var(--lane-notch) 100%, 0 50%);
+}
+
+.timeline-alarm-lanes__detail {
+  min-height: 1.5em;
+  margin: var(--spacing-1) 0 0 var(--timeline-plot-left, 0);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-caption1);
+}
+
+.timeline-alarm-lanes__more {
+  margin-top: var(--spacing-1);
+  margin-left: var(--timeline-plot-left, 0);
+}
+
 /* ---- ハイライト ---- */
 .timeline-highlights__grid {
   display: grid;

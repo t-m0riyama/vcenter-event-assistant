@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { beforeEach, expect, it, vi } from 'vitest'
 import { apiGet } from '../../api'
 import { TimeZoneContext } from '../../datetime/timeZoneContext'
-import { AlarmHistory } from './AlarmHistory'
+import { AlarmHistory, AlarmHistoryView } from './AlarmHistory'
 
 vi.mock('../../api', async (importOriginal) => ({ ...await importOriginal<typeof import('../../api')>(), apiGet: vi.fn() }))
 const wrap = (child: ReactNode) => <TimeZoneContext.Provider value={{ timeZone: 'UTC', setTimeZone: vi.fn() }}>{child}</TimeZoneContext.Provider>
@@ -166,4 +166,20 @@ it('labels a saved snapshot view as fetched separately', async () => {
   renderHistory({ showingSaved: true })
   expect(await screen.findByText(/^別途取得・警告 2 件/)).toBeInTheDocument()
   expect(screen.getByText(/保存時点の内容ではなく、現在の記録から別途取得しています/)).toBeInTheDocument()
+})
+
+it('AlarmHistoryView shows the first page given by the caller and fetches only the following pages', async () => {
+  vi.mocked(apiGet).mockResolvedValue(page([interval({ id: 'row-2', alarm_name: 'second' })]))
+  const path = '/api/alarms/history?from=a&to=b'
+  render(wrap(
+    <AlarmHistoryView
+      page={{ path, data: page([interval()], { next_cursor: 'c1' }), error: false, loading: false, lastData: null }}
+      period={period}
+    />,
+  ))
+  expect(screen.getByText('Host CPU usage')).toBeInTheDocument()
+  expect(apiGet).not.toHaveBeenCalled()
+  fireEvent.click(await screen.findByRole('button', { name: 'さらに表示' }))
+  expect(await screen.findByText('second')).toBeInTheDocument()
+  expect(vi.mocked(apiGet).mock.calls[0][0]).toBe(`${path}&cursor=c1`)
 })
