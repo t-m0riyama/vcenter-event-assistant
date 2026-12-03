@@ -1,0 +1,10 @@
+// 場面 timeline-alarm-lanes: 件数の俯瞰グラフと、その下のアラームの帯。
+export async function shots(page, { base, save }) {
+  await page.goto(`${base}/#/timeline?range=1h`)
+  const overview = page.locator('section.timeline-overview').first()
+  await overview.waitFor()
+  await overview.getByRole('region', { name: '期間中のアラームの帯' }).waitFor()
+  await overview.evaluate((element) => element.scrollIntoView({ block: 'center' }))
+  await page.waitForTimeout(800)
+  await save('overview-lanes', overview)
+}

@@ -1,5 +1,7 @@
 import './TimelinePanel.css'
-import { AlarmHistory } from '../alarms/AlarmHistory'
+import { AlarmHistoryView } from '../alarms/AlarmHistory'
+import { openAlarmHistory } from '../alarms/alarmHistoryAnchor'
+import { useAlarmIntervals } from '../alarms/useAlarmIntervals'
 import { CurrentAlarms } from '../alarms/AlarmPanels'
 import { RunningTasks } from '../alarms/RunningTasks'
 
@@ -25,6 +27,7 @@ import { TimelineConfigDiffSection } from './TimelineConfigDiffSection'
 import { TimelineImpactSection } from './TimelineImpactSection'
 import { TimelineTopVmsSection } from './TimelineTopVmsSection'
 import { TimelineItemList } from './TimelineItemList'
+import { TimelineAlarmLanes } from './TimelineAlarmLanes'
 import { TimelineOverviewChart } from './TimelineOverviewChart'
 import { TimelineSnapshotSection } from './TimelineSnapshotSection'
 import {
@@ -200,6 +203,18 @@ export function TimelinePanel({
       period: { from: c.loadedRequest.from, to: c.loadedRequest.to },
     }
     : { vcenterId, entityMoid, period: impactRange }
+  const alarmPeriod = c.urlIssue || validateApiRange(alarmScope.period) !== null ? null : alarmScope.period
+  // 表とグラフの帯で、同じ 1 ページ目を使う（同じ要求を二重に出さない）
+  const alarmPage = useAlarmIntervals(
+    { vcenterId: alarmScope.vcenterId, entityMoid: alarmScope.entityMoid, period: alarmPeriod, loading: alarmLoading, active },
+    alarmRefreshRevision,
+  )
+  const alarmLaneNotes: string[] = []
+  // アラームは moid でしか絞れない。対象名の文字列だけで絞っているときは、vCenter の範囲のアラームが並ぶ
+  if (alarmScope.entityMoid === null && (c.savedView ? c.conditions.entity.trim() : c.loadedRequest?.entity)) {
+    alarmLaneNotes.push('アラームは対象名では絞っていません。')
+  }
+  if (c.savedView) alarmLaneNotes.push('保存時点ではなく、現在の記録から取得しています。')
   const impactPeriod = c.impactTimelineState === 'ready' || c.impactTimelineState === 'unprocessable' ? {
     ...impactRange,
     anchor: c.conditions.anchor,
@@ -281,6 +296,18 @@ export function TimelinePanel({
         onSelectRange={(range) => {
           if (validateApiRange(range) === null) c.zoomTo(range)
         }}
+        lanes={alarmPage.lastData ? (
+          <TimelineAlarmLanes
+            intervals={alarmPage.lastData.items}
+            totalCount={(alarmPage.lastData.red_count ?? 0) + (alarmPage.lastData.yellow_count ?? 0)}
+            buckets={data.overview}
+            bucketSeconds={data.bucket_seconds}
+            toUtc={data.to_utc}
+            timeZone={c.timeZone}
+            notes={alarmLaneNotes}
+            onShowAll={openAlarmHistory}
+          />
+        ) : null}
       />
     </div>
   )
@@ -449,14 +476,11 @@ export function TimelinePanel({
 
       <CurrentAlarms key={JSON.stringify([vcenterId, entityMoid, active])} vcenterId={vcenterId} entityMoid={entityMoid} active={active} refreshRevision={alarmRefreshRevision} showingSaved={c.savedView !== null} />
       <RunningTasks key={JSON.stringify(['running-tasks', vcenterId, entityMoid, active])} vcenterId={vcenterId} entityMoid={entityMoid} active={active} refreshRevision={alarmRefreshRevision} showingSaved={c.savedView !== null} />
-      <AlarmHistory
-        vcenterId={alarmScope.vcenterId}
-        entityMoid={alarmScope.entityMoid}
-        period={c.urlIssue || validateApiRange(alarmScope.period) !== null ? null : alarmScope.period}
-        loading={alarmLoading}
-        active={active}
+      <AlarmHistoryView
+        page={alarmPage}
+        period={alarmPeriod}
+        periodLoading={alarmLoading}
         showingSaved={c.savedView !== null}
-        refreshRevision={alarmRefreshRevision}
       />
 
       <div ref={resultsRef} className={c.loading ? 'timeline-results timeline-results--loading' : 'timeline-results'} aria-busy={c.loading}>
