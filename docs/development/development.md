@@ -442,7 +442,7 @@ Windows のコマンドプロンプトでは環境変数の付け方が異なる
 
 ### PR のレビュー用の画像
 
-PR の説明に載せる画像は、`docs/images` を更新せずに `uv run python scripts/pr_screenshots/run.py <場面> --out <ディレクトリ>` で撮る（`--list` で場面の一覧、`--build` で先に `npm run build`）。撮るたびに一時の SQLite でモックモードのサーバー（認証と診断を有効にしたもの）を立て、場面のデモデータを入れ、明暗の両テーマで撮ってから止める。場面は `scripts/pr_screenshots/scenarios/` に、デモデータを入れる `<名前>.py`（`seed(client, db_path)`）と撮る `<名前>.mjs`（`shots(page, ctx)`）の組で足す。
+PR の説明に載せる画像は、`docs/images` を更新せずに `uv run python scripts/pr_screenshots/run.py <場面> --out <ディレクトリ>` で撮る（`--list` で場面の一覧、`--build` で先に `npm run build`）。撮るたびに一時の SQLite でモックモードのサーバー（認証と診断を有効にしたもの）を立て、場面のデモデータを入れ、明暗の両テーマで撮ってから止める。場面は `scripts/pr_screenshots/scenarios/` に、デモデータを入れる `<名前>.py`（`seed(client, db_path)`）と撮る `<名前>.mjs`（`shots(page, ctx)`）の組で足す。`save` に要素を渡して撮ると、固定の操作バーが上に重なり、要素の外へ重ねて出す欄は写らないことがある。そのときは見えている範囲を撮る（`shoot.mjs` の `save` の説明を参照。例は `timeline_marker_highlight.mjs`）。
 
 `--publish <名前>` を付けると、撮った PNG だけを入れた親の無いコミットを作り、`origin` の `screenshots/<名前>` ブランチに push して、PR の説明に貼る画像の Markdown を出す。作業ツリーと今のブランチには触れない。撮る前に、名前の形、`origin` が GitHub か、同じ名前のブランチが無いか、出力先が空か（前の PNG を一緒に公開しないため）を確かめ、どれかに当たれば撮らずに止まる。
 

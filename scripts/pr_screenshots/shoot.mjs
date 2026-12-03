@@ -25,7 +25,12 @@ try {
     await shots(page, {
       base,
       theme,
-      /** `<テーマ>-<名前>.png` を書き出す。target を渡すとその要素だけを撮る。 */
+      /**
+       * `<テーマ>-<名前>.png` を書き出す。target を省くとページ全体、要素を渡すとその要素だけ、
+       * `page` を渡すと見えている範囲を撮る。要素だけを撮ると、固定の操作バー（タイムラインの
+       * タブと移動のボタン）が要素の上に重なり、要素の外へ重ねて出す欄（印の説明など）は写らない。
+       * そのときは要素を `scrollIntoView` で画面に入れてから `page` を渡す。
+       */
       save: (name, target) =>
         (target ?? page).screenshot({ path: path.join(out, `${theme}-${name}.png`), ...(target ? {} : { fullPage: true }) }),
     })
