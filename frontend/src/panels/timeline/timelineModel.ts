@@ -153,7 +153,8 @@ export function buildItemMarkers(
   const groups = new Map<ItemMarkerKind, Map<number, { marker: ItemMarker; latestTime: number }>>()
   for (const item of items) {
     if (item.kind === 'metric') continue
-    if (!item.config_change_kind && item.level !== 'critical' && item.level !== 'error') continue
+    // 情報の行は数が多く印が埋もれるので、構成変更のときだけ印にする
+    if (!item.config_change_kind && item.level === 'info') continue
     const time = parseApiUtcInstantMs(item.timestamp_utc)
     if (!(time < end)) continue
     const index = starts.findIndex((start) => time >= start && time < start + width)
