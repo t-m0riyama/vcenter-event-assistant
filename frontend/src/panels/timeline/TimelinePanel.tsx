@@ -649,6 +649,12 @@ export function TimelinePanel({
         </div>
       ) : null}
       <div ref={conditionsRef}><TimelineConditionBar c={c} onRefresh={refresh} /></div>
+
+      {/* 期間の条件に従わない欄と、選んだ期間の結果を見出しで分ける。読み込みの状態・注記・エラーは期間の結果の側に置く */}
+      <h2 className="timeline-group-title">いまの状態（期間に関係なし）</h2>
+      <CurrentAlarms key={JSON.stringify([vcenterId, entityMoid, active])} vcenterId={vcenterId} entityMoid={entityMoid} active={active} refreshRevision={alarmRefreshRevision} showingSaved={c.savedView !== null} />
+      <RunningTasks key={JSON.stringify(['running-tasks', vcenterId, entityMoid, active])} vcenterId={vcenterId} entityMoid={entityMoid} active={active} refreshRevision={alarmRefreshRevision} showingSaved={c.savedView !== null} />
+      <h2 className="timeline-group-title">選んだ期間の出来事</h2>
       {c.loadedRange && !c.savedView ? (
         <p className="timeline-loaded-range">
           読み込んだ期間: {formatIsoInTimeZone(c.loadedRange.from, c.timeZone)} ～{' '}
@@ -689,11 +695,6 @@ export function TimelinePanel({
         </div>
       ) : null}
 
-      {/* 期間の条件に従わない欄と、選んだ期間の結果を見出しで分ける */}
-      <h2 className="timeline-group-title">いまの状態（期間に関係なし）</h2>
-      <CurrentAlarms key={JSON.stringify([vcenterId, entityMoid, active])} vcenterId={vcenterId} entityMoid={entityMoid} active={active} refreshRevision={alarmRefreshRevision} showingSaved={c.savedView !== null} />
-      <RunningTasks key={JSON.stringify(['running-tasks', vcenterId, entityMoid, active])} vcenterId={vcenterId} entityMoid={entityMoid} active={active} refreshRevision={alarmRefreshRevision} showingSaved={c.savedView !== null} />
-      <h2 className="timeline-group-title">選んだ期間の出来事</h2>
       <AlarmHistoryView
         page={alarmPage}
         period={alarmPeriod}
@@ -784,7 +785,7 @@ export function TimelinePanel({
       </div>
 
       <section className="timeline-records" aria-labelledby={recordsId}>
-        <h3 id={recordsId} ref={recordsHeading} tabIndex={-1} className="timeline-section-title">調査の保存と共有</h3>
+        <h2 id={recordsId} ref={recordsHeading} tabIndex={-1} className="timeline-group-title">調査の保存と共有</h2>
         <p className="hint">
           {onOpenInChat
             ? '調査資料（Markdown・ZIP）の出力、チャットへの引き継ぎ、スナップショットの保存ができます。'

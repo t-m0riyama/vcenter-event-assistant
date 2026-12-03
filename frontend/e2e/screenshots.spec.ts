@@ -337,7 +337,7 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
   await expect(alarms.locator('summary')).toBeInViewport()
   await expect(runningTasks.locator('summary')).toBeInViewport()
   await expect(page.getByRole('heading', { level: 2, name: '選んだ期間の出来事' })).toBeInViewport()
-  await expect(alarmHistory.locator('summary')).toBeInViewport()
+  await expect(alarmHistory.locator('summary')).toBeInViewport({ ratio: 1 })
   await page.screenshot({
     path: path.join(screenshotOutputDir, 'timeline-initial.png'),
     fullPage: false,

@@ -1805,32 +1805,51 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     )).toBeInTheDocument()
   })
 
-  it('期間に関係しない欄と、選んだ期間の欄を小見出しで分ける', async () => {
+  const after = (a: Element, b: Element) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
+  const groupHeadings = () => {
+    const groups = screen.getAllByRole('heading', { level: 2 })
+    expect(groups.map((heading) => heading.textContent)).toEqual(['いまの状態（期間に関係なし）', '選んだ期間の出来事', '調査の保存と共有'])
+    return groups
+  }
+
+  it('期間に関係しない欄と、選んだ期間の欄と、保存と共有を小見出しで分ける', async () => {
     window.history.replaceState(null, '', FIXED_IMPACT_HASH)
     setup()
     renderTimeline()
     await answer(0)
 
-    const groups = screen.getAllByRole('heading', { level: 2 })
-    expect(groups.map((heading) => heading.textContent)).toEqual(['いまの状態（期間に関係なし）', '選んだ期間の出来事'])
-    const [now, period] = groups
-    const after = (a: Element, b: Element) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
-    const summary = (name: string) => screen.getByText(name, { selector: 'summary strong' })
-    // いまの状態の小見出しの下に、現在のアラームと実行中のタスクだけを置く
-    for (const name of ['現在のアラーム', '実行中のタスク']) {
-      expect(after(now, summary(name))).toBe(true)
-      expect(after(summary(name), period)).toBe(true)
-    }
-    // 選んだ期間の小見出しの下に、選択期間のアラームと期間の結果を置く
+    const [now, period, records] = groupHeadings()
+    // いまの状態は条件の欄の直後に置き、その下は現在のアラームと実行中のタスクだけ
+    expect(after(screen.getByRole('region', { name: 'タイムラインの条件' }), now)).toBe(true)
+    expect(now.nextElementSibling).toHaveClass('timeline-current-alarms')
+    expect(now.nextElementSibling?.nextElementSibling).toHaveClass('timeline-running-tasks')
+    expect(period.previousElementSibling).toHaveClass('timeline-running-tasks')
+    // 読み込みの状態と、選択期間のアラーム以降の期間の結果は、選んだ期間の小見出しの下に置く
     for (const element of [
-      summary('選択期間のアラーム'),
-      summary('自動で見つけた手掛かり'),
+      screen.getByRole('status', { name: 'タイムラインの読み込み' }),
+      screen.getByText('選択期間のアラーム', { selector: 'summary strong' }),
+      screen.getByText('自動で見つけた手掛かり', { selector: 'summary strong' }),
       screen.getByRole('region', { name: '件数の推移' }),
       screen.getByRole('region', { name: '出来事の一覧' }),
-      screen.getByRole('region', { name: '調査の保存と共有' }),
     ]) {
       expect(after(period, element)).toBe(true)
+      expect(after(element, records)).toBe(true)
     }
+    expect(screen.getByRole('region', { name: '調査の保存と共有' })).toContainElement(records)
+  })
+
+  it('読み込みに失敗したときも、エラーは選んだ期間の小見出しの下に出る', async () => {
+    window.history.replaceState(null, '', FIXED_IMPACT_HASH)
+    setup()
+    renderTimeline()
+    await waitFor(() => expect(harness.calls).toHaveLength(1))
+    await act(async () => {
+      harness.calls[0].resolve(jsonResponse({ detail: '期間が不正です' }, 400))
+    })
+    const alert = await screen.findByRole('alert')
+    const [now, period] = groupHeadings()
+    expect(after(now, period)).toBe(true)
+    expect(after(period, alert)).toBe(true)
   })
 
   it('移動ボタンの文言を移動先に合わせる', async () => {
@@ -1842,13 +1861,13 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     const navigation = within(screen.getByRole('group', { name: '調査箇所への移動' }))
     expect(navigation.getByRole('button', { name: '起点付近へ移動' })).toBeVisible()
     expect(navigation.getByRole('button', { name: '件数の推移を見る' })).toBeVisible()
-    for (const [name, destination] of [
-      ['出来事の一覧を見る', '出来事の一覧'],
-      ['影響範囲と変更を見る', '絞った対象の影響範囲と変更'],
-      ['保存と共有へ', '調査の保存と共有'],
-    ]) {
+    for (const [name, destination, level] of [
+      ['出来事の一覧を見る', '出来事の一覧', 3],
+      ['影響範囲と変更を見る', '絞った対象の影響範囲と変更', 3],
+      ['保存と共有へ', '調査の保存と共有', 2],
+    ] as const) {
       fireEvent.click(navigation.getByRole('button', { name }))
-      expect(screen.getByRole('heading', { level: 3, name: destination })).toHaveFocus()
+      expect(screen.getByRole('heading', { level, name: destination })).toHaveFocus()
     }
   })
 
