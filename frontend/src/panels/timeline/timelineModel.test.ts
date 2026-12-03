@@ -58,14 +58,31 @@ describe('buildItemMarkers', () => {
     ])
   })
 
-  it('メトリクスのほか、構成変更以外の情報・警告と印のない行を省く', () => {
+  it('メトリクスのほか、構成変更以外の情報と印のない行を省く', () => {
     expect(build(
       at('metric', '00:31:00', { kind: 'metric', level: 'critical' }),
+      at('metric-warning', '00:31:00', { kind: 'metric', level: 'warning' }),
       at('metric-with-config-kind', '00:31:00', { kind: 'metric', level: 'critical', config_change_kind: 'vm_reconfigure' }),
       at('info', '00:31:00', { level: 'info' }),
-      at('warning', '00:31:00', { kind: 'alert', level: 'warning' }),
+      at('log-info', '00:31:00', { kind: 'log', level: 'info' }),
       at('log', '00:31:00', { kind: 'log' }),
     ).map(({ kind, markers }) => [kind, markers[0].itemIds])).toEqual([['log', ['log']]])
+  })
+
+  it('警告の行も印にし、同じ時間帯の重大度の内訳に数える', () => {
+    const lanes = build(
+      at('event-warning', '00:31:00', { level: 'warning' }),
+      at('alert-warning', '00:31:00', { kind: 'alert', level: 'warning' }),
+      at('log-warning', '00:31:00', { kind: 'log', level: 'warning', count: 6 }),
+      at('log-error', '00:32:00', { kind: 'log', level: 'error' }),
+    )
+    expect(lanes.map(({ kind, markers }) => [kind, markers[0].itemIds])).toEqual([
+      ['event', ['event-warning']],
+      ['alert', ['alert-warning']],
+      ['log', ['log-warning', 'log-error']],
+    ])
+    expect(lanes[0].markers[0]).toMatchObject({ level: 'warning', levelCounts: { critical: 0, error: 0, warning: 1, info: 0 } })
+    expect(lanes[2].markers[0]).toMatchObject({ count: 7, level: 'error', levelCounts: { critical: 0, error: 1, warning: 6, info: 0 } })
   })
 
   it('同じ時間帯の行をまとめ、最大の重大度と件数を出す。最新は開始時刻、同時刻は後の要素で選ぶ', () => {

@@ -150,8 +150,9 @@ describe('TimelineItemMarkers', () => {
     expect(declarations('.timeline-item-marker__dot:empty')).not.toMatch(/background:/)
   })
 
-  it('警告は専用の塗りトークンを使い、文字にだけ警告の文字色を使う', () => {
-    expect(declarations('.timeline-item-marker--warning')).toContain('--marker-fill: var(--color-warning-fill)')
+  it('警告は淡い地に警告の縁と文字を使う（明るいテーマでは塗りと文字が同じ色になるので、塗りに数字を載せない）', () => {
+    expect(declarations('.timeline-item-marker--warning')).toContain('--marker-fill: var(--color-warning-surface)')
+    expect(declarations('.timeline-item-marker--warning')).toContain('--marker-color: var(--color-warning-fill)')
     expect(declarations('.timeline-item-marker--warning')).toContain('--marker-text: var(--color-warning-text)')
     expect(declarations('.timeline-item-marker--warning')).not.toContain('--marker-color: var(--color-warning-text)')
   })

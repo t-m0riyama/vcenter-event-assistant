@@ -55,6 +55,8 @@
   --color-on-critical: #ffffff;
   /** 警告の塗り（文字を載せない帯など）。原色の黄を避け、濃い黄土色にする */
   --color-warning-fill: var(--color-warning-text);
+  /** 警告の淡い地（縁と文字に --color-warning-text を使う印など） */
+  --color-warning-surface: color-mix(in srgb, var(--color-warning) 18%, var(--color-background));
 
   --color-chart-grid: var(--color-gray-200);
   --color-chart-primary: var(--color-primary);
@@ -99,6 +101,7 @@ html[data-theme='dark'] {
   --color-warning-text: #ffd60a;
   /** 暗い下地では文字用の黄が明るすぎるので、下地の色を混ぜて彩度を落とす */
   --color-warning-fill: color-mix(in srgb, #ffd60a 58%, #1c1c1e);
+  --color-warning-surface: color-mix(in srgb, #ffd60a 16%, var(--color-background-elevated));
 
   --color-gray-50: #2c2c2e;
   --color-gray-100: #3a3a3c;

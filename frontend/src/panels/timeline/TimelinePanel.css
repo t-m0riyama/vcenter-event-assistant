@@ -485,8 +485,9 @@
 }
 
 .timeline-item-marker--warning {
+  /* エラーと同じく淡い地に縁と文字の形にして、塗りの重大より控えめにする */
   --marker-color: var(--color-warning-fill);
-  --marker-fill: var(--color-warning-fill);
+  --marker-fill: var(--color-warning-surface);
   --marker-text: var(--color-warning-text);
 }
 
