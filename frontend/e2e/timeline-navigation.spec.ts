@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { VIEW_RESPONSE_EXAMPLE } from '../src/test/timelineViewFixtures'
 
-test('狭幅でも起点への移動と折りたたんだ調査条件を使え、長い一覧の途中から調査結果へ移動できる', async ({ page }) => {
+test('狭幅でも起点への移動と折りたたんだ調査条件を使え、長い一覧の途中から保存と共有へ移動できる', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   const anchor = '2026-03-22T00:20:00.000Z'
   const rows = Array.from({ length: 498 }, (_, index) => ({
@@ -50,19 +50,19 @@ test('狭幅でも起点への移動と折りたたんだ調査条件を使え�
   await expect(jump).toBeInViewport({ ratio: 1 })
   const destinations = navigation.getByText('移動先', { exact: true })
   await destinations.click()
-  await navigation.getByRole('button', { name: '調査結果へ' }).focus()
+  await navigation.getByRole('button', { name: '保存と共有へ' }).focus()
   const scrollBeforeEscape = await page.evaluate(() => window.scrollY)
   await page.keyboard.press('Escape')
   await expect(navigation.locator('details')).toHaveJSProperty('open', false)
   await expect(destinations).toBeFocused()
   expect(await page.evaluate(() => window.scrollY)).toBe(scrollBeforeEscape)
   await destinations.click()
-  await expect(navigation.getByRole('button', { name: '調査結果へ' })).toBeVisible()
+  await expect(navigation.getByRole('button', { name: '保存と共有へ' })).toBeVisible()
   await page.mouse.click(3, 180)
   await expect(navigation.locator('details')).toHaveJSProperty('open', false)
   await destinations.click()
-  await navigation.getByRole('button', { name: '調査結果へ' }).click()
-  const records = page.getByRole('heading', { name: '調査結果', exact: true })
+  await navigation.getByRole('button', { name: '保存と共有へ' }).click()
+  const records = page.getByRole('heading', { name: '調査の保存と共有', exact: true })
   await expect(records).toBeFocused()
   await expect(records).toBeInViewport({ ratio: 1 })
   await expect(navigation.locator('details')).toHaveJSProperty('open', false)
@@ -71,8 +71,8 @@ test('狭幅でも起点への移動と折りたたんだ調査条件を使え�
   const originalBarHeight = await navigation.evaluate((element) => element.getBoundingClientRect().height)
   await page.addStyleTag({ content: '.timeline-jump-controls .btn { font-size: 32px; line-height: 1.3; }' })
   await expect.poll(() => navigation.evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThan(originalBarHeight)
-  await navigation.getByRole('button', { name: '時系列リストを見る' }).click()
-  const itemsHeading = page.getByRole('heading', { name: '時系列リスト', exact: true })
+  await navigation.getByRole('button', { name: '出来事の一覧を見る' }).click()
+  const itemsHeading = page.getByRole('heading', { name: '出来事の一覧', exact: true })
   await expect(itemsHeading).toBeFocused()
   await expect.poll(async () => {
     const heading = await itemsHeading.boundingBox()

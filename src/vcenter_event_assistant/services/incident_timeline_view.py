@@ -114,7 +114,7 @@ _ALARM_CLUES_SLOT_SUFFIX = ":alarm-clues"
 _ALARM_CLUES_PER_OWNER_LIMIT = 1
 ALARM_CLUES_LIMIT_MESSAGE = (
     "このアラームの前後の出来事が多すぎて、手掛かりを計算できません。"
-    "期間全体の手掛かりか、時系列リストで確かめてください。"
+    "期間全体の手掛かりか、出来事の一覧で確かめてください。"
 )
 
 # 俯瞰グラフのバケット幅の候補（秒）。棒の数が _MAX_OVERVIEW_BUCKETS 以下になる最小の幅を選ぶ。
@@ -202,7 +202,7 @@ _ALERT_LEVELS: frozenset[str] = frozenset({"critical", "error", "warning"})
 
 @dataclass(frozen=True, slots=True)
 class TimelineEntry:
-    """時系列リストの 1 項目の内部表現。
+    """出来事の一覧の 1 項目の内部表現。
 
     件数が多くなり得る（最大 ``context_aggregation_max_rows`` 行）ので、Pydantic のモデルは
     返す項目にだけ作る（``to_item``）。
@@ -293,7 +293,7 @@ class _Scope:
     metric_max_gap_seconds: int = 900
     # 区間を作る前に数える、期間内の閾値以上のサンプル数の上限。超えたらメトリクスを省く。None は数えない。
     metric_breach_sample_limit: int | None = None
-    # 件数の俯瞰（イベントとログの DB 側の GROUP BY）を計算するか。俯瞰を返さない手掛かりでは省く。
+    # 件数の推移（イベントとログの DB 側の GROUP BY）を計算するか。件数の推移を返さない手掛かりでは省く。
     # 省いたときの俯瞰の件数はすべて 0 になる。
     with_overview: bool = True
 
@@ -1084,7 +1084,7 @@ async def build_alarm_clues(
 ) -> IncidentTimelineAlarmClues:
     """アラーム区間の対象（vCenter と moid）と発生の前後に絞って、最初の兆候・新しい種別・構成変更を返す。
 
-    平常との比較・障害パターン・ログの型・影響の大きい対象・件数の俯瞰は計算しない（重いため）。
+    平常との比較・障害パターン・ログの型・影響の大きい対象・件数の推移は計算しない（重いため）。
     """
     interval = await session.get(VCenterAlarmInterval, body.alarm_interval_id)
     if interval is None:
@@ -1114,7 +1114,7 @@ async def build_alarm_clues(
         ),
         metric_max_gap_seconds=settings.effective_metric_staleness_window_seconds,
         metric_breach_sample_limit=settings.timeline_metric_breach_sample_limit,
-        # 件数の俯瞰は返さないので、イベントとログの GROUP BY（条件に合う全行を読む）を走らせない
+        # 件数の推移は返さないので、イベントとログの GROUP BY（条件に合う全行を読む）を走らせない
         with_overview=False,
     )
     requested = set(body.sources)

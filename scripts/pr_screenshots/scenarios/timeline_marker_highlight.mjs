@@ -1,7 +1,7 @@
-// 場面 timeline-marker-highlight: 件数付きの印に触れて説明を出し、押して時系列リストの行を強調する。
+// 場面 timeline-marker-highlight: 件数付きの印に触れて説明を出し、押して出来事の一覧の行を強調する。
 export async function shots(page, { base, save }) {
   await page.goto(`${base}/#/timeline?range=1h`)
-  const markers = page.getByRole('region', { name: '時系列リストの項目の印' })
+  const markers = page.getByRole('region', { name: '重要な出来事と構成変更' })
   await markers.waitFor()
   await markers.evaluate((element) => element.scrollIntoView({ block: 'center' }))
   // 2 行以上をまとめた印を選ぶ。無ければ最初の印

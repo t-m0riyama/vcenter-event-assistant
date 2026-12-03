@@ -89,7 +89,7 @@ it('timeline: collapsed heading shows counts and a long badge, with the explanat
   expect(badge).toHaveClass('badge', 'badge--critical')
   expect(vi.mocked(apiGet).mock.calls[0][0]).toBe('/api/tasks/running?')
   expect(screen.getByText('完了したタスクは、イベント（task.*）として一覧に入ります。')).toBeInTheDocument()
-  expect(screen.getByText(/表示期間に関係なく現在の状態を表示します。対象は直接指定された MOID に限ります。/)).toBeInTheDocument()
+  expect(screen.getByText(/表示期間に関係なく現在の状態を表示します。対象は直接指定された moid に限ります。/)).toBeInTheDocument()
   expect(screen.getByText(/収集アカウントから参照できるタスクのみ/)).toBeInTheDocument()
 })
 

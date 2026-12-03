@@ -59,7 +59,7 @@ describe('TimelineOverviewChart', () => {
     rerender(<ThemeProvider><TimelineOverviewChart buckets={buckets.map((b) => ({ ...b, log_error: 3 }))} {...props} /></ThemeProvider>)
     expect(wrap().style.getPropertyValue('--timeline-plot-right')).toBe('48px')
     // 帯は押す・ドラッグする操作の外（キーボードで期間を絞る領域の外）に置く
-    expect(screen.getByRole('application', { name: '件数の俯瞰グラフ' }).contains(wrap())).toBe(false)
+    expect(screen.getByRole('application', { name: '件数の推移グラフ' }).contains(wrap())).toBe(false)
   })
 
 
@@ -77,7 +77,7 @@ describe('TimelineOverviewChart', () => {
         />
       </ThemeProvider>,
     )
-    await screen.findByRole('application', { name: '件数の俯瞰グラフ' })
+    await screen.findByRole('application', { name: '件数の推移グラフ' })
 
     const bandTooltip = tooltipCalls.find((p) => p.position?.y === 0)
     expect(bandTooltip).toMatchObject({ position: { y: 0 } })

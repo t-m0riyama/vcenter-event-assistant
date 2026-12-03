@@ -285,7 +285,7 @@
   scroll-margin-top: calc(var(--timeline-tabs-height) + var(--timeline-jump-height) + var(--timeline-row-scroll-offset, 0px) + var(--spacing-1));
 }
 
-/* ---- 件数の俯瞰 ---- */
+/* ---- 件数の推移 ---- */
 .timeline-overview__chart {
   width: 100%;
   overflow: hidden;
@@ -335,7 +335,7 @@
   transform: translateY(calc(-100% - var(--spacing-2)));
 }
 
-/* ---- アラームの帯（俯瞰グラフの描画域に位置を合わせる） ---- */
+/* ---- アラームの帯（件数の推移グラフの描画域に位置を合わせる） ---- */
 .timeline-alarm-lanes,
 .timeline-item-markers {
   margin-top: var(--spacing-2);
@@ -353,7 +353,8 @@
 }
 
 .timeline-alarm-lanes__note,
-.timeline-item-markers__note {
+.timeline-item-markers__note,
+.timeline-overview__band-note {
   margin-left: var(--spacing-2);
 }
 
@@ -694,7 +695,7 @@
   overflow-wrap: anywhere;
 }
 
-/* ---- 時系列リスト ---- */
+/* ---- 出来事の一覧 ---- */
 .timeline-items__head {
   display: flex;
   flex-wrap: wrap;

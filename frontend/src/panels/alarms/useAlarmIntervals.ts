@@ -12,7 +12,7 @@ export type AlarmIntervalsScope = {
   active: boolean
 }
 
-/** 期間中のアラーム区間の 1 ページ目のパス。要求しないときは null。 */
+/** 選択期間のアラーム区間の 1 ページ目のパス。要求しないときは null。 */
 export function alarmHistoryPath({ vcenterId, entityMoid, period, loading, active }: AlarmIntervalsScope): string | null {
   if (!active || !period || loading) return null
   const params = new URLSearchParams({ from: period.from, to: period.to })
@@ -34,7 +34,7 @@ export type AlarmIntervalsState = {
   lastData: AlarmHistoryPage | null
 }
 
-/** 期間中のアラーム区間の 1 ページ目を取る。表（AlarmHistory）とグラフの帯で同じ結果を使う。 */
+/** 選択期間のアラーム区間の 1 ページ目を取る。表（AlarmHistory）とグラフの帯で同じ結果を使う。 */
 export function useAlarmIntervals(scope: AlarmIntervalsScope, refreshRevision = 0): AlarmIntervalsState & {
   /** 選択欄に使う最後の成功応答。読み込み中や失敗でも選んだ区間を表示できる。 */
   lastArrivedData: AlarmHistoryPage | null

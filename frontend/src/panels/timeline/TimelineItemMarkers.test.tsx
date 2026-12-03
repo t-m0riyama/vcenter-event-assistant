@@ -48,7 +48,7 @@ describe('TimelineItemMarkers', () => {
     const { container } = render(<TimelineItemMarkers {...props} />)
     const single = screen.getByRole('button', { name: /^イベント 1 件（エラー）/ })
     const group = screen.getByRole('button', {
-      name: /^イベント 2 件（クリティカル 1 件・エラー 1 件）、.*0?6:20:00.* ～ .*0?6:25:00.*。押すと時系列リストでこの 2 行を強調します$/,
+      name: /^イベント 2 件（クリティカル 1 件・エラー 1 件）、.*0?6:20:00.* ～ .*0?6:25:00.*。押すと出来事の一覧でこの 2 行を強調します$/,
     })
     expect(parseFloat(single.style.left)).toBeCloseTo(16.667)
     expect(parseFloat(group.style.left)).toBeCloseTo(83.333)
@@ -65,7 +65,7 @@ describe('TimelineItemMarkers', () => {
     expect(detail).not.toHaveAttribute('tabindex')
     expect(detail.querySelector('.timeline-item-markers__detail-scroll')).toHaveAttribute('tabindex', '-1')
     expect(within(detail).getAllByRole('listitem', { hidden: true })).toHaveLength(1)
-    fireEvent.mouseLeave(screen.getByRole('region', { name: '時系列リストの項目の印' }))
+    fireEvent.mouseLeave(screen.getByRole('region', { name: '重要な出来事と構成変更' }))
     expect(tooltip(container)).toBeNull()
     act(() => group.focus())
     expect(group).toHaveFocus()
@@ -121,18 +121,18 @@ describe('TimelineItemMarkers', () => {
     )
 
     expect(titles()).toEqual([1, 2, 3, 4, 5].map((index) => `接続エラー ${index} ×3`))
-    expect(within(tooltip(container)!).getByText('ほか 2 行（押すとリストで強調します）')).toBeVisible()
+    expect(within(tooltip(container)!).getByText('ほか 2 行（押すと一覧で強調します）')).toBeVisible()
     const newestFirst = [...items].reverse()
     rerender(<TimelineItemMarkers {...options} sortedItems={newestFirst} />)
     expect(titles()).toEqual([7, 6, 5, 4, 3].map((index) => `接続エラー ${index} ×3`))
-    expect(within(tooltip(container)!).getByText('ほか 2 行（押すとリストで強調します）')).toBeVisible()
+    expect(within(tooltip(container)!).getByText('ほか 2 行（押すと一覧で強調します）')).toBeVisible()
 
     fireEvent.click(marker)
     rerender(<TimelineItemMarkers {...options} sortedItems={newestFirst} highlightedIds={new Set(items.map(({ id }) => id))} />)
-    expect(within(tooltip(container)!).getByText('ほか 2 行（リストで強調中）')).toBeVisible()
-    expect(marker).toHaveAccessibleDescription(/ほか 2 行（リストで強調中）$/)
+    expect(within(tooltip(container)!).getByText('ほか 2 行（一覧で強調中）')).toBeVisible()
+    expect(marker).toHaveAccessibleDescription(/ほか 2 行（一覧で強調中）$/)
     fireEvent.mouseEnter(marker)
-    expect(within(tooltip(container)!).getByText('ほか 2 行（リストで強調中）')).toBeVisible()
+    expect(within(tooltip(container)!).getByText('ほか 2 行（一覧で強調中）')).toBeVisible()
     rerender(<TimelineItemMarkers {...options} items={items.slice(0, 5)} sortedItems={items.slice(0, 5)} />)
     fireEvent.mouseEnter(screen.getByRole('button', { name: /この 5 行を強調します$/ }))
     expect(titles()).toHaveLength(5)
@@ -172,7 +172,13 @@ describe('TimelineItemMarkers', () => {
     const merged = screen.getByRole('button', {
       name: /^イベント 5 件（クリティカル 1 件・エラー 4 件）、.*0?6:00:00.* ～ .*0?6:00:12.*この 3 行/,
     })
-    const alert = screen.getByRole('button', { name: /^通知 1234 件（エラー 1234 件）/ })
+    const alert = screen.getByRole('button', { name: /^アラート 1234 件（エラー 1234 件）/ })
+    const region = within(screen.getByRole('region', { name: '重要な出来事と構成変更' }))
+    expect(region.getByText('重要な出来事と構成変更')).toBeVisible()
+    expect(region.getByText(
+      '重大・エラー・警告と構成変更が、出来事の一覧のどの時間帯にあるかを示します。押すと一覧で該当の行を強調します。',
+    )).toBeVisible()
+    expect(within(alert.closest('li')!).getByText('アラート', { exact: true })).toBeVisible()
     expect(merged.style.left).toBe('5%')
     expect(alert.style.left).toBe('5%')
     expect(merged.style.width).toBe('10%')
@@ -200,7 +206,7 @@ describe('TimelineItemMarkers', () => {
     ]
     render(<TimelineItemMarkers {...props} items={items} sortedItems={items} />)
     const [first, middle, last] = screen.getAllByRole('button', { name: /^イベント/ })
-    const alert = screen.getByRole('button', { name: /^通知/ })
+    const alert = screen.getByRole('button', { name: /^アラート/ })
     const tabStops = () => [first, middle, last, alert].filter((button) => button.tabIndex === 0)
     expect(tabStops()).toEqual([first, alert])
     const firstDescription = first.getAttribute('aria-describedby')
@@ -264,7 +270,14 @@ describe('TimelineItemMarkers', () => {
     [null, '起点が無いときの優先順（重大度の高い順など）で選んだ'],
   ])('リストの打ち切り理由を応答の起点（%s）に合わせて出す', (anchorUtc, reason) => {
     render(<TimelineItemMarkers {...props} anchorUtc={anchorUtc} truncatedItemCount={42} />)
-    expect(screen.getByText(`時系列リストは${reason} 42 件だけを表示しているため、印もその分だけです`)).toBeInTheDocument()
+    expect(screen.getByText(`出来事の一覧は${reason} 42 件だけを表示しているため、印もその分だけです`)).toBeInTheDocument()
+  })
+
+  it('印が無く打ち切りの注記だけのときは、押す操作の説明を出さない', () => {
+    render(<TimelineItemMarkers {...props} items={[]} sortedItems={[]} truncatedItemCount={42} />)
+    const region = within(screen.getByRole('region', { name: '重要な出来事と構成変更' }))
+    expect(region.getByText(/印もその分だけです/)).toBeInTheDocument()
+    expect(region.queryByText(/どの時間帯にあるかを示します/)).not.toBeInTheDocument()
   })
 
   it('打ち切り注記は打ち切られたときだけ出し、前の結果の説明を残さない', () => {

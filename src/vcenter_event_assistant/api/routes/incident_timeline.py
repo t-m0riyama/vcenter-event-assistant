@@ -189,7 +189,7 @@ async def post_incident_timeline_alarm_clues(
     session: AsyncSession = Depends(get_session),
     principal: Principal = Depends(get_current_principal),
 ) -> IncidentTimelineAlarmClues:
-    """アラーム区間の発生の前後（1 時間前〜30 分後）と対象に絞った、調査の手掛かり。"""
+    """アラーム区間の発生の前後（1 時間前〜30 分後）と対象に絞った手掛かり。"""
     return await build_alarm_clues(session, body, owner_key=principal_owner_key(principal))
 
 

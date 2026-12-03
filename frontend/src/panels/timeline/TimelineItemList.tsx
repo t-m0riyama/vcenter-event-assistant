@@ -127,7 +127,7 @@ function ItemRow({
             </span>
           ) : null}
           {isNearest ? <span className="timeline-row__anchor-mark">◆ 起点に最も近い</span> : null}
-          {isHighlighted ? <span className="timeline-row__kind timeline-row__highlight-mark">グラフの印</span> : null}
+          {isHighlighted ? <span className="timeline-row__kind timeline-row__highlight-mark">印で強調</span> : null}
         </span>
         {item.entity_name ? <span className="timeline-row__entity">{item.entity_name}</span> : null}
         <span className="timeline-row__title">{titleBesideEntity(item.title, item.entity_name)}</span>
@@ -272,7 +272,7 @@ function ItemRow({
   )
 }
 
-/** 時系列リスト（縦）。行を開くと詳細と操作が出る。 */
+/** 出来事の一覧（縦）。行を開くと詳細と操作が出る。 */
 export function TimelineItemList({
   items,
   timeZone,
@@ -296,7 +296,7 @@ export function TimelineItemList({
   }, [reveal, highlightedIds])
 
   return (
-    <ol className="timeline-list" aria-label="出来事の時系列">
+    <ol className="timeline-list" aria-label="出来事の一覧">
       {items.map((item) => (
         <ItemRow
           key={item.id}

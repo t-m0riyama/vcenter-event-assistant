@@ -257,7 +257,7 @@ async def test_does_not_run_the_heavy_highlights(client: AsyncClient, monkeypatc
 
 @pytest.mark.asyncio
 async def test_does_not_run_the_overview_group_by(client: AsyncClient) -> None:
-    """件数の俯瞰は返さないので、イベントとログの時間帯ごとの GROUP BY（条件に合う全行を読む）を走らせない。"""
+    """件数の推移は返さないので、イベントとログの時間帯ごとの GROUP BY（条件に合う全行を読む）を走らせない。"""
     vid = await _vcenter()
     interval_id = await _interval(vid)
     await _event(vid, -20, "TheSignal")

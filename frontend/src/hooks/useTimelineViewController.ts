@@ -448,7 +448,7 @@ export function useTimelineViewController(
     [setRange],
   )
 
-  /** 俯瞰グラフから期間を絞る。絞る前の期間を覚えて、{@link undoZoom} で戻せる。 */
+  /** 件数の推移グラフから期間を絞る。絞る前の期間を覚えて、{@link undoZoom} で戻せる。 */
   const zoomTo = useCallback((range: ResolvedRange) => {
     setRangeInputError(null)
     setRangeHistory((h) => [...h, conditionsRef.current.range])

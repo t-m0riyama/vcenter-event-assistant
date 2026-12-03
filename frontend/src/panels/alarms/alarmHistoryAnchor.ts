@@ -1,7 +1,7 @@
-/** 「期間中のアラーム」の HTML の ID。グラフの帯の「ほか n 件」から開いて移る。 */
+/** 「選択期間のアラーム」の HTML の ID。グラフの帯の「ほか n 件」から開いて移る。 */
 export const ALARM_HISTORY_ID = 'timeline-alarm-history'
 
-/** 畳まれた「期間中のアラーム」を開いて、そこへ移る。 */
+/** 畳まれた「選択期間のアラーム」を開いて、そこへ移る。 */
 export function openAlarmHistory(): void {
   const details = document.getElementById(ALARM_HISTORY_ID)
   if (!(details instanceof HTMLDetailsElement)) return

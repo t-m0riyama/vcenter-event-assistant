@@ -199,7 +199,7 @@ export function CurrentAlarms({ vcenterId, entityMoid, active, refreshRevision =
       </summary>
       <section aria-label="現在のアラーム">
         <p className="hint">{visibilityNote}</p>
-        <p className="hint">表示期間に関係なく現在の状態を表示します。対象は直接指定された MOID に限ります。</p>
+        <p className="hint">表示期間に関係なく現在の状態を表示します。対象は直接指定された moid に限ります。</p>
         {error && <p>アラームを取得できませんでした。</p>}
         {data && (
           <>

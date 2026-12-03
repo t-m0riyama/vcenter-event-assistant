@@ -160,7 +160,7 @@ class IncidentTimelineItemRef(BaseModel):
 
 
 class IncidentTimelineViewItem(BaseModel):
-    """時系列リストの 1 行（個別の出来事、または連続する同種のまとまり）。"""
+    """出来事の一覧の 1 行（個別の出来事、または連続する同種のまとまり）。"""
 
     id: str = Field(description="レスポンス内で一意（例: event:123, alert:45）")
     kind: TimelineSource

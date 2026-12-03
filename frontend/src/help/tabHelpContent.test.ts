@@ -79,7 +79,7 @@ describe('tabHelpContent', () => {
 
   it('timeline help covers the redesigned screen (selection rule, snapshots, chat handoff)', () => {
     const { summary } = MAIN_TAB_HELP.timeline
-    for (const word of ['起点付近へ移動', '調査の手掛かり', '最初の兆候', '構成変更', '最小スコア', 'イベント種別ガイド', 'ユーザーガイド', '調査結果', 'スナップショット', '保持期間', 'この範囲をチャットで分析', '現在のデータで集計']) {
+    for (const word of ['起点付近へ移動', '件数の推移', '出来事の一覧が先に並び', '自動で見つけた手掛かり', '最初の兆候', '構成変更', '最小スコア', 'イベント種別ガイド', 'ユーザーガイド', '調査の保存と共有', 'スナップショット', '保持期間', 'この範囲をチャットで分析', '現在のデータで集計']) {
       expect(summary, word).toContain(word)
     }
   })

@@ -5,7 +5,7 @@ import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { LEVEL_LABELS, titleBesideEntity } from './timelineLabels'
 import { bucketRangeLabel, buildItemMarkers } from './timelineModel'
 
-const LANE_LABELS = { event: 'イベント', configChange: '構成変更', alert: '通知', log: 'ログ' } as const
+const LANE_LABELS = { event: 'イベント', configChange: '構成変更', alert: 'アラート', log: 'ログ' } as const
 const COUNT_LEVELS = ['critical', 'error', 'warning', 'info'] as const
 const FALLBACK_WIDTH = 640
 const PREVIEW_LIMIT = 5
@@ -27,7 +27,7 @@ type Props = {
   sortedItems: readonly TimelineViewItem[]
   highlightedIds?: ReadonlySet<string>
   anchorUtc: string | null
-  /** 打ち切られた時系列リストで表示中の件数。打ち切りがなければ null。 */
+  /** 打ち切られた出来事の一覧で表示中の件数。打ち切りがなければ null。 */
   truncatedItemCount: number | null
   /** 別枠で打ち切られた構成変更の表示件数。打ち切りがなければ null。 */
   truncatedConfigChangeCount: number | null
@@ -130,7 +130,7 @@ export function TimelineItemMarkers({
     const count = selection.ids.length - PREVIEW_LIMIT
     if (count <= 0) return ''
     const highlighted = selection.ids.every((id) => highlightedIds?.has(id))
-    return `ほか ${count} 行（${highlighted ? 'リストで強調中' : '押すとリストで強調します'}）`
+    return `ほか ${count} 行（${highlighted ? '一覧で強調中' : '押すと一覧で強調します'}）`
   }
   const detailRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
@@ -141,17 +141,22 @@ export function TimelineItemMarkers({
   return (
     <section
       className="timeline-item-markers"
-      aria-label="時系列リストの項目の印"
+      aria-label="重要な出来事と構成変更"
       onMouseLeave={clearPreview}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) clearPreview()
       }}
     >
       <p className="timeline-item-markers__label">
-        時系列リストの項目の印
+        重要な出来事と構成変更{' '}
+        {lanes.length > 0 && (
+          <span className="timeline-item-markers__note">
+            重大・エラー・警告と構成変更が、出来事の一覧のどの時間帯にあるかを示します。押すと一覧で該当の行を強調します。
+          </span>
+        )}
         {truncatedItemCount !== null && (
           <span className="timeline-item-markers__note">
-            時系列リストは{anchorUtc ? '起点の近くの' : '起点が無いときの優先順（重大度の高い順など）で選んだ'} {truncatedItemCount} 件だけを表示しているため、印もその分だけです
+            出来事の一覧は{anchorUtc ? '起点の近くの' : '起点が無いときの優先順（重大度の高い順など）で選んだ'} {truncatedItemCount} 件だけを表示しているため、印もその分だけです
           </span>
         )}
         {truncatedConfigChangeCount !== null && (
@@ -178,7 +183,7 @@ export function TimelineItemMarkers({
                           <button
                             type="button"
                             className={`timeline-item-marker timeline-item-marker--${level}`}
-                            aria-label={`${summary}。押すと時系列リストでこの ${selection.ids.length} 行を強調します`}
+                            aria-label={`${summary}。押すと出来事の一覧でこの ${selection.ids.length} 行を強調します`}
                             aria-describedby={id}
                             tabIndex={index === tabStop ? 0 : -1}
                             style={{
