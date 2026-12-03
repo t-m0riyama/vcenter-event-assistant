@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import event as sa_event
+from sqlalchemy import event as sql_event
 
 from vcenter_event_assistant.db.models import EventRecord, LogRecord, MetricSample, VCenter, VCenterAlarmInterval
 from vcenter_event_assistant.db.session import get_engine, session_scope
@@ -271,7 +271,7 @@ async def test_does_not_run_the_overview_group_by(client: AsyncClient) -> None:
     def overview_queries() -> list[str]:
         return [sql for sql in executed if "GROUP BY" in sql and "bidx" in sql]
 
-    sa_event.listen(engine, "before_cursor_execute", record)
+    sql_event.listen(engine, "before_cursor_execute", record)
     try:
         data = await _post(client, interval_id)
         assert data["first_signal"] is not None
@@ -281,7 +281,7 @@ async def test_does_not_run_the_overview_group_by(client: AsyncClient) -> None:
         assert r.status_code == 200
         assert len(overview_queries()) == 2
     finally:
-        sa_event.remove(engine, "before_cursor_execute", record)
+        sql_event.remove(engine, "before_cursor_execute", record)
 
 
 # --- 誤り・上限 --------------------------------------------------------------------------
