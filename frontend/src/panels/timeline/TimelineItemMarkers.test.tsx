@@ -270,13 +270,13 @@ describe('TimelineItemMarkers', () => {
     [null, '起点が無いときの優先順（重大度の高い順など）で選んだ'],
   ])('リストの打ち切り理由を応答の起点（%s）に合わせて出す', (anchorUtc, reason) => {
     render(<TimelineItemMarkers {...props} anchorUtc={anchorUtc} truncatedItemCount={42} />)
-    expect(screen.getByText(`出来事の一覧は${reason} 42 件だけを表示しているため、印もその分だけです`)).toBeInTheDocument()
+    expect(screen.getByText(`出来事の一覧は${reason} 42 件だけを表示しているため、マーカーもその分だけです`)).toBeInTheDocument()
   })
 
   it('印が無く打ち切りの注記だけのときは、押す操作の説明を出さない', () => {
     render(<TimelineItemMarkers {...props} items={[]} sortedItems={[]} truncatedItemCount={42} />)
     const region = within(screen.getByRole('region', { name: '重要な出来事と構成変更' }))
-    expect(region.getByText(/印もその分だけです/)).toBeInTheDocument()
+    expect(region.getByText(/マーカーもその分だけです/)).toBeInTheDocument()
     expect(region.queryByText(/どの時間帯にあるかを示します/)).not.toBeInTheDocument()
   })
 
@@ -286,7 +286,7 @@ describe('TimelineItemMarkers', () => {
     expect(tooltip(container)).toHaveTextContent('再接続に失敗した')
 
     rerender(<TimelineItemMarkers {...props} items={[older]} sortedItems={[older]} />)
-    expect(screen.queryByText(/印もその分だけです/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/マーカーもその分だけです/)).not.toBeInTheDocument()
     expect(tooltip(container)).toBeNull()
   })
 })

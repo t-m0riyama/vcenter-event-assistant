@@ -594,7 +594,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     const [event, first, info] = response.items
     const middle = { ...first, id: 'alert:3', timestamp_utc: '2026-03-22T00:32:00Z', title: 'CPU 高負荷: 継続', level: 'error' }
     const last = { ...first, id: 'alert:4', timestamp_utc: '2026-03-22T00:34:00Z', title: 'CPU 高負荷: 再発', level: 'warning', count: 4 }
-    // 別種の印も同じ時間帯に置き、選んだ印の ID だけが対象になることを確かめる。
+    // 別種のマーカーも同じ時間帯に置き、選んだマーカーの ID だけが対象になることを確かめる。
     return { ...response, total_items: 5, items: [{ ...event, timestamp_utc: first.timestamp_utc }, first, middle, last, info] }
   }
 
@@ -623,7 +623,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
 
     expect(highlights()).toEqual([first.closest('li'), middle.closest('li'), last.closest('li')])
     for (const button of [first, middle, last]) {
-      expect(button).toHaveAccessibleName(/印で強調/)
+      expect(button).toHaveAccessibleName(/選択中/)
       expect(button).toHaveAttribute('aria-expanded', 'false')
     }
     expect(first).toHaveFocus()
@@ -634,9 +634,9 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(previewRows()[0]).toHaveTextContent('CPU 高負荷: 発火')
     const rowTime = within(first).getByText(formatIsoInTimeZone('2026-03-22T00:30:00Z', 'UTC'))
     expect(within(previewRows()[0]).getByText(rowTime.textContent!)).toBeVisible()
-    expect(screen.getByRole('status', { name: '印の強調' }))
-      .toHaveTextContent(`選んだ印（アラート・${markerRange}）の 3 行を強調しています（出来事 6 件）`)
-    expect(within(screen.getByRole('list', { name: '出来事の一覧' })).getAllByText('印で強調')).toHaveLength(3)
+    expect(screen.getByRole('status', { name: 'マーカーの強調' }))
+      .toHaveTextContent(`アラート・${markerRange} の 3 行を強調しています（出来事 6 件）`)
+    expect(within(screen.getByRole('list', { name: '出来事の一覧' })).getAllByText('選択中')).toHaveLength(3)
 
     fireEvent.change(sort, { target: { value: 'desc' } })
     expect(previewRows()[0]).toHaveTextContent('CPU 高負荷: 再発')
@@ -669,7 +669,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     fireEvent.click(screen.getByRole('button', { name: '強調を解除' }))
     expect(highlightNotice()).toBeNull()
     expect(highlights()).toEqual([])
-    expect(within(screen.getByRole('list', { name: '出来事の一覧' })).queryByText('印で強調')).toBeNull()
+    expect(within(screen.getByRole('list', { name: '出来事の一覧' })).queryByText('選択中')).toBeNull()
     expect(screen.getByRole('heading', { name: '出来事の一覧' })).toHaveFocus()
   })
 
@@ -705,7 +705,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       disconnect() {}
     })
     renderTimeline()
-    const status = screen.getByRole('status', { name: '印の強調' })
+    const status = screen.getByRole('status', { name: 'マーカーの強調' })
     expect(status).toBeEmptyDOMElement()
     await answer(0, markerResponse())
     const section = screen.getByRole('region', { name: '出来事の一覧' })
@@ -718,7 +718,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     })
     fireEvent.click(overviewMarker(/^アラート 6 件/))
     expect(scroll).toHaveBeenCalledWith({ block: 'start' })
-    expect(screen.getByRole('status', { name: '印の強調' })).toBe(status)
+    expect(screen.getByRole('status', { name: 'マーカーの強調' })).toBe(status)
     expect(banner).toHaveAttribute('data-active', 'true')
     expect(status).toHaveTextContent('3 行を強調しています')
     height = 126
@@ -726,7 +726,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(section.style.getPropertyValue('--timeline-highlight-height')).toBe('126px')
 
     fireEvent.click(screen.getByRole('button', { name: '強調を解除' }))
-    expect(screen.getByRole('status', { name: '印の強調' })).toBe(status)
+    expect(screen.getByRole('status', { name: 'マーカーの強調' })).toBe(status)
     expect(status).toBeEmptyDOMElement()
     expect(banner).not.toHaveAttribute('data-active')
     expect(section.style.getPropertyValue('--timeline-highlight-height')).toBe('')
@@ -750,7 +750,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     fireEvent.click(alertMarker)
     expect(highlights()).toHaveLength(3)
     expect(highlights()).not.toContain(event.closest('li'))
-    expect(highlightNotice()).toHaveTextContent(/選んだ印（アラート・.*）の 3 行を強調しています$/)
+    expect(highlightNotice()).toHaveTextContent(/^アラート・.* の 3 行を強調しています$/)
   })
 
   it('キーボードで強調した行へ移ったあとは、Tab で戻った「次の行」もその行を起点にする', async () => {
@@ -832,7 +832,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       const middle = await rowButton(/CPU 高負荷: 継続/)
       expect(highlights()).toEqual([middle.closest('li'), first.closest('li')])
       expect(highlightNotice()).toHaveTextContent(/の 2 行を強調しています$/)
-      const banner = screen.getByRole('status', { name: '印の強調' }).parentElement!
+      const banner = screen.getByRole('status', { name: 'マーカーの強調' }).parentElement!
       vi.spyOn(banner, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 50, 200, 40))
       const scrolling = position === 'スクロール位置'
       vi.spyOn(middle.closest('li')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, scrolling ? 30 : 110, 200, 30))
@@ -846,7 +846,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       refresh()
       await answer(2, response)
       expect(highlights()).toEqual([middle.closest('li'), first.closest('li')])
-      expect(await rowButton(/CPU 高負荷: 再発/)).not.toHaveAccessibleName(/印で強調/)
+      expect(await rowButton(/CPU 高負荷: 再発/)).not.toHaveAccessibleName(/選択中/)
     },
   )
 
@@ -856,7 +856,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     const response = markerResponse()
     await answer(0, response)
     fireEvent.click(overviewMarker(/^アラート 6 件/))
-    const status = screen.getByRole('status', { name: '印の強調' })
+    const status = screen.getByRole('status', { name: 'マーカーの強調' })
     expect(highlights()).toHaveLength(3)
 
     fireEvent.click(screen.getByRole('button', { name: '更新' }))
@@ -865,7 +865,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       harness.calls[1].resolve(jsonResponse({ detail: '一時的なエラー' }, 500))
     })
     expect(screen.queryByRole('list', { name: '出来事の一覧' })).not.toBeInTheDocument()
-    expect(screen.getByRole('status', { name: '印の強調' })).toBe(status)
+    expect(screen.getByRole('status', { name: 'マーカーの強調' })).toBe(status)
     expect(status).toBeEmptyDOMElement()
     fireEvent.click(screen.getByRole('button', { name: '再読み込み' }))
     await answer(2, { ...response, items: response.items.filter(({ id }) => id !== 'alert:4') })
@@ -1775,7 +1775,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     setup()
     renderTimeline()
     const itemsHint = 'イベント・アラート・メトリクスの超過・ログを時刻順に並べます。続けて起きた同じ種類の項目は 1 行にまとめます。行を開くと詳細と操作が出ます。'
-    const itemsSection = screen.getByRole('status', { name: '印の強調' }).closest('section')
+    const itemsSection = screen.getByRole('status', { name: 'マーカーの強調' }).closest('section')
     expect(itemsSection).not.toHaveAccessibleName()
     expect(itemsSection).not.toHaveAttribute('aria-labelledby')
     expect(screen.queryByText(itemsHint)).not.toBeInTheDocument()
@@ -2443,7 +2443,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(notices.getByRole('note')).toHaveTextContent('構成変更の行は、期間の終わりに近い 1 件だけを一覧に出しています')
       const markerNotes = screen.getByRole('region', { name: '重要な出来事と構成変更' })
       expect(markerNotes).toHaveTextContent('構成変更は期間の終わりに近い 1 件だけです')
-      expect(markerNotes).not.toHaveTextContent('印もその分だけです')
+      expect(markerNotes).not.toHaveTextContent('マーカーもその分だけです')
     })
 
     it('通常枠と構成変更枠の両方が上限を超えた場合は、別々の件数で注記を出す', async () => {
@@ -2463,7 +2463,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(notes[0]).toHaveTextContent('500 件中 2 件を表示しています。期間や対象を絞ってください')
       expect(notes[1]).toHaveTextContent('構成変更の行は、起点に近い 1 件だけを一覧に出しています')
       const markerNotes = screen.getByRole('region', { name: '重要な出来事と構成変更' })
-      expect(within(markerNotes).getByText('出来事の一覧は起点の近くの 2 件だけを表示しているため、印もその分だけです')).toBeInTheDocument()
+      expect(within(markerNotes).getByText('出来事の一覧は起点の近くの 2 件だけを表示しているため、マーカーもその分だけです')).toBeInTheDocument()
       expect(within(markerNotes).getByText('構成変更は起点に近い 1 件だけです')).toBeInTheDocument()
     })
   })
@@ -2642,7 +2642,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     if (truncated) {
       expect(screen.getByRole('note')).toHaveTextContent('500 件中 3 件を表示しています。')
       expect(screen.getByRole('region', { name: '重要な出来事と構成変更' })).toHaveTextContent(
-        '出来事の一覧は起点が無いときの優先順（重大度の高い順など）で選んだ 3 件だけを表示しているため、印もその分だけです',
+        '出来事の一覧は起点が無いときの優先順（重大度の高い順など）で選んだ 3 件だけを表示しているため、マーカーもその分だけです',
       )
     }
   })

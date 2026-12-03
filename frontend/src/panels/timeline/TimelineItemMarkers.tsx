@@ -156,7 +156,7 @@ export function TimelineItemMarkers({
         )}
         {truncatedItemCount !== null && (
           <span className="timeline-item-markers__note">
-            出来事の一覧は{anchorUtc ? '起点の近くの' : '起点が無いときの優先順（重大度の高い順など）で選んだ'} {truncatedItemCount} 件だけを表示しているため、印もその分だけです
+            出来事の一覧は{anchorUtc ? '起点の近くの' : '起点が無いときの優先順（重大度の高い順など）で選んだ'} {truncatedItemCount} 件だけを表示しているため、マーカーもその分だけです
           </span>
         )}
         {truncatedConfigChangeCount !== null && (
@@ -225,7 +225,7 @@ export function TimelineItemMarkers({
           </ul>
           {preview && previewItems && (
             <div className="timeline-item-markers__detail" aria-hidden="true">
-              {/* スクロール領域を自動で Tab の停止先にするブラウザーでも、説明の読み上げは印にまとめる。 */}
+              {/* スクロール領域を自動で Tab の停止先にするブラウザーでも、説明の読み上げはマーカーにまとめる。 */}
               <div ref={detailRef} className="timeline-item-markers__detail-scroll" tabIndex={-1}>
                 <p>{preview.summary}、{preview.selection.ids.length} 行</p>
                 <ul className="timeline-item-markers__preview">

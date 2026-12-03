@@ -127,7 +127,7 @@ function ItemRow({
             </span>
           ) : null}
           {isNearest ? <span className="timeline-row__anchor-mark">◆ 起点に最も近い</span> : null}
-          {isHighlighted ? <span className="timeline-row__kind timeline-row__highlight-mark">印で強調</span> : null}
+          {isHighlighted ? <span className="timeline-row__kind timeline-row__highlight-mark">選択中</span> : null}
         </span>
         {item.entity_name ? <span className="timeline-row__entity">{item.entity_name}</span> : null}
         <span className="timeline-row__title">{titleBesideEntity(item.title, item.entity_name)}</span>

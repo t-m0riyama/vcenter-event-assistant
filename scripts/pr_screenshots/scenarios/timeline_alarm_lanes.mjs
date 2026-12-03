@@ -12,7 +12,7 @@ export async function shots(page, { base, save }) {
   await lanes.getByRole('button').nth(1).focus()
   await page.waitForTimeout(300)
   await save('lanes-focused', lanes)
-  // 重要な出来事と構成変更の印にフォーカスすると、印の下に説明が出る
+  // 重要な出来事と構成変更のマーカーにフォーカスすると、マーカーの下に説明が出る
   const markers = overview.getByRole('region', { name: '重要な出来事と構成変更' })
   await markers.getByRole('button').first().focus()
   await page.waitForTimeout(300)

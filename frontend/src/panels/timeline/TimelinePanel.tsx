@@ -519,9 +519,9 @@ export function TimelinePanel({
       </div>}
       {data && <p className="hint">イベント・アラート・メトリクスの超過・ログを時刻順に並べます。続けて起きた同じ種類の項目は 1 行にまとめます。行を開くと詳細と操作が出ます。</p>}
       <div className="timeline-items__highlight" data-active={highlightVisible || undefined} ref={highlightBanner}>
-        <p role="status" aria-label="印の強調">
+        <p role="status" aria-label="マーカーの強調">
           {matchingHighlight && highlightVisible && (
-            <>選んだ印（{matchingHighlight.kindLabel}・{matchingHighlight.rangeLabel}）の {highlightedItems.length} 行を強調しています
+            <>{matchingHighlight.kindLabel}・{matchingHighlight.rangeLabel} の {highlightedItems.length} 行を強調しています
               {highlightedCount !== highlightedItems.length && `（出来事 ${highlightedCount} 件）`}</>
           )}
         </p>
