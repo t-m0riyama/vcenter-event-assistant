@@ -164,9 +164,10 @@ export function useTimelineSnapshots(params: {
     [applyConditions, applyViewRequest, showSavedResult, getIntent, onError],
   )
 
-  const save = useCallback(async () => {
+  /** 保存できたら true を返す。 */
+  const save = useCallback(async (): Promise<boolean> => {
     const note = operatorNote.trim()
-    if (note === '' || !loadedRange || !loadedRequest) return
+    if (note === '' || !loadedRange || !loadedRequest) return false
     onError(null)
     setSaving(true)
     try {
@@ -200,8 +201,10 @@ export function useTimelineSnapshots(params: {
       incidentTimelineManualSnapshotCreateResponseSchema.parse(raw)
       await fetchItems()
       setOperatorNote('')
+      return true
     } catch (e) {
       onError(e instanceof ApiError && e.status === 413 ? SNAPSHOT_TOO_LARGE_MESSAGE : toErrorMessage(e))
+      return false
     } finally {
       setSaving(false)
     }

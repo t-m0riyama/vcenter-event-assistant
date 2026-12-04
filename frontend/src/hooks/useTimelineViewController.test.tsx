@@ -679,6 +679,184 @@ describe('useTimelineViewController', () => {
     expect(result.current.rangeInputError).toBeNull()
   })
 
+  describe('入口（entry と entryNonce）', () => {
+    const ANCHOR = '2026-03-22T00:15:00.000Z'
+    const RANGE = { from: '2026-03-22T00:00:00.000Z', to: '2026-03-22T00:30:00.000Z' }
+    const navigateTo = (hash: string) => act(() => {
+      window.history.replaceState(null, '', `/${hash}`)
+      window.dispatchEvent(new HashChangeEvent('hashchange'))
+    })
+    const anchoredHash = (anchor: string) => buildTimelineHash({
+      ...result().conditions, range: { mode: 'fixed', ...RANGE }, anchor,
+    })
+    let current: { current: ReturnType<typeof useTimelineViewController> }
+    const result = () => current.current
+    const open = () => {
+      current = renderHook(() => useTimelineViewController(onError), { wrapper }).result
+    }
+
+    it('起点の無い URL は直接開く、起点のある URL は起点付きとして入口を決める', async () => {
+      open()
+      await answer(0)
+      expect(result().entry).toBe('direct')
+      window.history.replaceState(null, '', `/#/timeline?from=${RANGE.from}&to=${RANGE.to}&anchor=${ANCHOR}`)
+      open()
+      await answer(1)
+      expect(result().entry).toBe('anchor')
+    })
+
+    it('URL の取り込みで条件が変わると増え、別の起点付きの URL でも増える。同じ条件の URL では増えない', async () => {
+      open()
+      await answer(0)
+      const first = result().entryNonce
+      navigateTo(anchoredHash(ANCHOR))
+      await answer(1)
+      expect(result().entry).toBe('anchor')
+      expect(result().entryNonce).toBe(first + 1)
+      navigateTo(anchoredHash('2026-03-22T00:20:00.000Z'))
+      await answer(2)
+      expect(result().entry).toBe('anchor')
+      expect(result().entryNonce).toBe(first + 2)
+      // 同じ条件への移動（書き方だけが違う URL）では作り直さない。
+      navigateTo(`${anchoredHash('2026-03-22T00:20:00.000Z')}&`)
+      expect(result().entryNonce).toBe(first + 2)
+      expect(harness.calls).toHaveLength(3)
+    })
+
+    it('条件の欄や行の操作で条件を変えても、入口も回数も変えない', async () => {
+      window.history.replaceState(null, '', `/#/timeline?from=${RANGE.from}&to=${RANGE.to}&anchor=${ANCHOR}`)
+      open()
+      await answer(0)
+      const first = result().entryNonce
+      act(() => result().setAnchor(null))
+      await answer(1)
+      act(() => result().selectRollingPreset(6 * 3_600_000))
+      await answer(2)
+      act(() => result().filterByEntity('vm-a', VC_A, 'vm-10'))
+      await answer(3)
+      act(() => result().zoomTo(RANGE))
+      await answer(4)
+      act(() => result().refresh())
+      await answer(5)
+      expect(result().entry).toBe('anchor')
+      expect(result().entryNonce).toBe(first)
+    })
+
+    it('保存結果を表示すると増え、起点付きの保存結果から再集計で外れると入口だけ起点付きに変わる', async () => {
+      open()
+      await answer(0)
+      const first = result().entryNonce
+      act(() => result().showSavedResult(
+        { snapshotId: 'snap-1', note: 'メモ', savedAt: RANGE.to, result: emptyViewResponse() },
+        { ...RANGE, anchor: ANCHOR },
+      ))
+      expect(result().entryNonce).toBe(first + 1)
+      // F1b では保存結果の入口を「直接開く」と同じに扱う。
+      expect(result().entry).toBe('direct')
+      act(() => result().reaggregate())
+      await answer(1)
+      expect(result().entry).toBe('anchor')
+      expect(result().entryNonce).toBe(first + 1)
+    })
+
+    it('保存結果から外れたときは、要求した条件の鍵が無い状態から新しい鍵へ 1 度だけ替わる（開く前の鍵を返さない）', async () => {
+      const keys: (string | null)[] = []
+      const { result: hook } = renderHook(() => {
+        const controller = useTimelineViewController(onError)
+        if (keys.at(-1) !== controller.requestedConditionsKey) keys.push(controller.requestedConditionsKey)
+        return controller
+      }, { wrapper })
+      await answer(0)
+      const before = hook.current.requestedConditionsKey
+      expect(before).not.toBeNull()
+      act(() => hook.current.showSavedResult(
+        { snapshotId: 'snap-1', note: 'メモ', savedAt: RANGE.to, result: emptyViewResponse() },
+        RANGE,
+      ))
+      const shown = keys.length
+      act(() => hook.current.reaggregate())
+      await answer(1)
+      const after = hook.current.requestedConditionsKey
+      expect(after).not.toBeNull()
+      expect(after).not.toBe(before)
+      expect(keys.slice(shown - 1)).toEqual([null, after])
+    })
+
+    it('保存結果の表示中に条件を変えて外れたときも、回数は増やさず、変えた後の起点で入口を決める', async () => {
+      open()
+      await answer(0)
+      act(() => result().showSavedResult(
+        { snapshotId: 'snap-1', note: 'メモ', savedAt: RANGE.to, result: emptyViewResponse() },
+        RANGE,
+      ))
+      const shown = result().entryNonce
+      act(() => result().setAnchor(ANCHOR))
+      await answer(1)
+      expect(result().savedView).toBeNull()
+      expect(result().entry).toBe('anchor')
+      expect(result().entryNonce).toBe(shown)
+    })
+
+    it('スナップショットの条件で再集計すると増える', async () => {
+      open()
+      await answer(0)
+      const first = result().entryNonce
+      act(() => result().applySnapshotConditions(RANGE, VC_A))
+      await answer(1)
+      expect(result().entryNonce).toBe(first + 1)
+      expect(result().entry).toBe('direct')
+      act(() => result().applyViewRequest({ ...RANGE, anchor: ANCHOR }))
+      await answer(2)
+      expect(result().entryNonce).toBe(first + 2)
+      // 起点を含む保存結果の条件でも、F1b では保存結果の入口を「直接開く」と同じに扱う（段 3 から始めない）。
+      expect(result().entry).toBe('direct')
+      // 1023px 以下で一覧を先に置く判定は、段の入口とは別に起点の有無で持つ（main と同じ）。
+      expect(result().entryHasAnchor).toBe(true)
+    })
+
+    it('起点の有無（一覧を先に置く判定）は、保存結果の表示・再集計・保存結果から外れたときに main と同じく変わる', async () => {
+      window.history.replaceState(null, '', `/#/timeline?from=${RANGE.from}&to=${RANGE.to}&anchor=${ANCHOR}`)
+      open()
+      await answer(0)
+      expect(result().entryHasAnchor).toBe(true)
+      act(() => result().showSavedResult(
+        { snapshotId: 'snap-1', note: 'メモ', savedAt: RANGE.to, result: emptyViewResponse() },
+        RANGE,
+      ))
+      expect(result().entryHasAnchor).toBe(false)
+      // 保存結果から外れても、起点の有無は決め直さない。
+      act(() => result().setAnchor(ANCHOR))
+      await answer(1)
+      expect(result().entry).toBe('anchor')
+      expect(result().entryHasAnchor).toBe(false)
+      act(() => result().applySnapshotConditions(RANGE, VC_A))
+      await answer(2)
+      expect(result().entryHasAnchor).toBe(false)
+    })
+
+    it('拡大は、条件が変わって読み直すときだけ true を返す', async () => {
+      open()
+      await answer(0)
+      let changed = false
+      act(() => { changed = result().zoomTo(RANGE) })
+      expect(changed).toBe(true)
+      await answer(1)
+      act(() => { changed = result().zoomTo(RANGE) })
+      expect(changed).toBe(false)
+      expect(harness.calls).toHaveLength(2)
+    })
+
+    it('今の条件の結果が出たか（URL の問題を含む）を返す', async () => {
+      open()
+      expect(result().resultSettled).toBe(false)
+      await answer(0)
+      await waitFor(() => expect(result().resultSettled).toBe(true))
+      navigateTo('#/timeline?from=nope')
+      await waitFor(() => expect(result().urlIssue).not.toBeNull())
+      expect(result().resultSettled).toBe(true)
+    })
+  })
+
   it('期間を広げる: 直近は 1 → 6 → 24 時間と進み、24 時間を超えるときだけ固定の期間になる', async () => {
     const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
     await answer(0)

@@ -30,6 +30,7 @@ import {
   type ResolvedRange,
   type TimelineSortOrder,
 } from '../panels/timeline/timelineModel'
+import type { TimelineEntry } from '../panels/timeline/investigationSteps'
 import { parseAppHash } from '../routing/appHashRouting'
 import {
   buildTimelineHash,
@@ -128,7 +129,19 @@ export function useTimelineViewController(
   const [conditions, setConditionsRaw] = useState<TimelineConditions>(
     () => initial?.conditions ?? DEFAULT_TIMELINE_CONDITIONS,
   )
+  /** 入口で起点が付いていたか。1023px 以下で一覧を件数の推移より前に置くかを決める（段の入口とは別に持つ）。 */
   const [entryHasAnchor, setEntryHasAnchor] = useState(() => conditions.anchor !== null)
+  /**
+   * 段の入口（{@link TimelineEntry}）が「起点付き」か。保存結果の表示中を除いてこれで決める。
+   * F1b では保存結果の入口（保存結果の表示・スナップショットの条件で再集計）を「直接開く」と同じに扱う。
+   */
+  const [entryAnchor, setEntryAnchor] = useState(() => conditions.anchor !== null)
+  /** 入口を決め直した回数。最初に開いたとき・URL の取り込み・保存結果・スナップショットの条件で増やす。 */
+  const [entryNonce, setEntryNonce] = useState(1)
+  const enterWith = useCallback((anchor: string | null) => {
+    setEntryAnchor(anchor !== null)
+    setEntryNonce((n) => n + 1)
+  }, [])
   /** URL の条件が読めなかった理由。あるあいだは読み込まず、URL も書き換えない（条件を変えると消える）。 */
   const [urlIssue, setUrlIssue] = useState<string | null>(() => initial?.issue ?? null)
   const [entityDraft, setEntityDraft] = useState({ value: conditions.entity, edited: false })
@@ -162,7 +175,8 @@ export function useTimelineViewController(
   snapshotNoticeRef.current = notice
   const [settledLoad, setSettledLoad] = useState<{
     key: string
-    outcome: 'ready' | 'unprocessable' | 'failed'
+    /** `invalid` は要求を送らなかった（期間・URL の誤り）。 */
+    outcome: 'ready' | 'unprocessable' | 'failed' | 'invalid'
   } | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<TimelineLoadError | null>(null)
@@ -177,7 +191,9 @@ export function useTimelineViewController(
     intentRef.current += 1
     setUrlIssue(null)
     setNotice(null)
-    // 保存済みの結果の表示中に条件を変えたら、通常の表示（現在のデータ）に戻る
+    // 保存済みの結果の表示中に条件を変えたら、通常の表示（現在のデータ）に戻る。
+    // 入口は変えた後の起点で決め直すが、回数は増やさない（段の状態を保つ）。
+    if (savedViewActiveRef.current) setEntryAnchor(next(conditionsRef.current).anchor !== null)
     setSavedView(null)
     setConditionsRaw(next)
   }, [])
@@ -321,6 +337,7 @@ export function useTimelineViewController(
     if (sameConditions && !savedViewActiveRef.current && !snapshotNoticeRef.current) {
       return false
     }
+    enterWith(incoming.conditions.anchor)
     intentRef.current += 1
     setSavedView(null)
     setNotice(null)
@@ -330,7 +347,7 @@ export function useTimelineViewController(
     setRangeHistory([])
     setRangeInputError(null)
     return true
-  }, [writeHash])
+  }, [writeHash, enterWith])
 
   useEffect(() => {
     const onHashChange = (event: HashChangeEvent) => {
@@ -417,6 +434,7 @@ export function useTimelineViewController(
     setConfigDiffQuery(invalid ? null : configDiffQueryFor(current, range))
     if (invalid) {
       desiredRef.current = { id: ++jobCounterRef.current, loadKey, conditionsKey, body: null, period, abort }
+      setSettledLoad({ key: loadKey, outcome: 'invalid' })
       setData(null)
       setLoadedRange(null)
       setLoaded(null)
@@ -466,10 +484,14 @@ export function useTimelineViewController(
   )
 
   /** 件数の推移グラフから期間を絞る。絞る前の期間を覚えて、{@link undoZoom} で戻せる。 */
+  /** 件数の推移で選んだ範囲へ拡大する。条件が変わる（読み直す）ときは true を返す。 */
   const zoomTo = useCallback((range: ResolvedRange) => {
+    const current = conditionsRef.current.range
+    const changed = savedViewActiveRef.current || current.mode !== 'fixed' || current.from !== range.from || current.to !== range.to
     setRangeInputError(null)
     setRangeHistory((h) => [...h, conditionsRef.current.range])
     setConditions((c) => ({ ...c, range: { mode: 'fixed', from: range.from, to: range.to } }))
+    return changed
   }, [setConditions])
 
   const undoZoom = useCallback(() => {
@@ -580,7 +602,6 @@ export function useTimelineViewController(
       setEntityDraft({ value: '', edited: false })
       setRangeHistory([])
       setRangeInputError(null)
-      setEntryHasAnchor(false)
       setConditions((c) => ({
         ...c,
         range: { mode: 'fixed', from: range.from, to: range.to },
@@ -589,10 +610,12 @@ export function useTimelineViewController(
         entityMoid: null,
         anchor: null,
       }))
+      setEntryHasAnchor(false)
       setNotice(SNAPSHOT_REAGGREGATED_NOTICE)
       setReloadNonce((n) => n + 1)
+      enterWith(null)
     },
-    [setConditions],
+    [setConditions, enterWith],
   )
 
   /**
@@ -616,6 +639,7 @@ export function useTimelineViewController(
       setRangeInputError(null)
       setUrlIssue(null)
       setEntryHasAnchor(conditions.anchor !== null)
+      enterWith(conditions.anchor)
       setConditionsRaw(conditions)
       if (conditions.range.mode !== 'fixed') return
       const range = { from: conditions.range.from, to: conditions.range.to }
@@ -624,10 +648,13 @@ export function useTimelineViewController(
       setResolvedPeriod({ selection: conditions.range, endpoints: range, resolvedAtMs: Date.now() })
       setConfigDiffQuery(configDiffQueryFor(conditions, range))
       setRangeDraft(null)
+      // 保存結果から外れたとき、開く前の条件の鍵を一度だけ返さないよう、要求した条件の鍵も捨てる
+      // （外れたあとは、鍵が無い状態から次に読む条件の鍵へ 1 度だけ替わる）。
+      setRequestedConditionsKey(null)
       setSavedView({ ...saved, range })
       setLoading(false)
     },
-    [],
+    [enterWith],
   )
 
   /** 保存時の `view_request` の条件へ戻して、現在のデータで集計し直す（保存済みの結果の表示ではないとき）。 */
@@ -641,26 +668,33 @@ export function useTimelineViewController(
       setConditions(() => conditions)
       setNotice(options.notice ?? SNAPSHOT_REAGGREGATED_NOTICE)
       setReloadNonce((n) => n + 1)
+      // 保存結果の入口は、F1b では「直接開く」と同じに扱う（起点が付いていても段 2 から始める）。
+      enterWith(null)
     },
-    [setConditions],
+    [setConditions, enterWith],
   )
 
   /** 保存済みの結果の表示をやめ、同じ条件で現在のデータを読み直す。 */
   const reaggregate = useCallback(() => {
     intentRef.current += 1
     lastKeyRef.current = null
+    // 保存結果から外れたときは、起点で入口を決め直すが、回数は増やさない（段の状態を保つ）。
+    setEntryAnchor(conditionsRef.current.anchor !== null)
     setSavedView(null)
     setNotice(null)
     setReloadNonce((n) => n + 1)
   }, [])
 
   const showingSaved = savedView !== null
+  const entry: TimelineEntry = !showingSaved && entryAnchor ? 'anchor' : 'direct'
 
   /** 現在の「利用者の意図」の通し番号。取得の前後で変わっていたら、取得した内容は使わない。 */
   const getIntent = useCallback(() => intentRef.current, [])
 
   return {
     notice,
+    entry,
+    entryNonce,
     entryHasAnchor,
     getIntent,
     savedView,
@@ -708,7 +742,10 @@ export function useTimelineViewController(
     requestedConditionsKey: savedView ? null : requestedConditionsKey,
     loading: showingSaved ? false : loading,
     // 現在の条件に対する応答だけを影響範囲の時点の決定に使う。
-    impactTimelineState: showingSaved ? 'ready' : !loading && settledLoad?.key === loadKey ? settledLoad.outcome : 'pending',
+    impactTimelineState: showingSaved ? 'ready'
+      : !loading && settledLoad?.key === loadKey && settledLoad.outcome !== 'invalid' ? settledLoad.outcome : 'pending',
+    // 今の条件に対する結果（成功・失敗・期間や URL の誤り）が出たか。段の始まりを決めるのに使う。
+    resultSettled: showingSaved || (!loading && settledLoad?.key === loadKey),
     error: showingSaved ? null : error,
     sortOrder,
     setSortOrder,

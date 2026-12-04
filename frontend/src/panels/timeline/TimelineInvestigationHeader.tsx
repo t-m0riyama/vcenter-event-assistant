@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState, type Ref } from 'react'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import type { useTimelineViewController } from '../../hooks/useTimelineViewController'
 import { TimelineConditionSummary } from './TimelineConditionBar'
+import type { InvestigationStep, InvestigationStepState } from './investigationSteps'
 
 const STEPS = [
   { number: 1, name: '範囲を決める', heading: 'conditions', destinations: [] },
@@ -21,18 +22,46 @@ const STEPS = [
 ] as const
 
 type Step = typeof STEPS[number]
-export type InvestigationStep = Step['number']
+export type { InvestigationStep }
 export type InvestigationDestination = Step['heading'] | Step['destinations'][number]['id']
 
 export type TimelineResultNotice = { label: string; message: string }
 
 type Controller = ReturnType<typeof useTimelineViewController>
 
+/** 調査の見出しの 3 行目（次にすること）。 */
+export type InvestigationNextView = {
+  text: string
+  /** 読み上げる文。段を移ったときと、読み込みが終わって少し落ち着いたときだけ替わる。 */
+  announcement: string
+  action: { label: string; onClick: () => void } | null
+  /** `shortLabel` は狭い幅で見せる短い表記。読み上げと title には `label` の全文を使う。 */
+  forward: { label: string; shortLabel: string; onClick: () => void } | null
+  returnToRow: { label: string; shortLabel: string; onClick: () => void } | null
+}
+
+function NextButton({ label, shortLabel, onClick }: { label: string; shortLabel: string; onClick: () => void }) {
+  return (
+    <button type="button" className="btn btn--gray" aria-label={label} title={label} onClick={onClick}>
+      <span className="timeline-investigation-header__label-full" aria-hidden="true">{label}</span>
+      <span className="timeline-investigation-header__label-short" aria-hidden="true">{shortLabel}</span>
+    </button>
+  )
+}
+
+const STATE_TEXT: Record<InvestigationStepState, string> = { done: '済み', stale: '要確認', none: '' }
+const STATE_SYMBOL: Record<InvestigationStepState, string | null> = { done: '✓', stale: '!', none: null }
+
 type Props = {
   c: Controller
   active: boolean
   currentStep: InvestigationStep
+  stepStates: Record<InvestigationStep, InvestigationStepState>
+  /** 次にすることが指す段。済んでいなければ「（次はここ）」を付ける。 */
+  nextStep: InvestigationStep
+  next: InvestigationNextView
   hasDataAnchor: boolean
+  onSelectStep: (step: InvestigationStep) => void
   onNavigate: (step: InvestigationStep, destination: InvestigationDestination) => void
   onRefresh: () => void
   onReaggregate: () => void
@@ -106,7 +135,7 @@ function TimelineResultNotices({ notices }: { notices: readonly TimelineResultNo
 }
 
 export function TimelineInvestigationHeader({
-  c, active, currentStep, hasDataAnchor, onNavigate, onRefresh, onReaggregate,
+  c, active, currentStep, stepStates, nextStep, next, hasDataAnchor, onSelectStep, onNavigate, onRefresh, onReaggregate,
   statusText, resultNotices, retryLaterReason, statusRef, snapshotBannerRef, ref,
 }: Props) {
   const menuRef = useRef<HTMLDetailsElement>(null)
@@ -160,20 +189,31 @@ export function TimelineInvestigationHeader({
       </div>
       <div className="timeline-investigation-header__navigation">
         <ol className="timeline-investigation-header__steps" role="list" aria-label="調査の手順">
-          {STEPS.map((step) => (
-            <li key={step.number}>
+          {STEPS.map((step) => {
+            const state = stepStates[step.number]
+            const isNext = nextStep === step.number && state !== 'done'
+            const stateText = STATE_TEXT[state] || (isNext ? '次はここ' : '')
+            return (
+            <li key={step.number} data-state={state} data-next={isNext || undefined}>
               <button type="button" className="btn timeline-investigation-header__step"
                 aria-current={currentStep === step.number ? 'step' : undefined}
-                onClick={() => onNavigate(step.number, step.heading)}
+                onClick={() => onSelectStep(step.number)}
               >
-                <span className="timeline-investigation-header__step-number">{step.number}</span>
-                <span className="timeline-investigation-header__step-name">{step.name}</span>
+                <span className="timeline-investigation-header__step-number" aria-hidden="true">
+                  {STATE_SYMBOL[state] ?? step.number}
+                </span>
+                <span className="timeline-investigation-header__step-name">
+                  <span className="visually-hidden">{step.number} </span>{step.name}
+                </span>
+                {/* 状態が無いときも空の欄を置き、狭い幅で状態が替わっても高さを変えない。 */}
+                <span className="timeline-investigation-header__step-state">{stateText && `（${stateText}）`}</span>
               </button>
               {step.destinations.length > 0 && (
                 <div className="timeline-investigation-header__destinations">{destinationButtons(step)}</div>
               )}
             </li>
-          ))}
+            )
+          })}
         </ol>
         <details ref={menuRef} className="timeline-investigation-header__menu"
           onToggle={(event) => setMenuOpen(event.currentTarget.open)}
@@ -199,6 +239,25 @@ export function TimelineInvestigationHeader({
             </div>
           )}
         </details>
+      </div>
+      <div className="timeline-investigation-header__next" role="group" aria-label="次にすること">
+        <span className="timeline-investigation-header__next-label" aria-hidden="true">次にすること</span>
+        {/* 見える文は 1 行で省略する（全文は title で見られる）。読み上げは下の aria-live の 1 つだけにまとめる。 */}
+        <p className="timeline-investigation-header__next-text" title={next.text}>{next.text}</p>
+        <p className="visually-hidden" aria-live="polite">{next.announcement}</p>
+        {(next.action || next.forward || next.returnToRow) && (
+          <span className="timeline-investigation-header__next-buttons">
+            {next.action && (
+              <button type="button" className="btn btn--filled" onClick={next.action.onClick}>{next.action.label}</button>
+            )}
+            {next.forward && (
+              <NextButton {...next.forward} />
+            )}
+            {next.returnToRow && (
+              <NextButton {...next.returnToRow} />
+            )}
+          </span>
+        )}
       </div>
       <section className="timeline-investigation-header__notices" tabIndex={0} aria-label="調査の状態の知らせ">
         <div className="timeline-investigation-header__status">

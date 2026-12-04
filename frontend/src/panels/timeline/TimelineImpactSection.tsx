@@ -102,8 +102,13 @@ type ImpactTargetProps = {
 type ReadyPeriod = ImpactPeriod & Pick<ImpactTargetProps, 'vcenterId' | 'entityMoid'>
 
 export function TimelineImpactSection({
-  period, timelineFailed = false, vcenterId, entityMoid, timeZone, onFilterEntity,
-}: ImpactTargetProps & { period: ImpactPeriod | null; timelineFailed?: boolean }) {
+  period, timelineFailed = false, vcenterId, entityMoid, timeZone, onFilterEntity, onChangeTime,
+}: ImpactTargetProps & {
+  period: ImpactPeriod | null
+  timelineFailed?: boolean
+  /** 利用者が時点を替えたとき。 */
+  onChangeTime?: () => void
+}) {
   const [lastReady, setLastReady] = useState<ReadyPeriod | null>(null)
   const [selection, setSelection] = useState<ImpactTime>('default')
   const headingId = useId()
@@ -128,7 +133,10 @@ export function TimelineImpactSection({
             aria-label="影響範囲の時点"
             disabled={!period}
             value={selection}
-            onChange={(e) => setSelection(e.target.value as ImpactTime)}
+            onChange={(e) => {
+              setSelection(e.target.value as ImpactTime)
+              onChangeTime?.()
+            }}
           >
             <option value="default">既定（起点・最初の兆候）</option>
             <option value="start">期間の始まり</option>

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { keepTimelineHeadingVisible, measureTimelineColumn, restoreTimelineColumn, scrollTimelineTarget } from './timelineScroll'
+import { createTimelineColumnTracker, isTimelineTargetInView, keepTimelineHeadingVisible, measureTimelineColumn, restoreTimelineColumn, scrollTimelineTarget } from './timelineScroll'
 
 function workbenchColumn({ scrollHeight = 1800, stickyHeight = 48, targetTop = 500 }: {
   scrollHeight?: number
@@ -235,6 +235,290 @@ describe('restoreTimelineColumn', () => {
       expect(measureTimelineColumn(null, header)).toBeNull()
     } finally {
       heading.remove()
+    }
+  })
+})
+
+describe('isTimelineTargetInView', () => {
+  const header = () => {
+    const element = document.createElement('section')
+    vi.spyOn(element, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1280, 90))
+    return element
+  }
+
+  it.each([
+    ['列の見える範囲（帯の下）', 400, true],
+    ['列の上端に固定した強調の帯の裏', 120, false],
+    ['列の下端より下', 720, false],
+  ])('2 列の作業台では、列の見える範囲で判定する（%s）', (_name, top, inView) => {
+    // 列は 102〜702、帯は 104〜152。
+    const { column, target } = workbenchColumn({ targetTop: top })
+    document.body.append(column)
+    try {
+      expect(isTimelineTargetInView(target, header())).toBe(inView)
+    } finally {
+      column.remove()
+    }
+  })
+
+  it('列の外では、固定の見出しの下で画面に入っているかで判定し、描かれていなければ見えていない', () => {
+    const target = document.createElement('button')
+    document.body.append(target)
+    const rect = vi.spyOn(target, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 60, 300, 20))
+    try {
+      // 中央（70）が見出しの下端（90）より上なので、見出しの裏に隠れている。
+      expect(isTimelineTargetInView(target, header())).toBe(false)
+      rect.mockReturnValue(new DOMRect(0, 300, 300, 20))
+      expect(isTimelineTargetInView(target, header())).toBe(true)
+      rect.mockReturnValue(new DOMRect(0, 0, 0, 0))
+      expect(isTimelineTargetInView(target, header())).toBe(false)
+      expect(isTimelineTargetInView(null, header())).toBe(false)
+    } finally {
+      target.remove()
+    }
+  })
+})
+
+describe('createTimelineColumnTracker', () => {
+  /**
+   * 固定の見出し（ページの上端に固定）と、その下の作業台の列だけのページ。
+   * 列のページ上の位置（columnTop）と見出しの高さ（headerHeight）を書き換えて、描き直しを真似る。
+   */
+  function trackedPage() {
+    const page = { scrollY: 800, headerHeight: 300, columnTop: 1102, loading: false }
+    const header = document.createElement('section')
+    const column = document.createElement('section')
+    column.className = 'timeline-workbench__column'
+    // 段の見出しは列の中で上へ送られていて見えない（見出しの高さの変化で見出しには合わせない）。
+    const heading = document.createElement('h3')
+    column.append(heading)
+    document.body.append(header, column)
+    vi.spyOn(header, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 0, 1280, page.headerHeight))
+    vi.spyOn(column, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, page.columnTop - page.scrollY, 450, 488))
+    vi.spyOn(heading, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, page.columnTop - page.scrollY - 1000, 450, 24))
+    vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => page.scrollY)
+    vi.spyOn(window, 'scrollBy').mockImplementation(((_x: number, y: number) => {
+      page.scrollY += y
+    }) as typeof window.scrollBy)
+    const tracker = createTimelineColumnTracker({ header, getHeading: () => heading, isLoading: () => page.loading })
+    tracker.syncHeader()
+    tracker.remember()
+    const gap = () => page.columnTop - page.scrollY - page.headerHeight
+    /** 見出しが 70px 縮み、見出しに接していた列が 29px 下へ離れる（ページの位置は変わらない）。 */
+    const shrinkHeader = () => {
+      page.headerHeight -= 70
+      page.columnTop -= 41
+    }
+    /** ページを動かし、scroll の通知を届ける。 */
+    const scrollPage = (amount: number) => {
+      page.scrollY += amount
+      tracker.pageScrolled()
+    }
+    const cleanup = () => {
+      header.remove()
+      column.remove()
+      vi.restoreAllMocks()
+    }
+    return { page, tracker, gap, scrollPage, shrinkHeader, cleanup }
+  }
+
+  it('読み直しを待つ間に見出しが縮んで列が離れたあと、結果の前に scroll が来ても、結果で列を見出しの下へ戻す', () => {
+    const { page, tracker, gap, scrollPage, shrinkHeader, cleanup } = trackedPage()
+    try {
+      expect(gap()).toBe(2)
+      page.loading = true
+      // エラーが消えて見出しが 70px 縮み、列は 29px 押し下げられて離れる。
+      shrinkHeader()
+      tracker.syncHeader()
+      expect(gap()).toBe(31)
+      scrollPage(1)
+      // 結果が届き、列の上の欄が戻って列が 300px 押し下げられる。
+      page.columnTop += 300
+      tracker.restoreAfterResult(true)
+      page.loading = false
+      tracker.finishLoading()
+      expect(gap()).toBeGreaterThanOrEqual(-2)
+      expect(gap()).toBeLessThanOrEqual(4)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('見出しの縮みと同じ描画で scroll の通知が先に届いても、見出しの変化を先に扱う', () => {
+    const { page, tracker, gap, shrinkHeader, cleanup } = trackedPage()
+    try {
+      page.loading = true
+      shrinkHeader()
+      // ResizeObserver より先に scroll の通知が届く。
+      tracker.pageScrolled()
+      tracker.syncHeader()
+      page.columnTop += 300
+      tracker.restoreAfterResult(true)
+      expect(gap()).toBeGreaterThanOrEqual(-2)
+      expect(gap()).toBeLessThanOrEqual(4)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('読み込み中でないときに見出しが縮み、利用者が列を付け直したあと見出しが伸びたら、見出しの裏に入った列を戻す', () => {
+    const { page, tracker, gap, scrollPage, shrinkHeader, cleanup } = trackedPage()
+    try {
+      // 注記を閉じて見出しが 70px 縮み、列は離れる。
+      shrinkHeader()
+      tracker.syncHeader()
+      expect(gap()).toBe(31)
+      // 利用者が手でページを送り、列を見出しに付け直す。
+      scrollPage(29)
+      expect(gap()).toBe(2)
+      // 注記を開き直すと見出しが 70px 伸びる。列は見出しの裏に入るので、入った分だけ戻す。
+      page.headerHeight = 300
+      tracker.syncHeader()
+      expect(gap()).toBe(2)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('追跡中に見出しが縮んでから伸びて戻しがページを動かしても、追跡の基準をずらして次の結果で戻す', () => {
+    const { page, tracker, gap, shrinkHeader, cleanup } = trackedPage()
+    try {
+      page.loading = true
+      shrinkHeader()
+      tracker.syncHeader()
+      expect(gap()).toBe(31)
+      // 見出しが 80px 伸びる（縮んだ 70px より 10px 多い）。列は見出しの裏に入り、戻しがページを 51px 戻す。
+      page.headerHeight = 310
+      tracker.syncHeader()
+      expect(gap()).toBe(2)
+      // 戻しの scroll の通知が届く前に、見出しがまた 10px 縮んで列が離れる。
+      page.headerHeight = 300
+      tracker.syncHeader()
+      expect(gap()).toBe(12)
+      tracker.pageScrolled()
+      // 結果が届き、列が 300px 押し下げられる。
+      page.columnTop += 300
+      tracker.restoreAfterResult(true)
+      expect(gap()).toBeGreaterThanOrEqual(-2)
+      expect(gap()).toBeLessThanOrEqual(4)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('読み直しが失敗して結果が替わらなくても、読み込みが終わったら追跡をやめて実測に戻す', () => {
+    const { page, tracker, gap, scrollPage, shrinkHeader, cleanup } = trackedPage()
+    try {
+      page.loading = true
+      shrinkHeader()
+      tracker.syncHeader()
+      scrollPage(1)
+      page.loading = false
+      tracker.finishLoading()
+      expect(tracker.anchor?.gap).toBe(gap())
+      expect(gap()).toBe(30)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('読み込み中でないときに見出しが縮んだら、追跡せず、scroll の通知を待たずに実測を覚える', () => {
+    const { tracker, gap, shrinkHeader, cleanup } = trackedPage()
+    try {
+      // 注記を閉じて見出しが縮む。
+      shrinkHeader()
+      tracker.syncHeader()
+      expect(tracker.anchor?.gap).toBe(gap())
+      expect(gap()).toBe(31)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('追跡中に利用者が列を見出しに付け直したら、追跡をやめて実測に戻す', () => {
+    const { page, tracker, gap, scrollPage, shrinkHeader, cleanup } = trackedPage()
+    try {
+      page.loading = true
+      shrinkHeader()
+      tracker.syncHeader()
+      scrollPage(29)
+      expect(tracker.anchor?.gap).toBe(2)
+      // 見出しが伸びて列が見出しの裏に入ったら、入った分だけ戻す。
+      page.headerHeight = 300
+      tracker.syncHeader()
+      expect(gap()).toBe(2)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('もともと列が見出しから離れていたら、読み込み中に見出しが縮んでも追跡しない', () => {
+    const { page, tracker, gap, scrollPage, shrinkHeader, cleanup } = trackedPage()
+    try {
+      // 利用者がページを戻して列を 50px 離しておく。
+      scrollPage(-48)
+      expect(gap()).toBe(50)
+      page.loading = true
+      shrinkHeader()
+      tracker.syncHeader()
+      scrollPage(1)
+      expect(tracker.anchor?.gap).toBe(gap())
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('再読み込みがまた失敗し、読み込みの終わりと同じ描画で見出しが伸びても、見出しの裏に入った列を戻す', () => {
+    const { page, tracker, gap, scrollPage, shrinkHeader, cleanup } = trackedPage()
+    try {
+      page.loading = true
+      shrinkHeader()
+      tracker.syncHeader()
+      scrollPage(1)
+      // 失敗して data は null のまま、エラーの注記が戻って見出しが 70px 伸びる（列は動かない）。
+      page.headerHeight = 300
+      expect(gap()).toBe(-40)
+      page.loading = false
+      // 描画後の処理（finishLoading）が ResizeObserver（syncHeader）より先に走る。
+      tracker.finishLoading()
+      tracker.syncHeader()
+      expect(gap()).toBeGreaterThanOrEqual(-2)
+      expect(gap()).toBeLessThanOrEqual(4)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('段に移った直後に覚え直すときも、まだ扱っていない見出しの変化を先に扱う', () => {
+    const { page, tracker, gap, scrollPage, shrinkHeader, cleanup } = trackedPage()
+    try {
+      page.loading = true
+      shrinkHeader()
+      tracker.syncHeader()
+      scrollPage(1)
+      page.headerHeight = 300
+      tracker.remember()
+      tracker.syncHeader()
+      expect(gap()).toBeGreaterThanOrEqual(-2)
+      expect(gap()).toBeLessThanOrEqual(4)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('利用者がページを大きく動かしたら、結果が替わっても戻さない', () => {
+    const { page, tracker, scrollPage, shrinkHeader, cleanup } = trackedPage()
+    try {
+      page.loading = true
+      shrinkHeader()
+      tracker.syncHeader()
+      scrollPage(100)
+      const offset = page.scrollY
+      page.columnTop += 300
+      tracker.restoreAfterResult(true)
+      expect(page.scrollY).toBe(offset)
+    } finally {
+      cleanup()
     }
   })
 })

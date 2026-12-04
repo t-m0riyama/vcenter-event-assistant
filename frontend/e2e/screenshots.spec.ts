@@ -336,7 +336,8 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
   const header = page.getByRole('region', { name: '調査の見出し' })
   const steps = header.getByRole('list', { name: '調査の手順' })
   await expect(header).toBeInViewport()
-  await expect(steps.getByRole('button', { name: '1 範囲を決める' })).toHaveAttribute('aria-current', 'step')
+  // 直接開くと段 2 から始める。
+  await expect(steps.getByRole('button', { name: /^2 手掛かりを見つける/ })).toHaveAttribute('aria-current', 'step')
   await expect(page.getByRole('region', { name: 'タイムラインの条件' })).toBeInViewport()
   await expect(page.getByRole('heading', { level: 2, name: '今起きていること（期間に関係なし）' })).toBeInViewport()
   await expect(alarms.locator('summary')).toBeInViewport()

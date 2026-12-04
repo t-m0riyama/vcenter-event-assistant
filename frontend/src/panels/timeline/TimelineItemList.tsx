@@ -23,8 +23,13 @@ type Props = {
   cluesByRow: ReadonlyMap<string, readonly ClueLink[]>
   onGoToClue: (key: string) => void
   onToggle: (id: string) => void
-  /** 最初の兆候などからの移動の要求。`nonce` が変わるたびにスクロールしてフォーカスする。 */
-  reveal: { id: string; nonce: number; expand: boolean } | null
+  /**
+   * 最初の兆候などからの移動の要求。`nonce` が変わるたびにスクロールしてフォーカスする。
+   * `block` が無いときは、強調中は上端、それ以外は中央に出す。
+   */
+  reveal: { id: string; nonce: number; expand: boolean; block?: 'center' } | null
+  /** `reveal` の行へスクロールしてフォーカスを移したあとに呼ぶ。 */
+  onRevealed?: () => void
   guideLoader: GuideLoader
   onFilterEntity: (entityName: string, vcenterId: string | null | undefined, entityMoid?: string | null) => void
   onSetAnchor: (timestampUtc: string) => void
@@ -316,15 +321,18 @@ export function TimelineItemList({
   onFilterEntity,
   onSetAnchor,
   onOpenInMetrics,
+  onRevealed,
 }: Props) {
   const lastNonce = useRef(0)
   useEffect(() => {
     if (!reveal || reveal.nonce === lastNonce.current) return
     lastNonce.current = reveal.nonce
     const button = document.getElementById(`${rowDomId(reveal.id)}-button`)
-    scrollTimelineTarget(button, highlightedIds?.size ? 'start' : 'center')
+    const block = reveal.block ?? (highlightedIds?.size ? 'start' : 'center')
+    scrollTimelineTarget(button, block)
     button?.focus({ preventScroll: true })
-  }, [reveal, highlightedIds])
+    onRevealed?.()
+  }, [reveal, highlightedIds, onRevealed])
 
   return (
     <ol className="timeline-list" aria-label="出来事の一覧">
