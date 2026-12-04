@@ -5,7 +5,7 @@ import { useAlarmIntervals } from '../alarms/useAlarmIntervals'
 import { CurrentAlarms } from '../alarms/AlarmPanels'
 import { RunningTasks } from '../alarms/RunningTasks'
 
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 
 import { apiGet } from '../../api'
 import type { IncidentTimelineManualSnapshotListItem } from '../../api/schemas'
@@ -57,6 +57,10 @@ const JUMP_LABELS = {
 }
 type JumpDestination = keyof typeof JUMP_LABELS
 
+function isNarrowWorkbench() {
+  return window.innerWidth <= 1023
+}
+
 /**
  * タイムライン: 開くと自動で読み込み、期間・対象・種別の条件を URL に持つ。
  */
@@ -81,6 +85,30 @@ export function TimelinePanel({
   active?: boolean
 }) {
   const c = useTimelineViewController(onError, { active })
+  const resultsRef = useRef<HTMLDivElement>(null)
+  const focusBeforeResize = useRef<HTMLElement | null>(null)
+  const subscribeToWorkbenchWidth = useCallback((onChange: () => void) => {
+    let previous = isNarrowWorkbench()
+    const onResize = () => {
+      const narrow = isNarrowWorkbench()
+      if (narrow === previous) return
+      previous = narrow
+      const focused = document.activeElement
+      focusBeforeResize.current = focused instanceof HTMLElement && resultsRef.current?.contains(focused) ? focused : null
+      onChange()
+    }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+  const narrowWorkbench = useSyncExternalStore(subscribeToWorkbenchWidth, isNarrowWorkbench)
+  useLayoutEffect(() => {
+    // DOM の移動だけで外れたフォーカスを戻す。別の操作に移った場合はそのままにする。
+    const focused = focusBeforeResize.current
+    focusBeforeResize.current = null
+    if (active && focused?.isConnected && document.activeElement === document.body) {
+      focused.focus({ preventScroll: true })
+    }
+  }, [active, narrowWorkbench])
   const [alarmRefreshRevision, setAlarmRefreshRevision] = useState(0)
   const refresh = () => {
     c.refresh()
@@ -121,6 +149,8 @@ export function TimelinePanel({
   const requestedPatternTitles = useRef(false)
   const exportActivity = useTimelineExportActivity()
   const itemsHeadingId = useId()
+  const unavailableOverviewHeadingId = useId()
+  const highlightsHeadingId = useId()
   const targetHeadingId = useId()
   const recordsId = useId()
   const nowHeadingId = useId()
@@ -135,10 +165,9 @@ export function TimelinePanel({
   const navigationRef = useRef<HTMLDivElement>(null)
   const jumpMenuRef = useRef<HTMLDetailsElement>(null)
   const [jumpMenuOpen, setJumpMenuOpen] = useState(false)
-  const conditionsRef = useRef<HTMLDivElement>(null)
+  const conditionsRef = useRef<HTMLElement>(null)
   const statusRef = useRef<HTMLParagraphElement>(null)
-  const resultsRef = useRef<HTMLDivElement>(null)
-  const highlightsRef = useRef<HTMLDetailsElement>(null)
+  const highlightsHeading = useRef<HTMLHeadingElement>(null)
   const alarmPickerRef = useRef<HTMLSelectElement>(null)
   const [alarmSelection, setAlarmSelection] = useState<{ id: string; requestKey: string } | null>(null)
   const focusedControl = useRef<{ target: Element; inResults: boolean } | null>(null)
@@ -191,7 +220,7 @@ export function TimelinePanel({
     const control = focusedControl.current
     if (!active || !control || control.target.isConnected || document.activeElement !== document.body) return
     focusedControl.current = null
-    const fallback = control.inResults
+    const fallback = control.inResults && c.data
       ? itemsHeading.current ?? statusRef.current
       : statusRef.current
     fallback?.focus({ preventScroll: true })
@@ -231,6 +260,7 @@ export function TimelinePanel({
     { vcenterId: alarmScope.vcenterId, entityMoid: alarmScope.entityMoid, period: alarmPeriod, loading: alarmLoading, active },
     alarmRefreshRevision,
   )
+  const alarmCount = (alarmPage.lastData?.red_count ?? 0) + (alarmPage.lastData?.yellow_count ?? 0)
   const clueConditions = c.loadedRequest ? pickAlarmClueConditions(c.loadedRequest) : null
   const alarmSelectionKey = JSON.stringify(clueConditions)
   // 選択中は、次のページを受け取るまで最後に取得できた候補を保つ。
@@ -251,10 +281,7 @@ export function TimelinePanel({
   )
   const openAlarmClues = (id: string) => {
     selectAlarm(id)
-    const details = highlightsRef.current
-    if (!details) return
-    details.open = true
-    details.scrollIntoView?.({ block: 'start' })
+    highlightsHeading.current?.scrollIntoView?.({ block: 'start' })
     alarmPickerRef.current?.focus({ preventScroll: true })
   }
   const alarmLaneNotes: string[] = []
@@ -322,6 +349,9 @@ export function TimelinePanel({
   // 起点は結果を取ったときのもの。条件を変えた直後に、古い結果の上へ新しい起点を描かない
   const resultSources = c.loadedRequest?.sources ?? c.conditions.sources
   const includesEvents = resultSources.includes('event')
+  const resultEntity = c.savedView ? c.conditions.entity : c.loadedRequest?.entity
+  const resultEntityMoid = c.savedView ? entityMoid : c.loadedRequest?.entity_moid
+  const logsNotCollected = resultSources.includes('log') && Boolean(resultEntityMoid) && !resultEntity?.trim()
   const changesWithTarget = data && includesEvents && showImpact &&
     (c.savedView !== null || (c.loadedRequest?.vcenter_id === vcenterId && c.loadedRequest.entity_moid === entityMoid))
   const dataAnchor = data?.anchor_utc ?? null
@@ -432,19 +462,57 @@ export function TimelinePanel({
 
   // 種別を省いたときは、「N 件の出来事」が省いた種別を含まないことを添える（ライブ領域でも読み上げる）
   const omittedKinds = omittedKindLabels(data?.omitted_sources ?? [])
-  const omittedNote = omittedKinds.length > 0 ? `（${omittedKinds.join('・')}は省いています）` : ''
+  const statusNotes = omittedKinds.length > 0 ? [`${omittedKinds.join('・')}は省いています`] : []
+  if (logsNotCollected) statusNotes.push('ログは対象名が無いため集計していません')
+  const statusNote = statusNotes.length > 0 ? `（${statusNotes.join('。')}）` : ''
   const shownItemCount = data ? data.items.length - data.config_change_items_shown : 0
   const statusText = c.loading
     ? '読み込み中…'
     : data
       ? data.truncated
-        ? `${data.total_items} 件中 ${shownItemCount} 件の出来事を表示しています${omittedNote}。`
-        : `${shownItemCount} 件の出来事を表示しています${omittedNote}。`
+        ? `${data.total_items} 件中 ${shownItemCount} 件の出来事を表示しています${statusNote}。`
+        : `${shownItemCount} 件の出来事を表示しています${statusNote}。`
       : ''
 
 
-  const overview = data && (
-    <div key="overview" ref={overviewSection} tabIndex={-1}>
+  const conditionsButton = (
+    <button type="button" className="btn btn--gray" onClick={() => goTo(conditionsRef.current)}>
+      調査条件へ移動
+    </button>
+  )
+  const resultExplanation = (reason: string) => (
+    <div className="timeline-result-explanation">
+      <p className="hint">{reason}</p>
+      {conditionsButton}
+    </div>
+  )
+  const retryLaterReason = c.error?.kind === 'busy' ? 'サーバが混み合っています。'
+    : c.error?.kind === 'rate_limited' ? '短時間に操作が多すぎます。' : null
+  const unavailableReason = c.loading ? '読み込み中…'
+    : retryLaterReason ? `${retryLaterReason} 時間をおいて再読み込みしてください。`
+      : c.error?.kind === 'invalid' ? `${c.error.message} 調査条件を見直してください。`
+      : c.error ? '読み込みに失敗したため表示できません。調査条件で再読み込みしてください。'
+        : '調査条件を指定して読み込んでください。'
+  const unavailableResult = <p className="hint">{unavailableReason}</p>
+  const overviewHasCounts = data?.overview.some((bucket) => (
+    bucket.event_total > 0 || bucket.alert > 0 || bucket.log_error > 0 || (!metricOmitted && bucket.metric_breach > 0)
+  ))
+  const omittedResultsReason = '件数の上限を超えた種別があります。期間を短くするか、対象を絞ってください。'
+  const logsNotCollectedPrefix = logsNotCollected ? 'ログは集計していません。' : ''
+  const cluesEmptyReason = logsNotCollectedPrefix + (omittedMessages.length > 0 ? omittedResultsReason
+    : logsNotCollected ? 'この条件で表示できる手掛かりはありません。調査条件で対象を見直してください。'
+      : data?.total_items === 0 ? 'この期間の出来事は 0 件です。調査条件で期間や対象を見直してください。'
+        : 'この期間の出来事から表示できる手掛かりがありません。調査条件で期間や対象を見直してください。')
+  // 期間を広げても取得できないときは、調査条件を見直せるようにする。
+  const incompleteListReason = omittedMessages.length > 0
+    ? 'この期間に、一覧へ表示できる出来事はありません。期間を短くするか、対象を絞ってください。'
+    : logsNotCollected ? 'この条件で一覧に表示できる出来事はありません。' : null
+  const topEntity = data?.highlights.top_entities.find((entity) => entity.vcenter_id && entity.entity_moid)
+  const topEntityVCenter = topEntity && (
+    topEntity.vcenter_name || c.vcenters.find(({ id }) => id === topEntity.vcenter_id)?.name || topEntity.vcenter_id
+  )
+  const overview = (
+    <div key="overview" className="timeline-results__overview" ref={overviewSection} tabIndex={-1}>
       {c.canUndoZoom ? (
         <p>
           <button type="button" className="btn btn--gray" onClick={c.undoZoom}>
@@ -452,13 +520,23 @@ export function TimelinePanel({
           </button>
         </p>
       ) : null}
-      <TimelineOverviewChart
+      {data ? <TimelineOverviewChart
         buckets={data.overview}
         bucketSeconds={data.bucket_seconds}
         toUtc={data.to_utc}
         anchorUtc={dataAnchor}
         timeZone={c.timeZone}
         metricOmitted={metricOmitted}
+        headingAction={alarmCount > 0 && (
+          <button type="button" className="btn btn--gray" onClick={openAlarmHistory}>
+            選択期間のアラームを表で見る（{alarmCount} 件）
+          </button>
+        )}
+        scopeNotice={logsNotCollected ? '対象名が無いため、エラーログは集計していません。' : undefined}
+        emptyNotice={!overviewHasCounts && resultExplanation(
+          omittedMessages.length > 0 ? omittedResultsReason
+            : logsNotCollected ? 'この条件で表示できる集計はありません。' : 'この期間に集計された出来事はありません。',
+        )}
         onSelectRange={(range) => {
           if (validateApiRange(range) === null) c.zoomTo(range)
         }}
@@ -480,7 +558,7 @@ export function TimelinePanel({
             {alarmPage.lastData && (
               <TimelineAlarmLanes
                 intervals={alarmPage.lastData.items}
-                totalCount={(alarmPage.lastData.red_count ?? 0) + (alarmPage.lastData.yellow_count ?? 0)}
+                totalCount={alarmCount}
                 buckets={data.overview}
                 bucketSeconds={data.bucket_seconds}
                 toUtc={data.to_utc}
@@ -492,7 +570,13 @@ export function TimelinePanel({
             )}
           </>
         }
-      />
+      /> : (
+        <section aria-labelledby={unavailableOverviewHeadingId}>
+          <h3 id={unavailableOverviewHeadingId} className="timeline-section-title">件数の推移</h3>
+          {unavailableResult}
+          {!c.loading && !retryLaterReason && conditionsButton}
+        </section>
+      )}
     </div>
   )
   const items = (
@@ -500,7 +584,7 @@ export function TimelinePanel({
       key="items"
       ref={itemsSection}
       className="timeline-items"
-      aria-labelledby={data ? itemsHeadingId : undefined}
+      aria-labelledby={itemsHeadingId}
       onFocus={(event) => {
         // キーボードで強調した行へ移ったときも、そこを「前の行」「次の行」の起点にする
         const row = event.target.closest<HTMLElement>('.timeline-row--highlighted')
@@ -508,16 +592,16 @@ export function TimelinePanel({
         if (id && markerHighlight && markerHighlight.lastMovedId !== id) setMarkerHighlight({ ...markerHighlight, lastMovedId: id })
       }}
     >
-      {data && <div className="timeline-items__head">
+      <div className="timeline-items__head">
         <h3 id={itemsHeadingId} ref={itemsHeading} tabIndex={-1} className="timeline-section-title">出来事の一覧</h3>
-        <label className="timeline-items__sort">
+        {data && <label className="timeline-items__sort">
           並び順
           <select value={c.sortOrder} onChange={(e) => c.setSortOrder(e.target.value === 'asc' ? 'asc' : 'desc')}>
             <option value="asc">古い順</option>
             <option value="desc">新しい順</option>
           </select>
-        </label>
-      </div>}
+        </label>}
+      </div>
       {data && <p className="hint">イベント・アラート・メトリクスの超過・ログを時刻順に並べます。続けて起きた同じ種類の項目は 1 行にまとめます。行を開くと詳細と操作が出ます。</p>}
       <div className="timeline-items__highlight" data-active={highlightVisible || undefined} ref={highlightBanner}>
         <p role="status" aria-label="マーカーの強調">
@@ -538,11 +622,13 @@ export function TimelinePanel({
           itemsHeading.current?.focus({ preventScroll: true })
         }}>強調を解除</button>}
       </div>
-      {data && (data.items.length === 0 ? (
+      {data ? (data.items.length === 0 ? (
         <div className="timeline-empty">
-          {omittedMessages.length > 0 ? (
-            // 期間を広げると省かれる件数がさらに増えるので、広げるボタンは出さない
-            <p className="table-empty">この期間に、一覧へ表示できる出来事はありません。期間を短くするか、対象を絞ってください。</p>
+          {incompleteListReason ? (
+            <>
+              <p className="table-empty">{logsNotCollectedPrefix}{incompleteListReason}</p>
+              {conditionsButton}
+            </>
           ) : (
             <>
               <p className="table-empty">この期間に出来事はありません。</p>
@@ -566,7 +652,7 @@ export function TimelinePanel({
           onSetAnchor={c.setAnchor}
           onOpenInMetrics={onOpenInMetrics}
         />
-      ))}
+      )) : unavailableResult}
     </section>
   )
   const primaryJump = data && (dataAnchor ? 'anchor' : 'overview')
@@ -589,6 +675,123 @@ export function TimelinePanel({
       records: recordsHeading.current,
     }[destination])
   }
+
+  const workbenchLeft = (
+    <div key="workbench-left" className="timeline-workbench__left">
+      <section className="timeline-highlights" aria-labelledby={highlightsHeadingId}>
+        <h3 id={highlightsHeadingId} ref={highlightsHeading} tabIndex={-1} className="timeline-section-title">自動で見つけた手掛かり</h3>
+        {data ? (
+          <TimelineHighlights
+            highlights={data.highlights}
+            noItems={data.total_items === 0}
+            emptyNotice={resultExplanation(cluesEmptyReason)}
+            alarmPicker={selectableAlarms.length > 0 && (
+              <label className="timeline-highlights__alarm-picker">
+                手掛かりを探すアラーム
+                <select ref={alarmPickerRef} value={selectedAlarm?.id ?? ''} onChange={(event) => selectAlarm(event.target.value)}>
+                  <option value="">期間全体</option>
+                  {selectableAlarms.map((alarm) => (
+                    <option key={alarm.id} value={alarm.id}>
+                      {alarm.alarm_name || alarm.alarm_moid} — {alarm.entity_name || alarm.entity_moid} — {formatIsoInTimeZone(alarm.triggered_at, c.timeZone)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            selectedAlarmClues={selectedAlarmClues}
+            patternTitles={patternTitles}
+            listedIds={listedIds}
+            includesEvents={includesEvents}
+            onOpenTargetChanges={changesWithTarget ? () => goTo(targetSection.current) : undefined}
+            includesLogs={resultSources.includes('log')}
+            showingSaved={c.savedView !== null}
+            entityFiltered={c.savedView ? Boolean(c.conditions.entity.trim() || c.conditions.entityMoid) : Boolean(c.loadedRequest?.entity || c.loadedRequest?.entity_moid)}
+            omittedKinds={omittedKinds}
+            anchorUtc={dataAnchor}
+            period={{ from: data.from_utc, to: data.to_utc }}
+            timeZone={c.timeZone}
+            onRevealItem={revealItem}
+            onFilterEntity={c.filterByEntity}
+            onSetAnchor={c.setAnchor}
+          />
+        ) : unavailableResult}
+      </section>
+
+      <AlarmHistoryView
+        page={alarmPage}
+        period={alarmPeriod}
+        periodLoading={alarmLoading}
+        showingSaved={c.savedView !== null}
+      />
+
+      <section className="timeline-target-sections" aria-labelledby={targetHeadingId}>
+        <h3 id={targetHeadingId} className="timeline-section-title" ref={targetSection} tabIndex={-1}>絞った対象の影響範囲と変更</h3>
+        {showImpact ? (
+          <>
+            <p className="hint">指定した対象（moid）に関係する構成要素、構成の差分、構成変更などを確かめられます。</p>
+            {c.savedView && <p className="hint">影響範囲・負荷の高い VM・構成の差分は、現在取得できる記録を参照しています。</p>}
+            <TimelineImpactSection
+              vcenterId={vcenterId}
+              entityMoid={entityMoid}
+              period={impactPeriod}
+              timelineFailed={c.impactTimelineState === 'failed'}
+              timeZone={c.timeZone}
+              onFilterEntity={c.filterByEntity}
+            />
+            {configDiffQuery?.vcenter_id === vcenterId && configDiffQuery.entity_moid === entityMoid && (
+              <TimelineConfigDiffSection
+                key={JSON.stringify([vcenterId, entityMoid])}
+                query={configDiffQuery}
+                showingSaved={c.savedView !== null}
+                timeZone={c.timeZone}
+              />
+            )}
+            {changesWithTarget && (
+              <ConfigChangesCard
+                highlights={data.highlights}
+                showingSaved={c.savedView !== null}
+                anchorUtc={dataAnchor}
+                listedIds={listedIds}
+                timeZone={c.timeZone}
+                onRevealItem={revealItem}
+                onFilterEntity={c.filterByEntity}
+                onSetAnchor={c.setAnchor}
+              />
+            )}
+            <TimelineTopVmsSection
+              key={JSON.stringify(['top-vms', vcenterId, entityMoid])}
+              vcenterId={vcenterId}
+              hostMoid={entityMoid}
+              period={impactPeriod}
+              timelineFailed={c.impactTimelineState === 'failed'}
+              timeZone={c.timeZone}
+              onOpenInMetrics={onOpenInMetrics}
+            />
+          </>
+        ) : !data || (vcenterId && entityMoid) ? unavailableResult : (
+          <div className="timeline-result-explanation">
+            <p className="hint">vCenter と対象（ホスト・VM）を 1 つに決めると、影響範囲・構成の差分・構成変更・負荷の高い VM をここで確かめられます。</p>
+            {topEntity ? (
+              <button type="button" className="btn btn--gray"
+                onClick={() => {
+                  c.filterByEntity(topEntity.entity_name, topEntity.vcenter_id, topEntity.entity_moid)
+                  targetSection.current?.focus({ preventScroll: true })
+                }}
+              >
+                {topEntity.entity_name}（{topEntityVCenter}）で絞る
+              </button>
+            ) : (
+              <>
+                <p className="hint">影響の大きい対象の候補がありません。調査条件で対象を指定してください。</p>
+                {conditionsButton}
+              </>
+            )}
+          </div>
+        )}
+      </section>
+    </div>
+  )
+  const itemsFirst = narrowWorkbench && (c.entryHasAnchor || c.savedView !== null)
 
   return (
     <IncidentLinkDialogProvider active={active} className="panel timeline-panel">
@@ -649,7 +852,7 @@ export function TimelinePanel({
           </button>
         </div>
       ) : null}
-      <div ref={conditionsRef}><TimelineConditionBar c={c} onRefresh={refresh} /></div>
+      <TimelineConditionBar ref={conditionsRef} c={c} onRefresh={refresh} />
 
       {/* 期間の条件に従わない欄と、選んだ期間の結果を見出しで分ける。読み込みの状態・注記・エラーは期間の結果の側に置く */}
       <section className="timeline-now" aria-labelledby={nowHeadingId}>
@@ -691,7 +894,7 @@ export function TimelinePanel({
       ) : null}
       {c.error ? (
         <div className="error-banner timeline-error" role="alert">
-          <p>{c.error.message}</p>
+          <p>{retryLaterReason ?? c.error.message}</p>
           {c.error.kind !== 'invalid' ? (
             <button type="button" className="btn btn--gray" onClick={refresh}>
               再読み込み
@@ -700,93 +903,13 @@ export function TimelinePanel({
         </div>
       ) : null}
 
-      <AlarmHistoryView
-        page={alarmPage}
-        period={alarmPeriod}
-        periodLoading={alarmLoading}
-        showingSaved={c.savedView !== null}
-      />
-
-      <div ref={resultsRef} className={c.loading ? 'timeline-results timeline-results--loading' : 'timeline-results'} aria-busy={c.loading}>
-        {data && (
-          <TimelineHighlights
-            highlights={data.highlights}
-            detailsRef={highlightsRef}
-            alarmPicker={selectableAlarms.length > 0 && (
-              <label className="timeline-highlights__alarm-picker">
-                手掛かりを探すアラーム
-                <select ref={alarmPickerRef} value={selectedAlarm?.id ?? ''} onChange={(event) => selectAlarm(event.target.value)}>
-                  <option value="">期間全体</option>
-                  {selectableAlarms.map((alarm) => (
-                    <option key={alarm.id} value={alarm.id}>
-                      {alarm.alarm_name || alarm.alarm_moid} — {alarm.entity_name || alarm.entity_moid} — {formatIsoInTimeZone(alarm.triggered_at, c.timeZone)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            selectedAlarmClues={selectedAlarmClues}
-            patternTitles={patternTitles}
-            listedIds={listedIds}
-            includesEvents={includesEvents}
-            onOpenTargetChanges={changesWithTarget ? () => goTo(targetSection.current) : undefined}
-            includesLogs={resultSources.includes('log')}
-            showingSaved={c.savedView !== null}
-            entityFiltered={c.savedView ? Boolean(c.conditions.entity.trim() || c.conditions.entityMoid) : Boolean(c.loadedRequest?.entity || c.loadedRequest?.entity_moid)}
-            omittedKinds={omittedKinds}
-            anchorUtc={dataAnchor}
-            period={{ from: data.from_utc, to: data.to_utc }}
-            timeZone={c.timeZone}
-            onRevealItem={revealItem}
-            onFilterEntity={c.filterByEntity}
-            onSetAnchor={c.setAnchor}
-          />
-        )}
-        {c.entryHasAnchor ? [items, overview] : [overview, items]}
-        {showImpact && (
-          <section className="timeline-target-sections" aria-labelledby={targetHeadingId}>
-            <h3 id={targetHeadingId} className="timeline-section-title timeline-target-sections__note" ref={targetSection} tabIndex={-1}>絞った対象の影響範囲と変更</h3>
-            <p className="hint timeline-target-sections__note">指定した対象（moid）に関係する構成要素、構成の差分、構成変更などを確かめられます。</p>
-            {c.savedView && <p className="hint timeline-target-sections__note">影響範囲・負荷の高い VM・構成の差分は、現在取得できる記録を参照しています。</p>}
-            <TimelineImpactSection
-              vcenterId={vcenterId}
-              entityMoid={entityMoid}
-              period={impactPeriod}
-              timelineFailed={c.impactTimelineState === 'failed'}
-              timeZone={c.timeZone}
-              onFilterEntity={c.filterByEntity}
-            />
-            {configDiffQuery?.vcenter_id === vcenterId && configDiffQuery.entity_moid === entityMoid && (
-              <TimelineConfigDiffSection
-                key={JSON.stringify([vcenterId, entityMoid])}
-                query={configDiffQuery}
-                showingSaved={c.savedView !== null}
-                timeZone={c.timeZone}
-              />
-            )}
-            {changesWithTarget && (
-              <ConfigChangesCard
-                highlights={data.highlights}
-                showingSaved={c.savedView !== null}
-                anchorUtc={dataAnchor}
-                listedIds={listedIds}
-                timeZone={c.timeZone}
-                onRevealItem={revealItem}
-                onFilterEntity={c.filterByEntity}
-                onSetAnchor={c.setAnchor}
-              />
-            )}
-            <TimelineTopVmsSection
-              key={JSON.stringify(['top-vms', vcenterId, entityMoid])}
-              vcenterId={vcenterId}
-              hostMoid={entityMoid}
-              period={impactPeriod}
-              timelineFailed={c.impactTimelineState === 'failed'}
-              timeZone={c.timeZone}
-              onOpenInMetrics={onOpenInMetrics}
-            />
-          </section>
-        )}
+      <div
+        ref={resultsRef}
+        className={c.loading ? 'timeline-results timeline-results--loading' : 'timeline-results'}
+        data-narrow={narrowWorkbench || undefined}
+        aria-busy={c.loading}
+      >
+        {itemsFirst ? [items, overview, workbenchLeft] : [overview, workbenchLeft, items]}
       </div>
 
       <section className="timeline-records" aria-labelledby={recordsId}>

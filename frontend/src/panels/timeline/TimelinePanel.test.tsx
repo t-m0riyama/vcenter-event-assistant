@@ -192,6 +192,12 @@ function timelineStyles() {
   return Array.from(css.cssRules)
 }
 
+function setViewportWidth(width: number) {
+  // happy-dom の resize イベントとメディアクエリに幅の変更を届ける。
+  const { happyDOM } = window as unknown as { happyDOM: { setViewport: (viewport: { width: number }) => void } }
+  act(() => happyDOM.setViewport({ width }))
+}
+
 describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
   let harness: ReturnType<typeof installTimelineFetchMock>
 
@@ -383,10 +389,30 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(lanes.getByRole('button', { name: /VM CPU usage（vm-a）、重大、発生 .*、解消/ })).toHaveClass('timeline-alarm-lane__segment--red')
     expect(lanes.getByRole('button', { name: /VM memory usage（vm-a）、警告、発生 .*、発生中/ })).toHaveClass('timeline-alarm-lane__segment--clipped-end')
     expect(history).toHaveBeenCalledTimes(1)
-    const details = document.getElementById('timeline-alarm-history') as HTMLDetailsElement
+    const summary = screen.getByText('選択期間のアラーム', { selector: 'summary strong' }).closest('summary')!
+    const details = summary.closest('details')!
+    const scroll = vi.spyOn(details, 'scrollIntoView')
     expect(details.open).toBe(false)
+    const overview = within(screen.getByRole('region', { name: '件数の推移' }))
+    fireEvent.click(overview.getByRole('button', { name: '選択期間のアラームを表で見る（9 件）' }))
+    expect(details.open).toBe(true)
+    expect(scroll).toHaveBeenCalledWith({ block: 'start' })
+    expect(summary).toHaveFocus()
+    expect(history).toHaveBeenCalledTimes(1)
+    act(() => { details.open = false })
     fireEvent.click(lanes.getByRole('button', { name: 'ほか 7 件（選択期間のアラームの表で見る）' }))
     expect(details.open).toBe(true)
+  })
+
+  it('選択期間のアラームが 0 件なら表への移動を出さない', async () => {
+    setup()
+    harness.extra.set('/api/alarms/history', () => alarmHistoryResponse([]))
+    renderTimeline()
+    await answer(0)
+    const history = screen.getByText('選択期間のアラーム', { selector: 'summary strong' }).closest('details')!
+    expect(await within(history).findByText(/重大 0 件・警告 0 件/)).toBeVisible()
+    const overview = within(screen.getByRole('region', { name: '件数の推移' }))
+    expect(overview.queryByRole('button', { name: /選択期間のアラームを表で見る/ })).not.toBeInTheDocument()
   })
 
   it('手掛かりの選択は区間 ID と一致し、本体の一覧と件数の推移グラフを保つ', async () => {
@@ -398,10 +424,9 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     renderTimeline()
     await answer(0)
     const picker = await screen.findByRole('combobox', { name: '手掛かりを探すアラーム' })
-    const details = picker.closest('details')!
-    expect(picker.closest('summary')).toBeNull()
+    const highlights = within(screen.getByRole('region', { name: '自動で見つけた手掛かり' }))
     // 選べるアラームがあるときだけ、選び方を説明に添える
-    expect(within(details).getByText(/自動で抽出します。アラームを選ぶと、その発生前後に絞った手掛かりを出します。/)).toBeInTheDocument()
+    expect(highlights.getByText(/自動で抽出します。アラームを選ぶと、その発生前後に絞った手掛かりを出します。/)).toBeInTheDocument()
     expect(picker).toHaveValue('')
     const options = within(picker).getAllByRole('option')
     expect(options.map((option) => option.textContent)).toEqual([
@@ -412,13 +437,12 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     const rows = screen.getByRole('list', { name: '出来事の一覧' })
     const overview = screen.getByRole('region', { name: '件数の推移' })
     const before = [rows.innerHTML, overview.innerHTML]
-    expect(details.querySelector('summary')).toHaveTextContent('影響の大きい対象 vm-a')
+    expect(highlights.getByText(/影響の大きい対象 vm-a/)).toBeVisible()
     fireEvent.change(picker, { target: { value: ALARM_ID } })
     const cards = await screen.findByRole('region', { name: 'アラームの手掛かり' })
     expect(cards).toHaveTextContent('VM CPU usage（alarm-vm）')
-    const summary = details.querySelector('summary')
-    expect(summary).toHaveTextContent(/VM CPU usage.*初出イベント 1 種類.*構成変更は未判定/)
-    expect(summary).not.toHaveTextContent('影響の大きい対象 vm-a')
+    expect(highlights.getByText(/VM CPU usage.*初出イベント 1 種類.*構成変更は未判定/)).toBeVisible()
+    expect(highlights.queryByText(/影響の大きい対象 vm-a/)).not.toBeInTheDocument()
     expect(screen.queryByRole('region', { name: '期間全体の手掛かり' })).toBeNull()
     expect([rows.innerHTML, overview.innerHTML]).toEqual(before)
     expect(harness.calls).toHaveLength(1)
@@ -445,20 +469,20 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(JSON.parse(String(exportRequest.mock.calls[0][1]?.body))).toEqual(harness.calls[0].body)
   })
 
-  it('期間全体の手掛かりが空でも、帯から手掛かりを開いて選択欄に移れる', async () => {
+  it('期間全体の手掛かりが空でも、帯から手掛かりの見出しへ移り選択欄にフォーカスできる', async () => {
     const { clues } = setupAlarmClues()
     window.history.replaceState(null, '', FIXED_IMPACT_HASH + '&sources=alert')
     renderTimeline()
     await answer(0, populated({ highlights: {} }))
     const picker = await screen.findByRole('combobox', { name: '手掛かりを探すアラーム' })
-    const details = picker.closest('details')!
-    expect(details.open).toBe(false)
-    const scroll = vi.spyOn(details, 'scrollIntoView')
+    const heading = screen.getByRole('heading', { level: 3, name: '自動で見つけた手掛かり' })
+    expect(picker).toBeVisible()
+    expect(heading).toHaveAttribute('tabindex', '-1')
+    const scroll = vi.spyOn(heading, 'scrollIntoView')
     const lane = await screen.findByRole('button', { name: /VM CPU usage.*押すと自動で見つけた手掛かりの対象にします/ })
     expect(lane).toHaveAttribute('title', expect.stringContaining('押すと自動で見つけた手掛かりの対象にします'))
     act(() => lane.focus())
     fireEvent.click(lane)
-    expect(details.open).toBe(true)
     expect(scroll).toHaveBeenCalledWith({ block: 'start' })
     expect(picker).toHaveFocus()
     expect(picker).toHaveValue(ALARM_ID)
@@ -610,7 +634,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     renderTimeline()
     await answer(0)
     const picker = await screen.findByRole('combobox', { name: '手掛かりを探すアラーム' })
-    picker.closest('details')!.open = true
+    expect(picker).toBeVisible()
     fireEvent.change(picker, { target: { value: ALARM_ID } })
     expect(await screen.findByText(/サーバが混み合っています/)).toBeVisible()
     await act(async () => vi.advanceTimersByTimeAsync(10_000))
@@ -897,6 +921,8 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       harness.calls[1].resolve(jsonResponse({ detail: '一時的なエラー' }, 500))
     })
     expect(screen.queryByRole('list', { name: '出来事の一覧' })).not.toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('リクエストに失敗しました。時間をおいて再度お試しください。')
+    expect(screen.getByRole('status', { name: 'タイムラインの読み込み' })).toHaveFocus()
     expect(screen.getByRole('status', { name: 'マーカーの強調' })).toBe(status)
     expect(status).toBeEmptyDOMElement()
     fireEvent.click(screen.getByRole('button', { name: '再読み込み' }))
@@ -1809,13 +1835,10 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     setup()
     renderTimeline()
     const itemsHint = 'イベント・アラート・メトリクスの超過・ログを時刻順に並べます。続けて起きた同じ種類の項目は 1 行にまとめます。行を開くと詳細と操作が出ます。'
-    const itemsSection = screen.getByRole('status', { name: 'マーカーの強調' }).closest('section')
-    expect(itemsSection).not.toHaveAccessibleName()
-    expect(itemsSection).not.toHaveAttribute('aria-labelledby')
     expect(screen.queryByText(itemsHint)).not.toBeInTheDocument()
     await answer(0)
 
-    for (const name of ['件数の推移', '出来事の一覧', '絞った対象の影響範囲と変更']) {
+    for (const name of ['件数の推移', '出来事の一覧', '自動で見つけた手掛かり', '絞った対象の影響範囲と変更']) {
       const region = screen.getByRole('region', { name })
       const heading = within(region).getByRole('heading', { level: 3, name })
       expect(heading.id).not.toBe('')
@@ -1828,7 +1851,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(within(screen.getByRole('region', { name: '絞った対象の影響範囲と変更' })).getByText(
       '指定した対象（moid）に関係する構成要素、構成の差分、構成変更などを確かめられます。',
     )).toBeInTheDocument()
-    const highlights = screen.getByText('自動で見つけた手掛かり').closest('details')!
+    const highlights = screen.getByRole('region', { name: '自動で見つけた手掛かり' })
     expect(within(highlights).getByText(/^最初の兆候・影響の大きい対象・障害パターン・構成変更などを自動で抽出します。/)).toBeInTheDocument()
     expect(within(highlights).queryByText(/アラームを選ぶと/)).not.toBeInTheDocument()
     // チャットを使えないときは、チャットへの引き継ぎを説明に含めない
@@ -1854,7 +1877,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     const conditions = screen.getByRole('region', { name: 'タイムラインの条件' })
     const strip = screen.getByRole('region', { name: '今起きていること（期間に関係なし）' })
     expect(strip).toContainElement(now)
-    expect(conditions.parentElement?.nextElementSibling).toBe(strip)
+    expect(conditions.nextElementSibling).toBe(strip)
     expect(strip.nextElementSibling).toBe(period)
     const panels = now.nextElementSibling!
     expect(Array.from(panels.children)).toEqual(['現在のアラーム', '実行中のタスク'].map((name) =>
@@ -1864,7 +1887,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     for (const element of [
       screen.getByRole('status', { name: 'タイムラインの読み込み' }),
       screen.getByText('選択期間のアラーム', { selector: 'summary strong' }),
-      screen.getByText('自動で見つけた手掛かり', { selector: 'summary strong' }),
+      screen.getByRole('heading', { name: '自動で見つけた手掛かり' }),
       screen.getByRole('region', { name: '件数の推移' }),
       screen.getByRole('region', { name: '出来事の一覧' }),
     ]) {
@@ -1911,6 +1934,110 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     const [now, period] = groupHeadings()
     expect(after(now, period)).toBe(true)
     expect(after(period, alert)).toBe(true)
+  })
+
+  it.each([500, 422])('読み込みに失敗すると欄ごとに理由を伝え、調査条件へ戻るボタンは 1 つにする（%s）', async (status) => {
+    setup()
+    renderTimeline()
+    await waitFor(() => expect(harness.calls).toHaveLength(1))
+    const message = '対象の出来事が多すぎて集計できません。期間を短くしてください。'
+    await act(async () => harness.calls[0].resolve(jsonResponse({ detail: message }, status)))
+    expect(screen.getByRole('alert')).toBeVisible()
+    const conditions = screen.getByRole('region', { name: 'タイムラインの条件' })
+    for (const name of ['件数の推移', '自動で見つけた手掛かり', '出来事の一覧', '絞った対象の影響範囲と変更']) {
+      const region = within(screen.getByRole('region', { name }))
+      expect(region.getByText(status === 422 ? new RegExp(message) : /読み込みに失敗したため表示できません/)).toBeVisible()
+    }
+    const overview = within(screen.getByRole('region', { name: '件数の推移' }))
+    const button = overview.getByRole('button', { name: '調査条件へ移動' })
+    expect(screen.getAllByRole('button', { name: '調査条件へ移動' })).toEqual([button])
+    fireEvent.click(button)
+    expect(conditions).toHaveFocus()
+  })
+
+  it.each([[503, /混み合って/], [429, /短時間に操作が多すぎます/]] as const)(
+    '混雑や回数制限（%s）は時間をおくよう案内し、警告の再読み込みボタン 1 つで再試行する',
+    async (status, reason) => {
+      setup()
+      renderTimeline()
+      await waitFor(() => expect(harness.calls).toHaveLength(1))
+      await act(async () => harness.calls[0].resolve(jsonResponse({}, status, { 'Retry-After': '1' })))
+      const failedCallCount = status === 503 ? 2 : 1
+      if (status === 503) {
+        await act(async () => vi.advanceTimersByTimeAsync(1100))
+        await waitFor(() => expect(harness.calls).toHaveLength(2))
+        await act(async () => harness.calls[1].resolve(jsonResponse({}, status)))
+      }
+      const warning = within(await screen.findByRole('alert'))
+      const retry = warning.getByRole('button', { name: '再読み込み' })
+      expect(warning.getByText(reason)).toBeVisible()
+      for (const name of ['件数の推移', '自動で見つけた手掛かり', '出来事の一覧', '絞った対象の影響範囲と変更']) {
+        const region = within(screen.getByRole('region', { name }))
+        expect(region.getByText(/時間をおいて再読み込みしてください/)).toHaveTextContent(reason)
+      }
+      expect(screen.getAllByRole('button', { name: '再読み込み' })).toEqual([retry])
+      expect(screen.queryByRole('button', { name: '調査条件へ移動' })).not.toBeInTheDocument()
+      expect(harness.calls).toHaveLength(failedCallCount)
+      fireEvent.click(retry)
+      await answer(failedCallCount)
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    },
+  )
+
+  it('集計と手掛かりと一覧が空なら、それぞれに理由と期間を見直す操作を出す', async () => {
+    setup()
+    renderTimeline()
+    await answer(0, emptyViewResponse({ overview: [bucket('2026-03-22T00:00:00Z')] }))
+    for (const [name, reason, action] of [
+      ['件数の推移', 'この期間に集計された出来事はありません。', '調査条件へ移動'],
+      ['自動で見つけた手掛かり', 'この期間の出来事は 0 件です。', '調査条件へ移動'],
+      ['出来事の一覧', 'この期間に出来事はありません。', '期間を広げる'],
+    ]) {
+      const region = within(screen.getByRole('region', { name }))
+      expect(region.getByText(reason, { exact: name !== '自動で見つけた手掛かり' })).toBeVisible()
+      expect(region.getByRole('button', { name: action })).toBeVisible()
+    }
+  })
+
+  it('ログを含む moid だけの結果では、ログが未集計だと分かるように空の理由を表示する', async () => {
+    window.history.replaceState(null, '', FIXED_IMPACT_HASH)
+    setup()
+    renderTimeline()
+    await answer(0, emptyViewResponse({ overview: [bucket('2026-03-22T00:00:00Z')] }))
+    const overview = within(screen.getByRole('region', { name: '件数の推移' }))
+    expect(overview.getByText('対象名が無いため、エラーログは集計していません。')).toBeVisible()
+    expect(overview.getByText('この条件で表示できる集計はありません。')).toBeVisible()
+    for (const name of ['自動で見つけた手掛かり', '出来事の一覧']) {
+      expect(within(screen.getByRole('region', { name })).getByText(/^ログは集計していません。/)).toBeVisible()
+    }
+    expect(screen.queryByText('この期間に出来事はありません。')).not.toBeInTheDocument()
+    expect(screen.getByRole('status', { name: 'タイムラインの読み込み' })).toHaveTextContent(/ログ.*集計していません/)
+  })
+
+  it.each([
+    FIXED_IMPACT_HASH + '&entity=vm-a',
+    FIXED_IMPACT_HASH.replace('&entity_moid=vm-10', ''),
+    FIXED_IMPACT_HASH + '&sources=event',
+  ])('ログの種別・moid・空の対象名が揃わないときは未集計と案内しない（%s）', async (hash) => {
+    window.history.replaceState(null, '', hash)
+    setup()
+    renderTimeline()
+    await answer(0, emptyViewResponse())
+    expect(screen.queryByText(/エラーログは集計していません/)).not.toBeInTheDocument()
+    expect(screen.getByText('この期間に出来事はありません。')).toBeVisible()
+  })
+
+  it('条件を変えても、前の結果が表示されている間は読み込んだ条件でログの範囲を示す', async () => {
+    window.history.replaceState(null, '', FIXED_IMPACT_HASH + '&entity=vm-a')
+    setup()
+    renderTimeline()
+    await answer(0)
+    window.history.replaceState(null, '', FIXED_IMPACT_HASH)
+    fireEvent(window, new HashChangeEvent('hashchange'))
+    await waitFor(() => expect(harness.calls).toHaveLength(2))
+    expect(screen.queryByText(/エラーログは集計していません/)).not.toBeInTheDocument()
+    await answer(1)
+    expect(screen.getByText(/エラーログは集計していません/)).toBeVisible()
   })
 
   it('移動ボタンの文言を移動先に合わせる', async () => {
@@ -1987,23 +2114,95 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     }
   })
 
-  it.each([false, true])('起点付きの URL から開いたときだけ出来事の一覧を先に配置する（起点あり: %s）', async (anchored) => {
+  it.each([false, true])('起点付きで開いた場合だけ 1023px 以下で一覧を先に配置する（起点あり: %s）', async (anchored) => {
     const anchor = anchored ? '2026-03-22T00:28:00Z' : null
     const anchorParam = anchor ? `&anchor=${anchor}` : ''
     window.history.replaceState(null, '', `/#/timeline?from=2026-03-22T00:00:00Z&to=2026-03-22T01:00:00Z${anchorParam}`)
-    setup()
-    renderTimeline()
-    await answer(0, populated({ anchor_utc: anchor }))
+    const originalWidth = window.innerWidth
+    try {
+      setViewportWidth(1024)
+      setup()
+      renderTimeline()
+      await answer(0, populated({ anchor_utc: anchor }))
+      const items = screen.getByRole('region', { name: '出来事の一覧' })
+      const overview = screen.getByRole('region', { name: '件数の推移' })
+      const clues = screen.getByRole('region', { name: '自動で見つけた手掛かり' })
+      const alarms = screen.getByText('選択期間のアラーム', { selector: 'summary strong' })
+      const target = screen.getByRole('region', { name: '絞った対象の影響範囲と変更' })
+      expect(after(overview, clues)).toBe(true)
+      expect(after(clues, alarms)).toBe(true)
+      expect(after(alarms, target)).toBe(true)
+      expect(after(target, items)).toBe(true)
 
-    const items = await screen.findByRole('region', { name: '出来事の一覧' })
-    const overview = screen.getByRole('region', { name: '件数の推移' })
-    const [first, second] = anchored ? [items, overview] : [overview, items]
-    expect(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    if (anchored) {
-      fireEvent.click(screen.getByRole('button', { name: '起点付近へ移動' }))
-      const nearest = await rowButton(/CPU 高負荷: 発火/)
-      expect(nearest).toHaveFocus()
-      expect(nearest).toHaveAttribute('aria-expanded', 'true')
+      setViewportWidth(1023)
+      expect(after(overview, clues)).toBe(true)
+      expect(after(alarms, target)).toBe(true)
+      expect(after(items, overview)).toBe(anchored)
+      expect(after(target, items)).toBe(!anchored)
+      if (anchored) {
+        fireEvent.click(screen.getByRole('button', { name: '起点付近へ移動' }))
+        const nearest = await rowButton(/CPU 高負荷: 発火/)
+        expect(nearest).toHaveFocus()
+        expect(nearest).toHaveAttribute('aria-expanded', 'true')
+      }
+      setViewportWidth(1024)
+      expect(after(target, items)).toBe(true)
+    } finally {
+      setViewportWidth(originalWidth)
+    }
+  })
+
+  it('件数の推移は全幅で、作業台は 1023px 以下で 1 列になる', async () => {
+    const originalWidth = window.innerWidth
+    try {
+      setViewportWidth(1024)
+      setup()
+      renderTimeline()
+      await answer(0)
+      const overview = screen.getByRole('region', { name: '件数の推移' }).parentElement!
+      const results = overview.parentElement!
+      expect(timelineStyles().some((rule) => rule instanceof CSSStyleRule &&
+        overview.matches(rule.selectorText) && rule.style.getPropertyValue('grid-column') === '1 / -1')).toBe(true)
+      expect(results).not.toHaveAttribute('data-narrow')
+      setViewportWidth(1023)
+      expect(results).toHaveAttribute('data-narrow')
+      setViewportWidth(1024)
+      expect(results).not.toHaveAttribute('data-narrow')
+    } finally {
+      setViewportWidth(originalWidth)
+    }
+  })
+
+  it.each([false, true])('幅をまたいだ並べ替えでフォーカスが落ちたときだけ復帰する（別の操作をフォーカス: %s）', async (moveFocus) => {
+    const originalWidth = window.innerWidth
+    try {
+      setViewportWidth(1023)
+      window.history.replaceState(null, '', FIXED_IMPACT_HASH + '&anchor=2026-03-22T00:30:00Z')
+      setup()
+      renderTimeline()
+      await answer(0, populated({ anchor_utc: '2026-03-22T00:30:00Z' }))
+      const list = screen.getByRole('region', { name: '出来事の一覧' })
+      const control = within(list).getByRole('combobox', { name: '並び順' })
+      const update = screen.getByRole('button', { name: '更新' })
+      const workbench = list.parentElement!
+      const append = workbench.appendChild.bind(workbench)
+      // happy-dom は DOM の移動で自動的に blur しないため、ブラウザで起こるフォーカスの脱落を再現する。
+      const loseFocus = vi.fn(() => moveFocus ? update.focus() : control.blur())
+      vi.spyOn(workbench, 'appendChild').mockImplementation(<T extends Node>(child: T): T => {
+        if (child === list) loseFocus()
+        return append(child)
+      })
+      act(() => control.focus())
+      const focus = control.focus.bind(control)
+      // React の自動復帰が効かない場合も、操作の位置を変えずに復帰できることを確かめる。
+      vi.spyOn(control, 'focus').mockImplementation((options) => {
+        if (options?.preventScroll) focus(options)
+      })
+      setViewportWidth(1024)
+      expect(loseFocus).toHaveBeenCalledOnce()
+      expect(moveFocus ? update : control).toHaveFocus()
+    } finally {
+      setViewportWidth(originalWidth)
     }
   })
 
@@ -2021,8 +2220,9 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     setup()
     renderTimeline()
     await answer(0, populated({ highlights: { ...populated().highlights, new_log_patterns: [] } }))
-    const summary = (await screen.findByText('自動で見つけた手掛かり')).closest('summary')
-    expect(summary?.closest('details')).not.toHaveAttribute('open')
+    const clues = await screen.findByRole('region', { name: '自動で見つけた手掛かり' })
+    const summary = within(clues).getByText(/障害パターン 0 件/, { selector: 'p' }).parentElement!
+    expect(within(clues).getByRole('heading', { name: '影響の大きい対象' })).toBeVisible()
     expect(summary).toHaveTextContent('最初の兆候')
     expect(summary).toHaveTextContent('影響の大きい対象 vm-a（3 件）')
     expect(summary).toHaveTextContent('障害パターン 0 件')
@@ -2038,6 +2238,67 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(summary).toHaveTextContent('一覧のログを省略')
   })
 
+  it('対象未確定のカードでは vCenter と moid の分かる最初の候補で絞り、同じカードの見出しへフォーカスする', async () => {
+    setup()
+    renderTimeline()
+    const response = populated()
+    const [candidate] = response.highlights.top_entities
+    await answer(0, populated({ highlights: {
+      ...response.highlights,
+      top_entities: [
+        { ...candidate, entity_name: '名前のみ', entity_moid: null },
+        { ...candidate, entity_name: 'vCenter 不明', vcenter_id: null },
+        candidate,
+        { ...candidate, entity_name: 'vm-b', entity_moid: 'vm-11' },
+      ],
+    } }))
+    const target = within(screen.getByRole('region', { name: '絞った対象の影響範囲と変更' }))
+    expect(target.getByText(/vCenter と対象（ホスト・VM）を 1 つに決めると/)).toBeVisible()
+    const button = target.getByRole('button', { name: 'vm-a（vc-main）で絞る' })
+    act(() => button.focus())
+    fireEvent.click(button)
+    await answer(1)
+    expect(harness.calls[1].body).toMatchObject({ entity: 'vm-a', vcenter_id: VC, entity_moid: 'vm-10' })
+    expect(button).not.toBeInTheDocument()
+    expect(target.getByRole('heading', { name: '絞った対象の影響範囲と変更' })).toHaveFocus()
+  })
+
+  it('名前だけの候補しかなければ、影響範囲のカードから調査条件へ戻れる', async () => {
+    setup()
+    renderTimeline()
+    const response = populated()
+    await answer(0, { ...response, highlights: { ...response.highlights, top_entities: [
+      { ...response.highlights.top_entities[0], entity_moid: null },
+    ] } })
+    const target = within(screen.getByRole('region', { name: '絞った対象の影響範囲と変更' }))
+    expect(target.getByText(/影響の大きい対象の候補がありません/)).toBeVisible()
+    expect(target.queryByRole('button', { name: /で絞る$/ })).not.toBeInTheDocument()
+    fireEvent.click(target.getByRole('button', { name: '調査条件へ移動' }))
+    expect(screen.getByRole('region', { name: 'タイムラインの条件' })).toHaveFocus()
+  })
+
+  it('対象未確定のカードでは、初回の読み込み中や失敗を候補なしと案内しない', async () => {
+    setup()
+    renderTimeline()
+    const card = within(screen.getByRole('region', { name: '絞った対象の影響範囲と変更' }))
+    expect(card.getByText('読み込み中…')).toBeVisible()
+    expect(card.queryByText(/影響の大きい対象の候補がありません/)).not.toBeInTheDocument()
+    await waitFor(() => expect(harness.calls).toHaveLength(1))
+    await act(async () => harness.calls[0].resolve(jsonResponse({}, 500)))
+    expect(card.getByText(/読み込みに失敗したため表示できません/)).toBeVisible()
+    expect(card.queryByText(/影響の大きい対象の候補がありません/)).not.toBeInTheDocument()
+  })
+
+  it('対象が確定していて期間が無効なら、影響範囲のカードに条件を見直す案内を出す', async () => {
+    window.history.replaceState(null, '', FIXED_IMPACT_HASH.replace('2026-03-22T01:00:00Z', '2026-09-22T01:00:00Z'))
+    setup()
+    renderTimeline()
+    const message = (await screen.findByRole('alert')).querySelector('p')!.textContent!
+    const target = within(screen.getByRole('region', { name: '絞った対象の影響範囲と変更' }))
+    expect(target.getByText(`${message} 調査条件を見直してください。`)).toBeVisible()
+    expect(target.queryByText(/vCenter と対象（ホスト・VM）を 1 つに決めると/)).not.toBeInTheDocument()
+  })
+
   it('一意の対象では構成変更と構成の差分を同じ移動先に表示する', async () => {
     window.history.replaceState(null, '', FIXED_IMPACT_HASH)
     setup()
@@ -2050,9 +2311,8 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     const target = within(screen.getByRole('region', { name: '絞った対象の影響範囲と変更' }))
     expect(target.getByRole('region', { name: '構成変更' })).toHaveTextContent('VM の構成変更')
     expect(target.getByRole('region', { name: '構成の差分' })).toBeInTheDocument()
-    const clues = screen.getByText('自動で見つけた手掛かり')
-    expect(clues.closest('summary')).toHaveTextContent('構成変更 1 件')
-    fireEvent.click(clues)
+    const clues = within(screen.getByRole('region', { name: '自動で見つけた手掛かり' }))
+    expect(clues.getByText(/構成変更 1 件/)).toBeVisible()
     const highlights = within(screen.getByRole('region', { name: '期間全体の手掛かり' }))
     expect(highlights.queryByRole('region', { name: '構成変更' })).toBeNull()
     fireEvent.click(highlights.getByRole('button', { name: '対象の構成変更を見る' }))
@@ -2089,9 +2349,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       detected_patterns: [{ ...DETECTED_PATTERN, level, entity_name }], detected_patterns_total: 1,
     } }))
     const patterns = await screen.findByRole('region', { name: '検知した障害パターン' })
-    const clues = patterns.closest('details')!
-    expect(clues).not.toHaveAttribute('open')
-    fireEvent.click(screen.getByText('自動で見つけた手掛かり'))
+    expect(patterns).toBeVisible()
     const card = within(patterns)
     expect(card.getByText(DETECTED_PATTERN.title)).toBeInTheDocument()
     expect(card.getByText(levelLabel)).toBeInTheDocument()
@@ -2125,7 +2383,6 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       ],
       detected_patterns_total: 5,
     } }))
-    fireEvent.click(await screen.findByText('自動で見つけた手掛かり'))
     const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
     const time = formatIsoInTimeZone(pdl.first_utc, 'UTC')
     for (const text of ['デバイス naa.a01', 'デバイス naa.b02',
@@ -2249,13 +2506,15 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect((await card()).getByText(message)).toBeInTheDocument()
     })
 
-    it('ログを選んでいない空の結果ではハイライトを表示しない', async () => {
+    it('ログを選んでいない空の結果ではログの型を出さず、手掛かりに空の理由を表示する', async () => {
       window.history.replaceState(null, '', '/#/timeline?range=1h&sources=metric')
       setup()
       renderTimeline()
       await answer(0, emptyViewResponse())
       await screen.findByText('この期間に出来事はありません。')
-      expect(screen.queryByRole('region', { name: '期間全体の手掛かり' })).not.toBeInTheDocument()
+      const clues = within(screen.getByRole('region', { name: '自動で見つけた手掛かり' }))
+      expect(clues.queryByRole('region', { name: '初めて警告以上で出たログの型' })).not.toBeInTheDocument()
+      expect(clues.getByText(/^この期間の出来事は 0 件です/)).toBeVisible()
     })
 
     it('慣らし中の出どころと保持期間の注記を表示する', async () => {
@@ -2343,7 +2602,9 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       renderTimeline()
       await answer(0, emptyViewResponse({ highlights: { baseline_status: status } }))
       expect((await card('平常との比較')).getByText(text)).toBeInTheDocument()
-      expect(document.querySelector('.timeline-highlights > summary')).toHaveTextContent(summary)
+      expect(within(screen.getByRole('region', { name: '自動で見つけた手掛かり' })).getByText(summary, {
+        exact: false, selector: '.timeline-highlights__summary > p',
+      })).toBeVisible()
     })
 
     it('平常の範囲・時間帯・リンクを表示し、まとめにも件数を出す', async () => {
@@ -3087,10 +3348,49 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       return view
     }
 
-    it('保存済みの結果を開くときも現在のデータへ戻るときも、同じ ID の強調を引き継がない', async () => {
-      setup({ snapshots: [listItem()] })
+    it('保存した条件がログを含む moid だけなら、保存結果のログも未集計と分かる', async () => {
+      const request = { ...viewRequest, entity: '', entity_moid: 'host-10', sources: ['event', 'log'] }
+      await openSnapshot(listItem({ view_request: request }), detailOf({ view_request: request, result: emptyViewResponse() }))
+      await screen.findByRole('note', { name: '保存時点の内容' })
+      const overview = within(screen.getByRole('region', { name: '件数の推移' }))
+      expect(overview.getByText('対象名が無いため、エラーログは集計していません。')).toBeVisible()
+      expect(overview.queryByRole('application', { name: '件数の推移グラフ' })).not.toBeInTheDocument()
+    })
+
+    it('起点のない保存結果でも、狭い画面では一覧を先に置き、再集計すると元の順番に戻す', async () => {
+      const originalWidth = window.innerWidth
+      try {
+        setViewportWidth(1023)
+        await openSnapshot(listItem(), detailOf())
+        await screen.findByRole('note', { name: '保存時点の内容' })
+        const items = screen.getByRole('region', { name: '出来事の一覧' })
+        const overview = screen.getByRole('region', { name: '件数の推移' })
+        const clues = screen.getByRole('region', { name: '自動で見つけた手掛かり' })
+        expect(after(items, overview)).toBe(true)
+        expect(after(overview, clues)).toBe(true)
+        setViewportWidth(1024)
+        expect(after(overview, clues)).toBe(true)
+        expect(after(clues, items)).toBe(true)
+        setViewportWidth(1023)
+
+        fireEvent.click(screen.getByRole('button', { name: '現在のデータで再集計' }))
+        await answer(1, populated())
+        expect(after(screen.getByRole('region', { name: '件数の推移' }), clues)).toBe(true)
+        expect(after(clues, items)).toBe(true)
+      } finally {
+        setViewportWidth(originalWidth)
+      }
+    })
+
+    it('現在のデータと保存結果の間でも、別の保存結果へ移るときも、同じ ID の強調を引き継がない', async () => {
+      const other = listItem({
+        snapshot_id: '00000000-0000-4000-8000-0000000000bb',
+        operator_note: '別の保存結果',
+      })
+      setup({ snapshots: [listItem(), other] })
       const response = markerResponse()
       harness.extra.set(`/api/incident-timeline/snapshots/manual/${SNAPSHOT_ID}`, () => jsonResponse(detailOf({ result: response })))
+      harness.extra.set(`/api/incident-timeline/snapshots/manual/${other.snapshot_id}`, () => jsonResponse({ ...other, result: response }))
       renderTimeline()
       await answer(0, response)
       fireEvent.click(overviewMarker(/^アラート 6 件/))
@@ -3098,6 +3398,13 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       fireEvent.click(screen.getByRole('button', { name: /スナップショット/ }))
       fireEvent.click(await screen.findByRole('button', { name: '結果つきメモ' }))
       await screen.findByRole('note', { name: '保存時点の内容' })
+      expect(highlightNotice()).toBeNull()
+      expect(highlights()).toEqual([])
+
+      fireEvent.click(overviewMarker(/^アラート 6 件/))
+      expect(highlights()).toHaveLength(3)
+      fireEvent.click(screen.getByRole('button', { name: '別の保存結果' }))
+      await waitFor(() => expect(screen.getByRole('note', { name: '保存時点の内容' })).toHaveTextContent('運用メモ: 別の保存結果'))
       expect(highlightNotice()).toBeNull()
       expect(highlights()).toEqual([])
 

@@ -277,6 +277,45 @@
   margin: 0;
 }
 
+.timeline-results {
+  display: grid;
+  grid-template-columns: 420px minmax(0, 1fr);
+  align-items: start;
+  gap: var(--spacing-3);
+}
+
+@media (max-width: 1100px) {
+  .timeline-results {
+    grid-template-columns: 360px minmax(0, 1fr);
+  }
+}
+
+.timeline-results[data-narrow] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.timeline-results__overview {
+  grid-column: 1 / -1;
+}
+
+.timeline-results > * {
+  min-inline-size: 0;
+}
+
+.timeline-workbench__left {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--spacing-3);
+}
+
+.timeline-workbench__left > .timeline-alarm-history {
+  margin: 0;
+}
+
+.timeline-result-explanation {
+  margin-block: var(--spacing-2);
+}
+
 .timeline-results--loading {
   opacity: 0.55;
 }
@@ -348,17 +387,14 @@
   font-size: var(--font-size-footnote);
 }
 
-.timeline-disclosure__clues {
-  display: inline-flex;
+.timeline-highlights__summary-clues {
+  display: flex;
   flex-wrap: wrap;
   gap: 0 var(--spacing-3);
   max-width: 100%;
   font-size: var(--font-size-footnote);
   font-weight: var(--font-weight-semibold);
-}
-
-.timeline-target-sections__note {
-  grid-column: 1 / -1;
+  margin: 0;
 }
 
 .timeline-records {
@@ -371,6 +407,13 @@
 }
 
 /* ---- 件数の推移 ---- */
+.timeline-overview__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--spacing-3);
+}
+
 .timeline-overview__chart {
   width: 100%;
   overflow: hidden;
@@ -1252,14 +1295,13 @@
 
 .timeline-target-sections {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 28rem), 1fr));
-  align-items: start;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--spacing-3);
-  margin-block: var(--spacing-4);
-}
-
-.timeline-top-vms {
-  grid-column: 1 / -1;
+  padding: var(--spacing-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-panel);
+  background: var(--color-background-secondary);
+  overflow-wrap: anywhere;
 }
 
 .timeline-top-vms .timeline-impact__groups {
@@ -1275,6 +1317,13 @@
 .timeline-target-sections > * {
   min-inline-size: 0;
   margin-block: 0;
+}
+
+.timeline-target-sections > :is(.timeline-impact, .timeline-config-diffs, .timeline-highlights__card) {
+  padding: var(--spacing-3) 0 0;
+  border: 0;
+  border-block-start: 1px solid var(--color-border);
+  border-radius: 0;
 }
 
 .timeline-config-diffs {

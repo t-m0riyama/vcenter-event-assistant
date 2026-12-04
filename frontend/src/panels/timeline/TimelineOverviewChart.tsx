@@ -32,6 +32,9 @@ type Props = {
   timeZone: string
   /** メトリクスを一覧から省いたとき true。`metric_breach` は当てにならないので系列を出さない。 */
   metricOmitted?: boolean
+  headingAction?: ReactNode
+  scopeNotice?: string
+  emptyNotice?: ReactNode
   onSelectRange: (range: ResolvedRange) => void
   /**
    * グラフの下に並べる帯（アラームなど）。押す・ドラッグする操作の外に置き、描画域の左右の余白を
@@ -82,6 +85,9 @@ export function TimelineOverviewChart({
   anchorUtc,
   timeZone,
   metricOmitted = false,
+  headingAction,
+  scopeNotice,
+  emptyNotice,
   onSelectRange,
   lanes,
 }: Props) {
@@ -89,8 +95,10 @@ export function TimelineOverviewChart({
   const colors = useChartThemeColors()
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const [width, setWidth] = useState(0)
+  const hasBuckets = buckets.length > 0
 
   useEffect(() => {
+    if (!hasBuckets) return
     const el = wrapRef.current
     if (!el) return
     const update = () => setWidth(el.clientWidth)
@@ -99,7 +107,7 @@ export function TimelineOverviewChart({
     const ro = new ResizeObserver(update)
     ro.observe(el)
     return () => ro.disconnect()
-  }, [])
+  }, [hasBuckets])
 
   const rows: Row[] = useMemo(
     () =>
@@ -214,7 +222,6 @@ export function TimelineOverviewChart({
     return typeof n === 'number' && Number.isInteger(n) && n >= 0 && n < rows.length ? n : null
   }
 
-  if (rows.length === 0) return null
   const pointerHandlers = {
     onMouseDown: (state: unknown) => {
       const i = indexOf(state)
@@ -237,9 +244,8 @@ export function TimelineOverviewChart({
     '--timeline-plot-right': `${CHART_MARGIN_RIGHT + (logSeries ? RIGHT_AXIS_WIDTH : 0)}px`,
   } as CSSProperties
 
-  return (
-    <section className="timeline-overview" aria-labelledby={headingId}>
-      <h3 id={headingId} className="timeline-section-title">件数の推移</h3>
+  const chart = hasBuckets && (
+    <>
       <p className="hint">増えている時間帯を見つけ、クリックやドラッグで期間を絞れます。</p>
       <p id="timeline-overview-help" className="visually-hidden">
         クリックでその時間帯、ドラッグで選んだ範囲に期間を絞ります。キーボードでは、左右の矢印で時間帯を選び、Shift を押しながら矢印で範囲を広げ、Enter で期間を絞ります。Escape で選択をやめます。
@@ -384,6 +390,17 @@ export function TimelineOverviewChart({
         </div>
       </div>
       {lanes ? <div className="timeline-overview__lanes" style={plotInsets}>{lanes}</div> : null}
+    </>
+  )
+  return (
+    <section className="timeline-overview" aria-labelledby={headingId}>
+      <div className="timeline-overview__head">
+        <h3 id={headingId} className="timeline-section-title">件数の推移</h3>
+        {headingAction}
+      </div>
+      {scopeNotice && <p className="hint">{scopeNotice}</p>}
+      {emptyNotice}
+      {chart}
     </section>
   )
 }
