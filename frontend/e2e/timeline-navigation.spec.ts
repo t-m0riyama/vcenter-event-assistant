@@ -94,11 +94,13 @@ async function openWorkbench(page: Page, {
   markedRows = [],
   anchorMinute,
   withTarget = false,
+  withClue = false,
 }: {
   rowCount?: number
   markedRows?: number[]
   anchorMinute?: number
   withTarget?: boolean
+  withClue?: boolean
 }) {
   await page.setViewportSize({ width: 1280, height: 720 })
   const response = VIEW_RESPONSE_EXAMPLE
@@ -107,7 +109,7 @@ async function openWorkbench(page: Page, {
   const anchor = anchorMinute === undefined ? null : timestamp(anchorMinute)
   const rows = Array.from({ length: rowCount }, (_, index) => ({
     ...response.items[0],
-    id: `event:workbench-${index}`,
+    id: withClue ? `event:${index + 1}` : `event:workbench-${index}`,
     title: `作業台のイベント ${index + 1}`,
     // 連続する強調対象は同じバケットに入れ、「次の行」で移れるようにする。
     timestamp_utc: markedRows.length > 1 && index === markedRows[1] ? timestamp(markedRows[0] + 0.5) : timestamp(index),
@@ -116,6 +118,14 @@ async function openWorkbench(page: Page, {
     level: markedRows.includes(index) ? 'warning' : 'info',
     count: 1,
   }))
+  const changes = withClue ? Array.from({ length: 6 }, (_, index) => ({
+    kind: 'vm_reconfigure',
+    label: `作業台の構成変更 ${index + 1}`,
+    first_utc: timestamp(index === 5 ? 48 : index),
+    last_utc: timestamp(index === 5 ? 49 : index),
+    event_ids: index === 5 ? [49, 50] : [index + 1],
+    event_count: index === 5 ? 2 : 1,
+  })) : []
   await page.route('**/api/incident-timeline/view', (route) => route.fulfill({
     json: {
       ...response,
@@ -129,6 +139,7 @@ async function openWorkbench(page: Page, {
       })),
       items: rows,
       total_items: rows.length,
+      highlights: withClue ? { ...response.highlights, config_changes: changes, config_changes_total: changes.length } : response.highlights,
     },
   }))
   const params = new URLSearchParams({ from: response.from_utc, to: response.to_utc })
@@ -213,4 +224,26 @@ test('2 列の作業台では左の列の下部への移動でも列の上端が
   await expect(heading).toBeFocused()
   await expectBelow(left, navigation, 0.9)
   await expectBelow(heading, navigation)
+})
+
+test('1280×720 の作業台では手掛かりと一覧を往復しても移動先が固定の帯に隠れない', async ({ page }) => {
+  const { items, navigation, band, row } = await openWorkbench(page, { withClue: true })
+  await expect(items.getByRole('combobox', { name: '並び順' })).toHaveValue('asc')
+  const left = page.getByRole('region', { name: '手掛かりと影響' })
+  const card = left.getByRole('listitem').filter({ hasText: '作業台の構成変更 6' })
+  await card.getByRole('button', { name: /^一覧の該当行を強調（2 行）/ }).click()
+  await expect(row(48)).toBeFocused()
+  await expectBelow(band, navigation)
+  await expectBelow(row(48), band)
+  await expect.poll(() => items.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
+
+  await band.getByRole('button', { name: '手掛かりに戻る', exact: true }).click()
+  await expect(card).toBeFocused()
+  await expectBelow(left, navigation, 0.9)
+  await expectBelow(card, navigation)
+  await expect.poll(() => card.evaluate((element) => {
+    const column = element.closest('.timeline-workbench__left')!
+    return element.getBoundingClientRect().top - column.getBoundingClientRect().top - column.clientTop
+  })).toBeGreaterThanOrEqual(7)
+  await expect.poll(() => left.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
 })

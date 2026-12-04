@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { Fragment, useEffect, useRef } from 'react'
 
 import type { MetricsFocus } from '../../hooks/metricsReplay'
 import type { TimelineViewItem } from '../../api/schemas'
@@ -12,6 +12,7 @@ import { alertStateLabel } from '../../alerts/alertStateLabel'
 import { excerpt, formatPct, KIND_LABELS, LEVEL_BADGE_CLASS, LEVEL_LABELS, titleBesideEntity } from './timelineLabels'
 import { correlationHashForItem, metricIntervalText, metricsFocusForItem } from './timelineModel'
 import { scrollTimelineTarget } from './timelineScroll'
+import { rowClueLabel, type ClueLink } from './clueLinks'
 
 type Props = {
   items: readonly TimelineViewItem[]
@@ -19,6 +20,8 @@ type Props = {
   nearestAnchorId: string | null
   expandedIds: ReadonlySet<string>
   highlightedIds: ReadonlySet<string> | undefined
+  cluesByRow: ReadonlyMap<string, readonly ClueLink[]>
+  onGoToClue: (key: string) => void
   onToggle: (id: string) => void
   /** 最初の兆候などからの移動の要求。`nonce` が変わるたびにスクロールしてフォーカスする。 */
   reveal: { id: string; nonce: number; expand: boolean } | null
@@ -68,6 +71,8 @@ function ItemRow({
   expanded,
   isRevealed,
   isHighlighted,
+  clues,
+  onGoToClue,
   onToggle,
   guideLoader,
   onFilterEntity,
@@ -80,6 +85,8 @@ function ItemRow({
   expanded: boolean
   isRevealed: boolean
   isHighlighted: boolean
+  clues: readonly ClueLink[] | undefined
+  onGoToClue: Props['onGoToClue']
   onToggle: () => void
   guideLoader: GuideLoader
   onFilterEntity: Props['onFilterEntity']
@@ -153,6 +160,27 @@ function ItemRow({
           <span className="timeline-row__excerpt">{excerpt(item.detail)}</span>
         ) : null}
       </button>
+      {clues?.length ? (
+        <div className="timeline-row__clues" role="group" aria-label="関連する手掛かり">
+          <span aria-hidden="true">手掛かり: </span>
+          {clues.map((clue, index) => {
+            const label = rowClueLabel(clue, clues)
+            return (
+              <Fragment key={clue.key}>
+                {index > 0 && <span aria-hidden="true">、</span>}
+                <button
+                  type="button"
+                  className="timeline-row__clue-link"
+                  aria-label={`手掛かり: ${label}`}
+                  onClick={() => onGoToClue(clue.key)}
+                >
+                  {label}
+                </button>
+              </Fragment>
+            )
+          })}
+        </div>
+      ) : null}
       {expanded ? (
         <div id={`${domId}-detail`} className="timeline-row__detail" role="region" aria-label={`${item.title} の詳細`}>
           <dl className="timeline-row__facts">
@@ -280,6 +308,8 @@ export function TimelineItemList({
   nearestAnchorId,
   expandedIds,
   highlightedIds,
+  cluesByRow,
+  onGoToClue,
   onToggle,
   reveal,
   guideLoader,
@@ -307,6 +337,8 @@ export function TimelineItemList({
           expanded={expandedIds.has(item.id)}
           isRevealed={reveal?.expand === true && reveal.id === item.id}
           isHighlighted={highlightedIds?.has(item.id) ?? false}
+          clues={cluesByRow.get(item.id)}
+          onGoToClue={onGoToClue}
           onToggle={() => onToggle(item.id)}
           guideLoader={guideLoader}
           onFilterEntity={onFilterEntity}

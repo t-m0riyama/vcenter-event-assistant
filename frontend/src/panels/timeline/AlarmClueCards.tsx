@@ -1,6 +1,7 @@
 import type { AlarmClueConditions, IncidentTimelineAlarmClues } from '../../api/schemas/incidentTimelineAlarmClues'
 import { formatChartAxisTick, formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
-import { ClueChronology, ConfigChangesCard, FirstSignalCard, NewEventTypesCard, type ClueTab } from './TimelineHighlights'
+import { ClueChronology, ConfigChangesCard, FirstSignalCard, NewEventTypesCard } from './TimelineHighlights'
+import type { ClueActions, ClueTab } from './clueLinks'
 import { omittedKindLabels } from './timelineModel'
 import { alarmClueWindowEndsNow } from './useAlarmClues'
 
@@ -9,13 +10,12 @@ type Props = {
   tab: ClueTab
   loadedPeriod: { from: string; to: string }
   clueConditions: AlarmClueConditions
-  listedIds: ReadonlySet<string>
+  clueActions: ClueActions
   timeZone: string
-  onRevealItem: (id: string) => void
   onSetAnchor: (timestampUtc: string) => void
 }
 
-export function AlarmClueCards({ clues, tab, loadedPeriod, clueConditions, listedIds, timeZone, onRevealItem, onSetAnchor }: Props) {
+export function AlarmClueCards({ clues, tab, loadedPeriod, clueConditions, clueActions, timeZone, onSetAnchor }: Props) {
   const at = (iso: string) => formatChartAxisTick(parseApiUtcInstantMs(iso), timeZone, { omitMonthDay: true })
   const end = alarmClueWindowEndsNow(clues) ? `現在（取得時の ${at(clues.to_utc)}）まで` : '30 分後'
   const entity = clues.entity_name || clues.entity_moid
@@ -30,7 +30,7 @@ export function AlarmClueCards({ clues, tab, loadedPeriod, clueConditions, liste
     return ms >= fromMs && ms < toMs
   }
   const first = clues.first_signal
-  const outsidePeriod = (first && !listedIds.has(first.id) && !canSetAnchor(first.timestamp_utc))
+  const outsidePeriod = (first && !clueActions.find(first)?.primary.length && !canSetAnchor(first.timestamp_utc))
     || clues.config_changes?.some((change) => !canSetAnchor(change.last_utc))
   return (
     <section aria-label="アラームの手掛かり">
@@ -49,7 +49,7 @@ export function AlarmClueCards({ clues, tab, loadedPeriod, clueConditions, liste
               <FirstSignalCard
                 first={first}
                 canSetAnchor={canSetAnchor(first.timestamp_utc)}
-                {...{ listedIds, timeZone, onRevealItem, onSetAnchor }}
+                {...{ clueActions, timeZone, onSetAnchor }}
               />
             ) : <p className="hint">取得できた範囲を判定しましたが、最初の兆候はありません。</p>}
             <ConfigChangesCard
@@ -61,14 +61,14 @@ export function AlarmClueCards({ clues, tab, loadedPeriod, clueConditions, liste
                 conditions: clueConditions,
                 target: { vcenterId: clues.vcenter_id, entityMoid: clues.entity_moid, entity: clues.entity_name },
               }}
-              {...{ listedIds, timeZone, onRevealItem, onSetAnchor }}
+              {...{ clueActions, timeZone, onSetAnchor }}
             />
           </div>
           <p className="hint">障害パターンと影響の大きい対象は判定していません。</p>
         </>
       ) : (
         <>
-          {!eventsUnselected && <NewEventTypesCard types={clues.new_event_types} timeZone={timeZone} />}
+          {!eventsUnselected && <NewEventTypesCard types={clues.new_event_types} timeZone={timeZone} clueActions={clueActions} />}
           <p className="hint">初出ログと平常との比較は判定していません。</p>
         </>
       )}

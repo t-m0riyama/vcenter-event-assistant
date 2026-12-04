@@ -10,7 +10,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { apiGet } from '../../api'
 import type { IncidentTimelineManualSnapshotListItem } from '../../api/schemas'
 import { pickAlarmClueConditions } from '../../api/schemas/incidentTimelineAlarmClues'
-import { eventPatternsResponseSchema } from '../../api/schemas/eventPatterns'
+import { eventPatternsResponseSchema, type EventPatternsResponse } from '../../api/schemas/eventPatterns'
 import { validateApiRange } from '../../datetime/apiRangeLimit'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import type { ChatHandoff } from '../../hooks/chatHandoff'
@@ -23,7 +23,9 @@ import { TimelineConditionBar } from './TimelineConditionBar'
 import { createGuideLoader } from './eventTypeGuideLoader'
 import { TimelineExportControls } from './TimelineExportControls'
 import { useTimelineExportActivity } from './useTimelineExportActivity'
-import { ConfigChangesCard, TimelineHighlights, type ClueTab } from './TimelineHighlights'
+import { ConfigChangesCard, TimelineHighlights } from './TimelineHighlights'
+import { buildClueLinks, type ClueActions, type ClueTab } from './clueLinks'
+import { needsPatternEventTypes } from './clueRows'
 import { AlarmClueCards } from './AlarmClueCards'
 import { useAlarmClues } from './useAlarmClues'
 import { TimelineConfigDiffSection } from './TimelineConfigDiffSection'
@@ -152,7 +154,8 @@ export function TimelinePanel({
   const [markerHighlight, setMarkerHighlight] = useState<{
     ids: ReadonlySet<string>
     kindLabel: string
-    rangeLabel: string
+    rangeLabel?: string
+    clueKey?: string
     snapshotId: string | undefined
     conditionsKey: string | null
     /** 押したときに要求していた条件。これが変わったら、応答を待たずに解除する。 */
@@ -160,8 +163,8 @@ export function TimelinePanel({
     lastMovedId: string
   } | null>(null)
   const [guideLoader] = useState(createGuideLoader)
-  const [patternTitles, setPatternTitles] = useState<ReadonlyMap<string, string>>(() => new Map())
-  const requestedPatternTitles = useRef(false)
+  const [patternDefinitions, setPatternDefinitions] = useState<EventPatternsResponse>([])
+  const requestedPatternDefinitions = useRef(false)
   const exportActivity = useTimelineExportActivity()
   const itemsHeadingId = useId()
   const itemFilterNotesId = useId()
@@ -188,6 +191,9 @@ export function TimelinePanel({
   const highlightsHeading = useRef<HTMLHeadingElement>(null)
   const alarmPickerRef = useRef<HTMLSelectElement>(null)
   const [clueTab, setClueTab] = useState<ClueTab>('detection')
+  const pendingClueKey = useRef<string | null>(null)
+  const clearClueEmphasis = useRef<(() => void) | undefined>(undefined)
+  useEffect(() => () => clearClueEmphasis.current?.(), [])
   const [alarmSelection, setAlarmSelection] = useState<{ id: string; requestKey: string } | null>(null)
   const focusedControl = useRef<{ target: Element; inResults: boolean } | null>(null)
 
@@ -341,16 +347,23 @@ export function TimelinePanel({
       data?.highlights.first_signal?.timestamp_utc,
     ),
   } : null
-  const hasOmittedPatterns = (data?.highlights.omitted_patterns.length ?? 0) > 0
+  const needsPatternDefinitions = useMemo(() => Boolean(data && (
+    data.highlights.omitted_patterns.length > 0
+    || data.highlights.detected_patterns.some((pattern) => needsPatternEventTypes(pattern, data.items))
+  )), [data])
   useEffect(() => {
-    if (!hasOmittedPatterns || requestedPatternTitles.current) return
-    requestedPatternTitles.current = true
+    if (!needsPatternDefinitions || requestedPatternDefinitions.current) return
+    requestedPatternDefinitions.current = true
     void apiGet<unknown>('/api/event-patterns')
-      .then((raw) => setPatternTitles(new Map(eventPatternsResponseSchema.parse(raw).map(({ id, title }) => [id, title]))))
+      .then((raw) => setPatternDefinitions(eventPatternsResponseSchema.parse(raw)))
       .catch(() => {
         // 定義が読めないときも、注記にはパターンの ID を出す。
       })
-  }, [hasOmittedPatterns])
+  }, [needsPatternDefinitions])
+  const patternTitles = useMemo(() => new Map(patternDefinitions.map(({ id, title }) => [id, title])), [patternDefinitions])
+  const patternEventTypes = useMemo(() => new Map(patternDefinitions.map(({ id, steps }) => [
+    id, new Set(steps.flatMap(({ event_types }) => event_types)),
+  ])), [patternDefinitions])
 
   const sortedItems = useMemo(() => (data ? sortTimelineItems(data.items, c.sortOrder) : []), [data, c.sortOrder])
   const itemsByFilter = useMemo(() => groupTimelineItemsByFilter(sortedItems), [sortedItems])
@@ -379,6 +392,7 @@ export function TimelinePanel({
   const highlightedCount = highlightedItems.reduce((total, item) => total + item.count, 0)
   const hiddenHighlightCount = matchedItems.length - highlightedItems.length
   const bannerVisible = matchedItems.length > 0 || recalculating
+  const highlightedRowIds = matchingHighlight?.ids
   useLayoutEffect(() => {
     if (!active) return
     const banners = [bannerVisible ? highlightBanner.current : null, narrowWorkbench ? null : leftRecalculationNotice.current]
@@ -396,7 +410,7 @@ export function TimelinePanel({
       observer?.disconnect()
       for (const column of columns) column?.style.removeProperty('--timeline-highlight-height')
     }
-  }, [active, bannerVisible, narrowWorkbench, recalculating])
+  }, [active, bannerVisible, highlightedRowIds, hiddenHighlightCount, narrowWorkbench, recalculating])
   // 起点は結果を取ったときのもの。条件を変えた直後に、古い結果の上へ新しい起点を描かない
   const resultSources = c.loadedRequest?.sources ?? c.conditions.sources
   const includesEvents = resultSources.includes('event')
@@ -450,16 +464,19 @@ export function TimelinePanel({
     allItemsFilterButton.current?.focus()
   }
 
-  const highlightMarker = ({ ids, kindLabel, rangeLabel }: ItemMarkerSelection) => {
+  const highlightRows = ({ ids, kindLabel, rangeLabel, clueKey }: Pick<ItemMarkerSelection, 'ids' | 'kindLabel'> & {
+    rangeLabel?: string
+    clueKey?: string
+  }, expand = false) => {
     const idSet = new Set(ids)
     const first = sortedItems.find(({ id }) => idSet.has(id))
     if (!first) return
     if (ids.some((id) => listedIds.has(id) && !visibleIds.has(id))) setItemFilter('all')
     setMarkerHighlight({
-      ids: idSet, kindLabel, rangeLabel, snapshotId,
+      ids: idSet, kindLabel, rangeLabel, clueKey, snapshotId,
       conditionsKey: c.loadedConditionsKey, requestedConditionsKey: c.requestedConditionsKey, lastMovedId: first.id,
     })
-    revealItem(first.id, false)
+    revealItem(first.id, expand)
   }
   const moveHighlight = (direction: -1 | 1) => {
     const rows = Array.from(itemsSection.current?.querySelectorAll<HTMLElement>('.timeline-row--highlighted') ?? [])
@@ -488,6 +505,55 @@ export function TimelinePanel({
   }
 
   const clueResult = alarmClues.result
+  const alarm = selectedAlarm && clueResult?.status === 'ready' ? clueResult.clues : null
+  const alarmId = selectedAlarm?.id
+  const clueLinks = useMemo(() => buildClueLinks(data, {
+    alarmId, alarm, includesEvents, changesWithTarget: Boolean(changesWithTarget), logsNotCollected, timeZone: c.timeZone, patternEventTypes,
+  }), [data, alarmId, alarm, includesEvents, changesWithTarget, logsNotCollected, c.timeZone, patternEventTypes])
+  const clueActions: ClueActions = {
+    find: (clue) => clueLinks.byData.get(clue),
+    highlight: (link, includeRelated) => {
+      const rows = includeRelated ? [...link.primary, ...link.related] : link.primary
+      highlightRows({ ids: rows.map(({ id }) => id), kindLabel: link.name, clueKey: link.key }, !includeRelated && rows.length === 1)
+    },
+  }
+  const focusClue = useCallback((key: string) => {
+    clearClueEmphasis.current?.()
+    const cards = resultsRef.current?.querySelectorAll<HTMLElement>('[data-clue-key]') ?? []
+    const card = Array.from(cards).find((candidate) => candidate.dataset.clueKey === key)
+    if (!card) {
+      goTo(highlightsHeading.current)
+      return
+    }
+    card.classList.add('timeline-clue--returned')
+    card.focus({ preventScroll: true })
+    scrollTimelineTarget(card, 'start', 8)
+    const timeout = window.setTimeout(() => {
+      card.classList.remove('timeline-clue--returned')
+      clearClueEmphasis.current = undefined
+    }, 2400)
+    clearClueEmphasis.current = () => {
+      window.clearTimeout(timeout)
+      card.classList.remove('timeline-clue--returned')
+      clearClueEmphasis.current = undefined
+    }
+  }, [])
+  useLayoutEffect(() => {
+    const key = pendingClueKey.current
+    if (!key) return
+    pendingClueKey.current = null
+    focusClue(key)
+  }, [clueTab, focusClue])
+  const goToClue = (key: string) => {
+    const tab = clueLinks.byKey.get(key)?.tab
+    if (tab && tab !== clueTab) {
+      pendingClueKey.current = key
+      setClueTab(tab)
+    } else {
+      focusClue(key)
+    }
+  }
+  const highlightedClueKey = matchingHighlight?.clueKey
   let selectedAlarmClues: ComponentProps<typeof TimelineHighlights>['selectedAlarmClues']
   if (selectedAlarm && data && clueConditions) {
     const name = selectedAlarm.alarm_name || selectedAlarm.alarm_moid
@@ -519,9 +585,8 @@ export function TimelinePanel({
           tab={clueTab}
           clueConditions={clueConditions}
           loadedPeriod={{ from: data.from_utc, to: data.to_utc }}
-          listedIds={listedIds}
+          clueActions={clueActions}
           timeZone={c.timeZone}
-          onRevealItem={openItem}
           onSetAnchor={c.setAnchor}
         />,
       }
@@ -643,7 +708,7 @@ export function TimelinePanel({
               anchorUtc={dataAnchor}
               truncatedItemCount={data.truncated ? shownItemCount : null}
               truncatedConfigChangeCount={data.config_change_items_truncated ? data.config_change_items_shown : null}
-              onHighlight={highlightMarker}
+              onHighlight={highlightRows}
             />
             {alarmPage.lastData && (
               <TimelineAlarmLanes
@@ -719,9 +784,9 @@ export function TimelinePanel({
       )}
       <div className="timeline-items__highlight" data-active={bannerVisible || undefined} data-workbench-sticky={bannerVisible || undefined} ref={highlightBanner}>
         {recalculating && <p className="timeline-workbench__recalculating" aria-hidden="true">{recalculationNotice}</p>}
-        <p role="status" aria-label="マーカーの強調">
+        <p role="status" aria-label={highlightedClueKey ? '手掛かりの強調' : 'マーカーの強調'}>
           {matchingHighlight && highlightedItems.length > 0 && (
-            <>{matchingHighlight.kindLabel}・{matchingHighlight.rangeLabel} の {highlightedItems.length} 行を強調しています
+            <>{matchingHighlight.kindLabel}{matchingHighlight.rangeLabel && `・${matchingHighlight.rangeLabel}`} の {highlightedItems.length} 行を強調しています
               {highlightedCount !== highlightedItems.length && `（出来事 ${highlightedCount} 件）`}</>
           )}
           {hiddenHighlightCount > 0 && (
@@ -737,6 +802,11 @@ export function TimelinePanel({
         )}
         {hiddenHighlightCount > 0 && (
           <button type="button" className="btn btn--gray" onClick={resetItemFilter}>すべてに戻す</button>
+        )}
+        {matchedItems.length > 0 && highlightedClueKey && (
+          <button type="button" className="btn btn--gray" onClick={() => goToClue(highlightedClueKey)}>
+            手掛かりに戻る
+          </button>
         )}
         {matchedItems.length > 0 && <button type="button" className="btn btn--gray" onClick={() => {
           setMarkerHighlight(null)
@@ -773,6 +843,8 @@ export function TimelinePanel({
           nearestAnchorId={nearestAnchorId}
           expandedIds={expandedIds}
           highlightedIds={matchingHighlight?.ids}
+          cluesByRow={clueLinks.byRow}
+          onGoToClue={goToClue}
           onToggle={toggle}
           reveal={reveal}
           guideLoader={guideLoader}
@@ -847,7 +919,7 @@ export function TimelinePanel({
             )}
             selectedAlarmClues={selectedAlarmClues}
             patternTitles={patternTitles}
-            listedIds={listedIds}
+            clueActions={clueActions}
             includesEvents={includesEvents}
             onOpenTargetChanges={changesWithTarget ? () => goTo(targetSection.current) : undefined}
             includesLogs={resultSources.includes('log')}
@@ -860,7 +932,6 @@ export function TimelinePanel({
             anchorUtc={dataAnchor}
             period={{ from: data.from_utc, to: data.to_utc }}
             timeZone={c.timeZone}
-            onRevealItem={openItem}
             onFilterEntity={c.filterByEntity}
             onSetAnchor={c.setAnchor}
           />
@@ -902,9 +973,8 @@ export function TimelinePanel({
                 highlights={data.highlights}
                 showingSaved={c.savedView !== null}
                 anchorUtc={dataAnchor}
-                listedIds={listedIds}
+                clueActions={clueActions}
                 timeZone={c.timeZone}
-                onRevealItem={openItem}
                 onFilterEntity={c.filterByEntity}
                 onSetAnchor={c.setAnchor}
               />

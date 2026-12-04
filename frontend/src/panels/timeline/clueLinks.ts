@@ -1,0 +1,159 @@
+import type { IncidentTimelineViewResponse } from '../../api/schemas'
+import type { IncidentTimelineAlarmClues } from '../../api/schemas/incidentTimelineAlarmClues'
+import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
+import { clueRows, type TimelineClue } from './clueRows'
+import { titleStartsWithEntity } from './timelineLabels'
+
+export type ClueTab = 'detection' | 'comparison'
+
+export type ClueLink = ReturnType<typeof clueRows> & {
+  key: string
+  tab: ClueTab | null
+  name: string
+  description: string
+  rowDetail: string
+  kind: TimelineClue['kind']
+}
+
+export type ClueActions = {
+  find: (data: TimelineClue['data']) => ClueLink | undefined
+  highlight: (link: ClueLink, includeRelated: boolean) => void
+}
+
+function describeClue({ kind, data }: TimelineClue): { identity: unknown[]; name: string; details: (string | null | undefined)[] } {
+  switch (kind) {
+    case 'signal':
+      return {
+        identity: [data.id],
+        name: '最初の兆候',
+        details: [data.title, titleStartsWithEntity(data.title, data.entity_name) ? null : data.entity_name, data.vcenter_name ?? data.vcenter_id],
+      }
+    case 'pattern':
+      return {
+        identity: [data.pattern_id, data.vcenter_id, data.entity_moid, data.first_utc, data.event_ids[0] ?? data.last_utc],
+        name: data.title,
+        details: [data.entity_name || data.entity_moid, data.vcenter_name ?? data.vcenter_id, data.device_id,
+          data.event_ids[0] === undefined ? null : `イベント ID ${data.event_ids[0]}`],
+      }
+    case 'change':
+      return {
+        identity: [data.kind, data.vcenter_id ?? null, data.entity_moid ?? null, data.entity_moid ? null : data.entity_name,
+          data.first_utc, data.event_ids[0] ?? data.last_utc],
+        name: '構成変更',
+        details: [data.label, data.entity_name || data.entity_moid, data.vcenter_name ?? data.vcenter_id, data.user_names.join('、')],
+      }
+    case 'target':
+      return {
+        identity: [data.vcenter_id ?? null, data.entity_moid ?? null, data.entity_moid ? null : data.entity_name],
+        name: '影響の大きい対象',
+        details: [data.entity_name, data.vcenter_name ?? data.vcenter_id],
+      }
+    case 'newEvent':
+      return { identity: [data.event_type], name: '初めて出たイベント種別', details: [data.event_type] }
+    case 'unusualEvent':
+      return {
+        identity: [data.vcenter_id, data.event_type, data.hour_start_utc ?? null],
+        name: '平常より多いイベント種別',
+        details: [data.event_type, data.vcenter_name ?? data.vcenter_id],
+      }
+    case 'unusualMetric':
+      return {
+        identity: [data.vcenter_id, data.entity_moid, data.metric_key, data.hour_start_utc ?? null],
+        name: '平常から外れた指標',
+        details: [data.entity_name || data.entity_moid, data.metric_key, data.vcenter_name ?? data.vcenter_id],
+      }
+    case 'unusualLog':
+      return {
+        identity: [data.vcenter_id, data.host, data.hour_start_utc ?? null],
+        name: 'エラーログが多いホスト',
+        details: [data.host, data.vcenter_name ?? data.vcenter_id],
+      }
+    case 'newLog':
+      return { identity: [], name: '初めて警告以上で出たログの型', details: [] }
+  }
+}
+
+/** 両タブにあるカードを一覧と照合する。アラーム選択中はその応答を使う。 */
+export function buildClueLinks(
+  view: IncidentTimelineViewResponse | null,
+  { alarmId, alarm, includesEvents, changesWithTarget, logsNotCollected, timeZone, patternEventTypes }: {
+    alarmId: string | undefined
+    alarm: IncidentTimelineAlarmClues | null
+    includesEvents: boolean
+    changesWithTarget: boolean
+    logsNotCollected: boolean
+    timeZone: string
+    patternEventTypes: ReadonlyMap<string, ReadonlySet<string>>
+  },
+) {
+  const byKey = new Map<string, ClueLink>()
+  const byData = new Map<TimelineClue['data'], ClueLink>()
+  const byRow = new Map<string, ClueLink[]>()
+  if (!view) return { byKey, byData, byRow }
+
+  const add = (clue: TimelineClue, tab: ClueTab | null, scope: string) => {
+    const { identity, name, details } = describeClue(clue)
+    const { data } = clue
+    const start = 'first_utc' in data ? data.first_utc : 'hour_start_utc' in data ? data.hour_start_utc : null
+    const at = start ? formatIsoInTimeZone(start, timeZone) : null
+    const description = [...details, at].filter(Boolean).join('・')
+    const rowDetail = [clue.kind === 'pattern' ? clue.data.device_id : details[0], at].filter(Boolean).join('・')
+    const link = {
+      key: JSON.stringify([scope, clue.kind, ...identity]), tab, kind: clue.kind, name, description, rowDetail,
+      ...clueRows(clue, view, {
+        alarm: scope === `alarm:${alarmId}` ? alarm ?? undefined : undefined,
+        patternEventTypes: clue.kind === 'pattern' ? patternEventTypes.get(clue.data.pattern_id) : undefined,
+      }),
+    }
+    byKey.set(link.key, link)
+    byData.set(data, link)
+    if (clue.kind === 'target' || clue.kind === 'newEvent') return
+    for (const { id } of link.primary) {
+      const links = byRow.get(id)
+      if (links) links.push(link)
+      else byRow.set(id, [link])
+    }
+  }
+  const { highlights } = view
+  const detection = alarmId ? alarm : highlights
+  const scope = alarmId ? `alarm:${alarmId}` : 'period'
+  if (detection?.first_signal) add({ kind: 'signal', data: detection.first_signal }, 'detection', scope)
+  if (!alarmId) {
+    for (const data of highlights.detected_patterns) add({ kind: 'pattern', data }, 'detection', scope)
+  }
+  if (changesWithTarget) {
+    for (const data of highlights.config_changes ?? []) add({ kind: 'change', data }, null, 'target')
+  }
+  if (alarmId || (includesEvents && !changesWithTarget)) {
+    for (const data of detection?.config_changes ?? []) add({ kind: 'change', data }, 'detection', scope)
+  }
+  if (!alarmId) {
+    for (const data of highlights.top_entities) add({ kind: 'target', data }, 'detection', scope)
+  }
+  for (const data of detection?.new_event_types ?? []) add({ kind: 'newEvent', data }, 'comparison', scope)
+  if (!alarmId && highlights.baseline_status === 'ok') {
+    for (const data of highlights.unusual_event_types ?? []) add({ kind: 'unusualEvent', data }, 'comparison', scope)
+    for (const data of highlights.unusual_metrics ?? []) add({ kind: 'unusualMetric', data }, 'comparison', scope)
+    if (!logsNotCollected) {
+      for (const data of highlights.unusual_log_hosts ?? []) add({ kind: 'unusualLog', data }, 'comparison', scope)
+    }
+  }
+  return { byKey, byData, byRow }
+}
+
+export function rowClueLabel(link: ClueLink, clues: readonly ClueLink[]): string {
+  const sameName = clues.filter((candidate) => candidate.name === link.name)
+  if (sameName.length === 1) return link.name
+  if (link.rowDetail && sameName.filter((candidate) => candidate.rowDetail === link.rowDetail).length === 1) {
+    return `${link.name}（${link.rowDetail}）`
+  }
+  if (link.description && sameName.filter((candidate) => candidate.description === link.description).length === 1) {
+    return `${link.name}（${link.description}）`
+  }
+  return `${link.name}（${[link.rowDetail, `候補 ${sameName.indexOf(link) + 1}`].filter(Boolean).join('・')}）`
+}
+
+export function clueFocusProps(link: ClueLink | undefined) {
+  if (!link) return {}
+  return { 'data-clue-key': link.key, tabIndex: -1, 'aria-label': [link.name, link.description].filter(Boolean).join('・') }
+}

@@ -827,7 +827,9 @@
 
 .timeline-highlights__tabs [role='tab']:focus-visible,
 .timeline-highlights__tabpanel:focus-visible,
-.timeline-highlights__chronology summary:focus-visible {
+.timeline-highlights__chronology summary:focus-visible,
+.timeline-panel [data-clue-key]:focus-visible,
+.timeline-panel .timeline-clue--returned {
   outline: 2px solid var(--color-accent-text);
   outline-offset: -2px;
 }
@@ -930,6 +932,10 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--spacing-2);
+}
+
+.timeline-highlights__actions:empty {
+  display: none;
 }
 
 .timeline-highlights__actions a.btn {
@@ -1062,6 +1068,8 @@
 
 .timeline-workbench__column .timeline-items__highlight[data-active] {
   top: 0;
+  border-radius: 0;
+  box-shadow: 0 calc(-1 * var(--spacing-1)) var(--color-background-elevated);
 }
 
 .timeline-items__highlight p {
@@ -1098,6 +1106,38 @@
 
 .timeline-row__summary:focus-visible {
   outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+}
+
+.timeline-row__clues {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 0 var(--spacing-3) var(--spacing-1);
+  font-size: var(--font-size-footnote);
+}
+
+.timeline-row__clues > span:first-child {
+  margin-inline-end: var(--spacing-1);
+}
+
+.timeline-row__clue-link {
+  min-inline-size: var(--spacing-6);
+  min-block-size: var(--spacing-6);
+  max-inline-size: 100%;
+  padding: 0 var(--spacing-1);
+  border: 0;
+  background: transparent;
+  color: var(--color-accent-text);
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.timeline-row__clue-link:focus-visible {
+  outline: 2px solid var(--color-accent-text);
   outline-offset: -2px;
 }
 

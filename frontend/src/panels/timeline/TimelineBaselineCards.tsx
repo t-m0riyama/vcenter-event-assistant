@@ -1,4 +1,6 @@
 import { useId } from 'react'
+import { ClueRowActions } from './ClueRowActions'
+import { clueFocusProps, type ClueActions } from './clueLinks'
 import type { TimelineHighlights as Highlights } from '../../api/schemas'
 import type {
   BaselineBand,
@@ -82,12 +84,15 @@ function ListBody<T>({ items, total, render }: { items: readonly T[]; total: num
   )
 }
 
-function EventTypeItem({ item, period, timeZone }: { item: TimelineUnusualEventType; period: Period; timeZone: string }) {
+function EventTypeItem({ item, period, timeZone, clueActions }: {
+  item: TimelineUnusualEventType; period: Period; timeZone: string; clueActions: ClueActions
+}) {
   const descriptionId = useId()
+  const link = clueActions.find(item)
   const range = openRange(item.hour_start_utc, period)
   const href = correlationHash('events', { vcenterId: item.vcenter_id, ...range, eventType: item.event_type, minScore: '0' })
   return (
-    <li>
+    <li {...clueFocusProps(link)}>
       <p><strong id={descriptionId}>{item.event_type}</strong></p>
       <p className="timeline-highlights__meta">
         {[item.vcenter_name || item.vcenter_id, `${item.count} 件`, bandText(item.band, ' 件'), whenText(item.hour_start_utc, timeZone)]
@@ -95,29 +100,37 @@ function EventTypeItem({ item, period, timeZone }: { item: TimelineUnusualEventT
       </p>
       <div className="timeline-highlights__actions">
         <a className="btn btn--gray timeline-highlights__link" href={href} aria-describedby={descriptionId}>イベントで開く</a>
+        <ClueRowActions link={link} highlight={clueActions.highlight} />
       </div>
     </li>
   )
 }
 
-function MetricItem({ item, timeZone }: { item: TimelineUnusualMetric; timeZone: string }) {
+function MetricItem({ item, timeZone, clueActions }: { item: TimelineUnusualMetric; timeZone: string; clueActions: ClueActions }) {
   const direction = item.direction === 'high' ? '平常より多い' : '平常より少ない'
+  const link = clueActions.find(item)
   return (
-    <li>
+    <li {...clueFocusProps(link)}>
       <p><strong>{item.entity_name || item.entity_moid}</strong> {item.metric_key}</p>
       <p className="timeline-highlights__meta">
         {[item.vcenter_name || item.vcenter_id, `${compact(item.value)}（${direction}）`, bandText(item.band), whenText(item.hour_start_utc, timeZone)]
           .filter(Boolean).join('・')}
       </p>
+      <div className="timeline-highlights__actions">
+        <ClueRowActions link={link} highlight={clueActions.highlight} />
+      </div>
     </li>
   )
 }
 
-function LogHostItem({ item, period, timeZone }: { item: TimelineUnusualLogHost; period: Period; timeZone: string }) {
+function LogHostItem({ item, period, timeZone, clueActions }: {
+  item: TimelineUnusualLogHost; period: Period; timeZone: string; clueActions: ClueActions
+}) {
   const descriptionId = useId()
+  const link = clueActions.find(item)
   const href = correlationHash('logs', { vcenterId: item.vcenter_id, ...openRange(item.hour_start_utc, period) })
   return (
-    <li>
+    <li {...clueFocusProps(link)}>
       <p><strong id={descriptionId}>{item.host}</strong></p>
       <p className="timeline-highlights__meta">
         {[item.vcenter_name || item.vcenter_id, `${item.error_count} 件`, bandText(item.band, ' 件'), whenText(item.hour_start_utc, timeZone)]
@@ -125,16 +138,18 @@ function LogHostItem({ item, period, timeZone }: { item: TimelineUnusualLogHost;
       </p>
       <div className="timeline-highlights__actions">
         <a className="btn btn--gray timeline-highlights__link" href={href} aria-describedby={descriptionId}>ログで開く</a>
+        <ClueRowActions link={link} highlight={clueActions.highlight} />
       </div>
     </li>
   )
 }
 
-export function BaselineCards({ highlights, period, timeZone, entityFiltered }: {
+export function BaselineCards({ highlights, period, timeZone, entityFiltered, clueActions }: {
   highlights: Highlights
   period: Period
   timeZone: string
   entityFiltered: boolean
+  clueActions: ClueActions
 }) {
   const status = highlights.baseline_status
   const events = highlights.unusual_event_types
@@ -160,6 +175,7 @@ export function BaselineCards({ highlights, period, timeZone, entityFiltered }: 
                 item={e}
                 period={period}
                 timeZone={timeZone}
+                clueActions={clueActions}
               />
             )}
           />
@@ -177,6 +193,7 @@ export function BaselineCards({ highlights, period, timeZone, entityFiltered }: 
                   key={JSON.stringify([m.vcenter_id, m.entity_moid, m.metric_key, m.hour_start_utc ?? null])}
                   item={m}
                   timeZone={timeZone}
+                  clueActions={clueActions}
                 />
               )}
             />
@@ -197,6 +214,7 @@ export function BaselineCards({ highlights, period, timeZone, entityFiltered }: 
                 item={h}
                 period={period}
                 timeZone={timeZone}
+                clueActions={clueActions}
               />
             )}
           />
