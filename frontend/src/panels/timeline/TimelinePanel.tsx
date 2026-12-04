@@ -38,7 +38,13 @@ import { TimelineItemMarkers, type ItemMarkerSelection } from './TimelineItemMar
 import { TimelineOverviewChart } from './TimelineOverviewChart'
 import { TimelineSnapshotSection } from './TimelineSnapshotSection'
 import { KIND_LABELS } from './timelineLabels'
-import { keepTimelineHeadingVisible, scrollTimelineTarget } from './timelineScroll'
+import {
+  keepTimelineHeadingVisible,
+  measureTimelineColumn,
+  restoreTimelineColumn,
+  scrollTimelineTarget,
+  type TimelineColumnAnchor,
+} from './timelineScroll'
 import {
   defaultImpactTime,
   groupTimelineItemsByFilter,
@@ -178,6 +184,8 @@ export function TimelinePanel({
   const headerRef = useRef<HTMLElement>(null)
   const [currentStep, setCurrentStep] = useState<InvestigationStep>(1)
   const currentDestinationHeading = useRef<HTMLHeadingElement | null>(null)
+  /** 2 列の作業台で（1 列には列が無い）、今の段の列の上端が固定の見出しの下端からどれだけ離れていたか（最後にページを動かしたとき）。 */
+  const columnAnchor = useRef<TimelineColumnAnchor | null>(null)
   const [compactConditionsOpen, setCompactConditionsOpen] = useState(false)
   const conditionsRef = useRef<HTMLElement>(null)
   const conditionsHeading = useRef<HTMLHeadingElement>(null)
@@ -198,6 +206,9 @@ export function TimelinePanel({
     const tabs = panel.closest('.app')?.querySelector<HTMLElement>('.tabs')
     const page = document.documentElement
     let previousHeaderHeight = 0
+    const rememberColumn = () => {
+      columnAnchor.current = measureTimelineColumn(currentDestinationHeading.current, header)
+    }
     const updateScrollOffsets = () => {
       const headerHeight = Math.ceil(header.getBoundingClientRect().height) || header.offsetHeight
       const tabsHeight = Math.ceil(tabs?.getBoundingClientRect().height ?? 0) || tabs?.offsetHeight || 0
@@ -213,11 +224,17 @@ export function TimelinePanel({
       previousHeaderHeight = headerHeight
     }
     updateScrollOffsets()
+    // ほかのタブから戻ったときは、離れる前の位置ではなく今の位置を覚え直す。
+    rememberColumn()
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(updateScrollOffsets)
     observer?.observe(header, { box: 'border-box' })
     if (tabs) observer?.observe(tabs, { box: 'border-box' })
+    // 列の中のスクロールでは列の上端は動かないので、ページのスクロールだけを聞く。
+    window.addEventListener('scroll', rememberColumn, { passive: true })
     return () => {
       observer?.disconnect()
+      window.removeEventListener('scroll', rememberColumn)
+      columnAnchor.current = null
       if (!narrowWorkbench) page.style.removeProperty('--timeline-page-scroll-padding')
     }
   }, [active, narrowWorkbench])
@@ -260,6 +277,21 @@ export function TimelinePanel({
   }, [])
 
   const { data } = c
+  const renderedResult = useRef({ data, requestedKey: c.requestedConditionsKey })
+  useLayoutEffect(() => {
+    const previous = renderedResult.current
+    if (previous.data === data) return
+    renderedResult.current = { data, requestedKey: c.requestedConditionsKey }
+    const header = headerRef.current
+    const anchor = columnAnchor.current
+    if (!active || !header || !anchor) return
+    // 件数の推移などの列の上の欄は、結果の有無で高さが変わる。固定の見出しの高さが同じでも列が動く。
+    // 同じ条件の読み直し（「更新」「再読み込み」とその失敗）では、動いた分だけ戻す。
+    // 条件を変えた結果や保存結果（要求した条件の鍵が無い）では、利用者は新しい結果を見に行くので、
+    // 列が見出しの裏へ引き上げられたとき（条件を変えた読み込みの失敗など）だけ戻す。
+    const sameRequest = previous.requestedKey !== null && previous.requestedKey === c.requestedConditionsKey
+    restoreTimelineColumn(anchor, header, { onlyBehindHeader: !sameRequest })
+  }, [active, data, c.requestedConditionsKey])
   const [reaggregatingSaved, setReaggregatingSaved] = useState(false)
   if (reaggregatingSaved && (c.error || data !== null)) setReaggregatingSaved(false)
   const recalculating = c.loading && data !== null
@@ -628,10 +660,16 @@ export function TimelinePanel({
         : `${shownItemCount} 件の出来事を表示しています${statusNote}。`
       : ''
 
+  /** 段に移った直後の列の位置を覚える。すでに合っていてページが動かなかったときのため。 */
+  const rememberDestinationColumn = () => {
+    const header = headerRef.current
+    columnAnchor.current = header ? measureTimelineColumn(currentDestinationHeading.current, header) : null
+  }
   const showConditions = () => {
     currentDestinationHeading.current = conditionsHeading.current
     setCompactConditionsOpen(true)
     goTo(conditionsHeading.current)
+    rememberDestinationColumn()
   }
   const conditionsButton = (
     <button type="button" className="btn btn--gray" onClick={() => {
@@ -879,6 +917,7 @@ export function TimelinePanel({
     currentDestinationHeading.current = target
     if (destination === 'anchor' && nearestAnchorId && !c.loading) {
       openItem(nearestAnchorId)
+      rememberDestinationColumn()
       return
     }
     // 2 列では見出しと並び順の行全体を列の上に出す。
@@ -886,6 +925,7 @@ export function TimelinePanel({
       ? target?.parentElement
       : null
     goTo(target, headingRow ?? target)
+    rememberDestinationColumn()
   }
   const workbenchLeft = (
     <section key="workbench-left" className={`timeline-workbench__left${workbenchColumnClass}`} aria-label="手掛かりと影響">

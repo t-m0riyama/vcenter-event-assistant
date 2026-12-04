@@ -45,6 +45,32 @@ export function keepTimelineHeadingVisible(heading: HTMLElement | null, header: 
   }
 }
 
+/** 列の上端と固定の見出しの下端の差がこの範囲なら、列は見出しのすぐ下に接している。 */
+// 下限はページの拡大率による丸めのずれを見込む。
+const ATTACHED_COLUMN_GAP = { min: -2, max: 4 }
+
+export type TimelineColumnAnchor = { column: HTMLElement; gap: number }
+
+/** 段の見出しを含む作業台の列について、列の上端と固定の見出しの下端の差を測る。 */
+export function measureTimelineColumn(heading: HTMLElement | null, header: HTMLElement): TimelineColumnAnchor | null {
+  const column = heading?.isConnected ? heading.closest<HTMLElement>('.timeline-workbench__column') : null
+  if (!column) return null
+  return { column, gap: column.getBoundingClientRect().top - header.getBoundingClientRect().bottom }
+}
+
+/**
+ * 固定の見出しのすぐ下に接していた列が、描き直しで動いた分だけページを戻す。
+ * 列の中のスクロール位置には触れない。利用者がページを動かして列が離れていたときは戻さない。
+ * `onlyBehindHeader` のときは、列の上端が見出しの裏へ入ったときだけ戻す（押し下げられたときは戻さない）。
+ */
+export function restoreTimelineColumn(anchor: TimelineColumnAnchor, header: HTMLElement, { onlyBehindHeader = false } = {}) {
+  if (anchor.gap < ATTACHED_COLUMN_GAP.min || anchor.gap > ATTACHED_COLUMN_GAP.max) return
+  const current = measureTimelineColumn(anchor.column, header)
+  if (!current || (onlyBehindHeader && current.gap >= ATTACHED_COLUMN_GAP.min)) return
+  const shift = Math.round(current.gap - anchor.gap)
+  if (shift !== 0) window.scrollBy(0, shift)
+}
+
 /** 作業台では列内の位置とページ上の列の位置を別々に合わせる。 */
 export function scrollTimelineTarget(target: HTMLElement | null, block: Alignment, topGap = 0) {
   if (!target) return
