@@ -10,6 +10,7 @@ import { AlarmClueCards } from './AlarmClueCards'
 describe('AlarmClueCards', () => {
   const props: ComponentProps<typeof AlarmClueCards> = {
     clues: ALARM_CLUES,
+    tab: 'detection',
     listedIds: new Set<string>(),
     timeZone: 'Asia/Tokyo',
     loadedPeriod: { from: '2026-03-21T23:00:00Z', to: '2026-03-22T01:00:00Z' },
@@ -40,7 +41,6 @@ describe('AlarmClueCards', () => {
       cpu_threshold: '90',
       memory_threshold: '70.5',
     })
-    expect(screen.getByRole('heading', { name: '初めて出たイベント種別' })).toBeVisible()
   })
 
   it('窓が現在で切れたときは、取得時の終了時刻を示す', () => {
@@ -88,7 +88,7 @@ describe('AlarmClueCards', () => {
 
   it('構成変更が 0 件ならアラームの発生までに無かったと示す', () => {
     render(<AlarmClueCards {...props} clues={{ ...ALARM_CLUES, config_changes: [] }} />)
-    expect(screen.getByText('発生までに構成変更はありません')).toBeVisible()
+    expect(screen.getByText('発生までに構成変更はありません（判定済み）')).toBeVisible()
   })
 
   it('構成変更の未判定と、省略した手掛かりの種別を示す', () => {
@@ -96,5 +96,30 @@ describe('AlarmClueCards', () => {
     const changes = within(screen.getByRole('region', { name: '構成変更' }))
     expect(changes.getByText('判定していません')).toBeVisible()
     expect(screen.getByRole('note')).toHaveTextContent('ログの手掛かりを省きました。')
+  })
+
+  it('最初の兆候がなければ判定済みと示し、アラームで扱わない検知と対象は未判定と示す', () => {
+    render(<AlarmClueCards {...props} clues={{ ...ALARM_CLUES, first_signal: null }} />)
+    expect(screen.getByText('取得できた範囲を判定しましたが、最初の兆候はありません。')).toBeVisible()
+    expect(screen.getByText('障害パターンと影響の大きい対象は判定していません。')).toBeVisible()
+  })
+
+  it('初出と平常比較に初出イベントと件数を出し、初出ログと平常比較は未判定と示す', () => {
+    render(<AlarmClueCards {...props} tab="comparison" />)
+    expect(screen.getByRole('heading', { name: '初めて出たイベント種別' })).toBeVisible()
+    expect(screen.getByRole('listitem')).toHaveTextContent('VmGuestShutdownEvent 1 件・最大スコア 75')
+    expect(screen.getByText('初出ログと平常との比較は判定していません。')).toBeVisible()
+    expect(screen.queryByRole('heading', { name: '最初の兆候' })).not.toBeInTheDocument()
+  })
+
+  it.each(['detection', 'comparison'] as const)('イベントを選んでいないアラームでは %s タブで未取得と表示する', (tab) => {
+    render(<AlarmClueCards
+      {...props}
+      tab={tab}
+      clueConditions={{ ...props.clueConditions, sources: ['metric'] }}
+      clues={{ ...ALARM_CLUES, new_event_types: [] }}
+    />)
+    expect(screen.getByText('イベントは取得していません（調査条件の種別で選んでいません）。')).toBeVisible()
+    expect(screen.queryByRole('heading', { name: '初めて出たイベント種別' })).not.toBeInTheDocument()
   })
 })

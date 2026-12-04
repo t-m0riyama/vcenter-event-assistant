@@ -354,18 +354,31 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
   await alarmHistory.locator('summary').click()
   await expect(alarmHistory).not.toHaveAttribute('open', '')
   // 自動で見つけた手掛かりの平常との比較のカード（平常から外れた指標）を撮る
+  await highlights.getByRole('tab', { name: /^初出と平常比較/ }).click()
   const unusualMetrics = highlights.getByRole('region', { name: '平常から外れた指標' })
   await expect(unusualMetrics.getByText('host.cpu.usage_pct').first()).toBeVisible()
-  // 固定の移動バーの下に、平常から外れた指標のカードの見出しが来るように置く
-  await unusualMetrics.evaluate((el) => {
-    window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - 120)
+  // 列をページの固定バーの下に置き、列の上端から少し空けてカードの見出しを出す
+  const unusualMetricsHeading = unusualMetrics.getByRole('heading', { name: '平常から外れた指標' })
+  await unusualMetricsHeading.evaluate((heading) => {
+    const column = heading.closest<HTMLElement>('.timeline-workbench__column')
+    if (!column) throw new Error('手掛かりの列が見つかりません。')
+    column.scrollIntoView({ block: 'start' })
+    column.scrollTop += heading.getBoundingClientRect().top - column.getBoundingClientRect().top - 12
   })
+  await expect.poll(() => unusualMetricsHeading.evaluate((heading) => {
+    const column = heading.closest('.timeline-workbench__column')?.getBoundingClientRect()
+    const navigation = heading.closest('.timeline-panel')?.querySelector('.timeline-jump-controls')?.getBoundingClientRect()
+    const bounds = heading.getBoundingClientRect()
+    return !!column && !!navigation && bounds.top >= Math.max(column.top + 8, navigation.bottom)
+      && bounds.bottom <= Math.min(column.bottom, window.innerHeight)
+  })).toBe(true)
   await page.mouse.move(0, 0)
   await page.waitForTimeout(250)
   await page.screenshot({
     path: path.join(screenshotOutputDir, 'timeline-baseline.png'),
     fullPage: false,
   })
+  await highlights.getByRole('tab', { name: /^検知と変更/ }).click()
   const list = page.getByRole('list', { name: '出来事の一覧' })
   await expect(list).toBeVisible()
   expect(await overview.evaluate(

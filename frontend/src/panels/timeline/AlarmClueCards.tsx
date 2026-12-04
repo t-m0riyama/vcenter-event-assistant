@@ -1,11 +1,12 @@
 import type { AlarmClueConditions, IncidentTimelineAlarmClues } from '../../api/schemas/incidentTimelineAlarmClues'
 import { formatChartAxisTick, formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
-import { ConfigChangesCard, FirstSignalCard, NewEventTypesCard } from './TimelineHighlights'
+import { ClueChronology, ConfigChangesCard, FirstSignalCard, NewEventTypesCard, type ClueTab } from './TimelineHighlights'
 import { omittedKindLabels } from './timelineModel'
 import { alarmClueWindowEndsNow } from './useAlarmClues'
 
 type Props = {
   clues: IncidentTimelineAlarmClues
+  tab: ClueTab
   loadedPeriod: { from: string; to: string }
   clueConditions: AlarmClueConditions
   listedIds: ReadonlySet<string>
@@ -14,11 +15,14 @@ type Props = {
   onSetAnchor: (timestampUtc: string) => void
 }
 
-export function AlarmClueCards({ clues, loadedPeriod, clueConditions, listedIds, timeZone, onRevealItem, onSetAnchor }: Props) {
+export function AlarmClueCards({ clues, tab, loadedPeriod, clueConditions, listedIds, timeZone, onRevealItem, onSetAnchor }: Props) {
   const at = (iso: string) => formatChartAxisTick(parseApiUtcInstantMs(iso), timeZone, { omitMonthDay: true })
   const end = alarmClueWindowEndsNow(clues) ? `現在（取得時の ${at(clues.to_utc)}）まで` : '30 分後'
   const entity = clues.entity_name || clues.entity_moid
   const omitted = omittedKindLabels(clues.omitted_sources)
+  const includesEvents = clueConditions.sources?.includes('event') !== false
+  const eventsUnselected = !includesEvents && (tab === 'detection' || clues.new_event_types.length === 0)
+  const logsNotCollected = clueConditions.sources?.includes('log') !== false && !clues.entity_name.trim()
   const fromMs = parseApiUtcInstantMs(loadedPeriod.from)
   const toMs = parseApiUtcInstantMs(loadedPeriod.to)
   const canSetAnchor = (timestamp: string) => {
@@ -31,31 +35,43 @@ export function AlarmClueCards({ clues, loadedPeriod, clueConditions, listedIds,
   return (
     <section aria-label="アラームの手掛かり">
       <h4>対象: {clues.alarm_name}（{entity}）の発生 {formatIsoInTimeZone(clues.anchor_utc, timeZone)} の 1 時間前〜{end}</h4>
-      {omitted.length > 0 && <p className="hint" role="note">{omitted.join('・')}の手掛かりを省きました。</p>}
-      {outsidePeriod && (
+      {omitted.length > 0 && <p className="hint" role="note">{omitted.join('・')}の手掛かりを省きました。件数の上限を超えたため取得していません。</p>}
+      {logsNotCollected && <p className="hint">ログは取得していません（対象名がないため）。</p>}
+      {eventsUnselected && <p className="hint">イベントは取得していません（調査条件の種別で選んでいません）。</p>}
+      {tab === 'detection' && outsidePeriod && (
         <p className="hint">現在のタイムラインの期間外の出来事を調べるには、構成変更の「この期間と対象でタイムラインを開く」を使ってください。</p>
       )}
-      <div className="timeline-highlights__grid">
-        {first && (
-          <FirstSignalCard
-            first={first}
-            canSetAnchor={canSetAnchor(first.timestamp_utc)}
-            {...{ listedIds, timeZone, onRevealItem, onSetAnchor }}
-          />
-        )}
-        {clues.new_event_types.length > 0 && <NewEventTypesCard types={clues.new_event_types} timeZone={timeZone} />}
-        <ConfigChangesCard
-          highlights={clues}
-          anchorUtc={clues.anchor_utc}
-          canSetAnchor={canSetAnchor}
-          scope={{
-            period: { from: clues.from_utc, to: clues.to_utc },
-            conditions: clueConditions,
-            target: { vcenterId: clues.vcenter_id, entityMoid: clues.entity_moid, entity: clues.entity_name },
-          }}
-          {...{ listedIds, timeZone, onRevealItem, onSetAnchor }}
-        />
-      </div>
+      {tab === 'detection' ? (
+        <>
+          <ClueChronology source={clues} timeZone={timeZone} hasUnjudgedClues />
+          <div className="timeline-highlights__grid">
+            {first ? (
+              <FirstSignalCard
+                first={first}
+                canSetAnchor={canSetAnchor(first.timestamp_utc)}
+                {...{ listedIds, timeZone, onRevealItem, onSetAnchor }}
+              />
+            ) : <p className="hint">取得できた範囲を判定しましたが、最初の兆候はありません。</p>}
+            <ConfigChangesCard
+              highlights={clues}
+              anchorUtc={clues.anchor_utc}
+              canSetAnchor={canSetAnchor}
+              scope={{
+                period: { from: clues.from_utc, to: clues.to_utc },
+                conditions: clueConditions,
+                target: { vcenterId: clues.vcenter_id, entityMoid: clues.entity_moid, entity: clues.entity_name },
+              }}
+              {...{ listedIds, timeZone, onRevealItem, onSetAnchor }}
+            />
+          </div>
+          <p className="hint">障害パターンと影響の大きい対象は判定していません。</p>
+        </>
+      ) : (
+        <>
+          {!eventsUnselected && <NewEventTypesCard types={clues.new_event_types} timeZone={timeZone} />}
+          <p className="hint">初出ログと平常との比較は判定していません。</p>
+        </>
+      )}
     </section>
   )
 }

@@ -117,6 +117,8 @@ const contrastPairs = [
   ['--color-text-secondary', '--color-gray-100', 4.5],
   ['--color-accent-text', '--color-background-elevated', 4.5],
   ['--color-accent-text', '--color-primary-50', 4.5],
+  // 手掛かりのタブと時刻順の開閉のフォーカス枠。
+  ['--color-accent-text', '--color-background-secondary', 3],
   ['--color-on-primary', '--color-primary-fill', 4.5],
   ['--color-on-primary', '--color-primary-fill-hover', 4.5],
   ['--color-on-critical', '--color-critical', 4.5],
@@ -237,6 +239,8 @@ describe('地と文字の色の組', () => {
     ['styles/badges.css', '.badge--warning', 'background: var(--color-warning-surface)'],
     ['styles/badges.css', '.score-badge--elevated', 'background: var(--color-warning-surface)'],
     ['App.css', '.tab-attention-dot', 'background: var(--color-critical-figure)'],
+    ['panels/timeline/TimelinePanel.css', ".timeline-highlights__tabs [aria-selected='true']", 'background: var(--color-primary-50)'],
+    ['panels/timeline/TimelinePanel.css', ".timeline-highlights__tabs [aria-selected='true']", 'color: var(--color-accent-text)'],
   ])('%s の %s は %s を使う', (file, selector, declaration) => {
     const css = sources.find((source) => source.file === file)?.css ?? ''
     const rule = [...stripComments(css).matchAll(/([^{}]+)\{([^{}]*)\}/g)]

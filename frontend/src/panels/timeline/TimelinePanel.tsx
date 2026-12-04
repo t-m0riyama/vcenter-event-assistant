@@ -5,7 +5,7 @@ import { useAlarmIntervals } from '../alarms/useAlarmIntervals'
 import { CurrentAlarms } from '../alarms/AlarmPanels'
 import { RunningTasks } from '../alarms/RunningTasks'
 
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react'
 
 import { apiGet } from '../../api'
 import type { IncidentTimelineManualSnapshotListItem } from '../../api/schemas'
@@ -23,7 +23,7 @@ import { TimelineConditionBar } from './TimelineConditionBar'
 import { createGuideLoader } from './eventTypeGuideLoader'
 import { TimelineExportControls } from './TimelineExportControls'
 import { useTimelineExportActivity } from './useTimelineExportActivity'
-import { ConfigChangesCard, TimelineHighlights } from './TimelineHighlights'
+import { ConfigChangesCard, TimelineHighlights, type ClueTab } from './TimelineHighlights'
 import { AlarmClueCards } from './AlarmClueCards'
 import { useAlarmClues } from './useAlarmClues'
 import { TimelineConfigDiffSection } from './TimelineConfigDiffSection'
@@ -172,6 +172,7 @@ export function TimelinePanel({
   const statusRef = useRef<HTMLParagraphElement>(null)
   const highlightsHeading = useRef<HTMLHeadingElement>(null)
   const alarmPickerRef = useRef<HTMLSelectElement>(null)
+  const [clueTab, setClueTab] = useState<ClueTab>('detection')
   const [alarmSelection, setAlarmSelection] = useState<{ id: string; requestKey: string } | null>(null)
   const focusedControl = useRef<{ target: Element; inResults: boolean } | null>(null)
 
@@ -291,6 +292,12 @@ export function TimelinePanel({
     && !alarmPage.data.items.some((alarm) => alarm.id === alarmSelection?.id)
   if (alarmSelection && (c.savedView || clueConditionsChanged || alarmDisappeared)) setAlarmSelection(null)
   const selectAlarm = (id: string) => setAlarmSelection(id ? { id, requestKey: alarmSelectionKey } : null)
+  const returnToPeriodClues = () => {
+    selectAlarm('')
+    // 選択を外すと候補は lastData に切り替わる。取得に失敗した場合は選択欄も消える。
+    const target = alarmPage.lastData?.items.length ? alarmPickerRef.current : highlightsHeading.current
+    target?.focus()
+  }
   const alarmClues = useAlarmClues(
     selectedAlarm?.id ?? null,
     c.loadedRequest,
@@ -375,6 +382,9 @@ export function TimelinePanel({
   const resultEntity = c.savedView ? c.conditions.entity : c.loadedRequest?.entity
   const resultEntityMoid = c.savedView ? entityMoid : c.loadedRequest?.entity_moid
   const logsNotCollected = resultSources.includes('log') && Boolean(resultEntityMoid) && !resultEntity?.trim()
+  const hasCollectedSources = resultSources.some((source) =>
+    !(source === 'log' && logsNotCollected) && !data?.omitted_sources.some((omitted) => omitted.source === source),
+  )
   const changesWithTarget = data && includesEvents && showImpact &&
     (c.savedView !== null || (c.loadedRequest?.vcenter_id === vcenterId && c.loadedRequest.entity_moid === entityMoid))
   const dataAnchor = data?.anchor_utc ?? null
@@ -436,22 +446,35 @@ export function TimelinePanel({
   }
 
   const clueResult = alarmClues.result
-  let selectedAlarmClues
+  let selectedAlarmClues: ComponentProps<typeof TimelineHighlights>['selectedAlarmClues']
   if (selectedAlarm && data && clueConditions) {
     const name = selectedAlarm.alarm_name || selectedAlarm.alarm_moid
     if (clueResult?.status === 'ready') {
       const { clues } = clueResult
       const omitted = omittedKindLabels(clues.omitted_sources)
+      const includesAlarmEvents = clueConditions.sources?.includes('event') !== false
       selectedAlarmClues = {
+        counts: {
+          patterns: '未判定',
+          changes: clues.config_changes === null
+            ? includesAlarmEvents ? '未判定' : '未取得'
+            : Math.max(clues.config_changes.length, clues.config_changes_total),
+          targets: '未判定',
+          comparison: clues.new_event_types.length,
+          comparisonIncomplete: true,
+        },
         summary: [
           name,
           clues.first_signal && `最初の兆候 ${formatIsoInTimeZone(clues.first_signal.timestamp_utc, c.timeZone)}`,
-          `初出イベント ${clues.new_event_types.length} 種類`,
+          (includesAlarmEvents || clues.new_event_types.length > 0)
+            ? `初出イベント ${clues.new_event_types.length} 種類`
+            : '初出イベントは未判定',
           clues.config_changes === null ? '構成変更は未判定' : `構成変更 ${clues.config_changes_total} 件`,
           omitted.length > 0 && `${omitted.join('・')}を省略`,
         ].filter(Boolean).join('・'),
         content: <AlarmClueCards
           clues={clues}
+          tab={clueTab}
           clueConditions={clueConditions}
           loadedPeriod={{ from: data.from_utc, to: data.to_utc }}
           listedIds={listedIds}
@@ -522,10 +545,10 @@ export function TimelinePanel({
   ))
   const omittedResultsReason = '件数の上限を超えた種別があります。期間を短くするか、対象を絞ってください。'
   const logsNotCollectedPrefix = logsNotCollected ? 'ログは集計していません。' : ''
-  const cluesEmptyReason = logsNotCollectedPrefix + (omittedMessages.length > 0 ? omittedResultsReason
+  const cluesEmptyReason = omittedMessages.length > 0 ? omittedResultsReason
     : logsNotCollected ? 'この条件で表示できる手掛かりはありません。調査条件で対象を見直してください。'
       : data?.total_items === 0 ? 'この期間の出来事は 0 件です。調査条件で期間や対象を見直してください。'
-        : 'この期間の出来事から表示できる手掛かりがありません。調査条件で期間や対象を見直してください。')
+        : 'この期間の出来事から表示できる手掛かりがありません。調査条件で期間や対象を見直してください。'
   // 期間を広げても取得できないときは、調査条件を見直せるようにする。
   const incompleteListReason = omittedMessages.length > 0
     ? 'この期間に、一覧へ表示できる出来事はありません。期間を短くするか、対象を絞ってください。'
@@ -717,20 +740,29 @@ export function TimelinePanel({
         {data ? (
           <TimelineHighlights
             highlights={data.highlights}
+            tab={clueTab}
+            onChangeTab={setClueTab}
             noItems={data.total_items === 0}
             emptyNotice={resultExplanation(cluesEmptyReason)}
             alarmPicker={selectableAlarms.length > 0 && (
-              <label className="timeline-highlights__alarm-picker">
-                手掛かりを探すアラーム
-                <select ref={alarmPickerRef} value={selectedAlarm?.id ?? ''} onChange={(event) => selectAlarm(event.target.value)}>
-                  <option value="">期間全体</option>
-                  {selectableAlarms.map((alarm) => (
-                    <option key={alarm.id} value={alarm.id}>
-                      {alarm.alarm_name || alarm.alarm_moid} — {alarm.entity_name || alarm.entity_moid} — {formatIsoInTimeZone(alarm.triggered_at, c.timeZone)}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <div className="timeline-highlights__alarm-picker">
+                <label>
+                  手掛かりを探すアラーム
+                  <select ref={alarmPickerRef} value={selectedAlarm?.id ?? ''} onChange={(event) => selectAlarm(event.target.value)}>
+                    <option value="">期間全体</option>
+                    {selectableAlarms.map((alarm) => (
+                      <option key={alarm.id} value={alarm.id}>
+                        {alarm.alarm_name || alarm.alarm_moid} — {alarm.entity_name || alarm.entity_moid} — {formatIsoInTimeZone(alarm.triggered_at, c.timeZone)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {selectedAlarm && (
+                  <button type="button" className="btn btn--gray" onClick={returnToPeriodClues}>
+                    期間全体の手掛かりに戻す
+                  </button>
+                )}
+              </div>
             )}
             selectedAlarmClues={selectedAlarmClues}
             patternTitles={patternTitles}
@@ -738,6 +770,9 @@ export function TimelinePanel({
             includesEvents={includesEvents}
             onOpenTargetChanges={changesWithTarget ? () => goTo(targetSection.current) : undefined}
             includesLogs={resultSources.includes('log')}
+            includesMetrics={resultSources.includes('metric')}
+            logsNotCollected={logsNotCollected}
+            hasCollectedSources={hasCollectedSources}
             showingSaved={c.savedView !== null}
             entityFiltered={c.savedView ? Boolean(c.conditions.entity.trim() || c.conditions.entityMoid) : Boolean(c.loadedRequest?.entity || c.loadedRequest?.entity_moid)}
             omittedKinds={omittedKinds}

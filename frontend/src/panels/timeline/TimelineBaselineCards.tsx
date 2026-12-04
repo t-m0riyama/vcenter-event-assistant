@@ -73,7 +73,7 @@ function Card({ title, children }: { title: string; children: React.ReactNode })
 }
 
 function ListBody<T>({ items, total, render }: { items: readonly T[]; total: number; render: (item: T) => React.ReactNode }) {
-  if (items.length === 0) return <p>この期間に該当するものはありません</p>
+  if (items.length === 0) return <p>この期間に該当するものはありません（判定済み）</p>
   return (
     <>
       <ul>{items.map(render)}</ul>
