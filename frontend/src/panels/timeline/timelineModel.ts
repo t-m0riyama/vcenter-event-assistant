@@ -6,6 +6,7 @@ import type {
   TimelineLevel,
   TimelineOmittedSource,
   TimelineOverviewBucket,
+  TimelineSource,
   TimelineViewItem,
 } from '../../api/schemas'
 import type { MetricsFocus } from '../../hooks/metricsReplay'
@@ -111,6 +112,37 @@ const ITEM_MARKER_KINDS = ['event', 'configChange', 'alert', 'log'] as const
 const ITEM_MARKER_LEVEL_RANK: Record<TimelineLevel, number> = { info: 0, warning: 1, error: 2, critical: 3 }
 const MIN_ITEM_MARKER_WIDTH = 24
 
+function isNotableTimelineItem(item: TimelineViewItem): boolean {
+  return item.level !== 'info' || Boolean(item.config_change_kind)
+}
+
+export const TIMELINE_ITEM_FILTERS = ['all', 'notable', 'config'] as const
+export type TimelineItemFilter = (typeof TIMELINE_ITEM_FILTERS)[number]
+
+/** 一覧の絞り込みごとの行。まとめられた出来事も、1 行として扱う。 */
+export function groupTimelineItemsByFilter(
+  items: readonly TimelineViewItem[],
+): Record<TimelineItemFilter, readonly TimelineViewItem[]> {
+  return {
+    all: items,
+    notable: items.filter(isNotableTimelineItem),
+    config: items.filter((item) => Boolean(item.config_change_kind)),
+  }
+}
+
+/** 結果の一覧に取得できた行数が分からない種別。 */
+export function unknownTimelineItemSources(
+  requestedSources: readonly TimelineSource[],
+  omittedSources: readonly TimelineOmittedSource[],
+  logsNotCollected: boolean,
+): TimelineSource[] {
+  return TIMELINE_SOURCE_KINDS.filter((source) =>
+    !requestedSources.includes(source)
+    || omittedSources.some((omitted) => omitted.source === source)
+    || (source === 'log' && logsNotCollected),
+  )
+}
+
 type ItemMarkerKind = (typeof ITEM_MARKER_KINDS)[number]
 type ItemMarkerBucketSpan = { bucketIndex: number; bucketCount: number }
 type ItemMarker = ItemMarkerBucketSpan & {
@@ -154,7 +186,7 @@ export function buildItemMarkers(
   for (const item of items) {
     if (item.kind === 'metric') continue
     // 情報の行は数が多く印が埋もれるので、構成変更のときだけ印にする
-    if (!item.config_change_kind && item.level === 'info') continue
+    if (!isNotableTimelineItem(item)) continue
     const time = parseApiUtcInstantMs(item.timestamp_utc)
     if (!(time < end)) continue
     const index = starts.findIndex((start) => time >= start && time < start + width)
