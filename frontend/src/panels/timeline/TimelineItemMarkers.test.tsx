@@ -255,11 +255,11 @@ describe('TimelineItemMarkers', () => {
     expect(banner).toMatch(/top:\s*var\(--timeline-bars-height\)/)
     const barsHeight = declarations('.timeline-panel').match(/--timeline-bars-height:\s*([^;]+)/)?.[1]
     expect(barsHeight).toContain('--timeline-tabs-height')
-    expect(barsHeight).toContain('--timeline-jump-height')
+    expect(barsHeight).toContain('--timeline-header-height')
     expect(banner).toContain('background: var(--color-background-elevated)')
     expect(declarations('.timeline-row')).toContain('--timeline-row-scroll-offset: var(--timeline-highlight-height, 0px)')
     expect(css).toContain('.timeline-panel .timeline-row,\n.timeline-panel :is([tabindex], button,')
-    expect(declarations('.timeline-panel :is([tabindex], button, a[href], input, select, summary, textarea, details):not(.timeline-jump-controls *)'))
+    expect(declarations('.timeline-panel :is([tabindex], button, a[href], input, select, summary, textarea, details):not(.timeline-investigation-header *)'))
       .toContain('+ var(--timeline-row-scroll-offset, 0px)')
   })
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type Ref } from 'react'
 import {
   Bar,
   Cell,
@@ -32,6 +32,7 @@ type Props = {
   timeZone: string
   /** メトリクスを一覧から省いたとき true。`metric_breach` は当てにならないので系列を出さない。 */
   metricOmitted?: boolean
+  headingRef?: Ref<HTMLHeadingElement>
   headingAction?: ReactNode
   scopeNotice?: string
   emptyNotice?: ReactNode
@@ -85,6 +86,7 @@ export function TimelineOverviewChart({
   anchorUtc,
   timeZone,
   metricOmitted = false,
+  headingRef,
   headingAction,
   scopeNotice,
   emptyNotice,
@@ -395,7 +397,7 @@ export function TimelineOverviewChart({
   return (
     <section className="timeline-overview" aria-labelledby={headingId}>
       <div className="timeline-overview__head">
-        <h3 id={headingId} className="timeline-section-title">件数の推移</h3>
+        <h3 id={headingId} ref={headingRef} tabIndex={headingRef ? -1 : undefined} className="timeline-section-title">件数の推移</h3>
         {headingAction}
       </div>
       {scopeNotice && <p className="hint">{scopeNotice}</p>}

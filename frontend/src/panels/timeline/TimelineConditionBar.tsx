@@ -14,6 +14,41 @@ import { anchorWindow } from './timelineModel'
 
 type Controller = ReturnType<typeof useTimelineViewController>
 
+export function TimelineConditionSummary({ c, compact = false }: { c: Controller; compact?: boolean }) {
+  const { conditions, timeZone } = c
+  const loadedRequest = compact ? null : c.loadedRequest
+  const { selection, endpoints, resolvedAtMs } = (compact ? null : c.loadedPeriod) ?? c.resolvedPeriod
+  const rangeLabel = formatTimelineRangeLabel(selection, endpoints, timeZone, resolvedAtMs)
+  const anchor = loadedRequest ? loadedRequest.anchor : conditions.anchor
+  const vcenterId = loadedRequest ? loadedRequest.vcenter_id : conditions.vcenterId
+  const entity = loadedRequest ? loadedRequest.entity || loadedRequest.entity_moid : conditions.entity || conditions.entityMoid
+  const sources = loadedRequest ? loadedRequest.sources ?? TIMELINE_SOURCE_KINDS : conditions.sources
+  const vcenterName = vcenterId
+    ? c.vcenters.find(({ id }) => id === vcenterId)?.name ?? `${vcenterId.slice(0, 8)}…`
+    : '全て'
+  const scopeLabel = [vcenterId && vcenterName, entity].filter(Boolean).join('・')
+  const sourceLabel = sources.length < TIMELINE_SOURCE_KINDS.length
+    ? sources.map((kind) => KIND_LABELS[kind]).join('・')
+    : 'すべて'
+
+  return (
+    <div className={compact ? 'timeline-condition-summary timeline-condition-summary--compact' : 'timeline-condition-summary'}
+      role={compact ? undefined : 'group'} aria-label={compact ? undefined : '調査条件の要約'}
+    >
+      <strong>{rangeLabel}</strong>
+      {anchor && <span>起点 {formatIsoInTimeZone(anchor, timeZone)}</span>}
+      {scopeLabel && <span className="timeline-condition-summary__scope">対象 {scopeLabel}</span>}
+      {!compact && <>
+        <span className="timeline-condition-summary__wide">vCenter {vcenterName}</span>
+        <span className="timeline-condition-summary__wide">対象 {entity || '指定なし'}</span>
+      </>}
+      {(!compact || sources.length < TIMELINE_SOURCE_KINDS.length) && (
+        <span className="timeline-condition-summary__sources">{compact ? sourceLabel : `種別 ${sourceLabel}`}</span>
+      )}
+    </div>
+  )
+}
+
 const ANCHOR_WINDOWS = [
   { label: '起点の前後 15 分', halfWidthMs: 15 * 60_000 },
   { label: '起点の前後 1 時間', halfWidthMs: 3_600_000 },
@@ -82,15 +117,22 @@ function ThresholdField({
   )
 }
 
-/** 条件バー: 期間・起点・vCenter・対象・種別・更新。条件を変えると自動で読み込む。 */
-export function TimelineConditionBar({ c, onRefresh, ref }: { c: Controller; onRefresh: () => void; ref?: Ref<HTMLElement> }) {
+/** 期間・起点・vCenter・対象・種別を変えると自動で読み込む。 */
+export function TimelineConditionBar({
+  c, compactOpen, onCompactOpenChange, headingRef, ref,
+}: {
+  c: Controller
+  compactOpen: boolean
+  onCompactOpenChange: (open: boolean) => void
+  headingRef: Ref<HTMLHeadingElement>
+  ref?: Ref<HTMLElement>
+}) {
   const { conditions, timeZone } = c
   const { range, anchor, entityMoid } = conditions
   const visibleEntityMoid = c.entityInputEdited ? null : entityMoid
   const entityInputId = useId()
   const entityMoidId = `${entityInputId}-moid`
   const controlsId = useId()
-  const [compactOpen, setCompactOpen] = useState(false)
   // 入力中の文字列。Enter・フォーカスを外したときに確定する（途中の値で API を呼ばないため）
   const [minScoreDraft, setMinScoreDraft] = useState<string | null>(null)
   const minScoreInput = minScoreDraft ?? String(conditions.minScore)
@@ -108,12 +150,6 @@ export function TimelineConditionBar({ c, onRefresh, ref }: { c: Controller; onR
   const rangeLabel = formatTimelineRangeLabel(selection, endpoints, timeZone, resolvedAtMs)
   const rollingDuration = range.mode === 'rolling' ? range.durationMs : null
   const anchorLabel = anchor ? formatIsoInTimeZone(anchor, timeZone) : null
-  const vcenterLabel = conditions.vcenterId &&
-    (c.vcenters.find(({ id }) => id === conditions.vcenterId)?.name ?? `vCenter ${conditions.vcenterId.slice(0, 8)}…`)
-  const scopeLabel = [vcenterLabel, conditions.entity || entityMoid].filter(Boolean).join('・')
-  const sourceLabel = conditions.sources.length < TIMELINE_SOURCE_KINDS.length
-    ? conditions.sources.map((kind) => KIND_LABELS[kind]).join('・')
-    : ''
 
   const controls = (
     <>
@@ -157,16 +193,6 @@ export function TimelineConditionBar({ c, onRefresh, ref }: { c: Controller; onR
         ) : null}
 
         <p className="timeline-bar__range-label">{rangeLabel}</p>
-        <button
-          type="button"
-          className="btn btn--gray"
-          onClick={onRefresh}
-          disabled={c.savedView !== null}
-          title={c.savedView ? '保存済みの結果を表示中です。現在のデータにするには「現在のデータで再集計」を押してください' : undefined}
-          aria-busy={c.loading ? 'true' : 'false'}
-        >
-          更新
-        </button>
         <form
           className="timeline-bar__range-form"
           onSubmit={(e) => {
@@ -297,20 +323,14 @@ export function TimelineConditionBar({ c, onRefresh, ref }: { c: Controller; onR
   )
 
   return (
-    <section ref={ref} tabIndex={-1} className="timeline-bar" aria-label="タイムラインの条件">
+    <section ref={ref} className="timeline-bar" aria-label="タイムラインの条件">
+      <h2 ref={headingRef} tabIndex={-1} className="timeline-group-title">調査条件</h2>
       <div className="timeline-bar__compact">
         <button type="button" className="btn btn--gray" aria-expanded={compactOpen} aria-controls={controlsId}
-          onClick={() => setCompactOpen(!compactOpen)}>
-          調査条件
+          onClick={() => onCompactOpenChange(!compactOpen)}>
+          {compactOpen ? '条件を閉じる' : '条件を表示'}
         </button>
-        {!compactOpen && (
-          <div className="timeline-bar__compact-context">
-            <strong>{rangeLabel}</strong>
-            {anchorLabel && <span>起点 {anchorLabel}</span>}
-            {scopeLabel && <span>{scopeLabel}</span>}
-            {sourceLabel && <span>{sourceLabel}</span>}
-          </div>
-        )}
+        {!compactOpen && <TimelineConditionSummary c={c} compact />}
       </div>
       <div id={controlsId} className="timeline-bar__controls" data-expanded={compactOpen}>
         {controls}

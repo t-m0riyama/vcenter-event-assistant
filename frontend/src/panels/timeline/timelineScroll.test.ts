@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { scrollTimelineTarget } from './timelineScroll'
+import { keepTimelineHeadingVisible, measureTimelineColumn, restoreTimelineColumn, scrollTimelineTarget } from './timelineScroll'
 
 function workbenchColumn({ scrollHeight = 1800, stickyHeight = 48, targetTop = 500 }: {
   scrollHeight?: number
@@ -59,16 +59,16 @@ describe('scrollTimelineTarget', () => {
   })
 
   it.each([
-    [127.5, -4],
-    [132, 0],
-  ])('checks the actual navigation bottom after the page aligns the column (%s)', (alignedTop, correction) => {
+    [227.5, -4],
+    [232, 0],
+  ])('checks the actual investigation header bottom after the page aligns the column (%s)', (alignedTop, correction) => {
     const { column, target, pageScroll } = workbenchColumn()
     const panel = document.createElement('div')
     panel.className = 'timeline-panel'
-    const navigation = document.createElement('div')
-    navigation.className = 'timeline-jump-controls'
-    panel.append(navigation, column)
-    vi.spyOn(navigation, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 60, 1280, 70.25))
+    const header = document.createElement('section')
+    header.className = 'timeline-investigation-header'
+    panel.append(header, column)
+    vi.spyOn(header, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 60, 1280, 170.25))
     pageScroll.mockImplementation(() => {
       vi.mocked(column.getBoundingClientRect).mockReturnValue(new DOMRect(0, alignedTop, 450, 600))
     })
@@ -108,5 +108,133 @@ describe('scrollTimelineTarget', () => {
     scrollTimelineTarget(target, 'center')
     expect(targetScroll).toHaveBeenCalledExactlyOnceWith({ block: 'center' })
     expect(pageScroll).not.toHaveBeenCalled()
+  })
+})
+
+it('ページの位置を合わせた後も帯の下端が切れるときは、見出しを残せる分だけ列をスクロールする', () => {
+  const { column, sticky, target, pageScroll } = workbenchColumn()
+  const panel = document.createElement('div')
+  panel.className = 'timeline-panel'
+  const header = document.createElement('section')
+  header.className = 'timeline-investigation-header'
+  const headingRow = document.createElement('div')
+  headingRow.className = 'timeline-items__head'
+  headingRow.append(target)
+  sticky.before(headingRow)
+  panel.append(header, column)
+  document.body.append(panel)
+  const headerBottom = window.innerHeight - 180
+  let columnTop = headerBottom + 40
+  const visibleBandBottom = () => columnTop + 190 - column.scrollTop
+  vi.spyOn(header, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 44, 1280, headerBottom - 44))
+  vi.mocked(column.getBoundingClientRect).mockImplementation(() => new DOMRect(0, columnTop, 450, 360))
+  vi.spyOn(headingRow, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, columnTop + 2 - column.scrollTop, 450, 48))
+  vi.mocked(target.getBoundingClientRect).mockImplementation(() => new DOMRect(0, columnTop + 28 - column.scrollTop, 240, 24))
+  vi.mocked(sticky.getBoundingClientRect).mockImplementation(() => new DOMRect(0, visibleBandBottom() - 40, 450, 40))
+  pageScroll.mockImplementation(() => { columnTop = headerBottom + 1 })
+  const scrollBy = vi.spyOn(window, 'scrollBy').mockImplementation(() => {})
+  try {
+    keepTimelineHeadingVisible(target, header, headerBottom - 74)
+    expect(pageScroll).toHaveBeenCalledExactlyOnceWith({ block: 'start' })
+    expect(scrollBy).not.toHaveBeenCalled()
+    expect(column.scrollTop).toBe(11)
+    expect(sticky.getBoundingClientRect().bottom).toBe(window.innerHeight)
+    expect(target.getBoundingClientRect().top).toBeGreaterThan(headerBottom)
+  } finally {
+    scrollBy.mockRestore()
+    panel.remove()
+  }
+})
+
+describe('restoreTimelineColumn', () => {
+  function attachedColumn(gap: number) {
+    const header = document.createElement('section')
+    vi.spyOn(header, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 44, 1280, 170))
+    const column = document.createElement('section')
+    column.className = 'timeline-workbench__column'
+    const heading = document.createElement('h3')
+    column.append(heading)
+    document.body.append(header, column)
+    let top = 214 + gap
+    vi.spyOn(column, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, top, 450, 360))
+    const anchor = measureTimelineColumn(heading, header)!
+    return { header, column, anchor, move: (shift: number) => { top += shift } }
+  }
+
+  it.each([
+    [-2, 289.6, 290],
+    [4, -120, -120],
+  ])('列が見出しに接していたら（差 %s px）、動いた分だけページを戻す', (gap, shift, scrolled) => {
+    const { header, column, anchor, move } = attachedColumn(gap)
+    expect(anchor.gap).toBe(gap)
+    const scrollBy = vi.spyOn(window, 'scrollBy').mockImplementation(() => {})
+    try {
+      move(shift)
+      restoreTimelineColumn(anchor, header)
+      expect(scrollBy).toHaveBeenCalledExactlyOnceWith(0, scrolled)
+    } finally {
+      scrollBy.mockRestore()
+      header.remove()
+      column.remove()
+    }
+  })
+
+  it.each([-3, 5])('列が見出しから離れていたら（差 %s px）、戻さない', (gap) => {
+    const { header, column, anchor, move } = attachedColumn(gap)
+    const scrollBy = vi.spyOn(window, 'scrollBy').mockImplementation(() => {})
+    try {
+      move(290)
+      restoreTimelineColumn(anchor, header)
+      expect(scrollBy).not.toHaveBeenCalled()
+    } finally {
+      scrollBy.mockRestore()
+      header.remove()
+      column.remove()
+    }
+  })
+
+  it.each([
+    ['押し下げられた', 290, false],
+    ['見出しの裏へ 2px だけ入った', -4, false],
+    ['見出しの裏へ引き上げられた', -246, true],
+  ])('見出しの裏だけを戻すときは、列が%sとき（ずれ %s px、戻す: %s）', (_name, shift, restored) => {
+    const { header, column, anchor, move } = attachedColumn(2)
+    const scrollBy = vi.spyOn(window, 'scrollBy').mockImplementation(() => {})
+    try {
+      move(shift)
+      restoreTimelineColumn(anchor, header, { onlyBehindHeader: true })
+      if (restored) expect(scrollBy).toHaveBeenCalledExactlyOnceWith(0, shift)
+      else expect(scrollBy).not.toHaveBeenCalled()
+    } finally {
+      scrollBy.mockRestore()
+      header.remove()
+      column.remove()
+    }
+  })
+
+  it('描き直しで列が置き換わっていたら戻さない', () => {
+    const { header, column, anchor, move } = attachedColumn(2)
+    const scrollBy = vi.spyOn(window, 'scrollBy').mockImplementation(() => {})
+    try {
+      column.remove()
+      move(290)
+      restoreTimelineColumn(anchor, header)
+      expect(scrollBy).not.toHaveBeenCalled()
+    } finally {
+      scrollBy.mockRestore()
+      header.remove()
+    }
+  })
+
+  it('作業台の列の外の見出しは測らない', () => {
+    const header = document.createElement('section')
+    const heading = document.createElement('h3')
+    document.body.append(heading)
+    try {
+      expect(measureTimelineColumn(heading, header)).toBeNull()
+      expect(measureTimelineColumn(null, header)).toBeNull()
+    } finally {
+      heading.remove()
+    }
   })
 })

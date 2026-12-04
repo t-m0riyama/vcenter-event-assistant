@@ -20,6 +20,7 @@ import { useTimelineSnapshots } from '../../hooks/useTimelineSnapshots'
 import { useTimelineViewController } from '../../hooks/useTimelineViewController'
 import { IncidentLinkDialogProvider } from '../incidents/IncidentLinkDialog'
 import { TimelineConditionBar } from './TimelineConditionBar'
+import { TimelineInvestigationHeader, type InvestigationDestination, type InvestigationStep } from './TimelineInvestigationHeader'
 import { createGuideLoader } from './eventTypeGuideLoader'
 import { TimelineExportControls } from './TimelineExportControls'
 import { useTimelineExportActivity } from './useTimelineExportActivity'
@@ -37,7 +38,13 @@ import { TimelineItemMarkers, type ItemMarkerSelection } from './TimelineItemMar
 import { TimelineOverviewChart } from './TimelineOverviewChart'
 import { TimelineSnapshotSection } from './TimelineSnapshotSection'
 import { KIND_LABELS } from './timelineLabels'
-import { scrollTimelineTarget } from './timelineScroll'
+import {
+  keepTimelineHeadingVisible,
+  measureTimelineColumn,
+  restoreTimelineColumn,
+  scrollTimelineTarget,
+  type TimelineColumnAnchor,
+} from './timelineScroll'
 import {
   defaultImpactTime,
   groupTimelineItemsByFilter,
@@ -55,15 +62,6 @@ function goTo(target: HTMLElement | null, scrollTarget = target) {
   target?.focus({ preventScroll: true })
   scrollTimelineTarget(scrollTarget, 'start')
 }
-
-const JUMP_LABELS = {
-  anchor: '起点付近へ移動',
-  overview: '件数の推移を見る',
-  items: '出来事の一覧を見る',
-  target: '影響範囲と変更を見る',
-  records: '保存と共有へ',
-}
-type JumpDestination = keyof typeof JUMP_LABELS
 
 const ITEM_FILTER_LABELS: Record<TimelineItemFilter, string> = {
   all: 'すべて',
@@ -180,13 +178,17 @@ export function TimelinePanel({
   const itemsSection = useRef<HTMLElement>(null)
   const highlightBanner = useRef<HTMLDivElement>(null)
   const leftRecalculationNotice = useRef<HTMLParagraphElement>(null)
-  const overviewSection = useRef<HTMLDivElement>(null)
+  const overviewHeading = useRef<HTMLHeadingElement>(null)
   const targetSection = useRef<HTMLHeadingElement>(null)
   const recordsHeading = useRef<HTMLHeadingElement>(null)
-  const navigationRef = useRef<HTMLDivElement>(null)
-  const jumpMenuRef = useRef<HTMLDetailsElement>(null)
-  const [jumpMenuOpen, setJumpMenuOpen] = useState(false)
+  const headerRef = useRef<HTMLElement>(null)
+  const [currentStep, setCurrentStep] = useState<InvestigationStep>(1)
+  const currentDestinationHeading = useRef<HTMLHeadingElement | null>(null)
+  /** 2 列の作業台で（1 列には列が無い）、今の段の列の上端が固定の見出しの下端からどれだけ離れていたか（最後にページを動かしたとき）。 */
+  const columnAnchor = useRef<TimelineColumnAnchor | null>(null)
+  const [compactConditionsOpen, setCompactConditionsOpen] = useState(false)
   const conditionsRef = useRef<HTMLElement>(null)
+  const conditionsHeading = useRef<HTMLHeadingElement>(null)
   const statusRef = useRef<HTMLParagraphElement>(null)
   const highlightsHeading = useRef<HTMLHeadingElement>(null)
   const alarmPickerRef = useRef<HTMLSelectElement>(null)
@@ -198,48 +200,51 @@ export function TimelinePanel({
   const focusedControl = useRef<{ target: Element; inResults: boolean } | null>(null)
 
   useLayoutEffect(() => {
-    const navigation = navigationRef.current
-    const panel = navigation?.parentElement
-    if (!active || !navigation || !panel) return
+    const header = headerRef.current
+    const panel = header?.parentElement
+    if (!active || !header || !panel) return
     const tabs = panel.closest('.app')?.querySelector<HTMLElement>('.tabs')
     const page = document.documentElement
+    let previousHeaderHeight = 0
+    const rememberColumn = () => {
+      columnAnchor.current = measureTimelineColumn(currentDestinationHeading.current, header)
+    }
     const updateScrollOffsets = () => {
-      const jumpHeight = navigation.offsetHeight
-      const tabsHeight = tabs?.offsetHeight ?? 0
-      if (jumpHeight) panel.style.setProperty('--timeline-jump-height', `${jumpHeight}px`)
+      const headerHeight = Math.ceil(header.getBoundingClientRect().height) || header.offsetHeight
+      const tabsHeight = Math.ceil(tabs?.getBoundingClientRect().height ?? 0) || tabs?.offsetHeight || 0
+      if (headerHeight) panel.style.setProperty('--timeline-header-height', `${headerHeight}px`)
       if (tabsHeight) panel.style.setProperty('--timeline-tabs-height', `${tabsHeight}px`)
       // 列の上端をページに合わせるときに、固定バーの高さを空ける。
-      if (!narrowWorkbench && jumpHeight) {
-        const pageJumpHeight = Math.ceil(navigation.getBoundingClientRect().height) || jumpHeight
-        page.style.setProperty('--timeline-page-scroll-padding', `${tabsHeight + pageJumpHeight}px`)
+      if (!narrowWorkbench && headerHeight) {
+        page.style.setProperty('--timeline-page-scroll-padding', `${tabsHeight + headerHeight}px`)
+        if (previousHeaderHeight > 0 && headerHeight !== previousHeaderHeight) {
+          keepTimelineHeadingVisible(currentDestinationHeading.current, header, previousHeaderHeight)
+        }
       }
+      previousHeaderHeight = headerHeight
     }
     updateScrollOffsets()
+    // ほかのタブから戻ったときは、離れる前の位置ではなく今の位置を覚え直す。
+    rememberColumn()
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(updateScrollOffsets)
-    observer?.observe(navigation, { box: 'border-box' })
+    observer?.observe(header, { box: 'border-box' })
     if (tabs) observer?.observe(tabs, { box: 'border-box' })
+    // 列の中のスクロールでは列の上端は動かないので、ページのスクロールだけを聞く。
+    window.addEventListener('scroll', rememberColumn, { passive: true })
     return () => {
       observer?.disconnect()
+      window.removeEventListener('scroll', rememberColumn)
+      columnAnchor.current = null
       if (!narrowWorkbench) page.style.removeProperty('--timeline-page-scroll-padding')
     }
   }, [active, narrowWorkbench])
 
   useEffect(() => {
     if (!active) return
-    const closeOnOutsidePointer = (event: PointerEvent) => {
-      const menu = jumpMenuRef.current
-      if (menu?.open && event.target instanceof Node && !menu.contains(event.target)) menu.open = false
-    }
-    document.addEventListener('pointerdown', closeOnOutsidePointer)
-    return () => document.removeEventListener('pointerdown', closeOnOutsidePointer)
-  }, [active])
-
-  useEffect(() => {
-    if (!active) return
     const rememberFocus = (event: FocusEvent) => {
       const target = event.target
       focusedControl.current = target instanceof Element && [
-        snapshotBanner.current, conditionsRef.current, navigationRef.current, resultsRef.current,
+        conditionsRef.current, headerRef.current, resultsRef.current,
       ].some((section) => section?.contains(target))
         ? { target, inResults: resultsRef.current?.contains(target) ?? false }
         : null
@@ -265,13 +270,28 @@ export function TimelinePanel({
     const snapshot = c.savedView ?? c.notice
     if (!active || focusedSnapshot.current === snapshot) return
     focusedSnapshot.current = snapshot
-    if (snapshot) goTo(snapshotBanner.current)
+    if (snapshot) snapshotBanner.current?.focus()
   }, [active, c.savedView, c.notice])
   const setSnapshotBanner = useCallback((element: HTMLElement | null) => {
     snapshotBanner.current = element
   }, [])
 
   const { data } = c
+  const renderedResult = useRef({ data, requestedKey: c.requestedConditionsKey })
+  useLayoutEffect(() => {
+    const previous = renderedResult.current
+    if (previous.data === data) return
+    renderedResult.current = { data, requestedKey: c.requestedConditionsKey }
+    const header = headerRef.current
+    const anchor = columnAnchor.current
+    if (!active || !header || !anchor) return
+    // 件数の推移などの列の上の欄は、結果の有無で高さが変わる。固定の見出しの高さが同じでも列が動く。
+    // 同じ条件の読み直し（「更新」「再読み込み」とその失敗）では、動いた分だけ戻す。
+    // 条件を変えた結果や保存結果（要求した条件の鍵が無い）では、利用者は新しい結果を見に行くので、
+    // 列が見出しの裏へ引き上げられたとき（条件を変えた読み込みの失敗など）だけ戻す。
+    const sameRequest = previous.requestedKey !== null && previous.requestedKey === c.requestedConditionsKey
+    restoreTimelineColumn(anchor, header, { onlyBehindHeader: !sameRequest })
+  }, [active, data, c.requestedConditionsKey])
   const [reaggregatingSaved, setReaggregatingSaved] = useState(false)
   if (reaggregatingSaved && (c.error || data !== null)) setReaggregatingSaved(false)
   const recalculating = c.loading && data !== null
@@ -621,6 +641,17 @@ export function TimelinePanel({
   if (addedConfigCount > 0) statusNotes.push(`ほかに構成変更 ${addedConfigCount} 行を一覧に足しています`)
   const statusNote = statusNotes.length > 0 ? `（${statusNotes.join('。')}）` : ''
   const shownItemCount = data ? data.items.length - addedConfigCount : 0
+  const resultNotices = [
+    ...(data?.truncated ? [{
+      label: '一部表示',
+      message: `${data.total_items} 件中 ${shownItemCount} 件を表示しています。期間や対象を絞ってください。残した行は${dataAnchor ? '起点に近い順' : '重大度の高い順などの優先順'}です。`,
+    }] : []),
+    ...(data?.config_change_items_truncated ? [{
+      label: '構成変更の上限',
+      message: `構成変更の行は、${dataAnchor ? '起点' : '期間の終わり'}に近い ${data.config_change_items_shown} 件だけを一覧に出しています`,
+    }] : []),
+    ...omittedMessages.map((message) => ({ label: '種別の省略', message })),
+  ]
   const statusText = c.loading
     ? (recalculating ? recalculationNotice : reaggregatingSaved ? '再集計中…' : '読み込み中…')
     : data
@@ -629,9 +660,22 @@ export function TimelinePanel({
         : `${shownItemCount} 件の出来事を表示しています${statusNote}。`
       : ''
 
-
+  /** 段に移った直後の列の位置を覚える。すでに合っていてページが動かなかったときのため。 */
+  const rememberDestinationColumn = () => {
+    const header = headerRef.current
+    columnAnchor.current = header ? measureTimelineColumn(currentDestinationHeading.current, header) : null
+  }
+  const showConditions = () => {
+    currentDestinationHeading.current = conditionsHeading.current
+    setCompactConditionsOpen(true)
+    goTo(conditionsHeading.current)
+    rememberDestinationColumn()
+  }
   const conditionsButton = (
-    <button type="button" className="btn btn--gray" onClick={() => goTo(conditionsRef.current)}>
+    <button type="button" className="btn btn--gray" onClick={() => {
+      setCurrentStep(1)
+      showConditions()
+    }}>
       調査条件へ移動
     </button>
   )
@@ -667,7 +711,7 @@ export function TimelinePanel({
     topEntity.vcenter_name || c.vcenters.find(({ id }) => id === topEntity.vcenter_id)?.name || topEntity.vcenter_id
   )
   const overview = (
-    <div key="overview" className="timeline-results__overview" ref={overviewSection} tabIndex={-1}>
+    <div key="overview" className="timeline-results__overview">
       {c.canUndoZoom ? (
         <p>
           <button type="button" className="btn btn--gray" onClick={c.undoZoom}>
@@ -676,6 +720,7 @@ export function TimelinePanel({
         </p>
       ) : null}
       {data ? <TimelineOverviewChart
+        headingRef={overviewHeading}
         buckets={data.overview}
         bucketSeconds={data.bucket_seconds}
         toUtc={data.to_utc}
@@ -727,7 +772,7 @@ export function TimelinePanel({
         }
       /> : (
         <section aria-labelledby={unavailableOverviewHeadingId}>
-          <h3 id={unavailableOverviewHeadingId} className="timeline-section-title">件数の推移</h3>
+          <h3 id={unavailableOverviewHeadingId} ref={overviewHeading} tabIndex={-1} className="timeline-section-title">件数の推移</h3>
           {unavailableResult}
           {!c.loading && !retryLaterReason && conditionsButton}
         </section>
@@ -855,32 +900,33 @@ export function TimelinePanel({
       )) : unavailableResult}
     </section>
   )
-  const primaryJump = data && (dataAnchor ? 'anchor' : 'overview')
-  const otherJumps: JumpDestination[] = []
-  if (data) otherJumps.push('items')
-  if (dataAnchor) otherJumps.push('overview')
-  if (showImpact) otherJumps.push('target')
-  otherJumps.push('records')
-
-  const jumpTo = (destination: JumpDestination) => {
-    if (destination === 'anchor' && nearestAnchorId && !c.loading) {
-      openItem(nearestAnchorId)
+  const navigate = (step: InvestigationStep, destination: InvestigationDestination) => {
+    setCurrentStep(step)
+    if (destination === 'conditions') {
+      showConditions()
       return
     }
     const target = {
       anchor: itemsHeading.current,
-      overview: overviewSection.current,
+      overview: overviewHeading.current,
+      clues: highlightsHeading.current,
       items: itemsHeading.current,
       target: targetSection.current,
       records: recordsHeading.current,
     }[destination]
+    currentDestinationHeading.current = target
+    if (destination === 'anchor' && nearestAnchorId && !c.loading) {
+      openItem(nearestAnchorId)
+      rememberDestinationColumn()
+      return
+    }
     // 2 列では見出しと並び順の行全体を列の上に出す。
     const headingRow = !narrowWorkbench && (destination === 'items' || destination === 'anchor')
       ? target?.parentElement
       : null
     goTo(target, headingRow ?? target)
+    rememberDestinationColumn()
   }
-
   const workbenchLeft = (
     <section key="workbench-left" className={`timeline-workbench__left${workbenchColumnClass}`} aria-label="手掛かりと影響">
       {recalculating && (
@@ -1016,69 +1062,32 @@ export function TimelinePanel({
 
   return (
     <IncidentLinkDialogProvider active={active} className={`panel timeline-panel${narrowWorkbench ? '' : ' timeline-panel--wide-workbench'}`}>
-      <div ref={navigationRef} className="timeline-jump-controls" role="group" aria-label="調査箇所への移動">
-        {primaryJump && (
-          <button type="button" className="btn btn--filled" onClick={() => jumpTo(primaryJump)}>{JUMP_LABELS[primaryJump]}</button>
-        )}
-        <div className="timeline-jump-controls__buttons">
-          {otherJumps.map((destination) => (
-            <button key={destination} type="button" className="btn btn--gray" onClick={() => jumpTo(destination)}>
-              {JUMP_LABELS[destination]}
-            </button>
-          ))}
-        </div>
-        <details ref={jumpMenuRef} className="timeline-jump-controls__menu"
-          onToggle={(event) => setJumpMenuOpen(event.currentTarget.open)}
-          onBlur={(event) => {
-            if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
-          }}
-          onKeyDown={(event) => {
-            if (event.key !== 'Escape' || !event.currentTarget.open) return
-            event.preventDefault()
-            event.currentTarget.open = false
-            event.currentTarget.querySelector('summary')?.focus({ preventScroll: true })
-          }}>
-          <summary className="btn btn--gray">移動先</summary>
-          {jumpMenuOpen && (
-            <div className="timeline-jump-controls__options">
-              {otherJumps.map((destination) => (
-                <button key={destination} type="button" className="btn btn--gray" onClick={() => {
-                  if (jumpMenuRef.current) jumpMenuRef.current.open = false
-                  jumpTo(destination)
-                }}>{JUMP_LABELS[destination]}</button>
-              ))}
-            </div>
-          )}
-        </details>
-      </div>
-      {c.notice ? (
-        <p ref={setSnapshotBanner} tabIndex={-1} className="timeline-truncated" role="note" aria-label="読み込みの注記">
-          {c.notice}
-        </p>
-      ) : null}
-      {c.savedView ? (
-        <div ref={setSnapshotBanner} tabIndex={-1} className="timeline-saved-banner" role="note" aria-label="保存時点の内容">
-          <p>
-            <strong>保存時点の内容を表示しています。</strong>
-            保存した日時: {formatIsoInTimeZone(c.savedView.savedAt, c.timeZone)}（{c.timeZone}）。
-          </p>
-          <p>保存した期間: {formatIsoInTimeZone(c.savedView.range.from, c.timeZone)} ～ {formatIsoInTimeZone(c.savedView.range.to, c.timeZone)}</p>
-          <p className="timeline-saved-banner__hint">
-            元のイベント・ログ・メトリクスが保持期間を過ぎていると、行の「イベント」「ログで開く」「グラフ」の先は空になります。
-            「この対象で絞る」「ここを起点にする」は、現在のデータでの再集計になります。
-          </p>
-          <p className="timeline-saved-banner__memo">運用メモ: {c.savedView.note}</p>
-          <button type="button" className="btn btn--gray" onClick={() => {
-            setReaggregatingSaved(true)
-            c.reaggregate()
-          }}>
-            現在のデータで再集計
-          </button>
-        </div>
-      ) : null}
-      <TimelineConditionBar ref={conditionsRef} c={c} onRefresh={refresh} />
+      <TimelineInvestigationHeader
+        ref={headerRef}
+        c={c}
+        active={active}
+        currentStep={currentStep}
+        hasDataAnchor={dataAnchor !== null}
+        onNavigate={navigate}
+        onRefresh={refresh}
+        onReaggregate={() => {
+          setReaggregatingSaved(true)
+          c.reaggregate()
+        }}
+        statusText={statusText}
+        resultNotices={resultNotices}
+        retryLaterReason={retryLaterReason}
+        statusRef={statusRef}
+        snapshotBannerRef={setSnapshotBanner}
+      />
+      <TimelineConditionBar
+        ref={conditionsRef}
+        headingRef={conditionsHeading}
+        c={c}
+        compactOpen={compactConditionsOpen}
+        onCompactOpenChange={setCompactConditionsOpen}
+      />
 
-      {/* 期間の条件に従わない欄と、選んだ期間の結果を見出しで分ける。読み込みの状態・注記・エラーは期間の結果の側に置く */}
       <section className="timeline-now" aria-labelledby={nowHeadingId}>
         <h2 id={nowHeadingId} className="timeline-group-title">今起きていること（期間に関係なし）</h2>
         <div className="timeline-now__panels">
@@ -1087,46 +1096,6 @@ export function TimelinePanel({
         </div>
       </section>
       <h2 className="timeline-group-title">選んだ期間の出来事</h2>
-      {c.loadedRange && !c.savedView ? (
-        <p className="timeline-loaded-range">
-          読み込んだ期間: {formatIsoInTimeZone(c.loadedRange.from, c.timeZone)} ～{' '}
-          {formatIsoInTimeZone(c.loadedRange.to, c.timeZone)}（{c.timeZone}）
-        </p>
-      ) : null}
-
-      <p ref={statusRef} tabIndex={-1} className="timeline-status" role="status" aria-label="タイムラインの読み込み" aria-live="polite">
-        {statusText}
-      </p>
-      {data && (data.truncated || data.config_change_items_truncated || omittedMessages.length > 0) ? (
-        <section className="timeline-notices" aria-label="表示結果の注記">
-          {data.truncated ? (
-            <p className="timeline-truncated" role="note">
-              {data.total_items} 件中 {shownItemCount} 件を表示しています。期間や対象を絞ってください
-            </p>
-          ) : null}
-          {data.config_change_items_truncated ? (
-            <p className="timeline-truncated" role="note">
-              構成変更の行は、{dataAnchor ? '起点' : '期間の終わり'}に近い {data.config_change_items_shown} 件だけを一覧に出しています
-            </p>
-          ) : null}
-          {omittedMessages.map((message) => (
-            <p key={message} className="timeline-truncated" role="note">
-              {message}
-            </p>
-          ))}
-        </section>
-      ) : null}
-      {c.error ? (
-        <div className="error-banner timeline-error" role="alert">
-          <p>{retryLaterReason ?? c.error.message}</p>
-          {c.error.kind !== 'invalid' ? (
-            <button type="button" className="btn btn--gray" onClick={refresh}>
-              再読み込み
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-
       <div
         ref={resultsRef}
         className={recalculating ? 'timeline-results timeline-results--loading' : 'timeline-results'}

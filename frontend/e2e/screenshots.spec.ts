@@ -330,10 +330,13 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
   await expect(highlights.getByRole('region', { name: '期間全体の手掛かり' })).toBeVisible()
   await expect(runningTasks).not.toHaveAttribute('open', '')
   await expect(alarmHistory).not.toHaveAttribute('open', '')
-  // 初期画面はページ先頭の移動ボタン、調査条件、今起きていることの帯と、選んだ期間の先頭（件数の推移）を撮る。
+  // 初期画面は調査の見出し、調査条件、今起きていることの帯と、選んだ期間の先頭（件数の推移）を撮る。
   await page.evaluate(() => window.scrollTo(0, 0))
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
-  await expect(page.getByRole('group', { name: '調査箇所への移動' })).toBeInViewport()
+  const header = page.getByRole('region', { name: '調査の見出し' })
+  const steps = header.getByRole('list', { name: '調査の手順' })
+  await expect(header).toBeInViewport()
+  await expect(steps.getByRole('button', { name: '1 範囲を決める' })).toHaveAttribute('aria-current', 'step')
   await expect(page.getByRole('region', { name: 'タイムラインの条件' })).toBeInViewport()
   await expect(page.getByRole('heading', { level: 2, name: '今起きていること（期間に関係なし）' })).toBeInViewport()
   await expect(alarms.locator('summary')).toBeInViewport()
@@ -360,7 +363,7 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
   await highlights.getByRole('tab', { name: /^初出と平常比較/ }).click()
   const unusualMetrics = highlights.getByRole('region', { name: '平常から外れた指標' })
   await expect(unusualMetrics.getByText('host.cpu.usage_pct').first()).toBeVisible()
-  // 列をページの固定バーの下に置き、列の上端から少し空けてカードの見出しを出す
+  // 列を調査の見出しの下に置き、列の上端から少し空けてカードの見出しを出す
   const unusualMetricsHeading = unusualMetrics.getByRole('heading', { name: '平常から外れた指標' })
   await unusualMetricsHeading.evaluate((heading) => {
     const column = heading.closest<HTMLElement>('.timeline-workbench__column')
@@ -370,9 +373,9 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
   })
   await expect.poll(() => unusualMetricsHeading.evaluate((heading) => {
     const column = heading.closest('.timeline-workbench__column')?.getBoundingClientRect()
-    const navigation = heading.closest('.timeline-panel')?.querySelector('.timeline-jump-controls')?.getBoundingClientRect()
+    const header = heading.closest('.timeline-panel')?.querySelector('.timeline-investigation-header')?.getBoundingClientRect()
     const bounds = heading.getBoundingClientRect()
-    return !!column && !!navigation && bounds.top >= Math.max(column.top + 8, navigation.bottom)
+    return !!column && !!header && bounds.top >= Math.max(column.top + 8, header.bottom)
       && bounds.bottom <= Math.min(column.bottom, window.innerHeight)
   })).toBe(true)
   await page.mouse.move(0, 0)
@@ -388,8 +391,8 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
     (el, listEl) => listEl !== null && Boolean(el.compareDocumentPosition(listEl) & Node.DOCUMENT_POSITION_FOLLOWING),
     await list.elementHandle(),
   )).toBe(true)
-  // 実際の移動ボタンで件数の推移を固定バーの下に表示し、グラフと出来事の一覧の先頭を撮る
-  await page.getByRole('button', { name: '件数の推移を見る' }).click()
+  // 段 2 で件数の推移を調査の見出しの下に表示し、グラフと出来事の一覧の先頭を撮る
+  await steps.getByRole('button', { name: '2 手掛かりを見つける' }).click()
   await expect(overview.getByRole('heading', { name: '件数の推移' })).toBeInViewport({ ratio: 1 })
   await page.mouse.move(0, 0)
   // 見出しへのホバー（settleTabChrome）は先頭へ戻してしまうので使わない
@@ -406,7 +409,7 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
   await page.evaluate((key) => localStorage.setItem(key, 'system'), THEME_STORAGE_KEY)
   await page.goto(`/#/timeline?${hostQuery}`)
   await page.reload()
-  await page.getByRole('button', { name: '影響範囲と変更を見る' }).click()
+  await steps.getByRole('button', { name: '影響範囲と変更を見る' }).click()
   const topVms = page.getByRole('region', { name: '負荷の高い VM' })
   await expect(topVms.getByRole('button', { name: /demo-vm-04.*CPU Ready/ })).toBeVisible()
   // 負荷の高い VM は作業台の左の列の中にあるので、列の中もスクロールさせる

@@ -62,6 +62,7 @@ type Job = {
   readonly loadKey: string
   readonly conditionsKey: string
   readonly body: ReturnType<typeof buildViewRequest> | null
+  readonly period: ResolvedPeriod
   /** 再試行の待ちを中断するための印。次の要求を予約すると中断する。 */
   readonly abort: AbortController
 }
@@ -144,7 +145,11 @@ export function useTimelineViewController(
   /** `data` を取得したときの期間（保存・スナップショットに使う。応答の時刻表記には頼らない）。 */
   const [loadedRange, setLoadedRange] = useState<ResolvedRange | null>(null)
   /** `data` を取得したときに送った本文。スナップショットの保存で、表示中の条件をそのまま送るのに使う。 */
-  const [loaded, setLoaded] = useState<{ request: IncidentTimelineViewRequest; conditionsKey: string } | null>(null)
+  const [loaded, setLoaded] = useState<{
+    request: IncidentTimelineViewRequest
+    conditionsKey: string
+    period: ResolvedPeriod
+  } | null>(null)
   /** 保存済みスナップショットの結果を表示中なら、その内容。あいだは自動の読み込みを止める。 */
   const [savedView, setSavedView] = useState<SavedViewState | null>(null)
   /** スナップショットから再集計した経緯。条件の変更・再集計・URL の変更で消える。 */
@@ -257,7 +262,7 @@ export function useTimelineViewController(
           if (isCurrent()) {
             setData(res)
             setLoadedRange({ from: job.body.from, to: job.body.to })
-            setLoaded({ request: job.body, conditionsKey: job.conditionsKey })
+            setLoaded({ request: job.body, conditionsKey: job.conditionsKey, period: job.period })
             setError(null)
             setSettledLoad({ key: job.loadKey, outcome: 'ready' })
           }
@@ -404,13 +409,14 @@ export function useTimelineViewController(
     const abort = new AbortController()
     const now = Date.now()
     const range = resolveTimelineRange(current.range, now)
-    setResolvedPeriod({ selection: current.range, endpoints: range, resolvedAtMs: now })
+    const period = { selection: current.range, endpoints: range, resolvedAtMs: now }
+    setResolvedPeriod(period)
     setSettledLoad(null)
     const invalid = urlIssue ?? validateApiRange(range)
     // 構成の差分には、タイムラインの要求と同じ対象・期間を渡す。
     setConfigDiffQuery(invalid ? null : configDiffQueryFor(current, range))
     if (invalid) {
-      desiredRef.current = { id: ++jobCounterRef.current, loadKey, conditionsKey, body: null, abort }
+      desiredRef.current = { id: ++jobCounterRef.current, loadKey, conditionsKey, body: null, period, abort }
       setData(null)
       setLoadedRange(null)
       setLoaded(null)
@@ -423,6 +429,7 @@ export function useTimelineViewController(
       loadKey,
       conditionsKey,
       body: buildViewRequest(current, range),
+      period,
       abort,
     }
     // 前の条件のエラーを残さない（次の結果かエラーが来るまで読み込み中として見せる）
@@ -692,6 +699,7 @@ export function useTimelineViewController(
     applySnapshotConditions,
     data: savedView ? savedView.result : data,
     loadedRange: savedView ? savedView.range : loadedRange,
+    loadedPeriod: savedView ? resolvedPeriod : loaded?.period ?? null,
     // 保存済みの結果の表示中は、保存できない（現在のデータの条件ではないため）
     loadedRequest: savedView ? null : loaded?.request ?? null,
     // 直近 N 時間の更新では要求本文の時刻が動くが、読み込み条件は同じ。
