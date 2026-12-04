@@ -298,11 +298,7 @@ for (const change of ['注記を開く', 'エラーを表示する'] as const) {
       markedRows: [25],
       withNotices: change === '注記を開く',
     })
-    // 内容の高さが変わっても元のページ位置を保つブラウザの挙動を再現する。
-    await page.addStyleTag({ content: `
-      html { overflow-anchor: none; }
-      .timeline-investigation-header { margin-bottom: calc(500px - var(--timeline-header-height)); }
-    ` })
+    await keepPageOffsetOnResize(page)
     await markers.getByRole('button', { name: /一覧でこの 1 行を強調/ }).click()
     await stepButton(page, '3 出来事で確かめる').click()
     const heading = items.getByRole('heading', { name: '出来事の一覧', exact: true })
@@ -314,24 +310,68 @@ for (const change of ['注記を開く', 'エラーを表示する'] as const) {
       const notes = header.locator('.timeline-notices')
       await expect(notes).toHaveCount(1)
       await expect(notes).not.toBeVisible()
-      await header.getByRole('button', { name: '詳しく' }).click()
+      await clickInPlace(page, header.getByRole('button', { name: '詳しく' }))
       await expect(notes).toBeVisible()
     } else {
-      await page.route(timelineViewUrl, (route) => route.fulfill({
-        status: 500,
-        json: { detail: 'タイムラインを読み込めませんでした。再読み込みするか時間をおいて開いてください。'.repeat(12) },
-      }), { times: 1 })
-      await header.getByRole('button', { name: '更新', exact: true }).click()
+      await failNextTimelineLoad(page)
+      await clickInPlace(page, header.getByRole('button', { name: '更新', exact: true }))
       await expect(header.getByRole('alert')).toBeVisible()
     }
     await expect.poll(async () => (await header.boundingBox())!.height).toBeGreaterThan(originalHeaderHeight)
     await expectBelow(heading, header)
     if (change === 'エラーを表示する') {
-      await header.getByRole('button', { name: '再読み込み', exact: true }).click()
+      await clickInPlace(page, header.getByRole('button', { name: '再読み込み', exact: true }))
       await expect(header.getByRole('alert')).toHaveCount(0)
     }
     await expectBelow(band, header)
   })
+}
+
+test('段 3 で「次の行」で列の中を送ってから読み直しに失敗し、再読み込みしても強調の帯が隠れない', async ({ page }) => {
+  const { items, header, markers, band, row } = await openWorkbench(page, { markedRows: [25, 26] })
+  await keepPageOffsetOnResize(page)
+  await markers.getByRole('button', { name: /一覧でこの 2 行を強調/ }).click()
+  await stepButton(page, '3 出来事で確かめる').click()
+  await band.getByRole('button', { name: '次の行' }).click()
+  await expect(row(26)).toBeFocused()
+  // 段の見出しは列の上へ送られ、帯だけが列の上端に固定されている。
+  await expect.poll(() => items.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
+  await expect(items.getByRole('heading', { name: '出来事の一覧', exact: true })).not.toBeInViewport()
+  await expectBelow(band, header)
+
+  await failNextTimelineLoad(page)
+  await clickInPlace(page, header.getByRole('button', { name: '更新', exact: true }))
+  await expect(header.getByRole('alert')).toBeVisible()
+  // 結果が消えて列の上の欄が縮んでも、一覧の列が見出しの裏へ引き上げられない。
+  await expectBelow(items, header, 0)
+  await clickInPlace(page, header.getByRole('button', { name: '再読み込み', exact: true }))
+  await expect(header.getByRole('alert')).toHaveCount(0)
+  await expectBelow(band, header)
+})
+
+/** 内容の高さが変わっても元のページ位置を保つブラウザの挙動を再現する。 */
+async function keepPageOffsetOnResize(page: Page) {
+  await page.addStyleTag({ content: `
+    html { overflow-anchor: none; }
+    .timeline-investigation-header { margin-bottom: calc(500px - var(--timeline-header-height)); }
+  ` })
+}
+
+async function failNextTimelineLoad(page: Page) {
+  await page.route(timelineViewUrl, (route) => route.fulfill({
+    status: 500,
+    json: { detail: 'タイムラインを読み込めませんでした。再読み込みするか時間をおいて開いてください。'.repeat(12) },
+  }), { times: 1 })
+}
+
+/**
+ * 固定の見出しの中のボタンを、利用者のマウス操作と同じくその場で押す。
+ * locator.click() は押す前にボタンを画面に入れようとして、ページを数百 px 動かすことがある。
+ */
+async function clickInPlace(page: Page, target: Locator) {
+  const box = await target.boundingBox()
+  expect(box).not.toBeNull()
+  await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2)
 }
 
 async function expectBelow(target: Locator, fixed: Locator, ratio = 1) {

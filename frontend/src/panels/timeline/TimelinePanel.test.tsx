@@ -3160,69 +3160,98 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     }
   })
 
-  it.each([
-    ['見えていた', false],
-    ['ページを読み進めて見えなくなっていた', true],
-  ])('読み直した結果で列が押し下げられると、直前に%s段の見出しと帯だけを合わせ直す', async (_name, scrolledAway) => {
+  describe('同じ条件の読み直しで列が動いたときのページの位置', () => {
     const originalWidth = window.innerWidth
-    vi.stubGlobal('ResizeObserver', class {
-      observe() {}
-      disconnect() {}
-    })
-    try {
-      setViewportWidth(1280)
+    afterEach(() => setViewportWidth(originalWidth))
+
+    /** 段 3 に移り、一覧の列の上端を固定の見出しの下端（214）の 2px 下に置く。 */
+    const openItemsStep = async ({ width = 1280, active = true } = {}) => {
+      vi.stubGlobal('ResizeObserver', class {
+        observe() {}
+        disconnect() {}
+      })
+      setViewportWidth(width)
       setup()
-      renderTimeline()
-      await answer(0, markerResponse())
+      const view = renderTimeline({ active })
+      await answer(0)
       const header = investigationHeader()
       vi.spyOn(header, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 44, 1280, 170))
-      const heading = screen.getByRole('heading', { name: '出来事の一覧', exact: true })
-      const column = pageScrollTarget(heading)
-      Object.defineProperties(column, {
-        clientHeight: { value: 360 },
-        scrollHeight: { value: 1000 },
-      })
-      // 段 3 の列の上端が、固定の見出しのすぐ下にある。
-      let columnTop = 215
-      vi.spyOn(column, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, columnTop, 450, 360))
-      vi.spyOn(heading.parentElement!, 'getBoundingClientRect').mockImplementation(() =>
-        new DOMRect(0, columnTop + 2 - column.scrollTop, 450, 48),
-      )
-      vi.spyOn(heading, 'getBoundingClientRect').mockImplementation(() =>
-        new DOMRect(0, columnTop + 6 - column.scrollTop, 240, 24),
-      )
+      const column = pageScrollTarget(screen.getByRole('heading', { name: '出来事の一覧', exact: true }))
+      const position = { top: 216 }
+      vi.spyOn(column, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, position.top, 450, 360))
       fireEvent.click(within(investigationSteps()).getByRole('button', { name: '3 出来事で確かめる' }))
-      fireEvent.click(overviewMarker(/^アラート 6 件/))
-      const band = column.querySelector<HTMLElement>('.timeline-items__highlight[data-active]')!
-      vi.spyOn(band, 'getBoundingClientRect').mockImplementation(() =>
-        new DOMRect(0, columnTop + 120 - column.scrollTop, 450, 40),
-      )
-      if (scrolledAway) {
-        columnTop = -400
-        fireEvent.scroll(document)
-      }
-
-      const alignColumn = vi.spyOn(column, 'scrollIntoView').mockImplementation(() => { columnTop = 215 })
       const scrollPage = vi.spyOn(window, 'scrollBy').mockImplementation(() => {})
-      fireEvent.click(within(header).getByRole('button', { name: '更新', exact: true }))
-      // 応答で件数の推移の欄が伸び、固定の見出しの高さは同じまま列が画面の下へ押し出される。
-      await act(async () => {
-        columnTop = scrolledAway ? -400 + 290 : window.innerHeight + 100
-        await answer(1, markerResponse())
-      })
-      expect(scrollPage).not.toHaveBeenCalled()
-      if (scrolledAway) {
-        expect(alignColumn).not.toHaveBeenCalled()
-        return
-      }
-      expect(alignColumn).toHaveBeenCalledExactlyOnceWith({ block: 'start' })
-      const headerBottom = header.getBoundingClientRect().bottom
-      expect(heading.getBoundingClientRect().top).toBeGreaterThanOrEqual(headerBottom)
-      expect(band.getBoundingClientRect().top).toBeGreaterThanOrEqual(headerBottom)
-      expect(band.getBoundingClientRect().bottom).toBeLessThanOrEqual(window.innerHeight)
-    } finally {
-      setViewportWidth(originalWidth)
+      return { view, column, position, scrollPage }
     }
+    /** 応答を反映するときに、列の上の欄が伸びて列が shift だけ動く。 */
+    const respond = async (index: number, position: { top: number }, shift: number) => {
+      await act(async () => {
+        position.top += shift
+        await answer(index)
+      })
+    }
+    const refresh = () => fireEvent.click(within(investigationHeader()).getByRole('button', { name: '更新', exact: true }))
+
+    it('「更新」の応答で押し下げられた分だけページを戻し、列の中の位置は変えない', async () => {
+      const { column, position, scrollPage } = await openItemsStep()
+      column.scrollTop = 80
+      refresh()
+      await respond(1, position, 290)
+      expect(scrollPage).toHaveBeenCalledExactlyOnceWith(0, 290)
+      expect(column.scrollTop).toBe(80)
+    })
+
+    it('列が動かなければページも動かさない', async () => {
+      const { position, scrollPage } = await openItemsStep()
+      refresh()
+      await respond(1, position, 0)
+      expect(scrollPage).not.toHaveBeenCalled()
+    })
+
+    it('利用者がページを動かして列が見出しから離れていたら戻さない', async () => {
+      const { position, scrollPage } = await openItemsStep()
+      position.top = 400
+      fireEvent.scroll(window)
+      refresh()
+      await respond(1, position, 290)
+      expect(scrollPage).not.toHaveBeenCalled()
+    })
+
+    it('条件を変えた応答では戻さない', async () => {
+      const { position, scrollPage } = await openItemsStep()
+      fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      await respond(1, position, 290)
+      expect(scrollPage).not.toHaveBeenCalled()
+    })
+
+    it('1 列の作業台では戻さない', async () => {
+      const { column, position, scrollPage } = await openItemsStep({ width: 900 })
+      // 1 列では一覧が列としてスクロールしないので、測る対象が無い。
+      expect(column).not.toHaveClass('timeline-workbench__column')
+      refresh()
+      await respond(1, position, 290)
+      expect(scrollPage).not.toHaveBeenCalled()
+    })
+
+    it('ほかのタブから戻ったときは、離れる前ではなく戻ったときの位置を基にする', async () => {
+      const { view, position, scrollPage } = await openItemsStep()
+      const panel = (active: boolean) => (
+        <ThemeProvider>
+          <TimeZoneProvider>
+            <TimelinePanel onError={onError} active={active} />
+          </TimeZoneProvider>
+        </ThemeProvider>
+      )
+      view.rerender(panel(false))
+      // 隠れている間にほかのタブでページが動き、戻ったときには列が見出しから離れている。
+      position.top = 400
+      view.rerender(panel(true))
+      // 戻ったときの読み直しに応え、そのあと「更新」する。
+      await respond(1, position, 0)
+      refresh()
+      await respond(2, position, 290)
+      expect(scrollPage).not.toHaveBeenCalled()
+    })
   })
 
   it('読み直す間は表示中の条件を要約し、読み込みを見出しのライブ領域 1 つで知らせる', async () => {
@@ -4791,6 +4820,35 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       fireEvent.click(await screen.findByRole('button', { name: '結果つきメモ' }))
       return view
     }
+
+    it('段 3 を見ている間に保存結果を開き、列が動いても、ページの位置は合わせ直さない', async () => {
+      const originalWidth = window.innerWidth
+      vi.stubGlobal('ResizeObserver', class {
+        observe() {}
+        disconnect() {}
+      })
+      try {
+        setViewportWidth(1280)
+        setup({ snapshots: [listItem()] })
+        harness.extra.set(`/api/incident-timeline/snapshots/manual/${SNAPSHOT_ID}`, () => jsonResponse(detailOf()))
+        renderTimeline()
+        await answer(0)
+        vi.spyOn(investigationHeader(), 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 44, 1280, 170))
+        const column = pageScrollTarget(screen.getByRole('heading', { name: '出来事の一覧', exact: true }))
+        let columnTop = 216
+        vi.spyOn(column, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, columnTop, 450, 360))
+        fireEvent.click(within(investigationSteps()).getByRole('button', { name: '3 出来事で確かめる' }))
+        const scrollPage = vi.spyOn(window, 'scrollBy').mockImplementation(() => {})
+        fireEvent.click(screen.getByRole('button', { name: /スナップショット/ }))
+        columnTop += 290
+        fireEvent.click(await screen.findByRole('button', { name: '結果つきメモ' }))
+        await screen.findByRole('note', { name: '保存結果を表示中' })
+        expect(column.isConnected).toBe(true)
+        expect(scrollPage).not.toHaveBeenCalled()
+      } finally {
+        setViewportWidth(originalWidth)
+      }
+    })
 
     const savedDetailsToggle = () => within(investigationHeader()).getByRole('button', { name: '保存結果の詳細' })
     const savedDetails = () => document.getElementById(savedDetailsToggle().getAttribute('aria-controls')!)!

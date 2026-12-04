@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { keepTimelineHeadingVisible, scrollTimelineTarget } from './timelineScroll'
+import { keepTimelineHeadingVisible, measureTimelineColumn, restoreTimelineColumn, scrollTimelineTarget } from './timelineScroll'
 
 function workbenchColumn({ scrollHeight = 1800, stickyHeight = 48, targetTop = 500 }: {
   scrollHeight?: number
@@ -144,4 +144,78 @@ it('ページの位置を合わせた後も帯の下端が切れるときは、�
     scrollBy.mockRestore()
     panel.remove()
   }
+})
+
+describe('restoreTimelineColumn', () => {
+  function attachedColumn(gap: number) {
+    const header = document.createElement('section')
+    vi.spyOn(header, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 44, 1280, 170))
+    const column = document.createElement('section')
+    column.className = 'timeline-workbench__column'
+    const heading = document.createElement('h3')
+    column.append(heading)
+    document.body.append(header, column)
+    let top = 214 + gap
+    vi.spyOn(column, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, top, 450, 360))
+    const anchor = measureTimelineColumn(heading, header)!
+    return { header, column, anchor, move: (shift: number) => { top += shift } }
+  }
+
+  it.each([
+    [-1, 289.6, 290],
+    [4, -120, -120],
+  ])('列が見出しに接していたら（差 %s px）、動いた分だけページを戻す', (gap, shift, scrolled) => {
+    const { header, column, anchor, move } = attachedColumn(gap)
+    expect(anchor.gap).toBe(gap)
+    const scrollBy = vi.spyOn(window, 'scrollBy').mockImplementation(() => {})
+    try {
+      move(shift)
+      restoreTimelineColumn(anchor, header)
+      expect(scrollBy).toHaveBeenCalledExactlyOnceWith(0, scrolled)
+    } finally {
+      scrollBy.mockRestore()
+      header.remove()
+      column.remove()
+    }
+  })
+
+  it.each([-2, 5])('列が見出しから離れていたら（差 %s px）、戻さない', (gap) => {
+    const { header, column, anchor, move } = attachedColumn(gap)
+    const scrollBy = vi.spyOn(window, 'scrollBy').mockImplementation(() => {})
+    try {
+      move(290)
+      restoreTimelineColumn(anchor, header)
+      expect(scrollBy).not.toHaveBeenCalled()
+    } finally {
+      scrollBy.mockRestore()
+      header.remove()
+      column.remove()
+    }
+  })
+
+  it('描き直しで列が置き換わっていたら戻さない', () => {
+    const { header, column, anchor, move } = attachedColumn(2)
+    const scrollBy = vi.spyOn(window, 'scrollBy').mockImplementation(() => {})
+    try {
+      column.remove()
+      move(290)
+      restoreTimelineColumn(anchor, header)
+      expect(scrollBy).not.toHaveBeenCalled()
+    } finally {
+      scrollBy.mockRestore()
+      header.remove()
+    }
+  })
+
+  it('作業台の列の外の見出しは測らない', () => {
+    const header = document.createElement('section')
+    const heading = document.createElement('h3')
+    document.body.append(heading)
+    try {
+      expect(measureTimelineColumn(heading, header)).toBeNull()
+      expect(measureTimelineColumn(null, header)).toBeNull()
+    } finally {
+      heading.remove()
+    }
+  })
 })
