@@ -305,6 +305,16 @@ class AppLogSettingsMixin(BaseModel):
     )
     uvicorn_host: str = Field(default="0.0.0.0", description="Uvicorn bind host (UVICORN_HOST)")
     uvicorn_port: int = Field(default=8000, ge=1, le=65535, description="Uvicorn bind port (UVICORN_PORT)")
+    uvicorn_graceful_shutdown_seconds: int = Field(
+        default=40,
+        ge=1,
+        description=(
+            "停止のとき、処理中の HTTP の要求を待つ秒数の上限（``UVICORN_GRACEFUL_SHUTDOWN_SECONDS``）。"
+            "過ぎた要求は取り消してから、lifespan の停止処理（診断・定期ジョブ・プラグインの停止）に進む。"
+            "既定の 40 秒は、同梱 Compose の停止猶予 75 秒から lifespan の停止の最悪（約 30 秒）と"
+            "余裕を引いた値。"
+        ),
+    )
     vea_secret_key: str | None = Field(
         default=None,
         description=(

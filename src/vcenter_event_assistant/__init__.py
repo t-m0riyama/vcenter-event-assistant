@@ -8,15 +8,7 @@ __version__ = "0.2.0"
 
 def main() -> None:
     """Uvicorn で FastAPI アプリを起動する CLI エントリポイント。"""
-    import uvicorn
-
-    from vcenter_event_assistant.main import create_app
+    from vcenter_event_assistant.serve import run_server
     from vcenter_event_assistant.settings import get_settings
 
-    settings = get_settings()
-    uvicorn.run(
-        create_app,
-        factory=True,
-        host=settings.uvicorn_host,
-        port=settings.uvicorn_port,
-    )
+    run_server(get_settings())

@@ -44,6 +44,7 @@ from vcenter_event_assistant.db.models import Base, User
 from vcenter_event_assistant.db.session import get_engine, init_db, reset_db, session_scope
 from vcenter_event_assistant.db.startup_migration import run_startup_migration
 from vcenter_event_assistant.main import create_app
+from vcenter_event_assistant.plugins.remote import reset_discoveries_aborted
 from vcenter_event_assistant.services.chat.aggregation_limiter import reset_aggregation_limiter
 from vcenter_event_assistant.settings import Settings, get_settings
 from vcenter_event_assistant.settings_binding import bind_settings, clear_settings_binding
@@ -114,6 +115,14 @@ def _reset_aggregation_limiter() -> Iterator[None]:
     reset_aggregation_limiter()
     yield
     reset_aggregation_limiter()
+
+
+@pytest.fixture(autouse=True)
+def _reset_discoveries_aborted() -> Iterator[None]:
+    """アプリの lifespan の停止は、プロセス全体の検出の打ち切りの印を立てる。後のテストの検出が失敗しないよう毎回戻す。"""
+    reset_discoveries_aborted()
+    yield
+    reset_discoveries_aborted()
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:

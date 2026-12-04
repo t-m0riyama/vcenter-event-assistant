@@ -44,6 +44,7 @@ WORKER = PLUGINS / "worker.py"
 # 収集の失敗の列には記録されない。
 _DISCOVERY_ONLY = frozenset({
     "discovery failed",
+    "plugin discovery aborted by shutdown",
     "plugin discovery did not return a complete response",
     "plugin discovery produced no response",
     "plugin discovery session unavailable",

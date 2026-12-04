@@ -83,6 +83,11 @@ from vcenter_event_assistant.plugins.registry import (
     shutdown_collector_registry,
 )
 from vcenter_event_assistant.plugins.reload import build_initial_collector_registry
+from vcenter_event_assistant.plugins.remote import (
+    abort_discoveries,
+    discoveries_aborted,
+    reset_discoveries_aborted,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -152,6 +157,8 @@ def is_spa_fallback_reserved_path(full_path: str) -> bool:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """起動時に DB 初期化とスケジューラ開始、終了時に scheduler を停止する。"""
+    # 検出の打ち切りの印は、前の lifespan の停止で立ったままのことがある（同じプロセスで回し直すとき）。
+    reset_discoveries_aborted()
     settings = get_settings()
     if settings.plugin_service_socket_dir:
         from vcenter_event_assistant.plugins.service_protocol import verify_local_uid
@@ -168,6 +175,7 @@ async def lifespan(app: FastAPI):
     from vcenter_event_assistant.services.ssh_management import cleanup_stale_ssh_files
     cleanup_stale_ssh_files()
     from vcenter_event_assistant.services.plugin_installs import (
+        cancel_installs,
         cleanup_stale_upload_dirs,
         recover_plugin_publication,
     )
@@ -185,13 +193,20 @@ async def lifespan(app: FastAPI):
     await run_mock_mode_seed_if_enabled()
     start_inventory_reads()
     try:
-        if settings.scheduler_enabled:
+        # 起動中に停止の合図を受けて検出を打ち切ったときは、すぐ走るジョブを始めない。
+        if settings.scheduler_enabled and not discoveries_aborted():
             setup_scheduler(app, settings, registry=registry)
         yield
     finally:
+        # 以後の検出（再読み込み・インストールの検証）は、ワーカーを止めてすぐ失敗させる。
+        abort_discoveries()
         # 診断と定期ジョブの終わりは並べて待つ（どちらも 10 秒待ち、終わらなければ取り消す）。
+        # インストールも並べて止める（uv とビルドの子は別のセッションなので、ここで止めないと残る）。
         for result in await asyncio.gather(
-            app.state.diagnostic_runs.shutdown(), shutdown_scheduler(app), return_exceptions=True
+            app.state.diagnostic_runs.shutdown(),
+            shutdown_scheduler(app),
+            cancel_installs(settings),
+            return_exceptions=True,
         ):
             if isinstance(result, BaseException):
                 logger.error("shutdown step failed", exc_info=result)
