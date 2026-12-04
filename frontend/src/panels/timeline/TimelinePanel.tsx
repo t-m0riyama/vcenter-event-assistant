@@ -123,6 +123,7 @@ export function TimelinePanel({
   const itemsHeadingId = useId()
   const targetHeadingId = useId()
   const recordsId = useId()
+  const nowHeadingId = useId()
   const snapshotBanner = useRef<HTMLElement>(null)
   const focusedSnapshot = useRef<typeof c.savedView | string>(null)
   const itemsHeading = useRef<HTMLHeadingElement>(null)
@@ -651,9 +652,13 @@ export function TimelinePanel({
       <div ref={conditionsRef}><TimelineConditionBar c={c} onRefresh={refresh} /></div>
 
       {/* 期間の条件に従わない欄と、選んだ期間の結果を見出しで分ける。読み込みの状態・注記・エラーは期間の結果の側に置く */}
-      <h2 className="timeline-group-title">いまの状態（期間に関係なし）</h2>
-      <CurrentAlarms key={JSON.stringify([vcenterId, entityMoid, active])} vcenterId={vcenterId} entityMoid={entityMoid} active={active} refreshRevision={alarmRefreshRevision} showingSaved={c.savedView !== null} />
-      <RunningTasks key={JSON.stringify(['running-tasks', vcenterId, entityMoid, active])} vcenterId={vcenterId} entityMoid={entityMoid} active={active} refreshRevision={alarmRefreshRevision} showingSaved={c.savedView !== null} />
+      <section className="timeline-now" aria-labelledby={nowHeadingId}>
+        <h2 id={nowHeadingId} className="timeline-group-title">今起きていること（期間に関係なし）</h2>
+        <div className="timeline-now__panels">
+          <CurrentAlarms key={JSON.stringify([vcenterId, entityMoid, active])} vcenterId={vcenterId} entityMoid={entityMoid} active={active} refreshRevision={alarmRefreshRevision} showingSaved={c.savedView !== null} />
+          <RunningTasks key={JSON.stringify(['running-tasks', vcenterId, entityMoid, active])} vcenterId={vcenterId} entityMoid={entityMoid} active={active} refreshRevision={alarmRefreshRevision} showingSaved={c.savedView !== null} />
+        </div>
+      </section>
       <h2 className="timeline-group-title">選んだ期間の出来事</h2>
       {c.loadedRange && !c.savedView ? (
         <p className="timeline-loaded-range">
