@@ -36,8 +36,16 @@ test('狭幅でも起点への移動と折りたたんだ調査条件を使え�
   await expect(nearest).toBeFocused()
   await expect(nearest).toHaveAttribute('aria-expanded', 'true')
 
-  const sort = page.getByRole('combobox', { name: '並び順' })
+  const items = page.getByRole('region', { name: '出来事の一覧', exact: true })
+  const sort = items.getByRole('combobox', { name: '並び順' })
+  const filters = items.getByRole('group', { name: '出来事の一覧の絞り込み' })
   await sort.evaluate((element) => window.scrollBy(0, element.getBoundingClientRect().top - 70))
+  for (const name of [/^構成変更（/, /^重大・エラー・警告（/, /^すべて（/]) {
+    await page.keyboard.press('Shift+Tab')
+    const filter = filters.getByRole('button', { name })
+    await expect(filter).toBeFocused()
+    await expectBelow(filter, navigation)
+  }
   await page.keyboard.press('Shift+Tab')
   await expect(sort).toBeFocused()
   await expect.poll(async () => {
@@ -186,7 +194,11 @@ test('2 列の作業台で「次の行」で一覧の最終行へ移っても強
 
 test('2 列の作業台で末尾近くの起点へ移っても一覧の列が固定バーに隠れない', async ({ page }) => {
   const { items, navigation, row } = await openWorkbench(page, { anchorMinute: 48 })
+  const filters = items.getByRole('group', { name: '出来事の一覧の絞り込み' })
+  await filters.getByRole('button', { name: '構成変更（0）' }).click()
+  await expect(row(48)).toHaveCount(0)
   await navigation.getByRole('button', { name: '起点付近へ移動' }).click()
+  await expect(filters.getByRole('button', { name: /^すべて（/ })).toHaveAttribute('aria-pressed', 'true')
   await expect(row(48)).toBeFocused()
   await expect(row(48)).toHaveAttribute('aria-expanded', 'true')
   await expectBelow(items, navigation, 0.9)

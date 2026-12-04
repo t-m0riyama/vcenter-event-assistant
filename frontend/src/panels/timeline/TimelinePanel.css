@@ -958,6 +958,28 @@
   font-size: var(--font-size-footnote);
 }
 
+.timeline-items__filters,
+.timeline-items__filter-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-2);
+  min-width: 0;
+}
+
+.timeline-items__filters {
+  margin-bottom: var(--spacing-3);
+  overflow-wrap: anywhere;
+}
+
+.timeline-items__filters > .hint {
+  margin: 0;
+}
+
+.timeline-items__filter-buttons .btn {
+  max-width: 100%;
+}
+
 .timeline-truncated {
   margin: 0 0 var(--spacing-3);
   padding: var(--spacing-2) var(--spacing-3);

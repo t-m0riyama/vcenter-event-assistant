@@ -310,9 +310,12 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
 
   await openMainTab(page, 'タイムライン')
   await expect(page.getByRole('region', { name: 'タイムラインの条件' })).toBeVisible()
+  const timelineItems = page.getByRole('region', { name: '出来事の一覧', exact: true })
+  const itemFilters = timelineItems.getByRole('group', { name: '出来事の一覧の絞り込み' })
+  await expect(itemFilters.getByRole('button', { name: /^すべて（/ })).toHaveAttribute('aria-pressed', 'true')
   // 自動で読み込む。一覧か空の状態が出るまで待ってから撮る
   await expect(
-    page.getByRole('list', { name: '出来事の一覧' }).or(page.getByText('この期間に出来事はありません。')),
+    timelineItems.getByRole('list', { name: '出来事の一覧' }).or(timelineItems.getByText('この期間に出来事はありません。')),
   ).toBeVisible()
   // 件数の推移グラフ（棒・エラーログの破線）とメトリクス超過の帯の描画が終わってから撮る
   const overview = page.getByRole('region', { name: '件数の推移' })
@@ -379,7 +382,7 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
     fullPage: false,
   })
   await highlights.getByRole('tab', { name: /^検知と変更/ }).click()
-  const list = page.getByRole('list', { name: '出来事の一覧' })
+  const list = timelineItems.getByRole('list', { name: '出来事の一覧' })
   await expect(list).toBeVisible()
   expect(await overview.evaluate(
     (el, listEl) => listEl !== null && Boolean(el.compareDocumentPosition(listEl) & Node.DOCUMENT_POSITION_FOLLOWING),

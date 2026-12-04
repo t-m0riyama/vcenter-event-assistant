@@ -14,6 +14,7 @@ import {
   metricsFocusForItem,
   dragRange,
   formatDurationMs,
+  groupTimelineItemsByFilter,
   isMetricOmitted,
   metricIntervalText,
   omittedKindLabels,
@@ -21,12 +22,43 @@ import {
   omittedSourceMessages,
   resolveTimelineRange,
   sortTimelineItems,
+  unknownTimelineItemSources,
   widenRange,
 } from './timelineModel'
 
 function item(id: string, ts: string, extra: Partial<TimelineViewItem> = {}): TimelineViewItem {
   return { id, kind: 'event', timestamp_utc: ts, level: 'info', title: id, count: 1, ref: {}, ...extra }
 }
+
+describe('一覧の絞り込み', () => {
+  it('種別によらずレベルと構成変更の印で絞り、まとめた行も 1 行と数える', () => {
+    const at = (id: string, extra: Partial<TimelineViewItem>) => item(id, '2026-03-22T00:00:00Z', extra)
+    const event = at('event', { level: 'warning' })
+    const change = at('change', { config_change_kind: 'vm_reconfigure', count: 3 })
+    const metric = at('metric', { kind: 'metric', level: 'warning' })
+    const log = at('log', { kind: 'log', level: 'error', count: 8 })
+    const firing = at('firing', { kind: 'alert', level: 'critical' })
+    const recovered = at('recovered', { kind: 'alert', level: 'info' })
+    const info = at('info', { config_change_kind: null })
+    const items = [event, change, metric, log, firing, recovered, info]
+
+    const grouped = groupTimelineItemsByFilter(items)
+    expect(grouped.all).toEqual(items)
+    expect(grouped.notable).toEqual([event, change, metric, log, firing])
+    expect(grouped.config).toEqual([change])
+    expect(Object.values(grouped).map((rows) => rows.length)).toEqual([7, 5, 1])
+  })
+
+  it('取得対象外、上限で省いた種別、対象名がなく集計できないログを不明にする', () => {
+    const { sources } = DEFAULT_TIMELINE_CONDITIONS
+    expect(unknownTimelineItemSources(sources, [], false)).toEqual([])
+    expect(unknownTimelineItemSources(['alert', 'metric'], [], false)).toEqual(['event', 'log'])
+    expect(unknownTimelineItemSources(sources, [{ source: 'log', reason: 'limit' }], false)).toEqual(['log'])
+    expect(unknownTimelineItemSources(sources, [], true)).toEqual(['log'])
+    expect(unknownTimelineItemSources(['event', 'metric'], [{ source: 'metric', reason: 'limit' }], true))
+      .toEqual(['alert', 'metric', 'log'])
+  })
+})
 
 describe('buildItemMarkers', () => {
   const buckets = ['00:30', '00:40', '00:50'].map((time) => ({

@@ -950,6 +950,262 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
   const highlightNotice = () => screen.queryByText(/行を強調しています/)
   const highlights = () => within(screen.getByRole('list', { name: '出来事の一覧' }))
     .getAllByRole('listitem').filter((row) => row.classList.contains('timeline-row--highlighted'))
+  const itemFilterGroup = () => screen.getByRole('group', { name: '出来事の一覧の絞り込み' })
+  const itemFilterButton = (name: string) => within(itemFilterGroup()).getByRole('button', { name, exact: true })
+  const filteredRows = () => within(screen.getByRole('list', { name: '出来事の一覧' })).getAllByRole('listitem')
+  const configItem = {
+    ...VIEW_RESPONSE_EXAMPLE.items[0],
+    id: 'event:99',
+    timestamp_utc: '2026-03-22T00:55:00Z',
+    end_utc: null,
+    title: '構成を変更したイベント',
+    level: 'info',
+    count: 1,
+    config_change_kind: 'vm_reconfigure',
+  }
+
+  it('出来事の一覧だけを絞り、各ボタンの行数と押した状態を表示する', async () => {
+    setup()
+    renderTimeline()
+    await answer(0, populated({ items: [...populated().items, configItem] }))
+    const hash = location.hash
+    const all = itemFilterButton('すべて（4）')
+    const notable = itemFilterButton('重大・エラー・警告（3）')
+    const config = itemFilterButton('構成変更（1）')
+    expect(all).toHaveAttribute('aria-pressed', 'true')
+    expect(all).toHaveClass('btn--filled')
+    expect(notable).toHaveAttribute('aria-pressed', 'false')
+    expect(config).toHaveAttribute('aria-pressed', 'false')
+    expect(filteredRows()).toHaveLength(4)
+    const items = within(screen.getByRole('region', { name: '出来事の一覧' }))
+    const description = items.getByText(/^イベント・アラート・メトリクスの超過・ログを時刻順に並べます/)
+    expect(items.getByRole('heading', { name: '出来事の一覧' }).compareDocumentPosition(description))
+      .toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(description.compareDocumentPosition(itemFilterGroup())).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(itemFilterGroup().compareDocumentPosition(items.getByRole('list'))).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+
+    fireEvent.click(notable)
+    expect(all).toHaveAttribute('aria-pressed', 'false')
+    expect(all).toHaveClass('btn--gray')
+    expect(notable).toHaveAttribute('aria-pressed', 'true')
+    expect(notable).toHaveClass('btn--filled')
+    expect(filteredRows()).toHaveLength(3)
+    expect(filteredRows().map((row) => row.dataset.itemId)).toEqual(['event:99', 'alert:2', 'event:1'])
+
+    fireEvent.click(config)
+    expect(notable).toHaveAttribute('aria-pressed', 'false')
+    expect(config).toHaveAttribute('aria-pressed', 'true')
+    expect(filteredRows()).toHaveLength(1)
+    expect(filteredRows()[0]).toHaveTextContent(configItem.title)
+    expect(overviewMarker(/^アラート 1 件/)).toBeInTheDocument()
+
+    fireEvent.click(all)
+    expect(all).toHaveAttribute('aria-pressed', 'true')
+    expect(filteredRows()).toHaveLength(4)
+    expect(harness.calls).toHaveLength(1)
+    expect(location.hash).toBe(hash)
+  })
+
+  it('一覧の絞り込みのボタンと注記は、列数によらず折り返せる', () => {
+    const rules = timelineStyles().filter((rule): rule is CSSStyleRule => rule instanceof CSSStyleRule)
+    for (const selector of ['.timeline-items__filters', '.timeline-items__filter-buttons']) {
+      const layout = rules.find((rule) => rule.selectorText.split(',').map((part) => part.trim()).includes(selector)
+        && rule.style.display === 'flex')
+      expect(layout?.style.flexWrap).toBe('wrap')
+    }
+  })
+
+  it('条件の読み直しをまたいで選んだ絞り込みを保ち、表示中の結果の取得種別を使う', async () => {
+    setup()
+    renderTimeline()
+    await answer(0)
+    fireEvent.click(itemFilterButton('重大・エラー・警告（2）'))
+    expect(itemFilterGroup()).not.toHaveAccessibleDescription()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'ログ' }))
+    await waitFor(() => expect(harness.calls).toHaveLength(2))
+    expect(itemFilterGroup()).not.toHaveAccessibleDescription()
+
+    await answer(1, populated({ items: populated().items.slice(1) }))
+    expect(itemFilterButton('重大・エラー・警告（1）')).toHaveAttribute('aria-pressed', 'true')
+    expect(filteredRows()).toHaveLength(1)
+    expect(filteredRows()[0]).toHaveTextContent('CPU 高負荷: 発火')
+    expect(screen.getByText('（ログは不明）')).toBeVisible()
+    expect(itemFilterGroup()).toHaveAccessibleDescription('（ログは不明）')
+  })
+
+  it('一覧から省いたメトリクスも、取得した種別の 0 行と区別する', async () => {
+    setup()
+    renderTimeline()
+    await answer(0, emptyViewResponse({ omitted_sources: [{ source: 'metric', reason: 'limit' }] }))
+    expect(itemFilterButton('すべて（0）')).toHaveAttribute('aria-pressed', 'true')
+    expect(itemFilterGroup()).toHaveAccessibleDescription('（メトリクスは不明）')
+  })
+
+  it('行のある一覧を 0 行に絞ったときは解除でき、すべてのボタンにフォーカスする', async () => {
+    setup()
+    renderTimeline()
+    await answer(0)
+    fireEvent.click(itemFilterButton('構成変更（0）'))
+    expect(itemFilterButton('構成変更（0）')).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByRole('list', { name: '出来事の一覧' })).not.toBeInTheDocument()
+    expect(screen.getByText('この絞り込みに該当する行はありません。')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '絞り込みを解除（すべて）' }))
+    const all = itemFilterButton('すべて（3）')
+    expect(all).toHaveAttribute('aria-pressed', 'true')
+    expect(all).toHaveFocus()
+    expect(screen.queryByRole('button', { name: '絞り込みを解除（すべて）' })).not.toBeInTheDocument()
+    expect(filteredRows()).toHaveLength(3)
+  })
+
+  it.each([
+    ['/#/timeline', 'この期間に出来事はありません。', '期間を広げる'],
+    [FIXED_IMPACT_HASH, /^ログは集計していません。/, '調査条件へ移動'],
+  ])('元の一覧が 0 行なら絞り込みを変えても空の理由と操作を残す（%s）', async (hash, reason, action) => {
+    window.history.replaceState(null, '', hash)
+    setup()
+    renderTimeline()
+    await answer(0, emptyViewResponse())
+    const config = itemFilterButton('構成変更（0）')
+    fireEvent.click(config)
+    expect(config).toHaveAttribute('aria-pressed', 'true')
+    const items = within(screen.getByRole('region', { name: '出来事の一覧' }))
+    expect(items.getByText(reason)).toBeVisible()
+    expect(items.getByRole('button', { name: action })).toBeVisible()
+    expect(items.queryByRole('button', { name: '絞り込みを解除（すべて）' })).not.toBeInTheDocument()
+    expect(items.queryByText('この絞り込みに該当する行はありません。')).not.toBeInTheDocument()
+  })
+
+  it('絞り込みで隠れた行のマーカーを押すと、すべてに戻して強調した先頭行へフォーカスする', async () => {
+    setup()
+    renderTimeline()
+    const response = markerResponse()
+    await answer(0, { ...response, items: [...response.items, configItem] })
+    fireEvent.change(screen.getByRole('combobox', { name: '並び順' }), { target: { value: 'asc' } })
+    fireEvent.click(itemFilterButton('構成変更（1）'))
+    expect(filteredRows()).toHaveLength(1)
+    fireEvent.click(overviewMarker(/^構成変更 1 件/))
+    expect(itemFilterButton('構成変更（1）')).toHaveAttribute('aria-pressed', 'true')
+    expect(await rowButton(/構成を変更したイベント/)).toHaveFocus()
+
+    // 一覧を残したまま絞り込みを切り替えたあとも、新しい移動がフォーカスを移す。
+    fireEvent.click(itemFilterButton('すべて（6）'))
+    const config = itemFilterButton('構成変更（1）')
+    config.focus()
+    fireEvent.click(config)
+    fireEvent.click(overviewMarker(/^アラート 6 件/))
+    expect(itemFilterButton('すべて（6）')).toHaveAttribute('aria-pressed', 'true')
+    expect(highlights().map((row) => row.dataset.itemId)).toEqual(['alert:2', 'alert:3', 'alert:4'])
+    const first = await rowButton(/CPU 高負荷: 発火/)
+    expect(first).toHaveFocus()
+    expect(first).toHaveAttribute('aria-expanded', 'false')
+
+    fireEvent.click(itemFilterButton('構成変更（1）'))
+    expect(highlightNotice()).not.toBeInTheDocument()
+    fireEvent.click(itemFilterButton('すべて（6）'))
+    expect(highlights()).toHaveLength(3)
+  })
+
+  it.each([
+    ['重大・エラー・警告（2）', ['alert:2', 'event:1']],
+    ['構成変更（0）', []],
+  ])('起点付近へ移動するときは、隠れた最寄り行を表示して開きフォーカスする（%s）', async (filter, ids) => {
+    setup()
+    renderTimeline()
+    await answer(0, populated({ anchor_utc: '2026-03-22T00:50:00Z' }))
+    fireEvent.click(itemFilterButton(filter))
+    if (ids.length) expect(filteredRows().map((row) => row.dataset.itemId)).toEqual(ids)
+    else expect(screen.queryByRole('list', { name: '出来事の一覧' })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '起点付近へ移動' }))
+    expect(itemFilterButton('すべて（3）')).toHaveAttribute('aria-pressed', 'true')
+    const nearest = await rowButton(/起点に最も近い.*UserLoginSessionEvent/)
+    expect(nearest).toHaveAttribute('aria-expanded', 'true')
+    expect(nearest).toHaveFocus()
+  })
+
+  it.each(['すべてに戻す', '強調を解除'])('強調した行がすべて隠れても帯で「%s」を使える', async (action) => {
+    setup()
+    renderTimeline()
+    await answer(0, markerResponse())
+    fireEvent.click(overviewMarker(/^アラート 6 件/))
+    expect(highlights()).toHaveLength(3)
+
+    fireEvent.click(itemFilterButton('構成変更（0）'))
+    const status = screen.getByRole('status', { name: 'マーカーの強調' })
+    const banner = status.parentElement!
+    expect(banner).toHaveAttribute('data-workbench-sticky')
+    expect(status).toHaveTextContent('絞り込みで 3 行を隠しています')
+    expect(within(banner).queryByRole('button', { name: '次の行' })).not.toBeInTheDocument()
+    fireEvent.click(within(banner).getByRole('button', { name: action }))
+
+    if (action === 'すべてに戻す') {
+      const all = itemFilterButton('すべて（5）')
+      expect(all).toHaveAttribute('aria-pressed', 'true')
+      expect(all).toHaveFocus()
+      expect(highlights()).toHaveLength(3)
+      expect(status).toHaveTextContent('3 行を強調しています')
+    } else {
+      expect(itemFilterButton('構成変更（0）')).toHaveAttribute('aria-pressed', 'true')
+      expect(banner).not.toHaveAttribute('data-workbench-sticky')
+      fireEvent.click(itemFilterButton('すべて（5）'))
+      expect(highlights()).toHaveLength(0)
+    }
+    expect(status).not.toHaveTextContent('絞り込みで')
+  })
+
+  it('再取得で空になった一覧に行が戻っても、前の移動で調査条件からフォーカスを奪わない', async () => {
+    setup()
+    renderTimeline()
+    const response = populated({ items: [...populated().items, configItem], anchor_utc: configItem.timestamp_utc })
+    await answer(0, response)
+    fireEvent.click(itemFilterButton('構成変更（1）'))
+    const jump = screen.getByRole('button', { name: '起点付近へ移動' })
+    fireEvent.click(jump)
+    expect(await rowButton(/構成を変更したイベント/)).toHaveFocus()
+
+    const logs = screen.getByRole('checkbox', { name: 'ログ' })
+    logs.focus()
+    fireEvent.click(logs)
+    await answer(1, populated())
+    expect(itemFilterButton('構成変更（0）')).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByRole('list', { name: '出来事の一覧' })).not.toBeInTheDocument()
+    fireEvent.click(logs)
+    await answer(2, response)
+
+    expect(itemFilterButton('構成変更（1）')).toHaveAttribute('aria-pressed', 'true')
+    const row = await rowButton(/構成を変更したイベント/)
+    expect(logs).toHaveFocus()
+    fireEvent.click(screen.getByRole('button', { name: '起点付近へ移動' }))
+    expect(row).toHaveFocus()
+  })
+
+  it('最初の兆候から一覧へ移るときも、隠れた行を表示して開きフォーカスする', async () => {
+    setup()
+    renderTimeline()
+    await answer(0, populated({ items: [...populated().items, configItem] }))
+    fireEvent.click(itemFilterButton('構成変更（1）'))
+    expect(filteredRows()).toHaveLength(1)
+
+    const clues = within(screen.getByRole('region', { name: '自動で見つけた手掛かり' }))
+    fireEvent.click(clues.getByRole('button', { name: /VmPoweredOffEvent/ }))
+    expect(itemFilterButton('すべて（4）')).toHaveAttribute('aria-pressed', 'true')
+    const signal = await rowButton(/VmPoweredOffEvent/)
+    expect(signal).toHaveAttribute('aria-expanded', 'true')
+    expect(signal).toHaveFocus()
+  })
+
+  it('行の移動後に絞り込みで一覧が空になっても、解除時に以前の行へフォーカスを戻さない', async () => {
+    setup()
+    renderTimeline()
+    await answer(0, markerResponse())
+    fireEvent.click(overviewMarker(/^アラート 6 件/))
+    expect(await rowButton(/CPU 高負荷: 再発/)).toHaveFocus()
+
+    fireEvent.click(itemFilterButton('構成変更（0）'))
+    fireEvent.click(screen.getByRole('button', { name: '絞り込みを解除（すべて）' }))
+    expect(itemFilterButton('すべて（5）')).toHaveFocus()
+    expect(highlights()).toHaveLength(3)
+  })
 
   it('重要な出来事と構成変更の印は該当行だけに目印を付け、展開せずに現在の並び順の先頭へ移動する', async () => {
     setup()
@@ -2298,6 +2554,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(overview.getByText('この条件で表示できる集計はありません。')).toBeVisible()
     const items = within(screen.getByRole('region', { name: '出来事の一覧' }))
     expect(items.getByText(/^ログは集計していません。/)).toBeVisible()
+    expect(itemFilterGroup()).toHaveAccessibleDescription('（ログは不明）')
     const clues = within(screen.getByRole('region', { name: '自動で見つけた手掛かり' }))
     const reason = 'ログは取得していません（対象名がないため）。'
     expect(clues.getByText(reason)).toBeVisible()
@@ -3549,29 +3806,47 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(await screen.findByRole('note')).toHaveTextContent('1500 件中 3 件を表示しています。期間や対象を絞ってください')
   })
 
-  it.each([false, true])('追加した構成変更の行を表示件数から除く（truncated=%s）', async (truncated) => {
+  it.each([
+    [false, false], [true, false], [false, true], [true, true],
+  ])('通常の表示件数と追加した構成変更の行数を案内する（通常枠の打ち切り=%s、構成変更枠=%s）', async (truncated, configTruncated) => {
     setup()
     renderTimeline()
     const base = populated()
-    const configChange = { ...base.items[0], id: 'event:50', title: 'vim.event.VmReconfiguredEvent', score: 0 }
     await answer(0, {
       ...base,
-      items: [...base.items, configChange],
+      items: [...base.items, configItem],
       total_items: truncated ? 500 : 3,
       truncated,
+      config_change_items_total: configTruncated ? 2 : 1,
       config_change_items_shown: 1,
+      config_change_items_truncated: configTruncated,
     })
 
-    await screen.findByText(configChange.title)
+    expect(await rowButton(/構成を変更したイベント/)).toBeVisible()
+    expect(itemFilterButton('すべて（4）')).toHaveAttribute('aria-pressed', 'true')
+    expect(itemFilterButton('構成変更（1）')).toBeVisible()
     expect(screen.getByRole('status', { name: 'タイムラインの読み込み' })).toHaveTextContent(
-      truncated ? '500 件中 3 件の出来事を表示しています。' : '3 件の出来事を表示しています。',
+      `${truncated ? '500 件中 ' : ''}3 件の出来事を表示しています（ほかに構成変更 1 行を一覧に足しています）。`,
     )
+    if (truncated || configTruncated) {
+      expect(itemFilterGroup()).toHaveAccessibleDescription('（一部の行だけ）')
+      expect(screen.getByText('（一部の行だけ）')).toBeVisible()
+    } else {
+      expect(itemFilterGroup()).not.toHaveAccessibleDescription()
+    }
     if (truncated) {
-      expect(screen.getByRole('note')).toHaveTextContent('500 件中 3 件を表示しています。')
+      expect(screen.getByText(/^500 件中 3 件を表示しています。/)).toBeVisible()
       expect(screen.getByRole('region', { name: '重要な出来事と構成変更' })).toHaveTextContent(
         '出来事の一覧は起点が無いときの優先順（重大度の高い順など）で選んだ 3 件だけを表示しているため、マーカーもその分だけです',
       )
     }
+  })
+
+  it('一覧の打ち切りと取得できていない種別をボタンの横に併記する', async () => {
+    setup()
+    renderTimeline()
+    await answer(0, populated({ truncated: true, total_items: 500, omitted_sources: [{ source: 'log', reason: 'limit' }] }))
+    expect(itemFilterGroup()).toHaveAccessibleDescription('（一部の行だけ） （ログは不明）')
   })
 
   it('期間内に出来事が無いときは空の状態と「期間を広げる」を出し、押すと期間が広がる', async () => {
@@ -3855,6 +4130,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await screen.findByRole('note', { name: '保存時点の内容' })
       const overview = within(screen.getByRole('region', { name: '件数の推移' }))
       expect(overview.getByText('対象名が無いため、エラーログは集計していません。')).toBeVisible()
+      expect(itemFilterGroup()).toHaveAccessibleDescription('（アラート・メトリクス・ログは不明）')
       expect(overview.queryByRole('application', { name: '件数の推移グラフ' })).not.toBeInTheDocument()
     })
 
