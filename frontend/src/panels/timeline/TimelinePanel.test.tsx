@@ -7417,6 +7417,21 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
       expect(isDone(4)).toBe(false)
     })
+    it('条件を変えて読み直しているあいだに前の結果を書き出しても、新しい調査の段 4 を済みにしない', async () => {
+      await openDirect()()
+      vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:timeline')
+      vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+      harness.extra.set('/api/incident-timeline/export?', () => new Response('# 調査資料'))
+      fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      await waitFor(() => expect(harness.calls).toHaveLength(2))
+      // 新しい結果はまだ返さない（前の結果が残っている）。
+      fireEvent.click(mainExport().getByRole('button', markdownExport))
+      await waitFor(() => expect(download).toHaveBeenCalled())
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+      await answer(1)
+      expect(isDone(4)).toBe(false)
+    })
   })
 
   /** 行が今の画面に見えているかを、行の位置で再現する。`scrollPage` でページが動いたことにして測り直させる。 */

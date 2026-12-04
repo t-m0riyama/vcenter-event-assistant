@@ -510,8 +510,11 @@ export function TimelinePanel({
     resultBlocked: isBlockedResult(investigationResult),
   })
   // 書き出し・保存・紐付けは終わってから済みにする。始めた描画の世代を閉じ込め、途中で条件が変わったら済みにしない。
-  const recordEpoch = stepsState.epoch
-  const markRecorded = () => markDone('record', { epoch: recordEpoch })
+  // 条件を変えて読み直しているあいだは前の結果が残る。それを書き出しても、新しい調査は済みにしない。
+  const recordEpoch = c.loadedConditionsKey === c.requestedConditionsKey ? stepsState.epoch : null
+  const markRecorded = () => {
+    if (recordEpoch !== null) markDone('record', { epoch: recordEpoch })
+  }
   const currentStep = stepsState.step
 
   const toggle = (id: string) => {
