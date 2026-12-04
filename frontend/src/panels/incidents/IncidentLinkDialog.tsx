@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { addIncidentLinks, createIncident, INCIDENT_PAGE_SIZE, listIncidents, type IncidentLinkSource } from '../../api/incidents'
 import type { IncidentList } from '../../api/schemas/incidents'
@@ -40,11 +40,17 @@ export function IncidentLinkDialogProvider({ active, className, hidden, onLinked
   onLinked?: (link: IncidentLinked) => void
   children: ReactNode
 }) {
-  const [selection, setSelection] = useState<LinkSelection | null>(null)
+  // 開いたときの onLinked を画面と一緒に持つ。送信の途中で調査が替わっても、開いたときの調査に結びつける。
+  const [opened, setOpened] = useState<{ selection: LinkSelection; onLinked?: (link: IncidentLinked) => void } | null>(null)
+  const latestOnLinked = useRef(onLinked)
+  useLayoutEffect(() => {
+    latestOnLinked.current = onLinked
+  })
+  const open = useCallback((selection: LinkSelection) => setOpened({ selection, onLinked: latestOnLinked.current }), [])
   return (
-    <IncidentLinkContext.Provider value={setSelection}>
+    <IncidentLinkContext.Provider value={open}>
       <div className={className} hidden={hidden}>{children}</div>
-      {selection && <IncidentLinkDialog {...selection} active={active} onLinked={onLinked} onClose={() => setSelection(null)} />}
+      {opened && <IncidentLinkDialog {...opened.selection} active={active} onLinked={opened.onLinked} onClose={() => setOpened(null)} />}
     </IncidentLinkContext.Provider>
   )
 }

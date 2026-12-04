@@ -491,7 +491,7 @@ reducer の状態は次のとおりである。
 | 保存した人・インシデント | 出さない（2.3） |
 | 対象の候補 | 読み込んだ一覧の行から作る（4.4） |
 | 手掛かりから行の強調 | フロントで時刻・種別・対象から当てる（5.1） |
-| 段 4 の「済み」と追加した証跡 | `IncidentLinkDialogProvider` に、追加が済んだことを知らせるコールバックを足す（H）。段 4 の `record` を入れるため、コールバック `onLinked` と呼ぶ時点だけは F1b で先に足した（追加した証跡の欄は H）。型は `onLinked?: (link: { incidentId: string; source: IncidentLinkSource | undefined; created: boolean }) => void`（`source` は、紐付ける元を持たずに作成だけするときに無い）。ダイアログの送信が成功し、結果に `added` か `already_linked` が 1 件以上あるときに、作成（`createIncident` の `link_results`）と追加（`addIncidentLinks`）のどちらでも呼ぶ（`IncidentLinkDialog.tsx` の両方の分岐。作成では `onCreated` より先に呼ぶ）。すべて `not_found`・`no_result`・`limit_exceeded` のときは呼ばない。追加した証跡は、インシデントへのリンク（`incidentHash`）と追加した元の名前で並べ、この画面を開いている間だけメモリに持つ。再読み込みで消えることを欄に書く |
+| 段 4 の「済み」と追加した証跡 | `IncidentLinkDialogProvider` に、追加が済んだことを知らせるコールバックを足す（H）。段 4 の `record` を入れるため、コールバック `onLinked` と呼ぶ時点だけは F1b で先に足した（追加した証跡の欄は H）。型は `onLinked?: (link: { incidentId: string; source: IncidentLinkSource | undefined; created: boolean }) => void`（`source` は、紐付ける元を持たずに作成だけするときに無い）。ダイアログの送信が成功し、結果に `added` か `already_linked` が 1 件以上あるときに、作成（`createIncident` の `link_results`）と追加（`addIncidentLinks`）のどちらでも呼ぶ（`IncidentLinkDialog.tsx` の両方の分岐。作成では `onCreated` より先に呼ぶ）。すべて `not_found`・`no_result`・`limit_exceeded` のときは呼ばない。Provider は開いたときの `onLinked` を画面と一緒に持ち、段 4 の `record` は始めたときの世代（`useInvestigationSteps` の `epoch`。済んだ操作が空になるたびに替わり、保存結果から外れたときは替えない）を付けて入れる。書き出し・スナップショットの保存も同じで、終わる前に条件を変えたり入口が替わったりしたら、新しい調査の段 4 を済みにしない。追加した証跡は、インシデントへのリンク（`incidentHash`）と追加した元の名前で並べ、この画面を開いている間だけメモリに持つ。再読み込みで消えることを欄に書く |
 | 手掛かりを時刻の順に並べる | フロントで、最初の兆候・障害パターン・構成変更を時刻の順に並べる（D）。見出しに「原因は判定していません」を添える |
 
 ## 6. 条件を変えるとき（G1・G2）

@@ -509,6 +509,9 @@ export function TimelinePanel({
     resultSettled: c.resultSettled,
     resultBlocked: isBlockedResult(investigationResult),
   })
+  // 書き出し・保存・紐付けは終わってから済みにする。始めた描画の世代を閉じ込め、途中で条件が変わったら済みにしない。
+  const recordEpoch = stepsState.epoch
+  const markRecorded = () => markDone('record', { epoch: recordEpoch })
   const currentStep = stepsState.step
 
   const toggle = (id: string) => {
@@ -1247,7 +1250,7 @@ export function TimelinePanel({
   }
 
   return (
-    <IncidentLinkDialogProvider active={active} onLinked={() => markDone('record')} className={`panel timeline-panel${narrowWorkbench ? '' : ' timeline-panel--wide-workbench'}`}>
+    <IncidentLinkDialogProvider active={active} onLinked={markRecorded} className={`panel timeline-panel${narrowWorkbench ? '' : ' timeline-panel--wide-workbench'}`}>
       <TimelineInvestigationHeader
         ref={headerRef}
         c={c}
@@ -1302,7 +1305,7 @@ export function TimelinePanel({
             ? '調査資料（Markdown・ZIP）の出力、チャットへの引き継ぎ、スナップショットの保存ができます。'
             : '調査資料（Markdown・ZIP）の出力と、スナップショットの保存ができます。'}
         </p>
-        <TimelineExportControls activity={exportActivity} source={exportSource} timeZone={c.timeZone} onExported={() => markDone('record')} />
+        <TimelineExportControls activity={exportActivity} source={exportSource} timeZone={c.timeZone} onExported={markRecorded} />
         {onOpenInChat && c.loadedRange ? (
           <ChatHandoffButton
             range={c.loadedRange}
@@ -1323,7 +1326,7 @@ export function TimelinePanel({
           showingSaved={c.savedView !== null}
           timeZone={c.timeZone}
           onOpenSnapshotInMetrics={onOpenSnapshotInMetrics}
-          onRecorded={() => markDone('record')}
+          onRecorded={markRecorded}
         />
       </section>
     </IncidentLinkDialogProvider>

@@ -49,6 +49,30 @@ describe('IncidentLinkDialogProvider の onLinked', () => {
     expect(onLinked).toHaveBeenCalledExactlyOnceWith({ incidentId: INCIDENT_ID, source, created: false })
   })
 
+  it('送信の途中で onLinked が替わっても、開いたときの onLinked に知らせる', async () => {
+    const opened = vi.fn()
+    const latest = vi.fn()
+    const view = render(
+      <IncidentLinkDialogProvider active onLinked={opened}>
+        <IncidentLinkButton source={source} />
+      </IncidentLinkDialogProvider>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'インシデントに追加' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'インシデントに追加' }))
+    await dialog.findByRole('option', { name: INCIDENT_TITLE })
+    fireEvent.change(dialog.getByRole('combobox', { name: '未解決のインシデント' }), { target: { value: INCIDENT_ID } })
+    // 開いたあとに調査が替わり、パネルが新しい onLinked で描き直される。
+    view.rerender(
+      <IncidentLinkDialogProvider active onLinked={latest}>
+        <IncidentLinkButton source={source} />
+      </IncidentLinkDialogProvider>,
+    )
+    fireEvent.click(dialog.getByRole('button', { name: '追加' }))
+    await dialog.findByRole('status')
+    expect(opened).toHaveBeenCalledOnce()
+    expect(latest).not.toHaveBeenCalled()
+  })
+
   it('新しく作ったときも、onCreated より先に知らせる', async () => {
     const calls: string[] = []
     const onLinked = vi.fn(() => { calls.push('linked') })

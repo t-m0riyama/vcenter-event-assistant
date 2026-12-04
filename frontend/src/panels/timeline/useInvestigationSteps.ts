@@ -29,6 +29,11 @@ export type InvestigationStepsState = {
   readonly keepOnConditionsChange: ReadonlySet<InvestigationDoneKey>
   /** 利用者が別の段へ移った回数（入口から作り直すと 0 に戻る）。読み上げの時期を決めるのに使う。 */
   readonly moves: number
+  /**
+   * 済んだ操作を空にするたびに替わる世代（入口から作り直したときと、条件を変えたとき）。
+   * 書き出しや保存のように終わってから済みにする操作は、始めたときの世代を渡し、世代が替わっていたら済みにしない。
+   */
+  readonly epoch: number
 }
 
 type Action =
@@ -36,12 +41,12 @@ type Action =
   | { type: 'conditionsChanged'; conditionsKey: string | null }
   | { type: 'settle'; blocked: boolean }
   | { type: 'go'; step: InvestigationStep }
-  | { type: 'done'; key: InvestigationDoneKey; keepOnConditionsChange: boolean }
+  | { type: 'done'; key: InvestigationDoneKey; keepOnConditionsChange: boolean; epoch?: number }
   | { type: 'lastRow'; id: string }
 
 const EMPTY = new Set<never>()
 
-function initialState(entry: TimelineEntry, entryNonce: number, conditionsKey: string | null): InvestigationStepsState {
+function initialState(entry: TimelineEntry, entryNonce: number, conditionsKey: string | null, epoch = 0): InvestigationStepsState {
   const step = startStepOf(entry)
   return {
     step,
@@ -54,13 +59,14 @@ function initialState(entry: TimelineEntry, entryNonce: number, conditionsKey: s
     awaitingStart: true,
     keepOnConditionsChange: EMPTY,
     moves: 0,
+    epoch,
   }
 }
 
 export function investigationStepsReducer(state: InvestigationStepsState, action: Action): InvestigationStepsState {
   switch (action.type) {
     case 'reset':
-      return initialState(action.entry, action.entryNonce, action.conditionsKey)
+      return initialState(action.entry, action.entryNonce, action.conditionsKey, state.epoch + 1)
     case 'conditionsChanged': {
       // 保存結果から外れたとき（保存結果の表示中は鍵が無い）は、調査の跡を保つ（4.3。要確認にするのは G2）。
       if (state.conditionsKey === null) {
@@ -70,7 +76,7 @@ export function investigationStepsReducer(state: InvestigationStepsState, action
       // 新しい結果の上に「（済み）」を残さないため。確かめていた行は残す。
       const done = new Set([...state.done].filter((key) =>
         STEP_OF_DONE_KEY[key] === 1 || state.keepOnConditionsChange.has(key)))
-      return { ...state, conditionsKey: action.conditionsKey, done, keepOnConditionsChange: EMPTY }
+      return { ...state, conditionsKey: action.conditionsKey, done, keepOnConditionsChange: EMPTY, epoch: state.epoch + 1 }
     }
     case 'settle':
       if (!state.awaitingStart) return state
@@ -86,6 +92,8 @@ export function investigationStepsReducer(state: InvestigationStepsState, action
         moves: action.step === state.step ? state.moves : state.moves + 1,
       }
     case 'done': {
+      // 始めたあとに済んだ操作が空になっていたら（別の調査になっていたら）、済みにしない。
+      if (action.epoch !== undefined && action.epoch !== state.epoch) return state
       const step = STEP_OF_DONE_KEY[action.key]
       const stale = state.stale.has(step) ? new Set([...state.stale].filter((s) => s !== step)) : state.stale
       const keep = action.keepOnConditionsChange
@@ -137,8 +145,8 @@ export function useInvestigationSteps({
   }
 
   const go = useCallback((step: InvestigationStep) => dispatch({ type: 'go', step }), [])
-  const markDone = useCallback((key: InvestigationDoneKey, options: { keepOnConditionsChange?: boolean } = {}) => {
-    dispatch({ type: 'done', key, keepOnConditionsChange: options.keepOnConditionsChange ?? false })
+  const markDone = useCallback((key: InvestigationDoneKey, options: { keepOnConditionsChange?: boolean; epoch?: number } = {}) => {
+    dispatch({ type: 'done', key, keepOnConditionsChange: options.keepOnConditionsChange ?? false, epoch: options.epoch })
   }, [])
   const setLastRow = useCallback((id: string) => dispatch({ type: 'lastRow', id }), [])
   return { state, go, markDone, setLastRow }

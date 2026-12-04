@@ -166,7 +166,7 @@ describe('investigationNextAction', () => {
 
 describe('investigationStepsReducer', () => {
   const started = (conditionsKey: string | null) => investigationStepsReducer(
-    investigationStepsReducer(undefined as never, { type: 'reset', entry: 'direct', entryNonce: 1, conditionsKey }),
+    investigationStepsReducer({ epoch: 0 } as never, { type: 'reset', entry: 'direct', entryNonce: 1, conditionsKey }),
     { type: 'done', key: 'confirm', keepOnConditionsChange: false },
   )
 
@@ -186,6 +186,25 @@ describe('investigationStepsReducer', () => {
     expect([...left.keepOnConditionsChange]).toEqual([])
     const changed = investigationStepsReducer(left, { type: 'conditionsChanged', conditionsKey: 'c' })
     expect([...changed.done]).toEqual([])
+  })
+
+  it('済んだ操作が空になると世代が替わり、古い世代での済みは入れない。保存結果から外れたときは世代を保つ', () => {
+    const opened = started('a')
+    const record = (state: ReturnType<typeof started>, epoch: number) =>
+      investigationStepsReducer(state, { type: 'done', key: 'record', keepOnConditionsChange: false, epoch })
+    expect(record(opened, opened.epoch).done.has('record')).toBe(true)
+    const changed = investigationStepsReducer(opened, { type: 'conditionsChanged', conditionsKey: 'b' })
+    expect(changed.epoch).not.toBe(opened.epoch)
+    expect(record(changed, opened.epoch).done.has('record')).toBe(false)
+    expect(record(changed, changed.epoch).done.has('record')).toBe(true)
+    const reset = investigationStepsReducer(changed, { type: 'reset', entry: 'direct', entryNonce: 2, conditionsKey: 'b' })
+    expect(reset.epoch).not.toBe(changed.epoch)
+    expect(record(reset, changed.epoch).done.has('record')).toBe(false)
+    // 保存結果（鍵が無い）から外れたときは済んだ操作を保つので、世代も替えない。
+    const fromSaved = started(null)
+    const left = investigationStepsReducer(fromSaved, { type: 'conditionsChanged', conditionsKey: 'b' })
+    expect(left.epoch).toBe(fromSaved.epoch)
+    expect(record(left, fromSaved.epoch).done.has('record')).toBe(true)
   })
 
   it('別の段へ移ったときだけ移った回数を増やし、入口が替わったら 0 に戻す', () => {

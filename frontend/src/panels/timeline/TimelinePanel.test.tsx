@@ -7342,6 +7342,81 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await operate()
       await waitFor(() => expect(stepButton(step)).toHaveTextContent(/（済み）$/))
     })
+
+    /** 応答を止めておき、テストが好きなときに返す。 */
+    const gate = () => {
+      let open!: (response: Response) => void
+      const response = new Promise<Response>((resolve) => { open = resolve })
+      return { response: response as unknown as Response, open }
+    }
+    /** 条件を変えて読み直す（段 2〜4 の済んだ操作が消える）。 */
+    const changeConditions = async () => {
+      fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      await waitFor(() => expect(harness.calls).toHaveLength(2))
+      await answer(1)
+    }
+    const pendingCases: [string, () => Promise<() => Promise<void>>, (() => Promise<void>)?][] = [
+      ['調査資料の出力', async () => {
+        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:timeline')
+        vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+        const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+        const exported = gate()
+        harness.extra.set('/api/incident-timeline/export?', () => exported.response)
+        fireEvent.click(mainExport().getByRole('button', markdownExport))
+        return async () => {
+          await act(async () => exported.open(new Response('# 調査資料')))
+          await waitFor(() => expect(download).toHaveBeenCalled())
+        }
+      }],
+      ['インシデントに追加', async () => {
+        const linked = gate()
+        harness.extra.set(`/api/incidents/${INCIDENT_ID}/events`, () => linked.response)
+        harness.extra.set('/api/incidents?', () => jsonResponse(INCIDENT_LIST))
+        const region = await screen.findByRole('region', { name: '検知した障害パターン' })
+        fireEvent.click(within(region).getByRole('button', { name: 'インシデントに追加' }))
+        const dialog = within(screen.getByRole('dialog', { name: 'インシデントに追加' }))
+        await dialog.findByRole('option', { name: INCIDENT_TITLE })
+        fireEvent.change(dialog.getByRole('combobox', { name: '未解決のインシデント' }), { target: { value: INCIDENT_ID } })
+        fireEvent.click(dialog.getByRole('button', { name: '追加' }))
+        return async () => {
+          await act(async () => linked.open(jsonResponse({ added: 1, results: [{ id: 1, result: 'added', link_id: 1 }] })))
+          await waitFor(() => expect(dialog.getByRole('status')).toHaveTextContent(/追加しました/))
+        }
+      }, openDirect(withDetectedPattern())],
+      ['スナップショットの保存', async () => {
+        const saved = gate()
+        let posted = false
+        harness.extra.set('/api/incident-timeline/snapshots/manual', (_url, init) => {
+          if (init?.method !== 'POST') return jsonResponse({ items: [], total: 0, limit: 20, offset: 0 })
+          posted = true
+          return saved.response
+        })
+        fireEvent.click(screen.getByRole('button', { name: /スナップショット/ }))
+        fireEvent.change(await screen.findByLabelText('運用メモ（必須）'), { target: { value: 'メモ' } })
+        const save = screen.getByRole('button', { name: 'スナップショットを保存' })
+        await waitFor(() => expect(save).toBeEnabled())
+        fireEvent.click(save)
+        await waitFor(() => expect(posted).toBe(true))
+        return async () => {
+          await act(async () => saved.open(jsonResponse({
+            snapshot_id: '00000000-0000-0000-0000-000000000001',
+            operator_note: 'メモ',
+            timestamp_utc: '2026-03-22T01:23:45Z',
+            build_request_payload: { from: '2026-03-22T00:00:00Z', to: '2026-03-22T01:00:00Z' },
+          }, 201)))
+          await waitFor(() => expect(screen.getByLabelText('運用メモ（必須）')).toHaveValue(''))
+        }
+      }],
+    ]
+    it.each(pendingCases)('%s を始めてから条件を変えると、終わっても新しい調査の段 4 を済みにしない', async (_name, start, open = openDirect()) => {
+      await open()
+      const finish = await start()
+      await changeConditions()
+      await finish()
+      // 終わったあとの描画を流す。
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+      expect(isDone(4)).toBe(false)
+    })
   })
 
   /** 行が今の画面に見えているかを、行の位置で再現する。`scrollPage` でページが動いたことにして測り直させる。 */
