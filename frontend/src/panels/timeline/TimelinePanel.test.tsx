@@ -1,4 +1,8 @@
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { Profiler } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { TimelineDetectedPattern, TimelineViewItem } from '../../api/schemas'
@@ -182,6 +186,12 @@ function renderTimeline(
   )
 }
 
+function timelineStyles() {
+  const css = new CSSStyleSheet()
+  css.replaceSync(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'TimelinePanel.css'), 'utf8'))
+  return Array.from(css.cssRules)
+}
+
 describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
   let harness: ReturnType<typeof installTimelineFetchMock>
 
@@ -222,7 +232,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
   }
 
   beforeEach(() => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: Date.parse('2026-12-04T00:00:00Z') })
     localStorage.clear()
     localStorage.setItem(DISPLAY_TIME_ZONE_STORAGE_KEY, 'UTC')
     window.history.replaceState(null, '', '/#/timeline')
@@ -248,15 +258,26 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     harness.extra.set('/api/alarms/active', alarms)
     renderTimeline()
     await answer(0)
+    const summary = screen.getByText('現在のアラーム', { selector: 'summary strong' }).closest('summary')!
+    const details = summary.closest('details')!
+    expect(details).not.toHaveAttribute('open')
+    expect(alarms).toHaveBeenCalledTimes(1)
+    fireEvent.click(summary)
+    expect(details).toHaveAttribute('open')
     const section = within(screen.getByRole('region', { name: '現在のアラーム' }))
     expect(await section.findByText('未確認')).toBeInTheDocument()
+    fireEvent.click(summary)
+    expect(details).not.toHaveAttribute('open')
+    fireEvent.click(summary)
+    expect(details).toHaveAttribute('open')
+    expect(alarms).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole('button', { name: '更新' }))
     await answer(1)
     expect(await section.findByText('確認済み')).toBeInTheDocument()
     expect(alarms).toHaveBeenCalledTimes(2)
   })
 
-  it('「実行中のタスク」は、現在のアラームの下、選択期間のアラームの上にあり、「更新」で取り直す', async () => {
+  it('「実行中のタスク」は、現在のアラームの後、選択期間のアラームの前にあり、「更新」で取り直す', async () => {
     setup()
     const tasks = vi.fn((url: string) => {
       void url
@@ -272,6 +293,12 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     harness.extra.set('/api/tasks/running?', tasks)
     renderTimeline()
     await answer(0)
+    const summary = screen.getByText('実行中のタスク', { selector: 'summary strong' }).closest('summary')!
+    const details = summary.closest('details')!
+    expect(details).not.toHaveAttribute('open')
+    expect(tasks).toHaveBeenCalledTimes(1)
+    fireEvent.click(summary)
+    expect(details).toHaveAttribute('open')
     const section = within(await screen.findByRole('region', { name: '実行中のタスク' }))
     expect(await section.findByText('op-1')).toBeInTheDocument()
     const heads = [...document.querySelectorAll('details.timeline-disclosure')].map((el) => el.className)
@@ -280,6 +307,9 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     fireEvent.click(screen.getByRole('button', { name: '更新' }))
     await answer(1)
     expect(await section.findByText('op-2')).toBeInTheDocument()
+    expect(tasks).toHaveBeenCalledTimes(2)
+    fireEvent.click(summary)
+    expect(details).not.toHaveAttribute('open')
   })
 
   it('「実行中のタスク」は、vCenter と直接指定した対象の絞り込みに従う', async () => {
@@ -1762,8 +1792,10 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(overview.compareDocumentPosition(screen.getByRole('region', { name: '出来事の一覧' }))
       & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '起点の前後 1 時間' }))
+    expect(harness.calls).toHaveLength(3)
     await answer(2, populated({ anchor_utc: '2026-03-22T00:30:00Z' }))
     expect(harness.calls[2].body).toMatchObject({ from: '2026-03-21T23:30:00.000Z', to: '2026-03-22T01:30:00.000Z' })
+    expect(screen.getByText('固定期間: 03/21 23:30 〜 01:30（2時間）', { selector: '.timeline-bar__range-label' })).toBeInTheDocument()
     const clearAnchor = screen.getByRole('button', { name: '起点を解除' })
     clearAnchor.focus()
     fireEvent.click(clearAnchor)
@@ -1808,7 +1840,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
   const after = (a: Element, b: Element) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
   const groupHeadings = () => {
     const groups = screen.getAllByRole('heading', { level: 2 })
-    expect(groups.map((heading) => heading.textContent)).toEqual(['いまの状態（期間に関係なし）', '選んだ期間の出来事', '調査の保存と共有'])
+    expect(groups.map((heading) => heading.textContent)).toEqual(['今起きていること（期間に関係なし）', '選んだ期間の出来事', '調査の保存と共有'])
     return groups
   }
 
@@ -1819,11 +1851,15 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     await answer(0)
 
     const [now, period, records] = groupHeadings()
-    // いまの状態は条件の欄の直後に置き、その下は現在のアラームと実行中のタスクだけ
-    expect(after(screen.getByRole('region', { name: 'タイムラインの条件' }), now)).toBe(true)
-    expect(now.nextElementSibling).toHaveClass('timeline-current-alarms')
-    expect(now.nextElementSibling?.nextElementSibling).toHaveClass('timeline-running-tasks')
-    expect(period.previousElementSibling).toHaveClass('timeline-running-tasks')
+    const conditions = screen.getByRole('region', { name: 'タイムラインの条件' })
+    const strip = screen.getByRole('region', { name: '今起きていること（期間に関係なし）' })
+    expect(strip).toContainElement(now)
+    expect(conditions.parentElement?.nextElementSibling).toBe(strip)
+    expect(strip.nextElementSibling).toBe(period)
+    const panels = now.nextElementSibling!
+    expect(Array.from(panels.children)).toEqual(['現在のアラーム', '実行中のタスク'].map((name) =>
+      within(strip).getByText(name, { selector: 'summary strong' }).closest('details'),
+    ))
     // 読み込みの状態と、選択期間のアラーム以降の期間の結果は、選んだ期間の小見出しの下に置く
     for (const element of [
       screen.getByRole('status', { name: 'タイムラインの読み込み' }),
@@ -1836,6 +1872,31 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(after(element, records)).toBe(true)
     }
     expect(screen.getByRole('region', { name: '調査の保存と共有' })).toContainElement(records)
+  })
+
+  it('畳んだ調査条件で期間・起点・絞った種別を確認でき、ボタンで開閉できる', async () => {
+    window.history.replaceState(null, '', `${FIXED_IMPACT_HASH}&anchor=2026-03-22T00:30:00Z`)
+    setup()
+    renderTimeline()
+    await answer(0)
+
+    const toggle = screen.getByRole('button', { name: '調査条件' })
+    const controls = document.getElementById(toggle.getAttribute('aria-controls')!)!
+    const compact = within(toggle.parentElement!)
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(controls).toHaveAttribute('data-expanded', 'false')
+    expect(compact.queryByText('イベント・アラート・メトリクス・ログ')).not.toBeInTheDocument()
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(controls).toHaveAttribute('data-expanded', 'true')
+    fireEvent.click(within(controls).getByRole('checkbox', { name: 'ログ' }))
+    await answer(1)
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(controls).toHaveAttribute('data-expanded', 'false')
+    expect(compact.getByText('固定期間: 03/22 00:00 〜 01:00（1時間）')).toBeInTheDocument()
+    expect(compact.getByText(/^起点 /)).toBeInTheDocument()
+    expect(compact.getByText('イベント・アラート・メトリクス')).toBeInTheDocument()
   })
 
   it('読み込みに失敗したときも、エラーは選んだ期間の小見出しの下に出る', async () => {
@@ -1868,6 +1929,61 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     ] as const) {
       fireEvent.click(navigation.getByRole('button', { name }))
       expect(screen.getByRole('heading', { level, name: destination })).toHaveFocus()
+    }
+  })
+
+  it('移動先へ先にフォーカスを移し、再計測したタブと移動バーの高さをスクロール余白に使う', async () => {
+    window.history.replaceState(null, '', FIXED_IMPACT_HASH)
+    setup()
+    const observers = new Map<Element, () => void>()
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly resize: () => void) {}
+      observe(element: Element) { observers.set(element, this.resize) }
+      disconnect() {}
+    })
+    render(
+      <div className="app">
+        <div className="tabs" data-testid="tabs" />
+        <ThemeProvider>
+          <TimeZoneProvider>
+            <TimelinePanel onError={onError} />
+          </TimeZoneProvider>
+        </ThemeProvider>
+      </div>,
+    )
+    await answer(0)
+
+    const navigation = screen.getByRole('group', { name: '調査箇所への移動' })
+    const tabs = screen.getByTestId('tabs')
+    const panel = navigation.parentElement!
+    Object.defineProperty(navigation, 'offsetHeight', { value: 72 })
+    Object.defineProperty(tabs, 'offsetHeight', { value: 52 })
+    act(() => observers.get(navigation)!())
+    expect(observers.has(tabs)).toBe(true)
+    expect(panel.style.getPropertyValue('--timeline-tabs-height')).toBe('52px')
+    expect(panel.style.getPropertyValue('--timeline-jump-height')).toBe('72px')
+
+    // happy-dom は配置を計算しないので、スクロール先に効く CSS 規則を検査する。
+    const scrollRules = timelineStyles().filter((rule): rule is CSSStyleRule =>
+      'selectorText' in rule && 'style' in rule && Boolean(rule.style.getPropertyValue('scroll-margin-top')),
+    )
+    for (const [button, target] of [
+      ['件数の推移を見る', screen.getByRole('region', { name: '件数の推移' }).parentElement!],
+      ['出来事の一覧を見る', screen.getByRole('heading', { name: '出来事の一覧' })],
+      ['影響範囲と変更を見る', screen.getByRole('heading', { name: '絞った対象の影響範囲と変更' })],
+      ['保存と共有へ', screen.getByRole('heading', { name: '調査の保存と共有' })],
+    ] as const) {
+      let focusAtScroll: Element | null = null
+      const scroll = vi.spyOn(target, 'scrollIntoView').mockImplementation(() => {
+        focusAtScroll = document.activeElement
+      })
+      expect(target).toHaveAttribute('tabindex', '-1')
+      expect(scrollRules.find((rule) => target.matches(rule.selectorText))?.style.getPropertyValue('scroll-margin-top'))
+        .toContain('var(--timeline-tabs-height) + var(--timeline-jump-height)')
+      fireEvent.click(within(navigation).getByRole('button', { name: button }))
+      expect(scroll).toHaveBeenCalledWith({ block: 'start' })
+      expect(focusAtScroll).toBe(target)
+      expect(target).toHaveFocus()
     }
   })
 
@@ -2759,7 +2875,8 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(screen.getByLabelText('対象（ホスト・VM 名）')).toHaveValue('esx01')
     await waitFor(() => expect(screen.getByLabelText('vCenter')).toHaveValue(VC))
     expect(harness.calls[0].body).toMatchObject({ from: '2026-03-20T00:00:00.000Z', to: '2026-03-20T06:00:00.000Z', entity: 'esx01' })
-    expect(screen.getByRole('button', { name: '直近 1 時間' })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByRole('button', { name: '直近 6 時間' })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByRole('button', { name: '直近 6 時間' })).toHaveClass('btn--gray')
   })
 
   it('種別（イベント / アラート）を切り替えると sources が変わる。最小スコアは詳細設定に畳まれる', async () => {
@@ -3524,12 +3641,14 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     })
 
     it('直近 1 時間から別の期間のスナップショットを開くと、条件バーの期間と入力欄が保存した期間になり、そのまま「適用」しても保存した期間で再集計する', async () => {
+      vi.setSystemTime(new Date('2027-03-10T04:00:00Z'))
       await openSnapshot(listItem(), detailOf())
       await screen.findByRole('note', { name: '保存時点の内容' })
       expect(screen.getByLabelText('開始日')).toHaveValue('2026-03-10')
       expect(screen.getByLabelText('開始時刻')).toHaveValue('00:00')
       expect(screen.getByLabelText('終了日')).toHaveValue('2026-03-10')
       expect(screen.getByLabelText('終了時刻')).toHaveValue('03:00')
+      expect(screen.getByText('固定期間: 2026/03/10 00:00 〜 03:00（3時間）', { selector: '.timeline-bar__range-label' })).toBeInTheDocument()
       expect(screen.getByRole('button', { name: '直近 1 時間' })).toHaveAttribute('aria-pressed', 'false')
       expect(screen.getByLabelText('対象（ホスト・VM 名）')).toHaveValue('esx01')
       expect((screen.getByLabelText('アラート') as HTMLInputElement).checked).toBe(true)
@@ -3726,6 +3845,10 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     setup()
     renderTimeline()
     await answer(0, emptyViewResponse())
+    const rangeDetails = screen.getByLabelText('開始日').closest('details')!
+    expect(rangeDetails).not.toHaveAttribute('open')
+    fireEvent.click(rangeDetails.querySelector('summary')!)
+    expect(rangeDetails).toHaveAttribute('open')
     fireEvent.change(screen.getByLabelText('開始日'), { target: { value: '2026-03-20' } })
     fireEvent.change(screen.getByLabelText('開始時刻'), { target: { value: '10:00' } })
     fireEvent.change(screen.getByLabelText('終了日'), { target: { value: '2026-03-20' } })
@@ -3738,6 +3861,74 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     await answer(1, emptyViewResponse())
     expect(harness.calls[1].body).toMatchObject({ from: '2026-03-20T10:00:00.000Z', to: '2026-03-20T11:00:59.000Z' })
     expect(window.location.hash).toContain('from=2026-03-20T10%3A00%3A00.000Z')
+    expect(screen.getByText('固定期間: 03/20 10:00 〜 11:00（1時間）', { selector: '.timeline-bar__range-label' })).toBeInTheDocument()
+  })
+
+  it('期間のプリセットを押すと適用を待たずに読み込む', async () => {
+    vi.setSystemTime(new Date('2026-12-03T06:00:00Z'))
+    setup()
+    renderTimeline()
+    await answer(0, emptyViewResponse())
+    const preset = screen.getByRole('button', { name: '直近 6 時間' })
+    expect(preset).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(preset)
+    expect(harness.calls).toHaveLength(2)
+    const { from, to } = harness.calls[1].body
+    expect(Date.parse(String(to)) - Date.parse(String(from))).toBe(6 * 3_600_000)
+    expect(preset).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText('直近 6 時間: 12/03 00:00 〜 06:00', { selector: '.timeline-bar__range-label' })).toBeInTheDocument()
+    await answer(1, emptyViewResponse())
+  })
+
+  it('プリセット変更の各描画で期間名と開始・終了が同じ期間を表す', async () => {
+    vi.setSystemTime(new Date('2026-12-03T06:00:00Z'))
+    setup()
+    const displayedRanges = new Set<string | null | undefined>()
+    render(
+      <ThemeProvider>
+        <TimeZoneProvider>
+          <Profiler id="TimelinePanel" onRender={() => {
+            displayedRanges.add(document.querySelector('.timeline-bar__range-label')?.textContent)
+          }}>
+            <TimelinePanel onError={onError} />
+          </Profiler>
+        </TimeZoneProvider>
+      </ThemeProvider>,
+    )
+    await answer(0, emptyViewResponse())
+    fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+    await answer(1, emptyViewResponse())
+    expect(displayedRanges).toEqual(new Set([
+      '直近 1 時間: 12/03 05:00 〜 06:00',
+      '直近 6 時間: 12/03 00:00 〜 06:00',
+    ]))
+  })
+
+  it('調査条件を 2 段に並べ、固定期間ではどのプリセットも選択表示にしない', async () => {
+    window.history.replaceState(null, '', '/#/timeline?from=2026-12-02T22:00:00Z&to=2026-12-03T06:00:00Z&anchor=2026-12-03T02:00:00Z')
+    setup()
+    renderTimeline()
+    await answer(0, emptyViewResponse())
+
+    const presets = screen.getByRole('group', { name: '期間のプリセット' })
+    const period = presets.parentElement!
+    const filters = period.nextElementSibling!
+    expect(within(period).getByText('固定期間: 12/02 22:00 〜 06:00（8時間）')).toBeInTheDocument()
+    expect(within(period).getByText('期間を指定', { selector: 'summary span' }).closest('summary')).toHaveTextContent(/^期間を指定$/)
+    const filterControls = within(filters)
+    expect(filterControls.getByLabelText('vCenter')).toBeInTheDocument()
+    expect(filterControls.getByLabelText('対象（ホスト・VM 名）')).toBeInTheDocument()
+    expect(filterControls.getByRole('group', { name: '種別' })).toBeInTheDocument()
+    expect(filterControls.getByText('詳細設定').closest('details')).not.toHaveAttribute('open')
+
+    fireEvent.click(within(presets).getByRole('button', { name: '起点の前後 6 時間' }))
+    await answer(1, emptyViewResponse())
+    expect(within(period).getByText('固定期間: 12/02 20:00 〜 08:00（12時間）')).toBeInTheDocument()
+    for (const button of within(presets).getAllByRole('button')) {
+      expect(button).not.toHaveAttribute('aria-pressed', 'true')
+      expect(button).toHaveClass('btn--gray')
+      expect(button).not.toHaveClass('btn--filled')
+    }
   })
 
   it('429 は「短時間に操作が多すぎます」と出し、自動では再試行しない', async () => {

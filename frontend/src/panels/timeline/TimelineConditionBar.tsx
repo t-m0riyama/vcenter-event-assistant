@@ -8,6 +8,7 @@ import {
   TIMELINE_ROLLING_PRESETS,
   TIMELINE_SOURCE_KINDS,
 } from '../../routing/timelineHash'
+import { formatTimelineRangeLabel } from './formatTimelineRangeLabel'
 import { formatPct, KIND_LABELS } from './timelineLabels'
 import { anchorWindow } from './timelineModel'
 
@@ -103,10 +104,10 @@ export function TimelineConditionBar({ c, onRefresh }: { c: Controller; onRefres
     setMinScoreDraft(null)
   }
 
-  const rangeLabel =
-    range.mode === 'rolling'
-      ? (TIMELINE_ROLLING_PRESETS.find((p) => p.durationMs === range.durationMs)?.label ?? '直近')
-      : `${formatIsoInTimeZone(c.resolvedRange.from, timeZone)} ～ ${formatIsoInTimeZone(c.resolvedRange.to, timeZone)}`
+  const { selection, endpoints, resolvedAtMs } = c.resolvedPeriod
+  const rangeLabel = formatTimelineRangeLabel(selection, endpoints, timeZone, resolvedAtMs)
+  const rollingDuration = range.mode === 'rolling' ? range.durationMs : null
+  const anchorLabel = anchor ? formatIsoInTimeZone(anchor, timeZone) : null
   const vcenterLabel = conditions.vcenterId &&
     (c.vcenters.find(({ id }) => id === conditions.vcenterId)?.name ?? `vCenter ${conditions.vcenterId.slice(0, 8)}…`)
   const scopeLabel = [vcenterLabel, conditions.entity || entityMoid].filter(Boolean).join('・')
@@ -116,36 +117,49 @@ export function TimelineConditionBar({ c, onRefresh }: { c: Controller; onRefres
 
   const controls = (
     <>
-      <div className="timeline-bar__row" role="group" aria-label="期間のプリセット">
-        {TIMELINE_ROLLING_PRESETS.map((p) => (
-          <button
-            key={p.key}
-            type="button"
-            className={`btn ${range.mode === 'rolling' && range.durationMs === p.durationMs ? 'btn--filled' : 'btn--gray'}`}
-            aria-pressed={range.mode === 'rolling' && range.durationMs === p.durationMs}
-            onClick={() => c.selectRollingPreset(p.durationMs)}
-          >
-            {p.label}
-          </button>
-        ))}
-        {anchor ? (
-          <>
-            <span className="timeline-bar__sep" aria-hidden="true" />
-            {ANCHOR_WINDOWS.map((w) => (
-              <button
-                key={w.label}
-                type="button"
-                className="btn btn--gray"
-                onClick={() => c.setFixedRange(anchorWindow(anchor, w.halfWidthMs))}
-              >
-                {w.label}
-              </button>
-            ))}
-          </>
+      <div className="timeline-bar__period">
+        <div className="timeline-bar__presets" role="group" aria-label="期間のプリセット">
+          {TIMELINE_ROLLING_PRESETS.map((p) => (
+            <button
+              key={p.key}
+              type="button"
+              className={`btn ${rollingDuration === p.durationMs ? 'btn--filled' : 'btn--gray'}`}
+              aria-pressed={rollingDuration === p.durationMs}
+              onClick={() => c.selectRollingPreset(p.durationMs)}
+            >
+              {p.label}
+            </button>
+          ))}
+          {anchor ? (
+            <>
+              <span className="timeline-bar__sep" aria-hidden="true" />
+              {ANCHOR_WINDOWS.map((w) => (
+                <button
+                  key={w.label}
+                  type="button"
+                  className="btn btn--gray"
+                  onClick={() => c.setFixedRange(anchorWindow(anchor, w.halfWidthMs))}
+                >
+                  {w.label}
+                </button>
+              ))}
+            </>
+          ) : null}
+        </div>
+
+        {anchorLabel ? (
+          <p className="timeline-bar__anchor">
+            起点: <strong>{anchorLabel}</strong>{' '}
+            <button type="button" className="btn btn--gray" onClick={() => c.setAnchor(null)}>
+              起点を解除
+            </button>
+          </p>
         ) : null}
+
+        <p className="timeline-bar__range-label">{rangeLabel}</p>
         <button
           type="button"
-          className="btn btn--gray timeline-bar__refresh"
+          className="btn btn--gray"
           onClick={onRefresh}
           disabled={c.savedView !== null}
           title={c.savedView ? '保存済みの結果を表示中です。現在のデータにするには「現在のデータで再集計」を押してください' : undefined}
@@ -153,42 +167,33 @@ export function TimelineConditionBar({ c, onRefresh }: { c: Controller; onRefres
         >
           更新
         </button>
-      </div>
-
-      {anchor ? (
-        <p className="timeline-bar__anchor">
-          起点: <strong>{formatIsoInTimeZone(anchor, timeZone)}</strong>{' '}
-          <button type="button" className="btn btn--gray" onClick={() => c.setAnchor(null)}>
-            起点を解除
-          </button>
-        </p>
-      ) : null}
-
-      <form
-        onSubmit={(e) => {
-          e.preventDefault()
-          c.applyRangeParts()
-        }}
-      >
-        <ZonedRangeDetails
-          displayLabel={rangeLabel}
-          hint="開始と終了を入力して「適用」（または Enter）を押すと、その期間を固定して読み込みます。時刻は設定のタイムゾーンで入力します。"
-          value={c.rangeParts}
-          onChange={c.setRangeParts}
-          footer={
-            <p>
-              <button type="submit" className="btn btn--gray">
-                適用
-              </button>
+        <form
+          className="timeline-bar__range-form"
+          onSubmit={(e) => {
+            e.preventDefault()
+            c.applyRangeParts()
+          }}
+        >
+          <ZonedRangeDetails
+            summaryLabel="期間を指定"
+            hint="開始と終了を入力して「適用」（または Enter）を押すと、その期間を固定して読み込みます。時刻は設定のタイムゾーンで入力します。"
+            value={c.rangeParts}
+            onChange={c.setRangeParts}
+            footer={
+              <p>
+                <button type="submit" className="btn btn--gray">
+                  適用
+                </button>
+              </p>
+            }
+          />
+          {c.rangeInputError ? (
+            <p className="timeline-bar__field-error" role="alert">
+              {c.rangeInputError}
             </p>
-          }
-        />
-      </form>
-      {c.rangeInputError ? (
-        <p className="timeline-bar__field-error" role="alert">
-          {c.rangeInputError}
-        </p>
-      ) : null}
+          ) : null}
+        </form>
+      </div>
 
       <div className="timeline-bar__filters">
         <label>
@@ -232,63 +237,62 @@ export function TimelineConditionBar({ c, onRefresh }: { c: Controller; onRefres
             </label>
           ))}
         </fieldset>
+        <details className="toolbar__filters-details timeline-bar__advanced">
+          <summary className="toolbar__filters-summary">
+            <span className="toolbar__filters-summary__title">詳細設定</span>
+            <span className="toolbar__filters-summary__preview">
+              最小スコア {conditions.minScore}・CPU {formatPct(conditions.cpuThresholdPct)}・メモリ {formatPct(conditions.memoryThresholdPct)}
+            </span>
+          </summary>
+          <p className="hint toolbar__filters-hint">
+            イベントはスコアがこの値以上のものを一覧に出します。構成変更は最小スコアに関係なく表示します。件数の推移グラフの「その他のイベント」には、この値に満たないイベントも含まれます。
+          </p>
+          <label className="timeline-bar__min-score">
+            最小スコア
+            <input
+              type="number"
+              inputMode="numeric"
+              min={0}
+              max={100}
+              step={1}
+              className="toolbar__input--short"
+              value={minScoreInput}
+              onChange={(e) => setMinScoreDraft(e.target.value)}
+              onBlur={commitMinScore}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') commitMinScore()
+              }}
+            />
+          </label>
+          <p className="hint toolbar__filters-hint">
+            メトリクスは、CPU 使用率とメモリ使用率がこの値を超えた区間を出します。ディスクとネットワークは対象外です（値が KB/s で、％のしきい値を当てられないため）。
+          </p>
+          <div className="timeline-bar__thresholds">
+            <ThresholdField
+              id="timeline-threshold-cpu"
+              label="CPU 使用率のしきい値（%）"
+              value={conditions.cpuThresholdPct}
+              onCommit={c.setCpuThreshold}
+            />
+            <ThresholdField
+              id="timeline-threshold-memory"
+              label="メモリ使用率のしきい値（%）"
+              value={conditions.memoryThresholdPct}
+              onCommit={c.setMemoryThreshold}
+            />
+          </div>
+        </details>
+        {visibleEntityMoid ? (
+          <div className="timeline-bar__entity-match">
+            <small id={entityMoidId} className="timeline-bar__entity-moid">
+              moid で一致（{visibleEntityMoid}）
+            </small>
+            <button type="button" className="btn btn--gray" aria-label="moid の指定を外す" onClick={c.clearEntity}>
+              指定を外す
+            </button>
+          </div>
+        ) : null}
       </div>
-      {visibleEntityMoid ? (
-        <div className="timeline-bar__entity-match">
-          <small id={entityMoidId} className="timeline-bar__entity-moid">
-            moid で一致（{visibleEntityMoid}）
-          </small>
-          <button type="button" className="btn btn--gray" aria-label="moid の指定を外す" onClick={c.clearEntity}>
-            指定を外す
-          </button>
-        </div>
-      ) : null}
-
-      <details className="toolbar__filters-details">
-        <summary className="toolbar__filters-summary">
-          <span className="toolbar__filters-summary__title">詳細設定</span>
-          <span className="toolbar__filters-summary__preview">
-            最小スコア {conditions.minScore}・CPU {formatPct(conditions.cpuThresholdPct)}・メモリ {formatPct(conditions.memoryThresholdPct)}
-          </span>
-        </summary>
-        <p className="hint toolbar__filters-hint">
-          イベントはスコアがこの値以上のものを一覧に出します。構成変更は最小スコアに関係なく表示します。件数の推移グラフの「その他のイベント」には、この値に満たないイベントも含まれます。
-        </p>
-        <label className="timeline-bar__min-score">
-          最小スコア
-          <input
-            type="number"
-            inputMode="numeric"
-            min={0}
-            max={100}
-            step={1}
-            className="toolbar__input--short"
-            value={minScoreInput}
-            onChange={(e) => setMinScoreDraft(e.target.value)}
-            onBlur={commitMinScore}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') commitMinScore()
-            }}
-          />
-        </label>
-        <p className="hint toolbar__filters-hint">
-          メトリクスは、CPU 使用率とメモリ使用率がこの値を超えた区間を出します。ディスクとネットワークは対象外です（値が KB/s で、％のしきい値を当てられないため）。
-        </p>
-        <div className="timeline-bar__thresholds">
-          <ThresholdField
-            id="timeline-threshold-cpu"
-            label="CPU 使用率のしきい値（%）"
-            value={conditions.cpuThresholdPct}
-            onCommit={c.setCpuThreshold}
-          />
-          <ThresholdField
-            id="timeline-threshold-memory"
-            label="メモリ使用率のしきい値（%）"
-            value={conditions.memoryThresholdPct}
-            onCommit={c.setMemoryThreshold}
-          />
-        </div>
-      </details>
     </>
   )
 
@@ -301,7 +305,8 @@ export function TimelineConditionBar({ c, onRefresh }: { c: Controller; onRefres
         </button>
         {!compactOpen && (
           <div className="timeline-bar__compact-context">
-            {anchor ? <strong>起点 {formatIsoInTimeZone(anchor, timeZone)}</strong> : <strong>{rangeLabel}</strong>}
+            <strong>{rangeLabel}</strong>
+            {anchorLabel && <span>起点 {anchorLabel}</span>}
             {scopeLabel && <span>{scopeLabel}</span>}
             {sourceLabel && <span>{sourceLabel}</span>}
           </div>

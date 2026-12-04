@@ -13,7 +13,7 @@
   color: var(--color-text-primary);
 }
 
-/* 「いまの状態」「選んだ期間の出来事」「調査の保存と共有」のまとまりの見出し（各欄の折りたたみや h3 の節の上の階層）。
+/* 「今起きていること」「選んだ期間の出来事」「調査の保存と共有」のまとまりの見出し（各欄の折りたたみや h3 の節の上の階層）。
    App.css の .panel h2（大きな見出し）より優先させる */
 .timeline-panel h2.timeline-group-title {
   margin: var(--spacing-3) 0 var(--spacing-2);
@@ -57,7 +57,9 @@
   }
 
   .timeline-bar__compact-context {
-    display: grid;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--spacing-2);
     min-width: 0;
     overflow-wrap: anywhere;
     font-size: var(--font-size-footnote);
@@ -68,7 +70,8 @@
   }
 }
 
-.timeline-bar__row,
+.timeline-bar__period,
+.timeline-bar__presets,
 .timeline-bar__filters {
   display: flex;
   flex-wrap: wrap;
@@ -76,8 +79,43 @@
   align-items: flex-end;
 }
 
-.timeline-bar__refresh {
-  margin-left: auto;
+.timeline-bar__period,
+.timeline-bar__presets {
+  align-items: center;
+}
+
+.timeline-bar__presets > .btn {
+  padding-inline: var(--spacing-2);
+  font-size: var(--font-size-footnote);
+}
+
+.timeline-bar__range-label {
+  margin: 0;
+  margin-inline-start: auto;
+  font-size: var(--font-size-footnote);
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.timeline-bar__range-form,
+.timeline-bar__advanced {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.timeline-bar__filters > .timeline-bar__advanced {
+  flex-basis: auto;
+}
+
+.timeline-bar__range-form:has(details[open]),
+.timeline-bar__filters > .timeline-bar__advanced[open] {
+  flex-basis: 100%;
+}
+
+.timeline-bar__range-form summary,
+.timeline-bar__advanced > summary {
+  min-height: 44px;
+  box-sizing: border-box;
 }
 
 .timeline-bar__sep {
@@ -113,10 +151,40 @@
 }
 
 .timeline-bar__entity-match {
+  flex-basis: 100%;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--spacing-2);
+}
+
+.timeline-now {
+  padding: var(--spacing-2) var(--spacing-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-background-secondary);
+}
+
+.timeline-panel .timeline-now > .timeline-group-title {
+  margin: 0 0 var(--spacing-2);
+  padding: 0;
+  border: 0;
+}
+
+.timeline-now__panels {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--spacing-2) var(--spacing-3);
+  align-items: start;
+}
+
+.timeline-now__panels > .timeline-disclosure {
+  min-width: 0;
+  margin: 0;
+}
+
+.timeline-now__panels > details[open] {
+  grid-column: 1 / -1;
 }
 
 .timeline-bar__entity-moid {
@@ -129,6 +197,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--spacing-3);
+  min-width: 0;
   margin: 0;
   padding: 0;
   border: 0;
@@ -1042,8 +1111,12 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .timeline-bar__refresh {
-    margin-left: 0;
+  .timeline-bar__range-label {
+    margin-inline-start: 0;
+  }
+
+  .timeline-now__panels {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

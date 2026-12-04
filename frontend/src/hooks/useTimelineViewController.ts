@@ -66,6 +66,12 @@ type Job = {
   readonly abort: AbortController
 }
 
+type ResolvedPeriod = {
+  readonly selection: TimelineRange
+  readonly endpoints: ResolvedRange
+  readonly resolvedAtMs: number
+}
+
 /** 保存済みスナップショットの結果を表示しているときの内容。条件を変えるか再集計すると外れる。 */
 export type SavedViewState = {
   readonly snapshotId: string
@@ -127,9 +133,12 @@ export function useTimelineViewController(
   const [entityDraft, setEntityDraft] = useState({ value: conditions.entity, edited: false })
   const [rangeHistory, setRangeHistory] = useState<readonly TimelineRange[]>([])
   const [reloadNonce, setReloadNonce] = useState(0)
-  const [resolvedRange, setResolvedRange] = useState<ResolvedRange>(() =>
-    resolveTimelineRange(conditions.range, Date.now()),
-  )
+  // 期間名と端点を、同じ条件を解決した時点の値として一緒に更新する。
+  const [resolvedPeriod, setResolvedPeriod] = useState<ResolvedPeriod>(() => {
+    const now = Date.now()
+    return { selection: conditions.range, endpoints: resolveTimelineRange(conditions.range, now), resolvedAtMs: now }
+  })
+  const resolvedRange = resolvedPeriod.endpoints
   const [configDiffQuery, setConfigDiffQuery] = useState<InventoryConfigDiffQuery | null>(null)
   const [data, setData] = useState<IncidentTimelineViewResponse | null>(null)
   /** `data` を取得したときの期間（保存・スナップショットに使う。応答の時刻表記には頼らない）。 */
@@ -393,8 +402,9 @@ export function useTimelineViewController(
     // 前の要求の再試行待ちは、新しい条件を待たせないよう中断する
     desiredRef.current?.abort.abort()
     const abort = new AbortController()
-    const range = resolveTimelineRange(current.range, Date.now())
-    setResolvedRange(range)
+    const now = Date.now()
+    const range = resolveTimelineRange(current.range, now)
+    setResolvedPeriod({ selection: current.range, endpoints: range, resolvedAtMs: now })
     setSettledLoad(null)
     const invalid = urlIssue ?? validateApiRange(range)
     // 構成の差分には、タイムラインの要求と同じ対象・期間を渡す。
@@ -604,7 +614,7 @@ export function useTimelineViewController(
       const range = { from: conditions.range.from, to: conditions.range.to }
       // 読み込みの effect は保存済みの表示中は動かないので、条件バーの期間（表示・入力欄・「適用」の基準）は
       // ここで保存した期間に合わせる。入力途中の値も捨てる
-      setResolvedRange(range)
+      setResolvedPeriod({ selection: conditions.range, endpoints: range, resolvedAtMs: Date.now() })
       setConfigDiffQuery(configDiffQueryFor(conditions, range))
       setRangeDraft(null)
       setSavedView({ ...saved, range })
@@ -661,6 +671,7 @@ export function useTimelineViewController(
     urlIssue,
     vcentersLoaded,
     rangeInputError,
+    resolvedPeriod,
     resolvedRange,
     configDiffQuery,
     canUndoZoom: rangeHistory.length > 0,

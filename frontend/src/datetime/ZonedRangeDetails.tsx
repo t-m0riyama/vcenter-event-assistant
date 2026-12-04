@@ -2,8 +2,9 @@ import type { ReactNode } from 'react'
 import { ZonedRangeFields, type ZonedRangeParts } from './ZonedRangeFields'
 
 type ZonedRangeDetailsProps = {
+  summaryLabel?: string
   /** 折りたたんだときに見出しの横に出す、今の期間の要約。 */
-  displayLabel: string
+  displayLabel?: string
   hint: ReactNode
   value: ZonedRangeParts
   onChange: (next: ZonedRangeParts) => void
@@ -17,6 +18,7 @@ type ZonedRangeDetailsProps = {
 
 /** 折りたためる「表示期間」（グラフ・チャット・タイムラインで共通）。 */
 export function ZonedRangeDetails({
+  summaryLabel = '表示期間',
   displayLabel,
   hint,
   value,
@@ -29,8 +31,8 @@ export function ZonedRangeDetails({
   return (
     <details className={className ? `toolbar__filters-details ${className}` : 'toolbar__filters-details'}>
       <summary className="toolbar__filters-summary">
-        <span className="toolbar__filters-summary__title">表示期間</span>
-        <span className="toolbar__filters-summary__preview">{displayLabel}</span>
+        <span className="toolbar__filters-summary__title">{summaryLabel}</span>
+        {displayLabel !== undefined && <span className="toolbar__filters-summary__preview">{displayLabel}</span>}
       </summary>
       <p className="hint toolbar__filters-hint">{hint}</p>
       {children}
