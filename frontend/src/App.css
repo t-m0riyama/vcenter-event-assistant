@@ -140,7 +140,7 @@ html[data-theme='dark'] .header__logo--dark {
 
 .error-banner {
   background: var(--color-error-surface);
-  color: var(--color-error);
+  color: var(--color-error-text);
   border: 1px solid var(--color-error-border);
   padding: var(--spacing-3) var(--spacing-4);
   border-radius: var(--radius-control);
@@ -287,8 +287,8 @@ html[data-theme='dark'] .header__logo--dark {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--color-error);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-error) 22%, transparent);
+  background: var(--color-critical-figure);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-critical-figure) 22%, transparent);
 }
 
 /** スクリーンリーダー向けの不可視テキスト */

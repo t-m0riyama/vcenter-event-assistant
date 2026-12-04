@@ -7,10 +7,10 @@ import { describe, expect, it } from 'vitest'
  * 地と文字の色の組を、明暗の両テーマで確かめる。
  *
  * 拾う組は次の 2 通り（どちらも 1 つの規則の中に書かれたもの）。
- * - `background`（`background-color`）と `color` を、どちらも `var(...)` で指定した組。
+ * - `background`（`background-color`）の `var(...)` と、文字色の `var(...)` または白の組。
  * - `--<名前>-fill` と `--<名前>-text` の組（印の塗りと文字を変数で渡す部品）。
  *
- * 下限は 3:1。本文の基準（4.5:1）に届かない既存のバッジやボタンがあるため、ここでは
+ * 白文字の下限は 4.5:1、ほかの組の下限は 3:1。本文の基準（4.5:1）に届かない既存のバッジがあるため、ここでは
  * 「塗りと文字がほぼ同じ色で読めない」誤りを捕まえる下限にしている。警告の印で、明るいテーマの
  * `--color-warning-fill` と `--color-warning-text` が同じ色になり、件数が読めなかった（PR #462）。
  */
@@ -72,6 +72,7 @@ function resolveColor(value: string, tokens: Tokens, base: Rgb): Rgb {
     if (next === undefined) throw new Error(`未定義のトークン ${reference[1]}`)
     return resolveColor(next, tokens, base)
   }
+  if (text.toLowerCase() === 'white') return [255, 255, 255]
   if (text.startsWith('#')) {
     let hex = text.slice(1)
     if (hex.length === 3) hex = [...hex].map((c) => c + c).join('')
@@ -106,6 +107,73 @@ function contrast(a: Rgb, b: Rgb): number {
   return (hi + 0.05) / (lo + 0.05)
 }
 
+// 重大バッジの塗りは白文字と組み合わせる。暗い面に置く図形は --color-critical-figure を使う。
+const contrastPairs = [
+  ['--color-text-primary', '--color-background-elevated', 4.5],
+  ['--color-text-primary', '--color-background-secondary', 4.5],
+  ['--color-text-primary', '--color-page-background', 4.5],
+  ['--color-text-secondary', '--color-background-elevated', 4.5],
+  ['--color-text-secondary', '--color-background-secondary', 4.5],
+  ['--color-text-secondary', '--color-gray-100', 4.5],
+  ['--color-accent-text', '--color-background-elevated', 4.5],
+  ['--color-accent-text', '--color-primary-50', 4.5],
+  ['--color-on-primary', '--color-primary-fill', 4.5],
+  ['--color-on-primary', '--color-primary-fill-hover', 4.5],
+  ['--color-on-critical', '--color-critical', 4.5],
+  ['--color-error-text', '--color-background-elevated', 4.5],
+  ['--color-error-text', '--color-background-secondary', 4.5],
+  ['--color-error-text', '--color-error-surface', 4.5],
+  ['--color-warning-text', '--color-background-elevated', 4.5],
+  ['--color-warning-text', '--color-background-secondary', 4.5],
+  ['--color-warning-text', '--color-warning-surface', 4.5],
+  ['--color-success-text', '--color-success-surface', 4.5],
+  ['--color-disabled-text', '--color-disabled-surface', 4.5],
+  ['--color-control-border', '--color-background-elevated', 3],
+  ['--color-control-border', '--color-background-secondary', 3],
+  ['--color-critical-figure', '--color-background-elevated', 3],
+  ['--color-critical-figure', '--color-gray-100', 3],
+  ['--color-warning-figure', '--color-background-elevated', 3],
+  ['--color-warning-figure', '--color-gray-100', 3],
+  ['--color-error', '--color-background-elevated', 3],
+  ['--color-error', '--color-error-surface', 3],
+  ['--color-error', '--color-gray-100', 3],
+  ['--color-warning-fill', '--color-warning-surface', 3],
+  ['--color-warning-fill', '--color-gray-100', 3],
+  ['--color-timeline-other', '--color-background-elevated', 3],
+  ['--color-timeline-notable', '--color-background-elevated', 3],
+  ['--color-timeline-alert', '--color-background-elevated', 3],
+  ['--color-timeline-log', '--color-background-elevated', 3],
+  // メトリクス帯は濃淡で区間数を示すため、半透明時は例外とし、不透明時の色に 3:1 を求める。
+  ['--color-timeline-metric', '--color-background-elevated', 3],
+] as const
+
+const themes = themeTokens()
+
+it('明暗の配色で定義した文字・図形・輪郭のトークンがコントラスト表に揃う', () => {
+  const names = new Set(Object.values(themes).flatMap((tokens) => Object.keys(tokens)))
+  const foregrounds = new Set<string>(contrastPairs.map(([foreground]) => foreground))
+  const foregroundPattern = /^--color-(?:text-.+|on-.+|.+-(?:text|figure)|timeline-.+|control-border)$/
+  const missing = [...names].filter((name) => {
+    // 主ボタンなどの塗りは、白文字を載せる面として 4.5:1 の組で確かめる。
+    if (/^--color-primary-fill(?:-|$)/.test(name)) {
+      return !contrastPairs.some(([foreground, background, minimum]) =>
+        foreground === '--color-on-primary' && background === name && minimum === 4.5,
+      )
+    }
+    return foregroundPattern.test(name) && !foregrounds.has(name)
+  })
+  expect(missing).toEqual([])
+})
+
+describe.each(Object.entries(themes))('%s テーマの名前付きトークン', (_theme, tokens) => {
+  const surface = resolveColor('var(--color-background-elevated)', tokens, [255, 255, 255])
+  it.each(contrastPairs)('%s / %s は %s:1 以上', (foreground, background, minimum) => {
+    const fill = resolveColor(`var(${background})`, tokens, surface)
+    const textOrFigure = resolveColor(`var(${foreground})`, tokens, fill)
+    expect(contrast(textOrFigure, fill)).toBeGreaterThanOrEqual(minimum)
+  })
+})
+
 function cssFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const path = join(dir, entry.name)
@@ -122,7 +190,7 @@ function colorPairs(css: string, file: string): Pair[] {
   for (const [, selectorText, body] of stripComments(css).matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
     const where = `${file} ${selectorText.trim().split('\n').pop()!.trim()}`
     const background = body.match(/(?:^|[;\n])\s*background(?:-color)?\s*:\s*(var\([^;]+\))\s*;/)
-    const foreground = body.match(/(?:^|[;\n])\s*color\s*:\s*(var\([^;]+\))\s*;/)
+    const foreground = body.match(/(?:^|[;\n])\s*color\s*:\s*(var\([^;]+\)|white|#fff(?:fff)?)\s*;/i)
     if (background && foreground) pairs.push({ where, background: background[1], foreground: foreground[1] })
     const vars = declarations(body)
     for (const [name, value] of Object.entries(vars)) {
@@ -134,8 +202,11 @@ function colorPairs(css: string, file: string): Pair[] {
   return pairs
 }
 
+function minimumTextContrast(text: Rgb): number {
+  return text.every((channel) => channel === 255) ? 4.5 : MIN_CONTRAST
+}
+
 describe('地と文字の色の組', () => {
-  const themes = themeTokens()
   const sources = cssFiles(srcDir).map((path) => ({ file: relative(srcDir, path), css: readFileSync(path, 'utf8') }))
   // 部品の中で定義する変数（--marker-fill など）を参照する規則は、トークンだけでは解決できない。
   // それらは、変数を渡す側の規則（-fill と -text の組）で確かめる
@@ -144,21 +215,53 @@ describe('地と文字の色の組', () => {
     [background, foreground].some((value) => [...value.matchAll(/var\((--[\w-]+)/g)].some(([, name]) => localProperties.has(name) && !(name in themes.light)))
   const pairs = sources.flatMap(({ file, css }) => colorPairs(css, file)).filter((pair) => !usesLocalProperty(pair))
 
+  it('エラーの文字に図形用の赤を直接使わない', () => {
+    const usesFigureColorForText = sources
+      .filter(({ css }) => /(?:^|[;{])\s*color\s*:\s*var\(\s*--color-error\s*\)/m.test(stripComments(css)))
+      .map(({ file }) => file)
+    expect(usesFigureColorForText).toEqual([])
+  })
+
+  it.each([
+    ['styles/forms.css', '.btn--filled', 'color: var(--color-on-primary)'],
+    ['styles/forms.css', '.btn--filled', 'background: var(--color-primary-fill)'],
+    ['styles/forms.css', '.btn--filled', 'border-color: var(--color-primary-fill)'],
+    ['styles/forms.css', '.btn--filled:hover', 'background: var(--color-primary-fill-hover)'],
+    ['styles/forms.css', '.btn--filled:hover', 'border-color: var(--color-primary-fill-hover)'],
+    ['styles/forms.css', 'input:not([type="checkbox"]),\nselect,\ntextarea', 'border: 1px solid var(--color-control-border)'],
+    ['styles/forms.css', 'input:not([type="checkbox"]):hover:not(:focus-visible),\nselect:hover:not(:focus-visible),\ntextarea:hover:not(:focus-visible)', 'border-color: var(--color-text-secondary)'],
+    ['styles/forms.css', '.btn--gray', 'border-color: var(--color-control-border)'],
+    ['styles/badges.css', '.badge--info', 'color: var(--color-accent-text)'],
+    ['styles/badges.css', '.badge--warning', 'background: var(--color-warning-surface)'],
+    ['styles/badges.css', '.score-badge--elevated', 'background: var(--color-warning-surface)'],
+    ['App.css', '.tab-attention-dot', 'background: var(--color-critical-figure)'],
+  ])('%s の %s は %s を使う', (file, selector, declaration) => {
+    const css = sources.find((source) => source.file === file)?.css ?? ''
+    const rule = [...stripComments(css).matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .find(([, selectors]) => selectors.trim() === selector)
+    expect(rule?.[2].split(';').map((value) => value.trim())).toContain(declaration)
+  })
+
   it('組を拾えている（拾い方が壊れて 0 件で通らないように）', () => {
     expect(pairs.length).toBeGreaterThan(20)
     expect(pairs.map(({ where }) => where)).toContain('panels/timeline/TimelinePanel.css .timeline-item-marker--warning')
+    expect(pairs).toContainEqual(expect.objectContaining({
+      where: "panels/settings/PluginSetupPanel.css .plugin-setup-steps li[aria-current='step'] span",
+      foreground: 'white',
+    }))
   })
 
-  it(`明暗の両テーマで ${MIN_CONTRAST}:1 以上ある`, () => {
+  it('明暗の両テーマで白文字は 4.5:1、ほかの組は 3:1 以上ある', () => {
     const failures: string[] = []
     for (const { where, background, foreground } of pairs) {
       for (const theme of ['light', 'dark'] as const) {
         const tokens = themes[theme]
         const page = resolveColor('var(--color-background-elevated)', tokens, [255, 255, 255])
         const fill = resolveColor(background, tokens, page)
-        const ratio = contrast(fill, resolveColor(foreground, tokens, fill))
+        const text = resolveColor(foreground, tokens, fill)
+        const ratio = contrast(fill, text)
         const key = `${where} ${theme}`
-        if (ratio < MIN_CONTRAST && !KNOWN_LOW_CONTRAST.has(key)) {
+        if (ratio < minimumTextContrast(text) && !KNOWN_LOW_CONTRAST.has(key)) {
           failures.push(`${key}: ${background} の上の ${foreground} が ${ratio.toFixed(2)}:1`)
         }
       }
@@ -172,7 +275,8 @@ describe('地と文字の色の組', () => {
         const tokens = themes[theme]
         const page = resolveColor('var(--color-background-elevated)', tokens, [255, 255, 255])
         const fill = resolveColor(background, tokens, page)
-        return contrast(fill, resolveColor(foreground, tokens, fill)) < MIN_CONTRAST ? [`${where} ${theme}`] : []
+        const text = resolveColor(foreground, tokens, fill)
+        return contrast(fill, text) < minimumTextContrast(text) ? [`${where} ${theme}`] : []
       })),
     )
     expect([...KNOWN_LOW_CONTRAST].filter((key) => !lowNow.has(key))).toEqual([])

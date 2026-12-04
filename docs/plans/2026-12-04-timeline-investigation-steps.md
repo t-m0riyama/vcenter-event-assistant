@@ -35,8 +35,8 @@
 
 | PR | 内容 | 状態 |
 |---|---|---|
-| 0 | 本書だけ | 未着手 |
-| A | 色のトークンの補正（全体とタイムライン専用。13 章の決定 1）、コントラストのテストの追加 | 未着手 |
+| 0 | 本書だけ | マージ済み [PR #467](https://github.com/t-m0riyama/vcenter-event-assistant/pull/467) |
+| A | 色のトークンの補正（全体とタイムライン専用。13 章の決定 1）、コントラストのテストの追加 | レビュー中 [PR #468](https://github.com/t-m0riyama/vcenter-event-assistant/pull/468) |
 | B | 「今起きていること」の帯、条件の欄の 2 段と期間の表示（読み込みは今のまますぐ行う） | 未着手 |
 | C1 | 並べ替え: 件数の推移を全幅にし、その下を 2 列の作業台にする。手掛かりを常に開く。欄ごとの失敗の理由 | 未着手 |
 | C2 | 作業台の列の中のスクロール、sticky、`scroll-margin`、再集計中の破線 | 未着手 |
@@ -558,15 +558,15 @@ reducer の状態は次のとおりである。
 
 - 塗りに原色を使わない。赤の塗りには暗い文字を載せない。彩度を落とした濃い色に白い文字を載せる。
 - 文字は 4.5:1、図形（棒・マーカー・線）と部品の輪郭は 3:1 を下限にする。明暗の両テーマで確かめる。
-- 4.5:1 を求める範囲は、7.4 の表に入れた組である。今のバッジのうち 4.5:1 に届かない組（`.badge--info` など）も表に入れ、PR A で直す。
+- 4.5:1 は、7.4 の表に入れた文字の組と、CSS から拾った白文字と地の組で確かめる。今のバッジのうち 4.5:1 に届かない組（`.badge--info` など）も表に入れ、PR A で直す。
 - 値は merged.md「色の組み合わせとコントラスト比」の表を正本にする。表にないもの（ホバーの塗りなど）は本書で決め、7.4 のテストで確かめる。
 
 ### 7.2 変えるトークン
 
 | トークン | 明るいテーマ | 暗いテーマ | 使う場所 |
 |---|---|---|---|
-| `--color-primary-fill`（新） | `#005ecb` | `#0063cc` | `.btn--filled` の塗りと枠（`forms.css:100-104`）、次にすることのボタン |
-| `--color-primary-fill-hover`（新） | `#004c9f` | `#1a73d9` | `.btn--filled:hover` の塗り（`forms.css:106-108`）。今の `--color-primary-dark` は、明るいテーマでは新しい塗りと同じ `#005ecb` でホバーしても変わらず、暗いテーマの `#409cff` は白い文字との比が足りない。値は案で、7.4 のテストで 4.5:1 を確かめて決める |
+| `--color-primary-fill`（新） | `#005ecb` | `#0063cc` | `.btn--filled` の塗りと枠（`forms.css:100-104`）、次にすることのボタン、プラグイン設定の現在の手順の丸、チャットのプロンプトプレビューの匿名化トークンの強調 |
+| `--color-primary-fill-hover`（新） | `#004c9f` | `#1a73d9` | `.btn--filled:hover` の塗りと枠（`forms.css:106-108`）。今の `--color-primary-dark` は、明るいテーマでは新しい塗りと同じ `#005ecb` でホバーしても変わらず、暗いテーマの `#409cff` は白い文字との比が足りない。値は案で、7.4 のテストで 4.5:1 を確かめて決める |
 | `--color-accent-text`（新） | `#0052b0` | `#5caeff` | 強調の文字（今いる段、次にすることの文）、`.badge--info` の文字（`badges.css:30-33`）。地は `--color-primary-50` |
 | `--color-text-secondary` | `#525b68`（今は `#6e7785`） | `#aeaeb2`（今は `#8e8e93`） | 補助の文字。`--color-gray-*` は変えず、この変数の値だけを替える |
 | `--color-error-text`（新） | `#b3261e` | `#ff8a80` | エラーの文字（7.3） |
@@ -593,12 +593,14 @@ reducer の状態は次のとおりである。
 
 | 性質 | 今の書き方 | 付け替え |
 |---|---|---|
-| エラーの文字（22 か所） | `color: var(--color-error)`。共通の `App.css`・`styles/forms.css`・`styles/badges.css`・`styles/settings-list.css`・`components/CollectionFailure.css`・`auth/auth.css`、タブの `TimelinePanel.css`（`166`・`197` など）・`AlertHistoryPanel.css`・`ChatPanel.css`・`DigestsPanel.css`・`IncidentsPanel.css`・`SummaryPanel.css`、設定の `UsersPanel.css`・`PluginsPanel.css`・`PluginSetupPanel.css`（1 行の規則、`7`）・`AlertRulesPanel.css`・`DirectoriesPanel.css` | `--color-error-text` |
+| エラーの文字（15 ファイル、22 か所） | `color: var(--color-error)`。共通の `App.css`・`styles/forms.css`・`styles/badges.css`・`styles/settings-list.css`・`auth/auth.css`、タブの `TimelinePanel.css`（`166`・`197` など）・`AlertHistoryPanel.css`・`ChatPanel.css`・`DigestsPanel.css`・`IncidentsPanel.css`・`SummaryPanel.css`、設定の `UsersPanel.css`・`PluginsPanel.css`・`PluginSetupPanel.css`（1 行の規則、`7`）・`DirectoriesPanel.css` | `--color-error-text` |
 | マーカーの文字の変数 | `--marker-text: var(--color-error)`（`TimelinePanel.css:559`） | `--color-error-text` |
 | 警告の文字（12 か所） | `color: var(--color-warning-text)` と `--marker-text: var(--color-warning-text)`（`566`） | 書き方は変えない（トークンの値が替わる） |
 | エラーの枠の線・マーカーの線 | `border-left-color: var(--color-error)`（`777`）、`--marker-color: var(--color-error)`（`557`） | 図形なので 3:1 を満たせば変えない。重大の行は `--color-critical-figure` に替える |
 | 警告の枠の線 | `border-left-color`・`border` の `var(--color-warning-text)`（`TimelinePanel.css:734`・`785`・`1066`・`1082`・`1122`） | 変えない（トークンの値が替わる） |
 | 原色の塗り | `.tab-attention-dot` の `background: var(--color-error)`（`App.css:290`） | 塗りに原色を使わない方針に合わせ、`--color-critical-figure` に替える |
+| 入力欄のホバー枠 | `--color-gray-300`（`forms.css`） | 通常の枠を `--color-control-border` にしたため、ホバーで枠が薄くならないように `--color-text-secondary` に替える |
+| 警告のバッジ・知らせの地（9 か所） | `color-mix(in srgb, var(--color-warning) 18%, transparent)` | 不透明な `--color-warning-surface` に揃える。重ねる下地によって色が変わらなくなり、他のタブの見た目も少し変わる |
 
 文字の箇所は `color:` の宣言を、変数の箇所は `--marker-*` の宣言を grep で洗い出す。`border` の宣言は別に洗い出す。PR A の実装の始めに、grep で数え直す。
 
@@ -609,11 +611,13 @@ reducer の状態は次のとおりである。
 `styles/colorContrast.test.ts` に、名前付きのトークンの組と下限を並べた表のテストを足す。今のテストは CSS の規則から組を拾って 3:1 を見るだけで、4.5:1 もグラフの色も見ていないためである。
 
 - 表の各行は「前景のトークン・地のトークン・下限（4.5 か 3）」にする。明暗の両テーマで計算する。
+- `variables.css` の文字・図形・輪郭用のトークンが前景に、白文字用の青い塗りが地に含まれることを確かめる。
 - 入れる組:
   - 7.2 の表のすべての文字の組（4.5:1）。主ボタンの通常とホバー、`--color-accent-text` と `--color-primary-50`（`.badge--info`）、本文・補助の文字と淡い面（`--color-background-secondary`）を含む
   - 図形と輪郭の組（3:1）。グラフの色・`--color-critical-figure`・`--color-warning-figure`・`--color-control-border` と `--color-background-elevated`
+- メトリクス超過帯は濃淡で区間数を示すため、半透明時は 3:1 の例外とし、最も濃い不透明時の色を表で確かめる。
 - 暗いテーマの `--color-critical` と地の組は、図形には使わないことを注記して表に入れない。
-- 今の 3:1 の拾い方のテストは残す。
+- 今の 3:1 の拾い方のテストを残し、拾った白文字と地の組には 4.5:1 を求める。
 
 ## 8. 768px 以下の並び
 
@@ -855,7 +859,7 @@ merged.md「幅への対応」のとおりにする。
 
 **決定 1. 色の変更の範囲（PR A）**
 
-- 主ボタンの塗りとホバー・補助の文字・エラーと警告の文字は、アプリ全体のトークンを変える。件数の推移の系列の色だけ、タイムライン専用のトークンにする。7.3 の 17 ファイルを付け替え、全タブの画面写真を取り直す。
+- 主ボタンの塗りとホバー・補助の文字・エラーと警告の文字は、アプリ全体のトークンを変える。件数の推移の系列の色だけ、タイムライン専用のトークンにする。7.3 のエラーの文字は 15 ファイルで付け替え、全タブの画面写真を取り直す。
 - 理由: 主ボタンの白い文字が 4.5:1 に届かないのは全画面で同じで、タイムラインだけ直すとタブを移るとボタンの色が変わる。
 - 退けた案: すべてタイムライン専用にする（ほかのタブの不足が残る）。
 

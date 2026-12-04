@@ -4,13 +4,13 @@
 .plugin-setup-panel input:not([type='checkbox']), .plugin-setup-panel select { max-width: 100%; padding: var(--spacing-1); }
 .plugin-setup-panel pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 20rem; overflow: auto; }
 .plugin-setup-panel code { overflow-wrap: anywhere; }
-.plugin-setup-panel [role='alert'] { color: var(--color-error); }
+.plugin-setup-panel [role='alert'] { color: var(--color-error-text); }
 .plugin-setup-panel .btn { margin: var(--spacing-1); }
 .plugin-setup-steps { display: flex; flex-wrap: wrap; gap: .75rem; list-style: none; padding: 0; margin: 0 0 1.5rem; }
 .plugin-setup-steps li { display: flex; align-items: center; gap: .5rem; color: var(--text-muted); font-size: .85rem; }
 .plugin-setup-steps li span { display: grid; place-items: center; width: 1.75rem; height: 1.75rem; border: 1px solid var(--color-border); border-radius: 50%; }
 .plugin-setup-steps li[aria-current='step'] { color: var(--color-text); font-weight: 600; }
-.plugin-setup-steps li[aria-current='step'] span { background: var(--color-primary, #2563eb); color: white; border-color: transparent; }
+.plugin-setup-steps li[aria-current='step'] span { background: var(--color-primary-fill, #2563eb); color: white; border-color: transparent; }
 .plugin-setup-panel > h3 { outline: none; font-size: 1.25rem; }
 .plugin-setup-panel details { margin-block: .75rem; }
 .plugin-setup-panel summary { cursor: pointer; padding-block: .5rem; }

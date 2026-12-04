@@ -1637,7 +1637,7 @@ describe(
         return Promise.resolve(
           jsonResponse({
             context_block: 'ctx',
-            conversation: [{ role: 'user', content: '質問' }],
+            conversation: [{ role: 'user', content: '質問 __LM_HOST_001__' }],
             incident_timeline: {
               columns: [
                 {
@@ -1673,6 +1673,9 @@ describe(
     })
     expect(screen.queryByText('インシデント統合タイムライン')).not.toBeInTheDocument()
     expect(screen.queryByText('アラート')).not.toBeInTheDocument()
+    const highlight = screen.getByText('__LM_HOST_001__')
+    expect(highlight.style.backgroundColor).toBe('var(--color-primary-fill)')
+    expect(highlight.style.color).toBe('var(--color-on-primary)')
   })
 
   it('モーダルを閉じるとプレビューだけ閉じ、タイムラインは引き続きインライン表示されない', async () => {

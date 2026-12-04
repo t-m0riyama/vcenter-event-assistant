@@ -76,7 +76,7 @@
 
 .state-badge.firing {
   background: var(--color-error-surface);
-  color: var(--color-error);
+  color: var(--color-error-text);
 }
 
 .state-badge.resolved {
@@ -85,7 +85,7 @@
 }
 
 .state-badge.stale {
-  background: color-mix(in srgb, var(--color-warning) 18%, transparent);
+  background: var(--color-warning-surface);
   color: var(--color-warning-text);
 }
 
@@ -95,7 +95,7 @@
 }
 
 .error-tag {
-  color: var(--color-error);
+  color: var(--color-error-text);
   text-decoration: underline dotted;
   cursor: help;
   font-size: var(--font-size-caption2);
@@ -143,11 +143,11 @@
 
 .level-badge--critical {
   background: var(--color-error-surface);
-  color: var(--color-error);
+  color: var(--color-error-text);
 }
 
 .level-badge--error {
-  background: color-mix(in srgb, var(--color-warning) 18%, transparent);
+  background: var(--color-warning-surface);
   color: var(--color-warning-text);
 }
 

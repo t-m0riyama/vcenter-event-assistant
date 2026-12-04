@@ -43,6 +43,35 @@ const buckets = [
 ]
 
 describe('TimelineOverviewChart', () => {
+  it('棒・折れ線・メトリクス超過帯はそれぞれタイムライン専用の色で描く', async () => {
+    const { container } = render(
+      <ThemeProvider>
+        <TimelineOverviewChart
+          buckets={buckets.map((bucket) => ({ ...bucket, event_total: 3, event_notable: 1, alert: 1, log_error: 2 }))}
+          bucketSeconds={1200}
+          toUtc="2026-03-22T00:40:00.000Z"
+          anchorUtc={null}
+          timeZone="UTC"
+          onSelectRange={vi.fn()}
+        />
+      </ThemeProvider>,
+    )
+
+    await waitFor(() => {
+      for (const [series, label] of [
+        ['other', 'その他のイベント'],
+        ['notable', '要注意イベント'],
+        ['alert', 'アラート'],
+      ]) {
+        const fill = `[fill="var(--color-timeline-${series})"]`
+        expect(container.querySelector(`.recharts-bar-rectangle ${fill}`)).toBeInTheDocument()
+        expect(screen.getByText(label).closest('li')?.querySelector(`.recharts-legend-icon${fill}`)).toBeInTheDocument()
+      }
+      expect(container.querySelector('.recharts-line-curve[stroke="var(--color-timeline-log)"]')).toBeInTheDocument()
+      expect(container.querySelector('.timeline-overview__band .recharts-bar-rectangle [fill="var(--color-timeline-metric)"]')).toBeInTheDocument()
+    })
+  })
+
   it('帯の位置合わせに、左の軸の幅と、右の軸があるときだけその幅を足した右の余白を渡す', () => {
     const props = {
       bucketSeconds: 1200,

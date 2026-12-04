@@ -100,7 +100,7 @@
 
 /* 注意を引くバッジ。色は通知履歴のレベル表示と同じ（クリティカル・要対処は赤、エラーは黄） */
 .settings-row__badge--danger {
-  color: var(--color-error);
+  color: var(--color-error-text);
   border-color: var(--color-error-border);
   background: var(--color-error-surface);
 }
@@ -108,7 +108,7 @@
 .settings-row__badge--caution {
   color: var(--color-warning-text);
   border-color: color-mix(in srgb, var(--color-warning) 45%, transparent);
-  background: color-mix(in srgb, var(--color-warning) 18%, transparent);
+  background: var(--color-warning-surface);
 }
 
 .settings-row__preview {

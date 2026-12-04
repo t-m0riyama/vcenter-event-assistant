@@ -102,7 +102,7 @@
 .plugin-configuration-error {
   margin: var(--spacing-3) 0 0;
   padding: var(--spacing-3);
-  color: var(--color-error);
+  color: var(--color-error-text);
   background: var(--color-error-surface);
   border: 1px solid var(--color-error-border);
   border-radius: var(--radius-control);
@@ -137,7 +137,7 @@
 
 .plugin-error-cell {
   max-width: 260px;
-  color: var(--color-error);
+  color: var(--color-error-text);
   overflow-wrap: anywhere;
 }
 
@@ -155,7 +155,7 @@
   margin: var(--spacing-2) 0;
   padding: var(--spacing-2) var(--spacing-3);
   border-radius: var(--radius-medium);
-  background: color-mix(in srgb, var(--color-warning) 18%, transparent);
+  background: var(--color-warning-surface);
   color: var(--color-warning-text);
 }
 

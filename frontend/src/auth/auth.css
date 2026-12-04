@@ -194,7 +194,7 @@
 }
 
 .user-menu__error {
-  color: var(--color-error);
+  color: var(--color-error-text);
   font-size: var(--font-size-caption2);
   max-width: 24em;
 }
@@ -221,7 +221,7 @@
 
 .field-error {
   margin: 0;
-  color: var(--color-error);
+  color: var(--color-error-text);
   font-size: var(--font-size-footnote);
 }
 

@@ -268,7 +268,7 @@
 }
 
 .chat-panel__attachment-chip--error .chat-panel__attachment-meta {
-  color: var(--color-error);
+  color: var(--color-error-text);
   white-space: normal;
 }
 

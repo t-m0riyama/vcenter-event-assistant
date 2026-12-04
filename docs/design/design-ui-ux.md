@@ -17,10 +17,13 @@ UI/UX方針をまとめたドキュメント。
 
 ### 1.3 カラーパレット
 
-- **プライマリ** — `--color-primary: #007AFF`（Apple Blue）、濃い青 `--color-primary-dark`、薄い背景 `--color-primary-50`、フォーカスリング `--color-primary-focus-ring`。
-- **セマンティック** — 成功 `#34C759`、警告 `#FFCC00`、エラー `#FF3B30`。
-- **グレースケール** — `--color-gray-50` ～ `--color-gray-900`。テキストは `--color-text-primary`（gray-900）/ `--color-text-secondary`（gray-500）。
-- **背景・枠** — `--color-background`（白）、`--color-background-elevated`、`--color-background-secondary`、`--color-border`（gray-200）。
+- **プライマリ** — `--color-primary`、`--color-primary-dark`、淡い面の `--color-primary-50`、フォーカスリングの `--color-primary-focus-ring`。主ボタンの塗りと枠は `--color-primary-fill`、ホバーの塗りと枠は `--color-primary-fill-hover`、文字は `--color-on-primary`。情報バッジなどの強調文字には `--color-accent-text` を使う。
+- **セマンティック** — 文字と面は、エラー `--color-error-text` / `--color-error-surface`、警告 `--color-warning-text` / `--color-warning-surface`、成功 `--color-success-text` / `--color-success-surface`、無効状態 `--color-disabled-text` / `--color-disabled-surface`。重大のバッジや件数付きマーカーの塗りと文字は `--color-critical` / `--color-on-critical`。重大の帯や縁と警告のアラーム帯には `--color-critical-figure` と `--color-warning-figure` を使う。
+- **グレースケール** — `--color-gray-50` ～ `--color-gray-900`。本文は `--color-text-primary`、補助の文字は `--color-text-secondary`。
+- **背景・枠** — `--color-background`、`--color-background-elevated`、`--color-background-secondary`。一般の区切りには `--color-border`、入力欄とグレーのボタンの輪郭には `--color-control-border` を使う。
+- **タイムラインの件数の推移** — その他のイベント `--color-timeline-other`、要注意イベント `--color-timeline-notable`、アラート `--color-timeline-alert`、エラーログ `--color-timeline-log`、メトリクス超過 `--color-timeline-metric`。
+- **コントラストの下限** — 明暗の両テーマで、文字と地は 4.5:1、図形や操作部品の輪郭と地は 3:1。`colorContrast.test.ts` で上記の代表的なトークンの組を検証する。
+- メトリクス超過帯は濃淡で区間数を示すため、半透明時は 3:1 の例外とし、最も濃い不透明時の色を検証する。
 
 ### 1.4 タイポグラフィ
 

@@ -144,11 +144,11 @@
 
 .digest-status-badge--ok_llm_failed {
   color: var(--color-warning-text);
-  background: color-mix(in srgb, var(--color-warning) 18%, transparent);
+  background: var(--color-warning-surface);
 }
 
 .digest-status-badge--error {
-  color: var(--color-error);
+  color: var(--color-error-text);
   background: var(--color-error-surface);
 }
 
