@@ -1,0 +1,222 @@
+import { describe, expect, it } from 'vitest'
+
+import { timelineConfigChangeSchema, timelineDetectedPatternSchema, type TimelineViewItem } from '../../api/schemas'
+import { timelineNewLogPatternSchema } from '../../api/schemas/logPatterns'
+import { NEW_LOG_PATTERN_EXAMPLE } from '../../test/timelineViewFixtures'
+import { clueRows, type TimelineClue } from './clueRows'
+
+const START = '2026-03-22T00:30:00Z'
+const END = '2026-03-22T01:30:00Z'
+const VC = 'vc-a'
+const TARGET = { vcenter_id: VC, entity_moid: 'host-1', entity_name: 'esx01' }
+const BAND = { low: 0, median: 1, high: 2, weeks: 3 }
+const CHANGE = timelineConfigChangeSchema.parse({
+  ...TARGET, kind: 'host_config', label: 'ホストの設定の変更', first_utc: START, last_utc: END, event_ids: [4, 5],
+})
+
+function row(id: string, overrides: Partial<TimelineViewItem> = {}): TimelineViewItem {
+  return {
+    id, kind: 'event', timestamp_utc: '2026-03-22T00:25:00', end_utc: '2026-03-22T00:31:00Z',
+    level: 'warning', title: 'イベント', vcenter_id: VC, entity_name: 'esx01', count: 2,
+    ref: { entity_moid: 'host-1', event_type: 'HostEvent' }, ...overrides,
+  }
+}
+
+function match(
+  clue: TimelineClue,
+  items: TimelineViewItem[],
+  limits: Partial<Parameters<typeof clueRows>[1]> = {},
+  options?: Parameters<typeof clueRows>[2],
+) {
+  return clueRows(clue, {
+    items, from_utc: '2026-03-22T00:00:00Z', to_utc: '2026-03-22T03:00:00Z',
+    truncated: false, config_change_items_truncated: false, ...limits,
+  }, options)
+}
+
+const later = { timestamp_utc: '2026-03-22T01:45:00Z', end_utc: null }
+const otherTarget = { entity_name: 'esx01', ref: { entity_moid: 'host-2', event_type: 'HostEvent' } }
+const otherCenter = { vcenter_id: 'vc-b' }
+
+describe('clueRows', () => {
+  it('最初の兆候は ID を優先し、無ければ同じ種類・対象で発生時刻を含むまとめた行を返す', () => {
+    const signal = row('event:2', { timestamp_utc: START, end_utc: null })
+    const merged = row('event:1')
+    const atStart = row('event:3', { timestamp_utc: START, end_utc: null })
+    const atEnd = row('event:4', { end_utc: START })
+    const candidates = [
+      row('alert:1', { kind: 'alert' }), row('event:7', otherCenter),
+      row('event:8', otherTarget), row('event:9', later), row('event:10', { end_utc: null }),
+      merged, atStart, atEnd,
+    ]
+    const clue = { kind: 'signal', data: signal } as const
+    expect(match(clue, [...candidates, signal]).primary).toEqual([signal])
+    expect(match(clue, candidates, { truncated: true })).toEqual({
+      primary: [merged, atStart, atEnd], related: [], missingAtLimit: false,
+    })
+    expect(match({ kind: 'signal', data: { ...signal, ref: { event_type: 'HostEvent' } } }, [merged]).primary).toEqual([merged])
+  })
+
+  it.each([
+    ['event', 'HostEvent', 'HostEvent', { event_type: 'HostEvent' }, { event_type: 'OtherEvent' }],
+    ['log', 'esx01 vmkernel', 'esx01 hostd', {}, {}],
+    ['metric', '超過', '超過', { metric_key: 'cpu' }, { metric_key: 'mem' }],
+    ['alert', '発火', '発火', { alert_rule_id: 1 }, { alert_rule_id: 2 }],
+  ] as const)('最初の兆候 %s は同じ対象・時刻でも内部の種別が違う行には当たらない', (kind, title, otherTitle, ref, otherRef) => {
+    const signal = row(`${kind}:2`, { kind, title, ref, timestamp_utc: START })
+    const exactType = row(`${kind}:1`, { kind, title, ref })
+    const wrongType = row(`${kind}:3`, { kind, title: otherTitle, ref: otherRef })
+    const clue = { kind: 'signal', data: signal } as const
+    expect(match(clue, [wrongType, exactType]).primary).toEqual([exactType])
+    expect(match(clue, [wrongType], { truncated: true }).missingAtLimit).toBe(true)
+  })
+
+  it.each(['event', 'log'] as const)('最初の兆候 %s はまとめるときのレベルも一致させる', (kind) => {
+    const signal = row(`${kind}:2`, { kind, timestamp_utc: START })
+    const differentLevel = row(`${kind}:1`, { kind, level: 'error' })
+    expect(match({ kind: 'signal', data: signal }, [differentLevel]).primary).toEqual([])
+  })
+
+  it('障害パターンでは ID の行を主、対象と期間で合うイベントだけを従として重複なく返す', () => {
+    const pattern = timelineDetectedPatternSchema.parse({
+      ...TARGET, pattern_id: 'pdl', title: 'PDL', description: 'PDL', level: 'critical',
+      first_utc: START, last_utc: END, event_count: 3, event_ids: [2, 3, 4],
+    })
+    const primary = row('event:2', otherTarget)
+    const primaryInScope = row('event:4')
+    const merged = row('event:1')
+    const atEnd = row('event:6', { timestamp_utc: END, end_utc: null, count: 1 })
+    const clue = { kind: 'pattern', data: pattern } as const
+    expect(match(clue, [
+      row('event:5', otherCenter), row('event:3', { kind: 'metric' }),
+      row('event:8', otherTarget), row('event:9', later), row('metric:10', { kind: 'metric' }), primary, primaryInScope, merged, atEnd,
+    ])).toEqual({ primary: [primary, primaryInScope, merged], related: [atEnd], missingAtLimit: false })
+    expect(match(clue, [merged], { truncated: true })).toEqual({
+      primary: [], related: [merged], missingAtLimit: true,
+    })
+    const otherType = row('event:7', { ref: { entity_moid: 'host-1', event_type: 'OtherType' } })
+    expect(match(clue, [merged, atEnd, otherType], { truncated: true }, { patternEventTypes: new Set(['HostEvent']) })).toEqual({
+      primary: [merged], related: [atEnd, otherType], missingAtLimit: false,
+    })
+    expect(match({ ...clue, data: { ...pattern, event_ids: [4], event_count: 1 } },
+      [primaryInScope, merged], {}, { patternEventTypes: new Set(['HostEvent']) })).toEqual({
+      primary: [primaryInScope], related: [merged], missingAtLimit: false,
+    })
+  })
+
+  it('構成変更は ID または同じ変更の種類・対象・時間帯でまとめたイベントを返す', () => {
+    const merged = row('event:1', { config_change_kind: CHANGE.kind })
+    const exact = row('event:4', otherTarget)
+    const clue = { kind: 'change', data: CHANGE } as const
+    expect(match(clue, [
+      merged, exact,
+      row('event:7', { ...otherCenter, config_change_kind: CHANGE.kind }),
+      row('event:8', { ...otherTarget, config_change_kind: CHANGE.kind }),
+      row('event:9', { ...later, config_change_kind: CHANGE.kind }),
+      row('event:10', { config_change_kind: 'storage' }),
+      row('metric:11', { kind: 'metric', config_change_kind: CHANGE.kind }),
+    ], { config_change_items_truncated: true })).toEqual({
+      primary: [merged, exact], related: [], missingAtLimit: false,
+    })
+    expect(match(clue, [], { config_change_items_truncated: true }).missingAtLimit).toBe(true)
+  })
+
+  it('影響の大きい対象は種別と時刻を問わず vCenter と moid、moid が無ければ対象名で当てる', () => {
+    const data = { ...TARGET, item_count: 3, first_seen_utc: START }
+    const event = row('event:1', { entity_name: '旧名' })
+    const log = row('log:1', { ...later, kind: 'log', ref: {} })
+    const metric = row('metric:1', { ...later, kind: 'metric' })
+    const items = [event, log, metric, row('event:8', otherTarget), row('event:7', otherCenter)]
+    expect(match({ kind: 'target', data }, items).primary).toEqual([event, metric])
+    expect(match({ kind: 'target', data: { ...data, entity_moid: null } }, items).primary).toEqual([log])
+    expect(match({ kind: 'target', data }, [items[4]], { truncated: true }).missingAtLimit).toBe(true)
+  })
+
+  it('影響の大きい対象は名前が一意なときにだけ moid の無い行を合算する', () => {
+    const data = { ...TARGET, item_count: 4, first_seen_utc: START }
+    const oldName = row('event:1', { entity_name: 'ESX-OLD' })
+    const byName = row('log:1', { kind: 'log', entity_name: 'esx-old', ref: {} })
+    const byCardName = row('log:2', { kind: 'log', entity_name: 'ESX01', ref: {} })
+    const otherVC = row('log:3', { ...otherCenter, kind: 'log', entity_name: 'ESX01', ref: {} })
+    const ambiguous = row('event:2', { entity_name: 'Esx-Old', ref: { entity_moid: 'host-2' } })
+    const clue = { kind: 'target', data } as const
+    expect(match(clue, [oldName, byName, byCardName, otherVC]).primary).toEqual([oldName, byName, byCardName])
+    expect(match(clue, [oldName, byName, ambiguous]).primary).toEqual([oldName])
+    expect(match({ kind: 'target', data: { ...data, entity_moid: null, entity_name: 'ESX-OLD' } },
+      [oldName, byName, ambiguous]).primary).toEqual([byName])
+    expect(match(clue, [oldName, byName], { highlights: {
+      top_entities: [{ ...data, entity_moid: null, entity_name: 'esx-old' }],
+    } }).primary).toEqual([oldName])
+  })
+
+  it('アラームの初出種別は vCenter・対象・窓を絞り、最初の兆候と構成変更の ID にも同じ制約を使う', () => {
+    const alarm = { ...TARGET, from_utc: START, to_utc: END }
+    const valid = row('event:1')
+    const legacy = row('event:2', { entity_name: 'ESX01', ref: { event_type: 'HostEvent' } })
+    const wrongName = row('event:3', { entity_name: 'esx02', ref: { event_type: 'HostEvent' } })
+    const wrongMoid = row('event:4', otherTarget)
+    const wrongVC = row('event:5', otherCenter)
+    const outside = row('event:6', { timestamp_utc: END, end_utc: null })
+    const items = [valid, legacy, wrongName, wrongMoid, wrongVC, outside]
+    const firstSeen = { event_type: 'HostEvent', count: 3, first_seen_utc: START, max_score: 50 }
+    expect(match({ kind: 'newEvent', data: firstSeen }, items, {}, { alarm }).primary).toEqual([valid, legacy])
+    expect(match({ kind: 'newEvent', data: firstSeen }, items, {}, { alarm: { ...alarm, entity_moid: '' } }).primary)
+      .toEqual([valid, legacy, wrongMoid])
+    const signal = { ...wrongMoid, timestamp_utc: START }
+    expect(match({ kind: 'signal', data: signal }, items, {}, { alarm }).primary).toEqual([])
+    expect(match({ kind: 'change', data: { ...CHANGE, event_ids: [1, 4, 5, 6] } }, items, {}, { alarm }).primary).toEqual([valid])
+  })
+  it('初出イベント種別は vCenter と時刻を問わず同じイベント種別の行を返す', () => {
+    const event = row('event:1')
+    const elsewhere = row('event:2', { ...later, ...otherCenter })
+    const clue = { kind: 'newEvent', data: { event_type: 'HostEvent', count: 3, first_seen_utc: START, max_score: 50 } } as const
+    expect(match(clue, [
+      event, elsewhere, row('alert:1', { kind: 'alert' }), row('event:3', { ref: { event_type: 'OtherEvent' } }),
+    ]).primary).toEqual([event, elsewhere])
+    expect(match(clue, [], { truncated: true }).missingAtLimit).toBe(true)
+  })
+
+  it('平常より多いイベント種別は vCenter とイベント種別が同じ 1 時間の行を返す', () => {
+    const data = { vcenter_id: VC, event_type: 'HostEvent', hour_start_utc: START, count: 3, band: BAND }
+    const overlap = row('event:1')
+    const outside = row('event:2', { timestamp_utc: END, end_utc: null })
+    const items = [overlap, outside, row('event:3', otherCenter), row('log:1', { kind: 'log' }),
+      row('event:5', { ref: { event_type: 'OtherEvent' } })]
+    expect(match({ kind: 'unusualEvent', data }, items).primary).toEqual([overlap])
+    expect(match({ kind: 'unusualEvent', data: { ...data, hour_start_utc: null } }, items).primary).toEqual([overlap, outside])
+  })
+
+  it('平常から外れた指標は vCenter・moid・メトリクスのキーが同じ行を返す', () => {
+    const data = { ...TARGET, metric_key: 'cpu', hour_start_utc: START, value: 10, direction: 'high' as const, band: BAND }
+    const metric = row('metric:1', { ...later, kind: 'metric', ref: { entity_moid: 'host-1', metric_key: 'cpu' } })
+    expect(match({ kind: 'unusualMetric', data }, [
+      metric, { ...metric, id: 'metric:2', ...otherCenter }, { ...metric, id: 'metric:3', ref: { ...metric.ref, metric_key: 'memory' } },
+      { ...metric, id: 'metric:4', ref: { ...metric.ref, entity_moid: 'host-2' } }, { ...metric, id: 'event:1', kind: 'event' },
+    ]).primary).toEqual([metric])
+  })
+
+  it('エラーログが多いホストは vCenter とホスト名が同じ 1 時間のログ行を返す', () => {
+    const data = { vcenter_id: VC, host: 'esx01', hour_start_utc: START, error_count: 3, band: BAND }
+    const overlap = row('log:1', { kind: 'log' })
+    const outside = row('log:2', { ...later, kind: 'log' })
+    const items = [overlap, outside, row('log:3', { ...otherCenter, kind: 'log' }),
+      row('log:4', { entity_name: 'esx02', kind: 'log' }), row('event:1')]
+    expect(match({ kind: 'unusualLog', data }, items).primary).toEqual([overlap])
+    expect(match({ kind: 'unusualLog', data: { ...data, hour_start_utc: null } }, items).primary).toEqual([overlap, outside])
+  })
+
+  it('一覧の上限で行が落ちた兆候と、期間外や上限に達していないときの不一致を区別する', () => {
+    const clue = { kind: 'signal', data: row('event:2', { timestamp_utc: START }) } as const
+    expect(match(clue, [], { truncated: true }).missingAtLimit).toBe(true)
+    expect(match(clue, []).missingAtLimit).toBe(false)
+    expect(match({ ...clue, data: { ...clue.data, timestamp_utc: '2026-03-21T23:00:00Z' } }, [], { truncated: true })
+      .missingAtLimit).toBe(false)
+  })
+
+  it('初めて警告以上で出たログの型は一覧のログ行に当てない', () => {
+    const data = timelineNewLogPatternSchema.parse(NEW_LOG_PATTERN_EXAMPLE)
+    expect(match({ kind: 'newLog', data }, [row('log:1', { kind: 'log' })], { truncated: true })).toEqual({
+      primary: [], related: [], missingAtLimit: false,
+    })
+  })
+})

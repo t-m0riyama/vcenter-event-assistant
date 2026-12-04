@@ -6,12 +6,13 @@ import { timelineConfigChangeSchema } from '../../api/schemas/incidentTimelineVi
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { ALARM_CLUES, ALARM_VCENTER } from '../../test/alarmCluesFixtures'
 import { AlarmClueCards } from './AlarmClueCards'
+import { clueRows } from './clueRows'
 
 describe('AlarmClueCards', () => {
   const props: ComponentProps<typeof AlarmClueCards> = {
     clues: ALARM_CLUES,
     tab: 'detection',
-    listedIds: new Set<string>(),
+    clueActions: { find: () => undefined, highlight: vi.fn() },
     timeZone: 'Asia/Tokyo',
     loadedPeriod: { from: '2026-03-21T23:00:00Z', to: '2026-03-22T01:00:00Z' },
     clueConditions: {
@@ -20,7 +21,6 @@ describe('AlarmClueCards', () => {
       metric_threshold_cpu_pct: 90,
       metric_threshold_memory_pct: 70.5,
     },
-    onRevealItem: vi.fn(),
     onSetAnchor: vi.fn(),
   }
 
@@ -48,17 +48,29 @@ describe('AlarmClueCards', () => {
     expect(screen.getByRole('heading', { name: /発生 .+ の 1 時間前〜現在（取得時の 09:21）まで/ })).toBeVisible()
   })
 
-  it('最初の兆候は本体に同じ ID がある場合だけリストに移動できる', () => {
+  it('最初の兆候に一覧の行が当たれば起点ボタンの代わりに行へ移動できる', () => {
     const onSetAnchor = vi.fn()
-    const onRevealItem = vi.fn()
-    const { rerender } = render(<AlarmClueCards {...props} onSetAnchor={onSetAnchor} onRevealItem={onRevealItem} />)
-    expect(screen.queryByRole('button', { name: '一覧で見る' })).toBeNull()
+    const highlight = vi.fn()
+    const { rerender } = render(<AlarmClueCards {...props} onSetAnchor={onSetAnchor} />)
+    expect(screen.queryByRole('button', { name: /^一覧の行へ移動/ })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'ここを起点にする' }))
     expect(onSetAnchor).toHaveBeenCalledWith('2026-03-21T23:45:00Z')
-    rerender(<AlarmClueCards {...props} onSetAnchor={onSetAnchor} onRevealItem={onRevealItem} listedIds={new Set(['event:91'])} />)
+    const first = { ...ALARM_CLUES.first_signal!, entity_name: 'alarm-vm', vcenter_id: ALARM_VCENTER, ref: { event_type: 'VmGuestShutdownEvent' } }
+    const merged = { ...first, id: 'event:90', timestamp_utc: '2026-03-21T23:44:00Z', end_utc: first.timestamp_utc }
+    const match = clueRows({ kind: 'signal', data: first }, {
+      items: [merged], from_utc: props.loadedPeriod.from, to_utc: props.loadedPeriod.to,
+      truncated: false, config_change_items_truncated: false,
+    })
+    const link = { ...match, key: 'signal', kind: 'signal' as const, tab: 'detection' as const, name: '最初の兆候', description: first.title, rowDetail: first.title }
+    rerender(<AlarmClueCards {...props}
+      clues={{ ...ALARM_CLUES, first_signal: first }}
+      onSetAnchor={onSetAnchor}
+      clueActions={{ find: (clue) => clue === first ? link : undefined, highlight }}
+    />)
     expect(screen.queryByRole('button', { name: 'ここを起点にする' })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '一覧で見る' }))
-    expect(onRevealItem).toHaveBeenCalledWith('event:91')
+    fireEvent.click(screen.getByRole('button', { name: /^一覧の行へ移動/ }))
+    expect(highlight).toHaveBeenCalledWith(link, false)
+    expect(link.primary).toEqual([merged])
   })
 
   it.each([

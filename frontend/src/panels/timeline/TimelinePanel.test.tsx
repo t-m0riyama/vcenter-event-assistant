@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { TimelineDetectedPattern, TimelineViewItem } from '../../api/schemas'
 import { AUTH_DISABLED_ME, AuthContext } from '../../auth/authContext'
-import { ALARM_CLUES, ALARM_ID, OTHER_ALARM_ID, alarmInterval } from '../../test/alarmCluesFixtures'
+import { ALARM_CLUES, ALARM_ID, ALARM_VCENTER, OTHER_ALARM_ID, alarmInterval } from '../../test/alarmCluesFixtures'
 import { INCIDENT_ID, INCIDENT_LIST, INCIDENT_TITLE } from '../../test/incidentFixtures'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { TimeZoneProvider } from '../../datetime/TimeZoneProvider'
@@ -441,7 +441,9 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     ])
     const rows = screen.getByRole('list', { name: '出来事の一覧' })
     const overview = screen.getByRole('region', { name: '件数の推移' })
-    const before = [rows.innerHTML, overview.innerHTML]
+    const summaries = () => [...rows.querySelectorAll('.timeline-row__summary')].map((row) => row.outerHTML)
+    const before = [summaries(), overview.innerHTML]
+    expect(within(rows).getByRole('button', { name: '手掛かり: 最初の兆候' })).toBeInTheDocument()
     expect(highlights.getByText(/影響の大きい対象 vm-a/)).toBeVisible()
     fireEvent.change(picker, { target: { value: ALARM_ID } })
     const cards = await screen.findByRole('region', { name: 'アラームの手掛かり' })
@@ -452,7 +454,8 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(highlights.getByText(/VM CPU usage.*初出イベント 1 種類.*構成変更は未判定/)).toBeVisible()
     expect(highlights.queryByText(/影響の大きい対象 vm-a/)).not.toBeInTheDocument()
     expect(screen.queryByRole('region', { name: '期間全体の手掛かり' })).toBeNull()
-    expect([rows.innerHTML, overview.innerHTML]).toEqual(before)
+    expect([summaries(), overview.innerHTML]).toEqual(before)
+    expect(within(rows).queryByRole('button', { name: '手掛かり: 最初の兆候' })).not.toBeInTheDocument()
     expect(harness.calls).toHaveLength(1)
     expect(JSON.parse(String(clues.mock.calls[0][1]?.body))).toMatchObject({ alarm_interval_id: ALARM_ID })
     const href = within(cards).getByRole('link', { name: 'この期間と対象でタイムラインを開く' }).getAttribute('href')!
@@ -1187,11 +1190,249 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(filteredRows()).toHaveLength(1)
 
     const clues = within(screen.getByRole('region', { name: '自動で見つけた手掛かり' }))
-    fireEvent.click(clues.getByRole('button', { name: /VmPoweredOffEvent/ }))
+    fireEvent.click(clues.getByRole('button', { name: /^一覧の行へ移動.*VmPoweredOffEvent/ }))
     expect(itemFilterButton('すべて（4）')).toHaveAttribute('aria-pressed', 'true')
     const signal = await rowButton(/VmPoweredOffEvent/)
     expect(signal).toHaveAttribute('aria-expanded', 'true')
     expect(signal).toHaveFocus()
+    expect(signal.closest('li')).toHaveClass('timeline-row--highlighted')
+  })
+
+  it('手掛かりから複数行を強調し、別タブに移っていても元のカードに戻る', async () => {
+    setup()
+    renderTimeline()
+    const response = populated()
+    await answer(0, populated({ highlights: { ...response.highlights, config_changes: [CONFIG_CHANGE] } }))
+    fireEvent.change(screen.getByRole('combobox', { name: '並び順' }), { target: { value: 'asc' } })
+    fireEvent.click(itemFilterButton('重大・エラー・警告（2）'))
+    const changes = screen.getByRole('region', { name: '構成変更' })
+    fireEvent.click(within(changes).getByRole('button', { name: /^一覧の該当行を強調（2 行）/ }))
+    expect(itemFilterButton('すべて（3）')).toHaveAttribute('aria-pressed', 'true')
+    expect(await rowButton(/VmPoweredOffEvent/)).toHaveFocus()
+    expect(highlights().map((row) => row.dataset.itemId).sort()).toEqual(['event:1', 'event:3'])
+    expect(screen.getByRole('status', { name: '手掛かりの強調' })).toHaveTextContent('構成変更 の 2 行を強調しています')
+    for (const row of highlights()) {
+      expect(within(row).getByRole('button', { name: /VmPoweredOffEvent|UserLoginSessionEvent/ })).toHaveAttribute('aria-expanded', 'false')
+    }
+
+    openClueComparison()
+    expect(screen.queryByRole('region', { name: '構成変更' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '手掛かりに戻る', exact: true }))
+    expect(screen.getByRole('tab', { name: /^検知と変更/ })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByText('VM の構成変更', { selector: 'strong' }).closest('li')).toHaveFocus()
+  })
+
+  it('元のカードが同じ条件での読み直しで消えたら手掛かりの見出しに戻る', async () => {
+    setup()
+    renderTimeline()
+    const response = populated()
+    await answer(0, response)
+    const signal = screen.getByRole('heading', { name: '最初の兆候' }).parentElement!
+    fireEvent.click(within(signal).getByRole('button', { name: /^一覧の行へ移動/ }))
+    fireEvent.click(screen.getByRole('button', { name: '更新' }))
+    await answer(1, populated({ highlights: { ...response.highlights, first_signal: null } }))
+    expect(highlights()).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: '手掛かりに戻る', exact: true }))
+    expect(screen.getByRole('heading', { name: '自動で見つけた手掛かり' })).toHaveFocus()
+  })
+
+  it('2 列で手掛かりに戻るとカードの列をスクロールし、ページ側は列の上端に合わせる', async () => {
+    const originalWidth = window.innerWidth
+    try {
+      setViewportWidth(1280)
+      setup()
+      renderTimeline()
+      const response = populated()
+      await answer(0, populated({ highlights: { ...response.highlights, config_changes: [CONFIG_CHANGE] } }))
+      const left = screen.getByRole('region', { name: '手掛かりと影響' })
+      const card = screen.getByText('VM の構成変更', { selector: 'strong' }).closest('li')!
+      Object.defineProperties(left, {
+        clientHeight: { value: 600 },
+        scrollHeight: { value: 1800 },
+      })
+      left.scrollTop = 200
+      vi.spyOn(left, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 420, 600))
+      vi.spyOn(card, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 750 - left.scrollTop, 420, 144))
+      const scrollColumn = vi.spyOn(left, 'scrollIntoView')
+      const scrollCard = vi.spyOn(card, 'scrollIntoView')
+
+      fireEvent.click(within(card).getByRole('button', { name: /^一覧の該当行を強調/ }))
+      expect(left.scrollTop).toBe(200)
+      fireEvent.click(screen.getByRole('button', { name: '手掛かりに戻る', exact: true }))
+      expect(card).toHaveFocus()
+      expect(left.scrollTop).toBe(642)
+      expect(card).toHaveClass('timeline-clue--returned')
+      expect(timelineStyles().some((rule) => rule instanceof CSSStyleRule
+        && rule.selectorText.includes('.timeline-clue--returned')
+        && rule.style.getPropertyValue('outline').includes('--color-accent-text'))).toBe(true)
+      await act(async () => vi.advanceTimersByTimeAsync(2500))
+      expect(card).not.toHaveClass('timeline-clue--returned')
+      expect(scrollColumn).toHaveBeenCalledWith({ block: 'start' })
+      expect(scrollCard).not.toHaveBeenCalled()
+    } finally {
+      setViewportWidth(originalWidth)
+    }
+  })
+
+  it('アラームに切り替えて元のカードが消えたら、同じ行を指すアラームのカードと取り違えない', async () => {
+    const { clues } = setupAlarmClues()
+    const response = populated()
+    const firstSignal = {
+      ...response.items[0], vcenter_id: ALARM_VCENTER, ref: { entity_moid: ALARM_CLUES.entity_moid, event_type: 'VmPoweredOffEvent' },
+    }
+    clues.mockImplementation(() => jsonResponse({ ...ALARM_CLUES, first_signal: firstSignal }))
+    renderTimeline()
+    await answer(0, populated({ items: [firstSignal, ...response.items.slice(1)] }))
+    const signal = screen.getByRole('heading', { name: '最初の兆候' }).parentElement!
+    fireEvent.click(within(signal).getByRole('button', { name: /^一覧の行へ移動/ }))
+    fireEvent.change(await screen.findByRole('combobox', { name: '手掛かりを探すアラーム' }), { target: { value: ALARM_ID } })
+    const alarm = await screen.findByRole('region', { name: 'アラームの手掛かり' })
+    expect(within(alarm).getByRole('button', { name: /^一覧の行へ移動/ })).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '手掛かりに戻る', exact: true }))
+    expect(screen.getByRole('heading', { name: '自動で見つけた手掛かり' })).toHaveFocus()
+  })
+
+  it('アラームの初出イベント種別を強調しても別の vCenter・対象・窓の行は選ばない', async () => {
+    setupAlarmClues()
+    const original = populated().items[0]
+    const alarmEvent = {
+      ...original, vcenter_id: ALARM_VCENTER, entity_name: ALARM_CLUES.entity_name,
+      ref: { event_type: ALARM_CLUES.new_event_types[0].event_type, entity_moid: ALARM_CLUES.entity_moid },
+    }
+    renderTimeline()
+    await answer(0, populated({
+      items: [
+        alarmEvent,
+        { ...alarmEvent, id: 'event:2', vcenter_id: VC },
+        { ...alarmEvent, id: 'event:3', ref: { ...alarmEvent.ref, entity_moid: 'vm-other' } },
+        { ...alarmEvent, id: 'event:4', timestamp_utc: ALARM_CLUES.to_utc, end_utc: null },
+      ],
+    }))
+    fireEvent.change(await screen.findByRole('combobox', { name: '手掛かりを探すアラーム' }), { target: { value: ALARM_ID } })
+    await screen.findByRole('region', { name: 'アラームの手掛かり' })
+    openClueComparison()
+    const cards = within(screen.getByRole('region', { name: 'アラームの手掛かり' }))
+    fireEvent.click(cards.getByRole('button', { name: /^一覧の行へ移動/ }))
+    expect(highlights().map((row) => row.dataset.itemId)).toEqual(['event:1'])
+    expect(within(screen.getByRole('list', { name: '出来事の一覧' })).queryByRole('button', { name: '手掛かり: 初めて出たイベント種別' }))
+      .not.toBeInTheDocument()
+  })
+
+  it('行の手掛かりを押すと別のタブを開いてカードに移り、行は開かない', async () => {
+    setup()
+    renderTimeline()
+    const response = populated()
+    await answer(0, populated({ highlights: {
+      ...response.highlights,
+      baseline_status: 'ok',
+      unusual_event_types: [{
+        vcenter_id: VC, event_type: 'VmPoweredOffEvent', count: 9, band: { low: 2, median: 3, high: 4, weeks: 4 },
+      }],
+    } }))
+    const summary = await rowButton(/VmPoweredOffEvent/)
+    const clues = within(summary.closest('li')!).getByRole('group', { name: '関連する手掛かり' })
+    expect(clues).toHaveTextContent('手掛かり: 最初の兆候、平常より多いイベント種別')
+    expect(within(clues).getAllByRole('button')).toHaveLength(2)
+    const goToComparison = within(clues).getByRole('button', { name: '手掛かり: 平常より多いイベント種別' })
+    const linkStyle = timelineStyles().find((rule): rule is CSSStyleRule =>
+      rule instanceof CSSStyleRule && goToComparison.matches(rule.selectorText)
+      && rule.style.getPropertyValue('text-decoration') === 'underline')
+    expect(linkStyle?.style.getPropertyValue('min-inline-size')).toBe('var(--spacing-6)')
+    expect(linkStyle?.style.getPropertyValue('min-block-size')).toBe('var(--spacing-6)')
+    expect(summary).not.toContainElement(goToComparison)
+    fireEvent.click(goToComparison)
+    const comparison = screen.getByRole('region', { name: '平常より多いイベント種別' })
+    expect(within(comparison).getByText('VmPoweredOffEvent', { exact: true }).closest('li')).toHaveFocus()
+    expect(summary).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('同じ行に構成変更が並ぶと種類と時刻を見えるボタン名に添え、それぞれのカードに移る', async () => {
+    setup()
+    renderTimeline()
+    const response = populated()
+    const recent = { ...CONFIG_CHANGE, first_utc: '2026-03-22T00:09:00Z', event_ids: [1], user_names: ['operator-c'] }
+    const older = { ...CONFIG_CHANGE, event_ids: [1] }
+    await answer(0, populated({ highlights: { ...response.highlights, config_changes: [recent, older] } }))
+    const row = (await rowButton(/VmPoweredOffEvent/)).closest('li')!
+    for (const [time, user] of [['12:09:00', 'operator-c'], ['12:08:00', 'operator-a']]) {
+      const button = within(row).getByRole('button', { name: new RegExp(`手掛かり: 構成変更.*VM の構成変更.*${time}`) })
+      expect(button).toHaveTextContent(new RegExp(`VM の構成変更.*${time}`))
+      expect(button).not.toHaveAttribute('aria-description')
+      fireEvent.click(button)
+      expect(document.activeElement).toHaveTextContent(user)
+    }
+  })
+
+  it('障害パターンは検知に使った行だけを強調し、別の操作で同じ対象と時間帯の行を加える', async () => {
+    setup()
+    renderTimeline()
+    const response = populated()
+    const related = {
+      ...response.items[0], id: 'event:22', title: '同じ時間帯に起きた別のイベント',
+      ref: { ...response.items[0].ref, event_type: 'OtherEvent' },
+    }
+    await answer(0, populated({
+      items: [...response.items, related],
+      highlights: {
+        ...response.highlights,
+        detected_patterns: [{ ...DETECTED_PATTERN, title: 'PDL', entity_name: 'vm-a', entity_moid: 'vm-10', event_count: 1, event_ids: [1] }],
+      },
+    }))
+    const pattern = within(screen.getByRole('region', { name: '検知した障害パターン' }))
+    fireEvent.click(pattern.getByRole('button', { name: /^一覧の行へ移動/ }))
+    expect(highlights().map((row) => row.dataset.itemId)).toEqual(['event:1'])
+    fireEvent.click(pattern.getByRole('button', { name: /^ほかに同じ対象・同じ時間帯の行が 1 行/ }))
+    expect(highlights().map((row) => row.dataset.itemId).sort()).toEqual(['event:1', 'event:22'])
+    const relatedRow = (await rowButton(/同じ時間帯に起きた別のイベント/)).closest('li')!
+    expect(within(relatedRow).queryByRole('button', { name: '手掛かり: PDL' })).not.toBeInTheDocument()
+    expect(within((await rowButton(/VmPoweredOffEvent/)).closest('li')!).getByRole('button', { name: '手掛かり: PDL' })).toBeVisible()
+  })
+
+  it('主の ID がない障害パターンは定義からまとめた行を強調し、種別が違えば従の操作を出す', async () => {
+    setup()
+    const response = populated()
+    const eventType = 'vim.event.HostConnectionLostEvent'
+    const loadDefinitions = vi.fn(() => jsonResponse([{
+      id: DETECTED_PATTERN.pattern_id, title: DETECTED_PATTERN.title, description: DETECTED_PATTERN.description,
+      level: 'error', kind: 'repeat', within_minutes: 60, min_count: 3, steps: [{ event_types: [eventType] }],
+    }]))
+    harness.extra.set('/api/event-patterns', loadDefinitions)
+    const pattern = { ...DETECTED_PATTERN, entity_moid: 'vm-10' }
+    const otherEvent = { ...response.items[0], title: '同じ対象の別種別', count: 1 }
+    const result = populated({
+      items: [otherEvent],
+      total_items: 6,
+      truncated: true,
+      highlights: { ...response.highlights, detected_patterns: [pattern] },
+    })
+    renderTimeline()
+    await answer(0, result)
+    const cards = within(screen.getByRole('region', { name: '検知した障害パターン' }))
+    expect(loadDefinitions).not.toHaveBeenCalled()
+    expect(cards.getByText('該当する行は表示件数の上限により一覧に含まれていません。')).toBeVisible()
+    fireEvent.click(cards.getByRole('button', { name: /^同じ対象・同じ時間帯の行（1 行）を強調/ }))
+    expect(highlights().map((row) => row.dataset.itemId)).toEqual(['event:1'])
+    fireEvent.click(screen.getByRole('button', { name: '更新' }))
+    const merged = { ...otherEvent, id: 'event:2', count: 2, title: eventType, ref: { ...otherEvent.ref, event_type: eventType } }
+    await answer(1, { ...result, items: [otherEvent, merged] })
+    fireEvent.click(await cards.findByRole('button', { name: /^一覧の行へ移動/ }))
+    expect(loadDefinitions).toHaveBeenCalledTimes(1)
+    expect(highlights().map((row) => row.dataset.itemId)).toEqual(['event:2'])
+    expect(cards.queryByText(/表示件数の上限により一覧/)).not.toBeInTheDocument()
+  })
+
+  it('手掛かりから作った強調も調査条件の変更時に解除する', async () => {
+    setup()
+    renderTimeline()
+    await answer(0)
+    const signal = screen.getByRole('heading', { name: '最初の兆候' }).parentElement!
+    fireEvent.click(within(signal).getByRole('button', { name: /^一覧の行へ移動/ }))
+    expect(highlights()).toHaveLength(1)
+    fireEvent.click(screen.getByLabelText('ログ'))
+    expect(highlightNotice()).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '手掛かりに戻る', exact: true })).not.toBeInTheDocument()
+    await answer(1)
+    expect(highlights()).toHaveLength(0)
   })
 
   it('行の移動後に絞り込みで一覧が空になっても、解除時に以前の行へフォーカスを戻さない', async () => {
@@ -2799,6 +3040,8 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       const bannerRules = () => rules.filter((rule) => banner.matches(rule.selectorText))
       const topOffsets = () => bannerRules().map((rule) => rule.style.top).filter(Boolean)
       expect(bannerRules().some((rule) => rule.style.position === 'sticky')).toBe(true)
+      const stickyCover = bannerRules().find((rule) => rule.style.getPropertyValue('box-shadow').includes('--color-background-elevated'))
+      expect(stickyCover?.style.cssText ?? '').toMatch(/border-radius:\s*0(?:px)?;/)
       expect(topOffsets().at(-1)).toBe('0px')
       const row = await rowButton(/CPU 高負荷: 発火/)
       expect(rules.some((rule) => row.matches(rule.selectorText) &&
@@ -3057,7 +3300,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(target.getByRole('heading', { name: '絞った対象の影響範囲と変更' })).toHaveFocus()
   })
 
-  it('検知を最初の兆候と影響の大きい対象と同じタブに出し、省いたパターンがなければ定義を取得しない', async () => {
+  it('検知を最初の兆候と影響の大きい対象と同じタブに出し、照合に不要な定義は取得しない', async () => {
     setup()
     const loadDefinitions = vi.fn(() => jsonResponse([]))
     harness.extra.set('/api/event-patterns', loadDefinitions)
@@ -3388,6 +3631,34 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(screen.getByText(/平常より多い種別 3 件・平常から外れた指標 1 件・エラーログが多いホスト 1 件/)).toBeInTheDocument()
     })
 
+    it('平常と異なるイベント・指標・ログのカードと一覧の行を行き来できる', async () => {
+      setup()
+      renderTimeline()
+      const items = [
+        { ...populated().items[0], ref: { event_type: EVENT_TYPE.event_type } },
+        { ...METRIC_ITEM_EXAMPLE, vcenter_id: VC, ref: { entity_moid: METRIC.entity_moid, metric_key: METRIC.metric_key } },
+        { ...LOG_ITEM_EXAMPLE, vcenter_id: VC, entity_name: LOG_HOST.host, timestamp_utc: '2026-03-22T00:20:00Z', end_utc: null },
+      ]
+      await answer(0, populated({ items, highlights: okHighlights({ new_log_patterns: [NEW_LOG_PATTERN_EXAMPLE] }) }))
+      const cases = [
+        ['平常より多いイベント種別', /VmPoweredOffEvent/],
+        ['平常から外れた指標', /CPU 使用率が閾値/],
+        ['エラーログが多いホスト', /vmkernel/],
+      ] as const
+      for (const [name, title] of cases) {
+        const group = await card(name)
+        fireEvent.click(group.getByRole('button', { name: /^一覧の行へ移動/ }))
+        const button = await rowButton(title)
+        expect(button).toHaveFocus()
+        const link = within(button.closest('li')!).getByRole('button', { name: `手掛かり: ${name}`, exact: true })
+        fireEvent.click(link)
+        expect(group.getByRole('listitem')).toHaveFocus()
+      }
+      const newLogs = within(screen.getByRole('region', { name: '初めて警告以上で出たログの型' }))
+      expect(newLogs.getByRole('link', { name: 'ログで開く' })).toBeVisible()
+      expect(newLogs.queryByRole('button', { name: /^一覧の/ })).not.toBeInTheDocument()
+    })
+
     it('期間全体の行は表示中の期間でリンクを作る', async () => {
       setup()
       renderTimeline()
@@ -3559,7 +3830,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       ]
       await answer(0, populated({ highlights: highlights({ config_changes: changes }) }))
       const content = await card()
-      for (const action of ['ここを起点にする', 'この対象で絞る', '一覧の行へ移動']) {
+      for (const action of ['ここを起点にする', 'この対象で絞る', '一覧の']) {
         expect(content.getByRole('button', { name: new RegExp(`^${action}.*operator-a.*12:08:00.*12:10:00`) })).toBeInTheDocument()
         expect(content.getByRole('button', { name: new RegExp(`^${action}.*operator-c.*12:09:00.*12:10:00`) })).toBeInTheDocument()
       }
@@ -3584,13 +3855,20 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(harness.calls[1].body).not.toHaveProperty('vcenter_id')
     })
 
-    it('変更に対応する最初の掲載行を開く', async () => {
+    it('変更に対応する行が 1 行なら、先頭の ID が違うまとめた行も開く', async () => {
       setup()
       renderTimeline()
-      await answer(0, populated({ highlights: highlights() }))
+      const response = populated()
+      const merged = {
+        ...response.items[0], entity_name: 'vm-change', ref: { entity_moid: 'vm-20' }, config_change_kind: CONFIG_CHANGE.kind,
+      }
+      await answer(0, populated({
+        items: [merged, ...response.items.slice(1)],
+        highlights: highlights({ config_changes: [{ ...CONFIG_CHANGE, event_ids: [99] }] }),
+      }))
       fireEvent.click((await card()).getByRole('button', { name: /一覧の行へ移動.*VM の構成変更.*vm-change/ }))
-      expect(await rowButton(/UserLoginSessionEvent/)).toHaveAttribute('aria-expanded', 'true')
-      expect(await rowButton(/VmPoweredOffEvent/)).toHaveAttribute('aria-expanded', 'false')
+      expect(await rowButton(/VmPoweredOffEvent/)).toHaveAttribute('aria-expanded', 'true')
+      expect(await rowButton(/UserLoginSessionEvent/)).toHaveAttribute('aria-expanded', 'false')
     })
 
     it('対象も掲載行も無い変更には該当する操作を表示せず、同じ時刻は一度だけ表示する', async () => {
@@ -3718,7 +3996,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     renderTimeline()
     await answer(0)
     const highlights = await screen.findByRole('region', { name: '期間全体の手掛かり' }).catch(() => screen.getByLabelText('期間全体の手掛かり'))
-    fireEvent.click(within(highlights).getByRole('button', { name: /vm-a \/ VmPoweredOffEvent/ }))
+    fireEvent.click(within(highlights).getByRole('button', { name: /^一覧の行へ移動.*VmPoweredOffEvent/ }))
     const row = (await rowButton(/VmPoweredOffEvent/)).closest('li')!
     expect(row).toHaveClass('timeline-row--revealed')
     openClueComparison()
@@ -3731,12 +4009,13 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(window.location.hash).toContain('entity_moid=vm-10')
   })
 
-  it('一覧に含まれない最初の兆候はクリックできない旨を出し、影響の大きい対象がなければカードを出さない', async () => {
+  it.each([true, false])('一覧に行がない最初の兆候は移動できず、上限の注記は打ち切り時だけ出す（truncated=%s）', async (truncated) => {
     setup()
     renderTimeline()
     await answer(
       0,
       populated({
+        truncated,
         highlights: {
           first_signal: { ...VIEW_RESPONSE_EXAMPLE.items[1], id: 'alert:99', title: '切り捨てられた警告' },
           top_entities: [],
@@ -3746,8 +4025,8 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     )
     const first = within(screen.getByRole('heading', { name: '最初の兆候' }).parentElement!)
     expect(first.getByText('切り捨てられた警告')).toBeVisible()
-    expect(first.queryByRole('button', { name: /切り捨てられた警告/ })).not.toBeInTheDocument()
-    expect(first.getByText(/一覧に含まれていません/)).toBeInTheDocument()
+    expect(first.queryByRole('button', { name: /^一覧の/ })).not.toBeInTheDocument()
+    expect(Boolean(first.queryByText(/表示件数の上限により一覧に含まれていません/))).toBe(truncated)
     expect(screen.queryByText('影響の大きい対象')).not.toBeInTheDocument()
   })
 
@@ -5716,7 +5995,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await answer(0, withMetricsAndLogs())
       const highlights = await screen.findByLabelText('期間全体の手掛かり')
       expect(within(highlights).getByText('メトリクス')).toBeInTheDocument()
-      fireEvent.click(within(highlights).getByRole('button', { name: /esx01 \/ CPU 使用率が閾値/ }))
+      fireEvent.click(within(highlights).getByRole('button', { name: /^一覧の行へ移動.*CPU 使用率が閾値/ }))
       const row = (await rowButton(METRIC_TITLE)).closest('li')!
       expect(row).toHaveClass('timeline-row--revealed')
       expect(row.querySelector('.timeline-row__summary')).toHaveAttribute('aria-expanded', 'true')
@@ -5730,10 +6009,9 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         0,
         withMetricsAndLogs({ items, total_items: 1, highlights: { first_signal: items[0], top_entities: [], new_event_types: [] } }),
       )
-      const highlights = await screen.findByLabelText('期間全体の手掛かり')
-      const link = within(highlights).getByRole('button', { name: /vmkernel/ })
-      expect(link).toHaveTextContent('esx01.example.com vmkernel')
-      expect(link.textContent).not.toContain('esx01.example.com / ')
+      const signal = (await screen.findByRole('heading', { name: '最初の兆候' })).parentElement!
+      expect(within(signal).getByText('esx01.example.com vmkernel', { exact: true })).toBeVisible()
+      expect(within(signal).queryByText(/esx01.example.com \/ /)).not.toBeInTheDocument()
     })
 
     it('影響の大きい対象に FQDN や IP が入っても、そのまま出して対象で絞れる', async () => {
