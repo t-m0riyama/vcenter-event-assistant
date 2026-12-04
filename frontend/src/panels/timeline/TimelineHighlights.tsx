@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from 'react'
+import { useId, useRef, type KeyboardEvent, type ReactNode } from 'react'
 import type { TimelineConfigChange, TimelineDetectedPattern, TimelineHighlights as Highlights, TimelineViewItem } from '../../api/schemas'
 import type { AlarmClueConditions } from '../../api/schemas/incidentTimelineAlarmClues'
 import type { TimelineNewLogPattern } from '../../api/schemas/logPatterns'
@@ -11,20 +11,38 @@ import { correlationHash } from '../../routing/correlationRange'
 import { buildTimelineHash, DEFAULT_TIMELINE_CONDITIONS, type TimelineConditions } from '../../routing/timelineHash'
 import { logSeverityForRank } from '../logs/logSeverity'
 import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
+import { chronologicalClues } from './clueTimeline'
 import { CONFIG_CHANGE_LABELS, KIND_LABELS, LEVEL_BADGE_CLASS, LEVEL_LABELS, titleStartsWithEntity } from './timelineLabels'
+
+const CLUE_TABS = ['detection', 'comparison'] as const
+export type ClueTab = typeof CLUE_TABS[number]
+
+type ClueCount = number | '未判定' | '未取得'
+type ClueCounts = {
+  patterns: ClueCount
+  changes: ClueCount
+  targets: ClueCount
+  comparison: number
+  comparisonIncomplete: boolean
+}
 
 type Props = {
   highlights: Highlights
+  tab: ClueTab
+  onChangeTab: (tab: ClueTab) => void
   noItems: boolean
   emptyNotice: ReactNode
   alarmPicker?: ReactNode
-  selectedAlarmClues?: { summary: string; content: ReactNode }
+  selectedAlarmClues?: { summary: string; content: ReactNode; counts?: ClueCounts }
   patternTitles: ReadonlyMap<string, string>
   /** リストに載っている行の id。打ち切りで載っていない行は、クリックで移動できない。 */
   listedIds: ReadonlySet<string>
   includesEvents: boolean
   onOpenTargetChanges?: () => void
   includesLogs: boolean
+  includesMetrics: boolean
+  logsNotCollected: boolean
+  hasCollectedSources: boolean
   showingSaved: boolean
   /** 読み込んだ条件が対象（entity）で絞られていたか。 */
   entityFiltered: boolean
@@ -41,6 +59,57 @@ function firstSignalLabel(item: TimelineViewItem): string {
   // ログの行はタイトルが「ホスト名 ログの種類」で、対象名が重なる。重ねて出さない
   if (titleStartsWithEntity(item.title, item.entity_name)) return item.title
   return [item.entity_name, item.title].filter(Boolean).join(' / ')
+}
+
+const CHRONOLOGY_LABELS = { signal: '最初の兆候', pattern: '障害パターン', change: '構成変更' }
+
+export function ClueChronology({ source, timeZone, hasUnjudgedClues }: {
+  source: Parameters<typeof chronologicalClues>[0]
+    & Partial<Pick<Highlights, 'detected_patterns_total' | 'config_changes_total' | 'config_changes_truncated'>>
+  timeZone: string
+  hasUnjudgedClues: boolean
+}) {
+  const headingId = useId()
+  const clues = chronologicalClues(source)
+  const hiddenPatterns = (source.detected_patterns_total ?? 0) - (source.detected_patterns?.length ?? 0)
+  // 構成変更の総数は、表示上限を適用する前のグループ数。
+  const hiddenChanges = (source.config_changes_total ?? 0) - (source.config_changes?.length ?? 0)
+  const hasOmittedClues = hiddenPatterns > 0 || hiddenChanges > 0 || source.config_changes_truncated
+  return (
+    <details className="timeline-highlights__card timeline-highlights__chronology">
+      <summary id={headingId}>
+        手掛かりを時刻の順に並べる <span className="hint">原因は判定していません</span>
+      </summary>
+      {clues.length > 0 ? (
+        <ol aria-labelledby={headingId}>
+          {clues.map(({ kind, title, target, timeMs }, index) => {
+            const iso = timeMs === null ? null : new Date(timeMs).toISOString()
+            return (
+              <li key={index}>
+                <span className="timeline-highlights__meta">
+                  {iso ? <time dateTime={iso}>{formatIsoInTimeZone(iso, timeZone)}</time> : '時刻の記録なし'}
+                  {'・'}{CHRONOLOGY_LABELS[kind]}
+                </span>
+                <span>{title}{target && !titleStartsWithEntity(title, target) && `（${target}）`}</span>
+              </li>
+            )
+          })}
+        </ol>
+      ) : (
+        <p className="hint">{hasUnjudgedClues || hasOmittedClues
+          ? '並べられる手掛かりはありません。未判定の項目があります。'
+          : 'この範囲に並べる手掛かりはありません。'}</p>
+      )}
+      {hasOmittedClues && (
+        <div className="hint">
+          <p>取得・表示の上限により、時刻順に並べられない手掛かりがあります。</p>
+          {hiddenPatterns > 0 && <p>障害パターンはほかに {hiddenPatterns} 件あります。</p>}
+          {hiddenChanges > 0 && <p>構成変更はほかに {hiddenChanges} 件あります。</p>}
+          {source.config_changes_truncated && <p>取得範囲の上限により、古い構成変更は省きました。</p>}
+        </div>
+      )}
+    </details>
+  )
 }
 
 export function FirstSignalCard({ first, listedIds, timeZone, onRevealItem, onSetAnchor, canSetAnchor = true }: {
@@ -80,16 +149,18 @@ export function NewEventTypesCard({ types, timeZone }: { types: Highlights['new_
   return (
     <div className="timeline-highlights__card">
       <h4>初めて出たイベント種別</h4>
-      <ul>
-        {types.map((type) => (
-          <li key={type.event_type}>
-            <span className="timeline-highlights__type">{type.event_type}</span>{' '}
-            <span className="timeline-highlights__meta">
-              {type.count} 件・最大スコア {type.max_score}・最初 {formatIsoInTimeZone(type.first_seen_utc, timeZone)}
-            </span>
-          </li>
-        ))}
-      </ul>
+      {types.length === 0 ? <p>判定しましたが、この期間に初出のイベント種別はありません。</p> : (
+        <ul>
+          {types.map((type) => (
+            <li key={type.event_type}>
+              <span className="timeline-highlights__type">{type.event_type}</span>{' '}
+              <span className="timeline-highlights__meta">
+                {type.count} 件・最大スコア {type.max_score}・最初 {formatIsoInTimeZone(type.first_seen_utc, timeZone)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   )
 }
@@ -284,7 +355,7 @@ export function ConfigChangesCard({ highlights, anchorUtc, showingSaved = false,
       {changes == null ? (
         <p>判定していません</p>
       ) : changes.length === 0 ? (
-        <p>{scope ? '発生までに構成変更はありません' : anchorUtc ? '起点までに構成変更はありません' : 'この期間に構成変更はありません'}</p>
+        <p>{scope ? '発生までに構成変更はありません' : anchorUtc ? '起点までに構成変更はありません' : 'この期間に構成変更はありません'}（判定済み）</p>
       ) : (
         <ul>
           {changes.map((change) => (
@@ -354,7 +425,7 @@ function NewLogPatternsCard({ highlights, period, timeZone, onSetAnchor }: Pick<
       ) : patterns.length === 0 ? (
         <p>{warmingUpTotal > 0 || highlights.new_log_patterns_out_of_retention
           ? '判定できた範囲に該当する型はありません'
-          : 'この期間に該当する型はありません'}</p>
+          : 'この期間に該当する型はありません（判定済み）'}</p>
       ) : (
         <>
           <ul>
@@ -396,30 +467,113 @@ function NewLogPatternsCard({ highlights, period, timeZone, onSetAnchor }: Pick<
   )
 }
 
+function resultCount(items: readonly unknown[] | null | undefined, total: number): number {
+  return items == null ? 0 : Math.max(items.length, total)
+}
+
 export function TimelineHighlights({
-  highlights, patternTitles, listedIds, includesEvents, onOpenTargetChanges, includesLogs, showingSaved, entityFiltered, omittedKinds,
-  anchorUtc, period, timeZone, onRevealItem, onFilterEntity, onSetAnchor, noItems, emptyNotice, alarmPicker, selectedAlarmClues,
+  highlights: resultHighlights, patternTitles, listedIds, includesEvents, onOpenTargetChanges, includesLogs, logsNotCollected,
+  includesMetrics, hasCollectedSources, showingSaved, entityFiltered, omittedKinds,
+  anchorUtc, period, timeZone, onRevealItem, onFilterEntity, onSetAnchor, noItems, emptyNotice, alarmPicker, selectedAlarmClues, tab, onChangeTab,
 }: Props) {
   const headingId = useId()
+  const tabId = useId()
+  const tabButtons = useRef<(HTMLButtonElement | null)[]>([])
+  // 対象名がない取得では、ログ関連の集計に返った空配列を判定済みの 0 件として扱えない。
+  const highlights = logsNotCollected ? {
+    ...resultHighlights,
+    new_log_patterns: null,
+    log_patterns_backfill_pending: false,
+    log_patterns_warming_up_total: 0,
+    new_log_patterns_out_of_retention: false,
+    unusual_log_hosts: null,
+  } : resultHighlights
   const first = highlights.first_signal ?? null
   const top = highlights.top_entities
   const fresh = highlights.new_event_types
   const patterns = highlights.detected_patterns
-  const remaining = highlights.detected_patterns_total - patterns.length
   const omitted = highlights.omitted_patterns
-  const showLogPatterns = includesLogs || highlights.log_patterns_backfill_pending || highlights.new_log_patterns !== null
+  const patternTotal = Math.max(patterns.length, highlights.detected_patterns_total)
+  const remaining = patternTotal - patterns.length
+  const patternsEvaluated = includesEvents && omitted.length === 0 && !showingSaved
+  const showLogPatterns = !logsNotCollected
+    && (includesLogs || highlights.log_patterns_backfill_pending || highlights.new_log_patterns !== null)
   const showConfigChanges = includesEvents && !onOpenTargetChanges
   const showBaseline = highlights.baseline_status != null || showingSaved
   const showGrouped = patterns.length > 0 || showConfigChanges || showLogPatterns || showBaseline
   const showEmptyNotice = noItems || (!showGrouped && !onOpenTargetChanges && !first && top.length === 0 && fresh.length === 0 && omitted.length === 0)
-  const patternTotal = highlights.detected_patterns_total
   const logPatternsEvaluated = !highlights.log_patterns_backfill_pending && highlights.new_log_patterns !== null
+  const logPatternTotal = logPatternsEvaluated ? resultCount(highlights.new_log_patterns, highlights.new_log_patterns_total) : 0
+  // 比較の対象外は undefined、対象だけど判定できなかった種別は null で表す。
+  const baselineCounts = [
+    { selected: includesEvents, items: highlights.unusual_event_types, total: highlights.unusual_event_types_total },
+    {
+      selected: includesMetrics,
+      items: highlights.unusual_metrics_omitted ? null : highlights.unusual_metrics,
+      total: highlights.unusual_metrics_total,
+    },
+    { selected: includesLogs, items: highlights.unusual_log_hosts, total: highlights.unusual_log_hosts_total },
+  ].map(({ selected, items, total }) =>
+    highlights.baseline_status === 'ok' && items != null ? resultCount(items, total) : selected ? null : undefined,
+  )
+  const comparisonCounts = [
+    includesEvents || fresh.length > 0 ? fresh.length : undefined,
+    logPatternsEvaluated ? logPatternTotal : includesLogs || showLogPatterns ? null : undefined,
+    ...baselineCounts,
+  ]
+  const comparisonIncomplete = comparisonCounts.includes(null) || comparisonCounts.every((count) => count === undefined)
+    || highlights.log_patterns_warming_up_total > 0 || highlights.new_log_patterns_out_of_retention
+  const patternCount = patternTotal > 0 || patternsEvaluated ? patternTotal : includesEvents ? '未判定' : '未取得'
+  const changesCount = highlights.config_changes == null
+    ? includesEvents ? '未判定' : '未取得'
+    : resultCount(highlights.config_changes, highlights.config_changes_total)
+  const counts = selectedAlarmClues ? selectedAlarmClues.counts : {
+    patterns: patternCount,
+    changes: changesCount,
+    targets: top.length > 0 || hasCollectedSources ? top.length : '未取得',
+    comparison: comparisonCounts.reduce<number>((total, count) => total + (count ?? 0), 0),
+    comparisonIncomplete,
+  } satisfies ClueCounts
+  const detectionCount = counts && (counts.patterns === '未判定' && counts.changes === '未判定' && counts.targets === '未判定'
+    ? '未判定'
+    : `障害 ${counts.patterns}・変更 ${counts.changes}・対象 ${counts.targets}`)
+  const comparisonCount = counts && (counts.comparisonIncomplete
+    ? counts.comparison === 0 ? '未判定' : `${counts.comparison} 件・一部未判定`
+    : `${counts.comparison} 件`)
+  const tabLabels = [
+    { title: '検知と変更', detail: detectionCount },
+    { title: '初出と平常比較', detail: comparisonCount },
+  ]
+  const moveTab = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let next: number
+    switch (event.key) {
+      case 'ArrowLeft':
+        next = (index - 1 + CLUE_TABS.length) % CLUE_TABS.length
+        break
+      case 'ArrowRight':
+        next = (index + 1) % CLUE_TABS.length
+        break
+      case 'Home':
+        next = 0
+        break
+      case 'End':
+        next = CLUE_TABS.length - 1
+        break
+      default:
+        return
+    }
+    event.preventDefault()
+    onChangeTab(CLUE_TABS[next])
+    tabButtons.current[next]?.focus()
+  }
+  const noSavedPatterns = showingSaved && includesEvents && patternTotal === 0 && omitted.length === 0
+  const eventsUnselectedText = 'イベントは取得していません（調査条件の種別で選んでいません）。'
   const summary = [
-    (patternTotal > 0 || (includesEvents && omitted.length === 0 && !showingSaved)) && `障害パターン ${patternTotal} 件`,
-    showingSaved && includesEvents && patternTotal === 0 && omitted.length === 0 && '障害パターンの検知記録なし',
+    (patternTotal > 0 || patternsEvaluated) && `障害パターン ${patternTotal} 件`,
+    noSavedPatterns && '障害パターンの検知記録なし',
     omitted.length > 0 && `障害パターン ${omitted.length} 種類の判定を省略`,
     (includesEvents || fresh.length > 0) && `初出イベント ${fresh.length} 種類`,
-    logPatternsEvaluated && `初出ログ ${highlights.new_log_patterns_total} 種類`,
+    logPatternsEvaluated && `初出ログ ${logPatternTotal} 種類`,
     showLogPatterns && !logPatternsEvaluated && '初出ログは未判定',
     (highlights.log_patterns_warming_up_total > 0 || highlights.new_log_patterns_out_of_retention) && '初出ログの判定範囲に制限あり',
     includesEvents && (highlights.config_changes == null
@@ -429,15 +583,57 @@ export function TimelineHighlights({
     omittedKinds.length > 0 && `一覧の${omittedKinds.join('・')}を省略`,
   ].filter(Boolean).join('・')
 
-  const periodContent = (
-    <section aria-label="期間全体の手掛かり">
-      {showEmptyNotice && emptyNotice}
+  const detectionContent = (
+    <>
+      {!includesEvents && <p className="hint">{eventsUnselectedText}</p>}
+      <ClueChronology
+        source={highlights}
+        timeZone={timeZone}
+        hasUnjudgedClues={!hasCollectedSources || highlights.first_signal === undefined || logsNotCollected
+          || omittedKinds.length > 0 || typeof patternCount !== 'number' || omitted.length > 0 || typeof changesCount !== 'number'}
+      />
       {onOpenTargetChanges && (
         <button type="button" className="btn btn--gray" onClick={onOpenTargetChanges}>対象の構成変更を見る</button>
       )}
       <div className="timeline-highlights__grid">
-        {first && (
+        {first ? (
           <FirstSignalCard first={first} listedIds={listedIds} timeZone={timeZone} onRevealItem={onRevealItem} />
+        ) : hasCollectedSources && highlights.first_signal === null && (
+          <p className="hint">取得できた範囲を判定しましたが、最初の兆候はありません。</p>
+        )}
+        {patterns.length > 0 ? (
+          <section className="timeline-highlights__card timeline-highlights__grouped" aria-labelledby={headingId}>
+            <h4 id={headingId}>検知した障害パターン</h4>
+            <ul>
+              {patterns.map((pattern) => (
+                <DetectedPatternItem
+                  key={JSON.stringify([
+                    pattern.pattern_id, pattern.vcenter_id, pattern.entity_moid, pattern.first_utc,
+                    pattern.event_ids[0] ?? pattern.last_utc,
+                  ])}
+                  pattern={pattern}
+                  timeZone={timeZone}
+                  onSetAnchor={onSetAnchor}
+                />
+              ))}
+            </ul>
+            {remaining > 0 ? <p className="hint">ほかに {remaining} 件</p> : null}
+          </section>
+        ) : null}
+        {patternsEvaluated && patternTotal === 0 && (
+          <p className="hint">判定しましたが、この期間に障害パターンは検知されませんでした。</p>
+        )}
+        {noSavedPatterns && <p className="hint">障害パターンの検知記録なし</p>}
+        {showConfigChanges && (
+          <ConfigChangesCard
+            highlights={highlights}
+            anchorUtc={anchorUtc}
+            listedIds={listedIds}
+            timeZone={timeZone}
+            onRevealItem={onRevealItem}
+            onFilterEntity={onFilterEntity}
+            onSetAnchor={onSetAnchor}
+          />
         )}
         {top.length > 0 ? (
           <div className="timeline-highlights__card">
@@ -461,57 +657,40 @@ export function TimelineHighlights({
             </ul>
           </div>
         ) : null}
-        {fresh.length > 0 && <NewEventTypesCard types={fresh} timeZone={timeZone} />}
       </div>
-      {showGrouped && (
-        <div className="timeline-highlights__grid">
-          {patterns.length > 0 ? (
-            <section className="timeline-highlights__card timeline-highlights__grouped" aria-labelledby={headingId}>
-              <h4 id={headingId}>検知した障害パターン</h4>
-              <ul>
-                {patterns.map((pattern) => (
-                  <DetectedPatternItem
-                    key={JSON.stringify([
-                      pattern.pattern_id, pattern.vcenter_id, pattern.entity_moid, pattern.first_utc,
-                      pattern.event_ids[0] ?? pattern.last_utc,
-                    ])}
-                    pattern={pattern}
-                    timeZone={timeZone}
-                    onSetAnchor={onSetAnchor}
-                  />
-                ))}
-              </ul>
-              {remaining > 0 ? <p className="hint">ほかに {remaining} 件</p> : null}
-            </section>
-          ) : null}
-          {showConfigChanges ? (
-            <ConfigChangesCard
-              highlights={highlights}
-              anchorUtc={anchorUtc}
-              listedIds={listedIds}
-              timeZone={timeZone}
-              onRevealItem={onRevealItem}
-              onFilterEntity={onFilterEntity}
-              onSetAnchor={onSetAnchor}
-            />
-          ) : null}
-          {showLogPatterns && (
-            <NewLogPatternsCard highlights={highlights} period={period} timeZone={timeZone} onSetAnchor={onSetAnchor} />
-          )}
-          {showBaseline && (
-            <BaselineCards highlights={highlights} period={period} timeZone={timeZone} entityFiltered={entityFiltered} />
-          )}
-        </div>
-      )}
-      {highlights.baseline_status === 'ok' && (
-        <p className="hint">平常との比較は、直近 {highlights.baseline_weeks ?? '-'} 週の同じ曜日・同じ時間帯と比べています。</p>
-      )}
       {omitted.length > 0 ? (
         <p className="hint timeline-highlights__omitted" role="note">
           件数が多すぎるため判定しなかったパターンがあります（{omitted.map((id) => patternTitles.get(id) ?? id).join('、')}）。
         </p>
       ) : null}
-    </section>
+    </>
+  )
+  const comparisonContent = (
+    <>
+      {!includesLogs && !showLogPatterns && !highlights.unusual_log_hosts && (
+        <p className="hint">ログは取得していません（調査条件の種別で選んでいません）。</p>
+      )}
+      {!includesMetrics && highlights.unusual_metrics == null && (
+        <p className="hint">指標は取得していません（調査条件の種別で選んでいません）。</p>
+      )}
+      <div className="timeline-highlights__grid">
+        {includesEvents || fresh.length > 0
+          ? <NewEventTypesCard types={fresh} timeZone={timeZone} />
+          : <p className="hint">{eventsUnselectedText}</p>}
+        {showLogPatterns && (
+          <NewLogPatternsCard highlights={highlights} period={period} timeZone={timeZone} onSetAnchor={onSetAnchor} />
+        )}
+        {showBaseline && (
+          <BaselineCards highlights={highlights} period={period} timeZone={timeZone} entityFiltered={entityFiltered} />
+        )}
+        {!showBaseline && (includesEvents || includesMetrics || includesLogs) && (
+          <p className="hint">平常との比較は判定していません。</p>
+        )}
+      </div>
+      {highlights.baseline_status === 'ok' && (
+        <p className="hint">平常との比較は、直近 {highlights.baseline_weeks ?? '-'} 週の同じ曜日・同じ時間帯と比べています。</p>
+      )}
+    </>
   )
 
   return (
@@ -532,7 +711,51 @@ export function TimelineHighlights({
         {alarmPicker && 'アラームを選ぶと、その発生前後に絞った手掛かりを出します。'}
       </p>
       {alarmPicker}
-      {selectedAlarmClues ? selectedAlarmClues.content : periodContent}
+      {!selectedAlarmClues && omittedKinds.length > 0 && (
+        <p className="hint">一覧の{omittedKinds.join('・')}は件数の上限を超えたため取得していません。</p>
+      )}
+      <div className="timeline-highlights__tabs" role="tablist" aria-label="手掛かりの分類">
+        {CLUE_TABS.map((id, index) => {
+          const { title, detail } = tabLabels[index]
+          return (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              id={`${tabId}-${id}-tab`}
+              aria-controls={`${tabId}-${id}-panel`}
+              aria-label={detail ? `${title}（${detail}）` : title}
+              aria-selected={tab === id}
+              tabIndex={tab === id ? 0 : -1}
+              ref={(button) => { tabButtons.current[index] = button }}
+              onClick={() => onChangeTab(id)}
+              onKeyDown={(event) => moveTab(event, index)}
+            >
+              <span>{title}</span>
+              {detail && <span className="timeline-highlights__tab-count">{detail}</span>}
+            </button>
+          )
+        })}
+      </div>
+      {CLUE_TABS.map((id) => (
+        <div
+          key={id}
+          role="tabpanel"
+          className="timeline-highlights__tabpanel"
+          id={`${tabId}-${id}-panel`}
+          aria-labelledby={`${tabId}-${id}-tab`}
+          hidden={tab !== id}
+          tabIndex={tab === id ? 0 : -1}
+        >
+          {tab === id && (selectedAlarmClues ? selectedAlarmClues.content : (
+            <section aria-label="期間全体の手掛かり">
+              {logsNotCollected && <p className="hint">ログは取得していません（対象名がないため）。</p>}
+              {showEmptyNotice && emptyNotice}
+              {id === 'detection' ? detectionContent : comparisonContent}
+            </section>
+          ))}
+        </div>
+      ))}
     </>
   )
 }

@@ -1,0 +1,50 @@
+import { describe, expect, it } from 'vitest'
+import { chronologicalClues } from './clueTimeline'
+
+describe('chronologicalClues', () => {
+  it('最初の兆候と検知・構成変更の開始時刻を、UTC にそろえて古い順に並べる', () => {
+    const result = chronologicalClues({
+      first_signal: { title: 'パスの低下', timestamp_utc: '2026-12-03T02:08:00+09:00' },
+      detected_patterns: [{ title: 'PDL', first_utc: '2026-12-02T17:10:00Z' }],
+      config_changes: [
+        { label: 'ホスト設定', first_utc: '2026-12-02T17:15:00Z' },
+        { label: 'ポリシー変更', first_utc: '2026-12-02T14:40:00' },
+      ],
+    })
+    expect(result.map(({ kind, title }) => [kind, title])).toEqual([
+      ['change', 'ポリシー変更'],
+      ['signal', 'パスの低下'],
+      ['pattern', 'PDL'],
+      ['change', 'ホスト設定'],
+    ])
+    expect(result[0].timeMs).toBe(Date.parse('2026-12-02T14:40:00Z'))
+  })
+
+  it('同時刻は最初の兆候・障害パターン・構成変更の順で、同じ種類では応答順を保つ', () => {
+    const at = '2026-12-02T17:08:00Z'
+    expect(chronologicalClues({
+      first_signal: { title: '最初', timestamp_utc: at },
+      detected_patterns: [{ title: '障害 B', first_utc: at }, { title: '障害 A', first_utc: at }],
+      config_changes: [{ label: '変更', first_utc: '2026-12-03T02:08:00+09:00' }],
+    }).map(({ title }) => title)).toEqual(['最初', '障害 B', '障害 A', '変更'])
+  })
+
+  it('時刻がない、または解釈できない項目も残し、応答順で末尾に並べる', () => {
+    const result = chronologicalClues({
+      first_signal: { title: '時刻がない兆候' },
+      detected_patterns: [
+        { title: '時刻が空の障害', first_utc: '' },
+        { title: '時刻がある障害', first_utc: '2026-12-02T14:40:00Z' },
+      ],
+      config_changes: [{ label: '時刻が不正な変更', first_utc: 'unknown' }],
+    })
+    expect(result.map(({ title }) => title)).toEqual([
+      '時刻がある障害', '時刻がない兆候', '時刻が空の障害', '時刻が不正な変更',
+    ])
+    expect(result.slice(1).map(({ timeMs }) => timeMs)).toEqual([null, null, null])
+  })
+
+  it('対象の手掛かりがなければ空の配列を返す', () => {
+    expect(chronologicalClues({ first_signal: null, detected_patterns: [], config_changes: null })).toEqual([])
+  })
+})

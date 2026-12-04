@@ -216,6 +216,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     })
   }
   const alarmPicker = () => screen.getByRole<HTMLSelectElement>('combobox', { name: '手掛かりを探すアラーム' })
+  const openClueComparison = () => fireEvent.click(screen.getByRole('tab', { name: /^初出と平常比較/ }))
   const alarmHistoryResponse = (items = [alarmInterval()]) => jsonResponse({
     items, next_cursor: null, red_count: items.length, yellow_count: 0,
   })
@@ -444,7 +445,10 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(highlights.getByText(/影響の大きい対象 vm-a/)).toBeVisible()
     fireEvent.change(picker, { target: { value: ALARM_ID } })
     const cards = await screen.findByRole('region', { name: 'アラームの手掛かり' })
+    expect(screen.getByRole('tab', { name: '検知と変更（未判定）', selected: true })).toBeVisible()
     expect(cards).toHaveTextContent('VM CPU usage（alarm-vm）')
+    expect(within(cards).getByRole('heading', { name: '最初の兆候' })).toBeVisible()
+    expect(within(cards).getByRole('region', { name: '構成変更' })).toHaveTextContent('判定していません')
     expect(highlights.getByText(/VM CPU usage.*初出イベント 1 種類.*構成変更は未判定/)).toBeVisible()
     expect(highlights.queryByText(/影響の大きい対象 vm-a/)).not.toBeInTheDocument()
     expect(screen.queryByRole('region', { name: '期間全体の手掛かり' })).toBeNull()
@@ -456,8 +460,270 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       from: ALARM_CLUES.from_utc, to: ALARM_CLUES.to_utc,
       vcenter_id: ALARM_CLUES.vcenter_id, entity_moid: ALARM_CLUES.entity_moid,
     })
+    openClueComparison()
+    const comparisonCards = screen.getByRole('region', { name: 'アラームの手掛かり' })
+    const fresh = within(comparisonCards).getByRole('heading', { name: '初めて出たイベント種別' }).parentElement!
+    expect(fresh).toHaveTextContent('VmGuestShutdownEvent 1 件・最大スコア 75・最初')
     fireEvent.change(picker, { target: { value: '' } })
     expect(screen.getByRole('region', { name: '期間全体の手掛かり' })).toBeInTheDocument()
+  })
+
+  it('手掛かりのタブはクリックと左右の矢印・Home・End で選び、対応するパネルとフォーカスを切り替える', async () => {
+    setup()
+    renderTimeline()
+    await answer(0)
+    const tabs = within(screen.getByRole('tablist', { name: '手掛かりの分類' }))
+    const detection = tabs.getByRole('tab', { name: '検知と変更（障害 0・変更 未判定・対象 1）' })
+    const comparison = tabs.getByRole('tab', { name: '初出と平常比較（1 件・一部未判定）' })
+    expect(within(detection).getByText('検知と変更', { exact: true })).toBeVisible()
+    expect(within(detection).getByText('障害 0・変更 未判定・対象 1', { exact: true })).toBeVisible()
+    expect(within(comparison).getByText('初出と平常比較', { exact: true })).toBeVisible()
+    expect(within(comparison).getByText('1 件・一部未判定', { exact: true })).toBeVisible()
+    const expectSelected = (selected: HTMLElement, other: HTMLElement) => {
+      expect(selected).toHaveAttribute('aria-selected', 'true')
+      expect(selected).toHaveAttribute('tabindex', '0')
+      expect(other).toHaveAttribute('aria-selected', 'false')
+      expect(other).toHaveAttribute('tabindex', '-1')
+      const panel = screen.getByRole('tabpanel', { name: selected.getAttribute('aria-label')! })
+      expect(panel.id).toBe(selected.getAttribute('aria-controls'))
+      expect(panel).toHaveAttribute('aria-labelledby', selected.id)
+      expect(document.getElementById(other.getAttribute('aria-controls')!)).toHaveAttribute('hidden')
+      expect(within(panel).getByRole('heading', {
+        name: selected === detection ? '最初の兆候' : '初めて出たイベント種別',
+      })).toBeVisible()
+      expect(screen.queryByRole('heading', {
+        name: selected === detection ? '初めて出たイベント種別' : '最初の兆候',
+      })).not.toBeInTheDocument()
+    }
+    expectSelected(detection, comparison)
+    fireEvent.click(comparison)
+    expectSelected(comparison, detection)
+    expect(fireEvent.keyDown(comparison, { key: 'ArrowRight' })).toBe(false)
+    expectSelected(detection, comparison)
+    expect(detection).toHaveFocus()
+    expect(fireEvent.keyDown(detection, { key: 'ArrowLeft' })).toBe(false)
+    expectSelected(comparison, detection)
+    expect(comparison).toHaveFocus()
+    expect(fireEvent.keyDown(comparison, { key: 'Home' })).toBe(false)
+    expectSelected(detection, comparison)
+    expect(detection).toHaveFocus()
+    expect(fireEvent.keyDown(detection, { key: 'End' })).toBe(false)
+    expectSelected(comparison, detection)
+    expect(comparison).toHaveFocus()
+  })
+
+  it('期間や対象を変えて読み込んでも手掛かりのタブを保ち、URL には載せない', async () => {
+    setup()
+    renderTimeline()
+    await answer(0)
+    const previousHash = window.location.hash
+    openClueComparison()
+    expect(window.location.hash).toBe(previousHash)
+
+    fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+    await waitFor(() => expect(harness.calls).toHaveLength(2))
+    await act(async () => harness.calls[1].resolve(jsonResponse({}, 500)))
+    fireEvent.click(screen.getByRole('button', { name: '更新' }))
+    await answer(2, populated({ highlights: { ...populated().highlights, new_event_types: [] } }))
+    expect(screen.getByRole('tab', { name: '初出と平常比較（未判定）', selected: true })).toBeVisible()
+    expect(screen.getByRole('tabpanel', { name: '初出と平常比較（未判定）' })).toBeVisible()
+    expect(window.location.hash).toBe('#/timeline?range=6h')
+
+    window.history.replaceState(null, '', `/#/timeline?range=6h&vcenter_id=${VC}&entity=vm-a&entity_moid=vm-10`)
+    fireEvent(window, new HashChangeEvent('hashchange'))
+    await answer(3)
+    expect(harness.calls[3].body).toMatchObject({ vcenter_id: VC, entity: 'vm-a', entity_moid: 'vm-10' })
+    expect(screen.getByRole('tabpanel', { name: '初出と平常比較（1 件・一部未判定）' })).toBeVisible()
+  })
+
+  it('アラームのカードと件数をタブに分け、期間全体に戻すと選択欄にフォーカスする', async () => {
+    const { clues } = setupAlarmClues()
+    clues.mockImplementation(() => jsonResponse({ ...ALARM_CLUES, config_changes: [CONFIG_CHANGE], config_changes_total: 4 }))
+    renderTimeline()
+    await answer(0)
+    const picker = await screen.findByRole('combobox', { name: '手掛かりを探すアラーム' })
+    const returnButton = { name: '期間全体の手掛かりに戻す' }
+    expect(screen.queryByRole('button', returnButton)).not.toBeInTheDocument()
+    fireEvent.change(picker, { target: { value: ALARM_ID } })
+    const detection = await screen.findByRole('tabpanel', { name: '検知と変更（障害 未判定・変更 4・対象 未判定）' })
+    expect(within(detection).getByRole('heading', { name: '最初の兆候' })).toBeVisible()
+    expect(within(detection).getByRole('region', { name: '構成変更' })).toBeVisible()
+    expect(within(detection).queryByRole('heading', { name: '初めて出たイベント種別' })).not.toBeInTheDocument()
+
+    openClueComparison()
+    const comparison = screen.getByRole('tabpanel', { name: '初出と平常比較（1 件・一部未判定）' })
+    expect(within(comparison).getByRole('heading', { name: '初めて出たイベント種別' })).toBeVisible()
+    expect(within(comparison).queryByRole('heading', { name: '最初の兆候' })).not.toBeInTheDocument()
+    expect(within(comparison).queryByRole('region', { name: '構成変更' })).not.toBeInTheDocument()
+    const reset = screen.getByRole('button', returnButton)
+    reset.focus()
+    fireEvent.click(reset)
+    expect(picker).toHaveValue('')
+    expect(picker).toHaveFocus()
+    expect(screen.queryByRole('button', returnButton)).not.toBeInTheDocument()
+    expect(within(comparison).getByRole('region', { name: '期間全体の手掛かり' })).toBeVisible()
+    expect(harness.calls).toHaveLength(1)
+  })
+
+  it('時刻順を開くと原因は未判定と示し、構成変更・最初の兆候・障害パターンを時刻で並べる', async () => {
+    setup()
+    renderTimeline()
+    await answer(0, populated({
+      highlights: {
+        ...populated().highlights,
+        config_changes: [CONFIG_CHANGE],
+        config_changes_total: 3,
+        config_changes_truncated: true,
+        detected_patterns: [{ ...DETECTED_PATTERN, first_utc: '2026-03-22T00:15:00Z', last_utc: '2026-03-22T00:17:00Z' }],
+        detected_patterns_total: 2,
+      },
+    }))
+    const detection = screen.getByRole('tabpanel', { name: '検知と変更（障害 2・変更 3・対象 1）' })
+    const summary = within(detection).getByText(/^手掛かりを時刻の順に並べる/, { selector: 'summary' })
+    const chronology = summary.closest('details')!
+    expect(summary).toHaveTextContent('原因は判定していません')
+    expect(chronology).not.toHaveAttribute('open')
+    fireEvent.click(summary)
+    expect(chronology).toHaveAttribute('open')
+    const [change, first, pattern] = within(chronology).getAllByRole('listitem')
+    expect(change).toHaveTextContent(/構成変更.*VM の構成変更/)
+    expect(first).toHaveTextContent(/最初の兆候.*VmPoweredOffEvent/)
+    expect(pattern).toHaveTextContent(`障害パターン${DETECTED_PATTERN.title}`)
+    expect(within(chronology).getByText('障害パターンはほかに 1 件あります。')).toBeVisible()
+    expect(within(chronology).getByText('構成変更はほかに 2 件あります。')).toBeVisible()
+    expect(within(chronology).getByText('取得範囲の上限により、古い構成変更は省きました。')).toBeVisible()
+  })
+
+  it('取得した手掛かりが 0 件のとき、判定済みと未判定を区別する', async () => {
+    setup()
+    renderTimeline()
+    await answer(0, emptyViewResponse({ highlights: { first_signal: null, config_changes: [], new_log_patterns: null } }))
+    const detection = screen.getByRole('tabpanel', { name: '検知と変更（障害 0・変更 0・対象 0）' })
+    expect(within(detection).getByText('判定しましたが、この期間に障害パターンは検知されませんでした。')).toBeVisible()
+    expect(within(detection).getByRole('region', { name: '構成変更' })).toHaveTextContent('この期間に構成変更はありません（判定済み）')
+    expect(within(detection).getByText('取得できた範囲を判定しましたが、最初の兆候はありません。')).toBeVisible()
+    fireEvent.click(within(detection).getByText(/^手掛かりを時刻の順に並べる/, { selector: 'summary' }))
+    expect(within(detection).getByText('この範囲に並べる手掛かりはありません。')).toBeVisible()
+    openClueComparison()
+    const comparison = screen.getByRole('tabpanel', { name: '初出と平常比較（未判定）' })
+    expect(within(comparison).getByText('判定しましたが、この期間に初出のイベント種別はありません。')).toBeVisible()
+    expect(within(within(comparison).getByRole('region', { name: '初めて警告以上で出たログの型' }))
+      .getByText('判定していません')).toBeVisible()
+  })
+
+  it.each([
+    { omitted: ['apd-timeout'], changes: [], patternCount: '未判定', changeCount: '0' },
+    { omitted: [], changes: null, patternCount: '0', changeCount: '未判定' },
+  ])('時刻順の空表示を判定済みと区別する（障害 $patternCount・変更 $changeCount）', async ({
+    omitted, changes, patternCount, changeCount,
+  }) => {
+    setup()
+    renderTimeline()
+    await answer(0, emptyViewResponse({ highlights: { first_signal: null, omitted_patterns: omitted, config_changes: changes } }))
+    const detection = within(screen.getByRole('tabpanel', { name: `検知と変更（障害 ${patternCount}・変更 ${changeCount}・対象 0）` }))
+    if (omitted.length) expect(detection.getByText(/判定しなかったパターンがあります/)).toBeVisible()
+    if (changes === null) expect(within(detection.getByRole('region', { name: '構成変更' })).getByText('判定していません')).toBeVisible()
+    const summary = detection.getByText(/^手掛かりを時刻の順に並べる/, { selector: 'summary' })
+    fireEvent.click(summary)
+    expect(within(summary.closest('details')!).getByText('並べられる手掛かりはありません。未判定の項目があります。')).toBeVisible()
+  })
+
+  it('時刻の記録がない構成変更も時刻順の末尾に表示する', async () => {
+    setup()
+    renderTimeline()
+    await answer(0, populated({ highlights: {
+      ...populated().highlights,
+      config_changes: [{ ...CONFIG_CHANGE, first_utc: '' }],
+      config_changes_total: 1,
+    } }))
+    const summary = screen.getByText(/^手掛かりを時刻の順に並べる/, { selector: 'summary' })
+    fireEvent.click(summary)
+    const entries = within(summary.closest('details')!).getAllByRole('listitem')
+    expect(entries[0]).toHaveTextContent('最初の兆候')
+    expect(entries.at(-1)).toHaveTextContent('時刻の記録なし・構成変更')
+  })
+
+  it('時刻順の一覧に、件数が分からなくても取得範囲の上限で省いた構成変更を知らせる', async () => {
+    setup()
+    renderTimeline()
+    await answer(0, populated({ highlights: {
+      ...populated().highlights,
+      config_changes: [CONFIG_CHANGE],
+      config_changes_total: 1,
+      config_changes_truncated: true,
+    } }))
+    const summary = screen.getByText(/^手掛かりを時刻の順に並べる/, { selector: 'summary' })
+    fireEvent.click(summary)
+    const chronology = within(summary.closest('details')!)
+    expect(chronology.getByText('取得範囲の上限により、古い構成変更は省きました。')).toBeVisible()
+    expect(chronology.queryByText(/構成変更はほかに/)).not.toBeInTheDocument()
+  })
+
+  it('手掛かりのタブを同じ高さに並べ、件数を小さくしてタブ名の下に表示する', () => {
+    const rules = timelineStyles().filter((rule): rule is CSSStyleRule => rule instanceof CSSStyleRule)
+    const ruleFor = (selector: string) => rules.find((rule) => rule.selectorText === selector)?.style
+    expect(ruleFor('.timeline-highlights__tabs')?.display).toBe('grid')
+    expect(ruleFor(".timeline-highlights__tabs [role='tab']")?.flexDirection).toBe('column')
+    expect(ruleFor('.timeline-highlights__tab-count')?.fontSize).toBe('var(--font-size-caption2)')
+  })
+
+  it('イベント・指標・ログを種別に選んでいないときは未取得と表示する', async () => {
+    window.history.replaceState(null, '', '/#/timeline?range=1h&sources=alert')
+    setup()
+    renderTimeline()
+    await answer(0, emptyViewResponse())
+    const detection = within(screen.getByRole('tabpanel', { name: '検知と変更（障害 未取得・変更 未取得・対象 0）' }))
+    expect(detection.getByText('イベントは取得していません（調査条件の種別で選んでいません）。')).toBeVisible()
+    openClueComparison()
+    const comparison = within(screen.getByRole('tabpanel', { name: '初出と平常比較（未判定）' }))
+    for (const source of ['イベント', '指標', 'ログ']) {
+      expect(comparison.getByText(`${source}は取得していません（調査条件の種別で選んでいません）。`)).toBeVisible()
+    }
+  })
+
+  it('初出と平常比較をすべて判定した場合は該当なしを 0 件と表示する', async () => {
+    setup()
+    renderTimeline()
+    await answer(0, emptyViewResponse({ highlights: {
+      new_log_patterns: [],
+      baseline_status: 'ok',
+      unusual_event_types: [],
+      unusual_metrics: [],
+      unusual_log_hosts: [],
+    } }))
+    openClueComparison()
+    expect(screen.getByRole('tabpanel', { name: '初出と平常比較（0 件）' })).toBeVisible()
+  })
+
+  it('対象名がなくログを取得できないときは、初出と平常比較の件数から外す', async () => {
+    window.history.replaceState(null, '', `/#/timeline?range=1h&vcenter_id=${VC}&entity_moid=vm-10`)
+    setup()
+    renderTimeline()
+    await answer(0, populated({
+      highlights: {
+        ...populated().highlights,
+        new_log_patterns: [NEW_LOG_PATTERN_EXAMPLE],
+        new_log_patterns_total: 4,
+        baseline_status: 'ok',
+        unusual_log_hosts: [],
+        unusual_log_hosts_total: 2,
+      },
+    }))
+    openClueComparison()
+    const comparison = screen.getByRole('tabpanel', { name: '初出と平常比較（1 件・一部未判定）' })
+    expect(within(comparison).getByText('ログは取得していません（対象名がないため）。')).toBeVisible()
+    expect(within(comparison).queryByRole('region', { name: '初めて警告以上で出たログの型' })).not.toBeInTheDocument()
+    expect(within(comparison).queryByRole('region', { name: 'エラーログが多いホスト' })).not.toBeInTheDocument()
+  })
+
+  it('ログだけを選んで取得できなかったときは、影響の大きい対象と最初の兆候を 0 件扱いしない', async () => {
+    window.history.replaceState(null, '', FIXED_IMPACT_HASH + '&sources=log')
+    setup()
+    renderTimeline()
+    await answer(0, emptyViewResponse())
+    const detection = within(screen.getByRole('tabpanel', { name: '検知と変更（障害 未取得・変更 未取得・対象 未取得）' }))
+    expect(detection.getByText('ログは取得していません（対象名がないため）。')).toBeVisible()
+    expect(detection.queryByText(/取得できた範囲を判定しましたが、最初の兆候はありません/)).not.toBeInTheDocument()
   })
 
   it('アラームの手掛かりを表示中も、調査資料は本体の読み込み条件で出力する', async () => {
@@ -543,6 +809,23 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(alarmPicker()).toHaveValue(ALARM_ID)
     expect(screen.getByRole('region', { name: 'アラームの手掛かり' })).toBeInTheDocument()
     expect(clues).toHaveBeenCalledTimes(1)
+  })
+
+  it('アラーム候補の更新失敗中に期間全体へ戻すと、手掛かりの見出しにフォーカスする', async () => {
+    const { history } = setupAlarmClues()
+    history.mockImplementationOnce(() => alarmHistoryResponse()).mockImplementation(() => jsonResponse({}, 500))
+    renderTimeline()
+    await answer(0)
+    fireEvent.change(await screen.findByRole('combobox', { name: '手掛かりを探すアラーム' }), { target: { value: ALARM_ID } })
+    await screen.findByRole('region', { name: 'アラームの手掛かり' })
+    await act(async () => vi.advanceTimersByTimeAsync(5 * 60_000))
+    await screen.findByText('選択期間のアラームを取得できませんでした。')
+    const reset = screen.getByRole('button', { name: '期間全体の手掛かりに戻す' })
+    reset.focus()
+    fireEvent.click(reset)
+    expect(screen.queryByRole('combobox', { name: '手掛かりを探すアラーム' })).not.toBeInTheDocument()
+    expect(screen.getByRole('region', { name: '期間全体の手掛かり' })).toBeVisible()
+    expect(screen.getByRole('heading', { name: '自動で見つけた手掛かり' })).toHaveFocus()
   })
 
   it('直近 1 時間を更新して期間がずれても、同じアラームの選択を保つ', async () => {
@@ -641,6 +924,8 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(picker).toBeVisible()
     fireEvent.change(picker, { target: { value: ALARM_ID } })
     expect(await screen.findByText(/サーバが混み合っています/)).toBeVisible()
+    expect(screen.getByRole('tab', { name: '検知と変更', selected: true })).toBeVisible()
+    expect(screen.getByRole('button', { name: '期間全体の手掛かりに戻す' })).toBeVisible()
     await act(async () => vi.advanceTimersByTimeAsync(10_000))
     expect(clues).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole('button', { name: '手掛かりを再読み込み' }))
@@ -2011,9 +2296,14 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     const overview = within(screen.getByRole('region', { name: '件数の推移' }))
     expect(overview.getByText('対象名が無いため、エラーログは集計していません。')).toBeVisible()
     expect(overview.getByText('この条件で表示できる集計はありません。')).toBeVisible()
-    for (const name of ['自動で見つけた手掛かり', '出来事の一覧']) {
-      expect(within(screen.getByRole('region', { name })).getByText(/^ログは集計していません。/)).toBeVisible()
-    }
+    const items = within(screen.getByRole('region', { name: '出来事の一覧' }))
+    expect(items.getByText(/^ログは集計していません。/)).toBeVisible()
+    const clues = within(screen.getByRole('region', { name: '自動で見つけた手掛かり' }))
+    const reason = 'ログは取得していません（対象名がないため）。'
+    expect(clues.getByText(reason)).toBeVisible()
+    openClueComparison()
+    expect(clues.getAllByText(reason)).toHaveLength(1)
+    expect(clues.queryByText(/ログは集計していません/)).not.toBeInTheDocument()
     expect(screen.queryByText('この期間に出来事はありません。')).not.toBeInTheDocument()
     expect(screen.getByRole('status', { name: 'タイムラインの読み込み' })).toHaveTextContent(/ログ.*集計していません/)
   })
@@ -2510,7 +2800,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(target.getByRole('heading', { name: '絞った対象の影響範囲と変更' })).toHaveFocus()
   })
 
-  it('検知があると既存の 3 つのハイライトと並んで表示し、省いたパターンがなければ定義を取得しない', async () => {
+  it('検知を最初の兆候と影響の大きい対象と同じタブに出し、省いたパターンがなければ定義を取得しない', async () => {
     setup()
     const loadDefinitions = vi.fn(() => jsonResponse([]))
     harness.extra.set('/api/event-patterns', loadDefinitions)
@@ -2519,7 +2809,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       ...populated().highlights, detected_patterns: [DETECTED_PATTERN], detected_patterns_total: 1, omitted_patterns: [],
     } }))
     const highlights = within(await screen.findByRole('region', { name: '期間全体の手掛かり' }))
-    for (const name of ['最初の兆候', '影響の大きい対象', '初めて出たイベント種別', '検知した障害パターン']) {
+    for (const name of ['最初の兆候', '影響の大きい対象', '検知した障害パターン']) {
       expect(highlights.getByRole('heading', { name })).toBeInTheDocument()
     }
     expect(loadDefinitions).not.toHaveBeenCalled()
@@ -2678,21 +2968,25 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
   })
 
   describe('初めて警告以上で出たログの型', () => {
-    const card = async () => within(await screen.findByRole('region', { name: '初めて警告以上で出たログの型' }))
+    const card = async () => {
+      openClueComparison()
+      return within(await screen.findByRole('region', { name: '初めて警告以上で出たログの型' }))
+    }
     const utcFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'medium', timeZone: 'UTC' })
 
     it.each([
       { highlights: { new_log_patterns: null }, message: '判定していません' },
       {
-        highlights: { new_log_patterns: [], log_patterns_backfill_pending: true },
+        highlights: { new_log_patterns: [], new_log_patterns_total: 4, log_patterns_backfill_pending: true },
         message: 'ログの型を埋め戻し中のため判定していません',
       },
-      { highlights: { new_log_patterns: [] }, message: 'この期間に該当する型はありません' },
+      { highlights: { new_log_patterns: [] }, message: 'この期間に該当する型はありません（判定済み）' },
     ])('判定の状態を表示する（$message）', async ({ highlights, message }) => {
       setup()
       renderTimeline()
       await answer(0, emptyViewResponse({ highlights }))
       expect((await card()).getByText(message)).toBeInTheDocument()
+      expect(screen.getByRole('tab', { name: '初出と平常比較（未判定）', selected: true })).toBeVisible()
     })
 
     it('ログを選んでいない空の結果ではログの型を出さず、手掛かりに空の理由を表示する', async () => {
@@ -2701,6 +2995,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       renderTimeline()
       await answer(0, emptyViewResponse())
       await screen.findByText('この期間に出来事はありません。')
+      openClueComparison()
       const clues = within(screen.getByRole('region', { name: '自動で見つけた手掛かり' }))
       expect(clues.queryByRole('region', { name: '初めて警告以上で出たログの型' })).not.toBeInTheDocument()
       expect(clues.getByText(/^この期間の出来事は 0 件です/)).toBeVisible()
@@ -2759,7 +3054,10 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
   })
 
   describe('平常との比較', () => {
-    const card = async (name: string) => within(await screen.findByRole('region', { name }))
+    const card = async (name: string) => {
+      openClueComparison()
+      return within(await screen.findByRole('region', { name }))
+    }
     const band = { low: 2, median: 3.25, high: 4.5, weeks: 4 }
     const EVENT_TYPE = {
       vcenter_id: VC, vcenter_name: 'vc-base', event_type: 'vim.event.BaseEvent', count: 9, band,
@@ -2789,8 +3087,9 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     ])('判定していない状態（%s）の文言とまとめを表示する', async (status, text, summary) => {
       setup()
       renderTimeline()
-      await answer(0, emptyViewResponse({ highlights: { baseline_status: status } }))
+      await answer(0, emptyViewResponse({ highlights: { baseline_status: status, new_log_patterns: [] } }))
       expect((await card('平常との比較')).getByText(text)).toBeInTheDocument()
+      expect(screen.getByRole('tab', { name: '初出と平常比較（未判定）', selected: true })).toBeVisible()
       expect(within(screen.getByRole('region', { name: '自動で見つけた手掛かり' })).getByText(summary, {
         exact: false, selector: '.timeline-highlights__summary > p',
       })).toBeVisible()
@@ -2799,7 +3098,14 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     it('平常の範囲・時間帯・リンクを表示し、まとめにも件数を出す', async () => {
       setup()
       renderTimeline()
-      await answer(0, emptyViewResponse({ highlights: okHighlights({ unusual_event_types_total: 3 }) }))
+      await answer(0, emptyViewResponse({
+        omitted_sources: [{ source: 'log', reason: 'too_many_rows' }],
+        highlights: okHighlights({
+          unusual_event_types_total: 3,
+          new_log_patterns: [NEW_LOG_PATTERN_EXAMPLE],
+          new_log_patterns_total: 4,
+        }),
+      }))
       const events = await card('平常より多いイベント種別')
       const item = events.getByText('vim.event.BaseEvent').closest('li')!
       expect(item).toHaveTextContent('vc-base・9 件・平常 2〜4.5 件（中央値 3.3、4 週）')
@@ -2815,6 +3121,9 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(metric).toHaveTextContent('host.cpu.usage_pct')
       expect(metric).toHaveTextContent('91（平常より多い）・平常 10〜30（中央値 20、4 週）・期間全体')
       const logs = await card('エラーログが多いホスト')
+      expect(screen.getByRole('tab', { name: '初出と平常比較（9 件）', selected: true })).toBeVisible()
+      expect(screen.getByText('一覧のログは件数の上限を超えたため取得していません。')).toBeVisible()
+      expect(screen.getByRole('region', { name: '初めて警告以上で出たログの型' })).toHaveTextContent('Storage retry took <DURATION>')
       const logHref = logs.getByRole('link', { name: /ログで開く/ }).getAttribute('href')!
       expect(logHref.split('?')[0]).toBe('#/logs')
       expect(new URLSearchParams(logHref.split('?')[1]).get('to')).toBe('2026-03-22T01:00:00.000Z')
@@ -2841,7 +3150,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await answer(0, emptyViewResponse({ highlights: okHighlights({
         unusual_event_types: [], unusual_log_hosts: null, unusual_metrics: null,
       }) }))
-      expect((await card('平常より多いイベント種別')).getByText('この期間に該当するものはありません')).toBeInTheDocument()
+      expect((await card('平常より多いイベント種別')).getByText('この期間に該当するものはありません（判定済み）')).toBeInTheDocument()
       expect(screen.queryByRole('region', { name: '平常から外れた指標' })).not.toBeInTheDocument()
       expect(screen.queryByRole('region', { name: 'エラーログが多いホスト' })).not.toBeInTheDocument()
     })
@@ -2939,8 +3248,8 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     })
 
     it.each([
-      [[], null, 'この期間に構成変更はありません'],
-      [[], CONFIG_CHANGE.last_utc, '起点までに構成変更はありません'],
+      [[], null, 'この期間に構成変更はありません（判定済み）'],
+      [[], CONFIG_CHANGE.last_utc, '起点までに構成変更はありません（判定済み）'],
       [null, null, '判定していません'],
     ])('変更の詳細が無いときに状態を表示する（%j、起点 %s）', async (config_changes, anchor, message) => {
       setup()
@@ -3155,14 +3464,17 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     fireEvent.click(within(highlights).getByRole('button', { name: /vm-a \/ VmPoweredOffEvent/ }))
     const row = (await rowButton(/VmPoweredOffEvent/)).closest('li')!
     expect(row).toHaveClass('timeline-row--revealed')
-    expect(within(highlights).getByText(/初めて出たイベント種別/)).toBeInTheDocument()
-    fireEvent.click(within(highlights).getByRole('button', { name: 'vm-a' }))
+    openClueComparison()
+    const fresh = screen.getByRole('heading', { name: '初めて出たイベント種別' }).parentElement!
+    expect(fresh).toHaveTextContent('VmPoweredOffEvent 3 件・最大スコア 55・最初')
+    fireEvent.click(screen.getByRole('tab', { name: /^検知と変更/ }))
+    fireEvent.click(within(screen.getByRole('region', { name: '期間全体の手掛かり' })).getByRole('button', { name: 'vm-a' }))
     await answer(1)
     expect(harness.calls[1].body).toMatchObject({ entity: 'vm-a', vcenter_id: VC, entity_moid: 'vm-10' })
     expect(window.location.hash).toContain('entity_moid=vm-10')
   })
 
-  it('一覧に含まれない最初の兆候はクリックできない旨を出し、データの無い項目は出さない', async () => {
+  it('一覧に含まれない最初の兆候はクリックできない旨を出し、影響の大きい対象がなければカードを出さない', async () => {
     setup()
     renderTimeline()
     await answer(
@@ -3175,11 +3487,11 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         },
       }),
     )
-    expect(await screen.findByText('切り捨てられた警告')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /切り捨てられた警告/ })).not.toBeInTheDocument()
-    expect(screen.getByText(/一覧に含まれていません/)).toBeInTheDocument()
+    const first = within(screen.getByRole('heading', { name: '最初の兆候' }).parentElement!)
+    expect(first.getByText('切り捨てられた警告')).toBeVisible()
+    expect(first.queryByRole('button', { name: /切り捨てられた警告/ })).not.toBeInTheDocument()
+    expect(first.getByText(/一覧に含まれていません/)).toBeInTheDocument()
     expect(screen.queryByText('影響の大きい対象')).not.toBeInTheDocument()
-    expect(screen.queryByText('初めて出たイベント種別')).not.toBeInTheDocument()
   })
 
   it('件数の推移グラフ: キーボードで棒を選んで Enter で期間をその範囲に絞り、「絞り込み前の期間に戻す」で戻せる', async () => {
@@ -3818,8 +4130,11 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       const highlights = await screen.findByRole('region', { name: '期間全体の手掛かり' })
       expect(within(highlights).getByRole('heading', { name: '最初の兆候' })).toBeInTheDocument()
       expect(within(highlights).queryByRole('heading', { name: '検知した障害パターン' })).not.toBeInTheDocument()
+      expect(screen.getByRole('tab', { name: /検知と変更（障害 未判定・変更 未判定・対象 / })).toBeVisible()
+      expect(within(highlights).getByText('障害パターンの検知記録なし')).toBeVisible()
       expect(within(within(highlights).getByRole('region', { name: '構成変更' })).getByText('判定していません')).toBeInTheDocument()
-      expect(within(highlights).queryByRole('region', { name: '初めて警告以上で出たログの型' })).not.toBeInTheDocument()
+      openClueComparison()
+      expect(screen.queryByRole('region', { name: '初めて警告以上で出たログの型' })).not.toBeInTheDocument()
       expect(await rowButton(/VmPoweredOffEvent/)).toBeInTheDocument()
     })
 
@@ -3830,6 +4145,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       const detail = detailOf({ result: emptyViewResponse({ highlights }) })
       await openSnapshot(listItem(), detail)
       await screen.findByRole('note', { name: '保存時点の内容' })
+      openClueComparison()
       const card = await screen.findByRole('region', { name: '初めて警告以上で出たログの型' })
       expect(card).toHaveTextContent(highlights.log_patterns_backfill_pending ? '埋め戻し中' : 'この期間に該当する型はありません')
     })
@@ -3837,6 +4153,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     it('旧スナップショット（比較の状態なし）では、判定していない旨を表示する', async () => {
       await openSnapshot(listItem(), detailOf({ result: emptyViewResponse() }))
       await screen.findByRole('note', { name: '保存時点の内容' })
+      openClueComparison()
       const card = await screen.findByRole('region', { name: '平常との比較' })
       expect(card).toHaveTextContent('判定していません（この機能の前に保存した結果）')
     })

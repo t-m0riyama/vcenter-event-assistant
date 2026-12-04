@@ -771,17 +771,88 @@
 }
 
 /* ---- ハイライト ---- */
-.timeline-highlights__alarm-picker {
+.timeline-highlights__alarm-picker,
+.timeline-highlights__alarm-picker label {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   justify-items: start;
   gap: var(--spacing-1);
+}
+
+.timeline-highlights__alarm-picker {
   margin-bottom: var(--spacing-3);
 }
 
+.timeline-highlights__alarm-picker label,
 .timeline-highlights__alarm-picker select {
   min-width: 0;
   max-width: 100%;
+}
+
+.timeline-highlights__tabs {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: var(--spacing-1);
+  margin-block: var(--spacing-2);
+}
+
+.timeline-highlights__tabs [role='tab'] {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--spacing-1);
+  padding: var(--spacing-2);
+  background: var(--color-background-secondary);
+  color: var(--color-text-primary);
+  border: 1px solid var(--color-control-border);
+  border-radius: var(--radius-panel);
+  font: inherit;
+  line-height: 1.35;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.timeline-highlights__tab-count {
+  font-size: var(--font-size-caption2);
+  font-weight: var(--font-weight-regular);
+}
+
+.timeline-highlights__tabs [aria-selected='true'] {
+  background: var(--color-primary-50);
+  color: var(--color-accent-text);
+  border-color: var(--color-accent-text);
+  font-weight: 600;
+}
+
+.timeline-highlights__tabs [role='tab']:focus-visible,
+.timeline-highlights__tabpanel:focus-visible,
+.timeline-highlights__chronology summary:focus-visible {
+  outline: 2px solid var(--color-accent-text);
+  outline-offset: -2px;
+}
+
+.timeline-highlights__chronology {
+  margin-bottom: var(--spacing-3);
+}
+
+.timeline-highlights__chronology summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.timeline-highlights__chronology :is(ol, p) {
+  margin-block: var(--spacing-2) 0;
+}
+
+.timeline-highlights__chronology ol {
+  display: grid;
+  gap: var(--spacing-2);
+  padding-inline-start: var(--spacing-6);
+}
+
+.timeline-highlights__chronology li > span {
+  display: block;
 }
 
 .timeline-highlights__grid {
@@ -836,7 +907,6 @@
   font-size: var(--font-size-footnote);
 }
 
-.timeline-highlights__grid:not(:empty) + .timeline-highlights__grid,
 .timeline-highlights__grouped > .hint,
 .timeline-highlights__omitted {
   margin-top: var(--spacing-3);
