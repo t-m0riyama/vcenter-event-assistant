@@ -3160,6 +3160,71 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     }
   })
 
+  it.each([
+    ['見えていた', false],
+    ['ページを読み進めて見えなくなっていた', true],
+  ])('読み直した結果で列が押し下げられると、直前に%s段の見出しと帯だけを合わせ直す', async (_name, scrolledAway) => {
+    const originalWidth = window.innerWidth
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      disconnect() {}
+    })
+    try {
+      setViewportWidth(1280)
+      setup()
+      renderTimeline()
+      await answer(0, markerResponse())
+      const header = investigationHeader()
+      vi.spyOn(header, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 44, 1280, 170))
+      const heading = screen.getByRole('heading', { name: '出来事の一覧', exact: true })
+      const column = pageScrollTarget(heading)
+      Object.defineProperties(column, {
+        clientHeight: { value: 360 },
+        scrollHeight: { value: 1000 },
+      })
+      // 段 3 の列の上端が、固定の見出しのすぐ下にある。
+      let columnTop = 215
+      vi.spyOn(column, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, columnTop, 450, 360))
+      vi.spyOn(heading.parentElement!, 'getBoundingClientRect').mockImplementation(() =>
+        new DOMRect(0, columnTop + 2 - column.scrollTop, 450, 48),
+      )
+      vi.spyOn(heading, 'getBoundingClientRect').mockImplementation(() =>
+        new DOMRect(0, columnTop + 6 - column.scrollTop, 240, 24),
+      )
+      fireEvent.click(within(investigationSteps()).getByRole('button', { name: '3 出来事で確かめる' }))
+      fireEvent.click(overviewMarker(/^アラート 6 件/))
+      const band = column.querySelector<HTMLElement>('.timeline-items__highlight[data-active]')!
+      vi.spyOn(band, 'getBoundingClientRect').mockImplementation(() =>
+        new DOMRect(0, columnTop + 120 - column.scrollTop, 450, 40),
+      )
+      if (scrolledAway) {
+        columnTop = -400
+        fireEvent.scroll(document)
+      }
+
+      const alignColumn = vi.spyOn(column, 'scrollIntoView').mockImplementation(() => { columnTop = 215 })
+      const scrollPage = vi.spyOn(window, 'scrollBy').mockImplementation(() => {})
+      fireEvent.click(within(header).getByRole('button', { name: '更新', exact: true }))
+      // 応答で件数の推移の欄が伸び、固定の見出しの高さは同じまま列が画面の下へ押し出される。
+      await act(async () => {
+        columnTop = scrolledAway ? -400 + 290 : window.innerHeight + 100
+        await answer(1, markerResponse())
+      })
+      expect(scrollPage).not.toHaveBeenCalled()
+      if (scrolledAway) {
+        expect(alignColumn).not.toHaveBeenCalled()
+        return
+      }
+      expect(alignColumn).toHaveBeenCalledExactlyOnceWith({ block: 'start' })
+      const headerBottom = header.getBoundingClientRect().bottom
+      expect(heading.getBoundingClientRect().top).toBeGreaterThanOrEqual(headerBottom)
+      expect(band.getBoundingClientRect().top).toBeGreaterThanOrEqual(headerBottom)
+      expect(band.getBoundingClientRect().bottom).toBeLessThanOrEqual(window.innerHeight)
+    } finally {
+      setViewportWidth(originalWidth)
+    }
+  })
+
   it('読み直す間は表示中の条件を要約し、読み込みを見出しのライブ領域 1 つで知らせる', async () => {
     window.history.replaceState(null, '', FIXED_IMPACT_HASH)
     setup()

@@ -38,7 +38,7 @@ import { TimelineItemMarkers, type ItemMarkerSelection } from './TimelineItemMar
 import { TimelineOverviewChart } from './TimelineOverviewChart'
 import { TimelineSnapshotSection } from './TimelineSnapshotSection'
 import { KIND_LABELS } from './timelineLabels'
-import { keepTimelineHeadingVisible, scrollTimelineTarget } from './timelineScroll'
+import { isTimelineHeadingVisible, keepTimelineHeadingVisible, restoreTimelineHeading, scrollTimelineTarget } from './timelineScroll'
 import {
   defaultImpactTime,
   groupTimelineItemsByFilter,
@@ -178,6 +178,8 @@ export function TimelinePanel({
   const headerRef = useRef<HTMLElement>(null)
   const [currentStep, setCurrentStep] = useState<InvestigationStep>(1)
   const currentDestinationHeading = useRef<HTMLHeadingElement | null>(null)
+  /** 結果を描き直す直前に、今の段の見出しが画面に見えていたか。 */
+  const destinationVisible = useRef(false)
   const [compactConditionsOpen, setCompactConditionsOpen] = useState(false)
   const conditionsRef = useRef<HTMLElement>(null)
   const conditionsHeading = useRef<HTMLHeadingElement>(null)
@@ -198,6 +200,9 @@ export function TimelinePanel({
     const tabs = panel.closest('.app')?.querySelector<HTMLElement>('.tabs')
     const page = document.documentElement
     let previousHeaderHeight = 0
+    const rememberDestinationVisibility = () => {
+      destinationVisible.current = !narrowWorkbench && isTimelineHeadingVisible(currentDestinationHeading.current, header)
+    }
     const updateScrollOffsets = () => {
       const headerHeight = Math.ceil(header.getBoundingClientRect().height) || header.offsetHeight
       const tabsHeight = Math.ceil(tabs?.getBoundingClientRect().height ?? 0) || tabs?.offsetHeight || 0
@@ -208,6 +213,7 @@ export function TimelinePanel({
         page.style.setProperty('--timeline-page-scroll-padding', `${tabsHeight + headerHeight}px`)
         if (previousHeaderHeight > 0 && headerHeight !== previousHeaderHeight) {
           keepTimelineHeadingVisible(currentDestinationHeading.current, header, previousHeaderHeight)
+          rememberDestinationVisibility()
         }
       }
       previousHeaderHeight = headerHeight
@@ -216,8 +222,11 @@ export function TimelinePanel({
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(updateScrollOffsets)
     observer?.observe(header, { box: 'border-box' })
     if (tabs) observer?.observe(tabs, { box: 'border-box' })
+    // 列の中のスクロールも拾うため、捕捉の段で聞く。
+    document.addEventListener('scroll', rememberDestinationVisibility, { capture: true, passive: true })
     return () => {
       observer?.disconnect()
+      document.removeEventListener('scroll', rememberDestinationVisibility, { capture: true })
       if (!narrowWorkbench) page.style.removeProperty('--timeline-page-scroll-padding')
     }
   }, [active, narrowWorkbench])
@@ -260,6 +269,15 @@ export function TimelinePanel({
   }, [])
 
   const { data } = c
+  const renderedData = useRef(data)
+  useLayoutEffect(() => {
+    if (renderedData.current === data) return
+    renderedData.current = data
+    const header = headerRef.current
+    if (!active || narrowWorkbench || !data || !header || !destinationVisible.current) return
+    // 読み直した結果で列の上の欄が伸びると、固定の見出しの高さが同じでも列が押し下げられる。
+    restoreTimelineHeading(currentDestinationHeading.current, header)
+  }, [active, data, narrowWorkbench])
   const [reaggregatingSaved, setReaggregatingSaved] = useState(false)
   if (reaggregatingSaved && (c.error || data !== null)) setReaggregatingSaved(false)
   const recalculating = c.loading && data !== null
@@ -630,6 +648,7 @@ export function TimelinePanel({
 
   const showConditions = () => {
     currentDestinationHeading.current = conditionsHeading.current
+    destinationVisible.current = true
     setCompactConditionsOpen(true)
     goTo(conditionsHeading.current)
   }
@@ -877,6 +896,7 @@ export function TimelinePanel({
       records: recordsHeading.current,
     }[destination]
     currentDestinationHeading.current = target
+    destinationVisible.current = true
     if (destination === 'anchor' && nearestAnchorId && !c.loading) {
       openItem(nearestAnchorId)
       return

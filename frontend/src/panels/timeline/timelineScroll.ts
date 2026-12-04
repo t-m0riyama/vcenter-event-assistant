@@ -13,28 +13,54 @@ function visibleColumnBounds(column: HTMLElement, headerBottom: number) {
   }
 }
 
+/** 段の見出しが、固定の見出し（高さ headerHeight）の下で、列の見えている範囲にあるか。 */
+export function isTimelineHeadingVisible(heading: HTMLElement | null, header: HTMLElement, headerHeight = header.getBoundingClientRect().height) {
+  if (!heading?.isConnected) return false
+  const column = heading.closest<HTMLElement>('.timeline-workbench__column')
+  if (!column) return false
+  const headingRect = heading.getBoundingClientRect()
+  const columnRect = column.getBoundingClientRect()
+  const visibleTop = Math.max(header.getBoundingClientRect().top + headerHeight, columnRect.top)
+  const visibleBottom = Math.min(window.innerHeight, columnRect.bottom)
+  return headingRect.bottom > visibleTop && headingRect.top < visibleBottom
+}
+
 /** 直前まで見えていた段の見出しを、固定帯の高さが変わったあとも見える位置に保つ。 */
 export function keepTimelineHeadingVisible(heading: HTMLElement | null, header: HTMLElement, previousHeight: number) {
+  if (!heading || !isTimelineHeadingVisible(heading, header, previousHeight)) return
+  const column = heading.closest<HTMLElement>('.timeline-workbench__column')!
+  keepColumnBelowHeader(column, header.getBoundingClientRect().bottom)
+  const band = column.querySelector<HTMLElement>(':scope > [data-workbench-sticky]')
+  if (!band || bandShown(band, column, header)) return
+  alignHeadingAndBand(heading, column, header, band)
+}
+
+/**
+ * 結果を描き直す前に見えていた段の見出しを、描き直しで列が押し下げられたあとも見える位置に戻す。
+ * 列の上の欄（件数の推移など）が伸び縮みしても、固定の見出しの高さは変わらないことがある。
+ * ページの位置を保つブラウザでは、列が画面の外へ流れたままになる。
+ */
+export function restoreTimelineHeading(heading: HTMLElement | null, header: HTMLElement) {
   if (!heading?.isConnected) return
   const column = heading.closest<HTMLElement>('.timeline-workbench__column')
   if (!column) return
-  const headerRect = header.getBoundingClientRect()
-  const headingRect = heading.getBoundingClientRect()
-  const columnRect = column.getBoundingClientRect()
-  const visibleTop = Math.max(headerRect.top + previousHeight, columnRect.top)
-  const visibleBottom = Math.min(window.innerHeight, columnRect.bottom)
-  if (headingRect.bottom <= visibleTop || headingRect.top >= visibleBottom) return
-
-  keepColumnBelowHeader(column, headerRect.bottom)
+  keepColumnBelowHeader(column, header.getBoundingClientRect().bottom)
   const band = column.querySelector<HTMLElement>(':scope > [data-workbench-sticky]')
-  if (!band) return
-  const bandRect = band.getBoundingClientRect()
-  const visible = visibleColumnBounds(column, headerRect.bottom)
-  if (bandRect.top >= visible.top && bandRect.bottom <= visible.bottom) return
+  if (isTimelineHeadingVisible(heading, header) && (!band || bandShown(band, column, header))) return
+  alignHeadingAndBand(heading, column, header, band)
+}
 
+function bandShown(band: HTMLElement, column: HTMLElement, header: HTMLElement) {
+  const bandRect = band.getBoundingClientRect()
+  const visible = visibleColumnBounds(column, header.getBoundingClientRect().bottom)
+  return bandRect.top >= visible.top && bandRect.bottom <= visible.bottom
+}
+
+function alignHeadingAndBand(heading: HTMLElement, column: HTMLElement, header: HTMLElement, band: HTMLElement | null) {
   // 見出しが見えていても、その下の帯が画面の下に押し出されることがある。
   // 段に移ったときと同じく、見出しの行を列内で合わせ、列の上端をページ側で合わせる。
   scrollTimelineTarget(heading.closest<HTMLElement>('.timeline-items__head') ?? heading, 'start')
+  if (!band) return
   const alignedHeaderBottom = header.getBoundingClientRect().bottom
   const aligned = visibleColumnBounds(column, alignedHeaderBottom)
   const overflow = band.getBoundingClientRect().bottom - aligned.bottom
