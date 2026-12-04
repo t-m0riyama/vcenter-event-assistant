@@ -394,11 +394,11 @@ describe('timelineModel', () => {
     expect(formatDurationMs(-5)).toBe('0 秒')
   })
 
-  it('省いた種別の知らせ: ログは「件数は上のグラフに出ている」、メトリクスは「グラフにも出ていない」', () => {
+  it('省いた種別の知らせで、ログの件数は件数の推移にあり、メトリクスはグラフにも出ないことが分かる', () => {
     expect(omittedSourceMessages([])).toEqual([])
     const [log] = omittedSourceMessages([{ source: 'log', reason: 'too_many_rows' }])
     expect(log).toContain('ログは件数が多すぎるため、一覧から省いています')
-    expect(log).toContain('件数は上のグラフに出ています')
+    expect(log).toContain('件数は「件数の推移」に出ています')
     const [metric] = omittedSourceMessages([{ source: 'metric', reason: 'too_many_rows' }])
     expect(metric).toContain('メトリクスの超過区間')
     expect(metric).toContain('グラフにも出ていません')

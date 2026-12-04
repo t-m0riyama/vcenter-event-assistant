@@ -8,8 +8,8 @@ export async function shots(page, { base, save }) {
   await page.locator('.timeline-panel details').evaluateAll((details) => {
     for (const panel of details) panel.open = false
   })
-  await page.getByRole('group', { name: '調査箇所への移動' })
-    .getByRole('button', { name: '出来事の一覧を見る' }).click()
+  await page.getByRole('list', { name: '調査の手順' })
+    .getByRole('button', { name: '3 出来事で確かめる' }).click()
   await save('workbench', page)
 
   const markers = page.getByRole('region', { name: '重要な出来事と構成変更' })

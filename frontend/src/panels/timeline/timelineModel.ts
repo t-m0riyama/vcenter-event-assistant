@@ -381,7 +381,7 @@ export function isMetricOmitted(omitted: readonly TimelineOmittedSource[]): bool
 export function omittedSourceMessages(omitted: readonly TimelineOmittedSource[]): string[] {
   return omitted.map((o) => {
     if (o.source === 'log') {
-      return 'ログは件数が多すぎるため、一覧から省いています（件数は上のグラフに出ています）。期間を短くするか、対象を絞ってください。'
+      return 'ログは件数が多すぎるため、一覧から省いています（件数は「件数の推移」に出ています）。期間を短くするか、対象を絞ってください。'
     }
     if (o.source === 'metric') {
       return 'メトリクスの超過区間は件数が多すぎるため、一覧から省いています（グラフにも出ていません）。しきい値を上げるか、期間を短くするか、対象を絞ってください。'

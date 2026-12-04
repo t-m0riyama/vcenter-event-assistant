@@ -1,5 +1,50 @@
 type Alignment = 'start' | 'center'
 
+function keepColumnBelowHeader(column: HTMLElement, headerBottom: number) {
+  const overlap = headerBottom + 1 - column.getBoundingClientRect().top
+  if (overlap > 0) window.scrollBy(0, -Math.ceil(overlap))
+}
+
+function visibleColumnBounds(column: HTMLElement, headerBottom: number) {
+  const bounds = column.getBoundingClientRect()
+  return {
+    top: Math.max(headerBottom, bounds.top + column.clientTop),
+    bottom: Math.min(window.innerHeight, bounds.bottom),
+  }
+}
+
+/** 直前まで見えていた段の見出しを、固定帯の高さが変わったあとも見える位置に保つ。 */
+export function keepTimelineHeadingVisible(heading: HTMLElement | null, header: HTMLElement, previousHeight: number) {
+  if (!heading?.isConnected) return
+  const column = heading.closest<HTMLElement>('.timeline-workbench__column')
+  if (!column) return
+  const headerRect = header.getBoundingClientRect()
+  const headingRect = heading.getBoundingClientRect()
+  const columnRect = column.getBoundingClientRect()
+  const visibleTop = Math.max(headerRect.top + previousHeight, columnRect.top)
+  const visibleBottom = Math.min(window.innerHeight, columnRect.bottom)
+  if (headingRect.bottom <= visibleTop || headingRect.top >= visibleBottom) return
+
+  keepColumnBelowHeader(column, headerRect.bottom)
+  const band = column.querySelector<HTMLElement>(':scope > [data-workbench-sticky]')
+  if (!band) return
+  const bandRect = band.getBoundingClientRect()
+  const visible = visibleColumnBounds(column, headerRect.bottom)
+  if (bandRect.top >= visible.top && bandRect.bottom <= visible.bottom) return
+
+  // 見出しが見えていても、その下の帯が画面の下に押し出されることがある。
+  // 段に移ったときと同じく、見出しの行を列内で合わせ、列の上端をページ側で合わせる。
+  scrollTimelineTarget(heading.closest<HTMLElement>('.timeline-items__head') ?? heading, 'start')
+  const alignedHeaderBottom = header.getBoundingClientRect().bottom
+  const aligned = visibleColumnBounds(column, alignedHeaderBottom)
+  const overflow = band.getBoundingClientRect().bottom - aligned.bottom
+  const headingRoom = heading.getBoundingClientRect().top - aligned.top
+  // 列内でも、見出しを残せる範囲で帯の下端を出す。
+  if (overflow > 0 && headingRoom >= 1) {
+    column.scrollTop += Math.min(Math.ceil(overflow), Math.floor(headingRoom))
+  }
+}
+
 /** 作業台では列内の位置とページ上の列の位置を別々に合わせる。 */
 export function scrollTimelineTarget(target: HTMLElement | null, block: Alignment, topGap = 0) {
   if (!target) return
@@ -25,11 +70,8 @@ export function scrollTimelineTarget(target: HTMLElement | null, block: Alignmen
     if (overlap > 0) column.scrollTop = Math.max(0, column.scrollTop - Math.ceil(overlap))
   }
 
-  // ページ側の scroll-padding が、列の上端を固定バーの下に置く。
+  // ページ側の scroll-padding が、列の上端を調査の見出しの下に置く。
   column.scrollIntoView?.({ block: 'start' })
-  const navigation = column.closest('.timeline-panel')?.querySelector('.timeline-jump-controls')?.getBoundingClientRect()
-  if (navigation?.height) {
-    const overlap = navigation.bottom + 1 - column.getBoundingClientRect().top
-    if (overlap > 0) window.scrollBy(0, -Math.ceil(overlap))
-  }
+  const header = column.closest('.timeline-panel')?.querySelector('.timeline-investigation-header')?.getBoundingClientRect()
+  if (header?.height) keepColumnBelowHeader(column, header.bottom)
 }

@@ -111,6 +111,8 @@ function contrast(a: Rgb, b: Rgb): number {
 const contrastPairs = [
   ['--color-text-primary', '--color-background-elevated', 4.5],
   ['--color-text-primary', '--color-background-secondary', 4.5],
+  // 調査の見出しで、畳んだ注記の要約に使う。
+  ['--color-text-primary', '--color-warning-surface', 4.5],
   ['--color-text-primary', '--color-page-background', 4.5],
   ['--color-text-secondary', '--color-background-elevated', 4.5],
   ['--color-text-secondary', '--color-background-secondary', 4.5],
