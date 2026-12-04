@@ -1,9 +1,18 @@
 /* タイムラインタブ。色・余白は styles/variables.css のトークンだけを使う（ライト・ダークは自動で切り替わる）。 */
 
+:root {
+  scroll-padding-top: var(--timeline-page-scroll-padding, auto);
+}
+
 .timeline-panel {
   --timeline-tabs-height: var(--main-tabs-height, 44px);
   --timeline-jump-height: 61px;
+  --timeline-bars-height: calc(var(--timeline-tabs-height) + var(--timeline-jump-height));
   min-width: 0;
+}
+
+.timeline-panel--wide-workbench {
+  --timeline-target-scroll-margin: var(--spacing-1);
 }
 
 .timeline-section-title {
@@ -312,12 +321,50 @@
   margin: 0;
 }
 
+.timeline-workbench__left.timeline-workbench__column {
+  display: flex;
+  flex-direction: column;
+}
+
+.timeline-workbench__left.timeline-workbench__column > * {
+  flex-shrink: 0;
+  min-inline-size: 0;
+}
+
+.timeline-workbench__column {
+  --timeline-workbench-height: calc(100vh - var(--timeline-tabs-height) - var(--timeline-jump-height));
+  --timeline-target-scroll-margin: var(--timeline-highlight-height, 0px);
+  height: var(--timeline-workbench-height);
+  overflow: auto;
+  padding: var(--spacing-1);
+}
+
 .timeline-result-explanation {
   margin-block: var(--spacing-2);
 }
 
-.timeline-results--loading {
-  opacity: 0.55;
+.timeline-results--loading > :is(.timeline-results__overview, .timeline-workbench__left, .timeline-items) {
+  outline-width: 1px;
+  outline-style: dashed;
+  outline-color: var(--color-text-secondary);
+  outline-offset: -1px;
+}
+
+.timeline-workbench__recalculating {
+  margin: 0;
+  font-weight: var(--font-weight-semibold);
+}
+
+.timeline-items__highlight > .timeline-workbench__recalculating {
+  flex-basis: 100%;
+}
+
+.timeline-workbench__column > .timeline-workbench__recalculating {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  padding: var(--spacing-2) var(--spacing-3);
+  background: var(--color-background-elevated);
 }
 
 .timeline-jump-controls {
@@ -403,7 +450,7 @@
 
 .timeline-panel .timeline-row,
 .timeline-panel :is([tabindex], button, a[href], input, select, summary, textarea, details):not(.timeline-jump-controls *) {
-  scroll-margin-top: calc(var(--timeline-tabs-height) + var(--timeline-jump-height) + var(--timeline-row-scroll-offset, 0px) + var(--spacing-1));
+  scroll-margin-top: var(--timeline-target-scroll-margin, calc(var(--timeline-tabs-height) + var(--timeline-jump-height) + var(--timeline-row-scroll-offset, 0px) + var(--spacing-1)));
 }
 
 /* ---- 件数の推移 ---- */
@@ -726,12 +773,14 @@
 /* ---- ハイライト ---- */
 .timeline-highlights__alarm-picker {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: start;
   gap: var(--spacing-1);
   margin-bottom: var(--spacing-3);
 }
 
 .timeline-highlights__alarm-picker select {
+  min-width: 0;
   max-width: 100%;
 }
 
@@ -907,7 +956,7 @@
 
 .timeline-items__highlight[data-active] {
   position: sticky;
-  top: calc(var(--timeline-tabs-height) + var(--timeline-jump-height));
+  top: var(--timeline-bars-height);
   z-index: 3;
   display: flex;
   align-items: center;
@@ -917,6 +966,10 @@
   padding: var(--spacing-2) var(--spacing-3);
   border-radius: var(--radius-control);
   background: var(--color-background-elevated);
+}
+
+.timeline-workbench__column .timeline-items__highlight[data-active] {
+  top: 0;
 }
 
 .timeline-items__highlight p {

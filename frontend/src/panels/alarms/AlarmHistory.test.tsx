@@ -48,6 +48,23 @@ it('does not highlight when there is no critical alarm', async () => {
   expect(document.querySelector('.badge--critical')).toBeNull()
 })
 
+it('keeps the table columns, including the fallback identifiers and the empty end time', async () => {
+  vi.mocked(apiGet).mockResolvedValue(page([
+    interval({ alarm_name: '', entity_name: '', max_severity: 'yellow', last_severity: 'yellow', state: 'open', ended_at: null, end_reason: null }),
+  ]))
+  renderHistory()
+  const table = within(await screen.findByRole('table'))
+  expect(table.getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual([
+    'vCenter（接続元）', '重要度（最大）', 'アラーム', '対象', '発生', '解消', '状態', '操作',
+  ])
+  const cells = table.getAllByRole('cell')
+  expect(cells.slice(0, 4).map((cell) => cell.textContent)).toEqual(['vc A', '警告', 'alarm-1', 'host-1 (HostSystem, host-1)'])
+  expect(cells[4]).toHaveTextContent('1:10:00 AM')
+  expect(cells[5]).toHaveTextContent('—')
+  expect(cells[6]).toHaveTextContent('発生中')
+  expect(within(cells[7]).getByRole('link', { name: /alarm-1.*host-1.*前後をタイムラインで開く/ })).toHaveTextContent('タイムライン')
+})
+
 it('shows the cleared window as a range, or only the end when it is within two intervals', async () => {
   vi.mocked(apiGet).mockResolvedValue(page([
     interval({ id: 'wide', alarm_name: 'wide', last_seen_at: '2026-01-01T01:12:00Z', ended_at: '2026-01-01T01:30:00Z' }),
@@ -182,4 +199,64 @@ it('AlarmHistoryView shows the first page given by the caller and fetches only t
   fireEvent.click(await screen.findByRole('button', { name: 'さらに表示' }))
   expect(await screen.findByText('second')).toBeInTheDocument()
   expect(vi.mocked(apiGet).mock.calls[0][0]).toBe(`${path}&cursor=c1`)
+})
+
+it('lays out the name and severity, target and action, and interval and state in three card lines', () => {
+  const items = [
+    interval({ last_severity: 'yellow', gap_count: 1, triggered_at: '2026-01-01T00:50:00Z', ended_at: '2026-01-01T01:30:00Z' }),
+    interval({ id: 'open', alarm_name: '', entity_name: '', max_severity: 'yellow', last_severity: 'yellow', state: 'open', ended_at: null, end_reason: null }),
+    interval({ id: 'stale', state: 'open_unknown', ended_at: null, end_reason: null }),
+    interval({ id: 'unknown', state: 'unknown', ended_at: null, end_reason: 'unknown' }),
+  ]
+  render(wrap(
+    <AlarmHistoryView layout="cards" period={period} page={{ path: null, data: page(items), loading: false, error: false, lastData: null }} />,
+  ))
+  expect(screen.queryByRole('table')).not.toBeInTheDocument()
+  const [cleared, running, stale, unknown] = screen.getAllByRole('listitem')
+  expect(cleared.children).toHaveLength(3)
+  const [headline, target, timing] = Array.from(cleared.children)
+  expect(headline).toHaveTextContent('Host CPU usage')
+  const badge = within(headline as HTMLElement).getByText('重大')
+  expect(badge).toHaveClass('badge', 'badge--critical')
+  expect(badge).toHaveAttribute('title', '重要度（最大）: 重大')
+  expect(headline).toHaveTextContent('（最後は警告）')
+  expect(target).toHaveTextContent('esx-01 (HostSystem, host-1)')
+  const link = within(target as HTMLElement).getByRole('link', { name: /Host CPU usage.*esx-01.*前後をタイムラインで開く/ })
+  const params = new URLSearchParams(link.getAttribute('href')?.split('?')[1])
+  expect(params.get('vcenter_id')).toBe(VC)
+  expect(params.get('entity_moid')).toBe('host-1')
+  expect(params.get('anchor')).toBe('2026-01-01T00:50:00.000Z')
+  expect(timing).toHaveTextContent(/発生 .*12:50:00 AM（期間より前）.*解消 .*1:20:00 AM.*〜.*1:30:00 AM.*の間.*解消/)
+  expect(timing).not.toHaveTextContent('〜 解消')
+  expect(timing).toHaveTextContent('途中で取得が途切れた')
+  expect(running.children[0]).toHaveTextContent('alarm-1')
+  expect(within(running).getByText('警告')).toHaveClass('badge', 'badge--warning')
+  expect(running.children[1]).toHaveTextContent('host-1 (HostSystem, host-1)')
+  expect(running.children[2]).toHaveTextContent('発生中')
+  expect(stale.children[2]).toHaveTextContent(/状態不明（最終確認 .*1:20:00 AM）/)
+  expect(unknown.children[2]).toHaveTextContent('不明（接続先の変更など）')
+  for (const card of [running, stale, unknown]) {
+    expect(card.children[2]).not.toHaveTextContent(/解消|—/)
+  }
+})
+
+it.each(['vc B', 'vc A'])('shows vCenter on all cards once a second vCenter becomes visible through pagination (%s)', async (secondName) => {
+  const path = '/api/alarms/history?from=a&to=b'
+  const next = interval({ id: 'second', alarm_name: 'second source', vcenter_id: '22222222-2222-4222-8222-222222222222', vcenter_name: secondName })
+  vi.mocked(apiGet).mockResolvedValue(page([next], { red_count: null, yellow_count: null }))
+  render(wrap(
+    <AlarmHistoryView
+      layout="cards"
+      period={period}
+      page={{ path, data: page([interval()], { next_cursor: 'c1' }), loading: false, error: false, lastData: null }}
+    />,
+  ))
+  expect(screen.getByRole('listitem').children[1]).not.toHaveTextContent('vc A')
+  fireEvent.click(await screen.findByRole('button', { name: 'さらに表示' }))
+  await screen.findByText('second source')
+  const [first, second] = screen.getAllByRole('listitem')
+  expect(first.children[1]).toHaveTextContent('vCenter vc A')
+  expect(second.children[1]).toHaveTextContent(`vCenter ${secondName}`)
+  expect(vi.mocked(apiGet).mock.calls[0][0]).toBe(`${path}&cursor=c1`)
+  expect(screen.queryByRole('button', { name: 'さらに表示' })).not.toBeInTheDocument()
 })

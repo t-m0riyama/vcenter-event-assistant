@@ -11,6 +11,7 @@ import { TimelineEventGuide } from './TimelineEventGuide'
 import { alertStateLabel } from '../../alerts/alertStateLabel'
 import { excerpt, formatPct, KIND_LABELS, LEVEL_BADGE_CLASS, LEVEL_LABELS, titleBesideEntity } from './timelineLabels'
 import { correlationHashForItem, metricIntervalText, metricsFocusForItem } from './timelineModel'
+import { scrollTimelineTarget } from './timelineScroll'
 
 type Props = {
   items: readonly TimelineViewItem[]
@@ -291,7 +292,7 @@ export function TimelineItemList({
     if (!reveal || reveal.nonce === lastNonce.current) return
     lastNonce.current = reveal.nonce
     const button = document.getElementById(`${rowDomId(reveal.id)}-button`)
-    button?.scrollIntoView?.({ block: highlightedIds?.size ? 'start' : 'center' })
+    scrollTimelineTarget(button, highlightedIds?.size ? 'start' : 'center')
     button?.focus({ preventScroll: true })
   }, [reveal, highlightedIds])
 

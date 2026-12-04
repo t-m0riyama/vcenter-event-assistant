@@ -66,7 +66,7 @@ it(`shows at most ${ALARM_LANE_LIMIT} lanes and counts the rest from the totals`
   expect(region.getByText('斜線は終わりが分からない間')).toBeVisible()
   expect(region.getByText(/^アラームが発生していた期間/)).toBeVisible()
   expect(region.getAllByRole('listitem')).toHaveLength(ALARM_LANE_LIMIT)
-  fireEvent.click(region.getByRole('button', { name: 'ほか 14 件（選択期間のアラームの表で見る）' }))
+  fireEvent.click(region.getByRole('button', { name: 'ほか 14 件（選択期間のアラームで見る）' }))
   expect(onShowAll).toHaveBeenCalledTimes(1)
 })
 

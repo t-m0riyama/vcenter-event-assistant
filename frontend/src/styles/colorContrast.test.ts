@@ -130,6 +130,8 @@ const contrastPairs = [
   ['--color-disabled-text', '--color-disabled-surface', 4.5],
   ['--color-control-border', '--color-background-elevated', 3],
   ['--color-control-border', '--color-background-secondary', 3],
+  // タイムラインの再集計中の破線。
+  ['--color-text-secondary', '--color-background-elevated', 3],
   ['--color-critical-figure', '--color-background-elevated', 3],
   ['--color-critical-figure', '--color-gray-100', 3],
   ['--color-warning-figure', '--color-background-elevated', 3],

@@ -34,6 +34,7 @@ import { TimelineAlarmLanes } from './TimelineAlarmLanes'
 import { TimelineItemMarkers, type ItemMarkerSelection } from './TimelineItemMarkers'
 import { TimelineOverviewChart } from './TimelineOverviewChart'
 import { TimelineSnapshotSection } from './TimelineSnapshotSection'
+import { scrollTimelineTarget } from './timelineScroll'
 import {
   defaultImpactTime,
   isMetricOmitted,
@@ -43,9 +44,9 @@ import {
   sortTimelineItems,
 } from './timelineModel'
 
-function goTo(target: HTMLElement | null) {
+function goTo(target: HTMLElement | null, scrollTarget = target) {
   target?.focus({ preventScroll: true })
-  target?.scrollIntoView?.({ block: 'start' })
+  scrollTimelineTarget(scrollTarget, 'start')
 }
 
 const JUMP_LABELS = {
@@ -101,6 +102,7 @@ export function TimelinePanel({
     return () => window.removeEventListener('resize', onResize)
   }, [])
   const narrowWorkbench = useSyncExternalStore(subscribeToWorkbenchWidth, isNarrowWorkbench)
+  const workbenchColumnClass = narrowWorkbench ? '' : ' timeline-workbench__column'
   useLayoutEffect(() => {
     // DOM の移動だけで外れたフォーカスを戻す。別の操作に移った場合はそのままにする。
     const focused = focusBeforeResize.current
@@ -159,6 +161,7 @@ export function TimelinePanel({
   const itemsHeading = useRef<HTMLHeadingElement>(null)
   const itemsSection = useRef<HTMLElement>(null)
   const highlightBanner = useRef<HTMLDivElement>(null)
+  const leftRecalculationNotice = useRef<HTMLParagraphElement>(null)
   const overviewSection = useRef<HTMLDivElement>(null)
   const targetSection = useRef<HTMLHeadingElement>(null)
   const recordsHeading = useRef<HTMLHeadingElement>(null)
@@ -177,17 +180,27 @@ export function TimelinePanel({
     const panel = navigation?.parentElement
     if (!active || !navigation || !panel) return
     const tabs = panel.closest('.app')?.querySelector<HTMLElement>('.tabs')
+    const page = document.documentElement
     const updateScrollOffsets = () => {
-      if (navigation.offsetHeight) panel.style.setProperty('--timeline-jump-height', `${navigation.offsetHeight}px`)
-      if (tabs?.offsetHeight) panel.style.setProperty('--timeline-tabs-height', `${tabs.offsetHeight}px`)
+      const jumpHeight = navigation.offsetHeight
+      const tabsHeight = tabs?.offsetHeight ?? 0
+      if (jumpHeight) panel.style.setProperty('--timeline-jump-height', `${jumpHeight}px`)
+      if (tabsHeight) panel.style.setProperty('--timeline-tabs-height', `${tabsHeight}px`)
+      // 列の上端をページに合わせるときに、固定バーの高さを空ける。
+      if (!narrowWorkbench && jumpHeight) {
+        const pageJumpHeight = Math.ceil(navigation.getBoundingClientRect().height) || jumpHeight
+        page.style.setProperty('--timeline-page-scroll-padding', `${tabsHeight + pageJumpHeight}px`)
+      }
     }
     updateScrollOffsets()
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(updateScrollOffsets)
-    observer.observe(navigation, { box: 'border-box' })
-    if (tabs) observer.observe(tabs, { box: 'border-box' })
-    return () => observer.disconnect()
-  }, [active])
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(updateScrollOffsets)
+    observer?.observe(navigation, { box: 'border-box' })
+    if (tabs) observer?.observe(tabs, { box: 'border-box' })
+    return () => {
+      observer?.disconnect()
+      if (!narrowWorkbench) page.style.removeProperty('--timeline-page-scroll-padding')
+    }
+  }, [active, narrowWorkbench])
 
   useEffect(() => {
     if (!active) return
@@ -237,6 +250,10 @@ export function TimelinePanel({
   }, [])
 
   const { data } = c
+  const [reaggregatingSaved, setReaggregatingSaved] = useState(false)
+  if (reaggregatingSaved && (c.error || data !== null)) setReaggregatingSaved(false)
+  const recalculating = c.loading && data !== null
+  const recalculationNotice = '再集計中…（表示は前の結果のまま）'
   const exportSource = c.savedView
     ? { snapshotId: c.savedView.snapshotId }
     : data && c.loadedRequest ? { request: c.loadedRequest } : null
@@ -281,7 +298,7 @@ export function TimelinePanel({
   )
   const openAlarmClues = (id: string) => {
     selectAlarm(id)
-    highlightsHeading.current?.scrollIntoView?.({ block: 'start' })
+    scrollTimelineTarget(highlightsHeading.current, 'start')
     alarmPickerRef.current?.focus({ preventScroll: true })
   }
   const alarmLaneNotes: string[] = []
@@ -333,19 +350,25 @@ export function TimelinePanel({
   }
   const highlightedCount = highlightedItems.reduce((total, item) => total + item.count, 0)
   const highlightVisible = highlightedItems.length > 0
+  const bannerVisible = highlightVisible || recalculating
   useLayoutEffect(() => {
-    const section = itemsSection.current
-    const banner = highlightBanner.current
-    if (!active || !highlightVisible || !section || !banner) return
-    const measure = () => section.style.setProperty('--timeline-highlight-height', `${banner.offsetHeight}px`)
+    if (!active) return
+    const banners = [bannerVisible ? highlightBanner.current : null, narrowWorkbench ? null : leftRecalculationNotice.current]
+      .filter((banner) => banner !== null)
+    const measure = () => {
+      for (const banner of banners) {
+        banner.parentElement?.style.setProperty('--timeline-highlight-height', `${banner.offsetHeight}px`)
+      }
+    }
     measure()
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
-    observer?.observe(banner, { box: 'border-box' })
+    for (const banner of banners) observer?.observe(banner, { box: 'border-box' })
+    const columns = banners.map((banner) => banner.parentElement)
     return () => {
       observer?.disconnect()
-      section.style.removeProperty('--timeline-highlight-height')
+      for (const column of columns) column?.style.removeProperty('--timeline-highlight-height')
     }
-  }, [active, highlightVisible])
+  }, [active, bannerVisible, narrowWorkbench, recalculating])
   // 起点は結果を取ったときのもの。条件を変えた直後に、古い結果の上へ新しい起点を描かない
   const resultSources = c.loadedRequest?.sources ?? c.conditions.sources
   const includesEvents = resultSources.includes('event')
@@ -467,7 +490,7 @@ export function TimelinePanel({
   const statusNote = statusNotes.length > 0 ? `（${statusNotes.join('。')}）` : ''
   const shownItemCount = data ? data.items.length - data.config_change_items_shown : 0
   const statusText = c.loading
-    ? '読み込み中…'
+    ? (recalculating ? recalculationNotice : reaggregatingSaved ? '再集計中…' : '読み込み中…')
     : data
       ? data.truncated
         ? `${data.total_items} 件中 ${shownItemCount} 件の出来事を表示しています${statusNote}。`
@@ -529,7 +552,7 @@ export function TimelinePanel({
         metricOmitted={metricOmitted}
         headingAction={alarmCount > 0 && (
           <button type="button" className="btn btn--gray" onClick={openAlarmHistory}>
-            選択期間のアラームを表で見る（{alarmCount} 件）
+            選択期間のアラームを見る（{alarmCount} 件）
           </button>
         )}
         scopeNotice={logsNotCollected ? '対象名が無いため、エラーログは集計していません。' : undefined}
@@ -583,7 +606,7 @@ export function TimelinePanel({
     <section
       key="items"
       ref={itemsSection}
-      className="timeline-items"
+      className={`timeline-items${workbenchColumnClass}`}
       aria-labelledby={itemsHeadingId}
       onFocus={(event) => {
         // キーボードで強調した行へ移ったときも、そこを「前の行」「次の行」の起点にする
@@ -603,7 +626,8 @@ export function TimelinePanel({
         </label>}
       </div>
       {data && <p className="hint">イベント・アラート・メトリクスの超過・ログを時刻順に並べます。続けて起きた同じ種類の項目は 1 行にまとめます。行を開くと詳細と操作が出ます。</p>}
-      <div className="timeline-items__highlight" data-active={highlightVisible || undefined} ref={highlightBanner}>
+      <div className="timeline-items__highlight" data-active={bannerVisible || undefined} data-workbench-sticky={bannerVisible || undefined} ref={highlightBanner}>
+        {recalculating && <p className="timeline-workbench__recalculating" aria-hidden="true">{recalculationNotice}</p>}
         <p role="status" aria-label="マーカーの強調">
           {matchingHighlight && highlightVisible && (
             <>{matchingHighlight.kindLabel}・{matchingHighlight.rangeLabel} の {highlightedItems.length} 行を強調しています
@@ -667,17 +691,27 @@ export function TimelinePanel({
       revealItem(nearestAnchorId)
       return
     }
-    goTo({
+    const target = {
       anchor: itemsHeading.current,
       overview: overviewSection.current,
       items: itemsHeading.current,
       target: targetSection.current,
       records: recordsHeading.current,
-    }[destination])
+    }[destination]
+    // 2 列では見出しと並び順の行全体を列の上に出す。
+    const headingRow = !narrowWorkbench && (destination === 'items' || destination === 'anchor')
+      ? target?.parentElement
+      : null
+    goTo(target, headingRow ?? target)
   }
 
   const workbenchLeft = (
-    <div key="workbench-left" className="timeline-workbench__left">
+    <section key="workbench-left" className={`timeline-workbench__left${workbenchColumnClass}`} aria-label="手掛かりと影響">
+      {recalculating && (
+        <p ref={leftRecalculationNotice} className="timeline-workbench__recalculating" aria-hidden="true" data-workbench-sticky>
+          {recalculationNotice}
+        </p>
+      )}
       <section className="timeline-highlights" aria-labelledby={highlightsHeadingId}>
         <h3 id={highlightsHeadingId} ref={highlightsHeading} tabIndex={-1} className="timeline-section-title">自動で見つけた手掛かり</h3>
         {data ? (
@@ -722,6 +756,7 @@ export function TimelinePanel({
         period={alarmPeriod}
         periodLoading={alarmLoading}
         showingSaved={c.savedView !== null}
+        layout={narrowWorkbench ? 'table' : 'cards'}
       />
 
       <section className="timeline-target-sections" aria-labelledby={targetHeadingId}>
@@ -789,12 +824,12 @@ export function TimelinePanel({
           </div>
         )}
       </section>
-    </div>
+    </section>
   )
   const itemsFirst = narrowWorkbench && (c.entryHasAnchor || c.savedView !== null)
 
   return (
-    <IncidentLinkDialogProvider active={active} className="panel timeline-panel">
+    <IncidentLinkDialogProvider active={active} className={`panel timeline-panel${narrowWorkbench ? '' : ' timeline-panel--wide-workbench'}`}>
       <div ref={navigationRef} className="timeline-jump-controls" role="group" aria-label="調査箇所への移動">
         {primaryJump && (
           <button type="button" className="btn btn--filled" onClick={() => jumpTo(primaryJump)}>{JUMP_LABELS[primaryJump]}</button>
@@ -847,7 +882,10 @@ export function TimelinePanel({
             「この対象で絞る」「ここを起点にする」は、現在のデータでの再集計になります。
           </p>
           <p className="timeline-saved-banner__memo">運用メモ: {c.savedView.note}</p>
-          <button type="button" className="btn btn--gray" onClick={c.reaggregate}>
+          <button type="button" className="btn btn--gray" onClick={() => {
+            setReaggregatingSaved(true)
+            c.reaggregate()
+          }}>
             現在のデータで再集計
           </button>
         </div>
@@ -905,7 +943,7 @@ export function TimelinePanel({
 
       <div
         ref={resultsRef}
-        className={c.loading ? 'timeline-results timeline-results--loading' : 'timeline-results'}
+        className={recalculating ? 'timeline-results timeline-results--loading' : 'timeline-results'}
         data-narrow={narrowWorkbench || undefined}
         aria-busy={c.loading}
       >
