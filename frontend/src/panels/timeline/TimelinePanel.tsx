@@ -285,11 +285,12 @@ export function TimelinePanel({
     const header = headerRef.current
     const anchor = columnAnchor.current
     if (!active || !header || !anchor) return
-    // 戻すのは、同じ条件の読み直し（「更新」「再読み込み」とその失敗）で結果が替わったときだけ。
-    // 条件を変えた結果や保存結果（要求した条件の鍵が無い）では、利用者は新しい結果を見に行くので位置を保たない。
-    if (previous.requestedKey === null || previous.requestedKey !== c.requestedConditionsKey) return
     // 件数の推移などの列の上の欄は、結果の有無で高さが変わる。固定の見出しの高さが同じでも列が動く。
-    restoreTimelineColumn(anchor, header)
+    // 同じ条件の読み直し（「更新」「再読み込み」とその失敗）では、動いた分だけ戻す。
+    // 条件を変えた結果や保存結果（要求した条件の鍵が無い）では、利用者は新しい結果を見に行くので、
+    // 列が見出しの裏へ引き上げられたとき（条件を変えた読み込みの失敗など）だけ戻す。
+    const sameRequest = previous.requestedKey !== null && previous.requestedKey === c.requestedConditionsKey
+    restoreTimelineColumn(anchor, header, { onlyBehindHeader: !sameRequest })
   }, [active, data, c.requestedConditionsKey])
   const [reaggregatingSaved, setReaggregatingSaved] = useState(false)
   if (reaggregatingSaved && (c.error || data !== null)) setReaggregatingSaved(false)
@@ -916,6 +917,7 @@ export function TimelinePanel({
     currentDestinationHeading.current = target
     if (destination === 'anchor' && nearestAnchorId && !c.loading) {
       openItem(nearestAnchorId)
+      rememberDestinationColumn()
       return
     }
     // 2 列では見出しと並び順の行全体を列の上に出す。

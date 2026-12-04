@@ -3191,6 +3191,15 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       })
     }
     const refresh = () => fireEvent.click(within(investigationHeader()).getByRole('button', { name: '更新', exact: true }))
+    /** 読み込みが失敗し、結果が消えて列の上の欄が縮み、列が shift だけ動く。 */
+    const fail = async (index: number, position: { top: number }, shift: number) => {
+      await waitFor(() => expect(harness.calls.length).toBeGreaterThan(index))
+      await act(async () => {
+        position.top += shift
+        harness.calls[index].resolve(jsonResponse({ detail: '一時的なエラー' }, 500))
+      })
+      await screen.findByRole('alert')
+    }
 
     it('「更新」の応答で押し下げられた分だけページを戻し、列の中の位置は変えない', async () => {
       const { column, position, scrollPage } = await openItemsStep()
@@ -3199,6 +3208,20 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await respond(1, position, 290)
       expect(scrollPage).toHaveBeenCalledExactlyOnceWith(0, 290)
       expect(column.scrollTop).toBe(80)
+    })
+
+    it('「更新」が失敗して結果が消え、列が見出しの裏へ引き上げられても、動いた分だけ戻す', async () => {
+      const { position, scrollPage } = await openItemsStep()
+      refresh()
+      await fail(1, position, -246)
+      expect(scrollPage).toHaveBeenCalledExactlyOnceWith(0, -246)
+    })
+
+    it('条件を変えた読み込みが失敗して列が見出しの裏へ引き上げられたときは、その分だけ戻す', async () => {
+      const { position, scrollPage } = await openItemsStep()
+      fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      await fail(1, position, -246)
+      expect(scrollPage).toHaveBeenCalledExactlyOnceWith(0, -246)
     })
 
     it('列が動かなければページも動かさない', async () => {
@@ -3231,6 +3254,24 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       refresh()
       await respond(1, position, 290)
       expect(scrollPage).not.toHaveBeenCalled()
+    })
+
+    it('ほかのタブから戻ったときに列が見出しに接していれば、その位置を基に戻す', async () => {
+      const { view, position, scrollPage } = await openItemsStep()
+      const panel = (active: boolean) => (
+        <ThemeProvider>
+          <TimeZoneProvider>
+            <TimelinePanel onError={onError} active={active} />
+          </TimeZoneProvider>
+        </ThemeProvider>
+      )
+      view.rerender(panel(false))
+      position.top = 214
+      view.rerender(panel(true))
+      await respond(1, position, 0)
+      refresh()
+      await respond(2, position, 290)
+      expect(scrollPage).toHaveBeenCalledExactlyOnceWith(0, 290)
     })
 
     it('ほかのタブから戻ったときは、離れる前ではなく戻ったときの位置を基にする', async () => {
@@ -4821,7 +4862,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       return view
     }
 
-    it('段 3 を見ている間に保存結果を開き、列が動いても、ページの位置は合わせ直さない', async () => {
+    it('段 3 を見ている間に保存結果を開き、別の保存結果に替えて列が動いても、ページの位置は合わせ直さない', async () => {
       const originalWidth = window.innerWidth
       vi.stubGlobal('ResizeObserver', class {
         observe() {}
@@ -4829,8 +4870,10 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       })
       try {
         setViewportWidth(1280)
-        setup({ snapshots: [listItem()] })
+        const other = listItem({ snapshot_id: '00000000-0000-4000-8000-0000000000bb', operator_note: '別の保存結果' })
+        setup({ snapshots: [listItem(), other] })
         harness.extra.set(`/api/incident-timeline/snapshots/manual/${SNAPSHOT_ID}`, () => jsonResponse(detailOf()))
+        harness.extra.set(`/api/incident-timeline/snapshots/manual/${other.snapshot_id}`, () => jsonResponse({ ...other, result: populated() }))
         renderTimeline()
         await answer(0)
         vi.spyOn(investigationHeader(), 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 44, 1280, 170))
@@ -4843,6 +4886,12 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         columnTop += 290
         fireEvent.click(await screen.findByRole('button', { name: '結果つきメモ' }))
         await screen.findByRole('note', { name: '保存結果を表示中' })
+        expect(column.isConnected).toBe(true)
+        expect(scrollPage).not.toHaveBeenCalled()
+        // 別の保存結果に替えても、要求した条件の鍵はどちらも無いので戻さない。
+        columnTop += 290
+        fireEvent.click(screen.getByRole('button', { name: '別の保存結果' }))
+        await waitFor(() => expect(savedDetails()).toHaveTextContent('運用メモ: 別の保存結果'))
         expect(column.isConnected).toBe(true)
         expect(scrollPage).not.toHaveBeenCalled()
       } finally {

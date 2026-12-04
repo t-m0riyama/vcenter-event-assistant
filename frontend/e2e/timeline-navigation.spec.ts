@@ -66,8 +66,8 @@ for (const { width, height } of [{ width: 390, height: 844 }, { width: 768, heig
     const menu = header.locator('details')
     await expect(destinations).toBeInViewport({ ratio: 1 })
     await expect(header.getByRole('button', { name: '起点付近へ移動' })).toBeHidden()
-    await destinations.click()
-    await menu.getByRole('button', { name: '起点付近へ移動' }).click()
+    await clickInPlace(page, destinations)
+    await clickInPlace(page, menu.getByRole('button', { name: '起点付近へ移動' }))
     const nearest = page.getByRole('button', { name: /起点に最も近い.*CPU 高負荷/ })
     await expect(nearest).toBeFocused()
     await expect(nearest).toHaveAttribute('aria-expanded', 'true')
@@ -91,19 +91,19 @@ for (const { width, height } of [{ width: 390, height: 844 }, { width: 768, heig
     await page.evaluate(() => window.scrollTo(0, 1200))
     await expect(destinations).toBeInViewport({ ratio: 1 })
     const save = menu.getByRole('button', { name: '保存と共有へ' })
-    await destinations.click()
+    await clickInPlace(page, destinations)
     await save.focus()
     const scrollBeforeEscape = await page.evaluate(() => window.scrollY)
     await page.keyboard.press('Escape')
     await expect(menu).toHaveJSProperty('open', false)
     await expect(destinations).toBeFocused()
     expect(await page.evaluate(() => window.scrollY)).toBe(scrollBeforeEscape)
-    await destinations.click()
+    await clickInPlace(page, destinations)
     await expect(save).toBeVisible()
     await page.mouse.click(3, 180)
     await expect(menu).toHaveJSProperty('open', false)
-    await destinations.click()
-    await save.click()
+    await clickInPlace(page, destinations)
+    await clickInPlace(page, save)
     const records = page.getByRole('heading', { name: '調査の保存と共有', exact: true })
     await expect(fourth).toHaveAttribute('aria-current', 'step')
     await expect(records).toBeFocused()
@@ -121,7 +121,7 @@ test('幅 1050px で段の移動ボタンを並べ、見出しが高くなって
   const originalHeaderHeight = await header.evaluate((element) => element.getBoundingClientRect().height)
   await page.addStyleTag({ content: '.timeline-investigation-header .btn { font-size: 24px; line-height: 1.3; }' })
   await expect.poll(() => header.evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThan(originalHeaderHeight)
-  await steps.nth(2).getByRole('button', { name: '出来事の一覧を見る' }).click()
+  await clickInPlace(page, steps.nth(2).getByRole('button', { name: '出来事の一覧を見る' }))
   await expect(stepButton(page, '3 出来事で確かめる')).toHaveAttribute('aria-current', 'step')
   const itemsHeading = page.getByRole('heading', { name: '出来事の一覧', exact: true })
   await expect(itemsHeading).toBeFocused()
@@ -226,7 +226,7 @@ test('1000px 幅では 4 段を横に並べ、段ごとの移動ボタンを移�
   const [a, d] = await Promise.all([first.boundingBox(), fourth.boundingBox()])
   expect(a && d && a.y === d.y && a.x < d.x).toBe(true)
   await expect(investigationSteps(page).getByRole('button', { name: '起点付近へ移動' })).toBeHidden()
-  await header.getByText('移動先', { exact: true }).click()
+  await clickInPlace(page, header.getByText('移動先', { exact: true }))
   const menuStep = header.getByRole('region', { name: '3 出来事で確かめる' })
   await expect(menuStep.getByRole('button', { name: '起点付近へ移動' })).toBeVisible()
 })
@@ -258,7 +258,7 @@ for (const saved of [false, true]) {
       await page.route(`**/api/incident-timeline/snapshots/manual/${snapshot.snapshot_id}`, (route) => route.fulfill({
         json: detail,
       }))
-      await stepButton(page, '4 記録して共有').click()
+      await clickInPlace(page, stepButton(page, '4 記録して共有'))
       const snapshots = page.getByRole('region', { name: 'スナップショット', exact: true })
       const [response] = await Promise.all([
         page.waitForResponse(listUrl),
@@ -269,7 +269,7 @@ for (const saved of [false, true]) {
       await expect(header.getByRole('note', { name: '保存結果を表示中' })).toBeFocused()
       await expect(header.getByRole('button', { name: '保存結果の詳細' })).toHaveAttribute('aria-expanded', 'false')
     }
-    await stepButton(page, '3 出来事で確かめる').click()
+    await clickInPlace(page, stepButton(page, '3 出来事で確かめる'))
     await expectBelow(items.getByRole('heading', { name: '出来事の一覧' }), header)
     const [anchor, list, impact] = await Promise.all(
       ['起点付近へ移動', '出来事の一覧を見る', '影響範囲と変更を見る'].map((name) =>
@@ -283,7 +283,7 @@ for (const saved of [false, true]) {
 
 test('短い画面でも 360px の列を見出しに隠さずに表示し、ページを下へ送って列の下端を見られる', async ({ page }) => {
   const { items, header } = await openWorkbench(page, { height: 440 })
-  await stepButton(page, '3 出来事で確かめる').click()
+  await clickInPlace(page, stepButton(page, '3 出来事で確かめる'))
   await expectBelow(items.getByRole('heading', { name: '出来事の一覧' }), header)
   expect((await items.boundingBox())!.height).toBeCloseTo(360, 0)
   await expectWorkbenchHeight(page, items, header, 360)
@@ -300,7 +300,7 @@ for (const change of ['注記を開く', 'エラーを表示する'] as const) {
     })
     await keepPageOffsetOnResize(page)
     await markers.getByRole('button', { name: /一覧でこの 1 行を強調/ }).click()
-    await stepButton(page, '3 出来事で確かめる').click()
+    await clickInPlace(page, stepButton(page, '3 出来事で確かめる'))
     const heading = items.getByRole('heading', { name: '出来事の一覧', exact: true })
     await expectBelow(heading, header)
     await expectBelow(band, header)
@@ -331,7 +331,7 @@ test('段 3 で「次の行」で列の中を送ってから読み直しに失�
   const { items, header, markers, band, row } = await openWorkbench(page, { markedRows: [25, 26] })
   await keepPageOffsetOnResize(page)
   await markers.getByRole('button', { name: /一覧でこの 2 行を強調/ }).click()
-  await stepButton(page, '3 出来事で確かめる').click()
+  await clickInPlace(page, stepButton(page, '3 出来事で確かめる'))
   await band.getByRole('button', { name: '次の行' }).click()
   await expect(row(26)).toBeFocused()
   // 段の見出しは列の上へ送られ、帯だけが列の上端に固定されている。
@@ -369,6 +369,7 @@ async function failNextTimelineLoad(page: Page) {
  * locator.click() は押す前にボタンを画面に入れようとして、ページを数百 px 動かすことがある。
  */
 async function clickInPlace(page: Page, target: Locator) {
+  await expect(target).toBeVisible()
   const box = await target.boundingBox()
   expect(box).not.toBeNull()
   await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2)
@@ -396,7 +397,7 @@ for (const { name, rowCount, markedRow } of [
     await expectBelow(highlighted, band)
     if (rowCount === 50) await expect.poll(() => items.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
 
-    await header.getByRole('button', { name: '出来事の一覧を見る' }).click()
+    await clickInPlace(page, header.getByRole('button', { name: '出来事の一覧を見る' }))
     const heading = items.getByRole('heading', { name: '出来事の一覧', exact: true })
     await expect(heading).toBeFocused()
     await expectBelow(items.locator('.timeline-items__head'), header)
@@ -421,7 +422,7 @@ test('2 列の作業台で末尾近くの起点へ移っても一覧の列が調
   const filters = items.getByRole('group', { name: '出来事の一覧の絞り込み' })
   await filters.getByRole('button', { name: '構成変更（0）' }).click()
   await expect(row(48)).toHaveCount(0)
-  await header.getByRole('button', { name: '起点付近へ移動' }).click()
+  await clickInPlace(page, header.getByRole('button', { name: '起点付近へ移動' }))
   await expect(filters.getByRole('button', { name: /^すべて（/ })).toHaveAttribute('aria-pressed', 'true')
   await expect(row(48)).toBeFocused()
   await expect(row(48)).toHaveAttribute('aria-expanded', 'true')
@@ -433,7 +434,7 @@ test('2 列の作業台では左の列の下部への移動でも列の上端が
   const { header } = await openWorkbench(page, { withTarget: true })
   const left = page.getByRole('region', { name: '手掛かりと影響' })
   const heading = left.getByRole('heading', { name: '絞った対象の影響範囲と変更' })
-  await header.getByRole('button', { name: '影響範囲と変更を見る' }).click()
+  await clickInPlace(page, header.getByRole('button', { name: '影響範囲と変更を見る' }))
   await expect(heading).toBeFocused()
   await expectBelow(left, header, 0.9)
   await expectBelow(heading, header)

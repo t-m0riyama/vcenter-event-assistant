@@ -162,7 +162,7 @@ describe('restoreTimelineColumn', () => {
   }
 
   it.each([
-    [-1, 289.6, 290],
+    [-2, 289.6, 290],
     [4, -120, -120],
   ])('列が見出しに接していたら（差 %s px）、動いた分だけページを戻す', (gap, shift, scrolled) => {
     const { header, column, anchor, move } = attachedColumn(gap)
@@ -179,13 +179,32 @@ describe('restoreTimelineColumn', () => {
     }
   })
 
-  it.each([-2, 5])('列が見出しから離れていたら（差 %s px）、戻さない', (gap) => {
+  it.each([-3, 5])('列が見出しから離れていたら（差 %s px）、戻さない', (gap) => {
     const { header, column, anchor, move } = attachedColumn(gap)
     const scrollBy = vi.spyOn(window, 'scrollBy').mockImplementation(() => {})
     try {
       move(290)
       restoreTimelineColumn(anchor, header)
       expect(scrollBy).not.toHaveBeenCalled()
+    } finally {
+      scrollBy.mockRestore()
+      header.remove()
+      column.remove()
+    }
+  })
+
+  it.each([
+    ['押し下げられた', 290, false],
+    ['見出しの裏へ 2px だけ入った', -4, false],
+    ['見出しの裏へ引き上げられた', -246, true],
+  ])('見出しの裏だけを戻すときは、列が%sとき（ずれ %s px、戻す: %s）', (_name, shift, restored) => {
+    const { header, column, anchor, move } = attachedColumn(2)
+    const scrollBy = vi.spyOn(window, 'scrollBy').mockImplementation(() => {})
+    try {
+      move(shift)
+      restoreTimelineColumn(anchor, header, { onlyBehindHeader: true })
+      if (restored) expect(scrollBy).toHaveBeenCalledExactlyOnceWith(0, shift)
+      else expect(scrollBy).not.toHaveBeenCalled()
     } finally {
       scrollBy.mockRestore()
       header.remove()
