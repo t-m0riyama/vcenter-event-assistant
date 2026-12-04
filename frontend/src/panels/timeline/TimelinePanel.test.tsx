@@ -7168,6 +7168,22 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(row).toHaveFocus()
     })
 
+    it('条件を変えて読み直しているあいだに前の結果の行を開いたり手掛かりへ移ったりしても、新しい調査を済みにしない', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      await waitFor(() => expect(harness.calls).toHaveLength(2))
+      // 新しい結果はまだ返さない（前の結果の行が残っている）。
+      fireEvent.click(destination('件数の推移を見る'))
+      fireEvent.click(await rowButton(/VmPoweredOffEvent/))
+      expect(isDone(2)).toBe(false)
+      expect(isDone(3)).toBe(false)
+      await answer(1)
+      expect(isDone(2)).toBe(false)
+      expect(isDone(3)).toBe(false)
+    })
+
     it('条件を変えて読み直すと段 2〜4 の「（済み）」が消え、確かめていた行は残る。「更新」では消えない', async () => {
       setup()
       renderTimeline()

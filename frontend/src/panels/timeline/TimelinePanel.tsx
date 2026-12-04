@@ -502,19 +502,21 @@ export function TimelinePanel({
       : unresolvedEntity ? 'unresolved'
         : data.items.length === 0 && omittedMessages.length === 0 && !logsNotCollected ? 'empty'
           : 'ready'
-  const { state: stepsState, go: goToStep, markDone, setLastRow } = useInvestigationSteps({
+  const { state: stepsState, go: goToStep, markDone: markDoneNow, setLastRow } = useInvestigationSteps({
     entry: c.entry,
     entryNonce: c.entryNonce,
     requestedConditionsKey: c.requestedConditionsKey,
     resultSettled: c.resultSettled,
     resultBlocked: isBlockedResult(investigationResult),
   })
-  // 書き出し・保存・紐付けは終わってから済みにする。始めた描画の世代を閉じ込め、途中で条件が変わったら済みにしない。
-  // 条件を変えて読み直しているあいだは前の結果が残る。それを書き出しても、新しい調査は済みにしない。
-  const recordEpoch = c.loadedConditionsKey === c.requestedConditionsKey ? stepsState.epoch : null
-  const markRecorded = () => {
-    if (recordEpoch !== null) markDone('record', { epoch: recordEpoch })
+  // 条件を変えて読み直しているあいだは前の結果が残る。その結果での操作（行を開く・書き出すなど）では、新しい調査を済みにしない。
+  const resultMatchesConditions = c.loadedConditionsKey === c.requestedConditionsKey
+  const markDone: typeof markDoneNow = (key, options) => {
+    if (resultMatchesConditions) markDoneNow(key, options)
   }
+  // 書き出し・保存・紐付けは終わってから済みにする。始めた描画の世代を閉じ込め、途中で条件が変わったら済みにしない。
+  const recordEpoch = stepsState.epoch
+  const markRecorded = () => markDone('record', { epoch: recordEpoch })
   // 一覧のほかのスナップショットを紐付けても、今の調査の記録ではない。
   const shownSnapshotId = c.savedView?.snapshotId ?? null
   const markLinked = (link: IncidentLinked) => {
