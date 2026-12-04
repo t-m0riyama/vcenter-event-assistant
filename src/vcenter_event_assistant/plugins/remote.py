@@ -498,20 +498,29 @@ def discover_collectors_at(
         stdout = _discover_via_service(root, paths, request)
         stderr, returncode = "", None
     else:
-        try:
-            completed = subprocess.run(
-                _worker_command(paths),
-                input=request,
-                capture_output=True,
-                check=False,
-                text=True,
-                timeout=_DISCOVER_TIMEOUT_SECONDS,
-                env=worker_env(settings),
-            )
-        except subprocess.TimeoutExpired:
-            logger.error("collector plugin discovery timed out")
-            raise CollectorWorkerError("plugin discovery timed out") from None
-        stdout, stderr, returncode = completed.stdout, completed.stderr, completed.returncode
+        # 端末の Ctrl+C（前面のプロセスグループへの SIGINT）を直接届けない。時間切れや例外の
+        # ときは、プラグインの import が起動した子プロセスもまとめて止める（subprocess.run は
+        # ワーカーの pid にしか送らない）。
+        with subprocess.Popen(
+            _worker_command(paths),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=worker_env(settings),
+            start_new_session=True,
+        ) as process:
+            try:
+                stdout, stderr = process.communicate(request, timeout=_DISCOVER_TIMEOUT_SECONDS)
+            except BaseException as exc:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.communicate()
+                if isinstance(exc, subprocess.TimeoutExpired):
+                    logger.error("collector plugin discovery timed out")
+                    raise CollectorWorkerError("plugin discovery timed out") from None
+                raise
+            returncode = process.returncode
 
     for line in stdout.splitlines():
         line = line.strip()

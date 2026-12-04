@@ -268,8 +268,8 @@ def _exit_when_parent_dies(parent_pid: int) -> None:
         time.sleep(_PARENT_CHECK_INTERVAL)
         if os.getppid() != parent_pid:
             logger.warning("collector worker lost its parent; exiting")
-            # 自分がグループの長なら（remote.py の常駐ワーカー）、プラグインが起動した子プロセスも
-            # まとめて止める。検出のワーカーは親と同じグループにいるので、グループには送らない。
+            # 自分がグループの長なら（remote.py の常駐と検出のワーカー）、プラグインが起動した
+            # 子プロセスもまとめて止める。長でなければ親のグループなので、グループには送らない。
             if os.getpgrp() == os.getpid():
                 with contextlib.suppress(OSError):
                     os.killpg(os.getpgrp(), signal.SIGKILL)

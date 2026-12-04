@@ -12,10 +12,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import re
 import shutil
+import signal
 import uuid
 from dataclasses import dataclass
 from functools import partial
@@ -156,6 +158,19 @@ def _python_executable() -> str:
     return sys.executable
 
 
+async def _kill_install(process: asyncio.subprocess.Process) -> None:
+    """インストーラとそれが起動した子プロセスを止めて、回収する。
+
+    uv が先に終わっても、パイプを持ったままビルドの子が残っていることがあるので、
+    returncode にかかわらずグループに送る。子が残っている間はグループの ID は使い回されず、
+    誰も残っていなければ ProcessLookupError になる。
+    """
+    # macOS は、グループの中がゾンビだけのとき EPERM を返す。
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(process.pid, signal.SIGKILL)
+    await asyncio.shield(process.wait())
+
+
 async def _run_install(command: list[str]) -> None:
     process = await asyncio.create_subprocess_exec(
         *command,
@@ -163,15 +178,20 @@ async def _run_install(command: list[str]) -> None:
         stderr=asyncio.subprocess.STDOUT,
         # ビルドしないときだけ、資格情報付きのプロキシを渡す。
         env=installer_env(with_credentials="--no-build" in command),
+        # 端末の Ctrl+C（前面のプロセスグループへの SIGINT）を直接届けない。止めるのは親で、
+        # 時間切れや取り消しのときは、uv が起動したビルドの子プロセスもまとめて止める。
+        start_new_session=True,
     )
     try:
         stdout, _ = await asyncio.wait_for(
             process.communicate(), timeout=INSTALL_TIMEOUT_SECONDS
         )
     except asyncio.TimeoutError:
-        process.kill()
-        await process.wait()
+        await _kill_install(process)
         raise PluginInstallError("installation timed out") from None
+    except BaseException:
+        await _kill_install(process)
+        raise
     if process.returncode != 0:
         output = (stdout or b"").decode(errors="replace").strip()
         logger.error("plugin installation failed rc=%s\n%s", process.returncode, output)
