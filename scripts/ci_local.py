@@ -203,7 +203,12 @@ def main(argv: list[str] | None = None) -> int:
             names = ", ".join(sorted(excluded_jobs or only))
             print(f"実行対象の手順がないため、何も実行しませんでした（{names}）", file=sys.stderr)
             return 1
-    return 0 if args.list else run_steps(pending, workflow, allow_loopback_skip=args.allow_loopback_skip)
+    if args.list:
+        return 0
+    with postgres.exclusive_run(postgres.lock_path()) as owner:
+        if owner is not None:
+            return postgres.report_locked(owner)
+        return run_steps(pending, workflow, allow_loopback_skip=args.allow_loopback_skip)
 
 
 if __name__ == "__main__":

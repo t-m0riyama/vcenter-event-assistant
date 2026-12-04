@@ -19,9 +19,16 @@ import re
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
+
+try:
+    import fcntl
+except ImportError:  # Windows には無い。そこでは排他を取らずに流す。
+    fcntl = None  # type: ignore[assignment]
 
 import yaml
 
@@ -149,6 +156,51 @@ def ensure_container(service: PostgresService, port: int) -> None:
     raise RuntimeError(f"{CONTAINER} が 60 秒たっても接続を受け付けません")
 
 
+LOCK_ENV = "VEA_CI_LOCAL_LOCK"
+"""排他に使うファイルの場所を替える環境変数（テスト用）。"""
+LOCKED_EXIT = 3
+"""ほかの実行が排他を持っていて止まったときの終了コード（argparse の誤りの 2 と分ける）。"""
+
+
+def lock_path() -> Path:
+    """作業ツリーと TMPDIR をまたいで 1 か所にする。E2E と PostgreSQL のポートとコンテナを共有するため。"""
+    override = os.environ.get(LOCK_ENV)
+    return Path(override) if override else Path.home() / ".cache" / "vcenter-event-assistant" / "ci-local.lock"
+
+
+@contextmanager
+def exclusive_run(path: Path) -> Iterator[str | None]:
+    """排他を取れたら None、ほかの実行が持っていればその PID（書き込み前なら「確認中」）を渡す。"""
+    if fcntl is None:
+        yield None
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle: IO[str] = path.open("a+", encoding="utf-8")
+    try:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            handle.seek(0)
+            yield handle.read().strip() or "確認中"
+            return
+        handle.seek(0)
+        handle.truncate()
+        handle.write(str(os.getpid()))
+        handle.flush()
+        yield None
+    finally:
+        handle.close()
+
+
+def report_locked(owner: str) -> int:
+    print(
+        f"別の ci_local か ci_postgres_local が実行中です（PID {owner}、{lock_path()}）。"
+        "E2E と PostgreSQL のポートを取り合うので、終わってから流してください。",
+        file=sys.stderr,
+    )
+    return LOCKED_EXIT
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"手元で使うポート（既定 {DEFAULT_PORT}）")
@@ -166,8 +218,15 @@ def main(argv: list[str] | None = None) -> int:
             print(f"# {step.name}\n{step.run}\n")
         return 0
 
+    with exclusive_run(lock_path()) as owner:
+        if owner is not None:
+            return report_locked(owner)
+        return _run(workflow, steps, args.port, stop=args.stop)
+
+
+def _run(workflow: dict[str, Any], steps: list[PostgresStep], port: int, *, stop: bool) -> int:
     try:
-        ensure_container(postgres_service(workflow), args.port)
+        ensure_container(postgres_service(workflow), port)
     except RuntimeError as exc:
         print(exc, file=sys.stderr)
         return 1
@@ -181,7 +240,7 @@ def main(argv: list[str] | None = None) -> int:
             if result.returncode != 0:
                 failed.append(step.name)
     finally:
-        if args.stop:
+        if stop:
             _docker("stop", CONTAINER, check=False)
 
     print(f"\n{len(steps) - len(failed)}/{len(steps)} 手順が成功しました。")

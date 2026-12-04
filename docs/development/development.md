@@ -293,7 +293,7 @@ CI（[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)）と同じ失
 
 あわせて関連 pytest を実行する（例: `uv run pytest tests/test_alert_eval_events.py -q`）。
 
-**CI のチェックを手元で実行:** `uv run python scripts/ci_local.py --list` で `ci.yml` から読んだコマンドと除外手順を確認できる。引数なしでは Python の Ruff・Mypy・全テスト、フロントの lint・ユニットテスト、e2e、PostgreSQL テストを順に流し、各手順と全体の結果を表示する。依存関係と Playwright の準備は済ませておく。CI の差分判定、セットアップ、配布用 wheel、Docker Compose によるプラグイン分離の検証は省く。PostgreSQL を選んだ場合は下記と同じ Docker コンテナを使う。未分類の手順があれば警告を出し、終了コード 1 を返す。
+**CI のチェックを手元で実行:** `uv run python scripts/ci_local.py --list` で `ci.yml` から読んだコマンドと除外手順を確認できる。引数なしでは Python の Ruff・Mypy・全テスト、フロントの lint・ユニットテスト、e2e、PostgreSQL テストを順に流し、各手順と全体の結果を表示する。依存関係と Playwright の準備は済ませておく。CI の差分判定、セットアップ、配布用 wheel、Docker Compose によるプラグイン分離の検証は省く。PostgreSQL を選んだ場合は下記と同じ Docker コンテナを使う。未分類の手順があれば警告を出し、終了コード 1 を返す。同じマシンで別の `ci_local.py` か `ci_postgres_local.py` が動いているときは、作業ツリーや `TMPDIR` が違っても、その PID を表示して終了コード 3 で止まる（E2E と PostgreSQL のポートとコンテナを取り合うため。ロックは `~/.cache/vcenter-event-assistant/ci-local.lock`）。`--list` は止まらない。`fcntl` の無い Windows では排他を取らない。強制終了したときは、ロックは外れるが、孫のプロセス（E2E のサーバーなど）が残ってポートを持ち続けることがある。
 
 ```bash
 uv run python scripts/ci_local.py --only python-checks,frontend-unit

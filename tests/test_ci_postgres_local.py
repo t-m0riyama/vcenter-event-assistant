@@ -121,3 +121,14 @@ def test_postgres_steps_select_tests_only_by_the_postgres_keyword():
         assert expression is not None, step.name
         terms = expression.group(1).strip('"').split(" or ")
         assert "postgres" in terms and " and " not in expression.group(1), (step.name, expression.group(1))
+
+
+@pytest.mark.skipif(ci_postgres_local.fcntl is None, reason="flock の無い環境では排他を取らない")
+def test_standalone_run_stops_while_ci_local_holds_the_lock(monkeypatch, tmp_path, capsys):
+    """単独で流しても、ci_local の実行中は同じコンテナとポートに触らずに止まる。"""
+    monkeypatch.setenv(ci_postgres_local.LOCK_ENV, str(tmp_path / "ci-local.lock"))
+    run = pytest.fail
+    monkeypatch.setattr(ci_postgres_local, "_run", lambda *args, **kwargs: run("排他を持たずに流した"))
+    with ci_postgres_local.exclusive_run(ci_postgres_local.lock_path()):
+        assert ci_postgres_local.main([]) == ci_postgres_local.LOCKED_EXIT
+    assert "が実行中です" in capsys.readouterr().err

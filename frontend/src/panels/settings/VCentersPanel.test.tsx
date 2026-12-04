@@ -316,7 +316,8 @@ describe('VCentersPanel protocol selector', () => {
 
     render(<TimeZoneProvider><VCentersPanel onError={vi.fn()} /></TimeZoneProvider>)
     expect(await screen.findByRole('columnheader', { name: '関係の収集・構成の読み取り' })).toBeInTheDocument()
-    expect(screen.getByRole('group', { name: '関係の収集' })).toBeInTheDocument()
+    // 欄は vCenter の一覧（行）の取得のあとに出る。列の見出しより遅れることがある（Issue #479）。
+    expect(await screen.findByRole('group', { name: '関係の収集' })).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: '編集' }))
     expect(screen.queryByRole('columnheader', { name: '関係の収集・構成の読み取り' })).not.toBeInTheDocument()
