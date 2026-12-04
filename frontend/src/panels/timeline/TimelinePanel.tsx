@@ -18,7 +18,7 @@ import type { MetricsFocus } from '../../hooks/metricsReplay'
 import { DEFAULT_TIMELINE_CONDITIONS, type TimelineConditions } from '../../routing/timelineHash'
 import { useTimelineSnapshots } from '../../hooks/useTimelineSnapshots'
 import { useTimelineViewController } from '../../hooks/useTimelineViewController'
-import { IncidentLinkDialogProvider } from '../incidents/IncidentLinkDialog'
+import { IncidentLinkDialogProvider, type IncidentLinked } from '../incidents/IncidentLinkDialog'
 import { TimelineConditionBar } from './TimelineConditionBar'
 import { TimelineInvestigationHeader, type InvestigationDestination, type InvestigationNextView } from './TimelineInvestigationHeader'
 import {
@@ -514,6 +514,12 @@ export function TimelinePanel({
   const recordEpoch = c.loadedConditionsKey === c.requestedConditionsKey ? stepsState.epoch : null
   const markRecorded = () => {
     if (recordEpoch !== null) markDone('record', { epoch: recordEpoch })
+  }
+  // 一覧のほかのスナップショットを紐付けても、今の調査の記録ではない。
+  const shownSnapshotId = c.savedView?.snapshotId ?? null
+  const markLinked = (link: IncidentLinked) => {
+    if (link.source?.kind === 'snapshots' && (shownSnapshotId === null || !link.source.ids.includes(shownSnapshotId))) return
+    markRecorded()
   }
   const currentStep = stepsState.step
 
@@ -1253,7 +1259,7 @@ export function TimelinePanel({
   }
 
   return (
-    <IncidentLinkDialogProvider active={active} onLinked={markRecorded} className={`panel timeline-panel${narrowWorkbench ? '' : ' timeline-panel--wide-workbench'}`}>
+    <IncidentLinkDialogProvider active={active} onLinked={markLinked} className={`panel timeline-panel${narrowWorkbench ? '' : ' timeline-panel--wide-workbench'}`}>
       <TimelineInvestigationHeader
         ref={headerRef}
         c={c}
@@ -1327,6 +1333,7 @@ export function TimelinePanel({
           exportActivity={exportActivity}
           canSaveNow={c.loadedRequest !== null && !c.loading}
           showingSaved={c.savedView !== null}
+          shownSnapshotId={c.savedView?.snapshotId ?? null}
           timeZone={c.timeZone}
           onOpenSnapshotInMetrics={onOpenSnapshotInMetrics}
           onRecorded={markRecorded}

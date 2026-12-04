@@ -14,12 +14,14 @@ type Props = {
   showingSaved?: boolean
   timeZone: string
   onOpenSnapshotInMetrics?: (item: IncidentTimelineManualSnapshotListItem) => void
-  /** スナップショットを保存できたときと、調査資料を出力できたとき。 */
+  /** 表示中の保存結果のスナップショット ID（表示していなければ null）。 */
+  shownSnapshotId?: string | null
+  /** スナップショットを保存できたときと、表示中の保存結果の調査資料を出力できたとき。 */
   onRecorded?: () => void
 }
 
 /** 画面下部の折りたたみ（既定は閉じる）。手動スナップショットの保存・一覧・グラフで開く。 */
-export function TimelineSnapshotSection({ snapshots: s, exportActivity, canSaveNow, showingSaved = false, timeZone, onOpenSnapshotInMetrics, onRecorded }: Props) {
+export function TimelineSnapshotSection({ snapshots: s, exportActivity, canSaveNow, showingSaved = false, shownSnapshotId = null, timeZone, onOpenSnapshotInMetrics, onRecorded }: Props) {
   // 手動スナップショットの保存は operator 以上（閲覧は viewer でもできる）
   const canSave = useAuth().hasRole('operator')
   return (
@@ -103,7 +105,8 @@ export function TimelineSnapshotSection({ snapshots: s, exportActivity, canSaveN
                       sourceLabel={`スナップショット「${shortNote}」（${savedAt}）`}
                       timeZone={timeZone}
                       unavailableReason={item.has_result ? undefined : '結果が保存されていません。'}
-                      onExported={onRecorded}
+                      // 一覧のほかのスナップショットの出力は、今の調査の記録ではない。
+                      onExported={item.snapshot_id === shownSnapshotId ? onRecorded : undefined}
                     />
                   </li>
                 )

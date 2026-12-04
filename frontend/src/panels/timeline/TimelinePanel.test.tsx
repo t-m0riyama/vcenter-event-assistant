@@ -7417,6 +7417,41 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
       expect(isDone(4)).toBe(false)
     })
+    it.each(['出力', 'インシデントに追加'])('表示していない一覧のスナップショットを%sしても、今の調査の段 4 を済みにしない', async (action) => {
+      const snapshotId = '00000000-0000-4000-8000-0000000000cc'
+      setup({ snapshots: [{
+        snapshot_id: snapshotId,
+        from: '2026-03-10T00:00:00Z',
+        to: '2026-03-10T03:00:00Z',
+        operator_note: '別の日のメモ',
+        timestamp_utc: '2026-03-10T03:30:00Z',
+        build_request_payload: { from: '2026-03-10T00:00:00Z', to: '2026-03-10T03:00:00Z' },
+        has_result: true,
+      }] })
+      renderTimeline()
+      await answer(0, populated())
+      fireEvent.click(screen.getByRole('button', { name: /スナップショット/ }))
+      const row = within(await within(screen.getByRole('region', { name: 'スナップショット' })).findByRole('listitem'))
+      if (action === '出力') {
+        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:snapshot')
+        vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+        const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+        harness.extra.set(`/api/incident-timeline/snapshots/manual/${snapshotId}/export`, () => new Response('# 調査資料'))
+        fireEvent.click(row.getByRole('button', { name: /Markdown で出力/ }))
+        await waitFor(() => expect(download).toHaveBeenCalled())
+      } else {
+        harness.extra.set(`/api/incidents/${INCIDENT_ID}/snapshots`, () => jsonResponse({ added: 1, results: [{ id: snapshotId, result: 'added', link_id: 1 }] }))
+        harness.extra.set('/api/incidents?', () => jsonResponse(INCIDENT_LIST))
+        fireEvent.click(row.getByRole('button', { name: 'インシデントに追加' }))
+        const dialog = within(screen.getByRole('dialog', { name: 'インシデントに追加' }))
+        await dialog.findByRole('option', { name: INCIDENT_TITLE })
+        fireEvent.change(dialog.getByRole('combobox', { name: '未解決のインシデント' }), { target: { value: INCIDENT_ID } })
+        fireEvent.click(dialog.getByRole('button', { name: '追加' }))
+        await waitFor(() => expect(dialog.getByRole('status')).toHaveTextContent(/追加しました/))
+      }
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+      expect(isDone(4)).toBe(false)
+    })
     it('条件を変えて読み直しているあいだに前の結果を書き出しても、新しい調査の段 4 を済みにしない', async () => {
       await openDirect()()
       vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:timeline')
