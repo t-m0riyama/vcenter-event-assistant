@@ -7,7 +7,7 @@ export async function shots(page, { base, save }) {
   const all = filters.getByRole('button', { name: /^すべて（/ })
   const notable = filters.getByRole('button', { name: /^重大・エラー・警告（/ })
   const showItems = () => page.getByRole('list', { name: '調査の手順' })
-    .getByRole('button', { name: '3 出来事で確かめる', exact: true }).click()
+    .getByRole('button', { name: /^3 出来事で確かめる/ }).click()
 
   await all.click()
   await items.getByRole('list', { name: '出来事の一覧' }).waitFor()

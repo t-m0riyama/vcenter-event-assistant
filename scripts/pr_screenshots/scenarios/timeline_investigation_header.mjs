@@ -53,7 +53,7 @@ export async function shots(page, { base, save }) {
     ]) {
       // 読み込み直さずに先頭へ戻す（読み込みを重ねるとサーバーの「短時間に操作が多すぎます」に当たる）
       await page.evaluate(() => window.scrollTo(0, 0))
-      await steps.getByRole('button', { name: title, exact: true }).click()
+      await steps.getByRole('button', { name: new RegExp(`^${title}`) }).click()
       await page.getByRole('heading', { name: destination, exact: true }).and(page.locator(':focus')).waitFor()
       await page.mouse.move(0, 0)
       await save(`${prefix}-${name}`, page)

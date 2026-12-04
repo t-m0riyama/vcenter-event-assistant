@@ -44,7 +44,10 @@ export function TimelineExportControls({
   sourceLabel,
   timeZone,
   unavailableReason,
+  onExported,
 }: {
+  /** ダウンロードを始められたとき。 */
+  onExported?: () => void
   activity: TimelineExportActivity
   source: ExportSource | null
   sourceLabel?: string
@@ -87,6 +90,7 @@ export function TimelineExportControls({
         setTimeout(() => URL.revokeObjectURL(url), 0)
       }
       setFeedback({ sourceVersion, message: '調査資料のダウンロードを開始しました。', failed: false })
+      onExported?.()
     } catch (error) {
       if (!signal.aborted) setFeedback({ sourceVersion, message: exportErrorMessage(error), failed: true })
     } finally {

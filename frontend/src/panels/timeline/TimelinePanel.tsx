@@ -12,7 +12,7 @@ import type { IncidentTimelineManualSnapshotListItem } from '../../api/schemas'
 import { pickAlarmClueConditions } from '../../api/schemas/incidentTimelineAlarmClues'
 import { eventPatternsResponseSchema, type EventPatternsResponse } from '../../api/schemas/eventPatterns'
 import { validateApiRange } from '../../datetime/apiRangeLimit'
-import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
+import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
 import type { ChatHandoff } from '../../hooks/chatHandoff'
 import type { MetricsFocus } from '../../hooks/metricsReplay'
 import { DEFAULT_TIMELINE_CONDITIONS, type TimelineConditions } from '../../routing/timelineHash'
@@ -20,7 +20,17 @@ import { useTimelineSnapshots } from '../../hooks/useTimelineSnapshots'
 import { useTimelineViewController } from '../../hooks/useTimelineViewController'
 import { IncidentLinkDialogProvider } from '../incidents/IncidentLinkDialog'
 import { TimelineConditionBar } from './TimelineConditionBar'
-import { TimelineInvestigationHeader, type InvestigationDestination, type InvestigationStep } from './TimelineInvestigationHeader'
+import { TimelineInvestigationHeader, type InvestigationDestination, type InvestigationNextView } from './TimelineInvestigationHeader'
+import {
+  INVESTIGATION_STEP_NAMES,
+  investigationNextAction,
+  investigationStepStates,
+  isBlockedResult,
+  type InvestigationActionId,
+  type InvestigationResult,
+  type InvestigationStep,
+} from './investigationSteps'
+import { useInvestigationSteps, useNextActionAnnouncement } from './useInvestigationSteps'
 import { createGuideLoader } from './eventTypeGuideLoader'
 import { TimelineExportControls } from './TimelineExportControls'
 import { useTimelineExportActivity } from './useTimelineExportActivity'
@@ -39,11 +49,10 @@ import { TimelineOverviewChart } from './TimelineOverviewChart'
 import { TimelineSnapshotSection } from './TimelineSnapshotSection'
 import { KIND_LABELS } from './timelineLabels'
 import {
-  keepTimelineHeadingVisible,
-  measureTimelineColumn,
-  restoreTimelineColumn,
+  createTimelineColumnTracker,
+  isTimelineTargetInView,
   scrollTimelineTarget,
-  type TimelineColumnAnchor,
+  type TimelineColumnTracker,
 } from './timelineScroll'
 import {
   defaultImpactTime,
@@ -67,6 +76,17 @@ const ITEM_FILTER_LABELS: Record<TimelineItemFilter, string> = {
   all: 'すべて',
   notable: '重大・エラー・警告',
   config: '構成変更',
+}
+
+/** 時刻だけ（日付なし）。次にすることの文とボタンに使う。 */
+function formatTimeOnly(iso: string, timeZone: string, withSeconds: boolean) {
+  const date = new Date(parseApiUtcInstantMs(iso))
+  if (Number.isNaN(date.getTime())) return '—'
+  try {
+    return new Intl.DateTimeFormat(undefined, { timeStyle: withSeconds ? 'medium' : 'short', timeZone }).format(date)
+  } catch {
+    return date.toISOString().slice(11, withSeconds ? 19 : 16)
+  }
 }
 
 function isNarrowWorkbench() {
@@ -147,8 +167,12 @@ export function TimelinePanel({
   }, [active, snapshotToOpen, selectSnapshot, onSnapshotOpenRequested])
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(new Set())
   const [itemFilter, setItemFilter] = useState<TimelineItemFilter>('all')
-  const [reveal, setReveal] = useState<{ id: string; nonce: number; expand: boolean } | null>(null)
+  const [reveal, setReveal] = useState<{ id: string; nonce: number; expand: boolean; block?: 'center' } | null>(null)
   const revealNonce = useRef(0)
+  const measureLastRow = useRef<() => void>(() => {})
+  // 一覧が行へ移る（reveal を処理する）のは描画のあとの effect。移ったらすぐ測り直し、
+  // スクロールのイベントを待つ間に「確かめていた行に戻る」を一瞬出さない。
+  const onRevealed = useCallback(() => measureLastRow.current(), [])
   const [markerHighlight, setMarkerHighlight] = useState<{
     ids: ReadonlySet<string>
     kindLabel: string
@@ -182,11 +206,21 @@ export function TimelinePanel({
   const targetSection = useRef<HTMLHeadingElement>(null)
   const recordsHeading = useRef<HTMLHeadingElement>(null)
   const headerRef = useRef<HTMLElement>(null)
-  const [currentStep, setCurrentStep] = useState<InvestigationStep>(1)
-  const currentDestinationHeading = useRef<HTMLHeadingElement | null>(null)
-  /** 2 列の作業台で（1 列には列が無い）、今の段の列の上端が固定の見出しの下端からどれだけ離れていたか（最後にページを動かしたとき）。 */
-  const columnAnchor = useRef<TimelineColumnAnchor | null>(null)
+  const currentDestinationHeading = useRef<HTMLElement | null>(null)
+  /** 2 列の作業台で（1 列には列が無い）、今の段の列が固定の見出しのすぐ下に接していたかを覚える。 */
+  const columnTracker = useRef<TimelineColumnTracker | null>(null)
+  const loadingRef = useRef(c.loading)
+  useLayoutEffect(() => {
+    loadingRef.current = c.loading
+  })
   const [compactConditionsOpen, setCompactConditionsOpen] = useState(false)
+  const focusEntityInputAfterRender = useRef(false)
+  const [entityFocusRequest, setEntityFocusRequest] = useState(0)
+  useLayoutEffect(() => {
+    if (!focusEntityInputAfterRender.current) return
+    focusEntityInputAfterRender.current = false
+    conditionsRef.current?.querySelector<HTMLInputElement>('input[type="search"]')?.focus({ preventScroll: true })
+  }, [entityFocusRequest])
   const conditionsRef = useRef<HTMLElement>(null)
   const conditionsHeading = useRef<HTMLHeadingElement>(null)
   const statusRef = useRef<HTMLParagraphElement>(null)
@@ -205,27 +239,29 @@ export function TimelinePanel({
     if (!active || !header || !panel) return
     const tabs = panel.closest('.app')?.querySelector<HTMLElement>('.tabs')
     const page = document.documentElement
-    let previousHeaderHeight = 0
-    const rememberColumn = () => {
-      columnAnchor.current = measureTimelineColumn(currentDestinationHeading.current, header)
-    }
-    const updateScrollOffsets = () => {
-      const headerHeight = Math.ceil(header.getBoundingClientRect().height) || header.offsetHeight
-      const tabsHeight = Math.ceil(tabs?.getBoundingClientRect().height ?? 0) || tabs?.offsetHeight || 0
-      if (headerHeight) panel.style.setProperty('--timeline-header-height', `${headerHeight}px`)
-      if (tabsHeight) panel.style.setProperty('--timeline-tabs-height', `${tabsHeight}px`)
-      // 列の上端をページに合わせるときに、固定バーの高さを空ける。
-      if (!narrowWorkbench && headerHeight) {
-        page.style.setProperty('--timeline-page-scroll-padding', `${tabsHeight + headerHeight}px`)
-        if (previousHeaderHeight > 0 && headerHeight !== previousHeaderHeight) {
-          keepTimelineHeadingVisible(currentDestinationHeading.current, header, previousHeaderHeight)
+    const tracker = createTimelineColumnTracker({
+      header,
+      getHeading: () => currentDestinationHeading.current,
+      isLoading: () => loadingRef.current,
+      onHeaderHeight: (headerHeight) => {
+        const tabsHeight = Math.ceil(tabs?.getBoundingClientRect().height ?? 0) || tabs?.offsetHeight || 0
+        if (headerHeight) panel.style.setProperty('--timeline-header-height', `${headerHeight}px`)
+        if (tabsHeight) panel.style.setProperty('--timeline-tabs-height', `${tabsHeight}px`)
+        // 列の上端をページに合わせるときに、固定バーの高さを空ける。
+        if (!narrowWorkbench && headerHeight) {
+          page.style.setProperty('--timeline-page-scroll-padding', `${tabsHeight + headerHeight}px`)
         }
-      }
-      previousHeaderHeight = headerHeight
-    }
+      },
+    })
+    columnTracker.current = tracker
+    // 見出しの高さが変わったら、段 3 で戻った行を読んでいるときのように段の見出しが列の中で上へ送られていると、上では合わせない。
+    // そのときも、見出しに接していた列が伸びた見出しの裏に入ったら、入った分だけページを戻す（列の中の位置は変えない）。
+    // 列の位置で決めるので、結果が替わったときの戻しと同じ描画で重なっても二重には動かない。
+    const updateScrollOffsets = () => tracker.syncHeader()
+    const rememberColumn = () => tracker.pageScrolled()
     updateScrollOffsets()
     // ほかのタブから戻ったときは、離れる前の位置ではなく今の位置を覚え直す。
-    rememberColumn()
+    tracker.remember()
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(updateScrollOffsets)
     observer?.observe(header, { box: 'border-box' })
     if (tabs) observer?.observe(tabs, { box: 'border-box' })
@@ -234,7 +270,7 @@ export function TimelinePanel({
     return () => {
       observer?.disconnect()
       window.removeEventListener('scroll', rememberColumn)
-      columnAnchor.current = null
+      columnTracker.current = null
       if (!narrowWorkbench) page.style.removeProperty('--timeline-page-scroll-padding')
     }
   }, [active, narrowWorkbench])
@@ -280,18 +316,19 @@ export function TimelinePanel({
   const renderedResult = useRef({ data, requestedKey: c.requestedConditionsKey })
   useLayoutEffect(() => {
     const previous = renderedResult.current
-    if (previous.data === data) return
-    renderedResult.current = { data, requestedKey: c.requestedConditionsKey }
-    const header = headerRef.current
-    const anchor = columnAnchor.current
-    if (!active || !header || !anchor) return
-    // 件数の推移などの列の上の欄は、結果の有無で高さが変わる。固定の見出しの高さが同じでも列が動く。
-    // 同じ条件の読み直し（「更新」「再読み込み」とその失敗）では、動いた分だけ戻す。
-    // 条件を変えた結果や保存結果（要求した条件の鍵が無い）では、利用者は新しい結果を見に行くので、
-    // 列が見出しの裏へ引き上げられたとき（条件を変えた読み込みの失敗など）だけ戻す。
-    const sameRequest = previous.requestedKey !== null && previous.requestedKey === c.requestedConditionsKey
-    restoreTimelineColumn(anchor, header, { onlyBehindHeader: !sameRequest })
-  }, [active, data, c.requestedConditionsKey])
+    const tracker = columnTracker.current
+    if (previous.data !== data) {
+      renderedResult.current = { data, requestedKey: c.requestedConditionsKey }
+      // 件数の推移などの列の上の欄は、結果の有無で高さが変わる。固定の見出しの高さが同じでも列が動く。
+      // 同じ条件の読み直し（「更新」「再読み込み」とその失敗）では、動いた分だけ戻す。
+      // 条件を変えた結果や保存結果（要求した条件の鍵が無い）では、利用者は新しい結果を見に行くので、
+      // 列が見出しの裏へ引き上げられたとき（条件を変えた読み込みの失敗など）だけ戻す。
+      const sameRequest = previous.requestedKey !== null && previous.requestedKey === c.requestedConditionsKey
+      if (active) tracker?.restoreAfterResult(sameRequest)
+    }
+    // 読み込みが終わったら、結果が替わらない失敗でも、見出しの縮みによる追跡を終える（戻したあとに行う）。
+    if (!c.loading) tracker?.finishLoading()
+  }, [active, data, c.requestedConditionsKey, c.loading])
   const [reaggregatingSaved, setReaggregatingSaved] = useState(false)
   if (reaggregatingSaved && (c.error || data !== null)) setReaggregatingSaved(false)
   const recalculating = c.loading && data !== null
@@ -333,6 +370,10 @@ export function TimelinePanel({
     && !alarmPage.data.items.some((alarm) => alarm.id === alarmSelection?.id)
   if (alarmSelection && (c.savedView || clueConditionsChanged || alarmDisappeared)) setAlarmSelection(null)
   const selectAlarm = (id: string) => setAlarmSelection(id ? { id, requestKey: alarmSelectionKey } : null)
+  const pickAlarm = (id: string) => {
+    if (id) markDone('clues')
+    selectAlarm(id)
+  }
   const returnToPeriodClues = () => {
     selectAlarm('')
     // 選択を外すと候補は lastData に切り替わる。取得に失敗した場合は選択欄も消える。
@@ -345,7 +386,7 @@ export function TimelinePanel({
     !active || c.impactTimelineState === 'pending',
   )
   const openAlarmClues = (id: string) => {
-    selectAlarm(id)
+    pickAlarm(id)
     scrollTimelineTarget(highlightsHeading.current, 'start')
     alarmPickerRef.current?.focus({ preventScroll: true })
   }
@@ -454,23 +495,44 @@ export function TimelinePanel({
   const omittedMessages = useMemo(() => omittedSourceMessages(data?.omitted_sources ?? []), [data])
   const metricOmitted = useMemo(() => isMetricOmitted(data?.omitted_sources ?? []), [data])
 
-  const toggle = useCallback((id: string) => {
+  // 段 1 の結果の状態。0 件は、一覧の「期間を広げる」を出す条件（絞り込みに依らない部分）と揃える。
+  const unresolvedEntity = resultEntity?.trim() && !resultEntityMoid ? resultEntity.trim() : null
+  const investigationResult: InvestigationResult = c.error ? (c.error.kind === 'invalid' ? 'invalid' : 'failed')
+    : !data ? 'none'
+      : unresolvedEntity ? 'unresolved'
+        : data.items.length === 0 && omittedMessages.length === 0 && !logsNotCollected ? 'empty'
+          : 'ready'
+  const { state: stepsState, go: goToStep, markDone, setLastRow } = useInvestigationSteps({
+    entry: c.entry,
+    entryNonce: c.entryNonce,
+    requestedConditionsKey: c.requestedConditionsKey,
+    resultSettled: c.resultSettled,
+    resultBlocked: isBlockedResult(investigationResult),
+  })
+  const currentStep = stepsState.step
+
+  const toggle = (id: string) => {
+    if (!expandedIds.has(id)) {
+      markDone('confirm')
+      setLastRow(id)
+    }
     setExpandedIds((prev) => {
       const next = new Set(prev)
       if (!next.delete(id)) next.add(id)
       return next
     })
-  }, [])
+  }
 
-  const revealItem = useCallback((id: string, expand: boolean) => {
+  const revealItem = (id: string, expand: boolean, block?: 'center') => {
     if (expand) setExpandedIds((prev) => new Set(prev).add(id))
-    setReveal({ id, expand, nonce: ++revealNonce.current })
-  }, [])
+    setLastRow(id)
+    setReveal({ id, expand, block, nonce: ++revealNonce.current })
+  }
 
-  const openItem = useCallback((id: string) => {
+  const openItem = (id: string) => {
     if (listedIds.has(id) && !visibleIds.has(id)) setItemFilter('all')
     revealItem(id, true)
-  }, [listedIds, visibleIds, revealItem])
+  }
 
   const changeItemFilter = (filter: TimelineItemFilter) => {
     if (filter === itemFilter) return
@@ -520,6 +582,7 @@ export function TimelinePanel({
     }
     const id = target?.dataset.itemId
     if (!id || !markerHighlight) return
+    markDone('confirm')
     setMarkerHighlight({ ...markerHighlight, lastMovedId: id })
     revealItem(id, false)
   }
@@ -534,6 +597,9 @@ export function TimelinePanel({
     find: (clue) => clueLinks.byData.get(clue),
     highlight: (link, includeRelated) => {
       const rows = includeRelated ? [...link.primary, ...link.related] : link.primary
+      markDone('clues')
+      // 1 行へ移って開くときは、その行を確かめたことにもなる。
+      if (!includeRelated && rows.length === 1) markDone('confirm')
       highlightRows({ ids: rows.map(({ id }) => id), kindLabel: link.name, clueKey: link.key }, !includeRelated && rows.length === 1)
     },
   }
@@ -662,8 +728,7 @@ export function TimelinePanel({
 
   /** 段に移った直後の列の位置を覚える。すでに合っていてページが動かなかったときのため。 */
   const rememberDestinationColumn = () => {
-    const header = headerRef.current
-    columnAnchor.current = header ? measureTimelineColumn(currentDestinationHeading.current, header) : null
+    columnTracker.current?.remember()
   }
   const showConditions = () => {
     currentDestinationHeading.current = conditionsHeading.current
@@ -673,7 +738,7 @@ export function TimelinePanel({
   }
   const conditionsButton = (
     <button type="button" className="btn btn--gray" onClick={() => {
-      setCurrentStep(1)
+      goToStep(1)
       showConditions()
     }}>
       調査条件へ移動
@@ -738,7 +803,10 @@ export function TimelinePanel({
             : logsNotCollected ? 'この条件で表示できる集計はありません。' : 'この期間に集計された出来事はありません。',
         )}
         onSelectRange={(range) => {
-          if (validateApiRange(range) === null) c.zoomTo(range)
+          if (validateApiRange(range) !== null) return
+          // 拡大は条件を変えるが、拡大したこと自体は段 2 の操作として残す。
+          // 同じ範囲で読み直さなかったときは、次の別の条件の変化まで残す印を付けない。
+          markDone('overview', { keepOnConditionsChange: c.zoomTo(range) })
         }}
         lanes={
           <>
@@ -753,7 +821,10 @@ export function TimelinePanel({
               anchorUtc={dataAnchor}
               truncatedItemCount={data.truncated ? shownItemCount : null}
               truncatedConfigChangeCount={data.config_change_items_truncated ? data.config_change_items_shown : null}
-              onHighlight={highlightRows}
+              onHighlight={(selection) => {
+                markDone('overview')
+                highlightRows(selection)
+              }}
             />
             {alarmPage.lastData && (
               <TimelineAlarmLanes
@@ -892,6 +963,7 @@ export function TimelinePanel({
           onGoToClue={goToClue}
           onToggle={toggle}
           reveal={reveal}
+          onRevealed={onRevealed}
           guideLoader={guideLoader}
           onFilterEntity={c.filterByEntity}
           onSetAnchor={c.setAnchor}
@@ -901,7 +973,57 @@ export function TimelinePanel({
     </section>
   )
   const navigate = (step: InvestigationStep, destination: InvestigationDestination) => {
-    setCurrentStep(step)
+    goToStep(step)
+    if (destination === 'overview') markDone('overview')
+    if (destination === 'clues') markDone('clues')
+    if (destination === 'anchor' && nearestAnchorId && !c.loading) markDone('anchor')
+    if (destination === 'target' && showImpact) markDone('impact')
+    moveTo(destination)
+  }
+  const lastRowId = stepsState.lastRowId
+  const lastRowItem = lastRowId && visibleIds.has(lastRowId) ? visibleItems.find(({ id }) => id === lastRowId) : undefined
+  // 確かめていた行が今の画面（2 列では列の見える範囲）に見えているか。ページや列のスクロールのたびに測り直す。
+  const [lastRowInView, setLastRowInView] = useState(false)
+  const shownLastRowId = active ? lastRowItem?.id ?? null : null
+  useLayoutEffect(() => {
+    const measure = () => {
+      const header = headerRef.current
+      const button = shownLastRowId && header
+        ? itemsSection.current?.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(shownLastRowId)}"] button`) ?? null
+        : null
+      const inView = header !== null && isTimelineTargetInView(button, header)
+      setLastRowInView((previous) => (previous === inView ? previous : inView))
+    }
+    measureLastRow.current = measure
+    measure()
+    if (!shownLastRowId) return
+    // 列の中のスクロールも拾うため、捕捉の段階で聞く。
+    document.addEventListener('scroll', measure, { capture: true, passive: true })
+    window.addEventListener('resize', measure)
+    return () => {
+      document.removeEventListener('scroll', measure, { capture: true })
+      window.removeEventListener('resize', measure)
+    }
+  }, [shownLastRowId])
+  // 描き直しで行が動いたとき（絞り込み・行の開閉・段の移動）も測り直す。
+  useLayoutEffect(() => measureLastRow.current())
+
+  /** 確かめていた行を一覧の中央に出し、フォーカスを移す。 */
+  const returnToLastRow = () => {
+    if (!lastRowItem) return false
+    // 列の位置は一覧の見出しで覚える（行は描き直しで置き換わることがあり、列を測れなくなる）。
+    currentDestinationHeading.current = itemsHeading.current
+    revealItem(lastRowItem.id, false, 'center')
+    rememberDestinationColumn()
+    return true
+  }
+  const selectStep = (step: InvestigationStep) => {
+    goToStep(step)
+    // 段 3 だけは、確かめていた行が表示中の一覧にあれば、その行を優先する。
+    if (step === 3 && returnToLastRow()) return
+    moveTo(({ 1: 'conditions', 2: 'overview', 3: 'items', 4: 'records' } as const)[step])
+  }
+  const moveTo = (destination: InvestigationDestination) => {
     if (destination === 'conditions') {
       showConditions()
       return
@@ -940,14 +1062,17 @@ export function TimelinePanel({
           <TimelineHighlights
             highlights={data.highlights}
             tab={clueTab}
-            onChangeTab={setClueTab}
+            onChangeTab={(tab) => {
+              markDone('clues')
+              setClueTab(tab)
+            }}
             noItems={data.total_items === 0}
             emptyNotice={resultExplanation(cluesEmptyReason)}
             alarmPicker={selectableAlarms.length > 0 && (
               <div className="timeline-highlights__alarm-picker">
                 <label>
                   手掛かりを探すアラーム
-                  <select ref={alarmPickerRef} value={selectedAlarm?.id ?? ''} onChange={(event) => selectAlarm(event.target.value)}>
+                  <select ref={alarmPickerRef} value={selectedAlarm?.id ?? ''} onChange={(event) => pickAlarm(event.target.value)}>
                     <option value="">期間全体</option>
                     {selectableAlarms.map((alarm) => (
                       <option key={alarm.id} value={alarm.id}>
@@ -1005,6 +1130,7 @@ export function TimelinePanel({
               timelineFailed={c.impactTimelineState === 'failed'}
               timeZone={c.timeZone}
               onFilterEntity={c.filterByEntity}
+              onChangeTime={() => markDone('impact')}
             />
             {configDiffQuery?.vcenter_id === vcenterId && configDiffQuery.entity_moid === entityMoid && (
               <TimelineConfigDiffSection
@@ -1060,14 +1186,78 @@ export function TimelinePanel({
   )
   const itemsFirst = narrowWorkbench && (c.entryHasAnchor || c.savedView !== null)
 
+  const stepStates = investigationStepStates(stepsState, { loading: c.loading, result: investigationResult })
+  const nextAction = investigationNextAction({
+    ...stepsState,
+    entry: c.entry,
+    result: investigationResult,
+    hasAnchor: dataAnchor !== null,
+    hasTarget: Boolean(showImpact),
+    hasHighlight: highlightedItems.length > 0,
+    lastRowOffscreen: lastRowItem !== undefined && !lastRowInView,
+    labels: {
+      anchor: dataAnchor && formatIsoInTimeZone(dataAnchor, c.timeZone, { omitSeconds: true }),
+      target: showImpact ? (c.conditions.entity.trim() || entityMoid) : null,
+      entity: unresolvedEntity,
+    },
+  })
+  const runNextAction = (id: InvestigationActionId) => {
+    switch (id) {
+      case 'overview': return navigate(2, 'overview')
+      case 'clues': return navigate(2, 'clues')
+      case 'anchor': return navigate(3, 'anchor')
+      case 'items': return navigate(3, 'items')
+      case 'impact': return navigate(3, 'target')
+      case 'records': return navigate(4, 'records')
+      case 'conditions': return navigate(1, 'conditions')
+      case 'widen': return c.widen()
+      case 'pickEntity':
+        navigate(1, 'conditions')
+        // 1023px 以下では条件の欄が畳まれているので、開いた描画のあとで対象の欄へ移す。
+        focusEntityInputAfterRender.current = true
+        setEntityFocusRequest((n) => n + 1)
+        return
+    }
+  }
+  const forwardStep = nextAction.forward
+  // 結果の知らせ（読み込みの状態・エラー・保存結果や再集計の注記・入口）が替わったら、落ち着くまで読み上げない。
+  const announcementQuietKey = JSON.stringify([
+    statusText, c.error?.message ?? null, investigationResult, c.entryNonce, c.savedView?.snapshotId ?? null, c.notice,
+  ])
+  const nextAnnouncement = useNextActionAnnouncement(nextAction.text, {
+    moves: stepsState.moves, loading: c.loading, quietKey: announcementQuietKey,
+  })
+  const nextView: InvestigationNextView = {
+    text: nextAction.text,
+    announcement: nextAnnouncement,
+    action: nextAction.action && { label: nextAction.action.label, onClick: () => runNextAction(nextAction.action!.id) },
+    forward: forwardStep && {
+      label: `次の段へ進む（${forwardStep} ${INVESTIGATION_STEP_NAMES[forwardStep]}）`,
+      shortLabel: `次の段へ（${forwardStep}）`,
+      onClick: () => selectStep(forwardStep),
+    },
+    returnToRow: nextAction.returnToRow && lastRowItem ? {
+      label: `確かめていた行に戻る（${formatTimeOnly(lastRowItem.timestamp_utc, c.timeZone, true)}）`,
+      shortLabel: '行に戻る',
+      onClick: () => {
+        goToStep(3)
+        returnToLastRow()
+      },
+    } : null,
+  }
+
   return (
-    <IncidentLinkDialogProvider active={active} className={`panel timeline-panel${narrowWorkbench ? '' : ' timeline-panel--wide-workbench'}`}>
+    <IncidentLinkDialogProvider active={active} onLinked={() => markDone('record')} className={`panel timeline-panel${narrowWorkbench ? '' : ' timeline-panel--wide-workbench'}`}>
       <TimelineInvestigationHeader
         ref={headerRef}
         c={c}
         active={active}
         currentStep={currentStep}
+        stepStates={stepStates}
+        nextStep={nextAction.step}
+        next={nextView}
         hasDataAnchor={dataAnchor !== null}
+        onSelectStep={selectStep}
         onNavigate={navigate}
         onRefresh={refresh}
         onReaggregate={() => {
@@ -1112,7 +1302,7 @@ export function TimelinePanel({
             ? '調査資料（Markdown・ZIP）の出力、チャットへの引き継ぎ、スナップショットの保存ができます。'
             : '調査資料（Markdown・ZIP）の出力と、スナップショットの保存ができます。'}
         </p>
-        <TimelineExportControls activity={exportActivity} source={exportSource} timeZone={c.timeZone} />
+        <TimelineExportControls activity={exportActivity} source={exportSource} timeZone={c.timeZone} onExported={() => markDone('record')} />
         {onOpenInChat && c.loadedRange ? (
           <ChatHandoffButton
             range={c.loadedRange}
@@ -1120,7 +1310,10 @@ export function TimelinePanel({
             vcenterId={c.loadedRequest ? (c.loadedRequest.vcenter_id ?? '') : c.conditions.vcenterId}
             narrowedBy={narrowedConditions({ ...c.conditions, entity: c.entityInput })}
             fromSavedSnapshot={c.savedView !== null}
-            onOpen={onOpenInChat}
+            onOpen={(handoff) => {
+              markDone('record')
+              onOpenInChat(handoff)
+            }}
           />
         ) : null}
         <TimelineSnapshotSection
@@ -1130,6 +1323,7 @@ export function TimelinePanel({
           showingSaved={c.savedView !== null}
           timeZone={c.timeZone}
           onOpenSnapshotInMetrics={onOpenSnapshotInMetrics}
+          onRecorded={() => markDone('record')}
         />
       </section>
     </IncidentLinkDialogProvider>

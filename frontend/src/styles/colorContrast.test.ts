@@ -119,6 +119,8 @@ const contrastPairs = [
   ['--color-text-secondary', '--color-gray-100', 4.5],
   ['--color-accent-text', '--color-background-elevated', 4.5],
   ['--color-accent-text', '--color-primary-50', 4.5],
+  // 調査の見出しの「次にすること」の文。
+  ['--color-text-primary', '--color-primary-50', 4.5],
   // 手掛かりのタブと時刻順の開閉のフォーカス枠。
   ['--color-accent-text', '--color-background-secondary', 3],
   ['--color-on-primary', '--color-primary-fill', 4.5],

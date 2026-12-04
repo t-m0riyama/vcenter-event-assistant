@@ -4,7 +4,9 @@ import { VIEW_RESPONSE_EXAMPLE } from '../src/test/timelineViewFixtures'
 
 const investigationHeader = (page: Page) => page.getByRole('region', { name: '調査の見出し' })
 const investigationSteps = (page: Page) => investigationHeader(page).getByRole('list', { name: '調査の手順' })
-const stepButton = (page: Page, name: string) => investigationSteps(page).getByRole('button', { name, exact: true })
+/** 段の名前のボタン。名前の後ろに「（済み）」などの状態が付く。 */
+const stepButton = (page: Page, name: string) => investigationSteps(page).getByRole('button', { name: new RegExp(`^${name}`) })
+const nextAction = (page: Page) => investigationHeader(page).getByRole('group', { name: '次にすること' })
 const timelineViewUrl = '**/api/incident-timeline/view'
 
 for (const { width, height } of [{ width: 390, height: 844 }, { width: 768, height: 1024 }]) {
@@ -33,7 +35,8 @@ for (const { width, height } of [{ width: 390, height: 844 }, { width: 768, heig
     const second = stepButton(page, '2 手掛かりを見つける')
     const third = stepButton(page, '3 出来事で確かめる')
     const fourth = stepButton(page, '4 記録して共有')
-    await expect(first).toHaveAttribute('aria-current', 'step')
+    // 起点付きで開くと段 3 から始める。
+    await expect(third).toHaveAttribute('aria-current', 'step')
     await expect(steps.getByRole('listitem')).toHaveCount(4)
     const [a, b, c, d] = await Promise.all([first, second, third, fourth].map((step) => step.boundingBox()))
     expect(a && b && c && d && a.y === b.y && c.y === d.y && a.x === c.x && b.x === d.x && c.y > a.y).toBe(true)
@@ -65,7 +68,7 @@ for (const { width, height } of [{ width: 390, height: 844 }, { width: 768, heig
     const destinations = header.getByText('移動先', { exact: true })
     const menu = header.locator('details')
     await expect(destinations).toBeInViewport({ ratio: 1 })
-    await expect(header.getByRole('button', { name: '起点付近へ移動' })).toBeHidden()
+    await expect(steps.getByRole('button', { name: '起点付近へ移動' })).toBeHidden()
     await clickInPlace(page, destinations)
     await clickInPlace(page, menu.getByRole('button', { name: '起点付近へ移動' }))
     const nearest = page.getByRole('button', { name: /起点に最も近い.*CPU 高負荷/ })
@@ -273,7 +276,7 @@ for (const saved of [false, true]) {
     await expectBelow(items.getByRole('heading', { name: '出来事の一覧' }), header)
     const [anchor, list, impact] = await Promise.all(
       ['起点付近へ移動', '出来事の一覧を見る', '影響範囲と変更を見る'].map((name) =>
-        header.getByRole('button', { name, exact: true }).boundingBox()),
+        investigationSteps(page).getByRole('button', { name, exact: true }).boundingBox()),
     )
     expect(anchor && list && impact && anchor.y === list.y && anchor.y === impact.y).toBe(true)
     expect((await items.boundingBox())!.height).toBeGreaterThan(400)
@@ -292,18 +295,31 @@ test('短い画面でも 360px の列を見出しに隠さずに表示し、ペ�
     .toBeLessThanOrEqual(1)
 })
 
-for (const change of ['注記を開く', 'エラーを表示する'] as const) {
-  test(`段 3 で${change}と固定の見出しが伸びても一覧が隠れない`, async ({ page }) => {
-    const { items, header, markers, band } = await openWorkbench(page, {
+for (const change of ['注記を開く', 'エラーを表示する'] as const) for (const destination of ['確かめていた行', '一覧の見出し'] as const) {
+  test(`段 3 で${change}と固定の見出しが伸びても一覧が隠れない（移動先: ${destination}）`, async ({ page }) => {
+    const { items, header, markers, band, row } = await openWorkbench(page, {
       markedRows: [25],
       withNotices: change === '注記を開く',
     })
     await keepPageOffsetOnResize(page)
     await markers.getByRole('button', { name: /一覧でこの 1 行を強調/ }).click()
-    await clickInPlace(page, stepButton(page, '3 出来事で確かめる'))
-    const heading = items.getByRole('heading', { name: '出来事の一覧', exact: true })
+    let heading: Locator
+    if (destination === '確かめていた行') {
+      // 段の名前で段 3 へ移ると、強調で移った行（確かめていた行）へ戻る。
+      await clickInPlace(page, stepButton(page, '3 出来事で確かめる'))
+      heading = row(25)
+    } else {
+      // 絞り込みで確かめていた行を隠し（帯は「隠しています」で残る）、段の名前で段 3 へ移ると一覧の見出しへ移る。
+      await items.getByRole('group', { name: '出来事の一覧の絞り込み' }).getByRole('button', { name: '構成変更（0）' }).click()
+      await expect(row(25)).toHaveCount(0)
+      await clickInPlace(page, stepButton(page, '3 出来事で確かめる'))
+      heading = items.getByRole('heading', { name: '出来事の一覧', exact: true })
+    }
+    await expect(heading).toBeFocused()
     await expectBelow(heading, header)
     await expectBelow(band, header)
+    // 戻った行は、列の上端に固定した強調の帯の下に出す。
+    if (destination === '確かめていた行') await expectBelow(heading, band)
     const originalHeaderHeight = (await header.boundingBox())!.height
 
     if (change === '注記を開く') {
@@ -318,7 +334,8 @@ for (const change of ['注記を開く', 'エラーを表示する'] as const) {
       await expect(header.getByRole('alert')).toBeVisible()
     }
     await expect.poll(async () => (await header.boundingBox())!.height).toBeGreaterThan(originalHeaderHeight)
-    await expectBelow(heading, header)
+    // エラーでは一覧の行が無くなるので、一覧の見出しを確かめる。
+    await expectBelow(change === 'エラーを表示する' ? items.getByRole('heading', { name: '出来事の一覧', exact: true }) : heading, header)
     if (change === 'エラーを表示する') {
       await clickInPlace(page, header.getByRole('button', { name: '再読み込み', exact: true }))
       await expect(header.getByRole('alert')).toHaveCount(0)
@@ -327,11 +344,182 @@ for (const change of ['注記を開く', 'エラーを表示する'] as const) {
   })
 }
 
+for (const pageMove of [
+  '見出しが縮んだのと同じ描画で位置の変わらない scroll',
+  '見出しが縮んだあとで 1px の scroll',
+  '見出しが縮んだあとで利用者が 100px 下へ送る',
+] as const) {
+  test(`段 3 のエラーから再読み込みする間に、${pageMove}が来ても列の戻しを利用者の移動と取り違えない`, async ({ page }) => {
+    const { header, markers, band, row } = await openWorkbench(page, { markedRows: [25] })
+    await keepPageOffsetOnResize(page)
+    await markers.getByRole('button', { name: /一覧でこの 1 行を強調/ }).click()
+    await clickInPlace(page, stepButton(page, '3 出来事で確かめる'))
+    await expect(row(25)).toBeFocused()
+    await failNextTimelineLoad(page)
+    await clickInPlace(page, header.getByRole('button', { name: '更新', exact: true }))
+    await expect(header.getByRole('alert')).toBeVisible()
+
+    // 再読み込みの応答を止めておき、エラーが消えて見出しが縮んだあと、結果が届く前にページの scroll を起こす。
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    let requested!: () => void
+    const reloadRequested = new Promise<void>((resolve) => { requested = resolve })
+    await page.route(timelineViewUrl, async (route) => {
+      requested()
+      await gate
+      // openWorkbench の応答に渡す。
+      await route.fallback()
+    }, { times: 1 })
+    await clickInPlace(page, header.getByRole('button', { name: '再読み込み', exact: true }))
+    await reloadRequested
+    await expect(header.getByRole('alert')).toHaveCount(0)
+    const distance = pageMove.includes('100px') ? 100 : pageMove.includes('1px') ? 1 : 0
+    const scrolled = await page.evaluate(async (amount) => {
+      const nextFrames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      const before = window.scrollY
+      if (amount === 0) {
+        // 見出しの ResizeObserver より先に scroll の通知が届く順番を作る。
+        window.dispatchEvent(new Event('scroll'))
+      } else {
+        // 見出しの高さの変化（ResizeObserver）を扱い終えてから、ページを動かす。
+        await nextFrames()
+        window.scrollBy(0, amount)
+      }
+      await nextFrames()
+      return window.scrollY - before
+    }, distance)
+    expect(scrolled).toBe(distance)
+    const pageOffset = await page.evaluate(() => window.scrollY)
+    const loaded = page.waitForResponse(timelineViewUrl)
+    release()
+    await loaded
+    await expect(row(25)).toHaveCount(1)
+
+    if (distance === 100) {
+      // 利用者がページを動かしたあとは、結果が替わっても列を戻さない（PR #477 の決まり）。
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(pageOffset)
+      await page.waitForTimeout(300)
+      expect(await page.evaluate(() => window.scrollY)).toBe(pageOffset)
+    } else {
+      // 見出しが縮んで列が離れた分は利用者の移動ではないので、結果が替わったら列を見出しの下へ戻す。
+      await expectBelow(band, header)
+    }
+  })
+}
+
+for (const via of ['段の名前', '確かめていた行に戻る'] as const) {
+  test(`1280×720 で段 3 の確かめていた行に戻ったとき、行が強調の帯・調査の見出しの裏に隠れない（${via}）`, async ({ page }) => {
+    const { header, markers, band, row } = await openWorkbench(page, { markedRows: [30, 31] })
+    await markers.getByRole('button', { name: /一覧でこの 2 行を強調/ }).click()
+    await band.getByRole('button', { name: '次の行' }).click()
+    await expect(row(31)).toBeFocused()
+    await clickInPlace(page, stepButton(page, '2 手掛かりを見つける'))
+    await expect(page.getByRole('heading', { name: '件数の推移', exact: true })).toBeFocused()
+    // 一覧の列を先頭へ戻し、戻る操作でスクロールすることを確かめる。
+    await page.getByRole('region', { name: '出来事の一覧', exact: true }).evaluate((element) => { element.scrollTop = 0 })
+    if (via === '段の名前') {
+      await clickInPlace(page, stepButton(page, '3 出来事で確かめる'))
+    } else {
+      await clickInPlace(page, nextAction(page).getByRole('button', { name: /^確かめていた行に戻る（/ }))
+    }
+    await expect(stepButton(page, '3 出来事で確かめる')).toHaveAttribute('aria-current', 'step')
+    await expect(row(31)).toBeFocused()
+    await expectBelow(band, header)
+    await expectBelow(row(31), band)
+    await expectBelow(row(31), header)
+  })
+}
+
+for (const { width, height } of [{ width: 1280, height: 720 }, { width: 390, height: 844 }]) {
+  test(`幅 ${width}px で画面の外の行へ強調や「次の行」で移った直後は「確かめていた行に戻る」を一瞬も出さない`, async ({ page }) => {
+    const { header, markers, band, row } = await openWorkbench(page, { width, height, markedRows: [30, 45] })
+    // 変化の通知の時点（その描画が画面に出る前）にボタンが残っていたら記録する。
+    await header.evaluate((element) => {
+      const shown: string[] = []
+      Object.assign(window, { shownReturnButtons: shown })
+      new MutationObserver(() => {
+        const button = Array.from(element.querySelectorAll('button')).find((b) => b.textContent?.startsWith('確かめていた行に戻る'))
+        if (button) shown.push(button.textContent!)
+      }).observe(element, { childList: true, subtree: true })
+    })
+    const shown = () => page.evaluate(() => (window as unknown as { shownReturnButtons: string[] }).shownReturnButtons)
+    await markers.getByRole('button', { name: /一覧でこの 2 行を強調/ }).click()
+    await expect(row(30)).toBeFocused()
+    await band.getByRole('button', { name: '次の行' }).click()
+    await expect(row(45)).toBeFocused()
+    await page.waitForTimeout(200)
+    expect(await shown()).toEqual([])
+    await expect(nextAction(page).getByRole('button', { name: /^確かめていた行に戻る/ })).toHaveCount(0)
+  })
+}
+
+for (const { width, height } of [
+  { width: 800, height: 1024 },
+  { width: 1000, height: 768 },
+  { width: 1024, height: 768 },
+  { width: 1280, height: 720 },
+  { width: 390, height: 844 },
+]) {
+  test(`幅 ${width}px で次にすることにボタンが 3 つ並んでも、ボタンは全部見え、文を先に省略する`, async ({ page }) => {
+    const { markers, row } = await openWorkbench(page, { width, height, markedRows: [25] })
+    await markers.getByRole('button', { name: /一覧でこの 1 行を強調/ }).click()
+    await expect(row(25)).toBeFocused()
+    // 段 4 まで進んでから段 1 に戻ると「次の段へ進む」が出て、確かめていた行は画面の外になる。
+    await clickInPlace(page, stepButton(page, '4 記録して共有'))
+    await clickInPlace(page, stepButton(page, '1 範囲を決める'))
+    const next = nextAction(page)
+    const buttons = next.locator('.timeline-investigation-header__next-buttons > button')
+    await expect(buttons).toHaveCount(3)
+    await expect(next.getByRole('button', { name: /^次の段へ進む（2 手掛かりを見つける）$/ })).toBeVisible()
+    await expect(next.getByRole('button', { name: /^確かめていた行に戻る（/ })).toBeVisible()
+    const group = (await next.boundingBox())!
+    for (const box of await Promise.all((await buttons.all()).map((button) => button.boundingBox()))) {
+      expect(box!.x).toBeGreaterThanOrEqual(group.x)
+      expect(box!.x + box!.width).toBeLessThanOrEqual(group.x + group.width + 0.5)
+      expect(box!.y + box!.height).toBeLessThanOrEqual(group.y + group.height + 0.5)
+    }
+    // ボタンの中の文字もはみ出さない（横スクロールに頼らない）。
+    for (const overflow of await buttons.evaluateAll((elements) => elements.map((e) => e.scrollWidth - e.clientWidth))) {
+      expect(overflow).toBeLessThanOrEqual(1)
+    }
+    expect(await next.locator('.timeline-investigation-header__next-buttons').evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(1)
+    // 文は省略しても、読み始めが見える幅を残す。
+    expect((await next.locator('.timeline-investigation-header__next-text').boundingBox())!.width).toBeGreaterThanOrEqual(100)
+  })
+}
+
+for (const { width, height, maxHeight } of [
+  { width: 1280, height: 720, maxHeight: 190 },
+  { width: 390, height: 844, maxHeight: Infinity },
+]) {
+  test(`幅 ${width}px では段や次にすることが替わっても調査の見出しの高さが変わらない`, async ({ page }) => {
+    const { header, markers, band, row } = await openWorkbench(page, { width, height, markedRows: [25, 26] })
+    const heights = new Set<number>()
+    const measure = async () => { heights.add(Math.round((await header.boundingBox())!.height)) }
+    await measure()
+    await markers.getByRole('button', { name: /一覧でこの 2 行を強調/ }).click()
+    await measure()
+    // 段 3 が済み、段 4 に「（次はここ）」が付き、次にすることの文とボタンが替わる。
+    await band.getByRole('button', { name: '次の行' }).click()
+    await expect(row(26)).toBeFocused()
+    await measure()
+    for (const name of ['1 範囲を決める', '4 記録して共有', '2 手掛かりを見つける', '3 出来事で確かめる']) {
+      await clickInPlace(page, stepButton(page, name))
+      await expect(stepButton(page, name)).toHaveAttribute('aria-current', 'step')
+      await measure()
+    }
+    expect([...heights]).toHaveLength(1)
+    expect([...heights][0]).toBeLessThanOrEqual(maxHeight)
+  })
+}
+
 test('段 3 で「次の行」で列の中を送ってから読み直しに失敗し、再読み込みしても強調の帯が隠れない', async ({ page }) => {
   const { items, header, markers, band, row } = await openWorkbench(page, { markedRows: [25, 26] })
   await keepPageOffsetOnResize(page)
   await markers.getByRole('button', { name: /一覧でこの 2 行を強調/ }).click()
-  await clickInPlace(page, stepButton(page, '3 出来事で確かめる'))
+  // 一覧の見出しから「次の行」で列の中を送る。
+  await clickInPlace(page, investigationSteps(page).getByRole('button', { name: '出来事の一覧を見る' }))
+  await expect(stepButton(page, '3 出来事で確かめる')).toHaveAttribute('aria-current', 'step')
   await band.getByRole('button', { name: '次の行' }).click()
   await expect(row(26)).toBeFocused()
   // 段の見出しは列の上へ送られ、帯だけが列の上端に固定されている。
@@ -397,7 +585,7 @@ for (const { name, rowCount, markedRow } of [
     await expectBelow(highlighted, band)
     if (rowCount === 50) await expect.poll(() => items.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
 
-    await clickInPlace(page, header.getByRole('button', { name: '出来事の一覧を見る' }))
+    await clickInPlace(page, investigationSteps(page).getByRole('button', { name: '出来事の一覧を見る' }))
     const heading = items.getByRole('heading', { name: '出来事の一覧', exact: true })
     await expect(heading).toBeFocused()
     await expectBelow(items.locator('.timeline-items__head'), header)
@@ -422,7 +610,7 @@ test('2 列の作業台で末尾近くの起点へ移っても一覧の列が調
   const filters = items.getByRole('group', { name: '出来事の一覧の絞り込み' })
   await filters.getByRole('button', { name: '構成変更（0）' }).click()
   await expect(row(48)).toHaveCount(0)
-  await clickInPlace(page, header.getByRole('button', { name: '起点付近へ移動' }))
+  await clickInPlace(page, investigationSteps(page).getByRole('button', { name: '起点付近へ移動' }))
   await expect(filters.getByRole('button', { name: /^すべて（/ })).toHaveAttribute('aria-pressed', 'true')
   await expect(row(48)).toBeFocused()
   await expect(row(48)).toHaveAttribute('aria-expanded', 'true')
@@ -434,7 +622,7 @@ test('2 列の作業台では左の列の下部への移動でも列の上端が
   const { header } = await openWorkbench(page, { withTarget: true })
   const left = page.getByRole('region', { name: '手掛かりと影響' })
   const heading = left.getByRole('heading', { name: '絞った対象の影響範囲と変更' })
-  await clickInPlace(page, header.getByRole('button', { name: '影響範囲と変更を見る' }))
+  await clickInPlace(page, investigationSteps(page).getByRole('button', { name: '影響範囲と変更を見る' }))
   await expect(heading).toBeFocused()
   await expectBelow(left, header, 0.9)
   await expectBelow(heading, header)

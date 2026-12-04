@@ -13,24 +13,27 @@ function visibleColumnBounds(column: HTMLElement, headerBottom: number) {
   }
 }
 
-/** 直前まで見えていた段の見出しを、固定帯の高さが変わったあとも見える位置に保つ。 */
+/**
+ * 直前まで見えていた段の見出しを、固定帯の高さが変わったあとも見える位置に保つ。
+ * 段の見出しが作業台の列の中で見えていて、合わせ直しを受け持ったときに true を返す。
+ */
 export function keepTimelineHeadingVisible(heading: HTMLElement | null, header: HTMLElement, previousHeight: number) {
-  if (!heading?.isConnected) return
+  if (!heading?.isConnected) return false
   const column = heading.closest<HTMLElement>('.timeline-workbench__column')
-  if (!column) return
+  if (!column) return false
   const headerRect = header.getBoundingClientRect()
   const headingRect = heading.getBoundingClientRect()
   const columnRect = column.getBoundingClientRect()
   const visibleTop = Math.max(headerRect.top + previousHeight, columnRect.top)
   const visibleBottom = Math.min(window.innerHeight, columnRect.bottom)
-  if (headingRect.bottom <= visibleTop || headingRect.top >= visibleBottom) return
+  if (headingRect.bottom <= visibleTop || headingRect.top >= visibleBottom) return false
 
   keepColumnBelowHeader(column, headerRect.bottom)
   const band = column.querySelector<HTMLElement>(':scope > [data-workbench-sticky]')
-  if (!band) return
+  if (!band) return true
   const bandRect = band.getBoundingClientRect()
   const visible = visibleColumnBounds(column, headerRect.bottom)
-  if (bandRect.top >= visible.top && bandRect.bottom <= visible.bottom) return
+  if (bandRect.top >= visible.top && bandRect.bottom <= visible.bottom) return true
 
   // 見出しが見えていても、その下の帯が画面の下に押し出されることがある。
   // 段に移ったときと同じく、見出しの行を列内で合わせ、列の上端をページ側で合わせる。
@@ -43,6 +46,7 @@ export function keepTimelineHeadingVisible(heading: HTMLElement | null, header: 
   if (overflow > 0 && headingRoom >= 1) {
     column.scrollTop += Math.min(Math.ceil(overflow), Math.floor(headingRoom))
   }
+  return true
 }
 
 /** 列の上端と固定の見出しの下端の差がこの範囲なら、列は見出しのすぐ下に接している。 */
@@ -101,3 +105,138 @@ export function scrollTimelineTarget(target: HTMLElement | null, block: Alignmen
   const header = column.closest('.timeline-panel')?.querySelector('.timeline-investigation-header')?.getBoundingClientRect()
   if (header?.height) keepColumnBelowHeader(column, header.bottom)
 }
+
+/**
+ * 移動先（一覧の行など）が今の画面に見えているか。行の縦の中央が、固定の見出しの下で画面に入っていれば見えているとする。
+ * 2 列の作業台では列の見える範囲（列の上端に固定した強調の帯の下）で判定する。描かれていない（高さ 0 の）ときは見えていない。
+ */
+export function isTimelineTargetInView(target: HTMLElement | null, header: HTMLElement) {
+  if (!target?.isConnected) return false
+  const rect = target.getBoundingClientRect()
+  if (rect.height === 0) return false
+  const headerBottom = header.getBoundingClientRect().bottom
+  let top = headerBottom
+  let bottom = window.innerHeight
+  const column = target.closest<HTMLElement>('.timeline-workbench__column')
+  if (column) {
+    const visible = visibleColumnBounds(column, headerBottom)
+    const band = column.querySelector<HTMLElement>(':scope > [data-workbench-sticky]')
+    const bandRect = band && !band.contains(target) ? band.getBoundingClientRect() : null
+    top = Math.max(visible.top, bandRect && bandRect.height > 0 ? bandRect.bottom : visible.top)
+    bottom = visible.bottom
+  }
+  const center = rect.top + rect.height / 2
+  return center >= top && center <= bottom
+}
+
+const isAttachedGap = (gap: number) => gap >= ATTACHED_COLUMN_GAP.min && gap <= ATTACHED_COLUMN_GAP.max
+
+/**
+ * 2 列の作業台で、今の段の列が固定の見出しのすぐ下に接していたかを覚え、描き直しで動いた列を戻す。
+ *
+ * ふだんはページのスクロールのたびに列の位置を測り直す（利用者がページを動かしたら戻さない）。
+ * 読み直しの結果を待つ間に見出しが縮んで列が下へ離れたときだけ、離れたのは利用者の移動ではないので、
+ * 結果が届くまではスクロールを動いた量で追う。結果が届く前に scroll の通知が来ても、結果での戻しが効く。
+ */
+export function createTimelineColumnTracker({ header, getHeading, isLoading, onHeaderHeight }: {
+  header: HTMLElement
+  /** 今の段の移動先（見出しや行）。列はこれを含む作業台の列。 */
+  getHeading: () => HTMLElement | null
+  /** 読み直しの結果を待っているか。 */
+  isLoading: () => boolean
+  /** 固定の見出しの高さを測るたびに呼ぶ（CSS の変数を合わせる）。 */
+  onHeaderHeight?: (height: number) => void
+}) {
+  let previousHeaderHeight = 0
+  let anchor: TimelineColumnAnchor | null = null
+  /** 見出しが縮む前の、接していたときの差と、そのときのページの位置。 */
+  let held: { gap: number; scrollY: number } | null = null
+  const measureHeaderHeight = () => Math.ceil(header.getBoundingClientRect().height) || header.offsetHeight
+  /** 追跡をやめ、覚えを実測で取り直す（追跡上の値を残さない）。 */
+  const remeasure = () => {
+    held = null
+    anchor = measureTimelineColumn(getHeading(), header)
+  }
+
+  const headerResized = (previousHeight: number) => {
+    // 段の見出しを見えるように合わせ直したときは、合わせた位置を覚える。
+    if (keepTimelineHeadingVisible(getHeading(), header, previousHeight)) {
+      remeasure()
+      return
+    }
+    if (!anchor) return
+    const before = window.scrollY
+    const wasAttached = isAttachedGap(anchor.gap)
+    // 見出しに接していた列が伸びた見出しの裏に入ったら、入った分だけページを戻す（押し下げられたときは戻さない）。
+    restoreTimelineColumn(anchor, header, { onlyBehindHeader: true })
+    const moved = window.scrollY - before
+    if (held) {
+      // 戻しで動いたページは利用者の移動ではないので、追跡の基準を同じだけずらす。
+      held = { gap: held.gap, scrollY: held.scrollY + moved }
+      return
+    }
+    // 読み直しの結果を待つ間に、接していた列が見出しの縮みで下へ離れたときだけ追跡を始める。
+    const current = measureTimelineColumn(anchor.column, header)
+    if (wasAttached && moved === 0 && isLoading() && current && current.gap > ATTACHED_COLUMN_GAP.max) {
+      held = { gap: anchor.gap, scrollY: window.scrollY }
+      return
+    }
+    // それ以外は、scroll の通知を待たずに今の位置を覚える。
+    remeasure()
+  }
+
+  /** 固定の見出しの高さを測り、変わっていたら列を合わせる（ResizeObserver から呼ぶ）。 */
+  const syncHeader = () => {
+    const height = measureHeaderHeight()
+    onHeaderHeight?.(height)
+    if (height && previousHeaderHeight > 0 && height !== previousHeaderHeight) headerResized(previousHeaderHeight)
+    previousHeaderHeight = height
+  }
+
+  /**
+   * 同じ描画では scroll の通知や描画後の処理が ResizeObserver より先に走る。
+   * 見出しの高さが変わっていたら、測る前に先にその変化を扱う。扱わずに測ると、見出しの変化で動いた列の位置を覚えてしまう。
+   */
+  const syncPendingHeader = () => {
+    if (previousHeaderHeight > 0 && measureHeaderHeight() !== previousHeaderHeight) syncHeader()
+  }
+
+  return {
+    get anchor() {
+      return anchor
+    },
+    syncHeader,
+    /** ページのスクロールの通知で、列の位置を覚え直す。 */
+    pageScrolled() {
+      syncPendingHeader()
+      const measured = measureTimelineColumn(getHeading(), header)
+      if (held && anchor?.column.isConnected && !(measured && isAttachedGap(measured.gap))) {
+        anchor = { column: anchor.column, gap: held.gap - (window.scrollY - held.scrollY) }
+        return
+      }
+      // 列がまた見出しに接したら（利用者が付け直したなど）、追跡をやめて実測に戻す。
+      held = null
+      anchor = measured
+    },
+    /** 段に移った直後など、今の位置を覚え直す。 */
+    remember() {
+      syncPendingHeader()
+      remeasure()
+    },
+    /**
+     * 結果が替わって列が動いた分を戻す。同じ条件の読み直しでは両向きに戻し、
+     * そうでなければ列が見出しの裏へ引き上げられたときだけ戻す。
+     */
+    restoreAfterResult(sameRequest: boolean) {
+      if (anchor) restoreTimelineColumn(anchor, header, { onlyBehindHeader: !sameRequest })
+    },
+    /** 読み込みが終わったら（結果が替わらない失敗でも）、追跡を終えて実測に戻す。 */
+    finishLoading() {
+      // また失敗してエラーの注記が戻ると、同じ描画で見出しが伸びる。見出しの変化を先に扱ってから実測に戻す。
+      syncPendingHeader()
+      if (held) remeasure()
+    },
+  }
+}
+
+export type TimelineColumnTracker = ReturnType<typeof createTimelineColumnTracker>

@@ -20,18 +20,31 @@ type LinkSelection = {
 
 const IncidentLinkContext = createContext<((selection: LinkSelection) => void) | null>(null)
 
+/** 1 件でもインシデントに紐付いた（追加した、またはすでに紐付いていた）か。 */
+function isLinked(results: readonly { result: string }[]) {
+  return results.some(({ result }) => result === 'added' || result === 'already_linked')
+}
+
+/** インシデントの作成・追加が済んだことの知らせ。 */
+export type IncidentLinked = { incidentId: string; source: IncidentLinkSource | undefined; created: boolean }
+
 /** 行が再取得で消えても、開いた画面と送信結果はパネルに残す。 */
-export function IncidentLinkDialogProvider({ active, className, hidden, children }: {
+export function IncidentLinkDialogProvider({ active, className, hidden, onLinked, children }: {
   active: boolean
   className?: string
   hidden?: boolean
+  /**
+   * 作成・追加の送信が成功し、1 件でも紐付いた（added か already_linked）ときに呼ぶ（作成では `onCreated` より先）。
+   * すべて見つからない・上限を超えたなどで 1 件も紐付かなかったときは呼ばない。
+   */
+  onLinked?: (link: IncidentLinked) => void
   children: ReactNode
 }) {
   const [selection, setSelection] = useState<LinkSelection | null>(null)
   return (
     <IncidentLinkContext.Provider value={setSelection}>
       <div className={className} hidden={hidden}>{children}</div>
-      {selection && <IncidentLinkDialog {...selection} active={active} onClose={() => setSelection(null)} />}
+      {selection && <IncidentLinkDialog {...selection} active={active} onLinked={onLinked} onClose={() => setSelection(null)} />}
     </IncidentLinkContext.Provider>
   )
 }
@@ -58,8 +71,8 @@ export function IncidentLinkButton({ compact = false, describedBy, ...selection 
 }
 
 function IncidentLinkDialog({
-  active, source, notice, selectionSummary, draftTitle = '', createOnly = false, onClose, onCreated,
-}: LinkSelection & { active: boolean; onClose: () => void }) {
+  active, source, notice, selectionSummary, draftTitle = '', createOnly = false, onClose, onCreated, onLinked,
+}: LinkSelection & { active: boolean; onClose: () => void; onLinked?: (link: IncidentLinked) => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const mounted = useRef(false)
   const wasHidden = useRef(false)
@@ -118,18 +131,20 @@ function IncidentLinkDialog({
         const links = source?.kind === 'snapshots' ? { snapshot_ids: source.ids }
           : source ? { [source.kind]: source.items } : {}
         const { incident, link_results } = await createIncident({ title, ...links })
+        const results = [...link_results.events, ...link_results.alerts, ...link_results.snapshots]
+        if (isLinked(results)) onLinked?.({ incidentId: incident.id, source, created: true })
         if (!mounted.current) return
         if (onCreated?.(incident.id, !wasHidden.current)) {
           onClose()
           return
         }
-        const results = [...link_results.events, ...link_results.alerts, ...link_results.snapshots]
         const message = source
           ? `インシデントを作成しました。${formatIncidentLinkResults(results)}`
           : 'インシデントを作成しました。'
         setDone({ id: incident.id, message })
       } else if (source) {
         const { results } = await addIncidentLinks(selectedId, source)
+        if (isLinked(results)) onLinked?.({ incidentId: selectedId, source, created: false })
         if (!mounted.current) return
         setDone({ id: selectedId, message: formatIncidentLinkResults(results) })
       }
