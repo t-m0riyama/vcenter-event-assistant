@@ -17,10 +17,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import logging
 import os
+import signal
 import sys
+import threading
 import time
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -250,7 +253,33 @@ async def _handle(host: _PluginHost, request: dict[str, Any]) -> Any:
     raise ValueError(f"unknown op: {op}")
 
 
+#: 親がいなくなっていないか確かめる間隔（秒）。
+_PARENT_CHECK_INTERVAL = 1.0
+
+
+def _exit_when_parent_dies(parent_pid: int) -> None:
+    """親が先に終わったら、ワーカーもすぐ終わる。
+
+    ワーカーは親と別のセッションで動く（remote.py）ので、端末のシグナルでは一緒に
+    止まらない。待機中なら stdin の EOF で終わるが、プラグインが処理中にハングして
+    いると EOF に気づかない。親が強制終了されたときにワーカーを残さないため。
+    """
+    while True:
+        time.sleep(_PARENT_CHECK_INTERVAL)
+        if os.getppid() != parent_pid:
+            logger.warning("collector worker lost its parent; exiting")
+            # 自分がグループの長なら（remote.py の常駐ワーカー）、プラグインが起動した子プロセスも
+            # まとめて止める。検出のワーカーは親と同じグループにいるので、グループには送らない。
+            if os.getpgrp() == os.getpid():
+                with contextlib.suppress(OSError):
+                    os.killpg(os.getpgrp(), signal.SIGKILL)
+            os._exit(1)
+
+
 async def _serve(plugin_paths: list[str]) -> int:
+    threading.Thread(
+        target=_exit_when_parent_dies, args=(os.getppid(),), name="parent-watch", daemon=True
+    ).start()
     _extend_sys_path(plugin_paths)
 
     # プラグインの print / 依存ライブラリのバナー出力がプロトコルを壊さないよう、
