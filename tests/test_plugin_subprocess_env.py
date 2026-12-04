@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
+import signal
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 
 import pytest
 
@@ -320,6 +323,103 @@ async def test_installer_gets_proxy_credentials_only_without_builds(
     assert ("HTTPS_PROXY" in captured["env"]) is expect_proxy
 
 
+_INSTALLER_WITH_CHILD = """
+import os, subprocess, sys, time
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+with open(sys.argv[1], "w") as f:
+    f.write(f"{os.getpid()} {child.pid} {os.getsid(0)}")
+time.sleep(60)
+"""
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@pytest.mark.usefixtures("no_proxy_env")
+async def test_cancelled_install_stops_the_installer_and_its_children(tmp_path: Path) -> None:
+    """インストールが取り消されたら、uv とそれが起動したビルドの子プロセスも止める。
+
+    インストーラは別のセッションで動く（端末の Ctrl+C が直接届かない）ので、親が止める。
+    """
+    from vcenter_event_assistant.plugins import installer
+
+    pids_file = tmp_path / "pids"
+    task = asyncio.create_task(
+        installer._run_install([sys.executable, "-c", _INSTALLER_WITH_CHILD, str(pids_file)])
+    )
+    pids: list[int] = []
+    try:
+        pid, child_pid, sid = pids = await _read_pids(pids_file)
+        assert sid == pid
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await _wait_until_gone(pid, child_pid)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        _kill_leftovers(pids)
+
+
+_INSTALLER_LEAVING_CHILD = """
+import os, subprocess, sys
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+with open(sys.argv[1], "w") as f:
+    f.write(f"{os.getpid()} {child.pid} {os.getsid(0)}")
+"""
+
+
+@pytest.mark.usefixtures("no_proxy_env")
+async def test_timed_out_install_stops_children_left_by_the_installer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """uv が先に終わっても、パイプを持ったまま残ったビルドの子プロセスを止める。"""
+    from vcenter_event_assistant.plugins import installer
+
+    monkeypatch.setattr(installer, "INSTALL_TIMEOUT_SECONDS", 1)
+    pids_file = tmp_path / "pids"
+    task = asyncio.create_task(
+        installer._run_install([sys.executable, "-c", _INSTALLER_LEAVING_CHILD, str(pids_file)])
+    )
+    pids: list[int] = []
+    try:
+        pids = await _read_pids(pids_file)
+        with pytest.raises(installer.PluginInstallError, match="timed out"):
+            await task
+        await _wait_until_gone(pids[1])
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        _kill_leftovers(pids)
+
+
+async def _read_pids(path: Path) -> list[int]:
+    for _ in range(200):
+        if path.exists() and path.read_text():
+            return [int(pid) for pid in path.read_text().split()]
+        await asyncio.sleep(0.05)
+    raise AssertionError("the fake installer did not start")
+
+
+async def _wait_until_gone(*pids: int) -> None:
+    for _ in range(100):
+        if not any(_alive(pid) for pid in pids):
+            return
+        await asyncio.sleep(0.05)
+    assert [pid for pid in pids if _alive(pid)] == []
+
+
+def _kill_leftovers(pids: list[int]) -> None:
+    for pid in pids[:2]:
+        if _alive(pid):
+            os.kill(pid, signal.SIGKILL)
+
+
 @pytest.mark.usefixtures("no_proxy_env")
 def test_proxy_without_credentials_is_passed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy:8080")
@@ -431,3 +531,69 @@ def test_parent_check_ignores_unreadable_parents(monkeypatch: pytest.MonkeyPatch
     assert process_hardening.warn_if_parent_keeps_secrets(proc_root=tmp_path / "proc") is False
     monkeypatch.setattr(process_hardening.sys, "platform", "darwin")
     assert process_hardening.warn_if_parent_keeps_secrets() is False
+
+
+_HANGING_DISCOVERY = """
+import os, subprocess, sys, time
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+with open(sys.argv[1], "w") as f:
+    f.write(f"{os.getpid()} {child.pid} {os.getsid(0)}")
+time.sleep(60)
+"""
+
+
+def test_timed_out_discovery_stops_the_worker_and_its_children(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """検出のワーカーは別のセッションで動き（端末の Ctrl+C が直接届かない）、時間切れの
+    ときは、プラグインの import が起動した子プロセスもまとめて止める。"""
+    import time
+
+    from vcenter_event_assistant.plugins import remote
+
+    pids_file = tmp_path / "pids"
+    monkeypatch.setattr(remote, "_DISCOVER_TIMEOUT_SECONDS", 2)
+    monkeypatch.setattr(
+        remote, "_worker_command", lambda _paths: [sys.executable, "-c", _HANGING_DISCOVERY, str(pids_file)]
+    )
+    pids: list[int] = []
+    try:
+        with pytest.raises(remote.CollectorWorkerError, match="timed out"):
+            remote.discover_collectors_at([])
+        pids = [int(pid) for pid in pids_file.read_text().split()]
+        pid, child_pid, sid = pids
+        assert sid == pid
+        for _ in range(100):
+            if not _alive(pid) and not _alive(child_pid):
+                break
+            time.sleep(0.05)
+        assert not _alive(pid)
+        assert not _alive(child_pid)
+    finally:
+        _kill_leftovers(pids)
+
+
+_DISCOVERY_WITH_DETACHED_CHILD = """
+import subprocess, sys, time
+# 別のセッションに離れ、stdout を持ったまま残る子。グループへの kill では止まらない。
+subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3)"], start_new_session=True)
+time.sleep(60)
+"""
+
+
+def test_discovery_timeout_does_not_wait_for_detached_children(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """プラグインが別のセッションに離した子がパイプを持っていても、時間切れで戻る。"""
+    import time
+
+    from vcenter_event_assistant.plugins import remote
+
+    monkeypatch.setattr(remote, "_DISCOVER_TIMEOUT_SECONDS", 0.5)
+    monkeypatch.setattr(
+        remote, "_worker_command", lambda _paths: [sys.executable, "-c", _DISCOVERY_WITH_DETACHED_CHILD]
+    )
+    begin = time.monotonic()
+    with pytest.raises(remote.CollectorWorkerError, match="timed out"):
+        remote.discover_collectors_at([])
+    assert time.monotonic() - begin < 2.5

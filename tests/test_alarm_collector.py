@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+import os
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -270,6 +271,30 @@ async def test_alarm_subprocess_is_reaped_when_sdk_blocks(monkeypatch):
         )
     assert len(children) == 1
     assert children[0].returncode is not None
+
+
+async def test_alarm_subprocess_runs_in_its_own_session(monkeypatch):
+    """端末の Ctrl+C（前面のプロセスグループへの SIGINT）が子に直接届かない。"""
+    spawn = asyncio.create_subprocess_exec
+    sessions = []
+
+    async def start(executable, *_args, **kwargs):
+        child = await spawn(executable, "-c", "import time; time.sleep(60)", **kwargs)
+        sessions.append(os.getsid(child.pid) == child.pid)
+        return child
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", start)
+    vc = VCenter(
+        host="vc.example",
+        port=443,
+        protocol="https",
+        username="u",
+        password="p",
+        verify_ssl=True,
+    )
+    with pytest.raises(TimeoutError):
+        await alarms.read_alarms_with_deadline(vc, Settings(mock_mode=False), timeout=0.2)
+    assert sessions == [True]
 
 
 def test_alarm_worker_stdout_is_reserved_for_results(monkeypatch, capsys):

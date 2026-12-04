@@ -621,6 +621,10 @@ async def read_alarms_with_deadline(
         stderr=asyncio.subprocess.DEVNULL,
         # 結果は 1 行の JSON。既定の 64 KiB では、500 件のタスクや多数のアラームで readline が失敗する。
         limit=_RESPONSE_LINE_LIMIT,
+        # 端末の Ctrl+C（前面のプロセスグループへの SIGINT）を子に直接届けない。届くと子が
+        # トレースバックを出して落ちる。子は親が止め（finally）、親が先に終わっても自分の
+        # 見張り（_worker_main）で終わる。
+        start_new_session=True,
     )
     assert child.stdin is not None and child.stdout is not None
 
