@@ -136,7 +136,7 @@ export function TimelineAlarmLanes({ intervals, totalCount, buckets, bucketSecon
       <p className="timeline-alarm-lanes__detail" aria-live="polite">{detail ?? ''}</p>
       {rest > 0 && (
         <button type="button" className="btn btn--gray timeline-alarm-lanes__more" onClick={onShowAll}>
-          ほか {rest} 件（選択期間のアラームの表で見る）
+          ほか {rest} 件（選択期間のアラームで見る）
         </button>
       )}
     </section>

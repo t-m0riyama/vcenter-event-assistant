@@ -198,6 +198,10 @@ function setViewportWidth(width: number) {
   act(() => happyDOM.setViewport({ width }))
 }
 
+function pageScrollTarget(target: HTMLElement) {
+  return target.closest<HTMLElement>('.timeline-workbench__column') ?? target
+}
+
 describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
   let harness: ReturnType<typeof installTimelineFetchMock>
 
@@ -363,7 +367,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(pairs().every((pair) => pair === pairs()[0] || pair.includes(OTHER_VC) || pair.includes('2026-03-22'))).toBe(true)
   })
 
-  it('アラーム区間を件数の推移グラフの下に帯で並べ、表と同じ 1 回の要求を使う。ほかの件数は表で見られる', async () => {
+  it('アラーム区間を件数の推移グラフの下に帯で並べ、選択期間のアラームと同じ 1 回の要求を使う', async () => {
     const alarm = (id: string, name: string, overrides: Record<string, unknown> = {}) => ({
       id, vcenter_id: VC, vcenter_name: 'vc A', alarm_key: `key-${id}`, alarm_name: name, alarm_moid: `alarm-${id}`,
       entity_name: 'vm-a', entity_moid: 'vm-10', entity_type: 'VirtualMachine',
@@ -391,20 +395,20 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(history).toHaveBeenCalledTimes(1)
     const summary = screen.getByText('選択期間のアラーム', { selector: 'summary strong' }).closest('summary')!
     const details = summary.closest('details')!
-    const scroll = vi.spyOn(details, 'scrollIntoView')
+    const scroll = vi.spyOn(pageScrollTarget(details), 'scrollIntoView')
     expect(details.open).toBe(false)
     const overview = within(screen.getByRole('region', { name: '件数の推移' }))
-    fireEvent.click(overview.getByRole('button', { name: '選択期間のアラームを表で見る（9 件）' }))
+    fireEvent.click(overview.getByRole('button', { name: '選択期間のアラームを見る（9 件）' }))
     expect(details.open).toBe(true)
     expect(scroll).toHaveBeenCalledWith({ block: 'start' })
     expect(summary).toHaveFocus()
     expect(history).toHaveBeenCalledTimes(1)
     act(() => { details.open = false })
-    fireEvent.click(lanes.getByRole('button', { name: 'ほか 7 件（選択期間のアラームの表で見る）' }))
+    fireEvent.click(lanes.getByRole('button', { name: 'ほか 7 件（選択期間のアラームで見る）' }))
     expect(details.open).toBe(true)
   })
 
-  it('選択期間のアラームが 0 件なら表への移動を出さない', async () => {
+  it('選択期間のアラームが 0 件ならアラームへの移動を出さない', async () => {
     setup()
     harness.extra.set('/api/alarms/history', () => alarmHistoryResponse([]))
     renderTimeline()
@@ -412,7 +416,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     const history = screen.getByText('選択期間のアラーム', { selector: 'summary strong' }).closest('details')!
     expect(await within(history).findByText(/重大 0 件・警告 0 件/)).toBeVisible()
     const overview = within(screen.getByRole('region', { name: '件数の推移' }))
-    expect(overview.queryByRole('button', { name: /選択期間のアラームを表で見る/ })).not.toBeInTheDocument()
+    expect(overview.queryByRole('button', { name: /選択期間のアラームを見る/ })).not.toBeInTheDocument()
   })
 
   it('手掛かりの選択は区間 ID と一致し、本体の一覧と件数の推移グラフを保つ', async () => {
@@ -478,7 +482,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     const heading = screen.getByRole('heading', { level: 3, name: '自動で見つけた手掛かり' })
     expect(picker).toBeVisible()
     expect(heading).toHaveAttribute('tabindex', '-1')
-    const scroll = vi.spyOn(heading, 'scrollIntoView')
+    const scroll = vi.spyOn(pageScrollTarget(heading), 'scrollIntoView')
     const lane = await screen.findByRole('button', { name: /VM CPU usage.*押すと自動で見つけた手掛かりの対象にします/ })
     expect(lane).toHaveAttribute('title', expect.stringContaining('押すと自動で見つけた手掛かりの対象にします'))
     act(() => lane.focus())
@@ -672,7 +676,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     const first = await rowButton(/CPU 高負荷: 発火/)
     const middle = await rowButton(/CPU 高負荷: 継続/)
     const last = await rowButton(/CPU 高負荷: 再発/)
-    const scrollIntoView = vi.spyOn(first, 'scrollIntoView')
+    const scrollIntoView = vi.spyOn(pageScrollTarget(first), 'scrollIntoView')
     const sort = screen.getByLabelText('並び順')
     fireEvent.change(sort, { target: { value: 'asc' } })
     fireEvent.click(marker)
@@ -715,7 +719,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     for (const [action, target] of [
       ['次の行', middle], ['次の行', first], ['次の行', last], ['前の行', first], ['前の行', middle],
     ] as const) {
-      const scroll = vi.spyOn(target, 'scrollIntoView')
+      const scroll = vi.spyOn(pageScrollTarget(target), 'scrollIntoView')
       fireEvent.click(screen.getByRole('button', { name: action }))
       expect(scroll).toHaveBeenCalledWith({ block: 'start' })
       expect(target).toHaveFocus()
@@ -769,7 +773,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     let height = 80
     Object.defineProperty(banner, 'offsetHeight', { get: () => height })
     const target = await rowButton(/CPU 高負荷: 再発/)
-    const scroll = vi.spyOn(target, 'scrollIntoView').mockImplementation(() => {
+    const scroll = vi.spyOn(pageScrollTarget(target), 'scrollIntoView').mockImplementation(() => {
       expect(section.style.getPropertyValue('--timeline-highlight-height')).toBe('80px')
     })
     fireEvent.click(overviewMarker(/^アラート 6 件/))
@@ -2101,7 +2105,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       ['保存と共有へ', screen.getByRole('heading', { name: '調査の保存と共有' })],
     ] as const) {
       let focusAtScroll: Element | null = null
-      const scroll = vi.spyOn(target, 'scrollIntoView').mockImplementation(() => {
+      const scroll = vi.spyOn(pageScrollTarget(target), 'scrollIntoView').mockImplementation(() => {
         focusAtScroll = document.activeElement
       })
       expect(target).toHaveAttribute('tabindex', '-1')
@@ -2152,6 +2156,32 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     }
   })
 
+  it('2 列で一覧へ移動すると、並び順を含む見出しの行全体が列の上に来る', async () => {
+    const originalWidth = window.innerWidth
+    try {
+      setViewportWidth(1280)
+      setup()
+      renderTimeline()
+      await answer(0)
+      const column = screen.getByRole('region', { name: '出来事の一覧' })
+      const heading = within(column).getByRole('heading', { name: '出来事の一覧' })
+      Object.defineProperties(column, {
+        clientHeight: { value: 600 },
+        scrollHeight: { value: 1800 },
+      })
+      column.scrollTop = 200
+      vi.spyOn(column, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 450, 600))
+      vi.spyOn(heading.parentElement!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, -96, 450, 64))
+      vi.spyOn(heading, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, -76, 220, 24))
+
+      fireEvent.click(screen.getByRole('button', { name: '出来事の一覧を見る' }))
+      expect(heading).toHaveFocus()
+      expect(column.scrollTop).toBe(4)
+    } finally {
+      setViewportWidth(originalWidth)
+    }
+  })
+
   it('件数の推移は全幅で、作業台は 1023px 以下で 1 列になる', async () => {
     const originalWidth = window.innerWidth
     try {
@@ -2171,6 +2201,165 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     } finally {
       setViewportWidth(originalWidth)
     }
+  })
+
+  it('1024px から左右の列をスクロール領域にして、選択期間のアラームをカードにする', async () => {
+    const originalWidth = window.innerWidth
+    try {
+      setViewportWidth(1024)
+      setupAlarmClues()
+      const view = render(
+        <div className="app">
+          <div className="tabs" data-testid="tabs" />
+          <ThemeProvider>
+            <TimeZoneProvider>
+              <TimelinePanel onError={onError} />
+            </TimeZoneProvider>
+          </ThemeProvider>
+        </div>,
+      )
+      await answer(0)
+      const details = screen.getByText('選択期間のアラーム', { selector: 'summary strong' }).closest('details')!
+      act(() => { details.open = true })
+      const alarms = within(details)
+      await alarms.findByRole('list', { name: '' })
+      expect(alarms.queryByRole('table')).not.toBeInTheDocument()
+
+      const left = screen.getByRole('region', { name: '手掛かりと影響' })
+      expect(left).toContainElement(details)
+      const right = screen.getByRole('region', { name: '出来事の一覧' })
+      const rules = timelineStyles().filter((rule): rule is CSSStyleRule => rule instanceof CSSStyleRule)
+      const picker = within(left).getByRole('combobox', { name: '手掛かりを探すアラーム' })
+      expect(rules.some((rule) => picker.parentElement?.matches(rule.selectorText) &&
+        rule.style.getPropertyValue('grid-template-columns').includes('minmax(0'))).toBe(true)
+      expect(rules.some((rule) => picker.matches(rule.selectorText) &&
+        rule.style.getPropertyValue('max-width') === '100%' &&
+        Number.parseFloat(rule.style.getPropertyValue('min-width')) === 0)).toBe(true)
+      for (const column of [left, right]) {
+        expect(column).toHaveClass('timeline-workbench__column')
+        const scrollRule = rules.find((rule) => column.matches(rule.selectorText) && rule.style.overflow === 'auto')
+        expect(scrollRule?.style.height).toContain('--timeline-workbench-height')
+        const height = scrollRule?.style.getPropertyValue('--timeline-workbench-height')
+        expect(height).toContain('100vh')
+        expect(height).toContain('--timeline-tabs-height')
+        expect(height).toContain('--timeline-jump-height')
+        const margin = scrollRule?.style.getPropertyValue('--timeline-target-scroll-margin')
+        expect(margin).toContain('--timeline-highlight-height')
+        expect(margin).not.toMatch(/--timeline-(tabs|jump)-height/)
+      }
+      const banner = right.querySelector('.timeline-items__highlight')!
+      banner.setAttribute('data-active', 'true')
+      const bannerRules = () => rules.filter((rule) => banner.matches(rule.selectorText))
+      const topOffsets = () => bannerRules().map((rule) => rule.style.top).filter(Boolean)
+      expect(bannerRules().some((rule) => rule.style.position === 'sticky')).toBe(true)
+      expect(topOffsets().at(-1)).toBe('0px')
+      const row = await rowButton(/CPU 高負荷: 発火/)
+      expect(rules.some((rule) => row.matches(rule.selectorText) &&
+        rule.style.getPropertyValue('scroll-margin-top').includes('--timeline-target-scroll-margin'))).toBe(true)
+
+      const navigation = screen.getByRole('group', { name: '調査箇所への移動' })
+      Object.defineProperty(navigation, 'offsetHeight', { value: 72 })
+      Object.defineProperty(screen.getByTestId('tabs'), 'offsetHeight', { value: 52 })
+      const page = document.documentElement
+      const pageInset = () => page.style.getPropertyValue('--timeline-page-scroll-padding')
+      setViewportWidth(1023)
+      expect(left).not.toHaveClass('timeline-workbench__column')
+      expect(right).not.toHaveClass('timeline-workbench__column')
+      expect(details).toHaveAttribute('open')
+      expect(alarms.getByRole('table')).toBeInTheDocument()
+      expect(alarms.queryByRole('list')).not.toBeInTheDocument()
+      expect(topOffsets().at(-1)).toContain('--timeline-bars-height')
+      expect(pageInset()).toBe('')
+
+      setViewportWidth(1024)
+      expect(alarms.getByRole('list')).toBeInTheDocument()
+      expect(pageInset()).toBe('124px')
+      expect(rules.find((rule) => page.matches(rule.selectorText) && rule.style.getPropertyValue('scroll-padding-top'))
+        ?.style.getPropertyValue('scroll-padding-top')).toContain('--timeline-page-scroll-padding')
+      setViewportWidth(1023)
+      expect(pageInset()).toBe('')
+      setViewportWidth(1024)
+      view.unmount()
+      expect(pageInset()).toBe('')
+    } finally {
+      setViewportWidth(originalWidth)
+    }
+  })
+
+  it('前の結果がある再集計では件数の推移と作業台を破線で囲み、列に案内を残す', async () => {
+    setup()
+    renderTimeline()
+    const status = screen.getByRole('status', { name: 'タイムラインの読み込み' })
+    expect(status).toHaveTextContent('読み込み中…')
+    await answer(0)
+    const workbench = screen.getByRole('region', { name: '出来事の一覧' }).parentElement!
+    const row = await rowButton(/CPU 高負荷: 発火/)
+    fireEvent.click(screen.getByRole('button', { name: '更新' }))
+    await waitFor(() => expect(status).toHaveTextContent('再集計中…'))
+    expect(workbench).toHaveAttribute('aria-busy', 'true')
+    expect(row).toBeInTheDocument()
+    const rules = timelineStyles().filter((rule): rule is CSSStyleRule => rule instanceof CSSStyleRule)
+    const left = screen.getByRole('region', { name: '手掛かりと影響' })
+    const right = screen.getByRole('region', { name: '出来事の一覧' })
+    const overview = screen.getByRole('region', { name: '件数の推移' }).parentElement!
+    const noticeText = '再集計中…（表示は前の結果のまま）'
+    expect(status).toHaveTextContent(noticeText)
+    for (const column of [left, right]) {
+      const notice = within(column).getByText(noticeText)
+      expect(notice).toBeVisible()
+      expect(notice).toHaveAttribute('aria-hidden', 'true')
+      const sticky = notice.closest('[data-workbench-sticky]')
+      expect(rules.some((rule) => sticky?.matches(rule.selectorText) && rule.style.position === 'sticky')).toBe(true)
+      // 横並びの強調帯では 1 行分を取る。縦並びの左列では通知が列全体の高さを取らない。
+      expect(rules.some((rule) => notice.matches(rule.selectorText) && rule.style.getPropertyValue('flex-basis') === '100%'))
+        .toBe(column === right)
+    }
+    expect(rules.some((rule) => left.matches(rule.selectorText) && rule.style.display === 'flex' && rule.style.flexDirection === 'column')).toBe(true)
+    for (const column of [left, right, overview]) {
+      const outline = rules.find((rule) => column.matches(rule.selectorText) && rule.style.getPropertyValue('outline-style') === 'dashed')
+      expect(outline?.style.getPropertyValue('outline-color')).toContain('--color-text-secondary')
+      expect(rules.filter((rule) => column.matches(rule.selectorText) || workbench.matches(rule.selectorText))
+        .every((rule) => !rule.style.opacity || Number(rule.style.opacity) === 1)).toBe(true)
+    }
+    await answer(1)
+    expect(workbench).toHaveAttribute('aria-busy', 'false')
+    expect(workbench).not.toHaveClass('timeline-results--loading')
+    expect(status).not.toHaveTextContent('再集計中…')
+    expect(screen.queryByText(noticeText)).not.toBeInTheDocument()
+  })
+
+  it('結果を失った後に再読み込みすると最初の読み込みと同じ表示に戻る', async () => {
+    setup()
+    renderTimeline()
+    await answer(0)
+    const status = screen.getByRole('status', { name: 'タイムラインの読み込み' })
+    const workbench = screen.getByRole('region', { name: '出来事の一覧' }).parentElement!
+    fireEvent.click(screen.getByRole('button', { name: '更新' }))
+    await waitFor(() => expect(harness.calls).toHaveLength(2))
+    await act(async () => harness.calls[1].resolve(jsonResponse({ detail: '一時的なエラー' }, 500)))
+    expect(screen.queryByRole('list', { name: '出来事の一覧' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '再読み込み' }))
+    await waitFor(() => expect(workbench).toHaveAttribute('aria-busy', 'true'))
+    expect(status).toHaveTextContent(/^読み込み中…$/)
+    expect(workbench).not.toHaveClass('timeline-results--loading')
+    expect(screen.queryByText(/表示は前の結果のまま/)).not.toBeInTheDocument()
+    await answer(2)
+  })
+
+  it('不正な期間で結果が消えたあと、正しい期間の読み込みで前の結果があると表示しない', async () => {
+    setup()
+    renderTimeline()
+    await answer(0)
+    const status = screen.getByRole('status', { name: 'タイムラインの読み込み' })
+    window.history.replaceState(null, '', '/#/timeline?from=2026-03-22T01:00:00Z&to=2026-03-22T00:00:00Z')
+    fireEvent(window, new HashChangeEvent('hashchange'))
+    await screen.findByRole('alert')
+    expect(screen.queryByRole('list', { name: '出来事の一覧' })).not.toBeInTheDocument()
+    window.history.replaceState(null, '', '/#/timeline?range=1h')
+    fireEvent(window, new HashChangeEvent('hashchange'))
+    await waitFor(() => expect(status).toHaveTextContent(/^読み込み中…$/))
+    expect(screen.queryByText(/表示は前の結果のまま/)).not.toBeInTheDocument()
+    await answer(1)
   })
 
   it.each([false, true])('幅をまたいだ並べ替えでフォーカスが落ちたときだけ復帰する（別の操作をフォーカス: %s）', async (moveFocus) => {
@@ -3669,6 +3858,8 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await openSnapshot(listItem(), detailOf())
       await screen.findByRole('note', { name: '保存時点の内容' })
       fireEvent.click(screen.getByRole('button', { name: '現在のデータで再集計' }))
+      await waitFor(() => expect(screen.getByRole('status', { name: 'タイムラインの読み込み' })).toHaveTextContent('再集計中…'))
+      expect(screen.queryByText(/表示は前の結果のまま/)).not.toBeInTheDocument()
       await answer(1, emptyViewResponse())
       expect(harness.calls[1].body).toMatchObject({
         from: '2026-03-10T00:00:00.000Z',
@@ -3681,6 +3872,19 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         metric_threshold_memory_pct: 88,
       })
       await waitFor(() => expect(screen.queryByRole('note', { name: '保存時点の内容' })).not.toBeInTheDocument())
+    })
+
+    it('保存結果からの再集計に失敗すると次の再読み込みは通常の表示になる', async () => {
+      await openSnapshot(listItem(), detailOf())
+      await screen.findByRole('note', { name: '保存時点の内容' })
+      const status = screen.getByRole('status', { name: 'タイムラインの読み込み' })
+      fireEvent.click(screen.getByRole('button', { name: '現在のデータで再集計' }))
+      await waitFor(() => expect(status).toHaveTextContent(/^再集計中…$/))
+      await waitFor(() => expect(harness.calls).toHaveLength(2))
+      await act(async () => harness.calls[1].resolve(jsonResponse({ detail: '一時的なエラー' }, 500)))
+      fireEvent.click(screen.getByRole('button', { name: '再読み込み' }))
+      await waitFor(() => expect(status).toHaveTextContent(/^読み込み中…$/))
+      await answer(2)
     })
 
     it('条件を変えると、保存済みの内容が黙って入れ替わらず、通常の表示に戻って読み直す', async () => {

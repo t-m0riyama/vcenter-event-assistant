@@ -1,3 +1,4 @@
+import './AlarmHistory.css'
 import { useEffect, useRef, useState } from 'react'
 import { apiGet } from '../../api'
 import { ALARM_NARROW_CLEAR_WINDOW_MS, parseAlarmHistoryPage, type AlarmHistoryPage, type AlarmInterval } from '../../api/schemas/alarmHistory'
@@ -8,8 +9,10 @@ import { ALARM_HISTORY_ID } from './alarmHistoryAnchor'
 import { useAlarmIntervals, type AlarmIntervalsState } from './useAlarmIntervals'
 
 type Interval = AlarmInterval
+type AlarmHistoryLayout = 'table' | 'cards'
 
 const severityLabel = { red: '重大', yellow: '警告' } as const
+const severityBadge = { red: 'badge--critical', yellow: 'badge--warning' } as const
 
 function ClearedCell({ item }: { item: Interval }) {
   const { timeZone } = useTimeZone()
@@ -36,6 +39,71 @@ function StateCell({ item }: { item: Interval }) {
   )
 }
 
+function AlarmHistoryRow({ item, layout, periodFromMs, showVcenter, timeZone }: {
+  item: Interval
+  layout: AlarmHistoryLayout
+  periodFromMs: number
+  showVcenter: boolean
+  timeZone: string
+}) {
+  const alarmName = item.alarm_name || item.alarm_moid
+  const entityName = item.entity_name || item.entity_moid
+  const entity = `${entityName} (${item.entity_type}, ${item.entity_moid})`
+  const started = formatIsoInTimeZone(item.triggered_at, timeZone)
+  const beforePeriod = parseApiUtcInstantMs(item.triggered_at) < periodFromMs
+  const lastSeverity = item.last_severity !== item.max_severity ? `（最後は${severityLabel[item.last_severity]}）` : ''
+  const link = timelineEntryHash({
+    at: item.triggered_at, vcenterId: item.vcenter_id, entityMoid: item.entity_moid, entity: item.entity_name,
+  })
+  const action = link && (
+    <a href={link} aria-label={`${alarmName}（${entityName}、${started} 発生）の前後をタイムラインで開く`}>タイムライン</a>
+  )
+
+  if (layout === 'cards') {
+    return (
+      <li className="alarm-history-card">
+        <div className="alarm-history-card__line">
+          <strong>{alarmName}</strong>
+          <span>
+            <span className={`badge ${severityBadge[item.max_severity]}`} title={`重要度（最大）: ${severityLabel[item.max_severity]}`}>
+              {severityLabel[item.max_severity]}
+            </span>
+            {lastSeverity && <span className="hint">{lastSeverity}</span>}
+          </span>
+        </div>
+        <div className="alarm-history-card__line">
+          <span>{entity}</span>
+          {showVcenter && <span className="hint">vCenter {item.vcenter_name}</span>}
+          {action}
+        </div>
+        <div className="alarm-history-card__line">
+          <span>発生 {started}{beforePeriod && <span className="hint">（期間より前）</span>}</span>
+          {item.state === 'cleared' && (
+            item.ended_at ? <span>解消 <ClearedCell item={item} /></span> : <span>解消時刻不明</span>
+          )}
+          <span><StateCell item={item} /></span>
+        </div>
+      </li>
+    )
+  }
+
+  return (
+    <tr>
+      <td>{item.vcenter_name}</td>
+      <td>{severityLabel[item.max_severity]}{lastSeverity}</td>
+      <td>{alarmName}</td>
+      <td>{entity}</td>
+      <td>
+        {started}
+        {beforePeriod && <><br /><span className="hint">期間より前</span></>}
+      </td>
+      <td><ClearedCell item={item} /></td>
+      <td><StateCell item={item} /></td>
+      <td>{action}</td>
+    </tr>
+  )
+}
+
 export function AlarmHistory({ vcenterId, entityMoid, period, loading: periodLoading = false, active, showingSaved = false, refreshRevision = 0 }: {
   vcenterId: string
   entityMoid: string | null
@@ -52,12 +120,13 @@ export function AlarmHistory({ vcenterId, entityMoid, period, loading: periodLoa
   return <AlarmHistoryView page={page} period={period} periodLoading={periodLoading} showingSaved={showingSaved} />
 }
 
-/** 選択期間のアラームの表。1 ページ目は呼び出し元が取り（グラフの帯と共有する）、続きだけをここで取る。 */
-export function AlarmHistoryView({ page, period, periodLoading = false, showingSaved = false }: {
+/** 選択期間のアラーム。1 ページ目は呼び出し元が取り（グラフの帯と共有する）、続きだけをここで取る。 */
+export function AlarmHistoryView({ page, period, periodLoading = false, showingSaved = false, layout = 'table' }: {
   page: AlarmIntervalsState
   period: { from: string; to: string } | null
   periodLoading?: boolean
   showingSaved?: boolean
+  layout?: AlarmHistoryLayout
 }) {
   const { path, data, error, loading } = page
   const { timeZone } = useTimeZone()
@@ -93,6 +162,10 @@ export function AlarmHistoryView({ page, period, periodLoading = false, showingS
   const rows = data ? [...data.items, ...visibleExtra] : []
   const periodFromMs = period ? parseApiUtcInstantMs(period.from) : NaN
   const red = data?.red_count ?? 0
+  const showVcenter = layout === 'cards' && new Set(rows.map((item) => item.vcenter_id)).size > 1
+  const renderRow = (item: Interval) => (
+    <AlarmHistoryRow key={item.id} item={item} layout={layout} periodFromMs={periodFromMs} showVcenter={showVcenter} timeZone={timeZone} />
+  )
 
   const loadMore = async () => {
     if (!visibleCursor || !path || request.current) return
@@ -143,6 +216,8 @@ export function AlarmHistoryView({ page, period, periodLoading = false, showingS
         {error && <p>選択期間のアラームを取得できませんでした。</p>}
         {!periodLoading && data && (rows.length === 0 ? (
           <p>この期間に発生していたアラームはありません。</p>
+        ) : layout === 'cards' ? (
+          <ul className="alarm-history-cards" role="list">{rows.map(renderRow)}</ul>
         ) : (
           <div className="table-scroll">
             <table className="table">
@@ -152,31 +227,7 @@ export function AlarmHistoryView({ page, period, periodLoading = false, showingS
                   <th>発生</th><th>解消</th><th>状態</th><th>操作</th>
                 </tr>
               </thead>
-              <tbody>
-                {rows.map((item) => {
-                  const link = timelineEntryHash({
-                    at: item.triggered_at, vcenterId: item.vcenter_id, entityMoid: item.entity_moid, entity: item.entity_name,
-                  })
-                  return (
-                    <tr key={item.id}>
-                      <td>{item.vcenter_name}</td>
-                      <td>
-                        {severityLabel[item.max_severity]}
-                        {item.last_severity !== item.max_severity && `（最後は${severityLabel[item.last_severity]}）`}
-                      </td>
-                      <td>{item.alarm_name || item.alarm_moid}</td>
-                      <td>{item.entity_name || item.entity_moid} ({item.entity_type}, {item.entity_moid})</td>
-                      <td>
-                        {formatIsoInTimeZone(item.triggered_at, timeZone)}
-                        {parseApiUtcInstantMs(item.triggered_at) < periodFromMs && <><br /><span className="hint">期間より前</span></>}
-                      </td>
-                      <td><ClearedCell item={item} /></td>
-                      <td><StateCell item={item} /></td>
-                      <td>{link ? <a href={link} aria-label={`${item.alarm_name || item.alarm_moid}（${item.entity_name || item.entity_moid}、${formatIsoInTimeZone(item.triggered_at, timeZone)} 発生）の前後をタイムラインで開く`}>タイムライン</a> : null}</td>
-                    </tr>
-                  )
-                })}
-              </tbody>
+              <tbody>{rows.map(renderRow)}</tbody>
             </table>
           </div>
         ))}

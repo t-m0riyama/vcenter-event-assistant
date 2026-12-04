@@ -249,10 +249,13 @@ describe('TimelineItemMarkers', () => {
     expect(declarations('.timeline-row--warning')).toContain('border-left-color: var(--color-warning-text)')
   })
 
-  it('強調帯は固定操作の下に不透明に表示し、行のスクロール余白に帯の高さを足す', () => {
+  it('1 列では強調帯を固定操作の下に表示し、行のスクロール余白に帯の高さを足す', () => {
     const banner = declarations('.timeline-items__highlight[data-active]')
     expect(banner).toContain('position: sticky')
-    expect(banner).toContain('top: calc(var(--timeline-tabs-height) + var(--timeline-jump-height))')
+    expect(banner).toMatch(/top:\s*var\(--timeline-bars-height\)/)
+    const barsHeight = declarations('.timeline-panel').match(/--timeline-bars-height:\s*([^;]+)/)?.[1]
+    expect(barsHeight).toContain('--timeline-tabs-height')
+    expect(barsHeight).toContain('--timeline-jump-height')
     expect(banner).toContain('background: var(--color-background-elevated)')
     expect(declarations('.timeline-row')).toContain('--timeline-row-scroll-offset: var(--timeline-highlight-height, 0px)')
     expect(css).toContain('.timeline-panel .timeline-row,\n.timeline-panel :is([tabindex], button,')

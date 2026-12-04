@@ -342,8 +342,9 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
     fullPage: false,
   })
   // 選択期間のアラームを開いた状態（種データの区間は 4 件。取得は動かないので、開いた区間は「状態不明」になる）
+  // 1280px の 2 列の作業台では、左の列でカード形になる
   await alarmHistory.locator('summary').click()
-  await expect(alarmHistory.getByRole('row')).toHaveCount(5)
+  await expect(alarmHistory.getByRole('list').getByRole('listitem')).toHaveCount(4)
   await alarmHistory.scrollIntoViewIfNeeded()
   await page.mouse.move(0, 0)
   await page.screenshot({
@@ -392,9 +393,8 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
   await page.getByRole('button', { name: '影響範囲と変更を見る' }).click()
   const topVms = page.getByRole('region', { name: '負荷の高い VM' })
   await expect(topVms.getByRole('button', { name: /demo-vm-04.*CPU Ready/ })).toBeVisible()
-  await topVms.evaluate((el) => {
-    window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - 120)
-  })
+  // 負荷の高い VM は作業台の左の列の中にあるので、列の中もスクロールさせる
+  await topVms.evaluate((el) => el.scrollIntoView({ block: 'start' }))
   await page.mouse.move(0, 0)
   await expect(topVms.getByRole('heading', { name: '負荷の高い VM' })).toBeInViewport()
   for (const colorScheme of ['light', 'dark'] as const) {
