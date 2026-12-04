@@ -43,11 +43,11 @@
 }
 
 .stat--alert .num {
-  color: var(--color-error);
+  color: var(--color-error-text);
 }
 
 .stat--alert .stat__spark {
-  color: var(--color-error);
+  color: var(--color-error-text);
 }
 
 .summary-panel__notable-details,

@@ -13,11 +13,19 @@
   --color-primary-dark: #005ecb;
   --color-primary-50: #e8f2ff;
   --color-primary-focus-ring: rgba(0, 122, 255, 0.32);
+  --color-primary-fill: #005ecb;
+  --color-primary-fill-hover: #004c9f;
+  --color-accent-text: #0052b0;
   --color-success: #34c759;
+  --color-success-text: #166b32;
+  --color-success-surface: #eaf7ee;
   --color-warning: #ffcc00;
-  /** 警告バッジの文字色。--color-warning（黄）は白背景上で可読性が足りないため別トークン */
-  --color-warning-text: #9a6b00;
+  /** 警告の原色では明るい地とのコントラストが足りないため、文字に専用の色を使う */
+  --color-warning-text: #825700;
   --color-error: #ff3b30;
+  --color-error-text: #b3261e;
+  --color-disabled-text: #596270;
+  --color-disabled-surface: #eff1f4;
 
   --color-gray-50: #f7f8fa;
   --color-gray-100: #eff1f4;
@@ -29,7 +37,7 @@
   --color-gray-900: #1a1f29;
 
   --color-text-primary: var(--color-gray-900);
-  --color-text-secondary: var(--color-gray-500);
+  --color-text-secondary: #525b68;
   --color-text: var(--color-text-primary);
   --color-background: #ffffff;
   --color-background-elevated: #ffffff;
@@ -37,12 +45,9 @@
   /** ページ全体の下地。パネル（elevated）より一段沈ませて奥行きを出す */
   --color-page-background: #f2f4f8;
   --color-border: var(--color-gray-200);
+  --color-control-border: #858e9b;
 
-  --color-error-surface: color-mix(
-    in srgb,
-    var(--color-error) 12%,
-    var(--color-background)
-  );
+  --color-error-surface: #fdeceb;
   --color-error-border: color-mix(
     in srgb,
     var(--color-error) 35%,
@@ -53,10 +58,13 @@
   /** クリティカルの塗り。原色の赤を避け、暗い灰色を混ぜて彩度を落とす（白い文字で約 6.7:1） */
   --color-critical: color-mix(in srgb, var(--color-error) 62%, #1a1f29);
   --color-on-critical: #ffffff;
-  /** 警告の塗り（文字を載せない帯など）。原色の黄を避け、濃い黄土色にする */
+  /** 白文字を載せる塗りと、面に接する図形の色を分ける */
+  --color-critical-figure: #a8302e;
+  /** 警告マーカーの縁は、原色の黄を避けて黄土色にする */
   --color-warning-fill: var(--color-warning-text);
-  /** 警告の淡い地（縁と文字に --color-warning-text を使う印など） */
-  --color-warning-surface: color-mix(in srgb, var(--color-warning) 18%, var(--color-background));
+  /** 警告のバッジ・知らせ・マーカーの淡い地 */
+  --color-warning-surface: #fdf6de;
+  --color-warning-figure: #8c6200;
 
   --color-chart-grid: var(--color-gray-200);
   --color-chart-primary: var(--color-primary);
@@ -69,6 +77,12 @@
   --color-chart-series-6: #5ac8fa;
   --color-chart-series-7: #ff375f;
   --color-chart-series-8: var(--color-gray-500);
+
+  --color-timeline-other: #4f86b8;
+  --color-timeline-notable: #c76f16;
+  --color-timeline-alert: #a8302e;
+  --color-timeline-log: #237a46;
+  --color-timeline-metric: #7c4dab;
 
   --font-size-large-title: 34px;
   --font-size-title3: 20px;
@@ -97,11 +111,20 @@ html[data-theme='dark'] {
   --color-primary-dark: #409cff;
   --color-primary-50: rgba(10, 132, 255, 0.18);
   --color-primary-focus-ring: rgba(10, 132, 255, 0.45);
+  --color-primary-fill: #0063cc;
+  --color-primary-fill-hover: #1a73d9;
+  --color-accent-text: #5caeff;
+  --color-success-text: #5cd67d;
+  --color-success-surface: #193322;
+  --color-error-text: #ff8a80;
+  --color-disabled-text: #b4b4ba;
+  --color-disabled-surface: #3a3a3c;
 
-  --color-warning-text: #ffd60a;
+  --color-warning-text: #f5c842;
   /** 暗い下地では文字用の黄が明るすぎるので、下地の色を混ぜて彩度を落とす */
   --color-warning-fill: color-mix(in srgb, #ffd60a 58%, #1c1c1e);
-  --color-warning-surface: color-mix(in srgb, #ffd60a 16%, var(--color-background-elevated));
+  --color-warning-surface: #362e18;
+  --color-warning-figure: var(--color-warning-fill);
 
   --color-gray-50: #2c2c2e;
   --color-gray-100: #3a3a3c;
@@ -113,19 +136,16 @@ html[data-theme='dark'] {
   --color-gray-900: #f2f2f7;
 
   --color-text-primary: var(--color-gray-900);
-  --color-text-secondary: var(--color-gray-400);
+  --color-text-secondary: #aeaeb2;
   --color-text: var(--color-text-primary);
   --color-background: #000000;
   --color-background-elevated: #1c1c1e;
   --color-background-secondary: #2c2c2e;
   --color-page-background: #000000;
   --color-border: var(--color-gray-200);
+  --color-control-border: #7c7c82;
 
-  --color-error-surface: color-mix(
-    in srgb,
-    var(--color-error) 18%,
-    var(--color-background-elevated)
-  );
+  --color-error-surface: #3b1f20;
   --color-error-border: color-mix(
     in srgb,
     var(--color-error) 45%,
@@ -133,6 +153,7 @@ html[data-theme='dark'] {
   );
   --color-focus-ring-surface: var(--color-background);
   --color-on-primary: #ffffff;
+  --color-critical-figure: #d96660;
 
   --color-chart-grid: var(--color-gray-200);
   --color-chart-primary: var(--color-primary);
@@ -145,6 +166,12 @@ html[data-theme='dark'] {
   --color-chart-series-6: #64d2ff;
   --color-chart-series-7: #ff375f;
   --color-chart-series-8: #98989d;
+
+  --color-timeline-other: #6ca4d6;
+  --color-timeline-notable: #e0913c;
+  --color-timeline-alert: #d96660;
+  --color-timeline-log: #52c278;
+  --color-timeline-metric: #b185db;
 
   --shadow-panel: 0 2px 12px rgba(0, 0, 0, 0.45);
 }

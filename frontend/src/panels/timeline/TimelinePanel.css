@@ -163,7 +163,7 @@
 
 .timeline-bar__field-error {
   margin: 0;
-  color: var(--color-error);
+  color: var(--color-error-text);
   font-size: var(--font-size-footnote);
 }
 
@@ -194,7 +194,7 @@
 }
 
 .timeline-export__message--error {
-  color: var(--color-error);
+  color: var(--color-error-text);
 }
 
 .timeline-error {
@@ -426,13 +426,13 @@
   outline-offset: 2px;
 }
 
-/* 原色を避ける。重大はバッジと同じ彩度を落とした赤、警告は彩度を落とした黄を使う */
+/* アラーム帯は図形用の色を使い、トラックとのコントラストを確保する */
 .timeline-alarm-lane__segment--red {
-  --lane-color: var(--color-critical);
+  --lane-color: var(--color-critical-figure);
 }
 
 .timeline-alarm-lane__segment--yellow {
-  --lane-color: var(--color-warning-fill);
+  --lane-color: var(--color-warning-figure);
 }
 
 .timeline-alarm-lane__segment--uncertain {
@@ -548,7 +548,7 @@
 }
 
 .timeline-item-marker--critical {
-  --marker-color: var(--color-critical);
+  --marker-color: var(--color-critical-figure);
   --marker-fill: var(--color-critical);
   --marker-text: var(--color-on-critical);
 }
@@ -556,7 +556,7 @@
 .timeline-item-marker--error {
   --marker-color: var(--color-error);
   --marker-fill: var(--color-error-surface);
-  --marker-text: var(--color-error);
+  --marker-text: var(--color-error-text);
 }
 
 .timeline-item-marker--warning {
@@ -730,7 +730,7 @@
 .timeline-truncated {
   margin: 0 0 var(--spacing-3);
   padding: var(--spacing-2) var(--spacing-3);
-  background: color-mix(in srgb, var(--color-warning) 18%, transparent);
+  background: var(--color-warning-surface);
   border: 1px solid var(--color-warning-text);
   border-radius: var(--radius-control);
   color: var(--color-text-primary);
@@ -772,12 +772,12 @@
   border-radius: var(--radius-control);
 }
 
-.timeline-row--critical,
 .timeline-row--error {
   border-left-color: var(--color-error);
 }
 
 .timeline-row--critical {
+  border-left-color: var(--color-critical-figure);
   border-left-width: 6px;
 }
 
@@ -1062,7 +1062,7 @@
   gap: var(--spacing-2) var(--spacing-3);
   margin: 0 0 var(--spacing-3);
   padding: var(--spacing-3);
-  background: color-mix(in srgb, var(--color-warning) 18%, transparent);
+  background: var(--color-warning-surface);
   border: 1px solid var(--color-warning-text);
   border-radius: var(--radius-control);
   color: var(--color-text-primary);

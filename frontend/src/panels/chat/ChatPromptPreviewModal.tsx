@@ -12,7 +12,7 @@ function renderWithHighlights(text: string) {
           key={i}
           className="anonymized-token"
           style={{
-            backgroundColor: 'var(--color-primary)',
+            backgroundColor: 'var(--color-primary-fill)',
             color: 'var(--color-on-primary)',
             padding: '2px 4px',
             borderRadius: '4px',

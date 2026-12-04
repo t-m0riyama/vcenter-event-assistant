@@ -1,6 +1,6 @@
 /**
  * 共通バッジ。重大度（.badge）とスコア（.score-badge）で使う。
- * 配色は variables.css のセマンティックトークンから color-mix で導出する。
+ * 配色は variables.css のセマンティックトークンを参照する。
  */
 
 .badge {
@@ -29,17 +29,17 @@
 
 .badge--info {
   background: var(--color-primary-50);
-  color: var(--color-primary);
+  color: var(--color-accent-text);
 }
 
 .badge--warning {
-  background: color-mix(in srgb, var(--color-warning) 18%, transparent);
+  background: var(--color-warning-surface);
   color: var(--color-warning-text);
 }
 
 .badge--error {
   background: var(--color-error-surface);
-  color: var(--color-error);
+  color: var(--color-error-text);
 }
 
 /* error より強く見せるため塗りつぶす。色は明暗どちらのテーマでも同じ。 */
@@ -63,11 +63,11 @@
 }
 
 .score-badge--elevated {
-  background: color-mix(in srgb, var(--color-warning) 18%, transparent);
+  background: var(--color-warning-surface);
   color: var(--color-warning-text);
 }
 
 .score-badge--high {
   background: var(--color-error-surface);
-  color: var(--color-error);
+  color: var(--color-error-text);
 }

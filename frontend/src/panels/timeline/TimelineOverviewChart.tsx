@@ -132,13 +132,13 @@ export function TimelineOverviewChart({
   // 右の軸の折れ線にする（左の軸がログに引きずられて、ほかの種別の棒が潰れるのを避ける）
   const series: SeriesDef[] = useMemo(() => {
     const all: SeriesDef[] = [
-      { key: 'other', label: 'その他のイベント', color: colors.series[5], unit: '件' },
-      { key: 'notable', label: '要注意イベント', color: colors.series[2], unit: '件' },
-      { key: 'alert', label: 'アラート', color: colors.series[3], unit: '件' },
-      { key: 'log', label: LOG_LABEL, color: colors.series[1], unit: '件' },
+      { key: 'other', label: 'その他のイベント', color: 'var(--color-timeline-other)', unit: '件' },
+      { key: 'notable', label: '要注意イベント', color: 'var(--color-timeline-notable)', unit: '件' },
+      { key: 'alert', label: 'アラート', color: 'var(--color-timeline-alert)', unit: '件' },
+      { key: 'log', label: LOG_LABEL, color: 'var(--color-timeline-log)', unit: '件' },
     ]
     return all.filter((s) => rows.some((r) => r[s.key] > 0))
-  }, [colors, rows])
+  }, [rows])
   const barSeries = series.filter((s) => s.key !== 'log')
   const logSeries = series.find((s) => s.key === 'log') ?? null
   // メトリクス超過は積み上げに入れず、グラフの下の帯に描く（出来事の件数と足さずに、時間帯を見比べられる）
@@ -358,7 +358,7 @@ export function TimelineOverviewChart({
                   ) : null
                 }}
               />
-              <Bar dataKey="band" name={METRIC_LABEL} fill={colors.series[4]} isAnimationActive={false}>
+              <Bar dataKey="band" name={METRIC_LABEL} fill="var(--color-timeline-metric)" isAnimationActive={false}>
                 {rows.map((r) => (
                   <Cell
                     key={r.start}

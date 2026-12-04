@@ -23,7 +23,7 @@ select,
 textarea {
   min-height: 44px;
   border-radius: var(--radius-control);
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--color-control-border);
   background: var(--color-background);
   color: var(--color-text-primary);
   padding: var(--spacing-2) var(--spacing-2);
@@ -44,7 +44,7 @@ textarea::placeholder {
 input:not([type="checkbox"]):hover:not(:focus-visible),
 select:hover:not(:focus-visible),
 textarea:hover:not(:focus-visible) {
-  border-color: var(--color-gray-300);
+  border-color: var(--color-text-secondary);
 }
 
 input:not([type="checkbox"]):focus-visible,
@@ -99,18 +99,19 @@ textarea:focus-visible {
 
 .btn--filled {
   color: var(--color-on-primary);
-  background: var(--color-primary);
-  border-color: var(--color-primary);
+  background: var(--color-primary-fill);
+  border-color: var(--color-primary-fill);
 }
 
 .btn--filled:hover {
-  background: var(--color-primary-dark);
+  background: var(--color-primary-fill-hover);
+  border-color: var(--color-primary-fill-hover);
 }
 
 .btn--gray {
   color: var(--color-text-primary);
   background: var(--color-gray-100);
-  border-color: var(--color-border);
+  border-color: var(--color-control-border);
 }
 
 .btn--gray:hover {
@@ -119,7 +120,7 @@ textarea:focus-visible {
 
 /** 破壊的操作（削除等）。枠線+赤文字で、hover で赤面に */
 .btn--danger {
-  color: var(--color-error);
+  color: var(--color-error-text);
   background: transparent;
   border-color: var(--color-error-border);
 }

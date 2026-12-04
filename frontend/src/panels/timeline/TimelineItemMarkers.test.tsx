@@ -231,13 +231,22 @@ describe('TimelineItemMarkers', () => {
     expect(alert).not.toHaveAccessibleDescription(/接続を再試行した/)
   })
 
-  it('重大を塗りつぶし、エラーは淡い地にエラー色の縁と文字を使う', () => {
+  it('重大は図形用の縁と白文字用の塗りを使い、エラーは淡い地に縁と文字を使う', () => {
+    expect(declarations('.timeline-item-marker--critical')).toContain('--marker-color: var(--color-critical-figure)')
     expect(declarations('.timeline-item-marker--critical')).toContain('--marker-fill: var(--color-critical)')
     expect(declarations('.timeline-item-marker--critical')).toContain('--marker-text: var(--color-on-critical)')
     expect(declarations('.timeline-item-marker--error')).toContain('--marker-fill: var(--color-error-surface)')
     expect(declarations('.timeline-item-marker--error')).toContain('--marker-color: var(--color-error)')
-    expect(declarations('.timeline-item-marker--error')).toContain('--marker-text: var(--color-error)')
+    expect(declarations('.timeline-item-marker--error')).toContain('--marker-text: var(--color-error-text)')
     expect(declarations('.timeline-item-marker__dot:empty')).not.toMatch(/background:/)
+  })
+
+  it('アラーム帯と重大行の左線に図形用のトークンを使う', () => {
+    expect(declarations('.timeline-alarm-lane__segment--red')).toContain('--lane-color: var(--color-critical-figure)')
+    expect(declarations('.timeline-alarm-lane__segment--yellow')).toContain('--lane-color: var(--color-warning-figure)')
+    expect(declarations('.timeline-row--critical')).toContain('border-left-color: var(--color-critical-figure)')
+    expect(declarations('.timeline-row--error')).toContain('border-left-color: var(--color-error)')
+    expect(declarations('.timeline-row--warning')).toContain('border-left-color: var(--color-warning-text)')
   })
 
   it('強調帯は固定操作の下に不透明に表示し、行のスクロール余白に帯の高さを足す', () => {

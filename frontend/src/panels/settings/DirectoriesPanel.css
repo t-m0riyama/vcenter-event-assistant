@@ -101,7 +101,7 @@
 .directories-panel__test-ng,
 .directories-panel__warning {
   margin: var(--spacing-2) 0;
-  color: var(--color-error);
+  color: var(--color-error-text);
 }
 
 .directories-panel__stages {
