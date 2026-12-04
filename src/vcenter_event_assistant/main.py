@@ -6,6 +6,7 @@ lifespan で DB 初期化と APScheduler を管理する。
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -188,9 +189,14 @@ async def lifespan(app: FastAPI):
             setup_scheduler(app, settings, registry=registry)
         yield
     finally:
-        await app.state.diagnostic_runs.shutdown()
+        # 診断と定期ジョブの終わりは並べて待つ（どちらも 10 秒待ち、終わらなければ取り消す）。
+        for result in await asyncio.gather(
+            app.state.diagnostic_runs.shutdown(), shutdown_scheduler(app), return_exceptions=True
+        ):
+            if isinstance(result, BaseException):
+                logger.error("shutdown step failed", exc_info=result)
+        # 実行中の inventory_sync を待ち終えてから、読み取りの受付を閉じる。
         shutdown_inventory_reads()
-        shutdown_scheduler(app)
         alarm_poller = getattr(app.state, "alarm_poller", None)
         if alarm_poller is not None:
             await alarm_poller.shutdown()

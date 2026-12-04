@@ -6,12 +6,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
+import sys
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
+from apscheduler.executors.asyncio import AsyncIOExecutor
+from apscheduler.executors.base import run_coroutine_job, run_job
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.util import iscoroutinefunction_partial
 from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy import text
 
@@ -316,6 +321,77 @@ def add_digest_cron_jobs(scheduler: AsyncIOScheduler, settings: Settings) -> Non
         )
 
 
+#: 停止のとき、実行中の定期ジョブの終わりを待つ上限（秒）。診断の停止の待ちと並べて待つ。
+SCHEDULER_SHUTDOWN_TIMEOUT = 10.0
+#: 取り消したジョブの後始末を待つ上限（秒）。通知の送信は、取り消されても送信中の 1 件を
+#: 送りきろうとする（notification_outbox.py）。待ちきれないものは残したまま停止を進める。
+_CANCEL_GRACE_SECONDS = 5.0
+
+
+class _DrainingAsyncIOExecutor(AsyncIOExecutor):
+    """停止のときに、実行中のジョブの終わりを待てる ``AsyncIOExecutor``。
+
+    元の ``shutdown`` は ``wait`` の値によらず実行中のジョブを取り消す。終わりを待つため、
+    実行中のジョブをジョブ ID 付きで覚えておく。
+
+    同期関数のジョブ（``run_in_executor``）は、取り消してもスレッドは止まらない。今の定期
+    ジョブはすべてコルーチンなので、この経路は元の実装に合わせて残しているだけである。
+    ジョブが自分で起こしたタスク（``AlarmPoller.poll`` の読み取りなど）は待たない。
+    """
+
+    def start(self, scheduler, alias):
+        super().start(scheduler, alias)
+        self._running: dict[asyncio.Future, str] = {}
+
+    def _do_submit_job(self, job, run_times):
+        # 元の実装に、ジョブ ID の記録とタスクの名前を足したもの。
+        def callback(f):
+            self._pending_futures.discard(f)
+            self._running.pop(f, None)
+            try:
+                events = f.result()
+            except BaseException:
+                self._run_job_error(job.id, *sys.exc_info()[1:])
+            else:
+                self._run_job_success(job.id, events)
+
+        if iscoroutinefunction_partial(job.func):
+            coro = run_coroutine_job(job, job._jobstore_alias, run_times, self._logger.name)
+            f = self._eventloop.create_task(coro, name=f"scheduled job {job.id}")
+        else:
+            f = self._eventloop.run_in_executor(
+                None, run_job, job, job._jobstore_alias, run_times, self._logger.name
+            )
+        f.add_done_callback(callback)
+        self._pending_futures.add(f)
+        self._running[f] = job.id
+
+    async def drain(self, timeout: float) -> None:
+        """実行中のジョブを ``timeout`` 秒まで待ち、終わらないものは取り消して後始末を待つ。"""
+        running = dict(self._running)
+        if not running:
+            return
+        _, pending = await asyncio.wait(running, timeout=timeout)
+        for f in pending:
+            logger.warning(
+                "scheduled job did not finish before shutdown; cancelling job=%s", running[f]
+            )
+            f.cancel()
+        if pending:
+            # 取り消しの後始末（ロールバックなど）を、ループが動いているうちに済ませる。
+            _, stuck = await asyncio.wait(pending, timeout=_CANCEL_GRACE_SECONDS)
+            for f in stuck:
+                logger.warning(
+                    "scheduled job is still cleaning up after cancellation; not waiting job=%s",
+                    running[f],
+                )
+
+
+def new_scheduler() -> AsyncIOScheduler:
+    """停止のときに実行中のジョブを待てる ``AsyncIOScheduler`` を作る。"""
+    return AsyncIOScheduler(executors={"default": _DrainingAsyncIOExecutor()})
+
+
 def setup_scheduler(app: "FastAPI", settings: Settings, *, registry=None) -> AsyncIOScheduler:
     """APScheduler に定期ジョブを登録し、``app.state.scheduler`` に格納する。
 
@@ -326,7 +402,7 @@ def setup_scheduler(app: "FastAPI", settings: Settings, *, registry=None) -> Asy
     Returns:
         起動済みの ``AsyncIOScheduler``。
     """
-    scheduler = AsyncIOScheduler()
+    scheduler = new_scheduler()
 
     if registry is None:
         registry = build_collector_registry(settings)
@@ -474,12 +550,28 @@ def reconcile_collector_jobs(scheduler, settings: Settings, registry) -> dict[st
     return changes
 
 
-def shutdown_scheduler(app: "FastAPI") -> None:
-    """``app.state.scheduler`` が存在すれば非同期シャットダウンする。
+async def shutdown_scheduler(
+    app: "FastAPI", *, timeout: float = SCHEDULER_SHUTDOWN_TIMEOUT
+) -> None:
+    """``app.state.scheduler`` があれば、実行中のジョブを待ってから止める。
+
+    新しいジョブを始めないよう先に一時停止し、実行中のジョブを ``timeout`` 秒まで待つ。
+    終わらないジョブはジョブ ID をログに残して取り消し、後始末を最大
+    ``_CANCEL_GRACE_SECONDS`` 秒待つ。
 
     Args:
         app: ``setup_scheduler`` で scheduler を登録した FastAPI アプリ。
+        timeout: 実行中のジョブを待つ上限（秒）。
     """
     sched = getattr(app.state, "scheduler", None)
-    if sched is not None:
+    if sched is None:
+        return
+    sched.pause()
+    try:
+        for executor in sched._executors.values():
+            if isinstance(executor, _DrainingAsyncIOExecutor):
+                await executor.drain(timeout)
+    finally:
         sched.shutdown(wait=False)
+    # AsyncIOScheduler.shutdown は停止を次のループの回に回すので、済ませてから戻る。
+    await asyncio.sleep(0)

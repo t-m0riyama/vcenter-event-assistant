@@ -8,7 +8,12 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import signal
+import subprocess
+import sys
 import textwrap
+import time
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -257,6 +262,76 @@ async def test_worker_recovers_after_being_killed(
     finally:
         await plugin.stop()
     assert batch.next_cursor == "cursor-1"
+
+
+async def test_terminal_ctrl_c_does_not_reach_the_worker(plugin_dir) -> None:
+    """端末の Ctrl+C（前面のプロセスグループへの SIGINT）がワーカーに直接届かない。
+
+    届くとワーカーが親の停止要求より先に KeyboardInterrupt で落ち、トレースバックが出て
+    停止要求も失敗する。ワーカーの停止は親が stdin を閉じて行う。
+    """
+    plugins, _ = build_remote_plugins(plugin_dir, include_environment=False)
+    plugin = plugins[0]
+    await plugin._worker.ensure_started()
+    try:
+        process = plugin._worker._process
+        assert process is not None
+        # 自分のセッションの長なら、端末（制御端末）からのシグナルは届かない。
+        assert os.getsid(process.pid) == process.pid
+    finally:
+        await plugin.stop()
+
+
+_HANGING_PARENT = """
+import asyncio, sys
+sys.path.insert(0, sys.argv[2])
+from test_plugin_worker import _context, _params
+from vcenter_event_assistant.plugins.remote import build_remote_plugins
+
+async def main():
+    plugin = build_remote_plugins(sys.argv[1], include_environment=False)[0][0]
+    await plugin._worker.ensure_started()
+    print(plugin._worker._process.pid, flush=True)
+    await plugin.collect_with_connection(_context(), _params(), timeout=600)
+
+asyncio.run(main())
+"""
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_worker_exits_when_its_parent_is_killed_while_a_plugin_hangs(
+    plugin_dir, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """親が強制終了されたら、プラグインの中でハングしているワーカーも終わる。"""
+    monkeypatch.setenv("VEA_TEST_PLUGIN_MODE", "hang")
+    parent = subprocess.Popen(
+        [sys.executable, "-c", _HANGING_PARENT, plugin_dir, str(Path(__file__).parent)],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    worker_pid = None
+    try:
+        assert parent.stdout is not None
+        worker_pid = int(parent.stdout.readline())
+        time.sleep(2)  # ワーカーが要求を読み、プラグインの中で止まるのを待つ
+        parent.kill()
+        parent.wait()
+        deadline = time.monotonic() + 10
+        while _alive(worker_pid) and time.monotonic() < deadline:
+            time.sleep(0.2)
+        assert not _alive(worker_pid)
+    finally:
+        parent.kill()
+        parent.wait()
+        if worker_pid is not None and _alive(worker_pid):
+            os.kill(worker_pid, signal.SIGKILL)
 
 
 async def test_crashing_worker_surfaces_an_error(

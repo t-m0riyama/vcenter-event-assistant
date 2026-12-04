@@ -11,6 +11,8 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
+import signal
 import socket
 import sys
 import time
@@ -150,6 +152,10 @@ class CollectorWorker:
             stderr=None,
             limit=MAX_RESPONSE_BYTES + 1,
             env=worker_env(settings),
+            # 端末の Ctrl+C（前面のプロセスグループへの SIGINT）をワーカーに直接届けない。
+            # 届くと親の停止要求より先に落ちる。停止は親が stdin を閉じて行う。親が先に
+            # 終わったときは、ワーカーが自分で気づいて終わる（worker.py）。
+            start_new_session=True,
         )
         logger.info(
             "collector worker started label=%s pid=%s", self._label, self._process.pid
@@ -240,8 +246,11 @@ class CollectorWorker:
         process, self._process = self._process, None
         if process is None or process.returncode is not None:
             return
-        with contextlib.suppress(ProcessLookupError):
-            process.kill()
+        # macOS は、グループの中がゾンビだけのとき EPERM を返す（ワーカーが自分で終わった直後）。
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            # ワーカーはグループの長（start_new_session）。プラグインが起動した子プロセスも
+            # まとめて止める。
+            os.killpg(process.pid, signal.SIGKILL)
         try:
             await asyncio.wait_for(process.wait(), timeout=_SHUTDOWN_GRACE_SECONDS)
         except asyncio.TimeoutError:  # pragma: no cover - kill 後も残る異常系
