@@ -571,3 +571,29 @@ def test_timed_out_discovery_stops_the_worker_and_its_children(
         assert not _alive(child_pid)
     finally:
         _kill_leftovers(pids)
+
+
+_DISCOVERY_WITH_DETACHED_CHILD = """
+import subprocess, sys, time
+# 別のセッションに離れ、stdout を持ったまま残る子。グループへの kill では止まらない。
+subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3)"], start_new_session=True)
+time.sleep(60)
+"""
+
+
+def test_discovery_timeout_does_not_wait_for_detached_children(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """プラグインが別のセッションに離した子がパイプを持っていても、時間切れで戻る。"""
+    import time
+
+    from vcenter_event_assistant.plugins import remote
+
+    monkeypatch.setattr(remote, "_DISCOVER_TIMEOUT_SECONDS", 0.5)
+    monkeypatch.setattr(
+        remote, "_worker_command", lambda _paths: [sys.executable, "-c", _DISCOVERY_WITH_DETACHED_CHILD]
+    )
+    begin = time.monotonic()
+    with pytest.raises(remote.CollectorWorkerError, match="timed out"):
+        remote.discover_collectors_at([])
+    assert time.monotonic() - begin < 2.5

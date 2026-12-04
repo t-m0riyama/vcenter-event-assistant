@@ -515,7 +515,9 @@ def discover_collectors_at(
             except BaseException as exc:
                 with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.killpg(process.pid, signal.SIGKILL)
-                process.communicate()
+                # 出力は読みきらない。プラグインが別のセッションに離した子がパイプを持って
+                # いると、EOF が来ずに待ち続ける。ワーカーだけ回収し、パイプは with が閉じる。
+                process.wait()
                 if isinstance(exc, subprocess.TimeoutExpired):
                     logger.error("collector plugin discovery timed out")
                     raise CollectorWorkerError("plugin discovery timed out") from None
