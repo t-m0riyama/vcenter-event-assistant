@@ -247,7 +247,7 @@ describe('LogsPanel', () => {
         patternKey: pattern.pattern_key,
         patterns: (params) => params.has('pattern_key') ? lookup() : patternPage([]),
       })
-      expect(await screen.findByText(pattern.template, { selector: 'code' }, { timeout: 2_500 })).toBeInTheDocument()
+      expect(await screen.findByText(pattern.template, { selector: 'code' }, { timeout: 5_000 })).toBeInTheDocument()
       expect(lookup).toHaveBeenCalledTimes(2)
       expect(Object.fromEntries(patternRequests()[0].searchParams)).toEqual({
         vcenter_id: 'vc-1', pattern_key: pattern.pattern_key, from: '2026-03-22T00:00:00Z', to: '2026-03-22T01:00:00Z',

@@ -1,9 +1,12 @@
-import { cleanup } from '@testing-library/react'
+import { cleanup, configure } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import { afterEach, vi } from 'vitest'
 import { installFastIntlDateTimeFormatForTests } from './intlDateTimeFormatForTests'
 
 installFastIntlDateTimeFormatForTests()
+
+// findBy* と waitFor の待ちの既定（1 秒）は、全件を並べて流す負荷の高いときに足りずに落ちていた（Issue #479）。
+configure({ asyncUtilTimeout: 3000 })
 
 // Global localStorage / sessionStorage mock for happy-dom environment
 const localStore: Record<string, string> = {}

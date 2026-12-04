@@ -10,6 +10,12 @@ import pytest
 from scripts import ci_local, ci_postgres_local
 
 
+@pytest.fixture(autouse=True)
+def isolated_lock(monkeypatch, tmp_path):
+    """ci_local の中で流れるこのテストが、外側の ci_local の排他に当たらないようにする。"""
+    monkeypatch.setenv(ci_postgres_local.LOCK_ENV, str(tmp_path / "ci-local.lock"))
+
+
 def test_frontend_lint_matches_ci_unit_test_conditions():
     steps = ci_postgres_local.load_workflow()["jobs"]["frontend-unit"]["steps"]
     lint = next(step for step in steps if step.get("run") == "npm run lint")
@@ -133,3 +139,43 @@ def test_mypy_covers_scripts():
         mypy = tomllib.load(config)["tool"]["mypy"]
     assert "scripts" in mypy["files"]
     assert mypy["explicit_package_bases"] is True
+
+
+@pytest.mark.skipif(ci_postgres_local.fcntl is None, reason="flock の無い環境では排他を取らない")
+def test_second_run_stops_before_running_any_command(monkeypatch, capsys):
+    runner = Mock()
+    monkeypatch.setattr(ci_local, "run_steps", runner)
+    with ci_postgres_local.exclusive_run(ci_postgres_local.lock_path()) as owner:
+        assert owner is None
+        assert ci_local.main(["--only", "python-checks"]) == ci_postgres_local.LOCKED_EXIT
+    runner.assert_not_called()
+    err = capsys.readouterr().err
+    assert "が実行中です" in err
+    assert f"PID {ci_local.os.getpid()}" in err
+
+
+def test_list_does_not_wait_for_a_running_ci_local(monkeypatch):
+    monkeypatch.setattr(ci_local.subprocess, "run", Mock())
+    with ci_postgres_local.exclusive_run(ci_postgres_local.lock_path()):
+        assert ci_local.main(["--list", "--only", "python-checks"]) == 0
+
+
+def test_lock_is_released_after_a_run(monkeypatch):
+    monkeypatch.setattr(ci_local, "run_steps", Mock(return_value=0))
+    assert ci_local.main(["--only", "python-checks"]) == 0
+    with ci_postgres_local.exclusive_run(ci_postgres_local.lock_path()) as owner:
+        assert owner is None
+
+
+def test_lock_lives_outside_tmpdir(monkeypatch, tmp_path):
+    """TMPDIR を替える環境（サンドボックスなど）からでも同じロックを取る。"""
+    monkeypatch.delenv(ci_postgres_local.LOCK_ENV)
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    assert ci_postgres_local.lock_path() == ci_postgres_local.Path.home() / ".cache" / "vcenter-event-assistant" / "ci-local.lock"
+
+
+@pytest.mark.skipif(ci_postgres_local.fcntl is None, reason="flock の無い環境では排他を取らない")
+def test_lock_directory_is_created(monkeypatch, tmp_path):
+    monkeypatch.setenv(ci_postgres_local.LOCK_ENV, str(tmp_path / "missing" / "ci-local.lock"))
+    with ci_postgres_local.exclusive_run(ci_postgres_local.lock_path()) as owner:
+        assert owner is None

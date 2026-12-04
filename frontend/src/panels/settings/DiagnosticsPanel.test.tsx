@@ -911,7 +911,8 @@ describe('診断の設定のエラーと操作', () => {
     }
     click('保存', form)
     await screen.findByText('保存しました。')
-    expect(screen.getByRole('button', { name })).toHaveFocus()
+    // フォーカスは保存の知らせのあとの描画で移る。負荷が高いと同じ時点ではまだ移っていない（Issue #479）。
+    await waitFor(() => expect(screen.getByRole('button', { name })).toHaveFocus())
   })
 
   it('閉じる・保存・削除のあとに開いたボタンまたは見出しへフォーカスを戻す', async () => {
@@ -928,12 +929,12 @@ describe('診断の設定のエラーと操作', () => {
     fireEvent.click(edit)
     click('保存', formAfterOpening())
     await screen.findByText('保存しました。')
-    expect(screen.getByRole('button', { name: '変更・削除' })).toHaveFocus()
+    await waitFor(() => expect(screen.getByRole('button', { name: '変更・削除' })).toHaveFocus())
 
     fireEvent.click(edit)
     click('削除', formAfterOpening())
     await screen.findByText('削除しました。')
-    expect(heading).toHaveFocus()
+    await waitFor(() => expect(heading).toHaveFocus())
 
     function formAfterOpening() {
       return within(screen.getByRole('form', { name: '追加のコマンドを変更' }))
