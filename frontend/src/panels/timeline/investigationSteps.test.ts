@@ -20,6 +20,8 @@ const context = (overrides: Partial<InvestigationNextContext> = {}): Investigati
   result: 'ready',
   hasAnchor: false,
   hasTarget: false,
+  hasSavedResult: false,
+  entityCandidates: 'available',
   hasHighlight: false,
   lastRowOffscreen: false,
   labels: { anchor: '2026/03/22 0:30:00', target: 'vm-a' },
@@ -28,11 +30,12 @@ const context = (overrides: Partial<InvestigationNextContext> = {}): Investigati
 const done = (...keys: InvestigationDoneKey[]) => new Set(keys)
 
 describe('startStepOf', () => {
-  it('直接開くは段 2、起点付きは段 3 から始め、失敗・0 件・未確定なら段 1 から始める', () => {
+  it('直接開くは段 2、起点付きと対象を絞るは段 3、保存結果は段 1 から始め、失敗・0 件・未確定なら段 1 から始める', () => {
     expect(startStepOf('direct')).toBe(2)
     expect(startStepOf('anchor')).toBe(3)
-    expect(startStepOf('anchor', true)).toBe(1)
-    expect(startStepOf('direct', true)).toBe(1)
+    expect(startStepOf('target')).toBe(3)
+    expect(startStepOf('saved')).toBe(1)
+    for (const entry of ['direct', 'anchor', 'target', 'saved'] as const) expect(startStepOf(entry, true)).toBe(1)
   })
 })
 
@@ -66,16 +69,28 @@ describe('investigationStepStates', () => {
 
 describe('entryActionOrder', () => {
   it('直接開くは件数の推移 → 手掛かり → 一覧 → 保存と共有', () => {
-    expect(entryActionOrder('direct', { hasAnchor: false, hasTarget: true })).toEqual(['overview', 'clues', 'items', 'records'])
+    expect(entryActionOrder('direct', { hasAnchor: false, hasTarget: true, hasSavedResult: false })).toEqual(['overview', 'clues', 'items', 'records'])
   })
 
   it('起点付きは起点付近から始め、対象があれば影響範囲と変更を 2 番目に差し込む', () => {
-    expect(entryActionOrder('anchor', { hasAnchor: true, hasTarget: false })).toEqual(['anchor', 'clues', 'overview', 'records'])
-    expect(entryActionOrder('anchor', { hasAnchor: true, hasTarget: true })).toEqual(['anchor', 'impact', 'clues', 'overview', 'records'])
+    expect(entryActionOrder('anchor', { hasAnchor: true, hasTarget: false, hasSavedResult: false })).toEqual(['anchor', 'clues', 'overview', 'records'])
+    expect(entryActionOrder('anchor', { hasAnchor: true, hasTarget: true, hasSavedResult: false })).toEqual(['anchor', 'impact', 'clues', 'overview', 'records'])
+  })
+
+  it('対象を絞るは影響範囲と変更から始め、対象を外すと直接開くと同じ順にする', () => {
+    const flags = { hasAnchor: false, hasTarget: true, hasSavedResult: false }
+    expect(entryActionOrder('target', flags)).toEqual(['impact', 'clues', 'items', 'records'])
+    expect(entryActionOrder('target', { ...flags, hasTarget: false })).toEqual(['overview', 'clues', 'items', 'records'])
+  })
+
+  it('保存結果は「保存結果を確かめる」から始め、保存結果を持たない再集計の入口では出さない（起点や対象があっても）', () => {
+    const flags = { hasAnchor: true, hasTarget: true, hasSavedResult: true }
+    expect(entryActionOrder('saved', flags)).toEqual(['saved', 'clues', 'items', 'records'])
+    expect(entryActionOrder('saved', { ...flags, hasSavedResult: false })).toEqual(['clues', 'items', 'records'])
   })
 
   it('起点を外した起点付きの入口では、ボタンの無い「起点付近へ移動」を勧めない', () => {
-    expect(entryActionOrder('anchor', { hasAnchor: false, hasTarget: true })).toEqual(['overview', 'clues', 'items', 'records'])
+    expect(entryActionOrder('anchor', { hasAnchor: false, hasTarget: true, hasSavedResult: false })).toEqual(['overview', 'clues', 'items', 'records'])
   })
 })
 
@@ -91,6 +106,43 @@ describe('investigationNextAction', () => {
     const anchored = context({ entry: 'anchor', step: 3, furthest: 3, hasAnchor: true, hasTarget: true })
     expect(investigationNextAction(anchored).action?.id).toBe('anchor')
     expect(investigationNextAction({ ...anchored, done: done('anchor') }).action?.id).toBe('impact')
+  })
+
+  it('起点と対象の両方がある入口（起点付き）では、起点付近の次に影響範囲と変更を勧める', () => {
+    const both = context({ entry: 'anchor', step: 3, furthest: 3, hasAnchor: true, hasTarget: true })
+    expect(investigationNextAction(both)).toMatchObject({ step: 3, action: { id: 'anchor', label: '起点付近へ移動' } })
+    const next = investigationNextAction({ ...both, done: done('anchor') })
+    expect(next).toMatchObject({ step: 3, action: { id: 'impact', label: '影響範囲と変更を見る' } })
+    expect(next.text).toBe('vm-a の影響範囲と、直前の構成変更・構成の差分を確かめます。')
+  })
+
+  it('対象を絞る入口では、段 3 の「影響範囲と変更を見る」から勧め、済んだら段 2 の手掛かりへ', () => {
+    const target = context({ entry: 'target', step: 3, furthest: 3, hasTarget: true })
+    expect(investigationNextAction(target)).toMatchObject({ step: 3, action: { id: 'impact' } })
+    const next = investigationNextAction({ ...target, done: done('impact') })
+    // 今の段（3）の残りは一覧の行を開くこと。段 3 では塗りのボタンを出さない。
+    expect(next).toMatchObject({ step: 3, action: null })
+    expect(investigationNextAction({ ...target, done: done('impact', 'confirm') })).toMatchObject({ step: 4, action: { id: 'records' } })
+  })
+
+  it('保存結果の入口では、段 1 の「保存結果を確かめる」を先頭に勧め、済んだら段 2 の手掛かりへ', () => {
+    const saved = context({ entry: 'saved', step: 1, furthest: 1, hasSavedResult: true })
+    const first = investigationNextAction(saved)
+    expect(first).toMatchObject({ step: 1, action: { id: 'saved', label: '保存結果を確かめる' } })
+    expect(first.text).toMatch(/^保存した時点の結果を表示しています。/)
+    const next = investigationNextAction({ ...saved, done: done('saved') })
+    expect(next).toMatchObject({ step: 2, action: { id: 'clues' } })
+    expect(next.text).toMatch(/^条件は読み込めています。次は「2 手掛かりを見つける」です。/)
+    // スナップショットの条件で再集計した入口（保存結果なし）では、「保存結果を確かめる」を勧めない。
+    expect(investigationNextAction({ ...saved, hasSavedResult: false })).toMatchObject({ step: 2, action: { id: 'clues' } })
+  })
+
+  it('保存結果から外れたとき（入口が直接開く・起点付きに移ったとき）は「保存結果を確かめる」を勧めず、済んだ操作を引き継ぐ', () => {
+    const left = context({ entry: 'direct', step: 1, furthest: 2, hasSavedResult: false, done: done('clues') })
+    const next = investigationNextAction(left)
+    expect(next.action?.id).toBe('overview')
+    const anchored = investigationNextAction({ ...left, entry: 'anchor', hasAnchor: true })
+    expect(anchored.action?.id).toBe('anchor')
   })
 
   it('今の段に残りがあればそれ、なければ先の段、それもなければ前の段の残りを勧め、文を書き分ける', () => {
@@ -142,12 +194,24 @@ describe('investigationNextAction', () => {
     ['unresolved', { id: 'pickEntity', label: '対象を選ぶ' }, /^対象「vm」は名前の部分一致で絞っていて/],
     ['none', null, /^結果が出ると、次にすることをここに示します。/],
   ] as const)('結果が %s のときは、入口によらず段 1 の操作を勧める', (result, action, text) => {
-    for (const entry of ['direct', 'anchor'] as const) {
+    for (const entry of ['direct', 'anchor', 'target', 'saved'] as const) {
       const next = investigationNextAction(context({ entry, step: 3, furthest: 3, result, hasAnchor: true, labels: { entity: 'vm' } }))
       expect(next.step).toBe(1)
       expect(next.action).toEqual(action)
       expect(next.text).toMatch(text)
     }
+  })
+
+  it('対象が未確定で候補が無いときは、名前を見直すか期間を広げることを勧める', () => {
+    const next = investigationNextAction(context({ result: 'unresolved', entityCandidates: 'none', labels: { entity: 'vm' } }))
+    expect(next).toMatchObject({ step: 1, action: { id: 'pickEntity', label: '対象を見直す' } })
+    expect(next.text).toBe('対象「vm」に一致する対象が、この期間の出来事にありません。名前を見直すか、期間を広げてください。')
+  })
+
+  it('対象が未確定で、読み直しの途中や対象の欄を書き換えている途中（候補が決まっていない）は、候補を勧めずに待つ', () => {
+    const next = investigationNextAction(context({ result: 'unresolved', entityCandidates: 'pending', labels: { entity: 'vm' } }))
+    expect(next).toMatchObject({ step: 1, action: null })
+    expect(next.text).toBe('対象「vm」は名前の部分一致で絞っていて、1 つに決まっていません。読み込みが終わると、調査条件の下に対象の候補を出します。')
   })
 
   it('今の段が進んだ最も先の段より前のときだけ「次の段へ進む」を出す', () => {

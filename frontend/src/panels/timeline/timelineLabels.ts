@@ -22,6 +22,17 @@ export const KIND_LABELS: Record<TimelineSource, string> = {
   log: 'ログ',
 }
 
+/** vSphere の管理対象の型の短い名前。知らない型はそのまま出す。 */
+export const ENTITY_TYPE_LABELS: Readonly<Record<string, string>> = {
+  HostSystem: 'ホスト',
+  VirtualMachine: 'VM',
+  ClusterComputeResource: 'クラスタ',
+  Datastore: 'データストア',
+  Network: 'ネットワーク',
+  DistributedVirtualPortgroup: 'ネットワーク',
+  OpaqueNetwork: 'ネットワーク',
+}
+
 export const CONFIG_CHANGE_LABELS: ReadonlyMap<string, string> = new Map([
   ['vm_reconfigure', 'VM の構成変更'],
   ['maintenance_enter', 'メンテナンスモードに入った'],

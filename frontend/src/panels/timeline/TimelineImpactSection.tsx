@@ -4,6 +4,7 @@ import { ApiError } from '../../api'
 import { getInventoryImpact } from '../../api/inventory'
 import type { InventoryImpactResponse } from '../../api/schemas'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
+import { ENTITY_TYPE_LABELS } from './timelineLabels'
 
 const relationLabels = {
   cluster: 'クラスタ',
@@ -22,15 +23,6 @@ const changeLabels: Record<string, string> = {
   host_network: 'ホストとネットワーク',
 }
 
-const entityTypeLabels: Record<string, string> = {
-  HostSystem: relationLabels.hosts,
-  VirtualMachine: relationLabels.vms,
-  ClusterComputeResource: relationLabels.cluster,
-  Datastore: relationLabels.datastores,
-  Network: relationLabels.networks,
-  DistributedVirtualPortgroup: relationLabels.networks,
-  OpaqueNetwork: relationLabels.networks,
-}
 
 type Change = NonNullable<InventoryImpactResponse['changes']>['items'][number]
 
@@ -56,7 +48,7 @@ function combineChanges(changes: readonly Change[]) {
     const pair = pairs.get(index)
     const relation = changeLabels[change.kind] ?? change.kind
     const otherType = pair?.opened.other.entity_type
-    const label = otherType ? (entityTypeLabels[otherType] ?? relation) : relation
+    const label = otherType ? (ENTITY_TYPE_LABELS[otherType] ?? relation) : relation
     const text = pair
       ? `${label}: ${pair.closed.other.name} → ${pair.opened.other.name}`
       : `${change.other.name}（${relation}の関係が${change.action === 'opened' ? '開始' : '終了'}）`

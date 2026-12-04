@@ -68,6 +68,45 @@ export function anchorWindow(anchorUtc: string, halfWidthMs: number): ResolvedRa
   return { from: iso(t - halfWidthMs), to: iso(t + halfWidthMs) }
 }
 
+/** 対象が未確定のときに出す、対象を 1 つに決める候補（4.4）。 */
+export type EntityCandidate = {
+  readonly entityName: string
+  readonly entityType: string | null
+  readonly vcenterId: string
+  readonly vcenterName: string | null
+  readonly entityMoid: string
+}
+
+/**
+ * 読み込んだ一覧の行から、対象を 1 つに決める候補を作る（4.4）。
+ *
+ * 対象名に入力が含まれ（大文字と小文字は区別しない。サーバの部分一致と同じ）、vCenter と moid を持つ行の対象を、
+ * vCenter と moid で重ならないように、一覧に先に出てきた順で並べる。
+ */
+export function entityCandidates(items: readonly TimelineViewItem[], entity: string): EntityCandidate[] {
+  const needle = entity.trim().toLowerCase()
+  if (!needle) return []
+  const seen = new Set<string>()
+  const out: EntityCandidate[] = []
+  for (const item of items) {
+    const name = item.entity_name?.trim()
+    const vcenterId = item.vcenter_id?.trim()
+    const entityMoid = item.ref.entity_moid?.trim()
+    if (!name || !vcenterId || !entityMoid || !name.toLowerCase().includes(needle)) continue
+    const key = JSON.stringify([vcenterId, entityMoid])
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({
+      entityName: name,
+      entityType: item.entity_type?.trim() || null,
+      vcenterId,
+      vcenterName: item.vcenter_name?.trim() || null,
+      entityMoid,
+    })
+  }
+  return out
+}
+
 /** 期間を 2 倍に広げる（90 日まで）。直近 N 時間は終わりを今に保ち、固定は前後に半分ずつ足す。 */
 export function widenRange(current: ResolvedRange, range: TimelineRange): ResolvedRange {
   const from = parseApiUtcInstantMs(current.from)

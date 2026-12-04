@@ -105,6 +105,20 @@ function toLoadError(e: unknown): TimelineLoadError {
   return { kind: 'error', message: toErrorMessage(e) }
 }
 
+/**
+ * URL の条件から入口を決める（4.1 の 2〜4）。起点と対象の両方があるときは起点付き（13 章の決定 4）。
+ * 対象を絞る入口は、vCenter と moid の両方があるときだけ（moid は vCenter が分かるときだけ使うため）。
+ */
+export function entryFromConditions(conditions: TimelineConditions): TimelineEntry {
+  if (conditions.anchor !== null) return 'anchor'
+  return conditions.vcenterId && conditions.entityMoid ? 'target' : 'direct'
+}
+
+/** 保存結果から外れたときの入口（4.3）。起点があれば起点付き、なければ直接開く。 */
+function entryAfterSaved(conditions: TimelineConditions): TimelineEntry {
+  return conditions.anchor !== null ? 'anchor' : 'direct'
+}
+
 function configDiffQueryFor(conditions: TimelineConditions, range: ResolvedRange): InventoryConfigDiffQuery | null {
   const { vcenterId, entityMoid } = conditions
   return vcenterId && entityMoid ? { ...range, vcenter_id: vcenterId, entity_moid: entityMoid } : null
@@ -131,15 +145,15 @@ export function useTimelineViewController(
   )
   /** 入口で起点が付いていたか。1023px 以下で一覧を件数の推移より前に置くかを決める（段の入口とは別に持つ）。 */
   const [entryHasAnchor, setEntryHasAnchor] = useState(() => conditions.anchor !== null)
-  /**
-   * 段の入口（{@link TimelineEntry}）が「起点付き」か。保存結果の表示中を除いてこれで決める。
-   * F1b では保存結果の入口（保存結果の表示・スナップショットの条件で再集計）を「直接開く」と同じに扱う。
-   */
-  const [entryAnchor, setEntryAnchor] = useState(() => conditions.anchor !== null)
+  /** 段の入口（4.1）。保存結果から外れたときは、回数を増やさずに入口だけ移す（4.3）。 */
+  const [entry, setEntry] = useState<TimelineEntry>(() => entryFromConditions(conditions))
+  const entryRef = useRef(entry)
+  entryRef.current = entry
   /** 入口を決め直した回数。最初に開いたとき・URL の取り込み・保存結果・スナップショットの条件で増やす。 */
   const [entryNonce, setEntryNonce] = useState(1)
-  const enterWith = useCallback((anchor: string | null) => {
-    setEntryAnchor(anchor !== null)
+  const enterWith = useCallback((next: TimelineEntry) => {
+    entryRef.current = next
+    setEntry(next)
     setEntryNonce((n) => n + 1)
   }, [])
   /** URL の条件が読めなかった理由。あるあいだは読み込まず、URL も書き換えない（条件を変えると消える）。 */
@@ -192,8 +206,12 @@ export function useTimelineViewController(
     setUrlIssue(null)
     setNotice(null)
     // 保存済みの結果の表示中に条件を変えたら、通常の表示（現在のデータ）に戻る。
-    // 入口は変えた後の起点で決め直すが、回数は増やさない（段の状態を保つ）。
-    if (savedViewActiveRef.current) setEntryAnchor(next(conditionsRef.current).anchor !== null)
+    // 入口は変えた後の起点で決め直すが、回数は増やさない（段の状態を保つ、4.3）。
+    // スナップショットの条件で再集計した入口も、条件を変えたら保存結果の入口から外れる。
+    if (entryRef.current === 'saved') {
+      entryRef.current = entryAfterSaved(next(conditionsRef.current))
+      setEntry(entryRef.current)
+    }
     setSavedView(null)
     setConditionsRaw(next)
   }, [])
@@ -337,7 +355,7 @@ export function useTimelineViewController(
     if (sameConditions && !savedViewActiveRef.current && !snapshotNoticeRef.current) {
       return false
     }
-    enterWith(incoming.conditions.anchor)
+    enterWith(entryFromConditions(incoming.conditions))
     intentRef.current += 1
     setSavedView(null)
     setNotice(null)
@@ -592,6 +610,12 @@ export function useTimelineViewController(
   const refresh = useCallback(() => {
     // 保存済みの結果の表示中は「更新」で現在のデータに入れ替えない（再集計は専用の操作）
     if (savedViewActiveRef.current) return
+    // スナップショットの条件で再集計した入口は、注記を消すのと一緒に入口も起点付きか直接開くへ移す
+    // （回数は増やさない）。注記と入口を揃え、同じ条件の URL へ戻ったときの判定を食い違わせない。
+    if (entryRef.current === 'saved') {
+      entryRef.current = entryAfterSaved(conditionsRef.current)
+      setEntry(entryRef.current)
+    }
     setNotice(null)
     setReloadNonce((n) => n + 1)
   }, [])
@@ -613,7 +637,7 @@ export function useTimelineViewController(
       setEntryHasAnchor(false)
       setNotice(SNAPSHOT_REAGGREGATED_NOTICE)
       setReloadNonce((n) => n + 1)
-      enterWith(null)
+      enterWith('saved')
     },
     [setConditions, enterWith],
   )
@@ -639,7 +663,7 @@ export function useTimelineViewController(
       setRangeInputError(null)
       setUrlIssue(null)
       setEntryHasAnchor(conditions.anchor !== null)
-      enterWith(conditions.anchor)
+      enterWith('saved')
       setConditionsRaw(conditions)
       if (conditions.range.mode !== 'fixed') return
       const range = { from: conditions.range.from, to: conditions.range.to }
@@ -668,8 +692,8 @@ export function useTimelineViewController(
       setConditions(() => conditions)
       setNotice(options.notice ?? SNAPSHOT_REAGGREGATED_NOTICE)
       setReloadNonce((n) => n + 1)
-      // 保存結果の入口は、F1b では「直接開く」と同じに扱う（起点が付いていても段 2 から始める）。
-      enterWith(null)
+      // 保存結果の入口（4.1 の優先 1）。起点が付いていても保存結果の入口にする。
+      enterWith('saved')
     },
     [setConditions, enterWith],
   )
@@ -678,15 +702,15 @@ export function useTimelineViewController(
   const reaggregate = useCallback(() => {
     intentRef.current += 1
     lastKeyRef.current = null
-    // 保存結果から外れたときは、起点で入口を決め直すが、回数は増やさない（段の状態を保つ）。
-    setEntryAnchor(conditionsRef.current.anchor !== null)
+    // 保存結果から外れたときは、起点で入口を決め直すが、回数は増やさない（段の状態を保つ、4.3）。
+    entryRef.current = entryAfterSaved(conditionsRef.current)
+    setEntry(entryRef.current)
     setSavedView(null)
     setNotice(null)
     setReloadNonce((n) => n + 1)
   }, [])
 
   const showingSaved = savedView !== null
-  const entry: TimelineEntry = !showingSaved && entryAnchor ? 'anchor' : 'direct'
 
   /** 現在の「利用者の意図」の通し番号。取得の前後で変わっていたら、取得した内容は使わない。 */
   const getIntent = useCallback(() => intentRef.current, [])
