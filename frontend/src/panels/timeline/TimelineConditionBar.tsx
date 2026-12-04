@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useId, useState, type Ref } from 'react'
 
 import { ZonedRangeDetails } from '../../datetime/ZonedRangeDetails'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
@@ -83,7 +83,7 @@ function ThresholdField({
 }
 
 /** 条件バー: 期間・起点・vCenter・対象・種別・更新。条件を変えると自動で読み込む。 */
-export function TimelineConditionBar({ c, onRefresh }: { c: Controller; onRefresh: () => void }) {
+export function TimelineConditionBar({ c, onRefresh, ref }: { c: Controller; onRefresh: () => void; ref?: Ref<HTMLElement> }) {
   const { conditions, timeZone } = c
   const { range, anchor, entityMoid } = conditions
   const visibleEntityMoid = c.entityInputEdited ? null : entityMoid
@@ -297,7 +297,7 @@ export function TimelineConditionBar({ c, onRefresh }: { c: Controller; onRefres
   )
 
   return (
-    <section className="timeline-bar" aria-label="タイムラインの条件">
+    <section ref={ref} tabIndex={-1} className="timeline-bar" aria-label="タイムラインの条件">
       <div className="timeline-bar__compact">
         <button type="button" className="btn btn--gray" aria-expanded={compactOpen} aria-controls={controlsId}
           onClick={() => setCompactOpen(!compactOpen)}>

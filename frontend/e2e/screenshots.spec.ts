@@ -322,13 +322,12 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
   const alarms = page.locator('details.timeline-current-alarms')
   const runningTasks = page.locator('details.timeline-running-tasks')
   const alarmHistory = page.locator('details.timeline-alarm-history')
-  const highlights = page.locator('details.timeline-highlights')
+  const highlights = page.getByRole('region', { name: '自動で見つけた手掛かり' })
   await expect(alarms).not.toHaveAttribute('open', '')
-  await expect(highlights).not.toHaveAttribute('open', '')
+  await expect(highlights.getByRole('region', { name: '期間全体の手掛かり' })).toBeVisible()
   await expect(runningTasks).not.toHaveAttribute('open', '')
   await expect(alarmHistory).not.toHaveAttribute('open', '')
-  // 初期画面はページ先頭の移動ボタン、調査条件、今起きていることの帯と、選んだ期間の先頭（選択期間のアラーム）を撮る。
-  // 自動で見つけた手掛かりは 1 画面に収まらないので、開いた状態を timeline-baseline で撮る
+  // 初期画面はページ先頭の移動ボタン、調査条件、今起きていることの帯と、選んだ期間の先頭（件数の推移）を撮る。
   await page.evaluate(() => window.scrollTo(0, 0))
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
   await expect(page.getByRole('group', { name: '調査箇所への移動' })).toBeInViewport()
@@ -337,7 +336,7 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
   await expect(alarms.locator('summary')).toBeInViewport()
   await expect(runningTasks.locator('summary')).toBeInViewport()
   await expect(page.getByRole('heading', { level: 2, name: '選んだ期間の出来事' })).toBeInViewport()
-  await expect(alarmHistory.locator('summary')).toBeInViewport({ ratio: 1 })
+  await expect(overview.getByRole('heading', { name: '件数の推移' })).toBeInViewport({ ratio: 1 })
   await page.screenshot({
     path: path.join(screenshotOutputDir, 'timeline-initial.png'),
     fullPage: false,
@@ -353,8 +352,7 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
   })
   await alarmHistory.locator('summary').click()
   await expect(alarmHistory).not.toHaveAttribute('open', '')
-  // 自動で見つけた手掛かりを開き、平常との比較のカード（平常から外れた指標）を撮る
-  await highlights.locator(':scope > summary').click()
+  // 自動で見つけた手掛かりの平常との比較のカード（平常から外れた指標）を撮る
   const unusualMetrics = highlights.getByRole('region', { name: '平常から外れた指標' })
   await expect(unusualMetrics.getByText('host.cpu.usage_pct').first()).toBeVisible()
   // 固定の移動バーの下に、平常から外れた指標のカードの見出しが来るように置く
@@ -367,8 +365,6 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
     path: path.join(screenshotOutputDir, 'timeline-baseline.png'),
     fullPage: false,
   })
-  await highlights.locator(':scope > summary').click()
-  await expect(highlights).not.toHaveAttribute('open', '')
   const list = page.getByRole('list', { name: '出来事の一覧' })
   await expect(list).toBeVisible()
   expect(await overview.evaluate(
