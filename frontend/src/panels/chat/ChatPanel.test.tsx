@@ -3,7 +3,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import '../../App.css'
 import type { Me } from '../../api/schemas'
@@ -1302,9 +1302,8 @@ describe(
     vi.stubGlobal('fetch', fetchMock)
 
     renderChat()
-    await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalled()
-    })
+    // 選択肢が届く前に選ぶと値は '' のままで、vCenter の項目を比べないまま通ってしまう。
+    await waitFor(() => expect(screen.getByRole('option', { name: 'vCenter 1' })).toBeInTheDocument())
 
     fireEvent.change(screen.getByLabelText('vCenter'), { target: { value: 'vc-1' } })
     fireEvent.click(screen.getByRole('checkbox', { name: /^CPU 使用率$/ }))
@@ -1337,6 +1336,7 @@ describe(
     if (!chatPayload || !previewPayload) {
       throw new Error('送信またはプレビューの本文が取得できませんでした')
     }
+    expect(chatPayload.vcenter_id).toBe('vc-1')
     expect(readPeriodContextPayloadFields(chatPayload)).toEqual(
       readPeriodContextPayloadFields(previewPayload),
     )
@@ -1695,6 +1695,10 @@ describe(
   })
 
   it('モーダルを閉じるとプレビューだけ閉じ、タイムラインは引き続きインライン表示されない', async () => {
+    // 負荷が高いと、見出しが描かれてから showModal の effect が走るまでに「閉じる」を押せてしまう。
+    // 開く前の close() は close イベントを起こさないので、開かないままでも閉じることを確かめる。
+    const noShowModal = vi.spyOn(HTMLDialogElement.prototype, 'showModal').mockImplementation(() => {})
+    onTestFinished(() => noShowModal.mockRestore())
     const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
       if (url.endsWith('/api/vcenters')) {
@@ -1736,6 +1740,7 @@ describe(
       expect(screen.getByText('プロンプトプレビュー')).toBeInTheDocument()
     })
 
+    expect(document.querySelector('dialog')?.open).toBe(false)
     fireEvent.click(screen.getByLabelText('閉じる'))
 
     await waitFor(() => {
@@ -1757,15 +1762,22 @@ describe(
           return Promise.resolve(jsonResponse([]))
         }
         if (url.endsWith('/api/config')) {
-          return Promise.resolve(
-            jsonResponse({
-              chat_web_search_available: false,
-              chat_attachment_images_available: true,
-              chat_attachment_max_files: 5,
-              chat_attachment_max_file_bytes: 10 * 1024 * 1024,
-              chat_attachment_max_text_chars: 100_000,
-              ...config,
-            }),
+          // 負荷が高いと、設定は /api/vcenters より遅れて届く。その順番をいつも再現する。
+          return new Promise<Response>((resolve) =>
+            setTimeout(
+              () =>
+                resolve(
+                  jsonResponse({
+                    chat_web_search_available: false,
+                    chat_attachment_images_available: true,
+                    chat_attachment_max_files: 4,
+                    chat_attachment_max_file_bytes: 10 * 1024 * 1024,
+                    chat_attachment_max_text_chars: 100_000,
+                    ...config,
+                  }),
+                ),
+              50,
+            ),
           )
         }
         if (url.endsWith('/api/chat') && init?.method === 'POST') {
@@ -1773,6 +1785,11 @@ describe(
         }
         return Promise.resolve(new Response('not found', { status: 404 }))
       })
+    }
+
+    /** attachmentFetchMock の設定（4 件まで。既定の 5 件と違う）が画面に反映されるまで待つ。 */
+    async function waitForAttachmentConfig() {
+      await waitFor(() => expect(screen.getByText(/画像を 4 件/)).toBeInTheDocument())
     }
 
     function selectFiles(files: File[]) {
@@ -1831,7 +1848,8 @@ describe(
       vi.stubGlobal('fetch', fetchMock)
 
       renderChat()
-      await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+      // 画像を受け付けるかは /api/config で決まる。反映前に選ぶと、対応外としてはじかれる。
+      await waitForAttachmentConfig()
 
       selectFiles([new File(['x'], 'shot.png', { type: 'image/png' })])
 

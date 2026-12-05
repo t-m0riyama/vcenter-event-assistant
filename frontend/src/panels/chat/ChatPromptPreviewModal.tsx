@@ -48,8 +48,11 @@ export function ChatPromptPreviewModal({
 
   const handleClose = () => {
     const el = dialogRef.current
-    if (el) {
+    if (el?.open) {
       el.close() // これによりネイティブの close イベントが発火する
+    } else {
+      // showModal の effect より先に押されたとき。開く前の close() は close イベントを起こさない。
+      onClose()
     }
   }
 
