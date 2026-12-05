@@ -921,7 +921,7 @@ export function TimelinePanel({
                 })
                 highlightRows({
                   ...selection,
-                  rule: { kind: 'marker', lane, fromUtc, toUtc, bucketSeconds: data.bucket_seconds, scope: highlightScope, pressed },
+                  rule: { kind: 'marker', lane, fromUtc, toUtc, scope: highlightScope, pressed },
                 })
               }}
             />}

@@ -1839,7 +1839,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(highlightNotice()).toHaveTextContent('1 行を強調しています')
   })
 
-  it('拡大してから印を押し、「絞り込み前の期間に戻す」で戻すと、範囲の前から始まるまとめた行にも当たる', async () => {
+  it('拡大してから印を押し、「絞り込み前の期間に戻す」で戻すと、範囲の前から始まり押した行を含むまとめた行に当たる', async () => {
     setup()
     renderTimeline()
     const response = markerResponse()
@@ -1849,22 +1849,25 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     fireEvent.keyDown(chart, { key: 'ArrowRight' })
     fireEvent.keyDown(chart, { key: 'ArrowRight' }) // 2 本目: 00:20〜00:40
     fireEvent.keyDown(chart, { key: 'Enter' })
+    // 拡大した期間では、00:31 の電源オフのイベントが単独の行になっている。
+    const [event, first, middle, last, info] = response.items
+    const zoomed = { ...event, id: 'event:31', timestamp_utc: '2026-03-22T00:31:00Z', end_utc: null, count: 1, ref: { ...event.ref, event_id: 31 } }
     await answer(1, {
       ...response, from_utc: '2026-03-22T00:20:00Z', to_utc: '2026-03-22T00:40:00Z', bucket_seconds: 300,
       overview: ['00:20', '00:25', '00:30', '00:35'].map((time) => bucket(`2026-03-22T${time}:00Z`, 1, 1, 1)),
+      items: [first, zoomed, middle, last],
     })
-    // 拡大した期間で 00:30〜00:35 のアラートの印を押す。
-    fireEvent.click(overviewMarker(/^アラート 6 件.*この 3 行/))
-    expect(highlights()).toHaveLength(3)
+    // 拡大した期間で 00:30〜00:35 のイベントの印を押す。
+    fireEvent.click(overviewMarker(/^イベント 1 件/))
+    expect(highlights().map((row) => row.dataset.itemId)).toEqual(['event:31'])
 
     fireEvent.click(screen.getByRole('button', { name: '絞り込み前の期間に戻す' }))
-    // 戻した期間では、00:28 から 00:34 までのアラートが 1 行にまとまる（始まりは押した印の範囲の前、先頭の ID も違う）。
-    const [event, first, , , info] = response.items
-    const merged = { ...first, id: 'alert:9', timestamp_utc: '2026-03-22T00:28:00Z', end_utc: '2026-03-22T00:34:00Z', count: 6 }
-    await answer(2, { ...response, items: [event, merged, info] })
+    // 戻した期間では、00:28 から 00:33 までの同じイベントが 1 行にまとまる（始まりは押した印の範囲の前、先頭の ID も違う）。
+    const merged = { ...event, id: 'event:28', timestamp_utc: '2026-03-22T00:28:00Z', end_utc: '2026-03-22T00:33:00Z', count: 2, ref: { ...event.ref, event_id: 28 } }
+    await answer(2, { ...response, items: [merged, first, middle, last, info] })
     expect(harness.calls[2].body.from).not.toBe('2026-03-22T00:20:00.000Z')
-    expect(highlights().map((row) => row.dataset.itemId)).toEqual(['alert:9'])
-    expect(highlightNotice()).toHaveTextContent('の 1 行を強調しています（出来事 6 件）')
+    expect(highlights().map((row) => row.dataset.itemId)).toEqual(['event:28'])
+    expect(highlightNotice()).toHaveTextContent('の 1 行を強調しています（出来事 2 件）')
   })
 
   it('マーカーの強調は押したときの vCenter・対象に限り、対象を外したり別の対象の入口へ移ったりしても別の対象の行を強調しない', async () => {
