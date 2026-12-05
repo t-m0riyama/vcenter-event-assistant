@@ -593,8 +593,8 @@
 
 /*
  * 3 行目（次にすること）は段や結果で文とボタンが替わっても高さを変えない。
- * ボタンは 1 行に並べて全部見せ、収まらないときは文を先に省略する（全文は title と読み上げで届く）。
- * 狭い幅では、長いボタンを短い表記にする（全文は aria-label と title）。
+ * 769px 以上では文とボタンを 1 行に置き、収まらない文は省略する。
+ * 768px 以下では主操作に 1 行、文の開閉と補助ボタンに 1 行を使う。
  */
 .timeline-investigation-header__next {
   --timeline-next-row: 28px;
@@ -663,7 +663,7 @@
   min-height: 32px;
 }
 
-/* 状態の行の「詳しく」は、行の高さを増やさないよう低くする（3.6 の約 190px を守る。押せる高さは 24px 以上、決定 B）。 */
+/* 状態の行の「詳しく」は 24px。768px 以下では押しやすさのため 40px にする（決定 B）。 */
 .timeline-investigation-header__status .timeline-investigation-header__notice-summary .btn {
   min-height: 24px;
   padding-block: 0;
@@ -735,6 +735,10 @@
 }
 
 @media (max-width: 768px) {
+  .timeline-investigation-header {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .timeline-bar__compact {
     flex-wrap: wrap;
   }
@@ -765,12 +769,21 @@
   }
 
   .timeline-investigation-header__menu {
-    inline-size: 100%;
+    flex: 1 1 0;
+    min-inline-size: 0;
   }
 
   .timeline-investigation-header__menu > summary {
     inline-size: 100%;
     justify-content: space-between;
+    gap: var(--spacing-1);
+  }
+
+  .timeline-investigation-header__menu-label {
+    min-inline-size: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
 
   .timeline-investigation-header__menu-options .timeline-investigation-header__steps {
@@ -798,11 +811,22 @@
     --timeline-next-row: 44px;
     position: relative;
     grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: repeat(2, var(--timeline-next-row));
+    min-height: calc(2 * var(--timeline-next-row) + 8px);
+    max-height: calc(2 * var(--timeline-next-row) + 8px);
     overflow: visible;
     padding-inline: var(--spacing-1);
   }
 
+  .timeline-investigation-header__next-primary {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    min-height: var(--timeline-next-row);
+  }
+
   .timeline-investigation-header__next-toggle {
+    grid-column: 1;
+    grid-row: 2;
     min-height: 44px;
     white-space: nowrap;
   }
@@ -819,14 +843,9 @@
     box-shadow: var(--shadow-panel);
   }
 
-  .timeline-investigation-header .timeline-investigation-header__next-buttons .btn--filled {
-    flex: 0 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
   .timeline-investigation-header__next-buttons {
+    grid-column: 2;
+    grid-row: 2;
     justify-content: flex-end;
   }
 
@@ -1650,6 +1669,10 @@
 
 .timeline-row--info {
   border-left-color: var(--color-primary);
+}
+
+.timeline-row--nearest {
+  box-shadow: 0 0 0 2px var(--color-primary);
 }
 
 [data-entry-emphasis="true"] {

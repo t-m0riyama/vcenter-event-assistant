@@ -3456,7 +3456,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       renderTimeline()
       await answer(0)
       const header = within(investigationHeader())
-      const summary = header.getByText(/2 手掛かりを見つける/, { selector: 'summary' })
+      const summary = header.getByLabelText(/^調査の手順 2 手掛かりを見つける/, { selector: 'summary' })
       const menu = summary.closest('details')!
       expect(header.queryByRole('list', { name: '調査の手順' })).not.toBeInTheDocument()
       menu.open = true
@@ -3470,6 +3470,11 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(summary).toHaveTextContent('4 記録して共有')
       const next = within(header.getByRole('group', { name: '次にすること' }))
       const explain = next.getByRole('button', { name: '次にすること' })
+      const text = document.getElementById(explain.getAttribute('aria-controls')!)!
+      expect(text).not.toBeVisible()
+      expect(explain).toHaveAttribute('aria-describedby', text.id)
+      expect(explain).toHaveAccessibleDescription(text.textContent!)
+      expect(explain).toHaveAttribute('title', text.textContent!)
       fireEvent.click(explain)
       expect(explain).toHaveAttribute('aria-expanded', 'true')
       expect(document.getElementById(explain.getAttribute('aria-controls')!)).toBeVisible()
@@ -3518,15 +3523,59 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     }
   })
 
-  it('768px 以下で件数の推移だけを横スクロールさせ、操作の押せる高さを確保する', () => {
+  it('768px 以下で件数の推移だけを横スクロールさせる', () => {
     const rules = timelineStyles().filter((rule): rule is CSSMediaRule => rule instanceof CSSMediaRule &&
       rule.conditionText === '(max-width: 768px)').flatMap((rule) => Array.from(rule.cssRules))
       .filter((rule): rule is CSSStyleRule => rule instanceof CSSStyleRule)
     const style = (selector: string) => rules.find((rule) => rule.selectorText.includes(selector))?.style
     expect(style('.timeline-overview__scroll')?.getPropertyValue('overflow-x')).toBe('auto')
     expect(style('.timeline-overview__plot')?.getPropertyValue('min-inline-size')).toBe('768px')
-    expect(style('.timeline-investigation-header__actions .btn')?.minHeight).toBe('44px')
-    expect(style('.timeline-investigation-header__menu-options .btn')?.minHeight).toBe('40px')
+  })
+
+  it('狭い画面で勧める操作の全文を、案内と補助ボタンとは別の全幅の行に置く', async () => {
+    const originalWidth = window.innerWidth
+    try {
+      setViewportWidth(390)
+      setup()
+      renderTimeline()
+      await answer(0)
+      const next = within(investigationHeader()).getByRole('group', { name: '次にすること' })
+      const action = within(next).getByRole('button', { name: '件数の推移を見る' })
+      const toggle = within(next).getByRole('button', { name: '次にすること' })
+      expect(action).toHaveTextContent(/^件数の推移を見る$/)
+      expect(action.parentElement).toBe(next)
+      expect(after(action, toggle)).toBe(true)
+      const mobile = timelineStyles().filter((rule): rule is CSSMediaRule => rule instanceof CSSMediaRule &&
+        rule.conditionText === '(max-width: 768px)').flatMap((rule) => Array.from(rule.cssRules))
+        .filter((rule): rule is CSSStyleRule => rule instanceof CSSStyleRule)
+      expect(mobile.find((rule) => action.matches(rule.selectorText) && rule.style.gridColumn === '1 / -1')?.style.gridRow).toBe('1')
+      expect(mobile.find((rule) => rule.selectorText === '.timeline-investigation-header')?.style.gridTemplateColumns).toBe('minmax(0, 1fr)')
+    } finally {
+      setViewportWidth(originalWidth)
+    }
+  })
+
+  it('見出しにフォーカスがあるまま 768px をまたいだら、現在の段の操作へフォーカスを移す', async () => {
+    const originalWidth = window.innerWidth
+    try {
+      setViewportWidth(769)
+      setup()
+      renderTimeline()
+      await answer(0)
+      investigationSteps().querySelector<HTMLElement>('[aria-current="step"]')!.focus()
+      setViewportWidth(768)
+      const summary = within(investigationHeader()).getByLabelText(/^調査の手順 2 手掛かりを見つける/, { selector: 'summary' })
+      expect(summary).toHaveFocus()
+      const menu = summary.closest('details')!
+      menu.open = true
+      fireEvent(menu, new Event('toggle'))
+      within(menu).getByRole('button', { name: '手掛かりを見る' }).focus()
+      setViewportWidth(769)
+      expect(investigationSteps().querySelector('[aria-current="step"]')).toHaveFocus()
+      expect(menu.open).toBe(false)
+    } finally {
+      setViewportWidth(originalWidth)
+    }
   })
 
   it('2 列の幅では 3 つの移動先がある段を広くし、ボタンの左右の余白を詰める', () => {
@@ -4049,8 +4098,12 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     const target = screen.getByRole('region', { name: '絞った対象の影響範囲と変更' })
     expect(target).not.toHaveAttribute('data-entry-emphasis')
     expect(row).toHaveAttribute('data-entry-emphasis', 'true')
+    const nearestOutline = timelineStyles().find((rule): rule is CSSStyleRule => rule instanceof CSSStyleRule &&
+      rule.selectorText === '.timeline-row--nearest')
+    expect(nearestOutline?.style.boxShadow).toBe('0 0 0 2px var(--color-primary)')
     fireEvent.change(screen.getByLabelText('並び順'), { target: { value: 'asc' } })
     expect(row).not.toHaveAttribute('data-entry-emphasis')
+    expect(row).toHaveClass('timeline-row--nearest')
     expect(row).toHaveTextContent('起点に最も近い')
 
     const nextAnchor = '2026-03-22T00:12:00Z'
@@ -4075,6 +4128,66 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     const chart = screen.getByRole('application', { name: '件数の推移グラフ' })
     fireEvent.keyDown(chart, { key: 'End' })
     expect(reopenedRow).not.toHaveAttribute('data-entry-emphasis')
+  })
+
+  it.each([
+    ['ArrowRight', '検知と変更', '初出と平常比較'],
+    ['ArrowLeft', '検知と変更', '初出と平常比較'],
+    ['End', '検知と変更', '初出と平常比較'],
+    ['Home', '初出と平常比較', '検知と変更'],
+  ])('手掛かりのタブを %s で切り替えると入口の枠を外す', async (key, from, to) => {
+    window.history.replaceState(null, '', FIXED_IMPACT_HASH)
+    setup()
+    renderTimeline()
+    await answer(0)
+    const target = screen.getByRole('region', { name: '絞った対象の影響範囲と変更' })
+    expect(target).toHaveAttribute('data-entry-emphasis', 'true')
+    const source = screen.getByRole('tab', { name: new RegExp(`^${from}`) })
+    source.focus()
+    expect(target).toHaveAttribute('data-entry-emphasis', 'true')
+    fireEvent.keyDown(source, { key })
+    const selected = screen.getByRole('tab', { name: new RegExp(`^${to}`) })
+    expect(selected).toHaveFocus()
+    expect(selected).toHaveAttribute('aria-selected', 'true')
+    expect(target).not.toHaveAttribute('data-entry-emphasis')
+  })
+
+  it.each([
+    ['固定期間', FIXED_IMPACT_HASH],
+    ['直近 N 時間', `/#/timeline?range=1h&vcenter_id=${VC}&entity_moid=vm-10`],
+  ])('%s の入口の枠はタブを隠して戻るときや直近 N 時間を読み直す間も残る', async (period, hash) => {
+    window.history.replaceState(null, '', hash)
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-03-22T01:00:00Z'))
+    setup()
+    const panel = (active: boolean) => (
+      <div hidden={!active}><ThemeProvider><TimeZoneProvider>
+        <TimelinePanel onError={onError} active={active} />
+      </TimeZoneProvider></ThemeProvider></div>
+    )
+    const { rerender } = render(panel(true))
+    await answer(0)
+    const target = screen.getByRole('region', { name: '絞った対象の影響範囲と変更' })
+    expect(target).toHaveAttribute('data-entry-emphasis', 'true')
+    window.history.replaceState(null, '', '/#/settings/vcenters')
+    rerender(panel(false))
+    expect(target).not.toBeVisible()
+    now.mockReturnValue(Date.parse('2026-03-22T01:05:00Z'))
+    window.history.replaceState(null, '', '/#/timeline')
+    rerender(panel(true))
+    expect(target).toHaveAttribute('data-entry-emphasis', 'true')
+    if (period === '固定期間') {
+      expect(harness.calls).toHaveLength(1)
+      return
+    }
+    await answer(1)
+    expect(harness.calls[1].body.from).toBe('2026-03-22T00:05:00.000Z')
+    expect(target).toHaveAttribute('data-entry-emphasis', 'true')
+    now.mockReturnValue(Date.parse('2026-03-22T01:10:00Z'))
+    fireEvent.click(within(investigationHeader()).getByRole('button', { name: '更新' }))
+    expect(target).toHaveAttribute('data-entry-emphasis', 'true')
+    await answer(2)
+    expect(harness.calls[2].body.from).toBe('2026-03-22T00:10:00.000Z')
+    expect(target).toHaveAttribute('data-entry-emphasis', 'true')
   })
 
   it('2 列で一覧へ移動すると、並び順を含む見出しの行全体が列の上に来る', async () => {

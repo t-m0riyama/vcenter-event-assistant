@@ -38,7 +38,7 @@ export type InvestigationNextView = {
   text: string
   /** 読み上げる文。段を移ったときと、読み込みが終わって少し落ち着いたときだけ替わる。 */
   announcement: string
-  action: { label: string; shortLabel: string; onClick: () => void } | null
+  action: { label: string; onClick: () => void } | null
   /** `shortLabel` は狭い幅で見せる短い表記。読み上げと title には `label` の全文を使う。 */
   forward: { label: string; shortLabel: string; onClick: () => void } | null
   returnToRow: { label: string; shortLabel: string; onClick: () => void } | null
@@ -245,6 +245,11 @@ export function TimelineInvestigationHeader({
   const currentStepName = STEPS[currentStep - 1].name
   const currentState = STATE_TEXT[stepStates[currentStep]] || (nextStep === currentStep ? '次はここ' : '')
   const currentStepLabel = `${currentStep} ${currentStepName}${currentState ? `（${currentState}）` : ''}`
+  const primaryAction = next.action && (
+    <button type="button" className="btn btn--filled timeline-investigation-header__next-primary"
+      title={next.action.label} onClick={next.action.onClick}
+    >{next.action.label}</button>
+  )
   const { loadedRange, loadedRequest, savedView, timeZone } = c
   const displayedAnchor = loadedRequest ? loadedRequest.anchor : c.conditions.anchor
   const format = (iso: string) => formatIsoInTimeZone(iso, timeZone)
@@ -259,6 +264,7 @@ export function TimelineInvestigationHeader({
             <button type="button" className="btn btn--gray" onClick={() => c.setAnchor(null)}>起点を解除</button>
           )}
           <button type="button" className="btn btn--gray" onClick={onRefresh}
+            data-preserve-entry-emphasis={c.conditions.range.mode === 'rolling' || undefined}
             disabled={savedView !== null}
             title={savedView ? '保存済みの結果を表示中です。現在のデータにするには「現在のデータで再集計」を押してください' : undefined}
             aria-busy={c.loading ? 'true' : 'false'}
@@ -283,7 +289,7 @@ export function TimelineInvestigationHeader({
         >
           <summary className="btn btn--gray" aria-controls={menuOpen ? menuId : undefined}
             aria-label={compact ? `調査の手順 ${currentStepLabel}` : undefined}>
-            {compact ? <>{currentStepLabel} <span aria-hidden="true">▾</span></> : '移動先'}
+            {compact ? <><span className="timeline-investigation-header__menu-label">{currentStepLabel}</span> <span aria-hidden="true">▾</span></> : '移動先'}
           </summary>
           {menuOpen && (
             <div id={menuId} className="timeline-investigation-header__menu-options">
@@ -308,21 +314,19 @@ export function TimelineInvestigationHeader({
           }
         }}
       >
+        {compact && primaryAction}
         {compact ? (
           <button type="button" className="btn btn--gray timeline-investigation-header__next-toggle"
             aria-expanded={nextTextOpen} aria-controls={nextTextId}
+            aria-describedby={nextTextId} title={next.text}
             onClick={() => setExpandedNextText(nextTextOpen ? null : next.text)}
           >次にすること</button>
         ) : <span className="timeline-investigation-header__next-label" aria-hidden="true">次にすること</span>}
         <p id={nextTextId} className="timeline-investigation-header__next-text" title={next.text} hidden={compact && !nextTextOpen}>{next.text}</p>
         <p className="visually-hidden" aria-live="polite">{next.announcement}</p>
-        {(next.action || next.forward || next.returnToRow) && (
+        {((!compact && primaryAction) || next.forward || next.returnToRow) && (
           <span className="timeline-investigation-header__next-buttons">
-            {next.action && (
-              <button type="button" className="btn btn--filled" aria-label={next.action.label} title={next.action.label} onClick={next.action.onClick}>
-                {compact ? next.action.shortLabel : next.action.label}
-              </button>
-            )}
+            {!compact && primaryAction}
             {next.forward && (
               <NextButton {...next.forward} />
             )}

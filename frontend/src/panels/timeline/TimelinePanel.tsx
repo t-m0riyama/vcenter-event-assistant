@@ -91,17 +91,6 @@ const ITEM_FILTER_LABELS: Record<TimelineItemFilter, string> = {
   config: '構成変更',
 }
 
-const COMPACT_ACTION_LABELS: Partial<Record<InvestigationActionId, string>> = {
-  saved: '保存結果',
-  overview: '件数の推移',
-  clues: '手掛かり',
-  anchor: '起点付近へ',
-  items: '出来事の一覧',
-  impact: '影響範囲',
-  records: '保存と共有',
-  conditions: '調査条件',
-}
-
 /** 時刻だけ（日付なし）。次にすることの文とボタンに使う。 */
 function formatTimeOnly(iso: string, timeZone: string, withSeconds: boolean) {
   const date = new Date(parseApiUtcInstantMs(iso))
@@ -147,14 +136,18 @@ export function TimelinePanel({
   const onLeaveSaved = useCallback(() => leaveSaved.current(), [])
   const c = useTimelineViewController(onError, { active, onLeaveSaved })
   const resultsRef = useRef<HTMLDivElement>(null)
+  const headerRef = useRef<HTMLElement>(null)
   const focusBeforeResize = useRef<HTMLElement | null>(null)
+  const headerHadFocus = useRef(false)
   const subscribeToWorkbenchWidth = useCallback((onChange: () => void) => {
     let previous = timelineViewport()
     const onResize = () => {
       const viewport = timelineViewport()
       if (viewport === previous) return
+      const focused = document.activeElement
+      headerHadFocus.current = (viewport === 'compact' || previous === 'compact') &&
+        Boolean(headerRef.current?.contains(focused))
       if (viewport === 'wide' || previous === 'wide') {
-        const focused = document.activeElement
         focusBeforeResize.current = focused instanceof HTMLElement && resultsRef.current?.contains(focused) ? focused : null
       }
       previous = viewport
@@ -170,10 +163,23 @@ export function TimelinePanel({
     // DOM の移動だけで外れたフォーカスを戻す。別の操作に移った場合はそのままにする。
     const focused = focusBeforeResize.current
     focusBeforeResize.current = null
+    const moveHeaderFocus = headerHadFocus.current
+    headerHadFocus.current = false
+    const header = headerRef.current
+    if (active && moveHeaderFocus && header &&
+      (document.activeElement === document.body || header.contains(document.activeElement))) {
+      const menu = header.querySelector<HTMLDetailsElement>('.timeline-investigation-header__menu')
+      if (menu) menu.open = false
+      const target = viewport === 'compact'
+        ? menu?.querySelector('summary')
+        : header.querySelector<HTMLElement>('.timeline-investigation-header__steps [aria-current="step"]')
+      target?.focus({ preventScroll: true })
+      return
+    }
     if (active && focused?.isConnected && document.activeElement === document.body) {
       focused.focus({ preventScroll: true })
     }
-  }, [active, narrowWorkbench])
+  }, [active, viewport])
   const [alarmRefreshRevision, setAlarmRefreshRevision] = useState(0)
   const refresh = () => {
     c.refresh()
@@ -242,7 +248,6 @@ export function TimelinePanel({
   const overviewHeading = useRef<HTMLHeadingElement>(null)
   const targetSection = useRef<HTMLHeadingElement>(null)
   const recordsHeading = useRef<HTMLHeadingElement>(null)
-  const headerRef = useRef<HTMLElement>(null)
   const currentDestinationHeading = useRef<HTMLElement | null>(null)
   /** 2 列の作業台で（1 列には列が無い）、今の段の列が固定の見出しのすぐ下に接していたかを覚える。 */
   const columnTracker = useRef<TimelineColumnTracker | null>(null)
@@ -295,9 +300,9 @@ export function TimelinePanel({
     if (!active || !panel || !showEntryEmphasis || c.entry === 'direct') return
     // 読み込みを待っている間の操作も数える。スクロール・フォーカス・幅の変更では外さない。
     const onClick = (event: MouseEvent) => {
-      if (event.target instanceof Element && event.target.closest('button, summary, a[href], [role="application"]')) {
-        dismissEntryEmphasis()
-      }
+      if (!(event.target instanceof Element)) return
+      const control = event.target.closest('button, summary, a[href], [role="application"]')
+      if (control && !control.hasAttribute('data-preserve-entry-emphasis')) dismissEntryEmphasis()
     }
     const onChartKey = (event: KeyboardEvent) => {
       if (event.target instanceof Element && event.target.closest('[role="application"]') &&
@@ -1418,6 +1423,7 @@ export function TimelinePanel({
             highlights={data.highlights}
             tab={clueTab}
             onChangeTab={(tab) => {
+              dismissEntryEmphasis()
               markDone('clues')
               setClueTab(tab)
             }}
@@ -1529,7 +1535,6 @@ export function TimelinePanel({
     announcement: nextAnnouncement,
     action: primaryAction && {
       label: primaryAction.label,
-      shortLabel: COMPACT_ACTION_LABELS[primaryAction.id] ?? primaryAction.label,
       onClick: () => runNextAction(primaryAction.id),
     },
     forward: forwardStep && {

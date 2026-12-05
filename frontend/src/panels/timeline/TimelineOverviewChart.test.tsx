@@ -105,7 +105,7 @@ describe('TimelineOverviewChart', () => {
     fireEvent.keyDown(chart, { key: 'End' })
     expect(scroll.scrollLeft).toBe(242)
     fireEvent.keyDown(chart, { key: 'Home' })
-    expect(scroll.scrollLeft).toBe(32)
+    expect(scroll.scrollLeft).toBe(0)
     fireEvent.keyDown(chart, { key: 'Enter' })
     expect(onSelectRange).toHaveBeenCalledExactlyOnceWith({ from: buckets[0].bucket_start_utc, to: buckets[1].bucket_start_utc })
   })
