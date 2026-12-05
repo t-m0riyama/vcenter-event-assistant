@@ -394,6 +394,21 @@ describe('matchHighlight', () => {
     expect(ids(matchHighlight({ ids: new Set(['event:1']), rule }, listing([head, log, tail])))).toEqual(['event:1', 'event:3'])
   })
 
+  it('押した行が消えても、その時刻に鍵の違う行が挟まれば、始まりの端で接する前のまとまりには当てない', () => {
+    // 鍵 A のまとまり event:1（00:05〜00:10）、鍵 B の event:3（00:10）、鍵 A の event:4（00:10）。全行 warning。
+    const earlier = row('event:1', { timestamp_utc: '2026-03-22T00:05:00Z', end_utc: '2026-03-22T00:10:00Z', score: 55 })
+    const keyB = row('event:3', { timestamp_utc: '2026-03-22T00:10:00Z', end_utc: null, score: 55, ref: { entity_moid: 'host-1', event_type: 'Other' } })
+    const keyA = row('event:4', { timestamp_utc: '2026-03-22T00:10:00Z', end_utc: null, score: 40 })
+    // 00:10〜00:20 の印（event:3・event:4 を持つ）を押した。
+    const pressed = [keyB, keyA].map((item) => ({
+      id: item.id, fromUtc: item.timestamp_utc, toUtc: item.timestamp_utc, key: timelineMergeKey(item)!,
+    }))
+    const description = { ids: new Set(['event:3', 'event:4']), rule: marker({ pressed }) }
+    expect(ids(matchHighlight(description, listing([earlier, keyB, keyA])))).toEqual(['event:3', 'event:4'])
+    // 最小スコアを 50 に上げると event:4 は除かれる。event:3 が残るので、event:4 は前のまとまりにはまとまっていない。
+    expect(ids(matchHighlight(description, listing([earlier, keyB])))).toEqual(['event:3'])
+  })
+
   it('広い期間で押したまとめた行の後半は、拡大して分かれても、同じまとめ方の鍵の行にだけ当たる', () => {
     // 1200 秒で 00:00〜00:20 の印を押した。押した行は 00:15 から 00:28 まで続く。
     const pressedRow = row('event:1', { timestamp_utc: '2026-03-22T00:15:00Z', end_utc: '2026-03-22T00:28:00Z' })

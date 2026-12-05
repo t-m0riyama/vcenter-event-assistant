@@ -299,6 +299,25 @@ function inScope(row: TimelineViewItem, scope: HighlightScope): boolean {
   return !name || Boolean(rowName?.includes(name))
 }
 
+/** バックエンドの entry_sort_key と同じ並びの位置（時刻、alert → event → metric → log、元の ID）。 */
+type SortKey = readonly [number, number, number]
+const KIND_ORDER: Record<string, number> = { alert: 0, event: 1, metric: 2, log: 3 }
+
+function sortKey(id: string, at: string | number): SortKey {
+  const [kind, source] = id.split(':')
+  const sourceId = Number(source)
+  return [
+    typeof at === 'number' ? at : parseApiUtcInstantMs(at),
+    KIND_ORDER[kind] ?? 4,
+    // 元の ID が数でないときは後ろに置く（挟まる行があるとみなし、当てない側に倒れる）。
+    Number.isFinite(sourceId) ? sourceId : Number.POSITIVE_INFINITY,
+  ]
+}
+
+function compareSortKeys(a: SortKey, b: SortKey): number {
+  return a[0] - b[0] || a[1] - b[1] || a[2] - b[2]
+}
+
 /**
  * 記述に当たる行（ID が同じ行と、当て方で当たる行）。並びは `items` のまま。
  * 障害パターンの定義のイベント種別は、押したときではなく今の定義（`patternEventTypes`）を引く。
@@ -318,22 +337,21 @@ export function matchHighlight(
     const listedIds = new Set(listing.items.map(({ id }) => id))
     const pressed = rule.pressed
       .map(({ id, fromUtc, toUtc, key }) => ({
-        from: parseApiUtcInstantMs(fromUtc), to: parseApiUtcInstantMs(toUtc), key, listed: listedIds.has(id),
+        id, from: parseApiUtcInstantMs(fromUtc), to: parseApiUtcInstantMs(toUtc), key, listed: listedIds.has(id),
       }))
-    const order = new Map(listing.items.map(({ id }, index) => [id, index]))
     /**
-     * 押した行の終わりと同じ時刻に始まる行の前に、同じ時刻の鍵の違う行が並んでいるか。
-     * 一覧は同時刻を種類と元の ID の順で並べ、隣り合う同じ鍵だけをまとめる。押した行の最後の項目と
-     * この行の間に鍵の違う行が挟まるなら、この行は押した行の一部ではなく、別のまとまりである。
+     * 時刻 `at` に、並び順で `before` より前に並ぶ、鍵の違う行があるか。
+     * 一覧は同時刻を種類と元の ID の順で並べ（バックエンドの entry_sort_key）、隣り合う同じ鍵だけをまとめる。
+     * 端点で接する 2 つの行の間に鍵の違う行が挟まるなら、2 つは別のまとまりである。
+     * `before` は、後ろ側の行の並びの位置（一覧から消えた押した行は、ID と時刻から推す）。
      * 次のときは見分けを誤ることがある（どちらも同じ秒に端点が重なるときだけ起きる）。
      * - 表示件数の上限（バックエンドの select_within_limit）で、間の行が一覧から落ちたとき。
      * - 構成変更の追加分（上限とは別に足す行）や、同時刻のアラートがあるとき（一覧の並びと、まとめたときの並びが一致しない）。
      */
-    const separatedAtEnd = (row: TimelineViewItem, at: number, key: string) => {
-      const index = order.get(row.id) ?? -1
-      return listing.items.some((other, otherIndex) => otherIndex < index
-        && parseApiUtcInstantMs(other.timestamp_utc) === at && timelineMergeKey(other) !== key)
-    }
+    const separatedAt = (at: number, before: SortKey, key: string) => listing.items.some((other) => {
+      const otherKey = sortKey(other.id, other.timestamp_utc)
+      return otherKey[0] === at && compareSortKeys(otherKey, before) < 0 && timelineMergeKey(other) !== key
+    })
     /**
      * 押した行の一部（拡大で分かれた後半）か、押した行を含むまとまり（種別を外す・戻すでまとまった行）か。
      * 区間が端点だけで接する行は、別のまとまりのことがあるので見分ける。見分けられないときは当てない
@@ -344,14 +362,18 @@ export function matchHighlight(
       const start = parseApiUtcInstantMs(row.timestamp_utc)
       const end = row.end_utc ? parseApiUtcInstantMs(row.end_utc) : start
       if (end < part.from || start > part.to) return false
-      // 押した行より前から始まる行は、押した行の途中まで続けば押した行を含むまとまり。
-      // 押した行の始まりちょうどで終わる行は、押した行の ID が一覧から消えた（まとまった）ときだけ当てる。
-      if (start < part.from) return end > part.from || !part.listed
+      if (start < part.from) {
+        // 押した行より前から始まり、押した行の途中まで続く行は、押した行を含むまとまり。
+        if (end > part.from) return true
+        // 押した行の始まりちょうどで終わる行は、押した行の ID が一覧から消え（前のまとまりにまとまり）、
+        // その時刻に押した行の位置より前で鍵の違う行が挟まらないときだけ当てる。
+        return !part.listed && !separatedAt(part.from, sortKey(part.id, part.from), key)
+      }
       // 押した行の始まりから終わりの前までに始まる行は、分かれた後半。押した行の始まりは押したときの印の範囲の中にあるので、
       // 印の範囲に入る行は上の判定ですでに当たっている。
       if (start < part.to) return true
       // 押した行の終わりちょうどに始まる行は、間に鍵の違う行が挟まらなければ、分かれた最後の項目。
-      return !separatedAtEnd(row, part.to, key)
+      return !separatedAt(part.to, sortKey(row.id, row.timestamp_utc), key)
     }
     matched = new Set(listing.items.filter((row) => {
       if (itemMarkerLane(row) !== rule.lane || !inScope(row, rule.scope)) return false
