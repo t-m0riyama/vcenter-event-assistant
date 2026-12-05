@@ -672,7 +672,7 @@ describe('useTimelineViewController', () => {
     })
   })
 
-  it('期間の入力が片方だけのときは適用せず理由を出し、絞り込みを戻すと消える', async () => {
+  it('期間の入力が片方だけのときは適用せず理由を出す。絞り込みを戻しても入力と理由は残し、取り消しで消える', async () => {
     const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
     await answer(0)
     act(() => result.current.setRangeParts({ fromDate: '', fromTime: '', toDate: '', toTime: '' }))
@@ -684,8 +684,13 @@ describe('useTimelineViewController', () => {
     act(() => result.current.setRangeParts({ fromDate: '', fromTime: '', toDate: '', toTime: '' }))
     act(() => result.current.applyRangeParts())
     expect(result.current.rangeInputError).not.toBeNull()
+    // 入力したまま戻しても、誤った入力は黙って捨てずに残す（確定は直すまで止まる）。
     act(() => result.current.undoZoom())
+    expect(result.current.rangeInputError).toContain('両方')
+    expect(result.current.rangeParts).toEqual({ fromDate: '', fromTime: '', toDate: '', toTime: '' })
+    act(() => result.current.discardDraft())
     expect(result.current.rangeInputError).toBeNull()
+    expect(result.current.rangeParts.fromDate).not.toBe('')
   })
 
   describe('入口（entry と entryNonce）', () => {
@@ -1281,6 +1286,61 @@ describe('useTimelineViewController', () => {
       expect(changed).toBe(true)
       await answer(1)
       expect(harness.calls[1].body).toMatchObject({ from: '2026-03-22T00:00:00.000Z', to: '2026-03-22T02:00:59.000Z' })
+      expect(result.current.hasDraft).toBe(false)
+    })
+
+    const openFixedUtc = async () => {
+      window.history.replaceState(null, '', '/#/timeline?from=2026-03-22T00:00:00.000Z&to=2026-03-22T01:00:00.000Z')
+      localStorage.setItem('vea.displayTimeZone', 'UTC')
+      const hook = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      return hook
+    }
+    const zoomed = { from: '2026-03-22T00:10:00.000Z', to: '2026-03-22T00:20:00.000Z' }
+
+    it('入力したまま拡大しても、入力した期間は下書きの期間に移り、確定でその期間を読み込む', async () => {
+      const { result } = await openFixedUtc()
+      act(() => result.current.setRangeParts({ ...result.current.rangeParts, toTime: '02:00' }))
+      act(() => { result.current.zoomTo(zoomed) })
+      await answer(1)
+      expect(result.current.hasDraft).toBe(true)
+      expect(result.current.draft.range).toEqual({ kind: 'fixed', from: '2026-03-22T00:00:00.000Z', to: '2026-03-22T02:00:59.000Z' })
+      act(() => { result.current.commitDraft() })
+      await answer(2)
+      expect(harness.calls[2].body).toMatchObject({ from: '2026-03-22T00:00:00.000Z', to: '2026-03-22T02:00:59.000Z' })
+    })
+
+    it('入力したまま拡大して戻しても、古い入力は入力欄に戻らない（下書きの期間として残る）', async () => {
+      const { result } = await openFixedUtc()
+      act(() => result.current.setRangeParts({ ...result.current.rangeParts, toTime: '02:00' }))
+      act(() => { result.current.zoomTo(zoomed) })
+      await answer(1)
+      act(() => result.current.undoZoom())
+      await answer(2)
+      expect(result.current.pendingRangeParts).toBeNull()
+      expect(result.current.draft.range).toEqual({ kind: 'fixed', from: '2026-03-22T00:00:00.000Z', to: '2026-03-22T02:00:59.000Z' })
+      expect(result.current.rangeParts.toTime).toBe('02:00')
+    })
+
+    it('誤った入力のまま拡大すると、入力を残して理由を出し、確定は止める', async () => {
+      const { result } = await openFixedUtc()
+      act(() => result.current.setRangeParts({ ...result.current.rangeParts, fromTime: '00:30', toTime: '00:10' }))
+      act(() => { result.current.zoomTo(zoomed) })
+      await answer(1)
+      expect(result.current.rangeParts).toMatchObject({ fromTime: '00:30', toTime: '00:10' })
+      expect(result.current.rangeInputError).toContain('前')
+      expect(result.current.hasDraft).toBe(true)
+      let changed = true
+      act(() => { changed = result.current.commitDraft() })
+      expect(changed).toBe(false)
+    })
+
+    it('「期間を広げる」では、入力中の期間も捨てる（下書きの期間の差分を捨てる操作、6.4）', async () => {
+      const { result } = await openFixedUtc()
+      act(() => result.current.setRangeParts({ ...result.current.rangeParts, toTime: '02:00' }))
+      act(() => result.current.widen())
+      await answer(1)
+      expect(result.current.pendingRangeParts).toBeNull()
       expect(result.current.hasDraft).toBe(false)
     })
 

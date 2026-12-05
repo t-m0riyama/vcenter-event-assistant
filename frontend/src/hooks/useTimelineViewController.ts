@@ -348,12 +348,43 @@ export function useTimelineViewController(
    * 下書きを通さずに確定した条件を変える（拡大・戻す・起点・期間を広げる・対象で絞る）。変えたあとの確定した条件で
    * 下書きを除き直す（同じ値になった項目と、起点を外して計算できなくなった「起点の前後」を除く）。
    */
-  const changeConditionsNow = useCallback((update: (c: TimelineConditions) => TimelineConditions) => {
+  const changeConditionsNow = useCallback((
+    update: (c: TimelineConditions) => TimelineConditions,
+    { typedRange = 'keep' }: { typedRange?: 'keep' | 'discard' } = {},
+  ) => {
     const after = update(conditionsRef.current)
+    // 期間の入力欄で入力したが「この期間にする」を押していない値は、入力欄の鍵（今の条件の欄の期間）に結び付いている。
+    // 先に扱わないと、確定した条件が動いた時点で鍵が合わなくなって黙って消え、戻したときに古い入力が戻ってくる。
+    const typed = typedRange === 'keep' ? rangeEditRef.current : null
+    let keepTyped: ZonedRangeParts | null = null
+    let typedError: string | null = null
+    if (typed?.pendingRangeParts) {
+      const resolved = resolveEditedRange(
+        typed.pendingRangeParts,
+        { parts: typed.derivedParts, from: typed.endpoints.from, to: typed.endpoints.to },
+        typed.timeZone,
+        '期間の開始と終了の両方を入力してください。',
+      )
+      if (resolved.ok) {
+        // 正しい値は、「この期間にする」を押したのと同じく、固定の期間として下書きへ移す。
+        draftRef.current = { ...draftRef.current, range: { kind: 'fixed', from: resolved.from, to: resolved.to } }
+        setDraftRangeAtMs(Date.now())
+      } else {
+        // 誤った値は捨てずに入力欄に残し、理由を出す（確定は、直すまで止まる）。
+        keepTyped = typed.pendingRangeParts
+        typedError = resolved.message
+      }
+    }
     const kept = normalizeConditionDraft(after, draftRef.current)
-    if (JSON.stringify(kept) !== JSON.stringify(draftRef.current)) {
+    if (JSON.stringify(kept) !== JSON.stringify(draftRef.current) || typed?.pendingRangeParts) {
       draftRef.current = kept
       setDraft(kept)
+    }
+    if (typed?.pendingRangeParts || typedRange === 'discard') {
+      // 残す入力は、変えたあとの条件の欄の期間に付け替える。
+      const key = JSON.stringify(applyConditionDraft(after, kept).range)
+      setRangeDraft(keepTyped ? { key, parts: keepTyped } : null)
+      if (typedError) setRangeInputError(typedError)
     }
     setRangeNote(null)
     // 捨てた知らせは、読み込みでは消さず、次の操作（確定・すぐ読み直す操作・更新・再集計・閉じる）で消す。
@@ -669,10 +700,10 @@ export function useTimelineViewController(
     })()
     setRangeInputError(null)
     setRangeHistory([])
-    setRangeDraft(null)
     if (draftRef.current.range) dropDraftFields(['range'])
     setChangeNotice(null)
-    changeConditionsNow((c) => ({ ...c, range: nextRange }))
+    // 下書きの期間の差分を捨てる操作なので、入力中の期間も捨てる（6.4）。
+    changeConditionsNow((c) => ({ ...c, range: nextRange }), { typedRange: 'discard' })
   }, [changeConditionsNow, dropDraftFields, setChangeNotice])
 
   const draftConditions = useMemo(
