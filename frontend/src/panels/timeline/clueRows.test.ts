@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest'
 import { timelineConfigChangeSchema, timelineDetectedPatternSchema, type TimelineViewItem } from '../../api/schemas'
 import { timelineNewLogPatternSchema } from '../../api/schemas/logPatterns'
 import { NEW_LOG_PATTERN_EXAMPLE } from '../../test/timelineViewFixtures'
-import { clueRows, type TimelineClue } from './clueRows'
+import { clueRows, matchHighlight, type HighlightRule, type TimelineClue } from './clueRows'
+import { buildItemMarkers } from './timelineModel'
 
 const START = '2026-03-22T00:30:00Z'
 const END = '2026-03-22T01:30:00Z'
@@ -218,5 +219,85 @@ describe('clueRows', () => {
     expect(match({ kind: 'newLog', data }, [row('log:1', { kind: 'log' })], { truncated: true })).toEqual({
       primary: [], related: [], missingAtLimit: false,
     })
+  })
+})
+
+describe('matchHighlight', () => {
+  const listing = (items: TimelineViewItem[]) => ({
+    items, from_utc: '2026-03-22T00:00:00Z', to_utc: '2026-03-22T03:00:00Z',
+    truncated: false, config_change_items_truncated: false,
+  })
+  const ids = (rows: readonly TimelineViewItem[]) => rows.map(({ id }) => id)
+
+  it('マーカーの当て方は、同じ一覧では印が持つ行とちょうど同じ行に当たる', () => {
+    const buckets = ['00:00', '00:10', '00:20'].map((time) => ({
+      bucket_start_utc: `2026-03-22T${time}:00Z`, event_total: 0, event_notable: 0, alert: 0, metric_breach: 0, log_error: 0,
+    }))
+    const items = [
+      row('event:1', { timestamp_utc: '2026-03-22T00:00:00Z' }),
+      row('event:2', { timestamp_utc: '2026-03-22T00:09:59Z', level: 'error' }),
+      // 情報の行は印にしないが、構成変更なら印にする
+      row('event:3', { timestamp_utc: '2026-03-22T00:05:00Z', level: 'info' }),
+      row('event:4', { timestamp_utc: '2026-03-22T00:06:00Z', level: 'info', config_change_kind: 'vm_reconfigure' }),
+      row('event:5', { timestamp_utc: '2026-03-22T00:10:00Z' }),
+      row('alert:1', { kind: 'alert', timestamp_utc: '2026-03-22T00:12:00Z', level: 'critical' }),
+      row('metric:1', { kind: 'metric', timestamp_utc: '2026-03-22T00:12:00Z', level: 'critical' }),
+      row('log:1', { kind: 'log', timestamp_utc: '2026-03-22T00:24:00Z', level: 'error' }),
+      // 期間の終わり以降は印にしない
+      row('event:6', { timestamp_utc: '2026-03-22T00:25:00Z' }),
+    ]
+    const toUtc = '2026-03-22T00:25:00Z'
+    const lanes = buildItemMarkers(items, buckets, 600, toUtc)
+    expect(lanes.flatMap(({ markers }) => markers)).toHaveLength(5)
+    for (const { kind, markers } of lanes) {
+      for (const marker of markers) {
+        const from = Date.parse(buckets[marker.bucketIndex].bucket_start_utc)
+        const rule: HighlightRule = {
+          kind: 'marker', lane: kind,
+          fromUtc: new Date(from).toISOString(),
+          toUtc: new Date(Math.min(from + marker.bucketCount * 600_000, Date.parse(toUtc))).toISOString(),
+        }
+        expect(ids(matchHighlight({ ids: new Set(), rule }, listing(items))).sort()).toEqual([...marker.itemIds].sort())
+      }
+    }
+  })
+
+  it('マーカーの強調は、まとめた行の ID が期間で変わってもレーンと時刻の範囲で当たり、ID の行も残す', () => {
+    const rule: HighlightRule = {
+      kind: 'marker', lane: 'event', fromUtc: '2026-03-22T00:10:00Z', toUtc: '2026-03-22T00:20:00Z',
+    }
+    // 拡大前は event:11 から始まるまとめた行だった。拡大すると分かれ、戻すと別の ID の行になる。
+    const description = { ids: new Set(['event:11']), rule }
+    const split = [
+      row('event:11', { timestamp_utc: '2026-03-22T00:11:00Z', end_utc: null }),
+      row('event:12', { timestamp_utc: '2026-03-22T00:15:00Z', end_utc: null }),
+      row('event:13', { timestamp_utc: '2026-03-22T00:20:00Z', end_utc: null }),
+      row('alert:1', { kind: 'alert', timestamp_utc: '2026-03-22T00:12:00Z' }),
+    ]
+    expect(ids(matchHighlight(description, listing(split)))).toEqual(['event:11', 'event:12'])
+    const regrouped = [row('event:10', { timestamp_utc: '2026-03-22T00:14:00Z', end_utc: '2026-03-22T00:18:00Z' })]
+    expect(ids(matchHighlight(description, listing(regrouped)))).toEqual(['event:10'])
+    // 当て方から外れた行でも、ID が同じなら当てる（並びは渡した一覧のまま）。
+    const moved = [row('event:9', { level: 'info' }), row('event:11', { timestamp_utc: '2026-03-22T00:30:00Z', level: 'info' })]
+    expect(ids(matchHighlight(description, listing(moved), [...moved].reverse()))).toEqual(['event:11'])
+    expect(matchHighlight(description, listing([row('event:99', { timestamp_utc: '2026-03-22T00:40:00Z' })]))).toEqual([])
+  })
+
+  it('手掛かりの強調は 5.1 の当て方で照らし合わせ、従の行は加えたときだけ当てる', () => {
+    const pattern = timelineDetectedPatternSchema.parse({
+      ...TARGET, pattern_id: 'p', title: 'パターン', description: '', level: 'error', entity_type: 'HostSystem',
+      first_utc: START, last_utc: END, event_count: 1, event_ids: [1], subject: null, device_id: null,
+    })
+    const primary = row('event:1', { timestamp_utc: START, end_utc: null })
+    const related = row('event:2', { timestamp_utc: '2026-03-22T00:40:00Z', end_utc: null, ref: { entity_moid: 'host-1', event_type: 'Other' } })
+    const items = [primary, related, row('event:3', { ...otherCenter, timestamp_utc: START })]
+    const rule = (includeRelated: boolean): HighlightRule => ({ kind: 'clue', clue: { kind: 'pattern', data: pattern }, includeRelated })
+    expect(ids(matchHighlight({ ids: new Set(), rule: rule(false) }, listing(items)))).toEqual(['event:1'])
+    expect(ids(matchHighlight({ ids: new Set(), rule: rule(true) }, listing(items)))).toEqual(['event:1', 'event:2'])
+    // アラームの範囲は押したときのものを持ち、範囲の外の行には当てない。
+    const alarm = { vcenter_id: VC, entity_moid: 'host-1', entity_name: 'esx01', from_utc: '2026-03-22T00:35:00Z', to_utc: END }
+    const newEvent: HighlightRule = { kind: 'clue', clue: { kind: 'newEvent', data: { event_type: 'Other', first_seen_utc: '2026-03-22T00:40:00Z', count: 1 } }, includeRelated: false, alarm }
+    expect(ids(matchHighlight({ ids: new Set(), rule: newEvent }, listing([...items, { ...related, id: 'event:4', timestamp_utc: '2026-03-22T00:31:00Z' }]))))
+      .toEqual(['event:2'])
   })
 })

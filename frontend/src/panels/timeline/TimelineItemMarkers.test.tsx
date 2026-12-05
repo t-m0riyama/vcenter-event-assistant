@@ -82,6 +82,10 @@ describe('TimelineItemMarkers', () => {
       kindLabel: 'イベント',
       rangeLabel: expect.stringMatching(/0?6:20:00.* ～ .*0?6:25:00/),
       count: 2,
+      // 一覧の強調の当て方: レーンとバケットの範囲。終わりは期間の終わりで切る。
+      lane: 'event',
+      fromUtc: '2026-03-22T00:50:00.000Z',
+      toUtc: '2026-03-22T00:55:00.000Z',
     })
   })
 
@@ -193,6 +197,10 @@ describe('TimelineItemMarkers', () => {
       kindLabel: 'イベント',
       rangeLabel: expect.stringMatching(/0?6:00:00.* ～ .*0?6:00:12/),
       count: 5,
+      // 幅の都合で束ねたバケットは、先頭から末尾のバケットの終わりまでを範囲にする。
+      lane: 'event',
+      fromUtc: '2026-03-22T00:30:00.000Z',
+      toUtc: '2026-03-22T00:30:12.000Z',
     })
     expect(merged).toHaveAccessibleName(/この 3 行を強調します$/)
     expect(alert).toHaveAccessibleName(/この 1 行を強調します$/)

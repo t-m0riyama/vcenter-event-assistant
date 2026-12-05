@@ -182,7 +182,15 @@ export function unknownTimelineItemSources(
   )
 }
 
-type ItemMarkerKind = (typeof ITEM_MARKER_KINDS)[number]
+export type ItemMarkerKind = (typeof ITEM_MARKER_KINDS)[number]
+
+/** 件数の推移のマーカーで、行を載せるレーン。マーカーにしない行（メトリクス・情報）は null。 */
+export function itemMarkerLane(item: TimelineViewItem): ItemMarkerKind | null {
+  if (item.kind === 'metric') return null
+  // 情報の行は数が多く印が埋もれるので、構成変更のときだけ印にする
+  if (!isNotableTimelineItem(item)) return null
+  return item.config_change_kind ? 'configChange' : item.kind
+}
 type ItemMarkerBucketSpan = { bucketIndex: number; bucketCount: number }
 type ItemMarker = ItemMarkerBucketSpan & {
   count: number
@@ -223,9 +231,8 @@ export function buildItemMarkers(
   const spans = itemMarkerBucketSpans(buckets.length, trackWidth)
   const groups = new Map<ItemMarkerKind, Map<number, { marker: ItemMarker; latestTime: number }>>()
   for (const item of items) {
-    if (item.kind === 'metric') continue
-    // 情報の行は数が多く印が埋もれるので、構成変更のときだけ印にする
-    if (!isNotableTimelineItem(item)) continue
+    const kind = itemMarkerLane(item)
+    if (!kind) continue
     const time = parseApiUtcInstantMs(item.timestamp_utc)
     if (!(time < end)) continue
     const index = starts.findIndex((start) => time >= start && time < start + width)
@@ -233,7 +240,6 @@ export function buildItemMarkers(
     const span = spans[index]
     const { bucketIndex } = span
 
-    const kind = item.config_change_kind ? 'configChange' : item.kind
     let lane = groups.get(kind)
     if (!lane) {
       lane = new Map()

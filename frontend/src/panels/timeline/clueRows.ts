@@ -12,6 +12,7 @@ import type {
 import type { IncidentTimelineAlarmClues } from '../../api/schemas/incidentTimelineAlarmClues'
 import type { TimelineNewLogPattern } from '../../api/schemas/logPatterns'
 import { parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
+import { itemMarkerLane, type ItemMarkerKind } from './timelineModel'
 
 export type TimelineClue =
   | { kind: 'signal'; data: TimelineViewItem }
@@ -35,7 +36,7 @@ type Target = {
   entity_name?: string | null
 }
 
-type AlarmScope = Pick<IncidentTimelineAlarmClues, 'vcenter_id' | 'entity_moid' | 'entity_name' | 'from_utc' | 'to_utc'>
+export type AlarmScope = Pick<IncidentTimelineAlarmClues, 'vcenter_id' | 'entity_moid' | 'entity_name' | 'from_utc' | 'to_utc'>
 
 function sameCenter(row: TimelineViewItem, target: Target): boolean {
   return (row.vcenter_id ?? null) === (target.vcenter_id ?? null)
@@ -221,4 +222,42 @@ export function clueRows(
 
   // ID が欠けているだけでは、まとめた行に含まれていることがある。
   return { primary, related, missingAtLimit: primary.length === 0 && limited }
+}
+
+/**
+ * 一覧の強調の当て方（6.5）。行 ID は期間で変わることがある（まとめた行・メトリクスの行）ので、
+ * 押したときの選択を ID のほかに時刻・種別・対象でも表しておき、表示中の一覧と照らし合わせ直す。
+ */
+export type HighlightRule =
+  /** 件数の推移のマーカー: レーンの種別と、印が表すバケットの時刻の範囲（終わりは含まない）。 */
+  | { kind: 'marker'; lane: ItemMarkerKind; fromUtc: string; toUtc: string }
+  /** 手掛かりのカード: 5.1 の当て方（`clueRows`）をそのまま使う。アラームの範囲は押したときのものを持つ。 */
+  | { kind: 'clue'; clue: TimelineClue; includeRelated: boolean; alarm?: AlarmScope; patternEventTypes?: ReadonlySet<string> }
+
+/** 元の選択の記述。縮めずに持ち続け、描画のたびに `matchHighlight` で表示中の一覧と照らし合わせる。 */
+export type HighlightDescription = {
+  ids: ReadonlySet<string>
+  rule: HighlightRule
+}
+
+/** 記述に当たる行（ID が同じ行と、当て方で当たる行）。並びは `items` のまま。 */
+export function matchHighlight(
+  { ids, rule }: HighlightDescription,
+  listing: Listing,
+  items: readonly TimelineViewItem[] = listing.items,
+): TimelineViewItem[] {
+  let matched: ReadonlySet<string>
+  if (rule.kind === 'marker') {
+    const from = parseApiUtcInstantMs(rule.fromUtc)
+    const to = parseApiUtcInstantMs(rule.toUtc)
+    matched = new Set(listing.items.filter((row) => {
+      if (itemMarkerLane(row) !== rule.lane) return false
+      const at = parseApiUtcInstantMs(row.timestamp_utc)
+      return at >= from && at < to
+    }).map(({ id }) => id))
+  } else {
+    const { primary, related } = clueRows(rule.clue, listing, { alarm: rule.alarm, patternEventTypes: rule.patternEventTypes })
+    matched = new Set((rule.includeRelated ? [...primary, ...related] : primary).map(({ id }) => id))
+  }
+  return items.filter(({ id }) => ids.has(id) || matched.has(id))
 }
