@@ -17,6 +17,18 @@ vi.mock('../../api/incidents', async (importOriginal) => ({
 
 const source = { kind: 'snapshots', ids: [SNAPSHOT_ID] } as const
 
+async function submitLink(dialog: ReturnType<typeof within>, create: boolean) {
+  if (create) {
+    fireEvent.change(dialog.getByRole('combobox', { name: '追加先' }), { target: { value: 'new' } })
+    fireEvent.change(dialog.getByRole('textbox', { name: '件名' }), { target: { value: '件名' } })
+    fireEvent.click(dialog.getByRole('button', { name: '作成' }))
+  } else {
+    await dialog.findByRole('option', { name: INCIDENT_TITLE })
+    fireEvent.change(dialog.getByRole('combobox', { name: '未解決のインシデント' }), { target: { value: INCIDENT_ID } })
+    fireEvent.click(dialog.getByRole('button', { name: '追加' }))
+  }
+}
+
 describe('IncidentLinkDialogProvider の onLinked', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -92,31 +104,26 @@ describe('IncidentLinkDialogProvider の onLinked', () => {
     ['追加', false],
     ['作成', true],
   ] as const)('%sで 1 件も紐付かなかった（見つからない・上限超え）ときは知らせない', async (_name, create) => {
-    const unlinked = [{ id: SNAPSHOT_ID, result: 'not_found' }, { id: 'other', result: 'limit_exceeded' }]
+    const unlinked = ['not_found', 'no_result', 'limit_exceeded'].map((result) => ({ id: SNAPSHOT_ID, result }))
     api.addIncidentLinks.mockResolvedValue({ added: 0, results: unlinked })
     api.createIncident.mockResolvedValue({ incident: INCIDENT_DETAIL, link_results: { events: [], alerts: [], snapshots: unlinked } })
     const { onLinked, dialog } = renderButton()
-    if (create) {
-      fireEvent.change(dialog.getByRole('combobox', { name: '追加先' }), { target: { value: 'new' } })
-      fireEvent.change(dialog.getByRole('textbox', { name: '件名' }), { target: { value: '件名' } })
-      fireEvent.click(dialog.getByRole('button', { name: '作成' }))
-    } else {
-      await dialog.findByRole('option', { name: INCIDENT_TITLE })
-      fireEvent.change(dialog.getByRole('combobox', { name: '未解決のインシデント' }), { target: { value: INCIDENT_ID } })
-      fireEvent.click(dialog.getByRole('button', { name: '追加' }))
-    }
+    await submitLink(dialog, create)
     await dialog.findByRole('status')
     expect(onLinked).not.toHaveBeenCalled()
   })
 
-  it('すでに紐付いていたときは知らせる', async () => {
-    api.addIncidentLinks.mockResolvedValue({ added: 0, results: [{ id: SNAPSHOT_ID, result: 'already_linked' }] })
+  it.each([
+    ['追加', false],
+    ['作成', true],
+  ] as const)('%sで失敗が混じっていても、すでに紐付いているものが 1 件あれば知らせる', async (_name, create) => {
+    const results = [{ id: 'other', result: 'no_result' }, { id: SNAPSHOT_ID, result: 'already_linked' }]
+    api.addIncidentLinks.mockResolvedValue({ added: 0, results })
+    api.createIncident.mockResolvedValue({ incident: INCIDENT_DETAIL, link_results: { events: [], alerts: [], snapshots: results } })
     const { onLinked, dialog } = renderButton()
-    await dialog.findByRole('option', { name: INCIDENT_TITLE })
-    fireEvent.change(dialog.getByRole('combobox', { name: '未解決のインシデント' }), { target: { value: INCIDENT_ID } })
-    fireEvent.click(dialog.getByRole('button', { name: '追加' }))
+    await submitLink(dialog, create)
     await dialog.findByRole('status')
-    expect(onLinked).toHaveBeenCalledOnce()
+    expect(onLinked).toHaveBeenCalledExactlyOnceWith({ incidentId: INCIDENT_ID, source, created: create })
   })
 
   it('送信に失敗したときは知らせない', async () => {

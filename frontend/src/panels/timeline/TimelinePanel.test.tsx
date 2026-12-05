@@ -14,6 +14,7 @@ import { TimeZoneProvider } from '../../datetime/TimeZoneProvider'
 import { DISPLAY_TIME_ZONE_STORAGE_KEY } from '../../datetime/timeZoneStorage'
 import { TIMELINE_ENTITY_DEBOUNCE_MS } from '../../hooks/useTimelineViewController'
 import { timelineEntryHash } from '../../routing/timelineHash'
+import { incidentHash } from '../../routing/incidentHash'
 import { ThemeProvider } from '../../theme/ThemeProvider'
 import {
   emptyViewResponse,
@@ -174,17 +175,34 @@ function populated(
 }
 
 const onError = vi.fn()
+const VIEWER_REASON = 'viewer の権限では使えません（operator 以上）'
+
+function expectViewerButton(button: HTMLElement) {
+  expect(button).toBeVisible()
+  expect(button).toBeDisabled()
+  expect(button.parentElement).toHaveTextContent(VIEWER_REASON)
+  expect(button).toHaveAccessibleDescription(expect.stringContaining(VIEWER_REASON))
+  fireEvent.click(button)
+}
 
 function renderTimeline(
-  extra: { onOpenSnapshotInMetrics?: (item: never) => void; onOpenInMetrics?: (focus: never) => void; onOpenInChat?: (focus: never) => void; active?: boolean } = {},
+  { viewer = false, ...extra }: { onOpenSnapshotInMetrics?: (item: never) => void; onOpenInMetrics?: (focus: never) => void; onOpenInChat?: (focus: never) => void; active?: boolean; viewer?: boolean } = {},
 ) {
-  return render(
+  const panel = (
     <ThemeProvider>
       <TimeZoneProvider>
         <TimelinePanel onError={onError} {...extra} />
       </TimeZoneProvider>
-    </ThemeProvider>,
+    </ThemeProvider>
   )
+  return render(viewer ? (
+    <AuthContext.Provider value={{
+      me: { ...AUTH_DISABLED_ME, auth_enabled: true, role: 'viewer' },
+      hasRole: (role) => role === 'viewer', logout: vi.fn(), refresh: vi.fn(),
+    }}>
+      {panel}
+    </AuthContext.Provider>
+  ) : panel)
 }
 
 /** 条件の欄で変えた下書きを「この条件で読み込む」で読み込む（G2）。 */
@@ -475,6 +493,25 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(fresh).toHaveTextContent('VmGuestShutdownEvent 1 件・最大スコア 75・最初')
     fireEvent.change(picker, { target: { value: '' } })
     expect(screen.getByRole('region', { name: '期間全体の手掛かり' })).toBeInTheDocument()
+  })
+
+  it('裏付け候補は選んだアラームの手掛かりに切り替わり、期間全体に戻せる', async () => {
+    const { clues } = setupAlarmClues()
+    clues.mockImplementation(() => jsonResponse({
+      ...ALARM_CLUES,
+      first_signal: { ...ALARM_CLUES.first_signal, ref: { event_id: 91 } },
+    }))
+    renderTimeline()
+    await answer(0)
+    const evidence = within(screen.getByRole('region', { name: 'インシデントに記録' }))
+    expect(evidence.getByText(/最初の兆候「VmPoweredOffEvent」/)).toBeVisible()
+    const picker = await screen.findByRole('combobox', { name: '手掛かりを探すアラーム' })
+    fireEvent.change(picker, { target: { value: ALARM_ID } })
+    expect(await evidence.findByText(/最初の兆候「VmGuestShutdownEvent」.*イベント ID 91/)).toBeVisible()
+    expect(evidence.queryByText(/最初の兆候「VmPoweredOffEvent」/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '期間全体の手掛かりに戻す' }))
+    expect(evidence.getByText(/最初の兆候「VmPoweredOffEvent」/)).toBeVisible()
+    expect(evidence.queryByText(/最初の兆候「VmGuestShutdownEvent」/)).not.toBeInTheDocument()
   })
 
   it('手掛かりのタブはクリックと左右の矢印・Home・End で選び、対応するパネルとフォーカスを切り替える', async () => {
@@ -2972,10 +3009,11 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     const highlights = screen.getByRole('region', { name: '自動で見つけた手掛かり' })
     expect(within(highlights).getByText(/^最初の兆候・影響の大きい対象・障害パターン・構成変更などを自動で抽出します。/)).toBeInTheDocument()
     expect(within(highlights).queryByText(/アラームを選ぶと/)).not.toBeInTheDocument()
-    // チャットを使えないときは、チャットへの引き継ぎを説明に含めない
-    expect(within(screen.getByRole('region', { name: '調査の保存と共有' })).getByText(
-      '調査資料（Markdown・ZIP）の出力と、スナップショットの保存ができます。',
-    )).toBeInTheDocument()
+    const records = within(screen.getByRole('region', { name: '調査の保存と共有' }))
+    const frameHeadings = records.getAllByRole('heading', { level: 3 })
+    const frameNames = ['インシデントに記録', '調査資料を出力', 'チャットで分析', 'スナップショット']
+    expect(frameHeadings).toHaveLength(frameNames.length)
+    frameHeadings.forEach((heading, index) => expect(heading).toHaveAccessibleName(frameNames[index]))
   })
 
   const after = (a: Element, b: Element) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
@@ -5142,9 +5180,9 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     setup()
     renderTimeline({ onOpenInChat: onOpen })
     await answer(0, populated())
-    expect(within(screen.getByRole('region', { name: '調査の保存と共有' })).getByText(
-      '調査資料（Markdown・ZIP）の出力、チャットへの引き継ぎ、スナップショットの保存ができます。',
-    )).toBeInTheDocument()
+    const records = within(screen.getByRole('region', { name: '調査の保存と共有' }))
+    expect(records.getByRole('group', { name: '調査資料を出力' })).toBeVisible()
+    expect(records.getByRole('button', { name: 'スナップショット' })).toHaveAttribute('aria-expanded', 'false')
     fireEvent.change(await screen.findByLabelText('対象（ホスト・VM 名）'), { target: { value: 'vm-a' } })
     loadDraft()
     await answer(1, populated())
@@ -5173,17 +5211,18 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ narrowedBy: ['対象'] }))
   })
 
-  it('チャットへ渡す vCenter は、表示中の結果の要求のもの（条件を変えた直後の読み込み前の値ではない）', async () => {
+  it('チャットへ渡す vCenter と絞り込みの注記は、表示中の結果の要求から取る', async () => {
     const onOpen = vi.fn()
     setup({ vcenters: [{ id: VC, name: 'vc-main' }] })
     renderTimeline({ onOpenInChat: onOpen })
     await answer(0, populated())
     await screen.findByRole('list', { name: '出来事の一覧' })
     fireEvent.change(screen.getByLabelText('vCenter'), { target: { value: VC } })
+    fireEvent.change(screen.getByLabelText('対象（ホスト・VM 名）'), { target: { value: 'vm-a' } })
     loadDraft()
     await waitFor(() => expect(harness.calls.length).toBeGreaterThan(1))
     fireEvent.click(screen.getByRole('button', { name: 'この範囲をチャットで分析' }))
-    expect(onOpen.mock.calls[0][0]).toMatchObject({ vcenterId: null })
+    expect(onOpen.mock.calls[0][0]).toMatchObject({ vcenterId: null, narrowedBy: [] })
   })
 
   it('スナップショットは既定で閉じており、開くと一覧を読み、選ぶと期間と vCenter が条件へ入って読み直す', async () => {
@@ -5301,11 +5340,13 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       impact?: (url: string) => Response
       configDiffs?: (url: string) => Response
       topVms?: (url: string) => Response
+      exportSnapshot?: (url: string) => Response
     } = {}) => {
       setup({ snapshots: [item] })
       if (mocks.impact) harness.extra.set('/api/inventory/impact?', mocks.impact)
       if (mocks.configDiffs) harness.extra.set('/api/inventory/config-diffs?', mocks.configDiffs)
       if (mocks.topVms) harness.extra.set('/api/inventory/top-vms?', mocks.topVms)
+      if (mocks.exportSnapshot) harness.extra.set(`/api/incident-timeline/snapshots/manual/${SNAPSHOT_ID}/export?`, mocks.exportSnapshot)
       harness.extra.set(`/api/incident-timeline/snapshots/manual/${SNAPSHOT_ID}`, () => jsonResponse(detail))
       const view = renderTimeline()
       await answer(0, emptyViewResponse())
@@ -5313,6 +5354,53 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       fireEvent.click(await screen.findByRole('button', { name: '結果つきメモ' }))
       return view
     }
+
+    it.each([
+      ['出力', false], ['インシデントに追加', false],
+      ['出力', true], ['インシデントに追加', true],
+    ] as const)('表示中のスナップショットを%sしたときの段 4（再集計で先に切り替える: %s）', async (action, reaggregate) => {
+      let respond!: (value: Response) => void
+      const pending = new Promise<Response>((resolve) => { respond = resolve })
+      const requested = vi.fn(() => pending as unknown as Response)
+      await openSnapshot(listItem(), detailOf(), { exportSnapshot: requested })
+      await screen.findByRole('note', { name: '保存結果を表示中' })
+      const row = within(screen.getByRole('button', { name: '結果つきメモ' }).closest('li')!)
+      const step = () => within(investigationSteps()).getByRole('button', { name: /^4 記録して共有/ })
+      let completed: () => Promise<unknown>
+      let response: Response
+      if (action === '出力') {
+        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:snapshot')
+        vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+        const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+        fireEvent.click(row.getByRole('button', { name: /Markdown で出力/ }))
+        completed = () => waitFor(() => expect(download).toHaveBeenCalled())
+        response = new Response('# 調査資料')
+      } else {
+        harness.extra.set(`/api/incidents/${INCIDENT_ID}/snapshots`, requested)
+        harness.extra.set('/api/incidents?', () => jsonResponse(INCIDENT_LIST))
+        fireEvent.click(row.getByRole('button', { name: 'インシデントに追加' }))
+        const dialog = within(screen.getByRole('dialog', { name: 'インシデントに追加' }))
+        await dialog.findByRole('option', { name: INCIDENT_TITLE })
+        fireEvent.change(dialog.getByRole('combobox', { name: '未解決のインシデント' }), { target: { value: INCIDENT_ID } })
+        fireEvent.click(dialog.getByRole('button', { name: '追加' }))
+        completed = () => waitFor(() => expect(dialog.getByRole('status')).toHaveTextContent(/追加しました/))
+        response = jsonResponse({ added: 1, results: [{ id: SNAPSHOT_ID, result: 'added', link_id: 1 }] })
+      }
+      await waitFor(() => expect(requested).toHaveBeenCalledOnce())
+      expect(step()).not.toHaveTextContent('（済み）')
+      if (reaggregate) {
+        // 調査の跡が無いので、再集計しても世代を保つ。
+        fireEvent.click(screen.getByRole('button', { name: '現在のデータで再集計' }))
+        await answer(1)
+      }
+      await act(async () => respond(response))
+      await completed()
+      if (reaggregate) expect(step()).not.toHaveTextContent('（済み）')
+      else expect(step()).toHaveTextContent('（済み）')
+      if (action === 'インシデントに追加') {
+        expect(await screen.findByRole('list', { name: 'この画面から追加した証跡' })).toHaveTextContent('結果つきメモ')
+      }
+    })
 
     it('段 3 を見ている間に保存結果を開き、別の保存結果に替えて列が動いても、ページの位置は合わせ直さない', async () => {
       const originalWidth = window.innerWidth
@@ -5507,6 +5595,36 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(within(conditionsOnly).queryByRole('button', { name: 'インシデントに追加' })).toBeNull()
     })
 
+    it('viewer はスナップショットの保存や追加を押せず、保存結果を現在のデータで再集計できる', async () => {
+      setup({ snapshots: [listItem(), listItem({ snapshot_id: VC, operator_note: '条件のみ', has_result: false })] })
+      const saveRequest = vi.fn(() => jsonResponse({}))
+      harness.extra.set(`/api/incident-timeline/snapshots/manual/${SNAPSHOT_ID}`, () => jsonResponse(detailOf()))
+      harness.extra.set('/api/incident-timeline/snapshots/manual', (_url, init) => init?.method === 'POST'
+        ? saveRequest()
+        : new Response(null, { status: 404 }))
+      renderTimeline({ viewer: true })
+      await answer(0)
+      expectViewerButton(screen.getByRole('button', { name: 'この範囲をチャットで分析' }))
+
+      const snapshots = within(screen.getByRole('region', { name: 'スナップショット' }))
+      fireEvent.click(snapshots.getByRole('button', { name: 'スナップショット' }))
+      expectViewerButton(snapshots.getByRole('button', { name: 'スナップショットを保存' }))
+      expect(snapshots.queryByRole('textbox', { name: '運用メモ（必須）' })).not.toBeInTheDocument()
+      const saved = await snapshots.findByRole('button', { name: '結果つきメモ' })
+      expectViewerButton(within(saved.closest('li')!).getByRole('button', { name: 'インシデントに追加' }))
+      const conditionsOnly = snapshots.getByRole('button', { name: '条件のみ' }).closest('li')!
+      expect(within(conditionsOnly).queryByRole('button', { name: 'インシデントに追加' })).not.toBeInTheDocument()
+      expect(saveRequest).not.toHaveBeenCalled()
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+      fireEvent.click(saved)
+      const reaggregate = await screen.findByRole('button', { name: '現在のデータで再集計' })
+      expect(reaggregate).toBeEnabled()
+      fireEvent.click(reaggregate)
+      await answer(1)
+      expect(screen.queryByRole('note', { name: '保存結果を表示中' })).not.toBeInTheDocument()
+    })
+
     it('同じ調査条件の URL に履歴で戻ると保存時点の表示から通常表示に戻る', async () => {
       await openSnapshot(listItem(), detailOf())
       const banner = await screen.findByRole('note', { name: '保存結果を表示中' })
@@ -5583,6 +5701,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(fetchExport).toHaveBeenCalledWith(`${path}?format=zip&time_zone=America%2FNew_York`, expect.objectContaining({ method: 'GET' }))
       expect(fetchExport.mock.calls[0][1]?.body).toBeUndefined()
       await waitFor(() => expect(mainExport().getByRole('status')).toHaveTextContent('スナップショットが見つかりません'))
+      expect(within(investigationSteps()).getByRole('button', { name: /^4 記録して共有/ })).not.toHaveTextContent('（済み）')
       fireEvent.click(screen.getByRole('button', { name: '現在のデータで再集計' }))
       expect(mainExport().getByRole('status')).toBeEmptyDOMElement()
     })
@@ -6303,6 +6422,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     await waitFor(() => expect(save).toBeEnabled())
     fireEvent.click(save)
     await waitFor(() => expect(onError).toHaveBeenCalledWith(expect.stringContaining('期間を狭めるか')))
+    expect(within(investigationSteps()).getByRole('button', { name: /^4 記録して共有/ })).not.toHaveTextContent('（済み）')
   })
 
   it('バックエンドが返す形（graph_context の metric_key などが null）の一覧でも、一覧が表示される', async () => {
@@ -7398,19 +7518,63 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await expectLinkRequest(region, [{ id: 1, occurred_at: time }], 'まとめた 3 件のうち、先頭の 1 件を追加します')
     })
 
-    it('viewer に紐付けの操作を表示しない', async () => {
+    it('同じ名前・時刻の裏付け候補を区別して送信し、証跡の名前とリンクを画面を開いている間だけ残す', async () => {
       setup()
-      render(
-        <AuthContext.Provider value={{
-          me: { ...AUTH_DISABLED_ME, auth_enabled: true, role: 'viewer' },
-          hasRole: (role) => role === 'viewer', logout: vi.fn(), refresh: vi.fn(),
-        }}>
-          <ThemeProvider><TimeZoneProvider><TimelinePanel onError={onError} /></TimeZoneProvider></ThemeProvider>
-        </AuthContext.Provider>,
-      )
+      localStorage.setItem(DISPLAY_TIME_ZONE_STORAGE_KEY, 'UTC')
+      const view = renderTimeline()
+      const data = result()
+      const patterns = [11, 12].map((id) => ({
+        ...DETECTED_PATTERN, event_ids: [id], event_count: 1, subject: 'device', device_id: null,
+      }))
+      await answer(0, { ...data, highlights: { ...data.highlights, detected_patterns: patterns, detected_patterns_total: 2 } })
+      const evidence = within(screen.getByRole('region', { name: 'インシデントに記録' }))
+      const list = evidence.getByRole('list', { name: '裏付けとして追加する候補' })
+      expect(within(list).getAllByRole('listitem')).toHaveLength(4)
+      expect(within(list).getByText(/^構成変更「VM の構成変更」/)).toBeVisible()
+      expect(within(list).getByText(/^最初の兆候「VmPoweredOffEvent」/)).toBeVisible()
+      expect(evidence.getByText('この一覧は画面を再読み込みすると消えます。')).toBeVisible()
+      expect(evidence.queryByRole('link')).not.toBeInTheDocument()
+      const at = `${formatIsoInTimeZone(DETECTED_PATTERN.first_utc, 'UTC')} ～ ${formatIsoInTimeZone(DETECTED_PATTERN.last_utc, 'UTC')}`
+      const summary = `障害パターン「${DETECTED_PATTERN.title}」・esx-pattern・vc-pattern・デバイスを特定できません・${at}・1 件・先頭イベント ID 12`
+      await expectLinkRequest(list, [{ id: 12, occurred_from: DETECTED_PATTERN.first_utc, occurred_to: DETECTED_PATTERN.last_utc }], undefined, {
+        buttonDescription: summary, dialogDescription: summary,
+      })
+      const linked = await evidence.findByRole('list', { name: 'この画面から追加した証跡' })
+      expect(linked).toHaveTextContent(DETECTED_PATTERN.title)
+      expect(within(linked).getByRole('link', { name: 'インシデントを開く' })).toHaveAttribute('href', incidentHash(INCIDENT_ID))
+      const clear = screen.getByRole('dialog', { name: 'インシデントに追加' })
+      fireEvent.click(within(clear).getByRole('button', { name: '閉じる' }))
+
+      fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      loadDraft()
+      expect(evidence.getByText('表示中の前の結果から作った候補です。')).toBeVisible()
+      await answer(1, emptyViewResponse())
+      expect(evidence.queryByRole('list', { name: '裏付けとして追加する候補' })).not.toBeInTheDocument()
+      expect(linked).toBeVisible()
+      view.unmount()
+      setup()
+      renderTimeline()
+      await answer(0)
+      expect(screen.queryByRole('list', { name: 'この画面から追加した証跡' })).not.toBeInTheDocument()
+    })
+
+    it('viewer には一覧の行、各手掛かりのカード、裏付けの候補とチャットの操作を理由付きで出し、押せない', async () => {
+      setup()
+      const onOpenInChat = vi.fn()
+      renderTimeline({ viewer: true, onOpenInChat })
       await answer(0, result())
       await openFirstRow()
-      expect(screen.queryByRole('button', { name: 'インシデントに追加' })).toBeNull()
+      const action = { name: 'インシデントに追加' }
+      for (const name of [/VmPoweredOffEvent の詳細/, '検知した障害パターン', '構成変更']) {
+        expectViewerButton(within(screen.getByRole('region', { name })).getByRole('button', action))
+      }
+      const candidates = within(screen.getByRole('list', { name: '裏付けとして追加する候補' }))
+      const buttons = candidates.getAllByRole('button', action)
+      expect(buttons).toHaveLength(3)
+      buttons.forEach(expectViewerButton)
+      expectViewerButton(screen.getByRole('button', { name: 'この範囲をチャットで分析' }))
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(onOpenInChat).not.toHaveBeenCalled()
     })
   })
 
@@ -8361,6 +8525,17 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
       expect(isDone(4)).toBe(false)
     })
+    it.each(pendingCases)('%s の途中で起点付きの URL から入り直すと、新しい調査の段 4 を済みにしない', async (_name, start, open = openDirect()) => {
+      await open()
+      const finish = await start()
+      act(() => {
+        window.history.replaceState(null, '', timelineEntryHash({ at: ANCHOR }))
+        window.dispatchEvent(new PopStateEvent('popstate'))
+      })
+      await answer(1, populated({ anchor_utc: ANCHOR }))
+      await finish()
+      expect(isDone(4)).toBe(false)
+    })
     it.each(['出力', 'インシデントに追加'])('表示していない一覧のスナップショットを%sしても、今の調査の段 4 を済みにしない', async (action) => {
       const snapshotId = '00000000-0000-4000-8000-0000000000cc'
       setup({ snapshots: [{
@@ -8392,6 +8567,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         fireEvent.change(dialog.getByRole('combobox', { name: '未解決のインシデント' }), { target: { value: INCIDENT_ID } })
         fireEvent.click(dialog.getByRole('button', { name: '追加' }))
         await waitFor(() => expect(dialog.getByRole('status')).toHaveTextContent(/追加しました/))
+        expect(await screen.findByRole('list', { name: 'この画面から追加した証跡' })).toHaveTextContent('別の日のメモ')
       }
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
       expect(isDone(4)).toBe(false)
@@ -8410,6 +8586,27 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await waitFor(() => expect(download).toHaveBeenCalled())
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
       await answer(1)
+      expect(isDone(4)).toBe(false)
+    })
+
+    it('読み直し中の前の候補を裏付けに追加したら、新しい結果では段 4 を済みにせず証跡を残す', async () => {
+      await openDirect(withDetectedPattern())()
+      const linked = gate()
+      harness.extra.set(`/api/incidents/${INCIDENT_ID}/events`, () => linked.response)
+      harness.extra.set('/api/incidents?', () => jsonResponse(INCIDENT_LIST))
+      fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      loadDraft()
+      await waitFor(() => expect(harness.calls).toHaveLength(2))
+      const candidates = within(screen.getByRole('list', { name: '裏付けとして追加する候補' }))
+      fireEvent.click(candidates.getByRole('button', { name: 'インシデントに追加', description: /障害パターン/ }))
+      const dialog = within(screen.getByRole('dialog', { name: 'インシデントに追加' }))
+      await dialog.findByRole('option', { name: INCIDENT_TITLE })
+      fireEvent.change(dialog.getByRole('combobox', { name: '未解決のインシデント' }), { target: { value: INCIDENT_ID } })
+      fireEvent.click(dialog.getByRole('button', { name: '追加' }))
+      await answer(1, emptyViewResponse())
+      expect(screen.queryByRole('list', { name: '裏付けとして追加する候補' })).not.toBeInTheDocument()
+      await act(async () => linked.open(jsonResponse({ added: 1, results: [{ id: 11, result: 'added', link_id: 1 }] })))
+      expect(await screen.findByRole('list', { name: 'この画面から追加した証跡' })).toHaveTextContent(DETECTED_PATTERN.title)
       expect(isDone(4)).toBe(false)
     })
   })

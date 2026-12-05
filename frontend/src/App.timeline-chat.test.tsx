@@ -100,9 +100,16 @@ describe('App: タイムラインからチャットへ', () => {
     expect(received[0].focus.fromSavedSnapshot).toBe(false)
   })
 
-  it('viewer にはチャットのタブも「この範囲をチャットで分析」も出さない', async () => {
+  it('viewer にはタイムラインのチャット引き継ぎを権限の理由付きで表示し、押せない', async () => {
     renderAs('viewer')
     await screen.findByText(/読み込んだ期間/, {}, { timeout: 10_000 })
-    expect(screen.queryByRole('button', { name: 'この範囲をチャットで分析' })).not.toBeInTheDocument()
+    expect(within(tabNav()).queryByRole('button', { name: 'チャット' })).not.toBeInTheDocument()
+    const button = screen.getByRole('button', { name: 'この範囲をチャットで分析' })
+    expect(button).toBeVisible()
+    expect(button).toBeDisabled()
+    expect(button).toHaveAccessibleDescription('viewer の権限では使えません（operator 以上）')
+    fireEvent.click(button)
+    expect(window.location.hash).toContain('#/timeline')
+    expect(received).toEqual([])
   })
 })

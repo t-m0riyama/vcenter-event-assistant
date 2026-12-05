@@ -1,9 +1,11 @@
 import type { IncidentTimelineManualSnapshotListItem } from '../../api/schemas'
 import { useAuth } from '../../auth/useAuth'
+import { ButtonWithDisabledReason } from '../../components/ButtonWithDisabledReason'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import type { useTimelineSnapshots } from '../../hooks/useTimelineSnapshots'
-import { IncidentLinkButton } from '../incidents/IncidentLinkDialog'
 import { TimelineExportControls, type TimelineExportActivity } from './TimelineExportControls'
+import { TimelineIncidentButton } from './TimelineIncidentButtons'
+import { TIMELINE_VIEWER_REASON } from './timelineEvidence'
 
 type Props = {
   snapshots: ReturnType<typeof useTimelineSnapshots>
@@ -25,7 +27,7 @@ export function TimelineSnapshotSection({ snapshots: s, exportActivity, canSaveN
   // 手動スナップショットの保存は operator 以上（閲覧は viewer でもできる）
   const canSave = useAuth().hasRole('operator')
   return (
-    <section className="timeline-snapshots" aria-label="スナップショット">
+    <section className="timeline-records__frame timeline-snapshots" aria-label="スナップショット">
       <h3 className="timeline-section-title">
         <button
           type="button"
@@ -39,8 +41,8 @@ export function TimelineSnapshotSection({ snapshots: s, exportActivity, canSaveN
       </h3>
       {s.open ? (
         <div id="timeline-snapshots-body">
-          {canSave ? (
-            <div className="timeline-snapshots__save">
+          <div className="timeline-snapshots__save">
+            {canSave && (
               <label className="timeline-snapshots__note">
                 運用メモ（必須）
                 <input
@@ -50,23 +52,26 @@ export function TimelineSnapshotSection({ snapshots: s, exportActivity, canSaveN
                   disabled={s.saving}
                 />
               </label>
-              <button
-                type="button"
-                className="btn btn--gray"
-                onClick={() => void s.save().then((saved) => {
-                  if (saved) onRecorded?.()
-                })}
-                disabled={s.saving || !canSaveNow || s.operatorNote.trim() === ''}
-              >
-                スナップショットを保存
-              </button>
+            )}
+            <ButtonWithDisabledReason
+              type="button"
+              className="btn btn--gray"
+              reason={canSave ? undefined : TIMELINE_VIEWER_REASON}
+              onClick={() => void s.save().then((saved) => {
+                if (saved) onRecorded?.()
+              })}
+              disabled={s.saving || !canSaveNow || (canSave && s.operatorNote.trim() === '')}
+            >
+              スナップショットを保存
+            </ButtonWithDisabledReason>
+            {canSave && (
               <p className="hint">
                 {showingSaved
                   ? '保存済みの結果を表示中は保存できません。「現在のデータで再集計」を押すと保存できます。'
                   : '表示中の条件と、保存時点の結果（サーバが集計し直したもの）を保存します。'}
               </p>
-            </div>
-          ) : null}
+            )}
+          </div>
           {s.items.length === 0 ? (
             <p className="hint">{s.listFailed
                 ? 'スナップショットの一覧を読み込めませんでした。'
@@ -77,6 +82,7 @@ export function TimelineSnapshotSection({ snapshots: s, exportActivity, canSaveN
             <ul className="timeline-snapshots__list">
               {s.items.map((item) => {
                 const savedAt = formatIsoInTimeZone(item.created_at ?? item.timestamp_utc, timeZone)
+                const label = item.operator_note.trim() || `スナップショット（${savedAt}）`
                 const note = Array.from(item.operator_note.trim().replace(/\s+/g, ' '))
                 const shortNote = note.length > 40 ? `${note.slice(0, 40).join('')}…` : note.join('')
                 return (
@@ -87,7 +93,7 @@ export function TimelineSnapshotSection({ snapshots: s, exportActivity, canSaveN
                       aria-pressed={s.selectedId === item.snapshot_id}
                       onClick={() => void s.select(item)}
                     >
-                      {item.operator_note}
+                      {label}
                     </button>{' '}
                     {item.has_result ? <span className="timeline-snapshots__badge">結果あり</span> : null}{' '}
                     {onOpenSnapshotInMetrics ? (
@@ -95,8 +101,8 @@ export function TimelineSnapshotSection({ snapshots: s, exportActivity, canSaveN
                         グラフ
                       </button>
                     ) : null}{' '}
-                    {canSave && item.has_result && (
-                      <IncidentLinkButton source={{ kind: 'snapshots', ids: [item.snapshot_id] }} />
+                    {item.has_result && (
+                      <TimelineIncidentButton source={{ kind: 'snapshots', ids: [item.snapshot_id], label }} />
                     )}{' '}
                     <span className="timeline-snapshots__time">({savedAt})</span>
                     <TimelineExportControls
