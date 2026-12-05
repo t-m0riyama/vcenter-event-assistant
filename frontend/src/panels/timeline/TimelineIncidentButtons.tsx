@@ -5,9 +5,15 @@ import { IncidentLinkButton } from '../incidents/IncidentLinkDialog'
 
 import { timelineCardLinkSource, timelineRowLinkSource, TIMELINE_VIEWER_REASON } from './timelineEvidence'
 
-export function TimelineIncidentButton(props: ComponentProps<typeof IncidentLinkButton>) {
+export function TimelineIncidentButton({ disabledReasonId, ...props }: ComponentProps<typeof IncidentLinkButton>) {
   const canLink = useAuth().hasRole('operator')
-  return <IncidentLinkButton {...props} disabledReason={canLink ? undefined : TIMELINE_VIEWER_REASON} />
+  return (
+    <IncidentLinkButton
+      {...props}
+      disabledReason={canLink || disabledReasonId ? undefined : TIMELINE_VIEWER_REASON}
+      disabledReasonId={canLink ? undefined : disabledReasonId}
+    />
+  )
 }
 
 export function TimelineRowIncidentButton({ item }: { item: TimelineViewItem }) {

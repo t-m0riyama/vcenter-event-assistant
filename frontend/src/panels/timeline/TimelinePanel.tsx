@@ -1546,14 +1546,14 @@ export function TimelinePanel({
           </section>
           <section className="timeline-records__frame">
             <h3 className="timeline-section-title">チャットで分析</h3>
-            {(!canChat || (onOpenInChat && c.loadedRange)) && (
+            {(!canChat || onOpenInChat) && (
               <ChatHandoffButton
                 range={c.loadedRange}
                 // 表示中の結果の要求から取る。保存済みの結果なら、保存したときの vCenter を使う。
                 vcenterId={c.loadedRequest ? (c.loadedRequest.vcenter_id ?? '') : c.conditions.vcenterId}
                 narrowedBy={narrowedConditions(c.loadedRequest ? conditionsFromViewRequest(c.loadedRequest) : c.conditions)}
                 fromSavedSnapshot={c.savedView !== null}
-                disabledReason={canChat ? undefined : TIMELINE_VIEWER_REASON}
+                permissionReason={canChat ? undefined : TIMELINE_VIEWER_REASON}
                 onOpen={(handoff) => {
                   markDone('record')
                   onOpenInChat?.(handoff)
@@ -1598,24 +1598,24 @@ function ChatHandoffButton({
   vcenterId,
   narrowedBy,
   fromSavedSnapshot,
-  disabledReason,
+  permissionReason,
   onOpen,
 }: {
   range: { from: string; to: string } | null
   vcenterId: string
   narrowedBy: string[]
   fromSavedSnapshot: boolean
-  disabledReason?: string
+  permissionReason?: string
   onOpen: (handoff: ChatHandoff) => void
 }) {
-  const invalid = range && validateApiRange(range)
+  const rangeReason = range ? validateApiRange(range) : '結果を読み込むと使えます。'
+  const reason = permissionReason ?? rangeReason
   return (
     <ButtonWithDisabledReason
       type="button"
       className="btn btn--gray"
-      disabled={!range || invalid !== null}
-      reason={disabledReason}
-      title={invalid ? `チャットに渡せません。${invalid}` : CHAT_HANDOFF_TITLE}
+      reason={reason ?? undefined}
+      title={reason ? undefined : CHAT_HANDOFF_TITLE}
       onClick={() => { if (range) onOpen({ ...range, vcenterId: vcenterId || null, narrowedBy, fromSavedSnapshot }) }}
     >
       この範囲をチャットで分析

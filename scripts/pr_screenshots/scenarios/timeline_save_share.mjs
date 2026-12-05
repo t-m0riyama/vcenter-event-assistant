@@ -48,7 +48,7 @@ export async function shots(page, { save }) {
   await dialog.getByRole('button', { name: '追加', exact: true }).click()
   await dialog.getByRole('status').filter({ hasText: /追加しました|すでに/ }).waitFor()
   await dialog.getByRole('button', { name: '閉じる', exact: true }).click()
-  await evidence.getByRole('link', { name: 'インシデントを開く' }).waitFor()
+  await evidence.getByRole('link', { name: /^インシデントを開く（ID / }).waitFor()
 
   const sharing = records.getByRole('heading', { name: '調査資料を出力' })
   const chat = records.getByRole('button', { name: 'この範囲をチャットで分析' })
@@ -84,7 +84,7 @@ export async function shots(page, { save }) {
   const rowReason = items.getByText(reason, { exact: true }).first()
   await rowReason.waitFor()
   const viewerViews = [
-    ['viewer-candidates', pattern.getByText(reason, { exact: true })],
+    ['viewer-candidates', record.getByText(reason, { exact: true })],
     ['viewer-chat', chat], ['viewer-snapshots', snapshots.getByRole('button', { name: 'スナップショットを保存' })],
     ['viewer-snapshot-link', saved], ['viewer-card', cardReason], ['viewer-row', rowReason],
   ]

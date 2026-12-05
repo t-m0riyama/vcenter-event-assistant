@@ -32,6 +32,14 @@ function tabNav(): HTMLElement {
   return document.querySelector('nav.tabs') as HTMLElement
 }
 
+function findEnabledHandoff() {
+  return waitFor(() => {
+    const button = screen.getByRole('button', { name: 'この範囲をチャットで分析' })
+    expect(button).toBeEnabled()
+    return button
+  }, { timeout: 10_000 })
+}
+
 function renderAs(role: Role) {
   const me: Me = {
     auth_enabled: true,
@@ -75,8 +83,7 @@ describe('App: タイムラインからチャットへ', () => {
 
   it('operator は「この範囲をチャットで分析」でチャットのタブに移り、期間と vCenter だけが渡る', async () => {
     renderAs('operator')
-    const button = await screen.findByRole('button', { name: 'この範囲をチャットで分析' }, { timeout: 10_000 })
-    fireEvent.click(button)
+    fireEvent.click(await findEnabledHandoff())
     await waitFor(() => expect(window.location.hash).toBe('#/chat'))
     expect(tabNav().querySelector('button.active')).toHaveTextContent('チャット')
     // 適用したら App が引き継ぎを消す（作り直されても当て直さない）
@@ -86,7 +93,7 @@ describe('App: タイムラインからチャットへ', () => {
   it('渡す条件は期間と vCenter と、絞り込みを引き継がないことの印だけ。2 回続けて押すと、独立した連番で 2 回渡る', async () => {
     renderAs('operator')
     const press = async () => {
-      fireEvent.click(await screen.findByRole('button', { name: 'この範囲をチャットで分析' }, { timeout: 10_000 }))
+      fireEvent.click(await findEnabledHandoff())
       await waitFor(() => expect(window.location.hash).toBe('#/chat'))
       fireEvent.click(within(tabNav()).getByRole('button', { name: 'タイムライン' }))
       await waitFor(() => expect(window.location.hash).toContain('#/timeline'))

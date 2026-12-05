@@ -177,10 +177,14 @@ function populated(
 const onError = vi.fn()
 const VIEWER_REASON = 'viewer の権限では使えません（operator 以上）'
 
-function expectViewerButton(button: HTMLElement) {
+function expectViewerButton(button: HTMLElement, sharedReason?: HTMLElement) {
   expect(button).toBeVisible()
   expect(button).toBeDisabled()
-  expect(button.parentElement).toHaveTextContent(VIEWER_REASON)
+  if (sharedReason) {
+    expect(button.getAttribute('aria-describedby')?.split(/\s+/)).toContain(sharedReason.id)
+  } else {
+    expect(button.parentElement).toHaveTextContent(VIEWER_REASON)
+  }
   expect(button).toHaveAccessibleDescription(expect.stringContaining(VIEWER_REASON))
   fireEvent.click(button)
 }
@@ -495,23 +499,40 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(screen.getByRole('region', { name: '期間全体の手掛かり' })).toBeInTheDocument()
   })
 
-  it('裏付け候補は選んだアラームの手掛かりに切り替わり、期間全体に戻せる', async () => {
+  it('アラームの手掛かりを取得中は期間全体の候補を出さず、取得後に候補を切り替える', async () => {
     const { clues } = setupAlarmClues()
-    clues.mockImplementation(() => jsonResponse({
-      ...ALARM_CLUES,
-      first_signal: { ...ALARM_CLUES.first_signal, ref: { event_id: 91 } },
-    }))
+    let resolve!: (response: Response) => void
+    const pending = new Promise<Response>((done) => { resolve = done })
+    clues.mockImplementation(() => pending as unknown as Response)
     renderTimeline()
     await answer(0)
     const evidence = within(screen.getByRole('region', { name: 'インシデントに記録' }))
     expect(evidence.getByText(/最初の兆候「VmPoweredOffEvent」/)).toBeVisible()
     const picker = await screen.findByRole('combobox', { name: '手掛かりを探すアラーム' })
     fireEvent.change(picker, { target: { value: ALARM_ID } })
+    await waitFor(() => expect(clues).toHaveBeenCalledOnce())
+    expect(evidence.queryByRole('list', { name: '裏付けとして追加する候補' })).not.toBeInTheDocument()
+    expect(evidence.getByText('手掛かりを読み込むと候補が出ます。')).toBeVisible()
+    await act(async () => resolve(jsonResponse({
+      ...ALARM_CLUES,
+      first_signal: { ...ALARM_CLUES.first_signal, ref: { event_id: 91 } },
+    })))
     expect(await evidence.findByText(/最初の兆候「VmGuestShutdownEvent」.*イベント ID 91/)).toBeVisible()
     expect(evidence.queryByText(/最初の兆候「VmPoweredOffEvent」/)).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '期間全体の手掛かりに戻す' }))
     expect(evidence.getByText(/最初の兆候「VmPoweredOffEvent」/)).toBeVisible()
     expect(evidence.queryByText(/最初の兆候「VmGuestShutdownEvent」/)).not.toBeInTheDocument()
+  })
+
+  it('手掛かりの読み込み前と取得済みで候補がない場合を言い分ける', async () => {
+    setup()
+    renderTimeline()
+    const evidence = within(screen.getByRole('region', { name: 'インシデントに記録' }))
+    expect(evidence.getByText('手掛かりを読み込むと候補が出ます。')).toBeVisible()
+    expect(evidence.queryByText('表示中の手掛かりに追加できる候補はありません。')).not.toBeInTheDocument()
+    await answer(0, emptyViewResponse())
+    expect(evidence.getByText('表示中の手掛かりに追加できる候補はありません。')).toBeVisible()
+    expect(evidence.queryByText('手掛かりを読み込むと候補が出ます。')).not.toBeInTheDocument()
   })
 
   it('手掛かりのタブはクリックと左右の矢印・Home・End で選び、対応するパネルとフォーカスを切り替える', async () => {
@@ -5211,6 +5232,27 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ narrowedBy: ['対象'] }))
   })
 
+  it('operator にも結果の読み込み中と失敗後は理由付きのチャットボタンを出す', async () => {
+    setup()
+    const onOpenInChat = vi.fn()
+    renderTimeline({ onOpenInChat })
+    const expectPendingChat = () => {
+      const button = screen.getByRole('button', { name: 'この範囲をチャットで分析' })
+      expect(button).toBeVisible()
+      expect(button).toBeDisabled()
+      expect(button.parentElement).toHaveTextContent('結果を読み込むと使えます。')
+      expect(button).toHaveAccessibleDescription('結果を読み込むと使えます。')
+      fireEvent.click(button)
+    }
+    expectPendingChat()
+    await waitFor(() => expect(harness.calls).toHaveLength(1))
+    await act(async () => harness.calls[0].resolve(jsonResponse({ detail: '失敗しました' }, 500)))
+    await screen.findByRole('alert')
+    expectPendingChat()
+    expect(screen.getByText('手掛かりを読み込むと候補が出ます。')).toBeVisible()
+    expect(onOpenInChat).not.toHaveBeenCalled()
+  })
+
   it('チャットへ渡す vCenter と絞り込みの注記は、表示中の結果の要求から取る', async () => {
     const onOpen = vi.fn()
     setup({ vcenters: [{ id: VC, name: 'vc-main' }] })
@@ -5593,6 +5635,28 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       const conditionsOnly = screen.getByRole('button', { name: '条件のみ' }).closest('li')!
       expect(within(saved).getByRole('button', { name: 'インシデントに追加' })).toBeVisible()
       expect(within(conditionsOnly).queryByRole('button', { name: 'インシデントに追加' })).toBeNull()
+    })
+
+    it('空の運用メモは開くボタンでそのまま使い、補った名前は証跡に表示する', async () => {
+      setup({ snapshots: [listItem({ operator_note: '' })] })
+      localStorage.setItem(DISPLAY_TIME_ZONE_STORAGE_KEY, 'UTC')
+      harness.extra.set('/api/incidents?', () => jsonResponse(INCIDENT_LIST))
+      harness.extra.set(`/api/incidents/${INCIDENT_ID}/snapshots`, () => jsonResponse({
+        added: 1, results: [{ id: SNAPSHOT_ID, result: 'added', link_id: 1 }],
+      }))
+      renderTimeline()
+      await answer(0)
+      const snapshots = within(screen.getByRole('region', { name: 'スナップショット' }))
+      fireEvent.click(snapshots.getByRole('button', { name: 'スナップショット' }))
+      const row = within(await snapshots.findByRole('listitem'))
+      expect(row.getByRole('button', { pressed: false })).toBeEmptyDOMElement()
+      fireEvent.click(row.getByRole('button', { name: 'インシデントに追加' }))
+      const dialog = within(screen.getByRole('dialog', { name: 'インシデントに追加' }))
+      await dialog.findByRole('option', { name: INCIDENT_TITLE })
+      fireEvent.change(dialog.getByRole('combobox', { name: '未解決のインシデント' }), { target: { value: INCIDENT_ID } })
+      fireEvent.click(dialog.getByRole('button', { name: '追加' }))
+      const evidence = await screen.findByRole('list', { name: 'この画面から追加した証跡' })
+      expect(evidence).toHaveTextContent(`スナップショット（${formatIsoInTimeZone(listItem().timestamp_utc, 'UTC')}）`)
     })
 
     it('viewer はスナップショットの保存や追加を押せず、保存結果を現在のデータで再集計できる', async () => {
@@ -6030,7 +6094,8 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await screen.findByRole('note', { name: '保存結果を表示中' })
       const button = screen.getByRole('button', { name: 'この範囲をチャットで分析' })
       expect(button).toBeDisabled()
-      expect(button).toHaveAttribute('title', expect.stringContaining('90 日'))
+      expect(button.parentElement).toHaveTextContent('期間は 90 日以内にしてください。')
+      expect(button).toHaveAccessibleDescription('期間は 90 日以内にしてください。')
       fireEvent.click(button)
       expect(onOpen).not.toHaveBeenCalled()
     })
@@ -7541,7 +7606,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       })
       const linked = await evidence.findByRole('list', { name: 'この画面から追加した証跡' })
       expect(linked).toHaveTextContent(DETECTED_PATTERN.title)
-      expect(within(linked).getByRole('link', { name: 'インシデントを開く' })).toHaveAttribute('href', incidentHash(INCIDENT_ID))
+      expect(within(linked).getByRole('link', { name: `インシデントを開く（ID ${INCIDENT_ID}）` })).toHaveAttribute('href', incidentHash(INCIDENT_ID))
       const clear = screen.getByRole('dialog', { name: 'インシデントに追加' })
       fireEvent.click(within(clear).getByRole('button', { name: '閉じる' }))
 
@@ -7558,6 +7623,35 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(screen.queryByRole('list', { name: 'この画面から追加した証跡' })).not.toBeInTheDocument()
     })
 
+    it('同じ証跡を二つのインシデントに追加したときは行とリンクを相手の ID で見分けられる', async () => {
+      setup()
+      const [incident] = INCIDENT_LIST.items
+      const second = { ...incident, id: '22222222-2222-4222-8222-222222222222', title: 'もう一つの調査' }
+      harness.extra.set('/api/incidents?', () => jsonResponse({ items: [incident, second], total: 2 }))
+      renderTimeline()
+      await answer(0, result())
+      const candidates = within(screen.getByRole('list', { name: '裏付けとして追加する候補' }))
+      const add = candidates.getByRole('button', { name: 'インシデントに追加', description: /最初の兆候/ })
+      for (const { id, title } of [incident, second]) {
+        harness.extra.set(`/api/incidents/${id}/events`, () => jsonResponse({
+          added: 1, results: [{ id: 1, result: 'added', link_id: 1 }],
+        }))
+        fireEvent.click(add)
+        const dialog = within(screen.getByRole('dialog', { name: 'インシデントに追加' }))
+        await dialog.findByRole('option', { name: title })
+        fireEvent.change(dialog.getByRole('combobox', { name: '未解決のインシデント' }), { target: { value: id } })
+        fireEvent.click(dialog.getByRole('button', { name: '追加' }))
+        fireEvent.click(await dialog.findByRole('button', { name: '閉じる' }))
+      }
+      const evidence = within(screen.getByRole('list', { name: 'この画面から追加した証跡' }))
+      expect(evidence.getAllByRole('listitem')).toHaveLength(2)
+      for (const { id } of [incident, second]) {
+        const link = evidence.getByRole('link', { name: `インシデントを開く（ID ${id}）` })
+        expect(link).toHaveAttribute('href', incidentHash(id))
+        expect(link.closest('li')).toHaveTextContent(`VmPoweredOffEvent インシデントを開く（ID ${id}）`)
+      }
+    })
+
     it('viewer には一覧の行、各手掛かりのカード、裏付けの候補とチャットの操作を理由付きで出し、押せない', async () => {
       setup()
       const onOpenInChat = vi.fn()
@@ -7568,10 +7662,17 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       for (const name of [/VmPoweredOffEvent の詳細/, '検知した障害パターン', '構成変更']) {
         expectViewerButton(within(screen.getByRole('region', { name })).getByRole('button', action))
       }
-      const candidates = within(screen.getByRole('list', { name: '裏付けとして追加する候補' }))
-      const buttons = candidates.getAllByRole('button', action)
+      const evidence = within(screen.getByRole('region', { name: 'インシデントに記録' }))
+      const list = evidence.getByRole('list', { name: '裏付けとして追加する候補' })
+      const reasons = evidence.getAllByText(VIEWER_REASON, { exact: true })
+      expect(reasons).toHaveLength(1)
+      const [reason] = reasons
+      expect(reason).toBeVisible()
+      expect(reason.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(list).not.toHaveTextContent(VIEWER_REASON)
+      const buttons = within(list).getAllByRole('button', action)
       expect(buttons).toHaveLength(3)
-      buttons.forEach(expectViewerButton)
+      buttons.forEach((button) => expectViewerButton(button, reason))
       expectViewerButton(screen.getByRole('button', { name: 'この範囲をチャットで分析' }))
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
       expect(onOpenInChat).not.toHaveBeenCalled()

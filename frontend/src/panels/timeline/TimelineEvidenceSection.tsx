@@ -1,10 +1,11 @@
 import { useId } from 'react'
 
 import type { TimelineHighlights } from '../../api/schemas'
+import { useAuth } from '../../auth/useAuth'
 import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
 import { incidentHash } from '../../routing/incidentHash'
 import { TimelineIncidentButton } from './TimelineIncidentButtons'
-import { timelineCardLinkSource, timelineRowLinkSource } from './timelineEvidence'
+import { timelineCardLinkSource, timelineRowLinkSource, TIMELINE_VIEWER_REASON } from './timelineEvidence'
 
 type EvidenceClues = Pick<TimelineHighlights, 'first_signal' | 'config_changes'>
   & Partial<Pick<TimelineHighlights, 'detected_patterns'>>
@@ -56,13 +57,19 @@ function evidenceCandidates(clues: EvidenceClues, timeZone: string): Candidate[]
   return candidates
 }
 
-function EvidenceCandidate({ candidate }: { candidate: Candidate }) {
+function EvidenceCandidate({ candidate, disabledReasonId }: { candidate: Candidate; disabledReasonId?: string }) {
   const descriptionId = useId()
   const { summary, source, notice } = candidate
   return (
     <li>
       <p id={descriptionId}>{summary}</p>
-      <TimelineIncidentButton source={source} notice={notice} describedBy={descriptionId} selectionSummary={summary} />
+      <TimelineIncidentButton
+        source={source}
+        notice={notice}
+        describedBy={descriptionId}
+        selectionSummary={summary}
+        disabledReasonId={disabledReasonId}
+      />
     </li>
   )
 }
@@ -74,18 +81,21 @@ export function TimelineEvidenceSection({ clues, timeZone, showingPreviousResult
   evidence: ReadonlyMap<string, RecordedEvidence>
 }) {
   const id = useId()
+  const canLink = useAuth().hasRole('operator')
   const candidates = new Map((clues ? evidenceCandidates(clues, timeZone) : []).map((candidate) => [
     JSON.stringify([candidate.summary, candidate.source]), candidate,
   ]))
+  const disabledReasonId = !canLink && candidates.size > 0 ? `${id}-disabled` : undefined
   return (
     <section className="timeline-records__frame" aria-labelledby={`${id}-heading`}>
       <h3 id={`${id}-heading`} className="timeline-section-title">インシデントに記録</h3>
       <h4 id={`${id}-candidates`}>裏付けとして追加する候補</h4>
+      {disabledReasonId && <p className="hint" id={disabledReasonId}>{TIMELINE_VIEWER_REASON}</p>}
       {showingPreviousResult && candidates.size > 0 && <p className="hint">表示中の前の結果から作った候補です。</p>}
-      {candidates.size > 0 ? (
+      {clues === null ? <p className="hint">手掛かりを読み込むと候補が出ます。</p> : candidates.size > 0 ? (
         <ul className="timeline-evidence__list" aria-labelledby={`${id}-candidates`}>
           {Array.from(candidates, ([key, candidate]) => (
-            <EvidenceCandidate key={key} candidate={candidate} />
+            <EvidenceCandidate key={key} candidate={candidate} disabledReasonId={disabledReasonId} />
           ))}
         </ul>
       ) : <p className="hint">表示中の手掛かりに追加できる候補はありません。</p>}
@@ -94,7 +104,9 @@ export function TimelineEvidenceSection({ clues, timeZone, showingPreviousResult
       {evidence.size > 0 ? (
         <ul className="timeline-evidence__list" aria-labelledby={`${id}-linked`}>
           {Array.from(evidence, ([key, { incidentId, label }]) => (
-            <li key={key}>{label} <a className="timeline-link" href={incidentHash(incidentId)}>インシデントを開く</a></li>
+            <li key={key}>
+              {label} <a className="timeline-link" href={incidentHash(incidentId)}>インシデントを開く（ID {incidentId}）</a>
+            </li>
           ))}
         </ul>
       ) : <p className="hint">この画面から追加した証跡はまだありません。</p>}

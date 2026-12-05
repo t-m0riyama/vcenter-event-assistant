@@ -59,10 +59,11 @@ export function IncidentLinkDialogProvider({ active, className, hidden, onLinked
   )
 }
 
-export function IncidentLinkButton({ compact = false, describedBy, disabledReason, ...selection }: LinkSelection & {
+export function IncidentLinkButton({ compact = false, describedBy, disabledReason, disabledReasonId, ...selection }: LinkSelection & {
   compact?: boolean
   describedBy?: string
   disabledReason?: string
+  disabledReasonId?: string
 }) {
   const open = useContext(IncidentLinkContext)
   if (!open) return null
@@ -75,6 +76,7 @@ export function IncidentLinkButton({ compact = false, describedBy, disabledReaso
       className={className}
       aria-describedby={describedBy}
       reason={disabledReason}
+      sharedReasonId={disabledReasonId}
       onClick={() => open(selection)}
     >
       {selection.createOnly ? 'インシデントを作る' : 'インシデントに追加'}

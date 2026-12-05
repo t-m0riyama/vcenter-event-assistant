@@ -239,6 +239,7 @@ describe('地と文字の色の組', () => {
     ['styles/forms.css', 'input:not([type="checkbox"]),\nselect,\ntextarea', 'border: 1px solid var(--color-control-border)'],
     ['styles/forms.css', 'input:not([type="checkbox"]):hover:not(:focus-visible),\nselect:hover:not(:focus-visible),\ntextarea:hover:not(:focus-visible)', 'border-color: var(--color-text-secondary)'],
     ['styles/forms.css', '.btn--gray', 'border-color: var(--color-control-border)'],
+    ['styles/forms.css', '.disabled-action > .hint', 'margin: 0'],
     ['styles/forms.css', '.disabled-action > .btn:disabled', 'color: var(--color-disabled-text)'],
     ['styles/forms.css', '.disabled-action > .btn:disabled', 'background: var(--color-disabled-surface)'],
     ['styles/forms.css', '.disabled-action > .btn:disabled', 'opacity: 1'],

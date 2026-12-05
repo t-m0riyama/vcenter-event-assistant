@@ -93,7 +93,7 @@ export function TimelineSnapshotSection({ snapshots: s, exportActivity, canSaveN
                       aria-pressed={s.selectedId === item.snapshot_id}
                       onClick={() => void s.select(item)}
                     >
-                      {label}
+                      {item.operator_note}
                     </button>{' '}
                     {item.has_result ? <span className="timeline-snapshots__badge">結果あり</span> : null}{' '}
                     {onOpenSnapshotInMetrics ? (
