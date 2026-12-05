@@ -250,7 +250,7 @@ export type HighlightRule =
     toUtc: string
     scope: HighlightScope
     /** 押した行ごとの ID・区間・まとめ方の鍵。まとめない行（鍵が null）は持たない。 */
-    pressed: readonly { id: string; fromUtc: string; toUtc: string; key: string }[]
+    pressed: readonly PressedRow[]
   }
   /**
    * 手掛かりのカード: 5.1 の当て方（`clueRows`）をそのまま使う。アラームの範囲と、押したときの一覧の期間を持つ。
@@ -263,6 +263,38 @@ export type HighlightRule =
     alarm?: AlarmScope
     period: { fromUtc: string; toUtc: string }
   }
+
+/**
+ * 押した行の記録（ID・区間・まとめ方の鍵）。`previous` は、押したときの一覧で押した行より前にある、
+ * 最も近い同じ鍵の行の ID と件数。押した行が消えたあと、この行の件数が増えていれば押した行を吸収したとみなす。
+ */
+export type PressedRow = {
+  id: string
+  fromUtc: string
+  toUtc: string
+  key: string
+  previous?: { id: string; count: number }
+}
+
+/** 押した行の記録を作る。まとめない行（鍵が null）は持たない。`items` は一覧の並び（古い順）。 */
+export function pressedRows(items: readonly TimelineViewItem[], ids: readonly string[]): PressedRow[] {
+  const pressedIds = new Set(ids)
+  const lastByKey = new Map<string, TimelineViewItem>()
+  const out: PressedRow[] = []
+  for (const item of items) {
+    const key = timelineMergeKey(item)
+    if (key === null) continue
+    if (pressedIds.has(item.id)) {
+      const previous = lastByKey.get(key)
+      out.push({
+        id: item.id, fromUtc: item.timestamp_utc, toUtc: item.end_utc ?? item.timestamp_utc, key,
+        ...(previous ? { previous: { id: previous.id, count: previous.count } } : {}),
+      })
+    }
+    lastByKey.set(key, item)
+  }
+  return out
+}
 
 /** 元の選択の記述。縮めずに持ち続け、描画のたびに `matchHighlight` で表示中の一覧と照らし合わせる。 */
 export type HighlightDescription = {
@@ -336,8 +368,8 @@ export function matchHighlight(
     const to = parseApiUtcInstantMs(rule.toUtc)
     const listedIds = new Set(listing.items.map(({ id }) => id))
     const pressed = rule.pressed
-      .map(({ id, fromUtc, toUtc, key }) => ({
-        id, from: parseApiUtcInstantMs(fromUtc), to: parseApiUtcInstantMs(toUtc), key, listed: listedIds.has(id),
+      .map(({ id, fromUtc, toUtc, key, previous }) => ({
+        id, from: parseApiUtcInstantMs(fromUtc), to: parseApiUtcInstantMs(toUtc), key, previous, listed: listedIds.has(id),
       }))
     /**
      * 時刻 `at` に、並び順で `before` より前に並ぶ、鍵の違う行があるか。
@@ -365,9 +397,10 @@ export function matchHighlight(
       if (start < part.from) {
         // 押した行より前から始まり、押した行の途中まで続く行は、押した行を含むまとまり。
         if (end > part.from) return true
-        // 押した行の始まりちょうどで終わる行は、押した行の ID が一覧から消え（前のまとまりにまとまり）、
-        // その時刻に押した行の位置より前で鍵の違う行が挟まらないときだけ当てる。
-        return !part.listed && !separatedAt(part.from, sortKey(part.id, part.from), key)
+        // 押した行の始まりちょうどで終わる行は、押した行を吸収した前の行のときだけ当てる。今の一覧に区切りが
+        // 無いことは証拠にならない（押した行と区切りが一緒に除かれることがある）ので、押したときの記録で判断する。
+        // 押した行の ID が消え、この行が押したときの直前の同じ鍵の行で、件数が増えているときだけ当てる。
+        return !part.listed && part.previous?.id === row.id && row.count > part.previous.count
       }
       // 押した行の始まりから終わりの前までに始まる行は、分かれた後半。押した行の始まりは押したときの印の範囲の中にあるので、
       // 印の範囲に入る行は上の判定ですでに当たっている。

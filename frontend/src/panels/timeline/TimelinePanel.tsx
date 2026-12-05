@@ -37,7 +37,7 @@ import { TimelineExportControls } from './TimelineExportControls'
 import { useTimelineExportActivity } from './useTimelineExportActivity'
 import { ConfigChangesCard, TimelineHighlights } from './TimelineHighlights'
 import { buildClueLinks, type ClueActions, type ClueTab } from './clueLinks'
-import { matchHighlight, needsPatternEventTypes, timelineMergeKey, type HighlightDescription, type HighlightRule } from './clueRows'
+import { matchHighlight, needsPatternEventTypes, pressedRows, type HighlightDescription, type HighlightRule } from './clueRows'
 import { AlarmClueCards } from './AlarmClueCards'
 import { useAlarmClues } from './useAlarmClues'
 import { TimelineConfigDiffSection } from './TimelineConfigDiffSection'
@@ -914,11 +914,8 @@ export function TimelinePanel({
               truncatedConfigChangeCount={data.config_change_items_truncated ? data.config_change_items_shown : null}
               onHighlight={({ lane, fromUtc, toUtc, ...selection }) => {
                 markDone('overview')
-                // 押した行ごとの区間とまとめ方の鍵を持ち、拡大でまとめた行が分かれても後半に当てる。
-                const pressed = data.items.filter(({ id }) => selection.ids.includes(id)).flatMap((item) => {
-                  const key = timelineMergeKey(item)
-                  return key === null ? [] : [{ id: item.id, fromUtc: item.timestamp_utc, toUtc: item.end_utc ?? item.timestamp_utc, key }]
-                })
+                // 押した行ごとの区間・まとめ方の鍵と直前の同じ鍵の行を持ち、拡大や種別の足し引きでまとまり方が変わっても当てる。
+                const pressed = pressedRows(data.items, selection.ids)
                 highlightRows({
                   ...selection,
                   rule: { kind: 'marker', lane, fromUtc, toUtc, scope: highlightScope, pressed },
