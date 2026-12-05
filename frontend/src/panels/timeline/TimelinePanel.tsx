@@ -917,7 +917,7 @@ export function TimelinePanel({
                 // 押した行ごとの区間とまとめ方の鍵を持ち、拡大でまとめた行が分かれても後半に当てる。
                 const pressed = data.items.filter(({ id }) => selection.ids.includes(id)).flatMap((item) => {
                   const key = timelineMergeKey(item)
-                  return key === null ? [] : [{ fromUtc: item.timestamp_utc, toUtc: item.end_utc ?? item.timestamp_utc, key }]
+                  return key === null ? [] : [{ id: item.id, fromUtc: item.timestamp_utc, toUtc: item.end_utc ?? item.timestamp_utc, key }]
                 })
                 highlightRows({
                   ...selection,

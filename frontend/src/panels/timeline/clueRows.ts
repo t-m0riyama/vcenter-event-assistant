@@ -240,8 +240,10 @@ export type HighlightRule =
    * 件数の推移のマーカー: レーンの種別と、印が表すバケットの時刻の範囲（終わりは含まない）。
    * 押したときと同じバケットの幅なら印と同じく行の始まりで当て（元の一覧で印とちょうど一致する）、
    * 幅が違えば（拡大・戻す）、行の始まりから end_utc までの範囲が [fromUtc, toUtc) に重なる行に当てる。
-   * どちらの幅でも、押した行の区間に重なり、まとめ方の鍵（`timelineMergeKey`）が同じ行にも当てる
-   * （拡大で分かれたまとめた行の後半や、種別を外して前の行とまとまった行）。
+   * 加えて、押した行の区間に重なり、まとめ方の鍵（`timelineMergeKey`）が同じ行にも当てる（代わりの照合）。
+   * - 幅が違うとき（拡大・戻す）は、押した行すべてで使う。押した行の ID が残っていても、拡大で後半が別の行に分かれる。
+   * - 幅が同じときは、ID が今の一覧に無い押した行だけで使う（種別を外して前の行とまとまったときなど）。
+   *   ID が残っていればまとめ方は変わっていないので、ID だけで当てる。端点の一致で接する同じ鍵の別のまとまりを拾わない。
    */
   | {
     kind: 'marker'
@@ -250,8 +252,8 @@ export type HighlightRule =
     toUtc: string
     bucketSeconds: number
     scope: HighlightScope
-    /** 押した行ごとの区間とまとめ方の鍵。まとめない行（鍵が null）は持たない。 */
-    pressed: readonly { fromUtc: string; toUtc: string; key: string }[]
+    /** 押した行ごとの ID・区間・まとめ方の鍵。まとめない行（鍵が null）は持たない。 */
+    pressed: readonly { id: string; fromUtc: string; toUtc: string; key: string }[]
   }
   /**
    * 手掛かりのカード: 5.1 の当て方（`clueRows`）をそのまま使う。アラームの範囲と、押したときの一覧の期間を持つ。
@@ -317,9 +319,10 @@ export function matchHighlight(
     const from = parseApiUtcInstantMs(rule.fromUtc)
     const to = parseApiUtcInstantMs(rule.toUtc)
     const sameWidth = listing.bucket_seconds === rule.bucketSeconds
-    const pressed = rule.pressed.map(({ fromUtc, toUtc, key }) => ({
-      from: parseApiUtcInstantMs(fromUtc), to: parseApiUtcInstantMs(toUtc), key,
-    }))
+    const listedIds = new Set(listing.items.map(({ id }) => id))
+    const pressed = rule.pressed
+      .filter(({ id }) => !sameWidth || !listedIds.has(id))
+      .map(({ fromUtc, toUtc, key }) => ({ from: parseApiUtcInstantMs(fromUtc), to: parseApiUtcInstantMs(toUtc), key }))
     matched = new Set(listing.items.filter((row) => {
       if (itemMarkerLane(row) !== rule.lane || !inScope(row, rule.scope)) return false
       // 印に入るかは、幅が同じなら印と同じく行の始まりで、違えば行の範囲の重なりで決める。
@@ -329,8 +332,8 @@ export function matchHighlight(
       } else if (overlaps(row, from, to, true)) {
         return true
       }
-      // 幅が同じでも、種別を外すと間の行が消えてまとまり方が変わる（先頭が印の範囲の前の行にまとまる）。
-      // どちらの幅でも、押した行の区間に重なり、まとめ方の鍵が同じ行にも当てる。
+      // 幅が同じでも、種別を外すと間の行が消えてまとまり方が変わる（先頭が印の範囲の前の行にまとまり、押した行の ID が消える）。
+      // そのときと幅が違うときは、押した行の区間に重なり、まとめ方の鍵が同じ行にも当てる。
       const key = timelineMergeKey(row)
       return key !== null && pressed.some((part) => part.key === key && overlaps(row, part.from, part.to))
     }).map(({ id }) => id))

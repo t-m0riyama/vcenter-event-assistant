@@ -267,7 +267,7 @@ describe('matchHighlight', () => {
         const to = new Date(Math.min(from + bucketCount * 600_000, Date.parse(toUtc))).toISOString()
         const pressed = items.filter(({ id }) => itemIds.includes(id)).flatMap((item) => {
           const key = timelineMergeKey(item)
-          return key ? [{ fromUtc: item.timestamp_utc, toUtc: item.end_utc ?? item.timestamp_utc, key }] : []
+          return key ? [{ id: item.id, fromUtc: item.timestamp_utc, toUtc: item.end_utc ?? item.timestamp_utc, key }] : []
         })
         const rule = marker({ lane: kind, fromUtc: new Date(from).toISOString(), toUtc: to, pressed })
         expect(ids(matchHighlight({ ids: new Set(), rule }, listing(items))).sort()).toEqual([...itemIds].sort())
@@ -308,7 +308,7 @@ describe('matchHighlight', () => {
   it('幅が同じでも、種別を外して前の行とまとまった行に、押した行の区間とまとめ方の鍵で当たる', () => {
     // 押したときの一覧: 同じ鍵の 2 つのイベントの間にログの行があり、別の行だった。00:10〜00:20 の印で後ろの行を押した。
     const pressedRow = row('event:2', { timestamp_utc: '2026-03-22T00:12:00Z', end_utc: null })
-    const rule = marker({ pressed: [{ fromUtc: pressedRow.timestamp_utc, toUtc: pressedRow.timestamp_utc, key: timelineMergeKey(pressedRow)! }] })
+    const rule = marker({ pressed: [{ id: pressedRow.id, fromUtc: pressedRow.timestamp_utc, toUtc: pressedRow.timestamp_utc, key: timelineMergeKey(pressedRow)! }] })
     const description = { ids: new Set(['event:2']), rule }
     // ログを外して読み直すと（幅は同じ）、前のイベントの ID の 1 行にまとまる。始まりは印の範囲の前。
     const merged = row('event:1', { timestamp_utc: '2026-03-22T00:05:00Z', end_utc: '2026-03-22T00:12:00Z' })
@@ -318,12 +318,31 @@ describe('matchHighlight', () => {
     expect(ids(matchHighlight(description, listing([merged, otherType, laterGroup], 600)))).toEqual(['event:1'])
   })
 
+  it('同じ鍵の別のまとまりが同時刻で接していても、元の一覧では印の行だけに当たる', () => {
+    const buckets = ['00:00', '00:10'].map((time) => ({
+      bucket_start_utc: `2026-03-22T${time}:00Z`, event_total: 0, event_notable: 0, alert: 0, metric_breach: 0, log_error: 0,
+    }))
+    // 同じ鍵のイベントが 00:09:59〜00:10:00 の 1 行にまとまり、そのあとに別種のイベントと同じ鍵のイベントが 00:10:00 に並ぶ。
+    const earlier = row('event:1', { timestamp_utc: '2026-03-22T00:09:59Z', end_utc: '2026-03-22T00:10:00Z' })
+    const otherType = row('event:3', { timestamp_utc: '2026-03-22T00:10:00Z', end_utc: null, ref: { entity_moid: 'host-1', event_type: 'Other' } })
+    const sameKey = row('event:4', { timestamp_utc: '2026-03-22T00:10:00Z', end_utc: null })
+    const items = [earlier, otherType, sameKey]
+    const [lane] = buildItemMarkers(items, buckets, 600, '2026-03-22T00:20:00Z')
+    const marker10 = lane.markers.find(({ bucketIndex }) => bucketIndex === 1)!
+    expect(marker10.itemIds).toEqual(['event:3', 'event:4'])
+    const pressed = items.filter(({ id }) => marker10.itemIds.includes(id)).map((item) => ({
+      id: item.id, fromUtc: item.timestamp_utc, toUtc: item.end_utc ?? item.timestamp_utc, key: timelineMergeKey(item)!,
+    }))
+    const rule = marker({ pressed })
+    expect(ids(matchHighlight({ ids: new Set(marker10.itemIds), rule }, listing(items)))).toEqual(['event:3', 'event:4'])
+  })
+
   it('広い期間で押したまとめた行の後半は、拡大して分かれても、同じまとめ方の鍵の行にだけ当たる', () => {
     // 1200 秒で 00:00〜00:20 の印を押した。押した行は 00:15 から 00:28 まで続く。
     const pressedRow = row('event:1', { timestamp_utc: '2026-03-22T00:15:00Z', end_utc: '2026-03-22T00:28:00Z' })
     const rule = marker({
       fromUtc: '2026-03-22T00:00:00Z', bucketSeconds: 1200,
-      pressed: [{ fromUtc: pressedRow.timestamp_utc, toUtc: pressedRow.end_utc!, key: timelineMergeKey(pressedRow)! }],
+      pressed: [{ id: pressedRow.id, fromUtc: pressedRow.timestamp_utc, toUtc: pressedRow.end_utc!, key: timelineMergeKey(pressedRow)! }],
     })
     const description = { ids: new Set(['event:1']), rule }
     const later = row('event:3', { timestamp_utc: '2026-03-22T00:24:00Z', end_utc: '2026-03-22T00:28:00Z' })
@@ -340,7 +359,7 @@ describe('matchHighlight', () => {
     const longRow = row('event:1', { timestamp_utc: '2026-03-22T00:00:00Z', end_utc: '2026-03-22T12:00:00Z' })
     const rule = marker({
       fromUtc: '2026-03-22T00:00:00Z', toUtc: '2026-03-22T01:00:00Z', bucketSeconds: 3600,
-      pressed: [{ fromUtc: longRow.timestamp_utc, toUtc: longRow.end_utc!, key: timelineMergeKey(longRow)! }],
+      pressed: [{ id: longRow.id, fromUtc: longRow.timestamp_utc, toUtc: longRow.end_utc!, key: timelineMergeKey(longRow)! }],
     })
     // 06:00〜07:00 に拡大すると、まとめた行は分かれ、同じレーンに別の種類・対象の行も並ぶ。
     const part = row('event:40', { timestamp_utc: '2026-03-22T06:10:00Z', end_utc: '2026-03-22T06:20:00Z' })
