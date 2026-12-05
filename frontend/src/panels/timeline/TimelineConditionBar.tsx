@@ -16,9 +16,10 @@ import type { EntityCandidate } from './timelineModel'
 type Controller = ReturnType<typeof useTimelineViewController>
 
 export function TimelineConditionSummary({ c, compact = false }: { c: Controller; compact?: boolean }) {
-  const { conditions, timeZone } = c
+  const { timeZone } = c
+  const conditions = compact ? c.draftConditions : c.conditions
   const loadedRequest = compact ? null : c.loadedRequest
-  const { selection, endpoints, resolvedAtMs } = (compact ? null : c.loadedPeriod) ?? c.resolvedPeriod
+  const { selection, endpoints, resolvedAtMs } = compact ? c.draftPeriod : c.loadedPeriod ?? c.resolvedPeriod
   const rangeLabel = formatTimelineRangeLabel(selection, endpoints, timeZone, resolvedAtMs)
   const anchor = loadedRequest ? loadedRequest.anchor : conditions.anchor
   const vcenterId = loadedRequest ? loadedRequest.vcenter_id : conditions.vcenterId
@@ -36,16 +37,14 @@ export function TimelineConditionSummary({ c, compact = false }: { c: Controller
     <div className={compact ? 'timeline-condition-summary timeline-condition-summary--compact' : 'timeline-condition-summary'}
       role={compact ? undefined : 'group'} aria-label={compact ? undefined : '調査条件の要約'}
     >
-      <strong>{rangeLabel}</strong>
+      <strong title={rangeLabel}>{rangeLabel}</strong>
       {anchor && <span>起点 {formatIsoInTimeZone(anchor, timeZone)}</span>}
       {scopeLabel && <span className="timeline-condition-summary__scope">対象 {scopeLabel}</span>}
       {!compact && <>
         <span className="timeline-condition-summary__wide">vCenter {vcenterName}</span>
         <span className="timeline-condition-summary__wide">対象 {entity || '指定なし'}</span>
       </>}
-      {(!compact || sources.length < TIMELINE_SOURCE_KINDS.length) && (
-        <span className="timeline-condition-summary__sources">{compact ? sourceLabel : `種別 ${sourceLabel}`}</span>
-      )}
+      {!compact && <span className="timeline-condition-summary__sources">種別 {sourceLabel}</span>}
     </div>
   )
 }

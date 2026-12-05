@@ -52,7 +52,7 @@ export async function shots(page, { base, save }) {
   await settle()
   await shot('anchor-initial')
 
-  // 5. 390px 幅（4 段は 2 列、次にすることは文とボタンの 2 行）。読み込みは増やさない。
+  // 5. 390px 幅（現在の段のメニューと、次にすることの開閉）。読み込みは増やさない。
   await page.setViewportSize({ width: 390, height: 844 })
   await page.evaluate(() => window.scrollTo(0, 0))
   await settle()

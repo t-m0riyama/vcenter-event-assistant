@@ -17,6 +17,7 @@ type Props = {
   items: readonly TimelineViewItem[]
   timeZone: string
   nearestAnchorId: string | null
+  emphasizeNearest?: boolean
   expandedIds: ReadonlySet<string>
   highlightedIds: ReadonlySet<string> | undefined
   cluesByRow: ReadonlyMap<string, readonly ClueLink[]>
@@ -72,6 +73,7 @@ function ItemRow({
   item,
   timeZone,
   isNearest,
+  emphasizeEntry,
   expanded,
   isRevealed,
   isHighlighted,
@@ -86,6 +88,7 @@ function ItemRow({
   item: TimelineViewItem
   timeZone: string
   isNearest: boolean
+  emphasizeEntry: boolean
   expanded: boolean
   isRevealed: boolean
   isHighlighted: boolean
@@ -113,7 +116,7 @@ function ItemRow({
     .join(' ')
 
   return (
-    <li id={domId} className={classes} data-item-id={item.id}>
+    <li id={domId} className={classes} data-item-id={item.id} data-entry-emphasis={emphasizeEntry || undefined}>
       <button
         type="button"
         id={`${domId}-button`}
@@ -309,6 +312,7 @@ export function TimelineItemList({
   items,
   timeZone,
   nearestAnchorId,
+  emphasizeNearest,
   expandedIds,
   highlightedIds,
   cluesByRow,
@@ -340,6 +344,7 @@ export function TimelineItemList({
           item={item}
           timeZone={timeZone}
           isNearest={item.id === nearestAnchorId}
+          emphasizeEntry={emphasizeNearest === true && item.id === nearestAnchorId}
           expanded={expandedIds.has(item.id)}
           isRevealed={reveal?.expand === true && reveal.id === item.id}
           isHighlighted={highlightedIds?.has(item.id) ?? false}

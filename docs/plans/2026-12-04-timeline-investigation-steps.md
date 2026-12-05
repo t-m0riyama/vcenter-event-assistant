@@ -48,8 +48,8 @@
 | F2 | 入口の残り（対象を絞る・保存結果）、対象が未確定のときの候補、出来事のマーカーの切り替え | マージ済み [PR #487](https://github.com/t-m0riyama/vcenter-event-assistant/pull/487) |
 | G1 | 強調の寿命の改訂（時刻・種別・対象で当て直す。`frontend.md` の改訂を含む） | マージ済み [PR #488](https://github.com/t-m0riyama/vcenter-event-assistant/pull/488) |
 | G2 | 条件の下書き、範囲を変える前の知らせ、要確認 | マージ済み [PR #490](https://github.com/t-m0riyama/vcenter-event-assistant/pull/490) |
-| H | 段 4 の「調査の保存と共有」（裏付けの候補、追加した証跡、viewer の見せ方） | レビュー中 |
-| I | 768px 以下の仕上げ、E2E、画面写真の取り直し、利用者ガイドの通しの見直し | 未着手 |
+| H | 段 4 の「調査の保存と共有」（裏付けの候補、追加した証跡、viewer の見せ方） | マージ済み [PR #491](https://github.com/t-m0riyama/vcenter-event-assistant/pull/491) |
+| I | 768px 以下の仕上げ、E2E、画面写真の取り直し、利用者ガイドの通しの見直し | レビュー中 |
 
 - 各 PR は単独でマージでき、テストが通る状態にする。上の表の順に進める。
 - バックエンドの変更は要らない（理由は 5.4）。
