@@ -383,12 +383,16 @@ export function TimelinePanel({
         : null
     }
     const forgetVisibleFocus = (event: FocusEvent) => {
-      const target = focusedControl.current?.target
-      // body に移ると focusin が来ない。見えている操作を離れた時点で記録を消す。
-      // 幅変更で先に隠れた操作や、描画で消えた操作は、復帰に使うため記録を残す。
-      if (target && event.target === target && target.isConnected && !isHiddenFocusTarget(target)) {
-        focusedControl.current = null
-      }
+      const control = focusedControl.current
+      if (!control || event.target !== control.target) return
+      const { target } = control
+      // Chromium は DOM から外す直前に focusout を送る。削除と React のレイアウト effect を待つ。
+      queueMicrotask(() => {
+        if (focusedControl.current === control && target.isConnected &&
+          document.activeElement !== target && !isHiddenFocusTarget(target)) {
+          focusedControl.current = null
+        }
+      })
     }
     document.addEventListener('focusin', rememberFocus)
     document.addEventListener('focusout', forgetVisibleFocus)

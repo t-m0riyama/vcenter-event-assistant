@@ -226,6 +226,20 @@ function setViewportWidth(width: number) {
   act(() => happyDOM.setViewport({ width }))
 }
 
+function blurFocusedControlBeforeRemoval(control: HTMLElement) {
+  const blurredWhileConnected = vi.fn()
+  const removeChild = Node.prototype.removeChild
+  // happy-dom は削除時に発火しないため、Chromium と同じく DOM から外す直前に blur と focusout を送る。
+  const spy = vi.spyOn(Node.prototype, 'removeChild').mockImplementation(function (this: Node, child: Node) {
+    if (document.activeElement === control && child.contains(control)) {
+      blurredWhileConnected(control.isConnected)
+      control.blur()
+    }
+    return removeChild.call(this, child)
+  })
+  return { blurredWhileConnected, restore: () => spy.mockRestore() }
+}
+
 function pageScrollTarget(target: HTMLElement) {
   return target.closest<HTMLElement>('.timeline-workbench__column') ?? target
 }
@@ -3678,6 +3692,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         visible = !hiddenBeforeBlur
         summary.blur()
         expect(document.body).toHaveFocus()
+        await Promise.resolve()
         visible = false
         setViewportWidth(1280)
         expect(hiddenBeforeBlur ? investigationSteps().querySelector('[aria-current="step"]') : document.body).toHaveFocus()
@@ -3709,14 +3724,56 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         if (releasedByUser) {
           control.blur()
           expect(document.body).toHaveFocus()
+          await Promise.resolve()
         }
-        await act(async () => { harness.calls[1].resolve(jsonResponse({ detail: '読み込み失敗' }, 500)) })
+        const removal = blurFocusedControlBeforeRemoval(control)
+        try {
+          await act(async () => { harness.calls[1].resolve(jsonResponse({ detail: '読み込み失敗' }, 500)) })
+        } finally {
+          removal.restore()
+        }
+        if (releasedByUser) {
+          expect(removal.blurredWhileConnected).not.toHaveBeenCalled()
+        } else {
+          expect(removal.blurredWhileConnected).toHaveBeenCalledExactlyOnceWith(true)
+        }
         await header.findByRole('alert')
         expect(control).not.toBeInTheDocument()
         expect(releasedByUser ? document.body : header.getByRole('status', { name: 'タイムラインの読み込み' })).toHaveFocus()
       } finally {
         setViewportWidth(originalWidth)
       }
+    },
+  )
+
+  it.each(['最後までフォーカス', 'ウィンドウを離れる', '更新ボタンから移る'])(
+    '幅を変えずに読み直して「詳しく」が消えたら状態へフォーカスを移す（%s）',
+    async (beforeRemoval) => {
+      setup()
+      renderTimeline()
+      await answer(0, populated({ truncated: true, total_items: 500, omitted_sources: [{ source: 'log', reason: 'limit' }] }))
+      const header = within(investigationHeader())
+      const control = header.getByRole('button', { name: '詳しく', exact: true })
+      const refresh = header.getByRole('button', { name: '更新' })
+      fireEvent.click(refresh)
+      if (beforeRemoval === '更新ボタンから移る') refresh.focus()
+      control.focus()
+      if (beforeRemoval === 'ウィンドウを離れる') {
+        // focusout の通知後も、文書内の activeElement は同じ操作を指す。
+        fireEvent.focusOut(control)
+      }
+      // 先に発生した focusout の判定を済ませてから、読み込み結果を描画する。
+      await Promise.resolve()
+      expect(control).toHaveFocus()
+      const removal = blurFocusedControlBeforeRemoval(control)
+      try {
+        await answer(1)
+      } finally {
+        removal.restore()
+      }
+      expect(removal.blurredWhileConnected).toHaveBeenCalledExactlyOnceWith(true)
+      expect(control).not.toBeInTheDocument()
+      expect(header.getByRole('status', { name: 'タイムラインの読み込み' })).toHaveFocus()
     },
   )
 

@@ -628,6 +628,29 @@ test('幅 390px では操作を勧めない案内を 1 行で省略し、次の�
   expect(forwardBox!.y + forwardBox!.height).toBeLessThanOrEqual(groupBox!.y + groupBox!.height)
 })
 
+test('幅を変えずに読み直して「詳しく」が消えたらタイムラインの読み込みへフォーカスを移す', async ({ page }) => {
+  const { header, view } = await openWorkbench(page, { width: 390, height: 844, withNotices: true })
+  const details = header.getByRole('button', { name: '詳しく', exact: true })
+  await expect(details).toBeVisible()
+  let finishRequest!: () => void
+  const pending = new Promise<void>((resolve) => { finishRequest = resolve })
+  await page.route(timelineViewUrl, async (route) => {
+    await pending
+    await route.fulfill({ json: { ...view, truncated: false, total_items: view.items.length, omitted_sources: [] } })
+  })
+  const refresh = header.getByRole('button', { name: '更新', exact: true })
+  try {
+    await refresh.press('Enter')
+    await expect(refresh).toHaveAttribute('aria-busy', 'true')
+    await details.focus()
+    await expect(details).toBeFocused()
+  } finally {
+    finishRequest()
+  }
+  await expect(details).toHaveCount(0)
+  await expect(header.getByRole('status', { name: 'タイムラインの読み込み' })).toBeFocused()
+})
+
 for (const { width, height, maxHeight } of [
   { width: 1280, height: 720, maxHeight: 190 },
   { width: 390, height: 844, maxHeight: 280 },
