@@ -3555,6 +3555,44 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     }
   })
 
+  it.each([
+    ['読み込み中', '結果が出ると、次にすることをここに示します。'],
+    ['失敗', '結果を読み込めませんでした。時間をおいて、状態の知らせの「再読み込み」で読み込み直します。'],
+    ['段 3 で行を勧める', '一覧の行を開き、内容と前後の出来事を確かめます。'],
+  ])('狭い画面で勧めるボタンが無いときは案内を直接表示する（%s）', async (state, guidance) => {
+    const originalWidth = window.innerWidth
+    try {
+      setViewportWidth(390)
+      setup()
+      renderTimeline()
+      const header = within(investigationHeader())
+      if (state === '失敗') {
+        await waitFor(() => expect(harness.calls).toHaveLength(1))
+        await act(async () => { harness.calls[0].resolve(jsonResponse({ detail: '読み込み失敗' }, 500)) })
+        await header.findByRole('alert')
+      } else if (state === '段 3 で行を勧める') {
+        await answer(0)
+        const menu = header.getByText(/手掛かりを見つける/).closest('details')!
+        menu.open = true
+        fireEvent(menu, new Event('toggle'))
+        fireEvent.click(within(menu).getByRole('button', { name: /^3 出来事で確かめる/ }))
+      }
+      const next = header.getByRole('group', { name: '次にすること' })
+      const text = within(next).getByText(guidance, { selector: 'p[title]' })
+      expect(text).toBeVisible()
+      expect(text).toHaveAttribute('title', guidance)
+      expect(within(next).queryByRole('button', { name: '次にすること' })).not.toBeInTheDocument()
+      const mobile = timelineStyles().filter((rule): rule is CSSMediaRule => rule instanceof CSSMediaRule &&
+        rule.conditionText === '(max-width: 768px)').flatMap((rule) => Array.from(rule.cssRules))
+        .filter((rule): rule is CSSStyleRule => rule instanceof CSSStyleRule)
+      const firstRow = mobile.find((rule) => text.matches(rule.selectorText) && rule.style.gridColumn === '1 / -1')
+      expect(firstRow?.style.gridRow).toBe('1')
+      expect(mobile.some((rule) => text.matches(rule.selectorText) && rule.style.position === 'absolute')).toBe(false)
+    } finally {
+      setViewportWidth(originalWidth)
+    }
+  })
+
   it('見出しにフォーカスがあるまま 768px をまたいだら、現在の段の操作へフォーカスを移す', async () => {
     const originalWidth = window.innerWidth
     try {
@@ -3573,6 +3611,50 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       setViewportWidth(769)
       expect(investigationSteps().querySelector('[aria-current="step"]')).toHaveFocus()
       expect(menu.open).toBe(false)
+    } finally {
+      setViewportWidth(originalWidth)
+    }
+  })
+
+  it('768px をまたいでも、見出しに残る更新ボタンのフォーカスはそのままにする', async () => {
+    const originalWidth = window.innerWidth
+    try {
+      setViewportWidth(769)
+      setup()
+      renderTimeline()
+      await answer(0)
+      const refresh = within(investigationHeader()).getByRole('button', { name: '更新' })
+      refresh.focus()
+      for (const width of [768, 769]) {
+        setViewportWidth(width)
+        expect(refresh).toHaveFocus()
+      }
+    } finally {
+      setViewportWidth(originalWidth)
+    }
+  })
+
+  it('768px をまたいだら、作り直した主操作から現在の段へ移すが見出しの外のフォーカスは奪わない', async () => {
+    const originalWidth = window.innerWidth
+    try {
+      setViewportWidth(769)
+      setup()
+      renderTimeline()
+      await answer(0)
+      const outside = screen.getByRole('combobox', { name: '並び順' })
+      const header = within(investigationHeader())
+      const next = within(header.getByRole('group', { name: '次にすること' }))
+      outside.focus()
+      setViewportWidth(768)
+      expect(outside).toHaveFocus()
+      next.getByRole('button', { name: '件数の推移を見る' }).focus()
+      window.addEventListener('resize', () => outside.focus(), { once: true })
+      setViewportWidth(769)
+      expect(outside).toHaveFocus()
+
+      next.getByRole('button', { name: '件数の推移を見る' }).focus()
+      setViewportWidth(768)
+      expect(header.getByLabelText(/^調査の手順 2 手掛かりを見つける/, { selector: 'summary' })).toHaveFocus()
     } finally {
       setViewportWidth(originalWidth)
     }
@@ -4101,6 +4183,9 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     const nearestOutline = timelineStyles().find((rule): rule is CSSStyleRule => rule instanceof CSSStyleRule &&
       rule.selectorText === '.timeline-row--nearest')
     expect(nearestOutline?.style.boxShadow).toBe('0 0 0 2px var(--color-primary)')
+    const entryOutline = timelineStyles().find((rule): rule is CSSStyleRule => rule instanceof CSSStyleRule &&
+      rule.selectorText.includes('.timeline-row--nearest[data-entry-emphasis') && row.matches(rule.selectorText))
+    expect(entryOutline?.style.outlineOffset).toBe('-5px')
     fireEvent.change(screen.getByLabelText('並び順'), { target: { value: 'asc' } })
     expect(row).not.toHaveAttribute('data-entry-emphasis')
     expect(row).toHaveClass('timeline-row--nearest')
@@ -4128,6 +4213,41 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     const chart = screen.getByRole('application', { name: '件数の推移グラフ' })
     fireEvent.keyDown(chart, { key: 'End' })
     expect(reopenedRow).not.toHaveAttribute('data-entry-emphasis')
+  })
+
+  it.each(['段の名前', '移動先'])('見出しで案内と注記を読む間は入口の枠を保ち、メニューの%sを選ぶと外す', async (selection) => {
+    const originalWidth = window.innerWidth
+    try {
+      setViewportWidth(390)
+      window.history.replaceState(null, '', FIXED_IMPACT_HASH)
+      setup()
+      renderTimeline()
+      await answer(0, populated({ truncated: true, total_items: 500, omitted_sources: [{ source: 'log', reason: 'limit' }] }))
+      const target = screen.getByRole('region', { name: '絞った対象の影響範囲と変更' })
+      const header = within(investigationHeader())
+      const guide = within(header.getByRole('group', { name: '次にすること' })).getByRole('button', { name: '次にすること' })
+      const summary = header.getByLabelText(/^調査の手順 3 出来事で確かめる/, { selector: 'summary' })
+      const menu = summary.closest('details')!
+      expect(target).toHaveAttribute('data-entry-emphasis', 'true')
+      for (const disclosure of [guide, resultNotesToggle()]) {
+        fireEvent.click(disclosure)
+        expect(disclosure).toHaveAttribute('aria-expanded', 'true')
+        expect(target).toHaveAttribute('data-entry-emphasis', 'true')
+        fireEvent.click(disclosure)
+        expect(disclosure).toHaveAttribute('aria-expanded', 'false')
+        expect(target).toHaveAttribute('data-entry-emphasis', 'true')
+      }
+      fireEvent.click(summary)
+      menu.open = true
+      fireEvent(menu, new Event('toggle'))
+      expect(target).toHaveAttribute('data-entry-emphasis', 'true')
+      const name = selection === '段の名前' ? /^2 手掛かりを見つける/ : '件数の推移を見る'
+      fireEvent.click(within(menu).getByRole('button', { name }))
+      expect(menu.open).toBe(false)
+      expect(target).not.toHaveAttribute('data-entry-emphasis')
+    } finally {
+      setViewportWidth(originalWidth)
+    }
   })
 
   it.each([

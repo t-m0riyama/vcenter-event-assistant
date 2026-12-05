@@ -143,7 +143,8 @@ function TimelineResultNoticeSummary({ notices, open, onToggle, detailsId }: {
   return (
     <span className="timeline-investigation-header__notice-summary">
       {labels.length > 0 && <span className="timeline-investigation-header__notice-labels">{labels.join('・')}（{notices.length} 件）</span>}
-      <button type="button" className="btn btn--gray" aria-expanded={open} aria-controls={detailsId} onClick={onToggle}>
+      <button type="button" className="btn btn--gray" data-preserve-entry-emphasis
+        aria-expanded={open} aria-controls={detailsId} onClick={onToggle}>
         詳しく
       </button>
     </span>
@@ -172,7 +173,8 @@ export function TimelineInvestigationHeader({
   const nextTextId = useId()
   const nextRef = useRef<HTMLDivElement>(null)
   const [expandedNextText, setExpandedNextText] = useState<string | null>(null)
-  const nextTextOpen = compact && expandedNextText === next.text
+  const hasCompactNextToggle = compact && next.action !== null
+  const nextTextOpen = hasCompactNextToggle && expandedNextText === next.text
   // 注記の「詳しく」の開閉は、読み込んだ条件か注記が替わったら閉じ直す。
   const noticesKey = JSON.stringify([c.loadedConditionsKey, resultNotices.map(({ label, message }) => [label, message])])
   const [noticesView, setNoticesView] = useState({ key: noticesKey, open: false })
@@ -287,7 +289,7 @@ export function TimelineInvestigationHeader({
             event.currentTarget.querySelector('summary')?.focus({ preventScroll: true })
           }}
         >
-          <summary className="btn btn--gray" aria-controls={menuOpen ? menuId : undefined}
+          <summary className="btn btn--gray" data-preserve-entry-emphasis aria-controls={menuOpen ? menuId : undefined}
             aria-label={compact ? `調査の手順 ${currentStepLabel}` : undefined}>
             {compact ? <><span className="timeline-investigation-header__menu-label">{currentStepLabel}</span> <span aria-hidden="true">▾</span></> : '移動先'}
           </summary>
@@ -315,14 +317,18 @@ export function TimelineInvestigationHeader({
         }}
       >
         {compact && primaryAction}
-        {compact ? (
+        {hasCompactNextToggle && (
           <button type="button" className="btn btn--gray timeline-investigation-header__next-toggle"
+            data-preserve-entry-emphasis
             aria-expanded={nextTextOpen} aria-controls={nextTextId}
             aria-describedby={nextTextId} title={next.text}
             onClick={() => setExpandedNextText(nextTextOpen ? null : next.text)}
           >次にすること</button>
-        ) : <span className="timeline-investigation-header__next-label" aria-hidden="true">次にすること</span>}
-        <p id={nextTextId} className="timeline-investigation-header__next-text" title={next.text} hidden={compact && !nextTextOpen}>{next.text}</p>
+        )}
+        {!compact && <span className="timeline-investigation-header__next-label" aria-hidden="true">次にすること</span>}
+        <p id={nextTextId} className="timeline-investigation-header__next-text" title={next.text}
+          data-inline={compact && !hasCompactNextToggle || undefined} hidden={hasCompactNextToggle && !nextTextOpen}
+        >{next.text}</p>
         <p className="visually-hidden" aria-live="polite">{next.announcement}</p>
         {((!compact && primaryAction) || next.forward || next.returnToRow) && (
           <span className="timeline-investigation-header__next-buttons">

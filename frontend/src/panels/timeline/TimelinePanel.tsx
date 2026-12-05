@@ -138,15 +138,15 @@ export function TimelinePanel({
   const resultsRef = useRef<HTMLDivElement>(null)
   const headerRef = useRef<HTMLElement>(null)
   const focusBeforeResize = useRef<HTMLElement | null>(null)
-  const headerHadFocus = useRef(false)
+  const headerFocusBeforeResize = useRef<HTMLElement | null>(null)
   const subscribeToWorkbenchWidth = useCallback((onChange: () => void) => {
     let previous = timelineViewport()
     const onResize = () => {
       const viewport = timelineViewport()
       if (viewport === previous) return
       const focused = document.activeElement
-      headerHadFocus.current = (viewport === 'compact' || previous === 'compact') &&
-        Boolean(headerRef.current?.contains(focused))
+      headerFocusBeforeResize.current = (viewport === 'compact' || previous === 'compact') &&
+        focused instanceof HTMLElement && headerRef.current?.contains(focused) ? focused : null
       if (viewport === 'wide' || previous === 'wide') {
         focusBeforeResize.current = focused instanceof HTMLElement && resultsRef.current?.contains(focused) ? focused : null
       }
@@ -163,11 +163,14 @@ export function TimelinePanel({
     // DOM の移動だけで外れたフォーカスを戻す。別の操作に移った場合はそのままにする。
     const focused = focusBeforeResize.current
     focusBeforeResize.current = null
-    const moveHeaderFocus = headerHadFocus.current
-    headerHadFocus.current = false
+    const headerFocus = headerFocusBeforeResize.current
+    headerFocusBeforeResize.current = null
     const header = headerRef.current
-    if (active && moveHeaderFocus && header &&
-      (document.activeElement === document.body || header.contains(document.activeElement))) {
+    const currentFocus = document.activeElement
+    // 主操作は狭い画面で別の行に作り直すため、元のボタンが外れてフォーカスを失う。
+    // その場合は、現在の段の操作からキーボードで調査を続けられるようにする。
+    if (active && headerFocus && header &&
+      (currentFocus === document.body || (currentFocus === headerFocus && !headerFocus.isConnected))) {
       const menu = header.querySelector<HTMLDetailsElement>('.timeline-investigation-header__menu')
       if (menu) menu.open = false
       const target = viewport === 'compact'
@@ -176,7 +179,7 @@ export function TimelinePanel({
       target?.focus({ preventScroll: true })
       return
     }
-    if (active && focused?.isConnected && document.activeElement === document.body) {
+    if (active && focused?.isConnected && currentFocus === document.body) {
       focused.focus({ preventScroll: true })
     }
   }, [active, viewport])

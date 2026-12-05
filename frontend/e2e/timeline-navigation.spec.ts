@@ -35,6 +35,12 @@ for (const { width, height } of [{ width: 390, height: 844 }, { width: 768, heig
     const steps = investigationSteps(page)
     const destinations = stepMenuToggle(page)
     const menu = stepMenu(page)
+    const nearest = page.getByRole('button', { name: /起点に最も近い.*CPU 高負荷/ })
+    const nearestFrame = nearest.locator('xpath=..')
+    await expect(nearestFrame).toHaveClass(/timeline-row--nearest/)
+    await expect(nearestFrame).toHaveAttribute('data-entry-emphasis', 'true')
+    await expect(nearestFrame).toHaveCSS('outline-offset', '-5px')
+    await expectNearestShadow(nearestFrame)
     // 起点付きで開くと段 3 から始める。4 段はメニューを開いたときだけ出る。
     await expect(destinations).toContainText('3 出来事で確かめる')
     await expect(steps).toBeHidden()
@@ -75,22 +81,42 @@ for (const { width, height } of [{ width: 390, height: 844 }, { width: 768, heig
     await expectBelow(itemsHeading, header)
 
     await expect(destinations).toBeInViewport({ ratio: 1 })
+    const scrollBeforeStep = await pageScrollOffset(page)
+    await selectStepInPlace(page, '3 出来事で確かめる', 'tap')
+    await expect(menu).toHaveJSProperty('open', false)
+    await expect(itemsHeading).toBeFocused()
+    await expectPageToStayAt(page, scrollBeforeStep)
+
     await expect(steps.getByRole('button', { name: '起点付近へ移動' })).toBeHidden()
     await clickInPlace(page, destinations)
     const sameDestination = menu.getByRole('button', { name: '出来事の一覧を見る', exact: true })
     await expect(sameDestination).toBeInViewport({ ratio: 1 })
-    const scrollBeforeTap = await page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }))
+    expect((await sameDestination.boundingBox())!.height).toBe(40)
+    const scrollBeforeTap = await pageScrollOffset(page)
     await clickInPlace(page, sameDestination)
     await expect(menu).toHaveJSProperty('open', false)
     await expect(itemsHeading).toBeFocused()
-    await expect.poll(async () => page.evaluate(({ x, y }) => Math.max(Math.abs(window.scrollX - x), Math.abs(window.scrollY - y)),
-      scrollBeforeTap)).toBeLessThanOrEqual(1)
+    await expectPageToStayAt(page, scrollBeforeTap)
 
     await clickInPlace(page, destinations)
-    await menu.getByRole('button', { name: '起点付近へ移動' }).press('Enter')
-    const nearest = page.getByRole('button', { name: /起点に最も近い.*CPU 高負荷/ })
+    const jumpToAnchor = menu.getByRole('button', { name: '起点付近へ移動', exact: true })
+    await jumpToAnchor.press('Enter')
     await expect(nearest).toBeFocused()
     await expect(nearest).toHaveAttribute('aria-expanded', 'true')
+    await expectBelow(nearest, header)
+    // すでに起点の行を表示しているので、もう一度選んでもページを送る必要はない。
+    await waitForPageToSettle(page)
+    const scrollBeforeAnchorTap = await pageScrollOffset(page)
+    await clickInPlace(page, destinations)
+    await expect(jumpToAnchor).toBeInViewport({ ratio: 1 })
+    expect((await jumpToAnchor.boundingBox())!.height).toBe(40)
+    await clickInPlace(page, jumpToAnchor)
+    await expect(menu).toHaveJSProperty('open', false)
+    await expect(nearest).toBeFocused()
+    await expect(nearest).toHaveAttribute('aria-expanded', 'true')
+    await expectPageToStayAt(page, scrollBeforeAnchorTap)
+    await expect(nearestFrame).not.toHaveAttribute('data-entry-emphasis', 'true')
+    await expectNearestShadow(nearestFrame)
 
     const sort = items.getByRole('combobox', { name: '並び順' })
     const filters = items.getByRole('group', { name: '出来事の一覧の絞り込み' })
@@ -113,16 +139,16 @@ for (const { width, height } of [{ width: 390, height: 844 }, { width: 768, heig
     const save = menu.getByRole('button', { name: '保存と共有へ' })
     await clickInPlace(page, destinations)
     await save.focus()
-    const scrollBeforeEscape = await page.evaluate(() => window.scrollY)
+    const scrollBeforeEscape = await pageScrollOffset(page)
     await page.keyboard.press('Escape')
     await expect(menu).toHaveJSProperty('open', false)
     await expect(destinations).toBeFocused()
-    expect(await page.evaluate(() => window.scrollY)).toBe(scrollBeforeEscape)
+    await expectPageToStayAt(page, scrollBeforeEscape)
     await clickInPlace(page, destinations)
     await save.focus()
     await page.keyboard.press('Tab')
     await expect(menu).toHaveJSProperty('open', false)
-    await expect(nextAction(page).locator(':focus')).toBeVisible()
+    await expect(menu.locator(':focus')).toHaveCount(0)
     await clickInPlace(page, destinations)
     await expect(save).toBeVisible()
     await page.mouse.click(3, 180)
@@ -293,6 +319,12 @@ for (const saved of [false, true]) {
       await snapshots.getByRole('button', { name: snapshot.operator_note, exact: true }).click()
       await expect(header.getByRole('note', { name: '保存結果を表示中' })).toBeFocused()
       await expect(header.getByRole('button', { name: '保存結果の詳細' })).toHaveAttribute('aria-expanded', 'false')
+      const originalViewport = page.viewportSize()!
+      await page.setViewportSize({ width: 390, height: 844 })
+      for (const name of ['現在のデータで再集計', '保存結果の詳細']) {
+        expect((await header.getByRole('button', { name, exact: true }).boundingBox())!.height).toBe(44)
+      }
+      await page.setViewportSize(originalViewport)
     }
     await clickInPlace(page, stepButton(page, '3 出来事で確かめる'))
     await expectBelow(items.getByRole('heading', { name: '出来事の一覧' }), header)
@@ -313,8 +345,8 @@ test('短い画面でも 360px の列を見出しに隠さずに表示し、ペ�
   expect((await items.boundingBox())!.height).toBeCloseTo(360, 0)
   await expectWorkbenchHeight(page, items, header, 360)
   await items.evaluate((element) => window.scrollBy(0, element.getBoundingClientRect().bottom - window.innerHeight))
-  await expect.poll(() => items.evaluate((element) => element.getBoundingClientRect().bottom - window.innerHeight))
-    .toBeLessThanOrEqual(1)
+  await waitForPageToSettle(page)
+  expect(await items.evaluate((element) => element.getBoundingClientRect().bottom - window.innerHeight)).toBeLessThanOrEqual(1)
 })
 
 for (const change of ['注記を開く', 'エラーを表示する'] as const) for (const destination of ['確かめていた行', '一覧の見出し'] as const) {
@@ -411,7 +443,7 @@ for (const pageMove of [
       return window.scrollY - before
     }, distance)
     expect(scrolled).toBe(distance)
-    const pageOffset = await page.evaluate(() => window.scrollY)
+    const pageOffset = await pageScrollOffset(page)
     const loaded = page.waitForResponse(timelineViewUrl)
     release()
     await loaded
@@ -419,9 +451,7 @@ for (const pageMove of [
 
     if (distance === 100) {
       // 利用者がページを動かしたあとは、結果が替わっても列を戻さない（PR #477 の決まり）。
-      await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(pageOffset)
-      await page.waitForTimeout(300)
-      expect(await page.evaluate(() => window.scrollY)).toBe(pageOffset)
+      await expectPageToStayAt(page, pageOffset)
     } else {
       // 見出しが縮んで列が離れた分は利用者の移動ではないので、結果が替わったら列を見出しの下へ戻す。
       await expectBelow(band, header)
@@ -633,14 +663,48 @@ async function clickInPlace(page: Page, target: Locator) {
   await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2)
 }
 
-async function selectStepInPlace(page: Page, name: string, key = 'Enter') {
+async function selectStepInPlace(page: Page, name: string, via: 'Enter' | 'Space' | 'tap' = 'Enter') {
   const target = stepButton(page, name)
   if ((page.viewportSize()?.width ?? Infinity) <= 768) {
-    await stepMenuToggle(page).press('Enter')
-    await target.press(key)
+    if (via === 'tap') {
+      await clickInPlace(page, stepMenuToggle(page))
+      await expect(target).toBeInViewport({ ratio: 1 })
+      await clickInPlace(page, target)
+    } else {
+      await stepMenuToggle(page).press('Enter')
+      await target.press(via)
+    }
   } else {
     await clickInPlace(page, target)
   }
+}
+
+const pageScrollOffset = (page: Page) => page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }))
+
+async function waitForPageToSettle(page: Page) {
+  // フォーカスとレイアウトを反映したあと、遅れて走る位置合わせも含めて確認する。
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  await page.waitForTimeout(300)
+}
+
+async function expectPageToStayAt(page: Page, before: Awaited<ReturnType<typeof pageScrollOffset>>) {
+  await waitForPageToSettle(page)
+  const after = await pageScrollOffset(page)
+  expect(Math.abs(after.x - before.x)).toBeLessThanOrEqual(1)
+  expect(Math.abs(after.y - before.y)).toBeLessThanOrEqual(1)
+}
+
+async function expectNearestShadow(row: Locator) {
+  const { boxShadow, primary } = await row.evaluate((element) => {
+    const reference = document.createElement('span')
+    reference.style.position = 'absolute'
+    reference.style.color = 'var(--color-primary)'
+    element.append(reference)
+    const primary = getComputedStyle(reference).color
+    reference.remove()
+    return { boxShadow: getComputedStyle(element).boxShadow, primary }
+  })
+  expect(boxShadow).toBe(`${primary} 0px 0px 0px 2px`)
 }
 
 async function expectBelow(target: Locator, fixed: Locator, ratio = 1) {

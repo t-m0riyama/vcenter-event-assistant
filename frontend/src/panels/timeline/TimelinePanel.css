@@ -831,7 +831,13 @@
     white-space: nowrap;
   }
 
-  .timeline-investigation-header__next-text:not([hidden]) {
+  .timeline-investigation-header__next-text[data-inline] {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    padding-inline: var(--spacing-1);
+  }
+
+  .timeline-investigation-header__next-text:not([hidden], [data-inline]) {
     position: absolute;
     inset: 100% 0 auto;
     z-index: 2;
@@ -1678,6 +1684,11 @@
 [data-entry-emphasis="true"] {
   outline: 2px solid var(--color-accent-text);
   outline-offset: -2px;
+}
+
+.timeline-row--nearest[data-entry-emphasis="true"] {
+  /* 外側の起点の枠と、内側の入口の枠のあいだを空ける。 */
+  outline-offset: -5px;
 }
 
 .timeline-items__highlight[data-active] {

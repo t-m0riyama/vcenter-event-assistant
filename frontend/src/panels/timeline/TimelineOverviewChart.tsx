@@ -218,7 +218,8 @@ export function TimelineOverviewChart({
       const plotWidth = chartWidth - LEFT_AXIS_WIDTH - rightInset
       const start = LEFT_AXIS_WIDTH + plotWidth * next / rows.length
       const end = start + plotWidth / rows.length
-      if (next === 0) scroll.scrollLeft = 0
+      if (next === 0 && e.key !== 'End') scroll.scrollLeft = 0
+      else if (next === last) scroll.scrollLeft = scroll.scrollWidth - scroll.clientWidth
       else if (start < left) scroll.scrollLeft = start
       else if (end > left + scroll.clientWidth) scroll.scrollLeft = end - scroll.clientWidth
     }
