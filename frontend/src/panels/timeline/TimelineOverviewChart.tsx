@@ -96,6 +96,7 @@ export function TimelineOverviewChart({
   const headingId = useId()
   const colors = useChartThemeColors()
   const wrapRef = useRef<HTMLDivElement | null>(null)
+  const scrollRef = useRef<HTMLDivElement | null>(null)
   const [width, setWidth] = useState(0)
   const hasBuckets = buckets.length > 0
 
@@ -211,6 +212,19 @@ export function TimelineOverviewChart({
     }
     if (next === null) return
     e.preventDefault()
+    const scroll = scrollRef.current
+    if (scroll && scroll.clientWidth < chartWidth) {
+      const left = scroll.scrollLeft
+      const plotWidth = chartWidth - LEFT_AXIS_WIDTH - rightInset
+      const start = LEFT_AXIS_WIDTH + plotWidth * next / rows.length
+      const end = start + plotWidth / rows.length
+      // 時間帯が一つなら左右両端に当たるので、キーの方向に応じて軸を見せる。
+      const towardRight = e.key === 'End' || e.key === 'ArrowRight'
+      if (next === last && (next !== 0 || towardRight)) scroll.scrollLeft = scroll.scrollWidth - scroll.clientWidth
+      else if (next === 0) scroll.scrollLeft = 0
+      else if (start < left) scroll.scrollLeft = start
+      else if (end > left + scroll.clientWidth) scroll.scrollLeft = end - scroll.clientWidth
+    }
     setSelection({
       key: bucketKey,
       active: next,
@@ -241,17 +255,14 @@ export function TimelineOverviewChart({
   const highlightFrom = dragging ? dragging[0] : activeIndex === null ? null : Math.min(selectionStart ?? activeIndex, activeIndex)
   const highlightTo = dragging ? dragging[1] : activeIndex === null ? null : Math.max(selectionStart ?? activeIndex, activeIndex)
   const chartWidth = width > 0 ? width : FALLBACK_WIDTH
+  const rightInset = CHART_MARGIN_RIGHT + (logSeries ? RIGHT_AXIS_WIDTH : 0)
   const plotInsets = {
     '--timeline-plot-left': `${LEFT_AXIS_WIDTH}px`,
-    '--timeline-plot-right': `${CHART_MARGIN_RIGHT + (logSeries ? RIGHT_AXIS_WIDTH : 0)}px`,
+    '--timeline-plot-right': `${rightInset}px`,
   } as CSSProperties
 
-  const chart = hasBuckets && (
+  const plot = hasBuckets && (
     <>
-      <p className="hint">増えている時間帯を見つけ、クリックやドラッグで期間を絞れます。</p>
-      <p id="timeline-overview-help" className="visually-hidden">
-        クリックでその時間帯、ドラッグで選んだ範囲に期間を絞ります。キーボードでは、左右の矢印で時間帯を選び、Shift を押しながら矢印で範囲を広げ、Enter で期間を絞ります。Escape で選択をやめます。
-      </p>
       <div
         ref={wrapRef}
         className="timeline-overview__chart"
@@ -392,6 +403,18 @@ export function TimelineOverviewChart({
         </div>
       </div>
       {lanes ? <div className="timeline-overview__lanes" style={plotInsets}>{lanes}</div> : null}
+    </>
+  )
+
+  const chart = plot && (
+    <>
+      <p className="hint">増えている時間帯を見つけ、クリックやドラッグで期間を絞れます。</p>
+      <p id="timeline-overview-help" className="visually-hidden">
+        クリックでその時間帯、ドラッグで選んだ範囲に期間を絞ります。キーボードでは、左右の矢印で時間帯を選び、Shift を押しながら矢印で範囲を広げ、Enter で期間を絞ります。Escape で選択をやめます。
+      </p>
+      <div className="timeline-overview__scroll" ref={scrollRef}>
+        <div className="timeline-overview__plot">{plot}</div>
+      </div>
     </>
   )
   return (

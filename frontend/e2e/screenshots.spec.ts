@@ -309,6 +309,10 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
   })
 
   await openMainTab(page, 'タイムライン')
+  const header = page.getByRole('region', { name: '調査の見出し' })
+  const steps = header.getByRole('list', { name: '調査の手順' })
+  const loading = header.getByRole('status', { name: 'タイムラインの読み込み' })
+  await expect(loading).toContainText('件の出来事を表示しています')
   await expect(page.getByRole('region', { name: 'タイムラインの条件' })).toBeVisible()
   const timelineItems = page.getByRole('region', { name: '出来事の一覧', exact: true })
   const itemFilters = timelineItems.getByRole('group', { name: '出来事の一覧の絞り込み' })
@@ -333,8 +337,6 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
   // 初期画面は調査の見出し、調査条件、今起きていることの帯と、選んだ期間の先頭（件数の推移）を撮る。
   await page.evaluate(() => window.scrollTo(0, 0))
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
-  const header = page.getByRole('region', { name: '調査の見出し' })
-  const steps = header.getByRole('list', { name: '調査の手順' })
   await expect(header).toBeInViewport()
   // 直接開くと段 2 から始める。
   await expect(steps.getByRole('button', { name: /^2 手掛かりを見つける/ })).toHaveAttribute('aria-current', 'step')
@@ -393,8 +395,11 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
     await list.elementHandle(),
   )).toBe(true)
   // 段 2 で件数の推移を調査の見出しの下に表示し、グラフと出来事の一覧の先頭を撮る
-  await steps.getByRole('button', { name: '2 手掛かりを見つける' }).click()
+  const next = header.getByRole('group', { name: '次にすること' })
+  const findCounts = steps.getByRole('button', { name: '件数の推移を見る', exact: true })
+  await findCounts.click()
   await expect(overview.getByRole('heading', { name: '件数の推移' })).toBeInViewport({ ratio: 1 })
+  await expect(next).toBeInViewport()
   await page.mouse.move(0, 0)
   // 見出しへのホバー（settleTabChrome）は先頭へ戻してしまうので使わない
   await page.waitForTimeout(250)
@@ -408,9 +413,12 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
   if (!screenshotVcenter) throw new Error('写真用の vCenter がありません。')
   const hostQuery = new URLSearchParams({ vcenter_id: screenshotVcenter.id, entity_moid: 'host-9002' })
   await page.evaluate((key) => localStorage.setItem(key, 'system'), THEME_STORAGE_KEY)
-  await page.goto(`/#/timeline?${hostQuery}`)
-  await page.reload()
-  await steps.getByRole('button', { name: '影響範囲と変更を見る' }).click()
+  // 検索部分も変えて一度だけ読み込み、対象付きの入口を作る。
+  await page.goto(`/?screenshot=timeline-top-vms#/timeline?${hostQuery}`)
+  await expect(loading).toContainText('件の出来事を表示しています')
+  const target = page.getByRole('region', { name: '絞った対象の影響範囲と変更' })
+  await expect(target).toHaveAttribute('data-entry-emphasis', 'true')
+  await steps.getByRole('listitem').nth(2).getByRole('button', { name: '影響範囲と変更を見る', exact: true }).click()
   const topVms = page.getByRole('region', { name: '負荷の高い VM' })
   await expect(topVms.getByRole('button', { name: /demo-vm-04.*CPU Ready/ })).toBeVisible()
   // 負荷の高い VM は作業台の左の列の中にあるので、列の中もスクロールさせる

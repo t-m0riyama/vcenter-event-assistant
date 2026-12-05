@@ -59,6 +59,7 @@ const STATE_SYMBOL: Record<InvestigationStepState, string | null> = { done: '✓
 type Props = {
   c: Controller
   active: boolean
+  compact: boolean
   currentStep: InvestigationStep
   stepStates: Record<InvestigationStep, InvestigationStepState>
   /** 次にすることが指す段。済んでいなければ「（次はここ）」を付ける。 */
@@ -72,26 +73,25 @@ type Props = {
   statusText: string
   resultNotices: readonly TimelineResultNotice[]
   retryLaterReason: string | null
-  statusRef: Ref<HTMLParagraphElement>
-  /**
-   * 状態の行に 1 行で出す知らせ（拡大・起点の読み直しか、要確認。新しく出た方、利用者の決定 A・B）。
-   * 読み上げは状態の行（role="status"）のなかで行い、別のライブ領域は作らない。
-   */
+  statusRef: Ref<HTMLSpanElement>
+  /** 状態の行に 1 行で出す知らせ（拡大・起点の読み直しか、要確認。新しく出た方、利用者の決定 A・B）。 */
   statusNote: string | null
   snapshotBannerRef: (element: HTMLElement | null) => void
+  emphasizeSavedNotice: boolean
   /** 増えるたびに「保存結果の詳細」を開く（次にすることの「保存結果を確かめる」）。 */
   savedDetailsRequest: number
   ref: Ref<HTMLElement>
 }
 
 function TimelineSavedNotice({
-  savedView, timeZone, onReaggregate, summaryRef, openRequest,
+  savedView, timeZone, onReaggregate, summaryRef, openRequest, emphasized,
 }: {
   savedView: NonNullable<Controller['savedView']>
   timeZone: string
   onReaggregate: () => void
   summaryRef: Props['snapshotBannerRef']
   openRequest: number
+  emphasized: boolean
 }) {
   const [open, setOpen] = useState(false)
   // 開いたときの依頼は覚えるだけにし、その後に増えたときだけ開く（別の保存結果を開いたときは key で作り直す）。
@@ -104,12 +104,12 @@ function TimelineSavedNotice({
   const format = (iso: string) => formatIsoInTimeZone(iso, timeZone)
 
   return (
-    <div className="timeline-saved-banner">
+    <div className="timeline-saved-banner" data-entry-emphasis={emphasized || undefined}>
       <p ref={summaryRef} tabIndex={-1} role="note" aria-label="保存結果を表示中">
         <strong>保存結果を表示中</strong>（保存 {formatIsoInTimeZone(savedView.savedAt, timeZone, { omitSeconds: true })}）
       </p>
       <button type="button" className="btn btn--gray" onClick={onReaggregate}>現在のデータで再集計</button>
-      <button type="button" className="btn btn--gray" aria-expanded={open} aria-controls={detailsId}
+      <button type="button" className="btn btn--gray" data-preserve-entry-emphasis aria-expanded={open} aria-controls={detailsId}
         onClick={() => setOpen(!open)}
       >
         保存結果の詳細
@@ -143,7 +143,8 @@ function TimelineResultNoticeSummary({ notices, open, onToggle, detailsId }: {
   return (
     <span className="timeline-investigation-header__notice-summary">
       {labels.length > 0 && <span className="timeline-investigation-header__notice-labels">{labels.join('・')}（{notices.length} 件）</span>}
-      <button type="button" className="btn btn--gray" aria-expanded={open} aria-controls={detailsId} onClick={onToggle}>
+      <button type="button" className="btn btn--gray" data-preserve-entry-emphasis
+        aria-expanded={open} aria-controls={detailsId} onClick={onToggle}>
         詳しく
       </button>
     </span>
@@ -163,12 +164,18 @@ function TimelineResultNoticeDetails({ notices, hidden, detailsId }: {
 }
 
 export function TimelineInvestigationHeader({
-  c, active, currentStep, stepStates, nextStep, next, hasDataAnchor, onSelectStep, onNavigate, onRefresh, onReaggregate,
-  statusText, resultNotices, retryLaterReason, statusRef, statusNote, snapshotBannerRef, savedDetailsRequest, ref,
+  c, active, compact, currentStep, stepStates, nextStep, next, hasDataAnchor, onSelectStep, onNavigate, onRefresh, onReaggregate,
+  statusText, resultNotices, retryLaterReason, statusRef, statusNote, snapshotBannerRef, emphasizeSavedNotice, savedDetailsRequest, ref,
 }: Props) {
   const menuRef = useRef<HTMLDetailsElement>(null)
   const [menuOpen, setMenuOpen] = useState(false)
   const menuId = useId()
+  const nextTextId = useId()
+  const nextRef = useRef<HTMLDivElement>(null)
+  const [expandedNextText, setExpandedNextText] = useState<string | null>(null)
+  const hasCompactNextToggle = compact && next.action !== null
+  if (!hasCompactNextToggle && expandedNextText !== null) setExpandedNextText(null)
+  const nextTextOpen = hasCompactNextToggle && expandedNextText === next.text
   // 注記の「詳しく」の開閉は、読み込んだ条件か注記が替わったら閉じ直す。
   const noticesKey = JSON.stringify([c.loadedConditionsKey, resultNotices.map(({ label, message }) => [label, message])])
   const [noticesView, setNoticesView] = useState({ key: noticesKey, open: false })
@@ -181,7 +188,9 @@ export function TimelineInvestigationHeader({
     const menu = menuRef.current
     if (!active || !menu) return
     const closeOnOutsidePointer = (event: PointerEvent) => {
-      if (menu.open && event.target instanceof Node && !menu.contains(event.target)) menu.open = false
+      if (!(event.target instanceof Node)) return
+      if (menu.open && !menu.contains(event.target)) menu.open = false
+      if (!nextRef.current?.contains(event.target)) setExpandedNextText(null)
     }
     document.addEventListener('pointerdown', closeOnOutsidePointer)
     return () => {
@@ -190,16 +199,60 @@ export function TimelineInvestigationHeader({
     }
   }, [active])
 
+  const closeMenu = () => {
+    if (menuRef.current) menuRef.current.open = false
+  }
   const destinationButtons = (step: Step, inMenu = false) => step.destinations
     .filter(({ id }) => id !== 'anchor' || hasDataAnchor)
     .map(({ id, label }) => (
       <button key={id} type="button" className="btn btn--gray" onClick={() => {
-        if (inMenu && menuRef.current) menuRef.current.open = false
+        if (inMenu) closeMenu()
         onNavigate(step.number, id)
       }}>
         {label}
       </button>
     ))
+  const stepList = (inMenu: boolean) => (
+    <ol className="timeline-investigation-header__steps" role="list" aria-label="調査の手順">
+      {STEPS.map((step) => {
+        const state = stepStates[step.number]
+        const isNext = nextStep === step.number && state !== 'done'
+        const stateText = STATE_TEXT[state] || (isNext ? '次はここ' : '')
+        return (
+          <li key={step.number} data-state={state} data-next={isNext || undefined}>
+            <button type="button" className="btn timeline-investigation-header__step"
+              aria-current={currentStep === step.number ? 'step' : undefined}
+              onClick={() => {
+                if (inMenu) closeMenu()
+                onSelectStep(step.number)
+              }}
+            >
+              <span className="timeline-investigation-header__step-number" aria-hidden="true">
+                {STATE_SYMBOL[state] ?? step.number}
+              </span>
+              <span className="timeline-investigation-header__step-name">
+                <span className="visually-hidden">{step.number} </span>{step.name}
+              </span>
+              <span className="timeline-investigation-header__step-state">{stateText && `（${stateText}）`}</span>
+            </button>
+            {step.destinations.length > 0 && (
+              <div className={inMenu ? 'timeline-investigation-header__menu-destinations' : 'timeline-investigation-header__destinations'}>
+                {destinationButtons(step, inMenu)}
+              </div>
+            )}
+          </li>
+        )
+      })}
+    </ol>
+  )
+  const currentStepName = STEPS[currentStep - 1].name
+  const currentState = STATE_TEXT[stepStates[currentStep]] || (nextStep === currentStep ? '次はここ' : '')
+  const currentStepLabel = `${currentStep} ${currentStepName}${currentState ? `（${currentState}）` : ''}`
+  const primaryAction = next.action && (
+    <button type="button" className="btn btn--filled timeline-investigation-header__next-primary"
+      title={next.action.label} onClick={next.action.onClick}
+    >{next.action.label}</button>
+  )
   const { loadedRange, loadedRequest, savedView, timeZone } = c
   const displayedAnchor = loadedRequest ? loadedRequest.anchor : c.conditions.anchor
   const format = (iso: string) => formatIsoInTimeZone(iso, timeZone)
@@ -214,6 +267,7 @@ export function TimelineInvestigationHeader({
             <button type="button" className="btn btn--gray" onClick={() => c.setAnchor(null)}>起点を解除</button>
           )}
           <button type="button" className="btn btn--gray" onClick={onRefresh}
+            data-preserve-entry-emphasis={c.conditions.range.mode === 'rolling' || undefined}
             disabled={savedView !== null}
             title={savedView ? '保存済みの結果を表示中です。現在のデータにするには「現在のデータで再集計」を押してください' : undefined}
             aria-busy={c.loading ? 'true' : 'false'}
@@ -223,33 +277,7 @@ export function TimelineInvestigationHeader({
         </div>
       </div>
       <div className="timeline-investigation-header__navigation">
-        <ol className="timeline-investigation-header__steps" role="list" aria-label="調査の手順">
-          {STEPS.map((step) => {
-            const state = stepStates[step.number]
-            const isNext = nextStep === step.number && state !== 'done'
-            const stateText = STATE_TEXT[state] || (isNext ? '次はここ' : '')
-            return (
-            <li key={step.number} data-state={state} data-next={isNext || undefined}>
-              <button type="button" className="btn timeline-investigation-header__step"
-                aria-current={currentStep === step.number ? 'step' : undefined}
-                onClick={() => onSelectStep(step.number)}
-              >
-                <span className="timeline-investigation-header__step-number" aria-hidden="true">
-                  {STATE_SYMBOL[state] ?? step.number}
-                </span>
-                <span className="timeline-investigation-header__step-name">
-                  <span className="visually-hidden">{step.number} </span>{step.name}
-                </span>
-                {/* 状態が無いときも空の欄を置き、狭い幅で状態が替わっても高さを変えない。 */}
-                <span className="timeline-investigation-header__step-state">{stateText && `（${stateText}）`}</span>
-              </button>
-              {step.destinations.length > 0 && (
-                <div className="timeline-investigation-header__destinations">{destinationButtons(step)}</div>
-              )}
-            </li>
-            )
-          })}
-        </ol>
+        {!compact && stepList(false)}
         <details ref={menuRef} className="timeline-investigation-header__menu"
           onToggle={(event) => setMenuOpen(event.currentTarget.open)}
           onBlur={(event) => {
@@ -262,10 +290,13 @@ export function TimelineInvestigationHeader({
             event.currentTarget.querySelector('summary')?.focus({ preventScroll: true })
           }}
         >
-          <summary className="btn btn--gray">移動先</summary>
+          <summary className="btn btn--gray" data-preserve-entry-emphasis aria-controls={menuOpen ? menuId : undefined}
+            aria-label={compact ? `調査の手順 ${currentStepLabel}` : undefined}>
+            {compact ? <><span className="timeline-investigation-header__menu-label">{currentStepLabel}</span> <span aria-hidden="true">▾</span></> : '移動先'}
+          </summary>
           {menuOpen && (
-            <div className="timeline-investigation-header__menu-options">
-              {STEPS.filter((step) => step.destinations.length > 0).map((step) => (
+            <div id={menuId} className="timeline-investigation-header__menu-options">
+              {compact ? stepList(true) : STEPS.filter((step) => step.destinations.length > 0).map((step) => (
                 <section key={step.number} aria-labelledby={`${menuId}-${step.number}`} className="timeline-investigation-header__menu-step">
                   <h3 id={`${menuId}-${step.number}`}>{step.number} {step.name}</h3>
                   {destinationButtons(step, true)}
@@ -275,16 +306,34 @@ export function TimelineInvestigationHeader({
           )}
         </details>
       </div>
-      <div className="timeline-investigation-header__next" role="group" aria-label="次にすること">
-        <span className="timeline-investigation-header__next-label" aria-hidden="true">次にすること</span>
-        {/* 見える文は 1 行で省略する（全文は title で見られる）。読み上げは下の aria-live の 1 つだけにまとめる。 */}
-        <p className="timeline-investigation-header__next-text" title={next.text}>{next.text}</p>
+      <div ref={nextRef} className="timeline-investigation-header__next" role="group" aria-label="次にすること"
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) setExpandedNextText(null)
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' && nextTextOpen) {
+            event.preventDefault()
+            setExpandedNextText(null)
+          }
+        }}
+      >
+        {compact && primaryAction}
+        {hasCompactNextToggle && (
+          <button type="button" className="btn btn--gray timeline-investigation-header__next-toggle"
+            data-preserve-entry-emphasis
+            aria-expanded={nextTextOpen} aria-controls={nextTextId}
+            aria-describedby={nextTextId} title={next.text}
+            onClick={() => setExpandedNextText(nextTextOpen ? null : next.text)}
+          >次にすること</button>
+        )}
+        {!compact && <span className="timeline-investigation-header__next-label" aria-hidden="true">次にすること</span>}
+        <p id={nextTextId} className="timeline-investigation-header__next-text" title={next.text}
+          data-inline={compact && !hasCompactNextToggle || undefined} hidden={hasCompactNextToggle && !nextTextOpen}
+        >{next.text}</p>
         <p className="visually-hidden" aria-live="polite">{next.announcement}</p>
-        {(next.action || next.forward || next.returnToRow) && (
+        {((!compact && primaryAction) || next.forward || next.returnToRow) && (
           <span className="timeline-investigation-header__next-buttons">
-            {next.action && (
-              <button type="button" className="btn btn--filled" onClick={next.action.onClick}>{next.action.label}</button>
-            )}
+            {!compact && primaryAction}
             {next.forward && (
               <NextButton {...next.forward} />
             )}
@@ -302,16 +351,20 @@ export function TimelineInvestigationHeader({
             </p>
           )}
           {/* 拡大・起点の知らせと要確認は、状態の行に 1 行で畳む（3.6 の高さを守る、利用者の決定 B）。 */}
-          <p ref={statusRef} tabIndex={-1} className={`timeline-status${statusNote ? ' timeline-status--with-note' : ''}`}
-            role="status" aria-label="タイムラインの読み込み" aria-live="polite"
-            title={statusNote ? `${statusText}${statusNote}` : undefined}
-          >
+          <p className={`timeline-status${statusNote ? ' timeline-status--with-note' : ''}`}>
             {/*
               読み込みの文（件数・再集計中…）を先に置き、知らせを後ろに置く。読み込みの文は頭の 9em（件数・再集計中…）を必ず残し、
               収まらない分は両方の後ろを長さに応じて省く（知らせの全文は「詳しく」、両方の全文は title）。
             */}
-            {statusNote ? <span className="timeline-status__text">{statusText}</span> : statusText}
-            {statusNote && <span className="timeline-investigation-header__change-note">{statusNote}</span>}
+            <span ref={statusRef} tabIndex={-1} className="timeline-status__text"
+              role="status" aria-label="タイムラインの読み込み" aria-live="polite" title={statusText}
+            >
+              {statusText}
+            </span>
+            {/* 兄弟のライブ領域にすると、読み込みの文が替わっても同じ知らせを読み直さない。 */}
+            <span className={statusNote ? 'timeline-investigation-header__change-note' : 'visually-hidden'}
+              role="status" aria-label="条件変更の知らせ" title={statusNote ?? undefined}
+            >{statusNote}</span>
           </p>
           {noticesCollapsed && (
             <TimelineResultNoticeSummary notices={resultNotices} open={noticesOpen}
@@ -320,13 +373,14 @@ export function TimelineInvestigationHeader({
           )}
         </div>
         {c.notice && (
-          <p ref={snapshotBannerRef} tabIndex={-1} className="timeline-truncated" role="note" aria-label="読み込みの注記">
+          <p ref={snapshotBannerRef} tabIndex={-1} className="timeline-truncated" role="note" aria-label="読み込みの注記"
+            data-entry-emphasis={emphasizeSavedNotice || undefined}>
             {c.notice}
           </p>
         )}
         {savedView && (
           <TimelineSavedNotice key={savedView.snapshotId} savedView={savedView} timeZone={timeZone}
-            summaryRef={snapshotBannerRef} onReaggregate={onReaggregate} openRequest={savedDetailsRequest}
+            summaryRef={snapshotBannerRef} onReaggregate={onReaggregate} openRequest={savedDetailsRequest} emphasized={emphasizeSavedNotice}
           />
         )}
         {c.error && (

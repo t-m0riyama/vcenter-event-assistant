@@ -593,8 +593,8 @@
 
 /*
  * 3 行目（次にすること）は段や結果で文とボタンが替わっても高さを変えない。
- * ボタンは 1 行に並べて全部見せ、収まらないときは文を先に省略する（全文は title と読み上げで届く）。
- * 狭い幅では、長いボタンを短い表記にする（全文は aria-label と title）。
+ * 769px 以上では文とボタンを 1 行に置き、収まらない文は省略する。
+ * 768px 以下では主操作に 1 行、文の開閉と補助ボタンに 1 行を使う。
  */
 .timeline-investigation-header__next {
   --timeline-next-row: 28px;
@@ -663,7 +663,7 @@
   min-height: 32px;
 }
 
-/* 状態の行の「詳しく」は、行の高さを増やさないよう低くする（3.6 の約 190px を守る。押せる高さは 24px 以上、決定 B）。 */
+/* 状態の行の「詳しく」は 24px。768px 以下では押しやすさのため 40px にする（決定 B）。 */
 .timeline-investigation-header__status .timeline-investigation-header__notice-summary .btn {
   min-height: 24px;
   padding-block: 0;
@@ -735,11 +735,133 @@
 }
 
 @media (max-width: 768px) {
-  /*
-   * 狭い幅で状態の行に知らせを出しているときは、「詳しく」の前の見出しを見た目だけ隠し、「詳しく」を知らせと同じ行に収める
-   * （Issue #480 の約 405px を守る、決定 B）。見出しは読み上げには残す。
-   */
+  .timeline-investigation-header {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .timeline-bar__compact {
+    flex-wrap: wrap;
+  }
+
+  .timeline-bar__compact .timeline-condition-summary {
+    flex: 1 1 12rem;
+  }
+
+  .timeline-investigation-header :is(.timeline-condition-summary__wide, .timeline-condition-summary__sources) {
+    display: none;
+  }
+
+  .timeline-investigation-header .timeline-condition-summary__scope {
+    display: inline;
+  }
+
+  .timeline-investigation-header .timeline-condition-summary {
+    flex-basis: 100%;
+    flex-wrap: nowrap;
+  }
+
+  .timeline-investigation-header .timeline-condition-summary > :is(strong, span),
+  .timeline-investigation-header__status .timeline-status__text {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .timeline-investigation-header__menu {
+    flex: 1 1 0;
+    min-inline-size: 0;
+  }
+
+  .timeline-investigation-header__menu > summary {
+    inline-size: 100%;
+    justify-content: space-between;
+    gap: var(--spacing-1);
+  }
+
+  .timeline-investigation-header__menu-label {
+    min-inline-size: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .timeline-investigation-header__menu-options .timeline-investigation-header__steps {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .timeline-investigation-header__menu-destinations {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--spacing-1);
+    padding-inline-start: var(--spacing-2);
+  }
+
+  .timeline-investigation-header .timeline-investigation-header__menu-options .btn,
+  .timeline-investigation-header__status .timeline-investigation-header__notice-summary .btn {
+    min-height: 40px;
+  }
+
+  .timeline-saved-banner .btn,
+  .timeline-investigation-header__actions .btn {
+    min-height: 44px;
+  }
+
+  .timeline-investigation-header__next {
+    --timeline-next-row: 44px;
+    position: relative;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: repeat(2, var(--timeline-next-row));
+    min-height: calc(2 * var(--timeline-next-row) + 8px);
+    max-height: calc(2 * var(--timeline-next-row) + 8px);
+    overflow: visible;
+    padding-inline: var(--spacing-1);
+  }
+
+  .timeline-investigation-header__next-primary {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    min-height: var(--timeline-next-row);
+  }
+
+  .timeline-investigation-header__next-toggle {
+    grid-column: 1;
+    grid-row: 2;
+    min-height: 44px;
+    white-space: nowrap;
+  }
+
+  .timeline-investigation-header__next-text[data-inline] {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    padding-inline: var(--spacing-1);
+  }
+
+  .timeline-investigation-header__next-text:not([hidden], [data-inline]) {
+    position: absolute;
+    inset: 100% 0 auto;
+    z-index: 2;
+    padding: var(--spacing-2);
+    white-space: normal;
+    background: var(--color-background-elevated);
+    border: 1px solid var(--color-accent-text);
+    border-radius: var(--radius-control);
+    box-shadow: var(--shadow-panel);
+  }
+
+  .timeline-investigation-header__next-buttons {
+    grid-column: 2;
+    grid-row: 2;
+    justify-content: flex-end;
+  }
+
+  .timeline-investigation-header__status {
+    flex-wrap: nowrap;
+  }
+
+  .timeline-investigation-header__status .timeline-loaded-range,
   .timeline-investigation-header__status--with-note .timeline-investigation-header__notice-labels {
+    /* 期間は条件の要約にも出る。注記の名前は読み上げに残し、「詳しく」と本文を 1 行に置く。 */
     position: absolute;
     width: 1px;
     height: 1px;
@@ -749,65 +871,63 @@
     white-space: nowrap;
   }
 
-  .timeline-investigation-header__status--with-note .timeline-status--with-note {
-    flex-basis: 10rem;
+  .timeline-investigation-header__status .timeline-status {
+    display: flex;
+    flex: 1 1 0;
+    min-width: 0;
+    white-space: nowrap;
   }
 
-  .timeline-investigation-header .timeline-condition-summary__wide,
-  .timeline-investigation-header .timeline-condition-summary__sources {
-    display: none;
+  .timeline-investigation-header__status .timeline-investigation-header__notice-summary {
+    flex-wrap: nowrap;
+    max-inline-size: 50%;
+    padding-inline: 0;
   }
 
-  .timeline-investigation-header .timeline-condition-summary__scope {
-    display: inline;
+  .timeline-investigation-header__notice-labels {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
 
-  .timeline-investigation-header__steps {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .timeline-overview__scroll {
+    container-type: inline-size;
+    overflow-x: auto;
   }
 
-  .timeline-saved-banner .btn,
-  .timeline-investigation-header__notice-summary .btn,
-  .timeline-investigation-header__actions .btn {
+  .timeline-overview__plot {
+    min-inline-size: 768px;
+  }
+
+  .timeline-overview__scroll .timeline-item-markers__detail {
+    /* 横スクロール中も本文を読み切れる幅で、下の帯と重ならない位置に出す。 */
+    position: sticky;
+    inset-block-start: auto;
+    inset-inline: 0 auto;
+    box-sizing: border-box;
+    inline-size: 100cqi;
+  }
+
+  .timeline-panel :is(.timeline-disclosure, .timeline-highlights__chronology) > summary,
+  .timeline-panel .timeline-highlights__tabs [role='tab'] {
     min-height: 44px;
   }
 
-  /*
-   * 狭い段では名前を省略せずに折り返し、状態の文字は名前の下の 1 行に置く。
-   * 状態の文字が無いときもその行を空けておき、状態が替わっても高さを変えない。
-   */
-  .timeline-investigation-header .timeline-investigation-header__step {
-    flex-wrap: wrap;
-    align-content: center;
+  .timeline-panel :is(.timeline-highlights__card, .timeline-impact, .timeline-config-diffs) summary,
+  .timeline-panel .timeline-row__clue-link {
     min-height: 40px;
   }
 
-  .timeline-investigation-header__step-name {
-    flex: 1 1 0;
-    overflow: visible;
-    white-space: normal;
+  .timeline-panel :is(.timeline-highlights__card, .timeline-records__frame, .timeline-row__actions,
+    .timeline-impact, .timeline-snapshots__list) :is(button, a).btn {
+    min-height: 40px;
   }
 
-  .timeline-investigation-header__step-state {
-    flex: 1 0 100%;
-    height: 1.4em;
-    line-height: 1.4;
+  .timeline-panel :is(button, a).timeline-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 40px;
   }
-
-  /* 狭い幅では文を 1 行目、ボタンを 2 行目に置く。ボタンが無いときも 2 行目を空けて高さを保つ。 */
-  .timeline-investigation-header__next {
-    --timeline-next-row: 44px;
-    grid-template-columns: auto minmax(0, 1fr);
-    grid-template-rows: 20px var(--timeline-next-row);
-    min-height: calc(20px + var(--timeline-next-row) + 8px);
-    max-height: calc(20px + var(--timeline-next-row) + 8px);
-  }
-
-  .timeline-investigation-header__next-buttons {
-    grid-column: 1 / -1;
-    grid-row: 2;
-  }
-
 }
 
 /*
@@ -834,6 +954,7 @@
   }
 
   .timeline-investigation-header__menu > summary {
+    box-sizing: border-box;
     display: inline-flex;
     align-items: center;
   }
@@ -1558,6 +1679,16 @@
 
 .timeline-row--nearest {
   box-shadow: 0 0 0 2px var(--color-primary);
+}
+
+[data-entry-emphasis="true"] {
+  outline: 2px solid var(--color-accent-text);
+  outline-offset: -2px;
+}
+
+.timeline-row--nearest[data-entry-emphasis="true"] {
+  /* 6px の重大度の線と 2px の入口枠のあいだに 1px 空ける。 */
+  outline-offset: -9px;
 }
 
 .timeline-items__highlight[data-active] {

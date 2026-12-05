@@ -7,11 +7,15 @@ const investigationSteps = (page: Page) => investigationHeader(page).getByRole('
 /** 段の名前のボタン。名前の後ろに「（済み）」などの状態が付く。 */
 const stepButton = (page: Page, name: string) => investigationSteps(page).getByRole('button', { name: new RegExp(`^${name}`) })
 const nextAction = (page: Page) => investigationHeader(page).getByRole('group', { name: '次にすること' })
+const stepMenu = (page: Page) => investigationHeader(page).locator('.timeline-investigation-header__menu')
+const stepMenuToggle = (page: Page) => stepMenu(page).locator('summary')
 const timelineViewUrl = '**/api/incident-timeline/view'
 
 for (const { width, height } of [{ width: 390, height: 844 }, { width: 768, height: 1024 }]) {
-  test(`幅 ${width}px で手順を 2 列に並べ、調査条件と移動先をキーボードで使える`, async ({ page }) => {
+  test(`幅 ${width}px で現在の段から手順を開き、調査条件と移動先をキーボードで使える`, async ({ page }) => {
     await page.setViewportSize({ width, height })
+    const theme = width === 390 ? 'light' : 'dark'
+    await page.emulateMedia({ colorScheme: theme })
     const anchor = '2026-03-22T00:20:00.000Z'
     const rows = Array.from({ length: 498 }, (_, index) => ({
       ...VIEW_RESPONSE_EXAMPLE.items[0],
@@ -31,15 +35,39 @@ for (const { width, height } of [{ width: 390, height: 844 }, { width: 768, heig
 
     const header = investigationHeader(page)
     const steps = investigationSteps(page)
-    const first = stepButton(page, '1 範囲を決める')
-    const second = stepButton(page, '2 手掛かりを見つける')
-    const third = stepButton(page, '3 出来事で確かめる')
-    const fourth = stepButton(page, '4 記録して共有')
-    // 起点付きで開くと段 3 から始める。
-    await expect(third).toHaveAttribute('aria-current', 'step')
+    const destinations = stepMenuToggle(page)
+    const menu = stepMenu(page)
+    const nearest = page.getByRole('button', { name: /起点に最も近い.*CPU 高負荷/ })
+    const nearestFrame = nearest.locator('xpath=..')
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+    await expect(nearestFrame).toHaveClass(/timeline-row--critical/)
+    await expect(nearestFrame).toHaveClass(/timeline-row--nearest/)
+    await expect(nearestFrame).toHaveAttribute('data-entry-emphasis', 'true')
+    const { gap, outline, severity } = await nearestFrame.evaluate((row) => {
+      const style = getComputedStyle(row)
+      return {
+        gap: -parseFloat(style.outlineOffset) - parseFloat(style.outlineWidth) - parseFloat(style.borderLeftWidth),
+        outline: style.outlineColor,
+        severity: style.borderLeftColor,
+      }
+    })
+    expect(gap).toBeGreaterThan(0)
+    expect(outline).not.toBe(severity)
+    await expectNearestShadow(nearestFrame)
+    // 起点付きで開くと段 3 から始める。4 段はメニューを開いたときだけ出る。
+    await expect(destinations).toContainText('3 出来事で確かめる')
+    await expect(steps).toBeHidden()
+    await destinations.press('Enter')
     await expect(steps.getByRole('listitem')).toHaveCount(4)
-    const [a, b, c, d] = await Promise.all([first, second, third, fourth].map((step) => step.boundingBox()))
-    expect(a && b && c && d && a.y === b.y && c.y === d.y && a.x === c.x && b.x === d.x && c.y > a.y).toBe(true)
+    const currentStep = stepButton(page, '3 出来事で確かめる')
+    await expect(currentStep).toHaveAttribute('aria-current', 'step')
+    expect((await destinations.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+    expect((await currentStep.boundingBox())!.height).toBeGreaterThanOrEqual(40)
+    await destinations.press('Escape')
+    await expect(destinations).toBeFocused()
+    await expect(page.locator('.timeline-overview__scroll')).toHaveJSProperty('scrollLeft', 0)
+    await expect.poll(() => page.locator('.timeline-overview__scroll').evaluate((el) => el.scrollWidth - el.clientWidth))
+      .toBeGreaterThan(0)
 
     const conditions = page.getByRole('region', { name: 'タイムラインの条件' })
     const conditionToggle = conditions.getByRole('button', { name: '条件を表示', exact: true })
@@ -52,28 +80,56 @@ for (const { width, height } of [{ width: 390, height: 844 }, { width: 768, heig
     await expect(conditions.getByRole('combobox', { name: 'vCenter' })).toBeVisible()
     await conditions.getByRole('button', { name: '条件を閉じる', exact: true }).click()
 
-    await second.press('Space')
-    await expect(second).toHaveAttribute('aria-current', 'step')
+    await selectStepInPlace(page, '2 手掛かりを見つける', 'Space')
+    await expect(destinations).toContainText('2 手掛かりを見つける')
     const overviewHeading = page.getByRole('heading', { name: '件数の推移', exact: true })
     await expect(overviewHeading).toBeFocused()
     await expectBelow(overviewHeading, header)
 
-    await third.press('Enter')
-    await expect(third).toHaveAttribute('aria-current', 'step')
+    await selectStepInPlace(page, '3 出来事で確かめる')
+    await expect(destinations).toContainText('3 出来事で確かめる')
     const items = page.getByRole('region', { name: '出来事の一覧', exact: true })
     const itemsHeading = items.getByRole('heading', { name: '出来事の一覧', exact: true })
     await expect(itemsHeading).toBeFocused()
     await expectBelow(itemsHeading, header)
 
-    const destinations = header.getByText('移動先', { exact: true })
-    const menu = header.locator('details')
     await expect(destinations).toBeInViewport({ ratio: 1 })
+    const scrollBeforeStep = await pageScrollOffset(page)
+    await selectStepInPlace(page, '3 出来事で確かめる', 'tap')
+    await expect(menu).toHaveJSProperty('open', false)
+    await expect(itemsHeading).toBeFocused()
+    await expectPageToStayAt(page, scrollBeforeStep)
+
     await expect(steps.getByRole('button', { name: '起点付近へ移動' })).toBeHidden()
     await clickInPlace(page, destinations)
-    await clickInPlace(page, menu.getByRole('button', { name: '起点付近へ移動' }))
-    const nearest = page.getByRole('button', { name: /起点に最も近い.*CPU 高負荷/ })
+    const sameDestination = menu.getByRole('button', { name: '出来事の一覧を見る', exact: true })
+    await expect(sameDestination).toBeInViewport({ ratio: 1 })
+    expect((await sameDestination.boundingBox())!.height).toBe(40)
+    const scrollBeforeTap = await pageScrollOffset(page)
+    await clickInPlace(page, sameDestination)
+    await expect(menu).toHaveJSProperty('open', false)
+    await expect(itemsHeading).toBeFocused()
+    await expectPageToStayAt(page, scrollBeforeTap)
+
+    await clickInPlace(page, destinations)
+    const jumpToAnchor = menu.getByRole('button', { name: '起点付近へ移動', exact: true })
+    await jumpToAnchor.press('Enter')
     await expect(nearest).toBeFocused()
     await expect(nearest).toHaveAttribute('aria-expanded', 'true')
+    await expectBelow(nearest, header)
+    // すでに起点の行を表示しているので、もう一度選んでもページを送る必要はない。
+    await waitForPageToSettle(page)
+    const scrollBeforeAnchorTap = await pageScrollOffset(page)
+    await clickInPlace(page, destinations)
+    await expect(jumpToAnchor).toBeInViewport({ ratio: 1 })
+    expect((await jumpToAnchor.boundingBox())!.height).toBe(40)
+    await clickInPlace(page, jumpToAnchor)
+    await expect(menu).toHaveJSProperty('open', false)
+    await expect(nearest).toBeFocused()
+    await expect(nearest).toHaveAttribute('aria-expanded', 'true')
+    await expectPageToStayAt(page, scrollBeforeAnchorTap)
+    await expect(nearestFrame).not.toHaveAttribute('data-entry-emphasis', 'true')
+    await expectNearestShadow(nearestFrame)
 
     const sort = items.getByRole('combobox', { name: '並び順' })
     const filters = items.getByRole('group', { name: '出来事の一覧の絞り込み' })
@@ -96,24 +152,53 @@ for (const { width, height } of [{ width: 390, height: 844 }, { width: 768, heig
     const save = menu.getByRole('button', { name: '保存と共有へ' })
     await clickInPlace(page, destinations)
     await save.focus()
-    const scrollBeforeEscape = await page.evaluate(() => window.scrollY)
+    const scrollBeforeEscape = await pageScrollOffset(page)
     await page.keyboard.press('Escape')
     await expect(menu).toHaveJSProperty('open', false)
     await expect(destinations).toBeFocused()
-    expect(await page.evaluate(() => window.scrollY)).toBe(scrollBeforeEscape)
+    await expectPageToStayAt(page, scrollBeforeEscape)
+    await clickInPlace(page, destinations)
+    await save.focus()
+    await page.keyboard.press('Tab')
+    await expect(menu).toHaveJSProperty('open', false)
+    await expect(nextAction(page).getByRole('button', { name: '保存と共有へ', exact: true })).toBeFocused()
     await clickInPlace(page, destinations)
     await expect(save).toBeVisible()
     await page.mouse.click(3, 180)
     await expect(menu).toHaveJSProperty('open', false)
     await clickInPlace(page, destinations)
-    await clickInPlace(page, save)
+    await save.press('Enter')
     const records = page.getByRole('heading', { name: '調査の保存と共有', exact: true })
-    await expect(fourth).toHaveAttribute('aria-current', 'step')
+    await expect(destinations).toContainText('4 記録して共有')
     await expect(records).toBeFocused()
     await expectBelow(records, header)
     await expect(menu).toHaveJSProperty('open', false)
   })
 }
+
+test('幅を一度にまたいでも、隠れる操作から現在の段の操作へフォーカスを移す', async ({ page }) => {
+  await openWorkbench(page, { width: 390, height: 844 })
+  const summary = stepMenuToggle(page)
+  const currentStep = stepButton(page, '2 手掛かりを見つける')
+
+  await summary.focus()
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await expect(summary).toBeHidden()
+  await expect(currentStep).toBeFocused()
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(summary).toBeFocused()
+
+  await page.setViewportSize({ width: 768, height: 844 })
+  await summary.press('Enter')
+  await stepMenu(page).getByRole('button', { name: '手掛かりを見る', exact: true }).focus()
+  await page.setViewportSize({ width: 769, height: 844 })
+  await expect(stepMenu(page)).toHaveJSProperty('open', false)
+  await expect(currentStep).toBeFocused()
+
+  await page.setViewportSize({ width: 768, height: 844 })
+  await expect(summary).toBeFocused()
+})
 
 test('幅 1050px で段の移動ボタンを並べ、見出しが高くなっても移動先を下に表示する', async ({ page }) => {
   await openWorkbench(page, { width: 1050 })
@@ -271,6 +356,12 @@ for (const saved of [false, true]) {
       await snapshots.getByRole('button', { name: snapshot.operator_note, exact: true }).click()
       await expect(header.getByRole('note', { name: '保存結果を表示中' })).toBeFocused()
       await expect(header.getByRole('button', { name: '保存結果の詳細' })).toHaveAttribute('aria-expanded', 'false')
+      const originalViewport = page.viewportSize()!
+      await page.setViewportSize({ width: 390, height: 844 })
+      for (const name of ['現在のデータで再集計', '保存結果の詳細']) {
+        expect((await header.getByRole('button', { name, exact: true }).boundingBox())!.height).toBe(44)
+      }
+      await page.setViewportSize(originalViewport)
     }
     await clickInPlace(page, stepButton(page, '3 出来事で確かめる'))
     await expectBelow(items.getByRole('heading', { name: '出来事の一覧' }), header)
@@ -291,8 +382,8 @@ test('短い画面でも 360px の列を見出しに隠さずに表示し、ペ�
   expect((await items.boundingBox())!.height).toBeCloseTo(360, 0)
   await expectWorkbenchHeight(page, items, header, 360)
   await items.evaluate((element) => window.scrollBy(0, element.getBoundingClientRect().bottom - window.innerHeight))
-  await expect.poll(() => items.evaluate((element) => element.getBoundingClientRect().bottom - window.innerHeight))
-    .toBeLessThanOrEqual(1)
+  await waitForPageToSettle(page)
+  expect(await items.evaluate((element) => element.getBoundingClientRect().bottom - window.innerHeight)).toBeLessThanOrEqual(1)
 })
 
 for (const change of ['注記を開く', 'エラーを表示する'] as const) for (const destination of ['確かめていた行', '一覧の見出し'] as const) {
@@ -389,7 +480,7 @@ for (const pageMove of [
       return window.scrollY - before
     }, distance)
     expect(scrolled).toBe(distance)
-    const pageOffset = await page.evaluate(() => window.scrollY)
+    const pageOffset = await pageScrollOffset(page)
     const loaded = page.waitForResponse(timelineViewUrl)
     release()
     await loaded
@@ -397,9 +488,7 @@ for (const pageMove of [
 
     if (distance === 100) {
       // 利用者がページを動かしたあとは、結果が替わっても列を戻さない（PR #477 の決まり）。
-      await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(pageOffset)
-      await page.waitForTimeout(300)
-      expect(await page.evaluate(() => window.scrollY)).toBe(pageOffset)
+      await expectPageToStayAt(page, pageOffset)
     } else {
       // 見出しが縮んで列が離れた分は利用者の移動ではないので、結果が替わったら列を見出しの下へ戻す。
       await expectBelow(band, header)
@@ -465,10 +554,10 @@ for (const { width, height } of [
     await markers.getByRole('button', { name: /一覧でこの 1 行を強調/ }).click()
     await expect(row(25)).toBeFocused()
     // 段 4 まで進んでから段 1 に戻ると「次の段へ進む」が出て、確かめていた行は画面の外になる。
-    await clickInPlace(page, stepButton(page, '4 記録して共有'))
-    await clickInPlace(page, stepButton(page, '1 範囲を決める'))
+    await selectStepInPlace(page, '4 記録して共有')
+    await selectStepInPlace(page, '1 範囲を決める')
     const next = nextAction(page)
-    const buttons = next.locator('.timeline-investigation-header__next-buttons > button')
+    const buttons = next.locator('.timeline-investigation-header__next-primary, .timeline-investigation-header__next-buttons > button')
     await expect(buttons).toHaveCount(3)
     await expect(next.getByRole('button', { name: /^次の段へ進む（2 手掛かりを見つける）$/ })).toBeVisible()
     await expect(next.getByRole('button', { name: /^確かめていた行に戻る（/ })).toBeVisible()
@@ -483,14 +572,88 @@ for (const { width, height } of [
       expect(overflow).toBeLessThanOrEqual(1)
     }
     expect(await next.locator('.timeline-investigation-header__next-buttons').evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(1)
-    // 文は省略しても、読み始めが見える幅を残す。
-    expect((await next.locator('.timeline-investigation-header__next-text').boundingBox())!.width).toBeGreaterThanOrEqual(100)
+    const text = next.locator('.timeline-investigation-header__next-text')
+    if (width <= 768) {
+      const toggle = next.getByRole('button', { name: '次にすること', exact: true })
+      await expect(text).toBeHidden()
+      await expect(toggle).toHaveAccessibleDescription((await text.textContent())!)
+      const [primaryBox, toggleBox] = await Promise.all([
+        next.locator('.timeline-investigation-header__next-primary').boundingBox(), toggle.boundingBox(),
+      ])
+      expect(primaryBox!.height).toBeGreaterThanOrEqual(44)
+      expect(toggleBox!.height).toBeGreaterThanOrEqual(44)
+      expect(primaryBox!.y + primaryBox!.height).toBeLessThanOrEqual(toggleBox!.y)
+      await clickInPlace(page, toggle)
+      await expect(text).toBeVisible()
+      await toggle.press('Escape')
+      await expect(text).toBeHidden()
+    } else {
+      // 文は省略しても、読み始めが見える幅を残す。
+      expect((await text.boundingBox())!.width).toBeGreaterThanOrEqual(100)
+    }
   })
 }
 
+test('幅 390px では操作を勧めない案内を 1 行で省略し、次の段のボタンと重ねない', async ({ page }) => {
+  const { header } = await openWorkbench(page, { width: 390, height: 844 })
+  await selectStepInPlace(page, '4 記録して共有')
+  await selectStepInPlace(page, '1 範囲を決める')
+  const next = nextAction(page)
+  const originalHeight = (await next.boundingBox())!.height
+  expect(originalHeight).toBeCloseTo(96, 0)
+  let finishRequest!: () => void
+  const pending = new Promise<void>((resolve) => { finishRequest = resolve })
+  await page.route(timelineViewUrl, async (route) => {
+    await pending
+    await route.fulfill({ status: 500, json: { detail: '読み込み失敗' } })
+  })
+  await clickInPlace(page, header.getByRole('button', { name: '更新', exact: true }))
+  const toggle = next.getByRole('button', { name: '次にすること', exact: true })
+  await toggle.focus()
+  finishRequest()
+  await expect(header.getByRole('alert')).toBeVisible()
+  await expect(header.getByRole('status', { name: 'タイムラインの読み込み' })).toBeFocused()
+
+  const text = next.locator('.timeline-investigation-header__next-text')
+  const forward = next.getByRole('button', { name: /^次の段へ進む/ })
+  await expect(text).toBeVisible()
+  await expect(text).toHaveCSS('white-space', 'nowrap')
+  await expect(text).toHaveCSS('text-overflow', 'ellipsis')
+  expect(await text.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true)
+  await expect(toggle).toHaveCount(0)
+  await expect(forward).toBeVisible()
+  const [groupBox, textBox, forwardBox] = await Promise.all([next.boundingBox(), text.boundingBox(), forward.boundingBox()])
+  expect(groupBox!.height).toBeCloseTo(originalHeight, 0)
+  expect(textBox!.y + textBox!.height).toBeLessThanOrEqual(forwardBox!.y)
+  expect(forwardBox!.y + forwardBox!.height).toBeLessThanOrEqual(groupBox!.y + groupBox!.height)
+})
+
+test('幅を変えずに読み直して「詳しく」が消えたらタイムラインの読み込みへフォーカスを移す', async ({ page }) => {
+  const { header, view } = await openWorkbench(page, { width: 390, height: 844, withNotices: true })
+  const details = header.getByRole('button', { name: '詳しく', exact: true })
+  await expect(details).toBeVisible()
+  let finishRequest!: () => void
+  const pending = new Promise<void>((resolve) => { finishRequest = resolve })
+  await page.route(timelineViewUrl, async (route) => {
+    await pending
+    await route.fulfill({ json: { ...view, truncated: false, total_items: view.items.length, omitted_sources: [] } })
+  })
+  const refresh = header.getByRole('button', { name: '更新', exact: true })
+  try {
+    await refresh.press('Enter')
+    await expect(refresh).toHaveAttribute('aria-busy', 'true')
+    await details.focus()
+    await expect(details).toBeFocused()
+  } finally {
+    finishRequest()
+  }
+  await expect(details).toHaveCount(0)
+  await expect(header.getByRole('status', { name: 'タイムラインの読み込み' })).toBeFocused()
+})
+
 for (const { width, height, maxHeight } of [
   { width: 1280, height: 720, maxHeight: 190 },
-  { width: 390, height: 844, maxHeight: Infinity },
+  { width: 390, height: 844, maxHeight: 280 },
 ]) {
   test(`幅 ${width}px では段や次にすることが替わっても調査の見出しの高さが変わらない`, async ({ page }) => {
     const { header, markers, band, row } = await openWorkbench(page, { width, height, markedRows: [25, 26] })
@@ -504,12 +667,43 @@ for (const { width, height, maxHeight } of [
     await expect(row(26)).toBeFocused()
     await measure()
     for (const name of ['1 範囲を決める', '4 記録して共有', '2 手掛かりを見つける', '3 出来事で確かめる']) {
-      await clickInPlace(page, stepButton(page, name))
-      await expect(stepButton(page, name)).toHaveAttribute('aria-current', 'step')
+      await selectStepInPlace(page, name)
+      if (width <= 768) await expect(stepMenuToggle(page)).toContainText(name)
+      else await expect(stepButton(page, name)).toHaveAttribute('aria-current', 'step')
       await measure()
     }
     expect([...heights]).toHaveLength(1)
     expect([...heights][0]).toBeLessThanOrEqual(maxHeight)
+  })
+}
+
+for (const { width, height, maxHeight, anchorMinute } of [
+  { width: 1280, height: 720, maxHeight: 195 },
+  { width: 390, height: 844, maxHeight: 280 },
+  { width: 390, height: 844, maxHeight: 280, anchorMinute: 0 },
+]) {
+  test(`幅 ${width}px では読み込みと条件変更の知らせを表示し、詳しくを開ける${anchorMinute === undefined ? '' : '（起点付き）'}`, async ({ page }) => {
+    const { header } = await openWorkbench(page, { width, height, anchorMinute })
+    if (anchorMinute !== undefined) {
+      const actions = header.locator('.timeline-investigation-header__actions').getByRole('button')
+      await expect(actions).toHaveCount(3)
+      await expect(header.getByRole('button', { name: '起点を解除', exact: true })).toBeInViewport({ ratio: 1 })
+      for (const button of await actions.all()) expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+      expect((await header.boundingBox())!.height).toBeLessThanOrEqual(maxHeight)
+    }
+    const loading = header.getByRole('status', { name: 'タイムラインの読み込み' })
+    const change = header.getByRole('status', { name: '条件変更の知らせ' })
+    const graph = page.getByRole('application', { name: '件数の推移グラフ' })
+    await graph.press('Home')
+    await graph.press('Enter')
+    await expect(loading).toContainText('件の出来事を表示しています')
+    await expect(change).toContainText('拡大した期間で読み直しました。')
+    expect((await header.boundingBox())!.height).toBeLessThanOrEqual(maxHeight)
+    const details = header.getByRole('button', { name: '詳しく', exact: true })
+    expect((await details.boundingBox())!.height).toBe(width <= 768 ? 40 : 24)
+    await details.press('Enter')
+    await expect(details).toHaveAttribute('aria-expanded', 'true')
+    await expect(header.getByRole('region', { name: '表示結果の注記' })).toBeVisible()
   })
 }
 
@@ -561,6 +755,50 @@ async function clickInPlace(page: Page, target: Locator) {
   const box = await target.boundingBox()
   expect(box).not.toBeNull()
   await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2)
+}
+
+async function selectStepInPlace(page: Page, name: string, via: 'Enter' | 'Space' | 'tap' = 'Enter') {
+  const target = stepButton(page, name)
+  if ((page.viewportSize()?.width ?? Infinity) <= 768) {
+    if (via === 'tap') {
+      await clickInPlace(page, stepMenuToggle(page))
+      await expect(target).toBeInViewport({ ratio: 1 })
+      await clickInPlace(page, target)
+    } else {
+      await stepMenuToggle(page).press('Enter')
+      await target.press(via)
+    }
+  } else {
+    await clickInPlace(page, target)
+  }
+}
+
+const pageScrollOffset = (page: Page) => page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }))
+
+async function waitForPageToSettle(page: Page) {
+  // フォーカスとレイアウトを反映したあと、遅れて走る位置合わせも含めて確認する。
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  await page.waitForTimeout(300)
+}
+
+async function expectPageToStayAt(page: Page, before: Awaited<ReturnType<typeof pageScrollOffset>>) {
+  await waitForPageToSettle(page)
+  const after = await pageScrollOffset(page)
+  expect(Math.abs(after.x - before.x)).toBeLessThanOrEqual(1)
+  expect(Math.abs(after.y - before.y)).toBeLessThanOrEqual(1)
+}
+
+async function expectNearestShadow(row: Locator) {
+  const { boxShadow, primary } = await row.evaluate((element) => {
+    const reference = document.createElement('span')
+    reference.style.position = 'absolute'
+    reference.style.color = 'var(--color-primary)'
+    element.append(reference)
+    const primary = getComputedStyle(reference).color
+    reference.remove()
+    return { boxShadow: getComputedStyle(element).boxShadow, primary }
+  })
+  expect(boxShadow).toBe(`${primary} 0px 0px 0px 2px`)
 }
 
 async function expectBelow(target: Locator, fixed: Locator, ratio = 1) {

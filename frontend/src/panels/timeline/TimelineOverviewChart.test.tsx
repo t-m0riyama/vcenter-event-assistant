@@ -91,6 +91,42 @@ describe('TimelineOverviewChart', () => {
     expect(screen.getByRole('application', { name: '件数の推移グラフ' }).contains(wrap())).toBe(false)
   })
 
+  it('グラフと帯を一緒に横へ送り、矢印で見えない時間帯を選ぶと横スクロールする', () => {
+    const onSelectRange = vi.fn()
+    render(<ThemeProvider><TimelineOverviewChart buckets={buckets} bucketSeconds={1200}
+      toUtc="2026-03-22T00:40:00.000Z" anchorUtc={null} timeZone="UTC"
+      onSelectRange={onSelectRange} lanes={<p>アラームの帯</p>}
+    /></ThemeProvider>)
+    const chart = screen.getByRole('application', { name: '件数の推移グラフ' })
+    const scroll = chart.closest<HTMLElement>('.timeline-overview__scroll')!
+    expect(scroll).toContainElement(screen.getByText('アラームの帯'))
+    Object.defineProperties(scroll, { clientWidth: { value: 390 }, scrollWidth: { value: 640 } })
+    chart.focus()
+    fireEvent.keyDown(chart, { key: 'End' })
+    expect(scroll.scrollLeft).toBe(250)
+    fireEvent.keyDown(chart, { key: 'Home' })
+    expect(scroll.scrollLeft).toBe(0)
+    fireEvent.keyDown(chart, { key: 'Enter' })
+    expect(onSelectRange).toHaveBeenCalledExactlyOnceWith({ from: buckets[0].bucket_start_utc, to: buckets[1].bucket_start_utc })
+  })
+
+  it.each([1, 2])('エラーログの最後の時間帯を End・ArrowRight で選ぶと右軸まで表示する（時間帯 %s 件）', (count) => {
+    render(<ThemeProvider><TimelineOverviewChart buckets={buckets.slice(0, count).map((bucket) => ({ ...bucket, log_error: 3 }))}
+      bucketSeconds={1200} toUtc="2026-03-22T00:40:00.000Z" anchorUtc={null} timeZone="UTC" onSelectRange={vi.fn()}
+    /></ThemeProvider>)
+    const chart = screen.getByRole('application', { name: '件数の推移グラフ' })
+    const scroll = chart.closest<HTMLElement>('.timeline-overview__scroll')!
+    Object.defineProperties(scroll, { clientWidth: { value: 390 }, scrollWidth: { value: 640 } })
+    fireEvent.keyDown(chart, { key: 'End' })
+    expect(scroll.scrollLeft).toBe(250)
+    fireEvent.keyDown(chart, { key: 'Home' })
+    expect(scroll.scrollLeft).toBe(0)
+    fireEvent.keyDown(chart, { key: 'ArrowRight' })
+    expect(scroll.scrollLeft).toBe(250)
+    fireEvent.keyDown(chart, { key: 'ArrowLeft' })
+    expect(scroll.scrollLeft).toBe(0)
+  })
+
 
   it('メトリクス超過帯のツールチップは上寄せ設定とクラスを持つ', async () => {
     tooltipCalls.length = 0

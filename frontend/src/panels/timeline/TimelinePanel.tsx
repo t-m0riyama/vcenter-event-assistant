@@ -102,8 +102,13 @@ function formatTimeOnly(iso: string, timeZone: string, withSeconds: boolean) {
   }
 }
 
-function isNarrowWorkbench() {
-  return window.innerWidth <= 1023
+function timelineViewport() {
+  if (window.innerWidth <= 768) return 'compact'
+  return window.innerWidth <= 1023 ? 'narrow' : 'wide'
+}
+
+function isHiddenFocusTarget(element: Element) {
+  return element.checkVisibility?.({ visibilityProperty: true }) === false || element.getClientRects().length === 0
 }
 
 /**
@@ -135,30 +140,57 @@ export function TimelinePanel({
   const onLeaveSaved = useCallback(() => leaveSaved.current(), [])
   const c = useTimelineViewController(onError, { active, onLeaveSaved })
   const resultsRef = useRef<HTMLDivElement>(null)
+  const headerRef = useRef<HTMLElement>(null)
+  const focusedControl = useRef<{ target: Element; inResults: boolean } | null>(null)
   const focusBeforeResize = useRef<HTMLElement | null>(null)
+  const headerFocusBeforeResize = useRef<HTMLElement | null>(null)
   const subscribeToWorkbenchWidth = useCallback((onChange: () => void) => {
-    let previous = isNarrowWorkbench()
+    let previous = timelineViewport()
     const onResize = () => {
-      const narrow = isNarrowWorkbench()
-      if (narrow === previous) return
-      previous = narrow
+      const viewport = timelineViewport()
+      if (viewport === previous) return
       const focused = document.activeElement
-      focusBeforeResize.current = focused instanceof HTMLElement && resultsRef.current?.contains(focused) ? focused : null
+      const lastFocus = focusedControl.current?.target
+      // メディアクエリで隠れた時点ですでにフォーカスが外れた場合も、元の操作を拾う。
+      const headerFocus = focused === document.body && lastFocus instanceof HTMLElement && isHiddenFocusTarget(lastFocus)
+        ? lastFocus : focused
+      headerFocusBeforeResize.current = headerFocus instanceof HTMLElement && headerRef.current?.contains(headerFocus)
+        ? headerFocus : null
+      if (viewport === 'wide' || previous === 'wide') {
+        focusBeforeResize.current = focused instanceof HTMLElement && resultsRef.current?.contains(focused) ? focused : null
+      }
+      previous = viewport
       onChange()
     }
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
   }, [])
-  const narrowWorkbench = useSyncExternalStore(subscribeToWorkbenchWidth, isNarrowWorkbench)
+  const viewport = useSyncExternalStore(subscribeToWorkbenchWidth, timelineViewport)
+  const narrowWorkbench = viewport !== 'wide'
   const workbenchColumnClass = narrowWorkbench ? '' : ' timeline-workbench__column'
   useLayoutEffect(() => {
     // DOM の移動だけで外れたフォーカスを戻す。別の操作に移った場合はそのままにする。
     const focused = focusBeforeResize.current
     focusBeforeResize.current = null
-    if (active && focused?.isConnected && document.activeElement === document.body) {
+    const headerFocus = headerFocusBeforeResize.current
+    headerFocusBeforeResize.current = null
+    const header = headerRef.current
+    const currentFocus = document.activeElement
+    // 主操作を別の行に作り直したり、メニューを CSS で隠したりしたら、現在の段から操作を続ける。
+    if (active && headerFocus && header &&
+      (currentFocus === document.body || (currentFocus === headerFocus && isHiddenFocusTarget(headerFocus)))) {
+      const menu = header.querySelector<HTMLDetailsElement>('.timeline-investigation-header__menu')
+      if (menu) menu.open = false
+      const target = viewport === 'compact'
+        ? menu?.querySelector('summary')
+        : header.querySelector<HTMLElement>('.timeline-investigation-header__steps [aria-current="step"]')
+      target?.focus({ preventScroll: true })
+      return
+    }
+    if (active && focused?.isConnected && currentFocus === document.body) {
       focused.focus({ preventScroll: true })
     }
-  }, [active, narrowWorkbench])
+  }, [active, viewport])
   const [alarmRefreshRevision, setAlarmRefreshRevision] = useState(0)
   const refresh = () => {
     c.refresh()
@@ -227,7 +259,6 @@ export function TimelinePanel({
   const overviewHeading = useRef<HTMLHeadingElement>(null)
   const targetSection = useRef<HTMLHeadingElement>(null)
   const recordsHeading = useRef<HTMLHeadingElement>(null)
-  const headerRef = useRef<HTMLElement>(null)
   const currentDestinationHeading = useRef<HTMLElement | null>(null)
   /** 2 列の作業台で（1 列には列が無い）、今の段の列が固定の見出しのすぐ下に接していたかを覚える。 */
   const columnTracker = useRef<TimelineColumnTracker | null>(null)
@@ -262,7 +293,7 @@ export function TimelinePanel({
   }, [entityFocusRequest])
   const conditionsRef = useRef<HTMLElement>(null)
   const conditionsHeading = useRef<HTMLHeadingElement>(null)
-  const statusRef = useRef<HTMLParagraphElement>(null)
+  const statusRef = useRef<HTMLSpanElement>(null)
   const highlightsHeading = useRef<HTMLHeadingElement>(null)
   const alarmPickerRef = useRef<HTMLSelectElement>(null)
   const [clueTab, setClueTab] = useState<ClueTab>('detection')
@@ -270,7 +301,34 @@ export function TimelinePanel({
   const clearClueEmphasis = useRef<(() => void) | undefined>(undefined)
   useEffect(() => () => clearClueEmphasis.current?.(), [])
   const [alarmSelection, setAlarmSelection] = useState<{ id: string; requestKey: string } | null>(null)
-  const focusedControl = useRef<{ target: Element; inResults: boolean } | null>(null)
+  const [dismissedEntry, setDismissedEntry] = useState<number | null>(null)
+  const dismissEntryEmphasis = useCallback(() => setDismissedEntry(c.entryNonce), [c.entryNonce])
+  const showEntryEmphasis = dismissedEntry !== c.entryNonce
+
+  useEffect(() => {
+    const panel = headerRef.current?.parentElement
+    if (!active || !panel || !showEntryEmphasis || c.entry === 'direct') return
+    // 読み込みを待っている間の操作も数える。スクロール・フォーカス・幅の変更では外さない。
+    const onClick = (event: MouseEvent) => {
+      if (!(event.target instanceof Element)) return
+      const control = event.target.closest('button, summary, a[href], [role="application"]')
+      if (control && !control.hasAttribute('data-preserve-entry-emphasis')) dismissEntryEmphasis()
+    }
+    const onChartKey = (event: KeyboardEvent) => {
+      if (event.target instanceof Element && event.target.closest('[role="application"]') &&
+        ['ArrowLeft', 'ArrowRight', 'Home', 'End', 'Enter'].includes(event.key)) dismissEntryEmphasis()
+    }
+    panel.addEventListener('click', onClick, true)
+    panel.addEventListener('change', dismissEntryEmphasis, true)
+    panel.addEventListener('input', dismissEntryEmphasis, true)
+    panel.addEventListener('keydown', onChartKey, true)
+    return () => {
+      panel.removeEventListener('click', onClick, true)
+      panel.removeEventListener('change', dismissEntryEmphasis, true)
+      panel.removeEventListener('input', dismissEntryEmphasis, true)
+      panel.removeEventListener('keydown', onChartKey, true)
+    }
+  }, [active, c.entry, dismissEntryEmphasis, showEntryEmphasis])
 
   useLayoutEffect(() => {
     const header = headerRef.current
@@ -324,9 +382,23 @@ export function TimelinePanel({
         ? { target, inResults: resultsRef.current?.contains(target) ?? false }
         : null
     }
+    const forgetVisibleFocus = (event: FocusEvent) => {
+      const control = focusedControl.current
+      if (!control || event.target !== control.target) return
+      const { target } = control
+      // Chromium は DOM から外す直前に focusout を送る。削除と React のレイアウト effect を待つ。
+      queueMicrotask(() => {
+        if (focusedControl.current === control && target.isConnected &&
+          document.activeElement !== target && !isHiddenFocusTarget(target)) {
+          focusedControl.current = null
+        }
+      })
+    }
     document.addEventListener('focusin', rememberFocus)
+    document.addEventListener('focusout', forgetVisibleFocus)
     return () => {
       document.removeEventListener('focusin', rememberFocus)
+      document.removeEventListener('focusout', forgetVisibleFocus)
       focusedControl.current = null
     }
   }, [active])
@@ -334,6 +406,7 @@ export function TimelinePanel({
   useLayoutEffect(() => {
     const control = focusedControl.current
     if (!active || !control || control.target.isConnected || document.activeElement !== document.body) return
+    // 読み込み後に案内の開閉ボタンや「詳しく」が消えた場合も、見出しの状態の行に移す。
     focusedControl.current = null
     const fallback = control.inResults && c.data
       ? itemsHeading.current ?? statusRef.current
@@ -552,6 +625,12 @@ export function TimelinePanel({
   })
   // 条件を変えて読み直しているあいだは前の結果が残る。その結果での操作（行を開く・書き出すなど）では、新しい調査を済みにしない。
   const resultMatchesConditions = c.loadedConditionsKey === c.requestedConditionsKey
+  const [entryResult, setEntryResult] = useState<{ nonce: number; nearest: string | null } | null>(null)
+  const firstEntryResult = entryResult?.nonce === c.entryNonce ? entryResult : null
+  if (!firstEntryResult && showEntryEmphasis && (c.entry === 'anchor' || c.entry === 'target') &&
+    c.resultSettled && resultMatchesConditions && data !== null) {
+    setEntryResult({ nonce: c.entryNonce, nearest: nearestAnchorId })
+  }
   const markDone: typeof markDoneNow = (key, options) => {
     if (resultMatchesConditions) markDoneNow(key, options)
   }
@@ -998,6 +1077,7 @@ export function TimelinePanel({
         )}
         onSelectRange={(range) => {
           if (validateApiRange(range) !== null) return
+          dismissEntryEmphasis()
           // 拡大は条件を変えるが、拡大したこと自体は段 2 の操作として残す（済んだ操作は条件を変えても空にしない）。
           // 拡大したことは段 2 の操作として残す。保存結果の表示中は、拡大で保存結果から外れて要確認が付くので、
           // 先に済みにすると段 2 にも要確認が残る。拡大してから済みにする（6）。
@@ -1164,6 +1244,7 @@ export function TimelinePanel({
           items={visibleItems}
           timeZone={c.timeZone}
           nearestAnchorId={nearestAnchorId}
+          emphasizeNearest={showEntryEmphasis && c.entry === 'anchor' && firstEntryResult?.nearest === nearestAnchorId}
           expandedIds={expandedIds}
           highlightedIds={highlightedRowIds}
           cluesByRow={clueLinks.byRow}
@@ -1259,10 +1340,99 @@ export function TimelinePanel({
   /** 段 1 の条件の欄へ移り、対象の候補（なければ対象の欄）へフォーカスを移す。 */
   const pickEntity = () => {
     navigate(1, 'conditions')
-    // 1023px 以下では条件の欄が畳まれているので、開いた描画のあとで移す。
+    // 768px 以下では条件の欄が畳まれているので、開いた描画のあとで移す。
     focusEntityInputAfterRender.current = true
     setEntityFocusRequest((n) => n + 1)
   }
+  const targetFirst = narrowWorkbench && c.entry === 'target'
+  // 起点付きと保存結果の入口では、1023px 以下で一覧を先に置く（4.2）。
+  const itemsFirst = narrowWorkbench && !targetFirst && (c.entryHasAnchor || c.entry === 'saved')
+  const workbenchTarget = (
+    <section key="target" className="timeline-target-sections" aria-labelledby={targetHeadingId}
+      data-entry-emphasis={showEntryEmphasis && firstEntryResult && c.entry === 'target' && showImpact ? true : undefined}
+    >
+      <h3 id={targetHeadingId} className="timeline-section-title" ref={targetSection} tabIndex={-1}>絞った対象の影響範囲と変更</h3>
+      {showImpact ? (
+        <>
+          <p className="hint">指定した対象（moid）に関係する構成要素、構成の差分、構成変更などを確かめられます。</p>
+          {c.savedView && <p className="hint">影響範囲・負荷の高い VM・構成の差分は、現在取得できる記録を参照しています。</p>}
+          <TimelineImpactSection
+            vcenterId={vcenterId}
+            entityMoid={entityMoid}
+            period={impactPeriod}
+            timelineFailed={c.impactTimelineState === 'failed'}
+            timeZone={c.timeZone}
+            onFilterEntity={narrowToEntity}
+            onChangeTime={() => markDone('impact')}
+          />
+          {configDiffQuery?.vcenter_id === vcenterId && configDiffQuery.entity_moid === entityMoid && (
+            <TimelineConfigDiffSection
+              key={JSON.stringify([vcenterId, entityMoid])}
+              query={configDiffQuery}
+              showingSaved={c.savedView !== null}
+              timeZone={c.timeZone}
+            />
+          )}
+          {changesWithTarget && (
+            <ConfigChangesCard
+              highlights={data.highlights}
+              showingSaved={c.savedView !== null}
+              anchorUtc={dataAnchor}
+              clueActions={clueActions}
+              timeZone={c.timeZone}
+              onFilterEntity={narrowToEntity}
+              onSetAnchor={c.setAnchor}
+            />
+          )}
+          <TimelineTopVmsSection
+            key={JSON.stringify(['top-vms', vcenterId, entityMoid])}
+            vcenterId={vcenterId}
+            hostMoid={entityMoid}
+            period={impactPeriod}
+            timelineFailed={c.impactTimelineState === 'failed'}
+            timeZone={c.timeZone}
+            onOpenInMetrics={onOpenInMetrics}
+          />
+        </>
+      ) : !data || (vcenterId && entityMoid) ? unavailableResult : unresolvedEntity ? (
+        <div className="timeline-result-explanation">
+          {entityCandidateState === 'available' ? (
+            <>
+              <p className="hint">対象「{unresolvedEntity}」は名前の部分一致で、1 つに決まっていません。調査条件の下の候補から対象を決めると、ここで影響範囲と変更を確かめられます。</p>
+              <button type="button" className="btn btn--gray" onClick={pickEntity}>候補から選ぶ</button>
+            </>
+          ) : entityCandidateState === 'pending' ? (
+            <p className="hint">対象「{unresolvedEntity}」は名前の部分一致で、1 つに決まっていません。読み込みが終わると、調査条件の下に対象の候補を出します。</p>
+          ) : (
+            <>
+              <p className="hint">この期間の出来事に一致する対象がありません。名前を見直すか、期間を広げてください。</p>
+              {conditionsButton}
+            </>
+          )}
+        </div>
+      ) : (
+        <div className="timeline-result-explanation">
+          <p className="hint">vCenter と対象（ホスト・VM）を 1 つに決めると、影響範囲・構成の差分・構成変更・負荷の高い VM をここで確かめられます。</p>
+          {topEntity ? (
+            <button type="button" className="btn btn--gray"
+              onClick={() => {
+                if (narrowToEntity(topEntity.entity_name, topEntity.vcenter_id, topEntity.entity_moid) === 'loaded') {
+                  targetSection.current?.focus({ preventScroll: true })
+                }
+              }}
+            >
+              {topEntity.entity_name}（{topEntityVCenter}）で絞る
+            </button>
+          ) : (
+            <>
+              <p className="hint">影響の大きい対象の候補がありません。調査条件で対象を指定してください。</p>
+              {conditionsButton}
+            </>
+          )}
+        </div>
+      )}
+    </section>
+  )
   const workbenchLeft = (
     <section key="workbench-left" className={`timeline-workbench__left${workbenchColumnClass}`} aria-label="手掛かりと影響">
       {recalculating && (
@@ -1270,6 +1440,7 @@ export function TimelinePanel({
           {recalculationNotice}
         </p>
       )}
+      {targetFirst && workbenchTarget}
       <section className="timeline-highlights" aria-labelledby={highlightsHeadingId}>
         <h3 id={highlightsHeadingId} ref={highlightsHeading} tabIndex={-1} className="timeline-section-title">自動で見つけた手掛かり</h3>
         {data ? (
@@ -1277,6 +1448,7 @@ export function TimelinePanel({
             highlights={data.highlights}
             tab={clueTab}
             onChangeTab={(tab) => {
+              dismissEntryEmphasis()
               markDone('clues')
               setClueTab(tab)
             }}
@@ -1331,92 +1503,11 @@ export function TimelinePanel({
         layout={narrowWorkbench ? 'table' : 'cards'}
       />
 
-      <section className="timeline-target-sections" aria-labelledby={targetHeadingId}>
-        <h3 id={targetHeadingId} className="timeline-section-title" ref={targetSection} tabIndex={-1}>絞った対象の影響範囲と変更</h3>
-        {showImpact ? (
-          <>
-            <p className="hint">指定した対象（moid）に関係する構成要素、構成の差分、構成変更などを確かめられます。</p>
-            {c.savedView && <p className="hint">影響範囲・負荷の高い VM・構成の差分は、現在取得できる記録を参照しています。</p>}
-            <TimelineImpactSection
-              vcenterId={vcenterId}
-              entityMoid={entityMoid}
-              period={impactPeriod}
-              timelineFailed={c.impactTimelineState === 'failed'}
-              timeZone={c.timeZone}
-              onFilterEntity={narrowToEntity}
-              onChangeTime={() => markDone('impact')}
-            />
-            {configDiffQuery?.vcenter_id === vcenterId && configDiffQuery.entity_moid === entityMoid && (
-              <TimelineConfigDiffSection
-                key={JSON.stringify([vcenterId, entityMoid])}
-                query={configDiffQuery}
-                showingSaved={c.savedView !== null}
-                timeZone={c.timeZone}
-              />
-            )}
-            {changesWithTarget && (
-              <ConfigChangesCard
-                highlights={data.highlights}
-                showingSaved={c.savedView !== null}
-                anchorUtc={dataAnchor}
-                clueActions={clueActions}
-                timeZone={c.timeZone}
-                onFilterEntity={narrowToEntity}
-                onSetAnchor={c.setAnchor}
-              />
-            )}
-            <TimelineTopVmsSection
-              key={JSON.stringify(['top-vms', vcenterId, entityMoid])}
-              vcenterId={vcenterId}
-              hostMoid={entityMoid}
-              period={impactPeriod}
-              timelineFailed={c.impactTimelineState === 'failed'}
-              timeZone={c.timeZone}
-              onOpenInMetrics={onOpenInMetrics}
-            />
-          </>
-        ) : !data || (vcenterId && entityMoid) ? unavailableResult : unresolvedEntity ? (
-          <div className="timeline-result-explanation">
-            {entityCandidateState === 'available' ? (
-              <>
-                <p className="hint">対象「{unresolvedEntity}」は名前の部分一致で、1 つに決まっていません。調査条件の下の候補から対象を決めると、ここで影響範囲と変更を確かめられます。</p>
-                <button type="button" className="btn btn--gray" onClick={pickEntity}>候補から選ぶ</button>
-              </>
-            ) : entityCandidateState === 'pending' ? (
-              <p className="hint">対象「{unresolvedEntity}」は名前の部分一致で、1 つに決まっていません。読み込みが終わると、調査条件の下に対象の候補を出します。</p>
-            ) : (
-              <>
-                <p className="hint">この期間の出来事に一致する対象がありません。名前を見直すか、期間を広げてください。</p>
-                {conditionsButton}
-              </>
-            )}
-          </div>
-        ) : (
-          <div className="timeline-result-explanation">
-            <p className="hint">vCenter と対象（ホスト・VM）を 1 つに決めると、影響範囲・構成の差分・構成変更・負荷の高い VM をここで確かめられます。</p>
-            {topEntity ? (
-              <button type="button" className="btn btn--gray"
-                onClick={() => {
-                  if (narrowToEntity(topEntity.entity_name, topEntity.vcenter_id, topEntity.entity_moid) === 'loaded') {
-                    targetSection.current?.focus({ preventScroll: true })
-                  }
-                }}
-              >
-                {topEntity.entity_name}（{topEntityVCenter}）で絞る
-              </button>
-            ) : (
-              <>
-                <p className="hint">影響の大きい対象の候補がありません。調査条件で対象を指定してください。</p>
-                {conditionsButton}
-              </>
-            )}
-          </div>
-        )}
-      </section>
+      {!targetFirst && workbenchTarget}
     </section>
   )
-  // 起点付きと保存結果（スナップショットの条件での再集計を含む）の入口では、1023px 以下で一覧を先に置く（4.2）。
-  const itemsFirst = narrowWorkbench && (c.entryHasAnchor || c.entry === 'saved')
+  const resultSections = targetFirst ? [workbenchLeft, overview, items]
+    : itemsFirst ? [items, overview, workbenchLeft] : [overview, workbenchLeft, items]
 
   const stepStates = investigationStepStates(stepsState, { loading: c.loading, result: investigationResult })
   const nextAction = investigationNextAction({
@@ -1463,13 +1554,17 @@ export function TimelinePanel({
   const nextAnnouncement = useNextActionAnnouncement(nextAction.text, {
     moves: stepsState.moves, loading: c.loading, quietKey: announcementQuietKey,
   })
+  const primaryAction = nextAction.action
   const nextView: InvestigationNextView = {
     text: nextAction.text,
     announcement: nextAnnouncement,
-    action: nextAction.action && { label: nextAction.action.label, onClick: () => runNextAction(nextAction.action!.id) },
+    action: primaryAction && {
+      label: primaryAction.label,
+      onClick: () => runNextAction(primaryAction.id),
+    },
     forward: forwardStep && {
       label: `次の段へ進む（${forwardStep} ${INVESTIGATION_STEP_NAMES[forwardStep]}）`,
-      shortLabel: `次の段へ（${forwardStep}）`,
+      shortLabel: viewport === 'compact' ? `次へ（${forwardStep}）` : `次の段へ（${forwardStep}）`,
       onClick: () => selectStep(forwardStep),
     },
     returnToRow: nextAction.returnToRow && lastRowItem ? {
@@ -1488,6 +1583,7 @@ export function TimelinePanel({
         ref={headerRef}
         c={c}
         active={active}
+        compact={viewport === 'compact'}
         currentStep={currentStep}
         stepStates={stepStates}
         nextStep={nextAction.step}
@@ -1506,6 +1602,7 @@ export function TimelinePanel({
         statusRef={statusRef}
         statusNote={statusNoteText}
         snapshotBannerRef={setSnapshotBanner}
+        emphasizeSavedNotice={showEntryEmphasis && c.entry === 'saved'}
         savedDetailsRequest={savedDetailsRequest}
       />
       <TimelineConditionBar
@@ -1534,7 +1631,7 @@ export function TimelinePanel({
         data-narrow={narrowWorkbench || undefined}
         aria-busy={c.loading}
       >
-        {itemsFirst ? [items, overview, workbenchLeft] : [overview, workbenchLeft, items]}
+        {resultSections}
       </div>
 
       <section className="timeline-records" aria-labelledby={recordsId}>

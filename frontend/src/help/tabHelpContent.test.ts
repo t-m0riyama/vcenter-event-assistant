@@ -79,9 +79,14 @@ describe('tabHelpContent', () => {
 
   it('timeline help covers the redesigned screen (selection rule, snapshots, chat handoff)', () => {
     const { summary } = MAIN_TAB_HELP.timeline
-    for (const word of ['起点付近へ移動', '件数の推移', '出来事の一覧が先に並び', '自動で見つけた手掛かり', '最初の兆候', '構成変更', '最小スコア', 'イベント種別ガイド', 'ユーザーガイド', '調査の保存と共有', 'スナップショット', '保持期間', 'この範囲をチャットで分析', '現在のデータで集計']) {
+    for (const word of ['起点付近へ移動', '件数の推移', '対象を絞って開いたときは影響範囲と変更が先に並びます', '自動で見つけた手掛かり', '最初の兆候', '構成変更', '最小スコア', 'イベント種別ガイド', 'ユーザーガイド', '調査の保存と共有', 'スナップショット', '保持期間', 'この範囲をチャットで分析', '現在のデータで集計']) {
       expect(summary, word).toContain(word)
     }
+  })
+
+  it('timeline help explains the compact navigation, next action and horizontal chart', () => {
+    expect(MAIN_TAB_HELP.timeline.summary).toContain('現在の段から移動先を選び、「次にすること」で案内の全文を開けます。')
+    expect(MAIN_TAB_HELP.timeline.summary).toContain('グラフと帯を横へスクロールできます。')
   })
 
   it('summary, events and alerts help point to the timeline link', () => {

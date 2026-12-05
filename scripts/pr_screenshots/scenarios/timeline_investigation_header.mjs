@@ -1,5 +1,5 @@
 // 場面 timeline-investigation-header。4 場面を 4 つの幅で撮る。
-// 読み込みは幅ごとに 2 回（初期表示と注記の付いた応答）に抑える。
+// 読み込みは 2 回（初期表示と注記の付いた応答）に抑え、幅だけを替える。
 export async function shots(page, { base, save }) {
   const viewUrl = '**/api/incident-timeline/view'
   const header = page.getByRole('region', { name: '調査の見出し' })
@@ -11,7 +11,6 @@ export async function shots(page, { base, save }) {
   const reset = async () => {
     // ハッシュを移動してから再ロードすると、移動前の画面と再ロード後の画面が集計を重ねて送る。
     await page.goto(`${base}/?timeline-shot=${++scene}#/timeline?range=1h`)
-    await steps.getByRole('button', { name: '1 範囲を決める' }).waitFor()
     await loadedItems.waitFor()
     await page.evaluate(() => window.scrollTo(0, 0))
     await page.mouse.move(0, 0)
@@ -36,15 +35,17 @@ export async function shots(page, { base, save }) {
     })
   }
 
-  for (const { width, height } of [
+  const sizes = [
     { width: 1280, height: 720 },
     { width: 1000, height: 800 },
     { width: 768, height: 1024 },
     { width: 390, height: 844 },
-  ]) {
+  ]
+  await reset()
+  for (const { width, height } of sizes) {
     await page.setViewportSize({ width, height })
     const prefix = `${width}x${height}`
-    await reset()
+    await page.evaluate(() => window.scrollTo(0, 0))
     await save(`${prefix}-initial`, page)
 
     for (const { name, title, destination } of [
@@ -53,21 +54,27 @@ export async function shots(page, { base, save }) {
     ]) {
       // 読み込み直さずに先頭へ戻す（読み込みを重ねるとサーバーの「短時間に操作が多すぎます」に当たる）
       await page.evaluate(() => window.scrollTo(0, 0))
+      if (width <= 768) await header.locator('.timeline-investigation-header__menu > summary').click()
       await steps.getByRole('button', { name: new RegExp(`^${title}`) }).click()
       await page.getByRole('heading', { name: destination, exact: true }).and(page.locator(':focus')).waitFor()
       await page.mouse.move(0, 0)
       await save(`${prefix}-${name}`, page)
     }
 
-    await page.route(viewUrl, withNotices)
-    try {
-      await reset()
-      await header.getByRole('button', { name: '詳しく', exact: true }).click()
-      await header.getByRole('region', { name: '表示結果の注記' }).waitFor()
+  }
+
+  await page.route(viewUrl, withNotices)
+  try {
+    await reset()
+    await header.getByRole('button', { name: '詳しく', exact: true }).click()
+    await header.getByRole('region', { name: '表示結果の注記' }).waitFor()
+    for (const { width, height } of sizes) {
+      await page.setViewportSize({ width, height })
+      await page.evaluate(() => window.scrollTo(0, 0))
       await page.mouse.move(0, 0)
-      await save(`${prefix}-notices-expanded`, page)
-    } finally {
-      await page.unroute(viewUrl, withNotices)
+      await save(`${width}x${height}-notices-expanded`, page)
     }
+  } finally {
+    await page.unroute(viewUrl, withNotices)
   }
 }

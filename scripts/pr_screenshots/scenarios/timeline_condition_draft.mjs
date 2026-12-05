@@ -11,7 +11,7 @@ export async function shots(page, { base, save }) {
   const conditions = page.getByRole('region', { name: 'タイムラインの条件' })
   const items = page.getByRole('region', { name: '出来事の一覧', exact: true })
   const markers = page.getByRole('region', { name: '重要な出来事と構成変更' })
-  const status = header.getByRole('status', { name: 'タイムラインの読み込み' })
+  const notice = header.getByRole('status', { name: '条件変更の知らせ' })
   const draft = conditions.getByRole('group', { name: '読み込んでいない条件の変更' })
   const wide = () => page.setViewportSize({ width: 1280, height: 720 })
   const narrow = () => page.setViewportSize({ width: 390, height: 844 })
@@ -98,7 +98,7 @@ export async function shots(page, { base, save }) {
   const firstRow = items.getByRole('listitem').first()
   await firstRow.getByRole('button').first().click()
   await load(() => firstRow.getByRole('button', { name: 'ここを起点にする' }).click())
-  await status.filter({ hasText: '起点を付けて読み直しました。' }).waitFor()
+  await notice.filter({ hasText: '起点を付けて読み直しました。' }).waitFor()
   await both('anchor-notice', header)
 
   // 3. 調査の跡（開いた行・マーカーの強調）があるときの下書き。撮ったら取り消す。
@@ -121,14 +121,14 @@ export async function shots(page, { base, save }) {
     await chart.press('Shift+End')
     await chart.press('Enter')
   })
-  await status.filter({ hasText: '拡大した期間で読み直しました。' }).waitFor()
+  await notice.filter({ hasText: '拡大した期間で読み直しました。' }).waitFor()
   await both('zoom-notice', header)
   await conditions.getByRole('button', { name: '直近 24 時間' }).click()
   await draft.waitFor()
 
   // 5. 「この条件で読み込む」のあとの要確認の見出し。
   await load(() => draft.getByRole('button', { name: 'この条件で読み込む' }).click())
-  await status.filter({ hasText: /の段は要確認です。/ }).waitFor()
+  await notice.filter({ hasText: /の段は要確認です。/ }).waitFor()
   await both('stale-header', header)
   const details = header.getByRole('button', { name: '詳しく', exact: true })
   await details.click()
@@ -144,7 +144,7 @@ export async function shots(page, { base, save }) {
     await chart.press('Shift+End')
     await chart.press('Enter')
   })
-  await status.filter({ hasText: '拡大した期間で読み直しました。' }).waitFor()
+  await notice.filter({ hasText: '拡大した期間で読み直しました。' }).waitFor()
   await both('stale-then-zoom', header)
 
   // 6. 下書きのまま戻る・共有リンクなどで別の条件の URL を開くと、下書きを捨てて知らせる。
