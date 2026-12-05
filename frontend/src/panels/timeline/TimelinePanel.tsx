@@ -26,6 +26,7 @@ import {
   investigationNextAction,
   investigationStepStates,
   isBlockedResult,
+  type EntityCandidateState,
   type InvestigationActionId,
   type InvestigationResult,
   type InvestigationStep,
@@ -57,6 +58,7 @@ import {
 import {
   defaultImpactTime,
   groupTimelineItemsByFilter,
+  entityCandidates,
   isMetricOmitted,
   omittedKindLabels,
   nearestItemIdToAnchor,
@@ -64,6 +66,7 @@ import {
   sortTimelineItems,
   TIMELINE_ITEM_FILTERS,
   unknownTimelineItemSources,
+  type EntityCandidate,
   type TimelineItemFilter,
 } from './timelineModel'
 
@@ -216,10 +219,27 @@ export function TimelinePanel({
   const [compactConditionsOpen, setCompactConditionsOpen] = useState(false)
   const focusEntityInputAfterRender = useRef(false)
   const [entityFocusRequest, setEntityFocusRequest] = useState(0)
+  /**
+   * 条件の欄の中へフォーカスを移す。狭い幅では候補や対象の欄が条件の欄の見出しから離れるので、
+   * 固定の見出しの下に見えていなければ画面に出す。
+   */
+  const focusInConditions = (target: HTMLElement | null | undefined) => {
+    if (!target) return
+    target.focus({ preventScroll: true })
+    const header = headerRef.current
+    if (header && !isTimelineTargetInView(target, header)) target.scrollIntoView?.({ block: 'center' })
+  }
+  const focusInConditionsRef = useRef(focusInConditions)
+  useLayoutEffect(() => {
+    focusInConditionsRef.current = focusInConditions
+  })
   useLayoutEffect(() => {
     if (!focusEntityInputAfterRender.current) return
     focusEntityInputAfterRender.current = false
-    conditionsRef.current?.querySelector<HTMLInputElement>('input[type="search"]')?.focus({ preventScroll: true })
+    // 対象の候補があれば先頭の候補へ、なければ対象の欄へ移す（4.4）。
+    const section = conditionsRef.current
+    focusInConditionsRef.current(section?.querySelector<HTMLElement>('.timeline-bar__candidates button')
+      ?? section?.querySelector<HTMLInputElement>('input[type="search"]'))
   }, [entityFocusRequest])
   const conditionsRef = useRef<HTMLElement>(null)
   const conditionsHeading = useRef<HTMLHeadingElement>(null)
@@ -514,6 +534,31 @@ export function TimelinePanel({
   const markDone: typeof markDoneNow = (key, options) => {
     if (resultMatchesConditions) markDoneNow(key, options)
   }
+  // 対象が未確定のときの候補（4.4）。読み込んだ一覧の行から作る。
+  const unresolvedCandidates = useMemo(
+    () => (data && unresolvedEntity ? entityCandidates(data.items, unresolvedEntity) : []),
+    [data, unresolvedEntity],
+  )
+  // 候補は、表示中の結果が今の条件のもので、対象の欄を書き換えている途中でないときだけ決まる
+  // （読み直しの間に前の結果の候補で決めない）。候補の欄・影響範囲の欄・次にすることは、どれもこの値で決める。
+  const entityCandidateState: EntityCandidateState | null = investigationResult !== 'unresolved' || !unresolvedEntity ? null
+    : !resultMatchesConditions || c.entityInputEdited ? 'pending'
+      : unresolvedCandidates.length > 0 ? 'available' : 'none'
+  const entityChoice = unresolvedEntity && (entityCandidateState === 'available' || entityCandidateState === 'none')
+    ? { entity: unresolvedEntity, candidates: unresolvedCandidates }
+    : null
+  const pickEntityCandidate = (candidate: EntityCandidate) => {
+    // 調査の跡があるときに下書きへ入れる処理（6.4）は G2 で足す。それまでは「この対象で絞る」と同じくすぐ読み直す。
+    c.filterByEntity(candidate.entityName, candidate.vcenterId, candidate.entityMoid)
+    // 候補は読み直しで消えるので、残る対象の欄へフォーカスを移す。
+    focusInConditions(conditionsRef.current?.querySelector<HTMLInputElement>('input[type="search"]'))
+  }
+  /** 件数の推移の「出来事のマーカー」。起点付きの入口では、マーカーを省いた低い形で始める（4.2）。 */
+  const markersShownAtEntry = c.entry !== 'anchor'
+  const [markerView, setMarkerView] = useState({ entryNonce: c.entryNonce, shown: markersShownAtEntry })
+  if (markerView.entryNonce !== c.entryNonce) setMarkerView({ entryNonce: c.entryNonce, shown: markersShownAtEntry })
+  const markersShown = markerView.entryNonce === c.entryNonce ? markerView.shown : markersShownAtEntry
+  const [savedDetailsRequest, setSavedDetailsRequest] = useState(0)
   // 書き出し・保存・紐付けは終わってから済みにする。始めた描画の世代を閉じ込め、途中で条件が変わったら済みにしない。
   const recordEpoch = stepsState.epoch
   const markRecorded = () => markDone('record', { epoch: recordEpoch })
@@ -806,11 +851,18 @@ export function TimelinePanel({
         anchorUtc={dataAnchor}
         timeZone={c.timeZone}
         metricOmitted={metricOmitted}
-        headingAction={alarmCount > 0 && (
-          <button type="button" className="btn btn--gray" onClick={openAlarmHistory}>
-            選択期間のアラームを見る（{alarmCount} 件）
+        headingAction={<>
+          {alarmCount > 0 && (
+            <button type="button" className="btn btn--gray" onClick={openAlarmHistory}>
+              選択期間のアラームを見る（{alarmCount} 件）
+            </button>
+          )}
+          <button type="button" className={markersShown ? 'btn btn--filled' : 'btn btn--gray'} aria-pressed={markersShown}
+            onClick={() => setMarkerView({ entryNonce: c.entryNonce, shown: !markersShown })}
+          >
+            出来事のマーカー
           </button>
-        )}
+        </>}
         scopeNotice={logsNotCollected ? '対象名が無いため、エラーログは集計していません。' : undefined}
         emptyNotice={!overviewHasCounts && resultExplanation(
           omittedMessages.length > 0 ? omittedResultsReason
@@ -824,7 +876,7 @@ export function TimelinePanel({
         }}
         lanes={
           <>
-            <TimelineItemMarkers
+            {markersShown && <TimelineItemMarkers
               items={data.items}
               sortedItems={sortedItems}
               highlightedIds={matchingHighlight?.ids}
@@ -839,7 +891,7 @@ export function TimelinePanel({
                 markDone('overview')
                 highlightRows(selection)
               }}
-            />
+            />}
             {alarmPage.lastData && (
               <TimelineAlarmLanes
                 intervals={alarmPage.lastData.items}
@@ -1063,6 +1115,13 @@ export function TimelinePanel({
     goTo(target, headingRow ?? target)
     rememberDestinationColumn()
   }
+  /** 段 1 の条件の欄へ移り、対象の候補（なければ対象の欄）へフォーカスを移す。 */
+  const pickEntity = () => {
+    navigate(1, 'conditions')
+    // 1023px 以下では条件の欄が畳まれているので、開いた描画のあとで移す。
+    focusEntityInputAfterRender.current = true
+    setEntityFocusRequest((n) => n + 1)
+  }
   const workbenchLeft = (
     <section key="workbench-left" className={`timeline-workbench__left${workbenchColumnClass}`} aria-label="手掛かりと影響">
       {recalculating && (
@@ -1175,7 +1234,23 @@ export function TimelinePanel({
               onOpenInMetrics={onOpenInMetrics}
             />
           </>
-        ) : !data || (vcenterId && entityMoid) ? unavailableResult : (
+        ) : !data || (vcenterId && entityMoid) ? unavailableResult : unresolvedEntity ? (
+          <div className="timeline-result-explanation">
+            {entityCandidateState === 'available' ? (
+              <>
+                <p className="hint">対象「{unresolvedEntity}」は名前の部分一致で、1 つに決まっていません。調査条件の下の候補から対象を決めると、ここで影響範囲と変更を確かめられます。</p>
+                <button type="button" className="btn btn--gray" onClick={pickEntity}>候補から選ぶ</button>
+              </>
+            ) : entityCandidateState === 'pending' ? (
+              <p className="hint">対象「{unresolvedEntity}」は名前の部分一致で、1 つに決まっていません。読み込みが終わると、調査条件の下に対象の候補を出します。</p>
+            ) : (
+              <>
+                <p className="hint">この期間の出来事に一致する対象がありません。名前を見直すか、期間を広げてください。</p>
+                {conditionsButton}
+              </>
+            )}
+          </div>
+        ) : (
           <div className="timeline-result-explanation">
             <p className="hint">vCenter と対象（ホスト・VM）を 1 つに決めると、影響範囲・構成の差分・構成変更・負荷の高い VM をここで確かめられます。</p>
             {topEntity ? (
@@ -1198,7 +1273,8 @@ export function TimelinePanel({
       </section>
     </section>
   )
-  const itemsFirst = narrowWorkbench && (c.entryHasAnchor || c.savedView !== null)
+  // 起点付きと保存結果（スナップショットの条件での再集計を含む）の入口では、1023px 以下で一覧を先に置く（4.2）。
+  const itemsFirst = narrowWorkbench && (c.entryHasAnchor || c.entry === 'saved')
 
   const stepStates = investigationStepStates(stepsState, { loading: c.loading, result: investigationResult })
   const nextAction = investigationNextAction({
@@ -1207,6 +1283,8 @@ export function TimelinePanel({
     result: investigationResult,
     hasAnchor: dataAnchor !== null,
     hasTarget: Boolean(showImpact),
+    hasSavedResult: c.savedView !== null,
+    entityCandidates: entityCandidateState ?? 'none',
     hasHighlight: highlightedItems.length > 0,
     lastRowOffscreen: lastRowItem !== undefined && !lastRowInView,
     labels: {
@@ -1217,6 +1295,13 @@ export function TimelinePanel({
   })
   const runNextAction = (id: InvestigationActionId) => {
     switch (id) {
+      case 'saved':
+        goToStep(1)
+        markDone('saved')
+        // 見出しの保存結果の知らせで詳細を開き、要約へフォーカスを移す（知らせは固定の見出しの中にある）。
+        setSavedDetailsRequest((n) => n + 1)
+        snapshotBanner.current?.focus()
+        return
       case 'overview': return navigate(2, 'overview')
       case 'clues': return navigate(2, 'clues')
       case 'anchor': return navigate(3, 'anchor')
@@ -1225,12 +1310,7 @@ export function TimelinePanel({
       case 'records': return navigate(4, 'records')
       case 'conditions': return navigate(1, 'conditions')
       case 'widen': return c.widen()
-      case 'pickEntity':
-        navigate(1, 'conditions')
-        // 1023px 以下では条件の欄が畳まれているので、開いた描画のあとで対象の欄へ移す。
-        focusEntityInputAfterRender.current = true
-        setEntityFocusRequest((n) => n + 1)
-        return
+      case 'pickEntity': return pickEntity()
     }
   }
   const forwardStep = nextAction.forward
@@ -1283,6 +1363,7 @@ export function TimelinePanel({
         retryLaterReason={retryLaterReason}
         statusRef={statusRef}
         snapshotBannerRef={setSnapshotBanner}
+        savedDetailsRequest={savedDetailsRequest}
       />
       <TimelineConditionBar
         ref={conditionsRef}
@@ -1290,6 +1371,8 @@ export function TimelinePanel({
         c={c}
         compactOpen={compactConditionsOpen}
         onCompactOpenChange={setCompactConditionsOpen}
+        entityChoice={entityChoice}
+        onPickEntity={pickEntityCandidate}
       />
 
       <section className="timeline-now" aria-labelledby={nowHeadingId}>

@@ -158,6 +158,30 @@
   gap: var(--spacing-2);
 }
 
+/* 対象が未確定のときの候補（条件の欄の下）。 */
+.timeline-bar__candidates {
+  margin-top: var(--spacing-2);
+}
+
+.timeline-bar__candidates .hint {
+  margin: 0 0 var(--spacing-1);
+}
+
+.timeline-bar__candidate-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-2);
+  margin: 0 0 var(--spacing-1);
+  padding: 0;
+  list-style: none;
+}
+
+.timeline-bar__candidate-list .btn {
+  max-width: 100%;
+  white-space: normal;
+  text-align: start;
+}
+
 .timeline-now {
   padding: var(--spacing-2) var(--spacing-3);
   border: 1px solid var(--color-border);

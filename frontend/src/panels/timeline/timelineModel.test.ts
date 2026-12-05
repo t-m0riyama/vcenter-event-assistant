@@ -13,6 +13,7 @@ import {
   correlationHashForItem,
   metricsFocusForItem,
   dragRange,
+  entityCandidates,
   formatDurationMs,
   groupTimelineItemsByFilter,
   isMetricOmitted,
@@ -29,6 +30,36 @@ import {
 function item(id: string, ts: string, extra: Partial<TimelineViewItem> = {}): TimelineViewItem {
   return { id, kind: 'event', timestamp_utc: ts, level: 'info', title: id, count: 1, ref: {}, ...extra }
 }
+
+describe('entityCandidates（対象が未確定のときの候補）', () => {
+  const at = (id: string, extra: Partial<TimelineViewItem>) => item(id, '2026-03-22T00:00:00Z', extra)
+  const vm = (id: string, name: string, vcenter: string | null, moid: string | null, extra: Partial<TimelineViewItem> = {}) => at(id, {
+    entity_name: name, entity_type: 'VirtualMachine', vcenter_id: vcenter, vcenter_name: vcenter && `vc-${vcenter}`,
+    ref: { entity_moid: moid }, ...extra,
+  })
+
+  it('対象名に入力が含まれ（大文字と小文字は区別しない）、vCenter と moid を持つ行の対象を、重ならないように先に出た順で並べる', () => {
+    const items = [
+      vm('1', 'DB-01', 'a', 'vm-1'),
+      vm('2', 'web-01', 'a', 'vm-3'),
+      vm('3', 'db-02', 'a', 'vm-2'),
+      vm('4', 'DB-01', 'a', 'vm-1', { kind: 'alert' }),
+      // 同じ moid でも vCenter が違えば別の対象
+      vm('5', 'db-01', 'b', 'vm-1', { entity_type: null, vcenter_name: null }),
+    ]
+    expect(entityCandidates(items, ' db ')).toEqual([
+      { entityName: 'DB-01', entityType: 'VirtualMachine', vcenterId: 'a', vcenterName: 'vc-a', entityMoid: 'vm-1' },
+      { entityName: 'db-02', entityType: 'VirtualMachine', vcenterId: 'a', vcenterName: 'vc-a', entityMoid: 'vm-2' },
+      { entityName: 'db-01', entityType: null, vcenterId: 'b', vcenterName: null, entityMoid: 'vm-1' },
+    ])
+  })
+
+  it('vCenter か moid の無い行と、入力が空のときは候補にしない', () => {
+    const items = [vm('1', 'db-01', null, 'vm-1'), vm('2', 'db-02', 'a', null), vm('3', 'db-03', 'a', '  ')]
+    expect(entityCandidates(items, 'db')).toEqual([])
+    expect(entityCandidates([vm('4', 'db-04', 'a', 'vm-4')], '  ')).toEqual([])
+  })
+})
 
 describe('一覧の絞り込み', () => {
   it('種別によらずレベルと構成変更の印で絞り、まとめた行も 1 行と数える', () => {

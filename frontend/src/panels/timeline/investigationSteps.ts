@@ -13,8 +13,11 @@ export const INVESTIGATION_STEP_NAMES: Record<InvestigationStep, string> = {
   4: '記録して共有',
 }
 
-/** 画面を開いた経路。F1b では「直接開く」と「起点付き」だけを扱い、残りは「直接開く」と同じに扱う。 */
-export type TimelineEntry = 'direct' | 'anchor'
+/**
+ * 画面を開いた経路（4.1）。`saved` は保存結果の表示と、スナップショットの条件での再集計。
+ * 起点と対象の両方があるときは `anchor`（13 章の決定 4）。`target` は起点が無く vCenter と moid があるとき。
+ */
+export type TimelineEntry = 'direct' | 'anchor' | 'target' | 'saved'
 
 /** 済んだ操作の鍵。どれも、利用者がその操作をしたときに入れる。 */
 export type InvestigationDoneKey = 'saved' | 'overview' | 'clues' | 'anchor' | 'confirm' | 'impact' | 'record'
@@ -43,10 +46,15 @@ export type InvestigationProgress = {
   readonly stale: ReadonlySet<InvestigationStep>
 }
 
-/** 入口から始める段。結果が失敗・0 件・未確定なら、入口によらず段 1 から始める。 */
+/** 入口から始める段（4.2）。結果が失敗・0 件・未確定なら、入口によらず段 1 から始める。 */
 export function startStepOf(entry: TimelineEntry, blocked = false): InvestigationStep {
   if (blocked) return 1
-  return entry === 'anchor' ? 3 : 2
+  switch (entry) {
+    case 'saved': return 1
+    case 'anchor':
+    case 'target': return 3
+    case 'direct': return 2
+  }
 }
 
 /** 結果が段 1 の操作を求める状態か（失敗・URL の問題・0 件・未確定）。 */
@@ -71,12 +79,13 @@ export function investigationStepStates(
 
 /** 次にすることで勧める操作。段の移動ボタンと同じ行き先に移る。 */
 export type InvestigationActionId =
-  | 'overview' | 'clues' | 'anchor' | 'items' | 'impact' | 'records'
+  | 'saved' | 'overview' | 'clues' | 'anchor' | 'items' | 'impact' | 'records'
   | 'conditions' | 'widen' | 'pickEntity'
 
-type OrderedAction = 'overview' | 'clues' | 'anchor' | 'items' | 'impact' | 'records'
+type OrderedAction = 'saved' | 'overview' | 'clues' | 'anchor' | 'items' | 'impact' | 'records'
 
 const ACTION_DEFINITIONS: Record<OrderedAction, { step: InvestigationStep; label: string; doneKey: InvestigationDoneKey }> = {
+  saved: { step: 1, label: '保存結果を確かめる', doneKey: 'saved' },
   overview: { step: 2, label: '件数の推移を見る', doneKey: 'overview' },
   clues: { step: 2, label: '手掛かりを見る', doneKey: 'clues' },
   anchor: { step: 3, label: '起点付近へ移動', doneKey: 'anchor' },
@@ -88,19 +97,27 @@ const ACTION_DEFINITIONS: Record<OrderedAction, { step: InvestigationStep; label
 /**
  * 入口ごとの操作の順（4.2 の表）。押せるボタンが無い操作は入れない。
  * - 起点付き: 起点付近へ移動 →（対象があれば）影響範囲と変更を見る → 手掛かりを見る → 件数の推移を見る → 保存と共有へ
+ * - 対象を絞る: 影響範囲と変更を見る → 手掛かりを見る → 出来事の一覧を見る → 保存と共有へ
+ * - 保存結果: 保存結果を確かめる → 手掛かりを見る → 出来事の一覧を見る → 保存と共有へ
+ *   （スナップショットの条件で再集計した入口は保存結果を持たないので、「保存結果を確かめる」を入れない）
  * - 直接開く: 件数の推移を見る → 手掛かりを見る → 出来事の一覧を見る → 保存と共有へ
  *
- * 起点を外した起点付きの入口は、直接開くと同じ順にする（「起点付近へ移動」のボタンが無いため）。
+ * 起点を外した起点付きの入口と、対象を外した対象を絞る入口は、直接開くと同じ順にする（押すボタンが無いため）。
  */
 export function entryActionOrder(
   entry: TimelineEntry,
-  { hasAnchor, hasTarget }: { hasAnchor: boolean; hasTarget: boolean },
+  { hasAnchor, hasTarget, hasSavedResult }: { hasAnchor: boolean; hasTarget: boolean; hasSavedResult: boolean },
 ): OrderedAction[] {
+  if (entry === 'saved') return [...(hasSavedResult ? ['saved' as const] : []), 'clues', 'items', 'records']
   if (entry === 'anchor' && hasAnchor) {
     return ['anchor', ...(hasTarget ? ['impact' as const] : []), 'clues', 'overview', 'records']
   }
+  if (entry === 'target' && hasTarget) return ['impact', 'clues', 'items', 'records']
   return ['overview', 'clues', 'items', 'records']
 }
+
+/** 対象が未確定のときの候補。`pending` は読み直しの途中か対象の欄を書き換えている途中で、候補をまだ決めていない。 */
+export type EntityCandidateState = 'available' | 'none' | 'pending'
 
 export type InvestigationNextAction = {
   /** 勧める段（その段に「（次はここ）」を付ける）。 */
@@ -124,6 +141,10 @@ export type InvestigationNextContext = InvestigationProgress & {
   readonly result: InvestigationResult
   readonly hasAnchor: boolean
   readonly hasTarget: boolean
+  /** 保存結果を表示している（スナップショットの条件で再集計しただけのときは false）。 */
+  readonly hasSavedResult: boolean
+  /** 対象が未確定のときの候補の状態。 */
+  readonly entityCandidates: EntityCandidateState
   readonly hasHighlight: boolean
   /** 確かめていた行が表示中の一覧にあり、今の画面（2 列では列の見える範囲）に見えていない。 */
   readonly lastRowOffscreen: boolean
@@ -142,6 +163,8 @@ const stepTitle = (step: InvestigationStep) => `「${step} ${INVESTIGATION_STEP_
 
 function actionText(action: OrderedAction, { labels, hasHighlight }: InvestigationNextContext): string {
   switch (action) {
+    case 'saved':
+      return '保存した時点の結果を表示しています。保存結果の詳細で、保存した日時・期間・運用メモを確かめます。今のデータで見るときは「現在のデータで再集計」を押します。'
     case 'overview':
       return '件数の推移で、件数が急に増えた時間帯を探します。棒をドラッグすると、その範囲を拡大できます。'
     case 'clues':
@@ -183,10 +206,21 @@ export function investigationNextAction(context: InvestigationNextContext): Inve
         action: null,
       })
     case 'unresolved':
-      return extra({
+      if (context.entityCandidates === 'pending') {
+        return extra({
+          step: 1,
+          text: `対象「${labels.entity ?? ''}」は名前の部分一致で絞っていて、1 つに決まっていません。読み込みが終わると、調査条件の下に対象の候補を出します。`,
+          action: null,
+        })
+      }
+      return extra(context.entityCandidates === 'available' ? {
         step: 1,
-        text: `対象「${labels.entity ?? ''}」は名前の部分一致で絞っていて、1 つに決まっていません。調査条件の対象を見直すか、一覧の行を開いて「この対象で絞る」を押すと、影響範囲と変更を確かめられます。`,
+        text: `対象「${labels.entity ?? ''}」は名前の部分一致で絞っていて、1 つに決まっていません。調査条件の下の候補から対象を決めると、影響範囲と変更を確かめられます。`,
         action: { id: 'pickEntity', label: '対象を選ぶ' },
+      } : {
+        step: 1,
+        text: `対象「${labels.entity ?? ''}」に一致する対象が、この期間の出来事にありません。名前を見直すか、期間を広げてください。`,
+        action: { id: 'pickEntity', label: '対象を見直す' },
       })
     case 'empty':
       return extra({

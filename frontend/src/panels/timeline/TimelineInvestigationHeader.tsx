@@ -70,18 +70,27 @@ type Props = {
   retryLaterReason: string | null
   statusRef: Ref<HTMLParagraphElement>
   snapshotBannerRef: (element: HTMLElement | null) => void
+  /** 増えるたびに「保存結果の詳細」を開く（次にすることの「保存結果を確かめる」）。 */
+  savedDetailsRequest: number
   ref: Ref<HTMLElement>
 }
 
 function TimelineSavedNotice({
-  savedView, timeZone, onReaggregate, summaryRef,
+  savedView, timeZone, onReaggregate, summaryRef, openRequest,
 }: {
   savedView: NonNullable<Controller['savedView']>
   timeZone: string
   onReaggregate: () => void
   summaryRef: Props['snapshotBannerRef']
+  openRequest: number
 }) {
   const [open, setOpen] = useState(false)
+  // 開いたときの依頼は覚えるだけにし、その後に増えたときだけ開く（別の保存結果を開いたときは key で作り直す）。
+  const [seenRequest, setSeenRequest] = useState(openRequest)
+  if (seenRequest !== openRequest) {
+    setSeenRequest(openRequest)
+    setOpen(true)
+  }
   const detailsId = useId()
   const format = (iso: string) => formatIsoInTimeZone(iso, timeZone)
 
@@ -136,7 +145,7 @@ function TimelineResultNotices({ notices }: { notices: readonly TimelineResultNo
 
 export function TimelineInvestigationHeader({
   c, active, currentStep, stepStates, nextStep, next, hasDataAnchor, onSelectStep, onNavigate, onRefresh, onReaggregate,
-  statusText, resultNotices, retryLaterReason, statusRef, snapshotBannerRef, ref,
+  statusText, resultNotices, retryLaterReason, statusRef, snapshotBannerRef, savedDetailsRequest, ref,
 }: Props) {
   const menuRef = useRef<HTMLDetailsElement>(null)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -277,7 +286,7 @@ export function TimelineInvestigationHeader({
         )}
         {savedView && (
           <TimelineSavedNotice key={savedView.snapshotId} savedView={savedView} timeZone={timeZone}
-            summaryRef={snapshotBannerRef} onReaggregate={onReaggregate}
+            summaryRef={snapshotBannerRef} onReaggregate={onReaggregate} openRequest={savedDetailsRequest}
           />
         )}
         {c.error && (

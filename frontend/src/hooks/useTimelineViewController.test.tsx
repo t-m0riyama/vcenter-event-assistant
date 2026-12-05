@@ -751,8 +751,8 @@ describe('useTimelineViewController', () => {
         { ...RANGE, anchor: ANCHOR },
       ))
       expect(result().entryNonce).toBe(first + 1)
-      // F1b では保存結果の入口を「直接開く」と同じに扱う。
-      expect(result().entry).toBe('direct')
+      // 起点を含んでいても、保存結果の入口を優先する（4.1）。
+      expect(result().entry).toBe('saved')
       act(() => result().reaggregate())
       await answer(1)
       expect(result().entry).toBe('anchor')
@@ -804,12 +804,12 @@ describe('useTimelineViewController', () => {
       act(() => result().applySnapshotConditions(RANGE, VC_A))
       await answer(1)
       expect(result().entryNonce).toBe(first + 1)
-      expect(result().entry).toBe('direct')
+      expect(result().entry).toBe('saved')
       act(() => result().applyViewRequest({ ...RANGE, anchor: ANCHOR }))
       await answer(2)
       expect(result().entryNonce).toBe(first + 2)
-      // 起点を含む保存結果の条件でも、F1b では保存結果の入口を「直接開く」と同じに扱う（段 3 から始めない）。
-      expect(result().entry).toBe('direct')
+      // 起点を含む保存結果の条件でも、保存結果の入口にする（段 3 の起点付きにしない）。
+      expect(result().entry).toBe('saved')
       // 1023px 以下で一覧を先に置く判定は、段の入口とは別に起点の有無で持つ（main と同じ）。
       expect(result().entryHasAnchor).toBe(true)
     })
@@ -844,6 +844,88 @@ describe('useTimelineViewController', () => {
       act(() => { changed = result().zoomTo(RANGE) })
       expect(changed).toBe(false)
       expect(harness.calls).toHaveLength(2)
+    })
+
+    it('起点が無く vCenter と moid がある URL は対象を絞る、起点もあれば起点付き、moid が無ければ直接開く', async () => {
+      const base = `/#/timeline?from=${RANGE.from}&to=${RANGE.to}`
+      window.history.replaceState(null, '', `${base}&vcenter_id=${VC_A}&entity_moid=vm-10`)
+      open()
+      await answer(0)
+      expect(result().entry).toBe('target')
+      window.history.replaceState(null, '', `${base}&vcenter_id=${VC_A}&entity_moid=vm-10&anchor=${ANCHOR}`)
+      open()
+      await answer(1)
+      // 起点と対象の両方があるときは起点付き（13 章の決定 4）。
+      expect(result().entry).toBe('anchor')
+      window.history.replaceState(null, '', `${base}&vcenter_id=${VC_A}&entity=vm-a`)
+      open()
+      await answer(2)
+      expect(result().entry).toBe('direct')
+    })
+
+    it('対象を絞る URL へ移ると作り直し、画面の中で対象や起点を変えても入口は変えない', async () => {
+      open()
+      await answer(0)
+      const first = result().entryNonce
+      navigateTo(buildTimelineHash({ ...result().conditions, vcenterId: VC_A, entityMoid: 'vm-10', entity: 'vm-a' }))
+      await answer(1)
+      expect(result().entry).toBe('target')
+      expect(result().entryNonce).toBe(first + 1)
+      act(() => result().clearEntity())
+      await answer(2)
+      act(() => result().setAnchor(ANCHOR))
+      await answer(3)
+      expect(result().entry).toBe('target')
+      expect(result().entryNonce).toBe(first + 1)
+    })
+
+    it('対象を含む保存結果から外れると、起点が無ければ直接開くに移る（対象を絞るにはしない）', async () => {
+      open()
+      await answer(0)
+      act(() => result().showSavedResult(
+        { snapshotId: 'snap-1', note: 'メモ', savedAt: RANGE.to, result: emptyViewResponse() },
+        { ...RANGE, vcenter_id: VC_A, entity_moid: 'vm-10' },
+      ))
+      expect(result().entry).toBe('saved')
+      const shown = result().entryNonce
+      act(() => result().reaggregate())
+      await answer(1)
+      expect(result().entry).toBe('direct')
+      expect(result().entryNonce).toBe(shown)
+    })
+
+    it('スナップショットの条件で再集計した入口は、「更新」で注記と一緒に外れ、条件を変えたときも回数を増やさずに外れる', async () => {
+      open()
+      await answer(0)
+      act(() => result().applyViewRequest({ ...RANGE, anchor: ANCHOR }))
+      await answer(1)
+      const shown = result().entryNonce
+      expect(result().entry).toBe('saved')
+      expect(result().notice).not.toBeNull()
+      act(() => result().refresh())
+      await answer(2)
+      // 注記と入口を揃える（注記だけ消えて保存結果の入口が残らない）。
+      expect(result().notice).toBeNull()
+      expect(result().entry).toBe('anchor')
+      expect(result().entryNonce).toBe(shown)
+      // 同じ条件の URL へ戻っても、入口と回数は変えない。
+      navigateTo(buildTimelineHash(result().conditions))
+      expect(result().entry).toBe('anchor')
+      expect(result().entryNonce).toBe(shown)
+      act(() => result().applyViewRequest({ ...RANGE, anchor: ANCHOR }))
+      await answer(3)
+      expect(result().entry).toBe('saved')
+      act(() => result().selectRollingPreset(6 * 3_600_000))
+      await answer(4)
+      expect(result().entry).toBe('anchor')
+      act(() => result().applySnapshotConditions(RANGE, VC_A))
+      await answer(5)
+      expect(result().entry).toBe('saved')
+      const again = result().entryNonce
+      act(() => result().setMinScore(10))
+      await answer(6)
+      expect(result().entry).toBe('direct')
+      expect(result().entryNonce).toBe(again)
     })
 
     it('今の条件の結果が出たか（URL の問題を含む）を返す', async () => {

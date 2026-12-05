@@ -9,8 +9,8 @@ import {
   TIMELINE_SOURCE_KINDS,
 } from '../../routing/timelineHash'
 import { formatTimelineRangeLabel } from './formatTimelineRangeLabel'
-import { formatPct, KIND_LABELS } from './timelineLabels'
-import { anchorWindow } from './timelineModel'
+import { ENTITY_TYPE_LABELS, formatPct, KIND_LABELS } from './timelineLabels'
+import { anchorWindow, type EntityCandidate } from './timelineModel'
 
 type Controller = ReturnType<typeof useTimelineViewController>
 
@@ -44,6 +44,51 @@ export function TimelineConditionSummary({ c, compact = false }: { c: Controller
       </>}
       {(!compact || sources.length < TIMELINE_SOURCE_KINDS.length) && (
         <span className="timeline-condition-summary__sources">{compact ? sourceLabel : `種別 ${sourceLabel}`}</span>
+      )}
+    </div>
+  )
+}
+
+/** 対象の候補を並べる上限。超えた分は件数だけ出し、名前を詳しく入れてもらう。 */
+export const ENTITY_CANDIDATE_LIMIT = 8
+
+/** 対象が未確定のときの候補（4.4）。 */
+export type EntityChoice = {
+  /** 部分一致で絞っている対象名。 */
+  readonly entity: string
+  readonly candidates: readonly EntityCandidate[]
+}
+
+function EntityCandidates({ choice, vcenterName, onPick }: {
+  choice: EntityChoice
+  vcenterName: (id: string) => string
+  onPick: (candidate: EntityCandidate) => void
+}) {
+  const { entity, candidates } = choice
+  const shown = candidates.slice(0, ENTITY_CANDIDATE_LIMIT)
+  const rest = candidates.length - shown.length
+  return (
+    <div className="timeline-bar__candidates" role="group" aria-label="対象の候補">
+      {shown.length > 0 ? (
+        <>
+          <p className="hint">対象「{entity}」は名前の部分一致で、1 つに決まっていません。候補から決めると、影響範囲と変更を確かめられます。</p>
+          <ul className="timeline-bar__candidate-list">
+            {shown.map((candidate) => {
+              const type = candidate.entityType && (ENTITY_TYPE_LABELS[candidate.entityType] ?? candidate.entityType)
+              const where = `${type ? `${type}・` : ''}${candidate.entityMoid} / ${candidate.vcenterName ?? vcenterName(candidate.vcenterId)}`
+              return (
+                <li key={JSON.stringify([candidate.vcenterId, candidate.entityMoid])}>
+                  <button type="button" className="btn btn--gray" onClick={() => onPick(candidate)}>
+                    {candidate.entityName}（{where}）に決める
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+          {rest > 0 && <p className="hint">ほかに {rest} 件の候補があります。名前を詳しく入力すると絞れます。</p>}
+        </>
+      ) : (
+        <p className="hint">この期間の出来事に一致する対象がありません。名前を見直すか、期間を広げてください。</p>
       )}
     </div>
   )
@@ -119,12 +164,15 @@ function ThresholdField({
 
 /** 期間・起点・vCenter・対象・種別を変えると自動で読み込む。 */
 export function TimelineConditionBar({
-  c, compactOpen, onCompactOpenChange, headingRef, ref,
+  c, compactOpen, onCompactOpenChange, headingRef, entityChoice = null, onPickEntity, ref,
 }: {
   c: Controller
   compactOpen: boolean
   onCompactOpenChange: (open: boolean) => void
   headingRef: Ref<HTMLHeadingElement>
+  /** 対象が未確定のときの候補。表示中の結果が今の条件のものでないときは null。 */
+  entityChoice?: EntityChoice | null
+  onPickEntity?: (candidate: EntityCandidate) => void
   ref?: Ref<HTMLElement>
 }) {
   const { conditions, timeZone } = c
@@ -319,6 +367,13 @@ export function TimelineConditionBar({
           </div>
         ) : null}
       </div>
+      {entityChoice && onPickEntity ? (
+        <EntityCandidates
+          choice={entityChoice}
+          vcenterName={(id) => c.vcenters.find((v) => v.id === id)?.name ?? `${id.slice(0, 8)}…`}
+          onPick={onPickEntity}
+        />
+      ) : null}
     </>
   )
 
