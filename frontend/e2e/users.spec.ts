@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test } from './fixtures'
 import { E2E_USERNAME, isAuthEnabled, USING_EXISTING_SERVER } from './credentials'
 
 test.describe('ユーザー管理', () => {

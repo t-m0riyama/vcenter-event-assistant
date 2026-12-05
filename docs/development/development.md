@@ -302,6 +302,8 @@ uv run python scripts/ci_local.py --skip e2e,auth-postgres,data-postgres
 
 127.0.0.1 で待ち受けできない環境で直接 `pytest` を実行すると、`needs_loopback` を付けた統合テストを理由付きでスキップする。CI と `ci_local.py` は `VEA_REQUIRE_LOOPBACK=1` を渡すので、その環境では失敗する。手元でスキップを許す場合は `ci_local.py --allow-loopback-skip` を使う。
 
+Docker に接続できない環境（サンドボックスなど）では、`--allow-docker-skip` を付けると、PostgreSQL の手順を失敗にせず「スキップ（Docker に接続できません）」と書き、終了コードはほかの手順で決める（手順がすべてスキップなら 1）。付けないときは、従来どおり失敗にする。PostgreSQL の失敗に本当の失敗が紛れないようにするための設定で、Docker が使える手元と CI では付けない。
+
 **PostgreSQL のテスト:** CI の `auth-postgres`・`data-postgres` ジョブの手順は、`uv run python scripts/ci_postgres_local.py` で手元でも同じように流せる（Docker が要る）。スクリプトは `ci.yml` から手順を読むので、テストのファイルや `-k` の条件を写さなくてよい。コンテナ `vea-pg-test`（ポート 55432）が無ければ CI と同じイメージで立て、流し終えたあとも残す。`--list` で流す手順を表示し、`--stop` で流し終えたあとコンテナを止める。
 
 - **1 つのファイルだけ流す:** コンテナを残したまま、`VEA_TEST_POSTGRES_URL=postgresql+asyncpg://vea_ci:vea_ci@127.0.0.1:55432/vea_ci uv run pytest -q -k postgres <ファイル>` で流す。PostgreSQL のテストは直列で数十秒〜数分かかるので、Bash のタイムアウト（既定 2 分）を超えそうなら裏で流す。`-n`（並列）は、テスト同士がロックを取り合って止まるので使わない。
@@ -394,7 +396,7 @@ AD / LDAP でのログインは、自動テストでは ldap3 の MOCK とスタ
 | 用途 | 前提 |
 |------|------|
 | **ドキュメント用 PNG**（本節） | 手元で **既に起動している** `http://127.0.0.1:8000`（API とフロントを同一オリジンで配信）を対象にする。`capture_ui_screenshots.py` の既定では Playwright は API を起動しない。 |
-| **`frontend/e2e/*.spec.ts` の E2E** | `npm run e2e` では **テスト専用**の uvicorn を **新規起動**する（既定ポートは環境変数 `E2E_PORT`、既定値は **9323**。開発用 8000 と別）。ログインは `e2e/auth.setup.ts` が画面から 1 回だけ行い、Cookie を `e2e/.auth/admin.json` に保存して各 spec で使い回す。起動するサーバーには同じ資格情報を `VEA_BOOTSTRAP_ADMIN_*` で渡す（値は `e2e/credentials.ts`）。**`screenshots.spec.ts` はシード DB 前提のため `npm run e2e` の対象外**（ドキュメント取得は `capture_ui_screenshots.py` / `npm run screenshots*`）。設定は [frontend/playwright.config.ts](../../frontend/playwright.config.ts)。 |
+| **`frontend/e2e/*.spec.ts` の E2E** | `npm run e2e` では **テスト専用**の uvicorn を **新規起動**する（既定ポートは環境変数 `E2E_PORT`、既定値は **9323**。開発用 8000 と別）。ログインは `e2e/auth.setup.ts` が画面から 1 回だけ行い、Cookie を `e2e/.auth/admin.json` に保存して各 spec で使い回す。起動するサーバーには同じ資格情報を `VEA_BOOTSTRAP_ADMIN_*` で渡す（値は `e2e/credentials.ts`）。**`screenshots.spec.ts` はシード DB 前提のため `npm run e2e` の対象外**（ドキュメント取得は `capture_ui_screenshots.py` / `npm run screenshots*`）。設定は [frontend/playwright.config.ts](../../frontend/playwright.config.ts)。spec は `test` を `e2e/fixtures.ts` から取る（`src/test/e2eFixtures.test.ts` が守る）。負荷で落ちる E2E は、`E2E_CPU_THROTTLE=6 npx playwright test e2e/<spec> --repeat-each 3` のように CPU を遅くして手元で再現できる（spec を書き換えなくてよい。CI では付けない）。 |
 | **例外** | ドキュメント PNG を 8000 なしで取るときは `--spawn-server` または `npm run screenshots:spawn`（Playwright がメモリ DB＋シードで API を起動。E2E の `webServer` と同系）。 |
 
 ### 前提
@@ -443,6 +445,8 @@ Windows のコマンドプロンプトでは環境変数の付け方が異なる
 ### PR のレビュー用の画像
 
 PR の説明に載せる画像は、`docs/images` を更新せずに `uv run python scripts/pr_screenshots/run.py <場面> --out <ディレクトリ>` で撮る（`--list` で場面の一覧、`--build` で先に `npm run build`）。撮るたびに一時の SQLite でモックモードのサーバー（認証と診断を有効にしたもの）を立て、場面のデモデータを入れ、明暗の両テーマで撮ってから止める。場面は `scripts/pr_screenshots/scenarios/` に、デモデータを入れる `<名前>.py`（`seed(client, db_path)`）と撮る `<名前>.mjs`（`shots(page, ctx)`）の組で足す。`save` に要素を渡して撮ると、固定の操作バーが上に重なり、要素の外へ重ねて出す欄は写らないことがある。そのときは見えている範囲を撮る（`shoot.mjs` の `save` の説明を参照。例は `timeline_marker_highlight.mjs`）。
+
+シードのスナップショット（`screenshot_e2e_seed.py` の `operator_note`）は、`scripts/pr_screenshots/lib/snapshots.mjs` の `openSeededSnapshot`・`seededSnapshot` で、名前の完全一致で選ぶ。名前を正規表現で探すと、同じ名前を含むほかのボタンにも当たり、strict mode で止まる（PR #491・#492）。場面に名前を直接書くと `tests/test_pr_screenshots_scenarios.py` が落ちる。
 
 `--publish <名前>` を付けると、撮った PNG だけを入れた親の無いコミットを作り、`origin` の `screenshots/<名前>` ブランチに push して、PR の説明に貼る画像の Markdown を出す。作業ツリーと今のブランチには触れない。撮る前に、名前の形、`origin` が GitHub か、同じ名前のブランチが無いか、出力先が空か（前の PNG を一緒に公開しないため）を確かめ、どれかに当たれば撮らずに止まる。
 

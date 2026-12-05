@@ -4,6 +4,8 @@
 // - 出来事のマーカー（起点付きの URL）: マーカーを省いた低い形と、切り替えて出した形。
 // - 保存結果（スナップショットの一覧から開く）: 段 1 から始め、「保存結果を確かめる」で詳細を開く。
 // 読み込みは入口ごとに 1 回にし、幅を替えるときは読み直さない（重ねるとサーバーの「短時間に操作が多すぎます」に当たる）。
+
+import { openSeededSnapshot } from '../lib/snapshots.mjs'
 export async function shots(page, { base, save }) {
   const header = page.getByRole('region', { name: '調査の見出し' })
   const next = header.getByRole('group', { name: '次にすること' })
@@ -91,8 +93,7 @@ export async function shots(page, { base, save }) {
   // 4. 保存結果: スナップショットの一覧から開く（読み込みは増えない）。
   await wide()
   await top()
-  await page.getByRole('button', { name: /スナップショット/ }).first().click()
-  await page.getByRole('button', { name: /デモ: ホスト切断を調べたときのタイムライン/ }).first().click()
+  await openSeededSnapshot(page)
   await page.getByRole('note', { name: '保存結果を表示中' }).waitFor()
   await next.getByRole('button', { name: '保存結果を確かめる', exact: true }).waitFor()
   await top()

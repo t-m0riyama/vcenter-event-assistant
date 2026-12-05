@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test } from './fixtures'
 import { isAuthEnabled } from './credentials'
 
 test.describe('認証ディレクトリ', () => {

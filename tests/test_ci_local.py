@@ -179,3 +179,74 @@ def test_lock_directory_is_created(monkeypatch, tmp_path):
     monkeypatch.setenv(ci_postgres_local.LOCK_ENV, str(tmp_path / "missing" / "ci-local.lock"))
     with ci_postgres_local.exclusive_run(ci_postgres_local.lock_path()) as owner:
         assert owner is None
+
+
+@pytest.mark.parametrize("allow_skip", [True, False])
+def test_docker_skip_requires_opt_in(monkeypatch, capsys, allow_skip):
+    """Docker に届かないとき、opt-in なら PostgreSQL の手順をスキップと書き、終了コードに数えない。"""
+    runner = Mock(return_value=CompletedProcess([], 0))
+    monkeypatch.setattr(ci_local.subprocess, "run", runner)
+    monkeypatch.setattr(ci_postgres_local, "docker_reachable", Mock(return_value=False))
+    ensure = Mock(side_effect=RuntimeError("permission denied"))
+    monkeypatch.setattr(ci_postgres_local, "ensure_container", ensure)
+    argv = ["--only", "frontend-unit,auth-postgres"] + (["--allow-docker-skip"] if allow_skip else [])
+
+    assert ci_local.main(argv) == (0 if allow_skip else 1)
+    result = capsys.readouterr().out.split("結果\n", 1)[1]
+    assert "成功 frontend-unit / Lint" in result
+    if allow_skip:
+        ensure.assert_not_called()
+        assert f"{ci_local.DOCKER_SKIPPED} auth-postgres /" in result
+        assert "PostgreSQL の手順を流していません（--allow-docker-skip）" in result
+        assert "失敗" not in result
+    else:
+        ensure.assert_called_once()
+        assert "失敗（PostgreSQL を起動できません） auth-postgres /" in result
+        assert "--allow-docker-skip" not in result
+    assert all("auth-postgres" not in str(call.args[0]) for call in runner.call_args_list)
+
+
+def test_docker_skip_runs_postgres_when_docker_is_reachable(monkeypatch, capsys):
+    """Docker に届くときは、opt-in でも PostgreSQL の手順を流す。"""
+    runner = Mock(return_value=CompletedProcess([], 0))
+    monkeypatch.setattr(ci_local.subprocess, "run", runner)
+    monkeypatch.setattr(ci_postgres_local, "docker_reachable", Mock(return_value=True))
+    ensure = Mock()
+    monkeypatch.setattr(ci_postgres_local, "ensure_container", ensure)
+
+    assert ci_local.main(["--only", "auth-postgres", "--allow-docker-skip"]) == 0
+    ensure.assert_called_once()
+    result = capsys.readouterr().out.split("結果\n", 1)[1]
+    assert ci_local.DOCKER_SKIPPED not in result and "成功 auth-postgres /" in result
+
+
+def test_docker_skip_fails_when_every_step_is_skipped(monkeypatch, capsys):
+    """PostgreSQL の手順だけを選び、すべてスキップになったときは、何も確かめていないので 1 を返す。"""
+    monkeypatch.setattr(ci_local.subprocess, "run", Mock())
+    monkeypatch.setattr(ci_postgres_local, "docker_reachable", Mock(return_value=False))
+    monkeypatch.setattr(ci_postgres_local, "ensure_container", Mock())
+
+    assert ci_local.main(["--only", "auth-postgres", "--allow-docker-skip"]) == 1
+    assert "流した手順が 1 つもありません" in capsys.readouterr().out
+
+
+def test_docker_skip_still_fails_when_container_does_not_start(monkeypatch, capsys):
+    """Docker に届くのにコンテナが起動しないのは本当の失敗なので、opt-in でも失敗にする。"""
+    monkeypatch.setattr(ci_local.subprocess, "run", Mock(return_value=CompletedProcess([], 0)))
+    monkeypatch.setattr(ci_postgres_local, "docker_reachable", Mock(return_value=True))
+    monkeypatch.setattr(ci_postgres_local, "ensure_container", Mock(side_effect=RuntimeError("boom")))
+
+    assert ci_local.main(["--only", "auth-postgres", "--allow-docker-skip"]) == 1
+    result = capsys.readouterr().out.split("結果\n", 1)[1]
+    assert ci_local.DOCKER_SKIPPED not in result and "失敗" in result
+
+
+def test_without_docker_skip_does_not_probe_docker(monkeypatch):
+    """opt-in なしでは docker info を呼ばず、従来どおりコンテナの起動から始める。"""
+    monkeypatch.setattr(ci_local.subprocess, "run", Mock(return_value=CompletedProcess([], 0)))
+    probe = Mock(return_value=False)
+    monkeypatch.setattr(ci_postgres_local, "docker_reachable", probe)
+    monkeypatch.setattr(ci_postgres_local, "ensure_container", Mock())
+
+    assert ci_local.main(["--only", "auth-postgres"]) == 0
+    probe.assert_not_called()

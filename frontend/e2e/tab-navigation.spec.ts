@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test } from './fixtures'
 
 test('三点メニューから全タブにアクセスでき、狭い画面でも設定への切り替えと履歴が同期する', async ({ page }) => {
   await page.route('**/api/dashboard/attention', (route) => route.fulfill({

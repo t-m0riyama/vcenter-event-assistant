@@ -1,4 +1,6 @@
 // shoot.mjs が明暗の両テーマで呼ぶ。幅だけを変えるときは同じ応答を使う。
+
+import { openSeededSnapshot } from '../lib/snapshots.mjs'
 export async function shots(page, { base, theme, save }) {
   const viewUrl = '**/api/incident-timeline/view'
   const header = page.getByRole('region', { name: '調査の見出し' })
@@ -93,9 +95,7 @@ export async function shots(page, { base, theme, save }) {
     await shoot(`anchor-row-${size.width}`, nearest)
   }
 
-  const snapshots = page.getByRole('region', { name: 'スナップショット', exact: true })
-  await snapshots.getByRole('button', { name: 'スナップショット', exact: true }).click()
-  await snapshots.getByRole('button', { name: 'デモ: ホスト切断を調べたときのタイムライン', exact: true }).click()
+  await openSeededSnapshot(page)
   await header.locator('[data-entry-emphasis="true"]').getByRole('note', { name: '保存結果を表示中' }).waitFor()
   await page.setViewportSize(phone)
   await shoot('saved-notice-390')

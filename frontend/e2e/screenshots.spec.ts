@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './fixtures'
 import { isAuthEnabled } from './credentials'
 import { openMainTab as selectMainTab } from './helpers'
 import { THEME_STORAGE_KEY } from '../src/theme/themeStorage'

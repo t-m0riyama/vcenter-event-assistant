@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises'
-import { expect, test } from '@playwright/test'
+import { expect, test } from './fixtures'
 
 test('hands CSV to the browser with one export request and no paginated JSON fetches', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('vea.displayTimeZone', 'Asia/Tokyo'))

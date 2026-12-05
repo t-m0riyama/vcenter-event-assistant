@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test } from './fixtures'
 import { missingOrDuplicatedCatalogKeys } from '../src/test/metricCatalogOptions'
 import { expectNoErrorBanner, openMainTab } from './helpers'
 
