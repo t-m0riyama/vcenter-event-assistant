@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from './fixtures'
 import { incidentTimelineManualSnapshotDetailSchema, incidentTimelineManualSnapshotListResponseSchema } from '../src/api/schemas'
 import { VIEW_RESPONSE_EXAMPLE } from '../src/test/timelineViewFixtures'
 

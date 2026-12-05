@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test } from './fixtures'
 import { E2E_PASSWORD, E2E_USERNAME, isAuthEnabled } from './credentials'
 
 // ログイン画面そのものを確かめるので、保存済みのセッションは使わない

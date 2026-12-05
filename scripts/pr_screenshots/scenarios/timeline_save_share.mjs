@@ -1,4 +1,6 @@
 // 明暗それぞれで管理者と viewer の表示を撮る。幅だけを変えるときは読み込まない。
+
+import { seededSnapshot, snapshotSection } from '../lib/snapshots.mjs'
 export async function shots(page, { save }) {
   const wide = { width: 1280, height: 720 }
   const narrow = { width: 390, height: 844 }
@@ -8,7 +10,7 @@ export async function shots(page, { save }) {
   const record = records.getByRole('region', { name: 'インシデントに記録' })
   const candidates = record.getByRole('list', { name: '裏付けとして追加する候補' })
   const evidence = record.getByRole('list', { name: 'この画面から追加した証跡' })
-  const snapshots = records.getByRole('region', { name: 'スナップショット' })
+  const snapshots = snapshotSection(page)
   const snapshotToggle = snapshots.getByRole('button', { name: 'スナップショット', exact: true })
   const candidate = (kind) => candidates.getByRole('listitem').filter({ hasText: kind }).first()
   const reason = 'viewer の権限では使えません（operator 以上）'
@@ -72,7 +74,7 @@ export async function shots(page, { save }) {
   await show(snapshotToggle)
   await snapshotToggle.click()
   await snapshots.getByText(reason, { exact: true }).first().waitFor()
-  const saved = snapshots.getByRole('button', { name: 'デモ: ホスト切断を調べたときのタイムライン', exact: true })
+  const saved = seededSnapshot(page)
   await saved.waitFor()
 
   const patternCard = page.getByRole('region', { name: '検知した障害パターン' })

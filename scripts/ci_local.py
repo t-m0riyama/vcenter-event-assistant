@@ -119,21 +119,30 @@ def workflow_steps(workflow: dict[str, Any], *, xdist: bool) -> list[Step]:
     return steps
 
 
+DOCKER_SKIPPED = "スキップ（Docker に接続できません）"
+
+
 def run_steps(
-    steps: list[Step], workflow: dict[str, Any], *, allow_loopback_skip: bool
+    steps: list[Step], workflow: dict[str, Any], *, allow_loopback_skip: bool, allow_docker_skip: bool = False
 ) -> int:
     results: list[tuple[str, str]] = []
     postgres_ready: bool | None = None
+    docker_skipped = False
     for step in steps:
         label = f"{step.job} / {step.name}"
         print(f"\n=== {label}", flush=True)
         uses_postgres = "postgres" in workflow["jobs"][step.job].get("services", {})
         try:
+            if uses_postgres and postgres_ready is None and allow_docker_skip and not postgres.docker_reachable():
+                postgres_ready = False
+                docker_skipped = True
             if uses_postgres and postgres_ready is None:
                 postgres_ready = False
                 postgres.ensure_container(postgres.postgres_service(workflow), postgres.DEFAULT_PORT)
                 postgres_ready = True
-            if uses_postgres and postgres_ready is False:
+            if uses_postgres and docker_skipped:
+                status = DOCKER_SKIPPED
+            elif uses_postgres and postgres_ready is False:
                 status = "失敗（PostgreSQL を起動できません）"
             else:
                 env = {**os.environ, **step.env}
@@ -154,9 +163,14 @@ def run_steps(
     print("\n結果")
     if allow_loopback_skip:
         print("待ち受け不可の場合は待ち受けのテストを飛ばす設定で実行しました（--allow-loopback-skip）")
+    if docker_skipped:
+        print("Docker に接続できないため、PostgreSQL の手順を流していません（--allow-docker-skip）。終了コードはほかの手順で決めます")
     for label, status in results:
         print(f"{status} {label}")
-    return int(any(status != "成功" for _, status in results))
+    if results and all(status == DOCKER_SKIPPED for _, status in results):
+        print("流した手順が 1 つもありません")
+        return 1
+    return int(any(status not in {"成功", DOCKER_SKIPPED} for _, status in results))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -166,6 +180,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skip", help="除外するジョブ名（コンマ区切り）")
     parser.add_argument(
         "--allow-loopback-skip", action="store_true", help="待ち受けできない場合の統合テストのスキップを許可する"
+    )
+    parser.add_argument(
+        "--allow-docker-skip",
+        action="store_true",
+        help="Docker に接続できない場合（サンドボックスなど）、PostgreSQL の手順を失敗にせずスキップと書く",
     )
     args = parser.parse_args(argv)
     workflow = postgres.load_workflow()
@@ -208,7 +227,9 @@ def main(argv: list[str] | None = None) -> int:
     with postgres.exclusive_run(postgres.lock_path()) as owner:
         if owner is not None:
             return postgres.report_locked(owner)
-        return run_steps(pending, workflow, allow_loopback_skip=args.allow_loopback_skip)
+        return run_steps(
+            pending, workflow, allow_loopback_skip=args.allow_loopback_skip, allow_docker_skip=args.allow_docker_skip
+        )
 
 
 if __name__ == "__main__":

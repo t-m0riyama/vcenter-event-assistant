@@ -120,6 +120,14 @@ def published_ports(docker_port_output: str) -> set[int]:
     return ports
 
 
+def docker_reachable() -> bool:
+    """Docker の API に届くか。サンドボックスではソケットの権限で届かないことがある。"""
+    try:
+        return subprocess.run(["docker", "info"], check=False, capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def ensure_container(service: PostgresService, port: int) -> None:
     """コンテナが動いていなければ立て、接続を受け付けるまで待つ。
 

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test } from './fixtures'
 import { expectErrorBanner, expectNoErrorBanner, openMainTab } from './helpers'
 
 test.describe('グラフ・表示期間バリデーション（高）', () => {
