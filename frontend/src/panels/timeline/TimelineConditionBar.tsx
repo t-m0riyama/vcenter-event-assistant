@@ -304,6 +304,8 @@ export function TimelineConditionBar({
               {c.rangeInputError}
             </p>
           ) : null}
+          {/* 値を変えずに「この期間にする」を押したときは、黙っていないで一言出す。 */}
+          <p className="timeline-bar__range-note hint" role="status">{c.rangeNote}</p>
         </form>
       </div>
 
@@ -419,7 +421,13 @@ export function TimelineConditionBar({
   return (
     <section ref={ref} className="timeline-bar" aria-label="タイムラインの条件">
       <h2 ref={headingRef} tabIndex={-1} className="timeline-group-title">調査条件</h2>
-      {c.draftDiscardedNotice && <p className="timeline-bar__discarded" role="status">{c.draftDiscardedNotice}</p>}
+      {/* 次の読み込みが終わると消える。待たずに閉じることもできる。 */}
+      {c.draftDiscardedNotice && (
+        <div className="timeline-bar__discarded">
+          <p role="status">{c.draftDiscardedNotice}</p>
+          <button type="button" className="btn btn--gray" onClick={c.dismissDraftDiscarded}>閉じる</button>
+        </div>
+      )}
       <div className="timeline-bar__compact">
         <button type="button" className="btn btn--gray" aria-expanded={compactOpen} aria-controls={controlsId}
           onClick={() => onCompactOpenChange(!compactOpen)}>

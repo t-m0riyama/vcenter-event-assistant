@@ -1085,20 +1085,24 @@ describe('useTimelineViewController', () => {
       act(() => result.current.setAnchor(null))
       await answer(1)
       expect(result.current.draft).toEqual({ minScore: 40 })
-      expect(result.current.changeNotice).toContain('起点を解除')
+      expect(result.current.changeNotice?.text).toContain('起点を解除')
+      // 捨てたので、起点を付け直しても「起点の前後」の下書きは戻らない。
+      act(() => result.current.setAnchor('2026-03-22T00:40:00.000Z'))
+      await answer(2)
+      expect(result.current.draft).toEqual({ minScore: 40 })
     })
 
     it('拡大・起点はすぐ読み直して 1 行の知らせを出し、確定で知らせを消す', async () => {
       const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
       await answer(0)
       act(() => { result.current.zoomTo({ from: '2026-03-22T00:10:00.000Z', to: '2026-03-22T00:20:00.000Z' }) })
-      expect(result.current.changeNotice).toContain('拡大したため')
+      expect(result.current.changeNotice?.text).toContain('拡大したため')
       await answer(1)
       act(() => result.current.undoZoom())
-      expect(result.current.changeNotice).toContain('絞り込み前の期間に戻した')
+      expect(result.current.changeNotice?.text).toContain('絞り込み前の期間に戻した')
       await answer(2)
       act(() => result.current.setAnchor('2026-03-22T00:15:00.000Z'))
-      expect(result.current.changeNotice).toContain('起点を付けて')
+      expect(result.current.changeNotice?.text).toContain('起点を付けて')
       await answer(3)
       act(() => { result.current.setMinScore(40); result.current.commitDraft() })
       expect(result.current.changeNotice).toBeNull()
@@ -1171,16 +1175,171 @@ describe('useTimelineViewController', () => {
       expect(result.current.draft).toEqual({ minScore: 40 })
     })
 
-    it('URL の取り込みでは下書きを捨てて知らせ、次に下書きを書くと知らせを消す', async () => {
+    it('同じ値に戻して消えた下書きは、拡大しても戻らない（6h→1h→拡大）', async () => {
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      act(() => result.current.selectRollingPreset(6 * HOUR))
+      act(() => result.current.selectRollingPreset(HOUR))
+      act(() => { result.current.zoomTo({ from: '2026-03-22T00:10:00.000Z', to: '2026-03-22T00:20:00.000Z' }) })
+      await answer(1)
+      expect(result.current.hasDraft).toBe(false)
+      expect(result.current.draft).toEqual({})
+    })
+
+    it('値を変えずに「この期間にする」を押した下書きは、拡大しても現れない。押したときは一言出す', async () => {
+      window.history.replaceState(null, '', '/#/timeline?from=2026-03-22T00:00:00.000Z&to=2026-03-22T01:00:00.000Z')
+      localStorage.setItem('vea.displayTimeZone', 'UTC')
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      act(() => result.current.applyRangeParts())
+      expect(result.current.rangeNote).toBe('期間は変わっていません。')
+      expect(result.current.hasDraft).toBe(false)
+      act(() => { result.current.zoomTo({ from: '2026-03-22T00:10:00.000Z', to: '2026-03-22T00:20:00.000Z' }) })
+      await answer(1)
+      expect(result.current.hasDraft).toBe(false)
+      expect(result.current.rangeNote).toBeNull()
+    })
+
+    it('起点の前後を今と同じ値で押した下書きは、起点を替えても現れない', async () => {
+      window.history.replaceState(
+        null, '', '/#/timeline?from=2026-03-22T00:00:00.000Z&to=2026-03-22T01:00:00.000Z&anchor=2026-03-22T00:30:00.000Z',
+      )
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      act(() => result.current.selectAnchorWindow(30 * 60_000))
+      expect(result.current.hasDraft).toBe(false)
+      act(() => result.current.setAnchor('2026-03-22T00:40:00.000Z'))
+      await answer(1)
+      expect(result.current.hasDraft).toBe(false)
+      expect(result.current.draft).toEqual({})
+    })
+
+    it('拡大で確定した条件が下書きと同じ値になったら、その項目を下書きから除く', async () => {
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      const zoomed = { from: '2026-03-22T00:10:00.000Z', to: '2026-03-22T00:20:00.000Z' }
+      act(() => { result.current.setFixedRange(zoomed); result.current.setMinScore(40) })
+      act(() => { result.current.zoomTo(zoomed) })
+      await answer(1)
+      expect(result.current.draft).toEqual({ minScore: 40 })
+      // 除いたので、拡大を戻しても期間の下書きは戻らない。
+      act(() => result.current.undoZoom())
+      await answer(2)
+      expect(result.current.draft).toEqual({ minScore: 40 })
+    })
+
+    it('「期間を広げる」「この対象で絞る」「更新」「再集計」で、拡大・起点の知らせを消す', async () => {
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      const zoom = (minute: number) => act(() => {
+        result.current.zoomTo({ from: `2026-03-22T00:${minute}:00.000Z`, to: `2026-03-22T00:${minute + 5}:00.000Z` })
+      })
+      zoom(10)
+      await answer(1)
+      act(() => result.current.widen())
+      expect(result.current.changeNotice).toBeNull()
+      await answer(2)
+      zoom(20)
+      await answer(3)
+      act(() => result.current.filterByEntity('vm-a'))
+      expect(result.current.changeNotice).toBeNull()
+      await answer(4)
+      zoom(30)
+      await answer(5)
+      act(() => result.current.refresh())
+      expect(result.current.changeNotice).toBeNull()
+      await answer(6)
+      act(() => result.current.setAnchor('2026-03-22T00:15:00.000Z'))
+      await answer(7)
+      act(() => result.current.reaggregate())
+      expect(result.current.changeNotice).toBeNull()
+    })
+
+    it('知らせは出すたびに番号が増える', async () => {
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      act(() => { result.current.zoomTo({ from: '2026-03-22T00:10:00.000Z', to: '2026-03-22T00:20:00.000Z' }) })
+      const first = result.current.changeNotice!.seq
+      expect(result.current.changeNotice?.short).toBe('拡大した期間で読み直しました。')
+      await answer(1)
+      act(() => result.current.undoZoom())
+      expect(result.current.changeNotice!.seq).toBeGreaterThan(first)
+      expect(result.current.getChangeNoticeSeq()).toBe(result.current.changeNotice!.seq)
+    })
+
+    it('入力したが「この期間にする」を押していない期間も、確定で読み込む。入力中は下書きありにする', async () => {
+      window.history.replaceState(null, '', '/#/timeline?from=2026-03-22T00:00:00.000Z&to=2026-03-22T01:00:00.000Z')
+      localStorage.setItem('vea.displayTimeZone', 'UTC')
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      act(() => result.current.setRangeParts({ ...result.current.rangeParts, toTime: '02:00' }))
+      expect(result.current.hasDraft).toBe(true)
+      let changed = false
+      act(() => { changed = result.current.commitDraft() })
+      expect(changed).toBe(true)
+      await answer(1)
+      expect(harness.calls[1].body).toMatchObject({ from: '2026-03-22T00:00:00.000Z', to: '2026-03-22T02:00:59.000Z' })
+      expect(result.current.hasDraft).toBe(false)
+    })
+
+    it('押していない期間が誤っていれば、確定を止めて理由を出す', async () => {
+      window.history.replaceState(null, '', '/#/timeline?from=2026-03-22T00:00:00.000Z&to=2026-03-22T01:00:00.000Z')
+      localStorage.setItem('vea.displayTimeZone', 'UTC')
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      act(() => {
+        result.current.setMinScore(40)
+        // 終わりを始まりより前にする（順序の逆転）。
+        result.current.setRangeParts({ ...result.current.rangeParts, fromTime: '00:30', toTime: '00:10' })
+      })
+      let changed = true
+      act(() => { changed = result.current.commitDraft() })
+      expect(changed).toBe(false)
+      expect(result.current.rangeInputError).toContain('前')
+      expect(result.current.draft).toEqual({ minScore: 40 })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200)
+      })
+      expect(harness.calls).toHaveLength(1)
+    })
+
+    it('もう絞っている対象を下書きに入れると、下書きは空のままで false を返す', async () => {
+      window.history.replaceState(null, '', '/#/timeline?range=1h&entity=vm-a')
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      let drafted = true
+      act(() => { drafted = result.current.draftEntity('vm-a') })
+      expect(drafted).toBe(false)
+      expect(result.current.hasDraft).toBe(false)
+      act(() => { drafted = result.current.draftEntity('vm-b') })
+      expect(drafted).toBe(true)
+    })
+
+    it('URL の取り込みでは下書きを捨てて知らせ、次の読み込みが終わったら知らせを消す', async () => {
       const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
       await answer(0)
       act(() => result.current.setMinScore(40))
       navigateTo('#/timeline?range=6h&entity=vm-z')
-      await answer(1)
-      expect(harness.calls[1].body).toMatchObject({ entity: 'vm-z', min_score: 1 })
+      await waitFor(() => expect(harness.calls).toHaveLength(2))
       expect(result.current.hasDraft).toBe(false)
       expect(result.current.draftDiscardedNotice).toBe('新しい条件で開いたため、読み込んでいなかった変更を捨てました。')
+      await answer(1)
+      expect(harness.calls[1].body).toMatchObject({ entity: 'vm-z', min_score: 1 })
+      expect(result.current.draftDiscardedNotice).toBeNull()
+    })
+
+    it('捨てた知らせは、閉じるか次に下書きを書くと消える', async () => {
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      act(() => result.current.setMinScore(40))
+      navigateTo('#/timeline?range=6h&entity=vm-z')
+      await waitFor(() => expect(result.current.draftDiscardedNotice).not.toBeNull())
+      act(() => result.current.dismissDraftDiscarded())
+      expect(result.current.draftDiscardedNotice).toBeNull()
       act(() => result.current.setMinScore(30))
+      navigateTo('#/timeline?range=24h')
+      await waitFor(() => expect(result.current.draftDiscardedNotice).not.toBeNull())
+      act(() => result.current.setMinScore(20))
       expect(result.current.draftDiscardedNotice).toBeNull()
     })
 

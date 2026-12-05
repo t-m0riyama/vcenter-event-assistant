@@ -1,8 +1,9 @@
 // 場面 timeline-condition-draft。PR G2 の条件の下書きと要確認を、1280×720 と 390px 幅で撮る。
 // - 下書きの知らせ（調査の跡なし・あり）。跡ありでは、拡大中に期間を下書きしたときの添え書きも出る。
-// - 拡大・起点で読み直したときの、見出しの 4 行目の 1 行の知らせ。
-// - 「この条件で読み込む」のあとの要確認の見出し。
-// - URL の取り込みで下書きを捨てた知らせ。
+// - 拡大・起点で読み直したときの知らせ（状態の行に 1 行で畳む、決定 B）。
+// - 「この条件で読み込む」のあとの要確認の見出しと、「詳しく」を開いた形。
+// - 要確認のあとに拡大したとき（新しく出た拡大の知らせを状態の行に出す、決定 A）。
+// - URL の取り込みで下書きを捨てた知らせ（次の読み込みが終わると消えるので、読み込みを止めて撮る）。
 // 読み込みは操作ごとの 1 回だけにし、幅を替えるときは読み直さない（重ねるとサーバーの「短時間に操作が多すぎます」に当たる）。
 export async function shots(page, { base, save }) {
   const header = page.getByRole('region', { name: '調査の見出し' })
@@ -10,6 +11,7 @@ export async function shots(page, { base, save }) {
   const conditions = page.getByRole('region', { name: 'タイムラインの条件' })
   const items = page.getByRole('region', { name: '出来事の一覧', exact: true })
   const markers = page.getByRole('region', { name: '重要な出来事と構成変更' })
+  const status = header.getByRole('status', { name: 'タイムラインの読み込み' })
   const draft = conditions.getByRole('group', { name: '読み込んでいない条件の変更' })
   const wide = () => page.setViewportSize({ width: 1280, height: 720 })
   const narrow = () => page.setViewportSize({ width: 390, height: 844 })
@@ -96,7 +98,7 @@ export async function shots(page, { base, save }) {
   const firstRow = items.getByRole('listitem').first()
   await firstRow.getByRole('button').first().click()
   await load(() => firstRow.getByRole('button', { name: 'ここを起点にする' }).click())
-  await header.getByRole('note', { name: '読み直しの知らせ' }).filter({ hasText: '起点' }).waitFor()
+  await status.filter({ hasText: '起点を付けて読み直しました。' }).waitFor()
   await both('anchor-notice', header)
 
   // 3. 調査の跡（開いた行・マーカーの強調）があるときの下書き。撮ったら取り消す。
@@ -113,25 +115,55 @@ export async function shots(page, { base, save }) {
   // 4. 件数の推移で拡大したときの 1 行の知らせ（要確認は付けない）。
   const chart = overview.getByRole('application', { name: /件数の推移グラフ/ })
   await load(async () => {
+    // 全体を選んで拡大する（固定の期間になるので読み直す。1 本の棒だけだと 0 件になることがある）。
     await chart.focus()
-    await chart.press('ArrowRight')
+    await chart.press('Home')
+    await chart.press('Shift+End')
     await chart.press('Enter')
   })
-  await header.getByRole('note', { name: '読み直しの知らせ' }).filter({ hasText: '拡大' }).waitFor()
+  await status.filter({ hasText: '拡大した期間で読み直しました。' }).waitFor()
   await both('zoom-notice', header)
   await conditions.getByRole('button', { name: '直近 24 時間' }).click()
   await draft.waitFor()
 
   // 5. 「この条件で読み込む」のあとの要確認の見出し。
   await load(() => draft.getByRole('button', { name: 'この条件で読み込む' }).click())
-  await header.getByText(/の段の結果は前と変わっています。/).waitFor()
+  await status.filter({ hasText: /の段は要確認です。/ }).waitFor()
   await both('stale-header', header)
+  const details = header.getByRole('button', { name: '詳しく', exact: true })
+  await details.click()
+  await header.getByRole('region', { name: '表示結果の注記' }).getByText(/の段の結果は前と変わっています。/).waitFor()
+  await both('stale-details', header)
+  await details.click()
+
+  // 5b. 要確認のあとに拡大すると、状態の行は新しく出た拡大の知らせになる（要確認の段は残る）。
+  await load(async () => {
+    // 全体を選んで拡大する（固定の期間になるので読み直す。1 本の棒だけだと 0 件になることがある）。
+    await chart.focus()
+    await chart.press('Home')
+    await chart.press('Shift+End')
+    await chart.press('Enter')
+  })
+  await status.filter({ hasText: '拡大した期間で読み直しました。' }).waitFor()
+  await both('stale-then-zoom', header)
 
   // 6. 下書きのまま戻る・共有リンクなどで別の条件の URL を開くと、下書きを捨てて知らせる。
   await conditions.getByRole('button', { name: '直近 1 時間' }).click()
   await draft.waitFor()
-  await load(() => page.evaluate(() => { window.location.hash = '#/timeline?range=6h' }))
+  let release = () => {}
+  const held = new Promise((resolve) => { release = resolve })
+  await page.route('**/api/incident-timeline/view', async (route) => {
+    await held
+    await route.continue()
+  }, { times: 1 })
   const discarded = conditions.getByRole('status').filter({ hasText: '読み込んでいなかった変更を捨てました' })
-  await discarded.waitFor()
-  await both('draft-discarded', discarded, { conditionsOpen: true })
+  const reloaded = load(async () => {
+    await page.evaluate(() => { window.location.hash = '#/timeline?range=6h' })
+    await discarded.waitFor()
+    await both('draft-discarded', discarded.locator('..'), { conditionsOpen: true })
+    release()
+  })
+  await reloaded
+  // 読み込みが終わったら消える。
+  await discarded.waitFor({ state: 'detached' })
 }

@@ -20,7 +20,7 @@ import { useTimelineSnapshots } from '../../hooks/useTimelineSnapshots'
 import { useTimelineViewController } from '../../hooks/useTimelineViewController'
 import { IncidentLinkDialogProvider, type IncidentLinked } from '../incidents/IncidentLinkDialog'
 import { TimelineConditionBar } from './TimelineConditionBar'
-import { TimelineInvestigationHeader, type InvestigationDestination, type InvestigationNextView } from './TimelineInvestigationHeader'
+import { TimelineInvestigationHeader, type InvestigationDestination, type InvestigationNextView, type TimelineResultNotice } from './TimelineInvestigationHeader'
 import {
   draftTraceNotice,
   hasInvestigationTrace,
@@ -29,6 +29,8 @@ import {
   investigationStepStates,
   isBlockedResult,
   staleNoticeText,
+  staleShortText,
+  staleStepsOnCommit,
   type EntityCandidateState,
   type InvestigationActionId,
   type InvestigationResult,
@@ -535,7 +537,7 @@ export function TimelinePanel({
       : unresolvedEntity ? 'unresolved'
         : data.items.length === 0 && omittedMessages.length === 0 && !logsNotCollected ? 'empty'
           : 'ready'
-  const { state: stepsState, go: goToStep, markDone: markDoneNow, markStale, setLastRow } = useInvestigationSteps({
+  const { state: stepsState, go: goToStep, markDone: markDoneNow, markCommitted, setLastRow } = useInvestigationSteps({
     entry: c.entry,
     entryNonce: c.entryNonce,
     requestedConditionsKey: c.requestedConditionsKey,
@@ -563,7 +565,7 @@ export function TimelinePanel({
     : null
   const pickEntityCandidate = (candidate: EntityCandidate) => {
     // 調査の跡があれば下書きに入れ、「この条件で読み込む」へフォーカスを移す（narrowToEntity）。
-    if (narrowToEntity(candidate.entityName, candidate.vcenterId, candidate.entityMoid) === 'drafted') return
+    if (narrowToEntity(candidate.entityName, candidate.vcenterId, candidate.entityMoid) !== 'loaded') return
     // 候補は読み直しで消えるので、残る対象の欄へフォーカスを移す。
     focusInConditions(conditionsRef.current?.querySelector<HTMLInputElement>('input[type="search"]'))
   }
@@ -599,18 +601,23 @@ export function TimelinePanel({
     expandedRows: expandedVisibleCount,
     zoomed: c.canUndoZoom,
     alarmSelected: selectedAlarm !== undefined,
-    done: stepsState.done,
+    recentDone: stepsState.recentDone,
   }
   const traced = hasInvestigationTrace(trace)
+  const commitStaleSteps = staleStepsOnCommit(trace)
+  // 要確認を付けた時点の知らせの番号。これより後に出た拡大・起点の知らせは、要確認より新しいので状態の行に出す（決定 A）。
+  const [staleNoticeSeq, setStaleNoticeSeq] = useState(0)
+  const markCommittedNow = (reason: 'conditions' | 'saved') => {
+    if (commitStaleSteps.size > 0) setStaleNoticeSeq(c.getChangeNoticeSeq())
+    markCommitted(reason, commitStaleSteps)
+  }
   useLayoutEffect(() => {
-    // 保存結果から外れるとき、調査の跡があれば 2〜4 の段を要確認にする（4.3）。
-    leaveSaved.current = () => {
-      if (traced) markStale('saved')
-    }
+    // 保存結果から外れるとき、調査の跡があれば段を要確認にする（4.3）。
+    leaveSaved.current = () => markCommittedNow('saved')
   })
-  /** 「この条件で読み込む」。確定する時点で調査の跡があれば、2〜4 の段を要確認にする（6.3）。 */
+  /** 「この条件で読み込む」。確定する時点で調査の跡があれば、段を要確認にする（6.3・決定 A）。 */
   const commitConditions = () => {
-    if (c.commitDraft() && traced) markStale('conditions')
+    if (c.commitDraft()) markCommittedNow('conditions')
   }
   const [draftFocusRequest, setDraftFocusRequest] = useState(0)
   const focusDraftAfterRender = useRef(false)
@@ -623,12 +630,13 @@ export function TimelinePanel({
    * 行・カードの「この対象で絞る」と、未確定の対象の「…に決める」（6.4）。
    * 調査の跡がなければすぐ読み直す。あれば下書きに入れ、段 1 へ移って確定を求める。
    */
-  const narrowToEntity = (entityName: string, vcenterId?: string | null, entityMoidValue?: string | null): 'drafted' | 'loaded' => {
+  const narrowToEntity = (entityName: string, vcenterId?: string | null, entityMoidValue?: string | null): 'drafted' | 'loaded' | 'unchanged' => {
     if (!traced) {
       c.filterByEntity(entityName, vcenterId, entityMoidValue)
       return 'loaded'
     }
-    c.draftEntity(entityName, vcenterId, entityMoidValue)
+    // もう絞っている対象を選んだときは、下書きが空のまま。確定のボタンの無い段 1 へ移らない（7）。
+    if (!c.draftEntity(entityName, vcenterId, entityMoidValue)) return 'unchanged'
     goToStep(1)
     currentDestinationHeading.current = conditionsHeading.current
     setCompactConditionsOpen(true)
@@ -847,10 +855,13 @@ export function TimelinePanel({
   if (addedConfigCount > 0) statusNotes.push(`ほかに構成変更 ${addedConfigCount} 行を一覧に足しています`)
   const statusNote = statusNotes.length > 0 ? `（${statusNotes.join('。')}）` : ''
   const shownItemCount = data ? data.items.length - addedConfigCount : 0
-  // 要確認の説明は、ほかの注記と一緒に 4 行目の「詳しく」に畳む（5.3）。
+  // 要確認と拡大・起点の知らせは、新しく出た方の短い形を状態の行に出し、説明は 4 行目の「詳しく」に畳む（5.3・決定 A・B）。
   const staleText = staleNoticeText(stepsState.stale, stepsState.staleReason)
-  const resultNotices = [
-    ...(staleText ? [{ label: '要確認', message: staleText }] : []),
+  const changeNoticeIsNewer = c.changeNotice !== null && (stepsState.stale.size === 0 || c.changeNotice.seq > staleNoticeSeq)
+  const statusNoteText = changeNoticeIsNewer ? c.changeNotice!.short : staleShortText(stepsState.stale)
+  const resultNotices: TimelineResultNotice[] = [
+    ...(changeNoticeIsNewer ? [{ label: '読み直し', message: c.changeNotice!.text, collapse: true, inStatus: true }] : []),
+    ...(staleText ? [{ label: '要確認', message: staleText, collapse: true, inStatus: !changeNoticeIsNewer }] : []),
     ...(data?.truncated ? [{
       label: '一部表示',
       message: `${data.total_items} 件中 ${shownItemCount} 件を表示しています。期間や対象を絞ってください。残した行は${dataAnchor ? '起点に近い順' : '重大度の高い順などの優先順'}です。`,
@@ -955,8 +966,10 @@ export function TimelinePanel({
         onSelectRange={(range) => {
           if (validateApiRange(range) !== null) return
           // 拡大は条件を変えるが、拡大したこと自体は段 2 の操作として残す（済んだ操作は条件を変えても空にしない）。
-          markDone('overview')
+          // 拡大したことは段 2 の操作として残す。保存結果の表示中は、拡大で保存結果から外れて要確認が付くので、
+          // 先に済みにすると段 2 にも要確認が残る。拡大してから済みにする（6）。
           c.zoomTo(range)
+          markDone('overview')
         }}
         lanes={
           <>
@@ -1458,7 +1471,7 @@ export function TimelinePanel({
         resultNotices={resultNotices}
         retryLaterReason={retryLaterReason}
         statusRef={statusRef}
-        hasStaleSteps={stepsState.stale.size > 0}
+        statusNote={statusNoteText}
         snapshotBannerRef={setSnapshotBanner}
         savedDetailsRequest={savedDetailsRequest}
       />
@@ -1471,7 +1484,7 @@ export function TimelinePanel({
         entityChoice={entityChoice}
         onPickEntity={pickEntityCandidate}
         onCommitDraft={commitConditions}
-        draftTraceNotice={traced ? draftTraceNotice(trace) : null}
+        draftTraceNotice={traced ? draftTraceNotice(trace, commitStaleSteps) : null}
       />
 
       <section className="timeline-now" aria-labelledby={nowHeadingId}>

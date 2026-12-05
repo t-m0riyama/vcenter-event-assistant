@@ -25,7 +25,11 @@ type Step = typeof STEPS[number]
 export type { InvestigationStep }
 export type InvestigationDestination = Step['heading'] | Step['destinations'][number]['id']
 
-export type TimelineResultNotice = { label: string; message: string }
+/**
+ * 4 行目の注記。`collapse` は 1 件でも「詳しく」に畳む（要確認・読み直しの説明、5.3・利用者の決定 B）。
+ * `inStatus` は短い形を状態の行に出しているもので、「詳しく」の前の見出しには名前を重ねない。
+ */
+export type TimelineResultNotice = { label: string; message: string; collapse?: boolean; inStatus?: boolean }
 
 type Controller = ReturnType<typeof useTimelineViewController>
 
@@ -69,8 +73,11 @@ type Props = {
   resultNotices: readonly TimelineResultNotice[]
   retryLaterReason: string | null
   statusRef: Ref<HTMLParagraphElement>
-  /** 要確認の段があるか。あるあいだは拡大・起点の 1 行の知らせを出さない（要確認の説明は注記の組に入る）。 */
-  hasStaleSteps: boolean
+  /**
+   * 状態の行に 1 行で出す知らせ（拡大・起点の読み直しか、要確認。新しく出た方、利用者の決定 A・B）。
+   * 読み上げは状態の行（role="status"）のなかで行い、別のライブ領域は作らない。
+   */
+  statusNote: string | null
   snapshotBannerRef: (element: HTMLElement | null) => void
   /** 増えるたびに「保存結果の詳細」を開く（次にすることの「保存結果を確かめる」）。 */
   savedDetailsRequest: number
@@ -120,38 +127,55 @@ function TimelineSavedNotice({
   )
 }
 
-function TimelineResultNotices({ notices }: { notices: readonly TimelineResultNotice[] }) {
-  const [open, setOpen] = useState(false)
-  const noticesId = useId()
-  const hasMultiple = notices.length > 1
-  const summary = [...new Set(notices.map(({ label }) => label))].join('・')
+/** 注記を「詳しく」に畳むか。2 件以上か、畳む印の注記があるとき。 */
+function collapsesNotices(notices: readonly TimelineResultNotice[]): boolean {
+  return notices.length > 1 || notices.some((n) => n.collapse)
+}
 
+/** 状態の行の「詳しく」。注記を畳むときだけ出す（畳んだ中身は {@link TimelineResultNoticeDetails}）。 */
+function TimelineResultNoticeSummary({ notices, open, onToggle, detailsId }: {
+  notices: readonly TimelineResultNotice[]
+  open: boolean
+  onToggle: () => void
+  detailsId: string
+}) {
+  const labels = [...new Set(notices.filter((n) => !n.inStatus).map(({ label }) => label))]
   return (
-    <>
-      {hasMultiple && (
-        <div className="timeline-investigation-header__notice-summary">
-          <span>{summary}（{notices.length} 件）</span>
-          <button type="button" className="btn btn--gray" aria-expanded={open} aria-controls={noticesId}
-            onClick={() => setOpen(!open)}
-          >
-            詳しく
-          </button>
-        </div>
-      )}
-      <section id={noticesId} hidden={hasMultiple && !open} className="timeline-notices" aria-label="表示結果の注記">
-        {notices.map(({ message }) => <p key={message} className="timeline-truncated" role="note">{message}</p>)}
-      </section>
-    </>
+    <span className="timeline-investigation-header__notice-summary">
+      {labels.length > 0 && <span className="timeline-investigation-header__notice-labels">{labels.join('・')}（{notices.length} 件）</span>}
+      <button type="button" className="btn btn--gray" aria-expanded={open} aria-controls={detailsId} onClick={onToggle}>
+        詳しく
+      </button>
+    </span>
+  )
+}
+
+function TimelineResultNoticeDetails({ notices, hidden, detailsId }: {
+  notices: readonly TimelineResultNotice[]
+  hidden: boolean
+  detailsId: string
+}) {
+  return (
+    <section id={detailsId} hidden={hidden} className="timeline-notices" aria-label="表示結果の注記">
+      {notices.map(({ message }) => <p key={message} className="timeline-truncated" role="note">{message}</p>)}
+    </section>
   )
 }
 
 export function TimelineInvestigationHeader({
   c, active, currentStep, stepStates, nextStep, next, hasDataAnchor, onSelectStep, onNavigate, onRefresh, onReaggregate,
-  statusText, resultNotices, retryLaterReason, statusRef, hasStaleSteps, snapshotBannerRef, savedDetailsRequest, ref,
+  statusText, resultNotices, retryLaterReason, statusRef, statusNote, snapshotBannerRef, savedDetailsRequest, ref,
 }: Props) {
   const menuRef = useRef<HTMLDetailsElement>(null)
   const [menuOpen, setMenuOpen] = useState(false)
   const menuId = useId()
+  // 注記の「詳しく」の開閉は、読み込んだ条件か注記が替わったら閉じ直す。
+  const noticesKey = JSON.stringify([c.loadedConditionsKey, resultNotices.map(({ label, message }) => [label, message])])
+  const [noticesView, setNoticesView] = useState({ key: noticesKey, open: false })
+  const noticesOpen = noticesView.key === noticesKey && noticesView.open
+  const setNoticesOpen = (open: boolean) => setNoticesView({ key: noticesKey, open })
+  const noticesId = useId()
+  const noticesCollapsed = collapsesNotices(resultNotices)
 
   useEffect(() => {
     const menu = menuRef.current
@@ -271,20 +295,26 @@ export function TimelineInvestigationHeader({
         )}
       </div>
       <section className="timeline-investigation-header__notices" tabIndex={0} aria-label="調査の状態の知らせ">
-        <div className="timeline-investigation-header__status">
+        <div className={`timeline-investigation-header__status${statusNote ? ' timeline-investigation-header__status--with-note' : ''}`}>
           {loadedRange && !savedView && (
             <p className="timeline-loaded-range">
               読み込んだ期間: {format(loadedRange.from)} ～ {format(loadedRange.to)}（{timeZone}）
             </p>
           )}
-          <p ref={statusRef} tabIndex={-1} className="timeline-status" role="status" aria-label="タイムラインの読み込み" aria-live="polite">
+          {/* 拡大・起点の知らせと要確認は、状態の行に 1 行で畳む（3.6 の高さを守る、利用者の決定 B）。 */}
+          <p ref={statusRef} tabIndex={-1} className={`timeline-status${statusNote ? ' timeline-status--with-note' : ''}`}
+            role="status" aria-label="タイムラインの読み込み" aria-live="polite"
+            title={statusNote ? `${statusNote}${statusText}` : undefined}
+          >
+            {statusNote && <span className="timeline-investigation-header__change-note">{statusNote}</span>}
             {statusText}
           </p>
+          {noticesCollapsed && (
+            <TimelineResultNoticeSummary notices={resultNotices} open={noticesOpen}
+              onToggle={() => setNoticesOpen(!noticesOpen)} detailsId={noticesId}
+            />
+          )}
         </div>
-        {/* 拡大・起点で読み直したときの 1 行（13 章の決定 2）。要確認の説明があるときは、そちらを優先する。 */}
-        {c.changeNotice && !hasStaleSteps && (
-          <p className="timeline-investigation-header__change-note" role="note" aria-label="読み直しの知らせ" title={c.changeNotice}>{c.changeNotice}</p>
-        )}
         {c.notice && (
           <p ref={snapshotBannerRef} tabIndex={-1} className="timeline-truncated" role="note" aria-label="読み込みの注記">
             {c.notice}
@@ -304,7 +334,7 @@ export function TimelineInvestigationHeader({
           </div>
         )}
         {resultNotices.length > 0 && (
-          <TimelineResultNotices key={JSON.stringify([c.loadedConditionsKey, resultNotices])} notices={resultNotices} />
+          <TimelineResultNoticeDetails notices={resultNotices} hidden={noticesCollapsed && !noticesOpen} detailsId={noticesId} />
         )}
       </section>
     </section>

@@ -5743,7 +5743,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await waitFor(() => expect(screen.queryByRole('note', { name: '保存結果を表示中' })).not.toBeInTheDocument())
     })
 
-    it('保存結果から外れても済んだ操作は保ち、調査の跡があれば 2〜4 の段を要確認にする（4.3）', async () => {
+    it('保存結果から外れても済んだ操作は保ち、調査の跡があれば 2・3 の段を要確認にする（4.3。段 4 は記録していないので付けない）', async () => {
       await openSnapshot(listItem(), detailOf())
       await screen.findByRole('note', { name: '保存結果を表示中' })
       const steps = within(investigationSteps())
@@ -5756,11 +5756,33 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await waitFor(() => expect(screen.queryByRole('note', { name: '保存結果を表示中' })).not.toBeInTheDocument())
       // 結果が保存時点から現在のデータに替わるので、要確認にする。済んだ操作は消さない。
       expect(second).toHaveTextContent(/（要確認）$/)
-      expect(within(within(investigationHeader()).getByRole('region', { name: '表示結果の注記' })).getByRole('note')).toHaveTextContent(
-        '保存結果から現在のデータに替えたため、2・3・4 の段の結果は前と変わっています。',
+      expect(steps.getByRole('button', { name: /^4 / })).not.toHaveTextContent('要確認')
+      // 状態の行に短い形で出し、説明は「詳しく」に畳む（決定 B）。
+      expect(screen.getByRole('status', { name: 'タイムラインの読み込み' })).toHaveTextContent(/^2・3 の段は要確認です。/)
+      const header = within(investigationHeader())
+      expect(header.queryByRole('region', { name: '表示結果の注記' })).not.toBeInTheDocument()
+      fireEvent.click(header.getByRole('button', { name: '詳しく' }))
+      expect(within(header.getByRole('region', { name: '表示結果の注記' })).getByRole('note')).toHaveTextContent(
+        '保存結果から現在のデータに替えたため、2・3 の段の結果は前と変わっています。',
       )
       fireEvent.click(steps.getByRole('button', { name: '件数の推移を見る' }))
       expect(second).toHaveTextContent(/（済み）$/)
+    })
+
+    it('保存結果の表示中に件数の推移で拡大しても、拡大した段 2 は要確認にしない（拡大してから済みにする）', async () => {
+      // 件数の推移の棒が結果の期間の中にあるよう、既定の結果をそのまま保存結果にする。
+      await openSnapshot(listItem(), detailOf({ result: populated() }))
+      await screen.findByRole('note', { name: '保存結果を表示中' })
+      const steps = within(investigationSteps())
+      fireEvent.click(steps.getByRole('button', { name: '件数の推移を見る' }))
+      const chart = await screen.findByRole('application', { name: /件数の推移グラフ/ })
+      chart.focus()
+      fireEvent.keyDown(chart, { key: 'ArrowRight' })
+      fireEvent.keyDown(chart, { key: 'Enter' })
+      await answer(1, populated())
+      await waitFor(() => expect(screen.queryByRole('note', { name: '保存結果を表示中' })).not.toBeInTheDocument())
+      expect(steps.getByRole('button', { name: /^2 / })).toHaveTextContent(/（済み）$/)
+      expect(steps.getByRole('button', { name: /^3 / })).toHaveTextContent(/（要確認）$/)
     })
 
     it('調査の跡が無いまま保存結果から外れたときは、要確認にしない', async () => {
@@ -7338,6 +7360,14 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     /** 要確認の説明。4 行目の表示結果の注記の組に入る（5.3）。 */
     const staleNote = () => within(investigationHeader()).queryByText(/の段の結果は前と変わっています。/)
     const destination = (name: string) => within(investigationSteps()).getByRole('button', { name })
+    /** 状態の行（role="status"）。拡大・起点の知らせと要確認の短い形はここに入る（決定 B）。 */
+    const statusLine = () => within(investigationHeader()).getByRole('status', { name: 'タイムラインの読み込み' })
+    const zoomFirstBucket = async () => {
+      const chart = await screen.findByRole('application', { name: /件数の推移グラフ/ })
+      chart.focus()
+      fireEvent.keyDown(chart, { key: 'ArrowRight' })
+      fireEvent.keyDown(chart, { key: 'Enter' })
+    }
 
     it.each([
       ['直接開く', '/#/timeline', () => populated(), 2],
@@ -7849,15 +7879,15 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
       // 下書きの知らせに、要確認にすることと残す跡（表示中の一覧で数えた数）を書く。
       expect(screen.getByRole('group', { name: '読み込んでいない条件の変更' })).toHaveTextContent(
-        '読み込むと、2〜4 の段の結果（件数の推移・手掛かり・出来事の一覧）が変わり、その段を「（要確認）」にします。今の調査の跡（強調 0 行・開いた行 1 件）は消しません。',
+        '読み込むと、2〜4 の段の結果（件数の推移・手掛かり・出来事の一覧）が変わり、2・3 の段を「（要確認）」にします。今の調査の跡（強調 0 行・開いた行 1 件）は消しません。',
       )
       expect(isStale(2)).toBe(false)
       loadDraft()
-      // 応答を待たずに付ける。
+      // 応答を待たずに付ける。段 4 は記録・共有していないので付けない（決定 A）。
       await waitFor(() => expect(harness.calls).toHaveLength(3))
-      expect([isStale(2), isStale(3), isStale(4)]).toEqual([true, true, true])
+      expect([isStale(2), isStale(3), isStale(4)]).toEqual([true, true, false])
       expect(staleNote()).toHaveTextContent(
-        '条件を変えて読み直したため、2・3・4 の段の結果は前と変わっています。強調・開いた行・手掛かりのタブはそのまま残しています。',
+        '条件を変えて読み直したため、2・3 の段の結果は前と変わっています。強調・開いた行・手掛かりのタブはそのまま残しています。',
       )
       await answer(2)
       expect(isDone(1)).toBe(true)
@@ -7868,8 +7898,8 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(nextText()).toHaveTextContent(/^条件を変えたため、この段の結果が前と変わっています。/)
       // 段 3 の操作をすると、段 3 の要確認だけが外れる。
       fireEvent.click(await rowButton(/CPU 高負荷: 発火/))
-      expect([isStale(2), isDone(3), isStale(4)]).toEqual([true, true, true])
-      expect(staleNote()).toHaveTextContent('条件を変えて読み直したため、2・4 の段の結果は前と変わっています。')
+      expect([isStale(2), isDone(3), isStale(4)]).toEqual([true, true, false])
+      expect(staleNote()).toHaveTextContent('条件を変えて読み直したため、2 の段の結果は前と変わっています。')
     })
 
     it.each(['この条件で読み込む', '変更を取り消す'])('フォーカスのある「%s」を押して知らせが消えても、フォーカスを読み込みの状態へ移す', async (name) => {
@@ -7924,19 +7954,110 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       chart.focus()
       fireEvent.keyDown(chart, { key: 'ArrowRight' })
       fireEvent.keyDown(chart, { key: 'Enter' })
-      expect(within(investigationHeader()).getByRole('note', { name: '読み直しの知らせ' })).toHaveTextContent(
-        '拡大したため、手掛かりと一覧は新しい期間の結果です。',
-      )
+      expect(statusLine()).toHaveTextContent(/^拡大した期間で読み直しました。/)
+      expect(within(investigationHeader()).getByText('拡大したため、手掛かりと一覧は新しい期間の結果です。')).toBeInTheDocument()
       await answer(2)
       const alertRow = await rowButton(/CPU 高負荷: 発火/)
       fireEvent.click(alertRow)
       fireEvent.click(within(alertRow.closest('li')!).getByRole('button', { name: 'ここを起点にする' }))
-      expect(within(investigationHeader()).getByRole('note', { name: '読み直しの知らせ' })).toHaveTextContent(
-        '起点を付けて読み直したため、手掛かりと一覧は新しい起点の結果です。',
-      )
+      expect(statusLine()).toHaveTextContent(/^起点を付けて読み直しました。/)
+      expect(within(investigationHeader()).getByText('起点を付けて読み直したため、手掛かりと一覧は新しい起点の結果です。')).toBeInTheDocument()
       await answer(3, populated({ anchor_utc: '2026-03-22T00:30:00Z' }))
       expect(isStale(2) || isStale(3) || isStale(4)).toBe(false)
       expect(staleNote()).not.toBeInTheDocument()
+    })
+
+    it('要確認のあとに拡大すると、状態の行は新しく出た拡大の知らせにし、要確認の段と説明は残す（決定 A）', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      fireEvent.click(await rowButton(/VmPoweredOffEvent/))
+      fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      loadDraft()
+      await answer(1)
+      expect(isStale(2)).toBe(true)
+      expect(statusLine()).toHaveTextContent(/^2・3 の段は要確認です。/)
+      await zoomFirstBucket()
+      expect(statusLine()).toHaveTextContent(/^拡大した期間で読み直しました。/)
+      await answer(2)
+      // 拡大は段 2 の操作なので段 2 の要確認は外れ、段 3 は残る。説明は「詳しく」に両方入る。
+      expect([isStale(2), isStale(3)]).toEqual([false, true])
+      expect(statusLine()).toHaveTextContent(/^拡大した期間で読み直しました。/)
+      const header = within(investigationHeader())
+      expect(header.getByText('拡大したため、手掛かりと一覧は新しい期間の結果です。')).toBeInTheDocument()
+      expect(staleNote()).toHaveTextContent('条件を変えて読み直したため、3 の段の結果は前と変わっています。')
+      // 読み上げの領域は状態の行の 1 つだけ（知らせのために別の領域を作らない）。
+      expect(investigationHeader().querySelectorAll('[aria-live], [role="status"], [role="alert"]')).toHaveLength(
+        investigationHeader().querySelectorAll('[aria-live]').length,
+      )
+      expect(header.getAllByRole('status').filter((el) => el.textContent?.includes('拡大した期間で読み直しました。'))).toHaveLength(1)
+    })
+
+    it('拡大のあとに条件を確定すると、状態の行は新しく付いた要確認にする（決定 A）', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      fireEvent.click(await rowButton(/VmPoweredOffEvent/))
+      await zoomFirstBucket()
+      await answer(1)
+      expect(statusLine()).toHaveTextContent(/^拡大した期間で読み直しました。/)
+      fireEvent.click(screen.getByLabelText('ログ'))
+      loadDraft()
+      await answer(2)
+      expect(statusLine()).toHaveTextContent(/^2・3 の段は要確認です。/)
+      expect(statusLine()).not.toHaveTextContent('拡大した期間で読み直しました。')
+    })
+
+    it('調査の跡に数える済みは、最後に確定したあとの分だけ（決定 A）', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      fireEvent.click(destination('件数の推移を見る'))
+      expect(isDone(2)).toBe(true)
+      fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      expect(screen.getByRole('group', { name: '読み込んでいない条件の変更' })).toHaveTextContent('要確認')
+      loadDraft()
+      await answer(1)
+      expect([isStale(2), isStale(3)]).toEqual([true, true])
+      // 確定のあとは何もしていないので、次の下書きには跡の文を出さず、確定しても要確認を足さない。
+      fireEvent.click(screen.getByRole('button', { name: '直近 24 時間' }))
+      expect(screen.getByRole('group', { name: '読み込んでいない条件の変更' })).not.toHaveTextContent('要確認')
+    })
+
+    it('段 4 の要確認は、確定の前に今の世代で記録・共有が済んでいたときだけ付ける（決定 A）', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      fireEvent.click(await rowButton(/VmPoweredOffEvent/))
+      vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:timeline')
+      vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+      harness.extra.set('/api/incident-timeline/export?', () => new Response('# 調査資料'))
+      fireEvent.click(mainExport().getByRole('button', markdownExport))
+      await waitFor(() => expect(download).toHaveBeenCalled())
+      await waitFor(() => expect(isDone(4)).toBe(true))
+      fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      expect(screen.getByRole('group', { name: '読み込んでいない条件の変更' })).toHaveTextContent('2・3・4 の段を「（要確認）」にします。')
+      loadDraft()
+      await answer(1)
+      expect([isStale(2), isStale(3), isStale(4)]).toEqual([true, true, true])
+      expect(statusLine()).toHaveTextContent(/^2・3・4 の段は要確認です。/)
+    })
+
+    it('もう絞っている対象で「この対象で絞る」を押しても、跡があるときに段を移らず何もしない（7）', async () => {
+      setup()
+      window.history.replaceState(null, '', `${FIXED_IMPACT_HASH}&entity=vm-a`)
+      renderTimeline()
+      await answer(0)
+      fireEvent.click(destination('出来事の一覧を見る'))
+      fireEvent.click(await rowButton(/VmPoweredOffEvent/))
+      const before = currentStepNumber()
+      const row = (await rowButton(/VmPoweredOffEvent/)).closest('li')!
+      const narrow = within(row).queryAllByRole('button', { name: /この対象で絞る/ })
+      expect(narrow.length).toBeGreaterThan(0)
+      fireEvent.click(narrow[0])
+      expect(currentStepNumber()).toBe(before)
+      expect(screen.queryByRole('group', { name: '読み込んでいない条件の変更' })).not.toBeInTheDocument()
     })
 
     it('件数の推移で拡大したことは、拡大による読み直しのあとも段 2 の「（済み）」に残す', async () => {
