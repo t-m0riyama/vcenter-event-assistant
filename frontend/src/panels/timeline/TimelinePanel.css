@@ -260,6 +260,53 @@
   font-size: var(--font-size-footnote);
 }
 
+/* ---- 条件の下書きの知らせ（G2） ---- */
+.timeline-bar__draft {
+  margin-top: var(--spacing-3);
+  padding: var(--spacing-2) var(--spacing-3);
+  background: var(--color-warning-surface);
+  border: 1px solid var(--color-warning-text);
+  border-radius: var(--radius-control);
+  color: var(--color-text-primary);
+}
+
+.timeline-bar__draft :is(p, ul) {
+  margin: 0 0 var(--spacing-1);
+}
+
+.timeline-bar__draft-changes {
+  padding-inline-start: var(--spacing-4);
+}
+
+.timeline-bar__draft-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-2);
+  margin-bottom: 0;
+}
+
+.timeline-bar__discarded,
+.timeline-bar__draft-pending {
+  margin: 0 0 var(--spacing-2);
+  color: var(--color-warning-text);
+  font-size: var(--font-size-footnote);
+}
+
+.timeline-bar__discarded {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-1) var(--spacing-2);
+}
+
+.timeline-bar__discarded p {
+  margin: 0;
+}
+
+.timeline-bar__range-note:empty {
+  display: none;
+}
+
 /* ---- 状態の表示 ---- */
 .timeline-status {
   margin: var(--spacing-2) 0;
@@ -616,6 +663,13 @@
   min-height: 32px;
 }
 
+/* 状態の行の「詳しく」は、行の高さを増やさないよう低くする（3.6 の約 190px を守る。押せる高さは 24px 以上、決定 B）。 */
+.timeline-investigation-header__status .timeline-investigation-header__notice-summary .btn {
+  min-height: 24px;
+  padding-block: 0;
+  line-height: 1.2;
+}
+
 .timeline-investigation-header__menu {
   display: none;
   position: relative;
@@ -635,13 +689,70 @@
   margin: 0;
 }
 
+/*
+ * 状態の行に知らせを畳むときは 1 行に収め、はみ出した分は省略する（全文は title と「詳しく」、利用者の決定 B）。
+ * 幅が足りないときは「読み込んだ期間」の次の行へ折り返す（基準の幅を 0 にすると、狭い幅で押しつぶされて見えなくなる）。
+ */
+/* 1 行に収めた文の幅で、状態の行（注記の組の格子の 1 項目）が広がらないようにする。 */
+.timeline-investigation-header__notices > .timeline-investigation-header__status {
+  min-width: 0;
+}
+
+.timeline-status--with-note {
+  display: flex;
+  align-items: baseline;
+  flex: 1 1 14rem;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.timeline-status--with-note > :is(.timeline-status__text, .timeline-investigation-header__change-note) {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 件数と「再集計中…」が隠れないよう、読み込みの文は頭の 9em を残す（狭い幅で先に省くのは知らせの側）。 */
+.timeline-status--with-note > .timeline-status__text {
+  min-width: min(9em, 100%);
+}
+
+.timeline-investigation-header__change-note {
+  margin-inline-start: var(--spacing-2);
+  padding: 0 var(--spacing-1);
+  border-inline-start: 3px solid var(--color-warning-text);
+  background: var(--color-warning-surface);
+  color: var(--color-text-primary);
+}
+
 .timeline-investigation-header__notice-summary {
+  flex: none;
   padding-inline: var(--spacing-2);
   background: var(--color-warning-surface);
   color: var(--color-text-primary);
 }
 
 @media (max-width: 768px) {
+  /*
+   * 狭い幅で状態の行に知らせを出しているときは、「詳しく」の前の見出しを見た目だけ隠し、「詳しく」を知らせと同じ行に収める
+   * （Issue #480 の約 405px を守る、決定 B）。見出しは読み上げには残す。
+   */
+  .timeline-investigation-header__status--with-note .timeline-investigation-header__notice-labels {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .timeline-investigation-header__status--with-note .timeline-status--with-note {
+    flex-basis: 10rem;
+  }
+
   .timeline-investigation-header .timeline-condition-summary__wide,
   .timeline-investigation-header .timeline-condition-summary__sources {
     display: none;

@@ -8,9 +8,10 @@ import {
   TIMELINE_ROLLING_PRESETS,
   TIMELINE_SOURCE_KINDS,
 } from '../../routing/timelineHash'
+import { describeConditionChanges } from './describeConditionChanges'
 import { formatTimelineRangeLabel } from './formatTimelineRangeLabel'
 import { ENTITY_TYPE_LABELS, formatPct, KIND_LABELS } from './timelineLabels'
-import { anchorWindow, type EntityCandidate } from './timelineModel'
+import type { EntityCandidate } from './timelineModel'
 
 type Controller = ReturnType<typeof useTimelineViewController>
 
@@ -162,9 +163,40 @@ function ThresholdField({
   )
 }
 
-/** 期間・起点・vCenter・対象・種別を変えると自動で読み込む。 */
+/**
+ * 条件の下書きの知らせ（6.2）。変わる内容と、「この条件で読み込む」「変更を取り消す」を出す。
+ * 確かめるダイアログにはしない（条件を少しずつ変えるたびに止まるため）。
+ */
+function DraftNotice({ c, traceNotice, onCommit }: { c: Controller; traceNotice: string | null; onCommit: () => void }) {
+  const [nowMs] = useState(() => Date.now())
+  const changes = describeConditionChanges(c.conditions, c.draft, {
+    timeZone: c.timeZone,
+    nowMs: c.draftPeriod.resolvedAtMs || nowMs,
+    vcenterName: (id) => c.vcenters.find((v) => v.id === id)?.name ?? `${id.slice(0, 8)}…`,
+    pendingRange: c.pendingRangeParts,
+  })
+  return (
+    <div className="timeline-bar__draft" role="group" aria-label="読み込んでいない条件の変更">
+      <p className="timeline-bar__draft-title"><strong>条件を変えています。まだ読み込んでいません。</strong></p>
+      {changes.length > 0 && (
+        <ul className="timeline-bar__draft-changes">
+          {changes.map((line) => <li key={line}>{line}</li>)}
+        </ul>
+      )}
+      {traceNotice && <p className="hint">{traceNotice}</p>}
+      {/* 下書きの期間で読み込むと、拡大の履歴は消える（6.4）。 */}
+      {c.draft.range && c.canUndoZoom && <p className="hint">下書きの期間で読み込むと、拡大は外れます。</p>}
+      <p className="timeline-bar__draft-actions">
+        <button type="button" className="btn btn--filled" data-draft-commit onClick={onCommit}>この条件で読み込む</button>
+        <button type="button" className="btn btn--gray" onClick={c.discardDraft}>変更を取り消す</button>
+      </p>
+    </div>
+  )
+}
+
+/** 期間・vCenter・対象・種別などの変更は下書きに書き、「この条件で読み込む」で読み込む（6.1）。 */
 export function TimelineConditionBar({
-  c, compactOpen, onCompactOpenChange, headingRef, entityChoice = null, onPickEntity, ref,
+  c, compactOpen, onCompactOpenChange, headingRef, entityChoice = null, onPickEntity, onCommitDraft, draftTraceNotice = null, ref,
 }: {
   c: Controller
   compactOpen: boolean
@@ -173,9 +205,14 @@ export function TimelineConditionBar({
   /** 対象が未確定のときの候補。表示中の結果が今の条件のものでないときは null。 */
   entityChoice?: EntityChoice | null
   onPickEntity?: (candidate: EntityCandidate) => void
+  /** 「この条件で読み込む」。要確認を付けるかを決めるため、パネルが包んで渡す。 */
+  onCommitDraft: () => void
+  /** 調査の跡があるときに下書きの知らせへ添える文（6.2）。 */
+  draftTraceNotice?: string | null
   ref?: Ref<HTMLElement>
 }) {
-  const { conditions, timeZone } = c
+  // 欄には、確定した条件に下書きを重ねた値を出す（6.1）。起点は下書きを通さないので確定した値。
+  const { draftConditions: conditions, timeZone } = c
   const { range, anchor, entityMoid } = conditions
   const visibleEntityMoid = c.entityInputEdited ? null : entityMoid
   const entityInputId = useId()
@@ -194,10 +231,11 @@ export function TimelineConditionBar({
     setMinScoreDraft(null)
   }
 
-  const { selection, endpoints, resolvedAtMs } = c.resolvedPeriod
+  const { selection, endpoints, resolvedAtMs } = c.draftPeriod
   const rangeLabel = formatTimelineRangeLabel(selection, endpoints, timeZone, resolvedAtMs)
   const rollingDuration = range.mode === 'rolling' ? range.durationMs : null
   const anchorLabel = anchor ? formatIsoInTimeZone(anchor, timeZone) : null
+  const draftAnchorWindow = c.draft.range?.kind === 'anchorWindow' ? c.draft.range.halfWidthMs : null
 
   const controls = (
     <>
@@ -221,8 +259,9 @@ export function TimelineConditionBar({
                 <button
                   key={w.label}
                   type="button"
-                  className="btn btn--gray"
-                  onClick={() => c.setFixedRange(anchorWindow(anchor, w.halfWidthMs))}
+                  className={`btn ${draftAnchorWindow === w.halfWidthMs ? 'btn--filled' : 'btn--gray'}`}
+                  aria-pressed={draftAnchorWindow === w.halfWidthMs}
+                  onClick={() => c.selectAnchorWindow(w.halfWidthMs)}
                 >
                   {w.label}
                 </button>
@@ -250,13 +289,13 @@ export function TimelineConditionBar({
         >
           <ZonedRangeDetails
             summaryLabel="期間を指定"
-            hint="開始と終了を入力して「適用」（または Enter）を押すと、その期間を固定して読み込みます。時刻は設定のタイムゾーンで入力します。"
+            hint="開始と終了を入力して「この期間にする」（または Enter）を押すと、その期間を固定して下書きに入れます。読み込むのは「この条件で読み込む」を押したときです。時刻は設定のタイムゾーンで入力します。"
             value={c.rangeParts}
             onChange={c.setRangeParts}
             footer={
               <p>
                 <button type="submit" className="btn btn--gray">
-                  適用
+                  この期間にする
                 </button>
               </p>
             }
@@ -266,6 +305,8 @@ export function TimelineConditionBar({
               {c.rangeInputError}
             </p>
           ) : null}
+          {/* 値を変えずに「この期間にする」を押したときは、黙っていないで一言出す。 */}
+          <p className="timeline-bar__range-note hint" role="status">{c.rangeNote}</p>
         </form>
       </div>
 
@@ -367,6 +408,7 @@ export function TimelineConditionBar({
           </div>
         ) : null}
       </div>
+      {c.hasDraft && <DraftNotice c={c} traceNotice={draftTraceNotice} onCommit={onCommitDraft} />}
       {entityChoice && onPickEntity ? (
         <EntityCandidates
           choice={entityChoice}
@@ -380,12 +422,20 @@ export function TimelineConditionBar({
   return (
     <section ref={ref} className="timeline-bar" aria-label="タイムラインの条件">
       <h2 ref={headingRef} tabIndex={-1} className="timeline-group-title">調査条件</h2>
+      {/* 次の読み込みが終わると消える。待たずに閉じることもできる。 */}
+      {c.draftDiscardedNotice && (
+        <div className="timeline-bar__discarded">
+          <p role="status">{c.draftDiscardedNotice}</p>
+          <button type="button" className="btn btn--gray" onClick={c.dismissDraftDiscarded}>閉じる</button>
+        </div>
+      )}
       <div className="timeline-bar__compact">
         <button type="button" className="btn btn--gray" aria-expanded={compactOpen} aria-controls={controlsId}
           onClick={() => onCompactOpenChange(!compactOpen)}>
           {compactOpen ? '条件を閉じる' : '条件を表示'}
         </button>
         {!compactOpen && <TimelineConditionSummary c={c} compact />}
+        {!compactOpen && c.hasDraft && <span className="timeline-bar__draft-pending">読み込んでいない変更があります</span>}
       </div>
       <div id={controlsId} className="timeline-bar__controls" data-expanded={compactOpen}>
         {controls}
