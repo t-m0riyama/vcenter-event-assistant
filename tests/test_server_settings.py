@@ -2,13 +2,13 @@
 
 import importlib
 from pathlib import Path
-from unittest.mock import Mock
 
 import pytest
 import uvicorn
 from pydantic import ValidationError
 
 import vcenter_event_assistant
+from vcenter_event_assistant import serve
 from vcenter_event_assistant.settings import Settings, get_settings
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -44,8 +44,12 @@ def test_main_passes_configured_port_to_uvicorn(
         monkeypatch.delenv("UVICORN_PORT", raising=False)
     else:
         monkeypatch.setenv("UVICORN_PORT", value)
-    run = Mock()
-    monkeypatch.setattr(uvicorn, "run", run)
+    configs: list[uvicorn.Config] = []
+    def run(self: serve.AppServer, sockets: object = None) -> None:
+        configs.append(self.config)
+        self.started = True
+
+    monkeypatch.setattr(serve.AppServer, "run", run)
     get_settings.cache_clear()
     entrypoint_main = importlib.reload(vcenter_event_assistant).main
 
@@ -54,8 +58,32 @@ def test_main_passes_configured_port_to_uvicorn(
     finally:
         get_settings.cache_clear()
 
-    run.assert_called_once()
-    assert run.call_args.kwargs["port"] == expected
+    assert len(configs) == 1
+    assert configs[0].port == expected
+
+
+def test_uvicorn_graceful_shutdown_seconds_defaults_to_40(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("UVICORN_GRACEFUL_SHUTDOWN_SECONDS", raising=False)
+
+    assert Settings(_env_file=None).uvicorn_graceful_shutdown_seconds == 40
+
+
+def test_uvicorn_graceful_shutdown_seconds_is_read_from_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("UVICORN_GRACEFUL_SHUTDOWN_SECONDS", "15")
+
+    assert Settings(_env_file=None).uvicorn_graceful_shutdown_seconds == 15
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "soon"])
+def test_uvicorn_graceful_shutdown_seconds_rejects_invalid_values(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("UVICORN_GRACEFUL_SHUTDOWN_SECONDS", value)
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
 
 
 @pytest.mark.parametrize(

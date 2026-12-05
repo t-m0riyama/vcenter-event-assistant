@@ -28,6 +28,7 @@ from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.plugins.installer import (
     PluginInstallError,
     install_plugin,
+    is_protected_from_shutdown,
     normalize_distribution,
     uninstall_plugin,
 )
@@ -48,6 +49,8 @@ logger = logging.getLogger(__name__)
 
 # 稼働中のインストールタスク。イベントループが破棄されるまでの弱い参照切れを防ぐ。
 _tasks: set[asyncio.Task] = set()
+# 停止のとき、置き換えと記録の途中のインストールを待つ上限。
+INSTALL_SHUTDOWN_TIMEOUT_SECONDS = 10.0
 _publication_lock = asyncio.Lock()
 _inventory_lock = asyncio.Lock()
 
@@ -342,8 +345,23 @@ async def _finish_publication(settings: Settings) -> None:
     await _retry_inventory_write(reconcile)
 
 
+async def _fail_interrupted_installs(session: AsyncSession) -> None:
+    """前のプロセスで途中のまま終わったインストールの行を、失敗に戻す。
+
+    起動するアプリは 1 プロセスなので、起動の時点で動いているインストールはない。
+    """
+    rows = await session.scalars(
+        select(InstalledPlugin).where(InstalledPlugin.status == "installing")
+    )
+    for row in rows:
+        row.status = "failed"
+        row.error_message = "installation was interrupted"
+
+
 async def recover_plugin_publication(settings: Settings) -> None:
     if not settings.plugin_service_socket_dir:
+        async with session_scope(settings=settings) as session:
+            await _fail_interrupted_installs(session)
         return
     root = Path(settings.plugin_dir).resolve()
     versions = installed_paths(root)
@@ -352,11 +370,9 @@ async def recover_plugin_publication(settings: Settings) -> None:
         raise RuntimeError("published plugin directories are missing; verify the plugin volume")
     await _reconcile_publication(settings)
     async with session_scope(settings=settings) as session:
+        await _fail_interrupted_installs(session)
         rows = await session.scalars(select(InstalledPlugin))
         for row in rows:
-            if row.status == "installing":
-                row.status = "failed"
-                row.error_message = "installation was interrupted"
             if migrated := versions.get((row.distribution, row.version)):
                 row.install_path = migrated
     await asyncio.to_thread(remove_retired_generations, root, keep)
@@ -380,6 +396,26 @@ async def prune_retired_plugin_generations(
             await asyncio.to_thread(remove_retired_generations, root, keep)
         except OSError:
             logger.warning("could not remove retired plugin versions", exc_info=True)
+
+
+async def cancel_installs(settings: Settings) -> None:
+    """アプリの停止で、ローカルの形のインストールを止める。
+
+    uv とビルドの子は別のセッションにいるので、親が先に終わると残る。取り消すと
+    ``_run_install`` がグループごと止める。ディレクトリの置き換えに入ったタスクは取り消さず、
+    記録を終えるまで待つ。分離の形では uv はインストーラのサービスで動くので、何もしない。
+    """
+    if settings.plugin_service_socket_dir or not _tasks:
+        return
+    tasks = tuple(_tasks)
+    for task in tasks:
+        if not is_protected_from_shutdown(task):
+            task.cancel()
+    _, pending = await asyncio.wait(tasks, timeout=INSTALL_SHUTDOWN_TIMEOUT_SECONDS)
+    if pending:
+        logger.warning(
+            "plugin installation did not finish during shutdown count=%s", len(pending)
+        )
 
 
 async def wait_for_installs() -> None:

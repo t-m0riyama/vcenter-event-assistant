@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 from collections.abc import Iterator
@@ -106,10 +107,19 @@ async def start_collector_registry(registry: CollectorRegistry) -> CollectorRegi
     from vcenter_event_assistant.plugins.remote import CollectorWorkerServiceError
 
     registrations = dict(registry.registrations)
+    started: list[CollectorPlugin] = []
     for registration in registry.enabled():
         assert registration.plugin is not None
         try:
             await registration.plugin.start()
+            started.append(registration.plugin)
+        except asyncio.CancelledError:
+            # 再読み込みの要求が停止で打ち切られた。この世代はどこにも登録されないので、
+            # 起動済みと起動中のワーカーをここで止める（止めないと lifespan の停止の対象にならない）。
+            for plugin in (*started, registration.plugin):
+                with contextlib.suppress(Exception):
+                    await asyncio.shield(plugin.stop())
+            raise
         except Exception as exc:
             logger.exception(
                 "collector plugin start failed plugin_id=%s", registration.plugin_id
@@ -128,23 +138,36 @@ async def shutdown_collector_registry(registry: CollectorRegistry) -> None:
     from vcenter_event_assistant.plugins.remote import RemoteCollectorPlugin
     from vcenter_event_assistant.plugins.runtime import drain_collector_runs
 
+    # どちらの待ちにも上限はない。アプリの停止では、この前に定期ジョブを取り消し、処理中の
+    # HTTP の要求も uvicorn の上限で打ち切っているので、ロックを持つ実行は残っていない。
     await registry.wait_until_idle()
     await drain_collector_runs(
         {registration.plugin_id for registration in registry.enabled()}
     )
-    for registration in registry.registrations.values():
-        plugin = registration.plugin
-        if plugin is None or (
-            registration.status != "enabled"
-            and not (isinstance(plugin, RemoteCollectorPlugin) and plugin.is_running)
-        ):
-            continue
+    targets = [
+        registration
+        for registration in registry.registrations.values()
+        if registration.plugin is not None
+        and (
+            registration.status == "enabled"
+            or (
+                isinstance(registration.plugin, RemoteCollectorPlugin)
+                and registration.plugin.is_running
+            )
+        )
+    ]
+
+    async def stop(registration: CollectorRegistration) -> None:
         try:
-            await plugin.stop()
+            await registration.plugin.stop()
         except Exception:
             logger.exception(
                 "collector plugin stop failed plugin_id=%s", registration.plugin_id
             )
+
+    # 1 つの停止に最大 15 秒かかりうる（停止の要求・stdin の EOF・kill の待ちが各 5 秒）。
+    # 並べて、プラグインの数にかかわらず停止の時間を抑える（Compose の停止猶予の内訳）。
+    await asyncio.gather(*(stop(registration) for registration in targets))
 
 
 def get_collector_registry() -> CollectorRegistry:
@@ -180,6 +203,7 @@ def _discover_external_collectors(settings: Settings):
     """
     from vcenter_event_assistant.plugins.remote import (
         build_remote_plugins,
+        discoveries_aborted,
         plugin_search_paths,
     )
 
@@ -198,7 +222,11 @@ def _discover_external_collectors(settings: Settings):
         plugins, failures = build_remote_plugins(settings.plugin_dir)
         return plugins, failures, None
     except Exception as exc:
-        logger.exception("collector plugin discovery failed")
+        if discoveries_aborted():
+            # 停止の合図で打ち切った。失敗ではないので、トレースバックは出さない。
+            logger.info("collector plugin discovery aborted by shutdown")
+        else:
+            logger.exception("collector plugin discovery failed")
         return [], {}, f"plugin discovery failed: {type(exc).__name__}"
 
 

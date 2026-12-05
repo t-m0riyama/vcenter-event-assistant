@@ -15,6 +15,7 @@ import os
 import signal
 import socket
 import sys
+import threading
 import time
 from collections import Counter
 from collections.abc import Iterator
@@ -51,6 +52,34 @@ logger = logging.getLogger(__name__)
 _WORKER_MODULE = "vcenter_event_assistant.plugins.worker"
 _DISCOVER_TIMEOUT_SECONDS = 60.0
 _SHUTDOWN_GRACE_SECONDS = 5.0
+# 検出のワーカーを待つ間に、停止の合図を見る間隔。
+_DISCOVER_POLL_SECONDS = 0.2
+
+# 停止の合図。立てると、ローカルの形の検出はワーカーを止めてすぐ失敗する。起動中は
+# シグナルのハンドラ（``serve.AppServer``）が、起動を終えた後は lifespan の停止の始めが立てる。
+# 起動中の検出はイベントループのスレッドで同期に待つので、asyncio の取り消しでは抜けられない。
+_discoveries_aborted = threading.Event()
+# 動いているローカルの検出のワーカーの pid（グループの長）。合図と同時に止める。SIGTERM・SIGHUP では
+# 後始末の直後にプロセスが終わるので、検出のスレッドが合図を見るまで待っていると、ワーカーが残りうる。
+# シグナルのハンドラからも呼ぶので、ロックは使わない（集合の写しを回す）。
+_running_discoveries: set[int] = set()
+
+
+def abort_discoveries() -> None:
+    """実行中と以後の検出を打ち切る（プロセスの停止の合図）。"""
+    _discoveries_aborted.set()
+    for pid in tuple(_running_discoveries):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(pid, signal.SIGKILL)
+
+
+def discoveries_aborted() -> bool:
+    return _discoveries_aborted.is_set()
+
+
+def reset_discoveries_aborted() -> None:
+    """テスト用。停止の合図を戻す。"""
+    _discoveries_aborted.clear()
 
 
 class CollectorWorkerError(RuntimeError):
@@ -469,6 +498,36 @@ def _log_discovery_output(stderr: str, level: int) -> None:
     logger.log(level, "collector plugin discovery worker output:\n%s", text)
 
 
+def _communicate_unless_aborted(process: Any, request: str) -> tuple[str, str]:
+    """検出のワーカーの出力を待つ。停止の合図が立てば、その時点で打ち切る。
+
+    ワーカーは別のセッションにいるので、端末の Ctrl+C は届かない。プラグインの import で固まって
+    いても止まるよう、短い間隔で合図を見る。``communicate`` は時間切れの後にもう一度呼べるが、
+    入力を渡せるのは最初の 1 回だけ。
+    """
+    import subprocess
+
+    deadline = time.monotonic() + _DISCOVER_TIMEOUT_SECONDS
+    pending_input: str | None = request
+    while True:
+        if _discoveries_aborted.is_set():
+            raise CollectorWorkerError("plugin discovery aborted by shutdown")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(process.args, _DISCOVER_TIMEOUT_SECONDS)
+        try:
+            output = process.communicate(
+                pending_input, timeout=min(_DISCOVER_POLL_SECONDS, remaining)
+            )
+        except subprocess.TimeoutExpired:
+            pending_input = None
+            continue
+        # 合図と同時にワーカーを止めたときは、出力が途切れて戻る。
+        if _discoveries_aborted.is_set():
+            raise CollectorWorkerError("plugin discovery aborted by shutdown")
+        return output
+
+
 def discover_collectors_at(
     paths: list[str], *, include_environment: bool = False
 ) -> list[dict[str, Any]]:
@@ -510,8 +569,9 @@ def discover_collectors_at(
             env=worker_env(settings),
             start_new_session=True,
         ) as process:
+            _running_discoveries.add(process.pid)
             try:
-                stdout, stderr = process.communicate(request, timeout=_DISCOVER_TIMEOUT_SECONDS)
+                stdout, stderr = _communicate_unless_aborted(process, request)
             except BaseException as exc:
                 with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.killpg(process.pid, signal.SIGKILL)
@@ -522,6 +582,8 @@ def discover_collectors_at(
                     logger.error("collector plugin discovery timed out")
                     raise CollectorWorkerError("plugin discovery timed out") from None
                 raise
+            finally:
+                _running_discoveries.discard(process.pid)
             returncode = process.returncode
 
     for line in stdout.splitlines():

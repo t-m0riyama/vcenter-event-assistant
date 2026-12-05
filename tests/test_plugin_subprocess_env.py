@@ -597,3 +597,118 @@ def test_discovery_timeout_does_not_wait_for_detached_children(
     with pytest.raises(remote.CollectorWorkerError, match="timed out"):
         remote.discover_collectors_at([])
     assert time.monotonic() - begin < 2.5
+
+
+def test_discovery_stops_when_aborted_by_shutdown(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """停止の合図が立つと、import で固まったワーカーを時間切れまで待たずに止める（Issue #484）。"""
+    import threading
+    import time
+
+    from vcenter_event_assistant.plugins import remote
+
+    pids_file = tmp_path / "pids"
+    monkeypatch.setattr(
+        remote, "_worker_command", lambda _paths: [sys.executable, "-c", _HANGING_DISCOVERY, str(pids_file)]
+    )
+
+    def abort_when_started() -> None:
+        for _ in range(200):
+            if pids_file.exists() and pids_file.read_text():
+                break
+            time.sleep(0.05)
+        remote.abort_discoveries()
+
+    aborter = threading.Thread(target=abort_when_started)
+    aborter.start()
+    pids: list[int] = []
+    try:
+        with pytest.raises(remote.CollectorWorkerError, match="aborted by shutdown"):
+            remote.discover_collectors_at([])
+        aborted_at = time.monotonic()
+        aborter.join()
+        pids = [int(pid) for pid in pids_file.read_text().split()]
+        pid, child_pid, _ = pids
+        for _ in range(100):
+            if not _alive(pid) and not _alive(child_pid):
+                break
+            time.sleep(0.05)
+        assert not _alive(pid)
+        assert not _alive(child_pid)
+        assert time.monotonic() - aborted_at < 5
+    finally:
+        aborter.join()
+        _kill_leftovers(pids)
+
+
+_SLOW_DISCOVERY = """
+import json, sys, time
+sys.stdin.readline()
+time.sleep(0.5)
+print(json.dumps({"id": 1, "ok": True, "result": {"plugins": [{"name": "late", "manifest": {"id": "late"}}]}}))
+"""
+
+
+def test_discovery_still_reads_responses_slower_than_the_poll_interval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """合図を見る間隔より遅い応答も、今までどおり受け取る。"""
+    from vcenter_event_assistant.plugins import remote
+
+    monkeypatch.setattr(remote, "_worker_command", lambda _paths: [sys.executable, "-c", _SLOW_DISCOVERY])
+
+    assert remote.discover_collectors_at([]) == [{"name": "late", "manifest": {"id": "late"}}]
+
+
+def test_abort_discoveries_kills_running_workers_at_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """合図を立てた時点で、動いている検出のワーカーをグループごと止める。
+
+    SIGTERM・SIGHUP では後始末の直後にプロセスが終わるので、検出のスレッドが合図を見るのを待たない。
+    """
+    import threading
+    import time
+
+    from vcenter_event_assistant.plugins import remote
+
+    pids_file = tmp_path / "pids"
+    # 合図を見る間隔を長くし、ワーカーが止まるのは abort_discoveries の kill によることを確かめる。
+    monkeypatch.setattr(remote, "_DISCOVER_POLL_SECONDS", 30)
+    monkeypatch.setattr(
+        remote, "_worker_command", lambda _paths: [sys.executable, "-c", _HANGING_DISCOVERY, str(pids_file)]
+    )
+    errors: list[BaseException] = []
+
+    def discover() -> None:
+        try:
+            remote.discover_collectors_at([])
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=discover)
+    worker.start()
+    pids: list[int] = []
+    try:
+        for _ in range(200):
+            if pids_file.exists() and pids_file.read_text():
+                break
+            time.sleep(0.05)
+        pids = [int(pid) for pid in pids_file.read_text().split()]
+
+        remote.abort_discoveries()
+
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+        assert len(errors) == 1 and "aborted by shutdown" in str(errors[0])
+        for _ in range(100):
+            if not _alive(pids[0]) and not _alive(pids[1]):
+                break
+            time.sleep(0.05)
+        assert not _alive(pids[0])
+        assert not _alive(pids[1])
+    finally:
+        remote.abort_discoveries()
+        worker.join(timeout=5)
+        _kill_leftovers(pids)

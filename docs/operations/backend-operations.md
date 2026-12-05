@@ -519,6 +519,7 @@ uv run --project <worktree> python <worktree>/scripts/probe_event_types.py '<vCe
 
 - DB: `DATABASE_URL`
 - API 待受: `UVICORN_HOST`, `UVICORN_PORT`（ポート未設定時は `8000`）
+- 停止のとき、処理中の要求を待つ上限: `UVICORN_GRACEFUL_SHUTDOWN_SECONDS`（既定 40 秒）。詳細は「アプリの停止」を参照する
 - スケジューラ有効化: `SCHEDULER_ENABLED`
 - インベントリ収集は `INVENTORY_SYNC_ENABLED`（既定 `true`）で切り替える。`INVENTORY_SYNC_INTERVAL_SECONDS`（既定 600 秒、下限 60 秒）で収集間隔を、`INVENTORY_SYNC_TIMEOUT_SECONDS`（既定 300 秒）で vCenter ごとの読み取りを待つ上限を設定する。
 - APScheduler の `misfire_grace_time`: interval ジョブは各間隔の半分、cron ダイジェストは 3600 秒（`jobs/scheduler.py`）。イベントループ停止後の取りこぼし軽減用
@@ -558,6 +559,23 @@ uv run --project <worktree> python <worktree>/scripts/probe_event_types.py '<vCe
   - 調査資料の生成も集計と同じ同時実行の枠を使う。生成の途中で要求を取り消しても、スレッドでの生成が終わってから枠を返す。出力に成功すると、出典・形式・バイト数をアプリの info ログに残す
   - 上限はどれもプロセスごとに数える。複数のワーカーで動かすと、全体の上限は「上限 × ワーカー数」になる。リバースプロキシの後ろでは rate limit のキー（クライアントの IP）が全員同じになり、1 つの枠を共有する。認証を無効にしている場合、同時実行数は全員が 1 人の利用者として数えられる
 - コレクタワーカーの環境変数: `VEA_PLUGIN_WORKER_ENV_PASSTHROUGH`（プラグインが独自の環境変数を読むときだけ）、`VEA_PROCESS_NON_DUMPABLE`（既定 `true`、Linux のみ）。詳細は `docs/operations/collector-plugins.md` の「脅威モデル」
+
+### アプリの停止
+
+SIGTERM・SIGINT（Ctrl+C）・SIGHUP（端末を閉じたとき）のどれでも、次の順で止まる。
+
+1. 新しい接続の受け付けをやめ、処理中の HTTP の要求を最大 `UVICORN_GRACEFUL_SHUTDOWN_SECONDS`（既定 40 秒）待つ。過ぎた要求は取り消し、`uvicorn.error` に `timeout graceful shutdown exceeded` を記録する。
+2. 診断と定期ジョブの終わりを待ち（どちらも 10 秒待ち、終わらなければ取り消す）、あわせて実行中のプラグインのインストールを止める（ローカルの形、つまり `VEA_PLUGIN_SERVICE_SOCKET_DIR` を設定していないときだけ。分離の形では uv はインストーラのサービスで動く）。インストールは、ディレクトリの置き換えに入っていれば記録まで待つ（最大 10 秒）。
+3. プラグインのワーカーを止める（並べて止め、最大約 15 秒）。
+
+注意:
+
+- 既定の 40 秒は、同梱 Compose の停止猶予（`stop_grace_period: 75s`）から 2 と 3 の最悪（約 30 秒）と余裕を引いた値。値を上げるときは停止猶予も合わせて延ばす。猶予を過ぎると SIGKILL され、2 と 3 は実行されない。
+- 診断の実行は要求とは別のタスクで動くので、1 で要求を取り消しても続き、2 の待ちの間に終わる。実行は最大約 55 秒かかるので、停止の合図から 50 秒以内に終わらない実行（合図の約 5 秒前より後に始まったもの）だけが取り消され、`aborted` と記録される。
+- 端末で起動したアプリは、端末を閉じると後始末をしてから止まる。止めたくないときは `nohup` で起動する（SIGHUP を無視して起動したアプリは、無視のまま動く）。systemd の `ExecReload=kill -HUP $MAINPID` のように SIGHUP を再読み込みに使う設定とは合わない。
+- 1 で処理中の要求を待つ間に 2 回目の Ctrl+C を押すと、2 と 3 を飛ばして強制終了する。このときインストール中の uv などの子プロセスが残ることがある。2 が始まった後の Ctrl+C は効かない。
+- スレッドで動く処理（vCenter の接続の試験など）は、要求を取り消しても止まらない（Issue #366）。Ctrl+C で止めたときは、プロセスの終わりにこのスレッドを最大 300 秒待つことがある。
+- 途中で止まったインストールは、次の起動で `failed`（`installation was interrupted`）になる。同じ版や新しい版の入れ直しが止まった場合、前の版のディレクトリが残って動いていても、行は `failed` になる。入れ直すか、アンインストールして整える。同じ DB を 2 つのアプリで共有すると、もう一方で動いているインストールも失敗に戻すので、共有しない。
 
 ## 4.1 プラグイン管理を有効化する場合
 
@@ -691,7 +709,7 @@ ESXi では診断用アカウントに Administrator ロールと Shell Access �
 
 - 実行枠は接続先ごとに 1 件、アプリ全体で 2 件です。実行 API は IP ごとに `RATE_LIMIT_DIAGNOSTICS_PER_MINUTE`（既定 10 回/分）で制限します。プレビューはこの枠を使いません。
 - ワーカーの起動と停止を含む実行に 45 秒、保存にさらに 10 秒の上限があります。プロキシには約 55 秒の応答を待てるよう余裕を持たせてください。要求が切断されてもタスクは実行と保存を続けます。
-- app サービスの停止猶予は Compose で 75 秒です。実行中の要求の完了を待つ時間に加え、lifespan 終了時に残るタスクを 10 秒待ってから取り消し、ワーカーを止めます。
+- app サービスの停止猶予は Compose で 75 秒です。処理中の要求を最大 `UVICORN_GRACEFUL_SHUTDOWN_SECONDS`（既定 40 秒）待ち、そのあと lifespan 終了時に残るタスクを 10 秒待ってから取り消し、ワーカーを止めます（「アプリの停止」を参照）。
 - 保存はインシデントごとに 100 件で、1 件あたり標準出力は 64 KiB、標準エラーは 16 KiB まで保存します。どちらも UTF-8 に変換する前のバイト数です。出力中の NUL は、PostgreSQL でも保存できるよう置換文字（U+FFFD）に変換します。出力には IP アドレスなどが含まれることがあり、viewer も閲覧できます。結果はインシデントとともに削除されます。解決後の診断で保持期間は延びません。
 
 ### 実行の監査

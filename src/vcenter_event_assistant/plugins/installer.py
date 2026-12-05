@@ -50,6 +50,24 @@ _REQUIREMENT_RE = re.compile(
 )
 _STAGING_DIR = ".staging"
 
+# アプリの停止で取り消さないインストールのタスク。ローカルの形では、ディレクトリの置き換えに
+# 入ったら、置き換えと DB への記録を終えるまで止めない（途中で止めると、古い版が消えて新しい版も
+# 入らない状態や、動いているのに行は失敗のままの状態が残る）。タスクが終われば外れる。
+_shutdown_protected: set[asyncio.Task] = set()
+
+
+def protect_current_task_from_shutdown() -> None:
+    """今のタスクを、アプリの停止の取り消し（``cancel_installs``）から外す。"""
+    task = asyncio.current_task()
+    if task is None or task in _shutdown_protected:
+        return
+    _shutdown_protected.add(task)
+    task.add_done_callback(_shutdown_protected.discard)
+
+
+def is_protected_from_shutdown(task: asyncio.Task) -> bool:
+    return task in _shutdown_protected
+
 
 class PluginInstallError(RuntimeError):
     """インストールを中止した（利用者に提示してよいメッセージを持つ）。"""
@@ -350,7 +368,10 @@ async def install_plugin(
                 raise
         else:
             final = root / distribution / version
-            await asyncio.to_thread(_replace_directory, staging, final)
+            protect_current_task_from_shutdown()
+            # スレッドの置き換えと、下の rmtree(staging) を競合させない。取り消されても
+            # 置き換えを終え、記録まで進む。
+            await _finish_in_thread(partial(_replace_directory, staging, final))
     except BaseException:
         await asyncio.to_thread(shutil.rmtree, staging, True)
         raise
@@ -380,6 +401,26 @@ def _requested_distribution_version(target: Path, requested: str) -> str:
     if len(matches) != 1 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+!-]{0,63}", matches[0]):
         raise PluginInstallError("could not determine the requested distribution version")
     return matches[0]
+
+
+async def _finish_in_thread(fn: partial) -> None:
+    """``fn`` をスレッドで動かし、取り消されても終わるまで待つ。
+
+    取り消しは伝えない。置き換えを終えたら、呼び出し元の DB への記録まで進ませる（置き換えだけ
+    終えて記録しないと、新しい版が入っているのに、次の起動で行が失敗になる）。
+    """
+    job = asyncio.get_running_loop().run_in_executor(None, fn)
+    while True:
+        try:
+            await asyncio.shield(job)
+        except asyncio.CancelledError:
+            if not job.done():
+                continue
+            task = asyncio.current_task()
+            if task is not None:
+                task.uncancel()
+            job.result()
+        return
 
 
 def _replace_directory(staging: Path, final: Path) -> None:
