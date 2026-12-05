@@ -3593,17 +3593,30 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     }
   })
 
-  it('見出しにフォーカスがあるまま 768px をまたいだら、現在の段の操作へフォーカスを移す', async () => {
+  it.each([[769, 768], [1280, 390]])('%spx から %spx へ狭めて段のボタンが外れたら、段のメニューへフォーカスを移す', async (from, to) => {
     const originalWidth = window.innerWidth
     try {
-      setViewportWidth(769)
+      setViewportWidth(from)
       setup()
       renderTimeline()
       await answer(0)
       investigationSteps().querySelector<HTMLElement>('[aria-current="step"]')!.focus()
-      setViewportWidth(768)
+      setViewportWidth(to)
       const summary = within(investigationHeader()).getByLabelText(/^調査の手順 2 手掛かりを見つける/, { selector: 'summary' })
       expect(summary).toHaveFocus()
+    } finally {
+      setViewportWidth(originalWidth)
+    }
+  })
+
+  it('768px から 769px へ広げて開いたメニューの項目が外れたら、現在の段へフォーカスを移す', async () => {
+    const originalWidth = window.innerWidth
+    try {
+      setViewportWidth(768)
+      setup()
+      renderTimeline()
+      await answer(0)
+      const summary = within(investigationHeader()).getByLabelText(/^調査の手順 2 手掛かりを見つける/, { selector: 'summary' })
       const menu = summary.closest('details')!
       menu.open = true
       fireEvent(menu, new Event('toggle'))
@@ -3611,6 +3624,90 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       setViewportWidth(769)
       expect(investigationSteps().querySelector('[aria-current="step"]')).toHaveFocus()
       expect(menu.open).toBe(false)
+    } finally {
+      setViewportWidth(originalWidth)
+    }
+  })
+
+  it.each([[390, 'summary'], [390, 'blurred summary'], [769, 'summary'], [1280, 'destination']] as const)(
+    '幅 %spx の %s が幅変更で隠れてもフォーカスが残るときは、現在の段へ移す',
+    async (from, control) => {
+      const originalWidth = window.innerWidth
+      try {
+        setViewportWidth(from)
+        setup()
+        renderTimeline()
+        await answer(0)
+        const header = investigationHeader()
+        const focused = control === 'destination'
+          ? within(investigationSteps()).getByRole('button', { name: '手掛かりを見る' })
+          : header.querySelector<HTMLElement>('.timeline-investigation-header__menu > summary')!
+        const to = from === 1280 ? 1023 : 1280
+        // happy-dom はメディアクエリでフォーカスが残った状態の寸法を計算しない。
+        if (from === 769) {
+          vi.spyOn(focused, 'getClientRects').mockReturnValue({ length: 0 } as DOMRectList)
+        } else {
+          Object.defineProperty(focused, 'checkVisibility', { value: () => window.innerWidth !== to })
+        }
+        focused.focus()
+        expect(focused).toHaveFocus()
+        if (control === 'blurred summary') {
+          focused.blur()
+          expect(document.body).toHaveFocus()
+        }
+        setViewportWidth(to)
+        expect(focused.isConnected).toBe(true)
+        expect(investigationSteps().querySelector('[aria-current="step"]')).toHaveFocus()
+      } finally {
+        setViewportWidth(originalWidth)
+      }
+    },
+  )
+
+  it.each(['次にすること', '件数の推移を見る', '詳しく'])(
+    '狭い見出しの「%s」にフォーカスがあるまま読み込みが失敗したら状態へ移す',
+    async (name) => {
+      const originalWidth = window.innerWidth
+      try {
+        setViewportWidth(390)
+        setup()
+        renderTimeline()
+        await answer(0, populated({ truncated: true, total_items: 500, omitted_sources: [{ source: 'log', reason: 'limit' }] }))
+        const header = within(investigationHeader())
+        const control = header.getByRole('button', { name, exact: true })
+        fireEvent.click(header.getByRole('button', { name: '更新' }))
+        control.focus()
+        expect(control).toHaveFocus()
+        await act(async () => { harness.calls[1].resolve(jsonResponse({ detail: '読み込み失敗' }, 500)) })
+        await header.findByRole('alert')
+        expect(control).not.toBeInTheDocument()
+        expect(header.getByRole('status', { name: 'タイムラインの読み込み' })).toHaveFocus()
+      } finally {
+        setViewportWidth(originalWidth)
+      }
+    },
+  )
+
+  it('狭い画面で開いた案内はトグルが消え、同じ文のトグルが戻っても閉じている', async () => {
+    const originalWidth = window.innerWidth
+    try {
+      setViewportWidth(390)
+      setup()
+      renderTimeline()
+      await answer(0)
+      const header = within(investigationHeader())
+      const toggle = () => header.getByRole('button', { name: '次にすること', exact: true })
+      const text = toggle().getAttribute('title')
+      fireEvent.click(toggle())
+      expect(toggle()).toHaveAttribute('aria-expanded', 'true')
+      fireEvent.click(header.getByRole('button', { name: '更新' }))
+      await act(async () => { harness.calls[1].resolve(jsonResponse({ detail: '読み込み失敗' }, 500)) })
+      await header.findByRole('alert')
+      expect(header.queryByRole('button', { name: '次にすること', exact: true })).not.toBeInTheDocument()
+      fireEvent.click(header.getByRole('button', { name: '再読み込み', exact: true }))
+      await answer(2)
+      expect(toggle()).toHaveAttribute('title', text)
+      expect(toggle()).toHaveAttribute('aria-expanded', 'false')
     } finally {
       setViewportWidth(originalWidth)
     }
@@ -4185,7 +4282,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(nearestOutline?.style.boxShadow).toBe('0 0 0 2px var(--color-primary)')
     const entryOutline = timelineStyles().find((rule): rule is CSSStyleRule => rule instanceof CSSStyleRule &&
       rule.selectorText.includes('.timeline-row--nearest[data-entry-emphasis') && row.matches(rule.selectorText))
-    expect(entryOutline?.style.outlineOffset).toBe('-5px')
+    expect(entryOutline?.style.outlineOffset).toBe('-9px')
     fireEvent.change(screen.getByLabelText('並び順'), { target: { value: 'asc' } })
     expect(row).not.toHaveAttribute('data-entry-emphasis')
     expect(row).toHaveClass('timeline-row--nearest')
@@ -5827,7 +5924,13 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(document.querySelectorAll('[data-entry-emphasis]')).toHaveLength(1)
       await waitFor(() => expect(note).toHaveFocus())
       expect(frame).toHaveAttribute('data-entry-emphasis', 'true')
-      fireEvent.click(screen.getByRole('button', { name: '保存結果の詳細' }))
+      const details = screen.getByRole('button', { name: '保存結果の詳細' })
+      for (const expanded of ['true', 'false']) {
+        fireEvent.click(details)
+        expect(details).toHaveAttribute('aria-expanded', expanded)
+        expect(frame).toHaveAttribute('data-entry-emphasis', 'true')
+      }
+      fireEvent.click(within(investigationSteps()).getByRole('button', { name: /^2 手掛かりを見つける/ }))
       expect(frame).not.toHaveAttribute('data-entry-emphasis')
       fireEvent.click(screen.getByRole('button', { name: '結果つきメモ' }))
       await waitFor(() => expect(frame).toHaveAttribute('data-entry-emphasis', 'true'))

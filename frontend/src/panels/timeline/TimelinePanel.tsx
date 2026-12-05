@@ -107,6 +107,10 @@ function timelineViewport() {
   return window.innerWidth <= 1023 ? 'narrow' : 'wide'
 }
 
+function isHiddenFocusTarget(element: HTMLElement) {
+  return element.checkVisibility?.({ visibilityProperty: true }) === false || element.getClientRects().length === 0
+}
+
 /**
  * タイムライン: 開くと自動で読み込み、期間・対象・種別の条件を URL に持つ。
  */
@@ -137,6 +141,7 @@ export function TimelinePanel({
   const c = useTimelineViewController(onError, { active, onLeaveSaved })
   const resultsRef = useRef<HTMLDivElement>(null)
   const headerRef = useRef<HTMLElement>(null)
+  const focusedControl = useRef<{ target: Element; inResults: boolean } | null>(null)
   const focusBeforeResize = useRef<HTMLElement | null>(null)
   const headerFocusBeforeResize = useRef<HTMLElement | null>(null)
   const subscribeToWorkbenchWidth = useCallback((onChange: () => void) => {
@@ -145,8 +150,12 @@ export function TimelinePanel({
       const viewport = timelineViewport()
       if (viewport === previous) return
       const focused = document.activeElement
-      headerFocusBeforeResize.current = (viewport === 'compact' || previous === 'compact') &&
-        focused instanceof HTMLElement && headerRef.current?.contains(focused) ? focused : null
+      const lastFocus = focusedControl.current?.target
+      // メディアクエリで隠れた時点ですでにフォーカスが外れた場合も、元の操作を拾う。
+      const headerFocus = focused === document.body && lastFocus instanceof HTMLElement && isHiddenFocusTarget(lastFocus)
+        ? lastFocus : focused
+      headerFocusBeforeResize.current = headerFocus instanceof HTMLElement && headerRef.current?.contains(headerFocus)
+        ? headerFocus : null
       if (viewport === 'wide' || previous === 'wide') {
         focusBeforeResize.current = focused instanceof HTMLElement && resultsRef.current?.contains(focused) ? focused : null
       }
@@ -167,10 +176,9 @@ export function TimelinePanel({
     headerFocusBeforeResize.current = null
     const header = headerRef.current
     const currentFocus = document.activeElement
-    // 主操作は狭い画面で別の行に作り直すため、元のボタンが外れてフォーカスを失う。
-    // その場合は、現在の段の操作からキーボードで調査を続けられるようにする。
+    // 主操作を別の行に作り直したり、メニューを CSS で隠したりしたら、現在の段から操作を続ける。
     if (active && headerFocus && header &&
-      (currentFocus === document.body || (currentFocus === headerFocus && !headerFocus.isConnected))) {
+      (currentFocus === document.body || (currentFocus === headerFocus && isHiddenFocusTarget(headerFocus)))) {
       const menu = header.querySelector<HTMLDetailsElement>('.timeline-investigation-header__menu')
       if (menu) menu.open = false
       const target = viewport === 'compact'
@@ -293,7 +301,6 @@ export function TimelinePanel({
   const clearClueEmphasis = useRef<(() => void) | undefined>(undefined)
   useEffect(() => () => clearClueEmphasis.current?.(), [])
   const [alarmSelection, setAlarmSelection] = useState<{ id: string; requestKey: string } | null>(null)
-  const focusedControl = useRef<{ target: Element; inResults: boolean } | null>(null)
   const [dismissedEntry, setDismissedEntry] = useState<number | null>(null)
   const dismissEntryEmphasis = useCallback(() => setDismissedEntry(c.entryNonce), [c.entryNonce])
   const showEntryEmphasis = dismissedEntry !== c.entryNonce
@@ -385,6 +392,7 @@ export function TimelinePanel({
   useLayoutEffect(() => {
     const control = focusedControl.current
     if (!active || !control || control.target.isConnected || document.activeElement !== document.body) return
+    // 読み込み後に案内の開閉ボタンや「詳しく」が消えた場合も、見出しの状態の行に移す。
     focusedControl.current = null
     const fallback = control.inResults && c.data
       ? itemsHeading.current ?? statusRef.current

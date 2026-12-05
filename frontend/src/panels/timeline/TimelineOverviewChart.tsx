@@ -218,8 +218,10 @@ export function TimelineOverviewChart({
       const plotWidth = chartWidth - LEFT_AXIS_WIDTH - rightInset
       const start = LEFT_AXIS_WIDTH + plotWidth * next / rows.length
       const end = start + plotWidth / rows.length
-      if (next === 0 && e.key !== 'End') scroll.scrollLeft = 0
-      else if (next === last) scroll.scrollLeft = scroll.scrollWidth - scroll.clientWidth
+      // 時間帯が一つなら左右両端に当たるので、キーの方向に応じて軸を見せる。
+      const towardRight = e.key === 'End' || e.key === 'ArrowRight'
+      if (next === last && (next !== 0 || towardRight)) scroll.scrollLeft = scroll.scrollWidth - scroll.clientWidth
+      else if (next === 0) scroll.scrollLeft = 0
       else if (start < left) scroll.scrollLeft = start
       else if (end > left + scroll.clientWidth) scroll.scrollLeft = end - scroll.clientWidth
     }

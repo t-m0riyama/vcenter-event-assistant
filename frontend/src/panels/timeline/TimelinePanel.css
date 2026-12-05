@@ -1687,8 +1687,8 @@
 }
 
 .timeline-row--nearest[data-entry-emphasis="true"] {
-  /* 外側の起点の枠と、内側の入口の枠のあいだを空ける。 */
-  outline-offset: -5px;
+  /* 6px の重大度の線と 2px の入口枠のあいだに 1px 空ける。 */
+  outline-offset: -9px;
 }
 
 .timeline-items__highlight[data-active] {

@@ -109,7 +109,7 @@ function TimelineSavedNotice({
         <strong>保存結果を表示中</strong>（保存 {formatIsoInTimeZone(savedView.savedAt, timeZone, { omitSeconds: true })}）
       </p>
       <button type="button" className="btn btn--gray" onClick={onReaggregate}>現在のデータで再集計</button>
-      <button type="button" className="btn btn--gray" aria-expanded={open} aria-controls={detailsId}
+      <button type="button" className="btn btn--gray" data-preserve-entry-emphasis aria-expanded={open} aria-controls={detailsId}
         onClick={() => setOpen(!open)}
       >
         保存結果の詳細
@@ -174,6 +174,7 @@ export function TimelineInvestigationHeader({
   const nextRef = useRef<HTMLDivElement>(null)
   const [expandedNextText, setExpandedNextText] = useState<string | null>(null)
   const hasCompactNextToggle = compact && next.action !== null
+  if (!hasCompactNextToggle && expandedNextText !== null) setExpandedNextText(null)
   const nextTextOpen = hasCompactNextToggle && expandedNextText === next.text
   // 注記の「詳しく」の開閉は、読み込んだ条件か注記が替わったら閉じ直す。
   const noticesKey = JSON.stringify([c.loadedConditionsKey, resultNotices.map(({ label, message }) => [label, message])])

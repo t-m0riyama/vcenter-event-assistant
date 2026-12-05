@@ -110,7 +110,7 @@ describe('TimelineOverviewChart', () => {
     expect(onSelectRange).toHaveBeenCalledExactlyOnceWith({ from: buckets[0].bucket_start_utc, to: buckets[1].bucket_start_utc })
   })
 
-  it.each([1, 2])('エラーログの最後の時間帯を End で選ぶと右軸まで表示する（時間帯 %s 件）', (count) => {
+  it.each([1, 2])('エラーログの最後の時間帯を End・ArrowRight で選ぶと右軸まで表示する（時間帯 %s 件）', (count) => {
     render(<ThemeProvider><TimelineOverviewChart buckets={buckets.slice(0, count).map((bucket) => ({ ...bucket, log_error: 3 }))}
       bucketSeconds={1200} toUtc="2026-03-22T00:40:00.000Z" anchorUtc={null} timeZone="UTC" onSelectRange={vi.fn()}
     /></ThemeProvider>)
@@ -120,6 +120,10 @@ describe('TimelineOverviewChart', () => {
     fireEvent.keyDown(chart, { key: 'End' })
     expect(scroll.scrollLeft).toBe(250)
     fireEvent.keyDown(chart, { key: 'Home' })
+    expect(scroll.scrollLeft).toBe(0)
+    fireEvent.keyDown(chart, { key: 'ArrowRight' })
+    expect(scroll.scrollLeft).toBe(250)
+    fireEvent.keyDown(chart, { key: 'ArrowLeft' })
     expect(scroll.scrollLeft).toBe(0)
   })
 
