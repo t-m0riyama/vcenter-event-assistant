@@ -101,7 +101,12 @@ export async function shots(page, { base, save }) {
 
   // 4. 種別からイベントを外すと、強調していた行が一覧から無くなり、帯で知らせる。
   const eventSource = conditions.getByRole('checkbox', { name: 'イベント', exact: true })
-  await load(() => eventSource.uncheck())
+  // 条件の欄の変更は下書きになるので、「この条件で読み込む」で読み込む（G2）。
+  const commit = () => conditions.getByRole('button', { name: 'この条件で読み込む' }).click()
+  await load(async () => {
+    await eventSource.uncheck()
+    await commit()
+  })
   await bannerShows('条件を変えたため、強調していた行は一覧にありません。')
   await both('missing-banner', banner)
 
@@ -112,7 +117,10 @@ export async function shots(page, { base, save }) {
   await both('origin-hidden-missing', banner)
 
   // 6. 種別を戻すと強調も戻り、マーカーを省いたままなら出どころを書く。
-  await load(() => eventSource.check())
+  await load(async () => {
+    await eventSource.check()
+    await commit()
+  })
   await bannerShows(/^件数の推移のマーカー（.*行を強調しています/)
   await both('origin-hidden', banner)
 }

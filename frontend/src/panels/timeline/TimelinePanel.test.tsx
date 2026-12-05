@@ -187,6 +187,11 @@ function renderTimeline(
   )
 }
 
+/** 条件の欄で変えた下書きを「この条件で読み込む」で読み込む（G2）。 */
+function loadDraft() {
+  fireEvent.click(screen.getByRole('button', { name: 'この条件で読み込む' }))
+}
+
 function timelineStyles() {
   const css = new CSSStyleSheet()
   css.replaceSync(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'TimelinePanel.css'), 'utf8'))
@@ -525,6 +530,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(window.location.hash).toBe(previousHash)
 
     fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+    loadDraft()
     await waitFor(() => expect(harness.calls).toHaveLength(2))
     await act(async () => harness.calls[1].resolve(jsonResponse({}, 500)))
     fireEvent.click(screen.getByRole('button', { name: '更新' }))
@@ -1026,6 +1032,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     fireEvent.click(itemFilterButton('重大・エラー・警告（2）'))
     expect(itemFilterGroup()).not.toHaveAccessibleDescription()
     fireEvent.click(screen.getByRole('checkbox', { name: 'ログ' }))
+    loadDraft()
     await waitFor(() => expect(harness.calls).toHaveLength(2))
     expect(itemFilterGroup()).not.toHaveAccessibleDescription()
 
@@ -1170,10 +1177,12 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     const logs = screen.getByRole('checkbox', { name: 'ログ' })
     logs.focus()
     fireEvent.click(logs)
+    loadDraft()
     await answer(1, populated())
     expect(itemFilterButton('構成変更（0）')).toHaveAttribute('aria-pressed', 'true')
     expect(screen.queryByRole('list', { name: '出来事の一覧' })).not.toBeInTheDocument()
     fireEvent.click(logs)
+    loadDraft()
     await answer(2, response)
 
     expect(itemFilterButton('構成変更（1）')).toHaveAttribute('aria-pressed', 'true')
@@ -1430,6 +1439,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     fireEvent.click(within(signal).getByRole('button', { name: /^一覧の行へ移動/ }))
     expect(highlights()).toHaveLength(1)
     fireEvent.click(screen.getByLabelText('ログ'))
+    loadDraft()
     // 応答を待つ間も、表示中の一覧で強調を続ける。
     expect(highlightNotice()).toHaveTextContent('最初の兆候 の 1 行を強調しています')
     await answer(1)
@@ -1439,6 +1449,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
 
     // 新しい一覧に当たる行が無いときも消さず、帯で知らせる（押したときと条件が違う）。
     fireEvent.click(screen.getByLabelText('アラート'))
+    loadDraft()
     const response = populated()
     await answer(2, { ...response, items: response.items.filter(({ id }) => id !== 'event:1') })
     expect(harness.calls[2].body.sources).not.toContain('alert')
@@ -1987,6 +1998,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
 
     // ログを外すと、2 つのイベントは前のイベントの ID の 1 行にまとまる（始まりは押した印の範囲の前）。
     fireEvent.click(screen.getByLabelText('ログ'))
+    loadDraft()
     await answer(1, { ...response, items: [{ ...before, end_utc: '2026-03-22T00:25:00Z', count: 2 }, alert] })
     expect(harness.calls[1].body.sources).not.toContain('log')
     expect(highlights().map((row) => row.dataset.itemId)).toEqual(['event:1'])
@@ -2001,6 +2013,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     const signal = screen.getByRole('heading', { name: '最初の兆候' }).parentElement!
     fireEvent.click(within(signal).getByRole('button', { name: /^一覧の行へ移動/ }))
     fireEvent.click(screen.getByLabelText('ログ'))
+    loadDraft()
     await answer(1, {
       ...response,
       items: response.items.filter(({ id }) => id !== 'event:1'),
@@ -2082,6 +2095,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     })
     await answer(0)
     fireEvent.click(screen.getByLabelText('イベント'))
+    loadDraft()
     await answer(1)
     fireEvent.click(screen.getByRole('button', { name: '更新' }))
     await answer(2)
@@ -2458,6 +2472,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     await waitFor(() => expect(impact).toHaveBeenCalledTimes(4))
 
     fireEvent.click(screen.getByLabelText('イベント'))
+    loadDraft()
     await waitFor(() => expect(harness.calls).toHaveLength(2))
     expect(impact).toHaveBeenCalledTimes(4)
     await answer(1, emptyViewResponse())
@@ -2542,6 +2557,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     const result = await screen.findByText('この対象の関係の記録がありません。')
 
     fireEvent.click(screen.getByLabelText('イベント'))
+    loadDraft()
     await waitFor(() => expect(harness.calls).toHaveLength(2))
     expect(select).toHaveValue(selection)
     expect(result).toBeInTheDocument()
@@ -2632,6 +2648,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       renderTimeline()
       await answer(0)
       fireEvent.click(screen.getByLabelText('イベント'))
+      loadDraft()
       await waitFor(() => expect(harness.calls).toHaveLength(2))
       expect(harness.calls[0].body.sources).toContain('event')
       expect(harness.calls[1].body.sources).not.toContain('event')
@@ -2811,6 +2828,13 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     await answer(0)
     await openFirstRow()
     fireEvent.click(screen.getByRole('button', { name: 'この対象で絞る' }))
+    // 行を開いた（調査の跡がある）ので、すぐ読み直さず下書きに入れ、段 1 で確定を求める（6.4）。
+    expect(harness.calls).toHaveLength(1)
+    expect(within(investigationSteps()).getByRole('button', { name: /^1 / })).toHaveAttribute('aria-current', 'step')
+    const commit = await screen.findByRole('button', { name: 'この条件で読み込む' })
+    await waitFor(() => expect(commit).toHaveFocus())
+    expect(screen.getByRole('group', { name: '読み込んでいない条件の変更' })).toHaveTextContent('対象: 指定なし → vm-a（moid vm-10）')
+    loadDraft()
     await answer(1, populated({ items: [] }))
     expect(harness.calls[1].body).toMatchObject({ entity: 'vm-a', vcenter_id: VC, entity_moid: 'vm-10' })
     expect(screen.getByLabelText('対象（ホスト・VM 名）')).toHaveValue('vm-a')
@@ -2838,6 +2862,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(screen.getByText('moid で一致（vm-10）')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'moid の指定を外す' }))
+    loadDraft()
     await answer(1)
     expect(harness.calls[1].body.vcenter_id).toBe(VC)
     expect(harness.calls[1].body).not.toHaveProperty('entity_moid')
@@ -2847,7 +2872,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(screen.queryByRole('button', { name: 'moid の指定を外す' })).not.toBeInTheDocument()
   })
 
-  it('対象欄を編集すると、要求を出す待ち時間の前に moid の印と解除ボタンを隠す', async () => {
+  it('対象欄を編集すると、下書きに書く待ち時間の前に moid の印と解除ボタンを隠し、確定で名前だけで読み込む', async () => {
     setup()
     window.history.replaceState(null, '', `/#/timeline?range=1h&vcenter_id=${VC}&entity=vm-a&entity_moid=vm-10`)
     renderTimeline()
@@ -2865,6 +2890,10 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(TIMELINE_ENTITY_DEBOUNCE_MS)
     })
+    // 待ち時間のあとも下書きに入るだけで、読み込まない。
+    expect(harness.calls).toHaveLength(1)
+    expect(within(screen.getByRole('group', { name: '読み込んでいない条件の変更' })).getByText('対象: vm-a（moid vm-10） → vm-b')).toBeVisible()
+    loadDraft()
     await answer(1)
     expect(harness.calls[1].body.entity).toBe('vm-b')
     expect(harness.calls[1].body).not.toHaveProperty('entity_moid')
@@ -2880,6 +2909,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     await answer(0, populated({}, { vcenter_id, ref: { event_id: 1, event_type: 'VmPoweredOffEvent', entity_moid } }))
     await openFirstRow()
     fireEvent.click(screen.getByRole('button', { name: 'この対象で絞る' }))
+    loadDraft()
     await answer(1)
     expect(harness.calls[0].body.entity_moid).toBe('vm-99')
     expect(harness.calls[1].body).toMatchObject({ entity: 'vm-a', vcenter_id: VC })
@@ -2905,6 +2935,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(overview.compareDocumentPosition(screen.getByRole('region', { name: '出来事の一覧' }))
       & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '起点の前後 1 時間' }))
+    loadDraft()
     expect(harness.calls).toHaveLength(3)
     await answer(2, populated({ anchor_utc: '2026-03-22T00:30:00Z' }))
     expect(harness.calls[2].body).toMatchObject({ from: '2026-03-21T23:30:00.000Z', to: '2026-03-22T01:30:00.000Z' })
@@ -3004,6 +3035,13 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     fireEvent.click(within(controls).getByRole('checkbox', { name: 'ログ' }))
     fireEvent.click(within(controls).getByRole('button', { name: '直近 6 時間' }))
     fireEvent.click(toggle)
+    // 畳んだ要約は読み込んだ条件のまま。読み込んでいない変更があることだけを添える。
+    expect(compact.getByText(/^固定期間:/)).toBeInTheDocument()
+    expect(compact.getByText('読み込んでいない変更があります')).toBeInTheDocument()
+    fireEvent.click(toggle)
+    loadDraft()
+    fireEvent.click(toggle)
+    expect(compact.queryByText('読み込んでいない変更があります')).not.toBeInTheDocument()
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
     expect(controls).toHaveAttribute('data-expanded', 'false')
     expect(compact.queryByRole('group', { name: '調査条件の要約' })).not.toBeInTheDocument()
@@ -3014,7 +3052,6 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(summary).toHaveTextContent('固定期間: 03/22 00:00 〜 01:00（1時間）')
     expect(summary).toHaveTextContent('種別 すべて')
     await answer(1)
-    await answer(2)
   })
 
   it.each([500, 422])('読み込みに失敗すると欄ごとに理由を伝え、調査条件へ戻るボタンは 1 つにする（%s）', async (status) => {
@@ -3158,6 +3195,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
 
     if (change === '読み込んだ条件') {
       fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      loadDraft()
       await answer(2, response)
     } else {
       refresh()
@@ -3614,6 +3652,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     it('条件を変えた読み込みが失敗して列が見出しの裏へ引き上げられたときは、その分だけ戻す', async () => {
       const { position, scrollPage } = await openItemsStep()
       fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      loadDraft()
       await fail(1, position, -246)
       expect(scrollPage).toHaveBeenCalledExactlyOnceWith(0, -246)
     })
@@ -3637,6 +3676,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     it('条件を変えた応答では戻さない', async () => {
       const { position, scrollPage } = await openItemsStep()
       fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      loadDraft()
       await respond(1, position, 290)
       expect(scrollPage).not.toHaveBeenCalled()
     })
@@ -3707,6 +3747,10 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
     fireEvent.click(screen.getByRole('checkbox', { name: 'ログ' }))
     fireEvent.change(screen.getByRole('combobox', { name: 'vCenter' }), { target: { value: '' } })
+    // 下書きのあいだは読み込まず、要約は確定した条件のまま。
+    expect(summary).toHaveTextContent('種別 すべて')
+    expect(status).toHaveTextContent('件の出来事を表示しています')
+    loadDraft()
     expect(summary).toHaveTextContent('固定期間:')
     expect(summary).toHaveTextContent('対象 vm-10')
     expect(summary).toHaveTextContent('種別 すべて')
@@ -3715,7 +3759,6 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       element.textContent?.includes('再集計中…'))).toEqual([status])
 
     await answer(1)
-    await answer(2)
     expect(summary).toHaveTextContent('直近 6 時間:')
     expect(summary).toHaveTextContent('vCenter 全て')
     expect(summary).toHaveTextContent('対象 指定なし')
@@ -4639,6 +4682,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await answer(0, populated({ highlights: highlights() }))
       await card()
       fireEvent.click(screen.getByLabelText('イベント'))
+      loadDraft()
       await answer(1, emptyViewResponse({ highlights: { config_changes: null } }))
       expect(harness.calls[1].body.sources).not.toContain('event')
       expect(screen.queryByRole('region', { name: '構成変更' })).not.toBeInTheDocument()
@@ -4860,6 +4904,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(fresh).toHaveTextContent('VmPoweredOffEvent 3 件・最大スコア 55・最初')
     fireEvent.click(screen.getByRole('tab', { name: /^検知と変更/ }))
     fireEvent.click(within(screen.getByRole('region', { name: '期間全体の手掛かり' })).getByRole('button', { name: 'vm-a' }))
+    loadDraft()
     await answer(1)
     expect(harness.calls[1].body).toMatchObject({ entity: 'vm-a', vcenter_id: VC, entity_moid: 'vm-10' })
     expect(window.location.hash).toContain('entity_moid=vm-10')
@@ -5057,19 +5102,24 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     renderTimeline()
     await answer(0, emptyViewResponse())
     fireEvent.click(screen.getByLabelText('イベント'))
+    loadDraft()
     await answer(1, emptyViewResponse())
     expect(harness.calls[1].body.sources).toEqual(['alert', 'metric', 'log'])
     for (const name of ['アラート', 'メトリクス', 'ログ']) fireEvent.click(screen.getByLabelText(name))
+    // 下書きの間も、最後の 1 つは外せない。
+    expect(screen.getByLabelText('ログ')).toBeDisabled()
+    loadDraft()
     await answer(2, emptyViewResponse())
-    await answer(3, emptyViewResponse())
+    expect(harness.calls[2].body.sources).toEqual(['log'])
     expect(screen.getByLabelText('ログ')).toBeDisabled() // 最後の 1 つは外せない
     const details = screen.getByText('詳細設定').closest('details')!
     expect(details).not.toHaveAttribute('open')
     const score = within(details).getByLabelText('最小スコア')
     fireEvent.change(score, { target: { value: '40' } })
     fireEvent.blur(score)
-    await answer(4, emptyViewResponse())
-    expect(harness.calls[4].body.min_score).toBe(40)
+    loadDraft()
+    await answer(3, emptyViewResponse())
+    expect(harness.calls[3].body.min_score).toBe(40)
   })
 
   it('詳細設定で構成変更は最小スコアに関係なく表示することを案内する', async () => {
@@ -5096,6 +5146,8 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       '調査資料（Markdown・ZIP）の出力、チャットへの引き継ぎ、スナップショットの保存ができます。',
     )).toBeInTheDocument()
     fireEvent.change(await screen.findByLabelText('対象（ホスト・VM 名）'), { target: { value: 'vm-a' } })
+    loadDraft()
+    await answer(1, populated())
     const button = screen.getByRole('button', { name: 'この範囲をチャットで分析' })
     // 対象の絞り込みは渡らないことを、操作の説明に書く
     expect(button).toHaveAttribute('title', expect.stringContaining('対象'))
@@ -5128,6 +5180,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     await answer(0, populated())
     await screen.findByRole('list', { name: '出来事の一覧' })
     fireEvent.change(screen.getByLabelText('vCenter'), { target: { value: VC } })
+    loadDraft()
     await waitFor(() => expect(harness.calls.length).toBeGreaterThan(1))
     fireEvent.click(screen.getByRole('button', { name: 'この範囲をチャットで分析' }))
     expect(onOpen.mock.calls[0][0]).toMatchObject({ vcenterId: null })
@@ -5190,6 +5243,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     renderTimeline()
     await answer(0, emptyViewResponse())
     fireEvent.click(screen.getByLabelText('ログ'))
+    loadDraft()
     await answer(1, populated())
     fireEvent.change(await screen.findByRole('combobox', { name: '手掛かりを探すアラーム' }), { target: { value: ALARM_ID } })
     await screen.findByRole('region', { name: 'アラームの手掛かり' })
@@ -5689,7 +5743,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await waitFor(() => expect(screen.queryByRole('note', { name: '保存結果を表示中' })).not.toBeInTheDocument())
     })
 
-    it('保存結果から外れても、保存結果を見ている間に済ませた段の「（済み）」を保つ', async () => {
+    it('保存結果から外れても済んだ操作は保ち、調査の跡があれば 2・3 の段を要確認にする（4.3。段 4 は記録していないので付けない）', async () => {
       await openSnapshot(listItem(), detailOf())
       await screen.findByRole('note', { name: '保存結果を表示中' })
       const steps = within(investigationSteps())
@@ -5700,7 +5754,68 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       fireEvent.click(screen.getByRole('button', { name: '現在のデータで再集計' }))
       await answer(1, populated())
       await waitFor(() => expect(screen.queryByRole('note', { name: '保存結果を表示中' })).not.toBeInTheDocument())
+      // 結果が保存時点から現在のデータに替わるので、要確認にする。済んだ操作は消さない。
+      expect(second).toHaveTextContent(/（要確認）$/)
+      expect(steps.getByRole('button', { name: /^4 / })).not.toHaveTextContent('要確認')
+      // 状態の行に短い形で出し、説明は「詳しく」に畳む（決定 B）。
+      const status = screen.getByRole('status', { name: 'タイムラインの読み込み' })
+      // 読み込みの文が先、知らせが後ろ（狭い幅で省くのは知らせの側）。
+      expect(status.lastElementChild).toHaveClass('timeline-investigation-header__change-note')
+      expect(status.lastElementChild).toHaveTextContent(/^2・3 の段は要確認です。$/)
+      expect(status.textContent).toMatch(/^\d+ 件の出来事を表示しています/)
+      const header = within(investigationHeader())
+      expect(header.queryByRole('region', { name: '表示結果の注記' })).not.toBeInTheDocument()
+      fireEvent.click(header.getByRole('button', { name: '詳しく' }))
+      expect(within(header.getByRole('region', { name: '表示結果の注記' })).getByRole('note')).toHaveTextContent(
+        '保存結果から現在のデータに替えたため、2・3 の段の結果は前と変わっています。',
+      )
+      fireEvent.click(steps.getByRole('button', { name: '件数の推移を見る' }))
       expect(second).toHaveTextContent(/（済み）$/)
+    })
+
+    it('保存結果の表示中に件数の推移で拡大しても、拡大した段 2 は要確認にしない（拡大してから済みにする）', async () => {
+      // 件数の推移の棒が結果の期間の中にあるよう、既定の結果をそのまま保存結果にする。
+      await openSnapshot(listItem(), detailOf({ result: populated() }))
+      await screen.findByRole('note', { name: '保存結果を表示中' })
+      const steps = within(investigationSteps())
+      fireEvent.click(steps.getByRole('button', { name: '件数の推移を見る' }))
+      const chart = await screen.findByRole('application', { name: /件数の推移グラフ/ })
+      chart.focus()
+      fireEvent.keyDown(chart, { key: 'ArrowRight' })
+      fireEvent.keyDown(chart, { key: 'Enter' })
+      await answer(1, populated())
+      await waitFor(() => expect(screen.queryByRole('note', { name: '保存結果を表示中' })).not.toBeInTheDocument())
+      expect(steps.getByRole('button', { name: /^2 / })).toHaveTextContent(/（済み）$/)
+      expect(steps.getByRole('button', { name: /^3 / })).toHaveTextContent(/（要確認）$/)
+      // この経路だけは、拡大の知らせより要確認を状態の行に出す（保存結果から現在のデータへ替わる方が重い）。
+      const note = screen.getByRole('status', { name: 'タイムラインの読み込み' }).querySelector('.timeline-investigation-header__change-note')
+      expect(note).toHaveTextContent(/^3 の段は要確認です。$/)
+      // 拡大の説明は「詳しく」に残す。
+      expect(within(investigationHeader()).getByText('拡大したため、手掛かりと一覧は新しい期間の結果です。')).toBeInTheDocument()
+    })
+
+    it('保存結果の表示中に「ここを起点にする」で外れたときも、状態の行は起点の知らせより要確認にする', async () => {
+      await openSnapshot(listItem(), detailOf({ result: populated() }))
+      await screen.findByRole('note', { name: '保存結果を表示中' })
+      fireEvent.click(within(investigationSteps()).getByRole('button', { name: '件数の推移を見る' }))
+      const alertRow = await rowButton(/CPU 高負荷: 発火/)
+      fireEvent.click(alertRow)
+      fireEvent.click(within(alertRow.closest('li')!).getByRole('button', { name: 'ここを起点にする' }))
+      await answer(1, populated({ anchor_utc: '2026-03-22T00:30:00Z' }))
+      await waitFor(() => expect(screen.queryByRole('note', { name: '保存結果を表示中' })).not.toBeInTheDocument())
+      const note = screen.getByRole('status', { name: 'タイムラインの読み込み' }).querySelector('.timeline-investigation-header__change-note')
+      expect(note).toHaveTextContent(/^2・3 の段は要確認です。$/)
+      expect(within(investigationHeader()).getByText('起点を付けて読み直したため、手掛かりと一覧は新しい起点の結果です。')).toBeInTheDocument()
+    })
+
+    it('調査の跡が無いまま保存結果から外れたときは、要確認にしない', async () => {
+      await openSnapshot(listItem(), detailOf())
+      await screen.findByRole('note', { name: '保存結果を表示中' })
+      fireEvent.click(screen.getByRole('button', { name: '現在のデータで再集計' }))
+      await answer(1, populated())
+      await waitFor(() => expect(screen.queryByRole('note', { name: '保存結果を表示中' })).not.toBeInTheDocument())
+      expect(within(investigationSteps()).getByRole('button', { name: /^2 / })).not.toHaveTextContent('要確認')
+      expect(within(investigationHeader()).queryByText(/の段の結果は前と変わっています。/)).not.toBeInTheDocument()
     })
 
     it('保存結果からの再集計に失敗すると次の再読み込みは通常の表示になる', async () => {
@@ -5720,6 +5835,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await openSnapshot(listItem(), detailOf())
       await screen.findByRole('note', { name: '保存結果を表示中' })
       fireEvent.click(screen.getByLabelText('アラート'))
+      loadDraft()
       await answer(1, emptyViewResponse())
       expect(harness.calls[1].body.sources).toEqual(['event'])
       await waitFor(() => expect(screen.queryByRole('note', { name: '保存結果を表示中' })).not.toBeInTheDocument())
@@ -5882,11 +5998,14 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await answer(1, populated({ anchor_utc: '2026-03-10T01:00:00Z' }))
       expect(screen.queryByRole('note', { name: '保存結果を表示中' })).not.toBeInTheDocument()
       // 保存結果から外れると、起点があるので起点付きの順になる。段の状態と済んだ操作は作り直さない（4.3）。
+      // 調査の跡（段 2 の済み）があるので、2〜4 の段を要確認にする。
       expect(steps.getByRole('button', { name: /^2 / })).toHaveAttribute('aria-current', 'step')
-      expect(steps.getByRole('button', { name: /^2 / })).toHaveTextContent(/（済み）$/)
+      expect(steps.getByRole('button', { name: /^2 / })).toHaveTextContent(/（要確認）$/)
       expect(next.queryByRole('button', { name: '保存結果を確かめる' })).not.toBeInTheDocument()
-      // 今の段（2）の残りの次は、起点付きの順で段 3 の「起点付近へ移動」。
-      fireEvent.click(next.getByRole('button', { name: '件数の推移を見る' }))
+      // 要確認の段のうち最も前の段 2 の操作を、起点付きの順でも先に勧める（3.5 の 2）。
+      fireEvent.click(next.getByRole('button', { name: '手掛かりを見る' }))
+      expect(steps.getByRole('button', { name: /^2 / })).toHaveTextContent(/（済み）$/)
+      // 段 2 が済むと、次の要確認の段 3 の「起点付近へ移動」。
       expect(next.getByRole('button', { name: '起点付近へ移動' })).toBeVisible()
     })
 
@@ -5947,6 +6066,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       fireEvent.click(screen.getByRole('button', { name: /スナップショット/ }))
       fireEvent.click(await screen.findByRole('button', { name: '結果つきメモ' }))
       fireEvent.click(screen.getByLabelText('アラート'))
+      loadDraft()
       await answer(1, emptyViewResponse())
       await act(async () => {
         release(jsonResponse(detailOf()))
@@ -6071,7 +6191,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(screen.queryByText(/読み込んだ期間/)).not.toBeInTheDocument()
     })
 
-    it('直近 1 時間から別の期間のスナップショットを開くと、条件バーの期間と入力欄が保存した期間になり、そのまま「適用」しても保存した期間で再集計する', async () => {
+    it('直近 1 時間から別の期間のスナップショットを開くと、条件バーの期間と入力欄が保存した期間になり、終わりだけを替えて読み込むと始まりは保存した期間のまま再集計する', async () => {
       vi.setSystemTime(new Date('2027-03-10T04:00:00Z'))
       await openSnapshot(listItem(), detailOf())
       await screen.findByRole('note', { name: '保存結果を表示中' })
@@ -6084,11 +6204,16 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(screen.getByLabelText('対象（ホスト・VM 名）')).toHaveValue('esx01')
       expect((screen.getByLabelText('アラート') as HTMLInputElement).checked).toBe(true)
       expect((screen.getByLabelText('ログ') as HTMLInputElement).checked).toBe(false)
-      fireEvent.click(screen.getByRole('button', { name: '適用' }))
+      // 何も替えずに「この期間にする」を押しても、保存した期間と同じなので下書きにならない。
+      fireEvent.click(screen.getByRole('button', { name: 'この期間にする' }))
+      expect(screen.queryByRole('button', { name: 'この条件で読み込む' })).not.toBeInTheDocument()
+      fireEvent.change(screen.getByLabelText('終了時刻'), { target: { value: '03:30' } })
+      fireEvent.click(screen.getByRole('button', { name: 'この期間にする' }))
+      loadDraft()
       await answer(1, emptyViewResponse())
       expect(harness.calls[1].body).toMatchObject({
         from: '2026-03-10T00:00:00.000Z',
-        to: '2026-03-10T03:00:00.000Z',
+        to: '2026-03-10T03:30:59.000Z',
         entity: 'esx01',
         min_score: 40,
         sources: ['event', 'alert'],
@@ -6273,7 +6398,52 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(window.location.hash).toBe(hash)
   })
 
-  it('期間の入力欄は「適用」で確定する（入力しただけでは読み込まない）', async () => {
+  it('入力しただけで「この期間にする」を押していない期間も、下書きの知らせの変わる内容に出す', async () => {
+    setup()
+    renderTimeline()
+    await answer(0, emptyViewResponse())
+    fireEvent.click(screen.getByLabelText('開始日').closest('details')!.querySelector('summary')!)
+    // 開始時刻だけを入力する（開始日は今の期間の日付のまま）。
+    const fromDate = (screen.getByLabelText('開始日') as HTMLInputElement).value
+    fireEvent.change(screen.getByLabelText('開始時刻'), { target: { value: '00:05' } })
+    const draft = screen.getByRole('group', { name: '読み込んでいない条件の変更' })
+    expect(within(draft).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      expect.stringMatching(new RegExp(`^期間: 直近 1 時間 → 入力中の期間（${fromDate} 00:05 〜 \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}）$`)),
+    ])
+    loadDraft()
+    await answer(1, emptyViewResponse())
+    expect(harness.calls[1].body.from).toBe(`${fromDate}T00:05:00.000Z`)
+  })
+
+  it('拡大中に期間を入力しただけでも、「下書きの期間で読み込むと、拡大は外れます。」を出す', async () => {
+    setup()
+    renderTimeline()
+    await answer(0)
+    const chart = await screen.findByRole('application', { name: /件数の推移グラフ/ })
+    chart.focus()
+    fireEvent.keyDown(chart, { key: 'ArrowRight' })
+    fireEvent.keyDown(chart, { key: 'Enter' })
+    await answer(1)
+    fireEvent.click(screen.getByLabelText('開始日').closest('details')!.querySelector('summary')!)
+    fireEvent.change(screen.getByLabelText('終了時刻'), { target: { value: '23:59' } })
+    expect(screen.getByRole('group', { name: '読み込んでいない条件の変更' })).toHaveTextContent('下書きの期間で読み込むと、拡大は外れます。')
+  })
+
+  it('入力中の期間は、vCenter の変更と一緒に下書きの知らせに並べる', async () => {
+    setup({ vcenters: [{ id: VC, name: 'vc-main' }] })
+    renderTimeline()
+    await answer(0, emptyViewResponse())
+    await screen.findByRole('option', { name: 'vc-main' })
+    fireEvent.change(screen.getByLabelText('vCenter'), { target: { value: VC } })
+    fireEvent.click(screen.getByLabelText('開始日').closest('details')!.querySelector('summary')!)
+    fireEvent.change(screen.getByLabelText('終了時刻'), { target: { value: '23:59' } })
+    const lines = within(screen.getByRole('group', { name: '読み込んでいない条件の変更' })).getAllByRole('listitem').map((li) => li.textContent)
+    expect(lines).toHaveLength(2)
+    expect(lines[0]).toMatch(/^期間: 直近 1 時間 → 入力中の期間（.* 〜 \d{4}-\d{2}-\d{2} 23:59）$/)
+    expect(lines[1]).toBe('vCenter: 全て → vc-main')
+  })
+
+  it('期間の入力欄は「この期間にする」で下書きに入れ、「この条件で読み込む」で読み込む（入力しただけでは読み込まない）', async () => {
     setup()
     renderTimeline()
     await answer(0, emptyViewResponse())
@@ -6289,14 +6459,18 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await vi.advanceTimersByTimeAsync(300)
     })
     expect(harness.calls).toHaveLength(1)
-    fireEvent.click(screen.getByRole('button', { name: '適用' }))
+    fireEvent.click(screen.getByRole('button', { name: 'この期間にする' }))
+    expect(harness.calls).toHaveLength(1)
+    expect(screen.getByText('固定期間: 03/20 10:00 〜 11:00（1時間）', { selector: '.timeline-bar__range-label' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: '読み込んでいない条件の変更' })).toHaveTextContent(/期間: 直近 1 時間 → 固定期間 .*03\/20 10:00 〜 11:00/)
+    loadDraft()
     await answer(1, emptyViewResponse())
     expect(harness.calls[1].body).toMatchObject({ from: '2026-03-20T10:00:00.000Z', to: '2026-03-20T11:00:59.000Z' })
     expect(window.location.hash).toContain('from=2026-03-20T10%3A00%3A00.000Z')
     expect(screen.getByText('固定期間: 03/20 10:00 〜 11:00（1時間）', { selector: '.timeline-bar__range-label' })).toBeInTheDocument()
   })
 
-  it('期間のプリセットを押すと適用を待たずに読み込む', async () => {
+  it('期間のプリセットは下書きに入れて欄の期間を替え、「この条件で読み込む」で読み込む', async () => {
     vi.setSystemTime(new Date('2026-12-03T06:00:00Z'))
     setup()
     renderTimeline()
@@ -6304,12 +6478,23 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     const preset = screen.getByRole('button', { name: '直近 6 時間' })
     expect(preset).toHaveAttribute('aria-pressed', 'false')
     fireEvent.click(preset)
+    // 開いた直後でも下書きにする（13 章の決定 3）。
+    expect(harness.calls).toHaveLength(1)
+    expect(preset).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText('直近 6 時間: 12/03 00:00 〜 06:00', { selector: '.timeline-bar__range-label' })).toBeInTheDocument()
+    const draft = screen.getByRole('group', { name: '読み込んでいない条件の変更' })
+    expect(draft).toHaveTextContent('条件を変えています。まだ読み込んでいません。')
+    expect(within(draft).getByText('期間: 直近 1 時間 → 直近 6 時間')).toBeVisible()
+    // 調査の跡が無いので、要確認の文は添えない。
+    expect(draft).not.toHaveTextContent('要確認')
+    expect(window.location.hash).toBe('#/timeline?range=1h')
+    loadDraft()
     expect(harness.calls).toHaveLength(2)
     const { from, to } = harness.calls[1].body
     expect(Date.parse(String(to)) - Date.parse(String(from))).toBe(6 * 3_600_000)
-    expect(preset).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByText('直近 6 時間: 12/03 00:00 〜 06:00', { selector: '.timeline-bar__range-label' })).toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: '読み込んでいない条件の変更' })).not.toBeInTheDocument()
     await answer(1, emptyViewResponse())
+    expect(preset).toHaveAttribute('aria-pressed', 'true')
   })
 
   it('プリセット変更の各描画で期間名と開始・終了が同じ期間を表す', async () => {
@@ -6329,6 +6514,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     )
     await answer(0, emptyViewResponse())
     fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+    loadDraft()
     await answer(1, emptyViewResponse())
     expect(displayedRanges).toEqual(new Set([
       '直近 1 時間: 12/03 05:00 〜 06:00',
@@ -6354,6 +6540,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(filterControls.getByText('詳細設定').closest('details')).not.toHaveAttribute('open')
 
     fireEvent.click(within(presets).getByRole('button', { name: '起点の前後 6 時間' }))
+    loadDraft()
     await answer(1, emptyViewResponse())
     expect(within(period).getByText('固定期間: 12/02 20:00 〜 08:00（12時間）')).toBeInTheDocument()
     for (const button of within(presets).getAllByRole('button')) {
@@ -6472,6 +6659,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       renderTimeline()
       await answer(0, emptyViewResponse())
       fireEvent.click(screen.getByLabelText('ログ'))
+      loadDraft()
       await answer(1, emptyViewResponse())
       expect(harness.calls[1].body.sources).toEqual(['event', 'alert', 'metric'])
       expect(window.location.hash).toBe('#/timeline?range=1h&sources=event%2Calert%2Cmetric')
@@ -6508,16 +6696,20 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       fireEvent.change(cpu, { target: { value: '90' } })
       expect(harness.calls).toHaveLength(1) // 入力途中では読み込まない
       fireEvent.keyDown(cpu, { key: 'Enter' })
+      expect(harness.calls).toHaveLength(1) // 確定しても下書きに入るだけ
+      loadDraft()
       await answer(1, emptyViewResponse())
       expect(harness.calls[1].body).toMatchObject({ metric_threshold_cpu_pct: 90, metric_threshold_memory_pct: 85 })
       expect(window.location.hash).toBe('#/timeline?range=1h&cpu_threshold=90')
       const memory = screen.getByLabelText('メモリ使用率のしきい値（%）')
       fireEvent.change(memory, { target: { value: '70.5' } })
       fireEvent.blur(memory)
+      loadDraft()
       await answer(2, emptyViewResponse())
       expect(harness.calls[2].body).toMatchObject({ metric_threshold_cpu_pct: 90, metric_threshold_memory_pct: 70.5 })
       fireEvent.change(cpu, { target: { value: '80' } })
       fireEvent.blur(cpu)
+      loadDraft()
       await answer(3, emptyViewResponse())
       expect(window.location.hash).toBe('#/timeline?range=1h&memory_threshold=70.5')
     })
@@ -6542,6 +6734,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       fireEvent.change(cpu, { target: { value: '88' } })
       expect(screen.queryByText(/CPU 使用率のしきい値は/)).not.toBeInTheDocument()
       fireEvent.keyDown(cpu, { key: 'Enter' })
+      loadDraft()
       await answer(1, emptyViewResponse())
       expect(harness.calls[1].body.metric_threshold_cpu_pct).toBe(88)
     })
@@ -6724,6 +6917,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await answer(0, withMetricsAndLogs())
       const region = await openRow(METRIC_TITLE)
       fireEvent.click(within(region).getByRole('button', { name: 'この対象で絞る' }))
+      loadDraft()
       await answer(1, emptyViewResponse())
       expect(harness.calls[1].body).toMatchObject({ entity: 'esx01', vcenter_id: VC })
     })
@@ -7230,7 +7424,20 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     const nextText = () => nextGroup().querySelector('.timeline-investigation-header__next-text')
     const nextLive = () => nextGroup().querySelector('[aria-live]')
     const isDone = (step: number) => /（済み）$/.test(stepButton(step).textContent ?? '')
+    const isStale = (step: number) => /（要確認）$/.test(stepButton(step).textContent ?? '')
+    /** 要確認の説明。4 行目の表示結果の注記の組に入る（5.3）。 */
+    const staleNote = () => within(investigationHeader()).queryByText(/の段の結果は前と変わっています。/)
     const destination = (name: string) => within(investigationSteps()).getByRole('button', { name })
+    /** 状態の行（role="status"）。拡大・起点の知らせと要確認の短い形はここに入る（決定 B）。 */
+    const statusLine = () => within(investigationHeader()).getByRole('status', { name: 'タイムラインの読み込み' })
+    /** 状態の行の知らせ（読み込みの文の後ろに置く）。 */
+    const lineNote = () => statusLine().querySelector('.timeline-investigation-header__change-note')
+    const zoomFirstBucket = async () => {
+      const chart = await screen.findByRole('application', { name: /件数の推移グラフ/ })
+      chart.focus()
+      fireEvent.keyDown(chart, { key: 'ArrowRight' })
+      fireEvent.keyDown(chart, { key: 'Enter' })
+    }
 
     it.each([
       ['直接開く', '/#/timeline', () => populated(), 2],
@@ -7370,7 +7577,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(screen.getByRole('searchbox', { name: '対象（ホスト・VM 名）' })).toHaveFocus()
     })
 
-    it('条件を変えて読み直している間と、対象の欄を書き換えている途中は、候補の欄・影響範囲の欄・次にすることのどこでも前の結果の候補を勧めない', async () => {
+    it('条件を変えて読み直している間は、候補の欄・影響範囲の欄・次にすることのどこでも前の結果の候補を勧めない。対象の欄の入力は下書きなので候補を保つ', async () => {
       window.history.replaceState(null, '', '/#/timeline?entity=vm')
       setup()
       renderTimeline()
@@ -7391,12 +7598,20 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       }
       expectAvailable()
       fireEvent.click(screen.getByRole('checkbox', { name: 'ログ' }))
+      // 下書きのあいだは読み込まないので、読み込んだ結果の候補を出したまま。
+      expectAvailable()
+      loadDraft()
       await waitFor(() => expect(harness.calls).toHaveLength(2))
       expectPending()
       await answer(1)
       expectAvailable()
       fireEvent.change(screen.getByRole('searchbox', { name: '対象（ホスト・VM 名）' }), { target: { value: 'vm-' } })
-      expectPending()
+      expectAvailable()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(TIMELINE_ENTITY_DEBOUNCE_MS)
+      })
+      expectAvailable()
+      expect(harness.calls).toHaveLength(2)
     })
 
     it('先頭の候補と、候補を押したあとの対象の欄は、固定の見出しの下に見えていなければ画面に出す', async () => {
@@ -7703,6 +7918,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       renderTimeline()
       await answer(0)
       fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      loadDraft()
       await waitFor(() => expect(harness.calls).toHaveLength(2))
       // 新しい結果はまだ返さない（前の結果の行が残っている）。
       fireEvent.click(destination('件数の推移を見る'))
@@ -7714,7 +7930,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(isDone(3)).toBe(false)
     })
 
-    it('条件を変えて読み直すと段 2〜4 の「（済み）」が消え、確かめていた行は残る。「更新」では消えない', async () => {
+    it('調査の跡があるときに条件を確定すると、応答を待たずに段 2〜4 を要確認にし、済んだ操作と確かめていた行は残す。「更新」では付けない', async () => {
       setup()
       renderTimeline()
       await answer(0)
@@ -7727,15 +7943,192 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(isDone(2)).toBe(true)
       expect(isDone(3)).toBe(true)
 
+      expect(isStale(2)).toBe(false)
+      expect(staleNote()).not.toBeInTheDocument()
+
       fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
-      // 応答を待たずに消す。
+      // 下書きの知らせに、要確認にすることと残す跡（表示中の一覧で数えた数）を書く。
+      expect(screen.getByRole('group', { name: '読み込んでいない条件の変更' })).toHaveTextContent(
+        '読み込むと、2〜4 の段の結果（件数の推移・手掛かり・出来事の一覧）が変わり、2・3 の段を「（要確認）」にします。今の調査の跡（強調 0 行・開いた行 1 件）は消しません。',
+      )
+      expect(isStale(2)).toBe(false)
+      loadDraft()
+      // 応答を待たずに付ける。段 4 は記録・共有していないので付けない（決定 A）。
       await waitFor(() => expect(harness.calls).toHaveLength(3))
-      expect(isDone(2)).toBe(false)
-      expect(isDone(3)).toBe(false)
+      expect([isStale(2), isStale(3), isStale(4)]).toEqual([true, true, false])
+      expect(staleNote()).toHaveTextContent(
+        '条件を変えて読み直したため、2・3 の段の結果は前と変わっています。強調・開いた行・手掛かりのタブはそのまま残しています。',
+      )
       await answer(2)
-      expect(isDone(2)).toBe(false)
       expect(isDone(1)).toBe(true)
-      expect(within(nextGroup()).getByRole('button', { name: /^確かめていた行に戻る/ })).toBeVisible()
+      expect(isStale(3)).toBe(true)
+      // 前の調査で開いた行は残す。
+      expect(await rowButton(/VmPoweredOffEvent/)).toHaveAttribute('aria-expanded', 'true')
+      // 要確認の段のうち最も前の段 2 の操作を、済んでいても先に勧める（3.5 の 2）。
+      expect(nextText()).toHaveTextContent(/^条件を変えたため、この段の結果が前と変わっています。/)
+      // 段 3 の操作をすると、段 3 の要確認だけが外れる。
+      fireEvent.click(await rowButton(/CPU 高負荷: 発火/))
+      expect([isStale(2), isDone(3), isStale(4)]).toEqual([true, true, false])
+      expect(staleNote()).toHaveTextContent('条件を変えて読み直したため、2 の段の結果は前と変わっています。')
+    })
+
+    it.each(['この条件で読み込む', '変更を取り消す'])('フォーカスのある「%s」を押して知らせが消えても、フォーカスを読み込みの状態へ移す', async (name) => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      const button = screen.getByRole('button', { name })
+      button.focus()
+      fireEvent.click(button)
+      expect(screen.queryByRole('group', { name: '読み込んでいない条件の変更' })).not.toBeInTheDocument()
+      await waitFor(() => expect(within(investigationHeader()).getByRole('status', { name: 'タイムラインの読み込み' })).toHaveFocus())
+      if (name === 'この条件で読み込む') await answer(1)
+    })
+
+    it('調査の跡が無いときに条件を確定しても、要確認にしない', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      expect(screen.getByRole('group', { name: '読み込んでいない条件の変更' })).not.toHaveTextContent('要確認')
+      loadDraft()
+      await answer(1)
+      expect([isStale(2), isStale(3), isStale(4)]).toEqual([false, false, false])
+      expect(staleNote()).not.toBeInTheDocument()
+    })
+
+    it('調査の跡の数え方: 絞り込みで一覧から外れた開いた行は数えない', async () => {
+      setup()
+      renderTimeline()
+      await answer(0, populated({ items: [...populated().items, configItem] }))
+      // イベントの行を開いてから「構成変更」に絞ると、開いた行は表示中の一覧に無い。
+      fireEvent.click(await rowButton(/VmPoweredOffEvent/))
+      fireEvent.click(itemFilterButton('構成変更（1）'))
+      fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      const draft = screen.getByRole('group', { name: '読み込んでいない条件の変更' })
+      // 段 3 の済み（行を開いた）があるので跡はあるが、開いた行は 0 件と数える。
+      expect(draft).toHaveTextContent('今の調査の跡（強調 0 行・開いた行 0 件）は消しません。')
+      fireEvent.click(itemFilterButton('すべて（4）'))
+      expect(draft).toHaveTextContent('今の調査の跡（強調 0 行・開いた行 1 件）は消しません。')
+    })
+
+    it('「更新」と拡大と起点では commitDraft を通らず、要確認を付けない（拡大と起点は 1 行の知らせ）', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      fireEvent.click(await rowButton(/VmPoweredOffEvent/))
+      fireEvent.click(within(investigationHeader()).getByRole('button', { name: '更新' }))
+      await answer(1)
+      expect(isStale(2) || isStale(3) || isStale(4)).toBe(false)
+      const chart = await screen.findByRole('application', { name: /件数の推移グラフ/ })
+      chart.focus()
+      fireEvent.keyDown(chart, { key: 'ArrowRight' })
+      fireEvent.keyDown(chart, { key: 'Enter' })
+      expect(lineNote()).toHaveTextContent(/^拡大した期間で読み直しました。$/)
+      expect(within(investigationHeader()).getByText('拡大したため、手掛かりと一覧は新しい期間の結果です。')).toBeInTheDocument()
+      await answer(2)
+      const alertRow = await rowButton(/CPU 高負荷: 発火/)
+      fireEvent.click(alertRow)
+      fireEvent.click(within(alertRow.closest('li')!).getByRole('button', { name: 'ここを起点にする' }))
+      expect(lineNote()).toHaveTextContent(/^起点を付けて読み直しました。$/)
+      expect(within(investigationHeader()).getByText('起点を付けて読み直したため、手掛かりと一覧は新しい起点の結果です。')).toBeInTheDocument()
+      await answer(3, populated({ anchor_utc: '2026-03-22T00:30:00Z' }))
+      expect(isStale(2) || isStale(3) || isStale(4)).toBe(false)
+      expect(staleNote()).not.toBeInTheDocument()
+    })
+
+    it('要確認のあとに拡大すると、状態の行は新しく出た拡大の知らせにし、要確認の段と説明は残す（決定 A）', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      fireEvent.click(await rowButton(/VmPoweredOffEvent/))
+      fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      loadDraft()
+      await answer(1)
+      expect(isStale(2)).toBe(true)
+      expect(lineNote()).toHaveTextContent(/^2・3 の段は要確認です。$/)
+      await zoomFirstBucket()
+      expect(lineNote()).toHaveTextContent(/^拡大した期間で読み直しました。$/)
+      await answer(2)
+      // 拡大は段 2 の操作なので段 2 の要確認は外れ、段 3 は残る。説明は「詳しく」に両方入る。
+      expect([isStale(2), isStale(3)]).toEqual([false, true])
+      expect(lineNote()).toHaveTextContent(/^拡大した期間で読み直しました。$/)
+      const header = within(investigationHeader())
+      expect(header.getByText('拡大したため、手掛かりと一覧は新しい期間の結果です。')).toBeInTheDocument()
+      expect(staleNote()).toHaveTextContent('条件を変えて読み直したため、3 の段の結果は前と変わっています。')
+      // 読み上げの領域は状態の行の 1 つだけ（知らせのために別の領域を作らない）。
+      expect(investigationHeader().querySelectorAll('[aria-live], [role="status"], [role="alert"]')).toHaveLength(
+        investigationHeader().querySelectorAll('[aria-live]').length,
+      )
+      expect(header.getAllByRole('status').filter((el) => el.textContent?.includes('拡大した期間で読み直しました。'))).toHaveLength(1)
+    })
+
+    it('拡大のあとに条件を確定すると、状態の行は新しく付いた要確認にする（決定 A）', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      fireEvent.click(await rowButton(/VmPoweredOffEvent/))
+      await zoomFirstBucket()
+      await answer(1)
+      expect(lineNote()).toHaveTextContent(/^拡大した期間で読み直しました。$/)
+      fireEvent.click(screen.getByLabelText('ログ'))
+      loadDraft()
+      await answer(2)
+      expect(lineNote()).toHaveTextContent(/^2・3 の段は要確認です。$/)
+      expect(statusLine()).not.toHaveTextContent('拡大した期間で読み直しました。')
+      expect(statusLine().textContent).toMatch(/^\d+ 件の出来事を表示しています.*2・3 の段は要確認です。$/)
+    })
+
+    it('調査の跡に数える済みは、最後に確定したあとの分だけ（決定 A）', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      fireEvent.click(destination('件数の推移を見る'))
+      expect(isDone(2)).toBe(true)
+      fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      expect(screen.getByRole('group', { name: '読み込んでいない条件の変更' })).toHaveTextContent('要確認')
+      loadDraft()
+      await answer(1)
+      expect([isStale(2), isStale(3)]).toEqual([true, true])
+      // 確定のあとは何もしていないので、次の下書きには跡の文を出さず、確定しても要確認を足さない。
+      fireEvent.click(screen.getByRole('button', { name: '直近 24 時間' }))
+      expect(screen.getByRole('group', { name: '読み込んでいない条件の変更' })).not.toHaveTextContent('要確認')
+    })
+
+    it('段 4 の要確認は、確定の前に今の世代で記録・共有が済んでいたときだけ付ける（決定 A）', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      fireEvent.click(await rowButton(/VmPoweredOffEvent/))
+      vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:timeline')
+      vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+      harness.extra.set('/api/incident-timeline/export?', () => new Response('# 調査資料'))
+      fireEvent.click(mainExport().getByRole('button', markdownExport))
+      await waitFor(() => expect(download).toHaveBeenCalled())
+      await waitFor(() => expect(isDone(4)).toBe(true))
+      fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      expect(screen.getByRole('group', { name: '読み込んでいない条件の変更' })).toHaveTextContent('2・3・4 の段を「（要確認）」にします。')
+      loadDraft()
+      await answer(1)
+      expect([isStale(2), isStale(3), isStale(4)]).toEqual([true, true, true])
+      expect(lineNote()).toHaveTextContent(/^2・3・4 の段は要確認です。$/)
+    })
+
+    it('もう絞っている対象で「この対象で絞る」を押しても、跡があるときに段を移らず何もしない（7）', async () => {
+      setup()
+      window.history.replaceState(null, '', `${FIXED_IMPACT_HASH}&entity=vm-a`)
+      renderTimeline()
+      await answer(0)
+      fireEvent.click(destination('出来事の一覧を見る'))
+      fireEvent.click(await rowButton(/VmPoweredOffEvent/))
+      const before = currentStepNumber()
+      const row = (await rowButton(/VmPoweredOffEvent/)).closest('li')!
+      const narrow = within(row).queryAllByRole('button', { name: /この対象で絞る/ })
+      expect(narrow.length).toBeGreaterThan(0)
+      fireEvent.click(narrow[0])
+      expect(currentStepNumber()).toBe(before)
+      expect(screen.queryByRole('group', { name: '読み込んでいない条件の変更' })).not.toBeInTheDocument()
     })
 
     it('件数の推移で拡大したことは、拡大による読み直しのあとも段 2 の「（済み）」に残す', async () => {
@@ -7749,11 +8142,16 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await answer(1)
       expect(isDone(2)).toBe(true)
       fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      // 下書きの期間で読み込むと、拡大は外れることを添える（6.4）。
+      expect(screen.getByRole('group', { name: '読み込んでいない条件の変更' })).toHaveTextContent('下書きの期間で読み込むと、拡大は外れます。')
+      loadDraft()
       await answer(2)
-      expect(isDone(2)).toBe(false)
+      // 拡大（調査の跡）があるので要確認にし、期間が変わったので拡大の履歴を消す。
+      expect(isStale(2)).toBe(true)
+      expect(screen.queryByRole('button', { name: '絞り込み前の期間に戻す' })).not.toBeInTheDocument()
     })
 
-    it('同じ範囲へ拡大して読み直さなかったときは、次の条件の変化で段 2 の「（済み）」を残さない', async () => {
+    it('同じ範囲へ拡大して読み直さなかったときも、段 2 の「（済み）」を保ち、要確認は付けない', async () => {
       setup()
       renderTimeline()
       await answer(0)
@@ -7776,9 +8174,8 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(isDone(2)).toBe(true)
       await zoomFirstBucket()
       expect(harness.calls).toHaveLength(2)
-      fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
-      await answer(2)
-      expect(isDone(2)).toBe(false)
+      expect(isDone(2)).toBe(true)
+      expect(isStale(2)).toBe(false)
     })
 
     const withDetectedPattern = () => {
@@ -7898,6 +8295,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     /** 条件を変えて読み直す（段 2〜4 の済んだ操作が消える）。 */
     const changeConditions = async () => {
       fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      loadDraft()
       await waitFor(() => expect(harness.calls).toHaveLength(2))
       await answer(1)
     }
@@ -8005,6 +8403,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
       harness.extra.set('/api/incident-timeline/export?', () => new Response('# 調査資料'))
       fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      loadDraft()
       await waitFor(() => expect(harness.calls).toHaveLength(2))
       // 新しい結果はまだ返さない（前の結果が残っている）。
       fireEvent.click(mainExport().getByRole('button', markdownExport))

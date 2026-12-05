@@ -31,6 +31,14 @@ import {
   type TimelineSortOrder,
 } from '../panels/timeline/timelineModel'
 import type { TimelineEntry } from '../panels/timeline/investigationSteps'
+import {
+  applyConditionDraft,
+  EMPTY_CONDITION_DRAFT,
+  isEmptyConditionDraft,
+  normalizeConditionDraft,
+  type ConditionDraft,
+  type DraftRange,
+} from '../panels/timeline/describeConditionChanges'
 import { parseAppHash } from '../routing/appHashRouting'
 import {
   buildTimelineHash,
@@ -48,9 +56,35 @@ import { toErrorMessage } from '../utils/errors'
 
 /** 並び順の保存先（旧タイムラインから引き継ぐ）。 */
 export const TIMELINE_SORT_ORDER_STORAGE_KEY = 'vea.timeline.sort_order'
-/** 対象の検索欄の入力が止まってから API を呼ぶまでの待ち時間（ミリ秒）。 */
+/** 対象の検索欄の入力が止まってから下書きに書くまでの待ち時間（ミリ秒）。 */
 export const TIMELINE_ENTITY_DEBOUNCE_MS = 400
 const SNAPSHOT_REAGGREGATED_NOTICE = 'このスナップショットには保存結果がないため、保存した条件で現在のデータを集計します。'
+/** URL の取り込みやスナップショットで開き直し、下書きを捨てたときの知らせ（6.4）。 */
+export const DRAFT_DISCARDED_NOTICE = '新しい条件で開いたため、読み込んでいなかった変更を捨てました。'
+/** 下書きを通さずにすぐ読み直した操作の知らせ（13 章の決定 2）。要確認は付けない。 */
+export const IMMEDIATE_CHANGE_NOTICES = {
+  zoom: '拡大したため、手掛かりと一覧は新しい期間の結果です。',
+  undoZoom: '絞り込み前の期間に戻したため、手掛かりと一覧はその期間の結果です。',
+  anchor: '起点を付けて読み直したため、手掛かりと一覧は新しい起点の結果です。',
+  clearAnchor: '起点を解除して読み直したため、手掛かりと一覧は起点なしの結果です。',
+} as const
+/** 状態の行に 1 行で出す短い形（利用者の決定 B）。上の文は「詳しく」に入れる。 */
+export const IMMEDIATE_CHANGE_SHORT_NOTICES: Record<ImmediateChangeKind, string> = {
+  zoom: '拡大した期間で読み直しました。',
+  undoZoom: '拡大前の期間に戻しました。',
+  anchor: '起点を付けて読み直しました。',
+  clearAnchor: '起点を外して読み直しました。',
+}
+export type ImmediateChangeKind = keyof typeof IMMEDIATE_CHANGE_NOTICES
+/** すぐ読み直した操作の知らせ。`seq` は出した順の番号（{@link useTimelineViewController} の `getChangeNoticeSeq`）。 */
+export type ImmediateChangeNotice = {
+  readonly kind: ImmediateChangeKind
+  readonly text: string
+  readonly short: string
+  readonly seq: number
+  /** 保存結果の表示中の操作（拡大・戻す・起点）で、保存結果から外れたか。このときは要確認の文を優先する（パネルが決める）。 */
+  readonly leftSaved: boolean
+}
 
 /** `invalid` は期間・URL などの入力の誤り、`busy` は混み合い（503）、`rate_limited` は 429、`error` はそれ以外。 */
 export type TimelineLoadError = {
@@ -130,13 +164,44 @@ function configDiffQueryFor(conditions: TimelineConditions, range: ResolvedRange
  * - 条件の正本は UTC の {@link TimelineConditions}。URL のハッシュと一致させる（履歴は replace）。
  * - タブが表示中（`active`）のときだけ URL を書く。パネルは非表示でもマウントされたままで、
  *   別のタブの URL を奪わないため。
- * - 条件が変わると自動で読み込む。サーバは利用者ごとの同時実行数が 1 で、重ねると 503 になるので、
+ * - 条件の欄の変更は下書き（`draft`）に書き、`commitDraft()` で確定するまで読み込まない（6.1）。
+ *   拡大・起点・期間を広げる・対象で絞るは、下書きを通さずに確定した条件を変える（6.4）。
+ * - 確定した条件が変わると自動で読み込む。サーバは利用者ごとの同時実行数が 1 で、重ねると 503 になるので、
  *   送信中は 1 本だけにし、その間に条件が変わったら最新の条件を 1 つだけ保留して、終わってから送る。
  *   古い要求の応答は捨てる。
  */
+/**
+ * 読み込んでいない変更があるか（6.1）。下書きの差分のほか、対象の欄の待ち時間の途中の入力と、期間の入力欄で入力したが
+ * 「この期間にする」を押していない値（誤った値を含む）も含める。「下書きあり」の表示・知らせと、新しい条件で開いたときに
+ * 「捨てました」を出すかの判定は、すべてこれで決める（入力中の値の扱いを揃えるため）。
+ */
+function hasUnloadedChanges(state: {
+  conditions: TimelineConditions
+  draft: ConditionDraft
+  urlIssue: boolean
+  entityInput: { value: string; edited: boolean }
+  pendingRangeParts: ZonedRangeParts | null
+}): boolean {
+  const pending = normalizeConditionDraft(state.conditions, state.draft)
+  if (!isEmptyConditionDraft(pending)) return true
+  // URL の条件が読めないあいだは、既定と同じ値を選び直した下書きも読み込む対象になる。
+  if (state.urlIssue && !isEmptyConditionDraft(state.draft)) return true
+  if (state.pendingRangeParts) return true
+  if (!state.entityInput.edited) return false
+  const shown = applyConditionDraft(state.conditions, pending)
+  return state.entityInput.value.trim() !== shown.entity || shown.entityMoid !== null
+}
+
 export function useTimelineViewController(
   onError: (e: string | null) => void,
-  { active = true }: { active?: boolean } = {},
+  { active = true, onLeaveSaved }: {
+    active?: boolean
+    /**
+     * 保存結果の表示から外れる直前に呼ぶ（4.3）。条件を変えた読み込みと「現在のデータで再集計」のどちらでも呼ぶ。
+     * 呼んだ時点ではまだ保存結果の表示のままなので、調査の跡を数えられる。
+     */
+    onLeaveSaved?: () => void
+  } = {},
 ) {
   const { timeZone } = useTimeZone()
   const [initial] = useState(() => readTimelineHash())
@@ -159,6 +224,38 @@ export function useTimelineViewController(
   /** URL の条件が読めなかった理由。あるあいだは読み込まず、URL も書き換えない（条件を変えると消える）。 */
   const [urlIssue, setUrlIssue] = useState<string | null>(() => initial?.issue ?? null)
   const [entityDraft, setEntityDraft] = useState({ value: conditions.entity, edited: false })
+  /** 条件の下書き（6.1）。確定した条件との差分だけを持つ。比べるたびに今の確定した条件で除き直す。 */
+  const [draft, setDraft] = useState<ConditionDraft>(EMPTY_CONDITION_DRAFT)
+  /** 下書きの期間を決めた時刻。直近 N 時間の端点を条件の欄に出すときの基準にする。 */
+  const [draftRangeAtMs, setDraftRangeAtMs] = useState(0)
+  /** 新しい条件で開き直して下書きを捨てたか。次に下書きを書くか確定・取り消しで消える。 */
+  const [draftDiscarded, setDraftDiscarded] = useState(false)
+  /**
+   * 下書きを通さずにすぐ読み直した操作の知らせ（拡大・起点、13 章の決定 2）。`seq` は出すたびに増やす。
+   * パネルは要確認を付けた時点の `seq` と比べ、新しく出た方を状態の行に出す（利用者の決定 A）。
+   */
+  const [changeNotice, setChangeNoticeState] = useState<ImmediateChangeNotice | null>(null)
+  const changeNoticeSeq = useRef(0)
+  const setChangeNotice = useCallback((kind: ImmediateChangeKind | null, leftSaved = false) => {
+    if (kind === null) {
+      setChangeNoticeState(null)
+      return
+    }
+    changeNoticeSeq.current += 1
+    setChangeNoticeState({
+      kind,
+      text: IMMEDIATE_CHANGE_NOTICES[kind],
+      short: IMMEDIATE_CHANGE_SHORT_NOTICES[kind],
+      seq: changeNoticeSeq.current,
+      leftSaved,
+    })
+  }, [])
+  /** 今までに出した知らせの番号の最大（要確認を付けた時点の番号として、パネルが控える）。 */
+  const getChangeNoticeSeq = useCallback(() => changeNoticeSeq.current, [])
+  /** 値を変えずに「この期間にする」を押したときの一言（9）。 */
+  const [rangeNote, setRangeNote] = useState<string | null>(null)
+  const onLeaveSavedRef = useRef(onLeaveSaved)
+  onLeaveSavedRef.current = onLeaveSaved
   const [rangeHistory, setRangeHistory] = useState<readonly TimelineRange[]>([])
   const [reloadNonce, setReloadNonce] = useState(0)
   // 期間名と端点を、同じ条件を解決した時点の値として一緒に更新する。
@@ -200,7 +297,10 @@ export function useTimelineViewController(
   const [rangeDraft, setRangeDraft] = useState<{ key: string; parts: ZonedRangeParts } | null>(null)
   const [rangeInputError, setRangeInputError] = useState<string | null>(null)
 
-  /** 利用者が条件を変えたとき。URL の読めなかった部分は、この変更で置き換わる。 */
+  /**
+   * 確定した条件を変える（確定・拡大・起点・期間を広げる・対象で絞る・スナップショット）。
+   * URL の読めなかった部分は、この変更で置き換わる。下書きを書くだけのときは呼ばない。
+   */
   const setConditions = useCallback((next: (c: TimelineConditions) => TimelineConditions) => {
     intentRef.current += 1
     setUrlIssue(null)
@@ -208,6 +308,7 @@ export function useTimelineViewController(
     // 保存済みの結果の表示中に条件を変えたら、通常の表示（現在のデータ）に戻る。
     // 入口は変えた後の起点で決め直すが、回数は増やさない（段の状態を保つ、4.3）。
     // スナップショットの条件で再集計した入口も、条件を変えたら保存結果の入口から外れる。
+    if (savedViewActiveRef.current) onLeaveSavedRef.current?.()
     if (entryRef.current === 'saved') {
       entryRef.current = entryAfterSaved(next(conditionsRef.current))
       setEntry(entryRef.current)
@@ -218,6 +319,8 @@ export function useTimelineViewController(
 
   const conditionsRef = useRef(conditions)
   conditionsRef.current = conditions
+  const entityDraftRef = useRef(entityDraft)
+  entityDraftRef.current = entityDraft
   const activeRef = useRef(active)
   activeRef.current = active
 
@@ -248,7 +351,87 @@ export function useTimelineViewController(
     }
   }, [onError])
 
-  // ---- 対象の検索欄: 入力が止まってから条件に反映する ---------------------------
+  // ---- 下書き（6.1） ----------------------------------------------------------
+  const draftRef = useRef(draft)
+  draftRef.current = draft
+  /** 下書きに書く。`update` には、確定した条件に今の下書きを重ねた値も渡す。 */
+  const editDraft = useCallback((update: (d: ConditionDraft, shown: TimelineConditions) => ConditionDraft) => {
+    const current = draftRef.current
+    const updated = update(current, applyConditionDraft(conditionsRef.current, normalizeConditionDraft(conditionsRef.current, current)))
+    // 確定した条件と同じ値に戻した項目は、書くときに除く。読むときだけ除くと、拡大・起点で確定した条件が動いたときに
+    // 消えたはずの差分が戻ってくる。URL の条件が読めないあいだは除かない（既定と同じ条件を選び直して読み込めるように）。
+    const next = urlIssueRef.current ? updated : normalizeConditionDraft(conditionsRef.current, updated)
+    draftRef.current = next
+    setDraft(next)
+    setDraftDiscarded(false)
+    setRangeNote(null)
+  }, [])
+  /**
+   * 下書きを通さずに確定した条件を変える（拡大・戻す・起点・期間を広げる・対象で絞る）。変えたあとの確定した条件で
+   * 下書きを除き直す（同じ値になった項目と、起点を外して計算できなくなった「起点の前後」を除く）。
+   */
+  const changeConditionsNow = useCallback((
+    update: (c: TimelineConditions) => TimelineConditions,
+    { typedRange = 'keep' }: { typedRange?: 'keep' | 'discard' } = {},
+  ) => {
+    const after = update(conditionsRef.current)
+    // 期間の入力欄で入力したが「この期間にする」を押していない値は、入力欄の鍵（今の条件の欄の期間）に結び付いている。
+    // 先に扱わないと、確定した条件が動いた時点で鍵が合わなくなって黙って消え、戻したときに古い入力が戻ってくる。
+    const typed = typedRange === 'keep' ? rangeEditRef.current : null
+    let keepTyped: ZonedRangeParts | null = null
+    let typedError: string | null = null
+    if (typed?.pendingRangeParts) {
+      const resolved = resolveEditedRange(
+        typed.pendingRangeParts,
+        { parts: typed.derivedParts, from: typed.endpoints.from, to: typed.endpoints.to },
+        typed.timeZone,
+        '期間の開始と終了の両方を入力してください。',
+      )
+      if (resolved.ok) {
+        // 正しい値は、「この期間にする」を押したのと同じく、固定の期間として下書きへ移す。
+        draftRef.current = { ...draftRef.current, range: { kind: 'fixed', from: resolved.from, to: resolved.to } }
+        setDraftRangeAtMs(Date.now())
+      } else {
+        // 誤った値は捨てずに入力欄に残し、理由を出す（確定は、直すまで止まる）。
+        keepTyped = typed.pendingRangeParts
+        typedError = resolved.message
+      }
+    }
+    const kept = normalizeConditionDraft(after, draftRef.current)
+    if (JSON.stringify(kept) !== JSON.stringify(draftRef.current) || typed?.pendingRangeParts) {
+      draftRef.current = kept
+      setDraft(kept)
+    }
+    if (typed?.pendingRangeParts || typedRange === 'discard') {
+      // 残す入力は、変えたあとの条件の欄の期間に付け替える。
+      const key = JSON.stringify(applyConditionDraft(after, kept).range)
+      setRangeDraft(keepTyped ? { key, parts: keepTyped } : null)
+      if (typedError) setRangeInputError(typedError)
+    }
+    setRangeNote(null)
+    // 捨てた知らせは、読み込みでは消さず、次の操作（確定・すぐ読み直す操作・更新・再集計・閉じる）で消す。
+    setDraftDiscarded(false)
+    setConditions(() => after)
+  }, [setConditions])
+  /** 下書きを通さない操作で、下書きの一部の差分を捨てる（6.4）。 */
+  const dropDraftFields = useCallback((keys: readonly (keyof ConditionDraft)[]) => {
+    const next = Object.fromEntries(Object.entries(draftRef.current).filter(([key]) => !keys.includes(key as keyof ConditionDraft)))
+    draftRef.current = next
+    setDraft(next)
+  }, [])
+  const setDraftRange = useCallback((range: DraftRange) => {
+    setRangeInputError(null)
+    setDraftRangeAtMs(Date.now())
+    editDraft((d) => ({ ...d, range }))
+  }, [editDraft])
+
+  /** 対象の欄の入力を、下書きの対象にする（元の名前に書き戻した場合も、手入力に切り替えて moid を外す）。 */
+  const entityInputToDraft = useCallback((value: string) => {
+    const entity = value.trim()
+    editDraft((d, shown) => (entity !== shown.entity || shown.entityMoid ? { ...d, target: { entity, entityMoid: null } } : d))
+  }, [editDraft])
+
+  // ---- 対象の検索欄: 入力が止まってから下書きに書く -----------------------------
   const setEntityInput = useCallback((value: string) => {
     setEntityDraft({ value, edited: true })
   }, [])
@@ -256,16 +439,11 @@ export function useTimelineViewController(
   useEffect(() => {
     if (!entityDraft.edited) return
     const timer = setTimeout(() => {
-      const entity = entityDraft.value.trim()
-      const current = conditionsRef.current
-      // 元の名前に書き戻した場合も、手入力に切り替えて moid を外す
-      if (entity !== current.entity || current.entityMoid) {
-        setConditions((c) => ({ ...c, entity, entityMoid: null }))
-      }
+      entityInputToDraft(entityDraft.value)
       setEntityDraft({ value: entityDraft.value, edited: false })
     }, TIMELINE_ENTITY_DEBOUNCE_MS)
     return () => clearTimeout(timer)
-  }, [entityDraft, setConditions])
+  }, [entityDraft, entityInputToDraft])
 
   // ---- 読み込み（1 本ずつ・最新の条件だけ） ------------------------------------
   const jobCounterRef = useRef(0)
@@ -338,6 +516,25 @@ export function useTimelineViewController(
     if (oldURL !== newURL) lastHashWrite.current = { oldURL, newURL }
   }, [])
 
+  /**
+   * 新しい条件で開き直したとき（URL の取り込み・スナップショット）に下書きを捨てる（6.4）。
+   * 捨てた下書きがあれば、条件の欄で知らせる。
+   */
+  const dropDraftForNewEntry = useCallback(() => {
+    const pending = hasUnloadedChanges({
+      conditions: conditionsRef.current,
+      draft: draftRef.current,
+      urlIssue: urlIssueRef.current !== null,
+      entityInput: entityDraftRef.current,
+      pendingRangeParts: rangeEditRef.current.pendingRangeParts,
+    })
+    draftRef.current = EMPTY_CONDITION_DRAFT
+    setDraft(EMPTY_CONDITION_DRAFT)
+    setRangeDraft(null)
+    setDraftDiscarded(pending)
+    setChangeNotice(null)
+  }, [setChangeNotice])
+
   /** URL の条件を取り込む。条件が変わったら true。 */
   const adoptFromLocation = useCallback((fromNavigation = false): boolean => {
     if (!isTimelineHash()) return false
@@ -359,13 +556,14 @@ export function useTimelineViewController(
     intentRef.current += 1
     setSavedView(null)
     setNotice(null)
+    dropDraftForNewEntry()
     setConditionsRaw(incoming.conditions)
     setUrlIssue(incoming.issue)
     setEntityDraft({ value: incoming.conditions.entity, edited: false })
     setRangeHistory([])
     setRangeInputError(null)
     return true
-  }, [writeHash, enterWith])
+  }, [writeHash, enterWith, dropDraftForNewEntry])
 
   useEffect(() => {
     const onHashChange = (event: HashChangeEvent) => {
@@ -475,137 +673,262 @@ export function useTimelineViewController(
   }, [active, loadKey, pump, urlIssue, savedView])
 
   // ---- 条件の変更 -------------------------------------------------------------
-  const patch = useCallback((next: Partial<TimelineConditions>) => {
-    setConditions((c) => ({ ...c, ...next }))
-  }, [setConditions])
-
-  const setRange = useCallback((range: TimelineRange, keepHistory: boolean) => {
-    if (!keepHistory) setRangeHistory([])
-    setConditions((c) => ({ ...c, range }))
-  }, [setConditions])
-
+  // 条件の欄の操作は下書きに書く（6.1）。読み込みは commitDraft() で確定したときだけ。
   const selectRollingPreset = useCallback(
-    (durationMs: number) => {
-      setRangeInputError(null)
-      setRange({ mode: 'rolling', durationMs }, false)
-    },
-    [setRange],
+    (durationMs: number) => setDraftRange({ kind: 'rolling', durationMs }),
+    [setDraftRange],
   )
 
-  /** 期間を固定する（起点の前後のプリセット、スナップショットなど）。履歴は消す。 */
+  /** 起点の前後のプリセット。値は確定するときに、その時点の起点から計算する。 */
+  const selectAnchorWindow = useCallback(
+    (halfWidthMs: number) => setDraftRange({ kind: 'anchorWindow', halfWidthMs }),
+    [setDraftRange],
+  )
+
+  /** 期間を固定して下書きに書く（「この期間にする」と同じ）。 */
   const setFixedRange = useCallback(
-    (range: ResolvedRange) => {
-      setRangeInputError(null)
-      setRange({ mode: 'fixed', from: range.from, to: range.to }, false)
-    },
-    [setRange],
+    (range: ResolvedRange) => setDraftRange({ kind: 'fixed', from: range.from, to: range.to }),
+    [setDraftRange],
   )
 
-  /** 件数の推移グラフから期間を絞る。絞る前の期間を覚えて、{@link undoZoom} で戻せる。 */
-  /** 件数の推移で選んだ範囲へ拡大する。条件が変わる（読み直す）ときは true を返す。 */
+  /** 件数の推移で選んだ範囲へ拡大する（下書きを通さない）。条件が変わる（読み直す）ときは true を返す。 */
   const zoomTo = useCallback((range: ResolvedRange) => {
     const current = conditionsRef.current.range
-    const changed = savedViewActiveRef.current || current.mode !== 'fixed' || current.from !== range.from || current.to !== range.to
+    const leftSaved = savedViewActiveRef.current
+    const changed = leftSaved || current.mode !== 'fixed' || current.from !== range.from || current.to !== range.to
     setRangeInputError(null)
     setRangeHistory((h) => [...h, conditionsRef.current.range])
-    setConditions((c) => ({ ...c, range: { mode: 'fixed', from: range.from, to: range.to } }))
+    changeConditionsNow((c) => ({ ...c, range: { mode: 'fixed', from: range.from, to: range.to } }))
+    if (changed) setChangeNotice('zoom', leftSaved)
     return changed
-  }, [setConditions])
+  }, [changeConditionsNow, setChangeNotice])
 
   const undoZoom = useCallback(() => {
     const previous = rangeHistory[rangeHistory.length - 1]
     if (!previous) return
     setRangeInputError(null)
+    const leftSaved = savedViewActiveRef.current
     setRangeHistory((h) => h.slice(0, -1))
-    setConditions((c) => ({ ...c, range: previous }))
-  }, [rangeHistory, setConditions])
+    changeConditionsNow((c) => ({ ...c, range: previous }))
+    setChangeNotice('undoZoom', leftSaved)
+  }, [rangeHistory, changeConditionsNow, setChangeNotice])
 
+  /** 0 件のときの「期間を広げる」。すぐ読み直し、下書きの期間の差分は捨てる（6.4）。 */
   const widen = useCallback(() => {
     const range = conditionsRef.current.range
-    if (range.mode === 'rolling') {
-      // 直近 N 時間は、次のプリセット（1 → 6 → 24 時間）へ。24 時間を超えるときだけ固定の期間にする
-      const next = TIMELINE_ROLLING_PRESETS.find((p) => p.durationMs > range.durationMs)
-      if (next) {
-        selectRollingPreset(next.durationMs)
-        return
+    const nextRange: TimelineRange = (() => {
+      if (range.mode === 'rolling') {
+        // 直近 N 時間は、次のプリセット（1 → 6 → 24 時間）へ。24 時間を超えるときだけ固定の期間にする
+        const next = TIMELINE_ROLLING_PRESETS.find((p) => p.durationMs > range.durationMs)
+        if (next) return { mode: 'rolling', durationMs: next.durationMs }
       }
-    }
-    setFixedRange(widenRange(resolveTimelineRange(range, Date.now()), range))
-  }, [selectRollingPreset, setFixedRange])
+      const widened = widenRange(resolveTimelineRange(range, Date.now()), range)
+      return { mode: 'fixed', from: widened.from, to: widened.to }
+    })()
+    setRangeInputError(null)
+    setRangeHistory([])
+    if (draftRef.current.range) dropDraftFields(['range'])
+    setChangeNotice(null)
+    // 下書きの期間の差分を捨てる操作なので、入力中の期間も捨てる（6.4）。
+    changeConditionsNow((c) => ({ ...c, range: nextRange }), { typedRange: 'discard' })
+  }, [changeConditionsNow, dropDraftFields, setChangeNotice])
 
-  const rangeKey = JSON.stringify(conditions.range)
+  const draftConditions = useMemo(
+    () => applyConditionDraft(conditions, normalizeConditionDraft(conditions, draft)),
+    [conditions, draft],
+  )
+  const pendingDraft = useMemo(() => normalizeConditionDraft(conditions, draft), [conditions, draft])
+  // 条件の欄の期間（表示・入力欄・「この期間にする」の基準）。下書きに期間があれば、その期間。
+  const draftPeriod: ResolvedPeriod = useMemo(() => {
+    if (!pendingDraft.range) return resolvedPeriod
+    const selection = draftConditions.range
+    return { selection, endpoints: resolveTimelineRange(selection, draftRangeAtMs), resolvedAtMs: draftRangeAtMs }
+  }, [pendingDraft.range, draftConditions.range, draftRangeAtMs, resolvedPeriod])
+  const rangeKey = JSON.stringify(draftConditions.range)
   const derivedParts = useMemo(
-    () => zonedRangePartsFromUtcIsoEndpoints(resolvedRange.from, resolvedRange.to, timeZone),
-    [resolvedRange, timeZone],
+    () => zonedRangePartsFromUtcIsoEndpoints(draftPeriod.endpoints.from, draftPeriod.endpoints.to, timeZone),
+    [draftPeriod, timeZone],
   )
   const rangeParts = rangeDraft && rangeDraft.key === rangeKey ? rangeDraft.parts : derivedParts
+  /** 期間の入力欄で入力したが「この期間にする」をまだ押していない値（5）。確定のときに下書きへ書く。 */
+  const pendingRangeParts = rangeDraft && rangeDraft.key === rangeKey && JSON.stringify(rangeDraft.parts) !== JSON.stringify(derivedParts)
+    ? rangeDraft.parts
+    : null
+  const rangeEditRef = useRef({ pendingRangeParts, derivedParts, endpoints: draftPeriod.endpoints, timeZone })
+  rangeEditRef.current = { pendingRangeParts, derivedParts, endpoints: draftPeriod.endpoints, timeZone }
 
-  /** 期間の入力欄の編集。確定は {@link applyRangeParts}（「適用」ボタンか Enter）で行う。 */
+  /** 期間の入力欄の編集。確定は {@link applyRangeParts}（「この期間にする」ボタンか Enter）で行う。 */
   const setRangeParts = useCallback(
     (next: ZonedRangeParts) => {
       setRangeDraft({ key: rangeKey, parts: next })
       setRangeInputError(null)
+      setRangeNote(null)
     },
     [rangeKey],
   )
 
   /**
-   * 入力欄の期間を固定の期間として確定する。編集していない側は、今の期間の時刻（秒を含む）をそのまま使う
-   * （入力欄は分までしか持たないので、通すと秒が落ちる）。
+   * 入力欄の期間を、固定の期間として下書きに書く（「この期間にする」）。編集していない側は、条件の欄の期間の時刻
+   * （秒を含む）をそのまま使う（入力欄は分までしか持たないので、通すと秒が落ちる）。
    */
   const applyRangeParts = useCallback(() => {
     // 編集していない側は今の期間の端点をそのまま使い、組み直しと拒否は編集した側だけにかける
     const next = resolveEditedRange(
       rangeParts,
-      { parts: derivedParts, from: resolvedRange.from, to: resolvedRange.to },
+      { parts: derivedParts, from: draftPeriod.endpoints.from, to: draftPeriod.endpoints.to },
       timeZone,
       '期間の開始と終了の両方を入力してください。',
     )
-    setRangeInputError(next.ok ? null : next.message)
-    if (next.ok) setFixedRange({ from: next.from, to: next.to })
-  }, [rangeParts, derivedParts, resolvedRange, timeZone, setFixedRange])
+    if (!next.ok) {
+      setRangeInputError(next.message)
+      return
+    }
+    setRangeDraft(null)
+    const shown = draftConditions.range
+    if (shown.mode === 'fixed' && shown.from === next.from && shown.to === next.to) {
+      // 何も変わらないときは、黙っていないで一言出す（9）。
+      setRangeNote('期間は変わっていません。')
+      return
+    }
+    setFixedRange(next)
+  }, [rangeParts, derivedParts, draftPeriod, timeZone, setFixedRange, draftConditions.range])
 
   const setVcenterId = useCallback((vcenterId: string) => {
-    setConditions((c) => ({ ...c, vcenterId, entityMoid: vcenterId === c.vcenterId ? c.entityMoid : null }))
-  }, [setConditions])
-  const setMinScore = useCallback((minScore: number) => patch({ minScore }), [patch])
-  const setCpuThreshold = useCallback((cpuThresholdPct: number) => patch({ cpuThresholdPct }), [patch])
-  const setMemoryThreshold = useCallback((memoryThresholdPct: number) => patch({ memoryThresholdPct }), [patch])
+    editDraft((d, shown) => ({
+      ...d,
+      vcenterId,
+      // 別の vCenter にしたら moid を外す（moid は vCenter が分かるときだけ使う）。
+      ...(vcenterId !== shown.vcenterId && shown.entityMoid ? { target: { entity: shown.entity, entityMoid: null } } : {}),
+    }))
+  }, [editDraft])
+  const setMinScore = useCallback((minScore: number) => editDraft((d) => ({ ...d, minScore })), [editDraft])
+  const setCpuThreshold = useCallback(
+    (cpuThresholdPct: number) => editDraft((d) => ({ ...d, cpuThresholdPct })),
+    [editDraft],
+  )
+  const setMemoryThreshold = useCallback(
+    (memoryThresholdPct: number) => editDraft((d) => ({ ...d, memoryThresholdPct })),
+    [editDraft],
+  )
+  /** 起点を付ける・外す（下書きを通さずにすぐ読み直す。期間は変わらない、6.4）。 */
   const setAnchor = useCallback(
     (anchor: string | null) => {
       // 行の時刻は Z の無い表記のことがあるので、UTC の ISO 8601 にそろえて持つ
       const ms = anchor === null ? NaN : parseApiUtcInstantMs(anchor)
-      patch({ anchor: Number.isFinite(ms) ? new Date(ms).toISOString() : null })
+      const next = Number.isFinite(ms) ? new Date(ms).toISOString() : null
+      // 起点を外すと、下書きの「起点の前後」は計算できなくなるので、除き直しで捨てる（changeConditionsNow）。
+      const leftSaved = savedViewActiveRef.current
+      changeConditionsNow((c) => ({ ...c, anchor: next }))
+      setChangeNotice(next === null ? 'clearAnchor' : 'anchor', leftSaved)
     },
-    [patch],
+    [changeConditionsNow, setChangeNotice],
   )
 
-  /** 種別の切り替え。最後の 1 つは外せない。 */
+  /** 種別の切り替え（下書き）。最後の 1 つは外せない。 */
   const toggleSource = useCallback((kind: TimelineSourceKind) => {
-    setConditions((c) => {
-      const has = c.sources.includes(kind)
-      if (has && c.sources.length === 1) return c
-      const next = has ? c.sources.filter((k) => k !== kind) : [...c.sources, kind]
-      return { ...c, sources: TIMELINE_SOURCE_KINDS.filter((k) => next.includes(k)) }
+    editDraft((d, shown) => {
+      const has = shown.sources.includes(kind)
+      if (has && shown.sources.length === 1) return d
+      const next = has ? shown.sources.filter((k) => k !== kind) : [...shown.sources, kind]
+      return { ...d, sources: TIMELINE_SOURCE_KINDS.filter((k) => next.includes(k)) }
     })
-  }, [setConditions])
+  }, [editDraft])
 
-  /** 対象で絞る（検索欄の待ち時間を待たずに反映する）。moid は vCenter が分かるときだけ使う。 */
+  /**
+   * 対象で絞る（下書きを通さずにすぐ読み直す、検索欄の待ち時間も待たない）。moid は vCenter が分かるときだけ使う。
+   * 下書きの対象（と vCenter を決めたときは vCenter）の差分は捨て、ほかの差分は残す（6.4）。
+   */
   const filterByEntity = useCallback((entityName: string, vcenterId?: string | null, entityMoid?: string | null) => {
     const entity = entityName.trim()
     setEntityDraft({ value: entity, edited: false })
-    setConditions((c) => ({
+    dropDraftFields(vcenterId ? ['target', 'vcenterId'] : ['target'])
+    setChangeNotice(null)
+    changeConditionsNow((c) => ({
       ...c,
       vcenterId: vcenterId || c.vcenterId,
       entity,
       entityMoid: vcenterId ? entityMoid?.trim() || null : null,
     }))
-  }, [setConditions])
+  }, [changeConditionsNow, dropDraftFields, setChangeNotice])
 
+  /**
+   * 対象で絞る操作を下書きに入れる（調査の跡があるとき、6.4）。入れたあとに下書きがあれば true を返す
+   * （もう絞っている対象を選んだときは、下書きが空のままなので false）。
+   */
+  const draftEntity = useCallback((entityName: string, vcenterId?: string | null, entityMoid?: string | null): boolean => {
+    const entity = entityName.trim()
+    setEntityDraft({ value: entity, edited: false })
+    editDraft((d, shown) => ({
+      ...d,
+      ...(vcenterId ? { vcenterId } : {}),
+      target: { entity, entityMoid: vcenterId || shown.vcenterId ? (vcenterId ? entityMoid?.trim() || null : null) : null },
+    }))
+    return !isEmptyConditionDraft(normalizeConditionDraft(conditionsRef.current, draftRef.current))
+  }, [editDraft])
+
+  /** moid の指定を外す（下書き）。 */
   const clearEntity = useCallback(() => {
     setEntityDraft({ value: '', edited: false })
-    patch({ entity: '', entityMoid: null })
-  }, [patch])
+    editDraft((d) => ({ ...d, target: { entity: '', entityMoid: null } }))
+  }, [editDraft])
+
+  /**
+   * 下書きを確定して読み込む（「この条件で読み込む」）。対象の欄の待ち時間の途中の入力も、先に下書きへ書く。
+   * 確定した条件が変わったら true を返す（要確認を付けるかはパネルが決める、6.3）。
+   */
+  const commitDraft = useCallback((): boolean => {
+    // 入力したが「この期間にする」を押していない期間も、同じ経路で下書きへ書く。誤った値なら確定を止める（5）。
+    const rangeEdit = rangeEditRef.current
+    if (rangeEdit.pendingRangeParts) {
+      const resolved = resolveEditedRange(
+        rangeEdit.pendingRangeParts,
+        { parts: rangeEdit.derivedParts, from: rangeEdit.endpoints.from, to: rangeEdit.endpoints.to },
+        rangeEdit.timeZone,
+        '期間の開始と終了の両方を入力してください。',
+      )
+      if (!resolved.ok) {
+        setRangeInputError(resolved.message)
+        return false
+      }
+      setDraftRangeAtMs(Date.now())
+      editDraft((d) => ({ ...d, range: { kind: 'fixed', from: resolved.from, to: resolved.to } }))
+    }
+    const typed = entityDraftRef.current
+    if (typed.edited) {
+      entityInputToDraft(typed.value)
+      setEntityDraft({ value: typed.value, edited: false })
+    }
+    const current = conditionsRef.current
+    const pending = normalizeConditionDraft(current, draftRef.current)
+    const next = applyConditionDraft(current, pending)
+    draftRef.current = EMPTY_CONDITION_DRAFT
+    setDraft(EMPTY_CONDITION_DRAFT)
+    setDraftDiscarded(false)
+    setRangeDraft(null)
+    setRangeInputError(null)
+    setRangeNote(null)
+    // URL の条件が読めなかったときは、既定と同じ条件を選び直しても読み込む（読めなかった部分を置き換える）。
+    if (JSON.stringify(next) === JSON.stringify(current) && !urlIssueRef.current) return false
+    // 期間が変わったときだけ拡大の履歴を消す（拡大の範囲が新しい期間の外になるため、6.3）。
+    if (JSON.stringify(next.range) !== JSON.stringify(current.range)) setRangeHistory([])
+    setChangeNotice(null)
+    setConditions(() => next)
+    return true
+  }, [entityInputToDraft, setConditions, editDraft, setChangeNotice])
+
+  /** 下書きを捨てる（「変更を取り消す」）。 */
+  const discardDraft = useCallback(() => {
+    draftRef.current = EMPTY_CONDITION_DRAFT
+    setDraft(EMPTY_CONDITION_DRAFT)
+    setDraftDiscarded(false)
+    setRangeDraft(null)
+    setRangeInputError(null)
+    setRangeNote(null)
+    setEntityDraft({ value: conditionsRef.current.entity, edited: false })
+  }, [])
+
+  /** 「読み込んでいなかった変更を捨てました」を閉じる（4）。 */
+  const dismissDraftDiscarded = useCallback(() => setDraftDiscarded(false), [])
 
   const refresh = useCallback(() => {
     // 保存済みの結果の表示中は「更新」で現在のデータに入れ替えない（再集計は専用の操作）
@@ -617,12 +940,15 @@ export function useTimelineViewController(
       setEntry(entryRef.current)
     }
     setNotice(null)
+    setChangeNotice(null)
+    setDraftDiscarded(false)
     setReloadNonce((n) => n + 1)
-  }, [])
+  }, [setChangeNotice])
 
   /** 保存済みスナップショットの期間と vCenter を条件に反映する（対象・起点は外す）。 */
   const applySnapshotConditions = useCallback(
     (range: ResolvedRange, vcenterId: string) => {
+      dropDraftForNewEntry()
       setEntityDraft({ value: '', edited: false })
       setRangeHistory([])
       setRangeInputError(null)
@@ -639,7 +965,7 @@ export function useTimelineViewController(
       setReloadNonce((n) => n + 1)
       enterWith('saved')
     },
-    [setConditions, enterWith],
+    [setConditions, enterWith, dropDraftForNewEntry],
   )
 
   /**
@@ -658,6 +984,7 @@ export function useTimelineViewController(
       setLoadedRange(null)
       setLoaded(null)
       setNotice(null)
+      dropDraftForNewEntry()
       setEntityDraft({ value: conditions.entity, edited: false })
       setRangeHistory([])
       setRangeInputError(null)
@@ -678,13 +1005,14 @@ export function useTimelineViewController(
       setSavedView({ ...saved, range })
       setLoading(false)
     },
-    [enterWith],
+    [enterWith, dropDraftForNewEntry],
   )
 
   /** 保存時の `view_request` の条件へ戻して、現在のデータで集計し直す（保存済みの結果の表示ではないとき）。 */
   const applyViewRequest = useCallback(
     (request: SavedIncidentTimelineViewRequest, options: { notice?: string } = {}) => {
       const conditions = conditionsFromViewRequest(request)
+      dropDraftForNewEntry()
       setEntityDraft({ value: conditions.entity, edited: false })
       setRangeHistory([])
       setRangeInputError(null)
@@ -695,11 +1023,12 @@ export function useTimelineViewController(
       // 保存結果の入口（4.1 の優先 1）。起点が付いていても保存結果の入口にする。
       enterWith('saved')
     },
-    [setConditions, enterWith],
+    [setConditions, enterWith, dropDraftForNewEntry],
   )
 
-  /** 保存済みの結果の表示をやめ、同じ条件で現在のデータを読み直す。 */
+  /** 保存済みの結果の表示をやめ、同じ条件で現在のデータを読み直す。下書きは残す（6.4）。 */
   const reaggregate = useCallback(() => {
+    if (savedViewActiveRef.current) onLeaveSavedRef.current?.()
     intentRef.current += 1
     lastKeyRef.current = null
     // 保存結果から外れたときは、起点で入口を決め直すが、回数は増やさない（段の状態を保つ、4.3）。
@@ -707,8 +1036,10 @@ export function useTimelineViewController(
     setEntry(entryRef.current)
     setSavedView(null)
     setNotice(null)
+    setChangeNotice(null)
+    setDraftDiscarded(false)
     setReloadNonce((n) => n + 1)
-  }, [])
+  }, [setChangeNotice])
 
   const showingSaved = savedView !== null
 
@@ -726,7 +1057,26 @@ export function useTimelineViewController(
     applyViewRequest,
     reaggregate,
     timeZone,
+    /** 確定した条件（URL と読み込みに使う）。 */
     conditions,
+    /** 確定した条件に下書きを重ねたもの（条件の欄に出す、6.1）。 */
+    draftConditions,
+    /** 確定した条件との差分だけにした下書き。 */
+    draft: pendingDraft,
+    /** 下書きがあるか（対象の欄の待ち時間の途中の入力も含む）。 */
+    hasDraft: hasUnloadedChanges({ conditions, draft, urlIssue: urlIssue !== null, entityInput: entityDraft, pendingRangeParts }),
+    commitDraft,
+    discardDraft,
+    draftDiscardedNotice: draftDiscarded ? DRAFT_DISCARDED_NOTICE : null,
+    dismissDraftDiscarded,
+    /** すぐ読み直した操作の知らせ（`seq` は出した順の番号）。 */
+    changeNotice,
+    getChangeNoticeSeq,
+    /** 値を変えずに「この期間にする」を押したときの一言（9）。 */
+    rangeNote,
+    /** 期間の入力欄で入力したが「この期間にする」を押していない値。下書きの知らせに出す。 */
+    pendingRangeParts,
+    draftPeriod,
     entityInput: entityDraft.value,
     entityInputEdited: entityDraft.edited,
     setEntityInput,
@@ -741,6 +1091,7 @@ export function useTimelineViewController(
     configDiffQuery,
     canUndoZoom: rangeHistory.length > 0,
     selectRollingPreset,
+    selectAnchorWindow,
     setFixedRange,
     zoomTo,
     undoZoom,
@@ -752,6 +1103,7 @@ export function useTimelineViewController(
     setAnchor,
     toggleSource,
     filterByEntity,
+    draftEntity,
     clearEntity,
     refresh,
     applySnapshotConditions,

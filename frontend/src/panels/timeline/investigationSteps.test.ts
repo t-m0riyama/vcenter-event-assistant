@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  draftTraceNotice,
   entryActionOrder,
+  hasInvestigationTrace,
+  staleNoticeText,
+  staleShortText,
+  staleStepsOnCommit,
   investigationNextAction,
   investigationStepStates,
   startStepOf,
@@ -181,6 +186,13 @@ describe('investigationNextAction', () => {
     expect(next.text).toMatch(/^ひととおり確かめました。/)
   })
 
+  it('起点付きの入口でも、要確認の段のうち最も前の段（段 2）の操作を先に勧める', () => {
+    const next = investigationNextAction(context({
+      entry: 'anchor', step: 3, furthest: 3, hasAnchor: true, done: done('anchor', 'clues'), stale: new Set([2, 3, 4]),
+    }))
+    expect(next).toMatchObject({ step: 2, action: { id: 'clues' } })
+  })
+
   it('要確認の段は、操作が済んでいても先に勧め、条件を変えたことを添える', () => {
     const next = investigationNextAction(context({ step: 4, furthest: 4, done: done('overview', 'clues', 'confirm', 'record'), stale: new Set([3, 4]) }))
     expect(next).toMatchObject({ step: 3, action: { id: 'items' } })
@@ -228,15 +240,56 @@ describe('investigationNextAction', () => {
   })
 })
 
+describe('調査の跡と要確認の文（G2）', () => {
+  const trace = { highlightedRows: 0, expandedRows: 0, zoomed: false, alarmSelected: false, recentDone: new Set<InvestigationDoneKey>() }
+
+  it('強調・開いた行（表示中の一覧で数えた数）・拡大・アラームの選択・段 2〜4 の済んだ操作のどれかがあれば、跡がある', () => {
+    expect(hasInvestigationTrace(trace)).toBe(false)
+    expect(hasInvestigationTrace({ ...trace, highlightedRows: 1 })).toBe(true)
+    expect(hasInvestigationTrace({ ...trace, expandedRows: 1 })).toBe(true)
+    expect(hasInvestigationTrace({ ...trace, zoomed: true })).toBe(true)
+    expect(hasInvestigationTrace({ ...trace, alarmSelected: true })).toBe(true)
+    expect(hasInvestigationTrace({ ...trace, recentDone: done('clues') })).toBe(true)
+    // 段 1 の「保存結果を確かめる」だけでは、後の段の跡ではない。
+    expect(hasInvestigationTrace({ ...trace, recentDone: done('saved') })).toBe(false)
+  })
+
+  it('確定で要確認にする段: 跡が無ければ無し、あれば 2・3、今の世代に記録・共有が済んでいれば 4 も（決定 A）', () => {
+    expect([...staleStepsOnCommit(trace)]).toEqual([])
+    expect([...staleStepsOnCommit({ ...trace, expandedRows: 1 })].sort()).toEqual([2, 3])
+    expect([...staleStepsOnCommit({ ...trace, recentDone: done('record') })].sort()).toEqual([2, 3, 4])
+  })
+
+  it('下書きの知らせには、要確認にする段と、残す強調と開いた行の数を書く', () => {
+    expect(draftTraceNotice({ highlightedRows: 3, expandedRows: 1 }, new Set([3, 2]))).toBe(
+      '読み込むと、2〜4 の段の結果（件数の推移・手掛かり・出来事の一覧）が変わり、2・3 の段を「（要確認）」にします。今の調査の跡（強調 3 行・開いた行 1 件）は消しません。',
+    )
+  })
+
+  it('状態の行に出す要確認の短い文は、段の番号を並べる', () => {
+    expect(staleShortText(new Set([4, 2, 3]))).toBe('2・3・4 の段は要確認です。')
+    expect(staleShortText(new Set())).toBeNull()
+  })
+
+  it('要確認の理由の文は、残っている要確認の段と理由で書き分け、段が無ければ出さない', () => {
+    expect(staleNoticeText(new Set([4, 2, 3]), 'conditions')).toBe(
+      '条件を変えて読み直したため、2・3・4 の段の結果は前と変わっています。強調・開いた行・手掛かりのタブはそのまま残しています。',
+    )
+    expect(staleNoticeText(new Set([3]), 'saved')).toMatch(/^保存結果から現在のデータに替えたため、3 の段の結果/)
+    expect(staleNoticeText(new Set(), 'conditions')).toBeNull()
+  })
+})
+
 describe('investigationStepsReducer', () => {
   const started = (conditionsKey: string | null) => investigationStepsReducer(
     investigationStepsReducer({ epoch: 0 } as never, { type: 'reset', entry: 'direct', entryNonce: 1, conditionsKey }),
-    { type: 'done', key: 'confirm', keepOnConditionsChange: false },
+    { type: 'done', key: 'confirm' },
   )
 
-  it('条件を変えて読み直すと段 2〜4 の済んだ操作を空にする', () => {
+  it('条件を変えて読み直しても、済んだ操作を空にしない（要確認は commit で付ける、6.3）', () => {
     const state = investigationStepsReducer(started('a'), { type: 'conditionsChanged', conditionsKey: 'b' })
-    expect([...state.done]).toEqual([])
+    expect([...state.done]).toEqual(['confirm'])
+    expect([...state.stale]).toEqual([])
   })
 
   it('保存結果から外れたとき（鍵が無い状態から替わったとき）は、済んだ操作を保つ', () => {
@@ -244,18 +297,63 @@ describe('investigationStepsReducer', () => {
     expect([...state.done]).toEqual(['confirm'])
   })
 
-  it('次の条件の変化でも残す印は、保存結果から外れたときにも消し、その次の変化では残さない', () => {
-    const marked = investigationStepsReducer(started(null), { type: 'done', key: 'overview', keepOnConditionsChange: true })
-    const left = investigationStepsReducer(marked, { type: 'conditionsChanged', conditionsKey: 'b' })
-    expect([...left.keepOnConditionsChange]).toEqual([])
-    const changed = investigationStepsReducer(left, { type: 'conditionsChanged', conditionsKey: 'c' })
-    expect([...changed.done]).toEqual([])
+  const commit = (state: ReturnType<typeof started>, reason: 'conditions' | 'saved', steps: InvestigationStep[] = [2, 3, 4]) =>
+    investigationStepsReducer(state, { type: 'commit', reason, steps: new Set(steps) })
+
+  it('要確認を付けると指定の段を要確認にし、その段の操作で外す。理由は最後の段が外れるまで保つ', () => {
+    const stale = commit(started('a'), 'conditions')
+    expect([...stale.stale].sort()).toEqual([2, 3, 4])
+    expect(stale.staleReason).toBe('conditions')
+    const confirmed = investigationStepsReducer(stale, { type: 'done', key: 'confirm' })
+    expect([...confirmed.stale].sort()).toEqual([2, 4])
+    expect(confirmed.staleReason).toBe('conditions')
+    const cleared = [{ type: 'done', key: 'clues' }, { type: 'done', key: 'record' }].reduce(
+      (state, action) => investigationStepsReducer(state, action as never), confirmed)
+    expect([...cleared.stale]).toEqual([])
+    expect(cleared.staleReason).toBeNull()
   })
 
-  it('済んだ操作が空になると世代が替わり、古い世代での済みは入れない。保存結果から外れたときは世代を保つ', () => {
+  it('要確認を付けると世代を替え、確定より前に始めた書き出しが段 4 の要確認を外さない', () => {
+    const opened = started('a')
+    const stale = commit(opened, 'conditions')
+    expect(stale.epoch).not.toBe(opened.epoch)
+    const late = investigationStepsReducer(stale, { type: 'done', key: 'record', epoch: opened.epoch })
+    expect(late.stale.has(4)).toBe(true)
+    expect(late.done.has('record')).toBe(false)
+  })
+
+  it('入口から作り直すと要確認も消す', () => {
+    const stale = commit(started('a'), 'saved')
+    const reset = investigationStepsReducer(stale, { type: 'reset', entry: 'direct', entryNonce: 2, conditionsKey: 'b' })
+    expect([...reset.stale]).toEqual([])
+    expect(reset.staleReason).toBeNull()
+  })
+
+  it('確定すると今の世代の済みを空にする（済んだ操作の集合は保つ）。跡が無いときは要確認も世代の番号も替えない', () => {
+    const opened = started('a')
+    expect([...opened.recentDone]).toEqual(['confirm'])
+    const committed = commit(opened, 'conditions', [2, 3])
+    expect([...committed.recentDone]).toEqual([])
+    expect([...committed.done]).toEqual(['confirm'])
+    expect([...committed.stale].sort()).toEqual([2, 3])
+    const again = investigationStepsReducer(committed, { type: 'done', key: 'confirm' })
+    expect([...again.recentDone]).toEqual(['confirm'])
+    const quiet = commit(opened, 'saved', [])
+    expect([...quiet.recentDone]).toEqual([])
+    expect([...quiet.stale]).toEqual([])
+    expect(quiet.epoch).toBe(opened.epoch)
+  })
+
+  it('要確認を付けたあとにも、前から残る要確認の段は保つ', () => {
+    const first = commit(started('a'), 'conditions', [2, 3, 4])
+    const second = commit(first, 'saved', [2, 3])
+    expect([...second.stale].sort()).toEqual([2, 3, 4])
+  })
+
+  it('条件が変わると世代が替わり、古い世代での済みは入れない。保存結果から外れたときは世代を保つ', () => {
     const opened = started('a')
     const record = (state: ReturnType<typeof started>, epoch: number) =>
-      investigationStepsReducer(state, { type: 'done', key: 'record', keepOnConditionsChange: false, epoch })
+      investigationStepsReducer(state, { type: 'done', key: 'record', epoch })
     expect(record(opened, opened.epoch).done.has('record')).toBe(true)
     const changed = investigationStepsReducer(opened, { type: 'conditionsChanged', conditionsKey: 'b' })
     expect(changed.epoch).not.toBe(opened.epoch)

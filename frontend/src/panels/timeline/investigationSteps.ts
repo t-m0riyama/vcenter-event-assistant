@@ -239,7 +239,9 @@ export function investigationNextAction(context: InvestigationNextContext): Inve
   const order = entryActionOrder(context.entry, context)
   const undone = order.filter((action) => !isDone(action))
   // 2. 要確認の段があるときは、その中で最も前の段の操作（done が残っていても勧める）。
+  //    入口の順で段が前後しても（起点付きは段 3 から始まる）、段の番号の小さい方を先にする。同じ段の中は入口の順。
   const staleSteps = order.filter((action) => stale.has(ACTION_DEFINITIONS[action].step))
+    .sort((a, b) => ACTION_DEFINITIONS[a].step - ACTION_DEFINITIONS[b].step)
   // 3. 今の段に残りがあればそれ、なければ先の段、それもなければ前の段の残り。
   const primary = staleSteps[0]
     ?? undone.find((action) => ACTION_DEFINITIONS[action].step === step)
@@ -270,4 +272,60 @@ export function investigationNextAction(context: InvestigationNextContext): Inve
   }
   const action = primary === 'items' && step === 3 ? null : { id: primary, label: definition.label }
   return extra({ step: definition.step, text, action })
+}
+
+/**
+ * 調査の跡（6.2）。強調と開いた行は、表示中の一覧と照らし合わせて数えた値を渡す
+ * （一覧にない行まで数えると、跡があるという判定がずっと真になる）。
+ */
+export type InvestigationTrace = {
+  /** 表示中の一覧で強調している行の数。 */
+  readonly highlightedRows: number
+  /** 表示中の一覧で開いている行の数。 */
+  readonly expandedRows: number
+  readonly zoomed: boolean
+  readonly alarmSelected: boolean
+  /** 今の世代（最後に条件を確定したあと）に済ませた操作（利用者の決定 A）。 */
+  readonly recentDone: ReadonlySet<InvestigationDoneKey>
+}
+
+/** 調査の跡があるか。条件を確定したときに要確認を付けるか、「この対象で絞る」を下書きに入れるかを決める。 */
+export function hasInvestigationTrace(trace: InvestigationTrace): boolean {
+  return trace.highlightedRows > 0 || trace.expandedRows > 0 || trace.zoomed || trace.alarmSelected
+    || [...trace.recentDone].some((key) => STEP_OF_DONE_KEY[key] >= 2)
+}
+
+/**
+ * 条件を確定したとき（と保存結果から外れたとき）に要確認にする段（6.3）。跡が無ければ付けない。
+ * 段 2・3 は跡があれば付け、段 4 は今の世代に記録・共有が済んでいたときだけ付ける（利用者の決定 A）。
+ */
+export function staleStepsOnCommit(trace: InvestigationTrace): ReadonlySet<InvestigationStep> {
+  if (!hasInvestigationTrace(trace)) return new Set()
+  return new Set<InvestigationStep>(trace.recentDone.has('record') ? [2, 3, 4] : [2, 3])
+}
+
+/** 下書きの知らせに添える文（6.2）。調査の跡があるときだけ出す。 */
+export function draftTraceNotice(
+  trace: Pick<InvestigationTrace, 'highlightedRows' | 'expandedRows'>,
+  steps: ReadonlySet<InvestigationStep>,
+): string {
+  // 拡大は下書きの期間で外れ、手掛かりを探すアラームは条件が変わると外れる（6.5）ので、残すものに数えない。
+  return `読み込むと、2〜4 の段の結果（件数の推移・手掛かり・出来事の一覧）が変わり、${[...steps].sort().join('・')} の段を「（要確認）」にします。今の調査の跡（強調 ${trace.highlightedRows} 行・開いた行 ${trace.expandedRows} 件）は消しません。`
+}
+
+/** 要確認の理由の文（6.3・4.3）。見出しの 4 行目の「詳しく」に入れる。要確認の段が無ければ null。 */
+export function staleNoticeText(
+  stale: ReadonlySet<InvestigationStep>,
+  reason: 'conditions' | 'saved' | null,
+): string | null {
+  if (stale.size === 0) return null
+  const steps = [...stale].sort().join('・')
+  const cause = reason === 'saved' ? '保存結果から現在のデータに替えた' : '条件を変えて読み直した'
+  return `${cause}ため、${steps} の段の結果は前と変わっています。強調・開いた行・手掛かりのタブはそのまま残しています。`
+}
+
+/** 状態の行に 1 行で畳んで出す、要確認の短い文（5.3・利用者の決定 B）。 */
+export function staleShortText(stale: ReadonlySet<InvestigationStep>): string | null {
+  if (stale.size === 0) return null
+  return `${[...stale].sort().join('・')} の段は要確認です。`
 }
