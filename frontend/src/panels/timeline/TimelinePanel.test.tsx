@@ -6415,6 +6415,20 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(harness.calls[1].body.from).toBe(`${fromDate}T00:05:00.000Z`)
   })
 
+  it('拡大中に期間を入力しただけでも、「下書きの期間で読み込むと、拡大は外れます。」を出す', async () => {
+    setup()
+    renderTimeline()
+    await answer(0)
+    const chart = await screen.findByRole('application', { name: /件数の推移グラフ/ })
+    chart.focus()
+    fireEvent.keyDown(chart, { key: 'ArrowRight' })
+    fireEvent.keyDown(chart, { key: 'Enter' })
+    await answer(1)
+    fireEvent.click(screen.getByLabelText('開始日').closest('details')!.querySelector('summary')!)
+    fireEvent.change(screen.getByLabelText('終了時刻'), { target: { value: '23:59' } })
+    expect(screen.getByRole('group', { name: '読み込んでいない条件の変更' })).toHaveTextContent('下書きの期間で読み込むと、拡大は外れます。')
+  })
+
   it('入力中の期間は、vCenter の変更と一緒に下書きの知らせに並べる', async () => {
     setup({ vcenters: [{ id: VC, name: 'vc-main' }] })
     renderTimeline()

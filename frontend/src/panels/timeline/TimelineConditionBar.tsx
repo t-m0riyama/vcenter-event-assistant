@@ -184,8 +184,8 @@ function DraftNotice({ c, traceNotice, onCommit }: { c: Controller; traceNotice:
         </ul>
       )}
       {traceNotice && <p className="hint">{traceNotice}</p>}
-      {/* 下書きの期間で読み込むと、拡大の履歴は消える（6.4）。 */}
-      {c.draft.range && c.canUndoZoom && <p className="hint">下書きの期間で読み込むと、拡大は外れます。</p>}
+      {/* 下書きの期間（入力中の期間を含む）で読み込むと、拡大の履歴は消える（6.4）。 */}
+      {(c.draft.range || c.pendingRangeParts) && c.canUndoZoom && <p className="hint">下書きの期間で読み込むと、拡大は外れます。</p>}
       <p className="timeline-bar__draft-actions">
         <button type="button" className="btn btn--filled" data-draft-commit onClick={onCommit}>この条件で読み込む</button>
         <button type="button" className="btn btn--gray" onClick={c.discardDraft}>変更を取り消す</button>

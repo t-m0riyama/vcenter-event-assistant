@@ -1423,6 +1423,42 @@ describe('useTimelineViewController', () => {
       expect(result.current.draftDiscardedNotice).toBeNull()
     })
 
+    it('期間の入力欄に入力しただけ（「この期間にする」を押していない）でも、URL の取り込みで捨てたことを知らせる', async () => {
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      act(() => result.current.setRangeParts({ ...result.current.rangeParts, fromTime: '00:05' }))
+      expect(result.current.hasDraft).toBe(true)
+      navigateTo('#/timeline?range=6h&entity=vm-z')
+      await waitFor(() => expect(harness.calls).toHaveLength(2))
+      expect(result.current.draftDiscardedNotice).not.toBeNull()
+      expect(result.current.pendingRangeParts).toBeNull()
+      expect(result.current.hasDraft).toBe(false)
+    })
+
+    it('誤った値の入力だけでも、スナップショットを開くと捨てたことを知らせる', async () => {
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      act(() => result.current.setRangeParts({ fromDate: '', fromTime: '', toDate: '', toTime: '' }))
+      expect(result.current.hasDraft).toBe(true)
+      act(() => result.current.showSavedResult(
+        { snapshotId: 'snap-1', note: 'メモ', savedAt: '2026-03-22T00:30:00.000Z', result: emptyViewResponse() },
+        { from: '2026-03-22T00:00:00.000Z', to: '2026-03-22T00:30:00.000Z' },
+      ))
+      expect(result.current.draftDiscardedNotice).not.toBeNull()
+      expect(result.current.hasDraft).toBe(false)
+    })
+
+    it('対象の欄を元の名前に書き戻しただけなら、URL の取り込みで捨てた知らせを出さない（下書きありの判定と揃える）', async () => {
+      window.history.replaceState(null, '', '/#/timeline?range=1h&entity=vm-a')
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      act(() => result.current.setEntityInput('vm-a'))
+      expect(result.current.hasDraft).toBe(false)
+      navigateTo('#/timeline?range=6h')
+      await waitFor(() => expect(harness.calls).toHaveLength(2))
+      expect(result.current.draftDiscardedNotice).toBeNull()
+    })
+
     it('捨てた知らせは、閉じるか次に下書きを書くと消える', async () => {
       const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
       await answer(0)

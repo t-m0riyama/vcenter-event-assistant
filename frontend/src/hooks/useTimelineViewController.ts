@@ -170,6 +170,28 @@ function configDiffQueryFor(conditions: TimelineConditions, range: ResolvedRange
  *   送信中は 1 本だけにし、その間に条件が変わったら最新の条件を 1 つだけ保留して、終わってから送る。
  *   古い要求の応答は捨てる。
  */
+/**
+ * 読み込んでいない変更があるか（6.1）。下書きの差分のほか、対象の欄の待ち時間の途中の入力と、期間の入力欄で入力したが
+ * 「この期間にする」を押していない値（誤った値を含む）も含める。「下書きあり」の表示・知らせと、新しい条件で開いたときに
+ * 「捨てました」を出すかの判定は、すべてこれで決める（入力中の値の扱いを揃えるため）。
+ */
+function hasUnloadedChanges(state: {
+  conditions: TimelineConditions
+  draft: ConditionDraft
+  urlIssue: boolean
+  entityInput: { value: string; edited: boolean }
+  pendingRangeParts: ZonedRangeParts | null
+}): boolean {
+  const pending = normalizeConditionDraft(state.conditions, state.draft)
+  if (!isEmptyConditionDraft(pending)) return true
+  // URL の条件が読めないあいだは、既定と同じ値を選び直した下書きも読み込む対象になる。
+  if (state.urlIssue && !isEmptyConditionDraft(state.draft)) return true
+  if (state.pendingRangeParts) return true
+  if (!state.entityInput.edited) return false
+  const shown = applyConditionDraft(state.conditions, pending)
+  return state.entityInput.value.trim() !== shown.entity || shown.entityMoid !== null
+}
+
 export function useTimelineViewController(
   onError: (e: string | null) => void,
   { active = true, onLeaveSaved }: {
@@ -499,8 +521,13 @@ export function useTimelineViewController(
    * 捨てた下書きがあれば、条件の欄で知らせる。
    */
   const dropDraftForNewEntry = useCallback(() => {
-    const pending = !isEmptyConditionDraft(normalizeConditionDraft(conditionsRef.current, draftRef.current))
-      || entityDraftRef.current.edited
+    const pending = hasUnloadedChanges({
+      conditions: conditionsRef.current,
+      draft: draftRef.current,
+      urlIssue: urlIssueRef.current !== null,
+      entityInput: entityDraftRef.current,
+      pendingRangeParts: rangeEditRef.current.pendingRangeParts,
+    })
     draftRef.current = EMPTY_CONDITION_DRAFT
     setDraft(EMPTY_CONDITION_DRAFT)
     setRangeDraft(null)
@@ -1037,10 +1064,7 @@ export function useTimelineViewController(
     /** 確定した条件との差分だけにした下書き。 */
     draft: pendingDraft,
     /** 下書きがあるか（対象の欄の待ち時間の途中の入力も含む）。 */
-    hasDraft: !isEmptyConditionDraft(pendingDraft)
-      || (urlIssue !== null && !isEmptyConditionDraft(draft))
-      || (entityDraft.edited && (entityDraft.value.trim() !== draftConditions.entity || draftConditions.entityMoid !== null))
-      || pendingRangeParts !== null,
+    hasDraft: hasUnloadedChanges({ conditions, draft, urlIssue: urlIssue !== null, entityInput: entityDraft, pendingRangeParts }),
     commitDraft,
     discardDraft,
     draftDiscardedNotice: draftDiscarded ? DRAFT_DISCARDED_NOTICE : null,
