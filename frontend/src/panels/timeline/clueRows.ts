@@ -322,20 +322,56 @@ export function matchHighlight(
     const listedIds = new Set(listing.items.map(({ id }) => id))
     const pressed = rule.pressed
       .filter(({ id }) => !sameWidth || !listedIds.has(id))
-      .map(({ fromUtc, toUtc, key }) => ({ from: parseApiUtcInstantMs(fromUtc), to: parseApiUtcInstantMs(toUtc), key }))
+      .map(({ id, fromUtc, toUtc, key }) => ({
+        from: parseApiUtcInstantMs(fromUtc), to: parseApiUtcInstantMs(toUtc), key, listed: listedIds.has(id),
+      }))
+    const order = new Map(listing.items.map(({ id }, index) => [id, index]))
+    /**
+     * 押した行の終わりと同じ時刻に始まる行の前に、同じ時刻の鍵の違う行が並んでいるか。
+     * 一覧は同時刻を種類と元の ID の順で並べ、隣り合う同じ鍵だけをまとめる。押した行の最後の項目と
+     * この行の間に鍵の違う行が挟まるなら、この行は押した行の一部ではなく、別のまとまりである。
+     */
+    const separatedAtEnd = (row: TimelineViewItem, at: number, key: string) => {
+      const index = order.get(row.id) ?? -1
+      return listing.items.some((other, otherIndex) => otherIndex < index
+        && parseApiUtcInstantMs(other.timestamp_utc) === at && timelineMergeKey(other) !== key)
+    }
+    /**
+     * 押した行の一部（拡大で分かれた後半）か、押した行を含むまとまり（種別を外す・戻すでまとまった行）か。
+     * 区間が端点だけで接する行は、別のまとまりのことがあるので見分ける。見分けられないときは当てない
+     * （ほかの出来事を余分に強調するより、端の 1 件を漏らす方がよい）。
+     */
+    const partOf = (row: TimelineViewItem, key: string, part: (typeof pressed)[number]) => {
+      if (part.key !== key) return false
+      const start = parseApiUtcInstantMs(row.timestamp_utc)
+      const end = row.end_utc ? parseApiUtcInstantMs(row.end_utc) : start
+      if (end < part.from || start > part.to) return false
+      // 押した行より前から始まる行は、押した行の途中まで続けば押した行を含むまとまり。
+      // 押した行の始まりちょうどで終わる行は、押した行の ID が一覧から消えた（まとまった）ときだけ当てる。
+      if (start < part.from) return end > part.from || !part.listed
+      // 押した行の始まりから終わりの前までに始まる行は、分かれた後半。押した行の始まりは押したときの印の範囲の中にあるので、
+      // 印の範囲に入る行は上の判定ですでに当たっている。
+      if (start < part.to) return true
+      // 押した行の終わりちょうどに始まる行は、間に鍵の違う行が挟まらなければ、分かれた最後の項目。
+      return !separatedAtEnd(row, part.to, key)
+    }
     matched = new Set(listing.items.filter((row) => {
       if (itemMarkerLane(row) !== rule.lane || !inScope(row, rule.scope)) return false
       // 印に入るかは、幅が同じなら印と同じく行の始まりで、違えば行の範囲の重なりで決める。
       if (sameWidth) {
         const at = parseApiUtcInstantMs(row.timestamp_utc)
         if (at >= from && at < to) return true
-      } else if (overlaps(row, from, to, true)) {
-        return true
+      } else {
+        // 印の範囲の前から始まる行は、範囲の中まで続くときだけ当てる。範囲の始まりちょうどで終わる行は、
+        // 範囲の前のまとまりのことがある（範囲の始まりの項目が押した行なら、下の押した行の照合で当たる）。
+        const start = parseApiUtcInstantMs(row.timestamp_utc)
+        const end = row.end_utc ? parseApiUtcInstantMs(row.end_utc) : start
+        if (start >= from ? start < to : end > from) return true
       }
       // 幅が同じでも、種別を外すと間の行が消えてまとまり方が変わる（先頭が印の範囲の前の行にまとまり、押した行の ID が消える）。
-      // そのときと幅が違うときは、押した行の区間に重なり、まとめ方の鍵が同じ行にも当てる。
+      // そのときと幅が違うときは、押した行の一部か、押した行を含むまとまりにも当てる。
       const key = timelineMergeKey(row)
-      return key !== null && pressed.some((part) => part.key === key && overlaps(row, part.from, part.to))
+      return key !== null && pressed.some((part) => partOf(row, key, part))
     }).map(({ id }) => id))
   } else {
     const { clue } = rule

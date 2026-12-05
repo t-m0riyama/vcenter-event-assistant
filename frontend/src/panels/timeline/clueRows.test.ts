@@ -337,6 +337,45 @@ describe('matchHighlight', () => {
     expect(ids(matchHighlight({ ids: new Set(marker10.itemIds), rule }, listing(items)))).toEqual(['event:3', 'event:4'])
   })
 
+  it('拡大したあと、押した行の終わりちょうどに始まる同じ鍵の別のまとまりには当てず、分かれた最後の項目には当てる', () => {
+    // 1200 秒の幅で 00:00〜00:20 の印を押した。押した event:1 は 00:15〜00:28 のまとまり。
+    const pressedRow = row('event:1', { timestamp_utc: '2026-03-22T00:15:00Z', end_utc: '2026-03-22T00:28:00Z' })
+    const rule = marker({
+      fromUtc: '2026-03-22T00:00:00Z', bucketSeconds: 1200,
+      pressed: [{ id: pressedRow.id, fromUtc: pressedRow.timestamp_utc, toUtc: pressedRow.end_utc!, key: timelineMergeKey(pressedRow)! }],
+    })
+    const description = { ids: new Set(['event:1']), rule }
+    // 00:28 に別種の event:3 と、同じ鍵の event:4 が並ぶ（別のまとまり）。300 秒の幅に拡大する。
+    const head = row('event:1', { timestamp_utc: '2026-03-22T00:15:00Z', end_utc: '2026-03-22T00:20:00Z' })
+    const otherType = row('event:3', { timestamp_utc: '2026-03-22T00:28:00Z', end_utc: null, ref: { entity_moid: 'host-1', event_type: 'Other' } })
+    const separate = row('event:4', { timestamp_utc: '2026-03-22T00:28:00Z', end_utc: null })
+    expect(ids(matchHighlight(description, listing([head, otherType, separate], 300)))).toEqual(['event:1'])
+    // 拡大で分かれ、押した行の最後の項目が 00:28 の単独の行になったときは、その行に当てる。
+    const last = row('event:2', { timestamp_utc: '2026-03-22T00:28:00Z', end_utc: null })
+    expect(ids(matchHighlight(description, listing([head, last, otherType, separate], 300)))).toEqual(['event:1', 'event:2'])
+  })
+
+  it('幅が違うとき、印の範囲の始まりちょうどで終わる範囲の前のまとまりには、押した行を含むときだけ当てる', () => {
+    // 600 秒の幅で 00:10〜00:20 の印を押した。押した行は 00:10 の単独のイベント。
+    const pressedRow = row('event:2', { timestamp_utc: '2026-03-22T00:10:00Z', end_utc: null })
+    const pressed = [{ id: pressedRow.id, fromUtc: pressedRow.timestamp_utc, toUtc: pressedRow.timestamp_utc, key: timelineMergeKey(pressedRow)! }]
+    const before = row('event:1', { timestamp_utc: '2026-03-22T00:05:00Z', end_utc: '2026-03-22T00:10:00Z' })
+    // 押した行が一覧に残っていれば、00:10 で終わる前のまとまりは別の出来事。
+    const otherType = row('event:5', { timestamp_utc: '2026-03-22T00:05:00Z', end_utc: '2026-03-22T00:10:00Z', ref: { entity_moid: 'host-1', event_type: 'Other' } })
+    expect(ids(matchHighlight({ ids: new Set(['event:2']), rule: marker({ pressed }) }, listing([otherType, pressedRow], 1200))))
+      .toEqual(['event:2'])
+    // 同じ鍵の前のまとまりが押した行の始まりちょうどで終わっていても（間に別の行が挟まる）、押した行が残っていれば当てない。
+    // 間の行は情報のレベルで、印のレーンには載らない。
+    const breaker = row('event:6', { timestamp_utc: '2026-03-22T00:10:00Z', end_utc: null, level: 'info', ref: { entity_moid: 'host-1', event_type: 'Other' } })
+    expect(ids(matchHighlight({ ids: new Set(['event:2']), rule: marker({ pressed }) }, listing([before, breaker, pressedRow], 1200))))
+      .toEqual(['event:2'])
+    // 押した行が前のまとまりに入って消えたときは、そのまとまりに当てる。
+    expect(ids(matchHighlight({ ids: new Set(['event:2']), rule: marker({ pressed }) }, listing([before], 1200))))
+      .toEqual(['event:1'])
+    // 押した行と関係のない、範囲の始まりちょうどで終わるまとまりには当てない。
+    expect(matchHighlight({ ids: new Set(['event:2']), rule: marker({ pressed }) }, listing([otherType], 1200))).toEqual([])
+  })
+
   it('広い期間で押したまとめた行の後半は、拡大して分かれても、同じまとめ方の鍵の行にだけ当たる', () => {
     // 1200 秒で 00:00〜00:20 の印を押した。押した行は 00:15 から 00:28 まで続く。
     const pressedRow = row('event:1', { timestamp_utc: '2026-03-22T00:15:00Z', end_utc: '2026-03-22T00:28:00Z' })
