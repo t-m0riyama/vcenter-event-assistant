@@ -72,7 +72,7 @@ export async function shots(page, { save }) {
   await show(snapshotToggle)
   await snapshotToggle.click()
   await snapshots.getByText(reason, { exact: true }).first().waitFor()
-  const saved = snapshots.getByRole('button', { name: 'デモ: ホスト切断を調べたときのタイムライン' })
+  const saved = snapshots.getByRole('button', { name: 'デモ: ホスト切断を調べたときのタイムライン', exact: true })
   await saved.waitFor()
 
   const patternCard = page.getByRole('region', { name: '検知した障害パターン' })
