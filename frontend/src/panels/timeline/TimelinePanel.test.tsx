@@ -1965,6 +1965,31 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       .toHaveTextContent(/^条件を変えたため、強調していた行は一覧にありません。$/)
   })
 
+  it('種別を外して読み直し、押した行が前の行とまとまっても（期間の長さは同じ）、まとめた行を強調する', async () => {
+    setup()
+    window.history.replaceState(null, '', '/#/timeline?from=2026-03-22T00:00:00Z&to=2026-03-22T01:00:00Z')
+    renderTimeline()
+    const response = populated()
+    const [event, alert] = response.items
+    // 同じ種別・対象・レベルの 2 つのイベントの間にログの行があり、別の行になっている。
+    const before = { ...event, timestamp_utc: '2026-03-22T00:15:00Z', end_utc: null, count: 1 }
+    const log = { ...LOG_ITEM_EXAMPLE, timestamp_utc: '2026-03-22T00:18:00Z', end_utc: null, level: 'error', count: 1 }
+    const after = { ...event, id: 'event:5', timestamp_utc: '2026-03-22T00:25:00Z', end_utc: null, count: 1, ref: { ...event.ref, event_id: 5 } }
+    await answer(0, { ...response, items: [before, log, after, alert] })
+    const range = ['2026-03-22T00:20:00Z', '2026-03-22T00:40:00Z'].map((time) => formatIsoInTimeZone(time, 'UTC')).join(' ～ ')
+    const eventMarker = within(screen.getByRole('region', { name: '重要な出来事と構成変更' }))
+      .getAllByRole('button', { name: /^イベント 1 件/ }).find((button) => button.getAttribute('aria-label')!.includes(range))!
+    fireEvent.click(eventMarker)
+    expect(highlights().map((row) => row.dataset.itemId)).toEqual(['event:5'])
+
+    // ログを外すと、2 つのイベントは前のイベントの ID の 1 行にまとまる（始まりは押した印の範囲の前）。
+    fireEvent.click(screen.getByLabelText('ログ'))
+    await answer(1, { ...response, items: [{ ...before, end_utc: '2026-03-22T00:25:00Z', count: 2 }, alert] })
+    expect(harness.calls[1].body.sources).not.toContain('log')
+    expect(highlights().map((row) => row.dataset.itemId)).toEqual(['event:1'])
+    expect(highlightNotice()).toHaveTextContent('の 1 行を強調しています（出来事 2 件）')
+  })
+
   it('当たる行が無いときの「手掛かりに戻る」は、元のカードが今の結果に無ければ手掛かりの見出しへ移る', async () => {
     setup()
     renderTimeline()

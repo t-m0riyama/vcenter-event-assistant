@@ -238,23 +238,29 @@ describe('matchHighlight', () => {
     const buckets = ['00:00', '00:10', '00:20'].map((time) => ({
       bucket_start_utc: `2026-03-22T${time}:00Z`, event_total: 0, event_notable: 0, alert: 0, metric_breach: 0, log_error: 0,
     }))
+    // まとめていない行は end_utc を持たない（実際の一覧と同じ）。
+    const at = (id: string, timestamp_utc: string, overrides: Partial<TimelineViewItem> = {}) =>
+      row(id, { timestamp_utc, end_utc: null, ...overrides })
     const items = [
-      row('event:1', { timestamp_utc: '2026-03-22T00:00:00Z' }),
-      row('event:2', { timestamp_utc: '2026-03-22T00:09:59Z', level: 'error' }),
+      // event:1 と event:5 は同じまとめ方の鍵の別のまとまり（間に別の行があり、区間は重ならない）。
+      at('event:1', '2026-03-22T00:00:00Z'),
+      at('event:2', '2026-03-22T00:09:59Z', { level: 'error' }),
       // 情報の行は印にしないが、構成変更なら印にする
-      row('event:3', { timestamp_utc: '2026-03-22T00:05:00Z', level: 'info' }),
-      row('event:4', { timestamp_utc: '2026-03-22T00:06:00Z', level: 'info', config_change_kind: 'vm_reconfigure' }),
+      at('event:3', '2026-03-22T00:05:00Z', { level: 'info' }),
+      at('event:4', '2026-03-22T00:06:00Z', { level: 'info', config_change_kind: 'vm_reconfigure' }),
       // 前のバケットから続くまとめた行（始まりで印に載る）
-      row('event:5', { timestamp_utc: '2026-03-22T00:10:00Z', end_utc: '2026-03-22T00:22:00Z' }),
-      row('alert:1', { kind: 'alert', timestamp_utc: '2026-03-22T00:12:00Z', level: 'critical' }),
-      row('metric:1', { kind: 'metric', timestamp_utc: '2026-03-22T00:12:00Z', level: 'critical' }),
-      row('log:1', { kind: 'log', timestamp_utc: '2026-03-22T00:24:00Z', level: 'error' }),
+      at('event:5', '2026-03-22T00:10:00Z', { end_utc: '2026-03-22T00:22:00Z' }),
+      at('alert:1', '2026-03-22T00:12:00Z', { kind: 'alert', level: 'critical' }),
+      at('metric:1', '2026-03-22T00:12:00Z', { kind: 'metric', level: 'critical' }),
+      at('log:1', '2026-03-22T00:24:00Z', { kind: 'log', level: 'error' }),
+      // 同じ鍵の別のまとまり（印の範囲の後）
+      at('event:7', '2026-03-22T00:23:00Z'),
       // 期間の終わり以降は印にしない
-      row('event:6', { timestamp_utc: '2026-03-22T00:25:00Z' }),
+      at('event:6', '2026-03-22T00:25:00Z'),
     ]
     const toUtc = '2026-03-22T00:25:00Z'
     const lanes = buildItemMarkers(items, buckets, 600, toUtc)
-    expect(lanes.flatMap(({ markers }) => markers)).toHaveLength(5)
+    expect(lanes.flatMap(({ markers }) => markers)).toHaveLength(6)
     for (const { kind, markers } of lanes) {
       for (const { bucketIndex, bucketCount, itemIds } of markers) {
         const from = Date.parse(buckets[bucketIndex].bucket_start_utc)
@@ -297,6 +303,19 @@ describe('matchHighlight', () => {
     expect(ids(matchHighlight(description, listing([before, merged], 1200)))).toEqual(['event:7'])
     // 同じ幅の一覧では、印と同じく始まりで当てる（範囲の前から始まる行は印に載らない）。
     expect(ids(matchHighlight(description, listing([before, merged], 300)))).toEqual([])
+  })
+
+  it('幅が同じでも、種別を外して前の行とまとまった行に、押した行の区間とまとめ方の鍵で当たる', () => {
+    // 押したときの一覧: 同じ鍵の 2 つのイベントの間にログの行があり、別の行だった。00:10〜00:20 の印で後ろの行を押した。
+    const pressedRow = row('event:2', { timestamp_utc: '2026-03-22T00:12:00Z', end_utc: null })
+    const rule = marker({ pressed: [{ fromUtc: pressedRow.timestamp_utc, toUtc: pressedRow.timestamp_utc, key: timelineMergeKey(pressedRow)! }] })
+    const description = { ids: new Set(['event:2']), rule }
+    // ログを外して読み直すと（幅は同じ）、前のイベントの ID の 1 行にまとまる。始まりは印の範囲の前。
+    const merged = row('event:1', { timestamp_utc: '2026-03-22T00:05:00Z', end_utc: '2026-03-22T00:12:00Z' })
+    // 同じ鍵でも別のまとまり（区間が重ならない）と、区間に重なる別の鍵の行には当てない。
+    const laterGroup = row('event:9', { timestamp_utc: '2026-03-22T00:30:00Z', end_utc: '2026-03-22T00:35:00Z' })
+    const otherType = row('event:3', { timestamp_utc: '2026-03-22T00:06:00Z', end_utc: null, ref: { entity_moid: 'host-1', event_type: 'Other' } })
+    expect(ids(matchHighlight(description, listing([merged, otherType, laterGroup], 600)))).toEqual(['event:1'])
   })
 
   it('広い期間で押したまとめた行の後半は、拡大して分かれても、同じまとめ方の鍵の行にだけ当たる', () => {

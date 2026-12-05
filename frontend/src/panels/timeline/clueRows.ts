@@ -239,8 +239,9 @@ export type HighlightRule =
   /**
    * 件数の推移のマーカー: レーンの種別と、印が表すバケットの時刻の範囲（終わりは含まない）。
    * 押したときと同じバケットの幅なら印と同じく行の始まりで当て（元の一覧で印とちょうど一致する）、
-   * 幅が違えば（拡大・戻す）、行の始まりから end_utc までの範囲が [fromUtc, toUtc) に重なる行か、
-   * 押した行の区間に重なり、まとめ方の鍵（`timelineMergeKey`）が同じ行に当てる（拡大で分かれたまとめた行の後半）。
+   * 幅が違えば（拡大・戻す）、行の始まりから end_utc までの範囲が [fromUtc, toUtc) に重なる行に当てる。
+   * どちらの幅でも、押した行の区間に重なり、まとめ方の鍵（`timelineMergeKey`）が同じ行にも当てる
+   * （拡大で分かれたまとめた行の後半や、種別を外して前の行とまとまった行）。
    */
   | {
     kind: 'marker'
@@ -321,11 +322,15 @@ export function matchHighlight(
     }))
     matched = new Set(listing.items.filter((row) => {
       if (itemMarkerLane(row) !== rule.lane || !inScope(row, rule.scope)) return false
+      // 印に入るかは、幅が同じなら印と同じく行の始まりで、違えば行の範囲の重なりで決める。
       if (sameWidth) {
         const at = parseApiUtcInstantMs(row.timestamp_utc)
-        return at >= from && at < to
+        if (at >= from && at < to) return true
+      } else if (overlaps(row, from, to, true)) {
+        return true
       }
-      if (overlaps(row, from, to, true)) return true
+      // 幅が同じでも、種別を外すと間の行が消えてまとまり方が変わる（先頭が印の範囲の前の行にまとまる）。
+      // どちらの幅でも、押した行の区間に重なり、まとめ方の鍵が同じ行にも当てる。
       const key = timelineMergeKey(row)
       return key !== null && pressed.some((part) => part.key === key && overlaps(row, part.from, part.to))
     }).map(({ id }) => id))
