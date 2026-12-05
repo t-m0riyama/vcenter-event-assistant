@@ -928,16 +928,22 @@
 }
 
 .timeline-evidence__list {
-  padding-inline-start: var(--spacing-5);
   margin: var(--spacing-2) 0 var(--spacing-3);
-}
-
-.timeline-evidence__list li + li {
-  margin-top: var(--spacing-2);
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-2);
 }
 
 .timeline-evidence__list li > p {
   margin: 0 0 var(--spacing-1);
+}
+
+.timeline-evidence__list .timeline-link {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 @media (max-width: 768px) {

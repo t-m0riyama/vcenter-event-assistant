@@ -535,6 +535,17 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(evidence.queryByText('手掛かりを読み込むと候補が出ます。')).not.toBeInTheDocument()
   })
 
+  it('証跡のリストは行頭の点と字下げを除き、追加先のリンクを折り返せる', () => {
+    const rules = timelineStyles().filter((rule): rule is CSSStyleRule => rule instanceof CSSStyleRule)
+    const list = rules.find((rule) => rule.selectorText === '.timeline-evidence__list')?.style
+    expect(list?.getPropertyValue('list-style')).toBe('none')
+    expect(list?.getPropertyValue('padding')).toBe('0px')
+    expect(list?.getPropertyValue('gap')).toBe('var(--spacing-2)')
+    const link = rules.find((rule) => rule.selectorText === '.timeline-evidence__list .timeline-link')?.style
+    expect(link?.getPropertyValue('white-space')).toBe('normal')
+    expect(link?.getPropertyValue('overflow-wrap')).toBe('anywhere')
+  })
+
   it('手掛かりのタブはクリックと左右の矢印・Home・End で選び、対応するパネルとフォーカスを切り替える', async () => {
     setup()
     renderTimeline()
@@ -992,14 +1003,33 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(picker).toBeVisible()
     fireEvent.change(picker, { target: { value: ALARM_ID } })
     expect(await screen.findByText(/サーバが混み合っています/)).toBeVisible()
+    const evidence = within(screen.getByRole('region', { name: 'インシデントに記録' }))
+    expect(evidence.getByText('サーバが混み合っているため、候補を出せません。')).toBeVisible()
+    expect(evidence.queryByRole('list', { name: '裏付けとして追加する候補' })).not.toBeInTheDocument()
     expect(screen.getByRole('tab', { name: '検知と変更', selected: true })).toBeVisible()
     expect(screen.getByRole('button', { name: '期間全体の手掛かりに戻す' })).toBeVisible()
     await act(async () => vi.advanceTimersByTimeAsync(10_000))
     expect(clues).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole('button', { name: '手掛かりを再読み込み' }))
     await screen.findByRole('region', { name: 'アラームの手掛かり' })
+    expect(evidence.queryByText('サーバが混み合っているため、候補を出せません。')).not.toBeInTheDocument()
     expect(clues).toHaveBeenCalledTimes(2)
     expect(harness.calls).toHaveLength(1)
+  })
+
+  it('アラームの手掛かりの取得に失敗したため裏付け候補を出せないと伝える', async () => {
+    const { clues } = setupAlarmClues()
+    clues.mockImplementationOnce(() => jsonResponse({}, 500))
+    renderTimeline()
+    await answer(0)
+    const evidence = within(screen.getByRole('region', { name: 'インシデントに記録' }))
+    expect(evidence.getByRole('list', { name: '裏付けとして追加する候補' })).toBeVisible()
+    const picker = await screen.findByRole('combobox', { name: '手掛かりを探すアラーム' })
+    fireEvent.change(picker, { target: { value: ALARM_ID } })
+    expect(await evidence.findByText('手掛かりを読み込めなかったため、候補を出せません。')).toBeVisible()
+    expect(evidence.queryByRole('list', { name: '裏付けとして追加する候補' })).not.toBeInTheDocument()
+    fireEvent.change(picker, { target: { value: '' } })
+    expect(evidence.getByRole('list', { name: '裏付けとして追加する候補' })).toBeVisible()
   })
 
   function markerResponse() {
@@ -3125,6 +3155,8 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       const region = within(screen.getByRole('region', { name }))
       expect(region.getByText(status === 422 ? new RegExp(message) : /読み込みに失敗したため表示できません/)).toBeVisible()
     }
+    const evidence = within(screen.getByRole('region', { name: 'インシデントに記録' }))
+    expect(evidence.getByText('手掛かりを読み込めなかったため、候補を出せません。')).toBeVisible()
     const overview = within(screen.getByRole('region', { name: '件数の推移' }))
     const button = overview.getByRole('button', { name: '調査条件へ移動' })
     expect(screen.getAllByRole('button', { name: '調査条件へ移動' })).toEqual([button])
@@ -3132,9 +3164,12 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(within(conditions).getByRole('heading', { name: '調査条件' })).toHaveFocus()
   })
 
-  it.each([[503, /混み合って/], [429, /短時間に操作が多すぎます/]] as const)(
+  it.each([
+    [503, /混み合って/, 'サーバが混み合っているため、候補を出せません。'],
+    [429, /短時間に操作が多すぎます/, '短時間に操作が多すぎるため、候補を出せません。'],
+  ] as const)(
     '混雑や回数制限（%s）は時間をおくよう案内し、警告の再読み込みボタン 1 つで再試行する',
-    async (status, reason) => {
+    async (status, reason, evidenceReason) => {
       setup()
       renderTimeline()
       await waitFor(() => expect(harness.calls).toHaveLength(1))
@@ -3152,6 +3187,8 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         const region = within(screen.getByRole('region', { name }))
         expect(region.getByText(/時間をおいて再読み込みしてください/)).toHaveTextContent(reason)
       }
+      const evidence = within(screen.getByRole('region', { name: 'インシデントに記録' }))
+      expect(evidence.getByText(evidenceReason)).toBeVisible()
       expect(screen.getAllByRole('button', { name: '再読み込み' })).toEqual([retry])
       expect(screen.queryByRole('button', { name: '調査条件へ移動' })).not.toBeInTheDocument()
       expect(harness.calls).toHaveLength(failedCallCount)
@@ -5249,7 +5286,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     await act(async () => harness.calls[0].resolve(jsonResponse({ detail: '失敗しました' }, 500)))
     await screen.findByRole('alert')
     expectPendingChat()
-    expect(screen.getByText('手掛かりを読み込むと候補が出ます。')).toBeVisible()
+    expect(screen.getByText('手掛かりを読み込めなかったため、候補を出せません。')).toBeVisible()
     expect(onOpenInChat).not.toHaveBeenCalled()
   })
 

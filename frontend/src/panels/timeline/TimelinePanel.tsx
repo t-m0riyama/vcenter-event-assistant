@@ -869,6 +869,12 @@ export function TimelinePanel({
     }
   }
 
+  const evidenceCluesStatus = selectedAlarmClues ? clueResult?.status : c.error?.kind
+  const evidenceCluesUnavailableReason = evidenceCluesStatus === 'busy' ? 'サーバが混み合っているため、候補を出せません。'
+    : evidenceCluesStatus === 'rate_limited' ? '短時間に操作が多すぎるため、候補を出せません。'
+      : evidenceCluesStatus === 'error' || evidenceCluesStatus === 'invalid' ? '手掛かりを読み込めなかったため、候補を出せません。'
+        : undefined
+
   // 種別を省いたときは、「N 件の出来事」が省いた種別を含まないことを添える（ライブ領域でも読み上げる）
   const omittedKinds = omittedKindLabels(data?.omitted_sources ?? [])
   const statusNotes = omittedKinds.length > 0 ? [`${omittedKinds.join('・')}は省いています`] : []
@@ -1536,6 +1542,7 @@ export function TimelinePanel({
         <div className="timeline-records__grid">
           <TimelineEvidenceSection
             clues={selectedAlarmClues ? alarm : data?.highlights ?? null}
+            cluesUnavailableReason={evidenceCluesUnavailableReason}
             timeZone={c.timeZone}
             showingPreviousResult={!resultMatchesConditions}
             evidence={recordedEvidence}

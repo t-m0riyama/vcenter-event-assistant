@@ -74,8 +74,9 @@ function EvidenceCandidate({ candidate, disabledReasonId }: { candidate: Candida
   )
 }
 
-export function TimelineEvidenceSection({ clues, timeZone, showingPreviousResult, evidence }: {
+export function TimelineEvidenceSection({ clues, cluesUnavailableReason, timeZone, showingPreviousResult, evidence }: {
   clues: EvidenceClues | null
+  cluesUnavailableReason?: string
   timeZone: string
   showingPreviousResult: boolean
   evidence: ReadonlyMap<string, RecordedEvidence>
@@ -92,8 +93,8 @@ export function TimelineEvidenceSection({ clues, timeZone, showingPreviousResult
       <h4 id={`${id}-candidates`}>裏付けとして追加する候補</h4>
       {disabledReasonId && <p className="hint" id={disabledReasonId}>{TIMELINE_VIEWER_REASON}</p>}
       {showingPreviousResult && candidates.size > 0 && <p className="hint">表示中の前の結果から作った候補です。</p>}
-      {clues === null ? <p className="hint">手掛かりを読み込むと候補が出ます。</p> : candidates.size > 0 ? (
-        <ul className="timeline-evidence__list" aria-labelledby={`${id}-candidates`}>
+      {clues === null ? <p className="hint">{cluesUnavailableReason ?? '手掛かりを読み込むと候補が出ます。'}</p> : candidates.size > 0 ? (
+        <ul className="timeline-evidence__list" role="list" aria-labelledby={`${id}-candidates`}>
           {Array.from(candidates, ([key, candidate]) => (
             <EvidenceCandidate key={key} candidate={candidate} disabledReasonId={disabledReasonId} />
           ))}
@@ -102,7 +103,7 @@ export function TimelineEvidenceSection({ clues, timeZone, showingPreviousResult
       <h4 id={`${id}-linked`}>この画面から追加した証跡</h4>
       <p className="hint">この一覧は画面を再読み込みすると消えます。</p>
       {evidence.size > 0 ? (
-        <ul className="timeline-evidence__list" aria-labelledby={`${id}-linked`}>
+        <ul className="timeline-evidence__list" role="list" aria-labelledby={`${id}-linked`}>
           {Array.from(evidence, ([key, { incidentId, label }]) => (
             <li key={key}>
               {label} <a className="timeline-link" href={incidentHash(incidentId)}>インシデントを開く（ID {incidentId}）</a>
