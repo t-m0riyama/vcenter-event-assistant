@@ -37,7 +37,7 @@ import { TimelineExportControls } from './TimelineExportControls'
 import { useTimelineExportActivity } from './useTimelineExportActivity'
 import { ConfigChangesCard, TimelineHighlights } from './TimelineHighlights'
 import { buildClueLinks, type ClueActions, type ClueTab } from './clueLinks'
-import { matchHighlight, needsPatternEventTypes, type HighlightDescription, type HighlightRule } from './clueRows'
+import { matchHighlight, needsPatternEventTypes, timelineMergeKey, type HighlightDescription, type HighlightRule } from './clueRows'
 import { AlarmClueCards } from './AlarmClueCards'
 import { useAlarmClues } from './useAlarmClues'
 import { TimelineConfigDiffSection } from './TimelineConfigDiffSection'
@@ -185,8 +185,11 @@ export function TimelinePanel({
     rangeLabel?: string
     clueKey?: string
     snapshotId: string | undefined
-    /** 押したときに要求していた条件。同じ条件のまま行が消えたのか、条件を変えたのかで、当たらないときの知らせを分ける。 */
-    requestedConditionsKey: string | null
+    /**
+     * 押したときに表示していた結果の条件。同じ条件のまま行が消えたのか、条件を変えたのかで、当たらないときの知らせを分ける。
+     * 再集計中は前の結果の上で押すので、要求した条件ではなく読み込んだ結果の条件で比べる。
+     */
+    loadedConditionsKey: string | null
     lastMovedId: string
   } | null>(null)
   const [guideLoader] = useState(createGuideLoader)
@@ -633,7 +636,7 @@ export function TimelinePanel({
     if (rows.some(({ id }) => !visibleIds.has(id))) setItemFilter('all')
     setMarkerHighlight({
       ...description, kindLabel, rangeLabel, clueKey, snapshotId,
-      requestedConditionsKey: c.requestedConditionsKey, lastMovedId: first.id,
+      loadedConditionsKey: c.loadedConditionsKey, lastMovedId: first.id,
     })
     revealItem(first.id, expand)
   }
@@ -911,13 +914,14 @@ export function TimelinePanel({
               truncatedConfigChangeCount={data.config_change_items_truncated ? data.config_change_items_shown : null}
               onHighlight={({ lane, fromUtc, toUtc, ...selection }) => {
                 markDone('overview')
-                // 押した行の end_utc までを範囲に含め、拡大でまとめた行が分かれても後半に当てる。
-                const ends = data.items.filter(({ id }) => selection.ids.includes(id))
-                  .map((item) => parseApiUtcInstantMs(item.end_utc ?? item.timestamp_utc))
-                const extentToUtc = new Date(Math.max(parseApiUtcInstantMs(toUtc), ...ends)).toISOString()
+                // 押した行ごとの区間とまとめ方の鍵を持ち、拡大でまとめた行が分かれても後半に当てる。
+                const pressed = data.items.filter(({ id }) => selection.ids.includes(id)).flatMap((item) => {
+                  const key = timelineMergeKey(item)
+                  return key === null ? [] : [{ fromUtc: item.timestamp_utc, toUtc: item.end_utc ?? item.timestamp_utc, key }]
+                })
                 highlightRows({
                   ...selection,
-                  rule: { kind: 'marker', lane, fromUtc, toUtc, extentToUtc, bucketSeconds: data.bucket_seconds, scope: highlightScope },
+                  rule: { kind: 'marker', lane, fromUtc, toUtc, bucketSeconds: data.bucket_seconds, scope: highlightScope, pressed },
                 })
               }}
             />}
@@ -1004,7 +1008,7 @@ export function TimelinePanel({
             <>{highlightedItems.length > 0 && '。'}絞り込みで {hiddenHighlightCount} 行を隠しています</>
           )}
           {highlightMissing && (
-            <>{markerOriginHidden && `${highlightOrigin}: `}{shownHighlight?.requestedConditionsKey === c.requestedConditionsKey
+            <>{markerOriginHidden && `${highlightOrigin}: `}{shownHighlight?.loadedConditionsKey === c.loadedConditionsKey
               ? '読み直した一覧に、強調していた行はありません。'
               : '条件を変えたため、強調していた行は一覧にありません。'}</>
           )}

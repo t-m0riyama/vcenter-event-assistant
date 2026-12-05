@@ -1947,6 +1947,24 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(highlights()).toHaveLength(3)
   })
 
+  it('再集計中に前の結果の上で押した強調は、新しい条件の一覧に当たらなければ「条件を変えたため」と知らせる', async () => {
+    setup()
+    window.history.replaceState(null, '', '/#/timeline?from=2026-03-22T00:00:00Z&to=2026-03-22T01:00:00Z')
+    renderTimeline()
+    const response = markerResponse()
+    await answer(0, response)
+    window.history.replaceState(null, '', window.location.hash + '&min_score=40')
+    fireEvent(window, new HashChangeEvent('hashchange'))
+    await waitFor(() => expect(harness.calls).toHaveLength(2))
+    // 読み直しの間は前の結果が残る。その上で印を押す。
+    fireEvent.click(overviewMarker(/^アラート 6 件/))
+    expect(highlights()).toHaveLength(3)
+    await answer(1, { ...response, items: response.items.filter(({ kind }) => kind !== 'alert') })
+    expect(harness.calls[1].body.min_score).toBe(40)
+    expect(screen.getByRole('status', { name: 'マーカーの強調' }))
+      .toHaveTextContent(/^条件を変えたため、強調していた行は一覧にありません。$/)
+  })
+
   it('当たる行が無いときの「手掛かりに戻る」は、元のカードが今の結果に無ければ手掛かりの見出しへ移る', async () => {
     setup()
     renderTimeline()

@@ -239,17 +239,18 @@ export type HighlightRule =
   /**
    * 件数の推移のマーカー: レーンの種別と、印が表すバケットの時刻の範囲（終わりは含まない）。
    * 押したときと同じバケットの幅なら印と同じく行の始まりで当て（元の一覧で印とちょうど一致する）、
-   * 幅が違えば（拡大・戻す）、行の始まりから end_utc までの範囲の重なりで当てる。
-   * `extentToUtc` は、押した行の end_utc を含めた範囲の終わり（拡大で分かれたまとめた行の後半にも当てる）。
+   * 幅が違えば（拡大・戻す）、行の始まりから end_utc までの範囲が [fromUtc, toUtc) に重なる行か、
+   * 押した行の区間に重なり、まとめ方の鍵（`timelineMergeKey`）が同じ行に当てる（拡大で分かれたまとめた行の後半）。
    */
   | {
     kind: 'marker'
     lane: ItemMarkerKind
     fromUtc: string
     toUtc: string
-    extentToUtc: string
     bucketSeconds: number
     scope: HighlightScope
+    /** 押した行ごとの区間とまとめ方の鍵。まとめない行（鍵が null）は持たない。 */
+    pressed: readonly { fromUtc: string; toUtc: string; key: string }[]
   }
   /**
    * 手掛かりのカード: 5.1 の当て方（`clueRows`）をそのまま使う。アラームの範囲と、押したときの一覧の期間を持つ。
@@ -269,15 +270,33 @@ export type HighlightDescription = {
   rule: HighlightRule
 }
 
-function inScope(row: TimelineViewItem, scope: HighlightScope): boolean {
-  if (scope.vcenterId && row.vcenter_id !== scope.vcenterId) return false
-  const name = scope.entity?.trim().toLowerCase()
-  const nameMatches = () => Boolean(name) && Boolean(row.entity_name?.toLowerCase().includes(name!))
-  if (scope.entityMoid) {
-    // moid の無いイベントやログは、収集と同じく名前で照合する。
-    return row.ref.entity_moid ? row.ref.entity_moid === scope.entityMoid : nameMatches()
+/**
+ * バックエンドが続けて起きた項目を 1 行にまとめる鍵（`incident_timeline_view.py` の `merge_key`）。
+ * まとめるのはイベントとログだけで、ほかの行は null。
+ */
+export function timelineMergeKey(row: TimelineViewItem): string | null {
+  if (row.kind === 'event') {
+    const moid = row.vcenter_id ? row.ref.entity_moid || null : null
+    return JSON.stringify(['event', row.ref.event_type ?? null, row.entity_name ?? null, row.vcenter_id ?? null, moid, row.level])
   }
-  return !name || nameMatches()
+  // ログの title は「ホスト名 ログの種類」で、まとめる鍵のホストとログの種類を含む。
+  if (row.kind === 'log') return JSON.stringify(['log', row.vcenter_id ?? null, row.title, row.level])
+  return null
+}
+
+/** 要求の vCenter・対象の絞り込みに、行が入るか（バックエンドの絞り込みに合わせる）。 */
+function inScope(row: TimelineViewItem, scope: HighlightScope): boolean {
+  // event_score のアラートは vCenter にまたがる情報で、vCenter で絞っても一覧に残る（vcenter_id は null）。
+  const crossCenterAlert = row.kind === 'alert' && !row.vcenter_id && row.ref.alert_rule_type === 'event_score'
+  if (scope.vcenterId && row.vcenter_id !== scope.vcenterId && !crossCenterAlert) return false
+  const name = scope.entity?.trim().toLowerCase()
+  const rowName = row.entity_name?.toLowerCase()
+  if (scope.entityMoid) {
+    // moid の無いイベントやログは、収集と同じく名前の完全一致（大文字・小文字は区別しない）で照合する。
+    return row.ref.entity_moid ? row.ref.entity_moid === scope.entityMoid : Boolean(name) && rowName === name
+  }
+  // 名前だけの絞り込みは部分一致。
+  return !name || Boolean(rowName?.includes(name))
 }
 
 /**
@@ -297,14 +316,18 @@ export function matchHighlight(
     const from = parseApiUtcInstantMs(rule.fromUtc)
     const to = parseApiUtcInstantMs(rule.toUtc)
     const sameWidth = listing.bucket_seconds === rule.bucketSeconds
-    const extentTo = Math.max(to, parseApiUtcInstantMs(rule.extentToUtc))
+    const pressed = rule.pressed.map(({ fromUtc, toUtc, key }) => ({
+      from: parseApiUtcInstantMs(fromUtc), to: parseApiUtcInstantMs(toUtc), key,
+    }))
     matched = new Set(listing.items.filter((row) => {
       if (itemMarkerLane(row) !== rule.lane || !inScope(row, rule.scope)) return false
       if (sameWidth) {
         const at = parseApiUtcInstantMs(row.timestamp_utc)
         return at >= from && at < to
       }
-      return overlaps(row, from, extentTo, true)
+      if (overlaps(row, from, to, true)) return true
+      const key = timelineMergeKey(row)
+      return key !== null && pressed.some((part) => part.key === key && overlaps(row, part.from, part.to))
     }).map(({ id }) => id))
   } else {
     const { clue } = rule

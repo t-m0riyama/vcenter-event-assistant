@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { timelineConfigChangeSchema, timelineDetectedPatternSchema, type TimelineViewItem } from '../../api/schemas'
 import { timelineNewLogPatternSchema } from '../../api/schemas/logPatterns'
 import { NEW_LOG_PATTERN_EXAMPLE } from '../../test/timelineViewFixtures'
-import { clueRows, matchHighlight, type HighlightRule, type HighlightScope, type TimelineClue } from './clueRows'
+import { clueRows, matchHighlight, timelineMergeKey, type HighlightRule, type HighlightScope, type TimelineClue } from './clueRows'
 import { buildItemMarkers } from './timelineModel'
 
 const START = '2026-03-22T00:30:00Z'
@@ -230,7 +230,7 @@ describe('matchHighlight', () => {
   const ids = (rows: readonly TimelineViewItem[]) => rows.map(({ id }) => id)
   const marker = (overrides: Partial<Extract<HighlightRule, { kind: 'marker' }>> = {}): HighlightRule => ({
     kind: 'marker', lane: 'event', fromUtc: '2026-03-22T00:10:00Z', toUtc: '2026-03-22T00:20:00Z',
-    extentToUtc: '2026-03-22T00:20:00Z', bucketSeconds: 600, scope: {}, ...overrides,
+    bucketSeconds: 600, scope: {}, pressed: [], ...overrides,
   })
   const PERIOD = { fromUtc: '2026-03-22T00:00:00Z', toUtc: '2026-03-22T03:00:00Z' }
 
@@ -259,7 +259,11 @@ describe('matchHighlight', () => {
       for (const { bucketIndex, bucketCount, itemIds } of markers) {
         const from = Date.parse(buckets[bucketIndex].bucket_start_utc)
         const to = new Date(Math.min(from + bucketCount * 600_000, Date.parse(toUtc))).toISOString()
-        const rule = marker({ lane: kind, fromUtc: new Date(from).toISOString(), toUtc: to, extentToUtc: '2026-03-22T00:22:00Z' })
+        const pressed = items.filter(({ id }) => itemIds.includes(id)).flatMap((item) => {
+          const key = timelineMergeKey(item)
+          return key ? [{ fromUtc: item.timestamp_utc, toUtc: item.end_utc ?? item.timestamp_utc, key }] : []
+        })
+        const rule = marker({ lane: kind, fromUtc: new Date(from).toISOString(), toUtc: to, pressed })
         expect(ids(matchHighlight({ ids: new Set(), rule }, listing(items))).sort()).toEqual([...itemIds].sort())
       }
     }
@@ -285,7 +289,7 @@ describe('matchHighlight', () => {
 
   it('拡大して押した印は、戻したときに範囲の前から始まるまとめた行にも当たる。同じ幅なら印と同じく始まりで当てる', () => {
     // 300 秒のバケット（拡大中）で 00:10〜00:15 の印を押した。
-    const rule = marker({ toUtc: '2026-03-22T00:15:00Z', extentToUtc: '2026-03-22T00:15:00Z', bucketSeconds: 300 })
+    const rule = marker({ toUtc: '2026-03-22T00:15:00Z', bucketSeconds: 300 })
     const description = { ids: new Set(['event:12']), rule }
     // 戻した一覧（1200 秒）では、00:05 から 00:14 までが 1 行にまとまり、先頭の ID が違う。
     const merged = row('event:7', { timestamp_utc: '2026-03-22T00:05:00Z', end_utc: '2026-03-22T00:14:00Z' })
@@ -295,13 +299,55 @@ describe('matchHighlight', () => {
     expect(ids(matchHighlight(description, listing([before, merged], 300)))).toEqual([])
   })
 
-  it('広い期間で押したまとめた行の後半は、拡大して分かれても当たる', () => {
+  it('広い期間で押したまとめた行の後半は、拡大して分かれても、同じまとめ方の鍵の行にだけ当たる', () => {
     // 1200 秒で 00:00〜00:20 の印を押した。押した行は 00:15 から 00:28 まで続く。
-    const rule = marker({ fromUtc: '2026-03-22T00:00:00Z', extentToUtc: '2026-03-22T00:28:00Z', bucketSeconds: 1200 })
+    const pressedRow = row('event:1', { timestamp_utc: '2026-03-22T00:15:00Z', end_utc: '2026-03-22T00:28:00Z' })
+    const rule = marker({
+      fromUtc: '2026-03-22T00:00:00Z', bucketSeconds: 1200,
+      pressed: [{ fromUtc: pressedRow.timestamp_utc, toUtc: pressedRow.end_utc!, key: timelineMergeKey(pressedRow)! }],
+    })
     const description = { ids: new Set(['event:1']), rule }
     const later = row('event:3', { timestamp_utc: '2026-03-22T00:24:00Z', end_utc: '2026-03-22T00:28:00Z' })
     const outside = row('event:4', { timestamp_utc: '2026-03-22T00:29:00Z', end_utc: null })
-    expect(ids(matchHighlight(description, listing([later, outside], 300)))).toEqual(['event:3'])
+    // 押した行の区間の中でも、別の種類・別の対象・別のレベルの行はまとめた行の一部ではない。
+    const otherType = row('event:5', { timestamp_utc: '2026-03-22T00:25:00Z', end_utc: null, ref: { entity_moid: 'host-1', event_type: 'Other' } })
+    const otherTarget = row('event:6', { timestamp_utc: '2026-03-22T00:25:00Z', end_utc: null, entity_name: 'esx02', ref: { entity_moid: 'host-2', event_type: 'HostEvent' } })
+    const otherLevel = row('event:7', { timestamp_utc: '2026-03-22T00:26:00Z', end_utc: null, level: 'error' })
+    expect(ids(matchHighlight(description, listing([later, outside, otherType, otherTarget, otherLevel], 300)))).toEqual(['event:3'])
+  })
+
+  it('長くまとまった行を含む印を押してから、その途中を拡大しても、レーンの行をすべては強調しない', () => {
+    // 24 時間の期間（3600 秒のバケット）で 00:00〜01:00 の印を押した。押した行は 00:00 から 12:00 までまとまっている。
+    const longRow = row('event:1', { timestamp_utc: '2026-03-22T00:00:00Z', end_utc: '2026-03-22T12:00:00Z' })
+    const rule = marker({
+      fromUtc: '2026-03-22T00:00:00Z', toUtc: '2026-03-22T01:00:00Z', bucketSeconds: 3600,
+      pressed: [{ fromUtc: longRow.timestamp_utc, toUtc: longRow.end_utc!, key: timelineMergeKey(longRow)! }],
+    })
+    // 06:00〜07:00 に拡大すると、まとめた行は分かれ、同じレーンに別の種類・対象の行も並ぶ。
+    const part = row('event:40', { timestamp_utc: '2026-03-22T06:10:00Z', end_utc: '2026-03-22T06:20:00Z' })
+    const others = [
+      row('event:41', { timestamp_utc: '2026-03-22T06:15:00Z', end_utc: null, ref: { entity_moid: 'host-1', event_type: 'Other' } }),
+      row('event:42', { timestamp_utc: '2026-03-22T06:30:00Z', end_utc: null, vcenter_id: 'vc-b' }),
+      row('event:43', { timestamp_utc: '2026-03-22T06:40:00Z', end_utc: null, entity_name: 'esx02', ref: { entity_moid: 'host-2', event_type: 'HostEvent' } }),
+    ]
+    expect(ids(matchHighlight({ ids: new Set(['event:1']), rule }, listing([part, ...others], 300)))).toEqual(['event:40'])
+  })
+
+  it('まとめ方の鍵は、イベントは種別・対象・vCenter・moid・レベル、ログは vCenter・ホストとログの種類・レベルで、ほかの行はまとめない', () => {
+    const event = row('event:1')
+    expect(timelineMergeKey(event)).toBe(timelineMergeKey(row('event:2', { title: '別の表示名', count: 5 })))
+    for (const changed of [
+      { ref: { entity_moid: 'host-1', event_type: 'Other' } }, { entity_name: 'esx02' }, { vcenter_id: 'vc-b' },
+      { ref: { entity_moid: 'host-2', event_type: 'HostEvent' } }, { level: 'error' as const },
+    ]) {
+      expect(timelineMergeKey(row('event:3', changed))).not.toBe(timelineMergeKey(event))
+    }
+    // vCenter の無いイベントは moid をまとめる鍵に使わない（バックエンドと同じ）。
+    expect(timelineMergeKey(row('event:4', { vcenter_id: null }))).toBe(timelineMergeKey(row('event:5', { vcenter_id: null, ref: { event_type: 'HostEvent' } })))
+    const log = row('log:1', { kind: 'log', title: 'esx01 hostd' })
+    expect(timelineMergeKey(log)).not.toBe(timelineMergeKey(row('log:2', { kind: 'log', title: 'esx01 vpxa' })))
+    expect(timelineMergeKey(row('alert:1', { kind: 'alert' }))).toBeNull()
+    expect(timelineMergeKey(row('metric:1', { kind: 'metric' }))).toBeNull()
   })
 
   it('マーカーの強調は、押したときの vCenter・対象の指定だけを照合で要求する', () => {
@@ -313,13 +359,30 @@ describe('matchHighlight', () => {
       // moid の無い行は名前で照合する
       vm('event:4', { ref: { event_type: 'HostEvent' }, entity_name: 'ESX01' }),
       vm('event:5', { ref: { event_type: 'HostEvent' }, entity_name: 'esx02' }),
+      // moid で絞ったときの名前の照合は完全一致（大文字・小文字は区別しない）。名前だけのときは部分一致。
+      vm('event:6', { ref: { event_type: 'HostEvent' }, entity_name: 'esx01-b' }),
     ]
     const match = (scope: HighlightScope) => ids(matchHighlight({ ids: new Set(), rule: marker({ scope }) }, listing(items)))
-    expect(match({})).toEqual(['event:1', 'event:2', 'event:3', 'event:4', 'event:5'])
-    expect(match({ vcenterId: VC })).toEqual(['event:1', 'event:2', 'event:4', 'event:5'])
+    expect(match({})).toEqual(['event:1', 'event:2', 'event:3', 'event:4', 'event:5', 'event:6'])
+    expect(match({ vcenterId: VC })).toEqual(['event:1', 'event:2', 'event:4', 'event:5', 'event:6'])
     expect(match({ vcenterId: VC, entityMoid: 'host-1', entity: 'esx01' })).toEqual(['event:1', 'event:4'])
-    expect(match({ entity: 'esx0' })).toEqual(['event:1', 'event:2', 'event:3', 'event:4', 'event:5'])
+    expect(match({ entity: 'esx0' })).toEqual(['event:1', 'event:2', 'event:3', 'event:4', 'event:5', 'event:6'])
+    expect(match({ entity: 'esx01' })).toEqual(['event:1', 'event:3', 'event:4', 'event:6'])
     expect(match({ entity: 'esx02' })).toEqual(['event:2', 'event:5'])
+  })
+
+  it('vCenter で絞って押しても、vCenter にまたがる event_score のアラートは条件を満たす', () => {
+    const alert = (id: string, overrides: Partial<TimelineViewItem>) => row(id, {
+      kind: 'alert', timestamp_utc: '2026-03-22T00:12:00Z', end_utc: null, vcenter_id: null, entity_name: null, ...overrides,
+    })
+    const items = [
+      alert('alert:1', { ref: { alert_rule_type: 'event_score', event_type: 'HostEvent' } }),
+      alert('alert:2', { vcenter_id: 'vc-b', ref: { alert_rule_type: 'metric_threshold', entity_moid: 'host-1' } }),
+      alert('alert:3', { ref: { alert_rule_type: 'metric_threshold' } }),
+      alert('alert:4', { vcenter_id: VC, ref: { alert_rule_type: 'metric_threshold', entity_moid: 'host-1' } }),
+    ]
+    const rule = marker({ lane: 'alert', scope: { vcenterId: VC } })
+    expect(ids(matchHighlight({ ids: new Set(), rule }, listing(items)))).toEqual(['alert:1', 'alert:4'])
   })
 
   it('手掛かりの強調は 5.1 の当て方で照らし合わせ、従の行は加えたときだけ当てる', () => {
