@@ -11,6 +11,8 @@ import { apiGet } from '../../api'
 import type { IncidentTimelineManualSnapshotListItem } from '../../api/schemas'
 import { pickAlarmClueConditions } from '../../api/schemas/incidentTimelineAlarmClues'
 import { eventPatternsResponseSchema, type EventPatternsResponse } from '../../api/schemas/eventPatterns'
+import { useAuth } from '../../auth/useAuth'
+import { ButtonWithDisabledReason } from '../../components/ButtonWithDisabledReason'
 import { validateApiRange } from '../../datetime/apiRangeLimit'
 import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
 import type { ChatHandoff } from '../../hooks/chatHandoff'
@@ -39,6 +41,8 @@ import {
 import { useInvestigationSteps, useNextActionAnnouncement } from './useInvestigationSteps'
 import { createGuideLoader } from './eventTypeGuideLoader'
 import { TimelineExportControls } from './TimelineExportControls'
+import { TimelineEvidenceSection, type RecordedEvidence } from './TimelineEvidenceSection'
+import { TIMELINE_VIEWER_REASON } from './timelineEvidence'
 import { useTimelineExportActivity } from './useTimelineExportActivity'
 import { ConfigChangesCard, TimelineHighlights } from './TimelineHighlights'
 import { buildClueLinks, type ClueActions, type ClueTab } from './clueLinks'
@@ -61,6 +65,7 @@ import {
   type TimelineColumnTracker,
 } from './timelineScroll'
 import {
+  conditionsFromViewRequest,
   defaultImpactTime,
   groupTimelineItemsByFilter,
   entityCandidates,
@@ -119,11 +124,12 @@ export function TimelinePanel({
   onOpenSnapshotInMetrics?: (item: IncidentTimelineManualSnapshotListItem) => void
   /** 行から「グラフで開く」。期間・vCenter・起点の目印を渡す。 */
   onOpenInMetrics?: (focus: MetricsFocus) => void
-  /** 「この範囲をチャットで分析」。渡すと操作を出す（チャットを使える権限があるときだけ渡す）。期間と vCenter だけを渡す。 */
+  /** チャットを開けるときに、表示中の期間と vCenter を渡す。 */
   onOpenInChat?: (handoff: ChatHandoff) => void
   /** このタブが表示中か。表示中のときだけ URL を書き、戻ったときに読み直す。 */
   active?: boolean
 }) {
+  const canChat = useAuth().hasRole('operator')
   /** 保存結果から外れる直前に呼ぶ（4.3）。最新の描画で数えた調査の跡で、要確認を付けるかを決める。 */
   const leaveSaved = useRef<() => void>(() => {})
   const onLeaveSaved = useCallback(() => leaveSaved.current(), [])
@@ -580,13 +586,29 @@ export function TimelinePanel({
     : markerOriginHidden ? `件数の推移のマーカー（${shownHighlight.kindLabel}・${shownHighlight.rangeLabel}）`
       : `${shownHighlight.kindLabel}${shownHighlight.rangeLabel ? `・${shownHighlight.rangeLabel}` : ''}`
   const [savedDetailsRequest, setSavedDetailsRequest] = useState(0)
-  // 書き出し・保存・紐付けは終わってから済みにする。始めた描画の世代を閉じ込め、途中で条件が変わったら済みにしない。
-  const recordEpoch = stepsState.epoch
-  const markRecorded = () => markDone('record', { epoch: recordEpoch })
-  // 一覧のほかのスナップショットを紐付けても、今の調査の記録ではない。
+  const [recordedEvidence, setRecordedEvidence] = useState<ReadonlyMap<string, RecordedEvidence>>(() => new Map())
   const shownSnapshotId = c.savedView?.snapshotId ?? null
+  const currentSnapshotId = useRef(shownSnapshotId)
+  useLayoutEffect(() => {
+    currentSnapshotId.current = shownSnapshotId
+  }, [shownSnapshotId])
+  // 世代を保つ「現在のデータで再集計」でも、操作の始めと終わりで表示中の保存結果を照らし合わせる。
+  const recordEpoch = stepsState.epoch
+  const markRecorded = () => {
+    if (currentSnapshotId.current === shownSnapshotId) {
+      markDone('record', { epoch: recordEpoch })
+    }
+  }
   const markLinked = (link: IncidentLinked) => {
-    if (link.source?.kind === 'snapshots' && (shownSnapshotId === null || !link.source.ids.includes(shownSnapshotId))) return
+    const { source, incidentId } = link
+    if (!source) return
+    if (source.label) {
+      const key = JSON.stringify([incidentId, source])
+      const evidence = { incidentId, label: source.label }
+      setRecordedEvidence((previous) => previous.has(key) ? previous : new Map(previous).set(key, evidence))
+    }
+    // 一覧で表示中の保存結果以外を追加しても、今の調査の段は済みにしない。
+    if (source.kind === 'snapshots' && (shownSnapshotId === null || !source.ids.includes(shownSnapshotId))) return
     markRecorded()
   }
   const currentStep = stepsState.step
@@ -846,6 +868,12 @@ export function TimelinePanel({
       }
     }
   }
+
+  const evidenceCluesStatus = selectedAlarmClues ? clueResult?.status : c.error?.kind
+  const evidenceCluesUnavailableReason = evidenceCluesStatus === 'busy' ? 'サーバが混み合っているため、候補を出せません。'
+    : evidenceCluesStatus === 'rate_limited' ? '短時間に操作が多すぎるため、候補を出せません。'
+      : evidenceCluesStatus === 'error' || evidenceCluesStatus === 'invalid' ? '手掛かりを読み込めなかったため、候補を出せません。'
+        : undefined
 
   // 種別を省いたときは、「N 件の出来事」が省いた種別を含まないことを添える（ライブ領域でも読み上げる）
   const omittedKinds = omittedKindLabels(data?.omitted_sources ?? [])
@@ -1511,36 +1539,46 @@ export function TimelinePanel({
 
       <section className="timeline-records" aria-labelledby={recordsId}>
         <h2 id={recordsId} ref={recordsHeading} tabIndex={-1} className="timeline-group-title">調査の保存と共有</h2>
-        <p className="hint">
-          {onOpenInChat
-            ? '調査資料（Markdown・ZIP）の出力、チャットへの引き継ぎ、スナップショットの保存ができます。'
-            : '調査資料（Markdown・ZIP）の出力と、スナップショットの保存ができます。'}
-        </p>
-        <TimelineExportControls activity={exportActivity} source={exportSource} timeZone={c.timeZone} onExported={markRecorded} />
-        {onOpenInChat && c.loadedRange ? (
-          <ChatHandoffButton
-            range={c.loadedRange}
-            // 期間と同じく、表示中の結果の要求から取る（保存済みの結果の表示中は、保存した要求の条件）
-            vcenterId={c.loadedRequest ? (c.loadedRequest.vcenter_id ?? '') : c.conditions.vcenterId}
-            // 下書きは渡さない（表示中の結果の条件だけ）。
-            narrowedBy={narrowedConditions(c.conditions)}
-            fromSavedSnapshot={c.savedView !== null}
-            onOpen={(handoff) => {
-              markDone('record')
-              onOpenInChat(handoff)
-            }}
+        <div className="timeline-records__grid">
+          <TimelineEvidenceSection
+            clues={selectedAlarmClues ? alarm : data?.highlights ?? null}
+            cluesUnavailableReason={evidenceCluesUnavailableReason}
+            timeZone={c.timeZone}
+            showingPreviousResult={!resultMatchesConditions}
+            evidence={recordedEvidence}
           />
-        ) : null}
-        <TimelineSnapshotSection
-          snapshots={snapshots}
-          exportActivity={exportActivity}
-          canSaveNow={c.loadedRequest !== null && !c.loading}
-          showingSaved={c.savedView !== null}
-          shownSnapshotId={c.savedView?.snapshotId ?? null}
-          timeZone={c.timeZone}
-          onOpenSnapshotInMetrics={onOpenSnapshotInMetrics}
-          onRecorded={markRecorded}
-        />
+          <section className="timeline-records__frame">
+            <h3 className="timeline-section-title">調査資料を出力</h3>
+            <TimelineExportControls activity={exportActivity} source={exportSource} timeZone={c.timeZone} onExported={markRecorded} showLabel={false} />
+          </section>
+          <section className="timeline-records__frame">
+            <h3 className="timeline-section-title">チャットで分析</h3>
+            {(!canChat || onOpenInChat) && (
+              <ChatHandoffButton
+                range={c.loadedRange}
+                // 表示中の結果の要求から取る。保存済みの結果なら、保存したときの vCenter を使う。
+                vcenterId={c.loadedRequest ? (c.loadedRequest.vcenter_id ?? '') : c.conditions.vcenterId}
+                narrowedBy={narrowedConditions(c.loadedRequest ? conditionsFromViewRequest(c.loadedRequest) : c.conditions)}
+                fromSavedSnapshot={c.savedView !== null}
+                permissionReason={canChat ? undefined : TIMELINE_VIEWER_REASON}
+                onOpen={(handoff) => {
+                  markDone('record')
+                  onOpenInChat?.(handoff)
+                }}
+              />
+            )}
+          </section>
+          <TimelineSnapshotSection
+            snapshots={snapshots}
+            exportActivity={exportActivity}
+            canSaveNow={c.loadedRequest !== null && !c.loading}
+            showingSaved={c.savedView !== null}
+            shownSnapshotId={shownSnapshotId}
+            timeZone={c.timeZone}
+            onOpenSnapshotInMetrics={onOpenSnapshotInMetrics}
+            onRecorded={markRecorded}
+          />
+        </div>
       </section>
     </IncidentLinkDialogProvider>
   )
@@ -1567,26 +1605,27 @@ function ChatHandoffButton({
   vcenterId,
   narrowedBy,
   fromSavedSnapshot,
+  permissionReason,
   onOpen,
 }: {
-  range: { from: string; to: string }
+  range: { from: string; to: string } | null
   vcenterId: string
   narrowedBy: string[]
   fromSavedSnapshot: boolean
+  permissionReason?: string
   onOpen: (handoff: ChatHandoff) => void
 }) {
-  const invalid = validateApiRange(range)
+  const rangeReason = range ? validateApiRange(range) : '結果を読み込むと使えます。'
+  const reason = permissionReason ?? rangeReason
   return (
-    <p>
-      <button
-        type="button"
-        className="btn btn--gray"
-        disabled={invalid !== null}
-        title={invalid ? `チャットに渡せません。${invalid}` : CHAT_HANDOFF_TITLE}
-        onClick={() => onOpen({ from: range.from, to: range.to, vcenterId: vcenterId || null, narrowedBy, fromSavedSnapshot })}
-      >
-        この範囲をチャットで分析
-      </button>
-    </p>
+    <ButtonWithDisabledReason
+      type="button"
+      className="btn btn--gray"
+      reason={reason ?? undefined}
+      title={reason ? undefined : CHAT_HANDOFF_TITLE}
+      onClick={() => { if (range) onOpen({ ...range, vcenterId: vcenterId || null, narrowedBy, fromSavedSnapshot }) }}
+    >
+      この範囲をチャットで分析
+    </ButtonWithDisabledReason>
   )
 }

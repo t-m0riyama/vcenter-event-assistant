@@ -1,17 +1,24 @@
+import type { ComponentProps } from 'react'
 import type { TimelineConfigChange, TimelineDetectedPattern, TimelineViewItem } from '../../api/schemas'
+import { useAuth } from '../../auth/useAuth'
 import { IncidentLinkButton } from '../incidents/IncidentLinkDialog'
 
-export function TimelineRowIncidentButton({ item }: { item: TimelineViewItem }) {
-  if (item.kind !== 'event' && item.kind !== 'alert') return null
-  const id = item.kind === 'event' ? item.ref.event_id : item.ref.alert_history_id
-  if (id == null) return null
-  const notice = item.count > 1 ? `まとめた ${item.count} 件のうち、先頭の 1 件を追加します` : undefined
+import { timelineCardLinkSource, timelineRowLinkSource, TIMELINE_VIEWER_REASON } from './timelineEvidence'
+
+export function TimelineIncidentButton({ disabledReasonId, ...props }: ComponentProps<typeof IncidentLinkButton>) {
+  const canLink = useAuth().hasRole('operator')
   return (
     <IncidentLinkButton
-      source={{ kind: item.kind === 'event' ? 'events' : 'alerts', items: [{ id, occurred_at: item.timestamp_utc }] }}
-      notice={notice}
+      {...props}
+      disabledReason={canLink || disabledReasonId ? undefined : TIMELINE_VIEWER_REASON}
+      disabledReasonId={canLink ? undefined : disabledReasonId}
     />
   )
+}
+
+export function TimelineRowIncidentButton({ item }: { item: TimelineViewItem }) {
+  const link = timelineRowLinkSource(item)
+  return link && <TimelineIncidentButton {...link} />
 }
 
 export function TimelineCardIncidentButton({ card, describedBy, selectionSummary }: {
@@ -19,17 +26,11 @@ export function TimelineCardIncidentButton({ card, describedBy, selectionSummary
   describedBy?: string
   selectionSummary?: string
 }) {
-  const items = card.event_ids.slice(0, 20).map((id) => ({
-    id,
-    occurred_from: card.first_utc,
-    occurred_to: card.last_utc,
-  }))
-  if (items.length === 0) return null
-  const notice = card.event_count > items.length ? `${card.event_count} 件のうち、先頭の ${items.length} 件を追加します` : undefined
+  const link = timelineCardLinkSource(card)
+  if (!link) return null
   return (
-    <IncidentLinkButton
-      source={{ kind: 'events', items }}
-      notice={notice}
+    <TimelineIncidentButton
+      {...link}
       describedBy={describedBy}
       selectionSummary={selectionSummary}
     />

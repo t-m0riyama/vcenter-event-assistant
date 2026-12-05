@@ -44,6 +44,7 @@ export function TimelineExportControls({
   sourceLabel,
   timeZone,
   unavailableReason,
+  showLabel = true,
   onExported,
 }: {
   /** ダウンロードを始められたとき。 */
@@ -53,6 +54,7 @@ export function TimelineExportControls({
   sourceLabel?: string
   timeZone: string
   unavailableReason?: string
+  showLabel?: boolean
 }) {
   const sourceKey = source && ('snapshotId' in source ? source.snapshotId : source.request)
   // 表示する結果が切り替わったら、前の出力の通知を消す。同じ結果を開き直した場合も表示しない。
@@ -106,7 +108,7 @@ export function TimelineExportControls({
       aria-label={`${label}を出力`}
       aria-describedby={unavailableReason ? `${reasonId} ${statusId}` : statusId}
     >
-      <span>調査資料を出力</span>
+      {showLabel && <span>調査資料を出力</span>}
       {formats.map(({ value, label: formatLabel }) => (
         <button
           key={value}

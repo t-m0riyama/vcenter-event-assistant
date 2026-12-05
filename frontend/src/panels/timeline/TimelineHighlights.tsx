@@ -2,7 +2,6 @@ import { useId, useRef, type KeyboardEvent, type ReactNode } from 'react'
 import type { TimelineConfigChange, TimelineDetectedPattern, TimelineHighlights as Highlights, TimelineViewItem } from '../../api/schemas'
 import type { AlarmClueConditions } from '../../api/schemas/incidentTimelineAlarmClues'
 import type { TimelineNewLogPattern } from '../../api/schemas/logPatterns'
-import { useAuth } from '../../auth/useAuth'
 import { BaselineCards, baselineSummaryParts } from './TimelineBaselineCards'
 import { TimelineConfigDiffList } from './TimelineConfigDiffList'
 import { TimelineCardIncidentButton } from './TimelineIncidentButtons'
@@ -183,7 +182,6 @@ function DetectedPatternItem({ pattern, timeZone, onSetAnchor, clueActions }: {
   const sameTime = parseApiUtcInstantMs(pattern.first_utc) === parseApiUtcInstantMs(pattern.last_utc)
   const firstTime = formatIsoInTimeZone(pattern.first_utc, timeZone)
   const time = sameTime ? firstTime : `${firstTime} ～ ${formatIsoInTimeZone(pattern.last_utc, timeZone)}`
-  const canLink = useAuth().hasRole('operator')
   const entity = pattern.entity_name || pattern.entity_moid
   const eventCount = `${pattern.event_count} 件`
   const firstEventId = pattern.event_ids[0]
@@ -230,13 +228,11 @@ function DetectedPatternItem({ pattern, timeZone, onSetAnchor, clueActions }: {
         >
           ここを起点にする
         </button>
-        {canLink && (
-          <TimelineCardIncidentButton
-            card={pattern}
-            describedBy={deviceLabel ? descriptionIds : undefined}
-            selectionSummary={selectionSummary}
-          />
-        )}
+        <TimelineCardIncidentButton
+          card={pattern}
+          describedBy={deviceLabel ? descriptionIds : undefined}
+          selectionSummary={selectionSummary}
+        />
       </div>
     </li>
   )
@@ -247,7 +243,6 @@ function ConfigChangeItem({ change, clueActions, timeZone, onFilterEntity, onSet
   canSetAnchor?: boolean
   onFilterEntity?: Props['onFilterEntity']
 } & Pick<Props, 'clueActions' | 'timeZone' | 'onSetAnchor'>) {
-  const canLink = useAuth().hasRole('operator')
   const target = change.entity_name || change.entity_moid
   const vcenter = change.vcenter_name || change.vcenter_id
   const sameTime = parseApiUtcInstantMs(change.first_utc) === parseApiUtcInstantMs(change.last_utc)
@@ -285,7 +280,7 @@ function ConfigChangeItem({ change, clueActions, timeZone, onFilterEntity, onSet
         </div>
       ) : null}
       <div className="timeline-highlights__actions">
-        {canLink && <TimelineCardIncidentButton card={change} />}
+        <TimelineCardIncidentButton card={change} />
         {canSetAnchor && (
           <button
             type="button"

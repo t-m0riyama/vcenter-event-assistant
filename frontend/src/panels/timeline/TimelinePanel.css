@@ -902,6 +902,61 @@
   margin-top: var(--spacing-4);
 }
 
+.timeline-records__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  grid-template-rows: repeat(2, max-content) 1fr;
+  gap: var(--spacing-3);
+  align-items: start;
+}
+
+.timeline-records__grid > :first-child {
+  grid-row: span 3;
+}
+
+.timeline-records__frame {
+  min-width: 0;
+  padding: var(--spacing-3);
+  overflow-wrap: anywhere;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+}
+
+.timeline-records__frame > h3,
+.timeline-records__frame > h4 {
+  margin: 0 0 var(--spacing-2);
+}
+
+.timeline-evidence__list {
+  margin: var(--spacing-2) 0 var(--spacing-3);
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-2);
+}
+
+.timeline-evidence__list li > p {
+  margin: 0 0 var(--spacing-1);
+}
+
+.timeline-evidence__list .timeline-link {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 768px) {
+  .timeline-records__grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+  }
+
+  .timeline-records__grid > :first-child {
+    grid-row: auto;
+  }
+}
+
 .timeline-panel .timeline-row,
 .timeline-panel :is([tabindex], button, a[href], input, select, summary, textarea, details):not(.timeline-investigation-header *) {
   scroll-margin-top: var(--timeline-target-scroll-margin, calc(var(--timeline-tabs-height) + var(--timeline-header-height) + var(--timeline-row-scroll-offset, 0px) + var(--spacing-1)));
@@ -1729,11 +1784,6 @@
 }
 
 /* ---- スナップショット ---- */
-.timeline-snapshots {
-  margin-top: var(--spacing-6);
-  border-top: 1px solid var(--color-border);
-}
-
 .timeline-snapshots__toggle {
   display: inline-flex;
   align-items: center;

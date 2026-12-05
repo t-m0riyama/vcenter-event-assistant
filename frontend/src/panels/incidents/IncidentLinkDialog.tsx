@@ -4,12 +4,16 @@ import { addIncidentLinks, createIncident, INCIDENT_PAGE_SIZE, listIncidents, ty
 import type { IncidentList } from '../../api/schemas/incidents'
 import { incidentHash } from '../../routing/incidentHash'
 import { Pagination } from '../../components/Pagination'
+import { ButtonWithDisabledReason } from '../../components/ButtonWithDisabledReason'
 import { toErrorMessage } from '../../utils/errors'
 import { formatIncidentLinkResults } from './incidentLinkResults'
 import './IncidentsPanel.css'
 
+// 表示名はダイアログを開いた時点の証跡を示す。API の要求には元の ID と時刻を送る。
+type LinkSource = IncidentLinkSource & { label?: string }
+
 type LinkSelection = {
-  source?: IncidentLinkSource
+  source?: LinkSource
   notice?: string
   selectionSummary?: string
   draftTitle?: string
@@ -26,7 +30,7 @@ function isLinked(results: readonly { result: string }[]) {
 }
 
 /** インシデントの作成・追加が済んだことの知らせ。 */
-export type IncidentLinked = { incidentId: string; source: IncidentLinkSource | undefined; created: boolean }
+export type IncidentLinked = { incidentId: string; source: LinkSource | undefined; created: boolean }
 
 /** 行が再取得で消えても、開いた画面と送信結果はパネルに残す。 */
 export function IncidentLinkDialogProvider({ active, className, hidden, onLinked, children }: {
@@ -55,9 +59,11 @@ export function IncidentLinkDialogProvider({ active, className, hidden, onLinked
   )
 }
 
-export function IncidentLinkButton({ compact = false, describedBy, ...selection }: LinkSelection & {
+export function IncidentLinkButton({ compact = false, describedBy, disabledReason, disabledReasonId, ...selection }: LinkSelection & {
   compact?: boolean
   describedBy?: string
+  disabledReason?: string
+  disabledReasonId?: string
 }) {
   const open = useContext(IncidentLinkContext)
   if (!open) return null
@@ -65,14 +71,16 @@ export function IncidentLinkButton({ compact = false, describedBy, ...selection 
     ? 'btn btn--filled'
     : compact ? 'timeline-link incident-link-button--compact' : 'btn btn--gray incident-link-button'
   return (
-    <button
+    <ButtonWithDisabledReason
       type="button"
       className={className}
       aria-describedby={describedBy}
+      reason={disabledReason}
+      sharedReasonId={disabledReasonId}
       onClick={() => open(selection)}
     >
       {selection.createOnly ? 'インシデントを作る' : 'インシデントに追加'}
-    </button>
+    </ButtonWithDisabledReason>
   )
 }
 
