@@ -77,7 +77,14 @@ export const IMMEDIATE_CHANGE_SHORT_NOTICES: Record<ImmediateChangeKind, string>
 }
 export type ImmediateChangeKind = keyof typeof IMMEDIATE_CHANGE_NOTICES
 /** すぐ読み直した操作の知らせ。`seq` は出した順の番号（{@link useTimelineViewController} の `getChangeNoticeSeq`）。 */
-export type ImmediateChangeNotice = { readonly kind: ImmediateChangeKind; readonly text: string; readonly short: string; readonly seq: number }
+export type ImmediateChangeNotice = {
+  readonly kind: ImmediateChangeKind
+  readonly text: string
+  readonly short: string
+  readonly seq: number
+  /** 保存結果の表示中に拡大して、保存結果から外れたか。このときは要確認の文を優先する（パネルが決める）。 */
+  readonly leftSaved: boolean
+}
 
 /** `invalid` は期間・URL などの入力の誤り、`busy` は混み合い（503）、`rate_limited` は 429、`error` はそれ以外。 */
 export type TimelineLoadError = {
@@ -207,7 +214,7 @@ export function useTimelineViewController(
    */
   const [changeNotice, setChangeNoticeState] = useState<ImmediateChangeNotice | null>(null)
   const changeNoticeSeq = useRef(0)
-  const setChangeNotice = useCallback((kind: ImmediateChangeKind | null) => {
+  const setChangeNotice = useCallback((kind: ImmediateChangeKind | null, leftSaved = false) => {
     if (kind === null) {
       setChangeNoticeState(null)
       return
@@ -218,6 +225,7 @@ export function useTimelineViewController(
       text: IMMEDIATE_CHANGE_NOTICES[kind],
       short: IMMEDIATE_CHANGE_SHORT_NOTICES[kind],
       seq: changeNoticeSeq.current,
+      leftSaved,
     })
   }, [])
   /** 今までに出した知らせの番号の最大（要確認を付けた時点の番号として、パネルが控える）。 */
@@ -348,6 +356,8 @@ export function useTimelineViewController(
       setDraft(kept)
     }
     setRangeNote(null)
+    // 捨てた知らせは、読み込みでは消さず、次の操作（確定・すぐ読み直す操作・更新・再集計・閉じる）で消す。
+    setDraftDiscarded(false)
     setConditions(() => after)
   }, [setConditions])
   /** 下書きを通さない操作で、下書きの一部の差分を捨てる（6.4）。 */
@@ -389,8 +399,6 @@ export function useTimelineViewController(
   const runningRef = useRef(false)
   const mountedRef = useRef(true)
   const lastKeyRef = useRef<string | null>(null)
-  /** 「読み込んでいなかった変更を捨てました」を出した時点の読み込みの番号。これより後の読み込みが終わったら消す（4）。 */
-  const discardedAtJobRef = useRef<number | null>(null)
 
   useEffect(() => {
     mountedRef.current = true
@@ -401,13 +409,6 @@ export function useTimelineViewController(
 
   const pump = useCallback(async () => {
     if (runningRef.current) return
-    const clearDiscardedAfter = (jobId: number) => {
-      const at = discardedAtJobRef.current
-      if (at !== null && jobId > at) {
-        discardedAtJobRef.current = null
-        setDraftDiscarded(false)
-      }
-    }
     runningRef.current = true
     try {
       while (desiredRef.current && desiredRef.current.id !== sentIdRef.current) {
@@ -423,7 +424,6 @@ export function useTimelineViewController(
             setLoaded({ request: job.body, conditionsKey: job.conditionsKey, period: job.period })
             setError(null)
             setSettledLoad({ key: job.loadKey, outcome: 'ready' })
-            clearDiscardedAfter(job.id)
           }
         } catch (e) {
           if (e instanceof TimelineRequestSupersededError) continue
@@ -436,7 +436,6 @@ export function useTimelineViewController(
               key: job.loadKey,
               outcome: e instanceof ApiError && e.status === 422 ? 'unprocessable' : 'failed',
             })
-            clearDiscardedAfter(job.id)
           }
         }
       }
@@ -475,7 +474,6 @@ export function useTimelineViewController(
     setDraft(EMPTY_CONDITION_DRAFT)
     setRangeDraft(null)
     setDraftDiscarded(pending)
-    discardedAtJobRef.current = pending ? jobCounterRef.current : null
     setChangeNotice(null)
   }, [setChangeNotice])
 
@@ -638,11 +636,12 @@ export function useTimelineViewController(
   /** 件数の推移で選んだ範囲へ拡大する（下書きを通さない）。条件が変わる（読み直す）ときは true を返す。 */
   const zoomTo = useCallback((range: ResolvedRange) => {
     const current = conditionsRef.current.range
-    const changed = savedViewActiveRef.current || current.mode !== 'fixed' || current.from !== range.from || current.to !== range.to
+    const leftSaved = savedViewActiveRef.current
+    const changed = leftSaved || current.mode !== 'fixed' || current.from !== range.from || current.to !== range.to
     setRangeInputError(null)
     setRangeHistory((h) => [...h, conditionsRef.current.range])
     changeConditionsNow((c) => ({ ...c, range: { mode: 'fixed', from: range.from, to: range.to } }))
-    if (changed) setChangeNotice('zoom')
+    if (changed) setChangeNotice('zoom', leftSaved)
     return changed
   }, [changeConditionsNow, setChangeNotice])
 
@@ -882,6 +881,7 @@ export function useTimelineViewController(
     }
     setNotice(null)
     setChangeNotice(null)
+    setDraftDiscarded(false)
     setReloadNonce((n) => n + 1)
   }, [setChangeNotice])
 
@@ -977,6 +977,7 @@ export function useTimelineViewController(
     setSavedView(null)
     setNotice(null)
     setChangeNotice(null)
+    setDraftDiscarded(false)
     setReloadNonce((n) => n + 1)
   }, [setChangeNotice])
 
@@ -1016,6 +1017,8 @@ export function useTimelineViewController(
     getChangeNoticeSeq,
     /** 値を変えずに「この期間にする」を押したときの一言（9）。 */
     rangeNote,
+    /** 期間の入力欄で入力したが「この期間にする」を押していない値。下書きの知らせに出す。 */
+    pendingRangeParts,
     draftPeriod,
     entityInput: entityDraft.value,
     entityInputEdited: entityDraft.edited,

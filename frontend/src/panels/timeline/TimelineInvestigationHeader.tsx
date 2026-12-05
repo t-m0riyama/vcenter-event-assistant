@@ -304,10 +304,14 @@ export function TimelineInvestigationHeader({
           {/* 拡大・起点の知らせと要確認は、状態の行に 1 行で畳む（3.6 の高さを守る、利用者の決定 B）。 */}
           <p ref={statusRef} tabIndex={-1} className={`timeline-status${statusNote ? ' timeline-status--with-note' : ''}`}
             role="status" aria-label="タイムラインの読み込み" aria-live="polite"
-            title={statusNote ? `${statusNote}${statusText}` : undefined}
+            title={statusNote ? `${statusText}${statusNote}` : undefined}
           >
+            {/*
+              読み込みの文（件数・再集計中…）を先に置き、知らせを後ろに置く。読み込みの文は頭の 9em（件数・再集計中…）を必ず残し、
+              収まらない分は両方の後ろを長さに応じて省く（知らせの全文は「詳しく」、両方の全文は title）。
+            */}
+            {statusNote ? <span className="timeline-status__text">{statusText}</span> : statusText}
             {statusNote && <span className="timeline-investigation-header__change-note">{statusNote}</span>}
-            {statusText}
           </p>
           {noticesCollapsed && (
             <TimelineResultNoticeSummary notices={resultNotices} open={noticesOpen}

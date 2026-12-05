@@ -3,7 +3,7 @@
 // - 拡大・起点で読み直したときの知らせ（状態の行に 1 行で畳む、決定 B）。
 // - 「この条件で読み込む」のあとの要確認の見出しと、「詳しく」を開いた形。
 // - 要確認のあとに拡大したとき（新しく出た拡大の知らせを状態の行に出す、決定 A）。
-// - URL の取り込みで下書きを捨てた知らせ（次の読み込みが終わると消えるので、読み込みを止めて撮る）。
+// - URL の取り込みで下書きを捨てた知らせ（読み込みが終わっても、次の操作まで残る）。
 // 読み込みは操作ごとの 1 回だけにし、幅を替えるときは読み直さない（重ねるとサーバーの「短時間に操作が多すぎます」に当たる）。
 export async function shots(page, { base, save }) {
   const header = page.getByRole('region', { name: '調査の見出し' })
@@ -150,20 +150,8 @@ export async function shots(page, { base, save }) {
   // 6. 下書きのまま戻る・共有リンクなどで別の条件の URL を開くと、下書きを捨てて知らせる。
   await conditions.getByRole('button', { name: '直近 1 時間' }).click()
   await draft.waitFor()
-  let release = () => {}
-  const held = new Promise((resolve) => { release = resolve })
-  await page.route('**/api/incident-timeline/view', async (route) => {
-    await held
-    await route.continue()
-  }, { times: 1 })
+  await load(() => page.evaluate(() => { window.location.hash = '#/timeline?range=6h' }))
   const discarded = conditions.getByRole('status').filter({ hasText: '読み込んでいなかった変更を捨てました' })
-  const reloaded = load(async () => {
-    await page.evaluate(() => { window.location.hash = '#/timeline?range=6h' })
-    await discarded.waitFor()
-    await both('draft-discarded', discarded.locator('..'), { conditionsOpen: true })
-    release()
-  })
-  await reloaded
-  // 読み込みが終わったら消える。
-  await discarded.waitFor({ state: 'detached' })
+  await discarded.waitFor()
+  await both('draft-discarded', discarded.locator('..'), { conditionsOpen: true })
 }

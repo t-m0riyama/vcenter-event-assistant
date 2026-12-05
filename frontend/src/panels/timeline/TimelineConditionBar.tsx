@@ -173,6 +173,7 @@ function DraftNotice({ c, traceNotice, onCommit }: { c: Controller; traceNotice:
     timeZone: c.timeZone,
     nowMs: c.draftPeriod.resolvedAtMs || nowMs,
     vcenterName: (id) => c.vcenters.find((v) => v.id === id)?.name ?? `${id.slice(0, 8)}…`,
+    pendingRange: c.pendingRangeParts,
   })
   return (
     <div className="timeline-bar__draft" role="group" aria-label="読み込んでいない条件の変更">

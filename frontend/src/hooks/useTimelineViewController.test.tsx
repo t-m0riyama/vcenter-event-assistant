@@ -16,6 +16,8 @@ import {
   useTimelineViewController,
 } from './useTimelineViewController'
 
+type Ctl = ReturnType<typeof useTimelineViewController>
+
 function wrapper({ children }: { children: ReactNode }) {
   return <TimeZoneProvider>{children}</TimeZoneProvider>
 }
@@ -1315,7 +1317,7 @@ describe('useTimelineViewController', () => {
       expect(drafted).toBe(true)
     })
 
-    it('URL の取り込みでは下書きを捨てて知らせ、次の読み込みが終わったら知らせを消す', async () => {
+    it('URL の取り込みでは下書きを捨てて知らせ、知らせは読み込みが終わっても残り、次のすぐ読み直す操作で消える', async () => {
       const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
       await answer(0)
       act(() => result.current.setMinScore(40))
@@ -1325,6 +1327,39 @@ describe('useTimelineViewController', () => {
       expect(result.current.draftDiscardedNotice).toBe('新しい条件で開いたため、読み込んでいなかった変更を捨てました。')
       await answer(1)
       expect(harness.calls[1].body).toMatchObject({ entity: 'vm-z', min_score: 1 })
+      expect(result.current.draftDiscardedNotice).not.toBeNull()
+      act(() => { result.current.zoomTo({ from: '2026-03-22T00:10:00.000Z', to: '2026-03-22T00:20:00.000Z' }) })
+      expect(result.current.draftDiscardedNotice).toBeNull()
+    })
+
+    it.each([
+      ['起点', (r: Ctl) => r.setAnchor('2026-03-22T00:15:00.000Z')],
+      ['期間を広げる', (r: Ctl) => r.widen()],
+      ['対象で絞る', (r: Ctl) => r.filterByEntity('vm-a')],
+      ['更新', (r: Ctl) => r.refresh()],
+      ['再集計', (r: Ctl) => r.reaggregate()],
+      ['確定', (r: Ctl) => { r.setMinScore(30); r.commitDraft() }],
+    ])('捨てた知らせは「%s」で消える', async (_name, operate) => {
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      act(() => { result.current.zoomTo({ from: '2026-03-22T00:10:00.000Z', to: '2026-03-22T00:20:00.000Z' }) })
+      await answer(1)
+      act(() => result.current.setMinScore(40))
+      navigateTo('#/timeline?from=2026-03-22T00:10:00.000Z&to=2026-03-22T00:20:00.000Z&entity=vm-z')
+      await answer(2)
+      expect(result.current.draftDiscardedNotice).not.toBeNull()
+      act(() => { operate(result.current) })
+      expect(result.current.draftDiscardedNotice).toBeNull()
+    })
+
+    it('スナップショットを開いて捨てた知らせも、読み込みでは消えず次の操作で消える（URL の取り込みと同じ寿命）', async () => {
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      act(() => result.current.setMinScore(40))
+      act(() => result.current.applySnapshotConditions({ from: '2026-03-22T00:00:00.000Z', to: '2026-03-22T00:30:00.000Z' }, VC_A))
+      await answer(1)
+      expect(result.current.draftDiscardedNotice).not.toBeNull()
+      act(() => { result.current.zoomTo({ from: '2026-03-22T00:10:00.000Z', to: '2026-03-22T00:20:00.000Z' }) })
       expect(result.current.draftDiscardedNotice).toBeNull()
     })
 

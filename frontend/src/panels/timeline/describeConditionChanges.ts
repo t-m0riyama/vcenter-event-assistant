@@ -5,6 +5,7 @@
  * - 期間は決めた方法のまま持つ。起点の前後は、確定するときの起点から計算する。
  */
 
+import type { ZonedRangeParts } from '../../datetime/zonedRangeParts'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import {
   TIMELINE_ROLLING_PRESETS,
@@ -109,6 +110,11 @@ export type DescribeContext = {
   readonly nowMs: number
   /** vCenter の ID から表示名を引く。 */
   readonly vcenterName: (id: string) => string
+  /**
+   * 期間の入力欄で入力したが「この期間にする」を押していない値（設定のタイムゾーンの日付と時刻）。
+   * あれば期間の行に出す（「この条件で読み込む」で一緒に読み込むため）。
+   */
+  readonly pendingRange?: ZonedRangeParts | null
 }
 
 function rollingLabel(durationMs: number): string {
@@ -153,7 +159,11 @@ export function describeConditionChanges(
   const next = applyConditionDraft(committed, draft)
   const lines: string[] = []
   const vcenterLabel = (id: string) => (id ? context.vcenterName(id) : '全て')
-  if (draft.range) {
+  if (context.pendingRange) {
+    const { fromDate, fromTime, toDate, toTime } = context.pendingRange
+    const at = (date: string, time: string) => [date, time].filter(Boolean).join(' ') || '未入力'
+    lines.push(`期間: ${describeRange(committed.range, context)} → 入力中の期間（${at(fromDate, fromTime)} 〜 ${at(toDate, toTime)}）`)
+  } else if (draft.range) {
     lines.push(`期間: ${describeRange(committed.range, context)} → ${describeDraftRange(draft.range, committed.anchor, context)}`)
   }
   if (next.vcenterId !== committed.vcenterId) {
