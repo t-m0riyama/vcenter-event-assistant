@@ -95,7 +95,7 @@ export async function shots(page, { base, theme, save }) {
 
   const snapshots = page.getByRole('region', { name: 'スナップショット', exact: true })
   await snapshots.getByRole('button', { name: 'スナップショット', exact: true }).click()
-  await snapshots.getByRole('button', { name: /デモ: ホスト切断を調べたときのタイムライン/ }).click()
+  await snapshots.getByRole('button', { name: 'デモ: ホスト切断を調べたときのタイムライン', exact: true }).click()
   await header.locator('[data-entry-emphasis="true"]').getByRole('note', { name: '保存結果を表示中' }).waitFor()
   await page.setViewportSize(phone)
   await shoot('saved-notice-390')
