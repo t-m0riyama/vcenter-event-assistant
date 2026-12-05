@@ -857,12 +857,12 @@ export function TimelinePanel({
   const shownItemCount = data ? data.items.length - addedConfigCount : 0
   // 要確認と拡大・起点の知らせは、新しく出た方の短い形を状態の行に出し、説明は 4 行目の「詳しく」に畳む（5.3・決定 A・B）。
   const staleText = staleNoticeText(stepsState.stale, stepsState.staleReason)
-  // 保存結果の表示中に拡大して外れたときだけは、拡大の知らせより要確認を出す（保存結果から現在のデータへ替わる方が重いため）。
+  // 保存結果の表示中に拡大・起点の操作で外れたときは、その知らせより要確認を出す（保存結果から現在のデータへ替わる方が重いため）。
   const changeNoticeIsNewer = c.changeNotice !== null && (stepsState.stale.size === 0
     || (c.changeNotice.seq > staleNoticeSeq && !c.changeNotice.leftSaved))
   const statusNoteText = changeNoticeIsNewer ? c.changeNotice!.short : staleShortText(stepsState.stale)
   const resultNotices: TimelineResultNotice[] = [
-    // 保存結果の表示中の拡大では、状態の行は要確認にするが、拡大の説明は「詳しく」に残す。
+    // 保存結果の表示中の拡大・起点では、状態の行は要確認にするが、その操作の説明は「詳しく」に残す。
     ...(c.changeNotice && (changeNoticeIsNewer || c.changeNotice.leftSaved)
       ? [{ label: '読み直し', message: c.changeNotice.text, collapse: true, inStatus: changeNoticeIsNewer }]
       : []),

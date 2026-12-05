@@ -82,7 +82,7 @@ export type ImmediateChangeNotice = {
   readonly text: string
   readonly short: string
   readonly seq: number
-  /** 保存結果の表示中に拡大して、保存結果から外れたか。このときは要確認の文を優先する（パネルが決める）。 */
+  /** 保存結果の表示中の操作（拡大・戻す・起点）で、保存結果から外れたか。このときは要確認の文を優先する（パネルが決める）。 */
   readonly leftSaved: boolean
 }
 
@@ -649,9 +649,10 @@ export function useTimelineViewController(
     const previous = rangeHistory[rangeHistory.length - 1]
     if (!previous) return
     setRangeInputError(null)
+    const leftSaved = savedViewActiveRef.current
     setRangeHistory((h) => h.slice(0, -1))
     changeConditionsNow((c) => ({ ...c, range: previous }))
-    setChangeNotice('undoZoom')
+    setChangeNotice('undoZoom', leftSaved)
   }, [rangeHistory, changeConditionsNow, setChangeNotice])
 
   /** 0 件のときの「期間を広げる」。すぐ読み直し、下書きの期間の差分は捨てる（6.4）。 */
@@ -758,8 +759,9 @@ export function useTimelineViewController(
       const ms = anchor === null ? NaN : parseApiUtcInstantMs(anchor)
       const next = Number.isFinite(ms) ? new Date(ms).toISOString() : null
       // 起点を外すと、下書きの「起点の前後」は計算できなくなるので、除き直しで捨てる（changeConditionsNow）。
+      const leftSaved = savedViewActiveRef.current
       changeConditionsNow((c) => ({ ...c, anchor: next }))
-      setChangeNotice(next === null ? 'clearAnchor' : 'anchor')
+      setChangeNotice(next === null ? 'clearAnchor' : 'anchor', leftSaved)
     },
     [changeConditionsNow, setChangeNotice],
   )

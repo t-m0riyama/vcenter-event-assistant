@@ -5794,6 +5794,20 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(within(investigationHeader()).getByText('拡大したため、手掛かりと一覧は新しい期間の結果です。')).toBeInTheDocument()
     })
 
+    it('保存結果の表示中に「ここを起点にする」で外れたときも、状態の行は起点の知らせより要確認にする', async () => {
+      await openSnapshot(listItem(), detailOf({ result: populated() }))
+      await screen.findByRole('note', { name: '保存結果を表示中' })
+      fireEvent.click(within(investigationSteps()).getByRole('button', { name: '件数の推移を見る' }))
+      const alertRow = await rowButton(/CPU 高負荷: 発火/)
+      fireEvent.click(alertRow)
+      fireEvent.click(within(alertRow.closest('li')!).getByRole('button', { name: 'ここを起点にする' }))
+      await answer(1, populated({ anchor_utc: '2026-03-22T00:30:00Z' }))
+      await waitFor(() => expect(screen.queryByRole('note', { name: '保存結果を表示中' })).not.toBeInTheDocument())
+      const note = screen.getByRole('status', { name: 'タイムラインの読み込み' }).querySelector('.timeline-investigation-header__change-note')
+      expect(note).toHaveTextContent(/^2・3 の段は要確認です。$/)
+      expect(within(investigationHeader()).getByText('起点を付けて読み直したため、手掛かりと一覧は新しい起点の結果です。')).toBeInTheDocument()
+    })
+
     it('調査の跡が無いまま保存結果から外れたときは、要確認にしない', async () => {
       await openSnapshot(listItem(), detailOf())
       await screen.findByRole('note', { name: '保存結果を表示中' })
