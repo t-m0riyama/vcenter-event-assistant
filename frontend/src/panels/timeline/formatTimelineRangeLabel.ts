@@ -3,17 +3,22 @@ import { getWallClockInZone, utcIsoToZonedLocalDateTimeInput } from '../../datet
 import { TIMELINE_ROLLING_PRESETS, type TimelineRange } from '../../routing/timelineHash'
 import { formatDurationMs, type ResolvedRange } from './timelineModel'
 
+/** 期間の端点を「12/02 22:00 〜 06:00」の形にする（今年なら年を省き、同じ日と翌朝までは終わりの日付を省く）。 */
+export function formatTimelineEndpoints({ from, to }: ResolvedRange, timeZone: string, nowMs: number): string {
+  const fromLocal = utcIsoToZonedLocalDateTimeInput(from, timeZone)
+  const toLocal = utcIsoToZonedLocalDateTimeInput(to, timeZone)
+  return fromLocal && toLocal
+    ? formatLocalEndpoints(fromLocal, toLocal, getWallClockInZone(nowMs, timeZone).year)
+    : `${formatIsoInTimeZone(from, timeZone, { omitSeconds: true })} 〜 ${formatIsoInTimeZone(to, timeZone, { omitSeconds: true })}`
+}
+
 export function formatTimelineRangeLabel(
   range: TimelineRange,
   { from, to }: ResolvedRange,
   timeZone: string,
   nowMs: number,
 ): string {
-  const fromLocal = utcIsoToZonedLocalDateTimeInput(from, timeZone)
-  const toLocal = utcIsoToZonedLocalDateTimeInput(to, timeZone)
-  const endpoints = fromLocal && toLocal
-    ? formatLocalEndpoints(fromLocal, toLocal, getWallClockInZone(nowMs, timeZone).year)
-    : `${formatIsoInTimeZone(from, timeZone, { omitSeconds: true })} 〜 ${formatIsoInTimeZone(to, timeZone, { omitSeconds: true })}`
+  const endpoints = formatTimelineEndpoints({ from, to }, timeZone, nowMs)
 
   if (range.mode === 'rolling') {
     const preset = TIMELINE_ROLLING_PRESETS.find((p) => p.durationMs === range.durationMs)

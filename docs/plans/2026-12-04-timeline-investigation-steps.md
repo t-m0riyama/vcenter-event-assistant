@@ -46,8 +46,8 @@
 | F1a | 調査の見出しで移動のバーを置き換える（要約・4 段の移動ボタン・状態の知らせ。段の状態はまだ出さない） | マージ済み [PR #475](https://github.com/t-m0riyama/vcenter-event-assistant/pull/475) |
 | F1b | 段の状態と次にすること。入口は「直接開く」と「起点付き」 | マージ済み [PR #481](https://github.com/t-m0riyama/vcenter-event-assistant/pull/481) |
 | F2 | 入口の残り（対象を絞る・保存結果）、対象が未確定のときの候補、出来事のマーカーの切り替え | マージ済み [PR #487](https://github.com/t-m0riyama/vcenter-event-assistant/pull/487) |
-| G1 | 強調の寿命の改訂（時刻・種別・対象で当て直す。`frontend.md` の改訂を含む） | レビュー中 |
-| G2 | 条件の下書き、範囲を変える前の知らせ、要確認 | 未着手 |
+| G1 | 強調の寿命の改訂（時刻・種別・対象で当て直す。`frontend.md` の改訂を含む） | マージ済み [PR #488](https://github.com/t-m0riyama/vcenter-event-assistant/pull/488) |
+| G2 | 条件の下書き、範囲を変える前の知らせ、要確認 | レビュー中 |
 | H | 段 4 の「調査の保存と共有」（裏付けの候補、追加した証跡、viewer の見せ方） | 未着手 |
 | I | 768px 以下の仕上げ、E2E、画面写真の取り直し、利用者ガイドの通しの見直し | 未着手 |
 

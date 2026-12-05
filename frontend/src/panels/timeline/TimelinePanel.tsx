@@ -22,10 +22,13 @@ import { IncidentLinkDialogProvider, type IncidentLinked } from '../incidents/In
 import { TimelineConditionBar } from './TimelineConditionBar'
 import { TimelineInvestigationHeader, type InvestigationDestination, type InvestigationNextView } from './TimelineInvestigationHeader'
 import {
+  draftTraceNotice,
+  hasInvestigationTrace,
   INVESTIGATION_STEP_NAMES,
   investigationNextAction,
   investigationStepStates,
   isBlockedResult,
+  staleNoticeText,
   type EntityCandidateState,
   type InvestigationActionId,
   type InvestigationResult,
@@ -119,7 +122,10 @@ export function TimelinePanel({
   /** このタブが表示中か。表示中のときだけ URL を書き、戻ったときに読み直す。 */
   active?: boolean
 }) {
-  const c = useTimelineViewController(onError, { active })
+  /** 保存結果から外れる直前に呼ぶ（4.3）。最新の描画で数えた調査の跡で、要確認を付けるかを決める。 */
+  const leaveSaved = useRef<() => void>(() => {})
+  const onLeaveSaved = useCallback(() => leaveSaved.current(), [])
+  const c = useTimelineViewController(onError, { active, onLeaveSaved })
   const resultsRef = useRef<HTMLDivElement>(null)
   const focusBeforeResize = useRef<HTMLElement | null>(null)
   const subscribeToWorkbenchWidth = useCallback((onChange: () => void) => {
@@ -529,7 +535,7 @@ export function TimelinePanel({
       : unresolvedEntity ? 'unresolved'
         : data.items.length === 0 && omittedMessages.length === 0 && !logsNotCollected ? 'empty'
           : 'ready'
-  const { state: stepsState, go: goToStep, markDone: markDoneNow, setLastRow } = useInvestigationSteps({
+  const { state: stepsState, go: goToStep, markDone: markDoneNow, markStale, setLastRow } = useInvestigationSteps({
     entry: c.entry,
     entryNonce: c.entryNonce,
     requestedConditionsKey: c.requestedConditionsKey,
@@ -546,17 +552,18 @@ export function TimelinePanel({
     () => (data && unresolvedEntity ? entityCandidates(data.items, unresolvedEntity) : []),
     [data, unresolvedEntity],
   )
-  // 候補は、表示中の結果が今の条件のもので、対象の欄を書き換えている途中でないときだけ決まる
-  // （読み直しの間に前の結果の候補で決めない）。候補の欄・影響範囲の欄・次にすることは、どれもこの値で決める。
+  // 候補は、表示中の結果が今の条件のものときだけ決まる（読み直しの間に前の結果の候補で決めない）。
+  // 対象の欄の入力は下書きなので、書き換えている途中でも読み込んだ結果の候補は変わらない。
+  // 候補の欄・影響範囲の欄・次にすることは、どれもこの値で決める。
   const entityCandidateState: EntityCandidateState | null = investigationResult !== 'unresolved' || !unresolvedEntity ? null
-    : !resultMatchesConditions || c.entityInputEdited ? 'pending'
+    : !resultMatchesConditions ? 'pending'
       : unresolvedCandidates.length > 0 ? 'available' : 'none'
   const entityChoice = unresolvedEntity && (entityCandidateState === 'available' || entityCandidateState === 'none')
     ? { entity: unresolvedEntity, candidates: unresolvedCandidates }
     : null
   const pickEntityCandidate = (candidate: EntityCandidate) => {
-    // 調査の跡があるときに下書きへ入れる処理（6.4）は G2 で足す。それまでは「この対象で絞る」と同じくすぐ読み直す。
-    c.filterByEntity(candidate.entityName, candidate.vcenterId, candidate.entityMoid)
+    // 調査の跡があれば下書きに入れ、「この条件で読み込む」へフォーカスを移す（narrowToEntity）。
+    if (narrowToEntity(candidate.entityName, candidate.vcenterId, candidate.entityMoid) === 'drafted') return
     // 候補は読み直しで消えるので、残る対象の欄へフォーカスを移す。
     focusInConditions(conditionsRef.current?.querySelector<HTMLInputElement>('input[type="search"]'))
   }
@@ -581,6 +588,55 @@ export function TimelinePanel({
     markRecorded()
   }
   const currentStep = stepsState.step
+
+  // 調査の跡（6.2）。強調と開いた行は、表示中の一覧と照らし合わせて数える。
+  const expandedVisibleCount = useMemo(
+    () => [...expandedIds].filter((id) => visibleIds.has(id)).length,
+    [expandedIds, visibleIds],
+  )
+  const trace = {
+    highlightedRows: highlightedItems.length,
+    expandedRows: expandedVisibleCount,
+    zoomed: c.canUndoZoom,
+    alarmSelected: selectedAlarm !== undefined,
+    done: stepsState.done,
+  }
+  const traced = hasInvestigationTrace(trace)
+  useLayoutEffect(() => {
+    // 保存結果から外れるとき、調査の跡があれば 2〜4 の段を要確認にする（4.3）。
+    leaveSaved.current = () => {
+      if (traced) markStale('saved')
+    }
+  })
+  /** 「この条件で読み込む」。確定する時点で調査の跡があれば、2〜4 の段を要確認にする（6.3）。 */
+  const commitConditions = () => {
+    if (c.commitDraft() && traced) markStale('conditions')
+  }
+  const [draftFocusRequest, setDraftFocusRequest] = useState(0)
+  const focusDraftAfterRender = useRef(false)
+  useLayoutEffect(() => {
+    if (!focusDraftAfterRender.current) return
+    focusDraftAfterRender.current = false
+    focusInConditionsRef.current(conditionsRef.current?.querySelector<HTMLElement>('[data-draft-commit]'))
+  }, [draftFocusRequest])
+  /**
+   * 行・カードの「この対象で絞る」と、未確定の対象の「…に決める」（6.4）。
+   * 調査の跡がなければすぐ読み直す。あれば下書きに入れ、段 1 へ移って確定を求める。
+   */
+  const narrowToEntity = (entityName: string, vcenterId?: string | null, entityMoidValue?: string | null): 'drafted' | 'loaded' => {
+    if (!traced) {
+      c.filterByEntity(entityName, vcenterId, entityMoidValue)
+      return 'loaded'
+    }
+    c.draftEntity(entityName, vcenterId, entityMoidValue)
+    goToStep(1)
+    currentDestinationHeading.current = conditionsHeading.current
+    setCompactConditionsOpen(true)
+    focusDraftAfterRender.current = true
+    setDraftFocusRequest((n) => n + 1)
+    rememberDestinationColumn()
+    return 'drafted'
+  }
 
   const toggle = (id: string) => {
     if (!expandedIds.has(id)) {
@@ -791,7 +847,10 @@ export function TimelinePanel({
   if (addedConfigCount > 0) statusNotes.push(`ほかに構成変更 ${addedConfigCount} 行を一覧に足しています`)
   const statusNote = statusNotes.length > 0 ? `（${statusNotes.join('。')}）` : ''
   const shownItemCount = data ? data.items.length - addedConfigCount : 0
+  // 要確認の説明は、ほかの注記と一緒に 4 行目の「詳しく」に畳む（5.3）。
+  const staleText = staleNoticeText(stepsState.stale, stepsState.staleReason)
   const resultNotices = [
+    ...(staleText ? [{ label: '要確認', message: staleText }] : []),
     ...(data?.truncated ? [{
       label: '一部表示',
       message: `${data.total_items} 件中 ${shownItemCount} 件を表示しています。期間や対象を絞ってください。残した行は${dataAnchor ? '起点に近い順' : '重大度の高い順などの優先順'}です。`,
@@ -895,9 +954,9 @@ export function TimelinePanel({
         )}
         onSelectRange={(range) => {
           if (validateApiRange(range) !== null) return
-          // 拡大は条件を変えるが、拡大したこと自体は段 2 の操作として残す。
-          // 同じ範囲で読み直さなかったときは、次の別の条件の変化まで残す印を付けない。
-          markDone('overview', { keepOnConditionsChange: c.zoomTo(range) })
+          // 拡大は条件を変えるが、拡大したこと自体は段 2 の操作として残す（済んだ操作は条件を変えても空にしない）。
+          markDone('overview')
+          c.zoomTo(range)
         }}
         lanes={
           <>
@@ -1067,7 +1126,7 @@ export function TimelinePanel({
           reveal={reveal}
           onRevealed={onRevealed}
           guideLoader={guideLoader}
-          onFilterEntity={c.filterByEntity}
+          onFilterEntity={narrowToEntity}
           onSetAnchor={c.setAnchor}
           onOpenInMetrics={onOpenInMetrics}
         />
@@ -1212,7 +1271,7 @@ export function TimelinePanel({
             anchorUtc={dataAnchor}
             period={{ from: data.from_utc, to: data.to_utc }}
             timeZone={c.timeZone}
-            onFilterEntity={c.filterByEntity}
+            onFilterEntity={narrowToEntity}
             onSetAnchor={c.setAnchor}
           />
         ) : unavailableResult}
@@ -1238,7 +1297,7 @@ export function TimelinePanel({
               period={impactPeriod}
               timelineFailed={c.impactTimelineState === 'failed'}
               timeZone={c.timeZone}
-              onFilterEntity={c.filterByEntity}
+              onFilterEntity={narrowToEntity}
               onChangeTime={() => markDone('impact')}
             />
             {configDiffQuery?.vcenter_id === vcenterId && configDiffQuery.entity_moid === entityMoid && (
@@ -1256,7 +1315,7 @@ export function TimelinePanel({
                 anchorUtc={dataAnchor}
                 clueActions={clueActions}
                 timeZone={c.timeZone}
-                onFilterEntity={c.filterByEntity}
+                onFilterEntity={narrowToEntity}
                 onSetAnchor={c.setAnchor}
               />
             )}
@@ -1292,8 +1351,9 @@ export function TimelinePanel({
             {topEntity ? (
               <button type="button" className="btn btn--gray"
                 onClick={() => {
-                  c.filterByEntity(topEntity.entity_name, topEntity.vcenter_id, topEntity.entity_moid)
-                  targetSection.current?.focus({ preventScroll: true })
+                  if (narrowToEntity(topEntity.entity_name, topEntity.vcenter_id, topEntity.entity_moid) === 'loaded') {
+                    targetSection.current?.focus({ preventScroll: true })
+                  }
                 }}
               >
                 {topEntity.entity_name}（{topEntityVCenter}）で絞る
@@ -1398,6 +1458,7 @@ export function TimelinePanel({
         resultNotices={resultNotices}
         retryLaterReason={retryLaterReason}
         statusRef={statusRef}
+        hasStaleSteps={stepsState.stale.size > 0}
         snapshotBannerRef={setSnapshotBanner}
         savedDetailsRequest={savedDetailsRequest}
       />
@@ -1409,6 +1470,8 @@ export function TimelinePanel({
         onCompactOpenChange={setCompactConditionsOpen}
         entityChoice={entityChoice}
         onPickEntity={pickEntityCandidate}
+        onCommitDraft={commitConditions}
+        draftTraceNotice={traced ? draftTraceNotice(trace) : null}
       />
 
       <section className="timeline-now" aria-labelledby={nowHeadingId}>
@@ -1441,7 +1504,8 @@ export function TimelinePanel({
             range={c.loadedRange}
             // 期間と同じく、表示中の結果の要求から取る（保存済みの結果の表示中は、保存した要求の条件）
             vcenterId={c.loadedRequest ? (c.loadedRequest.vcenter_id ?? '') : c.conditions.vcenterId}
-            narrowedBy={narrowedConditions({ ...c.conditions, entity: c.entityInput })}
+            // 下書きは渡さない（表示中の結果の条件だけ）。
+            narrowedBy={narrowedConditions(c.conditions)}
             fromSavedSnapshot={c.savedView !== null}
             onOpen={(handoff) => {
               markDone('record')

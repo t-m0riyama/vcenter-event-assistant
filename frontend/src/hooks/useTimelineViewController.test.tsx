@@ -96,14 +96,12 @@ describe('useTimelineViewController', () => {
     const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
     await answer(0)
     const historyLength = window.history.length
-    act(() => result.current.selectRollingPreset(6 * 3_600_000))
+    act(() => { result.current.selectRollingPreset(6 * 3_600_000); result.current.commitDraft() })
     await waitFor(() => expect(window.location.hash).toBe('#/timeline?range=6h'))
     await answer(1)
     // 時計は shouldAdvanceTime で少し進むので、6 時間前の近くであることを確かめる
     expect(Math.abs(Date.parse(String(harness.calls[1].body.from)) - (T0 - 6 * 3_600_000))).toBeLessThan(2000)
-    act(() =>
-      result.current.setFixedRange({ from: '2026-03-21T10:00:00.000Z', to: '2026-03-21T11:00:00.000Z' }),
-    )
+    act(() => { result.current.setFixedRange({ from: '2026-03-21T10:00:00.000Z', to: '2026-03-21T11:00:00.000Z' }); result.current.commitDraft() })
     await waitFor(() => expect(window.location.hash).toContain('from=2026-03-21T10%3A00%3A00.000Z'))
     expect(window.location.hash).not.toContain('range=')
     await answer(2)
@@ -113,8 +111,8 @@ describe('useTimelineViewController', () => {
   it('読み込み中に条件が変わったら、古い応答では表示を上書きしない（1 本ずつ送る）', async () => {
     const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
     await waitFor(() => expect(harness.calls).toHaveLength(1))
-    act(() => result.current.setVcenterId(VC_B))
-    act(() => result.current.setVcenterId(VC_C))
+    act(() => { result.current.setVcenterId(VC_B); result.current.commitDraft() })
+    act(() => { result.current.setVcenterId(VC_C); result.current.commitDraft() })
     // 古い要求が終わるまで、次は送らない（サーバの同時実行数は 1）
     expect(harness.calls).toHaveLength(1)
     await answer(0, emptyViewResponse({ total_items: 111 }))
@@ -127,7 +125,7 @@ describe('useTimelineViewController', () => {
     expect(result.current.loading).toBe(false)
   })
 
-  it('対象の検索欄は入力が止まってから 1 回だけ読み込む', async () => {
+  it('対象の検索欄は入力が止まってから下書きに書き、確定で 1 回だけ読み込む', async () => {
     const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
     await answer(0)
     act(() => result.current.setEntityInput('e'))
@@ -142,6 +140,10 @@ describe('useTimelineViewController', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(200)
     })
+    // 待ち時間のあとは下書きに入るだけで、読み込みは「この条件で読み込む」まで待つ。
+    expect(result.current.draft.target).toEqual({ entity: 'esx', entityMoid: null })
+    expect(harness.calls).toHaveLength(1)
+    act(() => { result.current.commitDraft() })
     await waitFor(() => expect(harness.calls).toHaveLength(2))
     expect(harness.calls[1].body.entity).toBe('esx')
     expect(window.location.hash).toContain('entity=esx')
@@ -156,7 +158,7 @@ describe('useTimelineViewController', () => {
     expect(result.current.entityInput).toBe('vm-a')
   })
 
-  it.each(['vm-b', 'vm-a'])('対象欄を編集して %s にすると、待ち時間のあとに名前だけで読み込む', async (name) => {
+  it.each(['vm-b', 'vm-a'])('対象欄を編集して %s にすると、待ち時間のあとに名前だけの下書きになり、確定で読み込む', async (name) => {
     window.history.replaceState(null, '', `/#/timeline?range=1h&vcenter_id=${VC_A}&entity=vm-a&entity_moid=vm-10`)
     const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
     await answer(0)
@@ -174,6 +176,7 @@ describe('useTimelineViewController', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(200)
     })
+    act(() => { result.current.commitDraft() })
     await answer(1)
     expect(harness.calls[1].body).toMatchObject({ entity: name, vcenter_id: VC_A })
     expect(harness.calls[1].body).not.toHaveProperty('entity_moid')
@@ -241,9 +244,9 @@ describe('useTimelineViewController', () => {
     await answer(0)
     expect(harness.calls[0].body.entity_moid).toBe('vm-10')
     if (operation === 'vCenter の変更') {
-      act(() => result.current.setVcenterId(VC_B))
+      act(() => { result.current.setVcenterId(VC_B); result.current.commitDraft() })
     } else {
-      act(() => result.current.clearEntity())
+      act(() => { result.current.clearEntity(); result.current.commitDraft() })
     }
     await answer(1)
     expect(harness.calls[1].body.vcenter_id).toBe(operation === 'vCenter の変更' ? VC_B : VC_A)
@@ -306,7 +309,7 @@ describe('useTimelineViewController', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(500)
     })
-    act(() => result.current.setVcenterId(VC_B))
+    act(() => { result.current.setVcenterId(VC_B); result.current.commitDraft() })
     // 9 秒を待たずに新しい条件の要求が出る（古い条件の再試行は出ない）
     await waitFor(() => expect(harness.calls).toHaveLength(2))
     expect(harness.calls[1].body.vcenter_id).toBe(VC_B)
@@ -323,7 +326,7 @@ describe('useTimelineViewController', () => {
       harness.calls[0].resolve(jsonResponse({ detail: '集計できません' }, 422))
     })
     await waitFor(() => expect(result.current.error).not.toBeNull())
-    act(() => result.current.setVcenterId(VC_B))
+    act(() => { result.current.setVcenterId(VC_B); result.current.commitDraft() })
     expect(result.current.error).toBeNull()
     await waitFor(() => expect(harness.calls).toHaveLength(2))
   })
@@ -347,7 +350,7 @@ describe('useTimelineViewController', () => {
   it('期間が不正なら API を呼ばずに理由を出す', async () => {
     const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
     await answer(0)
-    act(() => result.current.setFixedRange({ from: '2026-03-22T01:00:00.000Z', to: '2026-03-22T01:00:00.500Z' }))
+    act(() => { result.current.setFixedRange({ from: '2026-03-22T01:00:00.000Z', to: '2026-03-22T01:00:00.500Z' }); result.current.commitDraft() })
     await waitFor(() => expect(result.current.error?.kind).toBe('invalid'))
     expect(harness.calls).toHaveLength(1)
   })
@@ -428,9 +431,9 @@ describe('useTimelineViewController', () => {
   it('最後の 1 つの種別は外せない', async () => {
     const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
     for (const kind of ['alert', 'metric', 'log'] as const) act(() => result.current.toggleSource(kind))
-    expect(result.current.conditions.sources).toEqual(['event'])
+    expect(result.current.draftConditions.sources).toEqual(['event'])
     act(() => result.current.toggleSource('event'))
-    expect(result.current.conditions.sources).toEqual(['event'])
+    expect(result.current.draftConditions.sources).toEqual(['event'])
   })
 
   it('種別の切り替えは要求の本文と URL に反映され、既定（4 種類）に戻すと URL から消える', async () => {
@@ -439,6 +442,7 @@ describe('useTimelineViewController', () => {
     act(() => {
       result.current.toggleSource('event')
       result.current.toggleSource('alert')
+      result.current.commitDraft()
     })
     await waitFor(() => expect(window.location.hash).toBe('#/timeline?range=1h&sources=metric%2Clog'))
     await waitFor(() => expect(harness.calls).toHaveLength(2))
@@ -447,6 +451,7 @@ describe('useTimelineViewController', () => {
     act(() => {
       result.current.toggleSource('alert')
       result.current.toggleSource('event')
+      result.current.commitDraft()
     })
     await waitFor(() => expect(window.location.hash).toBe('#/timeline?range=1h'))
   })
@@ -457,6 +462,7 @@ describe('useTimelineViewController', () => {
     act(() => {
       result.current.setCpuThreshold(90)
       result.current.setMemoryThreshold(70.5)
+      result.current.commitDraft()
     })
     await waitFor(() =>
       expect(window.location.hash).toBe('#/timeline?range=1h&cpu_threshold=90&memory_threshold=70.5'),
@@ -467,6 +473,7 @@ describe('useTimelineViewController', () => {
     act(() => {
       result.current.setCpuThreshold(80)
       result.current.setMemoryThreshold(85)
+      result.current.commitDraft()
     })
     await waitFor(() => expect(window.location.hash).toBe('#/timeline?range=1h'))
   })
@@ -498,7 +505,7 @@ describe('useTimelineViewController', () => {
     expect(harness.calls).toHaveLength(0)
     expect(window.location.hash).toBe(hash)
     // 利用者が条件を変えると、その条件で読み込み、URL も書き直す
-    act(() => result.current.selectRollingPreset(6 * 3_600_000))
+    act(() => { result.current.selectRollingPreset(6 * 3_600_000); result.current.commitDraft() })
     await waitFor(() => expect(harness.calls).toHaveLength(1))
     expect(result.current.error).toBeNull()
     expect(window.location.hash).toBe('#/timeline?range=6h')
@@ -601,7 +608,7 @@ describe('useTimelineViewController', () => {
     expect(harness.calls).toHaveLength(2)
   })
 
-  it('期間の入力欄は「適用」まで確定せず、編集していない側の秒を落とさない', async () => {
+  it('期間の入力欄は「この期間にする」と「この条件で読み込む」まで確定せず、編集していない側の秒を落とさない', async () => {
     window.history.replaceState(
       null,
       '',
@@ -615,7 +622,7 @@ describe('useTimelineViewController', () => {
       await vi.advanceTimersByTimeAsync(200)
     })
     expect(harness.calls).toHaveLength(1) // 入力しただけでは読み込まない
-    act(() => result.current.applyRangeParts())
+    act(() => { result.current.applyRangeParts(); result.current.commitDraft() })
     await answer(1)
     expect(harness.calls[1].body.from).toBe('2026-03-22T00:00:30.000Z') // 触っていない側の秒は保つ
     expect(harness.calls[1].body.to).toBe('2026-03-22T02:00:59.000Z') // 編集した側は分の末尾まで
@@ -630,11 +637,11 @@ describe('useTimelineViewController', () => {
       return hook
     }
 
-    it('開始だけを編集して適用すると、終了は今の値（06:10Z）のまま、開始は編集した値になる', async () => {
+    it('開始だけを編集して「この期間にする」で確定すると、終了は今の値（06:10Z）のまま、開始は編集した値になる', async () => {
       const { result } = await open()
       expect(result.current.rangeParts).toMatchObject({ fromTime: '01:50', toTime: '01:10' })
       act(() => result.current.setRangeParts({ ...result.current.rangeParts, fromTime: '01:45' }))
-      act(() => result.current.applyRangeParts())
+      act(() => { result.current.applyRangeParts(); result.current.commitDraft() })
       expect(result.current.rangeInputError).toBeNull()
       await answer(1)
       expect(harness.calls[1].body.from).toBe('2026-11-01T05:45:00.000Z') // 1 回目の出現
@@ -643,7 +650,7 @@ describe('useTimelineViewController', () => {
 
     it('何も編集せずに適用しても、エラーにならず期間は変わらない', async () => {
       const { result } = await open()
-      act(() => result.current.applyRangeParts())
+      act(() => { result.current.applyRangeParts(); result.current.commitDraft() })
       expect(result.current.rangeInputError).toBeNull()
       expect(result.current.resolvedRange).toEqual({ from: '2026-11-01T05:50:00.000Z', to: '2026-11-01T06:10:00.000Z' })
     })
@@ -730,7 +737,7 @@ describe('useTimelineViewController', () => {
       const first = result().entryNonce
       act(() => result().setAnchor(null))
       await answer(1)
-      act(() => result().selectRollingPreset(6 * 3_600_000))
+      act(() => { result().selectRollingPreset(6 * 3_600_000); result().commitDraft() })
       await answer(2)
       act(() => result().filterByEntity('vm-a', VC_A, 'vm-10'))
       await answer(3)
@@ -871,7 +878,7 @@ describe('useTimelineViewController', () => {
       await answer(1)
       expect(result().entry).toBe('target')
       expect(result().entryNonce).toBe(first + 1)
-      act(() => result().clearEntity())
+      act(() => { result().clearEntity(); result().commitDraft() })
       await answer(2)
       act(() => result().setAnchor(ANCHOR))
       await answer(3)
@@ -915,14 +922,14 @@ describe('useTimelineViewController', () => {
       act(() => result().applyViewRequest({ ...RANGE, anchor: ANCHOR }))
       await answer(3)
       expect(result().entry).toBe('saved')
-      act(() => result().selectRollingPreset(6 * 3_600_000))
+      act(() => { result().selectRollingPreset(6 * 3_600_000); result().commitDraft() })
       await answer(4)
       expect(result().entry).toBe('anchor')
       act(() => result().applySnapshotConditions(RANGE, VC_A))
       await answer(5)
       expect(result().entry).toBe('saved')
       const again = result().entryNonce
-      act(() => result().setMinScore(10))
+      act(() => { result().setMinScore(10); result().commitDraft() })
       await answer(6)
       expect(result().entry).toBe('direct')
       expect(result().entryNonce).toBe(again)
@@ -936,6 +943,283 @@ describe('useTimelineViewController', () => {
       navigateTo('#/timeline?from=nope')
       await waitFor(() => expect(result().urlIssue).not.toBeNull())
       expect(result().resultSettled).toBe(true)
+    })
+  })
+
+  describe('条件の下書き（G2）', () => {
+    const HOUR = 3_600_000
+    const navigateTo = (hash: string) => act(() => {
+      window.history.replaceState(null, '', `/${hash}`)
+      window.dispatchEvent(new HashChangeEvent('hashchange'))
+    })
+
+    it('条件の欄の操作は下書きに書くだけで、読み込まず URL も変えない。確定で 1 回だけ読み込む', async () => {
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      act(() => {
+        result.current.selectRollingPreset(6 * HOUR)
+        result.current.setVcenterId(VC_A)
+        result.current.toggleSource('log')
+        result.current.setMinScore(40)
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500)
+      })
+      expect(harness.calls).toHaveLength(1)
+      expect(window.location.hash).toBe('#/timeline?range=1h')
+      expect(result.current.hasDraft).toBe(true)
+      expect(result.current.conditions.range).toEqual({ mode: 'rolling', durationMs: HOUR })
+      expect(result.current.draftConditions).toMatchObject({
+        range: { mode: 'rolling', durationMs: 6 * HOUR }, vcenterId: VC_A, minScore: 40, sources: ['event', 'alert', 'metric'],
+      })
+      let changed = false
+      act(() => { changed = result.current.commitDraft() })
+      expect(changed).toBe(true)
+      expect(result.current.hasDraft).toBe(false)
+      await answer(1)
+      expect(harness.calls[1].body).toMatchObject({ vcenter_id: VC_A, min_score: 40, sources: ['event', 'alert', 'metric'] })
+      await waitFor(() => expect(window.location.hash).toContain('range=6h'))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500)
+      })
+      expect(harness.calls).toHaveLength(2)
+    })
+
+    it('「変更を取り消す」で下書きと対象の欄の入力を捨て、読み込まない', async () => {
+      window.history.replaceState(null, '', '/#/timeline?range=1h&entity=vm-a')
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      act(() => {
+        result.current.selectRollingPreset(24 * HOUR)
+        result.current.setEntityInput('vm-b')
+      })
+      expect(result.current.hasDraft).toBe(true)
+      act(() => result.current.discardDraft())
+      expect(result.current.hasDraft).toBe(false)
+      expect(result.current.entityInput).toBe('vm-a')
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(TIMELINE_ENTITY_DEBOUNCE_MS + 100)
+      })
+      expect(result.current.hasDraft).toBe(false)
+      expect(harness.calls).toHaveLength(1)
+    })
+
+    it('確定した条件と同じ値に戻したら下書きなしになり、確定しても読み込まない', async () => {
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      act(() => result.current.selectRollingPreset(6 * HOUR))
+      act(() => result.current.selectRollingPreset(HOUR))
+      expect(result.current.hasDraft).toBe(false)
+      let changed = true
+      act(() => { changed = result.current.commitDraft() })
+      expect(changed).toBe(false)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200)
+      })
+      expect(harness.calls).toHaveLength(1)
+    })
+
+    it('対象の欄の待ち時間の途中で確定しても、入力した名前で読み込む', async () => {
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      act(() => result.current.setEntityInput('esx'))
+      expect(result.current.hasDraft).toBe(true)
+      act(() => { result.current.commitDraft() })
+      await answer(1)
+      expect(harness.calls[1].body.entity).toBe('esx')
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(TIMELINE_ENTITY_DEBOUNCE_MS + 100)
+      })
+      expect(result.current.hasDraft).toBe(false)
+      expect(harness.calls).toHaveLength(2)
+    })
+
+    it('差分で持つ: 下書きの間に拡大しても、期間を下書きしていなければ確定で拡大の期間に戻らない', async () => {
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      act(() => result.current.setMinScore(40))
+      const zoomed = { from: '2026-03-22T00:10:00.000Z', to: '2026-03-22T00:20:00.000Z' }
+      act(() => { result.current.zoomTo(zoomed) })
+      await answer(1)
+      expect(result.current.hasDraft).toBe(true)
+      act(() => { result.current.commitDraft() })
+      await answer(2)
+      expect(harness.calls[2].body).toMatchObject({ ...zoomed, min_score: 40 })
+      // 期間は変えていないので、拡大の履歴も残す。
+      expect(result.current.canUndoZoom).toBe(true)
+    })
+
+    it('期間を変えて確定したときだけ拡大の履歴を消す', async () => {
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      act(() => { result.current.zoomTo({ from: '2026-03-22T00:10:00.000Z', to: '2026-03-22T00:20:00.000Z' }) })
+      await answer(1)
+      act(() => { result.current.selectRollingPreset(6 * HOUR); result.current.commitDraft() })
+      await answer(2)
+      expect(result.current.canUndoZoom).toBe(false)
+    })
+
+    it('起点の前後は、確定するときの起点から計算する（下書きの間に起点を替えても新しい起点を使う）', async () => {
+      window.history.replaceState(null, '', '/#/timeline?range=1h&anchor=2026-03-22T00:30:00.000Z')
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      act(() => result.current.selectAnchorWindow(15 * 60_000))
+      act(() => result.current.setAnchor('2026-03-22T00:40:00.000Z'))
+      await answer(1)
+      expect(result.current.draft.range).toEqual({ kind: 'anchorWindow', halfWidthMs: 15 * 60_000 })
+      act(() => { result.current.commitDraft() })
+      await answer(2)
+      expect(harness.calls[2].body).toMatchObject({
+        from: '2026-03-22T00:25:00.000Z', to: '2026-03-22T00:55:00.000Z', anchor: '2026-03-22T00:40:00.000Z',
+      })
+    })
+
+    it('起点を解除すると、計算できなくなった「起点の前後」の下書きだけを捨てる', async () => {
+      window.history.replaceState(null, '', '/#/timeline?range=1h&anchor=2026-03-22T00:30:00.000Z')
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      act(() => {
+        result.current.selectAnchorWindow(HOUR)
+        result.current.setMinScore(40)
+      })
+      act(() => result.current.setAnchor(null))
+      await answer(1)
+      expect(result.current.draft).toEqual({ minScore: 40 })
+      expect(result.current.changeNotice).toContain('起点を解除')
+    })
+
+    it('拡大・起点はすぐ読み直して 1 行の知らせを出し、確定で知らせを消す', async () => {
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      act(() => { result.current.zoomTo({ from: '2026-03-22T00:10:00.000Z', to: '2026-03-22T00:20:00.000Z' }) })
+      expect(result.current.changeNotice).toContain('拡大したため')
+      await answer(1)
+      act(() => result.current.undoZoom())
+      expect(result.current.changeNotice).toContain('絞り込み前の期間に戻した')
+      await answer(2)
+      act(() => result.current.setAnchor('2026-03-22T00:15:00.000Z'))
+      expect(result.current.changeNotice).toContain('起点を付けて')
+      await answer(3)
+      act(() => { result.current.setMinScore(40); result.current.commitDraft() })
+      expect(result.current.changeNotice).toBeNull()
+    })
+
+    it('「この対象で絞る」はすぐ読み直し、下書きの対象と vCenter の差分だけを捨てる', async () => {
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      act(() => {
+        result.current.setVcenterId(VC_B)
+        result.current.setEntityInput('typed')
+        result.current.setMinScore(40)
+      })
+      act(() => result.current.filterByEntity('vm-a', VC_A, 'vm-10'))
+      await answer(1)
+      expect(harness.calls[1].body).toMatchObject({ vcenter_id: VC_A, entity: 'vm-a', entity_moid: 'vm-10', min_score: 1 })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(TIMELINE_ENTITY_DEBOUNCE_MS + 100)
+      })
+      expect(result.current.draft).toEqual({ minScore: 40 })
+    })
+
+    it('調査の跡があるときの「この対象で絞る」は下書きに入れ、読み込まない', async () => {
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      act(() => result.current.draftEntity('vm-a', VC_A, 'vm-10'))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200)
+      })
+      expect(harness.calls).toHaveLength(1)
+      expect(result.current.draftConditions).toMatchObject({ vcenterId: VC_A, entity: 'vm-a', entityMoid: 'vm-10' })
+      act(() => { result.current.commitDraft() })
+      await answer(1)
+      expect(harness.calls[1].body).toMatchObject({ vcenter_id: VC_A, entity: 'vm-a', entity_moid: 'vm-10' })
+    })
+
+    it('0 件の「期間を広げる」はすぐ読み直し、下書きの期間の差分を捨てる', async () => {
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      act(() => {
+        result.current.setFixedRange({ from: '2026-03-21T00:00:00.000Z', to: '2026-03-21T01:00:00.000Z' })
+        result.current.setMinScore(40)
+      })
+      act(() => result.current.widen())
+      await answer(1)
+      expect(result.current.conditions.range).toEqual({ mode: 'rolling', durationMs: 6 * HOUR })
+      expect(result.current.draft).toEqual({ minScore: 40 })
+    })
+
+    it('URL の条件が読めなかったときは、既定と同じ期間を選び直しても下書きになり、確定で読み込む', async () => {
+      window.history.replaceState(null, '', '/#/timeline?range=2h')
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await waitFor(() => expect(result.current.error?.kind).toBe('invalid'))
+      expect(result.current.conditions.range).toEqual({ mode: 'rolling', durationMs: HOUR })
+      act(() => result.current.selectRollingPreset(HOUR))
+      expect(result.current.hasDraft).toBe(true)
+      act(() => { result.current.commitDraft() })
+      await waitFor(() => expect(harness.calls).toHaveLength(1))
+      expect(result.current.urlIssue).toBeNull()
+      expect(window.location.hash).toBe('#/timeline?range=1h')
+    })
+
+    it('「更新」は下書きを残す', async () => {
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      act(() => result.current.setMinScore(40))
+      act(() => result.current.refresh())
+      await answer(1)
+      expect(harness.calls[1].body.min_score).toBe(1)
+      expect(result.current.draft).toEqual({ minScore: 40 })
+    })
+
+    it('URL の取り込みでは下書きを捨てて知らせ、次に下書きを書くと知らせを消す', async () => {
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      act(() => result.current.setMinScore(40))
+      navigateTo('#/timeline?range=6h&entity=vm-z')
+      await answer(1)
+      expect(harness.calls[1].body).toMatchObject({ entity: 'vm-z', min_score: 1 })
+      expect(result.current.hasDraft).toBe(false)
+      expect(result.current.draftDiscardedNotice).toBe('新しい条件で開いたため、読み込んでいなかった変更を捨てました。')
+      act(() => result.current.setMinScore(30))
+      expect(result.current.draftDiscardedNotice).toBeNull()
+    })
+
+    it('下書きが無いときの URL の取り込みでは、捨てた知らせを出さない', async () => {
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      navigateTo('#/timeline?range=6h')
+      await answer(1)
+      expect(result.current.draftDiscardedNotice).toBeNull()
+    })
+
+    it('スナップショットを開くと下書きを捨てる', async () => {
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      act(() => result.current.setMinScore(40))
+      act(() => result.current.showSavedResult(
+        { snapshotId: 'snap-1', note: 'メモ', savedAt: '2026-03-22T00:30:00.000Z', result: emptyViewResponse() },
+        { from: '2026-03-22T00:00:00.000Z', to: '2026-03-22T00:30:00.000Z' },
+      ))
+      expect(result.current.hasDraft).toBe(false)
+      expect(result.current.draftDiscardedNotice).not.toBeNull()
+    })
+
+    it('保存結果の表示から外れる直前に onLeaveSaved を呼ぶ（確定と再集計のどちらでも）。通常の表示では呼ばない', async () => {
+      const onLeaveSaved = vi.fn()
+      const { result } = renderHook(() => useTimelineViewController(onError, { onLeaveSaved }), { wrapper })
+      await answer(0)
+      const saved = { snapshotId: 'snap-1', note: 'メモ', savedAt: '2026-03-22T00:30:00.000Z', result: emptyViewResponse() }
+      const request = { from: '2026-03-22T00:00:00.000Z', to: '2026-03-22T00:30:00.000Z' }
+      act(() => { result.current.setMinScore(40); result.current.commitDraft() })
+      await answer(1)
+      expect(onLeaveSaved).not.toHaveBeenCalled()
+      act(() => result.current.showSavedResult(saved, request))
+      act(() => result.current.reaggregate())
+      expect(onLeaveSaved).toHaveBeenCalledTimes(1)
+      await answer(2)
+      act(() => result.current.showSavedResult(saved, request))
+      act(() => { result.current.setMinScore(30); result.current.commitDraft() })
+      expect(onLeaveSaved).toHaveBeenCalledTimes(2)
     })
   })
 

@@ -69,6 +69,8 @@ type Props = {
   resultNotices: readonly TimelineResultNotice[]
   retryLaterReason: string | null
   statusRef: Ref<HTMLParagraphElement>
+  /** 要確認の段があるか。あるあいだは拡大・起点の 1 行の知らせを出さない（要確認の説明は注記の組に入る）。 */
+  hasStaleSteps: boolean
   snapshotBannerRef: (element: HTMLElement | null) => void
   /** 増えるたびに「保存結果の詳細」を開く（次にすることの「保存結果を確かめる」）。 */
   savedDetailsRequest: number
@@ -145,7 +147,7 @@ function TimelineResultNotices({ notices }: { notices: readonly TimelineResultNo
 
 export function TimelineInvestigationHeader({
   c, active, currentStep, stepStates, nextStep, next, hasDataAnchor, onSelectStep, onNavigate, onRefresh, onReaggregate,
-  statusText, resultNotices, retryLaterReason, statusRef, snapshotBannerRef, savedDetailsRequest, ref,
+  statusText, resultNotices, retryLaterReason, statusRef, hasStaleSteps, snapshotBannerRef, savedDetailsRequest, ref,
 }: Props) {
   const menuRef = useRef<HTMLDetailsElement>(null)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -279,6 +281,10 @@ export function TimelineInvestigationHeader({
             {statusText}
           </p>
         </div>
+        {/* 拡大・起点で読み直したときの 1 行（13 章の決定 2）。要確認の説明があるときは、そちらを優先する。 */}
+        {c.changeNotice && !hasStaleSteps && (
+          <p className="timeline-investigation-header__change-note" role="note" aria-label="読み直しの知らせ" title={c.changeNotice}>{c.changeNotice}</p>
+        )}
         {c.notice && (
           <p ref={snapshotBannerRef} tabIndex={-1} className="timeline-truncated" role="note" aria-label="読み込みの注記">
             {c.notice}

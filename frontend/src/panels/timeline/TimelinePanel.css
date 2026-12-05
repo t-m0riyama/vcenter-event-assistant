@@ -260,6 +260,38 @@
   font-size: var(--font-size-footnote);
 }
 
+/* ---- 条件の下書きの知らせ（G2） ---- */
+.timeline-bar__draft {
+  margin-top: var(--spacing-3);
+  padding: var(--spacing-2) var(--spacing-3);
+  background: var(--color-warning-surface);
+  border: 1px solid var(--color-warning-text);
+  border-radius: var(--radius-control);
+  color: var(--color-text-primary);
+}
+
+.timeline-bar__draft :is(p, ul) {
+  margin: 0 0 var(--spacing-1);
+}
+
+.timeline-bar__draft-changes {
+  padding-inline-start: var(--spacing-4);
+}
+
+.timeline-bar__draft-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-2);
+  margin-bottom: 0;
+}
+
+.timeline-bar__discarded,
+.timeline-bar__draft-pending {
+  margin: 0 0 var(--spacing-2);
+  color: var(--color-warning-text);
+  font-size: var(--font-size-footnote);
+}
+
 /* ---- 状態の表示 ---- */
 .timeline-status {
   margin: var(--spacing-2) 0;
@@ -633,6 +665,16 @@
 
 .timeline-investigation-header__notices :is(.timeline-loaded-range, .timeline-status, .timeline-saved-banner, .timeline-truncated, .timeline-error) {
   margin: 0;
+}
+
+/* 要確認の理由と、拡大・起点で読み直したときの 1 行（G2）。見出しを高くしないよう、細い帯にする。 */
+.timeline-investigation-header__change-note {
+  margin: 0;
+  padding: 0 var(--spacing-2);
+  border-inline-start: 3px solid var(--color-warning-text);
+  background: var(--color-warning-surface);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-footnote);
 }
 
 .timeline-investigation-header__notice-summary {
