@@ -3,7 +3,7 @@ import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
 import type { TimelineOverviewBucket, TimelineViewItem } from '../../api/schemas'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { LEVEL_LABELS, titleBesideEntity } from './timelineLabels'
-import { bucketRangeLabel, buildItemMarkers } from './timelineModel'
+import { bucketRange, bucketRangeLabel, buildItemMarkers, type ItemMarkerKind } from './timelineModel'
 
 const LANE_LABELS = { event: 'イベント', configChange: '構成変更', alert: 'アラート', log: 'ログ' } as const
 const COUNT_LEVELS = ['critical', 'error', 'warning', 'info'] as const
@@ -16,6 +16,10 @@ export type ItemMarkerSelection = {
   kindLabel: string
   rangeLabel: string
   count: number
+  /** 一覧の強調の当て方（6.5）。レーンの種別と、印が表すバケットの範囲（終わりは含まない）。 */
+  lane: ItemMarkerKind
+  fromUtc: string
+  toUtc: string
 }
 
 type Props = {
@@ -77,17 +81,17 @@ export function TimelineItemMarkers({
       kind,
       markers: markers.map((marker) => {
         const { bucketIndex, bucketCount, count, level, levelCounts, itemIds } = marker
-        const range = bucketRangeLabel(
-          buckets[bucketIndex].bucket_start_utc, bucketSeconds, toUtc, timeZone,
-          buckets[bucketIndex + bucketCount - 1].bucket_start_utc,
-        )
+        const firstStart = buckets[bucketIndex].bucket_start_utc
+        const lastStart = buckets[bucketIndex + bucketCount - 1].bucket_start_utc
+        const range = bucketRangeLabel(firstStart, bucketSeconds, toUtc, timeZone, lastStart)
+        const span = { fromUtc: bucketRange(firstStart, bucketSeconds, toUtc).from, toUtc: bucketRange(lastStart, bucketSeconds, toUtc).to }
         const severity = count === 1 ? LEVEL_LABELS[level] : COUNT_LEVELS
           .filter((key) => levelCounts[key] > 0)
           .map((key) => `${LEVEL_LABELS[key]} ${levelCounts[key]} 件`)
           .join('・')
         const kindLabel = LANE_LABELS[kind]
         const summary = `${kindLabel} ${count} 件（${severity}）、${range}`
-        return { ...marker, summary, selection: { ids: itemIds, kindLabel, rangeLabel: range, count } }
+        return { ...marker, summary, selection: { ids: itemIds, kindLabel, rangeLabel: range, count, lane: kind, ...span } }
       }),
     })),
     [items, buckets, bucketSeconds, toUtc, timeZone, trackWidth],

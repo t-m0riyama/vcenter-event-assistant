@@ -37,7 +37,7 @@ import { TimelineExportControls } from './TimelineExportControls'
 import { useTimelineExportActivity } from './useTimelineExportActivity'
 import { ConfigChangesCard, TimelineHighlights } from './TimelineHighlights'
 import { buildClueLinks, type ClueActions, type ClueTab } from './clueLinks'
-import { needsPatternEventTypes } from './clueRows'
+import { matchHighlight, needsPatternEventTypes, pressedRows, type HighlightDescription, type HighlightRule } from './clueRows'
 import { AlarmClueCards } from './AlarmClueCards'
 import { useAlarmClues } from './useAlarmClues'
 import { TimelineConfigDiffSection } from './TimelineConfigDiffSection'
@@ -176,15 +176,20 @@ export function TimelinePanel({
   // 一覧が行へ移る（reveal を処理する）のは描画のあとの effect。移ったらすぐ測り直し、
   // スクロールのイベントを待つ間に「確かめていた行に戻る」を一瞬出さない。
   const onRevealed = useCallback(() => measureLastRow.current(), [])
-  const [markerHighlight, setMarkerHighlight] = useState<{
-    ids: ReadonlySet<string>
+  /**
+   * 一覧の強調。元の選択の記述（行 ID と当て方）で持ち、条件を変えても縮めず・消さずに、
+   * 描画のたびに表示中の一覧と照らし合わせる（6.5）。
+   */
+  const [markerHighlight, setMarkerHighlight] = useState<HighlightDescription & {
     kindLabel: string
     rangeLabel?: string
     clueKey?: string
     snapshotId: string | undefined
-    conditionsKey: string | null
-    /** 押したときに要求していた条件。これが変わったら、応答を待たずに解除する。 */
-    requestedConditionsKey: string | null
+    /**
+     * 押したときに表示していた結果の条件。同じ条件のまま行が消えたのか、条件を変えたのかで、当たらないときの知らせを分ける。
+     * 再集計中は前の結果の上で押すので、要求した条件ではなく読み込んだ結果の条件で比べる。
+     */
+    loadedConditionsKey: string | null
     lastMovedId: string
   } | null>(null)
   const [guideLoader] = useState(createGuideLoader)
@@ -454,26 +459,28 @@ export function TimelinePanel({
   const visibleIds = useMemo(() => new Set(visibleItems.map(({ id }) => id)), [visibleItems])
   const listedIds = useMemo(() => new Set(data?.items.map((i) => i.id) ?? []), [data])
   const snapshotId = c.savedView?.snapshotId
-  // 条件を変えた要求が失敗して応答が残らなくても、条件を変えた時点で解除する
-  const highlightOutdated = markerHighlight !== null && (markerHighlight.snapshotId !== snapshotId
-    || markerHighlight.requestedConditionsKey !== c.requestedConditionsKey)
-  const matchingHighlight = !highlightOutdated && markerHighlight?.conditionsKey === c.loadedConditionsKey ? markerHighlight : null
-  const matchedItems = matchingHighlight ? sortedItems.filter(({ id }) => matchingHighlight.ids.has(id)) : []
-  if (highlightOutdated) {
-    setMarkerHighlight(null)
-  } else if (data && markerHighlight) {
-    // 失敗で応答が無い間は判定を保留し、次の読み込み結果と照合する。
-    if (matchedItems.length === 0) {
-      setMarkerHighlight(null)
-    } else if ([...markerHighlight.ids].some((id) => !listedIds.has(id))) {
-      setMarkerHighlight({ ...markerHighlight, ids: new Set(matchedItems.map(({ id }) => id)) })
-    }
-  }
+  // 強調を応答を待たずに消すのは、保存結果と通常の表示を行き来したときだけ（6.5）。条件を変えても消さない。
+  const shownHighlight = markerHighlight?.snapshotId === snapshotId ? markerHighlight : null
+  if (markerHighlight && !shownHighlight) setMarkerHighlight(null)
+  // 元の記述は縮めず、表示中の一覧と ID か当て方で照らし合わせる。読み込みに失敗して応答が無い間は、出す行が無いだけで記述は保つ。
+  const highlightIds = shownHighlight?.ids
+  const highlightRule = shownHighlight?.rule
+  const matchedItems = useMemo(
+    () => (data && highlightIds && highlightRule
+      ? matchHighlight({ ids: highlightIds, rule: highlightRule }, data, { items: sortedItems, patternEventTypes })
+      : []),
+    [data, sortedItems, highlightIds, highlightRule, patternEventTypes],
+  )
+  const highlightMissing = shownHighlight !== null && data !== null && matchedItems.length === 0
   const highlightedItems = matchedItems.filter(({ id }) => visibleIds.has(id))
   const highlightedCount = highlightedItems.reduce((total, item) => total + item.count, 0)
   const hiddenHighlightCount = matchedItems.length - highlightedItems.length
-  const bannerVisible = matchedItems.length > 0 || recalculating
-  const highlightedRowIds = matchingHighlight?.ids
+  const bannerVisible = matchedItems.length > 0 || highlightMissing || recalculating
+  // 行の移動（lastMovedId）だけでは作り直さない（帯の高さの測り直しの鍵にもなる）。
+  const highlightedRowIds = useMemo(
+    () => (highlightIds ? new Set(matchedItems.map(({ id }) => id)) : undefined),
+    [matchedItems, highlightIds],
+  )
   useLayoutEffect(() => {
     if (!active) return
     const banners = [bannerVisible ? highlightBanner.current : null, narrowWorkbench ? null : leftRecalculationNotice.current]
@@ -491,7 +498,7 @@ export function TimelinePanel({
       observer?.disconnect()
       for (const column of columns) column?.style.removeProperty('--timeline-highlight-height')
     }
-  }, [active, bannerVisible, highlightedRowIds, hiddenHighlightCount, narrowWorkbench, recalculating])
+  }, [active, bannerVisible, highlightedRowIds, hiddenHighlightCount, highlightMissing, narrowWorkbench, recalculating])
   // 起点は結果を取ったときのもの。条件を変えた直後に、古い結果の上へ新しい起点を描かない
   const resultSources = c.loadedRequest?.sources ?? c.conditions.sources
   const includesEvents = resultSources.includes('event')
@@ -558,6 +565,11 @@ export function TimelinePanel({
   const [markerView, setMarkerView] = useState({ entryNonce: c.entryNonce, shown: markersShownAtEntry })
   if (markerView.entryNonce !== c.entryNonce) setMarkerView({ entryNonce: c.entryNonce, shown: markersShownAtEntry })
   const markersShown = markerView.entryNonce === c.entryNonce ? markerView.shown : markersShownAtEntry
+  // 「出来事のマーカー」を省くと、マーカーで付けた強調の出どころが画面から辿れない。帯に出どころを書く（F2・G1）。
+  const markerOriginHidden = shownHighlight?.rule.kind === 'marker' && !markersShown
+  const highlightOrigin = !shownHighlight ? ''
+    : markerOriginHidden ? `件数の推移のマーカー（${shownHighlight.kindLabel}・${shownHighlight.rangeLabel}）`
+      : `${shownHighlight.kindLabel}${shownHighlight.rangeLabel ? `・${shownHighlight.rangeLabel}` : ''}`
   const [savedDetailsRequest, setSavedDetailsRequest] = useState(0)
   // 書き出し・保存・紐付けは終わってから済みにする。始めた描画の世代を閉じ込め、途中で条件が変わったら済みにしない。
   const recordEpoch = stepsState.epoch
@@ -605,17 +617,26 @@ export function TimelinePanel({
     allItemsFilterButton.current?.focus()
   }
 
-  const highlightRows = ({ ids, kindLabel, rangeLabel, clueKey }: Pick<ItemMarkerSelection, 'ids' | 'kindLabel'> & {
+  /** 押したときに読み込んでいた要求の vCenter・対象（マーカーの強調の範囲）。 */
+  const highlightScope = {
+    vcenterId: c.loadedRequest?.vcenter_id ?? null,
+    entityMoid: c.loadedRequest?.entity_moid ?? null,
+    entity: c.loadedRequest?.entity ?? null,
+  }
+  const highlightRows = ({ ids, kindLabel, rangeLabel, clueKey, rule }: Pick<ItemMarkerSelection, 'ids' | 'kindLabel'> & {
     rangeLabel?: string
     clueKey?: string
+    rule: HighlightRule
   }, expand = false) => {
-    const idSet = new Set(ids)
-    const first = sortedItems.find(({ id }) => idSet.has(id))
+    if (!data) return
+    const description = { ids: new Set(ids), rule }
+    const rows = matchHighlight(description, data, { items: sortedItems, patternEventTypes })
+    const first = rows[0]
     if (!first) return
-    if (ids.some((id) => listedIds.has(id) && !visibleIds.has(id))) setItemFilter('all')
+    if (rows.some(({ id }) => !visibleIds.has(id))) setItemFilter('all')
     setMarkerHighlight({
-      ids: idSet, kindLabel, rangeLabel, clueKey, snapshotId,
-      conditionsKey: c.loadedConditionsKey, requestedConditionsKey: c.requestedConditionsKey, lastMovedId: first.id,
+      ...description, kindLabel, rangeLabel, clueKey, snapshotId,
+      loadedConditionsKey: c.loadedConditionsKey, lastMovedId: first.id,
     })
     revealItem(first.id, expand)
   }
@@ -659,7 +680,11 @@ export function TimelinePanel({
       markDone('clues')
       // 1 行へ移って開くときは、その行を確かめたことにもなる。
       if (!includeRelated && rows.length === 1) markDone('confirm')
-      highlightRows({ ids: rows.map(({ id }) => id), kindLabel: link.name, clueKey: link.key }, !includeRelated && rows.length === 1)
+      highlightRows({
+        ids: rows.map(({ id }) => id), kindLabel: link.name, clueKey: link.key,
+        // 押したときの一覧の期間も持つ（highlightRows は一覧が無ければ何もしない）。
+        rule: { kind: 'clue', ...link.match, includeRelated, period: { fromUtc: data?.from_utc ?? '', toUtc: data?.to_utc ?? '' } },
+      }, !includeRelated && rows.length === 1)
     },
   }
   const focusClue = useCallback((key: string) => {
@@ -698,7 +723,7 @@ export function TimelinePanel({
       focusClue(key)
     }
   }
-  const highlightedClueKey = matchingHighlight?.clueKey
+  const highlightedClueKey = shownHighlight?.clueKey
   let selectedAlarmClues: ComponentProps<typeof TimelineHighlights>['selectedAlarmClues']
   if (selectedAlarm && data && clueConditions) {
     const name = selectedAlarm.alarm_name || selectedAlarm.alarm_moid
@@ -879,7 +904,7 @@ export function TimelinePanel({
             {markersShown && <TimelineItemMarkers
               items={data.items}
               sortedItems={sortedItems}
-              highlightedIds={matchingHighlight?.ids}
+              highlightedIds={highlightedRowIds}
               buckets={data.overview}
               bucketSeconds={data.bucket_seconds}
               toUtc={data.to_utc}
@@ -887,9 +912,14 @@ export function TimelinePanel({
               anchorUtc={dataAnchor}
               truncatedItemCount={data.truncated ? shownItemCount : null}
               truncatedConfigChangeCount={data.config_change_items_truncated ? data.config_change_items_shown : null}
-              onHighlight={(selection) => {
+              onHighlight={({ lane, fromUtc, toUtc, ...selection }) => {
                 markDone('overview')
-                highlightRows(selection)
+                // 押した行ごとの区間・まとめ方の鍵と直前の同じ鍵の行を持ち、拡大や種別の足し引きでまとまり方が変わっても当てる。
+                const pressed = pressedRows(data.items, selection.ids)
+                highlightRows({
+                  ...selection,
+                  rule: { kind: 'marker', lane, fromUtc, toUtc, scope: highlightScope, pressed },
+                })
               }}
             />}
             {alarmPage.lastData && (
@@ -967,12 +997,17 @@ export function TimelinePanel({
       <div className="timeline-items__highlight" data-active={bannerVisible || undefined} data-workbench-sticky={bannerVisible || undefined} ref={highlightBanner}>
         {recalculating && <p className="timeline-workbench__recalculating" aria-hidden="true">{recalculationNotice}</p>}
         <p role="status" aria-label={highlightedClueKey ? '手掛かりの強調' : 'マーカーの強調'}>
-          {matchingHighlight && highlightedItems.length > 0 && (
-            <>{matchingHighlight.kindLabel}{matchingHighlight.rangeLabel && `・${matchingHighlight.rangeLabel}`} の {highlightedItems.length} 行を強調しています
+          {shownHighlight && highlightedItems.length > 0 && (
+            <>{highlightOrigin}{markerOriginHidden ? '' : ' '}の {highlightedItems.length} 行を強調しています
               {highlightedCount !== highlightedItems.length && `（出来事 ${highlightedCount} 件）`}</>
           )}
           {hiddenHighlightCount > 0 && (
             <>{highlightedItems.length > 0 && '。'}絞り込みで {hiddenHighlightCount} 行を隠しています</>
+          )}
+          {highlightMissing && (
+            <>{markerOriginHidden && `${highlightOrigin}: `}{shownHighlight?.loadedConditionsKey === c.loadedConditionsKey
+              ? '読み直した一覧に、強調していた行はありません。'
+              : '条件を変えたため、強調していた行は一覧にありません。'}</>
           )}
         </p>
         {highlightedItems.length > 1 && (
@@ -985,12 +1020,13 @@ export function TimelinePanel({
         {hiddenHighlightCount > 0 && (
           <button type="button" className="btn btn--gray" onClick={resetItemFilter}>すべてに戻す</button>
         )}
-        {matchedItems.length > 0 && highlightedClueKey && (
+        {/* 元のカードが今の結果に無ければ、手掛かりの見出しへ移る（focusClue）。 */}
+        {(matchedItems.length > 0 || highlightMissing) && highlightedClueKey && (
           <button type="button" className="btn btn--gray" onClick={() => goToClue(highlightedClueKey)}>
             手掛かりに戻る
           </button>
         )}
-        {matchedItems.length > 0 && <button type="button" className="btn btn--gray" onClick={() => {
+        {(matchedItems.length > 0 || highlightMissing) && <button type="button" className="btn btn--gray" onClick={() => {
           setMarkerHighlight(null)
           itemsHeading.current?.focus({ preventScroll: true })
         }}>強調を解除</button>}
@@ -1024,7 +1060,7 @@ export function TimelinePanel({
           timeZone={c.timeZone}
           nearestAnchorId={nearestAnchorId}
           expandedIds={expandedIds}
-          highlightedIds={matchingHighlight?.ids}
+          highlightedIds={highlightedRowIds}
           cluesByRow={clueLinks.byRow}
           onGoToClue={goToClue}
           onToggle={toggle}

@@ -12,6 +12,7 @@ import type {
 import type { IncidentTimelineAlarmClues } from '../../api/schemas/incidentTimelineAlarmClues'
 import type { TimelineNewLogPattern } from '../../api/schemas/logPatterns'
 import { parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
+import { itemMarkerLane, type ItemMarkerKind } from './timelineModel'
 
 export type TimelineClue =
   | { kind: 'signal'; data: TimelineViewItem }
@@ -35,7 +36,7 @@ type Target = {
   entity_name?: string | null
 }
 
-type AlarmScope = Pick<IncidentTimelineAlarmClues, 'vcenter_id' | 'entity_moid' | 'entity_name' | 'from_utc' | 'to_utc'>
+export type AlarmScope = Pick<IncidentTimelineAlarmClues, 'vcenter_id' | 'entity_moid' | 'entity_name' | 'from_utc' | 'to_utc'>
 
 function sameCenter(row: TimelineViewItem, target: Target): boolean {
   return (row.vcenter_id ?? null) === (target.vcenter_id ?? null)
@@ -221,4 +222,212 @@ export function clueRows(
 
   // ID が欠けているだけでは、まとめた行に含まれていることがある。
   return { primary, related, missingAtLimit: primary.length === 0 && limited }
+}
+
+/** 押したときに読み込んでいた要求の vCenter・対象。指定があった項目だけを照合で要求する。 */
+export type HighlightScope = {
+  vcenterId?: string | null
+  entityMoid?: string | null
+  entity?: string | null
+}
+
+/**
+ * 一覧の強調の当て方（6.5）。行 ID は期間で変わることがある（まとめた行・メトリクスの行）ので、
+ * 押したときの選択を ID のほかに時刻・種別・対象でも表しておき、表示中の一覧と照らし合わせ直す。
+ */
+export type HighlightRule =
+  /**
+   * 件数の推移のマーカー: レーンの種別と、印が表すバケットの時刻の範囲（終わりは含まない）。次のどちらかの行に当てる。
+   * - 行の始まりが [fromUtc, toUtc) の中にある行（印と同じ。元の一覧では印の行とちょうど一致する）。
+   * - 押した行の一部か、押した行を含むまとまり（押した行の区間とまとめ方の鍵 `timelineMergeKey` で見分ける）。
+   *   拡大や種別の追加でまとめた行が分かれたとき、戻す・種別を外すで前の行とまとまったときに当たる。
+   *   期間の長さ（バケットの幅）には関係なく使う。幅が同じでも、種別を足し引きするとまとまり方は変わる。
+   */
+  | {
+    kind: 'marker'
+    lane: ItemMarkerKind
+    fromUtc: string
+    toUtc: string
+    scope: HighlightScope
+    /** 押した行ごとの ID・区間・まとめ方の鍵。まとめない行（鍵が null）は持たない。 */
+    pressed: readonly PressedRow[]
+  }
+  /**
+   * 手掛かりのカード: 5.1 の当て方（`clueRows`）をそのまま使う。アラームの範囲と、押したときの一覧の期間を持つ。
+   * 期間の外の行には当てない（期間を広げても、カードが見ていなかった行は強調しない）。
+   */
+  | {
+    kind: 'clue'
+    clue: TimelineClue
+    includeRelated: boolean
+    alarm?: AlarmScope
+    period: { fromUtc: string; toUtc: string }
+  }
+
+/**
+ * 押した行の記録（ID・区間・まとめ方の鍵）。`previous` は、押したときの一覧で押した行より前にある、
+ * 最も近い同じ鍵の行の ID と件数。押した行が消えたあと、この行の件数が増えていれば押した行を吸収したとみなす。
+ */
+export type PressedRow = {
+  id: string
+  fromUtc: string
+  toUtc: string
+  key: string
+  previous?: { id: string; count: number }
+}
+
+/** 押した行の記録を作る。まとめない行（鍵が null）は持たない。`items` は一覧の並び（古い順）。 */
+export function pressedRows(items: readonly TimelineViewItem[], ids: readonly string[]): PressedRow[] {
+  const pressedIds = new Set(ids)
+  const lastByKey = new Map<string, TimelineViewItem>()
+  const out: PressedRow[] = []
+  for (const item of items) {
+    const key = timelineMergeKey(item)
+    if (key === null) continue
+    if (pressedIds.has(item.id)) {
+      const previous = lastByKey.get(key)
+      out.push({
+        id: item.id, fromUtc: item.timestamp_utc, toUtc: item.end_utc ?? item.timestamp_utc, key,
+        ...(previous ? { previous: { id: previous.id, count: previous.count } } : {}),
+      })
+    }
+    lastByKey.set(key, item)
+  }
+  return out
+}
+
+/** 元の選択の記述。縮めずに持ち続け、描画のたびに `matchHighlight` で表示中の一覧と照らし合わせる。 */
+export type HighlightDescription = {
+  ids: ReadonlySet<string>
+  rule: HighlightRule
+}
+
+/**
+ * バックエンドが続けて起きた項目を 1 行にまとめる鍵（`incident_timeline_view.py` の `merge_key`）。
+ * まとめるのはイベントとログだけで、ほかの行は null。
+ */
+export function timelineMergeKey(row: TimelineViewItem): string | null {
+  if (row.kind === 'event') {
+    const moid = row.vcenter_id ? row.ref.entity_moid || null : null
+    return JSON.stringify(['event', row.ref.event_type ?? null, row.entity_name ?? null, row.vcenter_id ?? null, moid, row.level])
+  }
+  // ログの title は「ホスト名 ログの種類」で、まとめる鍵のホストとログの種類を含む。
+  if (row.kind === 'log') return JSON.stringify(['log', row.vcenter_id ?? null, row.title, row.level])
+  return null
+}
+
+/** 要求の vCenter・対象の絞り込みに、行が入るか（バックエンドの絞り込みに合わせる）。 */
+function inScope(row: TimelineViewItem, scope: HighlightScope): boolean {
+  // event_score のアラートは vCenter にまたがる情報で、vCenter で絞っても一覧に残る（vcenter_id は null）。
+  const crossCenterAlert = row.kind === 'alert' && !row.vcenter_id && row.ref.alert_rule_type === 'event_score'
+  if (scope.vcenterId && row.vcenter_id !== scope.vcenterId && !crossCenterAlert) return false
+  const name = scope.entity?.trim().toLowerCase()
+  const rowName = row.entity_name?.toLowerCase()
+  if (scope.entityMoid) {
+    // moid の無いイベントやログは、収集と同じく名前の完全一致（大文字・小文字は区別しない）で照合する。
+    return row.ref.entity_moid ? row.ref.entity_moid === scope.entityMoid : Boolean(name) && rowName === name
+  }
+  // 名前だけの絞り込みは部分一致。
+  return !name || Boolean(rowName?.includes(name))
+}
+
+/** バックエンドの entry_sort_key と同じ並びの位置（時刻、alert → event → metric → log、元の ID）。 */
+type SortKey = readonly [number, number, number]
+const KIND_ORDER: Record<string, number> = { alert: 0, event: 1, metric: 2, log: 3 }
+
+function sortKey(id: string, at: string | number): SortKey {
+  const [kind, source] = id.split(':')
+  const sourceId = Number(source)
+  return [
+    typeof at === 'number' ? at : parseApiUtcInstantMs(at),
+    KIND_ORDER[kind] ?? 4,
+    // 元の ID が数でないときは後ろに置く（挟まる行があるとみなし、当てない側に倒れる）。
+    Number.isFinite(sourceId) ? sourceId : Number.POSITIVE_INFINITY,
+  ]
+}
+
+function compareSortKeys(a: SortKey, b: SortKey): number {
+  return a[0] - b[0] || a[1] - b[1] || a[2] - b[2]
+}
+
+/**
+ * 記述に当たる行（ID が同じ行と、当て方で当たる行）。並びは `items` のまま。
+ * 障害パターンの定義のイベント種別は、押したときではなく今の定義（`patternEventTypes`）を引く。
+ */
+export function matchHighlight(
+  { ids, rule }: HighlightDescription,
+  listing: Listing,
+  {
+    items = listing.items,
+    patternEventTypes,
+  }: { items?: readonly TimelineViewItem[]; patternEventTypes?: ReadonlyMap<string, ReadonlySet<string>> } = {},
+): TimelineViewItem[] {
+  let matched: ReadonlySet<string>
+  if (rule.kind === 'marker') {
+    const from = parseApiUtcInstantMs(rule.fromUtc)
+    const to = parseApiUtcInstantMs(rule.toUtc)
+    const listedIds = new Set(listing.items.map(({ id }) => id))
+    const pressed = rule.pressed
+      .map(({ id, fromUtc, toUtc, key, previous }) => ({
+        id, from: parseApiUtcInstantMs(fromUtc), to: parseApiUtcInstantMs(toUtc), key, previous, listed: listedIds.has(id),
+      }))
+    /**
+     * 時刻 `at` に、並び順で `before` より前に並ぶ、鍵の違う行があるか。
+     * 一覧は同時刻を種類と元の ID の順で並べ（バックエンドの entry_sort_key）、隣り合う同じ鍵だけをまとめる。
+     * 端点で接する 2 つの行の間に鍵の違う行が挟まるなら、2 つは別のまとまりである。
+     * `before` は、後ろ側の行の並びの位置（一覧から消えた押した行は、ID と時刻から推す）。
+     * 次のときは見分けを誤ることがある（どちらも同じ秒に端点が重なるときだけ起きる）。
+     * - 表示件数の上限（バックエンドの select_within_limit）で、間の行が一覧から落ちたとき。
+     * - 構成変更の追加分（上限とは別に足す行）や、同時刻のアラートがあるとき（一覧の並びと、まとめたときの並びが一致しない）。
+     */
+    const separatedAt = (at: number, before: SortKey, key: string) => listing.items.some((other) => {
+      const otherKey = sortKey(other.id, other.timestamp_utc)
+      return otherKey[0] === at && compareSortKeys(otherKey, before) < 0 && timelineMergeKey(other) !== key
+    })
+    /**
+     * 押した行の一部（拡大で分かれた後半）か、押した行を含むまとまり（種別を外す・戻すでまとまった行）か。
+     * 区間が端点だけで接する行は、別のまとまりのことがあるので見分ける。見分けられないときは当てない
+     * （ほかの出来事を余分に強調するより、端の 1 件を漏らす方がよい）。
+     */
+    const partOf = (row: TimelineViewItem, key: string, part: (typeof pressed)[number]) => {
+      if (part.key !== key) return false
+      const start = parseApiUtcInstantMs(row.timestamp_utc)
+      const end = row.end_utc ? parseApiUtcInstantMs(row.end_utc) : start
+      if (end < part.from || start > part.to) return false
+      if (start < part.from) {
+        // 押した行より前から始まり、押した行の途中まで続く行は、押した行を含むまとまり。
+        if (end > part.from) return true
+        // 押した行の始まりちょうどで終わる行は、押した行を吸収した前の行のときだけ当てる。今の一覧に区切りが
+        // 無いことは証拠にならない（押した行と区切りが一緒に除かれることがある）ので、押したときの記録で判断する。
+        // 押した行の ID が消え、この行が押したときの直前の同じ鍵の行で、件数が増えているときだけ当てる。
+        return !part.listed && part.previous?.id === row.id && row.count > part.previous.count
+      }
+      // 押した行の始まりから終わりの前までに始まる行は、分かれた後半。押した行の始まりは押したときの印の範囲の中にあるので、
+      // 印の範囲に入る行は上の判定ですでに当たっている。
+      if (start < part.to) return true
+      // 押した行の終わりちょうどに始まる行は、間に鍵の違う行が挟まらなければ、分かれた最後の項目。
+      return !separatedAt(part.to, sortKey(row.id, row.timestamp_utc), key)
+    }
+    matched = new Set(listing.items.filter((row) => {
+      if (itemMarkerLane(row) !== rule.lane || !inScope(row, rule.scope)) return false
+      // 印と同じく、行の始まりが印の範囲に入る行。
+      const at = parseApiUtcInstantMs(row.timestamp_utc)
+      if (at >= from && at < to) return true
+      // 範囲の前から始まる行や、範囲の後に分かれた行は、押した行の一部か押した行を含むまとまりのときだけ当てる。
+      const key = timelineMergeKey(row)
+      return key !== null && pressed.some((part) => partOf(row, key, part))
+    }).map(({ id }) => id))
+  } else {
+    const { clue } = rule
+    const { primary, related } = clueRows(clue, listing, {
+      alarm: rule.alarm,
+      patternEventTypes: clue.kind === 'pattern' ? patternEventTypes?.get(clue.data.pattern_id) : undefined,
+    })
+    const periodFrom = parseApiUtcInstantMs(rule.period.fromUtc)
+    const periodTo = parseApiUtcInstantMs(rule.period.toUtc)
+    matched = new Set((rule.includeRelated ? [...primary, ...related] : primary)
+      .filter((row) => overlaps(row, periodFrom, periodTo, true))
+      .map(({ id }) => id))
+  }
+  return items.filter(({ id }) => ids.has(id) || matched.has(id))
 }

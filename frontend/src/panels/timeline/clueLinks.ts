@@ -1,7 +1,7 @@
 import type { IncidentTimelineViewResponse } from '../../api/schemas'
 import type { IncidentTimelineAlarmClues } from '../../api/schemas/incidentTimelineAlarmClues'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
-import { clueRows, type TimelineClue } from './clueRows'
+import { clueRows, type HighlightRule, type TimelineClue } from './clueRows'
 import { titleStartsWithEntity } from './timelineLabels'
 
 export type ClueTab = 'detection' | 'comparison'
@@ -13,6 +13,8 @@ export type ClueLink = ReturnType<typeof clueRows> & {
   description: string
   rowDetail: string
   kind: TimelineClue['kind']
+  /** 一覧の強調に持たせる当て方（6.5）。条件を変えたあとも、これで表示中の一覧と照らし合わせる。 */
+  match: Pick<Extract<HighlightRule, { kind: 'clue' }>, 'clue' | 'alarm'>
 }
 
 export type ClueActions = {
@@ -98,10 +100,11 @@ export function buildClueLinks(
     const at = start ? formatIsoInTimeZone(start, timeZone) : null
     const description = [...details, at].filter(Boolean).join('・')
     const rowDetail = [clue.kind === 'pattern' ? clue.data.device_id : details[0], at].filter(Boolean).join('・')
+    const match = { clue, alarm: scope === `alarm:${alarmId}` ? alarm ?? undefined : undefined }
     const link = {
-      key: JSON.stringify([scope, clue.kind, ...identity]), tab, kind: clue.kind, name, description, rowDetail,
+      key: JSON.stringify([scope, clue.kind, ...identity]), tab, kind: clue.kind, name, description, rowDetail, match,
       ...clueRows(clue, view, {
-        alarm: scope === `alarm:${alarmId}` ? alarm ?? undefined : undefined,
+        alarm: match.alarm,
         patternEventTypes: clue.kind === 'pattern' ? patternEventTypes.get(clue.data.pattern_id) : undefined,
       }),
     }
