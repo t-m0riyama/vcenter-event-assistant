@@ -185,6 +185,8 @@ export function TimelinePanel({
     rangeLabel?: string
     clueKey?: string
     snapshotId: string | undefined
+    /** 押したときに要求していた条件。同じ条件のまま行が消えたのか、条件を変えたのかで、当たらないときの知らせを分ける。 */
+    requestedConditionsKey: string | null
     lastMovedId: string
   } | null>(null)
   const [guideLoader] = useState(createGuideLoader)
@@ -461,8 +463,10 @@ export function TimelinePanel({
   const highlightIds = shownHighlight?.ids
   const highlightRule = shownHighlight?.rule
   const matchedItems = useMemo(
-    () => (data && highlightIds && highlightRule ? matchHighlight({ ids: highlightIds, rule: highlightRule }, data, sortedItems) : []),
-    [data, sortedItems, highlightIds, highlightRule],
+    () => (data && highlightIds && highlightRule
+      ? matchHighlight({ ids: highlightIds, rule: highlightRule }, data, { items: sortedItems, patternEventTypes })
+      : []),
+    [data, sortedItems, highlightIds, highlightRule, patternEventTypes],
   )
   const highlightMissing = shownHighlight !== null && data !== null && matchedItems.length === 0
   const highlightedItems = matchedItems.filter(({ id }) => visibleIds.has(id))
@@ -610,6 +614,12 @@ export function TimelinePanel({
     allItemsFilterButton.current?.focus()
   }
 
+  /** 押したときに読み込んでいた要求の vCenter・対象（マーカーの強調の範囲）。 */
+  const highlightScope = {
+    vcenterId: c.loadedRequest?.vcenter_id ?? null,
+    entityMoid: c.loadedRequest?.entity_moid ?? null,
+    entity: c.loadedRequest?.entity ?? null,
+  }
   const highlightRows = ({ ids, kindLabel, rangeLabel, clueKey, rule }: Pick<ItemMarkerSelection, 'ids' | 'kindLabel'> & {
     rangeLabel?: string
     clueKey?: string
@@ -617,11 +627,14 @@ export function TimelinePanel({
   }, expand = false) => {
     if (!data) return
     const description = { ids: new Set(ids), rule }
-    const rows = matchHighlight(description, data, sortedItems)
+    const rows = matchHighlight(description, data, { items: sortedItems, patternEventTypes })
     const first = rows[0]
     if (!first) return
     if (rows.some(({ id }) => !visibleIds.has(id))) setItemFilter('all')
-    setMarkerHighlight({ ...description, kindLabel, rangeLabel, clueKey, snapshotId, lastMovedId: first.id })
+    setMarkerHighlight({
+      ...description, kindLabel, rangeLabel, clueKey, snapshotId,
+      requestedConditionsKey: c.requestedConditionsKey, lastMovedId: first.id,
+    })
     revealItem(first.id, expand)
   }
   const moveHighlight = (direction: -1 | 1) => {
@@ -666,7 +679,8 @@ export function TimelinePanel({
       if (!includeRelated && rows.length === 1) markDone('confirm')
       highlightRows({
         ids: rows.map(({ id }) => id), kindLabel: link.name, clueKey: link.key,
-        rule: { kind: 'clue', ...link.match, includeRelated },
+        // 押したときの一覧の期間も持つ（highlightRows は一覧が無ければ何もしない）。
+        rule: { kind: 'clue', ...link.match, includeRelated, period: { fromUtc: data?.from_utc ?? '', toUtc: data?.to_utc ?? '' } },
       }, !includeRelated && rows.length === 1)
     },
   }
@@ -897,7 +911,14 @@ export function TimelinePanel({
               truncatedConfigChangeCount={data.config_change_items_truncated ? data.config_change_items_shown : null}
               onHighlight={({ lane, fromUtc, toUtc, ...selection }) => {
                 markDone('overview')
-                highlightRows({ ...selection, rule: { kind: 'marker', lane, fromUtc, toUtc } })
+                // 押した行の end_utc までを範囲に含め、拡大でまとめた行が分かれても後半に当てる。
+                const ends = data.items.filter(({ id }) => selection.ids.includes(id))
+                  .map((item) => parseApiUtcInstantMs(item.end_utc ?? item.timestamp_utc))
+                const extentToUtc = new Date(Math.max(parseApiUtcInstantMs(toUtc), ...ends)).toISOString()
+                highlightRows({
+                  ...selection,
+                  rule: { kind: 'marker', lane, fromUtc, toUtc, extentToUtc, bucketSeconds: data.bucket_seconds, scope: highlightScope },
+                })
               }}
             />}
             {alarmPage.lastData && (
@@ -976,14 +997,16 @@ export function TimelinePanel({
         {recalculating && <p className="timeline-workbench__recalculating" aria-hidden="true">{recalculationNotice}</p>}
         <p role="status" aria-label={highlightedClueKey ? '手掛かりの強調' : 'マーカーの強調'}>
           {shownHighlight && highlightedItems.length > 0 && (
-            <>{highlightOrigin} の {highlightedItems.length} 行を強調しています
+            <>{highlightOrigin}{markerOriginHidden ? '' : ' '}の {highlightedItems.length} 行を強調しています
               {highlightedCount !== highlightedItems.length && `（出来事 ${highlightedCount} 件）`}</>
           )}
           {hiddenHighlightCount > 0 && (
             <>{highlightedItems.length > 0 && '。'}絞り込みで {hiddenHighlightCount} 行を隠しています</>
           )}
           {highlightMissing && (
-            <>{markerOriginHidden && `${highlightOrigin}: `}条件を変えたため、強調していた行は一覧にありません。</>
+            <>{markerOriginHidden && `${highlightOrigin}: `}{shownHighlight?.requestedConditionsKey === c.requestedConditionsKey
+              ? '読み直した一覧に、強調していた行はありません。'
+              : '条件を変えたため、強調していた行は一覧にありません。'}</>
           )}
         </p>
         {highlightedItems.length > 1 && (
@@ -996,6 +1019,7 @@ export function TimelinePanel({
         {hiddenHighlightCount > 0 && (
           <button type="button" className="btn btn--gray" onClick={resetItemFilter}>すべてに戻す</button>
         )}
+        {/* 元のカードが今の結果に無ければ、手掛かりの見出しへ移る（focusClue）。 */}
         {(matchedItems.length > 0 || highlightMissing) && highlightedClueKey && (
           <button type="button" className="btn btn--gray" onClick={() => goToClue(highlightedClueKey)}>
             手掛かりに戻る

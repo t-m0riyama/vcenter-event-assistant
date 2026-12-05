@@ -224,15 +224,44 @@ export function clueRows(
   return { primary, related, missingAtLimit: primary.length === 0 && limited }
 }
 
+/** 押したときに読み込んでいた要求の vCenter・対象。指定があった項目だけを照合で要求する。 */
+export type HighlightScope = {
+  vcenterId?: string | null
+  entityMoid?: string | null
+  entity?: string | null
+}
+
 /**
  * 一覧の強調の当て方（6.5）。行 ID は期間で変わることがある（まとめた行・メトリクスの行）ので、
  * 押したときの選択を ID のほかに時刻・種別・対象でも表しておき、表示中の一覧と照らし合わせ直す。
  */
 export type HighlightRule =
-  /** 件数の推移のマーカー: レーンの種別と、印が表すバケットの時刻の範囲（終わりは含まない）。 */
-  | { kind: 'marker'; lane: ItemMarkerKind; fromUtc: string; toUtc: string }
-  /** 手掛かりのカード: 5.1 の当て方（`clueRows`）をそのまま使う。アラームの範囲は押したときのものを持つ。 */
-  | { kind: 'clue'; clue: TimelineClue; includeRelated: boolean; alarm?: AlarmScope; patternEventTypes?: ReadonlySet<string> }
+  /**
+   * 件数の推移のマーカー: レーンの種別と、印が表すバケットの時刻の範囲（終わりは含まない）。
+   * 押したときと同じバケットの幅なら印と同じく行の始まりで当て（元の一覧で印とちょうど一致する）、
+   * 幅が違えば（拡大・戻す）、行の始まりから end_utc までの範囲の重なりで当てる。
+   * `extentToUtc` は、押した行の end_utc を含めた範囲の終わり（拡大で分かれたまとめた行の後半にも当てる）。
+   */
+  | {
+    kind: 'marker'
+    lane: ItemMarkerKind
+    fromUtc: string
+    toUtc: string
+    extentToUtc: string
+    bucketSeconds: number
+    scope: HighlightScope
+  }
+  /**
+   * 手掛かりのカード: 5.1 の当て方（`clueRows`）をそのまま使う。アラームの範囲と、押したときの一覧の期間を持つ。
+   * 期間の外の行には当てない（期間を広げても、カードが見ていなかった行は強調しない）。
+   */
+  | {
+    kind: 'clue'
+    clue: TimelineClue
+    includeRelated: boolean
+    alarm?: AlarmScope
+    period: { fromUtc: string; toUtc: string }
+  }
 
 /** 元の選択の記述。縮めずに持ち続け、描画のたびに `matchHighlight` で表示中の一覧と照らし合わせる。 */
 export type HighlightDescription = {
@@ -240,24 +269,54 @@ export type HighlightDescription = {
   rule: HighlightRule
 }
 
-/** 記述に当たる行（ID が同じ行と、当て方で当たる行）。並びは `items` のまま。 */
+function inScope(row: TimelineViewItem, scope: HighlightScope): boolean {
+  if (scope.vcenterId && row.vcenter_id !== scope.vcenterId) return false
+  const name = scope.entity?.trim().toLowerCase()
+  const nameMatches = () => Boolean(name) && Boolean(row.entity_name?.toLowerCase().includes(name!))
+  if (scope.entityMoid) {
+    // moid の無いイベントやログは、収集と同じく名前で照合する。
+    return row.ref.entity_moid ? row.ref.entity_moid === scope.entityMoid : nameMatches()
+  }
+  return !name || nameMatches()
+}
+
+/**
+ * 記述に当たる行（ID が同じ行と、当て方で当たる行）。並びは `items` のまま。
+ * 障害パターンの定義のイベント種別は、押したときではなく今の定義（`patternEventTypes`）を引く。
+ */
 export function matchHighlight(
   { ids, rule }: HighlightDescription,
-  listing: Listing,
-  items: readonly TimelineViewItem[] = listing.items,
+  listing: Listing & { bucket_seconds?: number },
+  {
+    items = listing.items,
+    patternEventTypes,
+  }: { items?: readonly TimelineViewItem[]; patternEventTypes?: ReadonlyMap<string, ReadonlySet<string>> } = {},
 ): TimelineViewItem[] {
   let matched: ReadonlySet<string>
   if (rule.kind === 'marker') {
     const from = parseApiUtcInstantMs(rule.fromUtc)
     const to = parseApiUtcInstantMs(rule.toUtc)
+    const sameWidth = listing.bucket_seconds === rule.bucketSeconds
+    const extentTo = Math.max(to, parseApiUtcInstantMs(rule.extentToUtc))
     matched = new Set(listing.items.filter((row) => {
-      if (itemMarkerLane(row) !== rule.lane) return false
-      const at = parseApiUtcInstantMs(row.timestamp_utc)
-      return at >= from && at < to
+      if (itemMarkerLane(row) !== rule.lane || !inScope(row, rule.scope)) return false
+      if (sameWidth) {
+        const at = parseApiUtcInstantMs(row.timestamp_utc)
+        return at >= from && at < to
+      }
+      return overlaps(row, from, extentTo, true)
     }).map(({ id }) => id))
   } else {
-    const { primary, related } = clueRows(rule.clue, listing, { alarm: rule.alarm, patternEventTypes: rule.patternEventTypes })
-    matched = new Set((rule.includeRelated ? [...primary, ...related] : primary).map(({ id }) => id))
+    const { clue } = rule
+    const { primary, related } = clueRows(clue, listing, {
+      alarm: rule.alarm,
+      patternEventTypes: clue.kind === 'pattern' ? patternEventTypes?.get(clue.data.pattern_id) : undefined,
+    })
+    const periodFrom = parseApiUtcInstantMs(rule.period.fromUtc)
+    const periodTo = parseApiUtcInstantMs(rule.period.toUtc)
+    matched = new Set((rule.includeRelated ? [...primary, ...related] : primary)
+      .filter((row) => overlaps(row, periodFrom, periodTo, true))
+      .map(({ id }) => id))
   }
   return items.filter(({ id }) => ids.has(id) || matched.has(id))
 }

@@ -1437,10 +1437,11 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(highlights().map((row) => row.dataset.itemId)).toEqual(['event:1'])
     expect(screen.getByRole('button', { name: '手掛かりに戻る', exact: true })).toBeVisible()
 
-    // 新しい一覧に当たる行が無いときも消さず、帯で知らせる。
-    fireEvent.click(screen.getByLabelText('ログ'))
+    // 新しい一覧に当たる行が無いときも消さず、帯で知らせる（押したときと条件が違う）。
+    fireEvent.click(screen.getByLabelText('アラート'))
     const response = populated()
     await answer(2, { ...response, items: response.items.filter(({ id }) => id !== 'event:1') })
+    expect(harness.calls[2].body.sources).not.toContain('alert')
     expect(highlights()).toEqual([])
     const status = screen.getByRole('status', { name: '手掛かりの強調' })
     expect(status).toHaveTextContent(/^条件を変えたため、強調していた行は一覧にありません。$/)
@@ -1759,7 +1760,8 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     fireEvent.click(screen.getByRole('button', { name: '更新' }))
     await answer(1, withoutAlerts)
     expect(highlightNotice()).toBeNull()
-    expect(status).toHaveTextContent(/^条件を変えたため、強調していた行は一覧にありません。$/)
+    // 押したときと同じ条件で読み直して行が消えたときは、条件を変えたとは書かない
+    expect(status).toHaveTextContent(/^読み直した一覧に、強調していた行はありません。$/)
     expect(status.parentElement).toHaveAttribute('data-active', 'true')
     expect(screen.getByRole('button', { name: '強調を解除' })).toBeVisible()
     // マーカーからの強調には戻る手掛かりが無い
@@ -1829,10 +1831,139 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     window.history.replaceState(null, '', '/#/timeline')
     showTab(true)
     expect(highlights()).toHaveLength(3)
-    fireEvent.click(screen.getByRole('button', { name: '更新' }))
-    await answer(1, markerResponse())
+    // 戻ったときの読み直しで、まとめ方が変わって ID が替わっても、当て方で強調を続ける。
+    const response = markerResponse()
+    const [event, first, , , info] = response.items
+    await answer(1, { ...response, items: [event, { ...first, id: 'alert:9', end_utc: '2026-03-22T00:34:00Z', count: 6 }, info] })
+    expect(highlights().map((row) => row.dataset.itemId)).toEqual(['alert:9'])
+    expect(highlightNotice()).toHaveTextContent('1 行を強調しています')
+  })
+
+  it('拡大してから印を押し、「絞り込み前の期間に戻す」で戻すと、範囲の前から始まるまとめた行にも当たる', async () => {
+    setup()
+    renderTimeline()
+    const response = markerResponse()
+    await answer(0, response)
+    const chart = await screen.findByRole('application', { name: /件数の推移グラフ/ })
+    chart.focus()
+    fireEvent.keyDown(chart, { key: 'ArrowRight' })
+    fireEvent.keyDown(chart, { key: 'ArrowRight' }) // 2 本目: 00:20〜00:40
+    fireEvent.keyDown(chart, { key: 'Enter' })
+    await answer(1, {
+      ...response, from_utc: '2026-03-22T00:20:00Z', to_utc: '2026-03-22T00:40:00Z', bucket_seconds: 300,
+      overview: ['00:20', '00:25', '00:30', '00:35'].map((time) => bucket(`2026-03-22T${time}:00Z`, 1, 1, 1)),
+    })
+    // 拡大した期間で 00:30〜00:35 のアラートの印を押す。
+    fireEvent.click(overviewMarker(/^アラート 6 件.*この 3 行/))
     expect(highlights()).toHaveLength(3)
-    expect(highlightNotice()).toHaveTextContent('3 行を強調しています')
+
+    fireEvent.click(screen.getByRole('button', { name: '絞り込み前の期間に戻す' }))
+    // 戻した期間では、00:28 から 00:34 までのアラートが 1 行にまとまる（始まりは押した印の範囲の前、先頭の ID も違う）。
+    const [event, first, , , info] = response.items
+    const merged = { ...first, id: 'alert:9', timestamp_utc: '2026-03-22T00:28:00Z', end_utc: '2026-03-22T00:34:00Z', count: 6 }
+    await answer(2, { ...response, items: [event, merged, info] })
+    expect(harness.calls[2].body.from).not.toBe('2026-03-22T00:20:00.000Z')
+    expect(highlights().map((row) => row.dataset.itemId)).toEqual(['alert:9'])
+    expect(highlightNotice()).toHaveTextContent('の 1 行を強調しています（出来事 6 件）')
+  })
+
+  it('マーカーの強調は押したときの vCenter・対象に限り、対象を外したり別の対象の入口へ移ったりしても別の対象の行を強調しない', async () => {
+    setup()
+    const fixed = 'from=2026-03-22T00:00:00Z&to=2026-03-22T01:00:00Z'
+    window.history.replaceState(null, '', `/#/timeline?vcenter_id=${VC}&entity_moid=vm-10&entity=vm-a&${fixed}`)
+    renderTimeline()
+    const response = populated()
+    await answer(0, response)
+    expect(harness.calls[0].body).toMatchObject({ vcenter_id: VC, entity_moid: 'vm-10', entity: 'vm-a' })
+    fireEvent.click(overviewMarker(/^イベント 3 件/))
+    expect(highlights().map((row) => row.dataset.itemId)).toEqual(['event:1'])
+
+    // 対象を外して読み直すと、同じ時間帯に別の対象（vm-20）のイベントが並ぶ。
+    const otherTarget = {
+      ...response.items[0], id: 'event:20', timestamp_utc: '2026-03-22T00:12:00Z', end_utc: null, title: 'VmReconfiguredEvent',
+      entity_name: 'vm-b', count: 1, ref: { event_id: 20, event_type: 'VmReconfiguredEvent', entity_moid: 'vm-20' },
+    }
+    window.history.replaceState(null, '', `/#/timeline?${fixed}`)
+    fireEvent(window, new HashChangeEvent('hashchange'))
+    await answer(1, { ...response, items: [...response.items, otherTarget] })
+    expect(harness.calls[1].body.entity_moid).toBeUndefined()
+    expect(highlights().map((row) => row.dataset.itemId)).toEqual(['event:1'])
+
+    // アプリ内の入口から別の対象へ移っても（入口を決め直しても強調は消さない）、別の対象の行には当てない。
+    window.history.replaceState(null, '', timelineEntryHash({ at: '2026-03-22T00:12:00Z', vcenterId: VC, entityMoid: 'vm-20', entity: 'vm-b' }))
+    fireEvent(window, new HashChangeEvent('hashchange'))
+    await answer(2, { ...response, items: [otherTarget] })
+    expect(harness.calls[2].body).toMatchObject({ entity_moid: 'vm-20' })
+    expect(highlights()).toEqual([])
+    expect(screen.getByRole('status', { name: 'マーカーの強調' })).toHaveTextContent(/条件を変えたため、強調していた行は一覧にありません。$/)
+  })
+
+  it('手掛かりの強調は、期間を広げても押したときの期間の外の行には当てない', async () => {
+    setup()
+    window.history.replaceState(null, '', '/#/timeline?from=2026-03-22T00:00:00Z&to=2026-03-22T01:00:00Z')
+    renderTimeline()
+    const response = populated()
+    await answer(0, response)
+    const card = screen.getByRole('heading', { name: '影響の大きい対象' }).parentElement!
+    fireEvent.click(within(card).getByRole('button', { name: /^一覧の行へ移動/ }))
+    expect(highlights().map((row) => row.dataset.itemId)).toEqual(['event:1'])
+
+    window.history.replaceState(null, '', '/#/timeline?from=2026-03-22T00:00:00Z&to=2026-03-22T02:00:00Z')
+    fireEvent(window, new HashChangeEvent('hashchange'))
+    const later = { ...response.items[0], id: 'event:5', timestamp_utc: '2026-03-22T01:30:00Z', end_utc: null, count: 1, ref: { ...response.items[0].ref, event_id: 5 } }
+    await answer(1, { ...response, to_utc: '2026-03-22T02:00:00Z', items: [...response.items, later] })
+    expect(harness.calls[1].body.to).toBe('2026-03-22T02:00:00.000Z')
+    expect(within(screen.getByRole('list', { name: '出来事の一覧' })).getAllByRole('listitem')).toHaveLength(4)
+    expect(highlights().map((row) => row.dataset.itemId)).toEqual(['event:1'])
+  })
+
+  it('手掛かりからの強調は、読み直しで行の ID が替わっても手掛かりの当て方で当たり直す', async () => {
+    setup()
+    renderTimeline()
+    const response = populated()
+    await answer(0, response)
+    const signal = screen.getByRole('heading', { name: '最初の兆候' }).parentElement!
+    fireEvent.click(within(signal).getByRole('button', { name: /^一覧の行へ移動/ }))
+    expect(highlights().map((row) => row.dataset.itemId)).toEqual(['event:1'])
+    // 読み直すと、同じ出来事が別の先頭 ID のまとめた行になる（種類・対象が同じで、兆候の時刻を含む）。
+    const [first, ...rest] = response.items
+    fireEvent.click(screen.getByRole('button', { name: '更新' }))
+    await answer(1, { ...response, items: [{ ...first, id: 'event:7', timestamp_utc: '2026-03-22T00:08:00Z' }, ...rest] })
+    expect(highlights().map((row) => row.dataset.itemId)).toEqual(['event:7'])
+    expect(screen.getByRole('status', { name: '手掛かりの強調' })).toHaveTextContent('最初の兆候 の 1 行を強調しています')
+  })
+
+  it('起点を付けて読み直しても、強調を保つ', async () => {
+    setup()
+    window.history.replaceState(null, '', '/#/timeline?from=2026-03-22T00:00:00Z&to=2026-03-22T01:00:00Z')
+    renderTimeline()
+    await answer(0, markerResponse())
+    fireEvent.click(overviewMarker(/^アラート 6 件/))
+    expect(highlights()).toHaveLength(3)
+    window.history.replaceState(null, '', window.location.hash + '&anchor=2026-03-22T00:30:00Z')
+    fireEvent(window, new HashChangeEvent('hashchange'))
+    await answer(1, { ...markerResponse(), anchor_utc: '2026-03-22T00:30:00Z' })
+    expect(harness.calls[1].body.anchor).toBe('2026-03-22T00:30:00.000Z')
+    expect(highlights()).toHaveLength(3)
+  })
+
+  it('当たる行が無いときの「手掛かりに戻る」は、元のカードが今の結果に無ければ手掛かりの見出しへ移る', async () => {
+    setup()
+    renderTimeline()
+    const response = populated()
+    await answer(0, response)
+    const signal = screen.getByRole('heading', { name: '最初の兆候' }).parentElement!
+    fireEvent.click(within(signal).getByRole('button', { name: /^一覧の行へ移動/ }))
+    fireEvent.click(screen.getByLabelText('ログ'))
+    await answer(1, {
+      ...response,
+      items: response.items.filter(({ id }) => id !== 'event:1'),
+      highlights: { ...response.highlights, first_signal: null },
+    })
+    expect(screen.queryByRole('heading', { name: '最初の兆候' })).not.toBeInTheDocument()
+    expect(screen.getByRole('status', { name: '手掛かりの強調' })).toHaveTextContent('条件を変えたため、強調していた行は一覧にありません。')
+    fireEvent.click(screen.getByRole('button', { name: '手掛かりに戻る', exact: true }))
+    expect(screen.getByRole('heading', { name: '自動で見つけた手掛かり' })).toHaveFocus()
   })
 
   it('「出来事のマーカー」を省いても、マーカーで付けた強調の出どころを帯に書く', async () => {
@@ -1846,17 +1977,17 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(toggle).toHaveAttribute('aria-pressed', 'false')
     expect(screen.queryByRole('region', { name: '重要な出来事と構成変更' })).not.toBeInTheDocument()
     const status = screen.getByRole('status', { name: 'マーカーの強調' })
-    expect(status).toHaveTextContent(`件数の推移のマーカー（アラート・${markerRange}） の 3 行を強調しています（出来事 6 件）`)
+    expect(status).toHaveTextContent(`件数の推移のマーカー（アラート・${markerRange}）の 3 行を強調しています（出来事 6 件）`)
     expect(highlights()).toHaveLength(3)
 
     fireEvent.click(screen.getByRole('button', { name: '更新' }))
     await answer(1, { ...response, items: response.items.filter(({ kind }) => kind !== 'alert') })
     expect(status).toHaveTextContent(
-      `件数の推移のマーカー（アラート・${markerRange}）: 条件を変えたため、強調していた行は一覧にありません。`,
+      `件数の推移のマーカー（アラート・${markerRange}）: 読み直した一覧に、強調していた行はありません。`,
     )
 
     fireEvent.click(toggle)
-    expect(status).toHaveTextContent(/^条件を変えたため、強調していた行は一覧にありません。$/)
+    expect(status).toHaveTextContent(/^読み直した一覧に、強調していた行はありません。$/)
     fireEvent.click(screen.getByRole('button', { name: '更新' }))
     await answer(2, response)
     expect(status).toHaveTextContent(`アラート・${markerRange} の 3 行を強調しています（出来事 6 件）`)

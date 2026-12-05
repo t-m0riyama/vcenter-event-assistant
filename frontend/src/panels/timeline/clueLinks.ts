@@ -14,7 +14,7 @@ export type ClueLink = ReturnType<typeof clueRows> & {
   rowDetail: string
   kind: TimelineClue['kind']
   /** 一覧の強調に持たせる当て方（6.5）。条件を変えたあとも、これで表示中の一覧と照らし合わせる。 */
-  match: Omit<Extract<HighlightRule, { kind: 'clue' }>, 'kind' | 'includeRelated'>
+  match: Pick<Extract<HighlightRule, { kind: 'clue' }>, 'clue' | 'alarm'>
 }
 
 export type ClueActions = {
@@ -100,14 +100,13 @@ export function buildClueLinks(
     const at = start ? formatIsoInTimeZone(start, timeZone) : null
     const description = [...details, at].filter(Boolean).join('・')
     const rowDetail = [clue.kind === 'pattern' ? clue.data.device_id : details[0], at].filter(Boolean).join('・')
-    const match = {
-      clue,
-      alarm: scope === `alarm:${alarmId}` ? alarm ?? undefined : undefined,
-      patternEventTypes: clue.kind === 'pattern' ? patternEventTypes.get(clue.data.pattern_id) : undefined,
-    }
+    const match = { clue, alarm: scope === `alarm:${alarmId}` ? alarm ?? undefined : undefined }
     const link = {
       key: JSON.stringify([scope, clue.kind, ...identity]), tab, kind: clue.kind, name, description, rowDetail, match,
-      ...clueRows(clue, view, match),
+      ...clueRows(clue, view, {
+        alarm: match.alarm,
+        patternEventTypes: clue.kind === 'pattern' ? patternEventTypes.get(clue.data.pattern_id) : undefined,
+      }),
     }
     byKey.set(link.key, link)
     byData.set(data, link)
