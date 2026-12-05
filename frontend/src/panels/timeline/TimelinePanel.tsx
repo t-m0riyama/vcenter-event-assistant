@@ -107,7 +107,7 @@ function timelineViewport() {
   return window.innerWidth <= 1023 ? 'narrow' : 'wide'
 }
 
-function isHiddenFocusTarget(element: HTMLElement) {
+function isHiddenFocusTarget(element: Element) {
   return element.checkVisibility?.({ visibilityProperty: true }) === false || element.getClientRects().length === 0
 }
 
@@ -382,9 +382,19 @@ export function TimelinePanel({
         ? { target, inResults: resultsRef.current?.contains(target) ?? false }
         : null
     }
+    const forgetVisibleFocus = (event: FocusEvent) => {
+      const target = focusedControl.current?.target
+      // body に移ると focusin が来ない。見えている操作を離れた時点で記録を消す。
+      // 幅変更で先に隠れた操作や、描画で消えた操作は、復帰に使うため記録を残す。
+      if (target && event.target === target && target.isConnected && !isHiddenFocusTarget(target)) {
+        focusedControl.current = null
+      }
+    }
     document.addEventListener('focusin', rememberFocus)
+    document.addEventListener('focusout', forgetVisibleFocus)
     return () => {
       document.removeEventListener('focusin', rememberFocus)
+      document.removeEventListener('focusout', forgetVisibleFocus)
       focusedControl.current = null
     }
   }, [active])

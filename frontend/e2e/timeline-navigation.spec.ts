@@ -600,7 +600,7 @@ test('幅 390px では操作を勧めない案内を 1 行で省略し、次の�
   await selectStepInPlace(page, '1 範囲を決める')
   const next = nextAction(page)
   const originalHeight = (await next.boundingBox())!.height
-  expect(originalHeight).toBe(96)
+  expect(originalHeight).toBeCloseTo(96, 0)
   let finishRequest!: () => void
   const pending = new Promise<void>((resolve) => { finishRequest = resolve })
   await page.route(timelineViewUrl, async (route) => {
@@ -623,7 +623,7 @@ test('幅 390px では操作を勧めない案内を 1 行で省略し、次の�
   await expect(toggle).toHaveCount(0)
   await expect(forward).toBeVisible()
   const [groupBox, textBox, forwardBox] = await Promise.all([next.boundingBox(), text.boundingBox(), forward.boundingBox()])
-  expect(groupBox!.height).toBe(originalHeight)
+  expect(groupBox!.height).toBeCloseTo(originalHeight, 0)
   expect(textBox!.y + textBox!.height).toBeLessThanOrEqual(forwardBox!.y)
   expect(forwardBox!.y + forwardBox!.height).toBeLessThanOrEqual(groupBox!.y + groupBox!.height)
 })

@@ -3629,7 +3629,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     }
   })
 
-  it.each([[390, 'summary'], [390, 'blurred summary'], [769, 'summary'], [1280, 'destination']] as const)(
+  it.each([[390, 'summary'], [769, 'summary'], [1280, 'destination']] as const)(
     '幅 %spx の %s が幅変更で隠れてもフォーカスが残るときは、現在の段へ移す',
     async (from, control) => {
       const originalWidth = window.innerWidth
@@ -3651,10 +3651,6 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         }
         focused.focus()
         expect(focused).toHaveFocus()
-        if (control === 'blurred summary') {
-          focused.blur()
-          expect(document.body).toHaveFocus()
-        }
         setViewportWidth(to)
         expect(focused.isConnected).toBe(true)
         expect(investigationSteps().querySelector('[aria-current="step"]')).toHaveFocus()
@@ -3664,9 +3660,41 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     },
   )
 
-  it.each(['次にすること', '件数の推移を見る', '詳しく'])(
-    '狭い見出しの「%s」にフォーカスがあるまま読み込みが失敗したら状態へ移す',
-    async (name) => {
+  it.each([['表示中', false], ['非表示になった直後', true]] as const)(
+    '段のメニューのフォーカスが外れたら、幅変更で隠れた場合だけ現在の段へ戻す（%s）',
+    async (_when, hiddenBeforeBlur) => {
+      const originalWidth = window.innerWidth
+      try {
+        setViewportWidth(390)
+        setup()
+        renderTimeline()
+        await answer(0)
+        const summary = investigationHeader().querySelector<HTMLElement>('.timeline-investigation-header__menu > summary')!
+        let visible = true
+        Object.defineProperty(summary, 'checkVisibility', { value: () => visible })
+        summary.focus()
+        expect(summary).toHaveFocus()
+        // Chrome が resize の通知より前に、隠れた summary からフォーカスを外す順番も再現する。
+        visible = !hiddenBeforeBlur
+        summary.blur()
+        expect(document.body).toHaveFocus()
+        visible = false
+        setViewportWidth(1280)
+        expect(hiddenBeforeBlur ? investigationSteps().querySelector('[aria-current="step"]') : document.body).toHaveFocus()
+      } finally {
+        setViewportWidth(originalWidth)
+      }
+    },
+  )
+
+  it.each([
+    ['次にすること', 'フォーカスを残した', false],
+    ['件数の推移を見る', 'フォーカスを残した', false],
+    ['詳しく', 'フォーカスを残した', false],
+    ['次にすること', '見えている間にフォーカスを外した', true],
+  ] as const)(
+    '狭い見出しの「%s」が読み込み失敗で消えたら、フォーカスを残した場合だけ状態へ移す（%s）',
+    async (name, _when, releasedByUser) => {
       const originalWidth = window.innerWidth
       try {
         setViewportWidth(390)
@@ -3678,10 +3706,14 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         fireEvent.click(header.getByRole('button', { name: '更新' }))
         control.focus()
         expect(control).toHaveFocus()
+        if (releasedByUser) {
+          control.blur()
+          expect(document.body).toHaveFocus()
+        }
         await act(async () => { harness.calls[1].resolve(jsonResponse({ detail: '読み込み失敗' }, 500)) })
         await header.findByRole('alert')
         expect(control).not.toBeInTheDocument()
-        expect(header.getByRole('status', { name: 'タイムラインの読み込み' })).toHaveFocus()
+        expect(releasedByUser ? document.body : header.getByRole('status', { name: 'タイムラインの読み込み' })).toHaveFocus()
       } finally {
         setViewportWidth(originalWidth)
       }
