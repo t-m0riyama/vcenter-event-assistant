@@ -36,6 +36,22 @@ import {
 import type { ChatHandoffInput } from '../../hooks/chatHandoff'
 import { ChatPanel } from './ChatPanel'
 
+/**
+ * 送信・プレビューは、前の操作の loading・previewing が解けるまで押せない。
+ * waitFor は通った後に setTimeout(0) を 1 回待つだけなので、前の操作の後始末（finally の setState）が
+ * 後の回に回ると、押せないボタンを押してクリックが空振りする（負荷の高いときだけ落ちる）。
+ * 処理中はボタンの名前も「送信中」「プレビューを生成中」に変わるため、取得ごと待ちの中に入れる。
+ * 描画してから最初に押す箇所では、最初の確認で通るので待ちは実質ない。
+ */
+async function clickWhenEnabled(name: '送信' | 'プレビュー') {
+  const button = await waitFor(() => {
+    const el = screen.getByRole('button', { name })
+    expect(el).toBeEnabled()
+    return el
+  })
+  fireEvent.click(button)
+}
+
 // 画像の縮小は canvas 依存で happy-dom では動かないため、変換だけ差し替える
 vi.mock('./attachments/downscaleImageAttachment', async (importOriginal) => {
   const actual =
@@ -237,7 +253,7 @@ describe(
     fireEvent.change(screen.getByPlaceholderText('質問を入力…'), {
       target: { value: 'テスト質問' },
     })
-    fireEvent.click(screen.getByRole('button', { name: '送信' }))
+    await clickWhenEnabled('送信')
 
     await waitFor(() => {
       expect(screen.getByText('モック回答')).toBeInTheDocument()
@@ -272,7 +288,7 @@ describe(
       fireEvent.change(screen.getByPlaceholderText('質問を入力…'), {
         target: { value: '表を出して' },
       })
-      fireEvent.click(screen.getByRole('button', { name: '送信' }))
+      await clickWhenEnabled('送信')
 
       await waitFor(
         () => {
@@ -318,7 +334,7 @@ describe(
     }
     const send = async (count = 1) => {
       fireEvent.change(screen.getByPlaceholderText('質問を入力…'), { target: { value: 'q' } })
-      fireEvent.click(screen.getByRole('button', { name: '送信' }))
+      await clickWhenEnabled('送信')
       await waitFor(() => expect(chatPosts).toHaveLength(count))
     }
     const NOTE = { name: 'タイムラインからの引き継ぎ' }
@@ -418,7 +434,7 @@ describe(
       await waitFor(() => expect(screen.getByLabelText('開始時刻')).toHaveValue('01:50'))
       expect(screen.getByLabelText('終了時刻')).toHaveValue('01:10')
       fireEvent.change(screen.getByPlaceholderText('質問を入力…'), { target: { value: 'q' } })
-      fireEvent.click(screen.getByRole('button', { name: 'プレビュー' }))
+      await clickWhenEnabled('プレビュー')
       await waitFor(() => expect(previewPosts).toHaveLength(1))
       expect(previewPosts[0]).toMatchObject(range)
       await send()
@@ -434,7 +450,7 @@ describe(
       await waitFor(() => expect(screen.getByLabelText('開始時刻')).toHaveValue('01:50'))
       fireEvent.change(screen.getByLabelText('終了時刻'), { target: { value: '00:30' } })
       fireEvent.change(screen.getByPlaceholderText('質問を入力…'), { target: { value: 'q' } })
-      fireEvent.click(screen.getByRole('button', { name: '送信' }))
+      await clickWhenEnabled('送信')
       await waitFor(() => expect(onError).toHaveBeenCalledWith('開始は終了より前の時刻にしてください。'))
       expect(chatPosts).toHaveLength(0)
     })
@@ -447,7 +463,7 @@ describe(
       await waitFor(() => expect(screen.getByLabelText('開始日')).toHaveValue('2026-03-08'))
       fireEvent.change(screen.getByLabelText('終了時刻'), { target: { value: '02:30' } })
       fireEvent.change(screen.getByPlaceholderText('質問を入力…'), { target: { value: 'q' } })
-      fireEvent.click(screen.getByRole('button', { name: '送信' }))
+      await clickWhenEnabled('送信')
       await waitFor(() => expect(onError).toHaveBeenCalledWith(expect.stringContaining('存在しません')))
       expect(chatPosts).toHaveLength(0)
     })
@@ -459,7 +475,7 @@ describe(
       await waitFor(() => expect(screen.getByLabelText('開始日')).toHaveValue('2026-01-01'))
       fireEvent.change(screen.getByLabelText('終了時刻'), { target: { value: '02:01' } })
       fireEvent.change(screen.getByPlaceholderText('質問を入力…'), { target: { value: 'q' } })
-      fireEvent.click(screen.getByRole('button', { name: '送信' }))
+      await clickWhenEnabled('送信')
       await waitFor(() => expect(onError).toHaveBeenCalledWith('期間は 90 日以内にしてください。'))
       expect(chatPosts).toHaveLength(0)
     })
@@ -528,7 +544,7 @@ describe(
       expect(screen.getByRole('checkbox', { name: /^CPU 使用率$/ })).toBeChecked()
       const note = screen.getByRole('note', NOTE)
       expect(note).toHaveTextContent('以前の会話は前の期間のものです。')
-      fireEvent.click(screen.getByRole('button', { name: '送信' }))
+      await clickWhenEnabled('送信')
       await waitFor(() => expect(chatPosts).toHaveLength(1))
       expect(screen.getByRole('note', NOTE)).toBeInTheDocument()
     })
@@ -743,7 +759,7 @@ describe(
     })
 
     fireEvent.change(screen.getByPlaceholderText('質問を入力…'), { target: { value: 'q' } })
-    fireEvent.click(screen.getByRole('button', { name: '送信' }))
+    await clickWhenEnabled('送信')
 
     await waitFor(() => {
       expect(screen.getByText('応答を生成しています…')).toBeInTheDocument()
@@ -784,7 +800,7 @@ describe(
     fireEvent.change(screen.getByPlaceholderText('質問を入力…'), {
       target: { value: 'q' },
     })
-    fireEvent.click(screen.getByRole('button', { name: '送信' }))
+    await clickWhenEnabled('送信')
     await waitFor(() => {
       expect(screen.getByText('最終回答')).toBeInTheDocument()
     })
@@ -834,13 +850,13 @@ describe(
 
     const ta = screen.getByPlaceholderText('質問を入力…')
     fireEvent.change(ta, { target: { value: '一問目' } })
-    fireEvent.click(screen.getByRole('button', { name: '送信' }))
+    await clickWhenEnabled('送信')
     await waitFor(() => {
       expect(postCount).toBe(1)
     })
 
     fireEvent.change(ta, { target: { value: '二問目' } })
-    fireEvent.click(screen.getByRole('button', { name: '送信' }))
+    await clickWhenEnabled('送信')
     await waitFor(() => {
       expect(postCount).toBe(2)
     })
@@ -979,7 +995,7 @@ describe(
     fireEvent.change(screen.getByPlaceholderText('質問を入力…'), {
       target: { value: 'q' },
     })
-    fireEvent.click(screen.getByRole('button', { name: '送信' }))
+    await clickWhenEnabled('送信')
     await waitFor(() => {
       expect(screen.getByText('a')).toBeInTheDocument()
     })
@@ -1019,7 +1035,7 @@ describe(
     fireEvent.change(screen.getByPlaceholderText('質問を入力…'), {
       target: { value: '保留テスト' },
     })
-    fireEvent.click(screen.getByRole('button', { name: '送信' }))
+    await clickWhenEnabled('送信')
 
     await waitFor(() => {
       expect(screen.getByText('応答を生成しています…')).toBeInTheDocument()
@@ -1071,7 +1087,7 @@ describe(
     fireEvent.change(screen.getByPlaceholderText('質問を入力…'), {
       target: { value: 'q' },
     })
-    fireEvent.click(screen.getByRole('button', { name: '送信' }))
+    await clickWhenEnabled('送信')
 
     await waitFor(() => {
       const posts = fetchMock.mock.calls.filter(
@@ -1118,7 +1134,7 @@ describe(
     fireEvent.change(screen.getByPlaceholderText('質問を入力…'), {
       target: { value: 'q1' },
     })
-    fireEvent.click(screen.getByRole('button', { name: '送信' }))
+    await clickWhenEnabled('送信')
     await waitFor(() => {
       expect(sentBodies).toHaveLength(1)
     })
@@ -1167,7 +1183,7 @@ describe(
     fireEvent.change(screen.getByPlaceholderText('質問を入力…'), {
       target: { value: 'q1' },
     })
-    fireEvent.click(screen.getByRole('button', { name: '送信' }))
+    await clickWhenEnabled('送信')
     await waitFor(() => {
       expect(sentBodies).toHaveLength(1)
     })
@@ -1183,7 +1199,7 @@ describe(
     fireEvent.change(screen.getByPlaceholderText('質問を入力…'), {
       target: { value: 'q2' },
     })
-    fireEvent.click(screen.getByRole('button', { name: '送信' }))
+    await clickWhenEnabled('送信')
     await waitFor(() => {
       expect(sentBodies).toHaveLength(2)
     })
@@ -1247,7 +1263,7 @@ describe(
     fireEvent.change(screen.getByPlaceholderText('質問を入力…'), {
       target: { value: '質問' },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'プレビュー' }))
+    await clickWhenEnabled('プレビュー')
 
     await waitFor(() => {
       const posts = fetchMock.mock.calls.filter(
@@ -1303,7 +1319,7 @@ describe(
     fireEvent.change(screen.getByPlaceholderText('質問を入力…'), {
       target: { value: '質問' },
     })
-    fireEvent.click(screen.getByRole('button', { name: '送信' }))
+    await clickWhenEnabled('送信')
     await waitFor(() => {
       expect(chatPayload).not.toBeNull()
     })
@@ -1311,7 +1327,7 @@ describe(
     fireEvent.change(screen.getByPlaceholderText('質問を入力…'), {
       target: { value: '質問' },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'プレビュー' }))
+    await clickWhenEnabled('プレビュー')
     await waitFor(() => {
       expect(previewPayload).not.toBeNull()
     })
@@ -1362,7 +1378,7 @@ describe(
     fireEvent.change(screen.getByPlaceholderText('質問を入力…'), {
       target: { value: '閾値ガード確認' },
     })
-    fireEvent.click(screen.getByRole('button', { name: '送信' }))
+    await clickWhenEnabled('送信')
 
     await waitFor(() => {
       expect(screen.getByText('ok')).toBeInTheDocument()
@@ -1393,7 +1409,7 @@ describe(
       fireEvent.change(screen.getByPlaceholderText('質問を入力…'), {
         target: { value: '永続テスト質問' },
       })
-      fireEvent.click(screen.getByRole('button', { name: '送信' }))
+      await clickWhenEnabled('送信')
 
       await waitFor(() => {
         expect(screen.getByText('永続テスト回答')).toBeInTheDocument()
@@ -1543,7 +1559,7 @@ describe(
       fireEvent.change(screen.getByPlaceholderText('質問を入力…'), {
         target: { value: 'テスト質問' },
       })
-      fireEvent.click(screen.getByRole('button', { name: '送信' }))
+      await clickWhenEnabled('送信')
 
       await waitFor(() => {
         expect(screen.getByText('モック回答')).toBeInTheDocument()
@@ -1606,7 +1622,7 @@ describe(
       fireEvent.change(screen.getByPlaceholderText('質問を入力…'), {
         target: { value: '質問' },
       })
-      fireEvent.click(screen.getByRole('button', { name: '送信' }))
+      await clickWhenEnabled('送信')
 
       await waitFor(() => {
         expect(screen.getByText('下の返答')).toBeInTheDocument()
@@ -1666,7 +1682,7 @@ describe(
     fireEvent.change(screen.getByPlaceholderText('質問を入力…'), {
       target: { value: '質問' },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'プレビュー' }))
+    await clickWhenEnabled('プレビュー')
 
     await waitFor(() => {
       expect(screen.getByText('プロンプトプレビュー')).toBeInTheDocument()
@@ -1714,7 +1730,7 @@ describe(
     fireEvent.change(screen.getByPlaceholderText('質問を入力…'), {
       target: { value: '質問' },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'プレビュー' }))
+    await clickWhenEnabled('プレビュー')
 
     await waitFor(() => {
       expect(screen.getByText('プロンプトプレビュー')).toBeInTheDocument()
@@ -1785,7 +1801,7 @@ describe(
       fireEvent.change(screen.getByPlaceholderText('質問を入力…'), {
         target: { value: 'このログは？' },
       })
-      fireEvent.click(screen.getByRole('button', { name: '送信' }))
+      await clickWhenEnabled('送信')
 
       await waitFor(() => expect(bodies.length).toBe(1))
       const attachments = bodies[0].attachments as Record<string, unknown>[]
@@ -1844,7 +1860,7 @@ describe(
       fireEvent.change(screen.getByPlaceholderText('質問を入力…'), {
         target: { value: '見て' },
       })
-      fireEvent.click(screen.getByRole('button', { name: '送信' }))
+      await clickWhenEnabled('送信')
 
       await waitFor(() => {
         expect(onError).toHaveBeenCalledWith(expect.stringContaining('添付ファイル'))
