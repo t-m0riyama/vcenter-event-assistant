@@ -176,6 +176,64 @@ describe('VCentersPanel protocol selector', () => {
     expect(within(row).queryByRole('button', { name: label })).not.toBeInTheDocument()
   })
 
+  describe('削除・無効化の確認（Issue #512）', () => {
+    function stubList(isEnabled: boolean) {
+      const calls: { method: string; url: string; body?: unknown }[] = []
+      vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === '/api/inventory/status') return jsonResponse(inventory)
+        const method = init?.method ?? 'GET'
+        if (method !== 'GET') {
+          calls.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : undefined })
+          return method === 'DELETE' ? new Response(null, { status: 204 }) : jsonResponse({ ...center, is_enabled: !isEnabled })
+        }
+        return jsonResponse([{ ...center, is_enabled: isEnabled }])
+      }))
+      return calls
+    }
+
+    async function openRow() {
+      render(<TimeZoneProvider><VCentersPanel onError={vi.fn()} /></TimeZoneProvider>)
+      return (await screen.findByText('lab')).closest('tr')!
+    }
+
+    it('削除はアプリのダイアログで対象の名前と影響を示し、「削除する」で消す。window.confirm は使わない', async () => {
+      const calls = stubList(true)
+      const row = await openRow()
+      fireEvent.click(within(row).getByRole('button', { name: '削除' }))
+      const dialog = await screen.findByRole('alertdialog', { name: 'vCenter の削除' })
+      expect(dialog).toHaveTextContent('vCenter「lab」（vc.example.local）を削除しますか？')
+      expect(dialog).toHaveTextContent('この操作は元に戻せません。')
+      expect(calls).toEqual([])
+      await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: '削除する' })))
+      await waitFor(() => expect(calls).toEqual([{ method: 'DELETE', url: '/api/vcenters/' + center.id, body: undefined }]))
+      expect(globalThis.confirm).not.toHaveBeenCalled()
+    })
+
+    it('削除の確認でキャンセルしたら消さない', async () => {
+      const calls = stubList(true)
+      const row = await openRow()
+      fireEvent.click(within(row).getByRole('button', { name: '削除' }))
+      const dialog = await screen.findByRole('alertdialog')
+      await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'キャンセル' })))
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+      expect(calls).toEqual([])
+    })
+
+    it.each([
+      [true, '無効にする', 'vCenter「lab」を無効にしますか？', false],
+      [false, '有効にする', 'vCenter「lab」を有効にしますか？', true],
+    ])('有効: %s の行の「%s」は、同じ操作名の確定ボタンのダイアログで確かめてから切り替える', async (isEnabled, action, text, next) => {
+      const calls = stubList(isEnabled)
+      const row = await openRow()
+      fireEvent.click(within(row).getByRole('button', { name: action }))
+      const dialog = await screen.findByRole('alertdialog')
+      expect(dialog).toHaveTextContent(text)
+      await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: action })))
+      await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/vcenters/' + center.id, body: { is_enabled: next } }]))
+      expect(globalThis.confirm).not.toHaveBeenCalled()
+    })
+  })
+
   describe('接続テスト（Issue #502）', () => {
     function stubTest(handler: () => Promise<Response>) {
       const testCalls: string[] = []
