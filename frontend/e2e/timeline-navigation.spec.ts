@@ -753,12 +753,14 @@ for (const anchoring of ANCHORINGS) {
     await expect(header.getByRole('alert')).toBeVisible()
     // 結果が消えて列の上の欄が縮んでも、一覧の列が見出しの裏へ引き上げられない。
     await expectBelow(items, header, 0)
+    // 失敗で列の中の位置は先頭に戻る（仕様、Issue #478）。
+    await expect.poll(() => items.evaluate((element) => element.scrollTop)).toBe(0)
     await clickInPlace(page, header.getByRole('button', { name: '再読み込み', exact: true }))
     await expect(header.getByRole('alert')).toHaveCount(0)
     await expectBelow(band, header)
     await expectColumnAttached(items, header)
 
-    // 失敗で列の中の位置は先頭に戻る（仕様、Issue #478）。確かめていた行へは「確かめていた行に戻る」で戻る。
+    // 確かめていた行へは「確かめていた行に戻る」で戻る。
     await clickInPlace(page, nextAction(page).getByRole('button', { name: /^確かめていた行に戻る（/ }))
     await expect(row(26)).toBeFocused()
     await expectBelow(band, header)
@@ -851,7 +853,8 @@ async function expectNearestShadow(row: Locator) {
 async function expectColumnAttached(target: Locator, header: Locator) {
   await waitForPageToSettle(target.page())
   const [columnTop, bar] = await Promise.all([
-    target.evaluate((element) => (element.closest('.timeline-workbench__column') ?? element).getBoundingClientRect().top),
+    // 列が無ければ（1 列の配置など）NaN になり、下の確かめで落ちる。
+    target.evaluate((element) => element.closest('.timeline-workbench__column')?.getBoundingClientRect().top ?? Number.NaN),
     header.boundingBox(),
   ])
   expect(bar).not.toBeNull()

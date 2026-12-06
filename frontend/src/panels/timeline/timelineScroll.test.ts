@@ -347,16 +347,53 @@ describe('createTimelineColumnTracker', () => {
     }
   })
 
+  /**
+   * 段の見出しが列の中で見えているときに、読み直しを待つ間に見出しが 70px 縮む（既定のスクロールのアンカー）。
+   * アンカーはページを 70px 上へ戻すので、列は画面上でほぼ止まり、見出しの下端から 29px 離れる。
+   * その移動で scroll の通知が届き、同じ描画の ResizeObserver より先に扱われる。
+   */
+  function shrinkHeaderWithAnchoring({ page, tracker }: ReturnType<typeof trackedPage>) {
+    page.headerHeight -= 70
+    page.columnTop -= 111
+    page.scrollY -= 70
+    tracker.pageScrolled()
+    tracker.syncHeader()
+  }
+
   it('段の見出しが列の中で見えていても、読み直しを待つ間に見出しが縮んで列が離れたら、結果で列を見出しの下へ戻す', () => {
-    const { page, tracker, gap, scrollPage, shrinkHeader, cleanup } = trackedPage({ headingVisible: true })
+    const tracked = trackedPage({ headingVisible: true })
+    const { page, tracker, gap, cleanup } = tracked
     try {
       expect(gap()).toBe(2)
       page.loading = true
-      shrinkHeader()
-      // 既定のスクロールのアンカーでは、見出しの変化と同じ描画で scroll の通知が先に届く。
-      scrollPage(0)
+      shrinkHeaderWithAnchoring(tracked)
       expect(gap()).toBe(31)
+      // 離れた位置ではなく、接していたときの差を覚えている。
+      expect(tracker.anchor?.gap).toBe(2)
       // 結果が届き、列の上の欄が戻って列が 300px 押し下げられる。
+      page.columnTop += 300
+      tracker.restoreAfterResult(true)
+      page.loading = false
+      tracker.finishLoading()
+      expect(gap()).toBeGreaterThanOrEqual(-2)
+      expect(gap()).toBeLessThanOrEqual(4)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('追跡中に見出しが伸びても、段の見出しが見えていてページが動かなければ、追跡を続けて結果で列を戻す', () => {
+    const tracked = trackedPage({ headingVisible: true })
+    const { page, tracker, gap, cleanup } = tracked
+    try {
+      page.loading = true
+      shrinkHeaderWithAnchoring(tracked)
+      // 状態の行が伸びて見出しが 20px 高くなる。列はまだ見出しの下に離れていて、ページは動かない。
+      const scrollY = page.scrollY
+      page.headerHeight += 20
+      tracker.syncHeader()
+      expect(page.scrollY).toBe(scrollY)
+      expect(tracker.anchor?.gap).toBe(2)
       page.columnTop += 300
       tracker.restoreAfterResult(true)
       page.loading = false
