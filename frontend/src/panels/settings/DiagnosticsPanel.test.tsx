@@ -790,7 +790,7 @@ describe('診断の設定のエラーと操作', () => {
     } else {
       connections = [{ ...connection, id: 'new-ssh', name: '新しい SSH' }]
     }
-    click('一覧を読み直す', form)
+    click('一覧を再読み込み', form)
     await waitFor(() => expect(form.queryByRole('alert')).not.toBeInTheDocument())
     for (const path of [`${base}/targets`, '/api/vcenters', `${base}/ssh/connections`]) {
       expect(requests().filter(([method, url]) => method === 'GET' && url === path)).toHaveLength(2)
@@ -826,8 +826,8 @@ describe('診断の設定のエラーと操作', () => {
       connections = []
       readTargets = () => json({ detail: '対象の取得に失敗しました。' }, 422)
     }
-    const retry = form.getByRole('button', { name: '一覧を読み直す' })
-    click('一覧を読み直す', form)
+    const retry = form.getByRole('button', { name: '一覧を再読み込み' })
+    click('一覧を再読み込み', form)
     await waitFor(() => expect(retry).toBeEnabled())
     expect(form.getByRole('alert')).toHaveTextContent(detail)
 

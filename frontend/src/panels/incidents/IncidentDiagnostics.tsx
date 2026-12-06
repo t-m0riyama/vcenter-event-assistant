@@ -174,7 +174,7 @@ export function IncidentDiagnostics({ incident, active, canRun, writeBusy, forma
             setProcedureError(null)
             setSettingsError(null)
             setRetry((value) => value + 1)
-          }}>対応手順を読み直す</button>
+          }}>対応手順を再読み込み</button>
         )}
         {!candidates && !procedureError && <p className="hint" role="status">候補の手順を読み込み中…</p>}
         {candidates?.length === 0 && <p className="hint">候補の手順はありません。</p>}
@@ -321,7 +321,7 @@ function DiagnosticResult({ run, format }: { run: DiagnosticRun; format: (iso: s
         {error && (
           <>
             <p className="error-banner" role="alert">出力を読み込めませんでした。{error}</p>
-            <button type="button" className="btn btn--gray" onClick={() => setError(null)}>出力を読み直す</button>
+            <button type="button" className="btn btn--gray" onClick={() => setError(null)}>出力を再読み込み</button>
           </>
         )}
         {open && !error && !output && <p className="hint" role="status">出力を読み込み中…</p>}

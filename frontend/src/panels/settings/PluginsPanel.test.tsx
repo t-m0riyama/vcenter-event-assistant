@@ -208,14 +208,14 @@ describe('PluginsPanel', () => {
     const onError = renderPanel()
 
     await screen.findByText('Temperature')
-    fireEvent.click(screen.getByRole('button', { name: '再読み込み' }))
+    fireEvent.click(screen.getByRole('button', { name: '一覧を再読み込み' }))
     expect(screen.getByRole('button', { name: '読み込み中…' })).toBeDisabled()
     expect(screen.getByText('Temperature')).toBeInTheDocument()
 
     rejectRefresh?.(new Error('refresh failed'))
     await waitFor(() => expect(onError).toHaveBeenLastCalledWith('refresh failed'))
     expect(screen.getByText('Temperature')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '再読み込み' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '一覧を再読み込み' })).toBeEnabled()
   })
 
   it('不正なレスポンスをエラーとして扱う', async () => {

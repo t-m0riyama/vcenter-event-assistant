@@ -111,7 +111,7 @@ function TargetEditor({ row, vcenters, ssh, reloadSSH, settings }: {
   return <DiagnosticSettingForm title={title} editing={row !== null} busy={settings.busy || refreshing} conflict={settings.conflict}
     error={settings.error} errorAction={referenceMissing &&
       <button type="button" className="btn btn--gray" disabled={refreshing || settings.busy || ssh.status === 'loading'}
-        onClick={() => void refreshReferences()}>一覧を読み直す</button>
+        onClick={() => void refreshReferences()}>一覧を再読み込み</button>
     } canSave={canSave} onClose={settings.close} onReload={settings.reload} onDelete={settings.remove}
     onSubmit={() => {
       if (host) settings.save({ ...host, vcenter_id: vcenterId, ssh_connection_id: connectionId })

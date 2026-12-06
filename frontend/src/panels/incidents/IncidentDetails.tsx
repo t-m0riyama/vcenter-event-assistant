@@ -16,7 +16,7 @@ import { incidentActorName, INCIDENT_STATUS_BADGES, INCIDENT_STATUS_LABELS } fro
 import { keepEditedFields } from './incidentDetailRefresh'
 import { IncidentDiagnostics } from './IncidentDiagnostics'
 
-const STALE_MESSAGE = 'ほかの人が更新しました。読み直してください'
+const STALE_MESSAGE = 'ほかの人が更新しました。再読み込みしてください'
 const ENTRY_KIND_LABELS: Record<IncidentDetail['entries'][number]['kind'], string> = {
   note: 'メモ',
   change: '項目の変更',
@@ -133,7 +133,7 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
           await reload(true)
           setStale(false)
           setShowLatest(true)
-        })}>読み直す</button>
+        })}>再読み込み</button>
       )}
       {editing && canWrite ? (
         <>

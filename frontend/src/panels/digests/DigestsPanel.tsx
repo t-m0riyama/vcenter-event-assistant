@@ -13,28 +13,12 @@ import { buildDigestDownloadFilename } from './buildDigestDownloadFilename'
 import { digestStatusLabel, resolveDigestEffectiveStatus } from './digestStatusDisplay'
 import { getDigestBodyMarkdownForDisplay } from './getDigestBodyMarkdownForDisplay'
 import { Pagination } from '../../components/Pagination'
+import { DIGEST_KIND_FILTERS, DIGEST_KIND_FILTER_LABELS, digestKindLabel, type DigestKindFilter } from './digestKind'
 
 /** 1 ページあたりのダイジェスト件数（`GET /api/digests` の `limit`） */
 export const DIGEST_LIST_PAGE_SIZE = 50
 
 type LoadState = 'loading' | 'ready' | 'error'
-type DigestKindFilter = 'all' | 'daily' | 'weekly' | 'monthly'
-
-const DIGEST_KIND_FILTERS: readonly DigestKindFilter[] = ['all', 'daily', 'weekly', 'monthly']
-
-const DIGEST_KIND_FILTER_LABELS: Record<DigestKindFilter, string> = {
-  all: 'すべて',
-  daily: '日次',
-  weekly: '週次',
-  monthly: '月次',
-}
-
-/** 一覧の行の種別。知らない種別はサーバーの値のまま出す */
-function digestKindLabel(kind: string): string {
-  return kind !== 'all' && Object.hasOwn(DIGEST_KIND_FILTER_LABELS, kind)
-    ? DIGEST_KIND_FILTER_LABELS[kind as DigestKindFilter]
-    : kind
-}
 
 function SelectedDigestDetail({
   selected,

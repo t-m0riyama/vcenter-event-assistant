@@ -424,7 +424,7 @@ describe('App のインシデント画面', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
       expect(dialog.queryByRole('button', { name: 'プレビュー' })).not.toBeInTheDocument()
       expect(dialog.queryByRole('button', { name: '確認して実行' })).not.toBeInTheDocument()
-      const refresh = dialog.getByRole('button', { name: '結果を読み直す' })
+      const refresh = dialog.getByRole('button', { name: '結果を再読み込み' })
       expect(refresh).toBeEnabled()
       latest = { ...INCIDENT_DETAIL, diagnostic_runs: [recoveredRun()] }
       await act(async () => { fireEvent.click(refresh) })
@@ -709,7 +709,7 @@ describe('App のインシデント画面', () => {
     expect(await dialog.findByText('詳細を読み直せませんでした。')).toBeVisible()
     detailStatus = 200
     latest = { ...INCIDENT_DETAIL, diagnostic_runs: [savedRun] }
-    const refresh = dialog.getByRole('button', { name: '結果を読み直す' })
+    const refresh = dialog.getByRole('button', { name: '結果を再読み込み' })
     await waitFor(() => expect(refresh).toBeEnabled())
     fireEvent.click(refresh)
     await waitFor(() => expect(refresh).not.toBeInTheDocument())
@@ -777,7 +777,7 @@ describe('App のインシデント画面', () => {
         return jsonResponse(savedRun)
       }
       fireEvent.click(await previewRun(initial))
-      await waitFor(() => expect(initial.getByRole('button', { name: '結果を読み直す' })).toBeEnabled())
+      await waitFor(() => expect(initial.getByRole('button', { name: '結果を再読み込み' })).toBeEnabled())
       detailStatus = 200
     }
 
@@ -796,7 +796,7 @@ describe('App のインシデント画面', () => {
       await act(async () => { finish(jsonResponse(savedRun)) })
     } else {
       const reread = pauseNextDetail()
-      fireEvent.click(screen.getByRole('button', { name: '結果を読み直す' }))
+      fireEvent.click(screen.getByRole('button', { name: '結果を再読み込み' }))
       await reread.started()
       await stale.finish(jsonResponse({ ...INCIDENT_DETAIL, title: '古い詳細' }))
       expect(screen.queryByRole('heading', { name: '古い詳細' })).not.toBeInTheDocument()
@@ -823,7 +823,7 @@ describe('App のインシデント画面', () => {
         return jsonResponse(savedRun)
       }
       fireEvent.click(await previewRun(dialog))
-      const button = await dialog.findByRole('button', { name: '結果を読み直す' })
+      const button = await dialog.findByRole('button', { name: '結果を再読み込み' })
       await waitFor(() => expect(button).toBeEnabled())
       detailStatus = 200
       const reread = pauseNextDetail()
@@ -1013,7 +1013,7 @@ describe('App のインシデント画面', () => {
     fireEvent.click(screen.getByRole('button', { name: '自分' }))
     expect(screen.getByRole('textbox', { name: '担当' })).toHaveValue('運用者（op）')
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    expect(await screen.findByText('ほかの人が更新しました。読み直してください')).toBeVisible()
+    expect(await screen.findByText('ほかの人が更新しました。再読み込みしてください')).toBeVisible()
     const [, patch] = fetchMock.mock.calls.find(([url, options]) => String(url).endsWith(detailPath) && options?.method === 'PATCH')!
     expect(JSON.parse(patch.body)).toEqual({ assignee: '運用者（op）', revision: INCIDENT_DETAIL.revision })
     latest = {
@@ -1022,7 +1022,7 @@ describe('App のインシデント画面', () => {
       assignee: '別の担当者',
       summary: 'ほかの人が要約を変更しました',
     }
-    fireEvent.click(screen.getByRole('button', { name: '読み直す' }))
+    fireEvent.click(screen.getByRole('button', { name: '再読み込み' }))
     expect(await screen.findByText('読み直した最新の内容')).toBeVisible()
     expect(screen.getByText('別の担当者')).toBeVisible()
     expect(screen.getByRole('textbox', { name: '担当' })).toHaveValue('運用者（op）')
@@ -1041,7 +1041,7 @@ describe('App のインシデント画面', () => {
     expect(screen.queryByRole('button', { name: '自分' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     expect(await screen.findByText('ユーザーが切り替わりました')).toBeVisible()
-    expect(screen.queryByRole('button', { name: '読み直す' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '再読み込み' })).toBeNull()
   })
 
   it('同じスナップショットを続けて開け、結果はハッシュの条件と分けて扱う', async () => {
@@ -1224,10 +1224,10 @@ describe('App のインシデント画面', () => {
     fireEvent.click(await screen.findByRole('button', { name: '編集' }))
     fireEvent.change(screen.getByRole('textbox', { name: '件名' }), { target: { value: '同じ件名' } })
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    expect(await screen.findByText('ほかの人が更新しました。読み直してください')).toBeVisible()
+    expect(await screen.findByText('ほかの人が更新しました。再読み込みしてください')).toBeVisible()
     // ほかの人も同じ件名に変えていた
     latest = { ...INCIDENT_DETAIL, title: '同じ件名', revision: '44444444-4444-4444-8444-444444444444' }
-    fireEvent.click(screen.getByRole('button', { name: '読み直す' }))
+    fireEvent.click(screen.getByRole('button', { name: '再読み込み' }))
     expect(await screen.findByText('読み直した最新の内容')).toBeVisible()
     // そのあと、さらにほかの人が件名を変えた
     const thirdRevision = '55555555-5555-4555-8555-555555555555'
@@ -1460,11 +1460,11 @@ describe('App のインシデント画面', () => {
   it('詳細の一時的な読み込みエラーから再試行できる', async () => {
     detailStatus = 503
     renderApp()
-    const retry = await screen.findByRole('button', { name: '読み直す' })
+    const retry = await screen.findByRole('button', { name: '再読み込み' })
     detailStatus = 200
     fireEvent.click(retry)
     expect(await screen.findByRole('heading', { name: INCIDENT_TITLE })).toBeVisible()
-    expect(screen.queryByRole('button', { name: '読み直す' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '再読み込み' })).toBeNull()
   })
 
   it('未送信の作成ダイアログはタブ移動で閉じる', async () => {
