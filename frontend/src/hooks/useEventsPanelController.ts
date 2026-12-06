@@ -77,6 +77,8 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
   const attemptedQueryRef = useRef<string | null>(null)
   /** 要求の連番。遅れて届いた古い応答で状態を上書きしない。 */
   const requestSeqRef = useRef(0)
+  /** 進行中の取得。自動更新・再試行が同じ条件の取得を追い越して、応答を捨て続けないようにする。 */
+  const inFlightRef = useRef<{ seq: number; query: string; promise: Promise<void> } | null>(null)
   const [minScore, setMinScore] = useState(initialLink?.minScore ?? DEFAULT_EVENT_LIST_MIN_SCORE)
   const [filterEventType, setFilterEventType] = useState(initialLink?.eventType ?? '')
   const [filterSeverity, setFilterSeverity] = useState('')
@@ -127,11 +129,11 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
     resetCommentEdit,
   } = commentEdit
 
-  const load = useCallback(async (options: EventListLoadOptions = {}) => {
-    const seq = ++requestSeqRef.current
-    const isCurrent = () => seq === requestSeqRef.current
+  const load = useCallback(async (options: EventListLoadOptions = {}): Promise<void> => {
     const range = resolveEventApiRange(rangeFromInput, rangeToInput, timeZone)
     if (!range.ok) {
+      // 取得中の応答は捨てる
+      ++requestSeqRef.current
       // 期間の入力の誤りは帯に出す。取得していないので、前の条件の一覧や失敗の欄は残さず、件数も 0 と出さない
       onError(range.message)
       rowsQueryRef.current = null
@@ -149,6 +151,13 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
       filters,
       range: { from: linkedRange?.from ?? range.from, to: linkedRange?.to ?? range.to },
     }).toString()
+    const inFlight = inFlightRef.current
+    if (options.background === true && inFlight && inFlight.seq === requestSeqRef.current && inFlight.query === q) {
+      // 同じ条件の取得が進行中。新しい要求は出さず、その結果を待つ（間隔より遅い応答でも、いつか表示に反映される）
+      return inFlight.promise
+    }
+    const seq = ++requestSeqRef.current
+    const isCurrent = () => seq === requestSeqRef.current
     const background =
       options.background === true &&
       (rowsQueryRef.current === q || (statusRef.current === 'error' && attemptedQueryRef.current === q))
@@ -157,35 +166,45 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
       onError(null)
       setStatus('loading')
     }
+    const promise = fetchAndApply()
+    inFlightRef.current = { seq, query: q, promise }
     try {
-      const raw = await apiGet<unknown>(`/api/events?${q}`)
-      if (!isCurrent()) return
-      const { items, total: nextTotal } = normalizeEventListPayload(raw)
-      const maxPage =
-        nextTotal === 0 ? 1 : Math.max(1, Math.ceil(nextTotal / pageSize))
-      if (page > maxPage) {
-        // 件数が減ってページが範囲の外になった。補正したページの読み込みを待つ（空の一覧を出さない）
-        setStatus('loading')
-        setPage(maxPage)
-        return
+      await promise
+    } finally {
+      if (inFlightRef.current?.seq === seq) inFlightRef.current = null
+    }
+
+    async function fetchAndApply(): Promise<void> {
+      try {
+        const raw = await apiGet<unknown>(`/api/events?${q}`)
+        if (!isCurrent()) return
+        const { items, total: nextTotal } = normalizeEventListPayload(raw)
+        const maxPage =
+          nextTotal === 0 ? 1 : Math.max(1, Math.ceil(nextTotal / pageSize))
+        if (page > maxPage) {
+          // 件数が減ってページが範囲の外になった。補正したページの読み込みを待つ（空の一覧を出さない）
+          setStatus('loading')
+          setPage(maxPage)
+          return
+        }
+        rowsQueryRef.current = q
+        setRows(items)
+        setTotal(nextTotal)
+        setFetchedAt(new Date().toISOString())
+        setListError(null)
+        setStatus('ready')
+      } catch (e) {
+        if (!isCurrent()) return
+        // 失敗は一覧の位置に出す（上の帯には重ねない）。別の条件の一覧は残さない
+        if (rowsQueryRef.current !== q) {
+          rowsQueryRef.current = null
+          setRows([])
+          setTotal(0)
+          setFetchedAt(null)
+        }
+        setListError(toErrorMessage(e))
+        setStatus('error')
       }
-      rowsQueryRef.current = q
-      setRows(items)
-      setTotal(nextTotal)
-      setFetchedAt(new Date().toISOString())
-      setListError(null)
-      setStatus('ready')
-    } catch (e) {
-      if (!isCurrent()) return
-      // 失敗は一覧の位置に出す（上の帯には重ねない）。別の条件の一覧は残さない
-      if (rowsQueryRef.current !== q) {
-        rowsQueryRef.current = null
-        setRows([])
-        setTotal(0)
-        setFetchedAt(null)
-      }
-      setListError(toErrorMessage(e))
-      setStatus('error')
     }
   }, [
     filters,

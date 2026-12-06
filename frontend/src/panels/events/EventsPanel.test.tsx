@@ -242,6 +242,24 @@ describe('一覧の読み込み中と取得の失敗（Issue #500・#501）', ()
     expect(screen.getByRole('alert')).toBe(alert)
   })
 
+  it('応答が自動更新の間隔より遅くても、同じ条件の要求を重ねず、届いた応答を表示する', async () => {
+    autoRefresh.enabled = true
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const first = deferred()
+    respondEvents(() => first.promise)
+    show()
+    expect(eventCalls()).toHaveLength(1)
+
+    await act(async () => { vi.advanceTimersByTime(60_000) })
+    await act(async () => { vi.advanceTimersByTime(60_000) })
+    expect(eventCalls()).toHaveLength(1)
+    expect(screen.getAllByRole('status')[0]).toHaveTextContent('読み込み中…')
+
+    await act(async () => { first.resolve(page(1, 'HostConnectionLostEvent')) })
+    expect(await screen.findByText('HostConnectionLostEvent')).toBeInTheDocument()
+    expect(screen.queryByText('読み込み中…')).not.toBeInTheDocument()
+  })
+
   it('期間の入力が誤っているときは、取得せずに「期間を直すと一覧を表示します。」を出し、0 件とも失敗とも出さない', async () => {
     const onError = vi.fn()
     respondEvents(() => Promise.reject(new Error('失敗')))
