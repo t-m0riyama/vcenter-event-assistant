@@ -3,9 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventsPanel } from './EventsPanel'
 import { TimeZoneContext } from '../../datetime/timeZoneContext'
 import { AT, INCIDENT_ID, INCIDENT_LIST, INCIDENT_TITLE } from '../../test/incidentFixtures'
-import { apiGet, apiPost } from '../../api'
+import { apiGet, apiPatch, apiPost } from '../../api'
 
-vi.mock('../../api', () => ({ apiGet: vi.fn(), apiPost: vi.fn(), apiPut: vi.fn(), apiDelete: vi.fn() }))
+vi.mock('../../api', () => ({ apiGet: vi.fn(), apiPost: vi.fn(), apiPut: vi.fn(), apiPatch: vi.fn(), apiDelete: vi.fn() }))
 const autoRefresh = vi.hoisted(() => ({ enabled: false }))
 vi.mock('../../preferences/useAutoRefreshPreferences', () => ({
   useAutoRefreshPreferences: () => ({ autoRefreshEnabled: autoRefresh.enabled, autoRefreshIntervalMinutes: 1 }),
@@ -306,6 +306,82 @@ describe('一覧の読み込み中と取得の失敗（Issue #500・#501）', ()
     await act(async () => { first.resolve(page(1, 'HostConnectionLostEvent')) })
     expect(await screen.findByText('HostConnectionLostEvent')).toBeInTheDocument()
     expect(screen.queryByText('読み込み中…')).not.toBeInTheDocument()
+  })
+
+  it('運用メモを保存した後に、保存より前に始まった自動更新の応答が届いても、保存したメモを古い値で上書きしない', async () => {
+    autoRefresh.enabled = true
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const refresh = deferred()
+    const later = deferred()
+    respondEvents(() => Promise.resolve(page(7, 'HostConnectionLostEvent')), () => refresh.promise, () => later.promise)
+    vi.mocked(apiPatch).mockImplementation(async (_path, body) => ({
+      ...page(7, 'HostConnectionLostEvent').items[0],
+      user_comment: (body as { user_comment: string }).user_comment,
+    }))
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+
+    // 自動更新の取得が始まる（応答は保存の前の値）
+    await act(async () => { vi.advanceTimersByTime(60_000) })
+    expect(eventCalls()).toHaveLength(2)
+
+    fireEvent.click(screen.getByRole('button', { name: '編集' }))
+    fireEvent.change(screen.getByLabelText('運用メモ'), { target: { value: '再起動で復旧' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    expect(await screen.findByText('再起動で復旧')).toBeInTheDocument()
+
+    await act(async () => { refresh.resolve(page(7, 'HostConnectionLostEvent')) })
+    expect(screen.getByText('再起動で復旧')).toBeInTheDocument()
+
+    // 保存の後に始まった取得の応答は、サーバの値をそのまま使う（ほかの人が書き換えた値も反映する）
+    await act(async () => { vi.advanceTimersByTime(60_000) })
+    expect(eventCalls()).toHaveLength(3)
+    await act(async () => {
+      later.resolve({ ...page(7, 'HostConnectionLostEvent'), items: [{ ...page(7, 'HostConnectionLostEvent').items[0], user_comment: '別の人のメモ' }] })
+    })
+    expect(await screen.findByText('別の人のメモ')).toBeInTheDocument()
+    expect(screen.queryByText('再起動で復旧')).not.toBeInTheDocument()
+  })
+
+  it('保存の後に自動更新が進行中の取得に合流しても、要求を増やさず、保存したメモを保つ', async () => {
+    autoRefresh.enabled = true
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const refresh = deferred()
+    respondEvents(() => Promise.resolve(page(7, 'HostConnectionLostEvent')), () => refresh.promise)
+    vi.mocked(apiPatch).mockResolvedValue({ ...page(7, 'HostConnectionLostEvent').items[0], user_comment: '再起動で復旧' })
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    await act(async () => { vi.advanceTimersByTime(60_000) })
+
+    fireEvent.click(screen.getByRole('button', { name: '編集' }))
+    fireEvent.change(screen.getByLabelText('運用メモ'), { target: { value: '再起動で復旧' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    expect(await screen.findByText('再起動で復旧')).toBeInTheDocument()
+
+    // 次の自動更新は、保存より前に始まった進行中の取得に合流する
+    await act(async () => { vi.advanceTimersByTime(60_000) })
+    expect(eventCalls()).toHaveLength(2)
+    await act(async () => { refresh.resolve(page(7, 'HostConnectionLostEvent')) })
+    expect(screen.getByText('再起動で復旧')).toBeInTheDocument()
+  })
+
+  it('運用メモの保存中は「保存中…」にして、もう一度押しても保存を重ねない', async () => {
+    const saving = deferred()
+    respondEvents(() => Promise.resolve(page(7, 'HostConnectionLostEvent')))
+    vi.mocked(apiPatch).mockImplementation(() => saving.promise as Promise<never>)
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    fireEvent.click(screen.getByRole('button', { name: '編集' }))
+    fireEvent.change(screen.getByLabelText('運用メモ'), { target: { value: 'A' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    const button = screen.getByRole('button', { name: '保存中…' })
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(button)
+    expect(apiPatch).toHaveBeenCalledTimes(1)
+
+    await act(async () => { saving.reject(new Error('保存に失敗')) })
+    expect(screen.getByRole('button', { name: '保存' })).not.toHaveAttribute('aria-disabled')
   })
 
   it('期間の入力が誤っているときは、取得せずに「期間を直すと一覧を表示します。」を出し、0 件とも失敗とも出さない', async () => {

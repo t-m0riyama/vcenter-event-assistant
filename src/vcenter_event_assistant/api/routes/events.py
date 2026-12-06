@@ -173,4 +173,7 @@ async def patch_event_comment(
     row.user_comment = body.user_comment
     await session.flush()
     await session.refresh(row)
+    # 応答の前にコミットする。get_session のコミットは応答を送った後に走るため、
+    # 画面が応答を受けた直後に始めた一覧の取得が、保存前のメモを読むことがある。
+    await session.commit()
     return EventRead.model_validate(row)
