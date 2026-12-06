@@ -138,11 +138,22 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
     [vcenterId, minScore, filterEventType, filterSeverity, filterMessage, filterComment],
   )
 
-  const commentEdit = useEventCommentEdit({ onError, setRows })
+  /**
+   * 保存した運用メモ。保存より前に始まった取得の応答は保存の前の値を持つので、表示ではこちらを優先する。
+   * ``at`` は保存の成功の通し番号で、取得を始めたときの番号と比べる。
+   */
+  const savedCommentsRef = useRef(new Map<number, { userComment: EventRow['user_comment']; at: number }>())
+  const saveCountRef = useRef(0)
+  const onCommentSaved = useCallback((updated: EventRow) => {
+    saveCountRef.current += 1
+    savedCommentsRef.current.set(updated.id, { userComment: updated.user_comment, at: saveCountRef.current })
+  }, [])
+  const commentEdit = useEventCommentEdit({ onError, setRows, onSaved: onCommentSaved })
   const {
     editingCommentId,
     commentDraft,
     setCommentDraft,
+    savingComment,
     beginCommentEdit,
     cancelCommentEdit,
     saveComment,
@@ -184,6 +195,7 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
     }
     const seq = ++requestSeqRef.current
     trackRetry(seq)
+    const savesAtStart = saveCountRef.current
     const isCurrent = () => seq === requestSeqRef.current
     const background =
       options.background === true &&
@@ -220,7 +232,7 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
           return
         }
         rowsQueryRef.current = q
-        setRows(items)
+        setRows(withSavedComments(items, savedCommentsRef.current, savesAtStart))
         setTotal(nextTotal)
         setFetchedAt(new Date().toISOString())
         setListError(null)
@@ -369,8 +381,28 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
     editingCommentId,
     commentDraft,
     setCommentDraft,
+    savingComment,
     beginCommentEdit,
     cancelCommentEdit,
     saveComment,
   }
+}
+
+/**
+ * 取得を始めた後に保存した運用メモを、応答の行に重ねる。
+ * 取得を始める前に保存したものはサーバの値に入っているので、覚えておく必要がなくなり消す。
+ */
+function withSavedComments(
+  items: EventRow[],
+  saved: Map<number, { userComment: EventRow['user_comment']; at: number }>,
+  savesAtStart: number,
+): EventRow[] {
+  for (const [id, entry] of saved) {
+    if (entry.at <= savesAtStart) saved.delete(id)
+  }
+  if (saved.size === 0) return items
+  return items.map((row) => {
+    const entry = saved.get(row.id)
+    return entry ? { ...row, user_comment: entry.userComment } : row
+  })
 }

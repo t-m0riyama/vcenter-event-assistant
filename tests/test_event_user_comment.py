@@ -141,3 +141,50 @@ async def test_patch_event_comment_too_long(client: AsyncClient) -> None:
         json={"user_comment": "x" * 8001},
     )
     assert bad.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_patch_event_comment_commits_before_returning(
+    client: AsyncClient,
+) -> None:
+    """応答を返す前にコミットする。
+
+    リクエストスコープのセッションのコミットは応答を送った後に走るため、そのままでは
+    応答を受けた直後に始めた一覧の取得が、保存前のメモを読むことがある。
+    """
+    from vcenter_event_assistant.api.routes.events import patch_event_comment
+    from vcenter_event_assistant.api.schemas import EventUserCommentPatch
+    from vcenter_event_assistant.db.session import get_session_factory
+
+    r = await client.post(
+        "/api/vcenters",
+        json={
+            "name": "ev-commit",
+            "host": "vc.example",
+            "port": 443,
+            "username": "u",
+            "password": "p",
+            "is_enabled": True,
+        },
+    )
+    assert r.status_code == 201
+    vid = uuid.UUID(r.json()["id"])
+    async with session_scope() as session:
+        row = EventRecord(
+            vcenter_id=vid,
+            occurred_at=datetime.now(timezone.utc),
+            event_type="t",
+            message="m0",
+            vmware_key=2,
+            notable_score=10,
+        )
+        session.add(row)
+        await session.flush()
+        eid = row.id
+
+    async with get_session_factory()() as session:
+        result = await patch_event_comment(
+            eid, EventUserCommentPatch(user_comment="復旧済み"), session
+        )
+        assert result.user_comment == "復旧済み"
+        assert not session.in_transaction()

@@ -310,9 +310,10 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
                       <button
                         type="button"
                         className="btn btn--filled"
+                        aria-disabled={c.savingComment ? 'true' : undefined}
                         onClick={() => void c.saveComment(e.id)}
                       >
-                        保存
+                        {c.savingComment ? '保存中…' : '保存'}
                       </button>
                       <button type="button" className="btn btn--gray" onClick={c.cancelCommentEdit}>
                         キャンセル

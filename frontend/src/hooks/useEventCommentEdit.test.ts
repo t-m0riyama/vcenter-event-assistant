@@ -53,4 +53,20 @@ describe('useEventCommentEdit', () => {
     expect(result.current.editingCommentId).toBeNull()
     expect(result.current.commentDraft).toBe('')
   })
+
+  it('saveComment の成功で onSaved にサーバの行を渡し、失敗では呼ばない', async () => {
+    const saved = { ...row, user_comment: 'new' }
+    const patchComment = vi.fn().mockResolvedValueOnce(saved).mockRejectedValueOnce(new Error('失敗'))
+    const onSaved = vi.fn()
+    const { result } = renderHook(() => useEventCommentEdit({ onError: vi.fn(), patchComment, onSaved }))
+    await act(async () => {
+      await result.current.saveComment(42)
+    })
+    expect(onSaved).toHaveBeenCalledTimes(1)
+    expect(onSaved).toHaveBeenCalledWith(saved)
+    await act(async () => {
+      await result.current.saveComment(42)
+    })
+    expect(onSaved).toHaveBeenCalledTimes(1)
+  })
 })
