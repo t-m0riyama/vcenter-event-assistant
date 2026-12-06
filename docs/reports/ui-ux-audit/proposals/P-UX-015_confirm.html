@@ -1,0 +1,10 @@
+<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><link rel="stylesheet" href="_base.css"><title>UX-015 改善案</title></head><body>
+<div class="cmp">
+<section><h2 class="tag-before">改善前（ブラウザ標準の confirm。対象名がない）</h2>
+<div class="panel" style="width:360px;font-family:system-ui"><p>127.0.0.1:9411 の内容</p><p><b>削除しますか？</b></p><div style="text-align:right"><button class="btn">キャンセル</button> <button class="btn btn--filled">OK</button></div></div></section>
+<section><h2 class="tag-after">改善案：アプリのダイアログで対象と影響を示し、操作名をボタンに書く</h2>
+<div class="panel" role="dialog" aria-labelledby="t" style="width:440px"><h3 id="t" style="margin:0 0 8px">vCenter「mock-demo-vc」を削除しますか？</h3>
+<p style="margin:0 0 8px">接続先の設定を削除します。収集済みのイベントの扱いは <span class="note">（仕様を確認して記載）</span></p>
+<p class="note">この操作は取り消せません。収集だけを止めるなら「無効にする」を使えます。</p>
+<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px"><button class="btn">キャンセル</button><button class="btn btn--danger">削除する</button></div></div></section>
+</div></body></html>

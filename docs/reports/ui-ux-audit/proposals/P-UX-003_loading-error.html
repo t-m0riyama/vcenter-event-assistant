@@ -1,0 +1,12 @@
+<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><link rel="stylesheet" href="_base.css"><title>UX-003/004 改善案</title></head><body>
+<div class="cmp">
+<section><h2 class="tag-before">改善前（読み込み中・取得失敗のどちらも同じ表示）</h2>
+<div class="panel"><p style="margin:0 0 8px">前へ　次へ　<b>全 0 件</b></p>
+<div style="background:var(--color-background-secondary);padding:24px;text-align:center;border-radius:10px;color:var(--color-text-secondary)">条件に一致するイベントはありません</div></div></section>
+<section><h2 class="tag-after">改善案：3 つの状態を見分けられるようにする</h2>
+<div class="panel" aria-busy="true"><p style="margin:0 0 8px;color:var(--color-text-secondary)">読み込み中…</p>
+<div class="skel" style="margin:8px 0"></div><div class="skel" style="margin:8px 0;width:85%"></div><div class="skel" style="margin:8px 0;width:70%"></div></div>
+<div class="panel" style="margin-top:12px"><div class="banner-err" role="alert" style="display:flex;justify-content:space-between;align-items:center;gap:12px">
+<span>イベントを取得できませんでした。前回の表示は残しています。</span><button class="btn">再試行</button></div>
+<p class="note">件数は「—」とし、0 件とは表示しない。タブに戻ったときにも再取得する。</p></div></section>
+</div></body></html>

@@ -1,0 +1,260 @@
+[
+  {
+    "id": "S01-loading-events",
+    "title": "イベント一覧の読み込み中",
+    "ok": true,
+    "notes": [
+      "読み込み中の表示: 0 要素（aria-busy/role=progressbar/.loading）",
+      "表示中の文言: vCenter / 全て / mock-demo-vc / screenshot-e2e-vc / 最小スコア / 表示件数 / 20 / 50 / 100 / 200 / 前へ / 次へ / 全 0 件 / CSV をダウンロード / 絞り込み条件 / 条件なし /  / 条件に一致するイベントはありません"
+    ],
+    "shots": [
+      "screenshots/states/S01-loading-events_during.png"
+    ],
+    "dialogs": []
+  },
+  {
+    "id": "S02-loading-initial",
+    "title": "初回表示の読み込み中",
+    "ok": true,
+    "notes": [
+      "body 文言: 読み込み中…"
+    ],
+    "shots": [
+      "screenshots/states/S02-loading-initial_during.png"
+    ],
+    "dialogs": []
+  },
+  {
+    "id": "S03-error-500-events",
+    "title": "イベント一覧が HTTP 500",
+    "ok": true,
+    "notes": [
+      "alert/status: [\"モックモード: 外部サービス（vCenter / SMTP / LLM / WEB 検索）には接続しません\",\"リクエストに失敗しました。時間をおいて再度お試しください。\",\"全 0 件\"]",
+      "再試行ボタン: 0",
+      "タブを往復した後の alert: [\"モックモード: 外部サービス（vCenter / SMTP / LLM / WEB 検索）には接続しません\",\"リクエストに失敗しました。時間をおいて再度お試しください。\",\"全 0 件\"]"
+    ],
+    "shots": [
+      "screenshots/states/S03-error-500-events_after.png",
+      "screenshots/states/S03-error-500-events_recover-tab-switch.png"
+    ],
+    "dialogs": []
+  },
+  {
+    "id": "S04-error-network",
+    "title": "ネットワーク切断（API が abort）",
+    "ok": true,
+    "notes": [
+      "alert/status: [\"モックモード: 外部サービス（vCenter / SMTP / LLM / WEB 検索）には接続しません\",\"Failed to fetch\",\"全 0 件\",\"収集状況を更新できません: Failed to fetch\"]"
+    ],
+    "shots": [
+      "screenshots/states/S04-error-network_after.png"
+    ],
+    "dialogs": []
+  },
+  {
+    "id": "S05-error-500-save",
+    "title": "vCenter の追加が HTTP 500",
+    "ok": true,
+    "notes": [
+      "alert/status: [\"モックモード: 外部サービス（vCenter / SMTP / LLM / WEB 検索）には接続しません\",\"リクエストに失敗しました。時間をおいて再度お試しください。\"]",
+      "入力値が残っているか（表示名）: audit-demo-vc",
+      "エラーバナーの位置 y=269（ビューポート高 900）"
+    ],
+    "shots": [
+      "screenshots/states/S05-error-500-save_after.png"
+    ],
+    "dialogs": []
+  },
+  {
+    "id": "S06-input-vcenter-empty",
+    "title": "vCenter を空のまま追加",
+    "ok": true,
+    "notes": [
+      "alert/status: [\"モックモード: 外部サービス（vCenter / SMTP / LLM / WEB 検索）には接続しません\",\"{\\\"detail\\\":[{\\\"type\\\":\\\"string_too_short\\\",\\\"loc\\\":[\\\"body\\\",\\\"name\\\"],\\\"msg\\\":\\\"String should have at least 1 character\\\",\\\"input\\\":\\\"\\\",\\\"ctx\\\":{\\\"min_length\\\":1}},{\\\"type\\\":\\\"string_too_short\\\",\\\"loc\\\":[\\\"body\\\",\\\"host\\\"],\\\"msg\\\":\\\"String should have at least 1 character\\\",\\\"input\\\":\\\"\\\",\\\"ctx\\\":{\\\"min_length\\\":1}},{\\\"type\\\":\\\"string_too_short\\\",\\\"loc\\\":[\\\"body\\\",\\\"username\\\"],\\\"msg\\\":\\\"String should have at least 1 character\\\",\\\"input\\\":\\\"\\\",\\\"ctx\\\":{\\\"min_length\\\":1}},{\\\"type\\\":\\\"string_too_short\\\",\\\"loc\\\":[\\\"body\\\",\\\"password\\\"],\\\"msg\\\":\\\"String should have at least 1 character\\\",\\\"input\\\":\\\"\\\",\\\"ctx\\\":{\\\"min_length\\\":1}}]}\"]",
+      "aria-invalid の数: 0",
+      "validationMessage: []"
+    ],
+    "shots": [
+      "screenshots/states/S06-input-vcenter-empty_after.png"
+    ],
+    "dialogs": []
+  },
+  {
+    "id": "S07-input-vcenter-port",
+    "title": "vCenter のポートに範囲外の値",
+    "ok": true,
+    "notes": [
+      "alert/status: [\"モックモード: 外部サービス（vCenter / SMTP / LLM / WEB 検索）には接続しません\",\"{\\\"detail\\\":[{\\\"type\\\":\\\"less_than_equal\\\",\\\"loc\\\":[\\\"body\\\",\\\"port\\\"],\\\"msg\\\":\\\"Input should be less than or equal to 65535\\\",\\\"input\\\":99999,\\\"ctx\\\":{\\\"le\\\":65535}}]}\"]",
+      "aria-invalid の数: 0"
+    ],
+    "shots": [
+      "screenshots/states/S07-input-vcenter-port_after.png"
+    ],
+    "dialogs": []
+  },
+  {
+    "id": "S08-input-alert-rule-empty",
+    "title": "アラートルールを名前なしで追加",
+    "ok": false,
+    "notes": [],
+    "shots": [
+      "screenshots/states/S08-input-alert-rule-empty_error.png"
+    ],
+    "dialogs": [],
+    "error": "Error: locator.fill: Error: Element is not an <input>, <textarea> or [contenteditable] element\nCall log:\n\u001b[2m  - waiting for locator('.panel:visible').first().getByLabel('閾値').first()\u001b[22m\n\u001b[2m    - locator resolved to <select>…</select>\u001b[22m\n\u001b[2m    - fill(\"\")\u001b[22m\n\u001b[2m  - attempting fill action\u001b[22m\n\u001b[2m    - waiting for element to be visible, enabled and editable\u001b[22m\n"
+  },
+  {
+    "id": "S09-input-user-mismatch",
+    "title": "ユーザー作成でパスワード不一致",
+    "ok": false,
+    "notes": [],
+    "shots": [
+      "screenshots/states/S09-input-user-mismatch_error.png"
+    ],
+    "dialogs": [],
+    "error": "TimeoutError: locator.click: Timeout 30000ms exceeded.\nCall log:\n\u001b[2m  - waiting for locator('.panel:visible').first().getByRole('button', { name: '作成', exact: true })\u001b[22m\n\u001b[2m    - locator resolved to <button disabled type=\"submit\" class=\"btn btn--filled\">作成</button>\u001b[22m\n\u001b[2m  - attempting click action\u001b[22m\n\u001b[2m    2 × waiting for element to be visible, enabled and stable\u001b[22m\n\u001b[2m      - eleme"
+  },
+  {
+    "id": "S10-input-login-wrong",
+    "title": "ログインでパスワード誤り",
+    "ok": true,
+    "notes": [
+      "alert/status: [\"ユーザー名またはパスワードが正しくありません。\"]",
+      "パスワード欄の値が残るか: false",
+      "フォーカス先: BODY"
+    ],
+    "shots": [
+      "screenshots/states/S10-input-login-wrong_after.png"
+    ],
+    "dialogs": []
+  },
+  {
+    "id": "S11-success-vcenter-add",
+    "title": "vCenter を追加（成功）",
+    "ok": true,
+    "notes": [
+      "alert/status: [\"モックモード: 外部サービス（vCenter / SMTP / LLM / WEB 検索）には接続しません\",\"リクエストに失敗しました。時間をおいて再度お試しください。\"]",
+      "一覧に追加: 0",
+      "入力欄がクリアされたか（表示名）: \"audit-demo-vc\""
+    ],
+    "shots": [
+      "screenshots/states/S11-success-vcenter-add_after.png"
+    ],
+    "dialogs": []
+  },
+  {
+    "id": "S12-success-connection-test",
+    "title": "vCenter の接続テスト（モック）",
+    "ok": true,
+    "notes": [
+      "alert/status: [\"モックモード: 外部サービス（vCenter / SMTP / LLM / WEB 検索）には接続しません\"]"
+    ],
+    "shots": [
+      "screenshots/states/S12-success-connection-test_after.png"
+    ],
+    "dialogs": []
+  },
+  {
+    "id": "S13-success-memo",
+    "title": "イベントの運用メモを保存",
+    "ok": true,
+    "notes": [
+      "alert/status: [\"モックモード: 外部サービス（vCenter / SMTP / LLM / WEB 検索）には接続しません\",\"全 14 件中 1–14 件を表示\"]"
+    ],
+    "shots": [
+      "screenshots/states/S13-success-memo_editing.png",
+      "screenshots/states/S13-success-memo_after.png"
+    ],
+    "dialogs": []
+  },
+  {
+    "id": "S14-confirm-delete-vcenter",
+    "title": "vCenter の削除の確認",
+    "ok": true,
+    "notes": [
+      "modal dialog: 0"
+    ],
+    "shots": [
+      "screenshots/states/S14-confirm-delete-vcenter_after.png"
+    ],
+    "dialogs": [
+      {
+        "type": "confirm",
+        "message": "削除しますか？"
+      }
+    ]
+  },
+  {
+    "id": "S15-confirm-disable-vcenter",
+    "title": "vCenter の無効化の確認",
+    "ok": true,
+    "notes": [
+      "無効ボタンの aria-label/title: [null,null]",
+      "modal dialog: 0",
+      "alert/status: [\"モックモード: 外部サービス（vCenter / SMTP / LLM / WEB 検索）には接続しません\"]"
+    ],
+    "shots": [
+      "screenshots/states/S15-confirm-disable-vcenter_after.png"
+    ],
+    "dialogs": [
+      {
+        "type": "confirm",
+        "message": "無効にしますか？"
+      }
+    ]
+  },
+  {
+    "id": "S16-confirm-delete-alert-rule",
+    "title": "アラートルールの削除の確認",
+    "ok": true,
+    "notes": [
+      "削除系ボタン: []",
+      "modal dialog: 0"
+    ],
+    "shots": [
+      "screenshots/states/S16-confirm-delete-alert-rule_after.png"
+    ],
+    "dialogs": []
+  },
+  {
+    "id": "S17-session-expired",
+    "title": "操作中にセッションが切れる",
+    "ok": true,
+    "notes": [
+      "ログイン画面に戻った: 1",
+      "alert/status: [\"ログインの有効期限が切れました。再度ログインしてください。\"]"
+    ],
+    "shots": [
+      "screenshots/states/S17-session-expired_after.png"
+    ],
+    "dialogs": []
+  },
+  {
+    "id": "S18-keyboard-focus",
+    "title": "Tab キーでの移動とフォーカスの見え方",
+    "ok": true,
+    "notes": [
+      "リングなし: []"
+    ],
+    "shots": [
+      "screenshots/states/S18-keyboard-focus_tab4.png",
+      "screenshots/states/S18-keyboard-focus_tab13.png",
+      "screenshots/states/S18-keyboard-focus_tab21.png"
+    ],
+    "dialogs": []
+  },
+  {
+    "id": "S19-skip-link",
+    "title": "スキップリンク・ランドマーク",
+    "ok": true,
+    "notes": [
+      "最初の Tab の行き先: 使い方を表示",
+      "main 要素: 1 / h1: 1 / skip link: 0",
+      "html lang: ja",
+      "document.title: vCenter Event Assistant",
+      "イベントタブで document.title: vCenter Event Assistant"
+    ],
+    "shots": [],
+    "dialogs": []
+  }
+]

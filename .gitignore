@@ -107,7 +107,7 @@ host_vars
 inventory
 
 # test report directory
-reports/
+/reports/
 
 # working directory
 work/

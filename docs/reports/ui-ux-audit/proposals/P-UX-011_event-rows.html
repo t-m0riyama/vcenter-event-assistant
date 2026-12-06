@@ -1,0 +1,12 @@
+<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><link rel="stylesheet" href="_base.css"><title>UX-011 改善案</title>
+<style>.acts{display:flex;gap:12px;flex-wrap:wrap;margin-top:4px}.memo{background:none;border:1px solid var(--color-control-border);border-radius:var(--radius-button);min-height:44px;padding:0 12px;font:inherit}</style></head><body>
+<div class="cmp">
+<section><h2 class="tag-before">改善前（1 行 120〜157px、1366×768 で全体が見える行は 2 行）</h2>
+<div class="panel"><table><tr><th>時刻</th><th>種別</th><th>スコア</th><th>メッセージ</th><th>運用メモ</th></tr>
+<tr style="height:140px"><td>2026/12/06<br>20:39:04</td><td>vim.event.HostConnectionLostEvent</td><td>40</td><td>（モック）ホストと vCenter の接続が切れました。<br><br><a class="l-before" href="#">前後5分のログ</a>　<a class="l-before" href="#">タイムライン</a><br><br><a class="l-before" href="#">インシデントに追加</a></td><td>—<br><br><button class="btn">編集</button></td></tr></table></div></section>
+<section><h2 class="tag-after">改善案：操作を 1 行にまとめ、メモの編集はメモの横に置く（高さ 44px は保つ）</h2>
+<div class="panel"><table><tr><th>時刻</th><th>種別</th><th>スコア</th><th>メッセージ</th><th>運用メモ</th></tr>
+<tr><td>12/06 20:39:04</td><td>HostConnectionLostEvent</td><td>40</td><td>（モック）ホストと vCenter の接続が切れました。<div class="acts"><a class="l" href="#">前後5分のログ</a><a class="l" href="#">タイムライン</a><a class="l" href="#">インシデントに追加</a></div></td><td>— <button class="memo">編集</button></td></tr>
+<tr><td>12/06 20:35:04</td><td>HostConnectionLostEvent</td><td>40</td><td>（モック）ホストと vCenter の接続が切れました。<div class="acts"><a class="l" href="#">前後5分のログ</a><a class="l" href="#">タイムライン</a><a class="l" href="#">インシデントに追加</a></div></td><td>— <button class="memo">編集</button></td></tr></table>
+<p class="note">種別の vim.event. は省略し、title 属性で全体を示す案も含む。行の高さは実装後に計測して受け入れ条件と照合する。</p></div></section>
+</div></body></html>

@@ -1,0 +1,17 @@
+{
+  "url": "http://127.0.0.1:9412/#/incidents",
+  "testEngine": {
+    "name": "axe-core",
+    "version": "4.13.0"
+  },
+  "violations": [],
+  "incomplete": [
+    {
+      "id": "color-contrast",
+      "impact": "serious",
+      "help": "Elements must meet minimum color contrast ratio thresholds",
+      "count": 1
+    }
+  ],
+  "passes": 21
+}

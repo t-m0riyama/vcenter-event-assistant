@@ -1,0 +1,15 @@
+<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><link rel="stylesheet" href="_base.css"><title>UX-007 改善案</title>
+<style>.row{display:flex;gap:16px;align-items:center;padding:10px 12px;border-radius:10px;margin-bottom:8px;font-size:13px}.tab{font-size:17px;font-weight:600;border-bottom:2px solid var(--color-tab-underline-end);padding:6px 4px}</style></head><body>
+<div class="cmp">
+<section><h2 class="tag-before">改善前：青文字に --color-primary（#007aff）</h2>
+<div class="row" style="background:#fff"><a class="l-before" href="#">タイムライン</a><a class="l-before" href="#">前後5分のログ</a><span class="note" style="margin:0">4.01:1（axe）</span></div>
+<div class="row" style="background:#ffebea"><a class="l-before" href="#">タイムライン</a><span class="note" style="margin:0">要対処の行 3.5:1（axe）</span></div>
+<div class="row" style="background:var(--color-gray-50)"><span class="tab" style="color:var(--color-primary)">イベント</span><span class="note" style="margin:0">選択中タブ 3.78:1（axe）</span></div>
+<div class="row" style="background:#fff"><span style="color:#34c759;font-size:11px">成功</span><span class="note" style="margin:0">成功タグ 2.21:1（axe）</span></div></section>
+<section><h2 class="tag-after">改善案：文字には既存の --color-primary-dark / --color-success-text</h2>
+<div class="row" style="background:#fff"><a class="l" href="#">タイムライン</a><a class="l" href="#">前後5分のログ</a><span class="note" style="margin:0">6.06:1（計算値）</span></div>
+<div class="row" style="background:#ffebea"><a class="l" href="#">タイムライン</a><span class="note" style="margin:0">5.29:1（計算値）</span></div>
+<div class="row" style="background:var(--color-gray-50)"><span class="tab" style="color:var(--color-primary-dark)">イベント</span><span class="note" style="margin:0">5.71:1（計算値）</span></div>
+<div class="row" style="background:#fff"><span style="color:var(--color-success-text);font-size:11px;font-weight:600">成功</span><span class="note" style="margin:0">6.6:1（計算値）</span></div>
+<p class="note">ダーク側の --color-primary-dark（#409cff）は #2c2c2e で 4.92:1、#331f20 で 5.46:1、#192f47 で 4.82:1（いずれも計算値）</p></section>
+</div></body></html>

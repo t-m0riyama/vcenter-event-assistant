@@ -1,0 +1,8 @@
+<!DOCTYPE html><html lang="ja" data-theme="dark"><head><meta charset="utf-8"><link rel="stylesheet" href="_base.css"><title>UX-008 改善案</title>
+<style>.b{margin:0 0 12px;padding:8px 12px;font-size:13px;border:1px solid var(--color-border);border-radius:10px;color:var(--color-text-secondary)}</style></head><body>
+<div class="cmp">
+<section><h2 class="tag-before">改善前（ダーク：未定義トークンの代替値 #f2f2f7）</h2>
+<p class="b" style="background:var(--color-fill-secondary,#f2f2f7)">モックモード: 外部サービス（vCenter / SMTP / LLM / WEB 検索）には接続しません</p><p class="note">#aeaeb2 / #f2f2f7 = 1.98:1（axe 計測値）</p></section>
+<section><h2 class="tag-after">改善案：既存トークン --color-background-secondary を使う</h2>
+<p class="b" style="background:var(--color-background-secondary)">モックモード: 外部サービス（vCenter / SMTP / LLM / WEB 検索）には接続しません</p><p class="note">#aeaeb2 / #2c2c2e = 6.3:1（計算値）。ライトでは #f7f8fa になり、現状とほぼ同じ見た目</p></section>
+</div></body></html>

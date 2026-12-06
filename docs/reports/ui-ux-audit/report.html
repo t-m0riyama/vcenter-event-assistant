@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>vCenter Event Assistant UI/UX 評価レポート</title>
+<style>
+:root{--bg:#f2f4f8;--fg:#1a1f29;--muted:#525b68;--card:#fff;--line:#dde2e8;--link:#005ecb}
+@media (prefers-color-scheme: dark){:root{--bg:#000;--fg:#f2f2f7;--muted:#aeaeb2;--card:#1c1c1e;--line:#3a3a3c;--link:#409cff}}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI","Hiragino Sans",sans-serif}
+main{max-width:1180px;margin:0 auto;padding:32px 24px} a{color:var(--link)}
+h1{font-size:28px;margin:0 0 4px} h2{font-size:20px;margin:40px 0 12px;border-bottom:1px solid var(--line);padding-bottom:6px} h3{font-size:17px;margin:0 0 6px}
+.muted,.meta{color:var(--muted);font-size:13px} table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)} th,td{border-bottom:1px solid var(--line);padding:8px;text-align:left;vertical-align:top}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;margin:16px 0}
+.cmp{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:12px 0} figure{margin:0} figcaption{font-size:13px;color:var(--muted);margin-bottom:4px}
+.cmp img{width:100%;border:1px solid var(--line);border-radius:8px} .thumb{width:220px;border:1px solid var(--line);border-radius:6px;margin:0 8px 8px 0}
+dl{display:grid;grid-template-columns:140px 1fr;gap:6px 16px;margin:12px 0 0} dt{font-weight:600;color:var(--muted);font-size:13px} dd{margin:0} dd ol,dd ul{margin:0;padding-left:20px}
+code{font-size:12px;word-break:break-all} .sev{display:inline-block;min-width:2.5em;text-align:center;border-radius:999px;padding:0 8px;font-size:12px;font-weight:700;color:#fff}
+.sev.crit{background:#7d1f1b} .sev.high{background:#a8302e} .sev.mid{background:#825700} .sev.low{background:#525b68}
+td.ok{font-size:12px} td.nv{font-size:12px;color:var(--muted)} td.na{font-size:12px;color:var(--muted);font-style:italic}
+pre{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px;overflow:auto}
+@media (max-width:800px){.cmp{grid-template-columns:1fr} dl{grid-template-columns:1fr}}
+</style></head><body><main>
+<h1>vCenter Event Assistant UI/UX 評価レポート</h1>
+<p class="muted">評価日 2026-12-06　／　vCenter Event Assistant（ブランチ t-m0riyama/ui-refine、コミット 8eeeb97a 時点のビルド）</p>
+<h2>1. 結論</h2>
+<p>指摘は 19 件（重大 0・高 3・中 10・低 6）。重大に当たるもの（業務の継続を妨げる・データを失う）は見つからなかった。</p>
+<p>優先して直したいのは、<strong>エラーと読み込み中の伝え方</strong>に関する 4 件（UX-001・002・003・004）。入力の誤りでサーバーの JSON が出る、具体的な理由が「時間をおいて」に置き換わる、取得の失敗や読み込み中が「0 件」に見える、という問題で、障害調査の場面で判断を誤らせるおそれがある。次に、WCAG 2.2 AA に適合しない箇所（UX-007・008・009・019）。いずれも既存のトークンや属性の差し替えで直せる。</p>
+<h2>2. 評価の方法</h2>
+<ul>
+<li>環境: メモリ DB の監査用サーバー 2 台（:9411 = MOCK_MODE＋スクリーンショット用シード＋診断有効、:9412 = 空の DB）、Chromium（Playwright 1.65.1）、axe-core（@axe-core/playwright）。本番・実データには接続していない。製品のソースコードは変更していない（8 章）。</li>
+<li>20 画面 × 3 解像度（1920×1080・1440×900・1366×768）× 明暗 2 テーマ、計 120 回の巡回でスクリーンショット・axe-core・寸法を記録。空の DB でも 1440×900 で確認。</li>
+<li>読み込み中・処理失敗・入力エラー・処理成功・セッション切れは、API の応答を差し替えて再現（accessibility/states.json）。業務シナリオ 4 つで操作回数を計測（accessibility/scenarios.json）。</li>
+<li>根拠の種類: 自動検査・計測・設計文書の規則に照らしたものを「客観」、評価者の判断を含むものを「主観」とした。</li>
+</ul>
+<h2>2.1 画面一覧と状態の確認範囲</h2>
+<table><tr><th>画面</th><th>通常</th><th>データなし</th><th>読み込み中</th><th>処理成功</th><th>処理失敗</th><th>入力エラー</th></tr><tr><td>ログイン</td><td class="ok">確認済: screenshots/screens/login_1440_light.png</td><td class="na">該当なし</td><td class="nv">未検証</td><td class="ok">確認済: 全手順の前提（ログイン後の画面）</td><td class="nv">未検証</td><td class="ok">確認済: S10</td></tr><tr><td>概要</td><td class="ok">確認済: screenshots/screens/summary_1440_light.png</td><td class="ok">確認済: screenshots/empty/summary_1440_light.png</td><td class="ok">確認済: S02（初回表示の全体）</td><td class="na">該当なし</td><td class="nv">未検証</td><td class="na">該当なし</td></tr><tr><td>イベント</td><td class="ok">確認済: screenshots/screens/events_1440_light.png</td><td class="ok">確認済: screenshots/empty/events_1440_light.png</td><td class="ok">確認済: S01</td><td class="ok">確認済: S13（運用メモ）・シナリオ A（インシデントに追加）</td><td class="ok">確認済: S03・verify-ux004-ux019.json</td><td class="nv">未検証</td></tr><tr><td>ログ</td><td class="ok">確認済: screenshots/screens/logs_1440_light.png</td><td class="ok">確認済: screenshots/empty/logs_1440_light.png</td><td class="nv">未検証</td><td class="nv">未検証</td><td class="ok">確認済: S04（通信断）</td><td class="nv">未検証</td></tr><tr><td>グラフ</td><td class="ok">確認済: screenshots/screens/metrics_1440_light.png</td><td class="ok">確認済: screenshots/empty/metrics_1440_light.png</td><td class="nv">未検証</td><td class="nv">未検証</td><td class="nv">未検証</td><td class="nv">未検証</td></tr><tr><td>ダイジェスト</td><td class="ok">確認済: screenshots/screens/digests_1440_light.png</td><td class="ok">確認済: screenshots/empty/digests_1440_light.png</td><td class="nv">未検証</td><td class="nv">未検証</td><td class="nv">未検証</td><td class="nv">未検証</td></tr><tr><td>通知履歴</td><td class="ok">確認済: screenshots/screens/alerts-history_1440_light.png</td><td class="ok">確認済: screenshots/empty/alerts-history_1440_light.png</td><td class="nv">未検証</td><td class="nv">未検証</td><td class="nv">未検証</td><td class="na">該当なし</td></tr><tr><td>チャット</td><td class="ok">確認済: screenshots/screens/chat_1440_light.png</td><td class="ok">確認済: screenshots/empty/chat_1440_light.png</td><td class="nv">未検証</td><td class="nv">未検証</td><td class="nv">未検証</td><td class="nv">未検証</td></tr><tr><td>タイムライン</td><td class="ok">確認済: screenshots/screens/timeline_1440_light.png</td><td class="ok">確認済: screenshots/empty/timeline_1440_light.png</td><td class="nv">未検証</td><td class="ok">確認済: シナリオ B（手掛かりを見る）</td><td class="nv">未検証</td><td class="nv">未検証</td></tr><tr><td>インシデント</td><td class="ok">確認済: screenshots/screens/incidents_1440_light.png</td><td class="ok">確認済: screenshots/empty/incidents_1440_light.png</td><td class="nv">未検証</td><td class="ok">確認済: シナリオ C（詳細を開く）</td><td class="nv">未検証</td><td class="nv">未検証</td></tr><tr><td>設定 › 一般</td><td class="ok">確認済: screenshots/screens/settings-general_1440_light.png</td><td class="ok">確認済: screenshots/empty/settings-general_1440_light.png</td><td class="nv">未検証</td><td class="nv">未検証</td><td class="nv">未検証</td><td class="nv">未検証</td></tr><tr><td>設定 › vCenter</td><td class="ok">確認済: screenshots/screens/settings-vcenters_1440_light.png</td><td class="ok">確認済: screenshots/empty/settings-vcenters_1440_light.png</td><td class="nv">未検証</td><td class="nv">未検証（追加・接続テストは名前解決の失敗で 400。UX-002）</td><td class="ok">確認済: S05・S11・S12</td><td class="ok">確認済: S06・S07</td></tr><tr><td>設定 › スコアルール</td><td class="ok">確認済: screenshots/screens/settings-score-rules_1440_light.png</td><td class="ok">確認済: screenshots/empty/settings-score-rules_1440_light.png</td><td class="nv">未検証</td><td class="nv">未検証</td><td class="nv">未検証</td><td class="nv">未検証</td></tr><tr><td>設定 › イベント種別ガイド</td><td class="ok">確認済: screenshots/screens/settings-event-type-guides_1440_light.png</td><td class="ok">確認済: screenshots/empty/settings-event-type-guides_1440_light.png</td><td class="nv">未検証</td><td class="nv">未検証</td><td class="nv">未検証</td><td class="nv">未検証</td></tr><tr><td>設定 › アラート</td><td class="ok">確認済: screenshots/screens/settings-alerts_1440_light.png</td><td class="ok">確認済: screenshots/empty/settings-alerts_1440_light.png</td><td class="nv">未検証</td><td class="nv">未検証</td><td class="nv">未検証</td><td class="ok">確認済: シナリオ E</td></tr><tr><td>設定 › プラグイン</td><td class="ok">確認済: screenshots/screens/settings-plugins_1440_light.png</td><td class="ok">確認済: screenshots/empty/settings-plugins_1440_light.png</td><td class="nv">未検証</td><td class="nv">未検証</td><td class="nv">未検証</td><td class="nv">未検証</td></tr><tr><td>設定 › 診断</td><td class="ok">確認済: screenshots/screens/settings-diagnostics_1440_light.png</td><td class="nv">未検証（空の DB のサーバーでは診断が無効で表示されない）</td><td class="nv">未検証</td><td class="nv">未検証</td><td class="nv">未検証</td><td class="nv">未検証</td></tr><tr><td>設定 › ユーザー</td><td class="ok">確認済: screenshots/screens/settings-users_1440_light.png</td><td class="ok">確認済: screenshots/empty/settings-users_1440_light.png</td><td class="nv">未検証</td><td class="nv">未検証</td><td class="nv">未検証</td><td class="ok">確認済: S09・シナリオ F</td></tr><tr><td>設定 › 認証ディレクトリ</td><td class="ok">確認済: screenshots/screens/settings-directories_1440_light.png</td><td class="ok">確認済: screenshots/empty/settings-directories_1440_light.png</td><td class="nv">未検証</td><td class="nv">未検証</td><td class="nv">未検証</td><td class="nv">未検証</td></tr><tr><td>設定 › チャット</td><td class="ok">確認済: screenshots/screens/settings-chat_1440_light.png</td><td class="ok">確認済: screenshots/empty/settings-chat_1440_light.png</td><td class="nv">未検証</td><td class="nv">未検証</td><td class="nv">未検証</td><td class="nv">未検証</td></tr></table>
+<p class="muted">「S01」などは accessibility/states.json、「シナリオ A」などは accessibility/scenarios.json の ID。</p>
+<h2>3. 自動検査の結果（axe-core、違反ノード数の合計）</h2>
+<table><tr><th>ルール</th><th>1440 ライト</th><th>1440 ダーク</th><th>1366 ライト</th><th>1920 ライト</th></tr><tr><td>color-contrast</td><td>69</td><td>43</td><td>69</td><td>69</td></tr><tr><td>label</td><td>1</td><td>1</td><td>1</td><td>1</td></tr><tr><td>aria-allowed-attr</td><td>100</td><td>100</td><td>100</td><td>100</td></tr></table>
+<p class="muted">同じ部品が画面ごとに数えられる。横スクロールは全 120 回の巡回で 0 回。</p>
+<h2>4. 指摘の一覧</h2>
+<table><tr><th>ID</th><th>重要度</th><th>根拠</th><th>概要</th><th>難易度</th></tr><tr><td><a href="#UX-001">UX-001</a></td><td><span class="sev high">高</span></td><td>客観</td><td>入力エラーのときにサーバーの生の JSON（英語）がそのまま表示される</td><td>中</td></tr><tr><td><a href="#UX-002">UX-002</a></td><td><span class="sev high">高</span></td><td>客観</td><td>サーバーが返した具体的な理由（ホスト名を解決できない等）が「時間をおいて再度お試しください」に置き換わる</td><td>低</td></tr><tr><td><a href="#UX-004">UX-004</a></td><td><span class="sev high">高</span></td><td>客観</td><td>一覧の取得に失敗しても「全 0 件・該当なし」と表示され、再試行の手段がない</td><td>中</td></tr><tr><td><a href="#UX-003">UX-003</a></td><td><span class="sev mid">中</span></td><td>客観</td><td>読み込み中に「全 0 件」「条件に一致するイベントはありません」と表示され、空の結果と区別できない</td><td>中</td></tr><tr><td><a href="#UX-005">UX-005</a></td><td><span class="sev mid">中</span></td><td>客観</td><td>接続テストに実行中の表示がなく、結果はブラウザの alert() に JSON で出る</td><td>中</td></tr><tr><td><a href="#UX-006">UX-006</a></td><td><span class="sev mid">中</span></td><td>客観</td><td>通信が切れたときのメッセージが「Failed to fetch」（英語）のまま</td><td>低</td></tr><tr><td><a href="#UX-007">UX-007</a></td><td><span class="sev mid">中</span></td><td>客観</td><td>青い文字・成功の文字にコントラスト 4.5:1 未満の色が使われている</td><td>低</td></tr><tr><td><a href="#UX-008">UX-008</a></td><td><span class="sev mid">中</span></td><td>客観</td><td>ダークテーマでモックモードの帯が明るい地に薄い文字になり、ほぼ読めない（1.98:1）</td><td>低</td></tr><tr><td><a href="#UX-009">UX-009</a></td><td><span class="sev mid">中</span></td><td>客観</td><td>設定のサブタブが button に aria-selected を付けており、選択中であることが支援技術に伝わらない</td><td>低</td></tr><tr><td><a href="#UX-010">UX-010</a></td><td><span class="sev mid">中</span></td><td>客観</td><td>横幅に余裕があっても「インシデント」「設定」が「…」の中に隠れる（タブ行の幅が 1200px で頭打ち）</td><td>低〜中（タブ行の配置の変更。ヘッダーとの揃えの確認が要る）</td></tr><tr><td><a href="#UX-011">UX-011</a></td><td><span class="sev mid">中</span></td><td>主観</td><td>イベント一覧の 1 行が高く（120〜157px）、1366×768 で全体が見える行は 2 行だけ</td><td>中</td></tr><tr><td><a href="#UX-014">UX-014</a></td><td><span class="sev mid">中</span></td><td>客観</td><td>入力の検証の方式が画面ごとに違い、理由の出る位置と言語が揃っていない</td><td>中</td></tr><tr><td><a href="#UX-015">UX-015</a></td><td><span class="sev mid">中</span></td><td>客観</td><td>削除・無効化の確認がブラウザ標準の confirm で、対象の名前と影響が書かれていない</td><td>中</td></tr><tr><td><a href="#UX-012">UX-012</a></td><td><span class="sev low">低</span></td><td>客観</td><td>vCenter 一覧の「有効」列の「はい」が 1 文字ずつ改行される</td><td>低</td></tr><tr><td><a href="#UX-013">UX-013</a></td><td><span class="sev low">低</span></td><td>客観</td><td>同じ意味の語の表記が画面によって違う（全て／すべて、閾値／しきい値、英語の絞り込み など）</td><td>低</td></tr><tr><td><a href="#UX-016">UX-016</a></td><td><span class="sev low">低</span></td><td>主観</td><td>データが無いとき（vCenter 0 台）に、次にすべき操作が示されない</td><td>低</td></tr><tr><td><a href="#UX-017">UX-017</a></td><td><span class="sev low">低</span></td><td>主観</td><td>ログインに失敗した後、フォーカスがページの先頭（body）に戻る</td><td>低</td></tr><tr><td><a href="#UX-018">UX-018</a></td><td><span class="sev low">低</span></td><td>客観</td><td>操作部品の高さが設計方針の 44px を下回るものが多い（タイムライン以外を 44px に統一する）</td><td>中</td></tr><tr><td><a href="#UX-019">UX-019</a></td><td><span class="sev low">低</span></td><td>客観</td><td>チャットの添付用のファイル入力が、見えないのに Tab で止まり、名前もない</td><td>低</td></tr></table>
+<h2>5. 指摘の詳細</h2>
+<section class="card" id="UX-001">
+<h3>UX-001 入力エラーのときにサーバーの生の JSON（英語）がそのまま表示される</h3>
+<p class="meta"><span class="sev high">高</span> 根拠: 客観（検出・計測）　難易度: 中　対象: 設定 › vCenter（登録フォーム）</p>
+<div class="cmp"><figure><figcaption>改善前</figcaption><a href="screenshots/states/S06-input-vcenter-empty_after.png"><img src="screenshots/states/S06-input-vcenter-empty_after.png" alt="UX-001 改善前"></a></figure><figure><figcaption>改善案（モックアップ）</figcaption><a href="proposals/P-UX-001_validation.png"><img src="proposals/P-UX-001_validation.png" alt="UX-001 改善案"></a></figure></div>
+<dl>
+<dt>再現手順</dt><dd><ol><li>admin でログインする</li><li>「…」→「設定」→「vCenter」を開く</li><li>何も入力せずに「追加」を押す（またはポートに 99999 を入れて追加する）</li></ol></dd>
+<dt>期待する動作</dt><dd>未入力・範囲外の項目が分かり、日本語で直し方が示される。該当する入力欄に印が付く。</dd>
+<dt>実際の動作</dt><dd>エラー帯に {&quot;detail&quot;:[{&quot;type&quot;:&quot;string_too_short&quot;,&quot;loc&quot;:[&quot;body&quot;,&quot;name&quot;],&quot;msg&quot;:&quot;String should have at least 1 character&quot;,...}]} がそのまま出る。入力欄の aria-invalid は 0 件。</dd>
+<dt>影響</dt><dd>どの欄を直せばよいか読み取れず、登録作業が止まる。英語と内部の項目名（username など）を利用者が読み解く必要がある。</dd>
+<dt>評価基準</dt><dd>Nielsen 9: エラーの認識・診断・回復を助ける ／ Nielsen 2: システムと実世界の一致 ／ WCAG 2.2 3.3.1 エラーの特定 ／ WCAG 2.2 3.3.3 エラー修正の提案 ／ 日本語表記の一貫性</dd>
+<dt>根拠</dt><dd><ul><li><code>accessibility/states.json（S06, S07）</code></li><li><code>frontend/src/api.ts:149-170（422 で detail が配列のときは本文 text をそのまま返す。formatValidationDetail は download のときだけ使われる）</code></li></ul></dd>
+<dt>改善案</dt><dd>(1) 登録フォームの必須項目に required と送信前の検証を付け、項目ごとに日本語の理由を出す。(2) responseErrorMessage で 422 の配列 detail を常に formatValidationDetail で「項目: 理由」に整え、項目名を画面のラベルに対応付ける。(3) 該当欄に aria-invalid と .invalid を付け、理由を aria-describedby で結ぶ（設計文書 1.5「エラー状態」の方針どおり）。</dd>
+<dt>関連するソース</dt><dd><ul><li><code>frontend/src/api.ts（responseErrorMessage, formatValidationDetail）</code></li><li><code>frontend/src/panels/settings/VCentersPanel.tsx:94-112（追加の処理）</code></li><li><code>frontend/src/styles/forms.css（.invalid）</code></li></ul></dd>
+<dt>受け入れ条件</dt><dd><ul><li>空のまま「追加」を押すと、表示名・ホスト・ユーザー・パスワードの各欄の下に日本語の理由が出て、各欄に aria-invalid=&quot;true&quot; が付く</li><li>ポートに 99999 を入れると「ポートは 1〜65535 で入力してください」相当の日本語が出る</li><li>どの画面でも、エラー帯に &quot;detail&quot; や &quot;loc&quot; などの JSON の文字列が出ない（422 を返す API を対象に単体テストで確認）</li></ul></dd>
+<dt>スクリーンショット</dt><dd class="shots"><a href="screenshots/states/S06-input-vcenter-empty_after.png"><img class="thumb" src="screenshots/states/S06-input-vcenter-empty_after.png" alt="screenshots/states/S06-input-vcenter-empty_after.png"></a><a href="screenshots/states/S07-input-vcenter-port_after.png"><img class="thumb" src="screenshots/states/S07-input-vcenter-port_after.png" alt="screenshots/states/S07-input-vcenter-port_after.png"></a></dd>
+</dl></section><section class="card" id="UX-002">
+<h3>UX-002 サーバーが返した具体的な理由（ホスト名を解決できない等）が「時間をおいて再度お試しください」に置き換わる</h3>
+<p class="meta"><span class="sev high">高</span> 根拠: 客観（検出・計測）　難易度: 低　対象: 設定 › vCenter（追加・接続テスト）</p>
+<div class="cmp"><figure><figcaption>改善前</figcaption><a href="screenshots/states/S11-success-vcenter-add_after.png"><img src="screenshots/states/S11-success-vcenter-add_after.png" alt="UX-002 改善前"></a></figure><figure><figcaption>改善案（モックアップ）</figcaption><a href="proposals/P-UX-002_error-reason.png"><img src="proposals/P-UX-002_error-reason.png" alt="UX-002 改善案"></a></figure></div>
+<dl>
+<dt>再現手順</dt><dd><ol><li>設定 › vCenter で、名前解決できないホスト（例: audit-demo.invalid）を入れて「追加」を押す</li><li>一覧の「接続テスト」を押す（今回の環境では mock.vcenter.local が名前解決できず同じ結果）</li></ol></dd>
+<dt>期待する動作</dt><dd>「ホスト名を解決できません: audit-demo.invalid」のように原因が分かり、ホスト名の見直しへ誘導される。</dd>
+<dt>実際の動作</dt><dd>（スクリーンショットのファイル名 S11-success-vcenter-add は「成功を確かめる手順」の意で、実際の結果は失敗。）API は 400 {&quot;detail&quot;:&quot;host could not be resolved: audit-demo.invalid&quot;} を返すが、画面には「リクエストに失敗しました。時間をおいて再度お試しください。」とだけ出る。</dd>
+<dt>影響</dt><dd>入力の誤りなのに「待てば直る」と読めるため、再試行を繰り返して時間を失う。障害時の接続確認で原因の切り分けができない。</dd>
+<dt>評価基準</dt><dd>Nielsen 9: エラーの認識・診断・回復を助ける ／ Nielsen 1: システム状態の可視化 ／ WCAG 2.2 3.3.3 エラー修正の提案 ／ 障害発生時の回復性</dd>
+<dt>根拠</dt><dd><ul><li><code>accessibility/connection-test-dialog.json（応答本文）</code></li><li><code>frontend/src/api.ts:149-170（400 は download のとき以外 GENERIC_API_ERROR）</code></li></ul></dd>
+<dt>改善案</dt><dd>400 で detail が文字列のときはその内容を使う（422 と同じ扱い）。英語の detail はサーバー側で日本語にするか、X-VEA-Error-Code に対応する日本語の文言を画面側に持つ。「時間をおいて」は 5xx・429・通信断のときだけに限る。</dd>
+<dt>関連するソース</dt><dd><ul><li><code>frontend/src/api.ts（responseErrorMessage）</code></li><li><code>サーバー側の vCenter 追加・接続テストの API（detail の文言）</code></li></ul></dd>
+<dt>受け入れ条件</dt><dd><ul><li>名前解決できないホストで追加すると、ホスト名を見直すよう促す日本語の文言が出る</li><li>「時間をおいて再度お試しください」は 5xx・429・通信断のときにだけ出る（単体テストで 400/422/500 を区別して確認）</li></ul></dd>
+<dt>スクリーンショット</dt><dd class="shots"><a href="screenshots/states/S11-success-vcenter-add_after.png"><img class="thumb" src="screenshots/states/S11-success-vcenter-add_after.png" alt="screenshots/states/S11-success-vcenter-add_after.png"></a><a href="screenshots/states/S12-success-connection-test_after6s.png"><img class="thumb" src="screenshots/states/S12-success-connection-test_after6s.png" alt="screenshots/states/S12-success-connection-test_after6s.png"></a></dd>
+</dl></section><section class="card" id="UX-004">
+<h3>UX-004 一覧の取得に失敗しても「全 0 件・該当なし」と表示され、再試行の手段がない</h3>
+<p class="meta"><span class="sev high">高</span> 根拠: 客観（検出・計測）　難易度: 中　対象: イベント（ほかの一覧も同じ作りの可能性。未検証）</p>
+<div class="cmp"><figure><figcaption>改善前</figcaption><a href="screenshots/states/S03-error-500-events_after.png"><img src="screenshots/states/S03-error-500-events_after.png" alt="UX-004 改善前"></a></figure><figure><figcaption>改善案（モックアップ）</figcaption><a href="proposals/P-UX-003_loading-error.png"><img src="proposals/P-UX-003_loading-error.png" alt="UX-004 改善案"></a></figure></div>
+<dl>
+<dt>再現手順</dt><dd><ol><li>イベント一覧の API が HTTP 500 を返すようにする（route で再現）</li><li>「イベント」タブを開く</li><li>API を正常に戻し、「概要」→「イベント」とタブを往復する</li></ol></dd>
+<dt>期待する動作</dt><dd>取得に失敗したことと、再試行の操作が一覧の位置に示される。件数は 0 と断定しない。API が戻れば再取得で回復する。</dd>
+<dt>実際の動作</dt><dd>上部に「リクエストに失敗しました。時間をおいて再度お試しください。」が出る一方、一覧は「全 0 件」「条件に一致するイベントはありません」。再試行ボタンは 0 件。API を戻した後にタブを往復しても /api/events への要求は 0 回で、同じ表示のまま。表示件数を 100 に変えると要求が出て 14 行が表示された（回復の手段が条件の変更しかない）。</dd>
+<dt>影響</dt><dd>障害時に「イベントが 0 件」と読み違える。回復には条件を変える必要があり（ページの再読み込みは未確認）、その手順が画面から分からない。</dd>
+<dt>評価基準</dt><dd>Nielsen 9: エラーからの回復 ／ Nielsen 1: システム状態の可視化 ／ 障害発生時の回復性</dd>
+<dt>根拠</dt><dd><ul><li><code>accessibility/states.json（S03）</code></li><li><code>accessibility/verify-ux004-ux019.json（タブ往復の要求数 0、表示件数の変更後 14 行）</code></li></ul></dd>
+<dt>改善案</dt><dd>失敗した一覧は件数を「—」にし、一覧の位置に「イベントを取得できませんでした」と「再試行」ボタンを出す。前回の取得結果があれば残し、古いことを示す。タブを開き直したときに失敗状態なら再取得する。</dd>
+<dt>関連するソース</dt><dd><ul><li><code>frontend/src/hooks/useEventsPanelController.ts:150-190</code></li><li><code>frontend/src/panels/events/EventsPanel.tsx</code></li><li><code>frontend/src/App.tsx（app-error-banner）</code></li></ul></dd>
+<dt>受け入れ条件</dt><dd><ul><li>取得に失敗したとき、一覧に「全 0 件」と「条件に一致するイベントはありません」が出ない</li><li>一覧の位置に「再試行」が出て、API が戻った後に押すと一覧が表示される</li><li>E2E で 500 → 回復の流れを確認する</li></ul></dd>
+<dt>スクリーンショット</dt><dd class="shots"><a href="screenshots/states/S03-error-500-events_after.png"><img class="thumb" src="screenshots/states/S03-error-500-events_after.png" alt="screenshots/states/S03-error-500-events_after.png"></a><a href="screenshots/states/S03-error-500-events_recover-tab-switch.png"><img class="thumb" src="screenshots/states/S03-error-500-events_recover-tab-switch.png" alt="screenshots/states/S03-error-500-events_recover-tab-switch.png"></a><a href="screenshots/states/S03-error-500-events_recover-page-size.png"><img class="thumb" src="screenshots/states/S03-error-500-events_recover-page-size.png" alt="screenshots/states/S03-error-500-events_recover-page-size.png"></a></dd>
+</dl></section><section class="card" id="UX-003">
+<h3>UX-003 読み込み中に「全 0 件」「条件に一致するイベントはありません」と表示され、空の結果と区別できない</h3>
+<p class="meta"><span class="sev mid">中</span> 根拠: 客観（検出・計測）　難易度: 中　対象: イベント</p>
+<div class="cmp"><figure><figcaption>改善前</figcaption><a href="screenshots/states/S01-loading-events_during.png"><img src="screenshots/states/S01-loading-events_during.png" alt="UX-003 改善前"></a></figure><figure><figcaption>改善案（モックアップ）</figcaption><a href="proposals/P-UX-003_loading-error.png"><img src="proposals/P-UX-003_loading-error.png" alt="UX-003 改善案"></a></figure></div>
+<dl>
+<dt>再現手順</dt><dd><ol><li>イベント一覧の API の応答に 4 秒の遅延を入れる（Playwright の route で再現）</li><li>「イベント」タブを開き、0.8 秒後の表示を見る</li></ol></dd>
+<dt>期待する動作</dt><dd>読み込み中であることが分かる（「読み込み中…」やスケルトン、aria-busy）。件数は確定するまで出さない。</dd>
+<dt>実際の動作</dt><dd>「全 0 件」と「条件に一致するイベントはありません」が出る。aria-busy・role=progressbar などの要素は 0 件。</dd>
+<dt>影響</dt><dd>回線やサーバーが遅いとき、障害調査中に「イベントは無い」と誤って判断するおそれがある。</dd>
+<dt>評価基準</dt><dd>Nielsen 1: システム状態の可視化 ／ WCAG 2.2 4.1.3 ステータスメッセージ（読み込み中が支援技術に伝わらない） ／ 情報の視認性</dd>
+<dt>根拠</dt><dd><ul><li><code>accessibility/states.json（S01）</code></li><li><code>frontend/src/components/Pagination.tsx:38（loading のとき「読み込み中…」を出す仕組みがある）</code></li><li><code>frontend/src/panels/events/EventsPanel.tsx:76-86, 169-171（loading を渡しておらず、行が 0 なら空の文言を出す）</code></li></ul></dd>
+<dt>改善案</dt><dd>useEventsPanelController に読み込み中の状態を持たせ、Pagination の loading に渡す。読み込み中は空の文言の代わりに「読み込み中…」と行のスケルトンを出し、一覧に aria-busy=&quot;true&quot; を付ける。ログ・通知履歴など同じ作りの一覧にも同じ規則を当てる。</dd>
+<dt>関連するソース</dt><dd><ul><li><code>frontend/src/hooks/useEventsPanelController.ts</code></li><li><code>frontend/src/panels/events/EventsPanel.tsx</code></li><li><code>frontend/src/components/Pagination.tsx</code></li></ul></dd>
+<dt>受け入れ条件</dt><dd><ul><li>API の応答を遅らせたとき、「全 0 件」と空の文言が出ず「読み込み中…」が出る</li><li>読み込み中の一覧に aria-busy=&quot;true&quot; が付き、完了で外れる</li></ul></dd>
+<dt>スクリーンショット</dt><dd class="shots"><a href="screenshots/states/S01-loading-events_during.png"><img class="thumb" src="screenshots/states/S01-loading-events_during.png" alt="screenshots/states/S01-loading-events_during.png"></a></dd>
+</dl></section><section class="card" id="UX-005">
+<h3>UX-005 接続テストに実行中の表示がなく、結果はブラウザの alert() に JSON で出る</h3>
+<p class="meta"><span class="sev mid">中</span> 根拠: 客観（検出・計測）　難易度: 中　対象: 設定 › vCenter（接続テスト）</p>
+<div class="cmp"><figure><figcaption>改善前</figcaption><a href="screenshots/states/S12-success-connection-test_after.png"><img src="screenshots/states/S12-success-connection-test_after.png" alt="UX-005 改善前"></a></figure><figure><figcaption>改善案（モックアップ）</figcaption><a href="proposals/P-UX-005_connection-test.png"><img src="proposals/P-UX-005_connection-test.png" alt="UX-005 改善案"></a></figure></div>
+<dl>
+<dt>再現手順</dt><dd><ol><li>設定 › vCenter の一覧で「接続テスト」を押す</li><li>1.5 秒後の画面を見る</li></ol></dd>
+<dt>期待する動作</dt><dd>ボタンが「テスト中…」になり二重押しできない。結果は行の近くに日本語で出る（成功・失敗・推奨事項）。</dd>
+<dt>実際の動作</dt><dd>1.5 秒後もボタンや画面に変化がない（今回の応答は 400。到着までの時間は計測していないが、6 秒後にはエラー帯が出ていた）。成功時は alert(JSON.stringify(r, null, 2)) で生の JSON を出す実装（ソースで確認。成功の画面は今回の環境では未検証）。</dd>
+<dt>影響</dt><dd>押せたのか分からず連打を招く。結果の JSON を読み解く必要がある。alert() は画面全体を止める。</dd>
+<dt>評価基準</dt><dd>Nielsen 1: システム状態の可視化 ／ Nielsen 8: 美的で最小限のデザイン ／ 既存のデザインシステムとの整合（dialog.css のダイアログがある） ／ 誤操作防止</dd>
+<dt>根拠</dt><dd><ul><li><code>accessibility/connection-test-dialog.json</code></li><li><code>frontend/src/panels/settings/VCentersPanel.tsx:140-157</code></li></ul></dd>
+<dt>改善案</dt><dd>実行中はボタンを無効にして「テスト中…」と示す。結果は行の下にステータス（role=&quot;status&quot;）で「接続できました（vCenter 8.0.x）」「接続できません: 理由」と日本語で出し、SSL 検証の推奨も同じ場所に添える。</dd>
+<dt>関連するソース</dt><dd><ul><li><code>frontend/src/panels/settings/VCentersPanel.tsx（test）</code></li></ul></dd>
+<dt>受け入れ条件</dt><dd><ul><li>接続テストの実行中はボタンが無効で「テスト中…」と表示される</li><li>結果が alert() ではなく行の近くに日本語で出て、スクリーンリーダーに読み上げられる（role=&quot;status&quot;）</li></ul></dd>
+<dt>スクリーンショット</dt><dd class="shots"><a href="screenshots/states/S12-success-connection-test_after.png"><img class="thumb" src="screenshots/states/S12-success-connection-test_after.png" alt="screenshots/states/S12-success-connection-test_after.png"></a></dd>
+</dl></section><section class="card" id="UX-006">
+<h3>UX-006 通信が切れたときのメッセージが「Failed to fetch」（英語）のまま</h3>
+<p class="meta"><span class="sev mid">中</span> 根拠: 客観（検出・計測）　難易度: 低　対象: 全画面（ログで確認）</p>
+<div class="cmp"><figure><figcaption>改善前</figcaption><a href="screenshots/states/S04-error-network_after.png"><img src="screenshots/states/S04-error-network_after.png" alt="UX-006 改善前"></a></figure><figure><figcaption>改善案（モックアップ）</figcaption><a href="proposals/P-UX-006_network-error.png"><img src="proposals/P-UX-006_network-error.png" alt="UX-006 改善案"></a></figure></div>
+<dl>
+<dt>再現手順</dt><dd><ol><li>すべての API を通信断にする（route.abort）</li><li>「ログ」タブを開く</li></ol></dd>
+<dt>期待する動作</dt><dd>「サーバーに接続できません。ネットワークを確認してください」のような日本語。</dd>
+<dt>実際の動作</dt><dd>エラー帯に「Failed to fetch」、別の帯に「収集状況を更新できません: Failed to fetch」。一覧は「全 0 件」。</dd>
+<dt>影響</dt><dd>障害時に原因（通信断か、サーバー停止か）が分からず、回復の判断が遅れる。</dd>
+<dt>評価基準</dt><dd>Nielsen 9 ／ 日本語表記の一貫性 ／ 障害発生時の回復性</dd>
+<dt>根拠</dt><dd><ul><li><code>accessibility/states.json（S04）</code></li><li><code>frontend/src/utils/errors.ts:4-6（Error.message をそのまま返す）</code></li></ul></dd>
+<dt>改善案</dt><dd>fetch の TypeError を api.ts で捕まえ、日本語の通信断メッセージを持つ ApiError に変換する。toErrorMessage でも TypeError を日本語に置き換える。</dd>
+<dt>関連するソース</dt><dd><ul><li><code>frontend/src/api.ts（send）</code></li><li><code>frontend/src/utils/errors.ts</code></li></ul></dd>
+<dt>受け入れ条件</dt><dd><ul><li>通信断のとき、画面のどこにも「Failed to fetch」が出ず、日本語の通信断メッセージが出る</li></ul></dd>
+<dt>スクリーンショット</dt><dd class="shots"><a href="screenshots/states/S04-error-network_after.png"><img class="thumb" src="screenshots/states/S04-error-network_after.png" alt="screenshots/states/S04-error-network_after.png"></a></dd>
+</dl></section><section class="card" id="UX-007">
+<h3>UX-007 青い文字・成功の文字にコントラスト 4.5:1 未満の色が使われている</h3>
+<p class="meta"><span class="sev mid">中</span> 根拠: 客観（検出・計測）　難易度: 低　対象: 概要、イベント、通知履歴、インシデント、ダイジェスト、全画面のメインタブ・設定のサブタブ（選択中）</p>
+<div class="cmp"><figure><figcaption>改善前</figcaption><a href="screenshots/screens/events_1440_light.png"><img src="screenshots/screens/events_1440_light.png" alt="UX-007 改善前"></a></figure><figure><figcaption>改善案（モックアップ）</figcaption><a href="proposals/P-UX-007_text-contrast.png"><img src="proposals/P-UX-007_text-contrast.png" alt="UX-007 改善案"></a></figure></div>
+<dl>
+<dt>再現手順</dt><dd><ol><li>各画面を明暗の両テーマで開き、axe-core（wcag2a/aa, 21a/aa, 22aa）を実行する</li></ol></dd>
+<dt>期待する動作</dt><dd>設計文書 1.3 の下限（文字と地は明暗の両テーマで 4.5:1）を満たす。</dd>
+<dt>実際の動作</dt><dd>axe の color-contrast 違反（1440・明暗、計測値）: 行内リンク .timeline-link #007aff/白 4.01、要対処の行の上 3.5、選択中のタブ文字 #007aff/#f7f8fa 3.78（ダーク #0a84ff/#2c2c2e 3.82）、通知履歴の「成功」#34c759/白 2.21、ダイジェストの選択中の絞り込み 3.55（ダーク 3.74）。</dd>
+<dt>影響</dt><dd>弱視の利用者や明るい環境で、リンクや選択中のタブが読みにくい。「成功」は特に読みにくい。</dd>
+<dt>評価基準</dt><dd>WCAG 2.2 1.4.3 コントラスト（最低限） ／ 既存のデザインシステムとの整合（1.3 は文字に --color-success-text 等を使う方針）</dd>
+<dt>根拠</dt><dd><ul><li><code>accessibility/axe/seed/*_1440_light.json, *_1440_dark.json（color-contrast）</code></li><li><code>frontend/src/styles/base.css:34-41（.timeline-link の color: var(--color-primary)）</code></li><li><code>frontend/src/App.css:382-385（.settings-subtabs button.active）</code></li><li><code>frontend/src/panels/alerts/AlertHistoryPanel.css:92-95（.success-tag に --color-success）</code></li></ul></dd>
+<dt>改善案</dt><dd>文字に使う青は既存の --color-primary-dark（ライト #005ecb、ダーク #409cff）に、成功の文字は --color-success-text に替える。計算値はライト 6.06（白）/5.71（#f7f8fa）/5.29（#ffebea）、ダーク 4.92（#2c2c2e）/5.46（#331f20）/4.82（#192f47）、成功 6.6（白）。colorContrast.test.ts にこれらの組を足す。</dd>
+<dt>関連するソース</dt><dd><ul><li><code>frontend/src/styles/base.css</code></li><li><code>frontend/src/App.css</code></li><li><code>frontend/src/panels/alerts/AlertHistoryPanel.css</code></li><li><code>frontend/src/panels/digests/DigestsPanel（選択中のボタン）</code></li><li><code>frontend/src/styles/colorContrast.test.ts</code></li></ul></dd>
+<dt>受け入れ条件</dt><dd><ul><li>全画面・明暗の両テーマ・3 解像度で axe の color-contrast 違反が 0 件</li><li>colorContrast.test.ts に .timeline-link・選択中のタブ・成功タグの組が加わり通る</li></ul></dd>
+<dt>スクリーンショット</dt><dd class="shots"><a href="screenshots/screens/events_1440_light.png"><img class="thumb" src="screenshots/screens/events_1440_light.png" alt="screenshots/screens/events_1440_light.png"></a><a href="screenshots/screens/alerts-history_1440_light.png"><img class="thumb" src="screenshots/screens/alerts-history_1440_light.png" alt="screenshots/screens/alerts-history_1440_light.png"></a></dd>
+</dl></section><section class="card" id="UX-008">
+<h3>UX-008 ダークテーマでモックモードの帯が明るい地に薄い文字になり、ほぼ読めない（1.98:1）</h3>
+<p class="meta"><span class="sev mid">中</span> 根拠: 客観（検出・計測）　難易度: 低　対象: 全画面のヘッダー（MOCK_MODE=1 のとき）</p>
+<div class="cmp"><figure><figcaption>改善前</figcaption><a href="screenshots/screens/settings-alerts_1366_dark.png"><img src="screenshots/screens/settings-alerts_1366_dark.png" alt="UX-008 改善前"></a></figure><figure><figcaption>改善案（モックアップ）</figcaption><a href="proposals/P-UX-008_mock-banner-dark.png"><img src="proposals/P-UX-008_mock-banner-dark.png" alt="UX-008 改善案"></a></figure></div>
+<dl>
+<dt>再現手順</dt><dd><ol><li>MOCK_MODE=1 のサーバーにダークテーマで入る</li></ol></dd>
+<dt>期待する動作</dt><dd>ダークの地に合った背景で 4.5:1 以上。</dd>
+<dt>実際の動作</dt><dd>背景が #f2f2f7、文字が #aeaeb2 で 1.98:1（axe 計測値）。</dd>
+<dt>影響</dt><dd>デモ・検証環境で「外部に接続しない」という重要な注意が読めない。本番（モックなし）では出ない。</dd>
+<dt>評価基準</dt><dd>WCAG 2.2 1.4.3 ／ 既存のデザインシステムとの整合（未定義のトークン）</dd>
+<dt>根拠</dt><dd><ul><li><code>accessibility/axe/seed/*_dark.json（.mock-mode-banner）</code></li><li><code>frontend/src/App.css:51-59（background: var(--color-fill-secondary, #f2f2f7)。--color-fill-secondary は variables.css に定義がなく、代替値が両テーマで使われる）</code></li></ul></dd>
+<dt>改善案</dt><dd>背景を既存の --color-background-secondary に替える（ダーク #2c2c2e で 6.3:1、ライトは #f7f8fa で見た目はほぼ同じ）。未定義のトークンを参照している箇所がほかにないか、CSS のトークン検査を追加する。</dd>
+<dt>関連するソース</dt><dd><ul><li><code>frontend/src/App.css（.mock-mode-banner）</code></li><li><code>frontend/src/styles/variables.css</code></li></ul></dd>
+<dt>受け入れ条件</dt><dd><ul><li>ダークテーマで .mock-mode-banner の axe color-contrast 違反が 0 件</li><li>variables.css に定義のない var(--color-*) の参照が 0 件（検査で確認）</li></ul></dd>
+<dt>スクリーンショット</dt><dd class="shots"><a href="screenshots/screens/settings-alerts_1366_dark.png"><img class="thumb" src="screenshots/screens/settings-alerts_1366_dark.png" alt="screenshots/screens/settings-alerts_1366_dark.png"></a></dd>
+</dl></section><section class="card" id="UX-009">
+<h3>UX-009 設定のサブタブが button に aria-selected を付けており、選択中であることが支援技術に伝わらない</h3>
+<p class="meta"><span class="sev mid">中</span> 根拠: 客観（検出・計測）　難易度: 低　対象: 設定の全サブタブ</p>
+<div class="cmp"><figure><figcaption>改善前</figcaption><a href="screenshots/screens/settings-general_1440_light.png"><img src="screenshots/screens/settings-general_1440_light.png" alt="UX-009 改善前"></a></figure><figure><figcaption>改善案（モックアップ）</figcaption><a href="proposals/P-UX-009_subtab-aria.png"><img src="proposals/P-UX-009_subtab-aria.png" alt="UX-009 改善案"></a></figure></div>
+<dl>
+<dt>再現手順</dt><dd><ol><li>「設定」を開き、axe-core を実行する</li></ol></dd>
+<dt>期待する動作</dt><dd>選択中のサブタブが読み上げで分かる（メインタブと同じく aria-current=&quot;page&quot;、またはタブの役割一式）。</dd>
+<dt>実際の動作</dt><dd>axe の aria-allowed-attr 違反が設定の各画面で 10 件（サブタブの数）。role のない button に aria-selected は使えない。</dd>
+<dt>影響</dt><dd>スクリーンリーダーの利用者が、いまどの設定を開いているか分からない。</dd>
+<dt>評価基準</dt><dd>WCAG 2.2 4.1.2 名前・役割・値 ／ 既存のデザインシステムとの整合（メインタブは aria-current=&quot;page&quot;）</dd>
+<dt>根拠</dt><dd><ul><li><code>accessibility/axe/seed/settings-*_1440_light.json（aria-allowed-attr）</code></li><li><code>frontend/src/App.tsx:461-475</code></li></ul></dd>
+<dt>改善案</dt><dd>aria-selected を aria-current=&quot;page&quot; に替える（MainTabNavigation と同じ規則）。役割を tab にするなら tablist・tabpanel・矢印キーの操作まで揃える必要があり、変更が大きい。</dd>
+<dt>関連するソース</dt><dd><ul><li><code>frontend/src/App.tsx（settings-subtabs）</code></li><li><code>frontend/src/components/MainTabNavigation.tsx（参考）</code></li></ul></dd>
+<dt>受け入れ条件</dt><dd><ul><li>設定の全サブタブで axe の aria-allowed-attr 違反が 0 件</li><li>選択中のサブタブに aria-current=&quot;page&quot; が付く</li></ul></dd>
+<dt>スクリーンショット</dt><dd class="shots"><a href="screenshots/screens/settings-general_1440_light.png"><img class="thumb" src="screenshots/screens/settings-general_1440_light.png" alt="screenshots/screens/settings-general_1440_light.png"></a></dd>
+</dl></section><section class="card" id="UX-010">
+<h3>UX-010 横幅に余裕があっても「インシデント」「設定」が「…」の中に隠れる（タブ行の幅が 1200px で頭打ち）</h3>
+<p class="meta"><span class="sev mid">中</span> 根拠: 客観（検出・計測）　難易度: 低〜中（タブ行の配置の変更。ヘッダーとの揃えの確認が要る）　対象: 全画面のメインタブ</p>
+<div class="cmp"><figure><figcaption>改善前</figcaption><a href="screenshots/states/UX-010-tabs_1920_current.png"><img src="screenshots/states/UX-010-tabs_1920_current.png" alt="UX-010 改善前"></a></figure><figure><figcaption>改善案（モックアップ）</figcaption><a href="screenshots/states/UX-010-tabs_1920_no-max-width.png"><img src="screenshots/states/UX-010-tabs_1920_no-max-width.png" alt="UX-010 改善案"></a></figure></div>
+<dl>
+<dt>再現手順</dt><dd><ol><li>1920×1080・1440×900・1366×768 で任意の画面を開く</li><li>「…」→「設定」を開く</li></ol></dd>
+<dt>期待する動作</dt><dd>主要な業務タブが見えている。隠れたタブを開いているときは、その名前が見える。</dd>
+<dt>実際の動作</dt><dd>3 解像度とも直接見えるタブは「概要〜タイムライン」の 8 つ。本体の幅が 1200px（App.css）で頭打ちのため、タブ行の幅は 1104px で止まり、1920px でも左右に余白が残ったまま 2 つが折りたたまれる。10 タブを並べるのに要る幅は 1267px（計測値）。「…」はすでに横幅によらず常に表示され、隠れたタブの判定も行の幅で計測している（MainTabNavigation.tsx）。設定を開くと「…」に下線が付くだけで、表示テキストは空（aria-label は「タブを切り替え（現在: 設定）」）。設定の vCenter までは 3 クリック。</dd>
+<dt>影響</dt><dd>インシデント記録と設定へ毎回 2 クリック以上かかる。いまどの画面にいるかが見た目で分からない。</dd>
+<dt>評価基準</dt><dd>Nielsen 1: システム状態の可視化 ／ Nielsen 6: 記憶より認識 ／ 業務効率および操作回数</dd>
+<dt>根拠</dt><dd><ul><li><code>accessibility/scenarios.json（D-reach-settings）</code></li><li><code>accessibility/measure-ux010-tabs.json（タブ行の幅と収まるタブの数）</code></li><li><code>frontend/src/App.css:9（max-width: 1200px）</code></li><li><code>frontend/src/components/MainTabNavigation.tsx:112-145</code></li></ul></dd>
+<dt>改善案</dt><dd>（2026-12-06 に利用者と方針を決定）タブ行は 1200px の上限に縛らず、画面の横幅いっぱいを使って、収まるだけのタブを表示する。「…」は今と同じく横幅によらず常に表示する。本体の内容の幅（1200px）は変えず、タブ行だけを広げる方法を基本とする。計測: 本体の上限を外したスタイルを注入すると、タブ行の幅は 1920: 1824px、1440: 1344px、1366: 1270px になり、3 解像度とも 10 タブすべてが表示された（1366 は余り 3px で、要注意の印などで幅が増えると設定が「…」に戻りうる）。残る課題: さらに狭い画面で隠れたタブを開いているとき、その名前が行に出ない点は別に扱う。</dd>
+<dt>関連するソース</dt><dd><ul><li><code>frontend/src/components/MainTabNavigation.tsx</code></li><li><code>frontend/src/App.css</code></li></ul></dd>
+<dt>受け入れ条件</dt><dd><ul><li>1920×1080・1440×900 で 10 タブすべてがメインタブの行に表示される</li><li>1366×768 でも、要注意の印が付いた状態で 10 タブすべてが表示される（収まらない場合は隠れるタブとその理由を記録する）</li><li>「…」が横幅によらず常に表示され、全タブを選べる</li><li>本体の内容の幅とヘッダーの配置は変わらない</li></ul></dd>
+<dt>スクリーンショット</dt><dd class="shots"><a href="screenshots/screens/settings-vcenters_1920_light.png"><img class="thumb" src="screenshots/screens/settings-vcenters_1920_light.png" alt="screenshots/screens/settings-vcenters_1920_light.png"></a><a href="screenshots/scenarios/C-incident-export_overflow-menu.png"><img class="thumb" src="screenshots/scenarios/C-incident-export_overflow-menu.png" alt="screenshots/scenarios/C-incident-export_overflow-menu.png"></a><a href="screenshots/states/UX-010-tabs_1920_current.png"><img class="thumb" src="screenshots/states/UX-010-tabs_1920_current.png" alt="screenshots/states/UX-010-tabs_1920_current.png"></a><a href="screenshots/states/UX-010-tabs_1920_no-max-width.png"><img class="thumb" src="screenshots/states/UX-010-tabs_1920_no-max-width.png" alt="screenshots/states/UX-010-tabs_1920_no-max-width.png"></a><a href="screenshots/states/UX-010-tabs_1366_no-max-width.png"><img class="thumb" src="screenshots/states/UX-010-tabs_1366_no-max-width.png" alt="screenshots/states/UX-010-tabs_1366_no-max-width.png"></a></dd>
+</dl></section><section class="card" id="UX-011">
+<h3>UX-011 イベント一覧の 1 行が高く（120〜157px）、1366×768 で全体が見える行は 2 行だけ</h3>
+<p class="meta"><span class="sev mid">中</span> 根拠: 主観（評価者の判断を含む提案）　難易度: 中　対象: イベント</p>
+<div class="cmp"><figure><figcaption>改善前</figcaption><a href="screenshots/screens/events_1366_light.png"><img src="screenshots/screens/events_1366_light.png" alt="UX-011 改善前"></a></figure><figure><figcaption>改善案（モックアップ）</figcaption><a href="proposals/P-UX-011_event-rows.png"><img src="proposals/P-UX-011_event-rows.png" alt="UX-011 改善案"></a></figure></div>
+<dl>
+<dt>再現手順</dt><dd><ol><li>シード入りのデータでイベントタブを開き、各解像度で行の高さとビューポート内の行数を数える</li></ol></dd>
+<dt>期待する動作</dt><dd>一覧で多くの行を見比べられる（業務用の一覧として）。</dd>
+<dt>実際の動作</dt><dd>行の高さ 120〜157px。全体が見える行は 1920: 4 行、1440: 3 行、1366: 2 行（計測値）。原因は「前後5分のログ／タイムライン」と「インシデントに追加」が 2 段に分かれ、運用メモの「編集」が 44px のボタンで縦に積まれること。</dd>
+<dt>影響</dt><dd>障害時に時系列のイベントを見比べるのにスクロールが増える。</dd>
+<dt>評価基準</dt><dd>業務効率および操作回数 ／ 情報の視認性 ／ Nielsen 8: 美的で最小限のデザイン</dd>
+<dt>根拠</dt><dd><ul><li><code>accessibility/scenarios.json（G-density-*）</code></li></ul></dd>
+<dt>改善案</dt><dd>行の操作リンク 3 つを 1 行に並べ、運用メモの「編集」はメモの文字の横に置く（UX-018 の方針でボタンの高さ 44px は保ち、縦に積まないことで行を低くする）。種別の vim.event. は省いて全体を title で示す案も検討する。（行の高さを詰める提案は評価者の判断を含む）</dd>
+<dt>関連するソース</dt><dd><ul><li><code>frontend/src/panels/events/EventsPanel.tsx</code></li><li><code>frontend/src/panels/events/EventsPanel.css</code></li></ul></dd>
+<dt>受け入れ条件</dt><dd><ul><li>シードのデータで 1366×768 のとき、全体が見える行が 4 行以上（目標値は利用者と合意して決める）</li><li>操作リンクとメモの編集がキーボードで従来どおり操作できる</li></ul></dd>
+<dt>スクリーンショット</dt><dd class="shots"><a href="screenshots/screens/events_1366_light.png"><img class="thumb" src="screenshots/screens/events_1366_light.png" alt="screenshots/screens/events_1366_light.png"></a><a href="screenshots/screens/events_1920_light.png"><img class="thumb" src="screenshots/screens/events_1920_light.png" alt="screenshots/screens/events_1920_light.png"></a></dd>
+</dl></section><section class="card" id="UX-014">
+<h3>UX-014 入力の検証の方式が画面ごとに違い、理由の出る位置と言語が揃っていない</h3>
+<p class="meta"><span class="sev mid">中</span> 根拠: 客観（検出・計測）　難易度: 中　対象: 設定 › アラート、設定 › ユーザー、設定 › vCenter</p>
+<div class="cmp"><figure><figcaption>改善前</figcaption><a href="screenshots/states/S09-input-user-mismatch_error.png"><img src="screenshots/states/S09-input-user-mismatch_error.png" alt="UX-014 改善前"></a></figure><figure><figcaption>改善案（モックアップ）</figcaption><a href="proposals/P-UX-001_validation.png"><img src="proposals/P-UX-001_validation.png" alt="UX-014 改善案"></a></figure></div>
+<dl>
+<dt>再現手順</dt><dd><ol><li>設定 › アラートでルール名を空のまま「追加」を押す</li><li>設定 › ユーザーで初期パスワードと確認に違う値を入れる</li><li>（vCenter は UX-001）</li></ol></dd>
+<dt>期待する動作</dt><dd>どの画面でも、該当欄の直下に日本語で理由が出て、欄と理由が関連付けられている。</dd>
+<dt>実際の動作</dt><dd>アラート: ブラウザ標準の検証に任せており、今回の Chromium では「Please fill out this field.」（英語）。ユーザー: 独自の「パスワードが一致しません。」が確認欄（x=649）ではなくロール欄の下（x=161）に出て、確認欄の aria-describedby は無い。作成ボタンは理由の説明なしに無効になる。vCenter: 検証なしでサーバーの JSON が出る（UX-001）。</dd>
+<dt>影響</dt><dd>どこを直すか探す手間がかかる。スクリーンリーダーでは不一致の理由が伝わらない。</dd>
+<dt>評価基準</dt><dd>Nielsen 4: 一貫性と標準 ／ WCAG 2.2 3.3.1・3.3.2 ／ WCAG 2.2 1.3.1 情報と関係性 ／ 既存のデザインシステムとの整合（1.5 エラー状態）</dd>
+<dt>根拠</dt><dd><ul><li><code>accessibility/scenarios.json（E, F）</code></li><li><code>frontend/src/panels/settings/UsersPanel.tsx:291</code></li><li><code>frontend/src/panels/settings/AlertRulesPanel.tsx</code></li></ul></dd>
+<dt>改善案</dt><dd>フォームの検証を共通の部品（項目ごとの理由・aria-invalid・aria-describedby）にまとめ、ブラウザ標準の吹き出しは使わない（noValidate）。ユーザー作成の理由は確認欄の直下に移す。</dd>
+<dt>関連するソース</dt><dd><ul><li><code>frontend/src/panels/settings/UsersPanel.tsx</code></li><li><code>frontend/src/panels/settings/AlertRulesPanel.tsx</code></li><li><code>frontend/src/styles/forms.css</code></li></ul></dd>
+<dt>受け入れ条件</dt><dd><ul><li>3 つのフォームで、理由が該当欄の直下に日本語で出る</li><li>理由が出た欄に aria-invalid=&quot;true&quot; と、理由を指す aria-describedby が付く</li></ul></dd>
+<dt>スクリーンショット</dt><dd class="shots"><a href="screenshots/scenarios/E-input-alert-rule-empty_after.png"><img class="thumb" src="screenshots/scenarios/E-input-alert-rule-empty_after.png" alt="screenshots/scenarios/E-input-alert-rule-empty_after.png"></a><a href="screenshots/states/S09-input-user-mismatch_error.png"><img class="thumb" src="screenshots/states/S09-input-user-mismatch_error.png" alt="screenshots/states/S09-input-user-mismatch_error.png"></a></dd>
+</dl></section><section class="card" id="UX-015">
+<h3>UX-015 削除・無効化の確認がブラウザ標準の confirm で、対象の名前と影響が書かれていない</h3>
+<p class="meta"><span class="sev mid">中</span> 根拠: 客観（検出・計測）　難易度: 中　対象: 設定 › vCenter（削除・無効）</p>
+<div class="cmp"><figure><figcaption>改善前</figcaption><a href="screenshots/states/S14-confirm-delete-vcenter_after.png"><img src="screenshots/states/S14-confirm-delete-vcenter_after.png" alt="UX-015 改善前"></a></figure><figure><figcaption>改善案（モックアップ）</figcaption><a href="proposals/P-UX-015_confirm.png"><img src="proposals/P-UX-015_confirm.png" alt="UX-015 改善案"></a></figure></div>
+<dl>
+<dt>再現手順</dt><dd><ol><li>設定 › vCenter の一覧で「削除」または「無効」を押す</li></ol></dd>
+<dt>期待する動作</dt><dd>どの vCenter を削除するのか、何が起きるのかが書かれ、確定のボタンに操作名（削除する）が書かれている。</dd>
+<dt>実際の動作</dt><dd>（ブラウザ標準のダイアログは Playwright のスクリーンショットに写らないため、画像は閉じた後の画面。文言は states.json の dialogs に記録。）確認の文言は「削除しますか？」「無効にしますか？」だけ（対象名なし）。ブラウザ標準のダイアログのため、ボタンは「OK／キャンセル」。行の「無効」ボタンは、同じ行の状態表示の「無効」と同じ語で、操作か状態か紛らわしい。</dd>
+<dt>影響</dt><dd>複数の vCenter があるとき、誤った行を消すおそれがある。削除は取り消せない。</dd>
+<dt>評価基準</dt><dd>誤操作防止 ／ Nielsen 5: エラーの防止 ／ Nielsen 3: ユーザーの制御と自由 ／ 既存のデザインシステムとの整合（dialog.css）</dd>
+<dt>根拠</dt><dd><ul><li><code>accessibility/states.json（S14, S15 の dialogs）</code></li><li><code>frontend/src/panels/settings/VCentersPanel.tsx:116, 127-128, 438</code></li></ul></dd>
+<dt>改善案</dt><dd>アプリのダイアログ（インシデントへの追加と同じ dialog.css）で「vCenter『mock-demo-vc』を削除しますか？」と影響を示し、確定ボタンを「削除する」にする。行のボタンは「無効にする／有効にする」と動詞にする。（ダイアログに書く影響の内容は仕様の確認が必要）</dd>
+<dt>関連するソース</dt><dd><ul><li><code>frontend/src/panels/settings/VCentersPanel.tsx</code></li><li><code>frontend/src/styles/dialog.css</code></li><li><code>frontend/src/panels/incidents/IncidentLinkDialog.tsx（参考）</code></li></ul></dd>
+<dt>受け入れ条件</dt><dd><ul><li>削除の確認に対象の vCenter 名が表示され、確定ボタンが「削除する」</li><li>行のボタンが「無効にする／有効にする」</li><li>window.confirm を使う箇所が vCenter の画面から無くなる</li></ul></dd>
+<dt>スクリーンショット</dt><dd class="shots"><a href="screenshots/states/S14-confirm-delete-vcenter_after.png"><img class="thumb" src="screenshots/states/S14-confirm-delete-vcenter_after.png" alt="screenshots/states/S14-confirm-delete-vcenter_after.png"></a></dd>
+</dl></section><section class="card" id="UX-012">
+<h3>UX-012 vCenter 一覧の「有効」列の「はい」が 1 文字ずつ改行される</h3>
+<p class="meta"><span class="sev low">低</span> 根拠: 客観（検出・計測）　難易度: 低　対象: 設定 › vCenter（一覧）</p>
+<div class="cmp"><figure><figcaption>改善前</figcaption><a href="screenshots/screens/settings-vcenters_1920_light.png"><img src="screenshots/screens/settings-vcenters_1920_light.png" alt="UX-012 改善前"></a></figure><figure><figcaption>改善案（モックアップ）</figcaption><a href="proposals/P-UX-012_vcenter-table.png"><img src="proposals/P-UX-012_vcenter-table.png" alt="UX-012 改善案"></a></figure></div>
+<dl>
+<dt>再現手順</dt><dd><ol><li>設定 › vCenter を開き、一覧を見る（1920・1440・1366 のすべてで発生）</li></ol></dd>
+<dt>期待する動作</dt><dd>短い値は 1 行で読める。</dd>
+<dt>実際の動作</dt><dd>「は／い」と縦に割れる。名前（mock-demo-vc）やユーザー（mock-user）も途中で折り返す。操作ボタンの列と「関係の収集・構成の読み取り」列が幅を取っている。</dd>
+<dt>影響</dt><dd>一覧の読み取りに時間がかかる。状態の見落としにつながる。</dd>
+<dt>評価基準</dt><dd>情報の視認性 ／ Nielsen 8</dd>
+<dt>根拠</dt><dd><ul><li><code>screenshots/screens/settings-vcenters_1920_light.png</code></li><li><code>screenshots/screens/settings-vcenters_1366_light.png</code></li></ul></dd>
+<dt>改善案</dt><dd>「SSL 検証」「有効」列に white-space: nowrap を当て、有効はバッジ（有効／無効）で示す。名前とユーザーは折り返し位置を単語の切れ目にする。</dd>
+<dt>関連するソース</dt><dd><ul><li><code>frontend/src/panels/settings/VCentersPanel.tsx:395-445</code></li><li><code>frontend/src/styles/settings-list.css</code></li></ul></dd>
+<dt>受け入れ条件</dt><dd><ul><li>3 解像度で「有効」「SSL 検証」の値が 1 行で表示される</li></ul></dd>
+<dt>スクリーンショット</dt><dd class="shots"><a href="screenshots/screens/settings-vcenters_1920_light.png"><img class="thumb" src="screenshots/screens/settings-vcenters_1920_light.png" alt="screenshots/screens/settings-vcenters_1920_light.png"></a></dd>
+</dl></section><section class="card" id="UX-013">
+<h3>UX-013 同じ意味の語の表記が画面によって違う（全て／すべて、閾値／しきい値、英語の絞り込み など）</h3>
+<p class="meta"><span class="sev low">低</span> 根拠: 客観（検出・計測）　難易度: 低　対象: イベント、ログ、グラフ、チャット、タイムライン、ダイジェスト、設定 › アラート、設定 › ユーザー、通知履歴</p>
+<div class="cmp"><figure><figcaption>改善前</figcaption><a href="screenshots/screens/digests_1440_light.png"><img src="screenshots/screens/digests_1440_light.png" alt="UX-013 改善前"></a></figure><figure><figcaption>改善案（モックアップ）</figcaption><a href="proposals/P-UX-013_terms.png"><img src="proposals/P-UX-013_terms.png" alt="UX-013 改善案"></a></figure></div>
+<dl>
+<dt>再現手順</dt><dd><ol><li>全画面の見出し・ボタン・ラベルを収集して比べる（accessibility/texts-seed.json）</li></ol></dd>
+<dt>期待する動作</dt><dd>同じ概念には同じ語・同じ書き方を使う。</dd>
+<dt>実際の動作</dt><dd>「CSV をダウンロード」（イベント・グラフ）と「CSVをダウンロード」（ログ）。「CPU 閾値（%）」「Memory 閾値（%）」（チャット）と「CPU 使用率のしきい値（%）」「メモリ使用率のしきい値（%）」（タイムライン）。「全て」（イベント・ログ・グラフ・タイムライン）と「すべて」（チャット・インシデント・タイムライン）。ダイジェストの絞り込みが all / daily / weekly / monthly（英語）。更新の操作が「更新」「再読み込み」「一覧を更新」「再取得」。</dd>
+<dt>影響</dt><dd>同じものか別のものか迷う。英語の絞り込みは日本語の UI の中で目立つ。</dd>
+<dt>評価基準</dt><dd>日本語表記の一貫性 ／ Nielsen 4: 一貫性と標準</dd>
+<dt>根拠</dt><dd><ul><li><code>accessibility/texts-seed.json</code></li><li><code>frontend/src/panels/logs/LogsPanel.tsx:327</code></li><li><code>frontend/src/components/MetricConditionsToolbar.tsx:51-52</code></li><li><code>frontend/src/panels/digests/DigestsPanel.tsx:21-23</code></li></ul></dd>
+<dt>改善案</dt><dd>用語集（「すべて」「しきい値」「メモリ」など）を決めて統一する。ダイジェストの絞り込みは「すべて／日次／週次／月次」とする。なお、アラートのレベルの「クリティカル」と vCenter の重大度の「重大」は別の概念なので、別の語のままとする（2026-12-06 に利用者が決定。統一の対象外）。</dd>
+<dt>関連するソース</dt><dd><ul><li><code>上記の各ファイル</code></li><li><code>docs/design/design-ui-ux.md（用語の節を追加）</code></li></ul></dd>
+<dt>受け入れ条件</dt><dd><ul><li>texts-seed.json と同じ方法で収集したとき、上記の表記ゆれが無い</li><li>ダイジェストの絞り込みが日本語で表示される</li><li>「クリティカル」（アラートのレベル）と「重大」（vCenter の重大度）は変更されていない</li></ul></dd>
+<dt>スクリーンショット</dt><dd class="shots"><a href="screenshots/screens/digests_1440_light.png"><img class="thumb" src="screenshots/screens/digests_1440_light.png" alt="screenshots/screens/digests_1440_light.png"></a><a href="screenshots/screens/chat_1440_light.png"><img class="thumb" src="screenshots/screens/chat_1440_light.png" alt="screenshots/screens/chat_1440_light.png"></a></dd>
+</dl></section><section class="card" id="UX-016">
+<h3>UX-016 データが無いとき（vCenter 0 台）に、次にすべき操作が示されない</h3>
+<p class="meta"><span class="sev low">低</span> 根拠: 主観（評価者の判断を含む提案）　難易度: 低　対象: 概要（空の DB）、イベント（空の DB）</p>
+<div class="cmp"><figure><figcaption>改善前</figcaption><a href="screenshots/empty/summary_1440_light.png"><img src="screenshots/empty/summary_1440_light.png" alt="UX-016 改善前"></a></figure><figure><figcaption>改善案（モックアップ）</figcaption><a href="proposals/P-UX-016_empty-guide.png"><img src="proposals/P-UX-016_empty-guide.png" alt="UX-016 改善案"></a></figure></div>
+<dl>
+<dt>再現手順</dt><dd><ol><li>空の DB のサーバーに admin で入る</li></ol></dd>
+<dt>期待する動作</dt><dd>「vCenter が未登録です。設定 › vCenter から登録してください」と、そこへの導線がある。</dd>
+<dt>実際の動作</dt><dd>「登録 vCenter 0」「対象の vCenter はありません。」とだけ出る。設定は「…」の中にある（UX-010）。</dd>
+<dt>影響</dt><dd>初回の導入で、何をすればよいか分からない。</dd>
+<dt>評価基準</dt><dd>Nielsen 10: ヘルプとドキュメント ／ Nielsen 6: 記憶より認識</dd>
+<dt>根拠</dt><dd><ul><li><code>screenshots/empty/summary_1440_light.png</code></li></ul></dd>
+<dt>改善案</dt><dd>admin のとき、vCenter が 0 台なら概要の先頭に登録への導線（ボタン）を出す。閲覧者には「管理者に登録を依頼してください」と出す。</dd>
+<dt>関連するソース</dt><dd><ul><li><code>frontend/src/panels/summary/</code></li></ul></dd>
+<dt>受け入れ条件</dt><dd><ul><li>vCenter が 0 台のとき、admin の概要に「設定 › vCenter」を開くボタンが出る</li></ul></dd>
+<dt>スクリーンショット</dt><dd class="shots"><a href="screenshots/empty/summary_1440_light.png"><img class="thumb" src="screenshots/empty/summary_1440_light.png" alt="screenshots/empty/summary_1440_light.png"></a><a href="screenshots/empty/events_1440_light.png"><img class="thumb" src="screenshots/empty/events_1440_light.png" alt="screenshots/empty/events_1440_light.png"></a></dd>
+</dl></section><section class="card" id="UX-017">
+<h3>UX-017 ログインに失敗した後、フォーカスがページの先頭（body）に戻る</h3>
+<p class="meta"><span class="sev low">低</span> 根拠: 主観（評価者の判断を含む提案）　難易度: 低　対象: ログイン</p>
+<div class="cmp"><figure><figcaption>改善前</figcaption><a href="screenshots/states/S10-input-login-wrong_after.png"><img src="screenshots/states/S10-input-login-wrong_after.png" alt="UX-017 改善前"></a></figure><figure><figcaption>改善案（モックアップ）</figcaption><a href="proposals/P-UX-017_login-focus.png"><img src="proposals/P-UX-017_login-focus.png" alt="UX-017 改善案"></a></figure></div>
+<dl>
+<dt>再現手順</dt><dd><ol><li>誤ったパスワードでログインする</li><li>フォーカスの位置を確かめる</li></ol></dd>
+<dt>期待する動作</dt><dd>パスワード欄（またはエラー文）にフォーカスが移り、続けて入力し直せる。</dd>
+<dt>実際の動作</dt><dd>エラー文「ユーザー名またはパスワードが正しくありません。」は出るが、document.activeElement は BODY。パスワード欄は空になる。</dd>
+<dt>影響</dt><dd>キーボードの利用者は、もう一度パスワード欄まで移動する必要がある。</dd>
+<dt>評価基準</dt><dd>WCAG 2.2 2.4.3 フォーカス順序（評価者の判断） ／ 業務効率</dd>
+<dt>根拠</dt><dd><ul><li><code>accessibility/states.json（S10）</code></li><li><code>frontend/src/auth/LoginScreen.tsx:21-32</code></li></ul></dd>
+<dt>改善案</dt><dd>失敗したらパスワード欄にフォーカスを移す。エラー文は role=&quot;alert&quot; のまま。</dd>
+<dt>関連するソース</dt><dd><ul><li><code>frontend/src/auth/LoginScreen.tsx</code></li></ul></dd>
+<dt>受け入れ条件</dt><dd><ul><li>ログインに失敗した後、パスワード欄にフォーカスがある</li></ul></dd>
+<dt>スクリーンショット</dt><dd class="shots"><a href="screenshots/states/S10-input-login-wrong_after.png"><img class="thumb" src="screenshots/states/S10-input-login-wrong_after.png" alt="screenshots/states/S10-input-login-wrong_after.png"></a></dd>
+</dl></section><section class="card" id="UX-018">
+<h3>UX-018 操作部品の高さが設計方針の 44px を下回るものが多い（タイムライン以外を 44px に統一する）</h3>
+<p class="meta"><span class="sev low">低</span> 根拠: 客観（検出・計測）　難易度: 中　対象: 全画面（特にタイムライン・イベント・設定）</p>
+<div class="cmp"><figure><figcaption>改善前</figcaption><a href="screenshots/screens/timeline_1440_light.png"><img src="screenshots/screens/timeline_1440_light.png" alt="UX-018 改善前"></a></figure><figure><figcaption>改善案（モックアップ）</figcaption><a href="proposals/P-UX-018_target-size.png"><img src="proposals/P-UX-018_target-size.png" alt="UX-018 改善案"></a></figure></div>
+<dl>
+<dt>再現手順</dt><dd><ol><li>全画面で、表示中の button・入力・summary などの寸法を計測する</li></ol></dd>
+<dt>期待する動作</dt><dd>設計文書 1.1「ボタン・入力欄は最小高さ 44px」を満たす。</dd>
+<dt>実際の動作</dt><dd>1440・ライトで高さ 44px 未満の操作部品はタイムライン 57 件、イベント 56 件、概要 34 件、ログ 21 件、設定の各画面 12〜13 件など、タイムライン以外の 19 画面の合計で 257 件（計測値。ヘッダーの「使い方を表示」など全画面に共通の部品、行内のリンクや summary も含む）。例: 灰色のボタン 32〜36px、タイムラインの段のボタン 32px、「使い方を表示」22px。WCAG 2.5.8（24px）未満は、行内リンク・チェックボックスなどの例外に当たるものが多く、タイムラインのアラームの帯（高さ 10px）は同じ操作が別の場所でできるかで判断が分かれる（未判定）。</dd>
+<dt>影響</dt><dd>設計方針との差が広がると、画面ごとに押しやすさが違ってくる。</dd>
+<dt>評価基準</dt><dd>既存のデザインシステムとの整合（1.1 タッチターゲット） ／ WCAG 2.2 2.5.8 ターゲットサイズ（最低限）は未判定</dd>
+<dt>根拠</dt><dd><ul><li><code>accessibility/sweep-seed.json（under44, under24）</code></li></ul></dd>
+<dt>改善案</dt><dd>（2026-12-06 に利用者と方針を決定）タイムライン以外の画面は、ボタン・入力欄などの操作部品を設計文書どおり最小高さ 44px に統一する。タイムラインは情報の密度を優先し、対象外として設計文書に例外を書く。行内のリンク・チェックボックスなど WCAG 2.5.8 の例外に当たるものの扱いも設計文書に書く。一覧の行を詰める UX-011 とは、ボタンを小さくするのではなく配置（横に並べる）で行の高さを減らすことで両立させる。</dd>
+<dt>関連するソース</dt><dd><ul><li><code>docs/design/design-ui-ux.md 1.1（タイムラインの例外を追記）</code></li><li><code>frontend/src/styles/toolbar.css</code></li><li><code>frontend/src/styles/forms.css</code></li><li><code>frontend/src/App.css（ヘッダーの「使い方を表示」など）</code></li></ul></dd>
+<dt>受け入れ条件</dt><dd><ul><li>設計文書 1.1 に、タイムラインを対象外とすることと、行内リンクなどの例外が書かれている</li><li>sweep-seed.json と同じ方法で計測したとき、タイムライン以外の画面で、例外に当たらない 44px 未満の操作部品が 0 件</li><li>タイムラインの見た目と計測値は変わらない</li></ul></dd>
+<dt>スクリーンショット</dt><dd class="shots"><a href="screenshots/screens/timeline_1440_light.png"><img class="thumb" src="screenshots/screens/timeline_1440_light.png" alt="screenshots/screens/timeline_1440_light.png"></a></dd>
+</dl></section><section class="card" id="UX-019">
+<h3>UX-019 チャットの添付用のファイル入力が、見えないのに Tab で止まり、名前もない</h3>
+<p class="meta"><span class="sev low">低</span> 根拠: 客観（検出・計測）　難易度: 低　対象: チャット</p>
+<div class="cmp"><figure><figcaption>改善前</figcaption><a href="screenshots/screens/chat_1440_light.png"><img src="screenshots/screens/chat_1440_light.png" alt="UX-019 改善前"></a></figure><figure><figcaption>改善案（モックアップ）</figcaption><a href="proposals/P-UX-019_file-input.png"><img src="proposals/P-UX-019_file-input.png" alt="UX-019 改善案"></a></figure></div>
+<dl>
+<dt>再現手順</dt><dd><ol><li>チャットを開き、axe-core を実行する</li></ol></dd>
+<dt>期待する動作</dt><dd>見えない入力はフォーカスを受けないか、名前が付いている（設定 › チャットの同種の入力は aria-label あり）。</dd>
+<dt>実際の動作</dt><dd>axe の label 違反 1 件（.chat-panel__attachment-input）。1px に縮めて隠しているが tabindex は既定のまま。チャットの先頭から Tab を押すと 16 回目でこの入力に止まった（30 回ごとに繰り返し）。</dd>
+<dt>影響</dt><dd>キーボード・スクリーンリーダーの利用者が、名前のない見えない部品に止まる。</dd>
+<dt>評価基準</dt><dd>WCAG 2.2 4.1.2 名前・役割・値 ／ WCAG 2.2 2.4.7 フォーカスの可視化</dd>
+<dt>根拠</dt><dd><ul><li><code>accessibility/axe/seed/chat_1440_light.json（label）</code></li><li><code>accessibility/verify-ux004-ux019.json（Tab の 16・46・76 回目）</code></li><li><code>frontend/src/panels/chat/ChatAttachmentBar.tsx:50-57</code></li><li><code>frontend/src/panels/chat/ChatPanel.css:201</code></li></ul></dd>
+<dt>改善案</dt><dd>ファイル入力に tabIndex={-1} と aria-hidden=&quot;true&quot; を付け、操作は隣の「ファイルを添付」ボタンに一本化する。</dd>
+<dt>関連するソース</dt><dd><ul><li><code>frontend/src/panels/chat/ChatAttachmentBar.tsx</code></li></ul></dd>
+<dt>受け入れ条件</dt><dd><ul><li>チャットで axe の label 違反が 0 件</li><li>Tab で添付のファイル入力に止まらない</li></ul></dd>
+<dt>スクリーンショット</dt><dd class="shots"><a href="screenshots/screens/chat_1440_light.png"><img class="thumb" src="screenshots/screens/chat_1440_light.png" alt="screenshots/screens/chat_1440_light.png"></a></dd>
+</dl></section>
+<h2>6. 良かった点</h2><ul><li>3 解像度・明暗の両テーマ・全 20 画面で横スクロールは発生しなかった（sweep-seed.json の horizontalScroll がすべて false）。</li><li>イベント画面で Tab を 30 回押したとき、すべての移動先にフォーカスリングが表示された（keyboard-events-tab-sequence.json）。</li><li>セッションが切れたときはログイン画面に戻り、「ログインの有効期限が切れました。再度ログインしてください。」と理由が出た（S17）。</li><li>イベントのインシデントへの追加は 3 クリック・1 選択で終わり、「1 件を追加しました」と「インシデントを開く」が示された（シナリオ A）。</li><li>削除・無効化には確認があった（ただし文言は UX-015）。保存の失敗時に入力内容は消えなかった（S05）。</li><li>html の lang は ja、main ランドマークと h1 が 1 つずつあり、メインタブは aria-current=&quot;page&quot; で選択中を示している。</li></ul>
+<h2>7. 未検証の項目</h2><ul><li>スクリーンリーダー（VoiceOver・NVDA）での実際の読み上げ。</li><li>200% 拡大（1.4.4）と 400% 相当のリフロー（1.4.10）、1366px 未満の幅。</li><li>フォーカスが固定要素に隠れないか（2.4.11）の網羅的な確認（Tab の移動はイベント画面の 30 箇所だけ確認）。</li><li>Windows のハイコントラスト（forced-colors）表示。</li><li>実機の vCenter への接続、接続テストの成功時の表示（今回の環境ではモックのホストが名前解決できず 400）。モックモードで接続テストが名前解決に失敗するのが意図どおりかも未確認。</li><li>閲覧者・オペレーターのロールでの画面（admin だけで確認）。</li><li>AD/LDAP の認証ディレクトリ、プラグインの導入、診断コマンドの実行、チャットの LLM 応答（モック）の各操作の流れ。</li><li>PostgreSQL の環境、長時間の運用（セッションの自然な期限切れ、データ量が多いときの表示速度）。</li><li>ブラウザ標準の検証メッセージの言語はブラウザの表示言語に依存する（今回の Chromium では英語）。</li><li>イベント以外の一覧（ログ・通知履歴・ダイジェスト等）で、読み込み中・取得失敗の表示が UX-003/004 と同じかどうか。</li><li>axe-core は WCAG の一部しか自動判定できない（incomplete の項目は accessibility/axe/ の各 JSON に記録）。</li></ul>
+<h2>8. 製品のソースを変更していないことの確認</h2><p>評価を終えた時点（レポートをリポジトリに入れる前）の状態。追跡中のファイルに差分はない。レポートは当時 <code>reports/</code>（.gitignore の対象）に出力していたため一覧に出ない。ルートの <code>package.json</code>・<code>pnpm-lock.yaml</code>（未追跡）は評価を始める前から存在していたもの（作成 2026-12-06 20:23:39）で、評価では変更していない。</p><pre>$ git diff --stat HEAD
+（差分なし）
+
+$ git status --porcelain
+?? package.json
+?? pnpm-lock.yaml</pre>
+<h2>9. 次の進め方（提案）</h2><p>改善の実装は承認後に別タスクで行う。まとめ方の案:</p>
+<ol><li>エラー文と一覧の状態（UX-001・002・003・004・006）</li><li>アクセシビリティの属性と色（UX-007・008・009・019）</li><li>メインタブと確認ダイアログ（UX-010・015）</li><li>一覧の密度・表記・検証の統一（UX-011・012・013・014）</li><li>タッチターゲットの統一（UX-018）: タイムライン以外の画面を 44px にそろえる</li></ol>
+<h3>9.1 決定した方針（2026-12-06）</h3><ul><li>UX-013: アラートのレベルの「クリティカル」と vCenter の重大度の「重大」は、別の語のままとする。</li><li>UX-018: タイムライン以外の画面の操作部品を、設計文書どおり最小高さ 44px に統一する。タイムラインは対象外。</li><li>UX-010: タブ行は横幅に合わせて収まるだけタブを表示し、「…」は横幅によらず常に表示する（当初の案 A・B は取り下げ）。</li></ul>
+<h3>9.2 リポジトリに入れたファイル</h3><p>巡回で撮ったスクリーンショット（20 画面 × 3 解像度 × 明暗）のうち、リポジトリにはこのレポートが参照するものだけを入れた。残りは <code>tools/</code> の手順で撮り直せる。axe-core の結果（accessibility/axe/）は全件を入れた。</p>
+</main></body></html>

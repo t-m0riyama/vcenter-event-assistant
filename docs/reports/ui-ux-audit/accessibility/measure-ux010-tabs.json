@@ -1,0 +1,131 @@
+[
+  {
+    "viewport": "1920x1080",
+    "mode": "current",
+    "trackWidth": 1104,
+    "widthNeededForAllTabs": 1267,
+    "visible": [
+      "概要（要注意あり）",
+      "イベント",
+      "ログ",
+      "グラフ",
+      "ダイジェスト",
+      "通知履歴",
+      "チャット",
+      "タイムライン"
+    ],
+    "hidden": [
+      "インシデント",
+      "設定"
+    ],
+    "triggerVisible": true,
+    "screenshot": "screenshots/states/UX-010-tabs_1920_current.png"
+  },
+  {
+    "viewport": "1920x1080",
+    "mode": "no-max-width",
+    "trackWidth": 1824,
+    "widthNeededForAllTabs": 1267,
+    "visible": [
+      "概要（要注意あり）",
+      "イベント",
+      "ログ",
+      "グラフ",
+      "ダイジェスト",
+      "通知履歴",
+      "チャット",
+      "タイムライン",
+      "インシデント",
+      "設定"
+    ],
+    "hidden": [],
+    "triggerVisible": true,
+    "screenshot": "screenshots/states/UX-010-tabs_1920_no-max-width.png"
+  },
+  {
+    "viewport": "1440x900",
+    "mode": "current",
+    "trackWidth": 1104,
+    "widthNeededForAllTabs": 1267,
+    "visible": [
+      "概要（要注意あり）",
+      "イベント",
+      "ログ",
+      "グラフ",
+      "ダイジェスト",
+      "通知履歴",
+      "チャット",
+      "タイムライン"
+    ],
+    "hidden": [
+      "インシデント",
+      "設定"
+    ],
+    "triggerVisible": true,
+    "screenshot": "screenshots/states/UX-010-tabs_1440_current.png"
+  },
+  {
+    "viewport": "1440x900",
+    "mode": "no-max-width",
+    "trackWidth": 1344,
+    "widthNeededForAllTabs": 1267,
+    "visible": [
+      "概要（要注意あり）",
+      "イベント",
+      "ログ",
+      "グラフ",
+      "ダイジェスト",
+      "通知履歴",
+      "チャット",
+      "タイムライン",
+      "インシデント",
+      "設定"
+    ],
+    "hidden": [],
+    "triggerVisible": true,
+    "screenshot": "screenshots/states/UX-010-tabs_1440_no-max-width.png"
+  },
+  {
+    "viewport": "1366x768",
+    "mode": "current",
+    "trackWidth": 1104,
+    "widthNeededForAllTabs": 1267,
+    "visible": [
+      "概要（要注意あり）",
+      "イベント",
+      "ログ",
+      "グラフ",
+      "ダイジェスト",
+      "通知履歴",
+      "チャット",
+      "タイムライン"
+    ],
+    "hidden": [
+      "インシデント",
+      "設定"
+    ],
+    "triggerVisible": true,
+    "screenshot": "screenshots/states/UX-010-tabs_1366_current.png"
+  },
+  {
+    "viewport": "1366x768",
+    "mode": "no-max-width",
+    "trackWidth": 1270,
+    "widthNeededForAllTabs": 1267,
+    "visible": [
+      "概要（要注意あり）",
+      "イベント",
+      "ログ",
+      "グラフ",
+      "ダイジェスト",
+      "通知履歴",
+      "チャット",
+      "タイムライン",
+      "インシデント",
+      "設定"
+    ],
+    "hidden": [],
+    "triggerVisible": true,
+    "screenshot": "screenshots/states/UX-010-tabs_1366_no-max-width.png"
+  }
+]
