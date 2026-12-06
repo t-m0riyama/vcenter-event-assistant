@@ -309,7 +309,7 @@ function InstalledPluginsSection({
           />
           <button
             type="button"
-            className="btn btn--gray"
+            className="btn btn--filled"
             disabled={busy || requirement.trim() === ''}
             onClick={() => {
               void onInstallRequirement(requirement.trim()).then(() => setRequirement(''))
