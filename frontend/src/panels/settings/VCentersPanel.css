@@ -44,3 +44,8 @@
 .vcenter-credentials-edit input + input {
   margin-top: var(--spacing-1);
 }
+
+/* 短い値（はい／いいえ・有効／無効）は 1 行で読ませる（Issue #509） */
+.vcenter-list__flag {
+  white-space: nowrap;
+}

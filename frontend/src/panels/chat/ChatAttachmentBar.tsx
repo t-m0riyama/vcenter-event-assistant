@@ -53,6 +53,9 @@ export function ChatAttachmentBar({
           multiple
           accept={CHAT_ATTACHMENT_ACCEPT}
           className="chat-panel__attachment-input"
+          // 見えない入力。操作は隣の「ファイルを添付」に一本化し、Tab でも読み上げでも止まらないようにする（Issue #516）
+          tabIndex={-1}
+          aria-hidden="true"
           onChange={onFileInputChange}
         />
         <button

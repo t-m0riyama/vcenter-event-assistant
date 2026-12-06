@@ -156,6 +156,25 @@ describe('VCentersPanel protocol selector', () => {
     }
   })
 
+  it.each([
+    [true, '有効', true, '無効にする'],
+    [false, '無効', false, '有効にする'],
+  ])('一覧の「有効」列は折り返さないバッジで示し、行の操作は動詞にする（有効: %s → %s）', async (isEnabled, label, success, action) => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/inventory/status'
+      ? jsonResponse(inventory)
+      : jsonResponse([{ ...center, is_enabled: isEnabled }])))
+    render(<TimeZoneProvider><VCentersPanel onError={vi.fn()} /></TimeZoneProvider>)
+    const row = (await screen.findByText('lab')).closest('tr')!
+    const badge = within(row).getByText(label)
+    expect(badge).toHaveClass('badge')
+    expect(badge.classList.contains('badge--success')).toBe(success)
+    expect(badge.closest('td')).toHaveClass('vcenter-list__flag')
+    expect(within(row).getByText('はい').closest('td')).toHaveClass('vcenter-list__flag')
+    // 状態（バッジ）と操作（ボタン）を同じ語にしない
+    expect(within(row).getByRole('button', { name: action })).toBeInTheDocument()
+    expect(within(row).queryByRole('button', { name: label })).not.toBeInTheDocument()
+  })
+
   it('成功も失敗もない接続の収集状態を未収集と表示する', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/inventory/status'
       ? jsonResponse({

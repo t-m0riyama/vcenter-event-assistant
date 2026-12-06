@@ -17,10 +17,7 @@ import { describe, expect, it } from 'vitest'
 const MIN_CONTRAST = 3
 
 /** 3:1 に届かないと分かっていて残している組。直したら外す。 */
-const KNOWN_LOW_CONTRAST = new Set([
-  // 定義の無い --color-fill-secondary の予備の明るい地を、暗いテーマでも使っている
-  'App.css .mock-mode-banner dark',
-])
+const KNOWN_LOW_CONTRAST = new Set<string>([])
 
 const srcDir = join(dirname(fileURLToPath(import.meta.url)), '..')
 const stripComments = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, '')
@@ -119,6 +116,13 @@ const contrastPairs = [
   ['--color-text-secondary', '--color-gray-100', 4.5],
   ['--color-accent-text', '--color-background-elevated', 4.5],
   ['--color-accent-text', '--color-primary-50', 4.5],
+  // 行内のリンク（.timeline-link など）・選択中のタブの文字（Issue #504）。
+  ['--color-accent-text', '--color-gray-50', 4.5],
+  ['--color-accent-text', '--color-page-background', 4.5],
+  ['--color-accent-text', '--color-error-surface', 4.5],
+  // 「成功」などの文字（Issue #504）。
+  ['--color-success-text', '--color-background-elevated', 4.5],
+  ['--color-success-text', '--color-background-secondary', 4.5],
   // 調査の見出しの「次にすること」の文。
   ['--color-text-primary', '--color-primary-50', 4.5],
   // 手掛かりのタブと時刻順の開閉のフォーカス枠。
@@ -190,6 +194,17 @@ function cssFiles(dir: string): string[] {
   })
 }
 
+/** テストを除く TS・TSX のソース（インラインの style の検査に使う）。 */
+function tsxSources(): { file: string; text: string }[] {
+  const walk = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const path = join(dir, entry.name)
+      if (entry.isDirectory()) return walk(path)
+      return /\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name) ? [path] : []
+    })
+  return walk(srcDir).map((path) => ({ file: relative(srcDir, path), text: readFileSync(path, 'utf8') }))
+}
+
 type Pair = { where: string; background: string; foreground: string }
 
 /** 1 つの規則の中にある、地と文字の色の組を拾う。 */
@@ -223,6 +238,37 @@ describe('地と文字の色の組', () => {
     [background, foreground].some((value) => [...value.matchAll(/var\((--[\w-]+)/g)].some(([, name]) => localProperties.has(name) && !(name in themes.light)))
   const pairs = sources.flatMap(({ file, css }) => colorPairs(css, file)).filter((pair) => !usesLocalProperty(pair))
 
+  it('文字に塗り用の青・緑を直接使わない（文字は --color-accent-text・--color-success-text）', () => {
+    // 折れ線の図形（currentColor で描く）は文字ではないので 3:1 で足りる
+    const figures = new Set(['panels/summary/SummaryPanel.css .stat__spark'])
+    const inline = tsxSources()
+      .filter(({ text }) => /color\s*:\s*['"`]var\(\s*--color-(?:primary|success)\s*[,)]/.test(text))
+      .map(({ file }) => `${file} (inline style)`)
+    const found = inline.concat(sources.flatMap(({ file, css }) =>
+      [...stripComments(css).matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+        .filter(([, , body]) => /(?:^|[;\n])\s*color\s*:\s*var\(\s*--color-(?:primary|success)\s*[,)]/.test(body))
+        .map(([, selectorText]) => `${file} ${selectorText.trim().split('\n').pop()!.trim()}`)
+        .filter((where) => !figures.has(where)),
+    ))
+    expect(found).toEqual([])
+  })
+
+  it('variables.css に定義のない --color-* を参照しない', () => {
+    const defined = new Set(Object.keys(themes.light).concat(Object.keys(themes.dark)))
+    const files = [
+      ...cssFiles(srcDir).map((path) => ({ file: relative(srcDir, path), text: readFileSync(path, 'utf8') })),
+      ...tsxSources(),
+    ]
+    // コメントに書いた古い名前では落とさない（CSS も TS も /* */ と // を除く）
+    const undefinedRefs = files.flatMap(({ file, text }) =>
+      [...stripComments(text).replace(/(^|[^:])\/\/.*$/gm, '$1').matchAll(/var\(\s*(--color-[\w-]+)/g)]
+        .map(([, name]) => name)
+        .filter((name) => !defined.has(name))
+        .map((name) => `${file} ${name}`),
+    )
+    expect(undefinedRefs).toEqual([])
+  })
+
   it('エラーの文字に図形用の赤を直接使わない', () => {
     const usesFigureColorForText = sources
       .filter(({ css }) => /(?:^|[;{])\s*color\s*:\s*var\(\s*--color-error\s*\)/m.test(stripComments(css)))
@@ -244,6 +290,8 @@ describe('地と文字の色の組', () => {
     ['styles/forms.css', '.disabled-action > .btn:disabled', 'background: var(--color-disabled-surface)'],
     ['styles/forms.css', '.disabled-action > .btn:disabled', 'opacity: 1'],
     ['styles/badges.css', '.badge--info', 'color: var(--color-accent-text)'],
+    ['styles/badges.css', '.badge--success', 'color: var(--color-success-text)'],
+    ['styles/badges.css', '.badge--success', 'background: var(--color-success-surface)'],
     ['styles/badges.css', '.badge--warning', 'background: var(--color-warning-surface)'],
     ['styles/badges.css', '.score-badge--elevated', 'background: var(--color-warning-surface)'],
     ['App.css', '.tab-attention-dot', 'background: var(--color-critical-figure)'],

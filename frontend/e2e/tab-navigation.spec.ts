@@ -65,7 +65,7 @@ test('三点メニューから全タブにアクセスでき、狭い画面で�
     verticalOverflow: element.scrollHeight > element.clientHeight,
   }))).toEqual({ horizontalOverflow: true, verticalOverflow: false })
   await settings.getByRole('button', { name: 'チャット', exact: true }).click()
-  await expect(settings.getByRole('button', { name: 'チャット', exact: true })).toHaveAttribute('aria-selected', 'true')
+  await expect(settings.getByRole('button', { name: 'チャット', exact: true })).toHaveAttribute('aria-current', 'page')
   await expect.poll(() => settings.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0)
 
   await page.setViewportSize({ width: 1280, height: 720 })
@@ -78,7 +78,7 @@ test('三点メニューから全タブにアクセスでき、狭い画面で�
   await page.evaluate(() => { window.location.hash = '#/events' })
   await expect(settings).toBeHidden()
   await page.goBack()
-  await expect(settings.getByRole('button', { name: 'チャット', exact: true })).toHaveAttribute('aria-selected', 'true')
+  await expect(settings.getByRole('button', { name: 'チャット', exact: true })).toHaveAttribute('aria-current', 'page')
   await page.goForward()
   await expect(nav.getByRole('button', { name: 'イベント' })).toHaveAttribute('aria-current', 'page')
 })

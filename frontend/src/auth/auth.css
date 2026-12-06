@@ -96,7 +96,7 @@
 
 /* admin はロールの表示と同じ色にして、権限の強い利用者だと分かるようにする。 */
 .user-menu__avatar--admin {
-  color: var(--color-primary);
+  color: var(--color-accent-text);
   border-color: var(--color-primary);
   background: var(--color-primary-50);
 }
@@ -163,7 +163,7 @@
 }
 
 .user-menu__role--admin {
-  color: var(--color-primary);
+  color: var(--color-accent-text);
   border-color: var(--color-primary);
   background: var(--color-primary-50);
 }
@@ -215,7 +215,7 @@
 
 .change-password-dialog__done {
   margin: 0;
-  color: var(--color-success);
+  color: var(--color-success-text);
   font-size: var(--font-size-footnote);
 }
 

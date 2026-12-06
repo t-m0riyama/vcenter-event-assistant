@@ -53,7 +53,7 @@ html[data-theme='dark'] .header__logo--dark {
   padding: var(--spacing-2) var(--spacing-3);
   font-size: var(--font-size-footnote);
   color: var(--color-text-secondary);
-  background: var(--color-fill-secondary, #f2f2f7);
+  background: var(--color-background-secondary);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-button);
 }
@@ -235,7 +235,7 @@ html[data-theme='dark'] .header__logo--dark {
 }
 
 .tabs__menu-item[aria-checked='true'] {
-  color: var(--color-primary);
+  color: var(--color-accent-text);
   font-weight: var(--font-weight-semibold);
 }
 
@@ -319,7 +319,7 @@ html[data-theme='dark'] .header__logo--dark {
 }
 
 .tabs__tab.active {
-  color: var(--color-primary);
+  color: var(--color-accent-text);
   font-weight: var(--font-weight-semibold);
 }
 
@@ -380,7 +380,7 @@ html[data-theme='dark'] .header__logo--dark {
 }
 
 .settings-subtabs button.active {
-  color: var(--color-primary);
+  color: var(--color-accent-text);
   font-weight: var(--font-weight-semibold);
 }
 

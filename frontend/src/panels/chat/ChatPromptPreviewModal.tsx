@@ -87,11 +87,11 @@ export function ChatPromptPreviewModal({
           </p>
         )}
 
-        <nav className="tabs" style={{ marginBottom: '1rem', borderBottom: '1px solid var(--border-color, #e0e0e0)' }}>
+        <div role="group" aria-label="プレビューの表示" className="tabs" style={{ marginBottom: '1rem', borderBottom: '1px solid var(--color-border)' }}>
           <button
             type="button"
             className={activeTab === 'history' ? 'active' : undefined}
-            aria-selected={activeTab === 'history'}
+            aria-pressed={activeTab === 'history'}
             onClick={() => setActiveTab('history')}
           >
             <span className="tab-button__inner">
@@ -101,14 +101,14 @@ export function ChatPromptPreviewModal({
           <button
             type="button"
             className={activeTab === 'context' ? 'active' : undefined}
-            aria-selected={activeTab === 'context'}
+            aria-pressed={activeTab === 'context'}
             onClick={() => setActiveTab('context')}
           >
             <span className="tab-button__inner">
               <span className="tab-button__label">バックグラウンドコンテキスト（最新）</span>
             </span>
           </button>
-        </nav>
+        </div>
 
         <div className="chat-prompt-preview-modal__content" style={{ maxHeight: '60vh', overflowY: 'auto' }}>
           {activeTab === 'context' && (

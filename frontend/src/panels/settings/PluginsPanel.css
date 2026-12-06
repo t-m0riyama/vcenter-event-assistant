@@ -56,7 +56,7 @@
 }
 
 .plugin-status-badge--enabled {
-  color: var(--color-success);
+  color: var(--color-success-text);
   background: color-mix(in srgb, var(--color-success) 15%, transparent);
 }
 

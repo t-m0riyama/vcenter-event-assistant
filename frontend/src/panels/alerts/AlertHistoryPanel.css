@@ -81,7 +81,7 @@
 
 .state-badge.resolved {
   background: color-mix(in srgb, var(--color-success) 15%, transparent);
-  color: var(--color-success);
+  color: var(--color-success-text);
 }
 
 .state-badge.stale {
@@ -90,7 +90,7 @@
 }
 
 .success-tag {
-  color: var(--color-success, #32d74b);
+  color: var(--color-success-text);
   font-size: var(--font-size-caption2);
 }
 

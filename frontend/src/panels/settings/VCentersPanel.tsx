@@ -508,8 +508,10 @@ export function VCentersPanel({ onError }: { onError: (e: string | null) => void
                   <td>
                     {v.protocol}://{v.host}:{v.port}
                   </td>
-                  <td>{v.protocol === 'https' && v.verify_ssl ? 'はい' : 'いいえ'}</td>
-                  <td>{v.is_enabled ? 'はい' : 'いいえ'}</td>
+                  <td className="vcenter-list__flag">{v.protocol === 'https' && v.verify_ssl ? 'はい' : 'いいえ'}</td>
+                  <td className="vcenter-list__flag">
+                    <span className={v.is_enabled ? 'badge badge--success' : 'badge'}>{v.is_enabled ? '有効' : '無効'}</span>
+                  </td>
                   <td>{v.username}</td>
                   {!editingId && (
                     <td>
@@ -545,7 +547,7 @@ export function VCentersPanel({ onError }: { onError: (e: string | null) => void
                           className="btn btn--gray"
                           onClick={() => void toggleEnabled(v)}
                         >
-                          {v.is_enabled ? '無効' : '有効'}
+                          {v.is_enabled ? '無効にする' : '有効にする'}
                         </button>
                         <button type="button" className="btn btn--danger" onClick={() => void remove(v.id)}>
                           削除
