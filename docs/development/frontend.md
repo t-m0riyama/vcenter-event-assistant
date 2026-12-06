@@ -161,6 +161,12 @@ uv run scripts/capture_ui_screenshots.py --spawn-server
 - 操作部品の高さは 44px 以上にする（タイムラインと文字で示す操作は例外。[設計文書 1.1](../design/design-ui-ux.md)）。専用のクラスで `.btn` などを上書きするとき、`min-height` を下げない。`frontend/src/styles/touchTarget.test.ts` が CSS の宣言を検査する。
 - 宣言の検査は余白だけで高さが決まる部品（`summary` など）を拾えない。部品を足したり変えたりしたら、初期表示だけでなく開いた状態（ダイアログ・メニュー・編集行・プラグインの設定）でも、ブラウザで高さを確かめる。
 
+### 入力の検証
+
+- 入力を確かめるフォームは `noValidate` にし、`hooks/useFieldErrors.tsx` で理由を欄の直下に日本語で出す（[設計文書 1.5](../design/design-ui-ux.md)）。`required` や `min` だけに任せると、ブラウザ標準の吹き出しが英語で出る。
+- 欄は `form-grid__field` で包み、理由を同じ枠に置く。横に並ぶフォームでは、理由が出た欄だけ高くなって入力欄の高さがずれないかをブラウザで確かめる。
+- `type="number"` の欄を `Number(e.target.value)` で持つと、空にした欄は 0 になる。範囲はサーバーの規則と同じものを画面でも確かめる。
+
 ### 取り消せない操作（送ったら戻せない要求）
 
 診断の実行のように、一度送ると取り消せない要求を出す画面では、次を確かめる。

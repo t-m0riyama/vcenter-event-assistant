@@ -16,12 +16,6 @@
   font-size: var(--font-size-footnote);
 }
 
-.users-panel__field-error {
-  margin: 0;
-  color: var(--color-error-text);
-  font-size: var(--font-size-footnote);
-}
-
 .users-panel__name {
   font-weight: var(--font-weight-semibold);
   overflow-wrap: anywhere;
@@ -55,8 +49,20 @@
 .users-panel__password-form {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  /* 確認欄の下にだけ理由が出ても、入力欄の高さを揃える */
+  align-items: flex-start;
   gap: var(--spacing-3);
+}
+
+.users-panel__password-form label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-1);
+}
+
+/* ボタンを入力欄の高さに合わせる（ラベル 1 行・ラベルの間隔・表のセルの入力欄の margin-top の分だけ下げる） */
+.users-panel__password-form .actions {
+  margin-top: calc(1lh + 2 * var(--spacing-1));
 }
 
 .users-panel__password-form label {

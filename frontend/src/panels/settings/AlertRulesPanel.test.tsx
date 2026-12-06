@@ -62,6 +62,36 @@ describe('AlertRulesPanel metric_threshold create', () => {
       expect(body.config.metric_key).toBe('host.cpu.usage_pct')
     })
   })
+
+  it('入力に誤りがあれば送らず、欄の直下に日本語の理由を出す（ブラウザ標準の検証は使わない）', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse([]))
+    vi.stubGlobal('fetch', fetchMock)
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+
+    const name = screen.getByLabelText('ルール名')
+    expect(name.closest('form')).toHaveAttribute('novalidate')
+    fireEvent.change(screen.getByLabelText('閾値'), { target: { value: '150' } })
+    fireEvent.click(screen.getByRole('button', { name: '追加' }))
+
+    const posted = () => fetchMock.mock.calls.some((c) => (c as unknown[])[1] && ((c as unknown[])[1] as RequestInit).method === 'POST')
+    expect(posted()).toBe(false)
+    expect(name).toHaveAttribute('aria-invalid', 'true')
+    expect(name).toHaveAccessibleDescription('ルール名を入力してください。')
+    expect(name).toHaveFocus()
+    expect(screen.getByLabelText('閾値')).toHaveAccessibleDescription('スコアの閾値は 0〜100 で入力してください。')
+
+    // 種別を変えたら前の理由は消え、障害パターンでは再通知間隔を確かめる
+    fireEvent.change(screen.getByLabelText('タイプ'), { target: { value: 'event_pattern' } })
+    expect(screen.queryByText('ルール名を入力してください。')).not.toBeInTheDocument()
+    fireEvent.change(name, { target: { value: 'Pattern rule' } })
+    fireEvent.change(screen.getByLabelText('再通知間隔（分）'), { target: { value: '0' } })
+    fireEvent.click(screen.getByRole('button', { name: '追加' }))
+    expect(posted()).toBe(false)
+    expect(screen.getByLabelText('再通知間隔（分）')).toHaveAccessibleDescription(
+      '再通知間隔は 1 以上の整数（分）で入力してください。',
+    )
+  })
 })
 
 describe('AlertRulesPanel list', () => {

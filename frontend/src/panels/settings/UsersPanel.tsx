@@ -5,6 +5,7 @@ import { ROLE_LABELS } from '../../auth/roles'
 import { useAuth } from '../../auth/useAuth'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { useTimeZone } from '../../datetime/useTimeZone'
+import { useFieldErrors, type FieldErrors } from '../../hooks/useFieldErrors'
 import { toErrorMessage } from '../../utils/errors'
 import './UsersPanel.css'
 
@@ -17,6 +18,33 @@ type CreateForm = {
   role: Role
   password: string
   confirm: string
+}
+
+const CREATE_FIELDS = ['username', 'email', 'password', 'confirm'] as const
+type CreateField = (typeof CREATE_FIELDS)[number]
+const RESET_FIELDS = ['password', 'confirm'] as const
+type ResetField = (typeof RESET_FIELDS)[number]
+
+const PASSWORD_MISMATCH = 'パスワードが一致しません。'
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+$/
+
+/** 作成の入力の理由（欄の直下に出す）。パスワードの長さはサーバーの設定で決まるので、サーバーの応答で知らせる */
+function validateCreateForm(form: CreateForm): FieldErrors<CreateField> {
+  const errors: FieldErrors<CreateField> = {}
+  if (form.username.trim() === '') errors.username = 'ユーザー名を入力してください。'
+  if (form.email.trim() !== '' && !EMAIL_PATTERN.test(form.email.trim())) errors.email = 'メールアドレスの形式で入力してください（例: user@example.com）。'
+  if (form.password === '') errors.password = '初期パスワードを入力してください。'
+  else if (form.confirm === '') errors.confirm = '確認のため、初期パスワードをもう一度入力してください。'
+  else if (form.password !== form.confirm) errors.confirm = PASSWORD_MISMATCH
+  return errors
+}
+
+function validateResetForm(form: PasswordForm): FieldErrors<ResetField> {
+  const errors: FieldErrors<ResetField> = {}
+  if (form.password === '') errors.password = '新しいパスワードを入力してください。'
+  else if (form.confirm === '') errors.confirm = '確認のため、新しいパスワードをもう一度入力してください。'
+  else if (form.password !== form.confirm) errors.confirm = PASSWORD_MISMATCH
+  return errors
 }
 
 const EMPTY_CREATE: CreateForm = {
@@ -126,11 +154,17 @@ export function UsersPanel({
     }
   }
 
+  const createErrors = useFieldErrors(CREATE_FIELDS)
   const createMismatch = form.confirm !== '' && form.password !== form.confirm
-  const canCreate = form.username.trim() !== '' && form.password !== '' && form.password === form.confirm
+  const setCreateField = <K extends keyof CreateForm>(field: K, value: CreateForm[K]) => {
+    setForm((current) => ({ ...current, [field]: value }))
+    if (CREATE_FIELDS.some((f) => f === field)) createErrors.clear(field as CreateField)
+  }
+  /** 確認欄は、入力中に不一致が分かった時点でも理由を出す */
+  const createConfirmMessage = createErrors.errors.confirm ?? (createMismatch ? PASSWORD_MISMATCH : undefined)
 
   const create = async () => {
-    if (!canCreate) return
+    if (createErrors.show(validateCreateForm(form))) return
     const ok = await run(
       () =>
         apiPost('/api/auth/users', {
@@ -142,7 +176,10 @@ export function UsersPanel({
         }),
       `ユーザー ${form.username.trim()} を作成しました。`,
     )
-    if (ok) setForm(EMPTY_CREATE)
+    if (ok) {
+      setForm(EMPTY_CREATE)
+      createErrors.reset()
+    }
   }
 
   const startEdit = (u: ManagedUser) => {
@@ -192,13 +229,19 @@ export function UsersPanel({
     setEditingId(null)
     setPasswordFor(u.id)
     setPasswordForm({ password: '', confirm: '' })
+    resetErrors.reset()
   }
 
+  const resetErrors = useFieldErrors(RESET_FIELDS)
   const resetMismatch = passwordForm.confirm !== '' && passwordForm.password !== passwordForm.confirm
-  const canReset = passwordForm.password !== '' && passwordForm.password === passwordForm.confirm
+  const setResetField = (field: ResetField, value: string) => {
+    setPasswordForm((current) => ({ ...current, [field]: value }))
+    resetErrors.clear(field)
+  }
+  const resetConfirmMessage = resetErrors.errors.confirm ?? (resetMismatch ? PASSWORD_MISMATCH : undefined)
 
   const resetPassword = async (u: ManagedUser) => {
-    if (!canReset) return
+    if (resetErrors.show(validateResetForm(passwordForm))) return
     const ok = await run(
       () => apiPost(`/api/auth/users/${u.id}/password`, { password: passwordForm.password }),
       `${u.username} のパスワードを再設定しました（ロックも解除し、ほかのログインは解除しました）。`,
@@ -238,30 +281,43 @@ export function UsersPanel({
       <h2>ローカルユーザーの作成</h2>
       <form
         className="form-grid users-panel__form"
+        noValidate
         onSubmit={(e) => {
           e.preventDefault()
           void create()
         }}
       >
-        <label>
-          ユーザー名
-          <input
-            value={form.username}
-            autoComplete="off"
-            onChange={(e) => setForm({ ...form, username: e.target.value })}
-          />
-        </label>
+        <div className="form-grid__field">
+          <label>
+            ユーザー名
+            <input
+              {...createErrors.fieldProps('username')}
+              value={form.username}
+              autoComplete="off"
+              onChange={(e) => setCreateField('username', e.target.value)}
+            />
+          </label>
+          {createErrors.fieldError('username')}
+        </div>
         <label>
           表示名（任意）
-          <input value={form.display_name} onChange={(e) => setForm({ ...form, display_name: e.target.value })} />
+          <input value={form.display_name} onChange={(e) => setCreateField('display_name', e.target.value)} />
         </label>
-        <label>
-          メールアドレス（任意）
-          <input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
-        </label>
+        <div className="form-grid__field">
+          <label>
+            メールアドレス（任意）
+            <input
+              {...createErrors.fieldProps('email')}
+              type="email"
+              value={form.email}
+              onChange={(e) => setCreateField('email', e.target.value)}
+            />
+          </label>
+          {createErrors.fieldError('email')}
+        </div>
         <label>
           ロール
-          <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as Role })}>
+          <select value={form.role} onChange={(e) => setCreateField('role', e.target.value as Role)}>
             {ROLES.map((r) => (
               <option key={r} value={r}>
                 {ROLE_LABELS[r]}
@@ -269,28 +325,34 @@ export function UsersPanel({
             ))}
           </select>
         </label>
-        <label>
-          初期パスワード
-          <input
-            type="password"
-            autoComplete="new-password"
-            value={form.password}
-            onChange={(e) => setForm({ ...form, password: e.target.value })}
-          />
-        </label>
-        <label>
-          初期パスワード（確認）
-          <input
-            type="password"
-            autoComplete="new-password"
-            value={form.confirm}
-            aria-invalid={createMismatch}
-            onChange={(e) => setForm({ ...form, confirm: e.target.value })}
-          />
-        </label>
-        {createMismatch && <p className="users-panel__field-error">パスワードが一致しません。</p>}
+        <div className="form-grid__field">
+          <label>
+            初期パスワード
+            <input
+              {...createErrors.fieldProps('password')}
+              type="password"
+              autoComplete="new-password"
+              value={form.password}
+              onChange={(e) => setCreateField('password', e.target.value)}
+            />
+          </label>
+          {createErrors.fieldError('password')}
+        </div>
+        <div className="form-grid__field">
+          <label>
+            初期パスワード（確認）
+            <input
+              {...createErrors.fieldProps('confirm', createConfirmMessage)}
+              type="password"
+              autoComplete="new-password"
+              value={form.confirm}
+              onChange={(e) => setCreateField('confirm', e.target.value)}
+            />
+          </label>
+          {createErrors.fieldError('confirm', createConfirmMessage)}
+        </div>
         <div>
-          <button type="submit" className="btn btn--filled" disabled={!canCreate}>
+          <button type="submit" className="btn btn--filled">
             作成
           </button>
         </div>
@@ -433,33 +495,40 @@ export function UsersPanel({
                     <td colSpan={6}>
                       <form
                         className="users-panel__password-form"
+                        noValidate
                         onSubmit={(e) => {
                           e.preventDefault()
                           void resetPassword(u)
                         }}
                       >
-                        <label>
-                          {u.username} の新しいパスワード
-                          <input
-                            type="password"
-                            autoComplete="new-password"
-                            value={passwordForm.password}
-                            onChange={(e) => setPasswordForm({ ...passwordForm, password: e.target.value })}
-                          />
-                        </label>
-                        <label>
-                          {u.username} の新しいパスワード（確認）
-                          <input
-                            type="password"
-                            autoComplete="new-password"
-                            value={passwordForm.confirm}
-                            aria-invalid={resetMismatch}
-                            onChange={(e) => setPasswordForm({ ...passwordForm, confirm: e.target.value })}
-                          />
-                        </label>
-                        {resetMismatch && <p className="users-panel__field-error">パスワードが一致しません。</p>}
+                        <div className="form-grid__field">
+                          <label>
+                            {u.username} の新しいパスワード
+                            <input
+                              {...resetErrors.fieldProps('password')}
+                              type="password"
+                              autoComplete="new-password"
+                              value={passwordForm.password}
+                              onChange={(e) => setResetField('password', e.target.value)}
+                            />
+                          </label>
+                          {resetErrors.fieldError('password')}
+                        </div>
+                        <div className="form-grid__field">
+                          <label>
+                            {u.username} の新しいパスワード（確認）
+                            <input
+                              {...resetErrors.fieldProps('confirm', resetConfirmMessage)}
+                              type="password"
+                              autoComplete="new-password"
+                              value={passwordForm.confirm}
+                              onChange={(e) => setResetField('confirm', e.target.value)}
+                            />
+                          </label>
+                          {resetErrors.fieldError('confirm', resetConfirmMessage)}
+                        </div>
                         <div className="actions">
-                          <button type="submit" className="btn btn--filled" disabled={!canReset}>
+                          <button type="submit" className="btn btn--filled">
                             再設定
                           </button>
                           <button type="button" className="btn btn--gray" onClick={() => setPasswordFor(null)}>
