@@ -96,13 +96,13 @@ function validateVCenterAddForm(form: VCenterFormState): AddErrors {
 }
 
 /** vCenter 接続設定パネル。 */
-export function VCentersPanel({ onError }: { onError: (e: string | null) => void }) {
+export function VCentersPanel({ onError, active = true }: { onError: (e: string | null) => void; active?: boolean }) {
   const { hasRole } = useAuth()
   const { timeZone } = useTimeZone()
   // 登録・編集・削除は admin、接続テストは operator 以上（サーバの権限と同じ）
   const canEdit = hasRole('admin')
   const canTest = hasRole('operator')
-  const { confirm, dialog: confirmDialog } = useConfirmDialog()
+  const { confirm, dialog: confirmDialog } = useConfirmDialog(active)
   const [list, setList] = useState<VCenter[] | null>(null)
   const [inventoryLoad, setInventoryLoad] = useState<{
     list: VCenter[]

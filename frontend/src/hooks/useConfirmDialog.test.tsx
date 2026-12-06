@@ -15,8 +15,8 @@ const OPTIONS: ConfirmOptions = {
   danger: true,
 }
 
-function Harness({ onResult }: { readonly onResult: (ok: boolean) => void }) {
-  const { confirm, dialog } = useConfirmDialog()
+function Harness({ onResult, active = true }: { readonly onResult: (ok: boolean) => void; readonly active?: boolean }) {
+  const { confirm, dialog } = useConfirmDialog(active)
   return (
     <>
       <button type="button" onClick={() => void confirm(OPTIONS).then(onResult)}>
@@ -72,6 +72,16 @@ describe('useConfirmDialog', () => {
     view.unmount()
     await act(async () => {})
     expect(results).toEqual([false])
+  })
+
+  it('開いたままパネルが隠れたら（タブの移動）、false を返して閉じる', async () => {
+    const results: boolean[] = []
+    const view = render(<Harness onResult={(ok) => results.push(ok)} />)
+    fireEvent.click(screen.getByRole('button', { name: '開く' }))
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument()
+    await act(async () => view.rerender(<Harness onResult={(ok) => results.push(ok)} active={false} />))
+    expect(results).toEqual([false])
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
   })
 
   it('StrictMode でも、開いた確認を取りやめにせず、確定で true を返す', async () => {
