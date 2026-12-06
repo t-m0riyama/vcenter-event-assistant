@@ -10,6 +10,8 @@ const nextAction = (page: Page) => investigationHeader(page).getByRole('group', 
 const stepMenu = (page: Page) => investigationHeader(page).locator('.timeline-investigation-header__menu')
 const stepMenuToggle = (page: Page) => stepMenu(page).locator('summary')
 const timelineViewUrl = '**/api/incident-timeline/view'
+/** 内容の高さが変わったときのページの位置の扱い（applyAnchoring）。 */
+const ANCHORINGS = ['ページの位置を保つ', '既定のアンカー'] as const
 
 for (const { width, height } of [{ width: 390, height: 844 }, { width: 768, height: 1024 }]) {
   test(`幅 ${width}px で現在の段から手順を開き、調査条件と移動先をキーボードで使える`, async ({ page }) => {
@@ -386,13 +388,13 @@ test('短い画面でも 360px の列を見出しに隠さずに表示し、ペ�
   expect(await items.evaluate((element) => element.getBoundingClientRect().bottom - window.innerHeight)).toBeLessThanOrEqual(1)
 })
 
-for (const change of ['注記を開く', 'エラーを表示する'] as const) for (const destination of ['確かめていた行', '一覧の見出し'] as const) {
-  test(`段 3 で${change}と固定の見出しが伸びても一覧が隠れない（移動先: ${destination}）`, async ({ page }) => {
+for (const anchoring of ANCHORINGS) for (const change of ['注記を開く', 'エラーを表示する'] as const) for (const destination of ['確かめていた行', '一覧の見出し'] as const) {
+  test(`段 3 で${change}と固定の見出しが伸びても一覧が隠れない（移動先: ${destination}、${anchoring}）`, async ({ page }) => {
     const { items, header, markers, band, row } = await openWorkbench(page, {
       markedRows: [25],
       withNotices: change === '注記を開く',
     })
-    await keepPageOffsetOnResize(page)
+    await applyAnchoring(page, anchoring)
     await markers.getByRole('button', { name: /一覧でこの 1 行を強調/ }).click()
     let heading: Locator
     if (destination === '確かめていた行') {
@@ -432,6 +434,8 @@ for (const change of ['注記を開く', 'エラーを表示する'] as const) f
       await expect(header.getByRole('alert')).toHaveCount(0)
     }
     await expectBelow(band, header)
+    // 戻しすぎ（アンカーの補正と戻しの二重など）も見分ける。
+    await expectColumnAttached(items, header)
   })
 }
 
@@ -707,11 +711,9 @@ for (const { width, height, maxHeight, anchorMinute } of [
   })
 }
 
-test('段 3 で「次の行」で列の中を送ってから読み直しに失敗し、再読み込みしても強調の帯が隠れない', async ({ page }) => {
-  const { items, header, markers, band, row } = await openWorkbench(page, { markedRows: [25, 26] })
-  await keepPageOffsetOnResize(page)
+/** 段 3 で強調した 2 行のうち、一覧の見出しから「次の行」で列の中を送り、段の見出しを列の外へ出す。 */
+async function moveToNextRowInColumn(page: Page, { items, header, markers, band, row }: Awaited<ReturnType<typeof openWorkbench>>) {
   await markers.getByRole('button', { name: /一覧でこの 2 行を強調/ }).click()
-  // 一覧の見出しから「次の行」で列の中を送る。
   await clickInPlace(page, investigationSteps(page).getByRole('button', { name: '出来事の一覧を見る' }))
   await expect(stepButton(page, '3 出来事で確かめる')).toHaveAttribute('aria-current', 'step')
   await band.getByRole('button', { name: '次の行' }).click()
@@ -720,16 +722,57 @@ test('段 3 で「次の行」で列の中を送ってから読み直しに失�
   await expect.poll(() => items.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
   await expect(items.getByRole('heading', { name: '出来事の一覧', exact: true })).not.toBeInViewport()
   await expectBelow(band, header)
+}
 
-  await failNextTimelineLoad(page)
-  await clickInPlace(page, header.getByRole('button', { name: '更新', exact: true }))
-  await expect(header.getByRole('alert')).toBeVisible()
-  // 結果が消えて列の上の欄が縮んでも、一覧の列が見出しの裏へ引き上げられない。
-  await expectBelow(items, header, 0)
-  await clickInPlace(page, header.getByRole('button', { name: '再読み込み', exact: true }))
-  await expect(header.getByRole('alert')).toHaveCount(0)
-  await expectBelow(band, header)
-})
+for (const anchoring of ANCHORINGS) {
+  test(`段 3 で「次の行」で列の中を送ってから「詳しく」を開いても強調の帯と行が隠れない（${anchoring}）`, async ({ page }) => {
+    const workbench = await openWorkbench(page, { markedRows: [25, 26], withNotices: true })
+    const { items, header, band, row } = workbench
+    await applyAnchoring(page, anchoring)
+    await moveToNextRowInColumn(page, workbench)
+    const originalHeaderHeight = (await header.boundingBox())!.height
+
+    const notes = header.locator('.timeline-notices')
+    await clickInPlace(page, header.getByRole('button', { name: '詳しく' }))
+    await expect(notes).toBeVisible()
+    await expect.poll(async () => (await header.boundingBox())!.height).toBeGreaterThan(originalHeaderHeight)
+    // データは替わらないが、伸びた見出しの裏に入った分だけページを戻す（列の中の位置は変えない）。
+    await expectBelow(band, header)
+    await expectBelow(row(26), band)
+    await expectColumnAttached(items, header)
+  })
+
+  test(`段 3 で「次の行」で列の中を送ってから読み直しに失敗し、再読み込みしても強調の帯が隠れず、確かめていた行に戻れる（${anchoring}）`, async ({ page }) => {
+    const workbench = await openWorkbench(page, { markedRows: [25, 26] })
+    const { items, header, band, row } = workbench
+    await applyAnchoring(page, anchoring)
+    await moveToNextRowInColumn(page, workbench)
+
+    await failNextTimelineLoad(page)
+    await clickInPlace(page, header.getByRole('button', { name: '更新', exact: true }))
+    await expect(header.getByRole('alert')).toBeVisible()
+    // 結果が消えて列の上の欄が縮んでも、一覧の列が見出しの裏へ引き上げられない。
+    await expectBelow(items, header, 0)
+    await clickInPlace(page, header.getByRole('button', { name: '再読み込み', exact: true }))
+    await expect(header.getByRole('alert')).toHaveCount(0)
+    await expectBelow(band, header)
+    await expectColumnAttached(items, header)
+
+    // 失敗で列の中の位置は先頭に戻る（仕様、Issue #478）。確かめていた行へは「確かめていた行に戻る」で戻る。
+    await clickInPlace(page, nextAction(page).getByRole('button', { name: /^確かめていた行に戻る（/ }))
+    await expect(row(26)).toBeFocused()
+    await expectBelow(band, header)
+    await expectBelow(row(26), band)
+  })
+}
+
+/**
+ * 内容の高さが変わったときのブラウザのふるまいを選ぶ。
+ * 「既定のアンカー」は Chromium の既定（overflow-anchor: auto）のまま。アンカーの補正と列の戻しが二重にならないかを確かめる。
+ */
+async function applyAnchoring(page: Page, anchoring: typeof ANCHORINGS[number]) {
+  if (anchoring === 'ページの位置を保つ') await keepPageOffsetOnResize(page)
+}
 
 /** 内容の高さが変わっても元のページ位置を保つブラウザの挙動を再現する。 */
 async function keepPageOffsetOnResize(page: Page) {
@@ -799,6 +842,22 @@ async function expectNearestShadow(row: Locator) {
     return { boxShadow: getComputedStyle(element).boxShadow, primary }
   })
   expect(boxShadow).toBe(`${primary} 0px 0px 0px 2px`)
+}
+
+/**
+ * 対象を含む作業台の列が、固定の見出しのすぐ下に接していることを確かめる。
+ * 範囲は timelineScroll.ts の ATTACHED_COLUMN_GAP と同じ（−2〜4px）。戻しすぎも見分ける。
+ */
+async function expectColumnAttached(target: Locator, header: Locator) {
+  await waitForPageToSettle(target.page())
+  const [columnTop, bar] = await Promise.all([
+    target.evaluate((element) => (element.closest('.timeline-workbench__column') ?? element).getBoundingClientRect().top),
+    header.boundingBox(),
+  ])
+  expect(bar).not.toBeNull()
+  const gap = columnTop - bar!.y - bar!.height
+  expect(gap).toBeGreaterThanOrEqual(-2)
+  expect(gap).toBeLessThanOrEqual(4)
 }
 
 async function expectBelow(target: Locator, fixed: Locator, ratio = 1) {
