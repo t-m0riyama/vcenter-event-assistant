@@ -309,7 +309,7 @@ function InstalledPluginsSection({
           />
           <button
             type="button"
-            className="btn"
+            className="btn btn--filled"
             disabled={busy || requirement.trim() === ''}
             onClick={() => {
               void onInstallRequirement(requirement.trim()).then(() => setRequirement(''))
@@ -640,7 +640,7 @@ export function PluginsPanel({ onError }: { readonly onError: (message: string |
                             </p>
                           ) : null}
                           {managementEnabled && collector.configuration_available ? <>
-                            <button type="button" className={setupId === collector.id ? 'btn btn--gray' : 'btn'} onClick={() => setSetupId(setupId === collector.id ? null : collector.id)}>{setupId === collector.id ? '導入設定を閉じる' : '設定を始める'}</button>
+                            <button type="button" className="btn btn--gray" onClick={() => setSetupId(setupId === collector.id ? null : collector.id)}>{setupId === collector.id ? '導入設定を閉じる' : '設定を始める'}</button>
                             {setupId === collector.id && <PluginSetupPanel pluginId={collector.id} onApplied={load} onClose={() => setSetupId(null)} dataKinds={collector.data_kinds} />}
                           </> : null}
                           {managementEnabled && collector.status !== 'failed' && setupId !== collector.id ? (

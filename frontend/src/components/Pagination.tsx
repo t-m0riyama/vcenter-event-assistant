@@ -42,10 +42,10 @@ export function Pagination({
       className={`toolbar__pagination toolbar__pagination--${position}`}
       aria-label={position === 'top' ? 'ページ切り替え（上）' : 'ページ切り替え（下）'}
     >
-      <button type="button" className="btn" disabled={!canPrev || loading} onClick={go(onPrev)}>
+      <button type="button" className="btn btn--gray" disabled={!canPrev || loading} onClick={go(onPrev)}>
         前へ
       </button>
-      <button type="button" className="btn" disabled={!canNext || loading} onClick={go(onNext)}>
+      <button type="button" className="btn btn--gray" disabled={!canNext || loading} onClick={go(onNext)}>
         次へ
       </button>
       <span className="toolbar__meta" role={position === 'top' ? 'status' : undefined}>

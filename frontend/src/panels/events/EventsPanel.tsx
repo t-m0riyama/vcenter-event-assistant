@@ -251,7 +251,7 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
                       >
                         保存
                       </button>
-                      <button type="button" className="btn" onClick={c.cancelCommentEdit}>
+                      <button type="button" className="btn btn--gray" onClick={c.cancelCommentEdit}>
                         キャンセル
                       </button>
                     </div>
@@ -264,7 +264,7 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
                     {canEditComment && (
                       <button
                         type="button"
-                        className="btn"
+                        className="btn btn--outline"
                         onClick={() => c.beginCommentEdit(e)}
                       >
                         編集
