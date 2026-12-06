@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef } from 'react'
 import './EventsPanel.css'
 
 import { logsAroundEvent } from '../../routing/correlationRange'
@@ -22,6 +22,24 @@ import { IncidentLinkButton, IncidentLinkDialogProvider } from '../incidents/Inc
 import { useAuth } from '../../auth/useAuth'
 
 /** イベント一覧パネル（フィルタ・ページング・詳細・CSV export）。 */
+/**
+ * `vim.event.HostConnectionLostEvent` のような種別を、点の後で折り返せるようにする（Issue #508）。
+ * 文字は変えない（`<wbr>` は文字を足さない）ので、選んで写す・読み上げる内容は元のまま。
+ */
+function withDotBreaks(text: string) {
+  const parts = text.split('.')
+  return parts.map((part, index) => (
+    <Fragment key={index}>
+      {part}
+      {index < parts.length - 1 && (
+        <>
+          .<wbr />
+        </>
+      )}
+    </Fragment>
+  ))
+}
+
 export function EventsPanel({ onError, active = true }: { onError: (e: string | null) => void; active?: boolean }) {
   const canEditComment = useAuth().hasRole('operator')
   const c = useEventsPanelController(onError)
@@ -253,7 +271,7 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
               }
             >
               <td>{formatIsoInTimeZone(e.occurred_at, c.timeZone)}</td>
-              <td>{e.event_type}</td>
+              <td className="event-type-cell">{withDotBreaks(e.event_type)}</td>
               <td className="event-type-guide-cell">
                 {e.type_guide ? (
                   <div className="event-type-guide-cell__wrap">
@@ -279,10 +297,12 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
               <td>
                 <ScoreBadge score={e.notable_score} />
               </td>
-              <td className="msg">
+              <td className="msg event-message-cell">
                 {e.message}
                 <p className="event-correlation-links">
-                  <a href={logsAroundEvent(e.vcenter_id, e.occurred_at)}>前後5分のログ</a>
+                  <a className="timeline-link" href={logsAroundEvent(e.vcenter_id, e.occurred_at)}>
+                    前後5分のログ
+                  </a>
                   <TimelineLink
                     at={e.occurred_at}
                     vcenterId={e.vcenter_id}
@@ -321,7 +341,11 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
                     </div>
                   </div>
                 ) : (
-                  <div className="event-comment-view">
+                  <div
+                    className={
+                      e.user_comment?.trim() ? 'event-comment-view event-comment-view--filled' : 'event-comment-view'
+                    }
+                  >
                     <span className="event-comment-preview">
                       {e.user_comment?.trim() ? e.user_comment : '—'}
                     </span>

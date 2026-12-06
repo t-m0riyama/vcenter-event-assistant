@@ -114,6 +114,50 @@ describe('タイムラインで見る', () => {
   })
 })
 
+describe('行を低くする（Issue #508）', () => {
+  function withRows(items: Record<string, unknown>[]) {
+    vi.mocked(apiGet).mockImplementation(async (path: string) => {
+      if (path.startsWith('/api/vcenters')) return []
+      return { total: items.length, items }
+    })
+  }
+
+  it('種別は点の後で折り返せるようにし、文字そのものは変えない', async () => {
+    withRows([{ ...base, id: 1, event_type: 'vim.event.HostConnectionLostEvent', occurred_at: '2026-10-03T01:00:00Z', entity_name: 'esx01', entity_moid: 'host-10' }])
+    show()
+    const cell = await waitFor(() => {
+      const found = document.querySelector('td.event-type-cell')
+      if (!found) throw new Error('not yet')
+      return found
+    })
+    expect(cell.textContent).toBe('vim.event.HostConnectionLostEvent')
+    expect(cell.querySelectorAll('wbr')).toHaveLength(2)
+    expect(screen.getByText('vim.event.HostConnectionLostEvent')).toBe(cell)
+  })
+
+  it('メモが空の行だけ「編集」を文字の横に置き、メモがある行は下に積む。操作のリンクは「編集」より先にたどる', async () => {
+    withRows([
+      { ...base, id: 1, event_type: 'HostConnectionLostEvent', occurred_at: '2026-10-03T01:00:00Z', entity_name: 'esx01', entity_moid: 'host-10' },
+      { ...base, id: 2, event_type: 'VmPoweredOffEvent', occurred_at: '2026-10-03T02:00:00Z', entity_name: 'vm01', entity_moid: 'vm-20', user_comment: '再起動で復旧' },
+      { ...base, id: 3, event_type: 'VmMigratedEvent', occurred_at: '2026-10-03T03:00:00Z', entity_name: 'vm02', entity_moid: 'vm-30', user_comment: '   ' },
+    ])
+    show()
+    const empty = (await screen.findByText('HostConnectionLostEvent')).closest('tr')!
+    const filled = screen.getByText('VmPoweredOffEvent').closest('tr')!
+    expect(empty.querySelector('.event-comment-view')).not.toHaveClass('event-comment-view--filled')
+    expect(filled.querySelector('.event-comment-view')).toHaveClass('event-comment-view--filled')
+    const blank = screen.getByText('VmMigratedEvent').closest('tr')!
+    expect(blank.querySelector('.event-comment-view')).not.toHaveClass('event-comment-view--filled')
+    expect(within(blank).getByText('—', { selector: '.event-comment-preview' })).toBeInTheDocument()
+
+    const links = within(empty).getAllByRole('link')
+    const edit = within(empty).getByRole('button', { name: '編集' })
+    for (const link of links) {
+      expect(link.compareDocumentPosition(edit) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    }
+  })
+})
+
 it('イベントの追加に元の発生時刻を使う', async () => {
   vi.mocked(apiGet).mockImplementation(async (path: string) => {
     if (path.startsWith('/api/vcenters')) return []
