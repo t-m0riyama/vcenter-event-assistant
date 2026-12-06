@@ -79,6 +79,22 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
   const requestSeqRef = useRef(0)
   /** 進行中の取得。自動更新・再試行が同じ条件の取得を追い越して、応答を捨て続けないようにする。 */
   const inFlightRef = useRef<{ seq: number; query: string; promise: Promise<void> } | null>(null)
+  /** 「再試行」で始めた（または待っている）取得の連番。条件が変わってその取得が無効になったら「再試行中…」を解く。 */
+  const retrySeqRef = useRef<number | null>(null)
+  const retryRequestedRef = useRef(false)
+  const endRetry = useCallback(() => {
+    retrySeqRef.current = null
+    setRetrying(false)
+  }, [])
+  /** 新しい取得を始めた（古い取得が無効になった）ときに呼ぶ。再試行で始めたものなら連番を覚える。 */
+  const trackRetry = useCallback((seq: number) => {
+    if (retryRequestedRef.current) {
+      retryRequestedRef.current = false
+      retrySeqRef.current = seq
+    } else if (retrySeqRef.current !== null) {
+      endRetry()
+    }
+  }, [endRetry])
   const [minScore, setMinScore] = useState(initialLink?.minScore ?? DEFAULT_EVENT_LIST_MIN_SCORE)
   const [filterEventType, setFilterEventType] = useState(initialLink?.eventType ?? '')
   const [filterSeverity, setFilterSeverity] = useState('')
@@ -134,6 +150,8 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
     if (!range.ok) {
       // 取得中の応答は捨てる
       ++requestSeqRef.current
+      retryRequestedRef.current = false
+      endRetry()
       // 期間の入力の誤りは帯に出す。取得していないので、前の条件の一覧や失敗の欄は残さず、件数も 0 と出さない
       onError(range.message)
       rowsQueryRef.current = null
@@ -154,9 +172,14 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
     const inFlight = inFlightRef.current
     if (options.background === true && inFlight && inFlight.seq === requestSeqRef.current && inFlight.query === q) {
       // 同じ条件の取得が進行中。新しい要求は出さず、その結果を待つ（間隔より遅い応答でも、いつか表示に反映される）
+      if (retryRequestedRef.current) {
+        retryRequestedRef.current = false
+        retrySeqRef.current = inFlight.seq
+      }
       return inFlight.promise
     }
     const seq = ++requestSeqRef.current
+    trackRetry(seq)
     const isCurrent = () => seq === requestSeqRef.current
     const background =
       options.background === true &&
@@ -172,6 +195,7 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
       await promise
     } finally {
       if (inFlightRef.current?.seq === seq) inFlightRef.current = null
+      if (retrySeqRef.current === seq) endRetry()
     }
 
     async function fetchAndApply(): Promise<void> {
@@ -216,6 +240,8 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
     rangeToInput,
     setStatus,
     timeZone,
+    trackRetry,
+    endRetry,
   ])
 
   useEffect(() => {
@@ -282,12 +308,14 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
   /** 失敗の欄の「再試行」。欄（とボタン）を残したまま取り直し、フォーカスを失わせない。 */
   const retry = useCallback(async () => {
     setRetrying(true)
-    try {
-      await load({ background: true })
-    } finally {
-      setRetrying(false)
+    retryRequestedRef.current = true
+    await load({ background: true })
+    // 期間の誤りなどで取得を始めなかったとき
+    if (retryRequestedRef.current) {
+      retryRequestedRef.current = false
+      endRetry()
     }
-  }, [load])
+  }, [load, endRetry])
 
   /** タブを開き直したとき、失敗したままなら取り直す。描画を待たずに状態を見るので、条件の変更と重なっても二重に取らない。 */
   const reloadIfFailed = useCallback(() => {

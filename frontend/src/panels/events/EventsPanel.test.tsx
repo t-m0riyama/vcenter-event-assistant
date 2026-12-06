@@ -222,6 +222,30 @@ describe('一覧の読み込み中と取得の失敗（Issue #500・#501）', ()
     expect(retryButton).toHaveFocus()
   })
 
+  it('再試行の応答を待つ間に条件を変えたら「再試行中…」を解き、新しい条件の失敗で再試行できる', async () => {
+    const retried = deferred()
+    respondEvents(
+      () => Promise.reject(new Error('失敗')),
+      () => retried.promise,
+      () => Promise.reject(new Error('新しい条件でも失敗')),
+    )
+    show()
+    fireEvent.click(within(await screen.findByRole('alert')).getByRole('button', { name: '再試行' }))
+    expect(screen.getByRole('button', { name: '再試行中…' })).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('表示件数'), { target: { value: '100' } })
+    const alert = await screen.findByText(/新しい条件でも失敗/)
+    const button = within(alert.closest('[role="alert"]') as HTMLElement).getByRole('button')
+    expect(button).toHaveTextContent(/^再試行$/)
+    expect(button).not.toHaveAttribute('aria-disabled')
+    expect(eventCalls()).toHaveLength(3)
+
+    // 古い再試行の応答が後から届いても、新しい条件の表示は変わらない
+    await act(async () => { retried.resolve(page(1, 'OlderEvent')) })
+    expect(screen.queryByText('OlderEvent')).not.toBeInTheDocument()
+    expect(button).toHaveTextContent(/^再試行$/)
+  })
+
   it('最初から失敗しているとき、自動更新は失敗の欄を消さず、上の帯の知らせも消さない', async () => {
     autoRefresh.enabled = true
     vi.useFakeTimers({ shouldAdvanceTime: true })
