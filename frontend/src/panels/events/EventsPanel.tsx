@@ -46,11 +46,16 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
 
   // 再試行で回復したら、消えたボタンの代わりに一覧へフォーカスを移す（失敗したままならボタンに残る）
   const listRef = useRef<HTMLDivElement>(null)
+  const retryButtonRef = useRef<HTMLButtonElement>(null)
   const retryFocusRef = useRef(false)
   useEffect(() => {
     if (retrying || !retryFocusRef.current) return
     retryFocusRef.current = false
     if (status === 'ready') listRef.current?.focus()
+    else if (status === 'error' && (!document.activeElement || document.activeElement === document.body)) {
+      // ボタンが一度消えて出直した（ページの補正の後の失敗など）。出直したボタンへ戻す
+      retryButtonRef.current?.focus()
+    }
   }, [retrying, status])
 
   const rows = asArray<EventRow>(c.rows)
@@ -200,6 +205,7 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
               : null}
           </p>
           <button
+            ref={retryButtonRef}
             type="button"
             className="btn btn--gray"
             aria-disabled={retrying ? 'true' : undefined}

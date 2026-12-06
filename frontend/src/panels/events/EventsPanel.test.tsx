@@ -246,6 +246,30 @@ describe('一覧の読み込み中と取得の失敗（Issue #500・#501）', ()
     expect(button).toHaveTextContent(/^再試行$/)
   })
 
+  it('再試行の応答で件数が減ってページを補正したときも、補正後の取得が終わるまで再試行を続け、回復したら一覧へフォーカスを移す', async () => {
+    const corrected = deferred()
+    respondEvents(
+      () => Promise.resolve({ ...page(1, 'FirstPageEvent'), total: 120 }),
+      () => Promise.reject(new Error('失敗')),
+      () => Promise.resolve({ ...page(9, 'StaleEvent'), total: 10 }),
+      () => corrected.promise,
+    )
+    show()
+    await screen.findByText('FirstPageEvent')
+    fireEvent.click(screen.getAllByRole('button', { name: '次へ' })[0])
+    const retryButton = within(await screen.findByRole('alert')).getByRole('button', { name: '再試行' })
+    retryButton.focus()
+    fireEvent.click(retryButton)
+
+    await waitFor(() => expect(eventCalls()).toHaveLength(4))
+    expect(eventCalls()[3][0]).toContain('offset=0')
+    expect(screen.queryByText('StaleEvent')).not.toBeInTheDocument()
+
+    await act(async () => { corrected.resolve({ ...page(1, 'CorrectedEvent'), total: 10 }) })
+    expect(await screen.findByText('CorrectedEvent')).toBeInTheDocument()
+    expect(document.activeElement).toHaveClass('events-list')
+  })
+
   it('最初から失敗しているとき、自動更新は失敗の欄を消さず、上の帯の知らせも消さない', async () => {
     autoRefresh.enabled = true
     vi.useFakeTimers({ shouldAdvanceTime: true })

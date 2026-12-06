@@ -82,14 +82,18 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
   /** 「再試行」で始めた（または待っている）取得の連番。条件が変わってその取得が無効になったら「再試行中…」を解く。 */
   const retrySeqRef = useRef<number | null>(null)
   const retryRequestedRef = useRef(false)
+  /** 再試行の応答でページを補正した。補正したページの取得へ再試行を引き継ぐ。 */
+  const retryCarryRef = useRef(false)
   const endRetry = useCallback(() => {
     retrySeqRef.current = null
+    retryCarryRef.current = false
     setRetrying(false)
   }, [])
   /** 新しい取得を始めた（古い取得が無効になった）ときに呼ぶ。再試行で始めたものなら連番を覚える。 */
   const trackRetry = useCallback((seq: number) => {
-    if (retryRequestedRef.current) {
+    if (retryRequestedRef.current || retryCarryRef.current) {
       retryRequestedRef.current = false
+      retryCarryRef.current = false
       retrySeqRef.current = seq
     } else if (retrySeqRef.current !== null) {
       endRetry()
@@ -209,6 +213,10 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
           // 件数が減ってページが範囲の外になった。補正したページの読み込みを待つ（空の一覧を出さない）
           setStatus('loading')
           setPage(maxPage)
+          if (retrySeqRef.current === seq) {
+            retrySeqRef.current = null
+            retryCarryRef.current = true
+          }
           return
         }
         rowsQueryRef.current = q
