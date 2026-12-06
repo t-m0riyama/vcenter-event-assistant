@@ -46,7 +46,7 @@
 - `PATCH /api/vcenters/{vcenter_id}`
 - `DELETE /api/vcenters/{vcenter_id}`
 - `GET /api/vcenters/{vcenter_id}/test`  
-  登録済み vCenter への接続テストを実行します。
+  登録済み vCenter への接続テストを実行します。接続できないときは 502 に `X-VEA-Error-Code: vcenter_connection_failed` を付け、`detail` に日本語の理由（接続先と、例外の理由。pyVmomi の fault は `msg` か型名、ユーザー名・パスワードの誤りは日本語の固定の文）を入れます。画面は 5xx の理由を汎用の文言に置き換えますが、この印があるときだけ `detail` を行の下に出します。
 
 ### 2.3 イベント・メトリクス
 

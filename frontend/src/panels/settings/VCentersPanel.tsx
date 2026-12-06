@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { z } from 'zod'
 import { ApiError, apiDelete, apiGet, apiPatch, apiPost, formatValidationDetail, validationIssues } from '../../api'
@@ -13,6 +13,41 @@ import { toErrorMessage } from '../../utils/errors'
 import './VCentersPanel.css'
 
 const vcenterListSchema = z.array(vcenterSchema)
+
+/** 接続テストの結果。行の下に出す。 */
+type ConnectionTestResult = { ok: true; message: string; recommendation: string | null } | { ok: false; message: string }
+
+const connectionTestResponseSchema = z.object({
+  product_name: z.string().optional(),
+  product_version: z.string().optional(),
+  recommend_ssl_verification: z.boolean().optional(),
+  recommend_ssl_verification_message: z.string().optional(),
+})
+
+const SSL_RECOMMENDATION = '本番環境では SSL 証明書検証（verify_ssl）を有効にすることを推奨します。'
+
+/** 接続テストの応答を、行の下に出す日本語の結果にする。 */
+function connectionTestSuccess(response: unknown): ConnectionTestResult {
+  const r = connectionTestResponseSchema.safeParse(response)
+  const data = r.success ? r.data : {}
+  const product = [data.product_name, data.product_version].filter((v) => v && v.trim()).join(' ')
+  return {
+    ok: true,
+    message: product ? `接続できました（${product}）` : '接続できました',
+    recommendation: data.recommend_ssl_verification ? (data.recommend_ssl_verification_message ?? SSL_RECOMMENDATION) : null,
+  }
+}
+
+/**
+ * 接続テストの失敗を、行の下に出す日本語の結果にする。
+ * 接続の失敗（502）は画面の汎用の文言に置き換わるため、サーバが付けた理由をそのまま出す。
+ */
+function connectionTestFailure(e: unknown): ConnectionTestResult {
+  if (e instanceof ApiError && e.errorCode === 'vcenter_connection_failed' && typeof e.detail === 'string' && e.detail.trim()) {
+    return { ok: false, message: e.detail }
+  }
+  return { ok: false, message: `接続テストを実行できませんでした。${toErrorMessage(e)}` }
+}
 type VCenterProtocol = VCenter['protocol']
 type VCenterFormState = {
   name: string
@@ -117,6 +152,12 @@ export function VCentersPanel({ onError }: { onError: (e: string | null) => void
 
   // 編集中の vCenter ID（null なら編集モードでない）
   const [editingId, setEditingId] = useState<string | null>(null)
+  /** 接続テストの実行中の vCenter（二重に押させない）と、行ごとの最後の結果。 */
+  const [testingIds, setTestingIds] = useState<ReadonlySet<string>>(() => new Set())
+  const testingRef = useRef(new Set<string>())
+  /** vCenter ごとの設定の世代。保存で上げ、古い設定で始めたテストの結果を捨てる。 */
+  const settingsGenRef = useRef(new Map<string, number>())
+  const [testResults, setTestResults] = useState<Readonly<Record<string, ConnectionTestResult>>>({})
 
   // 編集フォームの値
   const [editForm, setEditForm] = useState<VCenterFormState>({
@@ -221,22 +262,32 @@ export function VCentersPanel({ onError }: { onError: (e: string | null) => void
   }
 
   const test = async (id: string) => {
-    onError(null)
+    // 同じ描画の間に 2 回押されても 1 回だけ送る
+    if (testingRef.current.has(id)) return
+    testingRef.current.add(id)
+    const gen = settingsGenRef.current.get(id) ?? 0
+    setTestingIds((prev) => new Set(prev).add(id))
+    setTestResults((prev) => {
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
+    let result: ConnectionTestResult
     try {
-      const r = await apiGet<Record<string, unknown>>(`/api/vcenters/${id}/test`)
-      const recommend = r.recommend_ssl_verification === true
-      const recommendMsg =
-        typeof r.recommend_ssl_verification_message === 'string'
-          ? r.recommend_ssl_verification_message
-          : '本番環境では SSL 証明書検証（verify_ssl）を有効にすることを推奨します。'
-      if (recommend) {
-        alert(`${recommendMsg}\n\n接続テスト結果:\n${JSON.stringify(r, null, 2)}`)
-      } else {
-        alert(JSON.stringify(r, null, 2))
-      }
+      result = connectionTestSuccess(await apiGet<unknown>(`/api/vcenters/${id}/test`))
     } catch (e) {
-      onError(toErrorMessage(e))
+      result = connectionTestFailure(e)
     }
+    // テストの間に設定を保存していたら、その結果は今の設定のものではないので出さない
+    if ((settingsGenRef.current.get(id) ?? 0) === gen) {
+      setTestResults((prev) => ({ ...prev, [id]: result }))
+    }
+    testingRef.current.delete(id)
+    setTestingIds((prev) => {
+      const next = new Set(prev)
+      next.delete(id)
+      return next
+    })
   }
 
   const startEdit = (v: VCenter) => {
@@ -275,6 +326,14 @@ export function VCentersPanel({ onError }: { onError: (e: string | null) => void
         body.password = editForm.password
       }
       await apiPatch(`/api/vcenters/${editingId}`, body)
+      // 設定が変わったので、前の接続テストの結果（実行中のものも）は使えない
+      const savedId = editingId
+      settingsGenRef.current.set(savedId, (settingsGenRef.current.get(savedId) ?? 0) + 1)
+      setTestResults((prev) => {
+        const next = { ...prev }
+        delete next[savedId]
+        return next
+      })
       setEditingId(null)
       await load()
     } catch (e) {
@@ -533,8 +592,14 @@ export function VCentersPanel({ onError }: { onError: (e: string | null) => void
                   )}
                   <td className="actions">
                     {canTest && (
-                      <button type="button" className="btn btn--gray" onClick={() => void test(v.id)}>
-                        接続テスト
+                      <button
+                        type="button"
+                        className="btn btn--gray"
+                        // disabled にするとフォーカスが外れるため aria-disabled にして押しても何もしない
+                        aria-disabled={testingIds.has(v.id) ? 'true' : undefined}
+                        onClick={() => void test(v.id)}
+                      >
+                        {testingIds.has(v.id) ? 'テスト中…' : '接続テスト'}
                       </button>
                     )}
                     {canEdit && (
@@ -554,6 +619,7 @@ export function VCentersPanel({ onError }: { onError: (e: string | null) => void
                         </button>
                       </>
                     )}
+                    {canTest && <ConnectionTestStatus result={testResults[v.id]} />}
                   </td>
                 </tr>
               ),
@@ -611,6 +677,23 @@ function InventoryStatusCell({
   )
 }
 
+
+/**
+ * 接続テストの結果。読み上げられるよう、結果が無いときも空の status を置いておく
+ * （内容と一緒に挿入した live region は読み上げられないことがある）。
+ */
+function ConnectionTestStatus({ result }: { result: ConnectionTestResult | undefined }) {
+  return (
+    <div className="vcenter-test-result" role="status">
+      {result && (
+        <>
+          <p className={result.ok ? 'vcenter-test-result__ok' : 'vcenter-test-result__error'}>{result.message}</p>
+          {result.ok && result.recommendation && <p className="vcenter-test-result__note">{result.recommendation}</p>}
+        </>
+      )}
+    </div>
+  )
+}
 
 function ConfigReadStatus({ status, collectionEnabled, connectionEnabled, timeZone }: {
   status?: InventoryVCenterStatus

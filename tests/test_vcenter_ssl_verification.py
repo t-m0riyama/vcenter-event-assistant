@@ -69,6 +69,40 @@ class TestConnectVcenterVerifySsl:
 
 
 class TestFormatConnectionErrorDetail:
+    def test_connection_error_message(self) -> None:
+        detail = format_connection_error_detail(
+            protocol="https",
+            host="vc.example",
+            port=443,
+            exc=ConnectionRefusedError("[Errno 61] Connection refused"),
+        )
+        assert detail == "vCenter に接続できませんでした（https://vc.example:443）: [Errno 61] Connection refused"
+
+    def test_invalid_login_is_plain_japanese(self) -> None:
+        from pyVmomi import vim
+
+        detail = format_connection_error_detail(
+            protocol="https",
+            host="vc.example",
+            port=443,
+            exc=vim.fault.InvalidLogin(msg="Cannot complete login due to an incorrect user name or password."),
+        )
+        assert detail == "vCenter に接続できませんでした（https://vc.example:443）: ユーザー名またはパスワードが正しくありません。"
+
+    def test_other_fault_uses_msg_not_object_dump(self) -> None:
+        from pyVmomi import vim
+
+        detail = format_connection_error_detail(
+            protocol="https",
+            host="vc.example",
+            port=443,
+            exc=vim.fault.NoPermission(msg="Permission to perform this operation was denied."),
+        )
+        assert detail.endswith(": Permission to perform this operation was denied.")
+        assert "dynamicType" not in detail
+        empty = format_connection_error_detail(protocol="https", host="vc.example", port=443, exc=vim.fault.NoPermission())
+        assert empty.endswith(": vim.fault.NoPermission")
+
     def test_ssl_error_message(self) -> None:
         detail = format_connection_error_detail(
             protocol="https",
@@ -76,7 +110,7 @@ class TestFormatConnectionErrorDetail:
             port=443,
             exc=ssl.SSLError("certificate verify failed"),
         )
-        assert "SSL certificate verification failed" in detail
+        assert "SSL 証明書を検証できませんでした" in detail
         assert "https://vc.example:443" in detail
 
 
@@ -107,7 +141,8 @@ async def test_vcenter_test_returns_502_on_ssl_error_when_verify_ssl_enabled(
         test_r = await client.get(f"/api/vcenters/{vid}/test")
 
     assert test_r.status_code == 502
-    assert "SSL certificate verification failed" in test_r.json()["detail"]
+    assert "SSL 証明書を検証できませんでした" in test_r.json()["detail"]
+    assert test_r.headers["X-VEA-Error-Code"] == "vcenter_connection_failed"
 
 
 @pytest.mark.asyncio

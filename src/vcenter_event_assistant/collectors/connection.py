@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from urllib.parse import urlparse
 
 from pyVim.connect import Disconnect, SmartConnect
+from pyVmomi import vim, vmodl
 
 from vcenter_event_assistant.services.vcenter_host_validation import (
     resolve_vcenter_target,
@@ -181,6 +182,20 @@ def read_connection_info(si) -> ConnectionInfo:
     )
 
 
+def _exception_reason(exc: BaseException) -> str:
+    """例外の理由を 1 行の文にする。
+
+    pyVmomi の fault は ``str()`` がオブジェクトのダンプになるため、``msg`` か型名を使う。
+    よくあるログインの失敗は日本語の固定の文にする。
+    """
+    if isinstance(exc, vim.fault.InvalidLogin):
+        return "ユーザー名またはパスワードが正しくありません。"
+    if isinstance(exc, vmodl.MethodFault):
+        msg = (getattr(exc, "msg", None) or "").strip()
+        return msg or type(exc).__name__
+    return str(exc)
+
+
 def format_connection_error_detail(
     *,
     protocol: str,
@@ -188,11 +203,11 @@ def format_connection_error_detail(
     port: int,
     exc: BaseException,
 ) -> str:
-    """接続失敗メッセージを API 向けに整形する。"""
+    """接続失敗メッセージを API 向けに整形する（画面にそのまま出すので日本語）。"""
     endpoint = f"{protocol}://{host}:{port}"
     if isinstance(exc, ssl.SSLError):
-        return f"SSL certificate verification failed ({endpoint}): {exc}"
+        return f"SSL 証明書を検証できませんでした（{endpoint}）: {exc}"
     cause = exc.__cause__
     if isinstance(cause, ssl.SSLError):
-        return f"SSL certificate verification failed ({endpoint}): {cause}"
-    return f"Connection failed ({endpoint}): {exc!s}"
+        return f"SSL 証明書を検証できませんでした（{endpoint}）: {cause}"
+    return f"vCenter に接続できませんでした（{endpoint}）: {_exception_reason(exc)}"

@@ -188,6 +188,8 @@ async def test_vcenter(
         except Exception as exc:
             raise HTTPException(
                 status_code=502,
+                # 5xx の理由は画面で汎用の文言に置き換わるため、接続の失敗だと分かる印を付けて理由を出させる
+                headers={"X-VEA-Error-Code": "vcenter_connection_failed"},
                 detail=format_connection_error_detail(
                     protocol=vc.protocol,
                     host=vc.host,
