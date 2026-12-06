@@ -14,6 +14,8 @@
 }
 
 .toolbar__filters-summary {
+  box-sizing: border-box;
+  min-height: 44px;
   cursor: pointer;
   font-size: var(--font-size-footnote);
   list-style: none;

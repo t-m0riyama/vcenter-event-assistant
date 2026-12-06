@@ -7,5 +7,6 @@
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm, 4px);
   resize: vertical;
-  min-height: 2.5rem;
+  /* 編集行の中なので forms.css の 88px より低くするが、入力欄の 44px は下回らない */
+  min-height: 44px;
 }

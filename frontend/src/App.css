@@ -84,8 +84,9 @@ html[data-theme='dark'] .header__logo--dark {
   background: transparent;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-button);
-  padding: 2px var(--spacing-2);
-  font-size: var(--font-size-caption2);
+  min-height: 44px;
+  padding: 0 var(--spacing-3);
+  font-size: var(--font-size-footnote);
   color: var(--color-text-secondary);
   cursor: pointer;
   transition: all 0.12s ease;
@@ -244,7 +245,7 @@ html[data-theme='dark'] .header__logo--dark {
   justify-content: space-between;
   gap: var(--spacing-2);
   width: 100%;
-  min-height: 36px;
+  min-height: 44px;
   padding: var(--spacing-1) var(--spacing-3);
   border: none;
   border-radius: var(--radius-sm);
@@ -368,7 +369,7 @@ html[data-theme='dark'] .header__logo--dark {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 40px;
+  min-height: 44px;
   padding: 0 var(--spacing-3);
   border: none;
   background: transparent;
@@ -405,6 +406,17 @@ html[data-theme='dark'] .header__logo--dark {
 
 .main {
   min-height: 40vh;
+}
+
+/*
+ * 種別ガイドの「表示」（概要とイベントで共通）。文字の開閉なので 44px の対象外だが、
+ * WCAG 2.5.8 の 24px を満たすよう押せる範囲を上下に 4px 広げる。負の余白で打ち消し、行の高さは変えない。
+ * 開いたときの .event-type-guide-dl の上の余白（8px）が 4px 以上あることを前提にしている（下回ると押せる範囲と重なる）。
+ * 遅延ロードされるパネル CSS に置かずここで定義する
+ */
+.event-type-guide-summary {
+  padding-block: var(--spacing-1);
+  margin-block: calc(-1 * var(--spacing-1));
 }
 
 /** 補足説明。遅延ロードされるパネル CSS に置くと未ロード時に崩れるためここで定義する */
