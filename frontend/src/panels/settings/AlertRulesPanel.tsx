@@ -95,6 +95,7 @@ function validateAlertRuleAdd(input: {
 }): FieldErrors<AddField> {
   const errors: FieldErrors<AddField> = {}
   if (input.name.trim() === '') errors.name = 'ルール名を入力してください。'
+  else if (input.name.trim().length > 255) errors.name = 'ルール名は 255 文字以内で入力してください。'
   if (input.type === 'metric_threshold' && input.metricKey.trim() === '') errors.metric_key = 'メトリクスキーを入力してください。'
   if (input.type === 'event_pattern') {
     if (!Number.isInteger(input.cooldown) || input.cooldown < 1) errors.cooldown = '再通知間隔は 1 以上の整数（分）で入力してください。'
@@ -219,7 +220,7 @@ export function AlertRulesPanel({ onError }: { onError: (msg: string) => void })
           config = { threshold: newThreshold, cooldown_minutes: 10 }
           break
         case 'metric_threshold':
-          config = { metric_key: newMetricKey, threshold: newThreshold }
+          config = { metric_key: newMetricKey.trim(), threshold: newThreshold }
           break
         case 'event_pattern':
           config = { pattern_ids: newPatternIds, cooldown_minutes: newCooldown }
@@ -459,7 +460,10 @@ export function AlertRulesPanel({ onError }: { onError: (msg: string) => void })
                   value={newType}
                   onChange={(e) => {
                     setNewType(e.target.value as AlertRuleType)
-                    addErrors.reset()
+                    // 種別で出し入れされる欄の理由だけを消す（ルール名の理由は残す）
+                    addErrors.clear('metric_key')
+                    addErrors.clear('cooldown')
+                    addErrors.clear('threshold')
                   }}
                 >
                   {Object.entries(RULE_TYPE_LABELS).map(([type, label]) => (

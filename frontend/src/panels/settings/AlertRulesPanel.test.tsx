@@ -81,9 +81,9 @@ describe('AlertRulesPanel metric_threshold create', () => {
     expect(name).toHaveFocus()
     expect(screen.getByLabelText('閾値')).toHaveAccessibleDescription('スコアの閾値は 0〜100 で入力してください。')
 
-    // 種別を変えたら前の理由は消え、障害パターンでは再通知間隔を確かめる
+    // 種別を変えても、種別に関係しないルール名の理由は残る。障害パターンでは再通知間隔を確かめる
     fireEvent.change(screen.getByLabelText('タイプ'), { target: { value: 'event_pattern' } })
-    expect(screen.queryByText('ルール名を入力してください。')).not.toBeInTheDocument()
+    expect(screen.getByText('ルール名を入力してください。')).toBeInTheDocument()
     fireEvent.change(name, { target: { value: 'Pattern rule' } })
     fireEvent.change(screen.getByLabelText('再通知間隔（分）'), { target: { value: '0' } })
     fireEvent.click(screen.getByRole('button', { name: '追加' }))

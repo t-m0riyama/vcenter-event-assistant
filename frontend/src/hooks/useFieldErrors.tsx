@@ -10,6 +10,7 @@ export type FieldErrors<F extends string> = Partial<Record<F, string>>
  * - フォームには `noValidate` を付け、ブラウザ標準の吹き出し（英語になることがある）は使わない。
  * - `show` は理由を DOM に反映してから最初の誤った欄にフォーカスし、読み上げに理由を含める。
  * - 入力中に決まる理由（確認欄の不一致など）は、`message` を渡して出す。
+ *   `message` は既定引数なので、`undefined` を渡すと保存済みの理由が出る（「出さない」は指定できない）。
  *
  * `fields` は画面に並ぶ順にする（最初の誤った欄を選ぶのに使う）。
  */

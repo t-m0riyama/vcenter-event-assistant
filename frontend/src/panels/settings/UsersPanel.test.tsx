@@ -278,6 +278,31 @@ describe('UsersPanel', () => {
     })
   })
 
+  it('送信で不一致と言われた後、パスワード欄の方を直して一致させると、確認欄の理由は消える', async () => {
+    stubApi()
+    renderPanel()
+    await screen.findByText('alice')
+    fireEvent.change(screen.getByLabelText('ユーザー名'), { target: { value: 'bob' } })
+    fireEvent.change(screen.getByLabelText('初期パスワード'), { target: { value: 'aaa' } })
+    fireEvent.change(screen.getByLabelText('初期パスワード（確認）'), { target: { value: 'bbb' } })
+    fireEvent.click(screen.getByRole('button', { name: '作成' }))
+    const confirmField = screen.getByLabelText('初期パスワード（確認）')
+    expect(confirmField).toHaveAttribute('aria-invalid', 'true')
+    fireEvent.change(screen.getByLabelText('初期パスワード'), { target: { value: 'bbb' } })
+    expect(confirmField).not.toHaveAttribute('aria-invalid')
+    expect(screen.queryByText('パスワードが一致しません。')).not.toBeInTheDocument()
+
+    // 再設定のフォームも同じ
+    fireEvent.click(within(row('alice')).getByRole('button', { name: 'パスワード再設定' }))
+    fireEvent.change(screen.getByLabelText('alice の新しいパスワード'), { target: { value: 'aaa' } })
+    const resetConfirm = screen.getByLabelText('alice の新しいパスワード（確認）')
+    fireEvent.change(resetConfirm, { target: { value: 'bbb' } })
+    fireEvent.click(screen.getByRole('button', { name: '再設定' }))
+    expect(resetConfirm).toHaveAttribute('aria-invalid', 'true')
+    fireEvent.change(screen.getByLabelText('alice の新しいパスワード'), { target: { value: 'bbb' } })
+    expect(resetConfirm).not.toHaveAttribute('aria-invalid')
+  })
+
   it('再設定の確認が一致しないと、送らずに確認欄の直下に理由を出す', async () => {
     const calls = stubApi()
     renderPanel()

@@ -159,6 +159,8 @@ export function UsersPanel({
   const setCreateField = <K extends keyof CreateForm>(field: K, value: CreateForm[K]) => {
     setForm((current) => ({ ...current, [field]: value }))
     if (CREATE_FIELDS.some((f) => f === field)) createErrors.clear(field as CreateField)
+    // 不一致はどちらの欄を直しても解けうるので、パスワードを変えたら確認欄の理由も消す
+    if (field === 'password') createErrors.clear('confirm')
   }
   /** 確認欄は、入力中に不一致が分かった時点でも理由を出す */
   const createConfirmMessage = createErrors.errors.confirm ?? (createMismatch ? PASSWORD_MISMATCH : undefined)
@@ -237,6 +239,7 @@ export function UsersPanel({
   const setResetField = (field: ResetField, value: string) => {
     setPasswordForm((current) => ({ ...current, [field]: value }))
     resetErrors.clear(field)
+    if (field === 'password') resetErrors.clear('confirm')
   }
   const resetConfirmMessage = resetErrors.errors.confirm ?? (resetMismatch ? PASSWORD_MISMATCH : undefined)
 
