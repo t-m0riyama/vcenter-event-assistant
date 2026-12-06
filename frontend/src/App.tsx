@@ -222,7 +222,7 @@ export default function App() {
         id: 'summary',
         label: '概要',
         panelLabel: '概要',
-        render: (onError) => <SummaryPanel onError={onError} />,
+        render: (onError, active) => <SummaryPanel onError={onError} active={active} />,
       },
       {
         id: 'events',

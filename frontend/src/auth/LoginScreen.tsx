@@ -62,7 +62,7 @@ export function LoginScreen({ realms, notice, initialRealm, onLoggedIn }: Props)
           </p>
         )}
         {error && (
-          <div className="error-banner" role="alert">
+          <div id="login-error" className="error-banner" role="alert">
             {error}
           </div>
         )}
@@ -108,6 +108,8 @@ export function LoginScreen({ realms, notice, initialRealm, onLoggedIn }: Props)
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             disabled={submitting || noRealm}
+            // フォーカスを戻したときに、帯の読み上げが途切れてもエラー文が読まれるよう欄に結ぶ
+            aria-describedby={error ? 'login-error' : undefined}
           />
         </label>
         <button

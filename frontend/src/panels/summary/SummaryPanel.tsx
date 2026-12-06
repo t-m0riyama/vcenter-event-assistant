@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import './SummaryPanel.css'
 import { AlarmSummary } from '../alarms/AlarmPanels'
 import { RunningTaskSummary } from '../alarms/RunningTasks'
@@ -48,7 +48,7 @@ function NoVCentersGuide({ canRegister }: { canRegister: boolean }) {
 }
 
 /** ダッシュボード概要パネル（統計・要注目イベント）。 */
-export function SummaryPanel({ onError }: { onError: (e: string | null) => void }) {
+export function SummaryPanel({ onError, active = true }: { onError: (e: string | null) => void; active?: boolean }) {
   const { timeZone } = useTimeZone()
   const { hasRole } = useAuth()
   const { topNotableMinScore } = useSummaryTopNotableMinScore()
@@ -96,6 +96,15 @@ export function SummaryPanel({ onError }: { onError: (e: string | null) => void 
     // eslint-disable-next-line react-hooks/set-state-in-effect -- mount fetch
     void load()
   }, [load])
+
+  // パネルは隠れてもマウントされたまま。ほかのタブ（設定 › vCenter での登録など）から戻ったら読み直し、
+  // 古い台数や「vCenter が登録されていません」の案内が残らないようにする
+  const wasActiveRef = useRef(active)
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- refetch when the tab is shown again
+    if (active && !wasActiveRef.current) void load({ silent: true })
+    wasActiveRef.current = active
+  }, [active, load])
 
   if (loadState === 'loading') {
     return (

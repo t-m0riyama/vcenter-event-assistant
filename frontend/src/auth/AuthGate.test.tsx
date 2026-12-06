@@ -285,6 +285,7 @@ describe('AuthGate', () => {
     expect(screen.getByLabelText('パスワード')).toHaveValue('')
     // 送信中は欄を無効にするので、失敗したらパスワード欄にフォーカスを戻して続けて入力できるようにする
     await waitFor(() => expect(screen.getByLabelText('パスワード')).toHaveFocus())
+    expect(screen.getByLabelText('パスワード')).toHaveAccessibleDescription('ユーザー名またはパスワードが正しくありません。')
 
     // 同じ理由で続けて失敗しても、そのたびに戻す
     screen.getByLabelText('ユーザー名').focus()

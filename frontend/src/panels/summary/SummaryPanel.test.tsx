@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SummaryPanel } from './SummaryPanel'
 import { TimeZoneContext } from '../../datetime/timeZoneContext'
@@ -144,6 +144,27 @@ describe('vCenter が 0 台のときの案内', () => {
     const guide = await screen.findByRole('region', { name: 'vCenter が登録されていません' })
     expect(guide).toHaveTextContent('管理者に登録を依頼してください。')
     expect(within(guide).queryByRole('link')).toBeNull()
+  })
+
+  it('ほかのタブで登録してから戻ると読み直し、案内を消す', async () => {
+    vi.mocked(apiGet).mockResolvedValue({ ...summary, vcenter_count: 0 })
+    const auth = { me: { username: 'u' }, hasRole: () => true, logout: vi.fn(), refresh: vi.fn() } as unknown as AuthContextValue
+    // App と同じく同じ関数を渡し続ける（毎回作ると load が作り直され、初回の読み込みが走り直してしまう）
+    const onError = vi.fn()
+    const timeZone = { timeZone: 'UTC', setTimeZone: vi.fn() }
+    const tree = (active: boolean) => (
+      <AuthContext.Provider value={auth}>
+        <TimeZoneContext.Provider value={timeZone}>
+          <SummaryPanel onError={onError} active={active} />
+        </TimeZoneContext.Provider>
+      </AuthContext.Provider>
+    )
+    const { rerender } = render(tree(true))
+    await screen.findByRole('region', { name: 'vCenter が登録されていません' })
+    rerender(tree(false))
+    vi.mocked(apiGet).mockResolvedValue({ ...summary, vcenter_count: 1 })
+    rerender(tree(true))
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'vCenter が登録されていません' })).toBeNull())
   })
 
   it('1 台以上あれば出さない', async () => {
