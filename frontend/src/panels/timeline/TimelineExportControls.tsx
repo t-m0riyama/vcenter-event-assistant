@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 
-import { ApiError, apiFetchBlob, GENERIC_API_ERROR } from '../../api'
+import { ApiError, apiFetchBlob, GENERIC_API_ERROR, REQUEST_REJECTED_MESSAGE } from '../../api'
 import type { IncidentTimelineViewRequest } from '../../api/schemas'
 
 type ExportSource = { snapshotId: string } | { request: IncidentTimelineViewRequest }
@@ -28,7 +28,9 @@ function exportErrorMessage(error: unknown): string {
       case 413:
         return '出力する結果が大きすぎます。Markdown で出力するか、期間を狭めるか、種別を減らしてください。'
       case 422:
-        return error.message === GENERIC_API_ERROR ? error.message : `出力条件を確認してください。${error.message}`
+        return error.message === GENERIC_API_ERROR || error.message === REQUEST_REJECTED_MESSAGE
+          ? '出力条件を確認してください。'
+          : `出力条件を確認してください。${error.message}`
       case 429:
         return '短時間に操作が多すぎます。少し待ってから出力してください。'
       case 503:

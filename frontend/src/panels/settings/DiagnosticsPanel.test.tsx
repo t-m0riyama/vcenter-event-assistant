@@ -397,7 +397,7 @@ describe('追加のコマンド', () => {
     renderDiagnostics()
     const form = await addCommand()
     click('保存', form)
-    expect(await form.findByRole('alert')).toHaveTextContent('入力内容を確認してください。')
+    expect(await form.findByRole('alert')).toHaveTextContent('リクエストを処理できませんでした。入力内容や画面の状態を確認してください。')
   })
 
   it('引数を8個まで追加でき、1個削除すると再び追加できる', async () => {

@@ -55,6 +55,41 @@ textarea:focus-visible {
   box-shadow: 0 0 0 2px var(--color-primary-focus-ring);
 }
 
+/* エラー状態（design-ui-ux.md 1.5・1.6）。aria-invalid="true" の欄を赤枠＋赤の 3px の影にする。
+   フォーカス中も赤を保ち、外側の青の 6px のリングでフォーカスを示す */
+input[aria-invalid="true"]:not([type="checkbox"]),
+select[aria-invalid="true"],
+textarea[aria-invalid="true"],
+input[aria-invalid="true"]:not([type="checkbox"]):hover,
+select[aria-invalid="true"]:hover,
+textarea[aria-invalid="true"]:hover {
+  border-color: var(--color-error-text);
+  box-shadow: 0 0 0 3px var(--color-error-border);
+}
+
+input[aria-invalid="true"]:not([type="checkbox"]):focus-visible,
+select[aria-invalid="true"]:focus-visible,
+textarea[aria-invalid="true"]:focus-visible {
+  border-color: var(--color-error-text);
+  box-shadow:
+    0 0 0 3px var(--color-error-border),
+    0 0 0 6px var(--color-primary-focus-ring);
+}
+
+/* 欄の下に出す理由。欄とは aria-describedby で結ぶ */
+.field-error {
+  margin: 0;
+  color: var(--color-error-text);
+  font-size: var(--font-size-footnote);
+}
+
+.form-grid__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-1);
+  min-width: 0;
+}
+
 .btn {
   min-height: 44px;
   padding: 0 var(--spacing-4);

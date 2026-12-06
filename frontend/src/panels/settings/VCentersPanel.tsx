@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useId, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { z } from 'zod'
-import { apiDelete, apiGet, apiPatch, apiPost } from '../../api'
+import { ApiError, apiDelete, apiGet, apiPatch, apiPost, formatValidationDetail, validationIssues } from '../../api'
 import { getInventoryStatus } from '../../api/inventory'
 import { vcenterSchema, type InventoryStatusResponse, type InventoryVCenterStatus, type VCenter } from '../../api/schemas'
 import { useAuth } from '../../auth/useAuth'
@@ -22,6 +23,40 @@ type VCenterFormState = {
   password: string
   verify_ssl: boolean
   is_enabled: boolean
+}
+
+type AddField = 'name' | 'host' | 'port' | 'username' | 'password'
+type AddErrors = Partial<Record<AddField, string>>
+
+/** 登録フォームの欄と、サーバの検証エラーの項目（loc）を対応付ける画面のラベル。 */
+const ADD_FIELD_LABELS: Record<AddField, string> = {
+  name: '表示名',
+  host: 'ホスト',
+  port: 'ポート',
+  username: 'ユーザー',
+  password: 'パスワード',
+}
+const ADD_FIELDS = Object.keys(ADD_FIELD_LABELS) as AddField[]
+/** 欄の下に出さない項目も、上の帯では画面のラベルで示す。 */
+const ADD_BANNER_LABELS: Readonly<Record<string, string>> = {
+  ...ADD_FIELD_LABELS,
+  protocol: 'プロトコル',
+  verify_ssl: 'SSL 証明書の検証',
+  is_enabled: '収集',
+}
+
+/** 送る前に確かめる（必須の 4 欄とポートの範囲）。値の形の細かい検証はサーバに任せる。 */
+function validateVCenterAddForm(form: VCenterFormState): AddErrors {
+  const errors: AddErrors = {}
+  for (const field of ['name', 'host', 'username'] as const) {
+    if (!form[field].trim()) errors[field] = `${ADD_FIELD_LABELS[field]}を入力してください。`
+  }
+  // パスワードは空白も文字として受け付ける（サーバと同じ）
+  if (!form.password) errors.password = `${ADD_FIELD_LABELS.password}を入力してください。`
+  if (!Number.isInteger(form.port) || form.port < 1 || form.port > 65535) {
+    errors.port = 'ポートは 1〜65535 の整数で入力してください。'
+  }
+  return errors
 }
 
 /** vCenter 接続設定パネル。 */
@@ -50,6 +85,35 @@ export function VCentersPanel({ onError }: { onError: (e: string | null) => void
     verify_ssl: true,
     is_enabled: true,
   })
+
+  const [addErrors, setAddErrors] = useState<AddErrors>({})
+  const addIdPrefix = useId()
+  const addFieldId = (field: AddField) => `${addIdPrefix}-${field}`
+  const setAddField = <K extends keyof VCenterFormState>(field: K, value: VCenterFormState[K]) => {
+    setForm((current) => ({ ...current, [field]: value }))
+    if (field in addErrors) {
+      setAddErrors((current) => {
+        const next = { ...current }
+        delete next[field as AddField]
+        return next
+      })
+    }
+  }
+  /** 欄の下の理由と、欄の aria-invalid・aria-describedby。 */
+  const addFieldError = (field: AddField) => addErrors[field]
+    ? <p id={`${addFieldId(field)}-error`} className="field-error">{addErrors[field]}</p>
+    : null
+  const addFieldProps = (field: AddField) => ({
+    id: addFieldId(field),
+    'aria-invalid': addErrors[field] ? ('true' as const) : undefined,
+    'aria-describedby': addErrors[field] ? `${addFieldId(field)}-error` : undefined,
+  })
+  const showAddErrors = (errors: AddErrors) => {
+    // 理由と aria-invalid・aria-describedby を DOM に反映してからフォーカスし、読み上げに理由を含める
+    flushSync(() => setAddErrors(errors))
+    const first = ADD_FIELDS.find((field) => errors[field])
+    if (first) document.getElementById(addFieldId(first))?.focus()
+  }
 
   // 編集中の vCenter ID（null なら編集モードでない）
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -94,6 +158,12 @@ export function VCentersPanel({ onError }: { onError: (e: string | null) => void
 
   const add = async () => {
     onError(null)
+    const errors = validateVCenterAddForm(form)
+    if (Object.keys(errors).length > 0) {
+      showAddErrors(errors)
+      return
+    }
+    setAddErrors({})
     try {
       await apiPost('/api/vcenters', form)
       setForm({
@@ -108,7 +178,20 @@ export function VCentersPanel({ onError }: { onError: (e: string | null) => void
       })
       await load()
     } catch (e) {
-      onError(toErrorMessage(e))
+      // サーバの検証エラーは、対応する欄の下に出す。欄の無い項目は上のエラーの帯に出す
+      const detail = e instanceof ApiError && e.status === 422 && Array.isArray(e.detail) ? e.detail : []
+      const issues = validationIssues(detail)
+      const fieldErrors: AddErrors = {}
+      for (const issue of issues) {
+        const field = ADD_FIELDS.find((f) => f === issue.field)
+        if (field) fieldErrors[field] ??= issue.message
+      }
+      if (Object.keys(fieldErrors).length > 0) showAddErrors(fieldErrors)
+      // 欄の無い項目は上の帯に出す（欄に出したものは除く）
+      const others = detail.filter((entry) => !validationIssues([entry]).some(({ field }) => ADD_FIELDS.some((f) => f === field)))
+      const banner = formatValidationDetail(others, ADD_BANNER_LABELS)
+      if (issues.length === 0) onError(toErrorMessage(e))
+      else if (banner) onError(banner)
     }
   }
 
@@ -208,20 +291,30 @@ export function VCentersPanel({ onError }: { onError: (e: string | null) => void
         <>
           <h2>登録</h2>
           <div className="form-grid">
-            <label>
-              表示名
-              <input
-                value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
-              />
-            </label>
-            <label>
-              ホスト
-              <input
-                value={form.host}
-                onChange={(e) => setForm({ ...form, host: e.target.value })}
-              />
-            </label>
+            <div className="form-grid__field">
+              <label>
+                表示名
+                <input
+                  {...addFieldProps('name')}
+                  required
+                  value={form.name}
+                  onChange={(e) => setAddField('name', e.target.value)}
+                />
+              </label>
+              {addFieldError('name')}
+            </div>
+            <div className="form-grid__field">
+              <label>
+                ホスト
+                <input
+                  {...addFieldProps('host')}
+                  required
+                  value={form.host}
+                  onChange={(e) => setAddField('host', e.target.value)}
+                />
+              </label>
+              {addFieldError('host')}
+            </div>
             <label>
               プロトコル
               <select
@@ -238,29 +331,46 @@ export function VCentersPanel({ onError }: { onError: (e: string | null) => void
                 <option value="http">HTTP</option>
               </select>
             </label>
-            <label>
-              ポート
-              <input
-                type="number"
-                value={form.port}
-                onChange={(e) => setForm({ ...form, port: Number(e.target.value) })}
-              />
-            </label>
-            <label>
-              ユーザー
-              <input
-                value={form.username}
-                onChange={(e) => setForm({ ...form, username: e.target.value })}
-              />
-            </label>
-            <label>
-              パスワード
-              <input
-                type="password"
-                value={form.password}
-                onChange={(e) => setForm({ ...form, password: e.target.value })}
-              />
-            </label>
+            <div className="form-grid__field">
+              <label>
+                ポート
+                <input
+                  {...addFieldProps('port')}
+                  type="number"
+                  min={1}
+                  max={65535}
+                  required
+                  value={form.port}
+                  onChange={(e) => setAddField('port', Number(e.target.value))}
+                />
+              </label>
+              {addFieldError('port')}
+            </div>
+            <div className="form-grid__field">
+              <label>
+                ユーザー
+                <input
+                  {...addFieldProps('username')}
+                  required
+                  value={form.username}
+                  onChange={(e) => setAddField('username', e.target.value)}
+                />
+              </label>
+              {addFieldError('username')}
+            </div>
+            <div className="form-grid__field">
+              <label>
+                パスワード
+                <input
+                  {...addFieldProps('password')}
+                  type="password"
+                  required
+                  value={form.password}
+                  onChange={(e) => setAddField('password', e.target.value)}
+                />
+              </label>
+              {addFieldError('password')}
+            </div>
             <label className="check">
               <input
                 type="checkbox"

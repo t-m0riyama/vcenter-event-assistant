@@ -109,6 +109,9 @@ describe('App error display', () => {
         if (url.includes('/api/events')) {
           return Promise.resolve(new Response('no', { status: 502 }))
         }
+        if (url.includes('/api/vcenters')) {
+          return Promise.resolve(jsonResponse([]))
+        }
         return Promise.resolve(new Response('n', { status: 404 }))
       }),
     )

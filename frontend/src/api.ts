@@ -1,9 +1,22 @@
 import { fetchWithActivity } from './userActivity'
+import { NETWORK_ERROR_MESSAGE } from './utils/errors'
 
 export const GENERIC_API_ERROR =
   'リクエストに失敗しました。時間をおいて再度お試しください。'
 export const SESSION_EXPIRED_MESSAGE = 'ログインの有効期限が切れました。再度ログインしてください。'
 export const FORBIDDEN_MESSAGE = 'この操作を行う権限がありません。'
+export { NETWORK_ERROR_MESSAGE }
+/** 4xx で、表示できる理由が応答に無いとき。待っても直らないので「時間をおいて」とは書かない。 */
+export const REQUEST_REJECTED_MESSAGE = 'リクエストを処理できませんでした。入力内容や画面の状態を確認してください。'
+export const NOT_FOUND_MESSAGE = '対象が見つかりませんでした。削除された可能性があります。画面を更新して確認してください。'
+
+/** 応答が届かなかった要求の失敗。``message`` は利用者向けの文言で、元の例外は ``cause`` に残す。 */
+export class NetworkError extends Error {
+  constructor(cause: unknown) {
+    super(NETWORK_ERROR_MESSAGE, { cause })
+    this.name = 'NetworkError'
+  }
+}
 
 /** ``notice`` はログイン画面に出す理由（省略するとセッション切れの文言）。 */
 type UnauthorizedListener = (notice?: string) => void
@@ -43,13 +56,20 @@ export function setExpectedPrincipal(principalId: string | null): void {
  * 画面（前の利用者のもの）に渡さずにエラーにする。照合が済むまで別の利用者のデータを表示しないため。
  */
 async function send(path: string, init: RequestInit, principalId?: string): Promise<Response> {
-  const r = await fetchWithActivity(path, {
-    ...init,
-    headers: {
-      ...(init.headers as Record<string, string>),
-      ...(principalId === undefined ? expectedPrincipalHeaders() : { 'X-VEA-Expected-Principal': principalId }),
-    },
-  })
+  let r: Response
+  try {
+    r = await fetchWithActivity(path, {
+      ...init,
+      headers: {
+        ...(init.headers as Record<string, string>),
+        ...(principalId === undefined ? expectedPrincipalHeaders() : { 'X-VEA-Expected-Principal': principalId }),
+      },
+    })
+  } catch (e) {
+    // fetch は応答が届かないと TypeError で失敗する。中止（AbortError の DOMException）はそのまま返す
+    if (e instanceof TypeError) throw new NetworkError(e)
+    throw e
+  }
   if (principalMismatched(r)) throw new Error(PRINCIPAL_SWITCHED_MESSAGE)
   return r
 }
@@ -124,32 +144,133 @@ function responseDetail(text: string): unknown {
       return body.detail
     }
   } catch {
-    // JSON でなければ本文をそのまま使う
+    // JSON でなければ detail は無い（本文は画面に出さない）
   }
   return null
 }
 
-/** Pydantic の検証エラーを「項目: 理由」の形に整える。 */
-export function formatValidationMessage(text: string): string | null {
-  return formatValidationDetail(responseDetail(text))
+/** 検証エラーの 1 件。``field`` は loc から body・query・path を除いて . でつないだもの（無ければ空）。 */
+export type ValidationIssue = { field: string; message: string }
+
+function ctxValue(entry: object, key: string): unknown {
+  return 'ctx' in entry && entry.ctx && typeof entry.ctx === 'object' && key in entry.ctx
+    ? (entry.ctx as Record<string, unknown>)[key]
+    : undefined
 }
 
-function formatValidationDetail(detail: unknown): string | null {
-  if (!Array.isArray(detail)) return null
-  const lines = detail.flatMap((entry: unknown) => {
+/** Pydantic の ``type`` と ``ctx`` から日本語の理由を作る。知らない型は ``msg`` をそのまま使う。 */
+function validationReason(entry: object, msg: string): string {
+  const type = 'type' in entry && typeof entry.type === 'string' ? entry.type : ''
+  const limit = (key: string) => {
+    const value = ctxValue(entry, key)
+    return typeof value === 'number' || typeof value === 'string' ? String(value) : null
+  }
+  switch (type) {
+    case 'missing':
+      return '入力してください'
+    case 'string_too_short': {
+      const min = limit('min_length')
+      return !min || min === '1' ? '入力してください' : `${min} 文字以上で入力してください`
+    }
+    case 'string_too_long': {
+      const max = limit('max_length')
+      return max ? `${max} 文字以内で入力してください` : msg
+    }
+    case 'greater_than_equal':
+      return limit('ge') ? `${limit('ge')} 以上の値を入力してください` : msg
+    case 'less_than_equal':
+      return limit('le') ? `${limit('le')} 以下の値を入力してください` : msg
+    case 'greater_than':
+      return limit('gt') ? `${limit('gt')} より大きい値を入力してください` : msg
+    case 'less_than':
+      return limit('lt') ? `${limit('lt')} より小さい値を入力してください` : msg
+    case 'int_parsing':
+    case 'int_type':
+    case 'int_from_float':
+      return '整数で入力してください'
+    case 'float_parsing':
+    case 'float_type':
+      return '数値で入力してください'
+    case 'literal_error':
+    case 'enum':
+      return '選択肢から選んでください'
+    case 'bool_parsing':
+    case 'bool_type':
+      return 'true か false で指定してください'
+    case 'string_type':
+      return '文字列で入力してください'
+    case 'string_pattern_mismatch':
+      return '形式が正しくありません'
+    case 'datetime_parsing':
+    case 'datetime_from_date_parsing':
+    case 'datetime_type':
+    case 'timezone_aware':
+      return '日時の形式（例: 2026-12-07T09:00:00+09:00）で入力してください'
+    case 'date_parsing':
+    case 'date_from_datetime_parsing':
+    case 'date_type':
+      return '日付の形式（例: 2026-12-07）で入力してください'
+    case 'uuid_parsing':
+    case 'uuid_type':
+      return 'ID の形式が正しくありません'
+    case 'too_short': {
+      const min = limit('min_length')
+      return min ? `${min} 件以上を指定してください` : msg
+    }
+    case 'too_long': {
+      const max = limit('max_length')
+      return max ? `${max} 件以内で指定してください` : msg
+    }
+    case 'extra_forbidden':
+      return 'この項目は指定できません'
+    case 'json_invalid':
+      return '送信内容の JSON が正しくありません'
+    case 'dict_type':
+    case 'model_type':
+    case 'model_attributes_type':
+      return '形式が正しくありません'
+    case 'list_type':
+      return '配列で指定してください'
+    case 'value_error':
+      return msg.replace(/^Value error, /, '')
+    case 'assertion_error':
+      return msg.replace(/^Assertion failed, /, '')
+    default:
+      return msg
+  }
+}
+
+/** FastAPI の 422 の ``detail``（配列）を項目ごとの理由にする。配列でなければ空。 */
+export function validationIssues(detail: unknown): ValidationIssue[] {
+  if (!Array.isArray(detail)) return []
+  return detail.flatMap((entry: unknown) => {
     if (!entry || typeof entry !== 'object' || !('msg' in entry) || typeof entry.msg !== 'string') return []
-    const loc = 'loc' in entry && Array.isArray(entry.loc)
-      ? entry.loc.filter((part: unknown) => part !== 'body').join('.')
+    const field = 'loc' in entry && Array.isArray(entry.loc)
+      ? entry.loc.filter((part: unknown, index: number) => !(index === 0 && ['body', 'query', 'path'].includes(String(part)))).join('.')
       : ''
-    return [loc ? `${loc}: ${entry.msg}` : entry.msg]
+    return [{ field, message: validationReason(entry, entry.msg) }]
+  })
+}
+
+/** 検証エラーを「項目: 理由」の形に整える。``labels`` は項目（``field``）から画面のラベルへの対応。 */
+export function formatValidationDetail(detail: unknown, labels: Readonly<Record<string, string>> = {}): string | null {
+  const lines = validationIssues(detail).map(({ field, message }) => {
+    const label = labels[field] ?? field
+    return label ? `${label}: ${message}` : message
   })
   return lines.length > 0 ? lines.join(' / ') : null
 }
 
-function responseErrorMessage(status: number, text: string, detail: unknown, download: boolean): string {
-  if (status >= 500) {
-    return GENERIC_API_ERROR
-  }
+/**
+ * 失敗した応答の利用者向けの文言。応答の本文はそのまま出さない（JSON やプロキシの HTML が出るため）。
+ *
+ * - 5xx と 429: 待てば直る可能性があるので「時間をおいて」の文言
+ * - 401・403: ログインし直し・権限の文言
+ * - 400・409・413・422: ``detail`` が文字列ならそれを、検証エラーの配列なら「項目: 理由」を出す
+ * - 404: 対象が見つからない文言
+ * - ほかの 4xx と、上で理由を取り出せないとき: 入力や画面の状態を確かめる文言
+ */
+function responseErrorMessage(status: number, detail: unknown): string {
   if (status === 401) {
     notifyUnauthorized()
     return SESSION_EXPIRED_MESSAGE
@@ -157,16 +278,18 @@ function responseErrorMessage(status: number, text: string, detail: unknown, dow
   if (status === 403) {
     return FORBIDDEN_MESSAGE
   }
-  if ([422, 409, 413].includes(status) || (download && status === 400)) {
-    if (download && status === 422) {
-      const message = typeof detail === 'string' ? detail : formatValidationDetail(detail)
-      return message?.trim() ? message : GENERIC_API_ERROR
-    }
-    if (typeof detail === 'string') return detail
-    if (download) return GENERIC_API_ERROR
-    return text || GENERIC_API_ERROR
+  if (status >= 500 || status === 429) {
+    return GENERIC_API_ERROR
   }
-  return GENERIC_API_ERROR
+  if ([400, 409, 413, 422].includes(status)) {
+    if (typeof detail === 'string' && detail.trim()) return detail
+    const formatted = formatValidationDetail(detail)
+    if (formatted) return formatted
+  }
+  if (status === 404) {
+    return NOT_FOUND_MESSAGE
+  }
+  return REQUEST_REJECTED_MESSAGE
 }
 
 /** API の失敗。``message`` は利用者向けの文言。 */
@@ -196,12 +319,12 @@ export class ApiError extends Error {
   }
 }
 
-async function apiError(r: Response, { download = false } = {}): Promise<ApiError> {
+async function apiError(r: Response): Promise<ApiError> {
   const retryAfter = Number(r.headers.get('Retry-After'))
   const body = await r.text()
   const detail = responseDetail(body)
   return new ApiError(
-    responseErrorMessage(r.status, body, detail, download),
+    responseErrorMessage(r.status, detail),
     r.status,
     r.headers.get('X-VEA-Error-Code'),
     Number.isFinite(retryAfter) && retryAfter >= 0 && r.headers.get('Retry-After') !== null ? retryAfter : null,
@@ -270,7 +393,7 @@ export async function apiFetchBlob(
     signal?.throwIfAborted()
     if (expectedPrincipal !== principal) throw new Error(PRINCIPAL_SWITCHED_MESSAGE)
     const r = await send(path, init)
-    if (!r.ok) throw await apiError(r, { download: true })
+    if (!r.ok) throw await apiError(r)
     const disposition = r.headers.get('Content-Disposition') ?? ''
     return { blob: await r.blob(), filename: attachmentFilename(disposition) }
   }

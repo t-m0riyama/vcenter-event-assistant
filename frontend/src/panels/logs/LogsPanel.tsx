@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { z } from 'zod'
-import { ApiError, apiGet, formatValidationMessage, prepareBrowserRequest, waitForRetryAfter } from '../../api'
+import { ApiError, apiGet, prepareBrowserRequest, waitForRetryAfter } from '../../api'
 import { SeverityBadge } from '../../components/badges'
 import { Pagination } from '../../components/Pagination'
 import { EVENT_PAGE_SIZES } from '../../events/constants'
@@ -206,7 +206,7 @@ export function LogsPanel({ onError, active = true }: { onError: (message: strin
           if (e.detail && typeof e.detail === 'object' && 'code' in e.detail && e.detail.code === 'log_pattern_scan_limit') {
             result = 'scan-limit'
           } else {
-            onError(formatValidationMessage(e.message) ?? toErrorMessage(e))
+            onError(toErrorMessage(e))
           }
         } else {
           onError(toErrorMessage(e))
