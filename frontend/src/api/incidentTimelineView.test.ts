@@ -134,7 +134,7 @@ describe('postIncidentTimelineView', () => {
       json(
         {
           detail: [
-            { loc: ['body', 'entity'], msg: 'String should have at most 256 characters', type: 'string_too_long' },
+            { loc: ['body', 'entity'], msg: 'String should have at most 256 characters', type: 'string_too_long', ctx: { max_length: 256 } },
             { loc: ['body'], msg: 'Value error, time range must not exceed 90 days', type: 'value_error' },
           ],
         },
@@ -142,7 +142,7 @@ describe('postIncidentTimelineView', () => {
       ),
     )
     await expect(postIncidentTimelineView(BODY)).rejects.toThrow(
-      'entity: String should have at most 256 characters / Value error, time range must not exceed 90 days',
+      'entity: 256 文字以内で入力してください / time range must not exceed 90 days',
     )
   })
 

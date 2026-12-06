@@ -291,6 +291,97 @@ describe('VCentersPanel protocol selector', () => {
     })
   })
 
+  describe('登録フォームの検証', () => {
+    const fill = (values: Partial<Record<'表示名' | 'ホスト' | 'ポート' | 'ユーザー' | 'パスワード', string>>) => {
+      for (const [label, value] of Object.entries(values)) {
+        fireEvent.change(screen.getByLabelText(label), { target: { value } })
+      }
+    }
+    const renderPanel = async (onError = vi.fn(), addResponse?: Response) => {
+      const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === '/api/inventory/status') return jsonResponse(inventory)
+        if (url === '/api/vcenters' && init?.method === 'POST' && addResponse) return addResponse
+        return jsonResponse([])
+      })
+      vi.stubGlobal('fetch', fetchMock)
+      render(<TimeZoneProvider><VCentersPanel onError={onError} /></TimeZoneProvider>)
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/inventory/status', expect.any(Object)))
+      const posted = () => fetchMock.mock.calls.filter(([url, init]) => url === '/api/vcenters' && init?.method === 'POST')
+      return { fetchMock, posted }
+    }
+
+    it('空のまま追加すると送らずに、必須の 4 欄の下に理由を出し、先頭の欄へフォーカスする', async () => {
+      const { posted } = await renderPanel()
+      fireEvent.click(screen.getByRole('button', { name: '追加' }))
+
+      expect(posted()).toHaveLength(0)
+      for (const label of ['表示名', 'ホスト', 'ユーザー', 'パスワード']) {
+        const input = screen.getByLabelText(label)
+        expect(input).toHaveAttribute('aria-invalid', 'true')
+        expect(input).toHaveAccessibleDescription(`${label}を入力してください。`)
+      }
+      expect(screen.getByLabelText('ポート')).not.toHaveAttribute('aria-invalid')
+      expect(screen.getByLabelText('表示名')).toHaveFocus()
+      // ラベルの名前に理由が混ざらない
+      expect(screen.getByRole('textbox', { name: '表示名' })).toBeInTheDocument()
+    })
+
+    it.each(['99999', '0', ''])('ポートが範囲外（%j）なら日本語の理由を出す', async (port) => {
+      const { posted } = await renderPanel()
+      fill({ 表示名: 'lab', ホスト: 'vc.example.local', ポート: port, ユーザー: 'admin', パスワード: 'secret' })
+      fireEvent.click(screen.getByRole('button', { name: '追加' }))
+
+      expect(posted()).toHaveLength(0)
+      expect(screen.getByLabelText('ポート')).toHaveAccessibleDescription('ポートは 1〜65535 の整数で入力してください。')
+      expect(screen.getByLabelText('ポート')).toHaveFocus()
+    })
+
+    it('パスワードは空白だけでも送る（サーバと同じく文字として扱う）', async () => {
+      const { posted } = await renderPanel()
+      fill({ 表示名: 'lab', ホスト: 'vc.example.local', ユーザー: 'admin', パスワード: '   ' })
+      fireEvent.click(screen.getByRole('button', { name: '追加' }))
+      await waitFor(() => expect(posted()).toHaveLength(1))
+    })
+
+    it('欄を直すとその欄の理由だけを消す', async () => {
+      await renderPanel()
+      fireEvent.click(screen.getByRole('button', { name: '追加' }))
+      fill({ 表示名: 'lab' })
+
+      expect(screen.getByLabelText('表示名')).not.toHaveAttribute('aria-invalid')
+      expect(screen.queryByText('表示名を入力してください。')).not.toBeInTheDocument()
+      expect(screen.getByLabelText('ホスト')).toHaveAttribute('aria-invalid', 'true')
+    })
+
+    it('サーバの検証エラーを対応する欄の下に出し、欄の無い項目は帯に出す（JSON を出さない）', async () => {
+      const onError = vi.fn()
+      await renderPanel(onError, jsonResponse({
+        detail: [
+          { type: 'string_too_long', loc: ['body', 'name'], msg: 'String should have at most 255 characters', ctx: { max_length: 255 } },
+          { type: 'value_error', loc: ['body', 'host'], msg: 'Value error, ホストは、ホスト名か公開の IP アドレスで入力してください。' },
+          { type: 'literal_error', loc: ['body', 'protocol'], msg: "Input should be 'https' or 'http'" },
+        ],
+      }, 422))
+      fill({ 表示名: 'lab', ホスト: 'bad host', ユーザー: 'admin', パスワード: 'secret' })
+      fireEvent.click(screen.getByRole('button', { name: '追加' }))
+
+      await waitFor(() => expect(screen.getByLabelText('表示名')).toHaveAccessibleDescription('255 文字以内で入力してください'))
+      expect(screen.getByLabelText('ホスト')).toHaveAccessibleDescription('ホストは、ホスト名か公開の IP アドレスで入力してください。')
+      expect(onError).toHaveBeenLastCalledWith('プロトコル: 選択肢から選んでください')
+      expect(onError.mock.calls.flat().join('')).not.toMatch(/detail|loc/)
+    })
+
+    it('400 の理由（名前解決できないなど）はそのまま帯に出す', async () => {
+      const onError = vi.fn()
+      const detail = 'ホスト名「audit-demo.invalid」を名前解決できませんでした。ホスト名の綴りと、サーバーの DNS の設定を確認してください。'
+      await renderPanel(onError, jsonResponse({ detail }, 400))
+      fill({ 表示名: 'lab', ホスト: 'audit-demo.invalid', ユーザー: 'admin', パスワード: 'secret' })
+      fireEvent.click(screen.getByRole('button', { name: '追加' }))
+
+      await waitFor(() => expect(onError).toHaveBeenLastCalledWith(detail))
+    })
+  })
+
   it('編集行のプロトコル・ホスト・ポートに endpoint 編集用クラスが付く', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) =>
       url === '/api/inventory/status' ? jsonResponse(inventory) : jsonResponse([center]),

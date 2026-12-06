@@ -148,7 +148,7 @@ describe('LogsPanel', () => {
 
     it.each([
       { detail: { code: 'log_pattern_scan_limit' }, limit: true },
-      { detail: [{ loc: ['query', 'from'], msg: 'Invalid datetime' }], limit: false },
+      { detail: [{ type: 'datetime_from_date_parsing', loc: ['query', 'from'], msg: 'Input should be a valid datetime or date' }], limit: false },
     ])('422 の理由に合った案内を出す（上限超過 $limit）', async ({ detail, limit }) => {
       const { onError } = renderPatterns({
         patterns: () => Promise.resolve(new Response(JSON.stringify({ detail }), { status: 422 })),
@@ -158,7 +158,7 @@ describe('LogsPanel', () => {
       if (limit) {
         expect(await screen.findByText(/期間を短くするか、条件を追加して絞り込んでください/)).toBeInTheDocument()
       } else {
-        await waitFor(() => expect(onError).toHaveBeenCalledWith('query.from: Invalid datetime'))
+        await waitFor(() => expect(onError).toHaveBeenCalledWith('from: 日時の形式（例: 2026-12-07T09:00:00+09:00）で入力してください'))
         expect(screen.queryByText(/期間を短くするか、条件を追加して絞り込んでください/)).not.toBeInTheDocument()
       }
     })

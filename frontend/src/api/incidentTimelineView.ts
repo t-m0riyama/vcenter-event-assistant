@@ -1,4 +1,4 @@
-import { ApiError, apiPost, formatValidationMessage, waitForRetryAfter } from '../api'
+import { ApiError, apiPost, waitForRetryAfter } from '../api'
 import {
   incidentTimelineViewResponseSchema,
   type IncidentTimelineViewRequest,
@@ -34,7 +34,7 @@ export class TimelineRequestSupersededError extends Error {
  * （`Retry-After` 付き）を返す。503 は少し待って 1 回だけ再試行し、それでも失敗したら
  * {@link TimelineBusyError} にする。429 は再試行せず {@link TimelineRateLimitedError} にする。
  * 再試行を待つ間に `signal` が中断されたら、待たずに {@link TimelineRequestSupersededError} で終わる。
- * 422 はサーバの `detail` を載せた {@link ApiError} のまま投げる。
+ * 422 はサーバの `detail` を載せた {@link ApiError} のまま投げる（検証エラーの配列は api.ts が「項目: 理由」に整える）。
  */
 export async function postIncidentTimelineView(
   body: IncidentTimelineViewRequest,
@@ -46,8 +46,6 @@ export async function postIncidentTimelineView(
     } catch (e) {
       if (e instanceof ApiError) {
         if (e.status === 429) throw new TimelineRateLimitedError()
-        const message = e.status === 422 ? formatValidationMessage(e.message) : null
-        if (message) throw new ApiError(message, e.status, e.errorCode, e.retryAfterSeconds)
       }
       throw e
     }

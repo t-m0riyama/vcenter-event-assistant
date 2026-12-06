@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+
+import { ApiError } from '../../api'
 import { eventScoreRulesFileSchema } from '../../api/schemas'
 import { formatScoreRulesFileParseError, formatScoreRulesImportApiError } from './scoreRulesImportErrors'
 
@@ -49,9 +51,7 @@ describe('formatScoreRulesFileParseError', () => {
 
 describe('formatScoreRulesImportApiError', () => {
   it('maps duplicate event_type API detail to Japanese', () => {
-    const err = new Error(
-      '400 {"detail":"duplicate event_type in rules"}',
-    )
+    const err = new ApiError('m', 400, null, null, 'duplicate event_type in rules')
     expect(formatScoreRulesImportApiError(err)).toContain('重複')
   })
 
@@ -60,9 +60,7 @@ describe('formatScoreRulesImportApiError', () => {
   })
 
   it('maps 422 with event_type in detail to Japanese', () => {
-    const err = new Error(
-      '422 {"detail":[{"type":"string_type","loc":["body","rules",0,"event_type"],"msg":"Input should be a valid string"}]}',
-    )
+    const err = new ApiError('m', 422, null, null, [{ type: 'string_type', loc: ['body', 'rules', 0, 'event_type'], msg: 'Input should be a valid string' }])
     const msg = formatScoreRulesImportApiError(err)
     expect(msg).toContain('event_type')
     expect(msg).not.toMatch(/Input should be/)

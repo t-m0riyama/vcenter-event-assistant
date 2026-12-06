@@ -77,7 +77,7 @@ async def event_rate_series(
     ft = to_utc(from_time)
     tt = to_utc(to_time)
     if ft >= tt:
-        raise HTTPException(status_code=400, detail="from must be before to")
+        raise HTTPException(status_code=400, detail="期間の開始は終了より前にしてください。")
 
     b = bucket_seconds if bucket_seconds is not None else settings.perf_sample_interval_seconds
 

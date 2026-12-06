@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import type { Me, Realm } from '../api/schemas'
 import { login } from './authApi'
+import { toErrorMessage } from '../utils/errors'
 
 type Props = {
   readonly realms: readonly Realm[]
@@ -28,7 +29,7 @@ export function LoginScreen({ realms, notice, initialRealm, onLoggedIn }: Props)
     try {
       onLoggedIn(await login({ username: username.trim(), password, realm }))
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(toErrorMessage(err))
       setPassword('')
     } finally {
       setSubmitting(false)

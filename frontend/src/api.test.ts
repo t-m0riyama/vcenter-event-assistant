@@ -8,11 +8,17 @@ import {
   apiPatch,
   apiPost,
   FORBIDDEN_MESSAGE,
+  formatValidationDetail,
+  NETWORK_ERROR_MESSAGE,
+  NetworkError,
+  NOT_FOUND_MESSAGE,
   onUnauthorized,
   PRINCIPAL_SWITCHED_MESSAGE,
+  REQUEST_REJECTED_MESSAGE,
   SESSION_EXPIRED_MESSAGE,
   setExpectedPrincipal,
 } from './api'
+import { toErrorMessage } from './utils/errors'
 import { markUserActivity, USER_ACTIVITY_WINDOW_MS } from './userActivity'
 
 const GENERIC = 'リクエストに失敗しました。時間をおいて再度お試しください。'
@@ -63,7 +69,7 @@ describe('api', () => {
 
     it.each([
       ['期間を短くしてください', '期間を短くしてください'],
-      [[{ loc: ['body', 'from'], msg: '必須です' }, { loc: ['query', 'time_zone'], msg: '無効です' }], 'from: 必須です / query.time_zone: 無効です'],
+      [[{ loc: ['body', 'from'], msg: '必須です' }, { loc: ['query', 'time_zone'], msg: '無効です' }], 'from: 必須です / time_zone: 無効です'],
     ])('422 の detail を表示用に返す（%j）', async (detail, message) => {
       fetchMock().mockResolvedValueOnce(Response.json({ detail }, { status: 422 }))
       await expect(apiFetchBlob('/api/export')).rejects.toMatchObject({ status: 422, message })
@@ -213,15 +219,74 @@ describe('api', () => {
     expect(h.get('X-Requested-With')).toBe('XMLHttpRequest')
   })
 
-  it('apiPost throws generic Error for 400', async () => {
+  it('400 の本文が JSON でなければ、本文を出さずに入力を確かめる文言にする（待っても直らない）', async () => {
     fetchMock().mockResolvedValueOnce(new Response('nope', { status: 400 }))
-    try {
-      await apiPost('/api/foo', {})
-      expect.unreachable()
-    } catch (e) {
-      expect((e as Error).message).toBe(GENERIC)
-      expect((e as Error).message).not.toContain('nope')
-    }
+    const error = await apiPost('/api/foo', {}).catch((e: unknown) => e)
+    expect(error).toMatchObject({ status: 400, message: REQUEST_REJECTED_MESSAGE })
+    expect((error as Error).message).not.toContain('時間をおいて')
+  })
+
+  it('400 の detail が文字列なら、その理由を出す', async () => {
+    const detail = 'ホスト名「audit-demo.invalid」を名前解決できませんでした。'
+    fetchMock().mockResolvedValueOnce(Response.json({ detail }, { status: 400 }))
+    await expect(apiPost('/api/vcenters', {})).rejects.toMatchObject({ status: 400, message: detail })
+  })
+
+  it.each([
+    [404, NOT_FOUND_MESSAGE],
+    [400, REQUEST_REJECTED_MESSAGE],
+    [422, REQUEST_REJECTED_MESSAGE],
+    [418, REQUEST_REJECTED_MESSAGE],
+  ])('%i で detail が文字列・検証の配列でなければ、JSON を出さない', async (status, message) => {
+    fetchMock().mockResolvedValueOnce(Response.json({ detail: { code: 'x', loc: ['body'] } }, { status }))
+    const error = await apiPost('/api/foo', {}).catch((e: unknown) => e)
+    expect(error).toMatchObject({ status, message })
+    expect((error as Error).message).not.toMatch(/detail|loc|\{/)
+  })
+
+  it.each([429, 500, 502, 503])('「時間をおいて」の文言は %i で出す', async (status) => {
+    fetchMock().mockResolvedValueOnce(Response.json({ detail: 'busy' }, { status }))
+    await expect(apiPost('/api/foo', {})).rejects.toMatchObject({ status, message: GENERIC })
+  })
+
+  it('422 の検証エラーの配列を、項目ごとの日本語の理由にする（JSON を出さない）', async () => {
+    const detail = [
+      { type: 'string_too_short', loc: ['body', 'name'], msg: 'String should have at least 1 character', input: '', ctx: { min_length: 1 } },
+      { type: 'string_too_short', loc: ['body', 'password'], msg: 'String should have at least 12 characters', ctx: { min_length: 12 } },
+      { type: 'less_than_equal', loc: ['body', 'port'], msg: 'Input should be less than or equal to 65535', ctx: { le: 65535 } },
+      { type: 'greater_than_equal', loc: ['body', 'port'], msg: 'Input should be greater than or equal to 1', ctx: { ge: 1 } },
+      { type: 'missing', loc: ['body', 'username'], msg: 'Field required' },
+      { type: 'int_parsing', loc: ['query', 'limit'], msg: 'Input should be a valid integer' },
+      { type: 'literal_error', loc: ['body', 'protocol'], msg: "Input should be 'https' or 'http'" },
+      { type: 'value_error', loc: ['body', 'host'], msg: 'Value error, ホストを入力してください。' },
+      { type: 'datetime_parsing', loc: ['query', 'from'], msg: 'Input should be a valid datetime' },
+      { type: 'uuid_parsing', loc: ['path', 'id'], msg: 'Input should be a valid UUID' },
+      { type: 'extra_forbidden', loc: ['body', 'extra'], msg: 'Extra inputs are not permitted' },
+      { type: 'unknown_type', loc: ['body', 'x'], msg: 'そのまま' },
+    ]
+    fetchMock().mockResolvedValueOnce(Response.json({ detail }, { status: 422 }))
+    const error = await apiPost('/api/vcenters', {}).catch((e: unknown) => e)
+    expect((error as Error).message).toBe([
+      'name: 入力してください',
+      'password: 12 文字以上で入力してください',
+      'port: 65535 以下の値を入力してください',
+      'port: 1 以上の値を入力してください',
+      'username: 入力してください',
+      'limit: 整数で入力してください',
+      'protocol: 選択肢から選んでください',
+      'host: ホストを入力してください。',
+      'from: 日時の形式（例: 2026-12-07T09:00:00+09:00）で入力してください',
+      'id: ID の形式が正しくありません',
+      'extra: この項目は指定できません',
+      'x: そのまま',
+    ].join(' / '))
+    expect(error).toMatchObject({ status: 422, detail })
+  })
+
+  it('検証エラーの項目を画面のラベルに置き換えられる', () => {
+    const detail = [{ type: 'missing', loc: ['body', 'name'], msg: 'Field required' }, { type: 'missing', loc: ['body', 'other'], msg: 'Field required' }]
+    expect(formatValidationDetail(detail, { name: '表示名' })).toBe('表示名: 入力してください / other: 入力してください')
+    expect(formatValidationDetail('not an array')).toBeNull()
   })
 
   it('apiPatch returns parsed JSON on success', async () => {
@@ -236,14 +301,9 @@ describe('api', () => {
     })
   })
 
-  it('apiPatch surfaces 409 conflict body exactly', async () => {
-    fetchMock().mockResolvedValueOnce(new Response('bad', { status: 409 }))
-    try {
-      await apiPatch('/api/foo', {})
-      expect.unreachable()
-    } catch (e) {
-      expect((e as Error).message).toBe('bad')
-    }
+  it('409 の本文が JSON でなければ出さない（プロキシの HTML などを出さないため）', async () => {
+    fetchMock().mockResolvedValueOnce(new Response('<html>bad</html>', { status: 409 }))
+    await expect(apiPatch('/api/foo', {})).rejects.toMatchObject({ status: 409, message: REQUEST_REJECTED_MESSAGE })
   })
 
   it('失敗の状態コードと X-VEA-Error-Code を ApiError で渡す（画面が 409 の理由を見分けるため）', async () => {
@@ -265,24 +325,9 @@ describe('api', () => {
     await expect(apiPost('/api/foo', {})).rejects.toMatchObject({ status: 422, errorCode: null })
   })
 
-  it('apiPost surfaces 422 validation body exactly', async () => {
-    fetchMock().mockResolvedValueOnce(new Response('field required', { status: 422 }))
-    try {
-      await apiPost('/api/foo', {})
-      expect.unreachable()
-    } catch (e) {
-      expect((e as Error).message).toBe('field required')
-    }
-  })
-
-  it('apiPost uses generic message when 422 body is empty', async () => {
-    fetchMock().mockResolvedValueOnce(new Response('', { status: 422 }))
-    try {
-      await apiPost('/api/foo', {})
-      expect.unreachable()
-    } catch (e) {
-      expect((e as Error).message).toBe(GENERIC)
-    }
+  it.each(['field required', ''])('422 の本文が JSON でなければ出さない（%j）', async (body) => {
+    fetchMock().mockResolvedValueOnce(new Response(body, { status: 422 }))
+    await expect(apiPost('/api/foo', {})).rejects.toMatchObject({ status: 422, message: REQUEST_REJECTED_MESSAGE })
   })
 
   it('apiDelete resolves on success', async () => {
@@ -379,7 +424,7 @@ describe('api', () => {
     // 判定窓より前の、まだ伝えていない操作
     markUserActivity(Date.now() - USER_ACTIVITY_WINDOW_MS - 1)
     fetchMock().mockRejectedValueOnce(new TypeError('Failed to fetch'))
-    await expect(apiGet('/api/foo')).rejects.toThrow('Failed to fetch')
+    await expect(apiGet('/api/foo')).rejects.toThrow(NETWORK_ERROR_MESSAGE)
     expect(bg(0)).toBeNull()
 
     fetchMock().mockImplementation(() => Promise.resolve(authedResponse()))
@@ -387,6 +432,31 @@ describe('api', () => {
     expect(bg(1)).toBeNull() // 届かなかった操作をここで伝える
     await apiGet('/api/foo')
     expect(bg(2)).toBe('1')
+  })
+
+  it('通信断は NetworkError（日本語の文言、元の例外は cause）にし、中止はそのまま返す', async () => {
+    const cause = new TypeError('Failed to fetch')
+    fetchMock().mockRejectedValueOnce(cause)
+    const error = await apiPost('/api/foo', {}).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(NetworkError)
+    expect(error).not.toBeInstanceOf(ApiError)
+    expect(error).toMatchObject({ message: NETWORK_ERROR_MESSAGE, cause })
+
+    const abort = new DOMException('The operation was aborted.', 'AbortError')
+    fetchMock().mockRejectedValueOnce(abort)
+    await expect(apiGet('/api/foo')).rejects.toBe(abort)
+  })
+
+  it.each(['Failed to fetch', 'Load failed', 'NetworkError when attempting to fetch resource.'])(
+    'api.ts を通らない fetch の通信断も日本語にする（%s）',
+    (message) => {
+      expect(toErrorMessage(new TypeError(message))).toBe(NETWORK_ERROR_MESSAGE)
+    },
+  )
+
+  it('通信断でない TypeError と、ほかの例外の文言はそのまま', () => {
+    expect(toErrorMessage(new TypeError('x is not a function'))).toBe('x is not a function')
+    expect(toErrorMessage('文字列')).toBe('文字列')
   })
 
   it('表示中の利用者と違う利用者の応答は、要求した画面に渡さない', async () => {

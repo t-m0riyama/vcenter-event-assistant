@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { toErrorMessage } from '../utils/errors'
 import {
   notifyUnauthorized,
   onPrincipalSeen,
@@ -117,7 +118,7 @@ export function AuthGate({ children }: { readonly children: ReactNode }) {
         setState({ status: 'anonymous', realms, notice, lastRealm })
       } catch (e) {
         if (op !== operationRef.current) return
-        setState({ status: 'error', message: e instanceof Error ? e.message : String(e) })
+        setState({ status: 'error', message: toErrorMessage(e) })
       }
     },
     [beginOperation, setState],
@@ -136,7 +137,7 @@ export function AuthGate({ children }: { readonly children: ReactNode }) {
       }
     } catch (e) {
       if (op !== operationRef.current) return
-      setState({ status: 'error', message: e instanceof Error ? e.message : String(e) })
+      setState({ status: 'error', message: toErrorMessage(e) })
     }
   }, [beginOperation, setState, showLogin])
 

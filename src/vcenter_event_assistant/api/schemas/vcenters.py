@@ -15,7 +15,7 @@ from vcenter_event_assistant.services.vcenter_host_validation import validate_vc
 def _reject_storage_prefix_password(value: str) -> str:
     if value.startswith(ENC_PREFIX):
         raise ValueError(
-            f"password must not start with {ENC_PREFIX!r} (reserved for encrypted storage format)"
+            f"パスワードを {ENC_PREFIX!r} で始めることはできません（暗号化して保存する形式のために予約しています）。"
         )
     return value
 

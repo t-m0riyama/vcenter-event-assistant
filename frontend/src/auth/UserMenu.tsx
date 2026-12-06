@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { ChangePasswordDialog } from './ChangePasswordDialog'
 import { ROLE_LABELS } from './roles'
 import { useAuth } from './useAuth'
+import { toErrorMessage } from '../utils/errors'
 
 /** アバターに出す 1 文字（表示名か利用者名の先頭。英字は大文字）。 */
 function avatarInitial(name: string): string {
@@ -134,7 +135,7 @@ export function UserMenu() {
               setLogoutError(null)
               logout().catch((e: unknown) => {
                 setLogoutError(
-                  `ログアウトできませんでした（${e instanceof Error ? e.message : String(e)}）。ログインは続いています。`,
+                  `ログアウトできませんでした（${toErrorMessage(e)}）。ログインは続いています。`,
                 )
                 setLoggingOut(false)
               })

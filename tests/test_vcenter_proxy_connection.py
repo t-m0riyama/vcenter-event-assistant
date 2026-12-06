@@ -64,7 +64,7 @@ class TestConnectVcenterProxy:
         assert "sslContext" not in kwargs
 
     def test_invalid_protocol_raises_value_error(self) -> None:
-        with pytest.raises(ValueError, match="protocol must be 'https' or 'http'"):
+        with pytest.raises(ValueError, match="プロトコルは https か http"):
             connect_vcenter(host="vc", protocol="ftp", port=21, username="u", password="p")
 
     @patch("vcenter_event_assistant.collectors.connection.SmartConnect")
@@ -93,7 +93,7 @@ class TestConnectVcenterProxy:
     def test_invalid_stored_port_is_rejected_before_dns(
         self, dns: MagicMock, smart_connect: MagicMock, port: int | float
     ) -> None:
-        with pytest.raises(ValueError, match="port must be an integer between"):
+        with pytest.raises(ValueError, match="ポートは 1〜65535 の整数"):
             connect_vcenter(host="vc", protocol="https", port=port, username="u", password="p")
         dns.assert_not_called()
         smart_connect.assert_not_called()

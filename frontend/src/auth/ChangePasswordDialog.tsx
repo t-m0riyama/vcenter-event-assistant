@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { changeOwnPassword } from './authApi'
+import { toErrorMessage } from '../utils/errors'
 
 /** 自分のパスワードを変更するダイアログ（ローカルユーザーのみ）。 */
 export function ChangePasswordDialog({ onClose }: { readonly onClose: () => void }) {
@@ -32,7 +33,7 @@ export function ChangePasswordDialog({ onClose }: { readonly onClose: () => void
       setNext('')
       setConfirm('')
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(toErrorMessage(err))
     } finally {
       setSubmitting(false)
     }

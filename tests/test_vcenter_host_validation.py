@@ -14,27 +14,27 @@ def test_accepts_public_fqdn() -> None:
 
 
 def test_rejects_loopback_ip() -> None:
-    with pytest.raises(ValueError, match="blocked IP"):
+    with pytest.raises(ValueError, match="この IP アドレスは接続先に登録できません"):
         validate_vcenter_host("127.0.0.1")
 
 
 def test_rejects_private_ip() -> None:
-    with pytest.raises(ValueError, match="blocked IP"):
+    with pytest.raises(ValueError, match="この IP アドレスは接続先に登録できません"):
         validate_vcenter_host("10.0.0.1")
 
 
 def test_rejects_metadata_ip() -> None:
-    with pytest.raises(ValueError, match="blocked IP"):
+    with pytest.raises(ValueError, match="この IP アドレスは接続先に登録できません"):
         validate_vcenter_host("169.254.169.254")
 
 
 def test_rejects_localhost_hostname() -> None:
-    with pytest.raises(ValueError, match="blocked"):
+    with pytest.raises(ValueError, match="localhost やクラウドのメタデータのホスト名"):
         validate_vcenter_host("localhost")
 
 
 def test_rejects_public_ip_when_suffix_allowlist_configured() -> None:
-    with pytest.raises(ValueError, match="IP literals are not allowed"):
+    with pytest.raises(ValueError, match="IP アドレスを登録できません"):
         validate_vcenter_host("8.8.8.8", allowed_suffixes=[".corp.local"])
 
 
@@ -54,7 +54,7 @@ def test_allowlisted_hostname_may_resolve_to_private_ip(monkeypatch: pytest.Monk
 
 
 def test_suffix_allowlist() -> None:
-    with pytest.raises(ValueError, match="not allowed"):
+    with pytest.raises(ValueError, match="許可された接続先のドメインに含まれません"):
         validate_vcenter_host("evil.example.com", allowed_suffixes=[".corp.local"])
     assert (
         validate_vcenter_host("vc.corp.local", allowed_suffixes=[".corp.local"])

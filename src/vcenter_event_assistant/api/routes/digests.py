@@ -88,8 +88,8 @@ async def run_digest(
             raise HTTPException(
                 status_code=400,
                 detail=(
-                    "digest kind must be one of daily, weekly, monthly when from_time and to_time are omitted; "
-                    f"got {req.kind!r}"
+                    "期間を指定しない場合、ダイジェストの種類は日次（daily）・週次（weekly）・月次（monthly）の"
+                    f"いずれかにしてください（指定: {req.kind!r}）。"
                 ),
             )
         tz, _ = resolve_digest_timezone(settings)
