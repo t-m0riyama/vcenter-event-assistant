@@ -48,8 +48,8 @@ export function MetricConditionsToolbar(props: MetricConditionsToolbarProps) {
 
   // 閾値は単位が % の CPU とメモリだけ。ディスクとネットワークは値が KB/s なので欄を出さない（Issue #316）。
   const thresholds = [
-    ['CPU 閾値（%）', props.metricThresholdCpuInput, props.metricThresholdCpuPct, props.setMetricThresholdCpuInput, props.setMetricThresholdCpuPct],
-    ['Memory 閾値（%）', props.metricThresholdMemoryInput, props.metricThresholdMemoryPct, props.setMetricThresholdMemoryInput, props.setMetricThresholdMemoryPct],
+    ['CPU 使用率のしきい値（%）', props.metricThresholdCpuInput, props.metricThresholdCpuPct, props.setMetricThresholdCpuInput, props.setMetricThresholdCpuPct],
+    ['メモリ使用率のしきい値（%）', props.metricThresholdMemoryInput, props.metricThresholdMemoryPct, props.setMetricThresholdMemoryInput, props.setMetricThresholdMemoryPct],
   ] as const
 
   const metrics = [

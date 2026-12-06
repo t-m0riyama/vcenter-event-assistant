@@ -1,4 +1,4 @@
-/* 「選択した行を削除」「一覧を更新」は表示件数・ページ切り替えと同じ行の右端に置く。 */
+/* 「選択した行を削除」「再読み込み」は表示件数・ページ切り替えと同じ行の右端に置く。 */
 .alert-history-bulk-delete {
   flex-shrink: 0;
   margin-left: auto;
@@ -12,7 +12,7 @@
   margin-left: 0;
 }
 
-/* admin 以外で一括削除が無いときも「一覧を更新」を右端に寄せる。 */
+/* admin 以外で一括削除が無いときも「再読み込み」を右端に寄せる。 */
 .alert-history-toolbar:not(:has(.alert-history-bulk-delete)) .alert-history-refresh {
   margin-left: auto;
 }

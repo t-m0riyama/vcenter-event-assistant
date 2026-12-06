@@ -93,7 +93,7 @@ MOCK_MODE=1 DATABASE_URL=sqlite+aiosqlite:///./data/vea.dev.db \
 初回起動時にデモデータが自動投入される。同じ DB で再起動しても **二重投入はしない**（冪等）。
 
 起動時のシードと定期収集には、デモホストの切断イベントが入る。直近 1 時間を指定したタイムライン API の `highlights.detected_patterns` で、`host-conn-flapping`（ホストの切断の繰り返し）を確認できる。
-切断イベント（`vim.event.HostConnectionLostEvent`）はデモ用のイベントスコアルール（閾値 40）に当たる。3 件の切断はデモ用の障害パターンルール（`mock-demo-event-pattern`）でも発火する。スケジューラを有効にすると、評価・配送のあと **通知履歴** にチャネル `mock` で表示される。
+切断イベント（`vim.event.HostConnectionLostEvent`）はデモ用のイベントスコアルール（しきい値 40）に当たる。3 件の切断はデモ用の障害パターンルール（`mock-demo-event-pattern`）でも発火する。スケジューラを有効にすると、評価・配送のあと **通知履歴** にチャネル `mock` で表示される。
 
 ---
 

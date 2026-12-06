@@ -238,7 +238,7 @@ export function SSHField({
       </button>
       {allowUpdate && selected && <button type="button" className="btn btn--gray" disabled={busy} onClick={() => beginEditing('update')}>選択した接続先を変更</button>}
       {allowUpdate && <button type="button" className="btn btn--gray" disabled={busy || loadStatus === 'loading'}
-        onClick={() => void refresh()}>SSH の設定を再取得</button>}
+        onClick={() => void refresh()}>SSH の設定を再読み込み</button>}
       {allowUpdate && loadStatus === 'loading' && <p role="status">SSH の設定を読み込み中です…</p>}
       {editing && <fieldset className={allowUpdate ? 'form-grid' : undefined} disabled={busy}>
         <legend>{editing === 'update' ? 'SSH 接続を変更' : allowUpdate ? 'SSH 接続を登録' : 'SSH接続を登録'}</legend>

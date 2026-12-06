@@ -104,7 +104,7 @@ describe('delivery history', () => {
       { ...base, id: 3, context_key: 'new', delivery_status: 'succeeded', success: true, attempt_count: 1 },
       { ...base, id: 2, context_key: 'keep', delivery_status: 'succeeded', success: true, attempt_count: 1 },
     ] })
-    fireEvent.click(screen.getByRole('button', { name: '一覧を更新' }))
+    fireEvent.click(screen.getByRole('button', { name: '再読み込み' }))
     expect(await screen.findByRole('checkbox', { name: '通知 new を選択' })).not.toBeChecked()
     expect(screen.getByRole('checkbox', { name: '通知 keep を選択' })).toBeChecked()
     expect(screen.queryByRole('checkbox', { name: '通知 old を選択' })).not.toBeInTheDocument()
@@ -143,7 +143,7 @@ describe('pagination', () => {
     fireEvent.click(within(top).getByRole('button', { name: '次へ' }))
     await waitFor(() => expect(apiGet).toHaveBeenCalledWith('/api/alerts/history?limit=50&offset=50'))
     vi.mocked(apiGet).mockResolvedValue({ total: 50, items: [] })
-    fireEvent.click(screen.getByRole('button', { name: '一覧を更新' }))
+    fireEvent.click(screen.getByRole('button', { name: '再読み込み' }))
     await waitFor(() => expect(within(top).getByText('全 50 件中 1–50 件を表示')).toBeInTheDocument())
   })
 
@@ -177,7 +177,7 @@ describe('pagination', () => {
       ] })
     })
     // 1 ページ目の再取得（応答待ち）の間に 2 ページ目へ進む。
-    fireEvent.click(screen.getByRole('button', { name: '一覧を更新' }))
+    fireEvent.click(screen.getByRole('button', { name: '再読み込み' }))
     const top = screen.getByRole('navigation', { name: 'ページ切り替え（上）' })
     fireEvent.click(within(top).getByRole('button', { name: '次へ' }))
     expect(await screen.findByText('page-2')).toBeInTheDocument()

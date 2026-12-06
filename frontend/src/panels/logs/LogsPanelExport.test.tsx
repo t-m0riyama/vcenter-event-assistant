@@ -51,7 +51,7 @@ describe('LogsPanel CSV', () => {
     window.history.replaceState(null, '', linkedUrl + '&pattern_key=v1%3Aretry')
     const fetchMock = mockFetch(() => response({ items: [row], total: 201 }))
     render(<TimeZoneProvider><TimeZoneSelect /><LogsPanel onError={vi.fn()} /></TimeZoneProvider>)
-    const button = screen.getByRole('button', { name: 'CSVをダウンロード' })
+    const button = screen.getByRole('button', { name: 'CSV をダウンロード' })
     await waitFor(() => expect(button).toBeEnabled())
     fireEvent.click(screen.getByText('絞り込み条件'))
     fireEvent.change(screen.getByLabelText('接続先ID'), { target: { value: 'esxi-1' } })
@@ -83,7 +83,7 @@ describe('LogsPanel CSV', () => {
     mockFetch(() => response({ items: [row], total: 1 }))
     vi.mocked(downloadLogCsv).mockImplementationOnce(() => { throw new Error('download blocked') })
     render(<TimeZoneProvider><LogsPanel onError={onError} /></TimeZoneProvider>)
-    const button = screen.getByRole('button', { name: 'CSVをダウンロード' })
+    const button = screen.getByRole('button', { name: 'CSV をダウンロード' })
     await waitFor(() => expect(button).toBeEnabled())
     fireEvent.click(button)
     await waitFor(() => expect(onError).toHaveBeenCalledWith('download blocked'))
@@ -100,7 +100,7 @@ describe('LogsPanel CSV', () => {
     try {
       mockFetch(() => response({ items: [row], total: 1 }))
       render(<TimeZoneProvider><LogsPanel onError={onError} /></TimeZoneProvider>)
-      const button = screen.getByRole('button', { name: 'CSVをダウンロード' })
+      const button = screen.getByRole('button', { name: 'CSV をダウンロード' })
       await waitFor(() => expect(button).toBeEnabled())
       fireEvent.click(button)
       await waitFor(() => expect(onError).toHaveBeenCalledWith(SESSION_EXPIRED_MESSAGE))
@@ -117,7 +117,7 @@ describe('LogsPanel CSV', () => {
     let pending = true
     mockFetch(() => pending ? new Promise<Response>((resolve) => { finish = resolve }) : response({ items: [row], total }))
     render(<TimeZoneProvider><LogsPanel onError={vi.fn()} /></TimeZoneProvider>)
-    const button = screen.getByRole('button', { name: 'CSVをダウンロード' })
+    const button = screen.getByRole('button', { name: 'CSV をダウンロード' })
     expect(button).toBeDisabled()
     pending = false
     await act(async () => { finish(await response({ items: [], total: 0 })) })

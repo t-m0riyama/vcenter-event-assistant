@@ -47,7 +47,7 @@ export function MetricsToolbar({
       <label>
         vCenter
         <select value={vcenterId} onChange={(e) => setVcenterId(e.target.value)}>
-          <option value="">全て</option>
+          <option value="">すべて</option>
           {vcenters.map((v) => (
             <option key={v.id} value={v.id}>
               {v.name}
@@ -95,7 +95,7 @@ export function MetricsToolbar({
         disabled={loading || !metricKey}
         onClick={onReload}
       >
-        {loading ? '取得中…' : '再取得'}
+        {loading ? '読み込み中…' : '再読み込み'}
       </button>
       <button
         type="button"

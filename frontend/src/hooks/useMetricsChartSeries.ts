@@ -158,7 +158,7 @@ export function useMetricsChartSeries({
   const chartAxisTickFormatOptions = useMemo(() => chartAxisTickFormatOptionsForRows(chartData), [chartData])
 
   const vcenterLabelForChart = useMemo(() => {
-    if (!vcenterId) return '全て'
+    if (!vcenterId) return 'すべて'
     const v = vcenters.find((c) => c.id === vcenterId)
     return v?.name ?? vcenterId
   }, [vcenterId, vcenters])
@@ -177,7 +177,7 @@ export function useMetricsChartSeries({
   const metricsChartLegendName = useMemo(() => {
     const keyPart = metricKey || '—'
     if (!vcenterId) {
-      return `全て / ${keyPart}`
+      return `すべて / ${keyPart}`
     }
     const v = vcenters.find((c) => c.id === vcenterId)
     const vcLabel = v?.name ?? vcenterId

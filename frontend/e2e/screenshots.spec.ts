@@ -174,7 +174,7 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
 
   await openMainTab(page, 'ダイジェスト')
   const digestsPanel = page.locator('.panel:visible')
-  await expect(digestsPanel.getByRole('button', { name: '一覧を更新' })).toBeVisible()
+  await expect(digestsPanel.getByRole('button', { name: '再読み込み', exact: true })).toBeVisible()
   await expect(digestsPanel.locator('.digests-count-hint')).toHaveText(/全 \d+ 件/)
   await digestsPanel
     .getByRole('navigation', { name: 'ダイジェスト一覧' })
@@ -190,7 +190,7 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
 
   await openMainTab(page, '通知履歴')
   const alertsHistoryPanel = page.locator('.panel:visible')
-  await expect(alertsHistoryPanel.getByRole('button', { name: '一覧を更新' })).toBeVisible()
+  await expect(alertsHistoryPanel.getByRole('button', { name: '再読み込み', exact: true })).toBeVisible()
   await expect(alertsHistoryPanel.getByText('デモ: イベントスコア')).toBeVisible()
   await page.screenshot({
     path: path.join(screenshotOutputDir, 'alerts-history.png'),

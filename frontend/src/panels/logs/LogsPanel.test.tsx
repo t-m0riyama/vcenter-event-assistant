@@ -135,7 +135,7 @@ describe('LogsPanel', () => {
       ))
       expect(screen.getByRole('button', { name: '一覧' })).toHaveAttribute('aria-pressed', 'true')
       expect(screen.getByText(/型で絞り込み中/)).toBeInTheDocument()
-      await waitFor(() => expect(screen.getByRole('button', { name: 'CSVをダウンロード' })).toBeEnabled())
+      await waitFor(() => expect(screen.getByRole('button', { name: 'CSV をダウンロード' })).toBeEnabled())
     })
 
     it('期間を指定していないときは集計を要求しない', async () => {
@@ -320,7 +320,7 @@ describe('LogsPanel', () => {
     render(<TimeZoneProvider><LogsPanel onError={vi.fn()} /></TimeZoneProvider>)
     await screen.findByText('Storage error')
     await screen.findByText('収集状況を更新できません: offline')
-    expect(screen.getByRole('button', { name: 'CSVをダウンロード' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'CSV をダウンロード' })).toBeEnabled()
     fail = false
     fireEvent(window, new Event('focus'))
     await waitFor(() => expect(screen.queryByLabelText('ログ収集状況')).not.toBeInTheDocument())
@@ -570,7 +570,7 @@ describe('LogsPanel', () => {
     expect(statuses.every((status) => status === '読み込み中…')).toBe(true)
     expect(screen.queryByText('Out-of-range response', { selector: 'summary' })).not.toBeInTheDocument()
     expect(pager().queryByText(text)).not.toBeInTheDocument()
-    for (const name of ['前へ', '次へ', 'CSVをダウンロード']) {
+    for (const name of ['前へ', '次へ', 'CSV をダウンロード']) {
       for (const button of screen.getAllByRole('button', { name })) expect(button).toBeDisabled()
     }
     await act(async () => {
@@ -581,10 +581,10 @@ describe('LogsPanel', () => {
     expect(pager().getByRole('button', { name: '次へ' })).toBeDisabled()
     if (total) {
       expect(screen.getByText('Corrected page', { selector: 'summary' })).toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'CSVをダウンロード' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'CSV をダウンロード' })).toBeEnabled()
     } else {
       expect(screen.getByText('条件に一致するログはありません')).toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'CSVをダウンロード' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'CSV をダウンロード' })).toBeDisabled()
     }
     const previous = pager().getByRole('button', { name: '前へ' })
     if (offset === '0') expect(previous).toBeDisabled()
@@ -598,7 +598,7 @@ describe('LogsPanel', () => {
     expect(onError).toHaveBeenCalledWith('corrected page offline')
     expect(pager().queryByText('読み込み中…')).not.toBeInTheDocument()
     expect(screen.queryByText('Out-of-range response', { selector: 'summary' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'CSVをダウンロード' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'CSV をダウンロード' })).toBeEnabled()
   })
 
   it('ignores a stale corrected response without clearing the newer request loading state', async () => {
@@ -613,7 +613,7 @@ describe('LogsPanel', () => {
     })
     expect(pager().getByText('読み込み中…')).toBeInTheDocument()
     expect(screen.queryByText('Stale corrected page', { selector: 'summary' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'CSVをダウンロード' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'CSV をダウンロード' })).toBeDisabled()
     await act(async () => {
       pending[2].resolve(await response({ items: [{ ...row, message: 'New filtered page' }], total: 1 }))
     })
@@ -630,7 +630,7 @@ describe('LogsPanel', () => {
     fireEvent.change(screen.getByLabelText('終了日'), { target: { value: '2026-01-01' } })
     await waitFor(() => expect(pager().queryByText('読み込み中…')).not.toBeInTheDocument())
     expect(onError).toHaveBeenCalledWith(expect.any(String))
-    expect(screen.getByRole('button', { name: 'CSVをダウンロード' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'CSV をダウンロード' })).toBeDisabled()
     await act(async () => {
       for (const request of pending.slice(1)) {
         request.resolve(await response({ items: [{ ...row, message: 'Stale range page' }], total: 15 }))

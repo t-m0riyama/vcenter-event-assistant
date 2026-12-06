@@ -113,7 +113,7 @@ export function DiagnosticCommands() {
     <p className="hint">追加のコマンドが読み取り専用かどうかは本体では確かめません。</p>
     {notice && <p role="status">{notice}</p>}
     {listError && <p className="error-banner" role="alert">{listError}</p>}
-    {!editor && listError && <button type="button" className="btn btn--gray" disabled={busy} onClick={settings.reload}>コマンドの一覧を再取得</button>}
+    {!editor && listError && <button type="button" className="btn btn--gray" disabled={busy} onClick={settings.reload}>コマンドの一覧を再読み込み</button>}
     {!data ? !listError && <p role="status">コマンドの一覧を読み込み中です…</p>
       : <>
         <button type="button" className="btn btn--gray" hidden={editor !== null} disabled={busy || editor !== null}

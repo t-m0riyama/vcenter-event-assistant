@@ -290,7 +290,7 @@ function IncidentDetailView({ ref, id, active, canRunDiagnostics, onBack, onOpen
       ) : error ? (
         <>
           <p className="error-banner" role="alert">{error}</p>
-          <button type="button" className="btn btn--gray" onClick={() => setError(null)}>読み直す</button>
+          <button type="button" className="btn btn--gray" onClick={() => setError(null)}>再読み込み</button>
         </>
       ) : <p className="hint" role="status">読み込み中…</p>}
     </>

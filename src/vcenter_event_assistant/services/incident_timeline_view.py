@@ -462,7 +462,7 @@ def format_number(value: float) -> str:
 
 def metric_breach_title(metric_key: str, threshold: float) -> str:
     label = _METRIC_LABELS.get(metric_key, metric_key)
-    return f"{label}が閾値（{format_number(threshold)}%）を超過"
+    return f"{label}がしきい値（{format_number(threshold)}%）を超過"
 
 
 def metric_breach_detail(

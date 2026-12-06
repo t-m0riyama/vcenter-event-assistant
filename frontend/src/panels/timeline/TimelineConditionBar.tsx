@@ -27,7 +27,7 @@ export function TimelineConditionSummary({ c, compact = false }: { c: Controller
   const sources = loadedRequest ? loadedRequest.sources ?? TIMELINE_SOURCE_KINDS : conditions.sources
   const vcenterName = vcenterId
     ? c.vcenters.find(({ id }) => id === vcenterId)?.name ?? `${vcenterId.slice(0, 8)}…`
-    : '全て'
+    : 'すべて'
   const scopeLabel = [vcenterId && vcenterName, entity].filter(Boolean).join('・')
   const sourceLabel = sources.length < TIMELINE_SOURCE_KINDS.length
     ? sources.map((kind) => KIND_LABELS[kind]).join('・')
@@ -313,8 +313,8 @@ export function TimelineConditionBar({
         <label>
           vCenter
           <select value={conditions.vcenterId} onChange={(e) => c.setVcenterId(e.target.value)}>
-            <option value="">全て</option>
-            {/* 一覧に無い vCenter（削除済み・URL の誤りなど）を「全て」と見せない */}
+            <option value="">すべて</option>
+            {/* 一覧に無い vCenter（削除済み・URL の誤りなど）を「すべて」と見せない */}
             {c.vcentersLoaded && conditions.vcenterId && !c.vcenters.some((v) => v.id === conditions.vcenterId) ? (
               <option value={conditions.vcenterId}>不明な vCenter（{conditions.vcenterId.slice(0, 8)}…）</option>
             ) : null}

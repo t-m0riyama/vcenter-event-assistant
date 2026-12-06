@@ -12,7 +12,7 @@ test('hands CSV to the browser with one export request and no paginated JSON fet
   let downloads = 0
   page.on('download', () => { downloads += 1 })
   await page.goto('/#/logs')
-  const button = page.getByRole('button', { name: 'CSVをダウンロード' })
+  const button = page.getByRole('button', { name: 'CSV をダウンロード' })
   await expect(button).toBeEnabled()
   const before = listRequests
   const downloadPromise = page.waitForEvent('download')

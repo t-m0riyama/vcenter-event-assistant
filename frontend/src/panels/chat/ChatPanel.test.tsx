@@ -1103,8 +1103,8 @@ describe(
     // 値が KB/s の指標に % の閾値は当てられないので、欄も送信もない（Issue #316）
     expect(sentBody).not.toHaveProperty('metric_threshold_disk_pct')
     expect(sentBody).not.toHaveProperty('metric_threshold_network_pct')
-    expect(screen.queryByRole('spinbutton', { name: /Disk 閾値/ })).toBeNull()
-    expect(screen.queryByRole('spinbutton', { name: /Network 閾値/ })).toBeNull()
+    expect(screen.queryByRole('spinbutton', { name: /ディスク|Disk/ })).toBeNull()
+    expect(screen.queryByRole('spinbutton', { name: /ネットワーク|Network/ })).toBeNull()
   })
 
   it('WEB 調査情報トグルは表示せず、include_research を送らない（サーバ既定 true に委ねる）', async () => {
@@ -1254,10 +1254,10 @@ describe(
       expect(fetchMock).toHaveBeenCalled()
     })
 
-    fireEvent.change(screen.getByRole('spinbutton', { name: 'CPU 閾値（%）' }), {
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'CPU 使用率のしきい値（%）' }), {
       target: { value: '81' },
     })
-    fireEvent.change(screen.getByRole('spinbutton', { name: 'Memory 閾値（%）' }), {
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'メモリ使用率のしきい値（%）' }), {
       target: { value: '82' },
     })
     fireEvent.change(screen.getByPlaceholderText('質問を入力…'), {
@@ -1308,10 +1308,10 @@ describe(
     fireEvent.change(screen.getByLabelText('vCenter'), { target: { value: 'vc-1' } })
     fireEvent.click(screen.getByRole('checkbox', { name: /^CPU 使用率$/ }))
     fireEvent.click(screen.getByRole('checkbox', { name: /^ネットワーク IO$/ }))
-    fireEvent.change(screen.getByRole('spinbutton', { name: 'CPU 閾値（%）' }), {
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'CPU 使用率のしきい値（%）' }), {
       target: { value: '91' },
     })
-    fireEvent.change(screen.getByRole('spinbutton', { name: 'Memory 閾値（%）' }), {
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'メモリ使用率のしきい値（%）' }), {
       target: { value: '77' },
     })
 
@@ -1366,8 +1366,8 @@ describe(
       expect(fetchMock).toHaveBeenCalled()
     })
 
-    const cpu = screen.getByRole('spinbutton', { name: 'CPU 閾値（%）' })
-    const memory = screen.getByRole('spinbutton', { name: 'Memory 閾値（%）' })
+    const cpu = screen.getByRole('spinbutton', { name: 'CPU 使用率のしきい値（%）' })
+    const memory = screen.getByRole('spinbutton', { name: 'メモリ使用率のしきい値（%）' })
 
     fireEvent.change(cpu, { target: { value: '' } })
     fireEvent.change(memory, { target: { value: '101' } })

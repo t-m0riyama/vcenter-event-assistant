@@ -43,7 +43,7 @@ test.describe('設定の全サブタブ', () => {
       page.getByText('コレクタプラグインの構成と実行状態を確認します。'),
     ).toBeVisible()
     await expect(page.getByRole('heading', { name: '一覧' })).toBeVisible()
-    await expect(page.getByRole('button', { name: '一覧を更新' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '一覧を再読み込み', exact: true })).toBeVisible()
     await expectNoErrorBanner(page)
   })
 })
@@ -84,7 +84,7 @@ test.describe('グラフ（メトリクス未収集）', () => {
     await expect(page.getByLabel('vCenter')).toBeVisible()
     const metricSelect = page.getByLabel('メトリクスキー')
     await expect(metricSelect).toBeVisible()
-    await expect(page.getByRole('button', { name: '再取得' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '再読み込み', exact: true })).toBeVisible()
 
     const catalogResponse = await page.request.get('/api/metrics/catalog')
     await expect(catalogResponse).toBeOK()
@@ -97,7 +97,7 @@ test.describe('グラフ（メトリクス未収集）', () => {
     await expect(metricSelect.locator('option[value="datastore.space.used_bytes"]')).toHaveCount(1)
     await expect(metricSelect.locator('option[value="vm.cpu.ready_pct"]')).toHaveCount(1)
     await expect(metricSelect).toHaveValue('datastore.space.used_bytes', { timeout: 10_000 })
-    const refetch = page.getByRole('button', { name: '再取得' })
+    const refetch = page.getByRole('button', { name: '再読み込み', exact: true })
     await expect(refetch).toBeEnabled()
     await refetch.click()
     await expectNoErrorBanner(page)

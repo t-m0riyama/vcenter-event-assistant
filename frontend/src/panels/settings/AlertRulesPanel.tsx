@@ -52,7 +52,7 @@ type AlertRuleType = AlertRule['rule_type']
 
 const RULE_TYPE_LABELS: Record<AlertRuleType, string> = {
   event_score: 'イベントスコア',
-  metric_threshold: 'メトリクス閾値',
+  metric_threshold: 'メトリクスしきい値',
   event_pattern: '障害パターン',
 }
 
@@ -100,9 +100,9 @@ function validateAlertRuleAdd(input: {
   if (input.type === 'event_pattern') {
     if (!Number.isInteger(input.cooldown) || input.cooldown < 1) errors.cooldown = '再通知間隔は 1 以上の整数（分）で入力してください。'
   } else if (!Number.isFinite(input.threshold)) {
-    errors.threshold = '閾値を数値で入力してください。'
+    errors.threshold = 'しきい値を数値で入力してください。'
   } else if (input.type === 'event_score' && (input.threshold < 0 || input.threshold > 100)) {
-    errors.threshold = 'スコアの閾値は 0〜100 で入力してください。'
+    errors.threshold = 'スコアのしきい値は 0〜100 で入力してください。'
   }
   return errors
 }
@@ -115,7 +115,7 @@ const ALERT_LEVEL_BADGE_CLASS: Record<AlertLevel, string> = {
 }
 
 /**
- * アラートルールの一覧・新規作成・編集（名前・レベル・有効・閾値などを PATCH でまとめて保存）・削除を行う設定パネル。
+ * アラートルールの一覧・新規作成・編集（名前・レベル・有効・しきい値などを PATCH でまとめて保存）・削除を行う設定パネル。
  * 一覧はイベント種別ガイドと同じ折りたたみ行で、行を展開して編集する。
  */
 export function AlertRulesPanel({ onError }: { onError: (msg: string) => void }) {
@@ -307,7 +307,7 @@ export function AlertRulesPanel({ onError }: { onError: (msg: string) => void })
       return
     }
     if (rule.rule_type !== 'event_pattern' && !Number.isFinite(draft.threshold)) {
-      onError('閾値には数値を入力してください。')
+      onError('しきい値には数値を入力してください。')
       return
     }
 
@@ -530,7 +530,7 @@ export function AlertRulesPanel({ onError }: { onError: (msg: string) => void })
               ) : (
                 <div className="form-grid__field">
                   <label>
-                    閾値
+                    しきい値
                     <input
                       {...addErrors.fieldProps('threshold')}
                       type="number"
@@ -649,13 +649,13 @@ export function AlertRulesPanel({ onError }: { onError: (msg: string) => void })
                   </label>
                   {r.rule_type !== 'event_pattern' && (
                     <label>
-                      閾値
+                      しきい値
                       <input
                         type="number"
                         value={draft.threshold}
                         readOnly={!editable}
                         onChange={(e) => updateDraft(r, { threshold: Number(e.target.value) })}
-                        aria-label={`${r.name} の閾値`}
+                        aria-label={`${r.name} のしきい値`}
                       />
                     </label>
                   )}

@@ -98,7 +98,7 @@ export const SETTINGS_SUB_TAB_HELP: Partial<Record<SettingsSubTabId, TabHelpEntr
   },
   alerts: {
     summary:
-      '【アラート設定】\nメール通知ルール（イベントスコア・メトリクス閾値）の作成と有効化を行います。',
+      '【アラート設定】\nメール通知ルール（イベントスコア・メトリクスのしきい値）の作成と有効化を行います。',
     userGuideDoc: 'docs/userguide/alerts.md',
     markerId: 'alerts',
   },

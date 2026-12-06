@@ -364,7 +364,7 @@ export function DiagnosticRunDialog({ incident, active, canRun, command, referen
             </>
           )}
           {phase !== 'refreshing' && (refreshError || uncertainResponse) && (
-            <button type="button" className="btn btn--gray" disabled={busy} onClick={() => void readAgain()}>結果を読み直す</button>
+            <button type="button" className="btn btn--gray" disabled={busy} onClick={() => void readAgain()}>結果を再読み込み</button>
           )}
           <button type="button" className="btn btn--gray" disabled={sending} onClick={close}>閉じる</button>
         </footer>

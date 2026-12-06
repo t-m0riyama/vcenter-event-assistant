@@ -13,14 +13,12 @@ import { buildDigestDownloadFilename } from './buildDigestDownloadFilename'
 import { digestStatusLabel, resolveDigestEffectiveStatus } from './digestStatusDisplay'
 import { getDigestBodyMarkdownForDisplay } from './getDigestBodyMarkdownForDisplay'
 import { Pagination } from '../../components/Pagination'
+import { DIGEST_KIND_FILTERS, DIGEST_KIND_FILTER_LABELS, digestKindLabel, type DigestKindFilter } from './digestKind'
 
 /** 1 ページあたりのダイジェスト件数（`GET /api/digests` の `limit`） */
 export const DIGEST_LIST_PAGE_SIZE = 50
 
 type LoadState = 'loading' | 'ready' | 'error'
-type DigestKindFilter = 'all' | 'daily' | 'weekly' | 'monthly'
-
-const DIGEST_KIND_FILTERS: readonly DigestKindFilter[] = ['all', 'daily', 'weekly', 'monthly']
 
 function SelectedDigestDetail({
   selected,
@@ -174,7 +172,7 @@ export function DigestsPanel({ onError }: { onError: (e: string | null) => void 
 
   return (
     <div className="panel digests-panel">
-      {/* 種別のボタンと「一覧を更新」を同じ行に置き、縦方向の中心を揃える。 */}
+      {/* 種別のボタンと「再読み込み」を同じ行に置き、縦方向の中心を揃える。 */}
       <div className="digests-panel-header">
         <div className="digests-kind-filter" role="group" aria-label="ダイジェスト種別">
           {DIGEST_KIND_FILTERS.map((kind) => (
@@ -189,12 +187,12 @@ export function DigestsPanel({ onError }: { onError: (e: string | null) => void 
                 setSelectedId(null)
               }}
             >
-              {kind}
+              {DIGEST_KIND_FILTER_LABELS[kind]}
             </button>
           ))}
         </div>
         <button type="button" className="btn btn--gray digests-refresh" onClick={() => void load()}>
-          一覧を更新
+          再読み込み
         </button>
       </div>
       <p className="digests-count-hint">全 {total} 件</p>
@@ -218,7 +216,7 @@ export function DigestsPanel({ onError }: { onError: (e: string | null) => void 
                           setSelectedId(d.id)
                         }}
                       >
-                        <span className="digests-row-kind">{d.kind}</span>
+                        <span className="digests-row-kind">{digestKindLabel(d.kind)}</span>
                         <span className="digests-row-range">
                           {formatListPeriodStartDate(d.period_start)}
                         </span>
