@@ -21,10 +21,36 @@ import { useSummaryTopNotableMinScore } from '../../preferences/useSummaryTopNot
 import { useIntervalWhenEnabled } from '../../hooks/useIntervalWhenEnabled'
 import { asArray } from '../../utils/asArray'
 import { toErrorMessage } from '../../utils/errors'
+import { useAuth } from '../../auth/useAuth'
+import { buildAppHash } from '../../routing/appHashRouting'
+
+/** vCenter が 1 台も無いときの、次にすべき操作の案内（Issue #513）。登録できるのは admin だけ */
+function NoVCentersGuide({ canRegister }: { canRegister: boolean }) {
+  return (
+    <section className="summary-empty-guide" aria-labelledby="summary-empty-guide-title">
+      <h2 id="summary-empty-guide-title" className="summary-empty-guide__title">vCenter が登録されていません</h2>
+      {canRegister ? (
+        <>
+          <p className="summary-empty-guide__text">
+            イベント・ログ・メトリクスを集めるには、まず vCenter を登録してください。
+          </p>
+          <a className="btn btn--filled" href={buildAppHash('settings', 'vcenters')}>
+            設定 › vCenter を開く
+          </a>
+        </>
+      ) : (
+        <p className="summary-empty-guide__text">
+          vCenter を登録すると、イベント・ログ・メトリクスがここに表示されます。管理者に登録を依頼してください。
+        </p>
+      )}
+    </section>
+  )
+}
 
 /** ダッシュボード概要パネル（統計・要注目イベント）。 */
 export function SummaryPanel({ onError }: { onError: (e: string | null) => void }) {
   const { timeZone } = useTimeZone()
+  const { hasRole } = useAuth()
   const { topNotableMinScore } = useSummaryTopNotableMinScore()
   const { autoRefreshEnabled, autoRefreshIntervalMinutes } = useAutoRefreshPreferences()
   const [data, setData] = useState<Summary | null>(null)
@@ -97,6 +123,7 @@ export function SummaryPanel({ onError }: { onError: (e: string | null) => void 
 
   return (
     <div className="panel">
+      {data.vcenter_count === 0 && <NoVCentersGuide canRegister={hasRole('admin')} />}
       <div className="stats">
         <div className="stat">
           <span className="label">登録 vCenter</span>

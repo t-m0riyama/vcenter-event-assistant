@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { Me, Realm } from '../api/schemas'
 import { login } from './authApi'
 import { toErrorMessage } from '../utils/errors'
@@ -21,6 +21,14 @@ export function LoginScreen({ realms, notice, initialRealm, onLoggedIn }: Props)
   )
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  /** 失敗の回数。同じ理由で続けて失敗しても、そのたびにパスワード欄へ戻すのに使う */
+  const [failures, setFailures] = useState(0)
+  const passwordRef = useRef<HTMLInputElement>(null)
+
+  // 送信中は欄を無効にするのでフォーカスが body に落ちる。失敗したら、欄が有効に戻った後でパスワード欄へ戻す
+  useEffect(() => {
+    if (failures > 0 && !submitting) passwordRef.current?.focus()
+  }, [failures, submitting])
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
@@ -31,6 +39,7 @@ export function LoginScreen({ realms, notice, initialRealm, onLoggedIn }: Props)
     } catch (err) {
       setError(toErrorMessage(err))
       setPassword('')
+      setFailures((n) => n + 1)
     } finally {
       setSubmitting(false)
     }
@@ -91,6 +100,7 @@ export function LoginScreen({ realms, notice, initialRealm, onLoggedIn }: Props)
         <label className="login-card__field">
           パスワード
           <input
+            ref={passwordRef}
             type="password"
             name="password"
             autoComplete="current-password"

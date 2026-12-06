@@ -81,7 +81,8 @@ test.describe('グラフ（メトリクス未収集）', () => {
     await page.goto('/')
     await page.getByRole('button', { name: 'グラフ' }).click()
 
-    await expect(page.getByLabel('vCenter')).toBeVisible()
+    // 隠れたほかのパネル（vCenter が 0 台のときの概要の案内など）に当たらないよう、表示中のパネルに絞る
+    await expect(page.locator('.panel:visible').getByLabel('vCenter')).toBeVisible()
     const metricSelect = page.getByLabel('メトリクスキー')
     await expect(metricSelect).toBeVisible()
     await expect(page.getByRole('button', { name: '再読み込み', exact: true })).toBeVisible()
