@@ -183,6 +183,11 @@ textarea[aria-invalid="true"]:focus-visible {
   cursor: not-allowed;
 }
 
+/* 実行中で押しても何もしないボタン（フォーカスを保つため disabled にしないもの）。文字は「…中…」で示す */
+.btn[aria-disabled='true'] {
+  cursor: progress;
+}
+
 .disabled-action {
   display: inline-flex;
   align-items: center;

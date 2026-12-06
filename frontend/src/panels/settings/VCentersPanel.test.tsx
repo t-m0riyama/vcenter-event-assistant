@@ -4,6 +4,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { GENERIC_API_ERROR } from '../../api'
 import { TimeZoneProvider } from '../../datetime/TimeZoneProvider'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { DISPLAY_TIME_ZONE_STORAGE_KEY } from '../../datetime/timeZoneStorage'
@@ -173,6 +174,114 @@ describe('VCentersPanel protocol selector', () => {
     // 状態（バッジ）と操作（ボタン）を同じ語にしない
     expect(within(row).getByRole('button', { name: action })).toBeInTheDocument()
     expect(within(row).queryByRole('button', { name: label })).not.toBeInTheDocument()
+  })
+
+  describe('接続テスト（Issue #502）', () => {
+    function stubTest(handler: () => Promise<Response>) {
+      const testCalls: string[] = []
+      vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+        if (url === '/api/inventory/status') return jsonResponse(inventory)
+        if (url.endsWith('/test')) { testCalls.push(url); return handler() }
+        return jsonResponse([{ ...center, verify_ssl: false }])
+      }))
+      return testCalls
+    }
+
+    it('実行中は「テスト中…」で二重に送らず、成功を行の status に日本語で出す', async () => {
+      const alertSpy = vi.fn()
+      vi.stubGlobal('alert', alertSpy)
+      let resolve!: (r: Response) => void
+      const calls = stubTest(() => new Promise((res) => { resolve = res }))
+      render(<TimeZoneProvider><VCentersPanel onError={vi.fn()} /></TimeZoneProvider>)
+      const row = (await screen.findByText('lab')).closest('tr')!
+      const button = within(row).getByRole('button', { name: '接続テスト' })
+      fireEvent.click(button)
+      fireEvent.click(button)
+      expect(button).toHaveTextContent('テスト中…')
+      expect(button).toHaveAttribute('aria-disabled', 'true')
+      fireEvent.click(button)
+      expect(calls).toHaveLength(1)
+      await act(async () => {
+        resolve(jsonResponse({
+          ok: true, product_name: 'VMware vCenter Server', product_version: '8.0.3', api_version: '8.0.3.0',
+          instance_uuid: 'x', recommend_ssl_verification: true,
+          recommend_ssl_verification_message: '本番環境では SSL 証明書検証（verify_ssl）を有効にすることを推奨します。',
+        }))
+      })
+      const status = within(row).getByRole('status')
+      expect(status).toHaveTextContent('接続できました（VMware vCenter Server 8.0.3）')
+      expect(status).toHaveTextContent('本番環境では SSL 証明書検証（verify_ssl）を有効にすることを推奨します。')
+      expect(status).not.toHaveTextContent('instance_uuid')
+      expect(button).toHaveTextContent('接続テスト')
+      expect(button).not.toHaveAttribute('aria-disabled')
+      expect(alertSpy).not.toHaveBeenCalled()
+    })
+
+    it('接続の失敗はサーバの理由を行に出し、画面上部のエラーにしない', async () => {
+      stubTest(async () => new Response(JSON.stringify({ detail: 'vCenter に接続できませんでした（https://vc.example.local:443）: 拒否' }), {
+        status: 502, headers: { 'Content-Type': 'application/json', 'X-VEA-Error-Code': 'vcenter_connection_failed' },
+      }))
+      const onError = vi.fn()
+      render(<TimeZoneProvider><VCentersPanel onError={onError} /></TimeZoneProvider>)
+      const row = (await screen.findByText('lab')).closest('tr')!
+      fireEvent.click(within(row).getByRole('button', { name: '接続テスト' }))
+      const status = within(row).getByRole('status')
+      await waitFor(() => expect(status).toHaveTextContent('vCenter に接続できませんでした（https://vc.example.local:443）: 拒否'))
+      expect(status.querySelector('p')).toHaveClass('vcenter-test-result__error')
+      expect(onError).not.toHaveBeenCalledWith(expect.any(String))
+    })
+
+    it('SSL 検証が有効なら推奨は出さず、失敗の後はボタンが戻る', async () => {
+      let n = 0
+      stubTest(async () => (++n === 1
+        ? jsonResponse({ ok: true, product_name: 'VMware vCenter Server', product_version: '8.0.3' })
+        : new Response(JSON.stringify({ detail: { unexpected: true } }), {
+            status: 502, headers: { 'Content-Type': 'application/json', 'X-VEA-Error-Code': 'vcenter_connection_failed' },
+          })))
+      render(<TimeZoneProvider><VCentersPanel onError={vi.fn()} /></TimeZoneProvider>)
+      const row = (await screen.findByText('lab')).closest('tr')!
+      const button = within(row).getByRole('button', { name: '接続テスト' })
+      const status = within(row).getByRole('status')
+      fireEvent.click(button)
+      await waitFor(() => expect(status).toHaveTextContent('接続できました（VMware vCenter Server 8.0.3）'))
+      expect(status.querySelectorAll('p')).toHaveLength(1)
+      // 印があっても detail が文字列でなければ汎用の文言にする
+      fireEvent.click(button)
+      await waitFor(() => expect(status).toHaveTextContent(/^接続テストを実行できませんでした。/))
+      expect(button).toHaveTextContent('接続テスト')
+      expect(button).not.toHaveAttribute('aria-disabled')
+    })
+
+    it('テスト中に設定を保存したら、古い設定での結果は出さない', async () => {
+      let resolve!: (r: Response) => void
+      vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === '/api/inventory/status') return jsonResponse(inventory)
+        if (url.endsWith('/test')) return new Promise<Response>((res) => { resolve = res })
+        if (init?.method === 'PATCH') return jsonResponse({ ...center, verify_ssl: true })
+        return jsonResponse([{ ...center, verify_ssl: false }])
+      }))
+      render(<TimeZoneProvider><VCentersPanel onError={vi.fn()} /></TimeZoneProvider>)
+      let row = (await screen.findByText('lab')).closest('tr')!
+      fireEvent.click(within(row).getByRole('button', { name: '接続テスト' }))
+      fireEvent.click(within(row).getByRole('button', { name: '編集' }))
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: '保存' })) })
+      row = (await screen.findByText('lab')).closest('tr')!
+      await act(async () => {
+        resolve(jsonResponse({ ok: true, product_name: 'VMware vCenter Server', product_version: '8.0.3', recommend_ssl_verification: true }))
+      })
+      expect(within(row).getByRole('status')).toBeEmptyDOMElement()
+      expect(within(row).getByRole('button', { name: '接続テスト' })).not.toHaveAttribute('aria-disabled')
+    })
+
+    it('ほかの失敗（印のない 5xx）は汎用の文言で行に出す', async () => {
+      stubTest(async () => jsonResponse({ detail: 'Internal Server Error' }, 500))
+      render(<TimeZoneProvider><VCentersPanel onError={vi.fn()} /></TimeZoneProvider>)
+      const row = (await screen.findByText('lab')).closest('tr')!
+      fireEvent.click(within(row).getByRole('button', { name: '接続テスト' }))
+      const status = within(row).getByRole('status')
+      await waitFor(() => expect(status).toHaveTextContent(`接続テストを実行できませんでした。${GENERIC_API_ERROR}`))
+      expect(status).not.toHaveTextContent('Internal Server Error')
+    })
   })
 
   it('成功も失敗もない接続の収集状態を未収集と表示する', async () => {

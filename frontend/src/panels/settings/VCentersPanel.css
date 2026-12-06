@@ -49,3 +49,28 @@
 .vcenter-list__flag {
   white-space: nowrap;
 }
+
+/* 接続テストの結果（Issue #502）。操作の列は折り返さないので、ここだけ折り返す */
+.vcenter-test-result {
+  white-space: normal;
+  /* 長い URL や証明書のエラーの語で操作の列を押し広げない */
+  overflow-wrap: anywhere;
+  max-width: 24rem;
+}
+
+.vcenter-test-result p {
+  margin: var(--spacing-1) 0 0;
+  font-size: var(--font-size-caption1);
+}
+
+.vcenter-test-result__ok {
+  color: var(--color-success-text);
+}
+
+.vcenter-test-result__error {
+  color: var(--color-error-text);
+}
+
+.vcenter-test-result__note {
+  color: var(--color-warning-text);
+}
