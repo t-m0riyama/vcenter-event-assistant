@@ -334,7 +334,7 @@ export default function App() {
         label: 'vCenter',
         panelLabel: 'vCenter 設定',
         adminOnlyEdit: true,
-        render: (onError) => <VCentersPanel onError={onError} />,
+        render: (onError, active) => <VCentersPanel onError={onError} active={active} />,
       },
       {
         id: 'score_rules',

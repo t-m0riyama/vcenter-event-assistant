@@ -8,6 +8,7 @@ import { useAuth } from '../../auth/useAuth'
 import { CollectionFailure, CurrentCollectionFailure } from '../../components/CollectionFailure'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { useTimeZone } from '../../datetime/useTimeZone'
+import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import { getCollectionFailureState } from '../../utils/collectionFailureState'
 import { toErrorMessage } from '../../utils/errors'
 import './VCentersPanel.css'
@@ -95,12 +96,13 @@ function validateVCenterAddForm(form: VCenterFormState): AddErrors {
 }
 
 /** vCenter 接続設定パネル。 */
-export function VCentersPanel({ onError }: { onError: (e: string | null) => void }) {
+export function VCentersPanel({ onError, active = true }: { onError: (e: string | null) => void; active?: boolean }) {
   const { hasRole } = useAuth()
   const { timeZone } = useTimeZone()
   // 登録・編集・削除は admin、接続テストは operator 以上（サーバの権限と同じ）
   const canEdit = hasRole('admin')
   const canTest = hasRole('operator')
+  const { confirm, dialog: confirmDialog } = useConfirmDialog(active)
   const [list, setList] = useState<VCenter[] | null>(null)
   const [inventoryLoad, setInventoryLoad] = useState<{
     list: VCenter[]
@@ -236,11 +238,26 @@ export function VCentersPanel({ onError }: { onError: (e: string | null) => void
     }
   }
 
-  const remove = async (id: string) => {
-    if (!confirm('削除しますか？')) return
+  const remove = async (v: VCenter) => {
+    const ok = await confirm({
+      title: 'vCenter の削除',
+      message: (
+        <>
+          <p>
+            vCenter「{v.name}」（{v.host}）を削除しますか？
+          </p>
+          <p>
+            この vCenter から集めたイベント・ログ・メトリクス・インベントリ・アラームの履歴と、イベントに書いた運用メモ、診断の設定の「実行の対象」も削除されます。インシデントに写した内容は残ります。この操作は元に戻せません。
+          </p>
+        </>
+      ),
+      confirmLabel: '削除する',
+      danger: true,
+    })
+    if (!ok) return
     onError(null)
     try {
-      await apiDelete(`/api/vcenters/${id}`)
+      await apiDelete(`/api/vcenters/${v.id}`)
       await load()
     } catch (e) {
       onError(toErrorMessage(e))
@@ -248,8 +265,32 @@ export function VCentersPanel({ onError }: { onError: (e: string | null) => void
   }
 
   const toggleEnabled = async (v: VCenter) => {
-    const msg = v.is_enabled ? '無効にしますか？' : '有効にしますか？'
-    if (!confirm(msg)) return
+    const ok = await confirm(
+      v.is_enabled
+        ? {
+            title: 'vCenter を無効にする',
+            message: (
+              <>
+                <p>vCenter「{v.name}」を無効にしますか？</p>
+                <p>
+                  イベント・ログ・メトリクス・インベントリ・アラームなどの定期的な収集を止めます。集めたデータは残り（保持期間を過ぎたものは通常どおり削除されます）、有効にすると収集を再開します。
+                </p>
+              </>
+            ),
+            confirmLabel: '無効にする',
+          }
+        : {
+            title: 'vCenter を有効にする',
+            message: (
+              <>
+                <p>vCenter「{v.name}」を有効にしますか？</p>
+                <p>イベント・ログ・メトリクス・インベントリ・アラームなどの定期的な収集を再開します。</p>
+              </>
+            ),
+            confirmLabel: '有効にする',
+          },
+    )
+    if (!ok) return
     onError(null)
     try {
       await apiPatch(`/api/vcenters/${v.id}`, {
@@ -614,7 +655,7 @@ export function VCentersPanel({ onError }: { onError: (e: string | null) => void
                         >
                           {v.is_enabled ? '無効にする' : '有効にする'}
                         </button>
-                        <button type="button" className="btn btn--danger" onClick={() => void remove(v.id)}>
+                        <button type="button" className="btn btn--danger" onClick={() => void remove(v)}>
                           削除
                         </button>
                       </>
@@ -627,6 +668,7 @@ export function VCentersPanel({ onError }: { onError: (e: string | null) => void
           </tbody>
         </table>
       </div>
+      {confirmDialog}
     </div>
   )
 }

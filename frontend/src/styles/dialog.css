@@ -72,6 +72,19 @@
   border-top: 1px solid var(--color-border);
 }
 
+/** 確認ダイアログ（components/ConfirmDialog.tsx）。文だけなので幅を狭くする */
+.confirm-dialog {
+  width: min(480px, calc(100vw - 2 * var(--spacing-6)));
+}
+
+.confirm-dialog__body > p {
+  margin: 0;
+}
+
+.confirm-dialog__body > p + p {
+  margin-top: var(--spacing-2);
+}
+
 /** プレビュー等で使う整形済みテキストブロック */
 .code-block {
   background: var(--color-background-secondary);
