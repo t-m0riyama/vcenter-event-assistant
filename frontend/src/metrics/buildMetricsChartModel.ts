@@ -133,7 +133,7 @@ export function formatMetricChartSeriesLegendName(
 /**
  * メトリクスグラフ用の行データと左軸系列メタデータを組み立てる。
  * `host.*`、`datastore.*`、`vm.*` などのときは `entity_moid` ごとに列を分け、同一時刻を 1 行にマージする。
- * `splitSeriesByVcenter` が true（vCenter「全て」選択時）のときは `vcenter_id` も系列キーに含める。
+ * `splitSeriesByVcenter` が true（vCenter「すべて」選択時）のときは `vcenter_id` も系列キーに含める。
  */
 export function buildMetricsChartModel(
   metricKey: string,

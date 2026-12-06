@@ -84,7 +84,7 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
   return (
     <IncidentLinkDialogProvider active={active} className="panel">
       <div className="toolbar">
-        <label>vCenter<select value={c.vcenterId} onChange={(e) => { c.setVcenterId(e.target.value); c.setPage(1) }}><option value="">全て</option>{c.vcenters.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label>
+        <label>vCenter<select value={c.vcenterId} onChange={(e) => { c.setVcenterId(e.target.value); c.setPage(1) }}><option value="">すべて</option>{c.vcenters.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label>
         <label>
           最小スコア
           <input

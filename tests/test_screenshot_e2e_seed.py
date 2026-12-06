@@ -163,8 +163,8 @@ async def test_screenshot_e2e_seed_fills_timeline_with_all_four_kinds(
 
     metrics = [i for i in items if i["kind"] == "metric"]
     assert sorted(m["title"] for m in metrics) == [
-        "CPU 使用率が閾値（80%）を超過",
-        "メモリ使用率が閾値（85%）を超過",
+        "CPU 使用率がしきい値（80%）を超過",
+        "メモリ使用率がしきい値（85%）を超過",
     ]
     # 期間内で始まって終わる区間（期間の端で続いていない）
     for m in metrics:

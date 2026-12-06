@@ -122,7 +122,7 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
     onNext: () => setPage((p) => p + 1),
   }
 
-  // 解消・削除・「一覧を更新」の後の再取得は、この合図を進めて effect から行う。ハンドラが
+  // 解消・削除・「再読み込み」の後の再取得は、この合図を進めて effect から行う。ハンドラが
   // 押した時点の fetchHistory を直接呼ぶと、処理中に別のページへ移ったときに元のページを
   // 取り直し、今のページの表示を上書きしてしまうため。
   const [reloadKey, setReloadKey] = useState(0)
@@ -222,7 +222,7 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
 
   return (
     <IncidentLinkDialogProvider active={active} className="panel alert-history-panel">
-      {/* 表示件数・ページ切り替えと「一覧を更新」を同じ行に置き、縦方向の中心を揃える。 */}
+      {/* 表示件数・ページ切り替えと「再読み込み」を同じ行に置き、縦方向の中心を揃える。 */}
       <div className="toolbar alert-history-toolbar">
         <label>
           表示件数
@@ -252,7 +252,7 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
           </button>
         )}
         <button type="button" className="btn btn--gray alert-history-refresh" onClick={reload}>
-          一覧を更新
+          再読み込み
         </button>
       </div>
 

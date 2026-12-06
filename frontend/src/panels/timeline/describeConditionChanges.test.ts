@@ -44,7 +44,7 @@ describe('describeConditionChanges', () => {
       target: { entity: 'db-01', entityMoid: null },
       vcenterId: 'vc-1',
     }, context)).toEqual([
-      'vCenter: 全て → vcsa01',
+      'vCenter: すべて → vcsa01',
       '対象: 指定なし → db-01',
       '種別: すべて → イベント・アラート',
       '最小スコア: 1 → 40',

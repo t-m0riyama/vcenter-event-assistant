@@ -22,7 +22,7 @@ export class MetricsChartErrorBoundary extends Component<
     if (this.state.hasError) {
       return (
         <p className="hint" role="status">
-          チャートを表示できませんでした。再取得するか、ページを再読み込みしてください。
+          チャートを表示できませんでした。「再読み込み」を押すか、ページを再読み込みしてください。
         </p>
       )
     }

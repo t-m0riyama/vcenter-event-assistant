@@ -158,7 +158,7 @@ export function describeConditionChanges(
   const draft = normalizeConditionDraft(committed, rawDraft)
   const next = applyConditionDraft(committed, draft)
   const lines: string[] = []
-  const vcenterLabel = (id: string) => (id ? context.vcenterName(id) : '全て')
+  const vcenterLabel = (id: string) => (id ? context.vcenterName(id) : 'すべて')
   if (context.pendingRange) {
     const { fromDate, fromTime, toDate, toTime } = context.pendingRange
     const at = (date: string, time: string) => [date, time].filter(Boolean).join(' ') || '未入力'

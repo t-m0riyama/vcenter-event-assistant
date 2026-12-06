@@ -546,7 +546,7 @@ export function PluginsPanel({ onError }: { readonly onError: (message: string |
           disabled={loading || busy}
           onClick={() => void load()}
         >
-          {loading ? '更新中…' : '一覧を更新'}
+          {loading ? '読み込み中…' : '再読み込み'}
         </button>
         {managementEnabled ? (
           <button

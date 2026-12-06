@@ -84,7 +84,7 @@ describe('DigestsPanel', () => {
     })
 
     const listNav = screen.getByRole('navigation', { name: 'ダイジェスト一覧' })
-    fireEvent.click(within(listNav).getByRole('button', { name: /daily/i }))
+    fireEvent.click(within(listNav).getByRole('button', { name: /日次/ }))
 
     await waitFor(() => {
       expect(screen.getByText(/LLM 要約あり（gpt-4o-mini）/)).toBeInTheDocument()
@@ -128,7 +128,7 @@ describe('DigestsPanel', () => {
       expect(screen.getByRole('navigation', { name: 'ダイジェスト一覧' })).toBeInTheDocument()
     })
 
-    fireEvent.click(within(screen.getByRole('navigation', { name: 'ダイジェスト一覧' })).getByRole('button', { name: /daily/i }))
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'ダイジェスト一覧' })).getByRole('button', { name: /日次/ }))
 
     await waitFor(() => {
       expect(screen.getByRole('heading', { level: 1, name: 'T' })).toBeInTheDocument()
@@ -235,7 +235,7 @@ describe('DigestsPanel', () => {
       })
 
       const listNav = screen.getByRole('navigation', { name: 'ダイジェスト一覧' })
-      expect(within(listNav).getByText('daily')).toBeInTheDocument()
+      expect(within(listNav).getByText('日次')).toBeInTheDocument()
       expect(within(listNav).getByText(expectedStartDateLabel)).toBeInTheDocument()
       expect(within(listNav).queryByText('〜')).toBeNull()
       expect(within(listNav).queryByText(rangeLabel)).toBeNull()
@@ -326,7 +326,7 @@ describe('DigestsPanel', () => {
     const listNav = screen.getByRole('navigation', { name: 'ダイジェスト一覧' })
     expect(within(listNav).getByText('LLM 失敗')).toBeInTheDocument()
 
-    fireEvent.click(within(listNav).getByRole('button', { name: /daily/i }))
+    fireEvent.click(within(listNav).getByRole('button', { name: /日次/ }))
 
     await waitFor(() => {
       expect(screen.getByText(/LLM 要約は省略/)).toBeInTheDocument()
@@ -405,7 +405,7 @@ describe('DigestsPanel', () => {
       expect(screen.getByRole('navigation', { name: 'ダイジェスト一覧' })).toBeInTheDocument()
     })
 
-    fireEvent.click(within(screen.getByRole('navigation', { name: 'ダイジェスト一覧' })).getByRole('button', { name: /daily/i }))
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'ダイジェスト一覧' })).getByRole('button', { name: /日次/ }))
 
     await waitFor(() => {
       expect(screen.getByText(/LLM 要約は省略/)).toBeInTheDocument()
@@ -449,7 +449,7 @@ describe('DigestsPanel', () => {
       expect(screen.getByRole('navigation', { name: 'ダイジェスト一覧' })).toBeInTheDocument()
     })
 
-    fireEvent.click(within(screen.getByRole('navigation', { name: 'ダイジェスト一覧' })).getByRole('button', { name: /daily/i }))
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'ダイジェスト一覧' })).getByRole('button', { name: /日次/ }))
 
     await waitFor(() => {
       expect(screen.getByRole('heading', { level: 1, name: 'T' })).toBeInTheDocument()
@@ -535,16 +535,16 @@ describe('DigestsPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: '次へ' }))
     const listNav = await screen.findByRole('navigation', { name: 'ダイジェスト一覧' })
     await waitFor(() => {
-      expect(within(listNav).getByText('daily')).toBeInTheDocument()
+      expect(within(listNav).getByText('日次')).toBeInTheDocument()
     })
     fireEvent.click(within(listNav).getAllByRole('button')[0])
     await waitFor(() => {
       expect(screen.getByRole('heading', { level: 1, name: 'Page2' })).toBeInTheDocument()
     })
 
-    fireEvent.click(screen.getByRole('button', { name: 'weekly' }))
+    fireEvent.click(screen.getByRole('button', { name: '週次' }))
     await waitFor(() => {
-      expect(within(screen.getByRole('navigation', { name: 'ダイジェスト一覧' })).getByText('weekly')).toBeInTheDocument()
+      expect(within(screen.getByRole('navigation', { name: 'ダイジェスト一覧' })).getByText('週次')).toBeInTheDocument()
     })
     expect(screen.getByText('左の一覧からダイジェストを選んでください。')).toBeInTheDocument()
     expect(fetchCalls.some((u) => u.includes('kind=weekly') && u.includes('offset=0'))).toBe(true)
@@ -566,7 +566,7 @@ describe('DigestsPanel', () => {
       expect(screen.getByText('保存済みのダイジェストはありません。')).toBeInTheDocument()
     })
 
-    fireEvent.click(screen.getByRole('button', { name: 'monthly' }))
+    fireEvent.click(screen.getByRole('button', { name: '月次' }))
     await waitFor(() => {
       expect(screen.getByText('monthly の保存済みダイジェストはありません。')).toBeInTheDocument()
     })
@@ -620,7 +620,7 @@ describe('DigestsPanel', () => {
     )
 
     await waitFor(() => {
-      expect(within(screen.getByRole('navigation', { name: 'ダイジェスト一覧' })).getByText('weekly')).toBeInTheDocument()
+      expect(within(screen.getByRole('navigation', { name: 'ダイジェスト一覧' })).getByText('週次')).toBeInTheDocument()
     })
 
     firstRequest.resolve(
@@ -644,8 +644,8 @@ describe('DigestsPanel', () => {
 
     await waitFor(() => {
       const listNav = screen.getByRole('navigation', { name: 'ダイジェスト一覧' })
-      expect(within(listNav).getByText('weekly')).toBeInTheDocument()
-      expect(within(listNav).queryByText('daily')).toBeNull()
+      expect(within(listNav).getByText('週次')).toBeInTheDocument()
+      expect(within(listNav).queryByText('日次')).toBeNull()
     })
   })
 })

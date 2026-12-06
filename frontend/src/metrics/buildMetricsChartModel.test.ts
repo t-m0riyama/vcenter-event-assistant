@@ -166,7 +166,7 @@ describe('buildMetricsChartModel', () => {
     expect(r.metricSeries).toHaveLength(2)
     expect(r.metricSeries.map((s) => s.vcenterLegendPrefix).sort()).toEqual(['VC-A', 'VC-B'])
     expect(
-      r.metricSeries.map((s) => formatMetricChartSeriesLegendName(s, '全て')).sort(),
+      r.metricSeries.map((s) => formatMetricChartSeriesLegendName(s, 'すべて')).sort(),
     ).toEqual(['VC-A / ESXi-1', 'VC-B / ESXi-1'])
     const k1 = hostMetricSeriesDataKey('host-1', vc1)
     const k2 = hostMetricSeriesDataKey('host-1', vc2)
@@ -198,7 +198,7 @@ describe('buildMetricsChartModel', () => {
       true,
     )
     if (r.mode !== 'host') throw new Error('expected host')
-    expect(formatMetricChartSeriesLegendName(r.metricSeries[0], '全て')).toBe('VC-A / DS-1')
+    expect(formatMetricChartSeriesLegendName(r.metricSeries[0], 'すべて')).toBe('VC-A / DS-1')
   })
 
   it('datastore mode: splits series by entity_moid and merges same timestamp into one row', () => {

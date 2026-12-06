@@ -151,7 +151,7 @@ export function GeneralSettingsPanel() {
       </div>
       <div className="general-settings-field">
         <p className="hint">
-          概要・イベント・グラフの各タブを表示している間に限り、一定の間隔でサーバーから最新のデータを再取得します。別のタブから戻った場合は、その時点で再読み込みします。設定はこのブラウザに保存されます。
+          概要・イベント・グラフの各タブを表示している間に限り、一定の間隔でサーバーから最新のデータを読み込み直します。別のタブから戻った場合は、その時点で読み込み直します。設定はこのブラウザに保存されます。
         </p>
         <label className="tz-select tz-select--inline">
           <input

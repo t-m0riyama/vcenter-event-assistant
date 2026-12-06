@@ -50,7 +50,7 @@ describe('AlertRulesPanel metric_threshold create', () => {
     const metricInput = screen.getByLabelText('メトリクスキー') as HTMLInputElement
     expect(metricInput.value).toBe('host.cpu.usage_pct')
 
-    fireEvent.change(screen.getByLabelText('閾値'), { target: { value: '90' } })
+    fireEvent.change(screen.getByLabelText('しきい値'), { target: { value: '90' } })
     fireEvent.click(screen.getByRole('button', { name: '追加' }))
 
     await waitFor(() => {
@@ -71,7 +71,7 @@ describe('AlertRulesPanel metric_threshold create', () => {
 
     const name = screen.getByLabelText('ルール名')
     expect(name.closest('form')).toHaveAttribute('novalidate')
-    fireEvent.change(screen.getByLabelText('閾値'), { target: { value: '150' } })
+    fireEvent.change(screen.getByLabelText('しきい値'), { target: { value: '150' } })
     fireEvent.click(screen.getByRole('button', { name: '追加' }))
 
     const posted = () => fetchMock.mock.calls.some((c) => (c as unknown[])[1] && ((c as unknown[])[1] as RequestInit).method === 'POST')
@@ -79,7 +79,7 @@ describe('AlertRulesPanel metric_threshold create', () => {
     expect(name).toHaveAttribute('aria-invalid', 'true')
     expect(name).toHaveAccessibleDescription('ルール名を入力してください。')
     expect(name).toHaveFocus()
-    expect(screen.getByLabelText('閾値')).toHaveAccessibleDescription('スコアの閾値は 0〜100 で入力してください。')
+    expect(screen.getByLabelText('しきい値')).toHaveAccessibleDescription('スコアのしきい値は 0〜100 で入力してください。')
 
     // 種別を変えても、種別に関係しないルール名の理由は残る。障害パターンでは再通知間隔を確かめる
     fireEvent.change(screen.getByLabelText('タイプ'), { target: { value: 'event_pattern' } })
@@ -181,7 +181,7 @@ describe('AlertRulesPanel list', () => {
     fireEvent.change(screen.getByLabelText('High score のルール名'), { target: { value: 'High score 2' } })
     // 別のルールを保存して、一覧を読み直させる
     fireEvent.click(screen.getByLabelText(/^Other、/))
-    fireEvent.change(screen.getByLabelText('Other の閾値'), { target: { value: '70' } })
+    fireEvent.change(screen.getByLabelText('Other のしきい値'), { target: { value: '70' } })
     fireEvent.click(screen.getAllByRole('button', { name: '保存' })[1])
     const refreshedRow = (await screen.findByLabelText(/^High score、エラー、イベントスコア、無効$/)).closest('li')!
 
@@ -247,7 +247,7 @@ describe('AlertRulesPanel list', () => {
     fireEvent.change(level, { target: { value: 'critical' } })
     // 別のルールを保存して読み直させる（その間に id 7 のレベルがエラーに変わる）
     fireEvent.click(screen.getByLabelText(/^Other、/))
-    fireEvent.change(screen.getByLabelText('Other の閾値'), { target: { value: '70' } })
+    fireEvent.change(screen.getByLabelText('Other のしきい値'), { target: { value: '70' } })
     fireEvent.click(screen.getAllByRole('button', { name: '保存' })[1])
     await screen.findByLabelText(/^High score、エラー、/)
 
@@ -278,7 +278,7 @@ describe('AlertRulesPanel list', () => {
     fireEvent.click(await screen.findByLabelText(/^High score、/))
     fireEvent.change(screen.getByLabelText('High score のアラートレベル'), { target: { value: 'warning' } })
     fireEvent.click(screen.getByLabelText(/^Other、/))
-    fireEvent.change(screen.getByLabelText('Other の閾値'), { target: { value: '70' } })
+    fireEvent.change(screen.getByLabelText('Other のしきい値'), { target: { value: '70' } })
     fireEvent.click(screen.getAllByRole('button', { name: '保存' })[1])
 
     await screen.findByLabelText(/^High score、エラー、イベントスコア、有効、ほかの操作で変更あり$/)
@@ -403,7 +403,7 @@ describe('AlertRulesPanel list', () => {
 
     expect(screen.getByLabelText('Renamed のルール名')).toHaveValue('Renamed')
     expect(screen.getByLabelText(/^Other、/)).toBeInTheDocument()
-    fireEvent.change(screen.getByLabelText('Renamed の閾値'), { target: { value: '90' } })
+    fireEvent.change(screen.getByLabelText('Renamed のしきい値'), { target: { value: '90' } })
     const renamedRow = screen.getByLabelText(/^Renamed、/).closest('li')!
     fireEvent.click(within(renamedRow).getByRole('button', { name: '保存' }))
     await waitFor(() => expect(patches).toEqual([

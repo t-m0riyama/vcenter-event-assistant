@@ -516,8 +516,8 @@ def test_metric_breach_level(peak: float, threshold: float, expected: str) -> No
 
 
 def test_metric_breach_title_and_detail() -> None:
-    assert metric_breach_title("host.cpu.usage_pct", 80.0) == "CPU 使用率が閾値（80%）を超過"
-    assert metric_breach_title("host.mem.usage_pct", 85.5) == "メモリ使用率が閾値（85.5%）を超過"
+    assert metric_breach_title("host.cpu.usage_pct", 80.0) == "CPU 使用率がしきい値（80%）を超過"
+    assert metric_breach_title("host.mem.usage_pct", 85.5) == "メモリ使用率がしきい値（85.5%）を超過"
     # 時刻は detail に書かない（画面が ref.peak_at_utc を設定のタイムゾーンで表示する）
     assert metric_breach_detail(92.346, 3, continued=False) == "ピーク 92.35%、サンプル 3 件"
     assert metric_breach_detail(90.0, 1, continued=True) == "ピーク 90%、サンプル 1 件、期間の開始前から継続"
@@ -675,7 +675,7 @@ def test_format_number_uses_up_to_two_decimals_without_trailing_zeros(value: flo
 
 
 def test_metric_title_and_detail_use_the_shared_number_format() -> None:
-    assert metric_breach_title("host.cpu.usage_pct", 82.55) == "CPU 使用率が閾値（82.55%）を超過"
+    assert metric_breach_title("host.cpu.usage_pct", 82.55) == "CPU 使用率がしきい値（82.55%）を超過"
     assert metric_breach_detail(82.549, 2, continued=False) == "ピーク 82.55%、サンプル 2 件"
 
 

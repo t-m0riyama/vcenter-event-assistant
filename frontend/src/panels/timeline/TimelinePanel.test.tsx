@@ -4252,7 +4252,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
 
     await answer(1)
     expect(summary).toHaveTextContent('直近 6 時間:')
-    expect(summary).toHaveTextContent('vCenter 全て')
+    expect(summary).toHaveTextContent('vCenter すべて')
     expect(summary).toHaveTextContent('対象 指定なし')
     expect(summary).toHaveTextContent('種別 イベント・アラート・メトリクス')
     expect(status).toHaveTextContent('3 件の出来事を表示しています')
@@ -5196,7 +5196,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await answer(0, populated({ items, highlights: okHighlights({ new_log_patterns: [NEW_LOG_PATTERN_EXAMPLE] }) }))
       const cases = [
         ['平常より多いイベント種別', /VmPoweredOffEvent/],
-        ['平常から外れた指標', /CPU 使用率が閾値/],
+        ['平常から外れた指標', /CPU 使用率がしきい値/],
         ['エラーログが多いホスト', /vmkernel/],
       ] as const
       for (const [name, title] of cases) {
@@ -7183,7 +7183,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(line.textContent).toMatch(/～/)
   })
 
-  it('一覧に無い vCenter の ID は「全て」と見せず、不明な vCenter として選択肢に出す', async () => {
+  it('一覧に無い vCenter の ID は「すべて」と見せず、不明な vCenter として選択肢に出す', async () => {
     window.history.replaceState(null, '', `/#/timeline?range=1h&vcenter_id=${VC}`)
     setup({ vcenters: [] })
     renderTimeline()
@@ -7254,7 +7254,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     const lines = within(screen.getByRole('group', { name: '読み込んでいない条件の変更' })).getAllByRole('listitem').map((li) => li.textContent)
     expect(lines).toHaveLength(2)
     expect(lines[0]).toMatch(/^期間: 直近 1 時間 → 入力中の期間（.* 〜 \d{4}-\d{2}-\d{2} 23:59）$/)
-    expect(lines[1]).toBe('vCenter: 全て → vc-main')
+    expect(lines[1]).toBe('vCenter: すべて → vc-main')
   })
 
   it('期間の入力欄は「この期間にする」で下書きに入れ、「この条件で読み込む」で読み込む（入力しただけでは読み込まない）', async () => {
@@ -7420,7 +7420,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
 
   // ---- メトリクスの超過区間とエラーログ -------------------------------------------------
 
-  const METRIC_TITLE = /CPU 使用率が閾値（80%）を超過/
+  const METRIC_TITLE = /CPU 使用率がしきい値（80%）を超過/
   const LOG_TITLE = /vmkernel/
 
   function bucketFull(start: string, extra: Partial<ReturnType<typeof bucket>> = {}) {
@@ -7670,7 +7670,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       const row = (await rowButton(METRIC_TITLE)).closest('li')!
       expect(within(row).getByText('ピーク 92.5%、サンプル 3 件')).toBeInTheDocument()
       expect(row.querySelector('.timeline-row__peak')).toBeNull()
-      expect(row).not.toHaveTextContent('しきい値')
+      expect(row).not.toHaveTextContent(/しきい値 \d/)
       // 区間は timestamp / end_utc から出せる
       expect(row.querySelector('.timeline-row__interval')).toHaveTextContent('継続 10 分')
     })
@@ -8053,7 +8053,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await answer(0, withMetricsAndLogs())
       const highlights = await screen.findByLabelText('期間全体の手掛かり')
       expect(within(highlights).getByText('メトリクス')).toBeInTheDocument()
-      fireEvent.click(within(highlights).getByRole('button', { name: /^一覧の行へ移動.*CPU 使用率が閾値/ }))
+      fireEvent.click(within(highlights).getByRole('button', { name: /^一覧の行へ移動.*CPU 使用率がしきい値/ }))
       const row = (await rowButton(METRIC_TITLE)).closest('li')!
       expect(row).toHaveClass('timeline-row--revealed')
       expect(row.querySelector('.timeline-row__summary')).toHaveAttribute('aria-expanded', 'true')

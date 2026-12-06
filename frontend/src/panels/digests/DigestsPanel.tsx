@@ -22,6 +22,20 @@ type DigestKindFilter = 'all' | 'daily' | 'weekly' | 'monthly'
 
 const DIGEST_KIND_FILTERS: readonly DigestKindFilter[] = ['all', 'daily', 'weekly', 'monthly']
 
+const DIGEST_KIND_FILTER_LABELS: Record<DigestKindFilter, string> = {
+  all: 'すべて',
+  daily: '日次',
+  weekly: '週次',
+  monthly: '月次',
+}
+
+/** 一覧の行の種別。知らない種別はサーバーの値のまま出す */
+function digestKindLabel(kind: string): string {
+  return kind !== 'all' && Object.hasOwn(DIGEST_KIND_FILTER_LABELS, kind)
+    ? DIGEST_KIND_FILTER_LABELS[kind as DigestKindFilter]
+    : kind
+}
+
 function SelectedDigestDetail({
   selected,
   formatRange,
@@ -174,7 +188,7 @@ export function DigestsPanel({ onError }: { onError: (e: string | null) => void 
 
   return (
     <div className="panel digests-panel">
-      {/* 種別のボタンと「一覧を更新」を同じ行に置き、縦方向の中心を揃える。 */}
+      {/* 種別のボタンと「再読み込み」を同じ行に置き、縦方向の中心を揃える。 */}
       <div className="digests-panel-header">
         <div className="digests-kind-filter" role="group" aria-label="ダイジェスト種別">
           {DIGEST_KIND_FILTERS.map((kind) => (
@@ -189,12 +203,12 @@ export function DigestsPanel({ onError }: { onError: (e: string | null) => void 
                 setSelectedId(null)
               }}
             >
-              {kind}
+              {DIGEST_KIND_FILTER_LABELS[kind]}
             </button>
           ))}
         </div>
         <button type="button" className="btn btn--gray digests-refresh" onClick={() => void load()}>
-          一覧を更新
+          再読み込み
         </button>
       </div>
       <p className="digests-count-hint">全 {total} 件</p>
@@ -218,7 +232,7 @@ export function DigestsPanel({ onError }: { onError: (e: string | null) => void 
                           setSelectedId(d.id)
                         }}
                       >
-                        <span className="digests-row-kind">{d.kind}</span>
+                        <span className="digests-row-kind">{digestKindLabel(d.kind)}</span>
                         <span className="digests-row-range">
                           {formatListPeriodStartDate(d.period_start)}
                         </span>

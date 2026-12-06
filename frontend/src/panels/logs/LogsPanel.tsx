@@ -311,7 +311,7 @@ export function LogsPanel({ onError, active = true }: { onError: (message: strin
         setVcenterSelection(e.target.value)
         if (selectedPattern) clearPattern(e.target.value)
         else setPage(0)
-      }}><option value="">全て</option>{vcenters.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label>
+      }}><option value="">すべて</option>{vcenters.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label>
       {view === 'list' && <>
         <label>
           表示件数
@@ -324,7 +324,7 @@ export function LogsPanel({ onError, active = true }: { onError: (message: strin
         </label>
         <Pagination position="top" {...pagination} />
         <button type="button" className="btn btn--gray" disabled={loading || !resolvedRange.ok || data.total === 0} onClick={() => void downloadCsv()}>
-          CSVをダウンロード
+          CSV をダウンロード
         </button>
         {downloadStarted && <span role="status" className="toolbar__meta">ダウンロードを開始しました。進捗・完了はブラウザで確認してください。</span>}
       </>}
@@ -343,8 +343,8 @@ export function LogsPanel({ onError, active = true }: { onError: (message: strin
         <ZonedRangeFields value={range} onChange={(next) => { setRange(next); setLinkedRange(null); setPage(0) }} />
         <div className="toolbar__filters" aria-label="ログの絞り込み">
           <label>接続先ID<input value={source} onChange={(e) => { setSource(e.target.value); setPage(0) }} /></label>
-          <label>ログ種別<select value={kind} onChange={(e) => { setKind(e.target.value); setPage(0) }}><option value="">全て</option>{['vmkernel', 'hostd', 'vpxa', 'vpxd'].map((k) => <option key={k}>{k}</option>)}</select></label>
-          <label>重大度<select value={severity} onChange={(e) => { setSeverity(e.target.value); setPage(0) }}><option value="">全て</option>{['panic', 'critical', 'error', 'warning', 'info', 'debug', 'verbose'].map((k) => <option key={k}>{k}</option>)}</select></label>
+          <label>ログ種別<select value={kind} onChange={(e) => { setKind(e.target.value); setPage(0) }}><option value="">すべて</option>{['vmkernel', 'hostd', 'vpxa', 'vpxd'].map((k) => <option key={k}>{k}</option>)}</select></label>
+          <label>重大度<select value={severity} onChange={(e) => { setSeverity(e.target.value); setPage(0) }}><option value="">すべて</option>{['panic', 'critical', 'error', 'warning', 'info', 'debug', 'verbose'].map((k) => <option key={k}>{k}</option>)}</select></label>
           <label>本文（含む）<input value={message} onChange={(e) => { setMessage(e.target.value); setPage(0) }} /></label>
         </div>
       </details>
