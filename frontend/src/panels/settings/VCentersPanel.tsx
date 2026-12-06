@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
-import { flushSync } from 'react-dom'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { z } from 'zod'
 import { ApiError, apiDelete, apiGet, apiPatch, apiPost, formatValidationDetail, validationIssues } from '../../api'
 import { getInventoryStatus } from '../../api/inventory'
@@ -9,6 +8,7 @@ import { CollectionFailure, CurrentCollectionFailure } from '../../components/Co
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { useTimeZone } from '../../datetime/useTimeZone'
 import { useConfirmDialog } from '../../hooks/useConfirmDialog'
+import { useFieldErrors } from '../../hooks/useFieldErrors'
 import { getCollectionFailureState } from '../../utils/collectionFailureState'
 import { toErrorMessage } from '../../utils/errors'
 import './VCentersPanel.css'
@@ -123,33 +123,16 @@ export function VCentersPanel({ onError, active = true }: { onError: (e: string 
     is_enabled: true,
   })
 
-  const [addErrors, setAddErrors] = useState<AddErrors>({})
-  const addIdPrefix = useId()
-  const addFieldId = (field: AddField) => `${addIdPrefix}-${field}`
+  const {
+    fieldProps: addFieldProps,
+    fieldError: addFieldError,
+    clear: clearAddError,
+    show: showAddErrors,
+    reset: resetAddErrors,
+  } = useFieldErrors(ADD_FIELDS)
   const setAddField = <K extends keyof VCenterFormState>(field: K, value: VCenterFormState[K]) => {
     setForm((current) => ({ ...current, [field]: value }))
-    if (field in addErrors) {
-      setAddErrors((current) => {
-        const next = { ...current }
-        delete next[field as AddField]
-        return next
-      })
-    }
-  }
-  /** 欄の下の理由と、欄の aria-invalid・aria-describedby。 */
-  const addFieldError = (field: AddField) => addErrors[field]
-    ? <p id={`${addFieldId(field)}-error`} className="field-error">{addErrors[field]}</p>
-    : null
-  const addFieldProps = (field: AddField) => ({
-    id: addFieldId(field),
-    'aria-invalid': addErrors[field] ? ('true' as const) : undefined,
-    'aria-describedby': addErrors[field] ? `${addFieldId(field)}-error` : undefined,
-  })
-  const showAddErrors = (errors: AddErrors) => {
-    // 理由と aria-invalid・aria-describedby を DOM に反映してからフォーカスし、読み上げに理由を含める
-    flushSync(() => setAddErrors(errors))
-    const first = ADD_FIELDS.find((field) => errors[field])
-    if (first) document.getElementById(addFieldId(first))?.focus()
+    if (ADD_FIELDS.some((f) => f === field)) clearAddError(field as AddField)
   }
 
   // 編集中の vCenter ID（null なら編集モードでない）
@@ -206,7 +189,7 @@ export function VCentersPanel({ onError, active = true }: { onError: (e: string 
       showAddErrors(errors)
       return
     }
-    setAddErrors({})
+    resetAddErrors()
     try {
       await apiPost('/api/vcenters', form)
       setForm({

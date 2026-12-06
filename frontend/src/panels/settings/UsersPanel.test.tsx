@@ -144,8 +144,16 @@ describe('UsersPanel', () => {
     fireEvent.change(screen.getByLabelText('ロール'), { target: { value: 'operator' } })
     fireEvent.change(screen.getByLabelText('初期パスワード'), { target: { value: 'a long password' } })
     fireEvent.change(screen.getByLabelText('初期パスワード（確認）'), { target: { value: 'different' } })
-    expect(screen.getByText('パスワードが一致しません。')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '作成' })).toBeDisabled()
+    // 不一致の理由は確認欄の直下に出し、確認欄から読み上げで辿れる
+    const confirmField = screen.getByLabelText('初期パスワード（確認）')
+    const mismatch = screen.getByText('パスワードが一致しません。')
+    expect(confirmField).toHaveAttribute('aria-invalid', 'true')
+    expect(confirmField).toHaveAccessibleDescription('パスワードが一致しません。')
+    expect(confirmField.closest('.form-grid__field')).toContainElement(mismatch)
+    // 押しても送らず、確認欄にフォーカスを移す
+    fireEvent.click(screen.getByRole('button', { name: '作成' }))
+    expect(calls.some((c) => c.method === 'POST')).toBe(false)
+    expect(confirmField).toHaveFocus()
 
     fireEvent.change(screen.getByLabelText('初期パスワード（確認）'), { target: { value: 'a long password' } })
     fireEvent.click(screen.getByRole('button', { name: '作成' }))
@@ -162,6 +170,27 @@ describe('UsersPanel', () => {
       },
     })
     expect(screen.getByLabelText('ユーザー名')).toHaveValue('')
+  })
+
+  it('作成の必須の欄が空なら、送らずに欄の直下に日本語の理由を出す', async () => {
+    const calls = stubApi()
+    renderPanel()
+    await screen.findByText('alice')
+    fireEvent.change(screen.getByLabelText('メールアドレス（任意）'), { target: { value: 'not-an-email' } })
+    fireEvent.click(screen.getByRole('button', { name: '作成' }))
+    expect(calls.some((c) => c.method === 'POST')).toBe(false)
+    const username = screen.getByLabelText('ユーザー名')
+    expect(username).toHaveAttribute('aria-invalid', 'true')
+    expect(username).toHaveAccessibleDescription('ユーザー名を入力してください。')
+    expect(username).toHaveFocus()
+    expect(screen.getByLabelText('メールアドレス（任意）')).toHaveAccessibleDescription(
+      'メールアドレスの形式で入力してください（例: user@example.com）。',
+    )
+    expect(screen.getByLabelText('初期パスワード')).toHaveAccessibleDescription('初期パスワードを入力してください。')
+    // 直した欄の理由は消える
+    fireEvent.change(username, { target: { value: 'bob' } })
+    expect(username).not.toHaveAttribute('aria-invalid')
+    expect(screen.queryByText('ユーザー名を入力してください。')).not.toBeInTheDocument()
   })
 
   it('サーバの理由（422 の detail）を表示する', async () => {
@@ -247,6 +276,49 @@ describe('UsersPanel', () => {
       method: 'POST',
       body: { password: 'another password' },
     })
+  })
+
+  it('送信で不一致と言われた後、パスワード欄の方を直して一致させると、確認欄の理由は消える', async () => {
+    stubApi()
+    renderPanel()
+    await screen.findByText('alice')
+    fireEvent.change(screen.getByLabelText('ユーザー名'), { target: { value: 'bob' } })
+    fireEvent.change(screen.getByLabelText('初期パスワード'), { target: { value: 'aaa' } })
+    fireEvent.change(screen.getByLabelText('初期パスワード（確認）'), { target: { value: 'bbb' } })
+    fireEvent.click(screen.getByRole('button', { name: '作成' }))
+    const confirmField = screen.getByLabelText('初期パスワード（確認）')
+    expect(confirmField).toHaveAttribute('aria-invalid', 'true')
+    fireEvent.change(screen.getByLabelText('初期パスワード'), { target: { value: 'bbb' } })
+    expect(confirmField).not.toHaveAttribute('aria-invalid')
+    expect(screen.queryByText('パスワードが一致しません。')).not.toBeInTheDocument()
+
+    // 再設定のフォームも同じ
+    fireEvent.click(within(row('alice')).getByRole('button', { name: 'パスワード再設定' }))
+    fireEvent.change(screen.getByLabelText('alice の新しいパスワード'), { target: { value: 'aaa' } })
+    const resetConfirm = screen.getByLabelText('alice の新しいパスワード（確認）')
+    fireEvent.change(resetConfirm, { target: { value: 'bbb' } })
+    fireEvent.click(screen.getByRole('button', { name: '再設定' }))
+    expect(resetConfirm).toHaveAttribute('aria-invalid', 'true')
+    fireEvent.change(screen.getByLabelText('alice の新しいパスワード'), { target: { value: 'bbb' } })
+    expect(resetConfirm).not.toHaveAttribute('aria-invalid')
+  })
+
+  it('再設定の確認が一致しないと、送らずに確認欄の直下に理由を出す', async () => {
+    const calls = stubApi()
+    renderPanel()
+    await screen.findByText('alice')
+    fireEvent.click(within(row('alice')).getByRole('button', { name: 'パスワード再設定' }))
+    fireEvent.click(screen.getByRole('button', { name: '再設定' }))
+    const password = screen.getByLabelText('alice の新しいパスワード')
+    expect(password).toHaveAccessibleDescription('新しいパスワードを入力してください。')
+    expect(password).toHaveFocus()
+    fireEvent.change(password, { target: { value: 'another password' } })
+    const confirmField = screen.getByLabelText('alice の新しいパスワード（確認）')
+    fireEvent.change(confirmField, { target: { value: 'different' } })
+    expect(confirmField).toHaveAccessibleDescription('パスワードが一致しません。')
+    fireEvent.click(screen.getByRole('button', { name: '再設定' }))
+    expect(calls.some((c) => c.url.endsWith('/password'))).toBe(false)
+    expect(confirmField).toHaveFocus()
   })
 
   it('ロック解除・ログイン解除・削除を呼び出す', async () => {

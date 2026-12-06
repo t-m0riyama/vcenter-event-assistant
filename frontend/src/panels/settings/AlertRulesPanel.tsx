@@ -9,6 +9,7 @@ import {
 } from '../../api/schemas'
 import { eventPatternsResponseSchema, type EventPattern } from '../../api/schemas/eventPatterns'
 import { useAuth } from '../../auth/useAuth'
+import { useFieldErrors, type FieldErrors } from '../../hooks/useFieldErrors'
 import { toErrorMessage } from '../../utils/errors'
 import {
   formatAlertRulesFileParseError,
@@ -79,6 +80,31 @@ function PatternSelection({ catalog, selected, ruleName, disabled, onChange }: {
       ))}
     </fieldset>
   )
+}
+
+const ADD_FIELDS = ['name', 'metric_key', 'cooldown', 'threshold'] as const
+type AddField = (typeof ADD_FIELDS)[number]
+
+/** 追加の入力の理由（欄の直下に出す）。サーバーの AlertRuleCreate と同じ規則 */
+function validateAlertRuleAdd(input: {
+  name: string
+  type: AlertRuleType
+  metricKey: string
+  threshold: number
+  cooldown: number
+}): FieldErrors<AddField> {
+  const errors: FieldErrors<AddField> = {}
+  if (input.name.trim() === '') errors.name = 'ルール名を入力してください。'
+  else if (input.name.trim().length > 255) errors.name = 'ルール名は 255 文字以内で入力してください。'
+  if (input.type === 'metric_threshold' && input.metricKey.trim() === '') errors.metric_key = 'メトリクスキーを入力してください。'
+  if (input.type === 'event_pattern') {
+    if (!Number.isInteger(input.cooldown) || input.cooldown < 1) errors.cooldown = '再通知間隔は 1 以上の整数（分）で入力してください。'
+  } else if (!Number.isFinite(input.threshold)) {
+    errors.threshold = '閾値を数値で入力してください。'
+  } else if (input.type === 'event_score' && (input.threshold < 0 || input.threshold > 100)) {
+    errors.threshold = 'スコアの閾値は 0〜100 で入力してください。'
+  }
+  return errors
 }
 
 /** レベルのバッジの色（通知履歴と同じ。クリティカルは赤、エラーは黄、警告は無彩色）。 */
@@ -175,8 +201,18 @@ export function AlertRulesPanel({ onError }: { onError: (msg: string) => void })
     onImportComplete: fetchRules,
   })
 
+  const addErrors = useFieldErrors(ADD_FIELDS)
+
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault()
+    const errors = validateAlertRuleAdd({
+      name: newName,
+      type: newType,
+      metricKey: newMetricKey,
+      threshold: newThreshold,
+      cooldown: newCooldown,
+    })
+    if (addErrors.show(errors)) return
     try {
       let config: AlertRuleDraftSource['config']
       switch (newType) {
@@ -184,7 +220,7 @@ export function AlertRulesPanel({ onError }: { onError: (msg: string) => void })
           config = { threshold: newThreshold, cooldown_minutes: 10 }
           break
         case 'metric_threshold':
-          config = { metric_key: newMetricKey, threshold: newThreshold }
+          config = { metric_key: newMetricKey.trim(), threshold: newThreshold }
           break
         case 'event_pattern':
           config = { pattern_ids: newPatternIds, cooldown_minutes: newCooldown }
@@ -192,7 +228,7 @@ export function AlertRulesPanel({ onError }: { onError: (msg: string) => void })
       }
 
       await apiPost('/api/alerts/rules', {
-        name: newName,
+        name: newName.trim(),
         rule_type: newType,
         alert_level: newAlertLevel,
         config,
@@ -399,21 +435,37 @@ export function AlertRulesPanel({ onError }: { onError: (msg: string) => void })
         <>
           <h2>追加</h2>
           {/* スコアルール・イベント種別ガイドと同じく、見出しの下にフォームを常に出す。 */}
-          <form className="alert-rules-add-form" onSubmit={handleAdd}>
+          <form className="alert-rules-add-form" noValidate onSubmit={handleAdd}>
             <div className="form-grid alert-rules-form">
-              <label>
-                ルール名
-                <input 
-                  type="text" 
-                  value={newName} 
-                  onChange={(e) => setNewName(e.target.value)} 
-                  placeholder="例: 高負荷CPUアラート"
-                  required 
-                />
-              </label>
+              <div className="form-grid__field">
+                <label>
+                  ルール名
+                  <input
+                    {...addErrors.fieldProps('name')}
+                    type="text"
+                    value={newName}
+                    onChange={(e) => {
+                      setNewName(e.target.value)
+                      addErrors.clear('name')
+                    }}
+                    placeholder="例: 高負荷CPUアラート"
+                    required
+                  />
+                </label>
+                {addErrors.fieldError('name')}
+              </div>
               <label>
                 タイプ
-                <select value={newType} onChange={(e) => setNewType(e.target.value as AlertRuleType)}>
+                <select
+                  value={newType}
+                  onChange={(e) => {
+                    setNewType(e.target.value as AlertRuleType)
+                    // 種別で出し入れされる欄の理由だけを消す（ルール名の理由は残す）
+                    addErrors.clear('metric_key')
+                    addErrors.clear('cooldown')
+                    addErrors.clear('threshold')
+                  }}
+                >
                   {Object.entries(RULE_TYPE_LABELS).map(([type, label]) => (
                     <option key={type} value={type}>{label}</option>
                   ))}
@@ -433,42 +485,65 @@ export function AlertRulesPanel({ onError }: { onError: (msg: string) => void })
               </label>
 
               {newType === 'metric_threshold' && (
-                <label>
-                  メトリクスキー
-                  <input
-                    type="text"
-                    list="alert-metric-key-options"
-                    value={newMetricKey}
-                    onChange={(e) => setNewMetricKey(e.target.value)}
-                    placeholder={DEFAULT_ALERT_METRIC_KEY}
-                  />
-                </label>
+                <div className="form-grid__field">
+                  <label>
+                    メトリクスキー
+                    <input
+                      {...addErrors.fieldProps('metric_key')}
+                      type="text"
+                      list="alert-metric-key-options"
+                      value={newMetricKey}
+                      onChange={(e) => {
+                        setNewMetricKey(e.target.value)
+                        addErrors.clear('metric_key')
+                      }}
+                      placeholder={DEFAULT_ALERT_METRIC_KEY}
+                      required
+                    />
+                  </label>
+                  {addErrors.fieldError('metric_key')}
+                </div>
               )}
 
               {newType === 'event_pattern' ? (
                 <>
-                  <label>
-                    再通知間隔（分）
-                    <input
-                      type="number"
-                      min={1}
-                      value={newCooldown}
-                      onChange={(e) => setNewCooldown(Number(e.target.value))}
-                      required
-                    />
-                  </label>
+                  <div className="form-grid__field">
+                    <label>
+                      再通知間隔（分）
+                      <input
+                        {...addErrors.fieldProps('cooldown')}
+                        type="number"
+                        min={1}
+                        step={1}
+                        value={newCooldown}
+                        onChange={(e) => {
+                          setNewCooldown(Number(e.target.value))
+                          addErrors.clear('cooldown')
+                        }}
+                        required
+                      />
+                    </label>
+                    {addErrors.fieldError('cooldown')}
+                  </div>
                   <PatternSelection catalog={patternTitles} selected={newPatternIds} onChange={setNewPatternIds} />
                 </>
               ) : (
-                <label>
-                  閾値
-                  <input
-                    type="number"
-                    value={newThreshold}
-                    onChange={(e) => setNewThreshold(Number(e.target.value))}
-                    required
-                  />
-                </label>
+                <div className="form-grid__field">
+                  <label>
+                    閾値
+                    <input
+                      {...addErrors.fieldProps('threshold')}
+                      type="number"
+                      value={newThreshold}
+                      onChange={(e) => {
+                        setNewThreshold(Number(e.target.value))
+                        addErrors.clear('threshold')
+                      }}
+                      required
+                    />
+                  </label>
+                  {addErrors.fieldError('threshold')}
+                </div>
               )}
             </div>
 
