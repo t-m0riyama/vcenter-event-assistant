@@ -6,9 +6,28 @@
 
 .app {
   --main-tabs-height: 44px;
-  max-width: 1200px;
-  margin: 0 auto;
+  /* 本体の内容の幅。以前の .app の上限 1200px から左右の余白を除いた幅と同じ */
+  --app-content-max-width: calc(1200px - 2 * var(--spacing-6));
   padding: var(--spacing-4) var(--spacing-6) var(--spacing-12);
+}
+
+/*
+ * メインタブの行だけは画面の横幅いっぱいを使い、収まるだけのタブを並べる（Issue #507）。
+ * ヘッダー・本体などほかの子は、これまでどおり内容の幅で中央に置く。
+ * .app の直下に横幅いっぱいの要素を足すときは、ここで除外する。
+ */
+.app > :not(.tabs) {
+  max-width: var(--app-content-max-width);
+  margin-inline: auto;
+}
+
+/*
+ * タブ行は .app の左右の余白まで広げて、並べられる幅を増やす。行の内側に 8px だけ残し、最初のタブの文字
+ * （タブの内側の余白 16px の後）を画面の端から 24px に置く。画面が 1200px 以下なら本体の左端と揃う。
+ */
+.app > .tabs {
+  margin-inline: calc(-1 * var(--spacing-6));
+  padding-inline: var(--spacing-2);
 }
 
 .header__row {
