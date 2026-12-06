@@ -197,7 +197,7 @@
   align-items: center;
 }
 
-/* ボタン経由でのみ開くので、input 自体は隠す（display:none だと一部 AT が辿れない） */
+/* 操作は隣の「ファイルを添付」に一本化し、input は見た目からも Tab・読み上げからも隠す（Issue #516） */
 .chat-panel__attachment-input {
   position: absolute;
   width: 1px;

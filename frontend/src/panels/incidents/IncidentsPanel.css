@@ -83,16 +83,16 @@
 
 .incident-list-title,
 .incident-list-title:visited {
-  color: var(--color-primary);
+  color: var(--color-accent-text);
 }
 
 .incident-list-title:hover {
-  color: var(--color-primary-dark);
+  text-decoration-thickness: 2px;
 }
 
 .incident-link-button--compact {
   font: inherit;
-  color: var(--color-primary);
+  color: var(--color-accent-text);
   background: transparent;
   border: 0;
   text-decoration: underline;

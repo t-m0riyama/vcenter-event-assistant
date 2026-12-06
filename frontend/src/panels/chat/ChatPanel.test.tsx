@@ -1798,6 +1798,18 @@ describe(
       fireEvent.change(input, { target: { files } })
     }
 
+    it('見えないファイル入力は Tab と読み上げの対象から外し、操作は「ファイルを添付」に一本化する（Issue #516）', async () => {
+      vi.stubGlobal('fetch', attachmentFetchMock(() => jsonResponse({ assistant_content: 'モック回答', error: null })))
+      renderChat()
+      await waitForAttachmentConfig()
+      const input = document.querySelector<HTMLInputElement>('.chat-panel__attachment-input')!
+      expect(input).toHaveAttribute('tabindex', '-1')
+      expect(input).toHaveAttribute('aria-hidden', 'true')
+      const click = vi.spyOn(input, 'click').mockImplementation(() => {})
+      fireEvent.click(screen.getByRole('button', { name: /ファイルを添付/ }))
+      expect(click).toHaveBeenCalledTimes(1)
+    })
+
     it('テキストファイルを添付して送信すると attachments が POST され、送信後にクリアされる', async () => {
       const bodies: Record<string, unknown>[] = []
       const fetchMock = attachmentFetchMock((body) => {

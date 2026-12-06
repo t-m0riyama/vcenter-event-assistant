@@ -17,7 +17,7 @@ UI/UX方針をまとめたドキュメント。
 
 ### 1.3 カラーパレット
 
-- **プライマリ** — `--color-primary`、`--color-primary-dark`、淡い面の `--color-primary-50`、フォーカスリングの `--color-primary-focus-ring`。主ボタンの塗りと枠は `--color-primary-fill`、ホバーの塗りと枠は `--color-primary-fill-hover`、文字は `--color-on-primary`。情報バッジなどの強調文字には `--color-accent-text` を使う。
+- **プライマリ** — `--color-primary`、`--color-primary-dark`、淡い面の `--color-primary-50`、フォーカスリングの `--color-primary-focus-ring`。主ボタンの塗りと枠は `--color-primary-fill`、ホバーの塗りと枠は `--color-primary-fill-hover`、文字は `--color-on-primary`。情報バッジなどの強調文字、リンク、選択中のタブの文字には `--color-accent-text` を使う。`--color-primary` と `--color-success` は塗り・枠・図形だけに使い、文字には使わない（白地で 4.5:1 に届かないため。`styles/colorContrast.test.ts` で検査する）。
 - **セマンティック** — 文字と面は、エラー `--color-error-text` / `--color-error-surface`、警告 `--color-warning-text` / `--color-warning-surface`、成功 `--color-success-text` / `--color-success-surface`、無効状態 `--color-disabled-text` / `--color-disabled-surface`。重大のバッジや件数付きマーカーの塗りと文字は `--color-critical` / `--color-on-critical`。重大の帯や縁と警告のアラーム帯には `--color-critical-figure` と `--color-warning-figure` を使う。
 - **グレースケール** — `--color-gray-50` ～ `--color-gray-900`。本文は `--color-text-primary`、補助の文字は `--color-text-secondary`。
 - **背景・枠** — `--color-background`、`--color-background-elevated`、`--color-background-secondary`。一般の区切りには `--color-border`、入力欄とグレーのボタンの輪郭には `--color-control-border` を使う。
@@ -37,6 +37,7 @@ UI/UX方針をまとめたドキュメント。
 - **ボタン** — 角丸 10px。filled（青塗り）、bordered（青枠）、tinted（青塗り・メニュー用）、gray（二次アクション）。フォーカス時は白＋青の二重リング（3px + 6px）。
 - **フォーム** — 入力・セレクト・テキストエリアは高さ 44px（textarea は最小 88px）、角丸 6px、枠線。フォーカス時は青枠＋青の 2px リング。プレースホルダーは gray-400。
 - **エラー状態** — `aria-invalid="true"` の欄を赤枠＋赤の 3px シャドウにする（`styles/forms.css`）。フォーカス時は赤を維持しつつ外側に青の 6px リングでフォーカス視認性を確保。理由は欄の下に赤い文字（`.field-error`）で出す。
+- **バッジ** — 角丸の小さな印（`styles/badges.css`）。既定はグレー（無効など）、`.badge--info`・`.badge--success`・`.badge--warning`・`.badge--error`・`.badge--critical`。状態をバッジで示す行では、操作のボタンを「無効にする」のように動詞にして、状態と同じ語にしない。
 - **ドロップダウン** — `<details>` ベース。メニューは絶対配置・影付き・角丸。項目はホバーで gray-100、フォーカスで primary-50 背景＋青 2px リング。
 - **タスクカード** — 背景 elevated、枠・角丸 10px。ヘッダーにドラッグハンドル（フォーカスはボタン同様の二重リング）と削除ボタン。グリッドは 640px / 768px で 2/3 カラムに変化。
 

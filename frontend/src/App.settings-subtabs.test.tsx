@@ -120,7 +120,11 @@ describe('App 設定サブタブ', () => {
 
     const subNav = await screen.findByRole('navigation', { name: '設定' })
     expect(within(subNav).getByRole('button', { name: 'プラグイン' }))
-      .toHaveAttribute('aria-selected', 'true')
+      .toHaveAttribute('aria-current', 'page')
+    // 選択中だけに aria-current を付け、role の無い button に aria-selected を使わない（Issue #506）
+    const buttons = within(subNav).getAllByRole('button')
+    expect(buttons.filter((b) => b.hasAttribute('aria-current'))).toHaveLength(1)
+    expect(buttons.filter((b) => b.hasAttribute('aria-selected'))).toHaveLength(0)
     expect(await screen.findByText((content, element) => {
       return element?.tagName === 'P' && content.includes('設定は TOML ファイルまたは環境変数で変更し')
     })).toBeInTheDocument()

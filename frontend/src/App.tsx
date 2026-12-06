@@ -464,7 +464,7 @@ export default function App() {
                     key={sub.id}
                     type="button"
                     className={settingsSubTab === sub.id ? 'active' : undefined}
-                    aria-selected={settingsSubTab === sub.id}
+                    aria-current={settingsSubTab === sub.id ? 'page' : undefined}
                     onClick={() => selectSettingsSubTab(sub.id)}
                   >
                     <span className="tab-button__inner">

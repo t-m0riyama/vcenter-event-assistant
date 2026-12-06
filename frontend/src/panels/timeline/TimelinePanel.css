@@ -1824,7 +1824,7 @@
 }
 
 .timeline-row__anchor-mark {
-  color: var(--color-primary);
+  color: var(--color-accent-text);
 }
 
 .timeline-row__entity {

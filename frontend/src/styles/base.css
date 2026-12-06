@@ -35,13 +35,13 @@ input[type='radio'] {
   display: inline-block;
   padding-block: var(--spacing-1);
   border-radius: var(--radius-sm);
-  color: var(--color-primary);
+  color: var(--color-accent-text);
   font-size: inherit;
   white-space: nowrap;
 }
 
 .timeline-link:hover {
-  color: var(--color-primary-dark);
+  text-decoration-thickness: 2px;
 }
 
 .timeline-link:focus-visible {

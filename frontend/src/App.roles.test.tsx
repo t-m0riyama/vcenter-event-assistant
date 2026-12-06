@@ -304,7 +304,7 @@ describe('App のロールによる出し分け', () => {
     renderAs('admin')
 
     expect(await screen.findByRole('heading', { name: '実行の対象' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '診断' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('button', { name: '診断' })).toHaveAttribute('aria-current', 'page')
     expect(window.location.hash).toBe('#/settings/diagnostics')
   })
 
