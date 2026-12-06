@@ -11,6 +11,8 @@ type PaginationProps = {
   onPrev: () => void
   onNext: () => void
   loading?: boolean
+  /** 取得の失敗などで件数が分からない。0 件と断定せず「—」を出す。 */
+  totalUnknown?: boolean
   /** 一覧の上と下に置く。読み上げが 2 回にならないよう、件数の status は上だけに付ける。 */
   position: 'top' | 'bottom'
 }
@@ -25,6 +27,7 @@ export function Pagination({
   onPrev,
   onNext,
   loading = false,
+  totalUnknown = false,
   position,
 }: PaginationProps) {
   const navRef = useRef<HTMLElement>(null)
@@ -35,7 +38,11 @@ export function Pagination({
       navRef.current?.closest('.panel')?.scrollIntoView?.({ block: 'start' })
     }
   }
-  const meta = loading ? '読み込み中…' : total === 0 ? '全 0 件' : `全 ${total} 件中 ${start}–${end} 件を表示`
+  const meta = loading
+    ? '読み込み中…'
+    : totalUnknown
+      ? '全 — 件'
+      : total === 0 ? '全 0 件' : `全 ${total} 件中 ${start}–${end} 件を表示`
   return (
     <nav
       ref={navRef}
@@ -50,6 +57,7 @@ export function Pagination({
       </button>
       <span className="toolbar__meta" role={position === 'top' ? 'status' : undefined}>
         {meta}
+        {!loading && totalUnknown ? <span className="visually-hidden">（件数不明）</span> : null}
       </span>
     </nav>
   )

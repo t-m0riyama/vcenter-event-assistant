@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventsPanel } from './EventsPanel'
 import { TimeZoneContext } from '../../datetime/timeZoneContext'
@@ -6,8 +6,9 @@ import { AT, INCIDENT_ID, INCIDENT_LIST, INCIDENT_TITLE } from '../../test/incid
 import { apiGet, apiPost } from '../../api'
 
 vi.mock('../../api', () => ({ apiGet: vi.fn(), apiPost: vi.fn(), apiPut: vi.fn(), apiDelete: vi.fn() }))
+const autoRefresh = vi.hoisted(() => ({ enabled: false }))
 vi.mock('../../preferences/useAutoRefreshPreferences', () => ({
-  useAutoRefreshPreferences: () => ({ autoRefreshEnabled: false, autoRefreshIntervalMinutes: 1 }),
+  useAutoRefreshPreferences: () => ({ autoRefreshEnabled: autoRefresh.enabled, autoRefreshIntervalMinutes: 1 }),
 }))
 
 const VC = '11111111-1111-4111-8111-111111111111'
@@ -18,12 +19,16 @@ const base = {
   user_comment: null, notable_tags: [], user_name: null, entity_type: null,
 }
 
-function show() {
-  return render(
+function panel(onError = vi.fn(), active = true) {
+  return (
     <TimeZoneContext.Provider value={{ timeZone: 'UTC', setTimeZone: vi.fn() }}>
-      <EventsPanel onError={vi.fn()} />
-    </TimeZoneContext.Provider>,
+      <EventsPanel onError={onError} active={active} />
+    </TimeZoneContext.Provider>
   )
+}
+
+function show(onError = vi.fn()) {
+  return render(panel(onError))
 }
 
 function linkParams(link: HTMLElement) {
@@ -32,6 +37,8 @@ function linkParams(link: HTMLElement) {
 
 afterEach(() => {
   window.history.replaceState(null, '', '/')
+  autoRefresh.enabled = false
+  vi.useRealTimers()
 })
 
 beforeEach(() => {
@@ -122,4 +129,266 @@ it('イベントの追加に元の発生時刻を使う', async () => {
   fireEvent.click(dialog.getByRole('button', { name: '追加' }))
   expect(await dialog.findByText('1 件を追加しました')).toBeVisible()
   expect(apiPost).toHaveBeenCalledWith(`/api/incidents/${INCIDENT_ID}/events`, { items: [{ id: 42, occurred_at: AT }] })
+})
+
+describe('一覧の読み込み中と取得の失敗（Issue #500・#501）', () => {
+  const page = (id: number, eventType: string) => ({
+    total: 1,
+    items: [{ ...base, id, event_type: eventType, occurred_at: '2026-10-03T01:00:00Z', entity_name: null, entity_moid: null }],
+  })
+  const eventCalls = () => vi.mocked(apiGet).mock.calls.filter(([path]) => path.startsWith('/api/events'))
+  /** 呼ばれるたびに次の応答を返す。関数なら呼んだ結果（Promise）を返す。 */
+  const respondEvents = (...responses: Array<() => Promise<unknown>>) => {
+    let i = 0
+    vi.mocked(apiGet).mockImplementation(async (path: string) => {
+      if (path.startsWith('/api/vcenters')) return []
+      const next = responses[Math.min(i, responses.length - 1)]
+      i += 1
+      return next()
+    })
+  }
+  const deferred = () => {
+    let resolve!: (value: unknown) => void
+    let reject!: (reason: unknown) => void
+    const promise = new Promise<unknown>((res, rej) => { resolve = res; reject = rej })
+    return { promise, resolve, reject }
+  }
+  const list = (container: HTMLElement) => container.querySelector('.events-list')!
+
+  it('取得中は「読み込み中…」と aria-busy を出し、「全 0 件」と空の文言を出さない。完了で aria-busy を外す', async () => {
+    const pending = deferred()
+    respondEvents(() => pending.promise)
+    const { container } = show()
+
+    expect(await screen.findByRole('status')).toHaveTextContent('読み込み中…')
+    expect(list(container)).toHaveAttribute('aria-busy', 'true')
+    expect(screen.queryByText('全 0 件')).not.toBeInTheDocument()
+    expect(screen.queryByText('条件に一致するイベントはありません')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'CSV をダウンロード' })).toBeDisabled()
+
+    await act(async () => { pending.resolve(page(1, 'HostConnectionLostEvent')) })
+    expect(await screen.findByText('HostConnectionLostEvent')).toBeInTheDocument()
+    expect(list(container)).not.toHaveAttribute('aria-busy')
+    expect(screen.getAllByRole('status')[0]).toHaveTextContent('全 1 件中 1–1 件を表示')
+  })
+
+  it('失敗すると一覧の位置に理由と「再試行」を出し、件数は「—」。再試行で回復する（上の帯には重ねない）', async () => {
+    const onError = vi.fn()
+    respondEvents(
+      () => Promise.reject(new Error('リクエストに失敗しました。時間をおいて再度お試しください。')),
+      async () => page(1, 'HostConnectionLostEvent'),
+    )
+    show(onError)
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('イベントを取得できませんでした。リクエストに失敗しました。時間をおいて再度お試しください。')
+    expect(screen.getAllByRole('status')[0]).toHaveTextContent('全 — 件')
+    expect(screen.queryByText('全 0 件')).not.toBeInTheDocument()
+    expect(screen.queryByText('条件に一致するイベントはありません')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'CSV をダウンロード' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '次へ' })).toBeDisabled()
+    expect(onError.mock.calls.filter(([message]) => message !== null)).toHaveLength(0)
+
+    const retryButton = within(alert).getByRole('button', { name: '再試行' })
+    retryButton.focus()
+    fireEvent.click(retryButton)
+    expect(await screen.findByText('HostConnectionLostEvent')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(eventCalls()).toHaveLength(2)
+    // 消えたボタンの代わりに一覧へフォーカスを移す
+    expect(document.activeElement).toHaveClass('events-list')
+  })
+
+  it('再試行の間も失敗の欄とボタンを残し（「再試行中…」）、また失敗してもボタンにフォーカスが残る', async () => {
+    const retried = deferred()
+    respondEvents(() => Promise.reject(new Error('失敗')), () => retried.promise)
+    show()
+    const alert = await screen.findByRole('alert')
+    const retryButton = within(alert).getByRole('button', { name: '再試行' })
+    retryButton.focus()
+    fireEvent.click(retryButton)
+
+    expect(retryButton).toHaveTextContent('再試行中…')
+    expect(retryButton).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('alert')).toBe(alert)
+    expect(screen.queryByText('読み込み中…')).not.toBeInTheDocument()
+    fireEvent.click(retryButton)
+    expect(eventCalls()).toHaveLength(2)
+
+    await act(async () => { retried.reject(new Error('また失敗')) })
+    expect(await screen.findByRole('alert')).toHaveTextContent('イベントを取得できませんでした。また失敗')
+    expect(retryButton).toHaveTextContent(/^再試行$/)
+    expect(retryButton).not.toHaveAttribute('aria-disabled')
+    expect(retryButton).toHaveFocus()
+  })
+
+  it('再試行の応答を待つ間に条件を変えたら「再試行中…」を解き、新しい条件の失敗で再試行できる', async () => {
+    const retried = deferred()
+    respondEvents(
+      () => Promise.reject(new Error('失敗')),
+      () => retried.promise,
+      () => Promise.reject(new Error('新しい条件でも失敗')),
+    )
+    show()
+    fireEvent.click(within(await screen.findByRole('alert')).getByRole('button', { name: '再試行' }))
+    expect(screen.getByRole('button', { name: '再試行中…' })).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('表示件数'), { target: { value: '100' } })
+    const alert = await screen.findByText(/新しい条件でも失敗/)
+    const button = within(alert.closest('[role="alert"]') as HTMLElement).getByRole('button')
+    expect(button).toHaveTextContent(/^再試行$/)
+    expect(button).not.toHaveAttribute('aria-disabled')
+    expect(eventCalls()).toHaveLength(3)
+
+    // 古い再試行の応答が後から届いても、新しい条件の表示は変わらない
+    await act(async () => { retried.resolve(page(1, 'OlderEvent')) })
+    expect(screen.queryByText('OlderEvent')).not.toBeInTheDocument()
+    expect(button).toHaveTextContent(/^再試行$/)
+  })
+
+  it('再試行の応答で件数が減ってページを補正したときも、補正後の取得が終わるまで再試行を続け、回復したら一覧へフォーカスを移す', async () => {
+    const corrected = deferred()
+    respondEvents(
+      () => Promise.resolve({ ...page(1, 'FirstPageEvent'), total: 120 }),
+      () => Promise.reject(new Error('失敗')),
+      () => Promise.resolve({ ...page(9, 'StaleEvent'), total: 10 }),
+      () => corrected.promise,
+    )
+    show()
+    await screen.findByText('FirstPageEvent')
+    fireEvent.click(screen.getAllByRole('button', { name: '次へ' })[0])
+    const retryButton = within(await screen.findByRole('alert')).getByRole('button', { name: '再試行' })
+    retryButton.focus()
+    fireEvent.click(retryButton)
+
+    await waitFor(() => expect(eventCalls()).toHaveLength(4))
+    expect(eventCalls()[3][0]).toContain('offset=0')
+    expect(screen.queryByText('StaleEvent')).not.toBeInTheDocument()
+
+    await act(async () => { corrected.resolve({ ...page(1, 'CorrectedEvent'), total: 10 }) })
+    expect(await screen.findByText('CorrectedEvent')).toBeInTheDocument()
+    expect(document.activeElement).toHaveClass('events-list')
+  })
+
+  it('最初から失敗しているとき、自動更新は失敗の欄を消さず、上の帯の知らせも消さない', async () => {
+    autoRefresh.enabled = true
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const onError = vi.fn()
+    const refresh = deferred()
+    respondEvents(() => Promise.reject(new Error('失敗')), () => refresh.promise)
+    show(onError)
+    const alert = await screen.findByRole('alert')
+    const before = onError.mock.calls.length
+
+    await act(async () => { vi.advanceTimersByTime(60_000) })
+    expect(eventCalls()).toHaveLength(2)
+    expect(screen.getByRole('alert')).toBe(alert)
+    expect(screen.queryByText('読み込み中…')).not.toBeInTheDocument()
+    expect(onError.mock.calls.length).toBe(before)
+
+    await act(async () => { refresh.reject(new Error('失敗')) })
+    expect(screen.getByRole('alert')).toBe(alert)
+  })
+
+  it('応答が自動更新の間隔より遅くても、同じ条件の要求を重ねず、届いた応答を表示する', async () => {
+    autoRefresh.enabled = true
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const first = deferred()
+    respondEvents(() => first.promise)
+    show()
+    expect(eventCalls()).toHaveLength(1)
+
+    await act(async () => { vi.advanceTimersByTime(60_000) })
+    await act(async () => { vi.advanceTimersByTime(60_000) })
+    expect(eventCalls()).toHaveLength(1)
+    expect(screen.getAllByRole('status')[0]).toHaveTextContent('読み込み中…')
+
+    await act(async () => { first.resolve(page(1, 'HostConnectionLostEvent')) })
+    expect(await screen.findByText('HostConnectionLostEvent')).toBeInTheDocument()
+    expect(screen.queryByText('読み込み中…')).not.toBeInTheDocument()
+  })
+
+  it('期間の入力が誤っているときは、取得せずに「期間を直すと一覧を表示します。」を出し、0 件とも失敗とも出さない', async () => {
+    const onError = vi.fn()
+    respondEvents(() => Promise.reject(new Error('失敗')))
+    show(onError)
+    await screen.findByRole('alert')
+
+    fireEvent.click(screen.getByText('絞り込み条件'))
+    fireEvent.change(screen.getByLabelText('開始日'), { target: { value: '2025-01-10' } })
+    fireEvent.change(screen.getByLabelText('終了日'), { target: { value: '2025-01-05' } })
+
+    expect(await screen.findByText('期間を直すと一覧を表示します。')).toBeInTheDocument()
+    const calls = eventCalls().length
+    expect(onError).toHaveBeenLastCalledWith('開始は終了より前の時刻にしてください。')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByText('全 0 件')).not.toBeInTheDocument()
+    expect(screen.queryByText('条件に一致するイベントはありません')).not.toBeInTheDocument()
+    expect(screen.getAllByRole('status')[0]).toHaveTextContent('全 — 件')
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)) })
+    expect(eventCalls()).toHaveLength(calls)
+  })
+
+  it('遅れて届いた古い応答で、新しい条件の一覧を上書きしない', async () => {
+    const first = deferred()
+    const second = deferred()
+    respondEvents(() => first.promise, () => second.promise)
+    show()
+    await waitFor(() => expect(eventCalls()).toHaveLength(1))
+    fireEvent.change(screen.getByRole('combobox', { name: '表示件数' }), { target: { value: '100' } })
+    await waitFor(() => expect(eventCalls()).toHaveLength(2))
+
+    await act(async () => { second.resolve(page(2, 'NewerEvent')) })
+    await act(async () => { first.resolve(page(1, 'OlderEvent')) })
+    expect(screen.getByText('NewerEvent')).toBeInTheDocument()
+    expect(screen.queryByText('OlderEvent')).not.toBeInTheDocument()
+  })
+
+  it('自動更新は一覧を残したまま取り直し、読み込み中を出さない。失敗したら同じ条件の一覧を残して取得時刻を示す', async () => {
+    autoRefresh.enabled = true
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const refresh = deferred()
+    respondEvents(async () => page(1, 'HostConnectionLostEvent'), () => refresh.promise)
+    const { container } = show()
+    expect(await screen.findByText('HostConnectionLostEvent')).toBeInTheDocument()
+
+    await act(async () => { vi.advanceTimersByTime(60_000) })
+    expect(eventCalls()).toHaveLength(2)
+    expect(screen.queryByText('読み込み中…')).not.toBeInTheDocument()
+    expect(list(container)).not.toHaveAttribute('aria-busy')
+    expect(screen.getByText('HostConnectionLostEvent')).toBeInTheDocument()
+
+    await act(async () => { refresh.reject(new Error('サーバーと通信できませんでした。')) })
+    expect(await screen.findByRole('alert')).toHaveTextContent(/表示中の一覧は .+ に取得したものです。/)
+    expect(screen.getByText('HostConnectionLostEvent')).toBeInTheDocument()
+  })
+
+  it('別の条件の取得に失敗したら、前の条件の一覧は残さない', async () => {
+    respondEvents(async () => page(1, 'HostConnectionLostEvent'), () => Promise.reject(new Error('失敗')))
+    show()
+    expect(await screen.findByText('HostConnectionLostEvent')).toBeInTheDocument()
+    fireEvent.change(screen.getByRole('combobox', { name: '表示件数' }), { target: { value: '100' } })
+    expect(await screen.findByRole('alert')).toHaveTextContent('イベントを取得できませんでした。失敗')
+    expect(screen.queryByText('HostConnectionLostEvent')).not.toBeInTheDocument()
+    expect(screen.getByRole('alert')).not.toHaveTextContent('取得したものです')
+  })
+
+  it('失敗したままタブを開き直すと 1 回だけ取り直す。失敗していなければ取り直さない', async () => {
+    respondEvents(() => Promise.reject(new Error('失敗')), async () => page(1, 'HostConnectionLostEvent'))
+    // アプリは PanelShell の setState（同一の関数）を渡すので、テストでも同じ onError を使い続ける
+    const onError = vi.fn()
+    const { rerender } = render(panel(onError))
+    await screen.findByRole('alert')
+    expect(eventCalls()).toHaveLength(1)
+
+    rerender(panel(onError, false))
+    expect(eventCalls()).toHaveLength(1)
+    rerender(panel(onError, true))
+    expect(await screen.findByText('HostConnectionLostEvent')).toBeInTheDocument()
+    expect(eventCalls()).toHaveLength(2)
+
+    rerender(panel(onError, false))
+    rerender(panel(onError, true))
+    expect(eventCalls()).toHaveLength(2)
+  })
 })

@@ -137,3 +137,43 @@ tr.event-row--action-required {
   align-items: center;
   gap: var(--spacing-1) var(--spacing-3);
 }
+
+/* ---- 一覧の読み込み中・取得失敗（Issue #500・#501） ---- */
+.events-list__error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-3);
+  margin: var(--spacing-3) 0;
+}
+
+.events-list__error-text {
+  flex: 1 1 20rem;
+  min-width: 0;
+  margin: 0;
+}
+
+.events-list__skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-2);
+  margin: var(--spacing-3) 0 var(--spacing-1);
+}
+
+.events-list__skeleton-row {
+  height: 1.25rem;
+}
+
+.events-list__skeleton-row:nth-child(2) {
+  width: 85%;
+}
+
+.events-list__skeleton-row:nth-child(3) {
+  width: 60%;
+}
+
+/* 再試行で回復したときのフォーカスの受け皿。枠は出さない（読み上げの位置を移すだけ） */
+.events-list:focus {
+  outline: none;
+}
