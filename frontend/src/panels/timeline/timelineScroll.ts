@@ -159,17 +159,26 @@ export function createTimelineColumnTracker({ header, getHeading, isLoading, onH
   }
 
   const headerResized = (previousHeight: number) => {
-    // 段の見出しを見えるように合わせ直したときは、合わせた位置を覚える。
-    if (keepTimelineHeadingVisible(getHeading(), header, previousHeight)) {
+    const before = window.scrollY
+    const wasAttached = anchor !== null && isAttachedGap(anchor.gap)
+    const headingHandled = keepTimelineHeadingVisible(getHeading(), header, previousHeight)
+    if (!headingHandled) {
+      if (!anchor) return
+      // 見出しに接していた列が伸びた見出しの裏に入ったら、入った分だけページを戻す（押し下げられたときは戻さない）。
+      restoreTimelineColumn(anchor, header, { onlyBehindHeader: true })
+    }
+    const moved = window.scrollY - before
+    // 段の見出しを見えるように合わせ直してページを動かしたときは、合わせた位置を覚える。
+    // 見出しが見えていてページを動かさなかったとき（読み直しに失敗して一覧が空のときなど）は、見えていないときと同じに扱う。
+    // そうしないと、見出しの縮みで列が下へ離れた位置を覚えてしまい、結果が届いても戻せない。
+    if (headingHandled && moved !== 0) {
       remeasure()
       return
     }
-    if (!anchor) return
-    const before = window.scrollY
-    const wasAttached = isAttachedGap(anchor.gap)
-    // 見出しに接していた列が伸びた見出しの裏に入ったら、入った分だけページを戻す（押し下げられたときは戻さない）。
-    restoreTimelineColumn(anchor, header, { onlyBehindHeader: true })
-    const moved = window.scrollY - before
+    if (!anchor) {
+      remeasure()
+      return
+    }
     if (held) {
       // 戻しで動いたページは利用者の移動ではないので、追跡の基準を同じだけずらす。
       held = { gap: held.gap, scrollY: held.scrollY + moved }

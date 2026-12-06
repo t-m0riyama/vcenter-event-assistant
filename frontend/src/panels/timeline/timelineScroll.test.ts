@@ -284,18 +284,21 @@ describe('createTimelineColumnTracker', () => {
    * 固定の見出し（ページの上端に固定）と、その下の作業台の列だけのページ。
    * 列のページ上の位置（columnTop）と見出しの高さ（headerHeight）を書き換えて、描き直しを真似る。
    */
-  function trackedPage() {
+  function trackedPage({ headingVisible = false } = {}) {
     const page = { scrollY: 800, headerHeight: 300, columnTop: 1102, loading: false }
     const header = document.createElement('section')
     const column = document.createElement('section')
     column.className = 'timeline-workbench__column'
-    // 段の見出しは列の中で上へ送られていて見えない（見出しの高さの変化で見出しには合わせない）。
+    // ふだんは、段の見出しは列の中で上へ送られていて見えない（見出しの高さの変化で見出しには合わせない）。
+    // headingVisible では、見出しが列の上端の近くに見えている（読み直しに失敗して一覧が空のときなど）。
     const heading = document.createElement('h3')
     column.append(heading)
     document.body.append(header, column)
     vi.spyOn(header, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 0, 1280, page.headerHeight))
     vi.spyOn(column, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, page.columnTop - page.scrollY, 450, 488))
-    vi.spyOn(heading, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, page.columnTop - page.scrollY - 1000, 450, 24))
+    vi.spyOn(heading, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, page.columnTop - page.scrollY + (headingVisible ? 60 : -1000), 450, 24),
+    )
     vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => page.scrollY)
     vi.spyOn(window, 'scrollBy').mockImplementation(((_x: number, y: number) => {
       page.scrollY += y
@@ -333,6 +336,64 @@ describe('createTimelineColumnTracker', () => {
       expect(gap()).toBe(31)
       scrollPage(1)
       // 結果が届き、列の上の欄が戻って列が 300px 押し下げられる。
+      page.columnTop += 300
+      tracker.restoreAfterResult(true)
+      page.loading = false
+      tracker.finishLoading()
+      expect(gap()).toBeGreaterThanOrEqual(-2)
+      expect(gap()).toBeLessThanOrEqual(4)
+    } finally {
+      cleanup()
+    }
+  })
+
+  /**
+   * 段の見出しが列の中で見えているときに、読み直しを待つ間に見出しが 70px 縮む（既定のスクロールのアンカー）。
+   * アンカーはページを 70px 上へ戻すので、列は画面上でほぼ止まり、見出しの下端から 29px 離れる。
+   * その移動で scroll の通知が届き、同じ描画の ResizeObserver より先に扱われる。
+   */
+  function shrinkHeaderWithAnchoring({ page, tracker }: ReturnType<typeof trackedPage>) {
+    page.headerHeight -= 70
+    page.columnTop -= 111
+    page.scrollY -= 70
+    tracker.pageScrolled()
+    tracker.syncHeader()
+  }
+
+  it('段の見出しが列の中で見えていても、読み直しを待つ間に見出しが縮んで列が離れたら、結果で列を見出しの下へ戻す', () => {
+    const tracked = trackedPage({ headingVisible: true })
+    const { page, tracker, gap, cleanup } = tracked
+    try {
+      expect(gap()).toBe(2)
+      page.loading = true
+      shrinkHeaderWithAnchoring(tracked)
+      expect(gap()).toBe(31)
+      // 離れた位置ではなく、接していたときの差を覚えている。
+      expect(tracker.anchor?.gap).toBe(2)
+      // 結果が届き、列の上の欄が戻って列が 300px 押し下げられる。
+      page.columnTop += 300
+      tracker.restoreAfterResult(true)
+      page.loading = false
+      tracker.finishLoading()
+      expect(gap()).toBeGreaterThanOrEqual(-2)
+      expect(gap()).toBeLessThanOrEqual(4)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('追跡中に見出しが伸びても、段の見出しが見えていてページが動かなければ、追跡を続けて結果で列を戻す', () => {
+    const tracked = trackedPage({ headingVisible: true })
+    const { page, tracker, gap, cleanup } = tracked
+    try {
+      page.loading = true
+      shrinkHeaderWithAnchoring(tracked)
+      // 状態の行が伸びて見出しが 20px 高くなる。列はまだ見出しの下に離れていて、ページは動かない。
+      const scrollY = page.scrollY
+      page.headerHeight += 20
+      tracker.syncHeader()
+      expect(page.scrollY).toBe(scrollY)
+      expect(tracker.anchor?.gap).toBe(2)
       page.columnTop += 300
       tracker.restoreAfterResult(true)
       page.loading = false
