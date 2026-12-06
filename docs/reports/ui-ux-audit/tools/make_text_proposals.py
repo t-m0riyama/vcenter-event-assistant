@@ -1,8 +1,11 @@
 """文言・属性・方針の指摘の「改善前後」カードを proposals/ に HTML で作る（PNG 化は proposals.mjs）。"""
+import os
 from html import escape as e
 from pathlib import Path
 
-OUT = Path(__file__).resolve().parent.parent / 'proposals'
+# 出力先は AUDIT_OUT（README の手順 3）。無ければこのスクリプトの一つ上のディレクトリ
+OUT = Path(os.environ.get('AUDIT_OUT') or Path(__file__).resolve().parent.parent) / 'proposals'
+OUT.mkdir(parents=True, exist_ok=True)
 CARDS = {
     'P-UX-002_error-reason': ('UX-002 サーバーの理由を伝える', [
         ('改善前（実測）', 'banner', 'リクエストに失敗しました。時間をおいて再度お試しください。', '応答は 400 {"detail":"host could not be resolved: audit-demo.invalid"}'),
