@@ -129,7 +129,7 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
       {error && <p className="error-banner" role="alert">{error}</p>}
       {feedback && <p className="hint" role="status">{feedback}</p>}
       {stale && (
-        <button type="button" className="btn" disabled={busy} onClick={() => void run(async () => {
+        <button type="button" className="btn btn--gray" disabled={busy} onClick={() => void run(async () => {
           await reload(true)
           setStale(false)
           setShowLatest(true)
@@ -155,7 +155,7 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
       ) : (
         <>
           <IncidentFields incident={incident} format={format} />
-          {canWrite && <button type="button" className="btn" disabled={busy} onClick={() => setEditing(true)}>編集</button>}
+          {canWrite && <button type="button" className="btn btn--gray" disabled={busy} onClick={() => setEditing(true)}>編集</button>}
           <h3>要約</h3>
           <p className="incident-text">{incident.summary || '—'}</p>
         </>
@@ -388,7 +388,7 @@ function IncidentEditor({ ref, incident, disabled, stale, onCancel, onSave }: {
         <div>
           <label>担当<input value={assignee} disabled={disabled} onChange={(event) => edit('assignee', Array.from(event.target.value).slice(0, 256).join(''))} /></label>
           {me.auth_enabled && (
-            <button type="button" className="btn" disabled={disabled} onClick={assignSelf}>自分</button>
+            <button type="button" className="btn btn--gray" disabled={disabled} onClick={assignSelf}>自分</button>
           )}
         </div>
         <label>開始時刻（{timeZone}）
@@ -402,7 +402,7 @@ function IncidentEditor({ ref, incident, disabled, stale, onCancel, onSave }: {
       <label>要約<textarea rows={5} maxLength={20_000} value={summary} disabled={disabled} onChange={(event) => edit('summary', event.target.value)} /></label>
       <div className="incident-actions">
         <button type="submit" className="btn btn--filled" disabled={disabled || stale || !title.trim()}>保存</button>
-        <button type="button" className="btn" disabled={disabled} onClick={onCancel}>キャンセル</button>
+        <button type="button" className="btn btn--gray" disabled={disabled} onClick={onCancel}>キャンセル</button>
       </div>
     </form>
   )

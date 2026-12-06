@@ -129,6 +129,20 @@ textarea:focus-visible {
   background: var(--color-error-surface);
 }
 
+/**
+ * 表の行の中など、灰色の塗りが地に埋もれる場所の補助の操作。枠線で形を見せ、地はそのまま透かす。
+ * 枠は --color-control-border より一段濃くし、「対処が必要」の赤みのある行の上でも 3:1 を保つ。
+ */
+.btn--outline {
+  color: var(--color-text-primary);
+  background: transparent;
+  border-color: var(--color-gray-500);
+}
+
+.btn--outline:hover {
+  background: var(--color-gray-100);
+}
+
 .btn:disabled {
   opacity: 0.56;
   cursor: not-allowed;

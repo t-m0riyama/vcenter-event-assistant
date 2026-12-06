@@ -164,7 +164,7 @@ function IncidentListView({ active, onOpen, onFilter }: {
         <label>件名
           <input type="search" value={draft} onChange={(event) => setDraft(event.target.value)} />
         </label>
-        <button type="submit" className="btn">検索</button>
+        <button type="submit" className="btn btn--gray">検索</button>
         {canWrite && (
           <IncidentLinkButton createOnly onCreated={(nextId, openDetails) => {
             if (openDetails && window.location.hash === incidentHash(null)) {
@@ -273,7 +273,7 @@ function IncidentDetailView({ ref, id, active, canRunDiagnostics, onBack, onOpen
 
   return (
     <>
-      <button type="button" className="btn" onClick={() => onBack()}>一覧に戻る</button>
+      <button type="button" className="btn btn--gray" onClick={() => onBack()}>一覧に戻る</button>
       {detail ? (
         <IncidentDetails
           ref={draftRef}
@@ -290,7 +290,7 @@ function IncidentDetailView({ ref, id, active, canRunDiagnostics, onBack, onOpen
       ) : error ? (
         <>
           <p className="error-banner" role="alert">{error}</p>
-          <button type="button" className="btn" onClick={() => setError(null)}>読み直す</button>
+          <button type="button" className="btn btn--gray" onClick={() => setError(null)}>読み直す</button>
         </>
       ) : <p className="hint" role="status">読み込み中…</p>}
     </>

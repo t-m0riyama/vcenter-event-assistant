@@ -227,7 +227,7 @@ function IncidentLinkDialog({
           )}
         </div>
         <footer className="dialog__footer">
-          <button type="button" className="btn" disabled={busy} onClick={() => dialog.current?.close()}>{done ? '閉じる' : 'キャンセル'}</button>
+          <button type="button" className="btn btn--gray" disabled={busy} onClick={() => dialog.current?.close()}>{done ? '閉じる' : 'キャンセル'}</button>
           {!done && (
             <button type="submit" className="btn btn--filled" disabled={busy || (create ? !title.trim() : !list || !selectedId)}>
               {create ? '作成' : '追加'}

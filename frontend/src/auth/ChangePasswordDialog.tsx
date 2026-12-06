@@ -45,7 +45,7 @@ export function ChangePasswordDialog({ onClose }: { readonly onClose: () => void
           <h2 id="change-password-title" className="dialog__title">
             パスワードの変更
           </h2>
-          <button type="button" className="btn dialog__close-btn" onClick={close} aria-label="閉じる">
+          <button type="button" className="btn btn--gray dialog__close-btn" onClick={close} aria-label="閉じる">
             ×
           </button>
         </div>

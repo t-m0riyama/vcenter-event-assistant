@@ -132,7 +132,7 @@ export function IncidentDiagnostics({ incident, active, canRun, writeBusy, forma
               <div key={id} className="incident-actions">
                 <span>{title}</span>
                 {canRun && (
-                  <button id={triggerId} type="button" className="btn" aria-label={`${title}を実行`} disabled={!command || writeBusy || openingDialog || selection !== null}
+                  <button id={triggerId} type="button" className="btn btn--gray" aria-label={`${title}を実行`} disabled={!command || writeBusy || openingDialog || selection !== null}
                     onClick={() => void openDialog({ builtin: id }, triggerId, candidate?.target?.id)}>実行</button>
                 )}
               </div>
@@ -150,7 +150,7 @@ export function IncidentDiagnostics({ incident, active, canRun, writeBusy, forma
           <div className="incident-actions">
             <strong>{command.title}</strong>
             <span className="hint">{command.product === 'esxi' ? 'ESXi' : 'vCenter'}</span>
-            <button id={`${buttonPrefix}-${kind}-${command.id}`} type="button" className="btn"
+            <button id={`${buttonPrefix}-${kind}-${command.id}`} type="button" className="btn btn--gray"
               aria-label={`${command.title}を実行`} disabled={writeBusy || openingDialog || selection !== null}
               onClick={() => void openDialog(
                 kind === 'builtin' ? { builtin: command.id } : { custom: command.id }, `${buttonPrefix}-${kind}-${command.id}`,
@@ -170,7 +170,7 @@ export function IncidentDiagnostics({ incident, active, canRun, writeBusy, forma
         {canRun && (openingDialog || !settings) && !settingsError && <p className="hint" role="status">診断の設定を読み込み中…</p>}
         {canRun && settingsError && <p className="error-banner" role="alert">診断の設定を読み込めませんでした。{settingsError}</p>}
         {(procedureError || (canRun && settingsError)) && (
-          <button type="button" className="btn" onClick={() => {
+          <button type="button" className="btn btn--gray" onClick={() => {
             setProcedureError(null)
             setSettingsError(null)
             setRetry((value) => value + 1)
@@ -238,7 +238,7 @@ export function IncidentDiagnostics({ incident, active, canRun, writeBusy, forma
       <section>
         <h3>診断の結果</h3>
         {canRun && selection && !dialogVisible && (
-          <button id={reopenId} type="button" className="btn" onClick={() => setDialogVisible(true)}>診断の結果確認を開く</button>
+          <button id={reopenId} type="button" className="btn btn--gray" onClick={() => setDialogVisible(true)}>診断の結果確認を開く</button>
         )}
         {incident.diagnostic_runs.length === 0 ? <p className="hint">診断の結果はありません。</p> : (
           <ul className="incident-records">
@@ -321,7 +321,7 @@ function DiagnosticResult({ run, format }: { run: DiagnosticRun; format: (iso: s
         {error && (
           <>
             <p className="error-banner" role="alert">出力を読み込めませんでした。{error}</p>
-            <button type="button" className="btn" onClick={() => setError(null)}>出力を読み直す</button>
+            <button type="button" className="btn btn--gray" onClick={() => setError(null)}>出力を読み直す</button>
           </>
         )}
         {open && !error && !output && <p className="hint" role="status">出力を読み込み中…</p>}

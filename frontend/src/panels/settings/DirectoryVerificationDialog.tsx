@@ -56,7 +56,7 @@ export function DirectoryVerificationDialog({
           </h2>
           <button
             type="button"
-            className="btn dialog__close-btn"
+            className="btn btn--gray dialog__close-btn"
             onClick={() => dialogRef.current?.close()}
             disabled={submitting}
             aria-label="閉じる"

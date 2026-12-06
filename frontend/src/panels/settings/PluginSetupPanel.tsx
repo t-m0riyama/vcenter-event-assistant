@@ -144,7 +144,7 @@ export default function PluginSetupPanel({ pluginId, onApplied, onClose, dataKin
   const destination = dataKinds.includes('log') ? ['#/logs', 'ログ画面を開く'] : dataKinds.includes('metric') ? ['#/metrics', 'メトリクス画面を開く'] : dataKinds.includes('event') ? ['#/events', 'イベント画面を開く'] : null
   if (completed) return <section className="plugin-setup-panel" aria-label="プラグインの導入設定">
     <h3 ref={heading} tabIndex={-1}>収集を開始しました</h3><p>設定を適用しました。定期収集の実行状況を確認できます。</p>
-    {destination && <a className="btn" href={destination[0]}>{destination[1]}</a>}
+    {destination && <a className="btn btn--filled" href={destination[0]}>{destination[1]}</a>}
     <button type="button" className="btn btn--gray" onClick={() => { setCompleted(false); setStep(0) }}>設定を見直す</button>
   </section>
   return <section className="plugin-setup-panel" aria-label="プラグインの導入設定">
@@ -177,7 +177,7 @@ export default function PluginSetupPanel({ pluginId, onApplied, onClose, dataKin
     </div>}
     {definition && <div className="plugin-setup-footer">
       {step > 0 && <button type="button" className="btn btn--gray" disabled={busy} onClick={() => { setStep(step - 1); setError(''); setResult(null) }}>戻る</button>}
-      <button type="button" className="btn" disabled={busy || locked || (step === lastStep && !ready && !nextAction)} onClick={() => void run(step < lastStep ? next : ready ? apply : () => execute(nextAction!))}>
+      <button type="button" className="btn btn--filled" disabled={busy || locked || (step === lastStep && !ready && !nextAction)} onClick={() => void run(step < lastStep ? next : ready ? apply : () => execute(nextAction!))}>
         {busy ? '処理中…' : step < lastStep ? '次へ' : ready ? '収集を開始' : nextAction?.title ?? '設定を確認してください'}
       </button>
     </div>}
