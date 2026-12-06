@@ -17,6 +17,11 @@
   margin-block-start: var(--spacing-3);
 }
 
+.diagnostic-builtin > summary {
+  /* 開閉の行を 44px にする（文字が 1 行のとき）。折り返したらそのぶん高くなる */
+  padding-block: max(0px, calc((44px - 1lh) / 2));
+}
+
 .diagnostics-panel fieldset {
   min-width: 0;
   margin: var(--spacing-3) 0;

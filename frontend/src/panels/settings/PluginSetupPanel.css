@@ -14,7 +14,7 @@
 .plugin-setup-steps li[aria-current='step'] span { background: var(--color-primary-fill, #2563eb); color: white; border-color: transparent; }
 .plugin-setup-panel > h3 { outline: none; font-size: 1.25rem; }
 .plugin-setup-panel details { margin-block: .75rem; }
-.plugin-setup-panel summary { cursor: pointer; padding-block: .5rem; }
+.plugin-setup-panel summary { cursor: pointer; box-sizing: border-box; min-height: 44px; padding-block: max(.5rem, calc((44px - 1lh) / 2)); }
 .plugin-setup-footer { display: flex; justify-content: flex-end; gap: .5rem; padding: 1rem 0 .5rem; margin-top: 1rem; border-top: 1px solid var(--color-border); position: sticky; bottom: 0; background: var(--color-background-elevated); z-index: 1; }
 .plugin-setup-footer .btn { min-height: 44px; min-width: 100px; }
 .plugin-setup-extra { color: var(--text-muted); }

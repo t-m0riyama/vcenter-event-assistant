@@ -82,8 +82,8 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  width: 36px;
-  height: 36px;
+  width: 44px;
+  height: 44px;
   padding: 0;
   border-radius: 50%;
   border: 1px solid var(--color-border);
@@ -171,7 +171,7 @@
 .user-menu__item {
   display: block;
   width: 100%;
-  min-height: 36px;
+  min-height: 44px;
   padding: var(--spacing-2) var(--spacing-3);
   border: none;
   border-radius: var(--radius-sm);

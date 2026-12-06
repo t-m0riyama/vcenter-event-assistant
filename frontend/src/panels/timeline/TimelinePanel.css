@@ -89,6 +89,11 @@
   font-size: var(--font-size-footnote);
 }
 
+/* 期間のプリセット（共通の ZonedRangeFields）は、ほかのタブで 44px にしたが、タイムラインは密度を優先して元の高さのままにする（design-ui-ux.md 1.1） */
+.timeline-panel .zoned-range-fields__presets .btn {
+  min-height: 36px;
+}
+
 .timeline-bar__range-label {
   margin: 0;
   margin-inline-start: auto;

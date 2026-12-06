@@ -15,9 +15,9 @@
   color: var(--color-text-secondary);
 }
 
-/** クイック期間ボタンはチップらしくピル型・小ぶりにする */
+/** クイック期間ボタンはチップらしくピル型にする（高さはほかのボタンと同じ 44px。タイムラインでは TimelinePanel.css で元の高さに戻す） */
 .zoned-range-fields__presets .btn {
-  min-height: 36px;
+  min-height: 44px;
   padding: 0 var(--spacing-3);
   border-radius: 999px;
   font-size: var(--font-size-footnote);
