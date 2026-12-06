@@ -33,14 +33,14 @@ _HOSTNAME_RE = re.compile(
 def _normalize_host(raw: str) -> str:
     value = raw.strip()
     if not value:
-        raise ValueError("host must not be empty")
+        raise ValueError("ホストを入力してください。")
     if "://" in value:
         parsed = urlparse(value)
         if parsed.hostname:
             return parsed.hostname
-        raise ValueError("host URL must include a hostname")
+        raise ValueError("URL の形式で入力する場合は、ホスト名を含めてください。")
     if "/" in value or "?" in value or "#" in value:
-        raise ValueError("host must not contain path or query components")
+        raise ValueError("ホストにはパスやクエリ（/ ? #）を含めず、ホスト名か IP アドレスだけを入力してください。")
     return value
 
 
@@ -68,11 +68,15 @@ def _hostname_allowed_by_suffix(host: str, allowed_suffixes: list[str]) -> bool:
     return False
 
 
+def _unresolved_message(host: str) -> str:
+    return f"ホスト名「{host}」を名前解決できませんでした。ホスト名の綴りと、サーバーの DNS の設定を確認してください。"
+
+
 def _resolve_host_ips(host: str) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
     try:
         infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
-        raise ValueError(f"host could not be resolved: {host}") from exc
+        raise ValueError(_unresolved_message(host)) from exc
     ips: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
     for info in infos:
         sockaddr = info[4]
@@ -82,7 +86,7 @@ def _resolve_host_ips(host: str) -> list[ipaddress.IPv4Address | ipaddress.IPv6A
         if ip not in ips:
             ips.append(ip)
     if not ips:
-        raise ValueError(f"host could not be resolved: {host}")
+        raise ValueError(_unresolved_message(host))
     return ips
 
 
@@ -118,7 +122,7 @@ def _validated_target(
     lowered = normalized.lower()
 
     if lowered in _BLOCKED_HOSTNAMES or lowered.endswith(".localhost"):
-        raise ValueError("host is blocked (localhost or cloud metadata hostname)")
+        raise ValueError("localhost やクラウドのメタデータのホスト名は、接続先に登録できません。")
 
     try:
         ip = ipaddress.ip_address(normalized)
@@ -127,20 +131,22 @@ def _validated_target(
     else:
         if suffixes:
             raise ValueError(
-                "IP literals are not allowed when VCENTER_ALLOWED_HOST_SUFFIXES is configured; use an FQDN"
+                "VCENTER_ALLOWED_HOST_SUFFIXES を設定しているときは IP アドレスを登録できません。"
+                "FQDN で入力してください。"
             )
         if _is_blocked_ip(ip):
             raise ValueError(
-                "host resolves to a blocked IP range (private, loopback, link-local, or metadata)"
+                "この IP アドレスは接続先に登録できません（プライベート・ループバック・リンクローカル・メタデータの範囲）。"
             )
         return normalized, (str(ip),)
 
     if not _HOSTNAME_RE.match(normalized):
-        raise ValueError("host must be a valid hostname or public IP address")
+        raise ValueError("ホストは、ホスト名か公開の IP アドレスで入力してください。")
 
     if not _hostname_allowed_by_suffix(normalized, suffixes):
         raise ValueError(
-            "host is not allowed; configure VCENTER_ALLOWED_HOST_SUFFIXES for permitted domains"
+            "このホストは許可された接続先のドメインに含まれません。"
+            "許可するドメインは VCENTER_ALLOWED_HOST_SUFFIXES で設定します。"
         )
 
     if not resolve_dns:
@@ -160,13 +166,13 @@ def _validated_target(
                 or resolved_ip.is_unspecified
             ):
                 raise ValueError(
-                    "host DNS resolution points to a blocked IP range "
-                    "(loopback, link-local, metadata, or reserved)"
+                    "ホスト名の名前解決の結果が、接続先に登録できない IP アドレスです"
+                    "（ループバック・リンクローカル・メタデータ・予約の範囲）。"
                 )
         elif _is_blocked_ip(resolved_ip):
             raise ValueError(
-                "host DNS resolution points to a blocked IP range "
-                "(private, loopback, link-local, or metadata)"
+                "ホスト名の名前解決の結果が、接続先に登録できない IP アドレスです"
+                "（プライベート・ループバック・リンクローカル・メタデータの範囲）。"
             )
 
     return normalized, tuple(str(ip) for ip in resolved_ips)

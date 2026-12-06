@@ -65,7 +65,7 @@ def _log_field_conditions(
 
 def _log_time_conditions(from_time: datetime | None, to_time: datetime | None) -> list[ColumnElement[bool]]:
     if from_time is not None and to_time is not None and to_utc(from_time) > to_utc(to_time):
-        raise HTTPException(status_code=400, detail="from must be before to")
+        raise HTTPException(status_code=400, detail="期間の開始は終了より前にしてください。")
     conditions: list[ColumnElement[bool]] = []
     if from_time is not None:
         conditions.append(LogRecord.effective_at >= to_utc(from_time))
@@ -139,7 +139,7 @@ async def export_logs(
     try:
         zone = ZoneInfo(time_zone)
     except (ZoneInfoNotFoundError, ValueError):
-        raise HTTPException(status_code=400, detail="Invalid time_zone") from None
+        raise HTTPException(status_code=400, detail="タイムゾーンの指定が正しくありません。") from None
     factory = get_session_factory(settings=settings)
     # Validate the first DB read before sending a successful response.
     upper_id, first_batch = await prepare_log_export(factory, conditions)

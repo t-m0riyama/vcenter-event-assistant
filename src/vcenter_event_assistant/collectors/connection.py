@@ -120,10 +120,10 @@ def connect_vcenter(
     待たずに失敗を記録して次の vCenter に進む。イベント取り込みは別の枠で動く。
     """
     if protocol not in {"https", "http"}:
-        raise ValueError("protocol must be 'https' or 'http'")
+        raise ValueError("プロトコルは https か http を指定してください。")
     # pyVmomi は負のポートを平文 HTTP の指定として扱う。
     if type(port) is not int or not 1 <= port <= 65535:
-        raise ValueError("vCenter port must be an integer between 1 and 65535")
+        raise ValueError("ポートは 1〜65535 の整数で指定してください。")
     settings = require_settings()
     validate_vcenter_protocol(protocol, settings)
     proxy_host, proxy_port = parse_proxy_url(proxy_url)
