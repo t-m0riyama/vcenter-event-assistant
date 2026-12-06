@@ -1,0 +1,272 @@
+[
+  {
+    "tag": "button",
+    "cls": "tabs__tab",
+    "name": "ログ",
+    "ring": true,
+    "outline": "none 3px",
+    "shadow": "rgb(255, 255, 255) 0px 0px 0px 2px inset, rgba(0, 122, 255, ",
+    "inView": true
+  },
+  {
+    "tag": "button",
+    "cls": "tabs__tab",
+    "name": "グラフ",
+    "ring": true,
+    "outline": "none 3px",
+    "shadow": "rgb(255, 255, 255) 0px 0px 0px 2px inset, rgba(0, 122, 255, ",
+    "inView": true
+  },
+  {
+    "tag": "button",
+    "cls": "tabs__tab",
+    "name": "ダイジェスト",
+    "ring": true,
+    "outline": "none 3px",
+    "shadow": "rgb(255, 255, 255) 0px 0px 0px 2px inset, rgba(0, 122, 255, ",
+    "inView": true
+  },
+  {
+    "tag": "button",
+    "cls": "tabs__tab",
+    "name": "通知履歴",
+    "ring": true,
+    "outline": "none 3px",
+    "shadow": "rgb(255, 255, 255) 0px 0px 0px 2px inset, rgba(0, 122, 255, ",
+    "inView": true
+  },
+  {
+    "tag": "button",
+    "cls": "tabs__tab",
+    "name": "チャット",
+    "ring": true,
+    "outline": "none 3px",
+    "shadow": "rgb(255, 255, 255) 0px 0px 0px 2px inset, rgba(0, 122, 255, ",
+    "inView": true
+  },
+  {
+    "tag": "button",
+    "cls": "tabs__tab",
+    "name": "タイムライン",
+    "ring": true,
+    "outline": "none 3px",
+    "shadow": "rgb(255, 255, 255) 0px 0px 0px 2px inset, rgba(0, 122, 255, ",
+    "inView": true
+  },
+  {
+    "tag": "button",
+    "cls": "tabs__tab tabs__trigger",
+    "name": "タブを切り替え",
+    "ring": true,
+    "outline": "none 3px",
+    "shadow": "rgb(255, 255, 255) 0px 0px 0px 2px inset, rgba(0, 122, 255, ",
+    "inView": true
+  },
+  {
+    "tag": "select",
+    "cls": "",
+    "name": "全てmock-demo-vcscreenshot-e2e-vc",
+    "ring": true,
+    "outline": "none 3px",
+    "shadow": "rgba(0, 122, 255, 0.32) 0px 0px 0px 2px",
+    "inView": true
+  },
+  {
+    "tag": "input",
+    "cls": "toolbar__input--short",
+    "name": "",
+    "ring": true,
+    "outline": "none 3px",
+    "shadow": "rgba(0, 122, 255, 0.32) 0px 0px 0px 2px",
+    "inView": true
+  },
+  {
+    "tag": "select",
+    "cls": "",
+    "name": "2050100200",
+    "ring": true,
+    "outline": "none 3px",
+    "shadow": "rgba(0, 122, 255, 0.32) 0px 0px 0px 2px",
+    "inView": true
+  },
+  {
+    "tag": "button",
+    "cls": "btn btn--gray",
+    "name": "CSV をダウンロード",
+    "ring": true,
+    "outline": "none 3px",
+    "shadow": "rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0",
+    "inView": true
+  },
+  {
+    "tag": "summary",
+    "cls": "toolbar__filters-summary",
+    "name": "絞り込み条件条件なし",
+    "ring": true,
+    "outline": "solid 2px",
+    "shadow": "none",
+    "inView": true
+  },
+  {
+    "tag": "summary",
+    "cls": "event-type-guide-summary",
+    "name": "表示",
+    "ring": true,
+    "outline": "auto 1px",
+    "shadow": "none",
+    "inView": true
+  },
+  {
+    "tag": "a",
+    "cls": "",
+    "name": "前後5分のログ",
+    "ring": true,
+    "outline": "auto 1px",
+    "shadow": "none",
+    "inView": true
+  },
+  {
+    "tag": "a",
+    "cls": "timeline-link",
+    "name": "demo-vm-03（2026/12/06 20:43:02）をタイムラインで見",
+    "ring": true,
+    "outline": "solid 2px",
+    "shadow": "none",
+    "inView": true
+  },
+  {
+    "tag": "button",
+    "cls": "timeline-link incident-link-button--compact",
+    "name": "インシデントに追加",
+    "ring": true,
+    "outline": "solid 2px",
+    "shadow": "none",
+    "inView": true
+  },
+  {
+    "tag": "button",
+    "cls": "btn btn--outline",
+    "name": "編集",
+    "ring": true,
+    "outline": "none 3px",
+    "shadow": "rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0",
+    "inView": true
+  },
+  {
+    "tag": "a",
+    "cls": "",
+    "name": "前後5分のログ",
+    "ring": true,
+    "outline": "auto 1px",
+    "shadow": "none",
+    "inView": true
+  },
+  {
+    "tag": "a",
+    "cls": "timeline-link",
+    "name": "esxi-mock-01（2026/12/06 20:39:04）をタイムライン",
+    "ring": true,
+    "outline": "solid 2px",
+    "shadow": "none",
+    "inView": true
+  },
+  {
+    "tag": "button",
+    "cls": "timeline-link incident-link-button--compact",
+    "name": "インシデントに追加",
+    "ring": true,
+    "outline": "solid 2px",
+    "shadow": "none",
+    "inView": true
+  },
+  {
+    "tag": "button",
+    "cls": "btn btn--outline",
+    "name": "編集",
+    "ring": true,
+    "outline": "none 3px",
+    "shadow": "rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0",
+    "inView": true
+  },
+  {
+    "tag": "a",
+    "cls": "",
+    "name": "前後5分のログ",
+    "ring": true,
+    "outline": "auto 1px",
+    "shadow": "none",
+    "inView": true
+  },
+  {
+    "tag": "a",
+    "cls": "timeline-link",
+    "name": "esxi-mock-01（2026/12/06 20:35:04）をタイムライン",
+    "ring": true,
+    "outline": "solid 2px",
+    "shadow": "none",
+    "inView": true
+  },
+  {
+    "tag": "button",
+    "cls": "timeline-link incident-link-button--compact",
+    "name": "インシデントに追加",
+    "ring": true,
+    "outline": "solid 2px",
+    "shadow": "none",
+    "inView": true
+  },
+  {
+    "tag": "button",
+    "cls": "btn btn--outline",
+    "name": "編集",
+    "ring": true,
+    "outline": "none 3px",
+    "shadow": "rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0",
+    "inView": true
+  },
+  {
+    "tag": "a",
+    "cls": "",
+    "name": "前後5分のログ",
+    "ring": true,
+    "outline": "auto 1px",
+    "shadow": "none",
+    "inView": true
+  },
+  {
+    "tag": "a",
+    "cls": "timeline-link",
+    "name": "esxi-mock-01（2026/12/06 20:31:04）をタイムライン",
+    "ring": true,
+    "outline": "solid 2px",
+    "shadow": "none",
+    "inView": true
+  },
+  {
+    "tag": "button",
+    "cls": "timeline-link incident-link-button--compact",
+    "name": "インシデントに追加",
+    "ring": true,
+    "outline": "solid 2px",
+    "shadow": "none",
+    "inView": false
+  },
+  {
+    "tag": "button",
+    "cls": "btn btn--outline",
+    "name": "編集",
+    "ring": true,
+    "outline": "none 3px",
+    "shadow": "rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0",
+    "inView": true
+  },
+  {
+    "tag": "summary",
+    "cls": "event-type-guide-summary",
+    "name": "表示",
+    "ring": true,
+    "outline": "auto 1px",
+    "shadow": "none",
+    "inView": true
+  }
+]

@@ -1,0 +1,11 @@
+{
+  "ux004_requests_on_tab_roundtrip": 0,
+  "ux004_rows_after_roundtrip": 0,
+  "ux004_rows_after_page_size_change": 14,
+  "ux004_alert_after_page_size_change": [],
+  "ux019_tab_stops_on_attachment_input": [
+    16,
+    46,
+    76
+  ]
+}

@@ -1,0 +1,139 @@
+{
+  "url": "http://127.0.0.1:9411/#/settings/score_rules",
+  "testEngine": {
+    "name": "axe-core",
+    "version": "4.13.0"
+  },
+  "violations": [
+    {
+      "id": "aria-allowed-attr",
+      "impact": "critical",
+      "help": "Elements must only use supported ARIA attributes",
+      "helpUrl": "https://dequeuniversity.com/rules/axe/4.13/aria-allowed-attr?application=playwright",
+      "tags": [
+        "cat.aria",
+        "wcag2a",
+        "wcag412",
+        "EN-301-549",
+        "EN-9.4.1.2",
+        "RGAAv4",
+        "RGAA-7.1.1"
+      ],
+      "nodes": [
+        {
+          "target": [
+            ".settings-subtabs > button[type=\"button\"]:nth-child(1)"
+          ],
+          "html": "<button type=\"button\" aria-selected=\"false\">",
+          "summary": "Fix all of the following:\n  ARIA attribute is not allowed: aria-selected=\"false\""
+        },
+        {
+          "target": [
+            ".settings-subtabs > button[type=\"button\"]:nth-child(2)"
+          ],
+          "html": "<button type=\"button\" aria-selected=\"false\">",
+          "summary": "Fix all of the following:\n  ARIA attribute is not allowed: aria-selected=\"false\""
+        },
+        {
+          "target": [
+            ".settings-subtabs > .active[type=\"button\"]"
+          ],
+          "html": "<button type=\"button\" aria-selected=\"true\" class=\"active\">",
+          "summary": "Fix all of the following:\n  ARIA attribute is not allowed: aria-selected=\"true\""
+        },
+        {
+          "target": [
+            ".settings-subtabs > button[type=\"button\"]:nth-child(4)"
+          ],
+          "html": "<button type=\"button\" aria-selected=\"false\">",
+          "summary": "Fix all of the following:\n  ARIA attribute is not allowed: aria-selected=\"false\""
+        },
+        {
+          "target": [
+            ".settings-subtabs > button[type=\"button\"]:nth-child(5)"
+          ],
+          "html": "<button type=\"button\" aria-selected=\"false\">",
+          "summary": "Fix all of the following:\n  ARIA attribute is not allowed: aria-selected=\"false\""
+        },
+        {
+          "target": [
+            ".settings-subtabs > button[type=\"button\"]:nth-child(6)"
+          ],
+          "html": "<button type=\"button\" aria-selected=\"false\">",
+          "summary": "Fix all of the following:\n  ARIA attribute is not allowed: aria-selected=\"false\""
+        },
+        {
+          "target": [
+            ".settings-subtabs > button[type=\"button\"]:nth-child(7)"
+          ],
+          "html": "<button type=\"button\" aria-selected=\"false\">",
+          "summary": "Fix all of the following:\n  ARIA attribute is not allowed: aria-selected=\"false\""
+        },
+        {
+          "target": [
+            ".settings-subtabs > button[type=\"button\"]:nth-child(8)"
+          ],
+          "html": "<button type=\"button\" aria-selected=\"false\">",
+          "summary": "Fix all of the following:\n  ARIA attribute is not allowed: aria-selected=\"false\""
+        },
+        {
+          "target": [
+            ".settings-subtabs > button[type=\"button\"]:nth-child(9)"
+          ],
+          "html": "<button type=\"button\" aria-selected=\"false\">",
+          "summary": "Fix all of the following:\n  ARIA attribute is not allowed: aria-selected=\"false\""
+        },
+        {
+          "target": [
+            ".settings-subtabs > button[type=\"button\"]:nth-child(10)"
+          ],
+          "html": "<button type=\"button\" aria-selected=\"false\">",
+          "summary": "Fix all of the following:\n  ARIA attribute is not allowed: aria-selected=\"false\""
+        }
+      ]
+    },
+    {
+      "id": "color-contrast",
+      "impact": "serious",
+      "help": "Elements must meet minimum color contrast ratio thresholds",
+      "helpUrl": "https://dequeuniversity.com/rules/axe/4.13/color-contrast?application=playwright",
+      "tags": [
+        "cat.color",
+        "wcag2aa",
+        "wcag143",
+        "TTv5",
+        "TT13.c",
+        "EN-301-549",
+        "EN-9.1.4.3",
+        "ACT",
+        "RGAAv4",
+        "RGAA-3.2.1"
+      ],
+      "nodes": [
+        {
+          "target": [
+            ".mock-mode-banner"
+          ],
+          "html": "<p class=\"mock-mode-banner\" role=\"status\">モックモード: 外部サービス（vCenter / SMTP / LLM / WEB 検索）には接続しません</p>",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 1.98 (foreground color: #aeaeb2, background color: #f2f2f7, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            ".active[type=\"button\"] > .tab-button__inner > .tab-button__label"
+          ],
+          "html": "<span class=\"tab-button__label\">スコアルール</span>",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 3.82 (foreground color: #0a84ff, background color: #2c2c2e, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        }
+      ]
+    }
+  ],
+  "incomplete": [
+    {
+      "id": "th-has-data-cells",
+      "impact": "serious",
+      "help": "Table headers in a data table must refer to data cells",
+      "count": 1
+    }
+  ],
+  "passes": 26
+}

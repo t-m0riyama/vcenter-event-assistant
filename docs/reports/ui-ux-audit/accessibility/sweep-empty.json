@@ -1,0 +1,1948 @@
+[
+  {
+    "key": "login_1440_light",
+    "screen": "login",
+    "viewport": "1440",
+    "theme": "light",
+    "measure": {
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "docScrollWidth": 1440,
+      "docClientWidth": 1440,
+      "docScrollHeight": 900,
+      "horizontalScroll": false,
+      "interactiveCount": 3,
+      "under44Count": 0,
+      "under44": [],
+      "under24Count": 0,
+      "under24": [],
+      "truncated": [],
+      "truncatedCount": 0,
+      "offscreenRight": []
+    },
+    "axe": []
+  },
+  {
+    "key": "summary_1440_light",
+    "screen": "summary",
+    "viewport": "1440",
+    "theme": "light",
+    "measure": {
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "docScrollWidth": 1440,
+      "docClientWidth": 1440,
+      "docScrollHeight": 1319,
+      "horizontalScroll": false,
+      "interactiveCount": 15,
+      "under44Count": 6,
+      "under44": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        },
+        {
+          "sel": "button.user-menu__avatar.user-menu__avatar--admin",
+          "label": "アカウントメニュー（audit-admin・管理者）",
+          "w": 36,
+          "h": 36
+        },
+        {
+          "sel": "summary.toolbar__filters-summary",
+          "label": "要注意イベント（上位）該当なし",
+          "w": 1116,
+          "h": 35
+        },
+        {
+          "sel": "summary.toolbar__filters-summary",
+          "label": "イベント種別（直近24h 件数上位）該当なし",
+          "w": 1116,
+          "h": 35
+        },
+        {
+          "sel": "summary.toolbar__filters-summary",
+          "label": "高 CPU ホスト（直近24h サンプル上位）該当なし",
+          "w": 1116,
+          "h": 35
+        },
+        {
+          "sel": "summary.toolbar__filters-summary",
+          "label": "高メモリ使用率ホスト（直近24h サンプル上位）該当なし",
+          "w": 1116,
+          "h": 35
+        }
+      ],
+      "under24Count": 1,
+      "under24": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        }
+      ],
+      "truncated": [],
+      "truncatedCount": 0,
+      "offscreenRight": []
+    },
+    "axe": [
+      {
+        "id": "color-contrast",
+        "impact": "serious",
+        "nodes": 1
+      }
+    ],
+    "consoleErrors": []
+  },
+  {
+    "key": "events_1440_light",
+    "screen": "events",
+    "viewport": "1440",
+    "theme": "light",
+    "measure": {
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "docScrollWidth": 1440,
+      "docClientWidth": 1440,
+      "docScrollHeight": 900,
+      "horizontalScroll": false,
+      "interactiveCount": 30,
+      "under44Count": 7,
+      "under44": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        },
+        {
+          "sel": "button.user-menu__avatar.user-menu__avatar--admin",
+          "label": "アカウントメニュー（audit-admin・管理者）",
+          "w": 36,
+          "h": 36
+        },
+        {
+          "sel": "summary.toolbar__filters-summary",
+          "label": "絞り込み条件条件なし",
+          "w": 1116,
+          "h": 35
+        },
+        {
+          "sel": "button.btn.btn--gray",
+          "label": "過去 24 時間",
+          "w": 101,
+          "h": 36
+        },
+        {
+          "sel": "button.btn.btn--gray",
+          "label": "過去 2 日",
+          "w": 80,
+          "h": 36
+        },
+        {
+          "sel": "button.btn.btn--gray",
+          "label": "過去 7 日",
+          "w": 80,
+          "h": 36
+        },
+        {
+          "sel": "button.btn.btn--gray",
+          "label": "過去 30 日",
+          "w": 88,
+          "h": 36
+        }
+      ],
+      "under24Count": 1,
+      "under24": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        }
+      ],
+      "truncated": [],
+      "truncatedCount": 0,
+      "offscreenRight": []
+    },
+    "axe": [
+      {
+        "id": "color-contrast",
+        "impact": "serious",
+        "nodes": 1
+      }
+    ],
+    "consoleErrors": []
+  },
+  {
+    "key": "logs_1440_light",
+    "screen": "logs",
+    "viewport": "1440",
+    "theme": "light",
+    "measure": {
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "docScrollWidth": 1440,
+      "docClientWidth": 1440,
+      "docScrollHeight": 900,
+      "horizontalScroll": false,
+      "interactiveCount": 31,
+      "under44Count": 7,
+      "under44": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        },
+        {
+          "sel": "button.user-menu__avatar.user-menu__avatar--admin",
+          "label": "アカウントメニュー（audit-admin・管理者）",
+          "w": 36,
+          "h": 36
+        },
+        {
+          "sel": "summary.toolbar__filters-summary",
+          "label": "絞り込み条件開始指定なし ～ 終了指定なし（Asia/Tokyo） · 条件なし",
+          "w": 1116,
+          "h": 35
+        },
+        {
+          "sel": "button.btn.btn--gray",
+          "label": "過去 24 時間",
+          "w": 101,
+          "h": 36
+        },
+        {
+          "sel": "button.btn.btn--gray",
+          "label": "過去 2 日",
+          "w": 80,
+          "h": 36
+        },
+        {
+          "sel": "button.btn.btn--gray",
+          "label": "過去 7 日",
+          "w": 80,
+          "h": 36
+        },
+        {
+          "sel": "button.btn.btn--gray",
+          "label": "過去 30 日",
+          "w": 88,
+          "h": 36
+        }
+      ],
+      "under24Count": 1,
+      "under24": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        }
+      ],
+      "truncated": [],
+      "truncatedCount": 0,
+      "offscreenRight": []
+    },
+    "axe": [
+      {
+        "id": "color-contrast",
+        "impact": "serious",
+        "nodes": 1
+      }
+    ],
+    "consoleErrors": []
+  },
+  {
+    "key": "metrics_1440_light",
+    "screen": "metrics",
+    "viewport": "1440",
+    "theme": "light",
+    "measure": {
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "docScrollWidth": 1440,
+      "docClientWidth": 1440,
+      "docScrollHeight": 1066,
+      "horizontalScroll": false,
+      "interactiveCount": 27,
+      "under44Count": 7,
+      "under44": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        },
+        {
+          "sel": "button.user-menu__avatar.user-menu__avatar--admin",
+          "label": "アカウントメニュー（audit-admin・管理者）",
+          "w": 36,
+          "h": 36
+        },
+        {
+          "sel": "summary.toolbar__filters-summary",
+          "label": "表示期間直近24時間",
+          "w": 1116,
+          "h": 35
+        },
+        {
+          "sel": "button.btn.btn--gray",
+          "label": "過去 24 時間",
+          "w": 101,
+          "h": 36
+        },
+        {
+          "sel": "button.btn.btn--gray",
+          "label": "過去 2 日",
+          "w": 80,
+          "h": 36
+        },
+        {
+          "sel": "button.btn.btn--gray",
+          "label": "過去 7 日",
+          "w": 80,
+          "h": 36
+        },
+        {
+          "sel": "button.btn.btn--gray",
+          "label": "過去 30 日",
+          "w": 88,
+          "h": 36
+        }
+      ],
+      "under24Count": 2,
+      "under24": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        },
+        {
+          "sel": "input",
+          "label": "自動更新",
+          "w": 13,
+          "h": 13
+        }
+      ],
+      "truncated": [],
+      "truncatedCount": 0,
+      "offscreenRight": []
+    },
+    "axe": [
+      {
+        "id": "color-contrast",
+        "impact": "serious",
+        "nodes": 1
+      }
+    ],
+    "consoleErrors": []
+  },
+  {
+    "key": "digests_1440_light",
+    "screen": "digests",
+    "viewport": "1440",
+    "theme": "light",
+    "measure": {
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "docScrollWidth": 1440,
+      "docClientWidth": 1440,
+      "docScrollHeight": 900,
+      "horizontalScroll": false,
+      "interactiveCount": 16,
+      "under44Count": 2,
+      "under44": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        },
+        {
+          "sel": "button.user-menu__avatar.user-menu__avatar--admin",
+          "label": "アカウントメニュー（audit-admin・管理者）",
+          "w": 36,
+          "h": 36
+        }
+      ],
+      "under24Count": 1,
+      "under24": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        }
+      ],
+      "truncated": [],
+      "truncatedCount": 0,
+      "offscreenRight": []
+    },
+    "axe": [
+      {
+        "id": "color-contrast",
+        "impact": "serious",
+        "nodes": 2
+      }
+    ],
+    "consoleErrors": []
+  },
+  {
+    "key": "alerts-history_1440_light",
+    "screen": "alerts-history",
+    "viewport": "1440",
+    "theme": "light",
+    "measure": {
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "docScrollWidth": 1440,
+      "docClientWidth": 1440,
+      "docScrollHeight": 900,
+      "horizontalScroll": false,
+      "interactiveCount": 16,
+      "under44Count": 2,
+      "under44": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        },
+        {
+          "sel": "button.user-menu__avatar.user-menu__avatar--admin",
+          "label": "アカウントメニュー（audit-admin・管理者）",
+          "w": 36,
+          "h": 36
+        }
+      ],
+      "under24Count": 1,
+      "under24": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        }
+      ],
+      "truncated": [],
+      "truncatedCount": 0,
+      "offscreenRight": []
+    },
+    "axe": [
+      {
+        "id": "color-contrast",
+        "impact": "serious",
+        "nodes": 1
+      }
+    ],
+    "consoleErrors": []
+  },
+  {
+    "key": "chat_1440_light",
+    "screen": "chat",
+    "viewport": "1440",
+    "theme": "light",
+    "measure": {
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "docScrollWidth": 1440,
+      "docClientWidth": 1440,
+      "docScrollHeight": 900,
+      "horizontalScroll": false,
+      "interactiveCount": 37,
+      "under44Count": 7,
+      "under44": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        },
+        {
+          "sel": "button.user-menu__avatar.user-menu__avatar--admin",
+          "label": "アカウントメニュー（audit-admin・管理者）",
+          "w": 36,
+          "h": 36
+        },
+        {
+          "sel": "summary.toolbar__filters-summary",
+          "label": "表示期間直近24時間",
+          "w": 1116,
+          "h": 35
+        },
+        {
+          "sel": "button.btn.btn--gray",
+          "label": "過去 24 時間",
+          "w": 101,
+          "h": 36
+        },
+        {
+          "sel": "button.btn.btn--gray",
+          "label": "過去 2 日",
+          "w": 80,
+          "h": 36
+        },
+        {
+          "sel": "button.btn.btn--gray",
+          "label": "過去 7 日",
+          "w": 80,
+          "h": 36
+        },
+        {
+          "sel": "button.btn.btn--gray",
+          "label": "過去 30 日",
+          "w": 88,
+          "h": 36
+        }
+      ],
+      "under24Count": 6,
+      "under24": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        },
+        {
+          "sel": "input",
+          "label": "INPUT",
+          "w": 13,
+          "h": 13
+        },
+        {
+          "sel": "input",
+          "label": "INPUT",
+          "w": 13,
+          "h": 13
+        },
+        {
+          "sel": "input",
+          "label": "INPUT",
+          "w": 13,
+          "h": 13
+        },
+        {
+          "sel": "input",
+          "label": "INPUT",
+          "w": 13,
+          "h": 13
+        },
+        {
+          "sel": "input.chat-panel__attachment-input",
+          "label": "INPUT",
+          "w": 18,
+          "h": 44
+        }
+      ],
+      "truncated": [
+        {
+          "sel": "input.chat-panel__attachment-input",
+          "text": "INPUT",
+          "title": null
+        }
+      ],
+      "truncatedCount": 1,
+      "offscreenRight": []
+    },
+    "axe": [
+      {
+        "id": "color-contrast",
+        "impact": "serious",
+        "nodes": 1
+      },
+      {
+        "id": "label",
+        "impact": "critical",
+        "nodes": 1
+      }
+    ],
+    "consoleErrors": []
+  },
+  {
+    "key": "timeline_1440_light",
+    "screen": "timeline",
+    "viewport": "1440",
+    "theme": "light",
+    "measure": {
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "docScrollWidth": 1440,
+      "docClientWidth": 1440,
+      "docScrollHeight": 2171,
+      "horizontalScroll": false,
+      "interactiveCount": 65,
+      "under44Count": 21,
+      "under44": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        },
+        {
+          "sel": "button.user-menu__avatar.user-menu__avatar--admin",
+          "label": "アカウントメニュー（audit-admin・管理者）",
+          "w": 36,
+          "h": 36
+        },
+        {
+          "sel": "button.btn.btn--gray",
+          "label": "調査条件を変える",
+          "w": 121,
+          "h": 32
+        },
+        {
+          "sel": "button.btn.btn--gray",
+          "label": "更新",
+          "w": 44,
+          "h": 32
+        },
+        {
+          "sel": "button.btn.timeline-investigation-header__step",
+          "label": "!1 範囲を決める（要確認）",
+          "w": 176,
+          "h": 32
+        },
+        {
+          "sel": "button.btn.timeline-investigation-header__step",
+          "label": "22 手掛かりを見つける",
+          "w": 278,
+          "h": 32
+        },
+        {
+          "sel": "button.btn.btn--gray",
+          "label": "件数の推移を見る",
+          "w": 114,
+          "h": 32
+        },
+        {
+          "sel": "button.btn.btn--gray",
+          "label": "手掛かりを見る",
+          "w": 101,
+          "h": 32
+        },
+        {
+          "sel": "button.btn.timeline-investigation-header__step",
+          "label": "33 出来事で確かめる",
+          "w": 408,
+          "h": 32
+        },
+        {
+          "sel": "button.btn.btn--gray",
+          "label": "出来事の一覧を見る",
+          "w": 127,
+          "h": 32
+        },
+        {
+          "sel": "button.btn.btn--gray",
+          "label": "影響範囲と変更を見る",
+          "w": 140,
+          "h": 32
+        },
+        {
+          "sel": "button.btn.timeline-investigation-header__step",
+          "label": "44 記録して共有",
+          "w": 176,
+          "h": 32
+        },
+        {
+          "sel": "button.btn.btn--gray",
+          "label": "保存と共有へ",
+          "w": 88,
+          "h": 32
+        },
+        {
+          "sel": "button.btn.btn--filled.timeline-investigation-header__next-primary",
+          "label": "期間を広げる",
+          "w": 96,
+          "h": 28
+        },
+        {
+          "sel": "button.btn.btn--gray",
+          "label": "過去 24 時間",
+          "w": 72,
+          "h": 40
+        },
+        {
+          "sel": "button.btn.btn--gray",
+          "label": "過去 2 日",
+          "w": 72,
+          "h": 40
+        },
+        {
+          "sel": "button.btn.btn--gray",
+          "label": "過去 7 日",
+          "w": 72,
+          "h": 40
+        },
+        {
+          "sel": "button.btn.btn--gray",
+          "label": "過去 30 日",
+          "w": 72,
+          "h": 40
+        },
+        {
+          "sel": "summary",
+          "label": "現在のアラーム 現在の件数を取得できません",
+          "w": 540,
+          "h": 25
+        },
+        {
+          "sel": "summary",
+          "label": "実行中のタスク 現在の件数を取得できません",
+          "w": 540,
+          "h": 25
+        },
+        {
+          "sel": "summary",
+          "label": "選択期間のアラーム 重大 0 件・警告 0 件",
+          "w": 412,
+          "h": 25
+        }
+      ],
+      "under24Count": 5,
+      "under24": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        },
+        {
+          "sel": "input",
+          "label": "INPUT",
+          "w": 13,
+          "h": 13
+        },
+        {
+          "sel": "input",
+          "label": "INPUT",
+          "w": 13,
+          "h": 13
+        },
+        {
+          "sel": "input",
+          "label": "INPUT",
+          "w": 13,
+          "h": 13
+        },
+        {
+          "sel": "input",
+          "label": "INPUT",
+          "w": 13,
+          "h": 13
+        }
+      ],
+      "truncated": [
+        {
+          "sel": "span.timeline-investigation-header__step-state",
+          "text": "（要確認）",
+          "title": null
+        }
+      ],
+      "truncatedCount": 1,
+      "offscreenRight": []
+    },
+    "axe": [
+      {
+        "id": "color-contrast",
+        "impact": "serious",
+        "nodes": 1
+      }
+    ],
+    "consoleErrors": []
+  },
+  {
+    "key": "incidents_1440_light",
+    "screen": "incidents",
+    "viewport": "1440",
+    "theme": "light",
+    "measure": {
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "docScrollWidth": 1440,
+      "docClientWidth": 1440,
+      "docScrollHeight": 900,
+      "horizontalScroll": false,
+      "interactiveCount": 15,
+      "under44Count": 2,
+      "under44": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        },
+        {
+          "sel": "button.user-menu__avatar.user-menu__avatar--admin",
+          "label": "アカウントメニュー（audit-admin・管理者）",
+          "w": 36,
+          "h": 36
+        }
+      ],
+      "under24Count": 1,
+      "under24": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        }
+      ],
+      "truncated": [],
+      "truncatedCount": 0,
+      "offscreenRight": []
+    },
+    "axe": [],
+    "consoleErrors": []
+  },
+  {
+    "key": "settings-general_1440_light",
+    "screen": "settings-general",
+    "viewport": "1440",
+    "theme": "light",
+    "measure": {
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "docScrollWidth": 1440,
+      "docClientWidth": 1440,
+      "docScrollHeight": 1143,
+      "horizontalScroll": false,
+      "interactiveCount": 26,
+      "under44Count": 11,
+      "under44": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        },
+        {
+          "sel": "button.user-menu__avatar.user-menu__avatar--admin",
+          "label": "アカウントメニュー（audit-admin・管理者）",
+          "w": 36,
+          "h": 36
+        },
+        {
+          "sel": "button.active",
+          "label": "一般",
+          "w": 74,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "vCenter",
+          "w": 96,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "スコアルール",
+          "w": 125,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "イベント種別ガイド",
+          "w": 164,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "アラート",
+          "w": 100,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "プラグイン",
+          "w": 112,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "ユーザー",
+          "w": 99,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "認証ディレクトリ",
+          "w": 151,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "チャット",
+          "w": 100,
+          "h": 40
+        }
+      ],
+      "under24Count": 2,
+      "under24": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        },
+        {
+          "sel": "input",
+          "label": "自動更新",
+          "w": 13,
+          "h": 13
+        }
+      ],
+      "truncated": [],
+      "truncatedCount": 0,
+      "offscreenRight": []
+    },
+    "axe": [
+      {
+        "id": "aria-allowed-attr",
+        "impact": "critical",
+        "nodes": 9
+      },
+      {
+        "id": "color-contrast",
+        "impact": "serious",
+        "nodes": 1
+      }
+    ],
+    "consoleErrors": []
+  },
+  {
+    "key": "settings-vcenters_1440_light",
+    "screen": "settings-vcenters",
+    "viewport": "1440",
+    "theme": "light",
+    "measure": {
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "docScrollWidth": 1440,
+      "docClientWidth": 1440,
+      "docScrollHeight": 900,
+      "horizontalScroll": false,
+      "interactiveCount": 29,
+      "under44Count": 11,
+      "under44": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        },
+        {
+          "sel": "button.user-menu__avatar.user-menu__avatar--admin",
+          "label": "アカウントメニュー（audit-admin・管理者）",
+          "w": 36,
+          "h": 36
+        },
+        {
+          "sel": "button",
+          "label": "一般",
+          "w": 74,
+          "h": 40
+        },
+        {
+          "sel": "button.active",
+          "label": "vCenter",
+          "w": 98,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "スコアルール",
+          "w": 125,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "イベント種別ガイド",
+          "w": 164,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "アラート",
+          "w": 100,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "プラグイン",
+          "w": 112,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "ユーザー",
+          "w": 99,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "認証ディレクトリ",
+          "w": 151,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "チャット",
+          "w": 100,
+          "h": 40
+        }
+      ],
+      "under24Count": 3,
+      "under24": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        },
+        {
+          "sel": "input",
+          "label": "INPUT",
+          "w": 13,
+          "h": 13
+        },
+        {
+          "sel": "input",
+          "label": "INPUT",
+          "w": 13,
+          "h": 13
+        }
+      ],
+      "truncated": [],
+      "truncatedCount": 0,
+      "offscreenRight": []
+    },
+    "axe": [
+      {
+        "id": "aria-allowed-attr",
+        "impact": "critical",
+        "nodes": 9
+      },
+      {
+        "id": "color-contrast",
+        "impact": "serious",
+        "nodes": 1
+      }
+    ],
+    "consoleErrors": []
+  },
+  {
+    "key": "settings-score-rules_1440_light",
+    "screen": "settings-score-rules",
+    "viewport": "1440",
+    "theme": "light",
+    "measure": {
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "docScrollWidth": 1440,
+      "docClientWidth": 1440,
+      "docScrollHeight": 900,
+      "horizontalScroll": false,
+      "interactiveCount": 28,
+      "under44Count": 11,
+      "under44": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        },
+        {
+          "sel": "button.user-menu__avatar.user-menu__avatar--admin",
+          "label": "アカウントメニュー（audit-admin・管理者）",
+          "w": 36,
+          "h": 36
+        },
+        {
+          "sel": "button",
+          "label": "一般",
+          "w": 74,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "vCenter",
+          "w": 96,
+          "h": 40
+        },
+        {
+          "sel": "button.active",
+          "label": "スコアルール",
+          "w": 125,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "イベント種別ガイド",
+          "w": 164,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "アラート",
+          "w": 100,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "プラグイン",
+          "w": 112,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "ユーザー",
+          "w": 99,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "認証ディレクトリ",
+          "w": 151,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "チャット",
+          "w": 100,
+          "h": 40
+        }
+      ],
+      "under24Count": 4,
+      "under24": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        },
+        {
+          "sel": "input",
+          "label": "既存の同一イベント種別を上書き",
+          "w": 13,
+          "h": 13
+        },
+        {
+          "sel": "input",
+          "label": "ファイルに含まれないイベント種別のルールを削除",
+          "w": 13,
+          "h": 13
+        },
+        {
+          "sel": "input.hidden-file-input",
+          "label": "スコアルール JSON を選択",
+          "w": 18,
+          "h": 44
+        }
+      ],
+      "truncated": [
+        {
+          "sel": "input.hidden-file-input",
+          "text": "スコアルール JSON を選択",
+          "title": null
+        }
+      ],
+      "truncatedCount": 1,
+      "offscreenRight": []
+    },
+    "axe": [
+      {
+        "id": "aria-allowed-attr",
+        "impact": "critical",
+        "nodes": 9
+      },
+      {
+        "id": "color-contrast",
+        "impact": "serious",
+        "nodes": 1
+      }
+    ],
+    "consoleErrors": []
+  },
+  {
+    "key": "settings-event-type-guides_1440_light",
+    "screen": "settings-event-type-guides",
+    "viewport": "1440",
+    "theme": "light",
+    "measure": {
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "docScrollWidth": 1440,
+      "docClientWidth": 1440,
+      "docScrollHeight": 1030,
+      "horizontalScroll": false,
+      "interactiveCount": 31,
+      "under44Count": 11,
+      "under44": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        },
+        {
+          "sel": "button.user-menu__avatar.user-menu__avatar--admin",
+          "label": "アカウントメニュー（audit-admin・管理者）",
+          "w": 36,
+          "h": 36
+        },
+        {
+          "sel": "button",
+          "label": "一般",
+          "w": 74,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "vCenter",
+          "w": 96,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "スコアルール",
+          "w": 125,
+          "h": 40
+        },
+        {
+          "sel": "button.active",
+          "label": "イベント種別ガイド",
+          "w": 164,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "アラート",
+          "w": 100,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "プラグイン",
+          "w": 112,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "ユーザー",
+          "w": 99,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "認証ディレクトリ",
+          "w": 151,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "チャット",
+          "w": 100,
+          "h": 40
+        }
+      ],
+      "under24Count": 5,
+      "under24": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        },
+        {
+          "sel": "input",
+          "label": "既存の同一イベント種別を上書き",
+          "w": 13,
+          "h": 13
+        },
+        {
+          "sel": "input",
+          "label": "ファイルに含まれないイベント種別のガイドを削除",
+          "w": 13,
+          "h": 13
+        },
+        {
+          "sel": "input.hidden-file-input",
+          "label": "イベント種別ガイド JSON を選択",
+          "w": 18,
+          "h": 44
+        },
+        {
+          "sel": "input",
+          "label": "対処が必要（一覧で強調）",
+          "w": 13,
+          "h": 13
+        }
+      ],
+      "truncated": [
+        {
+          "sel": "input.hidden-file-input",
+          "text": "イベント種別ガイド JSON を選択",
+          "title": null
+        }
+      ],
+      "truncatedCount": 1,
+      "offscreenRight": []
+    },
+    "axe": [
+      {
+        "id": "aria-allowed-attr",
+        "impact": "critical",
+        "nodes": 9
+      },
+      {
+        "id": "color-contrast",
+        "impact": "serious",
+        "nodes": 1
+      }
+    ],
+    "consoleErrors": []
+  },
+  {
+    "key": "settings-alerts_1440_light",
+    "screen": "settings-alerts",
+    "viewport": "1440",
+    "theme": "light",
+    "measure": {
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "docScrollWidth": 1440,
+      "docClientWidth": 1440,
+      "docScrollHeight": 917,
+      "horizontalScroll": false,
+      "interactiveCount": 30,
+      "under44Count": 11,
+      "under44": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        },
+        {
+          "sel": "button.user-menu__avatar.user-menu__avatar--admin",
+          "label": "アカウントメニュー（audit-admin・管理者）",
+          "w": 36,
+          "h": 36
+        },
+        {
+          "sel": "button",
+          "label": "一般",
+          "w": 74,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "vCenter",
+          "w": 96,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "スコアルール",
+          "w": 125,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "イベント種別ガイド",
+          "w": 164,
+          "h": 40
+        },
+        {
+          "sel": "button.active",
+          "label": "アラート",
+          "w": 100,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "プラグイン",
+          "w": 112,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "ユーザー",
+          "w": 99,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "認証ディレクトリ",
+          "w": 151,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "チャット",
+          "w": 100,
+          "h": 40
+        }
+      ],
+      "under24Count": 4,
+      "under24": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        },
+        {
+          "sel": "input",
+          "label": "既存の同一ルール名を上書き",
+          "w": 13,
+          "h": 13
+        },
+        {
+          "sel": "input",
+          "label": "ファイルに含まれないアラートルールを削除",
+          "w": 13,
+          "h": 13
+        },
+        {
+          "sel": "input.hidden-file-input",
+          "label": "アラートルール JSON を選択",
+          "w": 18,
+          "h": 44
+        }
+      ],
+      "truncated": [
+        {
+          "sel": "input.hidden-file-input",
+          "text": "アラートルール JSON を選択",
+          "title": null
+        }
+      ],
+      "truncatedCount": 1,
+      "offscreenRight": []
+    },
+    "axe": [
+      {
+        "id": "aria-allowed-attr",
+        "impact": "critical",
+        "nodes": 9
+      },
+      {
+        "id": "color-contrast",
+        "impact": "serious",
+        "nodes": 1
+      }
+    ],
+    "consoleErrors": []
+  },
+  {
+    "key": "settings-plugins_1440_light",
+    "screen": "settings-plugins",
+    "viewport": "1440",
+    "theme": "light",
+    "measure": {
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "docScrollWidth": 1440,
+      "docClientWidth": 1440,
+      "docScrollHeight": 900,
+      "horizontalScroll": false,
+      "interactiveCount": 28,
+      "under44Count": 11,
+      "under44": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        },
+        {
+          "sel": "button.user-menu__avatar.user-menu__avatar--admin",
+          "label": "アカウントメニュー（audit-admin・管理者）",
+          "w": 36,
+          "h": 36
+        },
+        {
+          "sel": "button",
+          "label": "一般",
+          "w": 74,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "vCenter",
+          "w": 96,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "スコアルール",
+          "w": 125,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "イベント種別ガイド",
+          "w": 164,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "アラート",
+          "w": 100,
+          "h": 40
+        },
+        {
+          "sel": "button.active",
+          "label": "プラグイン",
+          "w": 112,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "ユーザー",
+          "w": 99,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "認証ディレクトリ",
+          "w": 151,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "チャット",
+          "w": 100,
+          "h": 40
+        }
+      ],
+      "under24Count": 1,
+      "under24": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        }
+      ],
+      "truncated": [],
+      "truncatedCount": 0,
+      "offscreenRight": []
+    },
+    "axe": [
+      {
+        "id": "aria-allowed-attr",
+        "impact": "critical",
+        "nodes": 9
+      },
+      {
+        "id": "color-contrast",
+        "impact": "serious",
+        "nodes": 1
+      }
+    ],
+    "consoleErrors": []
+  },
+  {
+    "key": "settings-diagnostics_1440_light",
+    "screen": "settings-diagnostics",
+    "skipped": "サブタブが表示されない"
+  },
+  {
+    "key": "settings-users_1440_light",
+    "screen": "settings-users",
+    "viewport": "1440",
+    "theme": "light",
+    "measure": {
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "docScrollWidth": 1440,
+      "docClientWidth": 1440,
+      "docScrollHeight": 900,
+      "horizontalScroll": false,
+      "interactiveCount": 31,
+      "under44Count": 11,
+      "under44": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        },
+        {
+          "sel": "button.user-menu__avatar.user-menu__avatar--admin",
+          "label": "アカウントメニュー（audit-admin・管理者）",
+          "w": 36,
+          "h": 36
+        },
+        {
+          "sel": "button",
+          "label": "一般",
+          "w": 74,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "vCenter",
+          "w": 96,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "スコアルール",
+          "w": 125,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "イベント種別ガイド",
+          "w": 164,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "アラート",
+          "w": 100,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "プラグイン",
+          "w": 112,
+          "h": 40
+        },
+        {
+          "sel": "button.active",
+          "label": "ユーザー",
+          "w": 100,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "認証ディレクトリ",
+          "w": 151,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "チャット",
+          "w": 100,
+          "h": 40
+        }
+      ],
+      "under24Count": 1,
+      "under24": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        }
+      ],
+      "truncated": [],
+      "truncatedCount": 0,
+      "offscreenRight": []
+    },
+    "axe": [
+      {
+        "id": "aria-allowed-attr",
+        "impact": "critical",
+        "nodes": 9
+      },
+      {
+        "id": "color-contrast",
+        "impact": "serious",
+        "nodes": 1
+      }
+    ],
+    "consoleErrors": []
+  },
+  {
+    "key": "settings-directories_1440_light",
+    "screen": "settings-directories",
+    "viewport": "1440",
+    "theme": "light",
+    "measure": {
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "docScrollWidth": 1440,
+      "docClientWidth": 1440,
+      "docScrollHeight": 900,
+      "horizontalScroll": false,
+      "interactiveCount": 22,
+      "under44Count": 11,
+      "under44": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        },
+        {
+          "sel": "button.user-menu__avatar.user-menu__avatar--admin",
+          "label": "アカウントメニュー（audit-admin・管理者）",
+          "w": 36,
+          "h": 36
+        },
+        {
+          "sel": "button",
+          "label": "一般",
+          "w": 74,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "vCenter",
+          "w": 96,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "スコアルール",
+          "w": 125,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "イベント種別ガイド",
+          "w": 164,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "アラート",
+          "w": 100,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "プラグイン",
+          "w": 112,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "ユーザー",
+          "w": 99,
+          "h": 40
+        },
+        {
+          "sel": "button.active",
+          "label": "認証ディレクトリ",
+          "w": 151,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "チャット",
+          "w": 100,
+          "h": 40
+        }
+      ],
+      "under24Count": 1,
+      "under24": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        }
+      ],
+      "truncated": [],
+      "truncatedCount": 0,
+      "offscreenRight": []
+    },
+    "axe": [
+      {
+        "id": "aria-allowed-attr",
+        "impact": "critical",
+        "nodes": 9
+      },
+      {
+        "id": "color-contrast",
+        "impact": "serious",
+        "nodes": 1
+      }
+    ],
+    "consoleErrors": []
+  },
+  {
+    "key": "settings-chat_1440_light",
+    "screen": "settings-chat",
+    "viewport": "1440",
+    "theme": "light",
+    "measure": {
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "docScrollWidth": 1440,
+      "docClientWidth": 1440,
+      "docScrollHeight": 1279,
+      "horizontalScroll": false,
+      "interactiveCount": 45,
+      "under44Count": 11,
+      "under44": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        },
+        {
+          "sel": "button.user-menu__avatar.user-menu__avatar--admin",
+          "label": "アカウントメニュー（audit-admin・管理者）",
+          "w": 36,
+          "h": 36
+        },
+        {
+          "sel": "button",
+          "label": "一般",
+          "w": 74,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "vCenter",
+          "w": 96,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "スコアルール",
+          "w": 125,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "イベント種別ガイド",
+          "w": 164,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "アラート",
+          "w": 100,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "プラグイン",
+          "w": 112,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "ユーザー",
+          "w": 99,
+          "h": 40
+        },
+        {
+          "sel": "button",
+          "label": "認証ディレクトリ",
+          "w": 151,
+          "h": 40
+        },
+        {
+          "sel": "button.active",
+          "label": "チャット",
+          "w": 100,
+          "h": 40
+        }
+      ],
+      "under24Count": 4,
+      "under24": [
+        {
+          "sel": "button.help-toggle-button",
+          "label": "使い方を表示",
+          "w": 104,
+          "h": 22
+        },
+        {
+          "sel": "input",
+          "label": "既存の同一 id を上書き",
+          "w": 13,
+          "h": 13
+        },
+        {
+          "sel": "input",
+          "label": "ファイルに含まれない id のサンプルを削除",
+          "w": 13,
+          "h": 13
+        },
+        {
+          "sel": "input.hidden-file-input",
+          "label": "プロンプトスニペット JSON を選択",
+          "w": 18,
+          "h": 44
+        }
+      ],
+      "truncated": [
+        {
+          "sel": "input.hidden-file-input",
+          "text": "プロンプトスニペット JSON を選択",
+          "title": null
+        }
+      ],
+      "truncatedCount": 1,
+      "offscreenRight": []
+    },
+    "axe": [
+      {
+        "id": "aria-allowed-attr",
+        "impact": "critical",
+        "nodes": 9
+      },
+      {
+        "id": "color-contrast",
+        "impact": "serious",
+        "nodes": 1
+      }
+    ],
+    "consoleErrors": []
+  }
+]

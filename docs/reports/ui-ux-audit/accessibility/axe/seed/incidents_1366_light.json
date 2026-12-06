@@ -1,0 +1,52 @@
+{
+  "url": "http://127.0.0.1:9411/#/incidents",
+  "testEngine": {
+    "name": "axe-core",
+    "version": "4.13.0"
+  },
+  "violations": [
+    {
+      "id": "color-contrast",
+      "impact": "serious",
+      "help": "Elements must meet minimum color contrast ratio thresholds",
+      "helpUrl": "https://dequeuniversity.com/rules/axe/4.13/color-contrast?application=playwright",
+      "tags": [
+        "cat.color",
+        "wcag2aa",
+        "wcag143",
+        "TTv5",
+        "TT13.c",
+        "EN-301-549",
+        "EN-9.1.4.3",
+        "ACT",
+        "RGAAv4",
+        "RGAA-3.2.1"
+      ],
+      "nodes": [
+        {
+          "target": [
+            "tr:nth-child(1) > td:nth-child(1) > .incident-list-title"
+          ],
+          "html": "<a class=\"incident-list-title\" href=\"#/incidents/75f7a785-e7f2-40f8-bd55-1ade1441cd9c\">デモ: 診断コマンドで NIC を調査</a>",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 4.01 (foreground color: #007aff, background color: #ffffff, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            "tr:nth-child(2) > td:nth-child(1) > .incident-list-title"
+          ],
+          "html": "<a class=\"incident-list-title\" href=\"#/incidents/fb1a0b1b-6fde-4e8e-a813-a22094e6e46d\">デモ: ホスト接続が断続的に切断</a>",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 4.01 (foreground color: #007aff, background color: #ffffff, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        }
+      ]
+    }
+  ],
+  "incomplete": [
+    {
+      "id": "color-contrast",
+      "impact": "serious",
+      "help": "Elements must meet minimum color contrast ratio thresholds",
+      "count": 1
+    }
+  ],
+  "passes": 28
+}

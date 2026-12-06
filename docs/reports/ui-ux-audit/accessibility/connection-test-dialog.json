@@ -1,0 +1,12 @@
+[
+  {
+    "status": 400,
+    "url": "/api/vcenters/2af88448-13b7-40ad-b58d-3d3ee0451c92/test",
+    "body": "{\"detail\":\"host could not be resolved: mock.vcenter.local\"}"
+  },
+  {
+    "visibleAlerts": [
+      "リクエストに失敗しました。時間をおいて再度お試しください。"
+    ]
+  }
+]

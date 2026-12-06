@@ -1,0 +1,241 @@
+{
+  "url": "http://127.0.0.1:9411/#/events",
+  "testEngine": {
+    "name": "axe-core",
+    "version": "4.13.0"
+  },
+  "violations": [
+    {
+      "id": "color-contrast",
+      "impact": "serious",
+      "help": "Elements must meet minimum color contrast ratio thresholds",
+      "helpUrl": "https://dequeuniversity.com/rules/axe/4.13/color-contrast?application=playwright",
+      "tags": [
+        "cat.color",
+        "wcag2aa",
+        "wcag143",
+        "TTv5",
+        "TT13.c",
+        "EN-301-549",
+        "EN-9.1.4.3",
+        "ACT",
+        "RGAAv4",
+        "RGAA-3.2.1"
+      ],
+      "nodes": [
+        {
+          "target": [
+            ".active > .tab-button__inner > span"
+          ],
+          "html": "<span>イベント</span>",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 3.78 (foreground color: #007aff, background color: #f7f8fa, font size: 12.8pt (17px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            "tr:nth-child(1) > .msg > .event-correlation-links > .timeline-link:nth-child(2)"
+          ],
+          "html": "<a class=\"timeline-link\" href=\"#/timeline?from=2026-12-06T11%3A13%3A02.846Z&to=2026-12-06T12%3A13%3A02.846Z&anchor=2026-12-06T11%3A43%3A02.846Z&vcenter_id=92d334e7-ed98-4975-87b5-4fefbb1d5491&entity=demo-vm-03&entity_moid=vm-9003\" aria-label=\"demo-vm-03（2026/12/06 20:43:02）をタイムラインで見る\">",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 4.01 (foreground color: #007aff, background color: #ffffff, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            "tr:nth-child(1) > .msg > .event-correlation-links > .incident-link-button--compact.timeline-link"
+          ],
+          "html": "<button type=\"button\" class=\"timeline-link incident-link-button--compact\">インシデントに追加</button>",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 4.01 (foreground color: #007aff, background color: #ffffff, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            "tr:nth-child(2) > .msg > .event-correlation-links > .timeline-link:nth-child(2)"
+          ],
+          "html": "<a class=\"timeline-link\" href=\"#/timeline?from=2026-12-06T11%3A09%3A04.018Z&to=2026-12-06T12%3A09%3A04.018Z&anchor=2026-12-06T11%3A39%3A04.018Z&vcenter_id=2af88448-13b7-40ad-b58d-3d3ee0451c92&entity=esxi-mock-01&entity_moid=host-mock-01\" aria-label=\"esxi-mock-01（2026/12/06 20:39:04）をタイムラインで見る\">",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 4.01 (foreground color: #007aff, background color: #ffffff, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            "tr:nth-child(2) > .msg > .event-correlation-links > .incident-link-button--compact.timeline-link"
+          ],
+          "html": "<button type=\"button\" class=\"timeline-link incident-link-button--compact\">インシデントに追加</button>",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 4.01 (foreground color: #007aff, background color: #ffffff, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            "tr:nth-child(3) > .msg > .event-correlation-links > .timeline-link:nth-child(2)"
+          ],
+          "html": "<a class=\"timeline-link\" href=\"#/timeline?from=2026-12-06T11%3A05%3A04.018Z&to=2026-12-06T12%3A05%3A04.018Z&anchor=2026-12-06T11%3A35%3A04.018Z&vcenter_id=2af88448-13b7-40ad-b58d-3d3ee0451c92&entity=esxi-mock-01&entity_moid=host-mock-01\" aria-label=\"esxi-mock-01（2026/12/06 20:35:04）をタイムラインで見る\">",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 4.01 (foreground color: #007aff, background color: #ffffff, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            "tr:nth-child(3) > .msg > .event-correlation-links > .incident-link-button--compact.timeline-link"
+          ],
+          "html": "<button type=\"button\" class=\"timeline-link incident-link-button--compact\">インシデントに追加</button>",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 4.01 (foreground color: #007aff, background color: #ffffff, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            "tr:nth-child(4) > .msg > .event-correlation-links > .timeline-link:nth-child(2)"
+          ],
+          "html": "<a class=\"timeline-link\" href=\"#/timeline?from=2026-12-06T11%3A01%3A04.018Z&to=2026-12-06T12%3A01%3A04.018Z&anchor=2026-12-06T11%3A31%3A04.018Z&vcenter_id=2af88448-13b7-40ad-b58d-3d3ee0451c92&entity=esxi-mock-01&entity_moid=host-mock-01\" aria-label=\"esxi-mock-01（2026/12/06 20:31:04）をタイムラインで見る\">",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 4.01 (foreground color: #007aff, background color: #ffffff, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            "tr:nth-child(4) > .msg > .event-correlation-links > .incident-link-button--compact.timeline-link"
+          ],
+          "html": "<button type=\"button\" class=\"timeline-link incident-link-button--compact\">インシデントに追加</button>",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 4.01 (foreground color: #007aff, background color: #ffffff, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            ".event-row--action-required:nth-child(5) > .msg > .event-correlation-links > .timeline-link:nth-child(2)"
+          ],
+          "html": "<a class=\"timeline-link\" href=\"#/timeline?from=2026-12-06T10%3A58%3A04.018Z&to=2026-12-06T11%3A58%3A04.018Z&anchor=2026-12-06T11%3A28%3A04.018Z&vcenter_id=2af88448-13b7-40ad-b58d-3d3ee0451c92&entity=esxi-mock-01&entity_moid=host-mock-01\" aria-label=\"esxi-mock-01（2026/12/06 20:28:04）をタイムラインで見る\">",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 3.5 (foreground color: #007aff, background color: #ffebea, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            ".event-row--action-required:nth-child(5) > .msg > .event-correlation-links > .incident-link-button--compact.timeline-link"
+          ],
+          "html": "<button type=\"button\" class=\"timeline-link incident-link-button--compact\">インシデントに追加</button>",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 3.5 (foreground color: #007aff, background color: #ffebea, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            "tr:nth-child(6) > .msg > .event-correlation-links > .timeline-link:nth-child(2)"
+          ],
+          "html": "<a class=\"timeline-link\" href=\"#/timeline?from=2026-12-06T10%3A58%3A02.846Z&to=2026-12-06T11%3A58%3A02.846Z&anchor=2026-12-06T11%3A28%3A02.846Z&vcenter_id=92d334e7-ed98-4975-87b5-4fefbb1d5491&entity=demo-vm-01&entity_moid=vm-9001\" aria-label=\"demo-vm-01（2026/12/06 20:28:02）をタイムラインで見る\">",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 4.01 (foreground color: #007aff, background color: #ffffff, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            "tr:nth-child(6) > .msg > .event-correlation-links > .incident-link-button--compact.timeline-link"
+          ],
+          "html": "<button type=\"button\" class=\"timeline-link incident-link-button--compact\">インシデントに追加</button>",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 4.01 (foreground color: #007aff, background color: #ffffff, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            "tr:nth-child(7) > .msg > .event-correlation-links > .timeline-link:nth-child(2)"
+          ],
+          "html": "<a class=\"timeline-link\" href=\"#/timeline?from=2026-12-06T10%3A55%3A02.846Z&to=2026-12-06T11%3A55%3A02.846Z&anchor=2026-12-06T11%3A25%3A02.846Z&vcenter_id=92d334e7-ed98-4975-87b5-4fefbb1d5491&entity=mock-esxi.local&entity_moid=mock-esxi\" ...>",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 4.01 (foreground color: #007aff, background color: #ffffff, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            "tr:nth-child(7) > .msg > .event-correlation-links > .incident-link-button--compact.timeline-link"
+          ],
+          "html": "<button type=\"button\" class=\"timeline-link incident-link-button--compact\">インシデントに追加</button>",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 4.01 (foreground color: #007aff, background color: #ffffff, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            ".event-row--action-required:nth-child(8) > .msg > .event-correlation-links > .timeline-link:nth-child(2)"
+          ],
+          "html": "<a class=\"timeline-link\" href=\"#/timeline?from=2026-12-06T10%3A43%3A04.018Z&to=2026-12-06T11%3A43%3A04.018Z&anchor=2026-12-06T11%3A13%3A04.018Z&vcenter_id=2af88448-13b7-40ad-b58d-3d3ee0451c92&entity=vm-mock-web-01&entity_moid=vm-mock-01\" ...>",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 3.5 (foreground color: #007aff, background color: #ffebea, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            ".event-row--action-required:nth-child(8) > .msg > .event-correlation-links > .incident-link-button--compact.timeline-link"
+          ],
+          "html": "<button type=\"button\" class=\"timeline-link incident-link-button--compact\">インシデントに追加</button>",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 3.5 (foreground color: #007aff, background color: #ffebea, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            "tr:nth-child(9) > .msg > .event-correlation-links > .timeline-link:nth-child(2)"
+          ],
+          "html": "<a class=\"timeline-link\" href=\"#/timeline?from=2026-12-06T10%3A40%3A02.846Z&to=2026-12-06T11%3A40%3A02.846Z&anchor=2026-12-06T11%3A10%3A02.846Z&vcenter_id=92d334e7-ed98-4975-87b5-4fefbb1d5491&entity=demo-esxi-01&entity_moid=host-9001\" aria-label=\"demo-esxi-01（2026/12/06 20:10:02）をタイムラインで見る\">",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 4.01 (foreground color: #007aff, background color: #ffffff, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            "tr:nth-child(9) > .msg > .event-correlation-links > .incident-link-button--compact.timeline-link"
+          ],
+          "html": "<button type=\"button\" class=\"timeline-link incident-link-button--compact\">インシデントに追加</button>",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 4.01 (foreground color: #007aff, background color: #ffffff, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            "tr:nth-child(10) > .msg > .event-correlation-links > .timeline-link:nth-child(2)"
+          ],
+          "html": "<a class=\"timeline-link\" href=\"#/timeline?from=2026-12-06T10%3A28%3A04.018Z&to=2026-12-06T11%3A28%3A04.018Z&anchor=2026-12-06T10%3A58%3A04.018Z&vcenter_id=2af88448-13b7-40ad-b58d-3d3ee0451c92&entity=vm-mock-web-01&entity_moid=vm-mock-01\" ...>",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 4.01 (foreground color: #007aff, background color: #ffffff, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            "tr:nth-child(10) > .msg > .event-correlation-links > .incident-link-button--compact.timeline-link"
+          ],
+          "html": "<button type=\"button\" class=\"timeline-link incident-link-button--compact\">インシデントに追加</button>",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 4.01 (foreground color: #007aff, background color: #ffffff, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            "tr:nth-child(11) > .msg > .event-correlation-links > .timeline-link:nth-child(2)"
+          ],
+          "html": "<a class=\"timeline-link\" href=\"#/timeline?from=2026-12-06T10%3A27%3A02.846Z&to=2026-12-06T11%3A27%3A02.846Z&anchor=2026-12-06T10%3A57%3A02.846Z&vcenter_id=92d334e7-ed98-4975-87b5-4fefbb1d5491&entity=demo-vm-01&entity_moid=vm-9001\" aria-label=\"demo-vm-01（2026/12/06 19:57:02）をタイムラインで見る\">",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 4.01 (foreground color: #007aff, background color: #ffffff, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            "tr:nth-child(11) > .msg > .event-correlation-links > .incident-link-button--compact.timeline-link"
+          ],
+          "html": "<button type=\"button\" class=\"timeline-link incident-link-button--compact\">インシデントに追加</button>",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 4.01 (foreground color: #007aff, background color: #ffffff, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            "tr:nth-child(12) > .msg > .event-correlation-links > .timeline-link:nth-child(2)"
+          ],
+          "html": "<a class=\"timeline-link\" href=\"#/timeline?from=2026-12-06T10%3A25%3A02.846Z&to=2026-12-06T11%3A25%3A02.846Z&anchor=2026-12-06T10%3A55%3A02.846Z&vcenter_id=92d334e7-ed98-4975-87b5-4fefbb1d5491&entity=demo-esxi-01&entity_moid=host-9001\" aria-label=\"demo-esxi-01（2026/12/06 19:55:02）をタイムラインで見る\">",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 4.01 (foreground color: #007aff, background color: #ffffff, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            "tr:nth-child(12) > .msg > .event-correlation-links > .incident-link-button--compact.timeline-link"
+          ],
+          "html": "<button type=\"button\" class=\"timeline-link incident-link-button--compact\">インシデントに追加</button>",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 4.01 (foreground color: #007aff, background color: #ffffff, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            "tr:nth-child(13) > .msg > .event-correlation-links > .timeline-link:nth-child(2)"
+          ],
+          "html": "<a class=\"timeline-link\" href=\"#/timeline?from=2026-12-06T10%3A22%3A02.846Z&to=2026-12-06T11%3A22%3A02.846Z&anchor=2026-12-06T10%3A52%3A02.846Z&vcenter_id=92d334e7-ed98-4975-87b5-4fefbb1d5491&entity=demo-esxi-01&entity_moid=host-9001\" aria-label=\"demo-esxi-01（2026/12/06 19:52:02）をタイムラインで見る\">",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 4.01 (foreground color: #007aff, background color: #ffffff, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            "tr:nth-child(13) > .msg > .event-correlation-links > .incident-link-button--compact.timeline-link"
+          ],
+          "html": "<button type=\"button\" class=\"timeline-link incident-link-button--compact\">インシデントに追加</button>",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 4.01 (foreground color: #007aff, background color: #ffffff, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            "tr:nth-child(14) > .msg > .event-correlation-links > .timeline-link:nth-child(2)"
+          ],
+          "html": "<a class=\"timeline-link\" href=\"#/timeline?from=2026-12-06T10%3A19%3A02.846Z&to=2026-12-06T11%3A19%3A02.846Z&anchor=2026-12-06T10%3A49%3A02.846Z&vcenter_id=92d334e7-ed98-4975-87b5-4fefbb1d5491&entity=demo-esxi-01&entity_moid=host-9001\" aria-label=\"demo-esxi-01（2026/12/06 19:49:02）をタイムラインで見る\">",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 4.01 (foreground color: #007aff, background color: #ffffff, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            "tr:nth-child(14) > .msg > .event-correlation-links > .incident-link-button--compact.timeline-link"
+          ],
+          "html": "<button type=\"button\" class=\"timeline-link incident-link-button--compact\">インシデントに追加</button>",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 4.01 (foreground color: #007aff, background color: #ffffff, font size: 9.8pt (13px), font weight: normal). Expected contrast ratio of 4.5:1"
+        }
+      ]
+    }
+  ],
+  "incomplete": [
+    {
+      "id": "color-contrast",
+      "impact": "serious",
+      "help": "Elements must meet minimum color contrast ratio thresholds",
+      "count": 1
+    }
+  ],
+  "passes": 28
+}

@@ -1,0 +1,15 @@
+<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><link rel="stylesheet" href="_base.css"><title>UX-001 改善案</title></head><body>
+<div class="cmp">
+<section><h2 class="tag-before">改善前（実測：設定 › vCenter で空のまま「追加」）</h2>
+<div class="banner-err raw">{"detail":[{"type":"string_too_short","loc":["body","name"],"msg":"String should have at least 1 character","input":"","ctx":{"min_length":1}},{"type":"string_too_short","loc":["body","host"],...</div>
+<div class="panel" style="margin-top:12px"><div class="grid">
+<label class="f">表示名<input class="i"></label><label class="f">ホスト<input class="i"></label><label class="f">ユーザー<input class="i"></label></div>
+<p class="note">入力欄には印が付かない（aria-invalid の数 0）</p></div></section>
+<section><h2 class="tag-after">改善案：送信前に検証し、項目ごとに日本語で示す</h2>
+<div class="banner-err" role="alert">入力内容を確認してください（3 項目）</div>
+<div class="panel" style="margin-top:12px"><div class="grid">
+<label class="f">表示名<input class="i invalid" aria-invalid="true"><span class="err">表示名を入力してください</span></label>
+<label class="f">ホスト<input class="i invalid" aria-invalid="true"><span class="err">ホスト名または IP アドレスを入力してください</span></label>
+<label class="f">ユーザー<input class="i invalid" aria-invalid="true"><span class="err">ユーザーを入力してください</span></label></div>
+<p class="note">サーバーの 422 も「項目: 理由」に変換して同じ位置に出す（既存の formatValidationMessage を使う）</p></div></section>
+</div></body></html>

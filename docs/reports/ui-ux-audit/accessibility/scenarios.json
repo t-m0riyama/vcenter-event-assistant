@@ -1,0 +1,173 @@
+[
+  {
+    "id": "A-event-to-incident",
+    "title": "イベントを既存のインシデントに追加",
+    "ok": true,
+    "clicks": 3,
+    "keys": 1,
+    "steps": [
+      "クリック: イベント タブ",
+      "クリック: インシデントに追加",
+      "選択: 追加先のインシデント",
+      "クリック: 追加（確定）"
+    ],
+    "shots": [
+      "screenshots/scenarios/A-event-to-incident_dialog.png",
+      "screenshots/scenarios/A-event-to-incident_done.png"
+    ],
+    "dialogs": [],
+    "notes": [
+      "追加先の既定: existing",
+      "未解決の選択肢: [\"選択してください\",\"デモ: 診断コマンドで NIC を調査\",\"デモ: ホスト接続が断続的に切断\"]",
+      "ダイアログの表示: インシデントに追加 /  / 1 件を追加しました /  / インシデントを開く / 閉じる"
+    ]
+  },
+  {
+    "id": "B-summary-to-timeline",
+    "title": "概要の要注意からタイムラインの手掛かりを見る",
+    "ok": true,
+    "clicks": 2,
+    "keys": 0,
+    "steps": [
+      "クリック: 概要の表の「タイムライン」",
+      "クリック: 手掛かりを見る"
+    ],
+    "shots": [
+      "screenshots/scenarios/B-summary-to-timeline_timeline.png",
+      "screenshots/scenarios/B-summary-to-timeline_clues.png"
+    ],
+    "dialogs": [],
+    "notes": [
+      "URL: /#/timeline?range=1h&vcenter_id=2af88448-13b7-40ad-b58d-3d3ee0451c92",
+      "表示後のスクロール位置 y=915 / 文書の高さ 2338"
+    ]
+  },
+  {
+    "id": "C-incident-export",
+    "title": "インシデントを開いて内容を確認する",
+    "ok": true,
+    "clicks": 3,
+    "keys": 0,
+    "steps": [
+      "クリック: 「…」メニュー",
+      "クリック: インシデント",
+      "クリック: 先頭のインシデント"
+    ],
+    "shots": [
+      "screenshots/scenarios/C-incident-export_overflow-menu.png",
+      "screenshots/scenarios/C-incident-export_detail.png"
+    ],
+    "dialogs": [],
+    "notes": [
+      "詳細の見出し: [\"インシデント\",\"デモ: ホスト接続が断続的に切断\",\"要約\",\"対応手順\",\"診断の結果\",\"経過\",\"紐付けたイベント\",\"紐付けた通知\",\"紐付けたスナップショット\"]"
+    ]
+  },
+  {
+    "id": "D-reach-settings",
+    "title": "設定の vCenter を開く",
+    "ok": true,
+    "clicks": 3,
+    "keys": 0,
+    "steps": [
+      "クリック: 「…」メニュー",
+      "クリック: 設定",
+      "クリック: vCenter"
+    ],
+    "shots": [],
+    "dialogs": [],
+    "notes": [
+      "メインタブで直接見えるボタン: [\"概要\\n（要注意あり）\",\"イベント\",\"ログ\",\"グラフ\",\"ダイジェスト\",\"通知履歴\",\"チャット\",\"タイムライン\",\"\"]",
+      "設定を開いた後の「…」の aria-label: タブを切り替え（現在: 設定）",
+      "設定を開いた後の「…」の表示テキスト: \"\""
+    ]
+  },
+  {
+    "id": "E-input-alert-rule-empty",
+    "title": "アラートルールを名前なしで追加",
+    "ok": true,
+    "clicks": 1,
+    "keys": 0,
+    "steps": [
+      "クリック: 追加"
+    ],
+    "shots": [
+      "screenshots/scenarios/E-input-alert-rule-empty_after.png"
+    ],
+    "dialogs": [],
+    "notes": [
+      "名前が空のときの追加ボタンの disabled: false",
+      "alert: []",
+      "検証メッセージ: [\"ルール名:Please fill out this field.\"]",
+      "理由の表示（title/aria-describedby）: [null,null]"
+    ]
+  },
+  {
+    "id": "F-user-mismatch-a11y",
+    "title": "パスワード不一致の理由と入力欄の関連付け",
+    "ok": true,
+    "clicks": 0,
+    "keys": 0,
+    "steps": [],
+    "shots": [],
+    "dialogs": [],
+    "notes": [
+      "確認欄の aria-invalid / aria-describedby: [\"true\",null]",
+      "メッセージの位置 x=161 y=550 / 確認欄 x=649 y=494",
+      "メッセージの role/aria-live: [null,null,null]"
+    ]
+  },
+  {
+    "id": "G-density-1920",
+    "viewport": "1920",
+    "イベント": {
+      "rows": 14,
+      "fullyVisibleRows": 4,
+      "rowHeightMin": 120,
+      "rowHeightMax": 157,
+      "firstRowTop": 394
+    },
+    "ログ": {
+      "rows": 7,
+      "fullyVisibleRows": 7,
+      "rowHeightMin": 55,
+      "rowHeightMax": 56,
+      "firstRowTop": 518
+    }
+  },
+  {
+    "id": "G-density-1440",
+    "viewport": "1440",
+    "イベント": {
+      "rows": 14,
+      "fullyVisibleRows": 3,
+      "rowHeightMin": 120,
+      "rowHeightMax": 157,
+      "firstRowTop": 394
+    },
+    "ログ": {
+      "rows": 7,
+      "fullyVisibleRows": 6,
+      "rowHeightMin": 55,
+      "rowHeightMax": 56,
+      "firstRowTop": 518
+    }
+  },
+  {
+    "id": "G-density-1366",
+    "viewport": "1366",
+    "イベント": {
+      "rows": 14,
+      "fullyVisibleRows": 2,
+      "rowHeightMin": 120,
+      "rowHeightMax": 157,
+      "firstRowTop": 394
+    },
+    "ログ": {
+      "rows": 7,
+      "fullyVisibleRows": 4,
+      "rowHeightMin": 55,
+      "rowHeightMax": 56,
+      "firstRowTop": 518
+    }
+  }
+]

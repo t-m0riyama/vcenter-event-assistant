@@ -1,0 +1,26 @@
+/* モックアップ共通。色・余白・角丸は製品の variables.css のトークンだけを使う */
+@import url('../../../../frontend/src/styles/variables.css');
+* { box-sizing: border-box; }
+body { margin: 0; padding: var(--spacing-6); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Hiragino Sans", sans-serif; background: var(--color-page-background); color: var(--color-text-primary); font-size: var(--font-size-subhead); }
+.cmp { display: grid; grid-template-columns: 1fr 1fr; gap: var(--spacing-6); }
+.cmp > section > h2 { font-size: var(--font-size-footnote); color: var(--color-text-secondary); margin: 0 0 var(--spacing-2); }
+.tag-before { color: var(--color-error-text); } .tag-after { color: var(--color-success-text); }
+.panel { background: var(--color-background-elevated); border: 1px solid var(--color-border); border-radius: var(--radius-panel); box-shadow: var(--shadow-panel); padding: var(--spacing-4); }
+.btn { min-height: 44px; padding: 0 var(--spacing-4); border-radius: var(--radius-button); font: inherit; font-weight: var(--font-weight-semibold); border: 1px solid var(--color-control-border); background: var(--color-gray-100); color: var(--color-text-primary); }
+.btn--filled { background: var(--color-primary-fill); border-color: var(--color-primary-fill); color: var(--color-on-primary); }
+.btn--danger { background: var(--color-critical); border-color: var(--color-critical); color: var(--color-on-critical); }
+label.f { display: flex; flex-direction: column; gap: var(--spacing-1); font-size: var(--font-size-footnote); }
+input.i { height: 44px; border: 1px solid var(--color-control-border); border-radius: var(--radius-control); padding: 0 var(--spacing-3); font: inherit; background: var(--color-background); color: var(--color-text-primary); }
+input.i.invalid { border-color: var(--color-error-text); box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-error-text) 25%, transparent); }
+.err { color: var(--color-error-text); font-size: var(--font-size-footnote); }
+.banner-err { background: var(--color-error-surface); color: var(--color-error-text); border: 1px solid var(--color-error-border); border-radius: var(--radius-button); padding: var(--spacing-3); font-size: var(--font-size-subhead); }
+.raw { font-family: var(--font-family-mono); font-size: 12px; word-break: break-all; }
+.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--spacing-3); }
+.note { font-size: var(--font-size-footnote); color: var(--color-text-secondary); margin-top: var(--spacing-3); }
+table { width: 100%; border-collapse: collapse; font-size: var(--font-size-footnote); }
+th { text-align: left; color: var(--color-text-secondary); font-weight: var(--font-weight-semibold); padding: var(--spacing-2); border-bottom: 1px solid var(--color-border); }
+td { padding: var(--spacing-2); border-bottom: 1px solid var(--color-border); vertical-align: top; }
+a.l { color: var(--color-primary-dark); }
+a.l-before { color: var(--color-primary); }
+.skel { height: 14px; border-radius: var(--radius-sm); background: var(--color-gray-100); }
+.badge { display: inline-block; padding: 0 var(--spacing-2); border-radius: 999px; background: var(--color-primary-50); color: var(--color-accent-text); font-size: var(--font-size-caption2); font-weight: var(--font-weight-semibold); }

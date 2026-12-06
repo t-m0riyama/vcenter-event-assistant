@@ -1,0 +1,52 @@
+{
+  "url": "http://127.0.0.1:9412/#/digests",
+  "testEngine": {
+    "name": "axe-core",
+    "version": "4.13.0"
+  },
+  "violations": [
+    {
+      "id": "color-contrast",
+      "impact": "serious",
+      "help": "Elements must meet minimum color contrast ratio thresholds",
+      "helpUrl": "https://dequeuniversity.com/rules/axe/4.13/color-contrast?application=playwright",
+      "tags": [
+        "cat.color",
+        "wcag2aa",
+        "wcag143",
+        "TTv5",
+        "TT13.c",
+        "EN-301-549",
+        "EN-9.1.4.3",
+        "ACT",
+        "RGAAv4",
+        "RGAA-3.2.1"
+      ],
+      "nodes": [
+        {
+          "target": [
+            ".active > .tab-button__inner > span"
+          ],
+          "html": "<span>ダイジェスト</span>",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 3.78 (foreground color: #007aff, background color: #f7f8fa, font size: 12.8pt (17px), font weight: normal). Expected contrast ratio of 4.5:1"
+        },
+        {
+          "target": [
+            ".is-active"
+          ],
+          "html": "<button type=\"button\" class=\"btn btn--gray is-active\" aria-pressed=\"true\">all</button>",
+          "summary": "Fix any of the following:\n  Element has insufficient color contrast of 3.55 (foreground color: #007aff, background color: #e8f2ff, font size: 11.3pt (15px), font weight: normal). Expected contrast ratio of 4.5:1"
+        }
+      ]
+    }
+  ],
+  "incomplete": [
+    {
+      "id": "color-contrast",
+      "impact": "serious",
+      "help": "Elements must meet minimum color contrast ratio thresholds",
+      "count": 1
+    }
+  ],
+  "passes": 19
+}
