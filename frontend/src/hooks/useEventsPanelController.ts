@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { readCorrelationRange } from '../routing/correlationRange'
 import { apiGet } from '../api'
 import type { EventRow, VCenter } from '../api/schemas'
@@ -28,6 +28,21 @@ import { toErrorMessage } from '../utils/errors'
 export type EventsPanelPageSize = (typeof EVENT_PAGE_SIZES)[number]
 
 /**
+ * 一覧の状態。``loading`` は条件を変えた読み込み中（自動更新・再試行は含めない）、``error`` は直近の取得の失敗、
+ * ``invalid`` は期間の入力が誤っていて取得していない。
+ * 最初の表示は読み込み中から始め、取得前に「全 0 件」を出さない。
+ */
+export type EventListStatus = 'loading' | 'ready' | 'error' | 'invalid'
+
+export type EventListLoadOptions = {
+  /**
+   * 自動更新・再試行。直前に試したのと同じ条件なら、読み込み中を出さずに今の表示（一覧・失敗の欄）を残したまま取り直す。
+   * 上の帯の知らせも消さない。
+   */
+  background?: boolean
+}
+
+/**
  * イベント一覧の取得・ページング・CSV 出力・運用メモ編集の状態と副作用をまとめる。
  */
 export function useEventsPanelController(onError: (e: string | null) => void) {
@@ -45,6 +60,23 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
   }, [onError])
   const [rows, setRows] = useState<EventRow[]>([])
   const [total, setTotal] = useState(0)
+  const [status, setStatusState] = useState<EventListStatus>('loading')
+  /** 描画を待たずに今の状態を読む（タブを開き直したときの判定に使う）。 */
+  const statusRef = useRef<EventListStatus>('loading')
+  const setStatus = useCallback((next: EventListStatus) => {
+    statusRef.current = next
+    setStatusState(next)
+  }, [])
+  const [retrying, setRetrying] = useState(false)
+  const [listError, setListError] = useState<string | null>(null)
+  /** 表示中の一覧を取得した時刻（ISO）。失敗したときに、残した一覧がいつのものかを示す。 */
+  const [fetchedAt, setFetchedAt] = useState<string | null>(null)
+  /** 表示中の一覧の取得条件（クエリ文字列）。失敗したとき、同じ条件の一覧だけを残すのに使う。 */
+  const rowsQueryRef = useRef<string | null>(null)
+  /** 直前に試した取得条件（失敗を含む）。失敗中の自動更新・再試行を、表示を残したままの取り直しにするのに使う。 */
+  const attemptedQueryRef = useRef<string | null>(null)
+  /** 要求の連番。遅れて届いた古い応答で状態を上書きしない。 */
+  const requestSeqRef = useRef(0)
   const [minScore, setMinScore] = useState(initialLink?.minScore ?? DEFAULT_EVENT_LIST_MIN_SCORE)
   const [filterEventType, setFilterEventType] = useState(initialLink?.eventType ?? '')
   const [filterSeverity, setFilterSeverity] = useState('')
@@ -95,29 +127,65 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
     resetCommentEdit,
   } = commentEdit
 
-  const load = useCallback(async () => {
-    onError(null)
+  const load = useCallback(async (options: EventListLoadOptions = {}) => {
+    const seq = ++requestSeqRef.current
+    const isCurrent = () => seq === requestSeqRef.current
+    const range = resolveEventApiRange(rangeFromInput, rangeToInput, timeZone)
+    if (!range.ok) {
+      // 期間の入力の誤りは帯に出す。取得していないので、前の条件の一覧や失敗の欄は残さず、件数も 0 と出さない
+      onError(range.message)
+      rowsQueryRef.current = null
+      attemptedQueryRef.current = null
+      setRows([])
+      setTotal(0)
+      setFetchedAt(null)
+      setListError(null)
+      setStatus('invalid')
+      return
+    }
+    const q = buildEventListSearchParams({
+      limit: pageSize,
+      offset: (page - 1) * pageSize,
+      filters,
+      range: { from: linkedRange?.from ?? range.from, to: linkedRange?.to ?? range.to },
+    }).toString()
+    const background =
+      options.background === true &&
+      (rowsQueryRef.current === q || (statusRef.current === 'error' && attemptedQueryRef.current === q))
+    attemptedQueryRef.current = q
+    if (!background) {
+      onError(null)
+      setStatus('loading')
+    }
     try {
-      const range = resolveEventApiRange(rangeFromInput, rangeToInput, timeZone)
-      if (!range.ok) {
-        onError(range.message)
-        return
-      }
-      const q = buildEventListSearchParams({
-        limit: pageSize,
-        offset: (page - 1) * pageSize,
-        filters,
-        range: { from: linkedRange?.from ?? range.from, to: linkedRange?.to ?? range.to },
-      })
-      const raw = await apiGet<unknown>(`/api/events?${q.toString()}`)
+      const raw = await apiGet<unknown>(`/api/events?${q}`)
+      if (!isCurrent()) return
       const { items, total: nextTotal } = normalizeEventListPayload(raw)
-      setRows(items)
-      setTotal(nextTotal)
       const maxPage =
         nextTotal === 0 ? 1 : Math.max(1, Math.ceil(nextTotal / pageSize))
-      setPage((p) => (p > maxPage ? maxPage : p))
+      if (page > maxPage) {
+        // 件数が減ってページが範囲の外になった。補正したページの読み込みを待つ（空の一覧を出さない）
+        setStatus('loading')
+        setPage(maxPage)
+        return
+      }
+      rowsQueryRef.current = q
+      setRows(items)
+      setTotal(nextTotal)
+      setFetchedAt(new Date().toISOString())
+      setListError(null)
+      setStatus('ready')
     } catch (e) {
-      onError(toErrorMessage(e))
+      if (!isCurrent()) return
+      // 失敗は一覧の位置に出す（上の帯には重ねない）。別の条件の一覧は残さない
+      if (rowsQueryRef.current !== q) {
+        rowsQueryRef.current = null
+        setRows([])
+        setTotal(0)
+        setFetchedAt(null)
+      }
+      setListError(toErrorMessage(e))
+      setStatus('error')
     }
   }, [
     filters,
@@ -127,6 +195,7 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
     pageSize,
     rangeFromInput,
     rangeToInput,
+    setStatus,
     timeZone,
   ])
 
@@ -143,8 +212,10 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
     return { start: s, end: e, safePage: sp }
   }, [page, pageSize, total])
 
-  const canPrev = safePage > 1
-  const canNext = total > 0 && safePage * pageSize < total
+  // 失敗中・期間の誤りの間は件数が確かでないので、ページを送れなくする
+  const countKnown = status !== 'error' && status !== 'invalid'
+  const canPrev = countKnown && safePage > 1
+  const canNext = countKnown && total > 0 && safePage * pageSize < total
 
   useEffect(() => {
     resetCommentEdit()
@@ -189,8 +260,29 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
     }
   }, [filters, linkedRange, onError, rangeFromInput, rangeToInput, timeZone])
 
+  /** 失敗の欄の「再試行」。欄（とボタン）を残したまま取り直し、フォーカスを失わせない。 */
+  const retry = useCallback(async () => {
+    setRetrying(true)
+    try {
+      await load({ background: true })
+    } finally {
+      setRetrying(false)
+    }
+  }, [load])
+
+  /** タブを開き直したとき、失敗したままなら取り直す。描画を待たずに状態を見るので、条件の変更と重なっても二重に取らない。 */
+  const reloadIfFailed = useCallback(() => {
+    if (statusRef.current === 'error') void load({ background: true })
+  }, [load])
+
   return {
     load,
+    retry,
+    retrying,
+    reloadIfFailed,
+    status,
+    listError,
+    fetchedAt,
     vcenterId,
     setVcenterId,
     vcenters,

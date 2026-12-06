@@ -95,7 +95,7 @@ describe('App error display', () => {
     expect(document.querySelector('.app-error-banner')).not.toBeInTheDocument()
   })
 
-  it('shows panel alert when events list fails', async () => {
+  it('イベント一覧の取得の失敗は一覧の位置に出し、上の帯には重ねない', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn((input: RequestInfo | URL) => {
@@ -126,6 +126,8 @@ describe('App error display', () => {
         'リクエストに失敗しました。時間をおいて再度お試しください。',
       )
       expect(alert.textContent).not.toContain('no')
+      expect(alert).toHaveClass('events-list__error')
+      expect(document.querySelector('.panel-error-banner, .app-error-banner')).toBeNull()
     })
   })
 

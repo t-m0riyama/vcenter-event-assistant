@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import './EventsPanel.css'
 
 import { logsAroundEvent } from '../../routing/correlationRange'
@@ -32,9 +32,31 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
     [autoRefreshIntervalMinutes],
   )
   const onAutoRefresh = useCallback(() => {
-    void reloadEvents()
+    void reloadEvents({ background: true })
   }, [reloadEvents])
   useIntervalWhenEnabled(autoRefreshEnabled, intervalMs, onAutoRefresh)
+
+  // 失敗したままタブを離れて戻ったら取り直す（開き直した瞬間だけ。失敗のたびに繰り返さない）
+  const { status, retry, retrying, reloadIfFailed } = c
+  const wasActiveRef = useRef(active)
+  useEffect(() => {
+    if (active && !wasActiveRef.current) reloadIfFailed()
+    wasActiveRef.current = active
+  }, [active, reloadIfFailed])
+
+  // 再試行で回復したら、消えたボタンの代わりに一覧へフォーカスを移す（失敗したままならボタンに残る）
+  const listRef = useRef<HTMLDivElement>(null)
+  const retryFocusRef = useRef(false)
+  useEffect(() => {
+    if (retrying || !retryFocusRef.current) return
+    retryFocusRef.current = false
+    if (status === 'ready') listRef.current?.focus()
+  }, [retrying, status])
+
+  const rows = asArray<EventRow>(c.rows)
+  const loading = status === 'loading'
+  const failed = status === 'error'
+  const countUnknown = failed || status === 'invalid'
 
   return (
     <IncidentLinkDialogProvider active={active} className="panel">
@@ -80,13 +102,15 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
           end={c.end}
           canPrev={c.canPrev}
           canNext={c.canNext}
+          loading={loading}
+          totalUnknown={countUnknown}
           onPrev={() => c.setPage((p) => Math.max(1, p - 1))}
           onNext={() => c.setPage((p) => p + 1)}
         />
         <button
           type="button"
           className="btn btn--gray"
-          disabled={c.exporting || c.total === 0}
+          disabled={c.exporting || c.total === 0 || status !== 'ready'}
           onClick={() => void c.downloadCsv()}
         >
           {c.exporting ? '出力中…' : 'CSV をダウンロード'}
@@ -166,8 +190,41 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
           </div>
         </details>
       </div>
-      {asArray<EventRow>(c.rows).length === 0 ? (
-        <p className="table-empty">条件に一致するイベントはありません</p>
+      <div ref={listRef} tabIndex={-1} className="events-list" aria-busy={loading ? 'true' : undefined}>
+      {failed && (
+        <div className="error-banner events-list__error" role="alert">
+          <p className="events-list__error-text">
+            イベントを取得できませんでした。{c.listError}
+            {rows.length > 0 && c.fetchedAt
+              ? ` 表示中の一覧は ${formatIsoInTimeZone(c.fetchedAt, c.timeZone)} に取得したものです。`
+              : null}
+          </p>
+          <button
+            type="button"
+            className="btn btn--gray"
+            aria-disabled={retrying ? 'true' : undefined}
+            onClick={() => {
+              if (retrying) return
+              retryFocusRef.current = true
+              void retry()
+            }}
+          >
+            {retrying ? '再試行中…' : '再試行'}
+          </button>
+        </div>
+      )}
+      {rows.length === 0 ? (
+        loading ? (
+          <div className="events-list__skeleton" aria-hidden="true">
+            <div className="skeleton events-list__skeleton-row" />
+            <div className="skeleton events-list__skeleton-row" />
+            <div className="skeleton events-list__skeleton-row" />
+          </div>
+        ) : failed ? null : status === 'invalid' ? (
+          <p className="table-empty">期間を直すと一覧を表示します。</p>
+        ) : (
+          <p className="table-empty">条件に一致するイベントはありません</p>
+        )
       ) : (
       <table className="table">
         <thead>
@@ -182,7 +239,7 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
           </tr>
         </thead>
         <tbody>
-          {asArray<EventRow>(c.rows).map((e) => (
+          {rows.map((e) => (
             <tr
               key={e.id}
               className={
@@ -278,6 +335,7 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
         </tbody>
       </table>
       )}
+      </div>
       {c.total > 0 && (
         <Pagination
           position="bottom"
@@ -286,6 +344,8 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
           end={c.end}
           canPrev={c.canPrev}
           canNext={c.canNext}
+          loading={loading}
+          totalUnknown={countUnknown}
           onPrev={() => c.setPage((p) => Math.max(1, p - 1))}
           onNext={() => c.setPage((p) => p + 1)}
         />

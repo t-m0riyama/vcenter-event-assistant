@@ -22,6 +22,12 @@ describe('Pagination', () => {
     expect(screen.getByText('読み込み中…')).toBeInTheDocument()
   })
 
+  it('件数が分からないときは 0 件と断定せず「—」を出す', () => {
+    render(<Pagination position="top" {...props} totalUnknown canPrev={false} canNext={false} />)
+    expect(screen.getByRole('status')).toHaveTextContent('全 — 件（件数不明）')
+    expect(screen.queryByText(/全 0 件|全 120 件/)).not.toBeInTheDocument()
+  })
+
   it('shows zero results', () => {
     render(<Pagination position="top" {...props} total={0} start={0} end={0} canPrev={false} canNext={false} />)
     expect(screen.getByText('全 0 件')).toBeInTheDocument()
