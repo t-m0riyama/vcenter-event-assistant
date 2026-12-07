@@ -167,7 +167,8 @@ describe('対象の列（Issue #543）', () => {
   it('対象名を押すと、その vCenter と moid で絞ったタイムラインを開く。行の「タイムライン」とは名前で区別する', async () => {
     show()
     const row = (await screen.findByText('HostConnectionLostEvent')).closest('tr')!
-    const entityLink = within(row).getByRole('link', { name: '対象「esx01」で絞ったタイムラインを開く' })
+    // 名前は見える対象名で始まり、起点の時刻を含む（行き先の起点が違う同じ名前のリンクを区別する）
+    const entityLink = within(row).getByRole('link', { name: /^esx01（.*1:00:00.*）の前後を、対象で絞ったタイムラインで開く$/ })
     const p = linkParams(entityLink)
     expect(p.get('vcenter_id')).toBe(VC)
     expect(p.get('entity')).toBe('esx01')
@@ -180,7 +181,8 @@ describe('対象の列（Issue #543）', () => {
     withVcenters([{ id: VC, name: 'vc-tokyo' }])
     show()
     await screen.findByText('HostConnectionLostEvent')
-    await waitFor(() => expect(vi.mocked(apiGet).mock.calls.some(([p]) => p.startsWith('/api/vcenters'))).toBe(true))
+    // vCenter の一覧が描画に入ったこと（vCenter の選択肢に出る）を確かめてから、名前が無いことを見る
+    await screen.findByRole('option', { name: 'vc-tokyo' })
     expect(document.querySelector('.event-entity-cell__vcenter')).toBeNull()
   })
 
@@ -189,9 +191,52 @@ describe('対象の列（Issue #543）', () => {
     show()
     const named = (await screen.findByText('HostConnectionLostEvent')).closest('tr')!
     expect(await within(named).findByText('vc-tokyo', { selector: '.event-entity-cell__vcenter' })).toBeInTheDocument()
-    expect(within(named).getByRole('link', { name: '対象「esx01」（vCenter「vc-tokyo」）で絞ったタイムラインを開く' })).toBeInTheDocument()
+    expect(within(named).getByRole('link', {
+      name: /^esx01（vCenter「vc-tokyo」、.*1:00:00.*）の前後を、対象で絞ったタイムラインで開く$/,
+    })).toBeInTheDocument()
     const unnamed = screen.getByText('VmPoweredOffEvent').closest('tr')!
     expect(within(unnamed).getByText('vc-osaka', { selector: '.event-entity-cell__vcenter' })).toBeInTheDocument()
+  })
+
+  it('vCenter が 2 台以上でも、1 台に絞っているときは vCenter 名を添えない', async () => {
+    withVcenters([{ id: VC, name: 'vc-tokyo' }, { id: VC2, name: 'vc-osaka' }])
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    await screen.findByText('vc-tokyo', { selector: '.event-entity-cell__vcenter' })
+    fireEvent.change(screen.getByRole('combobox', { name: 'vCenter' }), { target: { value: VC } })
+    await waitFor(() => expect(document.querySelector('.event-entity-cell__vcenter')).toBeNull())
+    expect(screen.getByRole('link', { name: /^esx01（.*1:00:00.*）の前後を、対象で絞ったタイムラインで開く$/ })).toBeInTheDocument()
+  })
+
+  it('運用メモを編集している行だけ、運用メモの列を広げるクラスを付ける', async () => {
+    show()
+    const row = (await screen.findByText('HostConnectionLostEvent')).closest('tr')!
+    const cell = row.querySelector('td.event-comment-cell')!
+    expect(cell).not.toHaveClass('event-comment-cell--editing')
+    fireEvent.click(within(row).getByRole('button', { name: '編集' }))
+    expect(row.querySelector('td.event-comment-cell')).toHaveClass('event-comment-cell--editing')
+    const other = screen.getByText('VmPoweredOffEvent').closest('tr')!
+    expect(other.querySelector('td.event-comment-cell')).not.toHaveClass('event-comment-cell--editing')
+  })
+
+  it('対象の欄を入力すると、1 ページ目から取り直す', async () => {
+    vi.mocked(apiGet).mockImplementation(async (path: string) => {
+      if (path.startsWith('/api/vcenters')) return []
+      return {
+        total: 120,
+        items: [{ ...base, id: 1, event_type: 'HostConnectionLostEvent', occurred_at: '2026-10-03T01:00:00Z', entity_name: 'esx01', entity_moid: 'host-10' }],
+      }
+    })
+    const lastEventQuery = () => new URLSearchParams(
+      vi.mocked(apiGet).mock.calls.map(([p]) => p).filter((p) => p.startsWith('/api/events')).at(-1)!.split('?')[1],
+    )
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    fireEvent.click(screen.getAllByRole('button', { name: '次へ' })[0])
+    await waitFor(() => expect(lastEventQuery().get('offset')).toBe('50'))
+    fireEvent.change(screen.getByRole('textbox', { name: '対象（含む）' }), { target: { value: 'esx' } })
+    await waitFor(() => expect(lastEventQuery().get('entity_contains')).toBe('esx'))
+    expect(lastEventQuery().get('offset')).toBe('0')
   })
 
   it('絞り込みの「対象（含む）」で entity_contains を送り、要約に出す', async () => {

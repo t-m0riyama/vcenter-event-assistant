@@ -1,18 +1,29 @@
 /* 「対象」の列（Issue #543）。イベント一覧と概要の要注意イベントで使う。
- * 行を高くしないよう、対象名と vCenter 名の 2 段に収める。行の高さは「編集」ボタン（44px）とメッセージの 2 段で決まり、
- * 対象名 1 段＋vCenter 名 1 段はその内側に入る。
+ * 行を高くしないよう、対象名 2 段＋vCenter 名 1 段までに収める。
+ * 自動の表の配置ではセルの max-width が効かないことがあるので、列の幅は各画面の CSS で width にし、
+ * 段数と幅は中の block の要素で抑える。
  * 対象名は FQDN のことが多いので、点の後（withDotBreaks）で折り、それでも長い部分だけ語の途中で折る。 */
 .event-entity-cell {
   min-width: 6rem;
-  max-width: 12rem;
   overflow-wrap: anywhere;
 }
 
-/* .timeline-link は 1 行のリンク向け（nowrap・上下の余白）。対象名は折り返せるようにし、余白で行を高くしない */
-.event-entity-cell .timeline-link {
-  display: inline;
-  padding-block: 0;
+/* 全体を title で見せる入れ物。幅は各画面の CSS で決める */
+.event-entity-cell__name {
+  display: block;
+  max-width: 12rem;
+}
+
+/* 対象名のリンクは 2 段までにし、あふれた分は省略する。
+ * 行のほかのリンク（.timeline-link、上下の余白込みで 27px）と同じ押せる高さにするため、上下の余白は残す。
+ * overflow: hidden は中身だけを切り、自分のフォーカスの枠は切らない */
+.event-entity-cell__name > .timeline-link {
+  display: -webkit-box;
+  overflow: hidden;
   white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
 }
 
 /* vCenter 名は 1 行に収め、収まらない分は省略して title で全体を見せる */

@@ -163,17 +163,42 @@ tr.event-row--action-required {
   min-width: 8rem;
 }
 
+/* 「対象」の列（Issue #543）の幅は、メッセージの列（操作のリンク 3 つを 1 段に収める幅）からは取らず、
+ * 2 段に折っても行が高くならない列から回す（幅はすべて border-box で、左右の余白 24px を含む）。
+ * 自動の表の配置では、セルの max-width は効かないことがあるが width はその列の幅として扱われるので、
+ * 対象の列は width で決め、中の block の要素（EventEntityCell.css）で段数と幅を抑える。
+ * 1200px 未満: 足す 対象 5.5rem（88px）、減らす ガイド 6rem → 3rem（48px、見出しの「ガイド」と「表示」が入る幅）・
+ * 運用メモ 160px → 7.5rem（40px）で、差し引き 0。 */
+.events-list .event-type-guide-cell {
+  min-width: 3rem;
+}
+
+.events-list .event-comment-cell {
+  min-width: 7.5rem;
+}
+
+/* 編集中の行は「保存」「キャンセル」（約 160px）が 1 段に並び、テキストエリアも狭くならない幅に戻す */
+.events-list .event-comment-cell--editing {
+  min-width: 12rem;
+}
+
+.events-list .event-entity-cell {
+  width: 5.5rem;
+  min-width: 5.5rem;
+}
+
+.events-list .event-entity-cell__name,
+.events-list .event-entity-cell__vcenter {
+  max-width: 4rem;
+}
+
 @media (min-width: 1200px) {
   .event-message-cell {
     min-width: 20rem;
   }
 
-  /* 「対象」の列（Issue #543）を足した分の幅は、メッセージの列（操作のリンク 3 つを 1 段に収める幅）からは取らず、
-   * 2 段に折っても行が高くならない列から回す。行の高さは「編集」ボタン（44px）とメッセージの 2 段で決まるので、
-   * 時刻（日付と時刻の 2 段）・種別（点の後で 2 段）・ガイド・運用メモを、2 段に収まる範囲で狭める。
-   * 最小幅の合計を変えない: 足す 対象 9rem＋左右の余白 24px（168px）、減らす 種別 16rem → 11rem（80px）・
-   * ガイド 6rem → 3rem（48px、見出しの「ガイド」と「表示」が入る幅）・運用メモ 160px → 7.5rem（40px）で、差し引き 0。
-   * 時刻は 6.5rem までで日付と時刻の 2 段に折る（窮屈なときは前から折れていたので、合計の勘定には入れない）。
+  /* 1200px 以上: 対象は 9rem（144px）。種別 16rem → 11rem（実測 271px → 212px）で、上の 1200px 未満の差し引きに
+   * 足りない分（144 − 88 = 56px）を回す。時刻は 6.5rem までで日付と時刻の 2 段に折る。
    * 11rem は HostConnectionLostEvent が語の途中で折れない幅 */
   .event-type-cell {
     min-width: 11rem;
@@ -184,20 +209,14 @@ tr.event-row--action-required {
     max-width: 6.5rem;
   }
 
-  .events-list .event-type-guide-cell {
-    min-width: 3rem;
-  }
-
-  .events-list .event-comment-cell {
-    min-width: 7.5rem;
-  }
-
   .events-list .event-entity-cell {
+    width: 9rem;
     min-width: 9rem;
-    max-width: 10rem;
   }
 
+  .events-list .event-entity-cell__name,
   .events-list .event-entity-cell__vcenter {
-    max-width: 10rem;
+    max-width: 7.5rem;
   }
 }
+

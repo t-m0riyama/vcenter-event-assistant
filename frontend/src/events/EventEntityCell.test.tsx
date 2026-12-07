@@ -31,8 +31,10 @@ function params(link: HTMLElement) {
 
 describe('EventEntityCell', () => {
   it('対象名を、その vCenter と対象（moid）で絞ったタイムラインへのリンクにする', () => {
-    inRow(<EventEntityCell event={event} />)
-    const link = screen.getByRole('link', { name: '対象「esx01.example.local」で絞ったタイムラインを開く' })
+    inRow(<EventEntityCell event={event} timeZone="UTC" />)
+    const link = screen.getByRole('link', {
+      name: /^esx01\.example\.local（.*1:00:00.*）の前後を、対象で絞ったタイムラインで開く$/,
+    })
     expect(link).toHaveTextContent(/^esx01\.example\.local$/)
     const p = params(link)
     expect(p.get('vcenter_id')).toBe(VC)
@@ -44,27 +46,42 @@ describe('EventEntityCell', () => {
     )
   })
 
-  it('対象名は点の後で折り返せるようにし、文字は変えない', () => {
-    inRow(<EventEntityCell event={event} />)
+  it('前後に空白のある対象名でも、href は行の「タイムライン」リンクと同じ（元の値を渡す）', () => {
+    const spaced = { ...event, entity_name: ' esx01 ' }
+    inRow(<EventEntityCell event={spaced} timeZone="UTC" />)
     const link = screen.getByRole('link')
-    expect(link.querySelectorAll('wbr')).toHaveLength(2)
+    expect(link).toHaveTextContent(/^esx01$/)
+    expect(link.getAttribute('href')).toBe(
+      timelineEntryHash({ at: spaced.occurred_at, vcenterId: VC, entity: spaced.entity_name, entityMoid: 'host-10' }),
+    )
+  })
+
+  it('対象名は点の後で折り返し、2 段に抑えるクラスと全体を見せる title を付ける', () => {
+    inRow(<EventEntityCell event={{ ...event, entity_name: 'esxi-prod-01.dc1.corp.example.co.jp' }} timeZone="UTC" />)
+    const link = screen.getByRole('link')
+    expect(link.querySelectorAll('wbr')).toHaveLength(5)
+    const name = link.closest('.event-entity-cell__name')!
+    expect(name).not.toBeNull()
+    expect(name).toHaveAttribute('title', 'esxi-prod-01.dc1.corp.example.co.jp')
   })
 
   it('対象の無いイベントは「—」で、リンクを置かない', () => {
-    inRow(<EventEntityCell event={{ ...event, entity_name: null }} />)
+    inRow(<EventEntityCell event={{ ...event, entity_name: null }} timeZone="UTC" />)
     expect(screen.queryByRole('link')).toBeNull()
     expect(screen.getByRole('cell')).toHaveTextContent(/^—$/)
   })
 
   it('空白だけの対象名も「—」にする', () => {
-    inRow(<EventEntityCell event={{ ...event, entity_name: '  ' }} />)
+    inRow(<EventEntityCell event={{ ...event, entity_name: '  ' }} timeZone="UTC" />)
     expect(screen.queryByRole('link')).toBeNull()
     expect(screen.getByRole('cell')).toHaveTextContent(/^—$/)
   })
 
   it('vCenter 名を渡すと対象の下に添え、リンクの名前にも含める', () => {
-    inRow(<EventEntityCell event={event} vcenterName="vc-tokyo" />)
-    const link = screen.getByRole('link', { name: '対象「esx01.example.local」（vCenter「vc-tokyo」）で絞ったタイムラインを開く' })
+    inRow(<EventEntityCell event={event} timeZone="UTC" vcenterName="vc-tokyo" />)
+    const link = screen.getByRole('link', {
+      name: /^esx01\.example\.local（vCenter「vc-tokyo」、.*1:00:00.*）の前後を、対象で絞ったタイムラインで開く$/,
+    })
     expect(link).toBeInTheDocument()
     const name = screen.getByText('vc-tokyo')
     expect(name).toHaveClass('event-entity-cell__vcenter')
@@ -72,7 +89,7 @@ describe('EventEntityCell', () => {
   })
 
   it('対象の無いイベントでも vCenter 名は添える', () => {
-    inRow(<EventEntityCell event={{ ...event, entity_name: null }} vcenterName="vc-tokyo" />)
+    inRow(<EventEntityCell event={{ ...event, entity_name: null }} timeZone="UTC" vcenterName="vc-tokyo" />)
     expect(screen.getByRole('cell')).toHaveTextContent('—vc-tokyo')
   })
 })
@@ -84,6 +101,10 @@ describe('vcenterNameLookup', () => {
     const two = vcenterNameLookup([{ id: VC, name: 'vc-a' }, { id: VC2, name: 'vc-b' }])
     expect(two(VC)).toBe('vc-a')
     expect(two(VC2)).toBe('vc-b')
-    expect(two('unknown')).toBeUndefined()
+  })
+
+  it('2 台以上で名前を引けない ID は、ほかの行と混ざらないよう「不明な vCenter」と ID の先頭を出す', () => {
+    const two = vcenterNameLookup([{ id: VC, name: 'vc-a' }, { id: VC2, name: 'vc-b' }])
+    expect(two('33333333-3333-4333-8333-333333333333')).toBe('不明な vCenter（33333333）')
   })
 })

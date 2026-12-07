@@ -52,7 +52,7 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
   const loading = status === 'loading'
   const failed = status === 'error'
   const countUnknown = failed || status === 'invalid'
-  // vCenter が 2 台以上のときだけ、対象の下に vCenter 名を添える（Issue #543）
+  // vCenter が 2 台以上で、1 台に絞っていないときだけ、対象の下に vCenter 名を添える（Issue #543）
   const vcenterNameOf = useMemo(() => vcenterNameLookup(c.vcenters), [c.vcenters])
 
   return (
@@ -250,7 +250,11 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
                   '—'
                 )}
               </td>
-              <EventEntityCell event={e} vcenterName={vcenterNameOf(e.vcenter_id)} />
+              <EventEntityCell
+                event={e}
+                timeZone={c.timeZone}
+                vcenterName={c.vcenterId ? undefined : vcenterNameOf(e.vcenter_id)}
+              />
               <td>
                 <SeverityBadge severity={e.severity} />
               </td>
@@ -275,7 +279,11 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
                   )}
                 </p>
               </td>
-              <td className="event-comment-cell">
+              <td
+                className={
+                  c.editingCommentId === e.id ? 'event-comment-cell event-comment-cell--editing' : 'event-comment-cell'
+                }
+              >
                 {c.editingCommentId === e.id ? (
                   <div className="event-comment-edit">
                     <textarea

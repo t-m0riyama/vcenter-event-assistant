@@ -12,6 +12,7 @@ import {
 } from '../../api/schemas'
 import { EventEntityCell } from '../../events/EventEntityCell'
 import { vcenterNameLookup } from '../../events/vcenterNameLookup'
+import { withDotBreaks } from '../../events/withDotBreaks'
 import { ScoreBadge } from '../../components/badges'
 import { Sparkline } from '../../components/Sparkline'
 import { TimelineLink } from '../../components/TimelineLink'
@@ -59,6 +60,8 @@ export function SummaryPanel({ onError, active = true }: { onError: (e: string |
   const [data, setData] = useState<Summary | null>(null)
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [vcenters, setVcenters] = useState<VCenter[]>([])
+  /** vCenter の一覧を取り直した回数（タブに戻ったときに増やす） */
+  const [vcentersRound, setVcentersRound] = useState(0)
   const vcenterNameOf = useMemo(() => vcenterNameLookup(vcenters), [vcenters])
 
   const load = useCallback(
@@ -68,12 +71,6 @@ export function SummaryPanel({ onError, active = true }: { onError: (e: string |
       if (!silent) {
         setLoadState('loading')
       }
-      // 要注意イベントの対象に添える vCenter 名（Issue #543）。概要の表示はこの応答を待たない。
-      // 取れなくても概要は出し、名前だけを省く（帯も出さない）
-      void apiGet<unknown>('/api/vcenters').then(
-        (raw) => setVcenters(asArray<VCenter>(raw)),
-        () => undefined,
-      )
       try {
         const q = new URLSearchParams({
           top_notable_min_score: String(topNotableMinScore),
@@ -112,10 +109,27 @@ export function SummaryPanel({ onError, active = true }: { onError: (e: string |
   // 古い台数や「vCenter が登録されていません」の案内が残らないようにする
   const wasActiveRef = useRef(active)
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- refetch when the tab is shown again
-    if (active && !wasActiveRef.current) void load({ silent: true })
+    if (active && !wasActiveRef.current) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- refetch when the tab is shown again
+      void load({ silent: true })
+      setVcentersRound((n) => n + 1)
+    }
     wasActiveRef.current = active
   }, [active, load])
+
+  // 要注意イベントの対象に添える vCenter 名（Issue #543）。マウント時とタブに戻ったときだけ取り、自動更新では取らない。
+  // 概要の表示はこの応答を待たない。取れなくても概要は出し、名前だけを省く（帯も出さない）。
+  // 取り直したら前の要求は取り消し、古い応答で新しい一覧を上書きしない
+  useEffect(() => {
+    const controller = new AbortController()
+    apiGet<unknown>('/api/vcenters', controller.signal).then(
+      (raw) => {
+        if (!controller.signal.aborted) setVcenters(asArray<VCenter>(raw))
+      },
+      () => undefined,
+    )
+    return () => controller.abort()
+  }, [vcentersRound])
 
   if (loadState === 'loading') {
     return (
@@ -201,7 +215,7 @@ export function SummaryPanel({ onError, active = true }: { onError: (e: string |
                 }
               >
                 <td>{formatIsoInTimeZone(e.occurred_at, timeZone)}</td>
-                <td>{e.event_type}</td>
+                <td className="summary-notable-type-cell">{withDotBreaks(e.event_type)}</td>
                 <td className="event-type-guide-cell">
                   {e.type_guide ? (
                     <div className="event-type-guide-cell__wrap">
@@ -221,7 +235,7 @@ export function SummaryPanel({ onError, active = true }: { onError: (e: string |
                     '—'
                   )}
                 </td>
-                <EventEntityCell event={e} vcenterName={vcenterNameOf(e.vcenter_id)} />
+                <EventEntityCell event={e} timeZone={timeZone} vcenterName={vcenterNameOf(e.vcenter_id)} />
                 <td>
                   <ScoreBadge score={e.notable_score} />
                 </td>

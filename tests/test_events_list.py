@@ -312,6 +312,47 @@ async def test_list_events_entity_contains(client: AsyncClient) -> None:
 
 
 @pytest.mark.asyncio
+async def test_list_events_entity_contains_treats_like_metachars_literally(client: AsyncClient) -> None:
+    """``_`` と ``%`` はワイルドカードにしない（``esx_01`` で ``esxA01`` は一致しない）。"""
+    r = await client.post(
+        "/api/vcenters",
+        json={
+            "name": "ev-entity-like",
+            "host": "vc8.example",
+            "port": 443,
+            "username": "u",
+            "password": "p",
+            "is_enabled": True,
+        },
+    )
+    assert r.status_code == 201
+    vid = uuid.UUID(r.json()["id"])
+    base = datetime.now(timezone.utc)
+
+    async with session_scope() as session:
+        for i, entity in enumerate(["esx_01", "esxA01", "vm 100%", "vm 1000"]):
+            session.add(
+                EventRecord(
+                    vcenter_id=vid,
+                    occurred_at=base - timedelta(minutes=i),
+                    event_type="t",
+                    message="m",
+                    entity_name=entity,
+                    vmware_key=i + 1,
+                    notable_score=10,
+                )
+            )
+
+    resp = await client.get("/api/events", params={"vcenter_id": str(vid), "entity_contains": "esx_01"})
+    assert resp.status_code == 200
+    assert [item["entity_name"] for item in resp.json()["items"]] == ["esx_01"]
+
+    resp = await client.get("/api/events", params={"vcenter_id": str(vid), "entity_contains": "100%"})
+    assert resp.status_code == 200
+    assert [item["entity_name"] for item in resp.json()["items"]] == ["vm 100%"]
+
+
+@pytest.mark.asyncio
 async def test_list_events_text_filters_with_min_score(client: AsyncClient) -> None:
     r = await client.post(
         "/api/vcenters",
