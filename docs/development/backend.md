@@ -71,6 +71,10 @@
   メトリクス系列（`total` と `X-Total-Count` を返却）。利用者向けの説明は [graph.md](../userguide/graph.md)。
 - `GET /api/dashboard/summary` — 利用者向けの説明は [summary.md](../userguide/summary.md)  
   直近24hの集約サマリー。
+- `GET /api/dashboard/firing-alerts` — 概要の「対処が必要なもの」（[summary.md](../userguide/summary.md#3-対処が必要なもの)）  
+  発火中のアラートの件数（有効なルールの分）・有効なルールの件数と、レベルの高い順・新しい順の先頭 3 件（対象はアラートの通知履歴と同じ方法で解決）。viewer 以上。
+- `GET /api/dashboard/detected-patterns` — 同上  
+  直近 24 時間に検知した組み込みの障害パターンの件数と先頭 3 件、判定を省いたパターン、パターン数。判定は 60 秒の間プロセスの中で使い回す。viewer 以上。
 
 ### 2.4 ルール・ガイド・アラート
 

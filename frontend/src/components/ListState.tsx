@@ -18,6 +18,11 @@ type Props = {
   invalid?: ReactNode
   /** 容器に足すクラス */
   className?: string
+  /**
+   * 失敗を ``role="alert"`` で知らせるか（既定は知らせる）。同じ画面の上の帯が同じ失敗を既に知らせているときは
+   * ``false`` にして、理由と「再試行」だけを出す（alert を重ねない）。
+   */
+  announceError?: boolean
   /** 行があるときに出す一覧（表など） */
   children: ReactNode
 }
@@ -29,7 +34,7 @@ type Props = {
  * - 失敗は一覧の位置に理由と「再試行」を出す。残した一覧があれば取得時刻を添える。
  * - 再試行で回復したら、消えたボタンの代わりに容器へフォーカスを移す。失敗したままならボタンに残す。
  */
-export function ListState({ list, noun, hasRows, timeZone, empty, invalid = '期間を直すと一覧を表示します。', className, children }: Props) {
+export function ListState({ list, noun, hasRows, timeZone, empty, invalid = '期間を直すと一覧を表示します。', className, announceError = true, children }: Props) {
   const { status, listError, fetchedAt, retrying, retry } = list
   const loading = status === 'loading'
   const failed = status === 'error'
@@ -55,7 +60,7 @@ export function ListState({ list, noun, hasRows, timeZone, empty, invalid = '期
       aria-busy={loading ? 'true' : undefined}
     >
       {failed && (
-        <div className="error-banner list-state__error" role="alert">
+        <div className="error-banner list-state__error" role={announceError ? 'alert' : undefined}>
           <p className="list-state__error-text">
             {noun}を取得できませんでした。{listError}
             {hasRows && fetchedAt

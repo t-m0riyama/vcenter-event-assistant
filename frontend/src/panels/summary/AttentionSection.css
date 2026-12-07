@@ -1,0 +1,142 @@
+/*
+ * 概要の「対処が必要なもの」（Issue #542）。
+ * 1366×768 で 4 種類の件数がスクロールせずに見えるよう、1024px 以上では 4 列に並べ、件数を各区画の見出しの行に置く。
+ * 行は先頭の 3 件まで、1 件を 2 行（名前・対象と時刻）に収めて省略記号で切る。
+ */
+.summary-attention {
+  margin: var(--spacing-4) 0;
+}
+
+.summary-attention__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--spacing-2) var(--spacing-4);
+  margin-bottom: var(--spacing-2);
+}
+
+.summary-attention .summary-attention__title {
+  margin: 0;
+  font-size: var(--font-size-body);
+}
+
+.summary-attention__overall {
+  margin: 0;
+  font-size: var(--font-size-caption1);
+  color: var(--color-text-secondary);
+}
+
+.summary-attention__grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--spacing-3);
+}
+
+@media (max-width: 1023px) {
+  .summary-attention__grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .summary-attention__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.summary-attention__card {
+  min-width: 0;
+  padding: var(--spacing-2) var(--spacing-3) var(--spacing-3);
+  background: var(--color-background-secondary);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-button);
+}
+
+/* 該当があるときは左の線で目を引く（塗りは使わない。明暗どちらのテーマでも同じトークン） */
+.summary-attention__card--has-items {
+  border-left: 4px solid var(--color-error-border);
+}
+
+.summary-attention__card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--spacing-2);
+}
+
+.summary-attention .summary-attention__card-title {
+  margin: 0;
+  min-width: 0;
+  font-size: var(--font-size-caption1);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-secondary);
+}
+
+.summary-attention__count {
+  flex-shrink: 0;
+  font-size: var(--font-size-title3);
+  font-weight: var(--font-weight-bold);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.summary-attention__card--has-items .summary-attention__count {
+  color: var(--color-error-text);
+}
+
+.summary-attention__body {
+  margin-top: var(--spacing-1);
+}
+
+/* 読み込みの失敗の帯は区画の幅に収める */
+.summary-attention__body .list-state__error {
+  margin: var(--spacing-1) 0;
+}
+
+.summary-attention__rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.summary-attention__row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: var(--spacing-2);
+  min-width: 0;
+}
+
+.summary-attention__link,
+.summary-attention__meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.summary-attention__meta {
+  grid-column: 1 / -1;
+  font-size: var(--font-size-caption2);
+  color: var(--color-text-secondary);
+}
+
+.summary-attention__empty,
+.summary-attention__note {
+  margin: 0;
+  font-size: var(--font-size-caption1);
+  color: var(--color-text-secondary);
+}
+
+.summary-attention__note {
+  margin-top: var(--spacing-1);
+}
+
+.summary-attention__more {
+  display: inline-block;
+  margin-top: var(--spacing-1);
+  font-size: var(--font-size-caption1);
+}

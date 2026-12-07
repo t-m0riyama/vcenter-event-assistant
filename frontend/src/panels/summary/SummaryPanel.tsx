@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import './SummaryPanel.css'
+import { AttentionSection } from './AttentionSection'
 import { AlarmSummary } from '../alarms/AlarmPanels'
 import { RunningTaskSummary } from '../alarms/RunningTasks'
 import { apiGet } from '../../api'
@@ -51,9 +52,8 @@ function NoVCentersGuide({ canRegister }: { canRegister: boolean }) {
   )
 }
 
-/** ダッシュボード概要パネル（統計・要注目イベント）。 */
+/** ダッシュボード概要パネル（対処が必要なもの・統計・要注目イベント）。 */
 export function SummaryPanel({ onError, active = true }: { onError: (e: string | null) => void; active?: boolean }) {
-  const { timeZone } = useTimeZone()
   const { hasRole } = useAuth()
   const { topNotableMinScore } = useSummaryTopNotableMinScore()
   const { autoRefreshEnabled, autoRefreshIntervalMinutes } = useAutoRefreshPreferences()
@@ -63,11 +63,14 @@ export function SummaryPanel({ onError, active = true }: { onError: (e: string |
   /** vCenter の一覧を取り直した回数（タブに戻ったときに増やす） */
   const [vcentersRound, setVcentersRound] = useState(0)
   const vcenterNameOf = useMemo(() => vcenterNameLookup(vcenters), [vcenters])
+  // 概要の本体の失敗を上の帯で知らせている間（自動更新の失敗で表示を残しているときも含む）
+  const [bannerShown, setBannerShown] = useState(false)
 
   const load = useCallback(
     async (opts?: { silent?: boolean }) => {
       const silent = opts?.silent === true
       onError(null)
+      setBannerShown(false)
       if (!silent) {
         setLoadState('loading')
       }
@@ -84,6 +87,7 @@ export function SummaryPanel({ onError, active = true }: { onError: (e: string |
           setLoadState('error')
         }
         onError(toErrorMessage(e))
+        setBannerShown(true)
       }
     },
     [onError, topNotableMinScore],
@@ -131,23 +135,34 @@ export function SummaryPanel({ onError, active = true }: { onError: (e: string |
     return () => controller.abort()
   }, [vcentersRound])
 
-  if (loadState === 'loading') {
-    return (
-      <div className="panel" aria-busy="true" aria-label="概要を読み込み中">
-        <div className="stats">
-          <div className="skeleton skeleton--stat" />
-          <div className="skeleton skeleton--stat" />
-          <div className="skeleton skeleton--stat" />
+  // 「対処が必要なもの」は区画ごとに取得するので、概要の本体の読み込み中・失敗でも先頭に出す（Issue #542）。
+  // 分岐で位置や型が変わると作り直されて取り直すので、同じ位置に置き続ける
+  return (
+    <div className="panel">
+      {loadState === 'ready' && data?.vcenter_count === 0 && <NoVCentersGuide canRegister={hasRole('admin')} />}
+      <AttentionSection active={active} summaryFailed={bannerShown} />
+      {loadState === 'loading' ? (
+        <div aria-busy="true" aria-label="概要を読み込み中">
+          <div className="stats">
+            <div className="skeleton skeleton--stat" />
+            <div className="skeleton skeleton--stat" />
+            <div className="skeleton skeleton--stat" />
+          </div>
+          <div className="skeleton skeleton--block" />
+          <div className="skeleton skeleton--block" />
         </div>
-        <div className="skeleton skeleton--block" />
-        <div className="skeleton skeleton--block" />
-      </div>
-    )
-  }
-  if (loadState === 'error' || !data) {
-    return <p className="hint">概要を読み込めませんでした。上部のメッセージを確認してください。</p>
-  }
+      ) : loadState === 'error' || !data ? (
+        <p className="hint">概要を読み込めませんでした。上部のメッセージを確認してください。</p>
+      ) : (
+        <SummaryBody data={data} vcenterNameOf={vcenterNameOf} />
+      )}
+    </div>
+  )
+}
 
+/** 概要の本体（統計・要注意イベント・アラームとタスク・種別・ホスト）。 */
+function SummaryBody({ data, vcenterNameOf }: { data: Summary; vcenterNameOf: (vcenterId: string) => string | undefined }) {
+  const { timeZone } = useTimeZone()
   const notableRows = asArray<EventRow>(data.top_notable_events)
   const topEventTypesRows = asArray<Summary['top_event_types_24h'][number]>(
     data.top_event_types_24h,
@@ -156,8 +171,7 @@ export function SummaryPanel({ onError, active = true }: { onError: (e: string |
   const highMemRows = asArray<SummaryHostMetricRow>(data.high_mem_hosts)
 
   return (
-    <div className="panel">
-      {data.vcenter_count === 0 && <NoVCentersGuide canRegister={hasRole('admin')} />}
+    <>
       <div className="stats">
         <div className="stat">
           <span className="label">登録 vCenter</span>
@@ -178,9 +192,6 @@ export function SummaryPanel({ onError, active = true }: { onError: (e: string |
           </span>
         </div>
       </div>
-
-      <AlarmSummary />
-      <RunningTaskSummary />
 
       <details open className="toolbar__filters-details summary-panel__notable-details">
         <summary className="toolbar__filters-summary">
@@ -259,6 +270,12 @@ export function SummaryPanel({ onError, active = true }: { onError: (e: string |
         </div>
         )}
       </details>
+
+      {/* 収集が無効なら、それぞれ 1 行の案内になる */}
+      <div className="summary-panel__collections">
+        <AlarmSummary />
+        <RunningTaskSummary />
+      </div>
 
       <details className="toolbar__filters-details summary-panel__event-type-details">
         <summary className="toolbar__filters-summary">
@@ -413,6 +430,6 @@ export function SummaryPanel({ onError, active = true }: { onError: (e: string |
         </div>
         )}
       </details>
-    </div>
+    </>
   )
 }
