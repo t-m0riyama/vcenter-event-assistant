@@ -27,7 +27,8 @@ export type ListLoadOptions = {
  * 今の取得条件。
  * - ``key`` は条件を表す文字列（クエリ文字列など）。同じ ``key`` なら同じ一覧とみなす。``key`` が変わると取り直す。
  * - ``{ invalid: true, message }`` は入力の誤りで取得しない。``message`` が変わると ``onInvalid`` を呼び直す。
- * - ``null`` は取得しない（一覧を表示していない間など）。状態はそのまま残す。
+ * - ``null`` は取得しない（一覧を表示していない間など）。状態はそのまま残し、進行中の取得は無効にする
+ *   （表示していない間に届いた応答で、ページの補正などを起こさない）。
  */
 export type ListQuery<T> =
   | { key: string; fetch: (signal: AbortSignal) => Promise<T> }
@@ -212,9 +213,14 @@ export function useListLoad<T>(query: ListQuery<T>, callbacks: ListLoadCallbacks
 
   const queryKey = query === null ? null : 'invalid' in query ? `${INVALID_KEY}${query.message ?? ''}` : query.key
   useEffect(() => {
-    if (queryKey === null) return
+    if (queryKey === null) {
+      // 表示していない間に届いた応答で、一覧やページを書き換えない（戻ったときは key が変わるので取り直す）
+      // 「再試行中…」は、無効にした取得の後始末か、戻ったときの次の取得で解く
+      invalidate()
+      return
+    }
     void load()
-  }, [queryKey, load])
+  }, [queryKey, load, invalidate])
 
   /** 失敗の欄の「再試行」。欄（とボタン）を残したまま取り直し、フォーカスを失わせない。 */
   const retry = useCallback(async () => {
