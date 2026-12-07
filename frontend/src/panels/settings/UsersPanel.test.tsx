@@ -105,9 +105,17 @@ function row(name: string): HTMLElement {
   return tr
 }
 
+/** アプリの確認ダイアログを待って、ボタンを押す。開いた確認を返す */
+async function answer(label: string, title?: string): Promise<HTMLElement> {
+  const dialog = await screen.findByRole('alertdialog', title ? { name: title } : {})
+  fireEvent.click(within(dialog).getByRole('button', { name: label }))
+  return dialog
+}
+
 describe('UsersPanel', () => {
   beforeEach(() => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    // ブラウザ標準の confirm() に戻ったら、確定しないので操作のテストが落ちる
+    vi.spyOn(window, 'confirm').mockReturnValue(false)
   })
   afterEach(() => {
     vi.unstubAllGlobals()
@@ -208,14 +216,17 @@ describe('UsersPanel', () => {
 
   it('ロールの変更は確認してから、変わった項目だけを送る', async () => {
     const calls = stubApi()
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
     renderPanel()
     await screen.findByText('alice')
     fireEvent.click(within(row('alice')).getByRole('button', { name: '編集' }))
     fireEvent.change(screen.getByLabelText('alice のロール'), { target: { value: 'operator' } })
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    const dialog = await screen.findByRole('alertdialog', { name: 'ロール・有効の変更' })
+    expect(dialog).toHaveTextContent('ユーザー「alice」のロールまたは有効の変更を保存しますか？')
+    expect(dialog).toHaveTextContent('保存すると、alice のログインはすべて解除されます。')
+    expect(calls.some((c) => c.method === 'PATCH')).toBe(false)
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存する' }))
     await screen.findByText('alice を更新しました。')
-    expect(confirmSpy).toHaveBeenCalledWith('alice のログインはすべて解除されます。よろしいですか？')
     expect(calls.find((c) => c.method === 'PATCH')).toEqual({
       url: '/api/auth/users/u-alice',
       method: 'PATCH',
@@ -243,13 +254,30 @@ describe('UsersPanel', () => {
 
   it('確認で取り消したら更新しない', async () => {
     const calls = stubApi()
-    vi.spyOn(window, 'confirm').mockReturnValue(false)
     renderPanel()
     await screen.findByText('alice')
     fireEvent.click(within(row('alice')).getByRole('button', { name: '編集' }))
     fireEvent.click(screen.getByLabelText('有効'))
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await answer('キャンセル', 'ロール・有効の変更')
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
     expect(calls.some((c) => c.method === 'PATCH')).toBe(false)
+    // 編集は続けられる
+    expect(screen.getByRole('button', { name: '保存' })).toBeInTheDocument()
+  })
+
+  it('確認を開いたままサブタブを離れたら、確認を取りやめにして削除しない', async () => {
+    const calls = stubApi()
+    const onError = vi.fn()
+    const view = render(panel(onError))
+    await screen.findByText('alice')
+    fireEvent.click(within(row('alice')).getByRole('button', { name: '削除' }))
+    await screen.findByRole('alertdialog', { name: 'ユーザーの削除' })
+    view.rerender(panel(onError, false))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    view.rerender(panel(onError, true))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
   })
 
   it('ディレクトリのユーザーのロールは編集できない', async () => {
@@ -328,9 +356,14 @@ describe('UsersPanel', () => {
     fireEvent.click(within(row('alice')).getByRole('button', { name: 'ロック解除' }))
     await screen.findByText('alice のロックを解除しました。')
     fireEvent.click(within(row('alice')).getByRole('button', { name: 'ログイン解除' }))
+    expect(await answer('ログインを解除する', 'ログインの解除')).toHaveTextContent('ユーザー「alice」のログインをすべて解除しますか？')
     await screen.findByText('alice のログインを解除しました。')
     fireEvent.click(within(row('alice')).getByRole('button', { name: '削除' }))
+    const removal = await answer('削除する', 'ユーザーの削除')
+    expect(removal).toHaveTextContent('ユーザー「alice」を削除しますか？')
+    expect(removal).toHaveTextContent('この操作は元に戻せません。')
     await screen.findByText('alice を削除しました。')
+    expect(window.confirm).not.toHaveBeenCalled()
     expect(calls.filter((c) => c.method !== 'GET').map((c) => `${c.method} ${c.url}`)).toEqual([
       'POST /api/auth/users/u-alice/unlock',
       'POST /api/auth/users/u-alice/sessions/revoke',
@@ -366,6 +399,7 @@ describe('UsersPanel', () => {
     await waitFor(() => expect(calls.filter((c) => c.method === 'GET')).toHaveLength(2))
     fireEvent.change(screen.getByLabelText('alice のロール'), { target: { value: 'operator' } })
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await answer('保存する')
     await screen.findByText('alice を更新しました。')
     expect(calls.filter((c) => c.method === 'PATCH').map((c) => c.body)).toEqual([{ role: 'operator' }])
   })
@@ -419,6 +453,7 @@ describe('UsersPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: '再読み込み' })) // 遅れる読み込み
     await waitFor(() => expect(gets).toBe(2))
     fireEvent.click(within(row('alice')).getByRole('button', { name: '削除' }))
+    await answer('削除する')
     await screen.findByText('alice を削除しました。')
     expect(screen.queryByText('alice')).not.toBeInTheDocument()
     releaseStale()
@@ -447,6 +482,7 @@ describe('UsersPanel', () => {
     const view = render(panel(onError))
     await screen.findByText('alice')
     fireEvent.click(within(row('alice')).getByRole('button', { name: '削除' }))
+    await answer('削除する')
     await waitFor(() => expect(screen.getByRole('button', { name: '再読み込み' })).toBeDisabled())
     // タブを開き直しても、実行中は読み直さない
     const gets = () => calls.filter((c) => c.method === 'GET').length

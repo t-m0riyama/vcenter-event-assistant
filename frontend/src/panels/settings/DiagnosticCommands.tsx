@@ -39,9 +39,21 @@ function commandError(error: unknown) {
   return errorText(error)
 }
 
-function useCommandSettings(heading: RefObject<HTMLHeadingElement | null>) {
+function useCommandSettings(heading: RefObject<HTMLHeadingElement | null>, active: boolean) {
   return useDiagnosticSettings<DiagnosticCommand, DiagnosticCommandInput, Awaited<ReturnType<typeof diagnosticCommandApi.fetch>>>(
-    diagnosticCommandApi, heading, commandError,
+    diagnosticCommandApi, heading, {
+      active,
+      describeError: commandError,
+      removal: row => ({
+        title: '追加のコマンドの削除',
+        message: <>
+          <p>追加のコマンド「{row.title}」（{diagnosticProductLabels[row.product]}）を削除しますか？</p>
+          <p>インシデントの診断でこのコマンドを選べなくなります。実行済みの記録は残ります。この操作は元に戻せません。</p>
+        </>,
+        confirmLabel: '削除する',
+        danger: true,
+      }),
+    },
   )
 }
 
@@ -104,9 +116,9 @@ function CommandDetails({ row }: { row: DiagnosticCommandInput }) {
   </>
 }
 
-export function DiagnosticCommands() {
+export function DiagnosticCommands({ active }: { active: boolean }) {
   const heading = useRef<HTMLHeadingElement>(null)
-  const settings = useCommandSettings(heading)
+  const settings = useCommandSettings(heading, active)
   const { data, editor, busy, listError, notice } = settings
   return <section className="panel" aria-labelledby="diagnostic-commands-title">
     <h2 id="diagnostic-commands-title" tabIndex={-1} ref={heading}>追加のコマンド</h2>
@@ -138,5 +150,6 @@ export function DiagnosticCommands() {
           )}</ul>
         </details>}
       </>}
+    {settings.dialog}
   </section>
 }

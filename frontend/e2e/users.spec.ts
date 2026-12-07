@@ -28,8 +28,10 @@ test.describe('ユーザー管理', () => {
 
     const row = page.locator('tr', { has: page.getByText(username, { exact: true }) })
     await expect(row).toContainText('閲覧者')
-    page.once('dialog', (dialog) => void dialog.accept())
     await row.getByRole('button', { name: '削除' }).click()
+    const confirmDialog = page.getByRole('alertdialog', { name: 'ユーザーの削除' })
+    await expect(confirmDialog).toContainText(`ユーザー「${username}」を削除しますか？`)
+    await confirmDialog.getByRole('button', { name: '削除する' }).click()
     await expect(page.getByRole('status')).toContainText(`${username} を削除しました。`)
     await expect(row).toHaveCount(0)
   })

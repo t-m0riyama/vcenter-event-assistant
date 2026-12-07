@@ -82,7 +82,8 @@ beforeEach(() => {
     return json({}, 404)
   })
   vi.stubGlobal('fetch', fetchMock)
-  vi.stubGlobal('confirm', vi.fn(() => true))
+  // ブラウザ標準の confirm() に戻ったら、確定しないので削除のテストが落ちる
+  vi.stubGlobal('confirm', vi.fn(() => false))
 })
 
 afterEach(() => vi.unstubAllGlobals())
@@ -93,6 +94,13 @@ function renderDiagnostics() {
 
 function click(name: string, root: Pick<typeof screen, 'getByRole'> = screen) {
   fireEvent.click(root.getByRole('button', { name, exact: true }))
+}
+
+/** アプリの確認ダイアログを待って、ボタンを押す。開いた確認を返す */
+async function answer(label: string, title?: string): Promise<HTMLElement> {
+  const dialog = await screen.findByRole('alertdialog', title ? { name: title } : {})
+  fireEvent.click(within(dialog).getByRole('button', { name: label }))
+  return dialog
 }
 
 function change(label: string, value: string, root: Pick<typeof screen, 'getByLabelText'> = screen) {
@@ -280,6 +288,9 @@ describe('実行の対象', () => {
     fireEvent.click(await screen.findByLabelText(`${vc.name}、vCenter`))
     click('変更・削除')
     click('削除', within(screen.getByRole('form', { name: '実行の対象を変更' })))
+    const removal = await answer('削除する', '実行の対象の削除')
+    expect(removal).toHaveTextContent(`実行の対象「${vc.name}」（vCenter）を削除しますか？`)
+    expect(removal).toHaveTextContent('実行済みの記録と SSH の接続先は残ります。この操作は元に戻せません。')
     await screen.findByText('実行の対象は未登録です。')
 
     const input = { product: 'esxi', host_moid: esxi.id, host_name: esxi.name, vcenter_id: vc.id, ssh_connection_id: connection.id }
@@ -354,6 +365,7 @@ describe('追加のコマンド', () => {
     renderDiagnostics()
     const form = await openExisting(command.title, '追加のコマンドを変更')
     click('削除', form)
+    await answer('削除する', '追加のコマンドの削除')
     expect(await form.findByRole('alert')).toHaveTextContent('診断設定が変更されました。')
     expect(form.queryByRole('button', { name: '削除' })).not.toBeInTheDocument()
     expect(requests().filter(([method]) => method === 'DELETE')).toEqual([
@@ -364,6 +376,7 @@ describe('追加のコマンド', () => {
     const reloaded = await openExisting('別の管理者が変更', '追加のコマンドを変更')
     write = () => json({ ok: true })
     click('削除', reloaded)
+    await answer('削除する')
     expect(await screen.findByText('追加のコマンドは未登録です。')).toBeInTheDocument()
     expect(requests()).toContainEqual(['DELETE', `${base}/commands/command1?revision=latest`, undefined])
   })
@@ -861,14 +874,30 @@ describe('診断の設定のエラーと操作', () => {
 
   it('削除の確認をキャンセルすると送信せず、編集中の内容を保持する', async () => {
     commands = [command]
-    vi.stubGlobal('confirm', vi.fn(() => false))
     renderDiagnostics()
     const form = await openExisting(command.title, '追加のコマンドを変更')
     change('説明', '編集中の説明', form)
     click('削除', form)
-    expect(confirm).toHaveBeenCalledWith('この設定を削除しますか？')
+    const dialog = await answer('キャンセル', '追加のコマンドの削除')
+    expect(dialog).toHaveTextContent(`追加のコマンド「${command.title}」（ESXi）を削除しますか？`)
+    expect(dialog).toHaveTextContent('実行済みの記録は残ります。この操作は元に戻せません。')
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
     expect(requests().some(([method]) => method === 'DELETE')).toBe(false)
     expect(form.getByLabelText('説明')).toHaveValue('編集中の説明')
+    expect(confirm).not.toHaveBeenCalled()
+  })
+
+  it('削除の確認を開いたまま設定のサブタブを離れたら、確認を取りやめにして削除しない', async () => {
+    targets = [target]
+    const view = renderDiagnostics()
+    const form = await openExisting(target.host_name, '実行の対象を変更')
+    click('削除', form)
+    await screen.findByRole('alertdialog', { name: '実行の対象の削除' })
+    view.rerender(<DiagnosticsPanel active={false} />)
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    view.rerender(<DiagnosticsPanel active />)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(requests().some(([method]) => method === 'DELETE')).toBe(false)
   })
 
   it('選べる接続先がない間は対象の保存ボタンを無効にする', async () => {
@@ -933,6 +962,7 @@ describe('診断の設定のエラーと操作', () => {
 
     fireEvent.click(edit)
     click('削除', formAfterOpening())
+    await answer('削除する')
     await screen.findByText('削除しました。')
     await waitFor(() => expect(heading).toHaveFocus())
 

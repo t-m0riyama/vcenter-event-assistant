@@ -198,7 +198,7 @@ describe('AlertRulesPanel list', () => {
   })
 
   it('削除したルールの id が使い回されても、消したルールの編集を新しいルールに重ねない', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    vi.spyOn(window, 'confirm').mockReturnValue(false)
     let list: (typeof rule)[] = [rule]
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       if (url === '/api/metrics/catalog') return jsonResponse({ metrics: [] })
@@ -217,6 +217,10 @@ describe('AlertRulesPanel list', () => {
     fireEvent.change(screen.getByLabelText('High score のルール名'), { target: { value: 'Edited' } })
     fireEvent.change(screen.getByLabelText('High score のアラートレベル'), { target: { value: 'error' } })
     fireEvent.click(screen.getByRole('button', { name: '削除' }))
+    const dialog = await screen.findByRole('alertdialog', { name: 'アラートルールの削除' })
+    expect(dialog).toHaveTextContent('アラートルール「High score」を削除しますか？')
+    expect(dialog).toHaveTextContent('このルールの通知履歴と待機中の通知も削除されます。')
+    fireEvent.click(within(dialog).getByRole('button', { name: '削除する' }))
 
     fireEvent.click(await screen.findByLabelText(/^New rule、警告、/))
     expect(screen.getByLabelText('New rule のルール名')).toHaveValue('New rule')

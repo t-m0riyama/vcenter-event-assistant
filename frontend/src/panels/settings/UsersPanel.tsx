@@ -5,6 +5,7 @@ import { ROLE_LABELS } from '../../auth/roles'
 import { useAuth } from '../../auth/useAuth'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { useTimeZone } from '../../datetime/useTimeZone'
+import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import { useFieldErrors, type FieldErrors } from '../../hooks/useFieldErrors'
 import { toErrorMessage } from '../../utils/errors'
 import './UsersPanel.css'
@@ -86,6 +87,7 @@ export function UsersPanel({
 }) {
   const { me, refresh } = useAuth()
   const { timeZone } = useTimeZone()
+  const { confirm, dialog: confirmDialog } = useConfirmDialog(active)
   const selfId = principalUserId(me.principal_id)
   /** ログイン中の自分か。principal_id を返さない古いサーバでは、認証先とユーザー名で見分ける。 */
   const isSelfUser = (u: ManagedUser): boolean =>
@@ -215,8 +217,18 @@ export function UsersPanel({
       return
     }
     if (roleChanged || activeChanged) {
-      const target = isSelfUser(u) ? 'あなた自身' : u.username
-      if (!confirm(`${target} のログインはすべて解除されます。よろしいですか？`)) return
+      const self = isSelfUser(u)
+      const ok = await confirm({
+        title: 'ロール・有効の変更',
+        message: (
+          <>
+            <p>{self ? 'あなた自身' : `ユーザー「${u.username}」`}のロールまたは有効の変更を保存しますか？</p>
+            <p>保存すると、{self ? 'あなた自身のログイン' : `${u.username} のログイン`}はすべて解除されます。</p>
+          </>
+        ),
+        confirmLabel: '保存する',
+      })
+      if (!ok) return
     }
     const ok = await run(() => apiPatch(`/api/auth/users/${u.id}`, body), `${u.username} を更新しました。`)
     if (!ok) return
@@ -255,17 +267,33 @@ export function UsersPanel({
   const unlock = (u: ManagedUser) =>
     void run(() => apiPost(`/api/auth/users/${u.id}/unlock`, {}), `${u.username} のロックを解除しました。`)
 
-  const revokeSessions = (u: ManagedUser) => {
-    const message =
-      isSelfUser(u)
-        ? 'この画面以外のあなたのログインをすべて解除します。よろしいですか？'
-        : `${u.username} のログインをすべて解除します。よろしいですか？`
-    if (!confirm(message)) return
+  const revokeSessions = async (u: ManagedUser) => {
+    const ok = await confirm({
+      title: 'ログインの解除',
+      message: isSelfUser(u) ? (
+        <p>この画面以外のあなたのログインをすべて解除しますか？ この画面のログインは続きます。</p>
+      ) : (
+        <p>ユーザー「{u.username}」のログインをすべて解除しますか？ 次に使うときは、もう一度ログインが必要です。</p>
+      ),
+      confirmLabel: 'ログインを解除する',
+    })
+    if (!ok) return
     void run(() => apiPost(`/api/auth/users/${u.id}/sessions/revoke`, {}), `${u.username} のログインを解除しました。`)
   }
 
-  const remove = (u: ManagedUser) => {
-    if (!confirm(`${u.username} を削除しますか？ この操作は元に戻せません。`)) return
+  const remove = async (u: ManagedUser) => {
+    const ok = await confirm({
+      title: 'ユーザーの削除',
+      message: (
+        <>
+          <p>ユーザー「{u.username}」を削除しますか？</p>
+          <p>ログイン中のセッションも終了します。この操作は元に戻せません。</p>
+        </>
+      ),
+      confirmLabel: '削除する',
+      danger: true,
+    })
+    if (!ok) return
     void run(() => apiDelete(`/api/auth/users/${u.id}`), `${u.username} を削除しました。`)
   }
 
@@ -481,12 +509,12 @@ export function UsersPanel({
                           ロック解除
                         </button>
                       )}
-                      <button type="button" className="btn btn--gray" onClick={() => revokeSessions(u)}>
+                      <button type="button" className="btn btn--gray" onClick={() => void revokeSessions(u)}>
                         ログイン解除
                       </button>
                       {/* ディレクトリのユーザーは消しても次のログインで作り直されるので、無効化で止める */}
                       {!isSelf && u.is_local && (
-                        <button type="button" className="btn btn--danger" onClick={() => remove(u)}>
+                        <button type="button" className="btn btn--danger" onClick={() => void remove(u)}>
                           削除
                         </button>
                       )}
@@ -548,6 +576,7 @@ export function UsersPanel({
         </tbody>
       </table>
       </fieldset>
+      {confirmDialog}
     </div>
   )
 }

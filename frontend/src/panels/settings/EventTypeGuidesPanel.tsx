@@ -10,6 +10,7 @@ import {
   type EventTypeGuideRow,
 } from '../../api/schemas'
 import { useAuth } from '../../auth/useAuth'
+import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import { toErrorMessage } from '../../utils/errors'
 import { formatEventTypeGuideCollapsedPreview } from './EventTypeGuideCollapsedPreview'
 import {
@@ -40,7 +41,15 @@ function rowToDraft(r: EventTypeGuideRow): Draft {
 /**
  * 設定タブ「イベント種別ガイド」: イベント種別ごとの意味・原因・対処の登録・編集。
  */
-export function EventTypeGuidesPanel({ onError }: { onError: (e: string | null) => void }) {
+export function EventTypeGuidesPanel({
+  onError,
+  active = true,
+}: {
+  onError: (e: string | null) => void
+  /** サブタブが表示中か。隠れたら削除の確認を取りやめにする */
+  active?: boolean
+}) {
+  const { confirm, dialog: confirmDialog } = useConfirmDialog(active)
   // 追加・変更・削除・インポートは admin だけ。エクスポートは operator 以上で、viewer には出さない
   // （閲覧は全ロール）
   const { hasRole } = useAuth()
@@ -137,11 +146,22 @@ export function EventTypeGuidesPanel({ onError }: { onError: (e: string | null) 
     }
   }
 
-  const remove = async (id: number) => {
-    if (!confirm('この種別のガイドを削除しますか？')) return
+  const remove = async (guide: EventTypeGuideRow) => {
+    const ok = await confirm({
+      title: 'イベント種別ガイドの削除',
+      message: (
+        <>
+          <p>イベント種別「{guide.event_type}」のガイドを削除しますか？</p>
+          <p>意味・原因・対処方法の説明と、「対処が必要」の強調表示がなくなります。この操作は元に戻せません。</p>
+        </>
+      ),
+      confirmLabel: '削除する',
+      danger: true,
+    })
+    if (!ok) return
     onError(null)
     try {
-      await apiDelete(`/api/event-type-guides/${id}`)
+      await apiDelete(`/api/event-type-guides/${guide.id}`)
       await load()
     } catch (e) {
       onError(toErrorMessage(e))
@@ -368,7 +388,7 @@ export function EventTypeGuidesPanel({ onError }: { onError: (e: string | null) 
                     <button type="button" className="btn btn--filled" onClick={() => void save(r.id)}>
                       保存
                     </button>
-                    <button type="button" className="btn btn--danger" onClick={() => void remove(r.id)}>
+                    <button type="button" className="btn btn--danger" onClick={() => void remove(r)}>
                       削除
                     </button>
                   </div>
@@ -378,6 +398,7 @@ export function EventTypeGuidesPanel({ onError }: { onError: (e: string | null) 
           )
         })}
       </ul>
+      {confirmDialog}
     </div>
   )
 }

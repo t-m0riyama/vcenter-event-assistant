@@ -114,6 +114,30 @@ describe('App 設定サブタブ', () => {
     },
   )
 
+  it('削除の確認を開いたまま別のサブタブへ移ると、確認を取りやめにして削除しない（Issue #528）', async () => {
+    const methods: string[] = []
+    const base = globalThis.fetch as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      methods.push(init?.method ?? 'GET')
+      if (String(input).includes('/api/event-score-rules')) {
+        return Promise.resolve(jsonResponse([{ id: 3, event_type: 'vim.event.VmPoweredOffEvent', score_delta: 20 }]))
+      }
+      return base(input, init)
+    }))
+    const panel = await openSettingsSubtab('スコアルール')
+    const row = (await within(panel).findByDisplayValue('20')).closest('tr')!
+    fireEvent.click(within(row).getByRole('button', { name: '削除' }))
+    await screen.findByRole('alertdialog', { name: 'スコアルールの削除' })
+
+    const subNav = screen.getByRole('navigation', { name: '設定' })
+    fireEvent.click(within(subNav).getByRole('button', { name: 'vCenter' }))
+    // パネルは隠すだけで残るので、隠れた中に開いたままになっていないことも確かめる
+    await waitFor(() => expect(screen.queryByRole('alertdialog', { hidden: true })).not.toBeInTheDocument())
+    fireEvent.click(within(subNav).getByRole('button', { name: 'スコアルール' }))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(methods).not.toContain('DELETE')
+  })
+
   it('プラグイン設定の URL を直接開ける', async () => {
     window.history.replaceState(null, '', '/#/settings/plugins')
     render(<App />)
