@@ -20,10 +20,25 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from fastapi import HTTPException
-from sqlalchemy import DateTime, Integer, Row, String, and_, case, false, func, literal, or_, select, text, tuple_
+from sqlalchemy import (
+    DateTime,
+    Integer,
+    Row,
+    String,
+    and_,
+    case,
+    false,
+    func,
+    literal,
+    or_,
+    select,
+    text,
+    tuple_,
+    union_all,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
@@ -50,6 +65,8 @@ from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
 from vcenter_event_assistant.db.models import (
     AlertHistory,
     AlertRule,
+    RELATED_ENTITY_ROLE_PREDICATE,
+    EventEntity,
     EventRecord,
     InventoryConfigDiff,
     InventorySyncState,
@@ -58,6 +75,7 @@ from vcenter_event_assistant.db.models import (
     VCenter,
     VCenterAlarmInterval,
 )
+from vcenter_event_assistant.db.sqlite_hints import indexed_by
 from vcenter_event_assistant.plugins.builtin import EventsCollector, TasksCollector
 from vcenter_event_assistant.rules.config_changes import (
     CONFIG_CHANGE_DEFINITIONS,
@@ -196,6 +214,10 @@ _ERROR_SEVERITIES = frozenset({"error", "critical", "fatal"})
 _WARNING_SEVERITIES = frozenset({"warning", "warn"})
 _ALERT_LEVELS: frozenset[str] = frozenset({"critical", "error", "warning"})
 
+EntityMatch = Literal["primary", "related"]
+# 関連する対象の照合で子の表を引く部分索引（モデルと移行 c572e1a7d0b4 で作る）
+_RELATED_MOID_INDEX = "ix_event_entities_related_moid"
+
 
 # --- 内部表現 ---------------------------------------------------------------------------
 
@@ -237,6 +259,8 @@ class TimelineEntry:
     user_name: str | None = None
     chain_id: int | None = None
     collector_id: str | None = None
+    # moid で絞ったイベントの行だけ: 主な対象として一致したか、関連する対象（子の表）として一致したか。
+    entity_match: EntityMatch | None = None
 
     @property
     def item_id(self) -> str:
@@ -259,6 +283,7 @@ class TimelineEntry:
             count=self.count,
             ref=IncidentTimelineItemRef(**dict(self.ref)),
             config_change_kind=self.config_change_kind,
+            entity_match=self.entity_match,
         )
 
 
@@ -1374,32 +1399,110 @@ async def _collect_detected_patterns(
     return patterns, len(detections), omitted
 
 
+def _primary_entity_match(scope: _Scope, events: Any = EventRecord) -> ColumnElement[bool] | None:
+    """moid で絞るとき、イベントの主な対象（events の列）が一致する条件。moid で絞らないときは None。
+
+    moid の無い古い行は、対象名（大文字と小文字だけを無視した完全一致）で拾う。``events`` は events の表か別名。
+    """
+    entity, entity_moid = scope.entity, scope.entity_moid
+    if entity_moid is None:
+        return None
+    match_moid: ColumnElement[bool] = events.entity_moid == entity_moid
+    if entity:
+        match_moid = or_(
+            match_moid,
+            and_(
+                or_(events.entity_moid.is_(None), events.entity_moid == ""),
+                equals_case_insensitive(events.entity_name, entity),
+            ),
+        )
+    return match_moid
+
+
+def _entity_moid_match(scope: _Scope) -> ColumnElement[bool] | None:
+    """moid で絞るときのイベントの条件。主な対象の一致に、関連する対象（子の表）の一致を足す（Issue #572）。
+
+    主な対象で一致するイベントの id と、子の表で同じ vCenter と moid を持つイベントの id を UNION ALL にし、
+    相関のない ``events.id IN (...)`` 1 つにする（重なった id は IN の照合に影響しない）。
+    主な対象の枝は ``_primary_entity_match`` の OR を単純な条件ごとの枝に分け、どの枝も events の索引
+    ``(vcenter_id, entity_moid)`` で引けるようにする（OR のままだと SQLite は vCenter の全イベントを読む）。
+    子の表の枝は、所属の役割（``MEMBERSHIP_ENTITY_ROLES``）を除いた部分索引 ``ix_event_entities_related_moid``
+    で引く。条件は索引と同じ文字列（``RELATED_ENTITY_ROLE_PREDICATE``）にする。所属の行を索引ごと除くので、
+    クラスタで絞っても子の表の全行を読まない。
+    実際の計画（10 万件で確認）: SQLite は events を ``(vcenter_id, occurred_at)`` の索引で期間を読み、各行の id を
+    副問い合わせの結果（各枝は上の索引で引く）と照合する。PostgreSQL は各枝を索引で読み（子の表は Index Only
+    Scan）、id の重複を HashAggregate で除いたあと、id ごとに ``events_pkey`` を引いて期間と vCenter を Filter で
+    確かめる。そのため PostgreSQL の時間は、id の数（主な対象と関連する対象の行の合計）にほぼ比例する。
+    子の表の枝には期間の条件が無いので、id の数は保持期間の全体で数える。
+    ``主な対象の条件 OR id IN (子の表)`` の形にすると、PostgreSQL は OR の中の副問い合わせを索引の
+    BitmapOr に入れられず、vCenter の期間内のイベントをすべて読む（10 万件で変更前の約 10 倍になった）。
+    相関のある EXISTS は行ごとに子の表を引き、JOIN は子の行の数だけイベントが重なる。
+    PostgreSQL 専用の ``id = ANY(ARRAY(...))`` も試したが、読む行の数が同じなので時間はほぼ変わらなかった。
+
+    moid は vCenter の中でしか一意でないので、vCenter の指定が無いときは子の表を使わない（別の vCenter の
+    同じ moid を拾わない）。/view は moid に vCenter を必須にし、手掛かりの vCenter はアラームの区間の列（NULL 不可）。
+    """
+    primary = _primary_entity_match(scope)
+    vcenter_id, entity_moid, entity = scope.vcenter_id, scope.entity_moid, scope.entity
+    if primary is None or vcenter_id is None:
+        return primary
+    own = aliased(EventRecord, name="primary_events")
+    branches = [select(own.id).where(own.vcenter_id == vcenter_id, own.entity_moid == entity_moid)]
+    if entity:
+        # moid の無い古い行（NULL と空文字）を名前で拾う。_primary_entity_match と同じ条件を枝に分けたもの
+        branches += [
+            select(own.id).where(
+                own.vcenter_id == vcenter_id, missing, equals_case_insensitive(own.entity_name, entity)
+            )
+            for missing in (own.entity_moid.is_(None), own.entity_moid == "")
+        ]
+    branches.append(
+        select(EventEntity.event_id)
+        .where(
+            EventEntity.vcenter_id == vcenter_id,
+            EventEntity.entity_moid == entity_moid,
+            text(f"event_entities.{RELATED_ENTITY_ROLE_PREDICATE}"),
+        )
+        # 統計の無い SQLite は、同じ先頭列の ix_event_entities_vcenter_id_entity_moid を選び、所属の行まで読む
+        .with_hint(EventEntity.__table__, indexed_by(_RELATED_MOID_INDEX), dialect_name="sqlite")
+    )
+    return EventRecord.id.in_(union_all(*branches))
+
+
 def _event_filters(
     scope: _Scope,
     from_utc: datetime,
     to_utc: datetime,
 ) -> list[ColumnElement[bool]]:
-    entity, entity_moid = scope.entity, scope.entity_moid
+    """イベントの条件。件数の推移・一覧・構成変更の補い・直前の期間の種別で同じものを使う。
+
+    moid で絞るときは、主な対象の一致に、関連する対象（子の表）の一致を足す（``_entity_moid_match``）。
+    子の表の行が無い古いイベント（古いプラグイン）も、主な対象の列で拾う。
+    """
     clauses: list[ColumnElement[bool]] = [
         EventRecord.occurred_at >= from_utc,
         EventRecord.occurred_at < to_utc,
     ]
     if scope.vcenter_id is not None:
         clauses.append(EventRecord.vcenter_id == scope.vcenter_id)
-    if entity_moid is not None:
-        match_moid = EventRecord.entity_moid == entity_moid
-        if entity:
-            match_moid = or_(
-                match_moid,
-                and_(
-                    or_(EventRecord.entity_moid.is_(None), EventRecord.entity_moid == ""),
-                    equals_case_insensitive(EventRecord.entity_name, entity),
-                ),
-            )
-        clauses.append(match_moid)
-    elif entity:
-        clauses.append(contains_case_insensitive(EventRecord.entity_name, entity))
+    moid_match = _entity_moid_match(scope)
+    if moid_match is not None:
+        clauses.append(moid_match)
+    elif scope.entity:
+        clauses.append(contains_case_insensitive(EventRecord.entity_name, scope.entity))
     return clauses
+
+
+def _event_list_columns(scope: _Scope) -> tuple[Any, ...]:
+    """一覧で読む列。moid で絞るときは、主な対象として一致したかを SQL の同じ条件で読む。
+
+    Python で比べ直すと、名前の一致（SQLite の lower は ASCII だけを変える）が WHERE とずれうる。
+    子の表には主な対象も入るので、「主な対象の条件が真なら primary、偽なら related」の一方向で決める。
+    """
+    primary = _primary_entity_match(scope)
+    if primary is None or scope.vcenter_id is None:
+        return _EVENT_LIST_COLUMNS
+    return (*_EVENT_LIST_COLUMNS, case((primary, literal("primary")), else_=literal("related")).label("entity_match"))
 
 
 async def _collect_events(session: AsyncSession, scope: _Scope) -> _Collected:
@@ -1439,7 +1542,7 @@ async def _collect_events(session: AsyncSession, scope: _Scope) -> _Collected:
     # 超えたら、黙って切らずに 422 にする（total_items と truncated が嘘にならないように）。
     # message（Text）は読まない。返す項目の分だけ _event_messages で後から引く。
     list_stmt = (
-        select(*_EVENT_LIST_COLUMNS)
+        select(*_event_list_columns(scope))
         .where(*filters, EventRecord.notable_score >= scope.min_score)
         .order_by(EventRecord.occurred_at, EventRecord.id)
         .limit(scope.max_rows + 1)
@@ -1476,6 +1579,7 @@ def _event_entry(row: Row[Any], *, added_config_change: bool = False) -> Timelin
     if row.entity_moid:
         ref["entity_moid"] = row.entity_moid
     merge_moid = (row.entity_moid or None) if row.vcenter_id is not None else None
+    entity_match = cast("EntityMatch | None", row._mapping.get("entity_match"))
     return TimelineEntry(
         kind="event",
         source_id=int(row.id),
@@ -1487,13 +1591,15 @@ def _event_entry(row: Row[Any], *, added_config_change: bool = False) -> Timelin
         vcenter_id=row.vcenter_id,
         score=int(row.notable_score),
         # level が違うものはまとめない（悪化した時点を別の行として残す）
-        merge_key=("event", row.event_type, row.entity_name, row.vcenter_id, merge_moid, level),
+        # 主な対象と関連する対象の一致は、1 行にまとめない
+        merge_key=("event", row.event_type, row.entity_name, row.vcenter_id, merge_moid, level, entity_match),
         ref=ref,
         config_change_kind=config_change_kind(row.event_type),
         added_config_change=added_config_change,
         user_name=row.user_name or None,
         chain_id=row.chain_id,
         collector_id=row.collector_id,
+        entity_match=entity_match,
     )
 
 
@@ -1501,7 +1607,7 @@ async def _collect_config_change_events(
     session: AsyncSession, scope: _Scope, window_end: datetime, ordinary_ids: set[int]
 ) -> tuple[list[TimelineEntry], datetime | None]:
     stmt = (
-        select(*_EVENT_LIST_COLUMNS)
+        select(*_event_list_columns(scope))
         .where(
             *_event_filters(scope, scope.from_utc, window_end),
             EventRecord.event_type.in_(sorted(CONFIG_CHANGE_EVENT_TYPES)),

@@ -177,6 +177,14 @@ class IncidentTimelineViewItem(BaseModel):
     count: int = Field(default=1, ge=1)
     ref: IncidentTimelineItemRef = Field(default_factory=IncidentTimelineItemRef)
     config_change_kind: str | None = None
+    entity_match: Literal["primary", "related"] | None = Field(
+        default=None,
+        description=(
+            "moid で絞ったときのイベントの行だけに入る。primary は主な対象（moid が無い古い行は名前）として一致、"
+            "related は主な対象ではなく、関連する対象（子の表 event_entities）として一致。"
+            "絞り込みが無いとき、名前だけで絞ったとき、イベント以外の行、保存済みの古い結果では None"
+        ),
+    )
 
 
 class IncidentTimelineOverviewBucket(BaseModel):

@@ -782,6 +782,7 @@ ESXi では診断用アカウントに Administrator ロールと Shell Access �
 - `f3a4b5c6d7e8`（タイムライン用の索引 2 つ）:
   - `log_records` の vCenter 付きの式の索引: PostgreSQL 16 で 605 万行 5.9 秒、SQLite で 30 万行 2.9 秒
   - `metric_samples` の vCenter・指標・時刻・値・moid・名前の索引（SQLite だけ）: SQLite で 243 万行 25〜34 秒
+- `c572e1a7d0b4`（`event_entities` の関連する対象の部分索引、Issue #572）: SQLite で 30 万行 0.4〜0.6 秒。PostgreSQL は未計測
 
 `b1c2d3e4f5a6`（ログの型の列・索引と台帳）を開発機で計測した。SQLite は 100 の出どころを持つログを使用した。PostgreSQL 16 は Docker 上で、605 万行（`log_records` 4.2 GB）を使用した。
 

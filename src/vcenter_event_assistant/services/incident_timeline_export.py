@@ -91,6 +91,7 @@ _ITEM_COLUMNS = (
     "continues_after",
     "time_zone",
     "config_change_kind",
+    "entity_match",
 )
 _TEXT_COLUMNS = frozenset(
     (
@@ -219,12 +220,29 @@ def _conditions(
         f"- 起点: {_time(request.anchor_time, zone)}",
         f"- vCenter: {vcenter}",
         f"- {entity_label}: {_code(request.entity)}",
-        f"- 対象の moid: {_code(request.entity_moid)}",
+        f"- {_moid_label(result, request)}: {_code(request.entity_moid)}",
         f"- 種別: {sources}",
         f"- min_score: {_number(request.min_score)}",
         f"- メトリクスのしきい値: CPU {_percent(request.metric_threshold_cpu_pct)}、"
         f"メモリ {_percent(request.metric_threshold_memory_pct)}",
     ]
+
+
+def _moid_label(result: IncidentTimelineViewResponse, request: ViewRequest) -> str:
+    """「対象の moid」の欄の名前。関連する対象（子表）を含めた結果かを、イベントの行の entity_match で見分ける。
+
+    vCenter と moid で絞った新しい結果では、イベントの行はすべて primary か related を持つ。Issue #572 より前に
+    保存した結果の行にはキーが無く（None）、主な対象だけで絞っている。イベントの行が無ければどちらとも
+    決められないので、元の名前のままにする。
+    """
+    if request.entity_moid is None or request.vcenter_id is None:
+        return "対象の moid"
+    events = [item for item in result.items if item.kind == "event"]
+    if not events:
+        return "対象の moid"
+    if any(item.entity_match is not None for item in events):
+        return "対象の moid（関連する対象を含む）"
+    return "対象の moid（主な対象だけ。関連する対象を含める前に保存した結果）"
 
 
 def _number(value: int | float | None) -> str:
@@ -269,9 +287,13 @@ def _highlights(result: IncidentTimelineViewResponse, zone: ZoneInfo) -> list[st
     if signal is None:
         lines.append("なし")
     else:
+        entity = _code(signal.entity_name or signal.ref.entity_moid)
+        if signal.entity_match == "related":
+            # 重要な出来事の表と同じく、関連する対象として入っているイベントに印を付ける
+            entity = f"{entity}（関連）"
         lines.append(
             f"- {_time(signal.timestamp_utc, zone)} / {_SOURCES[signal.kind]} / {signal.level} / "
-            f"{_code(signal.entity_name or signal.ref.entity_moid)} / {_code(signal.title)} / {_code(signal.detail)}"
+            f"{entity} / {_code(signal.title)} / {_code(signal.detail)}"
         )
     lines.extend(("", "### 影響の大きい対象（上位）", ""))
     lines.extend(
@@ -563,6 +585,9 @@ def _notable_table(
                 item.detail,
             )
         )
+        if item.entity_match == "related":
+            # 絞り込んだ対象が、主な対象ではなく関連する対象として入っているイベント
+            entity = f"{entity}（関連）"
         rows.append(
             f"| {_time(item.timestamp_utc, zone)} | {_SOURCES[item.kind]} | {item.level} | "
             f"{vcenter} | {entity} | {title} | {detail} | {item.count} | {_number(item.score)} |"

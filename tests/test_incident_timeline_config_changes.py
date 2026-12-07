@@ -740,7 +740,7 @@ async def test_config_diff_report_remainder_and_safe_markdown(viewer_client, con
             "alert_history_id", "alert_rule_id", "alert_rule_name", "alert_rule_type",
             "alert_state", "metric_key", "log_id", "threshold_pct", "peak_value", "peak_at",
             "peak_at_utc_offset", "sample_count", "continues_from_before", "continues_after",
-            "time_zone", "config_change_kind",
+            "time_zone", "config_change_kind", "entity_match",
         ]
         (row,) = reader
         assert unsafe not in row.values()

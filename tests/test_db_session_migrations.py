@@ -353,6 +353,21 @@ async def test_event_pattern_index_migration_with_existing_index(tmp_path, monke
     await reset_db()
 
 
+def test_related_entity_index_predicate_matches_the_model() -> None:
+    """部分索引の移行の条件が、モデルと問い合わせの条件と同じ文字列である（違うと SQLite は索引を選ばない）。"""
+    import importlib.util
+    from pathlib import Path
+
+    from vcenter_event_assistant.db.models import RELATED_ENTITY_ROLE_PREDICATE
+
+    path = Path(__file__).resolve().parents[1] / "alembic/versions/c572e1a7d0b4_add_event_entities_related_moid_index.py"
+    spec = importlib.util.spec_from_file_location("related_moid_migration", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module._PREDICATE == RELATED_ENTITY_ROLE_PREDICATE == "role NOT IN ('computeResource', 'datacenter')"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("backend", ["sqlite", "postgres"])
 async def test_event_entities_migration_round_trip(tmp_path, backend) -> None:
@@ -400,7 +415,11 @@ async def test_event_entities_migration_round_trip(tmp_path, backend) -> None:
             i["name"]: i["column_names"] for i in inspector.get_indexes("event_entities")
             if not i.get("duplicates_constraint")
         }
-        assert indexes == {"ix_event_entities_vcenter_id_entity_moid": ["vcenter_id", "entity_moid"]}
+        assert indexes == {
+            "ix_event_entities_vcenter_id_entity_moid": ["vcenter_id", "entity_moid"],
+            # 移行 c572e1a7d0b4（Issue #572）の、所属の役割を除いた部分索引
+            "ix_event_entities_related_moid": ["vcenter_id", "entity_moid", "event_id"],
+        }
         keys = inspector.get_foreign_keys("event_entities")
         assert len(keys) == 1 and keys[0]["referred_table"] == "events"
         assert keys[0]["options"]["ondelete"] == "CASCADE"

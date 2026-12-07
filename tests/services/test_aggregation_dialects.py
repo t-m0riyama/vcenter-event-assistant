@@ -1049,6 +1049,112 @@ async def test_pdl_pattern_reads_saved_arguments_on_each_dialect(session: AsyncS
         ("", (ids[4],)), ("", (ids[5],)),
         ("naa.X", (ids[0], ids[1])), ("naa.body", (ids[3],)), ("naa.y", (ids[2],)),
     ]
+async def test_timeline_related_entity_on_each_dialect(session: AsyncSession) -> None:
+    """moid で絞ると、子表に同じ vCenter と moid を持つイベントも出て、件数の推移と食い違わない（Issue #572）。"""
+    v1, v2 = uuid.uuid4(), uuid.uuid4()
+    for vid, name in ((v1, "vc-a"), (v2, "vc-b")):
+        session.add(VCenter(id=vid, name=name, host="h", port=443, username="u", password="p"))
+    await session.flush()
+
+    def vmotion(vid: uuid.UUID, minute: int, dest: str) -> EventRecord:
+        return EventRecord(
+            vcenter_id=vid, occurred_at=FROM + timedelta(minutes=minute), event_type="VmMigratedEvent",
+            vmware_key=next(_keys), notable_score=50, entity_moid="vm-1", entity_name="web-1",
+            entity_type="VirtualMachine",
+            entities=[
+                EventEntity(vcenter_id=vid, role="vm", position=0, is_primary=True, entity_moid="vm-1"),
+                EventEntity(vcenter_id=vid, role="host", position=0, is_primary=False, entity_moid=dest),
+                EventEntity(vcenter_id=vid, role="sourceHost", position=0, is_primary=False, entity_moid="host-9"),
+            ],
+        )
+
+    own = EventRecord(
+        vcenter_id=v1, occurred_at=FROM + timedelta(minutes=1), event_type="HostEvent", vmware_key=next(_keys),
+        notable_score=50, entity_moid="host-1", entity_name="esx-1",
+    )
+    legacy = EventRecord(
+        vcenter_id=v1, occurred_at=FROM + timedelta(minutes=2), event_type="LegacyEvent", vmware_key=next(_keys),
+        notable_score=50, entity_moid=None, entity_name="ESX-1",
+    )
+    related = vmotion(v1, 3, "host-1")
+    session.add_all([own, legacy, related, vmotion(v1, 4, "host-2"), vmotion(v2, 5, "host-1")])
+    await session.flush()
+
+    out = await build_incident_timeline_view(
+        session,
+        IncidentTimelineViewRequest(
+            from_time=FROM, to_time=TO, sources=["event"], vcenter_id=v1, entity_moid="host-1", entity="esx-1",
+        ),
+        owner_key="dialect-test",
+    )
+    assert [(i.id, i.entity_match) for i in out.items] == [
+        (f"event:{own.id}", "primary"), (f"event:{legacy.id}", "primary"), (f"event:{related.id}", "related"),
+    ]
+    assert sum(b.event_total for b in out.overview) == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("session", ["sqlite"], indirect=True)
+async def test_sqlite_related_entity_filter_uses_the_moid_indexes(session: AsyncSession) -> None:
+    """moid の条件の副問い合わせの枝が、events の (vcenter_id, entity_moid) の索引と、子表の部分索引で引く。
+
+    主な対象の条件を OR のまま枝にすると、SQLite は vCenter の全イベントを読む（Issue #572 の計測）。子表の部分索引
+    （所属の役割を除く）は、条件の文字列が索引と同じでないと選ばれない（バインド変数では選ばれない）。
+    """
+    from vcenter_event_assistant.services import incident_timeline_view as itv
+
+    vid = uuid.uuid4()
+    session.add(VCenter(id=vid, name="vc-plan", host="h", port=443, username="u", password="p"))
+    await session.flush()
+    scope = itv._Scope(
+        from_utc=FROM, to_utc=TO, vcenter_id=vid, entity="esx-1", entity_moid="host-1", min_score=1,
+        bucket_sec=60, bucket_count=120, max_rows=10, dialect_name="sqlite",
+        metric_name_lookback=timedelta(hours=6),
+    )
+    bind = session.get_bind()
+    stmt = select(EventRecord.id).where(*itv._event_filters(scope, FROM, TO))
+    sql = str(stmt.compile(dialect=bind.dialect, compile_kwargs={"literal_binds": True}))
+    conn = await session.connection()
+    plan = "\n".join(str(r[-1]) for r in (await conn.exec_driver_sql("EXPLAIN QUERY PLAN " + sql)).all())
+    assert plan.count("USING COVERING INDEX ix_events_vcenter_id_entity_moid") + plan.count(
+        "USING INDEX ix_events_vcenter_id_entity_moid"
+    ) == 3, plan
+    assert re.search(r"SEARCH event_entities USING (COVERING )?INDEX ix_event_entities_related_moid ", plan), plan
+    assert "SCAN" not in plan, plan
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("session", ["postgres"], indirect=True)
+async def test_postgres_related_entity_filter_does_not_scan_all_events(session: AsyncSession) -> None:
+    """PostgreSQL で、moid の条件が events と子表を索引で引き、events の全件読みにならない（Issue #572）。
+
+    ``主な対象の条件 OR id IN (子表)`` の形では、OR の中の副問い合わせ（hashed SubPlan）を BitmapOr に入れられず、
+    期間内のイベントをすべて読んで行ごとに照合した（10 万件のデータでは Seq Scan）。enable_seqscan を切ると、
+    索引で引ける計画があれば必ずそちらが選ばれるので、Seq Scan が残るのは索引で引けない形のときだけになる。
+    空の表では OR の形も時刻の索引の範囲読み＋SubPlan の Filter になるので、SubPlan が無いことも見る。
+    """
+    from vcenter_event_assistant.services import incident_timeline_view as itv
+
+    vid = uuid.uuid4()
+    scope = itv._Scope(
+        from_utc=FROM, to_utc=TO, vcenter_id=vid, entity="esx-1", entity_moid="host-1", min_score=1,
+        bucket_sec=60, bucket_count=120, max_rows=10, dialect_name="postgresql",
+        metric_name_lookback=timedelta(hours=6),
+    )
+    stmt = (
+        select(*itv._event_list_columns(scope))
+        .where(*itv._event_filters(scope, FROM, TO))
+        .order_by(EventRecord.occurred_at, EventRecord.id)
+    )
+    sql = str(stmt.compile(dialect=pg_asyncpg.dialect(), compile_kwargs={"literal_binds": True}))  # type: ignore[attr-defined]
+    conn = await session.connection()
+    await conn.exec_driver_sql("SET LOCAL enable_seqscan = off")
+    plan = "\n".join(str(r[0]) for r in (await conn.exec_driver_sql("EXPLAIN " + sql)).all())
+    # 空の表では events 側の索引の選び方は統計で変わるので、全件読みが無いことと子表の索引だけを見る
+    assert "Seq Scan" not in plan, plan
+    assert "SubPlan" not in plan, plan
+    # 子表は所属の役割を除いた部分索引で引く（条件の文字列が索引と同じなので、汎用の計画でも選べる）
+    assert "ix_event_entities_related_moid" in plan, plan
 
 
 @pytest.mark.asyncio

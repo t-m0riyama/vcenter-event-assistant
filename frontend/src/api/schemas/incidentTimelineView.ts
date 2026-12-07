@@ -53,6 +53,11 @@ export const timelineViewItemSchema = z.object({
   vcenter_name: z.string().nullable().optional(),
   score: z.number().nullable().optional(),
   config_change_kind: z.string().nullable().optional(),
+  /**
+   * moid で絞ったときのイベントの行だけに入る。`related` は、絞り込んだ対象が主な対象ではなく、
+   * 関連する対象（vMotion の移動先のホストなど）として入っている行。保存済みの古い結果には無い。
+   */
+  entity_match: z.enum(['primary', 'related']).nullable().optional(),
   count: z.number().int().min(1).default(1),
   ref: timelineItemRefSchema.default({}),
 })

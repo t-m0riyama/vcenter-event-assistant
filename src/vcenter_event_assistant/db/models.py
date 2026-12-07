@@ -333,11 +333,35 @@ class EventRecord(Base):
     )
 
 
+# タイムラインを moid で絞るとき、関連する対象として数えない子表の役割（Issue #572）。vCenter の基底の Event は、
+# ホストと VM のほぼすべてのイベントに、所属するクラスタ（computeResource）とデータセンター（datacenter）を付ける
+# （plugin-api の vmware.event_entities）。これを数えると、クラスタやデータセンターで絞った結果が vCenter 全体の
+# イベントになり、一覧の上限も超える。所属は出来事の当事者ではないので除く。parent・newParent・resourcePool など、
+# 移動や作成のイベントで当事者として付く役割は残す。外部のプラグインが独自に入れる役割も残す（除くのはここに
+# 挙げた名前だけ）。主な対象がクラスタのイベントは、events の主な対象の列で一致する。
+MEMBERSHIP_ENTITY_ROLES = frozenset({"computeResource", "datacenter"})
+# 部分索引 ix_event_entities_related_moid の条件。問い合わせにも同じ文字列を使う。SQLite はバインド変数の条件から
+# 部分索引を選べないので、固定の定数を SQL の文字列にする（値はこの定数だけで、利用者の入力は入らない）。
+# 変えるときは索引を作り直す移行を足す。
+RELATED_ENTITY_ROLE_PREDICATE = "role NOT IN ({})".format(
+    ", ".join(f"'{role}'" for role in sorted(MEMBERSHIP_ENTITY_ROLES))
+)
+
+
 class EventEntity(Base):
     __tablename__ = "event_entities"
     __table_args__ = (
         UniqueConstraint("event_id", "role", "position", name="uq_event_entities_event_id_role_position"),
         Index("ix_event_entities_vcenter_id_entity_moid", "vcenter_id", "entity_moid"),
+        # 関連する対象の照合用。所属の行（vCenter のほぼ全イベントに付く）を含めず、event_id まで索引で読む
+        Index(
+            "ix_event_entities_related_moid",
+            "vcenter_id",
+            "entity_moid",
+            "event_id",
+            sqlite_where=text(RELATED_ENTITY_ROLE_PREDICATE),
+            postgresql_where=text(RELATED_ENTITY_ROLE_PREDICATE),
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

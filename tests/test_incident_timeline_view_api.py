@@ -19,8 +19,11 @@ from sqlalchemy import literal, select
 from httpx import AsyncClient
 from pydantic import ValidationError
 
-from vcenter_event_assistant.api.schemas.incident_timeline_view import IncidentTimelineViewRequest
-from vcenter_event_assistant.db.models import AlertHistory, AlertRule, EventRecord, MetricSample, VCenter
+from vcenter_event_assistant.api.schemas.incident_timeline_view import (
+    IncidentTimelineViewItem,
+    IncidentTimelineViewRequest,
+)
+from vcenter_event_assistant.db.models import AlertHistory, AlertRule, EventEntity, EventRecord, MetricSample, VCenter
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.alerting.alert_eval_common import metric_context_key
 from vcenter_event_assistant.services.chat.aggregation_limiter import aggregation_slot
@@ -2044,3 +2047,165 @@ async def test_empty_event_entity_moid_is_treated_as_missing(client: AsyncClient
     ]
     (top,) = data["highlights"]["top_entities"]
     assert (top["entity_moid"], top["entity_name"], top["item_count"]) == ("host-1", "web-1", 3)
+
+
+# --- 関連する対象（子の表 event_entities）での絞り込み（Issue #572） -----------------------
+
+
+async def _children(vid: uuid.UUID, event_id: int, *entities: tuple[str, str, str | None, str]) -> None:
+    """子の表に行を足す。entity は (role, moid, name, entity_type)。先頭を主な対象にする。"""
+    async with session_scope() as session:
+        for position, (role, moid, name, entity_type) in enumerate(entities):
+            session.add(
+                EventEntity(
+                    event_id=event_id, vcenter_id=vid, role=role, position=position,
+                    is_primary=position == 0, entity_type=entity_type, entity_moid=moid, entity_name=name,
+                )
+            )
+
+
+async def _vmotion_to(vid: uuid.UUID, minute: float, *, vm: str, dest: str, source: str, score: int = 50) -> int:
+    (event_id,) = await _events(
+        vid, (minute, "VmMigratedEvent", vm, score, {"entity_moid": vm, "entity_type": "VirtualMachine"})
+    )
+    await _children(
+        vid, event_id,
+        ("vm", vm, vm, "VirtualMachine"),
+        ("host", dest, dest, "HostSystem"),
+        ("sourceHost", source, source, "HostSystem"),
+        ("ds", "datastore-1", "ds1", "Datastore"),
+    )
+    return event_id
+
+
+@pytest.mark.asyncio
+async def test_entity_moid_filter_includes_events_with_related_entity(client: AsyncClient) -> None:
+    vid = await _vcenter()
+    other = await _vcenter("vc-2")
+    (own,) = await _events(vid, (1, "HostEvent", "host-1", 50, {"entity_moid": "host-1"}))
+    await _children(vid, own, ("host", "host-1", "host-1", "HostSystem"))
+    moved_in = await _vmotion_to(vid, 2, vm="vm-1", dest="host-1", source="host-2")
+    moved_out = await _vmotion_to(vid, 3, vm="vm-2", dest="host-3", source="host-1")
+    await _vmotion_to(vid, 4, vm="vm-3", dest="host-3", source="host-2")
+    # 別の vCenter の同じ moid は拾わない
+    await _vmotion_to(other, 5, vm="vm-1", dest="host-1", source="host-2")
+    # 子の表の行が無い古いイベントも、主な対象なら拾う
+    (legacy,) = await _events(vid, (6, "HostEvent", "host-1", 50, {"entity_moid": "host-1"}))
+
+    data = await _post(client, vcenter_id=str(vid), entity_moid="host-1", entity="host-1", sources=["event"])
+    got = [(i["id"], i["entity_match"]) for i in data["items"]]
+    assert got == [
+        (f"event:{own}", "primary"),
+        (f"event:{moved_in}", "related"),
+        (f"event:{moved_out}", "related"),
+        (f"event:{legacy}", "primary"),
+    ]
+    # 件数の推移（DB 側の GROUP BY）と一覧が食い違わない
+    assert sum(b["event_total"] for b in data["overview"]) == 4
+    assert sum(b["event_notable"] for b in data["overview"]) == 4
+    assert data["total_items"] == 4
+
+    # 絞り込みが無いとき、moid で絞らないときは印を付けない
+    unfiltered = await _post(client, vcenter_id=str(vid), sources=["event"])
+    assert {i["entity_match"] for i in unfiltered["items"]} == {None}
+    by_name = await _post(client, vcenter_id=str(vid), entity="host-1", sources=["event"])
+    # 名前だけの絞り込みは今までどおり主な対象の名前だけを見る（同じ種別の 2 件は 1 行にまとまる）
+    assert [(i["id"], i["count"], i["entity_match"]) for i in by_name["items"]] == [(f"event:{own}", 2, None)]
+
+
+@pytest.mark.asyncio
+async def test_membership_roles_do_not_count_as_related_entities(client: AsyncClient) -> None:
+    """所属（computeResource・datacenter）だけで子の表に入るイベントは、関連として数えない。
+
+    組み込みの収集はホストと VM のほぼすべてのイベントに所属のクラスタとデータセンターを入れるので、数えると
+    クラスタで絞った結果が vCenter 全体になる。当事者の役割（host・移動先・failedHost・独自の役割）は残す。
+    """
+    vid = await _vcenter()
+    (vm_event,) = await _events(vid, (1, "VmPoweredOnEvent", "web-1", 50, {"entity_moid": "vm-1"}))
+    await _children(
+        vid, vm_event,
+        ("vm", "vm-1", "web-1", "VirtualMachine"),
+        ("host", "host-1", "esx-1", "HostSystem"),
+        ("computeResource", "domain-c1", "cluster-1", "ClusterComputeResource"),
+        ("datacenter", "datacenter-1", "dc-1", "Datacenter"),
+    )
+    moved_in = await _vmotion_to(vid, 2, vm="vm-2", dest="host-1", source="host-2")
+    await _children(vid, moved_in, ("computeResource", "domain-c1", "cluster-1", "ClusterComputeResource"))
+    (cluster_event,) = await _events(vid, (3, "ClusterReconfiguredEvent", "cluster-1", 50, {"entity_moid": "domain-c1"}))
+    await _children(
+        vid, cluster_event,
+        ("computeResource", "domain-c1", "cluster-1", "ClusterComputeResource"),
+        ("datacenter", "datacenter-1", "dc-1", "Datacenter"),
+    )
+    (failover,) = await _events(vid, (4, "ClusterFailoverActionTriggeredEvent", "esx-3", 50, {"entity_moid": "host-3"}))
+    await _children(
+        vid, failover,
+        ("failedHost", "host-3", "esx-3", "HostSystem"),
+        ("computeResource", "domain-c1", "cluster-1", "ClusterComputeResource"),
+    )
+    (plugin_event,) = await _events(vid, (5, "CustomEvent", "web-5", 50, {"entity_moid": "vm-5"}))
+    await _children(
+        vid, plugin_event,
+        ("vm", "vm-5", "web-5", "VirtualMachine"),
+        ("clusterOfInterest", "domain-c1", "cluster-1", "ClusterComputeResource"),
+    )
+
+    by_cluster = await _post(client, vcenter_id=str(vid), entity_moid="domain-c1", entity="cluster-1", sources=["event"])
+    # 主な対象がクラスタのイベントと、外部のプラグインの独自の役割だけ。所属だけのイベントは出ない
+    assert [(i["id"], i["entity_match"]) for i in by_cluster["items"]] == [
+        (f"event:{cluster_event}", "primary"),
+        (f"event:{plugin_event}", "related"),
+    ]
+    assert sum(b["event_total"] for b in by_cluster["overview"]) == 2
+    by_dc = await _post(client, vcenter_id=str(vid), entity_moid="datacenter-1", entity="dc-1", sources=["event"])
+    assert by_dc["items"] == []
+
+    # ホストで絞ると、そのホストの上の VM のイベント（役割 host）と、移動先だった vMotion が関連で出る
+    by_host = await _post(client, vcenter_id=str(vid), entity_moid="host-1", entity="esx-1", sources=["event"])
+    assert [(i["id"], i["entity_match"]) for i in by_host["items"]] == [
+        (f"event:{vm_event}", "related"),
+        (f"event:{moved_in}", "related"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_related_entity_match_does_not_merge_with_primary_rows(client: AsyncClient) -> None:
+    vid = await _vcenter()
+    # moid の無い古い行は名前で主に一致し、同じ名前で子の表に一致する行とは別の行にする
+    (by_name,) = await _events(vid, (1, "VmEvent", "web-1", 50, {"entity_moid": ""}))
+    (related,) = await _events(vid, (2, "VmEvent", "web-1", 50, {"entity_moid": "vm-9"}))
+    await _children(vid, related, ("vm", "vm-9", "web-1", "VirtualMachine"), ("host", "host-1", "esx", "HostSystem"))
+
+    data = await _post(client, vcenter_id=str(vid), entity_moid="host-1", entity="web-1", sources=["event"])
+    assert [(i["id"], i["count"], i["entity_match"]) for i in data["items"]] == [
+        (f"event:{by_name}", 1, "primary"), (f"event:{related}", 1, "related"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_related_entity_applies_to_previous_period_and_config_changes(client: AsyncClient) -> None:
+    vid = await _vcenter()
+    # 直前の期間（-120〜0 分）に同じ種別の関連するイベントがあれば、新しい種別にしない
+    await _vmotion_to(vid, -30, vm="vm-1", dest="host-1", source="host-2")
+    await _vmotion_to(vid, 10, vm="vm-2", dest="host-1", source="host-2")
+    # スコアが低い構成変更も、関連する対象として補う
+    (change,) = await _events(
+        vid, (20, "esx.audit.maintenancemode.entered", "cluster", 0, {"entity_moid": "domain-c1"})
+    )
+    await _children(
+        vid, change,
+        ("computeResource", "domain-c1", "cluster", "ClusterComputeResource"),
+        ("host", "host-1", "host-1", "HostSystem"),
+    )
+
+    data = await _post(client, vcenter_id=str(vid), entity_moid="host-1", sources=["event"])
+    assert data["highlights"]["new_event_types"] == []
+    added = [i for i in data["items"] if i["config_change_kind"] is not None]
+    assert [(i["id"], i["entity_match"]) for i in added] == [(f"event:{change}", "related")]
+
+
+def test_saved_item_without_entity_match_key_is_readable() -> None:
+    item = IncidentTimelineViewItem.model_validate(
+        {"id": "event:1", "kind": "event", "timestamp_utc": "2026-03-22T00:00:00Z", "level": "info", "title": "E"}
+    )
+    assert item.entity_match is None

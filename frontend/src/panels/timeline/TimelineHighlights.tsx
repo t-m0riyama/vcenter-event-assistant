@@ -13,6 +13,7 @@ import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/format
 import { chronologicalClues } from './clueTimeline'
 import { ClueRowActions } from './ClueRowActions'
 import { clueFocusProps, type ClueActions, type ClueTab } from './clueLinks'
+import { RelatedEntityMark } from './RelatedEntityMark'
 import { CONFIG_CHANGE_LABELS, KIND_LABELS, LEVEL_BADGE_CLASS, LEVEL_LABELS, titleStartsWithEntity } from './timelineLabels'
 
 const CLUE_TABS: readonly ClueTab[] = ['detection', 'comparison']
@@ -80,7 +81,7 @@ export function ClueChronology({ source, timeZone, hasUnjudgedClues }: {
       </summary>
       {clues.length > 0 ? (
         <ol aria-labelledby={headingId}>
-          {clues.map(({ kind, title, target, timeMs }, index) => {
+          {clues.map(({ kind, title, target, timeMs, related }, index) => {
             const iso = timeMs === null ? null : new Date(timeMs).toISOString()
             return (
               <li key={index}>
@@ -88,7 +89,11 @@ export function ClueChronology({ source, timeZone, hasUnjudgedClues }: {
                   {iso ? <time dateTime={iso}>{formatIsoInTimeZone(iso, timeZone)}</time> : '時刻の記録なし'}
                   {'・'}{CHRONOLOGY_LABELS[kind]}
                 </span>
-                <span>{title}{target && !titleStartsWithEntity(title, target) && `（${target}）`}</span>
+                <span>
+                  {title}{target && !titleStartsWithEntity(title, target) && `（${target}）`}
+                  {/* 最初の兆候が関連する対象としての一致なら、カードと同じ印を付ける（Issue #572） */}
+                  {related && <>{' '}<RelatedEntityMark item={{ entity_match: 'related' }} /></>}
+                </span>
               </li>
             )
           })}
@@ -123,7 +128,8 @@ export function FirstSignalCard({ first, clueActions, timeZone, onSetAnchor, can
       <p>
         {formatIsoInTimeZone(first.timestamp_utc, timeZone)}{' '}
         <span className={LEVEL_BADGE_CLASS[first.level]}>{LEVEL_LABELS[first.level]}</span>{' '}
-        <span className="timeline-highlights__kind">{KIND_LABELS[first.kind]}</span>
+        <span className="timeline-highlights__kind">{KIND_LABELS[first.kind]}</span>{' '}
+        <RelatedEntityMark item={first} />
       </p>
       <p>{label}</p>
       <div className="timeline-highlights__actions">

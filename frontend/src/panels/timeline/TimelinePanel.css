@@ -1822,6 +1822,11 @@
   color: var(--color-text-primary);
 }
 
+/* 絞り込んだ対象が、主な対象ではなく関連する対象として入っているイベント。主な対象の行と破線で見分ける */
+.timeline-row__related-mark {
+  border-style: dashed;
+}
+
 .timeline-row__count,
 .timeline-row__anchor-mark {
   font-size: var(--font-size-caption1);
