@@ -215,7 +215,7 @@ _WARNING_SEVERITIES = frozenset({"warning", "warn"})
 _ALERT_LEVELS: frozenset[str] = frozenset({"critical", "error", "warning"})
 
 EntityMatch = Literal["primary", "related"]
-# 関連する対象の照合で子の表を引く部分索引（モデルと移行 6c7d8e9f0a1b で作る）
+# 関連する対象の照合で子の表を引く部分索引（モデルと移行 c572e1a7d0b4 で作る）
 _RELATED_MOID_INDEX = "ix_event_entities_related_moid"
 
 

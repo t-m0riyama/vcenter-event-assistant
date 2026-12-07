@@ -360,7 +360,7 @@ def test_related_entity_index_predicate_matches_the_model() -> None:
 
     from vcenter_event_assistant.db.models import RELATED_ENTITY_ROLE_PREDICATE
 
-    path = Path(__file__).resolve().parents[1] / "alembic/versions/6c7d8e9f0a1b_add_event_entities_related_moid_index.py"
+    path = Path(__file__).resolve().parents[1] / "alembic/versions/c572e1a7d0b4_add_event_entities_related_moid_index.py"
     spec = importlib.util.spec_from_file_location("related_moid_migration", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -417,7 +417,7 @@ async def test_event_entities_migration_round_trip(tmp_path, backend) -> None:
         }
         assert indexes == {
             "ix_event_entities_vcenter_id_entity_moid": ["vcenter_id", "entity_moid"],
-            # 移行 6c7d8e9f0a1b（Issue #572）の、所属の役割を除いた部分索引
+            # 移行 c572e1a7d0b4（Issue #572）の、所属の役割を除いた部分索引
             "ix_event_entities_related_moid": ["vcenter_id", "entity_moid", "event_id"],
         }
         keys = inspector.get_foreign_keys("event_entities")

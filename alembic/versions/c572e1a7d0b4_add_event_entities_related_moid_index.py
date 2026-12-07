@@ -4,14 +4,17 @@ The timeline filter by moid also matches the child table event_entities. Members
 (computeResource, datacenter) are on almost every event and are not counted, so the index leaves
 them out. Without it, filtering by a cluster reads every child row of the cluster.
 
-Revision ID: 6c7d8e9f0a1b
+Revision ID: c572e1a7d0b4
 Revises: 5b6c7d8e9f0a
+
+The ID does not follow the sequential pattern: 6c7d8e9f0a1b is taken by the Issue #570 branch.
+When branches with other migrations from 5b6c7d8e9f0a are merged, set down_revision to the new head.
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "6c7d8e9f0a1b"
+revision = "c572e1a7d0b4"
 down_revision = "5b6c7d8e9f0a"
 branch_labels = None
 depends_on = None
