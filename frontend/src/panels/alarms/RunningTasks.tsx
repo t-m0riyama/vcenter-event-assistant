@@ -105,6 +105,14 @@ function Sources({ sources, withLink = false }: { sources: Source[]; withLink?: 
 /** ダッシュボードの「実行中のタスク」。 */
 export function RunningTaskSummary() {
   const { data, error, loading } = useAlarmRequest('/api/tasks/running/summary', parseSummary)
+  if (data?.status === 'disabled') {
+    // 収集が無効なら表は出さず 1 行にする（Issue #542）
+    return (
+      <section aria-label="実行中のタスク" className="collection-off">
+        <p className="hint collection-off__text">実行中のタスク: 収集は無効です（サーバーの設定）。</p>
+      </section>
+    )
+  }
   return (
     <section aria-label="実行中のタスク">
       <h3>実行中のタスク</h3>

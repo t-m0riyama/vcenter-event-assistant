@@ -118,6 +118,15 @@
   }
 }
 
+/* 現在のアラーム・実行中のタスク。収集が無効なら 1 行の案内になる（Issue #542） */
+.summary-panel__collections {
+  margin-top: var(--spacing-6);
+}
+
+.summary-panel__collections .collection-off__text {
+  margin: var(--spacing-1) 0;
+}
+
 /* vCenter が 0 台のときの案内（Issue #513）。統計のカードと同じ地に、左の線で目を引く */
 .summary-empty-guide {
   display: flex;

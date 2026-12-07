@@ -63,6 +63,20 @@ test.describe('概要（空データ）', () => {
     await expect(notableSummary).toContainText('該当なし')
     await expectNoErrorBanner(page)
   })
+
+  test('先頭の「対処が必要なもの」に 4 つの区画の件数が出る（Issue #542）', async ({ page }) => {
+    await page.goto('/')
+    await page.getByRole('button', { name: '概要' }).click()
+
+    const attention = page.getByRole('region', { name: '対処が必要なもの' })
+    await expect(attention).toBeVisible()
+    for (const name of ['発火中のアラート', '重大アラーム', '障害パターン（直近 24 時間）', '未解決のインシデント']) {
+      await expect(attention.getByRole('region', { name }).getByTestId('attention-count')).toBeVisible()
+    }
+    await expect(attention.getByText('対応中・様子見のインシデントはありません')).toBeVisible()
+    await expect(attention.getByRole('alert')).toHaveCount(0)
+    await expectNoErrorBanner(page)
+  })
 })
 
 test.describe('イベント（空）', () => {

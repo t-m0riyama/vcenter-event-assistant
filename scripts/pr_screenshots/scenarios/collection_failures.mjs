@@ -2,7 +2,8 @@
 export async function shots(page, { base, save }) {
   await page.goto(`${base}/#/settings/vcenters`)
   await page.getByRole('columnheader', { name: '関係の収集' }).waitFor()
-  await page.getByText('lab-vc-02').first().waitFor()
+  // 隠れた概要の「対処が必要なもの」（Issue #542）に vCenter 名が出ることがあるので、表示中のものに絞る
+  await page.getByText('lab-vc-02').filter({ visible: true }).first().waitFor()
   await page.waitForTimeout(800)
   const table = page.locator('table:has(th:has-text("関係の収集"))').first()
   await save('vcenters', table)

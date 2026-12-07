@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime
 
 from pydantic import BaseModel, Field, field_validator
@@ -84,3 +85,64 @@ class DashboardSummary(BaseModel):
     high_cpu_hosts: list[HighCpuHostRow]
     high_mem_hosts: list[HighMemHostRow]
     top_event_types_24h: list[EventTypeCountRow]
+
+
+class DashboardFiringAlertRow(BaseModel):
+    """発火中のアラート 1 件（概要の「対処が必要なもの」）。対象は通知履歴と同じ規則で解決する。"""
+
+    rule_id: int
+    rule_name: str
+    rule_type: str
+    alert_level: str = Field(description="critical / error / warning")
+    context_key: str
+    fired_at: datetime
+    vcenter_id: uuid.UUID | None = Field(description="event_score のアラートは vCenter にまたがるので null")
+    vcenter_name: str | None
+    entity_moid: str | None
+    entity_name: str | None
+
+    @field_validator("fired_at", mode="before")
+    @classmethod
+    def fired_at_to_utc(cls, v: object) -> datetime:
+        return _normalize_to_utc(v)
+
+
+class DashboardFiringAlerts(BaseModel):
+    total: int = Field(description="有効なルールで発火中のアラートの数（/api/dashboard/attention の firing_alerts と同じ）")
+    enabled_rule_count: int = Field(description="有効なアラートルールの数。0 のときは何も確かめていない")
+    items: list[DashboardFiringAlertRow] = Field(description="重大度の高い順、同じ重大度では新しい順の先頭 3 件")
+
+
+class DashboardDetectedPatternRow(BaseModel):
+    """直近 24 時間に検知した障害パターン 1 件。"""
+
+    pattern_id: str
+    title: str
+    level: str = Field(description="critical / error / warning")
+    vcenter_id: uuid.UUID
+    vcenter_name: str | None
+    entity_moid: str
+    entity_name: str | None
+    entity_type: str | None
+    first_utc: datetime
+    last_utc: datetime
+    event_count: int
+    device_id: str | None = None
+
+    @field_validator("first_utc", "last_utc", mode="before")
+    @classmethod
+    def times_to_utc(cls, v: object) -> datetime:
+        return _normalize_to_utc(v)
+
+
+class DashboardDetectedPatterns(BaseModel):
+    total: int = Field(description="直近 24 時間に検知した数（全 vCenter）")
+    pattern_count: int = Field(description="判定に使った組み込みのパターンの数")
+    omitted_patterns: list[str] = Field(description="行数の上限を超えて判定を省いたパターンの ID")
+    evaluated_at: datetime = Field(description="判定した時刻。短い間は同じ判定を返す")
+    items: list[DashboardDetectedPatternRow] = Field(description="レベルの高い順、新しい順の先頭 3 件")
+
+    @field_validator("evaluated_at", mode="before")
+    @classmethod
+    def evaluated_at_to_utc(cls, v: object) -> datetime:
+        return _normalize_to_utc(v)
