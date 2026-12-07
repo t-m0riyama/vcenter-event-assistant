@@ -256,9 +256,9 @@ export default function App() {
         id: 'digests',
         label: 'ダイジェスト',
         panelLabel: 'ダイジェスト',
-        render: (onError) => (
+        render: (onError, active) => (
           <Suspense fallback={<p className="hint">ダイジェストを読み込み中…</p>}>
-            <DigestsPanel onError={onError} />
+            <DigestsPanel onError={onError} active={active} />
           </Suspense>
         ),
       },
