@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -96,12 +97,34 @@ class DetectedPatterns:
 
 
 _cache: tuple[float, DetectedPatterns] | None = None
+# 使い回しが切れた瞬間に要求が重なっても判定を 1 回にまとめる錠。asyncio.Lock はイベントループに結び付くので、
+# ループが替わったら（テストなど）作り直す
+_lock: asyncio.Lock | None = None
+_lock_loop: asyncio.AbstractEventLoop | None = None
+
+
+def _detection_lock() -> asyncio.Lock:
+    global _lock, _lock_loop
+    loop = asyncio.get_running_loop()
+    if _lock is None or _lock_loop is not loop:
+        _lock = asyncio.Lock()
+        _lock_loop = loop
+    return _lock
+
+
+def _fresh_cache() -> DetectedPatterns | None:
+    cached = _cache
+    if cached is not None and time.monotonic() - cached[0] < DETECTED_PATTERNS_CACHE_SECONDS:
+        return cached[1]
+    return None
 
 
 def reset_detected_patterns_cache() -> None:
     """テスト用: 覚えている判定を捨てる。"""
-    global _cache
+    global _cache, _lock, _lock_loop
     _cache = None
+    _lock = None
+    _lock_loop = None
 
 
 async def detected_patterns_last_24h(session: AsyncSession) -> DetectedPatterns:
@@ -109,18 +132,24 @@ async def detected_patterns_last_24h(session: AsyncSession) -> DetectedPatterns:
 
     判定はタイムラインと同じ ``query_event_patterns``（パターンごとに索引を使う問い合わせ 1 本、行数の上限つき）。
     覚えるのはプロセスの中だけで、複数のワーカーではワーカーごとに判定する。
+    使い回しが切れたときに要求が重なっても、判定は 1 回にまとめ、待っていた要求はその結果を返す。
+    判定が例外になったときは覚えない（待っていた要求は、それぞれ判定し直す）。
     """
     global _cache
-    cached = _cache
-    if cached is not None and time.monotonic() - cached[0] < DETECTED_PATTERNS_CACHE_SECONDS:
-        return cached[1]
-    now = datetime.now(timezone.utc)
-    detections, omitted = await query_event_patterns(
-        session, now - DETECTED_PATTERNS_WINDOW, now, vcenter_id=None, entity_moid=None
-    )
-    sort_detections_for_display(detections)
-    result = DetectedPatterns(
-        evaluated_at=now, detections=detections, omitted=omitted, pattern_count=len(BUILTIN_PATTERNS)
-    )
-    _cache = (time.monotonic(), result)
-    return result
+    cached = _fresh_cache()
+    if cached is not None:
+        return cached
+    async with _detection_lock():
+        cached = _fresh_cache()
+        if cached is not None:
+            return cached
+        now = datetime.now(timezone.utc)
+        detections, omitted = await query_event_patterns(
+            session, now - DETECTED_PATTERNS_WINDOW, now, vcenter_id=None, entity_moid=None
+        )
+        sort_detections_for_display(detections)
+        result = DetectedPatterns(
+            evaluated_at=now, detections=detections, omitted=omitted, pattern_count=len(BUILTIN_PATTERNS)
+        )
+        _cache = (time.monotonic(), result)
+        return result

@@ -42,7 +42,8 @@ export async function shots(page, { base, save }) {
   // 設定の vCenter: 関係の収集と構成の読み取りの状態。
   await page.goto(`${base}/#/settings/vcenters`)
   await page.getByRole('columnheader', { name: '関係の収集' }).waitFor()
-  await page.getByText(VCENTER).first().waitFor()
+  // 隠れた概要の「対処が必要なもの」（Issue #542）に vCenter 名が出ることがあるので、表示中のものに絞る
+  await page.getByText(VCENTER).filter({ visible: true }).first().waitFor()
   await page.waitForTimeout(800)
   await save('vcenters', page.locator('table:has(th:has-text("関係の収集"))').first())
 }

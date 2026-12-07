@@ -96,7 +96,7 @@ function AttentionCard({ id, title, noun, count, list, hasData, announceError, c
   title: string
   /** 失敗の文の主語 */
   noun: string
-  /** 件数。取得できていない・確かめていないときは null（0 件と区別する） */
+  /** 件数。取得できていない・確かめていないときは null（「—」。0 件と区別する） */
   count: number | null
   list: ListLoad
   hasData: boolean
@@ -114,19 +114,30 @@ function AttentionCard({ id, title, noun, count, list, hasData, announceError, c
         <h3 id={titleId} className="summary-attention__card-title">{title}</h3>
         <span className="summary-attention__count" data-testid="attention-count">{countLabel(count)}</span>
       </div>
-      <ListState list={list} noun={noun} hasRows={hasData} timeZone={timeZone} empty="" className="summary-attention__body" announceError={announceError}>
+      <ListState
+        list={list}
+        noun={noun}
+        hasRows={hasData}
+        timeZone={timeZone}
+        empty=""
+        className="summary-attention__body"
+        announceError={announceError}
+        // 本体の失敗の間は再試行が 4 つ並ぶので、どの区画のものか名前で分かるようにする
+        retryLabel={`${title}を再試行`}
+      >
         {children}
       </ListState>
     </section>
   )
 }
 
+/** 1 行。名前（対象を添える）は 1 行に収めて省略し、全体は title で見せる。下の段に時刻などを添える。 */
 function Row({ badge, badgeClass, link, meta }: { badge: string; badgeClass: string; link: ReactNode; meta: string }) {
   return (
     <li className="summary-attention__row">
       <span className={badgeClass}>{badge}</span>
       <span className="summary-attention__link">{link}</span>
-      <span className="summary-attention__meta">{meta}</span>
+      <span className="summary-attention__meta" title={meta}>{meta}</span>
     </li>
   )
 }
@@ -139,30 +150,40 @@ function Note({ children }: { children: ReactNode }) {
   return <p className="summary-attention__note">{children}</p>
 }
 
-function More({ hidden, href, where }: { hidden: number; href: string; where: string }) {
+function More({ hidden, href, label }: { hidden: number; href: string; label: string }) {
   if (hidden <= 0) return null
   return (
     <a className="summary-attention__more" href={href}>
-      ほか {hidden} 件を{where}で見る
+      {label}
     </a>
   )
 }
 
-function withTarget(target: string | null | undefined, time: string) {
-  return target ? `${target}・${time}` : time
+/** リンクの文字。同じ名前のパターンやルールが並んでも見分けられるよう、対象名を添える */
+function withTarget(name: string, target: string | null | undefined) {
+  return target ? `${name}・${target}` : name
 }
+
+/** 下の段の文（時刻、vCenter が 2 台以上なら vCenter 名、ほか） */
+function metaText(...parts: (string | null | undefined)[]) {
+  return parts.filter(Boolean).join('・')
+}
+
+const noVcenterName = () => undefined
 
 /**
  * 概要の先頭の「対処が必要なもの」（Issue #542）。発火中のアラート・重大アラーム・直近 24 時間の障害パターン・
  * 未解決のインシデントの件数と先頭の行を出し、各行から起点付きのタイムラインかインシデントの詳細を開く。
  */
-export function AttentionSection({ active = true, summaryFailed = false }: {
+export function AttentionSection({ active = true, summaryFailed = false, vcenterNameOf = noVcenterName }: {
   active?: boolean
   /**
    * 概要の本体の取得が失敗し、上の帯が既に失敗を知らせているか。そのときは区画の失敗を alert として重ねず、
    * 区画の中に理由と「再試行」だけを出す。区画だけが失敗したときは、区画の中の alert で知らせる。
    */
   summaryFailed?: boolean
+  /** 行に添える vCenter 名。1 台だけなら undefined を返す（Issue #543 と同じ規則） */
+  vcenterNameOf?: (vcenterId: string) => string | undefined
 }) {
   const { timeZone } = useTimeZone()
   const { autoRefreshEnabled, autoRefreshIntervalMinutes } = useAutoRefreshPreferences()
@@ -193,16 +214,24 @@ export function AttentionSection({ active = true, summaryFailed = false }: {
   }, [active])
 
   const time = (iso: string) => formatIsoInTimeZone(iso, timeZone)
+  const vcenterOf = (id: string | null | undefined) => (id ? vcenterNameOf(id) : undefined)
   const alarmView = alarms.data ? summarizeAlarms(alarms.data) : null
+  const alarmPartial = alarmView !== null && alarmView.state === 'checked' && alarmView.readyCount < alarmView.enabledCount
+  const alarmRows = alarmView ? alarmView.rows.slice(0, ROWS_LIMIT) : []
+  // 有効なルールが無ければ確かめていないので、件数は「0 件」ではなく「—」にする
+  const alertsChecked = alerts.data !== null && alerts.data.enabled_rule_count > 0
+  const omittedPatterns = patterns.data?.omitted_patterns.length ?? 0
 
   const allReady = [alerts.list, alarms.list, patterns.list, incidents.list].every((l) => l.status === 'ready')
   let overall: string | null = null
   if (allReady && alerts.data && alarmView && patterns.data && incidents.data) {
     const total = alerts.data.total + (alarmView.state === 'checked' ? alarmView.count : 0) + patterns.data.total + incidents.data.total
     if (total === 0) {
+      // 確かめていない・一部しか確かめていないものを括弧に書き、「ありません」と言い切らない
       const unchecked = [
-        alarmView.state !== 'checked' ? 'アラーム' : null,
-        alerts.data.enabled_rule_count === 0 ? 'アラート' : null,
+        alarmView.state !== 'checked' ? 'アラーム' : alarmPartial ? '一部の vCenter のアラーム' : null,
+        alertsChecked ? null : 'アラート',
+        omittedPatterns > 0 ? '障害パターンの一部' : null,
       ].filter(Boolean)
       overall = unchecked.length === 0
         ? '確かめた範囲で、対処が必要なものはありません。'
@@ -221,7 +250,7 @@ export function AttentionSection({ active = true, summaryFailed = false }: {
           id="alerts"
           title="発火中のアラート"
           noun="発火中のアラート"
-          count={alerts.data?.total ?? null}
+          count={alertsChecked ? alerts.data!.total : null}
           list={alerts.list}
           announceError={!summaryFailed}
           hasData={alerts.data !== null}
@@ -237,7 +266,7 @@ export function AttentionSection({ active = true, summaryFailed = false }: {
               <ul className="summary-attention__rows">
                 {alerts.data.items.map((a) => {
                   const target = a.entity_name ?? a.entity_moid
-                  const label = withTarget(target, time(a.fired_at))
+                  const text = withTarget(a.rule_name, target)
                   return (
                     <Row
                       key={`${a.rule_id}:${a.context_key}`}
@@ -249,17 +278,24 @@ export function AttentionSection({ active = true, summaryFailed = false }: {
                           vcenterId={a.vcenter_id}
                           entity={a.entity_name}
                           entityMoid={a.vcenter_id ? a.entity_moid : undefined}
-                          ariaLabel={`${a.rule_name}（${label}）をタイムラインで開く`}
+                          ariaLabel={`${a.rule_name}（${target ? `${target}・` : ''}${time(a.fired_at)}）をタイムラインで開く`}
+                          title={text}
                         >
-                          {a.rule_name}
+                          {text}
                         </TimelineLink>
                       )}
-                      meta={label}
+                      meta={metaText(time(a.fired_at), vcenterOf(a.vcenter_id))}
                     />
                   )
                 })}
               </ul>
-              <More hidden={alerts.data.total - alerts.data.items.length} href={buildAppHash('alerts')} where="通知履歴" />
+              {/* 通知履歴は発火中で絞れないので、残りの件数だけ示して通知履歴を開く */}
+              {alerts.data.total > alerts.data.items.length && (
+                <p className="summary-attention__more">
+                  {`ほか ${alerts.data.total - alerts.data.items.length} 件・`}
+                  <a href={buildAppHash('alerts')}>通知履歴を開く</a>
+                </p>
+              )}
             </>
           ))}
         </AttentionCard>
@@ -277,13 +313,17 @@ export function AttentionSection({ active = true, summaryFailed = false }: {
             <>
               {alarmView.state !== 'checked' ? (
                 <Empty>{ALARM_UNCHECKED[alarmView.state]}</Empty>
-              ) : alarmView.rows.length === 0 ? (
+              ) : alarmView.count === 0 ? (
                 <Empty>{`${alarmView.readyCount} 台の vCenter で、重大アラームはありません`}</Empty>
+              ) : alarmRows.length === 0 ? (
+                // 件数はあるが、先頭のページに行が入っていない（一覧は 1 ページ 50 件）
+                <Empty>重大アラームの行はタイムラインで確かめてください</Empty>
               ) : (
                 <ul className="summary-attention__rows">
-                  {alarmView.rows.slice(0, ROWS_LIMIT).map((item) => {
+                  {alarmRows.map((item) => {
                     const name = item.alarm_name ?? item.alarm_moid
-                    const label = withTarget(item.entity_name ?? item.entity_moid, time(item.triggered_at))
+                    const target = item.entity_name ?? item.entity_moid
+                    const text = withTarget(name, target)
                     return (
                       <Row
                         key={`${item.vcenter_id}:${item.alarm_key}:${item.entity_moid}`}
@@ -295,25 +335,26 @@ export function AttentionSection({ active = true, summaryFailed = false }: {
                             vcenterId={item.vcenter_id}
                             entity={item.entity_name}
                             entityMoid={item.entity_moid}
-                            ariaLabel={`${name}（${label}）をタイムラインで開く`}
+                            ariaLabel={`${name}（${target}・${time(item.triggered_at)}）をタイムラインで開く`}
+                            title={text}
                           >
-                            {name}
+                            {text}
                           </TimelineLink>
                         )}
-                        meta={label}
+                        meta={metaText(time(item.triggered_at), vcenterOf(item.vcenter_id))}
                       />
                     )
                   })}
                 </ul>
               )}
-              {alarmView.state === 'checked' && alarmView.readyCount < alarmView.enabledCount && (
+              {alarmPartial && (
                 <Note>{`${alarmView.readyCount}/${alarmView.enabledCount} 台の vCenter だけを確かめました`}</Note>
               )}
               {alarmView.state === 'checked' && (
                 <More
-                  hidden={alarmView.count - Math.min(alarmView.rows.length, ROWS_LIMIT)}
+                  hidden={alarmView.count - alarmRows.length}
                   href={buildTimelineHash(DEFAULT_TIMELINE_CONDITIONS)}
-                  where="タイムライン"
+                  label={`ほか ${alarmView.count - alarmRows.length} 件の重大アラームをタイムラインで見る`}
                 />
               )}
             </>
@@ -332,11 +373,16 @@ export function AttentionSection({ active = true, summaryFailed = false }: {
           {patterns.data && (
             <>
               {patterns.data.items.length === 0 ? (
-                <Empty>{`組み込みの ${patterns.data.pattern_count} パターンで、検知はありません`}</Empty>
+                <Empty>
+                  {omittedPatterns > 0
+                    ? `${patterns.data.pattern_count} パターンのうち ${patterns.data.pattern_count - omittedPatterns} パターンで、検知はありません`
+                    : `組み込みの ${patterns.data.pattern_count} パターンで、検知はありません`}
+                </Empty>
               ) : (
                 <ul className="summary-attention__rows">
                   {patterns.data.items.map((p) => {
-                    const label = withTarget(p.entity_name ?? p.entity_moid, time(p.last_utc))
+                    const target = p.entity_name ?? p.entity_moid
+                    const text = withTarget(p.title, target)
                     // 起点は最後の時刻。最初の時刻まで入るよう、期間を検知の区間より広げる
                     const span = parseApiUtcInstantMs(p.last_utc) - parseApiUtcInstantMs(p.first_utc)
                     const halfWidthMs = Math.max(TIMELINE_ENTRY_HALF_WIDTH_MS, Number.isFinite(span) ? span + 5 * 60_000 : 0)
@@ -352,24 +398,25 @@ export function AttentionSection({ active = true, summaryFailed = false }: {
                             entity={p.entity_name}
                             entityMoid={p.entity_moid}
                             halfWidthMs={halfWidthMs}
-                            ariaLabel={`${p.title}（${label}）をタイムラインで開く`}
+                            ariaLabel={`${p.title}（${target}・${time(p.last_utc)}）をタイムラインで開く`}
+                            title={text}
                           >
-                            {p.title}
+                            {text}
                           </TimelineLink>
                         )}
-                        meta={`${label}・${p.event_count} 件`}
+                        meta={metaText(time(p.last_utc), vcenterOf(p.vcenter_id), `${p.event_count} 件`)}
                       />
                     )
                   })}
                 </ul>
               )}
-              {patterns.data.omitted_patterns.length > 0 && (
-                <Note>{`件数が多いため、${patterns.data.omitted_patterns.length} パターンの判定を省きました`}</Note>
+              {omittedPatterns > 0 && (
+                <Note>{`件数が多いため、${omittedPatterns} パターンの判定を省きました`}</Note>
               )}
               <More
                 hidden={patterns.data.total - patterns.data.items.length}
                 href={buildTimelineHash({ ...DEFAULT_TIMELINE_CONDITIONS, range: { mode: 'rolling', durationMs: 24 * 3_600_000 } })}
-                where="タイムライン"
+                label={`ほか ${patterns.data.total - patterns.data.items.length} 件の障害パターンをタイムラインで見る`}
               />
             </>
           )}
@@ -394,15 +441,19 @@ export function AttentionSection({ active = true, summaryFailed = false }: {
                     key={incident.id}
                     badge={INCIDENT_STATUS_LABELS[incident.status]}
                     badgeClass={INCIDENT_STATUS_BADGES[incident.status]}
-                    link={<a href={incidentHash(incident.id)}>{incident.title}</a>}
-                    meta={[
+                    link={<a href={incidentHash(incident.id)} title={incident.title}>{incident.title}</a>}
+                    meta={metaText(
                       incident.level ? LEVEL_LABELS[incident.level] : null,
                       `更新 ${time(incident.updated_at)}`,
-                    ].filter(Boolean).join('・')}
+                    )}
                   />
                 ))}
               </ul>
-              <More hidden={incidents.data.total - incidents.data.items.length} href={INCIDENTS_HASH} where="インシデント" />
+              <More
+                hidden={incidents.data.total - incidents.data.items.length}
+                href={INCIDENTS_HASH}
+                label={`ほか ${incidents.data.total - incidents.data.items.length} 件のインシデントを一覧で見る`}
+              />
             </>
           ))}
         </AttentionCard>

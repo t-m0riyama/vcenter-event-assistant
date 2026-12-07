@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -211,6 +212,51 @@ async def test_detected_patterns_are_cached_briefly(client: AsyncClient) -> None
     reset_detected_patterns_cache()
     fresh = (await client.get("/api/dashboard/detected-patterns")).json()
     assert fresh["total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_detected_patterns_concurrent_misses_run_detection_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """使い回しが切れた瞬間に要求が重なっても、判定は 1 回にまとめ、待っていた要求は同じ結果を返す。"""
+    from vcenter_event_assistant.services import dashboard_attention
+
+    calls = 0
+    release = asyncio.Event()
+
+    async def slow_query(*_args: object, **_kwargs: object) -> tuple[list[object], list[str]]:
+        nonlocal calls
+        calls += 1
+        await release.wait()
+        return [], []
+
+    monkeypatch.setattr(dashboard_attention, "query_event_patterns", slow_query)
+    tasks = [asyncio.create_task(dashboard_attention.detected_patterns_last_24h(None)) for _ in range(3)]  # type: ignore[arg-type]
+    await asyncio.sleep(0)
+    release.set()
+    results = await asyncio.gather(*tasks)
+    assert calls == 1
+    assert results[0] is results[1] is results[2]
+
+
+@pytest.mark.asyncio
+async def test_detected_patterns_failure_is_not_cached(monkeypatch: pytest.MonkeyPatch) -> None:
+    """判定が例外になったら覚えず、次の要求で判定し直す。"""
+    from vcenter_event_assistant.services import dashboard_attention
+
+    calls = 0
+
+    async def flaky_query(*_args: object, **_kwargs: object) -> tuple[list[object], list[str]]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("db down")
+        return [], []
+
+    monkeypatch.setattr(dashboard_attention, "query_event_patterns", flaky_query)
+    with pytest.raises(RuntimeError):
+        await dashboard_attention.detected_patterns_last_24h(None)  # type: ignore[arg-type]
+    result = await dashboard_attention.detected_patterns_last_24h(None)  # type: ignore[arg-type]
+    assert calls == 2
+    assert result.detections == []
 
 
 # --- 権限 ----------------------------------------------------------------------------

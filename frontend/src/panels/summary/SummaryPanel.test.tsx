@@ -338,7 +338,51 @@ describe('対処が必要なもの（Issue #542）', () => {
     show(onError)
     const box = await screen.findByRole('region', { name: '発火中のアラート' })
     expect(await within(box).findByText('発火中のアラートを取得できませんでした。down')).toBeInTheDocument()
-    expect(within(box).getByRole('button', { name: '再試行' })).toBeInTheDocument()
+    expect(within(box).getByRole('button', { name: '発火中のアラートを再試行' })).toBeInTheDocument()
+    expect(onError).toHaveBeenLastCalledWith('down')
+    expect(screen.queryAllByRole('alert')).toHaveLength(0)
+  })
+
+  it('本体も区画も失敗している間に自動更新が走っても、区画の失敗を alert にしない（帯は結果が出てから変える）', async () => {
+    let releaseSummary: () => void = () => undefined
+    let summaryCalls = 0
+    vi.mocked(apiGet).mockImplementation(async (path: string) => {
+      if (path.startsWith('/api/dashboard/summary')) {
+        summaryCalls += 1
+        if (summaryCalls === 1) throw new Error('down')
+        await new Promise<void>((resolve) => { releaseSummary = resolve })
+        throw new Error('down')
+      }
+      if (path.startsWith('/api/dashboard/firing-alerts')) throw new Error('down')
+      if (path.startsWith('/api/alarms/active')) return empty.alarms
+      if (path.startsWith('/api/dashboard/detected-patterns')) return empty.patterns
+      if (path.startsWith('/api/incidents')) return empty.incidents
+      if (path.startsWith('/api/alarms/summary')) return empty.disabled({ red_count: 0, yellow_count: 0 })
+      if (path.startsWith('/api/tasks/running/summary')) return empty.disabled({ running_count: 0, queued_count: 0, long_count: 0 })
+      if (path.startsWith('/api/vcenters')) return []
+      throw new Error(`unexpected ${path}`)
+    })
+    const onError = vi.fn()
+    const view = show(onError)
+    const box = await screen.findByRole('region', { name: '発火中のアラート' })
+    await within(box).findByText('発火中のアラートを取得できませんでした。down')
+    expect(onError).toHaveBeenLastCalledWith('down')
+    // タブを離れて戻ると、本体を silent に取り直す。応答を待つ間も帯は消さず、区画の失敗は alert にならない
+    view.rerender(
+      <TimeZoneContext.Provider value={{ timeZone: 'UTC', setTimeZone: vi.fn() }}>
+        <SummaryPanel onError={onError} active={false} />
+      </TimeZoneContext.Provider>,
+    )
+    view.rerender(
+      <TimeZoneContext.Provider value={{ timeZone: 'UTC', setTimeZone: vi.fn() }}>
+        <SummaryPanel onError={onError} active />
+      </TimeZoneContext.Provider>,
+    )
+    await waitFor(() => expect(summaryCalls).toBe(2))
+    expect(onError).not.toHaveBeenCalledWith(null)
+    expect(screen.queryAllByRole('alert')).toHaveLength(0)
+    releaseSummary()
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(2))
     expect(onError).toHaveBeenLastCalledWith('down')
     expect(screen.queryAllByRole('alert')).toHaveLength(0)
   })
@@ -348,7 +392,7 @@ describe('対処が必要なもの（Issue #542）', () => {
     show()
     const box = await screen.findByRole('region', { name: '発火中のアラート' })
     expect(await within(box).findByRole('alert')).toHaveTextContent('発火中のアラートを取得できませんでした。firing down')
-    expect(within(box).getByRole('button', { name: '再試行' })).toBeInTheDocument()
+    expect(within(box).getByRole('button', { name: '発火中のアラートを再試行' })).toBeInTheDocument()
     expect(await screen.findByText('ホストが切断')).toBeInTheDocument()
     expect(screen.getAllByRole('alert')).toHaveLength(1)
   })

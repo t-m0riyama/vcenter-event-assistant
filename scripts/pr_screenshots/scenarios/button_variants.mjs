@@ -61,7 +61,8 @@ async function openIncidentList(page, base) {
 
 async function openIncident(page, base) {
   await openIncidentList(page, base)
-  await page.getByText(INCIDENT).first().click()
+  // 概要の「対処が必要なもの」（Issue #542）にも同じ名前のリンクが出る。概要は隠れたまま残るので、表示中のものに絞る
+  await page.getByText(INCIDENT).filter({ visible: true }).first().click()
   await page.getByRole('heading', { name: '対応手順', level: 3 }).waitFor()
   await page.waitForTimeout(800)
 }

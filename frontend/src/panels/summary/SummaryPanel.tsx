@@ -69,8 +69,8 @@ export function SummaryPanel({ onError, active = true }: { onError: (e: string |
   const load = useCallback(
     async (opts?: { silent?: boolean }) => {
       const silent = opts?.silent === true
-      onError(null)
-      setBannerShown(false)
+      // 帯（onError）と bannerShown は、要求の冒頭では変えず、結果が出たときに変える。
+      // 冒頭で消すと、本体も区画も失敗している間の自動更新のたびに、区画の alert が付いたり外れたりする
       if (!silent) {
         setLoadState('loading')
       }
@@ -81,6 +81,8 @@ export function SummaryPanel({ onError, active = true }: { onError: (e: string |
         const raw = await apiGet<unknown>(`/api/dashboard/summary?${q.toString()}`)
         setData(parseSummary(raw))
         setLoadState('ready')
+        onError(null)
+        setBannerShown(false)
       } catch (e) {
         if (!silent) {
           setData(null)
@@ -140,7 +142,9 @@ export function SummaryPanel({ onError, active = true }: { onError: (e: string |
   return (
     <div className="panel">
       {loadState === 'ready' && data?.vcenter_count === 0 && <NoVCentersGuide canRegister={hasRole('admin')} />}
-      <AttentionSection active={active} summaryFailed={bannerShown} />
+      <AttentionSection active={active} summaryFailed={bannerShown} vcenterNameOf={vcenterNameOf} />
+      {/* 本体の区切り。下の「現在のアラーム」などの h3 が「対処が必要なもの」（h2）の下に入らないようにする */}
+      <h2 className="visually-hidden">統計と一覧</h2>
       {loadState === 'loading' ? (
         <div aria-busy="true" aria-label="概要を読み込み中">
           <div className="stats">

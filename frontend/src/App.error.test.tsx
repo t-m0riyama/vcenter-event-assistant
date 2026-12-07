@@ -110,7 +110,7 @@ describe('App error display', () => {
     expect(document.querySelector('.app-error-banner')).not.toBeInTheDocument()
     // 「対処が必要なもの」の区画も失敗するが、帯と同じ失敗を alert として重ねず、区画の中に再試行だけを出す（Issue #542）
     const attention = within(mainRegion()).getByRole('region', { name: '対処が必要なもの' })
-    await waitFor(() => expect(within(attention).getAllByRole('button', { name: '再試行' })).toHaveLength(4))
+    await waitFor(() => expect(within(attention).getAllByRole('button', { name: /を再試行$/ })).toHaveLength(4))
     expect(within(mainRegion()).getAllByRole('alert')).toHaveLength(1)
   })
 

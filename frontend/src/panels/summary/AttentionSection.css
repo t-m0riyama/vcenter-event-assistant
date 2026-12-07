@@ -1,6 +1,7 @@
 /*
  * 概要の「対処が必要なもの」（Issue #542）。
- * 1366×768 で 4 種類の件数がスクロールせずに見えるよう、1024px 以上では 4 列に並べ、件数を各区画の見出しの行に置く。
+ * 1366×768 で 4 種類の件数がスクロールせずに見えるよう、1200px 以上では 4 列に並べ、件数を各区画の見出しの行に置く。
+ * 1024px で 4 列（各 227px）にすると中身が区画の右に 63px はみ出したので、1200px 未満は 2 列にする。
  * 行は先頭の 3 件まで、1 件を 2 行（名前・対象と時刻）に収めて省略記号で切る。
  */
 .summary-attention {
@@ -32,7 +33,7 @@
   gap: var(--spacing-3);
 }
 
-@media (max-width: 1023px) {
+@media (max-width: 1199px) {
   .summary-attention__grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -100,6 +101,8 @@
   margin: 0;
   padding: 0;
   list-style: none;
+  /* リンクも本文（17px）ではなく、ほかの文字とそろえた大きさにする */
+  font-size: var(--font-size-footnote);
 }
 
 .summary-attention__row {
@@ -118,6 +121,25 @@
   white-space: nowrap;
 }
 
+/* リンクそのものを 1 行に収めて省略の印を出す（inline-block のままだと外側で切れて印が出なかった）。全体は title で見せる。
+ * 行のほかのリンク（.timeline-link、上下の余白込みで 27px）と同じ押せる高さにするため上下の余白は残し、
+ * 負の margin で打ち消して行の高さには数えない（Issue #543 の対象名のリンクと同じ）。
+ * overflow: hidden の親で余白が切れないよう、親にも同じだけ上下の余白を持たせる */
+.summary-attention__link {
+  padding-block: var(--spacing-1);
+  margin-block: calc(-1 * var(--spacing-1));
+}
+
+.summary-attention__link > a {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-block: var(--spacing-1);
+  margin-block: calc(-1 * var(--spacing-1));
+}
+
 .summary-attention__meta {
   grid-column: 1 / -1;
   font-size: var(--font-size-caption2);
@@ -127,6 +149,7 @@
 .summary-attention__empty,
 .summary-attention__note {
   margin: 0;
+  overflow-wrap: anywhere;
   font-size: var(--font-size-caption1);
   color: var(--color-text-secondary);
 }
@@ -136,7 +159,8 @@
 }
 
 .summary-attention__more {
-  display: inline-block;
-  margin-top: var(--spacing-1);
+  display: block;
+  margin: var(--spacing-1) 0 0;
   font-size: var(--font-size-caption1);
+  overflow-wrap: anywhere;
 }
