@@ -10,7 +10,7 @@ it('同じ描画の間に送信が重なっても API を一度だけ呼ぶ', as
     remove: vi.fn(async () => {}),
   }
   const heading = { current: null }
-  const { result } = renderHook(() => useDiagnosticSettings(api, heading))
+  const { result } = renderHook(() => useDiagnosticSettings(api, heading, { removal: () => ({ title: '削除', message: '', confirmLabel: '削除する' }) }))
   await waitFor(() => expect(result.current.data?.items).toEqual([row]))
   act(() => result.current.open(row, document.createElement('button')))
 

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { ApiError } from '../../api'
+import type { ConfirmOptions } from '../../components/ConfirmDialog'
+import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import { errorText } from './setupError'
 
 export const diagnosticProductLabels = { esxi: 'ESXi', vcenter: 'vCenter' }
@@ -10,7 +12,15 @@ export function useDiagnosticSettings<T extends Setting, Input, Data extends { i
   fetch: (signal?: AbortSignal) => Promise<Data>
   save: (input: Input, row: T | null) => Promise<T>
   remove: (row: T) => Promise<void>
-}, heading: RefObject<HTMLHeadingElement | null>, describeError = errorText) {
+}, heading: RefObject<HTMLHeadingElement | null>, options: {
+  /** 削除の確認の文言（対象の名前と、消えるもの・残るもの） */
+  removal: (row: T) => ConfirmOptions
+  /** パネルが表示中か。隠れたら削除の確認を取りやめにする */
+  active?: boolean
+  describeError?: (error: unknown) => string
+}) {
+  const { removal, active = true, describeError = errorText } = options
+  const { confirm, dialog } = useConfirmDialog(active)
   const [data, setData] = useState<Data | null>(null)
   const [editor, setEditor] = useState<{ row: T | null } | null>(null)
   const [busy, setBusy] = useState(false)
@@ -125,10 +135,11 @@ export function useDiagnosticSettings<T extends Setting, Input, Data extends { i
     }, row !== null)
   }
 
-  const remove = () => {
+  const removeAfterConfirm = async () => {
     const row = editor?.row
-    if (!row || pending.current || conflict || !confirm('この設定を削除しますか？')) return
-    void run(async () => {
+    if (!row || pending.current || conflict) return
+    if (!(await confirm(removal(row)))) return
+    await run(async () => {
       await api.remove(row)
       setData(current => current && { ...current, items: current.items.filter(item => item.id !== row.id) })
       close()
@@ -136,5 +147,9 @@ export function useDiagnosticSettings<T extends Setting, Input, Data extends { i
     }, true)
   }
 
-  return { data, editor, busy, listError, error, errorCode, conflict, notice, open, close, clearError, fetchList, reload, save, remove }
+  const remove = () => {
+    void removeAfterConfirm()
+  }
+
+  return { data, editor, busy, listError, error, errorCode, conflict, notice, open, close, clearError, fetchList, reload, save, remove, dialog }
 }

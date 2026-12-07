@@ -341,21 +341,21 @@ export default function App() {
         label: 'スコアルール',
         panelLabel: 'スコアルール',
         adminOnlyEdit: true,
-        render: (onError) => <ScoreRulesPanel onError={onError} />,
+        render: (onError, active) => <ScoreRulesPanel onError={onError} active={active} />,
       },
       {
         id: 'event_type_guides',
         label: 'イベント種別ガイド',
         panelLabel: 'イベント種別ガイド',
         adminOnlyEdit: true,
-        render: (onError) => <EventTypeGuidesPanel onError={onError} />,
+        render: (onError, active) => <EventTypeGuidesPanel onError={onError} active={active} />,
       },
       {
         id: 'alerts',
         label: 'アラート',
         panelLabel: 'アラート設定',
         adminOnlyEdit: true,
-        render: (onError) => <AlertRulesPanel onError={onError} />,
+        render: (onError, active) => <AlertRulesPanel onError={onError} active={active} />,
       },
       {
         id: 'plugins',
@@ -368,7 +368,7 @@ export default function App() {
         id: 'diagnostics',
         label: '診断',
         panelLabel: '診断の設定',
-        render: () => <DiagnosticsPanel />,
+        render: (_onError, active) => <DiagnosticsPanel active={active} />,
       },
       {
         id: 'users',

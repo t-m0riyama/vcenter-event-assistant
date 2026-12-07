@@ -9,6 +9,7 @@ import {
 } from '../../api/schemas'
 import { eventPatternsResponseSchema, type EventPattern } from '../../api/schemas/eventPatterns'
 import { useAuth } from '../../auth/useAuth'
+import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import { useFieldErrors, type FieldErrors } from '../../hooks/useFieldErrors'
 import { toErrorMessage } from '../../utils/errors'
 import {
@@ -118,7 +119,15 @@ const ALERT_LEVEL_BADGE_CLASS: Record<AlertLevel, string> = {
  * アラートルールの一覧・新規作成・編集（名前・レベル・有効・しきい値などを PATCH でまとめて保存）・削除を行う設定パネル。
  * 一覧はイベント種別ガイドと同じ折りたたみ行で、行を展開して編集する。
  */
-export function AlertRulesPanel({ onError }: { onError: (msg: string) => void }) {
+export function AlertRulesPanel({
+  onError,
+  active = true,
+}: {
+  onError: (msg: string) => void
+  /** サブタブが表示中か。隠れたら削除の確認を取りやめにする */
+  active?: boolean
+}) {
+  const { confirm, dialog: confirmDialog } = useConfirmDialog(active)
   // 追加・変更・削除・インポートは admin だけ。エクスポートは operator 以上で、viewer には出さない
   // （閲覧・詳細の展開は全ロール）
   const { hasRole } = useAuth()
@@ -163,19 +172,19 @@ export function AlertRulesPanel({ onError }: { onError: (msg: string) => void })
 
   useEffect(() => {
     if (!needsPatterns) return
-    let active = true
+    let live = true
     void apiGet<unknown>('/api/event-patterns')
       .then((data) => {
         const catalog = eventPatternsResponseSchema.parse(data)
-        if (active) {
+        if (live) {
           setPatterns(catalog)
           setPatternLoadFailed(false)
         }
       })
       .catch(() => {
-        if (active) setPatternLoadFailed(true)
+        if (live) setPatternLoadFailed(true)
       })
-    return () => { active = false }
+    return () => { live = false }
   }, [needsPatterns])
 
   const {
@@ -241,7 +250,18 @@ export function AlertRulesPanel({ onError }: { onError: (msg: string) => void })
   }
 
   const handleDelete = async (rule: AlertRule) => {
-    if (!confirm('このアラートルールを削除しますか？通知履歴と待機中の通知も削除されます。送信開始済みのメールは取り消せません。')) return
+    const ok = await confirm({
+      title: 'アラートルールの削除',
+      message: (
+        <>
+          <p>アラートルール「{rule.name}」を削除しますか？</p>
+          <p>このルールで発火中のアラート、通知履歴、待機中の通知も削除されます。インシデントに紐付けたアラートは残ります。送信を始めたメールは取り消せません。この操作は元に戻せません。</p>
+        </>
+      ),
+      confirmLabel: '削除する',
+      danger: true,
+    })
+    if (!ok) return
     try {
       await apiDelete(`/api/alerts/rules/${rule.id}`)
       discardDraft(rule)
@@ -731,6 +751,7 @@ export function AlertRulesPanel({ onError }: { onError: (msg: string) => void })
           })}
         </ul>
       )}
+      {confirmDialog}
     </div>
   )
 }

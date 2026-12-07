@@ -150,13 +150,25 @@ function targetError(error: unknown) {
   return errorText(error)
 }
 
-function useTargetSettings(heading: RefObject<HTMLHeadingElement | null>) {
-  return useDiagnosticSettings<DiagnosticTarget, DiagnosticTargetInput, Awaited<ReturnType<typeof diagnosticTargetApi.fetch>>>(diagnosticTargetApi, heading, targetError)
+function useTargetSettings(heading: RefObject<HTMLHeadingElement | null>, active: boolean) {
+  return useDiagnosticSettings<DiagnosticTarget, DiagnosticTargetInput, Awaited<ReturnType<typeof diagnosticTargetApi.fetch>>>(diagnosticTargetApi, heading, {
+    active,
+    describeError: targetError,
+    removal: row => ({
+      title: '実行の対象の削除',
+      message: <>
+        <p>実行の対象「{row.host_name}」（{diagnosticProductLabels[row.product]}）を削除しますか？</p>
+        <p>インシデントからこの対象に診断を実行できなくなります。実行済みの記録と SSH の接続先は残ります。この操作は元に戻せません。</p>
+      </>,
+      confirmLabel: '削除する',
+      danger: true,
+    }),
+  })
 }
 
-export function DiagnosticTargets({ ssh, reloadSSH }: { ssh: SSHConnectionsState; reloadSSH: ReloadSSH }) {
+export function DiagnosticTargets({ ssh, reloadSSH, active }: { ssh: SSHConnectionsState; reloadSSH: ReloadSSH; active: boolean }) {
   const heading = useRef<HTMLHeadingElement>(null)
-  const settings = useTargetSettings(heading)
+  const settings = useTargetSettings(heading, active)
   const { data, busy, editor, listError, notice } = settings
 
   return <section className="panel" aria-labelledby="diagnostic-targets-title">
@@ -189,5 +201,6 @@ export function DiagnosticTargets({ ssh, reloadSSH }: { ssh: SSHConnectionsState
             })}
           </ul>}
       </>}
+    {settings.dialog}
   </section>
 }

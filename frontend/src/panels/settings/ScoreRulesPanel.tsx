@@ -10,6 +10,7 @@ import {
   type EventScoreRuleRow,
 } from '../../api/schemas'
 import { useAuth } from '../../auth/useAuth'
+import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import { toErrorMessage } from '../../utils/errors'
 import {
   formatScoreRulesFileParseError,
@@ -20,7 +21,15 @@ import { useSettingsJsonImportExport } from './importExport/useSettingsJsonImpor
 import { useSettingsListWithDrafts } from './useSettingsListCrud'
 
 /** イベントスコアルール設定パネル。 */
-export function ScoreRulesPanel({ onError }: { onError: (e: string | null) => void }) {
+export function ScoreRulesPanel({
+  onError,
+  active = true,
+}: {
+  onError: (e: string | null) => void
+  /** サブタブが表示中か。隠れたら削除の確認を取りやめにする */
+  active?: boolean
+}) {
+  const { confirm, dialog: confirmDialog } = useConfirmDialog(active)
   // 追加・変更・削除・インポートは admin だけ。エクスポートは operator 以上で、viewer には出さない
   // （閲覧は全ロール）
   const { hasRole } = useAuth()
@@ -104,11 +113,22 @@ export function ScoreRulesPanel({ onError }: { onError: (e: string | null) => vo
     }
   }
 
-  const remove = async (id: number) => {
-    if (!confirm('このルールを削除しますか？既存イベントのスコアはルールなしのベースに戻ります。')) return
+  const remove = async (rule: EventScoreRuleRow) => {
+    const ok = await confirm({
+      title: 'スコアルールの削除',
+      message: (
+        <>
+          <p>イベント種別「{rule.event_type}」のスコアルールを削除しますか？</p>
+          <p>この種別の既存イベントのスコアは、ルールなしのベースに戻ります。この操作は元に戻せません。</p>
+        </>
+      ),
+      confirmLabel: '削除する',
+      danger: true,
+    })
+    if (!ok) return
     onError(null)
     try {
-      await apiDelete(`/api/event-score-rules/${id}`)
+      await apiDelete(`/api/event-score-rules/${rule.id}`)
       await load()
     } catch (e) {
       onError(toErrorMessage(e))
@@ -244,7 +264,7 @@ export function ScoreRulesPanel({ onError }: { onError: (e: string | null) => vo
                     <button type="button" className="btn btn--filled" onClick={() => void save(r.id)}>
                       保存
                     </button>
-                    <button type="button" className="btn btn--danger" onClick={() => void remove(r.id)}>
+                    <button type="button" className="btn btn--danger" onClick={() => void remove(r)}>
                       削除
                     </button>
                   </>
@@ -254,6 +274,7 @@ export function ScoreRulesPanel({ onError }: { onError: (e: string | null) => vo
           ))}
         </tbody>
       </table>
+      {confirmDialog}
     </div>
   )
 }
