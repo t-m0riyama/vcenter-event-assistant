@@ -54,6 +54,17 @@ describe('fetchAllEventsForExport', () => {
     expect(secondParams.get('entity_contains')).toBe('esx01')
   })
 
+  it('重大度の語は一覧と同じく API の値に直して全件を取得する（Issue #550）', async () => {
+    const fetchPage = vi.fn().mockResolvedValueOnce({ items: [], total: 0 })
+    await fetchAllEventsForExport(
+      fetchPage,
+      { minScore: '', filterEventType: '', filterSeverity: '警告', filterMessage: '', filterComment: '', filterEntity: '' },
+      {},
+      100,
+    )
+    expect((fetchPage.mock.calls[0][0] as URLSearchParams).get('severity_contains')).toBe('warning')
+  })
+
   it('空ページで打ち切る', async () => {
     const fetchPage = vi.fn().mockResolvedValueOnce({ items: [], total: 0 })
     const rows = await fetchAllEventsForExport(

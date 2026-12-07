@@ -1,11 +1,8 @@
 import type { TimelineLevel, TimelineSource } from '../../api/schemas'
+import { SEVERITY_LABELS } from '../../events/severityLabels'
 
-export const LEVEL_LABELS: Record<TimelineLevel, string> = {
-  critical: 'クリティカル',
-  error: 'エラー',
-  warning: '警告',
-  info: '情報',
-}
+/** レベルの語。イベント・ログ・インシデントの重大度と同じ語を使う（events/severityLabels.ts）。 */
+export const LEVEL_LABELS: Record<TimelineLevel, string> = SEVERITY_LABELS
 
 /** レベルのバッジのクラス。色に加えて、文字（LEVEL_LABELS）でも伝える。 */
 export const LEVEL_BADGE_CLASS: Record<TimelineLevel, string> = {

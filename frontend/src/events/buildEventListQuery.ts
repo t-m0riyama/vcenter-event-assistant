@@ -1,3 +1,5 @@
+import { severityFilterValue } from './severityLabels'
+
 /**
  * UI のフィルタ入力（`GET /api/events` と共通）。
  */
@@ -36,7 +38,8 @@ export function buildEventListSearchParams(args: {
   if (minScore) q.set('min_score', minScore)
   const et = filterEventType.trim()
   if (et) q.set('event_type_contains', et)
-  const sv = filterSeverity.trim()
+  // 表示の語（警告など）で入力されたら英語の値に直す。CSV の全件取得もこの関数を通る。
+  const sv = severityFilterValue(filterSeverity)
   if (sv) q.set('severity_contains', sv)
   const msg = filterMessage.trim()
   if (msg) q.set('message_contains', msg)

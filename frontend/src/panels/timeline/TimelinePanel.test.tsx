@@ -5094,7 +5094,8 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       const item = content.getByText('Storage retry took <DURATION>').closest('li')
       expect(item).toHaveTextContent(/vmkernel.*esx01.example.com.*esx02.example.com.*vc-pattern.*3 件/)
       expect(item).toHaveTextContent(utcFormat.format(new Date('2026-03-22T00:10:00Z')))
-      expect(item).toHaveTextContent('warning')
+      // 行のレベル（ログは 1 段下げる）と区別できるよう、ログの重大度だと見出しを付ける（Issue #550）
+      expect(item).toHaveTextContent(/重大度\s*警告/)
       const href = content.getByRole('link', { name: /ログで開く/ }).getAttribute('href')!
       expect(href.split('?')[0]).toBe('#/logs')
       expect(Object.fromEntries(new URLSearchParams(href.split('?')[1]))).toEqual({

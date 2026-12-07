@@ -9,6 +9,7 @@ import type { ConfirmOptions } from '../../components/ConfirmDialog'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { useTimeZone } from '../../datetime/useTimeZone'
 import { utcIsoToZonedLocalDateTimeInput, zonedLocalDateTimeToUtcIso } from '../../datetime/zonedLocalDateTime'
+import { severityLabel } from '../../events/severityLabels'
 import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import { timelineEntryHash } from '../../routing/timelineHash'
 import { toErrorMessage } from '../../utils/errors'
@@ -436,7 +437,7 @@ function IncidentEditor({ ref, incident, disabled, stale, onCancel, onSave }: {
         <label>重大度
           <select value={level ?? ''} disabled={disabled} onChange={(event) => edit('level', event.target.value as IncidentLevel || null)}>
             <option value="">指定なし</option>
-            {incidentLevelSchema.options.map((value) => <option key={value} value={value}>{value}</option>)}
+            {incidentLevelSchema.options.map((value) => <option key={value} value={value}>{severityLabel(value)}</option>)}
           </select>
         </label>
         <div>

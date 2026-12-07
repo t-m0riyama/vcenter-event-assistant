@@ -41,12 +41,9 @@ import {
   type AlertRuleDraftSource,
   type EditDraft,
 } from './alertRuleDrafts'
+import { SEVERITY_LABELS } from '../../events/severityLabels'
 
-const ALERT_LEVEL_LABELS: Record<AlertLevel, string> = {
-  critical: 'クリティカル',
-  error: 'エラー',
-  warning: '警告',
-}
+const ALERT_LEVEL_LABELS: Record<AlertLevel, string> = SEVERITY_LABELS
 
 type AlertRule = AlertRuleRow & Pick<AlertRuleDraftSource, 'config'>
 type AlertRuleType = AlertRule['rule_type']

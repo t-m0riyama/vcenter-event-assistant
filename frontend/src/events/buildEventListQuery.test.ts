@@ -58,6 +58,18 @@ describe('buildEventListSearchParams', () => {
     expect(q.get('event_type_contains')).toBe('x')
   })
 
+  it.each([
+    ['警告', 'warning'], [' エラー ', 'error'], ['情報', 'info'], ['クリティカル', 'critical'], ['warn', 'warn'], ['警', '警'],
+  ])('重大度の語 %j は API の値 %s に直して渡す（Issue #550）', (input, value) => {
+    const q = buildEventListSearchParams({
+      limit: 50,
+      offset: 0,
+      filters: { ...emptyFilters, filterSeverity: input },
+      range: {},
+    })
+    expect(q.get('severity_contains')).toBe(value)
+  })
+
   it('omits empty trimmed filters', () => {
     const q = buildEventListSearchParams({
       limit: 200,
