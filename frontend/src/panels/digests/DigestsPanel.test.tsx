@@ -635,11 +635,11 @@ describe('DigestsPanel', () => {
       }),
     )
 
-    await waitFor(() => {
-      const listNav = screen.getByRole('navigation', { name: 'ダイジェスト一覧' })
-      expect(within(listNav).getByText('週次')).toBeInTheDocument()
-      expect(within(listNav).queryByText('日次')).toBeNull()
-    })
+    // 古い応答の処理を終えさせてから確かめる
+    await act(async () => {})
+    const listNav = screen.getByRole('navigation', { name: 'ダイジェスト一覧' })
+    expect(within(listNav).getByText('週次')).toBeInTheDocument()
+    expect(within(listNav).queryByText('日次')).toBeNull()
   })
 })
 
@@ -670,8 +670,8 @@ describe('一覧の状態', () => {
     }))
     return urls
   }
-  const rowButton = (id: number) =>
-    within(screen.getByRole('navigation', { name: 'ダイジェスト一覧' })).getAllByRole('button')[id]
+  const rowButton = (index: number) =>
+    within(screen.getByRole('navigation', { name: 'ダイジェスト一覧' })).getAllByRole('button')[index]
 
   afterEach(() => {
     vi.unstubAllGlobals()
@@ -734,8 +734,9 @@ describe('一覧の状態', () => {
 
   it('別の種別の取得が失敗したら前の一覧と選択を消し、取り直せても前の本文を出し直さない', async () => {
     let failWeekly = true
+    const weekly = createDeferredResponse()
     stubFetch((url) => {
-      if (url.searchParams.get('kind') === 'weekly' && failWeekly) return Promise.resolve(jsonResponse({ detail: 'down' }, 503))
+      if (url.searchParams.get('kind') === 'weekly' && failWeekly) return weekly.promise
       // 種別に関わらず同じ ID の行を返す（選択が残っていれば本文が出てしまう）
       return Promise.resolve(jsonResponse({ items: [digest(1)], total: 1 }))
     })
@@ -745,6 +746,9 @@ describe('一覧の状態', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Digest 1' })).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: '週次' }))
+    // 読み込みの間に残っている前の一覧の行を選び直す
+    fireEvent.click(rowButton(0))
+    await act(async () => weekly.resolve(jsonResponse({ detail: 'down' }, 503)))
     expect(await screen.findByRole('alert')).toBeInTheDocument()
     expect(screen.queryByRole('navigation', { name: 'ダイジェスト一覧' })).not.toBeInTheDocument()
 
@@ -756,8 +760,11 @@ describe('一覧の状態', () => {
 
   it('件数が減って今のページが範囲の外になったら、空の文を出さずに最後のページへ戻す', async () => {
     const pageTwo = { total: DIGEST_LIST_PAGE_SIZE + 1 }
+    const corrected = createDeferredResponse()
+    let holdCorrected = false
     const urls = stubFetch((url) => {
       const offset = Number(url.searchParams.get('offset'))
+      if (holdCorrected && offset === 0) return corrected.promise
       return Promise.resolve(jsonResponse({
         items: offset < pageTwo.total ? [digest(offset === 0 ? 1 : 2)] : [],
         total: pageTwo.total,
@@ -770,10 +777,14 @@ describe('一覧の状態', () => {
 
     // 保持期間の削除で 2 ページ目が無くなった
     pageTwo.total = 3
+    holdCorrected = true
     fireEvent.click(screen.getByRole('button', { name: '再読み込み' }))
-    await screen.findByText('全 3 件中 1–3 件を表示')
-    expect(urls.at(-1)?.searchParams.get('offset')).toBe('0')
+    await waitFor(() => expect(urls.at(-1)?.searchParams.get('offset')).toBe('0'))
+    // 補正したページの取得を待つ間は、空の文も「全 0 件」も出さない
     expect(screen.queryByText('保存済みのダイジェストはありません。')).not.toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('読み込み中…')
+    await act(async () => corrected.resolve(jsonResponse({ items: [digest(1)], total: 3 })))
+    expect(screen.getByText('全 3 件中 1–3 件を表示')).toBeInTheDocument()
   })
 
   it('失敗したままタブを離れて戻ったら取り直す（成功していれば取り直さない）', async () => {

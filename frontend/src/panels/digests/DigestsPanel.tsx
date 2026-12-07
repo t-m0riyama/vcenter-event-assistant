@@ -118,7 +118,8 @@ export function DigestsPanel({ onError, active = true }: { onError: (e: string |
     onClear: () => {
       setItems([])
       setTotal(0)
-      // 選択は、条件を変えるとき（種別・ページ・補正）に消している
+      // 読み込みの間に残っていた前の一覧で選んだ行を、取り直せたときに選んだままにしない
+      setSelectedId(null)
     },
     onStart: () => onError(null),
   })
