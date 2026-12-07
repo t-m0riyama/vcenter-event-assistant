@@ -108,7 +108,7 @@
 .summary-attention__row {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
+  align-items: start;
   column-gap: var(--spacing-2);
   min-width: 0;
 }
@@ -121,7 +121,7 @@
   white-space: nowrap;
 }
 
-/* リンクそのものを 1 行に収めて省略の印を出す（inline-block のままだと外側で切れて印が出なかった）。全体は title で見せる。
+/* リンクそのものの中で切って省略の印を出す（inline-block のままだと外側で切れて印が出なかった）。全体は title で見せる。
  * 行のほかのリンク（.timeline-link、上下の余白込みで 27px）と同じ押せる高さにするため上下の余白は残し、
  * 負の margin で打ち消して行の高さには数えない（Issue #543 の対象名のリンクと同じ）。
  * overflow: hidden の親で余白が切れないよう、親にも同じだけ上下の余白を持たせる */
@@ -130,12 +130,19 @@
   margin-block: calc(-1 * var(--spacing-1));
 }
 
+.summary-attention__link {
+  white-space: normal;
+}
+
+/* 名前と対象名を 2 段まで折り返す。1 段で切ると、同じパターン名の行で対象名が省略の向こうに隠れ、行を見分けられない。 */
 .summary-attention__link > a {
-  display: block;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   max-width: 100%;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
   padding-block: var(--spacing-1);
   margin-block: calc(-1 * var(--spacing-1));
 }
