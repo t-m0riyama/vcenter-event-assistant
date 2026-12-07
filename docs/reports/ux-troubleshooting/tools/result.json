@@ -1,0 +1,987 @@
+{
+  "tabs": {
+    "概要_1440": {
+      "docHeight": 2307,
+      "viewport": [
+        1440,
+        900
+      ],
+      "screens": 2.6,
+      "hScroll": false,
+      "controls": 45,
+      "controlsAboveFold": 16,
+      "chars": 1697,
+      "heads": [
+        {
+          "tag": "H1",
+          "text": "vCenter Event Assistant",
+          "y": 16
+        },
+        {
+          "tag": "H3",
+          "text": "現在のアラーム",
+          "y": 383
+        },
+        {
+          "tag": "H3",
+          "text": "実行中のタスク",
+          "y": 671
+        }
+      ],
+      "clicksToOpen": 1
+    },
+    "イベント_1440": {
+      "docHeight": 1518,
+      "viewport": [
+        1440,
+        900
+      ],
+      "screens": 1.7,
+      "hScroll": false,
+      "controls": 97,
+      "controlsAboveFold": 65,
+      "chars": 1722,
+      "heads": [
+        {
+          "tag": "H1",
+          "text": "vCenter Event Assistant",
+          "y": 16
+        }
+      ],
+      "clicksToOpen": 1
+    },
+    "ログ_1440": {
+      "docHeight": 1042,
+      "viewport": [
+        1440,
+        900
+      ],
+      "screens": 1.2,
+      "hScroll": false,
+      "controls": 49,
+      "controlsAboveFold": 45,
+      "chars": 863,
+      "heads": [
+        {
+          "tag": "H1",
+          "text": "vCenter Event Assistant",
+          "y": 16
+        }
+      ],
+      "clicksToOpen": 1
+    },
+    "グラフ_1440": {
+      "docHeight": 939,
+      "viewport": [
+        1440,
+        900
+      ],
+      "screens": 1,
+      "hScroll": false,
+      "controls": 29,
+      "controlsAboveFold": 29,
+      "chars": 657,
+      "heads": [
+        {
+          "tag": "H1",
+          "text": "vCenter Event Assistant",
+          "y": 16
+        },
+        {
+          "tag": "H2",
+          "text": "すべて / datastore.space.used_bytes 期間: 直近24時間",
+          "y": 428
+        }
+      ],
+      "clicksToOpen": 1
+    },
+    "ダイジェスト_1440": {
+      "docHeight": 900,
+      "viewport": [
+        1440,
+        900
+      ],
+      "screens": 1,
+      "hScroll": false,
+      "controls": 21,
+      "controlsAboveFold": 21,
+      "chars": 83,
+      "heads": [
+        {
+          "tag": "H1",
+          "text": "vCenter Event Assistant",
+          "y": 16
+        }
+      ],
+      "clicksToOpen": 1
+    },
+    "通知履歴_1440": {
+      "docHeight": 900,
+      "viewport": [
+        1440,
+        900
+      ],
+      "screens": 1,
+      "hScroll": false,
+      "controls": 26,
+      "controlsAboveFold": 26,
+      "chars": 168,
+      "heads": [
+        {
+          "tag": "H1",
+          "text": "vCenter Event Assistant",
+          "y": 16
+        }
+      ],
+      "clicksToOpen": 1
+    },
+    "チャット_1440": {
+      "docHeight": 900,
+      "viewport": [
+        1440,
+        900
+      ],
+      "screens": 1,
+      "hScroll": false,
+      "controls": 40,
+      "controlsAboveFold": 40,
+      "chars": 371,
+      "heads": [
+        {
+          "tag": "H1",
+          "text": "vCenter Event Assistant",
+          "y": 16
+        }
+      ],
+      "clicksToOpen": 1
+    },
+    "タイムライン_1440": {
+      "docHeight": 3075,
+      "viewport": [
+        1440,
+        900
+      ],
+      "screens": 3.4,
+      "hScroll": false,
+      "controls": 157,
+      "controlsAboveFold": 43,
+      "chars": 6763,
+      "heads": [
+        {
+          "tag": "H1",
+          "text": "vCenter Event Assistant",
+          "y": 16
+        },
+        {
+          "tag": "H2",
+          "text": "調査条件",
+          "y": 430
+        },
+        {
+          "tag": "H2",
+          "text": "今起きていること（期間に関係なし）",
+          "y": 612
+        },
+        {
+          "tag": "H2",
+          "text": "選んだ期間の出来事",
+          "y": 684
+        },
+        {
+          "tag": "H3",
+          "text": "件数の推移",
+          "y": 736
+        },
+        {
+          "tag": "H3",
+          "text": "自動で見つけた手掛かり",
+          "y": 1485
+        },
+        {
+          "tag": "H4",
+          "text": "最初の兆候",
+          "y": 1964
+        },
+        {
+          "tag": "H4",
+          "text": "検知した障害パターン",
+          "y": 2164
+        },
+        {
+          "tag": "H4",
+          "text": "構成変更",
+          "y": 2717
+        },
+        {
+          "tag": "H4",
+          "text": "影響の大きい対象",
+          "y": 3613
+        },
+        {
+          "tag": "H3",
+          "text": "絞った対象の影響範囲と変更",
+          "y": 4310
+        },
+        {
+          "tag": "H3",
+          "text": "出来事の一覧",
+          "y": 1506
+        },
+        {
+          "tag": "H2",
+          "text": "調査の保存と共有",
+          "y": 2149
+        },
+        {
+          "tag": "H3",
+          "text": "インシデントに記録",
+          "y": 2198
+        },
+        {
+          "tag": "H4",
+          "text": "裏付けとして追加する候補",
+          "y": 2227
+        },
+        {
+          "tag": "H4",
+          "text": "この画面から追加した証跡",
+          "y": 2896
+        },
+        {
+          "tag": "H3",
+          "text": "調査資料を出力",
+          "y": 2198
+        },
+        {
+          "tag": "H3",
+          "text": "チャットで分析",
+          "y": 2317
+        },
+        {
+          "tag": "H3",
+          "text": "▸ スナップショット",
+          "y": 2429
+        }
+      ],
+      "clicksToOpen": 1
+    },
+    "インシデント_1440": {
+      "docHeight": 900,
+      "viewport": [
+        1440,
+        900
+      ],
+      "screens": 1,
+      "hScroll": false,
+      "controls": 21,
+      "controlsAboveFold": 21,
+      "chars": 255,
+      "heads": [
+        {
+          "tag": "H1",
+          "text": "vCenter Event Assistant",
+          "y": 16
+        },
+        {
+          "tag": "H2",
+          "text": "インシデント",
+          "y": 254
+        }
+      ],
+      "clicksToOpen": 1
+    },
+    "概要_1366": {
+      "docHeight": 2307,
+      "viewport": [
+        1366,
+        768
+      ],
+      "screens": 3,
+      "hScroll": false,
+      "controls": 45,
+      "controlsAboveFold": 15,
+      "chars": 1697,
+      "heads": [
+        {
+          "tag": "H1",
+          "text": "vCenter Event Assistant",
+          "y": 16
+        },
+        {
+          "tag": "H3",
+          "text": "現在のアラーム",
+          "y": 383
+        },
+        {
+          "tag": "H3",
+          "text": "実行中のタスク",
+          "y": 671
+        }
+      ],
+      "clicksToOpen": 1
+    },
+    "イベント_1366": {
+      "docHeight": 1518,
+      "viewport": [
+        1366,
+        768
+      ],
+      "screens": 2,
+      "hScroll": false,
+      "controls": 97,
+      "controlsAboveFold": 56,
+      "chars": 1722,
+      "heads": [
+        {
+          "tag": "H1",
+          "text": "vCenter Event Assistant",
+          "y": 16
+        }
+      ],
+      "clicksToOpen": 1
+    },
+    "ログ_1366": {
+      "docHeight": 1042,
+      "viewport": [
+        1366,
+        768
+      ],
+      "screens": 1.4,
+      "hScroll": false,
+      "controls": 49,
+      "controlsAboveFold": 41,
+      "chars": 863,
+      "heads": [
+        {
+          "tag": "H1",
+          "text": "vCenter Event Assistant",
+          "y": 16
+        }
+      ],
+      "clicksToOpen": 1
+    },
+    "グラフ_1366": {
+      "docHeight": 939,
+      "viewport": [
+        1366,
+        768
+      ],
+      "screens": 1.2,
+      "hScroll": false,
+      "controls": 29,
+      "controlsAboveFold": 29,
+      "chars": 657,
+      "heads": [
+        {
+          "tag": "H1",
+          "text": "vCenter Event Assistant",
+          "y": 16
+        },
+        {
+          "tag": "H2",
+          "text": "すべて / datastore.space.used_bytes 期間: 直近24時間",
+          "y": 428
+        }
+      ],
+      "clicksToOpen": 1
+    },
+    "ダイジェスト_1366": {
+      "docHeight": 768,
+      "viewport": [
+        1366,
+        768
+      ],
+      "screens": 1,
+      "hScroll": false,
+      "controls": 21,
+      "controlsAboveFold": 21,
+      "chars": 83,
+      "heads": [
+        {
+          "tag": "H1",
+          "text": "vCenter Event Assistant",
+          "y": 16
+        }
+      ],
+      "clicksToOpen": 1
+    },
+    "通知履歴_1366": {
+      "docHeight": 768,
+      "viewport": [
+        1366,
+        768
+      ],
+      "screens": 1,
+      "hScroll": false,
+      "controls": 26,
+      "controlsAboveFold": 26,
+      "chars": 168,
+      "heads": [
+        {
+          "tag": "H1",
+          "text": "vCenter Event Assistant",
+          "y": 16
+        }
+      ],
+      "clicksToOpen": 1
+    },
+    "チャット_1366": {
+      "docHeight": 823,
+      "viewport": [
+        1366,
+        768
+      ],
+      "screens": 1.1,
+      "hScroll": false,
+      "controls": 40,
+      "controlsAboveFold": 40,
+      "chars": 371,
+      "heads": [
+        {
+          "tag": "H1",
+          "text": "vCenter Event Assistant",
+          "y": 16
+        }
+      ],
+      "clicksToOpen": 1
+    },
+    "タイムライン_1366": {
+      "docHeight": 2943,
+      "viewport": [
+        1366,
+        768
+      ],
+      "screens": 3.8,
+      "hScroll": false,
+      "controls": 157,
+      "controlsAboveFold": 41,
+      "chars": 6763,
+      "heads": [
+        {
+          "tag": "H1",
+          "text": "vCenter Event Assistant",
+          "y": 16
+        },
+        {
+          "tag": "H2",
+          "text": "調査条件",
+          "y": 430
+        },
+        {
+          "tag": "H2",
+          "text": "今起きていること（期間に関係なし）",
+          "y": 612
+        },
+        {
+          "tag": "H2",
+          "text": "選んだ期間の出来事",
+          "y": 684
+        },
+        {
+          "tag": "H3",
+          "text": "件数の推移",
+          "y": 736
+        },
+        {
+          "tag": "H3",
+          "text": "自動で見つけた手掛かり",
+          "y": 1485
+        },
+        {
+          "tag": "H4",
+          "text": "最初の兆候",
+          "y": 1964
+        },
+        {
+          "tag": "H4",
+          "text": "検知した障害パターン",
+          "y": 2164
+        },
+        {
+          "tag": "H4",
+          "text": "構成変更",
+          "y": 2717
+        },
+        {
+          "tag": "H4",
+          "text": "影響の大きい対象",
+          "y": 3613
+        },
+        {
+          "tag": "H3",
+          "text": "絞った対象の影響範囲と変更",
+          "y": 4310
+        },
+        {
+          "tag": "H3",
+          "text": "出来事の一覧",
+          "y": 1506
+        },
+        {
+          "tag": "H2",
+          "text": "調査の保存と共有",
+          "y": 2017
+        },
+        {
+          "tag": "H3",
+          "text": "インシデントに記録",
+          "y": 2066
+        },
+        {
+          "tag": "H4",
+          "text": "裏付けとして追加する候補",
+          "y": 2095
+        },
+        {
+          "tag": "H4",
+          "text": "この画面から追加した証跡",
+          "y": 2764
+        },
+        {
+          "tag": "H3",
+          "text": "調査資料を出力",
+          "y": 2066
+        },
+        {
+          "tag": "H3",
+          "text": "チャットで分析",
+          "y": 2185
+        },
+        {
+          "tag": "H3",
+          "text": "▸ スナップショット",
+          "y": 2297
+        }
+      ],
+      "clicksToOpen": 1
+    },
+    "インシデント_1366": {
+      "docHeight": 768,
+      "viewport": [
+        1366,
+        768
+      ],
+      "screens": 1,
+      "hScroll": false,
+      "controls": 21,
+      "controlsAboveFold": 21,
+      "chars": 255,
+      "heads": [
+        {
+          "tag": "H1",
+          "text": "vCenter Event Assistant",
+          "y": 16
+        },
+        {
+          "tag": "H2",
+          "text": "インシデント",
+          "y": 254
+        }
+      ],
+      "clicksToOpen": 1
+    },
+    "概要_390": {
+      "docHeight": 3681,
+      "viewport": [
+        390,
+        844
+      ],
+      "screens": 4.4,
+      "hScroll": false,
+      "controls": 38,
+      "controlsAboveFold": 6,
+      "chars": 1697,
+      "heads": [
+        {
+          "tag": "H1",
+          "text": "vCenter Event Assistant",
+          "y": 16
+        },
+        {
+          "tag": "H3",
+          "text": "現在のアラーム",
+          "y": 729
+        },
+        {
+          "tag": "H3",
+          "text": "実行中のタスク",
+          "y": 1219
+        }
+      ],
+      "clicksToOpen": 1
+    },
+    "イベント_390": {
+      "docHeight": 3119,
+      "viewport": [
+        390,
+        844
+      ],
+      "screens": 3.7,
+      "hScroll": true,
+      "controls": 90,
+      "controlsAboveFold": 19,
+      "chars": 1722,
+      "heads": [
+        {
+          "tag": "H1",
+          "text": "vCenter Event Assistant",
+          "y": 16
+        }
+      ],
+      "clicksToOpen": 1
+    },
+    "ログ_390": {
+      "docHeight": 1481,
+      "viewport": [
+        390,
+        844
+      ],
+      "screens": 1.8,
+      "hScroll": false,
+      "controls": 42,
+      "controlsAboveFold": 14,
+      "chars": 863,
+      "heads": [
+        {
+          "tag": "H1",
+          "text": "vCenter Event Assistant",
+          "y": 16
+        }
+      ],
+      "clicksToOpen": 1
+    },
+    "グラフ_390": {
+      "docHeight": 1330,
+      "viewport": [
+        390,
+        844
+      ],
+      "screens": 1.6,
+      "hScroll": false,
+      "controls": 22,
+      "controlsAboveFold": 13,
+      "chars": 657,
+      "heads": [
+        {
+          "tag": "H1",
+          "text": "vCenter Event Assistant",
+          "y": 16
+        },
+        {
+          "tag": "H2",
+          "text": "すべて / datastore.space.used_bytes 期間: 直近24時間",
+          "y": 824
+        }
+      ],
+      "clicksToOpen": 2
+    },
+    "ダイジェスト_390": {
+      "docHeight": 844,
+      "viewport": [
+        390,
+        844
+      ],
+      "screens": 1,
+      "hScroll": false,
+      "controls": 14,
+      "controlsAboveFold": 14,
+      "chars": 83,
+      "heads": [
+        {
+          "tag": "H1",
+          "text": "vCenter Event Assistant",
+          "y": 16
+        }
+      ],
+      "clicksToOpen": 2
+    },
+    "通知履歴_390": {
+      "docHeight": 859,
+      "viewport": [
+        390,
+        844
+      ],
+      "screens": 1,
+      "hScroll": false,
+      "controls": 19,
+      "controlsAboveFold": 19,
+      "chars": 168,
+      "heads": [
+        {
+          "tag": "H1",
+          "text": "vCenter Event Assistant",
+          "y": 16
+        }
+      ],
+      "clicksToOpen": 2
+    },
+    "チャット_390": {
+      "docHeight": 1492,
+      "viewport": [
+        390,
+        844
+      ],
+      "screens": 1.8,
+      "hScroll": false,
+      "controls": 33,
+      "controlsAboveFold": 14,
+      "chars": 371,
+      "heads": [
+        {
+          "tag": "H1",
+          "text": "vCenter Event Assistant",
+          "y": 16
+        }
+      ],
+      "clicksToOpen": 2
+    },
+    "タイムライン_390": {
+      "docHeight": 10037,
+      "viewport": [
+        390,
+        844
+      ],
+      "screens": 11.9,
+      "hScroll": false,
+      "controls": 122,
+      "controlsAboveFold": 14,
+      "chars": 6491,
+      "heads": [
+        {
+          "tag": "H1",
+          "text": "vCenter Event Assistant",
+          "y": 16
+        },
+        {
+          "tag": "H2",
+          "text": "調査条件",
+          "y": 607
+        },
+        {
+          "tag": "H2",
+          "text": "今起きていること（期間に関係なし）",
+          "y": 706
+        },
+        {
+          "tag": "H2",
+          "text": "選んだ期間の出来事",
+          "y": 849
+        },
+        {
+          "tag": "H3",
+          "text": "件数の推移",
+          "y": 899
+        },
+        {
+          "tag": "H3",
+          "text": "自動で見つけた手掛かり",
+          "y": 1764
+        },
+        {
+          "tag": "H4",
+          "text": "最初の兆候",
+          "y": 2266
+        },
+        {
+          "tag": "H4",
+          "text": "検知した障害パターン",
+          "y": 2457
+        },
+        {
+          "tag": "H4",
+          "text": "構成変更",
+          "y": 3122
+        },
+        {
+          "tag": "H4",
+          "text": "影響の大きい対象",
+          "y": 4204
+        },
+        {
+          "tag": "H3",
+          "text": "絞った対象の影響範囲と変更",
+          "y": 4875
+        },
+        {
+          "tag": "H3",
+          "text": "出来事の一覧",
+          "y": 5088
+        },
+        {
+          "tag": "H2",
+          "text": "調査の保存と共有",
+          "y": 8483
+        },
+        {
+          "tag": "H3",
+          "text": "インシデントに記録",
+          "y": 8531
+        },
+        {
+          "tag": "H4",
+          "text": "裏付けとして追加する候補",
+          "y": 8559
+        },
+        {
+          "tag": "H4",
+          "text": "この画面から追加した証跡",
+          "y": 9509
+        },
+        {
+          "tag": "H3",
+          "text": "調査資料を出力",
+          "y": 9686
+        },
+        {
+          "tag": "H3",
+          "text": "チャットで分析",
+          "y": 9801
+        },
+        {
+          "tag": "H3",
+          "text": "▸ スナップショット",
+          "y": 9907
+        }
+      ],
+      "clicksToOpen": 2
+    },
+    "インシデント_390": {
+      "docHeight": 1199,
+      "viewport": [
+        390,
+        844
+      ],
+      "screens": 1.4,
+      "hScroll": false,
+      "controls": 14,
+      "controlsAboveFold": 12,
+      "chars": 255,
+      "heads": [
+        {
+          "tag": "H1",
+          "text": "vCenter Event Assistant",
+          "y": 16
+        },
+        {
+          "tag": "H2",
+          "text": "インシデント",
+          "y": 367
+        }
+      ],
+      "clicksToOpen": 2
+    }
+  },
+  "scenarios": {
+    "summaryLinkY": 589,
+    "summaryToTimeline": {
+      "url": "/#/timeline?range=1h&vcenter_id=1e90a664-6fef-406d-8917-3d2e0339e2ad",
+      "docHeight": 2338,
+      "viewport": [
+        1440,
+        900
+      ],
+      "screens": 2.6,
+      "hScroll": false,
+      "controls": 87,
+      "controlsAboveFold": 41,
+      "chars": 2863,
+      "heads": [
+        {
+          "tag": "H1",
+          "text": "vCenter Event Assistant",
+          "y": 16
+        },
+        {
+          "tag": "H2",
+          "text": "調査条件",
+          "y": 430
+        },
+        {
+          "tag": "H2",
+          "text": "今起きていること（期間に関係なし）",
+          "y": 612
+        },
+        {
+          "tag": "H2",
+          "text": "選んだ期間の出来事",
+          "y": 684
+        },
+        {
+          "tag": "H3",
+          "text": "件数の推移",
+          "y": 736
+        },
+        {
+          "tag": "H3",
+          "text": "自動で見つけた手掛かり",
+          "y": 1168
+        },
+        {
+          "tag": "H4",
+          "text": "最初の兆候",
+          "y": 1540
+        },
+        {
+          "tag": "H4",
+          "text": "検知した障害パターン",
+          "y": 1740
+        },
+        {
+          "tag": "H4",
+          "text": "構成変更",
+          "y": 2015
+        },
+        {
+          "tag": "H4",
+          "text": "影響の大きい対象",
+          "y": 2112
+        },
+        {
+          "tag": "H3",
+          "text": "絞った対象の影響範囲と変更",
+          "y": 2447
+        },
+        {
+          "tag": "H3",
+          "text": "出来事の一覧",
+          "y": 1190
+        },
+        {
+          "tag": "H2",
+          "text": "調査の保存と共有",
+          "y": 1832
+        },
+        {
+          "tag": "H3",
+          "text": "インシデントに記録",
+          "y": 1881
+        },
+        {
+          "tag": "H4",
+          "text": "裏付けとして追加する候補",
+          "y": 1911
+        },
+        {
+          "tag": "H4",
+          "text": "この画面から追加した証跡",
+          "y": 2158
+        },
+        {
+          "tag": "H3",
+          "text": "調査資料を出力",
+          "y": 1881
+        },
+        {
+          "tag": "H3",
+          "text": "チャットで分析",
+          "y": 2001
+        },
+        {
+          "tag": "H3",
+          "text": "▸ スナップショット",
+          "y": 2113
+        }
+      ]
+    }
+  }
+}
