@@ -530,6 +530,21 @@ describe('一覧の状態', () => {
     expect(top().getByRole('status')).toHaveTextContent('全 50 件中 1–50 件を表示')
   })
 
+  it('別のページの取得に失敗して一覧を消したら、選択も消す（見えない行を一括削除しない）', async () => {
+    vi.mocked(apiGet).mockResolvedValue({ total: 120, items: [okRow] })
+    render(panel(vi.fn()))
+    expect(await screen.findByText('host-7')).toBeInTheDocument()
+    const nextPage = deferred<unknown>()
+    vi.mocked(apiGet).mockReturnValue(nextPage.promise as never)
+    fireEvent.click(top().getByRole('button', { name: '次へ' }))
+    // 次のページを読み込む間も前のページの行は残り、選べる
+    fireEvent.click(screen.getByRole('checkbox', { name: '通知 host-7 を選択' }))
+    expect(screen.getByRole('button', { name: '選択した行を削除' })).toBeEnabled()
+    await act(async () => nextPage.reject(new Error('history offline')))
+    expect(screen.queryByText('host-7')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '選択した行を削除' })).toBeDisabled()
+  })
+
   it('失敗したままタブを離れて戻ったら取り直す', async () => {
     const onError = vi.fn()
     vi.mocked(apiGet).mockRejectedValue(new Error('history offline'))

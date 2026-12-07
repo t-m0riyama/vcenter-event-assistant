@@ -107,6 +107,8 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
     onClear: () => {
       setHistory([])
       setTotal(0)
+      // 見えない行を一括削除の対象に残さない
+      setSelectedIds(new Set())
     },
     onStart: () => onError(null),
   })
