@@ -845,6 +845,15 @@ describe('App のインシデント画面', () => {
     expect(window.location.hash).toBe(detailHash)
   })
 
+  it('編集の重大度の選択肢はタイムラインと同じ語で出し、値は英語のまま送る（Issue #550）', async () => {
+    renderApp()
+    fireEvent.click(await screen.findByRole('button', { name: '編集' }))
+    const levelSelect = screen.getByRole('combobox', { name: '重大度' })
+    expect(within(levelSelect).getAllByRole('option').map((o) => [(o as HTMLOptionElement).value, o.textContent]))
+      .toEqual([['', '指定なし'], ['critical', 'クリティカル'], ['error', 'エラー'], ['warning', '警告']])
+    expect(levelSelect).toHaveValue('error')
+  })
+
   it('件名を編集中でも下書きと読み直した診断結果を表示する', async () => {
     diagnosticsEnabled = true
     renderApp()
