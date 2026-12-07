@@ -47,4 +47,14 @@ describe('chronologicalClues', () => {
   it('対象の手掛かりがなければ空の配列を返す', () => {
     expect(chronologicalClues({ first_signal: null, detected_patterns: [], config_changes: null })).toEqual([])
   })
+  it('最初の兆候が関連する対象としての一致なら、印を付ける（Issue #572）', () => {
+    const related = chronologicalClues({
+      first_signal: { title: 'VM の電源断', entity_name: 'vm-1', timestamp_utc: '2026-10-03T01:00:00Z', entity_match: 'related' },
+    })
+    expect(related).toEqual([expect.objectContaining({ kind: 'signal', related: true })])
+    const primary = chronologicalClues({
+      first_signal: { title: 'ホストの切断', entity_name: 'esx01', timestamp_utc: '2026-10-03T01:00:00Z', entity_match: 'primary' },
+    })
+    expect(primary[0]).not.toHaveProperty('related')
+  })
 })

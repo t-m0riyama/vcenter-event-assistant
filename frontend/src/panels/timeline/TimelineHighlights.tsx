@@ -81,7 +81,7 @@ export function ClueChronology({ source, timeZone, hasUnjudgedClues }: {
       </summary>
       {clues.length > 0 ? (
         <ol aria-labelledby={headingId}>
-          {clues.map(({ kind, title, target, timeMs }, index) => {
+          {clues.map(({ kind, title, target, timeMs, related }, index) => {
             const iso = timeMs === null ? null : new Date(timeMs).toISOString()
             return (
               <li key={index}>
@@ -89,7 +89,11 @@ export function ClueChronology({ source, timeZone, hasUnjudgedClues }: {
                   {iso ? <time dateTime={iso}>{formatIsoInTimeZone(iso, timeZone)}</time> : '時刻の記録なし'}
                   {'・'}{CHRONOLOGY_LABELS[kind]}
                 </span>
-                <span>{title}{target && !titleStartsWithEntity(title, target) && `（${target}）`}</span>
+                <span>
+                  {title}{target && !titleStartsWithEntity(title, target) && `（${target}）`}
+                  {/* 最初の兆候が関連する対象としての一致なら、カードと同じ印を付ける（Issue #572） */}
+                  {related && <>{' '}<RelatedEntityMark item={{ entity_match: 'related' }} /></>}
+                </span>
               </li>
             )
           })}
