@@ -283,6 +283,16 @@ describe('AuthGate', () => {
     fireEvent.click(screen.getByRole('button', { name: 'ログイン' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('ユーザー名またはパスワードが正しくありません。')
     expect(screen.getByLabelText('パスワード')).toHaveValue('')
+    // 送信中は欄を無効にするので、失敗したらパスワード欄にフォーカスを戻して続けて入力できるようにする
+    await waitFor(() => expect(screen.getByLabelText('パスワード')).toHaveFocus())
+    expect(screen.getByLabelText('パスワード')).toHaveAccessibleDescription('ユーザー名またはパスワードが正しくありません。')
+
+    // 同じ理由で続けて失敗しても、そのたびに戻す
+    screen.getByLabelText('ユーザー名').focus()
+    fireEvent.change(screen.getByLabelText('パスワード'), { target: { value: 'wrong again' } })
+    fireEvent.click(screen.getByRole('button', { name: 'ログイン' }))
+    await waitFor(() => expect(screen.getByLabelText('パスワード')).toHaveValue(''))
+    await waitFor(() => expect(screen.getByLabelText('パスワード')).toHaveFocus())
   })
 
   it('ログインの試行が多すぎるときは待つよう案内する', async () => {
