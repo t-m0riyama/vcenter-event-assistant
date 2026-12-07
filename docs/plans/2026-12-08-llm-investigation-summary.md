@@ -1,242 +1,295 @@
 # LLM による調査の要約と、確かめる順の提案
 
-最終更新: 2026-12-08（計画のみ。コードは変更していない）
-
-対象は Issue #555（UXP-04）。障害調査の UX 改善レポート（[report.md](../reports/ux-troubleshooting/report.md) の UXP-04）の提案を、実装の前に計画にする。追跡は Issue #558、関連は Issue #557（UXP-06、イベントやインシデントから LLM に説明を求める操作）と Issue #579（機能追加の提案の追跡）。
-
-本書では、タイムラインの手掛かり（障害パターン、最初の兆候、構成変更、平常との差、影響範囲、原因 VM）と、インシデントの項目を合わせて **材料** と呼ぶ。LLM が書く 3 点の文（期間内に起きたこと、疑う順と根拠、次に確かめること）を **生成した文** と呼ぶ。コードの場所は `src/vcenter_event_assistant/`（バックエンド）と `frontend/src/`（画面）から書く。行番号は、本書を書いた時点の main（ac3aac3c）のものである。
+最終更新: 2026-12-08（計画のみ。コードは変更していない。Opus 5.5 のレビューの指摘を反映）
 
 ## 進捗
 
 | PR | 内容 | 状態 |
 |---|---|---|
 | A | 本書 | 計画（本 PR） |
-| B | 匿名化の拡張（インシデントと手掛かりの項目の分類、テスト） | 未着手 |
-| C | 表・保存・一覧・削除の連動・API・権限・保持 | 未着手 |
-| D | 生成（LLM 呼び出し、構造化出力の検証、プレビュー、監査、設定） | 未着手 |
-| E | 画面（タイムライン）: 生成の操作、プレビュー、結果と根拠のリンク | 未着手 |
-| F | 画面（インシデント）: 保存した文の一覧、写す操作、利用者ガイド、変更履歴 | 未着手 |
-| G | チャットのタブでの参照 | 未着手 |
+| B | 匿名化の拡張: 送る欄の許可リスト、欄の分類表、既存のチャットのゴールデン | 未着手 |
+| C | 表とマイグレーション、保存・一覧・削除の API、権限、上限、インシデントの削除との連動、チャットのタブ用の一覧 API | 未着手 |
+| D | 生成: プレビュー、ハッシュの照合、LLM の呼び出し（トランザクションの外）、検証、監査、設定（既定は偽） | 未着手 |
+| E | 画面（タイムライン）: インシデントの選択、生成の操作、プレビューの部品の汎用化、結果と根拠のリンク | 未着手 |
+| G | 画面（チャットのタブ）: 保存した文の一覧 | 未着手 |
+| F | 画面（インシデント）: 保存した文の表示、写す操作、既定を有効にする、利用者ガイド、変更履歴 | 未着手 |
 
-PR の分けは 9 章。
+対象は Issue #555（UXP-04）。障害調査の UX 改善レポート（[report.md](../reports/ux-troubleshooting/report.md) の UXP-04）の提案を、実装の前に計画にする。追跡は Issue #558、関連は Issue #557（UXP-06）と Issue #579（機能追加の提案の追跡）。Issue #579 は「登録しなかったもの」で、機能追加で増える情報を Issue #555 と Issue #557 の材料にすると定めている。
+
+本書では、インシデントの写しと、タイムラインの手掛かりを合わせて **材料** と呼ぶ。LLM が書く 3 つの区画（期間内に起きたこと、疑う順と根拠、次に確かめること）を **生成した文** と呼ぶ。コードの場所は `src/vcenter_event_assistant/`（バックエンド）と `frontend/src/`（画面）から書く。行番号は、本書を書いた時点の main（ac3aac3c）のものである。
 
 ## Context
 
 現在のタイムラインは、障害パターン、最初の兆候、構成変更、平常との差を自動で抽出し、「原因は判定していません」と示している。LLM を使うには、「この範囲をチャットで分析」でチャットへ移り、質問を入力する必要がある（レポートの UXP-04）。
 
-インシデントの内容は、現在 LLM に一切渡していない。メモや写しに利用者名が入るため（[利用者ガイド](../userguide/incidents.md) の 40 行目「チャットには渡りません」）。
+インシデントの内容は、現在 LLM に一切渡していない。メモや写しに利用者名が入るためである（[利用者ガイド](../userguide/incidents.md) の 40 行目）。
 
-Issue #555 の決定（コメントの最新のもの、2026-12-08）は次のとおり。
+Issue #555 の最新の決定（コメント、2026-12-08）は次のとおりである。本書はこの決定を変えない。
 
 - 使えるのは operator 以上。viewer には操作を出さない。
 - 既定で有効にする。
-- 送る内容は、チャットと同じように送信の前にプレビューで確認できる。
+- 送る内容は、送信の前にプレビューで確認できる。
 - 生成した文は、インシデントと一緒にサーバーに保存する（sessionStorage の案は取り消し）。
 - 過去に生成した文は、チャットのタブから参照できる。
-- 匿名化の機能を広げて対応できる項目は LLM に渡す。匿名化で対応できない情報は、原則として渡さない。
+- 匿名化の仕組みを広げて対応できる項目は LLM に渡す。匿名化で対応できない情報は、原則として渡さない。
 
-本書は、この決定の中で、残っている 4 点（保持期間、保存した文を見られるロール、チャットのタブでの見せ方、「原則として渡さない」の例外）に推す案を示す。
+決定と両立しない点（件名と要約を送らないと報告書の下書きが作れない、など）は、選択肢と推す案を付けて 13 章に出す。
 
 ## 1. 前提（コードで確かめたこと）
 
-### 1.1 チャットの LLM への経路
+### 1.1 チャットの経路と、そのプレビュー
 
-- API は `POST /chat`（operator 以上、`api/routes/chat.py:110-124`）。LLM が未設定なら 503 を返す。`POST /chat/preview` は `settings.effective_chat_preview_enabled` が偽なら 404 を返す（`chat.py:173-181`）。本番（`settings.is_production`）では、プレビューの匿名化を必ず有効にする（`chat.py:189-191`）。
-- LLM に渡す組み立ては `services/chat/chat_llm_payload.py` の `prepare_chat_payload`（374〜415 行）。`digest_context` から高負荷ホストを除き、期間メトリクス、イベントのバケット、タイムラインを足し、`settings.llm_anonymization_enabled` が真のときに `anonymize_chat_for_llm` を通す（395〜403 行）。偽のときは、タイムラインを生のまま足す（411〜412 行）。
-- LLM の呼び出しは `services/chat/chat_llm.py` の `run_period_chat`（165 行〜）。未設定のときは空を返す（199〜201 行）。呼び出しの前に `resolve_llm_profile(s, purpose="chat")` でプロファイルを決める（220 行）。
-- 設定: `llm_anonymization_enabled` の既定は真（`settings.py:862`）、チャットの入力上限 `llm_chat_max_input_tokens` は既定 32,000（`settings.py:839`）、タイムアウトは 5〜7200 秒（`settings.py:838`）。
-- 設定の有無の判定は `services/llm/llm_profile.py:38` の `is_chat_llm_configured`。
+- `POST /chat` は operator 以上（`api/routes/chat.py:110`）。LLM が未設定なら 503（`chat.py:117-124`）。
+- `POST /chat/preview` は `settings.effective_chat_preview_enabled` が偽なら 404（`chat.py:173-181`）。この設定の既定は None で、本番では無効（`settings.py:220-225`、`:472-476`）。
+- 本番のプレビューは匿名化を強制するが（`chat.py:189-191`）、実際の送信は設定のとおりに動く（`services/chat/chat_llm_payload.py:395`）。つまり、チャットでは見た内容と送る内容がずれうる。
+- 画面のプレビューは任意の操作で、押さなくても送れる（`frontend/src/hooks/useChatPanelController.ts:443`）。
 
-### 1.2 現在の匿名化が何を置き換えているか
+本書の生成のプレビューは、この設定から切り離す（4 章）。
 
-実装は `services/llm/llm_anonymization.py`。
+### 1.2 匿名化の仕組み（`services/llm/llm_anonymization.py`）
 
-- **識別子のキー**: `_COLLECT_KEYS`（17〜23 行）は次の 5 つだけ。`entity_name`（entity）、`entity_moid`（moid）、`user_name` と `username`（user）、`vcenter_label`（vcenter）。このキーの文字列値は、ツリー全体から先に集められ（`_collect_pairs`、156〜165 行）、同じ値は同じトークン（`__LM_ENTITY_001__` など）になる（`LlmAnonymizer.token_for`、57〜73 行）。
-- **文字列の本文**: `_anonymize_node`（239〜252 行）は、キーが `message` の文字列だけを `anonymize_plain_text` に通す。それ以外の文字列は、識別子キーでなければ **そのままコピーされる**（252 行）。
-- **本文の置換**（`anonymize_plain_text`、181〜236 行）: IPv4（`_IPV4_RE`、25〜31 行）、登録済みの原文（2 文字以上）、既知の形式の moid（`_MOID_PATTERN`、38〜44 行。vm-、host-、datastore- などの接頭辞と番号）。
-- **FQDN と短縮名**: 同じ entity の FQDN と第 1 ラベルを同じトークンにする（`_apply_entity_fqdn_short_aliases`、135〜153 行）。
-- **vCenter 名**: `vcenter_labels.py:44-72` が、`vcenters` の名前と接続先のホストを登録文字列として集める。チャットでは `load_all_vcenter_anonymization_strings` で会話本文にも適用する（`chat.py:136`）。
-- **逆変換**: `deanonymize_text`（112〜120 行）が、トークンを長い順に原文へ戻す。
-- **チャットのタイムライン**: `anonymize_chat_for_llm`（289〜333 行）は、タイムラインの **メトリクスの表題（ホスト名の部分）だけ** をトークン化する（313〜329 行）。タイムラインの残りの文字列は、`out_payload["incident_timeline"] = timeline_json` で、変換されずに入る（325〜329 行）。
+- 識別子として扱うキーは 5 つだけ（`_COLLECT_KEYS`、17〜23 行）。`entity_name`（entity）、`entity_moid`（moid）、`user_name` と `username`（user）、`vcenter_label`（vcenter）。値が文字列のときだけ集められ（`_collect_pairs`、156〜165 行。リストの中の文字列は集めない）、同じ値は同じトークンになる（`token_for`、57〜73 行）。
+- 本文の置換（`anonymize_plain_text`、181〜236 行）は、キーが `message` の文字列にだけ働く（`_anonymize_node`、239〜252 行）。置換するのは、IPv4（25〜31 行）、登録済みの原文（2 文字以上、206 行）、既知の形式の moid（38〜44 行）。
+- それ以外の文字列は、識別子キーでなければ **変換されずにコピーされる**（252 行）。
+- vCenter 名は、キーとは別に登録する。`load_all_vcenter_anonymization_strings` は `vcenters` の今の名前と接続先だけを集める（`services/vcenter_labels.py:66-75`）。
+- 逆変換は `deanonymize_text`（112〜120 行）。
 
-確かめたこと: チャットの経路で手掛かりに入る表題（`chat_context_timeline_entries.py:77-168`）は、主に種別名と件数で、ホスト名はメトリクスの表題に限られると読めた。ただし、障害パターンと構成変更の文字列の中身までは確かめていない（3 章の前に確かめる）。
+チャットの `anonymize_chat_for_llm`（289〜333 行）は、JSON 全体を通すが、タイムラインは別に扱う。メトリクスの表題のホスト名だけをトークン化し（313〜329 行）、タイムラインの残りは変換せずに載せる（325〜329 行）。
 
-### 1.3 インシデントの項目（表と権限）
+### 1.3 今回送る材料は、チャットの材料とは別物である
 
-- `Incident`（`db/models.py:906-928`）: 件名（200 字）、状態、重大度、担当（`assignee`）、要約（`summary`、自由記述）、開始時刻、解決時刻、作成と更新の利用者、版（`revision`）。
-- `IncidentEntry`（931〜944 行）: 経過のメモ（`body`、自由記述）、書いた人（`author`）、削除した人。
-- `IncidentDiagnosticRun`（947〜977 行）: コマンド、接続先（`host_name`、`ssh_host`、`ssh_username`）、標準出力と標準エラー（`stdout`、`stderr`、どちらも Text）、パラメータ（`params`）。
-- `IncidentEvent`（980〜1007 行）: イベントの写し。`entity_name`、`entity_moid`、`vcenter_name`、`user_name`、`message`、`user_comment`（利用者の自由記述）。
-- `IncidentAlert`（1010〜1034 行）: 通知の写し。`rule_name`（利用者が付けた名前）、`entity_name`、`entity_moid`、`vcenter_name`。
-- 担当の表示名は `api/routes/incidents.py:98-106` の `incident_actor_name` で「表示名（ユーザー名）」になる。人名そのもの。
-- 権限（`api/routes/incidents.py`）: 一覧と詳細は viewer（145、184 行）。作成、編集、紐付け、メモは operator（190、223、239、282〜329 行）。インシデントの削除と経過の削除は admin（234、259 行）。
-- 保持期間: 解決から `incident_retention_days` 日を過ぎたインシデントを `purge_old_incidents` が削除する（`services/ingestion.py:353-361`、0 は無効）。写しとメモは外部キーの `ON DELETE CASCADE` で一緒に消える（`models.py` の各 `ForeignKey`）。利用者ガイドは既定 90 日と書いている（`docs/userguide/incidents.md:38`）。
-- 診断の監査は `api/diagnostics_audit.py` の `commit_audit` が `auth/audit.py` の `audit()` を呼ぶ（確定後に記録する形）。
+チャットのタイムラインは、ダイジェストから作る別のモデルである（`services/chat/chat_incident_timeline.py:33-71`、`services/chat/chat_context_timeline_entries.py:105-173`）。中身は種別名、件数、メトリクスの表題であり、本書の材料の根拠にはしない。
 
-### 1.4 手掛かり（タイムライン）の項目
+本書の材料は、次の 2 つから作る。
 
-- API: `POST /incidents/...` ではなく、`api/routes/incident_timeline.py` の `POST /view`（175 行、viewer）、`POST /alarm-clues`（186 行、viewer）、`POST /export`（249 行）、`/snapshots/manual`（287、354、380、444 行）。
-- 組み立ては `services/incident_timeline_view.py`（2219 行）。対象名（`entity_name`、223 行）と vCenter 名（`vcenter_name`、226 行）のフィールドを持つ。
-- 手掛かりの 6 種類（障害パターン、最初の兆候、構成変更、平常との差、影響範囲、原因 VM）の JSON の正確な形は、本書の段階では確かめていない（13 章）。
+- タイムラインの応答 `IncidentTimelineViewResponse`（`api/schemas/incident_timeline_view.py:374-394`）と、その内部の型（132〜372 行）。組み立ては `services/incident_timeline_view.py`（2219 行）。
+- インシデントの写しと状態（`db/models.py` の `Incident`、`IncidentEvent`、`IncidentAlert`、`IncidentEntry`、`IncidentDiagnosticRun`、`IncidentSnapshot`）。
 
-### 1.5 診断の結果の保存
+タイムラインの要求（`IncidentTimelineViewRequest`、`incident_timeline_view.py:49-`）には、インシデントの ID がない。期間（`from`、`to`）、vCenter、対象の絞り込みだけである。
 
-`IncidentDiagnosticRun` が、実行時点のコマンド、接続先、標準出力と標準エラーを写す（`db/models.py:947-977`）。標準出力はホストの構成の任意のテキストで、ホスト名、IP アドレス、設定値が入りうる。保存の API は `api/routes/diagnostics.py:367-375`（`POST /incidents/{id}/runs/preview` と `POST /incidents/{id}/runs`）。
+### 1.4 インシデントの権限と書き込み
+
+- 一覧と詳細は viewer（`api/routes/incidents.py:145`、`:184`）。作成、編集、紐付け、メモは operator（`:190`、`:223`、`:239`、`:282-329`）。インシデントの削除と経過の削除は admin（`:234`、`:259`）。
+- 書き込みは `LockedIncident`（`routes/incidents.py:117-135`）を使う。`lock_incident` は `UPDATE ... RETURNING` で行をロックし、確定まで持ち続ける（`services/incidents.py:205-215`）。この関数は revision を変えず、値を据え置く。
+- 書き込みの依存関係 `_incident_write_session`（`routes/incidents.py:78-80`）は、リクエストの間ずっと 1 つのセッションを開く。LLM の呼び出しをこの形で行うと、トランザクションとロックを呼び出しの間ずっと持つ（4 章で避ける）。
+- 経過には自動の記録がある。`kind="change"` は件名、重大度、担当、要約などの変更の前後の値をそのまま書く（`services/incidents.py:240-249`）。`kind="link"` は紐付けの説明を書く（`:436-441`）。
+- 監査: `auth/audit.py:22` の `audit(event, *, level, **fields)`。診断の `commit_audit`（`api/diagnostics_audit.py:10-19`）は、イベント名の前に `diagnostics.` を固定で付けるため、そのまま使わない。
+
+### 1.5 保持期間
+
+- インシデント: `incident_retention_days` の既定は 90（`settings.py:121-125`）。解決から経った分を `purge_old_incidents` が削除する（`services/ingestion.py:353-360`、0 は無効）。ガイドの「既定 90 日」と一致する（`docs/userguide/incidents.md:38`）。
+- イベントと通知の行: `event_retention_days` の既定は 7（`settings.py:91-93`）。写しは行の保持と独立に残る（`incidents.md:28`）。
+- 写しを外すと（紐付けを外す）、その写しは削除される（`docs/userguide/incidents.md:28`）。
 
 ### 1.6 フロントの現状
 
-- チャットの状態は sessionStorage（`frontend/src/preferences/chatPanelStorage.ts:5、69、133、161`）。添付は送信のターン限りで、保存しない（`frontend/src/panels/chat/attachments/useChatAttachments.ts:19`）。
-- 送信前のプレビューは `frontend/src/panels/chat/ChatPromptPreviewModal.tsx`。今回の生成でも、同じ部品を使う予定。
-- 画像は匿名化の対象外で、添付の警告がある（`ChatAttachmentBar.tsx:113`）。
+- `GET /config` は、LLM の設定の有無も機能の有効・無効も返さない（`api/routes/config.py:25-39`）。フロントは、機能の有無を知る手段を持たない。
+- チャットのタブの表示は `hasRole('operator')` で出し分けている（`frontend/src/App.tsx:111`）。
+- 送信前のプレビューの部品 `ChatPromptPreviewModal` は、引数が `ChatPreviewResponse` で、チャット専用である（`frontend/src/panels/chat/ChatPromptPreviewModal.tsx:30-35`）。
+- 画面の書き込みの規則（`docs/development/frontend.md:182-199`）: 一度送ると取り消せない要求には、二重送信の防止と、応答が不確かなときの扱いを決める。何も変えない POST は `apiQuery`、変更の要求は `apiPost`。一覧は `useListLoad` と `ListState`（`frontend.md:172`）。
 
-## 2. 項目ごとの匿名化の調査（中心）
+### 1.7 LLM の呼び出し
 
-### 2.1 考え方
+- LLM の種類は `openai_compatible`、`gemini`、`copilot_cli`（`settings.py:11`）。
+- 用途の種類は `digest` と `chat`（`services/llm/llm_profile.py:10`）。実行の種類は `period_chat` と `digest`（`services/llm/llm_tracing.py:14`）。
+- `with_structured_output` を使う箇所はない。`bind_tools` は WEB 検索だけ（`services/chat/chat_web_search.py:165`）。
+- copilot_cli は LangChain の ChatModel を使わず、1 本の文字列のプロンプトで呼ぶ（`services/llm/llm_factory.py:40-44`、`services/llm/copilot_cli_llm.py`）。
+- モック（`mocks/mock_llm.py:75-77`）は固定の文を返す。モックのモードと E2E では、JSON を期待する検証で必ず捨てられる。
 
-判定は次の 4 段階にする。
+## 2. 匿名化の調査（送る欄の許可リスト）
 
-- **対応できる**: 既存の仕組み（キーで識別子を登録し、トークン化する）を、インシデントの項目にも使える。登録した文字列は完全に置き換わる。
-- **対応できる（条件付き）**: 登録した文字列と、IPv4、既知の形式の moid は置き換わる。登録していない文字列は残るため、その項目が含む固有名の種類を確かめてから送る。
-- **渡さない（構造の情報だけ）**: 値は送らず、種別、件数、時刻、状態だけを送る。
-- **匿名化で対応できない**: 利用者が自由に書いた文字列や、仕組みで確実に消せない固有名。原則として渡さない（8 章の例外の問題）。
+### 2.1 方式
 
-### 2.2 インシデントの項目
+JSON 全体に匿名化をかけて送る方式は採らない。1.2 のとおり、変換されるのは `message` と 5 つの識別子キーだけで、それ以外の文字列は素通りするためである。
 
-| 項目 | 現在の扱い | 匿名化の判定 | 広げるなら必要なこと | 匿名化で対応できないもの |
-|---|---|---|---|---|
-| 状態、重大度、開始時刻、解決時刻 | 送っていない | 対応できる（列挙と時刻） | 送る項目に加える | なし |
-| 件名（`title`） | 送っていない。自由記述として `_anonymize_node` は変換しない（252 行） | 対応できない（自由記述） | 登録済みの名前だけ置換するなら、キーの追加と本文の変換が要る | 利用者が書いた任意の固有名。登録していないホスト名は残る |
-| 原因や対応の要約（`summary`） | 送っていない | 対応できない（自由記述） | 同上 | 同上 |
-| 紐付けたイベントの写し: `entity_name`、`entity_moid` | 既存の仕組みに当たる（キーは `_COLLECT_KEYS` の entity と moid） | 対応できる | 写しを入力に組み込む | なし |
-| 同: `vcenter_name` | `_COLLECT_KEYS` に無い（vCenter 名は別の登録経路）。チャットでは `extra_vcenter_strings` で本文から置換する | 対応できる（vcenter カテゴリに登録） | 写しの `vcenter_name` を vcenter として登録する | なし |
-| 同: `message`（vCenter の本文） | `message` キーは本文の置換を通る（243〜244 行） | 対応できる（条件付き）。IPv4 と、登録済みの対象名と moid は置換。ほかの固有名は残る | 対象名の登録を全イベントに広げる | 登録していない名前（例: 本文にだけ現れるホスト名） |
-| 同: `event_type`、`severity`、`occurred_at`、`notable_score` | 送っている | 対応できる（列挙と数値） | なし | なし |
-| 同: `user_name`（vCenter のユーザー） | `user` カテゴリ（キーは `user_name`） | 対応できる（トークン化）。ただし要約には不要 | 送らない方針なら不要 | なし |
-| 同: `user_comment` | 送っていない | 対応できない（利用者の自由記述） | なし | 人名、社内の固有名 |
-| 通知の写し: `entity_name`、`entity_moid`、`vcenter_name` | 同上 | 対応できる | 同上 | なし |
-| 通知の `rule_name` | 送っていない | 対応できない（利用者が付けた名前。ホスト名を含みうる） | なし | 任意の名前 |
-| 通知の `alert_level`、`state`、`occurred_at` | 送っていない | 対応できる（列挙と時刻） | 送る項目に加える | なし |
-| 経過のメモ（`IncidentEntry.body`） | 送っていない | 対応できない（自由記述） | なし | 個人名、社外秘の情報 |
-| 担当（`assignee`）、作成と更新の利用者（`created_by`、`updated_by`）、経過の書いた人（`author`）、削除した人（`deleted_by`） | 送っていない | 対応できない（人名）。`user` カテゴリに登録すれば完全一致は置換できるが、姓だけの表記などは残る | 不要なので送らない | 人名の表記ゆれ全般 |
-| 診断の結果: `command_line`、`params`、`stdout`、`stderr` | 送っていない | 対応できない（機器の出力の任意のテキスト。IPv4 以外の固有名、設定値が残る） | なし | ホスト名、設定値、ファイル名 |
-| 診断の接続先: `host_name`、`ssh_host`、`ssh_username` | 送っていない | `host_name` と `ssh_host` は対応できる（entity として登録）。`ssh_username` は `user` として登録できる | 送るなら登録を加える | なし。ただし `stdout` と併せて送ると残る |
-| スナップショットの結果（`IncidentSnapshot` が指す保存結果） | 送っていない | 手掛かりの材料と同じ扱い（2.3 を参照） | 手掛かりの 2.3 の扱いに従う | 手掛かりの 2.3 を参照 |
+代わりに、材料を組み立てる関数が、送る欄を **許可リスト** で選んで送信用の構造を作る。許可していない欄は、構造に入れない。欄ごとの区分は次の 4 つ。
 
-**推す扱い**: 送るのは、構造の項目（状態、重大度、時刻）、イベントと通知の写しのうち匿名化で対応できるもの（対象名、moid、vCenter 名、種別、重大度、時刻、本文のうち IPv4 と登録済みの名前の置換）。件名、要約、経過のメモ、担当と作成者の名前、診断の結果、通知の `rule_name`、`user_comment` は送らない（8 章）。
+| 区分 | 扱い | 例 |
+|---|---|---|
+| 識別子（I） | 完全一致でトークン化する。その値は置換の辞書に登録する | 対象名、moid、vCenter 名、ホスト名 |
+| 本文（B） | IPv4 と、登録済みの名前と、既知の形式の moid だけを置換する。登録していない固有名は残る | イベントの本文（送るかどうかは 13 章） |
+| そのまま（P） | 列挙、数値、時刻、組み込みの定数だけ | 種別、重大度、件数、時刻 |
+| 送らない（N） | 欄ごと入れない。ただし送らない欄の識別子も置換の辞書には登録する | 件名、要約、経過のメモ、人名、診断の結果 |
 
-### 2.3 タイムラインの手掛かり
+置換の辞書の登録は、送る欄と送らない欄の両方から集める。送らない欄の名前が本文に現れたとき、置換されないまま送られるのを防ぐためである（レビューの指摘 4）。
 
-| 手掛かり | 含むもの（コードで確かめた範囲） | 匿名化の判定 | 広げるなら必要なこと | 匿名化で対応できないもの |
-|---|---|---|---|---|
-| 障害パターン | 種別名、一致したイベントの対象名（確かめていない） | 対応できる（対象名は entity として登録）。種別名は送る | 一致したイベントの対象名を登録する | パターンの説明文の中の固有名（確かめていない） |
-| 最初の兆候 | 通知とイベントの写し（3 章の行と同じ） | 2.2 のイベントと通知の行と同じ | 同じ | 同じ |
-| 構成変更 | 対象名、moid、変更の種別と、変更前後の値（確かめていない） | 対象名と moid は対応できる。変更の値（ホスト名、ネットワーク名、データストア名、設定の文字列）は対応できない | 値は送らず、種別と対象名だけを送る | 変更の値に含まれる固有名、IP 以外の値 |
-| 平常との差 | メトリクスの表題（ホスト名の部分を含む）と数値 | 表題のホスト名は対応できる（チャットと同じ、313〜329 行）。数値は送ってよい | 表題の置換をこの経路でも使う | 表題に含まれる、登録していないホスト名 |
-| 影響範囲 | 対象の VM、ホスト、データストアの名前と moid（確かめていない） | 対応できる（entity として登録）。件数が多いので上限を決める | 一覧の件数を制限し、残りは件数だけにする | 登録していない対象名 |
-| 原因 VM（案 4） | VM の名前、moid、指標の数値 | 名前と moid は対応できる。指標の数値は送ってよい | 名前を entity として登録する | なし（登録していない名前の表記ゆれを除く） |
-| 警報（アラームの説明） | 警報の名前（vCenter の利用者が付けた名前） | 対応できない（自由記述） | なし | 警報の名前に含まれる固有名 |
+### 2.2 インシデントの写しの欄ごと
 
-**推す扱い**: 手掛かりは、種別、対象名（登録する）、時刻、数値、件数を送る。構成変更の値、警報の名前、パターンの説明文の固有名は送らない。
+| モデルと欄 | 区分 | 理由 |
+|---|---|---|
+| `Incident.status`、`level`、`started_at`、`resolved_at` | P | 要約の骨組み |
+| `Incident.title`（件名） | N | 利用者が書いた自由記述。登録した名前だけの置換では固有名を消せない（13 章） |
+| `Incident.summary`（原因や対応の要約） | N | 同上 |
+| `Incident.assignee`、`created_by`、`updated_by`、`revision`、`updated_at` | N | 人名と内部の値 |
+| `IncidentEvent.event_type`、`severity`、`notable_score`、`occurred_at`、`entity_type` | P | 列挙と時刻 |
+| `IncidentEvent.entity_name`、`entity_moid`、`vcenter_name` | I | 登録して置換。`vcenter_name` は写しの値そのものを登録する（2.4） |
+| `IncidentEvent.message`（vCenter の本文） | 13 章の判断 | 既定は N（13 章の 13.5） |
+| `IncidentEvent.user_name`、`user_comment`、`added_by`、`event_id`、`collector_id`、`vmware_key` | N | 人名と内部の ID |
+| `IncidentAlert.alert_level`、`state`、`rule_type`、`occurred_at` | P | 列挙と時刻 |
+| `IncidentAlert.rule_name`（利用者が付けた名前） | N | 任意の名前 |
+| `IncidentAlert.entity_name`、`entity_moid`、`vcenter_name` | I | 同上 |
+| `IncidentAlert.context_key`（内部のキー。`services/alerting/alert_eval_event_pattern.py:101` で作る） | N | 内部の値 |
+| `IncidentAlert.added_by` | N | 人名 |
+| `IncidentEntry.body`、`author`、`deleted_by`、`kind="change"` と `"link"` の本文 | N | 自由記述と人名。`change` の本文には件名と担当の前後の値が入る。状態の変化は、構造の欄（`status` など）から作る |
+| `IncidentDiagnosticRun`（全欄） | N | `command_line`、`params`、`stdout`、`stderr` は機器の出力と任意のテキスト。`host_name`、`ssh_host` は識別子に当たるが、本書の v1 では送らない。`run_by`、`ssh_username` は人名 |
+| `IncidentSnapshot`（紐付けたスナップショットの結果） | N | v1 では送らない。結果の中身は未確認（14 章） |
 
-### 2.4 匿名化の実装で広げる範囲
+### 2.3 タイムラインの手掛かり（`IncidentTimelineViewResponse`）の欄ごと
 
-- `_COLLECT_KEYS` を書き換えると、チャットの結果が変わる（8 章の「変わらないこと」のテストで止まる）。広げるのは、インシデント用の関数を別に用意する方法を推す。`anonymize_incident_for_llm` を新しく作り、同じ `LlmAnonymizer` を使い、そのリクエストの中で対象名、moid、vCenter 名、ホスト名を登録する。チャットの関数と `_COLLECT_KEYS` には触れない。
-- 送る項目は、キーごとに「識別子（完全一致でトークン化）」「本文（IPv4 と登録済みの名前を置換）」「そのまま（列挙と数値）」「送らない」の 4 種類に分ける。分類を表にして、テストで全キーの分類を確かめる。
-- 登録する名前は、紐付けたイベントと通知の対象名、手掛かりの対象名、vCenter 名、接続先のホストに限る。DB にある全ホスト名の登録は、この計画では扱わない（範囲の拡大になり、負荷と効果の見積もりがない）。
-- 2 文字未満の名前は置換しない（既存の仕組み、`anonymize_plain_text` の 206 行）。この仕様は、短い名前が本文の別の語に当たるのを避けるためで、そのまま引き継ぐ。ただし、この規則で置換されずに残る短い対象名がありうる。その場合は「対応できない」に当たる。
+`api/schemas/incident_timeline_view.py` の型による。欄は一つずつ分類し、分類表はテストで全欄を確かめる（9 章）。
 
-### 2.5 既存のチャットの経路で気づいた点
+| 型と欄 | 区分 | 理由 |
+|---|---|---|
+| 応答の `from_utc`、`to_utc`、`anchor_utc`、`bucket_seconds`、`total_items`、`truncated`、`omitted_sources` | P | 期間と件数 |
+| `overview[]`（`IncidentTimelineOverviewBucket`）の全欄 | P | 件数と時刻 |
+| `items[]`（`IncidentTimelineViewItem`）の `id` | N（送るときは材料の ID に置き換える） | 内部の値。`ref.event_id`、`ref.log_id` も N |
+| `items[].title` | N（送るときは種別と件数から作る） | 通知の表題は `alert_title(row.rule_name, ...)`（`services/incident_timeline_view.py:1728`）、ログの表題は `f"{row.host} {row.log_kind}"`（`:2143`）で、ルール名とホスト名が入る |
+| `items[].detail` | 13 章の判断 | イベントとログの本文（`:1550`、`:2178`）。本文と同じ扱い |
+| `items[].kind`、`timestamp_utc`、`end_utc`、`level`、`entity_type`、`score`、`count`、`config_change_kind` | P | 列挙、時刻、数値 |
+| `items[].entity_name`、`vcenter_name` | I | 登録して置換 |
+| `items[].ref.event_type`、`alert_rule_type`、`alert_state`、`metric_key`、閾値と峰の値（`threshold_pct`、`peak_value`、`peak_at_utc`、`sample_count`、`continues_*`） | P | 種別、数値、時刻 |
+| `items[].ref.entity_moid` | I | 登録して置換 |
+| `items[].ref.alert_rule_name` | N | 利用者が付けた名前 |
+| `highlights.first_signal` | `items[]` と同じ | 型が `IncidentTimelineViewItem` |
+| `highlights.top_entities[]`（`IncidentTimelineTopEntity`） | `entity_name`、`entity_moid`、`vcenter_name` は I。`entity_type`、`item_count`、`first_seen_utc` は P | 出来事の多い対象 |
+| `highlights.new_event_types[]`、`unusual_event_types[]` | `event_type`、`count`、`max_score`、`band`、時刻は P。`vcenter_name` は I | 種別名と数値 |
+| `highlights.new_log_patterns[]`（`IncidentTimelineNewLogPattern`） | `vcenter_name`、`hosts` は I（`hosts` は文字列の配列で、要素ごとに登録する）。`template` は N（ログの本文から作られる）。`pattern_key` は N。`log_kind`、件数、時刻は P | ログの型 |
+| `highlights.log_patterns_warming_up[]` | `vcenter_name`、`host` は I。`source_id` は N | ログの型の準備中の一覧 |
+| `highlights.detected_patterns[]`（`IncidentTimelineDetectedPattern`） | `pattern_id`、`level`、`first_utc`、`last_utc`、`event_count`、`subject`、`entity_type` は P。`title` と `description` は組み込みの定数で送ってよいとレビューが確かめた（全件は本書では読んでいない）。`vcenter_name`、`entity_name`、`entity_moid` は I。`event_ids` は N。`device_id` は N（`services/event_patterns/detection.py:44-47` で本文から取り出した装置 ID） | 組み込みの定数は送ってよい |
+| `highlights.config_changes[]`（`IncidentTimelineConfigChange`） | `kind`、時刻、`event_types`、`event_count`、`diffs_total`、`diffs_first_success_at`、`diffs_multiple_targets` は P。`label` は P と想定するが未確認（14 章）。`vcenter_name`、`entity_name`、`entity_moid` は I。`user_names` は N（人名の配列）。`event_ids` は N。`diffs` は N（`IncidentTimelineConfigDiff` の `old_value`、`new_value` は任意の値。`element`、`attribute` も v1 では N） | 変更の値は固有名を含みうる |
+| `highlights.unusual_metrics[]`（`IncidentTimelineUnusualMetric`） | `entity_name`、`entity_moid`、`vcenter_name` は I。`metric_key`、`value`、`direction`、`band`、時刻は P | 平常との差。チャットの仕組み（313〜329 行）は使わない |
+| `highlights.unusual_log_hosts[]`（`IncidentTimelineUnusualLogHost`） | `host`、`vcenter_name` は I。`error_count`、`band`、時刻は P | 平常より多いホスト |
+| `highlights.baseline_status`、`baseline_weeks`、`unusual_metrics_total` など件数の欄 | P | 状態と件数 |
+| 警報の手掛かり（`IncidentTimelineAlarmClues`） | `alarm_name` は N（vCenter の利用者が付けた名前）。`entity_moid`、`entity_name` は I。`from_utc`、`to_utc`、`anchor_utc` は P。内側の `first_signal`、`new_event_types`、`config_changes` は上の区分に従う | 警報の名前 |
 
-- タイムラインの文字列は、メトリクスの表題を除き、変換されずに送られる（`anonymize_chat_for_llm` の 325〜329 行）。確かめた範囲では、チャットの手掛かりの表題はホスト名を含まないが、構成変更の値などは確かめていない。計画の 13 章で確かめる。
-- 匿名化を無効にする設定（`llm_anonymization_enabled`）が偽のとき、タイムラインは生のまま送られる（411〜412 行）。インシデントの機能では、この設定が偽のときは送らない（4 章）。
+原因 VM（案 4）と影響範囲は、`GET /inventory/top-vms`（`api/routes/inventory.py:71`）と `GET /inventory/impact`（`inventory.py:36-40`）の応答を材料にするかどうかを、まだ読んでいない（14 章）。材料にする前に、同じ形の欄の表を作る。
 
-## 3. 未決定の 4 点（推す案）
+### 2.4 登録の範囲と、vCenter 名の変更
 
-### 3.1 保持期間
+- 置換の辞書には、送る欄と送らない欄の識別子を両方登録する（2.1）。
+- 写しの `vcenter_name` は、紐付けた時点の名前のまま残る。`load_all_vcenter_anonymization_strings` は今の名前だけを集める（`services/vcenter_labels.py:66-75`）。このため、名前を変えた vCenter の古い名前は登録されない。対策として、写しの `vcenter_name` の値を必ず登録する。テストで、名前を変えた後の写しが置換されることを確かめる（9 章）。
+- 登録する対象は、材料に入る識別子と、紐付けた行の識別子、vCenter の今の名前と古い名前に限る。DB にあるすべての対象名の登録は、この計画では扱わない（13 章の 13.5）。
+- 2 文字未満の名前は置換しない（206 行）。短い名前が本文の別の語に当たるのを避けるための既存の仕様で、そのまま引き継ぐ。このため、短い対象名は置換されずに残りうる。
 
-- 選択肢 a: インシデントの保持期間に合わせ、インシデントを削除したら生成した文も削除する（外部キーの `ON DELETE CASCADE`）。
-- 選択肢 b: 生成した文だけ別の期間を持つ。
-- **推す案: a**。インシデントの写しやメモと同じ扱いになり、`purge_old_incidents`（`ingestion.py:353-361`）が一緒に消す。生成した文は解決後の期間を延ばさない（利用者ガイドの「解決後のメモや紐付けで期間は延びません」と同じ）。
+### 2.5 チャットの経路から分かること（判断材料）
 
-### 3.2 保存した文を見られるロール
+- チャットは、ダイジェストの `message` を送っている（`services/digest/digest_context.py:54-63`）。本文の固有名は、登録されている範囲で置換される。つまり、本文を送ること自体は、既存のチャットで既に行っている。
+- 本書のインシデントの材料で本文を送るかどうかは、既存の方針と揃えるか、より厳しくするかを利用者が決める（13 章の 13.5）。
 
-- 選択肢 a: viewer 以上（インシデントの閲覧権限と同じ）。
-- 選択肢 b: operator 以上。
-- **推す案: a**。インシデントの詳細は viewer 以上が見られ、利用者ガイドも「メモや写しに含まれる利用者名などの情報は、viewer 以上が閲覧できます」と書いている。保存した文には、インシデントの内容から作った文が入るため、閲覧の範囲はインシデントと同じにする。生成と「写す」操作は operator 以上（Issue の決定どおり）。
+## 3. 生成とインシデントの結び付き
 
-### 3.3 チャットのタブでの見せ方
+### 3.1 生成はインシデントに紐付けて行う
 
-現状: チャットの API（`/chat`）は `RequireOperator` である（`api/routes/chat.py:110`）。依頼の前提では、チャットのタブも operator 以上にしか出ない。ただし、フロントの表示の判定は読んでいない（13 章）。viewer や、LLM を設定していない環境では、保存済みの文をどこで見せるかが問題になる。
+- 生成の API は `/incidents/{id}/llm-texts` の下に置く。保存先がインシデントであるため。
+- タイムラインの画面から生成する場合、画面は先にインシデントを選ぶ（一覧から選ぶ）。インシデントを選ばないと、生成の操作は無効になり、「インシデントを選ぶと生成できます」と出す。
+- 紐付かない生成は、v1 では作らない（13 章の 13.7 で、保存しない形の API を足すかを決める）。
 
-- 選択肢 a: チャットのタブに、会話とは別の区画として「保存した要約」の一覧を出す。各行は件名、生成日時、種類、生成した利用者、元のインシデントへのリンクを持つ。
-- 選択肢 b: インシデントの詳細だけに出す。
-- **推す案: a と b の両方**。
-  - インシデントの詳細（viewer 以上）に、保存した文を表示する。ここが、viewer と LLM 未設定の環境での正本になる。
-  - チャットのタブ（operator 以上）には、会話の区画とは別に「保存した要約」の一覧を出す。一覧は、LLM を設定していなくても出す（生成の操作だけを隠す）。
-  - 一覧の行から元のインシデントへ移れるようにする。
-  - 会話とは別の区画にするのは、会話がブラウザにしか保存されず、保存した文はサーバーに保存されるため。性質の違うものを同じ一覧に混ぜない。
+### 3.2 期間と対象の規則
 
-### 3.4 「原則として渡さない」の例外
+- 期間の始まり: `started_at`。無ければ、紐付けたイベントと通知の最も早い `occurred_at`。どちらも無ければ、生成を拒否する（409、「期間を決められません」）。
+- 期間の終わり: `resolved_at`。解決していなければ、プレビューの時刻（`now`）を固定して返し、生成の要求にその値を戻させる（4 章）。
+- 対象の絞り込み: vCenter は、紐付けた行の vCenter に限る。対象（entity）の絞り込みは、既定では掛けない（全対象）。ただし、材料の件数の上限（13 章の 13.9）で切る。対象を紐付いたものに限るかは 13 章の 13.8 で決める。
+- 手掛かりの窓は、上の期間と同じ。タイムラインの画面の現在の絞り込みは、生成には使わない。画面は、期間と vCenter を表示して、利用者が確かめられるようにする。
 
-- 選択肢 a: 例外は設けない。匿名化で対応できない項目は、常に送る内容から除く。
-- 選択肢 b: 利用者が 1 項目ずつ選んで、プレビューで確かめたうえで送る例外を設ける。
-- **推す案: a**。件名や要約は利用者が自由に書く文で、仕組みで固有名を消せない（2.2 の判定）。例外を作ると、プレビューを見落とした場合に外部へ固有名が出る。例外が必要になったときに、改めて決める。
-- この案の結果、報告書の下書きは、件名と要約を送らず、構造の項目（期間、イベントと通知の種別と件数、手掛かり）から作る。自由記述は利用者が後で手で補う（5 章）。
+## 4. 生成の流れ（プレビュー、ハッシュの照合、トランザクションとロック）
 
-## 4. 保存する文と対応表の寿命
+### 4.1 プレビュー
 
-### 4.1 保存する形
+`POST /incidents/{id}/llm-texts/preview`（operator）
 
-- **匿名化を戻した後の文を保存する**（推す案）。保存する文は、画面に出すものと同じ。保存のたびに変わらないので、表示のたびに結果が変わらない条件を満たす。
-- 対応表（トークン → 原文）は、リクエストの中でだけ作り、保存しない。LLM の応答を受け取った直後に `deanonymize_text`（112〜120 行）で戻してから検証し、保存する。
-- 戻した文には、インシデントの内容と同じ固有名が入る。インシデント自体が同じ情報を持っているため、保存先の保護は、インシデントの権限（3.2）と同じにする。
-- 送った内容は、要約（項目の種類と件数）と、送った内容の SHA-256 のハッシュで残す。送った本文は残さない。
+1. 読み取り専用のセッションで、インシデントの写しを読む。タイムラインの材料は、`services/incident_timeline_view.py` の組み立てを、サービスの関数として呼ぶ（ルートの処理は使わない）。
+2. 期間を決め（3.2）、その値を応答に含める（`from_utc`、`to_utc`）。
+3. 2 章の許可リストで送る構造を組み、匿名化し、件数の上限で切り、トークン数を見積もる。切り詰めは、プレビューの中で行う。プレビューに出した内容が、そのまま送る内容になるようにする。
+4. 送信用の構造を正規化した JSON の SHA-256 を `input_sha256` として返す。
+5. 応答: 送る構造（匿名化後）、送らなかった欄の一覧（区分 N、欄の名前だけ）、`input_sha256`、`from_utc`、`to_utc`、見積もりトークン数。
 
-### 4.2 対応表の寿命
+プレビューは `chat_preview_enabled` から切り離す。本書の機能の有効（7 章）だけで決まる。本番で匿名化を強制する（`chat.py:189-191`）ことは真似しない。匿名化が無効なら、プレビューも生成も 409 を返す（強制して送ることはしない）。
 
-- 対応表は、LLM の呼び出しが終わるまでの間だけ存在する（`ChatLlmContext.reverse_map` と同じ寿命。`chat_llm_payload.py:437-438`）。
-- 戻す処理の後に LLM の出力に `__LM_` で始まる文字列が残っていたら、その文を拒否する（5 章の検証）。
+プレビューは外部へ送らないため、フロントは `apiQuery` で呼ぶ（`frontend.md:197`）。
+
+### 4.2 生成
+
+`POST /incidents/{id}/llm-texts`（operator）。本文は `kind`、`from_utc`、`to_utc`、`input_sha256`。
+
+1. **読み取り（短いセッション）**: 機能と設定を確かめ（LLM が設定済み、機能が有効、匿名化が有効。未設定なら 503）、件数の上限を確かめる。`from_utc`、`to_utc` を固定したまま、材料を組み直し、ハッシュを計算する。ハッシュが違えば 409（`material_changed`）。読み取りのセッションは、ここで閉じる。
+2. **LLM の呼び出し（トランザクションもロックも持たない）**: 組み直した材料で LLM を呼ぶ。タイムアウトは 8 章。応答は 6 章の検証を通す。戻した後の文は、この段階では保存しない。
+3. **書き込み（短いセッション）**: `lock_incident` で存在の確認とロックを取る（`services/incidents.py:205-215`）。revision は変えない。行が無ければ（生成の間に削除された）404 を返し、何も保存しない。件数の上限を再度確かめる。`incident_llm_texts` の行を 1 つ追加し、コミットする。
+4. **監査**: コミットの後に `audit()` で記録する（8 章）。
+
+注意点:
+
+- 生成の route には、書き込みの依存関係（`WriteSession`、`routes/incidents.py:78-84`）を付けない。付けると、LLM の呼び出しの間ずっとトランザクションとロックを持つ。
+- 2 の間に、インシデントが編集されても、生成は失敗しない。材料は 1 の時点のもので、ハッシュで確かめている。
+- 生成は `updated_at` と `revision` を更新しない。更新すると、編集中の利用者が 409 になり（`routes/incidents.py:117-135`）、一覧の並び（最終更新の新しい順）も変わるため。生成は内容を変えない操作として扱う。
+- 生成の要求は外部へ送るため、フロントは `apiPost` で送る（`frontend.md:182-199`）。送信中は二重送信を止める。応答が不確かなとき（通信の切断、時間切れ）は、同じ画面から再送させず、一覧を読み直して、同じ種類の直近の行を探す。
+- 時間切れの上限は、LLM のタイムアウト（`settings.py:838`）より長くする。リバースプロキシの時間切れは確かめていない（14 章）。
 
 ## 5. 表・API・マイグレーション
 
-### 5.1 表（案）
+### 5.1 表 `incident_llm_texts`
 
-`incident_generated_texts`（新規。1 行 = 1 回の生成。上書きしない）
+1 回の生成につき 1 行。上書きしない。
 
 | 列 | 型と制約 | 内容 |
 |---|---|---|
 | `id` | 整数、自動採番（`sqlite_autoincrement`） | 主キー |
-| `incident_id` | UUID、外部キー、`ON DELETE CASCADE`、インデックス | 元のインシデント（必須） |
-| `kind` | 文字列、`investigation_summary` / `incident_summary_draft` / `report_draft` の検査制約 | 種類 |
-| `body` | Text | 戻した後の本文 |
-| `evidence` | JSON | 根拠の一覧（4 種類の参照。5.3） |
-| `period_from`、`period_to` | 日時 | 期間 |
-| `model`、`provider` | 文字列 | 使ったモデルと呼び出し方法 |
-| `input_summary` | JSON | 送った項目の種類と件数 |
-| `input_sha256` | 文字列（64 字） | 送った内容のハッシュ |
-| `estimated_input_tokens`、`output_chars` | 整数 | 費用の目安（9 章） |
-| `generated_by` | 文字列（256） | 生成した利用者（`incident_actor_name` の形式） |
+| `incident_id` | UUID、外部キー、`ON DELETE CASCADE`、索引 | 元のインシデント |
+| `kind` | 文字列、検査制約（`investigation_summary`、`incident_summary_draft`、`report_draft`） | 種類 |
+| `body` | JSON（区画ごとに分けて保持する） | 戻した後の本文 |
+| `period_from`、`period_to` | 日時（タイムゾーン付き） | 固定した期間 |
+| `evidence` | JSON | 根拠の一覧（5.3） |
+| `provider`、`model` | 文字列 | 使った呼び出し方と、モデル |
+| `input_sha256` | 文字列（64 字） | 送った構造のハッシュ |
+| `input_summary` | JSON | 欄の区分ごとの件数（本文は残さない） |
+| `estimated_input_tokens`、`output_chars` | 整数 | 費用の目安（8 章） |
+| `generated_by` | 文字列（256） | `incident_actor_name` の形式（`routes/incidents.py:98-106`） |
 | `generated_at` | 日時（タイムゾーン付き） | 生成日時 |
 
-- 種類の `investigation_summary` は、インシデントに紐付く調査（タイムラインを、そのインシデントの範囲で見たとき）に限る。インシデントに紐付かない調査の要約は保存しない（画面に出すだけ）。これは利用者の決定が要る（13 章）。
-- インデックス: `incident_id`、`generated_at`。
+- 索引: `(incident_id, generated_at)`、`generated_at`（チャットのタブの一覧）。
+- 「インシデントに紐付かない調査の要約」は保存しない。`investigation_summary` は、インシデントの期間で生成したものに限る。
 
-### 5.2 API（案）
+### 5.2 API
 
 | メソッド | パス | 権限 | 内容 |
 |---|---|---|---|
-| POST | `/incidents/{id}/llm-texts/preview` | operator | 送る内容のプレビュー（匿名化後の JSON と、除いた項目の一覧）。保存しない |
-| POST | `/incidents/{id}/llm-texts` | operator | 生成と保存。成功した文だけ 1 行追加する |
-| GET | `/incidents/{id}/llm-texts` | viewer | 一覧（新しい順） |
+| POST | `/incidents/{id}/llm-texts/preview` | operator | プレビュー（4.1）。保存しない。画面は `apiQuery` で呼ぶ |
+| POST | `/incidents/{id}/llm-texts` | operator | 生成と保存（4.2）。`apiPost` で呼ぶ |
+| GET | `/incidents/{id}/llm-texts` | viewer | 一覧（新しい順、上限つき） |
 | GET | `/incidents/{id}/llm-texts/{text_id}` | viewer | 1 件 |
-| DELETE | 行わない | — | 個別の削除は作らない（インシデントの削除で消える） |
+| DELETE | `/incidents/{id}/llm-texts/{text_id}` | admin | 1 件の削除（経過の削除と同じ権限）。監査に記録する |
+| GET | `/incident-llm-texts` | operator | チャットのタブの一覧。インシデントをまたぐ。ページ送り（カーソル）、新しい順、インシデントの件名と状態を含む |
 
-- 一覧と 1 件の API は、インシデントの読み取りの権限と同じ（3.2）。
-- 「写す」操作は API を増やさない。画面で、インシデントの要約や経過の入力欄に文を入れ、利用者が保存する（既存の保存 API を使う）。
+- 1 インシデントあたりの上限は 200 件（13 章の 13.9 で値を決める）。超えると 409 を返す。
+- 個別の一覧は viewer が見られる（13.2）。チャットのタブの一覧は operator 以上（タブの権限）。
+- 「写す」操作は API を増やさない。画面で、インシデントの要約か経過の入力欄へ文を入れ、利用者が既存の保存 API で保存する。
 
-### 5.3 生成した文の構造と根拠
+### 5.3 根拠の参照と紐付けの解除
 
-LLM には、材料に付けた短い ID（`E1`、`A2`、`P1` など、リクエストごとに振り直す）だけを渡す。DB の ID は渡さない。LLM は次の JSON を返す。
+LLM の出力の根拠は、材料の短い ID（`E1`、`A2` など、リクエストごとに振る）で指す。保存するときに、次の形に変換する。
+
+```json
+{"ref": {"kind": "incident_event", "id": 123}, "label": "2026-12-08 10:12 通知の発火（ホスト名は登録済みのもの）", "occurred_at_utc": "..."}
+```
+
+- 参照は、写しの ID（`IncidentEvent.id`、`IncidentAlert.id`）と、タイムラインの項目の ID（`event:123`、`alert:45` の形）を持つ。
+- `label` は、保存時点の表示用の要点（時刻、種別、短い題。80 字まで）。紐付けを外した後も、根拠の見せ方を保つために残す。
+- 紐付けを外すと、写しは削除される（1.5）。その場合、保存した文の根拠は、`label` だけで示す。画面は「紐付けを外した行」と表示する。
+- インシデントを削除すると、文は外部キーの連鎖で消える。
+
+### 5.4 マイグレーション
+
+- Alembic（`alembic/versions`）に、表を作るリビジョンを 1 つ追加する。既存の表は変えない。
+- 既存のインシデントには行が無いことが正常。
+- 戻す（downgrade）は表を削除する。
+- PostgreSQL でも、マイグレーション、外部キーの連鎖の削除、ロックを流す（`docs/development/backend-internals.md:107`）。
+
+## 6. 生成する文の形と検証
+
+### 6.1 形式
+
+- LLM には JSON を文字列で返させる（`with_structured_output` は使わない。1.7 のとおり既存の仕組みに無いため）。
+- コードの囲み（三連バッククォート）を外してから読む。読めなければ生成は失敗する。
+- 形は次のとおり。
 
 ```json
 {
@@ -246,140 +299,283 @@ LLM には、材料に付けた短い ID（`E1`、`A2`、`P1` など、リクエ
 }
 ```
 
-検証（サーバー側、LLM の出力は信用しない）:
+- 各文は 300 字まで。超えた文は、その文だけ切り、`truncated` を付ける（JSON 全体は切らない）。
+- 文は全体で 12 個まで。
 
-1. JSON として読めて、型（pydantic）に合うこと。読めないときは、生成を失敗として返す（保存しない）。
-2. 各文の `refs` が 1 つ以上あること。空の `refs` の文は捨てる。
-3. 各 `refs` が、このリクエストで渡した材料の ID に存在すること。存在しないものは捨てる。
-4. 捨てた後に文が残らなければ、「根拠になる出来事が足りないため、生成しませんでした」と返す（保存しない）。
+### 6.2 検証（サーバー側。LLM の出力は信用しない）
+
+1. JSON として読め、形（pydantic）に合うこと。読めなければ失敗。
+2. 各文の `refs` が 1 つ以上あること。空の文は捨てる。
+3. 各 `refs` が、このリクエストで渡した材料の ID に存在すること。存在しない ID を含む文は捨てる。
+4. 捨てた後に文が残らなければ、「根拠になる出来事が足りないため、生成しませんでした」と返し、保存しない。
 5. 戻した後の本文に `__LM_` が残っていれば、その文を捨てる。
-6. 保存するとき、`refs` を DB の参照（種類、ID、時刻）に変換して `evidence` に入れる。画面は、その参照から一覧の行へリンクする。
+6. 保存するときに、5.3 の形に変換する。
 
 「根拠の行へのリンクがない文は出さない」は、検証 2〜4 で守る。
 
-出力の形式について: 構造化出力（JSON モードや関数呼び出し）が使えるかは確かめていない（13 章）。使えない場合でも、検証 1〜3 は同じに動く。
+### 6.3 出力の描画
 
-### 5.4 マイグレーション
+- 応答の文は、プレーンテキストとして描画する。Markdown のリンクや HTML は解釈しない。LLM への指示の注入によって、外部へのリンクや画像が出るのを防ぐため（テストで確かめる。9 章）。
+- 生成した文であることを、区画の見出しの近くに表示する。「LLM が生成した文です。根拠の行を確かめてから使ってください」。
+- 「写す」は入力欄へ入れるだけで、自動では保存しない。
 
-- Alembic（`alembic/versions`）に、表を作るリビジョンを 1 つ追加する。既存の表は変えない。
-- 既存のインシデントには、行が 0 件のまま（空の状態で正常）。
-- 戻す（downgrade）は表を削除する。
+### 6.4 呼び出しの種類と、モック
 
-## 6. 生成する文の形、表示、写す操作
+- 用途は既存のチャットの LLM の設定を使う（`LlmPurpose` に `incident_summary` を足し、解決先は `chat` と同じ設定にする）。設定を増やさない。
+- 実行の種類 `RunKind`（`services/llm/llm_tracing.py:14`）に `incident_summary` を足す。
+- copilot_cli には、チャットの整形（`format_copilot_chat_prompt`）を流用せず、専用の整形を作る。copilot_cli のセッションが、ツールの許可をどう扱うかは確かめていない（14 章）。
+- WEB 検索は使わない（`bind_tools` を使わない）。
+- モックは、材料の ID を読んで、検証を通る JSON を返す仕組みにする（固定の文のままだと、モックのモードと E2E は必ず失敗する）。
 
-- 生成の出力は 3 つの区画: 期間内に起きたことの要約、疑う順と根拠（順位つき、各文に根拠の行へのリンク）、次に確かめること。
-- 生成した文であることを、各区画の見出しの近くに表示する（「LLM が生成した文です。根拠の行を確かめてから使ってください」）。
-- 生成日時、生成した利用者、使ったモデル、送った項目の種類を表示する。
-- 「写す」は、インシデントの要約か経過の入力欄へ文を入れる操作。自動では書かない。利用者が内容を直して保存する。
-- 「インシデントの要約の下書き」と「報告書の下書き」は、同じ生成の仕組みを使い、出力の区画だけを変える（推す案は、報告書の下書きに件名と要約を送らない、3.4）。
-- 生成した文は、判定や原因の断定をしない（「疑う順」は、材料の順と根拠を示すこと。断定の語を使わない指示を入れる）。
+## 7. 有効化、表示、設定、文書
 
-## 7. 機能の有効・無効、表示の条件、文書
+### 7.1 設定
 
-- 設定: `incident_llm_summary_enabled`（真偽、既定は真）。`chat_preview_enabled` と同じ書き方（`settings.py:220`、`effective_` の判定は 472 行付近）。偽のとき、API は 404、画面の操作は表示しない。
-- LLM を設定していない環境（`is_chat_llm_configured` が偽）では、生成の操作と生成の API（`POST` の 2 つ）を出さない。保存した文の一覧は表示する（3.3）。
-- 匿名化を無効にする設定（`llm_anonymization_enabled`）が偽のときは、この機能は送らない。生成の API は 409 を返し、画面に「匿名化が無効のため、外部の LLM には送れません」と出す。推す案として、この機能は匿名化の設定を上書きしない。
-- 表示の条件: viewer には生成の操作を出さない（operator 以上）。
-- 変更履歴と利用者ガイド（F の PR で書く）:
-  - 更新した時点から、外部の LLM にインシデントの一部（2.2 で送ると決めた項目）を送れるようになる、と書く。
-  - 既定で有効なため、外部の LLM を使う環境では、無効にする方法（設定の名前）を書く。
-  - 送らない項目（件名、要約、経過のメモ、担当の名前、診断の結果）を明記する。
-  - 生成した文は保存され、インシデントの保持期間と同じに削除されることを書く。
+- `incident_llm_summary_enabled`（真偽）。PR D では既定を偽にする。PR F で既定を真にする。
+- 偽のとき、プレビューと生成は 404、一覧は読める（既存の保存済みの文を見られる）。
+- `GET /config`（`api/routes/config.py:25-39`）に次の 2 つを足す。
+  - `incident_llm_summary_enabled`（機能の有効）
+  - `incident_llm_summary_available`（機能が有効で、LLM が設定済みで、匿名化が有効）
+- フロントは、キーが無い応答を「無効」として扱う（テストで確かめる）。
 
-## 8. テスト
+### 7.2 表示の条件
 
-### 8.1 渡さないと決めた項目が送る内容に含まれないこと
+- viewer には生成の操作を出さない（operator 以上）。
+- LLM が未設定、または匿名化が無効のときは、生成の操作を出さない（`available` が偽）。保存した文の一覧は出す。
+- 生成の API が LLM 未設定で呼ばれたら 503 を返す（`chat.py:117-124` と同じ形）。
 
-- 各項目に固有の目印（例: `CANARY-NOTE-7f3a`）を入れたインシデントを作り、`anonymize_incident_for_llm` の出力を JSON にしたものに、目印が含まれないことを確かめる。
-- 対象は、件名、要約、経過のメモ、担当、作成者、更新者、経過の書いた人、削除した人、`user_comment`、`rule_name`、診断の `stdout`、`stderr`、`command_line`、`params`、手掛かりの警報名、構成変更の値。
-- 目印は、登録済みの名前と同じ文字列の中にも入れる。登録済みの名前が本文に現れたときは置換されることを、別のテストで確かめる。
+### 7.3 既定を有効にする時点
 
-### 8.2 既存のチャットの匿名化の結果が変わらないこと
+- PR D までは、既定は偽。PR E と G は、`enabled` が偽のときに画面を出さない。
+- PR F で既定を真にする。そのときに、利用者ガイドと変更履歴を書く（7.4）。
+- 決定の「チャットのタブから参照」を、有効にした時点で満たすため、PR G は PR F より前に入れる（10 章）。
 
-- 変更の前に、`anonymize_chat_for_llm` と `prepare_chat_payload` の出力を固定の入力で記録する（ゴールデン）。入力は、ホスト名、FQDN、IPv4、moid、vCenter 名、タイムラインのメトリクスの表題を含める。
-- PR B の後も、同じ入力で同じ出力になることを確かめる。
-- 既存の匿名化のテストの有無は確かめていない。ゴールデンは PR B の最初のコミットで入れる。
+### 7.4 利用者ガイドと変更履歴（PR F で書く）
 
-### 8.3 そのほかのテスト
+- 更新した時点から、外部の LLM に、インシデントの一部（2 章で送ると決めた欄）を送れるようになると書く。
+- 既定で有効なため、外部の LLM を使う環境では、無効にする方法（設定の名前）を書く。
+- 送らない項目（件名、要約、経過のメモ、人名、診断の結果）を明記する。
+- 生成した文は保存され、インシデントの保持期間と同じに削除されることを書く。
+- 根拠の行は、紐付けを外すと「紐付けを外した行」になることを書く。
 
-- 対応表の寿命: 生成の関数の戻り値に対応表が含まれないこと、保存される本文に `__LM_` が含まれないこと。
-- 根拠の検証: 存在しない ID、空の `refs`、JSON の誤り、全文を捨てた場合の 4 つの経路。
-- 保存の表示が変わらないこと: 同じ行を 2 回読んだときに本文が同じであること。
-- 上書きしないこと: 同じインシデントで 2 回生成すると、行が 2 つになること。
-- インシデントを削除すると、生成した文が消えること（外部キーの連鎖）。
-- 権限: viewer が生成の API を呼ぶと 403、保存の一覧は読めること。
-- 無効の設定: 設定が偽のとき、API が 404、画面に操作が出ないこと。
-- 画面: 生成した文の表示、根拠のリンク、「写す」で入力欄に入り、自動では保存されないこと。
+## 8. 失敗、時間切れ、上限、費用、記録
 
-## 9. LLM 呼び出し、失敗、費用、実行の記録
+### 8.1 失敗と時間切れ
 
-### 9.1 失敗と時間切れ
+- LLM が未設定: 503（7.2）。
+- 時間切れ、接続の失敗、応答の誤り: `services/llm/llm_user_errors.py` の判定（`_is_timeout_like`、10 行）を使い、利用者に分かる文で返す。文は保存しない。
+- 検証で全部の文を捨てた場合: 「生成しませんでした」と返し、保存しない。
+- 再試行は、サーバーでは行わない。画面では 4.2 の規則に従う。
+- 時間切れの値は、既存のチャットの設定（`llm_chat_timeout_seconds`、既定値は `settings.py:838`、5〜7200 秒）を使う。
 
-- LLM が未設定: 503（`chat.py:117-124` と同じ文言の形）。
-- 時間切れ、接続の失敗、応答の誤り: `llm_user_errors.py` の判定（`_is_timeout_like`、10 行）を使い、利用者に分かる文で返す。文は保存しない。
-- 検証で全部の文を捨てた場合: 「生成しませんでした」と返す（保存しない）。
-- 再試行はしない（利用者が押し直す）。
+### 8.2 長さの上限
 
-### 9.2 長さの上限
+- 入力は `llm_chat_max_input_tokens`（既定 32,000、`settings.py:839`）を上限にする。見積もりは、チャットの切り詰めと同じく tiktoken で行う（`services/chat/chat_llm_payload.py`）。
+- 材料の件数の上限は 13 章の 13.9 で決める。推す案は、イベント 50 件、通知 20 件、手掛かりは種類ごとに 20 件。
+- 出力は 6.1 のとおり、文ごと 300 字、12 文まで。
 
-- 入力は `llm_chat_max_input_tokens`（既定 32,000、`settings.py:839`）を上限にする。チャットと同じく、tiktoken の見積もりで切り詰める（`chat_llm_payload.py` の `fit_chat_payload_to_token_budget` と同じ考え方）。
-- 材料の件数の上限を別に決める（推す案: イベント 50 件、通知 20 件、手掛かりは種類ごとに 20 件）。上限を超えた分は件数だけを送る。
-- 応答の長さは、設定の上限（新設、既定 2,000 字）で切る。
+### 8.3 費用
 
-### 9.3 費用
+- 課金の仕組みは確かめていない（14 章）。プロバイダの課金の上限は、この機能では作らない。
+- 費用の目安として、見積もりのトークン数と、出力の字数を行に残す（5.1）。
+- 画面に費用の目安を出すかは 13 章の 13.10 で決める。
 
-- 課金の仕組みは確かめていない。プロバイダの課金の上限は、この機能では作らない。
-- 費用の目安として、入力の見積もりトークン数と出力の字数を行に残す（5.1）。
-- 画面に「この生成の目安」を出すかどうかは利用者に決めてもらう（12 章）。
+### 8.4 記録（監査）
 
-### 9.4 実行の記録
+- `commit_audit`（`api/diagnostics_audit.py`）は使わない（`diagnostics.` が付くため）。`auth/audit.py` の `audit()` を直接呼ぶ。
+- イベント名: `incident.llm_text.generate`（成功。コミットの後）、`incident.llm_text.generate_failed`（失敗。DB への書き込みは無いので、そのまま記録）、`incident.llm_text.delete`（削除）。
+- 項目: 利用者名、ユーザー ID、IP、インシデント ID、種類、プロバイダ、モデル、`input_sha256`、欄の区分ごとの件数、出力の文の数、失敗の種類。
+- 送った本文と、生成した本文は記録しない。
 
-- 監査ログ（`auth/audit.py` の `audit()`）に、イベント名 `incident.llm_text.generate` で記録する。項目は、利用者名、ユーザー ID、インシデント ID、種類、モデル、送った項目の件数、入力の SHA-256、成功か失敗か。
-- 送った本文と生成した本文は、監査ログに書かない。
-- 診断の監査（`api/diagnostics_audit.py`）と同じく、記録は DB の確定の後に行う。
+## 9. テスト
 
-## 10. 範囲外
+### 9.1 送らない欄が出力に出ないこと（許可リストの網羅）
 
-- LLM がデータベースを検索する機能（Issue #557 と 579 の登録しなかったもの。匿名化の方針が決まった後に検討する）。
+- 材料の型（2.2、2.3 の型）の全欄を、型から機械的に列挙する。文字列、文字列の配列、任意の値（`JsonValue`）の欄すべてを対象にする。
+- 欄の区分の表（2 章）に、列挙したすべての欄があることを確かめる。表に無い欄があればテストが落ちる。新しい欄の追加を見逃さないための仕組み。
+- 送らない欄（区分 N）の全欄に、目印（例: `CANARY-NOTE-7f3a`）を入れた材料を作り、組み立てた送信用の構造と、その JSON に目印が無いことを確かめる。
+- 登録済みの名前が本文に現れたときに置換されること（区分 B と I）も確かめる。
+- 目印を、送らない欄の識別子（例: 送らない欄の対象名）と同じ文字列にした場合も、本文の中で置換されることを確かめる。
+
+### 9.2 既存のチャットの結果が変わらないこと
+
+- `tests/services/llm/test_llm_anonymization.py`（22 件）と `tests/test_chat_preview_api.py` に加えて、固定の入力のゴールデンを作る。入力は、ホスト名、FQDN、IPv4、moid、vCenter 名、タイムラインのメトリクスの表題を含める。
+- 変更の前に、既存のチャットの出力を記録する（PR B の最初のコミット）。PR B 以降も、同じ出力になることを確かめる。
+- 許可リストの関数は、チャットの関数（`anonymize_chat_for_llm`、`_COLLECT_KEYS`）に手を入れない。
+
+### 9.3 生成の検証
+
+- 根拠の検証の 4 つの経路（存在しない ID、空の `refs`、JSON の誤り、全文を捨てた場合）。
+- 文の上限（300 字で切れて `truncated` が付くこと、12 文で止まること）。
+- `__LM_` が残った文が捨てられること。
+- 保存される本文に `__LM_` が含まれないこと。
+- 対応表が、生成の関数の戻り値に含まれないこと。
+
+### 9.4 トランザクションとロック
+
+- LLM の呼び出しの間、データベースの書き込みを止めないこと。テストの LLM の代わりに、呼び出しの間に別の書き込み（インシデントの編集）を走らせ、成功することを確かめる。
+- 呼び出しの間にインシデントを削除すると、404 を返し、何も保存されないこと（SQLite と PostgreSQL の両方）。
+- 生成は `updated_at` と `revision` を変えないこと。
+- ハッシュが違うと 409（`material_changed`）になること。
+
+### 9.5 権限と設定
+
+- viewer が生成とプレビューを呼ぶと 403、一覧は読めること。
+- 機能が偽のとき、プレビューと生成が 404、`GET /config` の `available` が偽、画面に操作が出ないこと。
+- 匿名化が偽のとき、プレビューと生成が 409 になること。
+
+### 9.6 画面
+
+- 生成は `apiPost`、プレビューは `apiQuery` で呼ぶこと。
+- 送信中の二重送信が止まること。
+- 通信が切れたとき、同じ画面から再送させないこと。一覧を読み直す案内が出ること。
+- 応答が Markdown のリンクや HTML を含んでも、そのまま描画されないこと。
+- `GET /config` のキーが無いとき、操作が出ないこと。
+- 「写す」は入力欄に入るだけで、保存の API を呼ばないこと。
+
+### 9.7 PostgreSQL
+
+- 新しい表、外部キーの連鎖の削除、ロックのテストは、PostgreSQL でも流す。CI で流れることを確かめる（`docs/development/backend-internals.md:107`）。
+
+## 10. PR の分け方
+
+| PR | 内容 | 目安の行数 | 主なテスト |
+|---|---|---|---|
+| B | 許可リストの材料、欄の分類表、登録の規則、既存のチャットのゴールデン | 450〜550 | 9.1、9.2 |
+| C | 表、マイグレーション、保存・一覧・削除の API、権限、上限、インシデントの削除との連動、チャットのタブ用の一覧 API | 450〜600 | 9.5 の権限、連鎖の削除、PostgreSQL |
+| D | 生成（4 章の流れ）、プレビュー、ハッシュ、LLM の呼び出し、検証、モック、監査、`/config`（既定は偽） | 550〜650。超えるなら D1（プレビューと保存の流れ）と D2（LLM と検証）に分ける | 9.3、9.4、8 章の失敗 |
+| E | 画面（タイムライン）: インシデントの選択、生成の操作、プレビューの部品の汎用化、結果と根拠のリンク | 450〜550 | 9.6 |
+| G | 画面（チャットのタブ）: 保存した文の一覧（`useListLoad` と `ListState`） | 300〜400 | 一覧の読み込み、LLM 未設定時の表示 |
+| F | 画面（インシデント）: 保存した文の表示、写す操作、既定を真にする、利用者ガイド、変更履歴 | 400〜500 | 9.6 の写す、既定の切り替え |
+
+- 順序は B → C → D → E → G → F。G を F より前に入れる。F で既定を有効にした時点で、チャットのタブからの参照が使えるようにするため。
+- 各 PR は単独でマージでき、テストが通る状態にする。
+- PR D までは、機能は画面に出ない（API のみ、既定は偽）。
+
+## 11. 範囲外
+
+- LLM がデータベースを検索する機能（Issue #557 と Issue #579 の「登録しなかったもの」。匿名化の方針が決まった後に検討する）。
 - 原因の自動の推定の断定。生成した文は、順位と根拠を示すだけ。
-- 全ホスト名の登録（2.4）。
+- DB にある全対象名の登録（13 章の 13.5 の選択肢 c として残す）。
 - 画像の匿名化（チャットと同じく対象外）。
 - 報告書の書き出し（Markdown 以外の形式）。
-- 生成の回数の上限や、費用の上限の仕組み。
-- 外部の LLM の利用規約や保存期間についての確認（確かめていない）。
+- 生成の回数の上限、費用の上限を課金として管理する仕組み。
+- プロバイダの規約と保存期間の確認（14 章）。
 
-## 11. PR の分け方
+## 12. 推す案の要約
 
-| PR | 内容 | 目安の行数 | テスト |
-|---|---|---|---|
-| B | 匿名化の拡張: `anonymize_incident_for_llm`、項目の分類表、登録の規則。チャットのゴールデン | 400〜500 | 8.1、8.2 |
-| C | 表（マイグレーション）、保存と一覧の API、権限、インシデントの削除との連動、テスト | 450〜550 | 8.3 の寿命、権限、削除の連鎖 |
-| D | 生成: LLM の呼び出し、構造化出力の検証、根拠の ID の変換、プレビュー、監査、設定と無効の扱い | 500〜600 | 検証の 4 経路、失敗、無効、上限 |
-| E | 画面（タイムライン）: 生成の操作、プレビューのモーダル、結果と根拠のリンク、生成した文の表示 | 450〜550 | 画面のテスト、LLM 未設定時の表示 |
-| F | 画面（インシデント）: 保存した文の一覧、写す操作、利用者ガイド、変更履歴 | 400〜500 | 写すは自動保存しないこと、表示 |
-| G | チャットのタブでの参照区画 | 300〜400 | 区画の表示、LLM 未設定時、元のインシデントへの移動 |
+- 保存する文は、匿名化を戻した後の文を保存する。対応表は保存しない（リクエストの中だけで使う）。保存のたびに変わらないため、表示のたびに結果が変わらない。
+- 送る欄は、許可リストで決める（2 章）。JSON 全体には匿名化をかけない。
+- LLM の呼び出しは、読み取りの短いセッションと、書き込みの短いセッションの間で行う。トランザクションとロックを持たない（4.2）。
+- 生成は `updated_at` と `revision` を変えない（4.2）。
 
-- 順序は B → C → D → E → F → G。D の時点では機能はまだ画面に出ない（API のみ）。
-- 既定で有効にするのは F（変更履歴と利用者ガイドの更新と同時）。E までは、機能の設定を既定で偽にしておけば、画面を見せずに進められる。
-- 各 PR は単独でマージでき、テストが通る状態にする。
+## 13. 利用者に決めてもらうこと
 
-## 12. 利用者に決めてもらうこと
+各項目は、選択肢と推す案を書く。推す案が無い項目は、本書の設計がどちらにも依らないことを示す。
 
-1. 3 章の推す案の採否（保持期間、閲覧のロール、チャットのタブの見せ方、例外を設けないこと）。
-2. インシデントに紐付かない調査の要約を保存するかどうか（推す案は保存しない、5.1）。
-3. 生成の費用の目安を画面に出すかどうか（9.3）。
-4. 件数の上限（9.2）と、応答の字数の上限（既定 2,000 字）の値。
-5. 「写す」操作の対象（要約だけか、経過にも写すか）。
+### 13.1 保持期間
 
-## 13. 確かめられなかったこと
+- 選択肢 a: インシデントの保持期間に合わせる。インシデントを削除したら、生成した文も削除する（外部キーの連鎖）。
+- 選択肢 b: 生成した文だけ別の期間を持つ。
+- **推す案: a**。インシデントの写しやメモと同じ扱いになり、`purge_old_incidents`（`services/ingestion.py:353-360`）が一緒に消す。解決後に生成しても、インシデントの期間は延びない。
 
-- 手掛かりの 6 種類の JSON の正確な形（項目名、対象名の有無）。モックのデータで書き出して確かめる必要がある（PR B の前）。
-- 障害パターンの説明文と、構成変更の値に、固有名が入るかどうか。
-- 既存の匿名化のテストの有無と、その範囲。
-- 構造化出力（JSON モードや関数呼び出し）が、チャットで使う各プロバイダと Copilot CLI で使えるかどうか（`llm_invoke.py` と `llm_factory.py` は読んでいない）。
-- フロントが LLM の設定の有無をどう知るか（操作を出し分ける方法）。
-- 手掛かりの各区画の行に、画面上のアンカー（リンク先）があるかどうか。
-- 外部の LLM の、送った内容の保存や学習への利用（プロバイダの規約は確かめていない）。
-- 課金と費用の仕組み（9.3）。
-- 利用者ガイドの「既定 90 日」の値が、`settings.py:121` の既定値と一致するかどうか（確かめていない。ガイドの記述を信じた）。
-- 絵やスクリーンショットによる画面の確認は行っていない。
+### 13.2 保存した文を見られるロール
+
+- 選択肢 a: viewer 以上（インシデントの閲覧と同じ）。
+- 選択肢 b: operator 以上。
+- **推す案: a**。インシデントの詳細は viewer 以上が見られ、利用者ガイドは「メモや写しに含まれる利用者名などの情報は、viewer 以上が閲覧できます」と書いている（`docs/userguide/incidents.md:40`）。生成と写す操作は operator 以上。
+
+### 13.3 チャットのタブでの見せ方
+
+- 前提: チャットのタブは operator 以上にしか出ない（Issue #555 の決定の前提。表示の判定は `App.tsx:111` で確かめた）。viewer と、LLM を設定していない環境では、保存済みの文をどこで見せるかが問題になる。
+- 選択肢 a: インシデントの詳細だけに出す。
+- 選択肢 b: チャットのタブに、会話とは別の区画として出す。
+- **推す案: a と b の両方**。
+  - インシデントの詳細（viewer 以上）が、保存済みの文の正本。viewer と LLM 未設定の環境では、ここで見る。
+  - チャットのタブ（operator 以上）には、会話とは別の区画として「保存した要約」の一覧を出す。一覧は LLM が未設定でも出す（生成の操作だけを隠す）。
+  - 一覧の行から元のインシデントへ移れるようにする。
+  - 会話とは別の区画にするのは、会話はブラウザにしか保存されず、保存した文はサーバーに保存されるため。性質の違うものを同じ一覧に混ぜない。
+
+### 13.4 「原則として渡さない」の例外
+
+- 選択肢 a: 例外は設けない。匿名化で対応できない欄は、常に送らない。
+- 選択肢 b: 利用者が欄ごとに選んで、プレビューで確かめたうえで送る例外を設ける。
+- **推す案: a**。決定の「原則として渡さない」に沿う。件名と要約は、仕組みで固有名を消せない（2.2）。例外は、必要になったときに改めて決める。
+
+### 13.5 イベントの本文（`message`）を送るか、置換の辞書をどこまで広げるか
+
+本書の推す案には混ぜない。利用者が次から選ぶ。
+
+- 背景: 本文には、移行先のホスト、データストア、ポートグループ、ドメイン付きの利用者名、IPv6、ファイルのパスなどが入りうる。登録していない名前は残る。
+- 選択肢 a: 本文は送らない（区分 N）。手掛かりの本文（`detail`）も送らない。
+- 選択肢 b: 本文を送る。置換するのは、登録済みの名前、IPv4、既知の moid だけ。登録していない固有名が残ることを、プレビューと利用者ガイドに書く。
+- 選択肢 c: 置換の辞書の登録をインベントリ全体に広げ、本文を送る。対象の名前を DB から全部登録する。負荷と効果は測っていない。
+- 参考: 既存のチャットは、ダイジェストの本文を送っている（`services/digest/digest_context.py:54-63`）。
+- 本書の設計は、この項目が決まるまで、本文を送らない前提で書いている（2 章の区分 N）。
+
+### 13.6 件名と要約を送るか（報告書の下書きと要約の下書きに影響する）
+
+- 背景: Issue #555 は、報告書の下書きと要約の下書きに、要約が要るとしている。件名と要約には、利用者が書いた任意の固有名が入りうる（2.2）。
+- 選択肢 a: 2 種類の下書きを範囲から外す。
+- 選択肢 b: 件名と要約を送る。登録済みの名前だけを置換し、登録していない固有名は残ることを、プレビューと利用者ガイドに書く。
+- 選択肢 c: 例外（13.4 の b）を設けて、欄ごとに利用者が選ぶ。
+- 本書の設計は、件名と要約を送らない（2 章の区分 N）前提で書いている。この場合、報告書の下書きは構造の欄（期間、種別と件数、手掛かり）から作り、自由記述は利用者が後で補う。
+
+### 13.7 紐付かない生成を作るか
+
+- 選択肢 a: 作らない（3.1）。
+- 選択肢 b: 保存しない形の API を足す（プレビューと生成の組）。画面に一度だけ出して、保存は利用者が写す。
+- **推す案: a**。保存先がないと、根拠の参照と保持期間の決まりが作れない。
+
+### 13.8 期間と対象の絞り方
+
+- 選択肢 a: 期間はインシデントの範囲。vCenter は紐付いた行の vCenter。対象は全部（件数の上限で切る）。
+- 選択肢 b: 対象も、紐付いた行の対象に限る。
+- **推す案: a**。影響の把握には、紐付いていない対象も要る。ただし件数の上限で切る。
+
+### 13.9 件数の上限と応答の上限
+
+- 材料の件数: 推す案は、イベント 50 件、通知 20 件、手掛かりは種類ごとに 20 件。
+- 1 インシデントあたりの保存の上限: 推す案は 200 件（超えると 409）。
+- 応答の上限: 推す案は、文ごと 300 字、全体 12 文。
+
+### 13.10 費用の目安を画面に出すか
+
+- 選択肢 a: 見積もりのトークン数と、プロバイダの料金の表（設定に書く）を出す。
+- 選択肢 b: 出さない。
+- 本書の設計は、どちらでも動く。料金の仕組みは確かめていない（14 章）。
+
+### 13.11 写す操作の対象
+
+- 選択肢 a: 要約（インシデントの要約欄）だけ。
+- 選択肢 b: 経過（メモ）にも写せる。
+- 本書の設計は、どちらでも動く。経過に写すと、経過の自動の記録（`kind="change"`、`services/incidents.py:240-249`）とは別の行になる。
+
+## 14. 確かめたこと、確かめられなかったこと
+
+### 確かめたこと（コードを読んだ範囲）
+
+- 匿名化の仕組み（`llm_anonymization.py` の 17〜23、156〜165、181〜252、289〜333 行）。
+- 送る材料の型（`incident_timeline_view.py` の 132〜431 行）と、`IncidentTimelineConfigDiff`（`api/schemas/inventory.py:88-104`）。
+- 手掛かりの表題と本文の出どころ（`incident_timeline_view.py:1550`、`:1728`、`:2143`、`:2178`）。
+- インシデントの写しの型（`db/models.py:906-1034`）と、書き込みのロック（`services/incidents.py:205-215`、`routes/incidents.py:117-135`）。
+- 経過の自動の記録（`services/incidents.py:240-249`、`:436-441`）。
+- 監査の関数（`auth/audit.py:22`、`api/diagnostics_audit.py:10-19`）。
+- 設定（`settings.py:91-93`、`:121-125`、`:220-225`、`:838-839`、`:862`）と、`GET /config`（`api/routes/config.py:25-39`）。
+- フロントの規則（`docs/development/frontend.md:172`、`:182-199`）と、チャットのタブの表示（`App.tsx:111`）。
+- 既存の匿名化のテスト（`tests/services/llm/test_llm_anonymization.py`、22 件）と、チャットのプレビューのテスト（`tests/test_chat_preview_api.py`）が存在すること。
+- 保持期間の既定（`incident_retention_days` は 90、ガイドと一致）。
+- 検証の 4 つの経路、ロックの形、生成の流れは、コードの形から導いた設計であり、実装はしていない。
+
+### 確かめられなかったこと
+
+- 手掛かりの `title` と `detail`、`label` の実際の値。組み立ての関数の出力を、モックのデータで書き出して確かめる必要がある。PR B の前に行う。
+- 影響範囲（`GET /inventory/impact`）と原因 VM（`GET /inventory/top-vms`）の応答の形。欄の表を作っていない。
+- 構成変更の `old_value`、`new_value` の実際の値の例。
+- 障害パターンの `title` と `description` が、すべて組み込みの定数かどうか（レビューが確かめたと書いているが、本書では全件を読んでいない）。
+- 構造化出力（JSON モードなど）を、`openai_compatible` の各つなぐ先と Gemini が使えるかどうか。
+- copilot_cli のセッションが、ツールの許可をどう扱うか。
+- 画面の手掛かりの各行に、リンク先の位置（アンカー）があるか。
+- リバースプロキシの時間切れの値。
+- 外部の LLM の規約（送った内容の保存、学習への利用）と、課金の仕組み。
+- 画面の確認（ブラウザでの表示）は行っていない。
