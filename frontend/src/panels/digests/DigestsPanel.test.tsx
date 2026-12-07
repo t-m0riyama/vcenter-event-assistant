@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { DigestRead } from '../../api/schemas'
@@ -533,10 +533,11 @@ describe('DigestsPanel', () => {
     })
 
     fireEvent.click(screen.getByRole('button', { name: '次へ' }))
-    const listNav = await screen.findByRole('navigation', { name: 'ダイジェスト一覧' })
+    // 読み込みの間も 1 ページ目の行は残るので、2 ページ目が届くのを待ってから選ぶ
     await waitFor(() => {
-      expect(within(listNav).getByText('日次')).toBeInTheDocument()
+      expect(screen.getByText(`全 ${DIGEST_LIST_PAGE_SIZE + 1} 件中 ${DIGEST_LIST_PAGE_SIZE + 1}–${DIGEST_LIST_PAGE_SIZE + 1} 件を表示`)).toBeInTheDocument()
     })
+    const listNav = screen.getByRole('navigation', { name: 'ダイジェスト一覧' })
     fireEvent.click(within(listNav).getAllByRole('button')[0])
     await waitFor(() => {
       expect(screen.getByRole('heading', { level: 1, name: 'Page2' })).toBeInTheDocument()
@@ -587,18 +588,10 @@ describe('DigestsPanel', () => {
       }),
     )
 
-    const onError1 = vi.fn()
-    const onError2 = vi.fn()
-    const { rerender } = render(
-      <TimeZoneProvider>
-        <DigestsPanel onError={onError1} />
-      </TimeZoneProvider>,
-    )
-    rerender(
-      <TimeZoneProvider>
-        <DigestsPanel onError={onError2} />
-      </TimeZoneProvider>,
-    )
+    renderDigests()
+    // 最初の取得の途中で種別を変える
+    fireEvent.click(screen.getByRole('button', { name: '週次' }))
+    await waitFor(() => expect(callCount).toBe(2))
 
     secondRequest.resolve(
       jsonResponse({
@@ -642,10 +635,174 @@ describe('DigestsPanel', () => {
       }),
     )
 
-    await waitFor(() => {
-      const listNav = screen.getByRole('navigation', { name: 'ダイジェスト一覧' })
-      expect(within(listNav).getByText('週次')).toBeInTheDocument()
-      expect(within(listNav).queryByText('日次')).toBeNull()
+    // 古い応答の処理を終えさせてから確かめる
+    await act(async () => {})
+    const listNav = screen.getByRole('navigation', { name: 'ダイジェスト一覧' })
+    expect(within(listNav).getByText('週次')).toBeInTheDocument()
+    expect(within(listNav).queryByText('日次')).toBeNull()
+  })
+})
+
+describe('一覧の状態', () => {
+  const digest = (id: number, kind = 'daily'): DigestRead => ({
+    id,
+    period_start: '2026-03-27T00:00:00Z',
+    period_end: '2026-03-28T00:00:00Z',
+    kind,
+    body_markdown: `# Digest ${id}`,
+    status: 'ok',
+    error_message: null,
+    llm_model: null,
+    created_at: '2026-03-28T01:00:00Z',
+  })
+  const panel = (onError: (e: string | null) => void, active = true) => (
+    <TimeZoneProvider>
+      <DigestsPanel onError={onError} active={active} />
+    </TimeZoneProvider>
+  )
+  /** 届いた要求を順に返す。``respond`` に渡した関数が返す値を応答にする */
+  function stubFetch(respond: (url: URL) => Promise<Response>) {
+    const urls: URL[] = []
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), 'http://localhost')
+      urls.push(url)
+      return respond(url)
+    }))
+    return urls
+  }
+  const rowButton = (index: number) =>
+    within(screen.getByRole('navigation', { name: 'ダイジェスト一覧' })).getAllByRole('button')[index]
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('最初の応答が届くまでは「全 0 件」や空の文を出さず、種別と「再読み込み」を残したまま読み込み中を示す', async () => {
+    const first = createDeferredResponse()
+    stubFetch(() => first.promise)
+    const { container } = render(panel(vi.fn()))
+    expect(screen.getByRole('button', { name: '週次' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '再読み込み' })).toBeInTheDocument()
+    expect(screen.queryByText('全 0 件')).not.toBeInTheDocument()
+    expect(screen.queryByText('保存済みのダイジェストはありません。')).not.toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('読み込み中…')
+    expect(container.querySelector('.list-state')).toHaveAttribute('aria-busy', 'true')
+    await act(async () => first.resolve(jsonResponse({ items: [], total: 0 })))
+    expect(screen.getByText('保存済みのダイジェストはありません。')).toBeInTheDocument()
+    expect(screen.getByText('全 0 件')).toBeInTheDocument()
+  })
+
+  it('取得の失敗は上の帯ではなく一覧の位置に出し、「再試行」で取り直す', async () => {
+    const onError = vi.fn()
+    let fail = true
+    stubFetch(() => fail
+      ? Promise.resolve(jsonResponse({ detail: 'digests offline' }, 503))
+      : Promise.resolve(jsonResponse({ items: [digest(1)], total: 1 })))
+    render(panel(onError))
+    expect(await screen.findByRole('alert')).toHaveTextContent('ダイジェストを取得できませんでした。')
+    expect(onError).not.toHaveBeenCalledWith(expect.any(String))
+    expect(screen.getByRole('status')).toHaveTextContent('全 — 件')
+    expect(screen.queryByText('保存済みのダイジェストはありません。')).not.toBeInTheDocument()
+    fail = false
+    fireEvent.click(screen.getByRole('button', { name: '再試行' }))
+    expect(await screen.findByRole('navigation', { name: 'ダイジェスト一覧' })).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByText('全 1 件')).toBeInTheDocument()
+  })
+
+  it('「再読み込み」は一覧と選んだ本文を残したまま取り直し、失敗しても残して取得した時刻を示す', async () => {
+    const next = { response: Promise.resolve(jsonResponse({ items: [digest(1)], total: 1 })) }
+    const urls = stubFetch(() => next.response)
+    render(panel(vi.fn()))
+    await screen.findByRole('navigation', { name: 'ダイジェスト一覧' })
+    fireEvent.click(rowButton(0))
+    expect(await screen.findByRole('heading', { level: 1, name: 'Digest 1' })).toBeInTheDocument()
+
+    const pending = createDeferredResponse()
+    next.response = pending.promise
+    fireEvent.click(screen.getByRole('button', { name: '再読み込み' }))
+    await waitFor(() => expect(urls).toHaveLength(2))
+    // 読み込み中に切り替えず、一覧と本文を出したまま
+    expect(screen.getByRole('heading', { level: 1, name: 'Digest 1' })).toBeInTheDocument()
+    expect(screen.getByText('全 1 件')).toBeInTheDocument()
+    await act(async () => pending.resolve(jsonResponse({ detail: 'down' }, 503)))
+    expect(screen.getByRole('alert')).toHaveTextContent(/表示中の一覧は .* に取得したものです。/)
+    expect(screen.getByRole('heading', { level: 1, name: 'Digest 1' })).toBeInTheDocument()
+    // 件数は今の値がわからないので出さない
+    expect(within(screen.getByRole('navigation', { name: 'ページ切り替え（下）' })).getByText('全 — 件')).toBeInTheDocument()
+  })
+
+  it('別の種別の取得が失敗したら前の一覧と選択を消し、取り直せても前の本文を出し直さない', async () => {
+    let failWeekly = true
+    const weekly = createDeferredResponse()
+    stubFetch((url) => {
+      if (url.searchParams.get('kind') === 'weekly' && failWeekly) return weekly.promise
+      // 種別に関わらず同じ ID の行を返す（選択が残っていれば本文が出てしまう）
+      return Promise.resolve(jsonResponse({ items: [digest(1)], total: 1 }))
     })
+    render(panel(vi.fn()))
+    await screen.findByRole('navigation', { name: 'ダイジェスト一覧' })
+    fireEvent.click(rowButton(0))
+    expect(await screen.findByRole('heading', { level: 1, name: 'Digest 1' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '週次' }))
+    // 読み込みの間に残っている前の一覧の行を選び直す
+    fireEvent.click(rowButton(0))
+    await act(async () => weekly.resolve(jsonResponse({ detail: 'down' }, 503)))
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    expect(screen.queryByRole('navigation', { name: 'ダイジェスト一覧' })).not.toBeInTheDocument()
+
+    failWeekly = false
+    fireEvent.click(screen.getByRole('button', { name: '再試行' }))
+    expect(await screen.findByRole('navigation', { name: 'ダイジェスト一覧' })).toBeInTheDocument()
+    expect(screen.getByText('左の一覧からダイジェストを選んでください。')).toBeInTheDocument()
+  })
+
+  it('件数が減って今のページが範囲の外になったら、空の文を出さずに最後のページへ戻す', async () => {
+    const pageTwo = { total: DIGEST_LIST_PAGE_SIZE + 1 }
+    const corrected = createDeferredResponse()
+    let holdCorrected = false
+    const urls = stubFetch((url) => {
+      const offset = Number(url.searchParams.get('offset'))
+      if (holdCorrected && offset === 0) return corrected.promise
+      return Promise.resolve(jsonResponse({
+        items: offset < pageTwo.total ? [digest(offset === 0 ? 1 : 2)] : [],
+        total: pageTwo.total,
+      }))
+    })
+    render(panel(vi.fn()))
+    await screen.findByRole('navigation', { name: 'ダイジェスト一覧' })
+    fireEvent.click(screen.getByRole('button', { name: '次へ' }))
+    await screen.findByText(`全 ${DIGEST_LIST_PAGE_SIZE + 1} 件中 ${DIGEST_LIST_PAGE_SIZE + 1}–${DIGEST_LIST_PAGE_SIZE + 1} 件を表示`)
+
+    // 保持期間の削除で 2 ページ目が無くなった
+    pageTwo.total = 3
+    holdCorrected = true
+    fireEvent.click(screen.getByRole('button', { name: '再読み込み' }))
+    await waitFor(() => expect(urls.at(-1)?.searchParams.get('offset')).toBe('0'))
+    // 補正したページの取得を待つ間は、空の文も「全 0 件」も出さない
+    expect(screen.queryByText('保存済みのダイジェストはありません。')).not.toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('読み込み中…')
+    await act(async () => corrected.resolve(jsonResponse({ items: [digest(1)], total: 3 })))
+    expect(screen.getByText('全 3 件中 1–3 件を表示')).toBeInTheDocument()
+  })
+
+  it('失敗したままタブを離れて戻ったら取り直す（成功していれば取り直さない）', async () => {
+    let fail = true
+    const urls = stubFetch(() => fail
+      ? Promise.resolve(jsonResponse({ detail: 'down' }, 503))
+      : Promise.resolve(jsonResponse({ items: [digest(1)], total: 1 })))
+    const { rerender } = render(panel(vi.fn()))
+    await screen.findByRole('alert')
+    rerender(panel(vi.fn(), false))
+    fail = false
+    rerender(panel(vi.fn(), true))
+    expect(await screen.findByRole('navigation', { name: 'ダイジェスト一覧' })).toBeInTheDocument()
+    expect(urls).toHaveLength(2)
+
+    rerender(panel(vi.fn(), false))
+    rerender(panel(vi.fn(), true))
+    await act(async () => {})
+    expect(urls).toHaveLength(2)
   })
 })
