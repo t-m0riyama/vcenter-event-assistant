@@ -897,6 +897,7 @@ describe('診断の設定のエラーと操作', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
     view.rerender(<DiagnosticsPanel active />)
     await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     expect(requests().some(([method]) => method === 'DELETE')).toBe(false)
   })
 

@@ -114,26 +114,60 @@ describe('App 設定サブタブ', () => {
     },
   )
 
-  it('削除の確認を開いたまま別のサブタブへ移ると、確認を取りやめにして削除しない（Issue #528）', async () => {
+  const deleteCases = [
+    {
+      label: 'スコアルール',
+      url: '/api/event-score-rules',
+      rows: [{ id: 3, event_type: 'vim.event.VmPoweredOffEvent', score_delta: 20 }],
+      title: 'スコアルールの削除',
+      openRow: async (panel: HTMLElement) => (await within(panel).findByDisplayValue('20')).closest('tr')!,
+    },
+    {
+      label: 'イベント種別ガイド',
+      url: '/api/event-type-guides',
+      rows: [{ id: 5, event_type: 'vim.event.HostConnectionLostEvent', action_required: false }],
+      title: 'イベント種別ガイドの削除',
+      openRow: async (panel: HTMLElement) => {
+        const summary = await within(panel).findByLabelText(/^vim\.event\.HostConnectionLostEvent/, { selector: 'summary' })
+        fireEvent.click(summary)
+        return summary.closest('details')!
+      },
+    },
+    {
+      label: 'アラート',
+      url: '/api/alerts/rules',
+      rows: [{
+        id: 7, name: 'High score', rule_type: 'event_score', is_enabled: true, alert_level: 'critical',
+        config: { threshold: 80, cooldown_minutes: 30 }, created_at: '2026-10-01T00:00:00Z',
+        revision: '11111111-1111-4111-8111-111111111111',
+      }],
+      title: 'アラートルールの削除',
+      openRow: async (panel: HTMLElement) => {
+        const summary = await within(panel).findByLabelText(/^High score、/, { selector: 'summary' })
+        fireEvent.click(summary)
+        return summary.closest('details')!
+      },
+    },
+  ] as const
+
+  it.each(deleteCases)('$label の削除の確認を開いたまま別のサブタブへ移ると、確認を取りやめにして削除しない（Issue #528）', async (c) => {
     const methods: string[] = []
     const base = globalThis.fetch as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
     vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       methods.push(init?.method ?? 'GET')
-      if (String(input).includes('/api/event-score-rules')) {
-        return Promise.resolve(jsonResponse([{ id: 3, event_type: 'vim.event.VmPoweredOffEvent', score_delta: 20 }]))
-      }
+      if (String(input).split('?')[0] === c.url) return Promise.resolve(jsonResponse(c.rows))
       return base(input, init)
     }))
-    const panel = await openSettingsSubtab('スコアルール')
-    const row = (await within(panel).findByDisplayValue('20')).closest('tr')!
+    const panel = await openSettingsSubtab(c.label)
+    const row = await c.openRow(panel)
     fireEvent.click(within(row).getByRole('button', { name: '削除' }))
-    await screen.findByRole('alertdialog', { name: 'スコアルールの削除' })
+    await screen.findByRole('alertdialog', { name: c.title })
 
     const subNav = screen.getByRole('navigation', { name: '設定' })
-    fireEvent.click(within(subNav).getByRole('button', { name: 'vCenter' }))
+    fireEvent.click(within(subNav).getByRole('button', { name: c.label === 'スコアルール' ? 'vCenter' : 'スコアルール' }))
     // パネルは隠すだけで残るので、隠れた中に開いたままになっていないことも確かめる
     await waitFor(() => expect(screen.queryByRole('alertdialog', { hidden: true })).not.toBeInTheDocument())
-    fireEvent.click(within(subNav).getByRole('button', { name: 'スコアルール' }))
+    fireEvent.click(within(subNav).getByRole('button', { name: c.label }))
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     expect(methods).not.toContain('DELETE')
   })

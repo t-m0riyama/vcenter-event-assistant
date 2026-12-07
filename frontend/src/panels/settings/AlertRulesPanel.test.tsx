@@ -219,7 +219,7 @@ describe('AlertRulesPanel list', () => {
     fireEvent.click(screen.getByRole('button', { name: '削除' }))
     const dialog = await screen.findByRole('alertdialog', { name: 'アラートルールの削除' })
     expect(dialog).toHaveTextContent('アラートルール「High score」を削除しますか？')
-    expect(dialog).toHaveTextContent('このルールの通知履歴と待機中の通知も削除されます。')
+    expect(dialog).toHaveTextContent('このルールで発火中のアラート、通知履歴、待機中の通知も削除されます。')
     fireEvent.click(within(dialog).getByRole('button', { name: '削除する' }))
 
     fireEvent.click(await screen.findByLabelText(/^New rule、警告、/))

@@ -78,7 +78,7 @@ const cases: Case[] = [
     title: 'アラートルールの削除',
     texts: [
       'アラートルール「High score」を削除しますか？',
-      'このルールの通知履歴と待機中の通知も削除されます。送信を始めたメールは取り消せません。この操作は元に戻せません。',
+      'このルールで発火中のアラート、通知履歴、待機中の通知も削除されます。インシデントに紐付けたアラートは残ります。',
     ],
   },
 ]
@@ -136,6 +136,8 @@ describe.each(cases)('$name の削除の確認', (c) => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
     view.rerender(c.render(true))
     await new Promise((resolve) => setTimeout(resolve, 0))
+    // 隠しただけで待ち続けていたら、戻ったときに確認が出直す
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     expect(deletes).toEqual([])
   })
 })

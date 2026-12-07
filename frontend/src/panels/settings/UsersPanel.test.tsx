@@ -234,6 +234,19 @@ describe('UsersPanel', () => {
     })
   })
 
+  it('自分のロールを変えるときは、この画面のログインも解除されると伝える', async () => {
+    const calls = stubApi()
+    renderPanel()
+    await screen.findByText('alice')
+    fireEvent.click(within(row('admin')).getByRole('button', { name: '編集' }))
+    fireEvent.change(screen.getByLabelText('admin のロール'), { target: { value: 'operator' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    const dialog = await answer('キャンセル', 'ロール・有効の変更')
+    expect(dialog).toHaveTextContent('あなた自身のロールまたは有効の変更を保存しますか？')
+    expect(dialog).toHaveTextContent('保存すると、この画面を含むあなた自身のログインはすべて解除されます。もう一度ログインが必要です。')
+    expect(calls.some((c) => c.method === 'PATCH')).toBe(false)
+  })
+
   it('表示名だけを変えたら表示名だけを送り、何も変えなければ送らない', async () => {
     const calls = stubApi()
     renderPanel()
@@ -277,6 +290,7 @@ describe('UsersPanel', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
     view.rerender(panel(onError, true))
     await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
   })
 
