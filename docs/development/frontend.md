@@ -169,7 +169,7 @@ uv run scripts/capture_ui_screenshots.py --spawn-server
 
 ### 一覧の状態（読み込み中・失敗・再試行）
 
-ページ送りや絞り込みのある一覧は、`hooks/useListLoad.ts` の `useListLoad` で取得し、`components/ListState.tsx` の `ListState` で状態を出す（Issue #500・#501、[設計文書 1.6](../design/design-ui-ux.md)）。イベント・ログ・通知履歴・ダイジェストの一覧で使っている。ログの一覧は「型ごと」の表示の間は `null` を渡して取得しない。
+ページ送りや絞り込みのある一覧は、`hooks/useListLoad.ts` の `useListLoad` で取得し、`components/ListState.tsx` の `ListState` で状態を出す（Issue #500・#501、[設計文書 1.6](../design/design-ui-ux.md)）。イベント・ログ・通知履歴・ダイジェスト・インシデントの一覧で使っている。ログの一覧は「型ごと」の表示の間、インシデントの一覧は詳細や別のタブを表示している間は `null` を渡して取得しない（戻ったときに取り直す）。
 
 - 取得が終わるまで「全 0 件」や空の文を出さない。読み込み中は容器に `aria-busy` を付け、行が無ければスケルトンを出す。読み込み中は `Pagination` に `loading` を、件数が分からない間（失敗・入力の誤り）は `totalUnknown` を渡す。どちらも前へ・次へを止め、件数は「読み込み中…」「全 — 件」にする。
 - 失敗は上の帯ではなく、一覧の位置に理由と「再試行」を出す。同じ条件で取得した一覧だけを残し、取得時刻を添える。
