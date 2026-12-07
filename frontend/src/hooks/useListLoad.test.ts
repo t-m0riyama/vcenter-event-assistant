@@ -104,6 +104,42 @@ describe('useListLoad', () => {
     expect(fetch).toHaveBeenCalledTimes(1)
   })
 
+  it('null にしたら進行中の取得を無効にし、表示していない間に届いた応答を反映しない', async () => {
+    const signals: AbortSignal[] = []
+    const pending = deferred<string>()
+    const fetch = vi.fn((signal: AbortSignal) => { signals.push(signal); return pending.promise })
+    const { result, rerender, onData } = setup({ query: { key: 'page5', fetch }, correct: () => true })
+    rerender({ query: null })
+    expect(signals[0].aborted).toBe(true)
+    await act(async () => pending.resolve('total shrank'))
+    // 応答でページを補正しない
+    expect(onData).not.toHaveBeenCalled()
+    // 戻ったら取り直す
+    const back = deferred<string>()
+    rerender({ query: { key: 'page5', fetch: () => back.promise } })
+    expect(result.current.status).toBe('loading')
+    await act(async () => back.resolve('P5'))
+    expect(result.current.status).toBe('ready')
+  })
+
+  it('再試行の応答を待つ間に null にしても、戻ったら「再試行中」を解く', async () => {
+    const first = deferred<string>()
+    const { result, rerender } = setup({ query: { key: 'a', fetch: () => first.promise } })
+    await act(async () => first.reject(new Error('down')))
+    const retried = deferred<string>()
+    rerender({ query: { key: 'a', fetch: () => retried.promise } })
+    act(() => {
+      void result.current.retry()
+    })
+    expect(result.current.retrying).toBe(true)
+    rerender({ query: null })
+    const back = deferred<string>()
+    rerender({ query: { key: 'a', fetch: () => back.promise } })
+    await waitFor(() => expect(result.current.retrying).toBe(false))
+    await act(async () => back.resolve('A'))
+    expect(result.current.status).toBe('ready')
+  })
+
   it('入力の誤りの理由が変わったら onInvalid を呼び直す', () => {
     const { rerender, onInvalid } = setup({ query: { invalid: true, message: '開始が終了より後です' } })
     expect(onInvalid).toHaveBeenLastCalledWith('開始が終了より後です')
