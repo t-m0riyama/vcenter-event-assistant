@@ -87,7 +87,7 @@ describe('delivery history', () => {
     fireEvent.click(await screen.findByRole('checkbox', { name: '通知 page-1 を選択' }))
     expect(screen.getByRole('button', { name: '選択した行を削除' })).toBeEnabled()
     fireEvent.click(within(screen.getByRole('navigation', { name: 'ページ切り替え（上）' })).getByRole('button', { name: '次へ' }))
-    await waitFor(() => expect(apiGet).toHaveBeenCalledWith('/api/alerts/history?limit=50&offset=50'))
+    await waitFor(() => expect(apiGet).toHaveBeenCalledWith('/api/alerts/history?limit=50&offset=50', expect.any(AbortSignal)))
     expect(screen.getByRole('button', { name: '選択した行を削除' })).toBeDisabled()
   })
 
@@ -125,12 +125,12 @@ describe('pagination', () => {
       { ...base, id: 1, delivery_status: 'succeeded', success: true, attempt_count: 1 },
     ] })
     show()
-    await waitFor(() => expect(apiGet).toHaveBeenCalledWith('/api/alerts/history?limit=50&offset=0'))
+    await waitFor(() => expect(apiGet).toHaveBeenCalledWith('/api/alerts/history?limit=50&offset=0', expect.any(AbortSignal)))
     const top = await screen.findByRole('navigation', { name: 'ページ切り替え（上）' })
     expect(within(top).getByText('全 120 件中 1–50 件を表示')).toBeInTheDocument()
     const bottom = screen.getByRole('navigation', { name: 'ページ切り替え（下）' })
     fireEvent.click(within(bottom).getByRole('button', { name: '次へ' }))
-    await waitFor(() => expect(apiGet).toHaveBeenCalledWith('/api/alerts/history?limit=50&offset=50'))
+    await waitFor(() => expect(apiGet).toHaveBeenCalledWith('/api/alerts/history?limit=50&offset=50', expect.any(AbortSignal)))
     expect(within(top).getByText('全 120 件中 51–100 件を表示')).toBeInTheDocument()
   })
 
@@ -141,7 +141,7 @@ describe('pagination', () => {
     show()
     const top = await screen.findByRole('navigation', { name: 'ページ切り替え（上）' })
     fireEvent.click(within(top).getByRole('button', { name: '次へ' }))
-    await waitFor(() => expect(apiGet).toHaveBeenCalledWith('/api/alerts/history?limit=50&offset=50'))
+    await waitFor(() => expect(apiGet).toHaveBeenCalledWith('/api/alerts/history?limit=50&offset=50', expect.any(AbortSignal)))
     vi.mocked(apiGet).mockResolvedValue({ total: 50, items: [] })
     fireEvent.click(screen.getByRole('button', { name: '再読み込み' }))
     await waitFor(() => expect(within(top).getByText('全 50 件中 1–50 件を表示')).toBeInTheDocument())
@@ -160,7 +160,7 @@ describe('pagination', () => {
       ] })
     })
     show()
-    await waitFor(() => expect(apiGet).toHaveBeenCalledWith('/api/alerts/history?limit=50&offset=0'))
+    await waitFor(() => expect(apiGet).toHaveBeenCalledWith('/api/alerts/history?limit=50&offset=0', expect.any(AbortSignal)))
     // 最初の応答を待たずに次のページへ進むため、件数が分かっている状態を作る。
     resolveFirstPage({ total: 120, items: [
       { ...base, id: 1, context_key: 'page-1', delivery_status: 'succeeded', success: true, attempt_count: 1 },
@@ -414,4 +414,129 @@ it('タブを離れたら送信中だけ操作を保ち、別タブにはダイ�
   const link = await screen.findByRole('link', { name: 'インシデントを開く' })
   expect(link).toHaveClass('timeline-link')
   expect(link).toHaveAttribute('href', `#/incidents/${INCIDENT_DETAIL.id}`)
+})
+
+describe('一覧の状態', () => {
+  const okRow = { ...base, id: 7, context_key: 'host-7', delivery_status: 'succeeded', success: true, attempt_count: 1 }
+  function deferred<T>() {
+    let resolve!: (value: T) => void
+    let reject!: (reason: unknown) => void
+    const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej })
+    return { promise, resolve, reject }
+  }
+  const panel = (onError: (message: string | null) => void, active = true) => (
+    <TimeZoneContext.Provider value={{ timeZone: 'UTC', setTimeZone: vi.fn() }}>
+      <AlertHistoryPanel onError={onError} active={active} />
+    </TimeZoneContext.Provider>
+  )
+  const top = () => within(screen.getByRole('navigation', { name: 'ページ切り替え（上）' }))
+
+  it('最初の応答が届くまでは「通知履歴はありません」を出さず、操作の行を残したまま読み込み中を示す', async () => {
+    const first = deferred<unknown>()
+    vi.mocked(apiGet).mockReturnValue(first.promise as never)
+    const { container } = render(panel(vi.fn()))
+    expect(screen.queryByText('通知履歴はありません。')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '再読み込み' })).toBeInTheDocument()
+    expect(top().getByRole('status')).toHaveTextContent('読み込み中…')
+    expect(container.querySelector('.list-state')).toHaveAttribute('aria-busy', 'true')
+    await act(async () => first.resolve({ total: 0, items: [] }))
+    expect(screen.getByText('通知履歴はありません。')).toBeInTheDocument()
+    expect(top().getByRole('status')).toHaveTextContent('全 0 件')
+  })
+
+  it('取得の失敗は上の帯ではなく一覧の位置に出し、「再試行」で取り直す', async () => {
+    const onError = vi.fn()
+    vi.mocked(apiGet).mockRejectedValueOnce(new Error('history offline'))
+    render(panel(onError))
+    expect(await screen.findByRole('alert')).toHaveTextContent('通知履歴を取得できませんでした。history offline')
+    expect(onError).not.toHaveBeenCalledWith(expect.stringContaining('history offline'))
+    expect(top().getByRole('status')).toHaveTextContent('全 — 件')
+    expect(screen.queryByText('通知履歴はありません。')).not.toBeInTheDocument()
+    vi.mocked(apiGet).mockResolvedValue({ total: 1, items: [okRow] })
+    fireEvent.click(screen.getByRole('button', { name: '再試行' }))
+    expect(await screen.findByText('host-7')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('定期更新が失敗しても表示中の一覧を残し、取得した時刻を示す', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      vi.mocked(apiGet).mockResolvedValue({ total: 1, items: [okRow] })
+      render(panel(vi.fn()))
+      expect(await screen.findByText('host-7')).toBeInTheDocument()
+      vi.mocked(apiGet).mockRejectedValue(new Error('history offline'))
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      expect(screen.getByRole('alert')).toHaveTextContent(/history offline 表示中の一覧は .* に取得したものです。/)
+      expect(screen.getByText('host-7')).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('削除の後は、進行中の定期更新に合流せずに取り直し、削除の前の一覧を出さない', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    try {
+      vi.mocked(apiGet).mockResolvedValue({ total: 1, items: [okRow] })
+      render(panel(vi.fn()))
+      expect(await screen.findByText('host-7')).toBeInTheDocument()
+      // 定期更新を始め、応答を待たせる（削除の前の一覧を持つ）
+      const beforeDelete = deferred<unknown>()
+      vi.mocked(apiGet).mockReturnValueOnce(beforeDelete.promise as never)
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      const calls = vi.mocked(apiGet).mock.calls.length
+      vi.mocked(apiDelete).mockResolvedValue(undefined)
+      vi.mocked(apiGet).mockResolvedValue({ total: 0, items: [] })
+      fireEvent.click(screen.getByRole('button', { name: '削除' }))
+      await waitFor(() => expect(vi.mocked(apiGet).mock.calls.length).toBe(calls + 1))
+      expect(await screen.findByText('通知履歴はありません。')).toBeInTheDocument()
+      await act(async () => beforeDelete.resolve({ total: 1, items: [okRow] }))
+      expect(screen.queryByText('host-7')).not.toBeInTheDocument()
+    } finally {
+      confirm.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('解消に失敗したら、理由をそのまま上の帯に出す（「Error:」を付けない）', async () => {
+    const onError = vi.fn()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    vi.mocked(apiGet).mockResolvedValue({ total: 1, items: [{ ...okRow, can_resolve: true }] })
+    vi.mocked(apiPost).mockRejectedValue(new Error('resolve failed'))
+    render(panel(onError))
+    fireEvent.click(await screen.findByRole('button', { name: '解消' }))
+    await waitFor(() => expect(onError).toHaveBeenCalledWith('resolve failed'))
+    confirm.mockRestore()
+  })
+
+  it('今のページが範囲の外になったら、補正したページが届くまで空の一覧を出さない', async () => {
+    vi.mocked(apiGet).mockResolvedValue({ total: 60, items: [okRow] })
+    render(panel(vi.fn()))
+    expect(await screen.findByText('host-7')).toBeInTheDocument()
+    fireEvent.click(top().getByRole('button', { name: '次へ' }))
+    await waitFor(() => expect(top().getByRole('status')).toHaveTextContent('全 60 件中 51–60 件を表示'))
+    const corrected = deferred<unknown>()
+    vi.mocked(apiGet).mockImplementation(((path: string) =>
+      path.endsWith('offset=0') ? corrected.promise : Promise.resolve({ total: 50, items: [] })) as never)
+    fireEvent.click(screen.getByRole('button', { name: '再読み込み' }))
+    await waitFor(() => expect(apiGet).toHaveBeenCalledWith('/api/alerts/history?limit=50&offset=0', expect.any(AbortSignal)))
+    expect(screen.queryByText('通知履歴はありません。')).not.toBeInTheDocument()
+    expect(top().getByRole('status')).toHaveTextContent('読み込み中…')
+    await act(async () => corrected.resolve({ total: 50, items: [{ ...okRow, context_key: 'page-1' }] }))
+    expect(screen.getByText('page-1')).toBeInTheDocument()
+    expect(top().getByRole('status')).toHaveTextContent('全 50 件中 1–50 件を表示')
+  })
+
+  it('失敗したままタブを離れて戻ったら取り直す', async () => {
+    const onError = vi.fn()
+    vi.mocked(apiGet).mockRejectedValue(new Error('history offline'))
+    const { rerender } = render(panel(onError))
+    await screen.findByRole('alert')
+    const calls = vi.mocked(apiGet).mock.calls.length
+    rerender(panel(onError, false))
+    vi.mocked(apiGet).mockResolvedValue({ total: 1, items: [okRow] })
+    rerender(panel(onError, true))
+    await waitFor(() => expect(vi.mocked(apiGet).mock.calls.length).toBe(calls + 1))
+    expect(await screen.findByText('host-7')).toBeInTheDocument()
+  })
 })
