@@ -184,6 +184,7 @@ LUN ごとに、要素（element）を次のように決める。
 - `state` は `pathState` を使う。`MultipathInfo.Path.state` と `isWorkingPath` は記録しない（B の道具で値が違わなければ、後で決める）。
 - `counts` は、5 つの列挙の値（1.1）ごとに数える。列挙にない値は `other` に数える。
 - `operational` は `operationalState` をそのまま入れる。
+- `transport`（WWN・IQN などの接続先の識別子）は保存しない。調査に必要な分は、デバイス ID と、パスの名前で足りる。これらを LLM や調査資料に渡す場合の扱いは、Issue #555・Issue #557 の計画で決める（8 章の 15 と 9 章）。
 
 **パスの名前から要素への対応:** full の読み取りで、`multipathInfo.lun[]` の `path[].name` と、`lun`（`ScsiLun` のキー）から `scsiLun` の項目を引き、要素を決める。この対応を、次の light の読み取りで使う。light のパスの名前が対応に無ければ、full の読み取りを要求する（2.5 の 2）。
 
@@ -315,6 +316,7 @@ LUN の数を L、ホストの数を H、LUN ごとのパスの数を P とす�
   - 接続していないホストの持ち越し。
   - 要素の長さ（512 文字）。
   - 時刻の意味（構成の記録と同じ）。
+  - 収集の失敗の型を足す場合は、`tests/test_collection_error_records.py` と、画面の `frontend/src/utils/collectionErrorMessage.ts` の文言を同じ PR で直す。
 - **F:** API の応答（新しい順、上限と総数）、`paths_first_success_at` より前の期間の扱い、タイムラインの区画が構成の差分の欄と混ざらないこと、画面の確かめ（`docs/development/frontend.md`）。
 
 ## 6. 負荷の測り方
@@ -367,6 +369,7 @@ LUN の数を L、ホストの数を H、LUN ごとのパスの数を P とす�
 - マルチパスのポリシーを変えたときの、構成の差分の扱い。構成の記録の計画書の 8 章で範囲外にした。本書は、ポリシーを LUN の項目として記録するだけである。
 - NVMe の名前空間（`nvmeTopology`）と、PSA のプラグイン（`plugStoreTopology`）。対象外である。
 - プラグイン API への公開（2.8）。
+- LLM への受け渡しと匿名化。`services/llm/llm_anonymization.py` の `_MOID_PATTERN`（40〜43 行）は `naa.*` に当たらない。今は、影響範囲も構成の差分も LLM に渡していないため（`services/chat`・`services/llm`・`services/digest` に参照がない）、すぐには問題にならない。Issue #555 と Issue #557 で渡すときに、デバイス ID・WWN・IQN・表示名の扱いを決める。
 - 調査資料の出力への変化の追加（F の後の別の作業）。
 - 「LUN の関係で、TSF-13 のまとめる処理をする」こと。TSF-13（Issue #573）は、本書の C と D の成果（デバイス ID の対応と時点の照会）を使う。
 
