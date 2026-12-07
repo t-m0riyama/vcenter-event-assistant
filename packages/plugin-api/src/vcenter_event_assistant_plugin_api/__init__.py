@@ -25,7 +25,7 @@ from uuid import UUID
 from vcenter_event_assistant_plugin_api.vmware import EventEntityInput
 
 #: 配布パッケージのバージョン（SemVer）。機能検出に使える。
-__version__ = "1.8.0"
+__version__ = "1.9.0"
 
 #: 契約世代。アプリが ``manifest.api_version`` と突き合わせる。**安易に上げないこと。**
 PLUGIN_API_VERSION = 1
@@ -126,6 +126,14 @@ class EventInput:
     chain_id: int | None = None
     entity_moid: str | None = None
     entities: tuple[EventEntityInput, ...] = ()
+    #: ``EventEx`` の引数（キーと値の組）。値は JSON にできるスカラー（文字列・数値・真偽・None）。
+    #: 上限（``limits.MAX_EVENT_ARGUMENTS`` など）を超えた分は、アプリが保存のときに切る。
+    arguments: tuple[tuple[str, str | int | float | bool | None], ...] = ()
+    #: イベントが持つ fault の型の名前（``vim.fault.InvalidState`` など）。
+    fault_type: str | None = None
+    #: 渡す前に引数を切った・捨てたときは ``True``（``limits.fit_event_arguments`` の 2 つ目の値）。
+    #: アプリは自分で切ったときと同じく、保存した行に「切った」と記録する。
+    arguments_truncated: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,6 +180,9 @@ class CollectionBatch:
     #: イベントを取りこぼさずに取った範囲。``None`` は「範囲を主張しない」（既定）。
     #: 主張するのは、範囲の中の失敗を握りつぶさず例外にしているコレクタだけにすること。
     event_range: CollectedRange | None = None
+    #: 件数の上限などで取得を途中で切り、情報源に読み残しがあるか（既定は ``False``）。
+    #: アプリは収集の実行の履歴に印として残す。続きは次の回に読む前提で、バッチは通常どおり保存する。
+    truncated: bool = False
 
 
 @dataclass(frozen=True, slots=True)

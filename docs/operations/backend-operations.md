@@ -182,7 +182,7 @@
 
 整合確認:
 
-- アプリの保持設定（`EVENT_RETENTION_DAYS`, `METRIC_RETENTION_DAYS`, `ALERT_HISTORY_RETENTION_DAYS`, `ALARM_HISTORY_RETENTION_DAYS`, `DIGEST_RETENTION_DAYS`, `INCIDENT_RETENTION_DAYS`, `INCIDENT_TIMELINE_SNAPSHOT_RETENTION_DAYS`, `INCIDENT_TIMELINE_SNAPSHOT_RESULT_RETENTION_DAYS`）と、DBディスクの増加傾向が矛盾していないかを週次で確認する
+- アプリの保持設定（`EVENT_RETENTION_DAYS`, `METRIC_RETENTION_DAYS`, `ALERT_HISTORY_RETENTION_DAYS`, `ALARM_HISTORY_RETENTION_DAYS`, `COLLECTOR_RUN_RETENTION_DAYS`, `DIGEST_RETENTION_DAYS`, `INCIDENT_RETENTION_DAYS`, `INCIDENT_TIMELINE_SNAPSHOT_RETENTION_DAYS`, `INCIDENT_TIMELINE_SNAPSHOT_RESULT_RETENTION_DAYS`）と、DBディスクの増加傾向が矛盾していないかを週次で確認する
 
 - インベントリは `EVENT_RETENTION_DAYS`（既定 7 日）を使う。週次の容量点検では、期限を超えた閉じた関係、見えなくなった管理対象、成功した観測の記録が削除されているかも確認する。開いている関係と見えている管理対象は、収集を停止しても残る。
 
@@ -204,6 +204,28 @@
 収集のたびに、発生したアラームと解消したアラームの区間が `vcenter_alarm_intervals` に残る。行が増えるのはアラームの発生 1 回につき 1 行で、取得のたびには増えない。2 分間隔のため、1 つのアラームが出たり消えたりを繰り返しても最大で 1 日 360 行である。最悪の場合、100 個のアラームが 2 分ごとに出入りすると 1 日 3.6 万行、90 日で 324 万行になる。
 
 閉じた区間は、閉じた時刻から `ALARM_HISTORY_RETENTION_DAYS`（既定 90、0 で削除しない）日を過ぎると削除する。開いている区間は消さない。出入りの多い環境では、この値を短くすると行数を減らせる。区間を間引く仕組みは無い。
+
+**収集の実行の履歴**
+
+`collector_run_states` は、収集処理と vCenter の組ごとに最新の 1 件だけを持ち、次の実行で上書きする。経過を後から確かめられるよう、実行 1 回ごとの履歴を `collector_runs` に 1 行ずつ残す（Issue #571）。組み込みの収集処理も外部プラグインも、同じ実行の処理（`plugins/runtime.py` の `run_collector_for_vcenter`）で記録する。
+
+| 列 | 内容 |
+|---|---|
+| `collector_id`, `collector_version`, `vcenter_id` | 収集処理とその版、vCenter。vCenter を削除すると行も消える |
+| `started_at`, `finished_at` | 開始と終了の時刻（アプリの時計、UTC）。`started_at` は最新の 1 件の `last_started_at` と同じ値 |
+| `status` | `ok` か `failed`。無効な収集処理と、前の回がまだ動いていて飛ばした回は、実行していないので残さない。アプリの停止などで取り消された（`CancelledError`）回も記録しない |
+| `events_inserted`, `metrics_inserted`, `logs_inserted` | 取り込んだ件数（重複で捨てた行は数えない） |
+| `truncated` | 1 回の上限（イベントとタスクは 100 ページ × 500 件）に達して読み残した回。続きは次の回に読む |
+| `error_type` | 失敗した回の例外の型の名前。外部プラグインはプラグイン側の型の名前（またはワーカーの定型句）、タイムアウトは `TimeoutError` |
+| `error_message` | 最新の 1 件の `error_message` と同じ要約。秘密の値を含みうる例外の文言は載せない（「4.1.1 プラグインの失敗を調べる」） |
+
+履歴の書き込みは、収集のデータとは別のトランザクションで行う。書き込みに失敗しても、取り込んだデータ・カーソル・最新の 1 件はそのまま残り、`failed to record collector run history` の行がアプリのログに出る（履歴が 1 行欠ける）。
+
+アプリの停止などで実行の途中に取り消された回は、履歴にも最新の 1 件にも結果が残らない（最新の 1 件は `running` のまま、次の実行で上書きされる）。
+
+履歴は `GET /api/plugins/collectors/runs` で、イベントを取りこぼさずに取った範囲（`event_collection_spans`）は `GET /api/plugins/collectors/event-spans` で、期間を指定して読める（[バックエンドガイド](../development/backend.md#25-収集ダイジェストチャット)）。
+
+開始から `COLLECTOR_RUN_RETENTION_DAYS`（既定 30、0 で削除しない）日を過ぎた行は、定期の削除（`PURGE_INTERVAL_HOURS` ごと）で消す。最新の 1 件（`collector_run_states`）は消さない。行は収集処理 1 つ・vCenter 1 台につき実行 1 回で 1 行増える。既定の間隔では、組み込みの収集処理だけで vCenter 1 台あたり 1 日約 2,600 行（イベントとタスクが 120 秒ごとに各 720 行、4 つのメトリクスの収集処理が 300 秒ごとに各 288 行）、30 日で約 7.8 万行になる。外部プラグインを足すと、その間隔の分だけ増える。`EVENT_POLL_INTERVAL_SECONDS` を下限の 10 秒にすると、イベントとタスクだけで 1 日 17,280 行になる。行が多い環境では、この値を短くする。
 
 **実行中のタスクの取得**
 
@@ -523,7 +545,7 @@ uv run --project <worktree> python <worktree>/scripts/probe_event_types.py '<vCe
 - スケジューラ有効化: `SCHEDULER_ENABLED`
 - インベントリ収集は `INVENTORY_SYNC_ENABLED`（既定 `true`）で切り替える。`INVENTORY_SYNC_INTERVAL_SECONDS`（既定 600 秒、下限 60 秒）で収集間隔を、`INVENTORY_SYNC_TIMEOUT_SECONDS`（既定 300 秒）で vCenter ごとの読み取りを待つ上限を設定する。
 - APScheduler の `misfire_grace_time`: interval ジョブは各間隔の半分、cron ダイジェストは 3600 秒（`jobs/scheduler.py`）。イベントループ停止後の取りこぼし軽減用
-- イベントとインベントリの関係の保持期間は `EVENT_RETENTION_DAYS`（既定 7 日、下限 1 日）で設定する。メトリクスは `METRIC_RETENTION_DAYS` で設定する。`ALERT_HISTORY_RETENTION_DAYS`、`ALARM_HISTORY_RETENTION_DAYS`（閉じたアラームの区間）、`DIGEST_RETENTION_DAYS`、`INCIDENT_RETENTION_DAYS`、`INCIDENT_TIMELINE_SNAPSHOT_RETENTION_DAYS` は `0` でそれぞれの削除を無効にする。`INCIDENT_TIMELINE_SNAPSHOT_RESULT_RETENTION_DAYS` は保存結果だけの保持期間を設定し、`0` で保存結果の削除を無効にする。詳細は「インシデントの保持期間」と「スナップショットの保存結果の保持期間」を参照する。
+- イベントとインベントリの関係の保持期間は `EVENT_RETENTION_DAYS`（既定 7 日、下限 1 日）で設定する。メトリクスは `METRIC_RETENTION_DAYS` で設定する。`ALERT_HISTORY_RETENTION_DAYS`、`ALARM_HISTORY_RETENTION_DAYS`（閉じたアラームの区間）、`COLLECTOR_RUN_RETENTION_DAYS`（収集の実行の履歴、既定 30 日）、`DIGEST_RETENTION_DAYS`、`INCIDENT_RETENTION_DAYS`、`INCIDENT_TIMELINE_SNAPSHOT_RETENTION_DAYS` は `0` でそれぞれの削除を無効にする。`INCIDENT_TIMELINE_SNAPSHOT_RESULT_RETENTION_DAYS` は保存結果だけの保持期間を設定し、`0` で保存結果の削除を無効にする。詳細は「インシデントの保持期間」と「スナップショットの保存結果の保持期間」を参照する。
   - タイムラインのスナップショットは、保存時点の結果（JSON）も残す。結果は、元のイベント・ログ・メトリクスの保持期間を過ぎても、`INCIDENT_TIMELINE_SNAPSHOT_RETENTION_DAYS`（既定 90 日）のあいだは残る。先に結果だけを消したいときは、`INCIDENT_TIMELINE_SNAPSHOT_RESULT_RETENTION_DAYS` を設定する。紐付いたスナップショットは行と保存結果の両方が削除の対象外になる。保存する結果は 1 件あたり最大 8 MiB で、超えると保存せず 413 を返す。
   - SQLite は、削除した行の領域をファイルサイズへ戻さない（空いた領域は次の書き込みで再利用される）。ファイルを縮めるには `VACUUM` が要る。
 - ダイジェスト: `DIGEST_*`

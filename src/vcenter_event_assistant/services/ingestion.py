@@ -73,6 +73,21 @@ def _within_limit(value: str | None, limit: int) -> str | None:
     return value if isinstance(value, str) and len(value) <= limit else None
 
 
+def _event_arguments_for_storage(event: EventInput) -> tuple[dict[str, Any] | None, bool | None]:
+    """引数を上限に収める。プラグインの値が JSON にできなくても、行の挿入を失敗させない。
+
+    引数が無く、切った印も無ければ両方 ``None``。組でないものは捨て、捨てたことを「切った」として
+    記録する。プラグインやワーカーが先に切った印（``arguments_truncated``）も引き継ぐ。
+    """
+    raw = event.arguments if isinstance(event.arguments, (tuple, list)) else ()
+    marked = event.arguments_truncated is True
+    if not raw and not marked:
+        return None, None
+    pairs = [(pair[0], pair[1]) for pair in raw if isinstance(pair, (tuple, list)) and len(pair) == 2]
+    arguments, truncated = limits.fit_event_arguments(pairs)
+    return arguments, truncated or len(pairs) != len(raw) or marked
+
+
 def _event_entities_for_storage(
     event: EventInput, entity_moid: str | None,
 ) -> tuple[EventEntityInput, ...]:
@@ -142,6 +157,7 @@ async def persist_events(
             message=event.message,
         )
         entity_moid = _within_limit(event.entity_moid, limits.MAX_ENTITY_MOID)
+        arguments, arguments_truncated = _event_arguments_for_storage(event)
         event_id = await session.scalar(insert_event.values(
             collector_id=collector_id,
             vcenter_id=vcenter_id,
@@ -158,6 +174,9 @@ async def persist_events(
             chain_id=event.chain_id,
             notable_score=clamp_notable_total(notable.score, deltas.get(event.event_type, 0)),
             notable_tags=notable.tags,
+            arguments=arguments,
+            arguments_truncated=arguments_truncated,
+            fault_type=_within_limit(event.fault_type, limits.MAX_FAULT_TYPE),
         ))
         if event_id is None:
             continue

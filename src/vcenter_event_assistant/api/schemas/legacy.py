@@ -40,6 +40,7 @@ from vcenter_event_assistant.api.schemas.event_type_guides import (
     EventTypeGuideUpdate,
 )
 from vcenter_event_assistant.api.schemas.events import (
+    EventDetailRead,
     EventListResponse,
     EventRateBucket,
     EventRateSeriesResponse,
@@ -76,6 +77,7 @@ __all__ = [
     "DigestListResponse",
     "DigestRead",
     "DigestRunRequest",
+    "EventDetailRead",
     "EventListResponse",
     "EventRateBucket",
     "EventRateSeriesResponse",

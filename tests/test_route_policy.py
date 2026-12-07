@@ -70,6 +70,7 @@ EXPECTED: dict[tuple[str, str], str] = {
     ("GET", "/api/events/event-types"): VIEWER,
     ("GET", "/api/events/rate-series"): VIEWER,
     ("GET", "/api/events"): VIEWER,
+    ("GET", "/api/events/{event_id}"): VIEWER,
     ("PATCH", "/api/events/{event_id}"): OPERATOR,
     ("GET", "/api/logs"): VIEWER,
     ("GET", "/api/logs/patterns"): VIEWER,
@@ -130,6 +131,8 @@ EXPECTED: dict[tuple[str, str], str] = {
     ("POST", "/api/ingest/run"): OPERATOR,
     # プラグイン
     ("GET", "/api/plugins/collectors"): VIEWER,
+    ("GET", "/api/plugins/collectors/runs"): VIEWER,
+    ("GET", "/api/plugins/collectors/event-spans"): VIEWER,
     ("PATCH", "/api/plugins/collectors/{plugin_id}"): ADMIN,
     ("POST", "/api/plugins/collectors/reload"): ADMIN,
     ("GET", "/api/plugins/installed"): ADMIN,
@@ -284,7 +287,13 @@ async def test_route_enforces_role(open_client, key: tuple[str, str], required: 
 _MANAGEMENT_GATED = sorted(
     k
     for k in EXPECTED
-    if k[1].startswith("/api/plugins/") and k != ("GET", "/api/plugins/collectors")
+    if k[1].startswith("/api/plugins/")
+    # 参照系（一覧・実行の履歴・取りきった範囲）は、プラグインの管理が無効でも使える。
+    and k not in {
+        ("GET", "/api/plugins/collectors"),
+        ("GET", "/api/plugins/collectors/runs"),
+        ("GET", "/api/plugins/collectors/event-spans"),
+    }
 )
 
 

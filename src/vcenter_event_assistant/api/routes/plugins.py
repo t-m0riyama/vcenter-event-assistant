@@ -2,27 +2,42 @@
 
 from __future__ import annotations
 
+import uuid
+from datetime import timedelta
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.api.auth_deps import RequireAdmin, RequireViewer
 from vcenter_event_assistant.api.deps import get_app_settings, get_session
 from vcenter_event_assistant.api.routes.setup_common import PluginManagementRoute
+from vcenter_event_assistant.api.schemas.base import UtcDateTime
 from vcenter_event_assistant.api.schemas.plugins import (
     CollectorReloadResponse,
+    CollectorRunListResponse,
+    CollectorRunRead,
     CollectorRunStatusRead,
     CollectorSettingUpdate,
     CollectorStatusListResponse,
     CollectorStatusRead,
+    EventCollectionSpanListResponse,
+    EventCollectionSpanRead,
     InstalledPluginListResponse,
     InstalledPluginRead,
     PluginInstallRequest,
 )
-from vcenter_event_assistant.db.models import CollectorRunState, VCenter
-from vcenter_event_assistant.plugins.config import collector_env_locked_fields
+from vcenter_event_assistant.db.models import (
+    CollectorRun,
+    CollectorRunState,
+    EventCollectionSpan,
+    VCenter,
+)
+from vcenter_event_assistant.plugins.config import (
+    MAX_COLLECTOR_TIMEOUT_SECONDS,
+    collector_env_locked_fields,
+)
 from vcenter_event_assistant.plugins.installer import (
     MAX_UPLOAD_BYTES,
     PluginInstallError,
@@ -172,6 +187,136 @@ async def list_collectors(
         management_enabled=settings.plugin_management_enabled,
         reload_required=_reload_required(registry, overrides),
         collectors=_collector_reads(registry, runs_by_plugin),
+    )
+
+
+#: 実行の長さの上限とみなす時間。期間より前に始まった実行を探す範囲を、開始の時刻の索引で絞るために使う。
+#: タイムアウトは収集（``collect``）だけを打ち切り、その前の SSH の準備と後の保存は含まないので、
+#: 設定できるタイムアウトの上限（``MAX_COLLECTOR_TIMEOUT_SECONDS``、1 日）に 1 時間の余裕を足す。
+#: TOML と環境変数のタイムアウトには上限の検証が無く、これより長く動いた実行は、期間より前に
+#: 始まっていると返らない（期間の中に始まった実行は、長さによらず返る）。
+_MAX_RUN_DURATION = timedelta(seconds=MAX_COLLECTOR_TIMEOUT_SECONDS) + timedelta(hours=1)
+
+
+def _check_period(from_time, to_time) -> None:
+    if from_time > to_time:
+        raise HTTPException(status_code=400, detail="期間の開始は終了より前にしてください。")
+
+
+@router.get("/runs", dependencies=[RequireViewer], response_model=CollectorRunListResponse)
+async def list_collector_runs(
+    from_time: UtcDateTime = Query(alias="from"),
+    to_time: UtcDateTime = Query(alias="to"),
+    collector_id: str | None = Query(default=None, max_length=64),
+    vcenter_id: uuid.UUID | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    session: AsyncSession = Depends(get_session),
+) -> CollectorRunListResponse:
+    """期間に重なる収集の実行の履歴を、開始の新しい順に返す（Issue #571）。
+
+    実行 ``[started_at, finished_at]`` と期間 ``[from, to]`` はどちらも両端を含み、
+    ``started_at <= to`` かつ ``finished_at >= from`` の実行を返す。期間の少し前に始まり、
+    期間の中で失敗した実行も含める。
+    """
+    _check_period(from_time, to_time)
+    conditions = [
+        CollectorRun.started_at <= to_time,
+        CollectorRun.finished_at >= from_time,
+        # 結果は変えず、開始の時刻の索引で読む範囲を絞るための条件（_MAX_RUN_DURATION）。
+        CollectorRun.started_at >= from_time - _MAX_RUN_DURATION,
+    ]
+    if collector_id is not None:
+        conditions.append(CollectorRun.collector_id == collector_id)
+    if vcenter_id is not None:
+        conditions.append(CollectorRun.vcenter_id == vcenter_id)
+    total = (
+        await session.execute(select(func.count()).select_from(CollectorRun).where(*conditions))
+    ).scalar_one()
+    rows = await session.execute(
+        select(CollectorRun, VCenter.name)
+        .join(VCenter, VCenter.id == CollectorRun.vcenter_id)
+        .where(*conditions)
+        # 同じ開始の時刻でも id で並びを決め、ページをまたいで行が重複・欠落しないようにする。
+        .order_by(CollectorRun.started_at.desc(), CollectorRun.id.desc())
+        .offset(offset)
+        .limit(limit)
+    )
+    return CollectorRunListResponse(
+        items=[
+            CollectorRunRead(
+                id=run.id,
+                collector_id=run.collector_id,
+                collector_version=run.collector_version,
+                vcenter_id=run.vcenter_id,
+                vcenter_name=vcenter_name,
+                started_at=run.started_at,
+                finished_at=run.finished_at,
+                status=run.status,
+                events_inserted=run.events_inserted,
+                metrics_inserted=run.metrics_inserted,
+                logs_inserted=run.logs_inserted,
+                truncated=run.truncated,
+                error_type=run.error_type,
+                error=run.error_message,
+            )
+            for run, vcenter_name in rows.all()
+        ],
+        total=total,
+    )
+
+
+@router.get("/event-spans", dependencies=[RequireViewer], response_model=EventCollectionSpanListResponse)
+async def list_event_collection_spans(
+    from_time: UtcDateTime = Query(alias="from"),
+    to_time: UtcDateTime = Query(alias="to"),
+    collector_id: str | None = Query(default=None, max_length=64),
+    vcenter_id: uuid.UUID | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    session: AsyncSession = Depends(get_session),
+) -> EventCollectionSpanListResponse:
+    """イベントを取りこぼさずに取った範囲のうち、期間に重なるものを新しい順に返す（Issue #443）。
+
+    範囲は半開区間 ``[span_start, span_end)``、期間は両端を含む ``[from, to]`` なので、
+    ``span_start <= to`` かつ ``span_end > from`` の範囲を返す。
+    """
+    _check_period(from_time, to_time)
+    conditions = [EventCollectionSpan.span_start <= to_time, EventCollectionSpan.span_end > from_time]
+    if collector_id is not None:
+        conditions.append(EventCollectionSpan.collector_id == collector_id)
+    if vcenter_id is not None:
+        conditions.append(EventCollectionSpan.vcenter_id == vcenter_id)
+    total = (
+        await session.execute(select(func.count()).select_from(EventCollectionSpan).where(*conditions))
+    ).scalar_one()
+    # DB の既定の照合順序によらず、コレクタの ID はバイト順で並べる（SQLite と PostgreSQL で揃える）。
+    collation = "C" if session.get_bind().dialect.name == "postgresql" else "BINARY"
+    rows = await session.execute(
+        select(EventCollectionSpan, VCenter.name)
+        .join(VCenter, VCenter.id == EventCollectionSpan.vcenter_id)
+        .where(*conditions)
+        .order_by(
+            EventCollectionSpan.span_start.desc(),
+            EventCollectionSpan.collector_id.collate(collation).asc(),
+            EventCollectionSpan.vcenter_id.asc(),
+        )
+        .offset(offset)
+        .limit(limit)
+    )
+    return EventCollectionSpanListResponse(
+        items=[
+            EventCollectionSpanRead(
+                collector_id=span.collector_id,
+                vcenter_id=span.vcenter_id,
+                vcenter_name=vcenter_name,
+                span_start=span.span_start,
+                span_end=span.span_end,
+                claimed_end=span.claimed_end,
+            )
+            for span, vcenter_name in rows.all()
+        ],
+        total=total,
     )
 
 

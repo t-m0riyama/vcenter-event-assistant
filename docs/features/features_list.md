@@ -60,7 +60,7 @@ vCenter Event Assistant のフロントエンドは、以下のタブなどで�
 |--------|------------|------|----------|---------|--------|
 | `GET` | `/events/event-types` | イベント種別一覧（上位N件） | `vcenter_id`, `limit` | ❌ | SELECT |
 | `GET` | `/events/rate-series` | イベント発生レート時系列（バケット集計） | `event_type`, `from`, `to`, `bucket_seconds` | ❌ | SELECT |
-| `GET` | `/events` | イベント一覧（フィルタ・ページネーション） | `min_score`, `event_type_contains`, `severity`, `message_contains` | ❌ | SELECT |
+| `GET` | `/events` | イベント一覧（フィルタ・ページネーション） | `min_score`, `event_type_contains`, `severity_contains`, `message_contains`, `comment_contains`, `entity_contains` | ❌ | SELECT |
 | `PATCH` | `/events/{event_id}` | ユーザーコメント更新 | `user_comment` | ❌ | UPDATE |
 
 #### ダッシュボード (`/api/dashboard`)
@@ -181,7 +181,7 @@ vCenter Event Assistant のフロントエンドは、以下のタブなどで�
 | テーブル | 用途 | 主要カラム | レコード保持 |
 |--------|------|----------|----------|
 | **vcenters** | vCenter接続情報 | id, name, host, port, username (暗号化), password (暗号化), is_enabled | 手動削除まで保持 |
-| **events** | イベント本体 | id, vcenter_id, occurred_at, event_type, message, severity, user_name, entity_name, entity_type, entity_moid（主な対象）, **notable_score** (計算値), user_comment, vmware_key | `EVENT_RETENTION_DAYS` (既定7日) で自動削除 |
+| **events** | イベント本体 | id, vcenter_id, occurred_at, event_type, message, severity, user_name, entity_name, entity_type, entity_moid（主な対象）, **notable_score** (計算値), user_comment, vmware_key, arguments（EventEx の引数の JSON）, arguments_truncated, fault_type | `EVENT_RETENTION_DAYS` (既定7日) で自動削除 |
 | **event_entities** | 主な対象を含むすべてのイベント対象 | id, event_id, vcenter_id, role, position, is_primary, entity_type, entity_moid, entity_name | 親イベントの削除に連動 |
 | **inventory_objects** | 管理対象の名前と種別 | vcenter_id, moid, entity_type, name, first_seen_at, removed_at | 見えなくなってから `EVENT_RETENTION_DAYS` |
 | **inventory_relations** | インベントリの関係の履歴 | vcenter_id, kind, child_moid, parent_moid, valid_from, valid_to | 閉じてから `EVENT_RETENTION_DAYS` |
@@ -199,6 +199,7 @@ vCenter Event Assistant のフロントエンドは、以下のタブなどで�
 | **ssh_credentials**, **ssh_connections** | SSH の鍵と接続先 | id, purpose（`logs` または `diagnostics`）, credential_id, revision | 接続先で使用中の鍵は削除不可 |
 | **diagnostic_targets** | 診断対象と接続先の紐付け | vcenter_id, product, host_moid, host_name, ssh_connection_id, revision | 手動削除または vCenter 削除まで保持 |
 | **diagnostic_commands** | 追加の診断コマンド | product, title, description, template, param_definitions, revision | 手動削除まで保持 |
+| **collector_runs** | 収集の実行 1 回ごとの履歴（Issue #571） | id, vcenter_id, collector_id, collector_version, started_at, finished_at, status (ok/failed), events/metrics/logs_inserted, truncated（読み残し）, error_type, error_message | 開始から `COLLECTOR_RUN_RETENTION_DAYS`（既定 30 日、0 で削除しない）で自動削除。vCenter 削除時に削除 |
 | **ingestion_state** | 取得進捗カーソル | id, vcenter_id, kind (event/metric), cursor_value | イベント・メトリクス再ポーリング時に更新 |
 
 ---

@@ -334,6 +334,8 @@ class $class_name(EventCollector):
             chain_id=int(event.chainId) if getattr(event, "chainId", None) else None,
             entity_moid=primary.entity_moid if primary is not None else None,
             entities=entities,
+            arguments=vmware.event_arguments(event),
+            fault_type=vmware.event_fault_type(event),
         )
 
 

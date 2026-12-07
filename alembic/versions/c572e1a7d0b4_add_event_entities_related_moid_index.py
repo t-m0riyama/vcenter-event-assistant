@@ -5,17 +5,17 @@ The timeline filter by moid also matches the child table event_entities. Members
 them out. Without it, filtering by a cluster reads every child row of the cluster.
 
 Revision ID: c572e1a7d0b4
-Revises: 5b6c7d8e9f0a
+Revises: 7d8e9f0a1b2c
 
-The ID does not follow the sequential pattern: 6c7d8e9f0a1b is taken by the Issue #570 branch.
-When branches with other migrations from 5b6c7d8e9f0a are merged, set down_revision to the new head.
+The ID does not follow the sequential pattern. It comes after 6c7d8e9f0a1b (Issue #570, event
+arguments) and 7d8e9f0a1b2c (Issue #571, collector runs).
 """
 
 import sqlalchemy as sa
 from alembic import op
 
 revision = "c572e1a7d0b4"
-down_revision = "5b6c7d8e9f0a"
+down_revision = "7d8e9f0a1b2c"
 branch_labels = None
 depends_on = None
 

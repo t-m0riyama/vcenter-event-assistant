@@ -15,6 +15,7 @@ from vcenter_event_assistant.api.datetime_utils import to_utc
 from vcenter_event_assistant.api.schemas.base import UtcDateTime
 from vcenter_event_assistant.api.deps import get_app_settings, get_session
 from vcenter_event_assistant.api.schemas import (
+    EventDetailRead,
     EventListResponse,
     EventRateBucket,
     EventRateSeriesResponse,
@@ -27,6 +28,7 @@ from vcenter_event_assistant.services.event_repository import (
     event_rate_bucket_count,
     get_event_rate_series,
 )
+from vcenter_event_assistant.services.incidents import fits_integer_id
 from vcenter_event_assistant.services.event_type_guide_attach import attach_type_guides_to_event_reads
 from vcenter_event_assistant.services.sql_like import contains_case_insensitive as _contains_case_insensitive
 from vcenter_event_assistant.settings import Settings
@@ -116,6 +118,7 @@ async def list_events(
     severity_contains: str | None = Query(default=None),
     message_contains: str | None = Query(default=None),
     comment_contains: str | None = Query(default=None),
+    entity_contains: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ) -> EventListResponse:
@@ -141,6 +144,9 @@ async def list_events(
     cm = _strip_query(comment_contains)
     if cm is not None:
         conditions.append(_contains_case_insensitive(EventRecord.user_comment, cm))
+    en = _strip_query(entity_contains)
+    if en is not None:
+        conditions.append(_contains_case_insensitive(EventRecord.entity_name, en))
 
     count_q = select(func.count()).select_from(EventRecord)
     if conditions:
@@ -159,6 +165,19 @@ async def list_events(
         items=items,
         total=total,
     )
+
+
+@router.get("/{event_id}", dependencies=[RequireViewer], response_model=EventDetailRead)
+async def get_event(
+    event_id: int,
+    session: AsyncSession = Depends(get_session),
+) -> EventDetailRead:
+    """1 件のイベントを、引数と fault の型を含めて返す。"""
+    # 列の範囲外の ID は DB に問い合わせると失敗するので、存在しない ID として扱う。
+    row = await session.get(EventRecord, event_id) if fits_integer_id(session, event_id) else None
+    if row is None:
+        raise HTTPException(status_code=404, detail="event not found")
+    return EventDetailRead.model_validate(row)
 
 
 @router.patch("/{event_id}", dependencies=[RequireOperator], response_model=EventRead)

@@ -58,6 +58,7 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
   const [filterSeverity, setFilterSeverity] = useState('')
   const [filterMessage, setFilterMessage] = useState('')
   const [filterComment, setFilterComment] = useState('')
+  const [filterEntity, setFilterEntity] = useState('')
   const [pageSize, setPageSize] = useState<EventsPanelPageSize>(50)
   const [page, setPage] = useState(1)
   const [exporting, setExporting] = useState(false)
@@ -70,7 +71,7 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
       if (!link) return
       setLinkedRange(link); setLinkNonce((n) => n + 1); setVcenterId(link.vcenterId)
       setRangePartsState(zonedRangePartsFromUtcIsoEndpoints(link.from, link.to, timeZone))
-      setPage(1); setMinScore(link.minScore ?? DEFAULT_EVENT_LIST_MIN_SCORE); setFilterEventType(link.eventType ?? ''); setFilterSeverity(''); setFilterMessage(''); setFilterComment('')
+      setPage(1); setMinScore(link.minScore ?? DEFAULT_EVENT_LIST_MIN_SCORE); setFilterEventType(link.eventType ?? ''); setFilterSeverity(''); setFilterMessage(''); setFilterComment(''); setFilterEntity('')
     }
     window.addEventListener('hashchange', sync)
     return () => window.removeEventListener('hashchange', sync)
@@ -88,8 +89,9 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
       filterSeverity,
       filterMessage,
       filterComment,
+      filterEntity,
     }),
-    [vcenterId, minScore, filterEventType, filterSeverity, filterMessage, filterComment],
+    [vcenterId, minScore, filterEventType, filterSeverity, filterMessage, filterComment, filterEntity],
   )
 
   /**
@@ -234,6 +236,8 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
     setFilterMessage,
     filterComment,
     setFilterComment,
+    filterEntity,
+    setFilterEntity,
     pageSize,
     setPageSize,
     page,

@@ -11,7 +11,7 @@ from pyVmomi import vim, vmodl
 from pyVmomi.VmomiSupport import ManagedMethod, UnknownManagedMethod
 from vcenter_event_assistant_plugin_api import limits
 from vcenter_event_assistant_plugin_api.timeutils import ensure_aware
-from vcenter_event_assistant_plugin_api.vmware import event_entities
+from vcenter_event_assistant_plugin_api.vmware import event_entities, fault_type_name
 
 from vcenter_event_assistant.collectors.paging import read_pages
 
@@ -147,6 +147,8 @@ def normalize_task(info: vim.TaskInfo) -> dict[str, Any] | None:
         "entity_type": primary.entity_type if primary is not None else None,
         "entity_moid": primary.entity_moid if primary is not None else None,
         "entities": entities,
+        # 失敗・取り消しの理由を型で集計できるよう、イベントの fault と同じ名前の形で残す。
+        "fault_type": fault_type_name(info.error) if result != "success" else None,
         "vmware_key": key,
         "chain_id": chain_id
         if limits.VMWARE_KEY_MIN <= chain_id <= limits.VMWARE_KEY_MAX

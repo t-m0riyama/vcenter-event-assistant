@@ -28,6 +28,7 @@ from vcenter_event_assistant_plugin_api import (
     MetricSampleInput,
     VCenterTarget,
     SetupAction,
+    limits,
 )
 
 logger = logging.getLogger(__name__)
@@ -205,6 +206,8 @@ def batch_to_json(batch: CollectionBatch) -> dict[str, Any]:
                 "chain_id": event.chain_id,
                 "entity_moid": event.entity_moid,
                 "entities": [asdict(entity) for entity in event.entities],
+                **_arguments_to_json(event),
+                "fault_type": event.fault_type if isinstance(event.fault_type, str) else None,
             }
             for event in batch.events
         ],
@@ -229,7 +232,35 @@ def batch_to_json(batch: CollectionBatch) -> dict[str, Any]:
         ],
         "next_cursor": batch.next_cursor,
         "event_range": _event_range_to_json(batch.event_range),
+        "truncated": batch.truncated is True,
     }
+
+
+def _arguments_to_json(event: EventInput) -> dict[str, Any]:
+    """引数をワーカーの中で上限まで切り、切った印と一緒に送る。
+
+    切らないと、大きな引数で応答が ``MAX_RESPONSE_BYTES`` を超え、バッチもカーソルも失って毎回同じ
+    所で止まる。組でないものは送らず、捨てたことを印に含める。アプリは同じ関数をもう一度通すので、
+    保存する値は変わらない。
+    """
+    raw = event.arguments if isinstance(event.arguments, (tuple, list)) else ()
+    pairs = [(pair[0], pair[1]) for pair in raw if isinstance(pair, (tuple, list)) and len(pair) == 2]
+    fitted, truncated = limits.fit_event_arguments(pairs)
+    return {
+        "arguments": [[key, value] for key, value in fitted.items()],
+        "arguments_truncated": truncated or len(pairs) != len(raw) or event.arguments_truncated is True,
+    }
+
+
+def _arguments_from_json(raw: Any) -> tuple[tuple[str, Any], ...]:
+    """キーの無い JSON（引数を知らない版のワーカー）と、読めない組は空として扱う。"""
+    if not isinstance(raw, list):
+        return ()
+    return tuple(
+        (pair[0], limits.event_argument_value(pair[1]))
+        for pair in raw
+        if isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], str)
+    )
 
 
 def _event_range_to_json(event_range: CollectedRange | None) -> dict[str, str] | None:
@@ -284,6 +315,10 @@ def batch_from_json(raw: dict[str, Any]) -> CollectionBatch:
                     for entity in (event.get("entities") or ())
                     if isinstance(entity, dict) and "role" in entity
                 ),
+                arguments=_arguments_from_json(event.get("arguments")),
+                fault_type=event.get("fault_type") if isinstance(event.get("fault_type"), str) else None,
+                # キーの無い JSON（印を知らない版のワーカー）は切っていない扱い。
+                arguments_truncated=event.get("arguments_truncated") is True,
             )
             for event in raw.get("events", ())
         ),
@@ -300,6 +335,8 @@ def batch_from_json(raw: dict[str, Any]) -> CollectionBatch:
         ),
         next_cursor=raw.get("next_cursor"),
         event_range=_event_range_from_json(raw.get("event_range")),
+        # 印を知らない版のワーカーはキーを送らない。真偽値の true だけを印とみなす。
+        truncated=raw.get("truncated") is True,
         logs=tuple(LogRecordInput(
             source_id=str(r["source_id"]), host=str(r["host"]), log_kind=str(r["log_kind"]),
             file_generation=str(r["file_generation"]), byte_offset=int(r["byte_offset"]),

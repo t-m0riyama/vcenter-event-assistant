@@ -139,6 +139,11 @@ plugin-api 1.8.0 以降では、取りこぼさずに取った時刻の範囲を
 - 失敗を握りつぶして空を返さず、例外にする（空の結果は「その範囲に 0 件」と記録される）。
 - 件数の上限で取得を切ることがあるなら、`fetch_window()` を上書きし、切った回は `FetchedEvents(events, complete=False, covered_until=...)` を返す。`covered_until` には、古い順に読めた分の最大時刻（含まない）を渡す。並びが時刻の順とは限らないなら `None` にする。
 
+plugin-api 1.9.0 以降では、件数の上限などで取得を途中で切った回に `CollectionBatch.truncated = True`
+を付けると、アプリが収集の実行の履歴（`collector_runs`）に読み残しの印を残します（既定は `False`）。
+`EventCollector` は、`fetch_window()` が `complete=False` を返した回に自動で付けます（範囲を主張しない
+コレクタでも付きます）。`collect()` を自分で書くコレクタは、切った回にバッチへ付けてください。
+
 範囲を主張すると、平常時との比較で、そのコレクタが取りきれなかった時間帯を過去の週から除けます。
 主張しないコレクタだけの時間帯は、これまでどおり「イベントかメトリクスが 1 件でも届いたか」で
 判定するので、イベントの収集だけが失敗した時間帯を 0 件の週として比べてしまいます。逆に、失敗を
@@ -178,6 +183,25 @@ plugin-api 1.7.0 以降で使えます。種別は `HostSystem` などの短い�
 対象の名前はイベントのデータから取り、管理対象の `name` を問い合わせません。
 名前が列長を超える場合は、ヘルパーが切り詰めます。
 テストでは `fake_event(host=fake_event_argument(fake_host()))` のようにイベントの引数を作れます。
+
+### イベントの引数と fault を渡す
+
+plugin-api 1.9.0 以降では、`EventEx` の引数（`arguments`）と fault の型の名前を渡せます。
+どちらも省略でき、渡さないプラグインはこれまでどおり動きます。
+
+```python
+arguments = vmware.event_arguments(event)  # (("1", "naa.600..."), ("2", "datastore1"), ...)
+fault_type = vmware.event_fault_type(event)  # "vim.fault.InvalidState" など。無ければ None
+```
+
+`event_arguments()` は、管理対象の参照を moid の文字列に、日時を ISO 8601 の文字列に、配列を
+JSON の文字列に、そのほかの入れ子の値を `str()` に直します。`event_fault_type()` は、`MethodFault`
+の値を持つ最初の属性（`EventEx` などの `fault`、失敗のイベントの `reason`）の型の名前を返します。
+アプリは引数を `events.arguments` に JSON で保存します。同じキーが 2 回あれば最初の値を残し、
+`limits` の上限（引数 32 個、キー 128 文字、値 1,024 文字、全体 4,096 バイト）を超えた分は切って、
+`events.arguments_truncated` に記録します（重複したキーの値を捨てたときも記録します）。
+先に `limits.fit_event_arguments()` で切って渡すときは、2 つ目の値を `EventInput.arguments_truncated`
+に入れると、切ったことが保存した行に残ります。
 
 ## パッケージの entry point
 

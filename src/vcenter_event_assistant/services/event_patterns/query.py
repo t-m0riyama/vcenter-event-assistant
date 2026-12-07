@@ -46,7 +46,7 @@ def _pattern_rows_statement(
         EventEntity.entity_type,
     )
     if pattern.subject is not None:
-        columns = columns.add_columns(EventRecord.message)
+        columns = columns.add_columns(EventRecord.message, EventRecord.arguments)
     stmt = (
         columns.select_from(EventRecord)
         .join(EventEntity, EventEntity.event_id == EventRecord.id)
@@ -99,8 +99,8 @@ async def query_event_patterns(
             omitted.append(pattern.id)
             continue
         events = (
-            PatternEvent(event_id, vc, to_utc(at), event_type, moid, name, entity_type, *message)
-            for event_id, vc, at, event_type, moid, name, entity_type, *message in rows
+            PatternEvent(event_id, vc, to_utc(at), event_type, moid, name, entity_type, *subject_columns)
+            for event_id, vc, at, event_type, moid, name, entity_type, *subject_columns in rows
         )
         # 読んだイベントはすべて until_utc より前なので、最後の時刻だけで期間内か分かる。
         detections.extend(d for d in detect_pattern(pattern, events) if d.last_utc >= from_utc)

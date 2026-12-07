@@ -15,9 +15,11 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from datetime import date, datetime
 from typing import Any
 
 from vcenter_event_assistant_plugin_api import limits
@@ -28,7 +30,10 @@ __all__ = [
     "container_view",
     "datastore_is_accessible",
     "entity_priority",
+    "event_arguments",
     "event_entities",
+    "event_fault_type",
+    "fault_type_name",
     "host_is_connected",
     "iter_datastores",
     "iter_hosts",
@@ -417,3 +422,78 @@ def iter_datastores(si: Any, *, accessible_only: bool = True) -> list[Any]:
         if not accessible_only:
             return datastores
         return [ds for ds in datastores if datastore_is_accessible(ds)]
+
+
+def _argument_value(value: Any) -> limits.EventArgumentValue:
+    # 管理対象の参照は moid にする。``_moId`` 以外の属性を読むと vCenter への通信が起きる。
+    if hasattr(value, "_moId"):
+        raw = value._moId
+        return str(raw) if raw is not None else None
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, (list, tuple)):
+        # 配列は要素を直した JSON の文字列にする（入れ子の値は 1 段の文字列にそろえる）。
+        return json.dumps([_argument_value(item) for item in value], ensure_ascii=False)
+    return limits.event_argument_value(value)
+
+
+def event_arguments(event: Any) -> tuple[tuple[str, limits.EventArgumentValue], ...]:
+    """``EventEx`` の ``arguments``（キーと値の組）を、JSON にできる値の組にして返す。
+
+    管理対象の参照は moid の文字列、日時は ISO 8601 の文字列、配列は要素を直した JSON の
+    文字列、そのほかの入れ子の値は ``str()`` にする。長さは切らない（アプリが保存のときに
+    :func:`~vcenter_event_assistant_plugin_api.limits.fit_event_arguments` で切り、切ったことを
+    記録する）。キーの無い組は捨てる。``arguments`` の無いイベントは空を返す。
+    """
+    if hasattr(event, "_moId"):
+        return ()
+    pairs: list[tuple[str, limits.EventArgumentValue]] = []
+    for item in getattr(event, "arguments", None) or ():
+        key = getattr(item, "key", None)
+        if key is None:
+            continue
+        pairs.append((str(key), _argument_value(getattr(item, "value", None))))
+    return tuple(pairs)
+
+
+def _method_fault_type() -> type | None:
+    try:
+        from pyVmomi import vmodl
+    except ImportError:  # pragma: no cover - 導入済み環境では通らない
+        return None
+    fault_class: type = vmodl.MethodFault
+    return fault_class
+
+
+def event_fault_type(event: Any) -> str | None:
+    """イベントが持つ fault の型の名前（``vim.fault.InvalidState`` など）を返す。
+
+    pyVmomi の定義では、``EventEx`` と ``Migration*Event`` の ``fault``、失敗を表すイベント
+    （``VmFailedToPowerOnEvent`` など 23 種別）の ``reason`` が ``MethodFault`` である。
+    属性の名前では決めず、``MethodFault`` の値を持つ最初の属性を使う（``reason`` が文字列の
+    イベントもあるため）。``TaskEvent.info.error`` のような入れ子の fault は読まない。
+    名前は :func:`fault_type_name` の形にする。
+    """
+    if hasattr(event, "_moId"):
+        return None
+    fault_class = _method_fault_type()
+    if fault_class is None:
+        return None
+    for name in _property_names(event):
+        value = getattr(event, name, None)
+        if isinstance(value, fault_class):
+            return fault_type_name(value)
+    return None
+
+
+def fault_type_name(fault: Any) -> str | None:
+    """``MethodFault`` の型の名前（``vim.fault.InvalidState`` など）を返す。
+
+    タスクの ``TaskInfo.error`` にも使える。``MethodFault`` でない値と、名前が
+    :data:`~vcenter_event_assistant_plugin_api.limits.MAX_FAULT_TYPE` を超えるときは ``None``。
+    """
+    fault_class = _method_fault_type()
+    if fault_class is None or not isinstance(fault, fault_class):
+        return None
+    name = type(fault).__name__
+    return name if name and len(name) <= limits.MAX_FAULT_TYPE else None
