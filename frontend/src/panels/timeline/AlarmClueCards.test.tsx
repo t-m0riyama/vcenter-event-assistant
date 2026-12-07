@@ -110,6 +110,17 @@ describe('AlarmClueCards', () => {
     expect(screen.getByRole('note')).toHaveTextContent('ログの手掛かりを省きました。')
   })
 
+  it('最初の兆候が関連する対象として一致したイベントなら、一覧の行と同じ「関連」の印を出す', () => {
+    const { rerender } = render(<AlarmClueCards {...props}
+      clues={{ ...ALARM_CLUES, first_signal: { ...ALARM_CLUES.first_signal!, entity_match: 'related' } }} />)
+    const card = () => screen.getByRole('heading', { name: '最初の兆候' }).closest('[role="group"]') as HTMLElement
+    expect(within(card()).getByText('関連')).toHaveClass('timeline-row__related-mark')
+    expect(card()).toHaveTextContent(/関連（主な対象ではない）/)
+    rerender(<AlarmClueCards {...props}
+      clues={{ ...ALARM_CLUES, first_signal: { ...ALARM_CLUES.first_signal!, entity_match: 'primary' } }} />)
+    expect(within(card()).queryByText('関連')).toBeNull()
+  })
+
   it('最初の兆候がなければ判定済みと示し、アラームで扱わない検知と対象は未判定と示す', () => {
     render(<AlarmClueCards {...props} clues={{ ...ALARM_CLUES, first_signal: null }} />)
     expect(screen.getByText('取得できた範囲を判定しましたが、最初の兆候はありません。')).toBeVisible()

@@ -52,7 +52,10 @@ describe('関連する対象として一致した行の印', () => {
     ])
     const list = screen.getByRole('list', { name: '出来事の一覧' })
     expect(within(list).getAllByText('関連')).toHaveLength(1)
-    expect(rowButton('event:1')).toHaveAccessibleName(/関連\s*（絞り込んだ対象を関連する対象として含む）/)
+    expect(rowButton('event:1')).toHaveAccessibleName(/関連\s*（主な対象ではない）/)
+    // 読み上げで「関連」を重ねない・title で同じ説明を繰り返さない
+    expect(rowButton('event:1').textContent?.match(/関連/g)).toHaveLength(1)
+    expect(within(rowButton('event:1')).getByText('関連').closest('[title]')).toBeNull()
     expect(rowButton('event:2')).not.toHaveAccessibleName(/関連/)
     expect(rowButton('event:3')).not.toHaveAccessibleName(/関連/)
   })

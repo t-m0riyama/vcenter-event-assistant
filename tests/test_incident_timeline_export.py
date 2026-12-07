@@ -617,17 +617,32 @@ async def test_missing_saved_result_returns_409(
 async def test_related_entity_match_is_marked_in_report_and_csv(viewer_client: AsyncClient) -> None:
     related = _item(1, entity_name="web-01", level="error", entity_match="related")
     primary = _item(2, entity_name="esx-01", level="error", entity_match="primary")
-    url = await _snapshot(_result(items=[related, primary], total_items=2))
+    request = {**BODY, "vcenter_id": str(VC), "entity": "esx-01", "entity_moid": "host-1"}
+    url = await _snapshot(
+        _result(items=[related, primary], total_items=2, highlights={"first_signal": related}),
+        view_request_payload=request,
+    )
 
     response = await viewer_client.get(url, params={"format": "zip"})
     assert response.status_code == 200, response.text
     files = _archive(response.content)
     rows = list(csv.DictReader(io.StringIO(files["items.csv"].decode("utf-8-sig"))))
     assert [(row["id"], row["entity_match"]) for row in rows] == [("event:1", "related"), ("event:2", "primary")]
-    table = [line for line in files["report.md"].decode().splitlines() if line.startswith("| ") and "出来事" in line]
+    report = files["report.md"].decode()
+    table = [line for line in report.splitlines() if line.startswith("| ") and "出来事" in line]
     assert len(table) == 2
     assert "web-01 `（関連） |" in table[0]
     assert "（関連）" not in table[1]
+    # 最初の兆候の行にも同じ印を付け、条件の欄に関連する対象を含むことを書く
+    assert "/ error / ` web-01 `（関連） / ` 出来事 1 `" in report
+    assert "- 対象の moid（関連する対象を含む）: ` host-1 `\n" in report
+
+    # Issue #572 より前に保存した結果（キーが無い）は、主な対象だけで絞ったと書く（嘘にしない）
+    old = [_item(1, entity_name="esx-01", level="error")]
+    old_url = await _snapshot(_result(items=old, total_items=1), view_request_payload=request)
+    old_report = (await viewer_client.get(old_url, params={"format": "md"})).text
+    assert "- 対象の moid（主な対象だけ。関連する対象を含める前に保存した結果）: ` host-1 `\n" in old_report
+    assert "（関連）" not in old_report
 
 
 @pytest.mark.asyncio

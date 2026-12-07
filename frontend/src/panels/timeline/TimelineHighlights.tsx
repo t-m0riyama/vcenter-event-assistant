@@ -13,6 +13,7 @@ import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/format
 import { chronologicalClues } from './clueTimeline'
 import { ClueRowActions } from './ClueRowActions'
 import { clueFocusProps, type ClueActions, type ClueTab } from './clueLinks'
+import { RelatedEntityMark } from './RelatedEntityMark'
 import { CONFIG_CHANGE_LABELS, KIND_LABELS, LEVEL_BADGE_CLASS, LEVEL_LABELS, titleStartsWithEntity } from './timelineLabels'
 
 const CLUE_TABS: readonly ClueTab[] = ['detection', 'comparison']
@@ -123,7 +124,8 @@ export function FirstSignalCard({ first, clueActions, timeZone, onSetAnchor, can
       <p>
         {formatIsoInTimeZone(first.timestamp_utc, timeZone)}{' '}
         <span className={LEVEL_BADGE_CLASS[first.level]}>{LEVEL_LABELS[first.level]}</span>{' '}
-        <span className="timeline-highlights__kind">{KIND_LABELS[first.kind]}</span>
+        <span className="timeline-highlights__kind">{KIND_LABELS[first.kind]}</span>{' '}
+        <RelatedEntityMark item={first} />
       </p>
       <p>{label}</p>
       <div className="timeline-highlights__actions">

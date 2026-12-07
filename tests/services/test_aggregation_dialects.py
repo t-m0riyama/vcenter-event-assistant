@@ -1057,9 +1057,10 @@ async def test_timeline_related_entity_on_each_dialect(session: AsyncSession) ->
 @pytest.mark.asyncio
 @pytest.mark.parametrize("session", ["sqlite"], indirect=True)
 async def test_sqlite_related_entity_filter_uses_the_moid_indexes(session: AsyncSession) -> None:
-    """moid の条件の副問い合わせの枝が、events と子表の (vcenter_id, entity_moid) の索引で引く。
+    """moid の条件の副問い合わせの枝が、events の (vcenter_id, entity_moid) の索引と、子表の部分索引で引く。
 
-    主な対象の条件を OR のまま枝にすると、SQLite は vCenter の全イベントを読む（Issue #572 の計測）。
+    主な対象の条件を OR のまま枝にすると、SQLite は vCenter の全イベントを読む（Issue #572 の計測）。子表の部分索引
+    （所属の役割を除く）は、条件の文字列が索引と同じでないと選ばれない（バインド変数では選ばれない）。
     """
     from vcenter_event_assistant.services import incident_timeline_view as itv
 
@@ -1079,8 +1080,42 @@ async def test_sqlite_related_entity_filter_uses_the_moid_indexes(session: Async
     assert plan.count("USING COVERING INDEX ix_events_vcenter_id_entity_moid") + plan.count(
         "USING INDEX ix_events_vcenter_id_entity_moid"
     ) == 3, plan
-    assert "SEARCH event_entities USING INDEX ix_event_entities_vcenter_id_entity_moid" in plan, plan
+    assert re.search(r"SEARCH event_entities USING (COVERING )?INDEX ix_event_entities_related_moid ", plan), plan
     assert "SCAN" not in plan, plan
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("session", ["postgres"], indirect=True)
+async def test_postgres_related_entity_filter_does_not_scan_all_events(session: AsyncSession) -> None:
+    """PostgreSQL で、moid の条件が events と子表を索引で引き、events の全件読みにならない（Issue #572）。
+
+    ``主な対象の条件 OR id IN (子表)`` の形では、OR の中の副問い合わせ（hashed SubPlan）を BitmapOr に入れられず、
+    期間内のイベントをすべて読んで行ごとに照合した（10 万件のデータでは Seq Scan）。enable_seqscan を切ると、
+    索引で引ける計画があれば必ずそちらが選ばれるので、Seq Scan が残るのは索引で引けない形のときだけになる。
+    空の表では OR の形も時刻の索引の範囲読み＋SubPlan の Filter になるので、SubPlan が無いことも見る。
+    """
+    from vcenter_event_assistant.services import incident_timeline_view as itv
+
+    vid = uuid.uuid4()
+    scope = itv._Scope(
+        from_utc=FROM, to_utc=TO, vcenter_id=vid, entity="esx-1", entity_moid="host-1", min_score=1,
+        bucket_sec=60, bucket_count=120, max_rows=10, dialect_name="postgresql",
+        metric_name_lookback=timedelta(hours=6),
+    )
+    stmt = (
+        select(*itv._event_list_columns(scope))
+        .where(*itv._event_filters(scope, FROM, TO))
+        .order_by(EventRecord.occurred_at, EventRecord.id)
+    )
+    sql = str(stmt.compile(dialect=pg_asyncpg.dialect(), compile_kwargs={"literal_binds": True}))  # type: ignore[attr-defined]
+    conn = await session.connection()
+    await conn.exec_driver_sql("SET LOCAL enable_seqscan = off")
+    plan = "\n".join(str(r[0]) for r in (await conn.exec_driver_sql("EXPLAIN " + sql)).all())
+    # 空の表では events 側の索引の選び方は統計で変わるので、全件読みが無いことと子表の索引だけを見る
+    assert "Seq Scan" not in plan, plan
+    assert "SubPlan" not in plan, plan
+    # 子表は所属の役割を除いた部分索引で引く（条件の文字列が索引と同じなので、汎用の計画でも選べる）
+    assert "ix_event_entities_related_moid" in plan, plan
 
 
 @pytest.mark.asyncio

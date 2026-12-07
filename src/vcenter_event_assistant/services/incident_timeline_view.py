@@ -65,6 +65,7 @@ from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
 from vcenter_event_assistant.db.models import (
     AlertHistory,
     AlertRule,
+    RELATED_ENTITY_ROLE_PREDICATE,
     EventEntity,
     EventRecord,
     InventoryConfigDiff,
@@ -74,6 +75,7 @@ from vcenter_event_assistant.db.models import (
     VCenter,
     VCenterAlarmInterval,
 )
+from vcenter_event_assistant.db.sqlite_hints import indexed_by
 from vcenter_event_assistant.plugins.builtin import EventsCollector, TasksCollector
 from vcenter_event_assistant.rules.config_changes import (
     CONFIG_CHANGE_DEFINITIONS,
@@ -213,6 +215,8 @@ _WARNING_SEVERITIES = frozenset({"warning", "warn"})
 _ALERT_LEVELS: frozenset[str] = frozenset({"critical", "error", "warning"})
 
 EntityMatch = Literal["primary", "related"]
+# 関連する対象の照合で子の表を引く部分索引（モデルと移行 6c7d8e9f0a1b で作る）
+_RELATED_MOID_INDEX = "ix_event_entities_related_moid"
 
 
 # --- 内部表現 ---------------------------------------------------------------------------
@@ -1426,11 +1430,20 @@ def _entity_moid_match(scope: _Scope) -> ColumnElement[bool] | None:
 
     主な対象で一致するイベントの id と、子の表で同じ vCenter と moid を持つイベントの id を UNION ALL にし、
     相関のない ``events.id IN (...)`` 1 つにする（重なった id は IN の照合に影響しない）。
-    主な対象の枝は ``_primary_entity_match`` の OR を単純な条件ごとの枝に分け、どの枝も索引
+    主な対象の枝は ``_primary_entity_match`` の OR を単純な条件ごとの枝に分け、どの枝も events の索引
     ``(vcenter_id, entity_moid)`` で引けるようにする（OR のままだと SQLite は vCenter の全イベントを読む）。
+    子の表の枝は、所属の役割（``MEMBERSHIP_ENTITY_ROLES``）を除いた部分索引 ``ix_event_entities_related_moid``
+    で引く。条件は索引と同じ文字列（``RELATED_ENTITY_ROLE_PREDICATE``）にする。所属の行を索引ごと除くので、
+    クラスタで絞っても子の表の全行を読まない。
+    実際の計画（10 万件で確認）: SQLite は events を ``(vcenter_id, occurred_at)`` の索引で期間を読み、各行の id を
+    副問い合わせの結果（各枝は上の索引で引く）と照合する。PostgreSQL は各枝を索引で読み（子の表は Index Only
+    Scan）、id の重複を HashAggregate で除いたあと、id ごとに ``events_pkey`` を引いて期間と vCenter を Filter で
+    確かめる。そのため PostgreSQL の時間は、id の数（主な対象と関連する対象の行の合計）にほぼ比例する。
+    子の表の枝には期間の条件が無いので、id の数は保持期間の全体で数える。
     ``主な対象の条件 OR id IN (子の表)`` の形にすると、PostgreSQL は OR の中の副問い合わせを索引の
     BitmapOr に入れられず、vCenter の期間内のイベントをすべて読む（10 万件で変更前の約 10 倍になった）。
     相関のある EXISTS は行ごとに子の表を引き、JOIN は子の行の数だけイベントが重なる。
+    PostgreSQL 専用の ``id = ANY(ARRAY(...))`` も試したが、読む行の数が同じなので時間はほぼ変わらなかった。
 
     moid は vCenter の中でしか一意でないので、vCenter の指定が無いときは子の表を使わない（別の vCenter の
     同じ moid を拾わない）。/view は moid に vCenter を必須にし、手掛かりの vCenter はアラームの区間の列（NULL 不可）。
@@ -1450,9 +1463,14 @@ def _entity_moid_match(scope: _Scope) -> ColumnElement[bool] | None:
             for missing in (own.entity_moid.is_(None), own.entity_moid == "")
         ]
     branches.append(
-        select(EventEntity.event_id).where(
-            EventEntity.vcenter_id == vcenter_id, EventEntity.entity_moid == entity_moid
+        select(EventEntity.event_id)
+        .where(
+            EventEntity.vcenter_id == vcenter_id,
+            EventEntity.entity_moid == entity_moid,
+            text(f"event_entities.{RELATED_ENTITY_ROLE_PREDICATE}"),
         )
+        # 統計の無い SQLite は、同じ先頭列の ix_event_entities_vcenter_id_entity_moid を選び、所属の行まで読む
+        .with_hint(EventEntity.__table__, indexed_by(_RELATED_MOID_INDEX), dialect_name="sqlite")
     )
     return EventRecord.id.in_(union_all(*branches))
 

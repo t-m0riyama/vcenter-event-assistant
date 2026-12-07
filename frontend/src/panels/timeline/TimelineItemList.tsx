@@ -12,6 +12,7 @@ import { excerpt, formatPct, KIND_LABELS, LEVEL_BADGE_CLASS, LEVEL_LABELS, title
 import { correlationHashForItem, metricIntervalText, metricsFocusForItem } from './timelineModel'
 import { scrollTimelineTarget } from './timelineScroll'
 import { rowClueLabel, type ClueLink } from './clueLinks'
+import { RelatedEntityMark } from './RelatedEntityMark'
 
 type Props = {
   items: readonly TimelineViewItem[]
@@ -134,14 +135,7 @@ function ItemRow({
           {item.config_change_kind ? (
             <span className="timeline-row__kind timeline-row__config-change">構成変更</span>
           ) : null}
-          {item.entity_match === 'related' ? (
-            <span
-              className="timeline-row__kind timeline-row__related-mark"
-              title="絞り込んだ対象が、主な対象ではなく関連する対象として含まれるイベント"
-            >
-              関連<span className="visually-hidden">（絞り込んだ対象を関連する対象として含む）</span>
-            </span>
-          ) : null}
+          <RelatedEntityMark item={item} />
           {merged ? (
             <span className="timeline-row__count">
               ×{item.count}

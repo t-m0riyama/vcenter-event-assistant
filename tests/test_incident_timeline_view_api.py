@@ -2114,6 +2114,61 @@ async def test_entity_moid_filter_includes_events_with_related_entity(client: As
 
 
 @pytest.mark.asyncio
+async def test_membership_roles_do_not_count_as_related_entities(client: AsyncClient) -> None:
+    """所属（computeResource・datacenter）だけで子の表に入るイベントは、関連として数えない。
+
+    組み込みの収集はホストと VM のほぼすべてのイベントに所属のクラスタとデータセンターを入れるので、数えると
+    クラスタで絞った結果が vCenter 全体になる。当事者の役割（host・移動先・failedHost・独自の役割）は残す。
+    """
+    vid = await _vcenter()
+    (vm_event,) = await _events(vid, (1, "VmPoweredOnEvent", "web-1", 50, {"entity_moid": "vm-1"}))
+    await _children(
+        vid, vm_event,
+        ("vm", "vm-1", "web-1", "VirtualMachine"),
+        ("host", "host-1", "esx-1", "HostSystem"),
+        ("computeResource", "domain-c1", "cluster-1", "ClusterComputeResource"),
+        ("datacenter", "datacenter-1", "dc-1", "Datacenter"),
+    )
+    moved_in = await _vmotion_to(vid, 2, vm="vm-2", dest="host-1", source="host-2")
+    await _children(vid, moved_in, ("computeResource", "domain-c1", "cluster-1", "ClusterComputeResource"))
+    (cluster_event,) = await _events(vid, (3, "ClusterReconfiguredEvent", "cluster-1", 50, {"entity_moid": "domain-c1"}))
+    await _children(
+        vid, cluster_event,
+        ("computeResource", "domain-c1", "cluster-1", "ClusterComputeResource"),
+        ("datacenter", "datacenter-1", "dc-1", "Datacenter"),
+    )
+    (failover,) = await _events(vid, (4, "ClusterFailoverActionTriggeredEvent", "esx-3", 50, {"entity_moid": "host-3"}))
+    await _children(
+        vid, failover,
+        ("failedHost", "host-3", "esx-3", "HostSystem"),
+        ("computeResource", "domain-c1", "cluster-1", "ClusterComputeResource"),
+    )
+    (plugin_event,) = await _events(vid, (5, "CustomEvent", "web-5", 50, {"entity_moid": "vm-5"}))
+    await _children(
+        vid, plugin_event,
+        ("vm", "vm-5", "web-5", "VirtualMachine"),
+        ("clusterOfInterest", "domain-c1", "cluster-1", "ClusterComputeResource"),
+    )
+
+    by_cluster = await _post(client, vcenter_id=str(vid), entity_moid="domain-c1", entity="cluster-1", sources=["event"])
+    # 主な対象がクラスタのイベントと、外部のプラグインの独自の役割だけ。所属だけのイベントは出ない
+    assert [(i["id"], i["entity_match"]) for i in by_cluster["items"]] == [
+        (f"event:{cluster_event}", "primary"),
+        (f"event:{plugin_event}", "related"),
+    ]
+    assert sum(b["event_total"] for b in by_cluster["overview"]) == 2
+    by_dc = await _post(client, vcenter_id=str(vid), entity_moid="datacenter-1", entity="dc-1", sources=["event"])
+    assert by_dc["items"] == []
+
+    # ホストで絞ると、そのホストの上の VM のイベント（役割 host）と、移動先だった vMotion が関連で出る
+    by_host = await _post(client, vcenter_id=str(vid), entity_moid="host-1", entity="esx-1", sources=["event"])
+    assert [(i["id"], i["entity_match"]) for i in by_host["items"]] == [
+        (f"event:{vm_event}", "related"),
+        (f"event:{moved_in}", "related"),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_related_entity_match_does_not_merge_with_primary_rows(client: AsyncClient) -> None:
     vid = await _vcenter()
     # moid の無い古い行は名前で主に一致し、同じ名前で子の表に一致する行とは別の行にする
