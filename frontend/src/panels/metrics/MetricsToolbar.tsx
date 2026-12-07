@@ -1,4 +1,5 @@
 import type { VCenter } from '../../api/schemas'
+import { groupMetricKeys, metricOptionLabel } from '../../metrics/metricLabels'
 
 type MetricsToolbarProps = {
   vcenters: VCenter[]
@@ -65,10 +66,14 @@ export function MetricsToolbar({
           {metricKeys.length === 0 ? (
             <option value="">メトリクスキーがありません</option>
           ) : (
-            metricKeys.map((k) => (
-              <option key={k} value={k}>
-                {k}
-              </option>
+            groupMetricKeys(metricKeys).map((group) => (
+              <optgroup key={group.label} label={group.label}>
+                {group.keys.map((k) => (
+                  <option key={k} value={k}>
+                    {metricOptionLabel(k)}
+                  </option>
+                ))}
+              </optgroup>
             ))
           )}
         </select>

@@ -6,23 +6,16 @@ import type { InventoryTopVmsResponse } from '../../api/schemas'
 import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
 import type { MetricsFocus } from '../../hooks/metricsReplay'
 import { formatChartTooltipNumber } from '../../metrics/export/chartYAxisFormat'
+import { metricName } from '../../metrics/metricLabels'
 import { METRICS_FOCUS_HALF_WIDTH_MS } from './timelineModel'
 
 const DISK_LATENCY_KEY = 'host.disk.max_latency_ms'
-const HOST_PEAKS = [
-  ['host.cpu.usage_pct', 'CPU 使用率'],
-  ['host.mem.state', 'メモリ状態'],
-  ['host.cpu.ready_pct', 'CPU Ready'],
-  [DISK_LATENCY_KEY, 'ディスク遅延'],
-] as const
+const withName = (key: string) => [key, metricName(key) ?? key] as const
+const HOST_PEAKS = ['host.cpu.usage_pct', 'host.mem.state', 'host.cpu.ready_pct', DISK_LATENCY_KEY].map(withName)
 const MEMORY_STATES = ['余裕あり（high）', '解放開始（clear）', '軽度の逼迫（soft）', '強い逼迫（hard）', '深刻な逼迫（low）']
 const VM_METRICS = [
-  ['vm.cpu.ready_pct', 'CPU Ready'],
-  ['vm.cpu.costop_pct', 'Co-Stop'],
-  ['vm.mem.balloon_bytes', 'バルーン'],
-  ['vm.mem.swapped_bytes', 'スワップ'],
-  ['vm.disk.latency_ms', 'ディスク遅延'],
-] as const
+  'vm.cpu.ready_pct', 'vm.cpu.costop_pct', 'vm.mem.balloon_bytes', 'vm.mem.swapped_bytes', 'vm.disk.latency_ms',
+].map(withName)
 const vmMetricLabels = new Map<string, string>(VM_METRICS)
 const vmMetricOrder = new Map<string, number>(VM_METRICS.map(([key], index) => [key, index]))
 const peakNumber = new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 2 })
