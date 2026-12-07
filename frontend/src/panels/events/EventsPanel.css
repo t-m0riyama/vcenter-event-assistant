@@ -171,7 +171,9 @@ tr.event-row--action-required {
   /* 「対象」の列（Issue #543）を足した分の幅は、メッセージの列（操作のリンク 3 つを 1 段に収める幅）からは取らず、
    * 2 段に折っても行が高くならない列から回す。行の高さは「編集」ボタン（44px）とメッセージの 2 段で決まるので、
    * 時刻（日付と時刻の 2 段）・種別（点の後で 2 段）・ガイド・運用メモを、2 段に収まる範囲で狭める。
-   * 足す: 対象 10rem。減らす: 種別 16rem → 11rem、ガイド 6rem → 4rem、運用メモ 160px → 7.5rem、時刻は 6.5rem までで折る。
+   * 最小幅の合計を変えない: 足す 対象 9rem＋左右の余白 24px（168px）、減らす 種別 16rem → 11rem（80px）・
+   * ガイド 6rem → 3rem（48px、見出しの「ガイド」と「表示」が入る幅）・運用メモ 160px → 7.5rem（40px）で、差し引き 0。
+   * 時刻は 6.5rem までで日付と時刻の 2 段に折る（窮屈なときは前から折れていたので、合計の勘定には入れない）。
    * 11rem は HostConnectionLostEvent が語の途中で折れない幅 */
   .event-type-cell {
     min-width: 11rem;
@@ -183,7 +185,7 @@ tr.event-row--action-required {
   }
 
   .events-list .event-type-guide-cell {
-    min-width: 4rem;
+    min-width: 3rem;
   }
 
   .events-list .event-comment-cell {
@@ -191,7 +193,7 @@ tr.event-row--action-required {
   }
 
   .events-list .event-entity-cell {
-    min-width: 10rem;
+    min-width: 9rem;
     max-width: 10rem;
   }
 

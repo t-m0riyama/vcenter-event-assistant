@@ -68,18 +68,17 @@ export function SummaryPanel({ onError, active = true }: { onError: (e: string |
       if (!silent) {
         setLoadState('loading')
       }
-      // 要注意イベントの対象に添える vCenter 名（Issue #543）。取れなくても概要は出し、名前だけを省く（帯も出さない）
-      const vcentersPromise = apiGet<unknown>('/api/vcenters').then(
-        (raw) => asArray<VCenter>(raw),
-        () => null,
+      // 要注意イベントの対象に添える vCenter 名（Issue #543）。概要の表示はこの応答を待たない。
+      // 取れなくても概要は出し、名前だけを省く（帯も出さない）
+      void apiGet<unknown>('/api/vcenters').then(
+        (raw) => setVcenters(asArray<VCenter>(raw)),
+        () => undefined,
       )
       try {
         const q = new URLSearchParams({
           top_notable_min_score: String(topNotableMinScore),
         })
         const raw = await apiGet<unknown>(`/api/dashboard/summary?${q.toString()}`)
-        const nextVcenters = await vcentersPromise
-        if (nextVcenters) setVcenters(nextVcenters)
         setData(parseSummary(raw))
         setLoadState('ready')
       } catch (e) {
