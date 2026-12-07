@@ -567,9 +567,14 @@ describe('DigestsPanel', () => {
       expect(screen.getByText('保存済みのダイジェストはありません。')).toBeInTheDocument()
     })
 
+    // 種別はボタンと同じ日本語の名前で示す（API の値の monthly などは出さない）
     fireEvent.click(screen.getByRole('button', { name: '月次' }))
     await waitFor(() => {
-      expect(screen.getByText('monthly の保存済みダイジェストはありません。')).toBeInTheDocument()
+      expect(screen.getByText('月次の保存済みダイジェストはありません。')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: '週次' }))
+    await waitFor(() => {
+      expect(screen.getByText('週次の保存済みダイジェストはありません。')).toBeInTheDocument()
     })
   })
 

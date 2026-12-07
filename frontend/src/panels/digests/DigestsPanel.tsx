@@ -143,7 +143,7 @@ export function DigestsPanel({ onError, active = true }: { onError: (e: string |
   const emptyMessage =
     selectedKind === 'all'
       ? '保存済みのダイジェストはありません。'
-      : `${selectedKind} の保存済みダイジェストはありません。`
+      : `${DIGEST_KIND_FILTER_LABELS[selectedKind]}の保存済みダイジェストはありません。`
 
   const formatDigestInstant = useCallback(
     (iso: string) => formatIsoInTimeZone(iso, timeZone, { omitSeconds: true }),
