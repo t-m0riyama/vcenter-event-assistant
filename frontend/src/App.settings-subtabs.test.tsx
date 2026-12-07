@@ -185,6 +185,47 @@ describe('App 設定サブタブ', () => {
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
   })
 
+  it('プラグインのアンインストールの確認を開いたまま別のサブタブへ移ると、確認を取りやめにする（Issue #528）', async () => {
+    const deletes: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (init?.method === 'DELETE') {
+        deletes.push(url)
+        return new Response(null, { status: 204 })
+      }
+      if (url.includes('/api/config')) return jsonResponse(emptyConfig)
+      if (url.includes('/api/plugins/collectors')) {
+        return jsonResponse({ generation: 1, collectors: [], management_enabled: true, reload_required: false })
+      }
+      if (url.includes('/api/plugins/installed')) {
+        return jsonResponse({
+          management_enabled: true,
+          index_install_enabled: false,
+          plugins: [{
+            distribution: 'example-collector', version: '0.1.0', source: 'upload',
+            origin: 'example_collector-0.1.0-py3-none-any.whl', status: 'installed', error: null,
+            installed_at: '2026-09-12T01:00:00Z',
+          }],
+        })
+      }
+      if (url.includes('/api/')) return jsonResponse([])
+      return new Response('not found', { status: 404 })
+    }))
+    window.history.replaceState(null, '', '/#/settings/plugins')
+    render(<App />)
+    await screen.findByText('example-collector')
+    fireEvent.click(screen.getByRole('button', { name: '削除' }))
+    await screen.findByRole('alertdialog', { name: 'プラグインのアンインストール' })
+
+    const subNav = screen.getByRole('navigation', { name: '設定' })
+    fireEvent.click(within(subNav).getByRole('button', { name: 'スコアルール' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog', { hidden: true })).not.toBeInTheDocument())
+    fireEvent.click(within(subNav).getByRole('button', { name: 'プラグイン' }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(deletes).toEqual([])
+  })
+
   it('プラグイン設定の URL を直接開ける', async () => {
     window.history.replaceState(null, '', '/#/settings/plugins')
     render(<App />)

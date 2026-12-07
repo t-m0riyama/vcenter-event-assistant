@@ -34,6 +34,7 @@ import {
   computeScrollTopToShowChildAtListTop,
 } from './chatMessagesListScroll'
 import type { ChatHandoffInput } from '../../hooks/chatHandoff'
+import { answerConfirm } from '../../test/confirmDialog'
 import { ChatPanel } from './ChatPanel'
 
 /**
@@ -83,6 +84,7 @@ function chatTree(
   me: Me = AUTH_DISABLED_ME,
   handoff: ChatHandoffInput | null = null,
   onHandoffApplied?: () => void,
+  active = true,
 ) {
   return (
     <TimeZoneProvider>
@@ -93,7 +95,7 @@ function chatTree(
               me, chatStorageScope, hasRole: () => true,
               logout: async () => {}, refresh: async () => {},
             }}>
-              <ChatPanel onError={onError} handoff={handoff} onHandoffApplied={onHandoffApplied} />
+              <ChatPanel onError={onError} handoff={handoff} onHandoffApplied={onHandoffApplied} active={active} />
             </AuthContext.Provider>
           </ChatSamplePromptsProvider>
         </ChatWebSearchPrefsProvider>
@@ -558,11 +560,11 @@ describe(
 
     it('「会話をクリア」で注記が消える', async () => {
       stubFetch()
-      vi.stubGlobal('confirm', vi.fn(() => true))
       savedConversation()
       renderChat(vi.fn(), AUTH_DISABLED_ME, handoff())
       await screen.findByRole('note', NOTE)
       fireEvent.click(screen.getByRole('button', { name: '会話をクリア' }))
+      await answerConfirm('クリアする', '会話のクリア')
       await waitFor(() => expect(screen.queryByRole('note', NOTE)).not.toBeInTheDocument())
     })
 
@@ -973,7 +975,8 @@ describe(
   })
 
   it('会話をクリアで確認後にメッセージが空になる', async () => {
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    // ブラウザ標準の confirm() に戻ったら、確定しないので会話が消えずに落ちる
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
 
     const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
@@ -1001,12 +1004,53 @@ describe(
     })
 
     fireEvent.click(screen.getByRole('button', { name: '会話をクリア' }))
+    const dialog = await screen.findByRole('alertdialog', { name: '会話のクリア' })
+    expect(dialog).toHaveTextContent('チャットの会話をすべて削除しますか？')
+    expect(dialog).toHaveTextContent('このブラウザのタブに保存している会話も削除されます。この操作は元に戻せません。')
+    // 確定するまでは消さない
+    expect(screen.getByText('a')).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'クリアする' }))
 
-    expect(confirmSpy).toHaveBeenCalled()
-    expect(screen.queryByText('a')).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByText('a')).not.toBeInTheDocument())
     expect(screen.queryByText('q')).not.toBeInTheDocument()
-
+    expect(confirmSpy).not.toHaveBeenCalled()
     confirmSpy.mockRestore()
+  })
+
+  it.each([
+    ['キャンセル', false],
+    ['タブを離れる', true],
+  ])('会話をクリアの確認で%sと、会話は残る', async (_label, leave) => {
+    writeChatPanelSnapshot(
+      chatStorageScope,
+      {
+        messages: [{ role: 'user', content: '残る質問' }, { role: 'assistant', content: '残る回答' }],
+        rangeParts: { fromDate: '2026-01-01', fromTime: '00:00', toDate: '2026-01-02', toTime: '23:59' },
+        vcenterId: '',
+        includePeriodMetricsCpu: false,
+        includePeriodMetricsMemory: false,
+        includePeriodMetricsDiskIo: false,
+        includePeriodMetricsNetworkIo: false,
+        draft: '',
+      },
+      200,
+    )
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse([])))
+    const view = render(chatTree())
+    await screen.findByText('残る回答')
+    fireEvent.click(screen.getByRole('button', { name: '会話をクリア' }))
+    const dialog = await screen.findByRole('alertdialog', { name: '会話のクリア' })
+    if (leave) {
+      view.rerender(chatTree(vi.fn(), AUTH_DISABLED_ME, null, undefined, false))
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+      view.rerender(chatTree())
+    } else {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'キャンセル' }))
+    }
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(screen.getByText('残る回答')).toBeInTheDocument()
+    expect(sessionStorage.getItem(CHAT_PANEL_STORAGE_KEY)).not.toBeNull()
   })
 
   it('送信中は会話リストにプレースホルダが表示され ul に aria-busy が付く', async () => {
@@ -1468,7 +1512,6 @@ describe(
     })
 
     it('会話をクリアでストレージキーが削除される', async () => {
-      const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
       writeChatPanelSnapshot(
         chatStorageScope,
         {
@@ -1504,11 +1547,11 @@ describe(
       })
 
       fireEvent.click(screen.getByRole('button', { name: '会話をクリア' }))
+      await answerConfirm('クリアする', '会話のクリア')
 
       await waitFor(() => {
         expect(sessionStorage.getItem(CHAT_PANEL_STORAGE_KEY)).toBeNull()
       })
-      confirmSpy.mockRestore()
     })
   })
 

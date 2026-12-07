@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import { AUTH_DISABLED_ME, AuthContext } from './auth/authContext'
 import type { Role } from './api/schemas'
+import { answerConfirm } from './test/confirmDialog'
 import { AT, INCIDENT_DETAIL, INCIDENT_ID, INCIDENT_LIST, INCIDENT_TITLE, SNAPSHOT_ID } from './test/incidentFixtures'
 import { emptyViewResponse, jsonResponse, VIEW_RESPONSE_EXAMPLE } from './test/timelineViewFixtures'
 
@@ -1348,7 +1349,8 @@ describe('App のインシデント画面', () => {
   })
 
   it.each(['保存', 'メモを追加', 'インシデントを削除'] as const)('%s で 404 なら一覧に戻る', async (action) => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    // ブラウザ標準の confirm() に戻ったら、確定しないので削除のテストが落ちる
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     try {
       updateStatus = 404
       renderApp()
@@ -1356,6 +1358,11 @@ describe('App のインシデント画面', () => {
       if (action === '保存') fireEvent.click(screen.getByRole('button', { name: '編集' }))
       if (action === 'メモを追加') fireEvent.change(screen.getByRole('textbox', { name: 'メモ' }), { target: { value: 'メモの下書き' } })
       fireEvent.click(screen.getAllByRole('button', { name: action })[0])
+      if (action === 'インシデントを削除') {
+        const dialog = await answerConfirm('削除する', 'インシデントの削除')
+        expect(dialog).toHaveTextContent(`インシデント「${INCIDENT_TITLE}」を削除しますか？`)
+        expect(dialog).toHaveTextContent('経過、診断の結果、イベントとアラートの写し、スナップショットの紐付けも削除されます。')
+      }
       expect(await screen.findByText('インシデントが見つかりません')).toBeVisible()
       expect(await screen.findByRole('link', { name: INCIDENT_TITLE })).toBeVisible()
       expect(location.hash).toBe(listHash)
@@ -1378,10 +1385,16 @@ describe('App のインシデント画面', () => {
       }
       return originalFetch(input, init)
     })
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     try {
       renderApp()
       fireEvent.click((await screen.findAllByRole('button', { name: action }))[0])
+      const dialog = action === '外す'
+        ? await answerConfirm('紐付けを外す', 'イベントの紐付けを外す')
+        : await answerConfirm('削除する', '経過の削除')
+      expect(dialog).toHaveTextContent(action === '外す'
+        ? 'インシデントに写した内容も削除されます。元のイベントには影響しません。'
+        : '本文は消え、誰が削除したかが残ります。この操作は元に戻せません。')
       expect(await screen.findByText(message)).toBeVisible()
       if (missing) {
         expect(await screen.findByRole('link', { name: INCIDENT_TITLE })).toBeVisible()
@@ -1395,6 +1408,45 @@ describe('App のインシデント画面', () => {
     } finally {
       confirm.mockRestore()
     }
+  })
+
+  it.each([
+    ['外す', 'イベントの紐付けを外す'],
+    ['削除', '経過の削除'],
+    ['インシデントを削除', 'インシデントの削除'],
+  ] as const)('%s の確認でキャンセルしたら送らない', async (action, title) => {
+    renderApp()
+    await screen.findByRole('heading', { name: INCIDENT_TITLE })
+    fireEvent.click(screen.getAllByRole('button', { name: action })[0])
+    await answerConfirm('キャンセル', title)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toEqual([])
+    expect(screen.getByRole('heading', { name: INCIDENT_TITLE })).toBeVisible()
+  })
+
+  it('破棄の確認を開いたままブラウザの戻るで一覧へ移ると、確認を取りやめにする', async () => {
+    renderApp()
+    await screen.findByRole('heading', { name: INCIDENT_TITLE })
+    fireEvent.change(screen.getByRole('textbox', { name: 'メモ' }), { target: { value: '未保存の入力' } })
+    fireEvent.click(tab('インシデント'))
+    await screen.findByRole('alertdialog', { name: '入力の破棄' })
+    act(() => { window.location.hash = listHash })
+    expect(await screen.findByRole('link', { name: INCIDENT_TITLE })).toBeVisible()
+    await waitFor(() => expect(screen.queryByRole('alertdialog', { hidden: true })).not.toBeInTheDocument())
+  })
+
+  it('インシデントの削除の確認を開いたまま別のタブへ移ると、確認を取りやめにして削除しない（Issue #528）', async () => {
+    renderApp()
+    await screen.findByRole('heading', { name: INCIDENT_TITLE })
+    fireEvent.click(screen.getByRole('button', { name: 'インシデントを削除' }))
+    await screen.findByRole('alertdialog', { name: 'インシデントの削除' })
+    fireEvent.click(tab('タイムライン'))
+    await waitFor(() => expect(screen.queryByRole('alertdialog', { hidden: true })).not.toBeInTheDocument())
+    fireEvent.click(tab('インシデント'))
+    expect(await screen.findByRole('heading', { name: INCIDENT_TITLE })).toBeVisible()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toEqual([])
   })
 
   it('タイムラインからタブで詳細に戻るときは履歴を増やさず、一覧への遷移だけ履歴に積む', async () => {
@@ -1438,7 +1490,7 @@ describe('App のインシデント画面', () => {
   })
 
   it.each(['編集', 'メモ'] as const)('%s の下書きがあればタブの押し直しで破棄を確認する', async (draft) => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     try {
       renderApp()
       await screen.findByRole('heading', { name: INCIDENT_TITLE })
@@ -1446,12 +1498,27 @@ describe('App のインシデント画面', () => {
       const field = screen.getByRole('textbox', { name: draft === '編集' ? '件名' : 'メモ' })
       fireEvent.change(field, { target: { value: '未保存の入力' } })
       fireEvent.click(tab('インシデント'))
-      expect(confirm).toHaveBeenCalledWith(expect.stringContaining('保存していない入力'))
+      const dialog = await answerConfirm('キャンセル', '入力の破棄')
+      expect(dialog).toHaveTextContent('保存していない入力を破棄して、一覧に戻りますか？')
       expect(field).toHaveValue('未保存の入力')
       expect(location.hash).toBe(detailHash)
+
+      // 確認を開いたまま別のタブへ移ると、確認を取りやめにして下書きを残す
       fireEvent.click(tab('インシデント'))
+      await screen.findByRole('alertdialog', { name: '入力の破棄' })
+      fireEvent.click(tab('タイムライン'))
+      await waitFor(() => expect(screen.queryByRole('alertdialog', { hidden: true })).not.toBeInTheDocument())
+      fireEvent.click(tab('インシデント'))
+      expect(await screen.findByRole('heading', { name: INCIDENT_TITLE })).toBeVisible()
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+      expect(field).toHaveValue('未保存の入力')
+      expect(location.hash).toBe(detailHash)
+
+      fireEvent.click(tab('インシデント'))
+      await answerConfirm('破棄して戻る', '入力の破棄')
       expect(await screen.findByRole('link', { name: INCIDENT_TITLE })).toBeVisible()
       expect(location.hash).toBe(listHash)
+      expect(confirm).not.toHaveBeenCalled()
     } finally {
       confirm.mockRestore()
     }

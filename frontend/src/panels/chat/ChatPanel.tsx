@@ -5,8 +5,22 @@ import { ChatContextBar } from './ChatContextBar'
 import { ChatInputBar } from './ChatInputBar'
 import { ChatMessagesList } from './ChatMessagesList'
 import { ChatPromptPreviewModal } from './ChatPromptPreviewModal'
+import type { ConfirmOptions } from '../../components/ConfirmDialog'
 import type { ChatHandoffInput } from '../../hooks/chatHandoff'
+import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import { useChatPanelController } from '../../hooks/useChatPanelController'
+
+const CLEAR_CONVERSATION_CONFIRM: ConfirmOptions = {
+  title: '会話のクリア',
+  message: (
+    <>
+      <p>チャットの会話をすべて削除しますか？</p>
+      <p>このブラウザのタブに保存している会話も削除されます。この操作は元に戻せません。</p>
+    </>
+  ),
+  confirmLabel: 'クリアする',
+  danger: true,
+}
 
 /**
  * 期間集約コンテキスト付きの LLM チャットパネル。会話リストは最下部付近にいるときだけ追従し、
@@ -18,15 +32,22 @@ export function ChatPanel({
   onError,
   handoff = null,
   onHandoffApplied,
+  active = true,
 }: {
   onError: (e: string | null) => void
   /** タイムラインから引き継いだ期間・vCenter。`nonce` が変わるたびに、期間と vCenter だけを差し替える。 */
   handoff?: ChatHandoffInput | null
   /** 引き継ぎを適用したら呼ぶ（呼び出し側が引き継ぎを消し、作り直しのときに当て直さない）。 */
   onHandoffApplied?: () => void
+  /** タブが表示中か。隠れたら確認を取りやめにする */
+  active?: boolean
 }) {
   const { visibleChatSamplePrompts } = useChatSamplePrompts()
   const c = useChatPanelController(onError, handoff, onHandoffApplied)
+  const { confirm, dialog: confirmDialog } = useConfirmDialog(active)
+  const clearConversation = async () => {
+    if (await confirm(CLEAR_CONVERSATION_CONFIRM)) c.handleClearConversation()
+  }
 
   return (
     <div className="panel chat-panel">
@@ -114,7 +135,7 @@ export function ChatPanel({
         draft={c.draft}
         setDraft={c.setDraft}
         draftTextareaRef={c.draftTextareaRef}
-        onClearConversation={c.handleClearConversation}
+        onClearConversation={() => void clearConversation()}
         onSend={c.send}
         onPreview={c.previewPrompt}
         webSearchAvailable={c.webSearchAvailable}
@@ -129,6 +150,7 @@ export function ChatPanel({
       {c.previewData && c.isPreviewModalOpen && (
         <ChatPromptPreviewModal preview={c.previewData} onClose={c.closePreviewModal} />
       )}
+      {confirmDialog}
     </div>
   )
 }

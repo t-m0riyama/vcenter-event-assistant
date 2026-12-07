@@ -5,6 +5,7 @@ import { AuthContext, AUTH_DISABLED_ME } from '../../auth/authContext'
 import { TimeZoneProvider } from '../../datetime/TimeZoneProvider'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { DISPLAY_TIME_ZONE_STORAGE_KEY } from '../../datetime/timeZoneStorage'
+import { answerConfirm } from '../../test/confirmDialog'
 import { PluginsPanel } from './PluginsPanel'
 
 const pluginResponse = {
@@ -60,12 +61,16 @@ function jsonResponse(data: unknown, status = 200): Response {
   })
 }
 
-function renderPanel(onError = vi.fn()) {
-  render(
+function panelTree(onError: (message: string | null) => void, active = true) {
+  return (
     <TimeZoneProvider>
-      <PluginsPanel onError={onError} />
-    </TimeZoneProvider>,
+      <PluginsPanel onError={onError} active={active} />
+    </TimeZoneProvider>
   )
+}
+
+function renderPanel(onError = vi.fn()) {
+  render(panelTree(onError))
   return onError
 }
 
@@ -536,18 +541,34 @@ describe('PluginsPanel（プラグイン管理が有効なとき）', () => {
         (url, init) => methods.push(`${init?.method ?? 'GET'} ${url}`),
       ),
     )
+    // ブラウザ標準の confirm() に戻ったら、確定しないのでアンインストールされずに落ちる
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
-    renderPanel()
+    const view = render(panelTree(vi.fn()))
 
     await screen.findByText('example-collector')
     fireEvent.click(screen.getByRole('button', { name: '削除' }))
+    const dialog = await answerConfirm('キャンセル', 'プラグインのアンインストール')
+    expect(dialog).toHaveTextContent('プラグイン「example-collector」をアンインストールしますか？')
+    expect(dialog).toHaveTextContent('動いている構成には、「変更を反映」を押すまで適用されません。')
+    await new Promise((resolve) => setTimeout(resolve, 0))
     expect(methods).not.toContain('DELETE /api/plugins/installed/example-collector')
 
-    confirmSpy.mockReturnValue(true)
+    // サブタブを離れたら確認を取りやめにする
     fireEvent.click(screen.getByRole('button', { name: '削除' }))
+    await screen.findByRole('alertdialog', { name: 'プラグインのアンインストール' })
+    view.rerender(panelTree(vi.fn(), false))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    view.rerender(panelTree(vi.fn()))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(methods).not.toContain('DELETE /api/plugins/installed/example-collector')
+
+    fireEvent.click(screen.getByRole('button', { name: '削除' }))
+    await answerConfirm('アンインストールする', 'プラグインのアンインストール')
     await waitFor(() =>
       expect(methods).toContain('DELETE /api/plugins/installed/example-collector'),
     )
+    expect(confirmSpy).not.toHaveBeenCalled()
     confirmSpy.mockRestore()
   })
 })

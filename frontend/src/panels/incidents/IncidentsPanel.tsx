@@ -4,10 +4,12 @@ import { getIncident, INCIDENT_PAGE_SIZE, listIncidents } from '../../api/incide
 import type { IncidentDetail, IncidentList, IncidentStatus } from '../../api/schemas/incidents'
 import { useAuth } from '../../auth/useAuth'
 import { SeverityBadge } from '../../components/badges'
+import type { ConfirmOptions } from '../../components/ConfirmDialog'
 import { ListState } from '../../components/ListState'
 import { Pagination } from '../../components/Pagination'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { useTimeZone } from '../../datetime/useTimeZone'
+import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import { useListLoad, type ListQuery } from '../../hooks/useListLoad'
 import { incidentHash, incidentIdFromHash, replaceIncidentHash } from '../../routing/incidentHash'
 import { parseAppHash } from '../../routing/appHashRouting'
@@ -23,6 +25,18 @@ type DetailExit = 'deleted' | 'missing'
 const STATUSES = ['open', 'monitoring', 'resolved'] as const
 type StatusFilter = IncidentStatus | 'unresolved' | 'all'
 
+const DISCARD_DRAFT_CONFIRM: ConfirmOptions = {
+  title: '入力の破棄',
+  message: (
+    <>
+      <p>保存していない入力を破棄して、一覧に戻りますか？</p>
+      <p>破棄した入力は元に戻せません。</p>
+    </>
+  ),
+  confirmLabel: '破棄して戻る',
+  danger: true,
+}
+
 export type IncidentsPanelHandle = { showList: () => void }
 
 export function IncidentsPanel({ active, canRunDiagnostics, ref, onOpenSnapshot }: {
@@ -37,6 +51,9 @@ export function IncidentsPanel({ active, canRunDiagnostics, ref, onOpenSnapshot 
   const detailIds = [...new Set([id, ...diagnosticIds])].filter((value) => value !== null)
   const [missing, setMissing] = useState(false)
   const draftRef = useRef<IncidentDraftHandle>(null)
+  /** 破棄の確認を開いたときの詳細。ブラウザの戻るなどで別の画面へ移ったら、確認を取りやめにする */
+  const [confirmingId, setConfirmingId] = useState<string | null>(null)
+  const { confirm, dialog: confirmDialog } = useConfirmDialog(active && (confirmingId === null || confirmingId === id))
   const [wasActive, setWasActive] = useState(active)
   if (wasActive !== active) {
     setWasActive(active)
@@ -63,19 +80,26 @@ export function IncidentsPanel({ active, canRunDiagnostics, ref, onOpenSnapshot 
     if (active && parseAppHash(window.location.hash).tab === 'incidents') replaceIncidentHash(id)
   }, [active, id])
 
-  const back = useCallback((exit?: DetailExit) => {
-    if (!active || parseAppHash(window.location.hash).tab !== 'incidents') return
-    if (id !== incidentIdFromHash(window.location.hash)) return
-    if (!exit && draftRef.current?.hasDraft() && !window.confirm('保存していない入力を破棄して一覧に戻りますか？')) return
+  const back = useCallback(async (exit?: DetailExit) => {
+    const showing = () => parseAppHash(window.location.hash).tab === 'incidents' && id === incidentIdFromHash(window.location.hash)
+    if (!active || !showing()) return
+    if (!exit && draftRef.current?.hasDraft()) {
+      setConfirmingId(id)
+      const ok = await confirm(DISCARD_DRAFT_CONFIRM)
+      setConfirmingId(null)
+      if (!ok) return
+      // 確認のあいだにブラウザの戻るなどで別の画面へ移っていたら、何もしない
+      if (!showing()) return
+    }
     setMissing(exit === 'missing')
     setId(null)
     if (exit) {
       setDiagnosticIds((current) => current.filter((detailId) => detailId !== id))
       replaceIncidentHash(null)
     } else window.location.hash = incidentHash(null)
-  }, [active, id])
+  }, [active, confirm, id])
 
-  useImperativeHandle(ref, () => ({ showList: () => back() }), [back])
+  useImperativeHandle(ref, () => ({ showList: () => void back() }), [back])
 
   const open = (nextId: string) => {
     setMissing(false)
@@ -98,6 +122,7 @@ export function IncidentsPanel({ active, canRunDiagnostics, ref, onOpenSnapshot 
             )} />
         </div>
       ))}
+      {confirmDialog}
     </section>
   )
 }

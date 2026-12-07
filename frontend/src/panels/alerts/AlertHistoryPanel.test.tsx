@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { AlertHistoryPanel } from './AlertHistoryPanel'
 import { TimeZoneContext } from '../../datetime/timeZoneContext'
+import { answerConfirm } from '../../test/confirmDialog'
 import { AT, INCIDENT_DETAIL } from '../../test/incidentFixtures'
 import { apiDelete, apiGet, apiPost } from '../../api'
 
@@ -49,12 +50,17 @@ describe('delivery history', () => {
     vi.mocked(apiGet).mockResolvedValue({ total: 1, items: [
       { ...base, id: 42, delivery_status: 'retrying', attempt_count: 1 },
     ] })
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     show()
     const row = (await screen.findByText('再送待ち')).closest('tr')!
     fireEvent.click(within(row).getByRole('button', { name: '削除' }))
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('待機中の通知も取り消します'))
+    const dialog = await screen.findByRole('alertdialog', { name: '通知履歴の削除' })
+    expect(dialog).toHaveTextContent(`「${base.rule_name}」の「${base.context_key}」の通知履歴を 1 件削除しますか？`)
+    expect(dialog).toHaveTextContent('待機中の通知も取り消します。送信を始めたメールは取り消せません。')
+    expect(apiDelete).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole('button', { name: '削除する' }))
     await waitFor(() => expect(apiDelete).toHaveBeenCalledWith('/api/alerts/history/42'))
+    expect(confirm).not.toHaveBeenCalled()
     confirm.mockRestore()
   })
 
@@ -64,7 +70,7 @@ describe('delivery history', () => {
       { ...base, id: 11, context_key: 'b', delivery_status: 'pending', attempt_count: 0 },
     ] })
     vi.mocked(apiPost).mockResolvedValue({ deleted: 2 })
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     show()
     // ボタンは読み込み中から出ているので、行が届くのを待つ
     fireEvent.click(await screen.findByRole('checkbox', { name: 'このページの行をすべて選択' }))
@@ -72,8 +78,9 @@ describe('delivery history', () => {
     expect(screen.getByRole('checkbox', { name: '通知 a を選択' })).toBeChecked()
     expect(screen.getByRole('checkbox', { name: '通知 b を選択' })).toBeChecked()
     fireEvent.click(screen.getByRole('button', { name: '選択した行を削除' }))
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('2 件'))
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('待機中の通知も取り消します'))
+    const dialog = await answerConfirm('削除する', '通知履歴の削除')
+    expect(dialog).toHaveTextContent('選択した通知履歴 2 件を削除しますか？')
+    expect(dialog).toHaveTextContent('待機中の通知も取り消します')
     await waitFor(() =>
       expect(apiPost).toHaveBeenCalledWith('/api/alerts/history/bulk-delete', { ids: [10, 11] }),
     )
@@ -109,10 +116,12 @@ describe('delivery history', () => {
     expect(await screen.findByRole('checkbox', { name: '通知 new を選択' })).not.toBeChecked()
     expect(screen.getByRole('checkbox', { name: '通知 keep を選択' })).toBeChecked()
     expect(screen.queryByRole('checkbox', { name: '通知 old を選択' })).not.toBeInTheDocument()
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     vi.mocked(apiPost).mockResolvedValue({ deleted: 1 })
     fireEvent.click(screen.getByRole('button', { name: '選択した行を削除' }))
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('1 件'))
+    const dialog = await answerConfirm('削除する', '通知履歴の削除')
+    expect(dialog).toHaveTextContent('選択した通知履歴 1 件を削除しますか？')
+    expect(dialog).not.toHaveTextContent('待機中の通知')
     await waitFor(() =>
       expect(apiPost).toHaveBeenCalledWith('/api/alerts/history/bulk-delete', { ids: [2] }),
     )
@@ -216,10 +225,11 @@ describe('pagination', () => {
           finishResolve = () => resolve(undefined)
         }),
     )
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     show()
     const row = (await screen.findByText('page-1')).closest('tr')!
     fireEvent.click(within(row).getByRole('button', { name: '解消' }))
+    await answerConfirm('解消する', 'アラートの解消')
     const top = screen.getByRole('navigation', { name: 'ページ切り替え（上）' })
     fireEvent.click(within(top).getByRole('button', { name: '次へ' }))
     expect(await screen.findByText('page-2')).toBeInTheDocument()
@@ -319,7 +329,7 @@ it('障害パターンは vCenter と発生時刻で開き、対象のアラー�
     occurred_at: '2026-10-03T01:00:00Z', can_resolve: true,
   }] })
   vi.mocked(apiPost).mockResolvedValue(undefined)
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
   try {
     show()
     const link = await screen.findByRole('link', { name: /HA・Cluster.*をタイムラインで見る/ })
@@ -329,10 +339,15 @@ it('障害パターンは vCenter と発生時刻で開き、対象のアラー�
     expect(params.has('entity')).toBe(false)
     expect(params.has('entity_moid')).toBe(false)
     fireEvent.click(screen.getByRole('button', { name: '解消' }))
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('障害パターン'))
-    expect(apiPost).toHaveBeenCalledWith('/api/alerts/states/resolve', {
+    const dialog = await screen.findByRole('alertdialog', { name: 'アラートの解消' })
+    expect(dialog).toHaveTextContent(`の障害パターンの対象「${key}」を解消しますか？`)
+    expect(dialog).toHaveTextContent('回復通知を登録します。登録済みの発火通知は引き続き配送されます。')
+    expect(apiPost).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole('button', { name: '解消する' }))
+    await waitFor(() => expect(apiPost).toHaveBeenCalledWith('/api/alerts/states/resolve', {
       rule_id: base.rule_id, context_key: key,
-    })
+    }))
+    expect(confirm).not.toHaveBeenCalled()
   } finally {
     confirm.mockRestore()
   }
@@ -478,7 +493,7 @@ describe('一覧の状態', () => {
 
   it('削除の後は、進行中の定期更新に合流せずに取り直し、削除の前の一覧を出さない', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     try {
       vi.mocked(apiGet).mockResolvedValue({ total: 1, items: [okRow] })
       render(panel(vi.fn()))
@@ -491,6 +506,7 @@ describe('一覧の状態', () => {
       vi.mocked(apiDelete).mockResolvedValue(undefined)
       vi.mocked(apiGet).mockResolvedValue({ total: 0, items: [] })
       fireEvent.click(screen.getByRole('button', { name: '削除' }))
+      await answerConfirm('削除する', '通知履歴の削除')
       await waitFor(() => expect(vi.mocked(apiGet).mock.calls.length).toBe(calls + 1))
       expect(await screen.findByText('通知履歴はありません。')).toBeInTheDocument()
       await act(async () => beforeDelete.resolve({ total: 1, items: [okRow] }))
@@ -503,16 +519,42 @@ describe('一覧の状態', () => {
 
   it('解消に失敗したら、理由をそのまま上の帯に出す（「Error:」を付けない）', async () => {
     const onError = vi.fn()
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     vi.mocked(apiGet).mockResolvedValue({ total: 1, items: [{ ...okRow, can_resolve: true }] })
     vi.mocked(apiPost).mockRejectedValue(new Error('resolve failed'))
     try {
       render(panel(onError))
       fireEvent.click(await screen.findByRole('button', { name: '解消' }))
+      await answerConfirm('解消する', 'アラートの解消')
       await waitFor(() => expect(onError).toHaveBeenCalledWith('resolve failed'))
     } finally {
       confirm.mockRestore()
     }
+  })
+
+  it.each([
+    ['キャンセル', false],
+    ['タブを離れる', true],
+  ])('削除と解消の確認で%sと、何も送らない', async (_label, leave) => {
+    vi.mocked(apiGet).mockResolvedValue({ total: 1, items: [{ ...okRow, can_resolve: true }] })
+    const view = render(panel(vi.fn()))
+    await screen.findByText('host-7')
+    fireEvent.click(screen.getByRole('checkbox', { name: '通知 host-7 を選択' }))
+    for (const [button, title] of [['削除', '通知履歴の削除'], ['解消', 'アラートの解消'], ['選択した行を削除', '通知履歴の削除']] as const) {
+      fireEvent.click(screen.getByRole('button', { name: button }))
+      const dialog = await screen.findByRole('alertdialog', { name: title })
+      if (leave) {
+        view.rerender(panel(vi.fn(), false))
+        await waitFor(() => expect(screen.queryByRole('alertdialog', { hidden: true })).not.toBeInTheDocument())
+        view.rerender(panel(vi.fn(), true))
+      } else {
+        fireEvent.click(within(dialog).getByRole('button', { name: 'キャンセル' }))
+      }
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(apiDelete).not.toHaveBeenCalled()
+    expect(apiPost).not.toHaveBeenCalled()
   })
 
   it('今のページが範囲の外になったら、補正したページが届くまで空の一覧を出さない', async () => {
