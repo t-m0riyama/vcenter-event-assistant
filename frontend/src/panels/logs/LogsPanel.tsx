@@ -5,6 +5,7 @@ import { SeverityBadge } from '../../components/badges'
 import { ListState } from '../../components/ListState'
 import { Pagination } from '../../components/Pagination'
 import { EVENT_PAGE_SIZES } from '../../events/constants'
+import { severityLabel } from '../../events/severityLabels'
 import { logPatternsResponseSchema, type LogPattern, type LogPatternsResponse } from '../../api/schemas/logPatterns'
 import { collectorStatusListSchema } from '../../api/schemas/plugins'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
@@ -110,7 +111,7 @@ export function LogsPanel({ onError, active = true }: { onError: (message: strin
     ? `${from ? formatIsoInTimeZone(from, timeZone) : '開始指定なし'} ～ ${to ? formatIsoInTimeZone(to, timeZone) : '終了指定なし'}（${timeZone}）`
     : `期間: ${inputs.rangeFromInput || '開始指定なし'} ～ ${inputs.rangeToInput || '終了指定なし'}（入力を確認）`
   const filterSummary = [
-    ['接続先ID', source], ['種別', kind], ['重大度', severity], ['本文', message],
+    ['接続先ID', source], ['種別', kind], ['重大度', severity && severityLabel(severity)], ['本文', message],
     ['型', selectedPattern?.template || patternKeyLabel],
   ].filter(([, value]) => value.trim()).map(([label, value]) => {
     const text = value.trim()
@@ -355,7 +356,7 @@ export function LogsPanel({ onError, active = true }: { onError: (message: strin
         <div className="toolbar__filters" aria-label="ログの絞り込み">
           <label>接続先ID<input value={source} onChange={(e) => { setSource(e.target.value); setPage(0) }} /></label>
           <label>ログ種別<select value={kind} onChange={(e) => { setKind(e.target.value); setPage(0) }}><option value="">すべて</option>{['vmkernel', 'hostd', 'vpxa', 'vpxd'].map((k) => <option key={k}>{k}</option>)}</select></label>
-          <label>重大度<select value={severity} onChange={(e) => { setSeverity(e.target.value); setPage(0) }}><option value="">すべて</option>{['panic', 'critical', 'error', 'warning', 'info', 'debug', 'verbose'].map((k) => <option key={k}>{k}</option>)}</select></label>
+          <label>重大度<select value={severity} onChange={(e) => { setSeverity(e.target.value); setPage(0) }}><option value="">すべて</option>{['panic', 'critical', 'error', 'warning', 'info', 'debug', 'verbose'].map((k) => <option key={k} value={k}>{severityLabel(k)}</option>)}</select></label>
           <label>本文（含む）<input value={message} onChange={(e) => { setMessage(e.target.value); setPage(0) }} /></label>
         </div>
       </details>

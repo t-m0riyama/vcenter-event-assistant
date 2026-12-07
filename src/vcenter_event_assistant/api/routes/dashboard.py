@@ -10,15 +10,28 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.api.auth_deps import RequireViewer
-from vcenter_event_assistant.api.deps import get_session
+from vcenter_event_assistant.api.deps import get_app_settings, get_session
 from vcenter_event_assistant.api.schemas import (
     DashboardSummary,
     EventTypeCountRow,
     HighCpuHostRow,
     HighMemHostRow,
 )
-from vcenter_event_assistant.api.schemas.dashboard import DashboardAttention
-from vcenter_event_assistant.db.models import AlertRule, AlertState, EventRecord, VCenter
+from vcenter_event_assistant.api.schemas.dashboard import (
+    DashboardAttention,
+    DashboardDetectedPatternRow,
+    DashboardDetectedPatterns,
+    DashboardFiringAlertRow,
+    DashboardFiringAlerts,
+)
+from vcenter_event_assistant.db.models import EventRecord, VCenter
+from vcenter_event_assistant.services.dashboard_attention import (
+    ATTENTION_ROWS_LIMIT,
+    count_firing_alerts,
+    detected_patterns_last_24h,
+    read_firing_alerts,
+)
+from vcenter_event_assistant.settings import Settings
 from vcenter_event_assistant.services.vcenter_labels import load_vcenter_labels_map
 from vcenter_event_assistant.services.event_type_guide_attach import (
     attach_type_guides_to_event_reads,
@@ -46,15 +59,78 @@ async def dashboard_attention(
         .select_from(EventRecord)
         .where(EventRecord.occurred_at >= day_ago, EventRecord.notable_score >= 40)
     )
-    firing = await session.execute(
-        select(func.count())
-        .select_from(AlertState)
-        .join(AlertRule, AlertRule.id == AlertState.rule_id)
-        .where(AlertState.state == "firing", AlertRule.is_enabled.is_(True))
-    )
     return DashboardAttention(
         notable_events_last_24h=int(notable.scalar_one() or 0),
-        firing_alerts=int(firing.scalar_one() or 0),
+        firing_alerts=await count_firing_alerts(session),
+    )
+
+
+# 概要の「対処が必要なもの」（Issue #542）。区画ごとに要求を分け、1 つの区画の失敗（PostgreSQL では
+# 失敗した問い合わせのトランザクションは以後使えない）がほかの区画と概要の本体に及ばないようにする。
+# タブの印の /attention は、自動更新の設定によらず全タブで 60 秒ごとに呼ぶので、ここには混ぜない。
+
+
+@router.get("/firing-alerts", dependencies=[RequireViewer], response_model=DashboardFiringAlerts)
+async def dashboard_firing_alerts(
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_app_settings),
+) -> DashboardFiringAlerts:
+    """有効なルールで発火中のアラートの数と、重大度の高い順・新しい順の先頭の行。"""
+    firing = await read_firing_alerts(session, settings.perf_sample_interval_seconds)
+    labels = await load_vcenter_labels_map(
+        session, {row.target.vcenter_id for row in firing.rows if row.target.vcenter_id is not None}
+    )
+    return DashboardFiringAlerts(
+        total=firing.total,
+        enabled_rule_count=firing.enabled_rule_count,
+        items=[
+            DashboardFiringAlertRow(
+                rule_id=row.rule.id,
+                rule_name=row.rule.name,
+                rule_type=row.rule.rule_type,
+                alert_level=row.rule.alert_level,
+                context_key=row.state.context_key,
+                fired_at=row.state.fired_at,
+                vcenter_id=row.target.vcenter_id,
+                vcenter_name=labels.get(row.target.vcenter_id) if row.target.vcenter_id else None,
+                entity_moid=row.target.entity_moid,
+                entity_name=row.target.entity_name,
+            )
+            for row in firing.rows
+        ],
+    )
+
+
+@router.get("/detected-patterns", dependencies=[RequireViewer], response_model=DashboardDetectedPatterns)
+async def dashboard_detected_patterns(
+    session: AsyncSession = Depends(get_session),
+) -> DashboardDetectedPatterns:
+    """全 vCenter で直近 24 時間に検知した障害パターンの数と、先頭の行。判定は短い間だけ覚えて使い回す。"""
+    result = await detected_patterns_last_24h(session)
+    kept = result.detections[:ATTENTION_ROWS_LIMIT]
+    labels = await load_vcenter_labels_map(session, {d.vcenter_id for d in kept})
+    return DashboardDetectedPatterns(
+        total=len(result.detections),
+        pattern_count=result.pattern_count,
+        omitted_patterns=result.omitted,
+        evaluated_at=result.evaluated_at,
+        items=[
+            DashboardDetectedPatternRow(
+                pattern_id=d.pattern.id,
+                title=d.pattern.title,
+                level=d.pattern.level,
+                vcenter_id=d.vcenter_id,
+                vcenter_name=labels.get(d.vcenter_id),
+                entity_moid=d.entity_moid,
+                entity_name=d.entity_name,
+                entity_type=d.entity_type,
+                first_utc=d.first_utc,
+                last_utc=d.last_utc,
+                event_count=len(d.event_ids),
+                device_id=d.device_id,
+            )
+            for d in kept
+        ],
     )
 
 

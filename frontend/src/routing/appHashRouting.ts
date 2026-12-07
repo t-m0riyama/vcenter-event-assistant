@@ -3,14 +3,14 @@ import type { SettingsSubTabId } from '../components/settings-subtab-icons'
 
 export const MAIN_TAB_IDS: readonly MainTabId[] = [
   'summary',
+  'timeline',
+  'incidents',
   'events',
   'logs',
   'metrics',
-  'digests',
   'alerts',
+  'digests',
   'chat',
-  'timeline',
-  'incidents',
   'settings',
 ] as const
 

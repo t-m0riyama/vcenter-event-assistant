@@ -70,8 +70,11 @@ it('dashboard: pending has no previous-value note, and a healthy zero is shown',
 it('dashboard: shows disabled without counts and reports a fetch failure', async () => {
   vi.mocked(apiGet).mockResolvedValueOnce(summary({ status: 'disabled', running_count: 0, queued_count: 0, long_count: 0, vcenters: [] }))
   const view = render(wrap(<RunningTaskSummary />))
-  await screen.findByText(/状態: 無効/)
+  const region = await screen.findByRole('region', { name: '実行中のタスク' })
+  await within(region).findByText('実行中のタスク: 収集は無効です（サーバーの設定）。')
   expect(screen.queryByText(/実行中: 0/)).not.toBeInTheDocument()
+  // 収集が無効なら表は出さず 1 行にする（Issue #542）
+  expect(within(region).queryByRole('table')).toBeNull()
   view.unmount()
   vi.mocked(apiGet).mockRejectedValueOnce(new Error('boom'))
   render(wrap(<RunningTaskSummary />))

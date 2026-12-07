@@ -26,6 +26,17 @@ function jsonResponse(data: unknown, status = 200) {
   })
 }
 
+/** 概要の「対処が必要なもの」の 4 つの区画の空の応答 */
+function attentionResponse(url: string): Response | null {
+  if (url.includes('/api/dashboard/firing-alerts')) return jsonResponse({ total: 0, enabled_rule_count: 0, items: [] })
+  if (url.includes('/api/dashboard/detected-patterns')) {
+    return jsonResponse({ total: 0, pattern_count: 8, omitted_patterns: [], evaluated_at: '2026-12-08T00:00:00Z', items: [] })
+  }
+  if (url.includes('/api/alarms/active')) return jsonResponse({ vcenters: [], items: [], next_cursor: null })
+  if (url.includes('/api/incidents')) return jsonResponse({ total: 0, items: [] })
+  return null
+}
+
 function tabNav(): HTMLElement {
   const el = document.querySelector('nav.tabs')
   if (!el) throw new Error('nav.tabs not found')
@@ -59,6 +70,10 @@ describe('App error display', () => {
         if (url.includes('/api/dashboard/summary')) {
           return Promise.resolve(jsonResponse(emptySummary))
         }
+        // 概要の「対処が必要なもの」（Issue #542）は正常に応答させる。区画の失敗は区画の中の alert になり、
+        // ここで確かめる設定の失敗の帯とは別の失敗になるため
+        const attention = attentionResponse(url)
+        if (attention) return Promise.resolve(attention)
         return Promise.resolve(new Response('n', { status: 404 }))
       }),
     )
@@ -93,6 +108,10 @@ describe('App error display', () => {
       expect(alert.textContent).not.toContain('bad')
     })
     expect(document.querySelector('.app-error-banner')).not.toBeInTheDocument()
+    // 「対処が必要なもの」の区画も失敗するが、帯と同じ失敗を alert として重ねず、区画の中に再試行だけを出す（Issue #542）
+    const attention = within(mainRegion()).getByRole('region', { name: '対処が必要なもの' })
+    await waitFor(() => expect(within(attention).getAllByRole('button', { name: /を再試行$/ })).toHaveLength(4))
+    expect(within(mainRegion()).getAllByRole('alert')).toHaveLength(1)
   })
 
   it('イベント一覧の取得の失敗は一覧の位置に出し、上の帯には重ねない', async () => {

@@ -105,3 +105,20 @@ async def query_event_patterns(
         # 読んだイベントはすべて until_utc より前なので、最後の時刻だけで期間内か分かる。
         detections.extend(d for d in detect_pattern(pattern, events) if d.last_utc >= from_utc)
     return detections, omitted
+
+
+_LEVEL_RANK = {"warning": 1, "error": 2, "critical": 3}
+
+
+def sort_detections_for_display(detections: list[PatternDetection]) -> None:
+    """表示の順に並べ替える（その場で）。レベルの高い順、同じレベルでは最後の時刻の新しい順。
+
+    同順位は、パターン・vCenter・対象・デバイス・最初の時刻・最初のイベントの順で決める。
+    タイムラインの手掛かりと概要の「対処が必要なもの」で同じ順にする。
+    """
+    detections.sort(key=lambda d: (
+        d.pattern.id, d.vcenter_id, d.entity_moid, d.device_id is not None,
+        d.device_id or "", d.first_utc, d.event_ids[0],
+    ))
+    detections.sort(key=lambda d: d.last_utc, reverse=True)
+    detections.sort(key=lambda d: _LEVEL_RANK[d.pattern.level], reverse=True)
