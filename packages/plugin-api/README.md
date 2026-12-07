@@ -51,7 +51,8 @@ build_collector = TemperatureCollector   # クラス自体が引数なしファ�
 主な対象の moid は `entity_moid` に、主な対象を含む全件は `entities` に入れる。
 plugin-api 1.9 以降では、`vmware.event_arguments()` で取り出した `EventEx` の引数を `arguments` に、
 `vmware.event_fault_type()` で取り出した fault の型の名前を `fault_type` に入れられる。
-引数の数と長さの上限（`limits.MAX_EVENT_ARGUMENTS` など）を超えた分は、アプリが保存のときに切る。
+引数の数と長さの上限（`limits.MAX_EVENT_ARGUMENTS` など）を超えた分と重複したキーの値は、アプリが保存のときに
+捨てて「切った」と記録する。先に `limits.fit_event_arguments()` で切ったときは、2 つ目の値を `arguments_truncated` に入れる。
 
 ```toml
 [project]
@@ -85,7 +86,7 @@ dependencies = ["vcenter-event-assistant-plugin-api>=1.7,<2"]
 | `timeutils` | `now_utc()` / `ensure_aware()` / `to_utc()` |
 | `blocking` | `run_blocking()`。キャンセル安全なスレッド退避 |
 | `logs` | `get_plugin_logger()`。ロガー名の規約 |
-| `vmware` | インベントリ走査と、`event_entities()`・`event_arguments()`・`event_fault_type()` によるイベントの対象・引数・fault の取り出し |
+| `vmware` | インベントリ走査と、`event_entities()`・`event_arguments()`・`event_fault_type()`・`fault_type_name()` によるイベントの対象・引数・fault の取り出し |
 | `network` | `resolve_ssh_address()`。接続先を名前解決して検証し、接続に使う IP を返す（DNS rebinding 対策） |
 | `testing` | アプリを起動せずにコレクタを回すテストハーネス |
 | `scaffold` | そのまま動くプロジェクトを生成する CLI |

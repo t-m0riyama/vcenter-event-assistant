@@ -103,8 +103,30 @@ def test_event_fault_type_ignores_string_reasons_and_missing_faults() -> None:
 
 
 def test_fit_event_arguments_keeps_small_arguments_as_is() -> None:
-    assert limits.fit_event_arguments([("1", "naa.1"), ("2", 3), ("2", "dup")]) == ({"1": "naa.1", "2": 3}, False)
+    assert limits.fit_event_arguments([("1", "naa.1"), ("2", 3)]) == ({"1": "naa.1", "2": 3}, False)
     assert limits.fit_event_arguments([]) == ({}, False)
+
+
+def test_fit_event_arguments_marks_dropped_duplicates_as_truncated() -> None:
+    """何かを落としたら必ず「切った」にする。重複したキーの値も同じ。"""
+    assert limits.fit_event_arguments([("1", "naa.1"), ("2", 3), ("2", "dup")]) == ({"1": "naa.1", "2": 3}, True)
+
+
+def test_fit_event_arguments_keeps_small_arguments_after_an_oversized_one() -> None:
+    """大きな値が上限に当たっても、後ろの入る引数は残す。"""
+    big = "あ" * limits.MAX_EVENT_ARGUMENT_VALUE  # 1 つで 3 KiB を超える
+    fitted, truncated = limits.fit_event_arguments([("a", big), ("b", big), ("1", "naa.1"), ("2", "ds1")])
+    assert list(fitted) == ["a", "1", "2"]
+    assert truncated is True
+    assert len(json.dumps(fitted, ensure_ascii=False).encode("utf-8")) <= limits.MAX_EVENT_ARGUMENTS_BYTES
+
+
+def test_fit_event_arguments_replaces_lone_surrogates() -> None:
+    """UTF-8 にできない文字で保存が例外にならない（カーソルが同じイベントで止まり続けない）。"""
+    fitted, truncated = limits.fit_event_arguments([("k", "a\ud800b"), ("\udc00", "v")])
+    assert fitted == {"k": "a?b", "?": "v"}
+    assert truncated is False
+    json.dumps(fitted, ensure_ascii=False).encode("utf-8")
 
 
 def test_fit_event_arguments_converts_non_json_values() -> None:
@@ -152,7 +174,15 @@ def test_fit_event_arguments_keeps_the_json_within_the_byte_limit(char: str) -> 
 def test_event_input_defaults_keep_old_constructors_working() -> None:
     event = EventInput(NOW, "VmPoweredOnEvent", "on", 1, "info", "u", "vm", "VirtualMachine", 7)
     assert event.arguments == ()
+    assert event.arguments_truncated is False
     assert event.fault_type is None
+
+
+def test_fault_type_name_uses_the_full_pyvmomi_name() -> None:
+    assert vmware.fault_type_name(vim.fault.InvalidState(msg="bad")) == "vim.fault.InvalidState"
+    assert vmware.fault_type_name(_round_trip(vmodl.fault.RequestCanceled())) == "vmodl.fault.RequestCanceled"
+    assert vmware.fault_type_name(None) is None
+    assert vmware.fault_type_name("vim.fault.InvalidState") is None
 
 
 MANIFEST = CollectorManifest(
@@ -168,9 +198,11 @@ def test_check_batch_warns_about_unusable_arguments_and_long_fault_types() -> No
     issues = list(check_batch(MANIFEST, CollectionBatch(events=(_event(
         arguments=(("ok", "v"), (1, "v"), ("obj", object()), ("bad",)),  # type: ignore[arg-type]
         fault_type="x" * (limits.MAX_FAULT_TYPE + 1),
+        arguments_truncated="yes",  # type: ignore[arg-type]
     ),))))
     assert {(issue.code, issue.field) for issue in issues} == {
         ("field_too_long", "fault_type"),
+        ("invalid_event_arguments_truncated", "arguments_truncated"),
         ("invalid_event_argument_key", "arguments[1].key"),
         ("invalid_event_argument_value", "arguments[2].value"),
         ("invalid_event_argument", "arguments[3]"),

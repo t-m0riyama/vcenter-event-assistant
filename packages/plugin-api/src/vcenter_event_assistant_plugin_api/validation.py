@@ -485,6 +485,12 @@ def _batch_warnings(batch: CollectionBatch) -> Iterator[Issue]:
         issue = _too_long("event", index, "fault_type", event.fault_type, _limits.MAX_FAULT_TYPE)
         if issue is not None:
             yield issue
+        if not isinstance(event.arguments_truncated, bool):
+            yield Issue(
+                "invalid_event_arguments_truncated",
+                "arguments_truncated is not a bool and will be treated as False",
+                severity="warning", kind="event", index=index, field="arguments_truncated",
+            )
         # 引数の数と長さの上限はアプリが保存のときに切り、切ったことを記録するので警告しない。
         for position, pair in enumerate(event.arguments):
             field = f"arguments[{position}]"

@@ -110,13 +110,23 @@ _PDL_PSASTOR = "esx.problem.psastor.device.state.permanentloss"
 @pytest.mark.parametrize(
     ("event_type", "arguments", "message", "expected"),
     [
-        # 引数に値があれば本文より優先する（本文の書式が変わっても判定が変わらない）。
-        (_PDL_SCSI, {"1": "naa.arg", "2": "ds1"}, "Device naa.body has been removed or is permanently inaccessible", "naa.arg"),
+        # 本文から ID が取れればそれを使う。引数と食い違っても本文を採る（既存の検知の結果を変えない）。
+        (_PDL_SCSI, {"1": "naa.arg", "2": "ds1"}, "Device naa.body has been removed or is permanently inaccessible", "naa.body"),
+        (_PDL_SCSI, {"1": "naa.body"}, "Device naa.body has been removed or is permanently inaccessible", "naa.body"),
+        # 本文から取れないときだけ、デバイス ID の形の引数を使う（接頭辞は大文字小文字を問わない）。
         (_PDL_PSASTOR, {"1": "t10.ATA_____disk"}, "書式の変わった本文", "t10.ATA_____disk"),
+        (_PDL_SCSI, {"1": "NAA.600"}, "Gerät entfernt", "NAA.600"),
+        (_PDL_SCSI, {"1": "eui.1"}, "", "eui.1"),
+        (_PDL_SCSI, {"1": "mpx.vmhba1:C0:T0:L0"}, None, "mpx.vmhba1:C0:T0:L0"),
+        (_PDL_SCSI, {"1": "vml.0200"}, "Gerät entfernt", "vml.0200"),
+        # デバイス ID の形でない値（ホスト名・利用者名など）は使わない。
+        (_PDL_SCSI, {"1": "esxi-01.example.com"}, "Gerät entfernt", None),
+        (_PDL_SCSI, {"1": "root"}, "Gerät entfernt", None),
+        (_PDL_SCSI, {"1": "naa."}, "Gerät entfernt", None),
         # 引数が無い・規則に合わない・文字列でないときは本文から取り出す。
         (_PDL_SCSI, None, "Device naa.body has been removed or is permanently inaccessible", "naa.body"),
         (_PDL_SCSI, {}, "Device naa.body has been removed or is permanently inaccessible", "naa.body"),
-        (_PDL_SCSI, {"1": "naa.a b"}, "Device naa.body has been removed or is permanently inaccessible", "naa.body"),
+        (_PDL_SCSI, {"1": "naa.a b"}, "Gerät entfernt", None),
         (_PDL_SCSI, {"1": 5}, "disk eui.body", "eui.body"),
         (_PDL_SCSI, {"device": "naa.other"}, "", None),
         # 根拠の無い種別では、キー 1 を見ない（APD の {1} はファイルシステムのこともある）。
@@ -124,16 +134,16 @@ _PDL_PSASTOR = "esx.problem.psastor.device.state.permanentloss"
         (None, {"1": "naa.arg"}, "", None),
     ],
 )
-def test_storage_device_id_prefers_the_argument(event_type, arguments, message, expected):
+def test_storage_device_id_falls_back_to_the_argument(event_type, arguments, message, expected):
     assert storage_device_id(message, event_type=event_type, arguments=arguments) == expected
 
 
 def test_pdl_groups_by_the_argument_device_when_the_body_has_none():
-    """本文から ID を取り出せないイベントも、引数のデバイスでまとめる。"""
+    """本文から ID を取り出せないイベントは、引数のデバイスでまとめる。本文に ID があれば本文を採る。"""
     first = _event(1, 0, _PDL_SCSI, message="Gerät entfernt", arguments={"1": "naa.A1"})
     second = _event(2, 1, _PDL_PSASTOR, message="Gerät entfernt", arguments={"1": "naa.a1"})
-    other = _event(3, 1, _PDL_SCSI, message="Device naa.a1 has been removed or is permanently inaccessible",
-                   arguments={"1": "naa.b2"})
+    other = _event(3, 1, _PDL_SCSI, message="Device naa.b2 has been removed or is permanently inaccessible",
+                   arguments={"1": "naa.a1"})
     unknown = _event(4, 1, _PDL_SCSI, message="Gerät entfernt")
     detections = detect_pattern(PATTERNS["pdl"], [first, second, other, unknown])
     assert [(d.device_id, d.event_ids) for d in detections] == [

@@ -33,6 +33,7 @@ __all__ = [
     "event_arguments",
     "event_entities",
     "event_fault_type",
+    "fault_type_name",
     "host_is_connected",
     "iter_datastores",
     "iter_hosts",
@@ -471,8 +472,7 @@ def event_fault_type(event: Any) -> str | None:
     （``VmFailedToPowerOnEvent`` など 23 種別）の ``reason`` が ``MethodFault`` である。
     属性の名前では決めず、``MethodFault`` の値を持つ最初の属性を使う（``reason`` が文字列の
     イベントもあるため）。``TaskEvent.info.error`` のような入れ子の fault は読まない。
-    名前が :data:`~vcenter_event_assistant_plugin_api.limits.MAX_FAULT_TYPE` を超えれば
-    ``None`` を返す。
+    名前は :func:`fault_type_name` の形にする。
     """
     if hasattr(event, "_moId"):
         return None
@@ -482,6 +482,18 @@ def event_fault_type(event: Any) -> str | None:
     for name in _property_names(event):
         value = getattr(event, name, None)
         if isinstance(value, fault_class):
-            fault_type = type(value).__name__
-            return fault_type if fault_type and len(fault_type) <= limits.MAX_FAULT_TYPE else None
+            return fault_type_name(value)
     return None
+
+
+def fault_type_name(fault: Any) -> str | None:
+    """``MethodFault`` の型の名前（``vim.fault.InvalidState`` など）を返す。
+
+    タスクの ``TaskInfo.error`` にも使える。``MethodFault`` でない値と、名前が
+    :data:`~vcenter_event_assistant_plugin_api.limits.MAX_FAULT_TYPE` を超えるときは ``None``。
+    """
+    fault_class = _method_fault_type()
+    if fault_class is None or not isinstance(fault, fault_class):
+        return None
+    name = type(fault).__name__
+    return name if name and len(name) <= limits.MAX_FAULT_TYPE else None

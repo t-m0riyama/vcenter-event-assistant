@@ -28,6 +28,7 @@ from vcenter_event_assistant.services.event_repository import (
     event_rate_bucket_count,
     get_event_rate_series,
 )
+from vcenter_event_assistant.services.incidents import fits_integer_id
 from vcenter_event_assistant.services.event_type_guide_attach import attach_type_guides_to_event_reads
 from vcenter_event_assistant.services.sql_like import contains_case_insensitive as _contains_case_insensitive
 from vcenter_event_assistant.settings import Settings
@@ -168,7 +169,8 @@ async def get_event(
     session: AsyncSession = Depends(get_session),
 ) -> EventDetailRead:
     """1 件のイベントを、引数と fault の型を含めて返す。"""
-    row = await session.get(EventRecord, event_id)
+    # 列の範囲外の ID は DB に問い合わせると失敗するので、存在しない ID として扱う。
+    row = await session.get(EventRecord, event_id) if fits_integer_id(session, event_id) else None
     if row is None:
         raise HTTPException(status_code=404, detail="event not found")
     return EventDetailRead.model_validate(row)

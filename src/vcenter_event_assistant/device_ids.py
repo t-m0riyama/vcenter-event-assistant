@@ -4,6 +4,8 @@ import re
 from collections.abc import Mapping
 
 DEVICE_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+# 引数から採るのは、ストレージのデバイス ID の形の値だけ（ホスト名や利用者名を ID にしない）。
+_STORAGE_ID_ARGUMENT = re.compile(r"(?ai:naa|eui|t10|mpx|vml)\.[A-Za-z0-9._:-]+")
 _PDL_MESSAGE = re.compile(r"Device (.*?) has been removed or is permanently inaccessible", re.DOTALL)
 _STORAGE_ID_IN_MESSAGE = re.compile(
     r"(?<![A-Za-z0-9._:-])(?ai:naa|eui|mpx|t10)\.[A-Za-z0-9_.:-]*[A-Za-z0-9_]"
@@ -28,13 +30,24 @@ def storage_device_id(
     event_type: str | None = None,
     arguments: Mapping[str, object] | None = None,
 ) -> str | None:
-    """引数に ID の規則に合う値があればそれを使い、なければ本文から取り出す。"""
+    """本文から ID を取り出し、取れないときだけ引数のデバイス ID の形の値を使う。
+
+    引数のキーは実機で確かめていないので、本文から取れていた ID より引数を優先しない（引数と
+    食い違っても本文を採り、既存のデータで検知の結果を変えない）。
+    """
+    from_message = extract_storage_device_id(message)
+    if from_message is not None:
+        return from_message
     key = STORAGE_DEVICE_ARGUMENT_KEYS.get(event_type or "")
     if key is not None and isinstance(arguments, Mapping):
         value = arguments.get(key)
-        if isinstance(value, str) and DEVICE_ID_PATTERN.fullmatch(value):
+        if (
+            isinstance(value, str)
+            and _STORAGE_ID_ARGUMENT.fullmatch(value)
+            and DEVICE_ID_PATTERN.fullmatch(value)
+        ):
             return value
-    return extract_storage_device_id(message)
+    return None
 
 
 def extract_storage_device_id(message: str | None) -> str | None:

@@ -95,13 +95,13 @@ async def test_pdl_uses_saved_messages_and_the_requested_range(client):
 
 @pytest.mark.asyncio
 async def test_pdl_uses_saved_argument_devices(client):
-    """保存した引数のデバイス ID で分ける。本文の書式が変わっても判定は変わらない（Issue #570）。"""
+    """本文から ID が取れないとき、保存した引数のデバイス ID で分ける（Issue #570）。"""
     vid = await _vc()
     host_rows = [_entity(role="object", kind=None, name=None), _entity()]
     ids = await _seed(vid, [
-        (1, PDL_SCSI, host_rows, "Gerät naa.body entfernt"),
-        (1.1, PDL_PSASTOR, host_rows, "Gerät naa.body entfernt"),
-        (1.2, PDL_SCSI, host_rows, "Gerät naa.body entfernt"),
+        (1, PDL_SCSI, host_rows, "Gerät entfernt"),
+        (1.1, PDL_PSASTOR, host_rows, "Gerät entfernt"),
+        (1.2, PDL_SCSI, host_rows, "Gerät entfernt"),
     ])
     async with session_scope() as session:
         for event_id, device in zip(ids, ["naa.x", "naa.X", "naa.y"]):

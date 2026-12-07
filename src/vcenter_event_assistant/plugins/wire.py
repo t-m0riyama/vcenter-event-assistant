@@ -206,8 +206,8 @@ def batch_to_json(batch: CollectionBatch) -> dict[str, Any]:
                 "chain_id": event.chain_id,
                 "entity_moid": event.entity_moid,
                 "entities": [asdict(entity) for entity in event.entities],
-                "arguments": _arguments_to_json(event.arguments),
-                "fault_type": event.fault_type,
+                **_arguments_to_json(event),
+                "fault_type": event.fault_type if isinstance(event.fault_type, str) else None,
             }
             for event in batch.events
         ],
@@ -235,13 +235,20 @@ def batch_to_json(batch: CollectionBatch) -> dict[str, Any]:
     }
 
 
-def _arguments_to_json(arguments: Any) -> list[list[Any]]:
-    """組でないものは送らず、値は JSON にできる型に直す（ワーカーの中で落ちると、バッチもカーソルも失う）。"""
-    return [
-        [str(pair[0]), limits.event_argument_value(pair[1])]
-        for pair in arguments or ()
-        if isinstance(pair, (tuple, list)) and len(pair) == 2
-    ]
+def _arguments_to_json(event: EventInput) -> dict[str, Any]:
+    """引数をワーカーの中で上限まで切り、切った印と一緒に送る。
+
+    切らないと、大きな引数で応答が ``MAX_RESPONSE_BYTES`` を超え、バッチもカーソルも失って毎回同じ
+    所で止まる。組でないものは送らず、捨てたことを印に含める。アプリは同じ関数をもう一度通すので、
+    保存する値は変わらない。
+    """
+    raw = event.arguments if isinstance(event.arguments, (tuple, list)) else ()
+    pairs = [(pair[0], pair[1]) for pair in raw if isinstance(pair, (tuple, list)) and len(pair) == 2]
+    fitted, truncated = limits.fit_event_arguments(pairs)
+    return {
+        "arguments": [[key, value] for key, value in fitted.items()],
+        "arguments_truncated": truncated or len(pairs) != len(raw) or event.arguments_truncated is True,
+    }
 
 
 def _arguments_from_json(raw: Any) -> tuple[tuple[str, Any], ...]:
@@ -308,7 +315,9 @@ def batch_from_json(raw: dict[str, Any]) -> CollectionBatch:
                     if isinstance(entity, dict) and "role" in entity
                 ),
                 arguments=_arguments_from_json(event.get("arguments")),
-                fault_type=event.get("fault_type"),
+                fault_type=event.get("fault_type") if isinstance(event.get("fault_type"), str) else None,
+                # キーの無い JSON（印を知らない版のワーカー）は切っていない扱い。
+                arguments_truncated=event.get("arguments_truncated") is True,
             )
             for event in raw.get("events", ())
         ),

@@ -194,7 +194,9 @@ JSON の文字列に、そのほかの入れ子の値を `str()` に直します
 の値を持つ最初の属性（`EventEx` などの `fault`、失敗のイベントの `reason`）の型の名前を返します。
 アプリは引数を `events.arguments` に JSON で保存します。同じキーが 2 回あれば最初の値を残し、
 `limits` の上限（引数 32 個、キー 128 文字、値 1,024 文字、全体 4,096 バイト）を超えた分は切って、
-`events.arguments_truncated` に記録します。
+`events.arguments_truncated` に記録します（重複したキーの値を捨てたときも記録します）。
+先に `limits.fit_event_arguments()` で切って渡すときは、2 つ目の値を `EventInput.arguments_truncated`
+に入れると、切ったことが保存した行に残ります。
 
 ## パッケージの entry point
 

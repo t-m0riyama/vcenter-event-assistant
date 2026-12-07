@@ -15,21 +15,24 @@ Issue #570（障害調査の機能追加の提案 TSF-10）の計画と記録で
   - `arguments_truncated`（真偽）: 上限で切った・捨てたら真。引数が無ければ NULL。切ったことを辞書の中の特別なキーで表すと、実際のキーとぶつかるおそれがあるため、別の列にした。
   - `fault_type`（文字列 256）: fault の型の名前（`vim.fault.InvalidState` など）。Issue は「JSON の列」としていたが、fault の型で集計するときに SQLite と PostgreSQL で同じ書き方で `GROUP BY` できるよう、文字列の列にした。
 - **値の直し方:** `vmware.event_arguments()` が、pyVmomi の値を JSON にできるスカラーに直す。管理対象の参照は moid の文字列（`_moId` 以外の属性を読むと vCenter への通信が起きるため読まない）、日時は ISO 8601、配列は要素を直した JSON の文字列、そのほかの入れ子の値は `str()` にする。NaN と無限大は PostgreSQL の JSON が拒むので文字列にする。SOAP の XML を往復させた実際の型（`string[]` の配列、pyVmomi の日時）で直列化できることをテストで確かめる（PR #399 の教訓）。
+- **タスクの fault:** 完了タスク（`collectors/tasks.py` の `normalize_task`）は、失敗と取り消しの行に `TaskInfo.error` の型の名前を入れる。取り消し（`vmodl.fault.RequestCanceled`）も型として残す。`error` の無い取り消しと成功は NULL。名前の形と 256 文字の判定は、イベントと同じ `vmware.fault_type_name()` で行う。
 - **fault の対象:** 手元の pyVmomi の定義では、`MethodFault` を値に持つ属性は、`EventEx` と `Migration*Event`（8 種別）の `fault`、失敗のイベント（`VmFailedToPowerOnEvent` など 23 種別）の `reason` だった。`reason` が文字列のイベント（`HostShutdownEvent` など）もあるので、属性の名前ではなく、`MethodFault` の値を持つ最初の属性を使う。`TaskEvent.info.error` のような入れ子の fault は読まない（イベントを作った時点では空のことが多い）。
-- **上限:** plugin-api の `limits` に 1 か所でまとめる（`limits.fit_event_arguments()`）。アプリは保存のときにも同じ関数を通し、プラグインの値が JSON にできなくても行の挿入を失敗させない。同じキーが 2 回あれば最初の値を残す。
+- **上限:** plugin-api の `limits` に 1 か所でまとめる（`limits.fit_event_arguments()`）。アプリは保存のときにも同じ関数を通し、プラグインの値が JSON にできなくても行の挿入を失敗させない。同じキーが 2 回あれば最初の値を残し、後の値は捨てる。キーと値の UTF-8 にできない文字（孤立したサロゲート）は `?` に置き換え、保存が例外になって同じイベントで収集が止まり続けないようにする。何か 1 つでも切った・捨てたら `arguments_truncated` を真にする（重複したキーの値を捨てたときも含む）。
 
   | 定数 | 値 | 超えたとき |
   |---|---|---|
   | `MAX_EVENT_ARGUMENTS` | 32 個 | 33 個目から後ろを捨てる |
   | `MAX_EVENT_ARGUMENT_KEY` | 128 文字 | キーの末尾を切り `…` を付ける |
   | `MAX_EVENT_ARGUMENT_VALUE` | 1,024 文字 | 文字列の値の末尾を切り `…` を付ける |
-  | `MAX_EVENT_ARGUMENTS_BYTES` | 4,096 バイト | 超える引数から後ろを捨てる。数え方は JSON 列の保存形式（UTF-8、`ensure_ascii=False`）と同じ |
+  | `MAX_EVENT_ARGUMENTS_BYTES` | 4,096 バイト | 入りきらない引数を捨て、後ろの入る引数は残す（大きな値が 1 つあっても、キー `1` などの小さな引数を失わない）。数え方は JSON 列の保存形式（UTF-8、`ensure_ascii=False`）と同じ |
   | `MAX_FAULT_TYPE` | 256 文字 | NULL にする（切った型の名前は集計を誤らせる） |
 
-- **plugin-api:** `EventInput` に省略できる `arguments`（キーと値の組のタプル）と `fault_type` を足し、1.9.0 にした。`PLUGIN_API_VERSION` は 1 のまま。組み込みの収集処理も `EventInput` を通して渡す。ワーカーとの受け渡し（`plugins/wire.py`）は、項目の無い JSON（古い版のワーカー）を空として読み、組でないものを捨てる。検証は、組でない引数、文字列でないキー、JSON のスカラーでない値、長すぎる `fault_type` を warning にする。数と長さの上限はアプリが切って記録するので warning にしない。`examples/` は変えずにテストが通る。
-- **デバイス ID:** `device_ids.storage_device_id()` は、引数に ID の規則に合う値があればそれを使い、なければ本文から取り出す。引数を読むのは PDL の 2 種別のキー `1` だけである（`STORAGE_DEVICE_ARGUMENT_KEYS`）。根拠は、vCenter 8 のカタログの書式「`Device {1} has been removed or is permanently inaccessible. ...`」（Issue #398 の実機の記録、[PDL の計画書](2026-11-27-pdl-pattern.md) の 1 章）である。実際のイベントは実機で 0 件で、引数の中身は確かめていない。APD の `{1}` は「デバイスまたはファイルシステム」なので含めない。`device` などのキーは根拠が無いので読まない。
+- **plugin-api:** `EventInput` に省略できる `arguments`（キーと値の組のタプル）と `fault_type`、`arguments_truncated`（先に切ったときの印）を足し、1.9.0 にした。`PLUGIN_API_VERSION` は 1 のまま。組み込みの収集処理も `EventInput` を通して渡す。
+- **ワーカーとの受け渡し:** `plugins/wire.py` は、ワーカーの中で `fit_event_arguments()` を通してから送る。切らないと、大きな引数で応答が `MAX_RESPONSE_BYTES`（8 MiB）を超え、バッチもカーソルも失って毎回同じ所で止まる。切った印は `arguments_truncated` として送り、アプリはそれを保存した行に引き継ぐ（アプリがもう一度同じ関数を通しても、保存する値は変わらない）。項目の無い JSON（古い版のワーカー）は、引数が空で切っていない扱いにする。組でないもの、真偽値でない印、文字列でない `fault_type` は受け取らない。
+- **検証:** 組でない引数、文字列でないキー、JSON のスカラーでない値、真偽値でない `arguments_truncated`、長すぎる `fault_type` を warning にする。数と長さの上限はアプリが切って記録するので warning にしない。`examples/` は変えずにテストが通る。
+- **デバイス ID:** `device_ids.storage_device_id()` は、まず本文から ID を取り出し、取れないときだけ引数の値を使う。引数と本文の ID が食い違うときも本文を採る（キー `1` は実機で確かめていないので、既存のデータで検知の結果を変えないことを優先した）。引数の値は、`naa.`・`eui.`・`t10.`・`mpx.`・`vml.` で始まるデバイス ID の形のものだけを採る（大文字小文字は問わない）。実際の `{1}` がデバイスでなかったときに、ホスト名や利用者名がタイムラインと調査資料の `device_id` に出ないようにするためである。引数を読むのは PDL の 2 種別のキー `1` だけである（`STORAGE_DEVICE_ARGUMENT_KEYS`）。根拠は、vCenter 8 のカタログの書式「`Device {1} has been removed or is permanently inaccessible. ...`」（Issue #398 の実機の記録、[PDL の計画書](2026-11-27-pdl-pattern.md) の 1 章）である。実際のイベントは実機で 0 件で、引数の中身は確かめていない。APD の `{1}` は「デバイスまたはファイルシステム」なので含めない。`device` などのキーは根拠が無いので読まない。
 - **API:** `GET /api/events/{event_id}`（viewer 以上）を足し、1 件の詳細にだけ `arguments`・`arguments_truncated`・`fault_type` を出す。一覧（`GET /api/events`）とコメントの更新の応答（`EventRead`）には出さない。画面はまだ使わない。
-- **LLM への経路:** ダイジェスト、チャット、タイムライン（調査資料とスナップショットの元）には引数を渡さない。匿名化の方針が Issue #555 で決まるためである。`tests/test_event_argument_storage.py` で、引数に入れた値がダイジェストの文脈とタイムラインの応答に出ないことを確かめる。ただし PDL の検知のデバイス ID は、これまでどおりタイムラインと調査資料に出る（本文から取れる値と同じ種類の値である）。
+- **LLM への経路:** ダイジェスト、チャット、タイムライン（調査資料とスナップショットの元）には引数を渡さない。匿名化の方針が Issue #555 で決まるためである。`tests/test_event_argument_storage.py` で、引数に入れた値がダイジェストの文脈とタイムラインの応答に出ないことを確かめる。ただし PDL の検知のデバイス ID は、これまでどおりタイムラインと調査資料に出る（デバイス ID の形の値に限るので、本文から取れる値と同じ種類の値である）。
 
 ## 3. 計測（イベント 1 件あたりの大きさ）
 
@@ -53,4 +56,4 @@ Issue #570（障害調査の機能追加の提案 TSF-10）の計画と記録で
 - 障害パターンの条件に引数を使うこと（Issue の「今後のパターンの追加」）。
 - ダイジェスト・チャット・調査資料に引数を渡すか（Issue #555 の匿名化の方針の後）。
 - `ExtendedEvent` の `data`（キーと値の組、値は文字列）は同じ形だが、今回は保存しない。
-- PDL のほかの種別（`.noopens` など）と APD で、引数のどのキーに何が入るかは、実機のイベントで確かめてから足す。
+- PDL のほかの種別（`.noopens` など）と APD で、引数のどのキーに何が入るかは、実機のイベントで確かめてから足す。PDL のキー `1` も、実機で確かめられたら本文より優先するかを決め直す。

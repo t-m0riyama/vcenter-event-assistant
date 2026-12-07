@@ -91,6 +91,33 @@ def test_worker_wire_reads_replies_without_arguments_and_skips_bad_pairs() -> No
     bad = {**raw, "events": [{**raw["events"][0], "arguments": [["ok", {"nested": 1}], [1, "x"], ["short"], "x"]}]}
     assert batch_from_json(bad).events[0].arguments == (("ok", "{'nested': 1}"),)
     assert batch_from_json({**raw, "events": [{**raw["events"][0], "arguments": {"1": "x"}}]}).events[0].arguments == ()
+    # 真偽値でない印と、文字列でない fault の型は受け取らない。
+    odd = {**raw, "events": [{**raw["events"][0], "arguments_truncated": "yes", "fault_type": 5}]}
+    restored = batch_from_json(odd).events[0]
+    assert restored.arguments_truncated is False and restored.fault_type is None
+
+
+def test_worker_wire_cuts_arguments_and_keeps_the_truncated_mark() -> None:
+    """ワーカーの中で上限まで切り、応答が大きくなりすぎないようにする。切った印は受け渡しで失わない。"""
+    huge = "x" * (limits.MAX_EVENT_ARGUMENTS_BYTES * 100)
+    event = EventInput(
+        T0, PDL, "m", 1,
+        arguments=(("big", huge), ("1", "naa.600"), ("1", "dup")) + tuple((f"k{i}", i) for i in range(100)),
+        fault_type=7,  # type: ignore[arg-type]
+    )
+    raw = batch_to_json(CollectionBatch(events=(event,)))
+    sent = raw["events"][0]
+    assert len(json.dumps(sent["arguments"], ensure_ascii=False)) < limits.MAX_EVENT_ARGUMENTS_BYTES * 2
+    assert sent["arguments_truncated"] is True
+    assert sent["fault_type"] is None
+
+    restored = batch_from_json(json.loads(json.dumps(raw))).events[0]
+    assert restored.arguments_truncated is True
+    assert dict(restored.arguments)["1"] == "naa.600"
+
+    small = batch_to_json(CollectionBatch(events=(EventInput(T0, PDL, "m", 2, arguments=(("1", "naa.1"),)),)))
+    assert small["events"][0]["arguments_truncated"] is False
+    assert batch_from_json(small).events[0].arguments_truncated is False
 
 
 class BatchCollector:
@@ -179,6 +206,25 @@ async def test_plugin_events_store_arguments_and_fault_type(plugin_db) -> None:
 
 
 @pytest.mark.asyncio
+async def test_plugin_events_keep_marks_and_survive_lone_surrogates(plugin_db) -> None:
+    """切った印をそのまま残し、UTF-8 にできない文字でも行の挿入を失敗させない。"""
+    settings, vcenter_id, ingest = plugin_db
+    now = datetime.now(timezone.utc)
+    events = (
+        # ワーカーやプラグインが先に切ったイベント（引数がすべて落ちた場合も含む）
+        EventInput(now, PDL, "m", 1, arguments=(("1", "naa.600"),), arguments_truncated=True),
+        EventInput(now, PDL, "m", 2, arguments_truncated=True),
+        EventInput(now, PDL, "m", 3, arguments=(("k", "a\ud800b"), ("\udc00", "v"), ("k", "dup"))),
+    )
+    assert await ingest(*events) == 3
+
+    rows = {key: rest for key, *rest in await _stored(settings, vcenter_id)}
+    assert rows[1] == [{"1": "naa.600"}, True, None]
+    assert rows[2] == [{}, True, None]
+    assert rows[3] == [{"k": "a?b", "?": "v"}, True, None]
+
+
+@pytest.mark.asyncio
 async def test_builtin_events_store_arguments_from_pyvmomi(event_db) -> None:
     settings, vcenter_id = event_db
     row = normalize_event(_pdl_event(key=10, fault=vim.fault.InvalidState(msg="bad")))
@@ -229,6 +275,24 @@ async def test_event_detail_returns_arguments_but_the_list_does_not(client) -> N
     assert SENTINEL not in listed.text
 
     assert (await client.get("/api/events/999999999")).status_code == 404
+    # SQLite の ROWID と PostgreSQL の Integer の範囲外も、500 でなく 404 にする。
+    assert (await client.get(f"/api/events/{2**63}")).status_code == 404
+    assert (await client.get(f"/api/events/{-(2**63) - 1}")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_event_detail_treats_ids_outside_the_column_as_missing(event_db) -> None:
+    """PostgreSQL の Integer の範囲外の ID で 500 にしない。"""
+    from fastapi import HTTPException
+
+    from vcenter_event_assistant.api.routes.events import get_event
+
+    settings, _ = event_db
+    for event_id in (2**31, -(2**31) - 1, 2**63):
+        async with session_scope(settings=settings) as session:
+            with pytest.raises(HTTPException) as caught:
+                await get_event(event_id, session)
+        assert caught.value.status_code == 404
 
 
 @pytest.mark.asyncio

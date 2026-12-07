@@ -131,6 +131,9 @@ class EventInput:
     arguments: tuple[tuple[str, str | int | float | bool | None], ...] = ()
     #: イベントが持つ fault の型の名前（``vim.fault.InvalidState`` など）。
     fault_type: str | None = None
+    #: 渡す前に引数を切った・捨てたときは ``True``（``limits.fit_event_arguments`` の 2 つ目の値）。
+    #: アプリは自分で切ったときと同じく、保存した行に「切った」と記録する。
+    arguments_truncated: bool = False
 
 
 @dataclass(frozen=True, slots=True)
