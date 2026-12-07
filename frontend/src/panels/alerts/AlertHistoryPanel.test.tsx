@@ -539,7 +539,8 @@ describe('一覧の状態', () => {
     vi.mocked(apiGet).mockResolvedValue({ total: 1, items: [{ ...okRow, can_resolve: true }] })
     const view = render(panel(vi.fn()))
     await screen.findByText('host-7')
-    for (const [button, title] of [['削除', '通知履歴の削除'], ['解消', 'アラートの解消']] as const) {
+    fireEvent.click(screen.getByRole('checkbox', { name: '通知 host-7 を選択' }))
+    for (const [button, title] of [['削除', '通知履歴の削除'], ['解消', 'アラートの解消'], ['選択した行を削除', '通知履歴の削除']] as const) {
       fireEvent.click(screen.getByRole('button', { name: button }))
       const dialog = await screen.findByRole('alertdialog', { name: title })
       if (leave) {

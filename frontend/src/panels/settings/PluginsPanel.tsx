@@ -16,8 +16,8 @@ import { useAuth } from '../../auth/useAuth'
 import { CollectionFailure } from '../../components/CollectionFailure'
 import { getCollectionFailureState } from '../../utils/collectionFailureState'
 import { toErrorMessage } from '../../utils/errors'
-import './PluginsPanel.css'
 import { useConfirmDialog } from '../../hooks/useConfirmDialog'
+import './PluginsPanel.css'
 import PluginSetupPanel from './PluginSetupPanel'
 
 const COLLECTOR_STATUS_LABELS: Record<string, string> = {
@@ -512,7 +512,7 @@ export function PluginsPanel({
           <>
             <p>プラグイン「{distribution}」をアンインストールしますか？</p>
             <p>
-              インストールしたファイルを削除します。動いている構成には、「変更を反映」を押すまで適用されません。もう一度使うには、インストールし直してください。
+              インストールしたファイルを削除します。動いている構成には、「変更を反映」を押すまで適用されません。プラグインの設定は残ります。もう一度使うには、インストールし直してください。
             </p>
           </>
         ),

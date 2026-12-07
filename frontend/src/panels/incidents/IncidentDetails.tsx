@@ -36,15 +36,17 @@ function unlinkConfirm(kind: keyof typeof UNLINK_TARGETS): ConfirmOptions {
     message: kind === 'snapshots' ? (
       <>
         <p>このスナップショットの紐付けを外しますか？</p>
-        <p>スナップショットと保存結果は、次の保持期間の削除から、通常の設定に従って削除の対象になります。</p>
+        <p>ほかのインシデントに紐付いていなければ、スナップショットと保存結果は、次の保持期間の削除から通常の設定に従って削除の対象になります。</p>
       </>
     ) : (
       <>
         <p>この{UNLINK_TARGETS[kind]}の紐付けを外しますか？</p>
-        <p>インシデントに写した内容も削除されます。元の{kind === 'alerts' ? 'アラートの履歴' : 'イベント'}は残ります。</p>
+        <p>
+          インシデントに写した内容も削除されます。元の{kind === 'alerts' ? 'アラートの履歴' : 'イベント'}には影響しません。元が保持期間の削除で消えていると、紐付け直せません。
+        </p>
       </>
     ),
-    confirmLabel: '外す',
+    confirmLabel: '紐付けを外す',
   }
 }
 
@@ -67,7 +69,7 @@ function incidentDeleteConfirm(title: string): ConfirmOptions {
       <>
         <p>インシデント「{title}」を削除しますか？</p>
         <p>
-          経過、診断の結果、イベントとアラートの写し、スナップショットの紐付けも削除されます。元のイベントとアラートの履歴は残り、スナップショットは通常の保持期間の設定に従って削除の対象になります。この操作は元に戻せません。
+          経過、診断の結果、イベントとアラートの写し、スナップショットの紐付けも削除されます。元のイベントとアラートの履歴には影響しません。スナップショットは、ほかのインシデントに紐付いていなければ、通常の保持期間の設定に従って削除の対象になります。この操作は元に戻せません。
         </p>
       </>
     ),
@@ -165,6 +167,14 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
         return
       }
       await reload()
+    })
+  }
+
+  const removeIncident = async () => {
+    if (!(await confirm(incidentDeleteConfirm(incident.title)))) return
+    void run(async () => {
+      await deleteIncident(incident.id)
+      onDeleted()
     })
   }
 
@@ -308,13 +318,7 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
       </Records>
 
       {canDelete && (
-        <button type="button" className="btn btn--danger" disabled={busy} onClick={async () => {
-          if (!(await confirm(incidentDeleteConfirm(incident.title)))) return
-          void run(async () => {
-            await deleteIncident(incident.id)
-            onDeleted()
-          })
-        }}>インシデントを削除</button>
+        <button type="button" className="btn btn--danger" disabled={busy} onClick={() => void removeIncident()}>インシデントを削除</button>
       )}
       {confirmDialog}
     </article>

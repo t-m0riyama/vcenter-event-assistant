@@ -51,7 +51,9 @@ export function IncidentsPanel({ active, canRunDiagnostics, ref, onOpenSnapshot 
   const detailIds = [...new Set([id, ...diagnosticIds])].filter((value) => value !== null)
   const [missing, setMissing] = useState(false)
   const draftRef = useRef<IncidentDraftHandle>(null)
-  const { confirm, dialog: confirmDialog } = useConfirmDialog(active)
+  /** 破棄の確認を開いたときの詳細。ブラウザの戻るなどで別の画面へ移ったら、確認を取りやめにする */
+  const [confirmingId, setConfirmingId] = useState<string | null>(null)
+  const { confirm, dialog: confirmDialog } = useConfirmDialog(active && (confirmingId === null || confirmingId === id))
   const [wasActive, setWasActive] = useState(active)
   if (wasActive !== active) {
     setWasActive(active)
@@ -82,7 +84,10 @@ export function IncidentsPanel({ active, canRunDiagnostics, ref, onOpenSnapshot 
     const showing = () => parseAppHash(window.location.hash).tab === 'incidents' && id === incidentIdFromHash(window.location.hash)
     if (!active || !showing()) return
     if (!exit && draftRef.current?.hasDraft()) {
-      if (!(await confirm(DISCARD_DRAFT_CONFIRM))) return
+      setConfirmingId(id)
+      const ok = await confirm(DISCARD_DRAFT_CONFIRM)
+      setConfirmingId(null)
+      if (!ok) return
       // 確認のあいだにブラウザの戻るなどで別の画面へ移っていたら、何もしない
       if (!showing()) return
     }

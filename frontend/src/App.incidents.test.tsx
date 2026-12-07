@@ -1390,10 +1390,10 @@ describe('App のインシデント画面', () => {
       renderApp()
       fireEvent.click((await screen.findAllByRole('button', { name: action }))[0])
       const dialog = action === '外す'
-        ? await answerConfirm('外す', 'イベントの紐付けを外す')
+        ? await answerConfirm('紐付けを外す', 'イベントの紐付けを外す')
         : await answerConfirm('削除する', '経過の削除')
       expect(dialog).toHaveTextContent(action === '外す'
-        ? 'インシデントに写した内容も削除されます。元のイベントは残ります。'
+        ? 'インシデントに写した内容も削除されます。元のイベントには影響しません。'
         : '本文は消え、誰が削除したかが残ります。この操作は元に戻せません。')
       expect(await screen.findByText(message)).toBeVisible()
       if (missing) {
@@ -1422,6 +1422,17 @@ describe('App のインシデント画面', () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toEqual([])
     expect(screen.getByRole('heading', { name: INCIDENT_TITLE })).toBeVisible()
+  })
+
+  it('破棄の確認を開いたままブラウザの戻るで一覧へ移ると、確認を取りやめにする', async () => {
+    renderApp()
+    await screen.findByRole('heading', { name: INCIDENT_TITLE })
+    fireEvent.change(screen.getByRole('textbox', { name: 'メモ' }), { target: { value: '未保存の入力' } })
+    fireEvent.click(tab('インシデント'))
+    await screen.findByRole('alertdialog', { name: '入力の破棄' })
+    act(() => { window.location.hash = listHash })
+    expect(await screen.findByRole('link', { name: INCIDENT_TITLE })).toBeVisible()
+    await waitFor(() => expect(screen.queryByRole('alertdialog', { hidden: true })).not.toBeInTheDocument())
   })
 
   it('インシデントの削除の確認を開いたまま別のタブへ移ると、確認を取りやめにして削除しない（Issue #528）', async () => {
