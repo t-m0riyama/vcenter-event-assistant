@@ -12,6 +12,7 @@ import { EventTypeGuideBody } from '../../events/EventTypeGuideBody'
 import { shouldHighlightEventRowForAction } from '../../events/eventTypeGuideHighlight'
 import { summarizeEventTextFilters } from '../../events/eventFilterSummary'
 import { ScoreBadge, SeverityBadge } from '../../components/badges'
+import { ListState } from '../../components/ListState'
 import { Pagination } from '../../components/Pagination'
 import { TimelineLink } from '../../components/TimelineLink'
 import { useEventsPanelController } from '../../hooks/useEventsPanelController'
@@ -55,26 +56,12 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
   useIntervalWhenEnabled(autoRefreshEnabled, intervalMs, onAutoRefresh)
 
   // 失敗したままタブを離れて戻ったら取り直す（開き直した瞬間だけ。失敗のたびに繰り返さない）
-  const { status, retry, retrying, reloadIfFailed } = c
+  const { status, reloadIfFailed } = c
   const wasActiveRef = useRef(active)
   useEffect(() => {
     if (active && !wasActiveRef.current) reloadIfFailed()
     wasActiveRef.current = active
   }, [active, reloadIfFailed])
-
-  // 再試行で回復したら、消えたボタンの代わりに一覧へフォーカスを移す（失敗したままならボタンに残る）
-  const listRef = useRef<HTMLDivElement>(null)
-  const retryButtonRef = useRef<HTMLButtonElement>(null)
-  const retryFocusRef = useRef(false)
-  useEffect(() => {
-    if (retrying || !retryFocusRef.current) return
-    retryFocusRef.current = false
-    if (status === 'ready') listRef.current?.focus()
-    else if (status === 'error' && (!document.activeElement || document.activeElement === document.body)) {
-      // ボタンが一度消えて出直した（ページの補正の後の失敗など）。出直したボタンへ戻す
-      retryButtonRef.current?.focus()
-    }
-  }, [retrying, status])
 
   const rows = asArray<EventRow>(c.rows)
   const loading = status === 'loading'
@@ -213,43 +200,14 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
           </div>
         </details>
       </div>
-      <div ref={listRef} tabIndex={-1} className="events-list" aria-busy={loading ? 'true' : undefined}>
-      {failed && (
-        <div className="error-banner events-list__error" role="alert">
-          <p className="events-list__error-text">
-            イベントを取得できませんでした。{c.listError}
-            {rows.length > 0 && c.fetchedAt
-              ? ` 表示中の一覧は ${formatIsoInTimeZone(c.fetchedAt, c.timeZone)} に取得したものです。`
-              : null}
-          </p>
-          <button
-            ref={retryButtonRef}
-            type="button"
-            className="btn btn--gray"
-            aria-disabled={retrying ? 'true' : undefined}
-            onClick={() => {
-              if (retrying) return
-              retryFocusRef.current = true
-              void retry()
-            }}
-          >
-            {retrying ? '再試行中…' : '再試行'}
-          </button>
-        </div>
-      )}
-      {rows.length === 0 ? (
-        loading ? (
-          <div className="events-list__skeleton" aria-hidden="true">
-            <div className="skeleton events-list__skeleton-row" />
-            <div className="skeleton events-list__skeleton-row" />
-            <div className="skeleton events-list__skeleton-row" />
-          </div>
-        ) : failed ? null : status === 'invalid' ? (
-          <p className="table-empty">期間を直すと一覧を表示します。</p>
-        ) : (
-          <p className="table-empty">条件に一致するイベントはありません</p>
-        )
-      ) : (
+      <ListState
+        list={c}
+        noun="イベント"
+        hasRows={rows.length > 0}
+        timeZone={c.timeZone}
+        empty="条件に一致するイベントはありません"
+        className="events-list"
+      >
       <table className="table">
         <thead>
           <tr>
@@ -365,8 +323,7 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
           ))}
         </tbody>
       </table>
-      )}
-      </div>
+      </ListState>
       {c.total > 0 && (
         <Pagination
           position="bottom"

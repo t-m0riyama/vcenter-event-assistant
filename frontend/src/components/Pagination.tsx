@@ -11,7 +11,7 @@ type PaginationProps = {
   onPrev: () => void
   onNext: () => void
   loading?: boolean
-  /** 取得の失敗などで件数が分からない。0 件と断定せず「—」を出す。 */
+  /** 取得の失敗などで件数が分からない。0 件と断定せず「—」を出し、前へ・次へも止める。 */
   totalUnknown?: boolean
   /** 一覧の上と下に置く。読み上げが 2 回にならないよう、件数の status は上だけに付ける。 */
   position: 'top' | 'bottom'
@@ -49,10 +49,10 @@ export function Pagination({
       className={`toolbar__pagination toolbar__pagination--${position}`}
       aria-label={position === 'top' ? 'ページ切り替え（上）' : 'ページ切り替え（下）'}
     >
-      <button type="button" className="btn btn--gray" disabled={!canPrev || loading} onClick={go(onPrev)}>
+      <button type="button" className="btn btn--gray" disabled={!canPrev || loading || totalUnknown} onClick={go(onPrev)}>
         前へ
       </button>
-      <button type="button" className="btn btn--gray" disabled={!canNext || loading} onClick={go(onNext)}>
+      <button type="button" className="btn btn--gray" disabled={!canNext || loading || totalUnknown} onClick={go(onNext)}>
         次へ
       </button>
       <span className="toolbar__meta" role={position === 'top' ? 'status' : undefined}>

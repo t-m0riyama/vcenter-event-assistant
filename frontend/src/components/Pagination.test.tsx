@@ -22,6 +22,12 @@ describe('Pagination', () => {
     expect(screen.getByText('読み込み中…')).toBeInTheDocument()
   })
 
+  it('件数が分からないときは、送れるはずのページでも前へ・次へを止める', () => {
+    render(<Pagination position="top" {...props} totalUnknown canPrev canNext />)
+    expect(screen.getByRole('button', { name: '前へ' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '次へ' })).toBeDisabled()
+  })
+
   it('件数が分からないときは 0 件と断定せず「—」を出す', () => {
     render(<Pagination position="top" {...props} totalUnknown canPrev={false} canNext={false} />)
     expect(screen.getByRole('status')).toHaveTextContent('全 — 件（件数不明）')
