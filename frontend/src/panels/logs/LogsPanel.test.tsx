@@ -83,7 +83,7 @@ describe('LogsPanel', () => {
       const tr = template.closest('tr')
       const utcFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'medium', timeZone: 'UTC' })
       const timestamps = ['2026-03-22T00:10:00Z', '2026-03-22T00:15:00Z', '2026-03-21T00:00:00Z']
-      for (const value of ['vmkernel', 'vc-pattern', '3', 'warning', ...timestamps.map((at) => utcFormat.format(new Date(at)))]) {
+      for (const value of ['vmkernel', 'vc-pattern', '3', '警告', ...timestamps.map((at) => utcFormat.format(new Date(at)))]) {
         expect(tr).toHaveTextContent(value)
       }
       expect(screen.getByText(/全 201 個の型のうち.*1 個/)).toBeInTheDocument()
@@ -383,6 +383,8 @@ describe('LogsPanel', () => {
     vi.stubGlobal('fetch', fetchMock)
     render(<TimeZoneProvider><LogsPanel onError={vi.fn()} /></TimeZoneProvider>)
     await waitFor(() => expect(screen.getByText('Storage error')).toBeInTheDocument())
+    // 重大度はタイムラインと同じ語で出す（Issue #550）。絞り込みと CSV は error のまま。
+    expect(within(screen.getByText('Storage error').closest('tr')!).getByText('エラー')).toHaveClass('badge--error')
     expect(screen.getByText('発生時刻未解析（取得時刻）')).toBeInTheDocument()
     expect(screen.getByText('Storage error stack trace', { exact: false, selector: 'pre' })).toBeInTheDocument()
     const url = new URL(String(fetchMock.mock.calls.find(([input]) => String(input).startsWith('/api/logs'))![0]), 'http://test')

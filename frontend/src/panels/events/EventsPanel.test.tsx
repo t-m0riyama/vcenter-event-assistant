@@ -66,6 +66,13 @@ it('最小スコアの初期値は 10 で、一覧は min_score=10 で取得す�
   expect(eventPath).toContain('min_score=10')
 })
 
+it('重大度はタイムラインと同じ語で表示する（Issue #550）', async () => {
+  show()
+  const row = (await screen.findByText('HostConnectionLostEvent')).closest('tr')!
+  expect(within(row).getByText('警告')).toHaveClass('badge', 'badge--warning')
+  expect(within(row).queryByText('warning')).not.toBeInTheDocument()
+})
+
 it('相関リンクで開き直すと最小スコアは 10 に戻る', async () => {
   show()
   const input = screen.getByRole('spinbutton', { name: '最小スコア' })
