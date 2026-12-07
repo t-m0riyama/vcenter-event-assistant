@@ -106,9 +106,8 @@ describe('App メインタブ', () => {
       .getAllByRole('button')
       .map((b) => b.textContent?.trim() ?? '')
       .filter((label) => known.has(label))
-    // チャットはロールによって出ないため、出ているものの順だけを確かめる
-    expect(shown).toEqual(MAIN_TAB_LABELS.filter((label) => shown.includes(label)))
-    expect(shown.slice(0, 3)).toEqual(['概要', 'タイムライン', 'インシデント'])
+    // 既定の認証の文脈ではチャットも出る。タブが欠けても、位置が動いても落ちるよう、全体を比べる
+    expect(shown).toEqual([...MAIN_TAB_LABELS])
   })
 
   it('タイムラインタブを押すと TimelinePanel が表示される', async () => {
