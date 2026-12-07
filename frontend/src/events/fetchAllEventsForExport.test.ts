@@ -36,6 +36,7 @@ describe('fetchAllEventsForExport', () => {
         filterSeverity: '',
         filterMessage: '',
         filterComment: '',
+        filterEntity: 'esx01',
       },
       { from: '2026-03-22T00:00:00Z', to: '2026-03-23T00:00:00Z' },
       2,
@@ -48,6 +49,9 @@ describe('fetchAllEventsForExport', () => {
     expect(firstParams.get('offset')).toBe('0')
     const secondParams = fetchPage.mock.calls[1][0] as URLSearchParams
     expect(secondParams.get('offset')).toBe('2')
+    // 一覧と同じ対象の絞り込みで、全ページを取る（Issue #543）
+    expect(firstParams.get('entity_contains')).toBe('esx01')
+    expect(secondParams.get('entity_contains')).toBe('esx01')
   })
 
   it('重大度の語は一覧と同じく API の値に直して全件を取得する（Issue #550）', async () => {
@@ -71,6 +75,7 @@ describe('fetchAllEventsForExport', () => {
         filterSeverity: '',
         filterMessage: '',
         filterComment: '',
+        filterEntity: '',
       },
       {},
       100,

@@ -8,6 +8,7 @@ const emptyFilters = {
   filterSeverity: '',
   filterMessage: '',
   filterComment: '',
+  filterEntity: '',
 } as const
 
 describe('buildEventListSearchParams', () => {
@@ -32,9 +33,11 @@ describe('buildEventListSearchParams', () => {
         filterSeverity: 'warn',
         filterMessage: 'fail',
         filterComment: 'note',
+        filterEntity: ' esx01 ',
       },
       range: {},
     })
+    expect(q.get('entity_contains')).toBe('esx01')
     expect(q.get('min_score')).toBe('40')
     expect(q.get('event_type_contains')).toBe('Vm')
     expect(q.get('severity_contains')).toBe('warn')
@@ -74,10 +77,12 @@ describe('buildEventListSearchParams', () => {
       filters: {
         ...emptyFilters,
         filterEventType: '   ',
+        filterEntity: '   ',
       },
       range: {},
     })
     expect(q.has('event_type_contains')).toBe(false)
+    expect(q.has('entity_contains')).toBe(false)
   })
 
   it('adds from and to when provided', () => {
