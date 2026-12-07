@@ -90,7 +90,7 @@ from vcenter_event_assistant.services.chat.aggregation_limiter import (
 )
 from vcenter_event_assistant.services.chat.chat_period_metrics import METRIC_CPU, METRIC_MEM
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
-from vcenter_event_assistant.services.event_patterns.query import query_event_patterns
+from vcenter_event_assistant.services.event_patterns.query import query_event_patterns, sort_detections_for_display
 from vcenter_event_assistant.services.inventory_config_diffs import config_recorded_since, read_config_diffs
 from vcenter_event_assistant.services.baseline.compare import collect_baseline_comparison
 from vcenter_event_assistant.services.log_patterns.timeline import collect_new_log_patterns
@@ -1348,13 +1348,7 @@ async def _collect_detected_patterns(
     )
     if scope.entity_moid is None and scope.entity:
         detections = [d for d in detections if entity_matches(d.entity_name, scope.entity)]
-    # 同順位の並びを保ちながら、時刻とレベルを降順にする。
-    detections.sort(key=lambda d: (
-        d.pattern.id, d.vcenter_id, d.entity_moid, d.device_id is not None,
-        d.device_id or "", d.first_utc, d.event_ids[0],
-    ))
-    detections.sort(key=lambda d: d.last_utc, reverse=True)
-    detections.sort(key=lambda d: _LEVEL_RANK[d.pattern.level], reverse=True)
+    sort_detections_for_display(detections)
     kept = detections[:_DETECTED_PATTERNS_LIMIT]
     names = await _vcenter_names(session, {d.vcenter_id for d in kept})
     patterns = [

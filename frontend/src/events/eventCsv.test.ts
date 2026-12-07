@@ -51,6 +51,21 @@ describe('eventRowsToCsv', () => {
     expect(csv).toContain(expected)
   })
 
+  // 画面の重大度は日本語で出す（Issue #550）が、CSV の値は API の値のまま変えない。
+  it.each(['info', 'warning', 'error', 'critical', 'custom'])(
+    'exports the severity %s from an API row as it is',
+    (severity) => {
+      const event = eventRowSchema.parse({
+        ...base,
+        severity,
+        vcenter_id: 'vc-1',
+        occurred_at: '2024-01-01T00:00:00Z',
+      })
+      const csv = eventRowsToCsv([eventRowToCsvRow(event, 'lab-vc', 'Asia/Tokyo')])
+      expect(csv.split('\r\n')[1]).toContain(`,VmPoweredOnEvent,${severity},hello,`)
+    },
+  )
+
   it('escapes message and user_comment with special chars', () => {
     const csv = eventRowsToCsv([
       {

@@ -8,6 +8,7 @@ const emptyFilters = {
   filterSeverity: '',
   filterMessage: '',
   filterComment: '',
+  filterEntity: '',
 } as const
 
 describe('buildEventListSearchParams', () => {
@@ -32,9 +33,11 @@ describe('buildEventListSearchParams', () => {
         filterSeverity: 'warn',
         filterMessage: 'fail',
         filterComment: 'note',
+        filterEntity: ' esx01 ',
       },
       range: {},
     })
+    expect(q.get('entity_contains')).toBe('esx01')
     expect(q.get('min_score')).toBe('40')
     expect(q.get('event_type_contains')).toBe('Vm')
     expect(q.get('severity_contains')).toBe('warn')
@@ -55,6 +58,18 @@ describe('buildEventListSearchParams', () => {
     expect(q.get('event_type_contains')).toBe('x')
   })
 
+  it.each([
+    ['警告', 'warning'], [' エラー ', 'error'], ['情報', 'info'], ['クリティカル', 'critical'], ['warn', 'warn'], ['警', '警'],
+  ])('重大度の語 %j は API の値 %s に直して渡す（Issue #550）', (input, value) => {
+    const q = buildEventListSearchParams({
+      limit: 50,
+      offset: 0,
+      filters: { ...emptyFilters, filterSeverity: input },
+      range: {},
+    })
+    expect(q.get('severity_contains')).toBe(value)
+  })
+
   it('omits empty trimmed filters', () => {
     const q = buildEventListSearchParams({
       limit: 200,
@@ -62,10 +77,12 @@ describe('buildEventListSearchParams', () => {
       filters: {
         ...emptyFilters,
         filterEventType: '   ',
+        filterEntity: '   ',
       },
       range: {},
     })
     expect(q.has('event_type_contains')).toBe(false)
+    expect(q.has('entity_contains')).toBe(false)
   })
 
   it('adds from and to when provided', () => {

@@ -24,6 +24,13 @@ describe('TimelineLink', () => {
     expect(screen.getByRole('link', { name: 'タイムライン' })).toBeInTheDocument()
   })
 
+  it('文字を渡すと「タイムライン」の代わりに表示する（Issue #543 の対象名のリンク）', () => {
+    render(<TimelineLink at="2026-03-22T01:00:00Z" entity="esx01">esx01</TimelineLink>)
+    const link = screen.getByRole('link', { name: 'esx01' })
+    expect(link).toHaveTextContent(/^esx01$/)
+    expect(link).toHaveClass('timeline-link')
+  })
+
   it('時刻が読めないときは何も描画しない', () => {
     const { container } = render(<TimelineLink at="broken" />)
     expect(container).toBeEmptyDOMElement()

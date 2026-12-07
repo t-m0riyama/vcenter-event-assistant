@@ -66,6 +66,26 @@ it('最小スコアの初期値は 10 で、一覧は min_score=10 で取得す�
   expect(eventPath).toContain('min_score=10')
 })
 
+it('重大度はタイムラインと同じ語で表示する（Issue #550）', async () => {
+  show()
+  const row = (await screen.findByText('HostConnectionLostEvent')).closest('tr')!
+  expect(within(row).getByText('警告')).toHaveClass('badge', 'badge--warning')
+  expect(within(row).queryByText('warning')).not.toBeInTheDocument()
+})
+
+it('重大度の絞り込みは表示の語でも使え、入力の文字はそのまま残す（Issue #550）', async () => {
+  show()
+  await screen.findByText('HostConnectionLostEvent')
+  const input = screen.getByLabelText('重大度（含む）')
+  expect(input).toHaveAttribute('placeholder', expect.stringMatching(/warning.*警告|警告.*warning/))
+  fireEvent.change(input, { target: { value: '警告' } })
+  await waitFor(() => {
+    const path = vi.mocked(apiGet).mock.calls.map(([p]) => p).filter((p) => p.startsWith('/api/events')).at(-1)!
+    expect(new URLSearchParams(path.split('?')[1]).get('severity_contains')).toBe('warning')
+  })
+  expect(input).toHaveValue('警告')
+})
+
 it('相関リンクで開き直すと最小スコアは 10 に戻る', async () => {
   show()
   const input = screen.getByRole('spinbutton', { name: '最小スコア' })
@@ -139,6 +159,132 @@ describe('タイムラインで見る', () => {
     const row = (await screen.findByText('HostConnectionLostEvent')).closest('tr')!
     expect(within(row).getByRole('link', { name: /をタイムラインで見る$/ })).toBeInTheDocument()
     expect(within(row).getByRole('link', { name: '前後5分のログ' })).toBeInTheDocument()
+  })
+})
+
+describe('対象の列（Issue #543）', () => {
+  function withVcenters(vcenters: { id: string; name: string }[]) {
+    const rowsImpl = vi.mocked(apiGet).getMockImplementation()!
+    vi.mocked(apiGet).mockImplementation(async (path: string, signal?: AbortSignal) => {
+      if (path.startsWith('/api/vcenters')) return vcenters
+      return rowsImpl(path, signal)
+    })
+  }
+
+  it('見出しの「対象」の列に、対象名と「—」を出す', async () => {
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    const headers = screen.getAllByRole('columnheader').map((h) => h.textContent)
+    // ガイドは種別の説明なので、種別の隣のままにする
+    expect(headers).toEqual(['時刻', '種別', 'ガイド', '対象', '重大度', 'スコア', 'メッセージ', '運用メモ'])
+    const named = screen.getByText('HostConnectionLostEvent').closest('tr')!
+    const cellIndex = headers.indexOf('対象')
+    expect(within(named).getAllByRole('cell')[cellIndex]).toHaveTextContent(/^esx01$/)
+    const unnamed = screen.getByText('VmPoweredOffEvent').closest('tr')!
+    expect(within(unnamed).getAllByRole('cell')[cellIndex]).toHaveTextContent(/^—$/)
+  })
+
+  it('対象名を押すと、その vCenter と moid で絞ったタイムラインを開く。行の「タイムライン」とは名前で区別する', async () => {
+    show()
+    const row = (await screen.findByText('HostConnectionLostEvent')).closest('tr')!
+    // 名前は見える対象名で始まり、起点の時刻を含む（行き先の起点が違う同じ名前のリンクを区別する）
+    const entityLink = within(row).getByRole('link', { name: /^esx01（.*1:00:00.*）の前後を、対象で絞ったタイムラインで開く$/ })
+    const p = linkParams(entityLink)
+    expect(p.get('vcenter_id')).toBe(VC)
+    expect(p.get('entity')).toBe('esx01')
+    expect(p.get('entity_moid')).toBe('host-10')
+    // 既存の行のリンクは時刻を起点にした名前のまま、1 つだけ
+    expect(within(row).getAllByRole('link', { name: /をタイムラインで見る$/ })).toHaveLength(1)
+  })
+
+  it('vCenter が 1 台のときは vCenter 名を添えない', async () => {
+    withVcenters([{ id: VC, name: 'vc-tokyo' }])
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    // vCenter の一覧が描画に入ったこと（vCenter の選択肢に出る）を確かめてから、名前が無いことを見る
+    await screen.findByRole('option', { name: 'vc-tokyo' })
+    expect(document.querySelector('.event-entity-cell__vcenter')).toBeNull()
+  })
+
+  it('vCenter が 2 台以上のときは、対象の下に vCenter 名を添える（対象の無い行も）', async () => {
+    withVcenters([{ id: VC, name: 'vc-tokyo' }, { id: VC2, name: 'vc-osaka' }])
+    show()
+    const named = (await screen.findByText('HostConnectionLostEvent')).closest('tr')!
+    expect(await within(named).findByText('vc-tokyo', { selector: '.event-entity-cell__vcenter' })).toBeInTheDocument()
+    expect(within(named).getByRole('link', {
+      name: /^esx01（vCenter「vc-tokyo」、.*1:00:00.*）の前後を、対象で絞ったタイムラインで開く$/,
+    })).toBeInTheDocument()
+    const unnamed = screen.getByText('VmPoweredOffEvent').closest('tr')!
+    expect(within(unnamed).getByText('vc-osaka', { selector: '.event-entity-cell__vcenter' })).toBeInTheDocument()
+  })
+
+  it('vCenter が 2 台以上でも、1 台に絞っているときは vCenter 名を添えない', async () => {
+    withVcenters([{ id: VC, name: 'vc-tokyo' }, { id: VC2, name: 'vc-osaka' }])
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    await screen.findByText('vc-tokyo', { selector: '.event-entity-cell__vcenter' })
+    fireEvent.change(screen.getByRole('combobox', { name: 'vCenter' }), { target: { value: VC } })
+    await waitFor(() => expect(document.querySelector('.event-entity-cell__vcenter')).toBeNull())
+    expect(screen.getByRole('link', { name: /^esx01（.*1:00:00.*）の前後を、対象で絞ったタイムラインで開く$/ })).toBeInTheDocument()
+  })
+
+  it('運用メモを編集している行だけ、運用メモの列を広げるクラスを付ける', async () => {
+    show()
+    const row = (await screen.findByText('HostConnectionLostEvent')).closest('tr')!
+    const cell = row.querySelector('td.event-comment-cell')!
+    expect(cell).not.toHaveClass('event-comment-cell--editing')
+    fireEvent.click(within(row).getByRole('button', { name: '編集' }))
+    expect(row.querySelector('td.event-comment-cell')).toHaveClass('event-comment-cell--editing')
+    const other = screen.getByText('VmPoweredOffEvent').closest('tr')!
+    expect(other.querySelector('td.event-comment-cell')).not.toHaveClass('event-comment-cell--editing')
+  })
+
+  it('対象の欄を入力すると、1 ページ目から取り直す', async () => {
+    vi.mocked(apiGet).mockImplementation(async (path: string) => {
+      if (path.startsWith('/api/vcenters')) return []
+      return {
+        total: 120,
+        items: [{ ...base, id: 1, event_type: 'HostConnectionLostEvent', occurred_at: '2026-10-03T01:00:00Z', entity_name: 'esx01', entity_moid: 'host-10' }],
+      }
+    })
+    const lastEventQuery = () => new URLSearchParams(
+      vi.mocked(apiGet).mock.calls.map(([p]) => p).filter((p) => p.startsWith('/api/events')).at(-1)!.split('?')[1],
+    )
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    fireEvent.click(screen.getAllByRole('button', { name: '次へ' })[0])
+    await waitFor(() => expect(lastEventQuery().get('offset')).toBe('50'))
+    fireEvent.change(screen.getByRole('textbox', { name: '対象（含む）' }), { target: { value: 'esx' } })
+    await waitFor(() => expect(lastEventQuery().get('entity_contains')).toBe('esx'))
+    expect(lastEventQuery().get('offset')).toBe('0')
+  })
+
+  it('絞り込みの「対象（含む）」で entity_contains を送り、要約に出す', async () => {
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    fireEvent.change(screen.getByRole('textbox', { name: '対象（含む）' }), { target: { value: ' esx0 ' } })
+    await waitFor(() => {
+      const last = vi.mocked(apiGet).mock.calls.map(([p]) => p).filter((p) => p.startsWith('/api/events')).at(-1)!
+      expect(new URLSearchParams(last.split('?')[1]).get('entity_contains')).toBe('esx0')
+    })
+    expect(document.querySelector('.toolbar__filters-summary__preview')).toHaveTextContent('対象「esx0」')
+  })
+
+  it('相関リンクで開き直すと、対象の絞り込みは空に戻る（ほかのテキストの絞り込みと同じ）', async () => {
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    const input = screen.getByRole('textbox', { name: '対象（含む）' })
+    fireEvent.change(input, { target: { value: 'esx01' } })
+    expect(input).toHaveValue('esx01')
+    act(() => {
+      window.history.replaceState(
+        null,
+        '',
+        `/#/events?vcenter_id=${VC}&from=2026-10-03T00:00:00.000Z&to=2026-10-03T03:00:00.000Z`,
+      )
+      window.dispatchEvent(new HashChangeEvent('hashchange'))
+    })
+    expect(screen.getByRole('textbox', { name: '対象（含む）' })).toHaveValue('')
   })
 })
 

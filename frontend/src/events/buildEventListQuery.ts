@@ -1,3 +1,5 @@
+import { severityFilterValue } from './severityLabels'
+
 /**
  * UI のフィルタ入力（`GET /api/events` と共通）。
  */
@@ -8,6 +10,8 @@ export type EventListFilterFields = {
   readonly filterSeverity: string
   readonly filterMessage: string
   readonly filterComment: string
+  /** 対象名（`entity_name`）の部分一致（Issue #543）。 */
+  readonly filterEntity: string
 }
 
 export type EventListUtcRange = {
@@ -28,18 +32,21 @@ export function buildEventListSearchParams(args: {
     limit: String(args.limit),
     offset: String(args.offset),
   })
-  const { minScore, filterEventType, filterSeverity, filterMessage, filterComment } =
+  const { minScore, filterEventType, filterSeverity, filterMessage, filterComment, filterEntity } =
     args.filters
   if (args.filters.vcenterId) q.set('vcenter_id', args.filters.vcenterId)
   if (minScore) q.set('min_score', minScore)
   const et = filterEventType.trim()
   if (et) q.set('event_type_contains', et)
-  const sv = filterSeverity.trim()
+  // 表示の語（警告など）で入力されたら英語の値に直す。CSV の全件取得もこの関数を通る。
+  const sv = severityFilterValue(filterSeverity)
   if (sv) q.set('severity_contains', sv)
   const msg = filterMessage.trim()
   if (msg) q.set('message_contains', msg)
   const cm = filterComment.trim()
   if (cm) q.set('comment_contains', cm)
+  const en = filterEntity.trim()
+  if (en) q.set('entity_contains', en)
   if (args.range.from) q.set('from', args.range.from)
   if (args.range.to) q.set('to', args.range.to)
   return q

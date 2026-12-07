@@ -46,6 +46,7 @@ from vcenter_event_assistant.db.startup_migration import run_startup_migration
 from vcenter_event_assistant.main import create_app
 from vcenter_event_assistant.plugins.remote import reset_discoveries_aborted
 from vcenter_event_assistant.services.chat.aggregation_limiter import reset_aggregation_limiter
+from vcenter_event_assistant.services.dashboard_attention import reset_detected_patterns_cache
 from vcenter_event_assistant.settings import Settings, get_settings
 from vcenter_event_assistant.settings_binding import bind_settings, clear_settings_binding
 
@@ -115,6 +116,14 @@ def _reset_aggregation_limiter() -> Iterator[None]:
     reset_aggregation_limiter()
     yield
     reset_aggregation_limiter()
+
+
+@pytest.fixture(autouse=True)
+def _reset_detected_patterns_cache() -> Iterator[None]:
+    """概要の障害パターンの判定はプロセス全体で短く覚える。漏れると後のテストに前の DB の検知が出るので毎回戻す。"""
+    reset_detected_patterns_cache()
+    yield
+    reset_detected_patterns_cache()
 
 
 @pytest.fixture(autouse=True)

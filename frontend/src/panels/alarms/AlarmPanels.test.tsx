@@ -25,8 +25,17 @@ it('shows current totals and labels previous values, with a vCenter timeline lin
 it.each(['disabled', 'unavailable'] as const)('does not display counts for %s', async (status) => {
   vi.mocked(apiGet).mockResolvedValue({ status, red_count: 0, yellow_count: 0, vcenters: [] })
   render(wrap(<AlarmSummary />))
-  await screen.findByText(status === 'disabled' ? /状態: 無効/ : /状態: 取得できません/)
+  await screen.findByText(status === 'disabled' ? '現在のアラーム: 収集は無効です（サーバーの設定）。' : /状態: 取得できません/)
   expect(screen.queryByText(/重大: 0/)).not.toBeInTheDocument()
+})
+
+it('collapses to one line without tables when collection is disabled (Issue #542)', async () => {
+  vi.mocked(apiGet).mockResolvedValue({ status: 'disabled', red_count: 0, yellow_count: 0, vcenters: [{ ...source, status: 'disabled', red_count: null, yellow_count: null }] })
+  render(wrap(<AlarmSummary />))
+  const region = await screen.findByRole('region', { name: '現在のアラーム' })
+  await within(region).findByText('現在のアラーム: 収集は無効です（サーバーの設定）。')
+  expect(within(region).queryByRole('table')).toBeNull()
+  expect(within(region).queryByRole('heading')).toBeNull()
 })
 
 it('shows a healthy zero', async () => {

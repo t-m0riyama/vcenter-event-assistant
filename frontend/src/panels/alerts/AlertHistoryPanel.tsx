@@ -10,6 +10,7 @@ import { ListState } from '../../components/ListState'
 import { Pagination } from '../../components/Pagination'
 import { TimelineLink } from '../../components/TimelineLink'
 import { EVENT_PAGE_SIZES } from '../../events/constants'
+import { SEVERITY_LABELS } from '../../events/severityLabels'
 import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import { useListLoad, type ListQuery } from '../../hooks/useListLoad'
 import { toErrorMessage } from '../../utils/errors'
@@ -17,11 +18,7 @@ import './AlertHistoryPanel.css'
 
 type AlertLevel = 'critical' | 'error' | 'warning'
 
-const ALERT_LEVEL_LABELS: Record<AlertLevel, string> = {
-  critical: 'クリティカル',
-  error: 'エラー',
-  warning: '警告',
-}
+const ALERT_LEVEL_LABELS: Record<AlertLevel, string> = SEVERITY_LABELS
 
 interface AlertHistory {
   id: number

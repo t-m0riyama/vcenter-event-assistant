@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SummaryPanel } from './SummaryPanel'
 import { TimeZoneContext } from '../../datetime/timeZoneContext'
@@ -41,10 +41,10 @@ const summary = {
   ],
 }
 
-function show() {
+function show(onError: (e: string | null) => void = vi.fn()) {
   return render(
     <TimeZoneContext.Provider value={{ timeZone: 'UTC', setTimeZone: vi.fn() }}>
-      <SummaryPanel onError={vi.fn()} />
+      <SummaryPanel onError={onError} />
     </TimeZoneContext.Provider>,
   )
 }
@@ -119,6 +119,106 @@ describe('タイムラインで見る', () => {
   })
 })
 
+describe('要注意イベントの対象の列（Issue #543）', () => {
+  function withVcenters(vcenters: unknown) {
+    vi.mocked(apiGet).mockImplementation(async (path: string) => {
+      if (path.startsWith('/api/vcenters')) {
+        if (vcenters instanceof Error) throw vcenters
+        return vcenters
+      }
+      return summary
+    })
+  }
+
+  function notableTable() {
+    return screen.getByText('ホストが切断').closest('table')!
+  }
+
+  it('見出しに「対象」があり、対象名と「—」を出す', async () => {
+    withVcenters([{ id: VC, name: 'vc-tokyo' }])
+    show()
+    await screen.findByText('ホストが切断')
+    const headers = within(notableTable()).getAllByRole('columnheader').map((h) => h.textContent)
+    expect(headers).toEqual(['時刻', '種別', 'ガイド', '対象', 'スコア', 'メッセージ', '運用メモ', '操作'])
+    const index = headers.indexOf('対象')
+    const named = screen.getByText('ホストが切断').closest('tr')!
+    expect(within(named).getAllByRole('cell')[index]).toHaveTextContent(/^esx01$/)
+    const unnamed = screen.getByText('VM 停止').closest('tr')!
+    expect(within(unnamed).getAllByRole('cell')[index]).toHaveTextContent(/^—$/)
+    expect(document.querySelector('.event-entity-cell__vcenter')).toBeNull()
+  })
+
+  it('対象名から、その vCenter と moid で絞ったタイムラインを開く', async () => {
+    withVcenters([{ id: VC, name: 'vc-tokyo' }])
+    show()
+    const link = await screen.findByRole('link', { name: /^esx01（.*1:00:00.*）の前後を、対象で絞ったタイムラインで開く$/ })
+    const p = linkParams(link)
+    expect(p.get('vcenter_id')).toBe(VC)
+    expect(p.get('entity')).toBe('esx01')
+    expect(p.get('entity_moid')).toBe('host-10')
+  })
+
+  it('vCenter が 2 台以上のときは、対象の下に vCenter 名を添える', async () => {
+    withVcenters([{ id: VC, name: 'vc-tokyo' }, { id: VC2, name: 'vc-osaka' }])
+    show()
+    const named = (await screen.findByText('ホストが切断')).closest('tr')!
+    expect(await within(named).findByText('vc-tokyo', { selector: '.event-entity-cell__vcenter' })).toBeInTheDocument()
+    const unnamed = screen.getByText('VM 停止').closest('tr')!
+    expect(within(unnamed).getByText('vc-osaka', { selector: '.event-entity-cell__vcenter' })).toBeInTheDocument()
+  })
+
+  it('vCenter の一覧を取れなくても、概要は出して vCenter 名だけを省く', async () => {
+    const onError = vi.fn()
+    withVcenters(new Error('boom'))
+    render(
+      <TimeZoneContext.Provider value={{ timeZone: 'UTC', setTimeZone: vi.fn() }}>
+        <SummaryPanel onError={onError} />
+      </TimeZoneContext.Provider>,
+    )
+    expect(await screen.findByRole('link', { name: /^esx01（.*）の前後を、対象で絞ったタイムラインで開く$/ })).toBeInTheDocument()
+    await waitFor(() => expect(vi.mocked(apiGet).mock.calls.some(([p]) => p.startsWith('/api/vcenters'))).toBe(true))
+    expect(document.querySelector('.event-entity-cell__vcenter')).toBeNull()
+    expect(onError).not.toHaveBeenCalledWith(expect.stringContaining('boom'))
+  })
+
+  it('種別は点の後で折り返せるようにする（対象の列に幅を回す）', async () => {
+    withVcenters([{ id: VC, name: 'vc-tokyo' }])
+    show()
+    await screen.findByText('ホストが切断')
+    const cell = notableTable().querySelector('td.summary-notable-type-cell')!
+    expect(cell.textContent).toBe('HostConnectionLostEvent')
+    expect(within(notableTable()).getByText('VmPoweredOffEvent')).toHaveClass('summary-notable-type-cell')
+  })
+
+  it('vCenter の一覧はタブに戻ったときに取り直し、前の要求の遅れた応答で上書きしない', async () => {
+    let resolveFirst!: (value: unknown) => void
+    let vcenterCalls = 0
+    vi.mocked(apiGet).mockImplementation(async (path: string) => {
+      if (path.startsWith('/api/vcenters')) {
+        vcenterCalls += 1
+        if (vcenterCalls === 1) return new Promise((resolve) => { resolveFirst = resolve })
+        return [{ id: VC, name: 'vc-new' }, { id: VC2, name: 'vc-osaka' }]
+      }
+      return summary
+    })
+    const tree = (active: boolean) => (
+      <TimeZoneContext.Provider value={{ timeZone: 'UTC', setTimeZone: vi.fn() }}>
+        <SummaryPanel onError={vi.fn()} active={active} />
+      </TimeZoneContext.Provider>
+    )
+    const { rerender } = render(tree(true))
+    await screen.findByText('ホストが切断')
+    expect(vcenterCalls).toBe(1)
+    rerender(tree(false))
+    rerender(tree(true))
+    expect(await screen.findByText('vc-new', { selector: '.event-entity-cell__vcenter' })).toBeInTheDocument()
+    expect(vcenterCalls).toBe(2)
+    await act(async () => { resolveFirst([{ id: VC, name: 'vc-old' }, { id: VC2, name: 'vc-osaka' }]) })
+    expect(screen.queryByText('vc-old')).not.toBeInTheDocument()
+    expect(screen.getByText('vc-new', { selector: '.event-entity-cell__vcenter' })).toBeInTheDocument()
+  })
+})
+
 describe('vCenter が 0 台のときの案内', () => {
   function showAs(isAdmin: boolean) {
     const auth = { me: { username: 'u' }, hasRole: (role: string) => isAdmin || role !== 'admin', logout: vi.fn(), refresh: vi.fn() } as unknown as AuthContextValue
@@ -171,5 +271,138 @@ describe('vCenter が 0 台のときの案内', () => {
     showAs(true)
     await screen.findByText('登録 vCenter')
     expect(screen.queryByRole('region', { name: 'vCenter が登録されていません' })).toBeNull()
+  })
+})
+
+describe('対処が必要なもの（Issue #542）', () => {
+  const empty = {
+    firing: { total: 0, enabled_rule_count: 1, items: [] },
+    alarms: { vcenters: [], items: [], next_cursor: null },
+    patterns: { total: 0, pattern_count: 8, omitted_patterns: [], evaluated_at: '2026-12-08T00:00:00Z', items: [] },
+    incidents: { total: 0, items: [] },
+    disabled: (counts: Record<string, number>) => ({ status: 'disabled', vcenters: [], ...counts }),
+  }
+
+  function byPath(summaryResponse: unknown, firingResponse: unknown = empty.firing) {
+    vi.mocked(apiGet).mockImplementation(async (path: string) => {
+      if (path.startsWith('/api/dashboard/summary')) {
+        if (summaryResponse instanceof Error) throw summaryResponse
+        return summaryResponse
+      }
+      if (path.startsWith('/api/dashboard/firing-alerts')) {
+        if (firingResponse instanceof Error) throw firingResponse
+        return firingResponse
+      }
+      if (path.startsWith('/api/alarms/active')) return empty.alarms
+      if (path.startsWith('/api/dashboard/detected-patterns')) return empty.patterns
+      if (path.startsWith('/api/incidents')) return empty.incidents
+      if (path.startsWith('/api/alarms/summary')) return empty.disabled({ red_count: 0, yellow_count: 0 })
+      if (path.startsWith('/api/tasks/running/summary')) return empty.disabled({ running_count: 0, queued_count: 0, long_count: 0 })
+      if (path.startsWith('/api/vcenters')) return []
+      throw new Error(`unexpected ${path}`)
+    })
+  }
+
+  it('概要の先頭に置き、その下に統計と要注意イベントの表を続ける', async () => {
+    byPath(summary)
+    show()
+    const section = await screen.findByRole('region', { name: '対処が必要なもの' })
+    const stats = await screen.findByText('登録 vCenter')
+    const notable = screen.getByText('要注意イベント（上位）')
+    expect(section.compareDocumentPosition(stats) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(stats.compareDocumentPosition(notable) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('アラームとタスクの収集が無効なら、表を出さず 1 行ずつの案内にし、要注意イベントの表の後に置く', async () => {
+    byPath(summary)
+    show()
+    const alarms = await screen.findByText('現在のアラーム: 収集は無効です（サーバーの設定）。')
+    const tasks = await screen.findByText('実行中のタスク: 収集は無効です（サーバーの設定）。')
+    expect(screen.queryByRole('heading', { name: '現在のアラーム' })).toBeNull()
+    expect(screen.queryByRole('heading', { name: '実行中のタスク' })).toBeNull()
+    const notableTable = screen.getByText('ホストが切断').closest('table')!
+    expect(notableTable.compareDocumentPosition(alarms) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(alarms.compareDocumentPosition(tasks) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('概要の本体を読めなくても、対処が必要なものは出す', async () => {
+    byPath(new Error('summary down'))
+    show()
+    expect(await screen.findByText('概要を読み込めませんでした。上部のメッセージを確認してください。')).toBeInTheDocument()
+    expect(await screen.findByText('確かめた範囲で、対処が必要なものはありません（アラームは確かめていません）。')).toBeInTheDocument()
+  })
+
+  it('概要の本体も区画も失敗したら、失敗は上の帯（onError）だけで知らせ、区画には理由と再試行だけを出す', async () => {
+    byPath(new Error('down'), new Error('down'))
+    const onError = vi.fn()
+    show(onError)
+    const box = await screen.findByRole('region', { name: '発火中のアラート' })
+    expect(await within(box).findByText('発火中のアラートを取得できませんでした。down')).toBeInTheDocument()
+    expect(within(box).getByRole('button', { name: '発火中のアラートを再試行' })).toBeInTheDocument()
+    expect(onError).toHaveBeenLastCalledWith('down')
+    expect(screen.queryAllByRole('alert')).toHaveLength(0)
+  })
+
+  it('本体も区画も失敗している間に自動更新が走っても、区画の失敗を alert にしない（帯は結果が出てから変える）', async () => {
+    let releaseSummary: () => void = () => undefined
+    let summaryCalls = 0
+    vi.mocked(apiGet).mockImplementation(async (path: string) => {
+      if (path.startsWith('/api/dashboard/summary')) {
+        summaryCalls += 1
+        if (summaryCalls === 1) throw new Error('down')
+        await new Promise<void>((resolve) => { releaseSummary = resolve })
+        throw new Error('down')
+      }
+      if (path.startsWith('/api/dashboard/firing-alerts')) throw new Error('down')
+      if (path.startsWith('/api/alarms/active')) return empty.alarms
+      if (path.startsWith('/api/dashboard/detected-patterns')) return empty.patterns
+      if (path.startsWith('/api/incidents')) return empty.incidents
+      if (path.startsWith('/api/alarms/summary')) return empty.disabled({ red_count: 0, yellow_count: 0 })
+      if (path.startsWith('/api/tasks/running/summary')) return empty.disabled({ running_count: 0, queued_count: 0, long_count: 0 })
+      if (path.startsWith('/api/vcenters')) return []
+      throw new Error(`unexpected ${path}`)
+    })
+    const onError = vi.fn()
+    const view = show(onError)
+    const box = await screen.findByRole('region', { name: '発火中のアラート' })
+    await within(box).findByText('発火中のアラートを取得できませんでした。down')
+    expect(onError).toHaveBeenLastCalledWith('down')
+    // タブを離れて戻ると、本体を silent に取り直す。応答を待つ間も帯は消さず、区画の失敗は alert にならない
+    view.rerender(
+      <TimeZoneContext.Provider value={{ timeZone: 'UTC', setTimeZone: vi.fn() }}>
+        <SummaryPanel onError={onError} active={false} />
+      </TimeZoneContext.Provider>,
+    )
+    view.rerender(
+      <TimeZoneContext.Provider value={{ timeZone: 'UTC', setTimeZone: vi.fn() }}>
+        <SummaryPanel onError={onError} active />
+      </TimeZoneContext.Provider>,
+    )
+    await waitFor(() => expect(summaryCalls).toBe(2))
+    expect(onError).not.toHaveBeenCalledWith(null)
+    expect(screen.queryAllByRole('alert')).toHaveLength(0)
+    releaseSummary()
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(2))
+    expect(onError).toHaveBeenLastCalledWith('down')
+    expect(screen.queryAllByRole('alert')).toHaveLength(0)
+  })
+
+  it('区画だけが失敗したら、その区画の中に alert と再試行を出す', async () => {
+    byPath(summary, new Error('firing down'))
+    show()
+    const box = await screen.findByRole('region', { name: '発火中のアラート' })
+    expect(await within(box).findByRole('alert')).toHaveTextContent('発火中のアラートを取得できませんでした。firing down')
+    expect(within(box).getByRole('button', { name: '発火中のアラートを再試行' })).toBeInTheDocument()
+    expect(await screen.findByText('ホストが切断')).toBeInTheDocument()
+    expect(screen.getAllByRole('alert')).toHaveLength(1)
+  })
+
+  it('概要の本体の読み込みが終わっても、対処が必要なものを取り直さない（作り直さない）', async () => {
+    byPath(summary)
+    show()
+    await screen.findByText('ホストが切断')
+    await screen.findByText(/確かめた範囲で/)
+    const calls = vi.mocked(apiGet).mock.calls.filter(([p]) => p.startsWith('/api/dashboard/firing-alerts'))
+    expect(calls).toHaveLength(1)
   })
 })
