@@ -3,12 +3,13 @@ import type { ChangeEvent, RefObject } from 'react'
 import type { ZodType } from 'zod'
 
 import { apiPost } from '../../../api'
+import type { ConfirmOptions } from '../../../components/ConfirmDialog'
 import { downloadJsonFile } from '../../../utils/downloadJsonFile'
 import { toErrorMessage } from '../../../utils/errors'
 import { buildVeaExportFilename } from './buildExportFilename'
 import { UNPARSEABLE_IMPORT_RESPONSE_MESSAGE } from './constants'
 import {
-  confirmDestructiveImport,
+  destructiveImportConfirmOptions,
   type DestructiveImportConfirmMessages,
 } from './confirmDestructiveImport'
 import { parseJsonImportFile, takeFirstImportFile } from './parseJsonImportFile'
@@ -27,6 +28,8 @@ export type UseSettingsJsonImportExportConfig<TFile> = {
   importPath: string
   importResponseSchema: ZodType<unknown>
   destructiveMessages: DestructiveImportConfirmMessages
+  /** 削除を伴う取り込みの確認（パネルの useConfirmDialog の confirm）。確定で true */
+  confirm: (options: ConfirmOptions) => Promise<boolean>
   formatFileParseError: (err: unknown) => string
   formatImportApiError: (err: unknown) => string
   onError: (msg: string | null) => void
@@ -63,6 +66,7 @@ export function useSettingsJsonImportExport<TFile>(
     importPath,
     importResponseSchema,
     destructiveMessages,
+    confirm,
     formatFileParseError,
     formatImportApiError,
     onError,
@@ -98,15 +102,13 @@ export function useSettingsJsonImportExport<TFile>(
       }
 
       const importOptions = { overwriteExisting, deleteNotInImport }
-      if (
-        !confirmDestructiveImport(
-          deleteNotInImport,
-          getImportItemCount(parsed.data),
-          destructiveMessages,
-        )
-      ) {
-        return
-      }
+      const confirmOptions = destructiveImportConfirmOptions(
+        deleteNotInImport,
+        getImportItemCount(parsed.data),
+        file.name,
+        destructiveMessages,
+      )
+      if (confirmOptions && !(await confirm(confirmOptions))) return
 
       onError(null)
       try {
@@ -125,6 +127,7 @@ export function useSettingsJsonImportExport<TFile>(
     [
       apiPostFn,
       buildImportRequestBody,
+      confirm,
       deleteNotInImport,
       destructiveMessages,
       fileSchema,

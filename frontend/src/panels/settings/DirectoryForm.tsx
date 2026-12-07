@@ -1,4 +1,5 @@
 import type { Directory, DirectoryPolicy, GroupMode, TransportSecurity } from '../../api/schemas'
+import type { ConfirmOptions } from '../../components/ConfirmDialog'
 import { GroupRoleMappingsEditor } from './GroupRoleMappingsEditor'
 import { connectionWarnings, withKind, type DirectoryFormState } from './directoryFormState'
 
@@ -26,6 +27,7 @@ export function DirectoryForm({
   original,
   policy,
   disableLockedReason = null,
+  confirm,
 }: {
   readonly value: DirectoryFormState
   readonly onChange: (next: DirectoryFormState) => void
@@ -35,6 +37,8 @@ export function DirectoryForm({
   readonly policy: DirectoryPolicy | null
   /** 無効にできない理由（自分がログインしているディレクトリなど）。null なら無効にできる。 */
   readonly disableLockedReason?: string | null
+  /** 証明書の検証をやめるときの確認（パネルの useConfirmDialog の confirm）。確定で true */
+  readonly confirm: (options: ConfirmOptions) => Promise<boolean>
 }) {
   const set = <K extends keyof DirectoryFormState>(key: K, v: DirectoryFormState[K]) =>
     onChange({ ...value, [key]: v })
@@ -46,12 +50,21 @@ export function DirectoryForm({
   const groupModes: GroupMode[] = isAd ? ['ad_nested', 'member_of'] : ['member_of', 'group_search']
   const warnings = connectionWarnings(value)
 
-  const setTlsVerify = (next: boolean) => {
+  const setTlsVerify = async (next: boolean) => {
     if (!next) {
-      const ok = confirm(
-        'サーバ証明書を検証しないと、通信の相手が本物のディレクトリか確かめられず、中間者攻撃でパスワードを盗まれるおそれがあります。' +
-          '検証をやめますか？（可能なら CA 証明書を設定してください）',
-      )
+      const ok = await confirm({
+        title: 'サーバ証明書の検証をやめる',
+        message: (
+          <>
+            <p>サーバ証明書の検証をやめますか？</p>
+            <p>
+              検証しないと、通信の相手が本物のディレクトリか確かめられず、中間者攻撃でパスワードを盗まれるおそれがあります。
+              可能なら、検証をやめずに CA 証明書を設定してください。
+            </p>
+          </>
+        ),
+        confirmLabel: '検証をやめる',
+      })
       if (!ok) return
     }
     set('tls_verify', next)
@@ -162,7 +175,7 @@ export function DirectoryForm({
                 checked={value.tls_verify}
                 // 禁止されていても、検証する側へ戻す操作はできるようにする
                 disabled={insecureForbidden && value.tls_verify}
-                onChange={(e) => setTlsVerify(e.target.checked)}
+                onChange={(e) => void setTlsVerify(e.target.checked)}
               />
               サーバ証明書を検証する
             </label>

@@ -18,12 +18,15 @@ describe('useSettingsJsonImportExport', () => {
   const onError = vi.fn()
   const onImportComplete = vi.fn().mockResolvedValue(undefined)
   const downloadJsonFile = vi.fn()
+  const confirm = vi.fn(async () => true)
 
   beforeEach(() => {
     onError.mockReset()
     onImportComplete.mockReset().mockResolvedValue(undefined)
     downloadJsonFile.mockReset()
-    vi.stubGlobal('confirm', vi.fn(() => true))
+    confirm.mockReset().mockResolvedValue(true)
+    // ブラウザ標準の confirm() は使わない
+    vi.stubGlobal('confirm', vi.fn(() => false))
   })
 
   afterEach(() => {
@@ -48,6 +51,7 @@ describe('useSettingsJsonImportExport', () => {
       importPath: '/api/event-score-rules/import',
       importResponseSchema: z.object({ rules_count: z.number() }),
       destructiveMessages: SCORE_RULES_DESTRUCTIVE_IMPORT_MESSAGES,
+      confirm,
       formatFileParseError: () => 'parse error',
       formatImportApiError: () => 'api error',
       onError,
@@ -95,5 +99,43 @@ describe('useSettingsJsonImportExport', () => {
       rules: [{ event_type: 'a', score_delta: 1 }],
     })
     expect(onImportComplete).toHaveBeenCalled()
+  })
+
+  function fileEvent(rules: { event_type: string; score_delta: number }[]) {
+    const file = new File([JSON.stringify({ format: 'test', version: 1, rules })], 'rules.json', { type: 'application/json' })
+    const input = document.createElement('input')
+    input.type = 'file'
+    const dt = new DataTransfer()
+    dt.items.add(file)
+    input.files = dt.files
+    return { target: input } as React.ChangeEvent<HTMLInputElement>
+  }
+
+  it('「ファイルに含まれない項目を削除」がオフなら確認せずに送る', async () => {
+    const apiPost = vi.fn().mockResolvedValue({ rules_count: 1 })
+    const { result } = renderHook(() => useSettingsJsonImportExport({ ...makeConfig(), apiPost }))
+    await act(async () => {
+      await result.current.onImportFileChange(fileEvent([{ event_type: 'a', score_delta: 1 }]))
+    })
+    expect(confirm).not.toHaveBeenCalled()
+    expect(apiPost).toHaveBeenCalled()
+    expect(globalThis.confirm).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [true, 1],
+    [false, 0],
+  ])('削除を伴う取り込みは、アプリの確認ダイアログで確かめる（確定: %s → 送信 %i 回）', async (ok, posts) => {
+    confirm.mockResolvedValue(ok)
+    const apiPost = vi.fn().mockResolvedValue({ rules_count: 1 })
+    const { result } = renderHook(() => useSettingsJsonImportExport({ ...makeConfig(), apiPost }))
+    act(() => result.current.setDeleteNotInImport(true))
+    await act(async () => {
+      await result.current.onImportFileChange(fileEvent([{ event_type: 'a', score_delta: 1 }]))
+    })
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'スコアルールの取り込み', confirmLabel: '取り込む', danger: true }))
+    expect(apiPost).toHaveBeenCalledTimes(posts)
+    if (ok) expect(apiPost.mock.calls[0][1]).toMatchObject({ delete_rules_not_in_import: true })
+    expect(globalThis.confirm).not.toHaveBeenCalled()
   })
 })

@@ -10,6 +10,7 @@ import { toErrorMessage } from '../../utils/errors'
 import { randomId } from '../../utils/randomId'
 import { useChatSamplePrompts } from '../../preferences/useChatSamplePrompts'
 import { SettingsListRow } from '../../components/SettingsListRow'
+import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import {
   buildChatSamplePromptsExportPayload,
   chatSamplePromptsFileSchema,
@@ -17,20 +18,22 @@ import {
   type ChatSamplePromptsFile,
 } from './chatSamplePromptsFile'
 import { formatChatSamplePromptsFileParseError } from './chatSamplePromptsImportErrors'
-
-function confirmDestructiveChatSampleImport(deleteNotInImport: boolean, sampleCount: number): boolean {
-  if (!deleteNotInImport) return true
-  if (sampleCount === 0) {
-    return confirm(
-      'このファイルにはサンプルが含まれていません。オプションに従い既存のサンプルがすべて削除される可能性があります。よろしいですか？',
-    )
-  }
-  return confirm('ファイルに含まれない id のサンプルは削除されます。よろしいですか？')
-}
+import {
+  CHAT_SAMPLE_PROMPTS_DESTRUCTIVE_IMPORT_MESSAGES,
+  destructiveImportConfirmOptions,
+} from './importExport/confirmDestructiveImport'
 
 /** チャットサンプルプロンプト設定パネル。 */
-export function ChatSamplePromptsPanel({ onError }: { onError: (e: string | null) => void }) {
+export function ChatSamplePromptsPanel({
+  onError,
+  active = true,
+}: {
+  onError: (e: string | null) => void
+  /** サブタブが表示中か。隠れたら確認を取りやめにする */
+  active?: boolean
+}) {
   const { chatSamplePrompts, setChatSamplePrompts } = useChatSamplePrompts()
+  const { confirm, dialog: confirmDialog } = useConfirmDialog(active)
   const [overwriteExisting, setOverwriteExisting] = useState(true)
   const [deleteSamplesNotInImport, setDeleteSamplesNotInImport] = useState(false)
   /** この画面で追加した行（最初から開いて、すぐ編集できるようにする）。 */
@@ -63,17 +66,22 @@ export function ChatSamplePromptsPanel({ onError }: { onError: (e: string | null
     [chatSamplePrompts, setChatSamplePrompts],
   )
 
-  const resetToInitialSamples = useCallback(() => {
-    if (
-      !confirm(
-        '編集内容と追加したサンプルはすべて失われ、コード同梱の既定サンプルに置き換わります。よろしいですか？',
-      )
-    ) {
-      return
-    }
+  const resetToInitialSamples = useCallback(async () => {
+    const ok = await confirm({
+      title: '既定のサンプルに戻す',
+      message: (
+        <>
+          <p>サンプルの質問を、アプリに同梱の既定のサンプルに戻しますか？</p>
+          <p>編集した内容と追加したサンプルはすべて失われます。この操作は元に戻せません。</p>
+        </>
+      ),
+      confirmLabel: '既定に戻す',
+      danger: true,
+    })
+    if (!ok) return
     onError(null)
     setChatSamplePrompts(getInitialChatSamplePromptsSnapshot())
-  }, [onError, setChatSamplePrompts])
+  }, [confirm, onError, setChatSamplePrompts])
 
   const exportToFile = () => {
     onError(null)
@@ -101,9 +109,13 @@ export function ChatSamplePromptsPanel({ onError }: { onError: (e: string | null
       return
     }
 
-    if (!confirmDestructiveChatSampleImport(deleteSamplesNotInImport, parsedFile.samples.length)) {
-      return
-    }
+    const confirmOptions = destructiveImportConfirmOptions(
+      deleteSamplesNotInImport,
+      parsedFile.samples.length,
+      file.name,
+      CHAT_SAMPLE_PROMPTS_DESTRUCTIVE_IMPORT_MESSAGES,
+    )
+    if (confirmOptions && !(await confirm(confirmOptions))) return
 
     onError(null)
     try {
@@ -182,7 +194,7 @@ export function ChatSamplePromptsPanel({ onError }: { onError: (e: string | null
         <button type="button" className="btn btn--gray" onClick={addRow}>
           サンプルを追加
         </button>
-        <button type="button" className="btn btn--gray" onClick={resetToInitialSamples}>
+        <button type="button" className="btn btn--gray" onClick={() => void resetToInitialSamples()}>
           既定に戻す
         </button>
       </div>
@@ -245,6 +257,7 @@ export function ChatSamplePromptsPanel({ onError }: { onError: (e: string | null
       {chatSamplePrompts.length === 0 && (
         <p className="hint">サンプルはありません。「サンプルを追加」から作成できます。</p>
       )}
+      {confirmDialog}
     </div>
   )
 }

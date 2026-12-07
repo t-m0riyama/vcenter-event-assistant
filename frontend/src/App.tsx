@@ -386,9 +386,9 @@ export default function App() {
         id: 'chat_samples',
         label: 'チャット',
         panelLabel: 'チャット設定',
-        render: (onError) => (
+        render: (onError, active) => (
           <>
-            <ChatSamplePromptsPanel onError={onError} />
+            <ChatSamplePromptsPanel onError={onError} active={active} />
             <ChatWebSearchPrefsPanel />
           </>
         ),
