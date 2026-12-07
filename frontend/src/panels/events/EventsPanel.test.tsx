@@ -82,6 +82,25 @@ it('相関リンクで開き直すと最小スコアは 10 に戻る', async () 
   expect(screen.getByRole('spinbutton', { name: '最小スコア' })).toHaveValue(10)
 })
 
+it('同じ条件の相関リンクで開き直しても、一覧を取り直す', async () => {
+  const link = `/#/events?vcenter_id=${VC}&from=2026-10-03T00:00:00.000Z&to=2026-10-03T03:00:00.000Z`
+  const open = () => act(() => {
+    window.history.replaceState(null, '', link)
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+  })
+  show()
+  await screen.findByText('HostConnectionLostEvent')
+  open()
+  const eventCalls = () => vi.mocked(apiGet).mock.calls.filter(([path]) => path.startsWith('/api/events'))
+  // 1 回目のリンクの条件で取得し終えてから数える
+  await waitFor(() => expect(eventCalls().at(-1)![0]).toContain(`vcenter_id=${VC}`))
+  await screen.findByText('HostConnectionLostEvent')
+  const afterFirst = eventCalls().length
+  open()
+  await waitFor(() => expect(eventCalls().length).toBe(afterFirst + 1))
+  expect(eventCalls().at(-1)![0]).toBe(eventCalls().at(-2)![0])
+})
+
 describe('タイムラインで見る', () => {
   it('行の発生時刻・vCenter・対象（entity_name）で開くリンクを置く', async () => {
     show()

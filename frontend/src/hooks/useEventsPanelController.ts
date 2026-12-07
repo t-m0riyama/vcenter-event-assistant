@@ -40,6 +40,8 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
   const { timeZone } = useTimeZone()
   const initialLink = readCorrelationRange('events')
   const [linkedRange, setLinkedRange] = useState(initialLink)
+  /** 相関リンクで開き直した回数。同じ条件のリンクでも取り直すよう、一覧の取得条件の ``key`` に混ぜる（API には送らない） */
+  const [linkNonce, setLinkNonce] = useState(0)
   const [vcenterId, setVcenterId] = useState(initialLink?.vcenterId ?? '')
   const [vcenters, setVcenters] = useState<VCenter[]>([])
   useEffect(() => {
@@ -66,7 +68,7 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
     const sync = () => {
       const link = readCorrelationRange('events')
       if (!link) return
-      setLinkedRange(link); setVcenterId(link.vcenterId)
+      setLinkedRange(link); setLinkNonce((n) => n + 1); setVcenterId(link.vcenterId)
       setRangePartsState(zonedRangePartsFromUtcIsoEndpoints(link.from, link.to, timeZone))
       setPage(1); setMinScore(link.minScore ?? DEFAULT_EVENT_LIST_MIN_SCORE); setFilterEventType(link.eventType ?? ''); setFilterSeverity(''); setFilterMessage(''); setFilterComment('')
     }
@@ -114,7 +116,7 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
 
   const listQuery = useMemo((): ListQuery<{ raw: unknown; savesAtStart: number }> => {
     const range = resolveEventApiRange(rangeFromInput, rangeToInput, timeZone)
-    if (!range.ok) return { invalid: true }
+    if (!range.ok) return { invalid: true, message: range.message }
     const q = buildEventListSearchParams({
       limit: pageSize,
       offset: (page - 1) * pageSize,
@@ -122,13 +124,13 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
       range: { from: linkedRange?.from ?? range.from, to: linkedRange?.to ?? range.to },
     }).toString()
     return {
-      key: q,
-      fetch: async () => {
+      key: `${q}#${linkNonce}`,
+      fetch: async (signal) => {
         const savesAtStart = saveCountRef.current
-        return { raw: await apiGet<unknown>(`/api/events?${q}`), savesAtStart }
+        return { raw: await apiGet<unknown>(`/api/events?${q}`, signal), savesAtStart }
       },
     }
-  }, [filters, linkedRange, page, pageSize, rangeFromInput, rangeToInput, timeZone])
+  }, [filters, linkedRange, linkNonce, page, pageSize, rangeFromInput, rangeToInput, timeZone])
 
   const list = useListLoad(listQuery, {
     onData: ({ raw, savesAtStart }) => {
@@ -146,11 +148,8 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
       setTotal(0)
     },
     onStart: () => onError(null),
-    onInvalid: () => {
-      // 期間の入力の誤りは帯に出す
-      const range = resolveEventApiRange(rangeFromInput, rangeToInput, timeZone)
-      if (!range.ok) onError(range.message)
-    },
+    // 期間の入力の誤りは帯に出す
+    onInvalid: (message) => onError(message ?? null),
   })
   const { status, load, retry, retrying, reloadIfFailed, listError, fetchedAt } = list
 

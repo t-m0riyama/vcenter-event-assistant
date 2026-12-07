@@ -104,6 +104,69 @@ describe('useListLoad', () => {
     expect(fetch).toHaveBeenCalledTimes(1)
   })
 
+  it('入力の誤りの理由が変わったら onInvalid を呼び直す', () => {
+    const { rerender, onInvalid } = setup({ query: { invalid: true, message: '開始が終了より後です' } })
+    expect(onInvalid).toHaveBeenLastCalledWith('開始が終了より後です')
+    rerender({ query: { invalid: true, message: '終了の時刻を解釈できません' } })
+    expect(onInvalid).toHaveBeenLastCalledWith('終了の時刻を解釈できません')
+    expect(onInvalid).toHaveBeenCalledTimes(2)
+  })
+
+  it('新しい要求を出したら古い要求を取り消し、アンマウントしたら応答を捨てる', async () => {
+    const signals: AbortSignal[] = []
+    const pending = deferred<string>()
+    const fetchA = vi.fn((signal: AbortSignal) => { signals.push(signal); return pending.promise })
+    const { rerender, unmount, onData } = setup({ query: { key: 'a', fetch: fetchA } })
+    rerender({ query: { key: 'b', fetch: fetchA } })
+    expect(signals[0].aborted).toBe(true)
+    expect(signals[1].aborted).toBe(false)
+    unmount()
+    expect(signals[1].aborted).toBe(true)
+    await act(async () => pending.resolve('late'))
+    expect(onData).not.toHaveBeenCalled()
+  })
+
+  it('force は同じ条件の進行中の取得に合流せず、新しく取り直す（変更の後の取り直し）', async () => {
+    const before = deferred<string>()
+    const after = deferred<string>()
+    const fetch = vi.fn().mockReturnValueOnce(before.promise).mockReturnValueOnce(after.promise)
+    const { result, shown } = setup({ query: { key: 'a', fetch } })
+    let reload!: Promise<void>
+    act(() => {
+      reload = result.current.load({ background: true, force: true })
+    })
+    expect(fetch).toHaveBeenCalledTimes(2)
+    await act(async () => {
+      before.resolve('before the change')
+      after.resolve('after the change')
+      await reload
+    })
+    expect(shown).toEqual(['after the change'])
+  })
+
+  it('進行中の取得に合流した再試行も、条件を変えたら「再試行中」を解く', async () => {
+    const first = deferred<string>()
+    const { result, rerender } = setup({ query: { key: 'a', fetch: () => first.promise } })
+    await act(async () => first.reject(new Error('down')))
+
+    // 失敗中の自動更新が進行中に「再試行」を押す（その取得に合流する）
+    const refreshing = deferred<string>()
+    rerender({ query: { key: 'a', fetch: () => refreshing.promise } })
+    act(() => {
+      void result.current.load({ background: true })
+    })
+    act(() => {
+      void result.current.retry()
+    })
+    expect(result.current.retrying).toBe(true)
+
+    const b = deferred<string>()
+    rerender({ query: { key: 'b', fetch: () => b.promise } })
+    await waitFor(() => expect(result.current.retrying).toBe(false))
+    await act(async () => b.reject(new Error('down again')))
+    expect(result.current.retrying).toBe(false)
+  })
+
   // PR #520 で Codex が見つけた 3 つの競合
   it('自動更新は、同じ条件の進行中の取得を追い越さずにその結果を待つ', async () => {
     const first = deferred<string>()

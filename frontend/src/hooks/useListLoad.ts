@@ -14,25 +14,38 @@ export type ListLoadOptions = {
    * ``onStart``（上の帯の知らせを消すなど）も呼ばない。
    */
   background?: boolean
+  /**
+   * 同じ条件の進行中の取得に合流せず、新しく取り直す。解消・削除などの変更の後の取り直しに使う
+   * （変更の前に始まった自動更新の応答は、変更の前の一覧を持つため）。``background`` と一緒に使うと表示を残したまま取り直す。
+   *
+   * ``load`` は描画の後の条件を読む。同じハンドラの中で ``setPage`` などを呼んだ直後に ``load`` を呼ぶと、前の条件で取る。
+   */
+  force?: boolean
 }
 
 /**
  * 今の取得条件。
  * - ``key`` は条件を表す文字列（クエリ文字列など）。同じ ``key`` なら同じ一覧とみなす。``key`` が変わると取り直す。
- * - ``{ invalid: true }`` は入力の誤りで取得しない。
+ * - ``{ invalid: true, message }`` は入力の誤りで取得しない。``message`` が変わると ``onInvalid`` を呼び直す。
  * - ``null`` は取得しない（一覧を表示していない間など）。状態はそのまま残す。
  */
-export type ListQuery<T> = { key: string; fetch: () => Promise<T> } | { invalid: true } | null
+export type ListQuery<T> =
+  | { key: string; fetch: (signal: AbortSignal) => Promise<T> }
+  | { invalid: true; message?: string }
+  | null
 
 export type ListLoadCallbacks<T> = {
-  /** 取得できたデータを表示に反映する。件数が減ってページを補正したときは反映せずに true を返す（補正後の取得を待つ） */
+  /**
+   * 取得できたデータを表示に反映する。件数が減ってページを補正したときは反映せずに true を返す（補正後の取得を待つ）。
+   * true は ``key`` が必ず変わるとき（ページを変えたとき）だけ返す。変わらないと読み込み中のまま止まる。
+   */
   onData: (data: T) => boolean | void
   /** 表示中の一覧を消す（別の条件の取得が失敗したときと、入力が誤っているとき） */
   onClear: () => void
   /** 読み込み中を出す取得を始めたとき（上の帯の知らせを消すなど） */
   onStart?: () => void
   /** 入力の誤りで取得しないとき（理由を上の帯に出すなど） */
-  onInvalid?: () => void
+  onInvalid?: (message: string | undefined) => void
 }
 
 export type ListLoad = ReturnType<typeof useListLoad>
@@ -79,6 +92,14 @@ export function useListLoad<T>(query: ListQuery<T>, callbacks: ListLoadCallbacks
   const requestSeqRef = useRef(0)
   /** 進行中の取得。自動更新・再試行が同じ条件の取得を追い越して、応答を捨て続けないようにする。 */
   const inFlightRef = useRef<{ seq: number; key: string; promise: Promise<void> } | null>(null)
+  /** 最新の要求の取り消し。新しい要求を出したときと、アンマウントしたときに古い要求を取り消す。 */
+  const abortRef = useRef<AbortController | null>(null)
+  /** 古い取得を無効にする（応答は捨て、要求は取り消す）。 */
+  const invalidate = useCallback(() => {
+    abortRef.current?.abort()
+    abortRef.current = null
+    return ++requestSeqRef.current
+  }, [])
   /** 「再試行」で始めた（または待っている）取得の連番。条件が変わってその取得が無効になったら「再試行中…」を解く。 */
   const retrySeqRef = useRef<number | null>(null)
   const retryRequestedRef = useRef(false)
@@ -107,11 +128,11 @@ export function useListLoad<T>(query: ListQuery<T>, callbacks: ListLoadCallbacks
     if (current === null) return
     if ('invalid' in current) {
       // 取得中の応答は捨てる
-      ++requestSeqRef.current
+      invalidate()
       retryRequestedRef.current = false
       endRetry()
       // 取得していないので、前の条件の一覧や失敗の欄は残さず、件数も 0 と出さない
-      cb.onInvalid?.()
+      cb.onInvalid?.(current.message)
       rowsKeyRef.current = null
       attemptedKeyRef.current = null
       cb.onClear()
@@ -122,7 +143,7 @@ export function useListLoad<T>(query: ListQuery<T>, callbacks: ListLoadCallbacks
     }
     const { key, fetch } = current
     const inFlight = inFlightRef.current
-    if (options.background === true && inFlight && inFlight.seq === requestSeqRef.current && inFlight.key === key) {
+    if (options.background === true && options.force !== true && inFlight && inFlight.seq === requestSeqRef.current && inFlight.key === key) {
       // 同じ条件の取得が進行中。新しい要求は出さず、その結果を待つ（間隔より遅い応答でも、いつか表示に反映される）
       if (retryRequestedRef.current) {
         retryRequestedRef.current = false
@@ -130,7 +151,9 @@ export function useListLoad<T>(query: ListQuery<T>, callbacks: ListLoadCallbacks
       }
       return inFlight.promise
     }
-    const seq = ++requestSeqRef.current
+    const seq = invalidate()
+    const controller = new AbortController()
+    abortRef.current = controller
     trackRetry(seq)
     const isCurrent = () => seq === requestSeqRef.current
     const background =
@@ -148,11 +171,12 @@ export function useListLoad<T>(query: ListQuery<T>, callbacks: ListLoadCallbacks
     } finally {
       if (inFlightRef.current?.seq === seq) inFlightRef.current = null
       if (retrySeqRef.current === seq) endRetry()
+      if (abortRef.current === controller) abortRef.current = null
     }
 
     async function fetchAndApply(): Promise<void> {
       try {
-        const data = await fetch()
+        const data = await fetch(controller.signal)
         if (!isCurrent()) return
         if (cb.onData(data) === true) {
           // 件数が減ってページが範囲の外になった。補正したページの読み込みを待つ（空の一覧を出さない）
@@ -179,9 +203,14 @@ export function useListLoad<T>(query: ListQuery<T>, callbacks: ListLoadCallbacks
         setStatus('error')
       }
     }
-  }, [setStatus, trackRetry, endRetry])
+  }, [setStatus, trackRetry, endRetry, invalidate])
 
-  const queryKey = query === null ? null : 'invalid' in query ? INVALID_KEY : query.key
+  // アンマウントしたら要求を取り消し、届いた応答も捨てる
+  useEffect(() => () => {
+    invalidate()
+  }, [invalidate])
+
+  const queryKey = query === null ? null : 'invalid' in query ? `${INVALID_KEY}${query.message ?? ''}` : query.key
   useEffect(() => {
     if (queryKey === null) return
     void load()
