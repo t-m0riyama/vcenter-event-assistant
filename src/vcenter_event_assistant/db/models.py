@@ -13,6 +13,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    PrimaryKeyConstraint,
     SmallInteger,
     String,
     Text,
@@ -686,6 +687,43 @@ class CollectorRunState(Base):
     events_inserted: Mapped[int] = mapped_column(Integer, default=0)
     metrics_inserted: Mapped[int] = mapped_column(Integer, default=0)
     logs_inserted: Mapped[int] = mapped_column(Integer, default=0)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class CollectorRun(Base):
+    """収集の実行 1 回ごとの履歴（Issue #571）。
+
+    ``collector_run_states`` は収集処理と vCenter の組ごとに最新の 1 件だけを持ち、上書きする。
+    この表は実行のたびに 1 行を足し、``collector_run_retention_days`` を過ぎた行を定期の削除で消す。
+    開始と終了はアプリの時計で記録する。``error_message`` は ``collector_run_states`` と同じく
+    秘密の値を含まない要約（``plugins.runtime._safe_error``）で、``error_type`` は例外の型の名前
+    （外部プラグインではプラグイン側の型の名前）。``truncated`` は、件数の上限などで取得を途中で切り、
+    情報源に読み残しがあった回に立つ（``CollectionBatch.truncated``）。
+    """
+
+    __tablename__ = "collector_runs"
+    __table_args__ = (
+        PrimaryKeyConstraint("id", name="pk_collector_runs"),
+        CheckConstraint("status IN ('ok', 'failed')", name="ck_collector_runs_status"),
+        Index("ix_collector_runs_vcenter_collector_started", "vcenter_id", "collector_id", "started_at"),
+        Index("ix_collector_runs_started_at", "started_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    vcenter_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("vcenters.id", ondelete="CASCADE", name="fk_collector_runs_vcenter_id"),
+    )
+    collector_id: Mapped[str] = mapped_column(String(64))
+    collector_version: Mapped[str] = mapped_column(String(64), default="")
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(16))
+    events_inserted: Mapped[int] = mapped_column(Integer, default=0)
+    metrics_inserted: Mapped[int] = mapped_column(Integer, default=0)
+    logs_inserted: Mapped[int] = mapped_column(Integer, default=0)
+    truncated: Mapped[bool] = mapped_column(Boolean, default=False)
+    error_type: Mapped[str | None] = mapped_column(String(128), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 

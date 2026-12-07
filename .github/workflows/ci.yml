@@ -306,7 +306,7 @@ jobs:
         with:
           version: "0.10.4"
       - run: uv sync --locked --all-groups
-      - name: Verify timeline filtering, patterns, config changes, inventory, incidents, and alarms
+      - name: Verify timeline filtering, patterns, config changes, inventory, incidents, alarms, and collector runs
         run: >-
           uv run --no-sync pytest -q tests/services/test_aggregation_dialects.py tests/services/test_inventory.py
           tests/test_inventory_api.py tests/services/test_inventory_config.py tests/test_incident_timeline_config_changes.py
@@ -316,7 +316,7 @@ jobs:
           tests/test_diagnostics_api.py tests/test_diagnostics_catalog.py
           tests/test_diagnostics_worker.py tests/test_diagnostics_runs_api.py
           tests/test_diagnostics_ssh_integration.py tests/test_diagnostics_procedures.py
-          tests/test_vcenter_alarms.py
+          tests/test_vcenter_alarms.py tests/test_collector_runs.py
           -k postgres
         env:
           VEA_TEST_POSTGRES_URL: postgresql+asyncpg://vea_ci:vea_ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/vea_ci

@@ -1550,3 +1550,111 @@ async def test_vcenter_alarm_task_snapshots_migration_round_trip(tmp_path, backe
                 await transaction.rollback()
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+async def test_collector_runs_migration_round_trip(tmp_path, backend) -> None:
+    """実行の履歴の表（Issue #571）は、名前の付いた制約と索引を持ち、戻して再適用でき、vCenter の削除で行も消える。"""
+    import os
+    from uuid import uuid4
+
+    from alembic import command
+    from sqlalchemy import Uuid, bindparam
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from vcenter_event_assistant.db.alembic_runner import _run_with_connection, alembic_config
+
+    if backend == "postgres":
+        url = os.environ.get("VEA_TEST_POSTGRES_URL")
+        if not url:
+            pytest.skip("VEA_TEST_POSTGRES_URL must point to a dedicated test DB")
+    else:
+        url = f"sqlite+aiosqlite:///{tmp_path / 'collector_runs.db'}"
+    settings = get_settings().model_copy(update={"database_url": url})
+    cfg = alembic_config(settings=settings)
+    engine = create_async_engine(url)
+    if backend == "sqlite":
+        from sqlalchemy import event
+
+        @event.listens_for(engine.sync_engine, "connect")
+        def _enable_foreign_keys(dbapi_connection, _record) -> None:
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+    def upgrade(sync_conn) -> None:
+        _run_with_connection(sync_conn, cfg, lambda cc: command.upgrade(cc, "7d8e9f0a1b2c"))
+
+    def downgrade(sync_conn) -> None:
+        _run_with_connection(sync_conn, cfg, lambda cc: command.downgrade(cc, "6c7d8e9f0a1b"))
+        assert not inspect(sync_conn).has_table("collector_runs")
+        assert inspect(sync_conn).has_table("collector_run_states")
+
+    def check(sync_conn) -> None:
+        inspector = inspect(sync_conn)
+        columns = {c["name"]: c for c in inspector.get_columns("collector_runs")}
+        assert set(columns) == {
+            "id", "vcenter_id", "collector_id", "collector_version", "started_at", "finished_at", "status",
+            "events_inserted", "metrics_inserted", "logs_inserted", "truncated", "error_type", "error_message",
+        }
+        assert [name for name, c in columns.items() if c["nullable"]] == ["error_type", "error_message"]
+        pk = inspector.get_pk_constraint("collector_runs")
+        assert pk["constrained_columns"] == ["id"]
+        if backend == "postgres":
+            # SQLite は主キーの制約の名前を読み返せない。
+            assert pk["name"] == "pk_collector_runs"
+        [key] = inspector.get_foreign_keys("collector_runs")
+        assert (key["name"], key["referred_table"], key["options"]["ondelete"]) == (
+            "fk_collector_runs_vcenter_id", "vcenters", "CASCADE",
+        )
+        assert {c["name"] for c in inspector.get_check_constraints("collector_runs")} == {"ck_collector_runs_status"}
+        assert {i["name"]: i["column_names"] for i in inspector.get_indexes("collector_runs")} == {
+            "ix_collector_runs_vcenter_collector_started": ["vcenter_id", "collector_id", "started_at"],
+            "ix_collector_runs_started_at": ["started_at"],
+        }
+
+    vcenter_id = uuid4()
+    insert_run = text(
+        """INSERT INTO collector_runs
+            (vcenter_id, collector_id, collector_version, started_at, finished_at, status,
+             events_inserted, metrics_inserted, logs_inserted, truncated)
+            VALUES (:id, 'builtin.vcenter.events', '1', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, :status,
+             0, 0, 0, false)"""
+    ).bindparams(bindparam("id", type_=Uuid()))
+
+    async def check_rows(conn) -> None:
+        await conn.execute(
+            text("""INSERT INTO vcenters
+                (id, name, host, protocol, port, username, password, verify_ssl, is_enabled, created_at)
+                VALUES (:id, 'runs', 'vc.example', 'https', 443, 'u', 'p', true, true, CURRENT_TIMESTAMP)""")
+            .bindparams(bindparam("id", type_=Uuid())),
+            {"id": vcenter_id},
+        )
+        await conn.execute(insert_run, {"id": vcenter_id, "status": "ok"})
+        nested = await conn.begin_nested()
+        with pytest.raises(IntegrityError):
+            await conn.execute(insert_run, {"id": vcenter_id, "status": "running"})
+        await nested.rollback()
+        await conn.execute(
+            text("DELETE FROM vcenters WHERE id = :id").bindparams(bindparam("id", type_=Uuid())),
+            {"id": vcenter_id},
+        )
+        assert await conn.scalar(text("SELECT count(*) FROM collector_runs")) == 0
+
+    try:
+        async with engine.connect() as conn:
+            async with conn.begin() as transaction:
+                if backend == "postgres":
+                    schema = f"collector_runs_{uuid4().hex}"
+                    await conn.execute(text(f"CREATE SCHEMA {schema}"))
+                    await conn.execute(text(f"SET LOCAL search_path TO {schema}"))
+                for _ in range(2):
+                    await conn.run_sync(upgrade)
+                    await conn.run_sync(check)
+                    await check_rows(conn)
+                    await conn.run_sync(downgrade)
+                await transaction.rollback()
+    finally:
+        await engine.dispose()

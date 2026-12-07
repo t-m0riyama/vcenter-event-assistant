@@ -113,6 +113,14 @@ class DatabaseSettingsMixin(BaseModel):
         ge=0,
         description="Delete closed alarm intervals ended more than this many days ago (ended_at). 0 disables purge.",
     )
+    collector_run_retention_days: int = Field(
+        default=30,
+        ge=0,
+        description=(
+            "Delete collector run history older than this many days (started_at). 0 disables purge. "
+            "The latest result per collector and vCenter (collector_run_states) is never purged."
+        ),
+    )
     digest_retention_days: int = Field(
         default=365,
         ge=0,

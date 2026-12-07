@@ -10,6 +10,11 @@ from pathlib import Path
 from typing import Any, Mapping
 
 
+#: 画面と API（``PATCH /api/plugins/collectors/{id}``）で設定できるタイムアウトの上限（秒）。
+#: 実行の履歴の API は、これを実行の長さの上限とみなして期間の検索を絞る。
+MAX_COLLECTOR_TIMEOUT_SECONDS = 86400
+
+
 @dataclass(frozen=True, slots=True)
 class CollectorConfig:
     enabled: bool
