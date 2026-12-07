@@ -129,6 +129,10 @@
 
 - `POST /api/ingest/run`  
   有効な全 vCenter に対して手動インジェストを実行。
+- `GET /api/plugins/collectors/runs?from=&to=`（閲覧者以上）  
+  収集の実行の履歴（Issue #571）。`from <= started_at <= to`（両端を含む）の実行を、`started_at` と `id` の新しい順に返す。`collector_id`・`vcenter_id` で絞れる。`limit`（既定 50、最大 200）・`offset` で分け、`total` に件数を返す。各行は結果（`ok`・`failed`）、取り込んだ件数、読み残しの印（`truncated`）、例外の型の名前（`error_type`）と要約（`error`）を持つ。保持は `COLLECTOR_RUN_RETENTION_DAYS`（既定 30 日）。
+- `GET /api/plugins/collectors/event-spans?from=&to=`（閲覧者以上）  
+  イベントを取りこぼさずに取った範囲（`event_collection_spans`、Issue #443）。範囲は半開区間 `[span_start, span_end)` で、期間 `[from, to]` に重なるもの（`span_start <= to` かつ `span_end > from`）を、`span_start` の新しい順、同じ始まりはコレクタの ID のバイト順に返す。絞り込みとページ分けは実行の履歴と同じ。
 - `GET /api/digests`
 - `GET /api/digests/{digest_id}`
 - `POST /api/digests/run`  
@@ -217,6 +221,7 @@
   - `INVENTORY_SYNC_ENABLED`, `INVENTORY_SYNC_INTERVAL_SECONDS`, `INVENTORY_SYNC_TIMEOUT_SECONDS`
   - `EVENT_RETENTION_DAYS`
   - `METRIC_RETENTION_DAYS`
+  - `COLLECTOR_RUN_RETENTION_DAYS`（収集の実行の履歴 `collector_runs` の保持。既定 30 日、0 で削除しない）
 - ジョブ:
   - `SCHEDULER_ENABLED`
   - `ALERT_EVAL_INTERVAL_SECONDS`

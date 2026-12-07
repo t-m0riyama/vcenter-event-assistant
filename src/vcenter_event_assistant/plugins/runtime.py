@@ -45,6 +45,7 @@ from vcenter_event_assistant.plugins.remote import (
 from vcenter_event_assistant.plugins.wire import ConnectionParams
 from vcenter_event_assistant.services.baseline.dirty import DirtyKey, dirty_keys, upsert_dirty_hours
 from vcenter_event_assistant.services.baseline.spans import record_event_range
+from vcenter_event_assistant.services.collector_runs import record_collector_run
 from vcenter_event_assistant.services.ingestion import _insert_on_conflict_do_nothing, persist_events
 from vcenter_event_assistant.services.log_patterns.ledger import LOG_PATTERN_RETURNING, update_ledger
 from vcenter_event_assistant.services.log_patterns.masking import (
@@ -131,6 +132,19 @@ def _safe_error(exc: BaseException) -> str:
     return f"{type(exc).__name__}: collector execution failed"
 
 
+def _error_type(exc: BaseException) -> str:
+    """実行の履歴の ``error_type`` に載せる型の名前。
+
+    :func:`_safe_error` の先頭（``型名: ...`` の型名）と同じものを返す。ワーカー越しの失敗は
+    プラグイン側の型名（またはワーカーの定型句）で、``CollectorWorkerError`` そのものではない。
+    """
+    if is_vcenter_protocol_policy_error(exc):
+        return VCenterProtocolPolicyError.__name__
+    if isinstance(exc, CollectorWorkerError):
+        return str(exc) or type(exc).__name__
+    return type(exc).__name__
+
+
 def _connection_params(vcenter: VCenter, settings: Settings) -> ConnectionParams:
     """インプロセス実行とワーカーへの転送で共有する接続パラメータ。"""
     return ConnectionParams(
@@ -186,12 +200,12 @@ async def _state_row(
 
 
 async def _mark_started(
-    settings: Settings, vcenter_id, registration: CollectorRegistration
+    settings: Settings, vcenter_id, registration: CollectorRegistration, started_at: datetime,
 ) -> None:
     async with session_scope(settings=settings) as session:
         row = await _state_row(session, vcenter_id, registration)
         row.status = "running"
-        row.last_started_at = datetime.now(timezone.utc)
+        row.last_started_at = started_at
         row.error_message = None
 
 
@@ -363,7 +377,10 @@ async def run_collector_for_vcenter(
     if _limiter is None:
         _limiter = asyncio.Semaphore(settings.ingestion_concurrency)
     async with lock, _limiter:
-        await _mark_started(settings, vcenter_id, registration)
+        started_at = utcnow()
+        await _mark_started(settings, vcenter_id, registration, started_at)
+        truncated = False
+        error_type: str | None = None
         try:
             async with session_scope(settings=settings) as session:
                 vc = (
@@ -419,7 +436,8 @@ async def run_collector_for_vcenter(
             events, metrics, logs = await _persist_batch(
                 settings, vcenter_id, registration, batch
             )
-            return CollectorRunResult(registration.plugin_id, "ok", events, metrics, logs_inserted=logs)
+            truncated = batch.truncated is True
+            result = CollectorRunResult(registration.plugin_id, "ok", events, metrics, logs_inserted=logs)
         except Exception as exc:
             logger.exception(
                 "collector execution failed plugin_id=%s vcenter_id=%s",
@@ -427,5 +445,24 @@ async def run_collector_for_vcenter(
                 vcenter_id,
             )
             error = _safe_error(exc)
+            error_type = _error_type(exc)
             await _mark_failed(settings, vcenter_id, registration, error)
-            return CollectorRunResult(registration.plugin_id, "failed", error=error)
+            result = CollectorRunResult(registration.plugin_id, "failed", error=error)
+        # 履歴は収集のデータと別のトランザクションで書く（書き込みの失敗で収集を巻き戻さない）。
+        # try の外に置き、履歴の失敗が収集の失敗として記録されないようにする。
+        await record_collector_run(
+            settings,
+            vcenter_id=vcenter_id,
+            collector_id=registration.plugin_id,
+            collector_version=registration.plugin.manifest.version,
+            started_at=started_at,
+            finished_at=utcnow(),
+            status="ok" if result.status == "ok" else "failed",
+            events_inserted=result.events_inserted,
+            metrics_inserted=result.metrics_inserted,
+            logs_inserted=result.logs_inserted,
+            truncated=truncated,
+            error_type=error_type,
+            error_message=result.error,
+        )
+        return result

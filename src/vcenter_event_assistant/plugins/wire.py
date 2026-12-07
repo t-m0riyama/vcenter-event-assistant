@@ -232,6 +232,7 @@ def batch_to_json(batch: CollectionBatch) -> dict[str, Any]:
         ],
         "next_cursor": batch.next_cursor,
         "event_range": _event_range_to_json(batch.event_range),
+        "truncated": batch.truncated is True,
     }
 
 
@@ -334,6 +335,8 @@ def batch_from_json(raw: dict[str, Any]) -> CollectionBatch:
         ),
         next_cursor=raw.get("next_cursor"),
         event_range=_event_range_from_json(raw.get("event_range")),
+        # 印を知らない版のワーカーはキーを送らない。真偽値の true だけを印とみなす。
+        truncated=raw.get("truncated") is True,
         logs=tuple(LogRecordInput(
             source_id=str(r["source_id"]), host=str(r["host"]), log_kind=str(r["log_kind"]),
             file_generation=str(r["file_generation"]), byte_offset=int(r["byte_offset"]),

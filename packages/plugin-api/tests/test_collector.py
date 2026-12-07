@@ -585,3 +585,19 @@ class TestSubclassingAConcreteCollector:
 
             class Nameless(MetricCollector):
                 pass
+
+
+async def test_a_truncated_run_marks_the_batch_as_truncated(captured: datetime) -> None:
+    """上限で切った回は、範囲を主張しなくても読み残しの印が付く（Issue #571）。"""
+    collector = Truncating()
+    batch = await collector.collect(make_context(previous_cursor=_PREVIOUS))
+    assert batch.truncated is True
+
+
+async def test_a_complete_run_is_not_truncated(captured: datetime) -> None:
+    batch = await ClaimingEvents().collect(make_context(previous_cursor=_PREVIOUS))
+    assert batch.truncated is False
+
+
+def test_a_batch_is_not_truncated_by_default() -> None:
+    assert CollectionBatch().truncated is False

@@ -174,6 +174,7 @@ async def test_builtin_event_collectors_continue_the_range_on_the_next_run() -> 
 
     assert batch.event_range is not None
     assert batch.event_range.start == previous - timedelta(seconds=1)
+    assert batch.truncated is False
 
 
 async def test_the_tasks_collector_claims_the_range_from_the_first_run() -> None:
@@ -208,6 +209,8 @@ async def test_a_truncated_task_fetch_claims_nothing(monkeypatch: pytest.MonkeyP
 
     assert batch.event_range is None
     assert batch.next_cursor == newest.isoformat()
+    # 範囲は主張しなくても、読み残しの印は付く（Issue #571）。
+    assert batch.truncated is True
 
 
 async def test_a_truncated_event_fetch_claims_only_up_to_the_newest_event_read(
@@ -230,6 +233,7 @@ async def test_a_truncated_event_fetch_claims_only_up_to_the_newest_event_read(
 
     assert batch.event_range == CollectedRange(previous - timedelta(seconds=1), newest)
     assert batch.next_cursor == newest.isoformat()
+    assert batch.truncated is True
 
 
 async def test_a_truncated_fetch_without_events_claims_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -241,6 +245,7 @@ async def test_a_truncated_fetch_without_events_claims_nothing(monkeypatch: pyte
         EventsCollector(), connection=FakeServiceInstance(), previous_cursor="2026-03-01T10:00:00+00:00"
     )
     assert batch.event_range is None
+    assert batch.truncated is True
 
 
 def test_reading_exactly_up_to_the_page_limit_is_not_truncation() -> None:

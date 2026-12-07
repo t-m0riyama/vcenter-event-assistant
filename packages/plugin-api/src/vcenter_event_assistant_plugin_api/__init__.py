@@ -180,6 +180,9 @@ class CollectionBatch:
     #: イベントを取りこぼさずに取った範囲。``None`` は「範囲を主張しない」（既定）。
     #: 主張するのは、範囲の中の失敗を握りつぶさず例外にしているコレクタだけにすること。
     event_range: CollectedRange | None = None
+    #: 件数の上限などで取得を途中で切り、情報源に読み残しがあるか（既定は ``False``）。
+    #: アプリは収集の実行の履歴に印として残す。続きは次の回に読む前提で、バッチは通常どおり保存する。
+    truncated: bool = False
 
 
 @dataclass(frozen=True, slots=True)

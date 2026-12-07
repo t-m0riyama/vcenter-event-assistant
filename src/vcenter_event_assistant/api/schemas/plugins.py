@@ -108,3 +108,59 @@ class CollectorReloadResponse(BaseModel):
     jobs_removed: list[str]
     jobs_rescheduled: list[str]
     collectors: list[CollectorStatusRead]
+
+
+class CollectorRunRead(BaseModel):
+    """収集の実行 1 回分の履歴（Issue #571）。"""
+
+    id: int
+    collector_id: str
+    collector_version: str
+    vcenter_id: uuid.UUID
+    vcenter_name: str
+    started_at: datetime
+    finished_at: datetime
+    status: Literal["ok", "failed"]
+    events_inserted: int
+    metrics_inserted: int
+    logs_inserted: int
+    #: 件数の上限などで取得を途中で切り、情報源に読み残しがあった回。
+    truncated: bool
+    #: 例外の型の名前（外部プラグインではプラグイン側の型の名前）。成功した回は ``None``。
+    error_type: str | None
+    #: 最新の結果（``CollectorRunStatusRead.error``）と同じ、秘密の値を含まない要約。
+    error: str | None
+
+    @field_validator("started_at", "finished_at", mode="before")
+    @classmethod
+    def datetimes_to_utc(cls, value: object) -> datetime:
+        return _normalize_to_utc(value)
+
+
+class CollectorRunListResponse(BaseModel):
+    items: list[CollectorRunRead]
+    total: int
+
+
+class EventCollectionSpanRead(BaseModel):
+    """イベントのコレクタが取りこぼさずに取った範囲 ``[span_start, span_end)``（Issue #443）。
+
+    ``claimed_end`` はコレクタが主張した、アプリの時刻で丸める前の終わり。
+    """
+
+    collector_id: str
+    vcenter_id: uuid.UUID
+    vcenter_name: str
+    span_start: datetime
+    span_end: datetime
+    claimed_end: datetime
+
+    @field_validator("span_start", "span_end", "claimed_end", mode="before")
+    @classmethod
+    def datetimes_to_utc(cls, value: object) -> datetime:
+        return _normalize_to_utc(value)
+
+
+class EventCollectionSpanListResponse(BaseModel):
+    items: list[EventCollectionSpanRead]
+    total: int

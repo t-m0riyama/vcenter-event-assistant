@@ -72,6 +72,7 @@ from vcenter_event_assistant.plugins.registry import (
     build_collector_registry,
     set_collector_registry,
 )
+from vcenter_event_assistant.services.collector_runs import purge_old_collector_runs
 from vcenter_event_assistant.services.ingest_runner import run_registered_collector
 
 if TYPE_CHECKING:
@@ -163,6 +164,9 @@ async def purge_retention(settings: Settings) -> None:
             n_al = await purge_old_alarm_intervals(session, settings=settings)
             if n_al:
                 logger.info("purged old alarm intervals count=%s", n_al)
+            n_cr = await purge_old_collector_runs(session, settings=settings)
+            if n_cr:
+                logger.info("purged old collector runs count=%s", n_cr)
             n_bl = await purge_old_baseline(session, settings=settings)
             if n_bl:
                 logger.info("purged old baseline rollups count=%s", n_bl)

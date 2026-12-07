@@ -60,6 +60,8 @@
 - viewer 以上で使える `GET /api/inventory/top-vms` を追加した。指定期間中、そのホストに所属していた VM の指標別上位と、ホストの CPU・メモリ状態・ディスク遅延のピークを確認できる。
 - **ESXi ホストの CPU Ready・メモリ状態・ディスク最大遅延と、高負荷ホストの上位 VM を収集する組み込みコレクタを追加した。** メモリ圧迫は `mem.state` で判定し、ディスク最大遅延には NFS データストアの読み書き遅延も含める。VM は CPU Ready、Co-Stop、バルーニング、スワップ、ディスク遅延の各指標で上位 5 台までを記録する。判定の閾値、台数、取得幅は設定で変更できる。[設定方法](docs/userguide/plugins.md#61-高負荷ホストの上位-vm-を収集する設定)
 - 平常時との比較で、イベントのコレクタが取りきれなかった時間帯を過去の週から除く（Issue #443）。組み込みのイベントとタスクのコレクタは、取りこぼさずに取った時刻の範囲を記録する。メトリクスだけが届き、イベントの収集が失敗した時間帯を「0 件の週」として帯に入れない。記録を始める前の週は、これまでどおり集計の有無で選ぶ（新しく足したプラグインの種別も同じ）。外部プラグインは `claims_event_range = True` で同じ扱いにできる（plugin-api 1.8.0）。[プラグインの作り方](docs/development/collector-plugin-authoring.md)
+- 収集の実行の履歴を、実行 1 回ごとに `collector_runs` に残す（Issue #571）。収集処理と vCenter ごとに、開始と終了の時刻、結果、取り込んだ件数、失敗した回の例外の型の名前と要約、1 回の上限に達して読み残した回の印を記録する。これまでは最新の 1 件だけを残し、次の実行で上書きしていた。履歴は `COLLECTOR_RUN_RETENTION_DAYS`（既定 30 日、0 で削除しない）を過ぎると定期の削除で消える。組み込みの収集処理だけで vCenter 1 台あたり 1 日約 2,600 行増える。外部プラグインは、上限で切った回に `CollectionBatch.truncated` を付けられる（plugin-api 1.9.0）。[収集の実行の履歴](docs/operations/backend-operations.md)
+- viewer 以上で使える `GET /api/plugins/collectors/runs` と `GET /api/plugins/collectors/event-spans` を追加した（Issue #571）。収集の実行の履歴と、イベントを取りこぼさずに取った範囲を、期間を指定して取得できる。[API の仕様](docs/development/backend.md#25-収集ダイジェストチャット)
 
 - 通知履歴で、選択した行をまとめて削除できるようにした（管理者）。表示中ページのすべて選択にも対応する。`POST /api/alerts/history/bulk-delete`。[アラート機能の使い方](docs/userguide/alerts.md)
 

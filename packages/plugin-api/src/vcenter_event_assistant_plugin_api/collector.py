@@ -253,7 +253,8 @@ class FetchedEvents:
     Attributes:
         events: 取ったイベント。
         complete: 取得の範囲（``since`` から取得の時刻まで）を取りきったか。件数の上限などで
-            途中で切った回は ``False`` にする。
+            途中で切った回は ``False`` にする。``False`` の回は
+            :attr:`CollectionBatch.truncated` が ``True`` になる。
         covered_until: ``complete=False`` のとき、取りこぼしなく取れた範囲の終わり（含まない）。
             古い順に読む情報源で、読めた中の最大時刻を渡す（同じ時刻のイベントが切れ目の
             後に残りうるので、その時刻は含めない）。分からなければ ``None``（範囲を主張しない）。
@@ -332,6 +333,7 @@ class EventCollector(CollectorBase):
             events=events,
             next_cursor=self.cursor.advance(context.previous_cursor, max_seen, now=captured_at),
             event_range=self._event_range(fetched, since, captured_at, max_seen),
+            truncated=not fetched.complete,
         )
 
     def _event_range(
