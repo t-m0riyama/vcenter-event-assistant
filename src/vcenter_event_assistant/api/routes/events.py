@@ -118,6 +118,7 @@ async def list_events(
     severity_contains: str | None = Query(default=None),
     message_contains: str | None = Query(default=None),
     comment_contains: str | None = Query(default=None),
+    entity_contains: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ) -> EventListResponse:
@@ -143,6 +144,9 @@ async def list_events(
     cm = _strip_query(comment_contains)
     if cm is not None:
         conditions.append(_contains_case_insensitive(EventRecord.user_comment, cm))
+    en = _strip_query(entity_contains)
+    if en is not None:
+        conditions.append(_contains_case_insensitive(EventRecord.entity_name, en))
 
     count_q = select(func.count()).select_from(EventRecord)
     if conditions:

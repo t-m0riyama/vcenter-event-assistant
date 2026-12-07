@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SummaryPanel } from './SummaryPanel'
 import { TimeZoneContext } from '../../datetime/timeZoneContext'
@@ -116,6 +116,106 @@ describe('タイムラインで見る', () => {
     show()
     const row = (await screen.findByText('ホストが切断')).closest('tr')!
     expect(within(row).getByRole('link', { name: /をタイムラインで見る$/ })).toBeInTheDocument()
+  })
+})
+
+describe('要注意イベントの対象の列（Issue #543）', () => {
+  function withVcenters(vcenters: unknown) {
+    vi.mocked(apiGet).mockImplementation(async (path: string) => {
+      if (path.startsWith('/api/vcenters')) {
+        if (vcenters instanceof Error) throw vcenters
+        return vcenters
+      }
+      return summary
+    })
+  }
+
+  function notableTable() {
+    return screen.getByText('ホストが切断').closest('table')!
+  }
+
+  it('見出しに「対象」があり、対象名と「—」を出す', async () => {
+    withVcenters([{ id: VC, name: 'vc-tokyo' }])
+    show()
+    await screen.findByText('ホストが切断')
+    const headers = within(notableTable()).getAllByRole('columnheader').map((h) => h.textContent)
+    expect(headers).toEqual(['時刻', '種別', 'ガイド', '対象', 'スコア', 'メッセージ', '運用メモ', '操作'])
+    const index = headers.indexOf('対象')
+    const named = screen.getByText('ホストが切断').closest('tr')!
+    expect(within(named).getAllByRole('cell')[index]).toHaveTextContent(/^esx01$/)
+    const unnamed = screen.getByText('VM 停止').closest('tr')!
+    expect(within(unnamed).getAllByRole('cell')[index]).toHaveTextContent(/^—$/)
+    expect(document.querySelector('.event-entity-cell__vcenter')).toBeNull()
+  })
+
+  it('対象名から、その vCenter と moid で絞ったタイムラインを開く', async () => {
+    withVcenters([{ id: VC, name: 'vc-tokyo' }])
+    show()
+    const link = await screen.findByRole('link', { name: /^esx01（.*1:00:00.*）の前後を、対象で絞ったタイムラインで開く$/ })
+    const p = linkParams(link)
+    expect(p.get('vcenter_id')).toBe(VC)
+    expect(p.get('entity')).toBe('esx01')
+    expect(p.get('entity_moid')).toBe('host-10')
+  })
+
+  it('vCenter が 2 台以上のときは、対象の下に vCenter 名を添える', async () => {
+    withVcenters([{ id: VC, name: 'vc-tokyo' }, { id: VC2, name: 'vc-osaka' }])
+    show()
+    const named = (await screen.findByText('ホストが切断')).closest('tr')!
+    expect(await within(named).findByText('vc-tokyo', { selector: '.event-entity-cell__vcenter' })).toBeInTheDocument()
+    const unnamed = screen.getByText('VM 停止').closest('tr')!
+    expect(within(unnamed).getByText('vc-osaka', { selector: '.event-entity-cell__vcenter' })).toBeInTheDocument()
+  })
+
+  it('vCenter の一覧を取れなくても、概要は出して vCenter 名だけを省く', async () => {
+    const onError = vi.fn()
+    withVcenters(new Error('boom'))
+    render(
+      <TimeZoneContext.Provider value={{ timeZone: 'UTC', setTimeZone: vi.fn() }}>
+        <SummaryPanel onError={onError} />
+      </TimeZoneContext.Provider>,
+    )
+    expect(await screen.findByRole('link', { name: /^esx01（.*）の前後を、対象で絞ったタイムラインで開く$/ })).toBeInTheDocument()
+    await waitFor(() => expect(vi.mocked(apiGet).mock.calls.some(([p]) => p.startsWith('/api/vcenters'))).toBe(true))
+    expect(document.querySelector('.event-entity-cell__vcenter')).toBeNull()
+    expect(onError).not.toHaveBeenCalledWith(expect.stringContaining('boom'))
+  })
+
+  it('種別は点の後で折り返せるようにする（対象の列に幅を回す）', async () => {
+    withVcenters([{ id: VC, name: 'vc-tokyo' }])
+    show()
+    await screen.findByText('ホストが切断')
+    const cell = notableTable().querySelector('td.summary-notable-type-cell')!
+    expect(cell.textContent).toBe('HostConnectionLostEvent')
+    expect(within(notableTable()).getByText('VmPoweredOffEvent')).toHaveClass('summary-notable-type-cell')
+  })
+
+  it('vCenter の一覧はタブに戻ったときに取り直し、前の要求の遅れた応答で上書きしない', async () => {
+    let resolveFirst!: (value: unknown) => void
+    let vcenterCalls = 0
+    vi.mocked(apiGet).mockImplementation(async (path: string) => {
+      if (path.startsWith('/api/vcenters')) {
+        vcenterCalls += 1
+        if (vcenterCalls === 1) return new Promise((resolve) => { resolveFirst = resolve })
+        return [{ id: VC, name: 'vc-new' }, { id: VC2, name: 'vc-osaka' }]
+      }
+      return summary
+    })
+    const tree = (active: boolean) => (
+      <TimeZoneContext.Provider value={{ timeZone: 'UTC', setTimeZone: vi.fn() }}>
+        <SummaryPanel onError={vi.fn()} active={active} />
+      </TimeZoneContext.Provider>
+    )
+    const { rerender } = render(tree(true))
+    await screen.findByText('ホストが切断')
+    expect(vcenterCalls).toBe(1)
+    rerender(tree(false))
+    rerender(tree(true))
+    expect(await screen.findByText('vc-new', { selector: '.event-entity-cell__vcenter' })).toBeInTheDocument()
+    expect(vcenterCalls).toBe(2)
+    await act(async () => { resolveFirst([{ id: VC, name: 'vc-old' }, { id: VC2, name: 'vc-osaka' }]) })
+    expect(screen.queryByText('vc-old')).not.toBeInTheDocument()
+    expect(screen.getByText('vc-new', { selector: '.event-entity-cell__vcenter' })).toBeInTheDocument()
   })
 })
 
