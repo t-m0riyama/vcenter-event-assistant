@@ -420,18 +420,23 @@ export async function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> 
   return r.json() as Promise<T>
 }
 
-/** JSON POST。204 の場合は body なしとして ``undefined`` を返す。 */
-export async function apiPost<T>(path: string, body: unknown, principalId?: string, signal?: AbortSignal): Promise<T> {
+/** JSON の POST を送る。``readOnly`` は何も変えない問い合わせか（通信断の文言を分ける）。204 は ``undefined`` を返す。 */
+async function postJson<T>(path: string, body: unknown, principalId: string | undefined, signal: AbortSignal | undefined, readOnly: boolean): Promise<T> {
   const r = await send(path, {
     ...fetchNoStore,
     method: 'POST',
     headers: mutationHeaders(),
     body: JSON.stringify(body),
     ...(signal && { signal }),
-  }, principalId)
+  }, principalId, readOnly)
   if (!r.ok) throw await apiError(r)
   if (r.status === 204) return undefined as T
   return r.json() as Promise<T>
+}
+
+/** JSON POST（変更の要求）。204 の場合は body なしとして ``undefined`` を返す。 */
+export async function apiPost<T>(path: string, body: unknown, principalId?: string, signal?: AbortSignal): Promise<T> {
+  return postJson<T>(path, body, principalId, signal, false)
 }
 
 /**
@@ -443,16 +448,7 @@ export async function apiQuery<T>(
   body: unknown,
   options: { principalId?: string; signal?: AbortSignal } = {},
 ): Promise<T> {
-  const r = await send(path, {
-    ...fetchNoStore,
-    method: 'POST',
-    headers: mutationHeaders(),
-    body: JSON.stringify(body),
-    ...(options.signal && { signal: options.signal }),
-  }, options.principalId, true)
-  if (!r.ok) throw await apiError(r)
-  if (r.status === 204) return undefined as T
-  return r.json() as Promise<T>
+  return postJson<T>(path, body, options.principalId, options.signal, true)
 }
 
 /**

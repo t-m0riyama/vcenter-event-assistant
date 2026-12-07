@@ -3,7 +3,7 @@
  */
 import { fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { onUnauthorized, setExpectedPrincipal } from '../api'
+import { MUTATION_NETWORK_ERROR_MESSAGE, onUnauthorized, setExpectedPrincipal } from '../api'
 import { ChangePasswordDialog } from './ChangePasswordDialog'
 
 function fill(current: string, next: string, confirm: string) {
@@ -39,6 +39,14 @@ describe('ChangePasswordDialog', () => {
       current_password: 'old password',
       new_password: 'new long password',
     })
+  })
+
+  it('通信が切れたら、変わったかわからないと伝え、「時間をおいて再度」とは書かない', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new TypeError('Failed to fetch'))))
+    render(<ChangePasswordDialog onClose={() => {}} />)
+    fill('old password', 'new long password', 'new long password')
+    fireEvent.click(screen.getByRole('button', { name: '変更する' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(MUTATION_NETWORK_ERROR_MESSAGE)
   })
 
   it('サーバの理由（400 の detail）を表示する', async () => {
