@@ -1,0 +1,27 @@
+/* 「対象」の列（Issue #543）。イベント一覧と概要の要注意イベントで使う。
+ * 行を高くしないよう、対象名と vCenter 名の 2 段に収める。行の高さは「編集」ボタン（44px）とメッセージの 2 段で決まり、
+ * 対象名 1 段＋vCenter 名 1 段はその内側に入る。
+ * 対象名は FQDN のことが多いので、点の後（withDotBreaks）で折り、それでも長い部分だけ語の途中で折る。 */
+.event-entity-cell {
+  min-width: 6rem;
+  max-width: 12rem;
+  overflow-wrap: anywhere;
+}
+
+/* .timeline-link は 1 行のリンク向け（nowrap・上下の余白）。対象名は折り返せるようにし、余白で行を高くしない */
+.event-entity-cell .timeline-link {
+  display: inline;
+  padding-block: 0;
+  white-space: normal;
+}
+
+/* vCenter 名は 1 行に収め、収まらない分は省略して title で全体を見せる */
+.event-entity-cell__vcenter {
+  display: block;
+  max-width: 12rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-size-caption2);
+  color: var(--color-text-secondary);
+}

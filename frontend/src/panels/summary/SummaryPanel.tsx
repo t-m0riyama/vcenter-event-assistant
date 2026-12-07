@@ -8,7 +8,10 @@ import {
   type EventRow,
   type Summary,
   type SummaryHostMetricRow,
+  type VCenter,
 } from '../../api/schemas'
+import { EventEntityCell } from '../../events/EventEntityCell'
+import { vcenterNameLookup } from '../../events/vcenterNameLookup'
 import { ScoreBadge } from '../../components/badges'
 import { Sparkline } from '../../components/Sparkline'
 import { TimelineLink } from '../../components/TimelineLink'
@@ -55,6 +58,8 @@ export function SummaryPanel({ onError, active = true }: { onError: (e: string |
   const { autoRefreshEnabled, autoRefreshIntervalMinutes } = useAutoRefreshPreferences()
   const [data, setData] = useState<Summary | null>(null)
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [vcenters, setVcenters] = useState<VCenter[]>([])
+  const vcenterNameOf = useMemo(() => vcenterNameLookup(vcenters), [vcenters])
 
   const load = useCallback(
     async (opts?: { silent?: boolean }) => {
@@ -63,11 +68,18 @@ export function SummaryPanel({ onError, active = true }: { onError: (e: string |
       if (!silent) {
         setLoadState('loading')
       }
+      // 要注意イベントの対象に添える vCenter 名（Issue #543）。取れなくても概要は出し、名前だけを省く（帯も出さない）
+      const vcentersPromise = apiGet<unknown>('/api/vcenters').then(
+        (raw) => asArray<VCenter>(raw),
+        () => null,
+      )
       try {
         const q = new URLSearchParams({
           top_notable_min_score: String(topNotableMinScore),
         })
         const raw = await apiGet<unknown>(`/api/dashboard/summary?${q.toString()}`)
+        const nextVcenters = await vcentersPromise
+        if (nextVcenters) setVcenters(nextVcenters)
         setData(parseSummary(raw))
         setLoadState('ready')
       } catch (e) {
@@ -174,6 +186,7 @@ export function SummaryPanel({ onError, active = true }: { onError: (e: string |
               <th>時刻</th>
               <th>種別</th>
               <th>ガイド</th>
+              <th>対象</th>
               <th>スコア</th>
               <th>メッセージ</th>
               <th>運用メモ</th>
@@ -209,6 +222,7 @@ export function SummaryPanel({ onError, active = true }: { onError: (e: string |
                     '—'
                   )}
                 </td>
+                <EventEntityCell event={e} vcenterName={vcenterNameOf(e.vcenter_id)} />
                 <td>
                   <ScoreBadge score={e.notable_score} />
                 </td>

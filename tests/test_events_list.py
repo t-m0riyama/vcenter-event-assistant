@@ -257,6 +257,61 @@ async def test_list_events_comment_contains(client: AsyncClient) -> None:
 
 
 @pytest.mark.asyncio
+async def test_list_events_entity_contains(client: AsyncClient) -> None:
+    """対象名の部分一致（大文字と小文字を区別しない）。件数も同じ条件で数え、対象の無い行は外れる（Issue #543）。"""
+    r = await client.post(
+        "/api/vcenters",
+        json={
+            "name": "ev-entity-filter",
+            "host": "vc7.example",
+            "port": 443,
+            "username": "u",
+            "password": "p",
+            "is_enabled": True,
+        },
+    )
+    assert r.status_code == 201
+    vid = uuid.UUID(r.json()["id"])
+    base = datetime.now(timezone.utc)
+
+    async with session_scope() as session:
+        for i, entity in enumerate(["ESX01.example.local", "esx01-backup", "esx02.example.local", None]):
+            session.add(
+                EventRecord(
+                    vcenter_id=vid,
+                    occurred_at=base - timedelta(minutes=i),
+                    event_type="vim.event.HostConnectionLostEvent",
+                    message="lost",
+                    entity_name=entity,
+                    vmware_key=i + 1,
+                    notable_score=10,
+                )
+            )
+
+    resp = await client.get(
+        "/api/events",
+        params={"vcenter_id": str(vid), "entity_contains": "  esx01 ", "limit": 1},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["total"] == 2
+    assert len(data["items"]) == 1
+    assert data["items"][0]["entity_name"] == "ESX01.example.local"
+
+    resp = await client.get("/api/events", params={"vcenter_id": str(vid), "entity_contains": "example"})
+    assert resp.status_code == 200
+    assert {item["entity_name"] for item in resp.json()["items"]} == {
+        "ESX01.example.local",
+        "esx02.example.local",
+    }
+
+    # 空白だけの条件は付けない（ほかの *_contains と同じ）
+    resp = await client.get("/api/events", params={"vcenter_id": str(vid), "entity_contains": "   "})
+    assert resp.status_code == 200
+    assert resp.json()["total"] == 4
+
+
+@pytest.mark.asyncio
 async def test_list_events_text_filters_with_min_score(client: AsyncClient) -> None:
     r = await client.post(
         "/api/vcenters",

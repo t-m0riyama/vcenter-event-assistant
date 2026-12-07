@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import './EventsPanel.css'
 
 import { logsAroundEvent } from '../../routing/correlationRange'
@@ -8,7 +8,10 @@ import {
 } from '../../datetime/formatIsoInTimeZone'
 import { ZonedRangeFields } from '../../datetime/ZonedRangeFields'
 import { EVENT_PAGE_SIZES } from '../../events/constants'
+import { EventEntityCell } from '../../events/EventEntityCell'
 import { EventTypeGuideBody } from '../../events/EventTypeGuideBody'
+import { vcenterNameLookup } from '../../events/vcenterNameLookup'
+import { withDotBreaks } from '../../events/withDotBreaks'
 import { shouldHighlightEventRowForAction } from '../../events/eventTypeGuideHighlight'
 import { summarizeEventTextFilters } from '../../events/eventFilterSummary'
 import { ScoreBadge, SeverityBadge } from '../../components/badges'
@@ -23,24 +26,6 @@ import { IncidentLinkButton, IncidentLinkDialogProvider } from '../incidents/Inc
 import { useAuth } from '../../auth/useAuth'
 
 /** イベント一覧パネル（フィルタ・ページング・詳細・CSV export）。 */
-/**
- * `vim.event.HostConnectionLostEvent` のような種別を、点の後で折り返せるようにする（Issue #508）。
- * 文字は変えない（`<wbr>` は文字を足さない）ので、選んで写す・読み上げる内容は元のまま。
- */
-function withDotBreaks(text: string) {
-  const parts = text.split('.')
-  return parts.map((part, index) => (
-    <Fragment key={index}>
-      {part}
-      {index < parts.length - 1 && (
-        <>
-          .<wbr />
-        </>
-      )}
-    </Fragment>
-  ))
-}
-
 export function EventsPanel({ onError, active = true }: { onError: (e: string | null) => void; active?: boolean }) {
   const canEditComment = useAuth().hasRole('operator')
   const c = useEventsPanelController(onError)
@@ -67,6 +52,8 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
   const loading = status === 'loading'
   const failed = status === 'error'
   const countUnknown = failed || status === 'invalid'
+  // vCenter が 2 台以上のときだけ、対象の下に vCenter 名を添える（Issue #543）
+  const vcenterNameOf = useMemo(() => vcenterNameLookup(c.vcenters), [c.vcenters])
 
   return (
     <IncidentLinkDialogProvider active={active} className="panel">
@@ -129,12 +116,13 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
           <summary className="toolbar__filters-summary">
             <span className="toolbar__filters-summary__title">絞り込み条件</span>
             <span className="toolbar__filters-summary__preview">
-              {summarizeEventTextFilters(
-                c.filterEventType,
-                c.filterSeverity,
-                c.filterMessage,
-                c.filterComment,
-              )}
+              {summarizeEventTextFilters({
+                eventType: c.filterEventType,
+                entity: c.filterEntity,
+                severity: c.filterSeverity,
+                message: c.filterMessage,
+                comment: c.filterComment,
+              })}
             </span>
           </summary>
           <p className="hint toolbar__filters-hint">
@@ -148,13 +136,25 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
               c.setPage(1)
             }}
           />
-          <div className="toolbar__filters" aria-label="イベントの絞り込み（種別・重大度・メッセージ・コメント）">
+          <div className="toolbar__filters" aria-label="イベントの絞り込み（種別・対象・重大度・メッセージ・コメント）">
             <label>
               種別（含む）
               <input
                 value={c.filterEventType}
                 onChange={(e) => {
                   c.setFilterEventType(e.target.value)
+                  c.setPage(1)
+                }}
+                placeholder="部分一致"
+                autoComplete="off"
+              />
+            </label>
+            <label>
+              対象（含む）
+              <input
+                value={c.filterEntity}
+                onChange={(e) => {
+                  c.setFilterEntity(e.target.value)
                   c.setPage(1)
                 }}
                 placeholder="部分一致"
@@ -214,6 +214,7 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
             <th>時刻</th>
             <th>種別</th>
             <th>ガイド</th>
+            <th>対象</th>
             <th>重大度</th>
             <th>スコア</th>
             <th>メッセージ</th>
@@ -228,7 +229,7 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
                 shouldHighlightEventRowForAction(e.type_guide) ? 'event-row--action-required' : undefined
               }
             >
-              <td>{formatIsoInTimeZone(e.occurred_at, c.timeZone)}</td>
+              <td className="event-time-cell">{formatIsoInTimeZone(e.occurred_at, c.timeZone)}</td>
               <td className="event-type-cell">{withDotBreaks(e.event_type)}</td>
               <td className="event-type-guide-cell">
                 {e.type_guide ? (
@@ -249,6 +250,7 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
                   '—'
                 )}
               </td>
+              <EventEntityCell event={e} vcenterName={vcenterNameOf(e.vcenter_id)} />
               <td>
                 <SeverityBadge severity={e.severity} />
               </td>

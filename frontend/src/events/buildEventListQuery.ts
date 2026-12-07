@@ -8,6 +8,8 @@ export type EventListFilterFields = {
   readonly filterSeverity: string
   readonly filterMessage: string
   readonly filterComment: string
+  /** 対象名（`entity_name`）の部分一致（Issue #543）。 */
+  readonly filterEntity: string
 }
 
 export type EventListUtcRange = {
@@ -28,7 +30,7 @@ export function buildEventListSearchParams(args: {
     limit: String(args.limit),
     offset: String(args.offset),
   })
-  const { minScore, filterEventType, filterSeverity, filterMessage, filterComment } =
+  const { minScore, filterEventType, filterSeverity, filterMessage, filterComment, filterEntity } =
     args.filters
   if (args.filters.vcenterId) q.set('vcenter_id', args.filters.vcenterId)
   if (minScore) q.set('min_score', minScore)
@@ -40,6 +42,8 @@ export function buildEventListSearchParams(args: {
   if (msg) q.set('message_contains', msg)
   const cm = filterComment.trim()
   if (cm) q.set('comment_contains', cm)
+  const en = filterEntity.trim()
+  if (en) q.set('entity_contains', en)
   if (args.range.from) q.set('from', args.range.from)
   if (args.range.to) q.set('to', args.range.to)
   return q

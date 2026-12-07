@@ -142,6 +142,87 @@ describe('タイムラインで見る', () => {
   })
 })
 
+describe('対象の列（Issue #543）', () => {
+  function withVcenters(vcenters: { id: string; name: string }[]) {
+    const rowsImpl = vi.mocked(apiGet).getMockImplementation()!
+    vi.mocked(apiGet).mockImplementation(async (path: string, signal?: AbortSignal) => {
+      if (path.startsWith('/api/vcenters')) return vcenters
+      return rowsImpl(path, signal)
+    })
+  }
+
+  it('見出しの「対象」の列に、対象名と「—」を出す', async () => {
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    const headers = screen.getAllByRole('columnheader').map((h) => h.textContent)
+    // ガイドは種別の説明なので、種別の隣のままにする
+    expect(headers).toEqual(['時刻', '種別', 'ガイド', '対象', '重大度', 'スコア', 'メッセージ', '運用メモ'])
+    const named = screen.getByText('HostConnectionLostEvent').closest('tr')!
+    const cellIndex = headers.indexOf('対象')
+    expect(within(named).getAllByRole('cell')[cellIndex]).toHaveTextContent(/^esx01$/)
+    const unnamed = screen.getByText('VmPoweredOffEvent').closest('tr')!
+    expect(within(unnamed).getAllByRole('cell')[cellIndex]).toHaveTextContent(/^—$/)
+  })
+
+  it('対象名を押すと、その vCenter と moid で絞ったタイムラインを開く。行の「タイムライン」とは名前で区別する', async () => {
+    show()
+    const row = (await screen.findByText('HostConnectionLostEvent')).closest('tr')!
+    const entityLink = within(row).getByRole('link', { name: '対象「esx01」で絞ったタイムラインを開く' })
+    const p = linkParams(entityLink)
+    expect(p.get('vcenter_id')).toBe(VC)
+    expect(p.get('entity')).toBe('esx01')
+    expect(p.get('entity_moid')).toBe('host-10')
+    // 既存の行のリンクは時刻を起点にした名前のまま、1 つだけ
+    expect(within(row).getAllByRole('link', { name: /をタイムラインで見る$/ })).toHaveLength(1)
+  })
+
+  it('vCenter が 1 台のときは vCenter 名を添えない', async () => {
+    withVcenters([{ id: VC, name: 'vc-tokyo' }])
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    await waitFor(() => expect(vi.mocked(apiGet).mock.calls.some(([p]) => p.startsWith('/api/vcenters'))).toBe(true))
+    expect(document.querySelector('.event-entity-cell__vcenter')).toBeNull()
+  })
+
+  it('vCenter が 2 台以上のときは、対象の下に vCenter 名を添える（対象の無い行も）', async () => {
+    withVcenters([{ id: VC, name: 'vc-tokyo' }, { id: VC2, name: 'vc-osaka' }])
+    show()
+    const named = (await screen.findByText('HostConnectionLostEvent')).closest('tr')!
+    expect(await within(named).findByText('vc-tokyo', { selector: '.event-entity-cell__vcenter' })).toBeInTheDocument()
+    expect(within(named).getByRole('link', { name: '対象「esx01」（vCenter「vc-tokyo」）で絞ったタイムラインを開く' })).toBeInTheDocument()
+    const unnamed = screen.getByText('VmPoweredOffEvent').closest('tr')!
+    expect(within(unnamed).getByText('vc-osaka', { selector: '.event-entity-cell__vcenter' })).toBeInTheDocument()
+  })
+
+  it('絞り込みの「対象（含む）」で entity_contains を送り、要約に出す', async () => {
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    fireEvent.change(screen.getByRole('textbox', { name: '対象（含む）' }), { target: { value: ' esx0 ' } })
+    await waitFor(() => {
+      const last = vi.mocked(apiGet).mock.calls.map(([p]) => p).filter((p) => p.startsWith('/api/events')).at(-1)!
+      expect(new URLSearchParams(last.split('?')[1]).get('entity_contains')).toBe('esx0')
+    })
+    expect(document.querySelector('.toolbar__filters-summary__preview')).toHaveTextContent('対象「esx0」')
+  })
+
+  it('相関リンクで開き直すと、対象の絞り込みは空に戻る（ほかのテキストの絞り込みと同じ）', async () => {
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    const input = screen.getByRole('textbox', { name: '対象（含む）' })
+    fireEvent.change(input, { target: { value: 'esx01' } })
+    expect(input).toHaveValue('esx01')
+    act(() => {
+      window.history.replaceState(
+        null,
+        '',
+        `/#/events?vcenter_id=${VC}&from=2026-10-03T00:00:00.000Z&to=2026-10-03T03:00:00.000Z`,
+      )
+      window.dispatchEvent(new HashChangeEvent('hashchange'))
+    })
+    expect(screen.getByRole('textbox', { name: '対象（含む）' })).toHaveValue('')
+  })
+})
+
 describe('行を低くする（Issue #508）', () => {
   function withRows(items: Record<string, unknown>[]) {
     vi.mocked(apiGet).mockImplementation(async (path: string) => {

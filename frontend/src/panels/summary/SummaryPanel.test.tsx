@@ -119,6 +119,69 @@ describe('タイムラインで見る', () => {
   })
 })
 
+describe('要注意イベントの対象の列（Issue #543）', () => {
+  function withVcenters(vcenters: unknown) {
+    vi.mocked(apiGet).mockImplementation(async (path: string) => {
+      if (path.startsWith('/api/vcenters')) {
+        if (vcenters instanceof Error) throw vcenters
+        return vcenters
+      }
+      return summary
+    })
+  }
+
+  function notableTable() {
+    return screen.getByText('ホストが切断').closest('table')!
+  }
+
+  it('見出しに「対象」があり、対象名と「—」を出す', async () => {
+    withVcenters([{ id: VC, name: 'vc-tokyo' }])
+    show()
+    await screen.findByText('ホストが切断')
+    const headers = within(notableTable()).getAllByRole('columnheader').map((h) => h.textContent)
+    expect(headers).toEqual(['時刻', '種別', 'ガイド', '対象', 'スコア', 'メッセージ', '運用メモ', '操作'])
+    const index = headers.indexOf('対象')
+    const named = screen.getByText('ホストが切断').closest('tr')!
+    expect(within(named).getAllByRole('cell')[index]).toHaveTextContent(/^esx01$/)
+    const unnamed = screen.getByText('VM 停止').closest('tr')!
+    expect(within(unnamed).getAllByRole('cell')[index]).toHaveTextContent(/^—$/)
+    expect(document.querySelector('.event-entity-cell__vcenter')).toBeNull()
+  })
+
+  it('対象名から、その vCenter と moid で絞ったタイムラインを開く', async () => {
+    withVcenters([{ id: VC, name: 'vc-tokyo' }])
+    show()
+    const link = await screen.findByRole('link', { name: '対象「esx01」で絞ったタイムラインを開く' })
+    const p = linkParams(link)
+    expect(p.get('vcenter_id')).toBe(VC)
+    expect(p.get('entity')).toBe('esx01')
+    expect(p.get('entity_moid')).toBe('host-10')
+  })
+
+  it('vCenter が 2 台以上のときは、対象の下に vCenter 名を添える', async () => {
+    withVcenters([{ id: VC, name: 'vc-tokyo' }, { id: VC2, name: 'vc-osaka' }])
+    show()
+    const named = (await screen.findByText('ホストが切断')).closest('tr')!
+    expect(await within(named).findByText('vc-tokyo', { selector: '.event-entity-cell__vcenter' })).toBeInTheDocument()
+    const unnamed = screen.getByText('VM 停止').closest('tr')!
+    expect(within(unnamed).getByText('vc-osaka', { selector: '.event-entity-cell__vcenter' })).toBeInTheDocument()
+  })
+
+  it('vCenter の一覧を取れなくても、概要は出して vCenter 名だけを省く', async () => {
+    const onError = vi.fn()
+    withVcenters(new Error('boom'))
+    render(
+      <TimeZoneContext.Provider value={{ timeZone: 'UTC', setTimeZone: vi.fn() }}>
+        <SummaryPanel onError={onError} />
+      </TimeZoneContext.Provider>,
+    )
+    expect(await screen.findByRole('link', { name: '対象「esx01」で絞ったタイムラインを開く' })).toBeInTheDocument()
+    await waitFor(() => expect(vi.mocked(apiGet).mock.calls.some(([p]) => p.startsWith('/api/vcenters'))).toBe(true))
+    expect(document.querySelector('.event-entity-cell__vcenter')).toBeNull()
+    expect(onError).not.toHaveBeenCalledWith(expect.stringContaining('boom'))
+  })
+})
+
 describe('vCenter が 0 台のときの案内', () => {
   function showAs(isAdmin: boolean) {
     const auth = { me: { username: 'u' }, hasRole: (role: string) => isAdmin || role !== 'admin', logout: vi.fn(), refresh: vi.fn() } as unknown as AuthContextValue

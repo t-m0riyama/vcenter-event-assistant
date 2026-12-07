@@ -60,7 +60,7 @@ vCenter Event Assistant のフロントエンドは、以下のタブなどで�
 |--------|------------|------|----------|---------|--------|
 | `GET` | `/events/event-types` | イベント種別一覧（上位N件） | `vcenter_id`, `limit` | ❌ | SELECT |
 | `GET` | `/events/rate-series` | イベント発生レート時系列（バケット集計） | `event_type`, `from`, `to`, `bucket_seconds` | ❌ | SELECT |
-| `GET` | `/events` | イベント一覧（フィルタ・ページネーション） | `min_score`, `event_type_contains`, `severity`, `message_contains` | ❌ | SELECT |
+| `GET` | `/events` | イベント一覧（フィルタ・ページネーション） | `min_score`, `event_type_contains`, `severity`, `message_contains`, `entity_contains` | ❌ | SELECT |
 | `PATCH` | `/events/{event_id}` | ユーザーコメント更新 | `user_comment` | ❌ | UPDATE |
 
 #### ダッシュボード (`/api/dashboard`)
