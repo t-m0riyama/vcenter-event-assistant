@@ -1,6 +1,6 @@
 # ストレージのパスと LUN の状態を取得する
 
-最終更新: 2026-12-08（改訂 3。PR #584 への Codex のレビューの指摘（ローカルの `naa.` デバイスの照会、全体の読み取りだけの項目の変化の幅）と、Issue #564 の計画の改訂 3 を反映。実機の確認はまだしていない）
+最終更新: 2026-12-08（改訂 4。PR #584 への Codex の再レビューの指摘（要約した LUN でも light 用のパスの対応を保つ）を反映。実機の確認はまだしていない）
 
 [障害調査の機能追加の提案レポート](../reports/troubleshooting-features/report.md)（以下「提案レポート」）の提案 TSF-02（Issue #562）の計画である。ESXi ホストのストレージのパス（経路）と LUN（論理ユニット）の状態を定期的に読み、次の 2 つを可能にする。
 
@@ -215,9 +215,15 @@ LUN ごとに、要素（element）を次のように決める。要素は、**�
 - `operational` は `operationalState` をそのまま入れる。`policy` を記録するかは 8 章の 6 で決める。
 - `full_verified_at` は、`operational`・`policy`・`lun_type` を最後に full で確かめた時刻である。行の `verified_at` は light でも進むため、2 つの項目の新しさを分けて持つ。API は両方を返す。
 - `transport`（WWN・IQN などの接続先の識別子）は保存しない。調査に必要な分は、デバイス ID と、パスの名前で足りる。これらを LLM や調査資料に渡す場合の扱いは、Issue #555・Issue #557 の計画で決める（9 章）。
-- 値の大きさの上限は、Issue #564 の計画のキーごとの上限（`storage.lun` は 16 KB）に従う。超えたら、`paths` を省き、`counts` と `paths_omitted: true` だけの要約に置き換える（切り詰めない。7 章の 5）。
+- 値の大きさの上限は、Issue #564 の計画のキーごとの上限（`storage.lun` は 16 KB）に従う。超えたら、次の順で小さくする（切り詰めない。7 章の 5）。
+  1. **要約 1:** `paths` を省き、`paths_omitted: true` と、パスの名前の一覧 `path_names`（並べ替えた配列）と `counts` を残す。パスごとの状態とアダプタは捨てるが、light が使う名前と要素の対応は残る。
+  2. **要約 2:** 要約 1 でも上限を超えたら、`path_names` も省き、`path_names_omitted: true` と `counts` だけにする。ESXi の構成の上限は 1 LUN あたり 32 本とされ（未確認）、名前が UID の形で 200 バイトでも約 6.4 KB なので、要約 2 は通常は起きない見込みである。起きた件数は警告に残し、B の道具でも名前の長さの最大を測る（4.2 の 7）。
 
-**パスの名前から要素への対応:** full の読み取りで、`multipathInfo.lun[]` の `path[].name` と、`lun`（`ScsiLun` のキー）から `scsiLun` の項目を引き、要素を決める。light の読み取りでは、保存済みの今の値の `paths` のキーから、パスの名前と要素の対応を作る。アプリを再起動しても、全ホストの full を待たずに light を使える。light のパスの名前が対応に無ければ、full の読み取りを要求する。
+**パスの名前から要素への対応:** full の読み取りで、`multipathInfo.lun[]` の `path[].name` と、`lun`（`ScsiLun` のキー）から `scsiLun` の項目を引き、要素を決める。light の読み取りでは、保存済みの今の値の `paths` のキー、または要約 1 の `path_names` から、パスの名前と要素の対応を作る。アプリを再起動しても、全ホストの full を待たずに light を使える。
+
+- **要約 1 の LUN の light:** パスごとの前の状態を持たないので、light の結果から `counts` を数え直し、前の `counts` と比べる。違えば、パスの群の変化の行（`counts` だけを持つ）を書き、full を要求する（状態の変化による full。2.5 の 2）。同じなら、full を要求しない。
+- **未知の名前による full の要求:** light の名前が対応に無ければ full を要求する。ただし、full の直後に、light の名前のうち対応に無いもの（要約 2 の LUN のパスなど）の集合のハッシュと件数を、`inventory_storage_sync_states` の `paths_unmapped`（ホストごと、JSON）に記録する。次からの light は、対応に無い名前の集合が、この記録と同じなら full を要求しない。違うとき（パスの追加や名前の変化）だけ要求する。これで、対応を作れない LUN があっても、light のたびに full が走ることはない。
+- 対応に無い名前のパスの状態の変化は、light では記録できない。full の間隔と、PDL・APD のイベントによる full（2.5 の 2）でだけ分かる。その件数を `paths_last_warning` に残し、API の収集の状態で返す。
 
 **変化の記録:**
 - 項目を 2 つの群に分け、群ごとに変化の行を書く（`kind = change`）。
@@ -242,7 +248,7 @@ LUN ごとに、要素（element）を次のように決める。要素は、**�
 
 **有効フラグ:** 設定 `storage_paths_enabled` を持つ。既定は 8 章の 14 で決める。構成の読み取りのフラグ（`inventory_config_enabled`）とは独立にする。
 
-**収集の状態:** `inventory_storage_sync_states` の `paths_instance_uuid`・`paths_first_success_at`・`paths_last_started_at`・`paths_last_success_at`・`paths_last_failure_at`・`paths_last_error`・`paths_last_warning`・`paths_last_warning_at`・`paths_full_read_at`（ホストごと、JSON）・`paths_flap_state`（ホストごと、JSON）を持つ。時刻の意味は、Issue #564 の計画の 4.1 と同じにする。`*_last_started_at` は最後に成功した観測の読み始めの時刻（成功のときだけ書く）、`*_last_success_at` はその観測の完了の時刻である。持ち越しを判定するときは、行の `verified_at`（読み始めの時刻）を `*_last_started_at` と比べ、`*_last_success_at` とは比べない（2.3 の `mapping_*` も同じ）。
+**収集の状態:** `inventory_storage_sync_states` の `paths_instance_uuid`・`paths_first_success_at`・`paths_last_started_at`・`paths_last_success_at`・`paths_last_failure_at`・`paths_last_error`・`paths_last_warning`・`paths_last_warning_at`・`paths_full_read_at`（ホストごと、JSON）・`paths_flap_state`（ホストごと、JSON）・`paths_unmapped`（ホストごと、JSON。対応に無い名前の集合のハッシュと件数）を持つ。時刻の意味は、Issue #564 の計画の 4.1 と同じにする。`*_last_started_at` は最後に成功した観測の読み始めの時刻（成功のときだけ書く）、`*_last_success_at` はその観測の完了の時刻である。持ち越しを判定するときは、行の `verified_at`（読み始めの時刻）を `*_last_started_at` と比べ、`*_last_success_at` とは比べない（2.3 の `mapping_*` も同じ）。
 
 **警告:** 1 回の観測で、比べた要素が 20 以上あり、半分以上が変わったら、`paths_last_warning` に残す（Issue #564 の計画の数え方と同じ）。ファブリックの障害では、要素で数えても警告が出る。これは意図した表示とし、文言を「ストレージのパスの状態が、比べた N 個の LUN のうち M 個で変わった」とする。
 
@@ -363,6 +369,8 @@ LUN の数を L、ホストの数を H、LUN ごとのパスの数を P とす�
 - **D:** 時点の判定（`at` の前後、`valid_to` の境界）、`datastore_status` と `vm_status` の組み合わせ（データストアは `ok` で VM は `not_recorded` の場合を含む）、`unknown_device`、ローカルの形のデバイス ID と `host_moid` からの要素の組み立て、`naa.` の接頭辞でも `local` が真で修飾つきで保存された対応を `host_moid` つきで引けること、同じ対応を `host_moid` なしで引くと `host_required` になること、`host_moid` による VM の絞り込み、デバイス ID の大文字と小文字の違い、権限（`tests/test_route_policy.py` の書き方）。
 - **E:**
   - light と full の対応（保存済みの `paths` のキーから名前と要素を引く。未知の名前で full を要求する）。
+  - 16 KB を超えた LUN が要約 1 になり、`path_names` から対応を作れること。状態が変わらなければ、light を何回読んでも full を要求しないこと。light で `counts` が変わったら、変化の行を書いて full を要求すること。
+  - 要約 2 の LUN（対応を作れない名前がある）を持つホストで、full の後の light が full を要求しないこと。対応に無い名前の集合が変わったときだけ、full を要求すること。
   - パスの状態の変化で full を要求し、`full_verified_at` が進むこと。light だけでは `full_verified_at` が進まないこと。
   - `adapter` を `path.adapter` のキーの文字列の末尾から取ること。
   - 変化の行（変わった項目だけを持つ、`changed_after` と `observed_at` の関係）。
