@@ -133,7 +133,6 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
    */
   const reload = () => void load({ background: true, force: true })
 
-
   const selectedCount = selectedIds.size
   const pageIds = history.map((item) => item.id)
   const allPageSelected = pageIds.length > 0 && pageIds.every((id) => selectedIds.has(id))

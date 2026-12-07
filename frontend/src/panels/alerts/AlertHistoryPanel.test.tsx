@@ -503,10 +503,13 @@ describe('一覧の状態', () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
     vi.mocked(apiGet).mockResolvedValue({ total: 1, items: [{ ...okRow, can_resolve: true }] })
     vi.mocked(apiPost).mockRejectedValue(new Error('resolve failed'))
-    render(panel(onError))
-    fireEvent.click(await screen.findByRole('button', { name: '解消' }))
-    await waitFor(() => expect(onError).toHaveBeenCalledWith('resolve failed'))
-    confirm.mockRestore()
+    try {
+      render(panel(onError))
+      fireEvent.click(await screen.findByRole('button', { name: '解消' }))
+      await waitFor(() => expect(onError).toHaveBeenCalledWith('resolve failed'))
+    } finally {
+      confirm.mockRestore()
+    }
   })
 
   it('今のページが範囲の外になったら、補正したページが届くまで空の一覧を出さない', async () => {
