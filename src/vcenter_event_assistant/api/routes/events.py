@@ -15,6 +15,7 @@ from vcenter_event_assistant.api.datetime_utils import to_utc
 from vcenter_event_assistant.api.schemas.base import UtcDateTime
 from vcenter_event_assistant.api.deps import get_app_settings, get_session
 from vcenter_event_assistant.api.schemas import (
+    EventDetailRead,
     EventListResponse,
     EventRateBucket,
     EventRateSeriesResponse,
@@ -159,6 +160,18 @@ async def list_events(
         items=items,
         total=total,
     )
+
+
+@router.get("/{event_id}", dependencies=[RequireViewer], response_model=EventDetailRead)
+async def get_event(
+    event_id: int,
+    session: AsyncSession = Depends(get_session),
+) -> EventDetailRead:
+    """1 件のイベントを、引数と fault の型を含めて返す。"""
+    row = await session.get(EventRecord, event_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="event not found")
+    return EventDetailRead.model_validate(row)
 
 
 @router.patch("/{event_id}", dependencies=[RequireOperator], response_model=EventRead)

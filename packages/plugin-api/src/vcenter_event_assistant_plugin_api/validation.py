@@ -368,6 +368,12 @@ def _too_long(
     return None
 
 
+def _is_json_scalar(value: object) -> bool:
+    if value is None or isinstance(value, (bool, int, str)):
+        return True
+    return isinstance(value, float) and math.isfinite(value)
+
+
 def _batch_warnings(batch: CollectionBatch) -> Iterator[Issue]:
     """アプリは拒否しないが、放置すると静かにデータが失われるもの。"""
     metric_seen: set[tuple[object, str, str]] = set()
@@ -476,6 +482,32 @@ def _batch_warnings(batch: CollectionBatch) -> Iterator[Issue]:
                 "invalid_event_entity_primary_count", "event entities must have exactly one primary",
                 severity="warning", kind="event", index=index, field="entities",
             )
+        issue = _too_long("event", index, "fault_type", event.fault_type, _limits.MAX_FAULT_TYPE)
+        if issue is not None:
+            yield issue
+        # 引数の数と長さの上限はアプリが保存のときに切り、切ったことを記録するので警告しない。
+        for position, pair in enumerate(event.arguments):
+            field = f"arguments[{position}]"
+            # アプリの保存はリストの組も受け付ける（ingestion._event_arguments_for_storage）。
+            if not (isinstance(pair, (tuple, list)) and len(pair) == 2):
+                yield Issue(
+                    "invalid_event_argument", "event argument must be a (key, value) pair and will be discarded",
+                    severity="warning", kind="event", index=index, field=field,
+                )
+                continue
+            argument_key: object = pair[0]
+            argument_value: object = pair[1]
+            if not isinstance(argument_key, str):
+                yield Issue(
+                    "invalid_event_argument_key", "event argument key is not a string and will be stored as str()",
+                    severity="warning", kind="event", index=index, field=f"{field}.key",
+                )
+            if not _is_json_scalar(argument_value):
+                yield Issue(
+                    "invalid_event_argument_value",
+                    "event argument value is not a JSON scalar and will be stored as str()",
+                    severity="warning", kind="event", index=index, field=f"{field}.value",
+                )
 
 
 def check_batch(

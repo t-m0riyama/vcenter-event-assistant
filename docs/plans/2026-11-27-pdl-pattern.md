@@ -50,7 +50,7 @@ PDL は、ホストからストレージデバイス（LUN）が恒久的に失�
 
 ### 今の仕組み
 
-- **保存するもの:** アプリはイベントの本文（`fullFormattedMessage`）を `events.message` に保存する（`collectors/events.py` の `normalize_event`）。本文が空なら `str(e)` を保存する（`collectors/events.py:124`）。EventEx の `arguments` は保存しない。そのため、デバイスの ID は本文から取り出す。
+- **保存するもの:** アプリはイベントの本文（`fullFormattedMessage`）を `events.message` に保存する（`collectors/events.py` の `normalize_event`）。本文が空なら `str(e)` を保存する（`collectors/events.py:124`）。EventEx の `arguments` は保存しない。そのため、デバイスの ID は本文から取り出す。（2026-12-08 追記: Issue #570 で `arguments` を `events.arguments` に保存するようにした。PDL の 2 種別では引数 `1` の値を本文より優先し、無いときに本文から取り出す。[引数の計画書](2026-12-08-event-arguments.md)）
 - **言語:** 本文は vCenter のセッションの言語で組み立てられる。道具（PR #405）は収集と同じ `collectors/connection.py` の `connect_vcenter` で接続し、英語の本文を得た。収集の本文も英語になる見込みである。
 - **障害パターン:** `services/event_patterns/` にある。
   - 定義（`definitions.py`）の種類は `repeat` と `sequence` だけで、`repeat` の `min_count` は 2 以上である（`tests/services/test_event_patterns.py:36` が確かめる）。

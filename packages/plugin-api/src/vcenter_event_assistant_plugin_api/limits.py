@@ -12,7 +12,10 @@ plugin-api の ``validation.check_batch()`` は、列長を超えた値を warni
 from __future__ import annotations
 
 import hashlib
+import json
+import math
 import re
+from collections.abc import Iterable
 
 #: ``EventRecord.collector_id`` / ``MetricSample.collector_id``（= プラグイン ID）。
 MAX_PLUGIN_ID = 64
@@ -37,11 +40,92 @@ MAX_EVENT_ENTITY_TYPE = 256
 #: ``EventEntity.role``。
 MAX_EVENT_ENTITY_ROLE = 64
 
+#: ``EventRecord.fault_type``。
+MAX_FAULT_TYPE = 256
+
+#: ``EventRecord.arguments`` に残す引数の数。超えた分は捨てる。
+MAX_EVENT_ARGUMENTS = 32
+#: 引数のキー 1 つの文字数。超えたキーは末尾を切る。
+MAX_EVENT_ARGUMENT_KEY = 128
+#: 文字列の値 1 つの文字数。超えた値は末尾を切り、``…`` を付ける。
+MAX_EVENT_ARGUMENT_VALUE = 1024
+#: ``EventRecord.arguments`` の JSON（UTF-8、``ensure_ascii=False``）のバイト数。
+#: 超える引数から後ろは捨てる。アプリの JSON 列の保存形式と同じ数え方である。
+MAX_EVENT_ARGUMENTS_BYTES = 4096
+
 #: ``EventRecord.vmware_key`` は ``Integer`` である。PostgreSQL では範囲外で失敗する。
 VMWARE_KEY_MIN = -(2**31)
 VMWARE_KEY_MAX = 2**31 - 1
 
 _ELLIPSIS = "…"
+
+#: イベントの引数の値として保存できる型。入れ子の値は文字列にしてから渡す。
+EventArgumentValue = str | int | float | bool | None
+
+
+def event_argument_value(value: object) -> EventArgumentValue:
+    """値を JSON にできるスカラーに直す。長さは切らない。
+
+    ``bool`` と有限の ``float`` と ``int`` と ``str`` は同じ型の素の値にする（派生型の enum や
+    pyVmomi の数値も素の型になる）。NaN と無限大は PostgreSQL の JSON が拒むので文字列にする。
+    それ以外の値は ``str()`` にする。
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return bool(value)
+    if isinstance(value, int):
+        return int(value)
+    if isinstance(value, float):
+        return float(value) if math.isfinite(value) else str(value)
+    if isinstance(value, str):
+        return str(value)
+    return str(value)
+
+
+def _json_bytes(value: object) -> int:
+    return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+
+
+def fit_event_arguments(
+    pairs: Iterable[tuple[object, object]],
+) -> tuple[dict[str, EventArgumentValue], bool]:
+    """キーと値の組を、保存できる辞書と「切ったか」の組にする。
+
+    - 同じキーが 2 回以上あれば最初の値を残す（切った扱いにはしない）。
+    - キーは文字列にし、:data:`MAX_EVENT_ARGUMENT_KEY` を超えれば末尾を切る。
+    - 値は :func:`event_argument_value` で直し、文字列が :data:`MAX_EVENT_ARGUMENT_VALUE`
+      を超えれば末尾を切って ``…`` を付ける。
+    - :data:`MAX_EVENT_ARGUMENTS` 個、または :data:`MAX_EVENT_ARGUMENTS_BYTES` バイトを
+      超える引数から後ろは捨てる。
+
+    どれか 1 つでも切った・捨てたときは、2 つ目の値が ``True`` になる。
+    """
+    fitted: dict[str, EventArgumentValue] = {}
+    truncated = False
+    size = 2  # "{}"
+    for raw_key, raw_value in pairs:
+        key = raw_key if isinstance(raw_key, str) else str(raw_key)
+        if len(key) > MAX_EVENT_ARGUMENT_KEY:
+            key = truncate(key, MAX_EVENT_ARGUMENT_KEY)
+            truncated = True
+        if key in fitted:
+            continue
+        value = event_argument_value(raw_value)
+        if isinstance(value, str) and len(value) > MAX_EVENT_ARGUMENT_VALUE:
+            value = truncate(value, MAX_EVENT_ARGUMENT_VALUE)
+            truncated = True
+        if len(fitted) >= MAX_EVENT_ARGUMENTS:
+            truncated = True
+            break
+        # 区切りの ", " と ": " を含めて数える。
+        entry = _json_bytes(key) + 2 + _json_bytes(value) + (2 if fitted else 0)
+        if size + entry > MAX_EVENT_ARGUMENTS_BYTES:
+            truncated = True
+            break
+        fitted[key] = value
+        size += entry
+    return fitted, truncated
 
 
 def truncate(value: str, limit: int, *, ellipsis: str = _ELLIPSIS) -> str:

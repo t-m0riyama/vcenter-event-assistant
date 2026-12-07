@@ -2147,7 +2147,7 @@ dev = [
 
 [[package]]
 name = "vcenter-event-assistant-plugin-api"
-version = "1.8.0"
+version = "1.9.0"
 source = { editable = "packages/plugin-api" }
 
 [package.optional-dependencies]

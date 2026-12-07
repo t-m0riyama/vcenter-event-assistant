@@ -10,7 +10,7 @@ import pytest
 
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS, PatternStep
 from vcenter_event_assistant.services.event_patterns.detection import PatternEvent, detect_pattern
-from vcenter_event_assistant.device_ids import extract_storage_device_id
+from vcenter_event_assistant.device_ids import extract_storage_device_id, storage_device_id
 
 T0 = datetime(2026, 3, 22, tzinfo=timezone.utc)
 VC = UUID(int=1)
@@ -101,6 +101,44 @@ def test_builtin_event_pattern_definitions():
 )
 def test_device_id_extraction(message, expected):
     assert extract_storage_device_id(message) == expected
+
+
+_PDL_SCSI = "esx.problem.scsi.device.state.permanentloss"
+_PDL_PSASTOR = "esx.problem.psastor.device.state.permanentloss"
+
+
+@pytest.mark.parametrize(
+    ("event_type", "arguments", "message", "expected"),
+    [
+        # 引数に値があれば本文より優先する（本文の書式が変わっても判定が変わらない）。
+        (_PDL_SCSI, {"1": "naa.arg", "2": "ds1"}, "Device naa.body has been removed or is permanently inaccessible", "naa.arg"),
+        (_PDL_PSASTOR, {"1": "t10.ATA_____disk"}, "書式の変わった本文", "t10.ATA_____disk"),
+        # 引数が無い・規則に合わない・文字列でないときは本文から取り出す。
+        (_PDL_SCSI, None, "Device naa.body has been removed or is permanently inaccessible", "naa.body"),
+        (_PDL_SCSI, {}, "Device naa.body has been removed or is permanently inaccessible", "naa.body"),
+        (_PDL_SCSI, {"1": "naa.a b"}, "Device naa.body has been removed or is permanently inaccessible", "naa.body"),
+        (_PDL_SCSI, {"1": 5}, "disk eui.body", "eui.body"),
+        (_PDL_SCSI, {"device": "naa.other"}, "", None),
+        # 根拠の無い種別では、キー 1 を見ない（APD の {1} はファイルシステムのこともある）。
+        ("esx.problem.storage.apd.start", {"1": "naa.arg"}, "Device or filesystem naa.body", "naa.body"),
+        (None, {"1": "naa.arg"}, "", None),
+    ],
+)
+def test_storage_device_id_prefers_the_argument(event_type, arguments, message, expected):
+    assert storage_device_id(message, event_type=event_type, arguments=arguments) == expected
+
+
+def test_pdl_groups_by_the_argument_device_when_the_body_has_none():
+    """本文から ID を取り出せないイベントも、引数のデバイスでまとめる。"""
+    first = _event(1, 0, _PDL_SCSI, message="Gerät entfernt", arguments={"1": "naa.A1"})
+    second = _event(2, 1, _PDL_PSASTOR, message="Gerät entfernt", arguments={"1": "naa.a1"})
+    other = _event(3, 1, _PDL_SCSI, message="Device naa.a1 has been removed or is permanently inaccessible",
+                   arguments={"1": "naa.b2"})
+    unknown = _event(4, 1, _PDL_SCSI, message="Gerät entfernt")
+    detections = detect_pattern(PATTERNS["pdl"], [first, second, other, unknown])
+    assert [(d.device_id, d.event_ids) for d in detections] == [
+        ("naa.A1", (1, 2)), ("naa.b2", (3,)), (None, (4,)),
+    ]
 
 
 @pytest.mark.parametrize(

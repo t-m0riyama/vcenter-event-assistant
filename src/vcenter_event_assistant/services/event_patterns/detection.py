@@ -2,12 +2,12 @@
 
 from bisect import bisect_right
 from collections import defaultdict
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from uuid import UUID
 
-from vcenter_event_assistant.device_ids import extract_storage_device_id
+from vcenter_event_assistant.device_ids import storage_device_id
 from vcenter_event_assistant.services.event_patterns.definitions import EventPattern
 
 
@@ -21,6 +21,10 @@ class PatternEvent:
     entity_name: str | None
     entity_type: str | None
     message: str | None = None
+    arguments: Mapping[str, object] | None = None
+
+    def device_id(self) -> str | None:
+        return storage_device_id(self.message, event_type=self.event_type, arguments=self.arguments)
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,7 +47,7 @@ def detect_pattern(pattern: EventPattern, rows: Iterable[PatternEvent]) -> list[
     for row in rows:
         target: tuple[UUID, str] | tuple[UUID, str, int, str | int] = (row.vcenter_id, row.entity_moid)
         if pattern.subject == "device":
-            device = extract_storage_device_id(row.message)
+            device = row.device_id()
             target = (*target, 0, device.lower()) if device is not None else (*target, 1, row.event_id)
         # 同じイベントと対象では、問い合わせが優先した先頭の行を残す。
         grouped[target].setdefault(row.event_id, row)
@@ -62,7 +66,7 @@ def detect_pattern(pattern: EventPattern, rows: Iterable[PatternEvent]) -> list[
             detections.append(PatternDetection(
                 pattern, last.vcenter_id, last.entity_moid, last.entity_name, last.entity_type,
                 first.occurred_at, last.occurred_at, tuple(e.event_id for e in matched),
-                extract_storage_device_id(first.message) if pattern.subject == "device" else None,
+                first.device_id() if pattern.subject == "device" else None,
             ))
     return detections
 

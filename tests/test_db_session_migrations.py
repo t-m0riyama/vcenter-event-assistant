@@ -458,6 +458,93 @@ async def test_event_entities_migration_round_trip(tmp_path, backend) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+async def test_event_arguments_migration_round_trip(tmp_path, backend) -> None:
+    """引数と fault の列は、既存の行と対象の子表を残したまま足し、戻して再適用できる（Issue #570）。"""
+    import os
+    from uuid import uuid4
+
+    from alembic import command
+    from sqlalchemy import Uuid, bindparam
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from vcenter_event_assistant.db.alembic_runner import _run_with_connection, alembic_config
+
+    if backend == "postgres":
+        url = os.environ.get("VEA_TEST_POSTGRES_URL")
+        if not url:
+            pytest.skip("VEA_TEST_POSTGRES_URL must point to a dedicated test DB")
+    else:
+        url = f"sqlite+aiosqlite:///{tmp_path / 'event_arguments.db'}"
+    settings = get_settings().model_copy(update={"database_url": url})
+    cfg = alembic_config(settings=settings)
+    engine = create_async_engine(url)
+    vcenter_id = uuid4()
+    added = {"arguments", "arguments_truncated", "fault_type"}
+
+    def columns(sync_conn) -> dict:
+        return {c["name"]: c for c in inspect(sync_conn).get_columns("events")}
+
+    def upgrade(sync_conn) -> None:
+        _run_with_connection(sync_conn, cfg, lambda cc: command.upgrade(cc, "head"))
+
+    def downgrade(sync_conn) -> None:
+        _run_with_connection(sync_conn, cfg, lambda cc: command.downgrade(cc, "5b6c7d8e9f0a"))
+        assert not added & set(columns(sync_conn))
+
+    try:
+        async with engine.connect() as conn:
+            if backend == "sqlite":
+                # 起動時の移行と同じく外部キーを有効にし、表を作り直していないこと（子表が残ること）を確かめる。
+                await conn.execute(text("PRAGMA foreign_keys=ON"))
+                await conn.commit()
+            async with conn.begin() as transaction:
+                if backend == "postgres":
+                    schema = f"event_arguments_{vcenter_id.hex}"
+                    await conn.execute(text(f"CREATE SCHEMA {schema}"))
+                    await conn.execute(text(f"SET LOCAL search_path TO {schema}"))
+
+                await conn.run_sync(upgrade)
+                await conn.run_sync(downgrade)
+                await conn.execute(
+                    text("""INSERT INTO vcenters
+                        (id, name, host, protocol, port, username, password, verify_ssl, is_enabled, created_at)
+                        VALUES (:id, 'legacy', 'vc.example', 'https', 443, 'u', 'p', true, true, CURRENT_TIMESTAMP)""")
+                    .bindparams(bindparam("id", type_=Uuid())),
+                    {"id": vcenter_id},
+                )
+                await conn.execute(
+                    text("""INSERT INTO events
+                        (vcenter_id, collector_id, occurred_at, event_type, message, vmware_key, notable_score)
+                        VALUES (:id, 'builtin.vcenter.events', CURRENT_TIMESTAMP, 'legacy', 'old', 11, 0)""")
+                    .bindparams(bindparam("id", type_=Uuid())),
+                    {"id": vcenter_id},
+                )
+                await conn.execute(text(
+                    "INSERT INTO event_entities (event_id, vcenter_id, role, position, is_primary) "
+                    "SELECT id, vcenter_id, 'host', 0, true FROM events"
+                ))
+
+                for _ in range(2):
+                    await conn.run_sync(upgrade)
+                    found = await conn.run_sync(columns)
+                    assert all(found[name]["nullable"] for name in added)
+                    assert found["fault_type"]["type"].length == 256
+                    rows = await conn.execute(
+                        text("SELECT message, arguments, arguments_truncated, fault_type FROM events")
+                    )
+                    assert rows.all() == [("old", None, None, None)]
+                    assert await conn.scalar(text("SELECT count(*) FROM event_entities")) == 1
+                    assert await get_applied_alembic_revision(conn) == get_alembic_head(settings=settings)
+                    await conn.run_sync(downgrade)
+                    assert await conn.scalar(text("SELECT count(*) FROM event_entities")) == 1
+
+                await transaction.rollback()
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
 async def test_vcenter_alarm_intervals_migration_round_trip(tmp_path, backend) -> None:
     """アラームの区間の表は、戻して再適用でき、開いている区間の部分一意索引を持つ。"""
     import os

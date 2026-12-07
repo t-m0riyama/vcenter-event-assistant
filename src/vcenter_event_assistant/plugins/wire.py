@@ -28,6 +28,7 @@ from vcenter_event_assistant_plugin_api import (
     MetricSampleInput,
     VCenterTarget,
     SetupAction,
+    limits,
 )
 
 logger = logging.getLogger(__name__)
@@ -205,6 +206,8 @@ def batch_to_json(batch: CollectionBatch) -> dict[str, Any]:
                 "chain_id": event.chain_id,
                 "entity_moid": event.entity_moid,
                 "entities": [asdict(entity) for entity in event.entities],
+                "arguments": _arguments_to_json(event.arguments),
+                "fault_type": event.fault_type,
             }
             for event in batch.events
         ],
@@ -230,6 +233,26 @@ def batch_to_json(batch: CollectionBatch) -> dict[str, Any]:
         "next_cursor": batch.next_cursor,
         "event_range": _event_range_to_json(batch.event_range),
     }
+
+
+def _arguments_to_json(arguments: Any) -> list[list[Any]]:
+    """組でないものは送らず、値は JSON にできる型に直す（ワーカーの中で落ちると、バッチもカーソルも失う）。"""
+    return [
+        [str(pair[0]), limits.event_argument_value(pair[1])]
+        for pair in arguments or ()
+        if isinstance(pair, (tuple, list)) and len(pair) == 2
+    ]
+
+
+def _arguments_from_json(raw: Any) -> tuple[tuple[str, Any], ...]:
+    """キーの無い JSON（引数を知らない版のワーカー）と、読めない組は空として扱う。"""
+    if not isinstance(raw, list):
+        return ()
+    return tuple(
+        (pair[0], limits.event_argument_value(pair[1]))
+        for pair in raw
+        if isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], str)
+    )
 
 
 def _event_range_to_json(event_range: CollectedRange | None) -> dict[str, str] | None:
@@ -284,6 +307,8 @@ def batch_from_json(raw: dict[str, Any]) -> CollectionBatch:
                     for entity in (event.get("entities") or ())
                     if isinstance(entity, dict) and "role" in entity
                 ),
+                arguments=_arguments_from_json(event.get("arguments")),
+                fault_type=event.get("fault_type"),
             )
             for event in raw.get("events", ())
         ),

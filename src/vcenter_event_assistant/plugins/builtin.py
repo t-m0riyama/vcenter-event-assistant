@@ -69,6 +69,8 @@ def _event(row: dict[str, Any]) -> EventInput:
         chain_id=row.get("chain_id"),
         entity_moid=row.get("entity_moid"),
         entities=row.get("entities", ()),
+        arguments=tuple(row.get("arguments", ())),
+        fault_type=row.get("fault_type"),
     )
 
 

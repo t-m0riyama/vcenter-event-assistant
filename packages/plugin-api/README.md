@@ -49,6 +49,9 @@ build_collector = TemperatureCollector   # クラス自体が引数なしファ�
 
 `vmware.event_entities()` で取り出した対象は、plugin-api 1.7 以降の `EventInput` に渡せる。
 主な対象の moid は `entity_moid` に、主な対象を含む全件は `entities` に入れる。
+plugin-api 1.9 以降では、`vmware.event_arguments()` で取り出した `EventEx` の引数を `arguments` に、
+`vmware.event_fault_type()` で取り出した fault の型の名前を `fault_type` に入れられる。
+引数の数と長さの上限（`limits.MAX_EVENT_ARGUMENTS` など）を超えた分は、アプリが保存のときに切る。
 
 ```toml
 [project]
@@ -78,11 +81,11 @@ dependencies = ["vcenter-event-assistant-plugin-api>=1.7,<2"]
 | `cursors` | `TimestampCursor`。空バッチでもカーソルを返し、境界を取りこぼさない |
 | `config` | 設定値の型を吸収する（環境変数由来は常に `str`） |
 | `validation` | アプリと**同一**の検査規則。`check_batch()` を自分のテストで呼べる |
-| `limits` | DB の列長と `vmware_key` の範囲、安定キー生成 |
+| `limits` | DB の列長と `vmware_key` の範囲、イベントの引数の上限、安定キー生成 |
 | `timeutils` | `now_utc()` / `ensure_aware()` / `to_utc()` |
 | `blocking` | `run_blocking()`。キャンセル安全なスレッド退避 |
 | `logs` | `get_plugin_logger()`。ロガー名の規約 |
-| `vmware` | インベントリ走査と `event_entities()` によるイベントの対象の取り出し |
+| `vmware` | インベントリ走査と、`event_entities()`・`event_arguments()`・`event_fault_type()` によるイベントの対象・引数・fault の取り出し |
 | `network` | `resolve_ssh_address()`。接続先を名前解決して検証し、接続に使う IP を返す（DNS rebinding 対策） |
 | `testing` | アプリを起動せずにコレクタを回すテストハーネス |
 | `scaffold` | そのまま動くプロジェクトを生成する CLI |

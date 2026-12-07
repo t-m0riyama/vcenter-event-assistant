@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.9.0
+
+- `EventInput` に、`EventEx` の引数を渡す `arguments`（キーと値の組のタプル）と、fault の型の名前を渡す `fault_type` を追加した（Issue #570）。どちらも省略できる。値は文字列・数値・真偽・None にする。
+- `vmware.event_arguments()` と `vmware.event_fault_type()` を追加した。前者は管理対象の参照を moid に、日時を ISO 8601 に、配列を JSON の文字列に、そのほかの入れ子の値を `str()` に直す。後者は `MethodFault` の値を持つ最初の属性（`EventEx` などの `fault`、失敗のイベントの `reason`）の型の名前を返す。
+- `limits` に引数の上限（`MAX_EVENT_ARGUMENTS`・`MAX_EVENT_ARGUMENT_KEY`・`MAX_EVENT_ARGUMENT_VALUE`・`MAX_EVENT_ARGUMENTS_BYTES`）と `MAX_FAULT_TYPE`、上限に収める `fit_event_arguments()` と値を直す `event_argument_value()` を追加した。上限を超えた分はアプリが保存のときに切り、切ったことを記録する。
+- 検証は、組でない引数、文字列でないキー、JSON のスカラーでない値、長すぎる `fault_type` を warning にする。引数の数と長さの上限は warning にしない。
+- イベントコレクタの雛形は、引数と fault の型を渡す。
+
 ## 1.8.0
 
 - イベントを取りこぼさずに取った範囲を伝える `CollectedRange` と `CollectionBatch.event_range` を追加した（Issue #443）。既定は `None`（範囲を主張しない）。アプリは平常時との比較で、範囲の外の時間帯を「収集できていなかった」として扱う予定である。
