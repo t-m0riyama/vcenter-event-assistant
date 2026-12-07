@@ -1010,6 +1010,80 @@ async def test_event_pattern_on_each_dialect(session: AsyncSession) -> None:
 
 
 @pytest.mark.asyncio
+async def test_timeline_related_entity_on_each_dialect(session: AsyncSession) -> None:
+    """moid で絞ると、子表に同じ vCenter と moid を持つイベントも出て、件数の推移と食い違わない（Issue #572）。"""
+    v1, v2 = uuid.uuid4(), uuid.uuid4()
+    for vid, name in ((v1, "vc-a"), (v2, "vc-b")):
+        session.add(VCenter(id=vid, name=name, host="h", port=443, username="u", password="p"))
+    await session.flush()
+
+    def vmotion(vid: uuid.UUID, minute: int, dest: str) -> EventRecord:
+        return EventRecord(
+            vcenter_id=vid, occurred_at=FROM + timedelta(minutes=minute), event_type="VmMigratedEvent",
+            vmware_key=next(_keys), notable_score=50, entity_moid="vm-1", entity_name="web-1",
+            entity_type="VirtualMachine",
+            entities=[
+                EventEntity(vcenter_id=vid, role="vm", position=0, is_primary=True, entity_moid="vm-1"),
+                EventEntity(vcenter_id=vid, role="host", position=0, is_primary=False, entity_moid=dest),
+                EventEntity(vcenter_id=vid, role="sourceHost", position=0, is_primary=False, entity_moid="host-9"),
+            ],
+        )
+
+    own = EventRecord(
+        vcenter_id=v1, occurred_at=FROM + timedelta(minutes=1), event_type="HostEvent", vmware_key=next(_keys),
+        notable_score=50, entity_moid="host-1", entity_name="esx-1",
+    )
+    legacy = EventRecord(
+        vcenter_id=v1, occurred_at=FROM + timedelta(minutes=2), event_type="LegacyEvent", vmware_key=next(_keys),
+        notable_score=50, entity_moid=None, entity_name="ESX-1",
+    )
+    related = vmotion(v1, 3, "host-1")
+    session.add_all([own, legacy, related, vmotion(v1, 4, "host-2"), vmotion(v2, 5, "host-1")])
+    await session.flush()
+
+    out = await build_incident_timeline_view(
+        session,
+        IncidentTimelineViewRequest(
+            from_time=FROM, to_time=TO, sources=["event"], vcenter_id=v1, entity_moid="host-1", entity="esx-1",
+        ),
+        owner_key="dialect-test",
+    )
+    assert [(i.id, i.entity_match) for i in out.items] == [
+        (f"event:{own.id}", "primary"), (f"event:{legacy.id}", "primary"), (f"event:{related.id}", "related"),
+    ]
+    assert sum(b.event_total for b in out.overview) == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("session", ["sqlite"], indirect=True)
+async def test_sqlite_related_entity_filter_uses_the_moid_indexes(session: AsyncSession) -> None:
+    """moid の条件の副問い合わせの枝が、events と子表の (vcenter_id, entity_moid) の索引で引く。
+
+    主な対象の条件を OR のまま枝にすると、SQLite は vCenter の全イベントを読む（Issue #572 の計測）。
+    """
+    from vcenter_event_assistant.services import incident_timeline_view as itv
+
+    vid = uuid.uuid4()
+    session.add(VCenter(id=vid, name="vc-plan", host="h", port=443, username="u", password="p"))
+    await session.flush()
+    scope = itv._Scope(
+        from_utc=FROM, to_utc=TO, vcenter_id=vid, entity="esx-1", entity_moid="host-1", min_score=1,
+        bucket_sec=60, bucket_count=120, max_rows=10, dialect_name="sqlite",
+        metric_name_lookback=timedelta(hours=6),
+    )
+    bind = session.get_bind()
+    stmt = select(EventRecord.id).where(*itv._event_filters(scope, FROM, TO))
+    sql = str(stmt.compile(dialect=bind.dialect, compile_kwargs={"literal_binds": True}))
+    conn = await session.connection()
+    plan = "\n".join(str(r[-1]) for r in (await conn.exec_driver_sql("EXPLAIN QUERY PLAN " + sql)).all())
+    assert plan.count("USING COVERING INDEX ix_events_vcenter_id_entity_moid") + plan.count(
+        "USING INDEX ix_events_vcenter_id_entity_moid"
+    ) == 3, plan
+    assert "SEARCH event_entities USING INDEX ix_event_entities_vcenter_id_entity_moid" in plan, plan
+    assert "SCAN" not in plan, plan
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("session", ["sqlite"], indirect=True)
 async def test_sqlite_event_patterns_use_the_event_type_time_index(
     session: AsyncSession, monkeypatch: pytest.MonkeyPatch,

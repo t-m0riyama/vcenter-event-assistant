@@ -301,6 +301,7 @@ async def test_saved_report_and_archive(viewer_client: AsyncClient) -> None:
         "continues_after": "",
         "time_zone": ZONE,
         "config_change_kind": "",
+        "entity_match": "",
     }
     (overview,) = list(
         csv.DictReader(io.StringIO(files["overview.csv"].decode("utf-8-sig")))
@@ -610,6 +611,23 @@ async def test_missing_saved_result_returns_409(
     assert response.status_code == 409
     assert response.headers["x-vea-error-code"] == "snapshot_result_missing"
     assert response.json()["detail"] == MISSING
+
+
+@pytest.mark.asyncio
+async def test_related_entity_match_is_marked_in_report_and_csv(viewer_client: AsyncClient) -> None:
+    related = _item(1, entity_name="web-01", level="error", entity_match="related")
+    primary = _item(2, entity_name="esx-01", level="error", entity_match="primary")
+    url = await _snapshot(_result(items=[related, primary], total_items=2))
+
+    response = await viewer_client.get(url, params={"format": "zip"})
+    assert response.status_code == 200, response.text
+    files = _archive(response.content)
+    rows = list(csv.DictReader(io.StringIO(files["items.csv"].decode("utf-8-sig"))))
+    assert [(row["id"], row["entity_match"]) for row in rows] == [("event:1", "related"), ("event:2", "primary")]
+    table = [line for line in files["report.md"].decode().splitlines() if line.startswith("| ") and "出来事" in line]
+    assert len(table) == 2
+    assert "web-01 `（関連） |" in table[0]
+    assert "（関連）" not in table[1]
 
 
 @pytest.mark.asyncio

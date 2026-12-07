@@ -134,6 +134,14 @@ function ItemRow({
           {item.config_change_kind ? (
             <span className="timeline-row__kind timeline-row__config-change">構成変更</span>
           ) : null}
+          {item.entity_match === 'related' ? (
+            <span
+              className="timeline-row__kind timeline-row__related-mark"
+              title="絞り込んだ対象が、主な対象ではなく関連する対象として含まれるイベント"
+            >
+              関連<span className="visually-hidden">（絞り込んだ対象を関連する対象として含む）</span>
+            </span>
+          ) : null}
           {merged ? (
             <span className="timeline-row__count">
               ×{item.count}
@@ -216,6 +224,12 @@ function ItemRow({
                   {item.entity_name}
                   {item.entity_type ? `（${item.entity_type}）` : ''}
                 </dd>
+              </>
+            ) : null}
+            {item.entity_match === 'related' ? (
+              <>
+                <dt>絞り込んだ対象</dt>
+                <dd>関連する対象として含む（このイベントの主な対象ではありません）</dd>
               </>
             ) : null}
             {item.kind === 'metric' || item.kind === 'log' ? null : (

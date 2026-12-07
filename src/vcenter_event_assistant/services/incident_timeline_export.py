@@ -91,6 +91,7 @@ _ITEM_COLUMNS = (
     "continues_after",
     "time_zone",
     "config_change_kind",
+    "entity_match",
 )
 _TEXT_COLUMNS = frozenset(
     (
@@ -563,6 +564,9 @@ def _notable_table(
                 item.detail,
             )
         )
+        if item.entity_match == "related":
+            # 絞り込んだ対象が、主な対象ではなく関連する対象として入っているイベント
+            entity = f"{entity}（関連）"
         rows.append(
             f"| {_time(item.timestamp_utc, zone)} | {_SOURCES[item.kind]} | {item.level} | "
             f"{vcenter} | {entity} | {title} | {detail} | {item.count} | {_number(item.score)} |"
