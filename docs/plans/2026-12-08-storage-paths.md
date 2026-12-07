@@ -1,6 +1,6 @@
 # ストレージのパスと LUN の状態を取得する
 
-最終更新: 2026-12-08（改訂 2。再レビューの指摘と、Issue #564 の計画の改訂 2 との突き合わせを反映。実機の確認はまだしていない）
+最終更新: 2026-12-08（改訂 3。PR #584 への Codex のレビューの指摘（ローカルの `naa.` デバイスの照会、全体の読み取りだけの項目の変化の幅）と、Issue #564 の計画の改訂 3 を反映。実機の確認はまだしていない）
 
 [障害調査の機能追加の提案レポート](../reports/troubleshooting-features/report.md)（以下「提案レポート」）の提案 TSF-02（Issue #562）の計画である。ESXi ホストのストレージのパス（経路）と LUN（論理ユニット）の状態を定期的に読み、次の 2 つを可能にする。
 
@@ -169,11 +169,14 @@ LUN ごとに、要素（element）を次のように決める。要素は、**�
 - API: `GET /api/inventory/storage/device-lookup?vcenter_id=…&device_id=…&at=…&host_moid=…`（viewer 以上）。
   - `device_id`: 検知のデバイス ID（`detection.py:65` の表記のまま）。ローカルのデバイスの要素は `/` を含むため、経路の引数ではなく、問い合わせの引数で受け取る。
   - `host_moid`: 検知のホスト。任意。
-  - サーバーは、`device_id` を小文字にし、2.2 の規則で要素の候補を作る。共有の形（`naa.`・`eui.`）ならデバイス ID そのもの、ローカルの形（`mpx.`・`t10.` など）なら `{host_moid}/{デバイス ID}` である。ローカルの形で `host_moid` が無いときは、`unknown_device` を返す。
+  - サーバーは、`device_id` を小文字にし、要素の候補を作る。接頭辞で共有かローカルかを決めつけない。2.2 では、接頭辞が `naa.`・`eui.` でも、`VmfsVolume.local` が真ならホストで修飾して保存するためである。
+    - `host_moid` があるとき: 修飾なしのデバイス ID と、`{host_moid}/{デバイス ID}` の 2 つを候補にし、保存済みの対応から両方を引く。どちらに当たったかで、共有かローカルかが決まる。
+    - `host_moid` が無いとき: 修飾なしのデバイス ID だけを候補にする。当たらず、そのデバイス ID が修飾つきの要素（`*/{デバイス ID}`）として保存されているなら、`unknown_device` ではなく `host_required` を返す（ホストを渡せば引けることを示す）。この確認は末尾一致の検索になり索引を使えないが、ホストを渡さない照会のときだけ行い、表の行はデータストアの extent の数（数千行まで）なので許容する。
+  - 2 つの候補が両方当たることは、2.2 の規則では起きない（同じ時点で、同じデバイスが共有とローカルの両方に判定されることはない）。万一両方当たったら、両方の結果を返し、警告をログに残す。
   - `at`: 時点。PDL の検知の最初の時刻を渡す。
   - VM の絞り方の既定は 8 章の 7 で決める（推す案は、`host_moid` を渡したら、そのホストの VM に絞る）。
 - 応答:
-  - `datastore_status`: `ok`・`not_recorded`（`at` が `mapping_first_success_at` より前）・`unknown_device`（その時点で対応が無い）。
+  - `datastore_status`: `ok`・`not_recorded`（`at` が `mapping_first_success_at` より前）・`unknown_device`（その時点で対応が無い）・`host_required`（ローカルとして保存されたデバイスで、`host_moid` が無い）。
   - `vm_status`: `ok`・`not_recorded`。`at` が、影響範囲と同じ記録の始まり（関係の同期の最初の成功と、イベントの保持期間の始まりの遅いほう。`services/inventory_impact.py:316-321`）より前なら `not_recorded` にする。データストアは分かっても、7 日より前の VM は関係が消えているため、「VM なし」と読み違えないようにする。
   - `datastores`: `at` の時点で、要素を持つデータストア（`valid_from <= at` かつ `valid_to` が空または `at` より後）。
   - `vms`: その時点で、上のデータストアを使う VM。時点の判定は、影響範囲の `_related_moids`（`services/inventory_impact.py:133`）と同じ条件（`valid_from <= at` かつ `valid_to` が空か `at` より後）で行う。絞る場合は、同じ時点の `vm_host` で、そのホストの VM だけにする。
@@ -217,9 +220,12 @@ LUN ごとに、要素（element）を次のように決める。要素は、**�
 **パスの名前から要素への対応:** full の読み取りで、`multipathInfo.lun[]` の `path[].name` と、`lun`（`ScsiLun` のキー）から `scsiLun` の項目を引き、要素を決める。light の読み取りでは、保存済みの今の値の `paths` のキーから、パスの名前と要素の対応を作る。アプリを再起動しても、全ホストの full を待たずに light を使える。light のパスの名前が対応に無ければ、full の読み取りを要求する。
 
 **変化の記録:**
-- 要素の `paths` の状態、`operational`、`policy` のどれかが変わったら、変化の行を 1 件書く（`kind = change`）。
-- 変化の行の `old_value` と `new_value` には、変わった項目だけを書く（Issue #564 の計画で、`storage.lun` のキーの規則として決める）。例: `old_value` = `{"paths": {"vmhba1:C0:T0:L0": "active"}, "counts": {...}}`、`new_value` = `{"paths": {"vmhba1:C0:T0:L0": "dead"}, "counts": {...}}`。
-- `changed_after` は前の値の `verified_at`、`observed_at` は今回の観測の時刻（構成の記録と同じ意味）。
+- 項目を 2 つの群に分け、群ごとに変化の行を書く（`kind = change`）。
+  - **パスの群**（`paths`・`counts`）: light と full のどちらでも確かめる。`changed_after` は前の値の `verified_at`。
+  - **全体の読み取りだけの群**（`operational`・`policy`・`lun_type`）: full でだけ確かめる。`changed_after` は前の値の `full_verified_at`。light の観測は、これらの項目を確かめずに `verified_at` を進めるので、`verified_at` を使うと、変化が起きえた区間の一部（前の full から直前の light まで）を誤って除いてしまうためである。
+  - 1 回の full で両方の群が変わったら、`changed_after` が違うので、行を 2 件に分ける。`observed_at` は、どちらも今回の観測の時刻である。
+- 変化の行の `old_value` と `new_value` には、その群の変わった項目だけを書く（Issue #564 の計画で、`storage.lun` のキーの規則として決める）。例: `old_value` = `{"paths": {"vmhba1:C0:T0:L0": "active"}, "counts": {...}}`、`new_value` = `{"paths": {"vmhba1:C0:T0:L0": "dead"}, "counts": {...}}`。
+- `observed_at` は今回の観測の時刻（構成の記録と同じ意味）。
 - 要素（LUN）が、接続しているホストの full の観測から消えたら、今の値の行を消し、`kind = removed` の行を書く（Issue #564 の計画の 3.5 の規則）。light だけの観測では、要素を消さない。
 
 **ばたつきの扱い:** 上限としきい値は 8 章の 4 で決める。以下は推す案である。
@@ -236,7 +242,7 @@ LUN ごとに、要素（element）を次のように決める。要素は、**�
 
 **有効フラグ:** 設定 `storage_paths_enabled` を持つ。既定は 8 章の 14 で決める。構成の読み取りのフラグ（`inventory_config_enabled`）とは独立にする。
 
-**収集の状態:** `inventory_storage_sync_states` の `paths_instance_uuid`・`paths_first_success_at`・`paths_last_started_at`・`paths_last_success_at`・`paths_last_failure_at`・`paths_last_error`・`paths_last_warning`・`paths_last_warning_at`・`paths_full_read_at`（ホストごと、JSON）・`paths_flap_state`（ホストごと、JSON）を持つ。
+**収集の状態:** `inventory_storage_sync_states` の `paths_instance_uuid`・`paths_first_success_at`・`paths_last_started_at`・`paths_last_success_at`・`paths_last_failure_at`・`paths_last_error`・`paths_last_warning`・`paths_last_warning_at`・`paths_full_read_at`（ホストごと、JSON）・`paths_flap_state`（ホストごと、JSON）を持つ。時刻の意味は、Issue #564 の計画の 4.1 と同じにする。`*_last_started_at` は最後に成功した観測の読み始めの時刻（成功のときだけ書く）、`*_last_success_at` はその観測の完了の時刻である。持ち越しを判定するときは、行の `verified_at`（読み始めの時刻）を `*_last_started_at` と比べ、`*_last_success_at` とは比べない（2.3 の `mapping_*` も同じ）。
 
 **警告:** 1 回の観測で、比べた要素が 20 以上あり、半分以上が変わったら、`paths_last_warning` に残す（Issue #564 の計画の数え方と同じ）。ファブリックの障害では、要素で数えても警告が出る。これは意図した表示とし、文言を「ストレージのパスの状態が、比べた N 個の LUN のうち M 個で変わった」とする。
 
@@ -354,12 +360,14 @@ LUN の数を L、ホストの数を H、LUN ごとのパスの数を P とす�
   - 模擬のモードで、模擬の対応が入ること。停止の後に、新しい読み取りを始めないこと。
   - vcsim では、データストアの対応は、読み取りが通ることだけを確かめる（対応は確かめられない、1.2）。
   - PostgreSQL の名前には `postgres` を入れ、新しいテストのファイルを `.github/workflows/ci.yml` の該当の手順に載せる（`tests/test_ci_postgres_local.py` が載せ忘れを確かめる）。
-- **D:** 時点の判定（`at` の前後、`valid_to` の境界）、`datastore_status` と `vm_status` の組み合わせ（データストアは `ok` で VM は `not_recorded` の場合を含む）、`unknown_device`、ローカルの形のデバイス ID と `host_moid` からの要素の組み立て、`host_moid` による VM の絞り込み、デバイス ID の大文字と小文字の違い、権限（`tests/test_route_policy.py` の書き方）。
+- **D:** 時点の判定（`at` の前後、`valid_to` の境界）、`datastore_status` と `vm_status` の組み合わせ（データストアは `ok` で VM は `not_recorded` の場合を含む）、`unknown_device`、ローカルの形のデバイス ID と `host_moid` からの要素の組み立て、`naa.` の接頭辞でも `local` が真で修飾つきで保存された対応を `host_moid` つきで引けること、同じ対応を `host_moid` なしで引くと `host_required` になること、`host_moid` による VM の絞り込み、デバイス ID の大文字と小文字の違い、権限（`tests/test_route_policy.py` の書き方）。
 - **E:**
   - light と full の対応（保存済みの `paths` のキーから名前と要素を引く。未知の名前で full を要求する）。
   - パスの状態の変化で full を要求し、`full_verified_at` が進むこと。light だけでは `full_verified_at` が進まないこと。
   - `adapter` を `path.adapter` のキーの文字列の末尾から取ること。
   - 変化の行（変わった項目だけを持つ、`changed_after` と `observed_at` の関係）。
+  - full → light → light → full の順で、2 回目の full で `operational` だけが変わったとき、変化の行の `changed_after` が直前の light の `verified_at` ではなく、1 回目の full の `full_verified_at` になること。
+  - 1 回の full でパスと `operational` が両方変わったとき、行が 2 件に分かれ、パスの行は前の `verified_at`、`operational` の行は前の `full_verified_at` を `changed_after` に持つこと。
   - 1 回の観測の上限（50 件を超えると `summary` の行になる）、ばたつき中の開始と終了の行、1 時間あたりの上限。
   - 接続していないホストの持ち越し。light だけの観測で要素を消さないこと。
   - `paths_instance_uuid` が変わったら、`storage.lun` の行だけが消え、ほかのキーの行は残ること。
@@ -388,7 +396,7 @@ LUN の数を L、ホストの数を H、LUN ごとのパスの数を P とす�
 | 3. 要素の消え方 | 対象が見えていて要素が消えたら、今の値の行を消し、`kind = removed` の行を書く。Issue #562 では、full の観測でだけ要素を消す（本書の 2.5） | 3.5 |
 | 4. 消す処理の範囲 | 保存の関数は、呼び出し元のジョブが書くキーの集合だけを対象にする。再設定（`instance_uuid`）、要素の消去、対象の消去のすべてに当てはまる | 3.4、3.5、4.1 |
 | 5. 値の上限 | キーごとに決める。既定は 1,024 バイト、`storage.lun` は 16 KB。今の値は切り詰めず、キーごとの要約に置き換える。切り詰めるのは変化の行の Text だけ | 3.5、2.3 の 15 |
-| 6. 変化の行の形 | キーごとに、変化の行に書く内容を決めてよい。`storage.lun` は変わった項目だけ | 3.4、3.5 |
+| 6. 変化の行の形 | キーごとに、変化の行に書く内容を決めてよい。`storage.lun` は変わった項目だけ。一部の項目を少ない頻度でしか確かめないキーでは、その項目の `changed_after` を、その項目を最後に確かめた時刻にする（`storage.lun` の全体の読み取りだけの群は `full_verified_at`。群ごとに行を分ける） | 3.4、3.5 |
 | 7. 要約とばたつき | `kind` に `summary` を加える。ばたつきの印は値の JSON の中に入れる（列は足さない） | 4.1 |
 | 8. 収集の状態 | `inventory_sync_states` の `state_*` は VM とホストのジョブ専用。Issue #562 は独自の表 `inventory_storage_sync_states` を使う | 4.1、4.3 |
 | 9. 警告の判定 | キーごとに、比べた行（`storage.lun` では要素）に対する割合で数える。ストレージの障害では警告が出るが、意図した表示とする | 2.3 の 12、4.3 |
