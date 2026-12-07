@@ -72,6 +72,23 @@ describe('groupMetricKeys', () => {
     expect(groups.flatMap((g) => g.keys).sort()).toEqual([...COLLECTED_KEYS].sort())
   })
 
+  it('区切りの中は、受け取った順ではなく表の順に並べる', () => {
+    const hostKeys = groupMetricKeys(COLLECTED_KEYS).find((g) => g.label === 'ホスト')?.keys
+    expect(hostKeys?.slice(0, 5)).toEqual([
+      'host.cpu.usage_pct', 'host.cpu.ready_pct', 'host.mem.usage_pct', 'host.mem.state', 'host.disk.max_latency_ms',
+    ])
+    expect(groupMetricKeys(['vm.disk.latency_ms', 'vm.cpu.ready_pct'])).toEqual([
+      { label: 'VM', keys: ['vm.cpu.ready_pct', 'vm.disk.latency_ms'] },
+    ])
+  })
+
+  it('同じキーを重ねて受け取っても一度だけ出す', () => {
+    expect(groupMetricKeys(['host.cpu.usage_pct', 'z.extra', 'host.cpu.usage_pct', 'z.extra'])).toEqual([
+      { label: 'ホスト', keys: ['host.cpu.usage_pct'] },
+      { label: 'その他', keys: ['z.extra'] },
+    ])
+  })
+
   it('対応のない host. のキーは接頭辞で振り分けずその他に入れる', () => {
     expect(groupMetricKeys(['host.plugin.custom'])).toEqual([{ label: 'その他', keys: ['host.plugin.custom'] }])
   })

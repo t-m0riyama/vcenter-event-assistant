@@ -59,6 +59,7 @@ export function MetricsToolbar({
       <label>
         メトリクスキー
         <select
+          className="toolbar__metric-select"
           value={metricKey}
           disabled={metricKeys.length === 0}
           onChange={(e) => setMetricKey(e.target.value)}
