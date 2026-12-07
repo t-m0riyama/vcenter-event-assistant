@@ -74,6 +74,7 @@ export function ScoreRulesPanel({
     importPath: '/api/event-score-rules/import',
     importResponseSchema: eventScoreRulesImportResponseSchema,
     destructiveMessages: SCORE_RULES_DESTRUCTIVE_IMPORT_MESSAGES,
+    confirm,
     formatFileParseError: formatScoreRulesFileParseError,
     formatImportApiError: formatScoreRulesImportApiError,
     onError,

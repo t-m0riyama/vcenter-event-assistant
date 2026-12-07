@@ -113,14 +113,18 @@ const LOCAL_ADMIN: Me = {
 /** Corp LDAP（d-ldap）でログインしている admin。 */
 const LDAP_ADMIN: Me = { ...LOCAL_ADMIN, username: 'alice', realm: 'dir:d-ldap', can_change_password: false }
 
-function renderPanel(onError = vi.fn(), me: Me = LOCAL_ADMIN) {
-  render(
+function panel(onError: (e: string | null) => void, me: Me = LOCAL_ADMIN, active = true) {
+  return (
     <AuthContext.Provider
       value={{ me, hasRole: (r) => roleAtLeast(me.role, r), logout: async () => {}, refresh: async () => {} }}
     >
-      <DirectoriesPanel onError={onError} />
-    </AuthContext.Provider>,
+      <DirectoriesPanel onError={onError} active={active} />
+    </AuthContext.Provider>
   )
+}
+
+function renderPanel(onError = vi.fn(), me: Me = LOCAL_ADMIN) {
+  render(panel(onError, me))
   return onError
 }
 
@@ -152,9 +156,38 @@ function mutations(calls: Call[]) {
   return calls.filter((c) => c.method !== 'GET')
 }
 
+/**
+ * 確認ダイアログが出なくなるまで、順に確定する。出た確認の本文を、出た順に返す。
+ * 資格情報のダイアログ（role="dialog"）は対象にしない。
+ */
+async function acceptConfirms(): Promise<string[]> {
+  const texts: string[] = []
+  for (;;) {
+    let dialog: HTMLElement
+    try {
+      dialog = await screen.findByRole('alertdialog', {}, { timeout: 300 })
+    } catch {
+      return texts
+    }
+    texts.push(dialog.textContent ?? '')
+    const accept = within(dialog).getAllByRole('button').find((b) => b.textContent !== 'キャンセル')!
+    fireEvent.click(accept)
+    await waitFor(() => expect(dialog).not.toBeInTheDocument())
+  }
+}
+
+/** 確認ダイアログを待って、ボタンを押す。開いた確認を返す */
+async function answer(label: string, title?: string): Promise<HTMLElement> {
+  const dialog = await screen.findByRole('alertdialog', title ? { name: title } : {})
+  fireEvent.click(within(dialog).getByRole('button', { name: label }))
+  await waitFor(() => expect(dialog).not.toBeInTheDocument())
+  return dialog
+}
+
 describe('DirectoriesPanel', () => {
   beforeEach(() => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    // ブラウザ標準の confirm() に戻ったら、確定しないので保存・削除のテストが落ちる
+    vi.spyOn(window, 'confirm').mockReturnValue(false)
   })
   afterEach(() => {
     vi.unstubAllGlobals()
@@ -198,6 +231,8 @@ describe('DirectoriesPanel', () => {
     })
     fireEvent.change(within(form).getByLabelText('1 行目のロール'), { target: { value: 'admin' } })
     fireEvent.click(within(form).getByRole('button', { name: '追加' }))
+    const confirms = await acceptConfirms()
+    expect(confirms).toEqual([expect.stringContaining('編集中の値での接続試験が成功していません。')])
 
     expect(await screen.findByRole('status')).toHaveTextContent('New LDAP を追加しました。')
     expect(mutations(calls)).toEqual([
@@ -242,6 +277,7 @@ describe('DirectoriesPanel', () => {
     fireEvent.change(within(form).getByLabelText('名前'), { target: { value: 'Renamed' } })
     fireEvent.change(within(form).getByLabelText('1 行目のロール'), { target: { value: 'operator' } })
     fireEvent.click(within(form).getByRole('button', { name: '保存' }))
+    await acceptConfirms()
 
     expect(await screen.findByRole('status')).toHaveTextContent('Renamed を保存しました。')
     expect(mutations(calls)).toEqual([
@@ -258,6 +294,7 @@ describe('DirectoriesPanel', () => {
     renderPanel()
     const form = await openEdit('Corp LDAP')
     fireEvent.click(within(form).getByRole('button', { name: '保存' }))
+    await acceptConfirms()
     await waitFor(() => expect(screen.queryByRole('region', { name: 'ディレクトリの設定' })).not.toBeInTheDocument())
     expect(mutations(calls)).toEqual([])
   })
@@ -272,12 +309,14 @@ describe('DirectoriesPanel', () => {
     fireEvent.click(within(form).getByLabelText('保存済みのパスワードを消す'))
     expect(password).toBeDisabled()
     fireEvent.click(within(form).getByRole('button', { name: '保存' }))
+    await acceptConfirms()
     await screen.findByRole('status')
     expect(mutations(calls).at(-1)?.body).toEqual({ clear_bind_password: true })
 
     form = await openEdit('Corp LDAP')
     fireEvent.change(within(form).getByLabelText('サービスアカウントのパスワード'), { target: { value: 'new-secret' } })
     fireEvent.click(within(form).getByRole('button', { name: '保存' }))
+    await acceptConfirms()
     await waitFor(() => expect(mutations(calls)).toHaveLength(2))
     expect(mutations(calls).at(-1)?.body).toEqual({ bind_password: 'new-secret' })
   })
@@ -292,17 +331,17 @@ describe('DirectoriesPanel', () => {
   })
 
   it('証明書の検証をやめるときは確認し、断ればそのまま', async () => {
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
     stubApi()
     renderPanel()
     const form = await openEdit('Corp LDAP')
     const verify = within(form).getByLabelText('サーバ証明書を検証する')
     fireEvent.click(verify)
-    expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining('中間者攻撃'))
+    const dialog = await answer('キャンセル', 'サーバ証明書の検証をやめる')
+    expect(dialog).toHaveTextContent('中間者攻撃')
     expect(verify).toBeChecked()
 
-    confirmSpy.mockReturnValue(true)
     fireEvent.click(verify)
+    await answer('検証をやめる')
     expect(verify).not.toBeChecked()
     expect(within(form).getByText('証明書を検証しません（中間者攻撃に弱い状態です）')).toBeInTheDocument()
   })
@@ -386,14 +425,17 @@ describe('DirectoriesPanel', () => {
   })
 
   it('無効なディレクトリは確認してから削除する', async () => {
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
     const calls = stubApi()
     renderPanel()
     await screen.findByText('Corp AD', { selector: '.directories-panel__name' })
     fireEvent.click(within(row('Corp AD')).getByRole('button', { name: '削除' }))
+    const dialog = await screen.findByRole('alertdialog', { name: '認証ディレクトリの削除' })
+    expect(dialog).toHaveTextContent('認証ディレクトリ「Corp AD」を削除しますか？')
+    expect(dialog).toHaveTextContent('このディレクトリのユーザー 3 人と、グループとロールの対応表も削除されます。この操作は元に戻せません。')
+    expect(mutations(calls)).toEqual([])
+    fireEvent.click(within(dialog).getByRole('button', { name: '削除する' }))
 
     expect(await screen.findByRole('status')).toHaveTextContent('Corp AD を削除しました。')
-    expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining('配下のユーザー 3 人'))
     expect(mutations(calls)).toEqual([{ url: '/api/auth/directories/d-ad', method: 'DELETE', body: undefined }])
   })
 
@@ -405,51 +447,68 @@ describe('DirectoriesPanel', () => {
     const form = await openEdit('Corp LDAP')
     fireEvent.change(within(form).getByLabelText('1 行目のグループの DN'), { target: { value: 'bad' } })
     fireEvent.click(within(form).getByRole('button', { name: '保存' }))
+    await acceptConfirms()
 
     await waitFor(() => expect(onError).toHaveBeenCalledWith('グループの DN の形式が正しくありません: bad'))
     expect(screen.getByRole('region', { name: 'ディレクトリの設定' })).toBeInTheDocument()
   })
 
+  it('確認を開いたままサブタブを離れたら、確認を取りやめにして削除しない', async () => {
+    const calls = stubApi()
+    const onError = vi.fn()
+    const view = render(panel(onError))
+    await screen.findByText('Corp AD', { selector: '.directories-panel__name' })
+    fireEvent.click(within(row('Corp AD')).getByRole('button', { name: '削除' }))
+    await screen.findByRole('alertdialog', { name: '認証ディレクトリの削除' })
+    view.rerender(panel(onError, LOCAL_ADMIN, false))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    view.rerender(panel(onError, LOCAL_ADMIN, true))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(mutations(calls)).toEqual([])
+  })
+
   describe('保存の前の確認（Issue #254）', () => {
     it('名前だけの変更は確かめずに保存する', async () => {
-      const confirmSpy = vi.spyOn(window, 'confirm')
       const calls = stubApi()
       renderPanel()
       const form = await openEdit('Corp LDAP')
       fireEvent.change(within(form).getByLabelText('名前'), { target: { value: 'Renamed' } })
       fireEvent.click(within(form).getByRole('button', { name: '保存' }))
+      expect(await acceptConfirms()).toEqual([])
       await screen.findByRole('status')
-      expect(confirmSpy).not.toHaveBeenCalled()
       expect(mutations(calls)).toHaveLength(1)
     })
 
     it('認証に関わる変更は、試験を促し、ログイン中の利用者がログアウトされることを確かめる', async () => {
-      const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
       stubApi()
       renderPanel()
       const form = await openEdit('Corp LDAP')
       fireEvent.change(within(form).getByLabelText('検索ベース'), { target: { value: 'ou=staff,dc=example,dc=com' } })
       fireEvent.click(within(form).getByRole('button', { name: '保存' }))
+      const confirms = await acceptConfirms()
       await screen.findByRole('status')
-      expect(confirmSpy.mock.calls.map(([m]) => m)).toEqual([
+      expect(confirms).toEqual([
         expect.stringContaining('接続試験が成功していません'),
-        expect.stringContaining('ローカルや別のディレクトリの利用者は影響を受けません'),
+        expect.stringContaining('保存すると、ディレクトリ「Corp LDAP」でログイン中の利用者はログアウトされます。'),
       ])
+      expect(confirms[1]).toContain('ローカルや別のディレクトリの利用者は影響を受けません')
     })
 
     it('ログアウトの確認を断れば送らない', async () => {
-      vi.spyOn(window, 'confirm').mockImplementation((m) => !String(m).includes('ログアウト'))
       const calls = stubApi()
       renderPanel()
       const form = await openEdit('Corp LDAP')
       fireEvent.change(within(form).getByLabelText('1 行目のロール'), { target: { value: 'operator' } })
       fireEvent.click(within(form).getByRole('button', { name: '保存' }))
-      await waitFor(() => expect(window.confirm).toHaveBeenCalledTimes(2))
+      await answer('試験せずに保存する', '接続試験をせずに保存')
+      await answer('キャンセル', 'ログイン中の利用者のログアウト')
+      await new Promise((resolve) => setTimeout(resolve, 0))
       expect(mutations(calls)).toEqual([])
+      expect(screen.getByRole('region', { name: 'ディレクトリの設定' })).toBeInTheDocument()
     })
 
     it('編集中の値で試験が成功していれば、試験は促さない（値を変えたら再び促す）', async () => {
-      const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
       stubApi()
       renderPanel()
       const form = await openEdit('Corp LDAP')
@@ -457,9 +516,9 @@ describe('DirectoriesPanel', () => {
       fireEvent.click(within(form).getByRole('button', { name: '接続試験' }))
       await screen.findByLabelText('接続試験の結果')
       fireEvent.click(within(form).getByRole('button', { name: '保存' }))
-      await screen.findByText('Corp LDAP を保存しました。')
       // タイムアウトはログアウトさせないので、ログアウトの確認も出ない
-      expect(confirmSpy).not.toHaveBeenCalled()
+      expect(await acceptConfirms()).toEqual([])
+      await screen.findByText('Corp LDAP を保存しました。')
     })
 
     it('資格情報を求められたら入力してもらい、同じ変更に verification を付けて送り直す', async () => {
@@ -475,6 +534,7 @@ describe('DirectoriesPanel', () => {
       const form = await openEdit('Corp LDAP')
       fireEvent.change(within(form).getByLabelText('1 行目のロール'), { target: { value: 'operator' } })
       fireEvent.click(within(form).getByRole('button', { name: '保存' }))
+      await acceptConfirms()
 
       const dialog = await screen.findByRole('dialog', { name: '管理者としてログインできるか確かめる' })
       expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument()
@@ -507,6 +567,7 @@ describe('DirectoriesPanel', () => {
       const form = await openEdit('Corp LDAP')
       fireEvent.change(within(form).getByLabelText('1 行目のロール'), { target: { value: 'operator' } })
       fireEvent.click(within(form).getByRole('button', { name: '保存' }))
+      await acceptConfirms()
       const dialog = await screen.findByRole('dialog', { name: '管理者としてログインできるか確かめる' })
       fireEvent.click(within(dialog).getByRole('button', { name: 'キャンセル' }))
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
@@ -525,6 +586,7 @@ describe('DirectoriesPanel', () => {
       const form = await openEdit('Corp LDAP')
       fireEvent.change(within(form).getByLabelText('1 行目のロール'), { target: { value: 'operator' } })
       fireEvent.click(within(form).getByRole('button', { name: '保存' }))
+      await acceptConfirms()
       await waitFor(() =>
         expect(onError).toHaveBeenCalledWith('ログインできる管理者がいなくなるため、この対応表は保存できません。'),
       )
@@ -546,7 +608,6 @@ describe('DirectoriesPanel', () => {
     })
 
     it('自分のディレクトリの認証に関わる変更を保存したら、理由を添えてログイン画面に戻す', async () => {
-      const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
       const listener = vi.fn()
       const off = onUnauthorized(listener)
       try {
@@ -555,8 +616,9 @@ describe('DirectoriesPanel', () => {
         const form = await openEdit('Corp LDAP')
         fireEvent.change(within(form).getByLabelText('1 行目のロール'), { target: { value: 'operator' } })
         fireEvent.click(within(form).getByRole('button', { name: '保存' }))
+        const confirms = await acceptConfirms()
         await waitFor(() => expect(listener).toHaveBeenCalledWith(expect.stringContaining('ログアウトしました')))
-        expect(confirmSpy).toHaveBeenLastCalledWith(expect.stringContaining('あなたもこのディレクトリでログインしている'))
+        expect(confirms.at(-1)).toContain('あなたもこのディレクトリでログインしているため、ログイン画面に戻ります。')
       } finally {
         off()
       }
@@ -571,6 +633,7 @@ describe('DirectoriesPanel', () => {
         const form = await openEdit('Corp LDAP')
         fireEvent.change(within(form).getByLabelText('名前'), { target: { value: 'Renamed' } })
         fireEvent.click(within(form).getByRole('button', { name: '保存' }))
+        await acceptConfirms()
         await screen.findByText('Renamed を保存しました。')
         expect(listener).not.toHaveBeenCalled()
       } finally {
@@ -590,6 +653,7 @@ describe('DirectoriesPanel', () => {
           target: { value: 'CN=Admins,DC=example,DC=com' },
         })
         fireEvent.click(within(form).getByRole('button', { name: '保存' }))
+        await acceptConfirms()
         expect(await screen.findByText('Corp LDAP を保存しました。')).toBeInTheDocument()
         expect(listener).not.toHaveBeenCalled()
         const afterSave = calls.slice(calls.findIndex((c) => c.method === 'PATCH'))
@@ -620,6 +684,7 @@ describe('DirectoriesPanel', () => {
       })
       fireEvent.change(within(form).getByLabelText('2 行目のロール'), { target: { value: 'admin' } })
       fireEvent.click(within(form).getByRole('button', { name: '保存' }))
+      await acceptConfirms()
       await waitFor(() => expect(screen.queryByRole('region', { name: 'ディレクトリの設定' })).not.toBeInTheDocument())
       expect(mutations(calls)).toEqual([])
     })
@@ -639,6 +704,7 @@ describe('DirectoriesPanel', () => {
       const form = await openEdit('Corp LDAP')
       fireEvent.change(within(form).getByLabelText('1 行目のロール'), { target: { value: 'operator' } })
       fireEvent.click(within(form).getByRole('button', { name: '保存' }))
+      await acceptConfirms()
       const dialog = await screen.findByRole('dialog', { name: '管理者としてログインできるか確かめる' })
       fireEvent.change(within(dialog).getByLabelText('確認に使うユーザー名'), { target: { value: 'alice' } })
       fireEvent.change(within(dialog).getByLabelText('確認に使うパスワード'), { target: { value: 'secret' } })

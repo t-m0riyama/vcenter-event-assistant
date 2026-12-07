@@ -172,6 +172,19 @@ describe('App 設定サブタブ', () => {
     expect(methods).not.toContain('DELETE')
   })
 
+  it('チャットの「既定に戻す」の確認を開いたまま別のサブタブへ移ると、確認を取りやめにする（Issue #528）', async () => {
+    await openSettingsSubtab('チャット')
+    fireEvent.click(screen.getByRole('button', { name: '既定に戻す' }))
+    await screen.findByRole('alertdialog', { name: '既定のサンプルに戻す' })
+
+    const subNav = screen.getByRole('navigation', { name: '設定' })
+    fireEvent.click(within(subNav).getByRole('button', { name: 'スコアルール' }))
+    // パネルは隠すだけで残るので、隠れた中に開いたままになっていないことも確かめる
+    await waitFor(() => expect(screen.queryByRole('alertdialog', { hidden: true })).not.toBeInTheDocument())
+    fireEvent.click(within(subNav).getByRole('button', { name: 'チャット' }))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  })
+
   it('プラグイン設定の URL を直接開ける', async () => {
     window.history.replaceState(null, '', '/#/settings/plugins')
     render(<App />)

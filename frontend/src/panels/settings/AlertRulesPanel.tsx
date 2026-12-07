@@ -204,6 +204,7 @@ export function AlertRulesPanel({
     importPath: '/api/alerts/rules/import',
     importResponseSchema: alertRulesImportResponseSchema,
     destructiveMessages: ALERT_RULES_DESTRUCTIVE_IMPORT_MESSAGES,
+    confirm,
     formatFileParseError: formatAlertRulesFileParseError,
     formatImportApiError: formatAlertRulesImportApiError,
     onError: (msg) => onError(msg ?? ''),

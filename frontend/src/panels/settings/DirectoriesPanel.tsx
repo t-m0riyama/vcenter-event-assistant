@@ -10,6 +10,8 @@ import {
 } from '../../api/schemas'
 import { fetchMe } from '../../auth/authApi'
 import { useAuth } from '../../auth/useAuth'
+import type { ConfirmOptions } from '../../components/ConfirmDialog'
+import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import { toErrorMessage } from '../../utils/errors'
 import { DirectoryForm } from './DirectoryForm'
 import { DirectoryTestResult } from './DirectoryTestResult'
@@ -37,12 +39,33 @@ type Editing = { readonly mode: 'create' } | { readonly mode: 'edit'; readonly o
 const VERIFICATION_REQUIRED = 'directory_verification_required'
 const VERIFICATION_FAILED = 'directory_verification_failed'
 
-const UNTESTED_MESSAGE =
-  '編集中の値での接続試験が成功していません。設定を誤ると、この後このディレクトリでログインできなくなります。このまま保存しますか？'
-const LOGOUT_OTHERS_MESSAGE =
-  '保存すると、このディレクトリでログイン中の利用者はログアウトされます（ローカルや別のディレクトリの利用者は影響を受けません）。保存しますか？'
-const LOGOUT_SELF_MESSAGE =
-  '保存すると、このディレクトリでログイン中の利用者はログアウトされます。あなたもこのディレクトリでログインしているため、ログイン画面に戻ります。保存しますか？'
+const UNTESTED_CONFIRM: ConfirmOptions = {
+  title: '接続試験をせずに保存',
+  message: (
+    <>
+      <p>編集中の値での接続試験が成功していません。このまま保存しますか？</p>
+      <p>設定を誤ると、この後このディレクトリでログインできなくなります。先に「接続試験」で確かめることをおすすめします。</p>
+    </>
+  ),
+  confirmLabel: '試験せずに保存する',
+}
+
+function logoutConfirm(name: string, self: boolean): ConfirmOptions {
+  return {
+    title: 'ログイン中の利用者のログアウト',
+    message: (
+      <>
+        <p>保存すると、ディレクトリ「{name}」でログイン中の利用者はログアウトされます。保存しますか？</p>
+        <p>
+          {self
+            ? 'あなたもこのディレクトリでログインしているため、ログイン画面に戻ります。'
+            : 'ローカルや別のディレクトリの利用者は影響を受けません。'}
+        </p>
+      </>
+    ),
+    confirmLabel: '保存する',
+  }
+}
 const LOGGED_OUT_SELF_NOTICE = '認証ディレクトリの設定を保存したため、ログアウトしました。新しい設定でログインし直してください。'
 const SELF_DISABLE_REASON =
   'あなたはこのディレクトリでログインしているため、無効にできません。ローカルや別のディレクトリの管理者でログインし直してから操作してください。'
@@ -77,6 +100,7 @@ export function DirectoriesPanel({
   active?: boolean
 }) {
   const { me } = useAuth()
+  const { confirm, dialog: confirmDialog } = useConfirmDialog(active)
   const [list, setList] = useState<Directory[]>([])
   const [policy, setPolicy] = useState<DirectoryPolicy | null>(null)
   const [editing, setEditing] = useState<Editing | null>(null)
@@ -228,7 +252,7 @@ export function DirectoriesPanel({
 
   const save = async () => {
     if (!editing) return
-    if (!testedCurrentForm && editing.mode === 'create' && !confirm(UNTESTED_MESSAGE)) return
+    if (!testedCurrentForm && editing.mode === 'create' && !(await confirm(UNTESTED_CONFIRM))) return
     if (editing.mode === 'create') {
       const ok = await run(() => apiPost('/api/auth/directories', createBody(form)), `${form.name.trim()} を追加しました。`)
       if (ok !== undefined) close()
@@ -245,16 +269,29 @@ export function DirectoriesPanel({
       return
     }
     // ログインの成否に関わる変更は、先に編集中の値で試すよう促す（Issue #254）
-    if (affectsLogin(changes, mappingsEdited) && !testedCurrentForm && !confirm(UNTESTED_MESSAGE)) return
+    if (affectsLogin(changes, mappingsEdited) && !testedCurrentForm && !(await confirm(UNTESTED_CONFIRM))) return
     const self = me.realm === realmKeyOf(original)
     const revokes = revokesSessions(changes, mappingsEdited)
-    if (revokes && !confirm(self ? LOGOUT_SELF_MESSAGE : LOGOUT_OTHERS_MESSAGE)) return
+    if (revokes && !(await confirm(logoutConfirm(original.name, self)))) return
     await submit({ original, body, logsOutSelf: self && revokes })
   }
 
-  const remove = (d: Directory) => {
-    const users = d.user_count > 0 ? `配下のユーザー ${d.user_count} 人と、` : ''
-    if (!confirm(`${d.name} を削除しますか？ ${users}グループの対応表も削除されます。この操作は元に戻せません。`)) return
+  const remove = async (d: Directory) => {
+    const ok = await confirm({
+      title: '認証ディレクトリの削除',
+      message: (
+        <>
+          <p>認証ディレクトリ「{d.name}」を削除しますか？</p>
+          <p>
+            {d.user_count > 0 && `このディレクトリのユーザー ${d.user_count} 人と、`}
+            グループとロールの対応表も削除されます。この操作は元に戻せません。
+          </p>
+        </>
+      ),
+      confirmLabel: '削除する',
+      danger: true,
+    })
+    if (!ok) return
     void run(async () => {
       await apiDelete(`/api/auth/directories/${d.id}`)
       if (editing?.mode === 'edit' && editing.original.id === d.id) close()
@@ -334,7 +371,7 @@ export function DirectoriesPanel({
                       className="btn btn--danger"
                       disabled={d.is_enabled}
                       title={d.is_enabled ? '有効なディレクトリは削除できません。先に無効にしてください。' : undefined}
-                      onClick={() => remove(d)}
+                      onClick={() => void remove(d)}
                     >
                       削除
                     </button>
@@ -365,6 +402,7 @@ export function DirectoriesPanel({
                     ? SELF_DISABLE_REASON
                     : null
                 }
+                confirm={confirm}
               />
 
               <fieldset className="directories-panel__group">
@@ -420,6 +458,7 @@ export function DirectoriesPanel({
           onClose={() => setVerifying(null)}
         />
       )}
+      {confirmDialog}
     </div>
   )
 }

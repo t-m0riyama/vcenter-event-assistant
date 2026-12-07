@@ -3,12 +3,14 @@ import type { ChangeEvent, RefObject } from 'react'
 import type { ZodType } from 'zod'
 
 import { apiPost } from '../../../api'
+import type { ConfirmOptions } from '../../../components/ConfirmDialog'
 import { downloadJsonFile } from '../../../utils/downloadJsonFile'
 import { toErrorMessage } from '../../../utils/errors'
 import { buildVeaExportFilename } from './buildExportFilename'
 import { UNPARSEABLE_IMPORT_RESPONSE_MESSAGE } from './constants'
 import {
-  confirmDestructiveImport,
+  destructiveImportConfirmOptions,
+  emptyDestructiveImportError,
   type DestructiveImportConfirmMessages,
 } from './confirmDestructiveImport'
 import { parseJsonImportFile, takeFirstImportFile } from './parseJsonImportFile'
@@ -27,6 +29,8 @@ export type UseSettingsJsonImportExportConfig<TFile> = {
   importPath: string
   importResponseSchema: ZodType<unknown>
   destructiveMessages: DestructiveImportConfirmMessages
+  /** 削除を伴う取り込みの確認（パネルの useConfirmDialog の confirm）。確定で true */
+  confirm: (options: ConfirmOptions) => Promise<boolean>
   formatFileParseError: (err: unknown) => string
   formatImportApiError: (err: unknown) => string
   onError: (msg: string | null) => void
@@ -63,6 +67,7 @@ export function useSettingsJsonImportExport<TFile>(
     importPath,
     importResponseSchema,
     destructiveMessages,
+    confirm,
     formatFileParseError,
     formatImportApiError,
     onError,
@@ -98,15 +103,19 @@ export function useSettingsJsonImportExport<TFile>(
       }
 
       const importOptions = { overwriteExisting, deleteNotInImport }
-      if (
-        !confirmDestructiveImport(
-          deleteNotInImport,
-          getImportItemCount(parsed.data),
-          destructiveMessages,
-        )
-      ) {
+      const itemCount = getImportItemCount(parsed.data)
+      // サーバーは空のファイルでの全件の削除を断る（422）ので、確認を出さずに送る前に知らせる
+      if (deleteNotInImport && itemCount === 0) {
+        onError(emptyDestructiveImportError(file.name, destructiveMessages))
         return
       }
+      const confirmOptions = destructiveImportConfirmOptions(
+        deleteNotInImport,
+        itemCount,
+        file.name,
+        destructiveMessages,
+      )
+      if (confirmOptions && !(await confirm(confirmOptions))) return
 
       onError(null)
       try {
@@ -125,6 +134,7 @@ export function useSettingsJsonImportExport<TFile>(
     [
       apiPostFn,
       buildImportRequestBody,
+      confirm,
       deleteNotInImport,
       destructiveMessages,
       fileSchema,

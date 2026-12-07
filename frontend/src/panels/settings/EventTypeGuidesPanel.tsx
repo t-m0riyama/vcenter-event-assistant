@@ -97,6 +97,7 @@ export function EventTypeGuidesPanel({
     importPath: '/api/event-type-guides/import',
     importResponseSchema: eventTypeGuidesImportResponseSchema,
     destructiveMessages: EVENT_TYPE_GUIDES_DESTRUCTIVE_IMPORT_MESSAGES,
+    confirm,
     formatFileParseError: formatEventTypeGuidesFileParseError,
     formatImportApiError: formatEventTypeGuidesImportApiError,
     onError,
