@@ -167,8 +167,9 @@ tr.event-row--action-required {
  * 2 段に折っても行が高くならない列から回す（幅はすべて border-box で、左右の余白 24px を含む）。
  * 自動の表の配置では、セルの max-width は効かないことがあるが width はその列の幅として扱われるので、
  * 対象の列は width で決め、中の block の要素（EventEntityCell.css）で段数と幅を抑える。
- * 1200px 未満: 足す 対象 5.5rem（88px）、減らす ガイド 6rem → 3rem（48px、見出しの「ガイド」と「表示」が入る幅）・
- * 運用メモ 160px → 7.5rem（40px）で、差し引き 0。 */
+ * 1200px 未満: 足す 対象 4.75rem（76px）、減らす ガイド 96px → 実際は 58px（指定は 3rem だが、折り返さない見出しの
+ * 「ガイド」で 58px になる。38px）・運用メモ 160px → 7.5rem（40px）で、差し引き −2px。
+ * 対象を 5.5rem にしたときは、768px で表が 10px 広がった（853 → 863px）。 */
 .events-list .event-type-guide-cell {
   min-width: 3rem;
 }
@@ -183,13 +184,13 @@ tr.event-row--action-required {
 }
 
 .events-list .event-entity-cell {
-  width: 5.5rem;
-  min-width: 5.5rem;
+  width: 4.75rem;
+  min-width: 4.75rem;
 }
 
 .events-list .event-entity-cell__name,
 .events-list .event-entity-cell__vcenter {
-  max-width: 4rem;
+  max-width: 3.25rem;
 }
 
 @media (min-width: 1200px) {
@@ -198,7 +199,7 @@ tr.event-row--action-required {
   }
 
   /* 1200px 以上: 対象は 9rem（144px）。種別 16rem → 11rem（実測 271px → 212px）で、上の 1200px 未満の差し引きに
-   * 足りない分（144 − 88 = 56px）を回す。時刻は 6.5rem までで日付と時刻の 2 段に折る。
+   * 足りない分（144 − 76 = 68px）を回す。時刻は 6.5rem までで日付と時刻の 2 段に折る。
    * 11rem は HostConnectionLostEvent が語の途中で折れない幅 */
   .event-type-cell {
     min-width: 11rem;

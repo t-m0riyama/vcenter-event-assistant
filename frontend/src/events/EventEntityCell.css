@@ -16,14 +16,22 @@
 
 /* 対象名のリンクは 2 段までにし、あふれた分は省略する。
  * 行のほかのリンク（.timeline-link、上下の余白込みで 27px）と同じ押せる高さにするため、上下の余白は残す。
+ * 上下の余白は負の margin で打ち消し、行の高さには文字の段だけを数える（セルの上下の余白 8px の中に余白がはみ出す）。
+ * 概要の表では、余白を数えると行が 55px → 60px に高くなった。
  * overflow: hidden は中身だけを切り、自分のフォーカスの枠は切らない */
 .event-entity-cell__name > .timeline-link {
   display: -webkit-box;
   overflow: hidden;
+  margin-block: calc(-1 * var(--spacing-1));
   white-space: normal;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   line-clamp: 2;
+}
+
+/* 対象名のリンクの下の余白（負の margin で打ち消した分）が vCenter 名に重ならないよう、そのぶん離す */
+.event-entity-cell__name + .event-entity-cell__vcenter {
+  margin-top: var(--spacing-1);
 }
 
 /* vCenter 名は 1 行に収め、収まらない分は省略して title で全体を見せる */

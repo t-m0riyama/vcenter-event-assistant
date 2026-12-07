@@ -73,25 +73,49 @@
 /* 要注意イベントの「対象」の列（Issue #543）の幅は、メッセージの列から取らずに種別とガイドの列から回す
  * （幅は border-box で、左右の余白 24px を含む）。自動の表の配置でもセルの width は列の幅として扱われる。
  * 種別はこれまで点で折れず 1 段（実測 312px）だったので、点の後で折れるようにして（withDotBreaks）12rem にする。
- * 足す 対象 9rem（144px）、減らす 種別 312px → 12rem（120px）・ガイド 6rem → 3rem（48px）で、差し引き −24px。
- * 種別は 2 段になるが、行はメッセージの 2 段で決まるので高くならない。12rem は HostConnectionLostEvent が 1 段に入る幅 */
+ * 足す 対象 9rem（144px）、減らす 種別 312px → 12rem（120px）・ガイド 6rem → 3rem（実際は見出しの「ガイド」で 58px）で、
+ * メッセージの列は細らない。種別は 2 段になるが、行はメッセージの 2 段で決まるので高くならない。
+ * 12rem は HostConnectionLostEvent が 1 段に入る幅。
+ * 種別は語の途中では折らない（overflow-wrap: anywhere を付けない）。付けると最小の幅が 1 文字分になり、
+ * 狭い幅で種別の列が潰れて行が倍の高さになった（768px で 47px）。点の後の最も長い部分が種別の列の最小の幅になる */
 .summary-panel__notable-details .summary-notable-type-cell {
   width: 12rem;
-  overflow-wrap: anywhere;
 }
 
 .summary-panel__notable-details .event-type-guide-cell {
   min-width: 3rem;
 }
 
+/* 1200px 未満では、対象を 5.5rem（イベント一覧と同じ考え方）にして種別とメッセージに譲る。
+ * メッセージの列は日本語でどこでも折れるので、最小の幅を持たせないと 1 文字分まで潰れる。変更前の実測（768px で約 82px）を
+ * 下回らないよう 6rem を残す（表の幅の見込み: 時刻 73・種別 約 190・ガイド 58・対象 88・スコア 58・メッセージ 96・
+ * 運用メモ 160・操作 94 で約 817px。変更前は 856px） */
 .summary-panel__notable-details .event-entity-cell {
-  width: 9rem;
-  min-width: 9rem;
+  width: 5.5rem;
+  min-width: 5.5rem;
 }
 
 .summary-panel__notable-details .event-entity-cell__name,
 .summary-panel__notable-details .event-entity-cell__vcenter {
-  max-width: 7.5rem;
+  max-width: 4rem;
+}
+
+@media (max-width: 1199px) {
+  .summary-panel__notable-details td.msg {
+    min-width: 6rem;
+  }
+}
+
+@media (min-width: 1200px) {
+  .summary-panel__notable-details .event-entity-cell {
+    width: 9rem;
+    min-width: 9rem;
+  }
+
+  .summary-panel__notable-details .event-entity-cell__name,
+  .summary-panel__notable-details .event-entity-cell__vcenter {
+    max-width: 7.5rem;
+  }
 }
 
 /* vCenter が 0 台のときの案内（Issue #513）。統計のカードと同じ地に、左の線で目を引く */
