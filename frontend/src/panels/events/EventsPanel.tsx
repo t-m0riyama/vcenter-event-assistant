@@ -169,7 +169,7 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
                   c.setFilterSeverity(e.target.value)
                   c.setPage(1)
                 }}
-                placeholder="部分一致"
+                placeholder="例: warning、警告"
                 autoComplete="off"
               />
             </label>

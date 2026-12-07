@@ -225,6 +225,30 @@ export default function App() {
         render: (onError, active) => <SummaryPanel onError={onError} active={active} />,
       },
       {
+        id: 'timeline',
+        label: 'タイムライン',
+        panelLabel: 'タイムライン',
+        render: (onError, active) => (
+          <Suspense fallback={<p className="hint">タイムラインを読み込み中…</p>}>
+            <TimelinePanel
+              onError={onError}
+              active={active}
+              snapshotToOpen={snapshotToOpen}
+              onSnapshotOpenRequested={clearSnapshotToOpen}
+              onOpenSnapshotInMetrics={(item) => openMetricsReplay({ item })}
+              onOpenInMetrics={(focus) => openMetricsReplay({ focus })}
+              onOpenInChat={canChat ? openChatWithRange : undefined}
+            />
+          </Suspense>
+        ),
+      },
+      {
+        id: 'incidents',
+        label: 'インシデント',
+        panelLabel: 'インシデント',
+        render: (_onError, active) => <IncidentsPanel active={active} canRunDiagnostics={canManageDiagnostics} ref={incidentsRef} onOpenSnapshot={openIncidentSnapshot} />,
+      },
+      {
         id: 'events',
         label: 'イベント',
         panelLabel: 'イベント一覧',
@@ -253,6 +277,12 @@ export default function App() {
         ),
       },
       {
+        id: 'alerts',
+        label: '通知履歴',
+        panelLabel: '通知履歴',
+        render: (onError, active) => <AlertHistoryPanel onError={onError} active={active} />,
+      },
+      {
         id: 'digests',
         label: 'ダイジェスト',
         panelLabel: 'ダイジェスト',
@@ -263,12 +293,6 @@ export default function App() {
         ),
       },
       {
-        id: 'alerts',
-        label: '通知履歴',
-        panelLabel: '通知履歴',
-        render: (onError, active) => <AlertHistoryPanel onError={onError} active={active} />,
-      },
-      {
         id: 'chat',
         label: 'チャット',
         panelLabel: 'チャット',
@@ -277,30 +301,6 @@ export default function App() {
             <ChatPanel onError={onError} handoff={chatHandoff} onHandoffApplied={clearChatHandoff} active={active} />
           </Suspense>
         ),
-      },
-      {
-        id: 'timeline',
-        label: 'タイムライン',
-        panelLabel: 'タイムライン',
-        render: (onError, active) => (
-          <Suspense fallback={<p className="hint">タイムラインを読み込み中…</p>}>
-            <TimelinePanel
-              onError={onError}
-              active={active}
-              snapshotToOpen={snapshotToOpen}
-              onSnapshotOpenRequested={clearSnapshotToOpen}
-              onOpenSnapshotInMetrics={(item) => openMetricsReplay({ item })}
-              onOpenInMetrics={(focus) => openMetricsReplay({ focus })}
-              onOpenInChat={canChat ? openChatWithRange : undefined}
-            />
-          </Suspense>
-        ),
-      },
-      {
-        id: 'incidents',
-        label: 'インシデント',
-        panelLabel: 'インシデント',
-        render: (_onError, active) => <IncidentsPanel active={active} canRunDiagnostics={canManageDiagnostics} ref={incidentsRef} onOpenSnapshot={openIncidentSnapshot} />,
       },
     ],
     [

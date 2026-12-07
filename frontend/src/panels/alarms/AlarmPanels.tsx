@@ -4,41 +4,18 @@ import { apiGet, ApiError } from '../../api'
 import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
 import { useTimeZone } from '../../datetime/useTimeZone'
 import { buildTimelineHash, DEFAULT_TIMELINE_CONDITIONS } from '../../routing/timelineHash'
-import { isPreviousStatus, observationLabels, observationStatusSchema } from './observation'
+import { alarmSourceSchema, parseActiveAlarms, type ActiveAlarms, type AlarmSource } from './activeAlarms'
+import { isPreviousStatus, observationLabels } from './observation'
 import { useAlarmRequest } from './useAlarmRequest'
 
-const sourceSchema = z.object({
-  vcenter_id: z.string(),
-  vcenter_name: z.string(),
-  status: observationStatusSchema,
-  last_success_at: z.string().nullable(),
-  red_count: z.number().nullable(),
-  yellow_count: z.number().nullable(),
-})
 const summarySchema = z.object({
   status: z.enum(['disabled', 'unavailable', 'partial', 'ready']),
   red_count: z.number(),
   yellow_count: z.number(),
-  vcenters: z.array(sourceSchema),
+  vcenters: z.array(alarmSourceSchema),
 })
-const activeSchema = z.object({
-  vcenters: z.array(sourceSchema),
-  items: z.array(z.object({
-    vcenter_id: z.string(),
-    alarm_key: z.string(),
-    alarm_name: z.string().nullable(),
-    alarm_moid: z.string(),
-    entity_name: z.string().nullable(),
-    entity_moid: z.string(),
-    entity_type: z.string(),
-    severity: z.enum(['red', 'yellow']),
-    triggered_at: z.string(),
-    acknowledged: z.boolean().nullable(),
-  })),
-  next_cursor: z.string().nullable(),
-})
-type Source = z.infer<typeof sourceSchema>
-type Active = z.infer<typeof activeSchema>
+type Source = AlarmSource
+type Active = ActiveAlarms
 const summaryLabels = { disabled: '無効', unavailable: '取得できません', partial: '一部のみ取得', ready: '正常' }
 
 function Sources({ sources }: { sources: Source[] }) {
@@ -81,12 +58,20 @@ function Sources({ sources }: { sources: Source[] }) {
 }
 
 const parseSummary = (value: unknown) => summarySchema.parse(value)
-const parseActive = (value: unknown) => activeSchema.parse(value)
+const parseActive = parseActiveAlarms
 
 const visibilityNote = '収集アカウントから参照できるアラームのみ表示します。'
 
 export function AlarmSummary() {
   const { data, error, loading } = useAlarmRequest('/api/alarms/summary', parseSummary)
+  if (data?.status === 'disabled') {
+    // 収集が無効なら表は出さず 1 行にする（Issue #542。無効でも表が約 300px を使っていた）
+    return (
+      <section aria-label="現在のアラーム" className="collection-off">
+        <p className="hint collection-off__text">現在のアラーム: 収集は無効です（サーバーの設定）。</p>
+      </section>
+    )
+  }
   return (
     <section aria-label="現在のアラーム">
       <h3>現在のアラーム</h3>

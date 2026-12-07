@@ -83,7 +83,7 @@ describe('LogsPanel', () => {
       const tr = template.closest('tr')
       const utcFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'medium', timeZone: 'UTC' })
       const timestamps = ['2026-03-22T00:10:00Z', '2026-03-22T00:15:00Z', '2026-03-21T00:00:00Z']
-      for (const value of ['vmkernel', 'vc-pattern', '3', 'warning', ...timestamps.map((at) => utcFormat.format(new Date(at)))]) {
+      for (const value of ['vmkernel', 'vc-pattern', '3', '警告', ...timestamps.map((at) => utcFormat.format(new Date(at)))]) {
         expect(tr).toHaveTextContent(value)
       }
       expect(screen.getByText(/全 201 個の型のうち.*1 個/)).toBeInTheDocument()
@@ -383,6 +383,8 @@ describe('LogsPanel', () => {
     vi.stubGlobal('fetch', fetchMock)
     render(<TimeZoneProvider><LogsPanel onError={vi.fn()} /></TimeZoneProvider>)
     await waitFor(() => expect(screen.getByText('Storage error')).toBeInTheDocument())
+    // 重大度はタイムラインと同じ語で出す（Issue #550）。絞り込みと CSV は error のまま。
+    expect(within(screen.getByText('Storage error').closest('tr')!).getByText('エラー')).toHaveClass('badge--error')
     expect(screen.getByText('発生時刻未解析（取得時刻）')).toBeInTheDocument()
     expect(screen.getByText('Storage error stack trace', { exact: false, selector: 'pre' })).toBeInTheDocument()
     const url = new URL(String(fetchMock.mock.calls.find(([input]) => String(input).startsWith('/api/logs'))![0]), 'http://test')
@@ -419,7 +421,13 @@ describe('LogsPanel', () => {
     expect(details).toHaveAttribute('open')
     fireEvent.change(screen.getByLabelText('接続先ID'), { target: { value: 'esxi-1' } })
     fireEvent.change(screen.getByLabelText('ログ種別'), { target: { value: 'hostd' } })
-    fireEvent.change(screen.getByLabelText('重大度'), { target: { value: 'error' } })
+    // 選択肢は語で出し、値は英語のまま（Issue #550）
+    const severitySelect = screen.getByLabelText('重大度')
+    expect(within(severitySelect).getAllByRole('option').map((o) => [(o as HTMLOptionElement).value, o.textContent])).toEqual([
+      ['', 'すべて'], ['panic', 'panic'], ['critical', 'クリティカル'], ['error', 'エラー'], ['warning', '警告'],
+      ['info', '情報'], ['debug', 'debug'], ['verbose', 'verbose'],
+    ])
+    fireEvent.change(severitySelect, { target: { value: 'error' } })
     fireEvent.change(screen.getByLabelText('本文（含む）'), { target: { value: 'Storage' } })
     await waitFor(() => expect(lastLogRequest().searchParams.get('message_contains')).toBe('Storage'))
     expect(lastLogRequest().searchParams.get('offset')).toBe('0')
@@ -428,7 +436,7 @@ describe('LogsPanel', () => {
     expect(lastLogRequest().searchParams.get('severity')).toBe('error')
     fireEvent.click(summary)
     expect(details).not.toHaveAttribute('open')
-    expect(summary).toHaveTextContent('接続先ID「esxi-1」 · 種別「hostd」 · 重大度「error」 · 本文「Storage」')
+    expect(summary).toHaveTextContent('接続先ID「esxi-1」 · 種別「hostd」 · 重大度「エラー」 · 本文「Storage」')
 
     await waitFor(() => expect(pager().getByRole('button', { name: '次へ' })).toBeEnabled())
     fireEvent.click(pager().getByRole('button', { name: '次へ' }))

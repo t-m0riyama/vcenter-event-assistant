@@ -32,6 +32,53 @@ export const dashboardAttentionSchema = z.object({
 
 export type DashboardAttention = z.infer<typeof dashboardAttentionSchema>
 
+const attentionLevelSchema = z.enum(['critical', 'error', 'warning'])
+
+/** 概要の「対処が必要なもの」の発火中のアラート（GET /api/dashboard/firing-alerts、Issue #542）。 */
+export const dashboardFiringAlertsSchema = z.object({
+  total: z.number(),
+  enabled_rule_count: z.number(),
+  items: z.array(z.object({
+    rule_id: z.number(),
+    rule_name: z.string(),
+    rule_type: z.string(),
+    // 知らない重大度は警告として扱う（古い・新しいサーバーとの組み合わせで落とさない）
+    alert_level: attentionLevelSchema.catch('warning'),
+    context_key: z.string(),
+    fired_at: z.string(),
+    vcenter_id: z.string().nullable(),
+    vcenter_name: z.string().nullable(),
+    entity_moid: z.string().nullable(),
+    entity_name: z.string().nullable(),
+  })),
+})
+
+export type DashboardFiringAlerts = z.infer<typeof dashboardFiringAlertsSchema>
+
+/** 概要の「対処が必要なもの」の障害パターン（GET /api/dashboard/detected-patterns、Issue #542）。 */
+export const dashboardDetectedPatternsSchema = z.object({
+  total: z.number(),
+  pattern_count: z.number(),
+  omitted_patterns: z.array(z.string()),
+  evaluated_at: z.string(),
+  items: z.array(z.object({
+    pattern_id: z.string(),
+    title: z.string(),
+    level: attentionLevelSchema.catch('warning'),
+    vcenter_id: z.string(),
+    vcenter_name: z.string().nullable(),
+    entity_moid: z.string(),
+    entity_name: z.string().nullable(),
+    entity_type: z.string().nullable(),
+    first_utc: z.string(),
+    last_utc: z.string(),
+    event_count: z.number(),
+    device_id: z.string().nullable().optional(),
+  })),
+})
+
+export type DashboardDetectedPatterns = z.infer<typeof dashboardDetectedPatternsSchema>
+
 export const summarySchema = z
   .object({
     vcenter_count: z.number(),

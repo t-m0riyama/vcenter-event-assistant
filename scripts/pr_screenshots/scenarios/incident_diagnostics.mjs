@@ -4,7 +4,8 @@ const block = (page, name) => page.getByRole('heading', { name, level: 3 }).loca
 
 export async function shots(page, { base, save }) {
   await page.goto(`${base}/#/incidents`)
-  await page.getByText(INCIDENT).first().click()
+  // 概要の「対処が必要なもの」（Issue #542）にも同じ名前のリンクが出る。概要は隠れたまま残るので、表示中のものに絞る
+  await page.getByText(INCIDENT).filter({ visible: true }).first().click()
   await page.getByRole('heading', { name: '対応手順', level: 3 }).waitFor()
   await page.getByText('NIC の統計').first().waitFor()
   await page.waitForTimeout(800)

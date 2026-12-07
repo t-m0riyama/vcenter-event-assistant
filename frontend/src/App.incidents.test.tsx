@@ -845,6 +845,15 @@ describe('App のインシデント画面', () => {
     expect(window.location.hash).toBe(detailHash)
   })
 
+  it('編集の重大度の選択肢はタイムラインと同じ語で出し、値は英語のまま送る（Issue #550）', async () => {
+    renderApp()
+    fireEvent.click(await screen.findByRole('button', { name: '編集' }))
+    const levelSelect = screen.getByRole('combobox', { name: '重大度' })
+    expect(within(levelSelect).getAllByRole('option').map((o) => [(o as HTMLOptionElement).value, o.textContent]))
+      .toEqual([['', '指定なし'], ['critical', 'クリティカル'], ['error', 'エラー'], ['warning', '警告']])
+    expect(levelSelect).toHaveValue('error')
+  })
+
   it('件名を編集中でも下書きと読み直した診断結果を表示する', async () => {
     diagnosticsEnabled = true
     renderApp()
@@ -896,7 +905,8 @@ describe('App のインシデント画面', () => {
   it('診断のエラー区分を開くと原因を日本語で表示する', async () => {
     latest = { ...INCIDENT_DETAIL, diagnostic_runs: [{ ...savedRun, status: 'error', error_code: 'host_key_mismatch', exit_status: null }] }
     renderApp('viewer')
-    const badge = await screen.findByText('エラー')
+    // 重大度のバッジも「エラー」と出るので、診断の結果の見出しの中に限る
+    const badge = await screen.findByText('エラー', { selector: 'summary .badge' })
     expect(badge).toHaveClass('badge--error')
     fireEvent.click(badge.closest('summary')!)
     expect(screen.getByText('ホスト鍵が承認済みの鍵と一致しません。')).toBeVisible()
@@ -960,10 +970,15 @@ describe('App のインシデント画面', () => {
     const item = await screen.findByRole('link', { name: INCIDENT_TITLE })
     expect(screen.getByRole('combobox', { name: '状態' })).toHaveValue('unresolved')
     expect(screen.getByRole('columnheader', { name: '紐付け' })).toBeVisible()
+    // 重大度はタイムラインと同じ語で出す（Issue #550）
+    expect(within(item.closest('tr')!).getByText('エラー')).toHaveClass('badge--error')
     const initialHistory = window.history.length
     fireEvent.click(item)
     expect(window.history.length).toBe(initialHistory + 1)
     expect(await screen.findByRole('heading', { name: INCIDENT_TITLE })).toBeVisible()
+    expect(within(screen.getByText('重大度', { selector: 'dt' }).parentElement!).getByText('エラー')).toBeVisible()
+    expect(within(screen.getByText('HostConnectionLostEvent', { selector: 'strong' }).closest('li')!).getByText('エラー')).toBeVisible()
+    expect(within(screen.getByText('切断の通知', { selector: 'strong' }).closest('li')!).getByText('警告')).toBeVisible()
     expect(location.hash).toBe(detailHash)
     fireEvent.click(tab('タイムライン'))
     await waitFor(() => expect(location.hash).toMatch(/^#\/timeline/))

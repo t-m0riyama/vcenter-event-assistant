@@ -90,6 +90,8 @@ EXPECTED: dict[tuple[str, str], str] = {
     ("GET", "/api/tasks/running"): VIEWER,
     ("GET", "/api/dashboard/attention"): VIEWER,
     ("GET", "/api/dashboard/summary"): VIEWER,
+    ("GET", "/api/dashboard/firing-alerts"): VIEWER,
+    ("GET", "/api/dashboard/detected-patterns"): VIEWER,
     ("GET", "/api/digests"): VIEWER,
     ("GET", "/api/digests/{digest_id}"): VIEWER,
     ("POST", "/api/digests/run"): OPERATOR,
