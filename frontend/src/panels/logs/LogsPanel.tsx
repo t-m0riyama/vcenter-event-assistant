@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { z } from 'zod'
 import { ApiError, apiGet, prepareBrowserRequest, waitForRetryAfter } from '../../api'
 import { SeverityBadge } from '../../components/badges'
+import { ListState } from '../../components/ListState'
 import { Pagination } from '../../components/Pagination'
 import { EVENT_PAGE_SIZES } from '../../events/constants'
 import { logPatternsResponseSchema, type LogPattern, type LogPatternsResponse } from '../../api/schemas/logPatterns'
 import { collectorStatusListSchema } from '../../api/schemas/plugins'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
+import { useListLoad, type ListQuery } from '../../hooks/useListLoad'
 import { useTimeZone } from '../../datetime/useTimeZone'
 import { ZonedRangeFields } from '../../datetime/ZonedRangeFields'
 import { EMPTY_ZONED_RANGE_PARTS, zonedRangePartsFromUtcIsoEndpoints, zonedRangePartsToCombinedInputs } from '../../datetime/zonedRangeParts'
@@ -18,6 +20,7 @@ import { buildLogExportUrl, buildLogFilterSearchParams, buildLogListSearchParams
 import './LogsPanel.css'
 
 const vcentersSchema = z.array(z.object({ id: z.string(), name: z.string() }))
+type LogPage = z.infer<typeof pageSchema>
 const PATTERN_DEBOUNCE_MS = 400
 
 type SelectedPattern = {
@@ -88,11 +91,12 @@ export function LogsPanel({ onError, active = true }: { onError: (message: strin
   const [message, setMessage] = useState('')
   const [page, setPage] = useState(0)
   const [pageSize, setPageSize] = useState<(typeof EVENT_PAGE_SIZES)[number]>(50)
-  const [data, setData] = useState<z.infer<typeof pageSchema>>({ items: [], total: 0 })
+  const [data, setData] = useState<LogPage>({ items: [], total: 0 })
+  /** 同じ条件の相関リンクで開き直したときも取り直すための番号 */
+  const [linkNonce, setLinkNonce] = useState(0)
   const [vcenters, setVcenters] = useState<z.infer<typeof vcentersSchema>>([])
   const [problems, setProblems] = useState<string[]>([])
   const [collectorStatusError, setCollectorStatusError] = useState<string | null>(null)
-  const [loading, setLoading] = useState(false)
   const [downloadStarted, setDownloadStarted] = useState(false)
   const inputs = zonedRangePartsToCombinedInputs(range)
   const resolvedRange = linkedRange
@@ -105,16 +109,6 @@ export function LogsPanel({ onError, active = true }: { onError: (message: strin
   const rangeSummary = resolvedRange.ok
     ? `${from ? formatIsoInTimeZone(from, timeZone) : '開始指定なし'} ～ ${to ? formatIsoInTimeZone(to, timeZone) : '終了指定なし'}（${timeZone}）`
     : `期間: ${inputs.rangeFromInput || '開始指定なし'} ～ ${inputs.rangeToInput || '終了指定なし'}（入力を確認）`
-  const pagination = {
-    total: data.total,
-    start: page * pageSize + 1,
-    end: Math.min((page + 1) * pageSize, data.total),
-    canPrev: page > 0,
-    canNext: (page + 1) * pageSize < data.total,
-    onPrev: () => setPage(page - 1),
-    onNext: () => setPage(page + 1),
-    loading,
-  }
   const filterSummary = [
     ['接続先ID', source], ['種別', kind], ['重大度', severity], ['本文', message],
     ['型', selectedPattern?.template || patternKeyLabel],
@@ -133,6 +127,7 @@ export function LogsPanel({ onError, active = true }: { onError: (message: strin
       setLinkedRange(next)
       setRange(zonedRangePartsFromUtcIsoEndpoints(next.from, next.to, timeZone))
       setSource(''); setKind(''); setSeverity(''); setMessage(''); setPage(0)
+      setLinkNonce((n) => n + 1)
     }
     window.addEventListener('hashchange', sync)
     return () => window.removeEventListener('hashchange', sync)
@@ -221,7 +216,7 @@ export function LogsPanel({ onError, active = true }: { onError: (message: strin
   }, [view, rangeError, patternCondition, onError])
 
   const downloadCsv = async () => {
-    if (loading || data.total === 0) return
+    if (!listReady || data.total === 0) return
     const filters = getFilters()
     if (!filters) return
     onError(null)
@@ -271,35 +266,51 @@ export function LogsPanel({ onError, active = true }: { onError: (message: strin
     }
   }, [vcenter, active])
 
-  useEffect(() => {
-    if (view !== 'list') return
-    let cancelled = false
-    void (async () => {
-      const filters = getFilters()
-      if (cancelled) return
-      if (!filters) { setLoading(false); return }
-      const params = buildLogListSearchParams(filters, pageSize, page * pageSize)
-      setLoading(true); onError(null)
-      let correctingPage = false
-      try {
-        const raw = await apiGet<unknown>(`/api/logs?${params}`)
-        if (cancelled) return
-        const next = pageSchema.parse(raw)
-        if (page > 0 && page * pageSize >= next.total) {
-          // Keep loading until the corrected page has been fetched.
-          correctingPage = true
-          setPage(Math.max(0, Math.ceil(next.total / pageSize) - 1))
-          return
-        }
-        setData(next)
-      } catch (e) {
-        if (!cancelled) onError(toErrorMessage(e))
-      } finally {
-        if (!cancelled && !correctingPage) setLoading(false)
+  const listQuery = useMemo((): ListQuery<LogPage> => {
+    if (view !== 'list') return null
+    if (rangeError) return { invalid: true, message: rangeError }
+    const params = buildLogListSearchParams({ ...filters, pattern_key: patternKey }, pageSize, page * pageSize).toString()
+    return {
+      key: `${params}#${linkNonce}`,
+      fetch: async (signal) => pageSchema.parse(await apiGet<unknown>(`/api/logs?${params}`, signal)),
+    }
+  }, [view, rangeError, filters, patternKey, pageSize, page, linkNonce])
+  const list = useListLoad(listQuery, {
+    onData: (next) => {
+      if (page > 0 && page * pageSize >= next.total) {
+        // 件数が減ってページが範囲の外になった。前のページへ移す（ページが必ず変わるので取り直しになる）
+        setPage(Math.max(0, Math.ceil(next.total / pageSize) - 1))
+        return true
       }
-    })()
-    return () => { cancelled = true }
-  }, [view, getFilters, onError, page, pageSize])
+      setData(next)
+    },
+    onClear: () => setData({ items: [], total: 0 }),
+    onStart: () => onError(null),
+    // 期間の入力の誤りは帯に出す
+    onInvalid: (message) => onError(message ?? null),
+  })
+  const { status, reloadIfFailed } = list
+  const loading = status === 'loading'
+  const listReady = status === 'ready'
+
+  // 失敗したままタブを離れて戻ったら取り直す（開き直した瞬間だけ）
+  const wasActiveRef = useRef(active)
+  useEffect(() => {
+    if (active && !wasActiveRef.current) reloadIfFailed()
+    wasActiveRef.current = active
+  }, [active, reloadIfFailed])
+
+  const pagination = {
+    total: data.total,
+    start: page * pageSize + 1,
+    end: Math.min((page + 1) * pageSize, data.total),
+    canPrev: page > 0,
+    canNext: (page + 1) * pageSize < data.total,
+    onPrev: () => setPage(page - 1),
+    onNext: () => setPage(page + 1),
+    loading,
+    totalUnknown: status === 'error' || status === 'invalid',
+  }
 
   return <div className="panel logs-panel">
     <div className="toolbar" aria-label="ログの操作">
@@ -323,7 +334,7 @@ export function LogsPanel({ onError, active = true }: { onError: (message: strin
           </select>
         </label>
         <Pagination position="top" {...pagination} />
-        <button type="button" className="btn btn--gray" disabled={loading || !resolvedRange.ok || data.total === 0} onClick={() => void downloadCsv()}>
+        <button type="button" className="btn btn--gray" disabled={!listReady || data.total === 0} onClick={() => void downloadCsv()}>
           CSV をダウンロード
         </button>
         {downloadStarted && <span role="status" className="toolbar__meta">ダウンロードを開始しました。進捗・完了はブラウザで確認してください。</span>}
@@ -367,13 +378,15 @@ export function LogsPanel({ onError, active = true }: { onError: (message: strin
         : patternResult === null ? <p role="status" className="table-empty">読み込み中…</p>
         : <LogPatternsTable data={patternResult} timeZone={timeZone} onSelect={openPattern} />
     ) : <>
-      {data.items.length === 0 ? <p className="table-empty">条件に一致するログはありません</p> : <div className="logs-panel__table-scroll"><table className="table"><thead><tr><th>時刻</th><th>接続先</th><th>種別</th><th>重大度</th><th>本文</th></tr></thead><tbody>
+      <ListState list={list} noun="ログ" hasRows={data.items.length > 0} timeZone={timeZone} empty="条件に一致するログはありません">
+        <div className="logs-panel__table-scroll"><table className="table"><thead><tr><th>時刻</th><th>接続先</th><th>種別</th><th>重大度</th><th>本文</th></tr></thead><tbody>
         {data.items.map((r) => <tr key={r.id}>
           <td>{formatIsoInTimeZone(r.effective_at, timeZone)}{!r.occurred_at && <small>発生時刻未解析（取得時刻）</small>}</td>
           <td>{r.host}<small>{r.source_id}</small></td><td>{r.log_kind}</td><td><SeverityBadge severity={r.severity} /></td>
           <td><details><summary>{r.message.split('\n')[0].slice(0, 160)}</summary><pre>{r.message}</pre><small>世代: {r.file_generation} / バイト位置: {r.byte_offset}</small><p><a className="timeline-link" href={correlationHash('events', { vcenterId: r.vcenter_id, from: new Date(Date.parse(r.effective_at) - 300_000).toISOString(), to: new Date(Date.parse(r.effective_at) + 300_000).toISOString() })}>前後5分のイベント</a></p></details></td>
         </tr>)}
-      </tbody></table></div>}
+      </tbody></table></div>
+      </ListState>
       {data.total > 0 && <Pagination position="bottom" {...pagination} />}
     </>}
   </div>

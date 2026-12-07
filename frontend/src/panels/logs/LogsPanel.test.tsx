@@ -592,13 +592,27 @@ describe('LogsPanel', () => {
     expect(pending).toHaveLength(2)
   })
 
-  it('reports a corrected-page failure and leaves loading', async () => {
+  it('補正したページの取得に失敗したら、一覧の位置に理由と「再試行」を出し、再試行で回復する', async () => {
     const { pending, onError } = await startPageCorrection(15)
     await act(async () => { pending[1].reject(new Error('corrected page offline')) })
-    expect(onError).toHaveBeenCalledWith('corrected page offline')
+    expect(screen.getByRole('alert')).toHaveTextContent('ログを取得できませんでした。corrected page offline')
+    expect(onError).not.toHaveBeenCalledWith('corrected page offline')
     expect(pager().queryByText('読み込み中…')).not.toBeInTheDocument()
+    expect(pager().getByRole('status')).toHaveTextContent('全 — 件')
+    // 別のページの一覧は残さない（件数の分からない一覧は出さず、CSV も止める）
+    expect(screen.queryByText('Storage error', { selector: 'summary' })).not.toBeInTheDocument()
     expect(screen.queryByText('Out-of-range response', { selector: 'summary' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'CSV をダウンロード' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'CSV をダウンロード' })).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: '再試行' }))
+    await waitFor(() => expect(pending).toHaveLength(3))
+    expect(pending[2].params.get('offset')).toBe('0')
+    await act(async () => {
+      pending[2].resolve(await response({ items: [{ ...row, message: 'Corrected page' }], total: 15 }))
+    })
+    expect(screen.getByText('Corrected page', { selector: 'summary' })).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(pager().getByText('全 15 件中 1–15 件を表示')).toBeInTheDocument()
   })
 
   it('ignores a stale corrected response without clearing the newer request loading state', async () => {
@@ -640,4 +654,104 @@ describe('LogsPanel', () => {
     expect(pending).toHaveLength(3)
   })
 
+  describe('一覧の状態', () => {
+    type Pending = { url: URL; resolve: (value: Response) => void; reject: (reason: Error) => void }
+    /** ログの一覧の要求を止めておき、テストから応答を返す */
+    function renderDeferred(onError = vi.fn()) {
+      const pending: Pending[] = []
+      const fetchMock = vi.fn((input: RequestInfo | URL) => {
+        const url = new URL(String(input), 'http://test')
+        if (url.pathname === '/api/vcenters') return response([{ id: 'vc-1', name: 'Lab' }])
+        if (url.pathname === '/api/plugins/collectors') return response({ generation: 1, collectors: [] })
+        if (url.pathname === '/api/logs/patterns') return response({ items: [], total: 0, truncated: false, pending_count: 0 })
+        return new Promise<Response>((resolve, reject) => { pending.push({ url, resolve, reject }) })
+      })
+      vi.stubGlobal('fetch', fetchMock)
+      const view = render(<TimeZoneProvider><LogsPanel onError={onError} /></TimeZoneProvider>)
+      const listRequests = () => fetchMock.mock.calls
+        .map(([input]) => new URL(String(input), 'http://test'))
+        .filter(({ pathname }) => pathname === '/api/logs')
+      return { ...view, pending, listRequests, onError }
+    }
+    const listContainer = () => document.querySelector('.logs-panel .list-state')!
+
+    it('最初の応答が届くまでは「一致するログはありません」を出さず、読み込み中を示す', async () => {
+      const { pending } = renderDeferred()
+      await waitFor(() => expect(pending).toHaveLength(1))
+      expect(screen.queryByText('条件に一致するログはありません')).not.toBeInTheDocument()
+      expect(listContainer()).toHaveAttribute('aria-busy', 'true')
+      expect(pager().getByRole('status')).toHaveTextContent('読み込み中…')
+      await act(async () => { pending[0].resolve(await response({ items: [], total: 0 })) })
+      expect(screen.getByText('条件に一致するログはありません')).toBeInTheDocument()
+      expect(listContainer()).not.toHaveAttribute('aria-busy')
+    })
+
+    it('取得の失敗は上の帯ではなく一覧の位置に出し、「再試行」で取り直す', async () => {
+      const { pending, onError } = renderDeferred()
+      await waitFor(() => expect(pending).toHaveLength(1))
+      await act(async () => { pending[0].reject(new Error('logs offline')) })
+      expect(screen.getByRole('alert')).toHaveTextContent('ログを取得できませんでした。logs offline')
+      expect(onError).not.toHaveBeenCalledWith('logs offline')
+      expect(screen.queryByText('条件に一致するログはありません')).not.toBeInTheDocument()
+      expect(pager().getByRole('button', { name: '次へ' })).toBeDisabled()
+
+      fireEvent.click(screen.getByRole('button', { name: '再試行' }))
+      await waitFor(() => expect(pending).toHaveLength(2))
+      expect(screen.getByRole('button', { name: '再試行中…' })).toHaveAttribute('aria-disabled', 'true')
+      await act(async () => { pending[1].resolve(await response({ items: [row], total: 1 })) })
+      expect(screen.getByText('Storage error', { selector: 'summary' })).toBeInTheDocument()
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
+
+    it('型ごとの表示の間は一覧を取らず、一覧に戻ったら取り直す', async () => {
+      localStorage.setItem('vea.displayTimeZone', 'UTC')
+      window.history.replaceState(null, '', '#/logs?vcenter_id=vc-1&from=2026-10-02T09%3A55%3A25Z&to=2026-10-02T10%3A05%3A25Z')
+      // happy-dom は replaceState でも hashchange を遅れて送る。描画の前に流し、相関リンクを開き直したことにしない
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      const { pending, listRequests } = renderDeferred()
+      await waitFor(() => expect(pending).toHaveLength(1))
+      await act(async () => { pending[0].resolve(await response({ items: [row], total: 1 })) })
+      fireEvent.click(screen.getByRole('button', { name: '型ごと' }))
+      await screen.findByText('条件に一致する集計済みの型はありません')
+      expect(listRequests()).toHaveLength(1)
+      fireEvent.click(screen.getByRole('button', { name: '一覧' }))
+      await waitFor(() => expect(listRequests()).toHaveLength(2))
+    })
+
+    it('同じ条件の相関リンクで開き直しても、一覧を取り直す', async () => {
+      window.history.replaceState(null, '', '/')
+      // リンクを押したときと同じく hash を書き換える（hashchange は 1 回だけ届く。happy-dom は replaceState でも送るので、自分では送らない）
+      const open = async () => {
+        window.location.hash = '#/'
+        await act(async () => {
+          window.location.hash = '#/logs?vcenter_id=vc-1&from=2026-10-02T09%3A55%3A25Z&to=2026-10-02T10%3A05%3A25Z'
+          await new Promise((resolve) => setTimeout(resolve, 0))
+        })
+      }
+      const { pending, listRequests, unmount } = renderDeferred()
+      await waitFor(() => expect(pending).toHaveLength(1))
+      await act(async () => { pending[0].resolve(await response({ items: [row], total: 1 })) })
+      await open()
+      await waitFor(() => expect(listRequests()).toHaveLength(2))
+      await open()
+      await waitFor(() => expect(listRequests()).toHaveLength(3))
+      expect(listRequests()[2].search).toBe(listRequests()[1].search)
+      // 遅れて届く hashchange と応答を、次のテストに持ち越さない
+      unmount()
+      window.history.replaceState(null, '', '/')
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      })
+    })
+
+    it('失敗したままタブを離れて戻ったら取り直す', async () => {
+      const { pending, rerender, listRequests, onError } = renderDeferred()
+      await waitFor(() => expect(pending).toHaveLength(1))
+      await act(async () => { pending[0].reject(new Error('logs offline')) })
+      rerender(<TimeZoneProvider><LogsPanel onError={onError} active={false} /></TimeZoneProvider>)
+      expect(listRequests()).toHaveLength(1)
+      rerender(<TimeZoneProvider><LogsPanel onError={onError} active /></TimeZoneProvider>)
+      await waitFor(() => expect(listRequests()).toHaveLength(2))
+    })
+  })
 })
