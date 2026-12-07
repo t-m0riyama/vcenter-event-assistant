@@ -655,6 +655,8 @@ describe('LogsPanel', () => {
   })
 
   describe('一覧の状態', () => {
+    // happy-dom は history.replaceState でも hashchange を遅れて送る（ブラウザは送らない）。型の絞り込みの解除や vCenter の変更
+    // （removeLinkedPattern）の後はテストの中だけ相関リンクを開き直したことになり、一覧の要求が 1 回増える。要求の数を数えるときは気をつける。
     type Pending = { url: URL; resolve: (value: Response) => void; reject: (reason: Error) => void }
     /** ログの一覧の要求を止めておき、テストから応答を返す */
     function renderDeferred(onError = vi.fn()) {
