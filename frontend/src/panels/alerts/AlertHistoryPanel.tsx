@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { apiGet, apiPost, apiDelete } from '../../api'
 import { useTimeZone } from '../../datetime/useTimeZone'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
@@ -6,9 +6,12 @@ import type { IncidentLinkSource } from '../../api/incidents'
 import { IncidentLinkButton, IncidentLinkDialogProvider } from '../incidents/IncidentLinkDialog'
 import { useAuth } from '../../auth/useAuth'
 import { alertStateLabel } from '../../alerts/alertStateLabel'
+import { ListState } from '../../components/ListState'
 import { Pagination } from '../../components/Pagination'
 import { TimelineLink } from '../../components/TimelineLink'
 import { EVENT_PAGE_SIZES } from '../../events/constants'
+import { useListLoad, type ListQuery } from '../../hooks/useListLoad'
+import { toErrorMessage } from '../../utils/errors'
 import './AlertHistoryPanel.css'
 
 type AlertLevel = 'critical' | 'error' | 'warning'
@@ -49,10 +52,13 @@ interface HistoryResponse {
   total: number
 }
 
+/** 定期の再取得の間隔 */
+const REFRESH_INTERVAL_MS = 30_000
+
 /**
  * メール通知の履歴一覧（ルール名・レベル・発火/回復・結果）を表示するパネル。
  */
-export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: string) => void; active?: boolean }) {
+export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: string | null) => void; active?: boolean }) {
   const { hasRole } = useAuth()
   const canResolve = hasRole('operator')
   const canDelete = hasRole('admin')
@@ -61,19 +67,28 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState<(typeof EVENT_PAGE_SIZES)[number]>(50)
-  const [loading, setLoading] = useState(true)
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set())
+  /** ページを移す。ページをまたいだ選択は持たない（表示中ページの整理用）。 */
+  const changePage = (next: number | ((current: number) => number)) => {
+    setPage(next)
+    setSelectedIds(new Set())
+  }
 
-  // apiGet は取り消せないので、ページを素早く送ったときや定期の再取得と重なったときに、
-  // 古い要求の応答が後から届いて新しいページを上書きしないよう、最新の要求の応答だけを使う。
-  const latestRequestRef = useRef(0)
-
-  const fetchHistory = useCallback(async () => {
-    const request = ++latestRequestRef.current
-    try {
-      const params = new URLSearchParams({ limit: String(pageSize), offset: String((page - 1) * pageSize) })
-      const data = await apiGet<HistoryResponse>(`/api/alerts/history?${params}`)
-      if (request !== latestRequestRef.current) return
+  const listQuery = useMemo((): ListQuery<HistoryResponse> => {
+    const params = new URLSearchParams({ limit: String(pageSize), offset: String((page - 1) * pageSize) })
+    return {
+      key: params.toString(),
+      fetch: (signal) => apiGet<HistoryResponse>(`/api/alerts/history?${params}`, signal),
+    }
+  }, [page, pageSize])
+  const list = useListLoad(listQuery, {
+    onData: (data) => {
+      // 削除などで今のページが範囲の外になったら、残っている最後のページに戻す（ページが必ず変わるので取り直しになる）
+      const lastPage = Math.max(1, Math.ceil(data.total / pageSize))
+      if (page > lastPage) {
+        changePage(lastPage)
+        return true
+      }
       setHistory(data.items)
       setTotal(data.total)
       // 定期更新や手動更新で行がずれても、選択は表示中の ID だけに保つ。
@@ -88,24 +103,37 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
         }
         return changed ? next : prev
       })
-    } catch (e) {
-      if (request !== latestRequestRef.current) return
-      onError(String(e))
-    } finally {
-      if (request === latestRequestRef.current) setLoading(false)
-    }
-  }, [onError, page, pageSize])
+    },
+    onClear: () => {
+      setHistory([])
+      setTotal(0)
+      // 見えない行を一括削除の対象に残さない
+      setSelectedIds(new Set())
+    },
+    onStart: () => onError(null),
+  })
+  const { status, load, reloadIfFailed } = list
+  const loading = status === 'loading'
 
-  // 削除などで最後のページが空になったら、残っている最後のページに戻す。
-  const lastPage = Math.max(1, Math.ceil(total / pageSize))
+  // 定期の再取得。表示を残したまま取り直し、同じ条件の取得が進行中ならその結果を待つ
   useEffect(() => {
-    if (page > lastPage) setPage(lastPage)
-  }, [page, lastPage])
+    const timer = setInterval(() => void load({ background: true }), REFRESH_INTERVAL_MS)
+    return () => clearInterval(timer)
+  }, [load])
 
-  // ページをまたいだ選択は持たない（表示中ページの整理用）。
+  // 失敗したままタブを離れて戻ったら取り直す（開き直した瞬間だけ）
+  const wasActiveRef = useRef(active)
   useEffect(() => {
-    setSelectedIds(new Set())
-  }, [page, pageSize])
+    if (active && !wasActiveRef.current) reloadIfFailed()
+    wasActiveRef.current = active
+  }, [active, reloadIfFailed])
+
+  /**
+   * 解消・削除・「再読み込み」の後の取り直し。表示を残したまま、進行中の取得には合流せずに取り直す
+   * （変更の前に始まった取得の応答は、変更の前の一覧を持つため）。``load`` は描画の後の条件を読むので、
+   * 処理中に別のページへ移っていたら今のページを取り直す。
+   */
+  const reload = () => void load({ background: true, force: true })
 
   const selectedCount = selectedIds.size
   const pageIds = history.map((item) => item.id)
@@ -118,21 +146,11 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
     end: Math.min(page * pageSize, total),
     canPrev: page > 1,
     canNext: page * pageSize < total,
-    onPrev: () => setPage((p) => Math.max(1, p - 1)),
-    onNext: () => setPage((p) => p + 1),
+    onPrev: () => changePage((p) => Math.max(1, p - 1)),
+    onNext: () => changePage((p) => p + 1),
+    loading,
+    totalUnknown: status === 'error',
   }
-
-  // 解消・削除・「再読み込み」の後の再取得は、この合図を進めて effect から行う。ハンドラが
-  // 押した時点の fetchHistory を直接呼ぶと、処理中に別のページへ移ったときに元のページを
-  // 取り直し、今のページの表示を上書きしてしまうため。
-  const [reloadKey, setReloadKey] = useState(0)
-  const reload = useCallback(() => setReloadKey((k) => k + 1), [])
-
-  useEffect(() => {
-    fetchHistory()
-    const timer = setInterval(fetchHistory, 30000)
-    return () => clearInterval(timer)
-  }, [fetchHistory, reloadKey])
 
   const handleResolve = async (item: AlertHistory) => {
     const label = item.rule_name || `Rule #${item.rule_id}`
@@ -151,7 +169,7 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
       })
       reload()
     } catch (e) {
-      onError(String(e))
+      onError(toErrorMessage(e))
     }
   }
 
@@ -171,7 +189,7 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
       })
       reload()
     } catch (e) {
-      onError(String(e))
+      onError(toErrorMessage(e))
     }
   }
 
@@ -192,7 +210,7 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
       setSelectedIds(new Set())
       reload()
     } catch (e) {
-      onError(String(e))
+      onError(toErrorMessage(e))
     }
   }
 
@@ -216,10 +234,6 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
     })
   }
 
-  if (loading && history.length === 0) {
-    return <div className="loading">通知履歴を読み込み中…</div>
-  }
-
   return (
     <IncidentLinkDialogProvider active={active} className="panel alert-history-panel">
       {/* 表示件数・ページ切り替えと「再読み込み」を同じ行に置き、縦方向の中心を揃える。 */}
@@ -230,7 +244,7 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
             value={pageSize}
             onChange={(e) => {
               setPageSize(Number(e.target.value) as (typeof EVENT_PAGE_SIZES)[number])
-              setPage(1)
+              changePage(1)
             }}
           >
             {EVENT_PAGE_SIZES.map((n) => (
@@ -256,9 +270,7 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
         </button>
       </div>
 
-      {history.length === 0 ? (
-        <p className="no-data">通知履歴はありません。</p>
-      ) : (
+      <ListState list={list} noun="通知履歴" hasRows={history.length > 0} timeZone={timeZone} empty="通知履歴はありません。">
         <div className="table-container table-scroll">
           <table className="alert-history-table">
             <thead>
@@ -376,7 +388,7 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
             </tbody>
           </table>
         </div>
-      )}
+      </ListState>
       {total > 0 && <Pagination position="bottom" {...pagination} />}
     </IncidentLinkDialogProvider>
   )
