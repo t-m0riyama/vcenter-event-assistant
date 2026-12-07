@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react'
 import { ApiError } from '../../api'
 import { getIncident, INCIDENT_PAGE_SIZE, listIncidents } from '../../api/incidents'
 import type { IncidentDetail, IncidentList, IncidentStatus } from '../../api/schemas/incidents'
 import { useAuth } from '../../auth/useAuth'
 import { SeverityBadge } from '../../components/badges'
+import { ListState } from '../../components/ListState'
 import { Pagination } from '../../components/Pagination'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { useTimeZone } from '../../datetime/useTimeZone'
+import { useListLoad, type ListQuery } from '../../hooks/useListLoad'
 import { incidentHash, incidentIdFromHash, replaceIncidentHash } from '../../routing/incidentHash'
 import { parseAppHash } from '../../routing/appHashRouting'
 import { toErrorMessage } from '../../utils/errors'
@@ -111,34 +113,38 @@ function IncidentListView({ active, onOpen, onFilter }: {
   const [draft, setDraft] = useState('')
   const [query, setQuery] = useState('')
   const [offset, setOffset] = useState(0)
-  const [reload, setReload] = useState(0)
-  const [list, setList] = useState<IncidentList | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [items, setItems] = useState<IncidentList['items']>([])
+  const [total, setTotal] = useState(0)
 
-  useEffect(() => {
-    if (!active) return
-    const controller = new AbortController()
+  // 一覧を表示していない間（別のタブ・詳細）は取得しない。戻ったら取り直し、詳細での変更を反映する
+  const listQuery = useMemo((): ListQuery<IncidentList> => {
+    if (!active) return null
     const statuses = filter === 'unresolved' ? undefined : filter === 'all' ? STATUSES : [filter]
-    void listIncidents({ statuses, query, offset, signal: controller.signal }).then(
-      (data) => {
-        if (controller.signal.aborted) return
-        if (!data.items.length && offset > 0) {
-          setOffset(Math.max(0, Math.floor((data.total - 1) / INCIDENT_PAGE_SIZE) * INCIDENT_PAGE_SIZE))
-        } else {
-          setList(data)
-          setError(null)
-        }
-      },
-      (err: unknown) => { if (!controller.signal.aborted) setError(toErrorMessage(err)) },
-    )
-    return () => controller.abort()
-  }, [active, filter, query, offset, reload])
+    return {
+      key: JSON.stringify([filter, query, offset]),
+      fetch: (signal) => listIncidents({ statuses, query, offset, signal }),
+    }
+  }, [active, filter, query, offset])
+  const listLoad = useListLoad(listQuery, {
+    onData: (data) => {
+      // 件数が減って今のページが範囲の外になったら、残っている最後のページに戻す（ページが必ず変わるので取り直しになる）
+      const lastOffset = Math.max(0, Math.ceil(data.total / INCIDENT_PAGE_SIZE) - 1) * INCIDENT_PAGE_SIZE
+      if (offset > lastOffset) {
+        setOffset(lastOffset)
+        return true
+      }
+      setItems(data.items)
+      setTotal(data.total)
+    },
+    onClear: () => {
+      setItems([])
+      setTotal(0)
+    },
+  })
+  const { status, load } = listLoad
+  const loading = status === 'loading'
 
-  const changePage = (next: number) => {
-    setList(null)
-    setError(null)
-    setOffset(next)
-  }
+  const changePage = (next: number) => setOffset(next)
 
   return (
     <>
@@ -171,43 +177,41 @@ function IncidentListView({ active, onOpen, onFilter }: {
               onOpen(nextId)
               return true
             }
-            setReload((previous) => previous + 1)
+            // 送信中に一覧を離れたとき（詳細は開かない）。離れたままなら戻ったときに取り直すので何もしない。
+            // もう戻っていたら、戻ったときの取得は作成の前に始まっているので、合流せずに表示を残したまま取り直す
+            void load({ background: true, force: true })
             return false
           }} />
         )}
       </form>
-      {error && <p className="error-banner" role="alert">{error}</p>}
-      {list ? (
-        list.items.length ? (
-          <>
-            <div className="table-container table-scroll">
-              <table className="table">
-                <thead><tr>
-                  <th>件名</th><th>状態</th><th>重大度</th><th>担当</th><th>開始時刻</th><th>最終更新</th><th>紐付け</th>
-                </tr></thead>
-                <tbody>{list.items.map((item) => (
-                  <tr key={item.id}>
-                    <td><a className="incident-list-title" href={incidentHash(item.id)} onClick={(event) => {
-                      if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
-                      event.preventDefault()
-                      onOpen(item.id)
-                    }}>{item.title}</a></td>
-                    <td><span className={INCIDENT_STATUS_BADGES[item.status]}>{INCIDENT_STATUS_LABELS[item.status]}</span></td>
-                    <td><SeverityBadge severity={item.level} /></td>
-                    <td>{item.assignee || '—'}</td>
-                    <td>{item.started_at ? formatIsoInTimeZone(item.started_at, timeZone) : '—'}</td>
-                    <td>{formatIsoInTimeZone(item.updated_at, timeZone)}</td>
-                    <td>イベント {item.event_count} / 通知 {item.alert_count} / スナップショット {item.snapshot_count}</td>
-                  </tr>
-                ))}</tbody>
-              </table>
-            </div>
-            <Pagination position="bottom" total={list.total} start={offset + 1} end={offset + list.items.length}
-              canPrev={offset > 0} canNext={offset + INCIDENT_PAGE_SIZE < list.total}
-              onPrev={() => changePage(offset - INCIDENT_PAGE_SIZE)} onNext={() => changePage(offset + INCIDENT_PAGE_SIZE)} />
-          </>
-        ) : <p className="table-empty">条件に一致するインシデントはありません</p>
-      ) : !error && <p className="hint" role="status">読み込み中…</p>}
+      <ListState list={listLoad} noun="インシデント" hasRows={items.length > 0} timeZone={timeZone} empty="条件に一致するインシデントはありません">
+        <div className="table-container table-scroll">
+          <table className="table">
+            <thead><tr>
+              <th>件名</th><th>状態</th><th>重大度</th><th>担当</th><th>開始時刻</th><th>最終更新</th><th>紐付け</th>
+            </tr></thead>
+            <tbody>{items.map((item) => (
+              <tr key={item.id}>
+                <td><a className="incident-list-title" href={incidentHash(item.id)} onClick={(event) => {
+                  if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+                  event.preventDefault()
+                  onOpen(item.id)
+                }}>{item.title}</a></td>
+                <td><span className={INCIDENT_STATUS_BADGES[item.status]}>{INCIDENT_STATUS_LABELS[item.status]}</span></td>
+                <td><SeverityBadge severity={item.level} /></td>
+                <td>{item.assignee || '—'}</td>
+                <td>{item.started_at ? formatIsoInTimeZone(item.started_at, timeZone) : '—'}</td>
+                <td>{formatIsoInTimeZone(item.updated_at, timeZone)}</td>
+                <td>イベント {item.event_count} / 通知 {item.alert_count} / スナップショット {item.snapshot_count}</td>
+              </tr>
+            ))}</tbody>
+          </table>
+        </div>
+        <Pagination position="bottom" total={total} start={offset + 1} end={offset + items.length}
+          canPrev={offset > 0} canNext={offset + INCIDENT_PAGE_SIZE < total}
+          onPrev={() => changePage(offset - INCIDENT_PAGE_SIZE)} onNext={() => changePage(offset + INCIDENT_PAGE_SIZE)}
+          loading={loading} totalUnknown={status === 'error'} />
+      </ListState>
     </>
   )
 }
