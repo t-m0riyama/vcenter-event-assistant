@@ -213,13 +213,15 @@
 |---|---|
 | `collector_id`, `collector_version`, `vcenter_id` | 収集処理とその版、vCenter。vCenter を削除すると行も消える |
 | `started_at`, `finished_at` | 開始と終了の時刻（アプリの時計、UTC）。`started_at` は最新の 1 件の `last_started_at` と同じ値 |
-| `status` | `ok` か `failed`。無効な収集処理と、前の回がまだ動いていて飛ばした回は、実行していないので残さない |
+| `status` | `ok` か `failed`。無効な収集処理と、前の回がまだ動いていて飛ばした回は、実行していないので残さない。アプリの停止などで取り消された（`CancelledError`）回も記録しない |
 | `events_inserted`, `metrics_inserted`, `logs_inserted` | 取り込んだ件数（重複で捨てた行は数えない） |
 | `truncated` | 1 回の上限（イベントとタスクは 100 ページ × 500 件）に達して読み残した回。続きは次の回に読む |
 | `error_type` | 失敗した回の例外の型の名前。外部プラグインはプラグイン側の型の名前（またはワーカーの定型句）、タイムアウトは `TimeoutError` |
 | `error_message` | 最新の 1 件の `error_message` と同じ要約。秘密の値を含みうる例外の文言は載せない（「4.1.1 プラグインの失敗を調べる」） |
 
 履歴の書き込みは、収集のデータとは別のトランザクションで行う。書き込みに失敗しても、取り込んだデータ・カーソル・最新の 1 件はそのまま残り、`failed to record collector run history` の行がアプリのログに出る（履歴が 1 行欠ける）。
+
+アプリの停止などで実行の途中に取り消された回は、履歴にも最新の 1 件にも結果が残らない（最新の 1 件は `running` のまま、次の実行で上書きされる）。
 
 履歴は `GET /api/plugins/collectors/runs` で、イベントを取りこぼさずに取った範囲（`event_collection_spans`）は `GET /api/plugins/collectors/event-spans` で、期間を指定して読める（[バックエンドガイド](../development/backend.md#25-収集ダイジェストチャット)）。
 

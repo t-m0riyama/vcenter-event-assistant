@@ -130,7 +130,7 @@
 - `POST /api/ingest/run`  
   有効な全 vCenter に対して手動インジェストを実行。
 - `GET /api/plugins/collectors/runs?from=&to=`（閲覧者以上）  
-  収集の実行の履歴（Issue #571）。`from <= started_at <= to`（両端を含む）の実行を、`started_at` と `id` の新しい順に返す。`collector_id`・`vcenter_id` で絞れる。`limit`（既定 50、最大 200）・`offset` で分け、`total` に件数を返す。各行は結果（`ok`・`failed`）、取り込んだ件数、読み残しの印（`truncated`）、例外の型の名前（`error_type`）と要約（`error`）を持つ。保持は `COLLECTOR_RUN_RETENTION_DAYS`（既定 30 日）。
+  収集の実行の履歴（Issue #571）。期間 `[from, to]` に重なる実行（`started_at <= to` かつ `finished_at >= from`、どちらも両端を含む）を、`started_at` と `id` の新しい順に返す。期間の少し前に始まり、期間の中で失敗した実行も含む。ただし、期間の始まりより 25 時間（設定できるタイムアウトの上限 1 日に 1 時間を足した長さ）以上前に始まった実行は返さない。`collector_id`・`vcenter_id` で絞れる。`limit`（既定 50、最大 200）・`offset` で分け、`total` に件数を返す。各行は結果（`ok`・`failed`）、取り込んだ件数、読み残しの印（`truncated`）、例外の型の名前（`error_type`）と要約（`error`）を持つ。保持は `COLLECTOR_RUN_RETENTION_DAYS`（既定 30 日）。
 - `GET /api/plugins/collectors/event-spans?from=&to=`（閲覧者以上）  
   イベントを取りこぼさずに取った範囲（`event_collection_spans`、Issue #443）。範囲は半開区間 `[span_start, span_end)` で、期間 `[from, to]` に重なるもの（`span_start <= to` かつ `span_end > from`）を、`span_start` の新しい順、同じ始まりはコレクタの ID のバイト順に返す。絞り込みとページ分けは実行の履歴と同じ。
 - `GET /api/digests`

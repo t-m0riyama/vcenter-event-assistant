@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import timedelta
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
@@ -33,7 +34,10 @@ from vcenter_event_assistant.db.models import (
     EventCollectionSpan,
     VCenter,
 )
-from vcenter_event_assistant.plugins.config import collector_env_locked_fields
+from vcenter_event_assistant.plugins.config import (
+    MAX_COLLECTOR_TIMEOUT_SECONDS,
+    collector_env_locked_fields,
+)
 from vcenter_event_assistant.plugins.installer import (
     MAX_UPLOAD_BYTES,
     PluginInstallError,
@@ -186,6 +190,14 @@ async def list_collectors(
     )
 
 
+#: 実行の長さの上限とみなす時間。期間より前に始まった実行を探す範囲を、開始の時刻の索引で絞るために使う。
+#: タイムアウトは収集（``collect``）だけを打ち切り、その前の SSH の準備と後の保存は含まないので、
+#: 設定できるタイムアウトの上限（``MAX_COLLECTOR_TIMEOUT_SECONDS``、1 日）に 1 時間の余裕を足す。
+#: TOML と環境変数のタイムアウトには上限の検証が無く、これより長く動いた実行は、期間より前に
+#: 始まっていると返らない（期間の中に始まった実行は、長さによらず返る）。
+_MAX_RUN_DURATION = timedelta(seconds=MAX_COLLECTOR_TIMEOUT_SECONDS) + timedelta(hours=1)
+
+
 def _check_period(from_time, to_time) -> None:
     if from_time > to_time:
         raise HTTPException(status_code=400, detail="期間の開始は終了より前にしてください。")
@@ -201,12 +213,19 @@ async def list_collector_runs(
     offset: int = Query(default=0, ge=0),
     session: AsyncSession = Depends(get_session),
 ) -> CollectorRunListResponse:
-    """収集の実行の履歴を、開始の時刻で期間を絞って新しい順に返す（Issue #571）。
+    """期間に重なる収集の実行の履歴を、開始の新しい順に返す（Issue #571）。
 
-    期間は両端を含む（``from <= started_at <= to``）。ログの一覧と同じ比べ方である。
+    実行 ``[started_at, finished_at]`` と期間 ``[from, to]`` はどちらも両端を含み、
+    ``started_at <= to`` かつ ``finished_at >= from`` の実行を返す。期間の少し前に始まり、
+    期間の中で失敗した実行も含める。
     """
     _check_period(from_time, to_time)
-    conditions = [CollectorRun.started_at >= from_time, CollectorRun.started_at <= to_time]
+    conditions = [
+        CollectorRun.started_at <= to_time,
+        CollectorRun.finished_at >= from_time,
+        # 結果は変えず、開始の時刻の索引で読む範囲を絞るための条件（_MAX_RUN_DURATION）。
+        CollectorRun.started_at >= from_time - _MAX_RUN_DURATION,
+    ]
     if collector_id is not None:
         conditions.append(CollectorRun.collector_id == collector_id)
     if vcenter_id is not None:

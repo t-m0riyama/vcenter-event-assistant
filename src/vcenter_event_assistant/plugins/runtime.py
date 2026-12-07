@@ -45,7 +45,7 @@ from vcenter_event_assistant.plugins.remote import (
 from vcenter_event_assistant.plugins.wire import ConnectionParams
 from vcenter_event_assistant.services.baseline.dirty import DirtyKey, dirty_keys, upsert_dirty_hours
 from vcenter_event_assistant.services.baseline.spans import record_event_range
-from vcenter_event_assistant.services.collector_runs import record_collector_run
+from vcenter_event_assistant.services.collector_runs import MAX_ERROR_TYPE, record_collector_run
 from vcenter_event_assistant.services.ingestion import _insert_on_conflict_do_nothing, persist_events
 from vcenter_event_assistant.services.log_patterns.ledger import LOG_PATTERN_RETURNING, update_ledger
 from vcenter_event_assistant.services.log_patterns.masking import (
@@ -133,16 +133,22 @@ def _safe_error(exc: BaseException) -> str:
 
 
 def _error_type(exc: BaseException) -> str:
-    """実行の履歴の ``error_type`` に載せる型の名前。
+    """実行の履歴の ``error_type`` に載せる型の名前（例外の文言は含めない）。
 
-    :func:`_safe_error` の先頭（``型名: ...`` の型名）と同じものを返す。ワーカー越しの失敗は
-    プラグイン側の型名（またはワーカーの定型句）で、``CollectorWorkerError`` そのものではない。
+    多くの型では :func:`_safe_error` の ``型名: ...`` の型名と同じになる。ただし、
+    ``_safe_error`` が型名なしの日本語の文言を返す 2 つ（HTTPS が要る vCenter の
+    ``VCenterProtocolPolicyError`` と、古い SSH の参照の ``LegacySSHPathError``）でも、ここでは
+    型名を返す。ワーカー越しの失敗はプラグイン側の型名（またはワーカーの定型句）で、
+    ``CollectorWorkerError`` そのものではなく、``detail`` も含めない。列の長さ
+    （``MAX_ERROR_TYPE``）で切る。
     """
     if is_vcenter_protocol_policy_error(exc):
-        return VCenterProtocolPolicyError.__name__
-    if isinstance(exc, CollectorWorkerError):
-        return str(exc) or type(exc).__name__
-    return type(exc).__name__
+        name = VCenterProtocolPolicyError.__name__
+    elif isinstance(exc, CollectorWorkerError):
+        name = str(exc) or type(exc).__name__
+    else:
+        name = type(exc).__name__
+    return name[:MAX_ERROR_TYPE]
 
 
 def _connection_params(vcenter: VCenter, settings: Settings) -> ConnectionParams:

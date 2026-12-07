@@ -320,15 +320,21 @@ def _period(start: datetime, end: datetime) -> dict[str, str]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
-async def test_runs_api_returns_the_period_with_both_ends_included(incident_db, viewer_client) -> None:
+async def test_runs_api_returns_runs_overlapping_the_period(incident_db, viewer_client) -> None:
+    """実行 ``[started_at, finished_at]`` と期間 ``[from, to]`` は両端を含み、重なる実行を返す。"""
     vcenter_id = await _vcenter("alpha")
-    await _add_run(vcenter_id, T0 - timedelta(seconds=1), events_inserted=1)
-    await _add_run(vcenter_id, T0, events_inserted=2)
+    # 期間の始まりの 1 秒前に終わった実行は返らない。
+    await _add_run(vcenter_id, T0 - timedelta(seconds=4), events_inserted=1, duration=3)
+    # 期間の始まりちょうどに終わった実行は返る。
+    await _add_run(vcenter_id, T0 - timedelta(seconds=3), events_inserted=2, duration=3)
+    # 期間の前に始まり、期間の中で失敗した実行は返る。
     await _add_run(
-        vcenter_id, T0 + timedelta(minutes=30), events_inserted=3, status="failed",
+        vcenter_id, T0 - timedelta(minutes=5), events_inserted=3, duration=600, status="failed",
         error_type="TimeoutError", error_message="TimeoutError: collector execution failed",
     )
+    # 期間の終わりちょうどに始まった実行は返る。
     await _add_run(vcenter_id, T0 + timedelta(hours=1), events_inserted=4, truncated=True)
+    # 期間の終わりの 1 秒後に始まった実行は返らない。
     await _add_run(vcenter_id, T0 + timedelta(hours=1, seconds=1), events_inserted=5)
 
     response = await viewer_client.get(_RUNS, params=_period(T0, T0 + timedelta(hours=1)))
@@ -336,17 +342,32 @@ async def test_runs_api_returns_the_period_with_both_ends_included(incident_db, 
     assert response.status_code == 200
     body = response.json()
     assert body["total"] == 3
-    # 新しい順。
-    assert [item["events_inserted"] for item in body["items"]] == [4, 3, 2]
-    failed = body["items"][1]
+    # 開始の新しい順。
+    assert [item["events_inserted"] for item in body["items"]] == [4, 2, 3]
+    failed = body["items"][2]
     assert failed["status"] == "failed"
     assert failed["error_type"] == "TimeoutError"
     assert failed["error"] == "TimeoutError: collector execution failed"
     assert failed["vcenter_name"] == "alpha"
     assert failed["collector_id"] == "builtin.vcenter.events"
     assert body["items"][0]["truncated"] is True
-    assert datetime.fromisoformat(failed["started_at"]) == T0 + timedelta(minutes=30)
-    assert datetime.fromisoformat(failed["finished_at"]) == T0 + timedelta(minutes=30, seconds=3)
+    assert datetime.fromisoformat(failed["started_at"]) == T0 - timedelta(minutes=5)
+    assert datetime.fromisoformat(failed["finished_at"]) == T0 + timedelta(minutes=5)
+
+
+@pytest.mark.asyncio
+async def test_runs_api_looks_back_at_most_the_longest_run(viewer_client) -> None:
+    """期間の前に始まった実行を探すのは、実行の長さの上限（タイムアウトの上限 1 日 + 1 時間）まで。"""
+    vcenter_id = await _vcenter("alpha")
+    limit = timedelta(days=1, hours=1)
+    await _add_run(vcenter_id, T0 - limit, events_inserted=1, duration=int(limit.total_seconds()))
+    await _add_run(
+        vcenter_id, T0 - limit - timedelta(seconds=1), events_inserted=2, duration=int(limit.total_seconds()) + 1
+    )
+
+    response = await viewer_client.get(_RUNS, params=_period(T0, T0 + timedelta(minutes=1)))
+
+    assert [item["events_inserted"] for item in response.json()["items"]] == [1]
 
 
 @pytest.mark.asyncio

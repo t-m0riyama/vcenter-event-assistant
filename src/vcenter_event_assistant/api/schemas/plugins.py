@@ -9,6 +9,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 from vcenter_event_assistant.api.schemas.base import _normalize_to_utc
+from vcenter_event_assistant.plugins.config import MAX_COLLECTOR_TIMEOUT_SECONDS
 
 
 class CollectorRunStatusRead(BaseModel):
@@ -70,7 +71,7 @@ class CollectorSettingUpdate(BaseModel):
 
     enabled: bool | None = None
     interval_seconds: int | None = Field(default=None, ge=10, le=86400)
-    timeout_seconds: float | None = Field(default=None, gt=0, le=86400)
+    timeout_seconds: float | None = Field(default=None, gt=0, le=MAX_COLLECTOR_TIMEOUT_SECONDS)
 
 
 class InstalledPluginRead(BaseModel):

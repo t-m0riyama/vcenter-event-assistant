@@ -31,7 +31,7 @@ from vcenter_event_assistant_plugin_api.validation import BatchValidationError, 
 from vcenter_event_assistant.collectors.connection import VCENTER_HTTPS_REQUIRED
 from vcenter_event_assistant.plugins import runtime
 from vcenter_event_assistant.plugins.remote import CollectorWorkerError
-from vcenter_event_assistant.plugins.runtime import _safe_error
+from vcenter_event_assistant.plugins.runtime import _error_type, _safe_error
 from vcenter_event_assistant.services.inventory import _READ_ERRORS
 from vcenter_event_assistant.services.ssh_management import LegacySSHPathError, ssh_objects
 
@@ -205,3 +205,34 @@ def test_collection_error_records_are_current() -> None:
         "収集の失敗の一覧が古い。UPDATE_COLLECTION_ERROR_RECORDS=1 uv run pytest "
         "tests/test_collection_error_records.py で書き直し、collectionErrorMessage.ts の対応表も合わせる。"
     )
+
+
+def test_error_types_are_type_names_without_messages() -> None:
+    """実行の履歴の ``error_type``（Issue #571）は型名だけで、例外の文言（秘密を含みうる）を含めない。"""
+    secret = "password=hunter2"
+    errors = (
+        *_REPRESENTATIVE_ERRORS,
+        RuntimeError(secret),
+        KeyError(secret),
+        vim.fault.InvalidLogin(msg=secret),
+        CollectorWorkerError("ValueError", detail=secret),
+        _legacy_ssh_path_error(),
+        runtime.VCenterProtocolPolicyError(),
+    )
+    for exc in errors:
+        error_type = _error_type(exc)
+        assert error_type and len(error_type) <= 128, exc
+        assert secret not in error_type
+        assert "hunter2" not in error_type
+        safe = _safe_error(exc)
+        if safe in (VCENTER_HTTPS_REQUIRED, _safe_error(_legacy_ssh_path_error())):
+            continue
+        # それ以外は、最新の 1 件の要約の先頭の型名と同じ。
+        assert safe.startswith(f"{error_type}:"), (error_type, safe)
+    assert _error_type(CollectorWorkerError("ValueError", detail=secret)) == "ValueError"
+    assert _error_type(_legacy_ssh_path_error()) == "LegacySSHPathError"
+    assert _error_type(runtime.VCenterProtocolPolicyError()) == "VCenterProtocolPolicyError"
+
+
+def test_a_long_worker_error_type_is_cut_to_the_column_length() -> None:
+    assert _error_type(CollectorWorkerError("E" * 300)) == "E" * 128
