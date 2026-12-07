@@ -83,22 +83,31 @@ it('相関リンクで開き直すと最小スコアは 10 に戻る', async () 
 })
 
 it('同じ条件の相関リンクで開き直しても、一覧を取り直す', async () => {
-  const link = `/#/events?vcenter_id=${VC}&from=2026-10-03T00:00:00.000Z&to=2026-10-03T03:00:00.000Z`
-  const open = () => act(() => {
-    window.history.replaceState(null, '', link)
-    window.dispatchEvent(new HashChangeEvent('hashchange'))
-  })
-  show()
-  await screen.findByText('HostConnectionLostEvent')
-  open()
+  // 前のテストが残したハッシュに頼らない
+  window.history.replaceState(null, '', '/')
+  // リンクを押したときと同じく hash を書き換える（hashchange は 1 回だけ届く。happy-dom は replaceState でも送るので、自分では送らない）
+  const open = async () => {
+    window.location.hash = '#/'
+    await act(async () => {
+      window.location.hash = `#/events?vcenter_id=${VC}&from=2026-10-03T00:00:00.000Z&to=2026-10-03T03:00:00.000Z`
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+  }
   const eventCalls = () => vi.mocked(apiGet).mock.calls.filter(([path]) => path.startsWith('/api/events'))
-  // 1 回目のリンクの条件で取得し終えてから数える
-  await waitFor(() => expect(eventCalls().at(-1)![0]).toContain(`vcenter_id=${VC}`))
+  const { unmount } = show()
   await screen.findByText('HostConnectionLostEvent')
-  const afterFirst = eventCalls().length
-  open()
-  await waitFor(() => expect(eventCalls().length).toBe(afterFirst + 1))
+  const initial = eventCalls().length
+  await open()
+  await waitFor(() => expect(eventCalls().length).toBe(initial + 1))
+  await open()
+  await waitFor(() => expect(eventCalls().length).toBe(initial + 2))
   expect(eventCalls().at(-1)![0]).toBe(eventCalls().at(-2)![0])
+  // 遅れて届く hashchange と応答を、次のテストに持ち越さない
+  unmount()
+  window.history.replaceState(null, '', '/')
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
 })
 
 describe('タイムラインで見る', () => {
