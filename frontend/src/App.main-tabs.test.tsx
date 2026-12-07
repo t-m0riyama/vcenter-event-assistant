@@ -54,13 +54,14 @@ function tabNav(): HTMLElement {
 /** メインタブ: ラベルと装飾 SVG（計画どおり TDD の受け入れ条件） */
 const MAIN_TAB_LABELS = [
   '概要',
+  'タイムライン',
+  'インシデント',
   'イベント',
   'ログ',
   'グラフ',
-  'ダイジェスト',
   '通知履歴',
+  'ダイジェスト',
   'チャット',
-  'タイムライン',
   '設定',
 ] as const
 
@@ -93,6 +94,21 @@ describe('App メインタブ', () => {
     expect(svgs.length).toBe(1)
     expect(svgs[0]).toHaveAttribute('aria-hidden', 'true')
     expect(svgs[0]).toHaveAttribute('focusable', 'false')
+  })
+
+  it('調査の順（概要・タイムライン・インシデントが先頭）に並ぶ', async () => {
+    render(<App />)
+    await waitFor(() => {
+      expect(within(tabNav()).getByRole('button', { name: '設定' })).toBeInTheDocument()
+    })
+    const known = new Set<string>(MAIN_TAB_LABELS)
+    const shown = within(tabNav())
+      .getAllByRole('button')
+      .map((b) => b.textContent?.trim() ?? '')
+      .filter((label) => known.has(label))
+    // チャットはロールによって出ないため、出ているものの順だけを確かめる
+    expect(shown).toEqual(MAIN_TAB_LABELS.filter((label) => shown.includes(label)))
+    expect(shown.slice(0, 3)).toEqual(['概要', 'タイムライン', 'インシデント'])
   })
 
   it('タイムラインタブを押すと TimelinePanel が表示される', async () => {
