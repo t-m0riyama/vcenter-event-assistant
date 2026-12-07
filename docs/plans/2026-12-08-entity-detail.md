@@ -1,6 +1,6 @@
 # 対象（ホスト・VM・データストア）の詳細画面
 
-最終更新: 2026-12-08（計画の改訂 1。レビューの指摘を反映した。実装は未着手）
+最終更新: 2026-12-08（計画の改訂 2。PR #587 の Codex のレビューの指摘（アラームの部品の自動更新）を反映した。実装は未着手）
 
 [障害調査の UX 改善レポート](../reports/ux-troubleshooting/report.md) の未実装の提案 UXP-02（[Issue #553](https://github.com/t-m0riyama/vcenter-event-assistant/issues/553)）の計画である。追跡は [Issue #558](https://github.com/t-m0riyama/vcenter-event-assistant/issues/558)、進める順は [UX 改善と機能追加の進め方](2026-12-08-ux-and-feature-roadmap.md)（PR #581。以下「ロードマップ」）にある。
 
@@ -14,7 +14,7 @@
 |---|---|---|---|
 | A | 本書 | なし | レビュー中 |
 | B | 画面の骨組み（隠しタブ `entity`、URL、見出し、`GET /api/entities/summary`、存在しない vCenter の表示、タイムラインからの入口） | Issue #545 のマージ | 未着手 |
-| C | 区画「現在のアラームと発火中のアラート」（`GET /api/entities/alerts`、アラートの鍵の共通関数、自動更新） | B | 未着手 |
+| C | 区画「現在のアラームと発火中のアラート」（`GET /api/entities/alerts`、アラートの鍵の共通関数、`useAlarmRequest` の自動更新の改修） | B | 未着手 |
 | D | 区画「直近のイベントと構成の差分」（`GET /api/events` の対象の絞り込み） | B、Issue #572 のマージ | 未着手 |
 | E | 区画「主なメトリクス」（小さなグラフ、平常の帯、帯の応答に「集計の対象か」を加える） | B | 未着手 |
 | F | 区画「関係する対象」と「紐付いている過去のインシデント」（逆引きの API と索引の移行、影響範囲の表示の部品の切り出し） | B | 未着手 |
@@ -23,7 +23,7 @@
 
 各 PR は単独でマージでき、テストが通る状態にする。新しい API は、それを使う画面と同じ PR に入れる（使われない API だけの PR を作らない）。画面は PR B のタイムラインの入口から開けるので、C〜G の区画は、マージした時点で利用者に届く。移行を含むのは PR F だけである。
 
-見積もりの行数（テストと文書を含む概算）は、B が約 600、C が約 450、D が約 450、E が約 450、F が約 600、G が約 350、H が約 200 である。
+見積もりの行数（テストと文書を含む概算）は、B が約 600、C が約 750、D が約 450、E が約 450、F が約 600、G が約 350、H が約 200 である。
 
 ## Context
 
@@ -59,6 +59,11 @@
 - `GET /api/alarms/history` は期間と任意の `entity_moid` を受け取る（`alarms.py:278-308`）。
 - 観測の状態（`disabled`・`pending`・`failed`・`stale`・`ready`）は `VCenterStatus` に出る（`alarms.py:47-53`、判定は `alarms.py:69-80`）。
 - **既存の部品がある。** `panels/alarms/AlarmPanels.tsx:110` の `CurrentAlarms({ vcenterId, entityMoid, active, refreshRevision })` と、`panels/alarms/AlarmHistory.tsx:107` の `AlarmHistory` は、対象で絞った表示と自動更新（`panels/alarms/useAlarmRequest.ts:12-15`）を持つ。タイムラインで使っている。
+- **ただし、取得のフック `useAlarmRequest` は表示を残したまま取り直せない。**
+  - 要求を起こすたびに（内部のタイマー、`refresh`、`refreshRevision` のどれでも）、結果を `data: null, loading: true` に置き換える（`useAlarmRequest.ts:20-22`）。失敗したときも `data: null` にする（28-31 行）。自動更新のたびに表示中のアラームが消え、失敗すると消えたままになる。
+  - タイマー（15 行）は、利用者の設定と `path` が null でないことだけを見る。ページの非表示は見ない。`CurrentAlarms` は `active` が偽なら `path` を null にする（`AlarmPanels.tsx:129`）ので、タブが隠れていれば止まる。
+  - `CurrentAlarms` は、`data` が変わるたびに「続きを読み込む」で足したページを捨てて 1 ページ目に戻す（`AlarmPanels.tsx:131-146`）。
+  - このフックを使うのは 5 か所である。概要の `AlarmSummary`（`AlarmPanels.tsx:89`）と `RunningTaskSummary`（`RunningTasks.tsx:107`）、タイムラインの `CurrentAlarms`（`AlarmPanels.tsx:130`）、`RunningTasks`（`RunningTasks.tsx:200`）、`useAlarmIntervals`（`useAlarmIntervals.ts:43`。`AlarmHistory` が使う）。概要の 2 つは `active` を受け取らず、概要のタブが隠れていても取り直す。
 
 ### 1.3 発火中のアラート
 
@@ -134,7 +139,7 @@
 ### 1.9 フロントの部品
 
 - 一覧の状態は `hooks/useListLoad.ts` と `components/ListState.tsx` で作る（frontend.md の「一覧の状態」）。
-- 自動更新の間隔は、利用者の設定（`preferences/autoRefreshPreferencesContext`）にある。アラームの部品は、この設定に従う（`useAlarmRequest.ts:12-15`）。Issue #547（UXT-06）も、タイムラインの自動更新を「設定の自動更新に従う」としている。
+- 自動更新の間隔は、利用者の設定（`preferences/autoRefreshPreferencesContext`）にある。アラームの部品は、この設定に従う（`useAlarmRequest.ts:12-15`）。ただし表示を残したまま取り直す作りではない（1.2）。Issue #547（UXT-06）も、タイムラインの自動更新を「設定の自動更新に従う」としている。
 - 影響範囲の部品 `TimelineImpactSection`（`panels/timeline/TimelineImpactSection.tsx:96-156`）は、そのままでは詳細画面に合わない。
   - props の `period`（`from`・`to`・`defaultAt`・`anchor`）と `timelineFailed`・`onFilterEntity` がタイムラインの前提である（86-104 行）。
   - 時点の選択の「既定（起点・最初の兆候）」と、「タイムラインの読み込み後に影響範囲を取得します」という文言がある（124-152 行）。
@@ -247,7 +252,7 @@
 推す案は、区画ごとに分けることである。
 
 - 区画ごとに失敗を分けられる。アラームは「無効」、メトリクスは「記録が無い」など、区画で状態が違う。
-- 既存の API（`alarms/active`、`metrics`、`metrics/baseline`、`inventory/impact`、`inventory/config-diffs`）と既存の部品（`CurrentAlarms`、`TimelineConfigDiffSection`）を、そのまま使える。
+- 既存の API（`alarms/active`、`metrics`、`metrics/baseline`、`inventory/impact`、`inventory/config-diffs`）と既存の部品（`CurrentAlarms`、`TimelineConfigDiffSection`）を使える。`CurrentAlarms` は、取得のフックの改修が要る（6.1.1）。
 - 応答の時間が区画で違うので、軽いものから表示できる。
 
 欠点は要求の数で、4.2 のとおりである。まとめる案（1 本で全部返す）は、1 区画の失敗が全体の失敗になり、既存の API の規則（404・422・409）を作り直すことになるので推さない。
@@ -297,7 +302,7 @@
 
 ### 6.1 現在のアラームと発火中のアラート（PR C）
 
-- 現在のアラームは、既存の `CurrentAlarms`（1.2）をそのまま使う。部品は変えない。
+- 現在のアラームは、既存の `CurrentAlarms`（1.2）を使う。ただし今のままでは 8.2 の自動更新（表示を残す、失敗で前の表示を残す、ページが隠れたら止める）を満たさないので、PR C で `useAlarmRequest` を改修する（6.1.1）。
 - 発火中のアラートは、新しい `GET /api/entities/alerts` で読む。鍵は、前置きの検索ではなく完全一致の `IN` で引く。
   - タイムラインの 1609-1622 行の鍵の組み立てを、共通の関数 `entity_alert_keys(vcenter_id, moid)`（metric の鍵 1 つと、`BUILTIN_PATTERNS` から作った event_pattern の鍵）に切り出す。ルールの種類との組（metric の鍵は `metric_threshold`、event_pattern の鍵は `event_pattern`）も一緒に返し、条件に入れる。
   - タイムラインもこの関数を使う。切り出す前に、タイムラインの今の挙動を固定するテストを書く（frontend.md の「部品の切り出し」と同じ考え方）。
@@ -305,6 +310,19 @@
 - 条件は `AlertState.state = 'firing'` かつ `AlertRule.is_enabled` とする。概要の件数とタブの印（`dashboard.py:53`）と同じ数え方である。`stale` を出すかは 9 章の 8 で決める。
 - 応答は、ルール名・ルールの種類・重大度・発火の時刻・通知履歴へのリンクに要る id を返す。並びは発火の新しい順、同じなら `AlertState.id` の順にする。
 - 自動更新（4.2）は、`CurrentAlarms` の `refreshRevision` と同じ回数で取り直す。`alarms/active` のページの途中の 409 は、`CurrentAlarms` の今の扱いのままにする。
+
+#### 6.1.1 `useAlarmRequest` の改修（PR C）
+
+- **同じ `path` の取り直し（タイマー、`refresh`、`refreshRevision`）では、前の結果を残す。** 取り直しの間は `data` を残し、`loading` は最初の読み込みのときだけ真にする。取り直し中であることは、別の値 `refreshing` で返す。
+- **取り直しの失敗では、前の結果を残す。** `data` は残し、`error` を真にする。部品は、前の結果の上に「更新に失敗しました（<最後に成功した時刻> の結果を表示しています）」と出し、「再試行」を置く。前の結果が無いとき（最初の読み込みの失敗）は、今と同じく「取得失敗」にする。
+- **`path` が変わったとき（対象、vCenter、期間の変更）は、今と同じく前の結果を出さない。** 今のフックの「範囲の印を付けた状態」（`useAlarmRequest.ts:6,38`）はそのまま使う。前の範囲の結果が新しい範囲に一瞬出ないことは、既存のテスト（`AlarmPanels.test.tsx:101`）が固定している。
+- **ページが隠れている間はタイマーを止める。** `document.visibilityState` が `hidden` の間はタイマーの `enabled` を偽にする。ページが見えるようになったら、最後の取得から間隔を過ぎていれば 1 回だけ取り直す。
+- **続きのページ:** 前の結果を残す取り直しでも、`CurrentAlarms` は 1 ページ目の新しい結果に置き換え、足した続きのページは捨てる（今と同じ）。取り直しの後もスナップショットが同じかは、今の API では分からないためである。続きを読み込んでいる利用者には、1 ページ目に戻ったことが分かるよう、件数の表示を 1 ページ目の分に戻す。
+- **既存の画面の扱い（9 章の 21）:** 推す案は、5 か所すべての動きを変えることである。理由は次のとおりである。
+  - 今の動き（自動更新のたびに消える、失敗で消える）は、frontend.md の「一覧の状態」の規則（自動更新は表示を残し、失敗で前の表示を残す）に反している。直す理由は、詳細画面に限らない。
+  - オプションで切り替えると、同じ部品が画面によって違う動きになり、テストの組み合わせも 2 倍になる。
+  - 変える場合は、frontend.md の「部品の切り出し」の手順に沿う。最初のコミットで、5 か所の今の挙動のうち残すもの（範囲を変えたときに前の結果を出さない、最初の読み込みの失敗の表示、409 で 1 ページ目からやり直す、設定で自動更新を止めると止まる）を固定するテストを書き、変えずに通す。次のコミットでフックを改修し、意図して変える挙動（取り直しで消えない、失敗で消えない、ページが隠れたら止まる）のテストを足す。
+  - 変えない案（オプション）を選んだ場合は、`useAlarmRequest(path, parse, refreshRevision, { keepPreviousOnRefresh: true, pauseWhenHidden: true })` の形にし、`CurrentAlarms` に同じ名前の props を足して、詳細画面だけが真を渡す。既定は偽で、5 か所の動きは変わらない。
 
 ### 6.2 直近のイベント（PR D）
 
@@ -396,8 +414,8 @@
 
 - 対象は、アラーム・アラートの区画だけである（4.2）。
 - 間隔は、利用者の自動更新の設定に従う（1.9）。設定で止めていれば止まる。
-- 詳細画面のタブが隠れているとき（`active` が偽）と、ページが隠れているとき（`document.visibilityState === 'hidden'`）は止める。`useIntervalWhenEnabled` の `enabled` に、この 2 つを入れる（このフックは自分では判定しない、1.8）。
-- 自動更新は表示を残したまま取り直す（`useListLoad` の `background`）。
+- 詳細画面のタブが隠れているとき（`active` が偽）と、ページが隠れているとき（`document.visibilityState === 'hidden'`）は止める。`useIntervalWhenEnabled` の `enabled` に、この 2 つを入れる（このフックは自分では判定しない、1.8）。アラームの区画は `useAlarmRequest` の中で止める（6.1.1）。
+- 自動更新は表示を残したまま取り直す。発火中のアラートの区画は `useListLoad` の `background` で、現在のアラームの区画は改修した `useAlarmRequest`（6.1.1）で行う。
 
 ### 8.3 読み込みと失敗
 
@@ -439,6 +457,7 @@
 | 18 | 現在の状態の区画の範囲 | (a) Issue #564 のキーと、PR G の時点でマージ済みの Issue #561・Issue #565 のキー、(b) Issue #564 のキーだけ | (a)。後から入るキーは、その Issue の PR が辞書に名前を足す |
 | 19 | 画面写真 | デモのシードで撮り、実環境の名前を PR に載せない、ほかの方法 | デモのシード（1.10 の既存の運用。規則として書かれた文書は見つけていない） |
 | 20 | イベントの名前の補い | (a) 補わない（moid だけ）、(b) タイムラインと同じく名前で補い、タイムラインにも名前を渡す | (a)（6.2）。名前で補うと、同名の別の対象のイベントを拾うことがある |
+| 21 | `useAlarmRequest` を使う既存の画面（概要の 2 つ、タイムラインの 3 つ）の自動更新の動き | (a) すべて変える（取り直しで消えない、失敗で前の結果を残す、ページが隠れたら止まる）、(b) オプションにして詳細画面だけで使う | (a)（6.1.1）。今の動きは frontend.md の「一覧の状態」の規則に反している |
 
 ## 10. PR の分け方
 
@@ -471,13 +490,24 @@
 ### PR C: アラームとアラート
 
 - `entity_alert_keys` の切り出し（6.1）と、タイムラインの挙動を固定するテスト。
+- `useAlarmRequest` の改修（6.1.1）。9 章の 21 が (a) なら、先に 5 か所の残す挙動を固定するテストを書くコミットを置く。
 - `GET /api/entities/alerts`、`CurrentAlarms` の組み込み、自動更新（8.2）、見出しの件数。
+- 行数の見込みは約 750（API と鍵の切り出しで約 450、フックの改修と 5 か所のテストで約 300）。9 章の 21 が (b) なら約 600。
 - テスト:
   - `firing` だけを返し、`resolved` と `stale` は返さない（9 章の 8 が (a) のとき）。無効なルールの行を返さない。
   - metric と event_pattern の両方を返し、`event_score` と旧形式の鍵は返さない。
   - moid `x` で引いたとき、moid `x:y` の event_pattern の鍵と metric の鍵を含めない。
   - タイムラインのアラートの結果が、切り出しの前後で変わらない。
   - 自動更新で表示を残す。隠れているとき・ページが隠れているときに止まる。自動更新の失敗で前の表示を残す。
+  - `useAlarmRequest`（`useAlarmRequest.test.tsx` を新しく作る）:
+    - 同じ `path` の取り直し（タイマー、`refresh`、`refreshRevision`）の間、`data` を残し、`loading` は偽、`refreshing` は真。
+    - 取り直しの失敗で `data` を残し、`error` が真。最初の読み込みの失敗では `data` が null。
+    - `path` を変えた直後に、前の範囲の結果を返さない。遅れて届いた前の範囲の応答を捨てる。
+    - `document.visibilityState` が `hidden` の間はタイマーで要求しない。見えるようになり、間隔を過ぎていれば 1 回だけ要求する。
+    - 設定で自動更新を止めると要求しない（今と同じ）。
+  - `CurrentAlarms`: 取り直しの間と失敗の後も一覧が消えず、失敗の文言と「再試行」が出る。続きを読み込んだ後の取り直しで 1 ページ目に戻る。409 で 1 ページ目からやり直す（`AlarmPanels.test.tsx:111` のまま通る）。
+  - 9 章の 21 が (a) のとき: 概要の `AlarmSummary`・`RunningTaskSummary`、タイムラインの `RunningTasks`・`AlarmHistory` で、取り直しの間と失敗の後に前の表示が残る。既存のテスト（`AlarmPanels.test.tsx`、`RunningTasks.test.tsx`、`AlarmHistory.test.tsx`、`useAlarmIntervals.test.tsx`）は、改修の前のコミットで残す挙動を固定し、改修の後も変えずに通す。
+  - 9 章の 21 が (b) のとき: オプションを渡さない 5 か所の動きが変わらない（既存のテストがそのまま通る）。
   - 権限（viewer で 200）。
 
 ### PR D: イベントと構成の差分
@@ -551,6 +581,7 @@
 - **Issue #564 の API の変更:** Issue #564 の計画書は改訂中で、経路と応答の形が変わりうる（1.11）。PR G で合わせる。
 - **vCenter の作り直し:** 作り直した vCenter では、同じ moid が別の対象を指すことがある（1.1）。そのとき詳細画面は、前の対象のイベントやインシデントを混ぜて出す（9 章の 12）。
 - **逆引きの索引の移行:** インシデントの写しが多い環境では、移行に時間がかかる可能性がある（件数は測っていない）。
+- **アラームの部品の改修:** `useAlarmRequest` は概要とタイムラインの 5 か所で使う（1.2）。9 章の 21 で (a) を選ぶと、既存の画面の自動更新の見え方も変わる。残す挙動を先にテストで固定して、意図しない変化を防ぐ（6.1.1）。
 - **要求の数:** 開いたときに 9〜16 本の要求を送る（4.2）。環境が重いときは、一度に読む量が増える。自動更新は 2 本に絞っている。
 - **関係の件数:** 1 区分 200 件までで、ホストの VM は件数が多くなることがある。初版は 200 件の表示と「ほか N 件」にする。
 - **VM のメトリクス:** VM の値は負荷の高いホストの上位 5 VM だけなので、多くの VM でグラフが空になる（6.4）。利用者が「収集の不具合」と読み違えないよう、文言で説明する。
