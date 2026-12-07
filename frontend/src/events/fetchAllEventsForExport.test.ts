@@ -58,7 +58,7 @@ describe('fetchAllEventsForExport', () => {
     const fetchPage = vi.fn().mockResolvedValueOnce({ items: [], total: 0 })
     await fetchAllEventsForExport(
       fetchPage,
-      { minScore: '', filterEventType: '', filterSeverity: '警告', filterMessage: '', filterComment: '' },
+      { minScore: '', filterEventType: '', filterSeverity: '警告', filterMessage: '', filterComment: '', filterEntity: '' },
       {},
       100,
     )
