@@ -267,8 +267,8 @@ describe('一覧の読み込み中と取得の失敗（Issue #500・#501）', ()
     expect(await screen.findByText('HostConnectionLostEvent')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(eventCalls()).toHaveLength(2)
-    // 消えたボタンの代わりに一覧へフォーカスを移す
-    expect(document.activeElement).toHaveClass('events-list')
+    // 消えたボタンの代わりに一覧へフォーカスを移す。「再試行中」は一覧を出した描画の後に解けるので、移るのを待つ
+    await waitFor(() => expect(document.activeElement).toHaveClass('events-list'))
   })
 
   it('再試行の間も失敗の欄とボタンを残し（「再試行中…」）、また失敗してもボタンにフォーカスが残る', async () => {
@@ -339,7 +339,7 @@ describe('一覧の読み込み中と取得の失敗（Issue #500・#501）', ()
 
     await act(async () => { corrected.resolve({ ...page(1, 'CorrectedEvent'), total: 10 }) })
     expect(await screen.findByText('CorrectedEvent')).toBeInTheDocument()
-    expect(document.activeElement).toHaveClass('events-list')
+    await waitFor(() => expect(document.activeElement).toHaveClass('events-list'))
   })
 
   it('最初から失敗しているとき、自動更新は失敗の欄を消さず、上の帯の知らせも消さない', async () => {
