@@ -17,6 +17,7 @@ import { CollectionFailure } from '../../components/CollectionFailure'
 import { getCollectionFailureState } from '../../utils/collectionFailureState'
 import { toErrorMessage } from '../../utils/errors'
 import './PluginsPanel.css'
+import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import PluginSetupPanel from './PluginSetupPanel'
 
 const COLLECTOR_STATUS_LABELS: Record<string, string> = {
@@ -357,16 +358,7 @@ function InstalledPluginsSection({
                       type="button"
                       className="btn btn--danger"
                       disabled={busy || plugin.status === 'installing'}
-                      onClick={() => {
-                        if (
-                          !window.confirm(
-                            `${plugin.distribution} をアンインストールします。よろしいですか？`,
-                          )
-                        ) {
-                          return
-                        }
-                        void onUninstall(plugin.distribution)
-                      }}
+                      onClick={() => void onUninstall(plugin.distribution)}
                     >
                       削除
                     </button>
@@ -382,7 +374,15 @@ function InstalledPluginsSection({
 }
 
 /** コレクタプラグインの構成・実行状態の表示と、設定変更・リロード・動的インストール。 */
-export function PluginsPanel({ onError }: { readonly onError: (message: string | null) => void }) {
+export function PluginsPanel({
+  onError,
+  active = true,
+}: {
+  readonly onError: (message: string | null) => void
+  /** サブタブが表示中か。隠れたら確認を取りやめにする */
+  readonly active?: boolean
+}) {
+  const { confirm, dialog: confirmDialog } = useConfirmDialog(active)
   const { timeZone } = useTimeZone()
   const [data, setData] = useState<CollectorStatusList | null>(null)
   const [installed, setInstalled] = useState<InstalledPluginList | null>(null)
@@ -506,13 +506,27 @@ export function PluginsPanel({ onError }: { readonly onError: (message: string |
 
   const uninstall = useCallback(
     async (distribution: string) => {
+      const ok = await confirm({
+        title: 'プラグインのアンインストール',
+        message: (
+          <>
+            <p>プラグイン「{distribution}」をアンインストールしますか？</p>
+            <p>
+              インストールしたファイルを削除します。動いている構成には、「変更を反映」を押すまで適用されません。もう一度使うには、インストールし直してください。
+            </p>
+          </>
+        ),
+        confirmLabel: 'アンインストールする',
+        danger: true,
+      })
+      if (!ok) return
       await runMutation(async () => {
         await apiDelete(`/api/plugins/installed/${encodeURIComponent(distribution)}`)
         const response = await apiGet<unknown>('/api/plugins/installed')
         setInstalled(installedPluginListSchema.parse(response))
       }, 'アンインストールしました。稼働中の構成に適用するには「変更を反映」を押してください。')
     },
-    [runMutation],
+    [confirm, runMutation],
   )
 
   if (loading && data === null) {
@@ -674,6 +688,7 @@ export function PluginsPanel({ onError }: { readonly onError: (message: string |
           timeZone={timeZone}
         />
       ) : null}
+      {confirmDialog}
     </div>
   )
 }

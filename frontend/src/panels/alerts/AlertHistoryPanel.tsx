@@ -10,6 +10,7 @@ import { ListState } from '../../components/ListState'
 import { Pagination } from '../../components/Pagination'
 import { TimelineLink } from '../../components/TimelineLink'
 import { EVENT_PAGE_SIZES } from '../../events/constants'
+import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import { useListLoad, type ListQuery } from '../../hooks/useListLoad'
 import { toErrorMessage } from '../../utils/errors'
 import './AlertHistoryPanel.css'
@@ -55,10 +56,18 @@ interface HistoryResponse {
 /** 定期の再取得の間隔 */
 const REFRESH_INTERVAL_MS = 30_000
 
+/** 通知履歴を消したときに起きること。待機中の通知があれば、それも取り消す */
+function historyDeleteEffect(queued: boolean): string {
+  return queued
+    ? '待機中の通知も取り消します。送信を始めたメールは取り消せません。アラートの発火・回復の状態は変わりません。この操作は元に戻せません。'
+    : 'アラートの発火・回復の状態は変わりません。この操作は元に戻せません。'
+}
+
 /**
  * メール通知の履歴一覧（ルール名・レベル・発火/回復・結果）を表示するパネル。
  */
 export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: string | null) => void; active?: boolean }) {
+  const { confirm, dialog: confirmDialog } = useConfirmDialog(active)
   const { hasRole } = useAuth()
   const canResolve = hasRole('operator')
   const canDelete = hasRole('admin')
@@ -155,13 +164,17 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
   const handleResolve = async (item: AlertHistory) => {
     const label = item.rule_name || `Rule #${item.rule_id}`
     const target = item.rule_type === 'event_pattern' ? '障害パターンの対象' : '対象'
-    if (
-      !confirm(
-        `「${label}」の${target}「${item.context_key}」を解消しますか？\n回復通知を登録します。登録済みの発火通知は引き続き配送されます。`,
-      )
-    ) {
-      return
-    }
+    const ok = await confirm({
+      title: 'アラートの解消',
+      message: (
+        <>
+          <p>「{label}」の{target}「{item.context_key}」を解消しますか？</p>
+          <p>回復通知を登録します。登録済みの発火通知は引き続き配送されます。</p>
+        </>
+      ),
+      confirmLabel: '解消する',
+    })
+    if (!ok) return
     try {
       await apiPost('/api/alerts/states/resolve', {
         rule_id: item.rule_id,
@@ -175,10 +188,19 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
 
   const handleDelete = async (item: AlertHistory) => {
     const queued = item.delivery_status === 'pending' || item.delivery_status === 'retrying'
-    const message = queued
-      ? 'この通知履歴行を削除しますか？待機中の通知も取り消します。送信開始済みのメールは取り消せません。（発火状態自体は変わりません）'
-      : 'この通知履歴行を削除しますか？（発火状態自体は変わりません）'
-    if (!confirm(message)) return
+    const label = item.rule_name || `Rule #${item.rule_id}`
+    const ok = await confirm({
+      title: '通知履歴の削除',
+      message: (
+        <>
+          <p>「{label}」の「{item.context_key}」の通知履歴を 1 件削除しますか？</p>
+          <p>{historyDeleteEffect(queued)}</p>
+        </>
+      ),
+      confirmLabel: '削除する',
+      danger: true,
+    })
+    if (!ok) return
     try {
       await apiDelete(`/api/alerts/history/${item.id}`)
       setSelectedIds((prev) => {
@@ -201,10 +223,18 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
         selectedIds.has(item.id) &&
         (item.delivery_status === 'pending' || item.delivery_status === 'retrying'),
     )
-    const message = hasQueued
-      ? `選択した通知履歴 ${selectedCount} 件を削除しますか？待機中の通知も取り消します。送信開始済みのメールは取り消せません。（発火状態自体は変わりません）`
-      : `選択した通知履歴 ${selectedCount} 件を削除しますか？（発火状態自体は変わりません）`
-    if (!confirm(message)) return
+    const ok = await confirm({
+      title: '通知履歴の削除',
+      message: (
+        <>
+          <p>選択した通知履歴 {selectedCount} 件を削除しますか？</p>
+          <p>{historyDeleteEffect(hasQueued)}</p>
+        </>
+      ),
+      confirmLabel: '削除する',
+      danger: true,
+    })
+    if (!ok) return
     try {
       await apiPost('/api/alerts/history/bulk-delete', { ids })
       setSelectedIds(new Set())
@@ -390,6 +420,7 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
         </div>
       </ListState>
       {total > 0 && <Pagination position="bottom" {...pagination} />}
+      {confirmDialog}
     </IncidentLinkDialogProvider>
   )
 }

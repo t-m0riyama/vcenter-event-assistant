@@ -13,14 +13,14 @@ const received = vi.hoisted(() => [] as { focus: Record<string, unknown>; nonce:
 vi.mock('./panels/chat/ChatPanel', async () => {
   const React = await import('react')
   return {
-    ChatPanel: ({ handoff, onHandoffApplied }: { handoff?: unknown; onHandoffApplied?: () => void }) => {
+    ChatPanel: ({ handoff, onHandoffApplied, active }: { handoff?: unknown; onHandoffApplied?: () => void; active?: boolean }) => {
       // 本物のチャットと同じく、引き継ぎを受けたら適用したことを知らせる
       React.useEffect(() => {
         if (!handoff) return
         received.push(handoff as (typeof received)[number])
         onHandoffApplied?.()
       }, [handoff, onHandoffApplied])
-      return <pre data-testid="chat-handoff">{JSON.stringify(handoff ?? null)}</pre>
+      return <pre data-testid="chat-handoff" data-active={String(active)}>{JSON.stringify(handoff ?? null)}</pre>
     },
   }
 })
@@ -105,6 +105,14 @@ describe('App: タイムラインからチャットへ', () => {
     expect(received[0].focus.vcenterId).toBeNull()
     expect(received[0].focus.narrowedBy).toEqual([])
     expect(received[0].focus.fromSavedSnapshot).toBe(false)
+  })
+
+  it('チャットのタブには表示中かどうかを渡し、隠れたら確認を取りやめにできるようにする（Issue #528）', async () => {
+    renderAs('operator')
+    fireEvent.click(await findEnabledHandoff())
+    await waitFor(() => expect(screen.getByTestId('chat-handoff')).toHaveAttribute('data-active', 'true'))
+    fireEvent.click(within(tabNav()).getByRole('button', { name: 'タイムライン' }))
+    await waitFor(() => expect(screen.getByTestId('chat-handoff')).toHaveAttribute('data-active', 'false'))
   })
 
   it('viewer にはタイムラインのチャット引き継ぎを権限の理由付きで表示し、押せない', async () => {

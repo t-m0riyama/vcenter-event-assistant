@@ -473,9 +473,9 @@ export function useChatPanelController(
     [onError],
   )
 
+  /** 会話を消す。確認は呼び出し側（ChatPanel）がアプリの確認ダイアログで済ませる */
   const handleClearConversation = useCallback(() => {
     if (!isActiveChatScope(chatStorageScope)) return
-    if (!window.confirm('会話をすべて削除しますか？')) return
     skipNextPersistRef.current = true
     clearChatPanelSnapshot(chatStorageScope)
     setMessages([])

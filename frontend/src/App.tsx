@@ -272,9 +272,9 @@ export default function App() {
         id: 'chat',
         label: 'チャット',
         panelLabel: 'チャット',
-        render: (onError) => (
+        render: (onError, active) => (
           <Suspense fallback={<p className="hint">チャットを読み込み中…</p>}>
-            <ChatPanel onError={onError} handoff={chatHandoff} onHandoffApplied={clearChatHandoff} />
+            <ChatPanel onError={onError} handoff={chatHandoff} onHandoffApplied={clearChatHandoff} active={active} />
           </Suspense>
         ),
       },
@@ -362,7 +362,7 @@ export default function App() {
         label: 'プラグイン',
         panelLabel: 'プラグイン管理',
         adminOnlyEdit: true,
-        render: (onError) => <PluginsPanel onError={onError} />,
+        render: (onError, active) => <PluginsPanel onError={onError} active={active} />,
       },
       {
         id: 'diagnostics',
