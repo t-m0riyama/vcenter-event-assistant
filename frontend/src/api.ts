@@ -1,20 +1,25 @@
 import { fetchWithActivity } from './userActivity'
-import { NETWORK_ERROR_MESSAGE } from './utils/errors'
+import { MUTATION_NETWORK_ERROR_MESSAGE, NETWORK_ERROR_MESSAGE } from './utils/errors'
 
 export const GENERIC_API_ERROR =
   'リクエストに失敗しました。時間をおいて再度お試しください。'
 export const SESSION_EXPIRED_MESSAGE = 'ログインの有効期限が切れました。再度ログインしてください。'
 export const FORBIDDEN_MESSAGE = 'この操作を行う権限がありません。'
-export { NETWORK_ERROR_MESSAGE }
+export { MUTATION_NETWORK_ERROR_MESSAGE, NETWORK_ERROR_MESSAGE }
 /** 4xx で、表示できる理由が応答に無いとき。待っても直らないので「時間をおいて」とは書かない。 */
 export const REQUEST_REJECTED_MESSAGE = 'リクエストを処理できませんでした。入力内容や画面の状態を確認してください。'
 export const NOT_FOUND_MESSAGE = '対象が見つかりませんでした。削除された可能性があります。画面を更新して確認してください。'
 
-/** 応答が届かなかった要求の失敗。``message`` は利用者向けの文言で、元の例外は ``cause`` に残す。 */
+/**
+ * 応答が届かなかった要求の失敗。``message`` は利用者向けの文言で、元の例外は ``cause`` に残す。
+ * ``mutation`` は変更の要求か（反映されたかわからないことを伝え、「時間をおいて再度」とは書かない）。
+ */
 export class NetworkError extends Error {
-  constructor(cause: unknown) {
-    super(NETWORK_ERROR_MESSAGE, { cause })
+  readonly mutation: boolean
+  constructor(cause: unknown, mutation = false) {
+    super(mutation ? MUTATION_NETWORK_ERROR_MESSAGE : NETWORK_ERROR_MESSAGE, { cause })
     this.name = 'NetworkError'
+    this.mutation = mutation
   }
 }
 
@@ -55,7 +60,7 @@ export function setExpectedPrincipal(principalId: string | null): void {
  * 操作の報告を付けて送り、応答が示す利用者を通知する。表示中の利用者と違う利用者の応答は、要求した
  * 画面（前の利用者のもの）に渡さずにエラーにする。照合が済むまで別の利用者のデータを表示しないため。
  */
-async function send(path: string, init: RequestInit, principalId?: string): Promise<Response> {
+async function send(path: string, init: RequestInit, principalId?: string, readOnly = false): Promise<Response> {
   let r: Response
   try {
     r = await fetchWithActivity(path, {
@@ -67,7 +72,8 @@ async function send(path: string, init: RequestInit, principalId?: string): Prom
     })
   } catch (e) {
     // fetch は応答が届かないと TypeError で失敗する。中止（AbortError の DOMException）はそのまま返す
-    if (e instanceof TypeError) throw new NetworkError(e)
+    // GET 以外は、何も変えないと呼び出し側が示したもの（``apiQuery`` など）を除いて変更の要求として扱う
+    if (e instanceof TypeError) throw new NetworkError(e, !readOnly && !['GET', 'HEAD'].includes((init.method ?? 'GET').toUpperCase()))
     throw e
   }
   if (principalMismatched(r)) throw new Error(PRINCIPAL_SWITCHED_MESSAGE)
@@ -392,7 +398,8 @@ export async function apiFetchBlob(
   const call = async () => {
     signal?.throwIfAborted()
     if (expectedPrincipal !== principal) throw new Error(PRINCIPAL_SWITCHED_MESSAGE)
-    const r = await send(path, init)
+    // ファイルの取得（書き出しの POST を含む）は何も変えない
+    const r = await send(path, init, undefined, true)
     if (!r.ok) throw await apiError(r)
     const disposition = r.headers.get('Content-Disposition') ?? ''
     return { blob: await r.blob(), filename: attachmentFilename(disposition) }
@@ -422,6 +429,27 @@ export async function apiPost<T>(path: string, body: unknown, principalId?: stri
     body: JSON.stringify(body),
     ...(signal && { signal }),
   }, principalId)
+  if (!r.ok) throw await apiError(r)
+  if (r.status === 204) return undefined as T
+  return r.json() as Promise<T>
+}
+
+/**
+ * 何も変えない JSON POST（表示の集計・プレビュー・接続のテストなど、条件が長くて GET にできない問い合わせ）。
+ * 通信断のときは、反映されたかわからないとは言わずに「時間をおいて再度」の文言にする。変更の要求には使わない。
+ */
+export async function apiQuery<T>(
+  path: string,
+  body: unknown,
+  options: { principalId?: string; signal?: AbortSignal } = {},
+): Promise<T> {
+  const r = await send(path, {
+    ...fetchNoStore,
+    method: 'POST',
+    headers: mutationHeaders(),
+    body: JSON.stringify(body),
+    ...(options.signal && { signal: options.signal }),
+  }, options.principalId, true)
   if (!r.ok) throw await apiError(r)
   if (r.status === 204) return undefined as T
   return r.json() as Promise<T>

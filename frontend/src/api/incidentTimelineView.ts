@@ -1,4 +1,4 @@
-import { ApiError, apiPost, waitForRetryAfter } from '../api'
+import { ApiError, apiQuery, waitForRetryAfter } from '../api'
 import {
   incidentTimelineViewResponseSchema,
   type IncidentTimelineViewRequest,
@@ -42,7 +42,7 @@ export async function postIncidentTimelineView(
 ): Promise<IncidentTimelineViewResponse> {
   const call = async () => {
     try {
-      return incidentTimelineViewResponseSchema.parse(await apiPost<unknown>('/api/incident-timeline/view', body))
+      return incidentTimelineViewResponseSchema.parse(await apiQuery<unknown>('/api/incident-timeline/view', body))
     } catch (e) {
       if (e instanceof ApiError) {
         if (e.status === 429) throw new TimelineRateLimitedError()

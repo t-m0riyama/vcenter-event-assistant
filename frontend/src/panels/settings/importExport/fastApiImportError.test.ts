@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { ApiError, NetworkError } from '../../../api'
+import { ApiError, MUTATION_NETWORK_ERROR_MESSAGE, NetworkError } from '../../../api'
 
 import { formatImportApiError } from './fastApiImportError'
 
@@ -8,8 +8,10 @@ const apiError = (status: number, detail: unknown, message = 'm') => new ApiErro
 
 describe('formatImportApiError', () => {
   it('ネットワーク失敗を日本語に変換する', () => {
-    expect(formatImportApiError(new NetworkError(new TypeError('Failed to fetch')))).toContain('ネットワーク')
-    expect(formatImportApiError(new TypeError('Failed to fetch'))).toContain('ネットワーク')
+    // 取り込みは変更の要求なので、反映されたかわからないことを伝え、「再度お試し」とは書かない
+    expect(formatImportApiError(new NetworkError(new TypeError('Failed to fetch'), true))).toBe(MUTATION_NETWORK_ERROR_MESSAGE)
+    expect(formatImportApiError(new TypeError('Failed to fetch'))).toBe(MUTATION_NETWORK_ERROR_MESSAGE)
+    expect(MUTATION_NETWORK_ERROR_MESSAGE).not.toContain('再度お試し')
   })
 
   it('既知 detail を apiDetailJa で置換する', () => {

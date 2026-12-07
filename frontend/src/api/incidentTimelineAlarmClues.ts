@@ -1,10 +1,10 @@
-import { apiPost } from '../api'
+import { apiQuery } from '../api'
 import {
   incidentTimelineAlarmCluesSchema,
   type IncidentTimelineAlarmCluesRequest,
 } from './schemas/incidentTimelineAlarmClues'
 
 export async function postIncidentTimelineAlarmClues(body: IncidentTimelineAlarmCluesRequest, signal: AbortSignal) {
-  const response = await apiPost<unknown>('/api/incident-timeline/alarm-clues', body, undefined, signal)
+  const response = await apiQuery<unknown>('/api/incident-timeline/alarm-clues', body, { signal })
   return incidentTimelineAlarmCluesSchema.parse(response)
 }

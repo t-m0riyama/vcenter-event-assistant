@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { apiGet, apiPost, apiPut } from '../../api'
+import { apiGet, apiPost, apiPut, apiQuery } from '../../api'
 import { errorText } from './setupError'
 import { SSHField } from './SSHField'
 import { initialValue, type ConfigurationSchema } from './pluginConfiguration'
@@ -134,7 +134,7 @@ export default function PluginSetupPanel({ pluginId, onApplied, onClose, dataKin
     }
     check(definition!.schema, values)
     await save()
-    if (step + 1 === lastStep) await apiPost(`${base}/draft/validate`, {})
+    if (step + 1 === lastStep) await apiQuery(`${base}/draft/validate`, {})
     setStep(step + 1); setResult(null)
   }
   const apply = async () => {

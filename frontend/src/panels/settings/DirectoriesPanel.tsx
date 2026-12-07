@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ApiError, apiDelete, apiGet, apiPatch, apiPost, notifyUnauthorized } from '../../api'
+import { ApiError, apiDelete, apiGet, apiPatch, apiPost, apiQuery, notifyUnauthorized } from '../../api'
 import {
   directoryListSchema,
   directoryPolicySchema,
@@ -175,8 +175,8 @@ export function DirectoriesPanel({
     const result = await run(async () => {
       const data =
         editing.mode === 'create'
-          ? await apiPost<unknown>('/api/auth/directories/test', { ...createBody(form), ...testCredentials() })
-          : await apiPost<unknown>(`/api/auth/directories/${editing.original.id}/test`, {
+          ? await apiQuery<unknown>('/api/auth/directories/test', { ...createBody(form), ...testCredentials() })
+          : await apiQuery<unknown>(`/api/auth/directories/${editing.original.id}/test`, {
               ...testCredentials(),
               changes: changesFromForm(editing.original, form),
               mappings: mappingsChanged(editing.original, form) ? mappingsFromForm(form) : null,
