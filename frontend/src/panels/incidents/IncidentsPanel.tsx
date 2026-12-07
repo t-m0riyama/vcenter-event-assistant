@@ -177,7 +177,8 @@ function IncidentListView({ active, onOpen, onFilter }: {
               onOpen(nextId)
               return true
             }
-            // 表示を残したまま、作成の前に始まった取得には合流せずに取り直す
+            // 送信中に一覧を離れたとき（詳細は開かない）。離れたままなら戻ったときに取り直すので何もしない。
+            // もう戻っていたら、戻ったときの取得は作成の前に始まっているので、合流せずに表示を残したまま取り直す
             void load({ background: true, force: true })
             return false
           }} />

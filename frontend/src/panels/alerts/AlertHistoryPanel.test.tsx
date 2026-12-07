@@ -66,8 +66,9 @@ describe('delivery history', () => {
     vi.mocked(apiPost).mockResolvedValue({ deleted: 2 })
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
     show()
-    expect(await screen.findByRole('button', { name: '選択した行を削除' })).toBeDisabled()
-    fireEvent.click(screen.getByRole('checkbox', { name: 'このページの行をすべて選択' }))
+    // ボタンは読み込み中から出ているので、行が届くのを待つ
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'このページの行をすべて選択' }))
+    expect(screen.getByRole('button', { name: '選択した行を削除' })).toBeEnabled()
     expect(screen.getByRole('checkbox', { name: '通知 a を選択' })).toBeChecked()
     expect(screen.getByRole('checkbox', { name: '通知 b を選択' })).toBeChecked()
     fireEvent.click(screen.getByRole('button', { name: '選択した行を削除' }))
@@ -126,8 +127,9 @@ describe('pagination', () => {
     ] })
     show()
     await waitFor(() => expect(apiGet).toHaveBeenCalledWith('/api/alerts/history?limit=50&offset=0', expect.any(AbortSignal)))
-    const top = await screen.findByRole('navigation', { name: 'ページ切り替え（上）' })
-    expect(within(top).getByText('全 120 件中 1–50 件を表示')).toBeInTheDocument()
+    // ページ切り替えは読み込み中から出ているので、件数が届くのを待つ
+    const top = screen.getByRole('navigation', { name: 'ページ切り替え（上）' })
+    expect(await within(top).findByText('全 120 件中 1–50 件を表示')).toBeInTheDocument()
     const bottom = screen.getByRole('navigation', { name: 'ページ切り替え（下）' })
     fireEvent.click(within(bottom).getByRole('button', { name: '次へ' }))
     await waitFor(() => expect(apiGet).toHaveBeenCalledWith('/api/alerts/history?limit=50&offset=50', expect.any(AbortSignal)))
@@ -139,7 +141,8 @@ describe('pagination', () => {
       { ...base, id: 1, delivery_status: 'succeeded', success: true, attempt_count: 1 },
     ] })
     show()
-    const top = await screen.findByRole('navigation', { name: 'ページ切り替え（上）' })
+    const top = screen.getByRole('navigation', { name: 'ページ切り替え（上）' })
+    await within(top).findByText('全 60 件中 1–50 件を表示')
     fireEvent.click(within(top).getByRole('button', { name: '次へ' }))
     await waitFor(() => expect(apiGet).toHaveBeenCalledWith('/api/alerts/history?limit=50&offset=50', expect.any(AbortSignal)))
     vi.mocked(apiGet).mockResolvedValue({ total: 50, items: [] })

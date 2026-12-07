@@ -8,10 +8,10 @@ import type { Role } from '../../api/schemas'
 import type { IncidentList } from '../../api/schemas/incidents'
 import { AUTH_DISABLED_ME, AuthContext } from '../../auth/authContext'
 import { TimeZoneContext } from '../../datetime/timeZoneContext'
-import { INCIDENT_LIST, INCIDENT_TITLE } from '../../test/incidentFixtures'
+import { INCIDENT_DETAIL, INCIDENT_LIST, INCIDENT_TITLE } from '../../test/incidentFixtures'
 import { IncidentsPanel } from './IncidentsPanel'
 
-const api = vi.hoisted(() => ({ listIncidents: vi.fn() }))
+const api = vi.hoisted(() => ({ listIncidents: vi.fn(), createIncident: vi.fn() }))
 
 vi.mock('../../api/incidents', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../api/incidents')>(),
@@ -48,6 +48,7 @@ const bottom = () => within(screen.getByRole('navigation', { name: 'ページ切
 describe('インシデントの一覧の状態', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    HTMLDialogElement.prototype.showModal ??= function showModal(this: HTMLDialogElement) { this.open = true }
     window.history.replaceState(null, '', '#/incidents')
   })
   afterEach(() => {
@@ -135,5 +136,30 @@ describe('インシデントの一覧の状態', () => {
     expect(screen.queryByText('条件に一致するインシデントはありません')).not.toBeInTheDocument()
     await act(async () => corrected.resolve(listOf('1 ページ目', 50)))
     expect(screen.getByRole('link', { name: '1 ページ目' })).toBeInTheDocument()
+  })
+
+  it('作成の途中で一覧を離れ、終わる前に戻ったら、戻ったときの取得に頼らず作成の後に取り直す', async () => {
+    api.listIncidents.mockResolvedValueOnce(INCIDENT_LIST)
+    const created = deferred<unknown>()
+    api.createIncident.mockReturnValue(created.promise)
+    const { rerender } = render(panel(true, 'operator'))
+    await screen.findByRole('link', { name: INCIDENT_TITLE })
+    fireEvent.click(screen.getByRole('button', { name: 'インシデントを作る' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'インシデントを作る' }))
+    fireEvent.change(dialog.getByRole('textbox', { name: '件名' }), { target: { value: '新しい件名' } })
+    fireEvent.click(dialog.getByRole('button', { name: '作成' }))
+
+    // 送信中に別のタブへ移り、作成が終わる前に戻る（戻ったときの取得は作成の前の一覧を返す）
+    rerender(panel(false, 'operator'))
+    const beforeCreate = deferred<IncidentList>()
+    api.listIncidents.mockReturnValueOnce(beforeCreate.promise)
+    rerender(panel(true, 'operator'))
+    expect(api.listIncidents).toHaveBeenCalledTimes(2)
+
+    api.listIncidents.mockResolvedValueOnce(listOf('新しい件名', 2))
+    await act(async () => created.resolve({ incident: { ...INCIDENT_DETAIL, id: crypto.randomUUID(), title: '新しい件名' }, link_results: { events: [], alerts: [], snapshots: [] } }))
+    await act(async () => beforeCreate.resolve(INCIDENT_LIST))
+    expect(api.listIncidents).toHaveBeenCalledTimes(3)
+    expect(await screen.findByRole('link', { name: '新しい件名' })).toBeInTheDocument()
   })
 })
