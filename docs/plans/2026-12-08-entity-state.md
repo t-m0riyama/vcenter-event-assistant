@@ -1,6 +1,6 @@
 # 現在の状態を取得して記録する（VM とホストの状態）
 
-最終更新: 2026-12-08（計画の改訂 2。Issue #562 の計画書（`docs/plans/2026-12-08-storage-paths.md`）との突き合わせを反映。実装は未着手）
+最終更新: 2026-12-08（計画の改訂 3。Codex のレビューの指摘（持ち越しの判定の時刻、電源が切れた VM の古いスナップショット、項目ごとの変化の幅）を反映。実装は未着手）
 
 [障害調査の機能追加の提案レポート](../reports/troubleshooting-features/report.md)（以下「提案レポート」）の提案 TSF-04（[Issue #564](https://github.com/t-m0riyama/vcenter-event-assistant/issues/564)）の計画である。VM のスナップショット、VMware Tools の状態、ゲスト OS のハートビート、ホストの起動時刻・接続の状態・メンテナンスモードを、定期的に読んで保存する。
 
@@ -12,7 +12,7 @@
 
 | PR | 内容 | 状態 |
 |---|---|---|
-| A | 本書（改訂 2） | レビュー中 |
+| A | 本書（改訂 3） | レビュー中 |
 | B | 実機の確かめの道具（`scripts/probe_entity_state.py` とテスト）。表と保存には触れない | 未着手。利用者が実機で実行し、結果で 2.3 の決定を行う |
 | C | 状態の表（`inventory_entity_states`・`inventory_entity_state_changes`）、移行、保存、保持期間、収集の状態の列、テスト | 未着手（B の結果と 2.3 の決定の後） |
 | D | 読み取り（関係の直後）、締め切りの取り分、正規化、スレッドの配線、有効フラグの分岐、モック、テスト | 未着手 |
@@ -234,7 +234,7 @@
 - 比べるのは、値の JSON から作る `value_hash`（`collectors/config_values.py:33` の方法）である。ハッシュが同じなら、値も `verified_at` も変えない（`verified_at` だけは、観測のたびに進める）。
 - 履歴に残すキーで、値が変わったら、変化の行を作る。`old_value` と `new_value` は、既定では値の JSON の文字列である。キーごとに、変化の行に書く内容を決めてよい（3.5）。例えば `storage.lun` は、値の全体ではなく、変わった項目だけを書く（Issue #562 の計画書の 2.5）。
 - **再起動:** `host.boot` の値が前の値より新しくなったとき、`kind = reboot` の行を作る。`occurred_at` は、新しい `boot_time` である。ホストの時計の時刻であり、アプリの時計（`changed_after`・`observed_at`）とは別の時計なので、表示の幅とは別に扱う（3.6）。
-- **変化の幅:** 構成と同じ意味にする。`changed_after` は前の値の `verified_at`、`observed_at` は今回の観測の時刻である。
+- **変化の幅:** 構成と同じ意味にする。`changed_after` は前の値の `verified_at`、`observed_at` は今回の観測の時刻である。ただし、値の一部の項目を、ほかの項目より少ない頻度でしか確かめないキーでは、その項目の変化の `changed_after` を、その項目を最後に確かめた時刻にする（`storage.lun` の `operational`・`policy`・`lun_type` は `full_verified_at`。Issue #562 の計画書の 2.5）。行の `verified_at` は、確かめていない項目の新しさを表さないためである。
 - **名前の写し:** 変化の行には、`entity_name` と `entity_type` を写す。`inventory_objects` は、削除の処理（`services/inventory.py:535-537`。削除の印の付いた行だけ）で消えるため、結合に頼らない。
 - **vCenter の入れ替わり:** `state_instance_uuid` が変わったら、その vCenter の今の値を、この状態の表だけ消して、やり直す。構成の表は消さない（2.1 の 3）。消すのは、本書のジョブが書くキー（3.1 の 7 つ）の行だけである。同じ表に書くほかのジョブ（Issue #562 の `storage.lun` など）の行は消さない。ほかのジョブは、自分の収集の状態の `instance_uuid` で、自分のキーの行だけを消す（3.5 の「消す処理の範囲」）。
 - **初回の同期と、新しい VM:** 行が無いときは、変化を作らず、行だけ作る（構成と同じ）。C の PR のテストで、この両方を確かめる。
@@ -255,7 +255,7 @@
 | `host.maintenance` | なし | 残す | ハッシュ | 1,024 バイト | 値の全体 |
 | `host.connection` | なし | 残さない（今の値の行だけ） | 今の値だけ | 1,024 バイト | （行を作らない） |
 | Issue #561 センサー（案） | センサーの ID（`sensor` の key。名前は値に入れる） | 状態の変化だけ残す | 状態（緑・黄・赤）のハッシュ | 1,024 バイト | 状態だけ。数値（温度など）は今の値だけにする |
-| `storage.lun`（Issue #562） | Issue #562 の計画書の 2.2 の規則。共有の LUN はデバイス ID を小文字にした値、ローカルの LUN はホストの moid で修飾した値（`{host_moid}/{デバイス ID}`）、要約の行は `{host_moid}/*` | パス・`operational`・`policy` の変化を残す | ハッシュ | 16 KB。超えたら `paths` を省いた要約に置き換える | 変わった項目だけ（Issue #562 の計画書の 2.5）。要約の行（`kind = summary`）とばたつきの印を含む |
+| `storage.lun`（Issue #562） | Issue #562 の計画書の 2.2 の規則。共有の LUN はデバイス ID を小文字にした値、ローカルの LUN はホストの moid で修飾した値（`{host_moid}/{デバイス ID}`）、要約の行は `{host_moid}/*` | パス・`operational`・`policy` の変化を残す | ハッシュ | 16 KB。超えたら `paths` を省いた要約に置き換える | 変わった項目だけ（Issue #562 の計画書の 2.5）。パスの変化と、全体の読み取りでだけ確かめる項目の変化は、`changed_after` が違うので別の行にする。要約の行（`kind = summary`）とばたつきの印を含む |
 | Issue #565 時刻・証明書・ライセンス（案） | ホストの時刻は要素なし。ライセンスは、ライセンスのキーの SHA-256 の先頭 32 文字（キーそのものは保存しない） | 期限の変化は残す。時刻のずれは今の値だけ | 期限はハッシュ。時刻のずれは今の値だけ | 1,024 バイト | 値の全体 |
 
 - **要素の長さ。** 要素が 512 文字を超えるときは、SHA-256 の 16 進の先頭 32 文字に置き換え、元の値は今の値の JSON に入れる。どのキーも同じ規則にする。
@@ -302,6 +302,7 @@ PR C は、B（道具）の結果と 2.3 の決定の後に行う。以下は、
 **`inventory_sync_states` に列を足す**（構成の列と同じ形）
 
 - `state_instance_uuid`、`state_first_success_at`、`state_last_started_at`、`state_last_success_at`、`state_last_failure_at`、`state_last_error`（Text）、`state_last_warning`（Text）、`state_last_warning_at`、`state_object_count`
+- 時刻の意味は構成の列と同じにする。`state_last_started_at` は、最後に**成功した**観測の読み始めの時刻で、成功の保存のときだけ書く（構成の `config_last_started_at` が `services/inventory_config.py:235` の成功の保存だけで書かれ、失敗の記録 `services/inventory.py:305-312` では書かれないのと同じ）。`state_last_success_at` は、その観測の完了の時刻である（`services/inventory_config.py:229-236` と同じ）。持ち越しの判定（6 章）は `state_last_started_at` と比べる。
 - `state_*` の列は、本書の VM とホストのジョブ専用である。Issue #562 のジョブは、独自の表 `inventory_storage_sync_states` を使う（Issue #562 の計画書の 2.1）。別の間隔で動くジョブが同じ列を書くと、互いの成功と失敗を上書きするためである。
 
 マイグレーションは `alembic/versions/` に置く。現在の head は `5b6c7d8e9f0a`（`5b6c7d8e9f0a_add_event_collection_coverage.py`。`uv run alembic heads` で確かめた）である。実装のときに、`origin/main` で head を確かめ直す。
@@ -339,10 +340,10 @@ PR C は、B（道具）の結果と 2.3 の決定の後に行う。以下は、
   - `tools_not_running`: 電源が入っていて、`running` が `guestToolsNotRunning`、かつ `version` が `guestToolsNotInstalled` ではない。Tools が入っていない VM は、次の理由に分けて、重ねて入れない。
   - `tools_not_installed`: 電源が入っていて、`version` が `guestToolsNotInstalled`。
   - `heartbeat_red`: 電源が入っていて、ハートビートが `red`。
-  - `snapshot_count_over`（Issue #564 の場面 1 のための理由）: 一定の日数より古いスナップショットを持つ VM。日数は設定で決める。受け入れ条件には無いため、範囲に入れるかを 2.3 の 11 と合わせて決める。
-  - 電源が切れた VM は、どの理由にも入れない。
+  - `snapshot_count_over`（Issue #564 の場面 1 のための理由）: 一定の日数より古いスナップショットを持つ VM。電源の状態を問わない（電源が切れた VM も含める）。スナップショットは、電源が切れていてもデータストアの容量を使い続けるためである。日数は設定で決める。受け入れ条件には無いため、範囲に入れるかを 2.3 の 11 と合わせて決める。
+  - 電源が切れた VM は、Tools とハートビートの理由（`tools_not_running`・`tools_not_installed`・`heartbeat_red`）に入れない。電源が入っていることを条件にするのは、この 3 つの理由だけである。
   - 中の `suspended` の扱いは未確認である。道具で件数を確かめ、C の PR で決める。
-  - 各項目に、`verified_at` と、持ち越しの有無（`verified_at < state_last_success_at`）を返す。
+  - 各項目に、`verified_at` と、持ち越しの有無（`carried_over`）を返す。持ち越しは `verified_at < state_last_started_at` で判定する。`state_last_started_at` は、最後に成功した観測の読み始めの時刻である（4.1）。`state_last_success_at`（観測の完了の時刻）と比べてはならない。読み直したばかりの行でも `verified_at`（読み始めの時刻、5 章の 4）は完了の時刻より前になり、持ち越しと誤判定するためである。
 - 収集の状態は、既存の `GET /api/inventory/status`（`api/routes/inventory.py:129`）の vCenter ごとの項目に `state_*` の列を足す。
 - 状態の値は、LLM に渡さない（構成の差分と同じ扱い）。
 
@@ -420,7 +421,10 @@ PR C は、B（道具）の結果と 2.3 の決定の後に行う。以下は、
   - 移行（`tests/test_db_session_migrations.py` の書き方に合わせる）。
   - PostgreSQL のテストは、名前に `postgres` を入れる。さらに、新しいテストのファイルを `.github/workflows/ci.yml` の該当の手順（`ci.yml:264-275`）に載せる。`tests/test_ci_postgres_local.py` が、載せ忘れを確かめる。
 - **PR D（読み取り）:** 正規化を偽のオブジェクトで確かめる。要求の直列化（`serialize_retrieve_call`、`tests/collectors/conftest.py:45`）。締め切りの取り分（状態が時間切れでも、構成と関係が残る。構成が時間切れでも、状態は残る）。構成が無効でも、状態が有効なら読む。両方が無効なら読まない。
-- **PR E（API）:** API の応答（`tests/test_inventory_api.py` の書き方に合わせる）、権限（`tests/test_route_policy.py`）、要注意の VM の一覧の条件（電源が切れた VM と、Tools が入っていない VM が重ならないこと）、カーソルと上限。
+- **PR E（API）:** API の応答（`tests/test_inventory_api.py` の書き方に合わせる）、権限（`tests/test_route_policy.py`）、要注意の VM の一覧の条件（電源が切れた VM と、Tools が入っていない VM が重ならないこと）、カーソルと上限。さらに次を確かめる。
+  - 電源が切れていて古いスナップショットを持つ VM が `snapshot_count_over` に入り、Tools とハートビートの理由には入らないこと。
+  - 直前の成功した観測で読み直した行が `carried_over = false` になること（`verified_at` は読み始めの時刻で、`state_last_success_at` より前でもよい）。持ち越した行（`verified_at` が `state_last_started_at` より前）が `carried_over = true` になること。
+  - 観測が失敗しても `state_last_started_at` が動かず、持ち越しの判定が変わらないこと（PR C の保存のテストで確かめる）。
 - **PR F（大きさ）:** `layoutEx` の偽の値から、スナップショットの大きさが期待どおり求まる。
 
 ### vcsim
@@ -432,7 +436,7 @@ PR C は、B（道具）の結果と 2.3 の決定の後に行う。以下は、
 
 | PR | 内容 | 目安の行数（見込み） | 依存 |
 |---|---|---|---|
-| A | 本書（改訂 2） | 本書だけ | なし |
+| A | 本書（改訂 3） | 本書だけ | なし |
 | B | 実機の確かめの道具とテスト（表と保存には触れない） | 250〜350 | A |
 | （決定） | 利用者が道具を実機で流し、結果を本書に追記する。2.3 の決定を行う | 本書の更新 | B |
 | C | 表、移行、保存、保持期間、収集の状態の列、テスト | 500〜600 | 決定の後 |
