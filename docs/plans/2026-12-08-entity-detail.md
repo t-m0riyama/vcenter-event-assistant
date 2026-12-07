@@ -1,425 +1,563 @@
 # 対象（ホスト・VM・データストア）の詳細画面
 
-最終更新: 2026-12-08（計画の初版。未着手）
+最終更新: 2026-12-08（計画の改訂 1。レビューの指摘を反映した。実装は未着手）
 
-[障害調査の UX 改善レポート](../reports/ux-troubleshooting/report.md) の未実装の提案 UXP-02 を、計画にします。追跡は [Issue #558](https://github.com/t-m0riyama/vcenter-event-assistant/issues/558)、本体は [Issue #553](https://github.com/t-m0riyama/vcenter-event-assistant/issues/553) です。入口になるのは [Issue #543](https://github.com/t-m0riyama/vcenter-event-assistant/issues/543)（イベント一覧の対象の列）と [Issue #552](https://github.com/t-m0riyama/vcenter-event-assistant/issues/552)（横断検索）です。現在の状態を後から載せる先は [Issue #564](https://github.com/t-m0riyama/vcenter-event-assistant/issues/564)（VM とホストの状態）などです。
+[障害調査の UX 改善レポート](../reports/ux-troubleshooting/report.md) の未実装の提案 UXP-02（[Issue #553](https://github.com/t-m0riyama/vcenter-event-assistant/issues/553)）の計画である。追跡は [Issue #558](https://github.com/t-m0riyama/vcenter-event-assistant/issues/558)、進める順は [UX 改善と機能追加の進め方](2026-12-08-ux-and-feature-roadmap.md)（PR #581。以下「ロードマップ」）にある。
 
-本書は [影響範囲マップ](2026-11-23-impact-map.md) と [タイムラインの障害調査の 4 段](2026-12-04-timeline-investigation-steps.md) の書式に倣います。用語は、影響範囲マップの **moid**（vCenter の管理対象を一意に指す ID。`host-10` のような値）と **関係** に合わせます。コードの行番号は、本書を書いた時点の origin/main（ac3aac3c）のものです。
+入口になるのは Issue #543（イベント一覧と概要の対象の列）と Issue #552（横断検索）である。現在の状態の区画は、Issue #564 の計画書（`docs/plans/2026-12-08-entity-state.md`、PR #582。改訂中）の API を前提にする。Issue #561・Issue #565 の状態も、同じ表と API に載る。
+
+本書は [影響範囲マップ](2026-11-23-impact-map.md) と [タイムラインの障害調査の 4 段](2026-12-04-timeline-investigation-steps.md) の書式に倣う。vCenter の管理対象を指す ID（`host-10` のような値）を **moid**、対象どうしの親子や利用の関係を **関係** と呼ぶ（影響範囲マップと同じ）。コードの場所は、バックエンドを `src/vcenter_event_assistant/` から、画面を `frontend/src/` から、テストを `tests/` から書く。行番号は origin/main（93d86f70）のものである。初版を書いた ac3aac3c から、`src` と `frontend` の差分は無い。
 
 ## 進捗
 
-| PR | 内容 | 見積もりの行数 | 状態 |
+| PR | 内容 | 依存 | 状態 |
 |---|---|---|---|
-| A | 本書 | 約 400 | 計画（本 PR） |
-| B | 対象の概要と状態の API、イベントの対象での絞り込み、発火中のアラートの読み取り | 約 450 | 未着手 |
-| C | 画面の骨組み（URL、画面の枠、見出し、失敗と空の表示、戻る操作） | 約 500 | 未着手 |
-| D | 区画 1（現在のアラームと発火中のアラート、自動更新）と区画 2（直近のイベントと構成変更） | 約 580 | 未着手 |
-| E | 区画 3（主なメトリクスの小さなグラフ、平常の帯つき） | 約 450 | 未着手 |
-| F | 区画 4（関係する対象と、紐付いている過去のインシデント）。インデックスの移行を含む | 約 550 | 未着手 |
-| G | 入口の付け替え（イベント一覧の対象名、タイムラインの見出し。横断検索は #552 の PR で行う） | 約 250 | 未着手 |
+| A | 本書 | なし | レビュー中 |
+| B | 画面の骨組み（隠しタブ `entity`、URL、見出し、`GET /api/entities/summary`、存在しない vCenter の表示、タイムラインからの入口） | Issue #545 のマージ | 未着手 |
+| C | 区画「現在のアラームと発火中のアラート」（`GET /api/entities/alerts`、アラートの鍵の共通関数、自動更新） | B | 未着手 |
+| D | 区画「直近のイベントと構成の差分」（`GET /api/events` の対象の絞り込み） | B、Issue #572 のマージ | 未着手 |
+| E | 区画「主なメトリクス」（小さなグラフ、平常の帯、帯の応答に「集計の対象か」を加える） | B | 未着手 |
+| F | 区画「関係する対象」と「紐付いている過去のインシデント」（逆引きの API と索引の移行、影響範囲の表示の部品の切り出し） | B | 未着手 |
+| G | 区画「現在の状態」（Issue #564 の API を表示） | B、Issue #564 の API の PR | 未着手 |
+| H | イベント一覧と概要の入口（対象名のリンク） | B、Issue #543 のマージ | 未着手 |
 
-見積もりは、テストと文書を含めた差分の概算です。各 PR は単独でマージでき、テストが通る状態にします。移行を含むのは PR F だけです。
+各 PR は単独でマージでき、テストが通る状態にする。新しい API は、それを使う画面と同じ PR に入れる（使われない API だけの PR を作らない）。画面は PR B のタイムラインの入口から開けるので、C〜G の区画は、マージした時点で利用者に届く。移行を含むのは PR F だけである。
+
+見積もりの行数（テストと文書を含む概算）は、B が約 600、C が約 450、D が約 450、E が約 450、F が約 600、G が約 350、H が約 200 である。
 
 ## Context
 
-現在、1 つの対象について分かることは、対象で絞ったタイムラインの「絞った対象の影響範囲と変更」（`frontend/src/panels/timeline/TimelinePanel.tsx:1354-1359`）に集まっています。ただし、選んだ期間の中の情報に限られます。その対象が過去にどのインシデントに関わったか、いまアラームが出ているかは、別のタブで調べる必要があります。
+今、1 つの対象について分かることは、対象で絞ったタイムラインの「絞った対象の影響範囲と変更」（`panels/timeline/TimelinePanel.tsx:1350-1375`）に集まっている。ただし、選んだ期間の中の情報に限られる。その対象が過去にどのインシデントに関わったか、いまアラームが出ているかは、別のタブで調べる。
 
-レポートの提案は、1 つの対象について、現在のアラームと発火中のアラート、直近のイベントと構成変更、主なメトリクスの小さなグラフ（平常の帯つき）、関係する対象、紐付いている過去のインシデントを 1 画面にまとめることです。データはほぼ集まっています。主な作業は画面と、対象を軸にした読み取りの API の追加です。
+レポートの提案は、1 つの対象について、現在のアラームと発火中のアラート、直近のイベントと構成変更、主なメトリクスの小さなグラフ（平常の帯つき）、関係する対象、紐付いている過去のインシデントを 1 画面にまとめることである。データはほぼ集まっている。主な作業は、画面と、対象を軸にした読み取りの API である。
 
-本書で「決定」と書くのは、Issue の記録や利用者の決定に残っているものだけです。それ以外は、利用者に決めてもらう案です（9 章）。
+本書で「決定」と書くのは、Issue の記録と利用者の決定に残っているものだけである。それ以外は、9 章で利用者に決めてもらう。
 
-- 決定: タブの並び（Issue #545 の決定事項のコメント、2026-12-08）。概要・タイムライン・インシデント・イベント・ログ・グラフ・通知履歴・ダイジェスト・チャット・設定の順です。
-- 決定: 本書を先に作ってから実装に進むこと（Issue #553 と #558 のコメント、2026-12-08）。
-- レポートの提案（4 章の順序）: UXP-02 は UXP-01（横断検索）と同じ段に置かれ、横断検索を先に作り、検索結果から開く画面として詳細画面を足します。これは提案であり、決定ではありません。
-- 未決定: 画面の置き場所、戻り先、入口の対象名の押し先、期間の扱い、対象の種類の範囲、インシデントの探し方、画面写真の扱い（9 章）。
+- 決定: タブの並び（Issue #545 の決定事項のコメント、2026-12-08）。概要・タイムライン・インシデント・イベント・ログ・グラフ・通知履歴・ダイジェスト・チャット・設定の順である。
+- 決定: 本書を作ってから実装に進む（Issue #553 と Issue #558 のコメント、2026-12-08）。
+- 決定: 進める順（Issue #558 の 2026-12-08 のコメント、ロードマップ）。Issue #553 は第 5 波で、Issue #552（横断検索）と並べる。第 5 波に置くのは、Issue #564・Issue #561・Issue #565 で集める現在の状態を、詳細画面に最初から載せるためである（ロードマップの 46 行）。Issue #543（対象の列）と Issue #572（タイムラインの対象の絞り込みに関連する対象を含める）は第 1 波で、本書の実装より前に入る。
+- 決定: スマートフォンの対応は重視しない（Issue #558 の本文）。
+- 未決定: 9 章の一覧のとおり。
 
 ## 1. 前提（コードで確かめたこと）
 
-### 1.1 インベントリの表と影響範囲
+### 1.1 インベントリと影響範囲
 
-- インベントリの対象（`InventoryObject`）は、vCenter と moid の組で一意です（`src/vcenter_event_assistant/db/models.py:147-163`、制約 `uq_inventory_objects_vcenter_moid`）。名前、種別、`first_seen_at`、`removed_at` を持ちます。
-- 同期のたびに、見えた対象の名前を更新します（`src/vcenter_event_assistant/services/inventory.py:256-257`）。見えなくなった対象には `removed_at` を付けます（`inventory.py:187-189`）。保持期間を過ぎた `removed_at` の対象は削除します（`inventory.py:528-536`）。
-- 関係（`InventoryRelation`、`models.py:166`）は、子・親・種類・有効な期間（`valid_from`、`valid_to`）を持つ変化の履歴です。
-- 影響範囲の API `GET /api/inventory/impact` は、`vcenter_id`、`entity_moid`、`at` または `from`/`to` を受け取ります（`src/vcenter_event_assistant/api/routes/inventory.py:37-66`）。
-- 種類ごとにたどる関係が決まっています（`src/vcenter_event_assistant/services/inventory_impact.py:46-67`）。たどる結果は 1 区分につき最大 200 件です（`inventory_impact.py:32`）。
-- 応答の状態は `ImpactStatus` の 6 種類です（`src/vcenter_event_assistant/api/schemas/inventory.py:11-18`）。判定は `inventory_impact.py:70-91` にあり、対象が無ければ `unknown_target`、消えた後は `absent_at_time` になります。
-- 対象が無いときは、種類を最新のイベントから補います（`inventory_impact.py:94-107`）。名前が無いときは moid を名前にします（`inventory_impact.py:351`）。
+- 管理対象の表 `InventoryObject`（`db/models.py:147-163`）は、vCenter の ID と moid の組で一意である（制約 `uq_inventory_objects_vcenter_moid`）。名前、種別、`first_seen_at`、`removed_at` を持つ。
+- 同期のたびに、見えた対象の名前と種別を更新する（`services/inventory.py:256-258`）。見えなくなった対象には `removed_at` を付ける（`services/inventory.py:268-269`）。保持期間（`event_retention_days`、既定 7 日）を過ぎた `removed_at` の対象は消す（`services/inventory.py:528-537`）。
+- **vCenter の作り直し:** vCenter の `instance_uuid` が変わると、その vCenter のすべての対象に `removed_at` を付け、関係を閉じる（`services/inventory.py:169-189`）。後の観測で同じ moid が戻ると、同じ行を使い直す（`services/inventory.py:259-266` の注記）。したがって「vCenter の ID と moid の組で同じ対象」は、1 つの vCenter のインスタンスの中でだけ成り立つ。作り直した vCenter の `host-10` は、別の機械のことがある（13 章、9 章の 12）。
+- 影響範囲の API `GET /api/inventory/impact`（`api/routes/inventory.py:37-66`）は、`vcenter_id`・`entity_moid`（1〜256 文字）・`at` または `from`/`to` を受け取る。vCenter が無ければ 404 である。
+- 種類ごとにたどる関係は `services/inventory_impact.py:46-67` にある。ホストはクラスタ・VM・データストア・ネットワーク、VM はホスト・クラスタ・データストア・ネットワーク、データストアはホストと VM である。1 区分の上限は 200 件（`inventory_impact.py:32`）。
+- 応答の状態 `ImpactStatus` は 6 種類（`api/schemas/inventory.py:11-18`）で、判定は `inventory_impact.py:70-91` にある。種類が表に無ければ `unsupported_type`、記録が無ければ `not_recorded`、対象が無ければ `unknown_target`、その時点で見えていなければ `absent_at_time` である。
+- 対象が無いときは、種類を、子の表 `EventEntity` の最新の種別で補う（`inventory_impact.py:94-107`）。名前が無いときは moid を名前にする（`inventory_impact.py:351`）。
+- 関係の区分を読むのは、状態が `ok`・`stale`・`absent_at_time` のときだけである（`inventory_impact.py:343-347`）。`at` を今にすると、消えた対象の関係は閉じているので空になる。
 
 ### 1.2 アラーム
 
-- 現在のアラームは、vCenter ごとのスナップショット（`VCenterAlarmSnapshot`、`models.py:61-75`。`items` は JSON）から読みます。区間は `VCenterAlarmInterval`（`models.py:78`）で、`entity_moid` の索引（`ix_vcenter_alarm_intervals_entity`、`models.py:104`）があります。
-- `GET /api/alarms/active` は `vcenter_id` と `entity_moid` を受け取ります。`entity_moid` を付けるときは `vcenter_id` が必要です（`src/vcenter_event_assistant/api/routes/alarms.py:168-177`）。絞り込みはスナップショットの JSON の中で行います（`alarms.py:120-122`）。
-- `GET /api/alarms/history` は期間（`from`・`to`）と、任意の `entity_moid` を受け取ります（`alarms.py:278-308`）。区間の履歴に使えます。
-- 観測の状態（`disabled`・`pending`・`failed`・`stale`・`ready`）は `VCenterStatus` に出ます（`alarms.py:47-66`、判定は `alarms.py:69`）。詳細画面でも、見出しの近くに出します。
+- 現在のアラームは、vCenter ごとのスナップショット（`VCenterAlarmSnapshot`、`db/models.py:61-75`。`items` は JSON）から読む。区間は `VCenterAlarmInterval`（`db/models.py:78-104`）で、`(vcenter_id, entity_moid)` の索引がある。
+- 経路は `/api/alarms` の下にあり、権限は viewer である（`api/routes/alarms.py:29`）。`GET /api/alarms/active` は `vcenter_id` と `entity_moid` を受け取り、`entity_moid` には `vcenter_id` が要る（`alarms.py:168-177`）。絞り込みはスナップショットの JSON の中で行う（`alarms.py:120-122`）。vCenter が無ければ 404 である。1 ページは 50 件で、ページを読む間にスナップショットが変わると 409 になる（`alarms.py` の署名の照合）。
+- `GET /api/alarms/history` は期間と任意の `entity_moid` を受け取る（`alarms.py:278-308`）。
+- 観測の状態（`disabled`・`pending`・`failed`・`stale`・`ready`）は `VCenterStatus` に出る（`alarms.py:47-53`、判定は `alarms.py:69-80`）。
+- **既存の部品がある。** `panels/alarms/AlarmPanels.tsx:110` の `CurrentAlarms({ vcenterId, entityMoid, active, refreshRevision })` と、`panels/alarms/AlarmHistory.tsx:107` の `AlarmHistory` は、対象で絞った表示と自動更新（`panels/alarms/useAlarmRequest.ts:12-15`）を持つ。タイムラインで使っている。
 
 ### 1.3 発火中のアラート
 
-- アラートの状態は `AlertState`（`models.py:797-815`）に持ちます。`context_key` は `String(512)` で索引があります（`models.py:808`）。moid の列は無く、キーの形で対象が分かります。
-  - `metric_threshold`: `{vcenter_id}:{entity_moid}`（`src/vcenter_event_assistant/services/alerting/alert_eval_common.py:20-22`）。
-  - `event_pattern`: `{vcenter_id}:{entity_moid}:{pattern_id}`（`alert_eval_common.py:39-41`）。
-  - `event_score`: イベント種別だけで、vCenter も対象も持ちません（`alert_entity_resolution.py` の冒頭の説明）。
-- したがって、対象の発火中のアラートは、`state = 'firing'` と、`context_key` の完全一致（metric）と前置き（`{vcenter_id}:{moid}:`、event_pattern）で引けます。前置きの検索は、既存の `services/sql_like.py` の仕組みで、ワイルドカードの文字を逃がします。
-- 確かめていない: 前置きの検索が索引を使うかは、PostgreSQL の実行計画を見ていません。
-- 対象ごとに発火中のアラートを読む API は、今はありません。通知履歴の `GET /api/alerts/history`（`src/vcenter_event_assistant/api/routes/alerts.py`）も、対象での絞り込みを持ちません。
+- 今の状態は `AlertState`（`db/models.py:797-815`）に持つ。`state` は `firing`・`resolved`・`stale` で、`context_key` は `String(512)` で索引がある。moid の列は無い。
+- 鍵の形（`services/alerting/alert_eval_common.py`）:
+  - `metric_threshold`: `{vcenter_id}:{entity_moid}`（20-22 行）。
+  - `event_pattern`: `{vcenter_id}:{entity_moid}:{pattern_id}`（39-41 行）。分けるときは最初と最後の `:` で分ける。注記に「対象の moid はコロンを含み得る」とある（44-53 行）。
+  - `event_score`: イベント種別だけで、vCenter も対象も持たない（`services/alerting/alert_entity_resolution.py` の冒頭）。
+- **タイムラインは完全一致で引いている。** 対象を指定したタイムラインは、metric の鍵の完全一致と、event_pattern の鍵を `BUILTIN_PATTERNS` から作った `IN` で引く。ルールの種類も条件に入れる（`services/incident_timeline_view.py:1609-1622`）。LIKE は使わない。event_pattern のルールが使うパターンは、`BUILTIN_PATTERNS` だけである（`services/alerting/alert_eval_event_pattern.py:83`）。
+- 概要の件数とタブの印は、`state = 'firing'` かつ `AlertRule.is_enabled` の行を数える（`api/routes/dashboard.py:53`）。metric のアラートは、データが途切れると `stale` になる（`services/alerting/alert_eval_metric.py:72,115`）。
+- 対象ごとに発火中のアラートを読む API は無い。
+- `services/sql_like.py` が持つのは、LIKE の特殊文字を逃がす関数と、部分一致・完全一致だけである。前置きの関数は無い。
 
 ### 1.4 イベントと対象の絞り込み
 
-- イベント（`EventRecord`、`models.py:295-327`）は `entity_moid`・`entity_name`・`entity_type` の列を持ちます。索引は `ix_events_vcenter_id_entity_moid`（`models.py:301`）です。
-- 子表 `EventEntity`（`models.py:329-346`）は、イベントに含まれる対象を役割ごとに持ちます。索引は `ix_event_entities_vcenter_id_entity_moid`（`models.py:333`）です。
-- `GET /api/events` は `vcenter_id` で絞れますが、moid では絞れません。条件は `event_type_contains`・`severity_contains`・`message_contains`・`comment_contains`・`min_score`・期間だけです（`src/vcenter_event_assistant/api/routes/events.py:109-120`）。
-- タイムラインの対象の絞り込みは、`EventRecord.entity_moid` の列だけで判定しています（`src/vcenter_event_assistant/services/incident_timeline_view.py:1395-1398`）。moid が空のイベントだけ、対象名の完全一致で補います。対象名だけで絞るときは部分一致です（`incident_timeline_view.py:1407`）。
-- そこで、詳細画面の「直近のイベント」も同じ規則にします。`GET /api/events` に足す `entity_moid` は、`vcenter_id` と `EventRecord.entity_moid` の完全一致で絞ります。名前による補いは入れません（moid の無い古いイベントは、詳細画面には出ません。これは 9 章で確かめます）。
-- 同じ規則を使うので、詳細画面の「直近のイベント」と、そこから開くタイムラインは、同じイベントを出します（受け入れ条件 3）。
-- 子表（`EventEntity`）の副次の対象は、この絞り込みに入りません。インシデントの写し（1.7）も、主な対象だけを写すので、規則がそろいます。
+- イベント（`EventRecord`、`db/models.py:295-327`）は `entity_moid`・`entity_name`・`entity_type` の列を持つ。索引は `ix_events_vcenter_id_entity_moid`（`db/models.py:301`）である。
+- 子の表 `EventEntity`（`db/models.py:329-346`）は、イベントに含まれる対象を役割ごとに持つ。索引は `ix_event_entities_vcenter_id_entity_moid`（`db/models.py:333`）である。
+- `GET /api/events`（`api/routes/events.py:108-160`）は、vCenter・期間・スコアの下限と、種別・重大度・メッセージ・運用メモの部分一致で絞る。moid では絞れない。期間の終わりは `occurred_at <= to` である（`events.py:127`）。
+- タイムラインの対象の絞り込み（`incident_timeline_view.py:1383-1408` の `_event_filters`）は、今は次のとおりである。
+  - 期間は `occurred_at >= from` かつ `occurred_at < to`（1390-1391 行）。
+  - moid を指定すると、`EventRecord.entity_moid` の完全一致で絞る。名前も指定したときだけ、moid が空のイベントを名前の完全一致（大文字小文字を区別しない）で補う（1395-1404 行）。名前だけのときは部分一致である（1406 行）。
+  - 一覧に出すのは `notable_score >= min_score` の行だけで（1449 行）、既定の `min_score` は 1 である（`routing/timelineHash.ts:43`）。
+- **Issue #572 で変わる。** Issue #572（第 1 波）は、`_event_filters` に子の表 `event_entities` の `(vcenter_id, entity_moid)` での一致を加え、主な対象として一致したか、関連する対象として一致したかの印を応答に加える（ロードマップの PR 5）。本書の実装の時点では、タイムラインはこの規則になっている。
 
-### 1.5 構成の差分と構成変更
+### 1.5 構成の差分
 
-- 構成の差分は `GET /api/inventory/config-diffs`（`src/vcenter_event_assistant/api/routes/inventory.py:96-127`）で、`vcenter_id`・`entity_moid`・期間を受け取ります。期間は両方そろえる必要があります。
-- 構成変更のイベントは、イベントの一覧にそのまま出ます。種別での区別は、確かめていません。
+- `GET /api/inventory/config-diffs`（`api/routes/inventory.py:96-127`）は、`vcenter_id`・`entity_moid`・期間を受け取る。期間は両方そろえる必要がある。vCenter が無ければ 404 である。
+- タイムラインの区画は `TimelineConfigDiffSection` で表示している（`TimelinePanel.tsx:1366-1372`）。
 
 ### 1.6 メトリクスと平常の帯
 
-- メトリクスの系列は `GET /api/metrics`（`src/vcenter_event_assistant/api/routes/metrics.py:123-132`）で、`metric_key` と任意の `entity_moid` で引けます。既定の件数は 2000、上限は 10000 です。索引は `ix_metric_samples_vcenter_entity_metric_sampled`（`src/vcenter_event_assistant/db/models.py:474` 付近）です。
-- 指標の定義は、種類（`entity_type`）ごとに次のとおりです。
-  - ホスト（`HostSystem`）: `host.cpu.usage_pct`・`host.mem.usage_pct`（`src/vcenter_event_assistant/plugins/builtin.py:176-182`）、`host.net.*`・`host.disk.*` の 10 件（`builtin.py:184-198`）、`host.cpu.ready_pct`・`host.mem.state`・`host.disk.max_latency_ms`（`src/vcenter_event_assistant/collectors/vm_perf.py:28-30`、`vm_perf.py:38-40`）。
-  - VM（`VirtualMachine`）: `vm.cpu.ready_pct`・`vm.cpu.costop_pct`・`vm.mem.balloon_bytes`・`vm.mem.swapped_bytes`・`vm.disk.latency_ms`（`vm_perf.py:31-36`、`vm_perf.py:41-45`）。**VM の CPU 使用率とメモリ使用率の指標は、定義に見つかりませんでした**（確かめた範囲は指標の定義の一覧だけで、性能カウンタの一覧は見ていません）。
-  - データストア（`Datastore`）: `datastore.space.used_pct`・`datastore.space.used_bytes`（`builtin.py:199-214`）。
-- 種類に合う指標の一覧は `GET /api/metrics/catalog`（`metrics.py:33-39`）で、各指標に `entity_type` があります。
-- 平常の帯は `GET /api/metrics/baseline`（`metrics.py:101-120`）で、`vcenter_id`・`entity_moid`・`metric_key`・期間をすべて必須にしています。期間の上限は `MAX_BAND_SPAN` です。
-- **平常の帯の集計は、既定では `host.*` だけです。** 集計の対象は `BASELINE_METRIC_KEYS` で決まり、既定は `host.*` です（`src/vcenter_event_assistant/settings.py:162-168`）。集計の絞り込みは `services/baseline/rollup.py:249-256` にあります。VM とデータストアの指標の帯は、既定の設定では値が無く、帯は空になります（`services/baseline/band.py:38-50` は、系列が無いと空の時間帯を返します）。
-- したがって、VM とデータストアで平常の帯を出すには、`BASELINE_METRIC_KEYS` に `vm.*`・`datastore.*` を足す必要があります。集計の負荷が増えるので、利用者に決めてもらいます（9 章）。
-- フロントの平常の帯は `useMetricBaselineBand`（`frontend/src/hooks/useMetricBaselineBand.ts:15`）で取得できます。取得に失敗したときは帯なしにする設計なので、詳細画面でも同じにできます。
-- グラフの部品 `MetricsChart`（`frontend/src/panels/metrics/MetricsChart.tsx:68`）は、親の制御のための props が多い（`MetricsChart.tsx:38-66`）ため、詳細画面では流用しません。小さな専用の部品を作り、`useMetricBaselineBand` と描画の補助だけを使います（8 章）。
+- 系列は `GET /api/metrics`（`api/routes/metrics.py:123-180`）で、`metric_key` と任意の `vcenter_id`・`entity_moid`・期間で引く。古い順に並べ、既定 2000 件・上限 10000 件で切る（153-157 行）。件数と一覧で 2 つの問い合わせを行う。存在しない vCenter を指定しても、空の 200 を返す（`services/metric_vcenter_filter.py:37-38`）。
+- 指標の定義（種類ごと）:
+  - ホスト: `host.cpu.usage_pct`・`host.mem.usage_pct`（`plugins/builtin.py:176-183`）、`host.net.*`・`host.disk.*` の 10 件（`builtin.py:184-198`）、`host.cpu.ready_pct`・`host.mem.state`・`host.disk.max_latency_ms`（`collectors/vm_perf.py:28-30,38-40`）。
+  - VM: `vm.cpu.ready_pct`・`vm.cpu.costop_pct`・`vm.mem.balloon_bytes`・`vm.mem.swapped_bytes`・`vm.disk.latency_ms`（`vm_perf.py:31-35,41-45`）。
+  - データストア: `datastore.space.used_pct`・`datastore.space.used_bytes`（`builtin.py:199-214`）。
+- 組み込みのコレクタは、既定で有効である（`plugins/registry.py:327-328`、一覧は `builtin.py:330-338`）。データストアの容量は、すべてのデータストアについて保存する（`builtin.py:290-308`）。
+- **VM の値はまばらである。** VM の値を記録するのは、負荷が高いと判定したホスト（`vm_perf.py:117-128` の `_is_busy`）の上の VM のうち、値が 0 より大きい上位 `top_n`（既定 5、`vm_perf.py:112`）だけである（`vm_perf.py:287-301,354-371`）。平常時のほとんどの VM には、値が無い。
+- **VM の CPU 使用率とメモリ使用率は収集していない。** VM の性能カウンタ（`vm_perf.py:70-77`）は、ready・costop・vmmemctl・swapped・仮想ディスクの遅延だけである。
+- 指標の一覧 `GET /api/metrics/catalog`（`metrics.py:31-38`）は、各指標の `entity_type` を返す。
+- 平常の帯 `GET /api/metrics/baseline`（`metrics.py:101-120`）は、`vcenter_id`・`entity_moid`・`metric_key`・期間がすべて必須で、期間は 31 日まで（`services/baseline/band.py:20`）。
+- 帯の集計の対象は `BASELINE_METRIC_KEYS` で決まり、既定は `host.*` である（`settings.py:162-168`。判定は `services/baseline/rollup.py:249-256`）。集計そのもの（`baseline_enabled`）は既定で有効である（`settings.py:144-147`）。
+- **帯の応答は、集計の対象外と、データ不足を区別しない。** 系列が無いと `enabled=True, points=[]` を返す（`band.py:44-45`）。集計の対象外の指標も、記録を始めて数週に満たない指標も、同じ応答になる。`GET /api/config` が返すのは `baseline_enabled` だけで、`BASELINE_METRIC_KEYS` は返さない（`api/routes/config.py:37`）。
+- 画面の帯の取得は `hooks/useMetricBaselineBand.ts:15` で、失敗は黙って帯なしにする。グラフの部品 `MetricsChart`（`panels/metrics/MetricsChart.tsx:68`）は、親から渡す props が多い（`MetricsChart.tsx:38-66`）。
 
-### 1.7 インシデントの写し（moid があるか）
+### 1.7 インシデントの写し
 
-- インシデントの一覧 `GET /api/incidents`（`src/vcenter_event_assistant/api/routes/incidents.py:146-151`）は、`status`・`limit`・`offset` だけを受け取ります。対象では絞れません。
-- 紐付けたイベントの写し `IncidentEvent`（`models.py:980-1008`）は、`vcenter_id` と `entity_moid` を持ちます。紐付けるときに `EventRecord.entity_moid` をそのまま写します（`src/vcenter_event_assistant/services/incidents.py:284`）。主な対象だけを写し、副次の対象は写しません。
-- 紐付けた通知の写し `IncidentAlert`（`models.py:1010-1036`）は、`vcenter_id` と `entity_moid` を持ちます（どちらも NULL を許します）。写す元は `services/incidents.py:320` です。
-- 紐付けたスナップショット `IncidentSnapshot`（`models.py:1037-1053`）は、保存済みのスナップショットの id だけを持ち、moid は持ちません。中身は `IncidentTimelineManualSnapshot.result_payload`（JSON、`models.py:881-905`）にあります。
-- 索引の状態: `IncidentEvent` と `IncidentAlert` は `incident_id` の索引だけで、`(vcenter_id, entity_moid)` の索引は無いので、移行で足す必要があります（PR F）。
-- まとめると、moid で逆引きできるのは、紐付けたイベントと通知の写しです。スナップショットの中の対象は、JSON を読まないと分からず、索引も効きません。
+- 一覧 `GET /api/incidents`（`api/routes/incidents.py:145-154`）は、`status`（既定は open と monitoring）・`q`・`limit`（1〜200、既定 50）・`offset` を受け取る。並びは `updated_at` の新しい順、同じなら `id` の順である（`services/incidents.py:117`）。対象では絞れない。
+- インシデント（`db/models.py:906-928`）の `started_at` は NULL を許す。
+- 紐付けたイベントの写し `IncidentEvent`（`db/models.py:980-1008`）は、`vcenter_id` と `entity_moid` を持つ。写すのは `EventRecord` の主な対象だけで、子の表の対象は写さない（`services/incidents.py:282-287`）。
+- 紐付けた通知の写し `IncidentAlert`（`db/models.py:1010-1036`）は、`vcenter_id` と `entity_moid` を持つ（どちらも NULL を許す）。対象は `resolve_alert_history_targets` で解決したものである（`services/incidents.py:305-320`）。
+- 2 つの写しの `vcenter_id` は、外部キーの無い `Uuid` である（`db/models.py:992,1027`）。vCenter を消しても、写しは残る。
+- 紐付けたスナップショット `IncidentSnapshot`（`db/models.py:1037-1053`）は、スナップショットの id だけを持つ。中の対象は、`IncidentTimelineManualSnapshot.result_payload`（JSON）を読まないと分からない。
+- 写しの表の索引は `incident_id` だけで、`(vcenter_id, entity_moid)` の索引は無い。
 
-### 1.8 フロントの現在の入口と部品
+### 1.8 画面の切り替えと URL
 
-- タイムラインの「タイムラインで見る」リンクは `TimelineLink`（`frontend/src/components/TimelineLink.tsx:12`）で、`timelineEntryHash`（`frontend/src/routing/timelineHash.ts:224`）を使います。この関数は起点の時刻（`at`）が必須です。対象だけで開くには、条件の全体を受け取る `buildTimelineHash`（`timelineHash.ts:172`）を使います。`entityMoid` と `vcenterId` を条件に入れて組めます（`timelineHash.ts:34`）。
-- メインタブは `frontend/src/routing/appHashRouting.ts:4-14` の `MAIN_TAB_IDS` で決まります。`parseAppHash`（`appHashRouting.ts:50`）は、先頭の区分がタブの id でなければ概要へ戻します。したがって、`#/entity/...` は今のままでは概要になります。
-- インシデントの詳細は、タブの下の下位の画面として `#/incidents/<id>` で開きます（`frontend/src/routing/incidentHash.ts:3`、`incidentHash` は `incidentHash.ts:13`、`frontend/src/panels/incidents/IncidentsPanel.tsx:48,71,84`）。この前例があります。
-- 一覧の状態は `useListLoad`（`frontend/src/hooks/useListLoad.ts:9,69`）と `ListState` で作ります。API の呼び出しは、読み取りなら `apiGet`、条件が長い問い合わせなら `apiQuery`（`frontend/src/api.ts:446-457`）を使います。
-- イベント一覧の対象名は `entity_name` で表示し、行の「タイムライン」リンクを持ちます（`frontend/src/panels/events/EventsPanel.tsx:267-269`）。対象名は、リンクになっていません。
-- 対象の影響範囲の部品 `TimelineImpactSection`（`frontend/src/panels/timeline/TimelineImpactSection.tsx:96`）は、`getInventoryImpact`（`frontend/src/api/inventory.ts:13`）を使います。関係する対象の区画は、この部品の表示を参考にします（props は確かめていません）。
+- メインタブの id は `routing/appHashRouting.ts:4-15` の `MAIN_TAB_IDS` で、型は `components/main-tab-icons.tsx:8` の `MainTabId` である。`parseAppHash`（`appHashRouting.ts:50-72`）は、先頭の区分がタブの id でなければ概要にする。今の `#/entity/...` は概要になる。
+- タブとハッシュの同期は `hooks/useAppTabHashSync.ts` が行う。タブを押すと `setTab` が `replaceAppHash` を呼び、履歴を置き換える（`useAppTabHashSync.ts:34-37`、`appHashRouting.ts:83-90`）。`replaceState` では `hashchange` が出ない。
+- 一度開いたタブのパネルは、マウントしたまま `hidden` で隠す（`App.tsx:505-514`）。各パネルには `active={tab === t.id}` を渡す。
+- **非表示のタブが URL を奪わない仕組み:** URL を書き戻すパネルは、`parseAppHash(location.hash).tab` が自分のタブのときだけ書く（`panels/incidents/IncidentsPanel.tsx:67,80,84`、`hooks/useTimelineViewController.ts:507,539-543`、`routing/timelineHash.ts:113`）。イベントとログの相関リンクは、パスがちょうど `#/events`・`#/logs` のときだけ読む（`routing/correlationRange.ts:3-5`）。
+- 概要・イベント・グラフの自動更新は、隠れていても止まらない（`panels/summary/SummaryPanel.tsx:93` の `useIntervalWhenEnabled` は `active` を見ない）。`hooks/useIntervalWhenEnabled.ts` は `enabled` を受け取るだけで、ページの非表示は見ない。
+- タブの部品 `MainTabNavigation`（`components/MainTabNavigation.tsx:24-180`）は `nav` の中のボタンで、選択中のタブに `aria-current="page"` を付ける。入りきらないタブは「…」のメニュー（`menuitemradio`）に入る。`activeTab` は必須の `MainTabId` である。
+- チャットのタブは、権限が無いときに `visibleMainTabs` から外している（`App.tsx:322`）。タブの id を持ちながら、タブの並びに出さない前例である。
+- ヘルプの文は `help/tabHelpContent.ts:14` の `MAIN_TAB_HELP`（`Record<MainTabId, …>`）で、`help/tabHelpContent.test.ts:35-36` が `MAIN_TAB_IDS` のすべてに文があることを確かめる。
+- インシデントの詳細は `#/incidents/<id>` で開き、パネルが自分で URL を読み書きする（`routing/incidentHash.ts`、`IncidentsPanel.tsx:48-108`）。
+- タイムラインの URL（`routing/timelineHash.ts`）:
+  - rolling の期間は 1h・6h・24h だけで（12-16 行）、`buildTimelineHash` はプリセットに無い長さを黙って `1h` にする（176-177 行）。読むときは、知らない `range` を理由つきで既定に戻す（74 行）。
+  - 起点が無く、vCenter と moid があると、入口は「対象を絞る」（`target`）になる（`useTimelineViewController.ts:146-149`。テストは `useTimelineViewController.test.tsx:863-878`）。
+  - `entity_moid` には UUID の形の `vcenter_id` が要る（`timelineHash.ts:125-135`）。
+- 文書のタイトル（`document.title`）をタブごとに変える処理は無い。
 
-### 1.9 権限と画面写真の扱い
+### 1.9 フロントの部品
 
-- 権限は、ロール（`viewer`・`operator`・`admin`、`src/vcenter_event_assistant/auth/roles.py:9-12`）だけで決まります。対象ごとの権限はありません。したがって、viewer が見られる範囲は、viewer が今の API で見られるものすべてです。
-- 新しい読み取りの API は、すべて `RequireViewer` にします。経路の権限の表（`tests/test_route_policy.py:27` の `EXPECTED`）と、そのスナップショットの検査（`test_route_policy.py:202`）を、新しい経路に合わせて更新します。
-- **画面写真の扱い。** 既存の決まりは次の 2 つです。
-  - 撮るデータはデモです。PR の画面写真は、`scripts/pr_screenshots/run.py` が一時の SQLite でモックモードのサーバーを立てて撮ります（`docs/development/development.md:447`）。シードの vCenter の名前は `screenshot-e2e-vc` で（`src/vcenter_event_assistant/mocks/mock_inventory.py:21`）、デモの名前の例は「デモ: イベントスコア」です（`src/vcenter_event_assistant/dev/screenshot_e2e_seed.py:219`）。開発者向けの文書には「名前はすべてデモと分かるものです」と書かれています（`development.md:455`）。
-  - `--publish` は、撮った PNG を `origin` の `screenshots/<名前>` ブランチに push し、PR に貼る画像の Markdown を出します（`development.md:451`、`scripts/pr_screenshots/run.py:19`）。つまり、画像は PR から見えるリポジトリに置かれます。
-- したがって、詳細画面の PR の画像も、デモのシードで撮ります。実環境の vCenter 名や、実在のホスト名を含む画面は、PR の画像に出しません。これは既存の運用を当てはめた案です（規則として明記された文書は見つけていません。9 章の 9）。
-- 匿名化: LLM に送る前の匿名化は、外部 LLM に送るペイロードだけが対象です（`docs/development/development.md:374`）。詳細画面は LLM を呼ばないので、規則は変わりません。詳細画面から LLM に説明を求める操作（UXP-06）は、Issue #555 の決定（送る項目、生成した文はブラウザの sessionStorage に保存しサーバーには保存しない）に従います。
+- 一覧の状態は `hooks/useListLoad.ts` と `components/ListState.tsx` で作る（frontend.md の「一覧の状態」）。
+- 自動更新の間隔は、利用者の設定（`preferences/autoRefreshPreferencesContext`）にある。アラームの部品は、この設定に従う（`useAlarmRequest.ts:12-15`）。Issue #547（UXT-06）も、タイムラインの自動更新を「設定の自動更新に従う」としている。
+- 影響範囲の部品 `TimelineImpactSection`（`panels/timeline/TimelineImpactSection.tsx:96-156`）は、そのままでは詳細画面に合わない。
+  - props の `period`（`from`・`to`・`defaultAt`・`anchor`）と `timelineFailed`・`onFilterEntity` がタイムラインの前提である（86-104 行）。
+  - 時点の選択の「既定（起点・最初の兆候）」と、「タイムラインの読み込み後に影響範囲を取得します」という文言がある（124-152 行）。
+  - 関係する対象は「〜で絞る」のボタンで、リンクではない（204-210 行）。新しいタブで開けない。
+  - 区分の表示を持つ `ImpactResult` と、状態の文言を作る `statusMessage` は公開していない（59-83、158-251 行）。
+- イベント一覧の行は `panels/events/EventsPanel.tsx:226-300` の中に直接書いてあり、部品として切り出していない。対象の列はまだ無い（212-220 行。Issue #543 で足す）。
 
-### 1.10 確かめていないこと
+### 1.10 権限と画面写真
 
-- Issue #558 の本文とコメント、Issue #553 のコメントは読みました。#558 のコメントには、画面写真の匿名化の決まりは書かれていません。
-- Issue #561 の本文は、冒頭だけ読みました。Issue #564 は冒頭と末尾を読みました。
-- 実機の vCenter での件数と応答の時間は測っていません（レポートの 5 章と同じ限界です）。
-- PostgreSQL の実行計画（逆引きの索引、発火中のアラートの前置きの検索）は確かめていません。
-- VM の CPU・メモリの使用率の指標が、性能カウンタの中に無いかどうかは確かめていません。
-- タイムラインの URL（`buildTimelineHash`）で対象だけを指定したときに、タイムラインの画面が同じ対象を絞って読むことは、E2E で確かめていません（PR G で確かめます）。
-- `TimelineImpactSection` の props を、詳細画面の区画に流用できるかは確かめていません。
+- 権限は、ロール（`viewer`・`operator`・`admin`、`auth/roles.py:9-12`）だけで決まる。対象ごと・vCenter ごとの権限は無い。viewer は、今の読み取りの API で、すべての vCenter のイベント・アラーム・メトリクス・インシデントを読める。詳細画面の API も viewer にすれば、見られる範囲は広がらない。
+- 経路の権限の表は `tests/test_route_policy.py:27` の `EXPECTED` で、`test_route_policy.py:202` がスナップショットとして比べる。
+- PR の画面写真は、`scripts/pr_screenshots/run.py` が一時の SQLite でモックモードのサーバーを立てて撮る（`docs/development/development.md:447`）。シードの vCenter は `screenshot-e2e-vc`、ホストは `demo-esxi-01` など（`mocks/mock_inventory.py:21-22`）で、名前はデモと分かるものである（`development.md:455`）。`--publish` は、撮った PNG を `origin` の `screenshots/<名前>` ブランチに push する（`development.md:451`）。
+- LLM に送る前の匿名化は、外部の LLM に送るペイロードだけが対象である（`development.md:374`）。詳細画面は LLM を呼ばない。Issue #555 の決定（Issue #558 の 2026-12-07T16:16 のコメント）は、生成した文をインシデントと一緒にサーバーに保存し、チャットのタブから参照できるようにする、匿名化で対応できない情報は原則として LLM に渡さない、である。詳細画面から LLM に説明を求める操作（UXP-06、Issue #557）は、その決定に従う（12 章）。
 
-## 2. 画面の置き場所
+### 1.11 現在の状態（Issue #564 の計画書）
 
-3 つの案を比べます。推すのは B2 です。
+- Issue #564 の計画書は、状態の今の値の表 `inventory_entity_states` と変化の表 `inventory_entity_state_changes` を作る案である（同書の 2.1 の案 B と 4 章）。Issue #561・Issue #565 も同じ表に、要素（`element`）の行として載る（同書の 3.5）。
+- API（同書の 6 章、PR E）:
+  - `GET /api/inventory/entity-states?vcenter_id=…&entity_moid=…`: 対象の今の値を、キー・要素ごとに返す。
+  - `GET /api/inventory/entity-state-changes?vcenter_id=…&entity_moid=…&from=…&to=…&cursor=…`: 変化の行（再起動の行を含む）を新しい順に返す。1 ページは最大 200 件。
+  - どちらも `status`（`ok`・`not_recorded`・`disabled`）と `recorded_since` を返す。
+- キー（同書の 3.1）は `vm.power`・`vm.tools`・`vm.heartbeat`・`vm.snapshots`・`host.boot`・`host.maintenance`・`host.connection` である。値が読めないときは前の値を持ち越し、`verified_at` を動かさない（同書の 3.3）。
+- Issue #564 の計画書は改訂中である。経路の名前と応答の形は、Issue #564 の API の PR で確定する。本書の PR G は、その時点の形に合わせる。
+
+## 2. 画面の置き場所と切り替え
+
+### 2.1 案の比較
 
 | 案 | 内容 | 利点 | 欠点 |
 |---|---|---|---|
-| A | 新しいメインタブ「対象」を足す | 入口が常に見える | 決定済みの 10 タブの並び（Issue #545）が変わります。1366px で、すべてのタブを「…」を開かずに押せるという #545 の受け入れ条件を崩します。対象の一覧が無い画面をタブにすると、役割が合いません |
-| B1 | 呼び出し元のタブの下の下位の画面（`#/events/entity/...`） | インシデントの前例と同じ形で、タブの並びは変わりません | 入口がイベント・タイムライン・横断検索で違い、同じ画面がタブの数だけ経路を持ちます。タイムラインの `#/timeline?...` の形とも衝突しやすくなります |
-| B2 | トップレベルの `#/entity/<vcenter_id>/<moid>` の画面（タブを選ばない） | 入口が 1 つで、どの経路からも同じ URL です。タブの並びは変わりません | `parseAppHash` の変更が要ります（`appHashRouting.ts:50`）。タブの強調が無い画面になります。戻り先を決める必要があります |
-| C | タイムラインの「絞った対象の影響範囲と変更」の区画を広げる | 既存の部品を使えます | タイムラインは期間を基準にする画面なので、過去のインシデントや現在のアラームは期間の外になります。タイムラインは長くなります（UXT-03・UXT-05 は、逆に長さを減らす提案です） |
+| A | 新しいメインタブ「対象」を並びに足す | 入口が常に見える | 決定済みの 10 タブの並び（Issue #545）が変わる。1366px で全タブを「…」なしで押せる受け入れ条件を崩す。対象の一覧の無い画面がタブになる |
+| B1 | 既存のタブの下の画面（`#/timeline/entity/...` や `#/events/entity/...`） | タブの並びは変わらない | `parseTimelineHash` はパスの続きを見ずに、クエリを自分の条件として読む（`timelineHash.ts:111-114`）。`#/timeline/entity/…?range=24h` をタイムラインが自分の URL と取り違え、書き戻す。イベントの下に置くと、タイムラインや横断検索から開いたときに「イベント」のタブが選ばれ、親のパネルの中に下位の画面を作る変更も要る |
+| B2 | トップレベルの `#/entity/<vcenter_id>/<moid>`。解析の結果を「タブ」と「対象の画面」の 2 種類に分ける | URL が 1 つで、タブの並びは変わらない | `ParsedAppHash.tab`（必須の `MainTabId`）を使う 6 か所（1.8）と、`MainTabNavigation` の `activeTab` の型を変える。どれか 1 か所を直し忘れると、隠れたパネルが `#/entity` を自分の URL と取り違えるか、概要が裏で動く |
+| B3 | B2 と同じ URL で、`entity` を **並びに出さないタブの id** にする（チャットを権限で隠すのと同じ形） | URL は B2 と同じ。1.8 の守り（`tab === 'incidents'` など）がそのまま働く。隠れたパネルは今までどおり `active=false` と `hidden` になる。タブの部品は、どのタブにも `aria-current` を付けない。インシデントの詳細と同じく、パネルが自分の URL を読み書きする | `MainTabId` に id が 1 つ増える。ヘルプの文とアイコンの対応も 1 つ要る。タブを押したときの履歴の扱い（2.3）は、B2 と同じく別に作る |
+| C | タイムラインの区画を広げる | 既存の部品を使える | タイムラインは期間を基準にする画面で、過去のインシデントや今のアラームは期間の外になる。Issue #544・Issue #546 はタイムラインを短くする提案で、逆になる |
 
-推すのは B2 です。理由は次のとおりです。
+**推す案は B3 である。** 初版で推していた B2 と、URL・見え方は同じである。違いは実装の形で、B3 は既存の守りを変えずに使えるので、変更が小さく、直し忘れによる不具合が起きにくい。決定は利用者が行う（9 章の 1）。
 
-- 入口が 3 つ（イベント一覧、タイムライン、横断検索）あり、どれも同じ URL で開けることが、Issue #553 の受け入れ条件 1 と 2 に合います。
-- タブを増やさないので、決定済みの並び（#545）を変えません。
-- インシデントの詳細（`#/incidents/<id>`）と違い、対象はどのタブからも開きます。タブの下に置くと、どのタブの下かで URL が変わります。
+### 2.2 B3 の実装の形
 
-B2 の実装の形は次のとおりです。`parseAppHash` で `entity` の区分を認めますが、`MAIN_TAB_IDS` には入れません。`App.tsx` は、解析の結果が対象の画面のときに、タブの代わりに詳細画面を表示します（`App.tsx:219` の `mainTabs` は変えません）。読み込みは、他のパネルと同じく遅延読み込みにします（`App.tsx` の `lazy` の書き方に倣います）。
+- `MainTabId` と `MAIN_TAB_IDS` に `entity` を足す。`parseAppHash` は `#/entity/...` を `{ tab: 'entity' }` にする（vCenter と moid は返さない）。`buildAppHash('entity')` は呼ばれない形にし、呼ばれたら `#/summary` を返す（URL は詳細画面のパネルが持つため）。
+- `App.tsx` の `mainTabs` に詳細画面のパネル（遅延読み込み）を足す。タブの部品へ渡す `items` からは `entity` を外す（`visibleMainTabs` と同じ考え方）。並びは変わらない。
+- `MainTabNavigation` は `activeTab = 'entity'` を受け取ると、どのボタンにも `aria-current` を付けず、「…」のメニューにも選択の印を付けない。今の作りのままでこうなる（`MainTabNavigation.tsx:112,122,173`）ことを、テストで固定する。
+- 詳細画面のパネル（`panels/entity/EntityDetailPanel.tsx`）は、インシデントのパネルと同じく、URL を自分で読む。`hashchange` で `parseAppHash(...).tab === 'entity'` のときだけ読み直す。表示中だけ（`active` のときだけ）期間の変更を `replaceState` で書き戻す。
+- 詳細画面を離れても、パネルはマウントしたまま隠れる（他のタブと同じ）。隠れている間は、自動更新と読み込みを止める（`active` を見る。8.2）。戻ったときは URL の対象を読み直し、前と同じ対象と期間なら、表示を残したまま背景で取り直す。
+- `MAIN_TAB_HELP` に詳細画面の文を足す。アイコンは、タブに出さないので要らないが、型のために既定のものを割り当てる。
 
-戻り先は、利用者に決めてもらいます（9 章の 2）。推す案は、履歴に戻る、履歴が無いときは概要に戻る、です。
+### 2.3 戻る操作・タブ・フォーカス
+
+- **入口は履歴に積む。** 入口はすべて `<a href="#/entity/…">` にする。押すとハッシュの代入（`pushState` と同じ）になり、ブラウザの戻るで元の画面に戻る。新しいタブでも開ける。
+- **詳細画面からタブを押したときも、履歴に積む。** 今の `selectMainTab` は `replaceAppHash` で置き換える（1.8）。置き換えると詳細画面の履歴が消え、戻るで詳細画面に帰れない。そこで、今のタブが `entity` のときだけ、`window.location.hash = buildAppHash(next)` で積む（9 章の 2）。
+- **画面の中の「戻る」ボタン:** アプリの中で、詳細画面に入る直前の画面の URL を覚える（`App` の状態。詳細画面への `hashchange` の `oldURL` を使う）。覚えていれば、その URL へ移る。覚えていなければ（URL を直接開いた、新しいタブで開いた）、概要へ移る。`history.length` では判定しない（ほかのサイトの履歴も数えるため）。
+- **フォーカス:** 入口から入ったとき、見出し（`h2`、`tabIndex={-1}`）にフォーカスを移す。同じ対象のまま期間を変えたときは移さない。戻るボタンで離れたときは、移った先の画面の見出しにフォーカスを移す（今のタブの切り替えと同じでよい）。
+- **スクリーンリーダー:** 見出しは「対象の詳細: <名前>（<種類>）」とし、`main` の中の最初の見出しにする。区画はそれぞれ `section` と見出しを持つ。自動更新で変わった件数は、区画ごとの `aria-live="polite"` で 1 か所だけ知らせる（frontend.md の「固定の操作バーと移動先」の、読み上げの仕組みを 1 つにまとめる規則）。
+- **文書のタイトル:** 今のアプリはタブごとにタイトルを変えないので、詳細画面も変えない（変えるなら全タブで変える。範囲外）。
 
 ## 3. URL の形
 
-- 形: `#/entity/<vcenter_id>/<moid>`。moid は `encodeURIComponent` で囲みます。期間は `?range=1h|24h|7d` のように、クエリで持ちます（タイムラインの `range=` と同じ名前にします）。
-- vCenter の ID を含める理由: moid は vCenter ごとに一意で、vCenter をまたぐと重なります（`InventoryObject` の一意の制約、`models.py:147-163`）。アラートの解決でも、vCenter を含むキーを使っています。
-- 共有: 同じ vCenter ID と moid で、同じ対象が開きます。期間は `range` で持ちます。`fixed`（from・to）は、最初の版では作りません（rolling だけ）。
-- 名前は URL に入れません。名前は変わります（`inventory.py:256-257` で、見えた名前に更新されます）。名前は応答から表示します。
-- 種類は、moid の接頭辞に頼らず、`InventoryObject.entity_type` から決めます。無いときは最新のイベントの種別です（`inventory_impact.py:94-107` の方法）。
-- 対象が消えたとき（`absent_at_time`・`unknown_target`）: 画面は、現在の一覧にないことを見出しに書きます。履歴（イベント、アラートの区間、インシデントの写し）は、残っているものを見せます。`removed_at` を見出しに出します。保持期間を過ぎて `InventoryObject` が消えた後は、イベントの `entity_name` を最後の名前として使います（`EventRecord.entity_name`、`models.py:305` 付近）。
-- 名前が変わった後も、moid の URL は同じ対象を開きます。古い名前で作った共有 URL も、そのまま開けます。
-- moid だけがあり名前が無いときは、moid を名前として表示します。入口が moid を持たないとき（イベントの `entity_moid` が NULL）は、詳細画面への入口を出しません。
+- 形は `#/entity/<vcenter_id>/<moid>?range=<1h|6h|24h>` である。moid は `encodeURIComponent` で囲む。`frontend/src/routing/entityHash.ts` に、`entityDetailHash({ vcenterId, moid, range? })` と、読む関数 `entityFromHash(hash)` を置く（`incidentHash.ts` と同じ形）。
+- 期間は、タイムラインと同じプリセット（1h・6h・24h）にし、既定を 24h にする案である（9 章の 4）。プリセットをそろえると、「タイムラインで見る」に同じ `range` をそのまま渡せる。7 日を足す案の問題は 6.4 と 9 章の 4 に書く。固定の期間（from・to）は、初版では持たない。
+- vCenter の ID を含める理由: moid は vCenter をまたぐと重なる（`InventoryObject` の一意の制約）。アラートの鍵も、vCenter を含む形を使う（1.3）。
+- 名前は URL に入れない。名前は同期で変わる（1.1）。名前は応答から表示する。古い名前のときに共有した URL も、moid で同じ対象を開く。
+- 種類は moid の接頭辞に頼らず、`InventoryObject.entity_type` から決める。無いときは子の表の最新の種別で補う（1.1 の方法）。
+- **URL が読めないとき:** vCenter の ID が UUID の形でない、moid が空、moid が 256 文字を超える、のいずれかなら、概要に戻さず、詳細画面に「この URL では対象を開けません」と理由を出す。共有した URL が黙って別の画面になると、受け入れ条件 2 を満たしているかが利用者に分からないためである。存在しない vCenter のときは 5.4 のとおりにする。
 
 ## 4. 画面の構成
 
-上から次の順に並べます。見出しの下の区画は、それぞれ別に読み込み、別に失敗します。
+上から次の順に並べる。見出しの下の区画は、それぞれ別に読み込み、別に失敗する。
 
-| 区画 | 内容 | 使う既存の API・部品 | 新しく要るもの |
+| 区画 | 内容 | 使う API・部品 | PR |
 |---|---|---|---|
-| 見出し | 名前、種類、vCenter 名、moid、状態（記録の状態、最後の同期、消えた時刻） | `GET /api/inventory/impact`（`at` を今にして、`target`・`status`・`last_success_at`）。vCenter 名は `GET /api/vcenters` | 見出し用の概要（B）。件数（発火中のアラート、紐付くインシデント）を 1 回で返す |
-| 現在のアラームと発火中のアラート | 赤・黄の現在のアラーム、発火中のアラート（ルール名、重大度、発火の時刻） | `GET /api/alarms/active`（`vcenter_id`・`entity_moid`、`alarms.py:168`）、`GET /api/alarms/history` | 発火中のアラートの読み取り（B） |
-| 直近のイベントと構成変更 | 期間内のイベント（重大度、種別、時刻、メッセージ）、構成の差分 | イベント一覧の列の部品（`EventsPanel`）、`GET /api/inventory/config-diffs` | `GET /api/events` の `entity_moid`（B） |
-| 主なメトリクス | 種類に合う指標の小さなグラフ（3 つまで）と、平常の帯 | `GET /api/metrics`（`entity_moid` つき）、`GET /api/metrics/baseline`、`GET /api/metrics/catalog`、`useMetricBaselineBand` | 小さなグラフの部品（E） |
-| 関係する対象 | ホストの場合は VM・データストア、VM の場合はホストとデータストア、データストアの場合はホストと VM（1 区分 200 件まで） | `GET /api/inventory/impact`（`groups`）。表示は `TimelineImpactSection` を参考にする | 表示の部品（F） |
-| 紐付いている過去のインシデント | この対象を写したイベント・通知を持つインシデントの一覧（件名、状態、開始、更新） | 一覧の表示は `ListState` と `useListLoad` | 逆引きの API と索引（F）。6 章 |
-| 現在の状態（後から載せる枠） | 例: スナップショットの数、VM Tools の状態、起動時刻（Issue #564） | 枠の仕組みだけ（4.1） | 区画ごとの API（#564 の PR で足す） |
+| 見出し | 名前、種類、vCenter 名、moid、記録の状態（`ImpactStatus`）、最後の同期、消えた時刻、「タイムラインで見る」「戻る」 | `GET /api/entities/summary`（新規） | B |
+| 現在のアラームと発火中のアラート | 現在の赤・黄のアラーム、発火中のアラート（ルール名、重大度、発火の時刻） | 既存の `CurrentAlarms`、`GET /api/entities/alerts`（新規） | C |
+| 直近のイベントと構成の差分 | 期間内のイベント（時刻、種別、重大度、メッセージ、主・関連の印）、構成の差分 | `GET /api/events` に対象の絞り込みを足す、既存の `TimelineConfigDiffSection` | D |
+| 主なメトリクス | 種類に合う指標の小さなグラフ（3 つまで）と平常の帯 | `GET /api/metrics`、`GET /api/metrics/baseline`（「集計の対象か」を足す）、`GET /api/metrics/catalog` | E |
+| 関係する対象 | ホストならクラスタ・VM・データストア・ネットワーク、VM ならホスト・クラスタ・データストア・ネットワーク、データストアならホストと VM（1 区分 200 件まで）。各項目は、その対象の詳細画面へのリンク | `GET /api/inventory/impact`（`at` は今）、切り出した表示の部品 | F |
+| 紐付いている過去のインシデント | この対象を写したイベント・通知を持つインシデント（件名、状態、開始、最終の更新、一致の数） | `GET /api/entities/incidents`（新規） | F |
+| 現在の状態 | VM なら電源・Tools・ハートビート・スナップショット、ホストなら起動時刻・メンテナンスモード・接続。期間内の変化（再起動を含む）。Issue #561・Issue #565 のキーは、その PR が入っていれば同じ区画に出る | Issue #564 の `entity-states`・`entity-state-changes` | G |
 
-### 4.1 後から区画を足せる構成
+### 4.1 区画の仕組み
 
-- 区画は「見出し」「読み込みの API」「表示の部品」の組として、1 つの一覧で定義します。区画の追加は、その一覧に 1 行を足すことで済むようにします。
-- 区画が失敗しても、ほかの区画は表示を続けます（アラームが無効な環境でも、イベントは出します）。
-- 区画の状態は、読み込み中・成功・失敗・空の 4 つを持ちます。読み込み中は「読み込み中」、失敗は理由と「再試行」を出します。空は読み込んだ後にだけ「ありません」と出します（取得の前に「0 件」と出しません。`useListLoad` の規則と同じです。`frontend/src/hooks/useListLoad.ts:9-12`）。
-- Issue #564 の状態は、区画の中で「未収集」と出せる形にします。値が無いときに、0 や空を出しません。
+- 区画は「見出し」「読み込み」「表示の部品」の組として、1 つの一覧で定義する。区画の追加は、一覧に 1 行を足すことで済ませる。
+- 区画が失敗しても、ほかの区画は表示を続ける（アラームの収集が無効でも、イベントは出す）。
+- 区画の状態は、読み込み中・成功・失敗・空の 4 つである。読み込み中は「読み込み中」、失敗は区画の中に理由と「再試行」、空は読み込んだ後だけ「ありません」と出す（`useListLoad` の規則）。値が無い項目に 0 を出さない。
+- 見出しの件数（発火中のアラート、現在のアラーム、紐付くインシデント）は、見出しの API では返さない。各区画の応答から作る。こうすると、自動更新で区画だけが新しくなって見出しの件数と食い違う、ということが起きない（4.2）。
+
+### 4.2 要求の数と自動更新
+
+画面を開いたときの HTTP の要求は、ホストで次の 15 本である。
+
+| 区画 | 要求 |
+|---|---|
+| 見出し | summary 1 本 |
+| アラーム・アラート | `alarms/active` 1 本、`entities/alerts` 1 本 |
+| イベント・構成の差分 | `events` 1 本、`config-diffs` 1 本 |
+| メトリクス | `catalog` 1 本、`metrics` 3 本（それぞれ件数と一覧の 2 つの問い合わせ）、`baseline` 3 本 |
+| 関係・インシデント | `impact` 1 本、`entities/incidents` 1 本 |
+| 現在の状態 | `entity-states` 1 本、`entity-state-changes` 1 本 |
+
+- VM とデータストアでは、帯の集計の対象外の指標の `baseline` を送らない（6.4）。要求は 12〜13 本になる。
+- vCenter 名は summary に含めるので、`/api/vcenters` は読まない。影響範囲の判定は、見出し（summary）と関係する対象（impact）で 2 回行う。summary は関係の区分を読まない（5.3）ので、重いのは impact の 1 回だけである。
+- 読む順: summary を先に読み、vCenter が存在すると分かってから、ほかの区画を一斉に読む（5.4）。
+- **自動更新:** 対象はアラーム・アラートの区画だけにする（1 回に 2 本）。間隔は、利用者の自動更新の設定に従う（1.9。既定 5 分）。ほかの区画は、開いたとき、期間を変えたとき、「再試行」、隠れたタブから戻ったときに読む。
+- 平常時の負荷は、開いたときの 15 本と、5 分ごとの 2 本である。重い要求はメトリクス（期間 24h、60 秒の間隔で 1 系列 1440 点まで）で、24h までにする理由は 6.4 に書く。
 
 ## 5. API の設計
 
 ### 5.1 1 つにまとめるか、区画ごとに分けるか
 
-推すのは、区画ごとに分けることです。理由は次のとおりです。
+推す案は、区画ごとに分けることである。
 
-- 区画ごとに失敗を分けられます。アラームは「無効」、メトリクスは「保存されていない」など、区画で状態が違います。1 つにまとめると、1 区画の失敗が画面全体の失敗になります。
-- 既存の API（`/alarms/active`、`/metrics`、`/inventory/impact`、`/events`）を、そのまま使えます。
-- 区画ごとに応答の時間が違います（メトリクスの読み取りは重い）。区画ごとに読めば、軽いものから表示できます。
+- 区画ごとに失敗を分けられる。アラームは「無効」、メトリクスは「記録が無い」など、区画で状態が違う。
+- 既存の API（`alarms/active`、`metrics`、`metrics/baseline`、`inventory/impact`、`inventory/config-diffs`）と既存の部品（`CurrentAlarms`、`TimelineConfigDiffSection`）を、そのまま使える。
+- 応答の時間が区画で違うので、軽いものから表示できる。
 
-ただし、見出しの概要だけは 1 回で読みます。見出しは、どの区画の状態にも依らないからです。
+欠点は要求の数で、4.2 のとおりである。まとめる案（1 本で全部返す）は、1 区画の失敗が全体の失敗になり、既存の API の規則（404・422・409）を作り直すことになるので推さない。
 
-### 5.2 追加する API（案）
+### 5.2 追加・変更する API
 
-| 経路 | 役割 | 権限 | 備考 |
+| 経路 | 役割 | 権限 | PR |
 |---|---|---|---|
-| `GET /api/entities/summary?vcenter_id=&moid=` | 見出し。識別（名前、種類、vCenter 名）、`ImpactStatus`、最後の同期、件数（発火中のアラート、紐付くインシデント） | viewer | 新規。`inventory_impact.py` の対象の解決を流用します |
-| `GET /api/entities/alerts?vcenter_id=&moid=` | 発火中のアラート | viewer | 新規。`context_key` の完全一致と前置き（1.3） |
-| `GET /api/entities/incidents?vcenter_id=&moid=&limit=&offset=` | 紐付いている過去のインシデント | viewer | 新規。6 章。`limit` は 1〜200（既存の一覧と同じ） |
-| `GET /api/events?...&entity_moid=`（既存に足す） | 直近のイベント | viewer | `vcenter_id` が必要です。規則は 1.4 のとおり、`EventRecord.entity_moid` の完全一致です |
+| `GET /api/entities/summary?vcenter_id=&entity_moid=` | 見出し（5.3） | viewer | B |
+| `GET /api/entities/alerts?vcenter_id=&entity_moid=` | 発火中のアラート（6.1） | viewer | C |
+| `GET /api/events?…&entity_moid=`（既存に足す） | 直近のイベント（6.2）。`vcenter_id` が必要 | viewer（既存） | D |
+| `GET /api/metrics/baseline`（応答に足す） | `aggregated`（集計の対象か）を足す（6.4） | viewer（既存） | E |
+| `GET /api/entities/incidents?vcenter_id=&entity_moid=&limit=&offset=` | 紐付いている過去のインシデント（6.6） | viewer | F |
 
-既存の API はそのまま使います: `GET /api/alarms/active`、`GET /api/alarms/history`、`GET /api/inventory/impact`、`GET /api/inventory/config-diffs`、`GET /api/metrics`、`GET /api/metrics/baseline`、`GET /api/metrics/catalog`、`GET /api/vcenters`。
+- 対象はパスではなくクエリで渡す。引数の名前は既存の API に合わせて `entity_moid` にし、長さは 1〜256 文字（`api/routes/inventory.py:44`）にする。moid に `/` が入らないことは確かめていない。
+- 新しい経路は、それを使う PR で `tests/test_route_policy.py` の表に足す。
+- 既存の API は、そのまま使う: `GET /api/alarms/active`、`GET /api/inventory/impact`、`GET /api/inventory/config-diffs`、`GET /api/metrics`、`GET /api/metrics/catalog`、Issue #564 の 2 つの経路。
 
-- 経路は、対象をパスではなくクエリで渡します。moid に `/` が入らないことを保証できないためです（`host-10`、`vm-123`、`datastore-45`、`group-d1` の形を見ましたが、全種類の形は確かめていません）。
-- `entity_moid` の長さの上限は、既存の検査に合わせて 256 文字です（`src/vcenter_event_assistant/api/routes/inventory.py:44`）。
-- 新しい経路は、`tests/test_route_policy.py` の表に足します（1.9）。
+### 5.3 summary の応答
 
-### 5.3 応答の形（概要の例）
+- `target`: `moid`、`entity_type`、`name`、`removed_at`（無ければ null）
+- `vcenter`: `id`、`name`
+- `status`: `ImpactStatus` の 6 種類のどれか（`at` は今）
+- `last_success_at`、`recorded_since`（インベントリの同期）
+- `last_seen_name`: `InventoryObject` が保持期間で消えた後、最新のイベント（`EventRecord`、無ければ写し）の `entity_name`。無ければ null
 
-`GET /api/entities/summary` は、次の形を返す案です。
+対象の解決は、`services/inventory_impact.py` の判定（`_as_of_status` と種類の補い）を関数に切り出して使う。関係の区分（`_read_group`）は読まない。件数は返さない（4.1）。
 
-- `target`: `moid`、`entity_type`、`name`、`vcenter_id`、`vcenter_name`、`removed_at`（無ければ null）
-- `status`: `ImpactStatus` の 6 種類のどれか（`inventory.py:11-18`）
-- `last_success_at`、`recorded_since`
-- `counts`: `firing_alerts`、`incidents`、`active_alarms`（アラームの区画が無効のときは null）
-- `state`: 空のオブジェクト（Issue #564 の枠。今は値を入れません）
+### 5.4 存在しない vCenter と対象
 
-### 5.4 POST の問い合わせ（`apiQuery` の扱い）
+| 場合 | summary の応答 | 画面 |
+|---|---|---|
+| vCenter が登録されていない（消した後を含む） | 404 | 「この vCenter は登録されていません」と出し、ほかの区画は読まない。今の API は、404 を返すもの（`impact`・`config-diffs`・`alarms`）と空の 200 を返すもの（`events`・`metrics`、1.6）に分かれるので、summary で先に止めて食い違いを防ぐ |
+| vCenter はあるが、対象の記録が無い（`unknown_target`） | 200 | 「この対象は、構成の記録に見つかりません」と見出しに書き、履歴の区画（イベント、インシデント）は読む |
+| 種類が範囲外（`unsupported_type`） | 200 | 「この種類の対象の詳細は出せません」と書き、ほかの区画は読まない（9 章の 5） |
+| インベントリの記録が無い（`not_recorded`） | 200 | 「まだ構成を収集していません」と書く（記録の始まりがあれば添える。`TimelineImpactSection.tsx:68-70` の `not_recorded` の文言に倣う）。ほかの区画は読む |
+| URL が読めない | 送らない | 3 章のとおり |
 
-- 詳細画面が使う API は、すべて GET です。したがって、この画面では `apiQuery` を使いません。読み取りには `apiGet` を使います。
-- ただし、区画が既存の POST の問い合わせを再利用するときは、必ず `apiQuery` を使います（frontend.md の規則。`frontend/src/api.ts:446-457`）。例は `POST /api/incident-timeline/view`（`src/vcenter_event_assistant/api/routes/incident_timeline.py:175`）と `POST /api/incident-timeline/alarm-clues`（`incident_timeline.py:186`）です。詳細画面の初版は、この 2 つを使いません。
-- 通信断の文言は、読み取りだけなので「時間をおいて再度」で構いません（frontend.md の「通信断の文言」）。
+- vCenter を消した後に残るインシデントの写し（1.7）は、初版では詳細画面に出さない案である（9 章の 11）。インシデントのタブからは今までどおり見られる。
+- 情報の漏れ: どの区画も viewer の既存の範囲（1.10）を超えない。`event_score` のアラートは vCenter を持たないので、対象の区画には出さない。vCenter の無い旧形式の metric の鍵も出さない（取り違えを避ける。`incident_timeline_view.py:1580-1581` の注記と同じ考え方）。
 
-## 6. 紐付いている過去のインシデントの引き方
+### 5.5 POST の問い合わせ
 
-### 6.1 今の写しで分かること
+詳細画面の API はすべて GET で、`apiGet` で読む。既存の POST の問い合わせ（`POST /api/incident-timeline/view` など）は使わない。使う区画を足すときは `apiQuery` で送る（frontend.md の「通信断の文言」）。読み取りだけなので、通信断の文言は「時間をおいて再度」で構わない。
 
-- `IncidentEvent.entity_moid` で、紐付けたイベントの主な対象を引けます。
-- `IncidentAlert.entity_moid` と `vcenter_id` で、紐付けた通知の対象を引けます。
-- `IncidentSnapshot` は moid を持ちません。手動のスナップショットの中の対象は、JSON を読まないと分かりません。
+## 6. 区画ごとの規則
 
-### 6.2 必要な変更
+### 6.1 現在のアラームと発火中のアラート（PR C）
 
-- 索引: `incident_events(vcenter_id, entity_moid)` と `incident_alerts(vcenter_id, entity_moid)` を足します。SQLite と PostgreSQL の両方で、移行を通します。移行の書き方は既存の移行に倣います（場所と書き方は、PR F の実装のときに確かめます）。
-- 逆引き: 2 つの写しを、`incident_id` ごとにまとめ、インシデントの件名と状態を結びます。並びは、インシデントの更新が新しい順で、同じなら `incident_id` の順です。上限は 200 件で、総数も返します。
-- 権限: 読み取りだけなので viewer です。
+- 現在のアラームは、既存の `CurrentAlarms`（1.2）をそのまま使う。部品は変えない。
+- 発火中のアラートは、新しい `GET /api/entities/alerts` で読む。鍵は、前置きの検索ではなく完全一致の `IN` で引く。
+  - タイムラインの 1609-1622 行の鍵の組み立てを、共通の関数 `entity_alert_keys(vcenter_id, moid)`（metric の鍵 1 つと、`BUILTIN_PATTERNS` から作った event_pattern の鍵）に切り出す。ルールの種類との組（metric の鍵は `metric_threshold`、event_pattern の鍵は `event_pattern`）も一緒に返し、条件に入れる。
+  - タイムラインもこの関数を使う。切り出す前に、タイムラインの今の挙動を固定するテストを書く（frontend.md の「部品の切り出し」と同じ考え方）。
+  - 完全一致にすると、moid がコロンを含む場合（1.3）に、`x` の前置き `{vc}:x:` が別の対象 `x:y` の鍵に一致する誤りが起きない。ルールの種類を条件に入れるので、metric の鍵と event_pattern の鍵も取り違えない。`context_key` の索引も使える。
+- 条件は `AlertState.state = 'firing'` かつ `AlertRule.is_enabled` とする。概要の件数とタブの印（`dashboard.py:53`）と同じ数え方である。`stale` を出すかは 9 章の 8 で決める。
+- 応答は、ルール名・ルールの種類・重大度・発火の時刻・通知履歴へのリンクに要る id を返す。並びは発火の新しい順、同じなら `AlertState.id` の順にする。
+- 自動更新（4.2）は、`CurrentAlarms` の `refreshRevision` と同じ回数で取り直す。`alarms/active` のページの途中の 409 は、`CurrentAlarms` の今の扱いのままにする。
 
-### 6.3 スナップショットの中の対象（決めること）
+### 6.2 直近のイベント（PR D）
 
-- 案 (a): 初版は、イベントと通知の写しだけで引きます。画面に「保存したスナップショットの中の対象は、ここには出ません」と書きます。移行は要りません。
-- 案 (b): 紐付けのときに、スナップショットの対象の moid の一覧を新しい列（JSON）に保存します。既存の行は、結果の JSON から後から埋めます。件数が多いと重いので、移行の中では埋めず、別の作業にします。
+- **規則は、Issue #572 の後のタイムラインと同じ関数で作る。** Issue #572 で `_event_filters` に入る「主な対象、または子の表の対象」の条件を、`services/` の共通の関数に切り出し、タイムラインと `GET /api/events` の両方が使う。PR D は Issue #572 のマージの後に作る。
+- 一致の印: 応答の各行に `entity_match`（`primary` または `related`）を返す。画面は、関連する対象として一致した行に「関連」の印を付ける（Issue #572 のタイムラインの印と同じ語にする）。関連する対象を含めるかは 9 章の 6 で決める。含めない場合は、共通の関数に「主な対象だけ」の指定を足す。
+- **境界:** `entity_moid` を指定したときは、期間を `[from, to)`（タイムラインと同じ）にする。指定しないときの既存の `<= to` は変えない（既存の一覧の挙動を変えないため）。
+- **スコアの下限:** 詳細画面の一覧は、タイムラインの既定と同じ `min_score = 1` で読む案である（9 章の 7）。「タイムラインで見る」にも同じ値を渡す。
+- **名前の補い:** 詳細画面は moid だけで絞り、名前での補いは行わない案である（9 章の 20）。「タイムラインで見る」も `entity`（名前）を渡さず、`vcenter_id` と `entity_moid` だけを渡す。こうすると、同じ対象・期間・下限で、詳細画面とタイムラインは同じイベントを出す（受け入れ条件 3）。名前の無いタイムラインの対象の欄の表示は、PR D で確かめる（14 章）。
+- インシデントの写しは主な対象しか持たない（1.7）。インシデントの区画だけは、関連する対象として出たイベントでは一致しない。画面にその旨を書く（6.6）。
+- Issue #543 は、同じ `list_events` に対象名の部分一致を足す（ロードマップの PR 3）。`entity_moid` の完全一致とは別の引数にし、両方を指定したら両方で絞る。
+- 一覧は `useListLoad` と `ListState` で作り、`key` は対象・期間・ページで作る。行の表示は、イベント一覧の行を部品として切り出して使う。切り出しは frontend.md の「部品の切り出し」に従い、先にイベント一覧の挙動を固定するテストを書く。
 
-推すのは (a) です。(b) は、写しの形を変えるので、インシデントの保持期間と写しの方針に関わります。利用者に決めてもらいます（9 章の 6）。
+### 6.3 構成の差分（PR D）
 
-### 6.4 表示
+- 既存の `TimelineConfigDiffSection` を使う。期間は区画の期間（from・to の両方）を渡す（1.5）。
+- 部品の文言にタイムラインの前提があれば、切り出しの手順（6.2 と同じ）で直す。
 
-- 件名、状態（open・monitoring・resolved）、開始、最終の更新、この対象の一致の数（イベントと通知）を出します。
-- 行は `#/incidents/<id>` に入ります（既存の `incidentHash`、`frontend/src/routing/incidentHash.ts:13`）。
-- 0 件のときは、「紐付いたイベントと通知の中に、この対象はありません」と書きます。
+### 6.4 主なメトリクス（PR E）
+
+- 小さなグラフの部品を新しく作る（`MetricsChart` は親の props が多いため使わない、1.6）。帯は `useMetricBaselineBand` を使う。
+- 指標は `metrics/catalog` の `entity_type` で選ぶ。既定は 9 章の 13 で決める。案は次のとおり。
+  - ホスト: `host.cpu.usage_pct`・`host.mem.usage_pct`・`host.cpu.ready_pct`（帯あり）。
+  - VM: `vm.cpu.ready_pct`・`vm.mem.balloon_bytes`・`vm.disk.latency_ms`（帯なし）。
+  - データストア: `datastore.space.used_pct`（帯なし）。
+- **VM の区画の説明:** VM の値は、負荷の高いホストの上位 VM のときだけ記録する（1.6）。値が無い期間は「この期間は記録がありません（負荷の高いホストの上位の VM だけを記録します）」と出す。値が無いことを 0 と描かない。VM の CPU・メモリの使用率は、収集が無いので出さない。収集を足すなら別の Issue にする（12 章）。
+- **帯の判定:** `GET /api/metrics/baseline` の応答に `aggregated`（その指標が `BASELINE_METRIC_KEYS` の対象か）を足す。判定は `rollup.py:249-256` と同じ規則の Python の関数にする。
+  - `aggregated = false`: 「この指標は、平常の帯を集計していません」と出し、帯を取りに行かない（2 回目からは catalog と一緒に覚える）。
+  - `aggregated = true` で点が無い: 「平常の帯は、記録が数週たまってから出ます」と出す。
+  - 新しい項目は既定値つき（無ければ真とみなす）にし、保存済みの結果と既存の画面の zod が、項目の無い応答を読めることをテストする（backend-internals.md の「保存済みの結果の互換」）。
+- **期間を 24h までにする理由:** `GET /api/metrics` は古い順に既定 2000 件で切る（1.6）。性能の間隔が 300 秒で 7 日なら 2016 点になり、最新の 80 分が欠ける。間隔が 60 秒（下限）なら、7 日の 10080 点は上限の 10000 件も超える。24h なら 60 秒の間隔でも 1440 点で収まる。小さなグラフでは `limit` を明示する（`limit = 期間 ÷ 性能の間隔 + 余裕`）。
+- 帯の描き方は frontend.md の「時系列のグラフに行を重ねる」に従う。
+  - 時間帯の始まりは、API の時刻をそのまま使う（UTC の正時に丸めない）。
+  - 値の無い時間帯は、無いまま描き、区間の終わりに値の無い点を置いて切る。
+  - 重ねる行は「期間の始まり」から「期間の終わりと今の早い方」までに収める。前の応答を残している間も同じにする。
+  - 点を出すかの判定と軸の書式は、元の系列の行から決める（重ねた行だけの時刻で変えない）。
+  - 元のデータが空でも、帯は取りに行く（`aggregated = true` のとき）。
+
+### 6.5 関係する対象（PR F）
+
+- `TimelineImpactSection` の中の区分の表示（`ImpactResult` の区分の一覧と `statusMessage`）を、項目の描き方を受け取る部品（`components/ImpactGroupList.tsx`）に切り出す。タイムラインは「〜で絞る」ボタンを、詳細画面はその対象の詳細画面へのリンクを渡す。
+- 切り出しは frontend.md の「部品の切り出し」に従う。先にタイムラインの影響範囲の表示（文言、件数、「ほか N 件」、`details` の開閉、消えた対象の印）を固定するテストを書き、切り出した後も変えずに通す。
+- 詳細画面は `at` を今にして読む。時点の選択は出さない。
+- 消えた対象（`absent_at_time`）では関係が空になる（1.1）。「現在の関係はありません。消える前の関係は、タイムラインで見られます」と書き、消えた時刻の前後で開くタイムラインへのリンクを出す。
+- 1 区分 200 件までで、続きは「ほか N 件」と出す（今の表示と同じ）。
+
+### 6.6 紐付いている過去のインシデント（PR F）
+
+- **引き方:** `IncidentEvent` と `IncidentAlert` を `(vcenter_id, entity_moid)` の完全一致で引き、`incident_id` ごとにまとめてインシデントの件名・状態・開始・最終の更新と結ぶ。各インシデントに、この対象の一致の数（イベントと通知）を返す。
+- **範囲:** open・monitoring・resolved のすべてを出す案である（9 章の 15）。既存の一覧の既定（open と monitoring）とは違うので、区画の見出しに「解決済みを含む」と書く。
+- **並び:** 既存の一覧と同じく、`updated_at` の新しい順、同じなら `id` の順にする（1.7）。NULL の位置を明示する（backend-internals.md の「上限と切れ目」）。
+- **件数とページ:** `limit` は 1〜200（既定 50）、`offset` を受け取り、総数を返す。画面は `useListLoad`・`ListState`・`Pagination` で作る。
+- **表示:** `started_at` が NULL なら「—」にする。行は `#/incidents/<id>`（`incidentHash`）へのリンクにする。0 件のときは「紐付けたイベントと通知の中に、この対象はありません」と書き、次の注記を添える。
+  - 「イベントの写しは主な対象だけを持つので、関連する対象として出たイベントでは一致しません」
+  - 「保存したスナップショットの中の対象は、ここには出ません」（9 章の 9）
+- **索引:** `incident_events(vcenter_id, entity_moid)` と `incident_alerts(vcenter_id, entity_moid)` を移行で足す。`incident_alerts.vcenter_id` は NULL を許すが、条件は等号なので NULL の行は一致しない。SQLite と PostgreSQL の両方で移行を通す。移行の置き場所と head は、実装のときに `origin/main` で確かめる。
+
+### 6.7 現在の状態（PR G）
+
+- Issue #564 の 2 つの API（1.11）を使う。今の値の表と、区画の期間の変化の一覧（再起動の行を含む）を出す。
+- 状態の `status` に応じて書き分ける。
+  - `disabled`: 「この環境では、状態を収集していません」
+  - `not_recorded`: 「まだ状態を収集していません」
+  - 記録の始まり（`recorded_since`）より前の期間に変化が無いことを「変化なし」と書かない。
+- 持ち越した値（`verified_at` が古いもの）には「最後に確かめた時刻」を添える。
+- キーの表示名は、画面の辞書で付ける。辞書に無いキー（Issue #561・Issue #565 の PR で増えるもの）は、内部の名前のまま出す。その PR で、辞書に名前を足す。
+- 経路と応答の形が Issue #564 の API の PR で変わったら、PR G で合わせる。PR G は、Issue #564 の API の PR がマージされてから作る。
 
 ## 7. 入口
 
-- イベント一覧（`EventsPanel.tsx:267-269`）: 対象名を、詳細画面へのリンクにします。行の「タイムライン」リンクは残します。対象名が無い行と、moid の無い行は「—」にします（Issue #543 の受け入れ条件）。
-- タイムライン: 「絞った対象の影響範囲と変更」の見出し（`TimelinePanel.tsx:1354`）の近くに、「対象の詳細を開く」リンクを置きます。vCenter と moid が両方そろっているときだけ出します。
-- 横断検索（#552）: 検索の結果から、詳細画面を開けるようにします。#552 の PR で、`entityDetailHash` を使います。本書の PR では、横断検索を扱いません。
-- 関数: 入口は 1 つの関数で作ります。`frontend/src/routing/entityHash.ts` に、`entityDetailHash({ vcenterId, moid, range? })` を置きます（`incidentHash.ts` と同じ形です）。
-
-### 7.1 対象名の押し先（利用者に決めてもらう）
-
-Issue #543 の本文は、対象名を「タイムラインを開くリンク」にする予定を書いています（#543 の受け入れ条件 2）。詳細画面ができたときに、対象名の押し先を決める必要があります。
-
-- 案 (a): 対象名は詳細画面にし、行の「タイムライン」は今のまま残します。推す案です。詳細画面の中の「タイムラインで見る」から、対象で絞ったタイムラインへ行けます（受け入れ条件 3）。
-- 案 (b): 対象名はタイムラインにし、詳細画面へは行の操作ボタンから行きます。#543 の本文のとおりです。
+- **タイムライン（PR B）:** 「絞った対象の影響範囲と変更」の見出し（`TimelinePanel.tsx:1354`）の近くに、「対象の詳細を開く」リンクを置く。vCenter と moid がそろっているときだけ出す。
+- **イベント一覧と概要の要注意イベント（PR H）:** Issue #543 で足す「対象」の列で、次の規則にする。
+  - 対象名がある行は、名前を表示する。対象名が無い行は「—」にする（Issue #543 の受け入れ条件）。
+  - 名前をリンクにするのは、`vcenter_id` と `entity_moid` があり、`entity_type` が範囲の種類（9 章の 5。案は `HostSystem`・`VirtualMachine`・`Datastore`）のときだけである。moid が無い行や、範囲外の種類（クラスタ、フォルダ、`group-d1` など）の行は、名前を文字だけで出す。
+  - 押し先は 9 章の 3 で決める。行の「タイムライン」のリンクは残す。
+- **横断検索（Issue #552）:** 同じ第 5 波で、その PR が `entityDetailHash` を使う。本書の PR には入れない。
+- **詳細画面の中:** 関係する対象（6.5）は、その対象の詳細画面へのリンクにする。
+- 入口はすべて `entityDetailHash` で作る。
 
 ## 8. 状態の設計
 
 ### 8.1 選択と URL
 
-- 開いている対象は、URL のハッシュだけで決めます。グローバルな状態は増やしません。
-- 期間は `range` のクエリで持ちます（`1h`・`24h`・`7d`、既定は `24h`）。タイムラインと同じ rolling の考え方にします。共有した URL は、開いた時点の直近の期間を見せます。
-- 区画の開閉（イベントや構成の差分を開く）は、URL に入れません。
+- 開いている対象と期間は、URL のハッシュだけで決める。グローバルな状態は増やさない。例外は、2.3 の「入る直前の画面の URL」だけである。
+- 期間を変えたら、表示中だけ `replaceState` で URL に書く（2.2）。
+- 区画の開閉は URL に入れない。
 
 ### 8.2 自動更新
 
-- 自動更新は、アラームとアラートの区画だけにします。既定の間隔は利用者に決めてもらいます（9 章の 8）。UXT-06 の自動更新の決定と揃えます（UXT-06 の決定は確かめていません）。
-- 自動更新は、表示を残したまま取り直します（`useListLoad` の `background` の考え方）。
-- タブを隠しているとき、または区画が無効のときは止めます。既存の `frontend/src/hooks/useIntervalWhenEnabled.ts` を使います。
+- 対象は、アラーム・アラートの区画だけである（4.2）。
+- 間隔は、利用者の自動更新の設定に従う（1.9）。設定で止めていれば止まる。
+- 詳細画面のタブが隠れているとき（`active` が偽）と、ページが隠れているとき（`document.visibilityState === 'hidden'`）は止める。`useIntervalWhenEnabled` の `enabled` に、この 2 つを入れる（このフックは自分では判定しない、1.8）。
+- 自動更新は表示を残したまま取り直す（`useListLoad` の `background`）。
 
 ### 8.3 読み込みと失敗
 
-- 区画ごとに、読み込み中・成功・失敗・空を持ちます。失敗は区画の中に理由と「再試行」を出します。画面の上の帯は使いません（`docs/development/frontend.md` の「一覧の状態」）。
-- 一覧（直近のイベント、インシデント）は `useListLoad` と `ListState` を使います。条件の文字列 `key` は、対象と期間で作ります。
-- 同じ条件で古い応答が後から届いても、新しい条件の表示を上書きしないようにします（`useListLoad` の規則）。
-- 読み取りだけなので、通信断の文言は「時間をおいて再度」で構いません（`docs/development/frontend.md` の「通信断の文言」）。
+- 区画ごとに、読み込み中・成功・失敗・空を持つ。失敗は区画の中に理由と「再試行」を出し、画面の上の帯は使わない（frontend.md の「一覧の状態」）。
+- 対象や期間を変えたら、古い要求は取り消し、遅れて届いた応答は捨てる。区画ごとに、要求した対象・期間の鍵と、応答の鍵が一致するときだけ表示に入れる（frontend.md の「終わってから状態を変える処理」）。関係する対象のリンクで別の対象へ移ったときも同じである。
 
 ### 8.4 空の表示
 
-- 対象が無いとき（`unknown_target`）: 「この対象は、記録に見つかりません」と書き、履歴の区画を出します。
-- 記録が無いとき（`not_recorded`）: 「この期間は、構成の記録がありません」と書きます。
-- 区画が無効のとき（アラームの収集が無効）: 区画の中で「この環境では、アラームを収集していません」と書きます。
-- 指標の帯が無いとき（`BASELINE_METRIC_KEYS` の対象外）: 「この指標は、平常の帯を集計していません」と書きます。
-
-### 8.5 グラフの帯
-
-- 平常の帯の時刻は、API が返す時刻をそのまま使います（UTC の正時に丸めません）。
-- 値の無い時間帯は、無いまま描きます。区間の終わりには、値の無い点を置いて切ります（frontend.md の「時系列のグラフに行を重ねる」）。
-- 空のデータ（生データの保持期間より古い期間）でも、帯は取りに行きます。
+| 場合 | 文言 |
+|---|---|
+| 対象の記録が無い（`unknown_target`） | 「この対象は、構成の記録に見つかりません」。履歴の区画は出す |
+| 消えた対象（`absent_at_time`） | 「現在の一覧にありません（<消えた時刻> に見えなくなりました）」。履歴は見せる（9 章の 10） |
+| アラームの収集が無効 | 区画の中で「この環境では、アラームを収集していません」（`CurrentAlarms` の今の文言） |
+| 帯の集計の対象外 | 「この指標は、平常の帯を集計していません」（6.4） |
+| VM の値が無い | 6.4 の文言 |
+| 状態の収集が無効・未収集 | 6.7 の文言 |
 
 ## 9. 利用者に決めてもらうこと
 
 | 番号 | 決めること | 選択肢 | 推す案 |
 |---|---|---|---|
-| 1 | 画面の置き場所 | A（新しいタブ）、B1（タブの下）、B2（トップレベル）、C（タイムラインの区画） | B2（2 章） |
-| 2 | 戻り先 | 履歴で戻る、概要に戻る | 履歴で戻る。履歴が無いときは概要 |
-| 3 | 対象名の押し先（#543） | 詳細画面、タイムライン | 詳細画面（7.1） |
-| 4 | 期間の扱い | rolling のみ、固定の期間も持つ | rolling のみ（1h・24h・7d） |
-| 5 | 対象の種類 | ホスト・VM・データストアの 3 種、クラスタとネットワークも含める | 3 種。影響範囲の種類の表（`inventory_impact.py:46-67`）は、クラスタとネットワークも持つので、後続で足せます |
-| 6 | スナップショットの中の対象 | (a) 写しだけで引く、(b) 紐付けのときに moid を保存する | (a)（6.3） |
-| 7 | 消えた対象の表示 | 履歴を見せる、履歴も隠す | 履歴を見せ、「現在の一覧にない」と書く |
-| 8 | 自動更新の間隔 | 利用者の選択、固定 | UXT-06 の決定に合わせる（未確認） |
-| 9 | 画面写真と、VM・データストアの平常の帯 | (a) 写真はデモのシードで撮る、実名の画面は PR に載せない。(b) 平常の帯の集計に `vm.*`・`datastore.*` を足す、足さない | (a) は 1.9 の既存の運用。(b) は、集計の負荷が増えるので、実環境の件数を見てから決める。初版は `host.*` の帯だけにし、VM とデータストアの区画では「この指標は、平常の帯を集計していません」と出す |
+| 1 | 画面の置き場所 | A（新しいタブ）、B1（既存のタブの下）、B2（トップレベル、解析の型を分ける）、B3（トップレベル、並びに出さないタブの id）、C（タイムラインの区画） | B3（2.1） |
+| 2 | 戻る操作 | (a) 詳細画面からタブを押したら履歴に積み、画面の「戻る」は入る直前の画面へ（無ければ概要）、(b) 今のタブの規則のまま置き換える | (a)（2.3） |
+| 3 | 対象名の押し先（Issue #543） | 詳細画面、タイムライン | 詳細画面。行の「タイムライン」は残す |
+| 4 | 期間の選択肢と既定 | (a) 1h・6h・24h（タイムラインと同じ）、(b) (a) に 7 日を足す | (a)、既定は 24h。(b) は、タイムラインへ渡すときに固定の期間へ直す処理と、メトリクスの件数の上限への対処（6.4）が要る |
+| 5 | 対象の種類と、入口を出す条件 | (a) ホスト・VM・データストアの 3 種で、その種類のときだけリンクを出す、(b) クラスタとネットワークも含める | (a)。影響範囲の表（`inventory_impact.py:46-67`）はクラスタとネットワークも持つので、後から足せる |
+| 6 | イベントに関連する対象を含めるか（Issue #572 の後） | 含める（主・関連の印つき）、主な対象だけ | 含める。タイムラインと同じ結果にする |
+| 7 | イベントのスコアの下限 | (a) タイムラインの既定と同じ 1 にし、タイムラインへのリンクにも渡す、(b) すべてのイベントを出す（タイムラインへは 0 を渡す） | (a) |
+| 8 | 発火中のアラートの範囲 | (a) `firing` だけ、(b) `stale` も出す（区別して） | (a)。概要の件数とそろう。無効なルールの行は、どちらでも出さない |
+| 9 | スナップショットの中の対象 | (a) 写しだけで引き、画面に注記する、(b) 紐付けのときに moid の一覧を新しい列に保存する | (a)（6.6）。(b) は写しの形と保持の方針に関わる |
+| 10 | 消えた対象の表示 | 履歴を見せる、履歴も隠す | 履歴を見せ、「現在の一覧にない」と書く |
+| 11 | 存在しない vCenter（消した後を含む）の表示 | (a) 「登録されていません」と出し、インシデントの写しも出さない、(b) 写しだけは出す | (a)（5.4） |
+| 12 | vCenter の作り直しで moid が別の対象を指す場合 | (a) 初版はリスクとして書くだけ、(b) 作り直しの時刻を記録する列を足し、それより前の履歴に注記する | (a)。(b) は Issue #564 の計画書が持つ vCenter の作り直しの扱いと合わせて後で決める |
+| 13 | 種類ごとの既定の指標 | 6.4 の案、別の組 | 6.4 の案 |
+| 14 | VM とデータストアの平常の帯 | `BASELINE_METRIC_KEYS` に `vm.*`・`datastore.*` を足す、足さない | 足さない。VM の値はまばらで帯の意味が薄く、集計の負荷は実環境で測っていない |
+| 15 | 過去のインシデントの範囲 | 解決済みを含む、open と monitoring だけ | 解決済みを含む |
+| 16 | 関係する対象を押したときの行き先 | その対象の詳細画面、タイムラインで絞る | 詳細画面。タイムラインはその画面から開く |
+| 17 | 自動更新 | (a) 利用者の自動更新の設定に従い、アラーム・アラートの区画だけ、(b) 全区画 | (a)（8.2） |
+| 18 | 現在の状態の区画の範囲 | (a) Issue #564 のキーと、PR G の時点でマージ済みの Issue #561・Issue #565 のキー、(b) Issue #564 のキーだけ | (a)。後から入るキーは、その Issue の PR が辞書に名前を足す |
+| 19 | 画面写真 | デモのシードで撮り、実環境の名前を PR に載せない、ほかの方法 | デモのシード（1.10 の既存の運用。規則として書かれた文書は見つけていない） |
+| 20 | イベントの名前の補い | (a) 補わない（moid だけ）、(b) タイムラインと同じく名前で補い、タイムラインにも名前を渡す | (a)（6.2）。名前で補うと、同名の別の対象のイベントを拾うことがある |
 
 ## 10. PR の分け方
 
 ### PR A: 本書
 
-- 本書を足します。
-- 他の計画書の進捗は変えません。本書は独立の計画です。
+- 本書を足す。ロードマップの進捗は変えない。
 
-### PR B: API
+### PR B: 画面の骨組み
 
-- 経路: `GET /api/entities/summary`、`GET /api/entities/alerts`、`GET /api/events` の `entity_moid`。
-- 発火中のアラートの読み取り: `context_key` の完全一致（metric）と前置き（event_pattern）。前置きは `services/sql_like.py` の仕組みで、ワイルドカードの文字を逃がします。
-- イベントの `entity_moid` の絞り込みは、タイムラインと同じ規則（`EventRecord.entity_moid` の完全一致、1.4）にします。
+- 隠しタブ `entity`（2.2）、`entityHash.ts`、`App.tsx` の切り替え（遅延読み込み）、タブを押したときの履歴（2.3）、戻るボタン、フォーカス。
+- `GET /api/entities/summary`（5.3）と見出しの区画、5.4 の表示、URL が読めないときの表示。
+- タイムラインの「対象の詳細を開く」リンク（7 章）。これで画面に入れる。
+- `MAIN_TAB_HELP` の文、`tests/test_route_policy.py`。
+- Issue #545（タブの並び）は `App.tsx` と `appHashRouting.ts` を触るので、そのマージの後にブランチを切る。
 - テスト:
-  - 対象の状態（`ok`・`stale`・`absent_at_time`・`unknown_target`・`not_recorded`・`unsupported_type`）の応答。既存の `tests/test_inventory_api.py` の書き方に倣います。
-  - 発火中のアラートは `firing` だけを返し、`resolved` は返しません。metric と event_pattern の両方を確かめます。`event_score` は対象に出ません。
-  - 前置きの検索で、ほかの対象を含めません（moid が前置きだけ同じもの、例: `host-1` と `host-10`）。
-  - `entity_moid` の絞り込みは、`vcenter_id` が無いと 422 になります。
-  - イベントの絞り込みが、タイムラインの `entity_moid` の結果と同じイベントを返すこと（同じ fixture で比べます）。
-  - 権限: viewer で 200、匿名で 401（`tests/test_route_policy.py` の表を更新します）。
-  - SQLite と PostgreSQL の両方で（既存の方言のテストの書き方に倣います）。
-- CI: テスト名に `entity` を含め、PostgreSQL の step（`.github/workflows/ci.yml`）の `-k` の選択に入るかを確かめます。
-- 文書: `docs/development/backend.md`、CHANGELOG。
+  - `appHashRouting`: `#/entity/<id>/<moid>` が `entity` になる。タブの部品の `items` に `entity` が無い。
+  - `MainTabNavigation`: `activeTab = 'entity'` のとき、どのボタンにも `aria-current` が無く、「…」のメニューにも選択の印が無い。
+  - 詳細画面の表示中に、タイムライン・インシデント・イベント・ログのパネルが URL を書き換えない（それぞれのパネルを一度開いてから詳細画面へ移る）。
+  - 詳細画面からタブを押すと履歴に積まれ、ブラウザの戻るで詳細画面に戻る。戻るボタンは、入る直前の画面へ、無ければ概要へ移る。
+  - 入口から入ると見出しにフォーカスが移る。期間を変えても移らない。
+  - 隠れている間は読み込まず、戻ったら読み直す。対象を変えた直後に前の対象の応答が届いても、表示しない。
+  - `entityHash`: moid の `encodeURIComponent` と往復。
+  - summary の応答（6 種類の状態、404、消えた対象の `last_seen_name`）。権限（viewer で 200）。
+- E2E: `frontend/e2e/entity-detail.spec.ts` を新しく作る（`timeline-navigation.spec.ts` の書き方に倣う）。タイムラインから入る、URL を新しいタブで開く、戻る、タブを押して戻る。
 
-### PR C: 画面の骨組み
+### PR C: アラームとアラート
 
-- `parseAppHash` の変更（`entity` の区分を認める）、`entityHash.ts`、`App.tsx` での表示の切り替え（遅延読み込み）。
-- 見出しの区画（`summary` の API を使う）、戻り先、失敗と空の表示。
+- `entity_alert_keys` の切り出し（6.1）と、タイムラインの挙動を固定するテスト。
+- `GET /api/entities/alerts`、`CurrentAlarms` の組み込み、自動更新（8.2）、見出しの件数。
 - テスト:
-  - `appHashRouting` の解析: `#/entity/<id>/<moid>` が対象の画面になり、タブは変わりません（`MAIN_TAB_IDS` に入りません）。不正な ID は概要に戻ります。
-  - `entityHash`: moid の `encodeURIComponent` と、往復で同じ値に戻ること。
-  - 見出しの状態の表示（読み込み中、失敗、消えた対象）。
-- E2E: `frontend/e2e/entity-detail.spec.ts` を新規に作ります。`timeline-navigation.spec.ts` の書き方に倣います。
+  - `firing` だけを返し、`resolved` と `stale` は返さない（9 章の 8 が (a) のとき）。無効なルールの行を返さない。
+  - metric と event_pattern の両方を返し、`event_score` と旧形式の鍵は返さない。
+  - moid `x` で引いたとき、moid `x:y` の event_pattern の鍵と metric の鍵を含めない。
+  - タイムラインのアラートの結果が、切り出しの前後で変わらない。
+  - 自動更新で表示を残す。隠れているとき・ページが隠れているときに止まる。自動更新の失敗で前の表示を残す。
+  - 権限（viewer で 200）。
 
-### PR D: 区画 1 と区画 2
+### PR D: イベントと構成の差分
 
-- 区画 1（現在のアラームと発火中のアラート）と、自動更新（8.2）。
-- 区画 2（直近のイベントと構成変更）。`ListState` と `useListLoad` を使い、`key` は対象と期間で作ります。構成の差分（`/api/inventory/config-diffs`）の表示も含めます（期間は両方そろえます。1.5）。
+- Issue #572 のマージの後に作る。
+- 対象の絞り込みの共通の関数（6.2）、`GET /api/events` の `entity_moid` と `entity_match`、イベントの行の部品の切り出し、`TimelineConfigDiffSection` の組み込み、「タイムラインで見る」。
 - テスト:
-  - 自動更新で表示を残すこと、区画が無効のときの文言、失敗の再試行。
-  - 一覧の状態の 3 つの規則（古い応答を捨てる、失敗で同じ条件の一覧を残す、ページの補正）は、既存の `useListLoad.test.ts` で確かめられているので、ここでは表示だけを見ます。
+  - 同じ fixture で、詳細画面の一覧とタイムラインの一覧（同じ対象・期間・`min_score`）が同じイベントを返す。境界ちょうど（`occurred_at = to`）のイベントが両方に出ない。
+  - 関連する対象として一致した行に `related` が付く。
+  - `entity_moid` に `vcenter_id` が無いと 422。`entity_moid` を指定しないときの既存の一覧（`<= to`）は変わらない。
+  - イベント一覧の行の切り出しの前後で、イベント一覧の表示が変わらない。
+  - 「タイムラインで見る」の URL が `vcenter_id`・`entity_moid`・`range`・`min_score` を持ち、名前を持たない。
+  - SQLite と PostgreSQL の両方（PostgreSQL のテストは名前に `postgres` を入れ、ファイルを `.github/workflows/ci.yml` の手順に載せる。`tests/test_ci_postgres_local.py` が載せ忘れを確かめる）。
 
-### PR E: 区画 3（主なメトリクス）
+### PR E: 主なメトリクス
 
-- 小さなグラフの部品を新しく作ります。`MetricsChart` は使いません（1.6）。平常の帯は `useMetricBaselineBand` を使います。
-- 指標は、`metrics/catalog` の `entity_type` で選びます。既定は次のとおりです。
-  - ホスト: `host.cpu.usage_pct`・`host.mem.usage_pct`（平常の帯あり）。
-  - VM: `vm.cpu.ready_pct`・`vm.mem.balloon_bytes`（平常の帯は既定では無し）。VM の使用率の指標は、定義が見つからなかったので、ここでは使いません（1.6）。
-  - データストア: `datastore.space.used_pct`（平常の帯は既定では無し）。
-- 帯が無い指標は、「この指標は、平常の帯を集計していません」と出します（8.4）。
-- テスト: 平常の帯の時刻は API の値をそのまま使うこと、値の無い時間帯は無いまま描くこと、空のデータでも帯を取りに行くこと（frontend.md の規則）。
+- 小さなグラフの部品、指標の選び方、`GET /api/metrics/baseline` の `aggregated`、VM の説明（6.4）。
+- テスト:
+  - 帯の時刻は API の値をそのまま使う。値の無い時間帯は無いまま描く。重ねる行は期間の終わりと今の早い方までに収める。元のデータが空でも帯を取りに行く。
+  - `aggregated = false` の指標では帯を取りに行かず、文言を出す。項目の無い応答（保存済みの結果、既存の画面）を読める。
+  - VM の値が無い期間に、0 を描かず文言を出す。
+  - `limit` が期間と性能の間隔から決まる。
 
-### PR F: 区画 4（関係する対象と過去のインシデント）
+### PR F: 関係する対象と過去のインシデント
 
-- 関係する対象: `groups` の表示（`TimelineImpactSection` の部品を参考にし、流用できるかを確かめます）。
-- 過去のインシデント: 逆引きの API（`GET /api/entities/incidents`）と、移行（索引）。
-- 移行のテスト: SQLite と PostgreSQL の両方で、索引が作られ、閉じた後に開き直せること（影響範囲マップの PR B と同じ書き方）。
-- CI: PostgreSQL の移行の step に、この移行のテストを足します。
-- テスト: 写しが無いとき、0 件の文言、件名と状態の表示、一覧の上限 200 件。
+- `ImpactGroupList` の切り出しと、タイムラインの挙動を固定するテスト（6.5）。
+- `GET /api/entities/incidents`、索引の移行（6.6）。
+- テスト:
+  - 写しが無いとき、0 件の文言と注記、件名・状態・開始（NULL は「—」）の表示、解決済みを含む、並び、`limit` と `offset`、総数。
+  - 移行: SQLite と PostgreSQL の両方で索引ができ、閉じた後に開き直せる（影響範囲マップの PR B と同じ書き方）。PostgreSQL の移行のテストを CI の手順に載せる。
+  - 関係する対象のリンクで別の対象へ移り、前の対象の応答を表示しない。
 
-### PR G: 入口の付け替え
+### PR G: 現在の状態
 
-- イベント一覧の対象名（`EventsPanel.tsx:267`）、タイムラインの見出しの近くのリンク（`TimelinePanel.tsx:1354`）。
-- 7.1 の決定に従います。
-- 横断検索（#552）は、その PR で `entityDetailHash` を使います。本 PR には含めません。
-- テスト: 対象名の押し先、moid の無い行で詳細への入口が出ないこと、詳細から「タイムラインで見る」で対象の絞り込みが入ること。
+- Issue #564 の API の PR のマージの後に作る。
+- 区画の表示（6.7）。
+- テスト: `ok`・`disabled`・`not_recorded` の表示、持ち越した値の注記、再起動の行、辞書に無いキーを内部の名前で出す。
+
+### PR H: イベント一覧と概要の入口
+
+- Issue #543 のマージの後に作る。9 章の 3 と 5 の決定に従う。
+- テスト: 対象名の押し先、moid の無い行と範囲外の種類の行で詳細へのリンクが出ない（名前は出る）、名前の無い行は「—」。
+- E2E: イベント一覧から入る。
 
 ## 11. テストと E2E、画面の計測
 
-- バックエンド: 上の PR ごとのテスト。権限の表（`tests/test_route_policy.py`）は PR B で更新します。
-- フロントエンド: vitest（`routing`、区画の表示、`entityDetailHash`）。E2E は `frontend/e2e/entity-detail.spec.ts` にまとめ、次を確かめます。
-  - 入口から開くこと（イベント一覧の対象名、タイムラインの見出し）。
-  - URL を新しいタブで開くと、同じ対象が開くこと。
-  - 戻る操作。
-  - 区画が 1 つ失敗しても、ほかは表示されること（テスト用の API の失敗を作ります）。
-- 画面の計測（画面を変える PR ごと）: 明暗の両方と、次の 4 つの横幅で、変更前後を比べます。横幅は 1440・1024・768・390px です。これは、2026-12-06 に利用者が出した計測の指示（利用者のメモ style-change-layout-check）に従います。
-  - 操作部品の大きさ（44px 以上。`frontend/src/styles/touchTarget.test.ts`）。
-  - ボタンの寸法、入れ物からのはみ出し、ページの横スクロールと、その原因の要素。計測の雛形は `scripts/pr_screenshots/scenarios/button_variants.mjs` を参考にします。
+- バックエンドとフロントエンドのテストは、10 章の PR ごとのとおりである。
+- E2E（`frontend/e2e/entity-detail.spec.ts`）は、PR B で作り、PR ごとに足す。区画が 1 つ失敗しても、ほかが表示されること（テスト用に API を失敗させる）は PR C で足す。
+- 画面の計測（画面を変える PR ごと）: 明暗の両方と、1440・1024・768・390px の 4 つの横幅で、変更前後を比べる（スマートフォンの対応は重視しないが、計測の手順は他の PR と同じにする）。
+  - 操作部品の大きさ（44px 以上。`frontend/src/styles/touchTarget.test.ts`）。開いた状態（`details`）でもブラウザで確かめる。
+  - ボタンの寸法、入れ物からのはみ出し、ページの横スクロールとその原因の要素。計測の雛形は `scripts/pr_screenshots/scenarios/button_variants.mjs` を参考にする。
   - 文字と地の色の対比（色を変えたときだけ）。
-- PR の画像: `scripts/pr_screenshots/run.py` で、デモのシードを使って撮ります（9 章の 9）。
-- 利用者向けの文書: `docs/userguide/`（対象の詳細画面の節）、`docs/development/frontend.md`（区画の追加の手順）、`docs/features/features_list.md`、CHANGELOG。
+- PR の画像: `scripts/pr_screenshots/run.py` で、デモのシードを使って撮る（9 章の 19）。シードに、詳細画面の各区画が埋まる対象（アラーム、アラート、イベント、インシデントの写し）が無ければ、PR B で足す。
+- 文書: `docs/userguide/`（対象の詳細画面の節）、`docs/development/frontend.md`（区画の追加の手順）、`docs/development/backend.md`（新しい API）、`docs/features/features_list.md`、CHANGELOG。
 
 ## 12. 範囲外
 
-- 詳細画面からの書き込み（アラームの確認、インシデントへの紐付け）は、後続にします。初版は読み取りだけです。
+- 詳細画面からの書き込み（アラームの確認、インシデントへの紐付け）。初版は読み取りだけである。
 - 対象の関係の図（グラフの絵）。
-- LLM による対象の説明（UXP-04、UXP-06）。UXP-06 は、Issue #555 の決定（送る項目、sessionStorage に保存）に従います。
-- 対象ごとの権限（現在はロールだけです）。
+- LLM による対象の説明（UXP-04、UXP-06）。UXP-06（Issue #557）は Issue #555 の決定（1.10）に従う。Issue #564 の状態の値は、LLM に渡さない（Issue #564 の計画書の 6 章）。
+- 対象ごと・vCenter ごとの権限（今はロールだけである）。
 - クラスタとネットワークの詳細（9 章の 5）。
-- 現在の状態の収集（Issue #564 の VM とホストの状態、#562 のストレージのパスと LUN、#565 の時刻ずれと期限）。詳細画面の枠（4.1）は用意しますが、値の収集は各 Issue の PR で行います。
-- スマートフォンの対応（重視しない方針です）。
+- VM の CPU・メモリの使用率の収集（6.4）。
+- 現在の状態の収集そのもの（Issue #564・Issue #561・Issue #562・Issue #565 の PR で行う）。
+- 文書のタイトルをタブごとに変えること（2.3）。
+- スマートフォンの対応（重視しない方針）。
 
 ## 13. リスク
 
-- 逆引きの索引の追加は、インシデントの件数が多い環境で移行に時間がかかる可能性があります（件数は測っていません）。
-- 発火中のアラートの前置きの検索は、`context_key` の索引が前置きで効くかを、PostgreSQL で確かめる必要があります（1.3）。
-- `inventory/impact` の応答は、1 区分 200 件までですが、ホストの VM は件数が多くなることがあります。初版は 200 件の表示にし、続きは後で決めます。
-- 区画ごとに読むと、1 つの画面で API の要求が 5〜6 本になります。環境が重いときは、一度に読む量が増えます。取得は、画面を開いたときと自動更新だけにします。
-- 平常の帯の既定は `host.*` だけです（1.6）。VM とデータストアの帯を出すには、集計の対象を増やす必要があり、その負荷は実環境で測っていません。
-- 「タイムラインで見る」の URL を対象だけで組むと、期間が既定と違う場合があります。既存のタイムラインの規則（期間は rolling の既定）に合わせます。
+- **Issue #572 の遅れ:** PR D は Issue #572 の共通の関数を前提にする。Issue #572 の形が本書の想定（主・関連の印）と違えば、6.2 を直す。
+- **Issue #564 の API の変更:** Issue #564 の計画書は改訂中で、経路と応答の形が変わりうる（1.11）。PR G で合わせる。
+- **vCenter の作り直し:** 作り直した vCenter では、同じ moid が別の対象を指すことがある（1.1）。そのとき詳細画面は、前の対象のイベントやインシデントを混ぜて出す（9 章の 12）。
+- **逆引きの索引の移行:** インシデントの写しが多い環境では、移行に時間がかかる可能性がある（件数は測っていない）。
+- **要求の数:** 開いたときに 12〜15 本の要求を送る（4.2）。環境が重いときは、一度に読む量が増える。自動更新は 2 本に絞っている。
+- **関係の件数:** 1 区分 200 件までで、ホストの VM は件数が多くなることがある。初版は 200 件の表示と「ほか N 件」にする。
+- **VM のメトリクス:** VM の値は負荷の高いホストの上位 5 VM だけなので、多くの VM でグラフが空になる（6.4）。利用者が「収集の不具合」と読み違えないよう、文言で説明する。
+- **名前の補いをしない影響:** moid の無い古いイベントは、詳細画面にもタイムラインへのリンクにも出ない（9 章の 20）。
 
-## 14. 確かめられなかったこと
+## 14. 確かめていないこと
 
-- Issue #561 の本文は冒頭だけ、Issue #564 は冒頭と末尾だけを読みました。#558 と #553 の本文とコメントは読めました。
-- 実機の vCenter での件数、応答時間、索引の効き（PostgreSQL の実行計画）。
-- `TimelineImpactSection` の props を、詳細画面の区画に流用できるかどうか。
-- VM の CPU・メモリの使用率の指標が、性能カウンタの中に無いかどうか（1.6）。
-- タイムラインの URL（`buildTimelineHash`）で対象だけを指定したときの、実際の読み込み（PR G で確かめます）。
-- 既定の収集で、VM とデータストアの指標が実際に保存されているかどうか（指標の定義は見ましたが、収集の有効・無効は確かめていません）。
-- Issue #545 の決定に従ってタブを並べ替える PR が、いつ入るか。本書は並びの決定を前提にします。現在の並びは `App.tsx:222-300` で、決定の前のままです。
+- PostgreSQL の実行計画（逆引きの索引、`context_key` の `IN`）。実機の vCenter での件数と応答時間。
+- moid に実際にコロンや `/` が入る対象の種類（コードの注記で「入り得る」とあるだけである）。
+- 名前を渡さず moid だけで開いたタイムラインの、対象の欄の表示（PR D で確かめる）。
+- 名前があって moid の無いイベントが、今の収集でどれだけあるか（9 章の 20 の影響の大きさ）。
+- Issue #572 の実装の形（共通の関数の置き場所、印の名前）。
+- Issue #564 の API の最終の形。Issue #561・Issue #565 の計画書（まだ無い）。
+- ブラウザでの実際の動き。本書の 1 章は、コードを読んで確かめたもので、E2E は動かしていない。
+- 帯の応答（`MetricBaselineResponse`）が保存済みのスナップショットの JSON に入るか（6.4 の互換のテストの範囲を決めるため。PR E で確かめる）。
