@@ -1585,10 +1585,10 @@ async def test_collector_runs_migration_round_trip(tmp_path, backend) -> None:
             cursor.close()
 
     def upgrade(sync_conn) -> None:
-        _run_with_connection(sync_conn, cfg, lambda cc: command.upgrade(cc, "6c7d8e9f0a1b"))
+        _run_with_connection(sync_conn, cfg, lambda cc: command.upgrade(cc, "7d8e9f0a1b2c"))
 
     def downgrade(sync_conn) -> None:
-        _run_with_connection(sync_conn, cfg, lambda cc: command.downgrade(cc, "5b6c7d8e9f0a"))
+        _run_with_connection(sync_conn, cfg, lambda cc: command.downgrade(cc, "6c7d8e9f0a1b"))
         assert not inspect(sync_conn).has_table("collector_runs")
         assert inspect(sync_conn).has_table("collector_run_states")
 
