@@ -9,18 +9,20 @@ function clipForFilterSummary(s: string, max: number): string {
   return t.length <= max ? t : `${t.slice(0, max - 1)}…`
 }
 
-/** One-line preview for collapsed 種別/重大度/メッセージ/コメント filters. */
-export function summarizeEventTextFilters(
-  filterEventType: string,
-  filterSeverity: string,
-  filterMessage: string,
-  filterComment: string,
-): string {
+/** 閉じた絞り込みの欄に出す、種別・対象・重大度・メッセージ・コメントの 1 行の要約。 */
+export function summarizeEventTextFilters(filters: {
+  readonly eventType: string
+  readonly entity: string
+  readonly severity: string
+  readonly message: string
+  readonly comment: string
+}): string {
   const pairs: Array<{ label: string; value: string }> = [
-    { label: '種別', value: filterEventType },
-    { label: '重大度', value: filterSeverity },
-    { label: 'メッセージ', value: filterMessage },
-    { label: 'コメント', value: filterComment },
+    { label: '種別', value: filters.eventType },
+    { label: '対象', value: filters.entity },
+    { label: '重大度', value: filters.severity },
+    { label: 'メッセージ', value: filters.message },
+    { label: 'コメント', value: filters.comment },
   ]
   const active = pairs.filter((p) => p.value.trim())
   if (active.length === 0) return '条件なし'
