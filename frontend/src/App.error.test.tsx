@@ -126,7 +126,7 @@ describe('App error display', () => {
         'リクエストに失敗しました。時間をおいて再度お試しください。',
       )
       expect(alert.textContent).not.toContain('no')
-      expect(alert).toHaveClass('events-list__error')
+      expect(alert).toHaveClass('list-state__error')
       expect(document.querySelector('.panel-error-banner, .app-error-banner')).toBeNull()
     })
   })
