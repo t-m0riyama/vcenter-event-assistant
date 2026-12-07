@@ -1,5 +1,6 @@
 import {
   expectedPrincipalHeaders,
+  NetworkError,
   notifyUnauthorized,
   principalMismatched,
   PRINCIPAL_SWITCHED_MESSAGE,
@@ -87,13 +88,20 @@ export async function changeOwnPassword(params: {
   current_password: string
   new_password: string
 }): Promise<void> {
-  const r = await fetch('/api/auth/me/password', {
-    cache: 'no-store',
-    method: 'POST',
-    // 別のタブで別の利用者にログインし直されていたら、その利用者のパスワードを変えないようサーバが断る
-    headers: { ...mutationHeaders, ...expectedPrincipalHeaders() },
-    body: JSON.stringify(params),
-  })
+  let r: Response
+  try {
+    r = await fetch('/api/auth/me/password', {
+      cache: 'no-store',
+      method: 'POST',
+      // 別のタブで別の利用者にログインし直されていたら、その利用者のパスワードを変えないようサーバが断る
+      headers: { ...mutationHeaders, ...expectedPrincipalHeaders() },
+      body: JSON.stringify(params),
+    })
+  } catch (e) {
+    // 変わったかもしれないので「時間をおいて再度」とは書かない（変わっていたら、前のパスワードではやり直せない）
+    if (e instanceof TypeError) throw new NetworkError(e, true)
+    throw e
+  }
   if (principalMismatched(r)) throw new Error(PRINCIPAL_SWITCHED_MESSAGE)
   if (r.status === 401) {
     // セッションが切れているので、ほかの API と同じくログイン画面へ戻す

@@ -1,10 +1,10 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import PluginSetupPanel, { SchemaFields } from './PluginSetupPanel'
-import { apiGet, apiPost, apiPut } from '../../api'
+import { apiGet, apiPost, apiPut, apiQuery } from '../../api'
 
-vi.mock('../../api', () => ({ apiGet: vi.fn(), apiPost: vi.fn(), apiPut: vi.fn(), apiDelete: vi.fn() }))
-const get = vi.mocked(apiGet), post = vi.mocked(apiPost), put = vi.mocked(apiPut)
+vi.mock('../../api', () => ({ apiGet: vi.fn(), apiPost: vi.fn(), apiPut: vi.fn(), apiDelete: vi.fn(), apiQuery: vi.fn() }))
+const get = vi.mocked(apiGet), post = vi.mocked(apiPost), put = vi.mocked(apiPut), query = vi.mocked(apiQuery)
 const base = '/api/plugins/collectors/example.setup'
 const definition = {
   schema: { type: 'object', properties: { sensor: { type: 'string', title: 'センサー', default: 'board' } } },
@@ -106,10 +106,11 @@ describe('共通のプラグイン導入画面', () => {
 
   it('検証失敗では次の手順に進まず入力内容を保持する', async () => {
     put.mockResolvedValue({ config_values: { sensor: 'board' }, revision: 2, tests: {} })
-    post.mockRejectedValue(new Error('参照先を確認してください。'))
+    query.mockRejectedValue(new Error('参照先を確認してください。'))
     render(<PluginSetupPanel pluginId="example.setup" onApplied={vi.fn()} />)
     fireEvent.click(await screen.findByRole('button', { name: '次へ' }))
     await screen.findByRole('alert')
+    expect(query).toHaveBeenCalledWith('/api/plugins/collectors/example.setup/draft/validate', {})
     expect(screen.getByLabelText('センサー')).toHaveValue('board')
     expect(screen.queryByRole('button', { name: '接続テスト' })).not.toBeInTheDocument()
   })

@@ -7,8 +7,11 @@ import {
   apiGet,
   apiPatch,
   apiPost,
+  apiPut,
+  apiQuery,
   FORBIDDEN_MESSAGE,
   formatValidationDetail,
+  MUTATION_NETWORK_ERROR_MESSAGE,
   NETWORK_ERROR_MESSAGE,
   NetworkError,
   NOT_FOUND_MESSAGE,
@@ -437,14 +440,46 @@ describe('api', () => {
   it('通信断は NetworkError（日本語の文言、元の例外は cause）にし、中止はそのまま返す', async () => {
     const cause = new TypeError('Failed to fetch')
     fetchMock().mockRejectedValueOnce(cause)
-    const error = await apiPost('/api/foo', {}).catch((e: unknown) => e)
+    const error = await apiGet('/api/foo').catch((e: unknown) => e)
     expect(error).toBeInstanceOf(NetworkError)
     expect(error).not.toBeInstanceOf(ApiError)
-    expect(error).toMatchObject({ message: NETWORK_ERROR_MESSAGE, cause })
+    expect(error).toMatchObject({ message: NETWORK_ERROR_MESSAGE, cause, mutation: false })
 
     const abort = new DOMException('The operation was aborted.', 'AbortError')
     fetchMock().mockRejectedValueOnce(abort)
     await expect(apiGet('/api/foo')).rejects.toBe(abort)
+  })
+
+  it.each([
+    ['POST', () => apiPost('/api/foo', {})],
+    ['PATCH', () => apiPatch('/api/foo', {})],
+    ['PUT', () => apiPut('/api/foo', {})],
+    ['DELETE', () => apiDelete('/api/foo')],
+  ])('変更の要求（%s）の通信断は、反映されたかわからないと伝え、「時間をおいて再度」とは書かない', async (_method, call) => {
+    fetchMock().mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    const error = await call().catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(NetworkError)
+    expect(error).toMatchObject({ message: MUTATION_NETWORK_ERROR_MESSAGE, mutation: true })
+    expect(MUTATION_NETWORK_ERROR_MESSAGE).toContain('反映されたかはわかりません')
+    expect(MUTATION_NETWORK_ERROR_MESSAGE).not.toContain('時間をおいて')
+  })
+
+  it('何も変えない POST（apiQuery）と書き出しの通信断は、変更の要求の文言にしない', async () => {
+    fetchMock().mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await expect(apiQuery('/api/foo', {})).rejects.toMatchObject({ message: NETWORK_ERROR_MESSAGE, mutation: false })
+    fetchMock().mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await expect(apiFetchBlob('/api/export', { method: 'POST', body: {} })).rejects.toMatchObject({ message: NETWORK_ERROR_MESSAGE })
+  })
+
+  it('apiQuery は POST で送り、利用者の指定と中止の信号を渡す', async () => {
+    fetchMock().mockResolvedValueOnce(new Response('{"ok":true}', { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    const controller = new AbortController()
+    await expect(apiQuery('/api/foo', { a: 1 }, { principalId: 'p-1', signal: controller.signal })).resolves.toEqual({ ok: true })
+    const init = fetchMock().mock.calls[0]?.[1] as RequestInit
+    expect(init.method).toBe('POST')
+    expect(init.body).toBe('{"a":1}')
+    expect(init.signal).toBe(controller.signal)
+    expect(new Headers(init.headers).get('X-VEA-Expected-Principal')).toBe('p-1')
   })
 
   it.each(['Failed to fetch', 'Load failed', 'NetworkError when attempting to fetch resource.'])(

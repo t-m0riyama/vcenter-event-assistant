@@ -1,4 +1,4 @@
-import { ApiError, formatValidationDetail, NetworkError } from '../../../api'
+import { ApiError, formatValidationDetail, MUTATION_NETWORK_ERROR_MESSAGE, NetworkError } from '../../../api'
 
 export type ImportApiErrorFormatOptions = {
   /** FastAPI `detail` 文字列の既知キーを日本語に置換する。 */
@@ -17,8 +17,9 @@ export function formatImportApiError(err: unknown, options: ImportApiErrorFormat
   if (!(err instanceof Error)) {
     return String(err)
   }
+  // 取り込みは変更の要求なので、反映されたかわからないことを伝える（そのままやり直すと二重に取り込みうる）
   if (err instanceof NetworkError || /failed to fetch/i.test(err.message)) {
-    return 'ネットワークに接続できませんでした。接続を確認してから再度お試しください。'
+    return MUTATION_NETWORK_ERROR_MESSAGE
   }
   if (!(err instanceof ApiError)) {
     const raw = err.message

@@ -1,4 +1,4 @@
-import { apiDelete, apiGet, apiPost, apiPut } from '../api'
+import { apiDelete, apiGet, apiPost, apiPut, apiQuery } from '../api'
 import {
   diagnosticCatalogSchema,
   diagnosticCandidateSchema,
@@ -91,7 +91,7 @@ function runsPath(id: string) {
 }
 
 export async function previewDiagnosticRun(id: string, input: DiagnosticPreviewInput) {
-  return diagnosticPreviewSchema.parse(await apiPost<unknown>(`${runsPath(id)}/preview`, input))
+  return diagnosticPreviewSchema.parse(await apiQuery<unknown>(`${runsPath(id)}/preview`, input))
 }
 
 export async function executeDiagnosticRun(id: string, input: DiagnosticPreviewInput, fingerprint: string, signal: AbortSignal) {

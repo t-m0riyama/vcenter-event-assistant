@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { apiGet, apiPost } from '../api'
+import { apiGet, apiQuery } from '../api'
 import { validateApiRange } from '../datetime/apiRangeLimit'
 import { useAuth } from '../auth/useAuth'
 import { buildIncidentTimelineBuildRequestPayload } from '../api/buildIncidentTimelineBuildRequestPayload'
@@ -360,7 +360,7 @@ export function useChatPanelController(
     setLoading(true)
     try {
       if (!isActiveChatScope(chatStorageScope)) return
-      const raw = await apiPost<unknown>('/api/chat', built.body, chatStorageScope.owner.replace(/^session:/, ''))
+      const raw = await apiQuery<unknown>('/api/chat', built.body, { principalId: chatStorageScope.owner.replace(/^session:/, '') })
       if (!isActiveChatScope(chatStorageScope)) return
       const out = parseChatResponse(raw)
       setLastLlmContext(out.llm_context ?? null)
@@ -440,7 +440,7 @@ export function useChatPanelController(
     setPreviewing(true)
     try {
       if (!isActiveChatScope(chatStorageScope)) return
-      const raw = await apiPost<unknown>('/api/chat/preview', built.body, chatStorageScope.owner.replace(/^session:/, ''))
+      const raw = await apiQuery<unknown>('/api/chat/preview', built.body, { principalId: chatStorageScope.owner.replace(/^session:/, '') })
       if (!isActiveChatScope(chatStorageScope)) return
       const out = parseChatPreviewResponse(raw)
       setPreviewData(out)
