@@ -10,6 +10,7 @@ import { buildVeaExportFilename } from './buildExportFilename'
 import { UNPARSEABLE_IMPORT_RESPONSE_MESSAGE } from './constants'
 import {
   destructiveImportConfirmOptions,
+  emptyDestructiveImportError,
   type DestructiveImportConfirmMessages,
 } from './confirmDestructiveImport'
 import { parseJsonImportFile, takeFirstImportFile } from './parseJsonImportFile'
@@ -102,9 +103,15 @@ export function useSettingsJsonImportExport<TFile>(
       }
 
       const importOptions = { overwriteExisting, deleteNotInImport }
+      const itemCount = getImportItemCount(parsed.data)
+      // サーバーは空のファイルでの全件の削除を断る（422）ので、確認を出さずに送る前に知らせる
+      if (deleteNotInImport && itemCount === 0) {
+        onError(emptyDestructiveImportError(file.name, destructiveMessages))
+        return
+      }
       const confirmOptions = destructiveImportConfirmOptions(
         deleteNotInImport,
-        getImportItemCount(parsed.data),
+        itemCount,
         file.name,
         destructiveMessages,
       )

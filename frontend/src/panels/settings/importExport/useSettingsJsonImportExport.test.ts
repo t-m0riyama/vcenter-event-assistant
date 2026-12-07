@@ -122,6 +122,18 @@ describe('useSettingsJsonImportExport', () => {
     expect(globalThis.confirm).not.toHaveBeenCalled()
   })
 
+  it('空のファイルで削除をオンにしたら、確認も送信もせずに知らせる（サーバーは 422 で断る）', async () => {
+    const apiPost = vi.fn()
+    const { result } = renderHook(() => useSettingsJsonImportExport({ ...makeConfig(), apiPost }))
+    act(() => result.current.setDeleteNotInImport(true))
+    await act(async () => {
+      await result.current.onImportFileChange(fileEvent([]))
+    })
+    expect(confirm).not.toHaveBeenCalled()
+    expect(apiPost).not.toHaveBeenCalled()
+    expect(onError).toHaveBeenLastCalledWith(expect.stringContaining('ファイル「rules.json」にはスコアルールが含まれていません。'))
+  })
+
   it.each([
     [true, 1],
     [false, 0],
