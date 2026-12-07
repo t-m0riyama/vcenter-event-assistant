@@ -379,7 +379,10 @@ function NewLogPatternItem({ pattern, period, timeZone, onSetAnchor }: {
   return (
     <li>
       <p><strong id={descriptionId}>{pattern.template}</strong>{' '}
-        <SeverityBadge severity={logSeverityForRank(pattern.max_severity_rank)} />
+        {/* ログ一覧と同じ尺度の重大度。1 段下げた行のレベルと取り違えないよう、見出しを付ける（Issue #550）。 */}
+        <span className="timeline-highlights__severity">
+          重大度 <SeverityBadge severity={logSeverityForRank(pattern.max_severity_rank)} />
+        </span>
       </p>
       <p className="timeline-highlights__meta">
         {[pattern.log_kind, pattern.hosts.join('、'), pattern.vcenter_name || pattern.vcenter_id, `${pattern.count} 件`]

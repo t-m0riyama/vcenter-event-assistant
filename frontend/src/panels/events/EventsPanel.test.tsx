@@ -73,6 +73,19 @@ it('重大度はタイムラインと同じ語で表示する（Issue #550）', 
   expect(within(row).queryByText('warning')).not.toBeInTheDocument()
 })
 
+it('重大度の絞り込みは表示の語でも使え、入力の文字はそのまま残す（Issue #550）', async () => {
+  show()
+  await screen.findByText('HostConnectionLostEvent')
+  const input = screen.getByLabelText('重大度（含む）')
+  expect(input).toHaveAttribute('placeholder', expect.stringMatching(/warning.*警告|警告.*warning/))
+  fireEvent.change(input, { target: { value: '警告' } })
+  await waitFor(() => {
+    const path = vi.mocked(apiGet).mock.calls.map(([p]) => p).filter((p) => p.startsWith('/api/events')).at(-1)!
+    expect(new URLSearchParams(path.split('?')[1]).get('severity_contains')).toBe('warning')
+  })
+  expect(input).toHaveValue('警告')
+})
+
 it('相関リンクで開き直すと最小スコアは 10 に戻る', async () => {
   show()
   const input = screen.getByRole('spinbutton', { name: '最小スコア' })
