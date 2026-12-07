@@ -1,359 +1,476 @@
 # 現在の状態を取得して記録する（VM とホストの状態）
 
-最終更新: 2026-12-08（計画の初版です。実装は未着手です）
+最終更新: 2026-12-08（計画の改訂 1。Opus 5.5 のレビューの指摘を反映。実装は未着手）
 
-[障害調査の機能追加の提案レポート](../reports/troubleshooting-features/report.md)（以下「提案レポート」）の提案 TSF-04（[Issue #564](https://github.com/t-m0riyama/vcenter-event-assistant/issues/564)）の計画です。VM のスナップショット、VMware Tools の状態、ゲスト OS のハートビート、ホストの起動時刻とメンテナンスモードを、定期的に読んで保存します。
+[障害調査の機能追加の提案レポート](../reports/troubleshooting-features/report.md)（以下「提案レポート」）の提案 TSF-04（[Issue #564](https://github.com/t-m0riyama/vcenter-event-assistant/issues/564)）の計画である。VM のスナップショット、VMware Tools の状態、ゲスト OS のハートビート、ホストの起動時刻・接続の状態・メンテナンスモードを、定期的に読んで保存する。
 
-同じ仕組みを使う #561（ハードウェアのヘルス）、#562（ストレージのパス）、#565（時刻ずれ・証明書・ライセンス）も、保存先を本書の 2 章で決めます。Issue #579 の「着手の前に決めること」の 1 にあたります。
+同じ仕組みを使う Issue #561（ハードウェアのヘルス）、Issue #562（ストレージのパス）、Issue #565（時刻ずれ・証明書・ライセンス）の保存先も、本書の 2 章で決める。Issue #579 の「着手の前に決めること」の 1 にあたる。
 
-コードの場所は、バックエンドを `src/vcenter_event_assistant/` から、テストを `tests/` から書きます。行番号は、本書を書いた時点の origin/main（ac3aac3c）のものです。pyVmomi の型は、`uv sync` で入れた `.venv` の定義（`.venv/lib/python3.12/site-packages/pyVmomi/_typeinfo_vim.py`）で確かめました。値の中身は、まだ実機でも vcsim でも確かめていません（13 章）。
+コードの場所は、バックエンドを `src/vcenter_event_assistant/` から、テストを `tests/` から書く。行番号は、本書を書いた時点の origin/main（ac3aac3c）のものである。pyVmomi の型は、`uv sync` で入れた `.venv` の定義（`.venv/lib/python3.12/site-packages/pyVmomi/_typeinfo_vim.py`）で確かめた。値の中身は、まだ実機でも vcsim でも確かめていない（13 章）。
 
 ## 進捗
 
 | PR | 内容 | 状態 |
 |---|---|---|
-| A | 本書 | 作成中です（PR の作成は利用者の判断です） |
-| B | 現在の状態と変化の表、保持期間、収集の状態の列、マイグレーション、テスト | 未着手 |
-| C | 読み取り（6 つのキー）、正規化、モック、確かめの道具 | 未着手 |
-| D | API（対象の状態、要注意の VM の一覧、変化の一覧、収集の状態） | 未着手 |
-| E | スナップショットの大きさ（`layoutEx`） | 未着手（D の後） |
+| A | 本書（改訂 1） | 作成中。PR の作成は利用者が決める |
+| B | 実機の確かめの道具（`scripts/probe_entity_state.py` とテスト）。表と保存には触れない | 未着手。利用者が実機で実行し、結果で 2.3 の決定を行う |
+| C | 状態の表（`inventory_entity_states`・`inventory_entity_state_changes`）、移行、保存、保持期間、収集の状態の列、テスト | 未着手（B の結果と 2.3 の決定の後） |
+| D | 読み取り（関係の直後）、締め切りの取り分、正規化、スレッドの配線、有効フラグの分岐、モック、テスト | 未着手 |
+| E | API（対象の状態、要注意の VM、変化の一覧、収集の状態）、文書、CHANGELOG | 未着手 |
+| F | スナップショットの大きさ（`layoutEx`） | 未着手（任意。E の後、実機の確かめの後） |
 
-各 PR は単独でマージでき、テストが通る状態にします。B → C → D の順に進め、E は C の後に行います。
+各 PR は単独でマージでき、テストが通る状態にする。B を最初に置くのは、2.3 の決定に実機の値が要るためである。道具を先に出して結果を見てから、表と保存の形を決める（`docs/development/backend-internals.md:92` の「新しいパスは、読み取り専用の確認の道具で実機を確かめてからマージする」に従う）。PDL の計画（`docs/plans/2026-11-27-pdl-pattern.md`）と同じ順序である。
 
 ## Context
 
-現在、VM とホストについて保存しているのは、名前、関係、一部の構成だけです。
+現在、VM とホストについて保存しているのは、名前、関係、一部の構成だけである。
 
-- 関係の読み取りは、VM の `runtime.host`・`datastore`・`network` などだけを読みます（`collectors/inventory.py:27-41` の `_PROPERTIES`）。
-- 構成の読み取りは、ホストの `connectionState` と ESXi の構成、VM の `connectionState`・テンプレートの判定・`config.changeVersion` を読みます（`collectors/inventory_config.py:36-40`・`96-105`）。ホストの接続の状態は読んでいますが、保存していません。
-- スナップショットの作成と削除は、イベントとタスクとして残ります。ただし、イベントの保持期間は既定で 7 日です（`settings.py:91-96`）。8 日より前に作られたスナップショットは、イベントからは見つけられません。
-- ホストの再起動は、定期的に集めた情報からは分かりません。切断と再接続のイベントで推測するしかありません。
+- 関係の読み取りは、VM の `runtime.host`・`datastore`・`network` などだけを読む（`collectors/inventory.py:27-41` の `_PROPERTIES`）。
+- 構成の読み取りは、ホストの `connectionState` と ESXi の構成、VM の `connectionState`・テンプレートの判定・`config.changeVersion` を読む（`collectors/inventory_config.py:36-40`・`96-105`）。ホストの接続の状態は読んでいるが、保存していない。
+- スナップショットの作成と削除は、イベントとタスクとして残る。ただし、イベントの保持期間は既定で 7 日である（`settings.py:91-95`）。8 日より前に作られたスナップショットは、イベントからは見つけられない。
+- ホストの再起動は、定期的に集めた情報からは分からない。切断と再接続のイベントで推測するしかない。
 
-提案レポートの見込みは、3 つの場面です。古いスナップショットを持つ VM を一覧にする。ホストが無応答になった後、起動時刻から再起動の有無と時刻を知る。ゲスト OS が応答しなくなった VM を見つける。障害調査の UX 改善（Issue #553）の詳細画面にも、現在の状態として表示できます。
+提案レポートの見込みは 3 つの場面である。古いスナップショットを持つ VM を一覧にする。ホストが無応答になった後、起動時刻から再起動の有無と時刻を知る。ゲスト OS が応答しなくなった VM を見つける。Issue #553 の詳細画面にも、現在の状態として表示できる。
 
 ## 1. 前提（コードで確かめたこと）
 
 ### 同期の流れ
 
-- `sync_inventory`（`services/inventory.py:429`）が、有効な vCenter を順に処理します（`_sync_enabled_vcenters`、`services/inventory.py:440`）。
-- 読み取りは専用のデーモンスレッドで行います（`read_vcenter_inventory`、`services/inventory.py:115`）。関係の読み取り（`collectors/inventory.py:63` の `read_inventory`）の後に、`after_relations` で構成の読み取りを続けます（`services/inventory.py:330` 以降の `read()` の中の `publish`）。
-- 関係と構成は、別々の `Future` で結果を返します。構成が失敗しても、関係の記録は残ります（同じ箇所）。
-- 同時に動くスレッドは `_WORKER_COUNT`（2、`services/inventory.py:54`）までです。締め切りは `inventory_sync_timeout_seconds`（既定 300）の 8 割です（`services/inventory.py:56`）。
-- 間隔は `inventory_sync_interval_seconds`（既定 600、`settings.py:57`）です。スケジューラーの `inventory_sync` ジョブが呼びます（`jobs/scheduler.py:421-428`）。
+- `sync_inventory`（`services/inventory.py:429`）が、有効な vCenter を順に処理する（`_sync_enabled_vcenters`、`services/inventory.py:440`）。
+- 読み取りは専用のデーモンスレッドで行う（`read_vcenter_inventory`、`services/inventory.py:115`）。`read()` の中で、締め切りを 1 回だけ決める（`services/inventory.py:354-358`。`inventory_sync_timeout_seconds` の 8 割）。関係の読み取り（`collectors/inventory.py:63`）の後に、`publish`（`services/inventory.py:360` 付近）が構成の読み取りを続ける。
+- `publish` は、構成が無効なら戻る（`services/inventory.py:364`）。`_sync_enabled_vcenters` も、構成が無効なら次の vCenter へ進む（`services/inventory.py:498`）。このため、構成を止めると、その中に置いた処理は動かない。
+- 関係と構成は、別々の `Future` で結果を返す。構成が失敗しても、関係の記録は残る。
+- `_reads` は構成の `Future` を持ち、その `thread` 属性で、スレッドが生きているかを見る（`services/inventory.py:64` の `_reads` の定義と、`:63-65` の `_ConfigFuture` の `thread` 属性）。同時に動くスレッドは `_WORKER_COUNT`（2、`services/inventory.py:54`）までである。
+- 間隔は `inventory_sync_interval_seconds`（既定 600、`settings.py:57`）である。スケジューラーの `inventory_sync` ジョブが呼ぶ（`jobs/scheduler.py:421-428`）。
+
+### 段 2 が締め切りを使い切る仕組み
+
+- 段 2（VM の詳細）は、締め切りまで VM の詳細を読み続ける（`collectors/inventory_config.py:184-190` の `read_vm_details` の締め切りの判定）。
+- 初回の同期では、比べる元の値が無いので、すべての VM が段 2 の対象になる（`select_vm_details`、`collectors/inventory_config.py:212-232`）。
+- 毎晩スナップショットを作るバックアップ製品の環境では、多くの VM の `config.changeVersion` が変わる。構成の計画書（`docs/plans/2026-11-26-config-snapshots.md` の 9 章）も、この場面を書いている。
+- したがって、構成の読み取りの後ろに状態の読み取りを置くと、スナップショットを見つけたいまさにその夜に、残り時間が 0 で失敗する。状態の読み取りは構成の前に置く（3.2）。
 
 ### 既存の構成の記録
 
-- 今の値の表は `InventoryConfigState`（`db/models.py:252`）です。`(vcenter_id, moid, category)` で一意の行に、正規化した値（JSON）、値のハッシュ、`change_version`、`verified_at` を持ちます。
-- 差分の表は `InventoryConfigDiff`（`db/models.py:271`）です。`element`・`attribute`・`old_value`・`new_value`・`changed_after`・`observed_at` を持ちます。
-- 差分の読み取り（`services/inventory_config_diffs.py:129` の `read_config_diffs`、`:200` の `get_inventory_config_diffs`）は、`vcenter_id` と `moid` で絞るだけで、種類（`category`）では絞りません。種類の表示名は `_CATEGORY_LABELS`（`:27-34`）にあります。
-- タイムラインのカードへの差分の添付（`services/incident_timeline_view.py:1326-1333`）も、`vcenter_id`・`moid` と時刻だけで絞ります。
-- 大量の変化の警告（`services/inventory_config.py:240-254`）は、種類ごとに、比べた行が 20 以上あり、半分以上が変わったときに出ます。
-- 保持期間の削除は `purge_old_inventory`（`services/inventory.py:528`）が行います。構成の差分は `inventory_config_retention_days`（既定 30、`settings.py:75`）で消えます。関係と管理対象は `event_retention_days` で消えます（`services/inventory.py:531-540`）。
-- 構成の読み取りは `inventory_config_enabled`（既定は真、`settings.py:74`）で止められます。
+- 今の値の表は `InventoryConfigState`（`db/models.py:252`）である。`(vcenter_id, moid, category)` で一意で、正規化した値（JSON）、値のハッシュ、`change_version`、`verified_at` を持つ。
+- 差分の表は `InventoryConfigDiff`（`db/models.py:271`）である。`element`・`element_label`・`attribute`（文字列）、`old_value`・`new_value`（Text）、`truncated`、`changed_after`・`observed_at` を持つ。種類と項目の名前は、表示のための辞書（`services/inventory_config_diffs.py:27-34` の `_CATEGORY_LABELS` と `:35` の `_ATTRIBUTE_LABELS`）で付ける。
+- 差分の一覧（`services/inventory_config_diffs.py:129` の `read_config_diffs`）は、`matching`（`:136-142`）で `target`・`changed_after`・`observed_at` だけを絞る。種類では絞らない。差分の API（`:200` の `get_inventory_config_diffs`）も、カードへの添付（`services/incident_timeline_view.py:1326-1333`）も、出力（`services/incident_timeline_export.py` の `change.diffs` を写す部分）も、この関数を通る。
+- 差分の API の `status`（`ok`・`not_recorded`・`disabled`）と `recorded_since` は、`InventorySyncState.config_first_success_at` と `config_last_success_at` から作る（`services/inventory_config_diffs.py:211-228`）。
+- 保存は `persist_inventory_config`（`services/inventory_config.py:53`）が行う。vm_config 専用の分岐を持つ（`:44` と `:97-114`）。`reset` は、vCenter の行を種類を問わず全部消す（`:63-66`）。
+- 新しく作られた行は、変化を作らない（`services/inventory_config.py:123-138`。`old is None` のとき `new_rows` に入れるだけ）。
+- 大量の変化の警告は、種類ごとに、比べた行が 20 以上あり、半分以上が変わったときに出る（`services/inventory_config.py:240-254`）。
+- 保持期間の削除は `purge_old_inventory`（`services/inventory.py:528`）が行う。構成の差分は、`inventory_config_retention_days`（既定 30、`settings.py:75`）で消える（`:541-546`）。関係と管理対象は `event_retention_days` で消える（`:531-540`）。
+- 状態の失敗の記録は `_record_failure`（`services/inventory.py:284`）が行う。今は関係と構成の 2 通りだけを分けている（`:299-326` 付近）。読み取りの例外と、利用者へ出す文言は `_READ_ERRORS`（`services/inventory.py:88-97`）にある。
+- 構成の読み取りは `inventory_config_enabled`（既定は真、`settings.py:74`）で止められる。
 
 ### 読み取りの仕組み
 
-- 構成の段 2（VM の詳細）は、`config.changeVersion` が変わった VM だけを読みます（`collectors/inventory_config.py:212` の `select_vm_details`）。電源・Tools・ハートビートの変化が `changeVersion` に出るかは、確かめていません。このため、本書の状態は段 2 の仕組みを使わず、毎回すべての VM とホストを読みます（3 章）。
-- プロパティは `property_spec(kind, paths)` で作ります（`collectors/property_specs.py:19`）。`pathSet` は必ず list にします（PR #399 の注意。`property_specs.py` の冒頭に理由があります）。
-- 直列化のテストには `tests/collectors/conftest.py:45` の `serialize_retrieve_call` を使います。
-- 確かめの道具は `scripts/probe_inventory_config.py` にあり、テストは `tests/test_probe_inventory_config.py` にあります。本書の道具も同じ形にします。
-- 模擬の構成は `mocks/mock_inventory.py:102` の `mock_inventory_config` にあります。
+- プロパティは `property_spec(kind, paths)` で作る（`collectors/property_specs.py:19`）。`pathSet` は必ず list にする（PR #399 の注意）。
+- 直列化のテストには `tests/collectors/conftest.py:45` の `serialize_retrieve_call` を使う。
+- `PropertyRow.get` は、propSet に無いときも、missingSet に入ったときも None を返す（`collectors/inventory_config.py:84-87`）。そのため、状態の正規化では `row.missing` を先に見て、2 つを区別する。
+- 確かめの道具は `scripts/probe_inventory_config.py` にあり、テストは `tests/test_probe_inventory_config.py` にある。本書の道具も同じ形にする。
+- 模擬の構成は `mocks/mock_inventory.py:102` の `mock_inventory_config` にある。
 
-### pyVmomi の型（`.venv` の定義で確かめました）
+### pyVmomi の型（`.venv` の定義で確かめた）
 
 | パス | 型 | 補足 |
 |---|---|---|
-| VM の `runtime.powerState` | `vim.VirtualMachine.PowerState` | 必須。電源の状態 |
-| VM の `snapshot` | `vim.vm.SnapshotInfo` | 任意。`rootSnapshotList`（`vim.vm.SnapshotTree[]`）を再帰でたどる |
+| VM の `runtime.powerState` | `vim.VirtualMachine.PowerState` | 必須（任意ではない） |
+| VM の `snapshot` | `vim.vm.SnapshotInfo`（任意） | `rootSnapshotList`（`vim.vm.SnapshotTree[]`）を再帰でたどる |
 | `vim.vm.SnapshotTree` の `createTime`・`childSnapshotList` | 日時・再帰の配列 | `name`・`description` は保存しない（3 章） |
-| VM の `guest.toolsRunningStatus` | 文字列（列挙の定義は `guestToolsNotRunning`・`guestToolsRunning`・`guestToolsExecutingScripts`） | |
-| VM の `guest.toolsVersionStatus2` | 文字列 | 列挙の定義ではなく文字列。`guestToolsNotInstalled` などの値は、実機で一覧を確かめます |
-| VM の `summary.quickStats.guestHeartbeatStatus` | `vim.ManagedEntity.Status`（`gray`・`green`・`yellow`・`red`） | `summary` の部分型を経由するパス |
-| VM の `layoutEx` | `vim.vm.FileLayoutEx`（任意） | `file[].size`（long）、`snapshot[].key`・`dataKey`・`memoryKey`、`disk[].chain[].fileKey` を持つ（E の PR で使います） |
-| ホストの `runtime.bootTime` | `vmodl.DateTime`（任意） | 切断中は None になりえます |
-| ホストの `runtime.inMaintenanceMode` | 真偽 | |
-| ホストの `runtime.connectionState` | `vim.HostSystem.ConnectionState` | 既に読んでいます（`collectors/inventory_config.py:36-40`） |
+| VM の `guest.toolsRunningStatus` | 文字列（`guestToolsNotRunning`・`guestToolsRunning`・`guestToolsExecutingScripts`） | `guest` が未設定のときの返り方は未確認 |
+| VM の `guest.toolsVersionStatus2` | 文字列 | 値の一覧は列挙 `vim.vm.GuestInfo.ToolsVersionStatus` の 8 つ（`guestToolsNotInstalled`・`guestToolsNeedUpgrade`・`guestToolsCurrent`・`guestToolsUnmanaged`・`guestToolsTooOld`・`guestToolsSupportedOld`・`guestToolsSupportedNew`・`guestToolsTooNew`）。実機では分布だけを確かめる |
+| VM の `guestHeartbeatStatus` | `vim.ManagedEntity.Status`（任意） | VM の最上位のプロパティ（`_typeinfo_vim.py` の `vim.VirtualMachine` の定義）。`summary.quickStats.guestHeartbeatStatus` と同じ型だが、部分型を経由しないため、こちらを使う |
+| VM の `layoutEx` | `vim.vm.FileLayoutEx`（任意） | `file[].size`、`snapshot[].key`・`dataKey`・`memoryKey`、`snapshot[].disk[].chain[].fileKey`、`disk[].chain[].fileKey` を持つ（F の PR で使う） |
+| ホストの `runtime.bootTime` | `vmodl.DateTime`（任意） | 切断中は None になりうる |
+| ホストの `runtime.inMaintenanceMode` | 真偽（必須） | |
+| ホストの `runtime.connectionState` | `vim.HostSystem.ConnectionState`（必須） | 既に読んでいるが、保存していない（Issue #564 の本文が保存を求めている） |
+| VM の `name`・`summary.config.template`・`runtime.connectionState` | 既存の読み取りと同じ | 持ち越しの判定、テンプレートの除外、名前の写しに使う（3.2 で読む一覧に入れる） |
 
-型の定義にあることを確かめただけです。次の値は、まだ確かめていません。
+型の定義にあることを確かめただけである。次の値は、まだ確かめていない。
 
-- `gray` が何を表すか。電源が切れた VM で、ハートビートがどの値で返るか。
-- `guestToolsNotInstalled` のときに、`guestToolsNotRunning` が返るか。
+- `gray` が何を表すか。電源が切れた VM のハートビートがどの値で返るか。
+- 入れ子のパスの親が未設定のとき（例: `guest` が無いときの `guest.toolsRunningStatus`）、そのパスが propSet に無いか、None か。
+- スナップショットが無い VM で、`snapshot` が propSet に無いか、None か。
 - `bootTime` が再起動以外で変わるか。
-- スナップショットが無い VM で、`snapshot` が `propSet` に無いか、None か。
-- 電源を入れた直後と、Tools を更新した直後に、どの値が返るか。
 
 ### プラグイン API の現状
 
-- 状態の種類を外部のプラグインに出す口はありません。`DataKind` は `Literal["event", "metric", "log"]` です（`packages/plugin-api/src/vcenter_event_assistant_plugin_api/__init__.py:32`）。
-- `CollectionBatch` は既定値のあるフィールドだけで作られています。後から足した `event_range` も任意のフィールドです（`__init__.py:167-175`）。
-- 版は `PLUGIN_API_VERSION = 1` です（`__init__.py:31`）。ホストは版の一致を見ます（`packages/plugin-api/src/vcenter_event_assistant_plugin_api/validation.py:102`）。`data_kinds` は既知の 3 つだけを受け付けます（`validation.py:130`）。
-- 任意のフィールドを足して版を上げなかった先例は、`packages/plugin-api/CHANGELOG.md:94` にあります。
+- 状態の種類を外部のプラグインに出す口は無い。`DataKind` は `Literal["event", "metric", "log"]` である（`packages/plugin-api/src/vcenter_event_assistant_plugin_api/__init__.py:32`）。
+- 版は `PLUGIN_API_VERSION = 1` である（`__init__.py:31`）。ホストは版の一致を `api_version` で比べる（`validation.py:102`）。`data_kinds` は既知の 3 つだけを受け付ける（`validation.py:130`）。
+- 先例がある。CHANGELOG の 1.3.0（`packages/plugin-api/CHANGELOG.md:92`）は、版を上げずに `DataKind="log"` と `CollectionBatch.logs` を足している。
 
 ## 2. 決めること
 
 ### 2.1 現在の状態の保存先（#561・#562・#564・#565 に共通）
 
-案は 2 つあります。
+案は 2 つである。
 
-- **案 A: 構成の記録の表に種類を加えます。** `inventory_config_states` に `vm_state`・`host_state` などの種類を加え、変化は `inventory_config_diffs` に入れます。
-- **案 B: 新しい表を 2 つ作ります。** 今の値の表 `inventory_entity_states` と、変化の表 `inventory_entity_state_changes` です。読み取りのスレッド、接続、値のハッシュ（`collectors/config_values.py:33`）、正規化の版、再設定の規則は共有します。新しく書くのは保存と差分の部分です。
+- **案 A: 構成の記録の表に種類を加える。** `inventory_config_states` に `vm_state`・`host_state` などの種類を加え、変化は `inventory_config_diffs` に入れる。
+- **案 B: 新しい表を 2 つ作る。** 今の値の表 `inventory_entity_states` と、変化の表 `inventory_entity_state_changes` を作る。読み取りのスレッド、接続、値のハッシュ（`collectors/config_values.py:33`）、正規化の版の考え方は共有する。保存と差分の部分を新しく書く。
+
+前版の「差分の一覧は 3 か所以上に絞り込みが要る」は、誤りだった。差分の API・カードへの添付・出力は、すべて `read_config_diffs`（`services/inventory_config_diffs.py:129`）を通る。種類の条件を `matching`（`:136-142`）に 1 つ足せば、3 つの経路を覆える。保持期間も、`purge_old_inventory`（`services/inventory.py:541-546`）に種類の条件を足せば分けられる。
 
 | 観点 | 案 A | 案 B |
 |---|---|---|
-| 変更の量 | 小さいです。表の数は増えず、種類と持ち越しの規則を足します | 中くらいです。表 2 つ、移行 1 つ、保存の関数（見込みで 300 行前後） |
-| 再利用 | 保存・再設定・持ち越し・時刻の意味をそのまま使えます | 共有の部品を取り出して使います。再設定の規則は写します |
-| 構成の差分への混入 | 種類で絞る処理を、差分の一覧・カードへの添付・出力の 3 か所以上に足す必要があります（1 章の `services/inventory_config_diffs.py:129` と `services/incident_timeline_view.py:1326-1333`）。漏れると、電源や Tools の変化が「構成の差分」の欄とカードに出ます | 混入しません。構成の差分の欄とカードは今のままです |
-| 警告 | 種類ごとの割合で判定するため、VM の電源を一斉に切ると、Tools とハートビートの変化で「大量の変化」の警告が誤って出ます | 警告を別に持てます |
-| 有効・無効 | 構成の読み取りと同じ `inventory_config_enabled` で止まります。構成を止めると状態も止まります | 状態専用の有効フラグを持てます |
-| 保持期間 | `inventory_config_retention_days`（30 日）と同じになります | 状態専用に決められます（例: 再起動の履歴を長く残す。Issue #577 と合わせる） |
-| 移行 | 列を足すだけで済みます | 表 2 つを作ります |
+| 変更の量 | 小さい。表は増えない。種類の絞り込み（`matching` の 1 行）、保持期間の条件、`persist_inventory_config` の分岐の追加で済む | 大きい。表 2 つ、移行 1 つ、保存の関数、状態専用の失敗の記録、例外の型、API の経路（下の 1 の一覧） |
+| 差分の表の形 | 合わない（下の 1） | 合う。状態の表の形を、後続の Issue の形に合わせて決められる |
+| 記録の始まりと status | 構成と共有する。状態の読み取りの失敗や有効フラグが、構成の `status`（`disabled`・`not_recorded`）に混ざる（下の 2） | 状態の `status` と `recorded_since` を別に持つ |
+| 保存の処理 | 構成専用の作りに、状態を載せる。`reset` は vCenter の行を種類を問わず消す（`services/inventory_config.py:63-66`）。状態の行を別の時刻で保存すると、互いの行を消し合う（下の 3） | 状態専用の保存の関数を持つ。`reset` の範囲が状態の表だけになる |
+| 警告 | 同じ。種類ごとの割合の判定に、電源の変化で一斉に変わる値が入る（2.3 の 11） | 同じ（判定の内容は別に決める） |
+| 有効・無効 | 読み取りの有効フラグは別に持てる。ただし、保存の分岐は構成と共有する | 有効フラグを別に持てる |
+| 保持期間 | 種類の条件を足して別に決められる | 状態専用に決められる |
 
-**推す案は B です。** 理由は次の 3 つです。
+**推す案は B のままである。** ただし、理由は前版と変わる。次の 3 つが本当の理由である。
 
-1. 構成の差分の読み取りは、種類で絞らずに対象の moid で引いています（1 章）。状態を同じ表に入れると、利用者が「構成」と見ている欄に、ハートビートの変化が混ざります。絞り込みを後から足すと、絞り忘れが起きえます。
-2. 変化の性質が違います。構成は、利用者が変えた値を記録します。状態は、電源や Tools のように、運用の中で頻繁に変わる値を含みます。警告の判定、保持期間、有効フラグを別々に決められるほうが、運用の判断がしやすくなります。
-3. 共有する部品は多いです。読み取りの仕組み、値のハッシュ、正規化の版、接続の失敗の記録、再設定の規則は、表が別でも使えます。増えるのは保存と差分の部分だけで、見込みでは構成の保存（`services/inventory_config.py` の 254 行）より小さくなります。
+1. **差分の表の形が状態に合わない。** `inventory_config_diffs` は、`element`・`element_label`・`attribute`・Text の値・`truncated` を持つ（`db/models.py:271-291`）。構成の差分の値は `diff_config`（`collectors/config_values.py:329`）が作る形である。状態には、`kind = reboot`（再起動）、`occurred_at`（ホストの時計での再起動の時刻）、要素の削除と追加の対、値の大きさの上限の規則が要る。これを同じ表に入れると、構成の差分の意味が変わる。後続の #561（センサー）と #562（LUN）の要素の扱いも、構成の要素（ディスクや NIC の `key`）とは違う。
+2. **記録の始まりと status を共有してしまう。** 差分の API の `status` と `recorded_since` は、構成の `config_first_success_at` と `config_last_success_at` から作る（`services/inventory_config_diffs.py:211-228`）。状態を同じ表に入れると、状態の読み取りが一度も成功していなくても構成の `status` が `ok` になるか、逆に、状態の有効フラグを切ると構成の `status` が `disabled` になる。状態には、構成とは別の記録の始まりが要る。
+3. **保存の処理が構成専用である。** `persist_inventory_config` は vm_config 専用の分岐を持つ（`services/inventory_config.py:44` と `:97-114`）。`reset` は vCenter の行を種類を問わず全部消す（`:63-66`）。状態を同じ関数に載せると、構成の再設定が状態の行を消し、状態の再設定が構成の行を消す。案 A で保存を分けるなら、結局、状態専用の保存の関数が要る。
 
-案 A を選ぶなら、構成の差分の欄に状態の変化も出してよい、と決めることになります。その場合でも、種類で絞る処理は 3 か所に足す必要があります。
+案 B の欠点も明記する。次の作業が増える。
 
-### 2.2 状態を出力する種類をプラグイン API に加えるか
+- 3 つ目の `Future` と、それを待つ関数（`_read_with_timeout` の拡張）
+- `_record_failure` の状態の分岐（`services/inventory.py:284-326`）と、状態専用の列
+- 新しい例外の型（状態の読み取りのタイムアウトと、結果が返らないこと）と、`_READ_ERRORS`（`services/inventory.py:88-97`）への追加
+- `tests/test_collection_error_records.py` の一覧と、`frontend/src/utils/collectionErrorMessage.ts` の文言
+- 変化の一覧の期間の境界の処理、`status` と `recorded_since`、API のスキーマ
+- 設定の vCenter の一覧の収集の状態の表示（画面）
+- 模擬のモード（`mocks/mock_inventory.py`）
 
-**本書では加えません。** 理由は次のとおりです。
+行数の見込みは、PR ごとに 10 章に書く。案 A の変更は、この大部分を省ける。ただし、上の 1〜3 の問題を解くために、結局は分岐と専用の保存が要る。
 
-- #561・#562・#564・#565 は、どれも組み込みの pyVmomi の読み取りで取れます。外部のプラグインを通す必要がありません。
-- 種類を足すには、`DataKind` を広げ、ホストの検証（`validation.py:130`）も広げる必要があります。新しいホストは新しい種類を受けられますが、古いホストは、その種類を宣言したプラグインを拒みます。そのため、ホストを先にリリースし、プラグインを後から宣言する順になります。
-- 版は `PLUGIN_API_VERSION = 1` のままにできる見込みです。任意のフィールドの追加は版を上げずに行われた先例があります（`CHANGELOG.md:94`）。ただし、その先例は `CollectionBatch` へのフィールドの追加です。`DataKind` の拡張が版の一致の検証（`validation.py:102`）に影響しないかは、実装のときにテストで確かめます。
-- 外部のプラグインが状態を出す必要が出たら、別の計画として扱います。今回は範囲外にします。
+### 2.2 状態を出力する種類をプラグイン API に加えるか（利用者が決める）
 
-### 2.3 そのほかに利用者が決めること
+**推奨は、今回は加えないことである。** 理由は次のとおりである。
 
-1. **変化の履歴の保持期間。** 本書は既定を 30 日とし、設定名を `inventory_state_retention_days` にすることを提案します。再起動の履歴を、Issue #577 の材料と合わせてさらに長くするかは、後で決めます。
-2. **状態の有効フラグを別にするか。** 本書は `inventory_state_enabled`（既定は真）を別に持つことを提案します。構成の読み取りを止めても、状態の読み取りは続けられます。
-3. **ちらつきの扱い。** ハートビートや Tools の状態が、観測のたびに一時的に変わると、変化の行が増えます。本書は、1 回の観測で変わったら記録する案（簡単）と、連続して 2 回の観測で同じ値になったら確定する案（ちらつきを抑える）を挙げます。どちらにするかは、実機で 2 回読んだ結果を見て決めます（9 章）。
-4. **ホストの起動時刻の許容差。** `bootTime` が観測のたびに秒の単位で動くかどうかは、未確認です。動くなら、差が許容差より小さいときは変化にしないようにします。案は 60 秒です。
-5. **画面に出すかどうか。** 本書は画面を増やしません。API と、既存の収集の状態の欄（設定の vCenter の一覧）に、状態の読み取りの状態だけを出します。対象ごとの表示は #553 の詳細画面で行います。
-6. **スナップショットの大きさを取るかどうか。** 取る場合は E の PR で、今の値だけを保存します（8 章）。
-7. **電源が切れた VM の値。** 電源が切れている間の Tools とハートビートを、そのまま記録するか（本書の案）、持ち越すか。
+- #561・#562・#564・#565 は、どれも組み込みの pyVmomi の読み取りで取れる。外部のプラグインを通す必要がない。
+- `DataKind` を広げると、ホストを先にリリースし、プラグインを後から宣言する順になる。古いホストは、新しい種類を宣言したプラグインを `data_kinds` の検証（`validation.py:130`）で拒む。
+- 先例（CHANGELOG 1.3.0）のとおり、版を上げずに広げることはできる見込みである。ただし、`DataKind` を広げた場合の検証への影響は、実装のときにテストで確かめる。
+- Issue #579 は、これを「決めること」にしている。本書は推奨を示すだけで、決定は利用者が行う。
+
+**別の案:** `DataKind` に `"state"` を加える。外部のプラグインが状態を出せるようになる。ただし、今の 4 つの Issue の範囲では必要がない。
+
+### 2.3 利用者が決めること
+
+各項目に、選択肢と推奨を付ける。決めるべき時期も書く。「B の後」は、実機の確かめ（PR B）の結果を見てから決めることを表す。
+
+1. **保存先:** 案 B（推奨）か、案 A か（2.1）。
+2. **プラグイン API に状態の種類を加えるか:** 加えない（推奨）か、`DataKind` に `"state"` を加えるか（2.2）。
+3. **変化の履歴の保持期間:** 30 日（推奨。`inventory_state_retention_days`）か、別の日数か。Issue #577 の材料と合わせて長くするかは後で決める。
+4. **状態の有効フラグ:** 構成とは別の `inventory_state_enabled`（既定は真。推奨）か、構成の有効フラグと共有するか。
+5. **締め切りの取り分:** 状態の読み取りに、締め切り（`inventory_sync_timeout_seconds` の 8 割の 240 秒）のうち何秒を与えるか。推奨は、状態の読み取りに 60 秒（全体の 300 秒の 2 割）を与え、構成は残りを使うことである。状態が時間切れになったら、状態の失敗として記録し、関係と構成は残す。
+6. **ちらつき（ハートビートや Tools の一時的な変化）:** 1 回の観測で変わったら記録する（簡単）か、2 回連続で同じ値になったら確定する（推奨は、実機の結果を見てから）か。2 回確定にする場合は、保留中の値を持つ列が要る。
+7. **ホストの起動時刻の許容差:** 差が 60 秒未満の揺れを変化にしない（推奨）か、許容差を置かず、秒の単位で比べるか。許容差を置くと、比べ方はハッシュではなく差の計算になる（3.3）。実機で 2 回読んだ結果で決める。
+8. **電源が切れた VM のハートビートと Tools:** 電源が切れていることを表す値（`reason = powered_off`）で記録する（推奨）か、持ち越すか、None にするか。電源を切ると、`vm.power`・`vm.tools`・`vm.heartbeat` の 3 キーが同時に変わる。
+9. **`vm.power` の変化を履歴に残すか:** 残す（推奨。対象の欄で、電源の変化を見られる）か、残さないか（イベントと重なる）。Issue #564 の提案にはないキーである。
+10. **ホストの接続の状態（`host.connection`）:** 今の値だけを保存する（推奨）か、保存しないか。履歴は、切断と再接続のイベントで分かる。Issue #564 は保存を求めている。このキーだけは、切断中も持ち越さない（読めた値そのものが接続の状態だから）。
+11. **毎晩のスナップショット（バックアップ製品）:** スナップショットの数の変化を履歴に残す（推奨は残す。夜ごとに 2 行ずつ増える）か、作成日時が一定より古いものだけを「古いスナップショット」として数えるか。後者なら、`vm.snapshots` に `old_count`（一定の日数より古い数）を加える案がある。
+12. **警告の数え方:** キーごとに、そのキーの比べた行に対する割合で数える（推奨）か、電源の変化と同じ観測で変わった Tools とハートビートを数えないか。前者では、VM を一斉に電源オフにすると、Tools とハートビートの警告が出る。それは意図した表示だと説明する。
+13. **画面:** 設定の vCenter の一覧の収集の状態に、状態の最後の成功と失敗を出す（推奨）か、画面を変えないか。対象ごとの表示は Issue #553 で行う。
+14. **要素が見えなくなったときの扱い:** 要素の行を消し、履歴に残すキーでは「削除」の変化を作る（推奨）か、履歴に残さず行だけ消すか（3.5）。
+15. **値の大きさの上限:** 1 行の値の JSON は 1,024 バイトまでにし、超えたら切り詰めて `truncated` を真にする（推奨。構成の差分の 1,024 文字と同じ）か、別の値にするか。
+16. **警告と失敗に関する規則:** 新しく作られた行は変化を作らない（構成と同じ。確定した規則として扱う）。
 
 ## 3. 読むプロパティと保存する値
 
 ### 3.1 キーと値
 
-状態は、対象ごと・キーごとに 1 行の今の値を持ちます。キーは、関連する属性をまとめた名前にします。
+状態は、対象ごと・キーごと・要素ごとに 1 行の今の値を持つ。要素（`element`）は、キーの中で同じ対象の複数の部品を区別する ID である。VM とホストのキーは、要素を持たない（`element` は空文字）。要素は #561（センサー）と #562（LUN）で使う（3.5）。
 
-| キー | 対象 | 元の属性 | 値（JSON） | 持ち越し |
+| キー | 対象 | 元の属性 | 値（JSON） | 履歴 | 持ち越し（接続していない場合） |
+|---|---|---|---|---|---|
+| `vm.power` | VM | `runtime.powerState` | `{"power_state": "poweredOn"}` | 残す（2.3 の 9） | 持ち越す（VM が接続していない場合） |
+| `vm.tools` | VM | `guest.toolsRunningStatus`・`guest.toolsVersionStatus2` | `{"running": "...", "version": "..."}` | 残す | 持ち越す |
+| `vm.heartbeat` | VM | `guestHeartbeatStatus` | `{"status": "green"}`。電源が切れた VM は 2.3 の 8 の値 | 残す（2.3 の 6） | 持ち越す |
+| `vm.snapshots` | VM | `snapshot.rootSnapshotList` | `{"count": 2, "oldest_created_at": "2026-11-01T01:00:00Z"}` | 残す（2.3 の 11） | 持ち越す |
+| `host.boot` | ホスト | `runtime.bootTime` | `{"boot_time": "2026-12-01T03:00:00Z"}` | 残す（再起動の行を作る） | 持ち越す |
+| `host.maintenance` | ホスト | `runtime.inMaintenanceMode` | `{"in_maintenance": false}` | 残す | 持ち越す |
+| `host.connection` | ホスト | `runtime.connectionState` | `{"connection_state": "connected"}` | 今の値だけ（2.3 の 10） | 持ち越さない |
+
+- キーを分けるのは、変化の行を小さくするためである。ハートビートのちらつきが、Tools のバージョンの行を巻き込まないようにする。
+- スナップショットの名前と説明は、保存しない。名前には業務の情報が入りうるためである。
+- 時刻は、UTC の ISO 8601 の文字列にし、秒の単位にそろえる。`PropertyRow` の値は datetime のまま渡される。既存の `_scalar`（`collectors/config_values.py:37-44`）は datetime を扱えず TypeError になるため、状態の正規化では、日時を文字列にする処理を先に置く。
+- `vm.snapshots` の `count` は、`rootSnapshotList` を再帰でたどって数える。深さの上限は 64 段とする（循環の防御）。`oldest_created_at` は、すべてのノードの `createTime` の最小値である。
+- VM のテンプレートは除く（`collectors/inventory.py` の `summary.config.template` の判定と同じ）。
+- 1 つの VM の電源を切ると、`vm.power`・`vm.tools`・`vm.heartbeat` が同じ観測で変わる。警告の数え方は 2.3 の 12 で決める。
+
+### 3.2 読み方と置き場所
+
+- **置き場所は、関係の読み取りの直後、構成の読み取りの前である。** 同じスレッドで、3 つ目の `RetrievePropertiesEx` を行う。構成の段 2 の締め切りの使い切りを避けるため（1 章）、構成より前に置く。
+- **締め切りの取り分。** 状態の読み取りは、締め切りの一部（2.3 の 5 の既定は 60 秒）を与えられる。構成の締め切り（`services/inventory.py:354-358` の `deadline`）は、今までどおり `read()` の始めに決める。構成の締め切りは、状態の読み取りが使った時間を含めた絶対時刻のままにする。状態が時間切れになったら、状態の失敗として記録し、構成は残りの時間で読む。
+- **有効フラグの分岐。** 今の `publish`（`services/inventory.py:360-364`）は、構成が無効なら戻る。この分岐の前に、状態の読み取りを行う。状態が有効なら、構成が無効でも状態は読む。`_sync_enabled_vcenters` の `continue`（`services/inventory.py:498`）も、構成と状態の両方が無効のときだけ飛ばす形に変える。
+- **Future と待ち合わせ。** 状態の `Future` は、構成の `_ConfigFuture` と同じ形で作る。`_reads` は、スレッドを持つ `Future` を 1 つ持つ。どちらの `Future` がスレッドを持つかは、実装のときに決める（`_reads` の枠は、スレッドが生きている間は空けない）。待ち合わせは、関係を保存した後に行う（`_read_with_timeout` の残り時間の計算を、状態の分も含める）。
+- **読むプロパティ。** 状態の読み取りは、次のパスを読む。
+  - VM: `name`・`summary.config.template`・`runtime.connectionState`・`runtime.powerState`・`guest.toolsRunningStatus`・`guest.toolsVersionStatus2`・`guestHeartbeatStatus`・`snapshot`
+  - ホスト: `name`・`runtime.connectionState`・`runtime.bootTime`・`runtime.inMaintenanceMode`
+  - `name`・`runtime.connectionState`・`summary.config.template` は、持ち越しの判定、テンプレートの除外、名前の写しに必要である。構成の読み取りは別の要求なので、そこで読んだ値は使えない。
+- **毎回すべてを読む。** `changeVersion` による絞り込みは使わない。電源・Tools・ハートビートの変化が `changeVersion` に出るかは確かめていない。
+- **パスの失敗。** どれか 1 つのパスが `InvalidProperty` で拒まれたら、状態の読み取りの失敗として記録する。関係と構成は残す。失敗した要求の中のどのパスかは、実機の道具（9 章）で分かるようにする。
+- **直列化。** 要求の全体を `serialize_retrieve_call`（`tests/collectors/conftest.py:45`）で直列化し、テストで確かめる（PR #399 の注意）。
+- **`missingSet` を見る。** `PropertyRow.get` は、propSet に無いときも missingSet に入ったときも None を返す（`collectors/inventory_config.py:84-87`）。状態の正規化は、`row.missing` を先に見て区別する（3.3 の表）。
+
+### 3.3 propSet に無い・missingSet に入った・None の扱い
+
+`snapshot` や `guestHeartbeatStatus` は任意のプロパティで、propSet に無いことがある。一方、権限などで読めなかったものは missingSet に入る。両者を同じに扱うと、スナップショットを全部消した VM の数が 1 のまま残る。以下をキーごとに区別する。
+
+| キー | propSet に無い（未設定） | missingSet に入った（読めなかった） | None（値が空） |
+|---|---|---|---|
+| `vm.power` | 持ち越す（必須のはずなので、読めなかったとみなす） | 持ち越す | 持ち越す |
+| `vm.tools` | 接続していれば `running` と `version` を `not_reported` にして記録する。接続していなければ持ち越す | 持ち越す | `not_reported` として記録する |
+| `vm.heartbeat` | 電源が切れていれば `reason = powered_off`。電源が入っていれば `reason = not_reported` として記録する | 持ち越す | `reason = not_reported` として記録する |
+| `vm.snapshots` | 接続していれば、`{"count": 0, "oldest_created_at": null}` として記録する（1 から 0 への変化が出る）。接続していなければ持ち越す | 持ち越す | `count = 0` として記録する |
+| `host.boot` | 接続していれば持ち越し、件数を道具で確かめる（未確認） | 持ち越す | 持ち越す |
+| `host.maintenance` | 持ち越す（必須のはずなので） | 持ち越す | 持ち越す |
+| `host.connection` | 持ち越さない（必須のはずなので、未設定は読めなかったとみなし、警告を残す） | 警告を残す | 警告を残す |
+
+- `vm.snapshots` の「未設定は 0 件」は、道具で確かめてから固定する。propSet に無いのが「スナップショットが無い」のか「読めなかった」のかは、実機の道具（9 章）で、スナップショットを作る前後の値を見て判定する。
+- 入れ子のパス（`guest.toolsRunningStatus`）の親（`guest`）が未設定のとき、パスが propSet に無いか None かは未確認である。道具の出力に、パスごとの「propSet に無い」「missingSet に入った」「None」の件数を入れる。
+- 持ち越しは、構成と同じく `verified_at` を動かさない。持ち越したキーの変化は、再び読めた回に `changed_after` として前の `verified_at` を使う。
+
+### 3.4 比べ方と変化の規則
+
+- 値は、辞書・文字列・数値・真偽・None だけにする。列挙は文字列にする。
+- 比べるのは、値の JSON から作る `value_hash`（`collectors/config_values.py:33` の方法）である。ハッシュが同じなら、値も `verified_at` も変えない（`verified_at` だけは、観測のたびに進める）。
+- 履歴に残すキーで、値が変わったら、変化の行を作る。`old_value` と `new_value` は、値の JSON の文字列である。
+- **再起動:** `host.boot` の値が前の値より新しくなったとき、`kind = reboot` の行を作る。`occurred_at` は、新しい `boot_time` である。ホストの時計の時刻であり、アプリの時計（`changed_after`・`observed_at`）とは別の時計なので、表示の幅とは別に扱う（3.6）。
+- **変化の幅:** 構成と同じ意味にする。`changed_after` は前の値の `verified_at`、`observed_at` は今回の観測の時刻である。
+- **名前の写し:** 変化の行には、`entity_name` と `entity_type` を写す。`inventory_objects` は、削除の処理（`services/inventory.py:535-537`。削除の印の付いた行だけ）で消えるため、結合に頼らない。
+- **vCenter の入れ替わり:** `state_instance_uuid` が変わったら、その vCenter の今の値を、この状態の表だけ消して、やり直す。構成の表は消さない（2.1 の 3）。
+- **初回の同期と、新しい VM:** 行が無いときは、変化を作らず、行だけ作る（構成と同じ）。C の PR のテストで、この両方を確かめる。
+
+### 3.5 要素（`element`）と、キーごとの規則
+
+一意のキーは `(vcenter_id, moid, key, element)` とする。`element` は 512 文字までの文字列で、要素が無いキーは空文字にする。
+
+| キー | 要素 | 履歴 | 比べ方 | 今の値だけのとき |
 |---|---|---|---|---|
-| `vm.power` | VM | `runtime.powerState` | `{"power_state": "poweredOn"}` | 接続していない VM だけ持ち越す |
-| `vm.tools` | VM | `guest.toolsRunningStatus`・`guest.toolsVersionStatus2` | `{"running": "...", "version": "..."}` | 接続していない VM だけ持ち越す |
-| `vm.heartbeat` | VM | `summary.quickStats.guestHeartbeatStatus` | `{"status": "green"}`。電源が切れている VM は `{"status": null, "reason": "powered_off"}` | 接続していない VM だけ持ち越す |
-| `vm.snapshots` | VM | `snapshot.rootSnapshotList` | `{"count": 2, "oldest_created_at": "2026-11-01T01:00:00Z"}` | 接続していない VM だけ持ち越す |
-| `host.boot` | ホスト | `runtime.bootTime` | `{"boot_time": "2026-12-01T03:00:00Z"}` | 切断中のホストは持ち越す |
-| `host.maintenance` | ホスト | `runtime.inMaintenanceMode` | `{"in_maintenance": false}` | 切断中のホストは持ち越す |
+| `vm.power` | なし | 残す | ハッシュ | |
+| `vm.tools` | なし | 残す | ハッシュ | |
+| `vm.heartbeat` | なし | 残す（2.3 の 6） | ハッシュ（確定のための保留は 2.3 の 6 次第） | |
+| `vm.snapshots` | なし | 残す（2.3 の 11） | ハッシュ | |
+| `host.boot` | なし | 残す（再起動の行） | 秒の単位の差（2.3 の 7 次第） | |
+| `host.maintenance` | なし | 残す | ハッシュ | |
+| `host.connection` | なし | 残さない | 今の値だけ | 残さない（今の値の行だけ） |
+| #561 センサー（案） | センサーの ID（`sensor` の key。名前は値に入れる） | 状態の変化だけ残す | 状態（緑・黄・赤）のハッシュ | 数値（温度など）は今の値だけにする |
+| #562 LUN（案） | LUN の正規の名前。512 文字を超えたら SHA-256 の先頭 32 文字 | パスの数の変化を残す | ハッシュ | |
+| #565 時刻・証明書・ライセンス（案） | ホストの時刻は要素なし。ライセンスは、ライセンスのキーの SHA-256 の先頭 32 文字（キーそのものは保存しない） | 期限の変化は残す。時刻のずれは今の値だけ | 期限はハッシュ。時刻のずれは今の値だけ | 時刻のずれ |
 
-- キーを分けるのは、変化の行を小さくするためです。ハートビートのちらつきが、Tools のバージョンの行を巻き込まないようにします。
-- スナップショットの名前と説明は、保存しません。数と最も古い作成日時だけにします。名前には業務の情報が入りえるためです。
-- 時刻は、UTC の ISO 8601 の文字列にし、秒の単位にそろえます。
-- `vm.snapshots` の `count` は、`rootSnapshotList` を再帰でたどって数えます。`oldest_created_at` は、すべてのノードの `createTime` の最小値です。
-- VM のテンプレートは除きます（関係の読み取りと同じです。`collectors/inventory.py` の `summary.config.template` の判定）。
+- **要素が見えなくなったとき。** 対象（ホスト）は見えているのに、要素が観測から消えたら、その要素の今の値の行を消す。履歴に残すキーでは、「削除」の変化を作る（`old_value` だけを持つ行）。持ち越し（対象が接続していない）の場合は、消さない。2.3 の 14 で、削除の変化を作るかを決める。
+- **vCenter 単位の対象。** 時刻やライセンスは、vCenter のどの管理対象にも属さない。`moid` には `ServiceInstance` を使う。今の消す規則（見えない対象を消す）は、`ServiceInstance` を対象にしない。`ServiceInstance` の行は、vCenter が削除されるか、キーが読めなくなったときだけ消す。
+- **値の大きさの上限。** 1 行の値の JSON は 1,024 バイトまでにする（2.3 の 15）。超えたら切り詰め、`truncated` を真にする。センサーや LUN を 1 行 1 要素にするのは、この上限を超えないためである。1 つのホストの全センサーを 1 行の JSON にすると、上限を超えて切り詰めが常に起きる。
+- **行数の見込み。** 要素を持つキーは、ホストごとに数十から数百行になりうる（#561）。上限と保持期間の見込みは、C の PR で測る（7 章）。
 
-### 3.2 読み方
+### 3.6 時計の扱い
 
-- **独立した読み取りにします。** 関係の読み取り（`collectors/inventory.py:63`）には足さず、構成の読み取りの後に、同じスレッドで 3 つ目の `RetrievePropertiesEx` として行います。理由は、どれか 1 つのパスが拒まれたときに、関係の同期まで止めないためです。1 章の「段 1 のパス」の経験（`configurationEx` が `InvalidProperty` になった）から、新しいパスの失敗は起きえます。
-- **毎回すべてを読みます。** `changeVersion` による絞り込みは使いません。電源・Tools・ハートビートの変化が `changeVersion` に出るかは確かめていないためです。VM 1 台あたりの量は構成の段 1 より小さい見込みですが、未測定です（7 章）。
-- **締め切りは既存の仕組みを使います。** 構成と同じ締め切り（`services/inventory.py:56`）を使います。状態の読み取りが締め切りを過ぎたら、状態の失敗として記録し、関係と構成の記録は残します。
-- **パス。** `property_spec` で作り、`pathSet` は list にします。`summary.quickStats.guestHeartbeatStatus` は部分型を経由するため、`InvalidProperty` になるかを実機で確かめます（9 章）。失敗したら、このキーだけを外して読み直すのではなく、状態の読み取りの失敗にします。構成の「パスの代わり」のような仕組みは、まずは作りません。
-- **直列化。** 要求の全体を `serialize_retrieve_call`（`tests/collectors/conftest.py:45`）で直列化し、テストで確かめます（PR #399 の注意）。
-- **スナップショットの走査。** `rootSnapshotList` は再帰でたどり、深さに上限を置きます（循環は無い想定ですが、防御として 64 段までにします）。
+- `changed_after`・`observed_at`・`verified_at` は、アプリの時計である。`occurred_at`（再起動の時刻）は、ホストの時計である。
+- 期間の検索は、幅（`changed_after`・`observed_at`）だけを見る。再起動の行の `occurred_at` が幅の外にあっても、表示では `occurred_at` を見せ、幅の内側に入るかは別に扱う。ホストの時計がずれていると、両者は食い違う。
+- 規則が決まっていない場合は、次のとおりにする（C の PR のテストで確かめる）。
+  - 新しい `boot_time` が、前の値より古くなった（時計の補正など）: 再起動とは扱わず、値だけを入れ替える。警告を残す。
+  - 接続中なのに `boot_time` が None だった: 持ち越す（3.3 の表）。
+  - 許容差の内側の揺れ: 値を更新せず、`verified_at` だけを進める（2.3 の 7 で決めた場合）。
 
-### 3.3 正規化と比べ方
+## 4. 保存の形（PR C）
 
-- 値は、辞書・文字列・数値・真偽・None だけにします。列挙は文字列にします。
-- 比べるのは、値の JSON から作る `value_hash` です（`collectors/config_values.py:33` の方法）。ハッシュが同じなら、値は変えません。
-- **持ち越し:** 接続していない対象は、そのキーの値と `verified_at` を変えません（構成と同じです）。電源が切れている VM は持ち越しません。電源が切れていることは、読めている値だからです。
-- **再起動:** `host.boot` の値が、前の値より新しくなったとき、変化の行に `kind = reboot` を付けます。再起動の時刻は、新しい `boot_time` を使います。観測の間の時刻ではなく、再起動の時刻そのものです。切断の間に再起動しても、再接続の後の最初の読み取りで分かります。
-- **変化の幅:** 構成と同じ意味にします。`changed_after` は前の値の `verified_at`、`observed_at` は今回の観測の時刻です。
-- **名前の写し:** 変化の行には、`entity_name` と `entity_type` を写します。`inventory_objects` は 7 日で消えるため、結合に頼りません（`db/models.py:147`）。
-- **vCenter の入れ替わり:** `state_instance_uuid` が変わったら、その vCenter の今の値をすべて消して、やり直します。構成の `persist_inventory_config` の `reset`（`services/inventory_config.py:65`）と同じ規則です。
-
-### 3.4 変化の見せ方
-
-| キー | 変化の例 | 表示（API と将来の画面） |
-|---|---|---|
-| `vm.power` | `poweredOn` → `poweredOff` | 電源の変化（イベントとも重なります） |
-| `vm.tools` | `guestToolsRunning` → `guestToolsNotRunning` | Tools の状態の変化 |
-| `vm.heartbeat` | `green` → `red` | ハートビートの変化 |
-| `vm.snapshots` | `count` 1 → 2 | スナップショットの数の変化 |
-| `host.boot` | 切断の後に `boot_time` が新しくなった | 「再起動」（時刻つき） |
-| `host.maintenance` | `false` → `true` | メンテナンスモードの変化 |
-
-## 4. 保存の形（PR B）
+PR C は、B（道具）の結果と 2.3 の決定の後に行う。以下は、2.3 の既定（推奨）を前提にした案である。
 
 ### 4.1 表
 
 **`inventory_entity_states`**（今の値）
 
 - `id`、`vcenter_id`（FK → vcenters、`ondelete="CASCADE"`）、`moid`（256）、`entity_type`（256）、`entity_name`（1024）
-- `key`（64）、`format`（Integer。正規化の版）、`value`（JSON）、`value_hash`（64）
-- `verified_at`（今の値が有効だったと最後に確かめた時刻。構成と同じ意味）
-- 一意: `(vcenter_id, moid, key)`
-- 観測で変わったら行を更新します。見えなくなった対象の行は消します（構成と同じです）。
+- `key`（64）、`element`（512。要素が無ければ空文字）、`format`（Integer。正規化の版）、`value`（JSON）、`value_hash`（64）、`truncated`（Boolean）
+- `verified_at`（今の値が有効だったと最後に確かめた時刻）
+- 一意制約: `uq_inventory_entity_states_entity`（`vcenter_id`・`moid`・`key`・`element`）。既存の命名（`uq_inventory_config_states_entity`）に合わせる
+- 観測で変わったら行を更新する。見えなくなった要素・対象の行は消す（3.5 の規則）
 
 **`inventory_entity_state_changes`**（変化）
 
 - `id`、`vcenter_id`（FK → vcenters、`ondelete="CASCADE"`）、`moid`（256）、`entity_type`（256）、`entity_name`（1024）
-- `key`（64）、`kind`（32。`change` または `reboot`）
-- `old_value`・`new_value`（JSON、NULL 可）、`occurred_at`（NULL 可。再起動の時刻）
-- `changed_after`・`observed_at`（構成と同じ意味）。CHECK: `changed_after <= observed_at`
-- 索引: `(vcenter_id, moid, observed_at)`、`(observed_at)`（保持期間の削除）
+- `key`（64）、`element`（512）、`kind`（32。`change`・`reboot`・`removed`）
+- `old_value`・`new_value`（Text。JSON の文字列）、`truncated`（Boolean）、`occurred_at`（NULL 可。再起動の時刻、ホストの時計）
+- `changed_after`・`observed_at`（構成と同じ意味）
+- CHECK 制約: `ck_inventory_entity_state_changes_period`（`changed_after <= observed_at`）
+- 索引: `ix_inventory_entity_state_changes_entity`（`vcenter_id`・`moid`・`observed_at`）、`ix_inventory_entity_state_changes_observed`（`observed_at`。保持期間の削除）
 
-**`inventory_sync_states` に列を足します**（構成の列と同じ形です）
+値の形を JSON にするか、Text にするかは、既存の差分の表（Text）と合わせるかで決める。本書の案は JSON（`value` は `JSON` 型）とする。理由は、キーごとに値の形が違い、既存の差分の表の `element`・`attribute` の形に当てはまらないためである。ただし、構成の差分の表が Text であるため、状態の表だけ JSON にすると、API の読み方が二通りになる。この点は C の PR で、既存の `read_config_diffs` の読み方に合わせるかを決める。
+
+**`inventory_sync_states` に列を足す**（構成の列と同じ形）
 
 - `state_instance_uuid`、`state_first_success_at`、`state_last_started_at`、`state_last_success_at`、`state_last_failure_at`、`state_last_error`（Text）、`state_last_warning`（Text）、`state_last_warning_at`、`state_object_count`
 
-マイグレーションは `alembic/versions/` に置きます。現在の head は `5b6c7d8e9f0a`（`5b6c7d8e9f0a_add_event_collection_coverage.py`。`uv run alembic heads` で確かめました）です。実装のときに、`origin/main` で head を確かめ直します。
+マイグレーションは `alembic/versions/` に置く。現在の head は `5b6c7d8e9f0a`（`5b6c7d8e9f0a_add_event_collection_coverage.py`。`uv run alembic heads` で確かめた）である。実装のときに、`origin/main` で head を確かめ直す。
 
 ### 4.2 保持期間
 
-- 設定 `inventory_state_retention_days`（既定 30、下限 1）を、`settings.py:74-75` の構成の設定の隣に足します。
-- `purge_old_inventory`（`services/inventory.py:528`）に、`observed_at` が保持期間より前の変化の行を消す処理を足します。
-- 今の値の表は、時刻では消しません。対象が見えなくなったときと、vCenter の削除（CASCADE）で消えます。
+- 設定 `inventory_state_retention_days`（既定 30、下限 1）を、`settings.py:74-75` の構成の設定の隣に足す。
+- `purge_old_inventory`（`services/inventory.py:528`）に、`observed_at` が保持期間より前の変化の行を消す処理を足す。構成の差分の削除（`:541-546`）と同じ形にし、状態の表だけを対象にする。
+- 今の値の表は、時刻では消さない。対象が見えなくなったとき、要素が消えたとき、vCenter の削除（CASCADE）で消える。
 
-### 4.3 収集の状態
+### 4.3 収集の状態と警告
 
-- 失敗は、構成と同じく別のトランザクションで `state_last_failure_at` と `state_last_error` に残します（`services/inventory.py:284` の `_record_failure` の形）。
-- 大量の変化（1 回の観測で 20 以上の変化かつ半分以上）は、警告として `state_last_warning` に残します。判定は構成とは別に、状態の列で行います。
+- 状態の失敗は、状態専用の列（`state_last_failure_at`・`state_last_error`）に残す。構成の列とは別にする。
+- 警告は、2.3 の 12 の決定に従って数える。警告の文言は `state_last_warning` に残す。
+- 失敗の文言は、`_READ_ERRORS`（`services/inventory.py:88-97`）に状態の例外の型を足して作る。`tests/test_collection_error_records.py` と `frontend/src/utils/collectionErrorMessage.ts` の文言も合わせて書き直す。
 
-## 5. 読み取りと保存の流れ（PR C）
+## 5. 読み取りと保存の流れ（PR D）
 
-1. **読み取り（スレッド）:** 構成の読み取りの後に、`collectors/entity_state.py`（新規）で読みます。VM とホストの 6 つのキーの元の属性だけを読みます。模擬のモードでは、`mocks/mock_inventory.py` に、同じ形の値を返す関数を足します（`mock_inventory_config` と同じ作りです）。
-2. **正規化（純粋な関数）:** 属性を `getattr` で読み、3 章の規則で値にします。テストでは偽のオブジェクトで値を与えます。
-3. **保存（別のトランザクション）:** 3 章の規則で、今の値の行と変化の行を作ります。`verified_at` は `max(今回の読み始め, 前の verified_at)` にします（構成と同じです）。
-4. **失敗:** 読み取り・締め切り・保存の失敗は、4.3 の列に残します。関係と構成の記録は変えません。
+1. **読み取り（スレッド）:** 関係の読み取り（`collectors/inventory.py:63`）の直後に、`collectors/entity_state.py`（新規）で、3.2 のパスを読む。締め切りは、状態の取り分（2.3 の 5）を使う。
+2. **正規化（純粋な関数）:** 3.3 の表に従い、`row.missing` を先に見て、属性を値にする。テストでは偽のオブジェクトで値を与える。
+3. **構成の読み取り:** 状態の読み取りの後、従来どおり構成を読む。構成が無効でも、状態が有効なら状態は読む。
+4. **保存（別のトランザクション）:** 4 章の表に、3.4 と 3.5 の規則で書く。`verified_at` は `max(今回の読み始め, 前の verified_at)` にする。
+5. **失敗:** 読み取り・締め切り・保存の失敗は、4.3 の列に残す。関係と構成の記録は変えない。
+6. **模擬のモード:** `mocks/mock_inventory.py` に、同じ形の値を返す関数を足す（`mock_inventory_config`（`:102`）と同じ作り）。
 
-## 6. API と画面（PR D）
+## 6. API と画面（PR E）
 
 ### API
 
-- `GET /api/inventory/entity-states?vcenter_id=…&entity_moid=…`（viewer 以上）。対象の今の値を返します。`vcenter_id` と `entity_moid` は必須にし、長さの上限は既存の API（`min_length=1`・`max_length=256`）に合わせます。
-- `GET /api/inventory/entity-state-changes?vcenter_id=…&entity_moid=…&from=…&to=…`（viewer 以上）。変化の幅が期間と重なる行を、新しい順に最大 200 件と総数で返します。再起動の行（`kind = reboot`）を含みます。
-- `GET /api/inventory/attention/vms?vcenter_id=…&reason=…`（viewer 以上）。次の VM の一覧を返します。
-  - `tools_not_running`: 電源が入っていて、`running` が `guestToolsNotRunning`。
-  - `tools_not_installed`: 電源が入っていて、`version` が `guestToolsNotInstalled`。Tools が無いことは、動いていないことと分けて返します。
+- `GET /api/inventory/entity-states?vcenter_id=…&entity_moid=…`（viewer 以上）。対象の今の値を、要素ごとに返す。`vcenter_id` と `entity_moid` は必須で、長さの上限は既存の API（`min_length=1`・`max_length=256`）に合わせる。
+- `GET /api/inventory/entity-state-changes?vcenter_id=…&entity_moid=…&from=…&to=…&cursor=…`（viewer 以上）。変化の幅が期間と重なる行を、新しい順に返す。応答は、1 ページの件数（最大 200）、総数、続きを取るためのカーソルを持つ。再起動の行（`kind = reboot`）を含む。
+- 応答には、構成の差分の API と同じ `status`（`ok`・`not_recorded`・`disabled`）、`recorded_since`、`first_success_at` を返す。状態の表の記録の始まりから作る（4 章）。これがないと、記録を始める前の期間に再起動の行が無いことを、「再起動していない」と読み違える。
+- `GET /api/inventory/attention/vms?vcenter_id=…&reason=…&cursor=…`（viewer 以上）。次の VM の一覧を、件数の上限と総数つきで返す。
+  - `tools_not_running`: 電源が入っていて、`running` が `guestToolsNotRunning`、かつ `version` が `guestToolsNotInstalled` ではない。Tools が入っていない VM は、次の理由に分けて、重ねて入れない。
+  - `tools_not_installed`: 電源が入っていて、`version` が `guestToolsNotInstalled`。
   - `heartbeat_red`: 電源が入っていて、ハートビートが `red`。
-  - 電源が切れた VM は、どの理由にも入れません。電源が切れていれば、Tools が動いていないのは当然だからです。
-  - 各項目に `verified_at` と、持ち越しの有無を返します。古い値に基づく一覧だと分かるようにするためです。
-- 収集の状態は、既存の `GET /api/inventory/status`（`api/routes/inventory.py:129`）の vCenter ごとの項目に `state_*` の列を足します（構成の列と同じ形）。
-- 状態の値は、LLM に渡しません（構成の差分と同じ扱いです）。
+  - `snapshot_count_over`（Issue #564 の場面 1 のための理由）: 一定の日数より古いスナップショットを持つ VM。日数は設定で決める。受け入れ条件には無いため、範囲に入れるかを 2.3 の 11 と合わせて決める。
+  - 電源が切れた VM は、どの理由にも入れない。
+  - 中の `suspended` の扱いは未確認である。道具で件数を確かめ、C の PR で決める。
+  - 各項目に、`verified_at` と、持ち越しの有無（`verified_at < state_last_success_at`）を返す。
+- 収集の状態は、既存の `GET /api/inventory/status`（`api/routes/inventory.py:129`）の vCenter ごとの項目に `state_*` の列を足す。
+- 状態の値は、LLM に渡さない（構成の差分と同じ扱い）。
 
 ### 画面
 
-- 本書では、新しい画面を作りません。設定の vCenter の一覧の収集の状態に、状態の読み取りの最後の成功と失敗を出す程度にとどめます（構成の読み取りの状態と並べます）。
-- 対象ごとの表示は、#553 の詳細画面で行います。その画面は、この API を使います。
-- 画面を作るときは、利用者ガイドの文書（`docs/userguide/`）と、画面の確かめ（`docs/development/frontend.md`）に従います。
+- 本書では、画面の変更を最小にする。設定の vCenter の一覧の収集の状態に、状態の最後の成功と失敗を出す（2.3 の 13）。
+- 画面を変える場合は、E の PR に入れる。`docs/development/frontend.md` の確かめに従い、画面写真と文書（`docs/userguide/`）を更新する。
+- 対象ごとの表示は、Issue #553 の詳細画面で行う。その画面は、この API を使う。
 
 ## 7. 負荷の見積もりと測り方
 
-- **見積もりは未測定です。** 1 台の VM で、`vm.power`・`vm.tools`・`vm.heartbeat` はそれぞれ数十バイトです。`vm.snapshots` はスナップショットの数に比例します。ホストは 2 キーだけなので小さいです。
-- **比べる対象:** 構成の段 1 は、登録済みの vCenter（ホスト 1 台・VM 21 台）で約 13 KB、0.17 秒でした（`docs/plans/2026-11-26-config-snapshots.md` の 2 章「確かめた結果（実機）」）。状態の読み取りも同じ桁になる見込みですが、実機の値で確かめます。
-- **保存の量:** 今の値は、VM 1 台あたり最大 4 行、ホスト 1 台あたり 2 行です。変化の行は、変わった分だけ増えます。
-- **締め切り:** 同じスレッドで、構成の後に行います。締め切りは `inventory_sync_timeout_seconds` の 8 割（240 秒）です（`services/inventory.py:56`）。構成の段 2 が時間を使うと、状態の読み取りの時間が足りなくなりえます。その場合は次の観測に回し、失敗として記録します。
-- **測り方:** 道具（9 章の `scripts/probe_entity_state.py`）が、要求の大きさ（バイト）、時間、件数を出します。実機は、利用者が登録済みの vCenter で実行します。vcsim で規模を変える方法は未確認で、PR C で確かめます。
-- **判断の基準:** 状態の読み取りの時間が、構成の読み取りと同じ桁で、締め切りの 8 割に収まることです。収まらなければ、読み取りの間隔を分けるか、キーを減らすかを決めます。
+- **見積もりは未測定である。** 1 台の VM で、`vm.power`・`vm.tools`・`vm.heartbeat` はそれぞれ数十バイトである。`vm.snapshots` はスナップショットの数に比例する。ホストは 2 キーだけなので小さい。
+- **比べる対象:** 構成の段 1 は、登録済みの vCenter（ホスト 1 台・VM 21 台）で約 13 KB、0.17 秒だった（`docs/plans/2026-11-26-config-snapshots.md` の 2 章「確かめた結果（実機）」）。状態の読み取りも同じ桁になる見込みだが、実機で確かめる。
+- **保存の量:** 今の値は、VM 1 台あたり最大 4 行（要素の無いキー）、ホスト 1 台あたり 3 行である。要素を持つキー（#561・#562）は、要素の数に比例する。
+- **締め切り:** 状態は、構成より前に、締め切りの取り分（既定 60 秒）の中で読む。構成の段 2 が時間を使い切っても、状態は影響を受けない。逆に、状態が取り分を超えたら、状態の失敗として記録する。
+- **測り方:** B の道具（9 章）が、要求の大きさ（バイト）、時間、件数を出す。実機は、利用者が登録済みの vCenter で実行する。vcsim で規模を変える方法は未確認で、B の PR で確かめる。
+- **判断の基準:** 状態の読み取りの時間が、取り分の内に収まること。収まらなければ、読み取りの間隔を分けるか、キーを減らすかを決める。
 
-## 8. スナップショットの大きさ（PR E）
+## 8. スナップショットの大きさ（PR F）
 
-- 大きさは `layoutEx` から求めます。`layoutEx` は任意の型で、VM のすべてのファイル（ディスク、ログ、構成のファイル）を含みます。VM 1 台あたりの量が大きく、VM が多い環境では負荷になります。
-- 読むのは、スナップショットを持つ VM だけにします。`snapshot` が空でない VM だけを対象にします。
-- 大きさの求め方は未確認です。案は、`snapshot[].dataKey`・`memoryKey` と `disk[].chain[].fileKey` で、そのスナップショットに属するファイルを選び、`file[].size` を合計する方法です。ただし、親のディスクをどこまで含めるかは、実機で確かめます。`file[].uniqueSize`（version 8 以降、任意）が使えるかも未確認です。
-- 保存は、今の値だけにします。大きさは差分ディスクの成長で毎回変わるため、変化の履歴にすると行が増えます。
-- 読む頻度は、スナップショットの数が変わったとき、または一定の間隔（案は 1 日）ごとにします。
-- PR E は、C と D の後に、別の PR にします。Issue #564 の提案どおり、数と作成日時だけなら負荷は小さいため、大きさは分けて評価します。
+- 大きさは `layoutEx` から求める。`layoutEx` は任意の型で、VM のすべてのファイル（ディスク、ログ、構成のファイル）を含む。VM 1 台あたりの量が大きく、VM が多い環境では負荷になる。
+- 読むのは、スナップショットを持つ VM だけにする。`snapshot` が空でない VM だけを対象にする。
+- 大きさの求め方は未確認である。案は、`layoutEx.snapshot[].disk[].chain[].fileKey`（スナップショットに属する連鎖）と `snapshot[].dataKey`・`memoryKey` で、そのスナップショットに属するファイルを選び、`file[].size` を合計する方法である。親のディスクをどこまで含めるかは、実機で確かめる。`file[].uniqueSize`（version 8 以降、任意）が使えるかも未確認である。
+- 保存は、今の値だけにする。大きさは差分ディスクの成長で毎回変わるため、変化の履歴にすると行が増える。
+- 読む頻度は、スナップショットの数が変わったとき、または一定の間隔（案は 1 日）ごとにする。
+- F の PR は、E の後に、別の PR にする。Issue #564 の提案どおり、数と作成日時だけなら負荷は小さいため、大きさは分けて評価する。
 
 ## 9. 確かめ方
 
-### 自動のテスト
+### 実機の確かめの道具（PR B。最初の実装の PR）
 
-- **PR B:** 次を確かめます。どのテストも、その守りを外すと落ちることを確かめます。
-  - 同じ値のとき、行が増えず、変化の行も無いこと。
-  - 電源が切れた VM の `vm.heartbeat` が持ち越されず、`reason = powered_off` の値になること。
-  - 接続していない VM と、切断中のホストのキーが持ち越され、`verified_at` が動かないこと。
-  - 再接続の後、前の `verified_at` が `changed_after` になること。
-  - `host.boot` が新しくなると、`kind = reboot` の行が `occurred_at` つきで入ること。
-  - `instance_uuid` が変わると、今の値が消えて、変化が出ないこと。
-  - 保持期間の削除と、CHECK 制約。
-  - 移行（`tests/test_db_session_migrations.py` の書き方に合わせます）。
-  - PostgreSQL のテストは、名前に `postgres` を入れます（`.github/workflows/ci.yml:265-275` の `-k postgres` で選ばれます）。
-- **PR C:** 正規化を偽のオブジェクトで確かめます。`serialize_retrieve_call`（`tests/collectors/conftest.py:45`）で、新しい要求が直列化できることを確かめます。モックの値が、正規化の規則を通ることを確かめます。
-- **PR D:** API の応答（`tests/test_inventory_api.py` の書き方に合わせます）、権限（`tests/test_route_policy.py`）、要注意の VM の一覧の条件（電源が切れた VM が入らないこと）を確かめます。
-- **PR E:** `layoutEx` の偽の値から、スナップショットの大きさが期待どおり求まることを確かめます。
+`scripts/probe_entity_state.py` を、表と保存より先に入れる。`scripts/probe_inventory_config.py` と同じ形にする。登録済みの vCenter の名前を引数に取り、本体の DB から接続情報を読み、3.2 のパスを読むだけである。DB にも vCenter にも書き込まない。道具は、読み取りの関数に依存しない（表と保存がなくても動く）。パスの一覧と `property_spec` だけを共有する。
 
-### vcsim
-
-- 電源が切れた VM、スナップショットを 2 件持つ VM、Tools が入っていない VM を作り、PR C の読み取りが値を返すことを確かめます。作り方は未確認で、PR C で決めます。
-- vcsim の値が、実機と同じとは限りません。vcsim で確かめられるのは、値が返ることと、型が合うことです。
-
-### 実機（利用者が実行する道具）
-
-`scripts/probe_entity_state.py` を足します（`scripts/probe_inventory_config.py` と同じ形です）。登録済みの vCenter の名前を引数に取り、本体の DB から接続情報を読み、状態の読み取りだけを行います。DB にも vCenter にも書き込みません。利用者が実行して出力を貼ります。Claude は実機に接続しません。vCenter Lookup Bridge は使いません（`no-vlb-dependency` の方針）。
+利用者が実行して出力を貼る。Claude は実機に接続しない。vCenter Lookup Bridge は使わない（`no-vlb-dependency` の方針）。
 
 道具が出すもの:
 
-- キーごとに、パスが受け付けられたか、失敗した例外の型（`InvalidProperty` など）。
-- パスごとに、`propSet` にあった件数、`missingSet` に入った件数、どちらにも無かった件数、空だった件数。
-- 電源の状態ごとの、ハートビートと Tools の値の件数。
-- `toolsVersionStatus2` の値の種類と件数。
-- 再起動の確かめ: 間隔を空けて 2 回読み（既定 300 秒）、`bootTime` が変わった件数と、差の大きさ。
-- 2 回の読み取りの間の、変化の件数（ちらつきの確かめ）。
+- パスごとに、受け付けられたか、失敗した例外の型（`InvalidProperty` など）。
+- パスごとに、propSet にあった件数、missingSet に入った件数、どちらにも無かった件数、None だった件数、空の配列だった件数。
+- 入れ子のパス（`guest.toolsRunningStatus`）について、親が未設定のときの返り方の件数。
+- 電源の状態ごとの、ハートビートと Tools の値の件数（値の種類と件数だけ）。
+- `toolsVersionStatus2` の値の分布。
+- `snapshot` について、スナップショットの有無と件数（件数だけ）。利用者が、道具の実行の前後にスナップショットを 1 つ作って消し、その前後の件数を出す。これで「未設定は 0 件」の規則を確かめる。
+- `bootTime` の確かめ: 間隔を空けて 2 回読み（既定 300 秒）、変わった件数と、差の大きさ（秒）。
+- 2 回の読み取りの間の、ハートビートと Tools の変化の件数（ちらつきの確かめ）。
 - 要求の大きさ（バイト）と時間。
 
-出さないもの: 対象の名前、moid、スナップショットの名前、ホスト名です。出すのは、パス、キー、件数、大きさ、時間、例外の型だけにします。
+出さないもの: 対象の名前、moid、スナップショットの名前、ホスト名である。出すのは、パス、キー、件数、大きさ、時間、例外の型だけにする。
+
+道具の結果で決めること（2.3）:
+
+- 2.3 の 6（ちらつき）、7（ホストの起動時刻の許容差）、8（電源が切れた VM の値）、11（毎晩のスナップショット）。
+- 3.3 の表の「未設定は 0 件」を採るかどうか。
+- 3.2 の `guestHeartbeatStatus` が、どのパスでも読めるか。
+
+### 自動のテスト
+
+テストは、次のとおり PR ごとに分ける。どのテストも、その守りを外すと落ちることを確かめる。
+
+- **PR B（道具）:** 道具の出力の形、パスの一覧が本体と同じであること、出さないものが出ないこと（名前と moid を含む出力を作らない）。
+- **PR C（表と保存）:**
+  - 同じ値のとき、行は増えず、変化の行も無い。
+  - 最後のスナップショットを消すと、`count` が 1 から 0 になり、変化の行が入る（3.3）。
+  - `missingSet` に入ったキーは持ち越され、`verified_at` が動かない。
+  - 電源が切れた VM の `vm.heartbeat` が、`reason = powered_off` の値になる。
+  - 切断中のホストの `host.boot` が持ち越され、再接続の後に `changed_after` が持ち越しの前の `verified_at` になる。
+  - `host.boot` が新しくなると、`kind = reboot` の行が `occurred_at` つきで入る。
+  - `instance_uuid` が変わると、この表の今の値が消え、構成の表は消えない。
+  - 要素が見えなくなると、今の値の行が消え、履歴に残すキーでは `removed` の行が入る。
+  - 1,024 バイトを超える値は、切り詰めて `truncated` を真にする。
+  - 初回の同期と新しい VM では、変化の行を作らない。
+  - 保持期間の削除と、CHECK 制約。
+  - 移行（`tests/test_db_session_migrations.py` の書き方に合わせる）。
+  - PostgreSQL のテストは、名前に `postgres` を入れる。さらに、新しいテストのファイルを `.github/workflows/ci.yml` の該当の手順（`ci.yml:264-275`）に載せる。`tests/test_ci_postgres_local.py` が、載せ忘れを確かめる。
+- **PR D（読み取り）:** 正規化を偽のオブジェクトで確かめる。要求の直列化（`serialize_retrieve_call`、`tests/collectors/conftest.py:45`）。締め切りの取り分（状態が時間切れでも、構成と関係が残る。構成が時間切れでも、状態は残る）。構成が無効でも、状態が有効なら読む。両方が無効なら読まない。
+- **PR E（API）:** API の応答（`tests/test_inventory_api.py` の書き方に合わせる）、権限（`tests/test_route_policy.py`）、要注意の VM の一覧の条件（電源が切れた VM と、Tools が入っていない VM が重ならないこと）、カーソルと上限。
+- **PR F（大きさ）:** `layoutEx` の偽の値から、スナップショットの大きさが期待どおり求まる。
+
+### vcsim
+
+- 電源が切れた VM、スナップショットを 2 件持つ VM、Tools が入っていない VM を作り、PR D の読み取りが値を返すことを確かめる。作り方は未確認で、PR D で決める。
+- vcsim の値が、実機と同じとは限らない。vcsim で確かめられるのは、値が返ることと、型が合うことである。
 
 ## 10. PR の分け方
 
-| PR | 内容 | 目安の行数 | 担当 | 依存 |
-|---|---|---|---|---|
-| A | 本書 | 本書だけ | Claude | なし |
-| B | 表 2 つ、移行、保存、保持期間、収集の状態の列、テスト | 500〜600 | Claude（状態の設計の PR） | A と 2 章の決定 |
-| C | 読み取り、正規化、モック、確かめの道具、テスト | 500〜600 | 単純な実装は Sol、読み取りの規則は Claude が確かめる | B |
-| D | API、権限、テスト、CHANGELOG | 300〜400 | Sol | B（C の後でもよい） |
-| E | `layoutEx` の大きさ、今の値の保存、テスト | 300〜400 | 実機の確かめの後に決める | C |
+| PR | 内容 | 目安の行数（見込み） | 依存 |
+|---|---|---|---|
+| A | 本書（改訂 1） | 本書だけ | なし |
+| B | 実機の確かめの道具とテスト（表と保存には触れない） | 250〜350 | A |
+| （決定） | 利用者が道具を実機で流し、結果を本書に追記する。2.3 の決定を行う | 本書の更新 | B |
+| C | 表、移行、保存、保持期間、収集の状態の列、テスト | 500〜600 | 決定の後 |
+| D | 読み取り（関係の直後）、締め切りの取り分、正規化、有効フラグの分岐、スレッドの配線、模擬、テスト | 500〜600 | C |
+| E | API、画面の収集の状態、文書、CHANGELOG、テスト | 400〜500 | D |
+| F | `layoutEx` の大きさ、今の値の保存、テスト | 300〜400 | E と実機の確かめ |
 
-- 各 PR の後に、レビューは Opus 5.5 のサブエージェントで行います。
-- 画面の作業は、この計画の範囲外です（#553）。
-- PR C は、読み取りと道具に分けてもかまいません。
+- 行数は見込みである。C は、状態専用の保存の関数、状態専用の失敗の記録、`_READ_ERRORS` の追加、模擬の分をまとめて含む。
+- B と決定は、表と保存より先に置く。道具の結果が出る前に、表の形を決めない。
+- 担当は、利用者がその都度決める。本書では決めない。
+- 画面の作業は、E に限る。対象ごとの画面は Issue #553 の範囲である。
 
 ## 11. 範囲外（後続）
 
-- #561（ハードウェアのヘルス）・#562（ストレージのパス）・#565（時刻ずれ・証明書・ライセンス）の読み取りです。それぞれの計画で、本書の表を使います。
-- プラグイン API に状態の種類を加えること（2.2）。
-- 対象ごとの詳細画面（#553）。
-- 状態を LLM に渡すこと（#555 と #557 の範囲）。
+- Issue #561（ハードウェアのヘルス）・Issue #562（ストレージのパス）・Issue #565（時刻ずれ・証明書・ライセンス）の読み取り。それぞれの計画で、本書の表と要素の規則（3.5）を使う。
+- プラグイン API に状態の種類を加えること（2.2。利用者が決める）。
+- 対象ごとの詳細画面（Issue #553）。
+- 状態を LLM に渡すこと（Issue #555 と #557 の範囲）。
 - イベントの無い状態の変化を、タイムラインのハイライトに出すこと。
-- 電源の変化を、イベントの代わりに使うこと。イベントは今のまま残します。
-- 状態の変化の通知（アラート）。#576 の範囲です。
+- 電源の変化を、イベントの代わりに使うこと。イベントは今のまま残す。
+- 状態の変化の通知（アラート）。Issue #576 の範囲である。
 
 ## 12. リスク
 
-- **ちらつき:** ハートビートの値が一時的に変わると、変化の行が増えます。2.3 の 3 で決めます。
-- **ホストの起動時刻の揺れ:** `bootTime` が再起動以外で動くと、偽の「再起動」が出ます。許容差と実機の確かめで抑えます（2.3 の 4）。
-- **電源が切れた VM の値:** `gray` の意味と、電源が切れた VM のハートビートの返し方は未確認です。誤ると「ハートビートが赤」の一覧が偽りになります。
-- **Tools のアップグレード:** Tools の一斉の更新で、`version` が多くの VM で一度に変わります。大量の変化の警告で知らせます（4.3）。
-- **権限による欠損:** 権限で一部の値が読めないときは、`propSet` に無いか、`missingSet` に入ります。持ち越すため、古い値が残ります。
-- **moid の変更:** VM の登録し直しや Linked Mode の移動では moid が変わり、初めての値として扱われます（構成と同じです）。
-- **個人の情報:** スナップショットの名前と説明は保存しません。ホスト名と VM 名は、関係と同じ扱いになります。
-- **正規化の規則の変更:** 後で規則を変えたら、`format` を上げて、差分を出さないようにします（構成と同じです）。
-- **締め切り:** 構成の段 2 と状態の読み取りが、同じスレッドの締め切りを分け合います。大きな環境では、状態の読み取りが次の観測に回ります。
+- **ちらつき:** ハートビートの値が一時的に変わると、変化の行が増える（2.3 の 6）。
+- **ホストの起動時刻の揺れ:** `bootTime` が再起動以外で動くと、偽の「再起動」が出る（2.3 の 7）。
+- **電源が切れた VM の値:** `gray` の意味と、電源が切れた VM のハートビートの返し方は未確認である。誤ると、「ハートビートが赤」の一覧が偽りになる。
+- **電源の一斉の変化:** 電源を 1 回切ると、3 キーが同時に変わる。警告の数え方で扱う（2.3 の 12）。
+- **Tools のアップグレード:** Tools の一斉の更新で、`version` が多くの VM で一度に変わる。キーごとの警告で知らせる。
+- **毎晩のスナップショット:** 夜ごとに数の変化が出る（2.3 の 11）。
+- **権限による欠損:** 権限で一部の値が読めないときは、missingSet に入る。持ち越すため、古い値が残る。3.3 の表で扱う。
+- **moid の変更:** VM の登録し直しや Linked Mode の移動では moid が変わり、初めての値として扱われる（構成と同じ）。
+- **個人の情報:** スナップショットの名前と説明は保存しない。ホスト名と VM 名は、関係と同じ扱いになる。ライセンスのキーは保存しない（3.5）。
+- **締め切りの取り分:** 状態に取り分を与えると、構成の時間が減る。取り分は 2.3 の 5 で決める。
+- **正規化の規則の変更:** 後で規則を変えたら、`format` を上げて、差分を出さないようにする（構成と同じ）。
 
 ## 13. 確かめていないこと
 
-本書の作成時点で、次は確かめていません。
+本書の改訂の時点で、次は確かめていない。
 
-- 実機と vcsim での、6 つのパスの受け付け（`InvalidProperty` の有無を含みます）。
-- 電源が切れた VM のハートビートと Tools の値。
+- 実機と vcsim での、各パスの受け付け（`InvalidProperty` の有無を含む）。
+- 入れ子のパスの親が未設定のときの返り方（propSet に無いか、None か）。
+- 電源が切れた VM のハートビートと Tools の値。`gray` の意味。
+- スナップショットが無い VM で、`snapshot` が propSet に無いか、None か（3.3 の「未設定は 0 件」の前提）。
 - `bootTime` の揺れ。
-- `toolsVersionStatus2` の値の一覧。
-- スナップショットが無い VM で、`snapshot` が `propSet` に無いか、None か。
+- `toolsVersionStatus2` の値の分布。
 - `layoutEx` からのスナップショットの大きさの求め方。
-- 負荷の数値（7 章の見積もりは未測定です）。
-- `DataKind` の拡張が、版の検証に影響しないこと（2.2）。
-- 提案レポートの判定（「できる」「一部」「できない」）の根拠は、本書の作成では確かめ直していません。
+- 負荷の数値（7 章の見積もりは未測定である）。
+- `DataKind` を広げたときの検証への影響（2.2）。CHANGELOG 1.3.0 の先例はあるが、この変更は未確認である。
+- 提案レポートの判定（「できる」「一部」「できない」）の根拠は、本書では確かめ直していない。
