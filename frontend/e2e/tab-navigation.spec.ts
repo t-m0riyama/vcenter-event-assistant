@@ -12,8 +12,8 @@ test('三点メニューから全タブにアクセスでき、狭い画面で�
   const menu = nav.getByRole('menu', { name: 'タブを切り替え' })
   const allTabs = menu.getByRole('menuitemradio')
   const expectedLabels = [
-    /^概要.*要注意あり/, 'イベント', 'ログ', 'グラフ', 'ダイジェスト', /^通知履歴.*要注意あり/,
-    'チャット', 'タイムライン', 'インシデント', '設定',
+    /^概要.*要注意あり/, 'タイムライン', 'インシデント', 'イベント', 'ログ', 'グラフ',
+    /^通知履歴.*要注意あり/, 'ダイジェスト', 'チャット', '設定',
   ]
 
   await expect(nav.getByRole('button', { name: 'イベント' })).toHaveAttribute('aria-current', 'page')
