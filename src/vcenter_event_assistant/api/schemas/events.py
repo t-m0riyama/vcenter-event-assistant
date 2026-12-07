@@ -45,6 +45,14 @@ class EventRead(BaseModel):
         return _normalize_to_utc(v)
 
 
+class EventDetailRead(EventRead):
+    """1 件のイベントの詳細。一覧の応答を太らせないよう、引数と fault は詳細にだけ出す。"""
+
+    arguments: dict[str, str | int | float | bool | None] | None = None
+    arguments_truncated: bool | None = None
+    fault_type: str | None = None
+
+
 class EventUserCommentPatch(BaseModel):
     """Update operator memo on a single event (``null`` clears the comment)."""
 

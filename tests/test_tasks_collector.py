@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 
 import pytest
-from pyVmomi import vim, vmodl
+from pyVmomi import SoapAdapter, vim, vmodl
 from pyVmomi.VmomiSupport import UnknownManagedMethod
 from vcenter_event_assistant_plugin_api import limits
 from vcenter_event_assistant_plugin_api.testing import (
@@ -80,6 +80,37 @@ def test_normalize_task_result(state, cancelled, fault, result, severity, outcom
         f"Task VirtualMachine.powerOn {outcome} "
         "(started: 2026-11-24T01:02:03+00:00, duration: 12.3s, reason: user)"
     )
+
+
+@pytest.mark.parametrize(
+    ("state", "cancelled", "fault", "fault_type"),
+    [
+        ("success", False, None, None),
+        ("error", False, None, None),
+        ("error", False, vim.fault.InvalidState(msg="bad"), "vim.fault.InvalidState"),
+        ("error", False, vmodl.fault.SystemError(reason="x"), "vmodl.fault.SystemError"),
+        ("error", False, vmodl.fault.RequestCanceled(), "vmodl.fault.RequestCanceled"),
+        ("error", True, vim.fault.InvalidPowerState(existingState="poweredOff"), "vim.fault.InvalidPowerState"),
+        ("error", True, None, None),
+    ],
+)
+def test_normalize_task_keeps_the_fault_type(state, cancelled, fault, fault_type):
+    """失敗・取り消しの理由を fault の型で集計できるよう、イベントと同じ名前の形で残す（Issue #570）。"""
+    # PR #399 のように、実機の応答と同じ型になるよう SOAP の XML を往復させる。
+    info = SoapAdapter.Deserialize(SoapAdapter.Serialize(
+        _task(state=state, cancelled=cancelled, error=fault), version="vim.version.version9",
+    ))
+    row = normalize_task(info)
+
+    assert row is not None
+    assert row["fault_type"] == fault_type
+
+
+def test_normalize_task_drops_fault_type_names_over_the_limit(monkeypatch):
+    monkeypatch.setattr(limits, "MAX_FAULT_TYPE", len("vim.fault.InvalidState") - 1)
+    row = normalize_task(_task(state="error", error=vim.fault.InvalidState()))
+    assert row is not None
+    assert row["fault_type"] is None
 
 
 @pytest.mark.parametrize(

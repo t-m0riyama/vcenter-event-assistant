@@ -9,7 +9,7 @@ from typing import Any
 from pyVmomi import vim
 from vcenter_event_assistant_plugin_api.limits import MAX_EVENT_TYPE
 from vcenter_event_assistant_plugin_api.timeutils import ensure_aware
-from vcenter_event_assistant_plugin_api.vmware import event_entities
+from vcenter_event_assistant_plugin_api.vmware import event_arguments, event_entities, event_fault_type
 
 from vcenter_event_assistant.collectors.connection import connect_vcenter, disconnect
 from vcenter_event_assistant.collectors.paging import read_pages
@@ -159,4 +159,6 @@ def normalize_event(e: Any) -> dict[str, Any] | None:
         "entities": entities,
         "vmware_key": vmware_key,
         "chain_id": chain_id,
+        "arguments": event_arguments(e),
+        "fault_type": event_fault_type(e),
     }

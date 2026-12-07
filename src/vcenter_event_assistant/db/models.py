@@ -317,6 +317,12 @@ class EventRecord(Base):
     notable_score: Mapped[int] = mapped_column(Integer, default=0, index=True)
     notable_tags: Mapped[list | None] = mapped_column(JSON, nullable=True)
     user_comment: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # EventEx の引数（キーと値の組）。上限は plugin-api の limits.MAX_EVENT_ARGUMENTS など。
+    # 引数の無いイベントと、この列より前に取り込んだ行は NULL。
+    arguments: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # 上限で引数を切った・捨てたら True。引数が無ければ NULL。
+    arguments_truncated: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    fault_type: Mapped[str | None] = mapped_column(String(256), nullable=True)
 
     vcenter: Mapped["VCenter"] = relationship(back_populates="events")
 

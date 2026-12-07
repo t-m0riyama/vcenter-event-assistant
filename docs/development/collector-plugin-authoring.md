@@ -179,6 +179,25 @@ plugin-api 1.7.0 以降で使えます。種別は `HostSystem` などの短い�
 名前が列長を超える場合は、ヘルパーが切り詰めます。
 テストでは `fake_event(host=fake_event_argument(fake_host()))` のようにイベントの引数を作れます。
 
+### イベントの引数と fault を渡す
+
+plugin-api 1.9.0 以降では、`EventEx` の引数（`arguments`）と fault の型の名前を渡せます。
+どちらも省略でき、渡さないプラグインはこれまでどおり動きます。
+
+```python
+arguments = vmware.event_arguments(event)  # (("1", "naa.600..."), ("2", "datastore1"), ...)
+fault_type = vmware.event_fault_type(event)  # "vim.fault.InvalidState" など。無ければ None
+```
+
+`event_arguments()` は、管理対象の参照を moid の文字列に、日時を ISO 8601 の文字列に、配列を
+JSON の文字列に、そのほかの入れ子の値を `str()` に直します。`event_fault_type()` は、`MethodFault`
+の値を持つ最初の属性（`EventEx` などの `fault`、失敗のイベントの `reason`）の型の名前を返します。
+アプリは引数を `events.arguments` に JSON で保存します。同じキーが 2 回あれば最初の値を残し、
+`limits` の上限（引数 32 個、キー 128 文字、値 1,024 文字、全体 4,096 バイト）を超えた分は切って、
+`events.arguments_truncated` に記録します（重複したキーの値を捨てたときも記録します）。
+先に `limits.fit_event_arguments()` で切って渡すときは、2 つ目の値を `EventInput.arguments_truncated`
+に入れると、切ったことが保存した行に残ります。
+
 ## パッケージの entry point
 
 プラグインは `vcenter-event-assistant-plugin-api` のみに依存し、引数なしのファクトリを公開します。

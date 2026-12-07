@@ -25,7 +25,7 @@ from uuid import UUID
 from vcenter_event_assistant_plugin_api.vmware import EventEntityInput
 
 #: 配布パッケージのバージョン（SemVer）。機能検出に使える。
-__version__ = "1.8.0"
+__version__ = "1.9.0"
 
 #: 契約世代。アプリが ``manifest.api_version`` と突き合わせる。**安易に上げないこと。**
 PLUGIN_API_VERSION = 1
@@ -126,6 +126,14 @@ class EventInput:
     chain_id: int | None = None
     entity_moid: str | None = None
     entities: tuple[EventEntityInput, ...] = ()
+    #: ``EventEx`` の引数（キーと値の組）。値は JSON にできるスカラー（文字列・数値・真偽・None）。
+    #: 上限（``limits.MAX_EVENT_ARGUMENTS`` など）を超えた分は、アプリが保存のときに切る。
+    arguments: tuple[tuple[str, str | int | float | bool | None], ...] = ()
+    #: イベントが持つ fault の型の名前（``vim.fault.InvalidState`` など）。
+    fault_type: str | None = None
+    #: 渡す前に引数を切った・捨てたときは ``True``（``limits.fit_event_arguments`` の 2 つ目の値）。
+    #: アプリは自分で切ったときと同じく、保存した行に「切った」と記録する。
+    arguments_truncated: bool = False
 
 
 @dataclass(frozen=True, slots=True)

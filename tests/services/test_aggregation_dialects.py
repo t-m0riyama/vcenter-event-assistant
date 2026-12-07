@@ -1010,6 +1010,48 @@ async def test_event_pattern_on_each_dialect(session: AsyncSession) -> None:
 
 
 @pytest.mark.asyncio
+async def test_pdl_pattern_reads_saved_arguments_on_each_dialect(session: AsyncSession) -> None:
+    """JSON の列から読んだ引数で PDL をデバイスごとに分ける（Issue #570）。本文の ID が優先。"""
+    from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
+    from vcenter_event_assistant.services.event_patterns.query import query_event_patterns
+
+    [pdl] = [pattern for pattern in BUILTIN_PATTERNS if pattern.id == "pdl"]
+    vid = uuid.uuid4()
+    session.add(VCenter(id=vid, name="vc-pdl", host="h", port=443, username="u", password="p"))
+    await session.flush()
+    rows = []
+    for minute, message, arguments in (
+        (0, "Gerät entfernt", {"1": "naa.X", "2": "ds1"}),
+        (1, "Gerät entfernt", {"1": "naa.x"}),
+        (2, "Gerät entfernt", {"1": "naa.y"}),
+        (3, "Device naa.body has been removed or is permanently inaccessible.", {"1": "naa.y"}),
+        (4, "Gerät entfernt", {"1": "esxi-01.example"}),
+        (5, "Gerät entfernt", None),
+    ):
+        row = EventRecord(
+            vcenter_id=vid, occurred_at=FROM + timedelta(minutes=minute),
+            event_type="esx.problem.scsi.device.state.permanentloss", vmware_key=next(_keys),
+            message=message, arguments=arguments,
+            entities=[EventEntity(
+                vcenter_id=vid, role="object", position=0, is_primary=True,
+                entity_moid="host-1", entity_type="HostSystem", entity_name="ESXi",
+            )],
+        )
+        session.add(row)
+        rows.append(row)
+    await session.flush()
+    detections, omitted = await query_event_patterns(
+        session, FROM, TO, vcenter_id=vid, entity_moid=None, patterns=[pdl],
+    )
+    assert omitted == []
+    ids = [row.id for row in rows]
+    assert sorted(((d.device_id or ""), d.event_ids) for d in detections) == [
+        ("", (ids[4],)), ("", (ids[5],)),
+        ("naa.X", (ids[0], ids[1])), ("naa.body", (ids[3],)), ("naa.y", (ids[2],)),
+    ]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("session", ["sqlite"], indirect=True)
 async def test_sqlite_event_patterns_use_the_event_type_time_index(
     session: AsyncSession, monkeypatch: pytest.MonkeyPatch,

@@ -181,7 +181,7 @@ vCenter Event Assistant のフロントエンドは、以下のタブなどで�
 | テーブル | 用途 | 主要カラム | レコード保持 |
 |--------|------|----------|----------|
 | **vcenters** | vCenter接続情報 | id, name, host, port, username (暗号化), password (暗号化), is_enabled | 手動削除まで保持 |
-| **events** | イベント本体 | id, vcenter_id, occurred_at, event_type, message, severity, user_name, entity_name, entity_type, entity_moid（主な対象）, **notable_score** (計算値), user_comment, vmware_key | `EVENT_RETENTION_DAYS` (既定7日) で自動削除 |
+| **events** | イベント本体 | id, vcenter_id, occurred_at, event_type, message, severity, user_name, entity_name, entity_type, entity_moid（主な対象）, **notable_score** (計算値), user_comment, vmware_key, arguments（EventEx の引数の JSON）, arguments_truncated, fault_type | `EVENT_RETENTION_DAYS` (既定7日) で自動削除 |
 | **event_entities** | 主な対象を含むすべてのイベント対象 | id, event_id, vcenter_id, role, position, is_primary, entity_type, entity_moid, entity_name | 親イベントの削除に連動 |
 | **inventory_objects** | 管理対象の名前と種別 | vcenter_id, moid, entity_type, name, first_seen_at, removed_at | 見えなくなってから `EVENT_RETENTION_DAYS` |
 | **inventory_relations** | インベントリの関係の履歴 | vcenter_id, kind, child_moid, parent_moid, valid_from, valid_to | 閉じてから `EVENT_RETENTION_DAYS` |

@@ -35,6 +35,7 @@ def _length(model, column_name: str) -> int:
         (EventRecord, "entity_name", limits.MAX_ENTITY_NAME),
         (EventRecord, "entity_type", limits.MAX_EVENT_ENTITY_TYPE),
         (EventRecord, "entity_moid", limits.MAX_ENTITY_MOID),
+        (EventRecord, "fault_type", limits.MAX_FAULT_TYPE),
         (EventEntity, "role", limits.MAX_EVENT_ENTITY_ROLE),
         (EventEntity, "entity_name", limits.MAX_ENTITY_NAME),
         (EventEntity, "entity_type", limits.MAX_EVENT_ENTITY_TYPE),
