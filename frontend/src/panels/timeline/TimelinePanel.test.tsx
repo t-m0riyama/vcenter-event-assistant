@@ -8392,6 +8392,85 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     })
   })
 
+  describe('手掛かりの要約（Issue #544）', () => {
+    const clueSummary = () => screen.getByRole('region', { name: '手掛かりの要約' })
+    const withPatterns = () => {
+      const data = populated()
+      return {
+        ...data,
+        highlights: {
+          ...data.highlights,
+          detected_patterns: [DETECTED_PATTERN, { ...DETECTED_PATTERN, pattern_id: 'pdl', title: 'PDL', event_ids: [21] }],
+          detected_patterns_total: 2,
+        },
+      }
+    }
+
+    it('読み込み中は高さを保って待ちを示し、応答から件数・最初の兆候・影響の大きい対象を 1 行で出す（取得は増やさない）', async () => {
+      setup()
+      renderTimeline()
+      const region = clueSummary()
+      expect(region).toHaveAttribute('aria-busy', 'true')
+      expect(region).toHaveTextContent('手掛かりを読み込み中…')
+      expect(region).not.toHaveTextContent(/0 件|検知していません/)
+      // 調査の見出しの外（固定の見出しの高さを増やさない）に置く。
+      expect(investigationHeader()).not.toContainElement(region)
+      await answer(0, withPatterns())
+      expect(region).toHaveAttribute('aria-busy', 'false')
+      const button = within(region).getByRole('button')
+      expect(button).toHaveTextContent('障害パターン 2 件')
+      expect(button).toHaveTextContent('ホストの切断の繰り返し・PDL')
+      expect(button).toHaveTextContent(`最初の兆候 ${formatIsoInTimeZone('2026-03-22T00:10:00', 'UTC')}`)
+      expect(button).toHaveTextContent('影響の大きい対象 vm-a（3 件）')
+      expect(button).toHaveAccessibleName(/^手掛かりを見る: 障害パターン 2 件/)
+      expect(harness.calls).toHaveLength(1)
+    })
+
+    it('押すと手掛かりの区画の「検知と変更」へ移り、段 2 にする', async () => {
+      setup()
+      renderTimeline()
+      await answer(0, withPatterns())
+      fireEvent.click(screen.getByRole('tab', { name: /^初出と平常比較/ }))
+      fireEvent.click(within(clueSummary()).getByRole('button'))
+      expect(screen.getByRole('heading', { name: '自動で見つけた手掛かり', exact: true })).toHaveFocus()
+      expect(screen.getByRole('tab', { name: /^検知と変更/ })).toHaveAttribute('aria-selected', 'true')
+      // 「手掛かりを見る」と同じく、手掛かりの段を済みにする。
+      expect(investigationSteps().querySelector('button[aria-current="step"]')).toHaveTextContent('2 手掛かりを見つける（済み）')
+    })
+
+    it('0 件なら検知していないことを、イベントを取得していなければ未取得を書く', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      expect(clueSummary()).toHaveTextContent('障害パターンは検知していません')
+    })
+
+    it('読み込みに失敗したときは alert を重ねずに文で示す', async () => {
+      setup()
+      renderTimeline()
+      await act(async () => harness.calls[0].resolve(jsonResponse({ detail: 'failed' }, 500)))
+      const region = clueSummary()
+      await waitFor(() => expect(region).toHaveTextContent('読み込みに失敗したため、手掛かりはまだありません。'))
+      expect(within(region).queryByRole('alert')).not.toBeInTheDocument()
+      expect(within(region).queryByRole('button')).not.toBeInTheDocument()
+    })
+
+    it('条件を変えて読み直す間は前の結果の要約を残し、読み込み中と示す', async () => {
+      setup()
+      renderTimeline()
+      await answer(0, withPatterns())
+      fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      loadDraft()
+      const region = clueSummary()
+      await waitFor(() => expect(region).toHaveAttribute('aria-busy', 'true'))
+      expect(region).toHaveTextContent('障害パターン 2 件')
+      expect(region).toHaveTextContent('前の結果')
+      await answer(1)
+      expect(region).toHaveAttribute('aria-busy', 'false')
+      expect(region).toHaveTextContent('障害パターンは検知していません')
+    })
+  })
+
   describe('インシデントへの紐付け', () => {
     const time = '2026-03-22T00:10:00.123456Z'
     const config = { ...CONFIG_CHANGE, event_count: 22, event_ids: Array.from({ length: 20 }, (_, i) => i + 1) }

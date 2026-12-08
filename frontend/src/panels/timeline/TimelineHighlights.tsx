@@ -11,6 +11,7 @@ import { buildTimelineHash, DEFAULT_TIMELINE_CONDITIONS, type TimelineConditions
 import { logSeverityForRank } from '../logs/logSeverity'
 import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
 import { chronologicalClues } from './clueTimeline'
+import { summarizeDetectedPatterns } from './clueSummary'
 import { ClueRowActions } from './ClueRowActions'
 import { clueFocusProps, type ClueActions, type ClueTab } from './clueLinks'
 import { RelatedEntityMark } from './RelatedEntityMark'
@@ -497,9 +498,10 @@ export function TimelineHighlights({
   const fresh = highlights.new_event_types
   const patterns = highlights.detected_patterns
   const omitted = highlights.omitted_patterns
-  const patternTotal = Math.max(patterns.length, highlights.detected_patterns_total)
+  const {
+    total: patternTotal, count: patternCount, evaluated: patternsEvaluated, noSavedRecord: noSavedPatterns,
+  } = summarizeDetectedPatterns(highlights, { includesEvents, showingSaved })
   const remaining = patternTotal - patterns.length
-  const patternsEvaluated = includesEvents && omitted.length === 0 && !showingSaved
   const showLogPatterns = !logsNotCollected
     && (includesLogs || highlights.log_patterns_backfill_pending || highlights.new_log_patterns !== null)
   const showConfigChanges = includesEvents && !onOpenTargetChanges
@@ -527,7 +529,6 @@ export function TimelineHighlights({
   ]
   const comparisonIncomplete = comparisonCounts.includes(null) || comparisonCounts.every((count) => count === undefined)
     || highlights.log_patterns_warming_up_total > 0 || highlights.new_log_patterns_out_of_retention
-  const patternCount = patternTotal > 0 || patternsEvaluated ? patternTotal : includesEvents ? '未判定' : '未取得'
   const changesCount = highlights.config_changes == null
     ? includesEvents ? '未判定' : '未取得'
     : resultCount(highlights.config_changes, highlights.config_changes_total)
@@ -570,7 +571,6 @@ export function TimelineHighlights({
     onChangeTab(CLUE_TABS[next])
     tabButtons.current[next]?.focus()
   }
-  const noSavedPatterns = showingSaved && includesEvents && patternTotal === 0 && omitted.length === 0
   const eventsUnselectedText = 'イベントは取得していません（調査条件の種別で選んでいません）。'
   const summary = [
     (patternTotal > 0 || patternsEvaluated) && `障害パターン ${patternTotal} 件`,

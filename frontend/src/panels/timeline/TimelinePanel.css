@@ -38,6 +38,89 @@
   margin-top: var(--spacing-2);
 }
 
+/* ---- 手掛かりの要約（Issue #544）。固定の見出しの外に置く 1 行。読み込みの前後で高さを変えない ---- */
+.timeline-clue-summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  margin: var(--spacing-2) 0 var(--spacing-3);
+}
+
+.timeline-clue-summary__text {
+  margin: 0;
+  padding-inline: var(--spacing-3);
+  color: var(--color-text-secondary);
+}
+
+.timeline-clue-summary__button {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-3);
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: var(--spacing-1) var(--spacing-3);
+  overflow: hidden;
+  border: 1px solid var(--color-control-border);
+  border-radius: var(--radius-control);
+  background: var(--color-background-secondary);
+  color: var(--color-text-primary);
+  font: inherit;
+  text-align: start;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.timeline-clue-summary__button:hover {
+  border-color: var(--color-accent-text);
+}
+
+.timeline-clue-summary[data-loading] .timeline-clue-summary__button {
+  border-style: dashed;
+}
+
+.timeline-clue-summary__label {
+  flex: none;
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-secondary);
+}
+
+.timeline-clue-summary__item {
+  flex: none;
+  font-weight: var(--font-weight-semibold);
+}
+
+/* 名前と対象は長いので、幅が足りなければ先に省く（件数と最初の兆候を残す）。 */
+.timeline-clue-summary__names,
+.timeline-clue-summary__entity {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.timeline-clue-summary__names {
+  color: var(--color-text-secondary);
+  order: 1;
+}
+
+.timeline-clue-summary__entity {
+  font-weight: normal;
+}
+
+@media (max-width: 768px) {
+  .timeline-clue-summary__button {
+    flex-wrap: wrap;
+    gap: 0 var(--spacing-2);
+    white-space: normal;
+  }
+
+  .timeline-clue-summary__names {
+    flex-basis: 100%;
+  }
+}
+
 /* ---- 条件バー ---- */
 .timeline-bar {
   margin-bottom: var(--spacing-3);

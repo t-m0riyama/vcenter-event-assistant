@@ -21,6 +21,7 @@ import { DEFAULT_TIMELINE_CONDITIONS, type TimelineConditions } from '../../rout
 import { useTimelineSnapshots } from '../../hooks/useTimelineSnapshots'
 import { useTimelineViewController } from '../../hooks/useTimelineViewController'
 import { IncidentLinkDialogProvider, type IncidentLinked } from '../incidents/IncidentLinkDialog'
+import { TimelineClueSummary } from './TimelineClueSummary'
 import { TimelineConditionBar } from './TimelineConditionBar'
 import { TimelineInvestigationHeader, type InvestigationDestination, type InvestigationNextView, type TimelineResultNotice } from './TimelineInvestigationHeader'
 import {
@@ -1606,6 +1607,17 @@ export function TimelinePanel({
         snapshotBannerRef={setSnapshotBanner}
         emphasizeSavedNotice={showEntryEmphasis && c.entry === 'saved'}
         savedDetailsRequest={savedDetailsRequest}
+      />
+      <TimelineClueSummary
+        highlights={data?.highlights ?? null}
+        loading={c.loading}
+        failed={c.error !== null}
+        options={{ includesEvents, showingSaved: c.savedView !== null }}
+        timeZone={c.timeZone}
+        onOpen={() => {
+          setClueTab('detection')
+          navigate(2, 'clues')
+        }}
       />
       <TimelineConditionBar
         ref={conditionsRef}
