@@ -1,13 +1,15 @@
 # ストレージのパスと LUN の状態を取得する
 
-最終更新: 2026-12-08（改訂 4。PR #584 への Codex の再レビューの指摘（要約した LUN でも light 用のパスの対応を保つ）を反映。実機の確認はまだしていない）
+最終更新: 2026-12-09（改訂 5。8.1 の決定のうち推す案と違う 3 つ〔12 影響範囲マップに LUN を入れる、17 NFS も含める、18 道具は Claude が流す〕を本文に反映した。NFS の設計の案〔2.9〕、影響範囲マップの LUN の読み方〔2.7〕、読み取りの載せ方の今のコードとの突き合わせ〔2.5〕を足し、新しい論点を 8.2 に挙げた。PR B の道具を実装した。道具はまだ実機で流していない）
 
 [障害調査の機能追加の提案レポート](../reports/troubleshooting-features/report.md)（以下「提案レポート」）の提案 TSF-02（Issue #562）の計画である。ESXi ホストのストレージのパス（経路）と LUN（論理ユニット）の状態を定期的に読み、次の 2 つを可能にする。
 
 1. パスが切れて冗長性が下がった状態を、ホストと LUN ごとに今の値と変化の履歴として見る。
 2. PDL や APD の検知から、影響を受けるデータストアと VM をたどる。
 
-本書では、vCenter の管理対象を一意に指す ID（`vm-42` のような値）を **moid** と呼ぶ。ストレージデバイスを指す ID を **デバイス ID** と呼び、ESXi の正規の名前（`naa.*` などの canonical name）を使う。コードの場所は、バックエンドを `src/vcenter_event_assistant/` から、テストを `tests/` から書く。行番号は、本書を書いた時点の origin/main（ac3aac3c）のものである。
+決定 17（8.1）により、NFS のデータストアも対象にする。NFS には LUN もパスも無いので、ホストごとのマウントの状態と、データストアの接続先を記録する（2.9）。vVol・vSAN は対象にしない（vSAN は Issue #568）。
+
+本書では、vCenter の管理対象を一意に指す ID（`vm-42` のような値）を **moid** と呼ぶ。ストレージデバイスを指す ID を **デバイス ID** と呼び、ESXi の正規の名前（`naa.*` などの canonical name）を使う。コードの場所は、バックエンドを `src/vcenter_event_assistant/` から、テストを `tests/` から書く。行番号は、本書を書いた時点の origin/main（ac3aac3c）のものである。改訂 5 で足した参照（1.4、2.5 の「読み取りの載せ方」、2.7、2.9、7 章の追記）の行番号は origin/main（41b10412）のもので、pyVmomi の型の定義の行は、インストール済みの pyVmomi 9.0.0.0 の `_typeinfo_vim.py` のものである（1.1 の行も同じ版で変わっていないことを確かめた）。
 
 今の状態の保存先は、Issue #564（TSF-04）の計画の案 B に合わせる。新しい表 `inventory_entity_states` と `inventory_entity_state_changes` を使う。構成の記録の表に種類を足す案は採らない（2 章と 7 章）。
 
@@ -15,13 +17,13 @@
 
 | PR | 内容 | 状態 |
 |---|---|---|
-| A | 本書（Issue #562 の計画） | レビュー中。PR の作成は利用者の判断 |
-| B | 実機の確認の道具（読み取り専用。DB には書かない） | 未着手 |
-| C | データストアと VMFS の LUN の対応（独立したジョブと独立した表） | 未着手。Issue #564 の決定を待たない。B の結果の後 |
+| A | 本書（Issue #562 の計画） | 完了（PR #584、決定の記録は PR #597） |
+| B | 実機の確認の道具（読み取り専用。DB には書かない） | 実装中（道具と単体テスト。実機ではまだ流していない） |
+| C | データストアと VMFS の LUN の対応（独立したジョブと独立した表）、NFS のデータストアの接続先（2.9） | 未着手。B の結果の後 |
 | D | PDL の照会（時点を指定して、デバイスからデータストアと VM をたどる API） | 未着手。C の後 |
-| E | LUN とパスの今の値と変化（Issue #564 の表を使う） | 未着手。Issue #564 の PR C（表と保存の関数）と、B の結果の後 |
+| E | LUN とパスの今の値と変化、ホストごとのマウントの状態（Issue #564 の表を使う） | 未着手。B の結果の後（Issue #564 の PR C〔表と保存の関数〕は PR #600 でマージ済み） |
 | F | 変化の一覧の API、タイムラインの区画、利用者ガイド | 未着手。E の後 |
-| G | 影響範囲マップへの LUN の関係（任意） | 未着手。利用者の決定（8 章）の後 |
+| G | 影響範囲マップへの LUN（2.7） | 未着手。C の後（決定 12 で範囲に含めた） |
 
 各 PR は単独でマージでき、テストが通る状態にする。B の結果を見てから C 以降の細部を決める。
 
@@ -95,6 +97,34 @@ vcsim の JSON での大きさは、`scsiLun` が LUN 1 件あたり約 0.9〜1.
 - **模擬のモード:** 関係と構成の同期は、`settings.mock_mode` で模擬の値に分岐する（`services/inventory.py:474`・`:503`）。
 - **停止:** アプリの停止では、`shutdown_inventory_reads`（`main.py:214`）が新しい読み取りの受付を閉じる。停止の待ちは、全体で 75 秒に収める方針である（PR #476・PR #482・PR #486）。
 
+### 1.4 NFS とマウントの状態の型の定義（改訂 5）
+
+インストール済みの pyVmomi 9.0.0.0 の型の定義（`_typeinfo_vim.py`）から、次を確かめた。**ここに書いたのは型の定義だけで、実機でどの項目に値が入るかは確かめていない**（4.2 の 12・13 で確かめる）。
+
+| 項目 | 型と値 | 定義の行 |
+|---|---|---|
+| `vim.host.NasDatastoreInfo.nas` | `vim.host.NasVolume`（任意）。`Datastore.info` が NFS のときの派生型 | 4377 行 |
+| `vim.host.NasVolume` | `vim.host.FileSystemVolume`（`type`・`name`・`capacity`）の派生型。`remoteHost`（文字列、必須）・`remotePath`（文字列、必須）・`userName`（任意、version 2）・`remoteHostNames`（文字列の配列、任意、version 10）・`securityType`（任意、version 10）・`protocolEndpoint`（真偽、任意、version 10） | 1953 行（`FileSystemVolume` は 1840 行） |
+| `vim.host.FileSystemVolume.FileSystemType` | 列挙: `VMFS`・`NFS`・`NFS41`・`CIFS`・`vsan`・`VFFS`・`VVOL`・`PMEM`・`vsanD`・`OTHER`。NFS の `type` は `NFS` か `NFS41` の見込み（実機では確かめていない） | 1841 行 |
+| `vim.host.NasVolume.SecurityType` | 列挙: `AUTH_SYS`・`SEC_KRB5`・`SEC_KRB5I`・`SEC_KRB5P` | 1955 行 |
+| `vim.Datastore.HostMount` | `key`（`vim.HostSystem`）と `mountInfo`（`vim.host.MountInfo`、必須） | 3974 行 |
+| `vim.host.MountInfo` | `path`（任意）・`accessMode`（必須）・`mounted`（任意、version 7）・`accessible`（任意、version 2）・`inaccessibleReason`（任意、version 8）・`mountFailedReason`（任意、v8_0_0_1）・`vmknicName`・`vmknicActive`・`numTcpConnections`（どれも任意、v8_0_1_0） | 1939 行 |
+| `vim.host.MountInfo.AccessMode` | 列挙: `readWrite`・`readOnly` | 1940 行 |
+| `vim.host.MountInfo.InaccessibleReason` | 列挙: `AllPathsDown_Start`・`AllPathsDown_Timeout`・`PermanentDeviceLoss` | 1941 行 |
+| `vim.host.MountInfo.MountFailedReason` | 列挙: `CONNECT_FAILURE`・`MOUNT_NOT_SUPPORTED`・`NFS_NOT_SUPPORTED`・`MOUNT_DENIED`・`MOUNT_NOT_DIR`・`VOLUME_LIMIT_EXCEEDED`・`CONN_LIMIT_EXCEEDED`・`MOUNT_EXISTS`・`OTHERS` | 1942 行 |
+| `vim.Datastore.Summary.type` | 文字列（必須）。値は `FileSystemType` の列挙の文字列の見込み | 3970 行 |
+
+型の定義から分かること:
+
+- `MountInfo` はデータストアの種類によらない型である。`inaccessibleReason` の列挙に APD と PDL があるので、VMFS のデータストアでも、ホストごとに「どの理由で届かないか」を vCenter の見え方で読める見込みである（実機では確かめていない）。2.9 のマウントの状態は、NFS だけでなく VMFS にも当てはめる。
+- `vmknicName`・`vmknicActive`・`numTcpConnections` は v8_0_1_0 の項目で、それより古い vCenter・ESXi では返らない見込みである。
+- `NasVolume.userName` は Kerberos の利用者名で、環境の名前である。本書では保存も表示もしない。
+- `remoteHost`・`remotePath`・`remoteHostNames` は NFS サーバーの名前（または IP アドレス）と輸出のパスで、環境の名前である（保存の扱いは 8.2 の N3）。
+
+コードで確かめたこと（41b10412）:
+
+- NFS のデータストアからホストと VM へは、今の影響範囲でたどれる。`services/inventory_impact.py:38-41` の `_DATASTORE_GROUPS` が、`host_datastore` と `vm_datastore` の関係でホストと VM を返す。データストアは管理対象（`vim.Datastore`）なので、関係の収集（`collectors/inventory.py`）の対象である。
+
 ## 2. 設計
 
 ### 2.1 保存する場所
@@ -105,6 +135,8 @@ vcsim の JSON での大きさは、`scsiLun` が LUN 1 件あたり約 0.9〜1.
 | LUN とパスの今の値 | Issue #564 の表 `inventory_entity_states`（キー `storage.lun`、要素 = 2.2 の要素） | Issue #564 の案 B に合わせる。要素の列とキーごとの規則は、Issue #564 の PR C（表と保存の関数）で入る（7 章） |
 | LUN とパスの変化 | Issue #564 の表 `inventory_entity_state_changes` | 同上。変化の行は、変わった項目だけを書く（Issue #564 の計画で、キーごとに書く内容を決めてよいことにした） |
 | 収集の状態（データストアの対応と、パスの読み取り） | 独自の表 `inventory_storage_sync_states` | `inventory_sync_states` の列を共有すると、600 秒の同期と互いに上書きする。Issue #564 の計画は、`state_*` の列を VM とホストのジョブ専用とし、本書の独自の表を認めている |
+| ホストごとのマウントの状態（VMFS と NFS。改訂 5） | Issue #564 の表（キー `storage.mount`、`moid` はホスト、要素はデータストアの moid） | 2.9。今の値と変化は、LUN とパスと同じ表と同じ規則で持つ |
+| NFS のデータストアの接続先（改訂 5） | Issue #564 の表（キー `storage.nfs`、`moid` はデータストア、要素なし） | 2.9。保存する項目は 8.2 の N3 で決める |
 
 LUN を関係の表と対象の表に入れる案は採らない。理由は次のとおりである。
 
@@ -134,9 +166,9 @@ LUN ごとに、要素（element）を次のように決める。要素は、**�
 
 **読み方:**
 - `Datastore` の `info`（オブジェクト全体）、`host`（マウントしているホストの一覧）、`summary.accessible`、`name` を読む。`info.vmfs.extent` のような派生型を経由するパスは、`configurationEx` の経験（`InvalidProperty` で拒まれた）から、拒まれるおそれがあるため避ける。
-- 型が `VmfsDatastoreInfo`（`isinstance(info, vim.host.VmfsDatastoreInfo)` で判定）のものだけを対象にする。NFS などは対象にしない（Issue #562 のとおり）。
+- LUN との対応（この表）は、型が `VmfsDatastoreInfo`（`isinstance(info, vim.host.VmfsDatastoreInfo)` で判定）のものだけを対象にする。NFS（`NasDatastoreInfo`）には LUN が無いので、この表には行を書かず、同じ読み取りの `info.nas` から接続先（`storage.nfs`）を記録する（2.9。決定 17）。vVol・vSAN などは対象にしない。
 - `vmfs.extent[].diskName` と `vmfs.local` を、2.2 の要素の規則で要素にする。`diskName` と `canonicalName` が同じ形かは未確認である（B の道具で確かめる。違えば、末尾の区画の番号などを除く規則を決める）。
-- 読み取りは、Datastore だけの ContainerView で行う。関係の収集とは別の要求にする。
+- 読み取りは、Datastore だけの ContainerView で行う。関係の収集とは別の要求にする。読むパスは `collectors/storage_paths.py` の `DATASTORE_PATHS`（`name`・`summary.type`・`summary.accessible`・`info`・`host`）で、PR B の道具と共有する。
 
 **表 `inventory_datastore_devices`:**
 - `id`、`vcenter_id`（FK、`ondelete="CASCADE"`）、`datastore_moid`（256）、`datastore_name`（1024）、`device_element`（512）、`disk_name`（1024。読んだ生の値）、`valid_from`、`valid_to`（NULL 可）、`observed_at`
@@ -185,13 +217,22 @@ LUN ごとに、要素（element）を次のように決める。要素は、**�
 
 ### 2.5 LUN とパスの今の値と変化（PR E）
 
-**読み方（1 つの読み取りの経路）:** `collectors/storage_paths.py`（新規）に、読み取りの関数を 2 つ置く。どちらも `property_spec` で要求を作る。
+**読み方（1 つの読み取りの経路）:** `collectors/storage_paths.py` に、読み取りの関数を 2 つ置く。どちらも `property_spec` で要求を作る。PR B で、このモジュールにパスの一覧（`HOST_LIGHT_PATHS`・`HOST_FULL_PATHS`・`DATASTORE_PATHS`）と、full の正規化（`read_luns`。`multipathInfo.lun[]` と `scsiLun` を `LogicalUnit.lun` のキーで結ぶ）、値の形（`lun_value`）、要約（`fit_lun_value`）を置いた。道具が実機で確かめたものと、E が読むものを同じにするためである。要素の規則（2.2）は、B の結果を見てから C・E で置く。
 
 - **軽い読み取り（light）:** ホストの `config.multipathState` だけを読む。パスの名前と状態の組だけを含む（1.1）。
 - **全体の読み取り（full）:** ホスト 1 台の `config.storageDevice.scsiLun`・`config.storageDevice.multipathInfo`・`config.storageDevice.hostBusAdapter` を読む。`plugStoreTopology` と `scsiTopology` は読まない（大きく、この計画では使わない）。
 
+**読み取りの載せ方（改訂 5。Issue #561・Issue #565 で入った仕組みとの突き合わせ）:**
+
+- Issue #561・Issue #565 で、600 秒の同期の中に「追加の読み取り」（`HostStateRead`、`collectors/entity_state.py:635`）が入った。基本の観測の後に、接続中のホストごとに読み、結果（`HostReadOutcome`）を `apply_host_read`（同 675 行）で基本の観測に合わせる。並びと時間の取り分は `services/inventory.py:983` の `_host_reads` が決める。
+- 本書の light は 300 秒ごと（決定 2）で、600 秒の同期より短い。したがって、light を追加の読み取りとして同期に載せることはできない。本書は、2.3 と同じく独立したジョブとする（今までの設計のまま）。`apply_host_read` は、基本の観測が接続中のホストでキーを持ち越しにしておく前提の関数なので、E は使わない。E の観測は、自分のキー（`storage.lun`・`storage.mount`）だけを持つ `EntityStateObservation` を作り、保存の関数に自分のキーの規則だけを渡す（7 章の 4）。
+- 仕組みは次を使い回す。
+  - **ページの読み取り:** `read_host_pages`（同 715 行）。light は 20 台ずつ（`SENSOR_PAGE_SIZE`）、full は `page_size=1` で 1 台ずつ読む。消えたホストの `ManagedObjectNotFound` の除外、失敗した要求の 1 台ずつの読み直し、続けて 3 台失敗したら打ち切る規則は、そのまま使える。PR B の道具も、この関数で 1 台ずつ読む。
+  - **失敗したホストの後回し:** センサーと同じく、失敗したホスト（`HostReadOutcome.failed` に当たるもの）を、vCenter と読み取りの名前ごとに覚え（`services/inventory.py:108` の `_host_read_failures`）、次の回の full は健全なホストの後に、残りの時間の 1/4 以上（`HOST_READ_SUSPECT_SHARE`、`collectors/entity_state.py:959`）で 1 台ずつ読む。1 時間（`HOST_READ_SUSPECT_TTL`、`services/inventory.py:111`）で忘れる。今は `_read_order` などが `services/inventory.py` の内部の関数なので、E で共通の場所に出すか、同じ規則を E のジョブに置く（E の PR で決める）。
+- **止められない呼び出し:** light も full も `RetrievePropertiesEx` で、ページの間でだけ止められる。full の 1 台分は 1 回の要求で、途中では止められない。応答が来ないときは、接続の時間切れ（`connect_vcenter` の `httpConnectionTimeout`、`collectors/connection.py:138-139`。道具と同期は `inventory_sync_timeout_seconds`、既定 300 秒を渡している）まで返らない。Issue #565 の `QueryDateTime` と違い、同期のスレッドとは別のジョブなので、止まっても巻き添えになるのはこのジョブの次の回だけである。停止の待ち（合計 75 秒）は増やさない。停止のときは新しい読み取りを始めず、実行中の 1 回は待たずに捨てる案を推す（2.3 の「スレッドと停止」に合わせた推測で、捨てたときに読み取りのスレッドがどう終わるかは E の PR で確かめる）。E のジョブに渡す接続の時間切れを、300 秒より短くするか（light の間隔を超えないようにするか）は、E の PR で決める。
+
 **予定（1 つのジョブ）:** 間隔の既定は 8 章の 2 と 3 で決める。以下は推す案である。
-1. light の間隔（既定 300 秒、設定 `storage_paths_interval_seconds`、下限 60）ごとに、接続しているすべてのホストに light を読む。
+1. light の間隔（既定 300 秒、設定 `storage_paths_interval_seconds`、下限 60）ごとに、接続しているすべてのホストに light を読む。同じ間隔で、データストアの `summary.accessible` と `host` を 1 つの要求で読み、ホストごとのマウントの状態（`storage.mount`）を記録する（2.9。改訂 5 の推す案で、8.2 の N1）。
 2. 次のどれかに当たるホストだけ、full を 1 台ずつ読む。
    - light に、保存済みのパスの名前と違う名前が出た（パスの追加や削除）。
    - light で、そのホストのどれかのパスの状態が変わった（`operational` と `policy` を、パスの変化と同じ時点で読み直すため）。
@@ -215,7 +256,7 @@ LUN ごとに、要素（element）を次のように決める。要素は、**�
 - `operational` は `operationalState` をそのまま入れる。`policy` を記録するかは 8 章の 6 で決める。
 - `full_verified_at` は、`operational`・`policy`・`lun_type` を最後に full で確かめた時刻である。行の `verified_at` は light でも進むため、2 つの項目の新しさを分けて持つ。API は両方を返す。
 - `transport`（WWN・IQN などの接続先の識別子）は保存しない。調査に必要な分は、デバイス ID と、パスの名前で足りる。これらを LLM や調査資料に渡す場合の扱いは、Issue #555・Issue #557 の計画で決める（9 章）。
-- 値の大きさの上限は、Issue #564 の計画のキーごとの上限（`storage.lun` は 16 KB）に従う。超えたら、次の順で小さくする（切り詰めない。7 章の 5）。
+- 値の大きさの上限は、Issue #564 の計画のキーごとの上限（`storage.lun` は 16 KB）に従う。保存の関数は、キーごとの上限（`StateKeyRule.max_value_bytes`）と要約の関数（`StateKeyRule.summarize`）を持つ（`services/entity_state.py:71-91`）。`storage.lun` の規則はまだ `ENTITY_STATE_RULES`（同 138 行）に無いので、E で足す。超えたら、次の順で小さくする（切り詰めない。7 章の 5）。要約の段は `collectors/storage_paths.py` の `fit_lun_value` に置いた。
   1. **要約 1:** `paths` を省き、`paths_omitted: true` と、パスの名前の一覧 `path_names`（並べ替えた配列）と `counts` を残す。パスごとの状態とアダプタは捨てるが、light が使う名前と要素の対応は残る。
   2. **要約 2:** 要約 1 でも上限を超えたら、`path_names` も省き、`path_names_omitted: true` と `counts` だけにする。ESXi の構成の上限は 1 LUN あたり 32 本とされ（未確認）、名前が UID の形で 200 バイトでも約 6.4 KB なので、要約 2 は通常は起きない見込みである。起きた件数は警告に残し、B の道具でも名前の長さの最大を測る（4.2 の 7）。
 
@@ -263,16 +304,62 @@ LUN ごとに、要素（element）を次のように決める。要素は、**�
 - タイムライン: `TimelineImpactSection` の中に、ホストで絞ったときだけ「ストレージのパスの変化」の区画を足す。最大 50 件とし、総数を出す。構成の差分の欄とは別の区画にする。要約の行とばたつきの行は、それと分かる文言で出す。
 - 調査資料の出力には、F の後の別の作業として扱う。本書では含めない。
 
-### 2.7 影響範囲マップへの LUN の関係（PR G、任意）
+### 2.7 影響範囲マップへの LUN（PR G。決定 12 で範囲に含めた）
 
-- `ImpactRelation` に `luns` を足すには、バックエンドの Literal（`api/schemas/inventory.py:19`）、画面の zod（`frontend/src/api/schemas/inventory.ts:23`）、ラベル（`TimelineImpactSection.tsx:9-15`）、変化の一覧（`_read_changes`）を、同じ PR で直す必要がある。
-- 既存の影響範囲は、LUN の関係を使わなくても、D の照会で「デバイスからデータストアと VM まで」をたどれる。したがって G は必須ではない。TSF-13（Issue #573）が LUN を共通の対象として使うときに、G を検討する。
-- G を採るなら、`_read_changes` に種類の絞り込みを足し、上限 200 件を超えた分の扱いを決める。
+決定 12 により、影響範囲マップで LUN を見せる。ただし、2.1 で「LUN を関係の表（`inventory_relations`）と対象の表（`inventory_objects`）に入れる案は採らない」とした理由（同期で閉じられる、一意キーが `(vcenter_id, moid)`、関係のページの大きさを件数でしか抑えられない）は変わらない。そこで、**影響範囲の API が、独自の表 `inventory_datastore_devices`（2.3）から LUN を読んで、グループの 1 つとして返す**形にする。関係の表と対象の表には何も書かない。
+
+**読み方（`services/inventory_impact.py` に足す）:**
+
+- 今のグループは、`_GROUP_PATHS`（46〜67 行。データストアが起点の段は 38〜41 行の `_DATASTORE_GROUPS`）の関係の段（`RelationStep`）を `_related_moids`（133 行）でつないで、時点 `at` に開いていた関係の相手の moid を選び、`_read_group`（173 行）で `inventory_objects` と結んで名前を付ける。LUN は関係の段ではないので、`_read_group` とは別の関数（仮に `_read_lun_group`）にする。
+- `_read_lun_group` は、起点からデータストアの moid の集合を選び、それを `inventory_datastore_devices` の、時点 `at` に開いていた行（`valid_from <= at` かつ `valid_to` が空か `at` より後。`_related_moids` と同じ条件）と結んで、要素（`device_element`）を重複なく返す。
+  - データストアが起点: そのデータストアの moid だけ。
+  - ホストが起点: `_related_moids(… , ("host_datastore", "parent"))` でデータストアを選ぶ。ローカルの LUN（要素が `{host_moid}/…`）は、そのホストで修飾されたものだけを返す（ほかのホストのローカルの LUN を混ぜない）。
+  - VM が起点: `_related_moids(… , ("vm_datastore", "parent"))` でデータストアを選ぶ。
+  - クラスタとネットワークが起点のときは、LUN のグループを返さない。
+- 上限と並びは今のグループと同じ（`_LIMIT` = 200 件、総数は `count() over ()`）。並びは要素の文字列の順にする。
+- `ImpactRelation` に `luns` を足す。バックエンドの Literal（`api/schemas/inventory.py:19`）、画面の zod（`frontend/src/api/schemas/inventory.ts:23`）、ラベル（`TimelineImpactSection.tsx:9-15`）を同じ PR で直す。
+
+**変化の一覧:** `_read_changes`（223 行）は、起点に接する関係の開閉を、`union_all` で時刻の順に並べている。データストアが起点のときに、`inventory_datastore_devices` の行の開閉（`valid_from`・`valid_to`）を、種類 `datastore_lun` として同じ `union_all` に足す案を推す。対応の変化は、extent の追加と削除、データストアの作り直しのときだけで少ない見込みなので、関係の変化と同じ上限 200 件に入れる。ホストと VM が起点のときは、LUN の変化は足さない（データストアの変化として出る）。
+
+**API・画面で決める必要があること（8.2 の G1〜G3）:**
+
+- **G1 LUN の項目の形:** `InventoryImpactItem` は `InventoryTarget`（`moid`・`entity_type`・`name`）に `removed` を足した形で、`moid` は管理対象の moid を前提にしている。LUN は管理対象ではない。推す案は、`moid` に要素（デバイス ID、ローカルなら `{host_moid}/{デバイス ID}`）、`entity_type` に管理対象と重ならない値（例: `StorageDevice`）、`name` にデバイス ID を入れ、画面は対象の詳細へのリンクにしない、である。項目の型を分ける案（`device_id` の欄を持つ別の型）もある。
+- **G2 記録の始まり:** 影響範囲の `recorded_since`（318〜322 行）は、関係の同期の最初の成功（と、イベントの保持期間の始まりの遅い方）で決まる。データストアの対応の記録の始まりは `mapping_first_success_at`（2.3）で、別の時刻である。推す案は、LUN のグループに、記録を始める前の時点かを示す欄（例: グループごとの `recorded_since`）を足し、対応の記録の前の時点では「LUN なし」と読み違えないようにする、である。
+- **G3 変化の一覧の上限:** 上の推す案（同じ上限 200 件）で足りるかは、対応の変化の頻度による。変化の多い環境が分かったら、種類での絞り込みの引数を足す。
+
+D の照会（デバイスからデータストアと VM）と G（データストア・ホスト・VM から LUN）は、向きが逆の読み方で、同じ表 `inventory_datastore_devices` を使う。
 
 ### 2.8 プラグイン API
 
 - 本書では、プラグイン API（`packages/plugin-api`）を変えない。`PLUGIN_API_VERSION = 1` のままである（`packages/plugin-api/src/vcenter_event_assistant_plugin_api/__init__.py:31`）。
 - 理由は Issue #564 の計画の 2.2 と同じである。`DataKind` は `event`・`metric`・`log` だけで、状態の種類を外部のプラグインに出す口はない（`__init__.py:32`）。状態を外部に出す必要が出たら、別の計画で扱う。
+
+### 2.9 NFS のデータストア（改訂 5。決定 17）
+
+**ここに書くのは設計の案である。** 型の定義（1.4）だけを根拠にしており、実機で値が入るかは 4.2 の 12〜14 で確かめる。結果で変わる箇所は 4.3 に書いた。
+
+**LUN の代わりに何を要素にするか:** NFS には LUN もパスも無い。障害調査で知りたいのは「どのホストから、どのデータストアに届かなくなったか」と「同じ NFS サーバーを使うデータストアはどれか」である。そこで、次の 2 つを記録する。
+
+| 記録 | キーと行 | 値の形（案） | 読む場所 |
+|---|---|---|---|
+| ホストごとのマウントの状態 | `storage.mount`。`moid` はホスト、要素はデータストアの moid | `{"datastore_type": "NFS41", "mounted": true, "accessible": false, "inaccessible_reason": "AllPathsDown_Start", "access_mode": "readWrite", "mount_failed_reason": null, "vmknic_active": true}` | `Datastore.host[].mountInfo`（1.4） |
+| データストアの接続先 | `storage.nfs`。`moid` はデータストア、要素なし（空文字） | `{"type": "NFS41", "security_type": "SEC_KRB5", "protocol_endpoint": false, "remote_host_names_count": 2}` ＋ N3 で決める接続先の項目 | `Datastore.info.nas`（1.4） |
+
+- **パスに当たるもの:** ホスト × データストアのマウントを、パスに当たるものとして扱う。VMFS の「LUN のパスが切れた」に当たるのが、NFS では「そのホストのマウントが `accessible = false` になった」である。NFS 4.1 の複数のサーバーのアドレス（`remoteHostNames`、セッションのトランキング）は、アドレスごとの状態が型に無い（1.4）。したがって、アドレスごとの到達は記録できない。数（`remote_host_names_count`）だけを持つ。
+- **`storage.mount` は VMFS にも当てはめる:** `MountInfo` は種類によらない型で、`inaccessibleReason` に `PermanentDeviceLoss` と APD がある（1.4）。VMFS のデータストアでも、ホストごとの到達と理由を、LUN のパスとは別の見え方（vCenter のデータストアの見え方）で記録できる。行の数はホスト × マウントの数で、`storage.lun` より少ない見込みである。`datastore_type` は、画面と照会で NFS と VMFS を分けるために持つ。
+- **比べ方:** `storage.mount` は値の全体を比べる。`numTcpConnections`（TCP の接続の数）は、平常時にも変わる見込みのため、値に入れない案を推す（8.2 の N2）。入れる場合も、保存の規則の `hash_fields`（比べる項目だけからハッシュを作る）と `refresh_value`（比べない項目を変化の行を作らずに新しくする）で、比べずに今の値だけを持てる（`services/entity_state.py:71-91`。センサーの読み値と同じ使い方）。`vmknicName` は環境の名前（VMkernel のポートの名前）なので保存しない。`vmknic_active` だけを持つ。
+- **読む間隔とジョブ:** `storage.mount` は、E のジョブが light と同じ間隔（300 秒）で、Datastore の `summary.accessible` と `host` を 1 つの要求で読んで記録する案を推す（8.2 の N1）。データストアの数を D とすると、応答はマウントの数（D × 平均のホストの数）に比例し、`host` の 1 件は数百バイトの見込みである（測っていない。4.2 の 8 と 13 で測る）。`storage.nfs` は、C のジョブがデータストアの対応と同じ読み取り（3600 秒、2.3）で記録する。
+- **持ち越しと消え方:** データストアの読み取りが失敗したら、`storage.mount`・`storage.nfs` の行は持ち越す（閉じない）。`Datastore.host` からマウントが消えたら（データストアをホストから外した）、`storage.mount` の要素を消し、`kind = removed` の行を書く（Issue #564 の 3.5）。ホストが接続していないときは、そのホストの `storage.mount` は持ち越す（vCenter の見え方が古い可能性があるため）。
+- **値の上限:** `storage.mount` と `storage.nfs` の値は小さいので、既定の上限（1,024 バイト）に収まる見込みで、要約は要らない。N3 で接続先を保存する場合、`remotePath` の長さは測っていないので、4.2 の 12 で最大の長さを測る。
+
+**PDL・APD との関係:**
+
+- NFS には SCSI の PDL は無い。D の照会（デバイス ID からデータストアと VM）は、NFS には当てはまらない。
+- NFS の障害は、データストアを起点にたどる。データストアからホストと VM へは、今の影響範囲（`_DATASTORE_GROUPS`、1.4）でたどれる。`storage.mount` の変化（どのホストで、いつ `accessible` が偽になったか）を、タイムラインの区画（F）に出す。
+- NFS の切断のイベント（`esx.problem.vmfs.nfs.server.disconnect` など）が、本文にデータストアやサーバーの名前を持つかは確かめていない（11 章）。NFS の APD（ESXi が NFS にも APD の扱いを持つこと）と、`inaccessibleReason = AllPathsDown_*` が NFS のマウントで出るかも確かめていない。
+- 同じ NFS サーバーを使うデータストアをまとめる（サーバーの障害の影響範囲）には、接続先（`remoteHost`）が要る。保存しない場合は、この見せ方はできない（8.2 の N3）。
+
+**範囲に入れないもの:** NFS のデータストアの影響範囲マップの LUN の欄（2.7）には何も出さない（NFS には LUN が無い）。NFS サーバーを影響範囲のグループにすることは、N3 の決定の後に別に考える（9 章）。
 
 ## 3. 読み取りの量と間隔
 
@@ -304,23 +391,39 @@ LUN の数を L、ホストの数を H、LUN ごとのパスの数を P とす�
 
 ### 4.1 道具
 
-`scripts/probe_storage_paths.py` を足す。既存の `scripts/probe_inventory_config.py` と同じ形にする。登録済みの vCenter の名前を引数に取り、本体の DB から接続情報を読み、読み取りだけを行う。DB にも vCenter にも書き込まない。利用者が実行し、出力を貼る。Claude は実機に接続しない。vCenter Lookup Bridge は使わない（`no-vlb-dependency` の方針）。
+`scripts/probe_storage_paths.py` を足した（PR B）。既存の `scripts/probe_entity_state.py`・`scripts/probe_inventory_config.py` と同じ形にした。登録済みの vCenter の名前を引数に取り、本体の DB から接続情報を読み（`scripts/_probe_vcenter.py` の `_find_vcenter` と `connect`。`bind_settings` を呼ぶ）、読み取りだけを行う。DB にも vCenter にも書き込まない。
 
-道具の出力には、デバイス ID（`naa.*`）、ホストの名前、moid、データストアの名前は出さない。出すのは、件数、値の種類（列挙の値）、接頭辞（`naa.` など）、大きさ、時間、例外の型だけにする。`--show-ids` を付けたときだけ、デバイス ID を出す（8 章の 16）。
+**実行するのは Claude である（決定 18）。** Claude が、アプリのコードの経路（上の関数、`read_host_pages`、`read_overview`）で検証用の vCenter に直接つないで流す。接続先は、登録済みの vCenter の名前から読む。vCenter Lookup Bridge は使わない（`no-vlb-dependency` の方針）。
+
+```
+uv run python scripts/probe_storage_paths.py <vCenter 名> [--once] [--show-ids] [--reads N] [--interval-seconds S]
+```
+
+- 既定では 300 秒おきに 3 回読む（約 10 分）。`--once` は 1 回だけ読み、差を比べない。`--reads` は 2 以上、`--interval-seconds` は 0 以上。
+- 最初にパスを 1 つずつ確かめる。ホストのパスは接続中の 1 台（moid の順で最初）で、Datastore のパスは全件で読む。`InvalidProperty`・`InvalidType` で拒まれたパスは、`path <型> <パス> <例外の型>` を出して外し、残りで続ける。それ以外の例外（権限など）は止める。読めるパスが 1 つも無ければ止める。
+- ホストは接続中のものを 1 台ずつ（`read_host_pages` の `page_size=1`）、light と full を別の要求で読み、要求ごとの時間と、応答を JSON にした大きさを測る。応答は 1 台ずつ集計し、集計の小さな値だけを残す。
+- 4.2 の 11（`WaitForUpdatesEx`）は実装していない。
+
+道具の出力には、デバイス ID（`naa.*`）、ホストの名前、moid、データストアの名前、パスの名前、NFS のリモートのホスト名とパス、WWN、IQN は出さない。出すのは、件数、値の種類（列挙の値）、接頭辞（`naa.` など）、大きさ、時間、例外の型だけにする。列挙に無い値は `other` に数える。`--show-ids` を付けたときだけ、デバイス ID（`canonicalName` と、一致しなかった extent の `diskName`。`device_ids.DEVICE_ID_PATTERN` に合う値だけ）を出す（8 章の 16）。
 
 ### 4.2 確かめる項目
 
-1. **受け付け:** `config.multipathState`・`config.storageDevice.scsiLun`・`config.storageDevice.multipathInfo`・`config.storageDevice.hostBusAdapter`・Datastore の `info`・`host`・`summary.accessible` が、`InvalidProperty` で拒まれないか。拒まれたときの例外の型。
+道具は、各項目を `readN …` の行で出す（N は何回目の読み取りか）。項目と出力の行の対応は、道具のテスト（`tests/test_probe_storage_paths.py`）の期待値を正とする。
+
+1. **受け付け:** `config.multipathState`・`config.storageDevice.scsiLun`・`config.storageDevice.multipathInfo`・`config.storageDevice.hostBusAdapter`・Datastore の `info`・`host`・`summary.accessible`・`summary.type` が、`InvalidProperty` で拒まれないか。拒まれたときの例外の型。
 2. **欠けた値:** パスごとに、`propSet` にあった件数、`missingSet` に入った件数、どちらにも無かった件数。空の配列で返るか、`propSet` から消えるか。
 3. **値の種類:** `pathState` の実際の値（1.1 の列挙と比べ、列挙に無い値があるか）。`operationalState` の値。`lunType` の値。
 4. **共有とローカル:** `localDisk` の真偽と None の件数、`canonicalName` の有無と接頭辞の件数。`VmfsVolume.local` の真偽と None の件数。`local` が真のデータストアの、マウントしているホストの台数。`localDisk` と `local` が同じ LUN で一致する件数。
 5. **対応:** `info.vmfs.extent[].diskName` が、同じホストの `canonicalName` と一致する件数。一致しない場合は、形の違い（区画の番号の有無など）の件数。
 6. **light と full の一致:** `multipathState` のパスの名前の集合が、`multipathInfo` のパスの名前の集合と一致するか。
 7. **パスの名前の形:** `vmhba…:C…:T…:L…` の形の件数と、それ以外（UID の形など）の件数。名前の長さの最大と中央値。
-8. **大きさと時間:** 各読み取りの応答を JSON にした長さ（SOAP の大きさとは違う。SOAP の大きさは、通信の計測で別に測る）と、時間。ホストごとに 5 回読んで、中央値を取る。LUN ごとの値（2.5 の形）の JSON の最大の大きさ。
-9. **変化の確かめ:** light の間隔を空けて 2 回読み、パスの状態が変わった件数（ばたつきの見込みを得るため）。
-10. **データストアの読み取り:** `info` を読んだ Datastore の件数、VMFS と NFS などの内訳。`summary.accessible` が偽のデータストアの件数と、そのときに `info.vmfs` があったか。
-11. **`WaitForUpdatesEx`:** パスの状態のプロパティで、更新の通知が出るか（利用者がパスを 1 本止められる場合に限る。止められなければ未確認のままにする）。
+8. **大きさと時間:** 各読み取りの応答を JSON にした長さ（SOAP の大きさとは違う。SOAP の大きさは、通信の計測で別に測る）と、時間。1 回の読み取りごとに、ホストの間の最小・中央値・最大・合計を出し、`--reads` の回数（既定 3）だけ繰り返して回ごとの値を比べる（改訂 5 で、ホストごとに 5 回読む案から変えた。1 台に続けて 5 回の full を送らないため）。LUN ごとの値（2.5 の形）の JSON の大きさの分布と、要約の段（`fit_lun_value`）ごとの件数。
+9. **変化の確かめ:** light の間隔を空けて 2 回以上読み、パスの状態が変わった件数と、変わり方（`active->dead` など、列挙の値だけ）。LUN の `operational`、データストアの `summary.accessible`、マウントの `accessible` が変わった件数（ばたつきの見込みを得るため）。
+10. **データストアの読み取り:** `info` を読んだ Datastore の件数、VMFS と NFS などの内訳（`summary.type` と `info` の型）。`summary.accessible` が偽のデータストアの件数と、そのときに `info.vmfs` があったか。
+11. **`WaitForUpdatesEx`:** パスの状態のプロパティで、更新の通知が出るか。**道具には入れておらず、確かめていない。** パスを 1 本止められる環境で、別に確かめる。止められなければ未確認のままにする（3.2 のとおり、本書は採らない）。
+12. **NFS の接続先（改訂 5）:** `info` が `NasDatastoreInfo` の件数と、`nas` の有無。`nas.type`（`NFS`・`NFS41`）、`remoteHostNames` の数（0・1・2・3 以上）、`securityType`、`protocolEndpoint` の内訳。サーバーの数と、1 つのサーバーを使うデータストアの最大の数（サーバーの名前は出さない）。（未実装: `remotePath` の長さの最大。N3 で保存すると決めたら道具に足す。）
+13. **マウントの状態（改訂 5）:** VMFS と NFS ごとに、`mounted`・`accessible`・`inaccessibleReason` の組の件数、`accessMode`・`mountFailedReason` の組の件数、`vmknicName` の有無と `vmknicActive` の組の件数（NFS）、`numTcpConnections` の分布と値の無い件数。`summary.accessible` が偽のデータストアで、マウントの `accessible` も偽の件数。
+14. **`Datastore.host` の大きさ（改訂 5）:** データストアの読み取り全体の時間と大きさ（`readN datastores seconds=… bytes=…`）。300 秒ごとに読んでよい量かを、2.9 の N1 の判断に使う。
 
 ### 4.3 結果で決める分岐
 
@@ -336,26 +439,31 @@ LUN の数を L、ホストの数を H、LUN ごとのパスの数を P とす�
 | `localDisk` と `local` が食い違う | 2.2 の規則を見直す（どちらを優先するか） |
 | `info` が拒まれる | Datastore の種類（`summary.type`）を読んで、VMFS の対象を絞る 2 段の読み取りにする |
 | 届かないデータストアで `info.vmfs` が欠ける | 2.3 の持ち越しの規則のとおり（閉じない） |
+| NFS のデータストアで `info.nas` が欠ける、または `NasDatastoreInfo` 以外で返る | `summary.type`（`NFS`・`NFS41`）で NFS と判定し、`storage.nfs` は持ち越す（2.9） |
+| `MountInfo.accessible`・`inaccessibleReason` が返らない（古い版など） | `storage.mount` は `mounted` とデータストアの `summary.accessible` だけで記録し、理由は `null` にする |
+| `vmknicActive`・`numTcpConnections` が返らない | 値の項目を `null` にする（v8_0_1_0 より古い ESXi の見込み。1.4） |
+| `numTcpConnections` が読みのたびに変わる | 2.9 の推す案のとおり値に入れない（N2）。変わらなければ、入れるかを改めて決める |
+| `Datastore.host` の読み取りが大きい（300 秒ごとに読むと light と同じ桁を超える） | `storage.mount` を C のジョブの間隔（3600 秒）に移す（N1 の別の案） |
 
 ## 5. PR の分け方と順序
 
 | PR | 内容 | 目安の行数 | 依存 |
 |---|---|---|---|
 | A | 本書 | 本書だけ | なし |
-| B | 実機の確認の道具（4 章）と、道具の出力の単体テスト | 300〜400 | A |
-| C | データストアと LUN の対応（2.3）: 読み取り、表、収集の状態、保持、模擬のモード、停止、テスト、マイグレーション | 550〜650 | B の結果（`diskName` と要素の規則）。Issue #564 の決定は不要 |
+| B | 実機の確認の道具（4 章。NFS とマウントの項目を含む）、共有のモジュール `collectors/storage_paths.py`（パスの一覧と full の正規化）、単体テスト | 1,300〜1,500（道具とテストが大きくなった） | A |
+| C | データストアと LUN の対応（2.3）と NFS の接続先（`storage.nfs`、2.9）: 読み取り、表、収集の状態、保持、模擬のモード、停止、テスト、マイグレーション | 650〜750 | B の結果（`diskName` と要素の規則）、N3 の決定 |
 | D | PDL の照会の API（2.4）、テスト、利用者ガイドの一文 | 350〜450 | C |
-| E | 軽い読み取りと全体の読み取り（2.5）、変化の記録、ばたつきの扱い、模擬のモード、停止、テスト。Issue #564 の表を使う | 600〜700 | B の結果、Issue #564 の PR C（表、要素の列、キーごとの規則、保存の関数の範囲） |
-| F | 変化の一覧の API（2.6）、タイムラインの区画、画面、利用者ガイド、画面写真 | 450〜550 | E |
-| G | 影響範囲マップへの LUN の関係（2.7、任意） | 400〜500 | C、利用者の決定（8 章の 12） |
+| E | 軽い読み取りと全体の読み取り（2.5）、ホストごとのマウントの状態（`storage.mount`、2.9）、変化の記録、ばたつきの扱い、模擬のモード、停止、テスト。Issue #564 の表を使う | 700〜800 | B の結果、N1・N2 の決定（Issue #564 の PR C は PR #600 でマージ済み） |
+| F | 変化の一覧の API（2.6。マウントの変化を含む）、タイムラインの区画、画面、利用者ガイド、画面写真 | 450〜550 | E |
+| G | 影響範囲マップへの LUN（2.7）: 影響範囲の API が `inventory_datastore_devices` から LUN のグループと変化を返す、`ImpactRelation` の `luns`、画面、テスト | 400〜500 | C、G1〜G3 の決定 |
 
 - B を最初にするのは、実機の値の形で C 以降の規則が変わるためである。
-- C は、Issue #564 の決定を待たずに進められる。D は C の後にすぐ進められるので、PDL の受け入れ条件（デバイスからデータストアと VM まで）を、E より先に満たせる。
-- E は、Issue #564 の PR C が入ってから始める。E 自身は、Issue #564 の読み取りの配線（Issue #564 の PR D）には依存しない。保存の関数（Issue #564 の PR C）だけを使う。
+- C は、Issue #564 の決定を待たずに進められる。D と G は C の後に進められる（D と G は互いに依存しない）。D で、PDL の受け入れ条件（デバイスからデータストアと VM まで）を、E より先に満たせる。
+- E は、Issue #564 の保存の関数（PR #600 でマージ済み）だけを使う。Issue #564 の読み取りの配線（Issue #564 の PR D）には依存しない。`storage.lun`・`storage.mount` の規則は E で `ENTITY_STATE_RULES` とは別の規則の集合として足し、`storage.nfs` の規則は C で足す（7 章の 11）。
 
 ### 各 PR のテスト
 
-- **B:** 道具の出力に、デバイス ID・名前・moid が含まれないこと（`--show-ids` を付けたときを除く）。出力の件数と分布を、フィクスチャで確かめる。`serialize_retrieve_call`（`tests/collectors/conftest.py:45`）で、道具の要求が直列化できることを確かめる（PR #399 の注意）。
+- **B:** 道具の出力に、デバイス ID・名前・moid・NFS のリモートのホスト名とパス・WWN・IQN が含まれないこと（`--show-ids` を付けたときはデバイス ID だけ）。出力の件数と分布を、フィクスチャで確かめる。`serialize_retrieve_call`（`tests/collectors/conftest.py:45`）で、道具の要求が直列化でき、`pathSet` が list であること、ホストのパスを読む要求のホストが 1 台であることを確かめる（PR #399 の注意）。拒まれたパスがあっても残りを読むこと、ほかの例外では止まること。共有のモジュールの単体テスト（`tests/collectors/test_storage_paths.py`）で、full の正規化、値の形、要約の 2 段を確かめる。
 - **C:**
   - `diskName` の規則（一致、区画の番号の付いた形、空）。
   - 要素の決め方（共有、`local` が真でホスト 1 台、`local` が真でホストが 1 台でない、`local` が None で接頭辞による判定、`cdrom` の除外、小文字にそろえる）。ホストの読み取りの規則と同じ要素が出ること（E と共通のフィクスチャ）。
@@ -384,6 +492,9 @@ LUN の数を L、ホストの数を H、LUN ごとのパスの数を P とす�
   - 時刻の意味（構成の記録と同じ）。
   - 模擬のモードと停止。
   - 収集の失敗の型を足す場合は、`tests/test_collection_error_records.py` と、画面の `frontend/src/utils/collectionErrorMessage.ts` の文言を同じ PR で直す。
+- **C（NFS）:** `NasDatastoreInfo` から `storage.nfs` を作ること、`nas` が無いときと読み取りの失敗の持ち越し、`userName` と `vmknicName` を保存しないこと、N3 の決定に従った接続先の項目。
+- **E（マウント）:** `storage.mount` の要素がデータストアの moid であること、マウントが消えたら `removed` の行を書くこと、データストアの読み取りの失敗と接続していないホストの持ち越し、`numTcpConnections` が変わっても変化の行を書かないこと（N2 の推す案の場合）。
+- **G:** 起点ごと（データストア・ホスト・VM、クラスタとネットワークは LUN のグループなし）の LUN のグループ、時点の境界（`valid_from`・`valid_to`）、ホストが起点のときにほかのホストのローカルの LUN を混ぜないこと、上限と総数、`datastore_lun` の変化、記録を始める前の時点の扱い（G2）、画面のラベルと zod。
 - **F:** API の応答（新しい順、上限と総数）、`paths_first_success_at` より前の期間の扱い、タイムラインの区画が構成の差分の欄と混ざらないこと、要約の行とばたつきの行の表示、画面の確かめ（`docs/development/frontend.md`）。
 
 ## 6. 負荷の測り方
@@ -409,6 +520,7 @@ LUN の数を L、ホストの数を H、LUN ごとのパスの数を P とす�
 | 8. 収集の状態 | `inventory_sync_states` の `state_*` は VM とホストのジョブ専用。Issue #562 は独自の表 `inventory_storage_sync_states` を使う | 4.1、4.3 |
 | 9. 警告の判定 | キーごとに、比べた行（`storage.lun` では要素）に対する割合で数える。ストレージの障害では警告が出るが、意図した表示とする | 2.3 の 12、4.3 |
 | 10. 保持期間 | キーの種類ごとに保持期間を設定できるかは、Issue #564 の 2.3 の 17 で利用者が決める。決まるまでは、`storage.lun` も `inventory_state_retention_days` に従う | 2.3 の 17、4.2 |
+| 11. 規則の置き場所（改訂 5、41b10412 で確かめた） | Issue #564 の保存の関数 `apply_entity_states`（`services/entity_state.py:339`）は、規則の集合（`rules`）を引数に取り、その集合のキーの行だけを対象にする（同 353 行）。今の `ENTITY_STATE_RULES`（同 138 行）には `storage.*` の規則は無く、モジュールの説明（6 行）も `storage.lun` の行に触れないと書いている。したがって、E は `storage.lun`・`storage.mount` の規則の集合を、C は `storage.nfs` の規則を自分で持ち、`ENTITY_STATE_RULES` には足さない（VM とホストのジョブが Issue #562 のキーを消さないため）。Issue #564 の計画の変更は要らない | 本書の 2.5・2.9 |
 
 ## 8. 利用者に決めてもらうこと
 
@@ -435,7 +547,7 @@ LUN の数を L、ホストの数を H、LUN ごとのパスの数を P とす�
 
 ### 8.1 決まったこと（2026-12-08、利用者の決定）
 
-上の 18 の論点は、次のとおり決まった。**12・17・18 は、推す案と違う決定である。** 本文（2 章・5 章・9 章・10 章など）は、まだこの 3 つを反映していない。実装の前に本文を改訂する。
+上の 18 の論点は、次のとおり決まった。**12・17・18 は、推す案と違う決定である。** 改訂 5（2026-12-09）で、この 3 つを本文に反映した（12 は 2.7・5 章、17 は 1.4・2.9・4.2 の 12〜14・9 章、18 は 4.1）。反映で新しく出た論点は 8.2 にまとめた。
 
 | 論点 | 決定 |
 |---|---|
@@ -456,17 +568,32 @@ LUN の数を L、ホストの数を H、LUN ごとのパスの数を P とす�
 | 15 照会の画面 | API を先に作る（PR D）。画面は F で扱う |
 | 16 道具のデバイス ID | 既定で出さず、`--show-ids` を付けたときだけ出す |
 | 17 対象のデータストア | **NFS も含める**（推す案は「VMFS だけ」）。NFS で読むプロパティと値の形、パスに当たるものの扱いは未設計で、改訂で決める。vSAN は Issue #568 で扱う |
-| 18 道具の実行 | **Claude が、アプリのコードの経路で検証用の vCenter に直接つないで流す**（推す案は「利用者が実行する」）。vCenter Lookup Bridge は使わない。接続先と資格情報の置き方は、着手のときに利用者に伺う |
+| 18 道具の実行 | **Claude が、アプリのコードの経路で検証用の vCenter に直接つないで流す**（推す案は「利用者が実行する」）。vCenter Lookup Bridge は使わない。接続先は登録済みの vCenter の名前から読む（PR B の着手のときに決まった）。出力に名前・moid・デバイス ID を出さない方針（8 章の 16）は変えない |
+
+### 8.2 改訂 5 で出た論点（未決）
+
+決定 12・17 を本文に反映するときに、次の論点が出た。どれも、関わる PR（C・E・G）の着手の前に決めればよい。
+
+| 論点 | 選択肢 | 推す案 |
+|---|---|---|
+| N1. マウントの状態（`storage.mount`）を読む間隔 | E のジョブで light と同じ 300 秒 ／ C のジョブで対応と同じ 3600 秒 | 300 秒（E）。NFS の切断は LUN のパスの変化と同じく時刻が大事で、3600 秒では区間がぼやけるため。B の結果で `Datastore.host` の読み取りが大きければ 3600 秒に移す（4.3） |
+| N2. NFS の TCP の接続の数（`numTcpConnections`） | 値に入れない ／ 入れて比べない（`hash_fields`） ／ 入れて比べる | 入れない。平常時も変わる見込みで、障害の判断には `accessible` と理由で足りるため。B の結果で値が安定していれば見直す |
+| N3. NFS のリモートのホストとパスを保存するか | (a) `remoteHost`・`remotePath`・`remoteHostNames` をそのまま `storage.nfs` に保存する ／ (b) 保存しない（種類・数・セキュリティの方式だけ） ／ (c) 照合用のハッシュだけを保存する | (a)。同じ NFS サーバーを使うデータストアをまとめること（サーバーの障害の影響範囲）は、名前が無いとできない。データストアやホストの名前はすでに DB に保存しており、同じ扱い（画面と API の権限の内側で見せ、LLM には渡さない。渡すときは Issue #555・Issue #557 で匿名化を決める）にする。`userName`（Kerberos の利用者名）は保存しない。道具の出力には出さない（4.1） |
+| G1. 影響範囲の LUN の項目の形 | `InventoryImpactItem` に要素を入れる（`entity_type` を `StorageDevice` など） ／ LUN 専用の項目の型を分ける | 前者（2.7）。画面の変更が少なく、項目の並びと総数の扱いを今のグループと同じにできる |
+| G2. LUN のグループの記録の始まり | グループごとの `recorded_since` を足す ／ 足さない（全体の `recorded_since` だけ） | 足す（2.7）。データストアの対応の記録の始まりは関係の同期と別の時刻で、記録の前の時点を「LUN なし」と読み違えないため |
+| G3. 変化の一覧の LUN の変化 | データストアが起点のときに `datastore_lun` の変化を同じ一覧（上限 200 件）に入れる ／ 入れない | 入れる（2.7）。変化の多い環境が分かったら、種類での絞り込みを足す |
+| E1. 失敗したホストの後回しの仕組み | `services/inventory.py` の内部の関数（`_read_order` など）を共通の場所に出して使う ／ E のジョブに同じ規則を置く | E の PR の実装で決める（大きな設計の変更ではないため、決定は E の PR の説明に書く）。2.5 の「読み取りの載せ方」 |
 
 ## 9. 範囲外（後続）
 
 - アラートの条件（「パスが切れたら通知」）と通知先。Issue #576（TSF-16）の範囲である。本書の PR には含めない。
 - 対象の詳細画面での LUN の表示。Issue #553 の範囲である。
-- NFS・vVol・vSAN のデータストアの対応。Issue #562 のとおり対象外である。vSAN の障害は TSF-08 で扱う。
+- vVol・vSAN のデータストア。対象外である。vSAN の障害は Issue #568（TSF-08）で扱う。NFS は決定 17 で対象に入れた（2.9）。
+- NFS サーバーを影響範囲マップのグループにすること、NFS サーバーのアドレスごとの到達（2.9）。2.9 の N3 の決定の後に、別に考える。
 - マルチパスのポリシーを変えたときの、構成の差分の扱い。構成の記録の計画書の 8 章で範囲外にした。本書は、ポリシーを LUN の項目として記録するだけである（8 章の 6）。
 - NVMe の名前空間（`nvmeTopology`）と、PSA のプラグイン（`plugStoreTopology`）。対象外である。
 - プラグイン API への公開（2.8）。
-- LLM への受け渡しと匿名化。`services/llm/llm_anonymization.py` の `_MOID_PATTERN`（40〜43 行）は `naa.*` に当たらない。今は、影響範囲も構成の差分も LLM に渡していないため（`services/chat`・`services/llm`・`services/digest` に参照がない）、すぐには問題にならない。Issue #555 と Issue #557 で渡すときに、デバイス ID・WWN・IQN・表示名の扱いを決める。
+- LLM への受け渡しと匿名化。`services/llm/llm_anonymization.py` の `_MOID_PATTERN`（40〜43 行）は `naa.*` に当たらない。今は、影響範囲も構成の差分も LLM に渡していないため（`services/chat`・`services/llm`・`services/digest` に参照がない）、すぐには問題にならない。Issue #555 と Issue #557 で渡すときに、デバイス ID・WWN・IQN・表示名・NFS の接続先（2.9 の N3 で保存する場合）の扱いを決める。
 - 調査資料の出力への変化の追加（F の後の別の作業）。
 - 「LUN の関係で、TSF-13 のまとめる処理をする」こと。TSF-13（Issue #573）は、本書の C と D の成果（デバイス ID の対応と時点の照会）を使う。
 
@@ -484,6 +611,10 @@ LUN の数を L、ホストの数を H、LUN ごとのパスの数を P とす�
 - **Issue #564 の計画の変更:** 要素の列などの決定が遅れると、E が始められない。C と D は、Issue #564 の決定を待たずに進められる。
 - **権限による欠損:** 権限で値が読めないと、`propSet` に無いか、`missingSet` に入る。持ち越しにより、古い値が残る。
 - **vcsim と実機の違い:** vcsim は、`multipathState` を返さず、VMFS の対応も再現しない（1.2）。
+- **NFS の項目が版で欠ける（改訂 5）:** `MountInfo` の項目は版ごとに足されており（1.4）、古い ESXi では理由や vmknic の項目が返らない。4.3 のとおり `null` で記録する。
+- **NFS の接続先の扱い（改訂 5）:** N3 で接続先を保存すると、DB に NFS サーバーの名前と輸出のパスが入る。LLM に渡す処理（Issue #555・Issue #557）で、匿名化の対象に加え忘れるおそれがある。9 章の LLM の項目に、NFS の接続先を加える。
+- **影響範囲の API の変更（改訂 5）:** G は、今の応答の型（`ImpactRelation`）と画面の zod を同じ PR で変える。片方だけ変えると、画面が応答の検証で落ちる。
+- **マウントの読み取りの量（改訂 5）:** `Datastore.host` を 300 秒ごとに読む量は測っていない（4.2 の 14）。大きければ N1 を見直す。
 
 ## 11. 確かめていないこと
 
@@ -502,3 +633,9 @@ LUN の数を L、ホストの数を H、LUN ごとのパスの数を P とす�
 - パスの冗長性が落ちたときのイベントの種別名（`esx.problem.storage.redundancy.lost` などが候補だが、リポジトリに定義がなく、確かめていない）。
 - 大きな環境（LUN 1,000 以上）の負荷。
 - 提案レポートの判定（「できる」「一部」「できない」）の根拠は、本書の作成では確かめ直していない。
+- 実機で、`Datastore.summary.type` の NFS の値（`NFS`・`NFS41`）と、`info` が `NasDatastoreInfo` で返るか（改訂 5）。
+- 実機の `MountInfo` の各項目（`accessible`・`inaccessibleReason`・`mountFailedReason`・`vmknicActive`・`numTcpConnections`）が返るか。NFS のマウントで `inaccessibleReason = AllPathsDown_*` が出るか（改訂 5）。
+- NFS の切断のイベント（`esx.problem.vmfs.nfs.server.disconnect` など）の本文に、データストアやサーバーの名前が入るか（改訂 5）。
+- `numTcpConnections` が平常時に変わるか（N2 の推す案の前提。改訂 5）。
+- `Datastore.host` の読み取りの大きさと時間（改訂 5）。
+- PR B の道具は、vcsim でも実機でもまだ流していない（単体テストのフィクスチャでだけ確かめた）。
