@@ -57,8 +57,17 @@ KEY_LABELS = {
     "host.boot": "ホストの起動時刻",
     "host.maintenance": "メンテナンスモード",
     "host.connection": "接続の状態",
+    # ハードウェアの状態とセンサー（Issue #561）。
+    "host.overall_status": "ホストの全体の状態",
+    "host.sensors": "センサーの取得結果",
+    "host.sensor": "センサー",
+    "host.hardware_status": "ハードウェアの状態",
+    "datastore.overall_status": "データストアの全体の状態",
 }
 _KEYS = tuple(ENTITY_STATE_RULES)
+# key を渡さないときに返すキー（要素の無いキー）。センサーの要素はホストごとに数百あるため、
+# key で指定したときだけ返す（Issue #561 のレビュー）。
+_PLAIN_KEYS = tuple(key for key, rule in ENTITY_STATE_RULES.items() if not rule.elements)
 _VM_KEYS = ("vm.power", "vm.tools", "vm.heartbeat", "vm.snapshots")
 ATTENTION_REASONS: tuple[AttentionReason, ...] = get_args(AttentionReason)
 
@@ -204,8 +213,21 @@ async def _target(session: AsyncSession, vcenter_id: UUID, moid: str) -> Invento
 
 
 async def get_entity_states(
-    session: AsyncSession, settings: Settings, *, vcenter_id: UUID, moid: str
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    vcenter_id: UUID,
+    moid: str,
+    key: str | None = None,
 ) -> EntityStatesResponse | None:
+    """対象の今の状態を返す。key を渡すとそのキーの行だけ（センサーを読むとき。Issue #561）。
+
+    key を渡さないときは要素の無いキーだけを返す。要素を持つキー（``host.sensor``・
+    ``host.hardware_status``）は key で指定したときだけ返す。
+
+    要素の数はキーごとに上限（collectors/entity_state.py の MAX_ELEMENTS_PER_KEY）があるため、
+    ページには分けない。
+    """
     recording = await _recording(session, settings, vcenter_id)
     if recording is None:
         return None
@@ -214,7 +236,7 @@ async def get_entity_states(
             select(InventoryEntityState).where(
                 InventoryEntityState.vcenter_id == vcenter_id,
                 InventoryEntityState.moid == moid,
-                InventoryEntityState.key.in_(_KEYS),
+                InventoryEntityState.key.in_(_PLAIN_KEYS if key is None else (key,)),
             )
         )
     ).all()
@@ -253,7 +275,9 @@ async def get_entity_state_changes(
     from_time: datetime | None,
     to_time: datetime | None,
     cursor: str | None,
+    key: str | None = None,
 ) -> EntityStateChangesResponse | None:
+    """対象の状態の変化を返す。key を渡すとそのキーの変化だけ（Issue #561 のレビュー）。"""
     recording = await _recording(session, settings, vcenter_id)
     if recording is None:
         return None
@@ -276,7 +300,7 @@ async def get_entity_state_changes(
     matching = (
         change.vcenter_id == vcenter_id,
         change.moid == moid,
-        change.key.in_(_KEYS),
+        change.key.in_(_KEYS if key is None else (key,)),
         change.changed_after < (to_time or ceiling),
         change.observed_at > (from_time or retention_start),
     )

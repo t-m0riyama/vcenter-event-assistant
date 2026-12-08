@@ -88,7 +88,8 @@ async def stored():
             await session.scalars(select(InventoryEntityStateChange).order_by(InventoryEntityStateChange.id))
         ).all()
         status = (await session.scalars(select(InventorySyncState))).one()
-        return {(row.entity_name, row.key): row for row in rows}, changes, status
+        # センサーの要素（Issue #561）は要素ごとの行なので、ここでは要素の無いキーだけを返す。
+        return {(row.entity_name, row.key): row for row in rows if row.element == ""}, changes, status
 
 
 async def test_vcsim_sync_records_current_states_and_power_off_change(vcsim, monkeypatch):
@@ -123,8 +124,47 @@ async def test_vcsim_sync_records_current_states_and_power_off_change(vcsim, mon
         assert set(rows[name, "vm.heartbeat"].value) == {"status", "reason"}
         assert set(rows[name, "vm.tools"].value) == {"running", "version", "reason"}
     for name in host_names:
-        assert {key for n, key in rows if n == name} == {"host.boot", "host.maintenance", "host.connection"}
+        assert {key for n, key in rows if n == name} == {
+            "host.boot", "host.maintenance", "host.connection", "host.overall_status", "host.sensors"
+        }
         assert rows[name, "host.boot"].value["boot_time"].endswith("Z")
+        # overallStatus とセンサーの要約の形（Issue #561）。vcsim の値は実機と同じとは限らない。
+        assert set(rows[name, "host.overall_status"].value) == {"status"}
+        assert set(rows[name, "host.sensors"].value) == {
+            "available", "runtime", "numeric_sensors", "hardware_elements", "dropped", "non_hardware_sensors"
+        }
+    datastores = {name for name, key in rows if key == "datastore.overall_status"}
+    assert datastores
+    for name in datastores:
+        assert rows[name, "datastore.overall_status"].value["status"] in {"green", "yellow", "red", "gray"}
+    # vcsim はホストごとに数値のセンサー（ID 無し）とハードウェアの状態を返す。センサーの種類は
+    # system・Processors・Software Components で、どれも pyVmomi の列挙値に無い。ハードウェアで
+    # ないと分かっている Software Components だけを外して件数（non_hardware_sensors）を残し、
+    # system・Processors は要素として記録する。ハードウェアの状態も要素になる。
+    async with session_scope() as session:
+        elements = (
+            await session.scalars(
+                select(InventoryEntityState).where(
+                    InventoryEntityState.key.in_(["host.sensor", "host.hardware_status"])
+                )
+            )
+        ).all()
+    sensors = [row for row in elements if row.key == "host.sensor"]
+    assert {row.value["type"] for row in sensors} == {"system", "Processors"}
+    for row in sensors:
+        assert row.element.startswith(f"{row.value['type']}/") and not row.truncated
+    hardware = [row for row in elements if row.key == "host.hardware_status"]
+    assert hardware
+    for row in hardware:
+        assert set(row.value) == {"category", "name", "status"}
+        assert row.element.startswith(f"{row.value['category']}/")
+        assert not row.truncated
+    for name in host_names:
+        summary = rows[name, "host.sensors"].value
+        assert summary["available"] is True and summary["numeric_sensors"] > 0
+        recorded = sum(1 for row in sensors if row.entity_name == name)
+        assert summary["non_hardware_sensors"] > 0
+        assert recorded + summary["non_hardware_sensors"] == summary["numeric_sensors"]
     assert rows["DC0_H0_VM0", "vm.power"].value == {"power_state": "poweredOn"}
     assert rows["DC0_H0_VM1", "vm.snapshots"].value == {"count": 0, "oldest_created_at": None}
 
@@ -144,3 +184,5 @@ async def test_vcsim_sync_records_current_states_and_power_off_change(vcsim, mon
     snapshots = rows["DC0_H0_VM1", "vm.snapshots"].value
     assert snapshots["count"] == 1 and snapshots["oldest_created_at"].endswith("Z")
     assert ("DC0_H0_VM1", "vm.snapshots") in by_key
+    # センサーとハードウェアの状態は、2 回目の同期で変化を作らない（並べ方と ID が安定している）。
+    assert not [c for c in changes if c.key in ("host.sensor", "host.hardware_status")]
