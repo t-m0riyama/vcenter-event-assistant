@@ -119,7 +119,7 @@
 
 | 確かめたこと | 結果 |
 |---|---|
-| `runtime.healthSystemRuntime` | 返る。ただし入れ子の ESXi のため、数値のセンサーは 0 件、`hardwareStatusInfo` は無し。「情報が無いホスト」の動きは確かめられるが、実物のセンサーの値は確かめられない |
+| `runtime.healthSystemRuntime` | 返る。ただし数値のセンサーは 0 件、`hardwareStatusInfo` は無し。ホストは物理マシンだが、この機種はセンサーの情報を返さない（理由は確かめていない）。「情報が無いホスト」の動きは確かめられるが、実物のセンサーの値は、この環境では確かめられない |
 | ホストとデータストアの `overallStatus` | 返る |
 | ホストの時刻（`DateTimeSystem.QueryDateTime`） | 返る（タイムゾーン付き）。アプリとの差は 0.06 秒、往復は 0.05 秒で、5 回とも同じ。ホストごとに 1 回の呼び出しが要る |
 | vCenter の時刻（`CurrentTime`） | 返る。差は 0.06 秒 |
