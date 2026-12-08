@@ -59,6 +59,7 @@ from vcenter_event_assistant.mocks.mock_inventory import (
     SCREENSHOT_HOSTS,
     SCREENSHOT_VCENTER_NAME,
     SCREENSHOT_VMS,
+    mock_entity_states,
     mock_inventory,
     mock_inventory_config,
 )
@@ -73,6 +74,7 @@ from vcenter_event_assistant.services.incidents import (
     record_link_additions,
     reference_snapshot,
 )
+from vcenter_event_assistant.services.entity_state import persist_entity_states
 from vcenter_event_assistant.services.inventory_config import persist_inventory_config
 from vcenter_event_assistant.services.log_patterns.ledger import update_ledger
 from vcenter_event_assistant.services.log_patterns.masking import MASK_VERSION, mask_message, pattern_key
@@ -107,6 +109,7 @@ async def run_screenshot_e2e_seed_if_enabled() -> None:
             )
             if reconfigured_at is not None:
                 await _seed_inventory_config(session, existing, as_utc(reconfigured_at) + timedelta(minutes=45))
+            await _seed_entity_states(session, existing, now)
             await seed_screenshot_diagnostics(session, existing, now)
             await _seed_alarm_intervals(session, existing, now)
             return
@@ -151,6 +154,7 @@ async def run_screenshot_e2e_seed_if_enabled() -> None:
         now = datetime.now(timezone.utc)
         await seed_inventory(session, vc, now)
         await _seed_inventory_config(session, vc, now)
+        await _seed_entity_states(session, vc, now)
         vm_moid, vm_name = SCREENSHOT_VMS[2]
         session.add(
             EventRecord(
@@ -387,6 +391,30 @@ async def _seed_inventory_config(session: AsyncSession, vcenter: VCenter, now: d
             assert isinstance(portgroup, dict)
             portgroup["vlan_id"] = 10
         await persist_inventory_config(session, vcenter.id, config)
+        await session.flush()
+
+
+async def _seed_entity_states(session: AsyncSession, vcenter: VCenter, now: datetime) -> None:
+    """VM とホストの今の状態と、スナップショットの数の変化を 1 つ入れる（Issue #564）。
+
+    最後の観測はモック（``mock_entity_states``）と同じ値にし、後のモックの収集で変化を作らない。
+    """
+    state = await session.get(InventorySyncState, vcenter.id)
+    if state is not None and state.state_first_success_at is not None:
+        return
+
+    inventory = mock_inventory(now, vcenter_name=vcenter.name)
+    vm = SCREENSHOT_VMS[1][0]
+    for minutes in (55, 25):
+        at = now - timedelta(minutes=minutes)
+        observation = mock_entity_states(at, observation=inventory, vcenter_name=vcenter.name)
+        observation.started_at = observation.observed_at = at
+        if minutes == 55:
+            observation.entities[vm].values["vm.snapshots", ""] = {
+                "count": 0,
+                "oldest_created_at": None,
+            }
+        await persist_entity_states(session, vcenter.id, observation)
         await session.flush()
 
 

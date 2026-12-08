@@ -14,6 +14,11 @@ from vcenter_event_assistant.collectors.inventory_config import (
     select_vm_details,
 )
 from vcenter_event_assistant.mocks.mock_collectors import MOCK_HOST_MOID, MOCK_VM_MOID
+from vcenter_event_assistant.services.entity_state import (
+    EntityStateObservation,
+    ObservedEntity,
+    StateValue,
+)
 
 MOCK_INVENTORY_SLOT_SECONDS = 30 * 60
 MOCK_INSTANCE_UUID = "3a7754a0-6b11-42b7-bef5-d97c254dc3ff"
@@ -194,5 +199,70 @@ def mock_inventory_config(
     selected = select_vm_details(result.change_versions, baselines or {})
     result.values.update({(moid, "vm_config"): vm_values[moid] for moid in selected})
     result.unchanged_vms = vm_values.keys() - set(selected)
+    result.observed_at = utcnow()
+    return result
+
+
+# 状態のモックの固定の時刻。ホストの起動時刻とスナップショットの作成日時に使う。
+MOCK_HOST_BOOT_TIME = "2026-11-01T03:00:00Z"
+MOCK_SNAPSHOT_CREATED_AT = "2026-11-15T01:00:00Z"
+
+
+def _vm_state(*, powered_on: bool, snapshots: int) -> dict[tuple[str, str], StateValue]:
+    tools: StateValue
+    heartbeat: StateValue
+    if powered_on:
+        tools = {"running": "guestToolsRunning", "version": "guestToolsCurrent"}
+        heartbeat = {"status": "green"}
+    else:
+        # 電源が切れた VM は、正規化（collectors/entity_state.py）と同じ値にする。
+        tools = {"running": None, "version": "guestToolsCurrent", "reason": "powered_off"}
+        heartbeat = {"status": None, "reason": "powered_off"}
+    return {
+        ("vm.power", ""): {"power_state": "poweredOn" if powered_on else "poweredOff"},
+        ("vm.tools", ""): tools,
+        ("vm.heartbeat", ""): heartbeat,
+        ("vm.snapshots", ""): {
+            "count": snapshots,
+            "oldest_created_at": MOCK_SNAPSHOT_CREATED_AT if snapshots else None,
+        },
+    }
+
+
+def mock_entity_states(
+    now: datetime,
+    *,
+    observation: InventoryObservation,
+    vcenter_name: str = "",
+) -> EntityStateObservation:
+    """関係のモックと同じ VM とホストの状態を返す。
+
+    通常は 30 分ごとに 2 台目の VM の電源とスナップショットの数が入れ替わる（変化の行が入る）。
+    スクリーンショット用の値は時刻で変えない（シードが変化を作る）。
+    """
+    started_at = utcnow()
+    result = EntityStateObservation(observation.instance_uuid, started_at, started_at, {})
+    screenshot = vcenter_name == SCREENSHOT_VCENTER_NAME
+    odd_slot = (int(now.timestamp()) // MOCK_INVENTORY_SLOT_SECONDS) % 2 == 1
+    for moid, obj in observation.objects.items():
+        if obj.entity_type == "HostSystem":
+            result.entities[moid] = ObservedEntity(
+                "HostSystem",
+                obj.name,
+                {
+                    ("host.boot", ""): {"boot_time": MOCK_HOST_BOOT_TIME},
+                    ("host.maintenance", ""): {"in_maintenance": False},
+                    ("host.connection", ""): {"connection_state": "connected"},
+                },
+            )
+        elif obj.entity_type == "VirtualMachine":
+            changing = not screenshot and moid == _VMS[1][0] and odd_slot
+            # スクリーンショット用は 2 台目の VM がスナップショットを 1 つ持つ。
+            snapshots = 1 if changing or (screenshot and moid == SCREENSHOT_VMS[1][0]) else 0
+            result.entities[moid] = ObservedEntity(
+                "VirtualMachine",
+                obj.name,
+                _vm_state(powered_on=not changing, snapshots=snapshots),
+            )
     result.observed_at = utcnow()
     return result

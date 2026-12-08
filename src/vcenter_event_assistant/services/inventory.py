@@ -28,7 +28,10 @@ from vcenter_event_assistant.collectors.inventory_config import (
     ConfigReadTimeout,
     read_inventory_config,
 )
-from vcenter_event_assistant.collectors.entity_state import EntityStateReadTimeout
+from vcenter_event_assistant.collectors.entity_state import (
+    EntityStateReadTimeout,
+    read_entity_states,
+)
 from vcenter_event_assistant.db.models import (
     InventoryConfigDiff,
     InventoryEntityStateChange,
@@ -40,10 +43,15 @@ from vcenter_event_assistant.db.models import (
 )
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.mocks.mock_inventory import (
+    mock_entity_states,
     mock_inventory,
     mock_inventory_config,
 )
 from vcenter_event_assistant.plugins.runtime import _safe_error
+from vcenter_event_assistant.services.entity_state import (
+    EntityStateObservation,
+    persist_entity_states,
+)
 from vcenter_event_assistant.services.inventory_config import (
     config_baselines,
     persist_inventory_config,
@@ -56,6 +64,11 @@ _locks: WeakValueDictionary[UUID, asyncio.Lock] = WeakValueDictionary()
 _WORKER_COUNT = 2
 _reads_closed = False
 _CONFIG_DEADLINE_FRACTION = 0.8
+# 状態の読み取りの取り分（計画書 2.4 の 5）。構成の締め切り（読み始めから 8 割）の内側で、
+# 関係の読み取りの直後に、この割合だけを使う。構成は状態が使った残りで読む。
+_STATE_DEADLINE_FRACTION = 0.2
+# 状態の読み取りが 0 件でも、関係の読み取りでこの種類が見えていたら失敗にする。
+_STATE_ENTITY_TYPES = frozenset({"HostSystem", "VirtualMachine"})
 
 
 class _ConfigFuture(Future[ConfigObservation | None]):
@@ -355,6 +368,10 @@ async def _record_failure(
             if settings.inventory_config_enabled:
                 state.config_last_failure_at = failed_at
                 state.config_last_error = error
+            # 関係の読み取りが失敗した回は、状態も読めていない（同じ接続で読むため）。
+            if relations and settings.inventory_state_enabled:
+                state.state_last_failure_at = failed_at
+                state.state_last_error = error
     except Exception as record_error:
         # 削除が失敗記録と重なった場合も外部キーが状態の再作成を防ぐ。
         logger.warning(
@@ -377,7 +394,20 @@ async def _read_with_timeout(
     settings: Settings,
     baseline_uuid: str | None = None,
     baselines: dict[str, ConfigBaseline] | None = None,
-) -> tuple[InventoryObservation, datetime, _ConfigFuture, float]:
+) -> tuple[
+    InventoryObservation,
+    datetime,
+    _ConfigFuture,
+    Future[EntityStateObservation | None],
+    float,
+]:
+    """関係・状態・構成を同じ専用スレッドと接続で順に読む。
+
+    関係の結果を待って返し、状態と構成の ``Future`` は呼び出し元が関係を保存した後に待つ。
+    スレッドは構成の ``Future`` が持ち、``_reads`` の枠はスレッドが生きている間は空けない。
+    状態は関係の直後に、締め切りの取り分（``_STATE_DEADLINE_FRACTION``）の中で読む。構成の
+    締め切りは読み始めに決めた絶対時刻のままで、状態が使った時間を含む。
+    """
     if _reads_closed:
         raise InventoryReadsClosed
     for vcenter_id, pending in tuple(_reads.items()):
@@ -389,9 +419,11 @@ async def _read_with_timeout(
         raise InventoryWorkerUnavailable
 
     relation_future: Future[tuple[InventoryObservation, datetime]] = Future()
+    state_future: Future[EntityStateObservation | None] = Future()
     config_future = _ConfigFuture()
     # 非同期側のタイムアウトで、実行中の読み取り結果は取り消さない。
     relation_future.set_running_or_notify_cancel()
+    state_future.set_running_or_notify_cancel()
     config_future.set_running_or_notify_cancel()
     started = monotonic()
     expires = started + settings.inventory_sync_timeout_seconds
@@ -406,6 +438,20 @@ async def _read_with_timeout(
             observation: InventoryObservation, observed_at: datetime, content: object
         ) -> None:
             relation_future.set_result((observation, observed_at))
+            if settings.inventory_state_enabled:
+                # 構成より前に読む。構成の段 2 が締め切りを使い切っても、状態は取り分で読める。
+                state_deadline = min(
+                    monotonic()
+                    + settings.inventory_sync_timeout_seconds
+                    * _STATE_DEADLINE_FRACTION,
+                    deadline,
+                )
+                try:
+                    states = read_entity_states(content, deadline=state_deadline)
+                except BaseException as exc:
+                    state_future.set_exception(exc)
+                else:
+                    state_future.set_result(states)
             if not settings.inventory_config_enabled:
                 return
             try:
@@ -434,6 +480,8 @@ async def _read_with_timeout(
             if not relation_future.done():
                 relation_future.set_exception(exc)
         finally:
+            if not state_future.done():
+                state_future.set_result(None)
             if not config_future.done():
                 config_future.set_result(None)
 
@@ -445,7 +493,7 @@ async def _read_with_timeout(
     try:
         async with asyncio.timeout(max(0, expires - monotonic())):
             observation, observed_at = await asyncio.wrap_future(relation_future)
-        return observation, observed_at, config_future, expires
+        return observation, observed_at, config_future, state_future, expires
     except TimeoutError as exc:
         raise InventoryReadTimeout from exc
     except vim.fault.HostConnectFault as exc:
@@ -469,6 +517,90 @@ async def _wait_for_config(
         if timeout.expired():
             raise ConfigReadTimeout from exc
         raise
+
+
+async def _wait_for_state(
+    future: Future[EntityStateObservation | None],
+    expires: float,
+) -> EntityStateObservation | None:
+    """状態の結果を、全体の期限（``expires``）までの残りの時間だけ待つ。"""
+    if future.done():
+        return future.result()
+    timeout = asyncio.timeout(max(0, expires - monotonic()))
+    try:
+        async with timeout:
+            return await asyncio.wrap_future(future)
+    except TimeoutError as exc:
+        if timeout.expired():
+            raise EntityStateReadTimeout from exc
+        raise
+
+
+async def _save_entity_states(
+    settings: Settings,
+    vcenter: VCenter,
+    observation: InventoryObservation,
+    started_at: datetime,
+    future: Future[EntityStateObservation | None] | None,
+    expires: float,
+) -> None:
+    """状態を待って、関係とは別のトランザクションで保存する。失敗は状態の列だけに残す。
+
+    ``future`` が None なのはモックモードのときだけである。
+    """
+    try:
+        if settings.mock_mode:
+            states = mock_entity_states(
+                started_at, observation=observation, vcenter_name=vcenter.name
+            )
+        else:
+            assert future is not None
+            states = await _wait_for_state(future, expires)
+        if states is None:
+            raise EntityStateReadMissing
+        if not states.entities and any(
+            obj.entity_type in _STATE_ENTITY_TYPES
+            for obj in observation.objects.values()
+        ):
+            # 関係では VM かホストが見えたのに 0 件だった観測を成功にすると、今の値がすべて消える。
+            raise EntityStateReadMissing
+        async with session_scope(settings=settings) as session:
+            await persist_entity_states(session, vcenter.id, states)
+    except Exception as exc:
+        await record_entity_state_failure(settings, vcenter.id, exc)
+
+
+async def _save_config(
+    settings: Settings,
+    vcenter: VCenter,
+    observation: InventoryObservation,
+    started_at: datetime,
+    future: _ConfigFuture | None,
+    expires: float,
+    *,
+    config_setup_error: Exception | None,
+    baselines: dict[str, ConfigBaseline],
+) -> None:
+    """構成を待って、関係とは別のトランザクションで保存する。失敗は構成の列だけに残す。"""
+    try:
+        if config_setup_error is not None:
+            raise config_setup_error
+        if settings.mock_mode:
+            config = mock_inventory_config(
+                started_at,
+                observation=observation,
+                vcenter_name=vcenter.name,
+                baselines=baselines,
+            )
+        else:
+            assert future is not None
+            config = await _wait_for_config(future, expires)
+        if config is None:
+            raise ConfigReadMissing
+        async with session_scope(settings=settings) as session:
+            await persist_inventory_config(session, vcenter.id, config)
+    except Exception as exc:
+        await _record_failure(settings, vcenter.id, started_at, exc, relations=False)
 
 
 async def sync_inventory(settings: Settings) -> None:
@@ -515,6 +647,8 @@ async def _sync_enabled_vcenters(settings: Settings) -> None:
                 read_settings = settings
 
             future = None
+            state_future = None
+            expires = 0.0
             try:
                 if settings.mock_mode:
                     observation = mock_inventory(started_at, vcenter_name=vcenter.name)
@@ -524,6 +658,7 @@ async def _sync_enabled_vcenters(settings: Settings) -> None:
                         observation,
                         observed_at,
                         future,
+                        state_future,
                         expires,
                     ) = await _read_with_timeout(
                         vcenter, read_settings, baseline_uuid, baselines
@@ -540,31 +675,30 @@ async def _sync_enabled_vcenters(settings: Settings) -> None:
                 await _record_failure(settings, vcenter.id, started_at, exc)
                 continue
 
-            if not settings.inventory_config_enabled:
-                continue
             try:
-                if config_setup_error is not None:
-                    raise config_setup_error
-                if settings.mock_mode:
-                    config = mock_inventory_config(
+                # 関係を保存した後に、状態、構成の順に待つ。状態の失敗は構成を止めない。
+                if settings.inventory_state_enabled:
+                    await _save_entity_states(
+                        settings,
+                        vcenter,
+                        observation,
                         started_at,
-                        observation=observation,
-                        vcenter_name=vcenter.name,
+                        state_future,
+                        expires,
+                    )
+                if settings.inventory_config_enabled:
+                    await _save_config(
+                        settings,
+                        vcenter,
+                        observation,
+                        started_at,
+                        future,
+                        expires,
+                        config_setup_error=config_setup_error,
                         baselines=baselines
                         if baseline_uuid == observation.instance_uuid
                         else {},
                     )
-                else:
-                    assert future is not None
-                    config = await _wait_for_config(future, expires)
-                if config is None:
-                    raise ConfigReadMissing
-                async with session_scope(settings=settings) as session:
-                    await persist_inventory_config(session, vcenter.id, config)
-            except Exception as exc:
-                await _record_failure(
-                    settings, vcenter.id, started_at, exc, relations=False
-                )
             finally:
                 if future is not None and not future.thread.is_alive():
                     _reads.pop(vcenter.id, None)

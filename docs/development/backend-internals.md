@@ -131,6 +131,20 @@ Issue #564 の状態の記録は、構成の記録（`inventory_config_states`�
 - **変化の規則:** 新しく作られた行は変化を作らない。持ち越しのキーは値も `verified_at` も動かさない。対象が見えていて要素が消えたら行を消し、履歴に残すキーでは `removed` を作る。対象そのものが消えたら行だけを消す。`host.boot` は 60 秒未満の差を変化にせず、60 秒以上進んだら `reboot`、戻ったら値だけを入れ替えて警告する。許容差の内側では値を更新しないため、小さなずれが積もって、保存済みの値との差が 60 秒に達した回に `reboot` になる。
 - **値の大きさ:** キーごとの上限（既定 1,024 バイト）を超えた今の値は、切り詰めずに要約へ置き換え、`truncated` を真にする。既定の要約は大きさ・元の値のハッシュの先頭 16 文字・値が持っていた `element` を残す。`value_hash` は要約の前の値から作る（`collectors/config_values.py` の `value_hash`）。変化の行の `old_value`・`new_value` だけを 1,024 文字で切る。要素が 512 文字を超えたら SHA-256 の先頭 32 文字にし、元の要素は値の `element` に入れる。
 - **保持期間:** 変化の行は `INVENTORY_STATE_RETENTION_DAYS` で `purge_old_inventory` が消す。今の値は時刻では消さない。再設定（`state_instance_uuid` の変化）も今の値だけを消し、変化の行は残す。
+- **読み取りと正規化（PR D）:** `collectors/entity_state.py` の `read_entity_states` が、`ENTITY_STATE_PATHS` を `read_overview`（`collectors/inventory_config.py`）で 1 回の要求として読み、純粋な関数 `normalize_entity_states` で `EntityStateObservation` にする。締め切りはページの間と読み終えた後に確かめ、過ぎたら `EntityStateReadTimeout` を送出する（`read_overview` の `timeout_error` で型を替える。失敗の文言は型で選ぶため）。正規化は `row.missing` を先に見て、propSet に無い・missingSet・None を計画書 3.3 の表のとおりに分ける。
+  - 接続していない VM は 4 キーとも、接続していないホストは `host.boot`・`host.maintenance` を `carry_over` にする。`host.connection` は読めた値を記録し、読めなければ `cleared` に入れて `warnings` に警告を足す。
+  - 電源が切れた VM は、ハートビートを `{"status": null, "reason": "powered_off"}`、Tools を `{"running": null, "version": <読んだ版>, "reason": "powered_off"}` にする。vCenter が `gray` を返しても値を返さなくても同じ値にし、返り方の違いで変化の行を作らない。電源の状態を読めない VM は、電源・Tools・ハートビートを持ち越す。`suspended` は電源が切れたとはみなさない。
+  - スナップショットは `rootSnapshotList` を 64 段までたどって数え、最も古い `createTime` を残す。propSet に無い・None は 0 件。64 段を超えた VM は警告に数える。時刻は UTC・秒の単位・末尾 `Z` の文字列（`utc_text`）にし、保存の側の `_boot_time` で読み戻せる形にする。
+  - テンプレートと、VM とホスト以外の型は対象にしない。
+- **同期の流れの中の位置（PR D）:** `services/inventory.py` の順序は次のとおり。
+  1. `_read_with_timeout` が専用スレッドを 1 本起こす。スレッドの中で `read_vcenter_inventory` が接続し、`read_inventory`（関係）を読んだ直後に `publish` を呼ぶ。`publish` は関係の `Future` に結果を入れ、`INVENTORY_STATE_ENABLED` なら `read_entity_states` を読んで状態の `Future` に入れ、`INVENTORY_CONFIG_ENABLED` なら `read_inventory_config` を読んで構成の `Future`（`_ConfigFuture`）に入れる。状態の例外は状態の `Future` に入れ、構成の読み取りは続ける。スレッドの終わり（切断の後）に、結果の入っていない `Future` へ None を入れる。
+  2. 非同期の側（`_sync_enabled_vcenters`、vCenter ごとのロックの内側）は、関係の結果を待って `persist_inventory` で保存する。
+  3. `_save_entity_states` が `_wait_for_state` で状態を待ち（期限は全体の `expires` までの残り）、別の `session_scope` で `persist_entity_states` を呼ぶ。None なら `EntityStateReadMissing`、同じ回の関係で VM かホストが見えたのに 0 件なら同じく `EntityStateReadMissing` にする。どの失敗も `record_entity_state_failure` で `state_*` の列だけに残す。
+  4. `_save_config` が従来どおり構成を待って保存する。
+  - スレッドは `_ConfigFuture` だけが持ち、`_reads` の枠はスレッドが生きている間は空けない（状態の `Future` はスレッドを持たない）。状態が時間切れになってもスレッドは状態を読み続け、その後に構成も読む（結果は誰も待たない）。
+  - 関係の読み取り自体が失敗した回は、`_record_failure` が状態の列にも同じ失敗を書く（`INVENTORY_STATE_ENABLED` のときだけ。構成の列の扱いと同じ）。無効のときは読まず、保存せず、`state_*` の列にも書かない。
+  - モックモードでは `mocks/mock_inventory.py` の `mock_entity_states` を使う（30 分ごとに 1 台の VM の電源とスナップショットの数が入れ替わる）。
+- **締め切りの配り方（PR D）:** `T = INVENTORY_SYNC_TIMEOUT_SECONDS`、スレッドの開始の時刻を `t0`、状態の読み始めの時刻を `ts` とすると、構成の締め切りは `deadline = t0 + 0.8T`（従来どおり、状態が使った時間を含む絶対時刻）、状態の締め切りは `min(ts + 0.2T, deadline)` である（`_STATE_DEADLINE_FRACTION`）。非同期の側の待ち合わせは、関係・状態・構成のどれも `expires = 開始 + T` までの残りで打ち切る。状態を構成より前に読むので、構成の段 2 が締め切りを使い切る夜（初回の同期や毎晩のスナップショット）でも、状態は取り分の中で読める。
 - **後続の Issue のための制限:** 今の口では、「値は更新するが、見えない要素は消さない」観測（Issue #562 の軽い読み取り）と、「特定の対象を、見えない対象の削除から外す」こと（Issue #565 の `ServiceInstance`）を表せない。後続の PR で `apply_entity_states` に引数を足す。
 
 ## 4. 依存関係（概略）
