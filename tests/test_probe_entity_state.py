@@ -1,0 +1,504 @@
+"""VM とホストの状態の確かめの道具（Issue #564 の PR B）を試験する。"""
+
+import importlib.util
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+from pyVmomi import vim, vmodl
+
+from scripts import _probe_vcenter
+from scripts import probe_entity_state as probe
+from vcenter_event_assistant.collectors.entity_state import (
+    ENTITY_STATE_PATHS,
+    HOST_STATE_PATHS,
+    VM_STATE_PATHS,
+)
+from vcenter_event_assistant.collectors.inventory_config import PropertyRow, read_overview
+from vcenter_event_assistant.db.models import VCenter
+from vcenter_event_assistant.settings_binding import require_settings
+
+_conftest = importlib.util.spec_from_file_location(
+    "collectors_conftest", Path(__file__).parent / "collectors" / "conftest.py"
+)
+_helpers = importlib.util.module_from_spec(_conftest)
+_conftest.loader.exec_module(_helpers)
+serialize_retrieve_call = _helpers._serialize_retrieve_call
+
+BOOT = datetime(2026, 12, 1, 3, 0, tzinfo=UTC)
+
+
+def _tree(name: str, created: datetime, children=()):
+    return vim.vm.SnapshotTree(
+        snapshot=vim.vm.Snapshot(f"secret-snapshot-{name}"),
+        vm=vim.VirtualMachine("secret-vm-ref"),
+        name=f"secret-{name}",
+        description="secret-description",
+        createTime=created,
+        state="poweredOff",
+        quiesced=False,
+        childSnapshotList=list(children),
+    )
+
+
+def _vm(moid, *, missing=(), **props):
+    base = {
+        "name": f"secret-name-{moid}",
+        "summary.config.template": False,
+        "runtime.connectionState": "connected",
+        "runtime.powerState": "poweredOn",
+        "guest.toolsRunningStatus": "guestToolsRunning",
+        "guest.toolsVersionStatus2": "guestToolsCurrent",
+        "guestHeartbeatStatus": "green",
+        "guest.guestState": "running",
+    }
+    base.update(props)
+    values = {k: v for k, v in base.items() if v is not _ABSENT}
+    return PropertyRow(vim.VirtualMachine(f"secret-{moid}"), values, set(missing))
+
+
+def _host(moid, **props):
+    base = {
+        "name": f"secret-host-{moid}",
+        "runtime.connectionState": "connected",
+        "runtime.bootTime": BOOT,
+        "runtime.inMaintenanceMode": False,
+    }
+    base.update(props)
+    values = {k: v for k, v in base.items() if v is not _ABSENT}
+    return PropertyRow(vim.HostSystem(f"secret-{moid}"), values, set())
+
+
+_ABSENT = object()
+
+
+def test_shared_paths_match_the_plan_and_the_probe_reads_them():
+    assert VM_STATE_PATHS == (
+        "name",
+        "summary.config.template",
+        "runtime.connectionState",
+        "runtime.powerState",
+        "guest.toolsRunningStatus",
+        "guest.toolsVersionStatus2",
+        "guestHeartbeatStatus",
+        "snapshot",
+    )
+    assert HOST_STATE_PATHS == (
+        "name",
+        "runtime.connectionState",
+        "runtime.bootTime",
+        "runtime.inMaintenanceMode",
+    )
+    assert ENTITY_STATE_PATHS == {
+        vim.VirtualMachine: VM_STATE_PATHS,
+        vim.HostSystem: HOST_STATE_PATHS,
+    }
+    # 道具は共有の一覧を全部読み、道具だけのパスは別に足す。
+    for kind, paths in probe.probe_paths().items():
+        assert paths[: len(ENTITY_STATE_PATHS[kind])] == ENTITY_STATE_PATHS[kind]
+    assert probe.probe_paths()[vim.VirtualMachine][-1] == "guest.guestState"
+
+
+def _content():
+    collector = Mock()
+    collector.RetrievePropertiesEx.return_value = SimpleNamespace(token=None, objects=[])
+    view = vim.view.ContainerView("view-1")
+    content = SimpleNamespace(
+        rootFolder=vim.Folder("group-d1"),
+        propertyCollector=collector,
+        viewManager=Mock(),
+    )
+    content.viewManager.CreateContainerView.return_value = view
+    return content
+
+
+def test_the_read_request_serializes_with_every_path(monkeypatch):
+    monkeypatch.setattr(vim.view.ContainerView, "Destroy", lambda self: None)
+    content = _content()
+    read_overview(content, probe.probe_paths(), deadline=float("inf"))
+    xml = serialize_retrieve_call(content.propertyCollector)
+    for paths in probe.probe_paths().values():
+        for path in paths:
+            assert f"<pathSet>{path}</pathSet>".encode() in xml
+
+
+def test_classify_distinguishes_propset_missingset_absent_none_and_empty():
+    ref = vim.VirtualMachine("secret-x")
+    row = PropertyRow(
+        ref,
+        {"a": "v", "b": None, "c": [], "d": "shadowed"},
+        {"d", "e"},
+    )
+    assert probe.classify(row, "a") == "value"
+    assert probe.classify(row, "b") == "none"
+    assert probe.classify(row, "c") == "empty"
+    assert probe.classify(row, "d") == "missing"
+    assert probe.classify(row, "e") == "missing"
+    assert probe.classify(row, "f") == "absent"
+    assert probe.path_stats([row], "a") == (
+        "propSet=1 missingSet=0 absent=0 none=0 empty_array=0"
+    )
+    assert probe.path_stats([row, row], "b") == (
+        "propSet=2 missingSet=0 absent=0 none=2 empty_array=0"
+    )
+    assert probe.path_stats([row], "c") == (
+        "propSet=1 missingSet=0 absent=0 none=0 empty_array=1"
+    )
+    assert probe.path_stats([row], "e") == (
+        "propSet=0 missingSet=1 absent=0 none=0 empty_array=0"
+    )
+    assert probe.path_stats([row], "f") == (
+        "propSet=0 missingSet=0 absent=1 none=0 empty_array=0"
+    )
+
+
+def test_count_snapshots_walks_the_tree_and_stops_at_the_depth_limit():
+    old = BOOT - timedelta(days=30)
+    info = vim.vm.SnapshotInfo(
+        rootSnapshotList=[
+            _tree("a", old, [_tree("b", BOOT, [_tree("c", BOOT)])]),
+            _tree("d", BOOT),
+        ]
+    )
+    assert probe.count_snapshots(info) == (4, False)
+    # pyVmomi の SnapshotInfo は空の rootSnapshotList を作れないので、形だけ同じ値で確かめる。
+    assert probe.count_snapshots(SimpleNamespace(rootSnapshotList=[])) == (0, False)
+    assert probe.count_snapshots(SimpleNamespace(rootSnapshotList=None)) == (0, False)
+
+    deep = _tree("leaf", BOOT)
+    for _ in range(probe.MAX_SNAPSHOT_DEPTH + 5):
+        deep = _tree("node", BOOT, [deep])
+    count, truncated = probe.count_snapshots(
+        vim.vm.SnapshotInfo(rootSnapshotList=[deep])
+    )
+    assert truncated and count == probe.MAX_SNAPSHOT_DEPTH
+
+
+def test_summary_reports_returns_by_state_and_hides_names_and_moids(capsys):
+    snapshots = vim.vm.SnapshotInfo(
+        rootSnapshotList=[_tree("a", BOOT, [_tree("b", BOOT)])]
+    )
+    rows = [
+        _vm("on", snapshot=snapshots),
+        # 電源が切れた VM。ハートビートは gray、Tools は動いていない。
+        _vm(
+            "off",
+            **{
+                "runtime.powerState": "poweredOff",
+                "guestHeartbeatStatus": "gray",
+                "guest.toolsRunningStatus": "guestToolsNotRunning",
+                "snapshot": _ABSENT,
+            },
+        ),
+        # 親の guest が未設定: 入れ子のパスも返らない。
+        _vm(
+            "noguest",
+            **{
+                "runtime.powerState": "poweredOff",
+                "guest.toolsRunningStatus": _ABSENT,
+                "guest.toolsVersionStatus2": _ABSENT,
+                "guest.guestState": _ABSENT,
+                "guestHeartbeatStatus": None,
+                "snapshot": None,
+            },
+        ),
+        # 権限などで読めなかった。
+        _vm(
+            "denied",
+            missing={"guestHeartbeatStatus", "snapshot"},
+            **{
+                "runtime.connectionState": "disconnected",
+                "guestHeartbeatStatus": _ABSENT,
+                "snapshot": _ABSENT,
+            },
+        ),
+        # 見知らぬ値は other にまとめる（そのまま出さない）。
+        _vm(
+            "odd",
+            **{
+                "runtime.powerState": "suspended",
+                "guestHeartbeatStatus": "secret-odd-status",
+                "guest.toolsVersionStatus2": "secret-odd-version",
+                "snapshot": SimpleNamespace(rootSnapshotList=[]),
+            },
+        ),
+        _vm("template", **{"summary.config.template": True}),
+        _host("h1"),
+        _host(
+            "h2",
+            **{
+                "runtime.connectionState": "notResponding",
+                "runtime.bootTime": None,
+                "runtime.inMaintenanceMode": True,
+            },
+        ),
+    ]
+    sample = probe.summarize(rows)
+    probe.report("read1", rows, sample)
+    out = capsys.readouterr().out
+    assert "secret" not in out
+    lines = set(out.splitlines())
+
+    assert "read1 VirtualMachine templates=1" in lines
+    assert (
+        "read1 VirtualMachine snapshot propSet=3 missingSet=1 absent=1 none=1 empty_array=0"
+        in lines
+    )
+    assert (
+        "read1 VirtualMachine guestHeartbeatStatus propSet=4 missingSet=1 absent=0 none=1 empty_array=0"
+        in lines
+    )
+    assert (
+        "read1 HostSystem runtime.bootTime propSet=2 missingSet=0 absent=0 none=1 empty_array=0"
+        in lines
+    )
+    assert "read1 vm connection=connected power=poweredOn heartbeat=green count=1" in lines
+    assert "read1 vm connection=connected power=poweredOff heartbeat=gray count=1" in lines
+    assert "read1 vm connection=connected power=poweredOff heartbeat=none count=1" in lines
+    assert "read1 vm connection=disconnected power=poweredOn heartbeat=missing count=1" in lines
+    assert "read1 vm connection=connected power=suspended heartbeat=other count=1" in lines
+    assert (
+        "read1 vm connection=connected power=poweredOff tools_running=guestToolsNotRunning count=1"
+        in lines
+    )
+    assert "read1 tools_version=guestToolsCurrent count=3" in lines
+    assert (
+        "read1 vm connection=connected power=poweredOff guest_state=absent count=1"
+        in lines
+    )
+    assert "read1 vm connection=connected power=poweredOn guest_state=running count=1" in lines
+    assert "read1 tools_version=absent count=1" in lines
+    assert "read1 tools_version=other count=1" in lines
+    assert (
+        "read1 nested guest.guestState=absent guest.toolsRunningStatus=absent count=1"
+        in lines
+    )
+    assert (
+        "read1 nested guest.guestState=value guest.toolsRunningStatus=value count=4"
+        in lines
+    )
+    assert "read1 snapshot connection=connected returned=value count=1" in lines
+    assert "read1 snapshot connection=connected returned=empty count=1" in lines
+    assert "read1 snapshot connection=connected returned=absent count=1" in lines
+    assert "read1 snapshot connection=connected returned=none count=1" in lines
+    assert "read1 snapshot connection=disconnected returned=missing count=1" in lines
+    assert "read1 snapshot vms_with=1 snapshots_total=2 max_per_vm=2 depth_truncated=0" in lines
+    assert (
+        "read1 host connection=connected maintenance=false boot_time=value count=1" in lines
+    )
+    assert (
+        "read1 host connection=notResponding maintenance=true boot_time=none count=1"
+        in lines
+    )
+
+
+def test_compare_counts_changes_split_by_power_change(capsys):
+    before = [
+        _vm("flicker"),
+        _vm("stopped"),
+        _vm("snap"),
+        _vm("gone"),
+        _host("h1"),
+        _host("h2"),
+        _host("h3"),
+    ]
+    after = [
+        _vm("flicker", guestHeartbeatStatus="gray"),
+        _vm(
+            "stopped",
+            **{
+                "runtime.powerState": "poweredOff",
+                "guestHeartbeatStatus": "gray",
+                "guest.toolsRunningStatus": "guestToolsNotRunning",
+            },
+        ),
+        _vm(
+            "snap",
+            snapshot=vim.vm.SnapshotInfo(rootSnapshotList=[_tree("a", BOOT)]),
+        ),
+        _vm("new"),
+        _host("h1", **{"runtime.bootTime": BOOT + timedelta(seconds=2)}),
+        _host("h2", **{"runtime.bootTime": BOOT + timedelta(hours=1)}),
+        _host("h3", **{"runtime.inMaintenanceMode": True}),
+    ]
+    probe.compare(probe.summarize(before), probe.summarize(after))
+    out = capsys.readouterr().out
+    assert "secret" not in out
+    lines = set(out.splitlines())
+    assert "compared vms=3 hosts=3 vms_only_before=1 vms_only_after=1" in lines
+    assert "changed vm.power count=1" in lines
+    assert "changed vm.heartbeat power_changed=no count=1" in lines
+    assert "changed vm.heartbeat power_changed=yes count=1" in lines
+    assert "changed vm.tools power_changed=yes count=1" in lines
+    assert "changed vm.tools power_changed=no count=0" in lines
+    assert "changed vm.snapshots count=1" in lines
+    assert "transition vm.heartbeat power_changed=no green->gray count=1" in lines
+    assert "transition vm.heartbeat power_changed=yes green->gray count=1" in lines
+    assert "changed host.boot count=2" in lines
+    assert "host.boot diff_seconds max=3600 values=2,3600" in lines
+    assert "changed host.maintenance count=1" in lines
+    assert "changed host.connection count=0" in lines
+
+
+def test_probe_main_reads_twice_and_prints_no_object_details(monkeypatch, capsys):
+    center = VCenter(
+        host="secret-host.example",
+        username="secret-user",
+        password="secret-password",
+        protocol="https",
+        port=443,
+        verify_ssl=True,
+    )
+    content, connection = object(), Mock()
+    connection.RetrieveContent.return_value = content
+    connect = Mock(return_value=connection)
+    disconnect = Mock()
+    pause = Mock()
+    settings = require_settings()
+    find = Mock(return_value=center)
+
+    async def lookup(name, app_settings):
+        return find(name, app_settings)
+
+    monkeypatch.setattr(_probe_vcenter, "connect_vcenter", connect)
+    monkeypatch.setattr(probe, "disconnect", disconnect)
+    monkeypatch.setattr(probe, "sleep", pause)
+    monkeypatch.setattr(probe, "_find_vcenter", lookup)
+    monkeypatch.setattr(probe, "get_settings", lambda: settings)
+    checked: list[str] = []
+    full_reads: list[dict] = []
+
+    def overview(target, paths, **kwargs):
+        assert target is content and kwargs == {"deadline": float("inf")}
+        if len(paths) == 1:
+            kind, attrs = next(iter(paths.items()))
+            path = attrs[-1]
+            assert attrs == (("name",) if path == "name" else ("name", path))
+            checked.append(path)
+            if path == "guestHeartbeatStatus":
+                raise vmodl.query.InvalidProperty(name="secret-attribute")
+            ref = vim.VirtualMachine("secret-vm") if kind is vim.VirtualMachine else (
+                vim.HostSystem("secret-h")
+            )
+            return [PropertyRow(ref, {path: "secret-sample"}, set())], datetime.now(UTC)
+        full_reads.append(paths)
+        boot = BOOT + timedelta(seconds=len(full_reads))
+        return [_vm("a"), _host("h", **{"runtime.bootTime": boot})], datetime.now(UTC)
+
+    monkeypatch.setattr(probe, "read_overview", overview)
+    assert probe.main(["secret-vcenter-name"]) == 0
+    find.assert_called_once_with("secret-vcenter-name", settings)
+    assert connect.call_args.kwargs["host"] == "secret-host.example"
+    pause.assert_called_once_with(300)
+    disconnect.assert_called_once_with(connection)
+    assert set(checked) == {
+        path for paths in probe.probe_paths().values() for path in paths
+    }
+    # 拒まれたパスは全体の読み取りから外す。
+    assert len(full_reads) == 2
+    assert "guestHeartbeatStatus" not in full_reads[0][vim.VirtualMachine]
+    assert full_reads[0][vim.HostSystem] == HOST_STATE_PATHS
+
+    captured = capsys.readouterr()
+    assert "secret" not in captured.out + captured.err
+    lines = captured.out.splitlines()
+    assert "path VirtualMachine guestHeartbeatStatus vmodl.query.InvalidProperty" in lines
+    assert (
+        "path HostSystem runtime.bootTime ok propSet=1 missingSet=0 absent=0 none=0 empty_array=0"
+        in lines
+    )
+    assert any(line.startswith("read1 seconds=") for line in lines)
+    assert any(line.startswith("read1 VirtualMachine objects=1 bytes=") for line in lines)
+    assert any(line.startswith("read2 HostSystem objects=1 bytes=") for line in lines)
+    assert "changed host.boot count=1" in lines
+
+    pause.reset_mock()
+    full_reads.clear()
+    assert probe.main(["secret-vcenter-name", "--interval-seconds", "0"]) == 0
+    pause.assert_called_once_with(0)
+    assert len(full_reads) == 2
+
+    pause.reset_mock()
+    full_reads.clear()
+    capsys.readouterr()
+    assert probe.main(["secret-vcenter-name", "--once"]) == 0
+    pause.assert_not_called()
+    assert len(full_reads) == 1
+    out = capsys.readouterr().out
+    assert "read2" not in out and "changed" not in out
+
+
+def test_probe_rejects_negative_interval(capsys):
+    try:
+        probe.main(["x", "--interval-seconds", "-1"])
+    except SystemExit as exc:
+        assert exc.code == 2
+    else:
+        raise AssertionError("負の間隔を受け付けた")
+    assert "0 以上" in capsys.readouterr().err
+
+
+def test_probe_prints_only_type_when_connection_fails(monkeypatch, capsys):
+    async def lookup(*_):
+        return VCenter(host="hidden", username="hidden", password="hidden")
+
+    monkeypatch.setattr(probe, "_find_vcenter", lookup)
+    monkeypatch.setattr(
+        _probe_vcenter, "connect_vcenter", Mock(side_effect=OSError("hidden"))
+    )
+    assert probe.main(["hidden"]) == 1
+    assert capsys.readouterr().err == "OSError\n"
+
+
+def test_probe_reports_missing_vcenter(monkeypatch, capsys):
+    async def lookup(*_):
+        return None
+
+    monkeypatch.setattr(probe, "_find_vcenter", lookup)
+    assert probe.main(["hidden"]) == 1
+    err = capsys.readouterr().err
+    assert "見つかりません" in err and "hidden" not in err
+
+
+def test_probe_stops_when_no_path_is_readable(monkeypatch, capsys):
+    async def lookup(*_):
+        return VCenter(host="hidden", username="hidden", password="hidden")
+
+    connection = Mock()
+    disconnect = Mock()
+    monkeypatch.setattr(probe, "_find_vcenter", lookup)
+    monkeypatch.setattr(
+        _probe_vcenter, "connect_vcenter", Mock(return_value=connection)
+    )
+    monkeypatch.setattr(probe, "disconnect", disconnect)
+    monkeypatch.setattr(probe, "check_paths", Mock(return_value={}))
+    sample = Mock(side_effect=AssertionError("読み取りに進んだ"))
+    monkeypatch.setattr(probe, "sample", sample)
+    pause = Mock()
+    monkeypatch.setattr(probe, "sleep", pause)
+    assert probe.main(["hidden"]) == 1
+    sample.assert_not_called()
+    pause.assert_not_called()
+    disconnect.assert_called_once_with(connection)
+    assert "1 つも読めなかった" in capsys.readouterr().err
+
+
+def test_probe_returns_130_on_keyboard_interrupt(monkeypatch, capsys):
+    async def lookup(*_):
+        return VCenter(host="hidden", username="hidden", password="hidden")
+
+    connection = Mock()
+    disconnect = Mock()
+    monkeypatch.setattr(probe, "_find_vcenter", lookup)
+    monkeypatch.setattr(
+        _probe_vcenter, "connect_vcenter", Mock(return_value=connection)
+    )
+    monkeypatch.setattr(probe, "disconnect", disconnect)
+    monkeypatch.setattr(
+        probe, "check_paths", Mock(return_value=dict(probe.probe_paths()))
+    )
+    monkeypatch.setattr(probe, "sample", Mock(return_value=probe.Sample()))
+    monkeypatch.setattr(probe, "sleep", Mock(side_effect=KeyboardInterrupt))
+    assert probe.main(["hidden"]) == 130
+    disconnect.assert_called_once_with(connection)

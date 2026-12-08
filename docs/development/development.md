@@ -348,6 +348,23 @@ uv run python scripts/probe_collector.py builtin.vcenter.host_quickstats lab-vce
 
 メトリクスのサンプルまたはイベントを 1 回取得し、総件数、メトリクスキーまたはイベント種別ごとの件数、先頭 5 件の概要、読み残しがないかを表す `complete`、接続と切断を含む所要時間を表示する。本番と同じ収集・検証を呼び、バッチが拒否された場合は理由を表示して終了する。DB は読み取り専用で開く。結果や収集カーソルは保存せず、イベント本文や認証情報も出力しない。
 
+### VM とホストの状態のパスを実機で確かめる
+
+[Issue #564 の計画書](../plans/2026-12-08-entity-state.md) の 9 章の道具。表と保存を作る前に、状態のパス（電源、Tools、ハートビート、スナップショット、ホストの起動時刻・メンテナンスモード・接続の状態）が実機でどう返るかを確かめる。アプリの `.env` と DB があるチェックアウトをカレントディレクトリにして、登録済みの vCenter の名前を渡す。`<worktree>` はスクリプトを含む作業ツリーのパス。
+
+```bash
+uv run --project <worktree> python <worktree>/scripts/probe_entity_state.py '<vCenter 名>'
+uv run --project <worktree> python <worktree>/scripts/probe_entity_state.py '<vCenter 名>' --interval-seconds 60
+uv run --project <worktree> python <worktree>/scripts/probe_entity_state.py '<vCenter 名>' --once
+```
+
+- パスを 1 つずつ読み、受け付けられたか（拒まれたら例外の型）と、propSet・missingSet・どちらにも無い・None・空の配列の件数を表示する（行の頭は `path`）。全体の読み取りは、受け付けられたパスだけで行う。
+- 全体を 2 回読み（間隔は `--interval-seconds`、既定 300 秒。0 なら待たずに 2 回）、回ごとに時間、種類ごとの件数と大きさ（バイト）、パスごとの返り方、接続と電源の状態ごとのハートビート・Tools・`guest.guestState` の値の件数、`toolsVersionStatus2` の分布、`guest.guestState` と並べた `guest.toolsRunningStatus` の返り方、スナップショットの返り方と件数、ホストの状態の件数を表示する（行の頭は `read1`・`read2`）。
+- 2 回の差として、電源が変わった VM と変わらなかった VM に分けたハートビートと Tools の変化の件数と値の移り、スナップショットの数の変化、`bootTime` が変わったホストの数と差の秒数を表示する（行の頭は `changed`・`transition`・`host.boot`）。`--once` は 1 回だけ読み、差を比べない。
+- 値は既知の列挙値だけを表示し、ほかは `other` にまとめる。対象の名前、moid、スナップショットの名前、ホスト名は表示しない。DB は読み取り専用で開き、vCenter にも書き込まない。
+- 「スナップショットが無い VM の `snapshot` が 0 件として返るか」を確かめるときは、スナップショットを 1 つ作る前と消した後に `--once` で流し、`snapshot` の返り方の件数を比べる。
+- 道具は、本体と共有するパスの一覧（`src/vcenter_event_assistant/collectors/entity_state.py`）に加えて、道具だけで `guest.guestState` を読む。
+
 ### AD / LDAP の手動確認
 
 AD / LDAP でのログインは、自動テストでは ldap3 の MOCK とスタブで確かめている。AD の入れ子グループの照合、実サーバが返す DN の表記、自己署名の証明書での TLS などは MOCK では再現できないので、ldap3 を更新したときや `auth/directory/`・ディレクトリ管理画面を変えたときは、実際のサーバでも確かめる。
