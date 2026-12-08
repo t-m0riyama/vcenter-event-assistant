@@ -13,6 +13,9 @@ import {
   inventoryConfigDiffResponseSchema,
   inventoryImpactResponseSchema,
   inventoryStatusResponseSchema,
+  entityStateChangesResponseSchema,
+  entityStatesResponseSchema,
+  vmAttentionResponseSchema,
 } from './schemas'
 
 describe('eventRowSchema', () => {
@@ -598,6 +601,76 @@ describe('inventory API schemas', () => {
         expect(inventoryStatusResponseSchema.safeParse({ ...raw, vcenters }).success, field).toBe(false)
       }
     }
+  })
+
+  it('収集状態の state_* を検査し、項目の無い古い応答も読む', () => {
+    const at = '2026-03-22T00:00:00Z'
+    const state = {
+      state_first_success_at: at, state_last_started_at: at, state_last_success_at: at,
+      state_last_failure_at: at, state_last_warning_at: at,
+      state_last_error: 'EntityStateReadMissing', state_last_warning: '警告', state_object_count: 23,
+    }
+    const vcenter = {
+      vcenter_id: '11111111-1111-4111-8111-111111111111', vcenter_name: 'lab', is_enabled: true,
+      first_success_at: null, last_started_at: null, last_success_at: null, last_failure_at: null,
+      last_error: null, last_warning: null, last_warning_at: null, object_count: null, relation_count: null,
+    }
+    const raw = {
+      enabled: true, config_enabled: true, state_enabled: true, interval_seconds: 300, timeout_seconds: 60,
+      vcenters: [{ ...vcenter, ...state }],
+    }
+    expect(inventoryStatusResponseSchema.parse(raw)).toEqual(raw)
+    const old = { enabled: true, config_enabled: true, interval_seconds: 300, timeout_seconds: 60, vcenters: [vcenter] }
+    expect(inventoryStatusResponseSchema.parse(old).state_enabled).toBeUndefined()
+    expect(inventoryStatusResponseSchema.safeParse({ ...raw, state_enabled: 'true' }).success).toBe(false)
+    for (const [field, value] of Object.entries(state)) {
+      for (const invalid of [typeof value === 'number' ? -1 : 5, ...(field.endsWith('_at') ? ['yesterday'] : [])]) {
+        const vcenters = [{ ...raw.vcenters[0], [field]: invalid }]
+        expect(inventoryStatusResponseSchema.safeParse({ ...raw, vcenters }).success, field).toBe(false)
+      }
+    }
+  })
+
+  it('VM とホストの状態の API の応答を読む', () => {
+    const at = '2026-12-08T00:00:00Z'
+    const recording = {
+      status: 'ok', first_success_at: at, last_started_at: at, last_success_at: at,
+      last_failure_at: null, last_error: null, last_warning: null, last_warning_at: null,
+    }
+    const target = { moid: 'vm-1', entity_type: 'VirtualMachine', name: 'guest' }
+    const states = {
+      ...recording, target,
+      items: [{
+        key: 'vm.snapshots', key_label: 'スナップショット', element: '',
+        value: { count: 2, oldest_created_at: at }, truncated: false, verified_at: at, carried_over: false,
+      }],
+    }
+    expect(entityStatesResponseSchema.parse(states)).toEqual(states)
+    expect(entityStatesResponseSchema.safeParse({ ...states, status: 'failing' }).success).toBe(false)
+    const change = {
+      id: 1, vcenter_id: '11111111-1111-4111-8111-111111111111', entity_moid: 'h1', entity_type: 'HostSystem',
+      entity_name: 'esx', key: 'host.boot', key_label: 'ホストの起動時刻', element: '', kind: 'reboot',
+      old_value: { boot_time: at }, new_value: { boot_time: at }, truncated: false, occurred_at: at,
+      changed_after: at, observed_at: at,
+    }
+    const changes = { ...recording, target, recorded_since: at, items: [change], total: 1, next_cursor: null }
+    expect(entityStateChangesResponseSchema.parse(changes)).toEqual(changes)
+    expect(entityStateChangesResponseSchema.safeParse({ ...changes, items: [{ ...change, kind: 'other' }] }).success).toBe(false)
+    const attention = {
+      ...recording, snapshot_age_days: 7,
+      counts: { tools_not_running: 0, tools_not_installed: 0, heartbeat_red: 1, snapshot_old: 0 },
+      items: [{
+        vcenter_id: change.vcenter_id, entity_moid: 'vm-1', entity_name: 'guest', reasons: ['heartbeat_red'],
+        power_state: 'poweredOn', tools_running: 'guestToolsRunning', tools_version: 'guestToolsCurrent',
+        heartbeat_status: 'red', snapshot_count: 0, snapshot_oldest_created_at: null,
+        verified_at: at, carried_over: true,
+      }],
+      total: 1, next_cursor: 'abc',
+    }
+    expect(vmAttentionResponseSchema.parse(attention)).toEqual(attention)
+    expect(vmAttentionResponseSchema.safeParse({
+      ...attention, items: [{ ...attention.items[0], reasons: ['unknown'] }],
+    }).success).toBe(false)
   })
 
   it('parses an unobserved vCenter with null collection fields', () => {

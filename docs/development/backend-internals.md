@@ -149,9 +149,13 @@ Issue #564 の状態の記録は、構成の記録（`inventory_config_states`�
 - **締め切りの配り方（PR D）:** `T = INVENTORY_SYNC_TIMEOUT_SECONDS`、スレッドの開始の時刻を `t0`、状態の読み始めの時刻を `ts` とすると、構成の締め切りは `deadline = t0 + 0.8T`（従来どおり、状態が使った時間を含む絶対時刻）、状態の取り分は `share_deadline = min(ts + 0.2T, deadline)` である（`_STATE_DEADLINE_FRACTION`）。非同期の側の待ち合わせは、関係・状態・構成のどれも `expires = 開始 + T` までの残りで打ち切る。状態を構成より前に読むので、構成の段 2 が締め切りを使い切る夜（初回の同期や毎晩のスナップショット）でも、状態は先に読める。
   - 取り分が効くのはページの間（`_retrieve` がページを要求する前）だけである。1 ページの応答を待つ間は打ち切れない。読み終えた結果は、取り分を超えても `deadline` の内なら保存して警告を残す（取り分を超えた結果を捨てても構成の時間は戻らず、状態が毎回失敗し続けるだけなので。PR D のレビューで変更）。
   - 状態の失敗は関係と構成の保存を変えないが、時間は共有している。構成に使える時間は、状態の読み取りにかかった時間だけ減る。状態の要求が応答しないまま止まると、同じスレッドの構成の読み取りが始まらず、その回の構成も `ConfigReadTimeout` になる（`test_stalled_state_read_times_out_states_and_config_but_keeps_relations` が書き留める）。
-- **PR E（API と画面）への条件:**
-  - 要注意の VM（ハートビートや Tools が良くない VM）は、`reason` の有無ではなく `vm.power` が `poweredOn` の VM に絞る。`suspended` の VM はハートビートが `gray` のまま（`reason` は null で）記録されるので、`reason` だけで絞ると要注意に入る。
-  - `INVENTORY_STATE_ENABLED` を無効にした間は、`verified_at` も `state_last_started_at` も止まる。無効から有効に戻した直後の持ち越しの判定（`verified_at < state_last_started_at`）は、無効の間の分を区別できない。API の `status` に `disabled`（今の設定）と最後の成功の時刻（`state_last_success_at`）を出し、持ち越しの判定だけに頼らない。
+- **API と画面（PR E）:** `services/entity_state_views.py` が 3 つの API（`GET /api/inventory/entity-states`・`entity-state-changes`・`attention/vms`）の応答を作る。仕様は [バックエンド開発ガイド](backend.md#27-インベントリ) の 2.7。PR D が残した条件は次のように満たした。
+  - 要注意の VM の Tools とハートビートの理由は、`reason` の有無ではなく `vm.power` が `poweredOn` の VM に絞る（`attention_reasons`）。`suspended` の VM（ハートビートが `gray` のまま `reason` が null）と、電源の行が無い VM は入らない。`tests/test_entity_state_api.py` が確かめる。
+  - 応答には `status`（`disabled` は今の設定）と `last_success_at`・`last_started_at`・`last_failure_at` を必ず入れる。持ち越し（`carried_over`）は `verified_at < state_last_started_at` で判定するが、無効にしていた間はどちらも止まるので、利用する側は `status` と `last_success_at` も見る（バックエンド開発ガイドに書いた）。比べる前に両辺を `as_utc` にそろえる（SQLite は naive の日時を返す）。
+  - JSON の中の値では絞らない。要注意の VM は、vCenter の VM の 4 キー（`element = ''`）の行を `uq_inventory_entity_states_entity`（`vcenter_id`・`moid`・`key`・`element`）で引き、条件はアプリの側で判定する。PostgreSQL の実行計画では、索引の `vcenter_id` と `element` で絞る Bitmap Index Scan になり、`storage.lun`（Issue #562。要素が空でない）の行は索引の段で外れる。5 vCenter・各 VM 4,000 台・各 LUN 20,000 行で、1 vCenter の 16,000 行を約 7 ms で読んだ。索引の移行は足していない。
+  - 変化の一覧は `ix_inventory_entity_state_changes_entity`（`vcenter_id`・`moid`・`observed_at`）を使う。カーソルは `alarms.py` と同じ形（URL に使える base64 の JSON の配列）で、変化は `[observed_at, id]`、要注意の VM は `[名前, moid]`。
+  - ほかのジョブのキー（`storage.lun` など）は、収集の状態が別なので返さない（`ENTITY_STATE_RULES` のキーだけ）。後続の Issue で返すときは、ジョブごとの収集の状態と持ち越しの判定を合わせて足す。
+  - 画面は設定の vCenter の一覧の収集の状態に「状態の読み取り」を足しただけで、対象ごとの表示は Issue #553 で行う。構成と状態の読み取りの表示は `VCentersPanel.tsx` の `ReadStatus` を共有する。`state_enabled` の無い古い応答では、状態の読み取りの欄を出さない。
 - **後続の Issue のための制限:** 今の口では、「値は更新するが、見えない要素は消さない」観測（Issue #562 の軽い読み取り）と、「特定の対象を、見えない対象の削除から外す」こと（Issue #565 の `ServiceInstance`）を表せない。後続の PR で `apply_entity_states` に引数を足す。
 
 ## 4. 依存関係（概略）

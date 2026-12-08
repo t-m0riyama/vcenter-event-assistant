@@ -673,3 +673,25 @@ async def test_screenshot_e2e_seed_entity_states_have_current_values_and_one_cha
         await persist_entity_states(session, vc.id, later)
         await session.flush()
         assert len((await session.scalars(select(InventoryEntityStateChange))).all()) == 1
+
+    # 状態の API が意味のある応答を返すこと（要注意の VM が 1 台以上、変化が 1 つ以上）。
+    from vcenter_event_assistant.services.entity_state_views import (
+        get_attention_vms,
+        get_entity_state_changes,
+    )
+    from vcenter_event_assistant.settings import get_settings
+
+    settings = get_settings().model_copy(
+        update={"scheduler_enabled": True, "inventory_sync_enabled": True, "inventory_state_enabled": True}
+    )
+    async with session_scope() as session:
+        attention = await get_attention_vms(session, settings, vcenter_id=vc.id, reason=None, cursor=None)
+        assert attention is not None and attention.status == "ok"
+        stopped = next(item for item in attention.items if item.entity_name == SCREENSHOT_VMS[2][1])
+        assert stopped.reasons == ["tools_not_running"] and stopped.carried_over is False
+        changes = await get_entity_state_changes(
+            session, settings, vcenter_id=vc.id, moid=SCREENSHOT_VMS[1][0],
+            from_time=None, to_time=None, cursor=None,
+        )
+        assert changes is not None and changes.total == 1
+        assert changes.items[0].key == "vm.snapshots"
