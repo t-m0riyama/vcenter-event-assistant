@@ -10233,6 +10233,21 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(harness.calls).toHaveLength(1)
     })
 
+    it('スナップショットを保存している間は、裏の読み直しを送らない（保存も同じ集計の枠を使う）', async () => {
+      setup()
+      harness.extra.set('/api/incident-timeline/snapshots/manual', () => new Promise<Response>(() => {}) as unknown as Response)
+      renderTimeline()
+      await answer(0)
+      fireEvent.click(screen.getByRole('button', { name: /スナップショット/ }))
+      fireEvent.change(await screen.findByLabelText('運用メモ（必須）'), { target: { value: 'memo' } })
+      const save = screen.getByRole('button', { name: 'スナップショットを保存' })
+      await waitFor(() => expect(save).toBeEnabled())
+      fireEvent.click(save)
+      act(() => (document.activeElement as HTMLElement | null)?.blur())
+      await tick()
+      expect(harness.calls).toHaveLength(1)
+    })
+
     it('自動の読み直しが混み合い（503）なら、再試行も失敗の知らせもせず、次の間隔で送る', async () => {
       setup()
       renderTimeline()
@@ -10325,6 +10340,38 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(configSection().getByText('VM の構成・CPU の数: 2 → 4')).toBeInTheDocument()
       expect(screen.getByRole('region', { name: '負荷の高い VM' })).toBeInTheDocument()
       expect(screen.getByRole('combobox', { name: '手掛かりを探すアラーム' })).toBeInTheDocument()
+    })
+
+    it('自動で反映したあとも、利用者が替えた時点と手の「更新」では今までどおり読み込み中・更新中を出す', async () => {
+      setup()
+      let stall = false
+      const later = (make: (url: string) => Response) => (url: string) =>
+        (stall ? new Promise<Response>(() => {}) : make(url)) as unknown as Response
+      harness.extra.set('/api/inventory/impact?', later((url) => jsonResponse({
+        target: { moid: 'host-10', entity_type: 'HostSystem', name: 'esx-10' },
+        at: new URL(url, window.location.origin).searchParams.get('at'), status: 'unknown_target', recorded_since: null,
+        last_success_at: null, observed_before: null, observed_after: null, groups: [],
+      })))
+      harness.extra.set('/api/inventory/config-diffs?', later(() => jsonResponse(configDiffResponse())))
+      window.history.replaceState(null, '', `/#/timeline?vcenter_id=${VC}&entity_moid=host-10`)
+      renderTimeline()
+      await answer(0)
+      await screen.findByText('この対象の関係の記録がありません。')
+      await configSection().findByText('VM の構成・CPU の数: 2 → 4')
+      await tick()
+      await answer(1, withNewRow())
+      await within(list()).findByRole('button', { name: /HostConnectionLostEvent/ })
+      await screen.findByText('この対象の関係の記録がありません。')
+      await act(async () => {})
+
+      stall = true
+      fireEvent.change(screen.getByLabelText('影響範囲の時点'), { target: { value: 'end' } })
+      expect(await screen.findByText('影響範囲を読み込み中…')).toBeInTheDocument()
+      expect(document.querySelector('.timeline-impact__content')).toHaveAttribute('aria-live', 'polite')
+
+      fireEvent.click(within(investigationHeader()).getByRole('button', { name: '更新', exact: true }))
+      await answer(2, withNewRow())
+      expect(await configSection().findByText('構成の差分を更新中…')).toBeInTheDocument()
     })
 
     it('手の「更新」は今までどおり要確認を付けない', async () => {

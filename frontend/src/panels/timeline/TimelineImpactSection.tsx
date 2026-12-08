@@ -108,6 +108,11 @@ export function TimelineImpactSection({
 }) {
   const [lastReady, setLastReady] = useState<ReadyPeriod | null>(null)
   const [selection, setSelection] = useState<ImpactTime>('default')
+  /**
+   * 今の取り直しのきっかけ。`advance` は自動更新で期間だけが進んだとき（前の結果を出し続け、読み上げない）、
+   * `normal` はそれ以外（利用者が時点を替えた・手の読み込み）で、今までどおり読み込み中を出して読み上げる。
+   */
+  const [refetch, setRefetch] = useState<'normal' | 'advance'>('normal')
   const headingId = useId()
   // 既定の時刻と同じ時刻に起点を付けた場合も、既定の表示へ戻す。
   const anchorChanged = lastReady?.anchor !== period?.anchor
@@ -117,6 +122,9 @@ export function TimelineImpactSection({
     defaultChanged || lastReady.vcenterId !== vcenterId || lastReady.entityMoid !== entityMoid)) {
     setLastReady({ ...period, vcenterId, entityMoid })
     if (defaultChanged) setSelection('default')
+    const sameTarget = lastReady?.vcenterId === vcenterId && lastReady.entityMoid === entityMoid
+    const next = quiet && sameTarget && !defaultChanged ? 'advance' : 'normal'
+    if (next !== refetch) setRefetch(next)
   }
   const at = lastReady && { default: lastReady.defaultAt, start: lastReady.from, end: lastReady.to }[selection]
   const failure = timelineFailed ? 'タイムラインを読み込めなかったため、影響範囲を出せません。' : null
@@ -133,6 +141,7 @@ export function TimelineImpactSection({
             value={selection}
             onChange={(e) => {
               setSelection(e.target.value as ImpactTime)
+              setRefetch('normal')
               onChangeTime?.()
             }}
           >
@@ -142,7 +151,7 @@ export function TimelineImpactSection({
           </select>
         </label>
       </div>
-      <div className="timeline-impact__content" aria-live={quiet ? 'off' : 'polite'}>
+      <div className="timeline-impact__content" aria-live={refetch === 'advance' ? 'off' : 'polite'}>
         {lastReady && at ? (
           <ImpactResult
             // 時点・期間が替わっても作り直さない（開いた欄を保ち、自動更新の間は前の結果を出し続ける）。
@@ -152,7 +161,7 @@ export function TimelineImpactSection({
             timeZone={timeZone}
             onFilterEntity={onFilterEntity}
             failure={failure}
-            keepPrevious={quiet}
+            keepPrevious={refetch === 'advance'}
           />
         ) : failure ? (
           <p className="hint" role="status">{failure}</p>

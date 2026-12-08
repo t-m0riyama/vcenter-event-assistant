@@ -1660,8 +1660,12 @@ export function TimelinePanel({
     const focused = document.activeElement
     return focused instanceof HTMLElement && panel?.contains(focused) === true && focused.matches(AUTO_REFRESH_HOLD_FOCUS)
   }
-  /** 裏の読み直しを送らないか。書き出しとダイアログの操作は、`/view` と同じ集計の枠（利用者ごとに既定 1）を使うことがある。 */
-  const autoRefreshBlockedNow = () => exportActivity.active !== null || document.querySelector('dialog[open]') !== null
+  /**
+   * 裏の読み直しを送らないか。書き出し（今の表示・保存した結果）とスナップショットの保存は、`/view` と同じ集計の枠
+   * （利用者ごとに既定 1）を使う。ダイアログの操作も使うことがある。
+   */
+  const autoRefreshBlockedNow = () =>
+    exportActivity.active !== null || snapshots.saving || document.querySelector('dialog[open]') !== null
   const investigating = useRef(investigatingNow)
   const autoRefreshBlocked = useRef(autoRefreshBlockedNow)
   useLayoutEffect(() => {

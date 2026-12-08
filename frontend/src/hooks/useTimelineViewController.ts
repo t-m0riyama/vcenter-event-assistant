@@ -497,7 +497,11 @@ export function useTimelineViewController(
         sentIdRef.current = job.id
         if (!job.body) continue
         const isCurrent = () => desiredRef.current?.id === job.id && mountedRef.current
-        if (!job.background) lastManualSentAtRef.current = Date.now()
+        if (!job.background) {
+          lastManualSentAtRef.current = Date.now()
+          // 手の読み込みでは、期間に合わせて取り直す欄も今までどおり読み込み中・更新中を出す。
+          setQuietRefresh(false)
+        }
         try {
           // 自動の読み直しは 503 を再試行しない（集計の枠を書き出し・チャットと共有するので、空けて次の間隔に回す）。
           const res = await postIncidentTimelineView(job.body, job.abort.signal, { retryBusy: !job.background })

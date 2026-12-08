@@ -143,7 +143,11 @@ test('直近 1 時間で開いたまま操作しないと、設定の間隔で�
   const before = (await reference.boundingBox())!
 
   const clues = page.getByRole('heading', { name: '自動で見つけた手掛かり' })
+  const overview = page.getByRole('region', { name: '件数の推移' })
+  const alarms = page.getByText('選択期間のアラーム', { exact: true })
   await expect(clues).toBeAttached()
+  await expect(overview.getByLabel('件数の推移グラフ')).toBeAttached()
+  await expect(alarms).toBeAttached()
 
   await page.clock.fastForward('01:01')
   await expect(list.getByRole('button', { name: /新しく届いたイベント/ })).toBeAttached()
@@ -156,6 +160,8 @@ test('直近 1 時間で開いたまま操作しないと、設定の間隔で�
   await expect(page.getByRole('region', { name: '自動更新の知らせ' })).toHaveCount(0)
   // ほかの欄は消えない（読み込み中の表示にもならない）。
   await expect(clues).toBeAttached()
+  await expect(overview.getByLabel('件数の推移グラフ')).toBeAttached()
+  await expect(alarms).toBeAttached()
   await expect(page.getByText('再集計中…')).toHaveCount(0)
 })
 
