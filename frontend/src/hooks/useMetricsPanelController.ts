@@ -12,6 +12,16 @@ import {
   resolveBaselineRange,
   type RememberedBaselineTarget,
 } from '../metrics/metricBaselineBand'
+import {
+  chartPeak as findChartPeak,
+  metricTargetKind,
+  moidTargetKind,
+  targetCandidatesFromPoints,
+  type MetricTarget,
+  type MetricTargetChoice,
+  type MetricTargetKind,
+  type MetricTargetOption,
+} from '../metrics/metricTarget'
 import { asArray } from '../utils/asArray'
 import { useGraphRangeState } from './useGraphRangeState'
 import { resolveMetricsReplay, type MetricsReplayInput } from './metricsReplay'
@@ -40,8 +50,10 @@ export function useMetricsPanelController(
 ) {
   const { timeZone } = useTimeZone()
   const [vcenterId, setVcenterId] = useState('')
-  const [entityFilter, setEntityFilter] = useState<{ moid: string; name: string } | null>(null)
+  /** 対象の絞り込み（Issue #548 で VM とホストを選べるようにした）。種類の違う指標へ替えたら外す。 */
+  const [entityFilter, setEntityFilter] = useState<MetricTarget | null>(null)
   const entityMoid = entityFilter?.moid ?? ''
+  const entityKind = entityFilter?.kind ?? null
   const [metricKey, setMetricKey] = useState('')
   const [chartResetKey, setChartResetKey] = useState(0)
   const [chartEventType, setChartEventType] = useState('')
@@ -75,8 +87,8 @@ export function useMetricsPanelController(
     rangeParts,
     rangeFromInput,
     rangeToInput,
-    onGraphRangeFieldsChange,
-    applyRollingPreset,
+    onGraphRangeFieldsChange: changeGraphRangeFields,
+    applyRollingPreset: applyRollingPresetRange,
     applyFixedRange,
     graphRangeForOverlay,
     graphRangeDisplayLabel,
@@ -107,9 +119,31 @@ export function useMetricsPanelController(
     onError,
   })
 
+  /**
+   * グラフで選んだ時刻（Issue #548）。選んだときの vCenter・指標・対象を鍵に持ち、鍵が変わったら使わない。
+   * 期間は鍵に入れない（直近 N 時間の自動更新で期間が進んでも保つ）。利用者が期間を替えたときだけ外す。
+   */
+  const pickKey = JSON.stringify([vcenterId, metricKey, entityMoid])
+  const [picked, setPicked] = useState<{ ms: number; key: string } | null>(null)
+  const pickedTimeMs = picked && picked.key === pickKey ? picked.ms : null
+  const pickTime = useCallback((ms: number | null) => {
+    setPicked(ms === null || !Number.isFinite(ms) ? null : { ms, key: pickKey })
+  }, [pickKey, setPicked])
+  const onGraphRangeFieldsChange: typeof changeGraphRangeFields = (next) => {
+    setPicked(null)
+    changeGraphRangeFields(next)
+  }
+  const applyRollingPreset: typeof applyRollingPresetRange = (durationMs) => {
+    setPicked(null)
+    applyRollingPresetRange(durationMs)
+  }
+
   if (appliedSnapshot.item !== snapshotItem || appliedSnapshot.nonce !== snapshotNonce) {
     setAppliedSnapshot({ item: snapshotItem, nonce: snapshotNonce })
-    setEntityFilter(replay?.entityMoid ? { moid: replay.entityMoid, name: replay.entityName } : null)
+    // タイムラインから開く対象は VM（負荷の高い VM）。moid の形で見分けられなければ、これまでどおり VM として扱う
+    setEntityFilter(replay?.entityMoid
+      ? { moid: replay.entityMoid, name: replay.entityName, kind: moidTargetKind(replay.entityMoid) ?? 'vm' }
+      : null)
     if (!replay) {
       setSnapshotChartGuidelineMs(null)
     } else {
@@ -137,22 +171,23 @@ export function useMetricsPanelController(
    * タイムラインで読み込んでいる期間・vCenter・対象を写して読み込む（Issue #549）。
    * - 期間: タイムラインの端点で固定する（直近 N 時間の追従はやめる）。欄は分単位なので、始まりは分に切り捨て、
    *   終わりはタイムラインの終わり（含まない）の 1ms 前の分（その分の 59 秒まで）にする。
-   * - 対象: 「タイムラインと同じ条件にする」。グラフの対象の絞り込みは VM の指標と組で使う（`changeMetricKey` は
-   *   VM 以外の指標で対象を外す）ので、VM の moid（`vm-`）で、かつ今の指標が VM の指標（`vm.`）のときだけ写す。
+   * - 対象: 「タイムラインと同じ条件にする」。グラフの対象の絞り込みは同じ種類の指標と組で使う（`changeMetricKey` は
+   *   種類の違う指標で対象を外す）ので、VM の moid（`vm-`）で今の指標が VM の指標（`vm.`）のとき、またはホストの moid
+   *   （`host-`）で今の指標がホストの指標（`host.`）のときだけ写す（ホストは Issue #548 で広げた）。
    *   それ以外は対象の絞り込みを外して理由を言う。
    * - 指標・イベント種別は変えない。前の縦線（スナップショットなど）は外す。
    */
   const applyTimelineCondition = useCallback((condition: SharedTimelineCondition): TimelineCopyResult => {
     const wasRolling = graphRangeFollowMode === 'rolling'
     const sameVcenter = condition.vcenterId === vcenterId
-    const vmMetric = metricKey.startsWith('vm.')
-    const vmTarget = condition.entityMoid?.startsWith('vm-') === true
-    const copyTarget = vmTarget && vmMetric
+    const targetKind = moidTargetKind(condition.entityMoid)
+    const copyTarget = targetKind !== null && targetKind === metricTargetKind(metricKey)
     applyFixedRange(condition.from, timelineEndInclusive(condition.to))
     setVcenterId(condition.vcenterId)
-    setEntityFilter(copyTarget && condition.entityMoid
-      ? { moid: condition.entityMoid, name: condition.entity || condition.entityMoid }
+    setEntityFilter(copyTarget && condition.entityMoid && targetKind
+      ? { moid: condition.entityMoid, name: condition.entity || condition.entityMoid, kind: targetKind }
       : null)
+    setPicked(null)
     setSnapshotChartGuidelineMs(null)
     setPendingMetricKey(null)
     invalidateSeriesCache()
@@ -166,7 +201,7 @@ export function useMetricsPanelController(
     } else {
       const note = clearedTargetNote(condition, {
         hadTarget: entityFilter !== null,
-        reason: vmTarget ? '今の指標では絞れない' : undefined,
+        reason: targetKind ? '今の指標では絞れない' : undefined,
       })
       if (note) notes.push(note)
     }
@@ -175,16 +210,56 @@ export function useMetricsPanelController(
     // vCenter が替わると、その vCenter の指標の一覧から選び直す（今の指標が無ければ先頭）ので、同じときだけ言う
     if (sameVcenter && metricKey) notes.push('指標は今のまま')
     return { copied, notCopied, notes }
-  }, [applyFixedRange, entityFilter, graphRangeFollowMode, invalidateSeriesCache, metricKey, vcenterId])
+  }, [applyFixedRange, entityFilter, graphRangeFollowMode, invalidateSeriesCache, metricKey, vcenterId, setPicked])
 
   const clearEntityFilter = () => setEntityFilter(null)
   const changeMetricKey = (key: string) => {
     setMetricKey(key)
-    if (!key.startsWith('vm.')) clearEntityFilter()
+    if (entityFilter && metricTargetKind(key) !== entityFilter.kind) clearEntityFilter()
   }
   const changeVcenter = (value: string) => {
     setVcenterId(value)
     clearEntityFilter()
+  }
+
+  /**
+   * 対象の候補（Issue #548）。対象で絞っていないときに読み込んだ点から作り、絞っている間は前の候補を残す
+   * （ほかの対象へ切り替えられるように）。vCenter と対象の種類が同じ間だけ使う。
+   */
+  const targetKind = metricTargetKind(metricKey)
+  const freshCandidates = useMemo(
+    () => (vcenterId && targetKind && !entityMoid ? targetCandidatesFromPoints(points, { vcenterId, metricKey }) : null),
+    [points, vcenterId, metricKey, targetKind, entityMoid],
+  )
+  const [candidates, setCandidates] = useState<{
+    vcenterId: string
+    kind: MetricTargetKind
+    options: MetricTargetOption[]
+  } | null>(null)
+  if (
+    freshCandidates && targetKind &&
+    (candidates?.vcenterId !== vcenterId || candidates.kind !== targetKind ||
+      JSON.stringify(candidates.options) !== JSON.stringify(freshCandidates))
+  ) {
+    setCandidates({ vcenterId, kind: targetKind, options: freshCandidates })
+  }
+  const targetChoice = useMemo((): MetricTargetChoice => {
+    if (!vcenterId && !entityFilter) return { status: 'needs-vcenter', options: [] }
+    if (!targetKind && !entityFilter) return { status: 'unsupported-metric', options: [] }
+    const known = candidates && candidates.vcenterId === vcenterId && candidates.kind === targetKind ? candidates.options : []
+    // タイムラインから写した対象などは、候補に無くても選んでいる対象として出す
+    const options = entityFilter && !known.some((o) => o.moid === entityFilter.moid)
+      ? [...known, { moid: entityFilter.moid, name: entityFilter.name }]
+      : known
+    return { status: 'ready', options }
+  }, [vcenterId, targetKind, entityFilter, candidates])
+  const selectTarget = (moid: string) => {
+    const option = moid ? targetChoice.options.find((o) => o.moid === moid) : undefined
+    if (!option || !targetKind) {
+      clearEntityFilter()
+      return
+    }
+    setEntityFilter({ moid: option.moid, name: option.name, kind: targetKind })
   }
 
   useEffect(() => {
@@ -213,9 +288,9 @@ export function useMetricsPanelController(
         if (generation !== seriesFetchEffectGenerationRef.current) return
         if (want) consumedPendingNonceRef.current = want.nonce
         setMetricKey(key)
-        // 対象の絞り込みは VM の指標と組で使う（`changeMetricKey` と同じ）。選び直した指標が VM の指標でなければ
+        // 対象の絞り込みは同じ種類の指標と組で使う（`changeMetricKey` と同じ）。選び直した指標の種類が違えば
         // 対象を外し、外したあとの描画でもう一度読む（VM の moid で VM 以外の指標を取ると空のグラフになる）
-        if (entityMoid && !key.startsWith('vm.')) {
+        if (entityMoid && metricTargetKind(key) !== entityKind) {
           setEntityFilter(null)
           return
         }
@@ -236,7 +311,7 @@ export function useMetricsPanelController(
       if (generation !== seriesFetchEffectGenerationRef.current) return
       if (ok) lastSeriesFetchRef.current = sig
     })()
-  }, [vcenterId, entityMoid, metricKey, loadSeries, loadMetricKeys, rangeParts, pendingMetricKey, observedMetric, timelineApplyNonce])
+  }, [vcenterId, entityMoid, entityKind, metricKey, loadSeries, loadMetricKeys, rangeParts, pendingMetricKey, observedMetric, timelineApplyNonce])
 
   const chart = useMetricsChartSeries({
     timeZone,
@@ -310,6 +385,11 @@ export function useMetricsPanelController(
     [timeZone, axisFormatOptions],
   )
 
+  const chartPeak = useMemo(
+    () => findChartPeak(chart.chartModel, chart.hiddenSeriesDataKeys),
+    [chart.chartModel, chart.hiddenSeriesDataKeys],
+  )
+
   const metricsExport = useMetricsExport({
     vcenterId,
     vcenters,
@@ -356,6 +436,11 @@ export function useMetricsPanelController(
     setVcenterId: changeVcenter,
     entityFilter,
     clearEntityFilter,
+    targetChoice,
+    selectTarget,
+    pickedTimeMs,
+    pickTime,
+    chartPeak,
     applyTimelineCondition,
     metricKeys,
     metricKey,

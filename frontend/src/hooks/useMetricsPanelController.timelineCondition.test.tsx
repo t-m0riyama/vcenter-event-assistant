@@ -71,7 +71,7 @@ describe('グラフ: タイムラインの条件を使う（Issue #549）', () =
     expect(lastParams().get('vcenter_id')).toBe(VC)
     expect(lastParams().get('entity_moid')).toBe('vm-42')
     expect(lastParams().get('metric_key')).toBe(VM_METRIC)
-    expect(result.current.entityFilter).toEqual({ moid: 'vm-42', name: 'web-01' })
+    expect(result.current.entityFilter).toEqual({ moid: 'vm-42', name: 'web-01', kind: 'vm' })
     expect(result.current.metricKey).toBe(VM_METRIC)
     expect(result.current.chartEventType).toBe('VmPoweredOnEvent')
     // 直近 N 時間の追従はやめ、タイムラインで見ている時間帯に固定する
@@ -115,21 +115,40 @@ describe('グラフ: タイムラインの条件を使う（Issue #549）', () =
     expect(copy?.notes).toEqual(['指標は今のまま'])
   })
 
-  it('VM 以外の対象・名前だけの対象は写さず、前の対象の絞り込みを外して理由を言う', async () => {
+  it('VM・ホスト以外の対象・名前だけの対象は写さず、前の対象の絞り込みを外して理由を言う', async () => {
     const { result } = await ready({ vcenterId: VC, metric: VM_METRIC })
     act(() => { result.current.applyTimelineCondition(shared) })
     await waitFor(() => expect(result.current.entityFilter).not.toBeNull())
     let copy: Copy | undefined
-    act(() => { copy = result.current.applyTimelineCondition({ ...shared, entity: 'esx-01', entityMoid: 'host-1', anchor: null }) })
+    act(() => { copy = result.current.applyTimelineCondition({ ...shared, entity: 'ds-01', entityMoid: 'datastore-1', anchor: null }) })
     await waitFor(() => expect(lastParams().get('entity_moid')).toBeNull())
     expect(result.current.entityFilter).toBeNull()
     expect(copy).toEqual({
       copied: ['期間', 'vCenter'],
       notCopied: [],
-      notes: ['タイムラインの対象（esx-01）はこのタブでは絞れないため、対象の絞り込みを外しました', '指標は今のまま'],
+      notes: ['タイムラインの対象（ds-01）はこのタブでは絞れないため、対象の絞り込みを外しました', '指標は今のまま'],
     })
     act(() => { copy = result.current.applyTimelineCondition({ ...shared, entityMoid: null, anchor: null }) })
     expect(copy?.notes).toEqual(['タイムラインの対象（web-01）はこのタブでは絞れないため写していません', '指標は今のまま'])
+  })
+
+  it('ホストの対象は、今の指標がホストの指標なら写す（Issue #548 で広げた）。VM の指標では写さず、前の対象を外す', async () => {
+    const { result } = await ready({ vcenterId: VC, metric: VM_METRIC })
+    act(() => { result.current.applyTimelineCondition(shared) })
+    await waitFor(() => expect(result.current.entityFilter).not.toBeNull())
+    let copy: Copy | undefined
+    const host = { ...shared, entity: 'esx-01', entityMoid: 'host-1', anchor: null }
+    act(() => { copy = result.current.applyTimelineCondition(host) })
+    await waitFor(() => expect(lastParams().get('entity_moid')).toBeNull())
+    expect(result.current.entityFilter).toBeNull()
+    expect(copy?.notes).toEqual(['タイムラインの対象（esx-01）は今の指標では絞れないため、対象の絞り込みを外しました', '指標は今のまま'])
+
+    act(() => result.current.setMetricKey('host.cpu.usage_pct'))
+    await waitFor(() => expect(lastParams().get('metric_key')).toBe('host.cpu.usage_pct'))
+    act(() => { copy = result.current.applyTimelineCondition(host) })
+    await waitFor(() => expect(lastParams().get('entity_moid')).toBe('host-1'))
+    expect(result.current.entityFilter).toEqual({ moid: 'host-1', name: 'esx-01', kind: 'host' })
+    expect(copy?.copied).toEqual(['期間', 'vCenter', '対象'])
   })
 
   it('VM の対象でも、今の指標が VM の指標でなければ写さない', async () => {

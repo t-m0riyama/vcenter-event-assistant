@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { publishTimelineConditionShare } from '../../hooks/timelineConditionShare'
+import type { MetricTargetChoice } from '../../metrics/metricTarget'
 import { MetricsToolbar } from './MetricsToolbar'
 
 function renderToolbar(
@@ -9,14 +10,20 @@ function renderToolbar(
   metricKey: string,
   setMetricKey = vi.fn(),
   onUseTimelineCondition = vi.fn(() => ({ copied: [], notCopied: [] })),
+  target: {
+    choice?: MetricTargetChoice
+    selected?: { moid: string; name: string } | null
+    onSelect?: (moid: string) => void
+  } = {},
 ) {
   render(
     <MetricsToolbar
       vcenters={[]}
       vcenterId=""
       setVcenterId={vi.fn()}
-      entityFilter={null}
-      onClearEntityFilter={vi.fn()}
+      targetChoice={target.choice ?? { status: 'needs-vcenter', options: [] }}
+      selectedTarget={target.selected ?? null}
+      onSelectTarget={target.onSelect ?? vi.fn()}
       metricKeys={metricKeys}
       metricKey={metricKey}
       setMetricKey={setMetricKey}
@@ -87,5 +94,40 @@ describe('MetricsToolbar の「タイムラインの条件を使う」（Issue #
     expect(document.querySelector('[aria-live="polite"]')).toHaveTextContent(
       '写した: 期間・vCenter・対象。指標は今のまま。',
     )
+  })
+})
+
+describe('MetricsToolbar の対象の欄（Issue #548）', () => {
+  it('vCenter が「すべて」なら押せず、理由を選択肢の文で示す', () => {
+    renderToolbar(['host.cpu.usage_pct'], 'host.cpu.usage_pct')
+    const select = screen.getByRole('combobox', { name: '対象' })
+    expect(select).toBeDisabled()
+    expect(within(select).getByRole('option', { selected: true })).toHaveTextContent('vCenter を選ぶと選べます')
+  })
+
+  it('VM・ホスト以外の指標では押せず、理由を選択肢の文で示す', () => {
+    renderToolbar(['datastore.space.used_pct'], 'datastore.space.used_pct', vi.fn(), undefined, {
+      choice: { status: 'unsupported-metric', options: [] },
+    })
+    const select = screen.getByRole('combobox', { name: '対象' })
+    expect(select).toBeDisabled()
+    expect(within(select).getByRole('option', { selected: true })).toHaveTextContent('この指標では選べません')
+  })
+
+  it('候補は名前と moid で見分け、選ぶと moid を渡す。「すべて」で外す', () => {
+    const onSelect = vi.fn()
+    renderToolbar(['host.cpu.usage_pct'], 'host.cpu.usage_pct', vi.fn(), undefined, {
+      choice: { status: 'ready', options: [{ moid: 'host-1', name: 'esx' }, { moid: 'host-2', name: 'esx' }] },
+      selected: { moid: 'host-2', name: 'esx' },
+      onSelect,
+    })
+    const select = screen.getByRole('combobox', { name: '対象' })
+    expect(select).toBeEnabled()
+    expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['すべて', 'esx（host-1）', 'esx（host-2）'])
+    expect(select).toHaveValue('host-2')
+    fireEvent.change(select, { target: { value: 'host-1' } })
+    expect(onSelect).toHaveBeenLastCalledWith('host-1')
+    fireEvent.change(select, { target: { value: '' } })
+    expect(onSelect).toHaveBeenLastCalledWith('')
   })
 })

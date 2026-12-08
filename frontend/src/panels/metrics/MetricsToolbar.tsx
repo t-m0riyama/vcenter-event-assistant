@@ -2,13 +2,17 @@ import type { VCenter } from '../../api/schemas'
 import { UseTimelineConditionButton } from '../../components/UseTimelineConditionButton'
 import type { SharedTimelineCondition, TimelineCopyResult } from '../../hooks/timelineConditionShare'
 import { groupMetricKeys, metricOptionLabel } from '../../metrics/metricLabels'
+import type { MetricTargetChoice, MetricTargetOption } from '../../metrics/metricTarget'
 
 type MetricsToolbarProps = {
   vcenters: VCenter[]
   vcenterId: string
   setVcenterId: (value: string) => void
-  entityFilter: { moid: string; name: string } | null
-  onClearEntityFilter: () => void
+  /** 対象の欄（Issue #548）。VM・ホストの指標で、vCenter を選んでいるときだけ選べる。 */
+  targetChoice: MetricTargetChoice
+  selectedTarget: MetricTargetOption | null
+  /** 空文字は「すべて」（絞り込みを外す）。 */
+  onSelectTarget: (moid: string) => void
   metricKeys: string[]
   metricKey: string
   setMetricKey: (value: string) => void
@@ -31,8 +35,9 @@ export function MetricsToolbar({
   vcenters,
   vcenterId,
   setVcenterId,
-  entityFilter,
-  onClearEntityFilter,
+  targetChoice,
+  selectedTarget,
+  onSelectTarget,
   metricKeys,
   metricKey,
   setMetricKey,
@@ -85,6 +90,33 @@ export function MetricsToolbar({
         </select>
       </label>
       <label>
+        対象
+        {/*
+          選べないときは押せなくし、理由を選択肢の文で示す（欄の幅と高さを変えない）。候補は同じ名前を moid で見分ける。
+        */}
+        <select
+          className="toolbar__target-select"
+          value={targetChoice.status === 'ready' ? (selectedTarget?.moid ?? '') : ''}
+          disabled={targetChoice.status !== 'ready'}
+          onChange={(e) => onSelectTarget(e.target.value)}
+        >
+          {targetChoice.status === 'needs-vcenter' ? (
+            <option value="">vCenter を選ぶと選べます</option>
+          ) : targetChoice.status === 'unsupported-metric' ? (
+            <option value="">この指標では選べません</option>
+          ) : (
+            <>
+              <option value="">すべて</option>
+              {targetChoice.options.map((o) => (
+                <option key={o.moid} value={o.moid}>
+                  {o.name}（{o.moid}）
+                </option>
+              ))}
+            </>
+          )}
+        </select>
+      </label>
+      <label>
         イベント種別（任意・完全一致）
         <input
           type="text"
@@ -125,12 +157,6 @@ export function MetricsToolbar({
         CSV をダウンロード
       </button>
       <UseTimelineConditionButton onApply={onUseTimelineCondition} placement="beside" />
-      {entityFilter && (
-        <>
-          <span>対象 {entityFilter.name}（{entityFilter.moid}）</span>
-          <button type="button" className="btn btn--gray" onClick={onClearEntityFilter}>絞り込みを解除</button>
-        </>
-      )}
       {metricTotal !== null && !loading && (
         <span className="metric-total">
           条件一致: {metricTotal} 件（表示: {pointsCount} 件まで）

@@ -50,3 +50,33 @@
 .metrics-panel__range-auto-refresh {
   margin-top: var(--spacing-2);
 }
+
+/* グラフの時刻からタイムラインへ（Issue #548）。グラフの下に置き、条件の欄の高さを変えない。 */
+.metrics-time-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--spacing-1) var(--spacing-4);
+  margin-top: var(--spacing-2);
+  font-size: var(--font-size-subhead);
+}
+
+.metrics-time-links__item {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--spacing-1) var(--spacing-2);
+}
+
+.metrics-time-links__label {
+  color: var(--color-text-secondary);
+}
+
+.metrics-time-links__hint {
+  margin: 0;
+}
+
+/* 点を押して時刻を選べることを示す */
+.chart-wrap .metrics-chart--pickable .recharts-surface {
+  cursor: pointer;
+}

@@ -1,0 +1,85 @@
+import type { BuildMetricsChartModelResult } from './buildMetricsChartModel'
+import type { MetricPoint } from './normalizeMetricSeriesResponse'
+
+/**
+ * グラフで対象を 1 つに絞れる種類（Issue #548）。
+ *
+ * `GET /api/metrics` の `entity_moid` はどの指標でも効くが、画面で選べるのは受け入れ条件の VM とホストだけにする。
+ * データストアなどは、タイムラインの条件を写す規則（Issue #549）と一緒に広げる必要があるため、まだ選べない。
+ * 種類は指標のキーの頭（`vm.`・`host.`）で決め、対象は同じ種類の指標と組で使う（種類の違う指標へ替えたら外す）。
+ */
+export type MetricTargetKind = 'vm' | 'host'
+
+/** 選んでいる対象。`kind` は選んだときの指標の種類（同じ種類の指標の間でだけ保つ）。 */
+export type MetricTarget = { readonly moid: string; readonly name: string; readonly kind: MetricTargetKind }
+
+/** 対象の欄の候補。`name` が同じ候補は moid で見分ける。 */
+export type MetricTargetOption = { readonly moid: string; readonly name: string }
+
+/**
+ * 対象の欄の状態。
+ * - `needs-vcenter`: vCenter が「すべて」（moid は vCenter の中でだけ一意なので選ばせない）。
+ * - `unsupported-metric`: 今の指標が VM・ホストの指標ではない。
+ * - `ready`: 選べる。
+ */
+export type MetricTargetChoice = {
+  readonly status: 'needs-vcenter' | 'unsupported-metric' | 'ready'
+  readonly options: readonly MetricTargetOption[]
+}
+
+/** 指標のキーから、絞れる対象の種類。絞れない指標は null。 */
+export function metricTargetKind(metricKey: string): MetricTargetKind | null {
+  const key = metricKey.trim()
+  if (key.startsWith('vm.')) return 'vm'
+  if (key.startsWith('host.')) return 'host'
+  return null
+}
+
+/**
+ * moid から対象の種類を推す（タイムラインの対象を写すとき）。フロントエンドに種類の情報が無いので、
+ * vSphere の moid の形（`vm-`・`host-`）で見る。
+ */
+export function moidTargetKind(moid: string | null | undefined): MetricTargetKind | null {
+  if (!moid) return null
+  if (moid.startsWith('vm-')) return 'vm'
+  if (moid.startsWith('host-')) return 'host'
+  return null
+}
+
+/**
+ * 読み込んだ点から、対象の候補を名前の順（同じ名前は moid の順）に重ねずに作る。今の vCenter・指標の点だけを数える
+ * （取り直しの途中に残った前の応答を混ぜない）。当てはまる点が無ければ null（呼び出し側は前の候補を残す）。
+ * 点は件数の上限（期間を指定すると 10000、指定しないと 500）で切れることがあり、そのときは候補も欠けうる。
+ */
+export function targetCandidatesFromPoints(
+  points: readonly MetricPoint[],
+  { vcenterId, metricKey }: { vcenterId: string; metricKey: string },
+): MetricTargetOption[] | null {
+  const byMoid = new Map<string, string>()
+  for (const p of points) {
+    if (p.metric_key !== metricKey || p.vcenter_id !== vcenterId || !p.entity_moid) continue
+    if (!byMoid.has(p.entity_moid)) byMoid.set(p.entity_moid, p.entity_name.trim() || p.entity_moid)
+  }
+  if (byMoid.size === 0) return null
+  return [...byMoid].map(([moid, name]) => ({ moid, name }))
+    .sort((a, b) => a.name.localeCompare(b.name) || a.moid.localeCompare(b.moid))
+}
+
+/** 表示している系列の最大の点。`seriesName` は凡例の対象名（1 系列の指標では空）。 */
+export type ChartPeak = { readonly tMs: number; readonly value: number; readonly seriesName: string }
+
+/** 凡例で隠していない系列の中で最大の値の点（同じ値なら早い時刻）。点が無ければ null。 */
+export function chartPeak(model: BuildMetricsChartModelResult, hidden: ReadonlySet<string>): ChartPeak | null {
+  let best: ChartPeak | null = null
+  const visible = model.metricSeries.filter((s) => !hidden.has(s.dataKey))
+  for (const row of model.rows) {
+    for (const series of visible) {
+      const value = (row as Record<string, unknown>)[series.dataKey]
+      if (typeof value !== 'number' || !Number.isFinite(value)) continue
+      if (best === null || value > best.value || (value === best.value && row.tMs < best.tMs)) {
+        best = { tMs: row.tMs, value, seriesName: series.legendName }
+      }
+    }
+  }
+  return best
+}

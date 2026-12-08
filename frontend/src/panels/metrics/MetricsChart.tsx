@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useState, type ReactNode, type RefObject } from 'react'
-import type { LegendPayload, TooltipProps } from 'recharts'
+import type { LegendPayload, MouseHandlerDataParam, TooltipProps } from 'recharts'
 import {
   Area,
   CartesianGrid,
@@ -62,6 +62,10 @@ type MetricsChartProps = {
   chartGuidelineLabel?: string
   /** 平常の帯があるときの直近週数。無ければ null。 */
   baselineWeeks?: number | null
+  /** グラフの点を押して選んだ時刻（Issue #548）。縦線で示す。 */
+  pickedTimeMs?: number | null
+  /** 点を押したときに、その時刻（ミリ秒）を渡す。 */
+  onPickTime?: (ms: number) => void
 }
 
 /** メトリクス Recharts グラフ本体。 */
@@ -90,6 +94,8 @@ export function MetricsChart({
   snapshotChartGuidelineMs,
   chartGuidelineLabel = 'スナップショット',
   baselineWeeks = null,
+  pickedTimeMs = null,
+  onPickTime,
 }: MetricsChartProps) {
   // 帯だけの行は数えない（生データが 1 点なら、帯があっても点を出す）
   const metricDot = chartModel.rows.length === 1 ? LINE_CHART_SINGLE_DOT : false
@@ -189,6 +195,18 @@ export function MetricsChart({
     [metricKey],
   )
 
+  // 押した点の時刻。時間軸は数値（tMs）なので activeLabel がその時刻になる。読めなければ行の番号から引く。
+  const handleChartClick = useCallback((state: MouseHandlerDataParam) => {
+    if (!onPickTime) return
+    const label = state.activeLabel
+    let ms = label === undefined || label === '' ? NaN : Number(label)
+    if (!Number.isFinite(ms)) {
+      const index = Number(state.activeTooltipIndex)
+      ms = Number.isInteger(index) ? Number(chartData[index]?.tMs) : NaN
+    }
+    if (Number.isFinite(ms)) onPickTime(ms)
+  }, [onPickTime, chartData])
+
   const eventLine = showEventLine && (
     <Line
       yAxisId="right"
@@ -214,7 +232,13 @@ export function MetricsChart({
       </h2>
       <div className="chart-wrap" ref={chartWrapRef}>
         <ResponsiveContainer width="100%" height={380}>
-          <ComposedChart key={timeZone} data={chartData as MetricChartRowSingle[]} margin={lineChartMargin}>
+          <ComposedChart
+            key={timeZone}
+            data={chartData as MetricChartRowSingle[]}
+            margin={lineChartMargin}
+            onClick={handleChartClick}
+            className={onPickTime ? 'metrics-chart--pickable' : undefined}
+          >
             <defs>
               <linearGradient id="metricAreaFill" x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor={chartColors.primary} stopOpacity={0.22} />
@@ -374,6 +398,15 @@ export function MetricsChart({
                   fill: chartColors.axisTick,
                   fontSize: 10,
                 }}
+              />
+            ) : null}
+            {pickedTimeMs != null && chartData.length > 0 ? (
+              <ReferenceLine
+                yAxisId="left"
+                x={pickedTimeMs}
+                stroke={chartColors.axisTick}
+                strokeWidth={1.5}
+                label={{ value: '選んだ時刻', position: 'top', fill: chartColors.axisTick, fontSize: 10 }}
               />
             ) : null}
           </ComposedChart>
