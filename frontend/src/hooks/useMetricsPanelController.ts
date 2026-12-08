@@ -140,6 +140,8 @@ export function useMetricsPanelController(
 
   if (appliedSnapshot.item !== snapshotItem || appliedSnapshot.nonce !== snapshotNonce) {
     setAppliedSnapshot({ item: snapshotItem, nonce: snapshotNonce })
+    // 期間が替わるので、前に選んだ時刻は使わない
+    setPicked(null)
     // タイムラインから開く対象は VM（負荷の高い VM）。moid の形で見分けられなければ、これまでどおり VM として扱う
     setEntityFilter(replay?.entityMoid
       ? { moid: replay.entityMoid, name: replay.entityName, kind: moidTargetKind(replay.entityMoid) ?? 'vm' }

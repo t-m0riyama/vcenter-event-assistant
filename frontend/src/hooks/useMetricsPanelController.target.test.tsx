@@ -149,6 +149,26 @@ describe('グラフで選んだ時刻（Issue #548）', () => {
     expect(result.current.pickedTimeMs).toBeNull()
   })
 
+  it('タイムラインからグラフを開き直すと（期間が替わる）、前に選んだ時刻は外す', async () => {
+    type Replay = Parameters<typeof useMetricsPanelController>[2]
+    const hook = renderHook(
+      ({ replay }: { replay: Replay }) => useMetricsPanelController(vi.fn(), 300, replay),
+      { wrapper, initialProps: { replay: null as Replay } },
+    )
+    await waitFor(() => expect(hook.result.current.loading).toBe(false))
+    const t = Date.parse('2026-12-08T01:05:00Z')
+    act(() => hook.result.current.pickTime(t))
+    expect(hook.result.current.pickedTimeMs).toBe(t)
+    hook.rerender({
+      replay: {
+        focus: { from: '2026-12-08T02:00:00.000Z', to: '2026-12-08T03:00:00.000Z', vcenterId: hook.result.current.vcenterId },
+        nonce: 1,
+      },
+    })
+    await waitFor(() => expect(hook.result.current.loading).toBe(false))
+    expect(hook.result.current.pickedTimeMs).toBeNull()
+  })
+
   it('最大値の時刻は、表示している系列の最大の点の時刻', async () => {
     const { result } = await ready()
     await waitFor(() => expect(result.current.chartPeak).not.toBeNull())
