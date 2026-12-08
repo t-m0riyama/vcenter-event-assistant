@@ -340,6 +340,8 @@ export function TimelinePanel({
       header,
       getHeading: () => currentDestinationHeading.current,
       isLoading: () => loadingRef.current,
+      // 固定されて 1 行に縮めた見出し（Issue #546、TimelineInvestigationHeader の data-condensed）。
+      isCondensed: () => header.hasAttribute('data-condensed'),
       onHeaderHeight: (headerHeight) => {
         const tabsHeight = Math.ceil(tabs?.getBoundingClientRect().height ?? 0) || tabs?.offsetHeight || 0
         if (headerHeight) panel.style.setProperty('--timeline-header-height', `${headerHeight}px`)

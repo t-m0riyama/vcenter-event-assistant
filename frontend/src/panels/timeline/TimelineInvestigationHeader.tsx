@@ -1,9 +1,10 @@
-import { useEffect, useId, useRef, useState, type Ref } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent, type Ref } from 'react'
 
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import type { useTimelineViewController } from '../../hooks/useTimelineViewController'
 import { TimelineConditionSummary } from './TimelineConditionBar'
 import type { InvestigationStep, InvestigationStepState } from './investigationSteps'
+import { useStuckHeader } from './useStuckHeader'
 
 const STEPS = [
   { number: 1, name: '範囲を決める', heading: 'conditions', destinations: [] },
@@ -32,6 +33,28 @@ export type InvestigationDestination = Step['heading'] | Step['destinations'][nu
 export type TimelineResultNotice = { label: string; message: string; collapse?: boolean; inStatus?: boolean }
 
 type Controller = ReturnType<typeof useTimelineViewController>
+
+/**
+ * 縮めた見出しで見た目だけ隠す部分（TimelinePanel.css の縮めた形と対にする）。条件の要約は 768px 以下でだけ隠すので、
+ * ここには入れず、切り取り（clip-path）で見分ける。
+ */
+const HIDDEN_WHEN_CONDENSED = [
+  '.timeline-investigation-header__actions',
+  '.timeline-investigation-header__destinations',
+  '.timeline-investigation-header__notices',
+  '.timeline-investigation-header__next-toggle',
+].join(', ')
+
+/** 焦点のある要素が、縮めた見出しの隠した部分にあるか（移り方は問わない）。 */
+function hasFocusInHiddenPart(header: Element | null) {
+  const focused = document.activeElement
+  if (!header || !focused || focused === header || !header.contains(focused)) return false
+  if (focused.closest(HIDDEN_WHEN_CONDENSED)) return true
+  for (let node: Element | null = focused; node && node !== header; node = node.parentElement) {
+    if (getComputedStyle(node).clipPath === 'inset(50%)') return true
+  }
+  return false
+}
 
 /** 調査の見出しの 3 行目（次にすること）。 */
 export type InvestigationNextView = {
@@ -183,6 +206,54 @@ export function TimelineInvestigationHeader({
   const setNoticesOpen = (open: boolean) => setNoticesView({ key: noticesKey, open })
   const noticesId = useId()
   const noticesCollapsed = collapsesNotices(resultNotices)
+  const { topSentinelRef, bottomSentinelRef, stuck, pinned, togglePinned } = useStuckHeader(active)
+  const errorId = useId()
+  // 読み込みの失敗は見て分かるように、出ている間は縮めない。再読み込みを始めるとエラーは消えるが、
+  // 読み込みが成功するまでは縮めない（押すたびに縮む・開くを繰り返さない）。
+  const [failedSinceSuccess, setFailedSinceSuccess] = useState(false)
+  if (c.error && !failedSinceSuccess) setFailedSinceSuccess(true)
+  if (failedSinceSuccess && !c.error && !c.loading) setFailedSinceSuccess(false)
+  // 保存済みの結果の知らせを出している間も縮めない（エラーと同じ扱い）。
+  const canCondense = stuck && !c.error && !failedSinceSuccess && c.savedView === null
+  // 隠した部分へ焦点が入ったら（キーボード・スクリプト・支援技術のどれでも）、焦点が見出しの外へ出るまで全体を見せる。
+  const [focusExpanded, setFocusExpanded] = useState(false)
+  const condensed = canCondense && !pinned && !focusExpanded
+  const headerElement = () => topSentinelRef.current?.nextElementSibling ?? null
+  const toggleExpanded = (event: MouseEvent<HTMLButtonElement>) => {
+    if (!canCondense) return
+    // Safari はボタンを押しても焦点を移さない。隠した操作に焦点を残したまま縮めないよう、開閉のボタンへ移す。
+    event.currentTarget.focus({ preventScroll: true })
+    if (focusExpanded && !pinned) setFocusExpanded(false)
+    else togglePinned()
+  }
+  const expandForFocus = () => {
+    if (condensed && hasFocusInHiddenPart(headerElement())) setFocusExpanded(true)
+  }
+  // 縮めるときに、焦点のある操作が隠す部分にあれば縮めない（見えない 1px に焦点を残さない）。描く前に直す。
+  useLayoutEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- 縮めた形を描く前に、焦点の位置で開いた扱いに直す
+    if (condensed && hasFocusInHiddenPart(topSentinelRef.current?.nextElementSibling ?? null)) setFocusExpanded(true)
+  }, [condensed, topSentinelRef])
+  // 縮め直すのは、焦点が見出しの外へ移り終えてから（ボタンが消えて焦点が戻る間や、ウィンドウの切り替えでは縮めない）。
+  useEffect(() => {
+    if (!focusExpanded) return
+    let frame = 0
+    const check = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        const header = topSentinelRef.current?.nextElementSibling
+        if (header && document.hasFocus() && !header.contains(document.activeElement)) setFocusExpanded(false)
+      })
+    }
+    check()
+    document.addEventListener('focusin', check)
+    document.addEventListener('focusout', check)
+    return () => {
+      cancelAnimationFrame(frame)
+      document.removeEventListener('focusin', check)
+      document.removeEventListener('focusout', check)
+    }
+  })
 
   useEffect(() => {
     const menu = menuRef.current
@@ -258,7 +329,11 @@ export function TimelineInvestigationHeader({
   const format = (iso: string) => formatIsoInTimeZone(iso, timeZone)
 
   return (
-    <section ref={ref} className="timeline-investigation-header" aria-label="調査の見出し">
+    <>
+    {/* 固定の判定に使う番兵（useStuckHeader）。見出しを包まずに前後へ置く（親はパネルのまま）。 */}
+    <div ref={topSentinelRef} className="timeline-investigation-header__sentinel" aria-hidden="true" />
+    <section ref={ref} className="timeline-investigation-header" aria-label="調査の見出し"
+      data-stuck={stuck || undefined} data-condensed={condensed || undefined} onFocus={expandForFocus}>
       <div className="timeline-investigation-header__conditions">
         <TimelineConditionSummary c={c} />
         <div className="timeline-investigation-header__actions">
@@ -384,7 +459,7 @@ export function TimelineInvestigationHeader({
           />
         )}
         {c.error && (
-          <div className="error-banner timeline-error" role="alert">
+          <div id={errorId} className="error-banner timeline-error" role="alert">
             <p>{retryLaterReason ?? c.error.message}</p>
             {c.error.kind !== 'invalid' && (
               <button type="button" className="btn btn--gray" onClick={onRefresh}>再読み込み</button>
@@ -395,6 +470,19 @@ export function TimelineInvestigationHeader({
           <TimelineResultNoticeDetails notices={resultNotices} hidden={noticesCollapsed && !noticesOpen} detailsId={noticesId} />
         )}
       </section>
+      {stuck && (
+        // 見出しの最後に置き、ほかの要素の読み上げの順を変えない。縮めた中身は DOM に残り、読み上げで届く。
+        // 縮めない間（エラー・保存結果）も消さずに押せない扱いにする（出入りで見出しの形を変えない）。
+        <button type="button" className="btn btn--gray timeline-investigation-header__expand" data-preserve-entry-emphasis
+          aria-label="調査の見出しの全体を表示" aria-expanded={canCondense ? !condensed : undefined}
+          aria-disabled={canCondense ? undefined : 'true'} aria-describedby={c.error ? errorId : undefined}
+          onClick={toggleExpanded}
+        >
+          全体を表示 <span aria-hidden="true">{condensed ? '▾' : '▴'}</span>
+        </button>
+      )}
     </section>
+    <div ref={bottomSentinelRef} className="timeline-investigation-header__sentinel" aria-hidden="true" />
+    </>
   )
 }
