@@ -643,3 +643,21 @@ def test_apply_vcenter_read_only_touches_the_carried_service_instance():
 def test_tls_der_from_vcsim_like_dates_is_aware_utc():
     der = make_der(datetime(2084, 1, 29, 16, 0, tzinfo=timezone.utc))
     assert tls_not_after(stub_content(der)).tzinfo == dt.UTC
+
+
+@pytest.mark.parametrize(
+    ("edition", "expected"),
+    [
+        ("eval", True),
+        (" EVAL ", True),
+        # 実機（vCenter 8.0.3）では、期限のある評価ライセンスの editionKey が "eval" と一致せず、"eval" を含む形で返った。
+        ("esx.eval.cpuPackage", True),
+        ("vc.evaluation.instance", True),
+        ("esx.enterprisePlus.cpuPackage", False),
+        ("vc.standard.instance", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_evaluation_is_decided_by_eval_in_the_edition_key(edition, expected) -> None:
+    assert reader.is_evaluation_edition(edition) is expected

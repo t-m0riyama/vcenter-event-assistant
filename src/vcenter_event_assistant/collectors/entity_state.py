@@ -1724,6 +1724,15 @@ _RELATIVE_EXPIRATION_KEYS = frozenset({"expirationHours", "expirationMinutes"})
 _EVALUATION_EDITION = "eval"
 
 
+def is_evaluation_edition(edition: Any) -> bool:
+    """``editionKey`` から評価ライセンスかを決める。"eval" を含めば評価（大文字小文字を無視）。
+
+    vcsim は "eval" をそのまま返すが、実機（vCenter 8.0.3）の期限のある評価ライセンスは、"eval" と一致せず
+    "eval" を含む形で返った。一致だけで見ると、実機の評価ライセンスを取りこぼす。
+    """
+    return _EVALUATION_EDITION in str(edition or "").strip().lower()
+
+
 def _properties(items: Any) -> list[Any]:
     try:
         return list(items or ())
@@ -1820,7 +1829,7 @@ def normalize_license_assignments(
         value: StateValue = {
             "license_name": _cut(getattr(info, "name", None)),
             "edition_key": edition,
-            "evaluation": (edition or "").strip().lower() == _EVALUATION_EDITION,
+            "evaluation": is_evaluation_edition(edition),
             "target": _target(entity_id, instance_uuid, entity_types),
             "entity_name": _cut(getattr(assignment, "entityDisplayName", None)),
             "expires_at": utc_text(expires_at) if expires_at is not None else None,
@@ -1867,8 +1876,8 @@ class LicensePropertyProfile:
     値そのもの（editionKey・properties の値）は持たず、件数・型の名前・どちらの側にあるかだけを持つ。
     """
 
-    # editionKey が "eval" と一致（前後の空白と大文字小文字を無視。本体の判定と同じ）・それ以外・
-    # "eval" を含む（大文字小文字を無視した部分一致）の件数。
+    # editionKey が "eval" と一致（前後の空白と大文字小文字を無視）・それ以外・
+    # "eval" を含む（大文字小文字を無視した部分一致。本体の判定 `is_evaluation_edition` と同じ）の件数。
     edition_eval: int = 0
     edition_other: int = 0
     edition_contains_eval: int = 0
