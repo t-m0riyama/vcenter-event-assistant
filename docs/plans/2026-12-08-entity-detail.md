@@ -158,10 +158,10 @@
 
 - Issue #564 の計画書は、状態の今の値の表 `inventory_entity_states` と変化の表 `inventory_entity_state_changes` を作る案である（同書の 2.1 の案 B と 4 章）。Issue #561・Issue #565 も同じ表に、要素（`element`）の行として載る（同書の 3.5）。
 - API（同書の 6 章。Issue #564 の計画書の PR E で作る）:
-  - `GET /api/inventory/entity-states?vcenter_id=…&entity_moid=…`: 対象の今の値を、キー・要素ごとに返す。
-  - `GET /api/inventory/entity-state-changes?vcenter_id=…&entity_moid=…&from=…&to=…&cursor=…`: 変化の行（再起動の行を含む）を新しい順に返す。1 ページは最大 200 件。
+  - `GET /api/inventory/entity-states?vcenter_id=…&entity_moid=…[&key=…]`: 対象の今の値を、キー・要素ごとに返す。`key` を省くと要素の無いキーだけを返す。要素を持つキー（Issue #561 の `host.sensor`・`host.hardware_status`）は、`key=host.sensor`・`key=host.hardware_status` の別の問い合わせでだけ返す。
+  - `GET /api/inventory/entity-state-changes?vcenter_id=…&entity_moid=…&from=…&to=…&cursor=…[&key=…]`: 変化の行（再起動の行と、センサーの一斉の消滅の要約の行 `kind = summary` を含む）を新しい順に返す。1 ページは最大 200 件。`key` でキーを絞れる。
   - どちらも `status`（`ok`・`not_recorded`・`disabled`）と `recorded_since` を返す。
-- キー（同書の 3.1）は `vm.power`・`vm.tools`・`vm.heartbeat`・`vm.snapshots`・`host.boot`・`host.maintenance`・`host.connection` である。値が読めないときは前の値を持ち越し、`verified_at` を動かさない（同書の 3.3）。
+- キー（同書の 3.1・3.7）は `vm.power`・`vm.tools`・`vm.heartbeat`・`vm.snapshots`・`host.boot`・`host.maintenance`・`host.connection`、Issue #561 で足した `host.overall_status`・`host.sensors`・`host.sensor`・`host.hardware_status`・`datastore.overall_status` である（データストアは `datastore.overall_status` だけを持つ）。値が読めないときは前の値を持ち越し、`verified_at` を動かさない（同書の 3.3）。
 - Issue #564 の計画書は改訂中である。経路の名前と応答の形は、Issue #564 の API の PR で確定する。本書の PR G は、その時点の形に合わせる。
 
 ## 2. 画面の置き場所と切り替え
@@ -217,7 +217,7 @@
 | 主なメトリクス | 種類に合う指標の小さなグラフ（3 つまで）と平常の帯 | `GET /api/metrics`、`GET /api/metrics/baseline`（「集計の対象か」を足す）、`GET /api/metrics/catalog` | E |
 | 関係する対象 | ホストならクラスタ・VM・データストア・ネットワーク、VM ならホスト・クラスタ・データストア・ネットワーク、データストアならホストと VM（1 区分 200 件まで）。各項目は、その対象の詳細画面へのリンク | `GET /api/inventory/impact`（`at` は今）、切り出した表示の部品 | F |
 | 紐付いている過去のインシデント | この対象を写したイベント・通知を持つインシデント（件名、状態、開始、最終の更新、一致の数） | `GET /api/entities/incidents`（新規） | F |
-| 現在の状態 | VM なら電源・Tools・ハートビート・スナップショット、ホストなら起動時刻・メンテナンスモード・接続。期間内の変化（再起動を含む）。Issue #561・Issue #565 のキーは、その PR が入っていれば同じ区画に出る。データストアでは出さない | Issue #564 の `entity-states`・`entity-state-changes` | G |
+| 現在の状態 | VM なら電源・Tools・ハートビート・スナップショット、ホストなら起動時刻・メンテナンスモード・接続・全体の状態・センサーの取得結果、データストアなら全体の状態。期間内の変化（再起動を含む）。ホストのセンサーとハードウェアの状態（要素を持つキー）は `key` を付けた別の問い合わせで読む。Issue #565 のキーは、その PR が入っていれば同じ区画に出る | Issue #564 の `entity-states`・`entity-state-changes` | G |
 
 ### 4.1 区画の仕組み
 
@@ -228,7 +228,7 @@
 
 ### 4.2 要求の数と自動更新
 
-画面を開いたときの HTTP の要求は、ホストで次の 16 本である。
+画面を開いたときの HTTP の要求は、ホストで次の 18 本である（Issue #561 のセンサーの 2 本を含む）。
 
 | 区画 | 要求 |
 |---|---|
@@ -237,13 +237,13 @@
 | イベント・構成の差分 | `events` 1 本、`config-diffs` 1 本 |
 | メトリクス | `catalog` 1 本、`metrics` 3 本（それぞれ件数と一覧の 2 つの問い合わせ）、`baseline` 3 本 |
 | 関係・インシデント | `impact` 1 本、`entities/incidents` 1 本 |
-| 現在の状態 | `entity-states` 1 本、`entity-state-changes` 1 本 |
+| 現在の状態 | `entity-states` 1 本、`entity-state-changes` 1 本。ホストは、センサーとハードウェアの状態の `entity-states`（`key=host.sensor`・`key=host.hardware_status`）が 2 本増える |
 
-- VM とデータストアでは、帯の集計の対象外の指標の `baseline` を送らない（6.4）。VM は 13 本になる。データストアは指標が 1 つで、現在の状態の区画も出さない（6.7）ので、9 本になる。
+- VM とデータストアでは、帯の集計の対象外の指標の `baseline` を送らない（6.4）。ホストはセンサーの 2 本を足して 18 本、VM は 13 本になる。データストアは指標が 1 つで、現在の状態は全体の状態だけ（6.7）なので、11 本になる。
 - vCenter 名は summary に含めるので、`/api/vcenters` は読まない。影響範囲の判定は、見出し（summary）と関係する対象（impact）で 2 回行う。summary は関係の区分を読まない（5.3）ので、重いのは impact の 1 回だけである。
 - 読む順: summary を先に読み、vCenter が存在すると分かってから、ほかの区画を一斉に読む（5.4）。
 - **自動更新:** 対象はアラーム・アラートの区画だけにする（1 回に 2 本）。間隔は、利用者の自動更新の設定に従う（1.9。既定 5 分）。ほかの区画は、開いたとき、期間を変えたとき、「再試行」、隠れたタブから戻ったときに読む。
-- 平常時の負荷は、開いたときの 9〜16 本と、5 分ごとの 2 本である。重い要求はメトリクス（期間 24h、60 秒の間隔で 1 系列 1440 点まで）で、24h までにする理由は 6.4 に書く。
+- 平常時の負荷は、開いたときの 11〜18 本と、5 分ごとの 2 本である。重い要求はメトリクス（期間 24h、60 秒の間隔で 1 系列 1440 点まで）で、24h までにする理由は 6.4 に書く。
 
 ## 5. API の設計
 
@@ -382,7 +382,8 @@
 ### 6.7 現在の状態（PR G）
 
 - Issue #564 の 2 つの API（1.11）を使う。今の値の表と、区画の期間の変化の一覧（再起動の行を含む）を出す。
-- 対象はホストと VM だけである。Issue #564 のキーはデータストアを持たないので、データストアでは区画ごと出さず、API も呼ばない。
+- 対象はホスト・VM・データストアである。データストアは `datastore.overall_status`（Issue #561）だけを持つ。
+- ホストのセンサーとハードウェアの状態は、`key` を省いた `entity-states` には入らない。`key=host.sensor` と `key=host.hardware_status` の問い合わせで別に読む（1 キーに数百の要素があるため）。
 - 状態の `status` に応じて書き分ける。
   - `disabled`: 「この環境では、状態を収集していません」
   - `not_recorded`: 「まだ状態を収集していません」
@@ -610,7 +611,7 @@
 - **vCenter の作り直し:** 作り直した vCenter では、同じ moid が別の対象を指すことがある（1.1）。そのとき詳細画面は、前の対象のイベントやインシデントを混ぜて出す（9 章の 12）。
 - **逆引きの索引の移行:** インシデントの写しが多い環境では、移行に時間がかかる可能性がある（件数は測っていない）。
 - **アラームの部品の改修:** `useAlarmRequest` は概要とタイムラインの 5 か所で使う（1.2）。9 章の 21 で (a) を選ぶと、既存の画面の自動更新の見え方も変わる。残す挙動を先にテストで固定して、意図しない変化を防ぐ（6.1.1）。
-- **要求の数:** 開いたときに 9〜16 本の要求を送る（4.2）。環境が重いときは、一度に読む量が増える。自動更新は 2 本に絞っている。
+- **要求の数:** 開いたときに 11〜18 本の要求を送る（4.2）。環境が重いときは、一度に読む量が増える。自動更新は 2 本に絞っている。
 - **関係の件数:** 1 区分 200 件までで、ホストの VM は件数が多くなることがある。初版は 200 件の表示と「ほか N 件」にする。
 - **VM のメトリクス:** VM の値は負荷の高いホストの上位 5 VM だけなので、多くの VM でグラフが空になる（6.4）。利用者が「収集の不具合」と読み違えないよう、文言で説明する。
 - **名前の補いをしない影響:** moid の無い古いイベントは、詳細画面にもタイムラインへのリンクにも出ない（9 章の 20）。
