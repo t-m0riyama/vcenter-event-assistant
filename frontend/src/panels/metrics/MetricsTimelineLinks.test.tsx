@@ -61,6 +61,12 @@ describe('グラフの時刻からタイムラインへ（Issue #548）', () => 
     expect(hrefOf(/^最大値の時刻/)?.conditions).toMatchObject({ vcenterId: '', entity: '', entityMoid: null })
   })
 
+  it('vCenter が「すべて」なら、対象が残っていても対象の名前も付けない', () => {
+    renderLinks({ vcenterId: '', pickedTimeMs: PICK_MS })
+    expect(hrefOf(/^最大値の時刻/)?.conditions).toMatchObject({ vcenterId: '', entity: '', entityMoid: null })
+    expect(hrefOf(/^選んだ時刻/)?.conditions).toMatchObject({ vcenterId: '', entity: '', entityMoid: null })
+  })
+
   it('点が無いときは何も出さない', () => {
     const { container } = render(
       <MetricsTimelineLinks vcenterId={VC} target={null} peak={null} pickedTimeMs={null} timeZone="UTC" formatValue={String} />,

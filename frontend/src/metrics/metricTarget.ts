@@ -69,6 +69,46 @@ export function targetCandidatesFromPoints(
 export type ChartPeak = { readonly tMs: number; readonly value: number; readonly seriesName: string }
 
 /** 凡例で隠していない系列の中で最大の値の点（同じ値なら早い時刻）。点が無ければ null。 */
+/** グラフを押したときの状態のうち、時刻を出すのに使う項目（Recharts の `MouseHandlerDataParam` の一部）。 */
+export type ChartClickState = {
+  readonly activeLabel?: unknown
+  readonly activeTooltipIndex?: unknown
+  readonly isTooltipActive?: boolean
+}
+
+/**
+ * グラフを押した位置から、選ぶ時刻（ミリ秒）を出す（Issue #548）。選ばないときは null。
+ * - 凡例・余白・軸のラベルなど描画域の外を押すと、Recharts 3.8 は `activeLabel` が undefined、
+ *   `activeTooltipIndex` が null になる。`Number(null)` は 0 なので、そのまま使うと最初の行を選んでしまう。
+ * - 平常の帯だけの行（表示している系列 `valueKeys` の値が無い行）は選ばない。
+ */
+export function pickedMsFromChartClick(
+  state: ChartClickState,
+  rows: readonly { readonly tMs: number }[],
+  valueKeys: readonly string[],
+): number | null {
+  if (state.isTooltipActive === false) return null
+  const hasValue = (row: { readonly tMs: number }) =>
+    valueKeys.some((key) => {
+      const value = (row as Record<string, unknown>)[key]
+      return typeof value === 'number' && Number.isFinite(value)
+    })
+  const label = state.activeLabel
+  const labelMs = typeof label === 'number' || (typeof label === 'string' && label.trim() !== '') ? Number(label) : NaN
+  if (Number.isFinite(labelMs)) {
+    const row = rows.find((r) => r.tMs === labelMs)
+    if (row) return hasValue(row) ? labelMs : null
+    if (valueKeys.length === 0) return null
+    return labelMs
+  }
+  const rawIndex = state.activeTooltipIndex
+  if (rawIndex === null || rawIndex === undefined || rawIndex === '') return null
+  const index = Number(rawIndex)
+  if (!Number.isInteger(index)) return null
+  const row = rows[index]
+  return row && hasValue(row) ? row.tMs : null
+}
+
 export function chartPeak(model: BuildMetricsChartModelResult, hidden: ReadonlySet<string>): ChartPeak | null {
   let best: ChartPeak | null = null
   const visible = model.metricSeries.filter((s) => !hidden.has(s.dataKey))

@@ -20,6 +20,7 @@ import {
   type MetricChartRowSingle,
 } from '../../metrics/buildMetricsChartModel'
 import { formatChartTooltipNumber } from '../../metrics/export/chartYAxisFormat'
+import { pickedMsFromChartClick } from '../../metrics/metricTarget'
 import { MetricsChartErrorBoundary } from '../../metrics/MetricsChartErrorBoundary'
 import type { useChartThemeColors } from '../../theme/useChartThemeColors'
 import {
@@ -195,17 +196,13 @@ export function MetricsChart({
     [metricKey],
   )
 
-  // 押した点の時刻。時間軸は数値（tMs）なので activeLabel がその時刻になる。読めなければ行の番号から引く。
+  // 押した点の時刻（`pickedMsFromChartClick`）。凡例・余白・軸のラベルを押したときと、平常の帯だけの行は選ばない。
   const handleChartClick = useCallback((state: MouseHandlerDataParam) => {
     if (!onPickTime) return
-    const label = state.activeLabel
-    let ms = label === undefined || label === '' ? NaN : Number(label)
-    if (!Number.isFinite(ms)) {
-      const index = Number(state.activeTooltipIndex)
-      ms = Number.isInteger(index) ? Number(chartData[index]?.tMs) : NaN
-    }
-    if (Number.isFinite(ms)) onPickTime(ms)
-  }, [onPickTime, chartData])
+    const valueKeys = chartModel.metricSeries.map((s) => s.dataKey).filter((key) => !hiddenSeriesDataKeys.has(key))
+    const ms = pickedMsFromChartClick(state, chartData, valueKeys)
+    if (ms !== null) onPickTime(ms)
+  }, [onPickTime, chartData, chartModel, hiddenSeriesDataKeys])
 
   const eventLine = showEventLine && (
     <Line

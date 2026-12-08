@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { buildMetricsChartModel } from './buildMetricsChartModel'
 import type { MetricPoint } from './normalizeMetricSeriesResponse'
-import { chartPeak, metricTargetKind, moidTargetKind, targetCandidatesFromPoints } from './metricTarget'
+import { chartPeak, metricTargetKind, moidTargetKind, pickedMsFromChartClick, targetCandidatesFromPoints } from './metricTarget'
 
 const VC = '00000000-0000-4000-8000-000000000001'
 const point = (over: Partial<MetricPoint>): MetricPoint => ({
@@ -73,5 +73,39 @@ describe('最大値の時刻', () => {
     expect(chartPeak(model, new Set(model.metricSeries.map((s) => s.dataKey)))).toBeNull()
     const empty = buildMetricsChartModel('host.cpu.usage_pct', [], 300, false, new Map(), new Map(), false)
     expect(chartPeak(empty, new Set())).toBeNull()
+  })
+})
+
+describe('グラフを押した位置から時刻を出す（Issue #548）', () => {
+  // 行 1 は平常の帯だけの行（系列の値が無い）
+  const rows = [
+    { tMs: 1_000, 'host-1': 5 },
+    { tMs: 2_000, baselineBand: [1, 2], baselineMedian: 1.5 },
+    { tMs: 3_000, 'host-1': 7 },
+  ]
+  const keys = ['host-1']
+
+  it('凡例や余白・軸のラベルを押したとき（描画域の外）は時刻を選ばない', () => {
+    expect(pickedMsFromChartClick({ activeLabel: undefined, activeTooltipIndex: null }, rows, keys)).toBeNull()
+    expect(pickedMsFromChartClick({ activeLabel: undefined, activeTooltipIndex: undefined }, rows, keys)).toBeNull()
+    expect(pickedMsFromChartClick({ activeLabel: '3000', activeTooltipIndex: 2, isTooltipActive: false }, rows, keys)).toBeNull()
+  })
+
+  it('押した点の時刻（activeLabel）を使う', () => {
+    expect(pickedMsFromChartClick({ activeLabel: '1733620000000' }, rows, keys)).toBe(1733620000000)
+    expect(pickedMsFromChartClick({ activeLabel: 3000, activeTooltipIndex: 2, isTooltipActive: true }, rows, keys)).toBe(3000)
+  })
+
+  it('activeLabel が読めなければ、行の番号から時刻を引く', () => {
+    expect(pickedMsFromChartClick({ activeLabel: undefined, activeTooltipIndex: '2' }, rows, keys)).toBe(3000)
+    expect(pickedMsFromChartClick({ activeLabel: '', activeTooltipIndex: 0 }, rows, keys)).toBe(1000)
+    expect(pickedMsFromChartClick({ activeLabel: undefined, activeTooltipIndex: 9 }, rows, keys)).toBeNull()
+  })
+
+  it('平常の帯だけの行（表示している系列の値が無い行）は選ばない', () => {
+    expect(pickedMsFromChartClick({ activeLabel: undefined, activeTooltipIndex: 1 }, rows, keys)).toBeNull()
+    expect(pickedMsFromChartClick({ activeLabel: '2000', activeTooltipIndex: 1 }, rows, keys)).toBeNull()
+    // 表示している系列が無ければ、どの行も選ばない
+    expect(pickedMsFromChartClick({ activeLabel: '3000', activeTooltipIndex: 2 }, rows, [])).toBeNull()
   })
 })

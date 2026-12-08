@@ -24,7 +24,8 @@ export function MetricsTimelineLinks({ vcenterId, target, peak, pickedTimeMs, ti
   const entry = (ms: number) => ({
     at: new Date(ms).toISOString(),
     vcenterId,
-    entity: target?.name,
+    // vCenter が「すべて」なら対象も付けない（moid は vCenter の中でだけ一意。名前だけで絞ると別の vCenter の同名も入る）
+    entity: vcenterId ? target?.name : undefined,
     entityMoid: vcenterId ? target?.moid : undefined,
   })
   const time = (ms: number) => formatIsoInTimeZone(new Date(ms).toISOString(), timeZone)
