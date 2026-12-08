@@ -163,6 +163,25 @@ ENTITY_STATE_RULES: Mapping[str, StateKeyRule] = {
         summarize=_keep_fields("category", "status"),
     ),
     "datastore.overall_status": StateKeyRule(entity_types=_DATASTORE),
+    # Issue #565: ホストと vCenter の時刻の差（計画書 3.8）。差の数値は毎回少し揺れるので、しきい値を
+    # 超えたか（exceeds）だけを比べ、数値は変化の行を作らずに毎回書き直す。
+    "host.time": StateKeyRule(
+        entity_types=_HOST, hash_fields=("exceeds",), refresh_value=True
+    ),
+    # NTP の設定（サーバーの一覧・サービスの動作・方針・PTP）。値の全体を比べる。上限を超えたら
+    # サーバーの一覧だけを落とし、要注意の判定に使う項目（件数・動作・方針・方式）は残す。
+    "host.ntp": StateKeyRule(
+        entity_types=_HOST,
+        summarize=lambda value: {
+            "truncated": True,
+            "protocol": value.get("protocol"),
+            "servers": None,
+            "server_count": value.get("server_count"),
+            "running": value.get("running"),
+            "policy": value.get("policy"),
+            "ptp_running": value.get("ptp_running"),
+        },
+    ),
 }
 # 収集の状態の件数（state_object_count）に数える種類。画面は「VM とホスト N 件」と出す。
 COUNTED_ENTITY_TYPES = frozenset({"VirtualMachine", "HostSystem"})
@@ -664,19 +683,27 @@ async def hold_sudden_drops(
         )
 
 
-async def sensor_read_times(session: AsyncSession, vcenter_id: UUID) -> dict[str, datetime]:
-    """ホストごとに、前回センサーを読めた時刻（``host.sensors`` の行の ``verified_at``）。
+async def read_times(
+    session: AsyncSession, vcenter_id: UUID, key: str
+) -> dict[str, datetime]:
+    """ホストごとに、``key`` を前回読めた時刻（要素の無いキーの行の ``verified_at``）。
 
-    読めなかった回は ``host.sensors`` を持ち越す（``verified_at`` が進まない）ので、古い順に
-    読めば、前の回に読み切れなかったホストが先になる（Issue #561 のレビュー。移行は足さない）。
+    読めなかった回はキーを持ち越す（``verified_at`` が進まない）ので、古い順に読めば、前の回に
+    読み切れなかったホストが先になる（Issue #561 のレビュー。移行は足さない）。センサーは
+    ``host.sensors``、時刻（Issue #565）は ``host.time`` を使う。
     """
     table = InventoryEntityState.__table__
     rows = await session.execute(
         select(table.c.moid, table.c.verified_at).where(
-            table.c.vcenter_id == vcenter_id, table.c.key == "host.sensors"
+            table.c.vcenter_id == vcenter_id, table.c.key == key, table.c.element == ""
         )
     )
     return {moid: as_utc(verified_at) for moid, verified_at in rows}
+
+
+async def sensor_read_times(session: AsyncSession, vcenter_id: UUID) -> dict[str, datetime]:
+    """ホストごとに、前回センサーを読めた時刻（``host.sensors`` の行の ``verified_at``）。"""
+    return await read_times(session, vcenter_id, "host.sensors")
 
 
 async def persist_entity_states(

@@ -76,6 +76,11 @@ class DatabaseSettingsMixin(BaseModel):
     inventory_state_enabled: bool = True
     # ホストのセンサー（runtime.healthSystemRuntime）だけを読まない（Issue #561）。無効の間は前の値を持ち越す。
     inventory_state_sensors_enabled: bool = True
+    # ホストの時刻の差と NTP の設定だけを読まない（Issue #565）。無効の間は前の値を持ち越す。
+    inventory_state_time_enabled: bool = True
+    # ホストと vCenter の時刻の差がこの秒数を超えたら要注意にする（GET /api/inventory/attention/hosts）。
+    # 往復の時間で測りきれない差（1 秒未満）を判定しないよう、最小は 1 秒。
+    inventory_state_time_skew_seconds: int = Field(default=30, ge=1, le=86400)
     inventory_state_retention_days: int = Field(default=30, ge=1)
     # 要注意の VM の「古いスナップショット」の日数（GET /api/inventory/attention/vms）。
     inventory_state_snapshot_age_days: int = Field(default=7, ge=1)

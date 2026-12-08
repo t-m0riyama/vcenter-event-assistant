@@ -1,6 +1,6 @@
 # 現在の状態を取得して記録する（VM とホストの状態）
 
-最終更新: 2026-12-08（計画の改訂 3。Codex のレビューの指摘（持ち越しの判定の時刻、電源が切れた VM の古いスナップショット、項目ごとの変化の幅）を反映。PR B〜E は実装済み）
+最終更新: 2026-12-09（3.8 に Issue #565 の時刻と NTP を追記）。2026-12-08（計画の改訂 3。Codex のレビューの指摘（持ち越しの判定の時刻、電源が切れた VM の古いスナップショット、項目ごとの変化の幅）を反映。PR B〜E は実装済み）
 
 [障害調査の機能追加の提案レポート](../reports/troubleshooting-features/report.md)（以下「提案レポート」）の提案 TSF-04（[Issue #564](https://github.com/t-m0riyama/vcenter-event-assistant/issues/564)）の計画である。VM のスナップショット、VMware Tools の状態、ゲスト OS のハートビート、ホストの起動時刻・接続の状態・メンテナンスモードを、定期的に読んで保存する。
 
@@ -19,6 +19,8 @@
 | E | API（対象の状態、要注意の VM、変化の一覧、収集の状態）、文書、CHANGELOG | 実装済み |
 | F | スナップショットの大きさ（`layoutEx`） | 未着手（任意。E の後、実機の確かめの後） |
 | Issue #561 | ハードウェアの状態とセンサー、ホストとデータストアの `overallStatus`（3.7）。ロードマップの第 4 波の PR 6 | 実装済み（移行なし、画面なし） |
+| Issue #565 の 1 | ホストの時刻の差と NTP の設定（3.8）、要注意のホストの API | 実装済み（移行なし、画面なし）。実機の確かめは利用者 |
+| Issue #565 の 2 | 証明書とライセンスの期限 | 未着手（11 章） |
 
 各 PR は単独でマージでき、テストが通る状態にする。B を最初に置くのは、2.3 の決定に実機の値が要るためである。道具を先に出して結果を見てから、表と保存の形を決める（`docs/development/backend-internals.md:92` の「新しいパスは、読み取り専用の確認の道具で実機を確かめてからマージする」に従う）。PDL の計画（`docs/plans/2026-11-27-pdl-pattern.md`）と同じ順序である。
 
@@ -364,7 +366,7 @@
 - **読む順。** 前回センサーを読めた時刻（`host.sensors` の行の `verified_at`。読めなかった回は持ち越すので進まない）の古いホストから読み、一度も読めていないホストを先にする（`sensor_read_times`）。上限で読み切れなかったホストは次の回の先頭になり、毎回同じホストが読み残されることはない。状態は既存の列に置き、移行は足していない。時刻を読めなかったときは moid の順で読む。
   - **失敗したホスト。** 1 台ずつ読み直しても失敗したホスト（`HostReadOutcome.failed`）は、プロセスの中（`services/inventory.py` の `_host_read_failures`、vCenter と読み取りの名前ごと）に試した時刻を覚え、次の回はその時刻を読めた時刻の代わりに使って後に回す（失敗したホストが毎回先頭を塞いで、ほかのホストを飢えさせない）。読めたら忘れる。`host.sensors` の行は持ち越すので `verified_at` は進まない。次の回、覚えているホスト（`HostSensorRead.suspect`）は、ほかのホストの要求の後に 1 台ずつ読む（壊れたホストが健全なホストと同じ要求に入り、毎回まとめて失敗しないようにする）。要求が失敗した時点で上限を過ぎていて 1 台ずつ読み直せなかったホストも、その要求で試したホストとして覚える（応答が遅れてから失敗する場合に、同じ要求が毎回先頭に来ないようにする）。プロセスのメモリだけなので、再起動の後の最初の回は、失敗したホストを一度だけほかのホストと同じ要求で試し、失敗すればまた後に回る。
 - **失敗。** センサーの要求が例外になっても、状態の観測は失敗にしない。1 台ずつ読み直しても失敗したホストは持ち越して警告を残す（「センサーを読めなかったホストが N 台あり（SystemError）、前回の値を引き継ぎました（次の回は後に回します）。」）。続けて失敗して打ち切ったときは、読めたホストの値は残し、試していないホストのセンサーの 3 キーを持ち越し、警告に例外の型の名前を残す（「ホストのセンサーを読めませんでした（InvalidProperty）。N 台のホストは前回の値を引き継ぎました。」）。正規化が例外になったホストは、そのホストだけを持ち越す（「センサーの値を正規化できなかったホストが N 台あり、前回の値を引き継ぎました。」）。
-- **Issue #565 への形。** ホストの時刻・証明書・ライセンスは、ホストごとの呼び出しが要る。同じ `HostStateRead`（`name`・`label`・`keys`、`read(content, hosts, *, deadline) -> HostReadOutcome`）のクラスを足し、そのキーを `HOST_EXTRA_KEYS`（基本の観測が接続中のホストで持ち越すキー）に加え、`services/inventory.py` の `_host_reads` に並べる。真偽の引数は足さない。
+- **Issue #565 への形。** （時刻と NTP は 3.8 で実装した。時間の割り振りは 3.8 の規則に変わった。）ホストの時刻・証明書・ライセンスは、ホストごとの呼び出しが要る。同じ `HostStateRead`（`name`・`label`・`keys`、`read(content, hosts, *, deadline) -> HostReadOutcome`）のクラスを足し、そのキーを `HOST_EXTRA_KEYS`（基本の観測が接続中のホストで持ち越すキー）に加え、`services/inventory.py` の `_host_reads` に並べる。真偽の引数は足さない。
 - **測った数字（vcsim）。** 100 台のホスト（各 90 センサー、ID 無し）で、状態の要求は 0.02〜0.04 秒、センサーの要求は 0.55 秒（5 ページ）。読んだ値を JSON にした大きさは約 4.6 MB（1 台あたり約 46 KB）。正規化した値は 1 要素あたり最大 207 バイト。実機の数字は道具（`--sensors`）で測る（9 章）。
 - 読み取りの記録のログ: 基本の観測は `inventory state read`（データストアの台数を足した）、追加の読み取りは `inventory host read vcenter_id=… read=sensors elapsed_seconds=… limit_seconds=… hosts=… read_hosts=… elements=…`。
 
@@ -390,6 +392,88 @@
 
 - モック（`mocks/mock_inventory.py`）は、1 台目のホストだけにセンサー 3 つとハードウェアの状態 2 つを持たせ、ほかのホストは情報が無い要約にする。画面写真用ではない vCenter では、1 台目のファンが奇数の枠で黄になる（状態の変化が 1 つ出る）。データストアは緑。
 - 画面写真の種（`dev/screenshot_e2e_seed.py`）は、55 分前の観測で 1 台目のファンを黄にし、今の観測で緑に戻す変化を 1 つ入れる。
+
+### 3.8 ホストの時刻の差と NTP の設定（Issue #565 の 1 つ目の PR）
+
+Issue #565（TSF-05）のうち、ホストと vCenter の時刻の差と NTP の設定を実装した。証明書とライセンスの期限は 2 つ目の PR に回す（11 章）。表は本書の 2 つの表をそのまま使い、移行は足していない。画面は作っていない。
+
+#### キーと値
+
+| キー | 対象 | 元 | 要素 | 値（JSON） | 履歴 |
+|---|---|---|---|---|---|
+| `host.time` | ホスト | `HostDateTimeSystem.QueryDateTime()` と `ServiceInstance.CurrentTime()` | なし | `{"skew_seconds": 0.06, "round_trip_seconds": 0.05, "uncertainty_seconds": 0.03, "exceeds": false, "threshold_seconds": 30}` | `exceeds` の変化だけ |
+| `host.ntp` | ホスト | `config.dateTimeInfo`（`ntpConfig.server`・`systemClockProtocol`）と `config.service.service` の `ntpd`・`ptpd` | なし | `{"protocol": "ntp", "servers": ["ntp1.example.com"], "server_count": 1, "running": true, "policy": "on", "ptp_running": null}` | 値の全体の変化 |
+
+- **差の向き。** `skew_seconds` は「ホストの時刻 − vCenter の時刻」。正ならホストが進んでいる。秒の小数 2 桁に丸める（往復・不確かさも同じ）。超えたか（`exceeds`）は丸める前の差の絶対値で決める（`abs(skew) > しきい値`）。
+- **しきい値。** `INVENTORY_STATE_TIME_SKEW_SECONDS`（既定 30 秒、1〜86,400）。読んだときのしきい値を値（`threshold_seconds`）に残す。要注意の判定は記録した `exceeds` で行うので、設定を変えても、次にそのホストの時刻を読むまで判定は変わらない（履歴と一覧が食い違わないようにするため）。
+- **比べ方。** `host.time` は `exceeds` だけでハッシュを作り（`hash_fields`）、差の数値は変化の行を作らずに毎回書き直す（`refresh_value`）。差は毎回少し揺れるので、数値を比べると毎回変化の行ができるためである。`host.ntp` は値の全体を比べる。サーバー・動作のほか、`policy`・`protocol`・`ptp_running` が変わっても変化の行ができる（依頼の「サーバーと動作」より広い。どれも設定の変更で、頻度は低いため）。
+- **時刻帯。** ホストの時刻は時刻帯つきで返る（実機の vCenter 8.0.3）。時刻帯の無い値は UTC とみなし（`as_utc`）、ログ（INFO の `host time without timezone read as UTC hosts=N`）だけに件数を出す。ほかの時刻帯は UTC に直して比べる。
+- **NTP のサーバー。** 報告の順のまま、制御文字を除いて 200 文字で切り（`_cut`）、空の名前は数えない。16 件（`MAX_NTP_SERVERS`）まで記録し、`server_count` は上限を超えても数える。値が 1,024 バイトを超えたら、サーバーの一覧だけを落とした要約（`servers: null`、件数・動作・方針・方式を残す）にする。
+- **不明とサーバー無しの区別。** `config.dateTimeInfo` が応答に無い（vcsim）ときは、`servers`・`server_count`・`protocol` を null（不明）にする。`ntpConfig` が無いときは `servers: []`（サーバー無し）。`ntpd` のサービスが無いときは `running`・`policy` を null。`config.dateTimeInfo` か `config.service` が missingSet に入ったら、`host.ntp` を持ち越す。
+- **PTP。** `systemClockProtocol`（vSphere 7.0 から）と `ptpd` のサービスの動作を `getattr` で読む。PTP で合わせているホストは、NTP のサーバーが空でもサービスが止まっていても要注意にしない（下の「API」）。`ptpConfig` の中身は読んでいない。
+
+#### 時刻の測り方（往復の補正）
+
+1. 前段: 接続中のホストの `configManager.dateTimeSystem`・`config.dateTimeInfo`・`config.service` を、センサーと同じ 20 台ずつの要求（`read_host_pages`）で読み、NTP を正規化する。
+2. 後段: ページの初めに vCenter の時刻（`CurrentTime`）を 1 回読み、単調時計で前後を測って基準にする（往復の中点 `mid`、往復の半分 `half`）。続いてページのホストごとに `QueryDateTime` を呼び、前後の単調時計 `t0`・`t1` を測る。
+3. ホストの往復の中点の vCenter の時刻を `基準の時刻 + (ホストの中点 − 基準の中点)` で推定し、ホストの時刻との差を取る（`measure_skew`）。ホストが時刻を読んだのは往復のどこかなので、不確かさは `ホストの往復の半分 + 基準の往復の半分`。
+4. 基準はページごと（20 台ごと）に読み直す。手元の単調時計と vCenter の時計の進み方の差を、長い読み取りで積み上げないためである。
+
+`QueryDateTime` は vCenter がホストに問い合わせる呼び出しなので、PropertyCollector でまとめられず、1 台 1 回になる（実機の vCenter 8.0.3・ホスト 1 台で、差 0.06 秒・往復 0.05 秒。利用者が確かめた）。権限は `QueryDateTime` が System.Read、`CurrentTime` が System.View。
+
+#### 信用できない回の扱い（持ち越す）
+
+次の回は、`host.time` に値を入れずに持ち越す（`patch.keys` に入れない）。`host.ntp` は読めていれば値にする。
+
+- 往復が長い: `不確かさ × 2 > しきい値 / 2`（既定では往復の合計が 15 秒を超える）。
+- しきい値に近い: `|差の絶対値 − しきい値| ≤ 不確かさ`（超えたかを決められない）。
+
+「不明」の値（`exceeds: null`）を記録する案もあったが、持ち越しにした。理由: (1) 不明の値を書くと、超えた → 不明 → 超えた の揺れが変化の行になる。(2) 持ち越しなら `verified_at` が進まないので、API で `carried_over = true` になり、前回の値が古いことは伝わる。(3) 前回読めた時刻が古いままなので、次の回は先に読まれる。警告（「往復に時間がかかったか差がしきい値に近いため、時刻の差を確かめられなかったホストが N 台あり、前回の値を引き継ぎました。」）を残す。弱点: 差がしきい値のちょうど近くに居続けるホストは、毎回この警告が出て値が更新されない。
+
+#### 失敗と時間
+
+- **1 台の失敗。** `QueryDateTime` の例外（`NoPermission`・`ManagedObjectNotFound`・ほか）は、そのホストを `failed` にして次のホストへ進む（「ホストの時刻を読めなかったホストが N 台あり（NoPermission）、前回の値を引き継ぎました（次の回は後に回します）。」）。続けて 3 台失敗したら打ち切り（`HOST_READ_MAX_CONSECUTIVE_FAILURES`）、残りのホストの時刻を持ち越す。前段の要求の失敗はセンサーと同じ扱い（1 台ずつ読み直し、失敗したホストは `failed`）。
+- **vCenter の時刻の失敗。** `CurrentTime` が失敗したら、それ以降のホストの時刻は問い合わせずに持ち越す（「vCenter の時刻を読めなかったため（NoPermission）、N 台のホストの時刻の差は前回の値を引き継ぎました。」）。NTP は読む。
+- **時刻の窓口が無いホスト。** `configManager.dateTimeSystem` が無いホストは時刻を持ち越して警告を残す。
+- **遅いホスト。** 1 台の問い合わせが 5 秒（`SLOW_HOST_SECONDS`）を超えたホストは、値は使い、`HostReadOutcome.deferred` に入れる。保存の側は `failed` と同じく覚え（`_host_read_failures`）、次の回は後に 1 台ずつ読む。遅いホストが毎回先頭でほかのホストを待たせないようにするためである。
+- **上限の時間。** 問い合わせの前ごとに上限を見て、過ぎていれば残りのホストを持ち越す（「ホストの時刻の読み取りが上限の時間を超えたため、N 台のホストは前回の値を引き継ぎました（次の回はこれらのホストから読みます）。」）。
+- **止められない呼び出し。** 問い合わせの途中では止められない。応答の無い `QueryDateTime` は、接続のソケットの時間切れ（T）まで返らない。その間に期限（T）が来ると、保存の側は時刻の読み取りを待たずに打ち切り、その回は `host.time` と `host.ntp` の両方を持ち越す（「ホストの時刻と NTP の設定の読み取りが時間内に終わらなかったため、前回の値を引き継ぎました。」）。後に読むセンサーも、その回は読めない。次の回、そのホストは前回の失敗として後に回らない（例外にならず、結果が返らないため）。実機で起こるかは確かめていない（13 章）。
+- **読む順。** センサーと同じ。前回 `host.time` を読めた時刻（`verified_at`。`read_times(session, vcenter_id, "host.time")`）の古いホストから読み、前回失敗・遅かったホスト（`suspect`）は最後に 1 台ずつ読む。センサーの失敗の記憶とは読み取りの名前（`time`・`sensors`）で分ける。
+
+#### 時間の割り振り（センサーに飢えさせない）
+
+- 追加の読み取りは、時刻 → センサーの順に読む（`_host_reads`）。時刻は 1 台 1 回の小さい呼び出し、センサーは大きい応答なので、軽い方を先にする。
+- 1 つの読み取りの上限は、`min(読み始め + 0.2T, 読み始め + (0.95T までの残り) ÷ まだ読んでいない読み取りの数, 0.95T)`。前の読み取り（時刻）は残りの半分までしか使えず、後の読み取り（センサー）は前が使い残した分を使える。既定（T = 300 秒）で関係・状態・構成に 30 秒かかった回は、時刻の上限は `min(60, 255 ÷ 2)` = 60 秒、センサーは時刻の後から 60 秒まで。
+- 対象のホストは読み取りごとに `connected_hosts(base, read.keys)`（そのキーを持ち越しにしている接続中のホスト）。
+- ホストが多いとき: 1 台あたり往復 0.05 秒（実機の 1 台の値）なら、60 秒で約 1,000 台（前段の要求の時間を除く）。読み切れない分は持ち越し、次の回の先頭になる。往復が長い環境では 1 回に読める台数が減り、全台を読むのに数回かかる。
+
+#### API
+
+- 対象の今の状態に、2 キーのラベル（`ホストの時刻の差`・`NTP の設定`）を足した。`key=host.time` で絞れる。
+- `GET /api/inventory/attention/hosts`（viewer 以上）を足した。形・ページ（名前・moid の順に 200 件、カーソル）・権限・`counts` は `attention/vms` と同じ。応答は `time_skew_seconds`（今の設定）、`counts`、`items`（`reasons`・`skew_seconds`・`threshold_seconds`・`time_exceeds`・`ntp_protocol`・`ntp_servers`・`ntp_server_count`・`ntp_running`・`ntp_policy`・`ptp_running`・`verified_at`（2 キーの古い方）・`carried_over`）、`total`、`next_cursor` と、収集の状態の列。
+- 理由（`HostAttentionReason`）は 3 つ。並びは列挙の順。
+  - `time_skew`: 記録した `host.time` の `exceeds` が真。
+  - `ntp_no_servers`: サーバーが `[]`（不明の null は除く）。
+  - `ntp_not_running`: サーバーがあり（不明は除く）、`running` が false。
+  - NTP の 2 つは、PTP で合わせているホスト（`protocol` が `ptp` か `ptp_running` が真）には付けない。サーバーが不明で `ntpd` が止まったホスト（vcsim の形）には、どちらも付けない。
+- 列挙は後から足せる（証明書・ライセンスの期限、センサー）。足したら `counts` のキーが増える。
+- **NTP のサーバーの名前の扱い。** 構成の差分のポートグループ名や MAC と同じく、viewer 以上の API には返し、LLM には渡さない。2026-12-09 の時点で、状態の値と変化の行を読むのは API（`services/entity_state_views.py`）だけで、チャット・ダイジェスト・調査資料・インシデントの経路は読んでいない（`src/` を検索して確かめた）。道具（`--time`）はサーバーの名前を出さない。
+
+#### 設定
+
+- `INVENTORY_STATE_TIME_ENABLED`（既定 `true`）。`false` にすると、時刻と NTP の要求を出さず、2 キーを持ち越す。状態の記録そのもの（`INVENTORY_STATE_ENABLED`）が無効なら読まない。
+- `INVENTORY_STATE_TIME_SKEW_SECONDS`（既定 30、1〜86,400）。上限の 86,400（1 日）は依頼に無く、誤設定を防ぐために足した。
+
+#### vcsim で確かめたこと・確かめられないこと
+
+- `CurrentTime` は時刻帯つきで返る。`configManager.dateTimeSystem` は、すべてのホストで同じ moid（`dateTimeSystem`）を返す（そのため、ホストと窓口の対応はホストの moid の側で持つ）。`QueryDateTime` は `ManagedObjectNotFound` になる。
+- `config.dateTimeInfo` は応答に無い（missingSet にも無い）。`config.service` は `ntpd`（`running: false`、`policy: off`）を返す。
+- そのため、vcsim の同期では `host.ntp`（サーバーは不明、`running: false`）だけが記録され、`host.time` は記録されず、時刻の失敗の警告が出る（`tests/services/test_entity_state_vcsim.py`）。時刻の差の計算そのもの・往復の補正・遅いホスト・上限の時間は、偽の時計の試験（`tests/collectors/test_entity_state_time.py`）でしか確かめていない。
+
+#### 実機で確かめること
+
+- `--time` の道具（9 章）で、差の分布・往復の最大・NTP サーバーの数と動作の分布・かかった時間を見る（`uv run python scripts/probe_entity_state.py <vCenter の名前> --once --time`）。
+- 確かめる点: 往復が補正の前提（往復の中点で読んでいる）に合う大きさか、`systemClockProtocol` と `ptpd` の返り方、`dateTimeInfo` の返り方（実機では返るはず）、ホストが多いときの 1 台あたりの時間、権限が足りないアカウントでの例外の型。
 
 ## 4. 保存の形（PR C）
 
@@ -618,6 +702,11 @@ PR D のコードで、検証用の vCenter 1 台（ホスト 1 台、VM 22 台�
   - **画面に出す文字列（2 回目のレビューの 11）。** 種類と名前の文字列からは C0 の制御文字と DEL だけを除いている。C1 の制御文字（`\x80`〜`\x9f`）と双方向の制御文字（U+202A〜U+202E、U+2066〜U+2069 など）は残るので、表示での扱いは画面を作る Issue で決める。
   - **要素ごとの `verified_at` と fillfactor（レビュー 4）。** 読み値を毎回書くので、要素の行の `verified_at` を毎回進めている。進めない形（要約の行の時刻で代える）と、PostgreSQL の更新の多い表の fillfactor は、実機の行数と保存の時間を見て決める。
   - **除外リストの見直し（3.7 のハードウェアではない種類）。** 実機のハードウェアで種類の文字列を確かめられていない。実機の道具の `type_groups`（`unlisted` と `excluded` の件数）を見て、ハードウェアでない種類が `unlisted` に混じっていれば `NON_HARDWARE_SENSOR_TYPES` に足す。
+- Issue #565 の 2 つ目の PR（証明書とライセンスの期限）。用意した形:
+  - 追加の読み取りを 1 つ足す（`HostStateRead`。`name`・`label`・`keys`）。`_host_reads` に並べれば、時間の割り振り（残りの等分）と、失敗・遅いホストの記憶（`_host_read_failures`、読み取りの名前ごと）・読む順（`read_times(session, vcenter_id, キー)`）はそのまま使える。読み取りの数が 3 つになると、前の 2 つの上限は残りの 3 分の 1・2 分の 1 になる。
+  - キーを `HOST_EXTRA_KEYS` に足し、規則を `ENTITY_STATE_RULES` に足す。要注意の理由は `HostAttentionReason` に足し（例: `certificate_expiring`・`license_expiring`）、`host_attention_reasons` と、一覧が読むキー（`_HOST_ATTENTION_KEYS`）に加える。
+  - 期限の日数の設定は、`INVENTORY_STATE_TIME_SKEW_SECONDS` と同じく、判定に使った値を記録した値に残すか、API の応答の時に判定するかを決める（スナップショットの日数は応答の時に判定している）。
+- 時刻のずれ・NTP の通知（アラート）は Issue #576 に渡す。材料: `host.time` の変化の行は `exceeds` の変化だけ（超えた・戻った）、`host.ntp` の変化の行は設定の変化。`GET /api/inventory/attention/hosts` の `reasons`。持ち越した回（`carried_over`）は通知の判定から外すか、別に扱う。
 - Issue #562（ストレージのパス）・Issue #565（時刻ずれ・証明書・ライセンス）の読み取り。それぞれの計画で、本書の表と要素の規則（3.5）を使う。Issue #562 の計画書（`docs/plans/2026-12-08-storage-paths.md`）の PR E は、本書の PR C（表と保存の関数）の後に始める。本書の PR D（読み取りの配線）には依存しない。
 - プラグイン API に状態の種類を加えること（2.2。利用者が決める）。
 - 対象ごとの詳細画面（Issue #553）。
@@ -649,6 +738,7 @@ PR D のコードで、検証用の vCenter 1 台（ホスト 1 台、VM 22 台�
 - `bootTime` の揺れ（ホスト 1 台・10 分では 0 だった）と、ちらつきの頻度（電源が入った VM 6 台・10 分では 0 だった）。
 - 切断中のホスト、テンプレート、権限が足りない対象の返り方。
 - `layoutEx` からのスナップショットの大きさの求め方。
+- 実機のホストの時刻と NTP（3.8）。差と往復は 1 台（利用者の確かめ）だけ。ホストが多いときの時間、PTP のホスト、権限が足りないときの例外の型、応答の無い `QueryDateTime` の起こり方は確かめていない。
 - 実機のセンサーの値（3.7）。検証用の vCenter のホストは数値のセンサーが 0 件で `hardwareStatusInfo` も無いため、センサーを返すホストの `id` の有無・名前・件数・読む時間は vcsim でしか確かめていない。道具の `--sensors` で測る。
 - 負荷の数値（7 章の見積もりは未測定である）。
 - `DataKind` を広げたときの検証への影響（2.2）。CHANGELOG 1.3.0 の先例はあるが、この変更は未確認である。

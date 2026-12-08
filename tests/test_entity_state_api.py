@@ -692,3 +692,186 @@ async def test_state_changes_can_be_filtered_by_key(state_client, state_session,
     assert [(item["key"], item["element"]) for item in only] == [("host.sensor", "id:1")]
     for key in ("unknown.key", "", "x" * 65):
         assert (await get_changes(state_client, vc, "h1", key=key)).status_code == 422, key
+
+
+# --- ホストの時刻と NTP（Issue #565） ---
+
+HOST_ATTENTION = "/api/inventory/attention/hosts"
+
+
+async def get_host_attention(client, vc, **params):
+    return await client.get(HOST_ATTENTION, params={"vcenter_id": str(vc), **params})
+
+
+def host_time_rows(
+    vc, moid, *, skew=0.06, exceeds=False, servers=("ntp1",), running=True, protocol="ntp",
+    ptp_running=None, verified=T2, name=None, ntp=True, time=True,
+):
+    rows = []
+    if time:
+        rows.append(state_row(vc, moid, "host.time", {
+            "skew_seconds": skew, "round_trip_seconds": 0.05, "uncertainty_seconds": 0.03,
+            "exceeds": exceeds, "threshold_seconds": 30,
+        }, verified=verified, entity_type="HostSystem", name=name))
+    if ntp:
+        rows.append(state_row(vc, moid, "host.ntp", {
+            "protocol": protocol,
+            "servers": None if servers is None else list(servers),
+            "server_count": None if servers is None else len(servers),
+            "running": running, "policy": "on" if running else "off", "ptp_running": ptp_running,
+        }, verified=verified, entity_type="HostSystem", name=name))
+    return rows
+
+
+async def test_host_time_keys_have_labels_and_can_be_filtered(state_client, state_session):
+    vc = await add_center(state_session)
+    await recorded(state_session, vc)
+    state_session.add_all(host_time_rows(vc, "h1", skew=42.0, exceeds=True))
+    await state_session.flush()
+    body = (await get_states(state_client, vc, "h1")).json()
+    assert [(item["key"], item["key_label"]) for item in body["items"]] == [
+        ("host.time", "ホストの時刻の差"), ("host.ntp", "NTP の設定"),
+    ]
+    only = (await get_states(state_client, vc, "h1", key="host.time")).json()
+    (item,) = only["items"]
+    assert item["value"]["skew_seconds"] == 42.0 and item["value"]["exceeds"] is True
+
+
+async def test_attention_hosts_requires_viewer(viewer_client, anon_client):
+    async with session_scope() as session:
+        vc = await add_center(session)
+    query = {"vcenter_id": str(vc)}
+    assert (await viewer_client.get(HOST_ATTENTION, params=query)).status_code == 200
+    assert (await anon_client.get(HOST_ATTENTION, params=query)).status_code == 401
+
+
+async def test_attention_hosts_validates_query(state_client, state_session):
+    vc = await add_center(state_session)
+    assert (await get_host_attention(state_client, uuid4())).status_code == 404
+    assert (await state_client.get(HOST_ATTENTION)).status_code == 422
+    assert (await get_host_attention(state_client, "invalid")).status_code == 422
+    # VM の理由は、ホストの一覧では受け付けない。
+    for reason in ("unknown", "heartbeat_red"):
+        assert (await get_host_attention(state_client, vc, reason=reason)).status_code == 422
+    for cursor in ("!!", base64.urlsafe_b64encode(b"[1]").decode(), "x" * 4097):
+        assert (await get_host_attention(state_client, vc, cursor=cursor)).status_code == 422, cursor
+
+
+async def test_attention_hosts_conditions(state_client, state_session, state_settings):
+    vc = await add_center(state_session)
+    other = await add_center(state_session, "other")
+    await recorded(state_session, vc)
+    state_session.add_all([
+        *host_time_rows(vc, "h-ok", name="a-ok"),
+        *host_time_rows(vc, "h-skew", name="b-skew", skew=-45.5, exceeds=True),
+        *host_time_rows(vc, "h-noserver", name="c-noserver", servers=()),
+        *host_time_rows(vc, "h-stopped", name="d-stopped", running=False),
+        # PTP で合わせているホストは、NTP のサーバーが空でもサービスが止まっていても要注意にしない。
+        *host_time_rows(vc, "h-ptp", name="e-ptp", servers=(), running=False, protocol="ptp"),
+        *host_time_rows(vc, "h-ptpd", name="f-ptpd", servers=(), running=False, protocol=None,
+                        ptp_running=True),
+        # サーバーが不明（dateTimeInfo を返さない）なら、サーバーが無いとはみなさない。
+        *host_time_rows(vc, "h-unknown", name="g-unknown", servers=None, running=False),
+        # 前回の値を引き継いだホストも、記録した値で判定し、持ち越しの印を付ける。
+        *host_time_rows(vc, "h-carried", name="h-carried", skew=50.0, exceeds=True, servers=(),
+                        verified=T1),
+        # 時刻を読めていない（行が無い）ホストは、NTP の理由だけで判定する。
+        *host_time_rows(vc, "h-ntponly", name="i-ntponly", time=False, running=False),
+        # VM の行は混ぜない。
+        *vm_rows(vc, "vm-red", heartbeat="red"),
+    ])
+    state_session.add_all(host_time_rows(other, "h-other", skew=99.0, exceeds=True))
+    await state_session.flush()
+
+    body = (await get_host_attention(state_client, vc)).json()
+    assert body["status"] == "ok"
+    assert body["time_skew_seconds"] == 30
+    reasons = {item["entity_moid"]: item["reasons"] for item in body["items"]}
+    assert reasons == {
+        "h-skew": ["time_skew"],
+        "h-noserver": ["ntp_no_servers"],
+        "h-stopped": ["ntp_not_running"],
+        "h-carried": ["time_skew", "ntp_no_servers"],
+        "h-ntponly": ["ntp_not_running"],
+    }
+    assert [item["entity_name"] for item in body["items"]] == [
+        "b-skew", "c-noserver", "d-stopped", "h-carried", "i-ntponly",
+    ]
+    assert body["total"] == 5
+    assert body["counts"] == {"time_skew": 2, "ntp_no_servers": 2, "ntp_not_running": 2}
+    carried = next(item for item in body["items"] if item["entity_moid"] == "h-carried")
+    assert carried == {
+        "vcenter_id": str(vc), "entity_moid": "h-carried", "entity_name": "h-carried",
+        "reasons": ["time_skew", "ntp_no_servers"],
+        "skew_seconds": 50.0, "threshold_seconds": 30, "time_exceeds": True,
+        "ntp_protocol": "ntp", "ntp_servers": [], "ntp_server_count": 0,
+        "ntp_running": True, "ntp_policy": "on", "ptp_running": None,
+        "verified_at": iso(T1), "carried_over": True,
+    }
+    ntponly = next(item for item in body["items"] if item["entity_moid"] == "h-ntponly")
+    assert ntponly["skew_seconds"] is None and ntponly["time_exceeds"] is None
+    assert ntponly["ntp_servers"] == ["ntp1"] and ntponly["carried_over"] is False
+
+    skew = (await get_host_attention(state_client, vc, reason="time_skew")).json()
+    assert [item["entity_moid"] for item in skew["items"]] == ["h-skew", "h-carried"]
+    assert skew["total"] == 2 and skew["counts"] == body["counts"]
+
+    state_settings.inventory_state_time_skew_seconds = 60
+    # 判定は記録した値（読んだときのしきい値で決めた exceeds）で行い、設定は次の読み取りから効く。
+    assert (await get_host_attention(state_client, vc)).json()["time_skew_seconds"] == 60
+    assert len((await get_host_attention(state_client, vc, reason="time_skew")).json()["items"]) == 2
+
+
+async def test_attention_hosts_status_and_paging(state_client, state_session, state_settings):
+    vc = await add_center(state_session)
+    empty = (await get_host_attention(state_client, vc)).json()
+    assert empty["status"] == "not_recorded"
+    assert empty["items"] == [] and empty["total"] == 0 and empty["next_cursor"] is None
+    assert empty["counts"] == {"time_skew": 0, "ntp_no_servers": 0, "ntp_not_running": 0}
+
+    await recorded(state_session, vc)
+    for index in range(203):
+        state_session.add_all(host_time_rows(vc, f"h-{index:03d}", name="same", skew=40.0, exceeds=True))
+    await state_session.flush()
+    first = (await get_host_attention(state_client, vc)).json()
+    assert first["total"] == 203 and len(first["items"]) == 200
+    second = (await get_host_attention(state_client, vc, cursor=first["next_cursor"])).json()
+    assert second["next_cursor"] is None
+    moids = [item["entity_moid"] for item in first["items"] + second["items"]]
+    assert moids == [f"h-{index:03d}" for index in range(203)]
+
+    state_settings.inventory_state_enabled = False
+    assert (await get_host_attention(state_client, vc)).json()["status"] == "disabled"
+
+
+async def test_attention_hosts_from_persisted_observation(state_client, state_session):
+    """保存の関数で書いた行（host.time・host.ntp）を、API がそのまま読めること。"""
+    from vcenter_event_assistant.services.entity_state import (
+        EntityStateObservation,
+        ObservedEntity,
+        persist_entity_states,
+    )
+
+    vc = await add_center(state_session)
+    await persist_inventory(
+        state_session, vc,
+        InventoryObservation("vc", {"host": InventoryObjectData("HostSystem", "esx")}, set(), set()),
+        observed_at=T0, started_at=T0,
+    )
+    values = {row.key: row.value for row in host_time_rows(vc, "host", skew=31.5, exceeds=True)}
+    observation = EntityStateObservation("vc", T1, T1 + timedelta(seconds=3), {
+        "host": ObservedEntity("HostSystem", "esx", {
+            ("host.boot", ""): {"boot_time": "2026-12-01T03:00:00Z"},
+            ("host.maintenance", ""): {"in_maintenance": False},
+            ("host.connection", ""): {"connection_state": "connected"},
+            ("host.overall_status", ""): {"status": "green"},
+            ("host.time", ""): values["host.time"],
+            ("host.ntp", ""): values["host.ntp"],
+        }, carry_over={"host.sensors", "host.sensor", "host.hardware_status"}),
+    })
+    await persist_entity_states(state_session, vc, observation)
+    await state_session.flush()
+    body = (await get_host_attention(state_client, vc)).json()
+    assert [(item["entity_moid"], item["reasons"], item["carried_over"]) for item in body["items"]] == [
+        ("host", ["time_skew"], False),
+    ]

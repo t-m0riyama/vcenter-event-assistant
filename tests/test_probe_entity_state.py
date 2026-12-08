@@ -875,3 +875,122 @@ def test_probe_main_with_sensors_reads_them_each_time_and_compares(monkeypatch, 
     # 既定ではセンサーを読まない。
     monkeypatch.setattr(probe, "read_health_rows", Mock(side_effect=AssertionError))
     assert probe.main(["hidden", "--once"]) == 0
+
+
+# --- ホストの時刻と NTP（Issue #565） ---
+
+
+def _time_outcome():
+    from vcenter_event_assistant.collectors.entity_state import HostPatch, HostReadOutcome
+
+    def patch(skew=None, *, servers=("secret-ntp.example.com",), running=True, protocol="ntp", rtt=0.05):
+        values = {}
+        if skew is not None:
+            values["host.time", ""] = {
+                "skew_seconds": skew, "round_trip_seconds": rtt, "uncertainty_seconds": rtt / 2,
+                "exceeds": abs(skew) > 30, "threshold_seconds": 30,
+            }
+        if servers is not False:
+            values["host.ntp", ""] = {
+                "protocol": protocol,
+                "servers": None if servers is None else list(servers),
+                "server_count": None if servers is None else len(servers),
+                "running": running,
+                "policy": None if running is None else ("on" if running else "secret-policy"),
+                "ptp_running": None,
+            }
+        return HostPatch(frozenset(key for key, _ in values), values)
+
+    return HostReadOutcome(
+        patches={
+            "secret-host-1": patch(0.06),
+            "secret-host-2": patch(-45.5, rtt=0.31, running=False),
+            "secret-host-3": patch(2.0, servers=()),
+            "secret-host-4": patch(None, servers=None, running=None, protocol=None),
+            "secret-host-5": patch(None, servers=("a", "b"), protocol="ptp"),
+        },
+        warnings=("ホストの時刻を読めなかったホストが 1 台あり（NoPermission）、前回の値を引き継ぎました。",),
+        finished_at=datetime(2026, 12, 8, tzinfo=UTC),
+        hosts=6,
+        elements=0,
+        failed=("secret-host-6",),
+        deferred=("secret-host-2",),
+    )
+
+
+def test_time_summary_prints_distributions_without_names(capsys):
+    probe.report_time("read1", _time_outcome(), seconds=1.234, threshold=30)
+    out = capsys.readouterr().out
+    assert "secret" not in out
+    lines = out.splitlines()
+    assert "read1 time hosts=6 time_read=3 ntp_read=5 failed=1 deferred=1 seconds=1.234" in lines
+    assert "read1 time skew max_abs=45.50 median_abs=2.00 over_threshold=1 threshold=30" in lines
+    assert "read1 time round_trip_max=0.310" in lines
+    assert "read1 ntp server_count=0 count=1" in lines
+    assert "read1 ntp server_count=1 count=2" in lines
+    assert "read1 ntp server_count=2 count=1" in lines
+    assert "read1 ntp server_count=unknown count=1" in lines
+    assert "read1 ntp running=true count=3" in lines
+    assert "read1 ntp running=false count=1" in lines
+    assert "read1 ntp running=unknown count=1" in lines
+    assert "read1 ntp protocol=ntp count=3" in lines
+    assert "read1 ntp protocol=ptp count=1" in lines
+    assert "read1 ntp protocol=unknown count=1" in lines
+    assert "read1 ntp policy=on count=3" in lines
+    assert "read1 ntp policy=other count=1" in lines
+    assert "read1 ntp policy=unknown count=1" in lines
+    assert "read1 time warning ホストの時刻を読めなかったホストが 1 台あり（NoPermission）、前回の値を引き継ぎました。" in lines
+
+
+def test_time_summary_without_any_time_read(capsys):
+    from vcenter_event_assistant.collectors.entity_state import HostReadOutcome
+
+    empty = HostReadOutcome(patches={}, warnings=(), finished_at=datetime(2026, 12, 8, tzinfo=UTC),
+                            hosts=0, elements=0)
+    probe.report_time("read1", empty, seconds=0.0, threshold=30)
+    lines = capsys.readouterr().out.splitlines()
+    assert "read1 time skew max_abs=- median_abs=- over_threshold=0 threshold=30" in lines
+    assert "read1 time round_trip_max=-" in lines
+
+
+def test_time_read_uses_the_same_read_as_the_app(monkeypatch, capsys):
+    calls = []
+
+    def fake_read(content, hosts, *, deadline, threshold_seconds):
+        calls.append((content, hosts, deadline, threshold_seconds))
+        return _time_outcome(), 0.5
+
+    monkeypatch.setattr(probe, "read_time_rows", fake_read)
+    content = object()
+    probe.sample_time(content, "read1", ["host-1", "host-2"], threshold=45)
+    assert calls == [(content, ["host-1", "host-2"], float("inf"), 45)]
+    out = capsys.readouterr().out
+    assert "secret" not in out
+    assert "read1 time hosts=6 time_read=3 ntp_read=5 failed=1 deferred=1 seconds=0.500" in out
+
+
+def test_probe_main_with_time_reads_once(monkeypatch, capsys):
+    async def lookup(*_):
+        return VCenter(host="hidden", username="hidden", password="hidden")
+
+    monkeypatch.setattr(probe, "_find_vcenter", lookup)
+    monkeypatch.setattr(_probe_vcenter, "connect_vcenter", Mock(return_value=Mock()))
+    monkeypatch.setattr(probe, "disconnect", Mock())
+    monkeypatch.setattr(probe, "check_paths", Mock(return_value=dict(probe.probe_paths())))
+    monkeypatch.setattr(probe, "sample", Mock(return_value=probe.Sample()))
+    reads = []
+
+    def fake_read(content, hosts, *, deadline, threshold_seconds):
+        reads.append(threshold_seconds)
+        return _time_outcome(), 0.5
+
+    monkeypatch.setattr(probe, "read_time_rows", fake_read)
+    assert probe.main(["hidden", "--once", "--time"]) == 0
+    out = capsys.readouterr().out
+    assert "secret" not in out
+    assert reads == [require_settings().inventory_state_time_skew_seconds]
+    assert "read1 time hosts=6" in out
+
+    # 既定では時刻を読まない。
+    monkeypatch.setattr(probe, "read_time_rows", Mock(side_effect=AssertionError))
+    assert probe.main(["hidden", "--once"]) == 0

@@ -72,6 +72,16 @@ def vm(power="poweredOn", *, snapshots=0, name="vm", carry=(), extra=None):
     return ObservedEntity("VirtualMachine", name, values, set(carry))
 
 
+TIME_OK = {
+    "skew_seconds": 0.06, "round_trip_seconds": 0.05, "uncertainty_seconds": 0.03,
+    "exceeds": False, "threshold_seconds": 30,
+}
+NTP_OK = {
+    "protocol": "ntp", "servers": ["ntp.example.com"], "server_count": 1,
+    "running": True, "policy": "on", "ptp_running": None,
+}
+
+
 def host(boot=BOOT, *, maintenance=False, connection="connected", carry=(), sensors=None):
     values = {
         ("host.boot", ""): {"boot_time": boot},
@@ -79,6 +89,8 @@ def host(boot=BOOT, *, maintenance=False, connection="connected", carry=(), sens
         ("host.connection", ""): {"connection_state": connection},
         ("host.overall_status", ""): {"status": "green"},
         ("host.sensors", ""): SENSORS_UNAVAILABLE,
+        ("host.time", ""): TIME_OK,
+        ("host.ntp", ""): NTP_OK,
     }
     values.update(sensors or {})
     for key in carry:
@@ -126,8 +138,8 @@ async def test_first_sync_and_new_vm_create_rows_without_changes(incident_db):
     center = await add_center()
     await save(center, observe(T0, {"vm-1": vm(), "host-1": host()}))
     rows, changes, status = await stored(center)
-    # VM の 4 キーと、ホストの 5 キー（センサーの要素は無い）。
-    assert len(rows) == 9 and changes == []
+    # VM の 4 キーと、ホストの 7 キー（センサーの要素は無い。時刻と NTP を含む）。
+    assert len(rows) == 11 and changes == []
     assert rows[("vm-1", "vm.power", "")].value == {"power_state": "poweredOn"}
     assert rows[("vm-1", "vm.power", "")].entity_type == "VirtualMachine"
     assert all(as_utc(row.verified_at) == T0 and not row.truncated for row in rows.values())
@@ -138,7 +150,7 @@ async def test_first_sync_and_new_vm_create_rows_without_changes(incident_db):
 
     await save(center, observe(T1, {"vm-1": vm(), "vm-2": vm(), "host-1": host()}))
     rows, changes, _ = await stored(center)
-    assert len(rows) == 13 and changes == []
+    assert len(rows) == 15 and changes == []
     assert as_utc(rows[("vm-2", "vm.power", "")].verified_at) == T1
     assert as_utc(rows[("vm-1", "vm.power", "")].verified_at) == T1
 
@@ -623,6 +635,7 @@ def test_rules_cover_the_keys_and_which_skip_history():
         "vm.power", "vm.tools", "vm.heartbeat", "vm.snapshots",
         "host.boot", "host.maintenance", "host.connection",
         "host.overall_status", "host.sensors", "host.sensor", "host.hardware_status",
+        "host.time", "host.ntp",
         "datastore.overall_status",
     }
     assert {key for key, rule in ENTITY_STATE_RULES.items() if not rule.history} == {
@@ -638,6 +651,7 @@ def test_rules_cover_the_keys_and_which_skip_history():
     host_keys = (
         "host.boot", "host.maintenance", "host.connection",
         "host.overall_status", "host.sensors", "host.sensor", "host.hardware_status",
+        "host.time", "host.ntp",
     )
     assert {
         key: rule.entity_types for key, rule in ENTITY_STATE_RULES.items()
@@ -651,6 +665,11 @@ def test_rules_cover_the_keys_and_which_skip_history():
 def test_state_settings_defaults_and_lower_bound():
     assert Settings.model_fields["inventory_state_enabled"].default is True
     assert Settings.model_fields["inventory_state_sensors_enabled"].default is True
+    assert Settings.model_fields["inventory_state_time_enabled"].default is True
+    assert Settings.model_fields["inventory_state_time_skew_seconds"].default == 30
+    assert Settings(inventory_state_time_skew_seconds=1).inventory_state_time_skew_seconds == 1
+    with pytest.raises(ValueError, match="greater than or equal to 1"):
+        Settings(inventory_state_time_skew_seconds=0)
     assert Settings.model_fields["inventory_state_retention_days"].default == 30
     assert Settings(inventory_state_retention_days=1).inventory_state_retention_days == 1
     with pytest.raises(ValueError, match="greater than or equal to 1"):

@@ -259,3 +259,40 @@ class VmAttentionResponse(EntityStateRecording):
     items: list[VmAttentionItem]
     total: int
     next_cursor: str | None
+
+
+# 要注意のホストの理由（Issue #565）。並びは画面と API の表示の順。証明書・ライセンスの期限
+# （Issue #565 の 2 つ目の PR）やセンサー（Issue #561）の理由は、この列挙に足す。
+HostAttentionReason = Literal["time_skew", "ntp_no_servers", "ntp_not_running"]
+
+
+class HostAttentionItem(BaseModel):
+    vcenter_id: UUID
+    entity_moid: str
+    entity_name: str
+    reasons: list[HostAttentionReason]
+    # host.time の記録した値（読めていないホストは None）。差は正ならホストが進んでいる。
+    skew_seconds: float | None
+    # 判定に使ったしきい値（読んだときの INVENTORY_STATE_TIME_SKEW_SECONDS）と、その結果。
+    threshold_seconds: int | None
+    time_exceeds: bool | None
+    # host.ntp の記録した値。サーバーは構成の差分と同じく、viewer 以上の API にだけ返す（LLM には渡さない）。
+    ntp_protocol: str | None
+    ntp_servers: list[str] | None
+    ntp_server_count: int | None
+    ntp_running: bool | None
+    ntp_policy: str | None
+    ptp_running: bool | None
+    # host.time と host.ntp のうち最も古い verified_at。
+    verified_at: datetime
+    carried_over: bool
+
+
+class HostAttentionResponse(EntityStateRecording):
+    # 今の設定（INVENTORY_STATE_TIME_SKEW_SECONDS）。判定は記録した exceeds で行う。
+    time_skew_seconds: int
+    # 理由ごとのホストの数（reason で絞る前）。
+    counts: dict[HostAttentionReason, int]
+    items: list[HostAttentionItem]
+    total: int
+    next_cursor: str | None

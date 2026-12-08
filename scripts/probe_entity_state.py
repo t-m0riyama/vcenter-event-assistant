@@ -3,6 +3,9 @@
 Issue #564 の PR B（計画書 docs/plans/2026-12-08-entity-state.md の 9 章）。
 Issue #561 で、ホストとデータストアの overallStatus と、``--sensors`` でホストのセンサー
 （runtime.healthSystemRuntime）の件数・種類・状態の分布・大きさ・時間を足した（計画書 3.7 節）。
+Issue #565 で、``--time`` でホストと vCenter の時刻の差と NTP の設定を、本体と同じ読み取り
+（HostTimeRead）で読み、差の分布・往復の最大・NTP サーバーの数と動作の分布・時間を足した（3.8 節）。
+NTP サーバーの名前は出さない。
 - 本体のチェックアウト（.env と DB があるところ）を作業ディレクトリにして動かす。
 - vCenter にもアプリの DB にも書き込まない（DB は読み取り専用で開く）。
 - 対象の名前、moid、スナップショットの名前、ホスト名、センサーの名前は出さない。値は既知の
@@ -39,8 +42,10 @@ from vcenter_event_assistant.collectors.entity_state import (
     HOST_SENSOR_PATHS,
     SENSOR_PAGE_SIZE,
     is_non_hardware_sensor_type,
+    HostReadOutcome,
     normalize_health_runtime,
     read_health_rows,
+    read_time_rows,
 )
 from vcenter_event_assistant.collectors.inventory_config import (
     PropertyRow,
@@ -746,6 +751,83 @@ def sample_sensors(content: Any, label: str, hosts: list[str]) -> SensorSample:
     return result
 
 
+_NTP_POLICIES = frozenset({"on", "off", "automatic"})
+_NTP_PROTOCOLS = frozenset({"ntp", "ptp"})
+
+
+def _label(value: Any, known: frozenset[str]) -> str:
+    if value is None:
+        return "unknown"
+    return value if value in known else "other"
+
+
+def _flag_label(value: Any) -> str:
+    return "unknown" if value is None else ("true" if value else "false")
+
+
+def _seconds_of(value: Any) -> float:
+    return float(value) if isinstance(value, int | float) else 0.0
+
+
+def report_time(label: str, outcome: HostReadOutcome, *, seconds: float, threshold: int) -> None:
+    """時刻の差と NTP の集計を出す。名前・moid・ホスト名・NTP サーバーの名前は出さない。"""
+    times = [
+        patch.values["host.time", ""]
+        for patch in outcome.patches.values()
+        if ("host.time", "") in patch.values
+    ]
+    ntps = [
+        patch.values["host.ntp", ""]
+        for patch in outcome.patches.values()
+        if ("host.ntp", "") in patch.values
+    ]
+    print(
+        f"{label} time hosts={outcome.hosts} time_read={len(times)} ntp_read={len(ntps)}"
+        f" failed={len(outcome.failed)} deferred={len(outcome.deferred)} seconds={seconds:.3f}"
+    )
+    skews = sorted(abs(_seconds_of(value.get("skew_seconds"))) for value in times)
+    over = sum(bool(value.get("exceeds")) for value in times)
+    if skews:
+        print(
+            f"{label} time skew max_abs={skews[-1]:.2f} median_abs={skews[len(skews) // 2]:.2f}"
+            f" over_threshold={over} threshold={threshold}"
+        )
+        rtt = max(_seconds_of(value.get("round_trip_seconds")) for value in times)
+        print(f"{label} time round_trip_max={rtt:.3f}")
+    else:
+        print(f"{label} time skew max_abs=- median_abs=- over_threshold=0 threshold={threshold}")
+        print(f"{label} time round_trip_max=-")
+    _print_counts(
+        f"{label} ntp",
+        Counter(
+            (f"server_count={'unknown' if v.get('server_count') is None else v['server_count']}",)
+            for v in ntps
+        ),
+    )
+    _print_counts(f"{label} ntp", Counter((f"running={_flag_label(v.get('running'))}",) for v in ntps))
+    _print_counts(
+        f"{label} ntp", Counter((f"protocol={_label(v.get('protocol'), _NTP_PROTOCOLS)}",) for v in ntps)
+    )
+    _print_counts(
+        f"{label} ntp", Counter((f"policy={_label(v.get('policy'), _NTP_POLICIES)}",) for v in ntps)
+    )
+    _print_counts(
+        f"{label} ntp", Counter((f"ptp_running={_flag_label(v.get('ptp_running'))}",) for v in ntps)
+    )
+    # 本体の警告は件数と例外の型の名前だけで、名前を含まない。
+    for warning in outcome.warnings:
+        print(f"{label} time warning {warning}")
+
+
+def sample_time(content: Any, label: str, hosts: list[str], *, threshold: int) -> HostReadOutcome:
+    """本体と同じ読み取り（HostTimeRead）で、接続中のホストの時刻と NTP を読む（上限の時間なし）。"""
+    outcome, seconds = read_time_rows(
+        content, hosts, deadline=_NO_DEADLINE, threshold_seconds=threshold
+    )
+    report_time(label, outcome, seconds=seconds, threshold=threshold)
+    return outcome
+
+
 def _wait(si: Any, seconds: int) -> None:
     """``seconds`` 秒待つ。途中で CurrentTime を呼び、セッションを保つ。"""
     remaining = seconds
@@ -782,6 +864,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="ホストのセンサー（runtime.healthSystemRuntime）も、本体と同じ別の要求で読む",
     )
+    parser.add_argument(
+        "--time",
+        action="store_true",
+        help="ホストと vCenter の時刻の差と NTP の設定も、本体と同じ読み取りで読む（ホストごとに 1 回の呼び出し）",
+    )
     args = parser.parse_args(argv)
     if args.interval_seconds < 0:
         parser.error("--interval-seconds は 0 以上にしてください。")
@@ -803,6 +890,9 @@ def main(argv: list[str] | None = None) -> int:
                 print("パスを 1 つも読めなかったため、ここで止めます。", file=sys.stderr)
                 return 1
             samples = [sample(content, paths, "read1")]
+            threshold = settings.inventory_state_time_skew_seconds
+            if args.time:
+                sample_time(content, "read1", connected_hosts(samples[0]), threshold=threshold)
             sensors = (
                 [sample_sensors(content, "read1", connected_hosts(samples[0]))]
                 if args.sensors
@@ -811,6 +901,10 @@ def main(argv: list[str] | None = None) -> int:
             for index in range(2, reads + 1):
                 _wait(si, args.interval_seconds)
                 samples.append(sample(content, paths, f"read{index}"))
+                if args.time:
+                    sample_time(
+                        content, f"read{index}", connected_hosts(samples[-1]), threshold=threshold
+                    )
                 if args.sensors:
                     sensors.append(
                         sample_sensors(content, f"read{index}", connected_hosts(samples[-1]))

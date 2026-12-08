@@ -30,10 +30,10 @@ from vcenter_event_assistant.collectors.inventory_config import (
     read_inventory_config,
 )
 from vcenter_event_assistant.collectors.entity_state import (
-    HOST_EXTRA_KEYS,
     EntityStateReadTimeout,
     HostReadOutcome,
     HostSensorRead,
+    HostTimeRead,
     HostStateRead,
     apply_host_read,
     carry_over_unreported,
@@ -60,7 +60,7 @@ from vcenter_event_assistant.services.entity_state import (
     ENTITY_STATE_RULES,
     EntityStateObservation,
     persist_entity_states,
-    sensor_read_times,
+    read_times,
 )
 from vcenter_event_assistant.services.inventory_config import (
     config_baselines,
@@ -501,8 +501,9 @@ async def _read_with_timeout(
       ページの間の打ち切りに使い、読み終えた結果は構成の締め切り（0.8T）の内なら捨てない。
     - 構成は状態の後に、締め切り 0.8T で読む。構成に使える時間は ``0.8T − 関係 − 状態`` で、
       追加の読み取りでは減らない。
-    - 追加の読み取り（``host_reads``。センサーなど）は構成の後に、1 つずつ、読み始めから 0.2T
-      まで、かつ 0.95T までに打ち切る。保存の側は 1.0T（``expires``）まで待ち、間に合わなければ
+    - 追加の読み取り（``host_reads``。時刻・センサーなど）は構成の後に、1 つずつ、読み始めから
+      0.2T まで、0.95T までの残りをまだ読んでいない読み取りの数で等分した時間まで、かつ 0.95T
+      までに打ち切る。対象のホストは読み取りごとに ``connected_hosts(base, read.keys)``。保存の側は 1.0T（``expires``）まで待ち、間に合わなければ
       そのキーを持ち越して警告に残す。構成が無効なら状態の直後に読む。
     """
     if _reads_closed:
@@ -543,7 +544,7 @@ async def _read_with_timeout(
             observation: InventoryObservation, observed_at: datetime, content: object
         ) -> None:
             relation_future.set_result((observation, observed_at))
-            hosts: list[str] | None = None
+            hosts: dict[str, list[str]] = {}
             if settings.inventory_state_enabled:
                 # 構成より前に読む。構成の段 2 が締め切りを使い切っても、状態は先に読める。
                 state_started = monotonic()
@@ -569,26 +570,36 @@ async def _read_with_timeout(
                         vcenter.id, state_started, share_deadline, states=base
                     )
                     # 公開した後の観測は保存の側のもの。追加の読み取りの対象は先に写しておく。
-                    hosts = connected_hosts(base, HOST_EXTRA_KEYS)
+                    hosts = {
+                        host_read.name: connected_hosts(base, host_read.keys)
+                        for host_read, _ in states.extras
+                    }
                     state_future.set_result(base)
-            if not hosts:
-                # 状態を読めなかった回と、接続中のホストが無い回は追加の読み取りをしない。構成の前に
-                # 埋めて、保存の側が構成を待たずに状態を保存できるようにする。
-                for _, extra in states.extras:
+            pending = []
+            for host_read, extra in states.extras:
+                if hosts.get(host_read.name):
+                    pending.append((host_read, extra))
+                else:
+                    # 状態を読めなかった回と、接続中のホストが無い回は追加の読み取りをしない。構成の
+                    # 前に埋めて、保存の側が構成を待たずに状態を保存できるようにする。
                     extra.set_result(None)
             if settings.inventory_config_enabled:
                 read_config(observation, content)
-            # 追加の読み取りは構成の後（構成の読み始めを遅らせない）。
-            for host_read, extra in states.extras:
-                if not hosts:
-                    continue
+            # 追加の読み取りは構成の後（構成の読み始めを遅らせない）。前の読み取り（センサー）が
+            # 時間を使い切って後の読み取り（時刻）が飢えないよう、0.95T までの残りを、まだ読んでいない
+            # 読み取りの数で等分した時間も上限にする（Issue #565）。
+            end = started + timeout * _HOST_READ_END_FRACTION
+            for index, (host_read, extra) in enumerate(pending):
                 host_started = monotonic()
                 limit = min(
                     host_started + timeout * _HOST_READ_FRACTION,
-                    started + timeout * _HOST_READ_END_FRACTION,
+                    host_started + max(0.0, end - host_started) / (len(pending) - index),
+                    end,
                 )
                 try:
-                    outcome = host_read.read(content, hosts, deadline=limit)
+                    outcome = host_read.read(
+                        content, hosts[host_read.name], deadline=limit
+                    )
                 except BaseException as exc:
                     extra.set_exception(exc)
                 else:
@@ -689,7 +700,7 @@ def _remember_host_read_failures(
     failures = dict(_host_read_failures.get((vcenter_id, name), {}))
     for moid in outcome.patches:
         failures.pop(moid, None)
-    for moid in outcome.failed:
+    for moid in (*outcome.failed, *outcome.deferred):
         failures[moid] = outcome.finished_at
     _host_read_failures[vcenter_id, name] = failures
 
@@ -885,26 +896,55 @@ async def sync_inventory(settings: Settings) -> None:
         logger.exception("inventory sync job failed")
 
 
-async def _host_reads(settings: Settings, vcenter_id: UUID) -> list[HostStateRead]:
-    """有効な追加の読み取り。センサーは前回読めた時刻（読む順に使う）を先に読んでおく。"""
-    if not (settings.inventory_state_enabled and settings.inventory_state_sensors_enabled):
-        return []
+async def _read_order(
+    settings: Settings, vcenter_id: UUID, name: str, key: str
+) -> tuple[dict[str, datetime], frozenset[str]]:
+    """追加の読み取りの読む順に使う、前回読めた時刻（``key`` の ``verified_at``）と前回失敗したホスト。"""
     try:
         async with session_scope(settings=settings) as session:
-            last_read = await sensor_read_times(session, vcenter_id)
+            last_read = await read_times(session, vcenter_id, key)
     except Exception as exc:
         # 読む順が決まらないだけなので、名前の順で読む。
         logger.warning(
-            "inventory sensor order unavailable vcenter_id=%s: %s", vcenter_id, _safe_error(exc)
+            "inventory host read order unavailable vcenter_id=%s read=%s: %s",
+            vcenter_id,
+            name,
+            _safe_error(exc),
         )
         last_read = {}
     # 前回失敗したホストは、失敗した時刻を読んだ時刻とみなして後に回す。
-    tried = _host_read_failures.get((vcenter_id, "sensors"), {})
+    tried = _host_read_failures.get((vcenter_id, name), {})
     for moid, failed_at in tried.items():
         read_at = last_read.get(moid)
         if read_at is None or as_utc(read_at) < as_utc(failed_at):
             last_read[moid] = failed_at
-    return [HostSensorRead(last_read=last_read, suspect=frozenset(tried))]
+    return last_read, frozenset(tried)
+
+
+async def _host_reads(settings: Settings, vcenter_id: UUID) -> list[HostStateRead]:
+    """有効な追加の読み取り。前回読めた時刻（読む順に使う）を先に読んでおく。
+
+    時刻（Issue #565）を先に読む。1 台ずつの問い合わせで、センサー（大きい応答）より軽く、
+    0.95T までの残りを読み取りの数で等分するので、センサーが時刻の時間を使い切らない。
+    """
+    if not settings.inventory_state_enabled:
+        return []
+    reads: list[HostStateRead] = []
+    if settings.inventory_state_time_enabled:
+        last_read, suspect = await _read_order(settings, vcenter_id, "time", "host.time")
+        reads.append(
+            HostTimeRead(
+                threshold_seconds=settings.inventory_state_time_skew_seconds,
+                last_read=last_read,
+                suspect=suspect,
+            )
+        )
+    if settings.inventory_state_sensors_enabled:
+        last_read, suspect = await _read_order(
+            settings, vcenter_id, "sensors", "host.sensors"
+        )
+        reads.append(HostSensorRead(last_read=last_read, suspect=suspect))
+    return reads
 
 
 async def _sync_enabled_vcenters(settings: Settings) -> None:

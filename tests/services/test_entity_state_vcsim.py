@@ -115,6 +115,10 @@ async def test_vcsim_sync_records_current_states_and_power_off_change(vcsim, mon
     )
     assert status.state_last_success_at is not None and status.state_object_count > 0
     assert not changes
+    # ホストの時刻（Issue #565）: vcsim は dateTimeSystem の moid をすべてのホストで同じにし、
+    # QueryDateTime は ManagedObjectNotFound になる。時刻は持ち越し（初回なので行は無い）、警告に残す。
+    # 続けて 3 台失敗したら打ち切るので、残りのホストは問い合わせない。状態の観測は成功のまま。
+    assert "ホストの時刻を読めなかったホストが 3 台あり（ManagedObjectNotFound）" in status.state_last_warning
     vm_names = {name for name, key in rows if key == "vm.power"}
     host_names = {name for name, key in rows if key == "host.connection"}
     assert "DC0_H0_VM0" in vm_names and host_names
@@ -125,7 +129,13 @@ async def test_vcsim_sync_records_current_states_and_power_off_change(vcsim, mon
         assert set(rows[name, "vm.tools"].value) == {"running", "version", "reason"}
     for name in host_names:
         assert {key for n, key in rows if n == name} == {
-            "host.boot", "host.maintenance", "host.connection", "host.overall_status", "host.sensors"
+            "host.boot", "host.maintenance", "host.connection", "host.overall_status", "host.sensors",
+            "host.ntp",
+        }
+        # vcsim は config.dateTimeInfo を返さない（サーバーは不明）。ntpd のサービスは止まっている。
+        assert rows[name, "host.ntp"].value == {
+            "protocol": None, "servers": None, "server_count": None,
+            "running": False, "policy": "off", "ptp_running": None,
         }
         assert rows[name, "host.boot"].value["boot_time"].endswith("Z")
         # overallStatus とセンサーの要約の形（Issue #561）。vcsim の値は実機と同じとは限らない。
@@ -186,3 +196,6 @@ async def test_vcsim_sync_records_current_states_and_power_off_change(vcsim, mon
     assert ("DC0_H0_VM1", "vm.snapshots") in by_key
     # センサーとハードウェアの状態は、2 回目の同期で変化を作らない（並べ方と ID が安定している）。
     assert not [c for c in changes if c.key in ("host.sensor", "host.hardware_status")]
+    # NTP の設定も変わらないので変化を作らない。時刻は 2 回目も読めない。
+    assert not [c for c in changes if c.key in ("host.time", "host.ntp")]
+    assert not [key for key in rows if key[1] == "host.time"]

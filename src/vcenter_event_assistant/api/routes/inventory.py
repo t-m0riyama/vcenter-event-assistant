@@ -12,6 +12,8 @@ from vcenter_event_assistant.api.deps import get_app_settings, get_session
 from vcenter_event_assistant.api.schemas.base import UtcDateTime
 from vcenter_event_assistant.api.schemas.inventory import (
     AttentionReason,
+    HostAttentionReason,
+    HostAttentionResponse,
     EntityStateChangesResponse,
     EntityStatesResponse,
     InventoryConfigDiffResponse,
@@ -25,6 +27,7 @@ from vcenter_event_assistant.db.models import InventorySyncState, VCenter
 from vcenter_event_assistant.services.entity_state import ENTITY_STATE_RULES
 from vcenter_event_assistant.services.entity_state_views import (
     InvalidCursor,
+    get_attention_hosts,
     get_attention_vms,
     get_entity_state_changes,
     get_entity_states,
@@ -230,6 +233,34 @@ async def inventory_attention_vms(
 ) -> VmAttentionResponse:
     try:
         result = await get_attention_vms(
+            session, settings, vcenter_id=vcenter_id, reason=reason, cursor=cursor
+        )
+    except InvalidCursor as exc:
+        raise HTTPException(status_code=422, detail="Invalid attention cursor") from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail="vCenter not found")
+    return result
+
+
+@router.get(
+    "/attention/hosts",
+    dependencies=[RequireViewer],
+    response_model=HostAttentionResponse,
+    description=(
+        "記録した今の状態から、要注意のホストを名前の順に 200 件ずつ返す（Issue #565）。時刻の差は"
+        "読んだときのしきい値（INVENTORY_STATE_TIME_SKEW_SECONDS）で決めた exceeds で判定する。"
+        "NTP の理由は PTP で合わせているホストには付けない。"
+    ),
+)
+async def inventory_attention_hosts(
+    vcenter_id: UUID,
+    reason: HostAttentionReason | None = None,
+    cursor: Annotated[str | None, Query(min_length=1, max_length=4096)] = None,
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_app_settings),
+) -> HostAttentionResponse:
+    try:
+        result = await get_attention_hosts(
             session, settings, vcenter_id=vcenter_id, reason=reason, cursor=cursor
         )
     except InvalidCursor as exc:
