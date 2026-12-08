@@ -41,6 +41,23 @@ export const INCIDENT_DETAIL: IncidentDetail = {
   }],
   logs: [],
 }
+/** 紐付けたログの例（Issue #548）。1 件目は元の行が残り、2 件目は元の行が消えて本文を保存時に切り詰めた。 */
+export const INCIDENT_LOG_LINKS: IncidentDetail['logs'] = [
+  {
+    id: 5, incident_id: INCIDENT_ID, log_id: 70, vcenter_id: INCIDENT_ID, vcenter_name: 'demo-vc',
+    collector_id: 'vcenter_ssh_logs', source_id: 'esx-source-1', log_kind: 'vmkernel', file_generation: 'gen-1',
+    byte_offset: 100, host: 'demo-esxi-01', severity: 'error', occurred_at: '2026-03-22T00:05:00Z',
+    collected_at: '2026-03-22T00:05:02Z', effective_at: '2026-03-22T00:05:00Z',
+    message: 'ストレージへの応答が遅れています', message_truncated: false, added_by: '担当者', added_at: AT, source_exists: true,
+  },
+  {
+    id: 6, incident_id: INCIDENT_ID, log_id: 71, vcenter_id: INCIDENT_ID, vcenter_name: 'demo-vc',
+    collector_id: 'vcenter_ssh_logs', source_id: 'esx-source-2', log_kind: 'hostd', file_generation: 'gen-1',
+    byte_offset: 200, host: 'demo-esxi-02', severity: 'warning', occurred_at: null,
+    collected_at: '2026-03-22T00:06:00Z', effective_at: '2026-03-22T00:06:00Z',
+    message: `管理サービスが応答しません\n${'詳細な行 '.repeat(40)}`, message_truncated: true, added_by: '担当者', added_at: AT, source_exists: false,
+  },
+]
 export const INCIDENT_LIST: IncidentList = {
   items: [{ ...INCIDENT_DETAIL, event_count: 1, alert_count: 1, snapshot_count: 1, log_count: 0 }],
   total: 1,

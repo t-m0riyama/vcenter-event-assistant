@@ -6,10 +6,11 @@ import { incidentHash } from '../../routing/incidentHash'
 import { Pagination } from '../../components/Pagination'
 import { ButtonWithDisabledReason } from '../../components/ButtonWithDisabledReason'
 import { toErrorMessage } from '../../utils/errors'
-import { formatIncidentLinkResults } from './incidentLinkResults'
+import { createdLinkResults, formatIncidentLinkResults } from './incidentLinkResults'
 import './IncidentsPanel.css'
 
 // 表示名はダイアログを開いた時点の証跡を示す。API の要求には元の ID と時刻を送る。
+// 証跡はイベント・通知・ログ・スナップショット（IncidentLinkSource）。ログは Issue #548 で足した。
 type LinkSource = IncidentLinkSource & { label?: string }
 
 /**
@@ -32,7 +33,8 @@ type LinkSelection = {
   /** まとめて追加を送り終えたら（成功・途中の失敗とも。1 件目で失敗したときは呼ばない）。呼び出し側の選択を空にする。 */
   onSubmitted?: () => void
   notice?: string
-  selectionSummary?: string
+  /** 選んだ行の要約。ログの本文のように利用者の文字を含むときは、その部分を `<bdi>` で囲って渡す。 */
+  selectionSummary?: ReactNode
   draftTitle?: string
   createOnly?: boolean
   /** 詳細に移った場合は true を返し、ダイアログの結果表示を省く。 */
@@ -185,7 +187,7 @@ function IncidentLinkDialog({
         const links = source?.kind === 'snapshots' ? { snapshot_ids: source.ids }
           : source ? { [source.kind]: source.items } : {}
         const { incident, link_results } = await createIncident({ title, ...links })
-        const results = [...link_results.events, ...link_results.alerts, ...link_results.snapshots]
+        const results = createdLinkResults(link_results)
         if (isLinked(results)) onLinked?.({ incidentId: incident.id, source, created: true })
         if (!mounted.current) return
         if (onCreated?.(incident.id, !wasHidden.current)) {
@@ -226,7 +228,7 @@ function IncidentLinkDialog({
           const links = item.kind === 'snapshots' ? { snapshot_ids: item.ids } : { [item.kind]: item.items }
           const { incident, link_results } = await createIncident({ title, ...links })
           targetId = incident.id
-          results = [...link_results.events, ...link_results.alerts, ...link_results.snapshots]
+          results = createdLinkResults(link_results)
         } else {
           results = (await addIncidentLinks(targetId, item)).results
         }

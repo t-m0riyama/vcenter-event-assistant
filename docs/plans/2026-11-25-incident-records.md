@@ -13,9 +13,9 @@
 | A | 本書 | マージ済み [PR #382](https://github.com/t-m0riyama/vcenter-event-assistant/pull/382) |
 | B | 表・移行・API・保持期間の削除 | マージ済み [PR #383](https://github.com/t-m0riyama/vcenter-event-assistant/pull/383) |
 | C | 画面（インシデントのタブと、各画面からの追加）と文書 | マージ済み [PR #384](https://github.com/t-m0riyama/vcenter-event-assistant/pull/384) |
-| 後続 | ログの紐付け: 表・移行・API（Issue #548、10 章） | 実装中 |
+| 後続 | ログの紐付け: 表・移行・API（Issue #548、10 章） | マージ済み [PR #607](https://github.com/t-m0riyama/vcenter-event-assistant/pull/607) |
 | 後続 | インシデント単位の調査資料の出力（Issue #548、11 章） | 実装済み |
-| 後続 | ログの紐付け: 画面（Issue #548） | 未着手 |
+| 後続 | ログの紐付け: 画面（Issue #548） | 実装済み |
 
 各 PR は単独でマージでき、テストが通る状態にする。
 

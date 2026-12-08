@@ -11,6 +11,8 @@ import { useTimeZone } from '../../datetime/useTimeZone'
 import { utcIsoToZonedLocalDateTimeInput, zonedLocalDateTimeToUtcIso } from '../../datetime/zonedLocalDateTime'
 import { severityLabel } from '../../events/severityLabels'
 import { useConfirmDialog } from '../../hooks/useConfirmDialog'
+import { logsAroundEvent } from '../../routing/correlationRange'
+import { logHeadline } from '../../utils/logText'
 import { timelineEntryHash } from '../../routing/timelineHash'
 import { toErrorMessage } from '../../utils/errors'
 import { TimelineExportControls } from '../timeline/TimelineExportControls'
@@ -29,7 +31,8 @@ const ENTRY_KIND_LABELS: Record<IncidentDetail['entries'][number]['kind'], strin
 
 const ENTRY_LIMIT_MESSAGE = 'メモが上限に達しました。新しいインシデントを作ってください'
 
-const UNLINK_TARGETS = { events: 'イベント', alerts: 'アラート', snapshots: 'スナップショット' } as const
+const UNLINK_TARGETS = { events: 'イベント', alerts: 'アラート', logs: 'ログ', snapshots: 'スナップショット' } as const
+const UNLINK_SOURCES = { events: 'イベント', alerts: 'アラートの履歴', logs: 'ログ' } as const
 
 function unlinkConfirm(kind: keyof typeof UNLINK_TARGETS): ConfirmOptions {
   return {
@@ -43,7 +46,7 @@ function unlinkConfirm(kind: keyof typeof UNLINK_TARGETS): ConfirmOptions {
       <>
         <p>この{UNLINK_TARGETS[kind]}の紐付けを外しますか？</p>
         <p>
-          インシデントに写した内容も削除されます。元の{kind === 'alerts' ? 'アラートの履歴' : 'イベント'}には影響しません。元が保持期間の削除で消えていると、紐付け直せません。
+          インシデントに写した内容も削除されます。元の{UNLINK_SOURCES[kind]}には影響しません。元が保持期間の削除で消えていると、紐付け直せません。
         </p>
       </>
     ),
@@ -70,7 +73,7 @@ function incidentDeleteConfirm(title: string): ConfirmOptions {
       <>
         <p>インシデント「{title}」を削除しますか？</p>
         <p>
-          経過、診断の結果、イベントとアラートの写し、スナップショットの紐付けも削除されます。元のイベントとアラートの履歴には影響しません。スナップショットは、ほかのインシデントに紐付いていなければ、通常の保持期間の設定に従って削除の対象になります。この操作は元に戻せません。
+          経過、診断の結果、イベント・アラート・ログの写し、スナップショットの紐付けも削除されます。元のイベント、アラートの履歴、ログには影響しません。スナップショットは、ほかのインシデントに紐付いていなければ、通常の保持期間の設定に従って削除の対象になります。この操作は元に戻せません。
         </p>
       </>
     ),
@@ -155,7 +158,7 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
     setError(null)
   }
 
-  const remove = async (kind: 'entries' | 'events' | 'alerts' | 'snapshots', id: number, options: ConfirmOptions) => {
+  const remove = async (kind: 'entries' | keyof typeof UNLINK_TARGETS, id: number, options: ConfirmOptions) => {
     if (!(await confirm(options))) return
     void run(async () => {
       try {
@@ -179,7 +182,7 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
     })
   }
 
-  const unlink = (kind: 'events' | 'alerts' | 'snapshots', id: number) => (
+  const unlink = (kind: keyof typeof UNLINK_TARGETS, id: number) => (
     <button type="button" className="btn btn--gray" disabled={busy} onClick={() => void remove(kind, id, unlinkConfirm(kind))}>外す</button>
   )
 
@@ -304,6 +307,32 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
         ))}
       </Records>
 
+      {/* 区画の順は、調査資料の出力の報告書（イベント → 通知 → ログ → スナップショット）に合わせる。 */}
+      <h3>紐付けたログ</h3>
+      <Records empty="紐付けたログはありません。">
+        {incident.logs.map((log) => (
+          <li key={log.id} id={`incident-${incident.id}-log-${log.id}`} tabIndex={-1}>
+            <strong>{log.host}</strong>
+            <div className="hint">
+              {[
+                `${format(log.effective_at)}${log.occurred_at ? '' : ' 発生時刻未解析（取得時刻）'}`,
+                log.vcenter_name,
+                log.log_kind,
+              ].filter(Boolean).join(' ・ ')}
+            </div>
+            <div className="incident-actions"><SeverityBadge severity={log.severity} /></div>
+            <LogMessage message={log.message} />
+            {log.message_truncated && <p className="hint">本文は保存時に切り詰めました（2,000 文字まで）</p>}
+            <div className="incident-actions">
+              {log.source_exists
+                ? <a className="timeline-link" href={logsAroundEvent(log.vcenter_id, log.effective_at)}>前後 5 分のログ</a>
+                : <span className="hint">元のログは削除されています</span>}
+              {canWrite && unlink('logs', log.id)}
+            </div>
+          </li>
+        ))}
+      </Records>
+
       <h3>紐付けたスナップショット</h3>
       <Records empty="紐付けたスナップショットはありません。">
         {incident.snapshots.map((snapshot) => (
@@ -346,6 +375,24 @@ function IncidentFields({ incident, format }: { incident: IncidentDetail; format
 
 function Records({ empty, children }: { empty: string; children: ReactNode[] }) {
   return children.length ? <ul className="incident-records">{children}</ul> : <p className="hint">{empty}</p>
+}
+
+const LOG_SUMMARY_LENGTH = 160
+
+/**
+ * ログの本文。1 行で短ければそのまま出し、長いか複数行なら最初の中身のある行だけを見せて、開くと全文を読める
+ * （ログのタブと同じ 160 文字）。見出しは `<bdi>` で囲い、本文の双方向の制御文字が周りの文字の並びを変えないようにする。
+ */
+function LogMessage({ message }: { message: string }) {
+  if (!message.includes('\n') && message.trim() !== '' && Array.from(message).length <= LOG_SUMMARY_LENGTH) {
+    return <p className="incident-text"><bdi>{message}</bdi></p>
+  }
+  return (
+    <details className="incident-log-message">
+      <summary><bdi>{logHeadline(message, LOG_SUMMARY_LENGTH)}</bdi></summary>
+      <pre>{message}</pre>
+    </details>
+  )
 }
 
 function SourceTimelineLink({ source, omitEntity = false }: {
