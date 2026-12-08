@@ -1,0 +1,707 @@
+"""VM とホストの状態の保存・保持期間・収集の状態を試験する（Issue #564 の PR C）。"""
+
+import hashlib
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from sqlalchemy import delete, select
+
+from vcenter_event_assistant.auth.timeutil import as_utc
+from vcenter_event_assistant.collectors.config_values import value_hash
+from vcenter_event_assistant.collectors.entity_state import EntityStateReadTimeout
+from vcenter_event_assistant.db.models import (
+    InventoryConfigDiff,
+    InventoryConfigState,
+    InventoryEntityState,
+    InventoryEntityStateChange,
+    InventorySyncState,
+    VCenter,
+)
+from vcenter_event_assistant.db.session import session_scope
+from vcenter_event_assistant.jobs.scheduler import purge_retention
+from vcenter_event_assistant.services import inventory
+from vcenter_event_assistant.services.entity_state import (
+    ENTITY_STATE_RULES,
+    EntityStateObservation,
+    ObservedEntity,
+    StateKeyRule,
+    apply_entity_states,
+    persist_entity_states,
+)
+from vcenter_event_assistant.settings import Settings
+from vcenter_event_assistant.settings_binding import require_settings
+
+T0 = datetime(2026, 12, 8, tzinfo=timezone.utc)
+T1 = T0 + timedelta(minutes=10)
+T2 = T1 + timedelta(minutes=10)
+T3 = T2 + timedelta(minutes=10)
+BOOT = "2026-12-01T03:00:00Z"
+
+
+async def add_center(name="test"):
+    async with session_scope() as session:
+        center = VCenter(name=name, host="vc.example", username="test", password="test")
+        session.add(center)
+    return center
+
+
+def vm(power="poweredOn", *, snapshots=0, name="vm", carry=(), extra=None):
+    values = {
+        ("vm.power", ""): {"power_state": power},
+        ("vm.tools", ""): {"running": "guestToolsRunning", "version": "guestToolsCurrent"},
+        ("vm.heartbeat", ""): {"status": "green"},
+        ("vm.snapshots", ""): {"count": snapshots, "oldest_created_at": None},
+    }
+    values.update(extra or {})
+    for key in carry:
+        values.pop((key, ""), None)
+    return ObservedEntity("VirtualMachine", name, values, set(carry))
+
+
+def host(boot=BOOT, *, maintenance=False, connection="connected", carry=()):
+    values = {
+        ("host.boot", ""): {"boot_time": boot},
+        ("host.maintenance", ""): {"in_maintenance": maintenance},
+        ("host.connection", ""): {"connection_state": connection},
+    }
+    for key in carry:
+        values.pop((key, ""), None)
+    return ObservedEntity("HostSystem", "esx", values, set(carry))
+
+
+def observe(start, entities, *, instance="instance", end=None, warnings=()):
+    return EntityStateObservation(
+        instance,
+        start,
+        end or start + timedelta(seconds=1),
+        entities,
+        list(warnings),
+    )
+
+
+async def save(center, observation):
+    async with session_scope() as session:
+        await persist_entity_states(session, center.id, observation)
+
+
+async def stored(center):
+    async with session_scope() as session:
+        rows = await session.scalars(
+            select(InventoryEntityState).where(InventoryEntityState.vcenter_id == center.id)
+        )
+        changes = await session.scalars(
+            select(InventoryEntityStateChange)
+            .where(InventoryEntityStateChange.vcenter_id == center.id)
+            .order_by(InventoryEntityStateChange.id)
+        )
+        status = await session.get(InventorySyncState, center.id)
+        return (
+            {(row.moid, row.key, row.element): row for row in rows},
+            list(changes),
+            status,
+        )
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_first_sync_and_new_vm_create_rows_without_changes(incident_db):
+    center = await add_center()
+    await save(center, observe(T0, {"vm-1": vm(), "host-1": host()}))
+    rows, changes, status = await stored(center)
+    assert len(rows) == 7 and changes == []
+    assert rows[("vm-1", "vm.power", "")].value == {"power_state": "poweredOn"}
+    assert rows[("vm-1", "vm.power", "")].entity_type == "VirtualMachine"
+    assert all(as_utc(row.verified_at) == T0 and not row.truncated for row in rows.values())
+    assert status.state_instance_uuid == "instance"
+    assert as_utc(status.state_first_success_at) == T0 + timedelta(seconds=1)
+    assert as_utc(status.state_last_started_at) == T0
+    assert status.state_object_count == 2
+
+    await save(center, observe(T1, {"vm-1": vm(), "vm-2": vm(), "host-1": host()}))
+    rows, changes, _ = await stored(center)
+    assert len(rows) == 11 and changes == []
+    assert as_utc(rows[("vm-2", "vm.power", "")].verified_at) == T1
+    assert as_utc(rows[("vm-1", "vm.power", "")].verified_at) == T1
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_changed_value_writes_one_change_and_same_value_writes_none(incident_db):
+    center = await add_center()
+    await save(center, observe(T0, {"vm-1": vm(snapshots=1)}))
+    await save(center, observe(T1, {"vm-1": vm(snapshots=1)}))
+    rows, changes, _ = await stored(center)
+    assert changes == []
+    assert len(rows) == 4
+
+    # 最後のスナップショットを消すと 1 から 0 への変化が残る（3.3）。
+    await save(center, observe(T2, {"vm-1": vm(snapshots=0, name="renamed")}, end=T2 + timedelta(seconds=5)))
+    rows, (change,), _ = await stored(center)
+    assert (change.moid, change.key, change.element, change.kind) == ("vm-1", "vm.snapshots", "", "change")
+    assert json.loads(change.old_value) == {"count": 1, "oldest_created_at": None}
+    assert json.loads(change.new_value) == {"count": 0, "oldest_created_at": None}
+    assert as_utc(change.changed_after) == T1
+    assert as_utc(change.observed_at) == T2 + timedelta(seconds=5)
+    assert change.occurred_at is None and change.truncated is False
+    assert (change.entity_type, change.entity_name) == ("VirtualMachine", "renamed")
+    assert rows[("vm-1", "vm.snapshots", "")].value["count"] == 0
+    assert rows[("vm-1", "vm.power", "")].entity_name == "renamed"
+
+
+async def test_carried_over_key_keeps_value_and_verified_at_until_read_again():
+    center = await add_center()
+    await save(center, observe(T0, {"vm-1": vm()}))
+    await save(center, observe(T1, {"vm-1": vm(carry=("vm.heartbeat",))}))
+    rows, changes, _ = await stored(center)
+    assert changes == []
+    assert as_utc(rows[("vm-1", "vm.heartbeat", "")].verified_at) == T0
+    assert as_utc(rows[("vm-1", "vm.power", "")].verified_at) == T1
+
+    await save(
+        center,
+        observe(T2, {"vm-1": vm(extra={("vm.heartbeat", ""): {"status": "red"}})}),
+    )
+    _, (change,), _ = await stored(center)
+    assert change.key == "vm.heartbeat"
+    # 再び読めた回の変化の幅は、持ち越しの前に確かめた時刻から始まる（3.3）。
+    assert as_utc(change.changed_after) == T0
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_disconnected_host_boot_is_carried_and_reboot_after_reconnect(incident_db):
+    center = await add_center()
+    await save(center, observe(T0, {"host-1": host()}))
+    await save(
+        center,
+        observe(T1, {"host-1": host(connection="notResponding", carry=("host.boot", "host.maintenance"))}),
+    )
+    rows, changes, _ = await stored(center)
+    assert changes == []  # host.connection は履歴に残さない
+    assert rows[("host-1", "host.connection", "")].value == {"connection_state": "notResponding"}
+    assert as_utc(rows[("host-1", "host.boot", "")].verified_at) == T0
+
+    await save(center, observe(T2, {"host-1": host(boot="2026-12-08T00:15:00Z")}))
+    rows, (change,), _ = await stored(center)
+    assert change.kind == "reboot" and change.key == "host.boot"
+    assert as_utc(change.occurred_at) == datetime(2026, 12, 8, 0, 15, tzinfo=timezone.utc)
+    assert as_utc(change.changed_after) == T0
+    assert json.loads(change.new_value) == {"boot_time": "2026-12-08T00:15:00Z"}
+    assert rows[("host-1", "host.boot", "")].value == {"boot_time": "2026-12-08T00:15:00Z"}
+
+
+@pytest.mark.parametrize(
+    ("seconds", "reboot"), [(59, False), (60, True), (61, True), (-59, False)]
+)
+async def test_boot_time_within_sixty_seconds_is_not_a_change(seconds, reboot):
+    center = await add_center()
+    await save(center, observe(T0, {"host-1": host()}))
+    moved = datetime(2026, 12, 1, 3, tzinfo=timezone.utc) + timedelta(seconds=seconds)
+    await save(center, observe(T1, {"host-1": host(boot=moved.isoformat().replace("+00:00", "Z"))}))
+    rows, changes, status = await stored(center)
+    row = rows[("host-1", "host.boot", "")]
+    assert as_utc(row.verified_at) == T1
+    if reboot:
+        (change,) = changes
+        assert change.kind == "reboot" and as_utc(change.occurred_at) == moved
+        assert row.value == {"boot_time": moved.isoformat().replace("+00:00", "Z")}
+    else:
+        assert changes == []
+        assert row.value == {"boot_time": BOOT}
+        assert status.state_last_warning is None
+
+
+async def test_boot_time_going_back_replaces_value_without_a_change_and_warns():
+    center = await add_center()
+    await save(center, observe(T0, {"host-1": host()}))
+    await save(center, observe(T1, {"host-1": host(boot="2026-12-01T02:00:00Z")}))
+    rows, changes, status = await stored(center)
+    assert changes == []
+    assert rows[("host-1", "host.boot", "")].value == {"boot_time": "2026-12-01T02:00:00Z"}
+    assert "起動時刻" in status.state_last_warning
+    assert as_utc(status.state_last_warning_at) == T1 + timedelta(seconds=1)
+
+
+async def test_unknown_boot_time_falls_back_to_a_plain_change():
+    center = await add_center()
+    await save(center, observe(T0, {"host-1": host(boot=None)}))
+    await save(center, observe(T1, {"host-1": host()}))
+    _, (change,), _ = await stored(center)
+    assert change.kind == "change" and change.occurred_at is None
+
+
+async def test_vm_power_and_maintenance_are_kept_in_history():
+    center = await add_center()
+    await save(center, observe(T0, {"vm-1": vm(), "host-1": host()}))
+    await save(center, observe(T1, {"vm-1": vm("poweredOff"), "host-1": host(maintenance=True)}))
+    _, changes, _ = await stored(center)
+    assert sorted(change.key for change in changes) == ["host.maintenance", "vm.power"]
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_vanished_element_is_removed_and_recorded_for_history_keys(incident_db):
+    center = await add_center()
+    rules = {
+        "test.sensor": StateKeyRule(elements=True),
+        "test.quiet": StateKeyRule(elements=True, history=False),
+    }
+
+    def entity(*elements):
+        values = {}
+        for element in elements:
+            values[("test.sensor", element)] = {"health": "green"}
+            values[("test.quiet", element)] = {"reading": 1}
+        return ObservedEntity("HostSystem", "esx", values)
+
+    async def apply(start, entities):
+        async with session_scope() as session:
+            return await apply_entity_states(
+                session, center.id, observe(start, entities), rules, reset=False
+            )
+
+    await apply(T0, {"host-1": entity("a", "b")})
+    await apply(T1, {"host-1": entity("a")})
+    rows, (removed,), _ = await stored(center)
+    assert set(rows) == {("host-1", "test.sensor", "a"), ("host-1", "test.quiet", "a")}
+    assert (removed.key, removed.element, removed.kind) == ("test.sensor", "b", "removed")
+    assert json.loads(removed.old_value) == {"health": "green"}
+    assert removed.new_value is None
+    assert as_utc(removed.changed_after) == T0
+
+    # 対象が持ち越しなら、要素が見えなくても消さない。
+    held = ObservedEntity("HostSystem", "esx", {}, {"test.sensor", "test.quiet"})
+    await apply(T2, {"host-1": held})
+    rows, changes, _ = await stored(center)
+    assert len(rows) == 2 and len(changes) == 1
+
+    # 対象そのものが見えなくなったら、行だけを消す。
+    await apply(T3, {})
+    rows, changes, _ = await stored(center)
+    assert rows == {} and len(changes) == 1
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_value_over_the_key_limit_is_summarized_and_change_text_is_cut(incident_db):
+    center = await add_center()
+    rules = {
+        "test.big": StateKeyRule(
+            elements=True,
+            max_value_bytes=16 * 1024,
+            summarize=lambda value: {"path_count": len(value["paths"])},
+        ),
+        "test.small": StateKeyRule(),
+    }
+
+    async def apply(start, big, small):
+        entity = ObservedEntity(
+            "HostSystem",
+            "esx",
+            {("test.big", "lun"): {"paths": big}, ("test.small", ""): {"text": small}},
+        )
+        async with session_scope() as session:
+            await apply_entity_states(
+                session, center.id, observe(start, {"host-1": entity}), rules, reset=False
+            )
+
+    await apply(T0, ["p" * 100] * 10, "a")
+    rows, _, _ = await stored(center)
+    assert rows[("host-1", "test.big", "lun")].truncated is False
+
+    huge = ["p" * 100] * 200  # 20 KB を超える
+    await apply(T1, huge, "b" * 2000)
+    rows, changes, _ = await stored(center)
+    big = rows[("host-1", "test.big", "lun")]
+    assert big.truncated is True and big.value == {"path_count": 200}
+    small = rows[("host-1", "test.small", "")]
+    # 1,024 バイトの上限は既定の要約に置き換わる。今の値の JSON は切り詰めない。
+    assert small.truncated is True
+    assert small.value == {
+        "truncated": True,
+        "bytes": len(json.dumps({"text": "b" * 2000}, separators=(",", ":"))),
+        "hash": value_hash({"text": "b" * 2000})[:16],
+    }
+    assert small.value_hash == value_hash({"text": "b" * 2000})
+    by_key = {change.key: change for change in changes}
+    assert by_key["test.big"].truncated is True
+    assert json.loads(by_key["test.big"].new_value) == {"path_count": 200}
+    assert by_key["test.small"].truncated is True
+    assert len(by_key["test.small"].new_value) <= 1024
+
+    # 要約の中身が変わっても、元の値のハッシュで変化に気づく。
+    await apply(T2, huge[:-1] + ["q" * 100], "b" * 2000)
+    _, changes, _ = await stored(center)
+    assert [change.key for change in changes].count("test.big") == 2
+
+    await apply(T3, ["p"], "c")
+    rows, _, _ = await stored(center)
+    assert rows[("host-1", "test.big", "lun")].truncated is False
+    assert rows[("host-1", "test.big", "lun")].value == {"paths": ["p"]}
+    assert rows[("host-1", "test.small", "")].truncated is False
+
+
+async def test_raising_the_key_limit_restores_the_full_value_without_a_change():
+    center = await add_center()
+    entity = ObservedEntity("HostSystem", "esx", {("test.big", ""): {"text": "a" * 2000}})
+    for t, limit in ((T0, 1024), (T1, 16 * 1024)):
+        async with session_scope() as session:
+            await apply_entity_states(
+                session,
+                center.id,
+                observe(t, {"host-1": entity}),
+                {"test.big": StateKeyRule(max_value_bytes=limit)},
+                reset=False,
+            )
+    rows, changes, _ = await stored(center)
+    row = rows[("host-1", "test.big", "")]
+    assert row.truncated is False and row.value == {"text": "a" * 2000}
+    assert changes == []
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_long_element_is_replaced_with_the_hash_prefix(incident_db):
+    center = await add_center()
+    element = "x" * 513
+    rules = {"test.sensor": StateKeyRule(elements=True)}
+    entity = ObservedEntity("HostSystem", "esx", {("test.sensor", element): {"health": "green"}})
+    async with session_scope() as session:
+        await apply_entity_states(
+            session, center.id, observe(T0, {"host-1": entity}), rules, reset=False
+        )
+    rows, _, _ = await stored(center)
+    ((moid, key, stored_element), row), = rows.items()
+    assert stored_element == hashlib.sha256(element.encode()).hexdigest()[:32]
+    assert row.value == {"health": "green", "element": element}
+
+    exact = "y" * 512
+    entity = ObservedEntity("HostSystem", "esx", {("test.sensor", exact): {"health": "green"}})
+    async with session_scope() as session:
+        await apply_entity_states(
+            session, center.id, observe(T1, {"host-1": entity}), rules, reset=False
+        )
+    rows, _, _ = await stored(center)
+    assert set(rows) == {("host-1", "test.sensor", exact)}
+
+
+async def _foreign_rows(center):
+    async with session_scope() as session:
+        session.add(
+            InventoryEntityState(
+                vcenter_id=center.id,
+                moid="host-1",
+                entity_type="HostSystem",
+                entity_name="esx",
+                key="storage.lun",
+                element="naa.1",
+                format=1,
+                value={"paths": []},
+                value_hash="h",
+                truncated=False,
+                verified_at=T0,
+            )
+        )
+        session.add(
+            InventoryConfigState(
+                vcenter_id=center.id,
+                moid="host-1",
+                category="host_build",
+                entity_type="HostSystem",
+                entity_name="esx",
+                format=1,
+                value={"build": "1"},
+                value_hash="h",
+                verified_at=T0,
+            )
+        )
+
+
+async def _foreign_counts(center):
+    async with session_scope() as session:
+        lun = await session.scalar(
+            select(InventoryEntityState.id).where(InventoryEntityState.key == "storage.lun")
+        )
+        config = await session.scalar(select(InventoryConfigState.id))
+        return lun is not None, config is not None
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_instance_change_resets_only_this_jobs_keys(incident_db):
+    center = await add_center()
+    await _foreign_rows(center)
+    await save(center, observe(T0, {"vm-1": vm(snapshots=1), "host-1": host()}))
+    await save(center, observe(T1, {"vm-1": vm(snapshots=0), "host-1": host()}, instance="other"))
+    rows, changes, status = await stored(center)
+    assert changes == []  # 入れ替わった後は初回と同じ
+    assert as_utc(rows[("vm-1", "vm.snapshots", "")].verified_at) == T1
+    assert ("host-1", "storage.lun", "naa.1") in rows
+    assert await _foreign_counts(center) == (True, True)
+    assert status.state_instance_uuid == "other"
+    assert as_utc(status.state_first_success_at) == T1 + timedelta(seconds=1)
+
+
+async def test_removing_entities_and_elements_leaves_other_keys():
+    center = await add_center()
+    await _foreign_rows(center)
+    await save(center, observe(T0, {"vm-1": vm(), "host-1": host()}))
+    await save(center, observe(T1, {}))
+    rows, changes, _ = await stored(center)
+    assert set(rows) == {("host-1", "storage.lun", "naa.1")}
+    assert changes == []
+    assert await _foreign_counts(center) == (True, True)
+
+
+async def test_cleared_key_removes_the_row_without_a_change():
+    center = await add_center()
+    await save(center, observe(T0, {"host-1": host()}))
+    entity = host()
+    del entity.values[("host.connection", "")]
+    entity.cleared.add("host.connection")
+    await save(center, observe(T1, {"host-1": entity}, warnings=["host.connection を読めませんでした。"]))
+    rows, changes, status = await stored(center)
+    assert ("host-1", "host.connection", "") not in rows
+    assert changes == []  # host.connection は履歴に残さない
+    assert "host.connection を読めませんでした。" in status.state_last_warning
+
+
+async def test_mass_change_warning_is_counted_per_key():
+    center = await add_center()
+    vms = {f"vm-{i}": vm() for i in range(20)}
+    await save(center, observe(T0, vms))
+    off = {
+        moid: vm("poweredOff", extra={("vm.heartbeat", ""): {"status": "gray", "reason": "powered_off"}})
+        if i < 10
+        else vm()
+        for i, moid in enumerate(vms)
+    }
+    await save(center, observe(T1, off))
+    _, _, status = await stored(center)
+    assert "vm.power の状態が比較した 20 件のうち 10 件で変わりました。" in status.state_last_warning
+    assert "vm.heartbeat の状態が比較した 20 件のうち 10 件で変わりました。" in status.state_last_warning
+    assert "vm.tools" not in status.state_last_warning
+
+
+async def test_success_does_not_touch_config_or_relation_status():
+    center = await add_center()
+    async with session_scope() as session:
+        session.add(
+            InventorySyncState(
+                vcenter_id=center.id,
+                last_success_at=T0,
+                config_last_success_at=T0,
+                config_last_error="kept",
+            )
+        )
+    await save(center, observe(T1, {"vm-1": vm()}))
+    _, _, status = await stored(center)
+    assert as_utc(status.last_success_at) == T0
+    assert as_utc(status.config_last_success_at) == T0
+    assert status.config_last_error == "kept"
+    assert status.config_first_success_at is None and status.config_instance_uuid is None
+    assert as_utc(status.state_last_success_at) == T1 + timedelta(seconds=1)
+
+
+async def test_failure_record_writes_only_state_columns_and_keeps_started_at():
+    center = await add_center()
+    await save(center, observe(T0, {"vm-1": vm()}))
+    settings = require_settings()
+    await inventory.record_entity_state_failure(settings, center.id, EntityStateReadTimeout())
+    _, _, status = await stored(center)
+    assert status.state_last_error == (
+        "EntityStateReadTimeout: 状態の読み取りがタイムアウトしました。"
+    )
+    assert status.state_last_failure_at is not None
+    # 失敗しても、最後に成功した観測の読み始めの時刻は動かない（持ち越しの判定に使う）。
+    assert as_utc(status.state_last_started_at) == T0
+    assert as_utc(status.state_last_success_at) == T0 + timedelta(seconds=1)
+    assert status.last_failure_at is None and status.last_error is None
+    assert status.config_last_failure_at is None and status.config_last_error is None
+
+
+async def test_failure_record_for_a_deleted_vcenter_does_not_recreate_status():
+    center = await add_center()
+    async with session_scope() as session:
+        await session.execute(delete(VCenter).where(VCenter.id == center.id))
+    await inventory.record_entity_state_failure(
+        require_settings(), center.id, inventory.EntityStateReadMissing()
+    )
+    _, _, status = await stored(center)
+    assert status is None
+
+
+async def test_deleting_the_vcenter_removes_states_and_changes():
+    center = await add_center()
+    await save(center, observe(T0, {"vm-1": vm()}))
+    await save(center, observe(T1, {"vm-1": vm("poweredOff")}))
+    async with session_scope() as session:
+        await session.execute(delete(VCenter).where(VCenter.id == center.id))
+    rows, changes, _ = await stored(center)
+    assert rows == {} and changes == []
+
+
+@pytest.mark.parametrize("retention_days", [1, 30])
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_state_retention_removes_only_old_state_changes(
+    monkeypatch, retention_days, incident_db
+):
+    center = await add_center()
+    cutoff = T3 - timedelta(days=retention_days)
+    older = cutoff - timedelta(microseconds=1)
+    start = older - timedelta(days=1)
+    await save(center, observe(start, {"vm-1": vm("poweredOn")}, end=start))
+    await save(center, observe(older, {"vm-1": vm("poweredOff")}, end=older))
+    await save(center, observe(cutoff, {"vm-1": vm("poweredOn")}, end=cutoff))
+    async with session_scope() as session:
+        session.add(
+            InventoryConfigDiff(
+                vcenter_id=center.id,
+                moid="vm-1",
+                category="vm_config",
+                entity_type="VirtualMachine",
+                entity_name="vm",
+                truncated=False,
+                changed_after=start,
+                observed_at=older,
+            )
+        )
+    monkeypatch.setattr(inventory, "utcnow", lambda: T3)
+    settings = require_settings().model_copy(
+        update={
+            "event_retention_days": 7,
+            "inventory_config_retention_days": 3650,
+            "inventory_state_enabled": False,
+            "inventory_state_retention_days": retention_days,
+        }
+    )
+    await purge_retention(settings)
+    rows, (change,), _ = await stored(center)
+    assert as_utc(change.observed_at) == cutoff
+    assert len(rows) == 4
+    async with session_scope() as session:
+        assert await session.scalar(select(InventoryConfigDiff.id)) is not None
+
+
+async def test_change_period_check_constraint():
+    from sqlalchemy.exc import IntegrityError
+
+    center = await add_center()
+    with pytest.raises(IntegrityError):
+        async with session_scope() as session:
+            session.add(
+                InventoryEntityStateChange(
+                    vcenter_id=center.id,
+                    moid="vm-1",
+                    entity_type="VirtualMachine",
+                    entity_name="vm",
+                    key="vm.power",
+                    element="",
+                    kind="change",
+                    truncated=False,
+                    changed_after=T1,
+                    observed_at=T0,
+                )
+            )
+
+
+def test_rules_cover_the_seven_keys_and_only_connection_skips_history():
+    assert set(ENTITY_STATE_RULES) == {
+        "vm.power", "vm.tools", "vm.heartbeat", "vm.snapshots",
+        "host.boot", "host.maintenance", "host.connection",
+    }
+    assert {key for key, rule in ENTITY_STATE_RULES.items() if not rule.history} == {
+        "host.connection"
+    }
+    assert {key for key, rule in ENTITY_STATE_RULES.items() if rule.compare != "hash"} == {
+        "host.boot"
+    }
+    assert all(rule.max_value_bytes == 1024 for rule in ENTITY_STATE_RULES.values())
+    assert not any(rule.elements for rule in ENTITY_STATE_RULES.values())
+    assert {
+        key: rule.entity_types for key, rule in ENTITY_STATE_RULES.items()
+    } == {
+        **dict.fromkeys(("vm.power", "vm.tools", "vm.heartbeat", "vm.snapshots"), frozenset({"VirtualMachine"})),
+        **dict.fromkeys(("host.boot", "host.maintenance", "host.connection"), frozenset({"HostSystem"})),
+    }
+
+
+def test_state_settings_defaults_and_lower_bound():
+    assert Settings.model_fields["inventory_state_enabled"].default is True
+    assert Settings.model_fields["inventory_state_retention_days"].default == 30
+    assert Settings(inventory_state_retention_days=1).inventory_state_retention_days == 1
+    with pytest.raises(ValueError, match="greater than or equal to 1"):
+        Settings(inventory_state_retention_days=0)
+
+
+def _broken(change):
+    entity = vm()
+    change(entity)
+    return entity
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda e: e.values.pop(("vm.tools", "")), "vm.tools"),
+        (lambda e: e.carry_over.add("vm.power"), "vm.power"),
+        (lambda e: e.carry_over.add("storage.lun"), "storage.lun"),
+        (lambda e: e.cleared.add("storage.lun"), "storage.lun"),
+        (lambda e: e.cleared.add("vm.power"), "vm.power"),
+        (lambda e: e.values.update({("vm.power", "x"): {"power_state": "poweredOn"}}), "vm.power"),
+        (lambda e: e.values.update({("storage.lun", ""): {}}), "storage.lun"),
+        (lambda e: e.values.update({("host.boot", ""): {"boot_time": None}}), "host.boot"),
+        (lambda e: e.carry_over.add("host.boot"), "host.boot"),
+    ],
+)
+async def test_every_key_must_be_observed_carried_or_cleared(change, message):
+    center = await add_center()
+    await save(center, observe(T0, {"vm-1": vm()}))
+    with pytest.raises(ValueError, match=message.replace(".", r"\.")):
+        await save(center, observe(T1, {"vm-1": _broken(change)}))
+    rows, changes, status = await stored(center)
+    assert len(rows) == 4 and changes == []
+    assert as_utc(status.state_last_started_at) == T0
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_reset_keeps_the_change_history(incident_db):
+    center = await add_center()
+    await save(center, observe(T0, {"vm-1": vm()}))
+    await save(center, observe(T1, {"vm-1": vm("poweredOff")}))
+    await save(center, observe(T2, {"vm-1": vm("poweredOn")}, instance="other"))
+    rows, (change,), _ = await stored(center)
+    assert change.key == "vm.power" and as_utc(change.changed_after) == T0
+    assert rows[("vm-1", "vm.power", "")].value == {"power_state": "poweredOn"}
+
+
+async def test_default_summary_keeps_the_element_and_tells_same_sized_values_apart():
+    center = await add_center()
+    rules = {"test.big": StateKeyRule(elements=True)}
+    element = "z" * 600
+
+    async def apply(start, text):
+        entity = ObservedEntity("HostSystem", "esx", {("test.big", element): {"text": text}})
+        async with session_scope() as session:
+            await apply_entity_states(
+                session, center.id, observe(start, {"host-1": entity}), rules, reset=False
+            )
+
+    await apply(T0, "a" * 2000)
+    await apply(T1, "b" * 2000)
+    rows, (change,), _ = await stored(center)
+    (row,) = rows.values()
+    assert row.value["element"] == element[:128] and row.value["element_truncated"] is True
+    assert row.value["truncated"] is True
+    assert change.old_value != change.new_value
+
+
+@pytest.mark.parametrize("length", [600, 10_000])
+async def test_default_summary_stays_within_the_value_limit(length):
+    # 長い要素を値に写しても、要約は上限（既定 1,024 バイト）を超えない。
+    center = await add_center()
+    rules = {"test.big": StateKeyRule(elements=True)}
+    element = "あ" * length
+    entity = ObservedEntity("HostSystem", "esx", {("test.big", element): {"text": "a" * 2000}})
+    async with session_scope() as session:
+        await apply_entity_states(
+            session, center.id, observe(T0, {"host-1": entity}), rules, reset=False
+        )
+    rows, _, _ = await stored(center)
+    (row,) = rows.values()
+    assert row.truncated is True
+    assert len(json.dumps(row.value, ensure_ascii=False).encode("utf-8")) <= 1024

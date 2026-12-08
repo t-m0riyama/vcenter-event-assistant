@@ -14,7 +14,7 @@
 |---|---|---|
 | A | 本書（改訂 3） | レビュー中 |
 | B | 実機の確かめの道具（`scripts/probe_entity_state.py` とテスト）。表と保存には触れない | 実装済み（PR #598）。検証用の vCenter で流し、結果を 9 章に追記した。2.4 の 6 は決定済み |
-| C | 状態の表（`inventory_entity_states`・`inventory_entity_state_changes`）、移行、保存、保持期間、収集の状態の列、テスト | 未着手（B の結果と 2.3 の決定の後） |
+| C | 状態の表（`inventory_entity_states`・`inventory_entity_state_changes`）、移行、保存、保持期間、収集の状態の列、テスト | 実装済み。模擬（`mocks/mock_inventory.py`）と、正規化の規則のテスト（`reason = powered_off`、missingSet）は D に回した |
 | D | 読み取り（関係の直後）、締め切りの取り分、正規化、スレッドの配線、有効フラグの分岐、モック、テスト | 未着手 |
 | E | API（対象の状態、要注意の VM、変化の一覧、収集の状態）、文書、CHANGELOG | 未着手 |
 | F | スナップショットの大きさ（`layoutEx`） | 未着手（任意。E の後、実機の確かめの後） |

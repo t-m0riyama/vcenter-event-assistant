@@ -5,7 +5,9 @@
     "InventoryReadStillRunning: 前回の読み取りがまだ実行中です。",
     "InventoryWorkerUnavailable: 専用スレッドに空きがありません。",
     "InventoryReadsClosed: インベントリの読み取り受付は終了しました。",
-    "ConfigReadMissing: 構成の読み取り結果を受け取れませんでした。"
+    "ConfigReadMissing: 構成の読み取り結果を受け取れませんでした。",
+    "EntityStateReadTimeout: 状態の読み取りがタイムアウトしました。",
+    "EntityStateReadMissing: 状態の読み取り結果を受け取れませんでした。"
   ],
   "worker": [
     "ResponseTooLarge: collector execution failed",

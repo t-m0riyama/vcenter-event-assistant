@@ -117,6 +117,22 @@ vCenter 取得など **ブロッキング処理**は `services/ingestion.py` の
 4. 接続済みのセッションを [`fetch_events_from_connection_blocking(si, since=...)`](../../src/vcenter_event_assistant/collectors/events.py) に渡す。pytest では、テストモジュール内で [共通の `_mock_vcenter_host_dns`](../../tests/conftest.py) を何もしない fixture で上書きすれば、シミュレーターへの接続に通常のリゾルバーを使える。
 5. 一時 DB に `VCenter` を作り、収集した辞書を `EventInput` に変換して [`persist_events`](../../src/vcenter_event_assistant/services/ingestion.py) で保存する。保存された時刻を基に `POST /api/incident-timeline/view` の期間を指定する。タイムラインの終了時刻は秒単位に切り捨てられるので、最後の保存時刻より後の秒を指定する。
 
+### VM とホストの状態の表と保存の規則
+
+Issue #564 の状態の記録は、構成の記録（`inventory_config_states`・`inventory_config_diffs`）とは別の表に書く。理由と規則の正本は [計画書](../plans/2026-12-08-entity-state.md) の 2.1・3 章・4 章である。
+
+- **表:** 今の値は `inventory_entity_states`（`(vcenter_id, moid, key, element)` で一意。要素の無いキーは `element` が空文字で、NULL にしない）。変化は `inventory_entity_state_changes`（`kind` は `change`・`reboot`・`removed`・`summary`。`occurred_at` はホストの時計の時刻で、`changed_after`・`observed_at` はアプリの時計）。収集の状態は `inventory_sync_states` の `state_*` の列で、VM とホストのジョブ専用である。ほかの状態のジョブ（Issue #562 など）は自分の収集の状態の表を持つ。
+- **保存の関数:** `services/entity_state.py` の `apply_entity_states` が、渡された規則（`StateKeyRule`）のキーの集合だけを対象にする。再設定、要素の消去、対象の消去のどれも、集合の外のキーの行には触れない。`persist_entity_states` は VM とホストのジョブの 7 キー（`ENTITY_STATE_RULES`）で呼び、成功を `state_*` に記録する。失敗は `services/inventory.py` の `record_entity_state_failure` が `state_last_failure_at`・`state_last_error` だけに書く（`state_last_started_at` は成功のときだけ書く）。
+- **観測の渡し方:** 要素を持たないキー（`StateKeyRule.elements` が偽）は、対象の種類（`entity_types`）に当てはまるものをすべて、値（`values`）・持ち越し（`carry_over`）・消去（`cleared`）のちょうど 1 つで渡す。どれにも無い、2 つに入っている、規則に無いキーがある、のどれかなら `ValueError` にして、行を黙って消さない。意図して行を消すとき（`host.connection` を読めなかったなど）は `cleared` に入れる。
+- **呼び出し元（PR D）への条件:**
+  - 切断中の対象も `entities` に入れ、`host.connection` 以外の全キーを `carry_over` にする。`entities` から外した対象は、見えなくなったものとして行がすべて消える（構成の記録と同じ）。
+  - 読み取りが 0 件の観測や途中で失敗した観測を、成功として渡さない。
+  - 関係の保存とは別の `session_scope` で、vCenter ごとのロックの内側で呼ぶ。同じセッションで呼ぶと、状態の保存の失敗が関係の保存まで巻き戻す。
+- **変化の規則:** 新しく作られた行は変化を作らない。持ち越しのキーは値も `verified_at` も動かさない。対象が見えていて要素が消えたら行を消し、履歴に残すキーでは `removed` を作る。対象そのものが消えたら行だけを消す。`host.boot` は 60 秒未満の差を変化にせず、60 秒以上進んだら `reboot`、戻ったら値だけを入れ替えて警告する。許容差の内側では値を更新しないため、小さなずれが積もって、保存済みの値との差が 60 秒に達した回に `reboot` になる。
+- **値の大きさ:** キーごとの上限（既定 1,024 バイト）を超えた今の値は、切り詰めずに要約へ置き換え、`truncated` を真にする。既定の要約は大きさ・元の値のハッシュの先頭 16 文字・値が持っていた `element` を残す。`value_hash` は要約の前の値から作る（`collectors/config_values.py` の `value_hash`）。変化の行の `old_value`・`new_value` だけを 1,024 文字で切る。要素が 512 文字を超えたら SHA-256 の先頭 32 文字にし、元の要素は値の `element` に入れる。
+- **保持期間:** 変化の行は `INVENTORY_STATE_RETENTION_DAYS` で `purge_old_inventory` が消す。今の値は時刻では消さない。再設定（`state_instance_uuid` の変化）も今の値だけを消し、変化の行は残す。
+- **後続の Issue のための制限:** 今の口では、「値は更新するが、見えない要素は消さない」観測（Issue #562 の軽い読み取り）と、「特定の対象を、見えない対象の削除から外す」こと（Issue #565 の `ServiceInstance`）を表せない。後続の PR で `apply_entity_states` に引数を足す。
+
 ## 4. 依存関係（概略）
 
 ```mermaid

@@ -51,6 +51,7 @@
 
 ### 追加
 
+- VM とホストの現在の状態（スナップショット、VMware Tools、ハートビート、電源、ホストの起動時刻・メンテナンスモード・接続の状態）を記録するための表 `inventory_entity_states`・`inventory_entity_state_changes` と、設定 `INVENTORY_STATE_ENABLED`（既定 `true`）・`INVENTORY_STATE_RETENTION_DAYS`（既定 30 日、最小 1 日。変化の履歴の保持期間）を追加した（Issue #564）。状態の読み取りは今後のリリースで追加するため、この版では状態は記録されない。[バックエンド運用ガイド](docs/operations/backend-operations.md#vm-とホストの状態の記録)
 - 概要の先頭に「対処が必要なもの」を追加した（Issue #542）。発火中のアラート・vCenter の重大アラーム・直近 24 時間に検知した障害パターン・未解決のインシデントの件数と先頭の 3 行を示し、各行から起点付きのタイムラインかインシデントの詳細を開く。該当が無いときは、何を確かめた結果かを 1 行で示す（アラームの収集が無効なら、確かめていないと示す）。区画ごとに読み込み、1 つが失敗してもほかの区画と概要の本体は表示する。API に `GET /api/dashboard/firing-alerts` と `GET /api/dashboard/detected-patterns`（判定は 60 秒の間プロセスの中で使い回し、使い回しが切れたときに要求が重なっても判定は 1 回にまとめる）を追加した。アラームとタスクの収集が無効のときは、概要の「現在のアラーム」「実行中のタスク」を表ではなく 1 行の案内にし、要注意イベントの表の後に移した。
 - イベント一覧と概要の要注意イベントに「対象」の列を追加した（Issue #543）。対象名を押すと、その vCenter と対象で絞ったタイムラインを開く。vCenter を 2 台以上登録しているときは、対象の下に vCenter 名を添える。イベント一覧の絞り込みに「対象（含む）」を、`GET /api/events` に `entity_contains`（対象名の部分一致）を追加した。
 - 新しく取り込むイベントは、`EventEx` の引数（キーと値の組）を `events.arguments` に JSON で、fault の型の名前（`vim.fault.InvalidState` など）を `events.fault_type` に保存する（Issue #570）。上限（引数 32 個、キー 128 文字、値 1,024 文字、全体 4,096 バイト）を超えた分と重複したキーの値は切り、`events.arguments_truncated` に記録する。保存済みの行は NULL のままで、後から補完しない。完了タスクは、失敗と取り消しの理由の型の名前を `events.fault_type` に保存する。PDL の検知は、本文からデバイス ID を取り出せないときだけ、引数 `1` のデバイス ID の形の値を使う。viewer 以上で使える `GET /api/events/{event_id}` を追加し、1 件の詳細に引数と fault の型を返す（一覧の応答には出さない）。ダイジェスト・チャット・調査資料には、まだ渡さない。

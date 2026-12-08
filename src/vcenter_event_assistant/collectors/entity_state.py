@@ -32,3 +32,7 @@ ENTITY_STATE_PATHS: dict[Any, tuple[str, ...]] = {
     vim.VirtualMachine: VM_STATE_PATHS,
     vim.HostSystem: HOST_STATE_PATHS,
 }
+
+
+class EntityStateReadTimeout(TimeoutError):
+    """状態の読み取りが、締め切りの取り分を使い切った。"""

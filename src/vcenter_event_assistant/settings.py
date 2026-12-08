@@ -73,6 +73,8 @@ class DatabaseSettingsMixin(BaseModel):
     )
     inventory_config_enabled: bool = True
     inventory_config_retention_days: int = Field(default=30, ge=1)
+    inventory_state_enabled: bool = True
+    inventory_state_retention_days: int = Field(default=30, ge=1)
     event_rate_max_buckets: int = Field(
         default=5000,
         ge=1,

@@ -6,7 +6,9 @@ it.each([
   ['ConfigReadTimeout: 構成の読み取りがタイムアウトしました。', /タイムアウトしました。.*インベントリの収集のタイムアウト設定（INVENTORY_SYNC_TIMEOUT_SECONDS）/],
   ['ConfigReadMissing: 構成の読み取り結果を受け取れませんでした。', /受け取れませんでした。次の収集で自動的にやり直します。続く場合は管理者に連絡してください。/],
   ['InventoryReadsClosed: インベントリの読み取り受付は終了しました。', /受付は終了しました。.*管理者/],
-])('構成にも記録される %s に案内を出す', (record, advice) => {
+  ['EntityStateReadTimeout: 状態の読み取りがタイムアウトしました。', /タイムアウトしました。.*インベントリの収集のタイムアウト設定（INVENTORY_SYNC_TIMEOUT_SECONDS）/],
+  ['EntityStateReadMissing: 状態の読み取り結果を受け取れませんでした。', /受け取れませんでした。次の収集で自動的にやり直します。続く場合は管理者に連絡してください。/],
+])('構成や状態にも記録される %s に案内を出す', (record, advice) => {
   expect(collectionErrorMessage(record)).toMatch(advice)
 })
 

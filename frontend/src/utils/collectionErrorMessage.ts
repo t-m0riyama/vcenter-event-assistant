@@ -64,7 +64,7 @@ const collectionErrorMessages = [
     message: `収集がタイムアウトしました。${connectionAdvice}コレクタの「タイムアウト（秒）」と「実行間隔（秒）」も見直してください。`,
   },
   {
-    types: ['InventoryReadTimeout', 'ConfigReadTimeout'],
+    types: ['InventoryReadTimeout', 'ConfigReadTimeout', 'EntityStateReadTimeout'],
     message: 'vCenter の応答に時間がかかっていないか確認し、インベントリの収集のタイムアウト設定（INVENTORY_SYNC_TIMEOUT_SECONDS）の見直しを管理者に依頼してください。',
     detailFirst: true,
   },
@@ -74,7 +74,7 @@ const collectionErrorMessages = [
     detailFirst: true,
   },
   {
-    types: ['ConfigReadMissing'],
+    types: ['ConfigReadMissing', 'EntityStateReadMissing'],
     message: '次の収集で自動的にやり直します。続く場合は管理者に連絡してください。',
     detailFirst: true,
   },
