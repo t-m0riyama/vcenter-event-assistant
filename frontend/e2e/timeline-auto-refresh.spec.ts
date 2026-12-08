@@ -33,7 +33,8 @@ function view(withNew: boolean) {
   return { ...response, from_utc: timestamp(3), to_utc: timestamp(63), items: all, total_items: all.length }
 }
 
-async function openTimeline(page: Page, width: number, height: number, fail = false) {
+/** `newAfter` 回目の応答までは前の窓のまま返す（手の「更新」を挟むテストで 2 回目を前の窓にする）。 */
+async function openTimeline(page: Page, width: number, height: number, fail = false, newAfter = 1) {
   await page.setViewportSize({ width, height })
   await page.addInitScript(() => {
     localStorage.setItem('vea.auto_refresh_enabled', 'true')
@@ -44,7 +45,7 @@ async function openTimeline(page: Page, width: number, height: number, fail = fa
   await page.route('**/api/incident-timeline/view', (route) => {
     calls += 1
     if (fail && calls > 1) return route.fulfill({ status: 500, json: { detail: 'boom' } })
-    return route.fulfill({ json: view(calls > 1) })
+    return route.fulfill({ json: view(calls > newAfter) })
   })
   await page.goto('/#/timeline')
   const list = page.getByRole('list', { name: '出来事の一覧' })
@@ -163,6 +164,22 @@ test('直近 1 時間で開いたまま操作しないと、設定の間隔で�
   await expect(overview.getByLabel('件数の推移グラフ')).toBeAttached()
   await expect(alarms).toBeAttached()
   await expect(page.getByText('再集計中…')).toHaveCount(0)
+})
+
+test('「更新」を押したあと何もしないでいると、焦点が「更新」に残っていても間隔で新しい出来事が一覧に加わる', async ({ page }) => {
+  const { list, calls } = await openTimeline(page, 1366, 768, false, 2)
+  const update = header(page).getByRole('button', { name: '更新', exact: true })
+  await update.click()
+  await expect.poll(calls).toBe(2)
+  await expect(page.getByRole('status', { name: 'タイムラインの読み込み' })).toContainText('40 件')
+  await expect(update).toBeFocused()
+
+  await page.clock.fastForward('01:01')
+  await expect(list.getByRole('button', { name: /新しく届いたイベント/ })).toBeAttached()
+  expect(calls()).toBe(3)
+  await expect(page.getByRole('region', { name: '自動更新の知らせ' })).toHaveCount(0)
+  await expect(update).toBeFocused()
+  await expect(header(page)).not.toContainText('（要確認）')
 })
 
 for (const { width, height, theme } of CASES) {

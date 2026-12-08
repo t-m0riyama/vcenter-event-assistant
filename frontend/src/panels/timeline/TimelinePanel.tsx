@@ -118,10 +118,17 @@ function isHiddenFocusTarget(element: Element) {
 /**
  * タイムライン: 開くと自動で読み込み、期間・対象・種別の条件を URL に持つ。
  */
-/** 値を入れる部品（input・textarea・select）か。入力の途中かを見る。ボタンの類の input は含めない。 */
-/** 自動更新で一覧を書き換えない（調査の途中とみなす）、焦点のある操作部品。 */
-const AUTO_REFRESH_HOLD_FOCUS = 'button, select, input, textarea, summary, a[href], [role="button"], [role="combobox"], [contenteditable="true"]'
+/**
+ * 自動で反映すると消えたり作り直されたりしうる場所。ここの中の部品に焦点がある間は、一覧を書き換えない（Issue #547）。
+ * 一覧の行・手掛かりの候補とアラームの選択欄・影響範囲と負荷の高い VM（`.timeline-impact`）・構成の差分・
+ * グラフの印・アラームの帯。固定の見出しや条件の欄のボタンは反映しても残るので含めない。
+ */
+const AUTO_REFRESH_VOLATILE_AREAS = [
+  '.timeline-list', '.timeline-highlights', '.timeline-impact', '.timeline-config-diffs',
+  '.timeline-item-markers', '.timeline-alarm-lanes',
+].join(', ')
 
+/** 値を入れる部品（input・textarea・select）か。入力の途中かを見る。ボタンの類の input は含めない。 */
 function isEntryField(element: Element) {
   if (element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement) return true
   return element instanceof HTMLInputElement && !['button', 'submit', 'reset', 'image'].includes(element.type)
@@ -1655,10 +1662,14 @@ export function TimelinePanel({
       '.timeline-investigation-header__notice-summary [aria-expanded="true"]',
       'details.timeline-investigation-header__menu[open]',
     ].join(', '))) return true
-    // パネルの中の操作部品（ボタン・選択欄・入力など）に焦点がある間も書き換えない。反映で焦点のある部品が
-    // 消えたり作り直されたりすると、焦点が飛ぶため（条件の欄に限らない）。
+    // 焦点では、値を入れている部品（チェックボックスは上の選択の判定に任せる）と、反映で消えたり作り直されたり
+    // しうる場所の中の部品だけ書き換えない。「更新」やプリセットなど反映しても残るボタンに焦点が残っているだけなら
+    // 反映する（押したあと眺めているだけで、毎回知らせにならないように）。
     const focused = document.activeElement
-    return focused instanceof HTMLElement && panel?.contains(focused) === true && focused.matches(AUTO_REFRESH_HOLD_FOCUS)
+    if (!(focused instanceof HTMLElement) || panel?.contains(focused) !== true) return false
+    const choice = focused instanceof HTMLInputElement && (focused.type === 'checkbox' || focused.type === 'radio')
+    if (isEntryField(focused) && !choice) return true
+    return focused.closest(AUTO_REFRESH_VOLATILE_AREAS) !== null
   }
   /**
    * 裏の読み直しを送らないか。書き出し（今の表示・保存した結果）とスナップショットの保存は、`/view` と同じ集計の枠
