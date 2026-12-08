@@ -195,6 +195,7 @@ vCenter Event Assistant のフロントエンドは、以下のタブなどで�
 | **incident_entries** | 経過のメモと操作の記録 | id, incident_id, kind, body, author, deleted_at | インシデントの削除に連動。個別削除では本文を空にする |
 | **incident_events** | 紐付けたイベントの写し | id, incident_id, event_id, vcenter_id, collector_id, vmware_key, occurred_at | 解除またはインシデントの削除まで保持 |
 | **incident_alerts** | 紐付けた通知履歴の写し | id, incident_id, alert_history_id, rule_id, occurred_at, context_key | 解除またはインシデントの削除まで保持 |
+| **incident_logs** | 紐付けたログの写し（本文は 2,000 文字まで） | id, incident_id, log_id, vcenter_id, source_id, log_kind, file_generation, byte_offset, effective_at | 解除またはインシデントの削除まで保持 |
 | **incident_snapshots** | 保存済みスナップショットとの紐付け | id, incident_id, snapshot_id, added_by, added_at | 解除または参照先の削除まで保持。紐付けがある間はスナップショットの行と保存結果を自動削除しない |
 | **ssh_credentials**, **ssh_connections** | SSH の鍵と接続先 | id, purpose（`logs` または `diagnostics`）, credential_id, revision | 接続先で使用中の鍵は削除不可 |
 | **diagnostic_targets** | 診断対象と接続先の紐付け | vcenter_id, product, host_moid, host_name, ssh_connection_id, revision | 手動削除または vCenter 削除まで保持 |

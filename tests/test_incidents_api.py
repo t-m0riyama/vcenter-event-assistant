@@ -384,10 +384,10 @@ async def test_incident_list_query_count_is_independent_of_page_size(client):
     assert one.status_code == many.status_code == 200
     assert len(one.json()["items"]) == 1
     assert len(many.json()["items"]) == 5
-    assert len(single) == len(statements) == 5
-    assert sum("group by" in sql for sql in statements) == 3
+    assert len(single) == len(statements) == 6
+    assert sum("group by" in sql for sql in statements) == 4
     for item in many.json()["items"]:
-        assert [item[f"{kind}_count"] for kind in ("event", "alert", "snapshot")] == [1, 1, 1]
+        assert [item[f"{kind}_count"] for kind in ("event", "alert", "snapshot", "log")] == [1, 1, 1, 0]
 
 
 class TestClientDatabaseOrder:

@@ -1836,3 +1836,114 @@ async def test_collector_runs_migration_round_trip(tmp_path, backend) -> None:
                 await transaction.rollback()
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+async def test_incident_log_migration_round_trip(tmp_path, backend) -> None:
+    """紐付けたログの写しの表を足し、元の行には外部キーを張らない（Issue #548）。"""
+    import os
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    from alembic import command
+    from sqlalchemy import event
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from vcenter_event_assistant.db.alembic_runner import _run_with_connection, alembic_config
+    from vcenter_event_assistant.db.models import Incident, IncidentLog
+
+    if backend == "postgres":
+        url = os.environ.get("VEA_TEST_POSTGRES_URL")
+        if not url:
+            pytest.skip("VEA_TEST_POSTGRES_URL must point to a dedicated test DB")
+    else:
+        url = f"sqlite+aiosqlite:///{tmp_path / 'incident_logs.db'}"
+    settings = get_settings().model_copy(update={"database_url": url})
+    cfg = alembic_config(settings=settings)
+    engine = create_async_engine(url)
+    if backend == "sqlite":
+
+        @event.listens_for(engine.sync_engine, "connect")
+        def _enable_foreign_keys(dbapi_connection, _record) -> None:
+            # SQLite は既定で外部キーを守らない。CASCADE を確かめるため、接続のたびに有効にする。
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+    before = "a564e1b2c3d4"
+    table = "incident_logs"
+    natural_key = [
+        "incident_id", "vcenter_id", "collector_id", "source_id", "log_kind", "file_generation", "byte_offset",
+    ]
+    logs = IncidentLog.__table__
+    incidents = Incident.__table__
+
+    def migrate(conn, action, revision):
+        _run_with_connection(conn, cfg, lambda cc: action(cc, revision))
+
+    def check_schema(conn, *, has_table):
+        inspector = inspect(conn)
+        if not has_table:
+            assert not inspector.has_table(table)
+            assert inspector.has_table("incident_events")
+            return
+        columns = {c["name"]: c for c in inspector.get_columns(table)}
+        assert columns.keys() == {
+            "id", "incident_id", "log_id", "vcenter_id", "vcenter_name", "collector_id", "source_id", "log_kind",
+            "file_generation", "byte_offset", "host", "severity", "occurred_at", "collected_at", "effective_at",
+            "message", "message_truncated", "added_by", "added_at",
+        }
+        assert {name for name, c in columns.items() if c["nullable"]} == {"severity", "occurred_at"}
+        key, = inspector.get_foreign_keys(table)
+        assert key["referred_table"] == "incidents"
+        assert key["options"]["ondelete"] == "CASCADE"
+        unique, = inspector.get_unique_constraints(table)
+        assert unique["name"] == "uq_incident_logs_source"
+        assert unique["column_names"] == natural_key
+        # PostgreSQL は一意制約の索引も返す（duplicates_constraint）。制約は上で確かめた。
+        assert {
+            i["name"]: tuple(i["column_names"])
+            for i in inspector.get_indexes(table) if not i.get("duplicates_constraint")
+        } == {"ix_incident_logs_incident_id": ("incident_id",)}
+
+    try:
+        async with engine.connect() as conn, conn.begin() as tx:
+            if backend == "postgres":
+                schema = f"incident_logs_{uuid4().hex}"
+                await conn.execute(text(f"CREATE SCHEMA {schema}"))
+                await conn.execute(text(f"SET LOCAL search_path TO {schema}"))
+            await conn.run_sync(migrate, command.upgrade, before)
+            await conn.run_sync(check_schema, has_table=False)
+            for _ in range(2):
+                await conn.run_sync(migrate, command.upgrade, "head")
+                await conn.run_sync(check_schema, has_table=True)
+                assert await get_applied_alembic_revision(conn) == get_alembic_head(settings=settings)
+                if backend == "sqlite":
+                    ddl = await conn.scalar(text("SELECT sql FROM sqlite_master WHERE name = 'incident_logs'"))
+                    assert "AUTOINCREMENT" in ddl
+                now = datetime.now(timezone.utc)
+                incident_id = uuid4()
+                await conn.execute(incidents.insert().values(
+                    id=incident_id, title="ログ", status="open", summary="", created_by="t", updated_by="t",
+                    created_at=now, updated_at=now, revision=uuid4(),
+                ))
+                row = {
+                    "incident_id": incident_id, "log_id": 999, "vcenter_id": uuid4(), "vcenter_name": "vc",
+                    "collector_id": "c", "source_id": "s", "log_kind": "k", "file_generation": "g",
+                    "byte_offset": 2 ** 40, "host": "h", "collected_at": now, "effective_at": now, "message": "m",
+                    "message_truncated": False, "added_by": "t", "added_at": now,
+                }
+                # 元のログの行も vCenter の行も無いまま入れられる（外部キーを張らない）。
+                await conn.execute(logs.insert().values(**row))
+                with pytest.raises(IntegrityError):
+                    async with conn.begin_nested():
+                        await conn.execute(logs.insert().values(**{**row, "log_id": 1000}))
+                await conn.execute(incidents.delete().where(incidents.c.id == incident_id))
+                assert await conn.scalar(text("SELECT count(*) FROM incident_logs")) == 0
+                await conn.run_sync(migrate, command.downgrade, before)
+                await conn.run_sync(check_schema, has_table=False)
+            await tx.rollback()
+    finally:
+        await engine.dispose()

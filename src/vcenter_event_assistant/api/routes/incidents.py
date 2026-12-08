@@ -49,6 +49,7 @@ from vcenter_event_assistant.db.models import (
     IncidentDiagnosticRun,
     IncidentEntry,
     IncidentEvent,
+    IncidentLog,
     IncidentSnapshot,
 )
 from vcenter_event_assistant.db.session import session_scope
@@ -62,6 +63,7 @@ from vcenter_event_assistant.services.incidents import (
     add_links,
     apply_incident_patch,
     copy_event,
+    copy_log,
     fits_integer_id,
     list_incidents,
     lock_incident,
@@ -207,8 +209,10 @@ async def create_incident(
     snapshots = await add_links(
         session, incident.id, IncidentSnapshot, body.snapshot_ids, reference_snapshot, actor, now,
     )
+    logs = await add_links(session, incident.id, IncidentLog, body.logs, copy_log, actor, now)
     record_link_additions(
         session, incident.id, actor, now, (IncidentEvent, events), (IncidentAlert, alerts), (IncidentSnapshot, snapshots),
+        (IncidentLog, logs),
     )
     return IncidentCreateResponse(
         incident=IncidentDetail.from_details(await read_incident_detail(session, incident)),
@@ -216,6 +220,7 @@ async def create_incident(
             events=[LinkResult.model_validate(item) for item in events.results],
             alerts=[LinkResult.model_validate(item) for item in alerts.results],
             snapshots=[LinkResult.model_validate(item) for item in snapshots.results],
+            logs=[LinkResult.model_validate(item) for item in logs.results],
         ),
     )
 
@@ -301,6 +306,13 @@ async def add_snapshots(body: SnapshotLinksRequest, write: LockedIncident) -> Li
     return await _finish_link_additions(write, IncidentSnapshot, result)
 
 
+@router.post("/{id}/logs", dependencies=[RequireOperator])
+async def add_logs(body: TimedLinksRequest, write: LockedIncident) -> LinkResponse:
+    """ログを紐付ける。各項目の ``occurred_at`` には、ログの ``effective_at`` を送る。"""
+    result = await add_links(write.session, write.id, IncidentLog, body.items, copy_log, write.actor, write.now)
+    return await _finish_link_additions(write, IncidentLog, result)
+
+
 async def _unlink(write: IncidentWrite, model: LinkModel, link_id: int) -> None:
     removed = None
     if fits_integer_id(write.session, link_id):
@@ -329,3 +341,8 @@ async def unlink_alert(link_id: int, write: LockedIncident) -> None:
 @router.delete("/{id}/snapshots/{link_id}", dependencies=[RequireOperator], status_code=204)
 async def unlink_snapshot(link_id: int, write: LockedIncident) -> None:
     await _unlink(write, IncidentSnapshot, link_id)
+
+
+@router.delete("/{id}/logs/{link_id}", dependencies=[RequireOperator], status_code=204)
+async def unlink_log(link_id: int, write: LockedIncident) -> None:
+    await _unlink(write, IncidentLog, link_id)
