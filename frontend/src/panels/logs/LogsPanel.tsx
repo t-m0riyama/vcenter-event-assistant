@@ -16,6 +16,8 @@ import { EMPTY_ZONED_RANGE_PARTS, zonedRangePartsFromUtcIsoEndpoints, zonedRange
 import { resolveEventApiRange } from '../../datetime/graphRange'
 import { correlationHash, readCorrelationRange, type CorrelationRange } from '../../routing/correlationRange'
 import { toErrorMessage } from '../../utils/errors'
+import { useAuth } from '../../auth/useAuth'
+import { IncidentLinkButton, IncidentLinkDialogProvider } from '../incidents/IncidentLinkDialog'
 import { LogPatternsTable } from './LogPatternsTable'
 import { buildLogExportUrl, buildLogFilterSearchParams, buildLogListSearchParams, downloadLogCsv, logPageSchema as pageSchema } from './logExport'
 import './LogsPanel.css'
@@ -76,6 +78,8 @@ function removeLinkedPattern(vcenterId?: string) {
 
 export function LogsPanel({ onError, active = true }: { onError: (message: string | null) => void; active?: boolean }) {
   const { timeZone } = useTimeZone()
+  // インシデントへの紐付けは operator 以上（イベントの行と同じ）。
+  const canLink = useAuth().hasRole('operator')
   const initial = readCorrelationRange('logs')
   const [view, setView] = useState<'list' | 'patterns'>('list')
   const [selectedPattern, setSelectedPattern] = useState(() => patternFromLink(initial))
@@ -313,7 +317,7 @@ export function LogsPanel({ onError, active = true }: { onError: (message: strin
     totalUnknown: status === 'error' || status === 'invalid',
   }
 
-  return <div className="panel logs-panel">
+  return <IncidentLinkDialogProvider active={active} className="panel logs-panel">
     <div className="toolbar" aria-label="ログの操作">
       <div className="logs-panel__view" role="group" aria-label="ログの表示">
         <button type="button" className={view === 'list' ? 'btn btn--filled' : 'btn btn--gray'} aria-pressed={view === 'list'} onClick={() => setView('list')}>一覧</button>
@@ -384,11 +388,24 @@ export function LogsPanel({ onError, active = true }: { onError: (message: strin
         {data.items.map((r) => <tr key={r.id}>
           <td>{formatIsoInTimeZone(r.effective_at, timeZone)}{!r.occurred_at && <small>発生時刻未解析（取得時刻）</small>}</td>
           <td>{r.host}<small>{r.source_id}</small></td><td>{r.log_kind}</td><td><SeverityBadge severity={r.severity} /></td>
-          <td><details><summary>{r.message.split('\n')[0].slice(0, 160)}</summary><pre>{r.message}</pre><small>世代: {r.file_generation} / バイト位置: {r.byte_offset}</small><p><a className="timeline-link" href={correlationHash('events', { vcenterId: r.vcenter_id, from: new Date(Date.parse(r.effective_at) - 300_000).toISOString(), to: new Date(Date.parse(r.effective_at) + 300_000).toISOString() })}>前後5分のイベント</a></p></details></td>
+          <td><details><summary>{r.message.split('\n')[0].slice(0, 160)}</summary><pre>{r.message}</pre><small>世代: {r.file_generation} / バイト位置: {r.byte_offset}</small><p className="logs-panel__row-links"><a className="timeline-link" href={correlationHash('events', { vcenterId: r.vcenter_id, from: new Date(Date.parse(r.effective_at) - 300_000).toISOString(), to: new Date(Date.parse(r.effective_at) + 300_000).toISOString() })}>前後5分のイベント</a>
+            {/* 閉じた行の高さを変えないよう、本文を開いた中に置く。時刻の確認には effective_at を送る（Issue #548）。 */}
+            {canLink && <IncidentLinkButton compact source={{ kind: 'logs', items: [{ id: r.id, occurred_at: r.effective_at }] }} selectionSummary={logSelectionSummary(r, timeZone)} />}
+          </p></details></td>
         </tr>)}
       </tbody></table></div>
       </ListState>
       {data.total > 0 && <Pagination position="bottom" {...pagination} />}
     </>}
-  </div>
+  </IncidentLinkDialogProvider>
+}
+
+/**
+ * ダイアログに出す、押したログの要約。同じ本文のログが続くことが多いので、時刻・接続先・種別で見分ける。
+ */
+function logSelectionSummary(row: LogPage['items'][number], timeZone: string): string {
+  const time = `${formatIsoInTimeZone(row.effective_at, timeZone)}${row.occurred_at ? '' : '（取得時刻）'}`
+  const firstLine = row.message.split('\n')[0]
+  const text = firstLine.length > 80 ? `${firstLine.slice(0, 79)}…` : firstLine
+  return `追加するログ: ${time} ・ ${row.host}（${row.source_id}）・ ${row.log_kind} ・ ${text}`
 }

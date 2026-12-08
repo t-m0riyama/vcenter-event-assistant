@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { NetworkError } from '../../api'
 import { MUTATION_NETWORK_ERROR_MESSAGE } from '../../utils/errors'
-import { INCIDENT_DETAIL, INCIDENT_ID, INCIDENT_LIST, INCIDENT_TITLE, SNAPSHOT_ID } from '../../test/incidentFixtures'
+import { AT, INCIDENT_DETAIL, INCIDENT_ID, INCIDENT_LIST, INCIDENT_TITLE, SNAPSHOT_ID } from '../../test/incidentFixtures'
 import { IncidentLinkBatchButton, IncidentLinkButton, IncidentLinkDialogProvider, type LinkBatchItem } from './IncidentLinkDialog'
 
 const api = vi.hoisted(() => ({
@@ -39,7 +39,7 @@ describe('IncidentLinkDialogProvider の onLinked', () => {
     api.addIncidentLinks.mockResolvedValue({ added: 1, results: [{ id: SNAPSHOT_ID, result: 'added', link_id: 1 }] })
     api.createIncident.mockResolvedValue({
       incident: INCIDENT_DETAIL,
-      link_results: { events: [], alerts: [], snapshots: [{ id: SNAPSHOT_ID, result: 'added', link_id: 1 }] },
+      link_results: { events: [], alerts: [], snapshots: [{ id: SNAPSHOT_ID, result: 'added', link_id: 1 }], logs: [] },
     })
   })
 
@@ -108,7 +108,7 @@ describe('IncidentLinkDialogProvider の onLinked', () => {
   ] as const)('%sで 1 件も紐付かなかった（見つからない・上限超え）ときは知らせない', async (_name, create) => {
     const unlinked = ['not_found', 'no_result', 'limit_exceeded'].map((result) => ({ id: SNAPSHOT_ID, result }))
     api.addIncidentLinks.mockResolvedValue({ added: 0, results: unlinked })
-    api.createIncident.mockResolvedValue({ incident: INCIDENT_DETAIL, link_results: { events: [], alerts: [], snapshots: unlinked } })
+    api.createIncident.mockResolvedValue({ incident: INCIDENT_DETAIL, link_results: { events: [], alerts: [], snapshots: unlinked, logs: [] } })
     const { onLinked, dialog } = renderButton()
     await submitLink(dialog, create)
     await dialog.findByRole('status')
@@ -121,11 +121,31 @@ describe('IncidentLinkDialogProvider の onLinked', () => {
   ] as const)('%sで失敗が混じっていても、すでに紐付いているものが 1 件あれば知らせる', async (_name, create) => {
     const results = [{ id: 'other', result: 'no_result' }, { id: SNAPSHOT_ID, result: 'already_linked' }]
     api.addIncidentLinks.mockResolvedValue({ added: 0, results })
-    api.createIncident.mockResolvedValue({ incident: INCIDENT_DETAIL, link_results: { events: [], alerts: [], snapshots: results } })
+    api.createIncident.mockResolvedValue({ incident: INCIDENT_DETAIL, link_results: { events: [], alerts: [], snapshots: results, logs: [] } })
     const { onLinked, dialog } = renderButton()
     await submitLink(dialog, create)
     await dialog.findByRole('status')
     expect(onLinked).toHaveBeenCalledExactlyOnceWith({ incidentId: INCIDENT_ID, source, created: create })
+  })
+
+  it('ログで新しく作ったときも、紐付いたログを数えて結果を出し、知らせる（Issue #548）', async () => {
+    const logSource = { kind: 'logs', items: [{ id: 7, occurred_at: AT }] } as const
+    api.createIncident.mockResolvedValue({
+      incident: INCIDENT_DETAIL,
+      link_results: { events: [], alerts: [], snapshots: [], logs: [{ id: 7, result: 'added', link_id: 3 }] },
+    })
+    const onLinked = vi.fn()
+    render(
+      <IncidentLinkDialogProvider active onLinked={onLinked}>
+        <IncidentLinkButton source={logSource} />
+      </IncidentLinkDialogProvider>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'インシデントに追加' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'インシデントに追加' }))
+    await submitLink(dialog, true)
+    expect(await dialog.findByRole('status')).toHaveTextContent('インシデントを作成しました。1 件を追加しました')
+    expect(api.createIncident).toHaveBeenCalledWith({ title: '件名', logs: [{ id: 7, occurred_at: AT }] })
+    expect(onLinked).toHaveBeenCalledExactlyOnceWith({ incidentId: INCIDENT_ID, source: logSource, created: true })
   })
 
   it('送信に失敗したときは知らせない', async () => {
@@ -157,7 +177,7 @@ describe('まとめて追加する（Issue #544）', () => {
   it('新しく作るときは 1 件目と一緒に作り、2 件目以降を作ったインシデントへ順に追加する', async () => {
     api.createIncident.mockResolvedValue({
       incident: INCIDENT_DETAIL,
-      link_results: { events: [{ id: 1, result: 'added', link_id: 1 }], alerts: [], snapshots: [] },
+      link_results: { events: [{ id: 1, result: 'added', link_id: 1 }], alerts: [], snapshots: [], logs: [] },
     })
     api.addIncidentLinks.mockResolvedValue({ added: 1, results: [{ id: 2, result: 'added', link_id: 2 }] })
     const onLinked = vi.fn()
@@ -243,7 +263,7 @@ describe('まとめて追加する（Issue #544）', () => {
   it('新しく作ったあと 2 件目が通信断で失敗したら、作成を知らせ、反映が分からない旨を出して送り直させない', async () => {
     api.createIncident.mockResolvedValue({
       incident: INCIDENT_DETAIL,
-      link_results: { events: [{ id: 1, result: 'added', link_id: 1 }], alerts: [], snapshots: [] },
+      link_results: { events: [{ id: 1, result: 'added', link_id: 1 }], alerts: [], snapshots: [], logs: [] },
     })
     api.addIncidentLinks.mockRejectedValue(new NetworkError(new TypeError('Failed to fetch'), true))
     const { dialog, onLinked, onSubmitted } = openBatch()

@@ -68,6 +68,14 @@
   font-size: var(--font-size-footnote);
 }
 
+/* 本文を開いた中の操作（前後のイベント・インシデントに追加）。イベントの行の .event-correlation-links にそろえる。 */
+.logs-panel__row-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-1) var(--spacing-3);
+}
+
 .logs-panel td summary {
   cursor: pointer;
   overflow-wrap: anywhere;

@@ -39,8 +39,12 @@ export async function addIncidentEntry(id: string, body: string) {
   return incidentEntrySchema.parse(await apiPost<unknown>(`${detailPath(id)}/entries`, incidentEntryCreateSchema.parse({ body })))
 }
 
+/**
+ * インシデントに紐付ける証跡。イベント・通知・ログは時刻の確認を添える（ログはログの `effective_at` を `occurred_at` に送る）。
+ * 追加は `POST /api/incidents/{id}/<kind>`、作成は本文の同じ名前の欄（スナップショットは `snapshot_ids`）で送る。
+ */
 export type IncidentLinkSource =
-  | { kind: 'events' | 'alerts'; items: TimedIncidentSource[] }
+  | { kind: 'events' | 'alerts' | 'logs'; items: TimedIncidentSource[] }
   | { kind: 'snapshots'; ids: string[] }
 
 export async function addIncidentLinks(id: string, source: IncidentLinkSource) {

@@ -7,7 +7,9 @@ import App from './App'
 import { AUTH_DISABLED_ME, AuthContext } from './auth/authContext'
 import type { Role } from './api/schemas'
 import { answerConfirm } from './test/confirmDialog'
-import { AT, INCIDENT_DETAIL, INCIDENT_ID, INCIDENT_LIST, INCIDENT_TITLE, SNAPSHOT_ID } from './test/incidentFixtures'
+import { AT, INCIDENT_DETAIL, INCIDENT_ID, INCIDENT_LIST, INCIDENT_LOG_LINKS, INCIDENT_TITLE, SNAPSHOT_ID } from './test/incidentFixtures'
+import { formatIsoInTimeZone } from './datetime/formatIsoInTimeZone'
+import { logsAroundEvent } from './routing/correlationRange'
 import { emptyViewResponse, jsonResponse, VIEW_RESPONSE_EXAMPLE } from './test/timelineViewFixtures'
 
 const listHash = '#/incidents'
@@ -1023,6 +1025,79 @@ describe('App のインシデント画面', () => {
     expect(screen.queryAllByRole('button', { name: 'インシデントを作る' })).toHaveLength(role === 'viewer' ? 0 : 1)
   })
 
+  describe('紐付けたログ（Issue #548）', () => {
+    const logsList = () => within(screen.getByRole('heading', { name: '紐付けたログ' }).nextElementSibling as HTMLElement)
+    const logItem = (host: string) => within(logsList().getByText(host).closest('li')!)
+
+    beforeEach(() => {
+      localStorage.setItem('vea.displayTimeZone', 'Asia/Tokyo')
+      latest = { ...INCIDENT_DETAIL, logs: INCIDENT_LOG_LINKS }
+    })
+    afterEach(() => localStorage.removeItem('vea.displayTimeZone'))
+
+    it.each(['viewer', 'operator'] as const)('%s に、出力の報告書と同じ順で、写した時刻・種別・重大度・ホスト・本文と元の行の有無を出す', async (role) => {
+      renderApp(role)
+      await screen.findByRole('heading', { name: INCIDENT_TITLE })
+      const headings = screen.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent)
+      expect(headings.filter((text) => text?.startsWith('紐付けた'))).toEqual(['紐付けたイベント', '紐付けた通知', '紐付けたログ', '紐付けたスナップショット'])
+
+      const [kept, removed] = INCIDENT_LOG_LINKS
+      const first = logItem('demo-esxi-01')
+      expect(first.getByText(formatIsoInTimeZone(kept.effective_at, 'Asia/Tokyo'), { exact: false })).toBeVisible()
+      expect(first.getByText(/vmkernel/)).toBeVisible()
+      expect(first.getByText('エラー')).toBeVisible()
+      expect(first.getByText(kept.message)).toBeVisible()
+      expect(first.getByRole('link', { name: '前後 5 分のログ' })).toHaveAttribute('href', logsAroundEvent(kept.vcenter_id, kept.effective_at))
+      expect(first.queryByText(/保存時に切り詰め/)).toBeNull()
+
+      const second = logItem('demo-esxi-02')
+      expect(second.getByText(/取得時刻/)).toBeVisible()
+      expect(second.getByText('警告')).toBeVisible()
+      // 長い本文は 1 行目だけを見せ、開くと全文を読める。
+      expect(second.getByText('管理サービスが応答しません', { selector: 'summary' })).toBeVisible()
+      expect(second.getByText(/詳細な行/, { selector: 'pre' }).textContent).toBe(removed.message)
+      expect(second.getByText('本文は保存時に切り詰めました（2,000 文字まで）')).toBeVisible()
+      expect(second.getByText('元のログは削除済み')).toBeVisible()
+      expect(second.queryByRole('link', { name: '前後 5 分のログ' })).toBeNull()
+
+      expect(logsList().queryAllByRole('button', { name: '外す' })).toHaveLength(role === 'viewer' ? 0 : 2)
+    })
+
+    it('確認してから紐付けを外し、読み直した詳細から消す', async () => {
+      const originalFetch = fetchMock.getMockImplementation()!
+      fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input) === `${detailPath}/logs/5` && init?.method === 'DELETE') {
+          latest = { ...latest, logs: INCIDENT_LOG_LINKS.slice(1) }
+          return Promise.resolve(new Response(null, { status: 204 }))
+        }
+        return originalFetch(input, init)
+      })
+      renderApp('operator')
+      await screen.findByRole('heading', { name: INCIDENT_TITLE })
+      fireEvent.click(logItem('demo-esxi-01').getByRole('button', { name: '外す' }))
+      const dialog = await answerConfirm('紐付けを外す', 'ログの紐付けを外す')
+      expect(dialog).toHaveTextContent('インシデントに写した内容も削除されます。元のログには影響しません。')
+      await waitFor(() => expect(logsList().queryByText('demo-esxi-01')).toBeNull())
+      expect(logsList().getByText('demo-esxi-02')).toBeVisible()
+      expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'DELETE').map(([url]) => String(url))).toEqual([`${detailPath}/logs/5`])
+    })
+
+    it('0 件なら、その旨を出す', async () => {
+      latest = INCIDENT_DETAIL
+      renderApp()
+      expect(await screen.findByText('紐付けたログはありません。')).toBeVisible()
+    })
+
+    it('インシデントの削除の確認に、ログの写しも消えることを書く', async () => {
+      renderApp()
+      await screen.findByRole('heading', { name: INCIDENT_TITLE })
+      fireEvent.click(screen.getByRole('button', { name: 'インシデントを削除' }))
+      const dialog = await answerConfirm('キャンセル', 'インシデントの削除')
+      expect(dialog).toHaveTextContent('イベント・アラート・ログの写し')
+      expect(dialog).toHaveTextContent('元のイベント、アラートの履歴、ログには影響しません。')
+    })
+  })
+
   it('自分を担当に指定し、incident_stale なら読み直しを案内する', async () => {
     renderApp('operator')
     fireEvent.click(await screen.findByRole('button', { name: '編集' }))
@@ -1376,7 +1451,7 @@ describe('App のインシデント画面', () => {
       if (action === 'インシデントを削除') {
         const dialog = await answerConfirm('削除する', 'インシデントの削除')
         expect(dialog).toHaveTextContent(`インシデント「${INCIDENT_TITLE}」を削除しますか？`)
-        expect(dialog).toHaveTextContent('経過、診断の結果、イベントとアラートの写し、スナップショットの紐付けも削除されます。')
+        expect(dialog).toHaveTextContent('経過、診断の結果、イベント・アラート・ログの写し、スナップショットの紐付けも削除されます。')
       }
       expect(await screen.findByText('インシデントが見つかりません')).toBeVisible()
       expect(await screen.findByRole('link', { name: INCIDENT_TITLE })).toBeVisible()

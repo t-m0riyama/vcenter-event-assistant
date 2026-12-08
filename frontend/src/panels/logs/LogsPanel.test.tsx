@@ -6,6 +6,10 @@ import { GENERIC_API_ERROR } from '../../api'
 import { LogsPanel } from './LogsPanel'
 import { NEW_LOG_PATTERN_EXAMPLE } from '../../test/timelineViewFixtures'
 import { TimeZoneProvider } from '../../datetime/TimeZoneProvider'
+import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
+import type { Role } from '../../api/schemas'
+import { AUTH_DISABLED_ME, AuthContext } from '../../auth/authContext'
+import { INCIDENT_DETAIL, INCIDENT_ID, INCIDENT_LIST, INCIDENT_TITLE } from '../../test/incidentFixtures'
 
 /** 上のページ切り替え。下にも同じボタンと件数があるので、上に絞って探す。 */
 const pager = () => within(screen.getByRole('navigation', { name: 'ページ切り替え（上）' }))
@@ -80,6 +84,8 @@ describe('LogsPanel', () => {
       fireEvent.change(screen.getByLabelText('vCenter'), { target: { value: '' } })
       fireEvent.click(screen.getByRole('button', { name: '型ごと' }))
       const template = await screen.findByRole('button', { name: pattern.template })
+      // インシデントへの追加はログの行だけに付け、型の行には付けない（Issue #548）。
+      expect(screen.queryByRole('button', { name: 'インシデントに追加' })).not.toBeInTheDocument()
       const tr = template.closest('tr')
       const utcFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'medium', timeZone: 'UTC' })
       const timestamps = ['2026-03-22T00:10:00Z', '2026-03-22T00:15:00Z', '2026-03-21T00:00:00Z']
@@ -763,5 +769,110 @@ describe('LogsPanel', () => {
       rerender(<TimeZoneProvider><LogsPanel onError={onError} active /></TimeZoneProvider>)
       await waitFor(() => expect(listRequests()).toHaveLength(2))
     })
+  })
+})
+
+describe('ログの行をインシデントに追加する（Issue #548）', () => {
+  // 同じ本文のログが続くことは多い。ダイアログの要約と送る id で、押した行を見分ける。
+  const first = { ...row, id: 1, host: 'esxi-a.local', effective_at: '2026-10-02T10:00:00Z' }
+  const second = { ...row, id: 2, host: 'esxi-b.local', log_kind: 'hostd', effective_at: '2026-10-02T10:05:00Z' }
+
+  function renderLogs(role: Role = 'operator', linkResponse: () => unknown = () => ({
+    added: 1, results: [{ id: 2, result: 'added', link_id: 9 }],
+  })) {
+    HTMLDialogElement.prototype.showModal ??= function showModal(this: HTMLDialogElement) { this.open = true }
+    localStorage.setItem('vea.displayTimeZone', 'UTC')
+    const posts: { path: string; body: unknown }[] = []
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const { pathname } = new URL(String(input), 'http://test')
+      if (pathname === '/api/vcenters') return response([{ id: 'vc-1', name: 'Lab' }])
+      if (pathname === '/api/plugins/collectors') return collectorResponse('ok')
+      if (pathname.startsWith('/api/incidents')) {
+        if (init?.method === 'POST') {
+          posts.push({ path: pathname, body: JSON.parse(String(init.body)) })
+          return Promise.resolve(new Response(JSON.stringify(linkResponse()), { status: pathname === '/api/incidents' ? 201 : 200 }))
+        }
+        return response(INCIDENT_LIST)
+      }
+      return response({ items: [first, second], total: 2 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const roles: Role[] = ['viewer', 'operator', 'admin']
+    render(
+      <AuthContext.Provider value={{
+        me: { ...AUTH_DISABLED_ME, role },
+        hasRole: (minimum) => roles.indexOf(role) >= roles.indexOf(minimum),
+        logout: vi.fn(),
+        refresh: vi.fn(),
+      }}>
+        <TimeZoneProvider><LogsPanel onError={vi.fn()} /></TimeZoneProvider>
+      </AuthContext.Provider>,
+    )
+    return { posts }
+  }
+
+  /** 行の本文を開く（ボタンは本文の詳しい内容の中にあり、閉じた行の高さを変えない）。 */
+  async function openRow(host: string) {
+    const tr = (await screen.findByText(host)).closest('tr')!
+    fireEvent.click(within(tr).getByText('Storage error', { selector: 'summary' }))
+    return within(tr)
+  }
+
+  async function chooseIncident(dialog: ReturnType<typeof within>) {
+    await dialog.findByRole('option', { name: INCIDENT_TITLE })
+    fireEvent.change(dialog.getByRole('combobox', { name: '未解決のインシデント' }), { target: { value: INCIDENT_ID } })
+    fireEvent.click(dialog.getByRole('button', { name: '追加' }))
+  }
+
+  it('押した行の時刻・接続先・種別・本文をダイアログに出し、その行の id と effective_at を既存のインシデントに送る', async () => {
+    const { posts } = renderLogs()
+    const tr = await openRow('esxi-b.local')
+    fireEvent.click(tr.getByRole('button', { name: 'インシデントに追加' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'インシデントに追加' }))
+    const summary = dialog.getByText(/esxi-b\.local/)
+    expect(summary).toHaveTextContent(formatIsoInTimeZone(second.effective_at, 'UTC'))
+    expect(summary).toHaveTextContent('hostd')
+    expect(summary).toHaveTextContent('Storage error')
+    expect(summary).not.toHaveTextContent('esxi-a.local')
+    await chooseIncident(dialog)
+    expect(await dialog.findByText('1 件を追加しました')).toBeVisible()
+    expect(posts).toEqual([{
+      path: `/api/incidents/${INCIDENT_ID}/logs`,
+      body: { items: [{ id: 2, occurred_at: second.effective_at }] },
+    }])
+  })
+
+  it('新しいインシデントを作って紐付ける。ログが保持期間で消えていたら、見つからなかったと出す', async () => {
+    const { posts } = renderLogs('operator', () => ({
+      incident: INCIDENT_DETAIL,
+      link_results: { events: [], alerts: [], snapshots: [], logs: [{ id: 1, result: 'not_found' }] },
+    }))
+    const tr = await openRow('esxi-a.local')
+    fireEvent.click(tr.getByRole('button', { name: 'インシデントに追加' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'インシデントに追加' }))
+    fireEvent.change(dialog.getByRole('combobox', { name: '追加先' }), { target: { value: 'new' } })
+    fireEvent.change(dialog.getByRole('textbox', { name: '件名' }), { target: { value: 'ストレージの遅延' } })
+    fireEvent.click(dialog.getByRole('button', { name: '作成' }))
+    expect(await dialog.findByRole('status')).toHaveTextContent('インシデントを作成しました。1 件は見つかりませんでした')
+    expect(posts).toEqual([{
+      path: '/api/incidents',
+      body: { title: 'ストレージの遅延', logs: [{ id: 1, occurred_at: first.effective_at }] },
+    }])
+  })
+
+  it('紐付けの上限を超えたときは、イベントと同じ文言で出す', async () => {
+    renderLogs('operator', () => ({ added: 0, results: [{ id: 2, result: 'limit_exceeded' }] }))
+    const tr = await openRow('esxi-b.local')
+    fireEvent.click(tr.getByRole('button', { name: 'インシデントに追加' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'インシデントに追加' }))
+    await chooseIncident(dialog)
+    expect(await dialog.findByText('1 件は紐付けの上限を超えています')).toBeVisible()
+  })
+
+  it('viewer には出さない', async () => {
+    renderLogs('viewer')
+    const tr = await openRow('esxi-b.local')
+    expect(tr.getByRole('link', { name: '前後5分のイベント' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'インシデントに追加' })).not.toBeInTheDocument()
   })
 })

@@ -78,6 +78,13 @@ describe('インシデントの一覧の状態', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
+  it('紐付けの件数に、出力の報告書と同じ順でログの件数を含める（Issue #548）', async () => {
+    api.listIncidents.mockResolvedValueOnce({ items: [{ ...row, event_count: 2, alert_count: 1, log_count: 3, snapshot_count: 0 }], total: 1 })
+    render(panel())
+    const tr = (await screen.findByRole('link', { name: INCIDENT_TITLE })).closest('tr')!
+    expect(tr).toHaveTextContent('イベント 2 / 通知 1 / ログ 3 / スナップショット 0')
+  })
+
   it('状態を変えた取得が失敗したら前の一覧を消し、件数を出さない', async () => {
     api.listIncidents.mockResolvedValueOnce(INCIDENT_LIST)
     render(panel())
@@ -157,7 +164,7 @@ describe('インシデントの一覧の状態', () => {
     expect(api.listIncidents).toHaveBeenCalledTimes(2)
 
     api.listIncidents.mockResolvedValueOnce(listOf('新しい件名', 2))
-    await act(async () => created.resolve({ incident: { ...INCIDENT_DETAIL, id: crypto.randomUUID(), title: '新しい件名' }, link_results: { events: [], alerts: [], snapshots: [] } }))
+    await act(async () => created.resolve({ incident: { ...INCIDENT_DETAIL, id: crypto.randomUUID(), title: '新しい件名' }, link_results: { events: [], alerts: [], snapshots: [], logs: [] } }))
     await act(async () => beforeCreate.resolve(INCIDENT_LIST))
     expect(api.listIncidents).toHaveBeenCalledTimes(3)
     expect(await screen.findByRole('link', { name: '新しい件名' })).toBeInTheDocument()

@@ -227,7 +227,7 @@ function IncidentListView({ active, onOpen, onFilter }: {
                 <td>{item.assignee || '—'}</td>
                 <td>{item.started_at ? formatIsoInTimeZone(item.started_at, timeZone) : '—'}</td>
                 <td>{formatIsoInTimeZone(item.updated_at, timeZone)}</td>
-                <td>イベント {item.event_count} / 通知 {item.alert_count} / スナップショット {item.snapshot_count}</td>
+                <td>イベント {item.event_count} / 通知 {item.alert_count} / ログ {item.log_count} / スナップショット {item.snapshot_count}</td>
               </tr>
             ))}</tbody>
           </table>

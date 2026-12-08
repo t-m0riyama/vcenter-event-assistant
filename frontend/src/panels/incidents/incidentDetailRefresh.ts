@@ -7,5 +7,13 @@ import type { IncidentDetail } from '../../api/schemas/incidents'
  * 古い revision のまま保存すれば、ほかの人が変えていたときは 409（`incident_stale`）になり、利用者が読み直して見比べられる。
  */
 export function keepEditedFields(current: IncidentDetail, fresh: IncidentDetail): IncidentDetail {
-  return { ...current, entries: fresh.entries, events: fresh.events, alerts: fresh.alerts, snapshots: fresh.snapshots, diagnostic_runs: fresh.diagnostic_runs }
+  return {
+    ...current,
+    entries: fresh.entries,
+    events: fresh.events,
+    alerts: fresh.alerts,
+    logs: fresh.logs,
+    snapshots: fresh.snapshots,
+    diagnostic_runs: fresh.diagnostic_runs,
+  }
 }
