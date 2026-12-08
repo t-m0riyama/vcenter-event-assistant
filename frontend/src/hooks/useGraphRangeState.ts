@@ -90,6 +90,15 @@ export function useGraphRangeState(
     [timeZone],
   )
 
+  /** UTC の端点で期間を固定する（タイムラインの条件を写すとき）。欄は分単位の壁時計になる。 */
+  const applyFixedRange = useCallback(
+    (fromUtc: string, toUtc: string) => {
+      setGraphRangeFollowMode('manual')
+      setRangeParts(zonedRangePartsFromUtcIsoEndpoints(fromUtc, toUtc, timeZone))
+    },
+    [timeZone],
+  )
+
   useEffect(() => {
     if (prevTimeZoneRef.current === null) {
       prevTimeZoneRef.current = timeZone
@@ -131,6 +140,7 @@ export function useGraphRangeState(
     rangeToInput,
     onGraphRangeFieldsChange,
     applyRollingPreset,
+    applyFixedRange,
     graphRangeForOverlay,
     graphRangeDisplayLabel,
     refreshRollingRange,

@@ -1,4 +1,4 @@
-/** 概要・イベント・グラフの自動更新 ON/OFF を保存する localStorage キー。 */
+/** 概要・イベント・グラフ・タイムライン（直近 N 時間）の自動更新 ON/OFF を保存する localStorage キー。 */
 export const AUTO_REFRESH_ENABLED_STORAGE_KEY = 'vea.auto_refresh_enabled'
 
 /** 自動更新の間隔（分）を保存する localStorage キー。 */

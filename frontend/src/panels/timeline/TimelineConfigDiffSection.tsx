@@ -17,10 +17,12 @@ function statusMessage(result: DiffResult | null): string | null {
   return total === 0 ? 'この期間に観測した構成の差分はありません' : null
 }
 
-export function TimelineConfigDiffSection({ query, timeZone, showingSaved }: {
+export function TimelineConfigDiffSection({ query, timeZone, showingSaved, quiet = false }: {
   query: InventoryConfigDiffQuery
   timeZone: string
   showingSaved: boolean
+  /** 自動更新で期間だけが進んだ。取り直す間も「更新中…」を出さない（毎回読み上げない。Issue #547）。 */
+  quiet?: boolean
 }) {
   const { vcenter_id, entity_moid, from, to } = query
   const [result, setResult] = useState<DiffResult | null>(null)
@@ -47,7 +49,7 @@ export function TimelineConfigDiffSection({ query, timeZone, showingSaved }: {
   }, [vcenter_id, entity_moid, from, to])
 
   // 同じ対象の期間を取り直す間は、直前の結果とその期間を使う。
-  const updating = result && (result.from !== from || result.to !== to)
+  const updating = !quiet && result && (result.from !== from || result.to !== to)
   const displayed = result && 'data' in result ? result : null
   const data = displayed?.data
   const recordedSince = data?.recorded_since

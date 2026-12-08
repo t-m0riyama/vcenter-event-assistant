@@ -3,6 +3,19 @@
   width: 100%;
 }
 
+/*
+ * 閉じている絞り込み条件は、右に「タイムラインの条件を使う」を並べる（Issue #549）。開いている間は横幅いっぱいにし、
+ * ボタンは次の行に回す。
+ */
+.logs-panel .logs-panel__filters-details:not([open]) {
+  flex: 1 1 24rem;
+  width: auto;
+}
+
+.logs-panel .logs-panel__filters-details ~ .use-timeline-condition > .disabled-action {
+  align-self: center;
+}
+
 .logs-panel .toolbar > label,
 .logs-panel .toolbar__filters label {
   min-width: 0;

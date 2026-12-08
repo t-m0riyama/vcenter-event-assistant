@@ -16,6 +16,7 @@ import {
   releaseChatScope,
   type ChatStorageScope,
 } from '../preferences/chatPanelStorage'
+import { clearTimelineConditionShare } from '../hooks/timelineConditionShare'
 import { LoginScreen } from './LoginScreen'
 import { roleAtLeast } from './roles'
 import { setActivityReporter } from '../userActivity'
@@ -73,6 +74,12 @@ export function AuthGate({ children }: { readonly children: ReactNode }) {
   // 利用者が替わるとアプリを作り直し、子の初回の取得は親の useEffect より先に走るため、effect での
   // 更新では前の利用者のまま送られて 409 で断られてしまう
   const setState = useCallback((next: NextState) => {
+    // タイムラインの条件（Issue #549）はアプリの外に 1 つだけ持つので、作り直しでは消えない。
+    // ログアウト（ログイン画面・読み込み中・エラー）と別の利用者への切り替えで未読み込みに戻す
+    const previous = meRef.current
+    if (next.status !== 'authenticated' || !previous || identityKey(previous) !== identityKey(next.me)) {
+      clearTimelineConditionShare()
+    }
     authenticatedRef.current = next.status === 'authenticated'
     meRef.current = next.status === 'authenticated' ? next.me : null
     generationRef.current += 1
