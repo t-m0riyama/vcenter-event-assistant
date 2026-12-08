@@ -296,6 +296,14 @@ export function useTimelineViewController(
   } | null>(null)
   /** 自動更新の裏の読み直しに失敗したときに表示していた結果。表示は消さずに、控えめに知らせる。 */
   const [backgroundFailedBase, setBackgroundFailedBase] = useState<IncidentTimelineViewResponse | null>(null)
+  /**
+   * 表示中の結果が自動更新で入れ替えたものか（条件は同じで期間が進んだだけ）。真の間は、期間に合わせて取り直す欄
+   * （影響範囲・構成の差分・負荷の高い VM・選択期間のアラーム）が前の結果を表示したまま裏で入れ替える。
+   * 手の読み込みの結果を表示したら偽に戻す。
+   */
+  const [quietRefresh, setQuietRefresh] = useState(false)
+  /** 最後に手の読み込み（初めの読み込み・条件の変更・更新・タブに戻ったときを含む）を送った時刻。 */
+  const lastManualSentAtRef = useRef<number | null>(null)
   /** スナップショットから再集計した経緯。条件の変更・再集計・URL の変更で消える。 */
   const [notice, setNotice] = useState<string | null>(null)
   /** 利用者が条件を決め直した回数。詳細の取得中に条件が変わったかを見分け、古い結果で上書きしないために使う。 */
@@ -489,8 +497,10 @@ export function useTimelineViewController(
         sentIdRef.current = job.id
         if (!job.body) continue
         const isCurrent = () => desiredRef.current?.id === job.id && mountedRef.current
+        if (!job.background) lastManualSentAtRef.current = Date.now()
         try {
-          const res = await postIncidentTimelineView(job.body, job.abort.signal)
+          // 自動の読み直しは 503 を再試行しない（集計の枠を書き出し・チャットと共有するので、空けて次の間隔に回す）。
+          const res = await postIncidentTimelineView(job.body, job.abort.signal, { retryBusy: !job.background })
           if (isCurrent()) {
             setBackgroundFailedBase(null)
             const shown = dataRef.current
@@ -500,6 +510,7 @@ export function useTimelineViewController(
               continue
             }
             setBackgroundUpdate(null)
+            setQuietRefresh(job.background !== undefined)
             setData(res)
             setLoadedRange({ from: job.body.from, to: job.body.to })
             setLoaded({ request: job.body, conditionsKey: job.conditionsKey, period: job.period })
@@ -514,6 +525,8 @@ export function useTimelineViewController(
         } catch (e) {
           if (e instanceof TimelineRequestSupersededError) continue
           if (isCurrent() && job.background) {
+            // 混み合い（503）は利用者の操作のせいではないので、知らせずに次の間隔に回す。
+            if (e instanceof TimelineBusyError) continue
             // 自動更新の失敗では、表示中の結果・エラー・段の状態に触れない（毎回大きなエラーを出さない）。
             setBackgroundUpdate(null)
             setBackgroundFailedBase(dataRef.current)
@@ -522,6 +535,7 @@ export function useTimelineViewController(
           if (isCurrent()) {
             setBackgroundUpdate(null)
             setBackgroundFailedBase(null)
+            setQuietRefresh(false)
             setData(null)
             setLoadedRange(null)
             setLoaded(null)
@@ -993,9 +1007,19 @@ export function useTimelineViewController(
    * `reloadNonce` を変えないので、読み込み中・要確認・段の状態は替わらない。要求は「更新」と同じ列（1 本ずつ）に並べ、
    * 送信中（手の操作の読み込みを含む）は追い越さずに何もしない。あとから手の操作の要求が来たら、この応答は捨てる。
    * `hold` は応答が届いたときに呼び、真なら結果を入れ替えずに新しい出来事を数えるだけにする（調査の途中）。
+   * `block` が真（書き出し中・ダイアログを開いているなど）のときは送らない（集計の枠を取り合わない）。
+   * 手の読み込みを送ってから `intervalMs` が経っていないときも送らない（手で読んだ直後に自動が続かない）。
    */
-  const backgroundReload = useCallback((hold: () => boolean) => {
+  const backgroundReload = useCallback(({ hold, block, intervalMs }: {
+    hold: () => boolean
+    block: () => boolean
+    intervalMs: number
+  }) => {
     if (!activeRef.current || savedViewActiveRef.current || urlIssueRef.current !== null) return
+    const lastManual = lastManualSentAtRef.current
+    // タイマーと読み込みの送信のずれを見込んで、間隔の 1 割（1 秒以上）までは経ったものとみなす。
+    if (lastManual !== null && Date.now() - lastManual < intervalMs - Math.max(1000, intervalMs / 10)) return
+    if (block()) return
     const current = conditionsRef.current
     if (current.range.mode !== 'rolling') return
     if (runningRef.current || (desiredRef.current && desiredRef.current.id !== sentIdRef.current)) return
@@ -1185,6 +1209,8 @@ export function useTimelineViewController(
       && backgroundUpdate.update.kind !== 'none' ? backgroundUpdate.update : null,
     /** 自動更新の裏の読み直しに失敗し、前の結果を表示したままか。 */
     autoRefreshFailed: !savedView && !loading && data !== null && backgroundFailedBase === data,
+    /** 表示中の結果が自動更新で入れ替えたものか。期間に合わせて取り直す欄は、前の結果を表示したまま裏で入れ替える。 */
+    quietRefresh: !savedView && quietRefresh,
     applySnapshotConditions,
     data: savedView ? savedView.result : data,
     loadedRange: savedView ? savedView.range : loadedRange,

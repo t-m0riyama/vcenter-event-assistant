@@ -94,10 +94,15 @@ type ImpactTargetProps = {
 type ReadyPeriod = ImpactPeriod & Pick<ImpactTargetProps, 'vcenterId' | 'entityMoid'>
 
 export function TimelineImpactSection({
-  period, timelineFailed = false, vcenterId, entityMoid, timeZone, onFilterEntity, onChangeTime,
+  period, timelineFailed = false, vcenterId, entityMoid, timeZone, onFilterEntity, onChangeTime, quiet = false,
 }: ImpactTargetProps & {
   period: ImpactPeriod | null
   timelineFailed?: boolean
+  /**
+   * 自動更新で期間だけが進んだ（Issue #547）。既定の時点（起点・最初の兆候が無いときは期間の始まり）が進んでも
+   * 利用者の時点の選択を戻さず、取り直す間も前の結果を出し続け、読み上げない。
+   */
+  quiet?: boolean
   /** 利用者が時点を替えたとき。 */
   onChangeTime?: () => void
 }) {
@@ -105,7 +110,8 @@ export function TimelineImpactSection({
   const [selection, setSelection] = useState<ImpactTime>('default')
   const headingId = useId()
   // 既定の時刻と同じ時刻に起点を付けた場合も、既定の表示へ戻す。
-  const defaultChanged = lastReady?.defaultAt !== period?.defaultAt || lastReady?.anchor !== period?.anchor
+  const anchorChanged = lastReady?.anchor !== period?.anchor
+  const defaultChanged = anchorChanged || (!quiet && lastReady?.defaultAt !== period?.defaultAt)
   // 再集計中は直前の時点と結果を保つ。
   if (period && (lastReady?.from !== period.from || lastReady.to !== period.to ||
     defaultChanged || lastReady.vcenterId !== vcenterId || lastReady.entityMoid !== entityMoid)) {
@@ -136,15 +142,17 @@ export function TimelineImpactSection({
           </select>
         </label>
       </div>
-      <div className="timeline-impact__content" aria-live="polite">
+      <div className="timeline-impact__content" aria-live={quiet ? 'off' : 'polite'}>
         {lastReady && at ? (
           <ImpactResult
-            key={JSON.stringify([lastReady.vcenterId, lastReady.entityMoid, at, lastReady.from, lastReady.to])}
+            // 時点・期間が替わっても作り直さない（開いた欄を保ち、自動更新の間は前の結果を出し続ける）。
+            key={JSON.stringify([lastReady.vcenterId, lastReady.entityMoid])}
             {...lastReady}
             at={at}
             timeZone={timeZone}
             onFilterEntity={onFilterEntity}
             failure={failure}
+            keepPrevious={quiet}
           />
         ) : failure ? (
           <p className="hint" role="status">{failure}</p>
@@ -157,9 +165,18 @@ export function TimelineImpactSection({
 }
 
 function ImpactResult({
-  vcenterId, entityMoid, from, to, at, timeZone, onFilterEntity, failure,
-}: ImpactTargetProps & { from: string; to: string; at: string; failure: string | null }) {
-  const [result, setResult] = useState<{ impact: InventoryImpactResponse } | { error: string } | null>(null)
+  vcenterId, entityMoid, from, to, at, timeZone, onFilterEntity, failure, keepPrevious,
+}: ImpactTargetProps & {
+  from: string
+  to: string
+  at: string
+  failure: string | null
+  /** 時点・期間を取り直す間も、前の結果を出し続ける（自動更新）。偽なら取り直す間は「読み込み中…」にする。 */
+  keepPrevious: boolean
+}) {
+  const requestKey = JSON.stringify([at, from, to])
+  const [fetched, setResult] = useState<{ key: string; value: { impact: InventoryImpactResponse } | { error: string } } | null>(null)
+  const result = fetched && (fetched.key === requestKey || (keepPrevious && 'impact' in fetched.value)) ? fetched.value : null
 
   useEffect(() => {
     const controller = new AbortController()
@@ -169,13 +186,16 @@ function ImpactResult({
       if (signal.aborted) return
       try {
         const impact = await getInventoryImpact({ vcenter_id: vcenterId, entity_moid: entityMoid, at, from, to }, signal)
-        if (!signal.aborted) setResult({ impact })
+        if (!signal.aborted) setResult({ key: JSON.stringify([at, from, to]), value: { impact } })
       } catch (e) {
         if (signal.aborted) return
         setResult({
-          error: e instanceof ApiError && e.status === 404
-            ? 'この vCenter は登録されていません。'
-            : '影響範囲を読み込めませんでした。',
+          key: JSON.stringify([at, from, to]),
+          value: {
+            error: e instanceof ApiError && e.status === 404
+              ? 'この vCenter は登録されていません。'
+              : '影響範囲を読み込めませんでした。',
+          },
         })
       }
     })

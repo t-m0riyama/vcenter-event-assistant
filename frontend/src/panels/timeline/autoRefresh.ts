@@ -1,12 +1,14 @@
 import type { IncidentTimelineViewResponse } from '../../api/schemas'
 import { parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
 
+type IncidentTimelineViewItem = IncidentTimelineViewResponse['items'][number]
+
 /**
  * 自動の読み直しで裏に読んだ結果と、表示中の結果の違い（Issue #547）。
  *
- * - `count`: 新しい出来事の行の数。
- * - `uncounted`: 違いはあるが、行の数を数えられない（どちらかの一覧が一部だけ）。
- * - `none`: 知らせるほどの違いがない。
+ * - `count`: 新しい出来事の件数。
+ * - `uncounted`: 新しい出来事はあるが、件数を数えられない（どちらかの一覧が一部だけなど）。
+ * - `none`: 新しい出来事が無い（窓がずれて古い行が外れただけを含む）。
  */
 export type BackgroundUpdate =
   | { readonly kind: 'none' }
@@ -15,29 +17,72 @@ export type BackgroundUpdate =
 
 const isPartial = (view: IncidentTimelineViewResponse) => view.truncated || view.config_change_items_truncated
 
+const endMs = (item: IncidentTimelineViewItem) => parseApiUtcInstantMs(item.end_utc ?? item.timestamp_utc)
+
+/** まとめる単位（サーバーの merge_key に近いもの）。窓がずれて先頭が替わった行を見分けるのに使う。 */
+const groupKey = (item: IncidentTimelineViewItem) =>
+  JSON.stringify([item.kind, item.title, item.level, item.entity_name ?? null, item.vcenter_id ?? null])
+
 /**
- * 表示中の結果 `previous` に対して、裏に読んだ `next` に新しい出来事が何行あるかを数える。
+ * 表示中の結果 `previous` に対して、裏に読んだ `next` に新しい出来事があるか、何件かを調べる。
  *
- * 新しい行は「表示中の一覧に無い ID」かつ「表示中の期間の終わりより後に始まる」行とする。ID だけで比べないのは、
- * まとめた行やメトリクスの行の ID が先頭の出来事で決まり、期間がずれて先頭が外れると ID が替わるため
- * （期間の内側で始まる行は、ID が替わっても新しい出来事として数えない）。行で数えるのは、状態の行の
- * 「N 件の出来事を表示しています」と同じ数え方にするため。
- * どちらかの一覧が一部だけ（優先順で残した行）のときは、行の出入りが新しい出来事とは限らないので数えない。
+ * 「変わったか」は重なる期間（両方の窓に入る時間帯）で比べ、窓がずれて古い行が外れただけは変わったとしない。
+ * - 前の一覧に無い ID の行は新しい出来事とする（前の終わりより後に始まる行のほか、発生は前の終わりより前でも
+ *   後から収集された行を含む。イベントの収集は 120 秒ごと、メトリクスは 300 秒ごとなので遅れて届く）。
+ *   ただし、前の一覧の同じまとまりの行が新しい窓の始まりより前に始まり、その行の区間の中で始まる行は、
+ *   先頭が窓から外れて ID が替わっただけ（まとめた行・メトリクスの区間）なので数えない。その行の終わりが
+ *   前の行の終わりより進んでいれば続きが増えているが、増分が分からないので件数なしにする。
+ * - 前の一覧と同じ ID の行は、`count` の増分を数える（`end_utc` だけ進んだときは件数なし）。
+ *
+ * 件数は「新しい ID の行の数＋同じ ID の行の count の増分」。どちらかの一覧が一部だけ（優先順で残した行）のときは、
+ * 前の一覧に無い ID の行が単に前は選ばれなかっただけのことがあるので、前の終わりより後に始まる行と同じ ID の行の
+ * 増分だけで判定し、件数は付けない。
  */
 export function describeBackgroundUpdate(
   previous: IncidentTimelineViewResponse,
   next: IncidentTimelineViewResponse,
 ): BackgroundUpdate {
-  const known = new Set(previous.items.map(({ id }) => id))
-  if (isPartial(previous) || isPartial(next)) {
-    const changed = next.total_items !== previous.total_items
-      || next.items.length !== previous.items.length
-      || next.items.some(({ id }) => !known.has(id))
-    return changed ? { kind: 'uncounted' } : { kind: 'none' }
-  }
+  const partial = isPartial(previous) || isPartial(next)
   const previousEnd = parseApiUtcInstantMs(previous.to_utc)
-  const count = next.items.filter((item) => !known.has(item.id) && parseApiUtcInstantMs(item.timestamp_utc) > previousEnd).length
-  return count > 0 ? { kind: 'count', count } : { kind: 'none' }
+  const nextStart = parseApiUtcInstantMs(next.from_utc)
+  const byId = new Map(previous.items.map((item) => [item.id, item]))
+  const clipped = new Map<string, IncidentTimelineViewItem[]>()
+  for (const item of previous.items) {
+    if (parseApiUtcInstantMs(item.timestamp_utc) >= nextStart) continue
+    const key = groupKey(item)
+    clipped.set(key, [...(clipped.get(key) ?? []), item])
+  }
+  let changed = false
+  let countable = !partial
+  let count = 0
+  for (const item of next.items) {
+    const known = byId.get(item.id)
+    if (known) {
+      const delta = item.count - known.count
+      if (delta > 0) {
+        changed = true
+        count += delta
+      } else if (endMs(item) > endMs(known)) {
+        changed = true
+        countable = false
+      }
+      continue
+    }
+    const start = parseApiUtcInstantMs(item.timestamp_utc)
+    const head = (clipped.get(groupKey(item)) ?? []).find((old) => endMs(old) >= start)
+    if (head) {
+      if (endMs(item) > endMs(head)) {
+        changed = true
+        countable = false
+      }
+      continue
+    }
+    if (partial && start <= previousEnd) continue
+    changed = true
+    count += 1
+  }
+  if (!changed) return { kind: 'none' }
+  return countable && count > 0 ? { kind: 'count', count } : { kind: 'uncounted' }
 }
 
 /** 知らせの文。知らせないときは null。 */

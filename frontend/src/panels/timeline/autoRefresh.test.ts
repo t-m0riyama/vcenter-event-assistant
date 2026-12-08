@@ -51,6 +51,45 @@ describe('describeBackgroundUpdate', () => {
   })
 })
 
+describe('describeBackgroundUpdate の重なる期間での比較（レビューの指摘）', () => {
+  const shifted = { from_utc: '2026-03-22T00:05:00Z', to_utc: '2026-03-22T01:05:00Z' }
+
+  it('まとめた行に続いた出来事（同じ ID で count が増え、end_utc が前の終わりを越える）を増分で数える', () => {
+    const grown = { ...base.items[1], count: 3, end_utc: '2026-03-22T01:03:00Z' }
+    const next = view({ ...shifted, items: [base.items[0], grown] })
+    expect(describeBackgroundUpdate(base, next)).toEqual({ kind: 'count', count: 2 })
+  })
+
+  it('発生は前の終わりより前でも、後から収集された新しい ID の行を数える', () => {
+    const late = row('event:30', '2026-03-22T00:59:00Z', { title: '遅れて届いたイベント' })
+    const next = view({ ...shifted, items: [...base.items, late], total_items: 3 })
+    expect(describeBackgroundUpdate(base, next)).toEqual({ kind: 'count', count: 1 })
+  })
+
+  it('窓がずれて先頭の行が外れただけなら知らせない', () => {
+    const next = view({ from_utc: '2026-03-22T00:15:00Z', to_utc: '2026-03-22T01:15:00Z', items: [base.items[1]], total_items: 1 })
+    expect(describeBackgroundUpdate(base, next)).toEqual({ kind: 'none' })
+  })
+
+  it('窓がずれてまとめた行の先頭が替わり、そのうえ続きが増えたときは、件数なしで知らせる', () => {
+    const next = view({
+      from_utc: '2026-03-22T00:11:00Z',
+      to_utc: '2026-03-22T01:11:00Z',
+      items: [{ ...base.items[0], id: 'event:13', timestamp_utc: '2026-03-22T00:11:00Z', end_utc: '2026-03-22T01:08:00Z' }, base.items[1]],
+    })
+    expect(describeBackgroundUpdate(base, next)).toEqual({ kind: 'uncounted' })
+  })
+
+  it('一部だけのときも、窓がずれて古い行が外れ件数が減っただけなら知らせない', () => {
+    const previous = view({ truncated: true, total_items: 900 })
+    const next = view({ ...shifted, truncated: true, total_items: 880, items: [base.items[1]] })
+    expect(describeBackgroundUpdate(previous, next)).toEqual({ kind: 'none' })
+    // 同じ ID の続きが増えたときは、一部だけなので件数なしで知らせる。
+    const grown = view({ ...shifted, truncated: true, total_items: 900, items: [base.items[0], { ...base.items[1], count: 2, end_utc: '2026-03-22T01:02:00Z' }] })
+    expect(describeBackgroundUpdate(previous, grown)).toEqual({ kind: 'uncounted' })
+  })
+})
+
 describe('autoRefreshNoticeText', () => {
   it('件数があれば件数を、数えられないときは件数なしの文にする', () => {
     expect(autoRefreshNoticeText({ kind: 'count', count: 3 })).toBe('新しい出来事が 3 件あります')

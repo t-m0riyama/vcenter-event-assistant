@@ -119,6 +119,9 @@ function isHiddenFocusTarget(element: Element) {
  * タイムライン: 開くと自動で読み込み、期間・対象・種別の条件を URL に持つ。
  */
 /** 値を入れる部品（input・textarea・select）か。入力の途中かを見る。ボタンの類の input は含めない。 */
+/** 自動更新で一覧を書き換えない（調査の途中とみなす）、焦点のある操作部品。 */
+const AUTO_REFRESH_HOLD_FOCUS = 'button, select, input, textarea, summary, a[href], [role="button"], [role="combobox"], [contenteditable="true"]'
+
 function isEntryField(element: Element) {
   if (element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement) return true
   return element instanceof HTMLInputElement && !['button', 'submit', 'reset', 'image'].includes(element.type)
@@ -484,7 +487,10 @@ export function TimelinePanel({
   const alarmPeriod = c.urlIssue || validateApiRange(alarmScope.period) !== null ? null : alarmScope.period
   // 表とグラフの帯で、同じ 1 ページ目を使う（同じ要求を二重に出さない）
   const alarmPage = useAlarmIntervals(
-    { vcenterId: alarmScope.vcenterId, entityMoid: alarmScope.entityMoid, period: alarmPeriod, loading: alarmLoading, active },
+    {
+      vcenterId: alarmScope.vcenterId, entityMoid: alarmScope.entityMoid, period: alarmPeriod, loading: alarmLoading, active,
+      keepWhilePeriodAdvances: c.quietRefresh,
+    },
     alarmRefreshRevision,
   )
   const alarmCount = (alarmPage.lastData?.red_count ?? 0) + (alarmPage.lastData?.yellow_count ?? 0)
@@ -1411,6 +1417,7 @@ export function TimelinePanel({
             period={impactPeriod}
             timelineFailed={c.impactTimelineState === 'failed'}
             timeZone={c.timeZone}
+            quiet={c.quietRefresh}
             onFilterEntity={narrowToEntity}
             onChangeTime={() => markDone('impact')}
           />
@@ -1420,6 +1427,7 @@ export function TimelinePanel({
               query={configDiffQuery}
               showingSaved={c.savedView !== null}
               timeZone={c.timeZone}
+              quiet={c.quietRefresh}
             />
           )}
           {changesWithTarget && (
@@ -1440,6 +1448,7 @@ export function TimelinePanel({
             period={impactPeriod}
             timelineFailed={c.impactTimelineState === 'failed'}
             timeZone={c.timeZone}
+            quiet={c.quietRefresh}
             onOpenInMetrics={onOpenInMetrics}
           />
         </>
@@ -1646,28 +1655,43 @@ export function TimelinePanel({
       '.timeline-investigation-header__notice-summary [aria-expanded="true"]',
       'details.timeline-investigation-header__menu[open]',
     ].join(', '))) return true
+    // パネルの中の操作部品（ボタン・選択欄・入力など）に焦点がある間も書き換えない。反映で焦点のある部品が
+    // 消えたり作り直されたりすると、焦点が飛ぶため（条件の欄に限らない）。
     const focused = document.activeElement
-    return focused instanceof HTMLElement && conditionsRef.current?.contains(focused) === true && isEntryField(focused)
+    return focused instanceof HTMLElement && panel?.contains(focused) === true && focused.matches(AUTO_REFRESH_HOLD_FOCUS)
   }
+  /** 裏の読み直しを送らないか。書き出しとダイアログの操作は、`/view` と同じ集計の枠（利用者ごとに既定 1）を使うことがある。 */
+  const autoRefreshBlockedNow = () => exportActivity.active !== null || document.querySelector('dialog[open]') !== null
   const investigating = useRef(investigatingNow)
+  const autoRefreshBlocked = useRef(autoRefreshBlockedNow)
   useLayoutEffect(() => {
     investigating.current = investigatingNow
+    autoRefreshBlocked.current = autoRefreshBlockedNow
   })
   const { backgroundReload } = c
+  const autoRefreshIntervalMs = autoRefreshIntervalMinutes * 60_000
   // 描画のたびにタイマーを張り直さないよう、判定は ref から読む。ページが隠れている間は読み直さない。
   const autoRefresh = useCallback(() => {
     if (document.visibilityState === 'hidden') return
-    backgroundReload(() => investigating.current())
-  }, [backgroundReload])
+    backgroundReload({
+      hold: () => investigating.current(),
+      block: () => autoRefreshBlocked.current(),
+      intervalMs: autoRefreshIntervalMs,
+    })
+  }, [backgroundReload, autoRefreshIntervalMs])
   useIntervalWhenEnabled(
     autoRefreshEnabled && active && c.conditions.range.mode === 'rolling' && c.savedView === null && c.urlIssue === null,
-    autoRefreshIntervalMinutes * 60_000,
+    autoRefreshIntervalMs,
     autoRefresh,
   )
   /** 知らせのボタンを押した。手の「更新」と同じく読み直し（要確認は付けない）、消えるボタンから一覧の見出しへ焦点を移す。 */
   const reloadFromAutoRefresh = () => {
     refresh()
-    ;(itemsHeading.current ?? statusRef.current)?.focus({ preventScroll: true })
+    const target = itemsHeading.current ?? statusRef.current
+    target?.focus({ preventScroll: true })
+    // 移り先が画面の外なら、焦点が見えるところまで送る（画面の中なら動かさない）。
+    const rect = target?.getBoundingClientRect()
+    if (target && rect && (rect.bottom <= 0 || rect.top >= window.innerHeight)) target.scrollIntoView({ block: 'nearest' })
   }
   const autoRefreshLoadedAt = c.loadedPeriod
     ? formatIsoInTimeZone(new Date(c.loadedPeriod.resolvedAtMs).toISOString(), c.timeZone, { omitSeconds: true })
