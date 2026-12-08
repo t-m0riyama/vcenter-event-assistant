@@ -23,6 +23,7 @@ import { useEventsPanelController } from '../../hooks/useEventsPanelController'
 import { useIntervalWhenEnabled } from '../../hooks/useIntervalWhenEnabled'
 import { useAutoRefreshPreferences } from '../../preferences/useAutoRefreshPreferences'
 import { asArray } from '../../utils/asArray'
+import { zonedRangePartsToCombinedInputs } from '../../datetime/zonedRangeParts'
 import { IncidentLinkButton, IncidentLinkDialogProvider } from '../incidents/IncidentLinkDialog'
 import { useAuth } from '../../auth/useAuth'
 
@@ -30,6 +31,7 @@ import { useAuth } from '../../auth/useAuth'
 export function EventsPanel({ onError, active = true }: { onError: (e: string | null) => void; active?: boolean }) {
   const canEditComment = useAuth().hasRole('operator')
   const c = useEventsPanelController(onError)
+  const rangeInputs = zonedRangePartsToCombinedInputs(c.rangeParts)
   const { load: reloadEvents } = c
   const { autoRefreshEnabled, autoRefreshIntervalMinutes } = useAutoRefreshPreferences()
   const intervalMs = useMemo(
@@ -124,6 +126,8 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
                 severity: c.filterSeverity,
                 message: c.filterMessage,
                 comment: c.filterComment,
+                rangeFrom: rangeInputs.rangeFromInput,
+                rangeTo: rangeInputs.rangeToInput,
               })}
             </span>
           </summary>
