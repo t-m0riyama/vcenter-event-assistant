@@ -49,12 +49,22 @@ BOOT_TIME_TOLERANCE = timedelta(seconds=60)
 _WARNING_MIN_COMPARED = 20
 
 
-def _too_large(value: StateValue, size: int, digest: str) -> StateValue:
+# 要約に残す元の要素の文字数。要約そのものが上限を超えないように切る。
+_SUMMARY_ELEMENT_CHARS = 128
+
+
+def _too_large(value: StateValue, size: int, digest: str, limit: int) -> StateValue:
     # 大きさが同じで中身が違う値の要約を、変化の行で見分けられるようにハッシュの先頭を残す。
     summary: StateValue = {"truncated": True, "bytes": size, "hash": digest[:16]}
-    if "element" in value:
-        summary["element"] = value["element"]
-    return summary
+    element = value.get("element")
+    if element is None:
+        return summary
+    # 元の要素は長さに上限が無い。先頭だけを残し、それでも上限を超えるなら要素を残さない。
+    text = element if isinstance(element, str) else encode(element)
+    kept: StateValue = {**summary, "element": text[:_SUMMARY_ELEMENT_CHARS]}
+    if len(text) > _SUMMARY_ELEMENT_CHARS:
+        kept["element_truncated"] = True
+    return kept if len(encode(kept).encode("utf-8")) <= limit else summary
 
 
 @dataclass(frozen=True)
@@ -158,7 +168,7 @@ def _fit(rule: StateKeyRule, value: StateValue, digest: str) -> tuple[StateValue
         summary = rule.summarize(value)
         if len(encode(summary).encode("utf-8")) <= rule.max_value_bytes:
             return summary, True
-    return _too_large(value, size, digest), True
+    return _too_large(value, size, digest, rule.max_value_bytes), True
 
 
 def _text(value: StateValue | None) -> tuple[str | None, bool]:

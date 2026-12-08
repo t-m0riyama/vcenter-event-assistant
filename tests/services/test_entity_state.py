@@ -685,5 +685,23 @@ async def test_default_summary_keeps_the_element_and_tells_same_sized_values_apa
     await apply(T1, "b" * 2000)
     rows, (change,), _ = await stored(center)
     (row,) = rows.values()
-    assert row.value["element"] == element and row.value["truncated"] is True
+    assert row.value["element"] == element[:128] and row.value["element_truncated"] is True
+    assert row.value["truncated"] is True
     assert change.old_value != change.new_value
+
+
+@pytest.mark.parametrize("length", [600, 10_000])
+async def test_default_summary_stays_within_the_value_limit(length):
+    # 長い要素を値に写しても、要約は上限（既定 1,024 バイト）を超えない。
+    center = await add_center()
+    rules = {"test.big": StateKeyRule(elements=True)}
+    element = "あ" * length
+    entity = ObservedEntity("HostSystem", "esx", {("test.big", element): {"text": "a" * 2000}})
+    async with session_scope() as session:
+        await apply_entity_states(
+            session, center.id, observe(T0, {"host-1": entity}), rules, reset=False
+        )
+    rows, _, _ = await stored(center)
+    (row,) = rows.values()
+    assert row.truncated is True
+    assert len(json.dumps(row.value, ensure_ascii=False).encode("utf-8")) <= 1024
