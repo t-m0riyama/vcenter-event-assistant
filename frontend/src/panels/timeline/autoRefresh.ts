@@ -25,7 +25,9 @@ const groupKey = (item: IncidentTimelineViewItem) =>
   JSON.stringify([
     item.kind,
     item.title,
-    item.level,
+    // メトリクスの区間のレベルは窓の中のピークから決まるので、古いピークが窓から外れるだけで変わる。
+    // 同じ系列（指標としきい値は title、対象は moid）の続きを見分けるのに、レベルは使わない。
+    item.kind === 'metric' ? null : item.level,
     item.ref.entity_moid ?? null,
     item.entity_name ?? null,
     item.vcenter_id ?? null,

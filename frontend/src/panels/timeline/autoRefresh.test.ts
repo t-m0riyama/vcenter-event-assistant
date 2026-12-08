@@ -96,6 +96,25 @@ describe('describeBackgroundUpdate の重なる期間での比較（レビュー
     expect(describeBackgroundUpdate(previous, next)).toEqual({ kind: 'count', count: 1 })
   })
 
+  it('メトリクスの区間は、古いピークが窓から外れてレベルが変わっても、先頭が替わっただけと見分ける', () => {
+    // レベルは窓の中のピークから決まる。00:00〜00:30 の error の区間が、窓が 00:05 に進んで warning になっても新しい出来事ではない。
+    const old = row('metric:1', '2026-03-22T00:00:00Z', { kind: 'metric', level: 'error', end_utc: '2026-03-22T00:30:00Z' })
+    const previous = view({ from_utc: '2026-03-22T00:00:00Z', to_utc: '2026-03-22T01:00:00Z', items: [old], total_items: 1 })
+    const next = view({
+      from_utc: '2026-03-22T00:05:00Z', to_utc: '2026-03-22T01:05:00Z',
+      items: [{ ...old, id: 'metric:2', level: 'warning', timestamp_utc: '2026-03-22T00:05:00Z' }], total_items: 1,
+    })
+    expect(describeBackgroundUpdate(previous, next)).toEqual({ kind: 'none' })
+    // イベントの行は、レベルが違えば別のまとまりのまま（まとめる単位にレベルが入る）。
+    const event = row('event:1', '2026-03-22T00:00:00Z', { kind: 'event', level: 'error', end_utc: '2026-03-22T00:30:00Z' })
+    const before = view({ from_utc: '2026-03-22T00:00:00Z', to_utc: '2026-03-22T01:00:00Z', items: [event], total_items: 1 })
+    const after = view({
+      from_utc: '2026-03-22T00:05:00Z', to_utc: '2026-03-22T01:05:00Z',
+      items: [{ ...event, id: 'event:2', level: 'warning', timestamp_utc: '2026-03-22T00:05:00Z' }], total_items: 1,
+    })
+    expect(describeBackgroundUpdate(before, after)).toEqual({ kind: 'count', count: 1 })
+  })
+
   it('一部だけのときも、窓がずれて古い行が外れ件数が減っただけなら知らせない', () => {
     const previous = view({ truncated: true, total_items: 900 })
     const next = view({ ...shifted, truncated: true, total_items: 880, items: [base.items[1]] })
