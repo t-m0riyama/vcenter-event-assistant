@@ -211,7 +211,8 @@ describe('グラフで選んだ時刻（Issue #548）', () => {
       ({ replay }: { replay: Replay }) => useMetricsPanelController(vi.fn(), 300, replay),
       { wrapper, initialProps: { replay: null as Replay } },
     )
-    await waitFor(() => expect(hook.result.current.loading).toBe(false))
+    // 点を押せるのは、今の条件の点を読み込んだあと（最大値が出ている）。
+    await waitFor(() => expect(hook.result.current.chartPeak).not.toBeNull())
     const t = Date.parse('2026-12-08T01:05:00Z')
     act(() => hook.result.current.pickTime(t))
     expect(hook.result.current.pickedTimeMs).toBe(t)
@@ -272,6 +273,11 @@ describe('グラフで選んだ時刻（Issue #548）', () => {
     expect(result.current.chartPeak).toBeNull()
     // 残っている前の vCenter の点を押しても、今の vCenter の「選んだ時刻」にはしない。
     act(() => result.current.pickTime(Date.parse('2026-12-08T01:05:00Z')))
+    expect(result.current.pickedTimeMs).toBeNull()
+    // あとで今の vCenter の読み込みが成功しても、前の vCenter の点を押した時刻は出てこない（押した時点で受け付けない）。
+    vi.mocked(apiGet).mockImplementation(base)
+    act(() => result.current.runMetricsAutoRefresh())
+    await waitFor(() => expect(result.current.chartPeak).not.toBeNull())
     expect(result.current.pickedTimeMs).toBeNull()
   })
 })

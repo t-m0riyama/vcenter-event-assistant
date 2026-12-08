@@ -126,11 +126,15 @@ export function useMetricsPanelController(
    * 期間は鍵に入れない（直近 N 時間の自動更新で期間が進んでも保つ）。利用者が期間を替えたときと、自動更新で
    * X 軸の範囲の外に出たとき（下の `xDomain`）に外す。
    */
+  /** 表示している点が、今の vCenter と指標で読み込んだものか（替えた直後と、替えた先の取得の失敗のあとは偽）。 */
+  const loadedForCurrent = pointsLoadedFor?.vcenterId === vcenterId && pointsLoadedFor.metricKey === metricKey
   const pickKey = JSON.stringify([vcenterId, metricKey, entityMoid])
   const [picked, setPicked] = useState<{ ms: number; key: string } | null>(null)
   const pickTime = useCallback((ms: number | null) => {
+    // 前の条件の点が残っているあいだの点は受け付けない（今の条件の鍵で覚えると、読み込みが済んだあとに出てくる）。
+    if (ms !== null && !loadedForCurrent) return
     setPicked(ms === null || !Number.isFinite(ms) ? null : { ms, key: pickKey })
-  }, [pickKey, setPicked])
+  }, [loadedForCurrent, pickKey, setPicked])
   const onGraphRangeFieldsChange: typeof changeGraphRangeFields = (next) => {
     setPicked(null)
     changeGraphRangeFields(next)
@@ -262,7 +266,6 @@ export function useMetricsPanelController(
    * 同じ間だけ使う。点が表示の上限で切れていれば（条件一致の件数が点の数より多い）、候補は一部だと示す。
    */
   const targetKind = metricTargetKind(metricKey)
-  const loadedForCurrent = pointsLoadedFor?.vcenterId === vcenterId && pointsLoadedFor.metricKey === metricKey
   const freshCandidates = useMemo(
     () => (vcenterId && targetKind && !entityMoid && loadedForCurrent
       ? {
