@@ -131,15 +131,16 @@ async def test_vcsim_sync_records_current_states_and_power_off_change(vcsim, mon
         # overallStatus とセンサーの要約の形（Issue #561）。vcsim の値は実機と同じとは限らない。
         assert set(rows[name, "host.overall_status"].value) == {"status"}
         assert set(rows[name, "host.sensors"].value) == {
-            "available", "runtime", "numeric_sensors", "hardware_elements", "dropped", "unlisted_types"
+            "available", "runtime", "numeric_sensors", "hardware_elements", "dropped", "non_hardware_sensors"
         }
     datastores = {name for name, key in rows if key == "datastore.overall_status"}
     assert datastores
     for name in datastores:
         assert rows[name, "datastore.overall_status"].value["status"] in {"green", "yellow", "red", "gray"}
     # vcsim はホストごとに数値のセンサー（ID 無し）とハードウェアの状態を返す。センサーの種類は
-    # system・Processors・Software Components で、どれも pyVmomi の列挙値に無いので要素にせず、
-    # 件数（unlisted_types）だけを残す。ハードウェアの状態は要素になる。
+    # system・Processors・Software Components で、どれも pyVmomi の列挙値に無い。ハードウェアで
+    # ないと分かっている Software Components だけを外して件数（non_hardware_sensors）を残し、
+    # system・Processors は要素として記録する。ハードウェアの状態も要素になる。
     async with session_scope() as session:
         elements = (
             await session.scalars(
@@ -148,7 +149,10 @@ async def test_vcsim_sync_records_current_states_and_power_off_change(vcsim, mon
                 )
             )
         ).all()
-    assert not [row for row in elements if row.key == "host.sensor"]
+    sensors = [row for row in elements if row.key == "host.sensor"]
+    assert {row.value["type"] for row in sensors} == {"system", "Processors"}
+    for row in sensors:
+        assert row.element.startswith(f"{row.value['type']}/") and not row.truncated
     hardware = [row for row in elements if row.key == "host.hardware_status"]
     assert hardware
     for row in hardware:
@@ -158,7 +162,9 @@ async def test_vcsim_sync_records_current_states_and_power_off_change(vcsim, mon
     for name in host_names:
         summary = rows[name, "host.sensors"].value
         assert summary["available"] is True and summary["numeric_sensors"] > 0
-        assert summary["unlisted_types"] == summary["numeric_sensors"]
+        recorded = sum(1 for row in sensors if row.entity_name == name)
+        assert summary["non_hardware_sensors"] > 0
+        assert recorded + summary["non_hardware_sensors"] == summary["numeric_sensors"]
     assert rows["DC0_H0_VM0", "vm.power"].value == {"power_state": "poweredOn"}
     assert rows["DC0_H0_VM1", "vm.snapshots"].value == {"count": 0, "oldest_created_at": None}
 

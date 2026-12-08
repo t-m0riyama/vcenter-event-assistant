@@ -86,9 +86,11 @@ ENTITY_STATE_PATHS: dict[Any, tuple[str, ...]] = {
 }
 # センサーは別の要求で読む（道具と共有する）。
 HOST_SENSOR_PATHS: tuple[str, ...] = ("runtime.healthSystemRuntime",)
-# 要素として記録するセンサーの種類（pyVmomi の vim.host.NumericSensorInfo.SensorType）。
-# ほかの種類（ソフトウェアの部品の版など、ハードウェアではないもの）は要素にせず、件数だけを残す。
-SENSOR_TYPES = frozenset(str(value) for value in vim.host.NumericSensorInfo.SensorType.values)
+# ハードウェアでないと分かっているセンサーの種類（前後の空白を除き、小文字にして比べる）。
+# これに当たるセンサーは要素にせず、件数（non_hardware_sensors）だけを残す。ほかの種類は、
+# pyVmomi の列挙値（vim.host.NumericSensorInfo.SensorType）に無いもの（vcsim の system・
+# Processors など）も記録する。実機の道具（--sensors）の出力を見て足す。
+NON_HARDWARE_SENSOR_TYPES = frozenset({"software components"})
 
 _CONNECTION = "runtime.connectionState"
 _TEMPLATE = "summary.config.template"
@@ -426,6 +428,11 @@ def _cut(value: Any) -> str | None:
     return _CONTROL.sub("", str(value))[:MAX_SENSOR_NAME_LENGTH]
 
 
+def is_non_hardware_sensor_type(kind: Any) -> bool:
+    """除外リスト（``NON_HARDWARE_SENSOR_TYPES``）に当たる種類か。道具と共有する。"""
+    return kind is not None and str(kind).strip().lower() in NON_HARDWARE_SENSOR_TYPES
+
+
 def _status_key(description: Any) -> str | None:
     """ElementDescription の key を小文字にする（ラベルは言語で変わるので保存しない）。"""
     key = getattr(description, "key", None) if description is not None else None
@@ -474,7 +481,7 @@ def _empty_reading() -> HealthReading:
             "numeric_sensors": None,
             "hardware_elements": None,
             "dropped": 0,
-            "unlisted_types": 0,
+            "non_hardware_sensors": 0,
         },
     )
 
@@ -494,11 +501,12 @@ def normalize_health_runtime(runtime: Any) -> HealthReading:
         list(getattr(system, "numericSensorInfo", None) or ()) if system is not None else None
     )
     sensor_items: list[tuple[str, tuple[Any, ...], StateValue]] = []
-    unlisted = 0
+    non_hardware = 0
     for info in numeric or ():
+        # 種類の文字列は、列挙値に無いものも、制御文字を除いて切ったうえでそのまま保存する。
         kind = _cut(getattr(info, "sensorType", None)) or ""
-        if kind not in SENSOR_TYPES:
-            unlisted += 1
+        if is_non_hardware_sensor_type(kind):
+            non_hardware += 1
             continue
         name = _cut(getattr(info, "name", None)) or ""
         sensor_id = _cut(getattr(info, "id", None))
@@ -552,7 +560,7 @@ def normalize_health_runtime(runtime: Any) -> HealthReading:
             "numeric_sensors": len(numeric) if numeric is not None else None,
             "hardware_elements": len(hardware_items) if hardware_info is not None else None,
             "dropped": dropped,
-            "unlisted_types": unlisted,
+            "non_hardware_sensors": non_hardware,
         },
         duplicates=sensor_dups + hardware_dups,
         dropped=dropped,

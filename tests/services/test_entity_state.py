@@ -48,7 +48,7 @@ SENSORS_UNAVAILABLE = {
     "numeric_sensors": 0,
     "hardware_elements": None,
     "dropped": 0,
-    "unlisted_types": 0,
+    "non_hardware_sensors": 0,
 }
 
 

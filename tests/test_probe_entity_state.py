@@ -777,8 +777,10 @@ def _sensor_rows(fan_health="green", reading=4500):
                 _sensor("secret-fan SN99887766", kind="fan", health=fan_health, sensor_id="0.2"),
                 _sensor("secret-dup", kind="other"),
                 _sensor("secret-dup", kind="other", health="secret-health"),
-                # 列挙値に無い種類（ソフトウェアの部品の版）。本体は要素にしない。
+                # 除外リストに当たる種類（ソフトウェアの部品の版）。本体は要素にしない。
                 _sensor("secret-vib 1.0", kind="Software Components"),
+                # 列挙値に無いが記録する種類（vcsim の値）。
+                _sensor("secret-cpu0", kind="Processors"),
             ],
             _hardware(),
         ),
@@ -803,22 +805,24 @@ def test_sensor_summary_counts_without_names(capsys):
     assert "read1 sensors system_health_info=value zero=no count=1" in lines
     assert "read1 sensors system_health_info=value zero=yes count=1" in lines
     assert "read1 sensors system_health_info=none zero=yes count=1" in lines
-    assert "read1 sensors numeric_per_host min=0 median=0 max=5 total=5" in lines
+    assert "read1 sensors numeric_per_host min=0 median=0 max=6 total=6" in lines
     assert (
-        "read1 sensors with_id=2 without_id=3 duplicates=1 dropped=0"
+        "read1 sensors with_id=2 without_id=4 duplicates=1 dropped=0"
         " max_name_length=21 serial_like_names=1"
     ) in lines
     assert "read1 sensors type=temperature count=1" in lines
     assert "read1 sensors type=fan count=1" in lines
     assert "read1 sensors type=other count=2" in lines
+    assert "read1 sensors type=excluded count=1" in lines
     assert "read1 sensors type=unlisted count=1" in lines
-    assert "read1 sensors health=green count=4" in lines
+    assert "read1 sensors type_groups enum=4 unlisted=1 excluded=1" in lines
+    assert "read1 sensors health=green count=5" in lines
     assert "read1 sensors health=other count=1" in lines
     assert "read1 hardware_status_info present=1 absent=2" in lines
     assert "read1 hardware category=memory status=green count=1" in lines
     assert "read1 hardware category=cpu status=yellow count=1" in lines
     (rows,) = [line for line in lines if line.startswith("read1 rows ")]
-    assert rows.startswith("read1 rows elements=6 value_bytes_max=")
+    assert rows.startswith("read1 rows elements=7 value_bytes_max=")
 
 
 def test_sensor_compare_splits_reading_and_health_changes(capsys):
@@ -827,7 +831,7 @@ def test_sensor_compare_splits_reading_and_health_changes(capsys):
     probe.compare_sensors(before, after, "read1->read2")
     assert capsys.readouterr().out.splitlines() == [
         "read1->read2 sensors compared_hosts=5 health_changed=1 reading_only_changed=1"
-        " unchanged=4 elements_only_before=0 elements_only_after=0"
+        " unchanged=5 elements_only_before=0 elements_only_after=0"
     ]
 
 

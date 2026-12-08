@@ -6,8 +6,9 @@ Issue #561 で、ホストとデータストアの overallStatus と、``--senso
 - 本体のチェックアウト（.env と DB があるところ）を作業ディレクトリにして動かす。
 - vCenter にもアプリの DB にも書き込まない（DB は読み取り専用で開く）。
 - 対象の名前、moid、スナップショットの名前、ホスト名、センサーの名前は出さない。値は既知の
-  列挙値だけを出し、ほかは other にまとめる。センサーの種類だけは、列挙値に無いもの（本体が要素に
-  しないもの）を unlisted として数える（列挙値の other と混ぜない）。
+  列挙値だけを出し、ほかは other にまとめる。センサーの種類だけは、除外リストに当たるもの（本体が
+  要素にしないもの）を excluded、列挙値に無いが本体が記録するものを unlisted として数える（どちらも
+  値は出さない。列挙値の other と混ぜない）。type_groups の行に、列挙値・unlisted・excluded の合計を出す。
 - 既定では 300 秒おきに 3 回読むので、終わるまで約 10 分かかる。
 """
 
@@ -37,6 +38,7 @@ from vcenter_event_assistant.collectors.entity_state import (
     ENTITY_STATE_PATHS,
     HOST_SENSOR_PATHS,
     SENSOR_PAGE_SIZE,
+    is_non_hardware_sensor_type,
     normalize_health_runtime,
     read_health_rows,
 )
@@ -577,9 +579,12 @@ def _known(value: Any, known: set[str]) -> str:
 
 
 def _sensor_type(value: Any) -> str:
-    """列挙値はそのまま、列挙値に無い種類は unlisted（本体は要素にせず件数だけを残す）。"""
+    """列挙値はそのまま。除外リストに当たる種類は excluded（本体は要素にせず件数だけを残す）、
+    列挙値に無いが本体が記録する種類は unlisted（値は出さない）。"""
     if value is None:
         return "none"
+    if is_non_hardware_sensor_type(value):
+        return "excluded"
     return str(value) if str(value) in _KNOWN["sensor_type"] else "unlisted"
 
 
@@ -669,6 +674,13 @@ def report_sensors(label: str, sample: SensorSample) -> None:
     )
     _print_counts(
         f"{label} sensors", Counter((f"type={k}",) for h in hosts for k in h.types.elements())
+    )
+    types = Counter(k for h in hosts for k in h.types.elements())
+    # 種類の比べ方を実機で見直す材料（列挙値にある・列挙値に無いが記録する・除外リストに当たる）。
+    print(
+        f"{label} sensors type_groups"
+        f" enum={sum(c for k, c in types.items() if k in _KNOWN['sensor_type'])}"
+        f" unlisted={types['unlisted']} excluded={types['excluded']}"
     )
     _print_counts(
         f"{label} sensors",

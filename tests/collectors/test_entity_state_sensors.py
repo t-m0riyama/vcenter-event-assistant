@@ -301,7 +301,7 @@ def test_summary_counts_and_elements_cap():
         "numeric_sensors": MAX_ELEMENTS_PER_KEY + 5,
         "hardware_elements": 1,
         "dropped": 5,
-        "unlisted_types": 0,
+        "non_hardware_sensors": 0,
     }
 
 
@@ -314,7 +314,7 @@ def test_no_runtime_means_no_information():
         "numeric_sensors": None,
         "hardware_elements": None,
         "dropped": 0,
-        "unlisted_types": 0,
+        "non_hardware_sensors": 0,
     }
 
 
@@ -329,7 +329,7 @@ def test_runtime_with_zero_sensors_and_no_hardware_status_is_not_available():
         "numeric_sensors": 0,
         "hardware_elements": None,
         "dropped": 0,
-        "unlisted_types": 0,
+        "non_hardware_sensors": 0,
     }
 
 
@@ -752,7 +752,8 @@ def plain_runtime(sensors=(), hardware=()):
 
 def test_sensor_type_enum_is_the_one_in_pyvmomi():
     assert set(vim.host.NumericSensorInfo.SensorType.values) == SENSOR_TYPE_ENUM
-    assert reader.SENSOR_TYPES == frozenset(SENSOR_TYPE_ENUM)
+    # 外すのは、ハードウェアでないと分かっている種類だけ（小文字で持つ）。
+    assert reader.NON_HARDWARE_SENSOR_TYPES == frozenset({"software components"})
 
 
 def test_control_characters_are_removed_from_every_text():
@@ -807,20 +808,36 @@ def test_hardware_numbering_does_not_depend_on_the_response_order():
     assert forward["memory/DIMM"]["status"] == "green" and forward["memory/DIMM#2"]["status"] == "red"
 
 
-def test_types_outside_the_enum_are_counted_not_recorded():
+def test_only_known_non_hardware_types_are_excluded():
     health = normalize_health_runtime(
         runtime(
             [
                 sensor("vmw-ahci 2.0", kind="Software Components"),
-                sensor("CPU", kind="Processors"),
+                # 前後の空白と大文字小文字は比べるときだけそろえる。
+                sensor("vmw-nvme 1.0", kind="  software COMPONENTS "),
+                # 列挙値に無い種類でも、ハードウェアでないと分かっていなければ記録する（vcsim の値）。
+                sensor("CPU1", kind="Processors"),
+                sensor("System Board 1", kind="system"),
                 sensor("Fan 1", kind="fan", base="RPM"),
             ]
         )
     )
-    assert list(health.sensors) == ["fan/Fan 1"]
-    assert health.summary["unlisted_types"] == 2
-    assert health.summary["numeric_sensors"] == 3
+    assert sorted(health.sensors) == ["Processors/CPU1", "fan/Fan 1", "system/System Board 1"]
+    # 種類の文字列はそのまま保存する。
+    assert health.sensors["Processors/CPU1"]["type"] == "Processors"
+    assert health.summary["non_hardware_sensors"] == 2
+    # numeric_sensors は外した分も含めた数。
+    assert health.summary["numeric_sensors"] == 5
     assert health.summary["available"] is True
+
+
+def test_type_outside_the_enum_is_cut_like_other_texts():
+    health = normalize_health_runtime(
+        plain_runtime([plain_sensor("X", kind="Proc\x00essors" + "y" * 300)])
+    )
+    ((element, value),) = health.sensors.items()
+    assert value["type"] == ("Processors" + "y" * 300)[:200]
+    assert element == f"{value['type']}/X"
 
 
 def test_a_host_returning_only_software_components_has_no_information():
@@ -829,7 +846,7 @@ def test_a_host_returning_only_software_components_has_no_information():
     )
     assert health.sensors is None and health.hardware is None
     assert health.summary["available"] is False
-    assert health.summary["unlisted_types"] == 1
+    assert health.summary["non_hardware_sensors"] == 1
 
 
 def test_duplicates_are_logged_not_warned(caplog):

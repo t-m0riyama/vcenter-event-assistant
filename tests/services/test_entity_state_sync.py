@@ -58,7 +58,7 @@ SENSORS_UNAVAILABLE = {
     "numeric_sensors": 0,
     "hardware_elements": None,
     "dropped": 0,
-    "unlisted_types": 0,
+    "non_hardware_sensors": 0,
 }
 OBJECTS = {
     "vm": InventoryObjectData("VirtualMachine", "vm"),
@@ -981,3 +981,75 @@ async def test_sensors_start_from_hosts_not_read_last_time(monkeypatch):
     await inventory.sync_inventory(settings)
     assert seen[0] == {}
     assert seen[1] == {"host": as_utc(rows["host", "host.sensors", ""].verified_at)}
+
+
+async def test_vm_states_are_saved_when_config_and_sensors_run_up_to_the_deadline(monkeypatch):
+    """構成が期限の近くまでかかり、センサーも止まった回: 基本の観測は保存し、センサーは持ち越す。
+
+    保存の側は期限（1.0T）を過ぎてから保存するが、保存そのものは打ち切らない。
+    """
+    center = await add_center()
+    release = Event()
+    stall = False
+    patch_values = {
+        ("host.sensors", ""): {**SENSORS_UNAVAILABLE, "available": True, "numeric_sensors": 1},
+        ("host.sensor", "fan/Fan 1"): {"name": "Fan 1", "type": "fan", "health": "green"},
+    }
+
+    class Sensors:
+        name = "sensors"
+        label = "ホストのセンサー"
+        keys = ("host.sensors", "host.sensor", "host.hardware_status")
+
+        def read(self, content, hosts, *, deadline):
+            if stall:
+                release.wait(5)
+            return reader_module.HostReadOutcome(
+                {
+                    moid: reader_module.HostPatch(frozenset(self.keys), patch_values)
+                    for moid in hosts
+                },
+                (),
+                datetime.now(timezone.utc),
+                len(hosts),
+                1,
+            )
+
+    def base(content, **_):
+        observation = states(start=datetime.now(timezone.utc), power="poweredOff" if stall else "poweredOn")
+        host = observation.entities["host"]
+        del host.values["host.sensors", ""]
+        host.carry_over.add("host.sensors")
+        return observation
+
+    def slow_config(*args, **kwargs):
+        if stall:
+            # 構成の締め切り（0.8T）の手前まで使う。センサーはその後に始まり、期限を越える。
+            sleep(0.35)
+        return config()
+
+    monkeypatch.setattr(inventory, "HostSensorRead", lambda **kwargs: Sensors())
+    wire(monkeypatch, state_reader=base, config_reader=slow_config)
+    settings = require_settings().model_copy(update={"inventory_sync_timeout_seconds": 0.5})
+    await asyncio.wait_for(inventory.sync_inventory(settings), 5)
+    rows = await _all_rows(center)
+    assert rows["host", "host.sensor", "fan/Fan 1"].value["health"] == "green"
+    first_verified = rows["host", "host.sensor", "fan/Fan 1"].verified_at
+
+    stall = True
+    try:
+        await asyncio.wait_for(inventory.sync_inventory(settings), 5)
+        saved = await stored(center)
+        rows = await _all_rows(center)
+        # 基本の観測（VM の電源）は保存した。
+        assert rows["vm", "vm.power", ""].value == {"power_state": "poweredOff"}
+        assert saved.status.state_last_error is None
+        # センサーは前回の値を持ち越し（verified_at は進まない）、警告を残す。
+        assert rows["host", "host.sensor", "fan/Fan 1"].verified_at == first_verified
+        assert "ホストのセンサーの読み取りが時間内に終わらなかったため、前回の値を引き継ぎました。" in (
+            saved.status.state_last_warning
+        )
+        assert saved.status.config_last_error is None
+    finally:
+        release.set()
+        await drain()
