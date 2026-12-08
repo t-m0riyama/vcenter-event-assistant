@@ -8471,6 +8471,83 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     })
   })
 
+  describe('読み込みが済んだら調査条件の欄を畳む（Issue #544）', () => {
+    const toggle = () => within(screen.getByRole('region', { name: 'タイムラインの条件' })).getByRole('button', { name: /^条件を(表示|閉じる)$/ })
+    const controls = () => document.getElementById(toggle().getAttribute('aria-controls')!)!
+    const expectOpen = (open: boolean) => {
+      expect(toggle()).toHaveAttribute('aria-expanded', String(open))
+      expect(toggle()).toHaveTextContent(open ? '条件を閉じる' : '条件を表示')
+      expect(controls()).toHaveAttribute('data-expanded', String(open))
+    }
+
+    it('769px 以上では、最初の結果が出るまで開き、読み込みが済んだら畳む。見出しの「調査条件を変える」で開く', async () => {
+      setup()
+      renderTimeline()
+      expectOpen(true)
+      await answer(0)
+      expectOpen(false)
+      fireEvent.click(within(investigationHeader()).getByRole('button', { name: '調査条件を変える' }))
+      expectOpen(true)
+      expect(screen.getByRole('heading', { name: '調査条件' })).toHaveFocus()
+    })
+
+    it('入力に焦点があるとき・下書きがあるときは、読み込みが済んでも畳まない', async () => {
+      setup()
+      renderTimeline()
+      const input = screen.getByRole('searchbox', { name: '対象（ホスト・VM 名）' })
+      act(() => input.focus())
+      await answer(0)
+      expectOpen(true)
+      expect(input).toHaveFocus()
+      // 焦点が外れても、勝手には畳まない（次に読み込みが済むまで開いたまま）。
+      act(() => input.blur())
+      expectOpen(true)
+    })
+
+    it('最初の読み込みの間に条件を変えた（下書きがある）ときは、読み込みが済んでも畳まない', async () => {
+      setup()
+      renderTimeline()
+      fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      await answer(0)
+      expectOpen(true)
+      expect(screen.getByRole('button', { name: 'この条件で読み込む' })).toBeInTheDocument()
+    })
+
+    it('条件を読み込んで済んだら畳み、同じ条件の「更新」では開いた欄を閉じない', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      fireEvent.click(toggle())
+      fireEvent.click(within(investigationHeader()).getByRole('button', { name: '更新' }))
+      await answer(1)
+      expectOpen(true)
+      fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      loadDraft()
+      await answer(2)
+      expectOpen(false)
+      expect(window.location.hash).toContain('range=6h')
+    })
+
+    it('読み込みに失敗したら開いたままにし、利用者が閉じたらそれに従う', async () => {
+      setup()
+      renderTimeline()
+      await act(async () => harness.calls[0].resolve(jsonResponse({ detail: 'failed' }, 500)))
+      await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument())
+      expectOpen(true)
+      fireEvent.click(toggle())
+      expectOpen(false)
+    })
+
+    it('対象の候補を出しているときは畳まない', async () => {
+      window.history.replaceState(null, '', '/#/timeline?entity=vm')
+      setup()
+      renderTimeline()
+      await answer(0)
+      expect(screen.getByRole('group', { name: '対象の候補' })).toBeInTheDocument()
+      expectOpen(true)
+    })
+  })
+
   describe('インシデントへの紐付け', () => {
     const time = '2026-03-22T00:10:00.123456Z'
     const config = { ...CONFIG_CHANGE, event_count: 22, event_ids: Array.from({ length: 20 }, (_, i) => i + 1) }

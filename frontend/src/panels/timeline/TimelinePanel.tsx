@@ -267,7 +267,14 @@ export function TimelinePanel({
   useLayoutEffect(() => {
     loadingRef.current = c.loading
   })
-  const [compactConditionsOpen, setCompactConditionsOpen] = useState(false)
+  /**
+   * 調査条件の欄の開閉（Issue #544）。null は自動（769px 以上では結果が出るまでと失敗の間だけ開き、768px 以下では畳む）。
+   * 'open'・'closed' は利用者か画面の操作で決めたもの。条件の読み込みが済んだら自動に戻す（下の settled の処理）。
+   */
+  const [conditionsChoice, setConditionsChoice] = useState<'open' | 'closed' | null>(null)
+  const setCompactConditionsOpen = (open: boolean) => setConditionsChoice(open ? 'open' : 'closed')
+  /** 条件の欄の入力に焦点があるか。読み込みが済んでも、入力の途中なら畳まない。 */
+  const [conditionsFocused, setConditionsFocused] = useState(false)
   const focusEntityInputAfterRender = useRef(false)
   const [entityFocusRequest, setEntityFocusRequest] = useState(0)
   /**
@@ -651,6 +658,25 @@ export function TimelinePanel({
   const entityChoice = unresolvedEntity && (entityCandidateState === 'available' || entityCandidateState === 'none')
     ? { entity: unresolvedEntity, candidates: unresolvedCandidates }
     : null
+  // 769px 以上でも、768px 以下と同じく条件の欄を畳む（Issue #544）。結果が出るまでと失敗の間は、自動では開いておく。
+  const wideConditions = viewport !== 'compact'
+  const conditionsHoldOpen = wideConditions && (c.error !== null || (!data && c.savedView === null))
+  const compactConditionsOpen = conditionsChoice === 'open' || (conditionsChoice === null && conditionsHoldOpen)
+  // 条件の読み込みが済んだら（入口・確定した条件・保存結果が替わったとき）自動に戻して畳む。同じ条件の「更新」では戻さない。
+  // 入力の途中・下書き・期間の入力の誤り・769px 以上での対象の候補があるときは、開いた欄を開いたままにする。
+  const settledConditionsKey = c.resultSettled && !c.error && data
+    ? JSON.stringify([c.entryNonce, c.loadedConditionsKey, c.savedView?.snapshotId ?? null])
+    : null
+  const [seenSettledConditions, setSeenSettledConditions] = useState<string | null>(null)
+  if (settledConditionsKey !== null && settledConditionsKey !== seenSettledConditions) {
+    setSeenSettledConditions(settledConditionsKey)
+    const keepOpen = conditionsFocused || c.hasDraft || c.rangeInputError !== null || (wideConditions && entityChoice !== null)
+    if (!keepOpen) {
+      if (conditionsChoice === 'open') setConditionsChoice(null)
+    } else if (conditionsChoice === null && wideConditions) {
+      setConditionsChoice('open')
+    }
+  }
   const pickEntityCandidate = (candidate: EntityCandidate) => {
     // 調査の跡があれば下書きに入れ、「この条件で読み込む」へフォーカスを移す（narrowToEntity）。
     if (narrowToEntity(candidate.entityName, candidate.vcenterId, candidate.entityMoid) !== 'loaded') return
@@ -1625,6 +1651,7 @@ export function TimelinePanel({
         c={c}
         compactOpen={compactConditionsOpen}
         onCompactOpenChange={setCompactConditionsOpen}
+        onEditingChange={setConditionsFocused}
         entityChoice={entityChoice}
         onPickEntity={pickEntityCandidate}
         onCommitDraft={commitConditions}

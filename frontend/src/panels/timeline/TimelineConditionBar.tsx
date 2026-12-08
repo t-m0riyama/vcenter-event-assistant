@@ -195,11 +195,14 @@ function DraftNotice({ c, traceNotice, onCommit }: { c: Controller; traceNotice:
 
 /** 期間・vCenter・対象・種別などの変更は下書きに書き、「この条件で読み込む」で読み込む（6.1）。 */
 export function TimelineConditionBar({
-  c, compactOpen, onCompactOpenChange, headingRef, entityChoice = null, onPickEntity, onCommitDraft, draftTraceNotice = null, ref,
+  c, compactOpen, onCompactOpenChange, onEditingChange, headingRef, entityChoice = null, onPickEntity, onCommitDraft, draftTraceNotice = null, ref,
 }: {
   c: Controller
+  /** 欄を開いているか。畳んだ欄は、見出しの条件の要約と「調査条件を変える」・「条件を表示」から開く（Issue #544）。 */
   compactOpen: boolean
   onCompactOpenChange: (open: boolean) => void
+  /** 欄の中の入力に焦点が入った・出たとき。入力の途中は、読み込みが済んでも畳まない。 */
+  onEditingChange?: (editing: boolean) => void
   headingRef: Ref<HTMLHeadingElement>
   /** 対象が未確定のときの候補。表示中の結果が今の条件のものでないときは null。 */
   entityChoice?: EntityChoice | null
@@ -419,7 +422,7 @@ export function TimelineConditionBar({
   )
 
   return (
-    <section ref={ref} className="timeline-bar" aria-label="タイムラインの条件">
+    <section ref={ref} className="timeline-bar" aria-label="タイムラインの条件" data-collapsed={!compactOpen || undefined}>
       <h2 ref={headingRef} tabIndex={-1} className="timeline-group-title">調査条件</h2>
       {/* 次の読み込みが終わると消える。待たずに閉じることもできる。 */}
       {c.draftDiscardedNotice && (
@@ -436,7 +439,12 @@ export function TimelineConditionBar({
         {!compactOpen && <TimelineConditionSummary c={c} compact />}
         {!compactOpen && c.hasDraft && <span className="timeline-bar__draft-pending">読み込んでいない変更があります</span>}
       </div>
-      <div id={controlsId} className="timeline-bar__controls" data-expanded={compactOpen}>
+      <div id={controlsId} className="timeline-bar__controls" data-expanded={compactOpen}
+        onFocus={() => onEditingChange?.(true)}
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) onEditingChange?.(false)
+        }}
+      >
         {controls}
       </div>
     </section>

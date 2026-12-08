@@ -132,24 +132,55 @@
   gap: var(--spacing-3);
 }
 
+/* 畳んだ欄は、幅にかかわらず「条件を表示」で開く（Issue #544。以前は 768px 以下だけ）。 */
 .timeline-bar__compact {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  margin-bottom: var(--spacing-2);
+}
+
+.timeline-bar__compact > button {
+  flex-shrink: 0;
+}
+
+.timeline-bar__controls[data-expanded="false"] {
   display: none;
 }
 
-@media (max-width: 768px) {
-  .timeline-bar__compact {
+/* 769px 以上の畳んだ欄は、見出しと「条件を表示」を 1 行にする。条件の要約は調査の見出しにあるので重ねない。 */
+@media (min-width: 769px) {
+  .timeline-bar[data-collapsed] {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--spacing-2);
-    margin-bottom: var(--spacing-2);
+    gap: 0 var(--spacing-3);
+    margin-top: var(--spacing-3);
+    padding-top: var(--spacing-1);
+    border-top: 1px solid var(--color-border);
   }
 
-  .timeline-bar__compact > button {
-    flex-shrink: 0;
+  .timeline-panel .timeline-bar[data-collapsed] > h2.timeline-group-title {
+    margin: 0;
+    padding-top: 0;
+    border-top: 0;
   }
 
-  .timeline-bar__controls[data-expanded="false"] {
+  .timeline-bar[data-collapsed] > .timeline-bar__compact {
+    margin: var(--spacing-1) 0 0;
+  }
+
+  .timeline-bar[data-collapsed] > .timeline-bar__discarded {
+    order: 1;
+    flex-basis: 100%;
+  }
+
+  .timeline-bar__compact .timeline-condition-summary {
     display: none;
+  }
+
+  .timeline-bar__compact .timeline-bar__draft-pending {
+    margin: 0;
   }
 }
 
