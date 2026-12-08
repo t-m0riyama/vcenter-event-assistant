@@ -1175,3 +1175,26 @@ async def test_cancelling_while_waiting_for_host_reads_still_saves_the_base_obse
     finally:
         release.set()
         await drain()
+
+
+
+async def test_remembered_failures_are_forgotten_when_read_or_old(monkeypatch):
+    """失敗したホストは、読めたら忘れ、最後に失敗してから一定の時間が過ぎても忘れる。"""
+    center = await add_center()
+    now = datetime.now(timezone.utc)
+    old = now - inventory.HOST_READ_SUSPECT_TTL - timedelta(minutes=1)
+    monkeypatch.setattr(
+        inventory,
+        "_host_read_failures",
+        {(center.id, "sensors"): {"old": old, "new": now, "read": now}},
+    )
+    inventory._remember_host_read_failures(
+        center.id,
+        "sensors",
+        reader_module.HostReadOutcome(
+            {"read": reader_module.HostPatch(frozenset(), {})}, (), now, 3, 0
+        ),
+    )
+    (read,) = await inventory._host_reads(require_settings(), center.id)
+    assert read.suspect == frozenset({"new"})
+    assert inventory._host_read_failures[center.id, "sensors"] == {"new": now}

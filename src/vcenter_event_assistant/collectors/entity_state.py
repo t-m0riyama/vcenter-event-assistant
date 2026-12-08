@@ -914,6 +914,11 @@ class SensorPages:
 
 _NEVER = datetime.min.replace(tzinfo=timezone.utc)
 
+# 前回失敗したホスト（suspect）に残す、上限までの残りの時間の割合。健全なホストは残りの時間の
+# 3/4 まで読み、その後の 1/4 以上で suspect を 1 台ずつ読む（健全なホストが上限を使い切る
+# 環境でも suspect を読み直し、suspect が多くても健全なホストを飢えさせない）。
+HOST_READ_SUSPECT_SHARE = 0.25
+
 
 @dataclass
 class HostSensorRead:
@@ -932,7 +937,11 @@ class HostSensorRead:
     keys: tuple[str, ...] = HOST_SENSOR_KEYS
 
     def order(self, hosts: Iterable[str]) -> list[str]:
-        """読む順。前回読めた時刻の古い順で、前回失敗したホスト（``suspect``）は最後。"""
+        """読む順。前回読めた時刻の古い順で、前回失敗したホスト（``suspect``）は最後。
+
+        suspect の ``last_read`` には失敗した時刻が混ざっているので、suspect の中でも失敗の古い順に
+        回る（また失敗すれば時刻が新しくなり、後ろに回る）。
+        """
         return sorted(
             hosts,
             key=lambda moid: (
@@ -943,15 +952,29 @@ class HostSensorRead:
         )
 
     def read(self, content: Any, hosts: Sequence[str], *, deadline: float) -> HostReadOutcome:
+        """健全なホストを 20 台ずつ読み、その後に suspect を古い順に 1 台ずつ読む。
+
+        suspect があるときは、健全なホストの読み取りを上限までの残りの時間の
+        ``1 - HOST_READ_SUSPECT_SHARE`` で止め、残りを suspect に使う。健全なホストを読み切れなかった
+        回でも suspect は読む（接続そのものの失敗で打ち切ったときだけ読まない）。
+        """
         pages = SensorPages(hosts)
         ordered = self.order(hosts)
         healthy = [moid for moid in ordered if moid not in self.suspect]
         suspects = [moid for moid in ordered if moid in self.suspect]
+        healthy_deadline = deadline
+        if suspects:
+            healthy_deadline = deadline - (deadline - monotonic()) * HOST_READ_SUSPECT_SHARE
         try:
             result = read_host_pages(
-                content, healthy, HOST_SENSOR_PATHS, deadline=deadline, on_page=pages.add
+                content,
+                healthy,
+                HOST_SENSOR_PATHS,
+                deadline=healthy_deadline,
+                on_page=pages.add,
             )
-            if suspects and result.complete and result.error is None:
+            if suspects and result.error is None:
+                healthy_complete = result.complete
                 rest = read_host_pages(
                     content,
                     suspects,
@@ -961,7 +984,8 @@ class HostSensorRead:
                     page_size=1,
                 )
                 result.failed.update(rest.failed)
-                result.complete, result.error = rest.complete, rest.error
+                result.complete = healthy_complete and rest.complete
+                result.error = rest.error
         except Exception as exc:
             return pages.outcome(complete=False, error=exc)
         return pages.outcome(

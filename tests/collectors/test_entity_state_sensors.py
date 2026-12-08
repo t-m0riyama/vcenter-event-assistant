@@ -976,3 +976,49 @@ def test_a_slow_failure_marks_the_whole_request_tried_and_isolates_it_next_time(
     assert calls == [hosts[20:]] + [[moid] for moid in hosts[:20]]
     assert set(second.patches) == set(hosts) - {"h00"}
     assert second.failed == ("h00",)
+
+
+
+def ticking_collector(monkeypatch, broken=frozenset()):
+    """要求ごとに時計を 1 進める collector（健全なホストの読み取りで上限を使い切る環境）。"""
+    content, collector = failing_collector(set(broken))
+    now = [0.0]
+    retrieve = collector.RetrievePropertiesEx.side_effect
+
+    def tick(specSet, options):
+        now[0] += 1.0
+        return retrieve(specSet, options)
+
+    collector.RetrievePropertiesEx.side_effect = tick
+    monkeypatch.setattr(reader, "monotonic", lambda: now[0])
+    return content, collector
+
+
+def test_suspects_are_read_even_when_healthy_hosts_use_up_the_limit(monkeypatch):
+    """健全なホストが上限を使い切る回でも、前回失敗したホストには上限の取り分を残して読む。"""
+    healthy = [f"h{i:03d}" for i in range(100)]
+    content, collector = ticking_collector(monkeypatch)
+    outcome = HostSensorRead(suspect=frozenset({"s0"})).read(
+        content, healthy + ["s0"], deadline=4.0
+    )
+    calls = [requested(call) for call in collector.RetrievePropertiesEx.call_args_list]
+    # 健全なホストは上限の 3/4（3.0）まで、残りの 1/4 で前回失敗したホストを 1 台ずつ読む。
+    assert calls == [healthy[0:20], healthy[20:40], healthy[40:60], ["s0"]]
+    assert "s0" in outcome.patches
+    assert outcome.failed == ()
+
+
+def test_many_suspects_do_not_starve_healthy_hosts_and_rotate_oldest_first(monkeypatch):
+    """前回失敗したホストが多くても健全なホストを先に読み、失敗したホストは古い順に回る。"""
+    healthy = [f"h{i:02d}" for i in range(5)]
+    suspects = [f"s{i:02d}" for i in range(30)]
+    # 失敗した時刻（last_read に混ざる）は、s29 が一番古い。
+    last_read = {moid: NOW - timedelta(minutes=i) for i, moid in enumerate(suspects)}
+    content, collector = ticking_collector(monkeypatch)
+    outcome = HostSensorRead(last_read=last_read, suspect=frozenset(suspects)).read(
+        content, healthy + suspects, deadline=4.0
+    )
+    calls = [requested(call) for call in collector.RetrievePropertiesEx.call_args_list]
+    assert calls[0] == healthy
+    assert calls[1:] == [["s29"], ["s28"], ["s27"]]
+    assert set(outcome.patches) == set(healthy) | {"s29", "s28", "s27"}
