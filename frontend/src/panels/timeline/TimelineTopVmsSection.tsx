@@ -38,8 +38,13 @@ type TopVmsDisplay = {
 }
 
 export function TimelineTopVmsSection({
-  vcenterId, hostMoid, period, timelineFailed, timeZone, onOpenInMetrics,
-}: TopVmsScope & TopVmsDisplay & { period: Period | null; timelineFailed: boolean }) {
+  vcenterId, hostMoid, period, timelineFailed, timeZone, onOpenInMetrics, quiet = false,
+}: TopVmsScope & TopVmsDisplay & {
+  period: Period | null
+  timelineFailed: boolean
+  /** 自動更新で期間だけが進んだ。取り直す間も前の結果を出し続ける（欄を消さない。Issue #547）。 */
+  quiet?: boolean
+}) {
   const [lastReady, setLastReady] = useState<TopVmsQuery | null>(null)
   const lastForHost = lastReady?.vcenterId === vcenterId && lastReady.hostMoid === hostMoid ? lastReady : null
   if (period && (lastForHost?.from !== period.from || lastForHost.to !== period.to)) {
@@ -48,8 +53,8 @@ export function TimelineTopVmsSection({
   const from = period?.from ?? lastForHost?.from
   const to = period?.to ?? lastForHost?.to
   const [fetched, setFetched] = useState<(TopVmsQuery & ({ data: InventoryTopVmsResponse } | { error: string })) | null>(null)
-  const result = fetched?.vcenterId === vcenterId && fetched.hostMoid === hostMoid &&
-    fetched.from === from && fetched.to === to ? fetched : null
+  const sameHost = fetched?.vcenterId === vcenterId && fetched.hostMoid === hostMoid
+  const result = sameHost && ((fetched.from === from && fetched.to === to) || (quiet && 'data' in fetched)) ? fetched : null
 
   useEffect(() => {
     if (!from || !to) return

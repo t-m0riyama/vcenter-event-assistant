@@ -10,10 +10,15 @@ export type AlarmIntervalsScope = {
   /** タイムラインの読み込みが終わるまで（期間と対象が確定するまで）は要求しない。 */
   loading: boolean
   active: boolean
+  /**
+   * 自動更新で期間だけが進んだ（vCenter・対象は同じ）とき。範囲が変わっても、届くまで前の結果を使い続ける
+   * （帯と「手掛かりを探すアラーム」の選択欄を消さない。Issue #547）。
+   */
+  keepWhilePeriodAdvances?: boolean
 }
 
 /** 選択期間のアラーム区間の 1 ページ目のパス。要求しないときは null。 */
-export function alarmHistoryPath({ vcenterId, entityMoid, period, loading, active }: AlarmIntervalsScope): string | null {
+export function alarmHistoryPath({ vcenterId, entityMoid, period, loading, active }: Omit<AlarmIntervalsScope, 'keepWhilePeriodAdvances'>): string | null {
   if (!active || !period || loading) return null
   const params = new URLSearchParams({ from: period.from, to: period.to })
   if (vcenterId) params.set('vcenter_id', vcenterId)
@@ -44,9 +49,12 @@ export function useAlarmIntervals(scope: AlarmIntervalsScope, refreshRevision = 
   // 前の結果は、同じ範囲（期間・vCenter・対象）のときだけ使い回す。範囲が変わったら、
   // 新しいグラフに前の範囲の帯を重ねないよう、届くまで出さない
   const scopeKey = alarmHistoryPath({ ...scope, loading: false })
-  const [last, setLast] = useState<{ key: string | null; data: AlarmHistoryPage } | null>(null)
-  if (data && path !== null && last?.data !== data) setLast({ key: path, data })
+  // 期間を除いた範囲（vCenter・対象）。自動更新で期間だけが進んだときは、これが同じなら前の結果を使い回す。
+  const targetKey = JSON.stringify([scope.vcenterId, scope.vcenterId ? scope.entityMoid : null])
+  const [last, setLast] = useState<{ key: string | null; target: string; data: AlarmHistoryPage } | null>(null)
+  if (data && path !== null && last?.data !== data) setLast({ key: path, target: targetKey, data })
   const keepLast = scope.loading || (path !== null && loading)
-  const lastData = data ?? (keepLast && !error && last !== null && last.key === scopeKey ? last.data : null)
+  const sameScope = last !== null && (last.key === scopeKey || (scope.keepWhilePeriodAdvances === true && last.target === targetKey))
+  const lastData = data ?? (keepLast && !error && sameScope ? last.data : null)
   return { path, data, error, loading, lastData, lastArrivedData: data ?? last?.data ?? null }
 }

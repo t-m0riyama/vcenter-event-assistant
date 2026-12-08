@@ -35,10 +35,13 @@ export class TimelineRequestSupersededError extends Error {
  * {@link TimelineBusyError} にする。429 は再試行せず {@link TimelineRateLimitedError} にする。
  * 再試行を待つ間に `signal` が中断されたら、待たずに {@link TimelineRequestSupersededError} で終わる。
  * 422 はサーバの `detail` を載せた {@link ApiError} のまま投げる（検証エラーの配列は api.ts が「項目: 理由」に整える）。
+ * `retryBusy: false`（自動更新の裏の読み直し）では 503 を待たずにすぐ {@link TimelineBusyError} にする
+ * （枠を空けて、次の間隔に回す）。
  */
 export async function postIncidentTimelineView(
   body: IncidentTimelineViewRequest,
   signal?: AbortSignal,
+  { retryBusy = true }: { retryBusy?: boolean } = {},
 ): Promise<IncidentTimelineViewResponse> {
   const call = async () => {
     try {
@@ -54,6 +57,7 @@ export async function postIncidentTimelineView(
     return await call()
   } catch (first) {
     if (!(first instanceof ApiError) || first.status !== 503) throw first
+    if (!retryBusy) throw new TimelineBusyError()
     try {
       await waitForRetryAfter(first.retryAfterSeconds, signal)
     } catch {
