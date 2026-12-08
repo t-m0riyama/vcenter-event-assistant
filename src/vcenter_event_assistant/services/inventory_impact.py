@@ -1,5 +1,6 @@
 """保存した観測から指定時刻の影響範囲を引く。"""
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 from uuid import UUID
@@ -285,21 +286,37 @@ async def _read_changes(
     )
 
 
-async def get_inventory_impact(
+@dataclass(frozen=True, slots=True)
+class ResolvedTarget:
+    """影響範囲と対象の詳細画面の見出しで共通の、対象の解決結果。"""
+
+    vcenter_name: str
+    obj: InventoryObject | None
+    entity_type: str | None
+    at: datetime
+    status: ImpactStatus
+    recorded_since: datetime | None
+    last_success_at: datetime | None
+    observed_before: datetime | None
+    observed_after: datetime | None
+
+
+async def resolve_inventory_target(
     session: AsyncSession,
     settings: Settings,
     *,
     vcenter_id: UUID,
     moid: str,
     at: datetime | None,
-    from_time: datetime | None,
-    to_time: datetime | None,
-) -> InventoryImpactResponse | None:
-    """None は登録されていない vCenter を表す。"""
+) -> ResolvedTarget | None:
+    """vCenter・記録の始まり・対象の行・種類（無ければイベントの子の表で補う）・状態を決める。
+
+    None は登録されていない vCenter を表す。``at`` を省くと今（最後の同期が未来ならその時刻）にする。
+    """
     center = (
         await session.execute(
             select(
-                VCenter.id,
+                VCenter.name,
                 InventorySyncState.first_success_at,
                 InventorySyncState.last_success_at,
             )
@@ -310,7 +327,7 @@ async def get_inventory_impact(
     if center is None:
         return None
 
-    _, first_success, last_success = center
+    vcenter_name, first_success, last_success = center
     now = utcnow()
     last_success_at = as_utc(last_success) if last_success is not None else None
     ceiling = max(now, last_success_at or now)
@@ -339,6 +356,37 @@ async def get_inventory_impact(
         prev=prev,
         stale_after=timedelta(seconds=2 * settings.inventory_sync_interval_seconds),
     )
+    return ResolvedTarget(
+        vcenter_name=vcenter_name,
+        obj=obj,
+        entity_type=entity_type,
+        at=at,
+        status=status,
+        recorded_since=recorded_since,
+        last_success_at=last_success_at,
+        observed_before=prev,
+        observed_after=next_observation,
+    )
+
+
+async def get_inventory_impact(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    vcenter_id: UUID,
+    moid: str,
+    at: datetime | None,
+    from_time: datetime | None,
+    to_time: datetime | None,
+) -> InventoryImpactResponse | None:
+    """None は登録されていない vCenter を表す。"""
+    resolved = await resolve_inventory_target(
+        session, settings, vcenter_id=vcenter_id, moid=moid, at=at
+    )
+    if resolved is None:
+        return None
+    obj, entity_type, status = resolved.obj, resolved.entity_type, resolved.status
+    at, recorded_since = resolved.at, resolved.recorded_since
     groups = []
     if status in {"ok", "stale", "absent_at_time"} and entity_type is not None:
         groups = [
@@ -353,9 +401,9 @@ async def get_inventory_impact(
         at=at,
         status=status,
         recorded_since=recorded_since,
-        last_success_at=last_success_at,
-        observed_before=prev,
-        observed_after=next_observation,
+        last_success_at=resolved.last_success_at,
+        observed_before=resolved.observed_before,
+        observed_after=resolved.observed_after,
         groups=groups,
     )
     if from_time is not None and to_time is not None:
