@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { readCorrelationRange } from '../routing/correlationRange'
+import { correlationHash, readCorrelationRange } from '../routing/correlationRange'
+import { createQuietHashWriter } from '../routing/quietHash'
+import {
+  clearedTargetNote,
+  timelineEndInclusive,
+  timelineEntityLabel,
+  type SharedTimelineCondition,
+  type TimelineCopyResult,
+} from './timelineConditionShare'
 import { apiGet } from '../api'
 import type { EventRow, VCenter } from '../api/schemas'
 import { normalizeEventListPayload } from '../api/schemas'
@@ -65,17 +73,62 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
   const [rangeParts, setRangePartsState] = useState<ZonedRangeParts>(() => initialLink
     ? zonedRangePartsFromUtcIsoEndpoints(initialLink.from, initialLink.to, timeZone) : EMPTY_ZONED_RANGE_PARTS)
   const setRangeParts = (next: ZonedRangeParts) => { setLinkedRange(null); setRangePartsState(next) }
+  const [hashWriter] = useState(createQuietHashWriter)
   useEffect(() => {
     const sync = () => {
+      // 「タイムラインの条件を使う」で自分で書いた URL（書き換えの通知・「戻る」で戻ったとき）は取り込まない。
+      // 取り込むと、写したあとに入れたほかの絞り込み（種別・対象など）を消してしまう
+      if (hashWriter.isOwnHash()) return
       const link = readCorrelationRange('events')
       if (!link) return
+      hashWriter.forget()
       setLinkedRange(link); setLinkNonce((n) => n + 1); setVcenterId(link.vcenterId)
       setRangePartsState(zonedRangePartsFromUtcIsoEndpoints(link.from, link.to, timeZone))
       setPage(1); setMinScore(link.minScore ?? DEFAULT_EVENT_LIST_MIN_SCORE); setFilterEventType(link.eventType ?? ''); setFilterSeverity(''); setFilterMessage(''); setFilterComment(''); setFilterEntity('')
     }
     window.addEventListener('hashchange', sync)
     return () => window.removeEventListener('hashchange', sync)
-  }, [timeZone])
+  }, [hashWriter, timeZone])
+
+  /**
+   * タイムラインで読み込んでいる期間・vCenter・対象を写して読み込む（Issue #549）。ほかの絞り込みは残す。
+   * - 期間: タイムラインは終わりを含まない（`< to`）が、イベントの API は含む（`<= to`）ので、終わりは 1ms 前にする。
+   *   相関リンクと同じく秒まで保つ（欄は分単位の壁時計）。同じ条件でも読み直す。
+   * - 対象: 「タイムラインと同じ条件にする」。名前があれば名前の部分一致で写す（moid で絞ったタイムラインとは
+   *   件数がずれうるので、そう知らせる）。名前が無い（moid だけ）・対象が無いときは対象の欄を空にする。
+   */
+  const applyTimelineCondition = useCallback((condition: SharedTimelineCondition): TimelineCopyResult => {
+    const to = timelineEndInclusive(condition.to)
+    const link = { vcenterId: condition.vcenterId, from: condition.from, to }
+    setLinkedRange(link)
+    setLinkNonce((n) => n + 1)
+    setVcenterId(condition.vcenterId)
+    setRangePartsState(zonedRangePartsFromUtcIsoEndpoints(condition.from, to, timeZone))
+    setPage(1)
+    const copied = ['期間', 'vCenter']
+    const notCopied: string[] = []
+    const notes: string[] = []
+    setFilterEntity(condition.entity)
+    if (condition.entity) {
+      copied.push('対象')
+      notes.push(`対象は名前に「${timelineEntityLabel(condition)}」を含むもの（似た名前も含む）`)
+    } else {
+      const note = clearedTargetNote(condition, { hadTarget: filterEntity.trim() !== '' })
+      if (note) notes.push(note)
+    }
+    if (condition.anchor) notCopied.push('起点')
+    if (window.location.hash.split('?', 1)[0] === '#/events') {
+      // 相関リンクの URL は vCenter が必須なので、「すべて」のときはクエリを外す
+      hashWriter.write(condition.vcenterId
+        ? correlationHash('events', {
+          ...link,
+          minScore: /^\d+$/.test(minScore) ? minScore : undefined,
+          eventType: filterEventType.trim() || undefined,
+        })
+        : '#/events')
+    }
+    return { copied, notCopied, notes }
+  }, [filterEntity, filterEventType, hashWriter, minScore, timeZone])
   const { rangeFromInput, rangeToInput } = useMemo(
     () => zonedRangePartsToCombinedInputs(rangeParts),
     [rangeParts],
@@ -244,6 +297,7 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
     setPage,
     rangeParts,
     setRangeParts,
+    applyTimelineCondition,
     start,
     end,
     canPrev,

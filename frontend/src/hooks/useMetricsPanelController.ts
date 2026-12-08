@@ -19,6 +19,12 @@ import { useMetricDataFetch } from './useMetricDataFetch'
 import { useMetricBaselineBand } from './useMetricBaselineBand'
 import { chartAxisTickFormatOptionsForRows, useMetricsChartSeries } from './useMetricsChartSeries'
 import { useMetricsExport } from './useMetricsExport'
+import {
+  clearedTargetNote,
+  timelineEndInclusive,
+  type SharedTimelineCondition,
+  type TimelineCopyResult,
+} from './timelineConditionShare'
 
 export type {
   GraphRangeFollowMode,
@@ -71,6 +77,7 @@ export function useMetricsPanelController(
     rangeToInput,
     onGraphRangeFieldsChange,
     applyRollingPreset,
+    applyFixedRange,
     graphRangeForOverlay,
     graphRangeDisplayLabel,
     refreshRollingRange,
@@ -124,6 +131,52 @@ export function useMetricsPanelController(
     setMetricKey(metricKeys[0])
   }
 
+  /** 「タイムラインの条件を使う」を押した回数。同じ条件でも系列を読み直すため、系列の取得の effect に混ぜる。 */
+  const [timelineApplyNonce, setTimelineApplyNonce] = useState(0)
+  /**
+   * タイムラインで読み込んでいる期間・vCenter・対象を写して読み込む（Issue #549）。
+   * - 期間: タイムラインの端点で固定する（直近 N 時間の追従はやめる）。欄は分単位なので、始まりは分に切り捨て、
+   *   終わりはタイムラインの終わり（含まない）の 1ms 前の分（その分の 59 秒まで）にする。
+   * - 対象: 「タイムラインと同じ条件にする」。グラフの対象の絞り込みは VM の指標と組で使う（`changeMetricKey` は
+   *   VM 以外の指標で対象を外す）ので、VM の moid（`vm-`）で、かつ今の指標が VM の指標（`vm.`）のときだけ写す。
+   *   それ以外は対象の絞り込みを外して理由を言う。
+   * - 指標・イベント種別は変えない。前の縦線（スナップショットなど）は外す。
+   */
+  const applyTimelineCondition = useCallback((condition: SharedTimelineCondition): TimelineCopyResult => {
+    const wasRolling = graphRangeFollowMode === 'rolling'
+    const sameVcenter = condition.vcenterId === vcenterId
+    const vmMetric = metricKey.startsWith('vm.')
+    const vmTarget = condition.entityMoid?.startsWith('vm-') === true
+    const copyTarget = vmTarget && vmMetric
+    applyFixedRange(condition.from, timelineEndInclusive(condition.to))
+    setVcenterId(condition.vcenterId)
+    setEntityFilter(copyTarget && condition.entityMoid
+      ? { moid: condition.entityMoid, name: condition.entity || condition.entityMoid }
+      : null)
+    setSnapshotChartGuidelineMs(null)
+    setPendingMetricKey(null)
+    invalidateSeriesCache()
+    setChartResetKey((k) => k + 1)
+    setTimelineApplyNonce((n) => n + 1)
+    const copied = ['期間', 'vCenter']
+    const notCopied: string[] = []
+    const notes: string[] = []
+    if (copyTarget) {
+      copied.push('対象')
+    } else {
+      const note = clearedTargetNote(condition, {
+        hadTarget: entityFilter !== null,
+        reason: vmTarget ? '今の指標では絞れない' : undefined,
+      })
+      if (note) notes.push(note)
+    }
+    if (condition.anchor) notCopied.push('起点')
+    if (wasRolling) notes.push('期間を固定し、直近の自動の追従を止めました')
+    // vCenter が替わると、その vCenter の指標の一覧から選び直す（今の指標が無ければ先頭）ので、同じときだけ言う
+    if (sameVcenter && metricKey) notes.push('指標は今のまま')
+    return { copied, notCopied, notes }
+  }, [applyFixedRange, entityFilter, graphRangeFollowMode, invalidateSeriesCache, metricKey, vcenterId])
+
   const clearEntityFilter = () => setEntityFilter(null)
   const changeMetricKey = (key: string) => {
     setMetricKey(key)
@@ -160,6 +213,12 @@ export function useMetricsPanelController(
         if (generation !== seriesFetchEffectGenerationRef.current) return
         if (want) consumedPendingNonceRef.current = want.nonce
         setMetricKey(key)
+        // 対象の絞り込みは VM の指標と組で使う（`changeMetricKey` と同じ）。選び直した指標が VM の指標でなければ
+        // 対象を外し、外したあとの描画でもう一度読む（VM の moid で VM 以外の指標を取ると空のグラフになる）
+        if (entityMoid && !key.startsWith('vm.')) {
+          setEntityFilter(null)
+          return
+        }
       }
       const rangeKey = `${rangeParts.fromDate}|${rangeParts.fromTime}|${rangeParts.toDate}|${rangeParts.toTime}`
       const sig = { vcenterId, metricKey: key, rangeKey, entityMoid }
@@ -177,7 +236,7 @@ export function useMetricsPanelController(
       if (generation !== seriesFetchEffectGenerationRef.current) return
       if (ok) lastSeriesFetchRef.current = sig
     })()
-  }, [vcenterId, entityMoid, metricKey, loadSeries, loadMetricKeys, rangeParts, pendingMetricKey, observedMetric])
+  }, [vcenterId, entityMoid, metricKey, loadSeries, loadMetricKeys, rangeParts, pendingMetricKey, observedMetric, timelineApplyNonce])
 
   const chart = useMetricsChartSeries({
     timeZone,
@@ -297,6 +356,7 @@ export function useMetricsPanelController(
     setVcenterId: changeVcenter,
     entityFilter,
     clearEntityFilter,
+    applyTimelineCondition,
     metricKeys,
     metricKey,
     setMetricKey: changeMetricKey,

@@ -2,6 +2,7 @@ import { cleanup, configure } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import { afterEach, vi } from 'vitest'
 import { installFastIntlDateTimeFormatForTests } from './intlDateTimeFormatForTests'
+import { resetTimelineConditionShareForTests } from '../hooks/timelineConditionShare'
 
 installFastIntlDateTimeFormatForTests()
 
@@ -34,4 +35,6 @@ vi.stubGlobal('sessionStorage', createStorageMock(sessionStore))
 
 afterEach(() => {
   cleanup()
+  // タイムラインの読み込み済みの条件はパネルの外（モジュール）に持つので、テストの間で持ち越さない
+  resetTimelineConditionShareForTests()
 })
