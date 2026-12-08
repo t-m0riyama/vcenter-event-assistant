@@ -5,7 +5,7 @@ import { useAlarmIntervals } from '../alarms/useAlarmIntervals'
 import { CurrentAlarms } from '../alarms/AlarmPanels'
 import { RunningTasks } from '../alarms/RunningTasks'
 
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react'
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react'
 
 import { apiGet } from '../../api'
 import type { IncidentTimelineManualSnapshotListItem } from '../../api/schemas'
@@ -20,7 +20,10 @@ import type { MetricsFocus } from '../../hooks/metricsReplay'
 import { DEFAULT_TIMELINE_CONDITIONS, type TimelineConditions } from '../../routing/timelineHash'
 import { useTimelineSnapshots } from '../../hooks/useTimelineSnapshots'
 import { useTimelineViewController } from '../../hooks/useTimelineViewController'
+import { useIntervalWhenEnabled } from '../../hooks/useIntervalWhenEnabled'
+import { AutoRefreshPreferencesContext } from '../../preferences/autoRefreshPreferencesContext'
 import { IncidentLinkDialogProvider, type IncidentLinked } from '../incidents/IncidentLinkDialog'
+import { TimelineAutoRefreshNotice } from './TimelineAutoRefreshNotice'
 import { TimelineClueSummary } from './TimelineClueSummary'
 import { TimelineConditionBar } from './TimelineConditionBar'
 import { TimelineInvestigationHeader, type InvestigationDestination, type InvestigationNextView, type TimelineResultNotice } from './TimelineInvestigationHeader'
@@ -1623,6 +1626,53 @@ export function TimelinePanel({
     } : null,
   }
 
+  // ---- 直近 N 時間の自動更新（Issue #547） ----------------------------------------
+  // 概要・イベント・グラフと同じ設定（自動更新の有無と間隔）に従う。Provider の外（単体テスト）では既定の有効・5 分。
+  const autoRefreshPreferences = useContext(AutoRefreshPreferencesContext)
+  const autoRefreshEnabled = autoRefreshPreferences?.autoRefreshEnabled ?? true
+  const autoRefreshIntervalMinutes = autoRefreshPreferences?.autoRefreshIntervalMinutes ?? 5
+  /**
+   * 調査の途中か。真の間は、自動の読み直しで一覧を書き換えずに新しい出来事の件数を知らせる。
+   * 今の状態だけで決める（段の済みや調査の跡は、一度付くとその世代の間ずっと真になるので使わない）。
+   */
+  const investigatingNow = () => {
+    if (expandedVisibleCount > 0 || shownHighlight !== null || selectedAlarm !== undefined) return true
+    if (c.hasDraft || c.entityInputEdited || c.rangeInputError !== null || exportActivity.active !== null) return true
+    if (document.querySelector('dialog[open]')) return true
+    const panel = headerRef.current?.parentElement
+    // 裏付けの候補の選択・「詳しく」や「移動先」を開いている間は、書き換えると選択や開いた欄が外れる。
+    if (panel?.querySelector([
+      '.timeline-records input[type="checkbox"]:checked',
+      '.timeline-investigation-header__notice-summary [aria-expanded="true"]',
+      'details.timeline-investigation-header__menu[open]',
+    ].join(', '))) return true
+    const focused = document.activeElement
+    return focused instanceof HTMLElement && conditionsRef.current?.contains(focused) === true && isEntryField(focused)
+  }
+  const investigating = useRef(investigatingNow)
+  useLayoutEffect(() => {
+    investigating.current = investigatingNow
+  })
+  const { backgroundReload } = c
+  // 描画のたびにタイマーを張り直さないよう、判定は ref から読む。ページが隠れている間は読み直さない。
+  const autoRefresh = useCallback(() => {
+    if (document.visibilityState === 'hidden') return
+    backgroundReload(() => investigating.current())
+  }, [backgroundReload])
+  useIntervalWhenEnabled(
+    autoRefreshEnabled && active && c.conditions.range.mode === 'rolling' && c.savedView === null && c.urlIssue === null,
+    autoRefreshIntervalMinutes * 60_000,
+    autoRefresh,
+  )
+  /** 知らせのボタンを押した。手の「更新」と同じく読み直し（要確認は付けない）、消えるボタンから一覧の見出しへ焦点を移す。 */
+  const reloadFromAutoRefresh = () => {
+    refresh()
+    ;(itemsHeading.current ?? statusRef.current)?.focus({ preventScroll: true })
+  }
+  const autoRefreshLoadedAt = c.loadedPeriod
+    ? formatIsoInTimeZone(new Date(c.loadedPeriod.resolvedAtMs).toISOString(), c.timeZone, { omitSeconds: true })
+    : null
+
   return (
     <IncidentLinkDialogProvider active={active} onLinked={markLinked} className={`panel timeline-panel${narrowWorkbench ? '' : ' timeline-panel--wide-workbench'}`}>
       <TimelineInvestigationHeader
@@ -1737,6 +1787,8 @@ export function TimelinePanel({
           />
         </div>
       </section>
+      <TimelineAutoRefreshNotice active={active} update={c.autoRefreshUpdate} failed={c.autoRefreshFailed}
+        loadedAt={autoRefreshLoadedAt} onReload={reloadFromAutoRefresh} />
     </IncidentLinkDialogProvider>
   )
 }

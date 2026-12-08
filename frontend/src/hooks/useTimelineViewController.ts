@@ -31,6 +31,7 @@ import {
   type TimelineSortOrder,
 } from '../panels/timeline/timelineModel'
 import type { TimelineEntry } from '../panels/timeline/investigationSteps'
+import { describeBackgroundUpdate, type BackgroundUpdate } from '../panels/timeline/autoRefresh'
 import {
   applyConditionDraft,
   EMPTY_CONDITION_DRAFT,
@@ -100,6 +101,14 @@ type Job = {
   readonly period: ResolvedPeriod
   /** 再試行の待ちを中断するための印。次の要求を予約すると中断する。 */
   readonly abort: AbortController
+  /**
+   * 自動更新の裏の読み直し（Issue #547）。読み込み中・失敗の表示を出さず、表示中の結果を消さない。
+   * 応答が届いたときに `hold()` が真（調査の途中）なら、結果を入れ替えずに新しい出来事を数えるだけにする。
+   */
+  readonly background?: {
+    readonly hold: () => boolean
+    readonly configDiffQuery: InventoryConfigDiffQuery | null
+  }
 }
 
 type ResolvedPeriod = {
@@ -276,6 +285,17 @@ export function useTimelineViewController(
   } | null>(null)
   /** 保存済みスナップショットの結果を表示中なら、その内容。あいだは自動の読み込みを止める。 */
   const [savedView, setSavedView] = useState<SavedViewState | null>(null)
+  const dataRef = useRef(data)
+  dataRef.current = data
+  const loadedRef = useRef(loaded)
+  loadedRef.current = loaded
+  /** 自動更新で裏に読んだ結果と、そのとき表示していた結果（`base`）との違い（Issue #547）。 */
+  const [backgroundUpdate, setBackgroundUpdate] = useState<{
+    base: IncidentTimelineViewResponse
+    update: BackgroundUpdate
+  } | null>(null)
+  /** 自動更新の裏の読み直しに失敗したときに表示していた結果。表示は消さずに、控えめに知らせる。 */
+  const [backgroundFailedBase, setBackgroundFailedBase] = useState<IncidentTimelineViewResponse | null>(null)
   /** スナップショットから再集計した経緯。条件の変更・再集計・URL の変更で消える。 */
   const [notice, setNotice] = useState<string | null>(null)
   /** 利用者が条件を決め直した回数。詳細の取得中に条件が変わったかを見分け、古い結果で上書きしないために使う。 */
@@ -472,15 +492,36 @@ export function useTimelineViewController(
         try {
           const res = await postIncidentTimelineView(job.body, job.abort.signal)
           if (isCurrent()) {
+            setBackgroundFailedBase(null)
+            const shown = dataRef.current
+            if (job.background && shown && job.background.hold()) {
+              // 調査の途中は画面を書き換えず、新しい出来事を数えて知らせるだけにする。
+              setBackgroundUpdate({ base: shown, update: describeBackgroundUpdate(shown, res) })
+              continue
+            }
+            setBackgroundUpdate(null)
             setData(res)
             setLoadedRange({ from: job.body.from, to: job.body.to })
             setLoaded({ request: job.body, conditionsKey: job.conditionsKey, period: job.period })
             setError(null)
             setSettledLoad({ key: job.loadKey, outcome: 'ready' })
+            if (job.background) {
+              // 読み込みの effect を通らないので、条件の欄の期間と構成の差分の期間もここで合わせる。
+              setResolvedPeriod(job.period)
+              setConfigDiffQuery(job.background.configDiffQuery)
+            }
           }
         } catch (e) {
           if (e instanceof TimelineRequestSupersededError) continue
+          if (isCurrent() && job.background) {
+            // 自動更新の失敗では、表示中の結果・エラー・段の状態に触れない（毎回大きなエラーを出さない）。
+            setBackgroundUpdate(null)
+            setBackgroundFailedBase(dataRef.current)
+            continue
+          }
           if (isCurrent()) {
+            setBackgroundUpdate(null)
+            setBackgroundFailedBase(null)
             setData(null)
             setLoadedRange(null)
             setLoaded(null)
@@ -625,6 +666,8 @@ export function useTimelineViewController(
     () => JSON.stringify({ conditions, urlIssue, reloadNonce }),
     [conditions, urlIssue, reloadNonce],
   )
+  const loadKeyRef = useRef(loadKey)
+  loadKeyRef.current = loadKey
 
   useEffect(() => {
     if (!active) return
@@ -945,6 +988,36 @@ export function useTimelineViewController(
     setReloadNonce((n) => n + 1)
   }, [setChangeNotice])
 
+  /**
+   * 自動更新の読み直し（Issue #547）。直近 N 時間で、今の条件の結果を表示しているときだけ、裏で同じ条件を読み直す。
+   * `reloadNonce` を変えないので、読み込み中・要確認・段の状態は替わらない。要求は「更新」と同じ列（1 本ずつ）に並べ、
+   * 送信中（手の操作の読み込みを含む）は追い越さずに何もしない。あとから手の操作の要求が来たら、この応答は捨てる。
+   * `hold` は応答が届いたときに呼び、真なら結果を入れ替えずに新しい出来事を数えるだけにする（調査の途中）。
+   */
+  const backgroundReload = useCallback((hold: () => boolean) => {
+    if (!activeRef.current || savedViewActiveRef.current || urlIssueRef.current !== null) return
+    const current = conditionsRef.current
+    if (current.range.mode !== 'rolling') return
+    if (runningRef.current || (desiredRef.current && desiredRef.current.id !== sentIdRef.current)) return
+    // 読み込みの effect がまだ今の条件を予約していない（条件を変えた直後）ときも送らない。
+    if (lastKeyRef.current !== loadKeyRef.current) return
+    const conditionsKey = JSON.stringify({ conditions: current, urlIssue: null })
+    if (dataRef.current === null || loadedRef.current?.conditionsKey !== conditionsKey) return
+    const now = Date.now()
+    const range = resolveTimelineRange(current.range, now)
+    if (validateApiRange(range)) return
+    desiredRef.current = {
+      id: ++jobCounterRef.current,
+      loadKey: loadKeyRef.current,
+      conditionsKey,
+      body: buildViewRequest(current, range),
+      period: { selection: current.range, endpoints: range, resolvedAtMs: now },
+      abort: new AbortController(),
+      background: { hold, configDiffQuery: configDiffQueryFor(current, range) },
+    }
+    void pump()
+  }, [pump])
+
   /** 保存済みスナップショットの期間と vCenter を条件に反映する（対象・起点は外す）。 */
   const applySnapshotConditions = useCallback(
     (range: ResolvedRange, vcenterId: string) => {
@@ -1106,6 +1179,12 @@ export function useTimelineViewController(
     draftEntity,
     clearEntity,
     refresh,
+    backgroundReload,
+    /** 自動更新で裏に読んだ結果に新しい出来事があるときの知らせ（表示中の結果に対するものだけ）。 */
+    autoRefreshUpdate: !savedView && !loading && backgroundUpdate && backgroundUpdate.base === data
+      && backgroundUpdate.update.kind !== 'none' ? backgroundUpdate.update : null,
+    /** 自動更新の裏の読み直しに失敗し、前の結果を表示したままか。 */
+    autoRefreshFailed: !savedView && !loading && data !== null && backgroundFailedBase === data,
     applySnapshotConditions,
     data: savedView ? savedView.result : data,
     loadedRange: savedView ? savedView.range : loadedRange,
