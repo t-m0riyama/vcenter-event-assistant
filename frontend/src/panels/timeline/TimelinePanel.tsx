@@ -17,6 +17,7 @@ import { validateApiRange } from '../../datetime/apiRangeLimit'
 import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
 import type { ChatHandoff } from '../../hooks/chatHandoff'
 import type { MetricsFocus } from '../../hooks/metricsReplay'
+import { publishTimelineConditionShare, sharedConditionFromRequest } from '../../hooks/timelineConditionShare'
 import { DEFAULT_TIMELINE_CONDITIONS, type TimelineConditions } from '../../routing/timelineHash'
 import { useTimelineSnapshots } from '../../hooks/useTimelineSnapshots'
 import { useTimelineViewController } from '../../hooks/useTimelineViewController'
@@ -159,6 +160,16 @@ export function TimelinePanel({
   const leaveSaved = useRef<() => void>(() => {})
   const onLeaveSaved = useCallback(() => leaveSaved.current(), [])
   const c = useTimelineViewController(onError, { active, onLeaveSaved })
+  const sharedRequest = c.loadedRequest
+  const showingSaved = c.savedView !== null
+  useEffect(() => {
+    // 読み込んだ条件をほかのタブの「タイムラインの条件を使う」へ渡す（Issue #549）。外れても消さない。
+    publishTimelineConditionShare(
+      showingSaved ? { status: 'saved' }
+        : sharedRequest ? { status: 'loaded', condition: sharedConditionFromRequest(sharedRequest) }
+          : { status: 'none' },
+    )
+  }, [sharedRequest, showingSaved])
   const resultsRef = useRef<HTMLDivElement>(null)
   const headerRef = useRef<HTMLElement>(null)
   const focusedControl = useRef<{ target: Element; inResults: boolean } | null>(null)
