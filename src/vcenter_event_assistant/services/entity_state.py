@@ -23,7 +23,7 @@ from itertools import batched
 from typing import Any, Literal
 from uuid import UUID
 
-from sqlalchemy import bindparam, delete, insert, select, update
+from sqlalchemy import bindparam, delete, func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.auth.timeutil import as_utc
@@ -584,6 +584,76 @@ def _value_update(
     )
 
 
+# 要素が前回の半分未満に急に減ったとき、1 回だけ前回の値を持ち越すキーと、印（held）を残す
+# 要素の無いキー（応答の欠けで大量の行と removed を作らない。Issue #561 のレビュー 1-3）。
+# 2 回続けて同じように減ったら記録する。前回の要素がこの数より少ないときは持ち越さない。
+DROP_GUARDED_KEYS: Mapping[str, str] = {
+    "host.sensor": "host.sensors",
+    "host.hardware_status": "host.sensors",
+}
+DROP_GUARD_MIN_ELEMENTS = 10
+
+
+async def hold_sudden_drops(
+    session: AsyncSession, vcenter_id: UUID, observation: EntityStateObservation
+) -> None:
+    """前回の半分未満に減った要素のキーを、1 回目だけ持ち越しにする（観測を書き換える）。
+
+    印は要素の無いキー（``host.sensors``）の値の ``held``（キーの一覧）に残す。印のあるキーが
+    次の回も半分未満なら、そのまま記録する（消えた要素は removed か要約の行になる）。移行は足さない。
+    """
+    table = InventoryEntityState.__table__
+    counts = {
+        (moid, key): count
+        for moid, key, count in await session.execute(
+            select(table.c.moid, table.c.key, func.count())
+            .where(table.c.vcenter_id == vcenter_id, table.c.key.in_(list(DROP_GUARDED_KEYS)))
+            .group_by(table.c.moid, table.c.key)
+        )
+    }
+    if not counts:
+        return
+    held_before: dict[str, set[str]] = {}
+    for moid, value in await session.execute(
+        select(table.c.moid, table.c.value).where(
+            table.c.vcenter_id == vcenter_id,
+            table.c.key.in_(set(DROP_GUARDED_KEYS.values())),
+        )
+    ):
+        held = value.get("held") if isinstance(value, dict) else None
+        if isinstance(held, list):
+            held_before[moid] = {str(key) for key in held}
+
+    hosts: set[str] = set()
+    for moid, entity in observation.entities.items():
+        for key, marker in DROP_GUARDED_KEYS.items():
+            old = counts.get((moid, key), 0)
+            if (
+                old < DROP_GUARD_MIN_ELEMENTS
+                or key in entity.carry_over
+                or (marker, "") not in entity.values
+            ):
+                continue
+            elements = [value_key for value_key in entity.values if value_key[0] == key]
+            if len(elements) * 2 >= old or key in held_before.get(moid, set()):
+                continue
+            for value_key in elements:
+                del entity.values[value_key]
+            entity.carry_over.add(key)
+            summary = entity.values[marker, ""]
+            held = summary.get("held")
+            entity.values[marker, ""] = {
+                **summary,
+                "held": sorted({*(held if isinstance(held, list) else []), key}),
+            }
+            hosts.add(moid)
+    if hosts:
+        observation.warnings.append(
+            f"センサーやハードウェアの状態の要素が前回の半分未満に減ったホストが {len(hosts)} 台あり、"
+            "今回は前回の値を引き継ぎました（次の回も同じなら記録します）。"
+        )
+
+
 async def sensor_read_times(session: AsyncSession, vcenter_id: UUID) -> dict[str, datetime]:
     """ホストごとに、前回センサーを読めた時刻（``host.sensors`` の行の ``verified_at``）。
 
@@ -618,6 +688,9 @@ async def persist_entity_states(
         state.state_instance_uuid is not None
         and state.state_instance_uuid != observation.instance_uuid
     )
+    if not reset:
+        # 別の vCenter の前回の件数とは比べない。
+        await hold_sudden_drops(session, vcenter_id, observation)
     result = await apply_entity_states(
         session, vcenter_id, observation, ENTITY_STATE_RULES, reset=reset
     )

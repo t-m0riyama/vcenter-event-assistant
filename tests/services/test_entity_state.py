@@ -1011,7 +1011,8 @@ async def test_removal_summary_starts_above_twenty(removed, summary, key):
             values["host.sensors", ""] = sensors_available(0)
             return host(sensors=values, carry=("host.sensor",))
 
-    keep = [f"keep{i}" for i in range(5)]
+    # 残す要素は、消える要素より多くする（半分未満への急な減りは 1 回持ち越すため）。
+    keep = [f"keep{i}" for i in range(25)]
     gone = [f"gone{i}" for i in range(removed)]
     await save(center, observe(T0, {"host-1": entity(keep + gone)}))
     await save(center, observe(T1, {"host-1": entity(keep)}))
@@ -1024,3 +1025,87 @@ async def test_removal_summary_starts_above_twenty(removed, summary, key):
         assert json.loads(change.new_value) == {"removed": removed}
     else:
         assert len(changes) == removed and {c.kind for c in changes} == {"removed"}
+
+
+# 要素の急な減り（応答の欠け。レビュー 1-3）: 前回の半分未満に減ったら 1 回だけ持ち越し、
+# 2 回続いたら記録する。
+
+
+def hardware_host(names):
+    values = {
+        ("host.hardware_status", name): {"category": "memory", "name": name, "status": "green"}
+        for name in names
+    }
+    values["host.sensors", ""] = sensors_available(0)
+    return host(sensors=values, carry=("host.sensor",))
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_a_sudden_drop_is_carried_once_and_recovers_without_changes(incident_db):
+    center = await add_center()
+    full = {f"s{i}": i for i in range(200)}
+    partial = {f"s{i}": i for i in range(15)}
+    await save(center, observe(T0, {"host-1": sensor_host(full)}))
+    await save(center, observe(T1, {"host-1": sensor_host(partial)}))
+    rows, changes, status = await sensor_rows(center)
+    assert set(rows) == set(full) and changes == []
+    assert all(as_utc(row.verified_at) == T0 for row in rows.values())
+    all_rows, _, _ = await stored(center)
+    assert all_rows["host-1", "host.sensors", ""].value["held"] == ["host.sensor"]
+    assert "前回の半分未満に減ったホストが 1 台あり" in status.state_last_warning
+
+    await save(center, observe(T2, {"host-1": sensor_host(full)}))
+    rows, changes, _ = await sensor_rows(center)
+    assert set(rows) == set(full) and changes == []
+    all_rows, all_changes, _ = await stored(center)
+    assert "held" not in all_rows["host-1", "host.sensors", ""].value
+    assert all_changes == []
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_a_drop_seen_twice_in_a_row_is_recorded(incident_db):
+    center = await add_center()
+    full = {f"s{i}": i for i in range(200)}
+    partial = {f"s{i}": i for i in range(15)}
+    await save(center, observe(T0, {"host-1": sensor_host(full)}))
+    await save(center, observe(T1, {"host-1": sensor_host(partial)}))
+    await save(center, observe(T2, {"host-1": sensor_host(partial)}))
+    rows, (summary,), _ = await sensor_rows(center)
+    assert set(rows) == set(partial)
+    assert summary.kind == "summary" and json.loads(summary.new_value) == {"removed": 185}
+    all_rows, _, _ = await stored(center)
+    assert "held" not in all_rows["host-1", "host.sensors", ""].value
+
+
+async def test_hardware_status_drops_are_carried_once_too():
+    center = await add_center()
+    full = [f"DIMM {i}" for i in range(40)]
+    await save(center, observe(T0, {"host-1": hardware_host(full)}))
+    await save(center, observe(T1, {"host-1": hardware_host(full[:3])}))
+    rows, changes, _ = await stored(center)
+    assert {e for (_, k, e) in rows if k == "host.hardware_status"} == set(full)
+    assert changes == []
+    assert rows["host-1", "host.sensors", ""].value["held"] == ["host.hardware_status"]
+
+
+async def test_small_counts_and_drops_to_half_are_not_held():
+    center = await add_center()
+    # 前回が 10 件未満なら持ち越さない（3 → 1 のような小さい減りは、そのまま記録する）。
+    await save(center, observe(T0, {"host-1": sensor_host({"a": 1, "b": 2, "c": 3})}))
+    await save(center, observe(T1, {"host-1": sensor_host({"a": 1})}))
+    rows, changes, _ = await sensor_rows(center)
+    assert set(rows) == {"a"} and len(changes) == 2
+    # ちょうど半分は急な減りにしない。
+    other = await add_center("other")
+    await save(other, observe(T0, {"host-1": sensor_host({f"s{i}": i for i in range(20)})}))
+    await save(other, observe(T1, {"host-1": sensor_host({f"s{i}": i for i in range(10)})}))
+    rows, changes, _ = await sensor_rows(other)
+    assert len(rows) == 10 and len(changes) == 10
+
+
+async def test_drops_are_not_held_when_the_instance_changes():
+    center = await add_center()
+    await save(center, observe(T0, {"host-1": sensor_host({f"s{i}": i for i in range(200)})}))
+    await save(center, observe(T1, {"host-1": sensor_host({"s0": 0})}, instance="rebuilt"))
+    rows, changes, _ = await sensor_rows(center)
+    assert set(rows) == {"s0"} and changes == []
