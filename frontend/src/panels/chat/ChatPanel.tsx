@@ -77,6 +77,7 @@ export function ChatPanel({
         setMetricThresholdMemoryInput={c.setMetricThresholdMemoryInput}
         setMetricThresholdMemoryPct={c.setMetricThresholdMemoryPct}
         onMetricThresholdInputChange={c.handleMetricThresholdInputChange}
+        onUseTimelineCondition={c.applyTimelineCondition}
       />
 
       {c.handoffNote && (

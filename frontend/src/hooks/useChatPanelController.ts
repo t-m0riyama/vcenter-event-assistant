@@ -17,6 +17,7 @@ import {
   zonedRangePartsFromUtcIsoEndpoints,
 } from '../datetime/zonedRangeParts'
 import type { ChatHandoffInput } from './chatHandoff'
+import type { SharedTimelineCondition, TimelineCopyResult } from './timelineConditionShare'
 import type { ChatExactRange } from '../preferences/chatPanelStorage'
 
 /** 引き継ぎの注記に出す内容。 */
@@ -199,6 +200,23 @@ export function useChatPanelController(
     setHandoffNote({ narrowedBy, fromSavedSnapshot, hadConversation: messagesRef.current.length > 0 })
     onHandoffApplied?.()
   }, [handoff, onError, onHandoffApplied, restoreRange, storageHydrated, timeZone])
+
+  /**
+   * タイムラインで読み込んでいる期間・vCenter を写す（Issue #549）。引き継ぎと同じく、期間は秒まで保ち、
+   * 下書き・会話・添付・ほかの条件は触らず、送信もしない。チャットは対象の条件を持たないので、対象と起点は写さない。
+   */
+  const applyTimelineCondition = useCallback((condition: SharedTimelineCondition): TimelineCopyResult => {
+    const parts = zonedRangePartsFromUtcIsoEndpoints(condition.from, condition.to, timeZone)
+    restoreRange(parts, null)
+    setExactRange({ from: condition.from, to: condition.to, timeZone, parts })
+    setVcenterId(condition.vcenterId)
+    // 引き継ぎの注記と、写した知らせを同時に出さない
+    setHandoffNote(null)
+    const skipped: string[] = []
+    if (condition.entity || condition.entityMoid) skipped.push('対象')
+    if (condition.anchor) skipped.push('起点')
+    return { copied: ['期間', 'vCenter'], skipped }
+  }, [restoreRange, timeZone])
 
   useEffect(() => {
     if (skipMaxTrimOnMountRef.current) {
@@ -491,6 +509,7 @@ export function useChatPanelController(
     canSend: chatStorageScope !== null,
     handoffNote,
     dismissHandoffNote: () => setHandoffNote(null),
+    applyTimelineCondition,
     timeZone,
     rangeParts,
     setRangeParts,

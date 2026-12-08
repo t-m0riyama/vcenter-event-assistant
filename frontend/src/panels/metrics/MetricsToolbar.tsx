@@ -1,4 +1,6 @@
 import type { VCenter } from '../../api/schemas'
+import { UseTimelineConditionButton } from '../../components/UseTimelineConditionButton'
+import type { SharedTimelineCondition, TimelineCopyResult } from '../../hooks/timelineConditionShare'
 import { groupMetricKeys, metricOptionLabel } from '../../metrics/metricLabels'
 
 type MetricsToolbarProps = {
@@ -20,6 +22,8 @@ type MetricsToolbarProps = {
   onReload: () => void
   onDownloadSvg: () => void
   onDownloadCsv: () => void
+  /** 「タイムラインの条件を使う」（Issue #549）。写した項目を返す。 */
+  onUseTimelineCondition: (condition: SharedTimelineCondition) => TimelineCopyResult
 }
 
 /** メトリクスパネルのツールバー（vCenter・系列・export 等）。 */
@@ -42,6 +46,7 @@ export function MetricsToolbar({
   onReload,
   onDownloadSvg,
   onDownloadCsv,
+  onUseTimelineCondition,
 }: MetricsToolbarProps) {
   return (
     <div className="toolbar">
@@ -119,6 +124,7 @@ export function MetricsToolbar({
       >
         CSV をダウンロード
       </button>
+      <UseTimelineConditionButton onApply={onUseTimelineCondition} placement="beside" />
       {entityFilter && (
         <>
           <span>対象 {entityFilter.name}（{entityFilter.moid}）</span>

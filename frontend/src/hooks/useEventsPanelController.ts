@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { readCorrelationRange } from '../routing/correlationRange'
+import { correlationHash, readCorrelationRange } from '../routing/correlationRange'
+import { createQuietHashWriter } from '../routing/quietHash'
+import type { SharedTimelineCondition, TimelineCopyResult } from './timelineConditionShare'
 import { apiGet } from '../api'
 import type { EventRow, VCenter } from '../api/schemas'
 import { normalizeEventListPayload } from '../api/schemas'
@@ -65,8 +67,11 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
   const [rangeParts, setRangePartsState] = useState<ZonedRangeParts>(() => initialLink
     ? zonedRangePartsFromUtcIsoEndpoints(initialLink.from, initialLink.to, timeZone) : EMPTY_ZONED_RANGE_PARTS)
   const setRangeParts = (next: ZonedRangeParts) => { setLinkedRange(null); setRangePartsState(next) }
+  const [hashWriter] = useState(createQuietHashWriter)
   useEffect(() => {
-    const sync = () => {
+    const sync = (event: HashChangeEvent) => {
+      // 「タイムラインの条件を使う」で書き換えた URL の通知（happy-dom）は取り込まない（写した対象などを消さない）
+      if (hashWriter.isOwnEcho(event)) return
       const link = readCorrelationRange('events')
       if (!link) return
       setLinkedRange(link); setLinkNonce((n) => n + 1); setVcenterId(link.vcenterId)
@@ -75,7 +80,33 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
     }
     window.addEventListener('hashchange', sync)
     return () => window.removeEventListener('hashchange', sync)
-  }, [timeZone])
+  }, [hashWriter, timeZone])
+
+  /**
+   * タイムラインで読み込んでいる期間・vCenter・対象を写して読み込む（Issue #549）。ほかの絞り込みは残す。
+   * 期間は相関リンクと同じく秒まで保ち（欄は分単位の壁時計）、同じ条件でも読み直す。対象は名前の部分一致で写す。
+   */
+  const applyTimelineCondition = useCallback((condition: SharedTimelineCondition): TimelineCopyResult => {
+    const link = { vcenterId: condition.vcenterId, from: condition.from, to: condition.to }
+    setLinkedRange(link)
+    setLinkNonce((n) => n + 1)
+    setVcenterId(condition.vcenterId)
+    setRangePartsState(zonedRangePartsFromUtcIsoEndpoints(condition.from, condition.to, timeZone))
+    setPage(1)
+    const copied = ['期間', 'vCenter']
+    const skipped: string[] = []
+    setFilterEntity(condition.entity)
+    if (condition.entity) copied.push('対象（名前の部分一致）')
+    else if (condition.entityMoid) skipped.push('対象')
+    if (condition.anchor) skipped.push('起点')
+    if (window.location.hash.split('?', 1)[0] === '#/events') {
+      // 相関リンクの URL は vCenter が必須なので、「すべて」のときはクエリを外す
+      hashWriter.write(condition.vcenterId
+        ? correlationHash('events', { ...link, minScore: /^\d+$/.test(minScore) ? minScore : undefined })
+        : '#/events')
+    }
+    return { copied, skipped }
+  }, [hashWriter, minScore, timeZone])
   const { rangeFromInput, rangeToInput } = useMemo(
     () => zonedRangePartsToCombinedInputs(rangeParts),
     [rangeParts],
@@ -244,6 +275,7 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
     setPage,
     rangeParts,
     setRangeParts,
+    applyTimelineCondition,
     start,
     end,
     canPrev,

@@ -19,6 +19,7 @@ import { useMetricDataFetch } from './useMetricDataFetch'
 import { useMetricBaselineBand } from './useMetricBaselineBand'
 import { chartAxisTickFormatOptionsForRows, useMetricsChartSeries } from './useMetricsChartSeries'
 import { useMetricsExport } from './useMetricsExport'
+import type { SharedTimelineCondition, TimelineCopyResult } from './timelineConditionShare'
 
 export type {
   GraphRangeFollowMode,
@@ -71,6 +72,7 @@ export function useMetricsPanelController(
     rangeToInput,
     onGraphRangeFieldsChange,
     applyRollingPreset,
+    applyFixedRange,
     graphRangeForOverlay,
     graphRangeDisplayLabel,
     refreshRollingRange,
@@ -123,6 +125,30 @@ export function useMetricsPanelController(
   } else if (!metricKey && metricKeys.length > 0) {
     setMetricKey(metricKeys[0])
   }
+
+  /** 「タイムラインの条件を使う」を押した回数。同じ条件でも系列を読み直すため、系列の取得の effect に混ぜる。 */
+  const [timelineApplyNonce, setTimelineApplyNonce] = useState(0)
+  /**
+   * タイムラインで読み込んでいる期間・vCenter・対象を写して読み込む（Issue #549）。
+   * 期間はタイムラインの端点で固定し（直近 N 時間の追従はやめる）、対象は moid があるときだけ
+   * タイムラインから渡された対象の絞り込みに写す。指標・イベント種別は変えない。前の縦線（スナップショットなど）は外す。
+   */
+  const applyTimelineCondition = useCallback((condition: SharedTimelineCondition): TimelineCopyResult => {
+    applyFixedRange(condition.from, condition.to)
+    setVcenterId(condition.vcenterId)
+    setEntityFilter(condition.entityMoid ? { moid: condition.entityMoid, name: condition.entity || condition.entityMoid } : null)
+    setSnapshotChartGuidelineMs(null)
+    setPendingMetricKey(null)
+    invalidateSeriesCache()
+    setChartResetKey((k) => k + 1)
+    setTimelineApplyNonce((n) => n + 1)
+    const copied = ['期間', 'vCenter']
+    const skipped: string[] = []
+    if (condition.entityMoid) copied.push('対象')
+    else if (condition.entity) skipped.push('対象')
+    if (condition.anchor) skipped.push('起点')
+    return condition.entityMoid ? { copied, skipped, extra: '指標は今のままです。' } : { copied, skipped }
+  }, [applyFixedRange, invalidateSeriesCache])
 
   const clearEntityFilter = () => setEntityFilter(null)
   const changeMetricKey = (key: string) => {
@@ -177,7 +203,7 @@ export function useMetricsPanelController(
       if (generation !== seriesFetchEffectGenerationRef.current) return
       if (ok) lastSeriesFetchRef.current = sig
     })()
-  }, [vcenterId, entityMoid, metricKey, loadSeries, loadMetricKeys, rangeParts, pendingMetricKey, observedMetric])
+  }, [vcenterId, entityMoid, metricKey, loadSeries, loadMetricKeys, rangeParts, pendingMetricKey, observedMetric, timelineApplyNonce])
 
   const chart = useMetricsChartSeries({
     timeZone,
@@ -297,6 +323,7 @@ export function useMetricsPanelController(
     setVcenterId: changeVcenter,
     entityFilter,
     clearEntityFilter,
+    applyTimelineCondition,
     metricKeys,
     metricKey,
     setMetricKey: changeMetricKey,

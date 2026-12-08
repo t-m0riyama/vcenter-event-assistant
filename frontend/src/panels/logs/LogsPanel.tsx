@@ -15,6 +15,9 @@ import { ZonedRangeFields } from '../../datetime/ZonedRangeFields'
 import { EMPTY_ZONED_RANGE_PARTS, zonedRangePartsFromUtcIsoEndpoints, zonedRangePartsToCombinedInputs } from '../../datetime/zonedRangeParts'
 import { resolveEventApiRange } from '../../datetime/graphRange'
 import { correlationHash, readCorrelationRange, type CorrelationRange } from '../../routing/correlationRange'
+import { createQuietHashWriter } from '../../routing/quietHash'
+import { UseTimelineConditionButton } from '../../components/UseTimelineConditionButton'
+import type { SharedTimelineCondition, TimelineCopyResult } from '../../hooks/timelineConditionShare'
 import { toErrorMessage } from '../../utils/errors'
 import { LogPatternsTable } from './LogPatternsTable'
 import { buildLogExportUrl, buildLogFilterSearchParams, buildLogListSearchParams, downloadLogCsv, logPageSchema as pageSchema } from './logExport'
@@ -118,8 +121,11 @@ export function LogsPanel({ onError, active = true }: { onError: (message: strin
     return `${label}「${text.length > 18 ? `${text.slice(0, 17)}…` : text}」`
   }).join(' · ')
 
+  const [hashWriter] = useState(createQuietHashWriter)
   useEffect(() => {
-    const sync = () => {
+    const sync = (event: HashChangeEvent) => {
+      // 「タイムラインの条件を使う」で書き換えた URL の通知（happy-dom）は取り込まない（ほかの絞り込みを消さない）
+      if (hashWriter.isOwnEcho(event)) return
       const next = readCorrelationRange('logs')
       if (!next) return
       setVcenterSelection(next.vcenterId)
@@ -132,7 +138,36 @@ export function LogsPanel({ onError, active = true }: { onError: (message: strin
     }
     window.addEventListener('hashchange', sync)
     return () => window.removeEventListener('hashchange', sync)
-  }, [timeZone])
+  }, [hashWriter, timeZone])
+
+  /**
+   * タイムラインで読み込んでいる期間・vCenter を写して読み込む（Issue #549）。ログにはホストの絞り込みが無いので
+   * 対象は写さない。型の絞り込みは vCenter に結び付くので、別の vCenter を写すときだけ解除する。ほかの絞り込みは残す。
+   */
+  const applyTimelineCondition = (condition: SharedTimelineCondition): TimelineCopyResult => {
+    const keepPattern = selectedPattern !== null && selectedPattern.vcenterId === condition.vcenterId
+    if (selectedPattern && !keepPattern) setSelectedPattern(null)
+    const link = { vcenterId: condition.vcenterId, from: condition.from, to: condition.to }
+    setVcenterSelection(condition.vcenterId)
+    setLinkedRange(link)
+    setRange(zonedRangePartsFromUtcIsoEndpoints(condition.from, condition.to, timeZone))
+    setPage(0)
+    setLinkNonce((n) => n + 1)
+    if (window.location.hash.split('?', 1)[0] === '#/logs') {
+      // 相関リンクの URL は vCenter が必須なので、「すべて」のときはクエリを外す
+      hashWriter.write(condition.vcenterId
+        ? correlationHash('logs', { ...link, patternKey: keepPattern ? selectedPattern?.key : undefined })
+        : '#/logs')
+    }
+    const skipped: string[] = []
+    if (condition.entity || condition.entityMoid) skipped.push('対象')
+    if (condition.anchor) skipped.push('起点')
+    return {
+      copied: ['期間', 'vCenter'],
+      skipped,
+      extra: selectedPattern && !keepPattern ? '型の絞り込みを解除しました。' : undefined,
+    }
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -341,6 +376,7 @@ export function LogsPanel({ onError, active = true }: { onError: (message: strin
         {downloadStarted && <span role="status" className="toolbar__meta">ダウンロードを開始しました。進捗・完了はブラウザで確認してください。</span>}
       </>}
       {vcenter && from && to && <a className="btn btn--gray logs-panel__event-link" href={correlationHash('events', { vcenterId: vcenter, from, to })}>同じ期間のイベント</a>}
+      <UseTimelineConditionButton onApply={applyTimelineCondition} />
       <details className="toolbar__filters-details">
         <summary className="toolbar__filters-summary">
           <span className="toolbar__filters-summary__title">絞り込み条件</span>

@@ -18,6 +18,7 @@ import { ScoreBadge, SeverityBadge } from '../../components/badges'
 import { ListState } from '../../components/ListState'
 import { Pagination } from '../../components/Pagination'
 import { TimelineLink } from '../../components/TimelineLink'
+import { UseTimelineConditionButton } from '../../components/UseTimelineConditionButton'
 import { useEventsPanelController } from '../../hooks/useEventsPanelController'
 import { useIntervalWhenEnabled } from '../../hooks/useIntervalWhenEnabled'
 import { useAutoRefreshPreferences } from '../../preferences/useAutoRefreshPreferences'
@@ -112,6 +113,7 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
         >
           {c.exporting ? '出力中…' : 'CSV をダウンロード'}
         </button>
+        <UseTimelineConditionButton onApply={c.applyTimelineCondition} />
         <details className="toolbar__filters-details">
           <summary className="toolbar__filters-summary">
             <span className="toolbar__filters-summary__title">絞り込み条件</span>

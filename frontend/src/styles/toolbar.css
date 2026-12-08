@@ -174,3 +174,51 @@
   flex-basis: 100%;
   margin: 0;
 }
+
+/*
+ * 「タイムラインの条件を使う」（Issue #549）。押せない理由と写した知らせは小さく出し、
+ * 1366×768 で条件の欄の高さを変えないよう、欄ごとにボタンの下（below）か右（beside）に置く。
+ */
+.use-timeline-condition {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.use-timeline-condition--below > .disabled-action {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.use-timeline-condition--beside {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-1) var(--spacing-2);
+}
+
+.use-timeline-condition > .disabled-action > .hint,
+.use-timeline-condition__notice {
+  font-size: var(--font-size-footnote);
+  line-height: 1.4;
+}
+
+.use-timeline-condition__notice {
+  display: block;
+  min-height: 0;
+  max-width: 32em;
+}
+
+/* 空の知らせは場所を取らない。読み上げの領域としては残す（display: none にしない）。 */
+.use-timeline-condition__notice:empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
