@@ -198,8 +198,10 @@ export function TimelineConditionBar({
   c, compactOpen, onCompactOpenChange, headingRef, entityChoice = null, onPickEntity, onCommitDraft, draftTraceNotice = null, ref,
 }: {
   c: Controller
+  /** 欄を開いているか。畳んだ欄は、見出しの条件の要約と「調査条件を変える」・「条件を表示」から開く（Issue #544）。 */
   compactOpen: boolean
   onCompactOpenChange: (open: boolean) => void
+  /** 欄の中の入力に焦点が入った・出たとき。入力の途中は、読み込みが済んでも畳まない。 */
   headingRef: Ref<HTMLHeadingElement>
   /** 対象が未確定のときの候補。表示中の結果が今の条件のものでないときは null。 */
   entityChoice?: EntityChoice | null
@@ -419,7 +421,7 @@ export function TimelineConditionBar({
   )
 
   return (
-    <section ref={ref} className="timeline-bar" aria-label="タイムラインの条件">
+    <section ref={ref} className="timeline-bar" aria-label="タイムラインの条件" data-collapsed={!compactOpen || undefined}>
       <h2 ref={headingRef} tabIndex={-1} className="timeline-group-title">調査条件</h2>
       {/* 次の読み込みが終わると消える。待たずに閉じることもできる。 */}
       {c.draftDiscardedNotice && (

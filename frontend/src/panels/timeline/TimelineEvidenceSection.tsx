@@ -1,10 +1,10 @@
-import { useId } from 'react'
+import { useId, useState } from 'react'
 
 import type { TimelineHighlights } from '../../api/schemas'
 import { useAuth } from '../../auth/useAuth'
 import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
 import { incidentHash } from '../../routing/incidentHash'
-import { TimelineIncidentButton } from './TimelineIncidentButtons'
+import { IncidentLinkBatchButton } from '../incidents/IncidentLinkDialog'
 import { timelineCardLinkSource, timelineRowLinkSource, TIMELINE_VIEWER_REASON } from './timelineEvidence'
 
 type EvidenceClues = Pick<TimelineHighlights, 'first_signal' | 'config_changes'>
@@ -57,19 +57,25 @@ function evidenceCandidates(clues: EvidenceClues, timeZone: string): Candidate[]
   return candidates
 }
 
-function EvidenceCandidate({ candidate, disabledReasonId }: { candidate: Candidate; disabledReasonId?: string }) {
-  const descriptionId = useId()
-  const { summary, source, notice } = candidate
+/**
+ * 候補の 1 行。チェックボックスの名前に、候補を見分ける全文（イベント ID・デバイスなど）を持たせる。
+ * 見た目は 1 行に収め、収まらない分は省いて title で全文を見せる（Issue #544）。
+ */
+function EvidenceCandidate({ candidate, checked, disabled, disabledReasonId, onChange }: {
+  candidate: Candidate
+  checked: boolean
+  disabled: boolean
+  disabledReasonId?: string
+  onChange: (checked: boolean) => void
+}) {
+  const { summary } = candidate
   return (
     <li>
-      <p id={descriptionId}>{summary}</p>
-      <TimelineIncidentButton
-        source={source}
-        notice={notice}
-        describedBy={descriptionId}
-        selectionSummary={summary}
-        disabledReasonId={disabledReasonId}
-      />
+      <label className="timeline-evidence__candidate" title={summary}>
+        <input type="checkbox" checked={checked} disabled={disabled} aria-describedby={disabledReasonId}
+          onChange={(event) => onChange(event.target.checked)} />
+        <span className="timeline-evidence__candidate-text">{summary}</span>
+      </label>
     </li>
   )
 }
@@ -87,6 +93,22 @@ export function TimelineEvidenceSection({ clues, cluesUnavailableReason, timeZon
     JSON.stringify([candidate.summary, candidate.source]), candidate,
   ]))
   const disabledReasonId = !canLink && candidates.size > 0 ? `${id}-disabled` : undefined
+  // 選んだ候補。読み込み中は前の結果の候補が残るので、選択も残る。
+  // 候補が替わったら今の候補に無いキーを捨てる（候補が戻ったときに、前のチェックを黙って復活させない）。
+  const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set())
+  const candidateKeys = JSON.stringify([...candidates.keys()])
+  const [chosenFor, setChosenFor] = useState(candidateKeys)
+  if (chosenFor !== candidateKeys) {
+    setChosenFor(candidateKeys)
+    if ([...chosen].some((key) => !candidates.has(key))) setChosen(new Set([...chosen].filter((key) => candidates.has(key))))
+  }
+  const selected = [...candidates].filter(([key]) => chosen.has(key)).map(([, candidate]) => candidate)
+  const choose = (key: string, checked: boolean) => setChosen((previous) => {
+    const next = new Set(previous)
+    if (checked) next.add(key)
+    else next.delete(key)
+    return next
+  })
   return (
     <section className="timeline-records__frame" aria-labelledby={`${id}-heading`}>
       <h3 id={`${id}-heading`} className="timeline-section-title">インシデントに記録</h3>
@@ -94,11 +116,28 @@ export function TimelineEvidenceSection({ clues, cluesUnavailableReason, timeZon
       {disabledReasonId && <p className="hint" id={disabledReasonId}>{TIMELINE_VIEWER_REASON}</p>}
       {showingPreviousResult && candidates.size > 0 && <p className="hint">表示中の前の結果から作った候補です。</p>}
       {clues === null ? <p className="hint">{cluesUnavailableReason ?? '手掛かりを読み込むと候補が出ます。'}</p> : candidates.size > 0 ? (
-        <ul className="timeline-evidence__list" role="list" aria-labelledby={`${id}-candidates`}>
-          {Array.from(candidates, ([key, candidate]) => (
-            <EvidenceCandidate key={key} candidate={candidate} disabledReasonId={disabledReasonId} />
-          ))}
-        </ul>
+        <>
+          <ul className="timeline-evidence__list timeline-evidence__candidates" role="list" aria-labelledby={`${id}-candidates`}>
+            {Array.from(candidates, ([key, candidate]) => (
+              <EvidenceCandidate key={key} candidate={candidate} checked={chosen.has(key)} disabled={!canLink}
+                disabledReasonId={disabledReasonId} onChange={(checked) => choose(key, checked)} />
+            ))}
+          </ul>
+          <p className="timeline-evidence__add">
+            <IncidentLinkBatchButton
+              batch={selected.map(({ source, notice, summary }) => ({ source, notice, summary }))}
+              reason={canLink && selected.length === 0 ? '追加する候補を選んでください' : undefined}
+              sharedReasonId={disabledReasonId}
+              // 送ったら（途中の失敗を含む）選択を空にする。反映が分からない候補を同じ画面から送り直させない。
+              onSubmitted={() => setChosen(new Set())}
+            >
+              選んだ {selected.length} 件をインシデントに追加
+            </IncidentLinkBatchButton>
+            <span className="hint" role="status">
+              {selected.length > 0 && `${selected.length} 件を選んでいます`}
+            </span>
+          </p>
+        </>
       ) : <p className="hint">表示中の手掛かりに追加できる候補はありません。</p>}
       <h4 id={`${id}-linked`}>この画面から追加した証跡</h4>
       <p className="hint">この一覧は画面を再読み込みすると消えます。</p>

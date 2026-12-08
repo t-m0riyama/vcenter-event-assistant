@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { addIncidentLinks, createIncident, INCIDENT_PAGE_SIZE, listIncidents, type IncidentLinkSource } from '../../api/incidents'
-import type { IncidentList } from '../../api/schemas/incidents'
+import type { IncidentLinkResult, IncidentList } from '../../api/schemas/incidents'
 import { incidentHash } from '../../routing/incidentHash'
 import { Pagination } from '../../components/Pagination'
 import { ButtonWithDisabledReason } from '../../components/ButtonWithDisabledReason'
@@ -12,8 +12,25 @@ import './IncidentsPanel.css'
 // 表示名はダイアログを開いた時点の証跡を示す。API の要求には元の ID と時刻を送る。
 type LinkSource = IncidentLinkSource & { label?: string }
 
+/**
+ * 結果の行の名前。上の一覧と同じ番号を付け、同じ名前の候補（同じ障害パターンを 2 台で検知したときなど）を見分ける。
+ */
+function batchLabel(index: number, source: LinkSource) {
+  return `${index + 1}. 「${source.label ?? '証跡'}」`
+}
+
+/** まとめて追加する証跡の 1 件（タイムラインの「裏付けとして追加する候補」）。 */
+export type LinkBatchItem = { source: LinkSource; notice?: string; summary: string }
+
 type LinkSelection = {
   source?: LinkSource
+  /**
+   * まとめて追加する証跡。1 件ずつ順に送り（API は 1 件のときと同じ）、それぞれの結果を出す。
+   * 2 件目以降で失敗したら止め、残りは送らない（反映が分からない要求を同じ画面から再送させない）。
+   */
+  batch?: readonly LinkBatchItem[]
+  /** まとめて追加を送り終えたら（成功・途中の失敗とも。1 件目で失敗したときは呼ばない）。呼び出し側の選択を空にする。 */
+  onSubmitted?: () => void
   notice?: string
   selectionSummary?: string
   draftTitle?: string
@@ -59,6 +76,26 @@ export function IncidentLinkDialogProvider({ active, className, hidden, onLinked
   )
 }
 
+/** 選んだ証跡をまとめて追加するダイアログを開くボタン（タイムラインの裏付けの候補）。プロバイダの外では出さない。 */
+export function IncidentLinkBatchButton({ batch, reason, sharedReasonId, onSubmitted, onCreated, children }: {
+  batch: readonly LinkBatchItem[]
+  onSubmitted?: () => void
+  onCreated?: LinkSelection['onCreated']
+  reason?: string
+  sharedReasonId?: string
+  children: ReactNode
+}) {
+  const open = useContext(IncidentLinkContext)
+  if (!open) return null
+  return (
+    <ButtonWithDisabledReason type="button" className="btn btn--gray" reason={reason} sharedReasonId={sharedReasonId}
+      onClick={() => open({ batch, onSubmitted, onCreated })}
+    >
+      {children}
+    </ButtonWithDisabledReason>
+  )
+}
+
 export function IncidentLinkButton({ compact = false, describedBy, disabledReason, disabledReasonId, ...selection }: LinkSelection & {
   compact?: boolean
   describedBy?: string
@@ -85,7 +122,7 @@ export function IncidentLinkButton({ compact = false, describedBy, disabledReaso
 }
 
 function IncidentLinkDialog({
-  active, source, notice, selectionSummary, draftTitle = '', createOnly = false, onClose, onCreated, onLinked,
+  active, source, batch, onSubmitted, notice, selectionSummary, draftTitle = '', createOnly = false, onClose, onCreated, onLinked,
 }: LinkSelection & { active: boolean; onClose: () => void; onLinked?: (link: IncidentLinked) => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const mounted = useRef(false)
@@ -100,7 +137,8 @@ function IncidentLinkDialog({
   const [listError, setListError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [done, setDone] = useState<{ id: string; message: string } | null>(null)
+  const [done, setDone] = useState<{ id: string; message: string; details?: string[] } | null>(null)
+  const hasSource = Boolean(source) || (batch?.length ?? 0) > 0
 
   useLayoutEffect(() => {
     mounted.current = true
@@ -137,11 +175,13 @@ function IncidentLinkDialog({
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (busy || done || (create ? !title.trim() : !selectedId || !source)) return
+    if (busy || done || (create ? !title.trim() : !selectedId || !hasSource)) return
     setBusy(true)
     setError(null)
     try {
-      if (create) {
+      if (batch && batch.length > 0) {
+        await submitBatch(batch)
+      } else if (create) {
         const links = source?.kind === 'snapshots' ? { snapshot_ids: source.ids }
           : source ? { [source.kind]: source.items } : {}
         const { incident, link_results } = await createIncident({ title, ...links })
@@ -169,12 +209,64 @@ function IncidentLinkDialog({
     }
   }
 
+  /** まとめて追加する。1 件目の失敗は 1 件のときと同じく入力を残して理由を出す（何も紐付いていない）。 */
+  const submitBatch = async (items: readonly LinkBatchItem[]) => {
+    let targetId = selectedId
+    const details: string[] = []
+    let failed = false
+    let linked = 0
+    for (const [index, { source: item }] of items.entries()) {
+      // パネルが外れたら（ダイアログごと消えたら）残りは送らない。結果を見せる先が無く、送ったことを利用者が知れない。
+      if (index > 0 && !mounted.current) return
+      const label = batchLabel(index, item)
+      try {
+        let results: IncidentLinkResult[]
+        const created = create && index === 0
+        if (created) {
+          const links = item.kind === 'snapshots' ? { snapshot_ids: item.ids } : { [item.kind]: item.items }
+          const { incident, link_results } = await createIncident({ title, ...links })
+          targetId = incident.id
+          results = [...link_results.events, ...link_results.alerts, ...link_results.snapshots]
+        } else {
+          results = (await addIncidentLinks(targetId, item)).results
+        }
+        if (isLinked(results)) {
+          linked += 1
+          onLinked?.({ incidentId: targetId, source: item, created })
+        }
+        details.push(`${label}: ${formatIncidentLinkResults(results)}`)
+      } catch (err) {
+        if (index === 0) throw err
+        failed = true
+        details.push(`${label}: 送信に失敗しました。${toErrorMessage(err)}`)
+        items.slice(index + 1).forEach((rest, offset) => details.push(`${batchLabel(index + 1 + offset, rest.source)}: 送っていません`))
+        break
+      }
+    }
+    // 1 件目は届いたので、同じ候補を同じ画面からそのまま送り直させない（反映が分からない候補を含むときも）。
+    onSubmitted?.()
+    if (!mounted.current) return
+    if (create && onCreated?.(targetId, !wasHidden.current)) {
+      onClose()
+      return
+    }
+    const count = items.length
+    const message = [
+      create ? 'インシデントを作成しました。' : '',
+      linked === count ? `選んだ ${count} 件の候補は、すべてインシデントに紐付いています。`
+        : linked > 0 ? `選んだ ${count} 件のうち ${linked} 件の候補がインシデントに紐付いています。`
+          : `選んだ ${count} 件の候補は、どれもインシデントに紐付いていません。`,
+      failed ? '途中で失敗したため、残りの候補は送っていません。' : '',
+    ].join('')
+    setDone({ id: targetId, message, details })
+  }
+
   return active ? createPortal(
     <dialog
       ref={dialog}
       className="dialog incident-dialog"
       aria-labelledby={headingId}
-      aria-describedby={selectionSummary ? summaryId : undefined}
+      aria-describedby={selectionSummary || (batch && batch.length > 0) ? summaryId : undefined}
       onClose={onClose}
       onCancel={(event) => { if (busy) event.preventDefault() }}
     >
@@ -184,14 +276,27 @@ function IncidentLinkDialog({
         </header>
         <div className="dialog__body incident-dialog__fields">
           {selectionSummary && <p className="hint incident-text" id={summaryId}>{selectionSummary}</p>}
+          {batch && batch.length > 0 && (
+            <ol className="hint incident-text incident-dialog__batch" id={summaryId}>
+              {batch.map(({ summary }, index) => <li key={index}>{summary}</li>)}
+            </ol>
+          )}
           {done ? (
             <>
               <p role="status">{done.message}</p>
+              {done.details && (
+                <ul className="incident-dialog__batch">
+                  {done.details.map((line, index) => <li key={index}>{line}</li>)}
+                </ul>
+              )}
               <a className="timeline-link" href={incidentHash(done.id)} onClick={onClose}>インシデントを開く</a>
             </>
           ) : (
             <>
               {notice && <p className="hint">{notice}</p>}
+              {batch?.map((item, index) => item.notice && (
+                <p key={index} className="hint">{batchLabel(index, item.source)}: {item.notice}</p>
+              ))}
               {!createOnly && (
                 <label>追加先
                   <select value={create ? 'new' : 'existing'} disabled={busy} onChange={(event) => {

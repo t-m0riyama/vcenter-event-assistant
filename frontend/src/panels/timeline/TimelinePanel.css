@@ -38,6 +38,98 @@
   margin-top: var(--spacing-2);
 }
 
+/* ---- 手掛かりの要約（Issue #544）。固定の見出しの外に置く 1 行。読み込みの前後で高さを変えない ---- */
+.timeline-clue-summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  margin: var(--spacing-2) 0 var(--spacing-3);
+}
+
+.timeline-clue-summary__text {
+  margin: 0;
+  padding-inline: var(--spacing-3);
+  color: var(--color-text-secondary);
+}
+
+.timeline-clue-summary__button {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-3);
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: var(--spacing-1) var(--spacing-3);
+  overflow: hidden;
+  border: 1px solid var(--color-control-border);
+  border-radius: var(--radius-control);
+  background: var(--color-background-secondary);
+  color: var(--color-text-primary);
+  font: inherit;
+  text-align: start;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.timeline-clue-summary__button:hover {
+  border-color: var(--color-accent-text);
+}
+
+/* ほかのボタン（.btn）と同じ焦点の枠。 */
+.timeline-clue-summary__button:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 3px var(--color-focus-ring-surface),
+    0 0 0 6px var(--color-primary-focus-ring);
+}
+
+.timeline-clue-summary[data-loading] .timeline-clue-summary__button {
+  border-style: dashed;
+}
+
+.timeline-clue-summary__label {
+  flex: none;
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-secondary);
+}
+
+.timeline-clue-summary__item {
+  flex: none;
+  font-weight: var(--font-weight-semibold);
+}
+
+/* 名前と対象は長いので、幅が足りなければ先に省く（件数と最初の兆候を残す）。 */
+.timeline-clue-summary__names,
+.timeline-clue-summary__entity {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.timeline-clue-summary__names {
+  color: var(--color-text-secondary);
+  order: 1;
+}
+
+.timeline-clue-summary__entity {
+  font-weight: normal;
+}
+
+@media (max-width: 768px) {
+  /* 項目ごとに折り返すが、項目の中では折り返さない。名前は 2 行目に 1 行で省き、対象も収まらない分を省く
+     （全文はボタンの名前と title にある）。要約の高さに上限を持たせる。 */
+  .timeline-clue-summary__button {
+    flex-wrap: wrap;
+    gap: 0 var(--spacing-2);
+  }
+
+  .timeline-clue-summary__names {
+    flex-basis: 100%;
+  }
+}
+
 /* ---- 条件バー ---- */
 .timeline-bar {
   margin-bottom: var(--spacing-3);
@@ -49,24 +141,55 @@
   gap: var(--spacing-3);
 }
 
+/* 畳んだ欄は、幅にかかわらず「条件を表示」で開く（Issue #544。以前は 768px 以下だけ）。 */
 .timeline-bar__compact {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  margin-bottom: var(--spacing-2);
+}
+
+.timeline-bar__compact > button {
+  flex-shrink: 0;
+}
+
+.timeline-bar__controls[data-expanded="false"] {
   display: none;
 }
 
-@media (max-width: 768px) {
-  .timeline-bar__compact {
+/* 769px 以上の畳んだ欄は、見出しと「条件を表示」を 1 行にする。条件の要約は調査の見出しにあるので重ねない。 */
+@media (min-width: 769px) {
+  .timeline-bar[data-collapsed] {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--spacing-2);
-    margin-bottom: var(--spacing-2);
+    gap: 0 var(--spacing-3);
+    margin-top: var(--spacing-3);
+    padding-top: var(--spacing-1);
+    border-top: 1px solid var(--color-border);
   }
 
-  .timeline-bar__compact > button {
-    flex-shrink: 0;
+  .timeline-panel .timeline-bar[data-collapsed] > h2.timeline-group-title {
+    margin: 0;
+    padding-top: 0;
+    border-top: 0;
   }
 
-  .timeline-bar__controls[data-expanded="false"] {
+  .timeline-bar[data-collapsed] > .timeline-bar__compact {
+    margin: var(--spacing-1) 0 0;
+  }
+
+  .timeline-bar[data-collapsed] > .timeline-bar__discarded {
+    order: 1;
+    flex-basis: 100%;
+  }
+
+  .timeline-bar__compact .timeline-condition-summary {
     display: none;
+  }
+
+  .timeline-bar__compact .timeline-bar__draft-pending {
+    margin: 0;
   }
 }
 
@@ -1342,6 +1465,47 @@
 
 .timeline-evidence__list li > p {
   margin: 0 0 var(--spacing-1);
+}
+
+/* 裏付けの候補は 1 行ずつ。行全体がチェックボックスの名前で、収まらない分は省いて title で全文を見せる（Issue #544）。 */
+.timeline-evidence__candidates {
+  gap: 0;
+  margin-bottom: var(--spacing-2);
+}
+
+.timeline-evidence__candidate {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  min-height: 36px;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.timeline-evidence__candidate > input {
+  flex: none;
+  margin: 0;
+}
+
+.timeline-evidence__candidate-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.timeline-evidence__add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-1) var(--spacing-3);
+  margin: 0 0 var(--spacing-3);
+}
+
+@media (max-width: 768px) {
+  .timeline-evidence__candidate {
+    min-height: 44px;
+  }
 }
 
 .timeline-evidence__list .timeline-link {
