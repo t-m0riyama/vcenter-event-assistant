@@ -1,9 +1,10 @@
-import { useEffect, useId, useRef, useState, type Ref } from 'react'
+import { useEffect, useId, useRef, useState, type FocusEvent, type Ref } from 'react'
 
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import type { useTimelineViewController } from '../../hooks/useTimelineViewController'
 import { TimelineConditionSummary } from './TimelineConditionBar'
 import type { InvestigationStep, InvestigationStepState } from './investigationSteps'
+import { useStuckHeader } from './useStuckHeader'
 
 const STEPS = [
   { number: 1, name: '範囲を決める', heading: 'conditions', destinations: [] },
@@ -32,6 +33,27 @@ export type InvestigationDestination = Step['heading'] | Step['destinations'][nu
 export type TimelineResultNotice = { label: string; message: string; collapse?: boolean; inStatus?: boolean }
 
 type Controller = ReturnType<typeof useTimelineViewController>
+
+/**
+ * 縮めた見出しで見た目だけ隠す部分（TimelinePanel.css の縮めた形と対にする）。
+ * キーボードでこの中の操作へ移ったら、焦点が見出しの外へ出るまで全体を見せる。
+ */
+const HIDDEN_WHEN_CONDENSED = [
+  '.timeline-investigation-header__conditions',
+  '.timeline-investigation-header__actions',
+  '.timeline-investigation-header__destinations',
+  '.timeline-investigation-header__notices',
+  '.timeline-investigation-header__next-toggle',
+].join(', ')
+
+function isKeyboardFocus(element: Element) {
+  try {
+    return element.matches(':focus-visible')
+  } catch {
+    // :focus-visible を解釈できない環境では、キーボードの移動とみなす（隠れた操作に焦点を残さない）。
+    return true
+  }
+}
 
 /** 調査の見出しの 3 行目（次にすること）。 */
 export type InvestigationNextView = {
@@ -183,6 +205,23 @@ export function TimelineInvestigationHeader({
   const setNoticesOpen = (open: boolean) => setNoticesView({ key: noticesKey, open })
   const noticesId = useId()
   const noticesCollapsed = collapsesNotices(resultNotices)
+  const headerId = useId()
+  const { topSentinelRef, bottomSentinelRef, stuck, pinned, togglePinned } = useStuckHeader(active)
+  // 読み込みの失敗は見て分かるように、出ている間は縮めない。
+  const canCondense = stuck && !c.error
+  // キーボードで隠れた操作へ移ったら全体を見せる。マウスで押している間は縮めた形を変えない（押す位置をずらさない）。
+  const [focusExpanded, setFocusExpanded] = useState(false)
+  const condensed = canCondense && !pinned && !focusExpanded
+  const toggleExpanded = () => {
+    if (focusExpanded && !pinned) setFocusExpanded(false)
+    else togglePinned()
+  }
+  const expandForKeyboardFocus = (event: FocusEvent<HTMLElement>) => {
+    if (condensed && isKeyboardFocus(event.target) && event.target.closest(HIDDEN_WHEN_CONDENSED)) setFocusExpanded(true)
+  }
+  const collapseWhenFocusLeaves = (event: FocusEvent<HTMLElement>) => {
+    if (focusExpanded && !event.currentTarget.contains(event.relatedTarget as Node | null)) setFocusExpanded(false)
+  }
 
   useEffect(() => {
     const menu = menuRef.current
@@ -258,7 +297,11 @@ export function TimelineInvestigationHeader({
   const format = (iso: string) => formatIsoInTimeZone(iso, timeZone)
 
   return (
-    <section ref={ref} className="timeline-investigation-header" aria-label="調査の見出し">
+    <>
+    {/* 固定の判定に使う番兵（useStuckHeader）。見出しを包まずに前後へ置く（親はパネルのまま）。 */}
+    <div ref={topSentinelRef} className="timeline-investigation-header__sentinel" aria-hidden="true" />
+    <section ref={ref} id={headerId} className="timeline-investigation-header" aria-label="調査の見出し"
+      data-condensed={condensed || undefined} onFocus={expandForKeyboardFocus} onBlur={collapseWhenFocusLeaves}>
       <div className="timeline-investigation-header__conditions">
         <TimelineConditionSummary c={c} />
         <div className="timeline-investigation-header__actions">
@@ -395,6 +438,18 @@ export function TimelineInvestigationHeader({
           <TimelineResultNoticeDetails notices={resultNotices} hidden={noticesCollapsed && !noticesOpen} detailsId={noticesId} />
         )}
       </section>
+      {stuck && (
+        // 見出しの最後に置き、ほかの要素の読み上げの順を変えない。縮めた中身は DOM に残り、読み上げで届く。
+        // 読み込みの失敗を出している間は縮めないので押せなくするが、消さない（エラーの出入りで見出しの高さを 1 行分変えない）。
+        <button type="button" className="btn btn--gray timeline-investigation-header__expand" data-preserve-entry-emphasis
+          aria-label="調査の見出しの全体を表示" aria-expanded={!condensed} aria-controls={headerId} onClick={toggleExpanded}
+          disabled={!canCondense}
+        >
+          全体を表示 <span aria-hidden="true">{condensed ? '▾' : '▴'}</span>
+        </button>
+      )}
     </section>
+    <div ref={bottomSentinelRef} className="timeline-investigation-header__sentinel" aria-hidden="true" />
+    </>
   )
 }

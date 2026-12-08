@@ -367,6 +367,8 @@ for (const saved of [false, true]) {
     }
     await clickInPlace(page, stepButton(page, '3 出来事で確かめる'))
     await expectBelow(items.getByRole('heading', { name: '出来事の一覧' }), header)
+    // 段 3 の移動先は、固定されて縮めた見出しを開いたときに 1 行に収まる（Issue #546）。
+    await expandHeader(page)
     const [anchor, list, impact] = await Promise.all(
       ['起点付近へ移動', '出来事の一覧を見る', '影響範囲と変更を見る'].map((name) =>
         investigationSteps(page).getByRole('button', { name, exact: true }).boundingBox()),
@@ -413,6 +415,10 @@ for (const anchoring of ANCHORINGS) for (const change of ['注記を開く', '�
     await expectBelow(band, header)
     // 戻った行は、列の上端に固定した強調の帯の下に出す。
     if (destination === '確かめていた行') await expectBelow(heading, band)
+
+    // 「詳しく」「更新」は、固定されて縮めた見出しを開いてから押す（Issue #546）。
+    await expandHeader(page)
+    await expectColumnAttached(items, header)
     const originalHeaderHeight = (await header.boundingBox())!.height
 
     if (change === '注記を開く') {
@@ -450,6 +456,7 @@ for (const pageMove of [
     await markers.getByRole('button', { name: /一覧でこの 1 行を強調/ }).click()
     await clickInPlace(page, stepButton(page, '3 出来事で確かめる'))
     await expect(row(25)).toBeFocused()
+    await expandHeader(page)
     await failNextTimelineLoad(page)
     await clickInPlace(page, header.getByRole('button', { name: '更新', exact: true }))
     await expect(header.getByRole('alert')).toBeVisible()
@@ -547,6 +554,7 @@ for (const { width, height } of [{ width: 1280, height: 720 }, { width: 390, hei
 }
 
 for (const { width, height } of [
+  { width: 769, height: 1024 },
   { width: 800, height: 1024 },
   { width: 1000, height: 768 },
   { width: 1024, height: 768 },
@@ -560,6 +568,24 @@ for (const { width, height } of [
     // 段 4 まで進んでから段 1 に戻ると「次の段へ進む」が出て、確かめていた行は画面の外になる。
     await selectStepInPlace(page, '4 記録して共有')
     await selectStepInPlace(page, '1 範囲を決める')
+    // 固定されて縮めた見出しでも、3 つのボタン・開閉のボタン・今いる段が切れずに見え、見出しからはみ出さない（Issue #546）。
+    await waitForPageToSettle(page)
+    const header = investigationHeader(page)
+    await expect(header).toHaveAttribute('data-condensed')
+    const condensedButtons = nextAction(page).locator('.timeline-investigation-header__next-primary, .timeline-investigation-header__next-buttons > button')
+    await expect(condensedButtons).toHaveCount(3)
+    for (const button of await condensedButtons.all()) await expectFullyShown(button)
+    await expectFullyShown(header.getByRole('button', { name: '調査の見出しの全体を表示' }))
+    if (width <= 768) await expectFullyShown(stepMenuToggle(page))
+    else await expectFullyShown(investigationSteps(page).locator('[aria-current="step"]'))
+    expect(await header.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
+    const condensedHeight = (await header.boundingBox())!.height
+    console.log(`condensed header height at ${width}px: ${Math.round(condensedHeight)}`)
+    if (width > 768) expect(condensedHeight).toBeLessThanOrEqual(80)
+
+    // 文とボタンの並びは、縮めた見出しを開いたときの形を確かめる。
+    await expandHeader(page)
+    console.log(`pinned header height at ${width}px: ${Math.round((await header.boundingBox())!.height)}`)
     const next = nextAction(page)
     const buttons = next.locator('.timeline-investigation-header__next-primary, .timeline-investigation-header__next-buttons > button')
     await expect(buttons).toHaveCount(3)
@@ -602,6 +628,7 @@ test('幅 390px では操作を勧めない案内を 1 行で省略し、次の�
   const { header } = await openWorkbench(page, { width: 390, height: 844 })
   await selectStepInPlace(page, '4 記録して共有')
   await selectStepInPlace(page, '1 範囲を決める')
+  await expandHeader(page)
   const next = nextAction(page)
   const originalHeight = (await next.boundingBox())!.height
   expect(originalHeight).toBeCloseTo(96, 0)
@@ -661,8 +688,15 @@ for (const { width, height, maxHeight } of [
 ]) {
   test(`幅 ${width}px では段や次にすることが替わっても調査の見出しの高さが変わらない`, async ({ page }) => {
     const { header, markers, band, row } = await openWorkbench(page, { width, height, markedRows: [25, 26] })
-    const heights = new Set<number>()
-    const measure = async () => { heights.add(Math.round((await header.boundingBox())!.height)) }
+    // 固定されて 1 行に縮めた見出しと全体の見出しで、それぞれ高さが変わらない（Issue #546）。
+    const heightsByState = new Map<boolean, Set<number>>()
+    const measure = async () => {
+      await waitForPageToSettle(page)
+      const condensed = await header.evaluate((element) => element.hasAttribute('data-condensed'))
+      const heights = heightsByState.get(condensed) ?? new Set<number>()
+      heights.add(Math.round((await header.boundingBox())!.height))
+      heightsByState.set(condensed, heights)
+    }
     await measure()
     await markers.getByRole('button', { name: /一覧でこの 2 行を強調/ }).click()
     await measure()
@@ -676,8 +710,10 @@ for (const { width, height, maxHeight } of [
       else await expect(stepButton(page, name)).toHaveAttribute('aria-current', 'step')
       await measure()
     }
-    expect([...heights]).toHaveLength(1)
-    expect([...heights][0]).toBeLessThanOrEqual(maxHeight)
+    for (const heights of heightsByState.values()) {
+      expect([...heights]).toHaveLength(1)
+      expect([...heights][0]).toBeLessThanOrEqual(maxHeight)
+    }
   })
 }
 
@@ -714,6 +750,7 @@ for (const { width, height, maxHeight, anchorMinute } of [
 /** 段 3 で強調した 2 行のうち、一覧の見出しから「次の行」で列の中を送り、段の見出しを列の外へ出す。 */
 async function moveToNextRowInColumn(page: Page, { items, header, markers, band, row }: Awaited<ReturnType<typeof openWorkbench>>) {
   await markers.getByRole('button', { name: /一覧でこの 2 行を強調/ }).click()
+  await expandHeader(page)
   await clickInPlace(page, investigationSteps(page).getByRole('button', { name: '出来事の一覧を見る' }))
   await expect(stepButton(page, '3 出来事で確かめる')).toHaveAttribute('aria-current', 'step')
   await band.getByRole('button', { name: '次の行' }).click()
@@ -768,6 +805,73 @@ for (const anchoring of ANCHORINGS) {
   })
 }
 
+/** 縮めた見出しの中でも、切り取らずに画面に出ていて、押せることを確かめる（toBeVisible は 1px の切り取りも通す）。 */
+async function expectFullyShown(target: Locator) {
+  await expect(target).toBeInViewport({ ratio: 1 })
+  const box = (await target.boundingBox())!
+  expect(box.height).toBeGreaterThanOrEqual(24)
+  expect(await target.evaluate((element) => {
+    const rect = element.getBoundingClientRect()
+    return element.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
+  })).toBe(true)
+}
+
+for (const anchoring of ANCHORINGS) {
+  test(`1366×768 でページを送ると調査の見出しを 80px 以下に縮め、今いる段と次にすることのボタンが見える（${anchoring}）`, async ({ page }) => {
+    const { header } = await openWorkbench(page, { width: 1366, height: 768 })
+    await applyAnchoring(page, anchoring)
+    await waitForPageToSettle(page)
+    const fullHeight = (await header.boundingBox())!.height
+    await expect(header).not.toHaveAttribute('data-condensed')
+    // 縮める印の付け外しを数える（固定の境目を少しずつ越えても、ばたつかない）。
+    await header.evaluate((element) => {
+      const changes: boolean[] = []
+      Object.assign(window, { condensedChanges: changes })
+      new MutationObserver(() => changes.push(element.hasAttribute('data-condensed')))
+        .observe(element, { attributes: true, attributeFilter: ['data-condensed'] })
+    })
+    await page.mouse.move(683, 600)
+    for (let i = 0; i < 30; i++) {
+      await page.mouse.wheel(0, 20)
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)))
+    }
+    await page.mouse.wheel(0, 600)
+    await waitForPageToSettle(page)
+
+    await expect(header).toHaveAttribute('data-condensed')
+    expect(await page.evaluate(() => (window as unknown as { condensedChanges: boolean[] }).condensedChanges)).toEqual([true])
+    // 10 描画のあいだ高さが変わらない。
+    const heights = await header.evaluate((element) => new Promise<number[]>((resolve) => {
+      const sampled: number[] = []
+      const sample = () => {
+        sampled.push(Math.round(element.getBoundingClientRect().height))
+        if (sampled.length < 10) requestAnimationFrame(sample)
+        else resolve(sampled)
+      }
+      requestAnimationFrame(sample)
+    }))
+    expect(new Set(heights).size).toBe(1)
+    expect(heights[0]).toBeLessThanOrEqual(80)
+    expect(heights[0]).toBeLessThan(fullHeight)
+    expect((await header.boundingBox())!.y).toBeGreaterThanOrEqual(0)
+
+    await expectFullyShown(investigationSteps(page).locator('[aria-current="step"]'))
+    const nextButtons = nextAction(page).locator('.timeline-investigation-header__next-primary, .timeline-investigation-header__next-buttons > button')
+    expect(await nextButtons.count()).toBeGreaterThan(0)
+    for (const button of await nextButtons.all()) await expectFullyShown(button)
+    const toggle = header.getByRole('button', { name: '調査の見出しの全体を表示' })
+    await expectFullyShown(toggle)
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+
+    // ページの上端に戻ると元の見出しに戻す。
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await waitForPageToSettle(page)
+    await expect(header).not.toHaveAttribute('data-condensed')
+    await expect(toggle).toHaveCount(0)
+    expect((await header.boundingBox())!.height).toBeCloseTo(fullHeight, 0)
+  })
+}
+
 /**
  * 内容の高さが変わったときのブラウザのふるまいを選ぶ。
  * 「既定のアンカー」は Chromium の既定（overflow-anchor: auto）のまま。アンカーの補正と列の戻しが二重にならないかを確かめる。
@@ -797,9 +901,36 @@ async function failNextTimelineLoad(page: Page) {
  */
 async function clickInPlace(page: Page, target: Locator) {
   await expect(target).toBeVisible()
-  const box = await target.boundingBox()
+  // locator.click() と同じく、2 描画続けて位置が変わらなくなってから押す。
+  let box = await target.boundingBox()
+  await expect.poll(async () => {
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    const now = await target.boundingBox()
+    const stable = JSON.stringify(now) === JSON.stringify(box)
+    box = now
+    return stable
+  }).toBe(true)
   expect(box).not.toBeNull()
-  await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2)
+  // 見た目だけ隠した操作（縮めた見出しの中の 1px の箱）は toBeVisible を通るので、箱の大きさと押す点の要素も確かめる。
+  expect(box!.width).toBeGreaterThanOrEqual(8)
+  expect(box!.height).toBeGreaterThanOrEqual(8)
+  const x = box!.x + box!.width / 2
+  const y = box!.y + box!.height / 2
+  expect(await target.evaluate((element, point) => element.contains(document.elementFromPoint(point.x, point.y)), { x, y })).toBe(true)
+  await page.mouse.click(x, y)
+}
+
+/**
+ * 固定されて 1 行に縮めた調査の見出しを、利用者と同じく「全体を表示」で開く（Issue #546）。
+ * 縮めるのは移動の 1〜2 描画あとなので、落ち着くのを待ってから確かめる。縮めていなければ何もしない。
+ */
+async function expandHeader(page: Page) {
+  await waitForPageToSettle(page)
+  const toggle = investigationHeader(page).getByRole('button', { name: '調査の見出しの全体を表示' })
+  if (await toggle.count() === 0 || await toggle.getAttribute('aria-expanded') !== 'false') return
+  await clickInPlace(page, toggle)
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  await waitForPageToSettle(page)
 }
 
 async function selectStepInPlace(page: Page, name: string, via: 'Enter' | 'Space' | 'tap' = 'Enter') {
@@ -885,6 +1016,7 @@ for (const { name, rowCount, markedRow } of [
     await expectBelow(highlighted, band)
     if (rowCount === 50) await expect.poll(() => items.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
 
+    await expandHeader(page)
     await clickInPlace(page, investigationSteps(page).getByRole('button', { name: '出来事の一覧を見る' }))
     const heading = items.getByRole('heading', { name: '出来事の一覧', exact: true })
     await expect(heading).toBeFocused()
@@ -910,6 +1042,7 @@ test('2 列の作業台で末尾近くの起点へ移っても一覧の列が調
   const filters = items.getByRole('group', { name: '出来事の一覧の絞り込み' })
   await filters.getByRole('button', { name: '構成変更（0）' }).click()
   await expect(row(48)).toHaveCount(0)
+  await expandHeader(page)
   await clickInPlace(page, investigationSteps(page).getByRole('button', { name: '起点付近へ移動' }))
   await expect(filters.getByRole('button', { name: /^すべて（/ })).toHaveAttribute('aria-pressed', 'true')
   await expect(row(48)).toBeFocused()
