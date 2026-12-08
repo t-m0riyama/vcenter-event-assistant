@@ -162,7 +162,7 @@ describe('まとめて追加する（Issue #544）', () => {
     render(<IncidentLinkDialogProvider active onLinked={onLinked}><BatchButton /></IncidentLinkDialogProvider>)
     fireEvent.click(screen.getByRole('button', { name: 'まとめて追加' }))
     const dialog = within(screen.getByRole('dialog', { name: 'インシデントに追加', description: '障害パターン「A」 最初の兆候「B」' }))
-    expect(dialog.getByText('「障害パターン」: 22 件のうち、先頭の 20 件を追加します')).toBeInTheDocument()
+    expect(dialog.getByText('1. 「障害パターン」: 22 件のうち、先頭の 20 件を追加します')).toBeInTheDocument()
     await submitLink(dialog, true)
     expect(await dialog.findByRole('status')).toHaveTextContent('選んだ 2 件の候補を追加しました。')
     expect(api.createIncident).toHaveBeenCalledExactlyOnceWith({ title: '件名', events: events.items })
@@ -185,4 +185,30 @@ describe('まとめて追加する（Issue #544）', () => {
     expect(onLinked).not.toHaveBeenCalled()
     expect(dialog.getByRole('button', { name: '追加' })).toBeInTheDocument()
   })
+})
+
+it('同じ名前の候補は番号で見分け、2 件目で失敗したらどちらが追加できたかを分けて出す（Issue #544）', async () => {
+  vi.clearAllMocks()
+  HTMLDialogElement.prototype.showModal ??= function showModal(this: HTMLDialogElement) { this.open = true }
+  api.listIncidents.mockResolvedValue(INCIDENT_LIST)
+  api.addIncidentLinks
+    .mockResolvedValueOnce({ added: 1, results: [{ id: 1, result: 'added', link_id: 1 }] })
+    .mockRejectedValueOnce(new Error('失敗しました'))
+  const same = (id: number) => ({ kind: 'events', items: [{ id, occurred_at: '2026-03-22T00:10:00Z' }], label: '同じパターン' }) as const
+  const batch: LinkBatchItem[] = [
+    { source: same(1), summary: '障害パターン「同じパターン」・esx-1' },
+    { source: same(2), summary: '障害パターン「同じパターン」・esx-2' },
+  ]
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+  render(<IncidentLinkDialogProvider active><IncidentLinkBatchButton batch={batch}>まとめて追加</IncidentLinkBatchButton></IncidentLinkDialogProvider>)
+  fireEvent.click(screen.getByRole('button', { name: 'まとめて追加' }))
+  const dialog = within(screen.getByRole('dialog', { name: 'インシデントに追加' }))
+  await submitLink(dialog, false)
+  expect(await dialog.findByRole('status')).toHaveTextContent('一部の候補を追加できませんでした。')
+  expect(dialog.getByText('1. 「同じパターン」: 1 件を追加しました')).toBeVisible()
+  expect(dialog.getByText('2. 「同じパターン」: 送信に失敗しました。失敗しました')).toBeVisible()
+  // 上の一覧も番号付きで、結果の番号と対応する。
+  expect(dialog.getAllByRole('list')[0].tagName).toBe('OL')
+  expect(errors).not.toHaveBeenCalledWith(expect.stringContaining('same key'), expect.anything(), expect.anything())
+  errors.mockRestore()
 })

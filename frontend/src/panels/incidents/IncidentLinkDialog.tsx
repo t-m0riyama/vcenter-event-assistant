@@ -12,6 +12,13 @@ import './IncidentsPanel.css'
 // 表示名はダイアログを開いた時点の証跡を示す。API の要求には元の ID と時刻を送る。
 type LinkSource = IncidentLinkSource & { label?: string }
 
+/**
+ * 結果の行の名前。上の一覧と同じ番号を付け、同じ名前の候補（同じ障害パターンを 2 台で検知したときなど）を見分ける。
+ */
+function batchLabel(index: number, source: LinkSource) {
+  return `${index + 1}. 「${source.label ?? '証跡'}」`
+}
+
 /** まとめて追加する証跡の 1 件（タイムラインの「裏付けとして追加する候補」）。 */
 export type LinkBatchItem = { source: LinkSource; notice?: string; summary: string }
 
@@ -204,7 +211,7 @@ function IncidentLinkDialog({
     const details: string[] = []
     let failed = false
     for (const [index, { source: item }] of items.entries()) {
-      const label = `「${item.label ?? '証跡'}」`
+      const label = batchLabel(index, item)
       try {
         let results: IncidentLinkResult[]
         const created = create && index === 0
@@ -222,7 +229,7 @@ function IncidentLinkDialog({
         if (index === 0) throw err
         failed = true
         details.push(`${label}: 送信に失敗しました。${toErrorMessage(err)}`)
-        for (const rest of items.slice(index + 1)) details.push(`「${rest.source.label ?? '証跡'}」: 送っていません`)
+        items.slice(index + 1).forEach((rest, offset) => details.push(`${batchLabel(index + 1 + offset, rest.source)}: 送っていません`))
         break
       }
     }
@@ -254,16 +261,16 @@ function IncidentLinkDialog({
         <div className="dialog__body incident-dialog__fields">
           {selectionSummary && <p className="hint incident-text" id={summaryId}>{selectionSummary}</p>}
           {batch && batch.length > 0 && (
-            <ul className="hint incident-text incident-dialog__batch" id={summaryId}>
-              {batch.map(({ summary }) => <li key={summary}>{summary}</li>)}
-            </ul>
+            <ol className="hint incident-text incident-dialog__batch" id={summaryId}>
+              {batch.map(({ summary }, index) => <li key={index}>{summary}</li>)}
+            </ol>
           )}
           {done ? (
             <>
               <p role="status">{done.message}</p>
               {done.details && (
                 <ul className="incident-dialog__batch">
-                  {done.details.map((line) => <li key={line}>{line}</li>)}
+                  {done.details.map((line, index) => <li key={index}>{line}</li>)}
                 </ul>
               )}
               <a className="timeline-link" href={incidentHash(done.id)} onClick={onClose}>インシデントを開く</a>
@@ -271,8 +278,8 @@ function IncidentLinkDialog({
           ) : (
             <>
               {notice && <p className="hint">{notice}</p>}
-              {batch?.filter((item) => item.notice).map((item) => (
-                <p key={item.summary} className="hint">「{item.source.label ?? '証跡'}」: {item.notice}</p>
+              {batch?.map((item, index) => item.notice && (
+                <p key={index} className="hint">{batchLabel(index, item.source)}: {item.notice}</p>
               ))}
               {!createOnly && (
                 <label>追加先
