@@ -44,7 +44,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from time import monotonic
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeGuard
 
 from pyVmomi import vim, vmodl
 
@@ -56,6 +56,9 @@ from vcenter_event_assistant.collectors.inventory_config import (
 )
 from vcenter_event_assistant.collectors.property_specs import property_spec
 from vcenter_event_assistant.services.entity_state import (
+    VCENTER_ENTITY_TYPE,
+    VCENTER_KEYS,
+    VCENTER_MOID,
     EntityStateObservation,
     ObservedEntity,
     StateValue,
@@ -97,6 +100,11 @@ HOST_TIME_PATHS: tuple[str, ...] = (
     "config.dateTimeInfo",
     "config.service",
 )
+# 証明書の読み取りの前段（ホストごとの証明書の窓口）と後段（窓口の certificateInfo。Certificate.Manage）。
+HOST_CERTIFICATE_PATHS: tuple[str, ...] = ("configManager.certificateManager",)
+CERTIFICATE_INFO_PATHS: tuple[str, ...] = ("certificateInfo",)
+# 記録するライセンスの割り当ての上限（1 vCenter のホストは最大 2,500 台。クラスタと vCenter を含めた余裕）。
+MAX_LICENSE_ASSIGNMENTS = 5000
 # 記録する NTP サーバーの数の上限（件数は上限を超えても数える）。名前は _cut で 200 文字まで。
 MAX_NTP_SERVERS = 16
 # 1 台の時刻の問い合わせにこの秒数を超えてかかったホストは、次の回は後に回す（ほかのホストを待たせない）。
@@ -124,8 +132,10 @@ _STATE_TYPES = frozenset({"VirtualMachine", "HostSystem", "Datastore"})
 HOST_SENSOR_KEYS = ("host.sensors", "host.sensor", "host.hardware_status")
 # Issue #565: ホストと vCenter の時刻の差、NTP の設定（計画書 3.8）。
 HOST_TIME_KEYS = ("host.time", "host.ntp")
+# Issue #565 の 2 つ目: ホストの証明書の期限（計画書 3.9）。
+HOST_CERTIFICATE_KEYS = ("host.certificate",)
 # 追加の読み取り（HostStateRead）が値にするキー。基本の観測は接続中のホストでも持ち越しにしておく。
-HOST_EXTRA_KEYS = (*HOST_TIME_KEYS, *HOST_SENSOR_KEYS)
+HOST_EXTRA_KEYS = (*HOST_TIME_KEYS, *HOST_SENSOR_KEYS, *HOST_CERTIFICATE_KEYS)
 HOST_CARRIED_KEYS = (
     "host.boot",
     "host.maintenance",
@@ -315,6 +325,10 @@ def normalize_entity_states(
 ) -> EntityStateObservation:
     """読んだ行を、``persist_entity_states`` に渡す観測にする（純粋な関数）。"""
     observation = EntityStateObservation(instance_uuid, started_at, observed_at, {})
+    # vCenter 単位の対象（Issue #565 の 2 つ目）。キーは vCenter の読み取り（VCenterRead）が値にする。
+    observation.entities[VCENTER_MOID] = ObservedEntity(
+        VCENTER_ENTITY_TYPE, None, carry_over=set(VCENTER_KEYS)
+    )
     deep_trees = 0
     unread_connections = 0
     for row in rows:
@@ -777,10 +791,11 @@ def read_host_pages(
     return result
 
 
-def _host_spec(moids: list[str], paths: tuple[str, ...]) -> Any:
+def _host_spec(moids: list[str], paths: tuple[str, ...], kind: Any = vim.HostSystem) -> Any:
+    """moid を明示した ``kind`` の管理対象の ``paths`` を読む FilterSpec（pathSet は list）。"""
     return _PC.FilterSpec(
-        objectSet=[_PC.ObjectSpec(obj=vim.HostSystem(moid), skip=False) for moid in moids],
-        propSet=[property_spec(vim.HostSystem, paths)],
+        objectSet=[_PC.ObjectSpec(obj=kind(moid), skip=False) for moid in moids],
+        propSet=[property_spec(kind, paths)],
     )
 
 
@@ -791,6 +806,7 @@ def _read_host_chunk(
     *,
     deadline: float,
     on_page: Callable[[list[PropertyRow]], None],
+    kind: Any = vim.HostSystem,
 ) -> bool:
     options = _PC.RetrieveOptions(maxObjects=SENSOR_PAGE_SIZE)
     while True:
@@ -798,7 +814,7 @@ def _read_host_chunk(
             return True
         try:
             page = collector.RetrievePropertiesEx(
-                specSet=[_host_spec(moids, paths)], options=options
+                specSet=[_host_spec(moids, paths, kind)], options=options
             )
             break
         except vmodl.fault.ManagedObjectNotFound as exc:
@@ -1430,3 +1446,631 @@ def read_health_rows(
     if result.error is not None:
         raise result.error
     return rows, result.complete and not result.failed
+
+
+# --- ホストの証明書の期限（Issue #565 の 2 つ目、計画書 3.9） ---------------------------------
+
+_CERT_MANAGER = HOST_CERTIFICATE_PATHS[0]
+_CERT_INFO = CERTIFICATE_INFO_PATHS[0]
+
+
+def _utc_or_none(value: Any) -> tuple[datetime | None, bool]:
+    """aware の UTC の時刻と、時刻帯が無かったか。datetime でない・範囲外は None。"""
+    if not isinstance(value, datetime):
+        return None, False
+    try:
+        return as_utc(value), value.tzinfo is None
+    except (OverflowError, ValueError):
+        return None, False
+
+
+def normalize_certificate_info(info: Any) -> tuple[StateValue, bool]:
+    """``CertificateInfo`` を ``{not_after, status}`` にする。時刻帯の無い時刻だったかも返す。
+
+    ``subject`` と ``issuer`` はホスト名や組織名を含むので持たない。``notAfter`` が無い・時刻でない
+    ときは None（期限の一覧には出さない）。``status`` は vCenter が判定した値（列挙値は ``unknown``・
+    ``good``・``expiring``・``expiringShortly``・``expirationImminent``・``expired``）を文字列のまま残す。
+    """
+    not_after, naive = _utc_or_none(getattr(info, "notAfter", None))
+    return {
+        "not_after": utc_text(not_after) if not_after is not None else None,
+        "status": _cut(getattr(info, "status", None)),
+    }, naive
+
+
+class _CertificatePages:
+    """証明書の読み取りの状態。前段（窓口の moid）のページごとに、窓口の ``certificateInfo`` を読む。
+
+    pyVmomi の値は持ち続けず、窓口の moid（文字列）だけをページの間で使う。複数のホストが同じ窓口を
+    返したら、どのホストの証明書かを決められないので、どのホストにも割り当てない。
+    """
+
+    def __init__(self, content: Any, hosts: Sequence[str], deadline: float) -> None:
+        self.collector = content.propertyCollector
+        self.hosts = list(hosts)
+        self.deadline = deadline
+        self.responded: set[str] = set()
+        self.manager_of: dict[str, str] = {}
+        self.values: dict[str, StateValue] = {}
+        self.no_manager: set[str] = set()
+        self.missing: set[str] = set()
+        self.empty: set[str] = set()
+        self.timed_out = False
+        self.naive = self.failed_normalize = 0
+
+    def add(self, rows: Iterable[PropertyRow]) -> None:
+        owners: dict[str, list[str]] = {}
+        for row in rows:
+            moid = row.ref._moId
+            self.responded.add(moid)
+            manager = None if _CERT_MANAGER in row.missing else getattr(
+                row.props.get(_CERT_MANAGER), "_moId", None
+            )
+            if manager is None:
+                self.no_manager.add(moid)
+                continue
+            self.manager_of[moid] = str(manager)
+            owners.setdefault(str(manager), []).append(moid)
+        if not owners or self.timed_out:
+            return
+        if monotonic() >= self.deadline:
+            self.timed_out = True
+            return
+        infos: list[PropertyRow] = []
+        if not _read_host_chunk(
+            self.collector,
+            sorted(owners),
+            CERTIFICATE_INFO_PATHS,
+            deadline=self.deadline,
+            on_page=infos.extend,
+            kind=vim.host.CertificateManager,
+        ):
+            self.timed_out = True
+        for info_row in infos:
+            for moid in owners.get(info_row.ref._moId, ()):
+                self._value(moid, info_row)
+
+    def _value(self, moid: str, row: PropertyRow) -> None:
+        if _CERT_INFO in row.missing:
+            self.missing.add(moid)
+            return
+        info = row.props.get(_CERT_INFO)
+        if info is None:
+            self.empty.add(moid)
+            return
+        try:
+            value, naive = normalize_certificate_info(info)
+        except Exception:
+            logger.warning("host certificate normalization failed", exc_info=True)
+            self.failed_normalize += 1
+            return
+        self.naive += naive
+        self.values[moid] = value
+
+    def outcome(
+        self,
+        *,
+        complete: bool,
+        error: BaseException | None = None,
+        failed: Mapping[str, BaseException] | None = None,
+    ) -> HostReadOutcome:
+        complete = complete and not self.timed_out
+        managers: dict[str, list[str]] = {}
+        for moid, manager in self.manager_of.items():
+            managers.setdefault(manager, []).append(moid)
+        shared = {moid for owners in managers.values() if len(owners) > 1 for moid in owners}
+        patches = {
+            moid: HostPatch(frozenset(HOST_CERTIFICATE_KEYS), {("host.certificate", ""): value})
+            for moid, value in self.values.items()
+            if moid not in shared
+        }
+        failed = {moid: exc for moid, exc in (failed or {}).items() if moid not in patches}
+        settled = (
+            set(self.values) | self.no_manager | self.missing | self.empty | shared | set(failed)
+        )
+        pending = len(set(self.hosts) - settled) - self.failed_normalize
+        warnings: list[str] = []
+        if error is not None:
+            warnings.append(
+                f"ホストの証明書を読めませんでした（{_fault_name(error)}）。"
+                f"{max(pending, 0)} 台のホストは前回の値を引き継ぎました。"
+            )
+        elif pending > 0:
+            warnings.append(
+                f"証明書の応答に無かったホストが {pending} 台あり、前回の値を引き継ぎました。"
+                if complete
+                else f"ホストの証明書の読み取りが上限の時間を超えたため、{pending} 台のホストは"
+                "前回の値を引き継ぎました（次の回はこれらのホストから読みます）。"
+            )
+        if failed:
+            names = "・".join(sorted({_fault_name(exc) for exc in failed.values()}))
+            warnings.append(
+                f"証明書を読めなかったホストが {len(failed)} 台あり（{names}）、前回の値を引き継ぎました"
+                "（次の回は後に回します）。"
+            )
+        if self.missing:
+            warnings.append(
+                f"証明書（certificateInfo）を読めなかったホストが {len(self.missing)} 台あり、前回の値を"
+                "引き継ぎました（読むには Certificate.Manage の権限が要ります）。"
+            )
+        if self.no_manager:
+            warnings.append(
+                f"証明書の窓口（certificateManager）を返さなかったホストが {len(self.no_manager)} 台あり、"
+                "前回の値を引き継ぎました。"
+            )
+        if self.empty:
+            warnings.append(
+                f"証明書の情報を返さなかったホストが {len(self.empty)} 台あり、前回の値を引き継ぎました。"
+            )
+        if shared:
+            warnings.append(
+                f"証明書の窓口を複数のホストで共有していたため、{len(shared)} 台のホストの証明書は"
+                "前回の値を引き継ぎました。"
+            )
+        if self.failed_normalize:
+            warnings.append(
+                f"証明書の値を正規化できなかったホストが {self.failed_normalize} 台あり、"
+                "前回の値を引き継ぎました。"
+            )
+        if self.naive:
+            logger.info("host certificate without timezone read as UTC hosts=%d", self.naive)
+        return HostReadOutcome(
+            patches=patches,
+            warnings=tuple(warnings),
+            finished_at=utcnow(),
+            hosts=len(self.hosts),
+            elements=0,
+            failed=tuple(failed),
+        )
+
+
+@dataclass
+class HostCertificateRead:
+    """ホストの証明書の期限（``host.certificate``）の追加の読み取り。
+
+    ``certificateInfo`` は HostSystem ではなく ``vim.host.CertificateManager`` のプロパティなので、
+    20 台ずつのページごとに 2 つの要求で読む。
+
+    1. 前段: ``configManager.certificateManager`` を ``read_host_pages`` で読む。
+    2. 後段: そのページの窓口の moid を明示した要求で ``certificateInfo`` を読む（Certificate.Manage の
+       権限。読み取り専用のロールでは missingSet になる見込み）。
+
+    上限の時間はページの間と後段の前で見る。後段の要求が失敗したら、前段の 1 台ずつの読み直しで
+    失敗したホストを絞り込む（``read_host_pages`` の決まり）。読む順と前回失敗したホストの扱いは
+    センサーと同じ。
+    """
+
+    last_read: Mapping[str, datetime] = field(default_factory=dict)
+    suspect: frozenset[str] = frozenset()
+    name: str = "certificate"
+    label: str = "ホストの証明書"
+    keys: tuple[str, ...] = HOST_CERTIFICATE_KEYS
+    forget_key: str | None = None
+
+    def order(self, hosts: Iterable[str]) -> list[str]:
+        return sorted(
+            hosts,
+            key=lambda moid: (
+                moid in self.suspect,
+                as_utc(self.last_read.get(moid, _NEVER)),
+                moid,
+            ),
+        )
+
+    def read(self, content: Any, hosts: Sequence[str], *, deadline: float) -> HostReadOutcome:
+        ordered = self.order(hosts)
+        healthy = [moid for moid in ordered if moid not in self.suspect]
+        suspects = [moid for moid in ordered if moid in self.suspect]
+        healthy_deadline = deadline
+        if suspects:
+            healthy_deadline = deadline - (deadline - monotonic()) * HOST_READ_SUSPECT_SHARE
+        pages = _CertificatePages(content, hosts, healthy_deadline)
+        try:
+            result = read_host_pages(
+                content, healthy, HOST_CERTIFICATE_PATHS, deadline=healthy_deadline, on_page=pages.add
+            )
+            if suspects and result.error is None:
+                healthy_complete = result.complete and not pages.timed_out
+                pages.deadline, pages.timed_out = deadline, False
+                rest = read_host_pages(
+                    content,
+                    suspects,
+                    HOST_CERTIFICATE_PATHS,
+                    deadline=deadline,
+                    on_page=pages.add,
+                    page_size=1,
+                )
+                result.failed.update(rest.failed)
+                result.complete = healthy_complete and rest.complete
+                result.error = rest.error
+        except Exception as exc:
+            return pages.outcome(complete=False, error=exc)
+        return pages.outcome(complete=result.complete, error=result.error, failed=result.failed)
+
+
+# --- vCenter 単位の読み取り: ライセンスと TLS の証明書（Issue #565 の 2 つ目、計画書 3.9） ----------
+
+
+class VCenterStateRead(Protocol):
+    """vCenter ごとに 1 回の追加の読み取り（対象は ``ServiceInstance``）。
+
+    ``HostStateRead`` と同じく、基本の観測と構成の後に読み取りのスレッドで呼び、結果は
+    ``HostReadOutcome``（patch は ``VCENTER_MOID`` の 1 つだけ）で返す。``entities`` は関係の観測の
+    moid と種類（割り当て先がホストかクラスタかを決めるのに使う）。接続中のホストが 0 台でも読む。
+    """
+
+    name: str
+    label: str
+    keys: tuple[str, ...]
+    forget_key: str | None
+    scope: str
+
+    def read(
+        self, content: Any, entities: Mapping[str, str], *, deadline: float
+    ) -> HostReadOutcome: ...
+
+
+type StateRead = HostStateRead | VCenterStateRead
+
+
+def is_vcenter_read(read: object) -> TypeGuard[VCenterStateRead]:
+    """vCenter 単位の読み取りか（``scope == "vcenter"``）。ほかはホストごとの読み取り。"""
+    return getattr(read, "scope", "host") == "vcenter"
+
+
+_EXPIRATION_KEY = "expirationDate"
+_EVALUATION_EDITION = "eval"
+
+
+def _properties(items: Any) -> list[Any]:
+    try:
+        return list(items or ())
+    except TypeError:
+        return []
+
+
+def license_expiration(property_lists: Iterable[Any]) -> tuple[str, datetime | None]:
+    """KeyAnyValue の並び（割り当てとライセンスの ``properties``）から期限を読む。
+
+    - ``expirationDate`` が無ければ ``("none", None)``（期限の無い永久ライセンス）。
+    - 値は datetime ならそのまま、文字列なら ISO 8601 として読む。時刻帯の無い値は UTC とみなす。
+      読めない値（ほかの型・範囲外）は ``("unreadable", None)``。
+    - 複数あれば最も早い時刻を使う。読めた値が 1 つでもあれば ``date``。
+    """
+    found = False
+    dates: list[datetime] = []
+    for items in property_lists:
+        for item in _properties(items):
+            if getattr(item, "key", None) != _EXPIRATION_KEY:
+                continue
+            found = True
+            raw = getattr(item, "value", None)
+            if isinstance(raw, str):
+                with suppress(ValueError):
+                    raw = datetime.fromisoformat(raw.strip())
+            value, _ = _utc_or_none(raw)
+            if value is not None:
+                dates.append(value)
+    if dates:
+        return "date", min(dates)
+    return ("unreadable", None) if found else ("none", None)
+
+
+@dataclass(frozen=True)
+class LicenseReading:
+    """割り当ての正規化の結果。``values`` は要素（entityId）ごとの値。"""
+
+    values: dict[str, StateValue]
+    summary: StateValue
+    # properties のキーの名前（道具が値を出さずに名前だけを出す。保存しない）。
+    property_keys: frozenset[str] = frozenset()
+
+
+def _target(entity_id: str, instance_uuid: str, entity_types: Mapping[str, str]) -> str:
+    if instance_uuid and entity_id == instance_uuid:
+        return "vcenter"
+    kind = entity_types.get(entity_id)
+    if kind == "HostSystem":
+        return "host"
+    if kind == "ClusterComputeResource":
+        return "cluster"
+    return "other"
+
+
+def normalize_license_assignments(
+    assignments: Iterable[Any],
+    *,
+    instance_uuid: str,
+    entity_types: Mapping[str, str],
+) -> LicenseReading:
+    """``QueryAssignedLicenses`` の結果を、割り当て先（entityId）ごとの値にする（純粋な関数）。
+
+    残すのはライセンスの名前・``editionKey``・評価版か・割り当て先の種類と表示名・期限だけ。
+    ライセンスキー（``licenseKey``）とラベル（``labels``）は読まない。entityId は vCenter の
+    ``instanceUuid``（vCenter 自身）か、ホスト・クラスタの moid（vcsim と型の定義で確かめた）。
+    entityId が無い割り当ては数えて飛ばす。並べてから重複に ``#2`` を付け、上限で切る。
+    """
+    items: list[tuple[str, tuple[Any, ...], StateValue]] = []
+    keys: set[str] = set()
+    skipped = 0
+    for assignment in assignments:
+        entity_id = _cut(getattr(assignment, "entityId", None))
+        if not entity_id:
+            skipped += 1
+            continue
+        info = getattr(assignment, "assignedLicense", None)
+        property_lists = (
+            _properties(getattr(info, "properties", None)),
+            _properties(getattr(assignment, "properties", None)),
+        )
+        for props in property_lists:
+            keys.update(key for key in (_cut(getattr(p, "key", None)) for p in props) if key)
+        expiration, expires_at = license_expiration(property_lists)
+        edition = _cut(getattr(info, "editionKey", None))
+        value: StateValue = {
+            "license_name": _cut(getattr(info, "name", None)),
+            "edition_key": edition,
+            "evaluation": (edition or "").strip().lower() == _EVALUATION_EDITION,
+            "target": _target(entity_id, instance_uuid, entity_types),
+            "entity_name": _cut(getattr(assignment, "entityDisplayName", None)),
+            "expires_at": utc_text(expires_at) if expires_at is not None else None,
+            "expiration": expiration,
+        }
+        order = tuple(_sort_text(value[name]) for name in ("license_name", "edition_key", "entity_name"))
+        items.append((entity_id, order, value))
+    result: dict[str, StateValue] = {}
+    seen: dict[str, int] = {}
+    dropped = 0
+    for base, _, value in sorted(items, key=lambda item: (item[0], item[1])):
+        if len(result) >= MAX_LICENSE_ASSIGNMENTS:
+            dropped += 1
+            continue
+        count = seen.get(base, 0) + 1
+        element = base if count == 1 else f"{base}#{count}"
+        while element in result:
+            count += 1
+            element = f"{base}#{count}"
+        seen[base] = count
+        result[element] = value
+    kept = list(result.values())
+    return LicenseReading(
+        values=result,
+        summary={
+            "assignments": len(items) + skipped,
+            "dated": sum(value["expiration"] == "date" for value in kept),
+            "evaluation": sum(value["evaluation"] is True for value in kept),
+            "unreadable": sum(value["expiration"] == "unreadable" for value in kept),
+            "skipped": skipped,
+            "dropped": dropped,
+        },
+        property_keys=frozenset(keys),
+    )
+
+
+class LicenseAssignmentUnavailable(Exception):
+    """``licenseAssignmentManager`` が無い（ESXi に直接つないだときなど）。"""
+
+
+def query_assigned_licenses(content: Any) -> list[Any]:
+    """``QueryAssignedLicenses()`` を 1 回呼ぶ（System.View の権限。途中で止められない）。"""
+    manager = content.licenseManager.licenseAssignmentManager
+    if manager is None:
+        raise LicenseAssignmentUnavailable
+    return list(manager.QueryAssignedLicenses() or [])
+
+
+def owned_licenses(content: Any) -> list[Any] | None:
+    """``LicenseManager.licenses``（未割り当ての数を数えるためだけに読む。キーは保存しない）。"""
+    return list(content.licenseManager.licenses or [])
+
+
+def tls_not_after(content: Any) -> datetime | None:
+    """今の接続の相手（vCenter）の TLS の証明書の期限。読めなければ None。
+
+    新しい接続は張らず、pyVmomi の接続の溜め（``SoapStubAdapter.pool``）にある接続のソケットから
+    DER を読む（検証を無効にした接続でも ``binary_form=True`` なら返る。vcsim で確かめた）。前に
+    負荷分散装置があれば、その装置の証明書になる。
+    """
+    from cryptography import x509
+
+    stub = getattr(getattr(content, "propertyCollector", None), "_stub", None)
+    pool = getattr(stub, "pool", None)
+    if pool is None:
+        return None
+    lock = getattr(stub, "lock", None)
+    if lock is not None:
+        with lock:
+            connections = list(pool)
+    else:
+        connections = list(pool)
+    for item in connections:
+        conn = item[0] if isinstance(item, tuple) else item
+        sock = getattr(conn, "sock", None)
+        getpeercert = getattr(sock, "getpeercert", None)
+        if getpeercert is None:
+            continue
+        try:
+            der = getpeercert(binary_form=True)
+            if not der:
+                continue
+            return x509.load_der_x509_certificate(der).not_valid_after_utc
+        except Exception as exc:
+            logger.info("vcenter tls certificate unreadable error=%s", type(exc).__name__)
+    return None
+
+
+@dataclass
+class VCenterRead:
+    """vCenter のライセンスの割り当て（``vcenter.license``・``vcenter.licenses``）と TLS の証明書
+    （``vcenter.certificate``）の読み取り。vCenter ごとに 1 回で、ホストの台数に依らない。
+
+    ``QueryAssignedLicenses`` は途中で止められないが、1 回だけなので、ホストごとに N 回呼ぶ時刻より
+    前に置く（止まったときの巻き添えは時刻だけ）。失敗は警告にして、そのキーを持ち越す。
+    割り当てが 0 件で返った回は、要素を消さずに持ち越す（権限で絞られた応答などで行を消さない）。
+    """
+
+    query_licenses: Callable[[Any], list[Any]] = query_assigned_licenses
+    peer_not_after: Callable[[Any], datetime | None] = tls_not_after
+    owned_licenses: Callable[[Any], list[Any] | None] = owned_licenses
+    name: str = "vcenter"
+    label: str = "vCenter のライセンスと証明書"
+    keys: tuple[str, ...] = VCENTER_KEYS
+    forget_key: str | None = None
+    scope: str = "vcenter"
+
+    def read(self, content: Any, entities: Mapping[str, str], *, deadline: float) -> HostReadOutcome:
+        values: dict[tuple[str, str], StateValue] = {}
+        warnings: list[str] = []
+        elements = 0
+        if monotonic() >= deadline:
+            return HostReadOutcome(
+                patches={},
+                warnings=("vCenter のライセンスと証明書の読み取りが上限の時間を超えたため、"
+                          "前回の値を引き継ぎました。",),
+                finished_at=utcnow(),
+                hosts=1,
+                elements=0,
+            )
+        try:
+            not_after = self.peer_not_after(content)
+        except Exception as exc:
+            warnings.append(
+                f"vCenter の TLS の証明書を読めませんでした（{_fault_name(exc)}）。前回の値を引き継ぎました。"
+            )
+        else:
+            if not_after is None:
+                warnings.append("vCenter の TLS の証明書を読めませんでした。前回の値を引き継ぎました。")
+            else:
+                values["vcenter.certificate", ""] = {
+                    "not_after": utc_text(not_after),
+                    "source": "tls_peer",
+                }
+        try:
+            assignments = self.query_licenses(content)
+        except Exception as exc:
+            warnings.append(
+                f"ライセンスの割り当てを読めませんでした（{_fault_name(exc)}）。前回の値を引き継ぎました。"
+            )
+        else:
+            reading = normalize_license_assignments(
+                assignments,
+                instance_uuid=getattr(getattr(content, "about", None), "instanceUuid", None) or "",
+                entity_types=entities,
+            )
+            assigned_keys = {
+                key
+                for key in (
+                    getattr(getattr(item, "assignedLicense", None), "licenseKey", None)
+                    for item in assignments
+                )
+                if key
+            }
+            summary = dict(reading.summary)
+            summary["unassigned"] = self._unassigned(content, assigned_keys)
+            values["vcenter.licenses", ""] = summary
+            if reading.values:
+                values.update(
+                    (("vcenter.license", element), value) for element, value in reading.values.items()
+                )
+                elements = len(reading.values)
+            else:
+                warnings.append(
+                    "ライセンスの割り当てが 0 件で返ったため、割り当ての値は前回の値を引き継ぎました。"
+                )
+            if reading.summary["unreadable"]:
+                warnings.append(
+                    f"期限を読めなかったライセンスの割り当てが {reading.summary['unreadable']} 件ありました"
+                    "（期限の一覧には出ません）。"
+                )
+            if reading.summary["dropped"]:
+                warnings.append(
+                    f"ライセンスの割り当ての数が上限（{MAX_LICENSE_ASSIGNMENTS}）を超え、"
+                    f"{reading.summary['dropped']} 件を記録しませんでした。"
+                )
+            if reading.summary["skipped"]:
+                logger.info("license assignments without entity id=%d", reading.summary["skipped"])
+        patches = (
+            {VCENTER_MOID: HostPatch(frozenset(key for key, _ in values), values)} if values else {}
+        )
+        return HostReadOutcome(
+            patches=patches,
+            warnings=tuple(warnings),
+            finished_at=utcnow(),
+            hosts=1,
+            elements=elements,
+        )
+
+    def _unassigned(self, content: Any, assigned_keys: set[str]) -> int | None:
+        """割り当てに無いライセンスの数。キーはこの関数の中だけで比べ、保存も出力もしない。"""
+        try:
+            licenses = self.owned_licenses(content)
+        except Exception as exc:
+            logger.info("license list unreadable error=%s", _fault_name(exc))
+            return None
+        if licenses is None:
+            return None
+        return sum(
+            1
+            for item in licenses
+            if getattr(item, "licenseKey", None) and item.licenseKey not in assigned_keys
+        )
+
+
+def apply_vcenter_read(observation: EntityStateObservation, outcome: HostReadOutcome) -> None:
+    """vCenter 単位の読み取りの結果を、基本の観測の ``ServiceInstance`` に合わせる（保存の側で呼ぶ）。
+
+    対象が無い・種類が違う・キーを持ち越していないときは飛ばす。値にしないキーに値があれば
+    ValueError（その読み取りだけを外す）。
+    """
+    planned: list[tuple[ObservedEntity, HostPatch]] = []
+    for moid, patch in outcome.patches.items():
+        entity = observation.entities.get(moid)
+        if (
+            moid != VCENTER_MOID
+            or entity is None
+            or entity.entity_type != VCENTER_ENTITY_TYPE
+            or not patch.keys <= entity.carry_over
+        ):
+            continue
+        stray = {key for key, _ in patch.values} - patch.keys
+        if stray:
+            raise ValueError(f"値にしないキーに値があります: {sorted(stray)}")
+        planned.append((entity, patch))
+    for entity, patch in planned:
+        entity.carry_over.difference_update(patch.keys)
+        entity.values.update(patch.values)
+    observation.warnings.extend(outcome.warnings)
+    if planned:
+        observation.observed_at = max(observation.observed_at, outcome.finished_at)
+
+
+@dataclass(frozen=True)
+class ExpirationSample:
+    """道具（``--expirations``）用。本体と同じ読み取りの結果と、properties のキーの名前。"""
+
+    certificates: HostReadOutcome
+    vcenter: HostReadOutcome
+    property_keys: frozenset[str]
+    assignments: int
+    seconds: float
+
+
+def read_expiration_rows(
+    content: Any, hosts: Sequence[str], entities: Mapping[str, str], *, deadline: float
+) -> ExpirationSample:
+    """道具（``scripts/probe_entity_state.py --expirations``）用。本体と同じ読み取りで読む。"""
+    started = monotonic()
+    certificates = HostCertificateRead().read(content, hosts, deadline=deadline)
+    seen: list[Any] = []
+
+    def query(target: Any) -> list[Any]:
+        seen.extend(query_assigned_licenses(target))
+        return seen
+
+    vcenter = VCenterRead(query_licenses=query).read(content, entities, deadline=deadline)
+    keys = normalize_license_assignments(
+        seen,
+        instance_uuid=getattr(getattr(content, "about", None), "instanceUuid", None) or "",
+        entity_types=entities,
+    ).property_keys
+    return ExpirationSample(certificates, vcenter, keys, len(seen), monotonic() - started)

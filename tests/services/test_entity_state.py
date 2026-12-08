@@ -82,7 +82,7 @@ NTP_OK = {
 }
 
 
-def host(boot=BOOT, *, maintenance=False, connection="connected", carry=(), sensors=None):
+def host(boot=BOOT, *, maintenance=False, connection="connected", carry=(), sensors=None, certificate=None):
     values = {
         ("host.boot", ""): {"boot_time": boot},
         ("host.maintenance", ""): {"in_maintenance": maintenance},
@@ -93,11 +93,17 @@ def host(boot=BOOT, *, maintenance=False, connection="connected", carry=(), sens
         ("host.ntp", ""): NTP_OK,
     }
     values.update(sensors or {})
+    # 証明書（Issue #565）は、渡したときだけ値にし、ほかは持ち越す（行の数を変えない）。
+    carried = set(carry)
+    if certificate is not None:
+        values["host.certificate", ""] = certificate
+    else:
+        carried.add("host.certificate")
     for key in carry:
         values.pop((key, ""), None)
         for value_key in [k for k in values if k[0] == key]:
             values.pop(value_key)
-    return ObservedEntity("HostSystem", "esx", values, set(carry))
+    return ObservedEntity("HostSystem", "esx", values, carried)
 
 
 def observe(start, entities, *, instance="instance", end=None, warnings=()):
@@ -635,31 +641,75 @@ def test_rules_cover_the_keys_and_which_skip_history():
         "vm.power", "vm.tools", "vm.heartbeat", "vm.snapshots",
         "host.boot", "host.maintenance", "host.connection",
         "host.overall_status", "host.sensors", "host.sensor", "host.hardware_status",
-        "host.time", "host.ntp",
+        "host.time", "host.ntp", "host.certificate",
+        "vcenter.license", "vcenter.licenses", "vcenter.certificate",
         "datastore.overall_status",
     }
     assert {key for key, rule in ENTITY_STATE_RULES.items() if not rule.history} == {
-        "host.connection", "host.sensors"
+        "host.connection", "host.sensors", "vcenter.licenses"
     }
     assert {key for key, rule in ENTITY_STATE_RULES.items() if rule.compare != "hash"} == {
         "host.boot"
     }
     assert all(rule.max_value_bytes == 1024 for rule in ENTITY_STATE_RULES.values())
     assert {key for key, rule in ENTITY_STATE_RULES.items() if rule.elements} == {
-        "host.sensor", "host.hardware_status"
+        "host.sensor", "host.hardware_status", "vcenter.license"
     }
     host_keys = (
         "host.boot", "host.maintenance", "host.connection",
         "host.overall_status", "host.sensors", "host.sensor", "host.hardware_status",
-        "host.time", "host.ntp",
+        "host.time", "host.ntp", "host.certificate",
     )
     assert {
         key: rule.entity_types for key, rule in ENTITY_STATE_RULES.items()
     } == {
         **dict.fromkeys(("vm.power", "vm.tools", "vm.heartbeat", "vm.snapshots"), frozenset({"VirtualMachine"})),
         **dict.fromkeys(host_keys, frozenset({"HostSystem"})),
+        **dict.fromkeys(
+            ("vcenter.license", "vcenter.licenses", "vcenter.certificate"), frozenset({"ServiceInstance"})
+        ),
         "datastore.overall_status": frozenset({"Datastore"}),
     }
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_service_instance_rows_survive_observations_without_it(incident_db):
+    """vCenter 単位の行（ServiceInstance）は、観測に対象が無くても「見えない対象」として消さない。"""
+    center = await add_center()
+    vc = ObservedEntity("ServiceInstance", "vc", {
+        ("vcenter.license", "host-1"): {"license_name": "Evaluation Mode", "expires_at": None},
+        ("vcenter.licenses", ""): {"assignments": 1},
+        ("vcenter.certificate", ""): {"not_after": "2028-01-01T00:00:00Z", "source": "tls_peer"},
+    })
+    await save(center, observe(T0, {"host-1": host(), "ServiceInstance": vc}))
+    await save(center, observe(T1, {"host-1": host()}))
+    rows, changes, status = await stored(center)
+    kept = {key for moid, key, _ in rows if moid == "ServiceInstance"}
+    assert kept == {"vcenter.license", "vcenter.licenses", "vcenter.certificate"}
+    assert all(as_utc(rows[k].verified_at) == T0 for k in rows if k[0] == "ServiceInstance")
+    assert changes == [] and status.state_object_count == 1
+    # 割り当てが消えた回は removed の行を作る（履歴に残すキー）。
+    vc2 = ObservedEntity("ServiceInstance", "vc", {("vcenter.licenses", ""): {"assignments": 0}},
+                         carry_over={"vcenter.certificate"})
+    await save(center, observe(T2, {"host-1": host(), "ServiceInstance": vc2}))
+    rows, changes, _ = await stored(center)
+    assert ("ServiceInstance", "vcenter.license", "host-1") not in rows
+    assert [(c.kind, c.key, c.element) for c in changes] == [("removed", "vcenter.license", "host-1")]
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_host_certificate_history_on_status_or_expiry_change(incident_db):
+    center = await add_center()
+    good = {"not_after": "2027-01-01T00:00:00Z", "status": "good"}
+    await save(center, observe(T0, {"host-1": host(certificate=good)}))
+    await save(center, observe(T1, {"host-1": host(certificate=good)}))
+    await save(center, observe(T2, {"host-1": host(certificate={**good, "status": "expiring"})}))
+    await save(center, observe(T3, {"host-1": host(certificate={"not_after": "2028-01-01T00:00:00Z", "status": "good"})}))
+    rows, changes, _ = await stored(center)
+    assert [(c.key, json.loads(c.new_value)["status"]) for c in changes] == [
+        ("host.certificate", "expiring"), ("host.certificate", "good"),
+    ]
+    assert rows[("host-1", "host.certificate", "")].value["not_after"] == "2028-01-01T00:00:00Z"
 
 
 def test_state_settings_defaults_and_lower_bound():
@@ -670,6 +720,13 @@ def test_state_settings_defaults_and_lower_bound():
     assert Settings(inventory_state_time_skew_seconds=1).inventory_state_time_skew_seconds == 1
     with pytest.raises(ValueError, match="greater than or equal to 1"):
         Settings(inventory_state_time_skew_seconds=0)
+    assert Settings.model_fields["inventory_state_expiry_enabled"].default is True
+    assert Settings.model_fields["inventory_state_expiry_warn_days"].default == 30
+    assert Settings(inventory_state_expiry_warn_days=3650).inventory_state_expiry_warn_days == 3650
+    with pytest.raises(ValueError, match="greater than or equal to 1"):
+        Settings(inventory_state_expiry_warn_days=0)
+    with pytest.raises(ValueError, match="less than or equal to 3650"):
+        Settings(inventory_state_expiry_warn_days=3651)
     assert Settings.model_fields["inventory_state_retention_days"].default == 30
     assert Settings(inventory_state_retention_days=1).inventory_state_retention_days == 1
     with pytest.raises(ValueError, match="greater than or equal to 1"):

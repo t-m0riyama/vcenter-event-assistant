@@ -867,7 +867,7 @@ async def test_attention_hosts_from_persisted_observation(state_client, state_se
             ("host.overall_status", ""): {"status": "green"},
             ("host.time", ""): values["host.time"],
             ("host.ntp", ""): values["host.ntp"],
-        }, carry_over={"host.sensors", "host.sensor", "host.hardware_status"}),
+        }, carry_over={"host.sensors", "host.sensor", "host.hardware_status", "host.certificate"}),
     })
     await persist_entity_states(state_session, vc, observation)
     await state_session.flush()
@@ -904,7 +904,7 @@ async def test_attention_hosts_keep_ntp_reasons_when_the_value_is_summarized(sta
             ("host.overall_status", ""): {"status": "green"},
             ("host.time", ""): values["host.time"],
             ("host.ntp", ""): ntp,
-        }, carry_over={"host.sensors", "host.sensor", "host.hardware_status"}),
+        }, carry_over={"host.sensors", "host.sensor", "host.hardware_status", "host.certificate"}),
     })
     await persist_entity_states(state_session, vc, observation)
     await state_session.flush()
@@ -913,3 +913,209 @@ async def test_attention_hosts_keep_ntp_reasons_when_the_value_is_summarized(sta
     # 値は要約になり、サーバーの一覧は落ちて件数だけが残る。
     assert item["ntp_servers"] is None and item["ntp_server_count"] == 16
     assert item["reasons"] == ["ntp_not_running"]
+
+
+# --- 証明書とライセンスの期限（Issue #565 の 2 つ目の PR） ---
+
+EXPIRATIONS = "/api/inventory/attention/expirations"
+
+
+def cert_row(vc, moid, not_after, *, status="good", verified=T2, name=None):
+    return state_row(vc, moid, "host.certificate", {"not_after": not_after, "status": status},
+                     verified=verified, entity_type="HostSystem", name=name)
+
+
+def license_row(vc, element, expires_at, *, target="host", entity_name="esx", evaluation=True,
+                verified=T2, license_name="Evaluation Mode", expiration=None):
+    return state_row(vc, "ServiceInstance", "vcenter.license", {
+        "license_name": license_name, "edition_key": "eval" if evaluation else "esx.std",
+        "evaluation": evaluation, "target": target, "entity_name": entity_name,
+        "expires_at": expires_at,
+        "expiration": expiration or ("date" if expires_at else "none"),
+    }, verified=verified, entity_type="ServiceInstance", name="ServiceInstance", element=element)
+
+
+def vc_cert_row(vc, not_after, *, verified=T2):
+    return state_row(vc, "ServiceInstance", "vcenter.certificate",
+                     {"not_after": not_after, "source": "tls_peer"},
+                     verified=verified, entity_type="ServiceInstance", name="ServiceInstance")
+
+
+def days(n, **extra):
+    return iso(NOW + timedelta(days=n, **extra))
+
+
+def test_expiry_state_boundaries():
+    from vcenter_event_assistant.services.entity_state_views import expiry_state
+
+    now = datetime(2026, 12, 9, 3, 0, tzinfo=timezone.utc)
+    # ちょうど 30 日後は「近い」に入り、30 日と 1 秒後は入らない。
+    assert expiry_state(now + timedelta(days=30), now, 30) == (30, "expiring")
+    assert expiry_state(now + timedelta(days=30, seconds=1), now, 30) == (30, None)
+    # 今日のうちに切れる（まだ切れていない）は残り 0 日。切れた時刻ちょうどもまだ有効（notAfter まで）。
+    assert expiry_state(now + timedelta(hours=5), now, 30) == (0, "expiring")
+    assert expiry_state(now, now, 30) == (0, "expiring")
+    # 切れた 1 秒後から負。翌日（24 時間後）も -1 で、24 時間と 1 秒で -2。
+    assert expiry_state(now - timedelta(seconds=1), now, 30) == (-1, "expired")
+    assert expiry_state(now - timedelta(days=1), now, 30) == (-1, "expired")
+    assert expiry_state(now - timedelta(days=1, seconds=1), now, 30) == (-2, "expired")
+    # うるう年: 2028-02-28 から 2028-03-01 は 2 日（2 月 29 日を数える）。
+    leap = datetime(2028, 2, 28, tzinfo=timezone.utc)
+    assert expiry_state(datetime(2028, 3, 1, tzinfo=timezone.utc), leap, 1) == (2, None)
+    assert expiry_state(datetime(2028, 3, 1, tzinfo=timezone.utc), leap, 2) == (2, "expiring")
+    # 時刻帯の違いは UTC に直して比べる（暦日ではなく 24 時間の区切り）。
+    tokyo = timezone(timedelta(hours=9))
+    assert expiry_state(datetime(2026, 12, 10, 3, 0, tzinfo=tokyo), now, 30) == (0, "expiring")
+    assert expiry_state(datetime(2026, 12, 10, 12, 0, tzinfo=tokyo), now, 30) == (1, "expiring")
+
+
+async def test_expirations_requires_viewer(viewer_client, anon_client):
+    assert (await viewer_client.get(EXPIRATIONS)).status_code == 200
+    assert (await anon_client.get(EXPIRATIONS)).status_code == 401
+
+
+async def test_expirations_validates_query(state_client, state_session, state_settings):
+    await add_center(state_session)
+    assert (await state_client.get(EXPIRATIONS, params={"vcenter_id": str(uuid4())})).status_code == 404
+    assert (await state_client.get(EXPIRATIONS, params={"vcenter_id": "invalid"})).status_code == 422
+    for value in ("0", "-1", "3651", "x"):
+        assert (await state_client.get(EXPIRATIONS, params={"days": value})).status_code == 422, value
+    assert (await state_client.get(EXPIRATIONS, params={"days": "3650"})).status_code == 200
+    assert (await state_client.get(EXPIRATIONS, params={"kind": "unknown"})).status_code == 422
+    for cursor in ("!!", base64.urlsafe_b64encode(b"[1]").decode(), "x" * 4097,
+                   base64.urlsafe_b64encode(b'["a", "b", "c", "d", "e"]').decode(),
+                   base64.urlsafe_b64encode(b'["2027-01-01T00:00:00Z", "license", "c", "d", 1]').decode(),
+                   base64.urlsafe_b64encode(b'["9999-12-31T23:59:59-14:00", "license", "c", "d", ""]').decode()):
+        assert (await state_client.get(EXPIRATIONS, params={"cursor": cursor})).status_code == 422, cursor
+
+
+async def test_expirations_conditions_across_vcenters(state_client, state_session, state_settings, fixed_now):
+    vc = await add_center(state_session, "a-vc")
+    other = await add_center(state_session, "b-vc")
+    await recorded(state_session, vc)
+    await recorded(state_session, other)
+    state_session.add_all([
+        cert_row(vc, "h-ok", days(400), name="esx-ok"),
+        cert_row(vc, "h-soon", days(10), status="expiring", name="esx-soon"),
+        cert_row(vc, "h-30", days(30), name="esx-30"),
+        cert_row(vc, "h-31", days(30, seconds=1), name="esx-31"),
+        cert_row(vc, "h-gone", days(-3), status="expired", name="esx-gone", verified=T1),
+        cert_row(vc, "h-unknown", None, status="unknown", name="esx-unknown"),
+        license_row(vc, "host-1", days(5), entity_name="esx01"),
+        license_row(vc, "instance", None, target="vcenter", entity_name="vcsa", evaluation=False,
+                    license_name="vCenter Standard"),
+        license_row(vc, "host-x", None, expiration="unreadable"),
+        vc_cert_row(vc, days(20)),
+        # VM の行やほかのキーは混ぜない。
+        *vm_rows(vc, "vm-1"),
+        cert_row(other, "h-other", days(-1, hours=-1), status="expired", name="esx-other"),
+    ])
+    await state_session.flush()
+
+    body = (await state_client.get(EXPIRATIONS)).json()
+    assert body["warn_days"] == 30 and body["expiry_enabled"] is True
+    assert body["evaluated_at"] == iso(NOW)
+    order = [(item["kind"], item["vcenter_name"], item["entity_moid"], item["element"]) for item in body["items"]]
+    assert order == [
+        ("host_certificate", "a-vc", "h-gone", ""),
+        ("host_certificate", "b-vc", "h-other", ""),
+        ("license", "a-vc", "ServiceInstance", "host-1"),
+        ("host_certificate", "a-vc", "h-soon", ""),
+        ("vcenter_certificate", "a-vc", "ServiceInstance", ""),
+        ("host_certificate", "a-vc", "h-30", ""),
+    ]
+    assert body["total"] == 6 and body["next_cursor"] is None
+    assert body["counts"] == {"host_certificate": 4, "license": 1, "vcenter_certificate": 1}
+    assert body["state_counts"] == {"expiring": 4, "expired": 2}
+    gone = body["items"][0]
+    assert gone == {
+        "kind": "host_certificate", "state": "expired", "vcenter_id": str(vc), "vcenter_name": "a-vc",
+        "entity_moid": "h-gone", "entity_type": "HostSystem", "entity_name": "esx-gone", "element": "",
+        "expires_at": days(-3), "days_left": -3, "certificate_status": "expired",
+        "license_name": None, "edition_key": None, "evaluation": None,
+        "assignee_kind": None, "assignee_name": None,
+        "verified_at": iso(T1), "carried_over": True,
+    }
+    lic = body["items"][2]
+    assert lic["state"] == "expiring" and lic["days_left"] == 5
+    assert lic["license_name"] == "Evaluation Mode" and lic["evaluation"] is True
+    assert lic["assignee_kind"] == "host" and lic["assignee_name"] == "esx01"
+    assert lic["entity_name"] == "a-vc" and lic["certificate_status"] is None
+    assert body["items"][1]["days_left"] == -2
+    assert [(c["vcenter_name"], c["status"]) for c in body["vcenters"]] == [("a-vc", "ok"), ("b-vc", "ok")]
+
+    only = (await state_client.get(EXPIRATIONS, params={"vcenter_id": str(other)})).json()
+    assert [item["entity_moid"] for item in only["items"]] == ["h-other"]
+    assert [c["vcenter_name"] for c in only["vcenters"]] == ["b-vc"]
+
+    licenses = (await state_client.get(EXPIRATIONS, params={"kind": "license"})).json()
+    assert [item["element"] for item in licenses["items"]] == ["host-1"]
+    assert licenses["total"] == 1 and licenses["counts"] == body["counts"]
+
+    wide = (await state_client.get(EXPIRATIONS, params={"days": 400})).json()
+    assert wide["warn_days"] == 400 and wide["total"] == 8
+
+    state_settings.inventory_state_expiry_warn_days = 5
+    narrow = (await state_client.get(EXPIRATIONS)).json()
+    assert narrow["warn_days"] == 5 and narrow["total"] == 3
+
+
+async def test_expirations_paging_and_status(state_client, state_session, state_settings, fixed_now):
+    vc = await add_center(state_session)
+    empty = (await state_client.get(EXPIRATIONS)).json()
+    assert empty["items"] == [] and empty["total"] == 0 and empty["next_cursor"] is None
+    assert empty["vcenters"][0]["status"] == "not_recorded"
+    await recorded(state_session, vc)
+    for index in range(203):
+        state_session.add(cert_row(vc, f"h-{index:03d}", days(1), name="same"))
+    await state_session.flush()
+    first = (await state_client.get(EXPIRATIONS)).json()
+    assert first["total"] == 203 and len(first["items"]) == 200
+    second = (await state_client.get(EXPIRATIONS, params={"cursor": first["next_cursor"]})).json()
+    assert second["next_cursor"] is None
+    moids = [item["entity_moid"] for item in first["items"] + second["items"]]
+    assert moids == [f"h-{index:03d}" for index in range(203)]
+
+    state_settings.inventory_state_expiry_enabled = False
+    disabled = (await state_client.get(EXPIRATIONS)).json()
+    assert disabled["expiry_enabled"] is False and disabled["total"] == 203
+    state_settings.inventory_state_enabled = False
+    assert (await state_client.get(EXPIRATIONS)).json()["vcenters"][0]["status"] == "disabled"
+
+
+async def test_expirations_never_return_license_keys_from_persisted_rows(state_client, state_session, fixed_now):
+    """保存の関数で書いた ServiceInstance の行を API が読めること（キーの文字列は入らない）。"""
+    from pyVmomi import vim
+
+    from vcenter_event_assistant.collectors.entity_state import normalize_license_assignments
+    from vcenter_event_assistant.services.entity_state import (
+        EntityStateObservation,
+        ObservedEntity,
+        persist_entity_states,
+    )
+
+    vc = await add_center(state_session)
+    info = vim.LicenseManager.LicenseInfo(
+        licenseKey="ZZZZZ-SECRET", editionKey="eval", name="Evaluation Mode", total=0, used=1,
+        properties=[vim.KeyAnyValue(key="expirationDate", value=NOW + timedelta(days=3, hours=1))],
+        labels=[vim.KeyValue(key="k", value="SECRET-LABEL")],
+    )
+    reading = normalize_license_assignments(
+        [vim.LicenseAssignmentManager.LicenseAssignment(
+            entityId="host-1", entityDisplayName="esx01", assignedLicense=info)],
+        instance_uuid="vc", entity_types={"host-1": "HostSystem"},
+    )
+    observation = EntityStateObservation("vc", T1, T1 + timedelta(seconds=3), {
+        "ServiceInstance": ObservedEntity("ServiceInstance", "states", {
+            **{("vcenter.license", element): value for element, value in reading.values.items()},
+            ("vcenter.licenses", ""): reading.summary,
+        }, carry_over={"vcenter.certificate"}),
+    })
+    await persist_entity_states(state_session, vc, observation)
+    await state_session.flush()
+    response = await state_client.get(EXPIRATIONS)
+    assert "SECRET" not in response.text
+    (item,) = response.json()["items"]
+    assert (item["kind"], item["element"], item["days_left"]) == ("license", "host-1", 3)
+    rows = (await state_session.execute(text("SELECT * FROM inventory_entity_states"))).all()
+    assert rows and "SECRET" not in repr(rows)

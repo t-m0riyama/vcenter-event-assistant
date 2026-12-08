@@ -994,3 +994,151 @@ def test_probe_main_with_time_reads_once(monkeypatch, capsys):
     # 既定では時刻を読まない。
     monkeypatch.setattr(probe, "read_time_rows", Mock(side_effect=AssertionError))
     assert probe.main(["hidden", "--once"]) == 0
+
+
+# --- 証明書とライセンスの期限（Issue #565 の 2 つ目） ---
+
+_EXP_NOW = datetime(2026, 12, 9, 3, 0, tzinfo=UTC)
+
+
+def _license_content():
+    """秘密の文字列（キー・名前・ラベル・表示名・moid）を詰めた vCenter の応答。"""
+    def info(key, name, expires=None):
+        props = [vim.KeyAnyValue(key="ProductName", value="secret-product")]
+        if expires is not None:
+            props.append(vim.KeyAnyValue(key="expirationDate", value=expires))
+        return vim.LicenseManager.LicenseInfo(
+            licenseKey=key, editionKey="eval" if expires else "esx.std", name=name, total=0, used=1,
+            properties=props, labels=[vim.KeyValue(key="k", value="secret-label")],
+        )
+
+    assignments = [
+        vim.LicenseAssignmentManager.LicenseAssignment(
+            entityId="secret-uuid", entityDisplayName="secret-vcsa",
+            assignedLicense=info("SECRET-KEY-1", "secret-name-1")),
+        vim.LicenseAssignmentManager.LicenseAssignment(
+            entityId="secret-host-1", entityDisplayName="secret-esx",
+            assignedLicense=info("SECRET-KEY-2", "secret-name-2", _EXP_NOW + timedelta(days=12, hours=1))),
+        vim.LicenseAssignmentManager.LicenseAssignment(
+            entityId="secret-cluster", entityDisplayName="secret-cl",
+            assignedLicense=info("SECRET-KEY-3", "secret-name-3", _EXP_NOW + timedelta(days=40))),
+    ]
+    owned = [info("SECRET-KEY-1", "x"), info("SECRET-KEY-9", "unused")]
+    return SimpleNamespace(
+        about=SimpleNamespace(instanceUuid="secret-uuid"),
+        licenseManager=SimpleNamespace(
+            licenseAssignmentManager=SimpleNamespace(QueryAssignedLicenses=lambda: assignments),
+            licenses=owned,
+        ),
+        propertyCollector=SimpleNamespace(_stub=None),
+    )
+
+
+def _certificate_outcome():
+    from vcenter_event_assistant.collectors.entity_state import HostPatch, HostReadOutcome
+
+    def patch(not_after, status):
+        return HostPatch(frozenset({"host.certificate"}),
+                         {("host.certificate", ""): {"not_after": not_after, "status": status}})
+
+    return HostReadOutcome(
+        patches={
+            "secret-host-1": patch("2027-12-09T03:00:00Z", "good"),
+            "secret-host-2": patch("2026-12-29T03:00:00Z", "expiring"),
+            "secret-host-3": patch("2026-12-01T00:00:00Z", "expired"),
+            "secret-host-4": patch(None, "secret-status"),
+        },
+        warnings=("証明書（certificateInfo）を読めなかったホストが 1 台あり、前回の値を引き継ぎました"
+                  "（読むには Certificate.Manage の権限が要ります）。",),
+        finished_at=_EXP_NOW, hosts=5, elements=0, failed=("secret-host-5",),
+    )
+
+
+def test_expiration_summary_prints_counts_and_key_names_only(capsys):
+    from vcenter_event_assistant.collectors.entity_state import VCenterRead
+
+    content = _license_content()
+    entities = {"secret-host-1": "HostSystem", "secret-cluster": "ClusterComputeResource"}
+    seen = []
+
+    def query(target):
+        seen.extend(target.licenseManager.licenseAssignmentManager.QueryAssignedLicenses())
+        return seen
+
+    vcenter = VCenterRead(query_licenses=query).read(content, entities, deadline=float("inf"))
+    sample = probe.ExpirationSample(
+        certificates=_certificate_outcome(), vcenter=vcenter,
+        property_keys=frozenset({"ProductName", "expirationDate"}), assignments=3, seconds=0.25,
+    )
+    probe.report_expirations("read1", sample, now=_EXP_NOW)
+    out = capsys.readouterr().out
+    assert "secret" not in out.lower() and "SECRET" not in out
+    lines = out.splitlines()
+    assert "read1 expirations hosts=5 certificates_read=4 failed=1 seconds=0.250" in lines
+    assert "read1 certificate days_left min=-9 median=20 within_30=2 expired=1 without_not_after=1" in lines
+    assert "read1 certificate status=good count=1" in lines
+    assert "read1 certificate status=other count=1" in lines
+    assert "read1 license assignments=3 recorded=3 dated=2 min_days_left=12 evaluation=2" in lines
+    assert "read1 license target=vcenter count=1" in lines
+    assert "read1 license target=host count=1" in lines
+    assert "read1 license target=cluster count=1" in lines
+    assert "read1 license expiration=none count=1" in lines
+    assert "read1 license unassigned=1" in lines
+    assert "read1 license property_keys count=2 names=ProductName,expirationDate" in lines
+    assert "read1 vcenter_certificate read=false days_left=-" in lines
+    assert any(line.startswith("read1 expirations warning 証明書（certificateInfo）") for line in lines)
+    assert any("TLS" in line for line in lines)
+
+
+def test_expiration_read_uses_the_app_reads_and_relation_types(monkeypatch, capsys):
+    calls = []
+    content = _license_content()
+
+    def fake_inventory(target):
+        assert target is content
+        return SimpleNamespace(objects={
+            "secret-host-1": SimpleNamespace(entity_type="HostSystem"),
+            "secret-cluster": SimpleNamespace(entity_type="ClusterComputeResource"),
+        })
+
+    real = probe.read_expiration_rows
+
+    def spy(target, hosts, entities, *, deadline):
+        calls.append((hosts, entities, deadline))
+        return real(target, hosts, entities, deadline=deadline)
+
+    monkeypatch.setattr(probe, "read_inventory", fake_inventory)
+    monkeypatch.setattr(probe, "read_expiration_rows", spy)
+    result = probe.sample_expirations(content, "read1", [])
+    assert calls == [([], {"secret-host-1": "HostSystem", "secret-cluster": "ClusterComputeResource"},
+                      float("inf"))]
+    assert result.assignments == 3
+    assert result.property_keys == frozenset({"ProductName", "expirationDate"})
+    out = capsys.readouterr().out
+    assert "secret" not in out.lower() and "SECRET" not in out
+    assert "read1 license assignments=3 recorded=3 dated=2" in out
+    assert "read1 license target=cluster count=1" in out
+
+
+def test_probe_main_with_expirations_reads_once(monkeypatch, capsys):
+    async def lookup(*_):
+        return VCenter(host="hidden", username="hidden", password="hidden")
+
+    monkeypatch.setattr(probe, "_find_vcenter", lookup)
+    monkeypatch.setattr(_probe_vcenter, "connect_vcenter", Mock(return_value=Mock()))
+    monkeypatch.setattr(probe, "disconnect", Mock())
+    monkeypatch.setattr(probe, "check_paths", Mock(return_value=dict(probe.probe_paths())))
+    monkeypatch.setattr(probe, "sample", Mock(return_value=probe.Sample()))
+    monkeypatch.setattr(probe, "_wait", Mock())
+    reads = []
+    monkeypatch.setattr(probe, "sample_expirations", lambda content, label, hosts: reads.append(label))
+    assert probe.main(["hidden", "--once", "--expirations"]) == 0
+    assert reads == ["read1"]
+    # 回数を指定しても、期限は最初の 1 回だけ読む。
+    reads.clear()
+    assert probe.main(["hidden", "--reads", "2", "--interval-seconds", "0", "--expirations"]) == 0
+    assert reads == ["read1"]
+    # 既定では読まない。
+    reads.clear()
+    assert probe.main(["hidden", "--once"]) == 0
+    assert reads == []

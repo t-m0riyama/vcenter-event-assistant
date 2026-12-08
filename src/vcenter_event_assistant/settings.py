@@ -81,6 +81,12 @@ class DatabaseSettingsMixin(BaseModel):
     # ホストと vCenter の時刻の差がこの秒数を超えたら要注意にする（GET /api/inventory/attention/hosts）。
     # 往復の時間で測りきれない差（1 秒未満）を判定しないよう、最小は 1 秒。
     inventory_state_time_skew_seconds: int = Field(default=30, ge=1, le=86400)
+    # ホストの証明書・ライセンス・vCenter の TLS の証明書の期限だけを読まない（Issue #565 の 2 つ目）。
+    # 無効の間は前の値を持ち越す。
+    inventory_state_expiry_enabled: bool = True
+    # 期限まで残りこの日数以内を「期限が近い」にする（GET /api/inventory/attention/expirations）。
+    # 判定は API の要求のたびに行うので、変えた値はすぐに効く。
+    inventory_state_expiry_warn_days: int = Field(default=30, ge=1, le=3650)
     inventory_state_retention_days: int = Field(default=30, ge=1)
     # 要注意の VM の「古いスナップショット」の日数（GET /api/inventory/attention/vms）。
     inventory_state_snapshot_age_days: int = Field(default=7, ge=1)

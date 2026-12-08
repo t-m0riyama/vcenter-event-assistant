@@ -20,7 +20,7 @@
 | F | スナップショットの大きさ（`layoutEx`） | 未着手（任意。E の後、実機の確かめの後） |
 | Issue #561 | ハードウェアの状態とセンサー、ホストとデータストアの `overallStatus`（3.7）。ロードマップの第 4 波の PR 6 | 実装済み（移行なし、画面なし） |
 | Issue #565 の 1 | ホストの時刻の差と NTP の設定（3.8）、要注意のホストの API | 実装済み（移行なし、画面なし）。実機の確かめは利用者 |
-| Issue #565 の 2 | 証明書とライセンスの期限 | 未着手（11 章） |
+| Issue #565 の 2 | 証明書とライセンスの期限（3.9）、期限の一覧の API | 実装済み（移行なし、画面なし）。実機の確かめは利用者 |
 
 各 PR は単独でマージでき、テストが通る状態にする。B を最初に置くのは、2.3 の決定に実機の値が要るためである。道具を先に出して結果を見てから、表と保存の形を決める（`docs/development/backend-internals.md:92` の「新しいパスは、読み取り専用の確認の道具で実機を確かめてからマージする」に従う）。PDL の計画（`docs/plans/2026-11-27-pdl-pattern.md`）と同じ順序である。
 
@@ -478,6 +478,87 @@ Issue #565（TSF-05）のうち、ホストと vCenter の時刻の差と NTP �
 - `--time` の道具（9 章）で、差の分布・往復の最大・NTP サーバーの数と動作の分布・かかった時間を見る（`uv run python scripts/probe_entity_state.py <vCenter の名前> --once --time`）。
 - 確かめる点: 往復が補正の前提（往復の中点で読んでいる）に合う大きさか、`systemClockProtocol` と `ptpd` の返り方、`dateTimeInfo` の返り方（実機では返るはず）、ホストが多いときの 1 台あたりの時間、権限が足りないアカウントでの例外の型。
 
+### 3.9 証明書とライセンスの期限（Issue #565 の 2 つ目の PR）
+
+Issue #565（TSF-05）の残りの、ホストの証明書・ライセンスの割り当て・vCenter の TLS の証明書の期限を実装した。表は本書の 2 つの表をそのまま使い、移行は足していない。画面は作っていない。
+
+#### vCenter 単位の対象
+
+- ライセンスと vCenter の証明書は、moid と `entity_type` がどちらも `ServiceInstance` の対象に付ける（定数 `VCENTER_MOID`・`VCENTER_ENTITY_TYPE`、`services/entity_state.py`）。vCenter ごとに 1 つで、関係の表（`inventory_objects`）には無い。`entity_name` は登録した vCenter の名前（`_save_entity_states` が `ensure_vcenter_entity(states, vcenter.name)` で入れる）。
+- 基本の観測（`normalize_entity_states`）は、応答が空でも必ず `ServiceInstance` を全キー（`VCENTER_KEYS`）の持ち越しで足す。保存の関数（`persist_entity_states`）も、観測に無ければ持ち越しで足す（`ensure_vcenter_entity`）。`entities` に無い対象の行は「見えなくなった対象」として消えるので、読み取りを無効にした回・停止のときの保存・ほかの経路の保存でも、vCenter のキーの行を消さないためである。
+- `state_object_count`（画面の「VM とホスト N 件」）には数えない（`COUNTED_ENTITY_TYPES` のまま）。
+
+#### キーと値
+
+| キー | 対象 | 元 | 要素 | 値（JSON） | 履歴 |
+|---|---|---|---|---|---|
+| `host.certificate` | ホスト | `configManager.certificateManager` の `certificateInfo`（`notAfter`・`status`） | なし | `{"not_after": "2027-01-01T00:00:00Z", "status": "good"}` | 値の全体の変化 |
+| `vcenter.license` | `ServiceInstance` | `LicenseAssignmentManager.QueryAssignedLicenses()` | 割り当て先の `entityId` | `{"license_name": "Evaluation Mode", "edition_key": "eval", "evaluation": true, "target": "host", "entity_name": "esx01", "expires_at": "2027-01-01T00:00:00Z", "expiration": "date"}` | `entity_name` を除く項目の変化 |
+| `vcenter.licenses` | `ServiceInstance` | 同上の要約 | なし | `{"assignments": 6, "dated": 1, "evaluation": 1, "unreadable": 0, "skipped": 0, "dropped": 0, "unassigned": 0}` | なし（毎回書き直す） |
+| `vcenter.certificate` | `ServiceInstance` | 今の接続の相手の TLS の証明書（DER の `notAfter`） | なし | `{"not_after": "2031-06-30T00:00:00Z", "source": "tls_peer"}` | 値の全体の変化 |
+
+- **残りの日数は保存しない。** 値は期限の時刻（`not_after`・`expires_at`）だけで、`days_left` は API の要求のたびに今の時刻と比べて出す（下の「期限の判定」）。3.8 の `host.time` は、読んだときのしきい値で決めた `exceeds` を値に残し、要注意の判定もその値で行う。期限は時刻そのものが値なので、判定を応答の時に行っても履歴と一覧が食い違わない。設定（`INVENTORY_STATE_EXPIRY_WARN_DAYS`）を変えるとすぐに一覧が変わり、変化の行はできない。日が進むだけで値が変わらないので、毎日の変化の行もできない。
+- **証明書の `status`。** vCenter が判定した `CertificateStatus`（`unknown`・`good`・`expiring`・`expiringShortly`・`expirationImminent`・`expired`）を文字列のまま残す（`_cut`）。vCenter のしきい値（vpxd.cert.threshold）で決まるので、本書の判定（日数）とは別の値として返す。`subject`・`issuer` はホスト名や組織名を含むので保存しない。
+- **ライセンスの値。** 残すのはライセンスの名前・`editionKey`・評価版か（`editionKey == "eval"`）・割り当て先の種類（`target`）と表示名・期限だけ。ライセンスキー（`licenseKey`）・ラベル（`labels`）・ほかの `properties` の値は読んでも保存しない（正規化の関数がそもそも値に入れない）。未割り当てのライセンスの数（`unassigned`）は、`LicenseManager.licenses` のキーと割り当てのキーをメモリの中だけで比べて数え、キーは捨てる。
+- **要素は割り当て先。** ロードマップ（`2026-12-08-ux-and-feature-roadmap.md` の第 4 波の PR）は「キーの SHA-256 の先頭 32 文字を要素にする」としていたが、要素を割り当て先の `entityId` に改めた。期限は割り当てから読み、1 つの対象に 1 つの割り当てなので要素が一意に決まり、キーから作った値（ハッシュを含む）を何も保存せずに済むためである。同じライセンスを複数の対象に割り当てると、行は対象ごとにできる。
+- **割り当て先（`target`）。** `entityId` が vCenter の `instanceUuid` なら `vcenter`、関係の観測で `HostSystem` なら `host`、`ClusterComputeResource` なら `cluster`（vSAN）、ほかは `other`。vcsim で、vCenter は `instanceUuid`、ホストは moid、vSAN のクラスタはクラスタの moid を返すことを確かめた。
+- **期限の読み方（`license_expiration`）。** 割り当ての `assignedLicense.properties` と割り当ての `properties` から、キーが `expirationDate` の値を探す。datetime はそのまま、文字列は ISO 8601 として読み、時刻帯の無い値は UTC とみなす。見つからなければ `expiration: "none"`（期限の無いライセンス）、見つかったが読めない（ほかの型・範囲外）なら `"unreadable"`、読めたら `"date"`（複数あれば最も早い時刻）。`properties` が None・反復できない・キーの無い項目は飛ばす。評価版・永久・期限切れ・未割り当ての区別は、`evaluation`・`expiration`・API の `state`・`unassigned` の組で表す。
+- **件数の上限。** 割り当ては 5,000 件（`MAX_LICENSE_ASSIGNMENTS`。1 vCenter のホストの上限 2,500 台にクラスタと vCenter の余裕）まで。`entityId` で並べ、同じ `entityId` の 2 つ目からは `#2` を付け、上限を超えた分は `dropped` に数えて警告に残す。`entityId` が無い割り当ては `skipped` に数える。値が 1,024 バイトを超えたら、名前を先頭だけにした要約にする（期限の項目は残す）。
+
+#### 読み方
+
+- **ホストの証明書（`HostCertificateRead`）。** `certificateInfo` は HostSystem ではなく `vim.host.CertificateManager` のプロパティなので、20 台ずつのページごとに 2 つの要求にする。前段で `configManager.certificateManager` を `read_host_pages` で読み、後段でそのページの窓口の moid を明示した要求（`_read_host_chunk(kind=vim.host.CertificateManager)`、pathSet は list）で `certificateInfo` を読む。後段の要求が失敗したら前段の 1 台ずつの読み直しで絞り込む（センサーと同じ決まり）。複数のホストが同じ窓口を返したら、どのホストの証明書か決められないので割り当てず、警告に残す（vcsim はホストごとに別の窓口を返した）。`certificateInfo` は Certificate.Manage の権限が要り、読み取り専用のロールでは missingSet になる見込みで、そのときは持ち越して権限の名前を警告に出す。読む順・suspect の取り分・失敗の記憶はセンサーと同じ（名前は `certificate`、順のキーは `host.certificate`）。
+- **vCenter 単位の読み取り（`VCenterRead`、`scope = "vcenter"`）。** vCenter ごとに 1 回で、ホストの台数に依らない。`QueryAssignedLicenses()` を 1 回呼び（System.View）、TLS の証明書を読む（下）。接続中のホストが 0 台でも読む（基本の観測の `ServiceInstance` がキーを持ち越していれば読む）。関係の観測の moid と種類（`{moid: entity_type}`）を渡して割り当て先の種類を決める。結果は `HostReadOutcome`（patch は `ServiceInstance` の 1 つ）で返し、保存の側で `apply_vcenter_read` が合わせる。
+  - ライセンスの失敗は警告にしてライセンスのキーを持ち越し、証明書は読めていれば値にする（逆も同じ）。割り当てが 0 件で返った回は、要約（`vcenter.licenses`）は書き、要素（`vcenter.license`）は持ち越す（権限で絞られた応答などで行を消さない）。
+  - 値の型が規則に合わない（vCenter の読み取りがホストのキーを返したなど）ときは、その読み取りだけを外して警告にする（`_check_host_read(outcome, "ServiceInstance")`）。基本の観測と構成は巻き添えにしない。
+- **時間の割り振り。** 追加の読み取りは、センサー → 証明書 → vCenter → 時刻の順（`_host_reads`）。`QueryAssignedLicenses` も途中で止められないが、vCenter ごとに 1 回なので、ホストごとに N 回呼ぶ時刻より前に置く。上限は 3.8 と同じ `min(読み始め + 0.2T, 読み始め + 残り ÷ まだ読んでいない数, 0.95T)` で、4 つになると前の 3 つは残りの 4 分の 1・3 分の 1・2 分の 1 になる（`test_four_host_read_limits_still_split_the_rest_equally`）。上限を過ぎてから vCenter の読み取りの番が来たら、呼び出さずに持ち越す。
+
+#### vCenter の証明書
+
+- 今の接続の相手の証明書を、pyVmomi の接続の溜め（`SoapStubAdapter.pool`）にあるソケットの `getpeercert(binary_form=True)` で DER として読み、`cryptography` で `notAfter` を取る（`tls_not_after`）。新しい接続は張らない。検証を無効にした接続でも DER は返る（`getpeercert()` は空の辞書になる。vcsim で確かめた）。読めなければ持ち越して「TLS」を含む警告を残す。
+- 前に負荷分散装置や逆プロキシがあれば、その装置の証明書になる（`source: "tls_peer"` で区別する）。
+- **後続。** vCenter の証明書管理の REST（`/api/vcenter/certificate-management/vcenter/tls` など）は REST のセッションの認証が要り、Issue #566 の REST の認証に依存するので、この PR では使っていない。machine SSL 以外の証明書（STS の署名の証明書、信頼された root、solution user）も後続にする。
+
+#### 期限の判定（`expiry_state`、`services/entity_state_views.py`）
+
+- 日数は `(期限 − 今) // 24 時間`（暦日ではない。時刻帯に依らない）。切れる前の最後の 24 時間は 0、切れた直後から -1。
+- `今 > 期限` なら `expired`（`notAfter` の時刻ちょうどまでは有効）。`期限 − 今 ≤ days 日` なら `expiring`。それより先は一覧に出さない。
+- 「今」は `utcnow` で、テストで差し替える（`fixed_now`）。境界（ちょうど 30 日・30 日と 1 秒・ちょうど期限・1 秒後・24 時間後・うるう年・時刻帯）は `test_expiry_state_boundaries` で確かめた。
+
+#### API
+
+`GET /api/inventory/attention/expirations`（viewer 以上）。
+
+- 引数: `vcenter_id`（省略ですべての vCenter。無ければ 404、形が違えば 422）、`days`（1〜3,650。省略で `INVENTORY_STATE_EXPIRY_WARN_DAYS`）、`kind`（`host_certificate`・`license`・`vcenter_certificate`）、`cursor`。
+- 応答: `warn_days`（判定に使った日数）、`expiry_enabled`、`evaluated_at`（判定の時刻）、`counts`（種類ごと、`kind` で絞る前）、`state_counts`（`expiring`・`expired`、絞った後）、`items`、`total`、`next_cursor`、`vcenters`（vCenter ごとの収集の状態。名前の順）。
+- 項目: `kind`・`state`・`vcenter_id`・`vcenter_name`・`entity_moid`・`entity_type`・`entity_name`（`ServiceInstance` は vCenter の名前）・`element`（ライセンスは割り当て先の `entityId`）・`expires_at`・`days_left`・`certificate_status`・`license_name`・`edition_key`・`evaluation`・`assignee_kind`・`assignee_name`・`verified_at`・`carried_over`。
+- 並びは期限の近い順（同じ時刻は種類・vCenter・moid・要素の順）、200 件ずつ。カーソルは 5 つの文字列（期限の時刻を含む）で、読めない・時刻として読めないものは 422。
+- 期限の無い（`none`）・読めない（`unreadable`）ライセンスは返さない。期限の無い証明書（`not_after` が null）も返さない。
+- 収集を無効にしている間も、記録した値で判定して返す（`expiry_enabled: false`）。
+
+#### 設定と権限
+
+- `INVENTORY_STATE_EXPIRY_ENABLED`（既定 `true`）。`false` にすると 3 つの読み取り（証明書・ライセンス・TLS）をせず、キーを持ち越す（行は残る）。
+- `INVENTORY_STATE_EXPIRY_WARN_DAYS`（既定 30、1〜3,650）。判定は応答の時なので、変えた値はすぐに効く。
+- 権限: ホストの証明書は Certificate.Manage（無ければ持ち越して警告）、ライセンスは System.View（Global.Licenses は不要の見込み。実機で確かめる）。
+
+#### 保存しない・出さないもの
+
+- ライセンスキー・ラベル・`properties` の値・証明書の `subject`・`issuer` は保存しない。テスト（`test_license_assignments_are_normalized_per_entity_without_the_key`・`test_expirations_never_return_license_keys_from_persisted_rows`）で、秘密の文字列を詰めた応答から作った値・保存した行・API の応答に含まれないことを確かめた。
+- 道具（`--expirations`）は台数・日数の分布・`status` の分布（既知の列挙値だけ）・件数・`properties` のキーの名前・時間だけを出す（`test_expiration_summary_prints_counts_and_key_names_only` で、秘密の文字列が出ないことを確かめた）。
+
+#### vcsim で確かめたこと・確かめられないこと
+
+- ホストごとに別の `CertificateManager` を返し、`certificateInfo` は `notAfter`（2084 年）・`status: unknown`。同期で `host.certificate` が記録される（`tests/services/test_entity_state_vcsim.py`）。
+- `QueryAssignedLicenses` は 6 件（vCenter 1・ホスト・vSAN のクラスタ 1）を返し、すべて `Evaluation Mode`（`eval`）。`properties` は `feature`・`ProductName`・`ProductVersion` で、`expirationDate` は無い（期限の読み取りは単体の試験だけで確かめた）。
+- TLS の DER は接続の溜めから読める。
+- 確かめられないこと: 実機の `certificateInfo` の権限の返り方、`expirationDate` の型（datetime か文字列か）とどちらの `properties` に入るか、評価版の残りの日数の表し方（`expirationHours` などの別のキー）、永久ライセンスの返り方、負荷分散装置の前の TLS。
+
+#### 実機で確かめること
+
+- `uv run python scripts/probe_entity_state.py <vCenter の名前> --once --expirations` で、証明書の残りの日数の分布・`status` の分布・割り当ての件数・期限のある件数・`properties` のキーの名前・時間を見る。
+- 確かめる点: 読み取り専用のロールで `certificateInfo` が missingSet になるか、`properties` に `expirationDate` があるか（無ければ別のキーを読むよう直す）、評価版の割り当て先が `host`・`vcenter` と出るか、TLS の期限がブラウザで見える vCenter の証明書の期限と合うか。
+
 ## 4. 保存の形（PR C）
 
 PR C は、B（道具）の結果と 2.3 の決定の後に行う。以下は、2.3 の既定（推奨）を前提にした案である。
@@ -705,11 +786,10 @@ PR D のコードで、検証用の vCenter 1 台（ホスト 1 台、VM 22 台�
   - **画面に出す文字列（2 回目のレビューの 11）。** 種類と名前の文字列からは C0 の制御文字と DEL だけを除いている。C1 の制御文字（`\x80`〜`\x9f`）と双方向の制御文字（U+202A〜U+202E、U+2066〜U+2069 など）は残るので、表示での扱いは画面を作る Issue で決める。
   - **要素ごとの `verified_at` と fillfactor（レビュー 4）。** 読み値を毎回書くので、要素の行の `verified_at` を毎回進めている。進めない形（要約の行の時刻で代える）と、PostgreSQL の更新の多い表の fillfactor は、実機の行数と保存の時間を見て決める。
   - **除外リストの見直し（3.7 のハードウェアではない種類）。** 実機のハードウェアで種類の文字列を確かめられていない。実機の道具の `type_groups`（`unlisted` と `excluded` の件数）を見て、ハードウェアでない種類が `unlisted` に混じっていれば `NON_HARDWARE_SENSOR_TYPES` に足す。
-- Issue #565 の 2 つ目の PR（証明書とライセンスの期限）。決めたことと用意した形:
-  - **一覧は別の API にする（2026-12-09 に利用者が決定）。** 証明書とライセンスは vCenter 単位の対象として扱い、ホストの moid でまとめる `GET /api/inventory/attention/hosts` には入れない。vCenter 単位の「期限が近いもの」の一覧を別の API にする（名前の案は `GET /api/inventory/attention/expirations`。形・ページ・理由の列挙は 2 つ目の PR で決める）。`HostAttentionReason` には証明書・ライセンスの理由を足さない。
-  - ホストごとの呼び出しで読むもの（ホストの証明書など）があれば、追加の読み取り（`HostStateRead`。`name`・`label`・`keys`・`forget_key`）を 1 つ足して `_host_reads` に並べる。時間の割り振り（残りの等分）、失敗・遅いホストの記憶（`_host_read_failures`、読み取りの名前ごと、1 時間で忘れる）、suspect の取り分、読む順（`read_times(session, vcenter_id, キー)`）はそのまま使える。読み取りの数が 3 つになると、前の 2 つの上限は残りの 3 分の 1・2 分の 1 になる。途中で止められない呼び出しは最後に置く（時刻と同じ理由）。
-  - キーは `HOST_EXTRA_KEYS`（ホストのキー）か、vCenter 単位の対象のキーとして `ENTITY_STATE_RULES` に足す。vCenter 単位の対象は今の表の `entity_type` に無いので、どの対象（moid）に付けるかを 2 つ目の PR で決める。
-  - 期限の日数の設定は、`INVENTORY_STATE_TIME_SKEW_SECONDS` と同じく、判定に使った値を記録した値に残すか、API の応答の時に判定するかを決める（スナップショットの日数は応答の時に判定している）。
+- Issue #565 の 2 つ目の PR（証明書とライセンスの期限）は 3.9 で実装した。2026-12-09 の利用者の決定どおり、一覧は `GET /api/inventory/attention/expirations` に分け、`HostAttentionReason` には足していない。対象は `ServiceInstance`、期限の判定は応答の時にした（3.9）。残りは次のとおり。
+  - vCenter の証明書管理の REST（Issue #566 の REST の認証に依存）と、machine SSL 以外の証明書（STS の署名・信頼された root・solution user）。
+  - 期限の一覧の画面と、要注意の一覧・タイムラインへの表示。
+- 期限の通知（アラート）も Issue #576 に渡す。材料: 判定は応答の時に行うので、変化の行は「期限の時刻が変わった（更新した）」「`status` が変わった」ときにしかできず、「期限まで 30 日を切った」という変化の行は無い。通知は `GET /api/inventory/attention/expirations` の結果（`state`・`days_left`）を定期に見て、前回の通知との差で決める形になる。持ち越した値（`carried_over`）・評価版（`evaluation`）・vCenter の証明書の `source`（負荷分散装置の証明書の可能性）は通知の文言で区別する。ライセンスの割り当てが外れると要素の行が消えるだけで期限の一覧からも消えるので、「外れた」ことの通知は変化の行（`vcenter.license` の要素の削除）を見る。
 - 時刻のずれ・NTP の通知（アラート）は Issue #576 に渡す。材料: `host.time` の変化の行は `exceeds` の変化だけ（超えた・戻った）、`host.ntp` の変化の行は設定の変化。`GET /api/inventory/attention/hosts` の `reasons`。持ち越した回（`carried_over`）は通知の判定から外すか、別に扱う。`INVENTORY_STATE_TIME_SKEW_SECONDS` を変えると、ホストの時刻が変わっていなくても、次の読み取りで `exceeds` が変わったホストに変化の行ができる（通知の材料にするときは、`threshold_seconds` の変化を見分ける）。
 - Issue #562（ストレージのパス）・Issue #565（時刻ずれ・証明書・ライセンス）の読み取り。それぞれの計画で、本書の表と要素の規則（3.5）を使う。Issue #562 の計画書（`docs/plans/2026-12-08-storage-paths.md`）の PR E は、本書の PR C（表と保存の関数）の後に始める。本書の PR D（読み取りの配線）には依存しない。
 - プラグイン API に状態の種類を加えること（2.2。利用者が決める）。
@@ -743,6 +823,7 @@ PR D のコードで、検証用の vCenter 1 台（ホスト 1 台、VM 22 台�
 - 切断中のホスト、テンプレート、権限が足りない対象の返り方。
 - `layoutEx` からのスナップショットの大きさの求め方。
 - 実機のホストの時刻と NTP（3.8）。差と往復は 1 台（利用者の確かめ）だけ。ホストが多いときの時間、PTP のホスト、権限が足りないときの例外の型、応答の無い `QueryDateTime` の起こり方は確かめていない。
+- 実機の証明書とライセンス（3.9）。vcsim だけで確かめた。実機の `certificateInfo` の権限（読み取り専用のロールで missingSet になるか）、ライセンスの `properties` に `expirationDate` があるか・型とどちらの `properties` に入るか、評価版の残りの表し方、永久ライセンスの返り方、`QueryAssignedLicenses` の時間と件数、`unassigned` の数え方が実機の画面と合うか、TLS の期限が vCenter の machine SSL の証明書と合うか（前に負荷分散装置があるとき）は確かめていない。
 - 実機のセンサーの値（3.7）。検証用の vCenter のホストは数値のセンサーが 0 件で `hardwareStatusInfo` も無いため、センサーを返すホストの `id` の有無・名前・件数・読む時間は vcsim でしか確かめていない。道具の `--sensors` で測る。
 - 負荷の数値（7 章の見積もりは未測定である）。
 - `DataKind` を広げたときの検証への影響（2.2）。CHANGELOG 1.3.0 の先例はあるが、この変更は未確認である。

@@ -87,7 +87,7 @@ def time_row(moid="host-1", *, info=None, service=None, dts="dateTimeSystem-1", 
 
 def test_time_keys_are_extra_keys_and_rules_keep_only_exceeds_changes():
     assert HOST_TIME_KEYS == ("host.time", "host.ntp")
-    assert HOST_EXTRA_KEYS == (*HOST_TIME_KEYS, *HOST_SENSOR_KEYS)
+    assert HOST_EXTRA_KEYS[: len(HOST_TIME_KEYS) + len(HOST_SENSOR_KEYS)] == (*HOST_TIME_KEYS, *HOST_SENSOR_KEYS)
     # pathSet は list（タプルにしない）で作る。
     assert HOST_TIME_PATHS == ("configManager.dateTimeSystem", "config.dateTimeInfo", "config.service")
     time_rule = ENTITY_STATE_RULES["host.time"]

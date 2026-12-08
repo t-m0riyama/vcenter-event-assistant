@@ -33,6 +33,11 @@ from vcenter_event_assistant.api.schemas.inventory import (
     EntityStateChangesResponse,
     EntityStateItem,
     EntityStatesResponse,
+    ExpirationItem,
+    ExpirationKind,
+    ExpirationRecording,
+    ExpirationsResponse,
+    ExpirationState,
     HostAttentionItem,
     HostAttentionReason,
     HostAttentionResponse,
@@ -68,6 +73,11 @@ KEY_LABELS = {
     # ホストの時刻と NTP（Issue #565）。
     "host.time": "ホストの時刻の差",
     "host.ntp": "NTP の設定",
+    # 証明書とライセンスの期限（Issue #565 の 2 つ目）。
+    "host.certificate": "ホストの証明書",
+    "vcenter.license": "ライセンス",
+    "vcenter.licenses": "ライセンスの取得結果",
+    "vcenter.certificate": "vCenter の証明書",
     "datastore.overall_status": "データストアの全体の状態",
 }
 _KEYS = tuple(ENTITY_STATE_RULES)
@@ -610,3 +620,198 @@ async def get_attention_hosts(
         next_cursor=next_cursor,
         **recording.fields(),
     )
+
+
+# --- 証明書とライセンスの期限（Issue #565 の 2 つ目。計画書 3.9） ---
+
+_EXPIRATION_KEYS: dict[str, ExpirationKind] = {
+    "host.certificate": "host_certificate",
+    "vcenter.license": "license",
+    "vcenter.certificate": "vcenter_certificate",
+}
+EXPIRATION_KINDS: tuple[ExpirationKind, ...] = get_args(ExpirationKind)
+_DAY = timedelta(days=1)
+
+
+def expiry_state(
+    expires_at: datetime, now: datetime, warn_days: int
+) -> tuple[int, ExpirationState | None]:
+    """期限までの日数と判定（要求のたびに今の時刻で計算する。保存しない）。
+
+    - 日数は ``(expires_at - now)`` を 24 時間で切り捨てる（暦日ではない。時刻帯に依らない）。
+      切れる前の最後の 24 時間は 0、切れた直後から -1。
+    - ``now > expires_at`` なら ``expired``（``notAfter`` の時刻ちょうどまでは有効）。
+    - ``expires_at - now <= warn_days 日`` なら ``expiring``。それより先は None（一覧に出さない）。
+    """
+    left = as_utc(expires_at) - as_utc(now)
+    days_left = left // _DAY
+    if left < timedelta(0):
+        return days_left, "expired"
+    if left <= timedelta(days=warn_days):
+        return days_left, "expiring"
+    return days_left, None
+
+
+def _expiration_after(cursor: str) -> tuple[datetime, str, str, str, str]:
+    raw = decode_cursor(cursor, (str, str, str, str, str))
+    try:
+        expires_at = as_utc(datetime.fromisoformat(raw[0]))
+    except (ValueError, OverflowError) as exc:
+        raise InvalidCursor from exc
+    return expires_at, raw[1], raw[2], raw[3], raw[4]
+
+
+def _expiration_item(
+    *,
+    key: str,
+    value: Any,
+    vcenter_id: UUID,
+    vcenter_name: str,
+    moid: str,
+    entity_type: str,
+    entity_name: str | None,
+    element: str,
+    verified_at: datetime,
+    recording: _Recording,
+    now: datetime,
+    warn_days: int,
+) -> ExpirationItem | None:
+    kind = _EXPIRATION_KEYS[key]
+    value = value if isinstance(value, dict) else None
+    if kind == "license":
+        # 期限の無い（none）・読めない（unreadable）割り当ては出さない。
+        if _text(value, "expiration") != "date":
+            return None
+        expires_at = _parse_time(_text(value, "expires_at"))
+    else:
+        expires_at = _parse_time(_text(value, "not_after"))
+    if expires_at is None:
+        return None
+    try:
+        days_left, state = expiry_state(expires_at, now, warn_days)
+    except OverflowError:
+        return None
+    if state is None:
+        return None
+    is_license = kind == "license"
+    return ExpirationItem(
+        kind=kind,
+        state=state,
+        vcenter_id=vcenter_id,
+        vcenter_name=vcenter_name,
+        entity_moid=moid,
+        entity_type=entity_type,
+        entity_name=vcenter_name if kind != "host_certificate" else (entity_name or moid),
+        element=element,
+        expires_at=expires_at,
+        days_left=days_left,
+        certificate_status=_text(value, "status") if kind == "host_certificate" else None,
+        license_name=_text(value, "license_name") if is_license else None,
+        edition_key=_text(value, "edition_key") if is_license else None,
+        evaluation=_flag(value, "evaluation") if is_license else None,
+        assignee_kind=_text(value, "target") if is_license else None,
+        assignee_name=_text(value, "entity_name") if is_license else None,
+        verified_at=as_utc(verified_at),
+        carried_over=recording.carried_over(verified_at),
+    )
+
+
+def _expiration_position(item: ExpirationItem) -> tuple[datetime, str, str, str, str]:
+    return (item.expires_at, item.kind, str(item.vcenter_id), item.entity_moid, item.element)
+
+
+async def get_expirations(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    vcenter_id: UUID | None,
+    days: int | None,
+    kind: ExpirationKind | None,
+    cursor: str | None,
+) -> ExpirationsResponse | None:
+    """期限が近い・切れた証明書とライセンスを、期限の近い順に返す（全 vCenter。``vcenter_id`` で絞る）。
+
+    判定は要求の時刻（``utcnow``）で行う。``days`` を渡さなければ ``INVENTORY_STATE_EXPIRY_WARN_DAYS``。
+    ``vcenter_id`` の vCenter が無ければ None（404）。期限の無いライセンスは返さない。
+    """
+    after = _expiration_after(cursor) if cursor is not None else None
+    query = select(VCenter.id, VCenter.name).order_by(VCenter.name, VCenter.id)
+    if vcenter_id is not None:
+        query = query.where(VCenter.id == vcenter_id)
+    centers = (await session.execute(query)).all()
+    if vcenter_id is not None and not centers:
+        return None
+    now = as_utc(utcnow())
+    warn_days = days if days is not None else settings.inventory_state_expiry_warn_days
+    state = InventoryEntityState
+    recordings: list[ExpirationRecording] = []
+    matched: list[ExpirationItem] = []
+    for center_id, center_name in centers:
+        recording = await _recording(session, settings, center_id)
+        if recording is None:
+            continue
+        recordings.append(
+            ExpirationRecording(vcenter_id=center_id, vcenter_name=center_name, **recording.fields())
+        )
+        rows = (
+            await session.execute(
+                select(
+                    state.moid,
+                    state.entity_type,
+                    state.entity_name,
+                    state.key,
+                    state.element,
+                    state.value,
+                    state.verified_at,
+                ).where(state.vcenter_id == center_id, state.key.in_(tuple(_EXPIRATION_KEYS)))
+            )
+        ).all()
+        for moid, entity_type, entity_name, key, element, value, verified_at in rows:
+            item = _expiration_item(
+                key=key,
+                value=value,
+                vcenter_id=center_id,
+                vcenter_name=center_name,
+                moid=moid,
+                entity_type=entity_type,
+                entity_name=entity_name,
+                element=element,
+                verified_at=verified_at,
+                recording=recording,
+                now=now,
+                warn_days=warn_days,
+            )
+            if item is not None:
+                matched.append(item)
+    counts = dict.fromkeys(EXPIRATION_KINDS, 0)
+    for item in matched:
+        counts[item.kind] += 1
+    if kind is not None:
+        matched = [item for item in matched if item.kind == kind]
+    state_counts: dict[ExpirationState, int] = {"expiring": 0, "expired": 0}
+    for item in matched:
+        state_counts[item.state] += 1
+    matched.sort(key=_expiration_position)
+    total = len(matched)
+    if after is not None:
+        matched = [item for item in matched if _expiration_position(item) > after]
+    page = matched[:PAGE_SIZE]
+    next_cursor = None
+    if len(matched) > PAGE_SIZE:
+        last = _expiration_position(page[-1])
+        next_cursor = encode_cursor([utc_iso(last[0]), *last[1:]])
+    return ExpirationsResponse(
+        warn_days=warn_days,
+        expiry_enabled=settings.inventory_state_expiry_enabled,
+        evaluated_at=now,
+        counts=counts,
+        state_counts=state_counts,
+        items=page,
+        total=total,
+        next_cursor=next_cursor,
+        vcenters=recordings,
+    )
+
+
+def utc_iso(value: datetime) -> str:
+    return as_utc(value).isoformat().replace("+00:00", "Z")

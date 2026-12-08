@@ -441,7 +441,7 @@ vCenter を順に収集するため、1 回のジョブの読み取り待ち時�
 
 #### VM とホストの状態の記録
 
-インベントリの収集のたびに、VM のスナップショット（数と最も古い作成日時）・VMware Tools・ハートビート・電源と、ホストの起動時刻・メンテナンスモード・接続の状態を読み、今の値と変化を記録する（Issue #564）。今の値は `inventory_entity_states`、変化は `inventory_entity_state_changes` に入る。ホストの起動時刻が 60 秒以上進んだときは再起動（`kind = reboot`）として記録する。接続の状態は今の値だけを残し、変化の履歴は作らない。記録した値は viewer 以上の API（`GET /api/inventory/entity-states`・`GET /api/inventory/entity-state-changes`・`GET /api/inventory/attention/vms`・`GET /api/inventory/attention/hosts`。[バックエンド開発ガイド](../development/backend.md#27-インベントリ)）で読める。対象ごとの状態の画面は今後の Issue #553 で追加する。
+インベントリの収集のたびに、VM のスナップショット（数と最も古い作成日時）・VMware Tools・ハートビート・電源と、ホストの起動時刻・メンテナンスモード・接続の状態を読み、今の値と変化を記録する（Issue #564）。今の値は `inventory_entity_states`、変化は `inventory_entity_state_changes` に入る。ホストの起動時刻が 60 秒以上進んだときは再起動（`kind = reboot`）として記録する。接続の状態は今の値だけを残し、変化の履歴は作らない。記録した値は viewer 以上の API（`GET /api/inventory/entity-states`・`GET /api/inventory/entity-state-changes`・`GET /api/inventory/attention/vms`・`GET /api/inventory/attention/hosts`・`GET /api/inventory/attention/expirations`。[バックエンド開発ガイド](../development/backend.md#27-インベントリ)）で読める。対象ごとの状態の画面は今後の Issue #553 で追加する。
 
 - `INVENTORY_STATE_ENABLED`（既定 `true`）で、状態の読み取りを構成の読み取りとは別に切り替える。動作には `SCHEDULER_ENABLED` と `INVENTORY_SYNC_ENABLED` も必要。構成の読み取りを無効にしていても、状態は読む。無効にしている間は読み取りも保存もせず、今の値と収集の状態（`inventory_sync_states` の `state_*` の列）をそのまま残す。再開すると、残した値と比べる。
 - **ハードウェアの状態とセンサー（Issue #561）:** ホストとデータストアの全体の状態（`overallStatus`）を、VM とホストの状態と同じ要求で読み、変化を残す。ホストのセンサー（`runtime.healthSystemRuntime` の数値のセンサーと、メモリ・CPU・ストレージのハードウェアの状態）は、VM とホストの状態と構成を読んだ後に、20 台ずつの別の要求で読む（状態と構成の読み取りを遅らせない）。1 つのセンサーごとに 1 行で、温度や回転数などの読み値は今の値だけを毎回新しくし、変化の行は状態（緑・黄・赤など）が変わったときだけ作る。読み値はメトリクス（時系列）には入れない。
@@ -467,6 +467,14 @@ vCenter を順に収集するため、1 回のジョブの読み取り待ち時�
   - 読み取りのログは `inventory host read vcenter_id=… read=time elapsed_seconds=… limit_seconds=… hosts=… read_hosts=… elements=0`（INFO）。
   - NTP のサーバーの名前は、構成の差分のポートグループ名と同じく viewer 以上の API にだけ返し、LLM には渡さない。
   - 実機の差と時間は、読み取り専用の道具 `uv run python scripts/probe_entity_state.py <vCenter 名> --once --time` で確かめられる（名前・moid・NTP サーバーの名前は出さず、差の分布・往復の最大・NTP サーバーの数と動作の分布・時間だけを出す）。
+- **証明書とライセンスの期限（Issue #565 の 2 つ目）:** 接続中のホストの証明書の期限（`certificateInfo` の `notAfter` と、vCenter が判定した `status`）、vCenter のライセンスの割り当て（ライセンスの名前・エディション・評価版か・割り当て先・期限）、vCenter の TLS の証明書の期限を読み、`host.certificate`・`vcenter.license`・`vcenter.licenses`・`vcenter.certificate` に記録する。ライセンスと vCenter の証明書は、moid が `ServiceInstance` の vCenter 単位の対象に付く。期限が近い・切れたものは `GET /api/inventory/attention/expirations`（すべての vCenter、期限の近い順）で読める。期限までの日数は記録せず、API の要求のたびに今の時刻で判定する。変化の行は、期限の時刻や `status` が変わった（証明書を更新した・割り当てを変えた）ときだけ作る。
+  - `INVENTORY_STATE_EXPIRY_ENABLED`（既定 `true`）を `false` にすると、3 つの読み取りをせず、前回の値を残す（期限の一覧は残した値で判定し続ける）。
+  - `INVENTORY_STATE_EXPIRY_WARN_DAYS`（既定 30、1〜3,650）は、期限まで残りこの日数以内を「期限が近い」にする日数。判定は要求のたびに行うので、変えた値はすぐに効く。API の `days` で 1 回だけ変えられる。
+  - **権限。** ホストの証明書は Certificate.Manage の権限が要る（読み取り専用のロールには無い見込み）。無いホストは前回の値を引き継ぎ、警告（「証明書（certificateInfo）を読めなかったホストが N 台あり、前回の値を引き継ぎました（読むには Certificate.Manage の権限が要ります）。」）を残す。ライセンスの割り当ては System.View で読む。vCenter の TLS の証明書は、今の接続の相手の証明書を読むので権限は要らない（前に負荷分散装置があると、その装置の証明書になる）。
+  - **読む順と時間。** センサー → ホストの証明書 → ライセンスと vCenter の証明書 → ホストの時刻の順に読み、95% までの残りを、まだ読んでいない読み取りの数で等分した時間も上限にする（4 つとも有効なら、センサーは残りの 4 分の 1 まで）。ホストの証明書はセンサーと同じく 20 台ずつ（1 ページで 2 つの要求）。ライセンスの問い合わせは vCenter ごとに 1 回で途中で止められないが、ホストの台数に依らない。読み取りのログは `read=certificate`・`read=vcenter`。
+  - **失敗。** ライセンスの問い合わせが失敗したら、ライセンスの値は前回のまま残して警告（「ライセンスの割り当てを読めませんでした（型の名前）。前回の値を引き継ぎました。」）を残す。割り当てが 0 件で返った回も、割り当ての行は消さない。vCenter の TLS の証明書を読めなかった回も警告（「vCenter の TLS の証明書を読めませんでした。前回の値を引き継ぎました。」）を残す。どれも状態の読み取りは失敗にしない。
+  - **保存しないもの。** ライセンスキー・ライセンスのラベル・証明書の subject と issuer は保存せず、API にも返さない。割り当ては 1 vCenter あたり 5,000 件まで記録する（超えた件数は警告に出す）。
+  - 実機の件数と時間は、読み取り専用の道具 `uv run python scripts/probe_entity_state.py <vCenter 名> --once --expirations` で確かめられる（名前・moid・ホスト名・ライセンスキー・ライセンスの名前は出さず、台数・残りの日数の分布・`status` の分布・割り当ての件数・`properties` のキーの名前・時間だけを出す）。
 - `INVENTORY_STATE_SNAPSHOT_AGE_DAYS`（既定 7、最小 1）は、要注意の VM の一覧（`GET /api/inventory/attention/vms` の `snapshot_old`）で、最も古いスナップショットがこの日数より前に作られた VM を拾う日数。既定はイベントの保持日数の既定と同じで、作成のイベントが消えた後も残っているスナップショットを見つけるためのもの。判定は API の要求のたびに行い、記録の内容は変えない。
 - `INVENTORY_STATE_RETENTION_DAYS`（既定 30、最小 1）は状態の変化の履歴の保持期間。すべての種類の状態に同じ日数を使う。今の状態は日数では消さず、対象が見えなくなったときと vCenter の削除で消える。状態の読み取りが無効でも、保持期間を過ぎた変化は定期削除の対象になる。
 - **読み取りの順序と締め切り:** 関係の読み取りの直後に、同じ専用スレッドと接続で状態を読み、その後に構成を読む。状態の取り分は `INVENTORY_SYNC_TIMEOUT_SECONDS` の 2 割（既定 300 秒なら 60 秒）。構成の読み取りが締め切りまで続いても、状態はその前に読み終えている。

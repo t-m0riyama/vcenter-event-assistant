@@ -1,8 +1,9 @@
 """モックモードとシードで共有するインベントリの構成。"""
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from vcenter_event_assistant.auth.timeutil import utcnow
+from vcenter_event_assistant.collectors.entity_state import utc_text
 from vcenter_event_assistant.collectors.config_values import ConfigValue, value_hash
 from vcenter_event_assistant.collectors.inventory import (
     InventoryObjectData,
@@ -15,6 +16,8 @@ from vcenter_event_assistant.collectors.inventory_config import (
 )
 from vcenter_event_assistant.mocks.mock_collectors import MOCK_HOST_MOID, MOCK_VM_MOID
 from vcenter_event_assistant.services.entity_state import (
+    VCENTER_ENTITY_TYPE,
+    VCENTER_MOID,
     EntityStateObservation,
     ObservedEntity,
     StateValue,
@@ -278,6 +281,77 @@ def mock_host_time(*, drifting: bool) -> dict[tuple[str, str], StateValue]:
     }
 
 
+# 証明書の期限のモック（Issue #565 の 2 つ目）。1 台目は十分に先、2 台目は切れている（期限の一覧に必ず出る）。
+MOCK_CERTIFICATE_GOOD = "2035-01-01T00:00:00Z"
+MOCK_CERTIFICATE_EXPIRED = "2026-01-15T00:00:00Z"
+MOCK_VCENTER_CERTIFICATE = "2031-06-30T00:00:00Z"
+# 評価版のライセンスの残りの日数（読んだ日の 0 時から数える。既定の 30 日以内なので「期限が近い」に出る）。
+MOCK_EVALUATION_DAYS = 20
+
+
+def mock_host_certificate(*, expired: bool) -> dict[tuple[str, str], StateValue]:
+    """ホストの証明書（正規化の normalize_certificate_info と同じ形）。"""
+    return {
+        ("host.certificate", ""): {
+            "not_after": MOCK_CERTIFICATE_EXPIRED if expired else MOCK_CERTIFICATE_GOOD,
+            "status": "expired" if expired else "good",
+        }
+    }
+
+
+def mock_vcenter_entity(
+    now: datetime, hosts: list[tuple[str, str]], vcenter_name: str
+) -> ObservedEntity:
+    """vCenter 単位の対象（ライセンスと TLS の証明書。VCenterRead と同じ形）。
+
+    vCenter は期限の無いライセンス、1 台目のホストは評価版（読んだ日の 0 時 + 20 日で切れる）。
+    評価版の期限は日が変わるまで同じ値なので、30 分ごとの回では変化の行を作らない。
+    """
+    day = now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    licenses: dict[tuple[str, str], StateValue] = {
+        ("vcenter.license", MOCK_INSTANCE_UUID): {
+            "license_name": "VMware vCenter Server Standard",
+            "edition_key": "vc.standard.instance",
+            "evaluation": False,
+            "target": "vcenter",
+            "entity_name": vcenter_name or "mock-vcenter",
+            "expires_at": None,
+            "expiration": "none",
+        },
+    }
+    if hosts:
+        moid, name = hosts[0]
+        licenses["vcenter.license", moid] = {
+            "license_name": "Evaluation Mode",
+            "edition_key": "eval",
+            "evaluation": True,
+            "target": "host",
+            "entity_name": name,
+            "expires_at": utc_text(day + timedelta(days=MOCK_EVALUATION_DAYS)),
+            "expiration": "date",
+        }
+    return ObservedEntity(
+        VCENTER_ENTITY_TYPE,
+        vcenter_name or None,
+        {
+            **licenses,
+            ("vcenter.licenses", ""): {
+                "assignments": len(licenses),
+                "dated": len(licenses) - 1,
+                "evaluation": len(licenses) - 1,
+                "unreadable": 0,
+                "skipped": 0,
+                "dropped": 0,
+                "unassigned": 0,
+            },
+            ("vcenter.certificate", ""): {
+                "not_after": MOCK_VCENTER_CERTIFICATE,
+                "source": "tls_peer",
+            },
+        },
+    )
+
+
 def _vm_state(
     *, powered_on: bool, snapshots: int, tools_stopped: bool = False
 ) -> dict[tuple[str, str], StateValue]:
@@ -342,6 +416,8 @@ def mock_entity_states(
                     ),
                     # 2 台目のホストは時刻がずれ、NTP が止まっている（要注意のホストの例）。
                     **mock_host_time(drifting=not with_sensors),
+                    # 2 台目のホストは証明書が切れている（期限の一覧の例）。
+                    **mock_host_certificate(expired=not with_sensors),
                 },
                 # 情報が無いホストは、要素のキーを持ち越す（正規化と同じ）。
                 carry_over=set() if with_sensors else {"host.sensor", "host.hardware_status"},
@@ -360,5 +436,11 @@ def mock_entity_states(
                 obj.name,
                 _vm_state(powered_on=not changing, snapshots=snapshots, tools_stopped=stopped),
             )
+    hosts = [
+        (moid, obj.name)
+        for moid, obj in observation.objects.items()
+        if obj.entity_type == "HostSystem"
+    ]
+    result.entities[VCENTER_MOID] = mock_vcenter_entity(now, hosts, vcenter_name)
     result.observed_at = utcnow()
     return result

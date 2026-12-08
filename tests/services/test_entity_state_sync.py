@@ -89,6 +89,8 @@ def reads(monkeypatch):
     monkeypatch.setattr(inventory, "_reads_closed", False)
     # 時刻の読み取り（Issue #565）は、偽の vCenter に要求を足すので、時刻を確かめる試験だけで有効にする。
     monkeypatch.setattr(require_settings(), "inventory_state_time_enabled", False)
+    # 証明書とライセンスの期限（Issue #565 の 2 つ目）も同じく、確かめる試験だけで有効にする。
+    monkeypatch.setattr(require_settings(), "inventory_state_expiry_enabled", False)
 
 
 async def add_center(name="test"):
@@ -123,7 +125,7 @@ def states(start=T0, *, power="poweredOn", instance="instance", entities=None):
                     ("host.time", ""): TIME_OK,
                     ("host.ntp", ""): NTP_OK,
                 },
-                carry_over={"host.sensor", "host.hardware_status"},
+                carry_over={"host.sensor", "host.hardware_status", "host.certificate"},
             ),
         }
     return EntityStateObservation(instance, start, start + timedelta(seconds=1), entities)
@@ -549,9 +551,9 @@ async def test_mock_mode_saves_states_and_changes_at_the_slot_boundary(monkeypat
         count = len((await session.scalars(
             select(InventoryEntityState).where(InventoryEntityState.vcenter_id == center.id)
         )).all())
-    # ホストは 7 キー（時刻と NTP を含む。Issue #565）。1 台目だけがセンサー 3 つとハードウェアの
-    # 状態 2 つを持つ（Issue #561）。
-    assert count == len(vms) * 4 + len(hosts) * 7 + 5 + len(datastores)
+    # ホストは 8 キー（時刻・NTP・証明書を含む。Issue #565）。1 台目だけがセンサー 3 つとハードウェアの
+    # 状態 2 つを持つ（Issue #561）。vCenter は割り当て 2 件・要約・TLS の証明書の 4 行。
+    assert count == len(vms) * 4 + len(hosts) * 8 + 5 + len(datastores) + 4
     assert not saved.changes and saved.status.state_last_success_at is not None
     assert saved.status.state_object_count == len(vms) + len(hosts)
 
@@ -576,8 +578,14 @@ def test_mock_states_follow_the_relation_targets_and_normalized_shapes():
         moid
         for moid, obj in relations.objects.items()
         if obj.entity_type in {"VirtualMachine", "HostSystem", "Datastore"}
-    }
+    } | {reader_module.VCENTER_MOID}
     later = mock_entity_states(T0 + timedelta(minutes=30), observation=relations)
+    # vCenter の値は 30 分では変わらない（評価版の期限は読んだ日の 0 時 + 20 日）。
+    vc = observation.entities[reader_module.VCENTER_MOID]
+    assert vc.values == later.entities[reader_module.VCENTER_MOID].values
+    dated = [v for (key, _), v in vc.values.items() if key == "vcenter.license" and v["expires_at"]]
+    assert [v["expires_at"] for v in dated] == ["2026-12-28T00:00:00Z"]
+    assert all("license_key" not in v and "licenseKey" not in v for v in vc.values.values())
     off = later.entities["vm-mock-02"].values
     assert off["vm.power", ""] == {"power_state": "poweredOff"}
     assert off["vm.heartbeat", ""] == {"status": None, "reason": "powered_off"}
@@ -1469,3 +1477,209 @@ async def test_remembered_time_failures_are_forgotten_separately_from_sensors(mo
     assert read.name == "time" and read.suspect == frozenset({"slow"})
     assert inventory._host_read_failures[center.id, "time"] == {"slow": now}
     assert inventory._host_read_failures[center.id, "sensors"] == {"s": now}
+
+
+# --- 証明書とライセンスの期限（Issue #565 の 2 つ目の PR） -------------------------------
+
+
+async def test_host_reads_order_puts_stall_prone_time_last():
+    """センサー → 証明書 → vCenter（ライセンス）→ 時刻。止まりやすい QueryDateTime を最後に置く。"""
+    center = await add_center()
+    settings = require_settings().model_copy(
+        update={"inventory_state_time_enabled": True, "inventory_state_expiry_enabled": True}
+    )
+    reads = await inventory._host_reads(settings, center.id)
+    assert [read.name for read in reads] == ["sensors", "certificate", "vcenter", "time"]
+    assert [reader_module.is_vcenter_read(read) for read in reads] == [False, False, True, False]
+    off = await inventory._host_reads(
+        settings.model_copy(update={"inventory_state_expiry_enabled": False}), center.id
+    )
+    assert [read.name for read in off] == ["sensors", "time"]
+
+
+def _recorder(seen, name, keys, *, scope=None):
+    class Recorder:
+        label = name
+        forget_key = None
+
+        def read(self, content, targets, *, deadline):
+            seen.append((name, targets if isinstance(targets, dict) else list(targets), deadline))
+            return reader_module.HostReadOutcome({}, (), datetime.now(timezone.utc), len(targets), 0)
+
+    Recorder.name = name
+    Recorder.keys = keys
+    if scope is not None:
+        Recorder.scope = scope
+    return Recorder()
+
+
+def _carry_extras(content, **_):
+    observation = states()
+    host = observation.entities["host"]
+    for key in ("host.sensors", "host.time", "host.ntp"):
+        del host.values[key, ""]
+        host.carry_over.add(key)
+    observation.entities[reader_module.VCENTER_MOID] = reader_module.ObservedEntity(
+        "ServiceInstance", None, carry_over=set(reader_module.VCENTER_KEYS)
+    )
+    return observation
+
+
+def _four_reads(monkeypatch, seen):
+    monkeypatch.setattr(
+        inventory, "HostSensorRead",
+        lambda **kwargs: _recorder(seen, "sensors", ("host.sensors", "host.sensor", "host.hardware_status")),
+    )
+    monkeypatch.setattr(
+        inventory, "HostCertificateRead", lambda **kwargs: _recorder(seen, "certificate", ("host.certificate",))
+    )
+    monkeypatch.setattr(
+        inventory, "VCenterRead",
+        lambda **kwargs: _recorder(seen, "vcenter", reader_module.VCENTER_KEYS, scope="vcenter"),
+    )
+    monkeypatch.setattr(
+        inventory, "HostTimeRead", lambda **kwargs: _recorder(seen, "time", ("host.time", "host.ntp"))
+    )
+
+
+async def test_four_host_read_limits_still_split_the_rest_equally(monkeypatch):
+    """読み取りが 4 つでも、上限は min(読み始め + 0.2T, 読み始め + 残り ÷ まだ読んでいない数, 0.95T)。"""
+    await add_center()
+    seen = []
+    _four_reads(monkeypatch, seen)
+    now = [7.0]
+    monkeypatch.setattr(inventory, "monotonic", lambda: now[0])
+    wire(monkeypatch, state_reader=_carry_extras)
+    settings = require_settings().model_copy(
+        update={
+            "inventory_sync_timeout_seconds": 100,
+            "inventory_state_time_enabled": True,
+            "inventory_state_expiry_enabled": True,
+        }
+    )
+    await inventory.sync_inventory(settings)
+    # 既定では 2 割（20 秒）が先に効く。vCenter の読み取りには、関係の観測の moid と種類を渡す。
+    assert seen == [
+        ("sensors", ["host"], 27.0),
+        ("certificate", ["host"], 27.0),
+        ("vcenter", {"vm": "VirtualMachine", "host": "HostSystem"}, 27.0),
+        ("time", ["host"], 27.0),
+    ]
+    seen.clear()
+    # 2 割が大きいときは、95 秒を 4・3・2・1 で割る（時計が進まないので）。
+    monkeypatch.setattr(inventory, "_HOST_READ_FRACTION", 2.0)
+    await inventory.sync_inventory(settings)
+    assert [deadline for _, _, deadline in seen] == [7 + 95 / 4, 7 + 95 / 3, 7 + 95 / 2, 7 + 95]
+    seen.clear()
+    # 構成が 0.8T（80 秒）まで使った回は、残り 15 秒を等分する（センサー 3.75 秒、時刻は 0.95T まで）。
+    monkeypatch.setattr(inventory, "_HOST_READ_FRACTION", 0.2)
+
+    def slow_config(*args, **kwargs):
+        now[0] = 87.0
+        return config()
+
+    monkeypatch.setattr(inventory, "read_inventory_config", slow_config)
+    now[0] = 7.0
+    await inventory.sync_inventory(settings)
+    assert [deadline for _, _, deadline in seen] == [87 + 15 / 4, 87 + 15 / 3, 87 + 15 / 2, 102.0]
+
+
+async def test_vcenter_read_runs_without_connected_hosts(monkeypatch):
+    """接続中のホストが 0 台の vCenter でも、vCenter 単位の読み取りはする。"""
+    await add_center()
+    seen = []
+    _four_reads(monkeypatch, seen)
+
+    def base(content, **_):
+        observation = _carry_extras(content)
+        del observation.entities["host"]
+        return observation
+
+    wire(monkeypatch, state_reader=base, objects={"vm": OBJECTS["vm"]})
+    await inventory.sync_inventory(
+        require_settings().model_copy(update={"inventory_state_expiry_enabled": True})
+    )
+    assert [name for name, _, _ in seen] == ["vcenter"]
+
+
+async def test_sync_saves_certificate_and_license_rows_with_the_vcenter_name(monkeypatch):
+    center = await add_center("vc-name")
+    until = datetime(2027, 1, 1, tzinfo=timezone.utc)
+
+    class Certificates(reader_module.HostCertificateRead):
+        def read(self, content, hosts, *, deadline):
+            values = {("host.certificate", ""): {"not_after": "2027-01-01T00:00:00Z", "status": "good"}}
+            return reader_module.HostReadOutcome(
+                {"host": reader_module.HostPatch(frozenset({"host.certificate"}), values)},
+                (), datetime.now(timezone.utc), 1, 0,
+            )
+
+    class Licenses(reader_module.VCenterRead):
+        def read(self, content, entities, *, deadline):
+            values = {
+                ("vcenter.license", "host"): {"license_name": "Evaluation Mode", "edition_key": "eval",
+                                              "evaluation": True, "target": "host", "entity_name": "esx",
+                                              "expires_at": reader_module.utc_text(until), "expiration": "date"},
+                ("vcenter.licenses", ""): {"assignments": 1},
+            }
+            return reader_module.HostReadOutcome(
+                {reader_module.VCENTER_MOID: reader_module.HostPatch(
+                    frozenset({"vcenter.license", "vcenter.licenses"}), values)},
+                ("vCenter の TLS の証明書を読めませんでした（テスト）。",), datetime.now(timezone.utc), 1, 1,
+            )
+
+    monkeypatch.setattr(inventory, "HostCertificateRead", Certificates)
+    monkeypatch.setattr(inventory, "VCenterRead", Licenses)
+
+    def base(content, **_):
+        observation = states()
+        observation.entities[reader_module.VCENTER_MOID] = reader_module.ObservedEntity(
+            "ServiceInstance", None, carry_over=set(reader_module.VCENTER_KEYS)
+        )
+        return observation
+
+    wire(monkeypatch, state_reader=base)
+    settings = require_settings().model_copy(
+        update={"inventory_state_expiry_enabled": True, "inventory_state_sensors_enabled": False}
+    )
+    await inventory.sync_inventory(settings)
+    rows = await _all_rows(center)
+    assert rows["host", "host.certificate", ""].value["not_after"] == "2027-01-01T00:00:00Z"
+    lic = rows[reader_module.VCENTER_MOID, "vcenter.license", "host"]
+    assert lic.entity_type == "ServiceInstance" and lic.entity_name == "vc-name"
+    assert (reader_module.VCENTER_MOID, "vcenter.certificate", "") not in rows
+    saved = await stored(center)
+    assert "TLS" in saved.status.state_last_warning
+    assert saved.status.state_object_count == 2
+
+    # 無効にした回は読まず、記録した行を残す（持ち越し）。
+    monkeypatch.setattr(inventory, "HostCertificateRead", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(inventory, "VCenterRead", Mock(side_effect=AssertionError))
+    await inventory.sync_inventory(settings.model_copy(update={"inventory_state_expiry_enabled": False}))
+    kept = await _all_rows(center)
+    assert kept["host", "host.certificate", ""].verified_at == rows["host", "host.certificate", ""].verified_at
+    assert (reader_module.VCENTER_MOID, "vcenter.license", "host") in kept
+
+
+async def test_vcenter_read_with_a_host_key_is_dropped_with_a_warning(monkeypatch):
+    """vCenter の読み取りがホストのキーを返したら、その読み取りだけを外して警告にする。"""
+    center = await add_center()
+
+    class Broken(reader_module.VCenterRead):
+        def read(self, content, entities, *, deadline):
+            values = {("host.certificate", ""): {"not_after": None, "status": "good"}}
+            return reader_module.HostReadOutcome(
+                {reader_module.VCENTER_MOID: reader_module.HostPatch(frozenset({"host.certificate"}), values)},
+                (), datetime.now(timezone.utc), 1, 0,
+            )
+
+    monkeypatch.setattr(inventory, "VCenterRead", Broken)
+    monkeypatch.setattr(inventory, "HostCertificateRead", lambda **kwargs: _recorder([], "certificate", ("host.certificate",)))
+    wire(monkeypatch, state_reader=_carry_extras)
+    await inventory.sync_inventory(
+        require_settings().model_copy(update={"inventory_state_expiry_enabled": True,
+                                              "inventory_state_sensors_enabled": False})
+    )
+    saved = await stored(center)
+    assert saved.status.state_last_error is None
+    assert "合わせられませんでした" in saved.status.state_last_warning

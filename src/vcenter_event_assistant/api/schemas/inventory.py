@@ -297,3 +297,57 @@ class HostAttentionResponse(EntityStateRecording):
     items: list[HostAttentionItem]
     total: int
     next_cursor: str | None
+
+
+# 証明書とライセンスの期限（Issue #565 の 2 つ目。計画書 3.9）。
+ExpirationKind = Literal["host_certificate", "license", "vcenter_certificate"]
+ExpirationState = Literal["expiring", "expired"]
+
+
+class ExpirationItem(BaseModel):
+    kind: ExpirationKind
+    # 要求の時刻で判定した結果（保存した値ではない）。
+    state: ExpirationState
+    vcenter_id: UUID
+    vcenter_name: str
+    # ホストの証明書はホストの moid、ライセンスと vCenter の証明書は ServiceInstance。
+    entity_moid: str
+    entity_type: str
+    # ServiceInstance の行は vCenter の名前。
+    entity_name: str
+    # ライセンスは割り当て先の entityId（vCenter は instanceUuid、ホスト・クラスタは moid）。ほかは空。
+    element: str
+    expires_at: datetime
+    # 期限までの日数（24 時間の区切りで切り捨て。切れた後は負）。
+    days_left: int
+    # ホストの証明書の、vCenter が判定した status（読んだときの値）。
+    certificate_status: str | None
+    license_name: str | None
+    edition_key: str | None
+    evaluation: bool | None
+    assignee_kind: str | None
+    assignee_name: str | None
+    verified_at: datetime
+    carried_over: bool
+
+
+class ExpirationRecording(EntityStateRecording):
+    vcenter_id: UUID
+    vcenter_name: str
+
+
+class ExpirationsResponse(BaseModel):
+    # 判定に使った日数（days を渡さなければ INVENTORY_STATE_EXPIRY_WARN_DAYS）。
+    warn_days: int
+    # INVENTORY_STATE_EXPIRY_ENABLED。無効の間は記録した値を返し続ける（読まないだけ）。
+    expiry_enabled: bool
+    # 判定に使った時刻。
+    evaluated_at: datetime
+    # 種類ごとの件数（kind で絞る前）。
+    counts: dict[ExpirationKind, int]
+    state_counts: dict[ExpirationState, int]
+    items: list[ExpirationItem]
+    total: int
+    next_cursor: str | None
+    # 対象の vCenter ごとの収集の記録（名前の順）。
+    vcenters: list[ExpirationRecording]

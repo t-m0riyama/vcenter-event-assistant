@@ -92,6 +92,36 @@ async def stored():
         return {(row.entity_name, row.key): row for row in rows if row.element == ""}, changes, status
 
 
+async def _check_vcenter_rows(host_names):
+    """vCenter 単位の行（Issue #565 の 2 つ目）。vcsim の割り当てはすべて評価版で、期限の項目は無い。"""
+    async with session_scope() as session:
+        rows = (
+            await session.scalars(
+                select(InventoryEntityState).where(InventoryEntityState.moid == "ServiceInstance")
+            )
+        ).all()
+    assert rows and all(row.entity_type == "ServiceInstance" and row.entity_name == "vcsim" for row in rows)
+    by_key = {}
+    for row in rows:
+        by_key.setdefault(row.key, []).append(row)
+    licenses = by_key["vcenter.license"]
+    targets = sorted(row.value["target"] for row in licenses)
+    # entityId は vCenter が instanceUuid、ホストが moid、vSAN のクラスタがクラスタの moid。
+    assert targets == sorted(["vcenter", "cluster", *["host"] * len(host_names)])
+    for row in licenses:
+        assert row.value["evaluation"] is True and row.value["edition_key"] == "eval"
+        assert row.value["expiration"] == "none" and row.value["expires_at"] is None
+        assert "licenseKey" not in row.value and "license_key" not in row.value
+    (summary,) = by_key["vcenter.licenses"]
+    assert summary.value["assignments"] == len(licenses)
+    assert summary.value["dated"] == 0 and summary.value["unassigned"] == 0
+    # vCenter の TLS の証明書は、溜めた接続のソケットから読める（検証を無効にした接続でも DER は返る）。
+    (certificate,) = by_key["vcenter.certificate"]
+    assert certificate.value["source"] == "tls_peer" and certificate.value["not_after"].endswith("Z")
+    # vcsim の評価版のキー（0 が並ぶ）は保存しない。
+    assert not any("00000-00000" in repr(row.value) for row in rows)
+
+
 async def test_vcsim_sync_records_current_states_and_power_off_change(vcsim, monkeypatch):
     def connect(**kwargs):
         return SmartConnect(
@@ -130,8 +160,14 @@ async def test_vcsim_sync_records_current_states_and_power_off_change(vcsim, mon
     for name in host_names:
         assert {key for n, key in rows if n == name} == {
             "host.boot", "host.maintenance", "host.connection", "host.overall_status", "host.sensors",
-            "host.ntp",
+            "host.ntp", "host.certificate",
         }
+        # ホストの証明書（Issue #565 の 2 つ目）: vcsim はホストごとに別の CertificateManager を返し、
+        # certificateInfo の status は unknown。subject と issuer は保存しない。
+        certificate = rows[name, "host.certificate"].value
+        assert set(certificate) == {"not_after", "status"}
+        assert certificate["status"] == "unknown"
+        assert certificate["not_after"].endswith("Z")
         # vcsim は config.dateTimeInfo を返さない（サーバーは不明）。ntpd のサービスは止まっている。
         assert rows[name, "host.ntp"].value == {
             "protocol": None, "servers": None, "server_count": None,
@@ -177,6 +213,7 @@ async def test_vcsim_sync_records_current_states_and_power_off_change(vcsim, mon
         assert recorded + summary["non_hardware_sensors"] == summary["numeric_sensors"]
     assert rows["DC0_H0_VM0", "vm.power"].value == {"power_state": "poweredOn"}
     assert rows["DC0_H0_VM1", "vm.snapshots"].value == {"count": 0, "oldest_created_at": None}
+    await _check_vcenter_rows(host_names)
 
     govc(vcsim, "vm.power", "-off", "-force", "DC0_H0_VM0")
     govc(vcsim, "snapshot.create", "-vm", "DC0_H0_VM1", "vea-test")
