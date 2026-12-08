@@ -5,7 +5,7 @@ import type { MetricsFocus } from './hooks/metricsReplay'
 import { useAppConfig } from './hooks/useAppConfig'
 import { useAttentionStatus } from './hooks/useAttentionStatus'
 import { useAppTabHashSync } from './hooks/useAppTabHashSync'
-import { buildAppHash, parseAppHash } from './routing/appHashRouting'
+import { buildAppHash, parseAppHash, TAB_ROW_IDS } from './routing/appHashRouting'
 import { LogsPanel } from './panels/logs/LogsPanel'
 import { EventsPanel } from './panels/events/EventsPanel'
 import { ChatSamplePromptsPanel } from './panels/settings/ChatSamplePromptsPanel'
@@ -49,6 +49,11 @@ const ChatPanel = lazy(async () => {
   return { default: m.ChatPanel }
 })
 
+const EntityDetailPanel = lazy(async () => {
+  const m = await import('./panels/entity/EntityDetailPanel')
+  return { default: m.EntityDetailPanel }
+})
+
 const TimelinePanel = lazy(async () => {
   const m = await import('./panels/timeline/TimelinePanel')
   return { default: m.TimelinePanel }
@@ -76,6 +81,15 @@ type SettingsSubTabConfig = {
 
 /** 認証の管理（admin のみ、認証が有効なときだけ出す）の設定サブタブ。 */
 const AUTH_ADMIN_SUB_TABS: ReadonlySet<SettingsSubTabId> = new Set(['users', 'directories'])
+
+/** hashchange の URL からハッシュを取り出す。読めなければ null。 */
+function hashOfUrl(url: string): string | null {
+  try {
+    return new URL(url).hash || '#/summary'
+  } catch {
+    return null
+  }
+}
 
 function initialMountedMainTabs(): Set<MainTabId> {
   return new Set([parseAppHash(window.location.hash).tab])
@@ -106,6 +120,8 @@ export default function App() {
   const [chatHandoffNonce, setChatHandoffNonce] = useState(0)
   const [appErr, setAppErr] = useState<string | null>(null)
   const [showHelp, setShowHelp] = useState(false)
+  /** 対象の詳細に入る直前の画面の URL（Issue #553 の計画書 2.3）。URL を直接開いたときは null（「戻る」は概要へ）。 */
+  const entityReturnHash = useRef<string | null>(null)
   const { retention, configLoading } = useAppConfig(setAppErr)
   const { me, hasRole } = useAuth()
   const canChat = hasRole('operator')
@@ -146,6 +162,22 @@ export default function App() {
       setMetricsReplaySource(null)
     }
   }, [tab])
+
+  useEffect(() => {
+    const rememberReturn = (event: HashChangeEvent) => {
+      if (parseAppHash(window.location.hash).tab !== 'entity') return
+      const previous = hashOfUrl(event.oldURL)
+      // 詳細画面の中で対象を移ったときは、最初に入る前の画面を覚えたままにする
+      if (previous !== null && parseAppHash(previous).tab !== 'entity') entityReturnHash.current = previous
+    }
+    window.addEventListener('hashchange', rememberReturn)
+    return () => window.removeEventListener('hashchange', rememberReturn)
+  }, [])
+
+  const backFromEntity = useCallback(() => {
+    window.location.hash = entityReturnHash.current ?? buildAppHash('summary')
+    setShowHelp(false)
+  }, [])
 
   const ensureMainTabMounted = (id: MainTabId) => {
     setMountedMainTabs((prev) => (prev.has(id) ? prev : new Set(prev).add(id)))
@@ -302,8 +334,20 @@ export default function App() {
           </Suspense>
         ),
       },
+      {
+        // タブの並びには出さない（URL `#/entity/...` で開く。Issue #553）
+        id: 'entity',
+        label: '対象の詳細',
+        panelLabel: '対象の詳細',
+        render: (_onError, active) => (
+          <Suspense fallback={<p className="hint">対象の詳細を読み込み中…</p>}>
+            <EntityDetailPanel active={active} onBack={backFromEntity} />
+          </Suspense>
+        ),
+      },
     ],
     [
+      backFromEntity,
       canChat,
       canManageDiagnostics,
       clearSnapshotToOpen,
@@ -448,7 +492,9 @@ export default function App() {
 
         <MainTabNavigation
           items={[
-            ...visibleMainTabs.map(({ id, label }) => ({ id, label, attention: tabAttention[id] })),
+            ...visibleMainTabs
+              .filter(({ id }) => TAB_ROW_IDS.includes(id))
+              .map(({ id, label }) => ({ id, label, attention: tabAttention[id] })),
             { id: 'settings', label: '設定' },
           ]}
           activeTab={tab}

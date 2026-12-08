@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 
 import type { MainTabId } from '../components/main-tab-icons'
 import type { SettingsSubTabId } from '../components/settings-subtab-icons'
-import { parseAppHash, replaceAppHash } from '../routing/appHashRouting'
+import { buildAppHash, parseAppHash, replaceAppHash } from '../routing/appHashRouting'
 
 /**
  * メインタブと設定サブタブを URL ハッシュ（`#/events` 等）と双方向同期する。
@@ -32,7 +32,12 @@ export function useAppTabHashSync() {
   }, [])
 
   const setTab = useCallback((next: MainTabId) => {
-    replaceAppHash(next, settingsSubTab)
+    if (parseAppHash(window.location.hash).tab === 'entity' && next !== 'entity') {
+      // 対象の詳細からタブへ移るときは履歴に積む（ブラウザの戻るで詳細画面に帰れるように。Issue #553 の計画書 2.3）
+      window.location.hash = buildAppHash(next, settingsSubTab)
+    } else {
+      replaceAppHash(next, settingsSubTab)
+    }
     setTabState(next)
   }, [settingsSubTab])
 

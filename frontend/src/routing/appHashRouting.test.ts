@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { buildAppHash, parseAppHash } from './appHashRouting'
+import { buildAppHash, MAIN_TAB_IDS, parseAppHash, TAB_ROW_IDS } from './appHashRouting'
 
 describe('parseAppHash', () => {
   it('defaults to summary when hash is empty', () => {
@@ -43,5 +43,24 @@ describe('buildAppHash', () => {
     expect(buildAppHash('events')).toBe('#/events')
     expect(buildAppHash('settings', 'alerts')).toBe('#/settings/alerts')
     expect(buildAppHash('settings', 'plugins')).toBe('#/settings/plugins')
+  })
+
+  it('対象の詳細は URL をパネルが持つので、概要の URL を返す', () => {
+    expect(buildAppHash('entity')).toBe('#/summary')
+  })
+})
+
+describe('対象の詳細（並びに出さないタブ）', () => {
+  it('#/entity/<vCenter>/<moid> を entity のタブにする（対象は返さない）', () => {
+    expect(parseAppHash('#/entity/11111111-1111-4111-8111-111111111111/host-10?range=6h'))
+      .toEqual({ tab: 'entity', settingsSubTab: 'general' })
+    // 読めない URL も対象の詳細で開き、理由を出す（概要に戻さない）
+    expect(parseAppHash('#/entity')).toEqual({ tab: 'entity', settingsSubTab: 'general' })
+  })
+
+  it('タブの並び（MAIN_TAB_IDS）には入るが、並びに出すタブには入らない', () => {
+    expect(MAIN_TAB_IDS).toContain('entity')
+    expect(TAB_ROW_IDS).not.toContain('entity')
+    expect(TAB_ROW_IDS).toEqual(MAIN_TAB_IDS.filter((id) => id !== 'entity'))
   })
 })

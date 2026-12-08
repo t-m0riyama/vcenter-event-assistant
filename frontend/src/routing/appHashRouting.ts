@@ -12,7 +12,13 @@ export const MAIN_TAB_IDS: readonly MainTabId[] = [
   'digests',
   'chat',
   'settings',
+  'entity',
 ] as const
+
+/**
+ * タブの並びに出すタブ。対象の詳細（`entity`）は URL で開く画面で、並びには出さない（Issue #553 の計画書 2.2）。
+ */
+export const TAB_ROW_IDS: readonly MainTabId[] = MAIN_TAB_IDS.filter((id) => id !== 'entity')
 
 export const SETTINGS_SUB_TAB_IDS: readonly SettingsSubTabId[] = [
   'general',
@@ -75,6 +81,10 @@ export function parseAppHash(hash: string): ParsedAppHash {
 export function buildAppHash(tab: MainTabId, settingsSubTab: SettingsSubTabId = 'general'): string {
   if (tab === 'settings') {
     return `#/settings/${settingsSubTab}`
+  }
+  // 対象の詳細の URL（vCenter と moid）は詳細画面のパネルが持つ。ここでは作れないので概要にする
+  if (tab === 'entity') {
+    return '#/summary'
   }
   return `#/${tab}`
 }

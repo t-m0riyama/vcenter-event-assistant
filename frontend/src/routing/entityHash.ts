@@ -1,0 +1,89 @@
+import { TIMELINE_ROLLING_PRESETS, type TimelineRange } from './timelineHash'
+
+/** 対象の詳細の URL の接頭辞（Issue #553）。 */
+export const ENTITY_HASH_PREFIX = '#/entity'
+
+/** 期間のプリセット。タイムラインと同じものを使う（計画書 3 章）。 */
+export type EntityRangeKey = (typeof TIMELINE_ROLLING_PRESETS)[number]['key']
+export const DEFAULT_ENTITY_RANGE: EntityRangeKey = '24h'
+
+/** 詳細画面が扱う種類の区分（計画書 1.1 の 7 つの種類の名前から決める）。 */
+export type EntityKind = 'vm' | 'host' | 'datastore' | 'cluster' | 'network'
+
+const ENTITY_KINDS: Readonly<Record<string, EntityKind>> = {
+  VirtualMachine: 'vm',
+  HostSystem: 'host',
+  Datastore: 'datastore',
+  ClusterComputeResource: 'cluster',
+  Network: 'network',
+  DistributedVirtualPortgroup: 'network',
+  OpaqueNetwork: 'network',
+}
+
+/** 種類の名前から区分を返す。範囲外の種類（フォルダ・データセンターなど）と不明は null。入口のリンクの判定にも使う。 */
+export function entityKindOf(entityType: string | null | undefined): EntityKind | null {
+  if (!entityType) return null
+  return Object.hasOwn(ENTITY_KINDS, entityType) ? ENTITY_KINDS[entityType] : null
+}
+
+/** moid の長さの上限（API の `entity_moid` と同じ）。 */
+const MOID_MAX_LENGTH = 256
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function isRangeKey(value: string): value is EntityRangeKey {
+  return TIMELINE_ROLLING_PRESETS.some((preset) => preset.key === value)
+}
+
+/** タイムラインの期間を詳細画面へ渡す期間にする。直近のプリセットだけを渡し、固定の期間は null（詳細画面の既定で開く）。 */
+export function entityRangeOf(range: TimelineRange): EntityRangeKey | null {
+  if (range.mode !== 'rolling') return null
+  return TIMELINE_ROLLING_PRESETS.find((preset) => preset.durationMs === range.durationMs)?.key ?? null
+}
+
+/** 対象の詳細の URL。期間は渡したときだけ付ける（省くと 24h で開く）。 */
+export function entityDetailHash(target: { vcenterId: string; moid: string; range?: EntityRangeKey | null }): string {
+  const base = `${ENTITY_HASH_PREFIX}/${encodeURIComponent(target.vcenterId)}/${encodeURIComponent(target.moid)}`
+  return target.range ? `${base}?range=${target.range}` : base
+}
+
+export type ParsedEntityHash =
+  | {
+    readonly ok: true
+    readonly vcenterId: string
+    readonly moid: string
+    readonly range: EntityRangeKey
+    /** 知らない期間を 24h に直したときの理由。 */
+    readonly rangeIssue: string | null
+  }
+  | { readonly ok: false; readonly reason: string }
+
+function decode(value: string): string {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+/** 対象の詳細の URL を読む。対象の詳細の URL でなければ null、読めなければ理由を返す（概要には戻さない）。 */
+export function entityFromHash(hash: string): ParsedEntityHash | null {
+  const match = /^#\/entity(?:\/([^/?#]*))?(?:\/([^?#]*))?(?:\?([^#]*))?$/.exec(hash)
+  if (!match) return null
+  const vcenterId = decode(match[1] ?? '')
+  const moid = decode(match[2] ?? '')
+  if (!UUID_RE.test(vcenterId)) return { ok: false, reason: 'vCenter の ID が UUID の形ではありません。' }
+  if (moid === '') return { ok: false, reason: '対象の moid がありません。' }
+  if (moid.length > MOID_MAX_LENGTH) return { ok: false, reason: `対象の moid が ${MOID_MAX_LENGTH} 文字を超えています。` }
+  const rawRange = new URLSearchParams(match[3] ?? '').get('range')
+  if (rawRange === null || rawRange === '') {
+    return { ok: true, vcenterId, moid, range: DEFAULT_ENTITY_RANGE, rangeIssue: null }
+  }
+  if (isRangeKey(rawRange)) return { ok: true, vcenterId, moid, range: rawRange, rangeIssue: null }
+  return {
+    ok: true,
+    vcenterId,
+    moid,
+    range: DEFAULT_ENTITY_RANGE,
+    rangeIssue: `期間の指定（${rawRange}）は使えないため、直近 24 時間で表示しています。`,
+  }
+}

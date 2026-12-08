@@ -16,6 +16,8 @@ export type MainTabId =
   | 'timeline'
   | 'incidents'
   | 'settings'
+  /** 対象の詳細（Issue #553）。タブの並びには出さない（URL `#/entity/...` で開く）。 */
+  | 'entity'
 
 /**
  * メインタブ用の装飾アイコン（`currentColor` でテーマに追従。スクリーンリーダーからは隠す）。
@@ -77,6 +79,14 @@ export function MainTabIcon({ tabId }: { readonly tabId: MainTabId }): ReactElem
           <circle cx="4.5" cy="8" r="1.25" />
           <circle cx="8" cy="8" r="1.25" />
           <circle cx="11.5" cy="8" r="1.25" />
+        </TabButtonSvgIcon>
+      )
+    case 'entity':
+      // タブの並びには出さないが、型のために割り当てる（対象を表す箱）
+      return (
+        <TabButtonSvgIcon>
+          <rect x="3" y="3" width="10" height="10" rx="1.25" />
+          <path d="M6 7h4M6 10h4" />
         </TabButtonSvgIcon>
       )
     case 'incidents':
