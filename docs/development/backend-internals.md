@@ -144,7 +144,7 @@ Issue #564 の状態の記録は、構成の記録（`inventory_config_states`�
   4. `_save_config` が従来どおり構成を待って保存する。
   - スレッドは `_ConfigFuture` だけが持ち、`_reads` の枠はスレッドが生きている間は空けない（状態の `Future` はスレッドを持たない）。状態が時間切れになってもスレッドは状態を読み続け、その後に構成も読む（結果は誰も待たない）。
   - 関係の読み取り自体が失敗した回は、`_record_failure` が状態の列にも同じ失敗を書く（`INVENTORY_STATE_ENABLED` のときだけ。構成の列の扱いと同じ）。無効のときは読まず、保存せず、`state_*` の列にも書かない。
-  - モックモードでは `mocks/mock_inventory.py` の `mock_entity_states` を使う（30 分ごとに 1 台の VM の電源とスナップショットの数が入れ替わる）。
+  - モックモードでは `mocks/mock_inventory.py` の `mock_entity_states` を使う（30 分ごとに 1 台の VM の電源とスナップショットの数が入れ替わる。3 台目の VM は時刻によらず Tools が動いていない状態で、要注意の VM の API に必ず 1 台出る）。
   - スレッドの中の `_log_state_read` が、読み取りのたびにかかった秒数・取り分・VM とホストの件数を INFO で残す（`inventory state read vcenter_id=… elapsed_seconds=… share_seconds=… vms=… hosts=…`。失敗は `inventory state read failed … error=<型>`）。
 - **締め切りの配り方（PR D）:** `T = INVENTORY_SYNC_TIMEOUT_SECONDS`、スレッドの開始の時刻を `t0`、状態の読み始めの時刻を `ts` とすると、構成の締め切りは `deadline = t0 + 0.8T`（従来どおり、状態が使った時間を含む絶対時刻）、状態の取り分は `share_deadline = min(ts + 0.2T, deadline)` である（`_STATE_DEADLINE_FRACTION`）。非同期の側の待ち合わせは、関係・状態・構成のどれも `expires = 開始 + T` までの残りで打ち切る。状態を構成より前に読むので、構成の段 2 が締め切りを使い切る夜（初回の同期や毎晩のスナップショット）でも、状態は先に読める。
   - 取り分が効くのはページの間（`_retrieve` がページを要求する前）だけである。1 ページの応答を待つ間は打ち切れない。読み終えた結果は、取り分を超えても `deadline` の内なら保存して警告を残す（取り分を超えた結果を捨てても構成の時間は戻らず、状態が毎回失敗し続けるだけなので。PR D のレビューで変更）。
