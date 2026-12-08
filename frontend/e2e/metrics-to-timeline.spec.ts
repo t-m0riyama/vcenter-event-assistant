@@ -56,7 +56,8 @@ test('ホストを選んで最大値の時刻のリンクを Enter で開くと�
   const target = panel.getByRole('combobox', { name: '対象', exact: true })
   // 選べない間も、理由が読み上げられるよう Tab で届く（disabled にせず aria-disabled）
   await expect(target).toHaveAttribute('aria-disabled', 'true')
-  await expect(target).toBeEnabled()
+  // Playwright の toBeEnabled は aria-disabled も押せないとみなすので、disabled の属性が無いことで確かめる
+  await expect(target).not.toHaveAttribute('disabled')
   await target.focus()
   await expect(target).toBeFocused()
   await expect(target.locator('option:checked')).toHaveText('vCenter を選ぶと選べます')
