@@ -36,7 +36,8 @@ from vcenter_event_assistant.services.entity_state import (
 NOW = datetime(2026, 12, 8, tzinfo=timezone.utc)
 JST = timezone(timedelta(hours=9))
 VM_KEYS = {"vm.power", "vm.tools", "vm.heartbeat", "vm.snapshots"}
-HOST_KEYS = {"host.boot", "host.maintenance", "host.connection"}
+HOST_SENSOR_KEYS = {"host.sensors", "host.sensor", "host.hardware_status"}
+HOST_KEYS = {"host.boot", "host.maintenance", "host.connection", "host.overall_status", *HOST_SENSOR_KEYS}
 
 
 def tree(created, *children):
@@ -63,6 +64,7 @@ def host_props(**overrides):
         "runtime.connectionState": "connected",
         "runtime.bootTime": datetime(2026, 12, 1, 3, tzinfo=timezone.utc),
         "runtime.inMaintenanceMode": False,
+        "overallStatus": "green",
     }
     props.update(overrides)
     return props
@@ -105,6 +107,7 @@ def test_paths_match_the_plan_and_the_probe():
     assert ENTITY_STATE_PATHS == {
         vim.VirtualMachine: VM_STATE_PATHS,
         vim.HostSystem: HOST_STATE_PATHS,
+        vim.Datastore: ("name", "overallStatus"),
     }
     assert "snapshot" in VM_STATE_PATHS and "guestHeartbeatStatus" in VM_STATE_PATHS
 
@@ -124,8 +127,10 @@ def test_connected_powered_on_vm_and_host_are_recorded_as_read():
         ("host.boot", ""): {"boot_time": "2026-12-01T03:00:00Z"},
         ("host.maintenance", ""): {"in_maintenance": False},
         ("host.connection", ""): {"connection_state": "connected"},
+        ("host.overall_status", ""): {"status": "green"},
     }
-    assert not host.carry_over and not host.cleared
+    # センサーは別の要求で読む。読む前は持ち越しで始まる（Issue #561）。
+    assert host.carry_over == HOST_SENSOR_KEYS and not host.cleared
 
 
 def test_pyvmomi_enum_values_become_plain_strings():
@@ -176,9 +181,9 @@ _TABLE = [
     ("host", "runtime.inMaintenanceMode", "none", {"host.maintenance": "carry"}),
     # host.connection: 持ち越さない。今の値を消し（cleared）、警告を残す。接続が分からないので、
     # ほかのキーは接続していない対象と同じく持ち越す。
-    ("host", "runtime.connectionState", "absent", {"host.connection": "cleared", "host.boot": "carry", "host.maintenance": "carry"}),
-    ("host", "runtime.connectionState", "missing", {"host.connection": "cleared", "host.boot": "carry", "host.maintenance": "carry"}),
-    ("host", "runtime.connectionState", "none", {"host.connection": "cleared", "host.boot": "carry", "host.maintenance": "carry"}),
+    ("host", "runtime.connectionState", "absent", {"host.connection": "cleared", "host.boot": "carry", "host.maintenance": "carry", "host.overall_status": "carry"}),
+    ("host", "runtime.connectionState", "missing", {"host.connection": "cleared", "host.boot": "carry", "host.maintenance": "carry", "host.overall_status": "carry"}),
+    ("host", "runtime.connectionState", "none", {"host.connection": "cleared", "host.boot": "carry", "host.maintenance": "carry", "host.overall_status": "carry"}),
 ]
 
 
@@ -206,6 +211,9 @@ def test_prop_set_absent_missing_set_and_none_follow_the_table(kind, path, how, 
             assert key in entity.cleared, key
         elif want is not None:
             assert entity.values[key, ""] == want, key
+        elif key in baseline.carry_over:
+            # センサーのキーは、別の要求で読むまで持ち越し（Issue #561）。
+            assert key in entity.carry_over, key
         else:
             # 表で触れていないキーは、ふつうの値のまま。
             assert entity.values[key, ""] == baseline.values[key, ""], key
@@ -331,7 +339,7 @@ def test_disconnected_vm_carries_every_key(connection):
 def test_disconnected_host_carries_all_but_the_connection(connection):
     host = entity_of(host_row(**{"runtime.connectionState": connection, "runtime.bootTime": None}))
     assert host.values == {("host.connection", ""): {"connection_state": connection}}
-    assert host.carry_over == {"host.boot", "host.maintenance"}
+    assert host.carry_over == HOST_KEYS - {"host.connection"}
     assert not host.cleared
 
 
@@ -381,7 +389,7 @@ def test_templates_and_other_types_are_not_entities():
     observation = normalize(
         vm_row("template-1", **{"summary.config.template": True}),
         vm_row("vm-1", drop=["summary.config.template"]),
-        PropertyRow(vim.Datastore("ds-1"), {"name": "ds"}, set()),
+        PropertyRow(vim.Network("net-1"), {"name": "net"}, set()),
     )
     assert set(observation.entities) == {"vm-1"}
 
@@ -515,10 +523,11 @@ def test_read_serializes_the_request_with_the_shared_paths(serialize_retrieve_ca
     assert {p.type._wsdlName: list(p.pathSet) for p in spec.propSet} == {
         "VirtualMachine": list(VM_STATE_PATHS),
         "HostSystem": list(HOST_STATE_PATHS),
+        "Datastore": ["name", "overallStatus"],
     }
     assert all(isinstance(p.pathSet, list) for p in spec.propSet)
     content.viewManager.CreateContainerView.assert_called_once_with(
-        content.rootFolder, [vim.VirtualMachine, vim.HostSystem], True
+        content.rootFolder, [vim.VirtualMachine, vim.HostSystem, vim.Datastore], True
     )
     assert observation.instance_uuid == "instance"
     assert observation.observed_at == NOW
@@ -574,13 +583,15 @@ def test_targets_seen_by_relations_but_missing_from_the_state_reply_are_carried(
         "ds-1": InventoryObjectData("Datastore", "ds"),
     }
     carry_over_unreported(observation, objects)
-    assert set(observation.entities) == {"vm-1", "vm-2", "host-1", "host-2"}
+    # データストアも持ち越す（overallStatus。Issue #561）が、数えず警告にも出さない。
+    assert set(observation.entities) == {"vm-1", "vm-2", "host-1", "host-2", "ds-1"}
+    assert observation.entities["ds-1"].carry_over == {"datastore.overall_status"}
     vm = observation.entities["vm-2"]
     assert (vm.entity_type, vm.name) == ("VirtualMachine", "vm2")
     assert vm.carry_over == VM_KEYS and not vm.values and not vm.cleared
     host = observation.entities["host-2"]
     assert (host.entity_type, host.name) == ("HostSystem", "esx2")
-    assert host.carry_over == {"host.boot", "host.maintenance"}
+    assert host.carry_over == HOST_KEYS - {"host.connection"}
     assert host.cleared == {"host.connection"} and not host.values
     assert observation.warnings == [
         "関係の読み取りでは見えたのに状態の応答に無かった VM が 1 台、ホストが 1 台あり、"
