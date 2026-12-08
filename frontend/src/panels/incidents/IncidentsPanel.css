@@ -81,6 +81,37 @@
   white-space: nowrap;
 }
 
+/* 紐付けたログの本文（Issue #548）。ログは空白の無い長い 1 行が多いので、折り返してページを横に広げない。 */
+.incident-log-message {
+  margin-block: var(--spacing-2);
+}
+
+.incident-log-message > summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+/*
+ * 見た目（文字の大きさ・余白・角・地の色・折り返し）はログのタブの本文（.logs-panel pre）にそろえる。ログのタブの CSS は
+ * この画面では読まれない。高さの上限だけは、詳細に何件も並ぶので、ログのタブ（32rem）より低い 18rem にする。
+ */
+.incident-log-message > pre {
+  font-size: var(--font-size-footnote);
+  margin-block: var(--spacing-2) 0;
+  padding: var(--spacing-2);
+  border-radius: var(--radius-control);
+  background: var(--color-background-secondary);
+  max-block-size: 18rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 一覧の紐付けの件数は、種類ごと（「ログ 3 /」）の途中で折り返さない。 */
+.incident-link-count {
+  white-space: nowrap;
+}
+
 .incident-list-title,
 .incident-list-title:visited {
   color: var(--color-accent-text);

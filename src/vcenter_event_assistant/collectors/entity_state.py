@@ -928,6 +928,11 @@ class SensorPages:
 
 _NEVER = datetime.min.replace(tzinfo=timezone.utc)
 
+# 前回失敗したホスト（suspect）に残す、上限までの残りの時間の割合。健全なホストは残りの時間の
+# 3/4 まで読み、その後の 1/4 以上で suspect を 1 台ずつ読む（健全なホストが上限を使い切る
+# 環境でも suspect を読み直し、suspect が多くても健全なホストを飢えさせない）。
+HOST_READ_SUSPECT_SHARE = 0.25
+
 
 @dataclass
 class HostSensorRead:
@@ -946,7 +951,11 @@ class HostSensorRead:
     keys: tuple[str, ...] = HOST_SENSOR_KEYS
 
     def order(self, hosts: Iterable[str]) -> list[str]:
-        """読む順。前回読めた時刻の古い順で、前回失敗したホスト（``suspect``）は最後。"""
+        """読む順。前回読めた時刻の古い順で、前回失敗したホスト（``suspect``）は最後。
+
+        suspect の ``last_read`` には失敗した時刻が混ざっているので、suspect の中でも失敗の古い順に
+        回る（また失敗すれば時刻が新しくなり、後ろに回る）。
+        """
         return sorted(
             hosts,
             key=lambda moid: (
@@ -957,15 +966,29 @@ class HostSensorRead:
         )
 
     def read(self, content: Any, hosts: Sequence[str], *, deadline: float) -> HostReadOutcome:
+        """健全なホストを 20 台ずつ読み、その後に suspect を古い順に 1 台ずつ読む。
+
+        suspect があるときは、健全なホストの読み取りを上限までの残りの時間の
+        ``1 - HOST_READ_SUSPECT_SHARE`` で止め、残りを suspect に使う。健全なホストを読み切れなかった
+        回でも suspect は読む（接続そのものの失敗で打ち切ったときだけ読まない）。
+        """
         pages = SensorPages(hosts)
         ordered = self.order(hosts)
         healthy = [moid for moid in ordered if moid not in self.suspect]
         suspects = [moid for moid in ordered if moid in self.suspect]
+        healthy_deadline = deadline
+        if suspects:
+            healthy_deadline = deadline - (deadline - monotonic()) * HOST_READ_SUSPECT_SHARE
         try:
             result = read_host_pages(
-                content, healthy, HOST_SENSOR_PATHS, deadline=deadline, on_page=pages.add
+                content,
+                healthy,
+                HOST_SENSOR_PATHS,
+                deadline=healthy_deadline,
+                on_page=pages.add,
             )
-            if suspects and result.complete and result.error is None:
+            if suspects and result.error is None:
+                healthy_complete = result.complete
                 rest = read_host_pages(
                     content,
                     suspects,
@@ -975,7 +998,8 @@ class HostSensorRead:
                     page_size=1,
                 )
                 result.failed.update(rest.failed)
-                result.complete, result.error = rest.complete, rest.error
+                result.complete = healthy_complete and rest.complete
+                result.error = rest.error
         except Exception as exc:
             return pages.outcome(complete=False, error=exc)
         return pages.outcome(
@@ -1309,15 +1333,31 @@ class HostTimeRead:
         )
 
     def read(self, content: Any, hosts: Sequence[str], *, deadline: float) -> HostReadOutcome:
-        pages = _TimePages(self, content, hosts, deadline)
+        """健全なホストを 20 台ずつ読み、その後に suspect（前回失敗・遅かったホスト）を 1 台ずつ読む。
+
+        suspect の取り分はセンサーと同じ（``HOST_READ_SUSPECT_SHARE``）。時刻の読み取りは、前段の
+        ページを受け取るたびにそのページのホストへ 1 台ずつ問い合わせる（``_TimePages.add``）ので、
+        健全なホストの段の期限（前段の要求と、ホストごとの問い合わせの前の確かめの両方）を上限までの
+        残りの ``1 - HOST_READ_SUSPECT_SHARE`` にし、残りを suspect に使う。suspect は 1 台の問い合わせが
+        遅い・失敗したホストなので、健全なホストに混ぜず、時間を分けて読む。健全なホストを読み切れ
+        なかった回でも suspect は読む。打ち切り（続けて 3 台の失敗・前段の接続の失敗）と vCenter の
+        時刻の失敗のときは読まない。
+        """
+        healthy_deadline = deadline
         ordered = self.order(hosts)
         healthy = [moid for moid in ordered if moid not in self.suspect]
         suspects = [moid for moid in ordered if moid in self.suspect]
+        if suspects:
+            healthy_deadline = deadline - (deadline - monotonic()) * HOST_READ_SUSPECT_SHARE
+        pages = _TimePages(self, content, hosts, healthy_deadline)
         try:
             result = read_host_pages(
-                content, healthy, HOST_TIME_PATHS, deadline=deadline, on_page=pages.add
+                content, healthy, HOST_TIME_PATHS, deadline=healthy_deadline, on_page=pages.add
             )
-            if suspects and result.complete and result.error is None:
+            if suspects and result.error is None:
+                healthy_complete = result.complete and not pages.timed_out
+                # 健全なホストの段の「上限超え」は suspect の段の問い合わせを止めない。
+                pages.deadline, pages.timed_out = deadline, False
                 rest = read_host_pages(
                     content,
                     suspects,
@@ -1327,7 +1367,8 @@ class HostTimeRead:
                     page_size=1,
                 )
                 result.failed.update(rest.failed)
-                result.complete, result.error = rest.complete, rest.error
+                result.complete = healthy_complete and rest.complete
+                result.error = rest.error
         except Exception as exc:
             return pages.outcome(complete=False, error=exc)
         for moid, exc in result.failed.items():

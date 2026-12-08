@@ -166,7 +166,7 @@ Issue #564 の状態の記録は、構成の記録（`inventory_config_states`�
   - 要素は `id:{id}` か `{sensorType}/{name}`（各 200 文字で切る）、ハードウェアは `{memory|cpu|storage}/{name}`。番号を付ける前と上限で切る前に並べる（応答の順に依らない）。重複には `#2`・`#3` を付け（件数は INFO のログだけ）、キーごとに 1 ホスト 1,000 要素まで（`MAX_ELEMENTS_PER_KEY`。件数を警告に出す）。文字列は C0 の制御文字と DEL を除いてから 200 文字で切る（`_cut`。PostgreSQL は NUL を持てない）。`sensorType` が除外リスト（`NON_HARDWARE_SENSOR_TYPES`。前後の空白を除き小文字で比べる。今は `software components`）に当たるセンサーだけを要素にせず、`non_hardware_sensors` に数える。列挙値に無いほかの種類は、文字列をそのまま記録する（判定は `is_non_hardware_sensor_type`。道具と共有）。`fru`・`timeStamp`・`operationalInfo`・`ElementDescription` のラベルは保存しない。
   - テストは pyVmomi の本物の型を作り、SOAP の 8.0.3 の版で直列化し直してから正規化する（既定の版 2.5 では `NumericSensorInfo.id` が落ちる）。`tests/collectors/test_entity_state_sensors.py`。
   - `_log_state_read` の行に `datastores=…` を足した。追加の読み取りは `_log_host_read` が `inventory host read vcenter_id=… read=sensors elapsed_seconds=… limit_seconds=… hosts=… read_hosts=… elements=…` を残す。
-  - `read_host_pages` は、`ManagedObjectNotFound` 以外の例外になった要求を 1 台ずつ読み直し、失敗したホストを `HostPagesResult.failed` に入れて次の要求へ進む。1 台ずつの読み直しが `HOST_READ_MAX_CONSECUTIVE_FAILURES`（3）台続けて失敗したら `error` で打ち切る。失敗したホストは `HostReadOutcome.failed` に載り、読み取りのスレッドが `_remember_host_read_failures` でプロセスの中の `_host_read_failures` に時刻を覚える。`_host_reads` は、その時刻を `last_read` に混ぜ、覚えているホストを `suspect` に渡す。`HostSensorRead.read` は健全なホストを 20 台ずつ読んだ後に、`suspect` を `page_size=1` で 1 台ずつ読む（再起動で忘れる）。要求の失敗の時点で上限を過ぎて読み直せなかったホストも `failed` に入る。
+  - `read_host_pages` は、`ManagedObjectNotFound` 以外の例外になった要求を 1 台ずつ読み直し、失敗したホストを `HostPagesResult.failed` に入れて次の要求へ進む。1 台ずつの読み直しが `HOST_READ_MAX_CONSECUTIVE_FAILURES`（3）台続けて失敗したら `error` で打ち切る。失敗したホストは `HostReadOutcome.failed` に載り、読み取りのスレッドが `_remember_host_read_failures` でプロセスの中の `_host_read_failures` に時刻を覚える。`_host_reads` は、その時刻を `last_read` に混ぜ、覚えているホストを `suspect` に渡す。`HostSensorRead.read` は健全なホストを 20 台ずつ読んだ後に、`suspect` を `page_size=1` で失敗の古い順に 1 台ずつ読む（再起動で忘れる）。`suspect` がいるときは、健全なホストの読み取りの締め切りを、上限までの残りの時間の `1 - HOST_READ_SUSPECT_SHARE`（0.75）にし、健全なホストを読み切れなくても `suspect` を読む（`error` で打ち切ったときだけ読まない）。`_host_reads` は、最後に失敗してから `HOST_READ_SUSPECT_TTL`（1 時間）が過ぎたホストを `_host_read_failures` から消す。要求の失敗の時点で上限を過ぎて読み直せなかったホストも `failed` に入る。
   - 合わせる前に `_check_host_read` が、追加の読み取りの値をホストのキーの規則で確かめる（規則に無い・ホストに当てはまらないキー、要素を持つキーの空の要素、持たないキーの要素）。合わなければその読み取りだけを飛ばして警告にする。
   - 追加の読み取りを待つ間に取り消されたら、`_save_states_on_cancel` が受け取り済みの基本の観測を `asyncio.shield` で `_CANCEL_SAVE_SECONDS`（4 秒）まで保存してから、取り消しを投げ直す。間に合わなければ保存も取り消す。接続中のホストが無い回は、読み取りのスレッドが構成の前に追加の読み取りの結果を空で埋める。
   - `host.sensors` は `hash_fields=("available", "runtime")`・`refresh_value=True`。`held` と件数は比べない（大量の変化の警告に数えない）。
@@ -176,7 +176,7 @@ Issue #564 の状態の記録は、構成の記録（`inventory_config_states`�
 - **ホストの時刻の差と NTP の設定（Issue #565 の 1 つ目の PR）:** 正本は計画書の 3.8 節。表は同じで、移行は無い。
   - キーは `host.time`（`hash_fields=("exceeds",)`・`refresh_value=True`。差の数値は毎回書き直し、変化の行は超えた・戻ったときだけ）と `host.ntp`（値の全体を比べる。`summarize` はサーバーの一覧を null にした要約）。どちらも要素を持たない。`HOST_TIME_KEYS` を `HOST_EXTRA_KEYS` の先頭に足した。
   - 読み取りは `HostTimeRead`（`collectors/entity_state.py`）。`_host_reads` は時刻 → センサーの順に並べる（`INVENTORY_STATE_TIME_ENABLED`・`INVENTORY_STATE_SENSORS_ENABLED` で個別に外す）。前段は `read_host_pages` で `HOST_TIME_PATHS`（`configManager.dateTimeSystem`・`config.dateTimeInfo`・`config.service`）を 20 台ずつ読み、`_TimePages.add`（`on_page`）がページごとに NTP を正規化（`normalize_ntp`）してから、`CurrentTime` を 1 回とホストごとの `QueryDateTime` を呼ぶ（`vcenter_clock`・`host_clock`。テストでは差し替える）。差は `measure_skew`（純粋な関数）。基準の時刻とホストの往復をそれぞれ `time.monotonic` で挟み、ホストの往復の中点の vCenter の時刻を推定する。信用できない回（往復が長い・しきい値に近い）は `None` で、そのホストの `host.time` を `HostPatch.keys` に入れない（持ち越し）。
-  - `HostReadOutcome` に `deferred`（1 台の問い合わせが `SLOW_HOST_SECONDS` = 5 秒を超えたホスト。値は使う）を足した。`_remember_host_read_failures` は `failed` と `deferred` の両方を覚え、次の回は `suspect` として 1 台ずつ最後に読む。
+  - `HostReadOutcome` に `deferred`（1 台の問い合わせが `SLOW_HOST_SECONDS` = 5 秒を超えたホスト。値は使う）を足した。`_remember_host_read_failures` は `failed` と `deferred` の両方を覚え、次の回は `suspect` として 1 台ずつ最後に読む。`HostTimeRead.read` もセンサーと同じく、suspect があるときは健全なホストの段の期限を残りの `1 - HOST_READ_SUSPECT_SHARE` にし（`_TimePages.deadline` にも入れるので、ホストごとの問い合わせの前の確かめにも効く）、suspect の段の前に `_TimePages` の期限と `timed_out` を戻す。`_read_order` は読み取りの名前ごとの記憶に `HOST_READ_SUSPECT_TTL`（1 時間）を当てる。
   - 読む順は `read_times(session, vcenter_id, "host.time")`（`sensor_read_times` はこれを `host.sensors` で呼ぶ）と `_read_order`（読み取りの名前ごとの失敗の記憶を混ぜる）。
   - 上限は `_merge_host_reads` ではなく読み取りのスレッドで決める。各読み取りの上限は `min(読み始め + 0.2T, 読み始め + (0.95T の時刻 − 読み始め) ÷ まだ読んでいない読み取りの数, 0.95T の時刻)`。対象のホストは `connected_hosts(base, read.keys)` で読み取りごとに選ぶ。テストは `tests/services/test_entity_state_sync.py` の `test_host_read_limits_split_the_rest_so_sensors_cannot_starve_time`。
   - `QueryDateTime` は途中で止められない。応答が無いと読み取りのスレッドが止まり、保存の側は期限で両キーとセンサーを持ち越す（残る危険。計画書 3.8）。
@@ -194,7 +194,21 @@ Issue #548 で、インシデントにログを紐付ける表 `incident_logs`�
 - **写す項目:** ホスト・重大度・ログの時刻（`occurred_at`）・取り込みの時刻（`collected_at`）・`effective_at`・本文・vCenter の名前と、元の行の位置。本文は `COPY_TEXT_LIMIT`（2,000 文字）で切り、`message_truncated` を立てる（イベントの写しには無い列。ログの本文は長い行が多く、切ったことを画面で示すため）。ログの型（`pattern_key`）は写さない。アプリ名と施設（syslog の facility）は `log_records` に列が無いので写さない。
 - **上限:** 1 件のインシデントに 500 件（`LINK_LIMITS`）。1 件はおよそ 10.5 KB（文字列の列を上限まで、1 文字 3 バイトで数える。本文 2,000 文字で 6 KB、ホスト名 512 文字で約 1.5 KB、`added_by`・vCenter 名・元の行の位置などで約 2.9 KB）なので、最大でおよそ 5 MB になる。
 - **紐付けの流れ:** ほかの紐付けと同じく `add_links` を通る（インシデントの行のロック、SAVEPOINT ごとの挿入、一意制約の違反は `already_linked`）。経過の自動の記録は `LINK_NAMES` の「ログ」を使う。
-- **出力とチャット:** 写しは LLM に渡さない。インシデント単位の調査資料の出力（経過・イベント・通知・ログ）は、Issue #548 の次の PR で作る（計画書の 10 章）。
+- **出力とチャット:** 写しは LLM に渡さない。インシデント単位の調査資料の出力（経過・イベント・通知・ログ）には入る（次の節）。
+
+### インシデントの調査資料の出力
+
+Issue #548 で、インシデント単位の調査資料の出力（`GET /api/incidents/{id}/export`）を足した。理由の正本は [インシデント記録の計画書](../plans/2026-11-25-incident-records.md) の 11 章である。
+
+- **モジュール:** 生成は `services/incident_export.py` の `generate_incident_export`。タイムラインの出力（`services/incident_timeline_export.py`）と、無害化（`code_span`・`note_block`）・時刻の書式（`format_time`・`csv_time`）・CSV・JSON・ZIP の書き出し・`ExportResultTooLarge` を `services/investigation_export_format.py` で共有する。`time_zone` の検査と添付の応答（スレッドでの生成、取り消し時の枠の扱い、アプリのログ）は `api/investigation_export.py` で共有する。外から来た文字列の規則を変えるときは、この共有のモジュールだけを直す。
+- **読み込みとスレッド:** ルーターは `read_incident_detail` で読んだ行を `IncidentDetail`（Pydantic）に移してから、`asyncio.to_thread` で生成する。ORM の行をスレッドに渡すと、遅延読み込みや閉じたセッションで落ちる。SQLite の tz の無い時刻は `UtcDateTime` が UTC にそろえる。
+- **同時実行の枠:** `api/investigation_export.py` の `incident_export_slot`（`INCIDENT_EXPORT_CONCURRENCY`、プロセスごとに 2 つ）を、詳細を読む前に待たずに取る。空きが無ければ 503 と `Retry-After: 5`。取った枠はルーターの `ExitStack` に入れて `run_export` に渡すので、要求が取り消されてもスレッドの生成が終わるまで返さない。
+  - 上限いっぱいのインシデント（詳細の JSON 32 MB）では、ZIP の生成 1 本の山が約 96 MB・約 0.8 秒だった。レート制限（`_RATE_LIMITED_PATTERNS` の `incident_timeline_view`）は IP ごとに数えるので、同時の数はこの枠で抑える。
+  - 経過の自動の記録には件数の上限が無いので、読み込む量と報告書（Markdown も経過を切らない）の大きさにも上限は無い。上限の決まっている写し・メモ・要約だけでおよそ 28 MB になる。
+  - `timeline_aggregation_slot` は使わない。チャット・タイムライン・案 10 の出力で共有の 1 つのカウンタなので、使うとタイムラインの自動の読み直しや案 10 の出力と取り合い、503 になる。
+- **DB の接続:** 詳細を Pydantic の値に移したあと、生成の前に `session.commit()` で接続をプールに返す。生成は数百ミリ秒〜1 秒かかり、そのあいだ接続を握るとプール（既定 5 + 10）が埋まるため。
+- **診断の結果:** 報告書の表には、実行の時刻・コマンドの表題・ホスト名・結果・終了コード・エラーの区分を出す。`incident.json` には `DIAGNOSTIC_RUN_FIELDS` の列（実行の ID、`command_ref`、`product`、`finished_at`、`run_by` も含む）が入る。出力・コマンドライン・引数・接続先はどちらにも入れない（案 9 の計画書の 10 章）。列を足すときは、この一覧と計画書を一緒に直す。
+- **テスト:** `tests/test_incident_export_api.py`。主な形は SQLite と PostgreSQL の両方で流す（CI の data-postgres に載せた）。
 
 ## 4. 依存関係（概略）
 

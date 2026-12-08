@@ -1422,3 +1422,44 @@ async def test_a_slow_or_failed_time_host_is_read_last_next_time(monkeypatch):
     assert suspects[1][0] == frozenset({"h00", "h01"})
     # センサーの失敗の記憶とは分ける。
     assert set(inventory._host_read_failures) == {(next(iter(inventory._host_read_failures))[0], "time")}
+
+
+async def test_remembered_failures_are_forgotten_when_read_or_old(monkeypatch):
+    """失敗したホストは、読めたら忘れ、最後に失敗してから一定の時間が過ぎても忘れる。"""
+    center = await add_center()
+    now = datetime.now(timezone.utc)
+    old = now - inventory.HOST_READ_SUSPECT_TTL - timedelta(minutes=1)
+    monkeypatch.setattr(
+        inventory,
+        "_host_read_failures",
+        {(center.id, "sensors"): {"old": old, "new": now, "read": now}},
+    )
+    inventory._remember_host_read_failures(
+        center.id,
+        "sensors",
+        reader_module.HostReadOutcome(
+            {"read": reader_module.HostPatch(frozenset(), {})}, (), now, 3, 0
+        ),
+    )
+    (read,) = await inventory._host_reads(require_settings(), center.id)
+    assert read.suspect == frozenset({"new"})
+    assert inventory._host_read_failures[center.id, "sensors"] == {"new": now}
+
+
+async def test_remembered_time_failures_are_forgotten_separately_from_sensors(monkeypatch):
+    """時刻の失敗・遅かったホストの記憶にも 1 時間の忘却が効き、センサーの記憶とは混ざらない。"""
+    center = await add_center()
+    now = datetime.now(timezone.utc)
+    old = now - inventory.HOST_READ_SUSPECT_TTL - timedelta(minutes=1)
+    monkeypatch.setattr(
+        inventory,
+        "_host_read_failures",
+        {(center.id, "time"): {"old": old, "slow": now}, (center.id, "sensors"): {"s": now}},
+    )
+    settings = require_settings().model_copy(
+        update={"inventory_state_time_enabled": True, "inventory_state_sensors_enabled": False}
+    )
+    (read,) = await inventory._host_reads(settings, center.id)
+    assert read.name == "time" and read.suspect == frozenset({"slow"})
+    assert inventory._host_read_failures[center.id, "time"] == {"slow": now}
+    assert inventory._host_read_failures[center.id, "sensors"] == {"s": now}

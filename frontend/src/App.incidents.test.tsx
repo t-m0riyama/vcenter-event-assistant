@@ -7,7 +7,9 @@ import App from './App'
 import { AUTH_DISABLED_ME, AuthContext } from './auth/authContext'
 import type { Role } from './api/schemas'
 import { answerConfirm } from './test/confirmDialog'
-import { AT, INCIDENT_DETAIL, INCIDENT_ID, INCIDENT_LIST, INCIDENT_TITLE, SNAPSHOT_ID } from './test/incidentFixtures'
+import { AT, INCIDENT_DETAIL, INCIDENT_ID, INCIDENT_LIST, INCIDENT_LOG_LINKS, INCIDENT_TITLE, SNAPSHOT_ID } from './test/incidentFixtures'
+import { formatIsoInTimeZone } from './datetime/formatIsoInTimeZone'
+import { logsAroundEvent } from './routing/correlationRange'
 import { emptyViewResponse, jsonResponse, VIEW_RESPONSE_EXAMPLE } from './test/timelineViewFixtures'
 
 const listHash = '#/incidents'
@@ -1023,6 +1025,111 @@ describe('App のインシデント画面', () => {
     expect(screen.queryAllByRole('button', { name: 'インシデントを作る' })).toHaveLength(role === 'viewer' ? 0 : 1)
   })
 
+  describe('紐付けたログ（Issue #548）', () => {
+    const logsList = () => within(screen.getByRole('heading', { name: '紐付けたログ' }).nextElementSibling as HTMLElement)
+    const logItem = (host: string) => within(logsList().getByText(host).closest('li')!)
+
+    beforeEach(() => {
+      localStorage.setItem('vea.displayTimeZone', 'Asia/Tokyo')
+      latest = { ...INCIDENT_DETAIL, logs: INCIDENT_LOG_LINKS }
+    })
+    afterEach(() => localStorage.removeItem('vea.displayTimeZone'))
+
+    it.each(['viewer', 'operator'] as const)('%s に、出力の報告書と同じ順で、写した時刻・種別・重大度・ホスト・本文と元の行の有無を出す', async (role) => {
+      renderApp(role)
+      await screen.findByRole('heading', { name: INCIDENT_TITLE })
+      const headings = screen.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent)
+      expect(headings.filter((text) => text?.startsWith('紐付けた'))).toEqual(['紐付けたイベント', '紐付けた通知', '紐付けたログ', '紐付けたスナップショット'])
+
+      const [kept, removed] = INCIDENT_LOG_LINKS
+      const first = logItem('demo-esxi-01')
+      expect(first.getByText(formatIsoInTimeZone(kept.effective_at, 'Asia/Tokyo'), { exact: false })).toBeVisible()
+      expect(first.getByText(/vmkernel/)).toBeVisible()
+      expect(first.getByText('エラー')).toBeVisible()
+      expect(first.getByText(kept.message)).toBeVisible()
+      expect(first.getByRole('link', { name: '前後 5 分のログ' })).toHaveAttribute('href', logsAroundEvent(kept.vcenter_id, kept.effective_at))
+      expect(first.queryByText(/保存時に切り詰め/)).toBeNull()
+
+      const second = logItem('demo-esxi-02')
+      // 取得時刻の添え書きは、ログのタブの一覧と同じ言い方にする。
+      expect(second.getByText(/発生時刻未解析（取得時刻）/)).toBeVisible()
+      expect(second.getByText('警告')).toBeVisible()
+      // 長い本文は 1 行目だけを見せ、開くと全文を読める。
+      expect(second.getByText('管理サービスが応答しません', { selector: 'summary bdi' })).toBeVisible()
+      expect(second.getByText(/詳細な行/, { selector: 'pre' }).textContent).toBe(removed.message)
+      expect(second.getByText('本文は保存時に切り詰めました（2,000 文字まで）')).toBeVisible()
+      // 元の行が消えたときの文末は、イベント・通知の「元の行は削除されています」にそろえる。
+      expect(second.getByText('元のログは削除されています')).toBeVisible()
+      expect(second.queryByRole('link', { name: '前後 5 分のログ' })).toBeNull()
+
+      expect(logsList().queryAllByRole('button', { name: '外す' })).toHaveLength(role === 'viewer' ? 0 : 2)
+    })
+
+    it('確認してから紐付けを外し、読み直した詳細から消す', async () => {
+      const originalFetch = fetchMock.getMockImplementation()!
+      fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input) === `${detailPath}/logs/5` && init?.method === 'DELETE') {
+          latest = { ...latest, logs: INCIDENT_LOG_LINKS.slice(1) }
+          return Promise.resolve(new Response(null, { status: 204 }))
+        }
+        return originalFetch(input, init)
+      })
+      renderApp('operator')
+      await screen.findByRole('heading', { name: INCIDENT_TITLE })
+      fireEvent.click(logItem('demo-esxi-01').getByRole('button', { name: '外す' }))
+      const dialog = await answerConfirm('紐付けを外す', 'ログの紐付けを外す')
+      expect(dialog).toHaveTextContent('インシデントに写した内容も削除されます。元のログには影響しません。')
+      await waitFor(() => expect(logsList().queryByText('demo-esxi-01')).toBeNull())
+      expect(logsList().getByText('demo-esxi-02')).toBeVisible()
+      expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'DELETE').map(([url]) => String(url))).toEqual([`${detailPath}/logs/5`])
+    })
+
+    it('vCenter の名前やログ種別が空なら、区切りを重ねない', async () => {
+      const [kept] = INCIDENT_LOG_LINKS
+      latest = { ...INCIDENT_DETAIL, logs: [{ ...kept, vcenter_name: '', log_kind: '' }] }
+      renderApp()
+      await screen.findByRole('heading', { name: INCIDENT_TITLE })
+      const time = formatIsoInTimeZone(kept.effective_at, 'Asia/Tokyo')
+      expect(logItem('demo-esxi-01').getByText(time).textContent).toBe(time)
+    })
+
+    it('本文の先頭の空の行を飛ばし、絵文字の途中で切らずに、双方向の制御文字を囲って出す', async () => {
+      const [kept] = INCIDENT_LOG_LINKS
+      const head = `${'あ'.repeat(159)}😀`
+      latest = {
+        ...INCIDENT_DETAIL,
+        logs: [
+          { ...kept, id: 11, host: 'blank-head', message: '\n   \n実際の本文\n続き' },
+          { ...kept, id: 12, host: 'emoji-edge', message: `${head}後ろ` },
+          { ...kept, id: 13, host: 'only-blank', message: '\n  \n' },
+          { ...kept, id: 14, host: 'bidi', message: '‮abc\ndef' },
+        ],
+      }
+      renderApp()
+      await screen.findByRole('heading', { name: INCIDENT_TITLE })
+      expect(logItem('blank-head').getByText('実際の本文', { selector: 'summary bdi' })).toBeVisible()
+      // 160 文字目の絵文字を分断しない（サロゲートの片割れを残さない）。
+      expect(logItem('emoji-edge').getByText(head, { selector: 'summary bdi' })).toBeVisible()
+      expect(logItem('only-blank').getByText('（本文なし）', { selector: 'summary bdi' })).toBeVisible()
+      expect(logItem('bidi').getByText('‮abc', { selector: 'summary bdi', normalizer: (text) => text })).toBeVisible()
+    })
+
+    it('0 件なら、その旨を出す', async () => {
+      latest = INCIDENT_DETAIL
+      renderApp()
+      expect(await screen.findByText('紐付けたログはありません。')).toBeVisible()
+    })
+
+    it('インシデントの削除の確認に、ログの写しも消えることを書く', async () => {
+      renderApp()
+      await screen.findByRole('heading', { name: INCIDENT_TITLE })
+      fireEvent.click(screen.getByRole('button', { name: 'インシデントを削除' }))
+      const dialog = await answerConfirm('キャンセル', 'インシデントの削除')
+      expect(dialog).toHaveTextContent('イベント・アラート・ログの写し')
+      expect(dialog).toHaveTextContent('元のイベント、アラートの履歴、ログには影響しません。')
+    })
+  })
+
   it('自分を担当に指定し、incident_stale なら読み直しを案内する', async () => {
     renderApp('operator')
     fireEvent.click(await screen.findByRole('button', { name: '編集' }))
@@ -1138,7 +1245,7 @@ describe('App のインシデント画面', () => {
     fireEvent.click(await screen.findByRole('button', { name: '編集' }))
     fireEvent.change(screen.getByRole('textbox', { name: '件名' }), { target: { value: '編集中の件名' } })
     fireEvent.change(screen.getByRole('textbox', { name: 'メモ' }), { target: { value: '書きかけのメモ' } })
-    fireEvent.click(screen.getByRole('button', { name: /調査資料を Markdown で出力/ }))
+    fireEvent.click(screen.getByRole('button', { name: /スナップショット「.*」の調査資料を Markdown で出力/ }))
     await waitFor(() => expect(exportSignal).toBeDefined())
     fireEvent.click(screen.getByRole('button', { name: 'タイムラインで開く' }))
     expect(await screen.findByRole('button', { name: /VmPoweredOffEvent/ })).toBeVisible()
@@ -1147,7 +1254,7 @@ describe('App のインシデント画面', () => {
     fireEvent.click(tab('インシデント'))
     expect(screen.getByRole('textbox', { name: '件名' })).toHaveValue('編集中の件名')
     expect(screen.getByRole('textbox', { name: 'メモ' })).toHaveValue('書きかけのメモ')
-    expect(screen.getByRole('button', { name: /調査資料を Markdown で出力/ })).toHaveTextContent('出力中…')
+    expect(screen.getByRole('button', { name: /スナップショット「.*」の調査資料を Markdown で出力/ })).toHaveTextContent('出力中…')
     await act(async () => { finishExport(respond404()) })
     expect(await screen.findByText(/スナップショットが見つかりません/)).toBeVisible()
     // タブに戻ると詳細を 1 回だけ読み直し、読み直したあとも下書きを保つ
@@ -1376,7 +1483,7 @@ describe('App のインシデント画面', () => {
       if (action === 'インシデントを削除') {
         const dialog = await answerConfirm('削除する', 'インシデントの削除')
         expect(dialog).toHaveTextContent(`インシデント「${INCIDENT_TITLE}」を削除しますか？`)
-        expect(dialog).toHaveTextContent('経過、診断の結果、イベントとアラートの写し、スナップショットの紐付けも削除されます。')
+        expect(dialog).toHaveTextContent('経過、診断の結果、イベント・アラート・ログの写し、スナップショットの紐付けも削除されます。')
       }
       expect(await screen.findByText('インシデントが見つかりません')).toBeVisible()
       expect(await screen.findByRole('link', { name: INCIDENT_TITLE })).toBeVisible()
@@ -1634,4 +1741,81 @@ describe('App のインシデント画面', () => {
     expect(screen.queryByText(/保存時点の結果はいまの形式で読めない/)).toBeNull()
   })
 
+  describe('インシデントの調査資料の出力（Issue #548）', () => {
+    const exportPath = `${detailPath}/export`
+    const markdownButton = { name: 'インシデントの調査資料を Markdown で出力' }
+    let exportResponse: () => Promise<Response>
+
+    beforeEach(() => {
+      exportResponse = async () => new Response(new Blob(['# インシデント 調査資料\n']), {
+        status: 200,
+        headers: { 'Content-Disposition': 'attachment; filename="incident-20260322-090000-aaaaaaaa.md"' },
+      })
+      const original = fetchMock.getMockImplementation()!
+      fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+        if (new URL(String(input), location.href).pathname === exportPath) return exportResponse()
+        return original(input, init)
+      })
+      vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:incident')
+      vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      localStorage.setItem('vea.displayTimeZone', 'America/New_York')
+    })
+
+    afterEach(() => {
+      localStorage.removeItem('vea.displayTimeZone')
+      vi.restoreAllMocks()
+    })
+
+    const exportRequests = () => fetchMock.mock.calls
+      .map(([url, init]) => ({ url: new URL(String(url), location.href), init: init as RequestInit | undefined }))
+      .filter(({ url }) => url.pathname === exportPath)
+
+    it.each(['viewer', 'operator', 'admin'] as const)('%s も Markdown と ZIP を出力でき、表示のタイムゾーンを渡す', async (role) => {
+      const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+      renderApp(role)
+      const markdown = await screen.findByRole('button', markdownButton)
+      const zip = screen.getByRole('button', { name: 'インシデントの調査資料を ZIP で出力' })
+      expect(markdown).toBeEnabled()
+      expect(zip).toBeEnabled()
+      fireEvent.click(markdown)
+      expect(await screen.findByText('調査資料のダウンロードを開始しました。')).toBeVisible()
+      await waitFor(() => expect(zip).toBeEnabled())
+      fireEvent.click(zip)
+      await waitFor(() => expect(exportRequests()).toHaveLength(2))
+      const [md, archive] = exportRequests()
+      expect(md.init?.method).toBe('GET')
+      expect(md.init?.body).toBeUndefined()
+      expect(Object.fromEntries(md.url.searchParams)).toEqual({ format: 'md', time_zone: 'America/New_York' })
+      expect(Object.fromEntries(archive.url.searchParams)).toEqual({ format: 'zip', time_zone: 'America/New_York' })
+      await waitFor(() => expect(click).toHaveBeenCalledTimes(2))
+    })
+
+    it.each([
+      [404, 'インシデントが見つかりません。削除されたか、保持期間が過ぎた可能性があります。'],
+      [422, '出力条件を確認してください。time_zone に有効な IANA タイムゾーン名を指定してください'],
+      [429, '短時間に操作が多すぎます。少し待ってから出力してください。'],
+    ] as const)('%i の失敗の文言を出す', async (status, message) => {
+      exportResponse = async () => jsonResponse({ detail: 'time_zone に有効な IANA タイムゾーン名を指定してください' }, status)
+      renderApp('viewer')
+      fireEvent.click(await screen.findByRole('button', markdownButton))
+      expect(await screen.findByText(message)).toBeVisible()
+    })
+
+    it('503 は 1 回だけ再試行し、続けて失敗したら混雑の文言を出す', async () => {
+      exportResponse = async () => jsonResponse({ detail: 'busy' }, 503, { 'Retry-After': '0' })
+      renderApp('viewer')
+      fireEvent.click(await screen.findByRole('button', markdownButton))
+      expect(await screen.findByText('サーバが混み合っています。しばらく待ってから出力してください。')).toBeVisible()
+      expect(exportRequests()).toHaveLength(2)
+    })
+
+    it('通信が切れたら失敗を出す', async () => {
+      exportResponse = () => Promise.reject(new TypeError('Failed to fetch'))
+      renderApp('viewer')
+      fireEvent.click(await screen.findByRole('button', markdownButton))
+      const status = await screen.findByRole('status', { name: 'インシデントの調査資料の出力状況' })
+      await waitFor(() => expect(status).toHaveClass('timeline-export__message--error'))
+      expect(status.textContent).not.toBe('')
+    })
+  })
 })

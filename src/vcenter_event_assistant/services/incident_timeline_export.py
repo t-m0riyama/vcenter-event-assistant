@@ -2,19 +2,13 @@
 
 from __future__ import annotations
 
-import csv
-import io
 import json
-import re
-import unicodedata
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
-from itertools import chain, islice
-from typing import Literal
+from itertools import chain
 from uuid import UUID
-from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 from zoneinfo import ZoneInfo
 
 from pydantic import JsonValue
@@ -33,10 +27,22 @@ from vcenter_event_assistant.services.incident_timeline_view import (
     OVERVIEW_FIELDS,
     select_without_anchor,
 )
+# 無害化と書式はインシデントの出力と共有する。このモジュールの中では元の短い名前で使う。
+from vcenter_event_assistant.services.investigation_export_format import (
+    CELL_LIMIT as _CELL_LIMIT,
+    ExportFormat,
+    ExportResultTooLarge,
+    code_span as _code,
+    csv_bytes as _csv,
+    csv_time as _csv_time,
+    format_time as _time,
+    json_bytes as _json,
+    note_block as _note,
+    zip_bytes,
+)
 from vcenter_event_assistant.services.log_export import neutralize_csv_formula
 from vcenter_event_assistant.services.log_patterns.severity import severity_name
 
-ExportFormat = Literal["md", "zip"]
 ViewRequest = IncidentTimelineViewRequest | IncidentTimelineSavedViewRequest
 
 DETAIL_MAX_CHARS = 2000
@@ -44,8 +50,6 @@ RESULT_MAX_BYTES = 8 * 1024 * 1024
 _DETAIL_CUT_MARK = "…（出力時に切り詰めました）"
 _CONDITIONS_UNREADABLE = "保存した条件を読めません"
 _NOTABLE_LIMIT = 100
-_CELL_LIMIT = 200
-_HIGHLIGHT_LIMIT = 300
 _SOURCES: dict[TimelineSource, str] = {
     "event": "イベント",
     "alert": "アラート",
@@ -53,8 +57,6 @@ _SOURCES: dict[TimelineSource, str] = {
     "log": "ログ",
 }
 _OMITTED_SOURCE_REASONS = {"too_many_rows": "行数が上限を超えた"}
-_LINE_BREAKS = frozenset("\r\n\u2028\u2029\t")
-_BACKTICKS = re.compile(r"`+")
 _ITEM_COLUMNS = (
     "timestamp",
     "timestamp_utc_offset",
@@ -111,10 +113,6 @@ _TEXT_COLUMNS = frozenset(
 )
 
 
-class ExportResultTooLarge(Exception):
-    """ZIP に入れる結果の JSON が上限を超えた。"""
-
-
 @dataclass(frozen=True)
 class SavedSnapshotSource:
     """保存時点の出典と、報告書に添えるメモ。"""
@@ -122,57 +120,6 @@ class SavedSnapshotSource:
     id: UUID
     saved_at: datetime
     operator_note: str
-
-
-def _printable(char: str) -> bool:
-    return unicodedata.category(char) not in {"Cc", "Cf"}
-
-
-def _fence(value: str, *, minimum: int) -> str:
-    return "`" * max(
-        minimum, max((len(run[0]) for run in _BACKTICKS.finditer(value)), default=0) + 1
-    )
-
-
-def _code(
-    value: str | None, *, limit: int = _HIGHLIGHT_LIMIT, cell: bool = False
-) -> str:
-    normalized = (
-        " " if char in _LINE_BREAKS else char
-        for char in (value or "")
-        if char in _LINE_BREAKS or _printable(char)
-    )
-    text = "".join(islice(normalized, limit + 1))
-    if len(text) > limit:
-        text = text[:limit] + "…"
-    if not text.strip():
-        return "-"
-    if cell:
-        text = text.replace("|", "｜")
-    fence = _fence(text, minimum=1)
-    return f"{fence} {text} {fence}"
-
-
-def _note(value: str) -> str:
-    cleaned = "".join(
-        char
-        for char in value.replace("\r\n", "\n").replace("\r", "\n")
-        if char in "\n\t" or _printable(char)
-    )
-    fence = _fence(cleaned, minimum=3)
-    trailing_newline = "" if not cleaned or cleaned.endswith("\n") else "\n"
-    return f"{fence}\n{cleaned}{trailing_newline}{fence}"
-
-
-def _csv_time(value: datetime | None, zone: ZoneInfo) -> tuple[str, str]:
-    if value is None:
-        return "", ""
-    local = to_utc(value).astimezone(zone).isoformat(sep=" ", timespec="seconds")
-    return local[:19].replace("-", "/"), local[19:]
-
-
-def _time(value: datetime | None, zone: ZoneInfo) -> str:
-    return " ".join(_csv_time(value, zone)) if value is not None else "-"
 
 
 def _vcenter_name(
@@ -636,14 +583,6 @@ def _report(
     return "\n".join(lines) + "\n"
 
 
-def _csv(columns: tuple[str, ...], rows: Iterable[dict[str, object]]) -> bytes:
-    output = io.StringIO(newline="")
-    writer = csv.DictWriter(output, fieldnames=columns)
-    writer.writeheader()
-    writer.writerows(rows)
-    return output.getvalue().encode("utf-8-sig")
-
-
 def _items_csv(result: IncidentTimelineViewResponse, zone: ZoneInfo) -> bytes:
     def rows() -> Iterable[dict[str, object]]:
         for item in result.items:
@@ -700,10 +639,6 @@ def _with_cut_details(
     return result.model_copy(
         update={"items": [cut(item) for item in result.items], "highlights": highlights}
     )
-
-
-def _json(value: object) -> bytes:
-    return json.dumps(value, ensure_ascii=False).encode("utf-8")
 
 
 def _conditions_json(
@@ -777,21 +712,16 @@ def generate_investigation_export(
     if export_format == "md":
         return f"{filename}.md", report
 
-    output = io.BytesIO()
-    with ZipFile(output, "w", compression=ZIP_DEFLATED) as archive:
-
-        def write(name: str, content: bytes) -> None:
-            info = ZipInfo(name, date_time=local.timetuple()[:6])
-            archive.writestr(info, content, compress_type=ZIP_DEFLATED)
-
-        write("report.md", report)
-        write("items.csv", _items_csv(result, zone))
-        write("overview.csv", _overview_csv(result, zone))
-        write("result.json", result_json)
-        write(
+    files = (
+        ("report.md", report),
+        ("items.csv", _items_csv(result, zone)),
+        ("overview.csv", _overview_csv(result, zone)),
+        ("result.json", result_json),
+        (
             "conditions.json",
             _conditions_json(
                 result, request, zone, exported_at, aggregated_at, snapshot
             ),
-        )
-    return f"{filename}.zip", output.getvalue()
+        ),
+    )
+    return f"{filename}.zip", zip_bytes(files, local)

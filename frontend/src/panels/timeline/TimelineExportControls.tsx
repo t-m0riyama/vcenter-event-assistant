@@ -2,8 +2,10 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import { ApiError, apiFetchBlob, GENERIC_API_ERROR, REQUEST_REJECTED_MESSAGE } from '../../api'
 import type { IncidentTimelineViewRequest } from '../../api/schemas'
+import './TimelineExportControls.css'
 
-type ExportSource = { snapshotId: string } | { request: IncidentTimelineViewRequest }
+/** 出力する資料。保存したスナップショット、今のタイムラインの表示、インシデント（Issue #548）。 */
+type ExportSource = { snapshotId: string } | { request: IncidentTimelineViewRequest } | { incidentId: string }
 type ExportFormat = 'md' | 'zip'
 
 export type TimelineExportActivity = {
@@ -17,11 +19,13 @@ const formats = [
   { value: 'zip', label: 'ZIP' },
 ] as const
 
-function exportErrorMessage(error: unknown): string {
+function exportErrorMessage(error: unknown, source: ExportSource): string {
   if (error instanceof ApiError) {
     switch (error.status) {
       case 404:
-        return 'スナップショットが見つかりません。削除されたか、保持期間が過ぎた可能性があります。'
+        return 'incidentId' in source
+          ? 'インシデントが見つかりません。削除されたか、保持期間が過ぎた可能性があります。'
+          : 'スナップショットが見つかりません。削除されたか、保持期間が過ぎた可能性があります。'
       case 409:
         if (error.errorCode === 'snapshot_result_missing') return error.message
         break
@@ -58,7 +62,7 @@ export function TimelineExportControls({
   unavailableReason?: string
   showLabel?: boolean
 }) {
-  const sourceKey = source && ('snapshotId' in source ? source.snapshotId : source.request)
+  const sourceKey = source && ('snapshotId' in source ? source.snapshotId : 'incidentId' in source ? source.incidentId : source.request)
   // 表示する結果が切り替わったら、前の出力の通知を消す。同じ結果を開き直した場合も表示しない。
   const sourceVersion = useMemo(() => ({ sourceKey }), [sourceKey])
   const [feedback, setFeedback] = useState<{ sourceVersion: typeof sourceVersion; message: string; failed: boolean } | null>(null)
@@ -82,13 +86,15 @@ export function TimelineExportControls({
     try {
       const { blob, filename } = 'snapshotId' in source
         ? await apiFetchBlob(`/api/incident-timeline/snapshots/manual/${encodeURIComponent(source.snapshotId)}/export?${query}`, { signal })
-        : await apiFetchBlob(`/api/incident-timeline/export?${query}`, { method: 'POST', body: source.request, signal })
+        : 'incidentId' in source
+          ? await apiFetchBlob(`/api/incidents/${encodeURIComponent(source.incidentId)}/export?${query}`, { signal })
+          : await apiFetchBlob(`/api/incident-timeline/export?${query}`, { method: 'POST', body: source.request, signal })
       if (signal.aborted) return
       const url = URL.createObjectURL(blob)
       try {
         const link = document.createElement('a')
         link.href = url
-        link.download = filename ?? `timeline.${format}`
+        link.download = filename ?? `${'incidentId' in source ? 'incident' : 'timeline'}.${format}`
         link.click()
       } finally {
         setTimeout(() => URL.revokeObjectURL(url), 0)
@@ -96,7 +102,7 @@ export function TimelineExportControls({
       setFeedback({ sourceVersion, message: '調査資料のダウンロードを開始しました。', failed: false })
       onExported?.()
     } catch (error) {
-      if (!signal.aborted) setFeedback({ sourceVersion, message: exportErrorMessage(error), failed: true })
+      if (!signal.aborted) setFeedback({ sourceVersion, message: exportErrorMessage(error, source), failed: true })
     } finally {
       pending.current = null
       activity.release()

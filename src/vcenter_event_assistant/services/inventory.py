@@ -7,7 +7,7 @@ import logging
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from threading import Thread
 from time import monotonic
 from uuid import UUID
@@ -99,6 +99,9 @@ _reads: dict[UUID, _ConfigFuture] = {}
 # 前回読めた時刻の代わりに使い、失敗したホストが毎回先頭を塞がないようにする。プロセスの中だけで
 # 覚える（再起動の後の最初の回は、失敗したホストをもう一度先に試す）。移行は足さない。
 _host_read_failures: dict[tuple[UUID, str], dict[str, datetime]] = {}
+# 最後に失敗してからこの時間が過ぎたホストは忘れ、普通の読む順に戻す（上限の取り分で読み直せない
+# 回が続いても、一時的な失敗のホストを後回しにし続けない）。失敗し続けるホストは時刻が新しくなり続ける。
+HOST_READ_SUSPECT_TTL = timedelta(hours=1)
 
 
 @dataclass
@@ -913,7 +916,16 @@ async def _read_order(
         )
         last_read = {}
     # 前回失敗したホストは、失敗した時刻を読んだ時刻とみなして後に回す。
-    tried = _host_read_failures.get((vcenter_id, name), {})
+    # 最後に失敗してから HOST_READ_SUSPECT_TTL が過ぎたホストは忘れる（読み取りの名前ごと）。
+    remembered = (vcenter_id, name)
+    cutoff = datetime.now(timezone.utc) - HOST_READ_SUSPECT_TTL
+    tried = {
+        moid: failed_at
+        for moid, failed_at in _host_read_failures.get(remembered, {}).items()
+        if as_utc(failed_at) >= cutoff
+    }
+    if remembered in _host_read_failures:
+        _host_read_failures[remembered] = tried
     for moid, failed_at in tried.items():
         read_at = last_read.get(moid)
         if read_at is None or as_utc(read_at) < as_utc(failed_at):

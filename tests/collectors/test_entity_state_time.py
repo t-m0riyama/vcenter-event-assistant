@@ -489,6 +489,46 @@ def test_default_clocks_use_the_soap_stub(monkeypatch):
     assert calls == [("CurrentTime", "ServiceInstance", stub), ("QueryDateTime", "dateTimeSystem-9", stub)]
 
 
+def requested_hosts(collector):
+    return [
+        [obj.obj._moId for obj in call.kwargs["specSet"][0].objectSet]
+        for call in collector.RetrievePropertiesEx.call_args_list
+    ]
+
+
+def test_suspects_get_a_share_of_the_limit_even_when_healthy_hosts_use_it_up(monkeypatch):
+    """健全なホストが上限を使い切る回でも、前回失敗・遅かったホストには残りの 1/4 を残して読む。"""
+    clocks = Clocks(monkeypatch, call_seconds=1.0)
+    healthy = [f"h{i}" for i in range(10)]
+    content, collector = pc_content([time_page(*healthy), time_page("bad")])
+    outcome = clocks.read(suspect=frozenset({"bad"})).read(
+        content, [*healthy, "bad"], deadline=108.0
+    )
+    # 健全なホストは残り 8 秒の 3/4（106.0 まで）で 6 台、残りの 2 秒で suspect を読む。
+    assert clocks.host_calls == [*healthy[:6], "bad"]
+    assert requested_hosts(collector) == [healthy, ["bad"]]
+    assert "host.time" in outcome.patches["bad"].keys
+    assert any("上限の時間を超えた" in warning and "4 台" in warning for warning in outcome.warnings)
+
+
+def test_many_suspects_rotate_oldest_first_without_starving_healthy_hosts(monkeypatch):
+    """suspect が多くても健全なホストを先に読み、suspect は失敗の古い順に、残りの時間で回る。"""
+    clocks = Clocks(monkeypatch, call_seconds=1.0)
+    suspects = [f"s{i}" for i in range(5)]
+    # 失敗した時刻（last_read に混ざる）は s4 が一番古い。
+    last_read = {moid: NOW - timedelta(minutes=i) for i, moid in enumerate(suspects)}
+    content, _ = pc_content(
+        [time_page("h0", "h1"), *(time_page(moid) for moid in reversed(suspects))]
+    )
+    outcome = clocks.read(last_read=last_read, suspect=frozenset(suspects)).read(
+        content, ["h0", "h1", *suspects], deadline=104.0
+    )
+    assert clocks.host_calls == ["h0", "h1", "s4", "s3"]
+    assert {"h0", "h1", "s4", "s3"} <= {
+        moid for moid, patch in outcome.patches.items() if "host.time" in patch.keys
+    }
+
+
 @pytest.mark.parametrize("threshold", [1, 30, 3600])
 def test_threshold_is_written_into_the_value(threshold, monkeypatch):
     value = measure_skew(NOW + timedelta(seconds=10.1), reference(), 110.0, 110.2, threshold=threshold)

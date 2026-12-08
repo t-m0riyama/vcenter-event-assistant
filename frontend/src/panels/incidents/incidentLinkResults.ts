@@ -1,5 +1,10 @@
 import type { IncidentLinkResult } from '../../api/schemas/incidents'
 
+/** 作成の応答の、紐付けの種類ごとの結果をまとめる（ログを含む。Issue #548）。 */
+export function createdLinkResults(linkResults: Record<'events' | 'alerts' | 'snapshots' | 'logs', IncidentLinkResult[]>) {
+  return [...linkResults.events, ...linkResults.alerts, ...linkResults.logs, ...linkResults.snapshots]
+}
+
 const resultMessages: Record<IncidentLinkResult['result'], string> = {
   added: '件を追加しました',
   already_linked: '件はすでに紐付いています',
