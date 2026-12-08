@@ -3308,13 +3308,18 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     const headerDom = () => {
       const clone = investigationHeader().cloneNode(true) as HTMLElement
       clone.removeAttribute('data-condensed')
+      clone.removeAttribute('data-stuck')
       clone.querySelector('.timeline-investigation-header__expand')?.remove()
       return clone.outerHTML
     }
 
+    const originalIntersectionObserver = globalThis.IntersectionObserver
     beforeEach(() => {
       FakeIntersectionObserver.reset()
       vi.stubGlobal('IntersectionObserver', FakeIntersectionObserver)
+    })
+    afterEach(() => {
+      vi.stubGlobal('IntersectionObserver', originalIntersectionObserver)
     })
 
     it('固定されたら縮め、押すと全体を開き、ページの上端に戻ると元に戻す。読み上げの順と中身は変えない', async () => {
@@ -3330,7 +3335,8 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(header).toHaveAttribute('data-condensed')
       const toggle = expandToggle()!
       expect(toggle).toHaveAttribute('aria-expanded', 'false')
-      expect(toggle).toHaveAttribute('aria-controls', header.id)
+      // 開閉のボタンを含む見出しを aria-controls で指さない。
+      expect(toggle).not.toHaveAttribute('aria-controls')
       expect(toggle).toHaveAttribute('data-preserve-entry-emphasis')
       // 縮めても DOM から消さない（今いる段・次にすること・状態の知らせは読み上げに残る）。
       expect(headerDom()).toBe(before)
@@ -3374,7 +3380,48 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(investigationHeader()).toHaveAttribute('data-condensed')
     })
 
-    it('読み込みの失敗を出している間は縮めない', async () => {
+    it('読み込みの失敗を出してからは、再読み込みが成功するまで縮めない。開閉のボタンは押せない扱いでエラーを指す', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      const header = investigationHeader()
+      scrollPastHeader()
+      expect(header).toHaveAttribute('data-condensed')
+      // 更新が失敗する。
+      fireEvent.click(expandToggle()!)
+      fireEvent.click(within(header).getByRole('button', { name: '更新', exact: true }))
+      fireEvent.click(expandToggle()!)
+      await waitFor(() => expect(harness.calls.length).toBe(2))
+      await act(async () => {
+        harness.calls[1].resolve(jsonResponse({ detail: 'failed' }, 500))
+      })
+      const alert = await within(header).findByRole('alert')
+      expect(header).not.toHaveAttribute('data-condensed')
+      const toggle = expandToggle()!
+      expect(toggle).not.toBeDisabled()
+      expect(toggle).toHaveAttribute('aria-disabled', 'true')
+      expect(toggle).not.toHaveAttribute('aria-expanded')
+      expect(toggle).toHaveAttribute('aria-describedby', alert.id)
+      // 押しても何もしない。
+      fireEvent.click(toggle)
+      expect(header).not.toHaveAttribute('data-condensed')
+
+      // 再読み込みを始めるとエラーは消えるが、成功するまでは縮めない（縮む・開くを繰り返さない）。
+      fireEvent.click(within(alert).getByRole('button', { name: '再読み込み' }))
+      await waitFor(() => expect(harness.calls.length).toBe(3))
+      expect(within(header).queryByRole('alert')).not.toBeInTheDocument()
+      expect(header).not.toHaveAttribute('data-condensed')
+      expect(expandToggle()).toHaveAttribute('aria-disabled', 'true')
+      expect(expandToggle()).not.toHaveAttribute('aria-describedby')
+      await act(async () => {
+        harness.calls[2].resolve(jsonResponse(populated()))
+      })
+      await waitFor(() => expect(header).toHaveAttribute('data-condensed'))
+      expect(expandToggle()).not.toHaveAttribute('aria-disabled')
+      expect(expandToggle()).toHaveAttribute('aria-expanded', 'false')
+    })
+
+    it('読み込みの失敗を出している間に固定されても縮めない', async () => {
       setup()
       renderTimeline()
       await waitFor(() => expect(harness.calls.length).toBeGreaterThan(0))
@@ -3384,9 +3431,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await within(investigationHeader()).findByRole('alert')
       scrollPastHeader()
       expect(investigationHeader()).not.toHaveAttribute('data-condensed')
-      // 開閉のボタンは消さずに押せなくする（エラーの出入りで見出しの高さを変えない）。
-      expect(expandToggle()).toBeDisabled()
-      expect(expandToggle()).toHaveAttribute('aria-expanded', 'true')
+      expect(expandToggle()).toHaveAttribute('aria-disabled', 'true')
     })
 
     it('縮めるときは見た目だけを隠し（display・visibility を使わない）、動きを付けない', () => {
@@ -3403,7 +3448,11 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       }
     })
 
-    it('キーボードで隠れた操作へ移ったら全体を見せ、焦点が見出しの外へ出たら縮め直す', async () => {
+    /** 見出しの外の、焦点を置ける要素。 */
+    const outside = () => screen.getByRole('heading', { name: '出来事の一覧', exact: true })
+    const nextFrame = () => act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())))
+
+    it('隠した操作へ焦点が入ったら（移り方を問わず）全体を見せ、焦点が見出しの外へ移り終えてから縮め直す', async () => {
       setup()
       renderTimeline()
       await answer(0)
@@ -3420,18 +3469,69 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(expandToggle()).toHaveAttribute('aria-expanded', 'true')
       // 見出しの中で焦点が移る間は開いたまま。
       act(() => expandToggle()!.focus())
+      await nextFrame()
       expect(header).not.toHaveAttribute('data-condensed')
-      // 見出しの外へ出たら縮め直す。
-      act(() => refresh.blur())
-      act(() => (document.activeElement as HTMLElement | null)?.blur())
+      // 見出しの外へ移っても、その描画のうちは縮めない（焦点の戻しの途中で高さを 2 回変えない）。
+      const heading = outside()
+      heading.tabIndex = -1
+      act(() => heading.focus())
+      expect(header).not.toHaveAttribute('data-condensed')
+      await nextFrame()
       expect(header).toHaveAttribute('data-condensed')
 
-      // 開いている間に開閉のボタンを押すと、縮める（固定して開いたままにはしない）。
+      // 開いている間に開閉のボタンを押すと、焦点を開閉のボタンへ移して縮める（固定して開いたままにはしない）。
       act(() => refresh.focus())
       expect(header).not.toHaveAttribute('data-condensed')
       fireEvent.click(expandToggle()!)
+      expect(expandToggle()).toHaveFocus()
       expect(header).toHaveAttribute('data-condensed')
       expect(expandToggle()).toHaveAttribute('aria-expanded', 'false')
+    })
+
+    it('読み込みの知らせ（statusRef）へ焦点が移されても開く', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      scrollPastHeader()
+      const status = within(investigationHeader()).getByRole('status', { name: 'タイムラインの読み込み' })
+      act(() => status.focus())
+      expect(investigationHeader()).not.toHaveAttribute('data-condensed')
+    })
+
+    it('ウィンドウを切り替えて焦点が外れても縮め直さない', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      const header = investigationHeader()
+      scrollPastHeader()
+      act(() => within(header).getByRole('button', { name: '更新', exact: true }).focus())
+      expect(header).not.toHaveAttribute('data-condensed')
+      const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+      try {
+        act(() => (document.activeElement as HTMLElement).blur())
+        await nextFrame()
+        await nextFrame()
+        expect(header).not.toHaveAttribute('data-condensed')
+      } finally {
+        hasFocus.mockRestore()
+      }
+    })
+
+    it('隠す部分に焦点があるまま固定されたら、縮めない（見えない 1px に焦点を残さない）', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      const header = investigationHeader()
+      act(() => within(header).getByRole('button', { name: '更新', exact: true }).focus())
+      scrollPastHeader()
+      expect(header).not.toHaveAttribute('data-condensed')
+      expect(expandToggle()).toHaveAttribute('aria-expanded', 'true')
+      // 焦点が見出しの外へ出たら縮める。
+      const heading = outside()
+      heading.tabIndex = -1
+      act(() => heading.focus())
+      await nextFrame()
+      expect(header).toHaveAttribute('data-condensed')
     })
   })
 
@@ -6149,6 +6249,22 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       fireEvent.click(await screen.findByRole('button', { name: '結果つきメモ' }))
       return view
     }
+
+    it('保存結果を表示している間は、固定されても調査の見出しを縮めない（Issue #546）', async () => {
+      const original = globalThis.IntersectionObserver
+      FakeIntersectionObserver.reset()
+      vi.stubGlobal('IntersectionObserver', FakeIntersectionObserver)
+      try {
+        await openSnapshot(listItem(), detailOf())
+        await screen.findByRole('note', { name: '保存結果を表示中' })
+        const header = screen.getByRole('region', { name: '調査の見出し' })
+        fireIntersection(header.nextElementSibling!, { isIntersecting: false, top: -20 })
+        expect(header).not.toHaveAttribute('data-condensed')
+        expect(within(header).getByRole('button', { name: '調査の見出しの全体を表示' })).toHaveAttribute('aria-disabled', 'true')
+      } finally {
+        vi.stubGlobal('IntersectionObserver', original)
+      }
+    })
 
     it('保存結果は知らせだけを強調し、操作で外したあと同じ保存結果を開き直すと強調し直す', async () => {
       await openSnapshot(listItem(), detailOf())

@@ -289,6 +289,11 @@ describe('createTimelineColumnTracker', () => {
     const header = document.createElement('section')
     const column = document.createElement('section')
     column.className = 'timeline-workbench__column'
+    // 列の高さは画面の下端までで、見出しが縮むと伸びる（全体の見出しの高さ 300px のとき 488px）。
+    Object.defineProperties(column, {
+      scrollHeight: { value: 3000 },
+      clientHeight: { get: () => 788 - page.headerHeight },
+    })
     // ふだんは、段の見出しは列の中で上へ送られていて見えない（見出しの高さの変化で見出しには合わせない）。
     // headingVisible では、見出しが列の上端の近くに見えている（読み直しに失敗して一覧が空のときなど）。
     const heading = document.createElement('h3')
@@ -358,11 +363,11 @@ describe('createTimelineColumnTracker', () => {
         tracker.syncHeader()
         expect(gap()).toBeGreaterThanOrEqual(-2)
         expect(gap()).toBeLessThanOrEqual(4)
-        // 段の見出しへ合わせ直さず、列の中の位置も変えない（列は上へ伸びるだけで、見えていた行は隠れない）。
-        expect(column.scrollTop).toBe(300)
+        // 段の見出しへ合わせ直さない。列の上端が上がった分だけ列の中を戻し、内容を画面上で止める。
+        expect(column.scrollTop).toBe(170)
         expect(tracker.anchor?.gap).toBe(gap())
 
-        // 「全体を表示」で開くと、列の上端が下がった分だけ列の中を送り、内容を画面上で止める（下の行を押し出さない）。
+        // 「全体を表示」で開くと、逆向きに同じだけ送り、縮めて開き直すと元の位置に戻る。
         page.condensed = false
         page.headerHeight += 130
         page.columnTop += 130
@@ -373,7 +378,100 @@ describe('createTimelineColumnTracker', () => {
         tracker.syncHeader()
         expect(gap()).toBeGreaterThanOrEqual(-2)
         expect(gap()).toBeLessThanOrEqual(4)
-        expect(column.scrollTop).toBe(430)
+        expect(column.scrollTop).toBe(300)
+
+        // 縮める・開くを繰り返しても、列の中の位置は進まない。
+        for (let i = 0; i < 4; i++) {
+          page.condensed = !page.condensed
+          const change = page.condensed ? -130 : 130
+          page.headerHeight += change
+          page.columnTop += change
+          tracker.syncHeader()
+        }
+        expect(column.scrollTop).toBe(300)
+      } finally {
+        cleanup()
+      }
+    })
+
+    it.each([
+      { label: '縮めたとき', change: -130 },
+      { label: '開いたとき', change: 130 },
+    ])('$label、アンカーの戻しと違う量の利用者のスクロールは戻さない', ({ change }) => {
+      const { page, tracker, gap, cleanup } = trackedPage({ headingVisible: true, withBand: true })
+      try {
+        if (change > 0) {
+          page.condensed = true
+          page.headerHeight -= change
+          page.columnTop -= change
+          tracker.syncHeader()
+          expect(gap()).toBe(2)
+        }
+        page.condensed = change < 0
+        page.headerHeight += change
+        page.columnTop += change
+        tracker.syncHeader()
+        expect(gap()).toBe(2)
+        // 2 描画のうちに、縮んだ量と違う量だけ利用者がページを動かした。
+        page.scrollY -= 50
+        tracker.pageScrolled()
+        expect(gap()).toBe(52)
+        expect(tracker.anchor?.gap).toBe(52)
+      } finally {
+        cleanup()
+      }
+    })
+
+    it.each([false, true])('読み込み中に、縮めた・開いたの切り替えとエラーの帯の高さの変化が同時に起きても、読み込み中の追跡を続け、結果で列を戻す（アンカー: %s）', (anchoring) => {
+      const { page, tracker, gap, scrollPage, cleanup } = trackedPage()
+      try {
+        expect(gap()).toBe(2)
+        page.loading = true
+        // エラーの帯（70px）が消えると同時に縮める（130px）。列は 29px 押し下げられて離れる。
+        page.condensed = true
+        page.headerHeight -= 200
+        page.columnTop -= 171
+        tracker.syncHeader()
+        expect(gap()).toBe(31)
+        // 離れた位置ではなく、接していたときの差を覚えている（PR #496 の読み込み中の追跡）。
+        expect(tracker.anchor?.gap).toBe(2)
+        if (anchoring) {
+          // 既定のアンカーの戻し（縮んだ量）は、利用者の移動として数えない。
+          page.scrollY -= 200
+          tracker.pageScrolled()
+          expect(tracker.anchor?.gap).toBe(2)
+        }
+        scrollPage(1)
+        // 結果が届き、列の上の欄が戻って列が 300px 押し下げられる。
+        page.columnTop += 300
+        tracker.restoreAfterResult(true)
+        page.loading = false
+        tracker.finishLoading()
+        expect(gap()).toBeGreaterThanOrEqual(-2)
+        expect(gap()).toBeLessThanOrEqual(4)
+      } finally {
+        cleanup()
+      }
+    })
+
+    it('列が末尾にあり、伸びた列をブラウザが先に丸めても、二重に送らない', () => {
+      const { page, tracker, gap, column, cleanup } = trackedPage({ headingVisible: true, withBand: true })
+      try {
+        column.scrollTop = 3000 - 488
+        tracker.remember()
+        page.condensed = true
+        page.headerHeight -= 130
+        page.columnTop -= 130
+        // 列が 130px 伸び、ブラウザが末尾の位置に丸める（内容はすでに画面上で止まっている）。
+        column.scrollTop = 3000 - 618
+        tracker.syncHeader()
+        expect(gap()).toBe(2)
+        expect(column.scrollTop).toBe(3000 - 618)
+        page.condensed = false
+        page.headerHeight += 130
+        page.columnTop += 130
+        tracker.syncHeader()
+        expect(column.scrollTop).toBe(3000 - 488)
       } finally {
         cleanup()
       }
@@ -393,7 +491,7 @@ describe('createTimelineColumnTracker', () => {
         tracker.pageScrolled()
         expect(gap()).toBeGreaterThanOrEqual(-2)
         expect(gap()).toBeLessThanOrEqual(4)
-        expect(column.scrollTop).toBe(300)
+        expect(column.scrollTop).toBe(170)
         // その後の利用者のスクロールは、ふだんどおり覚え直す（戻さない）。
         page.scrollY -= 50
         tracker.pageScrolled()

@@ -688,14 +688,21 @@ for (const { width, height, maxHeight } of [
 ]) {
   test(`幅 ${width}px では段や次にすることが替わっても調査の見出しの高さが変わらない`, async ({ page }) => {
     const { header, markers, band, row } = await openWorkbench(page, { width, height, markedRows: [25, 26] })
-    // 固定されて 1 行に縮めた見出しと全体の見出しで、それぞれ高さが変わらない（Issue #546）。
-    const heightsByState = new Map<boolean, Set<number>>()
+    // 全体の見出し（固定前・固定して開いたとき）と 1 行に縮めた見出しで、それぞれ高さが変わらない（Issue #546）。
+    // 状態の並びも確かめ、別の状態どうしを比べて通ってしまわないようにする。
+    const states: string[] = []
+    const heightsByState = new Map<string, Set<number>>()
     const measure = async () => {
       await waitForPageToSettle(page)
-      const condensed = await header.evaluate((element) => element.hasAttribute('data-condensed'))
-      const heights = heightsByState.get(condensed) ?? new Set<number>()
+      const state = await header.evaluate((element) => element.hasAttribute('data-condensed') ? 'condensed'
+        : element.hasAttribute('data-stuck') ? 'pinned' : 'full')
+      states.push(state)
+      // 769px 以上では、固定して開いた見出しは固定前と同じ高さ（開閉のボタンは知らせの行の右端に収まる）。
+      // 768px 以下は開閉のボタンが押しやすい 44px なので、知らせの行が伸びる（それでも上限に収める）。
+      const kind = state === 'pinned' && width > 768 ? 'full' : state
+      const heights = heightsByState.get(kind) ?? new Set<number>()
       heights.add(Math.round((await header.boundingBox())!.height))
-      heightsByState.set(condensed, heights)
+      heightsByState.set(kind, heights)
     }
     await measure()
     await markers.getByRole('button', { name: /一覧でこの 2 行を強調/ }).click()
@@ -710,6 +717,10 @@ for (const { width, height, maxHeight } of [
       else await expect(stepButton(page, name)).toHaveAttribute('aria-current', 'step')
       await measure()
     }
+    // 固定して開いた見出しも上限に収める（開閉のボタンで行を増やさない、利用者の決定 B）。
+    await expandHeader(page)
+    await measure()
+    expect(states).toEqual(['full', ...Array<string>(6).fill('condensed'), 'pinned'])
     for (const heights of heightsByState.values()) {
       expect([...heights]).toHaveLength(1)
       expect([...heights][0]).toBeLessThanOrEqual(maxHeight)
@@ -863,13 +874,153 @@ for (const anchoring of ANCHORINGS) {
     await expectFullyShown(toggle)
     await expect(toggle).toHaveAttribute('aria-expanded', 'false')
 
-    // ページの上端に戻ると元の見出しに戻す。
-    await page.evaluate(() => window.scrollTo(0, 0))
-    await waitForPageToSettle(page)
+    // 上へ少しずつ戻しても、ページの上端に戻るまでは縮めたまま（上へ戻る向きの境目でもばたつかない）。
+    await scrollToTopSlowly(page)
     await expect(header).not.toHaveAttribute('data-condensed')
     await expect(toggle).toHaveCount(0)
+    expect(await page.evaluate(() => (window as unknown as { condensedChanges: boolean[] }).condensedChanges)).toEqual([true, false])
     expect((await header.boundingBox())!.height).toBeCloseTo(fullHeight, 0)
   })
+
+  test(`1366×768 で開いたまま上端に戻ると開いた状態を解除し、次に固定されたときは縮める（${anchoring}）`, async ({ page }) => {
+    const { header } = await openWorkbench(page, { width: 1366, height: 768 })
+    await applyAnchoring(page, anchoring)
+    await page.mouse.move(683, 600)
+    await page.mouse.wheel(0, 1200)
+    await waitForPageToSettle(page)
+    await expect(header).toHaveAttribute('data-condensed')
+    const toggle = header.getByRole('button', { name: '調査の見出しの全体を表示' })
+    await clickInPlace(page, toggle)
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    // 開いたままスクロールを続けても閉じない。
+    await page.mouse.wheel(0, 200)
+    await waitForPageToSettle(page)
+    await expect(header).not.toHaveAttribute('data-condensed')
+    await scrollToTopSlowly(page)
+    await expect(header).not.toHaveAttribute('data-condensed')
+    await expect(toggle).toHaveCount(0)
+    await page.mouse.wheel(0, 1200)
+    await waitForPageToSettle(page)
+    await expect(header).toHaveAttribute('data-condensed')
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  test(`縮めた見出しの段の番号から段へ移っても、列は見出しのすぐ下に接し、行は帯と見出しに隠れない（${anchoring}）`, async ({ page }) => {
+    const { items, header, markers, band, row } = await openWorkbench(page, { markedRows: [25] })
+    await applyAnchoring(page, anchoring)
+    await markers.getByRole('button', { name: /一覧でこの 1 行を強調/ }).click()
+    await expect(row(25)).toBeFocused()
+    await waitForPageToSettle(page)
+    await expect(header).toHaveAttribute('data-condensed')
+    // 縮めた形で見えている段の番号（Issue #478・PR #496 の列の位置合わせ）。
+    await clickInPlace(page, stepButton(page, '2 手掛かりを見つける'))
+    const clues = page.getByRole('heading', { name: '件数の推移', exact: true })
+    await expect(clues).toBeFocused()
+    await expectBelow(clues, header)
+    await clickInPlace(page, stepButton(page, '3 出来事で確かめる'))
+    await expect(row(25)).toBeFocused()
+    await expectBelow(band, header)
+    await expectBelow(row(25), band)
+    await expectColumnAttached(items, header)
+  })
+}
+
+test('縮めた見出しでは、Tab・Shift+Tab で隠した部分へ入ると開き、見出しの外へ出ると縮め直す', async ({ page }) => {
+  const { header, row } = await openWorkbench(page, { width: 1366, height: 768 })
+  const condense = async () => {
+    await page.mouse.move(683, 600)
+    await page.mouse.wheel(0, 1200)
+    await waitForPageToSettle(page)
+    await expect(header).toHaveAttribute('data-condensed')
+  }
+  const focusInPlace = (locator: Locator) => locator.evaluate((element: HTMLElement) => element.focus({ preventScroll: true }))
+  await condense()
+  const toggle = header.getByRole('button', { name: '調査の見出しの全体を表示' })
+  // 縮めても見えている開閉のボタンへ移っただけでは開かない。
+  await focusInPlace(toggle)
+  await waitForPageToSettle(page)
+  await expect(header).toHaveAttribute('data-condensed')
+  // Shift+Tab で前の「調査の状態の知らせ」（縮めて隠した部分）へ入ると開き、移った先が見える。
+  // （Chromium は固定した見出しの中の操作へ焦点が移るとページを送ることがある。固定前からのふるまいで、ここでは確かめない。）
+  await page.keyboard.press('Shift+Tab')
+  const notices = header.getByRole('region', { name: '調査の状態の知らせ' })
+  await expect(notices).toBeFocused()
+  await expect(header).not.toHaveAttribute('data-condensed')
+  await expect(notices).toBeInViewport({ ratio: 1 })
+  // Tab で開閉のボタンへ戻る間は開いたまま。
+  await page.keyboard.press('Tab')
+  await expect(toggle).toBeFocused()
+  await waitForPageToSettle(page)
+  await expect(header).not.toHaveAttribute('data-condensed')
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  // 見出しの外（一覧の行）へ焦点が移ると開いた扱いを解き、次に固定されたときは縮める。
+  const inHeader = () => header.evaluate((element) => element.contains(document.activeElement))
+  await focusInPlace(row(25))
+  expect(await inHeader()).toBe(false)
+  await condense()
+  // 縮めた形で見えている今いる段のボタンから Tab で進む。見えている操作の間は縮めたまま、隠した部分に入ったら開く。
+  await focusInPlace(investigationSteps(page).locator('[aria-current="step"]'))
+  await waitForPageToSettle(page)
+  await expect(header).toHaveAttribute('data-condensed')
+  const inHiddenPart = () => header.evaluate((element) => {
+    const focused = document.activeElement
+    if (!focused || !element.contains(focused)) return false
+    if (focused.closest('.timeline-investigation-header__actions, .timeline-investigation-header__destinations, .timeline-investigation-header__notices, .timeline-investigation-header__next-toggle')) return true
+    for (let node: Element | null = focused; node && node !== element; node = node.parentElement) {
+      if (getComputedStyle(node).clipPath === 'inset(50%)') return true
+    }
+    return false
+  })
+  let entered = false
+  for (let i = 0; i < 30 && await inHeader(); i++) {
+    await page.keyboard.press('Tab')
+    if (await inHiddenPart()) { entered = true; break }
+    await expect(header).toHaveAttribute('data-condensed')
+  }
+  expect(entered).toBe(true)
+  await expect(header).not.toHaveAttribute('data-condensed')
+  await expectFullyShown(page.locator(':focus'))
+})
+
+test('縮めた見出しでエラーから再読み込みしても、成功するまで縮む・開くを繰り返さず、焦点の戻しで開いたままにする', async ({ page }) => {
+  const { items, header, markers, band, row } = await openWorkbench(page, { markedRows: [25] })
+  await markers.getByRole('button', { name: /一覧でこの 1 行を強調/ }).click()
+  await waitForPageToSettle(page)
+  await expect(header).toHaveAttribute('data-condensed')
+  // 縮めた形で見えている段の番号で段 3 へ移り、確かめていた行へ戻る（列の位置合わせは段の移動先が列の中にあるときに働く）。
+  await clickInPlace(page, stepButton(page, '3 出来事で確かめる'))
+  await expect(row(25)).toBeFocused()
+  await waitForPageToSettle(page)
+  await expect(header).toHaveAttribute('data-condensed')
+  // 「全体を表示」を使わず、縮めて隠した「更新」をキーボードで押す（焦点が入ると開く）。
+  await failNextTimelineLoad(page)
+  await header.getByRole('button', { name: '更新', exact: true }).press('Enter')
+  await expect(header.getByRole('alert')).toBeVisible()
+  await expect(header).not.toHaveAttribute('data-condensed')
+  await header.evaluate((element) => {
+    const changes: boolean[] = []
+    Object.assign(window, { reloadCondensedChanges: changes })
+    new MutationObserver(() => changes.push(element.hasAttribute('data-condensed')))
+      .observe(element, { attributes: true, attributeFilter: ['data-condensed'] })
+  })
+  await clickInPlace(page, header.getByRole('button', { name: '再読み込み', exact: true }))
+  await expect(header.getByRole('alert')).toHaveCount(0)
+  // 消えた「再読み込み」の焦点は読み込みの知らせ（縮めると隠す部分）へ戻り、見出しは開いたまま。
+  await expect(header.getByRole('status', { name: 'タイムラインの読み込み' })).toBeFocused()
+  await waitForPageToSettle(page)
+  await expect(header).not.toHaveAttribute('data-condensed')
+  expect(await page.evaluate(() => (window as unknown as { reloadCondensedChanges: boolean[] }).reloadCondensedChanges)).toEqual([])
+  await expectBelow(band, header)
+  await expectColumnAttached(items, header)
+})
+
+/** ホイールで少しずつページの上端まで戻す（1 回ごとに描画を待つ）。 */
+async function scrollToTopSlowly(page: Page) {
+  for (let i = 0; i < 200 && await page.evaluate(() => window.scrollY) > 0; i++) {
+    await page.mouse.wheel(0, -20)
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)))
+  }
+  await waitForPageToSettle(page)
 }
 
 /**

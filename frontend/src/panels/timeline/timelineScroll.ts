@@ -151,16 +151,30 @@ export function createTimelineColumnTracker({ header, getHeading, isLoading, isC
 }) {
   let previousHeaderHeight = 0
   let previousCondensed = false
-  /** 縮めた直後の、接していたときの差（既定のアンカーの戻しを待つ間だけ持つ）。 */
-  let condensedHold: { gap: number } | null = null
+  /**
+   * 縮めた・開いた直後の、接していたときの差と、そのときのページの位置と、既定のアンカーが動かすはずの量（見出しの高さの変化）。
+   * アンカーの戻しを待つ間（2 描画）だけ持ち、その量と一致したページの移動だけを利用者の移動と取り違えない。
+   */
+  let condensedHold: { gap: number; scrollY: number; shift: number } | null = null
+  const holdForAnchoring = (gap: number, shift: number) => {
+    const hold = { gap, scrollY: window.scrollY, shift }
+    condensedHold = hold
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (condensedHold === hold) condensedHold = null
+    }))
+  }
   /**
    * 作業台の列（どちらの列も上端は同じ）と見出しの差。段の移動先が列に無いとき（強調で行へ移ったときなど）にも、
    * 見出しを縮めたときに列を見出しのすぐ下に保つために、ページのスクロールのたびに測る。
    */
   let workbenchAnchor: TimelineColumnAnchor | null = null
+  const workbenchColumns = () => Array.from(header.parentElement?.querySelectorAll<HTMLElement>('.timeline-workbench__column') ?? [])
+  /** 列の中の位置（縮めた・開いたときに、列の高さの変化でブラウザが末尾に丸める前の値を知るため）。 */
+  let columnScrollTops = new Map<HTMLElement, number>()
   const measureWorkbench = () => {
-    const column = header.parentElement?.querySelector<HTMLElement>('.timeline-workbench__column')
-    workbenchAnchor = column ? measureTimelineColumn(column, header) : null
+    const columns = workbenchColumns()
+    workbenchAnchor = columns[0] ? measureTimelineColumn(columns[0], header) : null
+    columnScrollTops = new Map(columns.map((column) => [column, column.scrollTop]))
   }
   let anchor: TimelineColumnAnchor | null = null
   /** 見出しが縮む前の、接していたときの差と、そのときのページの位置。 */
@@ -210,28 +224,25 @@ export function createTimelineColumnTracker({ header, getHeading, isLoading, isC
 
   /**
    * 固定された見出しを縮めたとき・縮めた見出しを開いたとき（Issue #546）。縮めるのは段への移動や強調で列の中の行へ
-   * 移った直後が多く、段の見出しへ合わせ直すと、読んでいる行が列の外へ送られる。接していた列は見出しのすぐ下に保つ
-   * （既定のアンカーがページを動かして列が離れても、両向きに戻す）。どちらの向きでも、見えていた行を隠さない:
-   * - 縮めたとき: 列の中の位置は変えない（列は上へ伸びるだけなので、見えていた行は列の中の同じ位置に残る）。
-   * - 開いたとき: 列の上端が下がった分だけ列の中を送り、内容を画面上で止める（そのままだと下の行が画面の外へ押し出される）。
+   * 移った直後が多く、段の見出しへ合わせ直すと、読んでいる行が列の外へ送られる。接していた列は見出しのすぐ下に保ち
+   * （既定のアンカーがページを動かして列が離れても、両向きに戻す）。列の上端が動いた分だけ列の中を逆に送り、列の中の内容を
+   * 画面上で止める（縮めたときは上に見える範囲が増え、開いたときは上の分だけが隠れる。縮めて開き直すと元の位置に戻る）。
    */
   const headerCondenseChanged = (heightChange: number) => {
     const attached = [anchor, workbenchAnchor].find((candidate) => candidate && isAttachedGap(candidate.gap)) ?? null
     if (attached) restoreTimelineColumn(attached, header)
-    if (attached && heightChange > 0) {
-      for (const column of header.parentElement?.querySelectorAll<HTMLElement>('.timeline-workbench__column') ?? []) {
-        column.scrollTop = Math.max(0, column.scrollTop + heightChange)
+    if (attached) {
+      for (const column of workbenchColumns()) {
+        // 列が伸びると、ブラウザは末尾にいた列の位置を先に丸める。丸めだけで変わったなら、丸める前の値から送る。
+        const recorded = columnScrollTops.get(column)
+        const max = column.scrollHeight - column.clientHeight
+        const before = recorded !== undefined && column.scrollTop === Math.max(0, Math.min(recorded, max)) ? recorded : column.scrollTop
+        column.scrollTop = Math.max(0, Math.min(max, before + heightChange))
       }
     }
     remeasure()
-    if (!attached) return
-    // 既定のスクロールのアンカーは、詰まった分のページの戻しを ResizeObserver のあとに行い、次の scroll の通知で届く。
-    // その 1 回だけは利用者の移動と取り違えず、列を見出しのすぐ下へ戻す（2 描画のうちに届かなければ忘れる）。
-    const hold = { gap: attached.gap }
-    condensedHold = hold
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      if (condensedHold === hold) condensedHold = null
-    }))
+    // 既定のスクロールのアンカーは、ページの戻しを ResizeObserver のあとに行い、次の scroll の通知で届くことがある。
+    if (attached) holdForAnchoring(attached.gap, heightChange)
   }
 
   /** 固定の見出しの高さを測り、変わっていたら列を合わせる（ResizeObserver から呼ぶ）。 */
@@ -240,8 +251,15 @@ export function createTimelineColumnTracker({ header, getHeading, isLoading, isC
     const condensed = isCondensed?.() ?? false
     onHeaderHeight?.(height)
     if (height && previousHeaderHeight > 0 && height !== previousHeaderHeight) {
-      if (condensed !== previousCondensed) headerCondenseChanged(height - previousHeaderHeight)
-      else headerResized(previousHeaderHeight)
+      if (condensed !== previousCondensed && isLoading()) {
+        // 読み込み中は PR #496 の追跡（結果が届いてから列を戻す）を続ける。アンカーの戻しだけは利用者の移動と取り違えない。
+        headerResized(previousHeaderHeight)
+        if (held) holdForAnchoring(held.gap, height - previousHeaderHeight)
+      } else if (condensed !== previousCondensed) {
+        headerCondenseChanged(height - previousHeaderHeight)
+      } else {
+        headerResized(previousHeaderHeight)
+      }
     }
     previousHeaderHeight = height
     previousCondensed = condensed
@@ -264,8 +282,16 @@ export function createTimelineColumnTracker({ header, getHeading, isLoading, isC
     /** ページのスクロールの通知で、列の位置を覚え直す。 */
     pageScrolled() {
       syncPendingHeader()
-      const hold = condensedHold
+      const pendingHold = condensedHold
       condensedHold = null
+      // 縮んだ量と同じだけページが動いたときだけ、アンカーの戻しとみなす（違う量は利用者の移動）。
+      const hold = pendingHold && Math.abs(window.scrollY - pendingHold.scrollY - pendingHold.shift) <= 1 ? pendingHold : null
+      if (hold && held) {
+        held = { gap: held.gap, scrollY: held.scrollY + hold.shift }
+        if (anchor) anchor = { column: anchor.column, gap: held.gap - (window.scrollY - held.scrollY) }
+        measureWorkbench()
+        return
+      }
       const holdColumn = hold && (anchor ?? workbenchAnchor)?.column
       if (hold && holdColumn?.isConnected) {
         const current = measureTimelineColumn(holdColumn, header)

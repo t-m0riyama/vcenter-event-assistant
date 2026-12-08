@@ -1026,6 +1026,39 @@
   min-height: 32px;
 }
 
+.timeline-investigation-header .timeline-investigation-header__expand[aria-disabled="true"] {
+  /* .btn:disabled と同じ見た目（焦点と読み上げは残すため disabled にしない）。 */
+  cursor: not-allowed;
+  opacity: 0.56;
+}
+
+/*
+ * 固定して開いた見出し（開閉のボタンを押したとき・エラーや保存結果で縮めないとき・焦点で開いたとき）では、
+ * 開閉のボタンを独立の行にせず、最後の行（状態の知らせ）の右端に置く（DOM の順は変えない。高さは固定前と同じに保つ）。
+ */
+.timeline-investigation-header[data-stuck]:not([data-condensed]) {
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: var(--spacing-2);
+}
+
+.timeline-investigation-header[data-stuck]:not([data-condensed]) > * {
+  grid-column: 1 / -1;
+}
+
+.timeline-investigation-header[data-stuck]:not([data-condensed]) > .timeline-investigation-header__notices {
+  grid-column: 1;
+}
+
+/* 知らせの行（1 行の文）より高くしない（固定前と同じ高さに保つ。行の右端に 1 つだけ置くので、押す範囲の間隔は足りる）。 */
+.timeline-investigation-header[data-stuck]:not([data-condensed]) > .timeline-investigation-header__expand {
+  grid-column: 2;
+  align-self: center;
+  min-height: 0;
+  padding-block: 0;
+  font-size: var(--font-size-footnote);
+  line-height: 1.25;
+}
+
 .timeline-investigation-header[data-condensed] {
   display: flex;
   /* 折り返さず、収まらない分は条件の要約と主なボタンの文を省略する（768px 以下は下の 2 行のグリッド）。 */
@@ -1128,52 +1161,16 @@
   }
 }
 
-/* 段ごとの移動ボタンは隠し、「移動先」のメニューから選べるようにする（1024px 以上でも出す）。 */
-.timeline-investigation-header[data-condensed] .timeline-investigation-header__menu {
-  display: block;
-  /* 選択肢は見出しの右端に合わせる（縮めた行では要約の幅が狭く、メニューに合わせると画面の左へはみ出す）。 */
-  position: static;
-}
-
-.timeline-investigation-header[data-condensed] .timeline-investigation-header__menu > summary {
-  box-sizing: border-box;
-  display: inline-flex;
-  align-items: center;
-  white-space: nowrap;
-}
-
-.timeline-investigation-header[data-condensed] .timeline-investigation-header__menu-options {
-  position: absolute;
-  inset-inline-end: 0;
-  top: 100%;
-  z-index: 1;
-  display: grid;
-  gap: var(--spacing-1);
-  width: max-content;
-  max-width: 80vw;
-  max-height: 50vh;
-  overflow: auto;
-  padding: var(--spacing-2);
-  border: 1px solid var(--color-control-border);
-  border-radius: var(--radius-control);
-  background: var(--color-background-elevated);
-  box-shadow: var(--shadow-panel);
-}
-
-.timeline-investigation-header[data-condensed] .timeline-investigation-header__menu-step {
-  display: grid;
-  gap: var(--spacing-1);
-}
-
-.timeline-investigation-header[data-condensed] .timeline-investigation-header__menu-step + .timeline-investigation-header__menu-step {
-  margin-top: var(--spacing-1);
-  padding-top: var(--spacing-1);
-  border-top: 1px solid var(--color-border);
-}
-
-.timeline-investigation-header[data-condensed] .timeline-investigation-header__menu-step > h3 {
-  margin: 0;
-  font-size: var(--font-size-footnote);
+/*
+ * 段ごとの移動先のボタンは隠す。1024px 以上では「移動先」のメニューを新しく出さない（読み上げとタブ移動の中身を変えない）。
+ * 移動先へは「全体を表示」で開くか、キーボードで移る（隠した操作へ焦点が入ると開く）。
+ * 1023px 以下はもともと出ているメニューのまま、選択肢を見出しの右端に合わせる（縮めた行では要約の幅が狭く、
+ * メニューに合わせると画面の左へはみ出す）。
+ */
+@media (max-width: 1023px) {
+  .timeline-investigation-header[data-condensed] .timeline-investigation-header__menu {
+    position: static;
+  }
 }
 
 /* 次にすることはボタンだけを 1 行に置く（ボタンが無いときは文を省略して出す）。 */
@@ -1239,6 +1236,10 @@
  */
 @media (max-width: 768px) {
   .timeline-investigation-header .timeline-investigation-header__expand {
+    min-height: 44px;
+  }
+
+  .timeline-investigation-header[data-stuck]:not([data-condensed]) > .timeline-investigation-header__expand {
     min-height: 44px;
   }
 
