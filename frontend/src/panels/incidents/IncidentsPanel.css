@@ -150,3 +150,9 @@
   color: var(--color-error-text);
   font-size: var(--font-size-footnote);
 }
+
+/* まとめて追加する証跡と、その結果の一覧（Issue #544）。 */
+.incident-dialog__batch {
+  margin: 0;
+  padding-inline-start: var(--spacing-4);
+}

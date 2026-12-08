@@ -21,6 +21,7 @@ import { DEFAULT_TIMELINE_CONDITIONS, type TimelineConditions } from '../../rout
 import { useTimelineSnapshots } from '../../hooks/useTimelineSnapshots'
 import { useTimelineViewController } from '../../hooks/useTimelineViewController'
 import { IncidentLinkDialogProvider, type IncidentLinked } from '../incidents/IncidentLinkDialog'
+import { TimelineClueSummary } from './TimelineClueSummary'
 import { TimelineConditionBar } from './TimelineConditionBar'
 import { TimelineInvestigationHeader, type InvestigationDestination, type InvestigationNextView, type TimelineResultNotice } from './TimelineInvestigationHeader'
 import {
@@ -114,6 +115,12 @@ function isHiddenFocusTarget(element: Element) {
 /**
  * タイムライン: 開くと自動で読み込み、期間・対象・種別の条件を URL に持つ。
  */
+/** 値を入れる部品（input・textarea・select）か。入力の途中かを見る。ボタンの類の input は含めない。 */
+function isEntryField(element: Element) {
+  if (element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement) return true
+  return element instanceof HTMLInputElement && !['button', 'submit', 'reset', 'image'].includes(element.type)
+}
+
 export function TimelinePanel({
   onError,
   onOpenSnapshotInMetrics,
@@ -266,7 +273,14 @@ export function TimelinePanel({
   useLayoutEffect(() => {
     loadingRef.current = c.loading
   })
-  const [compactConditionsOpen, setCompactConditionsOpen] = useState(false)
+  /**
+   * 調査条件の欄の開閉（Issue #544）。null は自動（769px 以上では結果が出るまでと失敗の間だけ開き、768px 以下では畳む）。
+   * 'open'・'closed' は利用者か画面の操作で決めたもの。条件の読み込みが済んだら自動に戻す（下の settled の処理）。
+   */
+  const [conditionsChoice, setConditionsChoice] = useState<'open' | 'closed' | null>(null)
+  const setCompactConditionsOpen = (open: boolean) => setConditionsChoice(open ? 'open' : 'closed')
+  /** 畳んだときに焦点が欄の中（隠れる操作）にあったら、「条件を表示」へ移す要求（Issue #544）。 */
+  const [conditionsFocusReturn, setConditionsFocusReturn] = useState(0)
   const focusEntityInputAfterRender = useRef(false)
   const [entityFocusRequest, setEntityFocusRequest] = useState(0)
   /**
@@ -650,6 +664,36 @@ export function TimelinePanel({
   const entityChoice = unresolvedEntity && (entityCandidateState === 'available' || entityCandidateState === 'none')
     ? { entity: unresolvedEntity, candidates: unresolvedCandidates }
     : null
+  // 769px 以上でも、768px 以下と同じく条件の欄を畳む（Issue #544）。結果が出るまでと失敗の間は、自動では開いておく。
+  const wideConditions = viewport !== 'compact'
+  const conditionsHoldOpen = wideConditions && (c.error !== null || (!data && c.savedView === null))
+  const compactConditionsOpen = conditionsChoice === 'open' || (conditionsChoice === null && conditionsHoldOpen)
+  // 条件の読み込みが済んだら（入口・確定した条件・保存結果が替わったとき）自動に戻して畳む。同じ条件の「更新」では戻さない。
+  // 入力の途中・下書き・期間の入力の誤り・769px 以上での対象の候補があるときは、開いた欄を開いたままにする。
+  const settledConditionsKey = c.resultSettled && !c.error && data
+    ? JSON.stringify([c.entryNonce, c.loadedConditionsKey, c.savedView?.snapshotId ?? null])
+    : null
+  const [seenSettledConditions, setSeenSettledConditions] = useState<string | null>(null)
+  if (settledConditionsKey !== null && settledConditionsKey !== seenSettledConditions) {
+    setSeenSettledConditions(settledConditionsKey)
+    // 焦点は済んだ時点の DOM で見る。押したボタン（「この条件で読み込む」など）は消えて blur が届かないことがあるので、
+    // 焦点の出入りを覚えたフラグには頼らない。値を入れる部品（input・textarea・select）に焦点があるときだけ、入力の途中として畳まない。
+    const focused = document.activeElement
+    const focusInControls = focused instanceof HTMLElement && focused.closest('.timeline-bar__controls') !== null
+    const keepOpen = (focusInControls && isEntryField(focused)) || c.hasDraft || c.rangeInputError !== null
+      || (wideConditions && entityChoice !== null)
+    if (!keepOpen) {
+      if (conditionsChoice === 'open') setConditionsChoice(null)
+      // 畳むと欄の中の操作は隠れる。焦点を欄の中に残さず、欄を開き直せる「条件を表示」へ移す。
+      if (focusInControls) setConditionsFocusReturn((n) => n + 1)
+    } else if (conditionsChoice === null && wideConditions) {
+      setConditionsChoice('open')
+    }
+  }
+  useLayoutEffect(() => {
+    if (conditionsFocusReturn === 0) return
+    conditionsRef.current?.querySelector<HTMLButtonElement>('.timeline-bar__compact > button')?.focus({ preventScroll: true })
+  }, [conditionsFocusReturn])
   const pickEntityCandidate = (candidate: EntityCandidate) => {
     // 調査の跡があれば下書きに入れ、「この条件で読み込む」へフォーカスを移す（narrowToEntity）。
     if (narrowToEntity(candidate.entityName, candidate.vcenterId, candidate.entityMoid) !== 'loaded') return
@@ -1606,6 +1650,20 @@ export function TimelinePanel({
         snapshotBannerRef={setSnapshotBanner}
         emphasizeSavedNotice={showEntryEmphasis && c.entry === 'saved'}
         savedDetailsRequest={savedDetailsRequest}
+      />
+      <TimelineClueSummary
+        highlights={data?.highlights ?? null}
+        loading={c.loading}
+        failed={c.error !== null}
+        options={{ includesEvents, showingSaved: c.savedView !== null, hasCollectedSources }}
+        periodWide={selectedAlarm !== undefined}
+        timeZone={c.timeZone}
+        onOpen={() => {
+          // 要約は期間全体の手掛かり。アラームの手掛かりを出していたら、期間全体に戻してから移る。
+          if (selectedAlarm) selectAlarm('')
+          setClueTab('detection')
+          navigate(2, 'clues')
+        }}
       />
       <TimelineConditionBar
         ref={conditionsRef}

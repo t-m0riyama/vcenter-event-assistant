@@ -8392,6 +8392,211 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     })
   })
 
+  describe('手掛かりの要約（Issue #544）', () => {
+    const clueSummary = () => screen.getByRole('region', { name: '手掛かりの要約' })
+    const withPatterns = () => {
+      const data = populated()
+      return {
+        ...data,
+        highlights: {
+          ...data.highlights,
+          detected_patterns: [DETECTED_PATTERN, { ...DETECTED_PATTERN, pattern_id: 'pdl', title: 'PDL', event_ids: [21] }],
+          detected_patterns_total: 2,
+        },
+      }
+    }
+
+    it('読み込み中は高さを保って待ちを示し、応答から件数・最初の兆候・影響の大きい対象を 1 行で出す（取得は増やさない）', async () => {
+      setup()
+      renderTimeline()
+      const region = clueSummary()
+      expect(region).toHaveAttribute('aria-busy', 'true')
+      expect(region).toHaveTextContent('手掛かりを読み込み中…')
+      expect(region).not.toHaveTextContent(/0 件|検知していません/)
+      // 調査の見出しの外（固定の見出しの高さを増やさない）に置く。
+      expect(investigationHeader()).not.toContainElement(region)
+      await answer(0, withPatterns())
+      expect(region).toHaveAttribute('aria-busy', 'false')
+      const button = within(region).getByRole('button')
+      expect(button).toHaveTextContent('障害パターン 2 件')
+      expect(button).toHaveTextContent('ホストの切断の繰り返し・PDL')
+      expect(button).toHaveTextContent(`最初の兆候 ${formatIsoInTimeZone('2026-03-22T00:10:00', 'UTC')}`)
+      expect(button).toHaveTextContent('影響の大きい対象 vm-a（3 件）')
+      expect(button).toHaveAccessibleName(/^手掛かりを見る: 障害パターン 2 件/)
+      expect(harness.calls).toHaveLength(1)
+    })
+
+    it('押すと手掛かりの区画の「検知と変更」へ移り、段 2 にする', async () => {
+      setup()
+      renderTimeline()
+      await answer(0, withPatterns())
+      fireEvent.click(screen.getByRole('tab', { name: /^初出と平常比較/ }))
+      fireEvent.click(within(clueSummary()).getByRole('button'))
+      expect(screen.getByRole('heading', { name: '自動で見つけた手掛かり', exact: true })).toHaveFocus()
+      expect(screen.getByRole('tab', { name: /^検知と変更/ })).toHaveAttribute('aria-selected', 'true')
+      // 「手掛かりを見る」と同じく、手掛かりの段を済みにする。
+      expect(investigationSteps().querySelector('button[aria-current="step"]')).toHaveTextContent('2 手掛かりを見つける（済み）')
+    })
+
+    it('0 件なら検知していないことを、イベントを取得していなければ未取得を書く', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      expect(clueSummary()).toHaveTextContent('障害パターンは検知していません')
+    })
+
+    it('読み込みに失敗したときは alert を重ねずに文で示す', async () => {
+      setup()
+      renderTimeline()
+      await act(async () => harness.calls[0].resolve(jsonResponse({ detail: 'failed' }, 500)))
+      const region = clueSummary()
+      await waitFor(() => expect(region).toHaveTextContent('読み込みに失敗したため、手掛かりはまだありません。'))
+      expect(within(region).queryByRole('alert')).not.toBeInTheDocument()
+      expect(within(region).queryByRole('button')).not.toBeInTheDocument()
+    })
+
+    it('条件を変えて読み直す間は前の結果の要約を残し、読み込み中と示す', async () => {
+      setup()
+      renderTimeline()
+      await answer(0, withPatterns())
+      fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      loadDraft()
+      const region = clueSummary()
+      await waitFor(() => expect(region).toHaveAttribute('aria-busy', 'true'))
+      expect(region).toHaveTextContent('障害パターン 2 件')
+      expect(region).toHaveTextContent('前の結果')
+      await answer(1)
+      expect(region).toHaveAttribute('aria-busy', 'false')
+      expect(region).toHaveTextContent('障害パターンは検知していません')
+    })
+
+    it('アラームを選んでいる間は期間全体の要約と分かるように添え、押すと期間全体の手掛かりに戻してから移る', async () => {
+      setupAlarmClues()
+      renderTimeline()
+      await answer(0)
+      const picker = await screen.findByRole('combobox', { name: '手掛かりを探すアラーム' })
+      expect(clueSummary()).not.toHaveTextContent('期間全体')
+      fireEvent.change(picker, { target: { value: ALARM_ID } })
+      await screen.findByRole('region', { name: 'アラームの手掛かり' })
+      const button = within(clueSummary()).getByRole('button')
+      expect(button).toHaveTextContent('手掛かり（期間全体）')
+      expect(button).toHaveAccessibleName(/^手掛かりを見る（期間全体）: /)
+      fireEvent.click(button)
+      expect(picker).toHaveValue('')
+      expect(screen.getByRole('region', { name: '期間全体の手掛かり' })).toBeInTheDocument()
+      expect(screen.queryByRole('region', { name: 'アラームの手掛かり' })).toBeNull()
+      expect(screen.getByRole('heading', { name: '自動で見つけた手掛かり', exact: true })).toHaveFocus()
+      expect(within(clueSummary()).getByRole('button')).not.toHaveTextContent('期間全体')
+    })
+  })
+
+  describe('読み込みが済んだら調査条件の欄を畳む（Issue #544）', () => {
+    const toggle = () => within(screen.getByRole('region', { name: 'タイムラインの条件' })).getByRole('button', { name: /^条件を(表示|閉じる)$/ })
+    const controls = () => document.getElementById(toggle().getAttribute('aria-controls')!)!
+    const expectOpen = (open: boolean) => {
+      expect(toggle()).toHaveAttribute('aria-expanded', String(open))
+      expect(toggle()).toHaveTextContent(open ? '条件を閉じる' : '条件を表示')
+      expect(controls()).toHaveAttribute('data-expanded', String(open))
+    }
+
+    it('769px 以上では、最初の結果が出るまで開き、読み込みが済んだら畳む。見出しの「調査条件を変える」で開く', async () => {
+      setup()
+      renderTimeline()
+      expectOpen(true)
+      await answer(0)
+      expectOpen(false)
+      fireEvent.click(within(investigationHeader()).getByRole('button', { name: '調査条件を変える' }))
+      expectOpen(true)
+      expect(screen.getByRole('heading', { name: '調査条件' })).toHaveFocus()
+    })
+
+    it('入力に焦点があるとき・下書きがあるときは、読み込みが済んでも畳まない', async () => {
+      setup()
+      renderTimeline()
+      const input = screen.getByRole('searchbox', { name: '対象（ホスト・VM 名）' })
+      act(() => input.focus())
+      await answer(0)
+      expectOpen(true)
+      expect(input).toHaveFocus()
+      // 焦点が外れても、勝手には畳まない（次に読み込みが済むまで開いたまま）。
+      act(() => input.blur())
+      expectOpen(true)
+    })
+
+    it('欄の中のボタンに焦点があるまま読み込みが済んだら畳み、焦点を「条件を表示」へ移す', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      fireEvent.click(toggle())
+      const preset = screen.getByRole('button', { name: '直近 6 時間' })
+      act(() => preset.focus())
+      fireEvent.click(preset)
+      loadDraft()
+      // キーボードで確定した場合のように、焦点はプリセットのボタンに残っている。
+      expect(preset).toHaveFocus()
+      await answer(1)
+      expectOpen(false)
+      expect(toggle()).toHaveFocus()
+    })
+
+    it('値を入れる部品に焦点があるまま確定の読み込みが済んだときは畳まない', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      fireEvent.click(toggle())
+      fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      const vcenter = screen.getByRole('combobox', { name: 'vCenter' })
+      act(() => vcenter.focus())
+      loadDraft()
+      await answer(1)
+      expectOpen(true)
+      expect(vcenter).toHaveFocus()
+    })
+
+    it('最初の読み込みの間に条件を変えた（下書きがある）ときは、読み込みが済んでも畳まない', async () => {
+      setup()
+      renderTimeline()
+      fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      await answer(0)
+      expectOpen(true)
+      expect(screen.getByRole('button', { name: 'この条件で読み込む' })).toBeInTheDocument()
+    })
+
+    it('条件を読み込んで済んだら畳み、同じ条件の「更新」では開いた欄を閉じない', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      fireEvent.click(toggle())
+      fireEvent.click(within(investigationHeader()).getByRole('button', { name: '更新' }))
+      await answer(1)
+      expectOpen(true)
+      fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      loadDraft()
+      await answer(2)
+      expectOpen(false)
+      expect(window.location.hash).toContain('range=6h')
+    })
+
+    it('読み込みに失敗したら開いたままにし、利用者が閉じたらそれに従う', async () => {
+      setup()
+      renderTimeline()
+      await act(async () => harness.calls[0].resolve(jsonResponse({ detail: 'failed' }, 500)))
+      await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument())
+      expectOpen(true)
+      fireEvent.click(toggle())
+      expectOpen(false)
+    })
+
+    it('対象の候補を出しているときは畳まない', async () => {
+      window.history.replaceState(null, '', '/#/timeline?entity=vm')
+      setup()
+      renderTimeline()
+      await answer(0)
+      expect(screen.getByRole('group', { name: '対象の候補' })).toBeInTheDocument()
+      expectOpen(true)
+    })
+  })
+
   describe('インシデントへの紐付け', () => {
     const time = '2026-03-22T00:10:00.123456Z'
     const config = { ...CONFIG_CHANGE, event_count: 22, event_ids: Array.from({ length: 20 }, (_, i) => i + 1) }
@@ -8433,6 +8638,142 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(await picker.findByText('2 件を追加しました。1 件は見つかりませんでした')).toBeVisible()
       expect(sent).toHaveBeenCalledWith({ items })
     }
+
+    /** 裏付けの候補を 1 件選び、「選んだ 1 件をインシデントに追加」で送る（Issue #544）。 */
+    const expectCandidateLinkRequest = async (summary: string, items: unknown[]) => {
+      const sent = vi.fn()
+      harness.extra.set(`/api/incidents/${INCIDENT_ID}/events`, (_url, init) => {
+        sent(JSON.parse(String(init?.body)))
+        return jsonResponse({ added: 1, results: [{ id: 12, result: 'added', link_id: 1 }] })
+      })
+      harness.extra.set('/api/incidents?', () => jsonResponse(INCIDENT_LIST))
+      const list = within(screen.getByRole('list', { name: '裏付けとして追加する候補' }))
+      fireEvent.click(list.getByRole('checkbox', { name: summary }))
+      fireEvent.click(screen.getByRole('button', { name: '選んだ 1 件をインシデントに追加' }))
+      const dialog = screen.getByRole('dialog', { name: 'インシデントに追加', description: summary })
+      const picker = within(dialog)
+      expect(picker.getByText(summary)).toBeVisible()
+      await picker.findByRole('option', { name: INCIDENT_TITLE })
+      fireEvent.change(picker.getByRole('combobox', { name: '未解決のインシデント' }), { target: { value: INCIDENT_ID } })
+      fireEvent.click(picker.getByRole('button', { name: '追加' }))
+      expect(await picker.findByText('選んだ 1 件の候補は、すべてインシデントに紐付いています。')).toBeVisible()
+      expect(sent).toHaveBeenCalledWith({ items })
+    }
+
+    describe('裏付けの候補を選んでまとめて追加する（Issue #544）', () => {
+      const candidateList = () => within(screen.getByRole('list', { name: '裏付けとして追加する候補' }))
+      const addSelected = (count: number) => screen.getByRole('button', { name: `選んだ ${count} 件をインシデントに追加` })
+      const openAndPick = async () => {
+        const dialog = within(screen.getByRole('dialog', { name: 'インシデントに追加' }))
+        await dialog.findByRole('option', { name: INCIDENT_TITLE })
+        fireEvent.change(dialog.getByRole('combobox', { name: '未解決のインシデント' }), { target: { value: INCIDENT_ID } })
+        fireEvent.click(dialog.getByRole('button', { name: '追加' }))
+        return dialog
+      }
+
+      it('候補を 1 行ずつのチェックボックスにし、選んだ件数をボタンと状態の文で示す。0 件では押せない', async () => {
+        setup()
+        renderTimeline()
+        await answer(0, result())
+        const list = candidateList()
+        expect(list.getAllByRole('listitem')).toHaveLength(3)
+        expect(list.queryByRole('button')).not.toBeInTheDocument()
+        const empty = addSelected(0)
+        expect(empty).toBeDisabled()
+        expect(empty).toHaveAccessibleDescription('追加する候補を選んでください')
+        const evidence = within(screen.getByRole('region', { name: 'インシデントに記録' }))
+        // 0 件の理由はボタンの説明に出すので、状態の文は空にして重ねない。
+        expect(evidence.getByRole('status')).toBeEmptyDOMElement()
+        // 名前（読み上げ）は区別に要る全文を持つ。
+        fireEvent.click(list.getByRole('checkbox', { name: /^障害パターン「ホストの切断の繰り返し」・esx-pattern・vc-pattern・.*先頭イベント ID 11$/ }))
+        fireEvent.click(list.getByRole('checkbox', { name: /^最初の兆候/ }))
+        expect(addSelected(2)).toBeEnabled()
+        expect(evidence.getByRole('status')).toHaveTextContent('2 件を選んでいます')
+      })
+
+      it('選んだ候補を 1 回の操作で順に送り、それぞれの結果と証跡を残す（イベントとアラートの API は今のまま）', async () => {
+        setup()
+        renderTimeline()
+        const data = result()
+        const alertFirst = data.items[1]
+        await answer(0, { ...data, highlights: { ...data.highlights, first_signal: alertFirst } })
+        const events = vi.fn()
+        const alerts = vi.fn()
+        harness.extra.set(`/api/incidents/${INCIDENT_ID}/events`, (_url, init) => {
+          const body = JSON.parse(String(init?.body)) as { items: { id: number }[] }
+          events(body)
+          return jsonResponse({ added: body.items.length, results: body.items.map(({ id }) => ({ id, result: 'added', link_id: id })) })
+        })
+        harness.extra.set(`/api/incidents/${INCIDENT_ID}/alerts`, (_url, init) => {
+          alerts(JSON.parse(String(init?.body)))
+          return jsonResponse({ added: 0, results: [{ id: 2, result: 'already_linked' }] })
+        })
+        harness.extra.set('/api/incidents?', () => jsonResponse(INCIDENT_LIST))
+        for (const checkbox of candidateList().getAllByRole('checkbox')) fireEvent.click(checkbox)
+        fireEvent.click(addSelected(3))
+        const dialog = await openAndPick()
+        expect(await dialog.findByText('選んだ 3 件の候補は、すべてインシデントに紐付いています。')).toBeVisible()
+        expect(dialog.getByText(`1. 「${DETECTED_PATTERN.title}」: 3 件を追加しました`)).toBeVisible()
+        expect(dialog.getByText('3. 「CPU 高負荷: 発火」: 1 件はすでに紐付いています')).toBeVisible()
+        expect(events).toHaveBeenCalledTimes(2)
+        expect(alerts).toHaveBeenCalledWith({ items: [{ id: 2, occurred_at: alertFirst.timestamp_utc }] })
+        fireEvent.click(dialog.getByRole('button', { name: '閉じる' }))
+        const linked = within(await screen.findByRole('list', { name: 'この画面から追加した証跡' }))
+        expect(linked.getAllByRole('listitem')).toHaveLength(3)
+        // 送ったら選択を空にし、同じ候補をそのまま送り直させない。
+        for (const checkbox of candidateList().getAllByRole('checkbox')) expect(checkbox).not.toBeChecked()
+        expect(addSelected(0)).toBeDisabled()
+      })
+
+      it('途中で通信が切れたら止め、追加できた候補・反映が分からない候補・送らなかった候補を分けて知らせ、再送させない', async () => {
+        setup()
+        renderTimeline()
+        await answer(0, result())
+        let call = 0
+        harness.extra.set(`/api/incidents/${INCIDENT_ID}/events`, () => {
+          call += 1
+          if (call === 2) throw new TypeError('Failed to fetch')
+          return jsonResponse({ added: 1, results: [{ id: 11, result: 'added', link_id: 1 }] })
+        })
+        harness.extra.set('/api/incidents?', () => jsonResponse(INCIDENT_LIST))
+        for (const checkbox of candidateList().getAllByRole('checkbox')) fireEvent.click(checkbox)
+        fireEvent.click(addSelected(3))
+        const dialog = await openAndPick()
+        const message = '選んだ 3 件のうち 1 件の候補がインシデントに紐付いています。途中で失敗したため、残りの候補は送っていません。'
+        expect(await dialog.findByText(message)).toBeVisible()
+        expect(dialog.getByText(`1. 「${DETECTED_PATTERN.title}」: 1 件を追加しました`)).toBeVisible()
+        expect(dialog.getByText(/^2\. 「VM の構成変更」: 送信に失敗しました。/)).toBeVisible()
+        expect(dialog.getByText('3. 「VmPoweredOffEvent」: 送っていません')).toBeVisible()
+        expect(call).toBe(2)
+        expect(dialog.queryByRole('button', { name: '追加' })).not.toBeInTheDocument()
+        expect(dialog.getByRole('status')).toHaveTextContent(message)
+        fireEvent.click(dialog.getByRole('button', { name: '閉じる' }))
+        expect(within(await screen.findByRole('list', { name: 'この画面から追加した証跡' })).getAllByRole('listitem')).toHaveLength(1)
+        // 反映が分からない候補を含むので、選択を空にして同じ画面から送り直させない。
+        for (const checkbox of candidateList().getAllByRole('checkbox')) expect(checkbox).not.toBeChecked()
+        expect(addSelected(0)).toBeDisabled()
+      })
+
+      it('選んだ候補が新しい結果に無くなったら、選んだ数から外す', async () => {
+        setup()
+        renderTimeline()
+        await answer(0, result())
+        fireEvent.click(candidateList().getByRole('checkbox', { name: /^障害パターン/ }))
+        fireEvent.click(candidateList().getByRole('checkbox', { name: /^最初の兆候/ }))
+        fireEvent.click(within(investigationHeader()).getByRole('button', { name: '更新' }))
+        // 読み込み中は前の結果の候補と選択を残す。
+        expect(addSelected(2)).toBeEnabled()
+        const data = result()
+        await answer(1, { ...data, highlights: { ...data.highlights, detected_patterns: [], detected_patterns_total: 0 } })
+        expect(addSelected(1)).toBeEnabled()
+        expect(candidateList().getByRole('checkbox', { name: /^最初の兆候/ })).toBeChecked()
+        // 候補が戻っても、前のチェックを黙って復活させない。
+        fireEvent.click(within(investigationHeader()).getByRole('button', { name: '更新' }))
+        await answer(2, result())
+        expect(candidateList().getByRole('checkbox', { name: /^障害パターン/ })).not.toBeChecked()
+        expect(addSelected(1)).toBeEnabled()
+      })
+    })
 
     it.each([
       ['構成変更', config, '22 件のうち、先頭の 20 件を追加します'],
@@ -8526,9 +8867,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(evidence.queryByRole('link')).not.toBeInTheDocument()
       const at = `${formatIsoInTimeZone(DETECTED_PATTERN.first_utc, 'UTC')} ～ ${formatIsoInTimeZone(DETECTED_PATTERN.last_utc, 'UTC')}`
       const summary = `障害パターン「${DETECTED_PATTERN.title}」・esx-pattern・vc-pattern・デバイスを特定できません・${at}・1 件・先頭イベント ID 12`
-      await expectLinkRequest(list, [{ id: 12, occurred_from: DETECTED_PATTERN.first_utc, occurred_to: DETECTED_PATTERN.last_utc }], undefined, {
-        buttonDescription: summary, dialogDescription: summary,
-      })
+      await expectCandidateLinkRequest(summary, [{ id: 12, occurred_from: DETECTED_PATTERN.first_utc, occurred_to: DETECTED_PATTERN.last_utc }])
       const linked = await evidence.findByRole('list', { name: 'この画面から追加した証跡' })
       expect(linked).toHaveTextContent(DETECTED_PATTERN.title)
       expect(within(linked).getByRole('link', { name: `インシデントを開く（ID ${INCIDENT_ID}）` })).toHaveAttribute('href', incidentHash(INCIDENT_ID))
@@ -8556,12 +8895,13 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       renderTimeline()
       await answer(0, result())
       const candidates = within(screen.getByRole('list', { name: '裏付けとして追加する候補' }))
-      const add = candidates.getByRole('button', { name: 'インシデントに追加', description: /最初の兆候/ })
       for (const { id, title } of [incident, second]) {
         harness.extra.set(`/api/incidents/${id}/events`, () => jsonResponse({
           added: 1, results: [{ id: 1, result: 'added', link_id: 1 }],
         }))
-        fireEvent.click(add)
+        // 送ると選択が空になるので、毎回選び直す。
+        fireEvent.click(candidates.getByRole('checkbox', { name: /^最初の兆候/ }))
+        fireEvent.click(screen.getByRole('button', { name: '選んだ 1 件をインシデントに追加' }))
         const dialog = within(screen.getByRole('dialog', { name: 'インシデントに追加' }))
         await dialog.findByRole('option', { name: title })
         fireEvent.change(dialog.getByRole('combobox', { name: '未解決のインシデント' }), { target: { value: id } })
@@ -8595,9 +8935,14 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(reason).toBeVisible()
       expect(reason.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
       expect(list).not.toHaveTextContent(VIEWER_REASON)
-      const buttons = within(list).getAllByRole('button', action)
-      expect(buttons).toHaveLength(3)
-      buttons.forEach((button) => expectViewerButton(button, reason))
+      const checkboxes = within(list).getAllByRole('checkbox')
+      expect(checkboxes).toHaveLength(3)
+      checkboxes.forEach((checkbox) => {
+        expect(checkbox).toBeDisabled()
+        expect(checkbox.getAttribute('aria-describedby')?.split(/\s+/)).toContain(reason.id)
+      })
+      expect(within(list).queryByRole('button')).not.toBeInTheDocument()
+      expectViewerButton(evidence.getByRole('button', { name: '選んだ 0 件をインシデントに追加' }), reason)
       expectViewerButton(screen.getByRole('button', { name: 'この範囲をチャットで分析' }))
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
       expect(onOpenInChat).not.toHaveBeenCalled()
@@ -9652,7 +9997,8 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       loadDraft()
       await waitFor(() => expect(harness.calls).toHaveLength(2))
       const candidates = within(screen.getByRole('list', { name: '裏付けとして追加する候補' }))
-      fireEvent.click(candidates.getByRole('button', { name: 'インシデントに追加', description: /障害パターン/ }))
+      fireEvent.click(candidates.getByRole('checkbox', { name: /^障害パターン/ }))
+      fireEvent.click(screen.getByRole('button', { name: '選んだ 1 件をインシデントに追加' }))
       const dialog = within(screen.getByRole('dialog', { name: 'インシデントに追加' }))
       await dialog.findByRole('option', { name: INCIDENT_TITLE })
       fireEvent.change(dialog.getByRole('combobox', { name: '未解決のインシデント' }), { target: { value: INCIDENT_ID } })
