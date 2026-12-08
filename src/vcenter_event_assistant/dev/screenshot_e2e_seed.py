@@ -56,6 +56,7 @@ from vcenter_event_assistant.dev.diagnostics_seed import seed_screenshot_diagnos
 from vcenter_event_assistant.dev.inventory_seed import seed_inventory
 from vcenter_event_assistant.mocks.mock_inventory import (
     SCREENSHOT_DATASTORE,
+    MOCK_FAN_SENSOR,
     SCREENSHOT_HOSTS,
     SCREENSHOT_VCENTER_NAME,
     SCREENSHOT_VMS,
@@ -395,7 +396,7 @@ async def _seed_inventory_config(session: AsyncSession, vcenter: VCenter, now: d
 
 
 async def _seed_entity_states(session: AsyncSession, vcenter: VCenter, now: datetime) -> None:
-    """VM とホストの今の状態と、スナップショットの数の変化を 1 つ入れる（Issue #564）。
+    """VM とホストの今の状態と、スナップショットの数とファンの状態の変化を 1 つずつ入れる（Issue #564・#561）。
 
     最後の観測はモック（``mock_entity_states``）と同じ値にし、後のモックの収集で変化を作らない。
     """
@@ -414,6 +415,9 @@ async def _seed_entity_states(session: AsyncSession, vcenter: VCenter, now: date
                 "count": 0,
                 "oldest_created_at": None,
             }
+            # 1 台目のホストのファンが黄から緑に戻った変化（Issue #561）。
+            fan = observation.entities[SCREENSHOT_HOSTS[0][0]].values["host.sensor", MOCK_FAN_SENSOR]
+            fan["health"] = "yellow"
         await persist_entity_states(session, vcenter.id, observation)
         await session.flush()
 

@@ -23,7 +23,7 @@ from itertools import batched
 from typing import Any, Literal
 from uuid import UUID
 
-from sqlalchemy import bindparam, delete, insert, select, update
+from sqlalchemy import bindparam, delete, func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.auth.timeutil import as_utc
@@ -81,13 +81,52 @@ class StateKeyRule:
     # 上限を超えた値の代わりに保存する要約。無ければ大きさだけを残す。
     summarize: Callable[[StateValue], StateValue] | None = None
     format: int = 1
+    # 比べる項目。指定したら value_hash はこの項目だけから作る（センサーは状態だけ。読み値は比べない）。
+    hash_fields: tuple[str, ...] | None = None
+    # ハッシュが同じでも、観測のたびに今の値を書き換える（verified_at と同じ UPDATE で書く）。
+    # 比べない項目（センサーの読み値）を、変化の行を作らずに新しくするため。
+    refresh_value: bool = False
+    # 1 つの対象・キーで消えた要素がこの数を超えたら、removed の行の代わりに要約の行
+    # （kind = summary、new_value = {"removed": 件数}）を 1 つだけ作る。ID の付け方が変わったときなど。
+    removal_summary_over: int | None = None
+
+    def digest(self, value: StateValue) -> str:
+        if self.hash_fields is None:
+            return value_hash(value)
+        return value_hash({name: value.get(name) for name in self.hash_fields})
 
     def applies_to(self, entity_type: str) -> bool:
         return self.entity_types is None or entity_type in self.entity_types
 
 
+# 要素の値の要約に残す名前の文字数（3 バイトの文字でも上限の内に収まる長さ）。
+_SUMMARY_NAME_CHARS = 64
+
+
+def _keep_fields(*fields: str) -> Callable[[StateValue], StateValue]:
+    """状態の項目を残す要約を作る。名前は先頭だけにし、ほかの項目は落とす。
+
+    センサーとハードウェアの要素は、名前（多バイトの文字）で上限を超えても、要約に状態が
+    残らないと今の値から状態が消えてしまう（比べるのはハッシュなので変化の判定は変わらない）。
+    """
+
+    def summarize(value: StateValue) -> StateValue:
+        name = value.get("name")
+        summary: StateValue = {"truncated": True}
+        if isinstance(name, str):
+            summary["name"] = name[:_SUMMARY_NAME_CHARS]
+        for field_name in fields:
+            summary[field_name] = value.get(field_name)
+        return summary
+
+    return summarize
+
+
 _VM = frozenset({"VirtualMachine"})
 _HOST = frozenset({"HostSystem"})
+_DATASTORE = frozenset({"Datastore"})
+# センサーの要素が一度にこの数を超えて消えたら、removed の行を要約の 1 行にする。
+SENSOR_REMOVAL_SUMMARY_OVER = 20
 # 本書のジョブ（VM とホストの状態）が書くキー。再設定と消去の範囲もこの集合に限る。
 ENTITY_STATE_RULES: Mapping[str, StateKeyRule] = {
     "vm.power": StateKeyRule(entity_types=_VM),
@@ -97,7 +136,36 @@ ENTITY_STATE_RULES: Mapping[str, StateKeyRule] = {
     "host.boot": StateKeyRule(entity_types=_HOST, compare="boot_time"),
     "host.maintenance": StateKeyRule(entity_types=_HOST),
     "host.connection": StateKeyRule(entity_types=_HOST, history=False),
+    # Issue #561: ホストとデータストアの overallStatus、ホストのセンサー（計画書 3.7）。
+    "host.overall_status": StateKeyRule(entity_types=_HOST),
+    # 取得の要約は、取得できたか（available・runtime）だけを比べる。件数と held（要素の急な減りの
+    # 印）は比べず、値は毎回書き直す。印の付け外しや件数の揺れを変化に数えると、20 台以上が同時に
+    # 持ち越す回と回復の回に大量の変化の警告が出るため（履歴は残さないキーなので、行は増えない）。
+    "host.sensors": StateKeyRule(
+        entity_types=_HOST,
+        history=False,
+        hash_fields=("available", "runtime"),
+        refresh_value=True,
+    ),
+    "host.sensor": StateKeyRule(
+        entity_types=_HOST,
+        elements=True,
+        hash_fields=("health",),
+        refresh_value=True,
+        removal_summary_over=SENSOR_REMOVAL_SUMMARY_OVER,
+        summarize=_keep_fields("type", "health"),
+    ),
+    "host.hardware_status": StateKeyRule(
+        entity_types=_HOST,
+        elements=True,
+        hash_fields=("status",),
+        removal_summary_over=SENSOR_REMOVAL_SUMMARY_OVER,
+        summarize=_keep_fields("category", "status"),
+    ),
+    "datastore.overall_status": StateKeyRule(entity_types=_DATASTORE),
 }
+# 収集の状態の件数（state_object_count）に数える種類。画面は「VM とホスト N 件」と出す。
+COUNTED_ENTITY_TYPES = frozenset({"VirtualMachine", "HostSystem"})
 
 
 @dataclass
@@ -262,6 +330,7 @@ async def apply_entity_states(
     new_rows: list[dict[str, Any]] = []
     value_updates: list[dict[str, Any]] = []
     verified: list[dict[str, Any]] = []
+    refreshed: list[dict[str, Any]] = []
     removed: list[dict[str, Any]] = []
     changes: list[dict[str, Any]] = []
     # 値が変わった行。前の値は後でまとめて読む。
@@ -284,10 +353,26 @@ async def apply_entity_states(
                 continue
             olds = by_entity_key.get((moid, key), [])
             values = observed.get(key, {})
-            for old in olds:
-                if old.element in values:
-                    continue
-                removed.append({"row_id": old.id})
+            gone = [old for old in olds if old.element not in values]
+            removed.extend({"row_id": old.id} for old in gone)
+            if (
+                rule.history
+                and rule.removal_summary_over is not None
+                and len(gone) > rule.removal_summary_over
+            ):
+                changes.append(
+                    dict(
+                        _entity(vcenter_id, moid, entity, gone[0], key, ""),
+                        kind="summary",
+                        old_value=None,
+                        new_value=encode({"removed": len(gone)}),
+                        truncated=False,
+                        occurred_at=None,
+                        **_period(min(gone, key=lambda old: as_utc(old.verified_at)), observed_at),
+                    )
+                )
+                gone = []
+            for old in gone:
                 if rule.history:
                     changes.append(
                         dict(
@@ -302,7 +387,7 @@ async def apply_entity_states(
             olds_by_element = {old.element: old for old in olds}
             for element, value in sorted(values.items()):
                 old = olds_by_element.get(element)
-                digest = value_hash(value)
+                digest = rule.digest(value)
                 stored, truncated = _fit(rule, value, digest)
                 details = _entity(vcenter_id, moid, entity, old, key, element)
                 if old is None:
@@ -317,14 +402,18 @@ async def apply_entity_states(
                         )
                     )
                     continue
-                verified.append(
-                    dict(
-                        row_id=old.id,
-                        verified_at=max(started_at, as_utc(old.verified_at)),
-                        entity_type=details["entity_type"],
-                        entity_name=details["entity_name"],
-                    )
+                seen = dict(
+                    row_id=old.id,
+                    verified_at=max(started_at, as_utc(old.verified_at)),
+                    entity_type=details["entity_type"],
+                    entity_name=details["entity_name"],
                 )
+                if rule.refresh_value and old.format == rule.format and old.value_hash == digest:
+                    # 比べない項目（読み値）だけを新しくする。行の数は verified_at の更新と同じ。
+                    refreshed.append(dict(seen, value=stored, truncated=truncated))
+                    result.compared[key] += 1
+                    continue
+                verified.append(seen)
                 if old.format != rule.format:
                     # 正規化の版が変わった値は、変化にせず入れ替える。
                     value_updates.append(
@@ -431,6 +520,24 @@ async def apply_entity_states(
             ),
             verified,
         )
+    if refreshed:
+        await session.execute(
+            update(table)
+            .where(by_id)
+            .values(
+                {
+                    key: bindparam(key)
+                    for key in (
+                        "verified_at",
+                        "entity_type",
+                        "entity_name",
+                        "value",
+                        "truncated",
+                    )
+                }
+            ),
+            refreshed,
+        )
     if changes:
         await session.execute(insert(InventoryEntityStateChange.__table__), changes)
 
@@ -485,6 +592,93 @@ def _value_update(
     )
 
 
+# 要素が前回の半分未満に急に減ったとき、1 回だけ前回の値を持ち越すキーと、印（held）を残す
+# 要素の無いキー（応答の欠けで大量の行と removed を作らない。Issue #561 のレビュー 1-3）。
+# 2 回続けて同じように減ったら記録する。前回の要素がこの数より少ないときは持ち越さない。
+DROP_GUARDED_KEYS: Mapping[str, str] = {
+    "host.sensor": "host.sensors",
+    "host.hardware_status": "host.sensors",
+}
+DROP_GUARD_MIN_ELEMENTS = 10
+
+
+async def hold_sudden_drops(
+    session: AsyncSession, vcenter_id: UUID, observation: EntityStateObservation
+) -> None:
+    """前回の半分未満に減った要素のキーを、1 回目だけ持ち越しにする（観測を書き換える）。
+
+    印は要素の無いキー（``host.sensors``）の値の ``held``（キーの一覧）に残す。印のあるキーが
+    次の回も半分未満なら、そのまま記録する（消えた要素は removed か要約の行になる）。移行は足さない。
+    「2 回続けて」は、そのキーを観測できた回の続きで判定する。間にセンサーを読めずに持ち越した回
+    （``host.sensors`` も持ち越し）が挟まっても、印は消えずに残る。
+    """
+    table = InventoryEntityState.__table__
+    counts = {
+        (moid, key): count
+        for moid, key, count in await session.execute(
+            select(table.c.moid, table.c.key, func.count())
+            .where(table.c.vcenter_id == vcenter_id, table.c.key.in_(list(DROP_GUARDED_KEYS)))
+            .group_by(table.c.moid, table.c.key)
+        )
+    }
+    if not counts:
+        return
+    held_before: dict[str, set[str]] = {}
+    for moid, value in await session.execute(
+        select(table.c.moid, table.c.value).where(
+            table.c.vcenter_id == vcenter_id,
+            table.c.key.in_(set(DROP_GUARDED_KEYS.values())),
+        )
+    ):
+        held = value.get("held") if isinstance(value, dict) else None
+        if isinstance(held, list):
+            held_before[moid] = {str(key) for key in held}
+
+    hosts: set[str] = set()
+    for moid, entity in observation.entities.items():
+        for key, marker in DROP_GUARDED_KEYS.items():
+            old = counts.get((moid, key), 0)
+            if (
+                old < DROP_GUARD_MIN_ELEMENTS
+                or key in entity.carry_over
+                or (marker, "") not in entity.values
+            ):
+                continue
+            elements = [value_key for value_key in entity.values if value_key[0] == key]
+            if len(elements) * 2 >= old or key in held_before.get(moid, set()):
+                continue
+            for value_key in elements:
+                del entity.values[value_key]
+            entity.carry_over.add(key)
+            summary = entity.values[marker, ""]
+            held = summary.get("held")
+            entity.values[marker, ""] = {
+                **summary,
+                "held": sorted({*(held if isinstance(held, list) else []), key}),
+            }
+            hosts.add(moid)
+    if hosts:
+        observation.warnings.append(
+            f"センサーやハードウェアの状態の要素が前回の半分未満に減ったホストが {len(hosts)} 台あり、"
+            "今回は前回の値を引き継ぎました（次の回も同じなら記録します）。"
+        )
+
+
+async def sensor_read_times(session: AsyncSession, vcenter_id: UUID) -> dict[str, datetime]:
+    """ホストごとに、前回センサーを読めた時刻（``host.sensors`` の行の ``verified_at``）。
+
+    読めなかった回は ``host.sensors`` を持ち越す（``verified_at`` が進まない）ので、古い順に
+    読めば、前の回に読み切れなかったホストが先になる（Issue #561 のレビュー。移行は足さない）。
+    """
+    table = InventoryEntityState.__table__
+    rows = await session.execute(
+        select(table.c.moid, table.c.verified_at).where(
+            table.c.vcenter_id == vcenter_id, table.c.key == "host.sensors"
+        )
+    )
+    return {moid: as_utc(verified_at) for moid, verified_at in rows}
+
+
 async def persist_entity_states(
     session: AsyncSession,
     vcenter_id: UUID,
@@ -504,6 +698,9 @@ async def persist_entity_states(
         state.state_instance_uuid is not None
         and state.state_instance_uuid != observation.instance_uuid
     )
+    if not reset:
+        # 別の vCenter の前回の件数とは比べない。
+        await hold_sudden_drops(session, vcenter_id, observation)
     result = await apply_entity_states(
         session, vcenter_id, observation, ENTITY_STATE_RULES, reset=reset
     )
@@ -518,7 +715,10 @@ async def persist_entity_states(
     # 最後に成功した観測の読み始め。持ち越しの判定に使うので、成功のときだけ書く。
     state.state_last_started_at = started_at
     state.state_last_success_at = success_at
-    state.state_object_count = len(observation.entities)
+    state.state_object_count = sum(
+        entity.entity_type in COUNTED_ENTITY_TYPES
+        for entity in observation.entities.values()
+    )
 
     warnings = [*result.warnings, *observation.warnings]
     if warnings:

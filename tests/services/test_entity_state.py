@@ -3,13 +3,17 @@
 import hashlib
 import json
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import delete, select
 
 from vcenter_event_assistant.auth.timeutil import as_utc
 from vcenter_event_assistant.collectors.config_values import value_hash
-from vcenter_event_assistant.collectors.entity_state import EntityStateReadTimeout
+from vcenter_event_assistant.collectors.entity_state import (
+    EntityStateReadTimeout,
+    normalize_health_runtime,
+)
 from vcenter_event_assistant.db.models import (
     InventoryConfigDiff,
     InventoryConfigState,
@@ -26,6 +30,7 @@ from vcenter_event_assistant.services.entity_state import (
     EntityStateObservation,
     ObservedEntity,
     StateKeyRule,
+    _fit,
     apply_entity_states,
     persist_entity_states,
 )
@@ -37,6 +42,14 @@ T1 = T0 + timedelta(minutes=10)
 T2 = T1 + timedelta(minutes=10)
 T3 = T2 + timedelta(minutes=10)
 BOOT = "2026-12-01T03:00:00Z"
+SENSORS_UNAVAILABLE = {
+    "available": False,
+    "runtime": True,
+    "numeric_sensors": 0,
+    "hardware_elements": None,
+    "dropped": 0,
+    "non_hardware_sensors": 0,
+}
 
 
 async def add_center(name="test"):
@@ -59,14 +72,19 @@ def vm(power="poweredOn", *, snapshots=0, name="vm", carry=(), extra=None):
     return ObservedEntity("VirtualMachine", name, values, set(carry))
 
 
-def host(boot=BOOT, *, maintenance=False, connection="connected", carry=()):
+def host(boot=BOOT, *, maintenance=False, connection="connected", carry=(), sensors=None):
     values = {
         ("host.boot", ""): {"boot_time": boot},
         ("host.maintenance", ""): {"in_maintenance": maintenance},
         ("host.connection", ""): {"connection_state": connection},
+        ("host.overall_status", ""): {"status": "green"},
+        ("host.sensors", ""): SENSORS_UNAVAILABLE,
     }
+    values.update(sensors or {})
     for key in carry:
         values.pop((key, ""), None)
+        for value_key in [k for k in values if k[0] == key]:
+            values.pop(value_key)
     return ObservedEntity("HostSystem", "esx", values, set(carry))
 
 
@@ -108,7 +126,8 @@ async def test_first_sync_and_new_vm_create_rows_without_changes(incident_db):
     center = await add_center()
     await save(center, observe(T0, {"vm-1": vm(), "host-1": host()}))
     rows, changes, status = await stored(center)
-    assert len(rows) == 7 and changes == []
+    # VM の 4 キーと、ホストの 5 キー（センサーの要素は無い）。
+    assert len(rows) == 9 and changes == []
     assert rows[("vm-1", "vm.power", "")].value == {"power_state": "poweredOn"}
     assert rows[("vm-1", "vm.power", "")].entity_type == "VirtualMachine"
     assert all(as_utc(row.verified_at) == T0 and not row.truncated for row in rows.values())
@@ -119,7 +138,7 @@ async def test_first_sync_and_new_vm_create_rows_without_changes(incident_db):
 
     await save(center, observe(T1, {"vm-1": vm(), "vm-2": vm(), "host-1": host()}))
     rows, changes, _ = await stored(center)
-    assert len(rows) == 11 and changes == []
+    assert len(rows) == 13 and changes == []
     assert as_utc(rows[("vm-2", "vm.power", "")].verified_at) == T1
     assert as_utc(rows[("vm-1", "vm.power", "")].verified_at) == T1
 
@@ -599,29 +618,39 @@ async def test_change_period_check_constraint():
             )
 
 
-def test_rules_cover_the_seven_keys_and_only_connection_skips_history():
+def test_rules_cover_the_keys_and_which_skip_history():
     assert set(ENTITY_STATE_RULES) == {
         "vm.power", "vm.tools", "vm.heartbeat", "vm.snapshots",
         "host.boot", "host.maintenance", "host.connection",
+        "host.overall_status", "host.sensors", "host.sensor", "host.hardware_status",
+        "datastore.overall_status",
     }
     assert {key for key, rule in ENTITY_STATE_RULES.items() if not rule.history} == {
-        "host.connection"
+        "host.connection", "host.sensors"
     }
     assert {key for key, rule in ENTITY_STATE_RULES.items() if rule.compare != "hash"} == {
         "host.boot"
     }
     assert all(rule.max_value_bytes == 1024 for rule in ENTITY_STATE_RULES.values())
-    assert not any(rule.elements for rule in ENTITY_STATE_RULES.values())
+    assert {key for key, rule in ENTITY_STATE_RULES.items() if rule.elements} == {
+        "host.sensor", "host.hardware_status"
+    }
+    host_keys = (
+        "host.boot", "host.maintenance", "host.connection",
+        "host.overall_status", "host.sensors", "host.sensor", "host.hardware_status",
+    )
     assert {
         key: rule.entity_types for key, rule in ENTITY_STATE_RULES.items()
     } == {
         **dict.fromkeys(("vm.power", "vm.tools", "vm.heartbeat", "vm.snapshots"), frozenset({"VirtualMachine"})),
-        **dict.fromkeys(("host.boot", "host.maintenance", "host.connection"), frozenset({"HostSystem"})),
+        **dict.fromkeys(host_keys, frozenset({"HostSystem"})),
+        "datastore.overall_status": frozenset({"Datastore"}),
     }
 
 
 def test_state_settings_defaults_and_lower_bound():
     assert Settings.model_fields["inventory_state_enabled"].default is True
+    assert Settings.model_fields["inventory_state_sensors_enabled"].default is True
     assert Settings.model_fields["inventory_state_retention_days"].default == 30
     assert Settings(inventory_state_retention_days=1).inventory_state_retention_days == 1
     with pytest.raises(ValueError, match="greater than or equal to 1"):
@@ -705,3 +734,399 @@ async def test_default_summary_stays_within_the_value_limit(length):
     (row,) = rows.values()
     assert row.truncated is True
     assert len(json.dumps(row.value, ensure_ascii=False).encode("utf-8")) <= 1024
+
+
+# --- ホストのセンサーと overallStatus（Issue #561） -----------------------------
+
+
+def sensor_value(health="green", reading=4500, name="CPU1 Temp"):
+    return {
+        "name": name,
+        "type": "temperature",
+        "health": health,
+        "reading": reading,
+        "unit_modifier": -2,
+        "base_units": "Degrees C",
+        "rate_units": None,
+    }
+
+
+def sensors_available(count):
+    return {
+        "available": True,
+        "runtime": True,
+        "numeric_sensors": count,
+        "hardware_elements": None,
+        "dropped": 0,
+    }
+
+
+def sensor_host(readings, *, health=None, carry=(), overall="green"):
+    """``readings`` は要素ごとの読み値。``health`` で要素ごとの状態を上書きする。"""
+    health = health or {}
+    values = {
+        ("host.sensor", element): sensor_value(health.get(element, "green"), reading)
+        for element, reading in readings.items()
+    }
+    values[("host.sensors", "")] = sensors_available(len(readings))
+    entity = host(sensors=values, carry=carry)
+    entity.values["host.overall_status", ""] = {"status": overall}
+    return entity
+
+
+async def sensor_rows(center):
+    rows, changes, status = await stored(center)
+    return (
+        {element: row for (_, key, element), row in rows.items() if key == "host.sensor"},
+        [change for change in changes if change.key == "host.sensor"],
+        status,
+    )
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_sensor_state_change_writes_one_change_and_reading_only_changes_write_none(incident_db):
+    center = await add_center()
+    await save(center, observe(T0, {"host-1": sensor_host({"a": 4500, "b": 3000})}))
+    rows, changes, _ = await sensor_rows(center)
+    assert set(rows) == {"a", "b"} and changes == []
+
+    # 読み値だけが変わった: 変化の行は無く、今の値は新しい読み値になる。
+    await save(center, observe(T1, {"host-1": sensor_host({"a": 4600, "b": 3100})}))
+    rows, changes, status = await sensor_rows(center)
+    assert changes == []
+    assert rows["a"].value["reading"] == 4600 and rows["b"].value["reading"] == 3100
+    assert as_utc(rows["a"].verified_at) == T1
+    # 値のハッシュは状態だけから作る。
+    assert rows["a"].value_hash == value_hash({"health": "green"})
+    assert status.state_last_warning is None
+
+    # 状態が変わった: その要素だけ変化の行が 1 つ（その時点の読み値も残る）。
+    await save(center, observe(T2, {"host-1": sensor_host({"a": 7000, "b": 3100}, health={"a": "red"})}))
+    rows, (change,), _ = await sensor_rows(center)
+    assert (change.element, change.kind) == ("a", "change")
+    assert json.loads(change.old_value) == sensor_value("green", 4600)
+    assert json.loads(change.new_value) == sensor_value("red", 7000)
+    assert as_utc(change.changed_after) == T1
+    assert rows["a"].value["health"] == "red"
+
+
+async def test_many_reading_changes_do_not_warn_about_mass_changes():
+    center = await add_center()
+    readings = {f"s{i}": 100 for i in range(40)}
+    await save(center, observe(T0, {"host-1": sensor_host(readings)}))
+    await save(center, observe(T1, {"host-1": sensor_host(dict.fromkeys(readings, 200))}))
+    _, changes, status = await sensor_rows(center)
+    assert changes == [] and status.state_last_warning is None
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_sensors_appearing_and_vanishing(incident_db):
+    center = await add_center()
+    await save(center, observe(T0, {"host-1": sensor_host({"a": 1, "b": 2})}))
+    # 増えた要素は変化を作らず、消えた要素は removed を 1 つ作る。
+    await save(center, observe(T1, {"host-1": sensor_host({"a": 1, "c": 3})}))
+    rows, (removed,), _ = await sensor_rows(center)
+    assert set(rows) == {"a", "c"}
+    assert (removed.element, removed.kind) == ("b", "removed")
+    assert json.loads(removed.old_value) == sensor_value("green", 2)
+
+
+async def test_mass_removal_of_sensors_writes_one_summary_row():
+    center = await add_center()
+    many = {f"s{i}": i for i in range(30)}
+    await save(center, observe(T0, {"host-1": sensor_host(many)}))
+    # ID の付け方が変わった（ESXi の更新など）: 30 件の removed ではなく、要約の 1 行にする。
+    renamed = {f"id:{i}": i for i in range(30)}
+    await save(center, observe(T1, {"host-1": sensor_host(renamed)}))
+    rows, (summary,), _ = await sensor_rows(center)
+    assert set(rows) == set(renamed)
+    assert summary.kind == "summary" and summary.element == ""
+    assert summary.old_value is None
+    assert json.loads(summary.new_value) == {"removed": 30}
+    assert as_utc(summary.changed_after) == T0
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_host_without_sensor_information_is_recorded_and_old_sensors_are_carried(incident_db):
+    center = await add_center()
+    # 初めから情報が無いホスト: 失敗にならず、要約の行だけが記録される（受け入れ条件 3）。
+    await save(center, observe(T0, {"host-2": host(carry=("host.sensor", "host.hardware_status"))}))
+    rows, changes, status = await stored(center)
+    assert rows["host-2", "host.sensors", ""].value == SENSORS_UNAVAILABLE
+    assert not any(key in {"host.sensor", "host.hardware_status"} for _, key, _ in rows)
+    assert changes == [] and status.state_last_error is None
+
+    # センサーがあったホストが一時的に 0 件になった（再起動の直後など）: 行を消さず、持ち越す。
+    await save(center, observe(T1, {"host-1": sensor_host({"a": 1, "b": 2})}))
+    await save(
+        center,
+        observe(T2, {"host-1": host(carry=("host.sensor", "host.hardware_status"))}),
+    )
+    rows, changes, _ = await sensor_rows(center)
+    assert set(rows) == {"a", "b"} and changes == []
+    assert all(as_utc(row.verified_at) == T1 for row in rows.values())
+    all_rows, _, _ = await stored(center)
+    assert all_rows["host-1", "host.sensors", ""].value == SENSORS_UNAVAILABLE
+
+
+async def test_disconnected_host_carries_sensors_and_overall_status():
+    center = await add_center()
+    await save(center, observe(T0, {"host-1": sensor_host({"a": 1}, overall="green")}))
+    carried = (
+        "host.boot", "host.maintenance", "host.overall_status",
+        "host.sensors", "host.sensor", "host.hardware_status",
+    )
+    await save(center, observe(T1, {"host-1": host(connection="disconnected", carry=carried)}))
+    rows, changes, _ = await stored(center)
+    assert rows["host-1", "host.sensor", "a"].value == sensor_value("green", 1)
+    assert rows["host-1", "host.overall_status", ""].value == {"status": "green"}
+    assert as_utc(rows["host-1", "host.sensor", "a"].verified_at) == T0
+    assert changes == []
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_overall_status_changes_are_kept_for_hosts_and_datastores(incident_db):
+    center = await add_center()
+
+    def datastore(status):
+        return ObservedEntity("Datastore", "ds", {("datastore.overall_status", ""): {"status": status}})
+
+    await save(center, observe(T0, {"host-1": sensor_host({}, overall="green"), "ds-1": datastore("green")}))
+    await save(center, observe(T1, {"host-1": sensor_host({}, overall="yellow"), "ds-1": datastore("red")}))
+    _, changes, status = await stored(center)
+    assert {(c.moid, c.key, c.kind) for c in changes} == {
+        ("host-1", "host.overall_status", "change"),
+        ("ds-1", "datastore.overall_status", "change"),
+    }
+    by_key = {c.key: c for c in changes}
+    assert json.loads(by_key["datastore.overall_status"].new_value) == {"status": "red"}
+    assert by_key["datastore.overall_status"].entity_type == "Datastore"
+    # 収集の状態の件数は、これまでどおり VM とホストだけを数える（画面の「VM とホスト N 件」）。
+    assert status.state_object_count == 1
+
+
+async def test_first_sync_with_sensors_creates_no_changes():
+    center = await add_center()
+    await save(center, observe(T0, {"host-1": sensor_host({"a": 1}, health={"a": "red"})}))
+    _, changes, _ = await stored(center)
+    assert changes == []
+
+
+# --- レビューの指摘（9445dbf5 の後） ---------------------------------------------------
+
+
+def _runtime(sensors=(), hardware=()):
+    """正規化だけを通す偽の healthSystemRuntime（制御文字は SOAP を通らないため）。"""
+    return SimpleNamespace(
+        systemHealthInfo=SimpleNamespace(numericSensorInfo=list(sensors)),
+        hardwareStatusInfo=SimpleNamespace(
+            memoryStatusInfo=list(hardware), cpuStatusInfo=[], storageStatusInfo=[]
+        )
+        if hardware
+        else None,
+    )
+
+
+def _sensor(name, *, health="green", base="Degrees C", kind="temperature", reading=1):
+    return SimpleNamespace(
+        name=name, sensorType=kind, id=None, sensorNumber=None, currentReading=reading,
+        unitModifier=0, baseUnits=base, rateUnits=None, healthState=SimpleNamespace(key=health),
+    )
+
+
+def normalized_host(runtime):
+    """``normalize_health_runtime`` の結果を、接続中のホストの観測にする。"""
+    health = normalize_health_runtime(runtime)
+    values = {("host.sensors", ""): health.summary}
+    carry = []
+    for key, elements in (("host.sensor", health.sensors), ("host.hardware_status", health.hardware)):
+        if elements is None:
+            carry.append(key)
+            continue
+        values.update(((key, element), value) for element, value in elements.items())
+    return host(sensors=values, carry=carry)
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_names_with_nul_and_control_characters_are_saved(incident_db):
+    center = await add_center()
+    runtime = _runtime(
+        [_sensor("CPU\x00 1\x1fTemp", base="Deg\x00rees", health="re\x00d")],
+        [SimpleNamespace(name="DIMM\x00A1", status=SimpleNamespace(key="Gre\x7fen"))],
+    )
+    await save(center, observe(T0, {"host-1": normalized_host(runtime)}))
+    rows, _, status = await stored(center)
+    assert rows["host-1", "host.sensor", "temperature/CPU 1Temp"].value["health"] == "red"
+    assert rows["host-1", "host.hardware_status", "memory/DIMMA1"].value["status"] == "green"
+    assert status.state_last_error is None
+
+
+async def test_duplicates_in_reverse_order_write_no_changes():
+    center = await add_center()
+    fans = [
+        _sensor("Fan 1", kind="fan", base="RPM", health="red"),
+        _sensor("Fan 1", kind="fan", base="RPM", health="green"),
+    ]
+    await save(center, observe(T0, {"host-1": normalized_host(_runtime(fans))}))
+    await save(center, observe(T1, {"host-1": normalized_host(_runtime(list(reversed(fans))))}))
+    await save(center, observe(T2, {"host-1": normalized_host(_runtime(fans))}))
+    rows, changes, _ = await sensor_rows(center)
+    assert set(rows) == {"fan/Fan 1", "fan/Fan 1#2"}
+    assert changes == []
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "field"),
+    [
+        (
+            "host.sensor",
+            {"name": "温" * 200, "type": "temperature", "health": "red", "reading": 1,
+             "unit_modifier": 0, "base_units": "度" * 200, "rate_units": "秒" * 200},
+            "health",
+        ),
+        ("host.hardware_status", {"category": "memory", "name": "温" * 400, "status": "yellow"}, "status"),
+    ],
+)
+def test_large_element_values_keep_their_state_in_the_summary(key, value, field):
+    rule = ENTITY_STATE_RULES[key]
+    stored_value, truncated = _fit(rule, value, rule.digest(value))
+    assert truncated is True
+    assert stored_value[field] == value[field]
+    assert len(json.dumps(stored_value, ensure_ascii=False).encode("utf-8")) <= 1024
+
+
+@pytest.mark.parametrize(("removed", "summary"), [(20, False), (21, True)])
+@pytest.mark.parametrize("key", ["host.sensor", "host.hardware_status"])
+async def test_removal_summary_starts_above_twenty(removed, summary, key):
+    center = await add_center()
+    if key == "host.sensor":
+        def entity(names):
+            return sensor_host(dict.fromkeys(names, 1))
+    else:
+        def entity(names):
+            values = {
+                ("host.hardware_status", name): {"category": "memory", "name": name, "status": "green"}
+                for name in names
+            }
+            values["host.sensors", ""] = sensors_available(0)
+            return host(sensors=values, carry=("host.sensor",))
+
+    # 残す要素は、消える要素より多くする（半分未満への急な減りは 1 回持ち越すため）。
+    keep = [f"keep{i}" for i in range(25)]
+    gone = [f"gone{i}" for i in range(removed)]
+    await save(center, observe(T0, {"host-1": entity(keep + gone)}))
+    await save(center, observe(T1, {"host-1": entity(keep)}))
+    rows, changes, _ = await stored(center)
+    assert {element for (_, k, element) in rows if k == key} == set(keep)
+    changes = [change for change in changes if change.key == key]
+    if summary:
+        (change,) = changes
+        assert (change.kind, change.element) == ("summary", "")
+        assert json.loads(change.new_value) == {"removed": removed}
+    else:
+        assert len(changes) == removed and {c.kind for c in changes} == {"removed"}
+
+
+# 要素の急な減り（応答の欠け。レビュー 1-3）: 前回の半分未満に減ったら 1 回だけ持ち越し、
+# 2 回続いたら記録する。
+
+
+def hardware_host(names):
+    values = {
+        ("host.hardware_status", name): {"category": "memory", "name": name, "status": "green"}
+        for name in names
+    }
+    values["host.sensors", ""] = sensors_available(0)
+    return host(sensors=values, carry=("host.sensor",))
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_a_sudden_drop_is_carried_once_and_recovers_without_changes(incident_db):
+    center = await add_center()
+    full = {f"s{i}": i for i in range(200)}
+    partial = {f"s{i}": i for i in range(15)}
+    await save(center, observe(T0, {"host-1": sensor_host(full)}))
+    await save(center, observe(T1, {"host-1": sensor_host(partial)}))
+    rows, changes, status = await sensor_rows(center)
+    assert set(rows) == set(full) and changes == []
+    assert all(as_utc(row.verified_at) == T0 for row in rows.values())
+    all_rows, _, _ = await stored(center)
+    assert all_rows["host-1", "host.sensors", ""].value["held"] == ["host.sensor"]
+    assert "前回の半分未満に減ったホストが 1 台あり" in status.state_last_warning
+
+    await save(center, observe(T2, {"host-1": sensor_host(full)}))
+    rows, changes, _ = await sensor_rows(center)
+    assert set(rows) == set(full) and changes == []
+    all_rows, all_changes, _ = await stored(center)
+    assert "held" not in all_rows["host-1", "host.sensors", ""].value
+    assert all_changes == []
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_a_drop_seen_twice_in_a_row_is_recorded(incident_db):
+    center = await add_center()
+    full = {f"s{i}": i for i in range(200)}
+    partial = {f"s{i}": i for i in range(15)}
+    await save(center, observe(T0, {"host-1": sensor_host(full)}))
+    await save(center, observe(T1, {"host-1": sensor_host(partial)}))
+    await save(center, observe(T2, {"host-1": sensor_host(partial)}))
+    rows, (summary,), _ = await sensor_rows(center)
+    assert set(rows) == set(partial)
+    assert summary.kind == "summary" and json.loads(summary.new_value) == {"removed": 185}
+    all_rows, _, _ = await stored(center)
+    assert "held" not in all_rows["host-1", "host.sensors", ""].value
+
+
+async def test_hardware_status_drops_are_carried_once_too():
+    center = await add_center()
+    full = [f"DIMM {i}" for i in range(40)]
+    await save(center, observe(T0, {"host-1": hardware_host(full)}))
+    await save(center, observe(T1, {"host-1": hardware_host(full[:3])}))
+    rows, changes, _ = await stored(center)
+    assert {e for (_, k, e) in rows if k == "host.hardware_status"} == set(full)
+    assert changes == []
+    assert rows["host-1", "host.sensors", ""].value["held"] == ["host.hardware_status"]
+
+
+async def test_small_counts_and_drops_to_half_are_not_held():
+    center = await add_center()
+    # 前回が 10 件未満なら持ち越さない（3 → 1 のような小さい減りは、そのまま記録する）。
+    await save(center, observe(T0, {"host-1": sensor_host({"a": 1, "b": 2, "c": 3})}))
+    await save(center, observe(T1, {"host-1": sensor_host({"a": 1})}))
+    rows, changes, _ = await sensor_rows(center)
+    assert set(rows) == {"a"} and len(changes) == 2
+    # ちょうど半分は急な減りにしない。
+    other = await add_center("other")
+    await save(other, observe(T0, {"host-1": sensor_host({f"s{i}": i for i in range(20)})}))
+    await save(other, observe(T1, {"host-1": sensor_host({f"s{i}": i for i in range(10)})}))
+    rows, changes, _ = await sensor_rows(other)
+    assert len(rows) == 10 and len(changes) == 10
+
+
+async def test_drops_are_not_held_when_the_instance_changes():
+    center = await add_center()
+    await save(center, observe(T0, {"host-1": sensor_host({f"s{i}": i for i in range(200)})}))
+    await save(center, observe(T1, {"host-1": sensor_host({"s0": 0})}, instance="rebuilt"))
+    rows, changes, _ = await sensor_rows(center)
+    assert set(rows) == {"s0"} and changes == []
+
+
+async def test_held_marker_does_not_count_as_a_mass_change_of_host_sensors():
+    """``held`` の付け外しは ``host.sensors`` の変化に数えない（20 台以上が同時に持ち越す回も）。"""
+    center = await add_center()
+    full = {f"s{i}": i for i in range(200)}
+    partial = {f"s{i}": i for i in range(15)}
+    hosts = [f"host-{i:02d}" for i in range(25)]
+    await save(center, observe(T0, {moid: sensor_host(full) for moid in hosts}))
+    await save(center, observe(T1, {moid: sensor_host(partial) for moid in hosts}))
+    _, _, status = await stored(center)
+    assert "前回の半分未満に減ったホストが 25 台あり" in status.state_last_warning
+    assert "host.sensors の状態が" not in status.state_last_warning
+    rows, _, _ = await stored(center)
+    assert all(rows[moid, "host.sensors", ""].value["held"] == ["host.sensor"] for moid in hosts)
+    # 回復の回も、印が外れるだけで大量の変化にしない。
+    await save(center, observe(T2, {moid: sensor_host(full) for moid in hosts}))
+    rows, changes, status = await stored(center)
+    assert all("held" not in rows[moid, "host.sensors", ""].value for moid in hosts)
+    assert changes == []
+    assert status.state_last_warning is None or "host.sensors の状態が" not in status.state_last_warning

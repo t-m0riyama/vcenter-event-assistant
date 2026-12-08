@@ -658,9 +658,18 @@ async def test_screenshot_e2e_seed_entity_states_have_current_values_and_one_cha
         vc = (await session.scalars(select(VCenter).where(VCenter.name == SCREENSHOT_VCENTER_NAME))).one()
         state = await session.get(InventorySyncState, vc.id)
         rows = (await session.scalars(select(InventoryEntityState))).all()
-        assert len(rows) == len(SCREENSHOT_VMS) * 4 + len(SCREENSHOT_HOSTS) * 3
-        (change,) = (await session.scalars(select(InventoryEntityStateChange))).all()
+        # ホストは 5 キー。1 台目だけがセンサー 3 つとハードウェアの状態 2 つを持ち、データストアは 2 つ。
+        assert len(rows) == len(SCREENSHOT_VMS) * 4 + len(SCREENSHOT_HOSTS) * 5 + 5 + 2
+        change, fan = (
+            await session.scalars(
+                select(InventoryEntityStateChange).order_by(InventoryEntityStateChange.key.desc())
+            )
+        ).all()
         assert (change.entity_name, change.key, change.kind) == ("demo-vm-02", "vm.snapshots", "change")
+        # 1 台目のホストのファンが黄から緑に戻った変化（Issue #561）。
+        assert (fan.entity_name, fan.key, fan.kind) == ("demo-esxi-01", "host.sensor", "change")
+        assert json.loads(fan.old_value)["health"] == "yellow"
+        assert json.loads(fan.new_value)["health"] == "green"
         assert json.loads(change.old_value)["count"] == 0
         assert json.loads(change.new_value)["count"] == 1
         assert as_utc(state.state_first_success_at) < as_utc(change.observed_at) <= as_utc(state.state_last_success_at)
@@ -672,7 +681,7 @@ async def test_screenshot_e2e_seed_entity_states_have_current_values_and_one_cha
         later.started_at = later.observed_at = at
         await persist_entity_states(session, vc.id, later)
         await session.flush()
-        assert len((await session.scalars(select(InventoryEntityStateChange))).all()) == 1
+        assert len((await session.scalars(select(InventoryEntityStateChange))).all()) == 2
 
     # 状態の API が意味のある応答を返すこと（要注意の VM が 1 台以上、変化が 1 つ以上）。
     from vcenter_event_assistant.services.entity_state_views import (

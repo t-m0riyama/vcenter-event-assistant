@@ -602,7 +602,12 @@ async def test_relation_is_committed_before_config_timeout_and_has_own_timestamp
         return snapshot(T2, {BUILD: {"build": "never stored"}})
 
     wire_workers(monkeypatch, read)
-    syncing = asyncio.create_task(inventory.sync_inventory(require_settings()))
+    # センサー（追加の読み取り）は構成の後に読むので、有効だと状態の保存が構成の読み取りの
+    # 終わり（か期限）まで待つ。この試験は関係と構成の順を確かめるため、センサーを止める。
+    settings = require_settings().model_copy(
+        update={"inventory_state_sensors_enabled": False}
+    )
+    syncing = asyncio.create_task(inventory.sync_inventory(settings))
     try:
         assert await asyncio.to_thread(entered.wait, 5)
         await asyncio.wait_for(config_waiting.wait(), 5)

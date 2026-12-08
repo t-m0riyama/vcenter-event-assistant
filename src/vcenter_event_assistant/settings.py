@@ -74,6 +74,8 @@ class DatabaseSettingsMixin(BaseModel):
     inventory_config_enabled: bool = True
     inventory_config_retention_days: int = Field(default=30, ge=1)
     inventory_state_enabled: bool = True
+    # ホストのセンサー（runtime.healthSystemRuntime）だけを読まない（Issue #561）。無効の間は前の値を持ち越す。
+    inventory_state_sensors_enabled: bool = True
     inventory_state_retention_days: int = Field(default=30, ge=1)
     # 要注意の VM の「古いスナップショット」の日数（GET /api/inventory/attention/vms）。
     inventory_state_snapshot_age_days: int = Field(default=7, ge=1)
