@@ -101,6 +101,12 @@ describe('postIncidentTimelineView', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
+  it('retryBusy: false（自動更新）では 503 を再試行せず、すぐ TimelineBusyError にする', async () => {
+    fetchMock.mockImplementation(() => Promise.resolve(json({ detail: 'busy' }, 503, { 'Retry-After': '2' })))
+    await expect(postIncidentTimelineView(BODY, undefined, { retryBusy: false })).rejects.toBeInstanceOf(TimelineBusyError)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
   it('429 は再試行せず、専用のエラー（レート制限）にする', async () => {
     fetchMock.mockImplementation(() => Promise.resolve(json({ detail: 'Too many requests' }, 429)))
     const err = await postIncidentTimelineView(BODY).catch((e: unknown) => e)
