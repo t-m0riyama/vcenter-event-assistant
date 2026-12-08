@@ -6,9 +6,10 @@
 ``frontend/src/utils/collectionErrorRecords.json`` に置き、フロントのテスト
 （``collectionErrorRecords.test.ts``）が、どれにも案内があることを確かめる。
 
-画面の失敗の表示に届くのは、次の 3 つの列だけである。
+画面の失敗の表示に届くのは、次の 4 つの列だけである。
 - ``CollectorRunState.error_message``（``plugins/runtime.py`` の ``_mark_failed``。文言は ``_safe_error``）
 - ``InventorySyncState.last_error`` と ``config_last_error``（``services/inventory.py`` の ``_record_failure``）
+- ``InventorySyncState.state_last_error``（``services/inventory.py`` の ``record_entity_state_failure``）
 
 一覧が古いとこのテストが落ちる。直すには次を実行し、フロントの対応表も合わせる::
 

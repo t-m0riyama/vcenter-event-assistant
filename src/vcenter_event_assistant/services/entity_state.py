@@ -1,0 +1,455 @@
+"""VM とホストの今の状態と、その変化を同じトランザクションで更新する（Issue #564）。
+
+規則の正本は ``docs/plans/2026-12-08-entity-state.md`` の 3.3〜3.6 と 4 章である。
+
+- 保存の関数は、渡された規則のキーの集合だけを対象にする。再設定・要素の消去・対象の消去の
+  どれも、集合の外のキー（Issue #562 の ``storage.lun`` など）の行には触れない。
+- 新しく作られた行は変化を作らない。値が変わったら、履歴に残すキーだけ変化の行を作る。
+- 対象は見えているのに要素が観測から消えたら、行を消し、履歴に残すキーでは ``removed`` を作る。
+  対象そのもの（moid）が観測から消えたら、行を消すだけにする（構成の記録と同じ）。
+- 持ち越し（読めなかったキー）の行は、値も ``verified_at`` も動かさない。
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections import Counter
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from itertools import batched
+from typing import Any, Literal
+from uuid import UUID
+
+from sqlalchemy import bindparam, delete, insert, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from vcenter_event_assistant.auth.timeutil import as_utc
+from vcenter_event_assistant.collectors.config_values import (
+    MAX_DIFF_VALUE_LENGTH,
+    Value,
+    encode,
+)
+from vcenter_event_assistant.db.models import (
+    InventoryEntityState,
+    InventoryEntityStateChange,
+    InventorySyncState,
+)
+
+type StateValue = dict[str, Value]
+
+MAX_ELEMENT_LENGTH = 512
+DEFAULT_MAX_VALUE_BYTES = 1024
+# 起動時刻の差がこれ未満の揺れは、変化にしない（計画書 2.4 の 7）。
+BOOT_TIME_TOLERANCE = timedelta(seconds=60)
+# 大量の変化の警告。構成の記録（services/inventory_config.py）と同じしきい値。
+_WARNING_MIN_COMPARED = 20
+
+
+def _too_large(value: StateValue, size: int) -> StateValue:
+    return {"truncated": True, "bytes": size}
+
+
+@dataclass(frozen=True)
+class StateKeyRule:
+    """キーごとの保存の規則（計画書 3.5）。"""
+
+    history: bool = True
+    max_value_bytes: int = DEFAULT_MAX_VALUE_BYTES
+    compare: Literal["hash", "boot_time"] = "hash"
+    # 上限を超えた値の代わりに保存する要約。無ければ大きさだけを残す。
+    summarize: Callable[[StateValue], StateValue] | None = None
+    format: int = 1
+
+
+# 本書のジョブ（VM とホストの状態）が書くキー。再設定と消去の範囲もこの集合に限る。
+ENTITY_STATE_RULES: Mapping[str, StateKeyRule] = {
+    "vm.power": StateKeyRule(),
+    "vm.tools": StateKeyRule(),
+    "vm.heartbeat": StateKeyRule(),
+    "vm.snapshots": StateKeyRule(),
+    "host.boot": StateKeyRule(compare="boot_time"),
+    "host.maintenance": StateKeyRule(),
+    "host.connection": StateKeyRule(history=False),
+}
+
+
+@dataclass
+class ObservedEntity:
+    """1 つの対象の観測。
+
+    ``values`` は ``(key, element)`` ごとの正規化した値。要素の無いキーは element を空文字にする。
+    ``carry_over`` のキーは読めなかったものとして、そのキーの行をすべてそのまま残す。
+    どちらにも無い規則のキーは、要素が 1 つも無いものとして扱う（行を消す）。
+    """
+
+    entity_type: str
+    name: str | None
+    values: dict[tuple[str, str], StateValue] = field(default_factory=dict)
+    carry_over: set[str] = field(default_factory=set)
+
+
+@dataclass
+class EntityStateObservation:
+    instance_uuid: str
+    # 読み始めの時刻（verified_at に使う）と、観測の完了の時刻（変化の observed_at）。
+    started_at: datetime
+    observed_at: datetime
+    entities: dict[str, ObservedEntity]
+    # 正規化の側でしか分からない警告（例: host.connection を読めなかった）。
+    warnings: list[str] = field(default_factory=list)
+
+
+@dataclass
+class StateApplyResult:
+    compared: Counter[str] = field(default_factory=Counter)
+    changed: Counter[str] = field(default_factory=Counter)
+    warnings: list[str] = field(default_factory=list)
+
+
+def element_id(element: str) -> str:
+    """512 文字を超える要素は、SHA-256 の 16 進の先頭 32 文字に置き換える（3.5）。"""
+    if len(element) <= MAX_ELEMENT_LENGTH:
+        return element
+    return hashlib.sha256(element.encode("utf-8")).hexdigest()[:32]
+
+
+def _fit(rule: StateKeyRule, value: StateValue) -> tuple[StateValue, bool]:
+    """上限を超えた値を要約に置き換える。今の値の JSON は切り詰めない。"""
+    size = len(encode(value).encode("utf-8"))
+    if size <= rule.max_value_bytes:
+        return value, False
+    if rule.summarize is not None:
+        summary = rule.summarize(value)
+        if len(encode(summary).encode("utf-8")) <= rule.max_value_bytes:
+            return summary, True
+    return _too_large(value, size), True
+
+
+def _text(value: StateValue | None) -> tuple[str | None, bool]:
+    if value is None:
+        return None, False
+    text = encode(value)
+    return text[:MAX_DIFF_VALUE_LENGTH], len(text) > MAX_DIFF_VALUE_LENGTH
+
+
+def _boot_time(value: Any) -> datetime | None:
+    raw = value.get("boot_time") if isinstance(value, dict) else None
+    if not isinstance(raw, str):
+        return None
+    try:
+        return as_utc(datetime.fromisoformat(raw))
+    except ValueError:
+        return None
+
+
+def _hash(value: StateValue) -> str:
+    return hashlib.sha256(encode(value).encode("utf-8")).hexdigest()
+
+
+async def apply_entity_states(
+    session: AsyncSession,
+    vcenter_id: UUID,
+    observation: EntityStateObservation,
+    rules: Mapping[str, StateKeyRule],
+    *,
+    reset: bool,
+) -> StateApplyResult:
+    """観測した値で今の値を更新し、変化の行を作る。収集の状態の列には触れない。
+
+    ``value_hash`` は要約に置き換える前の値から作る。要約の中身が変わらなくても、
+    元の値の変化に気づくためである。
+    """
+    table = InventoryEntityState.__table__
+    target = (table.c.vcenter_id == vcenter_id) & table.c.key.in_(list(rules))
+    if reset:
+        await session.execute(delete(table).where(target))
+
+    existing = {
+        (row.moid, row.key, row.element): row
+        for row in await session.execute(
+            select(
+                table.c.id,
+                table.c.moid,
+                table.c.key,
+                table.c.element,
+                table.c.value_hash,
+                table.c.format,
+                table.c.truncated,
+                table.c.verified_at,
+                table.c.entity_name,
+                table.c.entity_type,
+            ).where(target)
+        )
+    }
+    by_entity_key: dict[tuple[str, str], list[Any]] = {}
+    for row in existing.values():
+        by_entity_key.setdefault((row.moid, row.key), []).append(row)
+
+    started_at = as_utc(observation.started_at)
+    observed_at = as_utc(observation.observed_at)
+    result = StateApplyResult()
+    new_rows: list[dict[str, Any]] = []
+    value_updates: list[dict[str, Any]] = []
+    verified: list[dict[str, Any]] = []
+    removed: list[dict[str, Any]] = []
+    changes: list[dict[str, Any]] = []
+    # 値が変わった行。前の値は後でまとめて読む。
+    candidates: dict[int, tuple[Any, str, StateValue, StateValue, bool, str, dict[str, Any]]] = {}
+    boot_went_back = 0
+
+    for moid, entity in sorted(observation.entities.items()):
+        observed: dict[str, dict[str, StateValue]] = {}
+        for (key, element), value in entity.values.items():
+            if key not in rules:
+                raise ValueError(f"規則に無い状態のキーです: {key}")
+            name = element_id(element)
+            if name != element:
+                value = {**value, "element": element}
+            observed.setdefault(key, {})[name] = value
+
+        for key, rule in rules.items():
+            if key in entity.carry_over:
+                continue
+            olds = by_entity_key.get((moid, key), [])
+            values = observed.get(key, {})
+            for old in olds:
+                if old.element in values:
+                    continue
+                removed.append({"row_id": old.id})
+                if rule.history:
+                    changes.append(
+                        dict(
+                            _entity(vcenter_id, moid, entity, old, key, old.element),
+                            kind="removed",
+                            _old_id=old.id,
+                            new_value=None,
+                            occurred_at=None,
+                            **_period(old, observed_at),
+                        )
+                    )
+            olds_by_element = {old.element: old for old in olds}
+            for element, value in sorted(values.items()):
+                old = olds_by_element.get(element)
+                digest = _hash(value)
+                stored, truncated = _fit(rule, value)
+                details = _entity(vcenter_id, moid, entity, old, key, element)
+                if old is None:
+                    new_rows.append(
+                        dict(
+                            details,
+                            format=rule.format,
+                            value=stored,
+                            value_hash=digest,
+                            truncated=truncated,
+                            verified_at=started_at,
+                        )
+                    )
+                    continue
+                verified.append(
+                    dict(
+                        row_id=old.id,
+                        verified_at=max(started_at, as_utc(old.verified_at)),
+                        entity_type=details["entity_type"],
+                        entity_name=details["entity_name"],
+                    )
+                )
+                if old.format != rule.format:
+                    # 正規化の版が変わった値は、変化にせず入れ替える。
+                    value_updates.append(
+                        _value_update(old.id, rule, stored, digest, truncated)
+                    )
+                    continue
+                result.compared[key] += 1
+                if old.value_hash == digest:
+                    if old.truncated != truncated:
+                        value_updates.append(
+                            _value_update(old.id, rule, stored, digest, truncated)
+                        )
+                    continue
+                candidates[old.id] = (old, key, value, stored, truncated, digest, details)
+
+    for ids in batched(candidates, 500):
+        for row_id, old_value in await session.execute(
+            select(table.c.id, table.c.value).where(table.c.id.in_(ids))
+        ):
+            old, key, value, stored, truncated, digest, details = candidates[row_id]
+            rule = rules[key]
+            kind = "change"
+            occurred_at = None
+            if rule.compare == "boot_time":
+                before, after = _boot_time(old_value), _boot_time(value)
+                if before is not None and after is not None:
+                    if abs(after - before) < BOOT_TIME_TOLERANCE:
+                        continue
+                    if after < before:
+                        # 時計の補正などで古くなった。再起動とは扱わず、値だけ入れ替える。
+                        boot_went_back += 1
+                        value_updates.append(
+                            _value_update(row_id, rule, stored, digest, truncated)
+                        )
+                        continue
+                    kind, occurred_at = "reboot", after
+            result.changed[key] += 1
+            value_updates.append(_value_update(row_id, rule, stored, digest, truncated))
+            if not rule.history:
+                continue
+            old_text, old_cut = _text(old_value)
+            new_text, new_cut = _text(stored)
+            changes.append(
+                dict(
+                    details,
+                    kind=kind,
+                    old_value=old_text,
+                    new_value=new_text,
+                    truncated=old_cut or new_cut or old.truncated or truncated,
+                    occurred_at=occurred_at,
+                    **_period(old, observed_at),
+                )
+            )
+
+    # 消える要素の前の値を読む。
+    removed_changes = [change for change in changes if "_old_id" in change]
+    if removed_changes:
+        wanted = {change["_old_id"]: change for change in removed_changes}
+        for ids in batched(wanted, 500):
+            for row_id, old_value, old_truncated in await session.execute(
+                select(table.c.id, table.c.value, table.c.truncated).where(
+                    table.c.id.in_(ids)
+                )
+            ):
+                change = wanted[row_id]
+                change["old_value"], cut = _text(old_value)
+                change["truncated"] = cut or bool(old_truncated)
+        for change in removed_changes:
+            del change["_old_id"]
+
+    # 対象そのものが観測から消えた行は、消すだけにする。
+    removed.extend(
+        {"row_id": row.id}
+        for row in existing.values()
+        if row.moid not in observation.entities
+    )
+
+    by_id = table.c.id == bindparam("row_id")
+    if removed:
+        await session.execute(delete(table).where(by_id), removed)
+    if new_rows:
+        await session.execute(insert(table), new_rows)
+    if value_updates:
+        await session.execute(
+            update(table)
+            .where(by_id)
+            .values(
+                {
+                    key: bindparam(key)
+                    for key in ("format", "value", "value_hash", "truncated")
+                }
+            ),
+            value_updates,
+        )
+    if verified:
+        await session.execute(
+            update(table)
+            .where(by_id)
+            .values(
+                {
+                    key: bindparam(key)
+                    for key in ("verified_at", "entity_type", "entity_name")
+                }
+            ),
+            verified,
+        )
+    if changes:
+        await session.execute(insert(InventoryEntityStateChange.__table__), changes)
+
+    result.warnings.extend(
+        f"{key} の状態が比較した {count} 件のうち {result.changed[key]} 件で変わりました。"
+        for key, count in sorted(result.compared.items())
+        if count >= _WARNING_MIN_COMPARED and result.changed[key] * 2 >= count
+    )
+    if boot_went_back:
+        result.warnings.append(
+            f"ホストの起動時刻が前の値より古くなったホストが {boot_went_back} 台ありました。"
+        )
+    return result
+
+
+def _entity(
+    vcenter_id: UUID,
+    moid: str,
+    entity: ObservedEntity,
+    old: Any,
+    key: str,
+    element: str,
+) -> dict[str, Any]:
+    if entity.name is not None:
+        name = entity.name
+    else:
+        name = old.entity_name if old is not None else moid
+    return dict(
+        vcenter_id=vcenter_id,
+        moid=moid,
+        entity_type=entity.entity_type,
+        entity_name=name,
+        key=key,
+        element=element,
+    )
+
+
+def _period(old: Any, observed_at: datetime) -> dict[str, datetime]:
+    changed_after = as_utc(old.verified_at)
+    return dict(changed_after=changed_after, observed_at=max(observed_at, changed_after))
+
+
+def _value_update(
+    row_id: int, rule: StateKeyRule, value: StateValue, digest: str, truncated: bool
+) -> dict[str, Any]:
+    return dict(
+        row_id=row_id,
+        format=rule.format,
+        value=value,
+        value_hash=digest,
+        truncated=truncated,
+    )
+
+
+async def persist_entity_states(
+    session: AsyncSession,
+    vcenter_id: UUID,
+    observation: EntityStateObservation,
+) -> None:
+    """VM とホストの状態のジョブの観測を保存し、成功を ``state_*`` の列に記録する。
+
+    ``state_instance_uuid`` が変わったら、このジョブのキーの今の値だけを消してやり直す。
+    構成の表と、ほかのジョブのキーの行は消さない。失敗の記録は
+    ``services.inventory.record_entity_state_failure`` が行う。
+    """
+    state = await session.get(InventorySyncState, vcenter_id)
+    if state is None:
+        state = InventorySyncState(vcenter_id=vcenter_id)
+        session.add(state)
+    reset = (
+        state.state_instance_uuid is not None
+        and state.state_instance_uuid != observation.instance_uuid
+    )
+    result = await apply_entity_states(
+        session, vcenter_id, observation, ENTITY_STATE_RULES, reset=reset
+    )
+
+    started_at = as_utc(observation.started_at)
+    success_at = as_utc(observation.observed_at)
+    if state.state_last_success_at is not None:
+        success_at = max(success_at, as_utc(state.state_last_success_at))
+    if reset or state.state_first_success_at is None:
+        state.state_first_success_at = success_at
+    state.state_instance_uuid = observation.instance_uuid
+    # 最後に成功した観測の読み始め。持ち越しの判定に使うので、成功のときだけ書く。
+    state.state_last_started_at = started_at
+    state.state_last_success_at = success_at
+    state.state_object_count = len(observation.entities)
+
+    warnings = [*result.warnings, *observation.warnings]
+    if warnings:
+        state.state_last_warning = " ".join(warnings)
+        state.state_last_warning_at = success_at

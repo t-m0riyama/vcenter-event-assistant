@@ -117,6 +117,16 @@ vCenter 取得など **ブロッキング処理**は `services/ingestion.py` の
 4. 接続済みのセッションを [`fetch_events_from_connection_blocking(si, since=...)`](../../src/vcenter_event_assistant/collectors/events.py) に渡す。pytest では、テストモジュール内で [共通の `_mock_vcenter_host_dns`](../../tests/conftest.py) を何もしない fixture で上書きすれば、シミュレーターへの接続に通常のリゾルバーを使える。
 5. 一時 DB に `VCenter` を作り、収集した辞書を `EventInput` に変換して [`persist_events`](../../src/vcenter_event_assistant/services/ingestion.py) で保存する。保存された時刻を基に `POST /api/incident-timeline/view` の期間を指定する。タイムラインの終了時刻は秒単位に切り捨てられるので、最後の保存時刻より後の秒を指定する。
 
+### VM とホストの状態の表と保存の規則
+
+Issue #564 の状態の記録は、構成の記録（`inventory_config_states`・`inventory_config_diffs`）とは別の表に書く。理由と規則の正本は [計画書](../plans/2026-12-08-entity-state.md) の 2.1・3 章・4 章である。
+
+- **表:** 今の値は `inventory_entity_states`（`(vcenter_id, moid, key, element)` で一意。要素の無いキーは `element` が空文字で、NULL にしない）。変化は `inventory_entity_state_changes`（`kind` は `change`・`reboot`・`removed`・`summary`。`occurred_at` はホストの時計の時刻で、`changed_after`・`observed_at` はアプリの時計）。収集の状態は `inventory_sync_states` の `state_*` の列で、VM とホストのジョブ専用である。ほかの状態のジョブ（Issue #562 など）は自分の収集の状態の表を持つ。
+- **保存の関数:** `services/entity_state.py` の `apply_entity_states` が、渡された規則（`StateKeyRule`）のキーの集合だけを対象にする。再設定、要素の消去、対象の消去のどれも、集合の外のキーの行には触れない。`persist_entity_states` は VM とホストのジョブの 7 キー（`ENTITY_STATE_RULES`）で呼び、成功を `state_*` に記録する。失敗は `services/inventory.py` の `record_entity_state_failure` が `state_last_failure_at`・`state_last_error` だけに書く（`state_last_started_at` は成功のときだけ書く）。
+- **変化の規則:** 新しく作られた行は変化を作らない。持ち越し（`ObservedEntity.carry_over`）のキーは値も `verified_at` も動かさない。対象が見えていて要素が消えたら行を消し、履歴に残すキーでは `removed` を作る。対象そのものが消えたら行だけを消す。`host.boot` は 60 秒未満の差を変化にせず、進んだら `reboot`、戻ったら値だけを入れ替えて警告する。
+- **値の大きさ:** キーごとの上限（既定 1,024 バイト）を超えた今の値は、切り詰めずに要約へ置き換え、`truncated` を真にする。`value_hash` は要約の前の値から作る。変化の行の `old_value`・`new_value` だけを 1,024 文字で切る。要素が 512 文字を超えたら SHA-256 の先頭 32 文字にし、元の要素は値の `element` に入れる。
+- **保持期間:** 変化の行は `INVENTORY_STATE_RETENTION_DAYS` で `purge_old_inventory` が消す。今の値は時刻では消さない。
+
 ## 4. 依存関係（概略）
 
 ```mermaid

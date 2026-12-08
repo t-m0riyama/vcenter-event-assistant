@@ -1477,6 +1477,165 @@ async def test_inventory_config_diff_migration_round_trip(tmp_path, backend) -> 
         await engine.dispose()
 
 
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+async def test_inventory_entity_state_migration_round_trip(tmp_path, backend) -> None:
+    """状態の表を足し、状態の列だけを外して元の収集の状態に戻せる（Issue #564）。"""
+    import os
+    from uuid import uuid4
+
+    from alembic import command
+    from sqlalchemy import Uuid, bindparam, event
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from vcenter_event_assistant.db.alembic_runner import _run_with_connection, alembic_config
+
+    if backend == "postgres":
+        url = os.environ.get("VEA_TEST_POSTGRES_URL")
+        if not url:
+            pytest.skip("VEA_TEST_POSTGRES_URL must point to a dedicated test DB")
+    else:
+        url = f"sqlite+aiosqlite:///{tmp_path / 'entity_state.db'}"
+    settings = get_settings().model_copy(update={"database_url": url})
+    cfg = alembic_config(settings=settings)
+    engine = create_async_engine(url)
+    if backend == "sqlite":
+
+        @event.listens_for(engine.sync_engine, "connect")
+        def _enable_foreign_keys(dbapi_connection, _record) -> None:
+            # SQLite は既定で外部キーを守らない。CASCADE を確かめるため、接続のたびに有効にする。
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+    before = "c572e1a7d0b4"
+    vc = uuid4()
+    states = "inventory_entity_states"
+    changes = "inventory_entity_state_changes"
+    state_columns = {
+        "state_instance_uuid", "state_first_success_at", "state_last_started_at",
+        "state_last_success_at", "state_last_failure_at", "state_last_error",
+        "state_last_warning", "state_last_warning_at", "state_object_count",
+    }
+
+    def migrate(conn, action, revision):
+        _run_with_connection(conn, cfg, lambda cc: action(cc, revision))
+
+    def check_schema(conn, *, has_state):
+        inspector = inspect(conn)
+        sync_columns = {c["name"]: c for c in inspector.get_columns("inventory_sync_states")}
+        if not has_state:
+            assert not inspector.has_table(states)
+            assert not inspector.has_table(changes)
+            assert not state_columns & sync_columns.keys()
+            assert "config_instance_uuid" in sync_columns
+            return
+
+        assert {name for name in sync_columns if name.startswith("state_")} == state_columns
+        assert all(sync_columns[name]["nullable"] for name in state_columns)
+        shared = {"id", "vcenter_id", "moid", "entity_type", "entity_name", "key", "element"}
+        state_cols = {c["name"]: c for c in inspector.get_columns(states)}
+        change_cols = {c["name"]: c for c in inspector.get_columns(changes)}
+        assert state_cols.keys() == shared | {
+            "format", "value", "value_hash", "truncated", "verified_at",
+        }
+        assert change_cols.keys() == shared | {
+            "kind", "old_value", "new_value", "truncated", "occurred_at",
+            "changed_after", "observed_at",
+        }
+        assert {name for name, c in state_cols.items() if c["nullable"]} == set()
+        assert {name for name, c in change_cols.items() if c["nullable"]} == {
+            "old_value", "new_value", "occurred_at",
+        }
+        assert state_cols["element"]["type"].length == 512
+        assert state_cols["key"]["type"].length == 64
+        assert change_cols["kind"]["type"].length == 32
+        for table in (states, changes):
+            key, = inspector.get_foreign_keys(table)
+            assert key["referred_table"] == "vcenters"
+            assert key["options"]["ondelete"] == "CASCADE"
+        unique, = inspector.get_unique_constraints(states)
+        assert unique["name"] == "uq_inventory_entity_states_entity"
+        assert unique["column_names"] == ["vcenter_id", "moid", "key", "element"]
+        assert {
+            i["name"]: tuple(i["column_names"]) for i in inspector.get_indexes(changes)
+        } == {
+            "ix_inventory_entity_state_changes_entity": ("vcenter_id", "moid", "observed_at"),
+            "ix_inventory_entity_state_changes_observed": ("observed_at",),
+        }
+
+    def statement(sql):
+        return text(sql).bindparams(bindparam("id", type_=Uuid()))
+
+    insert_state = """
+        INSERT INTO inventory_entity_states
+            (vcenter_id, moid, entity_type, entity_name, key, element, format, value,
+             value_hash, truncated, verified_at)
+        VALUES (:id, 'vm-1', 'VirtualMachine', 'vm', 'vm.power', '', 1, '{}', 'hash', false,
+                CURRENT_TIMESTAMP)
+    """
+    try:
+        async with engine.connect() as conn, conn.begin() as tx:
+            if backend == "postgres":
+                schema = f"entity_state_{vc.hex}"
+                await conn.execute(text(f"CREATE SCHEMA {schema}"))
+                await conn.execute(text(f"SET LOCAL search_path TO {schema}"))
+            await conn.run_sync(migrate, command.upgrade, before)
+            await conn.run_sync(check_schema, has_state=False)
+            await conn.execute(statement("""
+                INSERT INTO vcenters
+                    (id, name, host, protocol, port, username, password, verify_ssl, is_enabled, created_at)
+                VALUES (:id, 'existing', 'vc.example', 'https', 443, 'u', 'p', true, true, CURRENT_TIMESTAMP)
+            """), {"id": vc})
+            await conn.execute(statement("""
+                INSERT INTO inventory_sync_states (vcenter_id, instance_uuid, config_instance_uuid)
+                VALUES (:id, 'keep', 'config')
+            """), {"id": vc})
+
+            for _ in range(2):
+                await conn.run_sync(migrate, command.upgrade, "head")
+                await conn.run_sync(check_schema, has_state=True)
+                assert await get_applied_alembic_revision(conn) == get_alembic_head(settings=settings)
+                assert tuple((await conn.execute(text("""
+                    SELECT instance_uuid, config_instance_uuid, state_instance_uuid
+                    FROM inventory_sync_states
+                """))).one()) == ("keep", "config", None)
+                await conn.execute(statement(insert_state), {"id": vc})
+                with pytest.raises(IntegrityError):
+                    async with conn.begin_nested():
+                        await conn.execute(statement(insert_state), {"id": vc})
+                await conn.execute(statement("""
+                    INSERT INTO inventory_entity_state_changes
+                        (vcenter_id, moid, entity_type, entity_name, key, element, kind, truncated,
+                         changed_after, observed_at)
+                    VALUES (:id, 'vm-1', 'VirtualMachine', 'vm', 'vm.power', '', 'change', false,
+                            '2000-01-01 00:00:00', CURRENT_TIMESTAMP)
+                """), {"id": vc})
+                with pytest.raises(IntegrityError):
+                    async with conn.begin_nested():
+                        await conn.execute(statement("""
+                            INSERT INTO inventory_entity_state_changes
+                                (vcenter_id, moid, entity_type, entity_name, key, element, kind,
+                                 truncated, changed_after, observed_at)
+                            VALUES (:id, 'vm-1', 'VirtualMachine', 'vm', 'vm.power', '', 'change',
+                                    false, CURRENT_TIMESTAMP, '2000-01-01 00:00:00')
+                        """), {"id": vc})
+                # vCenter を消すと、状態の行も変化の行も消える（CASCADE）。
+                async with conn.begin_nested() as nested:
+                    await conn.execute(statement("DELETE FROM vcenters WHERE id = :id"), {"id": vc})
+                    assert await conn.scalar(text(f"SELECT count(*) FROM {states}")) == 0
+                    assert await conn.scalar(text(f"SELECT count(*) FROM {changes}")) == 0
+                    await nested.rollback()
+                await conn.run_sync(migrate, command.downgrade, before)
+                await conn.run_sync(check_schema, has_state=False)
+                assert tuple((await conn.execute(text("""
+                    SELECT instance_uuid, config_instance_uuid FROM inventory_sync_states
+                """))).one()) == ("keep", "config")
+            await tx.rollback()
+    finally:
+        await engine.dispose()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("backend", ["sqlite", "postgres"])
 async def test_vcenter_alarm_task_snapshots_migration_round_trip(tmp_path, backend) -> None:

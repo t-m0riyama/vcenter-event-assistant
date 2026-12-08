@@ -249,6 +249,17 @@ class InventorySyncState(Base):
     config_object_count: Mapped[int | None] = mapped_column(Integer)
     config_deferred_count: Mapped[int | None] = mapped_column(Integer)
 
+    # VM とホストの状態のジョブ専用（Issue #564）。ほかの状態のジョブは自分の表を持つ。
+    state_instance_uuid: Mapped[str | None] = mapped_column(String(256))
+    state_first_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    state_last_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    state_last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    state_last_failure_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    state_last_error: Mapped[str | None] = mapped_column(Text)
+    state_last_warning: Mapped[str | None] = mapped_column(Text)
+    state_last_warning_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    state_object_count: Mapped[int | None] = mapped_column(Integer)
+
 
 class InventoryConfigState(Base):
     __tablename__ = "inventory_config_states"
@@ -289,6 +300,59 @@ class InventoryConfigDiff(Base):
     old_value: Mapped[str | None] = mapped_column(Text)
     new_value: Mapped[str | None] = mapped_column(Text)
     truncated: Mapped[bool] = mapped_column(Boolean)
+    changed_after: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class InventoryEntityState(Base):
+    """対象・キー・要素ごとの今の状態（Issue #564）。要素の無いキーは element が空文字。"""
+
+    __tablename__ = "inventory_entity_states"
+    __table_args__ = (
+        UniqueConstraint(
+            "vcenter_id", "moid", "key", "element", name="uq_inventory_entity_states_entity"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    vcenter_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("vcenters.id", ondelete="CASCADE"))
+    moid: Mapped[str] = mapped_column(String(256))
+    entity_type: Mapped[str] = mapped_column(String(256))
+    entity_name: Mapped[str] = mapped_column(String(1024))
+    key: Mapped[str] = mapped_column(String(64))
+    element: Mapped[str] = mapped_column(String(512), default="")
+    format: Mapped[int] = mapped_column(Integer)
+    value: Mapped[dict] = mapped_column(JSON)
+    value_hash: Mapped[str] = mapped_column(String(64))
+    truncated: Mapped[bool] = mapped_column(Boolean, default=False)
+    verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class InventoryEntityStateChange(Base):
+    """状態の変化（Issue #564）。kind は change・reboot・removed・summary。"""
+
+    __tablename__ = "inventory_entity_state_changes"
+    __table_args__ = (
+        CheckConstraint(
+            "changed_after <= observed_at", name="ck_inventory_entity_state_changes_period"
+        ),
+        Index("ix_inventory_entity_state_changes_entity", "vcenter_id", "moid", "observed_at"),
+        Index("ix_inventory_entity_state_changes_observed", "observed_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    vcenter_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("vcenters.id", ondelete="CASCADE"))
+    moid: Mapped[str] = mapped_column(String(256))
+    entity_type: Mapped[str] = mapped_column(String(256))
+    entity_name: Mapped[str] = mapped_column(String(1024))
+    key: Mapped[str] = mapped_column(String(64))
+    element: Mapped[str] = mapped_column(String(512), default="")
+    kind: Mapped[str] = mapped_column(String(32))
+    old_value: Mapped[str | None] = mapped_column(Text)
+    new_value: Mapped[str | None] = mapped_column(Text)
+    truncated: Mapped[bool] = mapped_column(Boolean)
+    # ホストの時計の時刻（再起動の時刻）。changed_after・observed_at はアプリの時計。
+    occurred_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     changed_after: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 

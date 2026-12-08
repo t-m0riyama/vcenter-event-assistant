@@ -28,8 +28,10 @@ from vcenter_event_assistant.collectors.inventory_config import (
     ConfigReadTimeout,
     read_inventory_config,
 )
+from vcenter_event_assistant.collectors.entity_state import EntityStateReadTimeout
 from vcenter_event_assistant.db.models import (
     InventoryConfigDiff,
+    InventoryEntityStateChange,
     InventoryObject,
     InventoryRelation,
     InventorySyncRun,
@@ -84,6 +86,10 @@ class ConfigReadMissing(Exception):
     """有効な構成読み取りから結果が返らなかった。"""
 
 
+class EntityStateReadMissing(Exception):
+    """有効な状態の読み取りから結果が返らなかった。"""
+
+
 # 画面の案内は frontend/src/utils/collectionErrorMessage.ts。型を足したら
 # tests/test_collection_error_records.py の一覧を書き直し、案内も足す。
 _READ_ERRORS = {
@@ -93,6 +99,8 @@ _READ_ERRORS = {
     InventoryWorkerUnavailable: "専用スレッドに空きがありません。",
     InventoryReadsClosed: "インベントリの読み取り受付は終了しました。",
     ConfigReadMissing: "構成の読み取り結果を受け取れませんでした。",
+    EntityStateReadTimeout: "状態の読み取りがタイムアウトしました。",
+    EntityStateReadMissing: "状態の読み取り結果を受け取れませんでした。",
 }
 
 
@@ -281,6 +289,44 @@ async def persist_inventory(
     session.add(InventorySyncRun(vcenter_id=vcenter_id, observed_at=t))
 
 
+def _failure_text(exc: Exception) -> str:
+    detail = _READ_ERRORS.get(type(exc))
+    return f"{type(exc).__name__}: {detail}" if detail else _safe_error(exc)
+
+
+async def record_entity_state_failure(
+    settings: Settings, vcenter_id: UUID, exc: Exception
+) -> None:
+    """状態の読み取り・保存の失敗を ``state_*`` の列だけに残す（Issue #564）。
+
+    関係と構成の列には触れない。``state_last_started_at`` は最後に成功した観測の
+    読み始めの時刻なので、失敗では書かない。
+    """
+    error = _failure_text(exc)
+    try:
+        async with session_scope(settings=settings) as session:
+            if await session.get(VCenter, vcenter_id) is None:
+                logger.warning(
+                    "inventory state target deleted vcenter_id=%s: %s", vcenter_id, error
+                )
+                return
+            state = await session.get(InventorySyncState, vcenter_id)
+            if state is None:
+                state = InventorySyncState(vcenter_id=vcenter_id)
+                session.add(state)
+            state.state_last_failure_at = utcnow()
+            state.state_last_error = error
+    except Exception as record_error:
+        logger.warning(
+            "inventory state failure record failed vcenter_id=%s: %s (sync failure: %s)",
+            vcenter_id,
+            _safe_error(record_error),
+            error,
+        )
+        return
+    logger.warning("inventory state sync failed vcenter_id=%s: %s", vcenter_id, error)
+
+
 async def _record_failure(
     settings: Settings,
     vcenter_id: UUID,
@@ -289,8 +335,7 @@ async def _record_failure(
     *,
     relations: bool = True,
 ) -> None:
-    detail = _READ_ERRORS.get(type(exc))
-    error = f"{type(exc).__name__}: {detail}" if detail else _safe_error(exc)
+    error = _failure_text(exc)
     try:
         async with session_scope(settings=settings) as session:
             if await session.get(VCenter, vcenter_id) is None:
@@ -526,7 +571,10 @@ async def _sync_enabled_vcenters(settings: Settings) -> None:
 
 
 async def purge_old_inventory(session: AsyncSession, *, settings: Settings) -> None:
-    """保持期間を過ぎた関係、管理対象、観測時刻、構成の差分を削除する。"""
+    """保持期間を過ぎた関係、管理対象、観測時刻、構成の差分、状態の変化を削除する。
+
+    状態の今の値は時刻では消さない（対象・要素が見えなくなったときと vCenter の削除で消える）。
+    """
     now = utcnow()
     cutoff = now - timedelta(days=settings.event_retention_days)
     await session.execute(
@@ -542,5 +590,11 @@ async def purge_old_inventory(session: AsyncSession, *, settings: Settings) -> N
     await session.execute(
         delete(InventoryConfigDiff).where(
             InventoryConfigDiff.observed_at < config_cutoff
+        )
+    )
+    state_cutoff = now - timedelta(days=settings.inventory_state_retention_days)
+    await session.execute(
+        delete(InventoryEntityStateChange).where(
+            InventoryEntityStateChange.observed_at < state_cutoff
         )
     )
