@@ -304,7 +304,7 @@
 
 ### 3.7 ハードウェアの状態とセンサー（Issue #561）
 
-ロードマップの第 4 波の PR 6 で実装した。表は本書の 2 つの表をそのまま使い、移行は足していない。画面は作っていない（タイムライン・対象ごとの表示・通知は範囲外）。
+ロードマップの第 4 波の PR 6 で実装した。表は本書の 2 つの表をそのまま使い、移行は足していない。画面は作っていない（タイムライン・対象ごとの表示・通知は範囲外）。レビュー（コミット 9445dbf5 への指摘）で直した点は、各項に書き込んだ（制御文字・並べてからの番号・列挙値に無い種類・要素の急な減り・追加の読み取りの分離・読む順・API の絞り込み）。
 
 #### キーと値
 
@@ -312,21 +312,24 @@
 |---|---|---|---|---|---|
 | `host.overall_status` | ホスト | `overallStatus` | なし | `{"status": "green"}`（`gray`・`green`・`yellow`・`red`） | 残す |
 | `datastore.overall_status` | データストア | `overallStatus` | なし | `{"status": "green"}` | 残す |
-| `host.sensors` | ホスト | `runtime.healthSystemRuntime` の要約 | なし | `{"available": true, "runtime": true, "numeric_sensors": 90, "hardware_elements": 2, "dropped": 0}`。`numeric_sensors`・`hardware_elements` は、それぞれ `systemHealthInfo`・`hardwareStatusInfo` が無いと null | 残さない（今の値だけ） |
+| `host.sensors` | ホスト | `runtime.healthSystemRuntime` の要約 | なし | `{"available": true, "runtime": true, "numeric_sensors": 90, "hardware_elements": 2, "dropped": 0, "unlisted_types": 0}`。`numeric_sensors`・`hardware_elements` は、それぞれ `systemHealthInfo`・`hardwareStatusInfo` が無いと null。`numeric_sensors` は列挙値に無い種類も含めた数、`unlisted_types` はそのうち要素にしなかった数。要素の急な減りを持ち越した回だけ `"held": ["host.sensor"]` が付く（下の「要素の急な減り」） | 残さない（今の値だけ） |
 | `host.sensor` | ホスト | `systemHealthInfo.numericSensorInfo[]` | 下の規則 | `{"name": "CPU1 Temp", "type": "temperature", "health": "green", "reading": 4500, "unit_modifier": -2, "base_units": "Degrees C", "rate_units": null}` | 状態の変化だけ |
 | `host.hardware_status` | ホスト | `hardwareStatusInfo` の `memoryStatusInfo`・`cpuStatusInfo`・`storageStatusInfo` | `{memory\|cpu\|storage}/{name}` | `{"category": "cpu", "name": "CPU 1", "status": "green"}` | 状態の変化だけ |
 
 - **状態はキーだけを保存する。** `healthState`・`status` は `ElementDescription` で、`key` を小文字にして入れる（`unknown`・`green`・`yellow`・`red`。ハードウェアの列挙 `HostHardwareElementStatus` は先頭が大文字なので小文字にそろえる）。`label`・`summary` は vCenter の言語で変わるため保存しない。
 - **読み値は生のまま。** `currentReading`（long）と `unitModifier`（10 の冪）をそのまま入れ、掛け算はしない（丸めの差で値が揺れないようにする）。`timeStamp`（毎回変わる）は入れない。
-- **シリアル番号。** `fru`（`HostFru`。`serialNumber`・`partNumber` を持つ）は読んでも保存しない。ハードウェアの `operationalInfo`（ベンダーの任意の文字列）も保存しない。名前は、利用者が部品を見分ける手がかりなので、そのまま（200 文字まで）保存する。名前にシリアル番号が埋まっている場合は、そのまま残る。ID の無いセンサーで名前が変われば（部品の交換など）、古い要素の削除と新しい要素の現れとして記録される。道具（9 章）は、シリアル番号らしい名前の件数（`serial_like_names`）だけを出す。
+- **シリアル番号。** `fru`（`HostFru`。`serialNumber`・`partNumber` を持つ）は読んでも保存しない。ハードウェアの `operationalInfo`（ベンダーの任意の文字列）も保存しない。名前は、利用者が部品を見分ける手がかりなので、そのまま（200 文字まで）保存する。名前にシリアル番号が埋まっている場合は、そのまま残る。ID の無いセンサーで名前が変われば（部品の交換など）、古い要素は `removed`（20 件を超えれば要約の行）として記録され、新しい要素は今の値の行が増えるだけで変化の行は作らない（3.4 の初めての要素と同じ）。道具（9 章）は、シリアル番号らしい名前の件数（`serial_like_names`）だけを出す。
 - **数値のメトリクスにはしない。** 読み値は今の値だけで、履歴（時系列）は持たない。
+- **制御文字。** 名前・種類・ID・単位・状態のキーなど、保存するすべての文字列から C0 の制御文字（`\x00`〜`\x1f`）と DEL（`\x7f`）を除いてから 200 文字で切る（`_cut`）。PostgreSQL の文字列（`element` の varchar）は NUL を持てず、1 つのセンサーのために状態の保存のトランザクションが毎回失敗するためである。
+- **ハードウェアではない種類。** `sensorType` が pyVmomi の列挙値（`vim.host.NumericSensorInfo.SensorType` の 13 個: `fan`・`power`・`temperature`・`voltage`・`other`・`processor`・`memory`・`storage`・`systemBoard`・`battery`・`bios`・`cable`・`watchdog`）に無いセンサーは要素にせず、`host.sensors` の `unlisted_types` に件数だけを残す（比べるのは大文字と小文字を区別した完全一致）。`available` の判定にも数えないので、列挙値に無い種類だけを返すホストは「情報が無い」になる。道具は種類を `unlisted` として数える（`other` に丸めない。値は出さない）。
+  - **実機で確かめること（未決）。** vcsim（govmomi の模擬）は、センサーの種類を `system`・`Processors`・`Software Components` で返し（2 台で 2・8・170 件）、どれも列挙値に無い。vcsim の値は実機の記録から作られているため、実機のハードウェアのセンサーも列挙値と違う綴り（複数形・大文字）で返り、すべて要素にならない恐れがある。道具（`--sensors`）の `type=unlisted` の件数と合計を実機で見て、比べ方（大文字と小文字・綴りの揺れ・除く種類の一覧）を決め直す。
 
 #### 要素の ID の規則
 
 - センサーは、ESXi が `id`（vSphere API 7.0 の version11 から。任意）を返せば `id:{id}`、無ければ `{sensorType}/{name}`。`id`・`sensorType`・`name` は、それぞれ 200 文字で切ってからつなぐ（要素は最大で約 400 文字。512 文字の上限（3.5）の内側）。
 - ハードウェアは `{memory|cpu|storage}/{name}`（`name` は 200 文字で切る）。
-- **重複。** 同じ ID が 2 つ以上あれば、出てきた順に 2 つ目から `#2`・`#3` を付ける（付けた後の ID がすでにあれば番号を進める）。付けた件数は警告に出す（「センサーの ID が重複したため番号を付けた要素が N 件ありました。」）。
-- **上限。** キーごとに 1 ホストあたり 1,000 要素まで（`MAX_ELEMENTS_PER_KEY`）。超えた分は記録せず、`host.sensors` の `dropped` と警告に件数を出す。
+- **重複。** 同じ ID が 2 つ以上あれば、2 つ目から `#2`・`#3` を付ける（付けた後の ID がすでにあれば番号を進める）。応答の順は観測ごとに変わりうるので、番号を付ける前に並べる。並べる鍵は、センサーは要素の ID、`sensorNumber`（あれば）、`baseUnits`、`rateUnits`、`unitModifier`、状態（最後）、ハードウェアは要素の ID、状態。鍵がすべて同じ要素は、比べる値（状態）も同じなので、入れ替わっても変化の行はできない。付けた件数は警告にせず、ログ（INFO の `host sensors numbered duplicates=N`）だけに出す（同じ名前のセンサーは実機でも普通にあるため）。
+- **上限。** キーごとに 1 ホストあたり 1,000 要素まで（`MAX_ELEMENTS_PER_KEY`）。上と同じく並べてから切るので、残る要素は応答の順で変わらない。超えた分は記録せず、`host.sensors` の `dropped` と警告に件数を出す。
 - pyVmomi の型は `.venv` の定義（`_typeinfo_vim.py`）で確かめた。`NumericSensorInfo.id` は version11、`sensorNumber` は 8.0.0.1 から。SOAP の直列化は既定の版（2.5）だと `id` を落とすため、テストは 8.0.3 の版で直列化し直した型を使う（`tests/collectors/test_entity_state_sensors.py`）。
 
 #### 比べ方と変化の行
@@ -335,6 +338,8 @@
 - 状態が変わったときの変化の行には、値の全体を書く（読み値を含む）。上の表の旧案（3.5 の「状態だけ」）から変えた。変わった瞬間の温度や回転数は調査の手がかりになり、行の数は状態の変化の回数だけで増えないためである。
 - **一斉の消滅。** 対象のホストは見えているのに、1 回の観測で消えた要素が 20 件（`SENSOR_REMOVAL_SUMMARY_OVER`）を超えたら、要素ごとの `removed` の行の代わりに、要約の行を 1 つ作る（`kind = summary`、`element` は空、`new_value = {"removed": N}`、`changed_after` は消えた行の `verified_at` の最小）。今の値の行は消す。
 - 読み値の変化は、大量の変化の警告（3.4。比べた件数の半分以上が変わった）にも数えない。
+- **要素の急な減り（応答の欠け）。** 保存の前に（`hold_sudden_drops`）、ホストごと・キーごと（`host.sensor` と `host.hardware_status`）に、今の値の行の数と観測の要素の数を比べる。前回が 10 件以上（`DROP_GUARD_MIN_ELEMENTS`）で、観測が前回の半分未満（`観測 × 2 < 前回`）なら、1 回目はそのキーを持ち越し（行を消さず、変化の行も作らない）、`host.sensors` の値に `"held": [キー]` の印を残して警告を出す（「センサーやハードウェアの状態の要素が前回の半分未満に減ったホストが N 台あり、今回は前回の値を引き継ぎました（次の回も同じなら記録します）。」）。印のあるキーが次の回も半分未満なら、そのまま記録する（消えた要素は `removed`、20 件を超えれば要約の行）。元の数に戻れば印は消え、変化の行は作らない（200 → 15 → 200 で変化の行は 0、200 → 15 → 15 で 2 回目に 185 件の要約の行）。印は既存の列（`host.sensors` の値）に置き、移行は足していない。vCenter の作り直し（`state_instance_uuid` が変わった回）は、前回の件数と比べない。
+- **値が上限を超えたとき。** 多バイトの名前や単位で 1,024 バイトを超えたら、`host.sensor` は `{"truncated": true, "name": 先頭 64 文字, "type", "health"}`、`host.hardware_status` は `{"truncated": true, "name": 先頭 64 文字, "category", "status"}` の要約にする（`StateKeyRule.summarize`）。大きさだけの要約（3.5）にすると、今の値から状態が消えるためである。
 
 #### 情報が無いホスト（受け入れ条件 3）
 
@@ -347,11 +352,14 @@
 #### 読み方と時間
 
 - `overallStatus` は、VM とホストの状態と同じ要求で読む（ホストの `HOST_STATE_PATHS` の末尾と、データストアの `name`・`overallStatus`）。ContainerView は複数の型を 1 回の要求で読めるので、データストアを足しても要求の数は増えない。
-- センサーは大きいので、別の要求にする。状態の要求の後、ホストだけの ContainerView を作り、`runtime.healthSystemRuntime` を 20 台ずつのページ（`maxObjects = 20`）で読む。
-- **締め切り。** 状態の取り分（同期の締め切りの 2 割。既定 300 秒で 60 秒）の残りを使う。最初のページの前とページの間に取り分を見て、過ぎていれば読むのをやめ、残りのホストは持ち越して警告を残す（「センサーの読み取りが取り分の時間を超えたため、N 台のホストは前回の値を引き継ぎました。」）。順番は回さないので、毎回同じホストが読み残される場合がある（制約。実機の数字を見て決め直す）。
-- **失敗。** センサーの要求が例外になっても、状態の観測は失敗にしない。センサーの 3 キーを持ち越し、警告に例外の型の名前を残す（「ホストのセンサーを読めませんでした（InvalidProperty）。前回の値を引き継ぎました。」）。
+- **追加の読み取り。** センサーは大きいので、基本の観測（VM・ホスト・データストアの状態）とは別の「追加の読み取り」（`HostStateRead`。センサーは `HostSensorRead`）にする。読み取りのスレッドは、基本の観測を読み終えたらすぐに保存の側へ渡し（`state_future`）、構成を読んでから、追加の読み取りを 1 つずつ読む。結果は読み取りごとの別の `Future` で、保存の側は基本の観測を待った後に、全体の期限（`expires`、読み始めから T）までの残りの時間だけ待って合わせる（`apply_host_read`）。間に合わなければそのキーを持ち越して警告を残す（「ホストのセンサーの読み取りが時間内に終わらなかったため、前回の値を引き継ぎました。」）。スレッドは公開した観測を書き換えず、ホストごとの値（`HostPatch`）と警告だけを返す。合わせる側は、すべてのホストを確かめてから書き換える（途中で失敗しても半分だけ合わせた観測を残さない）。
+- **要求の形。** 基本の観測で接続中だったホストの moid を明示した `ObjectSpec` を、20 台ずつ（`SENSOR_PAGE_SIZE`、`maxObjects = 20`）の要求に分けて `runtime.healthSystemRuntime` を読む（ContainerView は使わない）。応答は要求ごとに正規化し、pyVmomi の値を持ち続けない。関係の読み取りの後に消えたホストは要求ごと `ManagedObjectNotFound` になる（vcsim で確かめた）ので、そのホストを外して同じ要求をやり直す（応答に無かったホストと同じく持ち越す）。
+- **時間の割り振り（T は `INVENTORY_SYNC_TIMEOUT_SECONDS`、既定 300 秒）。** 関係 → 状態（取り分 0.2T、構成の締め切り 0.8T の内）→ 構成（締め切り 0.8T。使える時間は `0.8T − 関係 − 状態` で、センサーでは減らない）→ 追加の読み取り（読み始めから 0.2T まで、かつ 0.95T まで。`_HOST_READ_FRACTION`・`_HOST_READ_END_FRACTION`）→ 保存の側の待ちは 1.0T まで。構成が無効なら、追加の読み取りは状態の直後に読む。要求の前とページの間で上限を見て、過ぎていれば読むのをやめ、残りのホストは持ち越して警告を残す（「センサーの読み取りが上限の時間を超えたため、N 台のホストは前回の値を引き継ぎました（次の回はこれらのホストから読みます）。」）。
+- **読む順。** 前回センサーを読めた時刻（`host.sensors` の行の `verified_at`。読めなかった回は持ち越すので進まない）の古いホストから読み、一度も読めていないホストを先にする（`sensor_read_times`）。上限で読み切れなかったホストは次の回の先頭になり、毎回同じホストが読み残されることはない。状態は既存の列に置き、移行は足していない。時刻を読めなかったときは moid の順で読む。
+- **失敗。** センサーの要求が例外になっても、状態の観測は失敗にしない。読めたホストの値は残し、残りのホストのセンサーの 3 キーを持ち越し、警告に例外の型の名前を残す（「ホストのセンサーを読めませんでした（InvalidProperty）。N 台のホストは前回の値を引き継ぎました。」）。正規化が例外になったホストは、そのホストだけを持ち越す（「センサーの値を正規化できなかったホストが N 台あり、前回の値を引き継ぎました。」）。
+- **Issue #565 への形。** ホストの時刻・証明書・ライセンスは、ホストごとの呼び出しが要る。同じ `HostStateRead`（`name`・`label`・`keys`、`read(content, hosts, *, deadline) -> HostReadOutcome`）のクラスを足し、そのキーを `HOST_EXTRA_KEYS`（基本の観測が接続中のホストで持ち越すキー）に加え、`services/inventory.py` の `_host_reads` に並べる。真偽の引数は足さない。
 - **測った数字（vcsim）。** 100 台のホスト（各 90 センサー、ID 無し）で、状態の要求は 0.02〜0.04 秒、センサーの要求は 0.55 秒（5 ページ）。読んだ値を JSON にした大きさは約 4.6 MB（1 台あたり約 46 KB）。正規化した値は 1 要素あたり最大 207 バイト。実機の数字は道具（`--sensors`）で測る（9 章）。
-- 読み取りの記録のログ（`inventory state read`）に、データストアの台数と、センサーの要素の数を足した。
+- 読み取りの記録のログ: 基本の観測は `inventory state read`（データストアの台数を足した）、追加の読み取りは `inventory host read vcenter_id=… read=sensors elapsed_seconds=… limit_seconds=… hosts=… read_hosts=… elements=…`。
 
 #### 大きさ・行数・保存の時間
 
@@ -361,15 +369,15 @@
 
 #### API
 
-- 対象の今の状態（`GET /api/inventory/entity-states`）に、5 キーのラベルを足した（`ホストの全体の状態`・`センサーの取得`・`センサー`・`ハードウェアの状態`・`データストアの全体の状態`）。データストアの moid も渡せる。
-- 任意の `key` を足した。渡すとそのキーの行だけを返す（センサーは 1 キーに要素が多いため）。規則に無いキーは 422。要素はキーごとに 1,000 までなので、ページには分けない。
-- 変化の一覧は、そのまま `host.sensor` などの変化と要約の行（`kind = summary`）を返す。
+- 対象の今の状態（`GET /api/inventory/entity-states`）に、5 キーのラベルを足した（`ホストの全体の状態`・`センサーの取得結果`・`センサー`・`ハードウェアの状態`・`データストアの全体の状態`）。データストアの moid も渡せる。
+- 任意の `key` を足した。`key` を渡さないときは要素の無いキーだけを返し、要素を持つキー（`host.sensor`・`host.hardware_status`）は `key` で指定したときだけ返す（ホストごとに数百の要素があるため）。規則に無いキーは 422。要素はキーごとに 1,000 までなので、ページには分けない。
+- 変化の一覧（`GET /api/inventory/entity-state-changes`）にも任意の `key` を足した（同じく規則に無いキーは 422）。渡さなければ `host.sensor` などの変化と要約の行（`kind = summary`）も含めて返す。
 - 「緑でないセンサーの一覧」の API は足していない（画面と一緒に、後続で決める）。
 - `state_object_count`（収集の状態）は、今までどおり VM とホストの台数だけを数える（画面の「VM とホスト N 件」と合わせる）。
 
 #### 設定
 
-- `INVENTORY_STATE_SENSORS_ENABLED`（既定 `true`）。`false` にすると、センサーの要求を出さず、3 キーを持ち越す（`overallStatus` は読む）。状態の記録そのもの（`INVENTORY_STATE_ENABLED`）が無効なら、センサーも読まない。
+- `INVENTORY_STATE_SENSORS_ENABLED`（既定 `true`）。`false` にすると、センサーの要求（追加の読み取り）を出さず、3 キーを持ち越す（`overallStatus` は読む）。状態の記録そのもの（`INVENTORY_STATE_ENABLED`）が無効なら、センサーも読まない。
 
 #### モックと画面写真の種
 
@@ -597,7 +605,10 @@ PR D のコードで、検証用の vCenter 1 台（ホスト 1 台、VM 22 台�
 
 ## 11. 範囲外（後続）
 
-- Issue #561（ハードウェアのヘルス）は 3.7 で実装した。残りは、センサーの画面・タイムラインへの表示・通知・緑でないセンサーの一覧の API と、読み残しのホストの順番を回すこと（実機の数字を見て決める）。
+- Issue #561（ハードウェアのヘルス）は 3.7 で実装した。残りは、センサーの画面・タイムラインへの表示・通知・緑でないセンサーの一覧の API。レビューで後続に回したものは次のとおり。
+  - **一斉の unknown への変化（レビュー 1-4）。** BMC の再起動などで多数のセンサーが一度に `unknown` になると、要素ごとに変化の行ができる。先に実機で起こり方を確かめてから、要約の行にするかを決める。
+  - **要素ごとの `verified_at` と fillfactor（レビュー 4）。** 読み値を毎回書くので、要素の行の `verified_at` を毎回進めている。進めない形（要約の行の時刻で代える）と、PostgreSQL の更新の多い表の fillfactor は、実機の行数と保存の時間を見て決める。
+  - **列挙値に無い種類（3.7 のハードウェアではない種類）。** 実機の `type=unlisted` の件数を見て、比べ方を決め直す。
 - Issue #562（ストレージのパス）・Issue #565（時刻ずれ・証明書・ライセンス）の読み取り。それぞれの計画で、本書の表と要素の規則（3.5）を使う。Issue #562 の計画書（`docs/plans/2026-12-08-storage-paths.md`）の PR E は、本書の PR C（表と保存の関数）の後に始める。本書の PR D（読み取りの配線）には依存しない。
 - プラグイン API に状態の種類を加えること（2.2。利用者が決める）。
 - 対象ごとの詳細画面（Issue #553）。
