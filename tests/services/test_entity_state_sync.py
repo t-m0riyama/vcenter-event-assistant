@@ -232,7 +232,7 @@ async def test_state_deadline_is_twenty_percent_and_config_deadline_is_unchanged
     seen = {}
     monkeypatch.setattr(inventory, "monotonic", lambda: 7.0)
 
-    def read_states(content, *, share_deadline, deadline, sensors):
+    def read_states(content, *, share_deadline, deadline):
         seen["state"] = (share_deadline, deadline)
         return states()
 
@@ -268,7 +268,7 @@ async def test_state_share_is_capped_by_the_config_deadline(monkeypatch):
 
     monkeypatch.setattr(inventory, "monotonic", monotonic)
 
-    def read_states(content, *, share_deadline, deadline, sensors):
+    def read_states(content, *, share_deadline, deadline):
         seen.append((share_deadline, deadline))
         return states()
 
@@ -605,8 +605,13 @@ async def test_state_reply_past_its_share_inside_the_deadline_is_saved_with_a_wa
     )
     monkeypatch.setattr(vim.view.ContainerView, "Destroy", lambda self: None)
     monkeypatch.setattr(inventory, "connect_vcenter", lambda **kwargs: Obj(RetrieveContent=lambda: content))
+    # センサー（追加の読み取り）は下のテストで確かめる。ここでは基本の観測だけを読む。
     settings = require_settings().model_copy(
-        update={"inventory_sync_timeout_seconds": 1.0, "inventory_config_enabled": False}
+        update={
+            "inventory_sync_timeout_seconds": 1.0,
+            "inventory_config_enabled": False,
+            "inventory_state_sensors_enabled": False,
+        }
     )
     await asyncio.wait_for(inventory.sync_inventory(settings), 5)
     saved = await stored(center)
@@ -619,8 +624,6 @@ async def test_state_reply_past_its_share_inside_the_deadline_is_saved_with_a_wa
         saved.status.state_last_warning,
     ), saved.status.state_last_warning
     assert "VM が 1 台あり" in saved.status.state_last_warning
-    # センサーは取り分を使い切った後なので読まず、警告を残す（Issue #561）。
-    assert "センサーの読み取りが取り分の時間を超えたため、1 台のホストは" in saved.status.state_last_warning
     assert collector.RetrievePropertiesEx.call_count == 1
 
 
@@ -632,7 +635,7 @@ async def test_state_read_logs_seconds_and_counts(monkeypatch, caplog):
     (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("inventory state read ")]
     assert re.fullmatch(
         rf"inventory state read vcenter_id={center.id} elapsed_seconds=\d+\.\d share_seconds=\d+\.\d "
-        r"vms=1 hosts=1 datastores=0 sensors=0",
+        r"vms=1 hosts=1 datastores=0",
         line,
     ), line
 
@@ -847,3 +850,134 @@ async def test_sync_sensor_failure_is_a_warning_not_a_state_failure(monkeypatch)
     assert saved.status.state_last_error is None
     assert ("host", "host.boot") in saved.rows
     assert "ホストのセンサーを読めませんでした（InvalidProperty）" in saved.status.state_last_warning
+
+
+# --- 追加の読み取りの分離（Issue #561 のレビュー 3-1・3-2） ---------------------------
+
+
+async def test_sensors_are_read_after_config_and_logged(monkeypatch, caplog):
+    center = await add_center()
+    order = []
+    wire(monkeypatch, state_reader=reader_module.read_entity_states)
+    collector = _sensor_content(monkeypatch, [_health_page("green", 4500)])
+    base = collector.RetrievePropertiesEx.side_effect
+
+    def retrieve(**kwargs):
+        (spec,) = kwargs["specSet"]
+        order.append("sensors" if spec.propSet[0].pathSet == ["runtime.healthSystemRuntime"] else "state")
+        return next(base)
+
+    collector.RetrievePropertiesEx.side_effect = retrieve
+
+    def read_config(*args, **kwargs):
+        order.append("config")
+        return config()
+
+    monkeypatch.setattr(inventory, "read_inventory_config", read_config)
+    with caplog.at_level(logging.INFO, logger=inventory.__name__):
+        await inventory.sync_inventory(require_settings())
+    assert order == ["state", "config", "sensors"]
+    rows = await _all_rows(center)
+    assert rows["host", "host.sensor", "id:0.32.0.1"].value["reading"] == 4500
+    saved = await stored(center)
+    assert saved.status.state_last_error is None and saved.status.config_last_error is None
+    (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("inventory host read ")]
+    assert re.fullmatch(
+        rf"inventory host read vcenter_id={center.id} read=sensors elapsed_seconds=\d+\.\d "
+        r"limit_seconds=\d+\.\d hosts=1 read_hosts=1 elements=1",
+        line,
+    ), line
+
+
+async def test_vm_states_are_saved_when_the_second_sensor_page_waits_past_the_deadline(monkeypatch):
+    center = await add_center()
+    wire(monkeypatch, state_reader=reader_module.read_entity_states)
+    first = _health_page("green", 4500)
+    first.token = "next"
+    collector = _sensor_content(monkeypatch, [first])
+    release = Event()
+
+    def stalled(token):
+        release.wait(5)
+        return _health_page("green", 4500)
+
+    collector.ContinueRetrievePropertiesEx.side_effect = stalled
+    settings = require_settings().model_copy(update={"inventory_sync_timeout_seconds": 0.5})
+    try:
+        await asyncio.wait_for(inventory.sync_inventory(settings), 5)
+        saved = await stored(center)
+        rows = await _all_rows(center)
+        # 基本の観測（VM とホストの状態）は保存し、センサーのキーは持ち越す（初回なので行は無い）。
+        assert rows["vm", "vm.power", ""].value == {"power_state": "poweredOn"}
+        assert rows["host", "host.overall_status", ""].value == {"status": "yellow"}
+        assert not any(key.startswith("host.sensor") for _, key, _ in rows)
+        assert saved.status.state_last_error is None
+        assert "ホストのセンサーの読み取りが時間内に終わらなかったため、前回の値を引き継ぎました。" in (
+            saved.status.state_last_warning
+        )
+        # 構成はセンサーより前に読むので、失敗しない。
+        assert saved.status.config_last_error is None
+        assert saved.config == {("host", "host_build")}
+        assert saved.status.last_error is None
+    finally:
+        release.set()
+        await drain()
+
+
+async def test_sensor_limit_is_twenty_percent_from_its_start_and_before_ninety_five_percent(monkeypatch):
+    await add_center()
+    seen = []
+
+    class Recorder:
+        name = "sensors"
+        label = "ホストのセンサー"
+        keys = ("host.sensors", "host.sensor", "host.hardware_status")
+
+        def read(self, content, hosts, *, deadline):
+            seen.append((list(hosts), deadline))
+            return reader_module.SensorPages(hosts).outcome(complete=True)
+
+    def base(content, **_):
+        observation = states()
+        host = observation.entities["host"]
+        del host.values["host.sensors", ""]
+        host.carry_over.add("host.sensors")
+        return observation
+
+    monkeypatch.setattr(inventory, "monotonic", lambda: 7.0)
+    monkeypatch.setattr(inventory, "HostSensorRead", lambda **kwargs: Recorder())
+    wire(monkeypatch, state_reader=base)
+    await inventory.sync_inventory(
+        require_settings().model_copy(update={"inventory_sync_timeout_seconds": 100})
+    )
+    # 状態の観測で接続中のホストだけを読む。
+    assert seen == [(["host"], 7.0 + 100 * 0.2)]
+    # 読み始めが遅く 2 割が 95% を超えるときは、95% で止める（保存の側が待つ期限の手前）。
+    seen.clear()
+    monkeypatch.setattr(inventory, "_HOST_READ_FRACTION", 2.0)
+    await inventory.sync_inventory(
+        require_settings().model_copy(update={"inventory_sync_timeout_seconds": 100})
+    )
+    assert seen == [(["host"], 7.0 + 100 * 0.95)]
+
+
+async def test_sensors_start_from_hosts_not_read_last_time(monkeypatch):
+    center = await add_center()
+    seen = []
+    real = inventory.HostSensorRead
+
+    def capture(**kwargs):
+        seen.append(dict(kwargs["last_read"]))
+        return real(**kwargs)
+
+    monkeypatch.setattr(inventory, "HostSensorRead", capture)
+    wire(monkeypatch, state_reader=reader_module.read_entity_states)
+    settings = require_settings().model_copy(update={"inventory_config_enabled": False})
+    _sensor_content(monkeypatch, [_health_page("green", 4500)])
+    await inventory.sync_inventory(settings)
+    rows = await _all_rows(center)
+    # 読めたホストの host.sensors の verified_at が、次の回の読む順に渡る。
+    _sensor_content(monkeypatch, [_health_page("green", 4500)])
+    await inventory.sync_inventory(settings)
+    assert seen[0] == {}
+    assert seen[1] == {"host": as_utc(rows["host", "host.sensors", ""].verified_at)}

@@ -834,14 +834,15 @@ def test_sensor_compare_splits_reading_and_health_changes(capsys):
 def test_sensor_read_uses_the_paged_request_and_reports_time(monkeypatch, capsys):
     calls = []
 
-    def fake_read(content, *, deadline):
-        calls.append((content, deadline))
+    def fake_read(content, hosts, *, deadline):
+        calls.append((content, hosts, deadline))
         return _sensor_rows(), True
 
     monkeypatch.setattr(probe, "read_health_rows", fake_read)
     content = object()
-    probe.sample_sensors(content, "read1")
-    assert calls == [(content, float("inf"))]
+    probe.sample_sensors(content, "read1", ["host-1", "host-2"])
+    # 状態の読み取りで接続中だったホストを、明示して読む。
+    assert calls == [(content, ["host-1", "host-2"], float("inf"))]
     out = capsys.readouterr().out
     assert "secret" not in out
     assert re.search(r"^read1 sensors seconds=\d+\.\d{3} pages=1 page_size=20 bytes=\d+$", out, re.M)
@@ -859,7 +860,7 @@ def test_probe_main_with_sensors_reads_them_each_time_and_compares(monkeypatch, 
     monkeypatch.setattr(probe, "sample", Mock(return_value=probe.Sample()))
     monkeypatch.setattr(probe, "compare_all", Mock())
     reads = iter([_sensor_rows(), _sensor_rows(reading=4700)])
-    monkeypatch.setattr(probe, "read_health_rows", lambda content, *, deadline: (next(reads), True))
+    monkeypatch.setattr(probe, "read_health_rows", lambda content, hosts, *, deadline: (next(reads), True))
     argv = ["hidden", "--interval-seconds", "0", "--reads", "2", "--sensors"]
     assert probe.main(argv) == 0
     out = capsys.readouterr().out

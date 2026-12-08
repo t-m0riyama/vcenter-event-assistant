@@ -7,12 +7,12 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace as Obj
 from unittest.mock import Mock
 
 import pytest
-from pyVmomi import SoapAdapter, vim
+from pyVmomi import SoapAdapter, vim, vmodl
 
 from vcenter_event_assistant.collectors import entity_state as reader
 from vcenter_event_assistant.collectors.entity_state import (
@@ -24,11 +24,18 @@ from vcenter_event_assistant.collectors.entity_state import (
     MAX_ELEMENTS_PER_KEY,
     MAX_SENSOR_NAME_LENGTH,
     VM_STATE_PATHS,
+    HostPatch,
+    HostReadOutcome,
+    HostSensorRead,
+    SensorPages,
+    apply_host_read,
     carry_over_unreported,
-    merge_health_rows,
+    connected_hosts,
+    health_patch,
     normalize_entity_states,
     normalize_health_runtime,
     read_entity_states,
+    read_health_rows,
 )
 from vcenter_event_assistant.collectors.inventory import InventoryObjectData
 from vcenter_event_assistant.collectors.inventory_config import PropertyRow
@@ -139,6 +146,13 @@ def health_row(moid="host-1", value=None, *, missing=False, absent=False):
 
 _MISSING = object()
 _ABSENT = object()
+
+
+def merge_health_rows(observation, rows, *, complete):
+    """読んだ行を、本体と同じ経路（ページごとの正規化と、保存の側での合流）で観測に合わせる。"""
+    pages = SensorPages(connected_hosts(observation, HOST_SENSOR_KEYS))
+    pages.add(rows)
+    apply_host_read(observation, pages.outcome(complete=complete))
 
 
 def normalize(*rows):
@@ -428,7 +442,8 @@ def test_incomplete_read_carries_the_rest_and_warns():
     merge_health_rows(observation, [health_row("host-1", runtime([sensor()]))], complete=False)
     assert "host.sensors" not in observation.entities["host-1"].carry_over
     assert observation.warnings == [
-        "センサーの読み取りが取り分の時間を超えたため、2 台のホストは前回の値を引き継ぎました。"
+        "センサーの読み取りが上限の時間を超えたため、2 台のホストは前回の値を引き継ぎました"
+        "（次の回はこれらのホストから読みます）。"
     ]
 
 
@@ -473,12 +488,9 @@ def page(*rows, token=None):
     return Obj(token=token, objects=rows)
 
 
-def pc_content(main_pages, sensor_pages=None, *, continue_pages=()):
+def pc_content(pages, *, continue_pages=()):
     collector = Mock()
-    side = list(main_pages)
-    if sensor_pages is not None:
-        side.append(sensor_pages)
-    collector.RetrievePropertiesEx.side_effect = side
+    collector.RetrievePropertiesEx.side_effect = list(pages)
     collector.ContinueRetrievePropertiesEx.side_effect = list(continue_pages)
     view_manager = Mock()
     view_manager.CreateContainerView.return_value = vim.view.ContainerView("view-1")
@@ -506,80 +518,209 @@ def main_props():
     }
 
 
-def test_sensor_request_is_separate_paged_and_serializes(serialize_retrieve_call, monkeypatch):
-    value = runtime([sensor(sensor_id="1")])
+def requested(call):
+    """1 回の要求で明示したホストの moid（並びの順）。"""
+    (spec,) = call.kwargs["specSet"]
+    return [object_spec.obj._moId for object_spec in spec.objectSet]
+
+
+def sensor_page(*moids, token=None):
+    return page(*(raw(vim.HostSystem(moid), {HEALTH: runtime([sensor(sensor_id="1")])}) for moid in moids),
+                token=token)
+
+
+def test_base_read_is_one_request_without_sensors_and_carries_sensor_keys():
     content, collector = pc_content(
-        [page(raw(vim.HostSystem("host-1"), main_props()), raw(vim.Datastore("ds-1"), {"name": "d", "overallStatus": "green"}))],
-        page(raw(vim.HostSystem("host-1"), {HEALTH: value})),
+        [page(raw(vim.HostSystem("host-1"), main_props()),
+              raw(vim.Datastore("ds-1"), {"name": "d", "overallStatus": "green"}))]
     )
-    monkeypatch.setattr(reader, "utcnow", lambda: NOW)
-    observation = read_entity_states(
-        content, share_deadline=float("inf"), deadline=float("inf"), sensors=True
-    )
-    xml = serialize_retrieve_call(collector)
-    assert f"<pathSet>{HEALTH}</pathSet>".encode() in xml
-    main, health = collector.RetrievePropertiesEx.call_args_list
-    (spec,) = health.kwargs["specSet"]
-    assert [(p.type._wsdlName, list(p.pathSet)) for p in spec.propSet] == [("HostSystem", [HEALTH])]
-    assert all(isinstance(p.pathSet, list) for p in spec.propSet)
-    assert health.kwargs["options"].maxObjects == reader.SENSOR_PAGE_SIZE
-    (main_spec,) = main.kwargs["specSet"]
+    observation = read_entity_states(content, share_deadline=float("inf"), deadline=float("inf"))
+    assert collector.RetrievePropertiesEx.call_count == 1
+    (main_spec,) = collector.RetrievePropertiesEx.call_args.kwargs["specSet"]
     assert {p.type._wsdlName for p in main_spec.propSet} == {"VirtualMachine", "HostSystem", "Datastore"}
-    host = observation.entities["host-1"]
-    assert host.values["host.sensor", "id:1"]["health"] == "green"
+    assert set(HOST_SENSOR_KEYS) <= observation.entities["host-1"].carry_over
     assert observation.entities["ds-1"].values == {("datastore.overall_status", ""): {"status": "green"}}
     assert observation.warnings == []
+    assert connected_hosts(observation, HOST_SENSOR_KEYS) == ["host-1"]
 
 
-def test_sensors_disabled_makes_one_request_and_carries_sensor_keys():
-    content, collector = pc_content([page(raw(vim.HostSystem("host-1"), main_props()))])
-    observation = read_entity_states(content, share_deadline=float("inf"), deadline=float("inf"), sensors=False)
-    assert collector.RetrievePropertiesEx.call_count == 1
-    assert set(HOST_SENSOR_KEYS) <= observation.entities["host-1"].carry_over
-    assert observation.warnings == []
+def test_sensor_request_names_the_hosts_pages_and_serializes(serialize_retrieve_call, monkeypatch):
+    content, collector = pc_content([sensor_page("host-1")])
+    monkeypatch.setattr(reader, "utcnow", lambda: NOW)
+    outcome = HostSensorRead().read(content, ["host-1"], deadline=float("inf"))
+    xml = serialize_retrieve_call(collector)
+    assert f"<pathSet>{HEALTH}</pathSet>".encode() in xml
+    (call,) = collector.RetrievePropertiesEx.call_args_list
+    (spec,) = call.kwargs["specSet"]
+    assert [(p.type._wsdlName, list(p.pathSet)) for p in spec.propSet] == [("HostSystem", [HEALTH])]
+    assert all(isinstance(p.pathSet, list) for p in spec.propSet)
+    assert requested(call) == ["host-1"]
+    assert call.kwargs["options"].maxObjects == reader.SENSOR_PAGE_SIZE
+    # 基本の観測とは別の要求なので、ContainerView は作らない。
+    content.viewManager.CreateContainerView.assert_not_called()
+    assert outcome.warnings == () and outcome.finished_at == NOW
+    assert outcome.hosts == 1 and outcome.elements == 1
+    patch = outcome.patches["host-1"]
+    assert patch.keys == {"host.sensors", "host.sensor"}
+    assert patch.values["host.sensor", "id:1"]["health"] == "green"
 
 
-def test_sensor_read_failure_keeps_the_observation_and_warns():
-    content, collector = pc_content([page(raw(vim.HostSystem("host-1"), main_props()))])
-    collector.RetrievePropertiesEx.side_effect = [
-        page(raw(vim.HostSystem("host-1"), main_props())),
-        vim.fault.NoPermission(),
-    ]
-    observation = read_entity_states(content, share_deadline=float("inf"), deadline=float("inf"), sensors=True)
-    host = observation.entities["host-1"]
-    assert host.values["host.boot", ""] == {"boot_time": "2026-12-08T00:00:00Z"}
-    assert set(HOST_SENSOR_KEYS) <= host.carry_over
-    assert observation.warnings == ["ホストのセンサーを読めませんでした（NoPermission）。前回の値を引き継ぎました。"]
-
-
-def test_sensor_read_is_cut_between_pages_and_keeps_what_was_read(monkeypatch):
-    content, collector = pc_content(
-        [page(raw(vim.HostSystem("host-1"), main_props()), raw(vim.HostSystem("host-2"), main_props()))],
-        page(raw(vim.HostSystem("host-1"), {HEALTH: runtime([sensor()])}), token="next"),
+def test_apply_moves_keys_from_carry_over_to_values_and_advances_observed_at():
+    observation = normalize(host_row("host-1"), host_row("host-2"))
+    later = NOW + timedelta(seconds=30)
+    outcome = HostReadOutcome(
+        patches={"host-1": health_patch(normalize_health_runtime(runtime([sensor(sensor_id="1")])))},
+        warnings=("w",),
+        finished_at=later,
+        hosts=2,
+        elements=1,
     )
-    ticks = iter([0.0, 1.0, 2.0, 50.0])
-    monkeypatch.setattr(reader, "monotonic", lambda: next(ticks))
-    monkeypatch.setattr("vcenter_event_assistant.collectors.inventory_config.monotonic", lambda: 0.0)
-    observation = read_entity_states(content, share_deadline=10.0, deadline=100.0, sensors=True)
-    collector.CancelRetrievePropertiesEx.assert_called_once_with("next")
+    apply_host_read(observation, outcome)
+    assert observation.entities["host-1"].values["host.sensor", "id:1"]["health"] == "green"
     assert "host.sensors" not in observation.entities["host-1"].carry_over
-    assert "host.sensors" in observation.entities["host-2"].carry_over
-    assert observation.warnings == [
-        "センサーの読み取りが取り分の時間を超えたため、1 台のホストは前回の値を引き継ぎました。"
-    ]
+    assert set(HOST_SENSOR_KEYS) <= observation.entities["host-2"].carry_over
+    assert observation.warnings == ["w"] and observation.observed_at == later
+    for entity in observation.entities.values():
+        assert_exactly_one_set(entity)
 
 
-def test_sensor_read_is_skipped_when_the_share_is_already_used(monkeypatch):
-    content, collector = pc_content([page(raw(vim.HostSystem("host-1"), main_props()))])
-    ticks = iter([0.0, 5.0, 20.0])
+def test_apply_checks_every_patch_before_changing_anything():
+    observation = normalize(host_row("host-1"), host_row("host-2"))
+    good = health_patch(normalize_health_runtime(runtime([sensor(sensor_id="1")])))
+    bad = HostPatch(frozenset({"host.sensors"}), {("host.sensors", ""): {}, ("host.boot", ""): {}})
+    with pytest.raises(ValueError):
+        apply_host_read(
+            observation,
+            HostReadOutcome({"host-1": good, "host-2": bad}, (), NOW, 2, 1),
+        )
+    for moid in ("host-1", "host-2"):
+        assert set(HOST_SENSOR_KEYS) <= observation.entities[moid].carry_over
+    assert not any(key == "host.sensor" for key, _ in observation.entities["host-1"].values)
+
+
+def test_sensor_read_failure_returns_a_warning_and_keeps_what_was_read():
+    hosts = [f"host-{i:02d}" for i in range(25)]
+    content, collector = pc_content([sensor_page(*hosts[:20]), vim.fault.NoPermission()])
+    outcome = HostSensorRead().read(content, hosts, deadline=float("inf"))
+    assert set(outcome.patches) == set(hosts[:20])
+    assert outcome.warnings == (
+        "ホストのセンサーを読めませんでした（NoPermission）。5 台のホストは前回の値を引き継ぎました。",
+    )
+
+
+def test_sensor_read_is_cut_between_requests_and_keeps_what_was_read(monkeypatch):
+    hosts = [f"host-{i:02d}" for i in range(25)]
+    content, collector = pc_content([sensor_page(*hosts[:20]), sensor_page(*hosts[20:])])
+    ticks = iter([0.0, 50.0])
     monkeypatch.setattr(reader, "monotonic", lambda: next(ticks))
-    monkeypatch.setattr("vcenter_event_assistant.collectors.inventory_config.monotonic", lambda: 0.0)
-    observation = read_entity_states(content, share_deadline=10.0, deadline=100.0, sensors=True)
+    outcome = HostSensorRead().read(content, hosts, deadline=10.0)
     assert collector.RetrievePropertiesEx.call_count == 1
-    assert set(HOST_SENSOR_KEYS) <= observation.entities["host-1"].carry_over
-    assert observation.warnings == [
-        "センサーの読み取りが取り分の時間を超えたため、1 台のホストは前回の値を引き継ぎました。"
-    ]
+    assert set(outcome.patches) == set(hosts[:20])
+    assert outcome.warnings == (
+        "センサーの読み取りが上限の時間を超えたため、5 台のホストは前回の値を引き継ぎました"
+        "（次の回はこれらのホストから読みます）。",
+    )
+
+
+def test_sensor_read_is_cut_inside_a_paged_reply(monkeypatch):
+    content, collector = pc_content([sensor_page("host-1", token="next")])
+    ticks = iter([0.0, 50.0])
+    monkeypatch.setattr(reader, "monotonic", lambda: next(ticks))
+    outcome = HostSensorRead().read(content, ["host-1", "host-2"], deadline=10.0)
+    collector.CancelRetrievePropertiesEx.assert_called_once_with("next")
+    assert set(outcome.patches) == {"host-1"}
+    assert "1 台のホストは前回の値を引き継ぎました" in outcome.warnings[0]
+
+
+def test_sensor_read_is_skipped_when_the_limit_is_already_used(monkeypatch):
+    content, collector = pc_content([])
+    monkeypatch.setattr(reader, "monotonic", lambda: 20.0)
+    outcome = HostSensorRead().read(content, ["host-1"], deadline=10.0)
+    collector.RetrievePropertiesEx.assert_not_called()
+    assert outcome.patches == {}
+    assert "1 台のホストは前回の値を引き継ぎました" in outcome.warnings[0]
+
+
+def test_each_request_is_normalized_as_it_arrives(monkeypatch):
+    hosts = [f"host-{i:02d}" for i in range(25)]
+    content, collector = pc_content([sensor_page(*hosts[:20]), sensor_page(*hosts[20:])])
+    sizes = []
+    real_add = reader.SensorPages.add
+
+    def add(self, rows):
+        rows = list(rows)
+        sizes.append(len(rows))
+        real_add(self, rows)
+
+    monkeypatch.setattr(reader.SensorPages, "add", add)
+    outcome = HostSensorRead().read(content, hosts, deadline=float("inf"))
+    assert sizes == [20, 5]
+    assert [requested(call) for call in collector.RetrievePropertiesEx.call_args_list] == [hosts[:20], hosts[20:]]
+    assert len(outcome.patches) == 25
+
+
+def test_hosts_are_read_from_the_oldest_read_and_unread_hosts_first():
+    last = {
+        "host-a": NOW,
+        "host-b": NOW - timedelta(hours=1),
+        "host-c": NOW + timedelta(minutes=5),
+    }
+    order = HostSensorRead(last_read=last).order(["host-a", "host-b", "host-c", "host-new"])
+    assert order == ["host-new", "host-b", "host-a", "host-c"]
+    content, collector = pc_content([sensor_page("host-new", "host-b", "host-a", "host-c")])
+    HostSensorRead(last_read=last).read(content, ["host-a", "host-b", "host-c", "host-new"], deadline=float("inf"))
+    assert requested(collector.RetrievePropertiesEx.call_args) == order
+
+
+def test_hosts_left_over_by_a_cut_are_read_first_next_time(monkeypatch):
+    # 1 回目は 20 台で上限を超えた。読めたホストの時刻だけが進むので、2 回目は残りの 5 台から読む。
+    hosts = [f"host-{i:02d}" for i in range(25)]
+    first_read = dict.fromkeys(hosts[:20], NOW)
+    content, collector = pc_content([sensor_page(*hosts[20:], *hosts[:15])])
+    HostSensorRead(last_read=first_read).read(content, hosts, deadline=float("inf"))
+    assert requested(collector.RetrievePropertiesEx.call_args_list[0])[:5] == hosts[20:]
+
+
+def test_a_host_removed_after_the_relations_read_is_dropped_and_the_request_retried():
+    content, collector = pc_content(
+        [vmodl.fault.ManagedObjectNotFound(obj=vim.HostSystem("host-gone")), sensor_page("host-1")]
+    )
+    outcome = HostSensorRead().read(content, ["host-1", "host-gone"], deadline=float("inf"))
+    first, second = collector.RetrievePropertiesEx.call_args_list
+    assert requested(first) == ["host-1", "host-gone"] and requested(second) == ["host-1"]
+    assert set(outcome.patches) == {"host-1"}
+    # 応答に無かったホストと同じく持ち越す。
+    assert outcome.warnings == ("センサーの応答に無かったホストが 1 台あり、前回の値を引き継ぎました。",)
+
+
+def test_not_found_for_an_object_outside_the_request_is_a_failure():
+    content, collector = pc_content([vmodl.fault.ManagedObjectNotFound(obj=vim.HostSystem("other"))])
+    outcome = HostSensorRead().read(content, ["host-1"], deadline=float("inf"))
+    assert collector.RetrievePropertiesEx.call_count == 1
+    assert outcome.warnings[0].startswith("ホストのセンサーを読めませんでした（ManagedObjectNotFound）")
+
+
+def test_a_normalization_failure_leaves_that_host_carried_with_a_warning(monkeypatch):
+    content, _ = pc_content([sensor_page("host-1", "host-2")])
+    real = reader.normalize_health_runtime
+    calls = iter([RuntimeError("boom"), None])
+
+    def flaky(value):
+        error = next(calls)
+        if error is not None:
+            raise error
+        return real(value)
+
+    monkeypatch.setattr(reader, "normalize_health_runtime", flaky)
+    outcome = HostSensorRead().read(content, ["host-1", "host-2"], deadline=float("inf"))
+    assert set(outcome.patches) == {"host-2"}
+    assert outcome.warnings == ("センサーの値を正規化できなかったホストが 1 台あり、前回の値を引き継ぎました。",)
+
+
+def test_probe_reader_returns_every_row():
+    content, _ = pc_content([sensor_page("host-1", "host-2")])
+    rows, complete = read_health_rows(content, ["host-1", "host-2"], deadline=float("inf"))
+    assert complete and [row.ref._moId for row in rows] == ["host-1", "host-2"]
 
 
 # --- レビューの指摘（9445dbf5 の後） ---------------------------------------------------

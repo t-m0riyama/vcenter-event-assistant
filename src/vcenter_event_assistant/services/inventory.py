@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import Future
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from threading import Thread
 from time import monotonic
@@ -29,8 +30,14 @@ from vcenter_event_assistant.collectors.inventory_config import (
     read_inventory_config,
 )
 from vcenter_event_assistant.collectors.entity_state import (
+    HOST_EXTRA_KEYS,
     EntityStateReadTimeout,
+    HostReadOutcome,
+    HostSensorRead,
+    HostStateRead,
+    apply_host_read,
     carry_over_unreported,
+    connected_hosts,
     read_entity_states,
 )
 from vcenter_event_assistant.db.models import (
@@ -52,6 +59,7 @@ from vcenter_event_assistant.plugins.runtime import _safe_error
 from vcenter_event_assistant.services.entity_state import (
     EntityStateObservation,
     persist_entity_states,
+    sensor_read_times,
 )
 from vcenter_event_assistant.services.inventory_config import (
     config_baselines,
@@ -68,6 +76,11 @@ _CONFIG_DEADLINE_FRACTION = 0.8
 # 状態の読み取りの取り分（計画書 2.4 の 5）。構成の締め切り（読み始めから 8 割）の内側で、
 # 関係の読み取りの直後に、この割合だけを使う。構成は状態が使った残りで読む。
 _STATE_DEADLINE_FRACTION = 0.2
+# 追加の読み取り（ホストのセンサーなど。HostStateRead）の上限（Issue #561 のレビュー）。構成の後に
+# 読むので、構成の読み始めは遅れない。1 つの読み取りは、読み始めから全体の 2 割まで、かつ全体の
+# 読み始めから 95% の時刻まで（保存の側が待つ期限 expires の手前で止める）。
+_HOST_READ_FRACTION = 0.2
+_HOST_READ_END_FRACTION = 0.95
 # 状態の読み取りが 0 件でも、関係の読み取りでこの種類が見えていたら失敗にする。
 _STATE_ENTITY_TYPES = frozenset({"HostSystem", "VirtualMachine"})
 
@@ -78,6 +91,16 @@ class _ConfigFuture(Future[ConfigObservation | None]):
 
 
 _reads: dict[UUID, _ConfigFuture] = {}
+
+
+@dataclass
+class _StateFutures:
+    """状態の結果。基本の観測と、追加の読み取りごとの結果を別に待つ（Issue #561 のレビュー）。"""
+
+    base: Future[EntityStateObservation | None] = field(default_factory=Future)
+    extras: list[tuple[HostStateRead, Future[HostReadOutcome | None]]] = field(
+        default_factory=list
+    )
 
 
 class InventoryReadTimeout(TimeoutError):
@@ -413,21 +436,36 @@ def _log_state_read(
         return
     assert states is not None
     kinds = [entity.entity_type for entity in states.entities.values()]
-    sensors = sum(
-        key == "host.sensor"
-        for entity in states.entities.values()
-        for key, _ in entity.values
-    )
     logger.info(
         "inventory state read vcenter_id=%s elapsed_seconds=%.1f share_seconds=%.1f "
-        "vms=%d hosts=%d datastores=%d sensors=%d",
+        "vms=%d hosts=%d datastores=%d",
         vcenter_id,
         elapsed,
         share,
         kinds.count("VirtualMachine"),
         kinds.count("HostSystem"),
         kinds.count("Datastore"),
-        sensors,
+    )
+
+
+def _log_host_read(
+    vcenter_id: UUID,
+    read: HostStateRead,
+    started: float,
+    limit: float,
+    outcome: HostReadOutcome,
+) -> None:
+    """追加の読み取り（センサーなど）にかかった秒数と件数を残す（上限との比べ合わせに使う）。"""
+    logger.info(
+        "inventory host read vcenter_id=%s read=%s elapsed_seconds=%.1f limit_seconds=%.1f "
+        "hosts=%d read_hosts=%d elements=%d",
+        vcenter_id,
+        read.name,
+        monotonic() - started,
+        limit - started,
+        outcome.hosts,
+        len(outcome.patches),
+        outcome.elements,
     )
 
 
@@ -436,20 +474,28 @@ async def _read_with_timeout(
     settings: Settings,
     baseline_uuid: str | None = None,
     baselines: dict[str, ConfigBaseline] | None = None,
+    host_reads: Sequence[HostStateRead] = (),
 ) -> tuple[
     InventoryObservation,
     datetime,
     _ConfigFuture,
-    Future[EntityStateObservation | None],
+    _StateFutures,
     float,
 ]:
-    """関係・状態・構成を同じ専用スレッドと接続で順に読む。
+    """関係・状態・構成・追加の読み取りを、同じ専用スレッドと接続で順に読む。
 
     関係の結果を待って返し、状態と構成の ``Future`` は呼び出し元が関係を保存した後に待つ。
     スレッドは構成の ``Future`` が持ち、``_reads`` の枠はスレッドが生きている間は空けない。
-    状態は関係の直後に読む。締め切りの取り分（``_STATE_DEADLINE_FRACTION``）はページの間の
-    打ち切りに使い、読み終えた結果は構成の締め切りの内なら捨てない。構成の締め切りは読み始めに
-    決めた絶対時刻のままなので、構成に使える時間は状態の読み取りにかかった分だけ減る。
+
+    時間の割り振り（T は ``inventory_sync_timeout_seconds``、読み始めを 0 とする）:
+
+    - 状態（基本の観測）は関係の直後に読む。取り分（``_STATE_DEADLINE_FRACTION``、0.2T）は
+      ページの間の打ち切りに使い、読み終えた結果は構成の締め切り（0.8T）の内なら捨てない。
+    - 構成は状態の後に、締め切り 0.8T で読む。構成に使える時間は ``0.8T − 関係 − 状態`` で、
+      追加の読み取りでは減らない。
+    - 追加の読み取り（``host_reads``。センサーなど）は構成の後に、1 つずつ、読み始めから 0.2T
+      まで、かつ 0.95T までに打ち切る。保存の側は 1.0T（``expires``）まで待ち、間に合わなければ
+      そのキーを持ち越して警告に残す。構成が無効なら状態の直後に読む。
     """
     if _reads_closed:
         raise InventoryReadsClosed
@@ -462,14 +508,22 @@ async def _read_with_timeout(
         raise InventoryWorkerUnavailable
 
     relation_future: Future[tuple[InventoryObservation, datetime]] = Future()
-    state_future: Future[EntityStateObservation | None] = Future()
+    states = _StateFutures(
+        extras=[(read, Future()) for read in host_reads]
+        if settings.inventory_state_enabled
+        else []
+    )
+    state_future = states.base
     config_future = _ConfigFuture()
     # 非同期側のタイムアウトで、実行中の読み取り結果は取り消さない。
     relation_future.set_running_or_notify_cancel()
     state_future.set_running_or_notify_cancel()
+    for _, extra in states.extras:
+        extra.set_running_or_notify_cancel()
     config_future.set_running_or_notify_cancel()
     started = monotonic()
-    expires = started + settings.inventory_sync_timeout_seconds
+    timeout = settings.inventory_sync_timeout_seconds
+    expires = started + timeout
 
     def read() -> None:
         deadline = (
@@ -481,6 +535,7 @@ async def _read_with_timeout(
             observation: InventoryObservation, observed_at: datetime, content: object
         ) -> None:
             relation_future.set_result((observation, observed_at))
+            hosts: list[str] | None = None
             if settings.inventory_state_enabled:
                 # 構成より前に読む。構成の段 2 が締め切りを使い切っても、状態は先に読める。
                 state_started = monotonic()
@@ -491,11 +546,10 @@ async def _read_with_timeout(
                     deadline,
                 )
                 try:
-                    states = read_entity_states(
+                    base = read_entity_states(
                         content,
                         share_deadline=share_deadline,
                         deadline=deadline,
-                        sensors=settings.inventory_state_sensors_enabled,
                     )
                 except BaseException as exc:
                     _log_state_read(
@@ -504,11 +558,33 @@ async def _read_with_timeout(
                     state_future.set_exception(exc)
                 else:
                     _log_state_read(
-                        vcenter.id, state_started, share_deadline, states=states
+                        vcenter.id, state_started, share_deadline, states=base
                     )
-                    state_future.set_result(states)
-            if not settings.inventory_config_enabled:
-                return
+                    # 公開した後の観測は保存の側のもの。追加の読み取りの対象は先に写しておく。
+                    hosts = connected_hosts(base, HOST_EXTRA_KEYS)
+                    state_future.set_result(base)
+            if settings.inventory_config_enabled:
+                read_config(observation, content)
+            # 追加の読み取りは構成の後（構成の読み始めを遅らせない）。
+            for host_read, extra in states.extras:
+                if not hosts:
+                    # 状態を読めなかった回と、接続中のホストが無い回は読まない。
+                    extra.set_result(None)
+                    continue
+                host_started = monotonic()
+                limit = min(
+                    host_started + timeout * _HOST_READ_FRACTION,
+                    started + timeout * _HOST_READ_END_FRACTION,
+                )
+                try:
+                    outcome = host_read.read(content, hosts, deadline=limit)
+                except BaseException as exc:
+                    extra.set_exception(exc)
+                else:
+                    _log_host_read(vcenter.id, host_read, host_started, limit, outcome)
+                    extra.set_result(outcome)
+
+        def read_config(observation: InventoryObservation, content: object) -> None:
             try:
                 config = read_inventory_config(
                     content,
@@ -537,6 +613,9 @@ async def _read_with_timeout(
         finally:
             if not state_future.done():
                 state_future.set_result(None)
+            for _, extra in states.extras:
+                if not extra.done():
+                    extra.set_result(None)
             if not config_future.done():
                 config_future.set_result(None)
 
@@ -548,7 +627,7 @@ async def _read_with_timeout(
     try:
         async with asyncio.timeout(max(0, expires - monotonic())):
             observation, observed_at = await asyncio.wrap_future(relation_future)
-        return observation, observed_at, config_future, state_future, expires
+        return observation, observed_at, config_future, states, expires
     except TimeoutError as exc:
         raise InventoryReadTimeout from exc
     except vim.fault.HostConnectFault as exc:
@@ -591,17 +670,57 @@ async def _wait_for_state(
         raise
 
 
+async def _merge_host_reads(
+    states: EntityStateObservation, futures: _StateFutures, expires: float
+) -> None:
+    """追加の読み取りの結果を、全体の期限までの残りの時間だけ待って基本の観測に合わせる。
+
+    間に合わない・失敗した読み取りは、そのキーを持ち越したまま（基本の観測が持ち越しにしている）
+    警告に残す。基本の観測は成功のまま保存する。
+    """
+    for host_read, future in futures.extras:
+        try:
+            if future.done():
+                outcome = future.result()
+            else:
+                async with asyncio.timeout(max(0, expires - monotonic())):
+                    outcome = await asyncio.wrap_future(future)
+        except TimeoutError:
+            states.warnings.append(
+                f"{host_read.label}の読み取りが時間内に終わらなかったため、"
+                "前回の値を引き継ぎました。"
+            )
+            continue
+        except Exception as exc:
+            states.warnings.append(
+                f"{host_read.label}を読めませんでした（{type(exc).__name__.rsplit('.', 1)[-1]}）。"
+                "前回の値を引き継ぎました。"
+            )
+            continue
+        if outcome is None:
+            continue
+        try:
+            apply_host_read(states, outcome)
+        except Exception as exc:
+            logger.warning("host read merge failed read=%s", host_read.name, exc_info=True)
+            states.warnings.append(
+                f"{host_read.label}の結果を観測に合わせられませんでした"
+                f"（{type(exc).__name__}）。前回の値を引き継ぎました。"
+            )
+
+
 async def _save_entity_states(
     settings: Settings,
     vcenter: VCenter,
     observation: InventoryObservation,
     started_at: datetime,
-    future: Future[EntityStateObservation | None] | None,
+    futures: _StateFutures | None,
     expires: float,
 ) -> None:
     """状態を待って、関係とは別のトランザクションで保存する。失敗は状態の列だけに残す。
 
-    ``future`` が None なのはモックモードのときだけである。
+    基本の観測を待った後に、追加の読み取り（センサーなど）を全体の期限まで待って合わせる。
+    ``futures`` が None なのはモックモードのときだけである。
     """
     try:
         if settings.mock_mode:
@@ -609,8 +728,8 @@ async def _save_entity_states(
                 started_at, observation=observation, vcenter_name=vcenter.name
             )
         else:
-            assert future is not None
-            states = await _wait_for_state(future, expires)
+            assert futures is not None
+            states = await _wait_for_state(futures.base, expires)
         if states is None:
             raise EntityStateReadMissing
         if not any(
@@ -623,6 +742,8 @@ async def _save_entity_states(
             # データストアだけの応答も同じ（VM とホストが応答に無かったものとして持ち越され、
             # すべてのホストの接続の状態が消える）。
             raise EntityStateReadMissing
+        if futures is not None:
+            await _merge_host_reads(states, futures, expires)
         # 一部だけ漏れた対象は、行を消さずに持ち越す（関係と状態は別の要求で読むため）。
         carry_over_unreported(states, observation.objects)
         async with session_scope(settings=settings) as session:
@@ -675,6 +796,22 @@ async def sync_inventory(settings: Settings) -> None:
         logger.exception("inventory sync job failed")
 
 
+async def _host_reads(settings: Settings, vcenter_id: UUID) -> list[HostStateRead]:
+    """有効な追加の読み取り。センサーは前回読めた時刻（読む順に使う）を先に読んでおく。"""
+    if not (settings.inventory_state_enabled and settings.inventory_state_sensors_enabled):
+        return []
+    try:
+        async with session_scope(settings=settings) as session:
+            last_read = await sensor_read_times(session, vcenter_id)
+    except Exception as exc:
+        # 読む順が決まらないだけなので、名前の順で読む。
+        logger.warning(
+            "inventory sensor order unavailable vcenter_id=%s: %s", vcenter_id, _safe_error(exc)
+        )
+        last_read = {}
+    return [HostSensorRead(last_read=last_read)]
+
+
 async def _sync_enabled_vcenters(settings: Settings) -> None:
     async with session_scope(settings=settings) as session:
         targets = (
@@ -708,7 +845,7 @@ async def _sync_enabled_vcenters(settings: Settings) -> None:
                 read_settings = settings
 
             future = None
-            state_future = None
+            state_futures = None
             expires = 0.0
             try:
                 if settings.mock_mode:
@@ -719,10 +856,14 @@ async def _sync_enabled_vcenters(settings: Settings) -> None:
                         observation,
                         observed_at,
                         future,
-                        state_future,
+                        state_futures,
                         expires,
                     ) = await _read_with_timeout(
-                        vcenter, read_settings, baseline_uuid, baselines
+                        vcenter,
+                        read_settings,
+                        baseline_uuid,
+                        baselines,
+                        await _host_reads(settings, vcenter.id),
                     )
                 async with session_scope(settings=settings) as session:
                     await persist_inventory(
@@ -744,7 +885,7 @@ async def _sync_enabled_vcenters(settings: Settings) -> None:
                         vcenter,
                         observation,
                         started_at,
-                        state_future,
+                        state_futures,
                         expires,
                     )
                 if settings.inventory_config_enabled:

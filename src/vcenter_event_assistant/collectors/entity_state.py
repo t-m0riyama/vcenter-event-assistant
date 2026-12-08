@@ -24,24 +24,27 @@
 ホストのセンサーと overallStatus（Issue #561、計画書 3.7）:
 
 - ホストとデータストアの ``overallStatus`` は、VM とホストの状態と同じ要求で読む（軽いため）。
-- ``runtime.healthSystemRuntime`` は重い（ホストごとに数百のセンサー）ので、別の要求で、小さい
-  ページに分けて読む。取り分を超えたら残りのホストを持ち越し、失敗しても観測は成功のまま返す。
-- 接続中のホストは、センサーのキーを持ち越しで始め、読めたホストだけ ``merge_health_rows`` で
-  値に置き換える。センサーの情報が無い（runtime が無い・0 件）ときは要素のキーを持ち越し、
-  要約の ``host.sensors`` に情報が無いことを記録する（物理マシンでも起こる普通の経路なので、
-  毎回の警告にはしない）。
+- ``runtime.healthSystemRuntime`` は重い（ホストごとに数百のセンサー）ので、基本の観測とは別の
+  追加の読み取り（``HostSensorRead``）にする。基本の観測を先に渡し、センサーは構成の後に、
+  ホストを明示した小さい要求に分けて読む。上限の時間を超えたら残りのホストを持ち越し、失敗しても
+  観測は成功のまま（警告に残す）。読む順は前回読めた時刻の古いホストから（読み切れないホストが
+  毎回同じにならない）。
+- 接続中のホストは、追加の読み取りのキーを持ち越しで始め、読めたホストだけ ``apply_host_read`` で
+  値に置き換える。センサーの情報が無い（runtime が無い・0 件・列挙値に無い種類だけ）ときは要素の
+  キーを持ち越し、要約の ``host.sensors`` に情報が無いことを記録する（物理マシンでも起こる普通の
+  経路なので、毎回の警告にはしない）。
 """
 
 from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from time import monotonic
-from typing import Any
+from typing import Any, Protocol
 
 from pyVmomi import vim, vmodl
 
@@ -102,11 +105,13 @@ _HEALTH = "runtime.healthSystemRuntime"
 VM_KEYS = ("vm.power", "vm.tools", "vm.heartbeat", "vm.snapshots")
 _STATE_TYPES = frozenset({"VirtualMachine", "HostSystem", "Datastore"})
 HOST_SENSOR_KEYS = ("host.sensors", "host.sensor", "host.hardware_status")
+# 追加の読み取り（HostStateRead）が値にするキー。基本の観測は接続中のホストでも持ち越しにしておく。
+HOST_EXTRA_KEYS = HOST_SENSOR_KEYS
 HOST_CARRIED_KEYS = (
     "host.boot",
     "host.maintenance",
     "host.overall_status",
-    *HOST_SENSOR_KEYS,
+    *HOST_EXTRA_KEYS,
 )
 DATASTORE_KEYS = ("datastore.overall_status",)
 # センサーの名前・種類・ID の文字数の上限。要素（512 文字）と値（1,024 バイト）に収め、
@@ -241,8 +246,8 @@ def _normalize_host(row: PropertyRow) -> tuple[ObservedEntity, bool]:
         entity.carry_over.update(HOST_CARRIED_KEYS)
         return entity, unread_connection
 
-    # センサーは別の要求で読み、読めたホストだけ merge_health_rows が値に置き換える。
-    entity.carry_over.update(HOST_SENSOR_KEYS)
+    # センサーなどは追加の読み取りで読み、読めたホストだけ apply_host_read が値に置き換える。
+    entity.carry_over.update(HOST_EXTRA_KEYS)
     overall = row.get(_OVERALL)
     if overall is None:
         entity.carry_over.add("host.overall_status")
@@ -362,15 +367,18 @@ def carry_over_unreported(
 
 
 def read_entity_states(
-    content: Any, *, share_deadline: float, deadline: float, sensors: bool = False
+    content: Any, *, share_deadline: float, deadline: float
 ) -> EntityStateObservation:
-    """VM とホストの状態を 1 つの要求で読み、正規化して返す。
+    """VM・ホスト・データストアの状態（基本の観測）を 1 つの要求で読み、正規化して返す。
 
     ``share_deadline``（締め切りの取り分）は、ページの間の打ち切りにだけ使う。打ち切った回は途中
     までの観測なので ``EntityStateReadTimeout`` にする。読み終えた結果は、取り分を超えていても
     ``deadline``（全体の締め切り）の内なら返し、かかった秒数を警告に残す。``deadline`` を過ぎて
     いたら ``EntityStateReadTimeout`` にする。取り分は読み取りの途中では効かない（1 ページの応答
     を待つ間は打ち切れない）ので、構成に使える時間は状態の読み取りにかかった分だけ減る。
+
+    センサーなどのホストごとの追加の読み取り（``HostStateRead``）は、ここでは読まない。呼び出し元が
+    基本の観測を先に渡してから、構成の後に読む。
     """
     started = monotonic()
     rows, started_at = read_overview(
@@ -393,84 +401,7 @@ def read_entity_states(
             f"状態の読み取りに {finished - started:.1f} 秒かかりました"
             f"（取り分は {share_deadline - started:.1f} 秒）。"
         )
-    if sensors:
-        _read_and_merge_health(content, observation, deadline=share_deadline)
-        # 変化の幅（observed_at）が、センサーを読み終えた時刻まで含むようにする。
-        observation.observed_at = utcnow()
     return observation
-
-
-def _read_and_merge_health(
-    content: Any, observation: EntityStateObservation, *, deadline: float
-) -> None:
-    """センサーを別の要求で読み、観測に合わせる。失敗しても観測は成功のまま（持ち越し）。"""
-    try:
-        rows, complete = read_health_rows(content, deadline=deadline)
-    except Exception as exc:
-        observation.warnings.append(
-            # pyVmomi の例外の型の名前は vim.fault.NoPermission の形なので、最後の部分だけを出す。
-            f"ホストのセンサーを読めませんでした（{type(exc).__name__.rsplit('.', 1)[-1]}）。"
-            "前回の値を引き継ぎました。"
-        )
-        return
-    merge_health_rows(observation, rows, complete=complete)
-
-
-def read_health_rows(content: Any, *, deadline: float) -> tuple[list[PropertyRow], bool]:
-    """全ホストの ``runtime.healthSystemRuntime`` を、``SENSOR_PAGE_SIZE`` 台ずつのページで読む。
-
-    ページの前に ``deadline``（状態の取り分）を見て、過ぎていたら読み終えたページまでの行と
-    ``False`` を返す（残りのホストは呼び出し元が持ち越す）。
-    """
-    rows: list[PropertyRow] = []
-    if monotonic() >= deadline:
-        return rows, False
-    view = content.viewManager.CreateContainerView(content.rootFolder, [vim.HostSystem], True)
-    collector = content.propertyCollector
-    token = None
-    try:
-        spec = _PC.FilterSpec(
-            objectSet=[
-                _PC.ObjectSpec(
-                    obj=view,
-                    skip=True,
-                    selectSet=[
-                        _PC.TraversalSpec(type=vim.view.ContainerView, path="view", skip=False)
-                    ],
-                )
-            ],
-            propSet=[property_spec(vim.HostSystem, HOST_SENSOR_PATHS)],
-        )
-        page = collector.RetrievePropertiesEx(
-            specSet=[spec], options=_PC.RetrieveOptions(maxObjects=SENSOR_PAGE_SIZE)
-        )
-        while page is not None:
-            token = page.token
-            rows.extend(
-                PropertyRow(
-                    item.obj,
-                    {prop.name: prop.val for prop in item.propSet},
-                    {prop.path for prop in item.missingSet},
-                )
-                for item in page.objects
-            )
-            if not token:
-                break
-            if monotonic() >= deadline:
-                with suppress(Exception):
-                    collector.CancelRetrievePropertiesEx(token)
-                return rows, False
-            page = collector.ContinueRetrievePropertiesEx(token)
-        token = None
-    except BaseException:
-        if token:
-            with suppress(Exception):
-                collector.CancelRetrievePropertiesEx(token)
-        raise
-    finally:
-        with suppress(Exception):
-            view.Destroy()
-    return rows, True
 
 
 @dataclass
@@ -628,58 +559,313 @@ def normalize_health_runtime(runtime: Any) -> HealthReading:
     )
 
 
-def merge_health_rows(
-    observation: EntityStateObservation, rows: Iterable[PropertyRow], *, complete: bool
-) -> None:
-    """読んだ healthSystemRuntime を、接続中のホストの観測に合わせる。
+# --- 追加の読み取り（ホストごと。Issue #561 のセンサー、Issue #565 の時刻・証明書・ライセンス） -----
 
-    接続中のホストはセンサーのキーを持ち越しで始まる（``_normalize_host``）。読めたホストだけ、
-    持ち越しを外して値にする。missingSet（権限など）は持ち越しのまま。情報が無い要素のキーは
-    持ち越す（一時的な 0 件で行と removed を作らない）。応答に無かった接続中のホストは持ち越し、
-    件数を警告に残す。
+
+@dataclass(frozen=True)
+class HostPatch:
+    """1 台のホストの追加の読み取りの結果。
+
+    ``keys`` は値にするキー（基本の観測の持ち越しから外す）。要素を持つキーは、``values`` に要素が
+    無ければ要素が 1 つも無いものとして行を消す。値にしないキーは持ち越しのまま残る。
     """
-    pending = {
+
+    keys: frozenset[str]
+    values: Mapping[tuple[str, str], StateValue]
+
+
+@dataclass(frozen=True)
+class HostReadOutcome:
+    """追加の読み取りの結果。読み取りのスレッドが作り、保存の側が基本の観測に合わせる。
+
+    基本の観測は公開した後なので、スレッドは観測を書き換えず、この値だけを返す。
+    """
+
+    patches: Mapping[str, HostPatch]
+    warnings: tuple[str, ...]
+    finished_at: datetime
+    # ログの件数（読もうとしたホスト、値にしたホスト、要素の数）。
+    hosts: int
+    elements: int
+
+
+class HostStateRead(Protocol):
+    """基本の観測（VM・ホスト・データストアの状態）の後に、接続中のホストごとに読む追加の読み取り。
+
+    - ``keys`` は基本の観測が接続中のホストで持ち越しにしておくキー（``_normalize_host``）。
+      読めたホストだけ、``apply_host_read`` が持ち越しから外して値にする。
+    - ``read`` は読み取りのスレッドで、構成の後に呼ぶ。``hosts`` は基本の観測で接続中だった
+      ホストの moid。``deadline``（``monotonic`` の時刻）を過ぎたら、読み終えた分までを返す。
+      失敗は例外にせず、警告にして返す（観測は成功のまま、読めなかったキーは持ち越す）。
+    - Issue #565（ホストの時刻・証明書・ライセンス）は、同じ形のクラスを足して、そのキーを
+      ``HOST_EXTRA_KEYS`` に加える。
+    """
+
+    name: str
+    label: str
+    keys: tuple[str, ...]
+
+    def read(self, content: Any, hosts: Sequence[str], *, deadline: float) -> HostReadOutcome: ...
+
+
+def _is_connected(entity: ObservedEntity) -> bool:
+    state = entity.values.get(("host.connection", ""))
+    return entity.entity_type == "HostSystem" and (state or {}).get(
+        "connection_state"
+    ) == "connected"
+
+
+def connected_hosts(observation: EntityStateObservation, keys: Iterable[str]) -> list[str]:
+    """``keys`` を持ち越しにしている接続中のホストの moid（追加の読み取りの対象）。"""
+    wanted = set(keys)
+    return sorted(
         moid
         for moid, entity in observation.entities.items()
-        if entity.entity_type == "HostSystem"
-        and "host.sensors" in entity.carry_over
-        and entity.values.get(("host.connection", ""), {}).get("connection_state") == "connected"
-    }
-    duplicates = dropped = dropped_hosts = 0
-    for row in rows:
-        moid = row.ref._moId
-        if moid not in pending:
+        if _is_connected(entity) and wanted <= entity.carry_over
+    )
+
+
+def apply_host_read(observation: EntityStateObservation, outcome: HostReadOutcome) -> None:
+    """追加の読み取りの結果を、基本の観測に合わせる（保存の側で呼ぶ）。
+
+    先にすべてのホストを確かめてから書き換える（途中で失敗して半分だけ合わせた観測を残さない）。
+    基本の観測で接続中でなかったホストや、キーを持ち越していないホストは飛ばす。
+    """
+    planned: list[tuple[ObservedEntity, HostPatch]] = []
+    for moid, patch in outcome.patches.items():
+        entity = observation.entities.get(moid)
+        if entity is None or not _is_connected(entity) or not patch.keys <= entity.carry_over:
             continue
-        pending.discard(moid)
-        if _HEALTH in row.missing:
-            continue
-        entity = observation.entities[moid]
-        health = normalize_health_runtime(row.props.get(_HEALTH))
-        entity.carry_over.discard("host.sensors")
-        entity.values["host.sensors", ""] = health.summary
-        for key, values in (
-            ("host.sensor", health.sensors),
-            ("host.hardware_status", health.hardware),
+        stray = {key for key, _ in patch.values} - patch.keys
+        if stray:
+            raise ValueError(f"値にしないキーに値があります: {sorted(stray)}")
+        planned.append((entity, patch))
+    for entity, patch in planned:
+        entity.carry_over.difference_update(patch.keys)
+        entity.values.update(patch.values)
+    observation.warnings.extend(outcome.warnings)
+    if planned:
+        # 変化の幅（observed_at）が、追加の読み取りを終えた時刻まで含むようにする。
+        observation.observed_at = max(observation.observed_at, outcome.finished_at)
+
+
+def read_host_pages(
+    content: Any,
+    hosts: Sequence[str],
+    paths: tuple[str, ...],
+    *,
+    deadline: float,
+    on_page: Callable[[list[PropertyRow]], None],
+) -> bool:
+    """``hosts`` の ``paths`` を、``SENSOR_PAGE_SIZE`` 台ずつの要求で並びの順に読む。
+
+    ページごとに ``on_page`` を呼び、pyVmomi の値を持ち続けない。要求の前とページの間で
+    ``deadline`` を見て、過ぎていたら ``False`` を返す（残りのホストは呼び出し元が持ち越す）。
+    関係の読み取りの後に消えたホストは、要求ごと ``ManagedObjectNotFound`` になるので、
+    そのホストを外して同じ要求をやり直す（応答に無かったホストと同じく持ち越す）。
+    """
+    collector = content.propertyCollector
+    for start in range(0, len(hosts), SENSOR_PAGE_SIZE):
+        if monotonic() >= deadline:
+            return False
+        if not _read_host_chunk(
+            collector,
+            list(hosts[start : start + SENSOR_PAGE_SIZE]),
+            paths,
+            deadline=deadline,
+            on_page=on_page,
         ):
-            if values is None:
+            return False
+    return True
+
+
+def _host_spec(moids: list[str], paths: tuple[str, ...]) -> Any:
+    return _PC.FilterSpec(
+        objectSet=[_PC.ObjectSpec(obj=vim.HostSystem(moid), skip=False) for moid in moids],
+        propSet=[property_spec(vim.HostSystem, paths)],
+    )
+
+
+def _read_host_chunk(
+    collector: Any,
+    moids: list[str],
+    paths: tuple[str, ...],
+    *,
+    deadline: float,
+    on_page: Callable[[list[PropertyRow]], None],
+) -> bool:
+    options = _PC.RetrieveOptions(maxObjects=SENSOR_PAGE_SIZE)
+    while True:
+        if not moids:
+            return True
+        try:
+            page = collector.RetrievePropertiesEx(
+                specSet=[_host_spec(moids, paths)], options=options
+            )
+            break
+        except vmodl.fault.ManagedObjectNotFound as exc:
+            gone = getattr(getattr(exc, "obj", None), "_moId", None)
+            if gone not in moids:
+                raise
+            moids = [moid for moid in moids if moid != gone]
+    token = None
+    try:
+        while page is not None:
+            token = page.token
+            on_page(
+                [
+                    PropertyRow(
+                        item.obj,
+                        {prop.name: prop.val for prop in item.propSet},
+                        {prop.path for prop in item.missingSet},
+                    )
+                    for item in page.objects
+                ]
+            )
+            if not token:
+                break
+            if monotonic() >= deadline:
+                with suppress(Exception):
+                    collector.CancelRetrievePropertiesEx(token)
+                return False
+            page = collector.ContinueRetrievePropertiesEx(token)
+        token = None
+    except BaseException:
+        if token:
+            with suppress(Exception):
+                collector.CancelRetrievePropertiesEx(token)
+        raise
+    return True
+
+
+def _fault_name(exc: BaseException) -> str:
+    # pyVmomi の例外の型の名前は vim.fault.NoPermission の形なので、最後の部分だけを出す。
+    return type(exc).__name__.rsplit(".", 1)[-1]
+
+
+def health_patch(health: HealthReading) -> HostPatch:
+    """正規化したセンサーを、1 台のホストの値にする。情報が無い要素のキーは持ち越す。"""
+    keys = {"host.sensors"}
+    values: dict[tuple[str, str], StateValue] = {("host.sensors", ""): health.summary}
+    for key, elements in (("host.sensor", health.sensors), ("host.hardware_status", health.hardware)):
+        if elements is None:
+            continue
+        keys.add(key)
+        values.update(((key, element), value) for element, value in elements.items())
+    return HostPatch(frozenset(keys), values)
+
+
+class SensorPages:
+    """センサーのページを 1 つずつ正規化して、ホストの値にためる（pyVmomi の値は持ち続けない）。"""
+
+    def __init__(self, hosts: Sequence[str]) -> None:
+        self.hosts = list(hosts)
+        self.responded: set[str] = set()
+        self.patches: dict[str, HostPatch] = {}
+        self.duplicates = self.dropped = self.dropped_hosts = self.failed = 0
+
+    def add(self, rows: Iterable[PropertyRow]) -> None:
+        for row in rows:
+            moid = row.ref._moId
+            self.responded.add(moid)
+            # missingSet（権限など）は持ち越す。
+            if _HEALTH in row.missing:
                 continue
-            entity.carry_over.discard(key)
-            entity.values.update(((key, element), value) for element, value in values.items())
-        duplicates += health.duplicates
-        dropped += health.dropped
-        dropped_hosts += health.dropped > 0
-    if pending:
-        observation.warnings.append(
-            f"センサーの応答に無かったホストが {len(pending)} 台あり、前回の値を引き継ぎました。"
-            if complete
-            else f"センサーの読み取りが取り分の時間を超えたため、{len(pending)} 台のホストは"
-            "前回の値を引き継ぎました。"
+            try:
+                health = normalize_health_runtime(row.props.get(_HEALTH))
+            except Exception:
+                logger.warning("host sensors normalization failed", exc_info=True)
+                self.failed += 1
+                continue
+            self.patches[moid] = health_patch(health)
+            self.duplicates += health.duplicates
+            self.dropped += health.dropped
+            self.dropped_hosts += health.dropped > 0
+
+    def outcome(self, *, complete: bool, error: BaseException | None = None) -> HostReadOutcome:
+        warnings: list[str] = []
+        pending = len(set(self.hosts) - self.responded)
+        if error is not None:
+            warnings.append(
+                f"ホストのセンサーを読めませんでした（{_fault_name(error)}）。"
+                f"{pending} 台のホストは前回の値を引き継ぎました。"
+            )
+        elif pending:
+            warnings.append(
+                f"センサーの応答に無かったホストが {pending} 台あり、前回の値を引き継ぎました。"
+                if complete
+                else f"センサーの読み取りが上限の時間を超えたため、{pending} 台のホストは"
+                "前回の値を引き継ぎました（次の回はこれらのホストから読みます）。"
+            )
+        if self.failed:
+            warnings.append(
+                f"センサーの値を正規化できなかったホストが {self.failed} 台あり、"
+                "前回の値を引き継ぎました。"
+            )
+        if self.dropped:
+            warnings.append(
+                f"{self.dropped_hosts} 台のホストで要素の数が上限（{MAX_ELEMENTS_PER_KEY}）を超え、"
+                f"{self.dropped} 件を記録しませんでした。"
+            )
+        if self.duplicates:
+            # 同じ名前のセンサーは実機でも普通にある（並べて番号で区別する）ので、警告にせずログだけにする。
+            logger.info("host sensors numbered duplicates=%d", self.duplicates)
+        return HostReadOutcome(
+            patches=dict(self.patches),
+            warnings=tuple(warnings),
+            finished_at=utcnow(),
+            hosts=len(self.hosts),
+            elements=sum(
+                key in ("host.sensor", "host.hardware_status")
+                for patch in self.patches.values()
+                for key, _ in patch.values
+            ),
         )
-    if duplicates:
-        # 同じ名前のセンサーは実機でも普通にある（番号で区別できる）ので、警告にせずログだけにする。
-        logger.info("host sensors numbered duplicates=%d", duplicates)
-    if dropped:
-        observation.warnings.append(
-            f"{dropped_hosts} 台のホストで要素の数が上限（{MAX_ELEMENTS_PER_KEY}）を超え、"
-            f"{dropped} 件を記録しませんでした。"
+
+
+_NEVER = datetime.min.replace(tzinfo=timezone.utc)
+
+
+@dataclass
+class HostSensorRead:
+    """ホストのセンサー（``runtime.healthSystemRuntime``）の追加の読み取り。
+
+    ``last_read`` は、ホストごとに前回センサーを読めた時刻（``host.sensors`` の行の
+    ``verified_at``）。読んでいないホスト、前回読んだ時刻の古いホストの順に読むので、上限の時間で
+    読み切れない回の残りは、次の回の先頭になる（毎回同じホストが残らない。移行は足さない）。
+    """
+
+    last_read: Mapping[str, datetime] = field(default_factory=dict)
+    name: str = "sensors"
+    label: str = "ホストのセンサー"
+    keys: tuple[str, ...] = HOST_SENSOR_KEYS
+
+    def order(self, hosts: Iterable[str]) -> list[str]:
+        return sorted(
+            hosts, key=lambda moid: (as_utc(self.last_read.get(moid, _NEVER)), moid)
         )
+
+    def read(self, content: Any, hosts: Sequence[str], *, deadline: float) -> HostReadOutcome:
+        pages = SensorPages(hosts)
+        try:
+            complete = read_host_pages(
+                content,
+                self.order(hosts),
+                HOST_SENSOR_PATHS,
+                deadline=deadline,
+                on_page=pages.add,
+            )
+        except Exception as exc:
+            return pages.outcome(complete=False, error=exc)
+        return pages.outcome(complete=complete)
+
+
+def read_health_rows(
+    content: Any, hosts: Sequence[str], *, deadline: float
+) -> tuple[list[PropertyRow], bool]:
+    """道具（``scripts/probe_entity_state.py``）用。本体と同じ要求で読み、行をすべて返す。"""
+    rows: list[PropertyRow] = []
+    complete = read_host_pages(
+        content, list(hosts), HOST_SENSOR_PATHS, deadline=deadline, on_page=rows.extend
+    )
+    return rows, complete

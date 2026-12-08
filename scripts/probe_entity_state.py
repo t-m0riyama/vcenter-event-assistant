@@ -715,9 +715,14 @@ def compare_sensors(before: SensorSample, after: SensorSample, label: str) -> No
     )
 
 
-def sample_sensors(content: Any, label: str) -> SensorSample:
+def connected_hosts(sample: Sample) -> list[str]:
+    """本体と同じく、接続中のホストだけのセンサーを読む。"""
+    return sorted(moid for moid, host in sample.hosts.items() if host.connection == "connected")
+
+
+def sample_sensors(content: Any, label: str, hosts: list[str]) -> SensorSample:
     start = monotonic()
-    rows, complete = read_health_rows(content, deadline=_NO_DEADLINE)
+    rows, complete = read_health_rows(content, hosts, deadline=_NO_DEADLINE)
     seconds = monotonic() - start
     pages = math.ceil(len(rows) / SENSOR_PAGE_SIZE) if rows else 0
     print(
@@ -786,12 +791,18 @@ def main(argv: list[str] | None = None) -> int:
                 print("パスを 1 つも読めなかったため、ここで止めます。", file=sys.stderr)
                 return 1
             samples = [sample(content, paths, "read1")]
-            sensors = [sample_sensors(content, "read1")] if args.sensors else []
+            sensors = (
+                [sample_sensors(content, "read1", connected_hosts(samples[0]))]
+                if args.sensors
+                else []
+            )
             for index in range(2, reads + 1):
                 _wait(si, args.interval_seconds)
                 samples.append(sample(content, paths, f"read{index}"))
                 if args.sensors:
-                    sensors.append(sample_sensors(content, f"read{index}"))
+                    sensors.append(
+                        sample_sensors(content, f"read{index}", connected_hosts(samples[-1]))
+                    )
             if len(samples) > 1:
                 compare_all(samples)
             for index in range(1, len(sensors)):

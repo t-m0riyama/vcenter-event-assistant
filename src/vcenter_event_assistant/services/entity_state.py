@@ -584,6 +584,21 @@ def _value_update(
     )
 
 
+async def sensor_read_times(session: AsyncSession, vcenter_id: UUID) -> dict[str, datetime]:
+    """ホストごとに、前回センサーを読めた時刻（``host.sensors`` の行の ``verified_at``）。
+
+    読めなかった回は ``host.sensors`` を持ち越す（``verified_at`` が進まない）ので、古い順に
+    読めば、前の回に読み切れなかったホストが先になる（Issue #561 のレビュー。移行は足さない）。
+    """
+    table = InventoryEntityState.__table__
+    rows = await session.execute(
+        select(table.c.moid, table.c.verified_at).where(
+            table.c.vcenter_id == vcenter_id, table.c.key == "host.sensors"
+        )
+    )
+    return {moid: as_utc(verified_at) for moid, verified_at in rows}
+
+
 async def persist_entity_states(
     session: AsyncSession,
     vcenter_id: UUID,
