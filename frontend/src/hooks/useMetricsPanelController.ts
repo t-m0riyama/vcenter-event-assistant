@@ -433,7 +433,8 @@ export function useMetricsPanelController(
   if (pickedForKey !== null && xDomain && (pickedForKey < xDomain.min || pickedForKey > xDomain.max)) {
     setPicked(null)
   }
-  const pickedTimeMs = pickedForKey !== null && (!xDomain || (pickedForKey >= xDomain.min && pickedForKey <= xDomain.max))
+  // 前の条件の点が残っているあいだに押した点も、今の vCenter の時刻として出さない（最大値と同じ理由）。
+  const pickedTimeMs = loadedForCurrent && pickedForKey !== null && (!xDomain || (pickedForKey >= xDomain.min && pickedForKey <= xDomain.max))
     ? pickedForKey
     : null
   // 帯だけの行で X 軸が広がるので、軸の書式は帯を重ねた行から決め直す。
@@ -452,9 +453,12 @@ export function useMetricsPanelController(
     [timeZone, axisFormatOptions],
   )
 
+  // vCenter や指標を替えた直後（と、替えた先の取得が失敗したあと）は、前の条件の点がグラフに残る。
+  // その最大値を今の vCenter のタイムラインへのリンクにすると、無関係な時間帯を開くので、今の条件で
+  // 読み込んだ点のときだけ出す。
   const chartPeak = useMemo(
-    () => findChartPeak(chart.chartModel, chart.hiddenSeriesDataKeys),
-    [chart.chartModel, chart.hiddenSeriesDataKeys],
+    () => (loadedForCurrent ? findChartPeak(chart.chartModel, chart.hiddenSeriesDataKeys) : null),
+    [chart.chartModel, chart.hiddenSeriesDataKeys, loadedForCurrent],
   )
 
   const metricsExport = useMetricsExport({

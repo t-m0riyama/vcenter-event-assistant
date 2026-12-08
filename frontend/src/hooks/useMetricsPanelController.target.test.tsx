@@ -247,4 +247,23 @@ describe('グラフで選んだ時刻（Issue #548）', () => {
     await waitFor(() => expect(result.current.chartPeak).toMatchObject({ value: 6 }))
     expect(result.current.chartPeak?.tMs).toBe(Date.parse('2026-12-08T01:05:00Z'))
   })
+
+  it('vCenter を替えて読み込みが失敗したら、前の vCenter の最大値を今の vCenter のものとして出さない', async () => {
+    const { result } = await ready()
+    await waitFor(() => expect(result.current.chartPeak).toMatchObject({ value: 16 }))
+    // 替えた先の系列の取得だけ失敗させる。前の vCenter の点はグラフに残る。
+    const base = vi.mocked(apiGet).getMockImplementation()!
+    vi.mocked(apiGet).mockImplementation(async (path, ...rest) => {
+      if (path.startsWith('/api/metrics?') && path.includes(VC_B)) throw new Error('boom')
+      return base(path, ...rest)
+    })
+    act(() => result.current.setVcenterId(VC_B))
+    await waitFor(() => expect(lastParams().get('vcenter_id')).toBe(VC_B))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.vcenterId).toBe(VC_B)
+    expect(result.current.chartPeak).toBeNull()
+    // 残っている前の vCenter の点を押しても、今の vCenter の「選んだ時刻」にはしない。
+    act(() => result.current.pickTime(Date.parse('2026-12-08T01:05:00Z')))
+    expect(result.current.pickedTimeMs).toBeNull()
+  })
 })
