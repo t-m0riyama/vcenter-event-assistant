@@ -33,6 +33,9 @@ from vcenter_event_assistant.api.schemas.inventory import (
     EntityStateChangesResponse,
     EntityStateItem,
     EntityStatesResponse,
+    HostAttentionItem,
+    HostAttentionReason,
+    HostAttentionResponse,
     InventoryTarget,
     VmAttentionItem,
     VmAttentionResponse,
@@ -62,6 +65,9 @@ KEY_LABELS = {
     "host.sensors": "センサーの取得結果",
     "host.sensor": "センサー",
     "host.hardware_status": "ハードウェアの状態",
+    # ホストの時刻と NTP（Issue #565）。
+    "host.time": "ホストの時刻の差",
+    "host.ntp": "NTP の設定",
     "datastore.overall_status": "データストアの全体の状態",
 }
 _KEYS = tuple(ENTITY_STATE_RULES)
@@ -70,6 +76,8 @@ _KEYS = tuple(ENTITY_STATE_RULES)
 _PLAIN_KEYS = tuple(key for key, rule in ENTITY_STATE_RULES.items() if not rule.elements)
 _VM_KEYS = ("vm.power", "vm.tools", "vm.heartbeat", "vm.snapshots")
 ATTENTION_REASONS: tuple[AttentionReason, ...] = get_args(AttentionReason)
+_HOST_ATTENTION_KEYS = ("host.time", "host.ntp")
+HOST_ATTENTION_REASONS: tuple[HostAttentionReason, ...] = get_args(HostAttentionReason)
 
 
 class InvalidCursor(ValueError):
@@ -471,6 +479,131 @@ async def get_attention_vms(
         next_cursor = encode_cursor([page[-1].entity_name, page[-1].entity_moid])
     return VmAttentionResponse(
         snapshot_age_days=settings.inventory_state_snapshot_age_days,
+        counts=counts,
+        items=page,
+        total=total,
+        next_cursor=next_cursor,
+        **recording.fields(),
+    )
+
+
+def _flag(value: dict[str, Any] | None, field: str) -> bool | None:
+    raw = value.get(field) if isinstance(value, dict) else None
+    return raw if isinstance(raw, bool) else None
+
+
+def _number(value: dict[str, Any] | None, field: str) -> float | None:
+    raw = value.get(field) if isinstance(value, dict) else None
+    return float(raw) if isinstance(raw, int | float) and not isinstance(raw, bool) else None
+
+
+def _count(value: dict[str, Any] | None, field: str) -> int | None:
+    raw = value.get(field) if isinstance(value, dict) else None
+    return raw if isinstance(raw, int) and not isinstance(raw, bool) else None
+
+
+def _servers(value: dict[str, Any] | None) -> list[str] | None:
+    raw = value.get("servers") if isinstance(value, dict) else None
+    return [item for item in raw if isinstance(item, str)] if isinstance(raw, list) else None
+
+
+def host_attention_reasons(values: dict[str, dict[str, Any]]) -> list[HostAttentionReason]:
+    """1 台のホストの状態（キーごとの値）から、要注意の理由を ``HostAttentionReason`` の順で返す。
+
+    - ``time_skew``: 記録した ``host.time`` の ``exceeds`` が真（読んだときのしきい値で決めた値）。
+    - ``ntp_no_servers``: NTP のサーバーが無い（一覧が ``[]``、または件数が 0）。
+    - ``ntp_not_running``: サーバーがあるのに ``ntpd`` が動いていない（``running`` が False）。
+    サーバーの有無は一覧と件数（``server_count``）のどちらかで決める。値が 1,024 バイトを超えて要約に
+    なると一覧は None になるが、件数は残るので理由は消えない。一覧も件数も None（不明。dateTimeInfo を
+    返さない）のときだけ除く。どちらの NTP の理由も、PTP で合わせているホスト（``protocol`` が ``ptp``
+    か ``ptpd`` が動いている）には付けない。
+    """
+    reasons: list[HostAttentionReason] = []
+    if _flag(values.get("host.time"), "exceeds") is True:
+        reasons.append("time_skew")
+    ntp = values.get("host.ntp")
+    ptp = _text(ntp, "protocol") == "ptp" or _flag(ntp, "ptp_running") is True
+    servers = _servers(ntp)
+    count = _count(ntp, "server_count")
+    if ntp is not None and not ptp and (servers is not None or count is not None):
+        if not servers and not count:
+            reasons.append("ntp_no_servers")
+        elif _flag(ntp, "running") is False:
+            reasons.append("ntp_not_running")
+    return reasons
+
+
+async def get_attention_hosts(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    vcenter_id: UUID,
+    reason: HostAttentionReason | None,
+    cursor: str | None,
+) -> HostAttentionResponse | None:
+    """要注意のホストを、名前・moid の順に返す（Issue #565）。形は ``get_attention_vms`` に合わせる。"""
+    recording = await _recording(session, settings, vcenter_id)
+    if recording is None:
+        return None
+    after = decode_cursor(cursor, (str, str)) if cursor is not None else None
+
+    state = InventoryEntityState
+    rows = (
+        await session.execute(
+            select(state.moid, state.entity_name, state.key, state.value, state.verified_at)
+            .where(
+                state.vcenter_id == vcenter_id,
+                state.key.in_(_HOST_ATTENTION_KEYS),
+                state.element == "",
+            )
+            .order_by(state.moid, state.verified_at.desc(), state.key)
+        )
+    ).all()
+    hosts: dict[str, dict[str, Any]] = {}
+    for moid, name, key, value, verified_at in rows:
+        host = hosts.setdefault(moid, {"name": name, "values": {}, "verified": []})
+        host["values"][key] = value
+        host["verified"].append(as_utc(verified_at))
+
+    counts = dict.fromkeys(HOST_ATTENTION_REASONS, 0)
+    matched: list[HostAttentionItem] = []
+    for moid, host in hosts.items():
+        reasons = host_attention_reasons(host["values"])
+        for item_reason in reasons:
+            counts[item_reason] += 1
+        if not reasons or (reason is not None and reason not in reasons):
+            continue
+        time_value = host["values"].get("host.time")
+        ntp = host["values"].get("host.ntp")
+        matched.append(
+            HostAttentionItem(
+                vcenter_id=vcenter_id,
+                entity_moid=moid,
+                entity_name=host["name"] or moid,
+                reasons=reasons,
+                skew_seconds=_number(time_value, "skew_seconds"),
+                threshold_seconds=_count(time_value, "threshold_seconds"),
+                time_exceeds=_flag(time_value, "exceeds"),
+                ntp_protocol=_text(ntp, "protocol"),
+                ntp_servers=_servers(ntp),
+                ntp_server_count=_count(ntp, "server_count"),
+                ntp_running=_flag(ntp, "running"),
+                ntp_policy=_text(ntp, "policy"),
+                ptp_running=_flag(ntp, "ptp_running"),
+                verified_at=min(host["verified"]),
+                carried_over=any(recording.carried_over(at) for at in host["verified"]),
+            )
+        )
+    matched.sort(key=lambda item: (item.entity_name, item.entity_moid))
+    total = len(matched)
+    if after is not None:
+        matched = [item for item in matched if (item.entity_name, item.entity_moid) > (after[0], after[1])]
+    page = matched[:PAGE_SIZE]
+    next_cursor = None
+    if len(matched) > PAGE_SIZE:
+        next_cursor = encode_cursor([page[-1].entity_name, page[-1].entity_moid])
+    return HostAttentionResponse(
+        time_skew_seconds=settings.inventory_state_time_skew_seconds,
         counts=counts,
         items=page,
         total=total,

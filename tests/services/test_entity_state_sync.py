@@ -66,10 +66,29 @@ OBJECTS = {
 }
 
 
+TIME_OK = {
+    "skew_seconds": 0.06,
+    "round_trip_seconds": 0.05,
+    "uncertainty_seconds": 0.03,
+    "exceeds": False,
+    "threshold_seconds": 30,
+}
+NTP_OK = {
+    "protocol": "ntp",
+    "servers": ["ntp.example.com"],
+    "server_count": 1,
+    "running": True,
+    "policy": "on",
+    "ptp_running": None,
+}
+
+
 @pytest.fixture(autouse=True)
 def reads(monkeypatch):
     monkeypatch.setattr(inventory, "_reads", {})
     monkeypatch.setattr(inventory, "_reads_closed", False)
+    # 時刻の読み取り（Issue #565）は、偽の vCenter に要求を足すので、時刻を確かめる試験だけで有効にする。
+    monkeypatch.setattr(require_settings(), "inventory_state_time_enabled", False)
 
 
 async def add_center(name="test"):
@@ -101,6 +120,8 @@ def states(start=T0, *, power="poweredOn", instance="instance", entities=None):
                     ("host.connection", ""): {"connection_state": "connected"},
                     ("host.overall_status", ""): {"status": "green"},
                     ("host.sensors", ""): SENSORS_UNAVAILABLE,
+                    ("host.time", ""): TIME_OK,
+                    ("host.ntp", ""): NTP_OK,
                 },
                 carry_over={"host.sensor", "host.hardware_status"},
             ),
@@ -185,7 +206,7 @@ async def test_states_are_read_after_relations_and_saved_with_relations_and_conf
     await inventory.sync_inventory(require_settings())
     saved = await stored(center)
     assert order == ["state", "config"]
-    assert len(saved.rows) == 9 and not saved.changes
+    assert len(saved.rows) == 11 and not saved.changes
     assert saved.relations and saved.config == {("host", "host_build")}
     assert saved.status.state_last_success_at is not None
     assert saved.status.state_last_failure_at is None
@@ -296,7 +317,7 @@ async def test_states_are_saved_even_when_config_exhausts_the_deadline(monkeypat
             5,
         )
         saved = await stored(center)
-        assert len(saved.rows) == 9
+        assert len(saved.rows) == 11
         assert saved.status.state_last_error is None and saved.status.state_last_success_at is not None
         # 接続中のホストでセンサーを持ち越していない（読む対象が無い）ので、構成を待たずに保存し、
         # 読んでいないセンサーの時間切れの警告を出さない。
@@ -382,7 +403,7 @@ async def test_states_are_read_when_config_is_disabled_and_skipped_when_both_are
     read_config.assert_not_called()
     read_states.assert_called_once()
     saved = await stored(center)
-    assert len(saved.rows) == 9 and not saved.config
+    assert len(saved.rows) == 11 and not saved.config
     assert saved.status.config_last_error is None
 
     read_states.reset_mock()
@@ -437,7 +458,7 @@ async def test_empty_state_read_is_a_failure_when_relations_saw_vms_or_hosts(mon
     wire(monkeypatch, state_reader=lambda content, **_: states(entities={}))
     await inventory.sync_inventory(require_settings())
     saved = await stored(center)
-    assert len(saved.rows) == 9
+    assert len(saved.rows) == 11
     assert saved.status.state_last_error == "EntityStateReadMissing: 状態の読み取り結果を受け取れませんでした。"
 
 
@@ -528,8 +549,9 @@ async def test_mock_mode_saves_states_and_changes_at_the_slot_boundary(monkeypat
         count = len((await session.scalars(
             select(InventoryEntityState).where(InventoryEntityState.vcenter_id == center.id)
         )).all())
-    # ホストは 5 キー。1 台目だけがセンサー 3 つとハードウェアの状態 2 つを持つ（Issue #561）。
-    assert count == len(vms) * 4 + len(hosts) * 5 + 5 + len(datastores)
+    # ホストは 7 キー（時刻と NTP を含む。Issue #565）。1 台目だけがセンサー 3 つとハードウェアの
+    # 状態 2 つを持つ（Issue #561）。
+    assert count == len(vms) * 4 + len(hosts) * 7 + 5 + len(datastores)
     assert not saved.changes and saved.status.state_last_success_at is not None
     assert saved.status.state_object_count == len(vms) + len(hosts)
 
@@ -675,7 +697,10 @@ async def test_targets_missing_from_the_state_reply_keep_their_rows(monkeypatch)
     await inventory.sync_inventory(require_settings())
     after = await stored(center)
     # ホストの行は消さずに引き継ぐ。接続の状態だけは規則どおり消す（読めなかったものとして）。
-    kept = {("host", "host.boot"), ("host", "host.maintenance"), ("host", "host.overall_status"), ("host", "host.sensors")}
+    kept = {
+        ("host", "host.boot"), ("host", "host.maintenance"), ("host", "host.overall_status"),
+        ("host", "host.sensors"), ("host", "host.time"), ("host", "host.ntp"),
+    }
     assert {key for key in after.rows if key[0] == "host"} == kept
     for key in kept:
         assert as_utc(after.rows[key].verified_at) == as_utc(before.rows[key].verified_at)
@@ -935,6 +960,7 @@ async def test_sensor_limit_is_twenty_percent_from_its_start_and_before_ninety_f
     class Recorder:
         name = "sensors"
         label = "ホストのセンサー"
+        forget_key = None
         keys = ("host.sensors", "host.sensor", "host.hardware_status")
 
         def read(self, content, hosts, *, deadline):
@@ -1003,6 +1029,7 @@ async def test_vm_states_are_saved_when_config_and_sensors_run_up_to_the_deadlin
     class Sensors:
         name = "sensors"
         label = "ホストのセンサー"
+        forget_key = None
         keys = ("host.sensors", "host.sensor", "host.hardware_status")
 
         def read(self, content, hosts, *, deadline):
@@ -1115,6 +1142,7 @@ async def test_an_invalid_host_read_is_skipped_with_a_warning(monkeypatch, bad):
     class Bad:
         name = "bad"
         label = "誤った読み取り"
+        forget_key = None
         keys = ("host.sensors", "host.sensor", "host.hardware_status")
 
         def read(self, content, hosts, *, deadline):
@@ -1132,7 +1160,6 @@ async def test_an_invalid_host_read_is_skipped_with_a_warning(monkeypatch, bad):
         return observation
 
     monkeypatch.setattr(inventory, "HostSensorRead", lambda **kwargs: Bad())
-    monkeypatch.setattr(inventory, "HOST_EXTRA_KEYS", Bad.keys)
     wire(monkeypatch, state_reader=base)
     await inventory.sync_inventory(require_settings())
     saved = await stored(center)
@@ -1177,6 +1204,231 @@ async def test_cancelling_while_waiting_for_host_reads_still_saves_the_base_obse
         await drain()
 
 
+# --- ホストの時刻と NTP（Issue #565） -----------------------------------------------
+
+
+def _time_page():
+    info = vim.host.DateTimeInfo(
+        ntpConfig=vim.host.NtpConfig(server=["ntp.example.com"]), systemClockProtocol="ntp"
+    )
+    service = vim.host.ServiceInfo(
+        service=[
+            vim.host.Service(key="ntpd", label="NTP", required=False, uninstallable=False,
+                             running=True, policy="on")
+        ]
+    )
+    return Obj(
+        token=None,
+        objects=[
+            Obj(
+                obj=vim.HostSystem("host"),
+                propSet=[
+                    Obj(name="configManager.dateTimeSystem", val=vim.host.DateTimeSystem("dts-host")),
+                    Obj(name="config.dateTimeInfo", val=info),
+                    Obj(name="config.service", val=service),
+                ],
+                missingSet=[],
+            )
+        ],
+    )
+
+
+def _clocks(monkeypatch, *, skew=0.0):
+    calls = []
+
+    def current_time(self):
+        calls.append("CurrentTime")
+        return datetime.now(timezone.utc)
+
+    def query(self):
+        calls.append(("QueryDateTime", self._moId))
+        return datetime.now(timezone.utc) + timedelta(seconds=skew)
+
+    monkeypatch.setattr(vim.ServiceInstance, "CurrentTime", current_time)
+    monkeypatch.setattr(vim.host.DateTimeSystem, "QueryDateTime", query)
+    return calls
+
+
+async def test_time_is_read_last_after_config_and_sensors(monkeypatch, caplog):
+    """止まりうる時刻の問い合わせ（QueryDateTime）を最後に読み、止まったときの巻き添えを時刻だけにする。"""
+    center = await add_center()
+    order = []
+    wire(monkeypatch, state_reader=reader_module.read_entity_states)
+    collector = _sensor_content(monkeypatch, [_health_page("green", 4500), _time_page()])
+    base = collector.RetrievePropertiesEx.side_effect
+    calls = _clocks(monkeypatch, skew=42.0)
+
+    def retrieve(**kwargs):
+        (spec,) = kwargs["specSet"]
+        paths = spec.propSet[0].pathSet
+        assert isinstance(paths, list)
+        order.append(
+            "sensors" if paths == ["runtime.healthSystemRuntime"]
+            else "time" if "config.dateTimeInfo" in paths
+            else "state"
+        )
+        return next(base)
+
+    collector.RetrievePropertiesEx.side_effect = retrieve
+
+    def read_config(*args, **kwargs):
+        order.append("config")
+        return config()
+
+    monkeypatch.setattr(inventory, "read_inventory_config", read_config)
+    settings = require_settings().model_copy(update={"inventory_state_time_enabled": True})
+    with caplog.at_level(logging.INFO, logger=inventory.__name__):
+        await inventory.sync_inventory(settings)
+    assert order == ["state", "config", "sensors", "time"]
+    assert calls == ["CurrentTime", ("QueryDateTime", "dts-host")]
+    rows = await _all_rows(center)
+    time_value = rows["host", "host.time", ""].value
+    assert time_value["exceeds"] is True and 41 < time_value["skew_seconds"] < 43
+    assert rows["host", "host.ntp", ""].value["servers"] == ["ntp.example.com"]
+    assert rows["host", "host.sensor", "id:0.32.0.1"].value["reading"] == 4500
+    saved = await stored(center)
+    assert saved.status.state_last_error is None and saved.status.state_last_warning is None
+    names = [
+        re.search(r" read=(\w+) ", r.getMessage()).group(1)
+        for r in caplog.records
+        if r.getMessage().startswith("inventory host read ")
+    ]
+    assert names == ["sensors", "time"]
+
+
+async def test_time_disabled_makes_no_time_request(monkeypatch):
+    center = await add_center()
+    wire(monkeypatch, state_reader=reader_module.read_entity_states)
+    settings = require_settings().model_copy(
+        update={"inventory_config_enabled": False, "inventory_state_sensors_enabled": False}
+    )
+    collector = _sensor_content(monkeypatch, [])
+    calls = _clocks(monkeypatch)
+    await inventory.sync_inventory(settings)
+    assert collector.RetrievePropertiesEx.call_count == 1 and calls == []
+    rows = await _all_rows(center)
+    assert not any(key in ("host.time", "host.ntp") for _, key, _ in rows)
+    assert (await stored(center)).status.state_last_error is None
+
+
+async def test_host_read_limits_split_the_rest_so_sensors_cannot_starve_time(monkeypatch):
+    """前の読み取り（センサー）が時間を使い切らないよう、0.95T までの残りを読み取りの数で等分した時間も
+    上限にする。"""
+    await add_center()
+    seen = []
+
+    def recorder(name, keys):
+        class Recorder:
+            label = name
+            forget_key = None
+
+            def read(self, content, hosts, *, deadline):
+                seen.append((name, list(hosts), deadline))
+                return reader_module.HostReadOutcome({}, (), datetime.now(timezone.utc), len(hosts), 0)
+
+        Recorder.name = name
+        Recorder.keys = keys
+        return Recorder()
+
+    def base(content, **_):
+        observation = states()
+        host = observation.entities["host"]
+        for key in ("host.sensors", "host.time", "host.ntp"):
+            del host.values[key, ""]
+            host.carry_over.add(key)
+        return observation
+
+    monkeypatch.setattr(inventory, "monotonic", lambda: 7.0)
+    monkeypatch.setattr(
+        inventory, "HostTimeRead", lambda **kwargs: recorder("time", ("host.time", "host.ntp"))
+    )
+    monkeypatch.setattr(
+        inventory,
+        "HostSensorRead",
+        lambda **kwargs: recorder("sensors", ("host.sensors", "host.sensor", "host.hardware_status")),
+    )
+    wire(monkeypatch, state_reader=base)
+    settings = require_settings().model_copy(
+        update={"inventory_sync_timeout_seconds": 100, "inventory_state_time_enabled": True}
+    )
+    await inventory.sync_inventory(settings)
+    # 既定では 2 割（20 秒）が先に効く。
+    assert seen == [("sensors", ["host"], 7.0 + 20), ("time", ["host"], 7.0 + 20)]
+    seen.clear()
+    # 2 割が大きいときは、センサーは 95 秒の半分まで、時刻は残り（時計が進まないので 95 秒）まで。
+    monkeypatch.setattr(inventory, "_HOST_READ_FRACTION", 2.0)
+    await inventory.sync_inventory(settings)
+    assert seen == [("sensors", ["host"], 7.0 + 95 / 2), ("time", ["host"], 7.0 + 95)]
+
+
+async def test_each_host_read_gets_the_hosts_that_carry_its_keys(monkeypatch):
+    await add_center()
+    seen = {}
+
+    class Time(reader_module.HostTimeRead):
+        def read(self, content, hosts, *, deadline):
+            seen["time"] = list(hosts)
+            return reader_module.HostReadOutcome({}, (), datetime.now(timezone.utc), len(hosts), 0)
+
+    def base(content, **_):
+        # センサーは読めた値があり（持ち越さない）、時刻だけを持ち越すホスト。
+        observation = states()
+        host = observation.entities["host"]
+        for key in ("host.time", "host.ntp"):
+            del host.values[key, ""]
+            host.carry_over.add(key)
+        return observation
+
+    sensors = Mock()
+    sensors.name = "sensors"
+    sensors.keys = ("host.sensors", "host.sensor", "host.hardware_status")
+    monkeypatch.setattr(inventory, "HostTimeRead", Time)
+    monkeypatch.setattr(inventory, "HostSensorRead", lambda **kwargs: sensors)
+    wire(monkeypatch, state_reader=base)
+    await inventory.sync_inventory(
+        require_settings().model_copy(update={"inventory_state_time_enabled": True})
+    )
+    assert seen == {"time": ["host"]}
+    sensors.read.assert_not_called()
+
+
+async def test_a_slow_or_failed_time_host_is_read_last_next_time(monkeypatch):
+    await add_center()
+    suspects = []
+
+    class Recorder(reader_module.HostTimeRead):
+        def read(self, content, hosts, *, deadline):
+            suspects.append((self.suspect, self.threshold_seconds, self.order(hosts)))
+            return reader_module.HostReadOutcome(
+                {}, (), datetime.now(timezone.utc), len(hosts), 0, failed=("h01",), deferred=("h00",)
+            )
+
+    def base(content, **_):
+        observation = two_host_base(content)
+        for entity in observation.entities.values():
+            if entity.entity_type == "HostSystem":
+                for key in ("host.time", "host.ntp"):
+                    entity.values.pop((key, ""), None)
+                    entity.carry_over.add(key)
+        return observation
+
+    monkeypatch.setattr(inventory, "_host_read_failures", {})
+    monkeypatch.setattr(inventory, "HostTimeRead", Recorder)
+    wire(monkeypatch, state_reader=base, objects={})
+    settings = require_settings().model_copy(
+        update={
+            "inventory_state_time_enabled": True,
+            "inventory_state_sensors_enabled": False,
+            "inventory_state_time_skew_seconds": 12,
+        }
+    )
+    await inventory.sync_inventory(settings)
+    await inventory.sync_inventory(settings)
+    assert suspects[0] == (frozenset(), 12, ["h00", "h01"])
+    assert suspects[1][0] == frozenset({"h00", "h01"})
+    # センサーの失敗の記憶とは分ける。
+    assert set(inventory._host_read_failures) == {(next(iter(inventory._host_read_failures))[0], "time")}
+
 
 async def test_remembered_failures_are_forgotten_when_read_or_old(monkeypatch):
     """失敗したホストは、読めたら忘れ、最後に失敗してから一定の時間が過ぎても忘れる。"""
@@ -1198,3 +1450,22 @@ async def test_remembered_failures_are_forgotten_when_read_or_old(monkeypatch):
     (read,) = await inventory._host_reads(require_settings(), center.id)
     assert read.suspect == frozenset({"new"})
     assert inventory._host_read_failures[center.id, "sensors"] == {"new": now}
+
+
+async def test_remembered_time_failures_are_forgotten_separately_from_sensors(monkeypatch):
+    """時刻の失敗・遅かったホストの記憶にも 1 時間の忘却が効き、センサーの記憶とは混ざらない。"""
+    center = await add_center()
+    now = datetime.now(timezone.utc)
+    old = now - inventory.HOST_READ_SUSPECT_TTL - timedelta(minutes=1)
+    monkeypatch.setattr(
+        inventory,
+        "_host_read_failures",
+        {(center.id, "time"): {"old": old, "slow": now}, (center.id, "sensors"): {"s": now}},
+    )
+    settings = require_settings().model_copy(
+        update={"inventory_state_time_enabled": True, "inventory_state_sensors_enabled": False}
+    )
+    (read,) = await inventory._host_reads(settings, center.id)
+    assert read.name == "time" and read.suspect == frozenset({"slow"})
+    assert inventory._host_read_failures[center.id, "time"] == {"slow": now}
+    assert inventory._host_read_failures[center.id, "sensors"] == {"s": now}

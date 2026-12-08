@@ -253,6 +253,31 @@ def mock_host_sensors(*, fan_health: str = "green") -> dict[tuple[str, str], Sta
     }
 
 
+def mock_host_time(*, drifting: bool) -> dict[tuple[str, str], StateValue]:
+    """ホストの時刻の差と NTP の設定（正規化の measure_skew・normalize_ntp と同じ形。Issue #565）。
+
+    ``drifting`` のホストは、時刻がしきい値（30 秒）を超えて進み、NTP のサービスが止まっている
+    （要注意のホストの API に必ず 1 台出る）。
+    """
+    return {
+        ("host.time", ""): {
+            "skew_seconds": 42.5 if drifting else 0.06,
+            "round_trip_seconds": 0.05,
+            "uncertainty_seconds": 0.03,
+            "exceeds": drifting,
+            "threshold_seconds": 30,
+        },
+        ("host.ntp", ""): {
+            "protocol": "ntp",
+            "servers": ["ntp1.example.com", "ntp2.example.com"],
+            "server_count": 2,
+            "running": not drifting,
+            "policy": "off" if drifting else "on",
+            "ptp_running": None,
+        },
+    }
+
+
 def _vm_state(
     *, powered_on: bool, snapshots: int, tools_stopped: bool = False
 ) -> dict[tuple[str, str], StateValue]:
@@ -315,6 +340,8 @@ def mock_entity_states(
                         if with_sensors
                         else {("host.sensors", ""): MOCK_SENSORS_UNAVAILABLE}
                     ),
+                    # 2 台目のホストは時刻がずれ、NTP が止まっている（要注意のホストの例）。
+                    **mock_host_time(drifting=not with_sensors),
                 },
                 # 情報が無いホストは、要素のキーを持ち越す（正規化と同じ）。
                 carry_over=set() if with_sensors else {"host.sensor", "host.hardware_status"},

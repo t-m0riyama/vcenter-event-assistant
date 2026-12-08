@@ -658,8 +658,9 @@ async def test_screenshot_e2e_seed_entity_states_have_current_values_and_one_cha
         vc = (await session.scalars(select(VCenter).where(VCenter.name == SCREENSHOT_VCENTER_NAME))).one()
         state = await session.get(InventorySyncState, vc.id)
         rows = (await session.scalars(select(InventoryEntityState))).all()
-        # ホストは 5 キー。1 台目だけがセンサー 3 つとハードウェアの状態 2 つを持ち、データストアは 2 つ。
-        assert len(rows) == len(SCREENSHOT_VMS) * 4 + len(SCREENSHOT_HOSTS) * 5 + 5 + 2
+        # ホストは 7 キー（時刻と NTP を含む）。1 台目だけがセンサー 3 つとハードウェアの状態 2 つを持ち、
+        # データストアは 2 つ。
+        assert len(rows) == len(SCREENSHOT_VMS) * 4 + len(SCREENSHOT_HOSTS) * 7 + 5 + 2
         change, fan = (
             await session.scalars(
                 select(InventoryEntityStateChange).order_by(InventoryEntityStateChange.key.desc())

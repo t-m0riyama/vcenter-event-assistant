@@ -42,7 +42,7 @@ import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from time import monotonic
 from typing import Any, Protocol
 
@@ -91,6 +91,21 @@ HOST_SENSOR_PATHS: tuple[str, ...] = ("runtime.healthSystemRuntime",)
 # pyVmomi の列挙値（vim.host.NumericSensorInfo.SensorType）に無いもの（vcsim の system・
 # Processors など）も記録する。実機の道具（--sensors）の出力を見て足す。
 NON_HARDWARE_SENSOR_TYPES = frozenset({"software components"})
+# 時刻の読み取りの前段（NTP の設定と、時刻を問い合わせる窓口）。ホストを明示した要求で読む。
+HOST_TIME_PATHS: tuple[str, ...] = (
+    "configManager.dateTimeSystem",
+    "config.dateTimeInfo",
+    "config.service",
+)
+# 記録する NTP サーバーの数の上限（件数は上限を超えても数える）。名前は _cut で 200 文字まで。
+MAX_NTP_SERVERS = 16
+# 1 台の時刻の問い合わせにこの秒数を超えてかかったホストは、次の回は後に回す（ほかのホストを待たせない）。
+SLOW_HOST_SECONDS = 5.0
+# 基準（vCenter の時刻）からこの秒数がたったら、同じページの中でも読み直す（手元の単調時計と
+# vCenter の時計の進み方の差を積み上げない）。
+REFERENCE_MAX_AGE_SECONDS = 10.0
+# 丸め（小数 2 桁）の半分。差がしきい値からこの幅の内なら、表示としきい値の判定が食い違うので決めない。
+_ROUNDING_BAND_SECONDS = 0.005
 
 _CONNECTION = "runtime.connectionState"
 _TEMPLATE = "summary.config.template"
@@ -107,8 +122,10 @@ _HEALTH = "runtime.healthSystemRuntime"
 VM_KEYS = ("vm.power", "vm.tools", "vm.heartbeat", "vm.snapshots")
 _STATE_TYPES = frozenset({"VirtualMachine", "HostSystem", "Datastore"})
 HOST_SENSOR_KEYS = ("host.sensors", "host.sensor", "host.hardware_status")
+# Issue #565: ホストと vCenter の時刻の差、NTP の設定（計画書 3.8）。
+HOST_TIME_KEYS = ("host.time", "host.ntp")
 # 追加の読み取り（HostStateRead）が値にするキー。基本の観測は接続中のホストでも持ち越しにしておく。
-HOST_EXTRA_KEYS = HOST_SENSOR_KEYS
+HOST_EXTRA_KEYS = (*HOST_TIME_KEYS, *HOST_SENSOR_KEYS)
 HOST_CARRIED_KEYS = (
     "host.boot",
     "host.maintenance",
@@ -597,6 +614,8 @@ class HostReadOutcome:
     elements: int
     # 読もうとして失敗したホスト（1 台ずつの読み直しでも失敗した）。次の回は後に回す。
     failed: tuple[str, ...] = ()
+    # 読めたが遅かったホスト（時刻の問い合わせ。Issue #565）。値は使い、次の回は失敗と同じく後に回す。
+    deferred: tuple[str, ...] = ()
 
 
 class HostStateRead(Protocol):
@@ -607,13 +626,17 @@ class HostStateRead(Protocol):
     - ``read`` は読み取りのスレッドで、構成の後に呼ぶ。``hosts`` は基本の観測で接続中だった
       ホストの moid。``deadline``（``monotonic`` の時刻）を過ぎたら、読み終えた分までを返す。
       失敗は例外にせず、警告にして返す（観測は成功のまま、読めなかったキーは持ち越す）。
-    - Issue #565（ホストの時刻・証明書・ライセンス）は、同じ形のクラスを足して、そのキーを
+    - ホストごとに読むもの（Issue #565 のホストの時刻など）は、同じ形のクラスを足して、そのキーを
       ``HOST_EXTRA_KEYS`` に加える。
+    - ``forget_key`` は、前回失敗したホストの記憶を消してよい印のキー。そのキーが ``HostPatch.keys``
+      にあるホストだけを忘れる（None なら、patch のあるホストを忘れる）。時刻は NTP だけ読めた回が
+      あるので ``host.time``。
     """
 
     name: str
     label: str
     keys: tuple[str, ...]
+    forget_key: str | None
 
     def read(self, content: Any, hosts: Sequence[str], *, deadline: float) -> HostReadOutcome: ...
 
@@ -935,6 +958,7 @@ class HostSensorRead:
     name: str = "sensors"
     label: str = "ホストのセンサー"
     keys: tuple[str, ...] = HOST_SENSOR_KEYS
+    forget_key: str | None = None
 
     def order(self, hosts: Iterable[str]) -> list[str]:
         """読む順。前回読めた時刻の古い順で、前回失敗したホスト（``suspect``）は最後。
@@ -991,6 +1015,408 @@ class HostSensorRead:
         return pages.outcome(
             complete=result.complete, error=result.error, failed=result.failed
         )
+
+
+# --- ホストの時刻と NTP（Issue #565、計画書 3.8） ---------------------------------------
+
+_DTS = "configManager.dateTimeSystem"
+_DTI = "config.dateTimeInfo"
+_SERVICE = "config.service"
+
+
+def _service(services: Any, key: str) -> Any:
+    for item in getattr(services, "service", None) or []:
+        if getattr(item, "key", None) == key:
+            return item
+    return None
+
+
+def _flag(value: Any) -> bool | None:
+    return None if value is None else bool(value)
+
+
+def normalize_ntp(row: PropertyRow) -> StateValue | None:
+    """``host.ntp`` の値。missingSet に入ったパスがあれば None（持ち越す）。
+
+    - ``config.dateTimeInfo`` が応答に無い（vcsim）ときは、サーバーを不明（None）にする。
+      サーバーが無い（``[]``）とは区別する。``ntpConfig`` が無いときは ``[]``。
+    - サーバーの名前は制御文字を除いて 200 文字で切り、空の名前は数えない。報告の順に
+      ``MAX_NTP_SERVERS`` 件まで記録し、件数（``server_count``）は上限を超えても数える。
+    - ``ntpd`` のサービスが無いときは、動作と方針を不明（None）にする。
+    - PTP（``systemClockProtocol``・``ptpd`` のサービス）を残し、PTP で合わせているホストの
+      NTP サーバーが空でも要注意にしない（属性は版によって無いので getattr で読む）。
+    """
+    if _DTI in row.missing or _SERVICE in row.missing:
+        return None
+    info = row.props.get(_DTI)
+    protocol: str | None = None
+    # StateValue の list は不変（list[str] を入れられない）ので、要素の型を広げておく。
+    servers: list[Any] | None = None
+    count: int | None = None
+    if info is not None:
+        protocol = _cut(getattr(info, "systemClockProtocol", None)) or None
+        ntp = getattr(info, "ntpConfig", None)
+        names = [
+            name
+            for name in (_cut(item) for item in list(getattr(ntp, "server", None) or []))
+            if name
+        ]
+        servers, count = names[:MAX_NTP_SERVERS], len(names)
+    services = row.props.get(_SERVICE)
+    ntpd = _service(services, "ntpd")
+    ptpd = _service(services, "ptpd")
+    return {
+        "protocol": protocol,
+        "servers": servers,
+        "server_count": count,
+        "running": _flag(getattr(ntpd, "running", None)),
+        "policy": _cut(getattr(ntpd, "policy", None)),
+        "ptp_running": _flag(getattr(ptpd, "running", None)),
+    }
+
+
+@dataclass(frozen=True)
+class ClockReference:
+    """vCenter の時刻（``CurrentTime``）と、それを問い合わせた往復の中点の単調時計。"""
+
+    at: datetime
+    # 往復の中点（monotonic）と、往復の半分（中点からのずれの最大）。
+    mid: float
+    half: float
+
+
+def _round2(value: float) -> float:
+    # round(-0.004, 2) は -0.0。0.0 を足すと符号の無い 0.0 になる。
+    return round(value, 2) + 0.0
+
+
+def measure_skew(
+    host_now: datetime,
+    reference: ClockReference,
+    started: float,
+    ended: float,
+    *,
+    threshold: int,
+) -> StateValue | None:
+    """ホストの時刻と vCenter の時刻の差（正ならホストが進んでいる）。信用できない回は None。
+
+    vCenter の時刻は、基準（``reference``）から手元の単調時計で進めて、ホストの呼び出しの往復の
+    中点の時刻を推定する（``reference.at + (中点 - reference.mid)``）。ホストが時刻を読んだのは
+    往復のどこかなので、不確かさは「ホストの往復の半分 + 基準の往復の半分」。
+
+    - 差の絶対値がしきい値から不確かさの幅（0.005 秒以上。丸めた表示と判定を食い違わせない）の内に
+      ある回は、超えたかを決めない。往復が長くても、差がしきい値から十分遠ければ記録する（往復の
+      長さだけで捨てると、しきい値が小さい設定で全ホストが毎回持ち越しになるため）。
+    - 数値は小数 2 桁に丸め、``-0.0`` は ``0.0`` にする。
+    - 時刻帯の無い時刻は UTC とみなす（``as_utc``）。ほかの時刻帯は UTC に直して比べる。
+    超えたか（``exceeds``）は丸める前の差で決める。
+    """
+    host_mid = (started + ended) / 2
+    round_trip = ended - started
+    uncertainty = round_trip / 2 + reference.half
+    vcenter_at = reference.at + timedelta(seconds=host_mid - reference.mid)
+    skew = (as_utc(host_now) - as_utc(vcenter_at)).total_seconds()
+    if abs(abs(skew) - threshold) <= max(uncertainty, _ROUNDING_BAND_SECONDS):
+        return None
+    return {
+        "skew_seconds": _round2(skew),
+        "round_trip_seconds": _round2(round_trip),
+        "uncertainty_seconds": _round2(uncertainty),
+        "exceeds": abs(skew) > threshold,
+        "threshold_seconds": threshold,
+    }
+
+
+def vcenter_clock(content: Any) -> datetime:
+    """vCenter の時刻（``ServiceInstance.CurrentTime``。System.View の権限）。"""
+    stub = content.propertyCollector._stub
+    return vim.ServiceInstance("ServiceInstance", stub).CurrentTime()
+
+
+def host_clock(content: Any, dts_moid: str) -> datetime:
+    """ホストの時刻（``HostDateTimeSystem.QueryDateTime``。System.Read の権限）。
+
+    vCenter がホストに問い合わせるので、1 台ずつの呼び出しになる（PropertyCollector でまとめられない）。
+    """
+    stub = content.propertyCollector._stub
+    return vim.host.DateTimeSystem(dts_moid, stub).QueryDateTime()
+
+
+class _TimePages:
+    """時刻の読み取りの状態。前段のページごとに NTP を正規化し、そのページのホストの時刻を問い合わせる。
+
+    pyVmomi の値は持ち続けず、時刻の窓口の moid（文字列）だけをページの間で使う。
+    """
+
+    def __init__(self, read: HostTimeRead, content: Any, hosts: Sequence[str], deadline: float):
+        self.read = read
+        self.content = content
+        self.hosts = list(hosts)
+        self.rank = {moid: index for index, moid in enumerate(read.order(hosts))}
+        self.deadline = deadline
+        self.responded: set[str] = set()
+        self.ntp: dict[str, StateValue] = {}
+        self.time: dict[str, StateValue] = {}
+        self.attempted: set[str] = set()
+        self.no_dts: set[str] = set()
+        self.server_skipped: set[str] = set()
+        self.server_error: BaseException | None = None
+        self.failed: dict[str, BaseException] = {}
+        self.deferred: list[str] = []
+        self.untrusted = self.ntp_failed = self.naive = 0
+        self.consecutive = 0
+        self.time_error: BaseException | None = None
+        self.timed_out = False
+
+    def add(self, rows: Iterable[PropertyRow]) -> None:
+        # 前段の要求が途中で失敗して 1 台ずつ読み直されても、同じホストを 2 回問い合わせない。
+        fresh = sorted(
+            (row for row in rows if row.ref._moId not in self.responded),
+            key=lambda row: self.rank.get(row.ref._moId, len(self.rank)),
+        )
+        targets: list[tuple[str, str]] = []
+        for row in fresh:
+            moid = row.ref._moId
+            self.responded.add(moid)
+            try:
+                ntp = normalize_ntp(row)
+            except Exception:
+                logger.warning("host ntp normalization failed", exc_info=True)
+                self.ntp_failed += 1
+                ntp = None
+            if ntp is not None:
+                self.ntp[moid] = ntp
+            dts = None if _DTS in row.missing else getattr(row.props.get(_DTS), "_moId", None)
+            if dts is None:
+                self.no_dts.add(moid)
+            else:
+                targets.append((moid, str(dts)))
+        self._query(targets)
+
+    def _reference(self) -> ClockReference | None:
+        started = monotonic()
+        try:
+            at = self.read.server_clock(self.content)
+        except Exception as exc:
+            logger.info("vcenter clock failed error=%s", _fault_name(exc))
+            self.server_error = exc
+            return None
+        ended = monotonic()
+        return ClockReference(as_utc(at), (started + ended) / 2, (ended - started) / 2)
+
+    def _query(self, targets: list[tuple[str, str]]) -> None:
+        if not targets or self.time_error is not None or self.timed_out:
+            return
+        reference = None if self.server_error is not None else self._reference()
+        if reference is None:
+            self.server_skipped.update(moid for moid, _ in targets)
+            return
+        for index, (moid, dts) in enumerate(targets):
+            if monotonic() >= self.deadline:
+                self.timed_out = True
+                return
+            if monotonic() - reference.mid >= REFERENCE_MAX_AGE_SECONDS:
+                reference = self._reference()
+                if reference is None:
+                    self.server_skipped.update(rest for rest, _ in targets[index:])
+                    return
+            self.attempted.add(moid)
+            started = monotonic()
+            try:
+                host_now = self.read.host_clock(self.content, dts)
+            except Exception as exc:
+                self.failed[moid] = exc
+                self.consecutive += 1
+                if self.consecutive >= HOST_READ_MAX_CONSECUTIVE_FAILURES:
+                    self.time_error = exc
+                    return
+                continue
+            ended = monotonic()
+            self.consecutive = 0
+            if ended - started > SLOW_HOST_SECONDS:
+                self.deferred.append(moid)
+            if host_now.tzinfo is None:
+                self.naive += 1
+            value = measure_skew(
+                host_now, reference, started, ended, threshold=self.read.threshold_seconds
+            )
+            if value is None:
+                self.untrusted += 1
+            else:
+                self.time[moid] = value
+
+    def outcome(self, *, complete: bool, error: BaseException | None) -> HostReadOutcome:
+        complete = complete and not self.timed_out
+        error = error or self.time_error
+        patches: dict[str, HostPatch] = {}
+        for moid in self.responded:
+            values: dict[tuple[str, str], StateValue] = {}
+            if moid in self.ntp:
+                values["host.ntp", ""] = self.ntp[moid]
+            if moid in self.time:
+                values["host.time", ""] = self.time[moid]
+            if values:
+                patches[moid] = HostPatch(frozenset(key for key, _ in values), values)
+        pending = len(
+            set(self.hosts)
+            - self.attempted
+            - self.no_dts
+            - self.server_skipped
+            - set(self.failed)
+        )
+        warnings: list[str] = []
+        if self.server_error is not None and self.server_skipped:
+            warnings.append(
+                f"vCenter の時刻を読めなかったため（{_fault_name(self.server_error)}）、"
+                f"{len(self.server_skipped)} 台のホストの時刻の差は前回の値を引き継ぎました。"
+            )
+        if error is not None:
+            warnings.append(
+                f"ホストの時刻を読めませんでした（{_fault_name(error)}）。"
+                f"{pending} 台のホストは前回の値を引き継ぎました。"
+            )
+        elif pending:
+            warnings.append(
+                f"時刻の応答に無かったホストが {pending} 台あり、前回の値を引き継ぎました。"
+                if complete
+                else f"ホストの時刻の読み取りが上限の時間を超えたため、{pending} 台のホストは"
+                "前回の値を引き継ぎました（次の回はこれらのホストから読みます）。"
+            )
+        if self.failed:
+            names = "・".join(sorted({_fault_name(exc) for exc in self.failed.values()}))
+            warnings.append(
+                f"ホストの時刻を読めなかったホストが {len(self.failed)} 台あり（{names}）、"
+                "前回の値を引き継ぎました（次の回は後に回します）。"
+            )
+        if self.no_dts:
+            warnings.append(
+                f"時刻の窓口（dateTimeSystem）が無いホストが {len(self.no_dts)} 台あり、"
+                "時刻の差は前回の値を引き継ぎました。"
+            )
+        if self.untrusted:
+            warnings.append(
+                "時刻の差がしきい値に近く、往復の時間による誤差の内にあるため、しきい値を超えたかを"
+                f"決められなかったホストが {self.untrusted} 台あり、前回の値を引き継ぎました。"
+            )
+        if self.ntp_failed:
+            warnings.append(
+                f"NTP の設定を正規化できなかったホストが {self.ntp_failed} 台あり、"
+                "前回の値を引き継ぎました。"
+            )
+        if self.naive:
+            # 実機（vCenter 8.0.3）は UTC の時刻帯つきで返す。時刻帯の無い返り方はログだけにする。
+            logger.info("host time without timezone read as UTC hosts=%d", self.naive)
+        if self.deferred:
+            logger.info("host time slow hosts=%d", len(self.deferred))
+        return HostReadOutcome(
+            patches=patches,
+            warnings=tuple(warnings),
+            finished_at=utcnow(),
+            hosts=len(self.hosts),
+            elements=0,
+            failed=tuple(self.failed),
+            deferred=tuple(self.deferred),
+        )
+
+
+@dataclass
+class HostTimeRead:
+    """ホストの時刻の差（``host.time``）と NTP の設定（``host.ntp``）の追加の読み取り。
+
+    1. 前段: ``HOST_TIME_PATHS`` を 20 台ずつの要求で読み（``read_host_pages``）、NTP を正規化する。
+    2. 後段: そのページのホストごとに ``QueryDateTime`` を問い合わせ、ページの初めに読んだ vCenter の
+       時刻（``CurrentTime``）と比べる（``measure_skew``）。
+
+    読む順はセンサーと同じ（前回 ``host.time`` を読めた時刻の古い順、前回失敗・遅かったホストは最後に
+    1 台ずつ）。問い合わせの前ごとに ``deadline`` を見る。1 台の失敗は ``failed`` にして次のホストへ
+    進み、続けて 3 台失敗したら打ち切る。1 台の問い合わせが ``SLOW_HOST_SECONDS`` を超えたら
+    ``deferred`` にする。問い合わせの途中では止められない（ソケットの時間切れまで待つ）。
+    """
+
+    threshold_seconds: int = 30
+    last_read: Mapping[str, datetime] = field(default_factory=dict)
+    suspect: frozenset[str] = frozenset()
+    server_clock: Callable[[Any], datetime] = vcenter_clock
+    host_clock: Callable[[Any, str], datetime] = host_clock
+    name: str = "time"
+    label: str = "ホストの時刻と NTP の設定"
+    keys: tuple[str, ...] = HOST_TIME_KEYS
+    forget_key: str | None = "host.time"
+
+    def order(self, hosts: Iterable[str]) -> list[str]:
+        return sorted(
+            hosts,
+            key=lambda moid: (
+                moid in self.suspect,
+                as_utc(self.last_read.get(moid, _NEVER)),
+                moid,
+            ),
+        )
+
+    def read(self, content: Any, hosts: Sequence[str], *, deadline: float) -> HostReadOutcome:
+        """健全なホストを 20 台ずつ読み、その後に suspect（前回失敗・遅かったホスト）を 1 台ずつ読む。
+
+        suspect の取り分はセンサーと同じ（``HOST_READ_SUSPECT_SHARE``）。時刻の読み取りは、前段の
+        ページを受け取るたびにそのページのホストへ 1 台ずつ問い合わせる（``_TimePages.add``）ので、
+        健全なホストの段の期限（前段の要求と、ホストごとの問い合わせの前の確かめの両方）を上限までの
+        残りの ``1 - HOST_READ_SUSPECT_SHARE`` にし、残りを suspect に使う。suspect は 1 台の問い合わせが
+        遅い・失敗したホストなので、健全なホストに混ぜず、時間を分けて読む。健全なホストを読み切れ
+        なかった回でも suspect は読む。打ち切り（続けて 3 台の失敗・前段の接続の失敗）と vCenter の
+        時刻の失敗のときは読まない（``result.error``・``_TimePages.time_error``・``server_error``）。
+        続けての失敗の数は suspect の段の前に 0 に戻す（健全な段の最後の失敗と suspect の 1 台目の失敗を
+        続けて数えて打ち切らない）。
+        """
+        healthy_deadline = deadline
+        ordered = self.order(hosts)
+        healthy = [moid for moid in ordered if moid not in self.suspect]
+        suspects = [moid for moid in ordered if moid in self.suspect]
+        if suspects:
+            healthy_deadline = deadline - (deadline - monotonic()) * HOST_READ_SUSPECT_SHARE
+        pages = _TimePages(self, content, hosts, healthy_deadline)
+        try:
+            result = read_host_pages(
+                content, healthy, HOST_TIME_PATHS, deadline=healthy_deadline, on_page=pages.add
+            )
+            if (
+                suspects
+                and result.error is None
+                and pages.time_error is None
+                and pages.server_error is None
+            ):
+                healthy_complete = result.complete and not pages.timed_out
+                # 健全なホストの段の「上限超え」は suspect の段の問い合わせを止めない。
+                pages.deadline, pages.timed_out = deadline, False
+                pages.consecutive = 0
+                rest = read_host_pages(
+                    content,
+                    suspects,
+                    HOST_TIME_PATHS,
+                    deadline=deadline,
+                    on_page=pages.add,
+                    page_size=1,
+                )
+                result.failed.update(rest.failed)
+                result.complete = healthy_complete and rest.complete
+                result.error = rest.error
+            elif suspects and pages.server_error is not None:
+                # vCenter の時刻を読めなかった回は、suspect も時刻を問い合わせずに持ち越す。
+                pages.server_skipped.update(suspects)
+        except Exception as exc:
+            return pages.outcome(complete=False, error=exc)
+        for moid, exc in result.failed.items():
+            pages.failed.setdefault(moid, exc)
+        return pages.outcome(complete=result.complete, error=result.error)
+
+
+def read_time_rows(
+    content: Any, hosts: Sequence[str], *, deadline: float, threshold_seconds: int
+) -> tuple[HostReadOutcome, float]:
+    """道具（``scripts/probe_entity_state.py --time``）用。本体と同じ読み取りで、かかった秒数も返す。"""
+    started = monotonic()
+    outcome = HostTimeRead(threshold_seconds=threshold_seconds).read(
+        content, hosts, deadline=deadline
+    )
+    return outcome, monotonic() - started
 
 
 def read_health_rows(

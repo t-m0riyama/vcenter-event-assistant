@@ -37,7 +37,8 @@ NOW = datetime(2026, 12, 8, tzinfo=timezone.utc)
 JST = timezone(timedelta(hours=9))
 VM_KEYS = {"vm.power", "vm.tools", "vm.heartbeat", "vm.snapshots"}
 HOST_SENSOR_KEYS = {"host.sensors", "host.sensor", "host.hardware_status"}
-HOST_KEYS = {"host.boot", "host.maintenance", "host.connection", "host.overall_status", *HOST_SENSOR_KEYS}
+HOST_EXTRA_KEYS = {"host.time", "host.ntp", *HOST_SENSOR_KEYS}
+HOST_KEYS = {"host.boot", "host.maintenance", "host.connection", "host.overall_status", *HOST_EXTRA_KEYS}
 
 
 def tree(created, *children):
@@ -130,7 +131,7 @@ def test_connected_powered_on_vm_and_host_are_recorded_as_read():
         ("host.overall_status", ""): {"status": "green"},
     }
     # センサーは別の要求で読む。読む前は持ち越しで始まる（Issue #561）。
-    assert host.carry_over == HOST_SENSOR_KEYS and not host.cleared
+    assert host.carry_over == HOST_EXTRA_KEYS and not host.cleared
 
 
 def test_pyvmomi_enum_values_become_plain_strings():

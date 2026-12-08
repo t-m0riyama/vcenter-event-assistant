@@ -49,6 +49,9 @@ HOST_KEYS = {
     "host.connection",
     "host.overall_status",
     *HOST_SENSOR_KEYS,
+    # Issue #565: 時刻と NTP も、切断中のホストでは持ち越す。
+    "host.time",
+    "host.ntp",
 }
 
 

@@ -217,6 +217,8 @@
   - `host.sensor`（センサー）: `{"name", "type", "health", "reading", "unit_modifier", "base_units", "rate_units"}`。`reading` は `currentReading` の生の整数で、実際の値は `reading × 10^unit_modifier`。読み値は観測のたびに新しくなるが、変化の行は `health` が変わったときだけ作る。
   - `host.hardware_status`（ハードウェアの状態）: `{"category": "memory"|"cpu"|"storage", "name", "status"}`。
   - 値が 1,024 バイトを超えた `host.sensor`・`host.hardware_status` は、`truncated` が真で、値は `{"truncated": true, "name"（先頭 64 文字）, "type", "health"}`（ハードウェアは `"category", "status"`）の要約になる。
+  - `host.time`（ホストの時刻の差。Issue #565）: `{"skew_seconds": float, "round_trip_seconds": float, "uncertainty_seconds": float, "exceeds": bool, "threshold_seconds": int}`。`skew_seconds` は「ホスト − vCenter」（正ならホストが進んでいる）で、往復の中点で補正し、不確かさは往復の半分の和。`exceeds` は読んだときのしきい値（`threshold_seconds`）を超えたか。数値は小数 2 桁（`-0.0` は出さない）で毎回新しくなるが、変化の行は `exceeds` が変わったときだけ作る。差がしきい値から `max(uncertainty_seconds, 0.005)` 秒の内の回は、超えたかを決められないので記録せず前回の値を持ち越す（`carried_over`）。往復が長いだけでは捨てず、差がしきい値から十分遠ければ記録する。
+  - `host.ntp`（NTP の設定）: `{"protocol": "ntp"|"ptp"|null, "servers": [str]|null, "server_count": int|null, "running": bool|null, "policy": str|null, "ptp_running": bool|null}`。`servers` は 16 件まで（`server_count` は全数）。`null` は不明（`config.dateTimeInfo` を返さない、`ntpd` のサービスが無い）で、`[]`（サーバー無し）と区別する。値が 1,024 バイトを超えると `servers` を null にした要約（`truncated` が真）になる。サーバーの名前は構成の差分と同じく viewer 以上の API にだけ返し、LLM には渡さない。
   - 画面の zod のスキーマ（`frontend/src/api/schemas/inventory.ts`）は `value` を任意の JSON として受けるので、形を足しても変えなくてよい。
 - `GET /api/inventory/entity-state-changes` は `entity_moid` が必須。任意の `key`（1〜64 文字）でキーを絞れる（規則に無いキーは 422。省くと全キー）。任意の `from` と `to` の扱い（両方の省略、片方だけ・`from > to` の 422、`from = to` の 200）は構成の差分と同じで、両方を省略すると、現在時刻から `INVENTORY_STATE_RETENTION_DAYS` を引いた時刻から、現在時刻と `last_success_at` の遅い方までを使う。`changed_after < to` かつ `observed_at > from` の変化を、観測時刻と ID の降順で 200 件ずつ返し、続きがあれば `next_cursor` を返す（次の要求の `cursor` に渡す。読めないカーソルは 422）。`total` はページに分ける前の件数。`recorded_since` は `first_success_at` と保持期限の遅い方。各項目は `kind`（`change`・`reboot`・`removed`・`summary`。センサーとハードウェアの状態で 1 回に 20 件を超える要素が消えたときは、`element` が空で `new_value = {"removed": 件数}` の `summary` の行 1 つにまとめる）、変更前後の JSON 値（切り詰めた行は `truncated` が真で文字列）、再起動の時刻 `occurred_at`（ホストの時計。期間の判定には使わない）、観測区間を持つ。
 - `GET /api/inventory/attention/vms` は任意の `reason`（`tools_not_running`・`tools_not_installed`・`heartbeat_red`・`snapshot_old`）で絞る。VM ごとに 1 行で、`reasons`、電源・Tools・ハートビート・スナップショットの値、4 つのキーのうち最も古い `verified_at`、どれかのキーが持ち越しなら真の `carried_over` を返す。並びは名前と moid の順で、200 件ずつ `next_cursor` で続きを取る。`counts` は `reason` で絞る前の理由ごとの VM の数、`total` は絞った後の件数。`snapshot_age_days` は判定に使った日数。条件は次のとおり（値は JSON の中にあるため、vCenter の VM の行を読んでアプリの側で判定する）。
@@ -225,6 +227,12 @@
   - `heartbeat_red`: 電源が入っていて、ハートビートが `red`。`yellow`・`gray`・報告なし（`null`）は含めない。
   - `snapshot_old`: 電源の状態を問わず、最も古いスナップショットの作成日時が `INVENTORY_STATE_SNAPSHOT_AGE_DAYS` 日より前。
   - 電源の判定は `reason`（`powered_off`）ではなく `vm.power` で行う。一時停止（`suspended`）の VM はハートビートが `gray` のまま記録されるが、Tools とハートビートの理由には入らない。電源の行が無い VM も入らない。
+- `GET /api/inventory/attention/hosts`（Issue #565）は、要注意のホストを `attention/vms` と同じ形（`status` と収集の状態の列、`counts`、`items`、`total`、`next_cursor`。名前と moid の順に 200 件ずつ。読めないカーソル・規則に無い `reason` は 422、無い vCenter は 404、viewer 以上）で返す。`time_skew_seconds` は今の設定（`INVENTORY_STATE_TIME_SKEW_SECONDS`）。各項目は `reasons`、`skew_seconds`・`threshold_seconds`・`time_exceeds`（`host.time`。読めていなければ null）、`ntp_protocol`・`ntp_servers`・`ntp_server_count`・`ntp_running`・`ntp_policy`・`ptp_running`（`host.ntp`）、2 キーのうち古い `verified_at`、どちらかが持ち越しなら真の `carried_over`。任意の `reason` は次の 3 つ（並びもこの順。センサーなどの理由は後で足せる。証明書とライセンスの期限は vCenter 単位の別の一覧にする）。
+  - `time_skew`: 記録した `host.time` の `exceeds` が真。判定は読んだときのしきい値で決めた値で行い、設定を変えても次の読み取りまで変わらない。
+  - `ntp_no_servers`: `host.ntp` の `servers` が `[]`、または `server_count` が 0。
+  - `ntp_not_running`: サーバーがあり（`servers` が空でない、または `server_count` が 1 以上）、`running` が false。
+  - 値が要約（`servers: null`）になっても `server_count` で判定する。`servers` も `server_count` も null（不明）のときは、どちらの理由も付けない。
+  - NTP の 2 つは、PTP で合わせているホスト（`protocol` が `ptp`、または `ptp_running` が真）には付けない。
 
 影響範囲は、収集アカウントで見えた範囲を示す。時刻は関係の変化を観測した時点を表す。管理対象が一時的に見えなくなり、その後また見えた場合は、見えなかった期間を管理対象の状態からは判定できない。
 
