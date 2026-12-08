@@ -1458,6 +1458,47 @@
   margin: 0 0 var(--spacing-1);
 }
 
+/* 裏付けの候補は 1 行ずつ。行全体がチェックボックスの名前で、収まらない分は省いて title で全文を見せる（Issue #544）。 */
+.timeline-evidence__candidates {
+  gap: 0;
+  margin-bottom: var(--spacing-2);
+}
+
+.timeline-evidence__candidate {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  min-height: 36px;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.timeline-evidence__candidate > input {
+  flex: none;
+  margin: 0;
+}
+
+.timeline-evidence__candidate-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.timeline-evidence__add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-1) var(--spacing-3);
+  margin: 0 0 var(--spacing-3);
+}
+
+@media (max-width: 768px) {
+  .timeline-evidence__candidate {
+    min-height: 44px;
+  }
+}
+
 .timeline-evidence__list .timeline-link {
   max-width: 100%;
   white-space: normal;

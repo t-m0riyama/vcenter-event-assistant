@@ -2,7 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { INCIDENT_DETAIL, INCIDENT_ID, INCIDENT_LIST, INCIDENT_TITLE, SNAPSHOT_ID } from '../../test/incidentFixtures'
-import { IncidentLinkButton, IncidentLinkDialogProvider } from './IncidentLinkDialog'
+import { IncidentLinkBatchButton, IncidentLinkButton, IncidentLinkDialogProvider, type LinkBatchItem } from './IncidentLinkDialog'
 
 const api = vi.hoisted(() => ({
   listIncidents: vi.fn(),
@@ -134,5 +134,55 @@ describe('IncidentLinkDialogProvider の onLinked', () => {
     fireEvent.click(dialog.getByRole('button', { name: '追加' }))
     await dialog.findByRole('alert')
     expect(onLinked).not.toHaveBeenCalled()
+  })
+})
+
+describe('まとめて追加する（Issue #544）', () => {
+  const events = { kind: 'events', items: [{ id: 1, occurred_at: '2026-03-22T00:10:00Z' }], label: '障害パターン' } as const
+  const alerts = { kind: 'alerts', items: [{ id: 2, occurred_at: '2026-03-22T00:20:00Z' }], label: 'CPU 高負荷' } as const
+  const batch: LinkBatchItem[] = [
+    { source: events, summary: '障害パターン「A」', notice: '22 件のうち、先頭の 20 件を追加します' },
+    { source: alerts, summary: '最初の兆候「B」' },
+  ]
+  const BatchButton = () => <IncidentLinkBatchButton batch={batch}>まとめて追加</IncidentLinkBatchButton>
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    HTMLDialogElement.prototype.showModal ??= function showModal(this: HTMLDialogElement) { this.open = true }
+    api.listIncidents.mockResolvedValue(INCIDENT_LIST)
+  })
+
+  it('新しく作るときは 1 件目と一緒に作り、2 件目以降を作ったインシデントへ順に追加する', async () => {
+    api.createIncident.mockResolvedValue({
+      incident: INCIDENT_DETAIL,
+      link_results: { events: [{ id: 1, result: 'added', link_id: 1 }], alerts: [], snapshots: [] },
+    })
+    api.addIncidentLinks.mockResolvedValue({ added: 1, results: [{ id: 2, result: 'added', link_id: 2 }] })
+    const onLinked = vi.fn()
+    render(<IncidentLinkDialogProvider active onLinked={onLinked}><BatchButton /></IncidentLinkDialogProvider>)
+    fireEvent.click(screen.getByRole('button', { name: 'まとめて追加' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'インシデントに追加', description: '障害パターン「A」 最初の兆候「B」' }))
+    expect(dialog.getByText('「障害パターン」: 22 件のうち、先頭の 20 件を追加します')).toBeInTheDocument()
+    await submitLink(dialog, true)
+    expect(await dialog.findByRole('status')).toHaveTextContent('選んだ 2 件の候補を追加しました。')
+    expect(api.createIncident).toHaveBeenCalledExactlyOnceWith({ title: '件名', events: events.items })
+    expect(api.addIncidentLinks).toHaveBeenCalledExactlyOnceWith(INCIDENT_DETAIL.id, alerts)
+    expect(onLinked.mock.calls).toEqual([
+      [{ incidentId: INCIDENT_DETAIL.id, source: events, created: true }],
+      [{ incidentId: INCIDENT_DETAIL.id, source: alerts, created: false }],
+    ])
+  })
+
+  it('1 件目で失敗したら何も紐付けず、入力を残して理由を出す', async () => {
+    api.addIncidentLinks.mockRejectedValue(new Error('失敗しました'))
+    const onLinked = vi.fn()
+    render(<IncidentLinkDialogProvider active onLinked={onLinked}><BatchButton /></IncidentLinkDialogProvider>)
+    fireEvent.click(screen.getByRole('button', { name: 'まとめて追加' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'インシデントに追加' }))
+    await submitLink(dialog, false)
+    expect(await dialog.findByRole('alert')).toHaveTextContent('失敗しました')
+    expect(api.addIncidentLinks).toHaveBeenCalledTimes(1)
+    expect(onLinked).not.toHaveBeenCalled()
+    expect(dialog.getByRole('button', { name: '追加' })).toBeInTheDocument()
   })
 })

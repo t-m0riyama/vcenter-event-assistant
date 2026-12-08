@@ -8590,6 +8590,130 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(sent).toHaveBeenCalledWith({ items })
     }
 
+    /** 裏付けの候補を 1 件選び、「選んだ 1 件をインシデントに追加」で送る（Issue #544）。 */
+    const expectCandidateLinkRequest = async (summary: string, items: unknown[]) => {
+      const sent = vi.fn()
+      harness.extra.set(`/api/incidents/${INCIDENT_ID}/events`, (_url, init) => {
+        sent(JSON.parse(String(init?.body)))
+        return jsonResponse({ added: 1, results: [{ id: 12, result: 'added', link_id: 1 }] })
+      })
+      harness.extra.set('/api/incidents?', () => jsonResponse(INCIDENT_LIST))
+      const list = within(screen.getByRole('list', { name: '裏付けとして追加する候補' }))
+      fireEvent.click(list.getByRole('checkbox', { name: summary }))
+      fireEvent.click(screen.getByRole('button', { name: '選んだ 1 件をインシデントに追加' }))
+      const dialog = screen.getByRole('dialog', { name: 'インシデントに追加', description: summary })
+      const picker = within(dialog)
+      expect(picker.getByText(summary)).toBeVisible()
+      await picker.findByRole('option', { name: INCIDENT_TITLE })
+      fireEvent.change(picker.getByRole('combobox', { name: '未解決のインシデント' }), { target: { value: INCIDENT_ID } })
+      fireEvent.click(picker.getByRole('button', { name: '追加' }))
+      expect(await picker.findByText('選んだ 1 件の候補を追加しました。')).toBeVisible()
+      expect(sent).toHaveBeenCalledWith({ items })
+    }
+
+    describe('裏付けの候補を選んでまとめて追加する（Issue #544）', () => {
+      const candidateList = () => within(screen.getByRole('list', { name: '裏付けとして追加する候補' }))
+      const addSelected = (count: number) => screen.getByRole('button', { name: `選んだ ${count} 件をインシデントに追加` })
+      const openAndPick = async () => {
+        const dialog = within(screen.getByRole('dialog', { name: 'インシデントに追加' }))
+        await dialog.findByRole('option', { name: INCIDENT_TITLE })
+        fireEvent.change(dialog.getByRole('combobox', { name: '未解決のインシデント' }), { target: { value: INCIDENT_ID } })
+        fireEvent.click(dialog.getByRole('button', { name: '追加' }))
+        return dialog
+      }
+
+      it('候補を 1 行ずつのチェックボックスにし、選んだ件数をボタンと状態の文で示す。0 件では押せない', async () => {
+        setup()
+        renderTimeline()
+        await answer(0, result())
+        const list = candidateList()
+        expect(list.getAllByRole('listitem')).toHaveLength(3)
+        expect(list.queryByRole('button')).not.toBeInTheDocument()
+        const empty = addSelected(0)
+        expect(empty).toBeDisabled()
+        expect(empty).toHaveAccessibleDescription('追加する候補を選んでください')
+        const evidence = within(screen.getByRole('region', { name: 'インシデントに記録' }))
+        // 0 件の理由はボタンの説明に出すので、状態の文は空にして重ねない。
+        expect(evidence.getByRole('status')).toBeEmptyDOMElement()
+        // 名前（読み上げ）は区別に要る全文を持つ。
+        fireEvent.click(list.getByRole('checkbox', { name: /^障害パターン「ホストの切断の繰り返し」・esx-pattern・vc-pattern・.*先頭イベント ID 11$/ }))
+        fireEvent.click(list.getByRole('checkbox', { name: /^最初の兆候/ }))
+        expect(addSelected(2)).toBeEnabled()
+        expect(evidence.getByRole('status')).toHaveTextContent('2 件を選んでいます')
+      })
+
+      it('選んだ候補を 1 回の操作で順に送り、それぞれの結果と証跡を残す（イベントとアラートの API は今のまま）', async () => {
+        setup()
+        renderTimeline()
+        const data = result()
+        const alertFirst = data.items[1]
+        await answer(0, { ...data, highlights: { ...data.highlights, first_signal: alertFirst } })
+        const events = vi.fn()
+        const alerts = vi.fn()
+        harness.extra.set(`/api/incidents/${INCIDENT_ID}/events`, (_url, init) => {
+          const body = JSON.parse(String(init?.body)) as { items: { id: number }[] }
+          events(body)
+          return jsonResponse({ added: body.items.length, results: body.items.map(({ id }) => ({ id, result: 'added', link_id: id })) })
+        })
+        harness.extra.set(`/api/incidents/${INCIDENT_ID}/alerts`, (_url, init) => {
+          alerts(JSON.parse(String(init?.body)))
+          return jsonResponse({ added: 0, results: [{ id: 2, result: 'already_linked' }] })
+        })
+        harness.extra.set('/api/incidents?', () => jsonResponse(INCIDENT_LIST))
+        for (const checkbox of candidateList().getAllByRole('checkbox')) fireEvent.click(checkbox)
+        fireEvent.click(addSelected(3))
+        const dialog = await openAndPick()
+        expect(await dialog.findByText('選んだ 3 件の候補を追加しました。')).toBeVisible()
+        expect(dialog.getByText(`「${DETECTED_PATTERN.title}」: 3 件を追加しました`)).toBeVisible()
+        expect(dialog.getByText('「CPU 高負荷: 発火」: 1 件はすでに紐付いています')).toBeVisible()
+        expect(events).toHaveBeenCalledTimes(2)
+        expect(alerts).toHaveBeenCalledWith({ items: [{ id: 2, occurred_at: alertFirst.timestamp_utc }] })
+        fireEvent.click(dialog.getByRole('button', { name: '閉じる' }))
+        const linked = within(await screen.findByRole('list', { name: 'この画面から追加した証跡' }))
+        expect(linked.getAllByRole('listitem')).toHaveLength(3)
+      })
+
+      it('途中で通信が切れたら止め、追加できた候補・反映が分からない候補・送らなかった候補を分けて知らせ、再送させない', async () => {
+        setup()
+        renderTimeline()
+        await answer(0, result())
+        let call = 0
+        harness.extra.set(`/api/incidents/${INCIDENT_ID}/events`, () => {
+          call += 1
+          if (call === 2) throw new TypeError('Failed to fetch')
+          return jsonResponse({ added: 1, results: [{ id: 11, result: 'added', link_id: 1 }] })
+        })
+        harness.extra.set('/api/incidents?', () => jsonResponse(INCIDENT_LIST))
+        for (const checkbox of candidateList().getAllByRole('checkbox')) fireEvent.click(checkbox)
+        fireEvent.click(addSelected(3))
+        const dialog = await openAndPick()
+        expect(await dialog.findByText('一部の候補を追加できませんでした。')).toBeVisible()
+        expect(dialog.getByText(`「${DETECTED_PATTERN.title}」: 1 件を追加しました`)).toBeVisible()
+        expect(dialog.getByText(/^「VM の構成変更」: 送信に失敗しました。/)).toBeVisible()
+        expect(dialog.getByText('「VmPoweredOffEvent」: 送っていません')).toBeVisible()
+        expect(call).toBe(2)
+        expect(dialog.queryByRole('button', { name: '追加' })).not.toBeInTheDocument()
+        expect(dialog.getByRole('status')).toHaveTextContent('一部の候補を追加できませんでした。')
+        fireEvent.click(dialog.getByRole('button', { name: '閉じる' }))
+        expect(within(await screen.findByRole('list', { name: 'この画面から追加した証跡' })).getAllByRole('listitem')).toHaveLength(1)
+      })
+
+      it('選んだ候補が新しい結果に無くなったら、選んだ数から外す', async () => {
+        setup()
+        renderTimeline()
+        await answer(0, result())
+        fireEvent.click(candidateList().getByRole('checkbox', { name: /^障害パターン/ }))
+        fireEvent.click(candidateList().getByRole('checkbox', { name: /^最初の兆候/ }))
+        fireEvent.click(within(investigationHeader()).getByRole('button', { name: '更新' }))
+        // 読み込み中は前の結果の候補と選択を残す。
+        expect(addSelected(2)).toBeEnabled()
+        const data = result()
+        await answer(1, { ...data, highlights: { ...data.highlights, detected_patterns: [], detected_patterns_total: 0 } })
+        expect(addSelected(1)).toBeEnabled()
+        expect(candidateList().getByRole('checkbox', { name: /^最初の兆候/ })).toBeChecked()
+      })
+    })
+
     it.each([
       ['構成変更', config, '22 件のうち、先頭の 20 件を追加します'],
       ['検知した障害パターン', DETECTED_PATTERN, undefined],
@@ -8682,9 +8806,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(evidence.queryByRole('link')).not.toBeInTheDocument()
       const at = `${formatIsoInTimeZone(DETECTED_PATTERN.first_utc, 'UTC')} ～ ${formatIsoInTimeZone(DETECTED_PATTERN.last_utc, 'UTC')}`
       const summary = `障害パターン「${DETECTED_PATTERN.title}」・esx-pattern・vc-pattern・デバイスを特定できません・${at}・1 件・先頭イベント ID 12`
-      await expectLinkRequest(list, [{ id: 12, occurred_from: DETECTED_PATTERN.first_utc, occurred_to: DETECTED_PATTERN.last_utc }], undefined, {
-        buttonDescription: summary, dialogDescription: summary,
-      })
+      await expectCandidateLinkRequest(summary, [{ id: 12, occurred_from: DETECTED_PATTERN.first_utc, occurred_to: DETECTED_PATTERN.last_utc }])
       const linked = await evidence.findByRole('list', { name: 'この画面から追加した証跡' })
       expect(linked).toHaveTextContent(DETECTED_PATTERN.title)
       expect(within(linked).getByRole('link', { name: `インシデントを開く（ID ${INCIDENT_ID}）` })).toHaveAttribute('href', incidentHash(INCIDENT_ID))
@@ -8712,7 +8834,8 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       renderTimeline()
       await answer(0, result())
       const candidates = within(screen.getByRole('list', { name: '裏付けとして追加する候補' }))
-      const add = candidates.getByRole('button', { name: 'インシデントに追加', description: /最初の兆候/ })
+      fireEvent.click(candidates.getByRole('checkbox', { name: /^最初の兆候/ }))
+      const add = screen.getByRole('button', { name: '選んだ 1 件をインシデントに追加' })
       for (const { id, title } of [incident, second]) {
         harness.extra.set(`/api/incidents/${id}/events`, () => jsonResponse({
           added: 1, results: [{ id: 1, result: 'added', link_id: 1 }],
@@ -8751,9 +8874,14 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(reason).toBeVisible()
       expect(reason.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
       expect(list).not.toHaveTextContent(VIEWER_REASON)
-      const buttons = within(list).getAllByRole('button', action)
-      expect(buttons).toHaveLength(3)
-      buttons.forEach((button) => expectViewerButton(button, reason))
+      const checkboxes = within(list).getAllByRole('checkbox')
+      expect(checkboxes).toHaveLength(3)
+      checkboxes.forEach((checkbox) => {
+        expect(checkbox).toBeDisabled()
+        expect(checkbox.getAttribute('aria-describedby')?.split(/\s+/)).toContain(reason.id)
+      })
+      expect(within(list).queryByRole('button')).not.toBeInTheDocument()
+      expectViewerButton(evidence.getByRole('button', { name: '選んだ 0 件をインシデントに追加' }), reason)
       expectViewerButton(screen.getByRole('button', { name: 'この範囲をチャットで分析' }))
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
       expect(onOpenInChat).not.toHaveBeenCalled()
@@ -9808,7 +9936,8 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       loadDraft()
       await waitFor(() => expect(harness.calls).toHaveLength(2))
       const candidates = within(screen.getByRole('list', { name: '裏付けとして追加する候補' }))
-      fireEvent.click(candidates.getByRole('button', { name: 'インシデントに追加', description: /障害パターン/ }))
+      fireEvent.click(candidates.getByRole('checkbox', { name: /^障害パターン/ }))
+      fireEvent.click(screen.getByRole('button', { name: '選んだ 1 件をインシデントに追加' }))
       const dialog = within(screen.getByRole('dialog', { name: 'インシデントに追加' }))
       await dialog.findByRole('option', { name: INCIDENT_TITLE })
       fireEvent.change(dialog.getByRole('combobox', { name: '未解決のインシデント' }), { target: { value: INCIDENT_ID } })
