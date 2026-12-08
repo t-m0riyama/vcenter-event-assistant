@@ -169,12 +169,24 @@ export function createTimelineColumnTracker({ header, getHeading, isLoading, isC
    */
   let workbenchAnchor: TimelineColumnAnchor | null = null
   const workbenchColumns = () => Array.from(header.parentElement?.querySelectorAll<HTMLElement>('.timeline-workbench__column') ?? [])
-  /** 列の中の位置（縮めた・開いたときに、列の高さの変化でブラウザが末尾に丸める前の値を知るため）。 */
-  let columnScrollTops = new Map<HTMLElement, number>()
+  /**
+   * 列の中の位置。`intended` は丸める前の位置で、縮めた・開いたときに先頭（0）や末尾に丸められて失った量を覚える
+   * （縮めて開き直すと元の位置に戻すため）。`actual` はそのときの実際の位置で、利用者が列を動かしたら覚えを捨てる。
+   */
+  let columnPositions = new Map<HTMLElement, { intended: number; actual: number }>()
+  /** 利用者が動かしていなければ丸める前の位置、動かしていれば今の位置。 */
+  const intendedScrollTop = (column: HTMLElement) => {
+    const recorded = columnPositions.get(column)
+    if (!recorded) return column.scrollTop
+    const max = column.scrollHeight - column.clientHeight
+    // 列の高さが変わると、ブラウザが先に丸めることもある（丸めだけで変わったときも覚えを使う）。
+    const untouched = column.scrollTop === recorded.actual || column.scrollTop === Math.max(0, Math.min(recorded.intended, max))
+    return untouched ? recorded.intended : column.scrollTop
+  }
   const measureWorkbench = () => {
     const columns = workbenchColumns()
     workbenchAnchor = columns[0] ? measureTimelineColumn(columns[0], header) : null
-    columnScrollTops = new Map(columns.map((column) => [column, column.scrollTop]))
+    columnPositions = new Map(columns.map((column) => [column, { intended: intendedScrollTop(column), actual: column.scrollTop }]))
   }
   let anchor: TimelineColumnAnchor | null = null
   /** 見出しが縮む前の、接していたときの差と、そのときのページの位置。 */
@@ -233,11 +245,11 @@ export function createTimelineColumnTracker({ header, getHeading, isLoading, isC
     if (attached) restoreTimelineColumn(attached, header)
     if (attached) {
       for (const column of workbenchColumns()) {
-        // 列が伸びると、ブラウザは末尾にいた列の位置を先に丸める。丸めだけで変わったなら、丸める前の値から送る。
-        const recorded = columnScrollTops.get(column)
+        // 先頭や末尾で送りきれなかった量も覚えておき、逆向きに送るときに足し戻す（縮めて開き直すと元の位置に戻る）。
+        const intended = intendedScrollTop(column) + heightChange
         const max = column.scrollHeight - column.clientHeight
-        const before = recorded !== undefined && column.scrollTop === Math.max(0, Math.min(recorded, max)) ? recorded : column.scrollTop
-        column.scrollTop = Math.max(0, Math.min(max, before + heightChange))
+        column.scrollTop = Math.max(0, Math.min(max, intended))
+        columnPositions.set(column, { intended, actual: column.scrollTop })
       }
     }
     remeasure()

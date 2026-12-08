@@ -477,6 +477,76 @@ describe('createTimelineColumnTracker', () => {
       }
     })
 
+    describe('列が先頭の近くにあり、縮めた分を送りきれないとき', () => {
+      const condense = (page: { condensed: boolean; headerHeight: number; columnTop: number }, tracker: { syncHeader(): void }) => {
+        page.condensed = true
+        page.headerHeight -= 130
+        page.columnTop -= 130
+        tracker.syncHeader()
+      }
+      const expand = (page: { condensed: boolean; headerHeight: number; columnTop: number }, tracker: { syncHeader(): void }) => {
+        page.condensed = false
+        page.headerHeight += 130
+        page.columnTop += 130
+        tracker.syncHeader()
+      }
+
+      it('開き直すと元の位置に戻り、4 回繰り返しても進まない', () => {
+        const { page, tracker, gap, column, cleanup } = trackedPage({ headingVisible: true, withBand: true })
+        try {
+          column.scrollTop = 40
+          tracker.remember()
+          for (let i = 0; i < 4; i++) {
+            condense(page, tracker)
+            expect(gap()).toBe(2)
+            expect(column.scrollTop).toBe(0)
+            expand(page, tracker)
+            expect(gap()).toBe(2)
+            expect(column.scrollTop).toBe(40)
+          }
+        } finally {
+          cleanup()
+        }
+      })
+
+      it('既定のアンカーの戻しが次の scroll の通知で届いても、開き直すと元の位置に戻る', () => {
+        const { page, tracker, column, cleanup } = trackedPage({ headingVisible: true, withBand: true })
+        try {
+          column.scrollTop = 40
+          tracker.remember()
+          for (let i = 0; i < 2; i++) {
+            condense(page, tracker)
+            page.scrollY -= 130
+            page.columnTop += 130
+            tracker.pageScrolled()
+            expect(column.scrollTop).toBe(0)
+            expand(page, tracker)
+            page.scrollY += 130
+            page.columnTop -= 130
+            tracker.pageScrolled()
+            expect(column.scrollTop).toBe(40)
+          }
+        } finally {
+          cleanup()
+        }
+      })
+
+      it('縮めている間に利用者が列を動かしたら、送りきれなかった分は足し戻さない', () => {
+        const { page, tracker, column, cleanup } = trackedPage({ headingVisible: true, withBand: true })
+        try {
+          column.scrollTop = 40
+          tracker.remember()
+          condense(page, tracker)
+          expect(column.scrollTop).toBe(0)
+          column.scrollTop = 20
+          expand(page, tracker)
+          expect(column.scrollTop).toBe(150)
+        } finally {
+          cleanup()
+        }
+      })
+    })
+
     it('既定のアンカーの戻しが ResizeObserver のあと（次の scroll の通知）で届いても、列を見出しのすぐ下に戻す', () => {
       const { page, tracker, gap, column, cleanup } = trackedPage({ headingVisible: true, withBand: true })
       try {
