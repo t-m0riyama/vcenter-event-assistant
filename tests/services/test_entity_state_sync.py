@@ -52,6 +52,13 @@ from vcenter_event_assistant.settings_binding import require_settings
 
 T0 = datetime(2026, 12, 8, tzinfo=timezone.utc)
 T1 = T0 + timedelta(minutes=10)
+SENSORS_UNAVAILABLE = {
+    "available": False,
+    "runtime": True,
+    "numeric_sensors": 0,
+    "hardware_elements": None,
+    "dropped": 0,
+}
 OBJECTS = {
     "vm": InventoryObjectData("VirtualMachine", "vm"),
     "host": InventoryObjectData("HostSystem", "host"),
@@ -91,7 +98,10 @@ def states(start=T0, *, power="poweredOn", instance="instance", entities=None):
                     ("host.boot", ""): {"boot_time": "2026-12-01T03:00:00Z"},
                     ("host.maintenance", ""): {"in_maintenance": False},
                     ("host.connection", ""): {"connection_state": "connected"},
+                    ("host.overall_status", ""): {"status": "green"},
+                    ("host.sensors", ""): SENSORS_UNAVAILABLE,
                 },
+                carry_over={"host.sensor", "host.hardware_status"},
             ),
         }
     return EntityStateObservation(instance, start, start + timedelta(seconds=1), entities)
@@ -174,7 +184,7 @@ async def test_states_are_read_after_relations_and_saved_with_relations_and_conf
     await inventory.sync_inventory(require_settings())
     saved = await stored(center)
     assert order == ["state", "config"]
-    assert len(saved.rows) == 7 and not saved.changes
+    assert len(saved.rows) == 9 and not saved.changes
     assert saved.relations and saved.config == {("host", "host_build")}
     assert saved.status.state_last_success_at is not None
     assert saved.status.state_last_failure_at is None
@@ -221,7 +231,7 @@ async def test_state_deadline_is_twenty_percent_and_config_deadline_is_unchanged
     seen = {}
     monkeypatch.setattr(inventory, "monotonic", lambda: 7.0)
 
-    def read_states(content, *, share_deadline, deadline):
+    def read_states(content, *, share_deadline, deadline, sensors):
         seen["state"] = (share_deadline, deadline)
         return states()
 
@@ -257,7 +267,7 @@ async def test_state_share_is_capped_by_the_config_deadline(monkeypatch):
 
     monkeypatch.setattr(inventory, "monotonic", monotonic)
 
-    def read_states(content, *, share_deadline, deadline):
+    def read_states(content, *, share_deadline, deadline, sensors):
         seen.append((share_deadline, deadline))
         return states()
 
@@ -285,7 +295,7 @@ async def test_states_are_saved_even_when_config_exhausts_the_deadline(monkeypat
             5,
         )
         saved = await stored(center)
-        assert len(saved.rows) == 7
+        assert len(saved.rows) == 9
         assert saved.status.state_last_error is None and saved.status.state_last_success_at is not None
         assert saved.status.config_last_error == "ConfigReadTimeout: 構成の読み取りがタイムアウトしました。"
         assert saved.status.last_success_at is not None
@@ -368,7 +378,7 @@ async def test_states_are_read_when_config_is_disabled_and_skipped_when_both_are
     read_config.assert_not_called()
     read_states.assert_called_once()
     saved = await stored(center)
-    assert len(saved.rows) == 7 and not saved.config
+    assert len(saved.rows) == 9 and not saved.config
     assert saved.status.config_last_error is None
 
     read_states.reset_mock()
@@ -423,7 +433,7 @@ async def test_empty_state_read_is_a_failure_when_relations_saw_vms_or_hosts(mon
     wire(monkeypatch, state_reader=lambda content, **_: states(entities={}))
     await inventory.sync_inventory(require_settings())
     saved = await stored(center)
-    assert len(saved.rows) == 7
+    assert len(saved.rows) == 9
     assert saved.status.state_last_error == "EntityStateReadMissing: 状態の読み取り結果を受け取れませんでした。"
 
 
@@ -491,14 +501,26 @@ async def test_mock_mode_saves_states_and_changes_at_the_slot_boundary(monkeypat
     relations = mock_inventory(T0)
     vms = [moid for moid, obj in relations.objects.items() if obj.entity_type == "VirtualMachine"]
     hosts = [moid for moid, obj in relations.objects.items() if obj.entity_type == "HostSystem"]
-    assert len(saved.rows) == len(vms) * 4 + len(hosts) * 3
+    datastores = [moid for moid, obj in relations.objects.items() if obj.entity_type == "Datastore"]
+    async with session_scope() as session:
+        count = len((await session.scalars(
+            select(InventoryEntityState).where(InventoryEntityState.vcenter_id == center.id)
+        )).all())
+    # ホストは 5 キー。1 台目だけがセンサー 3 つとハードウェアの状態 2 つを持つ（Issue #561）。
+    assert count == len(vms) * 4 + len(hosts) * 5 + 5 + len(datastores)
     assert not saved.changes and saved.status.state_last_success_at is not None
+    assert saved.status.state_object_count == len(vms) + len(hosts)
 
     monkeypatch.setattr(inventory, "utcnow", lambda: T0 + timedelta(minutes=30))
     await inventory.sync_inventory(settings)
     changes = (await stored(center)).changes
-    assert {change.key for change in changes} == {"vm.power", "vm.tools", "vm.heartbeat", "vm.snapshots"}
-    assert {change.moid for change in changes} == {"vm-mock-02"}
+    assert {change.key for change in changes} == {
+        "vm.power", "vm.tools", "vm.heartbeat", "vm.snapshots", "host.sensor"
+    }
+    assert {change.moid for change in changes} == {"vm-mock-02", hosts[0]}
+    (fan,) = [change for change in changes if change.key == "host.sensor"]
+    assert json.loads(fan.old_value)["health"] == "green"
+    assert json.loads(fan.new_value)["health"] == "yellow"
     connect.assert_not_called()
 
 
@@ -509,7 +531,7 @@ def test_mock_states_follow_the_relation_targets_and_normalized_shapes():
     assert set(observation.entities) == {
         moid
         for moid, obj in relations.objects.items()
-        if obj.entity_type in {"VirtualMachine", "HostSystem"}
+        if obj.entity_type in {"VirtualMachine", "HostSystem", "Datastore"}
     }
     later = mock_entity_states(T0 + timedelta(minutes=30), observation=relations)
     off = later.entities["vm-mock-02"].values
@@ -578,6 +600,9 @@ async def test_state_reply_past_its_share_inside_the_deadline_is_saved_with_a_wa
         saved.status.state_last_warning,
     ), saved.status.state_last_warning
     assert "VM が 1 台あり" in saved.status.state_last_warning
+    # センサーは取り分を使い切った後なので読まず、警告を残す（Issue #561）。
+    assert "センサーの読み取りが取り分の時間を超えたため、1 台のホストは" in saved.status.state_last_warning
+    assert collector.RetrievePropertiesEx.call_count == 1
 
 
 async def test_state_read_logs_seconds_and_counts(monkeypatch, caplog):
@@ -588,7 +613,7 @@ async def test_state_read_logs_seconds_and_counts(monkeypatch, caplog):
     (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("inventory state read ")]
     assert re.fullmatch(
         rf"inventory state read vcenter_id={center.id} elapsed_seconds=\d+\.\d share_seconds=\d+\.\d "
-        r"vms=1 hosts=1",
+        r"vms=1 hosts=1 datastores=0 sensors=0",
         line,
     ), line
 
@@ -625,8 +650,181 @@ async def test_targets_missing_from_the_state_reply_keep_their_rows(monkeypatch)
     await inventory.sync_inventory(require_settings())
     after = await stored(center)
     # ホストの行は消さずに引き継ぐ。接続の状態だけは規則どおり消す（読めなかったものとして）。
-    assert {key for key in after.rows if key[0] == "host"} == {("host", "host.boot"), ("host", "host.maintenance")}
-    for key in (("host", "host.boot"), ("host", "host.maintenance")):
+    kept = {("host", "host.boot"), ("host", "host.maintenance"), ("host", "host.overall_status"), ("host", "host.sensors")}
+    assert {key for key in after.rows if key[0] == "host"} == kept
+    for key in kept:
         assert as_utc(after.rows[key].verified_at) == as_utc(before.rows[key].verified_at)
     assert after.status.state_last_error is None
     assert "ホストが 1 台あり" in after.status.state_last_warning
+
+
+# --- ホストのセンサー（Issue #561）。本物の読み取り・正規化・保存を通す --------------
+
+
+def _sensor_content(monkeypatch, health_pages):
+    """VM とホストの状態の要求（1 回目）と、センサーの要求（2 回目以降）に答える偽の vCenter。"""
+
+    def prop(name, val):
+        return Obj(name=name, val=val)
+
+    main = Obj(
+        token=None,
+        objects=[
+            Obj(
+                obj=vim.HostSystem("host"),
+                propSet=[
+                    prop("name", "host"),
+                    prop("runtime.connectionState", "connected"),
+                    prop("runtime.bootTime", T0),
+                    prop("runtime.inMaintenanceMode", False),
+                    prop("overallStatus", "yellow"),
+                ],
+                missingSet=[],
+            ),
+            Obj(
+                obj=vim.VirtualMachine("vm"),
+                propSet=[
+                    prop("name", "vm"),
+                    prop("summary.config.template", False),
+                    prop("runtime.connectionState", "connected"),
+                    prop("runtime.powerState", "poweredOn"),
+                    prop("guest.toolsRunningStatus", "guestToolsRunning"),
+                    prop("guest.toolsVersionStatus2", "guestToolsCurrent"),
+                    prop("guestHeartbeatStatus", "green"),
+                ],
+                missingSet=[],
+            ),
+        ],
+    )
+    collector = Mock()
+    collector.RetrievePropertiesEx.side_effect = [main, *health_pages]
+    view_manager = Mock()
+    view_manager.CreateContainerView.return_value = vim.view.ContainerView("view-1")
+    content = Obj(
+        rootFolder=vim.Folder("folder-1"),
+        propertyCollector=collector,
+        viewManager=view_manager,
+        about=Obj(instanceUuid="instance"),
+    )
+    monkeypatch.setattr(vim.view.ContainerView, "Destroy", lambda self: None)
+    monkeypatch.setattr(inventory, "connect_vcenter", lambda **kwargs: Obj(RetrieveContent=lambda: content))
+    return collector
+
+
+def _health_page(health="green", reading=4500):
+    sensor = vim.host.NumericSensorInfo(
+        name="CPU1 Temp",
+        healthState=vim.ElementDescription(key=health, label="L", summary="S"),
+        currentReading=reading,
+        unitModifier=-2,
+        baseUnits="Degrees C",
+        sensorType="temperature",
+        id="0.32.0.1",
+    )
+    value = vim.host.HealthStatusSystem.Runtime(
+        systemHealthInfo=vim.host.SystemHealthInfo(numericSensorInfo=[sensor]),
+    )
+    return Obj(
+        token=None,
+        objects=[
+            Obj(
+                obj=vim.HostSystem("host"),
+                propSet=[Obj(name="runtime.healthSystemRuntime", val=value)],
+                missingSet=[],
+            )
+        ],
+    )
+
+
+async def _all_rows(center):
+    async with session_scope() as session:
+        rows = await session.scalars(
+            select(InventoryEntityState).where(InventoryEntityState.vcenter_id == center.id)
+        )
+        return {(row.moid, row.key, row.element): row for row in rows}
+
+
+async def test_sync_reads_sensors_and_overall_status_and_keeps_only_state_changes(monkeypatch):
+    center = await add_center()
+    wire(monkeypatch, state_reader=reader_module.read_entity_states)
+    settings = require_settings().model_copy(update={"inventory_config_enabled": False})
+    collector = _sensor_content(monkeypatch, [_health_page("green", 4500)])
+    await inventory.sync_inventory(settings)
+    rows = await _all_rows(center)
+    assert rows["host", "host.overall_status", ""].value == {"status": "yellow"}
+    assert rows["host", "host.sensor", "id:0.32.0.1"].value["reading"] == 4500
+    assert rows["host", "host.sensors", ""].value["available"] is True
+    assert collector.RetrievePropertiesEx.call_count == 2
+
+    # 読み値だけが変わった回は、変化の行を作らずに今の値だけを新しくする。
+    _sensor_content(monkeypatch, [_health_page("green", 4700)])
+    await inventory.sync_inventory(settings)
+    rows = await _all_rows(center)
+    assert rows["host", "host.sensor", "id:0.32.0.1"].value["reading"] == 4700
+    assert (await stored(center)).changes == []
+
+    # 状態が変わった回は、変化の行が 1 つ。
+    _sensor_content(monkeypatch, [_health_page("red", 9000)])
+    await inventory.sync_inventory(settings)
+    (change,) = (await stored(center)).changes
+    assert (change.key, change.element) == ("host.sensor", "id:0.32.0.1")
+    assert json.loads(change.new_value)["health"] == "red"
+    status = (await stored(center)).status
+    assert status.state_last_error is None and status.state_last_warning is None
+
+
+async def test_sync_records_a_host_without_sensor_information_as_success(monkeypatch):
+    center = await add_center()
+    wire(monkeypatch, state_reader=reader_module.read_entity_states)
+    settings = require_settings().model_copy(update={"inventory_config_enabled": False})
+    empty = Obj(
+        token=None,
+        objects=[
+            Obj(
+                obj=vim.HostSystem("host"),
+                propSet=[
+                    Obj(
+                        name="runtime.healthSystemRuntime",
+                        val=vim.host.HealthStatusSystem.Runtime(
+                            systemHealthInfo=vim.host.SystemHealthInfo(numericSensorInfo=[])
+                        ),
+                    )
+                ],
+                missingSet=[],
+            )
+        ],
+    )
+    _sensor_content(monkeypatch, [empty])
+    await inventory.sync_inventory(settings)
+    rows = await _all_rows(center)
+    assert rows["host", "host.sensors", ""].value == SENSORS_UNAVAILABLE
+    assert not any(key in {"host.sensor", "host.hardware_status"} for _, key, _ in rows)
+    status = (await stored(center)).status
+    assert status.state_last_error is None and status.state_last_warning is None
+
+
+async def test_sync_with_sensors_disabled_makes_no_sensor_request(monkeypatch):
+    center = await add_center()
+    wire(monkeypatch, state_reader=reader_module.read_entity_states)
+    settings = require_settings().model_copy(
+        update={"inventory_config_enabled": False, "inventory_state_sensors_enabled": False}
+    )
+    collector = _sensor_content(monkeypatch, [])
+    await inventory.sync_inventory(settings)
+    assert collector.RetrievePropertiesEx.call_count == 1
+    rows = await _all_rows(center)
+    assert rows["host", "host.overall_status", ""].value == {"status": "yellow"}
+    assert not any(key.startswith("host.sensor") for _, key, _ in rows)
+    assert (await stored(center)).status.state_last_error is None
+
+
+async def test_sync_sensor_failure_is_a_warning_not_a_state_failure(monkeypatch):
+    center = await add_center()
+    wire(monkeypatch, state_reader=reader_module.read_entity_states)
+    settings = require_settings().model_copy(update={"inventory_config_enabled": False})
+    _sensor_content(monkeypatch, [vmodl.query.InvalidProperty(name="runtime.healthSystemRuntime")])
+    await inventory.sync_inventory(settings)
+    saved = await stored(center)
+    assert saved.status.state_last_error is None
+    assert ("host", "host.boot") in saved.rows
+    assert "ホストのセンサーを読めませんでした（InvalidProperty）" in saved.status.state_last_warning

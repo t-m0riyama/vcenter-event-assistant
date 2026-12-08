@@ -1,10 +1,12 @@
 """登録済みの vCenter で VM とホストの状態を読み、パス・件数・大きさ・時間だけを表示する。
 
 Issue #564 の PR B（計画書 docs/plans/2026-12-08-entity-state.md の 9 章）。
+Issue #561 で、ホストとデータストアの overallStatus と、``--sensors`` でホストのセンサー
+（runtime.healthSystemRuntime）の件数・種類・状態の分布・大きさ・時間を足した（計画書 3.7 節）。
 - 本体のチェックアウト（.env と DB があるところ）を作業ディレクトリにして動かす。
 - vCenter にもアプリの DB にも書き込まない（DB は読み取り専用で開く）。
-- 対象の名前、moid、スナップショットの名前、ホスト名は出さない。値は既知の列挙値だけを出し、
-  ほかは other にまとめる。
+- 対象の名前、moid、スナップショットの名前、ホスト名、センサーの名前は出さない。値は既知の
+  列挙値だけを出し、ほかは other にまとめる。
 - 既定では 300 秒おきに 3 回読むので、終わるまで約 10 分かかる。
 """
 
@@ -13,6 +15,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
+import re
 import sys
 from collections import Counter
 from collections.abc import Iterable, Sequence
@@ -27,7 +31,14 @@ from pyVmomi.VmomiSupport import ManagedObject
 
 from vcenter_event_assistant.auth.timeutil import as_utc
 from vcenter_event_assistant.collectors.connection import disconnect
-from vcenter_event_assistant.collectors.entity_state import ENTITY_STATE_PATHS
+from vcenter_event_assistant.collectors.config_values import encode
+from vcenter_event_assistant.collectors.entity_state import (
+    ENTITY_STATE_PATHS,
+    HOST_SENSOR_PATHS,
+    SENSOR_PAGE_SIZE,
+    normalize_health_runtime,
+    read_health_rows,
+)
 from vcenter_event_assistant.collectors.inventory_config import (
     PropertyRow,
     read_overview,
@@ -64,7 +75,11 @@ _GUEST_STATE = "guest.guestState"
 _SNAPSHOT = "snapshot"
 _BOOT = "runtime.bootTime"
 _MAINTENANCE = "runtime.inMaintenanceMode"
+_OVERALL = "overallStatus"
+_HEALTH = HOST_SENSOR_PATHS[0]
 _NOT_READ = "not_read"
+# シリアル番号らしい部分（数字を含む 8 文字以上の英数字の並び）。名前そのものは出さず、件数だけ。
+_SERIAL_LIKE = re.compile(r"(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{8,}")
 
 
 def _enum(kind: Any) -> set[str]:
@@ -79,6 +94,11 @@ _KNOWN = {
     _TOOLS_RUNNING: _enum(vim.vm.GuestInfo.ToolsRunningStatus),
     _TOOLS_VERSION: _enum(vim.vm.GuestInfo.ToolsVersionStatus),
     _GUEST_STATE: _enum(vim.vm.GuestInfo.GuestState),
+    _OVERALL: _enum(vim.ManagedEntity.Status),
+    "sensor_type": _enum(vim.host.NumericSensorInfo.SensorType),
+    "sensor_health": _enum(vim.host.NumericSensorInfo.HealthState),
+    # HostHardwareElementStatus（Unknown など先頭が大文字）。正規化と同じく小文字で比べる。
+    "hardware_status": {value.lower() for value in _enum(vim.host.HardwareStatusInfo.Status)},
 }
 # 戻り（A→B→A）を数えるキーと、VmState の属性の対応。
 _FLICKER_KEYS = (
@@ -182,6 +202,7 @@ class HostState:
     maintenance: str
     boot_returned: str
     boot_time: datetime | None
+    overall: str = _NOT_READ
 
 
 @dataclass(slots=True)
@@ -189,6 +210,8 @@ class Sample:
     # moid は突き合わせにだけ使い、表示しない。
     vms: dict[str, VmState] = field(default_factory=dict)
     hosts: dict[str, HostState] = field(default_factory=dict)
+    # データストアの overallStatus（既知の値か other など）。
+    datastores: dict[str, str] = field(default_factory=dict)
     templates: int = 0
     # 種類ごとの、受け付けられて読んだパス。
     paths: dict[Any, tuple[str, ...]] = field(default_factory=dict)
@@ -225,6 +248,7 @@ def _host_state(row: PropertyRow, read: set[str]) -> HostState:
         maintenance=_token(row, _MAINTENANCE, read),
         boot_returned=boot,
         boot_time=as_utc(value) if isinstance(value, datetime) else None,
+        overall=_token(row, _OVERALL, read, _KNOWN[_OVERALL]),
     )
 
 
@@ -247,6 +271,10 @@ def summarize(
             sample.vms[row.ref._moId] = _vm_state(row, read.get(kind, set()))
         elif kind == "HostSystem":
             sample.hosts[row.ref._moId] = _host_state(row, read.get(kind, set()))
+        elif kind == "Datastore":
+            sample.datastores[row.ref._moId] = _token(
+                row, _OVERALL, read.get(kind, set()), _KNOWN[_OVERALL]
+            )
     return sample
 
 
@@ -319,6 +347,14 @@ def report(label: str, rows: list[PropertyRow], sample: Sample) -> None:
             )
             for host in sample.hosts.values()
         ),
+    )
+    _print_counts(
+        f"{label} host",
+        Counter((f"overall_status={host.overall}",) for host in sample.hosts.values()),
+    )
+    _print_counts(
+        f"{label} datastore",
+        Counter((f"overall_status={status}",) for status in sample.datastores.values()),
     )
 
 
@@ -403,8 +439,20 @@ def compare(before: Sample, after: Sample, label: str) -> list[float]:
     connection = sum(
         before.hosts[moid].connection != after.hosts[moid].connection for moid in hosts
     )
+    overall = sum(
+        before.hosts[moid].overall != after.hosts[moid].overall for moid in hosts
+    )
+    datastores = before.datastores.keys() & after.datastores.keys()
+    datastore_overall = sum(
+        before.datastores[moid] != after.datastores[moid] for moid in datastores
+    )
     print(f"{label} changed host.maintenance count={maintenance}")
     print(f"{label} changed host.connection count={connection}")
+    print(f"{label} changed host.overall_status count={overall}")
+    print(
+        f"{label} changed datastore.overall_status count={datastore_overall}"
+        f" compared={len(datastores)}"
+    )
     return diffs
 
 
@@ -464,18 +512,21 @@ def check_paths(content: Any) -> dict[Any, tuple[str, ...]]:
     return {kind: tuple(attrs) for kind, attrs in accepted.items()}
 
 
+def _json_size(value: Any) -> int:
+    # SOAP の通信量ではなく、読んだ値を JSON にした大きさ（目安）。
+    return len(
+        json.dumps(
+            value, cls=_PropertyEncoder, ensure_ascii=False, separators=(",", ":")
+        ).encode("utf-8")
+    )
+
+
 def _size_by_type(label: str, rows: list[PropertyRow]) -> None:
     by_type: dict[str, list[dict]] = {"HostSystem": [], "VirtualMachine": []}
     for row in rows:
         by_type.setdefault(row.ref._wsdlName, []).append(row.props)
     for kind, props in sorted(by_type.items()):
-        # SOAP の通信量ではなく、読んだ値を JSON にした大きさ（目安）。
-        size = len(
-            json.dumps(
-                props, cls=_PropertyEncoder, ensure_ascii=False, separators=(",", ":")
-            ).encode("utf-8")
-        )
-        print(f"{label} {kind} objects={len(props)} bytes={size}")
+        print(f"{label} {kind} objects={len(props)} bytes={_json_size(props)}")
 
 
 def sample(content: Any, paths: dict[Any, tuple[str, ...]], label: str) -> Sample:
@@ -485,6 +536,188 @@ def sample(content: Any, paths: dict[Any, tuple[str, ...]], label: str) -> Sampl
     _size_by_type(label, rows)
     result = summarize(rows, paths)
     report(label, rows, result)
+    return result
+
+
+# --- センサー（Issue #561）。本体と同じ別の要求（ページ分け）と正規化を使う -------------
+
+
+@dataclass(slots=True)
+class HostHealth:
+    """1 台のホストのセンサーの集計。名前と要素は突き合わせにだけ使い、表示しない。"""
+
+    returned: str
+    system_info: str = "none"
+    numeric: int = 0
+    with_id: int = 0
+    hardware_info: bool = False
+    hardware: Counter = field(default_factory=Counter)
+    types: Counter = field(default_factory=Counter)
+    healths: Counter = field(default_factory=Counter)
+    duplicates: int = 0
+    dropped: int = 0
+    max_name: int = 0
+    serial_like: int = 0
+    value_bytes: list[int] = field(default_factory=list)
+    # 要素 → (状態, 読み値)。差の比べにだけ使う。
+    elements: dict[str, tuple[Any, Any]] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class SensorSample:
+    hosts: dict[str, HostHealth] = field(default_factory=dict)
+    complete: bool = True
+
+
+def _known(value: Any, known: set[str]) -> str:
+    if value is None:
+        return "none"
+    return str(value) if str(value) in known else "other"
+
+
+def _key(description: Any) -> str | None:
+    key = getattr(description, "key", None)
+    return str(key).lower() if key is not None else None
+
+
+def host_health(row: PropertyRow) -> HostHealth:
+    kind = classify(row, _HEALTH)
+    health = HostHealth(returned=kind)
+    if kind != "value":
+        return health
+    runtime = row.props[_HEALTH]
+    system = getattr(runtime, "systemHealthInfo", None)
+    sensors = list(getattr(system, "numericSensorInfo", None) or ()) if system else []
+    health.system_info = "value" if system is not None else "none"
+    health.numeric = len(sensors)
+    for info in sensors:
+        name = str(getattr(info, "name", None) or "")
+        health.with_id += bool(getattr(info, "id", None))
+        health.max_name = max(health.max_name, len(name))
+        health.serial_like += bool(_SERIAL_LIKE.search(name))
+        health.types[_known(getattr(info, "sensorType", None), _KNOWN["sensor_type"])] += 1
+        health.healths[
+            _known(_key(getattr(info, "healthState", None)), _KNOWN["sensor_health"])
+        ] += 1
+    hardware = getattr(runtime, "hardwareStatusInfo", None)
+    health.hardware_info = hardware is not None
+    for category, attr in (
+        ("memory", "memoryStatusInfo"),
+        ("cpu", "cpuStatusInfo"),
+        ("storage", "storageStatusInfo"),
+    ):
+        for info in getattr(hardware, attr, None) or ():
+            status = _known(_key(getattr(info, "status", None)), _KNOWN["hardware_status"])
+            health.hardware[category, status] += 1
+    reading = normalize_health_runtime(runtime)
+    health.duplicates, health.dropped = reading.duplicates, reading.dropped
+    for prefix, values in (("sensor", reading.sensors), ("hardware", reading.hardware)):
+        for element, value in (values or {}).items():
+            health.value_bytes.append(len(encode(value).encode("utf-8")))
+            state = value.get("health", value.get("status"))
+            health.elements[f"{prefix}:{element}"] = (state, value.get("reading"))
+    return health
+
+
+def summarize_sensors(rows: Iterable[PropertyRow], complete: bool = True) -> SensorSample:
+    result = SensorSample(complete=complete)
+    for row in rows:
+        if row.ref._wsdlName == "HostSystem":
+            result.hosts[row.ref._moId] = host_health(row)
+    return result
+
+
+def _distribution(values: list[int]) -> str:
+    if not values:
+        return "min=0 median=0 max=0 total=0"
+    ordered = sorted(values)
+    return (
+        f"min={ordered[0]} median={ordered[len(ordered) // 2]} max={ordered[-1]}"
+        f" total={sum(ordered)}"
+    )
+
+
+def report_sensors(label: str, sample: SensorSample) -> None:
+    """センサーの集計を出す。名前・moid・ホスト名・センサーの名前は出さない。"""
+    hosts = list(sample.hosts.values())
+    print(f"{label} sensors complete={'yes' if sample.complete else 'no'} hosts={len(hosts)}")
+    _print_counts(f"{label} sensors", Counter((f"runtime={h.returned}",) for h in hosts))
+    _print_counts(
+        f"{label} sensors",
+        Counter(
+            (f"system_health_info={h.system_info}", f"zero={'yes' if h.numeric == 0 else 'no'}")
+            for h in hosts
+            if h.returned == "value"
+        ),
+    )
+    print(f"{label} sensors numeric_per_host {_distribution([h.numeric for h in hosts])}")
+    print(
+        f"{label} sensors with_id={sum(h.with_id for h in hosts)}"
+        f" without_id={sum(h.numeric - h.with_id for h in hosts)}"
+        f" duplicates={sum(h.duplicates for h in hosts)}"
+        f" dropped={sum(h.dropped for h in hosts)}"
+        f" max_name_length={max((h.max_name for h in hosts), default=0)}"
+        f" serial_like_names={sum(h.serial_like for h in hosts)}"
+    )
+    _print_counts(
+        f"{label} sensors", Counter((f"type={k}",) for h in hosts for k in h.types.elements())
+    )
+    _print_counts(
+        f"{label} sensors",
+        Counter((f"health={k}",) for h in hosts for k in h.healths.elements()),
+    )
+    print(
+        f"{label} hardware_status_info present={sum(h.hardware_info for h in hosts)}"
+        f" absent={sum(not h.hardware_info for h in hosts if h.returned == 'value')}"
+    )
+    _print_counts(
+        f"{label} hardware",
+        Counter(
+            (f"category={c}", f"status={st}")
+            for h in hosts
+            for (c, st) in h.hardware.elements()
+        ),
+    )
+    sizes = [size for h in hosts for size in h.value_bytes]
+    print(
+        f"{label} rows elements={len(sizes)} value_bytes_max={max(sizes, default=0)}"
+        f" value_bytes_total={sum(sizes)}"
+    )
+
+
+def compare_sensors(before: SensorSample, after: SensorSample, label: str) -> None:
+    """読み値だけの変化と状態の変化を分けて数える（保存の負荷と変化の行の見積もり）。"""
+    hosts = before.hosts.keys() & after.hosts.keys()
+    reading = health = only_before = only_after = same = 0
+    for moid in hosts:
+        old, new = before.hosts[moid].elements, after.hosts[moid].elements
+        only_before += len(old.keys() - new.keys())
+        only_after += len(new.keys() - old.keys())
+        for element in old.keys() & new.keys():
+            if old[element][0] != new[element][0]:
+                health += 1
+            elif old[element][1] != new[element][1]:
+                reading += 1
+            else:
+                same += 1
+    print(
+        f"{label} sensors compared_hosts={len(hosts)} health_changed={health}"
+        f" reading_only_changed={reading} unchanged={same}"
+        f" elements_only_before={only_before} elements_only_after={only_after}"
+    )
+
+
+def sample_sensors(content: Any, label: str) -> SensorSample:
+    start = monotonic()
+    rows, complete = read_health_rows(content, deadline=_NO_DEADLINE)
+    seconds = monotonic() - start
+    pages = math.ceil(len(rows) / SENSOR_PAGE_SIZE) if rows else 0
+    print(
+        f"{label} sensors seconds={seconds:.3f} pages={pages} page_size={SENSOR_PAGE_SIZE}"
+        f" bytes={_json_size([row.props for row in rows])}"
+    )
+    result = summarize_sensors(rows, complete)
+    report_sensors(label, result)
     return result
 
 
@@ -519,6 +752,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--once", action="store_true", help="1 回だけ読み、差を比べない"
     )
+    parser.add_argument(
+        "--sensors",
+        action="store_true",
+        help="ホストのセンサー（runtime.healthSystemRuntime）も、本体と同じ別の要求で読む",
+    )
     args = parser.parse_args(argv)
     if args.interval_seconds < 0:
         parser.error("--interval-seconds は 0 以上にしてください。")
@@ -540,11 +778,18 @@ def main(argv: list[str] | None = None) -> int:
                 print("パスを 1 つも読めなかったため、ここで止めます。", file=sys.stderr)
                 return 1
             samples = [sample(content, paths, "read1")]
+            sensors = [sample_sensors(content, "read1")] if args.sensors else []
             for index in range(2, reads + 1):
                 _wait(si, args.interval_seconds)
                 samples.append(sample(content, paths, f"read{index}"))
+                if args.sensors:
+                    sensors.append(sample_sensors(content, f"read{index}"))
             if len(samples) > 1:
                 compare_all(samples)
+            for index in range(1, len(sensors)):
+                compare_sensors(
+                    sensors[index - 1], sensors[index], f"read{index}->read{index + 1}"
+                )
         finally:
             disconnect(si)
     except KeyboardInterrupt:

@@ -81,6 +81,19 @@ class StateKeyRule:
     # 上限を超えた値の代わりに保存する要約。無ければ大きさだけを残す。
     summarize: Callable[[StateValue], StateValue] | None = None
     format: int = 1
+    # 比べる項目。指定したら value_hash はこの項目だけから作る（センサーは状態だけ。読み値は比べない）。
+    hash_fields: tuple[str, ...] | None = None
+    # ハッシュが同じでも、観測のたびに今の値を書き換える（verified_at と同じ UPDATE で書く）。
+    # 比べない項目（センサーの読み値）を、変化の行を作らずに新しくするため。
+    refresh_value: bool = False
+    # 1 つの対象・キーで消えた要素がこの数を超えたら、removed の行の代わりに要約の行
+    # （kind = summary、new_value = {"removed": 件数}）を 1 つだけ作る。ID の付け方が変わったときなど。
+    removal_summary_over: int | None = None
+
+    def digest(self, value: StateValue) -> str:
+        if self.hash_fields is None:
+            return value_hash(value)
+        return value_hash({name: value.get(name) for name in self.hash_fields})
 
     def applies_to(self, entity_type: str) -> bool:
         return self.entity_types is None or entity_type in self.entity_types
@@ -88,6 +101,9 @@ class StateKeyRule:
 
 _VM = frozenset({"VirtualMachine"})
 _HOST = frozenset({"HostSystem"})
+_DATASTORE = frozenset({"Datastore"})
+# センサーの要素が一度にこの数を超えて消えたら、removed の行を要約の 1 行にする。
+SENSOR_REMOVAL_SUMMARY_OVER = 20
 # 本書のジョブ（VM とホストの状態）が書くキー。再設定と消去の範囲もこの集合に限る。
 ENTITY_STATE_RULES: Mapping[str, StateKeyRule] = {
     "vm.power": StateKeyRule(entity_types=_VM),
@@ -97,7 +113,26 @@ ENTITY_STATE_RULES: Mapping[str, StateKeyRule] = {
     "host.boot": StateKeyRule(entity_types=_HOST, compare="boot_time"),
     "host.maintenance": StateKeyRule(entity_types=_HOST),
     "host.connection": StateKeyRule(entity_types=_HOST, history=False),
+    # Issue #561: ホストとデータストアの overallStatus、ホストのセンサー（計画書 3.7）。
+    "host.overall_status": StateKeyRule(entity_types=_HOST),
+    "host.sensors": StateKeyRule(entity_types=_HOST, history=False),
+    "host.sensor": StateKeyRule(
+        entity_types=_HOST,
+        elements=True,
+        hash_fields=("health",),
+        refresh_value=True,
+        removal_summary_over=SENSOR_REMOVAL_SUMMARY_OVER,
+    ),
+    "host.hardware_status": StateKeyRule(
+        entity_types=_HOST,
+        elements=True,
+        hash_fields=("status",),
+        removal_summary_over=SENSOR_REMOVAL_SUMMARY_OVER,
+    ),
+    "datastore.overall_status": StateKeyRule(entity_types=_DATASTORE),
 }
+# 収集の状態の件数（state_object_count）に数える種類。画面は「VM とホスト N 件」と出す。
+COUNTED_ENTITY_TYPES = frozenset({"VirtualMachine", "HostSystem"})
 
 
 @dataclass
@@ -262,6 +297,7 @@ async def apply_entity_states(
     new_rows: list[dict[str, Any]] = []
     value_updates: list[dict[str, Any]] = []
     verified: list[dict[str, Any]] = []
+    refreshed: list[dict[str, Any]] = []
     removed: list[dict[str, Any]] = []
     changes: list[dict[str, Any]] = []
     # 値が変わった行。前の値は後でまとめて読む。
@@ -284,10 +320,26 @@ async def apply_entity_states(
                 continue
             olds = by_entity_key.get((moid, key), [])
             values = observed.get(key, {})
-            for old in olds:
-                if old.element in values:
-                    continue
-                removed.append({"row_id": old.id})
+            gone = [old for old in olds if old.element not in values]
+            removed.extend({"row_id": old.id} for old in gone)
+            if (
+                rule.history
+                and rule.removal_summary_over is not None
+                and len(gone) > rule.removal_summary_over
+            ):
+                changes.append(
+                    dict(
+                        _entity(vcenter_id, moid, entity, gone[0], key, ""),
+                        kind="summary",
+                        old_value=None,
+                        new_value=encode({"removed": len(gone)}),
+                        truncated=False,
+                        occurred_at=None,
+                        **_period(min(gone, key=lambda old: as_utc(old.verified_at)), observed_at),
+                    )
+                )
+                gone = []
+            for old in gone:
                 if rule.history:
                     changes.append(
                         dict(
@@ -302,7 +354,7 @@ async def apply_entity_states(
             olds_by_element = {old.element: old for old in olds}
             for element, value in sorted(values.items()):
                 old = olds_by_element.get(element)
-                digest = value_hash(value)
+                digest = rule.digest(value)
                 stored, truncated = _fit(rule, value, digest)
                 details = _entity(vcenter_id, moid, entity, old, key, element)
                 if old is None:
@@ -317,14 +369,18 @@ async def apply_entity_states(
                         )
                     )
                     continue
-                verified.append(
-                    dict(
-                        row_id=old.id,
-                        verified_at=max(started_at, as_utc(old.verified_at)),
-                        entity_type=details["entity_type"],
-                        entity_name=details["entity_name"],
-                    )
+                seen = dict(
+                    row_id=old.id,
+                    verified_at=max(started_at, as_utc(old.verified_at)),
+                    entity_type=details["entity_type"],
+                    entity_name=details["entity_name"],
                 )
+                if rule.refresh_value and old.format == rule.format and old.value_hash == digest:
+                    # 比べない項目（読み値）だけを新しくする。行の数は verified_at の更新と同じ。
+                    refreshed.append(dict(seen, value=stored, truncated=truncated))
+                    result.compared[key] += 1
+                    continue
+                verified.append(seen)
                 if old.format != rule.format:
                     # 正規化の版が変わった値は、変化にせず入れ替える。
                     value_updates.append(
@@ -431,6 +487,24 @@ async def apply_entity_states(
             ),
             verified,
         )
+    if refreshed:
+        await session.execute(
+            update(table)
+            .where(by_id)
+            .values(
+                {
+                    key: bindparam(key)
+                    for key in (
+                        "verified_at",
+                        "entity_type",
+                        "entity_name",
+                        "value",
+                        "truncated",
+                    )
+                }
+            ),
+            refreshed,
+        )
     if changes:
         await session.execute(insert(InventoryEntityStateChange.__table__), changes)
 
@@ -518,7 +592,10 @@ async def persist_entity_states(
     # 最後に成功した観測の読み始め。持ち越しの判定に使うので、成功のときだけ書く。
     state.state_last_started_at = started_at
     state.state_last_success_at = success_at
-    state.state_object_count = len(observation.entities)
+    state.state_object_count = sum(
+        entity.entity_type in COUNTED_ENTITY_TYPES
+        for entity in observation.entities.values()
+    )
 
     warnings = [*result.warnings, *observation.warnings]
     if warnings:

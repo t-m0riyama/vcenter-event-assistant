@@ -22,6 +22,7 @@ from vcenter_event_assistant.api.schemas.inventory import (
     VmAttentionResponse,
 )
 from vcenter_event_assistant.db.models import InventorySyncState, VCenter
+from vcenter_event_assistant.services.entity_state import ENTITY_STATE_RULES
 from vcenter_event_assistant.services.entity_state_views import (
     InvalidCursor,
     get_attention_vms,
@@ -141,17 +142,23 @@ async def inventory_config_diffs(
     dependencies=[RequireViewer],
     response_model=EntityStatesResponse,
     description=(
-        "対象（VM・ホスト）の記録した今の状態を返す。verified_at が last_started_at より前の値は、"
-        "読めなかったため前の値を持ち越したもの（carried_over）。"
+        "対象（VM・ホスト・データストア）の記録した今の状態を返す。verified_at が last_started_at より前の値は、"
+        "読めなかったため前の値を持ち越したもの（carried_over）。key を渡すと、そのキーの行だけを返す"
+        "（センサーは 1 キーに要素が多いため）。要素の数はキーごとに 1000 までで、ページには分けない。"
     ),
 )
 async def inventory_entity_states(
     vcenter_id: UUID,
     entity_moid: Annotated[str, Query(min_length=1, max_length=256)],
+    key: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_app_settings),
 ) -> EntityStatesResponse:
-    result = await get_entity_states(session, settings, vcenter_id=vcenter_id, moid=entity_moid)
+    if key is not None and key not in ENTITY_STATE_RULES:
+        raise HTTPException(status_code=422, detail="unknown key")
+    result = await get_entity_states(
+        session, settings, vcenter_id=vcenter_id, moid=entity_moid, key=key
+    )
     if result is None:
         raise HTTPException(status_code=404, detail="vCenter not found")
     return result

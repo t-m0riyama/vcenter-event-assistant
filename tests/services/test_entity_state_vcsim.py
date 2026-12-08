@@ -88,7 +88,8 @@ async def stored():
             await session.scalars(select(InventoryEntityStateChange).order_by(InventoryEntityStateChange.id))
         ).all()
         status = (await session.scalars(select(InventorySyncState))).one()
-        return {(row.entity_name, row.key): row for row in rows}, changes, status
+        # センサーの要素（Issue #561）は要素ごとの行なので、ここでは要素の無いキーだけを返す。
+        return {(row.entity_name, row.key): row for row in rows if row.element == ""}, changes, status
 
 
 async def test_vcsim_sync_records_current_states_and_power_off_change(vcsim, monkeypatch):
@@ -123,8 +124,41 @@ async def test_vcsim_sync_records_current_states_and_power_off_change(vcsim, mon
         assert set(rows[name, "vm.heartbeat"].value) == {"status", "reason"}
         assert set(rows[name, "vm.tools"].value) == {"running", "version", "reason"}
     for name in host_names:
-        assert {key for n, key in rows if n == name} == {"host.boot", "host.maintenance", "host.connection"}
+        assert {key for n, key in rows if n == name} == {
+            "host.boot", "host.maintenance", "host.connection", "host.overall_status", "host.sensors"
+        }
         assert rows[name, "host.boot"].value["boot_time"].endswith("Z")
+        # overallStatus とセンサーの要約の形（Issue #561）。vcsim の値は実機と同じとは限らない。
+        assert set(rows[name, "host.overall_status"].value) == {"status"}
+        assert set(rows[name, "host.sensors"].value) == {
+            "available", "runtime", "numeric_sensors", "hardware_elements", "dropped"
+        }
+    datastores = {name for name, key in rows if key == "datastore.overall_status"}
+    assert datastores
+    for name in datastores:
+        assert rows[name, "datastore.overall_status"].value["status"] in {"green", "yellow", "red", "gray"}
+    # vcsim はホストごとに数値のセンサー（ID 無し）とハードウェアの状態を返す。要素の形を確かめる。
+    async with session_scope() as session:
+        elements = (
+            await session.scalars(
+                select(InventoryEntityState).where(
+                    InventoryEntityState.key.in_(["host.sensor", "host.hardware_status"])
+                )
+            )
+        ).all()
+    sensors = [row for row in elements if row.key == "host.sensor"]
+    assert sensors and any(row.key == "host.hardware_status" for row in elements)
+    for row in sensors:
+        assert set(row.value) == {
+            "name", "type", "health", "reading", "unit_modifier", "base_units", "rate_units"
+        }
+        assert row.element == f"{row.value['type']}/{row.value['name']}" or row.element.startswith(
+            ("id:", f"{row.value['type']}/{row.value['name']}#")
+        )
+        assert not row.truncated
+    for name in host_names:
+        summary = rows[name, "host.sensors"].value
+        assert summary["available"] is True and summary["numeric_sensors"] > 0
     assert rows["DC0_H0_VM0", "vm.power"].value == {"power_state": "poweredOn"}
     assert rows["DC0_H0_VM1", "vm.snapshots"].value == {"count": 0, "oldest_created_at": None}
 

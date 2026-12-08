@@ -57,6 +57,12 @@ KEY_LABELS = {
     "host.boot": "ホストの起動時刻",
     "host.maintenance": "メンテナンスモード",
     "host.connection": "接続の状態",
+    # ハードウェアの状態とセンサー（Issue #561）。
+    "host.overall_status": "ホストの全体の状態",
+    "host.sensors": "センサーの取得",
+    "host.sensor": "センサー",
+    "host.hardware_status": "ハードウェアの状態",
+    "datastore.overall_status": "データストアの全体の状態",
 }
 _KEYS = tuple(ENTITY_STATE_RULES)
 _VM_KEYS = ("vm.power", "vm.tools", "vm.heartbeat", "vm.snapshots")
@@ -204,8 +210,18 @@ async def _target(session: AsyncSession, vcenter_id: UUID, moid: str) -> Invento
 
 
 async def get_entity_states(
-    session: AsyncSession, settings: Settings, *, vcenter_id: UUID, moid: str
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    vcenter_id: UUID,
+    moid: str,
+    key: str | None = None,
 ) -> EntityStatesResponse | None:
+    """対象の今の状態を返す。key を渡すとそのキーの行だけ（センサーを読むとき。Issue #561）。
+
+    要素の数はキーごとに上限（collectors/entity_state.py の MAX_ELEMENTS_PER_KEY）があるため、
+    ページには分けない。
+    """
     recording = await _recording(session, settings, vcenter_id)
     if recording is None:
         return None
@@ -214,7 +230,7 @@ async def get_entity_states(
             select(InventoryEntityState).where(
                 InventoryEntityState.vcenter_id == vcenter_id,
                 InventoryEntityState.moid == moid,
-                InventoryEntityState.key.in_(_KEYS),
+                InventoryEntityState.key.in_(_KEYS if key is None else (key,)),
             )
         )
     ).all()

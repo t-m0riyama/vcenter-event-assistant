@@ -208,6 +208,49 @@ MOCK_HOST_BOOT_TIME = "2026-11-01T03:00:00Z"
 MOCK_SNAPSHOT_CREATED_AT = "2026-11-15T01:00:00Z"
 
 
+# センサーの情報を返さないホストの要約（正規化の normalize_health_runtime と同じ形）。
+MOCK_SENSORS_UNAVAILABLE: StateValue = {
+    "available": False,
+    "runtime": True,
+    "numeric_sensors": 0,
+    "hardware_elements": None,
+    "dropped": 0,
+}
+MOCK_FAN_SENSOR = "id:0.29.0.1"
+
+
+def mock_host_sensors(*, fan_health: str = "green") -> dict[tuple[str, str], StateValue]:
+    """センサーを持つホストの値（温度・ファン・電源の 3 つと、メモリと CPU の状態）。"""
+
+    def sensor(name: str, kind: str, health: str, reading: int, modifier: int, unit: str) -> StateValue:
+        return {
+            "name": name,
+            "type": kind,
+            "health": health,
+            "reading": reading,
+            "unit_modifier": modifier,
+            "base_units": unit,
+            "rate_units": None,
+        }
+
+    return {
+        ("host.sensor", "id:0.32.0.1"): sensor("CPU1 Temp", "temperature", "green", 4500, -2, "Degrees C"),
+        ("host.sensor", MOCK_FAN_SENSOR): sensor("Fan 1", "fan", fan_health, 5400, 0, "RPM"),
+        ("host.sensor", "id:0.10.0.1"): sensor("Power Supply 1", "power", "green", 230, 0, "Watts"),
+        ("host.hardware_status", "memory/DIMM A1"): {
+            "category": "memory", "name": "DIMM A1", "status": "green",
+        },
+        ("host.hardware_status", "cpu/CPU 1"): {"category": "cpu", "name": "CPU 1", "status": "green"},
+        ("host.sensors", ""): {
+            "available": True,
+            "runtime": True,
+            "numeric_sensors": 3,
+            "hardware_elements": 2,
+            "dropped": 0,
+        },
+    }
+
+
 def _vm_state(
     *, powered_on: bool, snapshots: int, tools_stopped: bool = False
 ) -> dict[tuple[str, str], StateValue]:
@@ -243,7 +286,8 @@ def mock_entity_states(
 ) -> EntityStateObservation:
     """関係のモックと同じ VM とホストの状態を返す。
 
-    通常は 30 分ごとに 2 台目の VM の電源とスナップショットの数が入れ替わる（変化の行が入る）。
+    通常は 30 分ごとに 2 台目の VM の電源とスナップショットの数、1 台目のホストのファンの状態
+    （緑と黄）が入れ替わる（変化の行が入る）。2 台目のホストはセンサーの情報を返さない。
     スクリーンショット用の値は時刻で変えない（シードが変化を作る）。
     どちらでも 3 台目の VM は Tools が動いていない（要注意の VM の API に必ず 1 台出る）。
     """
@@ -253,6 +297,9 @@ def mock_entity_states(
     odd_slot = (int(now.timestamp()) // MOCK_INVENTORY_SLOT_SECONDS) % 2 == 1
     for moid, obj in observation.objects.items():
         if obj.entity_type == "HostSystem":
+            # 1 台目のホストはセンサーを持ち、2 台目はセンサーの情報を返さない（受け入れ条件 3 の形）。
+            with_sensors = moid in (_HOSTS[0][0], SCREENSHOT_HOSTS[0][0])
+            fan_health = "yellow" if not screenshot and odd_slot else "green"
             result.entities[moid] = ObservedEntity(
                 "HostSystem",
                 obj.name,
@@ -260,7 +307,19 @@ def mock_entity_states(
                     ("host.boot", ""): {"boot_time": MOCK_HOST_BOOT_TIME},
                     ("host.maintenance", ""): {"in_maintenance": False},
                     ("host.connection", ""): {"connection_state": "connected"},
+                    ("host.overall_status", ""): {"status": "green"},
+                    **(
+                        mock_host_sensors(fan_health=fan_health)
+                        if with_sensors
+                        else {("host.sensors", ""): MOCK_SENSORS_UNAVAILABLE}
+                    ),
                 },
+                # 情報が無いホストは、要素のキーを持ち越す（正規化と同じ）。
+                carry_over=set() if with_sensors else {"host.sensor", "host.hardware_status"},
+            )
+        elif obj.entity_type == "Datastore":
+            result.entities[moid] = ObservedEntity(
+                "Datastore", obj.name, {("datastore.overall_status", ""): {"status": "green"}}
             )
         elif obj.entity_type == "VirtualMachine":
             changing = not screenshot and moid == _VMS[1][0] and odd_slot

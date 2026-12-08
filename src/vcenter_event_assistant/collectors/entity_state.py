@@ -20,16 +20,28 @@
 - テンプレートは対象から外す（関係と構成の読み取りと同じ）。
 - 関係の読み取りでは見えたのに状態の応答に無かった対象は、``carry_over_unreported`` で持ち越す
   （行を消さない）。
+
+ホストのセンサーと overallStatus（Issue #561、計画書 3.7）:
+
+- ホストとデータストアの ``overallStatus`` は、VM とホストの状態と同じ要求で読む（軽いため）。
+- ``runtime.healthSystemRuntime`` は重い（ホストごとに数百のセンサー）ので、別の要求で、小さい
+  ページに分けて読む。取り分を超えたら残りのホストを持ち越し、失敗しても観測は成功のまま返す。
+- 接続中のホストは、センサーのキーを持ち越しで始め、読めたホストだけ ``merge_health_rows`` で
+  値に置き換える。センサーの情報が無い（runtime が無い・0 件）ときは要素のキーを持ち越し、
+  要約の ``host.sensors`` に情報が無いことを記録する（物理マシンでも起こる普通の経路なので、
+  毎回の警告にはしない）。
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from contextlib import suppress
+from dataclasses import dataclass
 from datetime import datetime
 from time import monotonic
 from typing import Any
 
-from pyVmomi import vim
+from pyVmomi import vim, vmodl
 
 from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
 from vcenter_event_assistant.collectors.inventory import InventoryObjectData
@@ -37,6 +49,7 @@ from vcenter_event_assistant.collectors.inventory_config import (
     PropertyRow,
     read_overview,
 )
+from vcenter_event_assistant.collectors.property_specs import property_spec
 from vcenter_event_assistant.services.entity_state import (
     EntityStateObservation,
     ObservedEntity,
@@ -58,11 +71,16 @@ HOST_STATE_PATHS: tuple[str, ...] = (
     "runtime.connectionState",
     "runtime.bootTime",
     "runtime.inMaintenanceMode",
+    "overallStatus",
 )
+DATASTORE_STATE_PATHS: tuple[str, ...] = ("name", "overallStatus")
 ENTITY_STATE_PATHS: dict[Any, tuple[str, ...]] = {
     vim.VirtualMachine: VM_STATE_PATHS,
     vim.HostSystem: HOST_STATE_PATHS,
+    vim.Datastore: DATASTORE_STATE_PATHS,
 }
+# センサーは別の要求で読む（道具と共有する）。
+HOST_SENSOR_PATHS: tuple[str, ...] = ("runtime.healthSystemRuntime",)
 
 _CONNECTION = "runtime.connectionState"
 _TEMPLATE = "summary.config.template"
@@ -73,10 +91,27 @@ _HEARTBEAT = "guestHeartbeatStatus"
 _SNAPSHOT = "snapshot"
 _BOOT = "runtime.bootTime"
 _MAINTENANCE = "runtime.inMaintenanceMode"
+_OVERALL = "overallStatus"
+_HEALTH = "runtime.healthSystemRuntime"
 
 VM_KEYS = ("vm.power", "vm.tools", "vm.heartbeat", "vm.snapshots")
-_STATE_TYPES = frozenset({"VirtualMachine", "HostSystem"})
-HOST_CARRIED_KEYS = ("host.boot", "host.maintenance")
+_STATE_TYPES = frozenset({"VirtualMachine", "HostSystem", "Datastore"})
+HOST_SENSOR_KEYS = ("host.sensors", "host.sensor", "host.hardware_status")
+HOST_CARRIED_KEYS = (
+    "host.boot",
+    "host.maintenance",
+    "host.overall_status",
+    *HOST_SENSOR_KEYS,
+)
+DATASTORE_KEYS = ("datastore.overall_status",)
+# センサーの名前・種類・ID の文字数の上限。要素（512 文字）と値（1,024 バイト）に収め、
+# 要約（状態が今の値から消える）に入らないようにする（計画書 3.7）。
+MAX_SENSOR_NAME_LENGTH = 200
+# 1 台のホスト・1 つのキーで記録する要素の数の上限。超えた分は記録せず警告を残す。
+MAX_ELEMENTS_PER_KEY = 1000
+# センサーの要求の 1 ページのホストの数（応答の大きさとページの間の打ち切りの細かさ）。
+SENSOR_PAGE_SIZE = 20
+_PC = vmodl.query.PropertyCollector
 NOT_REPORTED = "not_reported"
 POWERED_OFF = "powered_off"
 # スナップショットの木をたどる深さの上限（循環の防御。計画書 3.1）。
@@ -196,6 +231,14 @@ def _normalize_host(row: PropertyRow) -> tuple[ObservedEntity, bool]:
         entity.carry_over.update(HOST_CARRIED_KEYS)
         return entity, unread_connection
 
+    # センサーは別の要求で読み、読めたホストだけ merge_health_rows が値に置き換える。
+    entity.carry_over.update(HOST_SENSOR_KEYS)
+    overall = row.get(_OVERALL)
+    if overall is None:
+        entity.carry_over.add("host.overall_status")
+    else:
+        entity.values["host.overall_status", ""] = {"status": str(overall)}
+
     boot = row.get(_BOOT)
     if isinstance(boot, datetime):
         entity.values["host.boot", ""] = {"boot_time": utc_text(boot)}
@@ -207,6 +250,16 @@ def _normalize_host(row: PropertyRow) -> tuple[ObservedEntity, bool]:
     else:
         entity.values["host.maintenance", ""] = {"in_maintenance": bool(maintenance)}
     return entity, unread_connection
+
+
+def _normalize_datastore(row: PropertyRow) -> ObservedEntity:
+    entity = ObservedEntity("Datastore", row.get("name"))
+    overall = row.get(_OVERALL)
+    if overall is None:
+        entity.carry_over.add("datastore.overall_status")
+    else:
+        entity.values["datastore.overall_status", ""] = {"status": str(overall)}
+    return entity
 
 
 def _unread_connection_entity(name: str | None) -> ObservedEntity:
@@ -240,6 +293,8 @@ def normalize_entity_states(
         elif kind == "HostSystem":
             entity, unread = _normalize_host(row)
             unread_connections += unread
+        elif kind == "Datastore":
+            entity = _normalize_datastore(row)
         else:
             continue
         observation.entities[moid] = entity
@@ -269,6 +324,12 @@ def carry_over_unreported(
     for moid, obj in objects.items():
         if obj.entity_type not in _STATE_TYPES or moid in observation.entities:
             continue
+        if obj.entity_type == "Datastore":
+            # データストアは overallStatus だけ。数えず、警告にも出さない（行を消さないだけ）。
+            observation.entities[moid] = ObservedEntity(
+                "Datastore", obj.name, carry_over=set(DATASTORE_KEYS)
+            )
+            continue
         if obj.entity_type == "VirtualMachine":
             observation.entities[moid] = ObservedEntity(
                 "VirtualMachine", obj.name, carry_over=set(VM_KEYS)
@@ -291,7 +352,7 @@ def carry_over_unreported(
 
 
 def read_entity_states(
-    content: Any, *, share_deadline: float, deadline: float
+    content: Any, *, share_deadline: float, deadline: float, sensors: bool = False
 ) -> EntityStateObservation:
     """VM とホストの状態を 1 つの要求で読み、正規化して返す。
 
@@ -322,4 +383,274 @@ def read_entity_states(
             f"状態の読み取りに {finished - started:.1f} 秒かかりました"
             f"（取り分は {share_deadline - started:.1f} 秒）。"
         )
+    if sensors:
+        _read_and_merge_health(content, observation, deadline=share_deadline)
+        # 変化の幅（observed_at）が、センサーを読み終えた時刻まで含むようにする。
+        observation.observed_at = utcnow()
     return observation
+
+
+def _read_and_merge_health(
+    content: Any, observation: EntityStateObservation, *, deadline: float
+) -> None:
+    """センサーを別の要求で読み、観測に合わせる。失敗しても観測は成功のまま（持ち越し）。"""
+    try:
+        rows, complete = read_health_rows(content, deadline=deadline)
+    except Exception as exc:
+        observation.warnings.append(
+            # pyVmomi の例外の型の名前は vim.fault.NoPermission の形なので、最後の部分だけを出す。
+            f"ホストのセンサーを読めませんでした（{type(exc).__name__.rsplit('.', 1)[-1]}）。"
+            "前回の値を引き継ぎました。"
+        )
+        return
+    merge_health_rows(observation, rows, complete=complete)
+
+
+def read_health_rows(content: Any, *, deadline: float) -> tuple[list[PropertyRow], bool]:
+    """全ホストの ``runtime.healthSystemRuntime`` を、``SENSOR_PAGE_SIZE`` 台ずつのページで読む。
+
+    ページの前に ``deadline``（状態の取り分）を見て、過ぎていたら読み終えたページまでの行と
+    ``False`` を返す（残りのホストは呼び出し元が持ち越す）。
+    """
+    rows: list[PropertyRow] = []
+    if monotonic() >= deadline:
+        return rows, False
+    view = content.viewManager.CreateContainerView(content.rootFolder, [vim.HostSystem], True)
+    collector = content.propertyCollector
+    token = None
+    try:
+        spec = _PC.FilterSpec(
+            objectSet=[
+                _PC.ObjectSpec(
+                    obj=view,
+                    skip=True,
+                    selectSet=[
+                        _PC.TraversalSpec(type=vim.view.ContainerView, path="view", skip=False)
+                    ],
+                )
+            ],
+            propSet=[property_spec(vim.HostSystem, HOST_SENSOR_PATHS)],
+        )
+        page = collector.RetrievePropertiesEx(
+            specSet=[spec], options=_PC.RetrieveOptions(maxObjects=SENSOR_PAGE_SIZE)
+        )
+        while page is not None:
+            token = page.token
+            rows.extend(
+                PropertyRow(
+                    item.obj,
+                    {prop.name: prop.val for prop in item.propSet},
+                    {prop.path for prop in item.missingSet},
+                )
+                for item in page.objects
+            )
+            if not token:
+                break
+            if monotonic() >= deadline:
+                with suppress(Exception):
+                    collector.CancelRetrievePropertiesEx(token)
+                return rows, False
+            page = collector.ContinueRetrievePropertiesEx(token)
+        token = None
+    except BaseException:
+        if token:
+            with suppress(Exception):
+                collector.CancelRetrievePropertiesEx(token)
+        raise
+    finally:
+        with suppress(Exception):
+            view.Destroy()
+    return rows, True
+
+
+@dataclass
+class HealthReading:
+    """1 台のホストの healthSystemRuntime を正規化した結果。
+
+    ``sensors``・``hardware`` は要素ごとの値。None は「情報が無い」（runtime が無い・0 件）で、
+    呼び出し元はそのキーの要素を持ち越す（一時的な 0 件で行を消さない）。
+    """
+
+    sensors: dict[str, StateValue] | None
+    hardware: dict[str, StateValue] | None
+    summary: StateValue
+    duplicates: int = 0
+    dropped: int = 0
+
+
+def _cut(value: Any) -> str | None:
+    return str(value)[:MAX_SENSOR_NAME_LENGTH] if value is not None else None
+
+
+def _status_key(description: Any) -> str | None:
+    """ElementDescription の key を小文字にする（ラベルは言語で変わるので保存しない）。"""
+    key = getattr(description, "key", None) if description is not None else None
+    return str(key).lower() if key is not None else None
+
+
+def _unique(
+    items: list[tuple[str, StateValue]],
+) -> tuple[dict[str, StateValue], int, int]:
+    """重複した要素に ``#2``・``#3`` を付け、上限を超えた分を捨てる（元の並びの順）。"""
+    result: dict[str, StateValue] = {}
+    seen: dict[str, int] = {}
+    duplicates = dropped = 0
+    for base, value in items:
+        if len(result) >= MAX_ELEMENTS_PER_KEY:
+            dropped += 1
+            continue
+        count = seen.get(base, 0) + 1
+        element = base if count == 1 else f"{base}#{count}"
+        while element in result:
+            count += 1
+            element = f"{base}#{count}"
+        seen[base] = count
+        duplicates += element != base
+        result[element] = value
+    return result, duplicates, dropped
+
+
+def _empty_reading() -> HealthReading:
+    return HealthReading(
+        None,
+        None,
+        {
+            "available": False,
+            "runtime": False,
+            "numeric_sensors": None,
+            "hardware_elements": None,
+            "dropped": 0,
+        },
+    )
+
+
+def normalize_health_runtime(runtime: Any) -> HealthReading:
+    """``vim.host.HealthStatusSystem.Runtime`` を、センサーとハードウェアの要素の値にする。
+
+    センサーの要素は ``id:{id}``（ESXi が ID を返すとき）か ``{sensorType}/{name}``。値には状態
+    （``healthState.key`` を小文字）と、生の読み値（``currentReading`` と ``unitModifier``）を入れる。
+    ``timeStamp``（毎回変わる）と ``fru``（シリアル番号を持つ）とラベルは入れない。
+    ハードウェアの要素は ``{memory|cpu|storage}/{name}``。``operationalInfo`` は入れない。
+    """
+    if runtime is None:
+        return _empty_reading()
+    system = getattr(runtime, "systemHealthInfo", None)
+    numeric = (
+        list(getattr(system, "numericSensorInfo", None) or ()) if system is not None else None
+    )
+    sensor_items: list[tuple[str, StateValue]] = []
+    for info in numeric or ():
+        name = _cut(getattr(info, "name", None)) or ""
+        kind = _cut(getattr(info, "sensorType", None)) or ""
+        sensor_id = _cut(getattr(info, "id", None))
+        base = f"id:{sensor_id}" if sensor_id else f"{kind}/{name}"
+        reading = getattr(info, "currentReading", None)
+        modifier = getattr(info, "unitModifier", None)
+        sensor_items.append(
+            (
+                base,
+                {
+                    "name": name,
+                    "type": kind,
+                    "health": _status_key(getattr(info, "healthState", None)),
+                    "reading": int(reading) if reading is not None else None,
+                    "unit_modifier": int(modifier) if modifier is not None else None,
+                    "base_units": _cut(getattr(info, "baseUnits", None)),
+                    "rate_units": _cut(getattr(info, "rateUnits", None)),
+                },
+            )
+        )
+    hardware_info = getattr(runtime, "hardwareStatusInfo", None)
+    hardware_items: list[tuple[str, StateValue]] = []
+    if hardware_info is not None:
+        for category, attr in (
+            ("memory", "memoryStatusInfo"),
+            ("cpu", "cpuStatusInfo"),
+            ("storage", "storageStatusInfo"),
+        ):
+            for info in getattr(hardware_info, attr, None) or ():
+                name = _cut(getattr(info, "name", None)) or ""
+                hardware_items.append(
+                    (
+                        f"{category}/{name}",
+                        {
+                            "category": category,
+                            "name": name,
+                            "status": _status_key(getattr(info, "status", None)),
+                        },
+                    )
+                )
+    sensors, sensor_dups, sensor_dropped = _unique(sensor_items)
+    hardware, hardware_dups, hardware_dropped = _unique(hardware_items)
+    dropped = sensor_dropped + hardware_dropped
+    return HealthReading(
+        sensors or None,
+        hardware or None,
+        {
+            "available": bool(sensors or hardware),
+            "runtime": True,
+            "numeric_sensors": len(numeric) if numeric is not None else None,
+            "hardware_elements": len(hardware_items) if hardware_info is not None else None,
+            "dropped": dropped,
+        },
+        duplicates=sensor_dups + hardware_dups,
+        dropped=dropped,
+    )
+
+
+def merge_health_rows(
+    observation: EntityStateObservation, rows: Iterable[PropertyRow], *, complete: bool
+) -> None:
+    """読んだ healthSystemRuntime を、接続中のホストの観測に合わせる。
+
+    接続中のホストはセンサーのキーを持ち越しで始まる（``_normalize_host``）。読めたホストだけ、
+    持ち越しを外して値にする。missingSet（権限など）は持ち越しのまま。情報が無い要素のキーは
+    持ち越す（一時的な 0 件で行と removed を作らない）。応答に無かった接続中のホストは持ち越し、
+    件数を警告に残す。
+    """
+    pending = {
+        moid
+        for moid, entity in observation.entities.items()
+        if entity.entity_type == "HostSystem"
+        and "host.sensors" in entity.carry_over
+        and entity.values.get(("host.connection", ""), {}).get("connection_state") == "connected"
+    }
+    duplicates = dropped = dropped_hosts = 0
+    for row in rows:
+        moid = row.ref._moId
+        if moid not in pending:
+            continue
+        pending.discard(moid)
+        if _HEALTH in row.missing:
+            continue
+        entity = observation.entities[moid]
+        health = normalize_health_runtime(row.props.get(_HEALTH))
+        entity.carry_over.discard("host.sensors")
+        entity.values["host.sensors", ""] = health.summary
+        for key, values in (
+            ("host.sensor", health.sensors),
+            ("host.hardware_status", health.hardware),
+        ):
+            if values is None:
+                continue
+            entity.carry_over.discard(key)
+            entity.values.update(((key, element), value) for element, value in values.items())
+        duplicates += health.duplicates
+        dropped += health.dropped
+        dropped_hosts += health.dropped > 0
+    if pending:
+        observation.warnings.append(
+            f"センサーの応答に無かったホストが {len(pending)} 台あり、前回の値を引き継ぎました。"
+            if complete
+            else f"センサーの読み取りが取り分の時間を超えたため、{len(pending)} 台のホストは"
+            "前回の値を引き継ぎました。"
+        )
+    if duplicates:
+        observation.warnings.append(
+            f"センサーの ID が重複したため番号を付けた要素が {duplicates} 件ありました。"
+        )
+    if dropped:
+        observation.warnings.append(
+            f"{dropped_hosts} 台のホストで要素の数が上限（{MAX_ELEMENTS_PER_KEY}）を超え、"
+            f"{dropped} 件を記録しませんでした。"
+        )

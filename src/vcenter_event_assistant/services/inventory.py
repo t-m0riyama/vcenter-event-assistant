@@ -413,14 +413,21 @@ def _log_state_read(
         return
     assert states is not None
     kinds = [entity.entity_type for entity in states.entities.values()]
+    sensors = sum(
+        key == "host.sensor"
+        for entity in states.entities.values()
+        for key, _ in entity.values
+    )
     logger.info(
         "inventory state read vcenter_id=%s elapsed_seconds=%.1f share_seconds=%.1f "
-        "vms=%d hosts=%d",
+        "vms=%d hosts=%d datastores=%d sensors=%d",
         vcenter_id,
         elapsed,
         share,
         kinds.count("VirtualMachine"),
         kinds.count("HostSystem"),
+        kinds.count("Datastore"),
+        sensors,
     )
 
 
@@ -485,7 +492,10 @@ async def _read_with_timeout(
                 )
                 try:
                     states = read_entity_states(
-                        content, share_deadline=share_deadline, deadline=deadline
+                        content,
+                        share_deadline=share_deadline,
+                        deadline=deadline,
+                        sensors=settings.inventory_state_sensors_enabled,
                     )
                 except BaseException as exc:
                     _log_state_read(

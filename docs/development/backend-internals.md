@@ -122,7 +122,7 @@ vCenter 取得など **ブロッキング処理**は `services/ingestion.py` の
 Issue #564 の状態の記録は、構成の記録（`inventory_config_states`・`inventory_config_diffs`）とは別の表に書く。理由と規則の正本は [計画書](../plans/2026-12-08-entity-state.md) の 2.1・3 章・4 章である。
 
 - **表:** 今の値は `inventory_entity_states`（`(vcenter_id, moid, key, element)` で一意。要素の無いキーは `element` が空文字で、NULL にしない）。変化は `inventory_entity_state_changes`（`kind` は `change`・`reboot`・`removed`・`summary`。`occurred_at` はホストの時計の時刻で、`changed_after`・`observed_at` はアプリの時計）。収集の状態は `inventory_sync_states` の `state_*` の列で、VM とホストのジョブ専用である。ほかの状態のジョブ（Issue #562 など）は自分の収集の状態の表を持つ。
-- **保存の関数:** `services/entity_state.py` の `apply_entity_states` が、渡された規則（`StateKeyRule`）のキーの集合だけを対象にする。再設定、要素の消去、対象の消去のどれも、集合の外のキーの行には触れない。`persist_entity_states` は VM とホストのジョブの 7 キー（`ENTITY_STATE_RULES`）で呼び、成功を `state_*` に記録する。失敗は `services/inventory.py` の `record_entity_state_failure` が `state_last_failure_at`・`state_last_error` だけに書く（`state_last_started_at` は成功のときだけ書く）。
+- **保存の関数:** `services/entity_state.py` の `apply_entity_states` が、渡された規則（`StateKeyRule`）のキーの集合だけを対象にする。再設定、要素の消去、対象の消去のどれも、集合の外のキーの行には触れない。`persist_entity_states` は VM とホストのジョブのキー（`ENTITY_STATE_RULES`。Issue #561 で 12 キー）で呼び、成功を `state_*` に記録する。失敗は `services/inventory.py` の `record_entity_state_failure` が `state_last_failure_at`・`state_last_error` だけに書く（`state_last_started_at` は成功のときだけ書く）。
 - **観測の渡し方:** 要素を持たないキー（`StateKeyRule.elements` が偽）は、対象の種類（`entity_types`）に当てはまるものをすべて、値（`values`）・持ち越し（`carry_over`）・消去（`cleared`）のちょうど 1 つで渡す。どれにも無い、2 つに入っている、規則に無いキーがある、のどれかなら `ValueError` にして、行を黙って消さない。意図して行を消すとき（`host.connection` を読めなかったなど）は `cleared` に入れる。
 - **呼び出し元（PR D）への条件:**
   - 切断中の対象も `entities` に入れ、`host.connection` 以外の全キーを `carry_over` にする。`entities` から外した対象は、見えなくなったものとして行がすべて消える（構成の記録と同じ）。
@@ -145,7 +145,7 @@ Issue #564 の状態の記録は、構成の記録（`inventory_config_states`�
   - スレッドは `_ConfigFuture` だけが持ち、`_reads` の枠はスレッドが生きている間は空けない（状態の `Future` はスレッドを持たない）。状態が時間切れになってもスレッドは状態を読み続け、その後に構成も読む（結果は誰も待たない）。
   - 関係の読み取り自体が失敗した回は、`_record_failure` が状態の列にも同じ失敗を書く（`INVENTORY_STATE_ENABLED` のときだけ。構成の列の扱いと同じ）。無効のときは読まず、保存せず、`state_*` の列にも書かない。
   - モックモードでは `mocks/mock_inventory.py` の `mock_entity_states` を使う（30 分ごとに 1 台の VM の電源とスナップショットの数が入れ替わる。3 台目の VM は時刻によらず Tools が動いていない状態で、要注意の VM の API に必ず 1 台出る）。
-  - スレッドの中の `_log_state_read` が、読み取りのたびにかかった秒数・取り分・VM とホストの件数を INFO で残す（`inventory state read vcenter_id=… elapsed_seconds=… share_seconds=… vms=… hosts=…`。失敗は `inventory state read failed … error=<型>`）。
+  - スレッドの中の `_log_state_read` が、読み取りのたびにかかった秒数・取り分・VM とホストの件数を INFO で残す（`inventory state read vcenter_id=… elapsed_seconds=… share_seconds=… vms=… hosts=… datastores=… sensors=…`。失敗は `inventory state read failed … error=<型>`）。
 - **締め切りの配り方（PR D）:** `T = INVENTORY_SYNC_TIMEOUT_SECONDS`、スレッドの開始の時刻を `t0`、状態の読み始めの時刻を `ts` とすると、構成の締め切りは `deadline = t0 + 0.8T`（従来どおり、状態が使った時間を含む絶対時刻）、状態の取り分は `share_deadline = min(ts + 0.2T, deadline)` である（`_STATE_DEADLINE_FRACTION`）。非同期の側の待ち合わせは、関係・状態・構成のどれも `expires = 開始 + T` までの残りで打ち切る。状態を構成より前に読むので、構成の段 2 が締め切りを使い切る夜（初回の同期や毎晩のスナップショット）でも、状態は先に読める。
   - 取り分が効くのはページの間（`_retrieve` がページを要求する前）だけである。1 ページの応答を待つ間は打ち切れない。読み終えた結果は、取り分を超えても `deadline` の内なら保存して警告を残す（取り分を超えた結果を捨てても構成の時間は戻らず、状態が毎回失敗し続けるだけなので。PR D のレビューで変更）。
   - 状態の失敗は関係と構成の保存を変えないが、時間は共有している。構成に使える時間は、状態の読み取りにかかった時間だけ減る。状態の要求が応答しないまま止まると、同じスレッドの構成の読み取りが始まらず、その回の構成も `ConfigReadTimeout` になる（`test_stalled_state_read_times_out_states_and_config_but_keeps_relations` が書き留める）。
@@ -156,6 +156,14 @@ Issue #564 の状態の記録は、構成の記録（`inventory_config_states`�
   - 変化の一覧は `ix_inventory_entity_state_changes_entity`（`vcenter_id`・`moid`・`observed_at`）を使う。カーソルは `alarms.py` と同じ形（URL に使える base64 の JSON の配列）で、変化は `[observed_at, id]`、要注意の VM は `[名前, moid]`。
   - ほかのジョブのキー（`storage.lun` など）は、収集の状態が別なので返さない（`ENTITY_STATE_RULES` のキーだけ）。後続の Issue で返すときは、ジョブごとの収集の状態と持ち越しの判定を合わせて足す。
   - 画面は設定の vCenter の一覧の収集の状態に「状態の読み取り」を足しただけで、対象ごとの表示は Issue #553 で行う。構成と状態の読み取りの表示は `VCentersPanel.tsx` の `ReadStatus` を共有する。`state_enabled` の無い古い応答では、状態の読み取りの欄を出さない。
+- **ハードウェアの状態とセンサー（Issue #561）:** 正本は計画書の 3.7 節。表は同じで、移行は無い。
+  - キーは `host.overall_status`・`datastore.overall_status`（履歴を残す）、`host.sensors`（取得の要約。今の値だけ）、`host.sensor`・`host.hardware_status`（要素ごとの行。状態の変化だけ履歴を残す）。データストアは `overallStatus` のためだけに対象に入り、`state_object_count`（`COUNTED_ENTITY_TYPES`）と、応答に無い対象の警告には数えない。
+  - `StateKeyRule` に 3 つの項目を足した。`hash_fields` はハッシュに使う項目（センサーは `health`、ハードウェアは `status`）。`refresh_value` が真のキーは、ハッシュが同じでも、`verified_at` だけを進める UPDATE の代わりに値も書く UPDATE に入れて書き直す（読み値を新しくする。変化の行は作らない。大量の変化の警告にも数えない）。`removal_summary_over`（20）を超える要素が 1 回で消えたら、`removed` の行の代わりに `kind = summary` の行 1 つにする。
+  - 読み取りは 2 つの要求に分ける。`overallStatus` は `read_entity_states` の 1 つ目の要求に入る（`ENTITY_STATE_PATHS` に `vim.Datastore` を足した）。センサーは `sensors=True`（`INVENTORY_STATE_SENSORS_ENABLED`）のときだけ、`read_health_rows` がホストだけの ContainerView を `SENSOR_PAGE_SIZE`（20）台ずつのページで読む。取り分（`share_deadline`）を最初のページの前とページの間に見て、過ぎたら残りのホストを持ち越して警告する。例外は観測の失敗にせず、センサーの 3 キーを持ち越して警告に型の名前を残す。
+  - 正規化は `normalize_health_runtime`（純粋な関数）と `merge_health_rows`。接続中のホストは、正規化の時点でセンサーの 3 キーを `carry_over` にしておき、センサーの応答が来たホストだけ値に置き換える。数値のセンサーが 0 件・`hardwareStatusInfo` が無いホスト（物理マシンでも起こる）は、`host.sensors` に `available: false` を記録し、要素のキーは持ち越す（警告は出さない）。missingSet は 3 キーとも持ち越す。
+  - 要素は `id:{id}` か `{sensorType}/{name}`（各 200 文字で切る）、ハードウェアは `{memory|cpu|storage}/{name}`。重複には `#2`・`#3` を付け、キーごとに 1 ホスト 1,000 要素まで（`MAX_ELEMENTS_PER_KEY`）。どちらも件数を警告に出す。`fru`・`timeStamp`・`operationalInfo`・`ElementDescription` のラベルは保存しない。
+  - テストは pyVmomi の本物の型を作り、SOAP の 8.0.3 の版で直列化し直してから正規化する（既定の版 2.5 では `NumericSensorInfo.id` が落ちる）。`tests/collectors/test_entity_state_sensors.py`。
+  - `_log_state_read` の行に `datastores=…`・`sensors=…`（センサーの要素の数）を足した。
 - **後続の Issue のための制限:** 今の口では、「値は更新するが、見えない要素は消さない」観測（Issue #562 の軽い読み取り）と、「特定の対象を、見えない対象の削除から外す」こと（Issue #565 の `ServiceInstance`）を表せない。後続の PR で `apply_entity_states` に引数を足す。
 
 ## 4. 依存関係（概略）

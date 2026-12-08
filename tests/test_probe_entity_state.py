@@ -1,6 +1,7 @@
 """VM とホストの状態の確かめの道具（Issue #564 の PR B）を試験する。"""
 
 import importlib.util
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -89,10 +90,12 @@ def test_shared_paths_match_the_plan_and_the_probe_reads_them():
         "runtime.connectionState",
         "runtime.bootTime",
         "runtime.inMaintenanceMode",
+        "overallStatus",
     )
     assert ENTITY_STATE_PATHS == {
         vim.VirtualMachine: VM_STATE_PATHS,
         vim.HostSystem: HOST_STATE_PATHS,
+        vim.Datastore: ("name", "overallStatus"),
     }
     # 道具は共有の一覧を全部読み、道具だけのパスは別に足す。
     for kind, paths in probe.probe_paths().items():
@@ -682,3 +685,185 @@ def test_probe_returns_130_on_keyboard_interrupt(monkeypatch, capsys):
     monkeypatch.setattr(probe, "sleep", Mock(side_effect=KeyboardInterrupt))
     assert probe.main(["hidden"]) == 130
     disconnect.assert_called_once_with(connection)
+
+
+# --- overallStatus とセンサー（Issue #561） ---
+
+
+def _datastore(moid, status="green"):
+    values = {"name": f"secret-ds-{moid}"}
+    if status is not _ABSENT:
+        values["overallStatus"] = status
+    return PropertyRow(vim.Datastore(f"secret-{moid}"), values, set())
+
+
+def test_overall_status_of_hosts_and_datastores_is_counted_and_compared(capsys):
+    before = [
+        _host("h1", overallStatus="green"),
+        _host("h2", overallStatus="secret-odd"),
+        _datastore("d1"),
+        _datastore("d2", _ABSENT),
+    ]
+    after = [
+        _host("h1", overallStatus="red"),
+        _host("h2", overallStatus="secret-odd"),
+        _datastore("d1", "yellow"),
+        _datastore("d2", _ABSENT),
+    ]
+    first, second = _summarize(before), _summarize(after)
+    probe.report("read1", before, first)
+    probe.compare(first, second, "read1->read2")
+    out = capsys.readouterr().out
+    assert "secret" not in out
+    lines = set(out.splitlines())
+    assert "read1 host overall_status=green count=1" in lines
+    assert "read1 host overall_status=other count=1" in lines
+    assert "read1 datastore overall_status=green count=1" in lines
+    assert "read1 datastore overall_status=absent count=1" in lines
+    assert "read1 Datastore overallStatus propSet=1 missingSet=0 absent=1 none=0 empty_array=0" in lines
+    assert "read1->read2 changed host.overall_status count=1" in lines
+    assert "read1->read2 changed datastore.overall_status count=1 compared=2" in lines
+
+
+def _sensor(name, *, kind="temperature", health="green", reading=4500, sensor_id=None):
+    return vim.host.NumericSensorInfo(
+        name=name,
+        healthState=vim.ElementDescription(key=health, label="secret-label", summary="secret-summary"),
+        currentReading=reading,
+        unitModifier=-2,
+        baseUnits="Degrees C",
+        sensorType=kind,
+        id=sensor_id,
+    )
+
+
+def _health_host(moid, sensors=None, hardware=None, *, missing=False, runtime=True):
+    if missing:
+        return PropertyRow(vim.HostSystem(f"secret-{moid}"), {}, {"runtime.healthSystemRuntime"})
+    if not runtime:
+        return PropertyRow(vim.HostSystem(f"secret-{moid}"), {"runtime.healthSystemRuntime": None}, set())
+    value = vim.host.HealthStatusSystem.Runtime(
+        systemHealthInfo=(
+            vim.host.SystemHealthInfo(numericSensorInfo=sensors) if sensors is not None else None
+        ),
+        hardwareStatusInfo=hardware,
+    )
+    return PropertyRow(vim.HostSystem(f"secret-{moid}"), {"runtime.healthSystemRuntime": value}, set())
+
+
+def _hardware():
+    return vim.host.HardwareStatusInfo(
+        memoryStatusInfo=[
+            vim.host.HardwareStatusInfo.HardwareElementInfo(
+                name="secret-dimm SN12345678",
+                status=vim.ElementDescription(key="Green", label="secret", summary="secret"),
+            )
+        ],
+        cpuStatusInfo=[
+            vim.host.HardwareStatusInfo.HardwareElementInfo(
+                name="secret-cpu",
+                status=vim.ElementDescription(key="Yellow", label="secret", summary="secret"),
+            )
+        ],
+    )
+
+
+def _sensor_rows(fan_health="green", reading=4500):
+    return [
+        _health_host(
+            "full",
+            [
+                _sensor("secret-cpu temp", reading=reading, sensor_id="0.1"),
+                _sensor("secret-fan SN99887766", kind="fan", health=fan_health, sensor_id="0.2"),
+                _sensor("secret-dup", kind="secret-kind"),
+                _sensor("secret-dup", kind="secret-kind", health="secret-health"),
+            ],
+            _hardware(),
+        ),
+        # センサーの情報を返さないホスト（物理マシンでも起こる）。
+        _health_host("empty", []),
+        _health_host("nosystem", None),
+        _health_host("none", runtime=False),
+        _health_host("denied", missing=True),
+    ]
+
+
+def test_sensor_summary_counts_without_names(capsys):
+    sample = probe.summarize_sensors(_sensor_rows())
+    probe.report_sensors("read1", sample)
+    out = capsys.readouterr().out
+    assert "secret" not in out
+    lines = set(out.splitlines())
+    assert "read1 sensors complete=yes hosts=5" in lines
+    assert "read1 sensors runtime=value count=3" in lines
+    assert "read1 sensors runtime=none count=1" in lines
+    assert "read1 sensors runtime=missing count=1" in lines
+    assert "read1 sensors system_health_info=value zero=no count=1" in lines
+    assert "read1 sensors system_health_info=value zero=yes count=1" in lines
+    assert "read1 sensors system_health_info=none zero=yes count=1" in lines
+    assert "read1 sensors numeric_per_host min=0 median=0 max=4 total=4" in lines
+    assert (
+        "read1 sensors with_id=2 without_id=2 duplicates=1 dropped=0"
+        " max_name_length=21 serial_like_names=1"
+    ) in lines
+    assert "read1 sensors type=temperature count=1" in lines
+    assert "read1 sensors type=fan count=1" in lines
+    assert "read1 sensors type=other count=2" in lines
+    assert "read1 sensors health=green count=3" in lines
+    assert "read1 sensors health=other count=1" in lines
+    assert "read1 hardware_status_info present=1 absent=2" in lines
+    assert "read1 hardware category=memory status=green count=1" in lines
+    assert "read1 hardware category=cpu status=yellow count=1" in lines
+    (rows,) = [line for line in lines if line.startswith("read1 rows ")]
+    assert rows.startswith("read1 rows elements=6 value_bytes_max=")
+
+
+def test_sensor_compare_splits_reading_and_health_changes(capsys):
+    before = probe.summarize_sensors(_sensor_rows())
+    after = probe.summarize_sensors(_sensor_rows(fan_health="red", reading=4600))
+    probe.compare_sensors(before, after, "read1->read2")
+    assert capsys.readouterr().out.splitlines() == [
+        "read1->read2 sensors compared_hosts=5 health_changed=1 reading_only_changed=1"
+        " unchanged=4 elements_only_before=0 elements_only_after=0"
+    ]
+
+
+def test_sensor_read_uses_the_paged_request_and_reports_time(monkeypatch, capsys):
+    calls = []
+
+    def fake_read(content, *, deadline):
+        calls.append((content, deadline))
+        return _sensor_rows(), True
+
+    monkeypatch.setattr(probe, "read_health_rows", fake_read)
+    content = object()
+    probe.sample_sensors(content, "read1")
+    assert calls == [(content, float("inf"))]
+    out = capsys.readouterr().out
+    assert "secret" not in out
+    assert re.search(r"^read1 sensors seconds=\d+\.\d{3} pages=1 page_size=20 bytes=\d+$", out, re.M)
+
+
+def test_probe_main_with_sensors_reads_them_each_time_and_compares(monkeypatch, capsys):
+    async def lookup(*_):
+        return VCenter(host="hidden", username="hidden", password="hidden")
+
+    connection = Mock()
+    monkeypatch.setattr(probe, "_find_vcenter", lookup)
+    monkeypatch.setattr(_probe_vcenter, "connect_vcenter", Mock(return_value=connection))
+    monkeypatch.setattr(probe, "disconnect", Mock())
+    monkeypatch.setattr(probe, "check_paths", Mock(return_value=dict(probe.probe_paths())))
+    monkeypatch.setattr(probe, "sample", Mock(return_value=probe.Sample()))
+    monkeypatch.setattr(probe, "compare_all", Mock())
+    reads = iter([_sensor_rows(), _sensor_rows(reading=4700)])
+    monkeypatch.setattr(probe, "read_health_rows", lambda content, *, deadline: (next(reads), True))
+    argv = ["hidden", "--interval-seconds", "0", "--reads", "2", "--sensors"]
+    assert probe.main(argv) == 0
+    out = capsys.readouterr().out
+    assert "secret" not in out
+    assert "read1->read2 sensors compared_hosts=5 health_changed=0 reading_only_changed=1" in out
+    assert any(line.startswith("read2 sensors seconds=") for line in out.splitlines())
+
+    # 既定ではセンサーを読まない。
+    monkeypatch.setattr(probe, "read_health_rows", Mock(side_effect=AssertionError))
+    assert probe.main(["hidden", "--once"]) == 0
