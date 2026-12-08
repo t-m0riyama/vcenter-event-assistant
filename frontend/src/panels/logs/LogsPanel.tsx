@@ -17,6 +17,7 @@ import { resolveEventApiRange } from '../../datetime/graphRange'
 import { correlationHash, readCorrelationRange, type CorrelationRange } from '../../routing/correlationRange'
 import { createQuietHashWriter } from '../../routing/quietHash'
 import { UseTimelineConditionButton } from '../../components/UseTimelineConditionButton'
+import { TimelineLink } from '../../components/TimelineLink'
 import { timelineEndInclusive, type SharedTimelineCondition, type TimelineCopyResult } from '../../hooks/timelineConditionShare'
 import { toErrorMessage } from '../../utils/errors'
 import { logHeadline } from '../../utils/logText'
@@ -434,6 +435,12 @@ export function LogsPanel({ onError, active = true }: { onError: (message: strin
           <td>{formatIsoInTimeZone(r.effective_at, timeZone)}{!r.occurred_at && <small>発生時刻未解析（取得時刻）</small>}</td>
           <td>{r.host}<small>{r.source_id}</small></td><td>{r.log_kind}</td><td><SeverityBadge severity={r.severity} /></td>
           <td><details><summary>{logHeadline(r.message, 160)}</summary><pre>{r.message}</pre><small>世代: {r.file_generation} / バイト位置: {r.byte_offset}</small><p className="logs-panel__row-links"><a className="timeline-link" href={correlationHash('events', { vcenterId: r.vcenter_id, from: new Date(Date.parse(r.effective_at) - 300_000).toISOString(), to: new Date(Date.parse(r.effective_at) + 300_000).toISOString() })}>前後5分のイベント</a>
+            {/*
+              起点はログの時刻（一覧と同じ effective_at。マイクロ秒はミリ秒に切り捨てる）。対象は付けない: 接続先（host）は
+              ESXi・vCenter のホスト名や IP で、vSphere の対象名と一致するとは限らず、タイムラインの対象はイベント・通知・
+              メトリクスまで絞るため（Issue #548）。閲覧だけなので viewer にも出す。
+            */}
+            <TimelineLink at={r.effective_at} vcenterId={r.vcenter_id} ariaLabel={`${r.host} のログ（${formatIsoInTimeZone(r.effective_at, timeZone)}）をタイムラインで見る`} />
             {/* 閉じた行の高さを変えないよう、本文を開いた中に置く。時刻の確認には effective_at を送る（Issue #548）。 */}
             {canLink && <IncidentLinkButton compact source={{ kind: 'logs', items: [{ id: r.id, occurred_at: r.effective_at }] }} selectionSummary={logSelectionSummary(r, timeZone)} />}
           </p></details></td>

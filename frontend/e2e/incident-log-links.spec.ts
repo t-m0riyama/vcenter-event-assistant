@@ -74,7 +74,7 @@ test('ログの行から新しいインシデントを作って紐付け、詳�
   await expect(item).toContainText(log.message)
   // 表示のタイムゾーン（Asia/Tokyo）での時刻。日付の書式はブラウザのロケールで変わるので、時刻だけを見る。
   await expect(item).toContainText('9:05:00')
-  await expect(item.getByRole('link', { name: '前後 5 分のログ' })).toBeVisible()
+  await expect(item.getByRole('link', { name: /の前後 5 分のログ$/ })).toBeVisible()
 
   await item.getByRole('button', { name: '外す' }).click()
   const confirm = page.getByRole('alertdialog', { name: 'ログの紐付けを外す' })

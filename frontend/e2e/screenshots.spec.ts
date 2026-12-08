@@ -141,7 +141,8 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
   // ログタブなど hidden パネル内の同名ラベルを拾わない
   const metricsPanel = page.locator('.panel:visible')
   await expect(metricsPanel.getByLabel('メトリクスキー')).toBeVisible()
-  await expect(metricsPanel.getByLabel('vCenter')).toBeVisible()
+  // 対象の欄の「vCenter を選ぶと選べます」にも当たらないよう、名前で選ぶ
+  await expect(metricsPanel.getByRole('combobox', { name: 'vCenter' })).toBeVisible()
   // シード済みメトリクスで折れ線が描画されるまで待つ（空グラフのキャプチャを避ける）
   // Recharts は系列ごとに `.recharts-line` を複数描画するため strict 回避で先頭のみ検証する
   // 単一系列はエリア（.recharts-area）で描画されるため両方を待つ
@@ -154,7 +155,7 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
     fullPage: false,
   })
   // 平常の帯: vCenter を 1 つ選び、ホストの CPU を 1 系列だけ表示する（シードに過去の週の集計がある）
-  await metricsPanel.getByLabel('vCenter').selectOption({ label: 'screenshot-e2e-vc' })
+  await metricsPanel.getByRole('combobox', { name: 'vCenter' }).selectOption({ label: 'screenshot-e2e-vc' })
   await metricsPanel.getByLabel('メトリクスキー').selectOption('host.cpu.usage_pct')
   await expect(metricsPanel.getByText('平常の帯は、系列を 1 つだけ表示すると出ます', { exact: false })).toBeVisible({
     timeout: 20_000,

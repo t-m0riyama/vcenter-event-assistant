@@ -48,12 +48,16 @@ export function useMetricDataFetch(options: UseMetricDataFetchOptions) {
   const entityScope = entityMoid ? JSON.stringify([vcenterId, entityMoid]) : ''
   const [series, setSeries] = useState<{
     entityScope: string
+    /** 取得したときの vCenter と指標（応答が空でも、どの条件の結果か分かるように持つ）。 */
+    vcenterId: string
+    metricKey: string
     points: MetricPoint[]
     total: number | null
   } | null>(null)
   const currentSeries = series?.entityScope === entityScope ? series : null
   const points = currentSeries?.points ?? EMPTY_POINTS
   const metricTotal = currentSeries?.total ?? null
+  const pointsLoadedFor = currentSeries ? { vcenterId: currentSeries.vcenterId, metricKey: currentSeries.metricKey } : null
   const [loading, setLoading] = useState(false)
   const [eventRateBuckets, setEventRateBuckets] = useState<
     Array<{ bucket_start: string; count: number }> | null
@@ -128,7 +132,7 @@ export function useMetricDataFetch(options: UseMetricDataFetchOptions) {
         const data = await apiGet<unknown>(`/api/metrics?${q.toString()}`)
         if (generation !== loadSeriesGenerationRef.current) return false
         const normalized = normalizeMetricSeriesResponse(data)
-        setSeries({ entityScope, points: normalized.points, total: normalized.total })
+        setSeries({ entityScope, vcenterId, metricKey: key, points: normalized.points, total: normalized.total })
         return true
       } catch (e) {
         if (generation !== loadSeriesGenerationRef.current) return false
@@ -199,6 +203,7 @@ export function useMetricDataFetch(options: UseMetricDataFetchOptions) {
     metricKeys,
     points,
     metricTotal,
+    pointsLoadedFor,
     loading,
     eventRateBuckets,
     eventSeriesLoading,

@@ -59,6 +59,36 @@ describe('UseTimelineConditionButton', () => {
     expect(texts[2]).not.toBe(texts[1])
   })
 
+  it('写した結果があとで決まるとき（settled）は、決まった結果で知らせを直す', async () => {
+    act(() => publishTimelineConditionShare({ status: 'loaded', condition }))
+    let resolveFirst: (r: { copied: string[]; notCopied: string[] }) => void = () => {}
+    const first = new Promise<{ copied: string[]; notCopied: string[] }>((resolve) => { resolveFirst = resolve })
+    const onApply = vi.fn()
+      .mockReturnValueOnce({ copied: ['期間', 'vCenter', '対象'], notCopied: [], settled: first })
+      .mockReturnValueOnce({ copied: ['期間'], notCopied: [] })
+    render(<UseTimelineConditionButton onApply={onApply} />)
+    const live = document.querySelector('[aria-live="polite"]')
+    fireEvent.click(screen.getByRole('button', { name: USE_TIMELINE_CONDITION_LABEL }))
+    expect(live).toHaveTextContent('写した: 期間・vCenter・対象。')
+    await act(async () => { resolveFirst({ copied: ['期間', 'vCenter'], notCopied: ['対象'] }) })
+    expect(live).toHaveTextContent('写した: 期間・vCenter ／ 写していない: 対象。')
+  })
+
+  it('次に押したあとで前の結果が決まっても、知らせを戻さない', async () => {
+    act(() => publishTimelineConditionShare({ status: 'loaded', condition }))
+    let resolveFirst: (r: { copied: string[]; notCopied: string[] }) => void = () => {}
+    const first = new Promise<{ copied: string[]; notCopied: string[] }>((resolve) => { resolveFirst = resolve })
+    const onApply = vi.fn()
+      .mockReturnValueOnce({ copied: ['期間', 'vCenter', '対象'], notCopied: [], settled: first })
+      .mockReturnValueOnce({ copied: ['期間'], notCopied: [] })
+    render(<UseTimelineConditionButton onApply={onApply} />)
+    const live = document.querySelector('[aria-live="polite"]')
+    fireEvent.click(screen.getByRole('button', { name: USE_TIMELINE_CONDITION_LABEL }))
+    fireEvent.click(screen.getByRole('button', { name: USE_TIMELINE_CONDITION_LABEL }))
+    await act(async () => { resolveFirst({ copied: ['期間', 'vCenter'], notCopied: ['対象'] }) })
+    expect(live?.textContent?.trim()).toBe('写した: 期間。')
+  })
+
   it('タイムラインの条件が変わったら、前の知らせを消す', () => {
     act(() => publishTimelineConditionShare({ status: 'loaded', condition }))
     render(<UseTimelineConditionButton onApply={() => ({ copied: ['期間'], notCopied: [] })} />)

@@ -115,6 +115,22 @@
   max-width: min(100%, 20rem);
 }
 
+/*
+ * グラフの対象の選択肢は「名前（moid）」。長い VM 名でも欄を広げず、1366 幅で条件の欄を 2 行に保つ（Issue #548）。
+ * 百分率を混ぜると、包む label の幅の計算では効かず label が長い名前の幅に広がるので、固定の上限にする。
+ */
+.toolbar__target-select {
+  max-width: 14rem;
+}
+
+/* 選べないとき。フォーカスが届くよう disabled にはしない（aria-disabled）ので、見た目は押せないボタン
+   （`ButtonWithDisabledReason`）と同じトークンでそろえる。フォーカスの枠は他の欄と同じに出す */
+.toolbar__target-select[aria-disabled='true'] {
+  color: var(--color-disabled-text);
+  background: var(--color-disabled-surface);
+  cursor: not-allowed;
+}
+
 .toolbar__pagination {
   display: flex;
   flex-wrap: wrap;

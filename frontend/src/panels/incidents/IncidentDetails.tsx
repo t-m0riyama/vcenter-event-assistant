@@ -6,6 +6,7 @@ import { alertStateLabel } from '../../alerts/alertStateLabel'
 import { useAuth } from '../../auth/useAuth'
 import { ScoreBadge, SeverityBadge } from '../../components/badges'
 import type { ConfirmOptions } from '../../components/ConfirmDialog'
+import { TimelineLink } from '../../components/TimelineLink'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { useTimeZone } from '../../datetime/useTimeZone'
 import { utcIsoToZonedLocalDateTimeInput, zonedLocalDateTimeToUtcIso } from '../../datetime/zonedLocalDateTime'
@@ -324,9 +325,32 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
             <LogMessage message={log.message} />
             {log.message_truncated && <p className="hint">本文は保存時に切り詰めました（2,000 文字まで）</p>}
             <div className="incident-actions">
+              {/*
+                読み上げの名前は、行を見分けられるようホストと時刻を入れる（ログのタブの行のリンクと同じ言い方）。
+                見える文は名前の末尾にそのまま含める。
+              */}
               {log.source_exists
-                ? <a className="timeline-link" href={logsAroundEvent(log.vcenter_id, log.effective_at)}>前後 5 分のログ</a>
+                ? (
+                    <a
+                      className="timeline-link"
+                      href={logsAroundEvent(log.vcenter_id, log.effective_at)}
+                      aria-label={`${log.host} のログ（${format(log.effective_at)}）の前後 5 分のログ`}
+                    >
+                      前後 5 分のログ
+                    </a>
+                  )
                 : <span className="hint">元のログは削除されています</span>}
+              {/*
+                タイムラインは時間帯を開くので、元のログが保持期間で消えていても出す（同じ時間帯のイベント・通知は残る）。
+                対象はログのタブの行と同じく付けない（接続先のホスト名は vSphere の対象名と一致するとは限らない）。
+              */}
+              <TimelineLink
+                at={log.effective_at}
+                vcenterId={log.vcenter_id}
+                ariaLabel={`${log.host} のログ（${format(log.effective_at)}）の前後 30 分のタイムライン`}
+              >
+                前後 30 分のタイムライン
+              </TimelineLink>
               {canWrite && unlink('logs', log.id)}
             </div>
           </li>

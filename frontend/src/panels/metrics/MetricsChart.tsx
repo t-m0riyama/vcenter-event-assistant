@@ -1,5 +1,15 @@
-import { useCallback, useLayoutEffect, useMemo, useState, type ReactNode, type RefObject } from 'react'
-import type { LegendPayload, TooltipProps } from 'recharts'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react'
+import type { LegendPayload, MouseHandlerDataParam, TooltipProps } from 'recharts'
 import {
   Area,
   CartesianGrid,
@@ -9,6 +19,7 @@ import {
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
+  usePlotArea,
   XAxis,
   YAxis,
 } from 'recharts'
@@ -20,6 +31,7 @@ import {
   type MetricChartRowSingle,
 } from '../../metrics/buildMetricsChartModel'
 import { formatChartTooltipNumber } from '../../metrics/export/chartYAxisFormat'
+import { pickedMsFromChartClick } from '../../metrics/metricTarget'
 import { MetricsChartErrorBoundary } from '../../metrics/MetricsChartErrorBoundary'
 import type { useChartThemeColors } from '../../theme/useChartThemeColors'
 import {
@@ -34,6 +46,17 @@ const LINE_CHART_ACTIVE_DOT = { r: 4, strokeWidth: 0 } as const
 const LINE_CHART_SINGLE_DOT = { r: 3, strokeWidth: 0 } as const
 
 type ChartColors = ReturnType<typeof useChartThemeColors>
+
+type PlotArea = { x: number; y: number; width: number; height: number }
+
+/** グラフの描画域（グラフの左上からの座標）を `areaRef` に覚える。何も描かない。 */
+function PlotAreaProbe({ areaRef }: { areaRef: RefObject<PlotArea | null> }) {
+  const area = usePlotArea()
+  useEffect(() => {
+    areaRef.current = area ? { x: area.x, y: area.y, width: area.width, height: area.height } : null
+  }, [area, areaRef])
+  return null
+}
 
 type MetricsChartProps = {
   chartResetKey: string
@@ -62,6 +85,10 @@ type MetricsChartProps = {
   chartGuidelineLabel?: string
   /** 平常の帯があるときの直近週数。無ければ null。 */
   baselineWeeks?: number | null
+  /** グラフの点を押して選んだ時刻（Issue #548）。縦線で示す。 */
+  pickedTimeMs?: number | null
+  /** 点を押したときに、その時刻（ミリ秒）を渡す。 */
+  onPickTime?: (ms: number) => void
 }
 
 /** メトリクス Recharts グラフ本体。 */
@@ -90,6 +117,8 @@ export function MetricsChart({
   snapshotChartGuidelineMs,
   chartGuidelineLabel = 'スナップショット',
   baselineWeeks = null,
+  pickedTimeMs = null,
+  onPickTime,
 }: MetricsChartProps) {
   // 帯だけの行は数えない（生データが 1 点なら、帯があっても点を出す）
   const metricDot = chartModel.rows.length === 1 ? LINE_CHART_SINGLE_DOT : false
@@ -189,6 +218,22 @@ export function MetricsChart({
     [metricKey],
   )
 
+  // 押した点の時刻（`pickedMsFromChartClick`）。描画域の外（凡例・余白・軸の文字）を押したときと、平常の帯だけの
+  // 行は選ばない。描画域はグラフの中の `PlotAreaProbe` が覚え、押した位置はグラフ（`.recharts-wrapper`）の左上から測る。
+  const plotAreaRef = useRef<PlotArea | null>(null)
+  const handleChartClick = useCallback((state: MouseHandlerDataParam, event?: ReactMouseEvent<SVGGraphicsElement>) => {
+    if (!onPickTime) return
+    const valueKeys = chartModel.metricSeries.map((s) => s.dataKey).filter((key) => !hiddenSeriesDataKeys.has(key))
+    const wrapper = event?.target instanceof Element ? event.target.closest('.recharts-wrapper') : null
+    const plotArea = plotAreaRef.current
+    const rect = wrapper?.getBoundingClientRect()
+    const where = rect && plotArea && event
+      ? { pointer: { x: event.clientX - rect.left, y: event.clientY - rect.top }, plotArea }
+      : undefined
+    const ms = pickedMsFromChartClick(state, chartData, valueKeys, where)
+    if (ms !== null) onPickTime(ms)
+  }, [onPickTime, chartData, chartModel, hiddenSeriesDataKeys])
+
   const eventLine = showEventLine && (
     <Line
       yAxisId="right"
@@ -214,13 +259,20 @@ export function MetricsChart({
       </h2>
       <div className="chart-wrap" ref={chartWrapRef}>
         <ResponsiveContainer width="100%" height={380}>
-          <ComposedChart key={timeZone} data={chartData as MetricChartRowSingle[]} margin={lineChartMargin}>
+          <ComposedChart
+            key={timeZone}
+            data={chartData as MetricChartRowSingle[]}
+            margin={lineChartMargin}
+            onClick={handleChartClick}
+            className={onPickTime ? 'metrics-chart--pickable' : undefined}
+          >
             <defs>
               <linearGradient id="metricAreaFill" x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor={chartColors.primary} stopOpacity={0.22} />
                 <stop offset="100%" stopColor={chartColors.primary} stopOpacity={0} />
               </linearGradient>
             </defs>
+            <PlotAreaProbe areaRef={plotAreaRef} />
             <CartesianGrid stroke={chartColors.grid} strokeDasharray="3 3" vertical={false} />
             <XAxis
               dataKey="tMs"
@@ -374,6 +426,15 @@ export function MetricsChart({
                   fill: chartColors.axisTick,
                   fontSize: 10,
                 }}
+              />
+            ) : null}
+            {pickedTimeMs != null && chartData.length > 0 ? (
+              <ReferenceLine
+                yAxisId="left"
+                x={pickedTimeMs}
+                stroke={chartColors.axisTick}
+                strokeWidth={1.5}
+                label={{ value: '選んだ時刻', position: 'top', fill: chartColors.axisTick, fontSize: 10 }}
               />
             ) : null}
           </ComposedChart>
