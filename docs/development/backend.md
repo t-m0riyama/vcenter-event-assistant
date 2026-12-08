@@ -233,6 +233,13 @@
   - `ntp_not_running`: サーバーがあり（`servers` が空でない、または `server_count` が 1 以上）、`running` が false。
   - 値が要約（`servers: null`）になっても `server_count` で判定する。`servers` も `server_count` も null（不明）のときは、どちらの理由も付けない。
   - NTP の 2 つは、PTP で合わせているホスト（`protocol` が `ptp`、または `ptp_running` が真）には付けない。
+- `GET /api/inventory/attention/expirations`（Issue #565 の 2 つ目）は、ホストの証明書（`host.certificate`）・ライセンスの割り当て（`vcenter.license`）・vCenter の TLS の証明書（`vcenter.certificate`）のうち、期限まで `days` 日以内か切れたものを、期限の近い順に 200 件ずつ返す（viewer 以上）。`vcenter_id` を省くとすべての vCenter（無い vCenter は 404）。`days`（1〜3,650）を省くと `INVENTORY_STATE_EXPIRY_WARN_DAYS`。`kind`（`host_certificate`・`license`・`vcenter_certificate`）で絞れる。読めないカーソル・範囲外の `days`・規則に無い `kind` は 422。
+  - 判定は要求の時刻で行う（保存した値ではない）。`days_left` は `(期限 − 今)` を 24 時間で切り捨てた日数で、切れた後は負。`今 > 期限` なら `state = expired`、`期限 − 今 ≤ days 日` なら `expiring`。一覧に入れるかの判定に vCenter の `status` は使わない（vCenter が `expiring` と言っていても、残りが `days` より長ければ出ない）。
+  - 例外として、`not_after` の無いホストの証明書で、vCenter の `status` が `expired`・`expiring` のものは、期限を不明として返す（`expires_at` と `days_left` は null、`state` は vCenter の判定）。`days` に依らず返し、期限のある項目より前に並べる。
+  - 応答は `warn_days`・`expiry_enabled`・`evaluated_at`・`counts`（種類ごと）・`state_counts`（`expiring`・`expired`。どちらも `kind` で絞る前で、`vcenter_id`・`days` は当てた後）・`items`・`total`（`kind` で絞った後の件数）・`next_cursor`・`vcenters`（vCenter ごとの `status` と収集の状態の列）。
+  - 各項目は `kind`・`state`・`vcenter_id`・`vcenter_name`・`entity_moid`（ライセンスと vCenter の証明書は `ServiceInstance`）・`entity_type`・`entity_name`・`element`（ライセンスは割り当て先の `entityId`。vCenter 自身の割り当てでは vCenter の `instanceUuid` がそのまま入り、viewer 以上に返る）・`expires_at`・`days_left`・`certificate_status`（ホストの証明書の、vCenter が判定した `status`）・`license_name`・`edition_key`・`evaluation`・`assignee_kind`（`vcenter`・`host`・`cluster`・`other`）・`assignee_name`・`verified_at`・`carried_over`。
+  - 期限の無いライセンス・期限を読めなかったライセンス（`expirationDate` が無く `expirationHours`・`expirationMinutes` だけのものを含む）・`not_after` の無い証明書（上の例外を除く）は返さない。ライセンスキーは保存も返却もしない。
+  - 対象の今の状態（`GET /api/inventory/entity-states`）では、`moid=ServiceInstance` でライセンスと vCenter の証明書の行（`vcenter.licenses` の要約を含む）も読める。
 
 影響範囲は、収集アカウントで見えた範囲を示す。時刻は関係の変化を観測した時点を表す。管理対象が一時的に見えなくなり、その後また見えた場合は、見えなかった期間を管理対象の状態からは判定できない。
 

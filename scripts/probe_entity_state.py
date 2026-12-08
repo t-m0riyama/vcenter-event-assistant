@@ -6,6 +6,12 @@ Issue #561 で、ホストとデータストアの overallStatus と、``--senso
 Issue #565 で、``--time`` でホストと vCenter の時刻の差と NTP の設定を、本体と同じ読み取り
 （HostTimeRead）で読み、差の分布・往復の最大・NTP サーバーの数と動作の分布・時間を足した（3.8 節）。
 NTP サーバーの名前は出さない。
+Issue #565 の 2 つ目で、``--expirations`` でホストの証明書・ライセンスの割り当て・vCenter の TLS の
+証明書を本体と同じ読み取り（HostCertificateRead・VCenterRead）で読み、台数・残りの日数の分布・status の
+分布・割り当ての件数・properties のキーの名前・時間を足した（3.9 節）。ライセンスキーとライセンスの
+名前は出さない。評価版の判定を実機で確かめるため、editionKey の分布（eval と一致・それ以外・eval を含む
+の件数）、properties のキーごとの値の型の名前とどちらの側にあるか、Evaluation の真偽の件数も出す
+（editionKey と properties の値そのものは出さない）。
 - 本体のチェックアウト（.env と DB があるところ）を作業ディレクトリにして動かす。
 - vCenter にもアプリの DB にも書き込まない（DB は読み取り専用で開く）。
 - 対象の名前、moid、スナップショットの名前、ホスト名、センサーの名前は出さない。値は既知の
@@ -26,7 +32,7 @@ import sys
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from time import monotonic, sleep
 from typing import TYPE_CHECKING, Any
 
@@ -41,16 +47,21 @@ from vcenter_event_assistant.collectors.entity_state import (
     ENTITY_STATE_PATHS,
     HOST_SENSOR_PATHS,
     SENSOR_PAGE_SIZE,
+    ExpirationSample,
     is_non_hardware_sensor_type,
     HostReadOutcome,
+    LicensePropertyProfile,
     normalize_health_runtime,
+    read_expiration_rows,
     read_health_rows,
     read_time_rows,
 )
+from vcenter_event_assistant.collectors.inventory import read_inventory
 from vcenter_event_assistant.collectors.inventory_config import (
     PropertyRow,
     read_overview,
 )
+from vcenter_event_assistant.services.entity_state_views import expiry_state
 from vcenter_event_assistant.settings import get_settings
 from vcenter_event_assistant.settings_binding import bind_settings
 
@@ -828,6 +839,129 @@ def sample_time(content: Any, label: str, hosts: list[str], *, threshold: int) -
     return outcome
 
 
+_CERTIFICATE_STATUSES = frozenset(
+    {"unknown", "good", "expiring", "expiringShortly", "expirationImminent", "expired"}
+)
+_LICENSE_TARGETS = frozenset({"vcenter", "host", "cluster", "other"})
+# properties のキーの名前は出すが、長い名前は先頭だけ・数は上限まで（値は出さない）。
+_MAX_PROPERTY_KEYS = 50
+_PROPERTY_KEY_CHARS = 60
+
+
+def _days_left(text: Any, now: datetime) -> int | None:
+    if not isinstance(text, str):
+        return None
+    try:
+        days_left, _ = expiry_state(datetime.fromisoformat(text), now, 1)
+    except (ValueError, OverflowError):
+        return None
+    return days_left
+
+
+def report_expirations(label: str, result: ExpirationSample, *, now: datetime) -> None:
+    """証明書とライセンスの期限の集計を出す。
+
+    名前・moid・ホスト名・ライセンスキー・ライセンスの名前は出さない。出すのは台数・残りの日数の
+    分布・status の分布（既知の列挙値だけ、ほかは other）・件数・properties のキーの名前・時間。
+    """
+    certificates = result.certificates
+    values = [
+        patch.values["host.certificate", ""]
+        for patch in certificates.patches.values()
+        if ("host.certificate", "") in patch.values
+    ]
+    print(
+        f"{label} expirations hosts={certificates.hosts} certificates_read={len(values)}"
+        f" failed={len(certificates.failed)} seconds={result.seconds:.3f}"
+    )
+    left = sorted(d for d in (_days_left(v.get("not_after"), now) for v in values) if d is not None)
+    if left:
+        print(
+            f"{label} certificate days_left min={left[0]} median={left[len(left) // 2]}"
+            f" within_30={sum(d <= 30 for d in left)} expired={sum(d < 0 for d in left)}"
+            f" without_not_after={len(values) - len(left)}"
+        )
+    else:
+        print(
+            f"{label} certificate days_left min=- median=- within_30=0 expired=0"
+            f" without_not_after={len(values)}"
+        )
+    _print_counts(
+        f"{label} certificate",
+        Counter((f"status={_label(v.get('status'), _CERTIFICATE_STATUSES)}",) for v in values),
+    )
+    vcenter_values = next(iter(result.vcenter.patches.values()), None)
+    found = vcenter_values.values if vcenter_values is not None else {}
+    licenses = [value for (key, _), value in found.items() if key == "vcenter.license"]
+    dated = [d for d in (_days_left(v.get("expires_at"), now) for v in licenses) if d is not None]
+    print(
+        f"{label} license assignments={result.assignments} recorded={len(licenses)}"
+        f" dated={len(dated)} min_days_left={min(dated) if dated else '-'}"
+        f" evaluation={sum(v.get('evaluation') is True for v in licenses)}"
+    )
+    _print_counts(
+        f"{label} license",
+        Counter((f"target={_label(v.get('target'), _LICENSE_TARGETS)}",) for v in licenses),
+    )
+    _print_counts(
+        f"{label} license",
+        Counter((f"expiration={_label(v.get('expiration'), frozenset({'date', 'none', 'unreadable'}))}",)
+                for v in licenses),
+    )
+    summary = found.get(("vcenter.licenses", ""), {})
+    print(f"{label} license unassigned={summary.get('unassigned', '-')}")
+    keys = sorted(result.property_keys)
+    shown = ",".join(key[:_PROPERTY_KEY_CHARS] for key in keys[:_MAX_PROPERTY_KEYS])
+    print(f"{label} license property_keys count={len(keys)} names={shown or '-'}")
+    report_license_profile(label, result.profile)
+    certificate = found.get(("vcenter.certificate", ""))
+    vc_left = _days_left(certificate.get("not_after"), now) if certificate else None
+    print(
+        f"{label} vcenter_certificate read={'true' if certificate else 'false'}"
+        f" days_left={'-' if vc_left is None else vc_left}"
+    )
+    # 本体の警告は件数と例外の型の名前だけで、名前を含まない。
+    for warning in (*certificates.warnings, *result.vcenter.warnings):
+        print(f"{label} expirations warning {warning}")
+
+
+def report_license_profile(label: str, profile: LicensePropertyProfile) -> None:
+    """評価版の判定（editionKey が eval か）を実機で確かめるための集計を出す（レビュー C）。
+
+    editionKey と properties の値そのものは出さない。出すのは件数・キーの名前・値の型の名前・
+    キーが割り当て（assignment）とライセンス（license）のどちらの側にあったか、Evaluation の真偽の件数。
+    """
+    print(
+        f"{label} license edition eval={profile.edition_eval} other={profile.edition_other}"
+        f" contains_eval={profile.edition_contains_eval}"
+    )
+    for key in sorted(profile.property_types)[:_MAX_PROPERTY_KEYS]:
+        types = ",".join(sorted(name[:_PROPERTY_KEY_CHARS] for name in profile.property_types[key]))
+        sides = ",".join(sorted(profile.property_sides.get(key, ())))
+        print(f"{label} license property name={key[:_PROPERTY_KEY_CHARS]} types={types} sides={sides or '-'}")
+    values = profile.evaluation_values
+    others = ",".join(
+        f"{name.removeprefix('type=')[:_PROPERTY_KEY_CHARS]}:{count}"
+        for name, count in sorted(values.items())
+        if name.startswith("type=")
+    )
+    print(
+        f"{label} license property_evaluation true={values.get('true', 0)} false={values.get('false', 0)}"
+        f" other_types={others or '-'}"
+    )
+
+
+def sample_expirations(content: Any, label: str, hosts: list[str]) -> ExpirationSample:
+    """本体と同じ読み取り（HostCertificateRead・VCenterRead）で読む（上限の時間なし）。
+
+    割り当て先の種類を決めるため、関係の読み取り（本体と同じ read_inventory）で moid と種類を読む。
+    """
+    entities = {moid: obj.entity_type for moid, obj in read_inventory(content).objects.items()}
+    result = read_expiration_rows(content, hosts, entities, deadline=_NO_DEADLINE)
+    report_expirations(label, result, now=datetime.now(timezone.utc))
+    return result
+
+
 def _wait(si: Any, seconds: int) -> None:
     """``seconds`` 秒待つ。途中で CurrentTime を呼び、セッションを保つ。"""
     remaining = seconds
@@ -869,6 +1003,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="ホストと vCenter の時刻の差と NTP の設定も、本体と同じ読み取りで読む（ホストごとに 1 回の呼び出し）",
     )
+    parser.add_argument(
+        "--expirations",
+        action="store_true",
+        help="ホストの証明書・ライセンスの割り当て・vCenter の TLS の証明書の期限も、本体と同じ読み取りで読む",
+    )
     args = parser.parse_args(argv)
     if args.interval_seconds < 0:
         parser.error("--interval-seconds は 0 以上にしてください。")
@@ -893,6 +1032,9 @@ def main(argv: list[str] | None = None) -> int:
             threshold = settings.inventory_state_time_skew_seconds
             if args.time:
                 sample_time(content, "read1", connected_hosts(samples[0]), threshold=threshold)
+            if args.expirations:
+                # 期限は日の単位でしか変わらないので、--reads でも最初の 1 回だけ読む。
+                sample_expirations(content, "read1", connected_hosts(samples[0]))
             sensors = (
                 [sample_sensors(content, "read1", connected_hosts(samples[0]))]
                 if args.sensors

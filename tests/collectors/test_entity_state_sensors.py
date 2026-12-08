@@ -52,6 +52,8 @@ HOST_KEYS = {
     # Issue #565: 時刻と NTP も、切断中のホストでは持ち越す。
     "host.time",
     "host.ntp",
+    # Issue #565 の 2 つ目: 証明書も持ち越す。
+    "host.certificate",
 }
 
 

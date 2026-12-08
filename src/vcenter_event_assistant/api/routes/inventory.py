@@ -16,6 +16,8 @@ from vcenter_event_assistant.api.schemas.inventory import (
     HostAttentionResponse,
     EntityStateChangesResponse,
     EntityStatesResponse,
+    ExpirationKind,
+    ExpirationsResponse,
     InventoryConfigDiffResponse,
     InventoryImpactResponse,
     InventoryStatusResponse,
@@ -31,6 +33,7 @@ from vcenter_event_assistant.services.entity_state_views import (
     get_attention_vms,
     get_entity_state_changes,
     get_entity_states,
+    get_expirations,
     inventory_state_enabled,
 )
 from vcenter_event_assistant.services.inventory_config_diffs import (
@@ -265,6 +268,36 @@ async def inventory_attention_hosts(
         )
     except InvalidCursor as exc:
         raise HTTPException(status_code=422, detail="Invalid attention cursor") from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail="vCenter not found")
+    return result
+
+
+@router.get(
+    "/attention/expirations",
+    dependencies=[RequireViewer],
+    response_model=ExpirationsResponse,
+    description=(
+        "ホストの証明書・ライセンス・vCenter の TLS の証明書のうち、期限まで days 日以内か切れたものを、"
+        "期限の近い順に 200 件ずつ返す（Issue #565）。判定は要求の時刻で行い、days を渡さなければ "
+        "INVENTORY_STATE_EXPIRY_WARN_DAYS を使う。vcenter_id を渡さなければすべての vCenter。"
+        "期限の無いライセンスは返さない。ライセンスキーは保存も返却もしない。"
+    ),
+)
+async def inventory_attention_expirations(
+    vcenter_id: UUID | None = None,
+    days: Annotated[int | None, Query(ge=1, le=3650)] = None,
+    kind: ExpirationKind | None = None,
+    cursor: Annotated[str | None, Query(min_length=1, max_length=4096)] = None,
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_app_settings),
+) -> ExpirationsResponse:
+    try:
+        result = await get_expirations(
+            session, settings, vcenter_id=vcenter_id, days=days, kind=kind, cursor=cursor
+        )
+    except InvalidCursor as exc:
+        raise HTTPException(status_code=422, detail="Invalid expiration cursor") from exc
     if result is None:
         raise HTTPException(status_code=404, detail="vCenter not found")
     return result

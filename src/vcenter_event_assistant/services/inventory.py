@@ -31,13 +31,17 @@ from vcenter_event_assistant.collectors.inventory_config import (
 )
 from vcenter_event_assistant.collectors.entity_state import (
     EntityStateReadTimeout,
+    HostCertificateRead,
     HostReadOutcome,
     HostSensorRead,
     HostTimeRead,
-    HostStateRead,
+    StateRead,
+    VCenterRead,
     apply_host_read,
+    apply_vcenter_read,
     carry_over_unreported,
     connected_hosts,
+    is_vcenter_read,
     read_entity_states,
 )
 from vcenter_event_assistant.db.models import (
@@ -58,7 +62,10 @@ from vcenter_event_assistant.mocks.mock_inventory import (
 from vcenter_event_assistant.plugins.runtime import _safe_error
 from vcenter_event_assistant.services.entity_state import (
     ENTITY_STATE_RULES,
+    VCENTER_ENTITY_TYPE,
+    VCENTER_MOID,
     EntityStateObservation,
+    ensure_vcenter_entity,
     persist_entity_states,
     read_times,
 )
@@ -109,7 +116,7 @@ class _StateFutures:
     """状態の結果。基本の観測と、追加の読み取りごとの結果を別に待つ（Issue #561 のレビュー）。"""
 
     base: Future[EntityStateObservation | None] = field(default_factory=Future)
-    extras: list[tuple[HostStateRead, Future[HostReadOutcome | None]]] = field(
+    extras: list[tuple[StateRead, Future[HostReadOutcome | None]]] = field(
         default_factory=list
     )
 
@@ -461,7 +468,7 @@ def _log_state_read(
 
 def _log_host_read(
     vcenter_id: UUID,
-    read: HostStateRead,
+    read: StateRead,
     started: float,
     limit: float,
     outcome: HostReadOutcome,
@@ -485,7 +492,7 @@ async def _read_with_timeout(
     settings: Settings,
     baseline_uuid: str | None = None,
     baselines: dict[str, ConfigBaseline] | None = None,
-    host_reads: Sequence[HostStateRead] = (),
+    host_reads: Sequence[StateRead] = (),
 ) -> tuple[
     InventoryObservation,
     datetime,
@@ -506,7 +513,10 @@ async def _read_with_timeout(
       追加の読み取りでは減らない。
     - 追加の読み取り（``host_reads``。時刻・センサーなど）は構成の後に、1 つずつ、読み始めから
       0.2T まで、0.95T までの残りをまだ読んでいない読み取りの数で等分した時間まで、かつ 0.95T
-      までに打ち切る。対象のホストは読み取りごとに ``connected_hosts(base, read.keys)``。保存の側は 1.0T（``expires``）まで待ち、間に合わなければ
+      までに打ち切る。対象のホストは読み取りごとに ``connected_hosts(base, read.keys)``。vCenter
+      単位の読み取り（``is_vcenter_read``。ライセンスと TLS の証明書）は、基本の観測の
+      ``ServiceInstance`` がそのキーを持ち越していれば、接続中のホストが 0 台でも読み、関係の観測の
+      moid と種類を渡す。保存の側は 1.0T（``expires``）まで待ち、間に合わなければ
       そのキーを持ち越して警告に残す。構成が無効なら状態の直後に読む。
     """
     if _reads_closed:
@@ -548,6 +558,7 @@ async def _read_with_timeout(
         ) -> None:
             relation_future.set_result((observation, observed_at))
             hosts: dict[str, list[str]] = {}
+            entities: dict[str, dict[str, str]] = {}
             if settings.inventory_state_enabled:
                 # 構成より前に読む。構成の段 2 が締め切りを使い切っても、状態は先に読める。
                 state_started = monotonic()
@@ -576,11 +587,23 @@ async def _read_with_timeout(
                     hosts = {
                         host_read.name: connected_hosts(base, host_read.keys)
                         for host_read, _ in states.extras
+                        if not is_vcenter_read(host_read)
+                    }
+                    vcenter_entity = base.entities.get(VCENTER_MOID)
+                    entities = {
+                        host_read.name: {
+                            moid: obj.entity_type for moid, obj in observation.objects.items()
+                        }
+                        for host_read, _ in states.extras
+                        if is_vcenter_read(host_read)
+                        and vcenter_entity is not None
+                        and vcenter_entity.entity_type == VCENTER_ENTITY_TYPE
+                        and set(host_read.keys) <= vcenter_entity.carry_over
                     }
                     state_future.set_result(base)
             pending = []
             for host_read, extra in states.extras:
-                if hosts.get(host_read.name):
+                if hosts.get(host_read.name) or host_read.name in entities:
                     pending.append((host_read, extra))
                 else:
                     # 状態を読めなかった回と、接続中のホストが無い回は追加の読み取りをしない。構成の
@@ -600,9 +623,14 @@ async def _read_with_timeout(
                     end,
                 )
                 try:
-                    outcome = host_read.read(
-                        content, hosts[host_read.name], deadline=limit
-                    )
+                    if is_vcenter_read(host_read):
+                        outcome = host_read.read(
+                            content, entities[host_read.name], deadline=limit
+                        )
+                    else:
+                        outcome = host_read.read(
+                            content, hosts[host_read.name], deadline=limit
+                        )
                 except BaseException as exc:
                     extra.set_exception(exc)
                 else:
@@ -720,20 +748,21 @@ def _remember_host_read_failures(
     _host_read_failures[vcenter_id, name] = failures
 
 
-def _check_host_read(outcome: HostReadOutcome) -> None:
-    """追加の読み取りの値が、ホストのキーの規則に合うかを確かめる（合わなければ ValueError）。
+def _check_host_read(outcome: HostReadOutcome, entity_type: str = "HostSystem") -> None:
+    """追加の読み取りの値が、``entity_type`` のキーの規則に合うかを確かめる（合わなければ ValueError）。
 
     保存の段（``_check``）で失敗すると基本の観測ごと失敗になるので、先にその読み取りだけを外す。
+    vCenter 単位の読み取りは ``entity_type`` に ``ServiceInstance`` を渡す。
     """
     for moid, patch in outcome.patches.items():
         for key in patch.keys:
             rule = ENTITY_STATE_RULES.get(key)
-            if rule is None or not rule.applies_to("HostSystem"):
-                raise ValueError(f"ホストの規則に無い状態のキーです: {key}（{moid}）")
+            if rule is None or not rule.applies_to(entity_type):
+                raise ValueError(f"{entity_type} の規則に無い状態のキーです: {key}（{moid}）")
         for key, element in patch.values:
             rule = ENTITY_STATE_RULES.get(key)
-            if rule is None or not rule.applies_to("HostSystem"):
-                raise ValueError(f"ホストの規則に無い状態のキーです: {key}（{moid}）")
+            if rule is None or not rule.applies_to(entity_type):
+                raise ValueError(f"{entity_type} の規則に無い状態のキーです: {key}（{moid}）")
             if rule.elements and element == "":
                 raise ValueError(f"要素を持つキーの要素が空です: {key}（{moid}）")
             if not rule.elements and element != "":
@@ -770,8 +799,12 @@ async def _merge_host_reads(
         if outcome is None:
             continue
         try:
-            _check_host_read(outcome)
-            apply_host_read(states, outcome)
+            if is_vcenter_read(host_read):
+                _check_host_read(outcome, VCENTER_ENTITY_TYPE)
+                apply_vcenter_read(states, outcome)
+            else:
+                _check_host_read(outcome)
+                apply_host_read(states, outcome)
         except Exception as exc:
             logger.warning("host read merge failed read=%s", host_read.name, exc_info=True)
             states.warnings.append(
@@ -803,6 +836,8 @@ async def _save_entity_states(
             states = await _wait_for_state(futures.base, expires)
         if states is None:
             raise EntityStateReadMissing
+        # vCenter 単位の対象（ServiceInstance）の名前は、登録した vCenter の名前にする。
+        ensure_vcenter_entity(states, vcenter.name)
         if not any(
             entity.entity_type in _STATE_ENTITY_TYPES for entity in states.entities.values()
         ) and any(
@@ -945,22 +980,29 @@ async def _read_order(
     return last_read, frozenset(tried)
 
 
-async def _host_reads(settings: Settings, vcenter_id: UUID) -> list[HostStateRead]:
+async def _host_reads(settings: Settings, vcenter_id: UUID) -> list[StateRead]:
     """有効な追加の読み取り。前回読めた時刻（読む順に使う）を先に読んでおく。
 
-    センサー → 時刻（Issue #565）の順に読む。時刻の ``QueryDateTime`` は途中で止められず、応答が
-    無いとソケットの時間切れまで返らないので、最後に置いて、止まったときの巻き添えを時刻だけにする。
-    0.95T までの残りを読み取りの数で等分した時間も上限にするので、先のセンサーは残りの半分までしか
-    使えず、時刻は飢えない。
+    センサー → 証明書 → vCenter（ライセンスと TLS の証明書。Issue #565 の 2 つ目）→ 時刻の順に読む。
+    時刻の ``QueryDateTime`` は途中で止められず、応答が無いとソケットの時間切れまで返らないので、
+    最後に置いて、止まったときの巻き添えを時刻だけにする。``QueryAssignedLicenses`` も止められないが
+    vCenter ごとに 1 回なので、ホストごとに呼ぶ時刻より前に置く。0.95T までの残りを読み取りの数で
+    等分した時間も上限にするので、先の読み取りが使い切って後の読み取りが飢えることはない。
     """
     if not settings.inventory_state_enabled:
         return []
-    reads: list[HostStateRead] = []
+    reads: list[StateRead] = []
     if settings.inventory_state_sensors_enabled:
         last_read, suspect = await _read_order(
             settings, vcenter_id, "sensors", "host.sensors"
         )
         reads.append(HostSensorRead(last_read=last_read, suspect=suspect))
+    if settings.inventory_state_expiry_enabled:
+        last_read, suspect = await _read_order(
+            settings, vcenter_id, "certificate", "host.certificate"
+        )
+        reads.append(HostCertificateRead(last_read=last_read, suspect=suspect))
+        reads.append(VCenterRead())
     if settings.inventory_state_time_enabled:
         last_read, suspect = await _read_order(settings, vcenter_id, "time", "host.time")
         reads.append(

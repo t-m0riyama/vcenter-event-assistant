@@ -125,6 +125,13 @@ def _keep_fields(*fields: str) -> Callable[[StateValue], StateValue]:
 _VM = frozenset({"VirtualMachine"})
 _HOST = frozenset({"HostSystem"})
 _DATASTORE = frozenset({"Datastore"})
+# vCenter 単位の対象（Issue #565 の 2 つ目。計画書 3.5・3.9）。moid と種類はどちらも ServiceInstance。
+VCENTER_MOID = "ServiceInstance"
+VCENTER_ENTITY_TYPE = "ServiceInstance"
+VCENTER_KEYS = ("vcenter.license", "vcenter.licenses", "vcenter.certificate")
+_VCENTER = frozenset({VCENTER_ENTITY_TYPE})
+# ライセンスの割り当ての値で比べる項目。割り当て先の表示名（entity_name）は比べず、毎回書き直す。
+LICENSE_HASH_FIELDS = ("license_name", "edition_key", "evaluation", "target", "expires_at", "expiration")
 # センサーの要素が一度にこの数を超えて消えたら、removed の行を要約の 1 行にする。
 SENSOR_REMOVAL_SUMMARY_OVER = 20
 # 本書のジョブ（VM とホストの状態）が書くキー。再設定と消去の範囲もこの集合に限る。
@@ -182,6 +189,31 @@ ENTITY_STATE_RULES: Mapping[str, StateKeyRule] = {
             "ptp_running": value.get("ptp_running"),
         },
     ),
+    # Issue #565 の 2 つ目: ホストの証明書の期限（計画書 3.9）。値は {not_after, status} で、全体を
+    # 比べる（期限が変わった・vCenter の判定の status が変わったときに履歴を残す）。残りの日数は
+    # 保存せず、API の要求のたびに今の時刻と比べる。
+    "host.certificate": StateKeyRule(entity_types=_HOST),
+    # ライセンスの割り当て。要素は割り当て先の entityId（1 つの対象に 1 つの割り当て）。キーの文字列は
+    # 保存しない。上限を超えたら表示名を先頭だけにし、期限の項目は残す。
+    "vcenter.license": StateKeyRule(
+        entity_types=_VCENTER,
+        elements=True,
+        hash_fields=LICENSE_HASH_FIELDS,
+        refresh_value=True,
+        removal_summary_over=SENSOR_REMOVAL_SUMMARY_OVER,
+        summarize=lambda value: {
+            "truncated": True,
+            **{name: value.get(name) for name in LICENSE_HASH_FIELDS if name != "license_name"},
+            "license_name": str(value.get("license_name") or "")[:_SUMMARY_NAME_CHARS],
+            "entity_name": str(value.get("entity_name") or "")[:_SUMMARY_NAME_CHARS],
+        },
+    ),
+    # 割り当ての件数の要約（読めたかの印にも使う）。履歴は残さず、毎回書き直す。
+    "vcenter.licenses": StateKeyRule(
+        entity_types=_VCENTER, history=False, hash_fields=("assignments",), refresh_value=True
+    ),
+    # vCenter の TLS の証明書（接続の相手の証明書）の期限。
+    "vcenter.certificate": StateKeyRule(entity_types=_VCENTER),
 }
 # 収集の状態の件数（state_object_count）に数える種類。画面は「VM とホスト N 件」と出す。
 COUNTED_ENTITY_TYPES = frozenset({"VirtualMachine", "HostSystem"})
@@ -619,6 +651,12 @@ DROP_GUARDED_KEYS: Mapping[str, str] = {
     "host.hardware_status": "host.sensors",
 }
 DROP_GUARD_MIN_ELEMENTS = 10
+# 要素が 0 件になったとき、1 回だけ前回の値を持ち越すキーと、印（held）を残す要素の無いキー
+# （Issue #565 の 2 つ目のレビュー E）。ライセンスの割り当ては数が少ないので、半分未満の規則ではなく
+# 0 件だけを見る。応答の一時的な欠けで割り当ての行と removed を作らず、2 回続いたら消す。
+ZERO_GUARDED_KEYS: Mapping[str, str] = {
+    "vcenter.license": "vcenter.licenses",
+}
 
 
 async def hold_sudden_drops(
@@ -630,13 +668,16 @@ async def hold_sudden_drops(
     次の回も半分未満なら、そのまま記録する（消えた要素は removed か要約の行になる）。移行は足さない。
     「2 回続けて」は、そのキーを観測できた回の続きで判定する。間にセンサーを読めずに持ち越した回
     （``host.sensors`` も持ち越し）が挟まっても、印は消えずに残る。
+    ``ZERO_GUARDED_KEYS``（ライセンスの割り当て）は、半分未満ではなく 0 件になったときに同じ扱いをする
+    （印は ``vcenter.licenses`` の ``held``）。
     """
     table = InventoryEntityState.__table__
+    guarded = {**DROP_GUARDED_KEYS, **ZERO_GUARDED_KEYS}
     counts = {
         (moid, key): count
         for moid, key, count in await session.execute(
             select(table.c.moid, table.c.key, func.count())
-            .where(table.c.vcenter_id == vcenter_id, table.c.key.in_(list(DROP_GUARDED_KEYS)))
+            .where(table.c.vcenter_id == vcenter_id, table.c.key.in_(list(guarded)))
             .group_by(table.c.moid, table.c.key)
         )
     }
@@ -646,7 +687,7 @@ async def hold_sudden_drops(
     for moid, value in await session.execute(
         select(table.c.moid, table.c.value).where(
             table.c.vcenter_id == vcenter_id,
-            table.c.key.in_(set(DROP_GUARDED_KEYS.values())),
+            table.c.key.in_(set(guarded.values())),
         )
     ):
         held = value.get("held") if isinstance(value, dict) else None
@@ -654,17 +695,20 @@ async def hold_sudden_drops(
             held_before[moid] = {str(key) for key in held}
 
     hosts: set[str] = set()
+    zero_held = False
     for moid, entity in observation.entities.items():
-        for key, marker in DROP_GUARDED_KEYS.items():
+        for key, marker in guarded.items():
             old = counts.get((moid, key), 0)
+            zero_rule = key in ZERO_GUARDED_KEYS
             if (
-                old < DROP_GUARD_MIN_ELEMENTS
+                old < (1 if zero_rule else DROP_GUARD_MIN_ELEMENTS)
                 or key in entity.carry_over
                 or (marker, "") not in entity.values
             ):
                 continue
             elements = [value_key for value_key in entity.values if value_key[0] == key]
-            if len(elements) * 2 >= old or key in held_before.get(moid, set()):
+            dropped = not elements if zero_rule else len(elements) * 2 < old
+            if not dropped or key in held_before.get(moid, set()):
                 continue
             for value_key in elements:
                 del entity.values[value_key]
@@ -675,7 +719,15 @@ async def hold_sudden_drops(
                 **summary,
                 "held": sorted({*(held if isinstance(held, list) else []), key}),
             }
-            hosts.add(moid)
+            if zero_rule:
+                zero_held = True
+            else:
+                hosts.add(moid)
+    if zero_held:
+        observation.warnings.append(
+            "ライセンスの割り当てが 0 件で返ったため、今回は前回の値を引き継ぎました"
+            "（次の回も 0 件なら割り当ての記録を消します）。"
+        )
     if hosts:
         observation.warnings.append(
             f"センサーやハードウェアの状態の要素が前回の半分未満に減ったホストが {len(hosts)} 台あり、"
@@ -706,6 +758,22 @@ async def sensor_read_times(session: AsyncSession, vcenter_id: UUID) -> dict[str
     return await read_times(session, vcenter_id, "host.sensors")
 
 
+def ensure_vcenter_entity(observation: EntityStateObservation, name: str | None = None) -> None:
+    """vCenter 単位の対象（``ServiceInstance``）が観測に無ければ、全キーの持ち越しで足す。
+
+    ``entities`` に無い対象の行は「見えなくなった対象」として消えるので、モック・停止のときの保存・
+    vCenter の読み取りを無効にした回でも、vCenter のキーの行を消さない（計画書 3.5）。``name`` は
+    登録した vCenter の名前（名前が無い対象にだけ入れる）。
+    """
+    entity = observation.entities.get(VCENTER_MOID)
+    if entity is None:
+        observation.entities[VCENTER_MOID] = ObservedEntity(
+            VCENTER_ENTITY_TYPE, name, carry_over=set(VCENTER_KEYS)
+        )
+    elif entity.name is None and name is not None:
+        entity.name = name
+
+
 async def persist_entity_states(
     session: AsyncSession,
     vcenter_id: UUID,
@@ -715,8 +783,10 @@ async def persist_entity_states(
 
     ``state_instance_uuid`` が変わったら、このジョブのキーの今の値だけを消してやり直す。
     構成の表と、ほかのジョブのキーの行は消さない。失敗の記録は
-    ``services.inventory.record_entity_state_failure`` が行う。
+    ``services.inventory.record_entity_state_failure`` が行う。vCenter 単位の対象が観測に無ければ、
+    持ち越しで足してから保存する（``ensure_vcenter_entity``）。
     """
+    ensure_vcenter_entity(observation)
     state = await session.get(InventorySyncState, vcenter_id)
     if state is None:
         state = InventorySyncState(vcenter_id=vcenter_id)

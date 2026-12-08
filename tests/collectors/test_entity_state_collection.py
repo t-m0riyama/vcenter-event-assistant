@@ -37,7 +37,7 @@ NOW = datetime(2026, 12, 8, tzinfo=timezone.utc)
 JST = timezone(timedelta(hours=9))
 VM_KEYS = {"vm.power", "vm.tools", "vm.heartbeat", "vm.snapshots"}
 HOST_SENSOR_KEYS = {"host.sensors", "host.sensor", "host.hardware_status"}
-HOST_EXTRA_KEYS = {"host.time", "host.ntp", *HOST_SENSOR_KEYS}
+HOST_EXTRA_KEYS = {"host.time", "host.ntp", *HOST_SENSOR_KEYS, "host.certificate"}
 HOST_KEYS = {"host.boot", "host.maintenance", "host.connection", "host.overall_status", *HOST_EXTRA_KEYS}
 
 
@@ -392,7 +392,7 @@ def test_templates_and_other_types_are_not_entities():
         vm_row("vm-1", drop=["summary.config.template"]),
         PropertyRow(vim.Network("net-1"), {"name": "net"}, set()),
     )
-    assert set(observation.entities) == {"vm-1"}
+    assert set(observation.entities) - {"ServiceInstance"} == {"vm-1"}
 
 
 def test_missing_name_is_passed_as_none():
@@ -453,7 +453,7 @@ def _every_variant():
 async def test_every_normalized_variant_is_accepted_by_the_saver():
     rows = _every_variant()
     observation = normalize(*rows)
-    assert len(observation.entities) == len(rows)
+    assert len(observation.entities) == len(rows) + 1  # vCenter 単位の対象（ServiceInstance）
     for entity in observation.entities.values():
         keys = {
             key for key, rule in ENTITY_STATE_RULES.items() if rule.applies_to(entity.entity_type)
@@ -532,7 +532,7 @@ def test_read_serializes_the_request_with_the_shared_paths(serialize_retrieve_ca
     )
     assert observation.instance_uuid == "instance"
     assert observation.observed_at == NOW
-    assert set(observation.entities) == {"vm-1", "host-1"}
+    assert set(observation.entities) - {"ServiceInstance"} == {"vm-1", "host-1"}
     assert "vm.snapshots" in observation.entities["vm-1"].carry_over
 
 
@@ -553,7 +553,7 @@ def test_read_past_its_share_but_inside_the_deadline_is_kept_with_a_warning(monk
     ticks = iter([0.0, 25.0])
     monkeypatch.setattr(reader, "monotonic", lambda: next(ticks))
     observation = read_entity_states(content, share_deadline=10.0, deadline=100.0)
-    assert set(observation.entities) == {"host-1"}
+    assert set(observation.entities) - {"ServiceInstance"} == {"host-1"}
     assert observation.warnings == ["状態の読み取りに 25.0 秒かかりました（取り分は 10.0 秒）。"]
 
 
@@ -585,7 +585,7 @@ def test_targets_seen_by_relations_but_missing_from_the_state_reply_are_carried(
     }
     carry_over_unreported(observation, objects)
     # データストアも持ち越す（overallStatus。Issue #561）が、数えず警告にも出さない。
-    assert set(observation.entities) == {"vm-1", "vm-2", "host-1", "host-2", "ds-1"}
+    assert set(observation.entities) - {"ServiceInstance"} == {"vm-1", "vm-2", "host-1", "host-2", "ds-1"}
     assert observation.entities["ds-1"].carry_over == {"datastore.overall_status"}
     vm = observation.entities["vm-2"]
     assert (vm.entity_type, vm.name) == ("VirtualMachine", "vm2")
@@ -605,7 +605,7 @@ def test_targets_seen_by_relations_but_missing_from_the_state_reply_are_carried(
 def test_nothing_is_added_when_every_relation_target_is_in_the_reply():
     observation = normalize(vm_row("vm-1"))
     carry_over_unreported(observation, {"vm-1": InventoryObjectData("VirtualMachine", "vm")})
-    assert set(observation.entities) == {"vm-1"} and observation.warnings == []
+    assert set(observation.entities) - {"ServiceInstance"} == {"vm-1"} and observation.warnings == []
     only_vms = normalize(vm_row("vm-1"))
     carry_over_unreported(only_vms, {"vm-2": InventoryObjectData("VirtualMachine", "vm2")})
     assert only_vms.warnings == [
