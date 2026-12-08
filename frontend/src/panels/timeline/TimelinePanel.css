@@ -999,6 +999,284 @@
   }
 }
 
+/*
+ * 固定された調査の見出しを 1 行に縮める（Issue #546、useStuckHeader）。
+ * - 固定の判定に使う番兵は、タブの高さだけ上にずらして置く（画面を root にした IntersectionObserver で、タブの下端を境にする）。
+ * - 縮めた中身は見た目だけ隠し（.visually-hidden と同じ切り取り）、DOM と読み上げには残す。display・visibility は使わない
+ *   （読み上げの順と中身を変えない。フォーカスの戻しが「隠れた」と取り違えない）。
+ * - キーボードで隠れた操作へ移ったら、焦点が見出しの外へ出るまで全体を見せる（TimelineInvestigationHeader の
+ *   HIDDEN_WHEN_CONDENSED。data-condensed を外す）。マウスで押している間は形を変えない。
+ * - 高さは変化させるだけで動きは付けない（prefers-reduced-motion でも同じ）。高さの変化は見出しの ResizeObserver が
+ *   --timeline-header-height に配り、作業台の列の高さ・scroll-padding・scroll-margin-top が縮んだ高さに合う。
+ */
+.timeline-investigation-header__sentinel {
+  position: relative;
+  top: calc(-1 * var(--timeline-tabs-height));
+  height: 1px;
+  margin-bottom: -1px;
+  pointer-events: none;
+}
+
+.timeline-investigation-header__expand {
+  justify-self: end;
+  white-space: nowrap;
+}
+
+.timeline-investigation-header .timeline-investigation-header__expand {
+  min-height: 32px;
+}
+
+.timeline-investigation-header .timeline-investigation-header__expand[aria-disabled="true"] {
+  /* .btn:disabled と同じ見た目（焦点と読み上げは残すため disabled にしない）。 */
+  cursor: not-allowed;
+  opacity: 0.56;
+}
+
+/*
+ * 固定して開いた見出し（開閉のボタンを押したとき・エラーや保存結果で縮めないとき・焦点で開いたとき）では、
+ * 開閉のボタンを独立の行にせず、最後の行（状態の知らせ）の右端に置く（DOM の順は変えない。高さは固定前と同じに保つ）。
+ */
+.timeline-investigation-header[data-stuck]:not([data-condensed]) {
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: var(--spacing-2);
+}
+
+.timeline-investigation-header[data-stuck]:not([data-condensed]) > * {
+  grid-column: 1 / -1;
+}
+
+.timeline-investigation-header[data-stuck]:not([data-condensed]) > .timeline-investigation-header__notices {
+  grid-column: 1;
+}
+
+/* 知らせの行（1 行の文）より高くしない（固定前と同じ高さに保つ。行の右端に 1 つだけ置くので、押す範囲の間隔は足りる）。 */
+.timeline-investigation-header[data-stuck]:not([data-condensed]) > .timeline-investigation-header__expand {
+  grid-column: 2;
+  align-self: center;
+  min-height: 0;
+  padding-block: 0;
+  font-size: var(--font-size-footnote);
+  line-height: 1.25;
+}
+
+.timeline-investigation-header[data-condensed] {
+  display: flex;
+  /* 折り返さず、収まらない分は条件の要約と主なボタンの文を省略する（768px 以下は下の 2 行のグリッド）。 */
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--spacing-1) var(--spacing-2);
+}
+
+.timeline-investigation-header[data-condensed] :is(.timeline-investigation-header__actions, .timeline-investigation-header__destinations, .timeline-investigation-header__notices, .timeline-investigation-header__next-toggle),
+.timeline-investigation-header[data-condensed] .timeline-investigation-header__next:has(.btn) :is(.timeline-investigation-header__next-label, .timeline-investigation-header__next-text) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* 条件の要約は 1 行に収め、収まらない分は省略する（全文は開いたときと title）。 */
+/*
+ * 余った幅は取らない（取ると、次にすることのボタンの文が替わるたびに段の位置が横へずれる）。余りは開閉のボタンの前に回す。
+ * 幅が足りないときは、条件の要約（下限 6rem）→ 段の並び（下限 11rem、今いる段の名前を省略）→ 主なボタンの文（下限 4rem）の順に縮める。
+ */
+.timeline-investigation-header[data-condensed] .timeline-investigation-header__conditions {
+  flex: 0 100 auto;
+  min-width: 6rem;
+  flex-wrap: nowrap;
+}
+
+.timeline-investigation-header[data-condensed] .timeline-condition-summary {
+  flex: 1 1 auto;
+  flex-wrap: nowrap;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.timeline-investigation-header[data-condensed] .timeline-condition-summary > * {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 4 段は丸の記号だけを並べ、今いる段だけ名前と状態を出す（ほかの段も押せるまま。名前は読み上げに残る）。 */
+.timeline-investigation-header[data-condensed] .timeline-investigation-header__navigation {
+  flex: 0 1 auto;
+  min-width: 0;
+  align-items: center;
+}
+
+@media (min-width: 769px) {
+  .timeline-investigation-header[data-condensed] .timeline-investigation-header__navigation {
+    flex-shrink: 10;
+    min-width: 11rem;
+  }
+}
+
+/* 769px 以上は 4 段を番号だけに詰め、今いる段だけ名前を出す（768px 以下は既存のとおり「現在の段」のメニューの中に並ぶ）。 */
+@media (min-width: 769px) {
+  .timeline-investigation-header[data-condensed] .timeline-investigation-header__steps {
+    display: flex;
+    flex: 0 1 auto;
+    min-width: 0;
+    gap: var(--spacing-1);
+  }
+
+  .timeline-investigation-header[data-condensed] .timeline-investigation-header__steps > li {
+    flex: none;
+    padding: 0;
+  }
+
+  .timeline-investigation-header[data-condensed] .timeline-investigation-header__steps > li:has([aria-current="step"]) {
+    flex: 0 1 auto;
+    min-width: 4rem;
+    max-width: 14rem;
+  }
+
+  /* 幅が足りないときは今いる段の名前を省略する（読み上げは全文のまま）。 */
+  .timeline-investigation-header[data-condensed] .timeline-investigation-header__steps > li:has([aria-current="step"]) .timeline-investigation-header__step {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .timeline-investigation-header[data-condensed] .timeline-investigation-header__steps > li:not(:has([aria-current="step"])) :is(.timeline-investigation-header__step-name, .timeline-investigation-header__step-state) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    border: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+/*
+ * 段ごとの移動先のボタンは隠す。1024px 以上では「移動先」のメニューを新しく出さない（読み上げとタブ移動の中身を変えない）。
+ * 移動先へは「全体を表示」で開くか、キーボードで移る（隠した操作へ焦点が入ると開く）。
+ * 1023px 以下はもともと出ているメニューのまま、選択肢を見出しの右端に合わせる（縮めた行では要約の幅が狭く、
+ * メニューに合わせると画面の左へはみ出す）。
+ */
+@media (max-width: 1023px) {
+  .timeline-investigation-header[data-condensed] .timeline-investigation-header__menu {
+    position: static;
+  }
+}
+
+/* 次にすることはボタンだけを 1 行に置く（ボタンが無いときは文を省略して出す）。 */
+.timeline-investigation-header[data-condensed] .timeline-investigation-header__next {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: nowrap;
+  align-items: center;
+  min-width: 0;
+  min-height: 0;
+  max-height: none;
+  overflow: visible;
+}
+
+.timeline-investigation-header[data-condensed] .timeline-investigation-header__next-primary {
+  flex: 0 1 auto;
+  min-width: 4rem;
+  max-width: 16rem;
+  min-height: var(--timeline-next-row);
+  padding-block: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 769px 以上では主なボタンもこの中に入る。幅が足りないときは主なボタンの文を省略し、短い表記のボタンは縮めない。 */
+.timeline-investigation-header[data-condensed] .timeline-investigation-header__next-buttons {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+.timeline-investigation-header[data-condensed] .timeline-investigation-header__next-buttons > :not(.timeline-investigation-header__next-primary) {
+  flex: none;
+}
+
+/* ボタンは狭い幅と同じ短い表記にする（読み上げと title は全文のまま）。 */
+.timeline-investigation-header[data-condensed] .timeline-investigation-header__label-full {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.timeline-investigation-header[data-condensed] .timeline-investigation-header__label-short {
+  display: inline;
+}
+
+.timeline-investigation-header[data-condensed] .timeline-investigation-header__expand {
+  flex: none;
+  margin-inline-start: auto;
+}
+
+/*
+ * 768px 以下は 4 段を「現在の段」のメニューに畳む既存の形のまま、条件の要約は隠す。
+ * 1 行目に現在の段と開閉のボタン、2 行目に次にすることのボタンを置く（ボタンが 3 つでも見出しの幅からはみ出さない）。
+ */
+@media (max-width: 768px) {
+  .timeline-investigation-header .timeline-investigation-header__expand {
+    min-height: 44px;
+  }
+
+  .timeline-investigation-header[data-stuck]:not([data-condensed]) > .timeline-investigation-header__expand {
+    min-height: 44px;
+  }
+
+  .timeline-investigation-header[data-condensed] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .timeline-investigation-header[data-condensed] .timeline-investigation-header__expand {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .timeline-investigation-header[data-condensed] .timeline-investigation-header__conditions {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    border: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .timeline-investigation-header[data-condensed] .timeline-investigation-header__navigation {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .timeline-investigation-header[data-condensed] .timeline-investigation-header__next {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    padding-block: 0;
+  }
+}
+
 .timeline-disclosure {
   margin: var(--spacing-3) 0;
 }
