@@ -115,6 +115,23 @@ describe('describeBackgroundUpdate の重なる期間での比較（レビュー
     expect(describeBackgroundUpdate(before, after)).toEqual({ kind: 'count', count: 1 })
   })
 
+  it('まとめた行が、遅れて届いた行で 2 つに割れたときは、割れた後ろの行を新しい出来事と数えない', () => {
+    // サーバーは隣り合う行だけをまとめる。A–A が、あいだに B が届いて A–B–A になると、後ろの A は新しい ID の行になる。
+    const merged = row('event:1', '2026-03-22T00:10:00Z', { count: 2, end_utc: '2026-03-22T00:30:00Z' })
+    const previous = view({ from_utc: '2026-03-22T00:00:00Z', to_utc: '2026-03-22T01:00:00Z', items: [merged], total_items: 1 })
+    const next = view({
+      from_utc: '2026-03-22T00:05:00Z', to_utc: '2026-03-22T01:05:00Z',
+      items: [
+        { ...merged, count: 1, end_utc: null },
+        row('event:9', '2026-03-22T00:20:00Z', { title: '遅れて届いた別の出来事' }),
+        row('event:2', '2026-03-22T00:30:00Z'),
+      ],
+      total_items: 3,
+    })
+    // 届いたのは 1 件だが、割れ方からは確かな件数を出せないので、件数なしで知らせる（2 件とは言わない）。
+    expect(describeBackgroundUpdate(previous, next)).toEqual({ kind: 'uncounted' })
+  })
+
   it('一部だけのときも、窓がずれて古い行が外れ件数が減っただけなら知らせない', () => {
     const previous = view({ truncated: true, total_items: 900 })
     const next = view({ ...shifted, truncated: true, total_items: 880, items: [base.items[1]] })

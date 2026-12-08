@@ -43,6 +43,7 @@ const groupKey = (item: IncidentTimelineViewItem) =>
  *   先頭が窓から外れて ID が替わっただけ（まとめた行・メトリクスの区間）なので数えない。その行の終わりが
  *   前の行の終わりより進んでいれば続きが増えているが、増分が分からないので件数なしにする。
  * - 前の一覧と同じ ID の行は、`count` の増分を数える（`end_utc` だけ進んだときは件数なし）。
+ *   `count` が減ったときは、まとめた行が遅れて届いた行で割れているので、件数なしにする。
  *
  * 件数は「新しい ID の行の数＋同じ ID の行の count の増分」。どちらかの一覧が一部だけ（優先順で残した行）のときは、
  * 前の一覧に無い ID の行が単に前は選ばれなかっただけのことがあるので、前の終わりより後に始まる行と同じ ID の行の
@@ -72,6 +73,10 @@ export function describeBackgroundUpdate(
       if (delta > 0) {
         changed = true
         count += delta
+      } else if (delta < 0) {
+        // 同じ先頭のまま件数が減るのは、遅れて届いた行がまとまりのあいだに入り、後ろが別の行に割れたとき
+        // （サーバーは隣り合う行だけをまとめる）。割れた後ろの行は前から見えていた出来事なので、件数は出さない。
+        countable = false
       } else if (endMs(item) > endMs(known)) {
         changed = true
         countable = false
