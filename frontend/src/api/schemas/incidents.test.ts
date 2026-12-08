@@ -19,6 +19,26 @@ describe('インシデント API のスキーマ', () => {
     }).link_results.snapshots).toEqual(snapshots)
   })
 
+  it('ログの紐付けの項目が無い古い応答を既定値で読み、紐付けたログを読む', () => {
+    const without = (value: object, key: string) => Object.fromEntries(Object.entries(value).filter(([name]) => name !== key))
+    const legacyDetail = without(INCIDENT_DETAIL, 'logs')
+    const legacyItem = without(INCIDENT_LIST.items[0], 'log_count')
+    expect('logs' in legacyDetail).toBe(false)
+    expect(incidentDetailSchema.parse(legacyDetail).logs).toEqual([])
+    expect(incidentListSchema.parse({ items: [legacyItem], total: 1 }).items[0].log_count).toBe(0)
+    expect(incidentCreateResponseSchema.parse({
+      incident: legacyDetail, link_results: { events: [], alerts: [], snapshots: [] },
+    }).link_results.logs).toEqual([])
+    const log = {
+      id: 1, incident_id: INCIDENT_ID, log_id: 55, vcenter_id: INCIDENT_ID, vcenter_name: 'demo-vc',
+      collector_id: 'vcenter_ssh_logs', source_id: 'esx-1', log_kind: 'vmkernel', file_generation: 'gen-1',
+      byte_offset: 0, host: 'demo-esxi', severity: 'error', occurred_at: null, collected_at: AT, effective_at: AT,
+      message: '本文', message_truncated: false, added_by: '担当者', added_at: AT, source_exists: false,
+    }
+    expect(incidentDetailSchema.parse({ ...INCIDENT_DETAIL, logs: [log] }).logs).toEqual([log])
+    expect(incidentCreateSchema.safeParse({ title: 'ログ', logs: [{ id: 55, occurred_at: AT }] }).success).toBe(true)
+  })
+
   it('時刻を変換せず、時刻か範囲の両端を要求する', () => {
     expect(timedIncidentSourceSchema.parse({ id: 1, occurred_at: AT }).occurred_at).toBe(AT)
     expect(timedIncidentSourceSchema.safeParse({ id: 1, occurred_from: AT, occurred_to: AT }).success).toBe(true)
