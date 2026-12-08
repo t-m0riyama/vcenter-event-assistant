@@ -15,7 +15,9 @@ export type BackgroundUpdate =
   | { readonly kind: 'count'; readonly count: number }
   | { readonly kind: 'uncounted' }
 
-const isPartial = (view: IncidentTimelineViewResponse) => view.truncated || view.config_change_items_truncated
+// 取り込みを省いた種類（omitted_sources）があるときも、窓が進んで上限を下回ると省いていた行が戻るので、一部だけとして扱う。
+const isPartial = (view: IncidentTimelineViewResponse) =>
+  view.truncated || view.config_change_items_truncated || view.omitted_sources.length > 0
 
 const endMs = (item: IncidentTimelineViewItem) => parseApiUtcInstantMs(item.end_utc ?? item.timestamp_utc)
 
@@ -42,10 +44,12 @@ const groupKey = (item: IncidentTimelineViewItem) =>
  *   ただし、前の一覧の同じまとまりの行が新しい窓の始まりより前に始まり、その行の区間の中で始まる行は、
  *   先頭が窓から外れて ID が替わっただけ（まとめた行・メトリクスの区間）なので数えない。その行の終わりが
  *   前の行の終わりより進んでいれば続きが増えているが、増分が分からないので件数なしにする。
- * - 前の一覧と同じ ID の行は、`count` の増分を数える（`end_utc` だけ進んだときは件数なし）。
- *   `count` が減ったときは、まとめた行が遅れて届いた行で割れているので、件数なしにする。
+ * - 前の一覧と同じ ID の行は、`count` が増えていれば新しい出来事がある（`end_utc` だけ進んだときは件数なし）。
  *
- * 件数は「新しい ID の行の数＋同じ ID の行の count の増分」。どちらかの一覧が一部だけ（優先順で残した行）のときは、
+ * 件数は「新しい窓に入る出来事の総数（各行の `count` の合計）の差」。行ごとの差で数えると、遅れて届いた行で
+ * まとめた行が割れたり、離れていた行がつながったりしたときに数え違える。新しい窓の始まりをまたぐ前の行が
+ * あるときは、外れた分が分からないので件数を付けない。どちらかの一覧が一部だけ（優先順で残した行、取り込みを
+ * 省いた種類がある）のときは、
  * 前の一覧に無い ID の行が単に前は選ばれなかっただけのことがあるので、前の終わりより後に始まる行と同じ ID の行の
  * 増分だけで判定し、件数は付けない。
  */
@@ -65,19 +69,12 @@ export function describeBackgroundUpdate(
   }
   let changed = false
   let countable = !partial
-  let count = 0
   for (const item of next.items) {
     const known = byId.get(item.id)
     if (known) {
-      const delta = item.count - known.count
-      if (delta > 0) {
+      if (item.count > known.count) {
         changed = true
-        count += delta
-      } else if (delta < 0) {
-        // 同じ先頭のまま件数が減るのは、遅れて届いた行がまとまりのあいだに入り、後ろが別の行に割れたとき
-        // （サーバーは隣り合う行だけをまとめる）。割れた後ろの行は前から見えていた出来事なので、件数は出さない。
-        countable = false
-      } else if (endMs(item) > endMs(known)) {
+      } else if (item.count === known.count && endMs(item) > endMs(known)) {
         changed = true
         countable = false
       }
@@ -94,10 +91,20 @@ export function describeBackgroundUpdate(
     }
     if (partial && start <= previousEnd) continue
     changed = true
-    count += 1
   }
   if (!changed) return { kind: 'none' }
-  return countable && count > 0 ? { kind: 'count', count } : { kind: 'uncounted' }
+  if (!countable) return { kind: 'uncounted' }
+  // 件数は、行ごとの差ではなく、出来事の総数（各行の count の合計）の差で出す。遅れて届いた行で、まとめた行が
+  // 割れたり、離れていた行が 1 つにつながったりしても、総数の差は届いた件数と一致する。
+  // 新しい窓の始まりをまたぐ前の行は、窓から外れた分が分からないので、件数を付けない。
+  let previousTotal = 0
+  for (const item of previous.items) {
+    if (endMs(item) < nextStart) continue
+    if (parseApiUtcInstantMs(item.timestamp_utc) < nextStart) return { kind: 'uncounted' }
+    previousTotal += item.count
+  }
+  const count = next.items.reduce((sum, item) => sum + item.count, 0) - previousTotal
+  return count > 0 ? { kind: 'count', count } : { kind: 'uncounted' }
 }
 
 /** 知らせの文。知らせないときは null。 */

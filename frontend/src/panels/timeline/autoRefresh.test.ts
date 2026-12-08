@@ -93,7 +93,8 @@ describe('describeBackgroundUpdate の重なる期間での比較（レビュー
       from_utc: '2026-03-22T00:05:00Z', to_utc: '2026-03-22T01:05:00Z',
       items: [{ ...old, id: 'metric:1b', timestamp_utc: '2026-03-22T00:05:00Z' }, added], total_items: 2,
     })
-    expect(describeBackgroundUpdate(previous, next)).toEqual({ kind: 'count', count: 1 })
+    // 新しい行として知らせる（取り違えたら none になる）。窓の始まりをまたぐ行があるので、件数は付けない。
+    expect(describeBackgroundUpdate(previous, next)).toEqual({ kind: 'uncounted' })
   })
 
   it('メトリクスの区間は、古いピークが窓から外れてレベルが変わっても、先頭が替わっただけと見分ける', () => {
@@ -112,7 +113,7 @@ describe('describeBackgroundUpdate の重なる期間での比較（レビュー
       from_utc: '2026-03-22T00:05:00Z', to_utc: '2026-03-22T01:05:00Z',
       items: [{ ...event, id: 'event:2', level: 'warning', timestamp_utc: '2026-03-22T00:05:00Z' }], total_items: 1,
     })
-    expect(describeBackgroundUpdate(before, after)).toEqual({ kind: 'count', count: 1 })
+    expect(describeBackgroundUpdate(before, after)).toEqual({ kind: 'uncounted' })
   })
 
   it('まとめた行が、遅れて届いた行で 2 つに割れたときは、割れた後ろの行を新しい出来事と数えない', () => {
@@ -128,8 +129,36 @@ describe('describeBackgroundUpdate の重なる期間での比較（レビュー
       ],
       total_items: 3,
     })
-    // 届いたのは 1 件だが、割れ方からは確かな件数を出せないので、件数なしで知らせる（2 件とは言わない）。
-    expect(describeBackgroundUpdate(previous, next)).toEqual({ kind: 'uncounted' })
+    // 届いたのは 1 件。出来事の総数の差で数えるので、割れても 2 件とは言わない。
+    expect(describeBackgroundUpdate(previous, next)).toEqual({ kind: 'count', count: 1 })
+  })
+
+  it('遅れて届いた行が、離れていた 2 つの行を 1 つにつないだときは、届いた件数だけを数える', () => {
+    // サーバーは 5 分までの間隔をまとめる。00:50 と 00:58 の行が、00:54 の行でつながって count 3 の 1 行になる。
+    const first = row('event:1', '2026-03-22T00:50:00Z')
+    const second = row('event:2', '2026-03-22T00:58:00Z')
+    const previous = view({ from_utc: '2026-03-22T00:00:00Z', to_utc: '2026-03-22T01:00:00Z', items: [first, second], total_items: 2 })
+    const next = view({
+      from_utc: '2026-03-22T00:05:00Z', to_utc: '2026-03-22T01:05:00Z',
+      items: [{ ...first, count: 3, end_utc: '2026-03-22T00:58:00Z' }], total_items: 1,
+    })
+    expect(describeBackgroundUpdate(previous, next)).toEqual({ kind: 'count', count: 1 })
+  })
+
+  it('取り込みを省いた種類がある結果どうしは、省いた行が戻っただけのことがあるので件数を付けない', () => {
+    const omitted = [{ source: 'log', reason: 'limit' }] as unknown as IncidentTimelineViewResponse['omitted_sources']
+    const previous = view({ from_utc: '2026-03-22T00:00:00Z', to_utc: '2026-03-22T01:00:00Z', items: [], total_items: 0, omitted_sources: omitted })
+    const next = view({
+      from_utc: '2026-03-22T00:05:00Z', to_utc: '2026-03-22T01:05:00Z',
+      items: [row('log:1', '2026-03-22T00:30:00Z')], total_items: 1,
+    })
+    // 前の終わりより前の行は、前は省かれていただけかもしれないので、新しい出来事としない。
+    expect(describeBackgroundUpdate(previous, next)).toEqual({ kind: 'none' })
+    const later = view({
+      from_utc: '2026-03-22T00:05:00Z', to_utc: '2026-03-22T01:05:00Z',
+      items: [row('log:1', '2026-03-22T00:30:00Z'), row('log:2', '2026-03-22T01:02:00Z')], total_items: 2,
+    })
+    expect(describeBackgroundUpdate(previous, later)).toEqual({ kind: 'uncounted' })
   })
 
   it('一部だけのときも、窓がずれて古い行が外れ件数が減っただけなら知らせない', () => {
