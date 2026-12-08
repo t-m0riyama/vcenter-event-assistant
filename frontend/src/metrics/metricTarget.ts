@@ -70,7 +70,6 @@ export function targetCandidatesFromPoints(
 /** 表示している系列の最大の点。`seriesName` は凡例の対象名（1 系列の指標では空）。 */
 export type ChartPeak = { readonly tMs: number; readonly value: number; readonly seriesName: string }
 
-/** 凡例で隠していない系列の中で最大の値の点（同じ値なら早い時刻）。点が無ければ null。 */
 /** グラフを押したときの状態のうち、時刻を出すのに使う項目（Recharts の `MouseHandlerDataParam` の一部）。 */
 export type ChartClickState = {
   readonly activeLabel?: unknown
@@ -78,18 +77,29 @@ export type ChartClickState = {
   readonly isTooltipActive?: boolean
 }
 
+type Point = { readonly x: number; readonly y: number }
+type Rect = Point & { readonly width: number; readonly height: number }
+
 /**
  * グラフを押した位置から、選ぶ時刻（ミリ秒）を出す（Issue #548）。選ばないときは null。
- * - 凡例・余白・軸のラベルなど描画域の外を押すと、Recharts 3.8 は `activeLabel` が undefined、
- *   `activeTooltipIndex` が null になる。`Number(null)` は 0 なので、そのまま使うと最初の行を選んでしまう。
+ * - 押した位置 `pointer` が描画域 `plotArea`（どちらもグラフの左上からの座標）の外なら選ばない。Recharts 3.8 は、
+ *   描画域の左（Y 軸の文字・左の余白）にいるときも最初の点を有効（`isTooltipActive: true`・番号 0）と返すため
+ *   （Chromium で確かめた）。
+ * - 凡例・上下の余白などで Recharts が何も指していないとき（`isTooltipActive` が false、`activeTooltipIndex` が
+ *   null）は選ばない。`Number(null)` は 0 なので、そのまま使うと最初の行を選んでしまう。
  * - 平常の帯だけの行（表示している系列 `valueKeys` の値が無い行）は選ばない。
  */
 export function pickedMsFromChartClick(
   state: ChartClickState,
   rows: readonly { readonly tMs: number }[],
   valueKeys: readonly string[],
+  where?: { readonly pointer: Point; readonly plotArea: Rect },
 ): number | null {
   if (state.isTooltipActive === false) return null
+  if (where) {
+    const { pointer: p, plotArea: a } = where
+    if (p.x < a.x || p.x > a.x + a.width || p.y < a.y || p.y > a.y + a.height) return null
+  }
   const hasValue = (row: { readonly tMs: number }) =>
     valueKeys.some((key) => {
       const value = (row as Record<string, unknown>)[key]
@@ -111,6 +121,7 @@ export function pickedMsFromChartClick(
   return row && hasValue(row) ? row.tMs : null
 }
 
+/** 凡例で隠していない系列の中で最大の値の点（同じ値なら早い時刻）。点が無ければ null。 */
 export function chartPeak(model: BuildMetricsChartModelResult, hidden: ReadonlySet<string>): ChartPeak | null {
   let best: ChartPeak | null = null
   const visible = model.metricSeries.filter((s) => !hidden.has(s.dataKey))

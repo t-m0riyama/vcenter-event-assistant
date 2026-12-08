@@ -1,4 +1,14 @@
-import { useCallback, useLayoutEffect, useMemo, useState, type ReactNode, type RefObject } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react'
 import type { LegendPayload, MouseHandlerDataParam, TooltipProps } from 'recharts'
 import {
   Area,
@@ -9,6 +19,7 @@ import {
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
+  usePlotArea,
   XAxis,
   YAxis,
 } from 'recharts'
@@ -35,6 +46,17 @@ const LINE_CHART_ACTIVE_DOT = { r: 4, strokeWidth: 0 } as const
 const LINE_CHART_SINGLE_DOT = { r: 3, strokeWidth: 0 } as const
 
 type ChartColors = ReturnType<typeof useChartThemeColors>
+
+type PlotArea = { x: number; y: number; width: number; height: number }
+
+/** グラフの描画域（グラフの左上からの座標）を `areaRef` に覚える。何も描かない。 */
+function PlotAreaProbe({ areaRef }: { areaRef: RefObject<PlotArea | null> }) {
+  const area = usePlotArea()
+  useEffect(() => {
+    areaRef.current = area ? { x: area.x, y: area.y, width: area.width, height: area.height } : null
+  }, [area, areaRef])
+  return null
+}
 
 type MetricsChartProps = {
   chartResetKey: string
@@ -196,11 +218,19 @@ export function MetricsChart({
     [metricKey],
   )
 
-  // 押した点の時刻（`pickedMsFromChartClick`）。凡例・余白・軸のラベルを押したときと、平常の帯だけの行は選ばない。
-  const handleChartClick = useCallback((state: MouseHandlerDataParam) => {
+  // 押した点の時刻（`pickedMsFromChartClick`）。描画域の外（凡例・余白・軸の文字）を押したときと、平常の帯だけの
+  // 行は選ばない。描画域はグラフの中の `PlotAreaProbe` が覚え、押した位置はグラフ（`.recharts-wrapper`）の左上から測る。
+  const plotAreaRef = useRef<PlotArea | null>(null)
+  const handleChartClick = useCallback((state: MouseHandlerDataParam, event?: ReactMouseEvent<SVGGraphicsElement>) => {
     if (!onPickTime) return
     const valueKeys = chartModel.metricSeries.map((s) => s.dataKey).filter((key) => !hiddenSeriesDataKeys.has(key))
-    const ms = pickedMsFromChartClick(state, chartData, valueKeys)
+    const wrapper = event?.target instanceof Element ? event.target.closest('.recharts-wrapper') : null
+    const plotArea = plotAreaRef.current
+    const rect = wrapper?.getBoundingClientRect()
+    const where = rect && plotArea && event
+      ? { pointer: { x: event.clientX - rect.left, y: event.clientY - rect.top }, plotArea }
+      : undefined
+    const ms = pickedMsFromChartClick(state, chartData, valueKeys, where)
     if (ms !== null) onPickTime(ms)
   }, [onPickTime, chartData, chartModel, hiddenSeriesDataKeys])
 
@@ -242,6 +272,7 @@ export function MetricsChart({
                 <stop offset="100%" stopColor={chartColors.primary} stopOpacity={0} />
               </linearGradient>
             </defs>
+            <PlotAreaProbe areaRef={plotAreaRef} />
             <CartesianGrid stroke={chartColors.grid} strokeDasharray="3 3" vertical={false} />
             <XAxis
               dataKey="tMs"

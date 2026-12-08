@@ -108,4 +108,16 @@ describe('グラフを押した位置から時刻を出す（Issue #548）', () 
     // 表示している系列が無ければ、どの行も選ばない
     expect(pickedMsFromChartClick({ activeLabel: '3000', activeTooltipIndex: 2 }, rows, [])).toBeNull()
   })
+
+  it('押した位置が描画域（プロットの枠）の外なら選ばない。Recharts は左の軸の文字の上でも最初の点を有効と返す', () => {
+    // Chromium で確かめた、Y 軸の文字の上を押したときの Recharts の状態
+    const leftOfPlot = { activeLabel: 1000, activeTooltipIndex: '0', isTooltipActive: true }
+    const plotArea = { x: 125, y: 74, width: 889, height: 218 }
+    expect(pickedMsFromChartClick(leftOfPlot, rows, keys, { pointer: { x: 5, y: 180 }, plotArea })).toBeNull()
+    expect(pickedMsFromChartClick(leftOfPlot, rows, keys, { pointer: { x: 3, y: 3 }, plotArea })).toBeNull()
+    expect(pickedMsFromChartClick(leftOfPlot, rows, keys, { pointer: { x: 500, y: 310 }, plotArea })).toBeNull()
+    // 枠の中（端を含む）なら選ぶ
+    expect(pickedMsFromChartClick(leftOfPlot, rows, keys, { pointer: { x: 125, y: 180 }, plotArea })).toBe(1000)
+    expect(pickedMsFromChartClick(leftOfPlot, rows, keys, { pointer: { x: 600, y: 74 }, plotArea })).toBe(1000)
+  })
 })
