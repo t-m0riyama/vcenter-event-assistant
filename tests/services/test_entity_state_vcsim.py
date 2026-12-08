@@ -184,3 +184,5 @@ async def test_vcsim_sync_records_current_states_and_power_off_change(vcsim, mon
     snapshots = rows["DC0_H0_VM1", "vm.snapshots"].value
     assert snapshots["count"] == 1 and snapshots["oldest_created_at"].endswith("Z")
     assert ("DC0_H0_VM1", "vm.snapshots") in by_key
+    # センサーとハードウェアの状態は、2 回目の同期で変化を作らない（並べ方と ID が安定している）。
+    assert not [c for c in changes if c.key in ("host.sensor", "host.hardware_status")]

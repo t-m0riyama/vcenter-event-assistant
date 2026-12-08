@@ -600,11 +600,15 @@ def test_apply_checks_every_patch_before_changing_anything():
 
 def test_sensor_read_failure_returns_a_warning_and_keeps_what_was_read():
     hosts = [f"host-{i:02d}" for i in range(25)]
-    content, collector = pc_content([sensor_page(*hosts[:20]), vim.fault.NoPermission()])
+    content, collector = pc_content([sensor_page(*hosts[:20])] + [vim.fault.NoPermission()] * 4)
     outcome = HostSensorRead().read(content, hosts, deadline=float("inf"))
     assert set(outcome.patches) == set(hosts[:20])
+    # 2 ページ目の失敗の後、1 台ずつの読み直しが 3 台続けて失敗したので打ち切った。
+    assert outcome.failed == tuple(hosts[20:23])
     assert outcome.warnings == (
-        "ホストのセンサーを読めませんでした（NoPermission）。5 台のホストは前回の値を引き継ぎました。",
+        "ホストのセンサーを読めませんでした（NoPermission）。2 台のホストは前回の値を引き継ぎました。",
+        "センサーを読めなかったホストが 3 台あり（NoPermission）、前回の値を引き継ぎました"
+        "（次の回は後に回します）。",
     )
 
 
@@ -696,8 +700,13 @@ def test_a_host_removed_after_the_relations_read_is_dropped_and_the_request_retr
 def test_not_found_for_an_object_outside_the_request_is_a_failure():
     content, collector = pc_content([vmodl.fault.ManagedObjectNotFound(obj=vim.HostSystem("other"))])
     outcome = HostSensorRead().read(content, ["host-1"], deadline=float("inf"))
+    # 1 台だけの要求なので、読み直さずにそのホストの失敗にする。
     assert collector.RetrievePropertiesEx.call_count == 1
-    assert outcome.warnings[0].startswith("ホストのセンサーを読めませんでした（ManagedObjectNotFound）")
+    assert outcome.failed == ("host-1",)
+    assert outcome.warnings == (
+        "センサーを読めなかったホストが 1 台あり（ManagedObjectNotFound）、前回の値を引き継ぎました"
+        "（次の回は後に回します）。",
+    )
 
 
 def test_a_normalization_failure_leaves_that_host_carried_with_a_warning(monkeypatch):
@@ -857,3 +866,74 @@ def test_duplicates_are_logged_not_warned(caplog):
         )
     assert observation.warnings == []
     assert any("duplicates=1" in record.getMessage() for record in caplog.records)
+
+
+# --- 2 回目のレビュー: 1 台の異常でほかのホストを読めなくしない -----------------------------
+
+
+def failing_collector(bad, *, everything=False):
+    """``bad`` を含む要求だけ SystemError にする（``everything`` ならすべての要求）。"""
+    collector = Mock()
+
+    def retrieve(specSet, options):
+        moids = [spec.obj._moId for spec in specSet[0].objectSet]
+        if everything or bad & set(moids):
+            raise vmodl.fault.SystemError(reason="x")
+        return sensor_page(*moids)
+
+    collector.RetrievePropertiesEx.side_effect = retrieve
+    return Obj(propertyCollector=collector), collector
+
+
+def test_a_failing_page_is_read_again_one_host_at_a_time():
+    hosts = [f"h{i:02d}" for i in range(25)]
+    content, collector = failing_collector({"h00"})
+    outcome = HostSensorRead().read(content, hosts, deadline=float("inf"))
+    # ほかの 24 台は値になり、悪い 1 台だけを持ち越す。
+    assert set(outcome.patches) == set(hosts) - {"h00"}
+    assert outcome.failed == ("h00",)
+    assert outcome.warnings == (
+        "センサーを読めなかったホストが 1 台あり（SystemError）、前回の値を引き継ぎました"
+        "（次の回は後に回します）。",
+    )
+    calls = [requested(call) for call in collector.RetrievePropertiesEx.call_args_list]
+    # 1 ページ目（20 台）の失敗の後、1 台ずつ読み直し、2 ページ目（5 台）はまとめて読む。
+    assert calls[0] == hosts[:20]
+    assert calls[1:21] == [[moid] for moid in hosts[:20]]
+    assert calls[21:] == [hosts[20:]]
+
+
+def test_a_failure_of_every_request_stops_after_a_few_single_reads():
+    hosts = [f"h{i:02d}" for i in range(45)]
+    content, collector = failing_collector(set(), everything=True)
+    outcome = HostSensorRead().read(content, hosts, deadline=float("inf"))
+    # 接続そのものの失敗は、1 台ずつの読み直しで時間を使い切らない（続けて 3 台失敗したら打ち切る）。
+    assert collector.RetrievePropertiesEx.call_count == 1 + reader.HOST_READ_MAX_CONSECUTIVE_FAILURES
+    assert outcome.patches == {}
+    assert outcome.failed == ("h00", "h01", "h02")
+    assert outcome.warnings == (
+        "ホストのセンサーを読めませんでした（SystemError）。42 台のホストは前回の値を引き継ぎました。",
+        "センサーを読めなかったホストが 3 台あり（SystemError）、前回の値を引き継ぎました"
+        "（次の回は後に回します）。",
+    )
+
+
+def test_single_reads_stop_at_the_limit(monkeypatch):
+    hosts = [f"h{i:02d}" for i in range(5)]
+    content, collector = failing_collector({"h00"})
+    now = [0.0]
+    retrieve = collector.RetrievePropertiesEx.side_effect
+
+    def slow(specSet, options):
+        moids = [spec.obj._moId for spec in specSet[0].objectSet]
+        result = retrieve(specSet, options)
+        if moids == ["h01"]:
+            now[0] = 10.0  # h01 を読み終えたところで上限を過ぎる。
+        return result
+
+    collector.RetrievePropertiesEx.side_effect = slow
+    monkeypatch.setattr(reader, "monotonic", lambda: now[0])
+    outcome = HostSensorRead().read(content, hosts, deadline=5.0)
+    assert outcome.failed == ("h00",)
+    assert set(outcome.patches) == {"h01"}
+    assert "センサーの読み取りが上限の時間を超えたため、3 台のホストは前回の値を引き継ぎました（次の回はこれらのホストから読みます）。" in outcome.warnings

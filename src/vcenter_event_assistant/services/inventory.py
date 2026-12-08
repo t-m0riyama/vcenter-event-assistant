@@ -57,6 +57,7 @@ from vcenter_event_assistant.mocks.mock_inventory import (
 )
 from vcenter_event_assistant.plugins.runtime import _safe_error
 from vcenter_event_assistant.services.entity_state import (
+    ENTITY_STATE_RULES,
     EntityStateObservation,
     persist_entity_states,
     sensor_read_times,
@@ -81,6 +82,9 @@ _STATE_DEADLINE_FRACTION = 0.2
 # 読み始めから 95% の時刻まで（保存の側が待つ期限 expires の手前で止める）。
 _HOST_READ_FRACTION = 0.2
 _HOST_READ_END_FRACTION = 0.95
+# 停止の取り消しを受けたとき、受け取り済みの基本の観測の保存に使う上限（秒）。スケジューラが
+# 取り消した後に待つ時間（jobs/scheduler.py の _CANCEL_GRACE_SECONDS、5 秒）の内に収める。
+_CANCEL_SAVE_SECONDS = 4.0
 # 状態の読み取りが 0 件でも、関係の読み取りでこの種類が見えていたら失敗にする。
 _STATE_ENTITY_TYPES = frozenset({"HostSystem", "VirtualMachine"})
 
@@ -91,6 +95,10 @@ class _ConfigFuture(Future[ConfigObservation | None]):
 
 
 _reads: dict[UUID, _ConfigFuture] = {}
+# 追加の読み取りで失敗したホストと、その時刻（vCenter と読み取りの名前ごと）。次の回の読む順で、
+# 前回読めた時刻の代わりに使い、失敗したホストが毎回先頭を塞がないようにする。プロセスの中だけで
+# 覚える（再起動の後の最初の回は、失敗したホストをもう一度先に試す）。移行は足さない。
+_host_read_failures: dict[tuple[UUID, str], dict[str, datetime]] = {}
 
 
 @dataclass
@@ -563,13 +571,16 @@ async def _read_with_timeout(
                     # 公開した後の観測は保存の側のもの。追加の読み取りの対象は先に写しておく。
                     hosts = connected_hosts(base, HOST_EXTRA_KEYS)
                     state_future.set_result(base)
+            if not hosts:
+                # 状態を読めなかった回と、接続中のホストが無い回は追加の読み取りをしない。構成の前に
+                # 埋めて、保存の側が構成を待たずに状態を保存できるようにする。
+                for _, extra in states.extras:
+                    extra.set_result(None)
             if settings.inventory_config_enabled:
                 read_config(observation, content)
             # 追加の読み取りは構成の後（構成の読み始めを遅らせない）。
             for host_read, extra in states.extras:
                 if not hosts:
-                    # 状態を読めなかった回と、接続中のホストが無い回は読まない。
-                    extra.set_result(None)
                     continue
                 host_started = monotonic()
                 limit = min(
@@ -582,6 +593,7 @@ async def _read_with_timeout(
                     extra.set_exception(exc)
                 else:
                     _log_host_read(vcenter.id, host_read, host_started, limit, outcome)
+                    _remember_host_read_failures(vcenter.id, host_read.name, outcome)
                     extra.set_result(outcome)
 
         def read_config(observation: InventoryObservation, content: object) -> None:
@@ -670,6 +682,38 @@ async def _wait_for_state(
         raise
 
 
+def _remember_host_read_failures(
+    vcenter_id: UUID, name: str, outcome: HostReadOutcome
+) -> None:
+    """失敗したホストの時刻を覚え、読めたホストは忘れる（読み取りのスレッドで呼ぶ）。"""
+    failures = dict(_host_read_failures.get((vcenter_id, name), {}))
+    for moid in outcome.patches:
+        failures.pop(moid, None)
+    for moid in outcome.failed:
+        failures[moid] = outcome.finished_at
+    _host_read_failures[vcenter_id, name] = failures
+
+
+def _check_host_read(outcome: HostReadOutcome) -> None:
+    """追加の読み取りの値が、ホストのキーの規則に合うかを確かめる（合わなければ ValueError）。
+
+    保存の段（``_check``）で失敗すると基本の観測ごと失敗になるので、先にその読み取りだけを外す。
+    """
+    for moid, patch in outcome.patches.items():
+        for key in patch.keys:
+            rule = ENTITY_STATE_RULES.get(key)
+            if rule is None or not rule.applies_to("HostSystem"):
+                raise ValueError(f"ホストの規則に無い状態のキーです: {key}（{moid}）")
+        for key, element in patch.values:
+            rule = ENTITY_STATE_RULES.get(key)
+            if rule is None or not rule.applies_to("HostSystem"):
+                raise ValueError(f"ホストの規則に無い状態のキーです: {key}（{moid}）")
+            if rule.elements and element == "":
+                raise ValueError(f"要素を持つキーの要素が空です: {key}（{moid}）")
+            if not rule.elements and element != "":
+                raise ValueError(f"要素を持たないキーに要素があります: {key}（{moid}）")
+
+
 async def _merge_host_reads(
     states: EntityStateObservation, futures: _StateFutures, expires: float
 ) -> None:
@@ -700,6 +744,7 @@ async def _merge_host_reads(
         if outcome is None:
             continue
         try:
+            _check_host_read(outcome)
             apply_host_read(states, outcome)
         except Exception as exc:
             logger.warning("host read merge failed read=%s", host_read.name, exc_info=True)
@@ -743,13 +788,57 @@ async def _save_entity_states(
             # すべてのホストの接続の状態が消える）。
             raise EntityStateReadMissing
         if futures is not None:
-            await _merge_host_reads(states, futures, expires)
+            try:
+                await _merge_host_reads(states, futures, expires)
+            except asyncio.CancelledError:
+                # 停止の取り消し: 追加の読み取りは待たず（そのキーは持ち越しのまま）、受け取り済みの
+                # 基本の観測だけを短い時間に限って保存してから、取り消しを伝える。
+                states.warnings.append(
+                    "停止のため、追加の読み取り（センサーなど）を待たずに保存しました。"
+                    "前回の値を引き継ぎました。"
+                )
+                await _save_states_on_cancel(settings, vcenter, observation, states)
+                raise
         # 一部だけ漏れた対象は、行を消さずに持ち越す（関係と状態は別の要求で読むため）。
         carry_over_unreported(states, observation.objects)
         async with session_scope(settings=settings) as session:
             await persist_entity_states(session, vcenter.id, states)
     except Exception as exc:
         await record_entity_state_failure(settings, vcenter.id, exc)
+
+
+async def _save_states_on_cancel(
+    settings: Settings,
+    vcenter: VCenter,
+    observation: InventoryObservation,
+    states: EntityStateObservation,
+) -> None:
+    """取り消しの後に、基本の観測を ``_CANCEL_SAVE_SECONDS`` まで保存する。間に合わなければ捨てる。
+
+    保存は ``asyncio.shield`` で守り、もう一度取り消されたり時間を過ぎたりしたら、保存も取り消して
+    待つのをやめる（停止の合計の時間の決まりを壊さない）。
+    """
+
+    async def save() -> None:
+        carry_over_unreported(states, observation.objects)
+        async with session_scope(settings=settings) as session:
+            await persist_entity_states(session, vcenter.id, states)
+
+    saving = asyncio.ensure_future(save())
+    try:
+        await asyncio.wait_for(asyncio.shield(saving), _CANCEL_SAVE_SECONDS)
+    except (asyncio.CancelledError, TimeoutError):
+        # 間に合わなければ捨てる（停止の後に保存が走り続けないよう、保存も取り消す）。
+        saving.cancel()
+        logger.warning(
+            "inventory state save on cancel did not finish vcenter_id=%s", vcenter.id
+        )
+    except Exception as exc:
+        logger.warning(
+            "inventory state save on cancel failed vcenter_id=%s: %s",
+            vcenter.id,
+            _safe_error(exc),
+        )
 
 
 async def _save_config(
@@ -809,6 +898,12 @@ async def _host_reads(settings: Settings, vcenter_id: UUID) -> list[HostStateRea
             "inventory sensor order unavailable vcenter_id=%s: %s", vcenter_id, _safe_error(exc)
         )
         last_read = {}
+    # 前回失敗したホストは、失敗した時刻を読んだ時刻とみなして後に回す。
+    tried = _host_read_failures.get((vcenter_id, "sensors"), {})
+    for moid, failed_at in tried.items():
+        read_at = last_read.get(moid)
+        if read_at is None or as_utc(read_at) < as_utc(failed_at):
+            last_read[moid] = failed_at
     return [HostSensorRead(last_read=last_read)]
 
 

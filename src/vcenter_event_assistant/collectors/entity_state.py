@@ -595,6 +595,8 @@ class HostReadOutcome:
     # ログの件数（読もうとしたホスト、値にしたホスト、要素の数）。
     hosts: int
     elements: int
+    # 読もうとして失敗したホスト（1 台ずつの読み直しでも失敗した）。次の回は後に回す。
+    failed: tuple[str, ...] = ()
 
 
 class HostStateRead(Protocol):
@@ -657,6 +659,22 @@ def apply_host_read(observation: EntityStateObservation, outcome: HostReadOutcom
         observation.observed_at = max(observation.observed_at, outcome.finished_at)
 
 
+# 1 台ずつの読み直しで、続けてこの台数が失敗したら、接続そのものの失敗とみなして打ち切る。
+HOST_READ_MAX_CONSECUTIVE_FAILURES = 3
+
+
+@dataclass
+class HostPagesResult:
+    """``read_host_pages`` の結果。"""
+
+    # 上限の時間で打ち切らず、最後のホストまで試したか。
+    complete: bool = True
+    # 1 台ずつ読み直しても失敗したホストと、その例外（並びの順）。
+    failed: dict[str, BaseException] = field(default_factory=dict)
+    # 続けて失敗したため打ち切ったときの例外（残りのホストは試していない）。
+    error: BaseException | None = None
+
+
 def read_host_pages(
     content: Any,
     hosts: Sequence[str],
@@ -664,27 +682,68 @@ def read_host_pages(
     *,
     deadline: float,
     on_page: Callable[[list[PropertyRow]], None],
-) -> bool:
+) -> HostPagesResult:
     """``hosts`` の ``paths`` を、``SENSOR_PAGE_SIZE`` 台ずつの要求で並びの順に読む。
 
     ページごとに ``on_page`` を呼び、pyVmomi の値を持ち続けない。要求の前とページの間で
-    ``deadline`` を見て、過ぎていたら ``False`` を返す（残りのホストは呼び出し元が持ち越す）。
+    ``deadline`` を見て、過ぎていたら ``complete = False`` で返す（残りのホストは呼び出し元が持ち越す）。
     関係の読み取りの後に消えたホストは、要求ごと ``ManagedObjectNotFound`` になるので、
     そのホストを外して同じ要求をやり直す（応答に無かったホストと同じく持ち越す）。
+
+    ほかの例外になった要求は、1 台ずつ読み直して失敗したホストを絞り込み（``failed``）、次の要求へ
+    進む（1 台の異常で、ほかのホストを読めなくしない）。1 台ずつの読み直しが続けて
+    ``HOST_READ_MAX_CONSECUTIVE_FAILURES`` 台失敗したら、接続そのものの失敗とみなして打ち切る
+    （``error``。すべての要求が同じ失敗になるときに、読み直しで時間を使い切らない）。
     """
     collector = content.propertyCollector
+    result = HostPagesResult()
+    consecutive = 0
     for start in range(0, len(hosts), SENSOR_PAGE_SIZE):
+        chunk = list(hosts[start : start + SENSOR_PAGE_SIZE])
         if monotonic() >= deadline:
-            return False
-        if not _read_host_chunk(
-            collector,
-            list(hosts[start : start + SENSOR_PAGE_SIZE]),
-            paths,
-            deadline=deadline,
-            on_page=on_page,
-        ):
-            return False
-    return True
+            result.complete = False
+            return result
+        try:
+            if not _read_host_chunk(collector, chunk, paths, deadline=deadline, on_page=on_page):
+                result.complete = False
+                return result
+            consecutive = 0
+            continue
+        except Exception as exc:
+            if len(chunk) == 1:
+                logger.info("host read failed hosts=1 error=%s", _fault_name(exc))
+                singles = [(chunk[0], exc)]
+            else:
+                logger.info(
+                    "host read failed hosts=%d error=%s; reading one by one",
+                    len(chunk),
+                    _fault_name(exc),
+                )
+                singles = [(moid, None) for moid in chunk]
+        for moid, known in singles:
+            error = known
+            if error is None:
+                if monotonic() >= deadline:
+                    result.complete = False
+                    return result
+                try:
+                    if not _read_host_chunk(
+                        collector, [moid], paths, deadline=deadline, on_page=on_page
+                    ):
+                        result.complete = False
+                        return result
+                except Exception as exc:
+                    error = exc
+            if error is None:
+                consecutive = 0
+                continue
+            result.failed[moid] = error
+            consecutive += 1
+            if consecutive >= HOST_READ_MAX_CONSECUTIVE_FAILURES:
+                result.complete = False
+                result.error = error
+                return result
+    return result
 
 
 def _host_spec(moids: list[str], paths: tuple[str, ...]) -> Any:
@@ -790,9 +849,16 @@ class SensorPages:
             self.dropped += health.dropped
             self.dropped_hosts += health.dropped > 0
 
-    def outcome(self, *, complete: bool, error: BaseException | None = None) -> HostReadOutcome:
+    def outcome(
+        self,
+        *,
+        complete: bool,
+        error: BaseException | None = None,
+        failed: Mapping[str, BaseException] | None = None,
+    ) -> HostReadOutcome:
         warnings: list[str] = []
-        pending = len(set(self.hosts) - self.responded)
+        failed = {moid: exc for moid, exc in (failed or {}).items() if moid not in self.patches}
+        pending = len(set(self.hosts) - self.responded - set(failed))
         if error is not None:
             warnings.append(
                 f"ホストのセンサーを読めませんでした（{_fault_name(error)}）。"
@@ -804,6 +870,12 @@ class SensorPages:
                 if complete
                 else f"センサーの読み取りが上限の時間を超えたため、{pending} 台のホストは"
                 "前回の値を引き継ぎました（次の回はこれらのホストから読みます）。"
+            )
+        if failed:
+            names = "・".join(sorted({_fault_name(exc) for exc in failed.values()}))
+            warnings.append(
+                f"センサーを読めなかったホストが {len(failed)} 台あり（{names}）、前回の値を引き継ぎました"
+                "（次の回は後に回します）。"
             )
         if self.failed:
             warnings.append(
@@ -828,6 +900,7 @@ class SensorPages:
                 for patch in self.patches.values()
                 for key, _ in patch.values
             ),
+            failed=tuple(failed),
         )
 
 
@@ -856,7 +929,7 @@ class HostSensorRead:
     def read(self, content: Any, hosts: Sequence[str], *, deadline: float) -> HostReadOutcome:
         pages = SensorPages(hosts)
         try:
-            complete = read_host_pages(
+            result = read_host_pages(
                 content,
                 self.order(hosts),
                 HOST_SENSOR_PATHS,
@@ -865,7 +938,9 @@ class HostSensorRead:
             )
         except Exception as exc:
             return pages.outcome(complete=False, error=exc)
-        return pages.outcome(complete=complete)
+        return pages.outcome(
+            complete=result.complete, error=result.error, failed=result.failed
+        )
 
 
 def read_health_rows(
@@ -873,7 +948,9 @@ def read_health_rows(
 ) -> tuple[list[PropertyRow], bool]:
     """道具（``scripts/probe_entity_state.py``）用。本体と同じ要求で読み、行をすべて返す。"""
     rows: list[PropertyRow] = []
-    complete = read_host_pages(
+    result = read_host_pages(
         content, list(hosts), HOST_SENSOR_PATHS, deadline=deadline, on_page=rows.extend
     )
-    return rows, complete
+    if result.error is not None:
+        raise result.error
+    return rows, result.complete and not result.failed

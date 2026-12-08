@@ -1109,3 +1109,24 @@ async def test_drops_are_not_held_when_the_instance_changes():
     await save(center, observe(T1, {"host-1": sensor_host({"s0": 0})}, instance="rebuilt"))
     rows, changes, _ = await sensor_rows(center)
     assert set(rows) == {"s0"} and changes == []
+
+
+async def test_held_marker_does_not_count_as_a_mass_change_of_host_sensors():
+    """``held`` の付け外しは ``host.sensors`` の変化に数えない（20 台以上が同時に持ち越す回も）。"""
+    center = await add_center()
+    full = {f"s{i}": i for i in range(200)}
+    partial = {f"s{i}": i for i in range(15)}
+    hosts = [f"host-{i:02d}" for i in range(25)]
+    await save(center, observe(T0, {moid: sensor_host(full) for moid in hosts}))
+    await save(center, observe(T1, {moid: sensor_host(partial) for moid in hosts}))
+    _, _, status = await stored(center)
+    assert "前回の半分未満に減ったホストが 25 台あり" in status.state_last_warning
+    assert "host.sensors の状態が" not in status.state_last_warning
+    rows, _, _ = await stored(center)
+    assert all(rows[moid, "host.sensors", ""].value["held"] == ["host.sensor"] for moid in hosts)
+    # 回復の回も、印が外れるだけで大量の変化にしない。
+    await save(center, observe(T2, {moid: sensor_host(full) for moid in hosts}))
+    rows, changes, status = await stored(center)
+    assert all("held" not in rows[moid, "host.sensors", ""].value for moid in hosts)
+    assert changes == []
+    assert status.state_last_warning is None or "host.sensors の状態が" not in status.state_last_warning

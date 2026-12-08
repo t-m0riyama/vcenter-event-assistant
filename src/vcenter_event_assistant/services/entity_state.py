@@ -138,7 +138,15 @@ ENTITY_STATE_RULES: Mapping[str, StateKeyRule] = {
     "host.connection": StateKeyRule(entity_types=_HOST, history=False),
     # Issue #561: ホストとデータストアの overallStatus、ホストのセンサー（計画書 3.7）。
     "host.overall_status": StateKeyRule(entity_types=_HOST),
-    "host.sensors": StateKeyRule(entity_types=_HOST, history=False),
+    # 取得の要約は、取得できたか（available・runtime）だけを比べる。件数と held（要素の急な減りの
+    # 印）は比べず、値は毎回書き直す。印の付け外しや件数の揺れを変化に数えると、20 台以上が同時に
+    # 持ち越す回と回復の回に大量の変化の警告が出るため（履歴は残さないキーなので、行は増えない）。
+    "host.sensors": StateKeyRule(
+        entity_types=_HOST,
+        history=False,
+        hash_fields=("available", "runtime"),
+        refresh_value=True,
+    ),
     "host.sensor": StateKeyRule(
         entity_types=_HOST,
         elements=True,
@@ -601,6 +609,8 @@ async def hold_sudden_drops(
 
     印は要素の無いキー（``host.sensors``）の値の ``held``（キーの一覧）に残す。印のあるキーが
     次の回も半分未満なら、そのまま記録する（消えた要素は removed か要約の行になる）。移行は足さない。
+    「2 回続けて」は、そのキーを観測できた回の続きで判定する。間にセンサーを読めずに持ち越した回
+    （``host.sensors`` も持ち越し）が挟まっても、印は消えずに残る。
     """
     table = InventoryEntityState.__table__
     counts = {
