@@ -520,6 +520,12 @@ def test_mock_states_follow_the_relation_targets_and_normalized_shapes():
     assert on["vm.heartbeat", ""] == {"status": "green", "reason": None}
     assert on["vm.tools", ""] == {"running": "guestToolsRunning", "version": "guestToolsCurrent", "reason": None}
     assert off["vm.snapshots", ""]["count"] == 1
+    # 3 台目の VM は、時刻によらず Tools が動いていない（要注意の VM の API の例）。
+    for current in (observation, later):
+        stopped = current.entities["vm-mock-03"].values
+        assert stopped["vm.power", ""] == {"power_state": "poweredOn"}
+        assert stopped["vm.tools", ""] == {"running": "guestToolsNotRunning", "version": "guestToolsCurrent", "reason": None}
+        assert stopped["vm.heartbeat", ""] == {"status": "gray", "reason": None}
 
 
 async def test_state_reply_past_its_share_inside_the_deadline_is_saved_with_a_warning(monkeypatch):

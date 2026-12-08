@@ -1,0 +1,455 @@
+"""記録した VM とホストの状態を API に返す（Issue #564 PR E）。
+
+構成の差分の API（``services/inventory_config_diffs.py``）と同じ流儀にする。
+
+- ``status`` は ``ok``・``not_recorded``・``disabled`` の 3 つ。失敗中かどうかは、最後の成功と
+  最後の失敗の時刻（``last_success_at``・``last_failure_at``）で、画面の収集の状態と同じく判断する。
+- 変化の期間は幅（``changed_after < to`` かつ ``observed_at > from``）で重なりを見る。
+  再起動の行の ``occurred_at``（ホストの時計）では絞らない（計画書 3.6）。
+- 返すのは、VM とホストのジョブのキー（``ENTITY_STATE_RULES``）だけ。同じ表に書くほかの
+  ジョブ（Issue #562 の ``storage.lun`` など）の行は、別の収集の状態を持つので混ぜない。
+- 持ち越しは ``verified_at < state_last_started_at`` で判定する（計画書 6 章）。状態の読み取りを
+  無効にしていた間はどちらも止まるので、``status = disabled`` と最後の成功の時刻を必ず返す。
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any, get_args
+from uuid import UUID
+
+from pydantic import JsonValue
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from vcenter_event_assistant.api.schemas.inventory import (
+    AttentionReason,
+    EntityStateChangeItem,
+    EntityStateChangesResponse,
+    EntityStateItem,
+    EntityStatesResponse,
+    InventoryTarget,
+    VmAttentionItem,
+    VmAttentionResponse,
+)
+from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
+from vcenter_event_assistant.db.models import (
+    InventoryEntityState,
+    InventoryEntityStateChange,
+    InventoryObject,
+    InventorySyncState,
+    VCenter,
+)
+from vcenter_event_assistant.services.entity_state import ENTITY_STATE_RULES
+from vcenter_event_assistant.settings import Settings
+
+PAGE_SIZE = 200
+KEY_LABELS = {
+    "vm.power": "電源",
+    "vm.tools": "VMware Tools",
+    "vm.heartbeat": "ハートビート",
+    "vm.snapshots": "スナップショット",
+    "host.boot": "ホストの起動時刻",
+    "host.maintenance": "メンテナンスモード",
+    "host.connection": "接続の状態",
+}
+_KEYS = tuple(ENTITY_STATE_RULES)
+_VM_KEYS = ("vm.power", "vm.tools", "vm.heartbeat", "vm.snapshots")
+ATTENTION_REASONS: tuple[AttentionReason, ...] = get_args(AttentionReason)
+
+
+class InvalidCursor(ValueError):
+    """続きを取るためのカーソルが読めない。"""
+
+
+def inventory_state_enabled(settings: Settings) -> bool:
+    return (
+        settings.scheduler_enabled
+        and settings.inventory_sync_enabled
+        and settings.inventory_state_enabled
+    )
+
+
+_MAX_ROW_ID = 2**31 - 1
+
+
+def encode_cursor(position: Sequence[Any]) -> str:
+    return base64.urlsafe_b64encode(json.dumps(list(position)).encode()).decode()
+
+
+def decode_cursor(cursor: str, types: tuple[type, ...]) -> list[Any]:
+    """``alarms.py`` のカーソルと同じ形（URL に使える base64 の JSON の配列）を読む。"""
+    try:
+        position = json.loads(base64.b64decode(cursor, altchars=b"-_", validate=True))
+    except (binascii.Error, ValueError, UnicodeDecodeError) as exc:
+        raise InvalidCursor from exc
+    if not isinstance(position, list) or len(position) != len(types):
+        raise InvalidCursor
+    for value, kind in zip(position, types, strict=True):
+        # bool は int の部分型なので、数の位置に真偽が来たら拒む。
+        if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
+            raise InvalidCursor
+        # 数は行の id にだけ使う。DB の整数（int4）に入らない値は、問い合わせの前に拒む。
+        if kind is int and not 1 <= value <= _MAX_ROW_ID:
+            raise InvalidCursor
+    return position
+
+
+@dataclass(frozen=True)
+class _Recording:
+    status: str
+    first_success_at: datetime | None
+    last_started_at: datetime | None
+    last_success_at: datetime | None
+    last_failure_at: datetime | None
+    last_error: str | None
+    last_warning: str | None
+    last_warning_at: datetime | None
+
+    def fields(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "first_success_at": self.first_success_at,
+            "last_started_at": self.last_started_at,
+            "last_success_at": self.last_success_at,
+            "last_failure_at": self.last_failure_at,
+            "last_error": self.last_error,
+            "last_warning": self.last_warning,
+            "last_warning_at": self.last_warning_at,
+        }
+
+    def carried_over(self, verified_at: datetime) -> bool:
+        # SQLite は naive の日時を返すので、両辺を UTC にそろえてから比べる。
+        return self.last_started_at is not None and as_utc(verified_at) < self.last_started_at
+
+
+def _utc(value: datetime | None) -> datetime | None:
+    return as_utc(value) if value is not None else None
+
+
+async def _recording(session: AsyncSession, settings: Settings, vcenter_id: UUID) -> _Recording | None:
+    """vCenter が無ければ None。状態の収集の記録から ``status`` と時刻を作る。"""
+    state = InventorySyncState
+    row = (
+        await session.execute(
+            select(
+                VCenter.is_enabled,
+                state.state_first_success_at,
+                state.state_last_started_at,
+                state.state_last_success_at,
+                state.state_last_failure_at,
+                state.state_last_error,
+                state.state_last_warning,
+                state.state_last_warning_at,
+            )
+            .select_from(VCenter)
+            .outerjoin(state, state.vcenter_id == VCenter.id)
+            .where(VCenter.id == vcenter_id)
+        )
+    ).one_or_none()
+    if row is None:
+        return None
+    enabled, first, started, success, failure, error, warning, warning_at = row
+    status = "ok" if first is not None else "not_recorded"
+    # 接続を無効にした vCenter は収集されない。値が止まっていることを、設定での無効と同じ語で伝える。
+    if not inventory_state_enabled(settings) or not enabled:
+        status = "disabled"
+    return _Recording(
+        status=status,
+        first_success_at=_utc(first),
+        last_started_at=_utc(started),
+        last_success_at=_utc(success),
+        last_failure_at=_utc(failure),
+        last_error=error,
+        last_warning=warning,
+        last_warning_at=_utc(warning_at),
+    )
+
+
+async def _target(session: AsyncSession, vcenter_id: UUID, moid: str) -> InventoryTarget:
+    """関係の記録に無い対象は、状態の行か変化の行に写した名前を使う。"""
+    obj = await session.scalar(
+        select(InventoryObject).where(InventoryObject.vcenter_id == vcenter_id, InventoryObject.moid == moid)
+    )
+    if obj is not None:
+        return InventoryTarget(moid=moid, entity_type=obj.entity_type, name=obj.name or moid)
+    current = await session.scalar(
+        select(InventoryEntityState)
+        .where(
+            InventoryEntityState.vcenter_id == vcenter_id,
+            InventoryEntityState.moid == moid,
+            InventoryEntityState.key.in_(_KEYS),
+        )
+        # 持ち越したキーの行には古い名前が残るので、最後に確かめた行の名前を使う。
+        .order_by(InventoryEntityState.verified_at.desc(), InventoryEntityState.key, InventoryEntityState.element)
+        .limit(1)
+    )
+    if current is not None:
+        return InventoryTarget(moid=moid, entity_type=current.entity_type, name=current.entity_name or moid)
+    change = InventoryEntityStateChange
+    latest = await session.scalar(
+        select(change)
+        .where(change.vcenter_id == vcenter_id, change.moid == moid, change.key.in_(_KEYS))
+        .order_by(change.observed_at.desc(), change.id.desc())
+        .limit(1)
+    )
+    if latest is not None:
+        return InventoryTarget(moid=moid, entity_type=latest.entity_type, name=latest.entity_name or moid)
+    return InventoryTarget(moid=moid, entity_type=None, name=moid)
+
+
+async def get_entity_states(
+    session: AsyncSession, settings: Settings, *, vcenter_id: UUID, moid: str
+) -> EntityStatesResponse | None:
+    recording = await _recording(session, settings, vcenter_id)
+    if recording is None:
+        return None
+    rows = (
+        await session.scalars(
+            select(InventoryEntityState).where(
+                InventoryEntityState.vcenter_id == vcenter_id,
+                InventoryEntityState.moid == moid,
+                InventoryEntityState.key.in_(_KEYS),
+            )
+        )
+    ).all()
+    # 規則の順（電源・Tools・ハートビート・スナップショット、ホストは起動時刻から）に並べる。
+    order = {key: index for index, key in enumerate(_KEYS)}
+    items = [
+        EntityStateItem(
+            key=row.key,
+            key_label=KEY_LABELS.get(row.key, row.key),
+            element=row.element,
+            value=row.value,
+            truncated=row.truncated,
+            verified_at=as_utc(row.verified_at),
+            carried_over=recording.carried_over(row.verified_at),
+        )
+        for row in sorted(rows, key=lambda row: (order[row.key], row.element))
+    ]
+    return EntityStatesResponse(
+        target=await _target(session, vcenter_id, moid), items=items, **recording.fields()
+    )
+
+
+def _change_value(text: str | None, truncated: bool) -> JsonValue:
+    # 切り詰めた値は JSON として読めないので、文字列のまま返す（構成の差分と同じ）。
+    if text is None or truncated:
+        return text
+    return json.loads(text)
+
+
+async def get_entity_state_changes(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    vcenter_id: UUID,
+    moid: str,
+    from_time: datetime | None,
+    to_time: datetime | None,
+    cursor: str | None,
+) -> EntityStateChangesResponse | None:
+    recording = await _recording(session, settings, vcenter_id)
+    if recording is None:
+        return None
+    position = decode_cursor(cursor, (str, int)) if cursor is not None else None
+    after: tuple[datetime, int] | None = None
+    if position is not None:
+        try:
+            after = (as_utc(datetime.fromisoformat(position[0])), position[1])
+        except (ValueError, OverflowError) as exc:
+            # UTC に直すと年の範囲を外れる時刻は OverflowError になる。
+            raise InvalidCursor from exc
+
+    now = utcnow()
+    ceiling = max(now, recording.last_success_at or now)
+    retention_start = now - timedelta(days=settings.inventory_state_retention_days)
+    recorded_since = (
+        max(recording.first_success_at, retention_start) if recording.first_success_at is not None else None
+    )
+    change = InventoryEntityStateChange
+    matching = (
+        change.vcenter_id == vcenter_id,
+        change.moid == moid,
+        change.key.in_(_KEYS),
+        change.changed_after < (to_time or ceiling),
+        change.observed_at > (from_time or retention_start),
+    )
+    total = await session.scalar(select(func.count()).select_from(change).where(*matching)) or 0
+    statement = (
+        select(change)
+        .where(*matching)
+        .order_by(change.observed_at.desc(), change.id.desc())
+        .limit(PAGE_SIZE + 1)
+    )
+    if after is not None:
+        at, row_id = after
+        statement = statement.where(
+            or_(change.observed_at < at, and_(change.observed_at == at, change.id < row_id))
+        )
+    rows = (await session.scalars(statement)).all()
+    more = len(rows) > PAGE_SIZE
+    rows = rows[:PAGE_SIZE]
+    items = [
+        EntityStateChangeItem(
+            id=row.id,
+            vcenter_id=row.vcenter_id,
+            entity_moid=row.moid,
+            entity_type=row.entity_type,
+            entity_name=row.entity_name,
+            key=row.key,
+            key_label=KEY_LABELS.get(row.key, row.key),
+            element=row.element,
+            kind=row.kind,
+            old_value=_change_value(row.old_value, row.truncated),
+            new_value=_change_value(row.new_value, row.truncated),
+            truncated=row.truncated,
+            occurred_at=_utc(row.occurred_at),
+            changed_after=as_utc(row.changed_after),
+            observed_at=as_utc(row.observed_at),
+        )
+        for row in rows
+    ]
+    next_cursor = None
+    if more:
+        last = rows[-1]
+        next_cursor = encode_cursor([as_utc(last.observed_at).isoformat(), last.id])
+    return EntityStateChangesResponse(
+        target=await _target(session, vcenter_id, moid),
+        recorded_since=recorded_since,
+        items=items,
+        total=total,
+        next_cursor=next_cursor,
+        **recording.fields(),
+    )
+
+
+def _text(value: dict[str, Any] | None, field: str) -> str | None:
+    raw = value.get(field) if isinstance(value, dict) else None
+    return raw if isinstance(raw, str) else None
+
+
+def _parse_time(text: str | None) -> datetime | None:
+    if text is None:
+        return None
+    try:
+        return as_utc(datetime.fromisoformat(text))
+    except ValueError:
+        return None
+
+
+def attention_reasons(
+    values: dict[str, dict[str, Any]], *, snapshot_cutoff: datetime
+) -> list[AttentionReason]:
+    """1 台の VM の状態（キーごとの値）から、要注意の理由を計画書 6 章の順で返す。
+
+    Tools とハートビートの理由は、``vm.power`` が ``poweredOn`` の VM だけに付ける。``reason`` の
+    有無では絞らない（``suspended`` の VM はハートビートが ``gray`` のまま、``reason`` は null で
+    記録されるため）。電源の行が無い VM も、電源が入っているとはみなさない。
+    古いスナップショットは、電源の状態を問わない（電源が切れていても容量を使い続けるため）。
+    """
+    reasons: list[AttentionReason] = []
+    powered_on = _text(values.get("vm.power"), "power_state") == "poweredOn"
+    tools = values.get("vm.tools")
+    if powered_on:
+        version = _text(tools, "version")
+        if version == "guestToolsNotInstalled":
+            reasons.append("tools_not_installed")
+        elif _text(tools, "running") == "guestToolsNotRunning":
+            reasons.append("tools_not_running")
+        if _text(values.get("vm.heartbeat"), "status") == "red":
+            reasons.append("heartbeat_red")
+    snapshots = values.get("vm.snapshots") or {}
+    count = snapshots.get("count")
+    oldest = _parse_time(_text(snapshots, "oldest_created_at"))
+    if isinstance(count, int) and count > 0 and oldest is not None and oldest < snapshot_cutoff:
+        reasons.append("snapshot_old")
+    order = {reason: index for index, reason in enumerate(ATTENTION_REASONS)}
+    return sorted(reasons, key=order.__getitem__)
+
+
+async def get_attention_vms(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    vcenter_id: UUID,
+    reason: AttentionReason | None,
+    cursor: str | None,
+) -> VmAttentionResponse | None:
+    """要注意の VM を、名前・moid の順に返す。
+
+    JSON の中の値での絞り込みは方言で書き方が違うため、vCenter の VM の 4 キーの行を
+    ``uq_inventory_entity_states_entity``（vcenter_id が先頭）で引き、条件は Python で判定する。
+    """
+    recording = await _recording(session, settings, vcenter_id)
+    if recording is None:
+        return None
+    after = decode_cursor(cursor, (str, str)) if cursor is not None else None
+
+    state = InventoryEntityState
+    rows = (
+        await session.execute(
+            select(state.moid, state.entity_name, state.key, state.value, state.verified_at)
+            .where(state.vcenter_id == vcenter_id, state.key.in_(_VM_KEYS), state.element == "")
+            # 持ち越したキーの行には古い名前が残る。最後に確かめた行を先に読み、その名前を使う。
+            # 名前が呼び出しごとに変わると、並びとカーソルの位置が揺れる。
+            .order_by(state.moid, state.verified_at.desc(), state.key)
+        )
+    ).all()
+    vms: dict[str, dict[str, Any]] = {}
+    for moid, name, key, value, verified_at in rows:
+        vm = vms.setdefault(moid, {"name": name, "values": {}, "verified": []})
+        vm["values"][key] = value
+        vm["verified"].append(as_utc(verified_at))
+
+    cutoff = utcnow() - timedelta(days=settings.inventory_state_snapshot_age_days)
+    counts = dict.fromkeys(ATTENTION_REASONS, 0)
+    matched: list[VmAttentionItem] = []
+    for moid, vm in vms.items():
+        reasons = attention_reasons(vm["values"], snapshot_cutoff=cutoff)
+        for item_reason in reasons:
+            counts[item_reason] += 1
+        if not reasons or (reason is not None and reason not in reasons):
+            continue
+        values = vm["values"]
+        snapshots = values.get("vm.snapshots") or {}
+        count = snapshots.get("count")
+        verified_at = min(vm["verified"])
+        matched.append(
+            VmAttentionItem(
+                vcenter_id=vcenter_id,
+                entity_moid=moid,
+                entity_name=vm["name"] or moid,
+                reasons=reasons,
+                power_state=_text(values.get("vm.power"), "power_state"),
+                tools_running=_text(values.get("vm.tools"), "running"),
+                tools_version=_text(values.get("vm.tools"), "version"),
+                heartbeat_status=_text(values.get("vm.heartbeat"), "status"),
+                snapshot_count=count if isinstance(count, int) else None,
+                snapshot_oldest_created_at=_text(snapshots, "oldest_created_at"),
+                verified_at=verified_at,
+                # どれか 1 つのキーでも持ち越していれば、その VM の値は最新の観測ではない。
+                carried_over=any(recording.carried_over(at) for at in vm["verified"]),
+            )
+        )
+    matched.sort(key=lambda item: (item.entity_name, item.entity_moid))
+    total = len(matched)
+    if after is not None:
+        matched = [item for item in matched if (item.entity_name, item.entity_moid) > (after[0], after[1])]
+    page = matched[:PAGE_SIZE]
+    next_cursor = None
+    if len(matched) > PAGE_SIZE:
+        next_cursor = encode_cursor([page[-1].entity_name, page[-1].entity_moid])
+    return VmAttentionResponse(
+        snapshot_age_days=settings.inventory_state_snapshot_age_days,
+        counts=counts,
+        items=page,
+        total=total,
+        next_cursor=next_cursor,
+        **recording.fields(),
+    )

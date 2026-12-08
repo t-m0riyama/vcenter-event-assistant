@@ -535,6 +535,15 @@ async def test_inventory_status_returns_configuration_and_empty_vcenters(
             config_last_warning_at=T1,
             config_object_count=8,
             config_deferred_count=2,
+            state_instance_uuid="hidden-state",
+            state_first_success_at=T0,
+            state_last_started_at=T2,
+            state_last_success_at=T1,
+            state_last_failure_at=T2,
+            state_last_error="state failed",
+            state_last_warning="state warning",
+            state_last_warning_at=T1,
+            state_object_count=6,
         )
     )
     await inventory_session.flush()
@@ -549,6 +558,7 @@ async def test_inventory_status_returns_configuration_and_empty_vcenters(
         "timeout_seconds": 90,
     }
     assert body["config_enabled"] is False
+    assert body["state_enabled"] is False
     missing, present = body["vcenters"]
     times = {
         "first_success_at": T0,
@@ -563,10 +573,13 @@ async def test_inventory_status_returns_configuration_and_empty_vcenters(
         "object_count": 10,
         "relation_count": 7,
     }
-    times.update({f"config_{key}": at for key, at in times.items()})
+    times.update(
+        {f"{prefix}_{key}": at for key, at in times.items() for prefix in ("config", "state")}
+    )
     counters.update(
         config_last_error="config failed", config_last_warning="config warning",
         config_object_count=8, config_deferred_count=2,
+        state_last_error="state failed", state_last_warning="state warning", state_object_count=6,
     )
     assert missing == {
         "vcenter_id": str(empty),

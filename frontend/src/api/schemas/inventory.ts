@@ -111,11 +111,22 @@ const inventoryVCenterStatusSchema = z.object({
   config_last_warning_at: observationSchema.optional(),
   config_object_count: countSchema.nullable().optional(),
   config_deferred_count: countSchema.nullable().optional(),
+  // 状態の読み取り（Issue #564）。項目の無い古い応答も読む。
+  state_first_success_at: observationSchema.optional(),
+  state_last_started_at: observationSchema.optional(),
+  state_last_success_at: observationSchema.optional(),
+  state_last_failure_at: observationSchema.optional(),
+  state_last_error: z.string().nullable().optional(),
+  state_last_warning: z.string().nullable().optional(),
+  state_last_warning_at: observationSchema.optional(),
+  state_object_count: countSchema.nullable().optional(),
 })
 
 export const inventoryStatusResponseSchema = z.object({
   enabled: z.boolean(),
   config_enabled: z.boolean(),
+  // 無い応答（古いサーバー）では、状態の読み取りの表示を出さない。
+  state_enabled: z.boolean().optional(),
   interval_seconds: z.number().int(),
   timeout_seconds: z.number().int(),
   vcenters: z.array(inventoryVCenterStatusSchema),
@@ -124,3 +135,79 @@ export const inventoryStatusResponseSchema = z.object({
 export type InventoryImpactResponse = z.infer<typeof inventoryImpactResponseSchema>
 export type InventoryVCenterStatus = z.infer<typeof inventoryVCenterStatusSchema>
 export type InventoryStatusResponse = z.infer<typeof inventoryStatusResponseSchema>
+
+/** VM とホストの状態の API（Issue #564）。画面は Issue #553 の詳細画面で使う。 */
+const entityStateRecordingSchema = z.object({
+  status: z.enum(['disabled', 'not_recorded', 'ok']),
+  first_success_at: observationSchema,
+  last_started_at: observationSchema,
+  last_success_at: observationSchema,
+  last_failure_at: observationSchema,
+  last_error: z.string().nullable(),
+  last_warning: z.string().nullable(),
+  last_warning_at: observationSchema,
+})
+
+export const entityStatesResponseSchema = entityStateRecordingSchema.extend({
+  target: inventoryTargetSchema,
+  items: z.array(z.object({
+    key: z.string(),
+    key_label: z.string(),
+    element: z.string(),
+    value: z.json(),
+    truncated: z.boolean(),
+    verified_at: isoOffsetDateTimeSchema,
+    carried_over: z.boolean(),
+  })),
+})
+
+export const entityStateChangesResponseSchema = entityStateRecordingSchema.extend({
+  target: inventoryTargetSchema,
+  recorded_since: observationSchema,
+  items: z.array(z.object({
+    id: z.number().int(),
+    vcenter_id: z.guid(),
+    entity_moid: z.string(),
+    entity_type: z.string(),
+    entity_name: z.string(),
+    key: z.string(),
+    key_label: z.string(),
+    element: z.string(),
+    kind: z.enum(['change', 'reboot', 'removed', 'summary']),
+    old_value: z.json(),
+    new_value: z.json(),
+    truncated: z.boolean(),
+    occurred_at: observationSchema,
+    changed_after: isoOffsetDateTimeSchema,
+    observed_at: isoOffsetDateTimeSchema,
+  })),
+  total: countSchema,
+  next_cursor: z.string().nullable(),
+})
+
+const attentionReasonSchema = z.enum(['tools_not_running', 'tools_not_installed', 'heartbeat_red', 'snapshot_old'])
+
+export const vmAttentionResponseSchema = entityStateRecordingSchema.extend({
+  snapshot_age_days: z.number().int().positive(),
+  counts: z.record(attentionReasonSchema, countSchema),
+  items: z.array(z.object({
+    vcenter_id: z.guid(),
+    entity_moid: z.string(),
+    entity_name: z.string(),
+    reasons: z.array(attentionReasonSchema),
+    power_state: z.string().nullable(),
+    tools_running: z.string().nullable(),
+    tools_version: z.string().nullable(),
+    heartbeat_status: z.string().nullable(),
+    snapshot_count: countSchema.nullable(),
+    snapshot_oldest_created_at: z.string().nullable(),
+    verified_at: isoOffsetDateTimeSchema,
+    carried_over: z.boolean(),
+  })),
+  total: countSchema,
+  next_cursor: z.string().nullable(),
+})
+
+export type EntityStatesResponse = z.infer<typeof entityStatesResponseSchema>
+export type EntityStateChangesResponse = z.infer<typeof entityStateChangesResponseSchema>
+export type VmAttentionResponse = z.infer<typeof vmAttentionResponseSchema>

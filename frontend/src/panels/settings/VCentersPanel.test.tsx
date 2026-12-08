@@ -112,6 +112,83 @@ describe('VCentersPanel protocol selector', () => {
   })
 
   it.each([
+    [true, '2026-04-24T00:00:00Z', '失敗中'],
+    [true, '2026-04-24T00:10:00Z', '過去の失敗'],
+    [false, '2026-04-24T00:00:00Z', '無効（スケジューラ、関係の収集、または状態の読み取りが無効のため収集しません）'],
+  ])('状態の読み取りの状態を表示する（有効: %s、最後の成功: %s）', async (enabled, success, label) => {
+    const failure = '2026-04-24T00:05:00Z'
+    const warning = '2026-04-24T00:06:00Z'
+    const error = 'EntityStateReadTimeout: 状態の読み取りがタイムアウトしました。'
+    const zone = 'UTC'
+    localStorage.setItem(DISPLAY_TIME_ZONE_STORAGE_KEY, zone)
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/inventory/status'
+      ? jsonResponse({
+          ...inventory, state_enabled: enabled,
+          vcenters: [{
+            vcenter_id: center.id, vcenter_name: center.name, is_enabled: true,
+            first_success_at: null, last_started_at: null, last_success_at: null, last_failure_at: null,
+            last_error: null, last_warning: null, last_warning_at: null, object_count: null, relation_count: null,
+            state_last_success_at: success, state_last_failure_at: failure, state_last_error: error,
+            state_last_warning: '状態の読み取りに 70 秒かかりました（取り分は 60 秒）。', state_last_warning_at: warning,
+            state_object_count: 23,
+          }],
+        })
+      : jsonResponse([{ ...center, is_enabled: true }])))
+    render(<TimeZoneProvider><VCentersPanel onError={vi.fn()} /></TimeZoneProvider>)
+    const section = within(await screen.findByRole('group', { name: '状態の読み取り' }))
+    expect(section.getByText(label)).toBeInTheDocument()
+    expect(section.queryByText(label === '失敗中' ? '過去の失敗' : '失敗中')).not.toBeInTheDocument()
+    expect(section.getByText('最後の成功')).toHaveTextContent(formatIsoInTimeZone(success, zone))
+    expect(section.getByText('最後の失敗')).toHaveTextContent(formatIsoInTimeZone(failure, zone))
+    expect(section.getByText('警告')).toHaveTextContent(formatIsoInTimeZone(warning, zone))
+    expect(section.getByText('状態の読み取りに 70 秒かかりました（取り分は 60 秒）。')).toBeInTheDocument()
+    expect(section.getByText('VM とホスト 23 件')).toBeInTheDocument()
+    expect(section.getByText(/INVENTORY_SYNC_TIMEOUT_SECONDS/)).toBeInTheDocument()
+    const details = section.getByText('詳細').closest('details')!
+    expect(within(details).getByText(error)).toBeInTheDocument()
+    // 構成の読み取りの欄には、状態の失敗を出さない。
+    expect(within(screen.getByRole('group', { name: '構成の読み取り' })).queryByText('失敗中')).not.toBeInTheDocument()
+  })
+
+  it('状態の読み取りが成功だけなら最後の成功と件数を出し、記録が無ければ未収集と出す', async () => {
+    const success = '2026-04-24T00:10:00Z'
+    const other = { ...center, id: '22222222-2222-4222-8222-222222222222', name: 'empty' }
+    const base = {
+      is_enabled: true, first_success_at: null, last_started_at: null, last_success_at: null, last_failure_at: null,
+      last_error: null, last_warning: null, last_warning_at: null, object_count: null, relation_count: null,
+    }
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/inventory/status'
+      ? jsonResponse({
+          ...inventory, state_enabled: true,
+          vcenters: [
+            { ...base, vcenter_id: center.id, vcenter_name: center.name,
+              state_last_success_at: success, state_last_failure_at: null, state_object_count: 5 },
+            { ...base, vcenter_id: other.id, vcenter_name: other.name },
+          ],
+        })
+      : jsonResponse([{ ...center, is_enabled: true }, { ...other, is_enabled: true }])))
+    localStorage.setItem(DISPLAY_TIME_ZONE_STORAGE_KEY, 'UTC')
+    render(<TimeZoneProvider><VCentersPanel onError={vi.fn()} /></TimeZoneProvider>)
+    await screen.findAllByRole('group', { name: '状態の読み取り' })
+    const [recorded, empty] = screen.getAllByRole('group', { name: '状態の読み取り' }).map((group) => within(group))
+    expect(recorded.getByText('最後の成功')).toHaveTextContent(formatIsoInTimeZone(success, 'UTC'))
+    expect(recorded.getByText('VM とホスト 5 件')).toBeInTheDocument()
+    expect(recorded.queryByText(/失敗/)).not.toBeInTheDocument()
+    expect(recorded.queryByText(/警告/)).not.toBeInTheDocument()
+    expect(empty.getByText('最後の成功 未収集')).toBeInTheDocument()
+    expect(empty.queryByText(/VM とホスト/)).not.toBeInTheDocument()
+  })
+
+  it('state_enabled の無い古い応答では状態の読み取りを出さない', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/inventory/status'
+      ? jsonResponse({ ...inventory, vcenters: [] })
+      : jsonResponse([{ ...center, is_enabled: true }])))
+    render(<TimeZoneProvider><VCentersPanel onError={vi.fn()} /></TimeZoneProvider>)
+    expect(await screen.findByRole('group', { name: '構成の読み取り' })).toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: '状態の読み取り' })).not.toBeInTheDocument()
+  })
+
+  it.each([
     ['InventoryReadsClosed', 'インベントリの読み取り受付は終了しました。', '収集が再開しない場合は管理者に連絡してください。'],
     ['InventoryReadTimeout', '読み取りがタイムアウトしました。', 'インベントリの収集のタイムアウト設定（INVENTORY_SYNC_TIMEOUT_SECONDS）'],
     ['InventoryReadStillRunning', '前回の読み取りがまだ実行中です。', '次の収集で自動的にやり直します。'],
@@ -586,18 +663,18 @@ describe('VCentersPanel protocol selector', () => {
     expect(within(hostRow as HTMLElement).getByLabelText('ポート')).toHaveClass('vcenter-endpoint-edit__port')
   })
 
-  it('編集中は関係の収集・構成の読み取り列を隠し、ユーザーとパスワードを広くする', async () => {
+  it('編集中は収集の状態の列を隠し、ユーザーとパスワードを広くする', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) =>
       url === '/api/inventory/status' ? jsonResponse(inventory) : jsonResponse([center]),
     ))
 
     render(<TimeZoneProvider><VCentersPanel onError={vi.fn()} /></TimeZoneProvider>)
-    expect(await screen.findByRole('columnheader', { name: '関係の収集・構成の読み取り' })).toBeInTheDocument()
+    expect(await screen.findByRole('columnheader', { name: '収集の状態' })).toBeInTheDocument()
     // 欄は vCenter の一覧（行）の取得のあとに出る。列の見出しより遅れることがある（Issue #479）。
     expect(await screen.findByRole('group', { name: '関係の収集' })).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: '編集' }))
-    expect(screen.queryByRole('columnheader', { name: '関係の収集・構成の読み取り' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('columnheader', { name: '収集の状態' })).not.toBeInTheDocument()
     expect(screen.queryByRole('group', { name: '関係の収集' })).not.toBeInTheDocument()
     const credentials = document.querySelector('.vcenter-credentials-edit')
     expect(credentials).toBeTruthy()

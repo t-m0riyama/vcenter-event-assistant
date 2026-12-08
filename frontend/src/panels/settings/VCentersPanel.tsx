@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { z } from 'zod'
 import { ApiError, apiDelete, apiGet, apiPatch, apiPost, formatValidationDetail, validationIssues } from '../../api'
 import { getInventoryStatus } from '../../api/inventory'
@@ -490,7 +490,7 @@ export function VCentersPanel({ onError, active = true }: { onError: (e: string 
               <th>SSL 検証</th>
               <th>有効</th>
               <th>ユーザー</th>
-              {!editingId && <th>関係の収集・構成の読み取り</th>}
+              {!editingId && <th>収集の状態</th>}
               <th />
             </tr>
           </thead>
@@ -612,6 +612,14 @@ export function VCentersPanel({ onError, active = true }: { onError: (e: string 
                           timeZone={timeZone}
                         />
                       )}
+                      {inventory && inventory !== 'error' && inventory.state_enabled !== undefined && (
+                        <StateReadStatus
+                          status={inventoryById.get(v.id)}
+                          collectionEnabled={inventory.state_enabled}
+                          connectionEnabled={v.is_enabled}
+                          timeZone={timeZone}
+                        />
+                      )}
                     </td>
                   )}
                   <td className="actions">
@@ -726,30 +734,94 @@ function ConfigReadStatus({ status, collectionEnabled, connectionEnabled, timeZo
   connectionEnabled: boolean
   timeZone: string
 }) {
-  const {
-    config_last_success_at: success = null,
-    config_last_failure_at: failure = null,
-    config_last_error: error = null,
-    config_last_warning: warning = null,
-    config_last_warning_at: warningAt = null,
-    config_deferred_count: deferred,
-  } = status ?? {}
+  const deferred = status?.config_deferred_count
+  return (
+    <ReadStatus
+      label="構成の読み取り"
+      className="vcenter-config-status"
+      flagsLabel="スケジューラ、関係の収集、または構成の読み取り"
+      status={status}
+      record={{
+        success: status?.config_last_success_at ?? null,
+        failure: status?.config_last_failure_at ?? null,
+        error: status?.config_last_error ?? null,
+        warning: status?.config_last_warning ?? null,
+        warningAt: status?.config_last_warning_at ?? null,
+      }}
+      collectionEnabled={collectionEnabled}
+      connectionEnabled={connectionEnabled}
+      timeZone={timeZone}
+      extra={deferred != null ? <div>読み残した VM {deferred} 台</div> : null}
+    />
+  )
+}
+
+/** VM とホストの状態の読み取り（Issue #564）。対象ごとの状態は Issue #553 の詳細画面で出す。 */
+function StateReadStatus({ status, collectionEnabled, connectionEnabled, timeZone }: {
+  status?: InventoryVCenterStatus
+  collectionEnabled: boolean
+  connectionEnabled: boolean
+  timeZone: string
+}) {
+  const count = status?.state_object_count
+  return (
+    <ReadStatus
+      label="状態の読み取り"
+      className="vcenter-state-status"
+      flagsLabel="スケジューラ、関係の収集、または状態の読み取り"
+      status={status}
+      record={{
+        success: status?.state_last_success_at ?? null,
+        failure: status?.state_last_failure_at ?? null,
+        error: status?.state_last_error ?? null,
+        warning: status?.state_last_warning ?? null,
+        warningAt: status?.state_last_warning_at ?? null,
+      }}
+      collectionEnabled={collectionEnabled}
+      connectionEnabled={connectionEnabled}
+      timeZone={timeZone}
+      extra={count != null ? <div>VM とホスト {count} 件</div> : null}
+    />
+  )
+}
+
+/** 関係の収集の下に並べる読み取り（構成・状態）の最後の成功・失敗・警告。 */
+function ReadStatus({
+  label, className, flagsLabel, status, record, collectionEnabled, connectionEnabled, timeZone, extra,
+}: {
+  label: string
+  className: string
+  flagsLabel: string
+  status?: InventoryVCenterStatus
+  record: {
+    success: string | null
+    failure: string | null
+    error: string | null
+    warning: string | null
+    warningAt: string | null
+  }
+  collectionEnabled: boolean
+  connectionEnabled: boolean
+  timeZone: string
+  extra: ReactNode
+}) {
+  const { success, failure, error, warning, warningAt } = record
   const enabled = status?.is_enabled ?? connectionEnabled
   const disabledReason = !enabled ? '接続が無効のため収集しません' : !collectionEnabled
-    ? 'スケジューラ、関係の収集、または構成の読み取りが無効のため収集しません'
+    ? `${flagsLabel}が無効のため収集しません`
     : null
   const failureState = getCollectionFailureState(success, failure)
   const showTime = (at: string) => <time dateTime={at}>{formatIsoInTimeZone(at, timeZone)}</time>
 
   return (
-    <div className="vcenter-inventory-status vcenter-config-status" role="group" aria-label="構成の読み取り">
-      <strong>構成の読み取り</strong>
+    <div className={`vcenter-inventory-status ${className}`} role="group" aria-label={label}>
+      <strong>{label}</strong>
       {disabledReason && <div>無効（{disabledReason}）</div>}
       {!disabledReason && failureState === 'current' && <CurrentCollectionFailure />}
       <div>最後の成功 {success ? showTime(success) : '未収集'}</div>
       <CollectionFailure
         state={failureState}
-        targetName={`${status?.vcenter_name ?? ''} の構成の読み取り`}
+        targetName={`${status?.vcenter_name ?? ''} の${label}`}
         lastSuccessAt={success}
         lastFailureAt={failure}
         error={error}
@@ -760,7 +832,7 @@ function ConfigReadStatus({ status, collectionEnabled, connectionEnabled, timeZo
       {(warningAt || warning) && (
         <div>警告 {warningAt ? showTime(warningAt) : '—'}{warning && <div>{warning}</div>}</div>
       )}
-      {deferred != null && <div>読み残した VM {deferred} 台</div>}
+      {extra}
     </div>
   )
 }

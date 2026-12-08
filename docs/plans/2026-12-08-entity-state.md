@@ -1,6 +1,6 @@
 # 現在の状態を取得して記録する（VM とホストの状態）
 
-最終更新: 2026-12-08（計画の改訂 3。Codex のレビューの指摘（持ち越しの判定の時刻、電源が切れた VM の古いスナップショット、項目ごとの変化の幅）を反映。実装は未着手）
+最終更新: 2026-12-08（計画の改訂 3。Codex のレビューの指摘（持ち越しの判定の時刻、電源が切れた VM の古いスナップショット、項目ごとの変化の幅）を反映。PR B〜E は実装済み）
 
 [障害調査の機能追加の提案レポート](../reports/troubleshooting-features/report.md)（以下「提案レポート」）の提案 TSF-04（[Issue #564](https://github.com/t-m0riyama/vcenter-event-assistant/issues/564)）の計画である。VM のスナップショット、VMware Tools の状態、ゲスト OS のハートビート、ホストの起動時刻・接続の状態・メンテナンスモードを、定期的に読んで保存する。
 
@@ -16,7 +16,7 @@
 | B | 実機の確かめの道具（`scripts/probe_entity_state.py` とテスト）。表と保存には触れない | 実装済み（PR #598）。検証用の vCenter で流し、結果を 9 章に追記した。2.4 の 6 は決定済み |
 | C | 状態の表（`inventory_entity_states`・`inventory_entity_state_changes`）、移行、保存、保持期間、収集の状態の列、テスト | 実装済み。模擬（`mocks/mock_inventory.py`）と、正規化の規則のテスト（`reason = powered_off`、missingSet）は D に回した |
 | D | 読み取り（関係の直後）、締め切りの取り分、正規化、スレッドの配線、有効フラグの分岐、モック、テスト | 実装済み |
-| E | API（対象の状態、要注意の VM、変化の一覧、収集の状態）、文書、CHANGELOG | 未着手 |
+| E | API（対象の状態、要注意の VM、変化の一覧、収集の状態）、文書、CHANGELOG | 実装済み |
 | F | スナップショットの大きさ（`layoutEx`） | 未着手（任意。E の後、実機の確かめの後） |
 
 各 PR は単独でマージでき、テストが通る状態にする。B を最初に置くのは、2.3 の決定に実機の値が要るためである。道具を先に出して結果を見てから、表と保存の形を決める（`docs/development/backend-internals.md:92` の「新しいパスは、読み取り専用の確認の道具で実機を確かめてからマージする」に従う）。PDL の計画（`docs/plans/2026-11-27-pdl-pattern.md`）と同じ順序である。
@@ -366,7 +366,7 @@ PR C は、B（道具）の結果と 2.3 の決定の後に行う。以下は、
   - `tools_not_running`: 電源が入っていて、`running` が `guestToolsNotRunning`、かつ `version` が `guestToolsNotInstalled` ではない。Tools が入っていない VM は、次の理由に分けて、重ねて入れない。
   - `tools_not_installed`: 電源が入っていて、`version` が `guestToolsNotInstalled`。
   - `heartbeat_red`: 電源が入っていて、ハートビートが `red`。
-  - `snapshot_count_over`（Issue #564 の場面 1 のための理由）: 一定の日数より古いスナップショットを持つ VM。電源の状態を問わない（電源が切れた VM も含める）。スナップショットは、電源が切れていてもデータストアの容量を使い続けるためである。日数は設定で決める。受け入れ条件には無いため、範囲に入れるかを 2.3 の 11 と合わせて決める。
+  - `snapshot_old`（Issue #564 の場面 1 のための理由。計画の時点の名前は `snapshot_count_over` だったが、条件が数ではなく日数なので、実装で名前を改めた）: 一定の日数より古いスナップショットを持つ VM。電源の状態を問わない（電源が切れた VM も含める）。スナップショットは、電源が切れていてもデータストアの容量を使い続けるためである。日数は設定 `INVENTORY_STATE_SNAPSHOT_AGE_DAYS`（既定 7、最小 1）で決める。受け入れ条件には無いが、PR E で範囲に入れた。
   - 電源が切れた VM は、Tools とハートビートの理由（`tools_not_running`・`tools_not_installed`・`heartbeat_red`）に入れない。電源が入っていることを条件にするのは、この 3 つの理由だけである。
   - 中の `suspended` の扱いは未確認である。道具で件数を確かめ、C の PR で決める。
   - 各項目に、`verified_at` と、持ち越しの有無（`carried_over`）を返す。持ち越しは `verified_at < state_last_started_at` で判定する。`state_last_started_at` は、最後に成功した観測の読み始めの時刻である（4.1）。`state_last_success_at`（観測の完了の時刻）と比べてはならない。読み直したばかりの行でも `verified_at`（読み始めの時刻、5 章の 4）は完了の時刻より前になり、持ち越しと誤判定するためである。
@@ -448,7 +448,7 @@ Claude が、本体の作業ツリーの `.env` と DB から接続情報を読�
   - PostgreSQL のテストは、名前に `postgres` を入れる。さらに、新しいテストのファイルを `.github/workflows/ci.yml` の該当の手順（`ci.yml:264-275`）に載せる。`tests/test_ci_postgres_local.py` が、載せ忘れを確かめる。
 - **PR D（読み取り）:** 正規化を偽のオブジェクトで確かめる。要求の直列化（`serialize_retrieve_call`、`tests/collectors/conftest.py:45`）。締め切りの取り分（状態が時間切れでも、構成と関係が残る。構成が時間切れでも、状態は残る）。構成が無効でも、状態が有効なら読む。両方が無効なら読まない。
 - **PR E（API）:** API の応答（`tests/test_inventory_api.py` の書き方に合わせる）、権限（`tests/test_route_policy.py`）、要注意の VM の一覧の条件（電源が切れた VM と、Tools が入っていない VM が重ならないこと）、カーソルと上限。さらに次を確かめる。
-  - 電源が切れていて古いスナップショットを持つ VM が `snapshot_count_over` に入り、Tools とハートビートの理由には入らないこと。
+  - 電源が切れていて古いスナップショットを持つ VM が `snapshot_old` に入り、Tools とハートビートの理由には入らないこと。
   - 直前の成功した観測で読み直した行が `carried_over = false` になること（`verified_at` は読み始めの時刻で、`state_last_success_at` より前でもよい）。持ち越した行（`verified_at` が `state_last_started_at` より前）が `carried_over = true` になること。
   - 観測が失敗しても `state_last_started_at` が動かず、持ち越しの判定が変わらないこと（PR C の保存のテストで確かめる）。
 - **PR F（大きさ）:** `layoutEx` の偽の値から、スナップショットの大きさが期待どおり求まる。

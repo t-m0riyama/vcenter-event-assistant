@@ -1,0 +1,601 @@
+"""VM とホストの状態の HTTP API を検証する（Issue #564 PR E）。
+
+構成の差分の API（tests/test_inventory_api.py）と同じ流儀で、SQLite と PostgreSQL の両方で流す。
+"""
+
+import base64
+import json
+import os
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from vcenter_event_assistant.api.deps import get_app_settings, get_session
+from vcenter_event_assistant.auth.timeutil import utcnow
+from vcenter_event_assistant.collectors.inventory import InventoryObjectData, InventoryObservation
+from vcenter_event_assistant.db.base import Base
+from vcenter_event_assistant.db.models import (
+    InventoryEntityState,
+    InventoryEntityStateChange,
+    InventorySyncState,
+    VCenter,
+)
+from vcenter_event_assistant.db.session import session_scope
+from vcenter_event_assistant.main import create_app
+from vcenter_event_assistant.services.inventory import persist_inventory
+from vcenter_event_assistant.settings import get_settings
+
+STATES = "/api/inventory/entity-states"
+CHANGES = "/api/inventory/entity-state-changes"
+ATTENTION = "/api/inventory/attention/vms"
+STATUS = "/api/inventory/status"
+NOW = utcnow().replace(microsecond=0)
+T0 = NOW - timedelta(hours=2)
+T1 = T0 + timedelta(minutes=10)
+T2 = T1 + timedelta(minutes=10)
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+async def state_session(request, tmp_path):
+    if request.param == "postgres":
+        url = os.environ.get("VEA_TEST_POSTGRES_URL")
+        if not url:
+            pytest.skip("VEA_TEST_POSTGRES_URL must point to a dedicated test DB")
+    else:
+        url = f"sqlite+aiosqlite:///{tmp_path / 'states.db'}"
+    engine = create_async_engine(url)
+    try:
+        async with engine.begin() as conn:
+            if request.param == "postgres":
+                await conn.execute(text("DROP SCHEMA public CASCADE"))
+                await conn.execute(text("CREATE SCHEMA public"))
+            await conn.run_sync(Base.metadata.create_all)
+        async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+            yield session
+    finally:
+        await engine.dispose()
+
+
+@pytest.fixture
+def state_settings():
+    return get_settings().model_copy(
+        update={
+            "auth_enabled": False,
+            "scheduler_enabled": True,
+            "inventory_sync_enabled": True,
+            "inventory_state_enabled": True,
+            "inventory_state_retention_days": 30,
+            "inventory_state_snapshot_age_days": 7,
+        }
+    )
+
+
+@pytest.fixture
+async def state_client(state_session, state_settings, open_client):
+    app = create_app()
+
+    async def session():
+        yield state_session
+
+    app.dependency_overrides[get_session] = session
+    app.dependency_overrides[get_app_settings] = lambda: state_settings
+    async with open_client(None, app=app) as client:
+        yield client
+
+
+@pytest.fixture
+def fixed_now(monkeypatch):
+    from vcenter_event_assistant.services import entity_state_views
+
+    monkeypatch.setattr(entity_state_views, "utcnow", lambda: NOW)
+
+
+async def add_center(session, name="states"):
+    center = VCenter(name=name, host="vc.example", username="u", password="p", is_enabled=True)
+    session.add(center)
+    await session.flush()
+    return center.id
+
+
+async def recorded(session, vc, *, first=T0, started=T2, success=None, **columns):
+    state = InventorySyncState(
+        vcenter_id=vc,
+        state_instance_uuid="vc",
+        state_first_success_at=first,
+        state_last_started_at=started,
+        state_last_success_at=success or started + timedelta(seconds=5),
+        **columns,
+    )
+    session.add(state)
+    await session.flush()
+    return state
+
+
+def state_row(vc, moid, key, value, *, verified=T2, entity_type="VirtualMachine", name=None, element=""):
+    return InventoryEntityState(
+        vcenter_id=vc, moid=moid, entity_type=entity_type, entity_name=name or moid,
+        key=key, element=element, format=1, value=value, value_hash=f"{moid}-{key}",
+        truncated=False, verified_at=verified,
+    )
+
+
+def vm_rows(
+    vc, moid, *, power="poweredOn", running="guestToolsRunning", version="guestToolsCurrent",
+    heartbeat="green", snapshots=0, oldest=None, verified=T2, name=None,
+):
+    """正規化（collectors/entity_state.py）と同じ形の VM の 4 キーを作る。"""
+    off = power == "poweredOff"
+    return [
+        state_row(vc, moid, "vm.power", {"power_state": power}, verified=verified, name=name),
+        state_row(vc, moid, "vm.tools", {
+            "running": None if off else running, "version": version,
+            "reason": "powered_off" if off else (None if running and version else "not_reported"),
+        }, verified=verified, name=name),
+        state_row(vc, moid, "vm.heartbeat", {
+            "status": None if off else heartbeat,
+            "reason": "powered_off" if off else (None if heartbeat else "not_reported"),
+        }, verified=verified, name=name),
+        state_row(vc, moid, "vm.snapshots", {
+            "count": snapshots, "oldest_created_at": oldest,
+        }, verified=verified, name=name),
+    ]
+
+
+def change_row(vc, after, observed, *, moid="vm", key="vm.snapshots", kind="change", **options):
+    return InventoryEntityStateChange(**{
+        "vcenter_id": vc, "moid": moid, "entity_type": "VirtualMachine", "entity_name": "guest",
+        "key": key, "element": "", "kind": kind,
+        "old_value": '{"count":0,"oldest_created_at":null}',
+        "new_value": '{"count":1,"oldest_created_at":"2026-11-01T00:00:00Z"}',
+        "truncated": False, "occurred_at": None, "changed_after": after, "observed_at": observed,
+        **options,
+    })
+
+
+def utc_field(body, key):
+    return datetime.fromisoformat(body[key]) if body[key] is not None else None
+
+
+def iso(at):
+    return at.isoformat().replace("+00:00", "Z")
+
+
+async def get_states(client, vc, moid="vm", **params):
+    return await client.get(STATES, params={"vcenter_id": str(vc), "entity_moid": moid, **params})
+
+
+async def get_changes(client, vc, moid="vm", **params):
+    return await client.get(CHANGES, params={"vcenter_id": str(vc), "entity_moid": moid, **params})
+
+
+async def get_attention(client, vc, **params):
+    return await client.get(ATTENTION, params={"vcenter_id": str(vc), **params})
+
+
+# --- 権限と入力の検証 ---
+
+
+async def test_entity_state_routes_require_viewer(viewer_client, anon_client):
+    async with session_scope() as session:
+        vc = await add_center(session)
+    for path, params in (
+        (STATES, {"entity_moid": "vm"}),
+        (CHANGES, {"entity_moid": "vm"}),
+        (ATTENTION, {}),
+    ):
+        query = {"vcenter_id": str(vc), **params}
+        assert (await viewer_client.get(path, params=query)).status_code == 200, path
+        assert (await anon_client.get(path, params=query)).status_code == 401, path
+
+
+async def test_entity_state_routes_validate_query_and_unknown_vcenter(state_client, state_session):
+    vc = await add_center(state_session)
+    assert (await get_states(state_client, uuid4())).status_code == 404
+    assert (await get_changes(state_client, uuid4())).status_code == 404
+    assert (await get_attention(state_client, uuid4())).status_code == 404
+    for path in (STATES, CHANGES):
+        for params in ({}, {"vcenter_id": str(vc)}, {"entity_moid": "vm"}):
+            assert (await state_client.get(path, params=params)).status_code == 422, (path, params)
+        for moid in ("", "x" * 257):
+            query = {"vcenter_id": str(vc), "entity_moid": moid}
+            assert (await state_client.get(path, params=query)).status_code == 422
+    assert (await state_client.get(ATTENTION)).status_code == 422
+    assert (await get_attention(state_client, "invalid")).status_code == 422
+    assert (await get_attention(state_client, vc, reason="unknown")).status_code == 422
+    for bounds in (
+        {"from": T1.isoformat()},
+        {"to": T2.isoformat()},
+        {"from": T2.isoformat(), "to": T1.isoformat()},
+        {"from": "invalid", "to": T1.isoformat()},
+    ):
+        assert (await get_changes(state_client, vc, **bounds)).status_code == 422
+    equal = {"from": T1.isoformat(), "to": T1.isoformat()}
+    assert (await get_changes(state_client, vc, **equal)).status_code == 200
+    for cursor in ("!!", base64.urlsafe_b64encode(b"[1]").decode(), "x" * 4097,
+                   base64.urlsafe_b64encode(b'["not a time", 1]').decode()):
+        assert (await get_changes(state_client, vc, cursor=cursor)).status_code == 422, cursor
+        assert (await get_attention(state_client, vc, cursor=cursor)).status_code == 422, cursor
+    # DB の整数に入らない id、UTC に直すと範囲を外れる時刻は、500 ではなく 422 にする。
+    for position in (
+        [T1.isoformat(), 10**30],
+        [T1.isoformat(), 2**31],
+        [T1.isoformat(), 0],
+        [T1.isoformat(), -1],
+        ["0001-01-01T00:00:00+14:00", 1],
+        ["9999-12-31T23:59:59-14:00", 1],
+    ):
+        cursor = base64.urlsafe_b64encode(json.dumps(position).encode()).decode()
+        assert (await get_changes(state_client, vc, cursor=cursor)).status_code == 422, position
+
+
+# --- 対象の今の状態 ---
+
+
+async def test_entity_states_not_recorded_and_disabled(state_client, state_session, state_settings):
+    vc = await add_center(state_session)
+    body = (await get_states(state_client, vc)).json()
+    assert body == {
+        "target": {"moid": "vm", "entity_type": None, "name": "vm"},
+        "status": "not_recorded",
+        "first_success_at": None, "last_started_at": None, "last_success_at": None,
+        "last_failure_at": None, "last_error": None, "last_warning": None, "last_warning_at": None,
+        "items": [],
+    }
+    state_settings.inventory_state_enabled = False
+    assert (await get_states(state_client, vc)).json()["status"] == "disabled"
+    state_settings.inventory_state_enabled = True
+    state_settings.scheduler_enabled = False
+    assert (await get_states(state_client, vc)).json()["status"] == "disabled"
+
+
+async def test_entity_state_apis_report_disabled_for_a_disabled_vcenter(state_client, state_session):
+    """接続を無効にした vCenter は収集されないので、値が止まっていることを status で伝える。"""
+    vc = await add_center(state_session)
+    state_session.add(state_row(vc, "vm", "vm.power", {"power_state": "poweredOn"}))
+    await recorded(state_session, vc, first=T1, started=T2)
+    await state_session.commit()
+    assert (await get_states(state_client, vc)).json()["status"] == "ok"
+    center = await state_session.get(VCenter, vc)
+    center.is_enabled = False
+    await state_session.commit()
+    for call in (get_states, get_changes, get_attention):
+        body = (await call(state_client, vc)).json()
+        assert body["status"] == "disabled", call.__name__
+    assert len((await get_states(state_client, vc)).json()["items"]) == 1
+
+
+async def test_attention_vm_name_and_order_do_not_depend_on_row_order(state_client, state_session):
+    """持ち越したキーの行に古い名前が残っていても、最後に確かめた行の名前を使う。"""
+    vc = await add_center(state_session)
+    await recorded(state_session, vc, first=T1, started=T2)
+    old = T1
+    state_session.add_all([
+        state_row(vc, "vm-1", "vm.heartbeat", {"status": "red", "reason": None}, verified=old, name="old-name"),
+        state_row(vc, "vm-1", "vm.power", {"power_state": "poweredOn"}, verified=T2, name="new-name"),
+        state_row(vc, "vm-1", "vm.snapshots", {"count": 0, "oldest_created_at": None}, verified=old, name="old-name"),
+        state_row(vc, "vm-1", "vm.tools", {"running": "guestToolsRunning", "version": "guestToolsCurrent",
+                                           "reason": None}, verified=old, name="old-name"),
+    ])
+    await state_session.commit()
+    item = (await get_attention(state_client, vc)).json()["items"][0]
+    assert item["entity_name"] == "new-name"
+    assert (await get_states(state_client, vc, moid="vm-1")).json()["target"]["name"] == "new-name"
+
+
+async def test_entity_states_return_values_carry_over_and_failure(state_client, state_session, state_settings):
+    vc = await add_center(state_session)
+    other = await add_center(state_session, "other")
+    success = T2 + timedelta(seconds=5)
+    await recorded(
+        state_session, vc, success=success, state_last_failure_at=T2 + timedelta(minutes=10),
+        state_last_error="EntityStateReadTimeout: 状態の読み取りがタイムアウトしました。",
+        state_last_warning="warn", state_last_warning_at=success,
+    )
+    rows = vm_rows(vc, "vm", name="guest", snapshots=2, oldest="2026-11-01T01:00:00Z")
+    # 持ち越した行（verified_at が最後に成功した観測の読み始めより前）。
+    rows[2].verified_at = T1
+    state_session.add_all([
+        *rows,
+        state_row(vc, "h1", "host.boot", {"boot_time": "2026-12-01T03:00:00Z"}, entity_type="HostSystem"),
+        state_row(vc, "vm", "storage.lun", {"x": 1}, element="naa.1"),  # ほかのジョブのキーは返さない
+        *vm_rows(other, "vm"),
+    ])
+    await state_session.flush()
+
+    body = (await get_states(state_client, vc)).json()
+    assert body["target"] == {"moid": "vm", "entity_type": "VirtualMachine", "name": "guest"}
+    assert body["status"] == "ok"
+    assert utc_field(body, "first_success_at") == T0
+    assert utc_field(body, "last_started_at") == T2
+    assert utc_field(body, "last_success_at") == success
+    assert utc_field(body, "last_failure_at") == T2 + timedelta(minutes=10)
+    assert body["last_error"].startswith("EntityStateReadTimeout")
+    assert body["last_warning"] == "warn"
+    assert [item["key"] for item in body["items"]] == ["vm.power", "vm.tools", "vm.heartbeat", "vm.snapshots"]
+    by_key = {item["key"]: item for item in body["items"]}
+    assert by_key["vm.snapshots"] == {
+        "key": "vm.snapshots", "key_label": "スナップショット", "element": "",
+        "value": {"count": 2, "oldest_created_at": "2026-11-01T01:00:00Z"},
+        "truncated": False, "verified_at": iso(T2), "carried_over": False,
+    }
+    # 読み始めの時刻は最後の成功（完了）より前でも、持ち越しではない。
+    assert by_key["vm.power"]["carried_over"] is False
+    assert by_key["vm.heartbeat"]["carried_over"] is True
+    assert by_key["vm.heartbeat"]["verified_at"] == iso(T1)
+
+    host = (await get_states(state_client, vc, "h1")).json()
+    assert host["target"] == {"moid": "h1", "entity_type": "HostSystem", "name": "h1"}
+    assert [item["key_label"] for item in host["items"]] == ["ホストの起動時刻"]
+
+    # 無効にしても、残っている値と最後の成功の時刻を返す。
+    state_settings.inventory_state_enabled = False
+    disabled = (await get_states(state_client, vc)).json()
+    assert disabled["status"] == "disabled"
+    assert disabled["items"] == body["items"]
+    assert utc_field(disabled, "last_success_at") == success
+
+
+# --- 変化の一覧 ---
+
+
+async def test_entity_state_changes_overlap_status_and_values(state_client, state_session, state_settings, fixed_now):
+    vc = await add_center(state_session)
+    other = await add_center(state_session, "other")
+    unrecorded = (await get_changes(state_client, vc)).json()
+    assert unrecorded["status"] == "not_recorded"
+    assert unrecorded["recorded_since"] is None
+    assert unrecorded["items"] == [] and unrecorded["total"] == 0
+    assert unrecorded["next_cursor"] is None
+
+    outside = NOW - timedelta(days=31)
+    await recorded(state_session, vc, first=outside, success=T2)
+    reboot = change_row(
+        vc, T1, T2 + timedelta(minutes=5), moid="vm", key="host.boot", kind="reboot",
+        old_value='{"boot_time":"2026-11-01T03:00:00Z"}', new_value='{"boot_time":"2026-12-01T03:00:00Z"}',
+        occurred_at=datetime(2026, 12, 1, 3, tzinfo=timezone.utc),
+    )
+    truncated = change_row(vc, T0, T2, old_value='{"count":', new_value='{"count":2', truncated=True)
+    plain = change_row(vc, T0, T2)
+    state_session.add_all([
+        plain, truncated, reboot,
+        change_row(vc, T0, T1),  # 期間の始まりの境界（observed_at == from）は含めない
+        change_row(vc, T2, T2 + timedelta(seconds=1)),  # 期間の終わりの境界（changed_after == to）は含めない
+        change_row(vc, T1, T2, moid="vm-other"),
+        change_row(other, T1, T2),
+        change_row(vc, outside, outside),
+        change_row(vc, T1, T2, key="storage.lun"),  # ほかのジョブのキー
+    ])
+    await state_session.flush()
+
+    bounds = {"from": T1.astimezone(timezone(timedelta(hours=9))).isoformat(), "to": T2.isoformat()}
+    body = (await get_changes(state_client, vc, **bounds)).json()
+    assert body["status"] == "ok"
+    assert utc_field(body, "first_success_at") == outside
+    assert utc_field(body, "recorded_since") == NOW - timedelta(days=30)
+    assert utc_field(body, "last_success_at") == T2
+    assert body["total"] == 3
+    assert [item["id"] for item in body["items"]] == [reboot.id, truncated.id, plain.id]
+    first = body["items"][0]
+    assert first == {
+        "id": reboot.id, "vcenter_id": str(vc), "entity_moid": "vm", "entity_type": "VirtualMachine",
+        "entity_name": "guest", "key": "host.boot", "key_label": "ホストの起動時刻", "element": "",
+        "kind": "reboot",
+        "old_value": {"boot_time": "2026-11-01T03:00:00Z"}, "new_value": {"boot_time": "2026-12-01T03:00:00Z"},
+        "truncated": False, "occurred_at": "2026-12-01T03:00:00Z",
+        "changed_after": iso(T1), "observed_at": iso(T2 + timedelta(minutes=5)),
+    }
+    assert (body["items"][1]["old_value"], body["items"][1]["new_value"]) == ('{"count":', '{"count":2')
+    assert body["items"][2]["new_value"] == {"count": 1, "oldest_created_at": "2026-11-01T00:00:00Z"}
+
+    # 既定の期間は保持期間の始まりから最後の成功（または今）まで。
+    default = (await get_changes(state_client, vc)).json()
+    assert default["total"] == 5
+    historical = (await get_changes(state_client, vc, **{
+        "from": (outside - timedelta(seconds=1)).isoformat(), "to": T0.isoformat(),
+    })).json()
+    assert historical["total"] == 1
+
+    state_settings.inventory_state_enabled = False
+    disabled = (await get_changes(state_client, vc, **bounds)).json()
+    assert disabled["status"] == "disabled"
+    assert disabled["items"] == body["items"]
+
+
+async def test_entity_state_changes_page_with_cursor(state_client, state_session, fixed_now):
+    vc = await add_center(state_session)
+    await recorded(state_session, vc)
+    rows = [change_row(vc, T0, T1 + timedelta(seconds=index % 7)) for index in range(205)]
+    state_session.add_all(rows)
+    await state_session.flush()
+    expected = [row.id for row in sorted(rows, key=lambda row: (row.observed_at, row.id), reverse=True)]
+
+    first = (await get_changes(state_client, vc)).json()
+    assert first["total"] == 205
+    assert len(first["items"]) == 200
+    assert first["next_cursor"]
+    second = (await get_changes(state_client, vc, cursor=first["next_cursor"])).json()
+    assert second["total"] == 205
+    assert second["next_cursor"] is None
+    assert [item["id"] for item in first["items"] + second["items"]] == expected
+
+
+# --- 要注意の VM ---
+
+
+async def attention_fixture(session, vc):
+    old = (NOW - timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    recent = (NOW - timedelta(days=6)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    rows = [
+        *vm_rows(vc, "vm-ok", name="a-ok"),
+        *vm_rows(vc, "vm-red", name="b-red", heartbeat="red"),
+        *vm_rows(vc, "vm-yellow", name="c-yellow", heartbeat="yellow"),
+        *vm_rows(vc, "vm-gray", name="d-gray", heartbeat="gray", running="guestToolsRunning"),
+        *vm_rows(vc, "vm-unreported", name="e-unreported", heartbeat=None),
+        *vm_rows(vc, "vm-tools", name="f-tools", running="guestToolsNotRunning", heartbeat="gray"),
+        *vm_rows(vc, "vm-notools", name="g-notools", running="guestToolsNotRunning",
+                 version="guestToolsNotInstalled", heartbeat="gray"),
+        *vm_rows(vc, "vm-outdated", name="h-outdated", version="guestToolsNeedUpgrade"),
+        # 電源が切れた VM は、Tools とハートビートの理由に入れない。古いスナップショットは拾う。
+        *vm_rows(vc, "vm-off", name="i-off", power="poweredOff", version="guestToolsNotInstalled",
+                 snapshots=1, oldest=old),
+        *vm_rows(vc, "vm-off-recent", name="j-off-recent", power="poweredOff", snapshots=1, oldest=recent),
+        # 一時停止した VM は、ハートビートが gray のまま（reason は null）で記録される。
+        *vm_rows(vc, "vm-suspended", name="k-suspended", power="suspended", heartbeat="gray",
+                 running="guestToolsNotRunning"),
+        *vm_rows(vc, "vm-carried", name="l-carried", heartbeat="red", snapshots=3, oldest=old, verified=T1),
+    ]
+    session.add_all(rows)
+    # 電源の行が無い VM は、電源が入っているとはみなさない。
+    session.add(state_row(vc, "vm-nopower", "vm.heartbeat", {"status": "red", "reason": None}, name="m-nopower"))
+    session.add(state_row(vc, "h1", "host.boot", {"boot_time": "2026-12-01T03:00:00Z"}, entity_type="HostSystem"))
+    await session.flush()
+    return old
+
+
+async def test_attention_vms_conditions(state_client, state_session, fixed_now):
+    vc = await add_center(state_session)
+    other = await add_center(state_session, "other")
+    await recorded(state_session, vc)
+    old = await attention_fixture(state_session, vc)
+    state_session.add_all(vm_rows(other, "vm-other-red", heartbeat="red"))
+    await state_session.flush()
+
+    body = (await get_attention(state_client, vc)).json()
+    assert body["status"] == "ok"
+    assert body["snapshot_age_days"] == 7
+    reasons = {item["entity_moid"]: item["reasons"] for item in body["items"]}
+    assert reasons == {
+        "vm-red": ["heartbeat_red"],
+        "vm-tools": ["tools_not_running"],
+        "vm-notools": ["tools_not_installed"],
+        "vm-off": ["snapshot_old"],
+        "vm-carried": ["heartbeat_red", "snapshot_old"],
+    }
+    assert [item["entity_name"] for item in body["items"]] == ["b-red", "f-tools", "g-notools", "i-off", "l-carried"]
+    assert body["total"] == 5
+    assert body["counts"] == {
+        "tools_not_running": 1, "tools_not_installed": 1, "heartbeat_red": 2, "snapshot_old": 2,
+    }
+    carried = next(item for item in body["items"] if item["entity_moid"] == "vm-carried")
+    assert carried == {
+        "vcenter_id": str(vc), "entity_moid": "vm-carried", "entity_name": "l-carried",
+        "reasons": ["heartbeat_red", "snapshot_old"],
+        "power_state": "poweredOn", "tools_running": "guestToolsRunning", "tools_version": "guestToolsCurrent",
+        "heartbeat_status": "red", "snapshot_count": 3, "snapshot_oldest_created_at": old,
+        "verified_at": iso(T1), "carried_over": True,
+    }
+    off = next(item for item in body["items"] if item["entity_moid"] == "vm-off")
+    assert (off["power_state"], off["heartbeat_status"], off["carried_over"]) == ("poweredOff", None, False)
+
+    red = (await get_attention(state_client, vc, reason="heartbeat_red")).json()
+    assert [item["entity_moid"] for item in red["items"]] == ["vm-red", "vm-carried"]
+    assert red["total"] == 2
+    assert red["counts"] == body["counts"]
+
+
+async def test_attention_vms_snapshot_age_uses_setting(state_client, state_session, state_settings, fixed_now):
+    vc = await add_center(state_session)
+    await recorded(state_session, vc)
+    await attention_fixture(state_session, vc)
+    state_settings.inventory_state_snapshot_age_days = 5
+    body = (await get_attention(state_client, vc, reason="snapshot_old")).json()
+    assert body["snapshot_age_days"] == 5
+    assert [item["entity_moid"] for item in body["items"]] == ["vm-off", "vm-off-recent", "vm-carried"]
+
+
+async def test_attention_vms_status_and_paging(state_client, state_session, state_settings):
+    vc = await add_center(state_session)
+    empty = (await get_attention(state_client, vc)).json()
+    assert empty["status"] == "not_recorded"
+    assert empty["items"] == [] and empty["total"] == 0 and empty["next_cursor"] is None
+    assert empty["counts"] == {"tools_not_running": 0, "tools_not_installed": 0, "heartbeat_red": 0, "snapshot_old": 0}
+
+    await recorded(state_session, vc)
+    for index in range(203):
+        state_session.add_all(vm_rows(vc, f"vm-{index:03d}", name="same name", heartbeat="red"))
+    await state_session.flush()
+    first = (await get_attention(state_client, vc)).json()
+    assert first["total"] == 203
+    assert len(first["items"]) == 200
+    second = (await get_attention(state_client, vc, cursor=first["next_cursor"])).json()
+    assert second["next_cursor"] is None
+    moids = [item["entity_moid"] for item in first["items"] + second["items"]]
+    assert moids == [f"vm-{index:03d}" for index in range(203)]
+
+    state_settings.inventory_state_enabled = False
+    assert (await get_attention(state_client, vc)).json()["status"] == "disabled"
+
+
+async def test_attention_vms_from_persisted_observation(state_client, state_session, fixed_now):
+    """保存の関数（persist_entity_states）で書いた行を、API がそのまま読めること。"""
+    from vcenter_event_assistant.services.entity_state import (
+        EntityStateObservation,
+        ObservedEntity,
+        persist_entity_states,
+    )
+
+    vc = await add_center(state_session)
+    await persist_inventory(
+        state_session, vc,
+        InventoryObservation("vc", {"vm": InventoryObjectData("VirtualMachine", "guest")}, set(), set()),
+        observed_at=T0, started_at=T0,
+    )
+    observation = EntityStateObservation("vc", T1, T1 + timedelta(seconds=3), {
+        "vm": ObservedEntity("VirtualMachine", "guest", {
+            ("vm.power", ""): {"power_state": "poweredOn"},
+            ("vm.tools", ""): {"running": "guestToolsNotRunning", "version": "guestToolsCurrent", "reason": None},
+            ("vm.heartbeat", ""): {"status": "gray", "reason": None},
+            ("vm.snapshots", ""): {"count": 0, "oldest_created_at": None},
+        }),
+    })
+    await persist_entity_states(state_session, vc, observation)
+    await state_session.flush()
+
+    body = (await get_attention(state_client, vc)).json()
+    assert [(item["entity_moid"], item["reasons"], item["carried_over"]) for item in body["items"]] == [
+        ("vm", ["tools_not_running"], False),
+    ]
+    assert utc_field(body, "last_started_at") == T1
+    states = (await get_states(state_client, vc)).json()
+    assert {item["carried_over"] for item in states["items"]} == {False}
+
+
+# --- 収集の状態 ---
+
+
+async def test_inventory_status_returns_state_columns(state_client, state_session, state_settings):
+    vc = await add_center(state_session)
+    await recorded(
+        state_session, vc, success=T2 + timedelta(seconds=5),
+        state_last_failure_at=T1, state_last_error="EntityStateReadMissing: x",
+        state_last_warning="warn", state_last_warning_at=T2, state_object_count=23,
+    )
+    body = (await state_client.get(STATUS)).json()
+    assert body["state_enabled"] is True
+    item = body["vcenters"][0]
+    assert {key: item[key] for key in item if key.startswith("state_")} == {
+        "state_first_success_at": iso(T0),
+        "state_last_started_at": iso(T2),
+        "state_last_success_at": iso(T2 + timedelta(seconds=5)),
+        "state_last_failure_at": iso(T1),
+        "state_last_error": "EntityStateReadMissing: x",
+        "state_last_warning": "warn",
+        "state_last_warning_at": iso(T2),
+        "state_object_count": 23,
+    }
+    for flag in ("scheduler_enabled", "inventory_sync_enabled", "inventory_state_enabled"):
+        setattr(state_settings, flag, False)
+        assert (await state_client.get(STATUS)).json()["state_enabled"] is False, flag
+        setattr(state_settings, flag, True)
+
+
+def test_cursor_round_trip_is_urlsafe():
+    from vcenter_event_assistant.services.entity_state_views import decode_cursor, encode_cursor
+
+    cursor = encode_cursor(["名前/+?", "vm-1"])
+    assert "+" not in cursor and "/" not in cursor
+    assert decode_cursor(cursor, (str, str)) == ["名前/+?", "vm-1"]
+    assert json.loads(base64.urlsafe_b64decode(cursor)) == ["名前/+?", "vm-1"]

@@ -208,10 +208,16 @@ MOCK_HOST_BOOT_TIME = "2026-11-01T03:00:00Z"
 MOCK_SNAPSHOT_CREATED_AT = "2026-11-15T01:00:00Z"
 
 
-def _vm_state(*, powered_on: bool, snapshots: int) -> dict[tuple[str, str], StateValue]:
+def _vm_state(
+    *, powered_on: bool, snapshots: int, tools_stopped: bool = False
+) -> dict[tuple[str, str], StateValue]:
     tools: StateValue
     heartbeat: StateValue
-    if powered_on:
+    if powered_on and tools_stopped:
+        # 要注意の VM（Tools が動いていない）の例。Tools が止まるとハートビートは gray になる。
+        tools = {"running": "guestToolsNotRunning", "version": "guestToolsCurrent", "reason": None}
+        heartbeat = {"status": "gray", "reason": None}
+    elif powered_on:
         tools = {"running": "guestToolsRunning", "version": "guestToolsCurrent", "reason": None}
         heartbeat = {"status": "green", "reason": None}
     else:
@@ -239,6 +245,7 @@ def mock_entity_states(
 
     通常は 30 分ごとに 2 台目の VM の電源とスナップショットの数が入れ替わる（変化の行が入る）。
     スクリーンショット用の値は時刻で変えない（シードが変化を作る）。
+    どちらでも 3 台目の VM は Tools が動いていない（要注意の VM の API に必ず 1 台出る）。
     """
     started_at = utcnow()
     result = EntityStateObservation(observation.instance_uuid, started_at, started_at, {})
@@ -259,10 +266,11 @@ def mock_entity_states(
             changing = not screenshot and moid == _VMS[1][0] and odd_slot
             # スクリーンショット用は 2 台目の VM がスナップショットを 1 つ持つ。
             snapshots = 1 if changing or (screenshot and moid == SCREENSHOT_VMS[1][0]) else 0
+            stopped = moid in (_VMS[2][0], SCREENSHOT_VMS[2][0])
             result.entities[moid] = ObservedEntity(
                 "VirtualMachine",
                 obj.name,
-                _vm_state(powered_on=not changing, snapshots=snapshots),
+                _vm_state(powered_on=not changing, snapshots=snapshots, tools_stopped=stopped),
             )
     result.observed_at = utcnow()
     return result

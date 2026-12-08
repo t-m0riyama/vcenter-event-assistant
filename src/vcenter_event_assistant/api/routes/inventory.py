@@ -1,4 +1,4 @@
-"""インベントリの影響範囲・構成の差分・収集状態を返す。"""
+"""インベントリの影響範囲・構成の差分・VM とホストの状態・収集状態を返す。"""
 
 from typing import Annotated
 from uuid import UUID
@@ -11,13 +11,24 @@ from vcenter_event_assistant.api.auth_deps import RequireViewer
 from vcenter_event_assistant.api.deps import get_app_settings, get_session
 from vcenter_event_assistant.api.schemas.base import UtcDateTime
 from vcenter_event_assistant.api.schemas.inventory import (
+    AttentionReason,
+    EntityStateChangesResponse,
+    EntityStatesResponse,
     InventoryConfigDiffResponse,
     InventoryImpactResponse,
     InventoryStatusResponse,
     InventoryTopVmsResponse,
     InventoryVCenterStatus,
+    VmAttentionResponse,
 )
 from vcenter_event_assistant.db.models import InventorySyncState, VCenter
+from vcenter_event_assistant.services.entity_state_views import (
+    InvalidCursor,
+    get_attention_vms,
+    get_entity_state_changes,
+    get_entity_states,
+    inventory_state_enabled,
+)
 from vcenter_event_assistant.services.inventory_config_diffs import (
     get_inventory_config_diffs,
     inventory_config_enabled,
@@ -126,6 +137,96 @@ async def inventory_config_diffs(
 
 
 @router.get(
+    "/entity-states",
+    dependencies=[RequireViewer],
+    response_model=EntityStatesResponse,
+    description=(
+        "対象（VM・ホスト）の記録した今の状態を返す。verified_at が last_started_at より前の値は、"
+        "読めなかったため前の値を持ち越したもの（carried_over）。"
+    ),
+)
+async def inventory_entity_states(
+    vcenter_id: UUID,
+    entity_moid: Annotated[str, Query(min_length=1, max_length=256)],
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_app_settings),
+) -> EntityStatesResponse:
+    result = await get_entity_states(session, settings, vcenter_id=vcenter_id, moid=entity_moid)
+    if result is None:
+        raise HTTPException(status_code=404, detail="vCenter not found")
+    return result
+
+
+@router.get(
+    "/entity-state-changes",
+    dependencies=[RequireViewer],
+    response_model=EntityStateChangesResponse,
+    description=(
+        "指定期間に変化の幅（changed_after〜observed_at）が重なる状態の変化を、新しい順に 200 件ずつ返す。"
+        "再起動（kind = reboot）の occurred_at はホストの時計の時刻で、期間の判定には使わない。"
+    ),
+)
+async def inventory_entity_state_changes(
+    vcenter_id: UUID,
+    entity_moid: Annotated[str, Query(min_length=1, max_length=256)],
+    from_time: Annotated[UtcDateTime | None, Query(alias="from")] = None,
+    to_time: Annotated[UtcDateTime | None, Query(alias="to")] = None,
+    cursor: Annotated[str | None, Query(min_length=1, max_length=4096)] = None,
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_app_settings),
+) -> EntityStateChangesResponse:
+    if (from_time is None) != (to_time is None):
+        raise HTTPException(
+            status_code=422, detail="from and to must be provided together"
+        )
+    if from_time is not None and to_time is not None and from_time > to_time:
+        raise HTTPException(status_code=422, detail="from must not be after to")
+    try:
+        result = await get_entity_state_changes(
+            session,
+            settings,
+            vcenter_id=vcenter_id,
+            moid=entity_moid,
+            from_time=from_time,
+            to_time=to_time,
+            cursor=cursor,
+        )
+    except InvalidCursor as exc:
+        raise HTTPException(status_code=422, detail="Invalid entity state cursor") from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail="vCenter not found")
+    return result
+
+
+@router.get(
+    "/attention/vms",
+    dependencies=[RequireViewer],
+    response_model=VmAttentionResponse,
+    description=(
+        "記録した今の状態から、要注意の VM を名前の順に 200 件ずつ返す。Tools とハートビートの理由は"
+        "電源が入っている VM だけ、古いスナップショット（INVENTORY_STATE_SNAPSHOT_AGE_DAYS より前）は"
+        "電源の状態を問わない。"
+    ),
+)
+async def inventory_attention_vms(
+    vcenter_id: UUID,
+    reason: AttentionReason | None = None,
+    cursor: Annotated[str | None, Query(min_length=1, max_length=4096)] = None,
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_app_settings),
+) -> VmAttentionResponse:
+    try:
+        result = await get_attention_vms(
+            session, settings, vcenter_id=vcenter_id, reason=reason, cursor=cursor
+        )
+    except InvalidCursor as exc:
+        raise HTTPException(status_code=422, detail="Invalid attention cursor") from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail="vCenter not found")
+    return result
+
+
+@router.get(
     "/status", dependencies=[RequireViewer], response_model=InventoryStatusResponse
 )
 async def inventory_status(
@@ -155,6 +256,14 @@ async def inventory_status(
             InventorySyncState.config_last_warning_at,
             InventorySyncState.config_object_count,
             InventorySyncState.config_deferred_count,
+            InventorySyncState.state_first_success_at,
+            InventorySyncState.state_last_started_at,
+            InventorySyncState.state_last_success_at,
+            InventorySyncState.state_last_failure_at,
+            InventorySyncState.state_last_error,
+            InventorySyncState.state_last_warning,
+            InventorySyncState.state_last_warning_at,
+            InventorySyncState.state_object_count,
         )
         .outerjoin(InventorySyncState, InventorySyncState.vcenter_id == VCenter.id)
         .order_by(VCenter.name, VCenter.id)
@@ -162,6 +271,7 @@ async def inventory_status(
     return InventoryStatusResponse(
         enabled=settings.scheduler_enabled and settings.inventory_sync_enabled,
         config_enabled=inventory_config_enabled(settings),
+        state_enabled=inventory_state_enabled(settings),
         interval_seconds=settings.inventory_sync_interval_seconds,
         timeout_seconds=settings.inventory_sync_timeout_seconds,
         vcenters=[
