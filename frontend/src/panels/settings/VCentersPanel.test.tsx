@@ -663,18 +663,18 @@ describe('VCentersPanel protocol selector', () => {
     expect(within(hostRow as HTMLElement).getByLabelText('ポート')).toHaveClass('vcenter-endpoint-edit__port')
   })
 
-  it('編集中は関係の収集・構成の読み取り列を隠し、ユーザーとパスワードを広くする', async () => {
+  it('編集中は収集の状態の列を隠し、ユーザーとパスワードを広くする', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) =>
       url === '/api/inventory/status' ? jsonResponse(inventory) : jsonResponse([center]),
     ))
 
     render(<TimeZoneProvider><VCentersPanel onError={vi.fn()} /></TimeZoneProvider>)
-    expect(await screen.findByRole('columnheader', { name: '関係の収集・構成の読み取り' })).toBeInTheDocument()
+    expect(await screen.findByRole('columnheader', { name: '収集の状態' })).toBeInTheDocument()
     // 欄は vCenter の一覧（行）の取得のあとに出る。列の見出しより遅れることがある（Issue #479）。
     expect(await screen.findByRole('group', { name: '関係の収集' })).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: '編集' }))
-    expect(screen.queryByRole('columnheader', { name: '関係の収集・構成の読み取り' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('columnheader', { name: '収集の状態' })).not.toBeInTheDocument()
     expect(screen.queryByRole('group', { name: '関係の収集' })).not.toBeInTheDocument()
     const credentials = document.querySelector('.vcenter-credentials-edit')
     expect(credentials).toBeTruthy()

@@ -490,7 +490,7 @@ export function VCentersPanel({ onError, active = true }: { onError: (e: string 
               <th>SSL 検証</th>
               <th>有効</th>
               <th>ユーザー</th>
-              {!editingId && <th>関係の収集・構成の読み取り</th>}
+              {!editingId && <th>収集の状態</th>}
               <th />
             </tr>
           </thead>

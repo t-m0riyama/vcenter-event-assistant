@@ -218,6 +218,17 @@ async def test_entity_state_routes_validate_query_and_unknown_vcenter(state_clie
                    base64.urlsafe_b64encode(b'["not a time", 1]').decode()):
         assert (await get_changes(state_client, vc, cursor=cursor)).status_code == 422, cursor
         assert (await get_attention(state_client, vc, cursor=cursor)).status_code == 422, cursor
+    # DB の整数に入らない id、UTC に直すと範囲を外れる時刻は、500 ではなく 422 にする。
+    for position in (
+        [T1.isoformat(), 10**30],
+        [T1.isoformat(), 2**31],
+        [T1.isoformat(), 0],
+        [T1.isoformat(), -1],
+        ["0001-01-01T00:00:00+14:00", 1],
+        ["9999-12-31T23:59:59-14:00", 1],
+    ):
+        cursor = base64.urlsafe_b64encode(json.dumps(position).encode()).decode()
+        assert (await get_changes(state_client, vc, cursor=cursor)).status_code == 422, position
 
 
 # --- 対象の今の状態 ---
@@ -238,6 +249,40 @@ async def test_entity_states_not_recorded_and_disabled(state_client, state_sessi
     state_settings.inventory_state_enabled = True
     state_settings.scheduler_enabled = False
     assert (await get_states(state_client, vc)).json()["status"] == "disabled"
+
+
+async def test_entity_state_apis_report_disabled_for_a_disabled_vcenter(state_client, state_session):
+    """接続を無効にした vCenter は収集されないので、値が止まっていることを status で伝える。"""
+    vc = await add_center(state_session)
+    state_session.add(state_row(vc, "vm", "vm.power", {"power_state": "poweredOn"}))
+    await recorded(state_session, vc, first=T1, started=T2)
+    await state_session.commit()
+    assert (await get_states(state_client, vc)).json()["status"] == "ok"
+    center = await state_session.get(VCenter, vc)
+    center.is_enabled = False
+    await state_session.commit()
+    for call in (get_states, get_changes, get_attention):
+        body = (await call(state_client, vc)).json()
+        assert body["status"] == "disabled", call.__name__
+    assert len((await get_states(state_client, vc)).json()["items"]) == 1
+
+
+async def test_attention_vm_name_and_order_do_not_depend_on_row_order(state_client, state_session):
+    """持ち越したキーの行に古い名前が残っていても、最後に確かめた行の名前を使う。"""
+    vc = await add_center(state_session)
+    await recorded(state_session, vc, first=T1, started=T2)
+    old = T1
+    state_session.add_all([
+        state_row(vc, "vm-1", "vm.heartbeat", {"status": "red", "reason": None}, verified=old, name="old-name"),
+        state_row(vc, "vm-1", "vm.power", {"power_state": "poweredOn"}, verified=T2, name="new-name"),
+        state_row(vc, "vm-1", "vm.snapshots", {"count": 0, "oldest_created_at": None}, verified=old, name="old-name"),
+        state_row(vc, "vm-1", "vm.tools", {"running": "guestToolsRunning", "version": "guestToolsCurrent",
+                                           "reason": None}, verified=old, name="old-name"),
+    ])
+    await state_session.commit()
+    item = (await get_attention(state_client, vc)).json()["items"][0]
+    assert item["entity_name"] == "new-name"
+    assert (await get_states(state_client, vc, moid="vm-1")).json()["target"]["name"] == "new-name"
 
 
 async def test_entity_states_return_values_carry_over_and_failure(state_client, state_session, state_settings):

@@ -75,6 +75,9 @@ def inventory_state_enabled(settings: Settings) -> bool:
     )
 
 
+_MAX_ROW_ID = 2**31 - 1
+
+
 def encode_cursor(position: Sequence[Any]) -> str:
     return base64.urlsafe_b64encode(json.dumps(list(position)).encode()).decode()
 
@@ -90,6 +93,9 @@ def decode_cursor(cursor: str, types: tuple[type, ...]) -> list[Any]:
     for value, kind in zip(position, types, strict=True):
         # bool は int の部分型なので、数の位置に真偽が来たら拒む。
         if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
+            raise InvalidCursor
+        # 数は行の id にだけ使う。DB の整数（int4）に入らない値は、問い合わせの前に拒む。
+        if kind is int and not 1 <= value <= _MAX_ROW_ID:
             raise InvalidCursor
     return position
 
@@ -132,6 +138,7 @@ async def _recording(session: AsyncSession, settings: Settings, vcenter_id: UUID
     row = (
         await session.execute(
             select(
+                VCenter.is_enabled,
                 state.state_first_success_at,
                 state.state_last_started_at,
                 state.state_last_success_at,
@@ -147,9 +154,10 @@ async def _recording(session: AsyncSession, settings: Settings, vcenter_id: UUID
     ).one_or_none()
     if row is None:
         return None
-    first, started, success, failure, error, warning, warning_at = row
+    enabled, first, started, success, failure, error, warning, warning_at = row
     status = "ok" if first is not None else "not_recorded"
-    if not inventory_state_enabled(settings):
+    # 接続を無効にした vCenter は収集されない。値が止まっていることを、設定での無効と同じ語で伝える。
+    if not inventory_state_enabled(settings) or not enabled:
         status = "disabled"
     return _Recording(
         status=status,
@@ -177,6 +185,8 @@ async def _target(session: AsyncSession, vcenter_id: UUID, moid: str) -> Invento
             InventoryEntityState.moid == moid,
             InventoryEntityState.key.in_(_KEYS),
         )
+        # 持ち越したキーの行には古い名前が残るので、最後に確かめた行の名前を使う。
+        .order_by(InventoryEntityState.verified_at.desc(), InventoryEntityState.key, InventoryEntityState.element)
         .limit(1)
     )
     if current is not None:
@@ -252,7 +262,8 @@ async def get_entity_state_changes(
     if position is not None:
         try:
             after = (as_utc(datetime.fromisoformat(position[0])), position[1])
-        except ValueError as exc:
+        except (ValueError, OverflowError) as exc:
+            # UTC に直すと年の範囲を外れる時刻は OverflowError になる。
             raise InvalidCursor from exc
 
     now = utcnow()
@@ -383,9 +394,11 @@ async def get_attention_vms(
     state = InventoryEntityState
     rows = (
         await session.execute(
-            select(state.moid, state.entity_name, state.key, state.value, state.verified_at).where(
-                state.vcenter_id == vcenter_id, state.key.in_(_VM_KEYS), state.element == ""
-            )
+            select(state.moid, state.entity_name, state.key, state.value, state.verified_at)
+            .where(state.vcenter_id == vcenter_id, state.key.in_(_VM_KEYS), state.element == "")
+            # 持ち越したキーの行には古い名前が残る。最後に確かめた行を先に読み、その名前を使う。
+            # 名前が呼び出しごとに変わると、並びとカーソルの位置が揺れる。
+            .order_by(state.moid, state.verified_at.desc(), state.key)
         )
     ).all()
     vms: dict[str, dict[str, Any]] = {}
