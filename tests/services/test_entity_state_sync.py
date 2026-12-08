@@ -1078,10 +1078,13 @@ async def test_a_host_that_failed_is_read_last_next_time(monkeypatch):
     await add_center()
     orders = []
 
+    suspects = []
+
     class Recorder(reader_module.HostSensorRead):
         def read(self, content, hosts, *, deadline):
             order = self.order(hosts)
             orders.append(order)
+            suspects.append(self.suspect)
             # 毎回、先頭のホストが失敗する（h00 が壊れている）。
             failed = ("h00",) if "h00" in order else ()
             return reader_module.HostReadOutcome(
@@ -1094,6 +1097,7 @@ async def test_a_host_that_failed_is_read_last_next_time(monkeypatch):
     await inventory.sync_inventory(require_settings())
     await inventory.sync_inventory(require_settings())
     assert orders == [["h00", "h01"], ["h01", "h00"]]
+    assert suspects == [frozenset(), frozenset({"h00"})]
 
 
 @pytest.mark.parametrize(

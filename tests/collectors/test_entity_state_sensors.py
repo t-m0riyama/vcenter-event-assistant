@@ -934,6 +934,45 @@ def test_single_reads_stop_at_the_limit(monkeypatch):
     collector.RetrievePropertiesEx.side_effect = slow
     monkeypatch.setattr(reader, "monotonic", lambda: now[0])
     outcome = HostSensorRead().read(content, hosts, deadline=5.0)
-    assert outcome.failed == ("h00",)
     assert set(outcome.patches) == {"h01"}
-    assert "センサーの読み取りが上限の時間を超えたため、3 台のホストは前回の値を引き継ぎました（次の回はこれらのホストから読みます）。" in outcome.warnings
+    # 失敗した要求に入っていて読み直せなかった 3 台も、試したホストとして返す（次の回は後に回す）。
+    assert outcome.failed == ("h00", "h02", "h03", "h04")
+    assert outcome.warnings == (
+        "センサーを読めなかったホストが 4 台あり（SystemError）、前回の値を引き継ぎました"
+        "（次の回は後に回します）。",
+    )
+
+
+
+def test_a_slow_failure_marks_the_whole_request_tried_and_isolates_it_next_time(monkeypatch):
+    """要求の失敗の時点で上限を過ぎ、1 台ずつ読み直せなかったホストも、試したホストとして返す。
+
+    次の回は、前回失敗したホスト（``suspect``）を、健全なホストの要求の後に 1 台ずつ読む
+    （壊れたホストが、ほかの 19 台と同じ要求に入って毎回まとめて失敗しないようにする）。
+    """
+    hosts = [f"h{i:02d}" for i in range(25)]
+    content, collector = failing_collector({"h00"})
+    now = [0.0]
+    retrieve = collector.RetrievePropertiesEx.side_effect
+
+    def slow(specSet, options):
+        moids = [spec.obj._moId for spec in specSet[0].objectSet]
+        if "h00" in moids and len(moids) > 1:
+            now[0] = 10.0  # 応答を待つ間に上限を過ぎてから失敗する（ソケットの時間切れなど）。
+        return retrieve(specSet, options)
+
+    collector.RetrievePropertiesEx.side_effect = slow
+    monkeypatch.setattr(reader, "monotonic", lambda: now[0])
+    first = HostSensorRead().read(content, hosts, deadline=5.0)
+    assert first.patches == {}
+    assert set(first.failed) == set(hosts[:20])
+
+    content, collector = failing_collector({"h00"})
+    second = HostSensorRead(suspect=frozenset(first.failed)).read(
+        content, hosts, deadline=float("inf")
+    )
+    calls = [requested(call) for call in collector.RetrievePropertiesEx.call_args_list]
+    # 健全なホストを先にまとめて読み、前回失敗したホストは 1 台ずつ読む。
+    assert calls == [hosts[20:]] + [[moid] for moid in hosts[:20]]
+    assert set(second.patches) == set(hosts) - {"h00"}
+    assert second.failed == ("h00",)

@@ -904,7 +904,7 @@ async def _host_reads(settings: Settings, vcenter_id: UUID) -> list[HostStateRea
         read_at = last_read.get(moid)
         if read_at is None or as_utc(read_at) < as_utc(failed_at):
             last_read[moid] = failed_at
-    return [HostSensorRead(last_read=last_read)]
+    return [HostSensorRead(last_read=last_read, suspect=frozenset(tried))]
 
 
 async def _sync_enabled_vcenters(settings: Settings) -> None:

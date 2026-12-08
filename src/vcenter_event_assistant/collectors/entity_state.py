@@ -682,6 +682,7 @@ def read_host_pages(
     *,
     deadline: float,
     on_page: Callable[[list[PropertyRow]], None],
+    page_size: int = SENSOR_PAGE_SIZE,
 ) -> HostPagesResult:
     """``hosts`` の ``paths`` を、``SENSOR_PAGE_SIZE`` 台ずつの要求で並びの順に読む。
 
@@ -694,12 +695,15 @@ def read_host_pages(
     進む（1 台の異常で、ほかのホストを読めなくしない）。1 台ずつの読み直しが続けて
     ``HOST_READ_MAX_CONSECUTIVE_FAILURES`` 台失敗したら、接続そのものの失敗とみなして打ち切る
     （``error``。すべての要求が同じ失敗になるときに、読み直しで時間を使い切らない）。
+    要求の失敗の時点で上限を過ぎていて 1 台ずつ読み直せなかったホストも、その要求の例外で
+    ``failed`` に入れる（試したホストとして次の回は後に回し、毎回同じ要求で止まらないようにする）。
+    ``page_size`` を 1 にすると、1 台ずつ読む（前回失敗したホストを、ほかのホストと混ぜずに読む）。
     """
     collector = content.propertyCollector
     result = HostPagesResult()
     consecutive = 0
-    for start in range(0, len(hosts), SENSOR_PAGE_SIZE):
-        chunk = list(hosts[start : start + SENSOR_PAGE_SIZE])
+    for start in range(0, len(hosts), page_size):
+        chunk = list(hosts[start : start + page_size])
         if monotonic() >= deadline:
             result.complete = False
             return result
@@ -710,9 +714,10 @@ def read_host_pages(
             consecutive = 0
             continue
         except Exception as exc:
+            chunk_error = exc
             if len(chunk) == 1:
                 logger.info("host read failed hosts=1 error=%s", _fault_name(exc))
-                singles = [(chunk[0], exc)]
+                singles: list[tuple[str, BaseException | None]] = [(chunk[0], exc)]
             else:
                 logger.info(
                     "host read failed hosts=%d error=%s; reading one by one",
@@ -720,10 +725,13 @@ def read_host_pages(
                     _fault_name(exc),
                 )
                 singles = [(moid, None) for moid in chunk]
-        for moid, known in singles:
+        for index, (moid, known) in enumerate(singles):
             error = known
             if error is None:
                 if monotonic() >= deadline:
+                    # 読み直せなかった残りも、失敗した要求で試したホストとして返す。
+                    for rest, _ in singles[index:]:
+                        result.failed[rest] = chunk_error
                     result.complete = False
                     return result
                 try:
@@ -917,25 +925,43 @@ class HostSensorRead:
     """
 
     last_read: Mapping[str, datetime] = field(default_factory=dict)
+    # 前回失敗したホスト。健全なホストの要求の後に、1 台ずつ読む。
+    suspect: frozenset[str] = frozenset()
     name: str = "sensors"
     label: str = "ホストのセンサー"
     keys: tuple[str, ...] = HOST_SENSOR_KEYS
 
     def order(self, hosts: Iterable[str]) -> list[str]:
+        """読む順。前回読めた時刻の古い順で、前回失敗したホスト（``suspect``）は最後。"""
         return sorted(
-            hosts, key=lambda moid: (as_utc(self.last_read.get(moid, _NEVER)), moid)
+            hosts,
+            key=lambda moid: (
+                moid in self.suspect,
+                as_utc(self.last_read.get(moid, _NEVER)),
+                moid,
+            ),
         )
 
     def read(self, content: Any, hosts: Sequence[str], *, deadline: float) -> HostReadOutcome:
         pages = SensorPages(hosts)
+        ordered = self.order(hosts)
+        healthy = [moid for moid in ordered if moid not in self.suspect]
+        suspects = [moid for moid in ordered if moid in self.suspect]
         try:
             result = read_host_pages(
-                content,
-                self.order(hosts),
-                HOST_SENSOR_PATHS,
-                deadline=deadline,
-                on_page=pages.add,
+                content, healthy, HOST_SENSOR_PATHS, deadline=deadline, on_page=pages.add
             )
+            if suspects and result.complete and result.error is None:
+                rest = read_host_pages(
+                    content,
+                    suspects,
+                    HOST_SENSOR_PATHS,
+                    deadline=deadline,
+                    on_page=pages.add,
+                    page_size=1,
+                )
+                result.failed.update(rest.failed)
+                result.complete, result.error = rest.complete, rest.error
         except Exception as exc:
             return pages.outcome(complete=False, error=exc)
         return pages.outcome(
