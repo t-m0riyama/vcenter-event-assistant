@@ -7,7 +7,9 @@ SOAP に直列化してから読み戻したもので正規化する（PR #399 �
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 from types import SimpleNamespace as Obj
 from unittest.mock import Mock
 
@@ -29,6 +31,7 @@ from vcenter_event_assistant.collectors.entity_state import (
     normalize_ntp,
 )
 from vcenter_event_assistant.collectors.inventory_config import PropertyRow
+from vcenter_event_assistant.services import inventory
 from vcenter_event_assistant.services.entity_state import (
     ENTITY_STATE_RULES,
     _fit,
@@ -218,11 +221,38 @@ def test_host_time_in_another_timezone_is_converted():
     assert measure_skew(host_now, reference(), 110.0, 110.2, threshold=30)["skew_seconds"] == 0.0
 
 
-def test_a_long_round_trip_is_not_trusted():
-    # 往復（ホストと基準の合計）がしきい値の半分を超える回は、差を信用しない（None は持ち越し）。
-    host_now = NOW + timedelta(seconds=110.0 + 8 - 100.0)
-    assert measure_skew(host_now, reference(half=0.0), 110.0, 126.0, threshold=30) is None
-    assert measure_skew(host_now, reference(half=0.0), 110.0, 124.0, threshold=30) is not None
+def test_a_long_round_trip_is_recorded_when_the_skew_is_far_from_the_threshold():
+    # 往復 16 秒（不確かさ 8 秒）でも、差がしきい値から不確かさより遠ければ記録する。中点 118.0 の
+    # vCenter の時刻は NOW + 18 秒。
+    far = measure_skew(NOW + timedelta(seconds=18 + 300), reference(half=0.0), 110.0, 126.0, threshold=30)
+    assert far is not None and far["exceeds"] is True and far["skew_seconds"] == 300.0
+    assert far["uncertainty_seconds"] == 8.0
+    # 差 25 秒はしきい値（30 秒）から 5 秒しか離れておらず、不確かさ（8 秒）の内なので持ち越す。
+    near = measure_skew(NOW + timedelta(seconds=18 + 25), reference(half=0.0), 110.0, 126.0, threshold=30)
+    assert near is None
+
+
+def test_a_small_threshold_still_records_skews_far_from_it():
+    # しきい値 1 秒・往復 0.6 秒（不確かさ 0.3 秒）でも、差 0 秒はしきい値から遠いので記録する。
+    value = measure_skew(NOW + timedelta(seconds=10.0), reference(half=0.15), 109.85, 110.15, threshold=1)
+    assert value is not None and value["exceeds"] is False
+
+
+def test_negative_zero_is_not_recorded():
+    # -0.004 秒は丸めると 0.0（-0.0 にしない）。JSON にも "-0.0" を出さない。
+    value = measure_skew(NOW + timedelta(seconds=10.1 - 0.004), reference(half=0.0), 110.1, 110.1, threshold=30)
+    for field in ("skew_seconds", "round_trip_seconds", "uncertainty_seconds"):
+        assert str(value[field]) == "0.0", field
+        assert math.copysign(1.0, value[field]) == 1.0, field
+
+
+def test_a_skew_that_rounds_to_the_threshold_is_not_decided():
+    # 不確かさが小さくても、丸めるとしきい値と同じ値になる差（30.004 秒）は超えたかを決めない
+    # （表示の 30.0 と exceeds の真が食い違わないように、帯の幅は 0.005 秒以上）。
+    host_now = NOW + timedelta(seconds=10.0 + 30.004)
+    assert measure_skew(host_now, reference(half=0.001), 110.0, 110.0, threshold=30) is None
+    host_now = NOW + timedelta(seconds=10.0 + 30.006)
+    assert measure_skew(host_now, reference(half=0.001), 110.0, 110.0, threshold=30)["exceeds"] is True
 
 
 def test_a_skew_too_close_to_the_threshold_is_not_decided():
@@ -391,13 +421,14 @@ def test_a_slow_host_is_read_later_next_time(monkeypatch):
 
 
 def test_untrusted_skews_are_carried_with_a_warning(monkeypatch):
-    clocks = Clocks(monkeypatch, call_seconds=20.0)
+    # 往復 20 秒（不確かさ 10 秒）で差 25 秒は、しきい値 30 秒をまたぐかを決められない。
+    clocks = Clocks(monkeypatch, call_seconds=20.0, skews={"host-1": 25.0})
     content, _ = pc_content([time_page("host-1")])
     outcome = clocks.read().read(content, ["host-1"], deadline=float("inf"))
     assert outcome.patches["host-1"].keys == {"host.ntp"}
     assert outcome.warnings == (
-        "往復に時間がかかったか差がしきい値に近いため、時刻の差を確かめられなかったホストが 1 台あり、"
-        "前回の値を引き継ぎました。",
+        "時刻の差がしきい値に近く、往復の時間による誤差の内にあるため、しきい値を超えたかを"
+        "決められなかったホストが 1 台あり、前回の値を引き継ぎました。",
     )
 
 
@@ -487,6 +518,86 @@ def test_default_clocks_use_the_soap_stub(monkeypatch):
     assert reader.vcenter_clock(content) == NOW
     assert reader.host_clock(content, "dateTimeSystem-9") == NOW
     assert calls == [("CurrentTime", "ServiceInstance", stub), ("QueryDateTime", "dateTimeSystem-9", stub)]
+
+
+def test_vcenter_clock_is_read_again_when_the_reference_gets_old(monkeypatch):
+    # 1 台 4 秒。基準（100.0）から 10 秒以上たった 4 台目の前（112.0）で、同じページの中でも読み直す。
+    clocks = Clocks(monkeypatch, call_seconds=4.0)
+    hosts = ["host-1", "host-2", "host-3", "host-4"]
+    content, _ = pc_content([time_page(*hosts)])
+    outcome = clocks.read().read(content, hosts, deadline=float("inf"))
+    assert clocks.host_calls == hosts and clocks.server_calls == 2
+    assert all("host.time" in outcome.patches[moid].keys for moid in hosts)
+
+
+def test_suspects_are_not_read_after_the_vcenter_clock_failed(monkeypatch):
+    clocks = Clocks(monkeypatch)
+
+    def broken(content):
+        raise vim.fault.NoPermission()
+
+    content, collector = pc_content([time_page("h0"), time_page("bad")])
+    read = HostTimeRead(
+        server_clock=broken, host_clock=clocks.host_clock, threshold_seconds=30, suspect=frozenset({"bad"})
+    )
+    read.read(content, ["h0", "bad"], deadline=float("inf"))
+    assert requested_hosts(collector) == [["h0"]] and clocks.host_calls == []
+
+
+def test_suspects_are_not_read_after_consecutive_failures_stopped_the_calls(monkeypatch):
+    error = vim.fault.NoPermission()
+    clocks = Clocks(monkeypatch, errors={"h0": error, "h1": error, "h2": error})
+    content, collector = pc_content([time_page("h0", "h1", "h2"), time_page("bad")])
+    clocks.read(suspect=frozenset({"bad"})).read(content, ["h0", "h1", "h2", "bad"], deadline=float("inf"))
+    assert requested_hosts(collector) == [["h0", "h1", "h2"]]
+    assert clocks.host_calls == ["h0", "h1", "h2"]
+
+
+def test_failures_at_the_end_of_healthy_hosts_do_not_stop_the_suspects(monkeypatch):
+    # 健全な段の最後の 2 台の失敗と、suspect の 1 台目の失敗を続けて数えない。
+    error = vim.fault.NoPermission()
+    clocks = Clocks(monkeypatch, errors={"h1": error, "h2": error, "s0": error})
+    last_read = {"s0": NOW - timedelta(hours=2), "s1": NOW - timedelta(hours=1)}
+    content, _ = pc_content([time_page("h0", "h1", "h2"), time_page("s0"), time_page("s1")])
+    outcome = clocks.read(last_read=last_read, suspect=frozenset({"s0", "s1"})).read(
+        content, ["h0", "h1", "h2", "s0", "s1"], deadline=float("inf")
+    )
+    assert clocks.host_calls == ["h0", "h1", "h2", "s0", "s1"]
+    assert "host.time" in outcome.patches["s1"].keys
+    assert set(outcome.failed) == {"h1", "h2", "s0"}
+
+
+def test_a_suspect_whose_time_was_not_recorded_is_still_remembered(monkeypatch):
+    """NTP だけ読めた回（時刻は持ち越し）は、前回の失敗の記憶を消さない。"""
+    vcenter_id = uuid4()
+    before = NOW - timedelta(minutes=5)
+    monkeypatch.setattr(inventory, "_host_read_failures", {(vcenter_id, "time"): {"bad": before, "ok": before}})
+    # bad はしきい値ちょうどの差で持ち越し、ok は読めた。
+    clocks = Clocks(monkeypatch, skews={"bad": 30.0})
+    content, _ = pc_content([time_page("bad"), time_page("ok")])
+    read = clocks.read(suspect=frozenset({"bad", "ok"}))
+    outcome = read.read(content, ["bad", "ok"], deadline=float("inf"))
+    assert outcome.patches["bad"].keys == {"host.ntp"}
+    inventory._remember_host_read_failures(vcenter_id, read.name, outcome, forget_key=read.forget_key)
+    assert inventory._host_read_failures[vcenter_id, "time"] == {"bad": before}
+
+
+def test_a_suspect_skipped_by_the_vcenter_clock_failure_is_still_remembered(monkeypatch):
+    vcenter_id = uuid4()
+    before = NOW - timedelta(minutes=5)
+    monkeypatch.setattr(inventory, "_host_read_failures", {(vcenter_id, "time"): {"bad": before}})
+    clocks = Clocks(monkeypatch)
+
+    def broken(content):
+        raise vim.fault.NoPermission()
+
+    content, _ = pc_content([time_page("bad")])
+    read = HostTimeRead(
+        server_clock=broken, host_clock=clocks.host_clock, threshold_seconds=30, suspect=frozenset({"bad"})
+    )
+    outcome = read.read(content, ["bad"], deadline=float("inf"))
+    inventory._remember_host_read_failures(vcenter_id, read.name, outcome, forget_key=read.forget_key)
+    assert inventory._host_read_failures[vcenter_id, "time"] == {"bad": before}
 
 
 def requested_hosts(collector):

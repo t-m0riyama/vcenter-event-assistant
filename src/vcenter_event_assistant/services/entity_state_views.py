@@ -511,10 +511,12 @@ def host_attention_reasons(values: dict[str, dict[str, Any]]) -> list[HostAttent
     """1 台のホストの状態（キーごとの値）から、要注意の理由を ``HostAttentionReason`` の順で返す。
 
     - ``time_skew``: 記録した ``host.time`` の ``exceeds`` が真（読んだときのしきい値で決めた値）。
-    - ``ntp_no_servers``: NTP のサーバーが空（``[]``）。不明（None。dateTimeInfo を返さない）は除く。
+    - ``ntp_no_servers``: NTP のサーバーが無い（一覧が ``[]``、または件数が 0）。
     - ``ntp_not_running``: サーバーがあるのに ``ntpd`` が動いていない（``running`` が False）。
-    どちらの NTP の理由も、PTP で合わせているホスト（``protocol`` が ``ptp`` か ``ptpd`` が動いている）
-    には付けない。
+    サーバーの有無は一覧と件数（``server_count``）のどちらかで決める。値が 1,024 バイトを超えて要約に
+    なると一覧は None になるが、件数は残るので理由は消えない。一覧も件数も None（不明。dateTimeInfo を
+    返さない）のときだけ除く。どちらの NTP の理由も、PTP で合わせているホスト（``protocol`` が ``ptp``
+    か ``ptpd`` が動いている）には付けない。
     """
     reasons: list[HostAttentionReason] = []
     if _flag(values.get("host.time"), "exceeds") is True:
@@ -522,8 +524,8 @@ def host_attention_reasons(values: dict[str, dict[str, Any]]) -> list[HostAttent
     ntp = values.get("host.ntp")
     ptp = _text(ntp, "protocol") == "ptp" or _flag(ntp, "ptp_running") is True
     servers = _servers(ntp)
-    if ntp is not None and not ptp and servers is not None:
-        count = _count(ntp, "server_count")
+    count = _count(ntp, "server_count")
+    if ntp is not None and not ptp and (servers is not None or count is not None):
         if not servers and not count:
             reasons.append("ntp_no_servers")
         elif _flag(ntp, "running") is False:

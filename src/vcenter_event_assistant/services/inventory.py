@@ -607,7 +607,9 @@ async def _read_with_timeout(
                     extra.set_exception(exc)
                 else:
                     _log_host_read(vcenter.id, host_read, host_started, limit, outcome)
-                    _remember_host_read_failures(vcenter.id, host_read.name, outcome)
+                    _remember_host_read_failures(
+                        vcenter.id, host_read.name, outcome, forget_key=host_read.forget_key
+                    )
                     extra.set_result(outcome)
 
         def read_config(observation: InventoryObservation, content: object) -> None:
@@ -697,12 +699,22 @@ async def _wait_for_state(
 
 
 def _remember_host_read_failures(
-    vcenter_id: UUID, name: str, outcome: HostReadOutcome
+    vcenter_id: UUID,
+    name: str,
+    outcome: HostReadOutcome,
+    *,
+    forget_key: str | None = None,
 ) -> None:
-    """失敗したホストの時刻を覚え、読めたホストは忘れる（読み取りのスレッドで呼ぶ）。"""
+    """失敗したホストの時刻を覚え、読めたホストは忘れる（読み取りのスレッドで呼ぶ）。
+
+    ``forget_key`` があれば、そのキーが patch にあるホストだけを忘れる（時刻の読み取りは NTP だけ
+    読めた回があり、その回は ``host.time`` の ``verified_at`` が進まないので、忘れると次の回に健全な
+    ホストの先頭に来てほかを待たせる）。
+    """
     failures = dict(_host_read_failures.get((vcenter_id, name), {}))
-    for moid in outcome.patches:
-        failures.pop(moid, None)
+    for moid, patch in outcome.patches.items():
+        if forget_key is None or forget_key in patch.keys:
+            failures.pop(moid, None)
     for moid in (*outcome.failed, *outcome.deferred):
         failures[moid] = outcome.finished_at
     _host_read_failures[vcenter_id, name] = failures
@@ -936,12 +948,19 @@ async def _read_order(
 async def _host_reads(settings: Settings, vcenter_id: UUID) -> list[HostStateRead]:
     """有効な追加の読み取り。前回読めた時刻（読む順に使う）を先に読んでおく。
 
-    時刻（Issue #565）を先に読む。1 台ずつの問い合わせで、センサー（大きい応答）より軽く、
-    0.95T までの残りを読み取りの数で等分するので、センサーが時刻の時間を使い切らない。
+    センサー → 時刻（Issue #565）の順に読む。時刻の ``QueryDateTime`` は途中で止められず、応答が
+    無いとソケットの時間切れまで返らないので、最後に置いて、止まったときの巻き添えを時刻だけにする。
+    0.95T までの残りを読み取りの数で等分した時間も上限にするので、先のセンサーは残りの半分までしか
+    使えず、時刻は飢えない。
     """
     if not settings.inventory_state_enabled:
         return []
     reads: list[HostStateRead] = []
+    if settings.inventory_state_sensors_enabled:
+        last_read, suspect = await _read_order(
+            settings, vcenter_id, "sensors", "host.sensors"
+        )
+        reads.append(HostSensorRead(last_read=last_read, suspect=suspect))
     if settings.inventory_state_time_enabled:
         last_read, suspect = await _read_order(settings, vcenter_id, "time", "host.time")
         reads.append(
@@ -951,11 +970,6 @@ async def _host_reads(settings: Settings, vcenter_id: UUID) -> list[HostStateRea
                 suspect=suspect,
             )
         )
-    if settings.inventory_state_sensors_enabled:
-        last_read, suspect = await _read_order(
-            settings, vcenter_id, "sensors", "host.sensors"
-        )
-        reads.append(HostSensorRead(last_read=last_read, suspect=suspect))
     return reads
 
 

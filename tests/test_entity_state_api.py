@@ -875,3 +875,41 @@ async def test_attention_hosts_from_persisted_observation(state_client, state_se
     assert [(item["entity_moid"], item["reasons"], item["carried_over"]) for item in body["items"]] == [
         ("host", ["time_skew"], False),
     ]
+
+
+async def test_attention_hosts_keep_ntp_reasons_when_the_value_is_summarized(state_client, state_session):
+    """長い NTP サーバーの名前で値が要約（``servers: null``）になっても、件数で NTP の理由を付ける。"""
+    from vcenter_event_assistant.services.entity_state import (
+        EntityStateObservation,
+        ObservedEntity,
+        persist_entity_states,
+    )
+
+    vc = await add_center(state_session)
+    await persist_inventory(
+        state_session, vc,
+        InventoryObservation("vc", {"host": InventoryObjectData("HostSystem", "esx")}, set(), set()),
+        observed_at=T0, started_at=T0,
+    )
+    values = {row.key: row.value for row in host_time_rows(vc, "host", skew=1.0, exceeds=False)}
+    servers = [f"ntp{i:02d}." + "x" * 48 + ".example.com" for i in range(16)]
+    assert all(len(name) >= 60 for name in servers)
+    ntp = {"protocol": "ntp", "servers": servers, "server_count": 16, "running": False,
+           "policy": "on", "ptp_running": False}
+    observation = EntityStateObservation("vc", T1, T1 + timedelta(seconds=3), {
+        "host": ObservedEntity("HostSystem", "esx", {
+            ("host.boot", ""): {"boot_time": "2026-12-01T03:00:00Z"},
+            ("host.maintenance", ""): {"in_maintenance": False},
+            ("host.connection", ""): {"connection_state": "connected"},
+            ("host.overall_status", ""): {"status": "green"},
+            ("host.time", ""): values["host.time"],
+            ("host.ntp", ""): ntp,
+        }, carry_over={"host.sensors", "host.sensor", "host.hardware_status"}),
+    })
+    await persist_entity_states(state_session, vc, observation)
+    await state_session.flush()
+    body = (await get_host_attention(state_client, vc)).json()
+    (item,) = body["items"]
+    # 値は要約になり、サーバーの一覧は落ちて件数だけが残る。
+    assert item["ntp_servers"] is None and item["ntp_server_count"] == 16
+    assert item["reasons"] == ["ntp_not_running"]

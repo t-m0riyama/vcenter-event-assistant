@@ -261,8 +261,9 @@ class VmAttentionResponse(EntityStateRecording):
     next_cursor: str | None
 
 
-# 要注意のホストの理由（Issue #565）。並びは画面と API の表示の順。証明書・ライセンスの期限
-# （Issue #565 の 2 つ目の PR）やセンサー（Issue #561）の理由は、この列挙に足す。
+# 要注意のホストの理由（Issue #565）。並びは画面と API の表示の順。センサー（Issue #561）などの
+# ホストの理由は、この列挙に足す。証明書・ライセンスの期限（Issue #565 の 2 つ目の PR）は vCenter 単位の
+# 対象なので、ここには足さず別の一覧（案: GET /api/inventory/attention/expirations）にする。
 HostAttentionReason = Literal["time_skew", "ntp_no_servers", "ntp_not_running"]
 
 

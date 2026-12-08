@@ -960,6 +960,7 @@ async def test_sensor_limit_is_twenty_percent_from_its_start_and_before_ninety_f
     class Recorder:
         name = "sensors"
         label = "ホストのセンサー"
+        forget_key = None
         keys = ("host.sensors", "host.sensor", "host.hardware_status")
 
         def read(self, content, hosts, *, deadline):
@@ -1028,6 +1029,7 @@ async def test_vm_states_are_saved_when_config_and_sensors_run_up_to_the_deadlin
     class Sensors:
         name = "sensors"
         label = "ホストのセンサー"
+        forget_key = None
         keys = ("host.sensors", "host.sensor", "host.hardware_status")
 
         def read(self, content, hosts, *, deadline):
@@ -1140,6 +1142,7 @@ async def test_an_invalid_host_read_is_skipped_with_a_warning(monkeypatch, bad):
     class Bad:
         name = "bad"
         label = "誤った読み取り"
+        forget_key = None
         keys = ("host.sensors", "host.sensor", "host.hardware_status")
 
         def read(self, content, hosts, *, deadline):
@@ -1246,11 +1249,12 @@ def _clocks(monkeypatch, *, skew=0.0):
     return calls
 
 
-async def test_time_is_read_after_config_and_before_sensors(monkeypatch, caplog):
+async def test_time_is_read_last_after_config_and_sensors(monkeypatch, caplog):
+    """止まりうる時刻の問い合わせ（QueryDateTime）を最後に読み、止まったときの巻き添えを時刻だけにする。"""
     center = await add_center()
     order = []
     wire(monkeypatch, state_reader=reader_module.read_entity_states)
-    collector = _sensor_content(monkeypatch, [_time_page(), _health_page("green", 4500)])
+    collector = _sensor_content(monkeypatch, [_health_page("green", 4500), _time_page()])
     base = collector.RetrievePropertiesEx.side_effect
     calls = _clocks(monkeypatch, skew=42.0)
 
@@ -1275,7 +1279,7 @@ async def test_time_is_read_after_config_and_before_sensors(monkeypatch, caplog)
     settings = require_settings().model_copy(update={"inventory_state_time_enabled": True})
     with caplog.at_level(logging.INFO, logger=inventory.__name__):
         await inventory.sync_inventory(settings)
-    assert order == ["state", "config", "time", "sensors"]
+    assert order == ["state", "config", "sensors", "time"]
     assert calls == ["CurrentTime", ("QueryDateTime", "dts-host")]
     rows = await _all_rows(center)
     time_value = rows["host", "host.time", ""].value
@@ -1289,7 +1293,7 @@ async def test_time_is_read_after_config_and_before_sensors(monkeypatch, caplog)
         for r in caplog.records
         if r.getMessage().startswith("inventory host read ")
     ]
-    assert names == ["time", "sensors"]
+    assert names == ["sensors", "time"]
 
 
 async def test_time_disabled_makes_no_time_request(monkeypatch):
@@ -1308,13 +1312,15 @@ async def test_time_disabled_makes_no_time_request(monkeypatch):
 
 
 async def test_host_read_limits_split_the_rest_so_sensors_cannot_starve_time(monkeypatch):
-    """前の読み取りが時間を使い切らないよう、0.95T までの残りを読み取りの数で等分した時間も上限にする。"""
+    """前の読み取り（センサー）が時間を使い切らないよう、0.95T までの残りを読み取りの数で等分した時間も
+    上限にする。"""
     await add_center()
     seen = []
 
     def recorder(name, keys):
         class Recorder:
             label = name
+            forget_key = None
 
             def read(self, content, hosts, *, deadline):
                 seen.append((name, list(hosts), deadline))
@@ -1347,12 +1353,12 @@ async def test_host_read_limits_split_the_rest_so_sensors_cannot_starve_time(mon
     )
     await inventory.sync_inventory(settings)
     # 既定では 2 割（20 秒）が先に効く。
-    assert seen == [("time", ["host"], 7.0 + 20), ("sensors", ["host"], 7.0 + 20)]
+    assert seen == [("sensors", ["host"], 7.0 + 20), ("time", ["host"], 7.0 + 20)]
     seen.clear()
-    # 2 割が大きいときは、時刻は 95 秒の半分まで、センサーは残り（時計が進まないので 95 秒）まで。
+    # 2 割が大きいときは、センサーは 95 秒の半分まで、時刻は残り（時計が進まないので 95 秒）まで。
     monkeypatch.setattr(inventory, "_HOST_READ_FRACTION", 2.0)
     await inventory.sync_inventory(settings)
-    assert seen == [("time", ["host"], 7.0 + 95 / 2), ("sensors", ["host"], 7.0 + 95)]
+    assert seen == [("sensors", ["host"], 7.0 + 95 / 2), ("time", ["host"], 7.0 + 95)]
 
 
 async def test_each_host_read_gets_the_hosts_that_carry_its_keys(monkeypatch):

@@ -101,6 +101,11 @@ HOST_TIME_PATHS: tuple[str, ...] = (
 MAX_NTP_SERVERS = 16
 # 1 台の時刻の問い合わせにこの秒数を超えてかかったホストは、次の回は後に回す（ほかのホストを待たせない）。
 SLOW_HOST_SECONDS = 5.0
+# 基準（vCenter の時刻）からこの秒数がたったら、同じページの中でも読み直す（手元の単調時計と
+# vCenter の時計の進み方の差を積み上げない）。
+REFERENCE_MAX_AGE_SECONDS = 10.0
+# 丸め（小数 2 桁）の半分。差がしきい値からこの幅の内なら、表示としきい値の判定が食い違うので決めない。
+_ROUNDING_BAND_SECONDS = 0.005
 
 _CONNECTION = "runtime.connectionState"
 _TEMPLATE = "summary.config.template"
@@ -621,13 +626,17 @@ class HostStateRead(Protocol):
     - ``read`` は読み取りのスレッドで、構成の後に呼ぶ。``hosts`` は基本の観測で接続中だった
       ホストの moid。``deadline``（``monotonic`` の時刻）を過ぎたら、読み終えた分までを返す。
       失敗は例外にせず、警告にして返す（観測は成功のまま、読めなかったキーは持ち越す）。
-    - Issue #565（ホストの時刻・証明書・ライセンス）は、同じ形のクラスを足して、そのキーを
+    - ホストごとに読むもの（Issue #565 のホストの時刻など）は、同じ形のクラスを足して、そのキーを
       ``HOST_EXTRA_KEYS`` に加える。
+    - ``forget_key`` は、前回失敗したホストの記憶を消してよい印のキー。そのキーが ``HostPatch.keys``
+      にあるホストだけを忘れる（None なら、patch のあるホストを忘れる）。時刻は NTP だけ読めた回が
+      あるので ``host.time``。
     """
 
     name: str
     label: str
     keys: tuple[str, ...]
+    forget_key: str | None
 
     def read(self, content: Any, hosts: Sequence[str], *, deadline: float) -> HostReadOutcome: ...
 
@@ -949,6 +958,7 @@ class HostSensorRead:
     name: str = "sensors"
     label: str = "ホストのセンサー"
     keys: tuple[str, ...] = HOST_SENSOR_KEYS
+    forget_key: str | None = None
 
     def order(self, hosts: Iterable[str]) -> list[str]:
         """読む順。前回読めた時刻の古い順で、前回失敗したホスト（``suspect``）は最後。
@@ -1075,6 +1085,11 @@ class ClockReference:
     half: float
 
 
+def _round2(value: float) -> float:
+    # round(-0.004, 2) は -0.0。0.0 を足すと符号の無い 0.0 になる。
+    return round(value, 2) + 0.0
+
+
 def measure_skew(
     host_now: datetime,
     reference: ClockReference,
@@ -1089,24 +1104,24 @@ def measure_skew(
     中点の時刻を推定する（``reference.at + (中点 - reference.mid)``）。ホストが時刻を読んだのは
     往復のどこかなので、不確かさは「ホストの往復の半分 + 基準の往復の半分」。
 
-    - 不確かさの 2 倍（往復の合計）がしきい値の半分を超える回は、差を信用しない。
-    - 差の絶対値がしきい値から不確かさの幅の内にある回は、超えたかを決めない。
+    - 差の絶対値がしきい値から不確かさの幅（0.005 秒以上。丸めた表示と判定を食い違わせない）の内に
+      ある回は、超えたかを決めない。往復が長くても、差がしきい値から十分遠ければ記録する（往復の
+      長さだけで捨てると、しきい値が小さい設定で全ホストが毎回持ち越しになるため）。
+    - 数値は小数 2 桁に丸め、``-0.0`` は ``0.0`` にする。
     - 時刻帯の無い時刻は UTC とみなす（``as_utc``）。ほかの時刻帯は UTC に直して比べる。
     超えたか（``exceeds``）は丸める前の差で決める。
     """
     host_mid = (started + ended) / 2
     round_trip = ended - started
     uncertainty = round_trip / 2 + reference.half
-    if uncertainty * 2 > threshold / 2:
-        return None
     vcenter_at = reference.at + timedelta(seconds=host_mid - reference.mid)
     skew = (as_utc(host_now) - as_utc(vcenter_at)).total_seconds()
-    if abs(abs(skew) - threshold) <= uncertainty:
+    if abs(abs(skew) - threshold) <= max(uncertainty, _ROUNDING_BAND_SECONDS):
         return None
     return {
-        "skew_seconds": round(skew, 2),
-        "round_trip_seconds": round(round_trip, 2),
-        "uncertainty_seconds": round(uncertainty, 2),
+        "skew_seconds": _round2(skew),
+        "round_trip_seconds": _round2(round_trip),
+        "uncertainty_seconds": _round2(uncertainty),
         "exceeds": abs(skew) > threshold,
         "threshold_seconds": threshold,
     }
@@ -1196,10 +1211,15 @@ class _TimePages:
         if reference is None:
             self.server_skipped.update(moid for moid, _ in targets)
             return
-        for moid, dts in targets:
+        for index, (moid, dts) in enumerate(targets):
             if monotonic() >= self.deadline:
                 self.timed_out = True
                 return
+            if monotonic() - reference.mid >= REFERENCE_MAX_AGE_SECONDS:
+                reference = self._reference()
+                if reference is None:
+                    self.server_skipped.update(rest for rest, _ in targets[index:])
+                    return
             self.attempted.add(moid)
             started = monotonic()
             try:
@@ -1275,8 +1295,8 @@ class _TimePages:
             )
         if self.untrusted:
             warnings.append(
-                "往復に時間がかかったか差がしきい値に近いため、時刻の差を確かめられなかったホストが"
-                f" {self.untrusted} 台あり、前回の値を引き継ぎました。"
+                "時刻の差がしきい値に近く、往復の時間による誤差の内にあるため、しきい値を超えたかを"
+                f"決められなかったホストが {self.untrusted} 台あり、前回の値を引き継ぎました。"
             )
         if self.ntp_failed:
             warnings.append(
@@ -1321,6 +1341,7 @@ class HostTimeRead:
     name: str = "time"
     label: str = "ホストの時刻と NTP の設定"
     keys: tuple[str, ...] = HOST_TIME_KEYS
+    forget_key: str | None = "host.time"
 
     def order(self, hosts: Iterable[str]) -> list[str]:
         return sorted(
@@ -1341,7 +1362,9 @@ class HostTimeRead:
         残りの ``1 - HOST_READ_SUSPECT_SHARE`` にし、残りを suspect に使う。suspect は 1 台の問い合わせが
         遅い・失敗したホストなので、健全なホストに混ぜず、時間を分けて読む。健全なホストを読み切れ
         なかった回でも suspect は読む。打ち切り（続けて 3 台の失敗・前段の接続の失敗）と vCenter の
-        時刻の失敗のときは読まない。
+        時刻の失敗のときは読まない（``result.error``・``_TimePages.time_error``・``server_error``）。
+        続けての失敗の数は suspect の段の前に 0 に戻す（健全な段の最後の失敗と suspect の 1 台目の失敗を
+        続けて数えて打ち切らない）。
         """
         healthy_deadline = deadline
         ordered = self.order(hosts)
@@ -1354,10 +1377,16 @@ class HostTimeRead:
             result = read_host_pages(
                 content, healthy, HOST_TIME_PATHS, deadline=healthy_deadline, on_page=pages.add
             )
-            if suspects and result.error is None:
+            if (
+                suspects
+                and result.error is None
+                and pages.time_error is None
+                and pages.server_error is None
+            ):
                 healthy_complete = result.complete and not pages.timed_out
                 # 健全なホストの段の「上限超え」は suspect の段の問い合わせを止めない。
                 pages.deadline, pages.timed_out = deadline, False
+                pages.consecutive = 0
                 rest = read_host_pages(
                     content,
                     suspects,
@@ -1369,6 +1398,9 @@ class HostTimeRead:
                 result.failed.update(rest.failed)
                 result.complete = healthy_complete and rest.complete
                 result.error = rest.error
+            elif suspects and pages.server_error is not None:
+                # vCenter の時刻を読めなかった回は、suspect も時刻を問い合わせずに持ち越す。
+                pages.server_skipped.update(suspects)
         except Exception as exc:
             return pages.outcome(complete=False, error=exc)
         for moid, exc in result.failed.items():
