@@ -168,7 +168,17 @@ Issue #548 で、インシデントにログを紐付ける表 `incident_logs`�
 - **写す項目:** ホスト・重大度・ログの時刻（`occurred_at`）・取り込みの時刻（`collected_at`）・`effective_at`・本文・vCenter の名前と、元の行の位置。本文は `COPY_TEXT_LIMIT`（2,000 文字）で切り、`message_truncated` を立てる（イベントの写しには無い列。ログの本文は長い行が多く、切ったことを画面で示すため）。ログの型（`pattern_key`）は写さない。アプリ名と施設（syslog の facility）は `log_records` に列が無いので写さない。
 - **上限:** 1 件のインシデントに 500 件（`LINK_LIMITS`）。1 件はおよそ 10.5 KB（文字列の列を上限まで、1 文字 3 バイトで数える。本文 2,000 文字で 6 KB、ホスト名 512 文字で約 1.5 KB、`added_by`・vCenter 名・元の行の位置などで約 2.9 KB）なので、最大でおよそ 5 MB になる。
 - **紐付けの流れ:** ほかの紐付けと同じく `add_links` を通る（インシデントの行のロック、SAVEPOINT ごとの挿入、一意制約の違反は `already_linked`）。経過の自動の記録は `LINK_NAMES` の「ログ」を使う。
-- **出力とチャット:** 写しは LLM に渡さない。インシデント単位の調査資料の出力（経過・イベント・通知・ログ）は、Issue #548 の次の PR で作る（計画書の 10 章）。
+- **出力とチャット:** 写しは LLM に渡さない。インシデント単位の調査資料の出力（経過・イベント・通知・ログ）には入る（次の節）。
+
+### インシデントの調査資料の出力
+
+Issue #548 で、インシデント単位の調査資料の出力（`GET /api/incidents/{id}/export`）を足した。理由の正本は [インシデント記録の計画書](../plans/2026-11-25-incident-records.md) の 11 章である。
+
+- **モジュール:** 生成は `services/incident_export.py` の `generate_incident_export`。タイムラインの出力（`services/incident_timeline_export.py`）と、無害化（`code_span`・`note_block`）・時刻の書式（`format_time`・`csv_time`）・CSV・JSON・ZIP の書き出しを `services/investigation_export_format.py` で共有する。`time_zone` の検査と添付の応答（スレッドでの生成、取り消し時の枠の扱い、アプリのログ）は `api/investigation_export.py` で共有する。外から来た文字列の規則を変えるときは、この共有のモジュールだけを直す。
+- **読み込みとスレッド:** ルーターは `read_incident_detail` で読んだ行を `IncidentDetail`（Pydantic）に移してから、`asyncio.to_thread` で生成する。ORM の行をスレッドに渡すと、遅延読み込みや閉じたセッションで落ちる。SQLite の tz の無い時刻は `UtcDateTime` が UTC にそろえる。
+- **同時実行の枠:** `timeline_aggregation_slot` は使わない。プロセス全体で 1 つのカウンタなので、使うとタイムラインの自動の読み直しや案 10 の出力と取り合い、503 になる。読む量は詳細の API と同じ（最大でおよそ 28 MB）で、連打は `main.py` の `_RATE_LIMITED_PATTERNS`（`incident_timeline_view` の枠）で抑える。
+- **診断の結果:** `DIAGNOSTIC_RUN_FIELDS` の列だけを入れ、出力・コマンドライン・引数・接続先は入れない（案 9 の計画書の 10 章）。列を足すときは、この一覧と計画書を一緒に直す。
+- **テスト:** `tests/test_incident_export_api.py`。主な形は SQLite と PostgreSQL の両方で流す（CI の data-postgres に載せた）。
 
 ## 4. 依存関係（概略）
 

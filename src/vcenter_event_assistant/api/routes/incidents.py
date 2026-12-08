@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +22,7 @@ from vcenter_event_assistant.api.auth_deps import (
     get_current_principal,
 )
 from vcenter_event_assistant.api.deps import get_app_settings, get_session
+from vcenter_event_assistant.api.investigation_export import export_time_zone, run_export
 from vcenter_event_assistant.api.schemas.diagnostics import (
     DiagnosticRunOutput,
     ProcedureCandidateRead,
@@ -54,6 +57,7 @@ from vcenter_event_assistant.db.models import (
 )
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.diagnostics.procedures import read_procedure_candidates
+from vcenter_event_assistant.services.incident_export import generate_incident_export
 from vcenter_event_assistant.services.incidents import (
     LINK_NAMES,
     MAX_NOTES,
@@ -72,6 +76,7 @@ from vcenter_event_assistant.services.incidents import (
     record_link_additions,
     reference_snapshot,
 )
+from vcenter_event_assistant.services.investigation_export_format import ExportFormat
 from vcenter_event_assistant.settings import Settings
 
 router = APIRouter(prefix="/incidents", tags=["incidents"])
@@ -181,6 +186,31 @@ async def get_incident_procedures(incident_id: IncidentId, session: ReadSession)
         )
         for candidate in await read_procedure_candidates(session, incident.id)
     ]
+
+
+@router.get("/{id}/export", dependencies=[RequireViewer], response_class=Response)
+async def export_incident(
+    incident_id: IncidentId,
+    format: ExportFormat,
+    session: ReadSession,
+    time_zone: Annotated[str, Query(max_length=128)] = "UTC",
+) -> Response:
+    """経過と紐付けたイベント・通知・ログなどを、調査資料（Markdown か ZIP）として出力する。
+
+    タイムラインの集計をしないので、集計の同時実行の枠（``timeline_aggregation_slot``）は取らない。
+    取ると、タイムラインの自動更新や出力と枠を取り合って 503 になる。連打はレート制限の枠で抑える。
+    """
+    zone = export_time_zone(time_zone)
+    incident = await _get_incident(session, incident_id)
+    # 読み込んだ行は Pydantic の値に移してから渡す。スレッドの中で遅延読み込みが起きないようにする。
+    detail = IncidentDetail.from_details(await read_incident_detail(session, incident))
+    return await run_export(
+        ExitStack(),
+        partial(generate_incident_export, detail, format, zone, utcnow()),
+        format,
+        "Incident",
+        str(incident_id),
+    )
 
 
 @router.get("/{id}", dependencies=[RequireViewer])
