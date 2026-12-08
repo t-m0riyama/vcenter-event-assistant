@@ -234,7 +234,7 @@ def test_summary_reports_returns_by_state_and_hides_names_and_moids(capsys):
             },
         ),
     ]
-    sample = probe.summarize(rows)
+    sample = probe.summarize(rows, probe.probe_paths())
     probe.report("read1", rows, sample)
     out = capsys.readouterr().out
     assert "secret" not in out
@@ -279,7 +279,7 @@ def test_summary_reports_returns_by_state_and_hides_names_and_moids(capsys):
         in lines
     )
     assert "read1 snapshot connection=connected returned=value count=1" in lines
-    assert "read1 snapshot connection=connected returned=empty count=1" in lines
+    assert "read1 snapshot connection=connected returned=zero_nodes count=1" in lines
     assert "read1 snapshot connection=connected returned=absent count=1" in lines
     assert "read1 snapshot connection=connected returned=none count=1" in lines
     assert "read1 snapshot connection=disconnected returned=missing count=1" in lines
@@ -293,6 +293,10 @@ def test_summary_reports_returns_by_state_and_hides_names_and_moids(capsys):
     )
 
 
+def _summarize(rows):
+    return probe.summarize(rows, probe.probe_paths())
+
+
 def test_compare_counts_changes_split_by_power_change(capsys):
     before = [
         _vm("flicker"),
@@ -302,6 +306,8 @@ def test_compare_counts_changes_split_by_power_change(capsys):
         _host("h1"),
         _host("h2"),
         _host("h3"),
+        _host("h4"),
+        _host("h-gone"),
     ]
     after = [
         _vm("flicker", guestHeartbeatStatus="gray"),
@@ -321,24 +327,142 @@ def test_compare_counts_changes_split_by_power_change(capsys):
         _host("h1", **{"runtime.bootTime": BOOT + timedelta(seconds=2)}),
         _host("h2", **{"runtime.bootTime": BOOT + timedelta(hours=1)}),
         _host("h3", **{"runtime.inMaintenanceMode": True}),
+        # 値が None になった: 値どうしの変化ではなく、返り方の変化として数える。
+        _host("h4", **{"runtime.bootTime": None}),
+        _host("h-new"),
     ]
-    probe.compare(probe.summarize(before), probe.summarize(after))
+    probe.compare_all([_summarize(before), _summarize(after)])
     out = capsys.readouterr().out
     assert "secret" not in out
     lines = set(out.splitlines())
-    assert "compared vms=3 hosts=3 vms_only_before=1 vms_only_after=1" in lines
-    assert "changed vm.power count=1" in lines
-    assert "changed vm.heartbeat power_changed=no count=1" in lines
-    assert "changed vm.heartbeat power_changed=yes count=1" in lines
-    assert "changed vm.tools power_changed=yes count=1" in lines
-    assert "changed vm.tools power_changed=no count=0" in lines
-    assert "changed vm.snapshots count=1" in lines
-    assert "transition vm.heartbeat power_changed=no green->gray count=1" in lines
-    assert "transition vm.heartbeat power_changed=yes green->gray count=1" in lines
-    assert "changed host.boot count=2" in lines
-    assert "host.boot diff_seconds max=3600 values=2,3600" in lines
-    assert "changed host.maintenance count=1" in lines
-    assert "changed host.connection count=0" in lines
+    assert (
+        "read1->read2 compared vms=3 hosts=4 vms_only_before=1 vms_only_after=1"
+        " hosts_only_before=1 hosts_only_after=1"
+    ) in lines
+    assert "read1->read2 changed vm.power count=1" in lines
+    assert "read1->read2 changed vm.heartbeat power_changed=no count=1" in lines
+    assert "read1->read2 changed vm.heartbeat power_changed=yes count=1" in lines
+    assert "read1->read2 changed vm.tools.running power_changed=yes count=1" in lines
+    assert "read1->read2 changed vm.tools.running power_changed=no count=0" in lines
+    assert "read1->read2 changed vm.tools.version power_changed=no count=0" in lines
+    assert "read1->read2 changed vm.snapshots count=1" in lines
+    assert (
+        "read1->read2 transition vm.heartbeat power_changed=no green->gray count=1"
+        in lines
+    )
+    assert (
+        "read1->read2 transition vm.heartbeat power_changed=yes green->gray count=1"
+        in lines
+    )
+    assert "read1->read2 changed host.boot.value count=2" in lines
+    assert "read1->read2 changed host.boot.returned count=1" in lines
+    assert "read1->read2 host.boot diff_seconds max=3600 values=2,3600" in lines
+    assert "read1->read2 changed host.maintenance count=1" in lines
+    assert "read1->read2 changed host.connection count=0" in lines
+    # 2 回だけでは戻りを数えられない。
+    assert "reverted windows=0" in lines
+
+
+def test_reads_count_reverts_and_collect_every_adjacent_boot_diff(capsys):
+    def reads(heartbeat, power, version, boots):
+        return _summarize(
+            [
+                _vm("flicker", guestHeartbeatStatus=heartbeat[0]),
+                _vm(
+                    "cycled",
+                    **{
+                        "runtime.powerState": power,
+                        "guestHeartbeatStatus": heartbeat[1],
+                    },
+                ),
+                _vm("upgrade", **{"guest.toolsVersionStatus2": version}),
+                _vm("stays", guestHeartbeatStatus=heartbeat[2]),
+                _host("h1", **{"runtime.bootTime": boots[0]}),
+                _host("h2", **{"runtime.bootTime": boots[1]}),
+            ]
+        )
+
+    samples = [
+        reads(
+            ("green", "green", "green"),
+            "poweredOn",
+            "guestToolsCurrent",
+            (BOOT, BOOT),
+        ),
+        reads(
+            ("gray", "gray", "red"),
+            "poweredOff",
+            "guestToolsNeedUpgrade",
+            (BOOT + timedelta(seconds=2), None),
+        ),
+        reads(
+            ("green", "green", "red"),
+            "poweredOn",
+            "guestToolsCurrent",
+            (BOOT + timedelta(seconds=5), BOOT),
+        ),
+    ]
+    probe.compare_all(samples)
+    out = capsys.readouterr().out
+    assert "secret" not in out
+    lines = set(out.splitlines())
+    assert "read2->read3 changed vm.heartbeat power_changed=no count=1" in lines
+    assert "reverted windows=1" in lines
+    assert "reverted vm.heartbeat power_changed=no count=1" in lines
+    assert "reverted vm.heartbeat power_changed=yes count=1" in lines
+    assert "reverted vm.tools.version power_changed=no count=1" in lines
+    assert "reverted vm.tools.running power_changed=no count=0" in lines
+    assert "adjacent host.boot diff_seconds max=3 values=2,3" in lines
+    assert "read1->read2 changed host.boot.returned count=1" in lines
+    assert "first_last read1->read3 changed host.boot.value count=1" in lines
+    assert "first_last read1->read3 changed host.boot.returned count=0" in lines
+    assert "first_last read1->read3 host.boot diff_seconds max=5 values=5" in lines
+
+
+def test_rejected_paths_are_reported_as_not_read(capsys):
+    paths = {
+        vim.VirtualMachine: tuple(
+            p
+            for p in probe.probe_paths()[vim.VirtualMachine]
+            if p not in {"guestHeartbeatStatus", "snapshot"}
+        ),
+        vim.HostSystem: tuple(
+            p for p in probe.probe_paths()[vim.HostSystem] if p != "runtime.bootTime"
+        ),
+    }
+    rows = [
+        _vm("a", **{"guestHeartbeatStatus": _ABSENT, "snapshot": _ABSENT}),
+        _host("h", **{"runtime.bootTime": _ABSENT}),
+    ]
+    sample = probe.summarize(rows, paths)
+    probe.report("read1", rows, sample)
+    lines = set(capsys.readouterr().out.splitlines())
+    assert "read1 VirtualMachine guestHeartbeatStatus not_read" in lines
+    assert "read1 VirtualMachine snapshot not_read" in lines
+    assert "read1 HostSystem runtime.bootTime not_read" in lines
+    assert (
+        "read1 vm connection=connected power=poweredOn heartbeat=not_read count=1"
+        in lines
+    )
+    assert "read1 snapshot connection=connected returned=not_read count=1" in lines
+    assert (
+        "read1 host connection=connected maintenance=false boot_time=not_read count=1"
+        in lines
+    )
+    assert not any(
+        "heartbeat=absent" in line or "returned=absent" in line for line in lines
+    )
+    assert not any("boot_time=absent" in line for line in lines)
+
+
+def test_known_values_come_from_the_pyvmomi_enums():
+    assert "guestToolsBlacklisted" in probe._KNOWN["guest.toolsVersionStatus2"]
+    assert probe._KNOWN["runtime.powerState"] == {
+        "poweredOn",
+        "poweredOff",
+        "suspended",
+    }
+    assert probe._KNOWN["guestHeartbeatStatus"] == {"gray", "green", "yellow", "red"}
 
 
 def test_probe_main_reads_twice_and_prints_no_object_details(monkeypatch, capsys):
@@ -390,13 +514,15 @@ def test_probe_main_reads_twice_and_prints_no_object_details(monkeypatch, capsys
     assert probe.main(["secret-vcenter-name"]) == 0
     find.assert_called_once_with("secret-vcenter-name", settings)
     assert connect.call_args.kwargs["host"] == "secret-host.example"
-    pause.assert_called_once_with(300)
+    # 既定は 3 回読み、間の 300 秒は 60 秒ずつ待ち、その間にセッションを保つ。
+    assert [c.args for c in pause.call_args_list] == [(60,)] * 10
+    assert connection.CurrentTime.call_count == 8
     disconnect.assert_called_once_with(connection)
     assert set(checked) == {
         path for paths in probe.probe_paths().values() for path in paths
     }
     # 拒まれたパスは全体の読み取りから外す。
-    assert len(full_reads) == 2
+    assert len(full_reads) == 3
     assert "guestHeartbeatStatus" not in full_reads[0][vim.VirtualMachine]
     assert full_reads[0][vim.HostSystem] == HOST_STATE_PATHS
 
@@ -410,14 +536,24 @@ def test_probe_main_reads_twice_and_prints_no_object_details(monkeypatch, capsys
     )
     assert any(line.startswith("read1 seconds=") for line in lines)
     assert any(line.startswith("read1 VirtualMachine objects=1 bytes=") for line in lines)
-    assert any(line.startswith("read2 HostSystem objects=1 bytes=") for line in lines)
-    assert "changed host.boot count=1" in lines
+    assert any(line.startswith("read3 HostSystem objects=1 bytes=") for line in lines)
+    assert "read1 VirtualMachine guestHeartbeatStatus not_read" in lines
+    assert "read2->read3 changed host.boot.value count=1" in lines
+    assert "adjacent host.boot diff_seconds max=1 values=1,1" in lines
+    assert "first_last read1->read3 host.boot diff_seconds max=2 values=2" in lines
 
     pause.reset_mock()
     full_reads.clear()
-    assert probe.main(["secret-vcenter-name", "--interval-seconds", "0"]) == 0
-    pause.assert_called_once_with(0)
+    argv = ["secret-vcenter-name", "--interval-seconds", "0", "--reads", "2"]
+    assert probe.main(argv) == 0
+    pause.assert_not_called()
     assert len(full_reads) == 2
+
+    pause.reset_mock()
+    full_reads.clear()
+    argv = ["secret-vcenter-name", "--interval-seconds", "90", "--reads", "2"]
+    assert probe.main(argv) == 0
+    assert [c.args for c in pause.call_args_list] == [(60,), (30,)]
 
     pause.reset_mock()
     full_reads.clear()
@@ -429,14 +565,58 @@ def test_probe_main_reads_twice_and_prints_no_object_details(monkeypatch, capsys
     assert "read2" not in out and "changed" not in out
 
 
-def test_probe_rejects_negative_interval(capsys):
+def test_probe_rejects_negative_interval_and_too_few_reads(capsys):
+    for argv, message in (
+        (["x", "--interval-seconds", "-1"], "0 以上"),
+        (["x", "--reads", "1"], "2 以上"),
+    ):
+        try:
+            probe.main(argv)
+        except SystemExit as exc:
+            assert exc.code == 2
+        else:
+            raise AssertionError(f"受け付けた: {argv}")
+        assert message in capsys.readouterr().err
+
+
+def test_help_says_how_long_the_default_takes(capsys):
     try:
-        probe.main(["x", "--interval-seconds", "-1"])
+        probe.main(["--help"])
     except SystemExit as exc:
-        assert exc.code == 2
-    else:
-        raise AssertionError("負の間隔を受け付けた")
-    assert "0 以上" in capsys.readouterr().err
+        assert exc.code == 0
+    assert "10 分" in capsys.readouterr().out
+
+
+def test_check_paths_stops_on_errors_other_than_rejected_paths(monkeypatch, capsys):
+    async def lookup(*_):
+        return VCenter(host="hidden", username="hidden", password="hidden")
+
+    connection = Mock()
+    disconnect = Mock()
+    monkeypatch.setattr(probe, "_find_vcenter", lookup)
+    monkeypatch.setattr(
+        _probe_vcenter, "connect_vcenter", Mock(return_value=connection)
+    )
+    monkeypatch.setattr(probe, "disconnect", disconnect)
+    monkeypatch.setattr(probe, "sleep", Mock())
+    calls = []
+
+    def overview(target, paths, **kwargs):
+        calls.append(paths)
+        if len(calls) == 2:
+            raise vmodl.fault.InvalidType(argument="hidden")
+        if len(calls) == 3:
+            raise vim.fault.NotAuthenticated()
+        return [], datetime.now(UTC)
+
+    monkeypatch.setattr(probe, "read_overview", overview)
+    assert probe.main(["hidden"]) == 1
+    assert len(calls) == 3
+    disconnect.assert_called_once_with(connection)
+    captured = capsys.readouterr()
+    assert captured.err == "vim.fault.NotAuthenticated\n"
+    assert "vmodl.fault.InvalidType" in captured.out
+    assert "hidden" not in captured.out + captured.err
 
 
 def test_probe_prints_only_type_when_connection_fails(monkeypatch, capsys):

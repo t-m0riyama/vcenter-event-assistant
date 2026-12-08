@@ -354,14 +354,19 @@ uv run python scripts/probe_collector.py builtin.vcenter.host_quickstats lab-vce
 
 ```bash
 uv run --project <worktree> python <worktree>/scripts/probe_entity_state.py '<vCenter 名>'
-uv run --project <worktree> python <worktree>/scripts/probe_entity_state.py '<vCenter 名>' --interval-seconds 60
+uv run --project <worktree> python <worktree>/scripts/probe_entity_state.py '<vCenter 名>' --reads 4 --interval-seconds 60
 uv run --project <worktree> python <worktree>/scripts/probe_entity_state.py '<vCenter 名>' --once
 ```
 
-- パスを 1 つずつ読み、受け付けられたか（拒まれたら例外の型）と、propSet・missingSet・どちらにも無い・None・空の配列の件数を表示する（行の頭は `path`）。全体の読み取りは、受け付けられたパスだけで行う。
-- 全体を 2 回読み（間隔は `--interval-seconds`、既定 300 秒。0 なら待たずに 2 回）、回ごとに時間、種類ごとの件数と大きさ（バイト）、パスごとの返り方、接続と電源の状態ごとのハートビート・Tools・`guest.guestState` の値の件数、`toolsVersionStatus2` の分布、`guest.guestState` と並べた `guest.toolsRunningStatus` の返り方、スナップショットの返り方と件数、ホストの状態の件数を表示する（行の頭は `read1`・`read2`）。
-- 2 回の差として、電源が変わった VM と変わらなかった VM に分けたハートビートと Tools の変化の件数と値の移り、スナップショットの数の変化、`bootTime` が変わったホストの数と差の秒数を表示する（行の頭は `changed`・`transition`・`host.boot`）。`--once` は 1 回だけ読み、差を比べない。
-- 値は既知の列挙値だけを表示し、ほかは `other` にまとめる。対象の名前、moid、スナップショットの名前、ホスト名は表示しない。DB は読み取り専用で開き、vCenter にも書き込まない。
+既定では 300 秒おきに 3 回読むので、終わるまで約 10 分かかる。待ちの間は 60 秒ごとに `CurrentTime` を呼んでセッションを保つ。Ctrl-C で止めると終了コード 130 で終わる。
+
+- パスを 1 つずつ読み、受け付けられたか（拒まれたら例外の型）と、propSet・missingSet・どちらにも無い・None・空の配列の件数を表示する（行の頭は `path`）。拒まれたとみなすのは `InvalidProperty` と `InvalidType` だけで、ほかの例外（タイムアウトやセッションの切れなど）では型の名前だけを出して終了コード 1 で止まる。全体の読み取りは、受け付けられたパスだけで行い、拒まれたパスは集計の行に `not_read` と出す。`path` の行はテンプレートを含み、全体の読み取りの行（`read1` など）はテンプレートを除く（件数は `templates=` に出す）。
+- 全体を `--reads` 回（既定 3、最小 2）、`--interval-seconds`（既定 300 秒。0 なら待たない）おきに読む。回ごとに時間、種類ごとの件数と大きさ、パスごとの返り方、接続と電源の状態ごとのハートビート・Tools・`guest.guestState` の値の件数、`toolsVersionStatus2` の分布、`guest.guestState` と並べた `guest.toolsRunningStatus` の返り方、スナップショットの返り方と件数、ホストの状態の件数を表示する（行の頭は `read1`・`read2`…）。スナップショットの `returned=zero_nodes` は、SnapshotInfo はあるが節が 0 の場合で、パスの行の `empty_array`（空の配列）とは別である。
+- `bytes=` は SOAP の通信量ではなく、読んだ値を JSON にした大きさの目安である。`seconds=` には、道具だけが読む `guest.guestState` の分も入る。
+- 読む権限が無い対象は、vCenter が結果に入れないため黙って抜ける。`objects=` の件数を、vCenter の画面で見える数と比べて確かめる。
+- 隣どうしの読み取りの差として（行の頭は `read1->read2` など）、電源が変わった VM と変わらなかった VM に分けたハートビート・Tools の動作・Tools の版の変化の件数と値の移り、スナップショットの数の変化、`bootTime` の変化を表示する。`bootTime` は、値どうしの変化（`host.boot.value`、差の秒数つき）と、返り方の変化（`host.boot.returned`、値と None の入れ替わりなど）を分ける。
+- 3 回以上読んだときは、変わった後に次の回で元の値に戻った（A→B→A）件数を、キーごと・電源の変化の有無ごとに表示する（行の頭は `reverted`）。`bootTime` の差の秒数は、すべての隣どうしから集めたもの（`adjacent`）と、最初と最後の差（`first_last`）を表示する。`--once` は 1 回だけ読み、差を比べない。
+- 値は pyVmomi の列挙にある値だけを表示し、ほかは `other` にまとめる。対象の名前、moid、スナップショットの名前、ホスト名は表示しない。DB は読み取り専用で開き、vCenter にも書き込まない。
 - 「スナップショットが無い VM の `snapshot` が 0 件として返るか」を確かめるときは、スナップショットを 1 つ作る前と消した後に `--once` で流し、`snapshot` の返り方の件数を比べる。
 - 道具は、本体と共有するパスの一覧（`src/vcenter_event_assistant/collectors/entity_state.py`）に加えて、道具だけで `guest.guestState` を読む。
 
