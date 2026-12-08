@@ -25,6 +25,8 @@ export type MetricTargetOption = { readonly moid: string; readonly name: string 
 export type MetricTargetChoice = {
   readonly status: 'needs-vcenter' | 'unsupported-metric' | 'ready'
   readonly options: readonly MetricTargetOption[]
+  /** 候補を作った点が表示の上限で切れていた（候補は一部だけ）。 */
+  readonly partial?: boolean
 }
 
 /** 指標のキーから、絞れる対象の種類。絞れない指標は null。 */

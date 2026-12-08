@@ -92,13 +92,17 @@ export function MetricsToolbar({
       <label>
         対象
         {/*
-          選べないときは押せなくし、理由を選択肢の文で示す（欄の幅と高さを変えない）。候補は同じ名前を moid で見分ける。
+          選べないときは理由を選択肢の文で示す（欄の幅と高さを変えない）。理由が読み上げられるよう、disabled にはせず
+          （Tab の順から外れる）aria-disabled にする。選択肢は値の空の理由 1 つだけなので、選んでも何も起きない。
+          候補は同じ名前を moid で見分ける。点が表示の上限で切れていれば、末尾に選べない一言を添える。
         */}
         <select
           className="toolbar__target-select"
           value={targetChoice.status === 'ready' ? (selectedTarget?.moid ?? '') : ''}
-          disabled={targetChoice.status !== 'ready'}
-          onChange={(e) => onSelectTarget(e.target.value)}
+          aria-disabled={targetChoice.status !== 'ready' ? true : undefined}
+          onChange={(e) => {
+            if (targetChoice.status === 'ready') onSelectTarget(e.target.value)
+          }}
         >
           {targetChoice.status === 'needs-vcenter' ? (
             <option value="">vCenter を選ぶと選べます</option>
@@ -112,6 +116,7 @@ export function MetricsToolbar({
                   {o.name}（{o.moid}）
                 </option>
               ))}
+              {targetChoice.partial && <option value="" disabled>候補は一部です（期間を短くすると増えます）</option>}
             </>
           )}
         </select>

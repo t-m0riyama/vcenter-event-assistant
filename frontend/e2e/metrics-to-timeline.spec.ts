@@ -53,17 +53,21 @@ test('ホストを選んで最大値の時刻のリンクを Enter で開くと�
   await openMainTab(page, 'グラフ')
 
   const panel = page.locator('.panel', { has: page.locator('.toolbar__metric-select') }).filter({ visible: true })
-  const target = panel.getByRole('combobox', { name: '対象' })
-  await expect(target).toBeDisabled()
+  const target = panel.getByRole('combobox', { name: '対象', exact: true })
+  // 選べない間も、理由が読み上げられるよう Tab で届く（disabled にせず aria-disabled）
+  await expect(target).toHaveAttribute('aria-disabled', 'true')
+  await expect(target).toBeEnabled()
+  await target.focus()
+  await expect(target).toBeFocused()
   await expect(target.locator('option:checked')).toHaveText('vCenter を選ぶと選べます')
 
-  await panel.getByRole('combobox', { name: 'vCenter' }).selectOption(VC)
-  await panel.getByRole('combobox', { name: 'メトリクスキー' }).selectOption(METRIC)
-  await expect(target).toBeEnabled()
+  await panel.getByRole('combobox', { name: 'vCenter', exact: true }).selectOption(VC)
+  await panel.getByRole('combobox', { name: 'メトリクスキー', exact: true }).selectOption(METRIC)
+  await expect(target).not.toHaveAttribute('aria-disabled')
   await expect(target.locator('option')).toHaveText(['すべて', 'esx-01（host-1）', 'esx-02（host-2）'])
   await target.selectOption('host-1')
 
-  const times = panel.getByRole('group', { name: 'グラフの時刻' })
+  const times = panel.getByRole('group', { name: 'グラフの時刻', exact: true })
   await expect(times).toContainText('esx-01')
   const link = times.getByRole('link', { name: /^最大値の時刻（.+）のタイムライン$/ })
   await link.focus()

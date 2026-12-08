@@ -98,20 +98,38 @@ describe('MetricsToolbar の「タイムラインの条件を使う」（Issue #
 })
 
 describe('MetricsToolbar の対象の欄（Issue #548）', () => {
-  it('vCenter が「すべて」なら押せず、理由を選択肢の文で示す', () => {
-    renderToolbar(['host.cpu.usage_pct'], 'host.cpu.usage_pct')
+  it.each([
+    ['vCenter が「すべて」', { status: 'needs-vcenter', options: [] }, 'vCenter を選ぶと選べます'],
+    ['VM・ホスト以外の指標', { status: 'unsupported-metric', options: [] }, 'この指標では選べません'],
+  ] as const)('%sなら選べず、理由を選択肢の文で示す。キーボードで届くよう disabled にはせず aria-disabled にする', (_, choice, reason) => {
+    const onSelect = vi.fn()
+    renderToolbar(['host.cpu.usage_pct'], 'host.cpu.usage_pct', vi.fn(), undefined, { choice, onSelect })
     const select = screen.getByRole('combobox', { name: '対象' })
-    expect(select).toBeDisabled()
-    expect(within(select).getByRole('option', { selected: true })).toHaveTextContent('vCenter を選ぶと選べます')
+    expect(select).not.toBeDisabled()
+    expect(select).toHaveAttribute('aria-disabled', 'true')
+    select.focus()
+    expect(select).toHaveFocus()
+    // 選択肢は理由の 1 つだけ（値は空）なので、選んでも何も起きない
+    expect(within(select).getAllByRole('option').map((o) => [o.textContent, (o as HTMLOptionElement).value])).toEqual([[reason, '']])
+    fireEvent.change(select, { target: { value: '' } })
+    expect(onSelect).not.toHaveBeenCalled()
   })
 
-  it('VM・ホスト以外の指標では押せず、理由を選択肢の文で示す', () => {
-    renderToolbar(['datastore.space.used_pct'], 'datastore.space.used_pct', vi.fn(), undefined, {
-      choice: { status: 'unsupported-metric', options: [] },
+  it('候補が表示の上限で切れているときは、末尾に選べない一言を添える', () => {
+    renderToolbar(['host.cpu.usage_pct'], 'host.cpu.usage_pct', vi.fn(), undefined, {
+      choice: { status: 'ready', options: [{ moid: 'host-1', name: 'esx' }], partial: true },
     })
     const select = screen.getByRole('combobox', { name: '対象' })
-    expect(select).toBeDisabled()
-    expect(within(select).getByRole('option', { selected: true })).toHaveTextContent('この指標では選べません')
+    const options = within(select).getAllByRole('option') as HTMLOptionElement[]
+    expect(options.map((o) => o.textContent)).toEqual(['すべて', 'esx（host-1）', '候補は一部です（期間を短くすると増えます）'])
+    expect(options.at(-1)).toBeDisabled()
+  })
+
+  it('候補が切れていなければ、一言を添えない', () => {
+    renderToolbar(['host.cpu.usage_pct'], 'host.cpu.usage_pct', vi.fn(), undefined, {
+      choice: { status: 'ready', options: [{ moid: 'host-1', name: 'esx' }] },
+    })
+    expect(screen.queryByRole('option', { name: /候補は一部/ })).toBeNull()
   })
 
   it('候補は名前と moid で見分け、選ぶと moid を渡す。「すべて」で外す', () => {
@@ -123,6 +141,7 @@ describe('MetricsToolbar の対象の欄（Issue #548）', () => {
     })
     const select = screen.getByRole('combobox', { name: '対象' })
     expect(select).toBeEnabled()
+    expect(select).not.toHaveAttribute('aria-disabled')
     expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['すべて', 'esx（host-1）', 'esx（host-2）'])
     expect(select).toHaveValue('host-2')
     fireEvent.change(select, { target: { value: 'host-1' } })

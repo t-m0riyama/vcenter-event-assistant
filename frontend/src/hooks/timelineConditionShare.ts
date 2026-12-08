@@ -106,6 +106,12 @@ export type TimelineCopyResult = {
   readonly notCopied: readonly string[]
   /** 必要なときだけ添える短い一言（句点なし）。外した絞り込み・写し方の違いなど。 */
   readonly notes?: readonly string[]
+  /**
+   * 写した結果が読み込みのあとで決まるとき（グラフで vCenter が替わり、指標を選び直すまで対象を保てるか分からない
+   * など）の、決まった結果。ボタンは決まったら知らせを直す。写したあとで外した項目は、`notCopied` と理由の `notes` の
+   * 両方で言う。
+   */
+  readonly settled?: Promise<TimelineCopyResult>
 }
 
 /** 知らせに出す対象の名前。長い名前で知らせが折り返さないよう、ログの絞り込みの要約と同じく 18 文字までにする。 */

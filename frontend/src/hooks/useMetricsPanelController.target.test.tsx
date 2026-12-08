@@ -17,21 +17,33 @@ const HOST_METRIC = 'host.cpu.usage_pct'
 const HOST_MEM = 'host.mem.usage_pct'
 const VM_METRIC = 'vm.cpu.ready_pct'
 const DS_METRIC = 'datastore.space.used_pct'
+/** ホストが別の vCenter（候補の入れ替わりを確かめる）。 */
+const VC_B = '00000000-0000-4000-8000-00000000000b'
+
+/** 応答を変えるための値（テストごとに戻す）。 */
+let emptyMetrics = new Set<string>()
+let extraTotal = 0
+let minuteShift = 0
 
 function seriesFor(params: URLSearchParams) {
   const metric = params.get('metric_key')!
   const vcenterId = params.get('vcenter_id') ?? VC
+  if (emptyMetrics.has(metric)) return { points: [], total: 0 }
+  // 系列ごとに値を変える（隠した系列を最大値から外すことを見分ける）
   const entities = metric.startsWith('vm.')
-    ? [['vm-42', 'web-01'], ['vm-7', 'db-01']]
-    : metric.startsWith('host.') ? [['host-2', 'esx-02'], ['host-1', 'esx-01']] : [['datastore-1', 'ds-01']]
+    ? [['vm-42', 'web-01', 0], ['vm-7', 'db-01', 0]]
+    : metric.startsWith('host.')
+      ? vcenterId === VC_B ? [['host-5', 'esx-05', 0]] : [['host-2', 'esx-02', 0], ['host-1', 'esx-01', 10]]
+      : [['datastore-1', 'ds-01', 0]]
   const moid = params.get('entity_moid')
   const points = entities
     .filter(([m]) => !moid || m === moid)
-    .flatMap(([m, name]) => [0, 5].map((minute) => ({
-      sampled_at: `2026-12-08T01:0${minute}:00Z`, value: minute + 1, entity_name: name, entity_moid: m,
+    .flatMap(([m, name, offset]) => [0, 5].map((minute) => ({
+      sampled_at: `2026-12-08T01:${String(minute + minuteShift).padStart(2, '0')}:00Z`,
+      value: minute + 1 + Number(offset), entity_name: name, entity_moid: m,
       metric_key: metric, vcenter_id: vcenterId, collector_id: 'vcenter',
     })))
-  return { points, total: points.length }
+  return { points, total: points.length + extraTotal }
 }
 
 function wrapper({ children }: { children: ReactNode }) {
@@ -43,11 +55,14 @@ const lastParams = () => new URL(metricRequests().at(-1)!, 'http://test').search
 
 beforeEach(() => {
   localStorage.setItem('vea.displayTimeZone', 'UTC')
+  emptyMetrics = new Set()
+  extraTotal = 0
+  minuteShift = 0
   vi.mocked(apiGet).mockReset().mockImplementation(async (path) => {
     if (path.startsWith('/api/metrics/keys')) return { metric_keys: [HOST_METRIC, HOST_MEM, VM_METRIC, DS_METRIC] }
     if (path.startsWith('/api/metrics?')) return seriesFor(new URL(path, 'http://test').searchParams)
     if (path.startsWith('/api/events/event-types')) return { event_types: [] }
-    if (path.startsWith('/api/vcenters')) return [{ id: VC, name: 'vc-a' }]
+    if (path.startsWith('/api/vcenters')) return [{ id: VC, name: 'vc-a' }, { id: VC_B, name: 'vc-b' }]
     return []
   })
 })
@@ -108,6 +123,34 @@ describe('グラフの対象の欄（Issue #548）', () => {
     await waitFor(() => expect(result.current.targetChoice.options.map((o) => o.moid)).toEqual(['vm-7', 'vm-42']))
   })
 
+  it('同じ種類のほかの指標へ替えて点が 0 件なら、前の指標の候補を残さない', async () => {
+    emptyMetrics = new Set([HOST_MEM])
+    const { result } = await ready()
+    await waitFor(() => expect(result.current.targetChoice.options).toHaveLength(2))
+    act(() => result.current.setMetricKey(HOST_MEM))
+    await waitFor(() => expect(lastParams().get('metric_key')).toBe(HOST_MEM))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.targetChoice).toMatchObject({ status: 'ready', options: [] })
+  })
+
+  it('vCenter を替えると、替えた先の vCenter の候補に入れ替える', async () => {
+    const { result } = await ready()
+    await waitFor(() => expect(result.current.targetChoice.options.map((o) => o.moid)).toEqual(['host-1', 'host-2']))
+    act(() => result.current.setVcenterId(VC_B))
+    await waitFor(() => expect(lastParams().get('vcenter_id')).toBe(VC_B))
+    await waitFor(() => expect(result.current.targetChoice.options).toEqual([{ moid: 'host-5', name: 'esx-05' }]))
+  })
+
+  it('点が表示の上限で切れているときは、候補が一部だと示す', async () => {
+    const { result } = await ready()
+    await waitFor(() => expect(result.current.targetChoice.options).toHaveLength(2))
+    expect(result.current.targetChoice.partial).toBeFalsy()
+    extraTotal = 100
+    act(() => result.current.setMetricKey(HOST_MEM))
+    await waitFor(() => expect(result.current.metricTotal).toBe(104))
+    await waitFor(() => expect(result.current.targetChoice.partial).toBe(true))
+  })
+
   it('データストアの指標では選べない（対象の絞り込みは VM とホストだけ）', async () => {
     const { result } = await ready({ metric: DS_METRIC })
     expect(result.current.targetChoice).toEqual({ status: 'unsupported-metric', options: [] })
@@ -132,9 +175,14 @@ describe('グラフで選んだ時刻（Issue #548）', () => {
     const t = Date.parse('2026-12-08T01:05:00Z')
     act(() => result.current.pickTime(t))
     expect(result.current.pickedTimeMs).toBe(t)
+    const before = metricRequests().length
     act(() => result.current.runMetricsAutoRefresh())
+    await waitFor(() => expect(metricRequests()).toHaveLength(before + 1))
     await waitFor(() => expect(result.current.loading).toBe(false))
     expect(result.current.pickedTimeMs).toBe(t)
+    // 自動更新 1 回で、系列は 1 回だけ取りに行く
+    await new Promise((r) => setTimeout(r, 30))
+    expect(metricRequests()).toHaveLength(before + 1)
 
     act(() => result.current.setMetricKey(HOST_MEM))
     expect(result.current.pickedTimeMs).toBeNull()
@@ -169,9 +217,34 @@ describe('グラフで選んだ時刻（Issue #548）', () => {
     expect(hook.result.current.pickedTimeMs).toBeNull()
   })
 
-  it('最大値の時刻は、表示している系列の最大の点の時刻', async () => {
+  it('直近 N 時間の自動更新で X 軸の範囲が進み、選んだ時刻が範囲の外に出たら、選んだ時刻を外す', async () => {
+    const { result } = await ready()
+    const t = Date.parse('2026-12-08T01:00:00Z')
+    act(() => result.current.pickTime(t))
+    expect(result.current.pickedTimeMs).toBe(t)
+    // 点が 01:10〜01:15 に進む（01:00 は範囲の外）
+    minuteShift = 10
+    const before = metricRequests().length
+    act(() => result.current.runMetricsAutoRefresh())
+    await waitFor(() => expect(metricRequests()).toHaveLength(before + 1))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    await waitFor(() => expect(result.current.pickedTimeMs).toBeNull())
+    // 範囲が戻っても、外した時刻は戻さない
+    minuteShift = 0
+    act(() => result.current.runMetricsAutoRefresh())
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    await new Promise((r) => setTimeout(r, 30))
+    expect(result.current.pickedTimeMs).toBeNull()
+  })
+
+  it('最大値の時刻は、表示している系列の最大の点の時刻。隠した系列は使わない', async () => {
     const { result } = await ready()
     await waitFor(() => expect(result.current.chartPeak).not.toBeNull())
-    expect(result.current.chartPeak).toMatchObject({ tMs: Date.parse('2026-12-08T01:05:00Z'), value: 6 })
+    // esx-01（host-1）の 01:05 が 16 で最大
+    expect(result.current.chartPeak).toMatchObject({ tMs: Date.parse('2026-12-08T01:05:00Z'), value: 16 })
+    const host1 = result.current.chartModel.metricSeries.find((s) => s.moid === 'host-1')!
+    act(() => result.current.onMetricsLegendClick({ dataKey: host1.dataKey } as never))
+    await waitFor(() => expect(result.current.chartPeak).toMatchObject({ value: 6 }))
+    expect(result.current.chartPeak?.tMs).toBe(Date.parse('2026-12-08T01:05:00Z'))
   })
 })

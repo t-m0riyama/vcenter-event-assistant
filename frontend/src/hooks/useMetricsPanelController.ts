@@ -32,6 +32,7 @@ import { useMetricsExport } from './useMetricsExport'
 import {
   clearedTargetNote,
   timelineEndInclusive,
+  timelineEntityLabel,
   type SharedTimelineCondition,
   type TimelineCopyResult,
 } from './timelineConditionShare'
@@ -102,6 +103,7 @@ export function useMetricsPanelController(
     metricKeys,
     points,
     metricTotal,
+    pointsLoadedFor,
     loading,
     eventRateBuckets,
     eventSeriesLoading,
@@ -121,11 +123,11 @@ export function useMetricsPanelController(
 
   /**
    * グラフで選んだ時刻（Issue #548）。選んだときの vCenter・指標・対象を鍵に持ち、鍵が変わったら使わない。
-   * 期間は鍵に入れない（直近 N 時間の自動更新で期間が進んでも保つ）。利用者が期間を替えたときだけ外す。
+   * 期間は鍵に入れない（直近 N 時間の自動更新で期間が進んでも保つ）。利用者が期間を替えたときと、自動更新で
+   * X 軸の範囲の外に出たとき（下の `xDomain`）に外す。
    */
   const pickKey = JSON.stringify([vcenterId, metricKey, entityMoid])
   const [picked, setPicked] = useState<{ ms: number; key: string } | null>(null)
-  const pickedTimeMs = picked && picked.key === pickKey ? picked.ms : null
   const pickTime = useCallback((ms: number | null) => {
     setPicked(ms === null || !Number.isFinite(ms) ? null : { ms, key: pickKey })
   }, [pickKey, setPicked])
@@ -170,6 +172,15 @@ export function useMetricsPanelController(
   /** 「タイムラインの条件を使う」を押した回数。同じ条件でも系列を読み直すため、系列の取得の effect に混ぜる。 */
   const [timelineApplyNonce, setTimelineApplyNonce] = useState(0)
   /**
+   * vCenter を替えて対象を写したときの、まだ決まっていない結果（Issue #548）。系列の取得の effect が指標を選び直したら、
+   * 対象を保てたか（`result`）外したか（`dropped`）で `resolve` する。
+   */
+  const pendingCopyRef = useRef<{
+    result: TimelineCopyResult
+    dropped: TimelineCopyResult
+    resolve: (settled: TimelineCopyResult) => void
+  } | null>(null)
+  /**
    * タイムラインで読み込んでいる期間・vCenter・対象を写して読み込む（Issue #549）。
    * - 期間: タイムラインの端点で固定する（直近 N 時間の追従はやめる）。欄は分単位なので、始まりは分に切り捨て、
    *   終わりはタイムラインの終わり（含まない）の 1ms 前の分（その分の 59 秒まで）にする。
@@ -211,7 +222,28 @@ export function useMetricsPanelController(
     if (wasRolling) notes.push('期間を固定し、直近の自動の追従を止めました')
     // vCenter が替わると、その vCenter の指標の一覧から選び直す（今の指標が無ければ先頭）ので、同じときだけ言う
     if (sameVcenter && metricKey) notes.push('指標は今のまま')
-    return { copied, notCopied, notes }
+    const result: TimelineCopyResult = { copied, notCopied, notes }
+    if (sameVcenter || !copyTarget) {
+      pendingCopyRef.current = null
+      return result
+    }
+    // vCenter が替わると、指標を選び直してからでないと対象を保てるか分からない。選び直した指標の種類が違えば
+    // 系列の取得の effect が対象を外すので、そこで決まった結果を `settled` で返す
+    let resolve: (settled: TimelineCopyResult) => void = () => {}
+    const settled = new Promise<TimelineCopyResult>((r) => { resolve = r })
+    pendingCopyRef.current = {
+      result,
+      resolve,
+      dropped: {
+        copied: copied.filter((item) => item !== '対象'),
+        notCopied: [...notCopied, '対象'],
+        notes: [
+          ...notes,
+          `vCenter を替えて選び直した指標ではタイムラインの対象（${timelineEntityLabel(condition)}）を絞れないため、対象の絞り込みを外しました`,
+        ],
+      },
+    }
+    return { ...result, settled }
   }, [applyFixedRange, entityFilter, graphRangeFollowMode, invalidateSeriesCache, metricKey, vcenterId, setPicked])
 
   const clearEntityFilter = () => setEntityFilter(null)
@@ -225,35 +257,42 @@ export function useMetricsPanelController(
   }
 
   /**
-   * 対象の候補（Issue #548）。対象で絞っていないときに読み込んだ点から作り、絞っている間は前の候補を残す
-   * （ほかの対象へ切り替えられるように）。vCenter と対象の種類が同じ間だけ使う。
+   * 対象の候補（Issue #548）。対象で絞っていないときに、今の vCenter・指標で読み込んだ点から作る（点が 0 件なら
+   * 候補も空にする）。絞っている間は前の候補を残す（ほかの対象へ切り替えられるように）。vCenter と対象の種類が
+   * 同じ間だけ使う。点が表示の上限で切れていれば（条件一致の件数が点の数より多い）、候補は一部だと示す。
    */
   const targetKind = metricTargetKind(metricKey)
+  const loadedForCurrent = pointsLoadedFor?.vcenterId === vcenterId && pointsLoadedFor.metricKey === metricKey
   const freshCandidates = useMemo(
-    () => (vcenterId && targetKind && !entityMoid ? targetCandidatesFromPoints(points, { vcenterId, metricKey }) : null),
-    [points, vcenterId, metricKey, targetKind, entityMoid],
+    () => (vcenterId && targetKind && !entityMoid && loadedForCurrent
+      ? {
+          options: targetCandidatesFromPoints(points, { vcenterId, metricKey }) ?? [],
+          partial: metricTotal !== null && metricTotal > points.length,
+        }
+      : null),
+    [points, metricTotal, vcenterId, metricKey, targetKind, entityMoid, loadedForCurrent],
   )
   const [candidates, setCandidates] = useState<{
     vcenterId: string
     kind: MetricTargetKind
     options: MetricTargetOption[]
+    partial: boolean
+    /** 作った元（`freshCandidates`）。元が替わったときだけ置き換える。 */
+    source: object
   } | null>(null)
-  if (
-    freshCandidates && targetKind &&
-    (candidates?.vcenterId !== vcenterId || candidates.kind !== targetKind ||
-      JSON.stringify(candidates.options) !== JSON.stringify(freshCandidates))
-  ) {
-    setCandidates({ vcenterId, kind: targetKind, options: freshCandidates })
+  if (freshCandidates && targetKind && candidates?.source !== freshCandidates) {
+    setCandidates({ vcenterId, kind: targetKind, ...freshCandidates, source: freshCandidates })
   }
   const targetChoice = useMemo((): MetricTargetChoice => {
     if (!vcenterId && !entityFilter) return { status: 'needs-vcenter', options: [] }
     if (!targetKind && !entityFilter) return { status: 'unsupported-metric', options: [] }
-    const known = candidates && candidates.vcenterId === vcenterId && candidates.kind === targetKind ? candidates.options : []
+    const usable = candidates && candidates.vcenterId === vcenterId && candidates.kind === targetKind ? candidates : null
+    const known = usable?.options ?? []
     // タイムラインから写した対象などは、候補に無くても選んでいる対象として出す
     const options = entityFilter && !known.some((o) => o.moid === entityFilter.moid)
       ? [...known, { moid: entityFilter.moid, name: entityFilter.name }]
       : known
-    return { status: 'ready', options }
+    return usable?.partial ? { status: 'ready', options, partial: true } : { status: 'ready', options }
   }, [vcenterId, targetKind, entityFilter, candidates])
   const selectTarget = (moid: string) => {
     const option = moid ? targetChoice.options.find((o) => o.moid === moid) : undefined
@@ -290,12 +329,16 @@ export function useMetricsPanelController(
         if (generation !== seriesFetchEffectGenerationRef.current) return
         if (want) consumedPendingNonceRef.current = want.nonce
         setMetricKey(key)
+        const pendingCopy = pendingCopyRef.current
+        pendingCopyRef.current = null
         // 対象の絞り込みは同じ種類の指標と組で使う（`changeMetricKey` と同じ）。選び直した指標の種類が違えば
         // 対象を外し、外したあとの描画でもう一度読む（VM の moid で VM 以外の指標を取ると空のグラフになる）
         if (entityMoid && metricTargetKind(key) !== entityKind) {
+          pendingCopy?.resolve(pendingCopy.dropped)
           setEntityFilter(null)
           return
         }
+        pendingCopy?.resolve(pendingCopy.result)
       }
       const rangeKey = `${rangeParts.fromDate}|${rangeParts.fromTime}|${rangeParts.toDate}|${rangeParts.toTime}`
       const sig = { vcenterId, metricKey: key, rangeKey, entityMoid }
@@ -371,6 +414,28 @@ export function useMetricsPanelController(
       toMs: Date.parse(baselineRange.to),
     })
   }, [baselineBand, baselineRange, chart.chartModel, chart.chartData])
+  /**
+   * 選んだ時刻は、X 軸の範囲（表示する行の最初から最後まで）の中にある間だけ使う。直近 N 時間の自動更新で範囲が
+   * 進み、選んだ時刻が範囲の外に出たら、選んだ時刻（とタイムラインへのリンク）を外す。外した時刻は戻さない。
+   * 行が無い間（読み込み中・0 件）は決めない。
+   */
+  const xDomain = useMemo(() => {
+    if (chartDataWithBaseline.length === 0) return null
+    let min = Infinity
+    let max = -Infinity
+    for (const row of chartDataWithBaseline) {
+      if (row.tMs < min) min = row.tMs
+      if (row.tMs > max) max = row.tMs
+    }
+    return { min, max }
+  }, [chartDataWithBaseline])
+  const pickedForKey = picked && picked.key === pickKey ? picked.ms : null
+  if (pickedForKey !== null && xDomain && (pickedForKey < xDomain.min || pickedForKey > xDomain.max)) {
+    setPicked(null)
+  }
+  const pickedTimeMs = pickedForKey !== null && (!xDomain || (pickedForKey >= xDomain.min && pickedForKey <= xDomain.max))
+    ? pickedForKey
+    : null
   // 帯だけの行で X 軸が広がるので、軸の書式は帯を重ねた行から決め直す。
   const axisFormatOptions = useMemo(
     () => (chartDataWithBaseline === chart.chartData
