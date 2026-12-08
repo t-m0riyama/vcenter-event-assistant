@@ -71,6 +71,7 @@ class IncidentCreate(IncidentRequest):
     events: list[TimedSource] = Field(default_factory=list, max_length=MAX_LINK_REQUEST)
     alerts: list[TimedSource] = Field(default_factory=list, max_length=MAX_LINK_REQUEST)
     snapshot_ids: list[UUID] = Field(default_factory=list, max_length=MAX_LINK_REQUEST)
+    logs: list[TimedSource] = Field(default_factory=list, max_length=MAX_LINK_REQUEST)
 
 
 class IncidentPatch(IncidentRequest):
@@ -129,6 +130,7 @@ class IncidentListItem(IncidentRead):
     event_count: int
     alert_count: int
     snapshot_count: int
+    log_count: int
 
 
 class IncidentListResponse(BaseModel):
@@ -144,6 +146,7 @@ class IncidentListResponse(BaseModel):
                     event_count=row.event_count,
                     alert_count=row.alert_count,
                     snapshot_count=row.snapshot_count,
+                    log_count=row.log_count,
                 )
                 for row in page.items
             ],
@@ -211,6 +214,33 @@ class AlertLinkRead(BaseModel):
     source_exists: bool
 
 
+class LogLinkRead(BaseModel):
+    """紐付けたログの写し。``message`` は 2,000 文字までで、切り詰めたら ``message_truncated`` が真。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    incident_id: UUID
+    log_id: int
+    vcenter_id: UUID
+    vcenter_name: str
+    collector_id: str
+    source_id: str
+    log_kind: str
+    file_generation: str
+    byte_offset: int
+    host: str
+    severity: str | None
+    occurred_at: UtcDateTime | None
+    collected_at: UtcDateTime
+    effective_at: UtcDateTime
+    message: str
+    message_truncated: bool
+    added_by: str
+    added_at: UtcDateTime
+    source_exists: bool
+
+
 class SnapshotLinkRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -231,6 +261,7 @@ class IncidentDetail(IncidentRead):
     events: list[EventLinkRead]
     alerts: list[AlertLinkRead]
     snapshots: list[SnapshotLinkRead]
+    logs: list[LogLinkRead]
 
     @classmethod
     def from_details(cls, details: IncidentDetails) -> Self:
@@ -254,6 +285,10 @@ class IncidentDetail(IncidentRead):
                 )
                 for link_id, row, has_result in details.snapshots
             ],
+            logs=[
+                LogLinkRead.model_validate({**vars(row), "source_exists": exists})
+                for row, exists in details.logs
+            ],
         )
 
 
@@ -276,6 +311,7 @@ class CreateLinkResults(BaseModel):
     events: list[LinkResult]
     alerts: list[LinkResult]
     snapshots: list[LinkResult]
+    logs: list[LinkResult]
 
 
 class IncidentCreateResponse(BaseModel):
