@@ -158,6 +158,18 @@ Issue #564 の状態の記録は、構成の記録（`inventory_config_states`�
   - 画面は設定の vCenter の一覧の収集の状態に「状態の読み取り」を足しただけで、対象ごとの表示は Issue #553 で行う。構成と状態の読み取りの表示は `VCentersPanel.tsx` の `ReadStatus` を共有する。`state_enabled` の無い古い応答では、状態の読み取りの欄を出さない。
 - **後続の Issue のための制限:** 今の口では、「値は更新するが、見えない要素は消さない」観測（Issue #562 の軽い読み取り）と、「特定の対象を、見えない対象の削除から外す」こと（Issue #565 の `ServiceInstance`）を表せない。後続の PR で `apply_entity_states` に引数を足す。
 
+### インシデントのログの写し
+
+Issue #548 で、インシデントにログを紐付ける表 `incident_logs`（移行 `d548a1b2c3d4`）を足した。イベントの写し（`incident_events`）にならう。理由の正本は [インシデント記録の計画書](../plans/2026-11-25-incident-records.md) の 10 章である。
+
+- **外部キー:** インシデントへの外部キーだけを張り（`ON DELETE CASCADE`）、元の `log_records` と `vcenters` には張らない。ログは保持期間（`LOG_RETENTION_DAYS`、既定 7 日）で消えるが、写しは残る。インシデントを消すと（admin の削除、`INCIDENT_RETENTION_DAYS` による削除）、写しも消える。
+- **重複の判定:** `log_records` の自然キー（`uq_log_source_position` の列）に `incident_id` を加えた一意制約 `uq_incident_logs_source` で判定する。`log_records` は `sqlite_autoincrement` ではないので、SQLite では消えた行の id が別の行に使われることがある。`incident_logs` 自体は `sqlite_autoincrement` にする（ほかの紐付けの表と同じ）。
+- **時刻の確認:** `services/incidents.py` の `copy_log` は、要求の `occurred_at`（または範囲）を、NULL になりえない `effective_at` と比べる。`occurred_at` と比べると、時刻の書かれていないログを紐付けられないため。
+- **写す項目:** ホスト・重大度・ログの時刻（`occurred_at`）・取り込みの時刻（`collected_at`）・`effective_at`・本文・vCenter の名前と、元の行の位置。本文は `COPY_TEXT_LIMIT`（2,000 文字）で切り、`message_truncated` を立てる（イベントの写しには無い列。ログの本文は長い行が多く、切ったことを画面で示すため）。ログの型（`pattern_key`）は写さない。アプリ名と施設（syslog の facility）は `log_records` に列が無いので写さない。
+- **上限:** 1 件のインシデントに 500 件（`LINK_LIMITS`）。1 件はおよそ 8 KB（本文 2,000 文字を UTF-8 で 6 KB と、ホスト名などの列）なので、最大でおよそ 4 MB になる。
+- **紐付けの流れ:** ほかの紐付けと同じく `add_links` を通る（インシデントの行のロック、SAVEPOINT ごとの挿入、一意制約の違反は `already_linked`）。経過の自動の記録は `LINK_NAMES` の「ログ」を使う。
+- **出力とチャット:** 写しは LLM に渡さない。インシデント単位の調査資料はまだ無く、出力の方法は未決（計画書の 10 章）。
+
 ## 4. 依存関係（概略）
 
 ```mermaid

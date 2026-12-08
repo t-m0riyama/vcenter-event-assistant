@@ -222,6 +222,20 @@
 
 影響範囲は、収集アカウントで見えた範囲を示す。時刻は関係の変化を観測した時点を表す。管理対象が一時的に見えなくなり、その後また見えた場合は、見えなかった期間を管理対象の状態からは判定できない。
 
+### 2.8 インシデントのログの紐付け
+
+インシデントの API 全体の仕様は [インシデント記録の計画書](../plans/2026-11-25-incident-records.md) の 3 章にある。ログの紐付け（Issue #548）は、イベントの紐付けと同じ形で足した。
+
+- `POST /api/incidents/{id}/logs`（operator 以上）は、本文 `{"items": [{"id": <ログの id>, "occurred_at": "..."}]}` を受ける。1 回に 100 件まで、101 件以上と未知の項目は 422 を返す。`occurred_at` には、ログの一覧（`GET /api/logs`）が返す `effective_at` の文字列を、`Date` を通さずにそのまま送る。`occurred_at` の代わりに `occurred_from` と `occurred_to`（両端を含む）を送ってもよい。どちらも無い項目は 422 を返す。
+- 応答は `{"results": [{"id", "result", "link_id"}], "added": n}`。`result` は `added`・`already_linked`・`not_found`・`limit_exceeded` のどれかで、`link_id` は `added` と `already_linked` のときだけ入る。ログの行が無い（保持期間で消えた、vCenter を消した）とき、または時刻が合わないときは `not_found` になる。すでに紐付いたログは `already_linked` で、同じ行を二重には写さない。重複の判定は、ログの id ではなく元の行の位置（vCenter・コレクタ・ソース・ログの種類・ファイルの世代・バイト位置）で行う。
+- 1 件のインシデントに紐付けられるログは 500 件まで。インシデントが無いか、id が UUID として読めなければ 404。解決済みのインシデントにも紐付けられる（イベントと同じ）。
+- `DELETE /api/incidents/{id}/logs/{link_id}`（operator 以上）は紐付けと写しを消して 204 を返す。`link_id` がそのインシデントの紐付けでなければ 404。
+- 紐付けと解除は、経過に自動の記録（`kind: "link"`、「ログ 2 件を追加しました。」「ログ 1 件の紐付けを外しました。」）を残す。
+- `POST /api/incidents` は任意の `logs`（同じ形、100 件まで）も受け、応答の `link_results.logs` に ID ごとの結果を返す。
+- `GET /api/incidents/{id}` は `logs` に写しの一覧を、ログの `effective_at` の古い順に返す。各項目は `log_id`、元の行の位置（`vcenter_id`・`collector_id`・`source_id`・`log_kind`・`file_generation`・`byte_offset`）、写した時点の `vcenter_name`・`host`・`severity`・`occurred_at`（ログに書かれた時刻。無ければ `null`）・`collected_at`・`effective_at`・`message`、`message_truncated`、`added_by`・`added_at`、`source_exists`（元の行がまだあるか）を持つ。`message` は 2,000 文字で切り、切ったときは `message_truncated` が真になる。
+- `GET /api/incidents` の各項目は `log_count` を持つ。
+- 紐付けたログを調査資料に出す方法は未決（インシデント単位の出力がまだ無い。計画書の 10 章）。
+
 ## 3. 設定の要点（環境変数）
 
 設定は `settings.py` の `Settings` に集約されています。主な運用項目は次のとおりです。

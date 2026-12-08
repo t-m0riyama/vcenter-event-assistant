@@ -1166,6 +1166,44 @@ class IncidentAlert(Base):
     added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class IncidentLog(Base):
+    """紐付け時点のログの写し（Issue #548）。
+
+    元の ``log_records`` の行は保持期間（既定 7 日）で消えるので、外部キーを張らずに要点を写す。
+    重複は元の行の自然キー（``uq_log_source_position`` の列）で判定する。``log_records`` は
+    ``sqlite_autoincrement`` ではなく、SQLite では ID が再び使われることがあるため。
+    """
+
+    __tablename__ = "incident_logs"
+    __table_args__ = (
+        UniqueConstraint(
+            "incident_id", "vcenter_id", "collector_id", "source_id", "log_kind", "file_generation", "byte_offset",
+            name="uq_incident_logs_source",
+        ),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    incident_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("incidents.id", ondelete="CASCADE"), index=True)
+    log_id: Mapped[int] = mapped_column(Integer)
+    vcenter_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    vcenter_name: Mapped[str] = mapped_column(String(255))
+    collector_id: Mapped[str] = mapped_column(String(64))
+    source_id: Mapped[str] = mapped_column(String(128))
+    log_kind: Mapped[str] = mapped_column(String(64))
+    file_generation: Mapped[str] = mapped_column(String(128))
+    byte_offset: Mapped[int] = mapped_column(BigInteger)
+    host: Mapped[str] = mapped_column(String(512))
+    severity: Mapped[str | None] = mapped_column(String(64))
+    occurred_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    collected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    effective_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    message: Mapped[str] = mapped_column(Text)
+    message_truncated: Mapped[bool] = mapped_column(Boolean)
+    added_by: Mapped[str] = mapped_column(String(256))
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class IncidentSnapshot(Base):
     """インシデントと保存済みスナップショットの紐付け。"""
 

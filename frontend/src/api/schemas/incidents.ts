@@ -35,6 +35,7 @@ export const incidentCreateSchema = z.strictObject({
   events: timedSources.optional(),
   alerts: timedSources.optional(),
   snapshot_ids: snapshotIds.optional(),
+  logs: timedSources.optional(),
 })
 export const incidentPatchSchema = z.strictObject({
   ...optionalFields,
@@ -63,6 +64,8 @@ const incidentListItemSchema = incidentReadSchema.extend({
   event_count: integer,
   alert_count: integer,
   snapshot_count: integer,
+  // ログの紐付け（Issue #548）より前のサーバーの応答には無い。
+  log_count: integer.default(0),
 })
 export const incidentListSchema = z.object({ items: incidentListItemSchema.array(), total: integer })
 
@@ -112,6 +115,28 @@ const alertLinkSchema = copiedSourceSchema.extend({
   state: z.string(),
   context_key: z.string(),
 })
+const logLinkSchema = z.object({
+  id: integer,
+  incident_id: uuid,
+  log_id: integer,
+  vcenter_id: uuid,
+  vcenter_name: z.string(),
+  collector_id: z.string(),
+  source_id: z.string(),
+  log_kind: z.string(),
+  file_generation: z.string(),
+  byte_offset: integer,
+  host: z.string(),
+  severity: z.string().nullable(),
+  occurred_at: timestamp.nullable(),
+  collected_at: timestamp,
+  effective_at: timestamp,
+  message: z.string(),
+  message_truncated: z.boolean(),
+  added_by: z.string(),
+  added_at: timestamp,
+  source_exists: z.boolean(),
+})
 const snapshotLinkSchema = z.object({
   id: integer,
   snapshot_id: uuid,
@@ -129,6 +154,7 @@ export const incidentDetailSchema = incidentReadSchema.extend({
   events: eventLinkSchema.array(),
   alerts: alertLinkSchema.array(),
   snapshots: snapshotLinkSchema.array(),
+  logs: logLinkSchema.array().default([]),
 })
 
 const linkResultSchema = z.object({
@@ -143,6 +169,7 @@ export const incidentCreateResponseSchema = z.object({
     events: linkResultSchema.array(),
     alerts: linkResultSchema.array(),
     snapshots: linkResultSchema.array(),
+    logs: linkResultSchema.array().default([]),
   }),
 })
 
@@ -154,3 +181,4 @@ export type IncidentCreate = z.infer<typeof incidentCreateSchema>
 export type IncidentPatch = z.infer<typeof incidentPatchSchema>
 export type TimedIncidentSource = z.infer<typeof timedIncidentSourceSchema>
 export type IncidentLinkResult = z.infer<typeof linkResultSchema>
+export type IncidentLogLink = z.infer<typeof logLinkSchema>

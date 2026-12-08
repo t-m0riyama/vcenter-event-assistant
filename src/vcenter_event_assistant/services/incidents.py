@@ -25,8 +25,10 @@ from vcenter_event_assistant.db.models import (
     IncidentDiagnosticRun,
     IncidentEntry,
     IncidentEvent,
+    IncidentLog,
     IncidentSnapshot,
     IncidentTimelineManualSnapshot,
+    LogRecord,
     VCenter,
 )
 from vcenter_event_assistant.services.alert_history_read import resolve_alert_history_targets
@@ -34,8 +36,8 @@ from vcenter_event_assistant.services.sql_like import contains_case_insensitive
 
 MAX_NOTES = 1000
 COPY_TEXT_LIMIT = 2000
-Link = IncidentEvent | IncidentAlert | IncidentSnapshot
-LinkModel = type[IncidentEvent] | type[IncidentAlert] | type[IncidentSnapshot]
+Link = IncidentEvent | IncidentAlert | IncidentSnapshot | IncidentLog
+LinkModel = type[IncidentEvent] | type[IncidentAlert] | type[IncidentSnapshot] | type[IncidentLog]
 IncidentStatus = Literal["open", "monitoring", "resolved"]
 LinkOutcome = Literal["added", "already_linked", "not_found", "no_result", "limit_exceeded"]
 
@@ -69,6 +71,7 @@ class IncidentListRow:
     event_count: int
     alert_count: int
     snapshot_count: int
+    log_count: int
 
 
 @dataclass(frozen=True)
@@ -85,16 +88,20 @@ class IncidentDetails:
     events: Sequence[tuple[IncidentEvent, bool]]
     alerts: Sequence[tuple[IncidentAlert, bool]]
     snapshots: Sequence[tuple[int, IncidentTimelineManualSnapshot, bool]]
+    logs: Sequence[tuple[IncidentLog, bool]]
 
 
-LINK_LIMITS: dict[LinkModel, int] = {IncidentEvent: 500, IncidentAlert: 200, IncidentSnapshot: 10}
+# ログの写しは 1 件おおよそ 8 KB（本文 2,000 文字とホスト名など）で、イベントと同じ 500 件にそろえる。
+LINK_LIMITS: dict[LinkModel, int] = {IncidentEvent: 500, IncidentAlert: 200, IncidentSnapshot: 10, IncidentLog: 500}
+LOG_SOURCE_KEY_FIELDS = ("vcenter_id", "collector_id", "source_id", "log_kind", "file_generation", "byte_offset")
 LINK_KEY_FIELDS: dict[LinkModel, tuple[str, ...]] = {
     IncidentEvent: ("vcenter_id", "collector_id", "vmware_key"),
     IncidentAlert: ("alert_history_id", "occurred_at"),
     IncidentSnapshot: ("snapshot_id",),
+    IncidentLog: LOG_SOURCE_KEY_FIELDS,
 }
 LINK_NAMES: dict[LinkModel, str] = {
-    IncidentEvent: "イベント", IncidentAlert: "通知", IncidentSnapshot: "スナップショット",
+    IncidentEvent: "イベント", IncidentAlert: "通知", IncidentSnapshot: "スナップショット", IncidentLog: "ログ",
 }
 CHANGE_LABELS = {
     "title": "件名", "status": "状態", "level": "重大度", "assignee": "担当", "summary": "要約",
@@ -121,7 +128,7 @@ async def list_incidents(
     ids = [row.id for row in incidents]
     counts: dict[LinkModel, dict[UUID, int]] = {}
     if ids:
-        for model in (IncidentEvent, IncidentAlert, IncidentSnapshot):
+        for model in (IncidentEvent, IncidentAlert, IncidentSnapshot, IncidentLog):
             result = await session.execute(
                 select(model.incident_id, func.count()).where(model.incident_id.in_(ids)).group_by(model.incident_id)
             )
@@ -134,6 +141,7 @@ async def list_incidents(
                 event_count=counts[IncidentEvent].get(row.id, 0),
                 alert_count=counts[IncidentAlert].get(row.id, 0),
                 snapshot_count=counts[IncidentSnapshot].get(row.id, 0),
+                log_count=counts[IncidentLog].get(row.id, 0),
             )
             for row in incidents
         ],
@@ -180,6 +188,13 @@ async def read_incident_detail(session: AsyncSession, incident: Incident) -> Inc
         .where(IncidentSnapshot.incident_id == incident.id)
         .order_by(IncidentSnapshot.id)
     )
+    log_exists = select(LogRecord.id).where(
+        *(getattr(LogRecord, field) == getattr(IncidentLog, field) for field in LOG_SOURCE_KEY_FIELDS),
+    ).exists()
+    logs = await session.execute(
+        select(IncidentLog, log_exists).where(IncidentLog.incident_id == incident.id)
+        .order_by(IncidentLog.effective_at, IncidentLog.id)
+    )
     diagnostic_runs = await session.scalars(
         select(IncidentDiagnosticRun)
         .options(
@@ -199,6 +214,7 @@ async def read_incident_detail(session: AsyncSession, incident: Incident) -> Inc
             for row in alerts
         ],
         snapshots=snapshots.tuples().all(),
+        logs=logs.tuples().all(),
     )
 
 
@@ -283,6 +299,28 @@ async def copy_event(session: AsyncSession, source: TimedSource) -> IncidentEven
         notable_score=event.notable_score, entity_type=event.entity_type, entity_name=event.entity_name,
         entity_moid=event.entity_moid, user_name=event.user_name, message=event.message[:COPY_TEXT_LIMIT],
         user_comment=event.user_comment[:COPY_TEXT_LIMIT] if event.user_comment is not None else None,
+    )
+
+
+async def copy_log(session: AsyncSession, source: TimedSource) -> IncidentLog | LinkOutcome:
+    """ログの行の要点を写す。時刻の確認は、NULL にならない ``effective_at`` と比べる。"""
+    row = (await session.execute(
+        select(LogRecord, VCenter.name).join(VCenter, VCenter.id == LogRecord.vcenter_id)
+        .where(LogRecord.id == source.id)
+    )).tuples().one_or_none()
+    if row is None:
+        return "not_found"
+    log, vcenter_name = row
+    effective_at = as_utc(log.effective_at)
+    if not source.matches(effective_at):
+        return "not_found"
+    return IncidentLog(
+        log_id=log.id, vcenter_id=log.vcenter_id, vcenter_name=vcenter_name, collector_id=log.collector_id,
+        source_id=log.source_id, log_kind=log.log_kind, file_generation=log.file_generation,
+        byte_offset=log.byte_offset, host=log.host, severity=log.severity,
+        occurred_at=as_utc(log.occurred_at) if log.occurred_at is not None else None,
+        collected_at=as_utc(log.collected_at), effective_at=effective_at,
+        message=log.message[:COPY_TEXT_LIMIT], message_truncated=len(log.message) > COPY_TEXT_LIMIT,
     )
 
 
