@@ -661,3 +661,26 @@ def test_tls_der_from_vcsim_like_dates_is_aware_utc():
 )
 def test_evaluation_is_decided_by_eval_in_the_edition_key(edition, expected) -> None:
     assert reader.is_evaluation_edition(edition) is expected
+
+
+def test_vcenter_read_skips_the_unassigned_count_when_the_query_used_up_the_limit(monkeypatch):
+    """割り当ての問い合わせが上限を使い切ったら、止められない次の呼び出し（未割り当ての数）は始めない。"""
+    clock = {"now": 100.0}
+    monkeypatch.setattr(reader, "monotonic", lambda: clock["now"])
+    owned_calls = []
+
+    def query(content):
+        clock["now"] = 200.0  # 問い合わせのあいだに上限（150）を過ぎる
+        return [assignment("instance", "vcsa")]
+
+    def owned(content):
+        owned_calls.append(1)
+        return [license_info()]
+
+    read = VCenterRead(query_licenses=query, peer_not_after=lambda content: None, owned_licenses=owned)
+    outcome = read.read(Obj(about=Obj(instanceUuid="instance")), {}, deadline=150.0)
+    assert owned_calls == []
+    patch = outcome.patches[VCENTER_MOID]
+    # 読めた割り当ては捨てない。未割り当ての数だけ不明（None）にする。
+    assert patch.values["vcenter.licenses", ""]["unassigned"] is None
+    assert {element for key, element in patch.values if key == "vcenter.license"} == {"instance"}

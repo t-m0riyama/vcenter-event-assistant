@@ -1992,7 +1992,7 @@ class VCenterRead:
 
     ライセンスの読み取りの実際の呼び出しは 3 つ（``licenseAssignmentManager`` の読み取り・
     ``QueryAssignedLicenses``・未割り当ての数のための ``licenses`` の読み取り）で、どれも途中で止められない。
-    締め切りは呼ぶ前にだけ確かめる。vCenter ごとに 1 回なので、ホストごとに N 回呼ぶ時刻より前に置く
+    締め切りは呼ぶ前にだけ確かめる（割り当ての問い合わせの前と、未割り当ての数の読み取りの前）。vCenter ごとに 1 回なので、ホストごとに N 回呼ぶ時刻より前に置く
     （止まったときの巻き添えは時刻だけ）。失敗は警告にして、そのキーを持ち越す。
     割り当てが 0 件で返った回は、``vcenter.license`` を要素の無いまま観測したことにする。1 回目は前回の
     値を持ち越し、2 回続いたら消すかは、前回の行を見られる保存の側（``hold_sudden_drops``）が決める。
@@ -2059,7 +2059,11 @@ class VCenterRead:
                 if key
             }
             summary = dict(reading.summary)
-            summary["unassigned"] = self._unassigned(content, assigned_keys)
+            # 未割り当ての数は付け足しの情報で、呼び出しは途中で止められない。割り当ての問い合わせが上限を
+            # 使い切っていたら始めず、不明（None）にする（後ろの時刻の読み取りと、保存の締め切りを食わない）。
+            summary["unassigned"] = (
+                None if monotonic() >= deadline else self._unassigned(content, assigned_keys)
+            )
             values["vcenter.licenses", ""] = summary
             # 0 件の回も vcenter.license を観測したことにする（要素なし）。1 回目は前回の値を持ち越し、
             # 2 回続いたら消すかは、前回の行を見られる保存の側（hold_sudden_drops）が決める。
