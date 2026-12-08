@@ -91,7 +91,7 @@ class IncidentDetails:
     logs: Sequence[tuple[IncidentLog, bool]]
 
 
-# ログの写しは 1 件おおよそ 8 KB（本文 2,000 文字とホスト名など）で、イベントと同じ 500 件にそろえる。
+# ログの写しは 1 件おおよそ 10.5 KB（文字列の列を上限まで、1 文字 3 バイト）で、イベントと同じ 500 件にそろえる。
 LINK_LIMITS: dict[LinkModel, int] = {IncidentEvent: 500, IncidentAlert: 200, IncidentSnapshot: 10, IncidentLog: 500}
 LOG_SOURCE_KEY_FIELDS = ("vcenter_id", "collector_id", "source_id", "log_kind", "file_generation", "byte_offset")
 LINK_KEY_FIELDS: dict[LinkModel, tuple[str, ...]] = {

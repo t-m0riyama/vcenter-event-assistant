@@ -109,14 +109,42 @@ async def test_incident_log_links_copy_summary_and_outlive_source(incident_db, o
         assert again.json()["results"][0]["result"] == "added"
 
 
-async def test_incident_log_link_round_trips_list_timestamp(client):
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_incident_log_link_round_trips_list_timestamp(incident_db, open_client):
     _, logs = await seed_logs(1)
-    listed = (await client.get("/api/logs")).json()["items"][0]
-    created = (await client.post(ROOT, json={"title": "往復"})).json()["incident"]
-    response = await client.post(f"{ROOT}/{created['id']}/logs", json={
-        "items": [{"id": listed["id"], "occurred_at": listed["effective_at"]}],
-    })
-    assert response.json()["results"] == [{"id": logs[0], "result": "added", "link_id": response.json()["results"][0]["link_id"]}]
+    async with open_client() as client:
+        listed = (await client.get("/api/logs")).json()["items"][0]
+        assert listed["effective_at"] == "2026-12-08T01:02:03.123456Z"
+        created = (await client.post(ROOT, json={"title": "往復"})).json()["incident"]
+        response = await client.post(f"{ROOT}/{created['id']}/logs", json={
+            "items": [{"id": listed["id"], "occurred_at": listed["effective_at"]}],
+        })
+        [result] = response.json()["results"]
+        assert result == {"id": logs[0], "result": "added", "link_id": result["link_id"]}
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_incident_log_message_limit_and_deleted_vcenter(incident_db, open_client):
+    vcenter_id, logs = await seed_logs(2)
+    async with session_scope() as session:
+        await session.execute(update(LogRecord).where(LogRecord.id == logs[0]).values(message="字" * 2000))
+        await session.execute(update(LogRecord).where(LogRecord.id == logs[1]).values(message="字" * 2001))
+    async with open_client() as client:
+        created = (await client.post(ROOT, json={"title": "境界", "logs": [timed(logs[0])]})).json()["incident"]
+        path = f"{ROOT}/{created['id']}"
+        added = await client.post(f"{path}/logs", json={"items": [timed(logs[1])]})
+        assert added.json()["added"] == 1
+        exact, over = (await client.get(path)).json()["logs"]
+        assert (len(exact["message"]), exact["message_truncated"]) == (2000, False)
+        assert (len(over["message"]), over["message_truncated"]) == (2000, True)
+        assert (await client.delete(f"{path}/logs/{over['id']}")).status_code == 204
+
+        # vCenter を消すとログの行も消える（CASCADE）。写しは残り、新しい紐付けは not_found になる。
+        assert (await client.delete(f"/api/vcenters/{vcenter_id}")).status_code == 204
+        relinked = await client.post(f"{path}/logs", json={"items": [timed(logs[1])]})
+        assert relinked.json() == {"added": 0, "results": [{"id": logs[1], "result": "not_found"}]}
+        [kept] = (await client.get(path)).json()["logs"]
+        assert kept == {**exact, "source_exists": False}
 
 
 async def test_incident_log_roles_and_unlink(client, viewer_client, operator_client, anon_client):

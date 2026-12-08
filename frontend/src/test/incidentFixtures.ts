@@ -38,7 +38,8 @@ export const INCIDENT_DETAIL: IncidentDetail = {
   snapshots: [{
     id: 1, snapshot_id: SNAPSHOT_ID, operator_note: '切断時の保存結果', snapshot_kind: 'manual',
     from_time: '2026-03-22T00:00:00Z', to_time: '2026-03-22T01:00:00Z', created_at: AT, has_result: true,
-  }],  logs: [],
+  }],
+  logs: [],
 }
 export const INCIDENT_LIST: IncidentList = {
   items: [{ ...INCIDENT_DETAIL, event_count: 1, alert_count: 1, snapshot_count: 1, log_count: 0 }],

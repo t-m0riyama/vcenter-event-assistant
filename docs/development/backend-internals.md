@@ -166,9 +166,9 @@ Issue #548 で、インシデントにログを紐付ける表 `incident_logs`�
 - **重複の判定:** `log_records` の自然キー（`uq_log_source_position` の列）に `incident_id` を加えた一意制約 `uq_incident_logs_source` で判定する。`log_records` は `sqlite_autoincrement` ではないので、SQLite では消えた行の id が別の行に使われることがある。`incident_logs` 自体は `sqlite_autoincrement` にする（ほかの紐付けの表と同じ）。
 - **時刻の確認:** `services/incidents.py` の `copy_log` は、要求の `occurred_at`（または範囲）を、NULL になりえない `effective_at` と比べる。`occurred_at` と比べると、時刻の書かれていないログを紐付けられないため。
 - **写す項目:** ホスト・重大度・ログの時刻（`occurred_at`）・取り込みの時刻（`collected_at`）・`effective_at`・本文・vCenter の名前と、元の行の位置。本文は `COPY_TEXT_LIMIT`（2,000 文字）で切り、`message_truncated` を立てる（イベントの写しには無い列。ログの本文は長い行が多く、切ったことを画面で示すため）。ログの型（`pattern_key`）は写さない。アプリ名と施設（syslog の facility）は `log_records` に列が無いので写さない。
-- **上限:** 1 件のインシデントに 500 件（`LINK_LIMITS`）。1 件はおよそ 8 KB（本文 2,000 文字を UTF-8 で 6 KB と、ホスト名などの列）なので、最大でおよそ 4 MB になる。
+- **上限:** 1 件のインシデントに 500 件（`LINK_LIMITS`）。1 件はおよそ 10.5 KB（文字列の列を上限まで、1 文字 3 バイトで数える。本文 2,000 文字で 6 KB、ホスト名 512 文字で約 1.5 KB、`added_by`・vCenter 名・元の行の位置などで約 2.9 KB）なので、最大でおよそ 5 MB になる。
 - **紐付けの流れ:** ほかの紐付けと同じく `add_links` を通る（インシデントの行のロック、SAVEPOINT ごとの挿入、一意制約の違反は `already_linked`）。経過の自動の記録は `LINK_NAMES` の「ログ」を使う。
-- **出力とチャット:** 写しは LLM に渡さない。インシデント単位の調査資料はまだ無く、出力の方法は未決（計画書の 10 章）。
+- **出力とチャット:** 写しは LLM に渡さない。インシデント単位の調査資料の出力（経過・イベント・通知・ログ）は、Issue #548 の次の PR で作る（計画書の 10 章）。
 
 ## 4. 依存関係（概略）
 

@@ -234,7 +234,7 @@
 - `POST /api/incidents` は任意の `logs`（同じ形、100 件まで）も受け、応答の `link_results.logs` に ID ごとの結果を返す。
 - `GET /api/incidents/{id}` は `logs` に写しの一覧を、ログの `effective_at` の古い順に返す。各項目は `log_id`、元の行の位置（`vcenter_id`・`collector_id`・`source_id`・`log_kind`・`file_generation`・`byte_offset`）、写した時点の `vcenter_name`・`host`・`severity`・`occurred_at`（ログに書かれた時刻。無ければ `null`）・`collected_at`・`effective_at`・`message`、`message_truncated`、`added_by`・`added_at`、`source_exists`（元の行がまだあるか）を持つ。`message` は 2,000 文字で切り、切ったときは `message_truncated` が真になる。
 - `GET /api/incidents` の各項目は `log_count` を持つ。
-- 紐付けたログを調査資料に出す方法は未決（インシデント単位の出力がまだ無い。計画書の 10 章）。
+- 紐付けたログは、インシデント単位の調査資料の出力に含める。出力は Issue #548 の次の PR で作る（計画書の 10 章）。
 
 ## 3. 設定の要点（環境変数）
 
