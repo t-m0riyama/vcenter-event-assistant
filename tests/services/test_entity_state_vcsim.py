@@ -131,13 +131,15 @@ async def test_vcsim_sync_records_current_states_and_power_off_change(vcsim, mon
         # overallStatus とセンサーの要約の形（Issue #561）。vcsim の値は実機と同じとは限らない。
         assert set(rows[name, "host.overall_status"].value) == {"status"}
         assert set(rows[name, "host.sensors"].value) == {
-            "available", "runtime", "numeric_sensors", "hardware_elements", "dropped"
+            "available", "runtime", "numeric_sensors", "hardware_elements", "dropped", "unlisted_types"
         }
     datastores = {name for name, key in rows if key == "datastore.overall_status"}
     assert datastores
     for name in datastores:
         assert rows[name, "datastore.overall_status"].value["status"] in {"green", "yellow", "red", "gray"}
-    # vcsim はホストごとに数値のセンサー（ID 無し）とハードウェアの状態を返す。要素の形を確かめる。
+    # vcsim はホストごとに数値のセンサー（ID 無し）とハードウェアの状態を返す。センサーの種類は
+    # system・Processors・Software Components で、どれも pyVmomi の列挙値に無いので要素にせず、
+    # 件数（unlisted_types）だけを残す。ハードウェアの状態は要素になる。
     async with session_scope() as session:
         elements = (
             await session.scalars(
@@ -146,19 +148,17 @@ async def test_vcsim_sync_records_current_states_and_power_off_change(vcsim, mon
                 )
             )
         ).all()
-    sensors = [row for row in elements if row.key == "host.sensor"]
-    assert sensors and any(row.key == "host.hardware_status" for row in elements)
-    for row in sensors:
-        assert set(row.value) == {
-            "name", "type", "health", "reading", "unit_modifier", "base_units", "rate_units"
-        }
-        assert row.element == f"{row.value['type']}/{row.value['name']}" or row.element.startswith(
-            ("id:", f"{row.value['type']}/{row.value['name']}#")
-        )
+    assert not [row for row in elements if row.key == "host.sensor"]
+    hardware = [row for row in elements if row.key == "host.hardware_status"]
+    assert hardware
+    for row in hardware:
+        assert set(row.value) == {"category", "name", "status"}
+        assert row.element.startswith(f"{row.value['category']}/")
         assert not row.truncated
     for name in host_names:
         summary = rows[name, "host.sensors"].value
         assert summary["available"] is True and summary["numeric_sensors"] > 0
+        assert summary["unlisted_types"] == summary["numeric_sensors"]
     assert rows["DC0_H0_VM0", "vm.power"].value == {"power_state": "poweredOn"}
     assert rows["DC0_H0_VM1", "vm.snapshots"].value == {"count": 0, "oldest_created_at": None}
 

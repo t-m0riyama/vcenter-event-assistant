@@ -99,6 +99,29 @@ class StateKeyRule:
         return self.entity_types is None or entity_type in self.entity_types
 
 
+# 要素の値の要約に残す名前の文字数（3 バイトの文字でも上限の内に収まる長さ）。
+_SUMMARY_NAME_CHARS = 64
+
+
+def _keep_fields(*fields: str) -> Callable[[StateValue], StateValue]:
+    """状態の項目を残す要約を作る。名前は先頭だけにし、ほかの項目は落とす。
+
+    センサーとハードウェアの要素は、名前（多バイトの文字）で上限を超えても、要約に状態が
+    残らないと今の値から状態が消えてしまう（比べるのはハッシュなので変化の判定は変わらない）。
+    """
+
+    def summarize(value: StateValue) -> StateValue:
+        name = value.get("name")
+        summary: StateValue = {"truncated": True}
+        if isinstance(name, str):
+            summary["name"] = name[:_SUMMARY_NAME_CHARS]
+        for field_name in fields:
+            summary[field_name] = value.get(field_name)
+        return summary
+
+    return summarize
+
+
 _VM = frozenset({"VirtualMachine"})
 _HOST = frozenset({"HostSystem"})
 _DATASTORE = frozenset({"Datastore"})
@@ -122,12 +145,14 @@ ENTITY_STATE_RULES: Mapping[str, StateKeyRule] = {
         hash_fields=("health",),
         refresh_value=True,
         removal_summary_over=SENSOR_REMOVAL_SUMMARY_OVER,
+        summarize=_keep_fields("type", "health"),
     ),
     "host.hardware_status": StateKeyRule(
         entity_types=_HOST,
         elements=True,
         hash_fields=("status",),
         removal_summary_over=SENSOR_REMOVAL_SUMMARY_OVER,
+        summarize=_keep_fields("category", "status"),
     ),
     "datastore.overall_status": StateKeyRule(entity_types=_DATASTORE),
 }

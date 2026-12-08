@@ -775,8 +775,10 @@ def _sensor_rows(fan_health="green", reading=4500):
             [
                 _sensor("secret-cpu temp", reading=reading, sensor_id="0.1"),
                 _sensor("secret-fan SN99887766", kind="fan", health=fan_health, sensor_id="0.2"),
-                _sensor("secret-dup", kind="secret-kind"),
-                _sensor("secret-dup", kind="secret-kind", health="secret-health"),
+                _sensor("secret-dup", kind="other"),
+                _sensor("secret-dup", kind="other", health="secret-health"),
+                # 列挙値に無い種類（ソフトウェアの部品の版）。本体は要素にしない。
+                _sensor("secret-vib 1.0", kind="Software Components"),
             ],
             _hardware(),
         ),
@@ -801,15 +803,16 @@ def test_sensor_summary_counts_without_names(capsys):
     assert "read1 sensors system_health_info=value zero=no count=1" in lines
     assert "read1 sensors system_health_info=value zero=yes count=1" in lines
     assert "read1 sensors system_health_info=none zero=yes count=1" in lines
-    assert "read1 sensors numeric_per_host min=0 median=0 max=4 total=4" in lines
+    assert "read1 sensors numeric_per_host min=0 median=0 max=5 total=5" in lines
     assert (
-        "read1 sensors with_id=2 without_id=2 duplicates=1 dropped=0"
+        "read1 sensors with_id=2 without_id=3 duplicates=1 dropped=0"
         " max_name_length=21 serial_like_names=1"
     ) in lines
     assert "read1 sensors type=temperature count=1" in lines
     assert "read1 sensors type=fan count=1" in lines
     assert "read1 sensors type=other count=2" in lines
-    assert "read1 sensors health=green count=3" in lines
+    assert "read1 sensors type=unlisted count=1" in lines
+    assert "read1 sensors health=green count=4" in lines
     assert "read1 sensors health=other count=1" in lines
     assert "read1 hardware_status_info present=1 absent=2" in lines
     assert "read1 hardware category=memory status=green count=1" in lines

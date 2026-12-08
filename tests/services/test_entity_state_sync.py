@@ -58,6 +58,7 @@ SENSORS_UNAVAILABLE = {
     "numeric_sensors": 0,
     "hardware_elements": None,
     "dropped": 0,
+    "unlisted_types": 0,
 }
 OBJECTS = {
     "vm": InventoryObjectData("VirtualMachine", "vm"),
@@ -434,6 +435,24 @@ async def test_empty_state_read_is_a_failure_when_relations_saw_vms_or_hosts(mon
     await inventory.sync_inventory(require_settings())
     saved = await stored(center)
     assert len(saved.rows) == 9
+    assert saved.status.state_last_error == "EntityStateReadMissing: 状態の読み取り結果を受け取れませんでした。"
+
+
+async def test_state_read_with_only_datastores_is_a_failure_when_relations_saw_vms_or_hosts(monkeypatch):
+    center = await add_center()
+    wire(monkeypatch, state_reader=lambda content, **_: states())
+    await inventory.sync_inventory(require_settings())
+    before = await stored(center)
+
+    datastore_only = {
+        "ds": ObservedEntity("Datastore", "ds", {("datastore.overall_status", ""): {"status": "green"}})
+    }
+    wire(monkeypatch, state_reader=lambda content, **_: states(T1, entities=datastore_only))
+    await inventory.sync_inventory(require_settings())
+    saved = await stored(center)
+    # 成功にすると、VM とホストは「応答に無かった」として持ち越され、ホストの接続の状態が消える。
+    assert saved.rows.keys() == before.rows.keys()
+    assert ("host", "host.connection") in saved.rows
     assert saved.status.state_last_error == "EntityStateReadMissing: 状態の読み取り結果を受け取れませんでした。"
 
 

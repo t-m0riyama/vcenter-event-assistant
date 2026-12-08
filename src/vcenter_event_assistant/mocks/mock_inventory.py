@@ -215,6 +215,7 @@ MOCK_SENSORS_UNAVAILABLE: StateValue = {
     "numeric_sensors": 0,
     "hardware_elements": None,
     "dropped": 0,
+    "unlisted_types": 0,
 }
 MOCK_FAN_SENSOR = "id:0.29.0.1"
 
@@ -247,6 +248,7 @@ def mock_host_sensors(*, fan_health: str = "green") -> dict[tuple[str, str], Sta
             "numeric_sensors": 3,
             "hardware_elements": 2,
             "dropped": 0,
+            "unlisted_types": 0,
         },
     }
 

@@ -34,6 +34,8 @@
 
 from __future__ import annotations
 
+import logging
+import re
 from collections.abc import Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
@@ -81,6 +83,9 @@ ENTITY_STATE_PATHS: dict[Any, tuple[str, ...]] = {
 }
 # センサーは別の要求で読む（道具と共有する）。
 HOST_SENSOR_PATHS: tuple[str, ...] = ("runtime.healthSystemRuntime",)
+# 要素として記録するセンサーの種類（pyVmomi の vim.host.NumericSensorInfo.SensorType）。
+# ほかの種類（ソフトウェアの部品の版など、ハードウェアではないもの）は要素にせず、件数だけを残す。
+SENSOR_TYPES = frozenset(str(value) for value in vim.host.NumericSensorInfo.SensorType.values)
 
 _CONNECTION = "runtime.connectionState"
 _TEMPLATE = "summary.config.template"
@@ -116,6 +121,11 @@ NOT_REPORTED = "not_reported"
 POWERED_OFF = "powered_off"
 # スナップショットの木をたどる深さの上限（循環の防御。計画書 3.1）。
 MAX_SNAPSHOT_DEPTH = 64
+
+
+logger = logging.getLogger(__name__)
+# C0 の制御文字と DEL。PostgreSQL の文字列は NUL を持てず、保存のトランザクションごと失敗する。
+_CONTROL = re.compile("[\x00-\x1f\x7f]")
 
 
 class EntityStateReadTimeout(TimeoutError):
@@ -479,23 +489,36 @@ class HealthReading:
 
 
 def _cut(value: Any) -> str | None:
-    return str(value)[:MAX_SENSOR_NAME_LENGTH] if value is not None else None
+    """制御文字（C0 と DEL）を除いてから、``MAX_SENSOR_NAME_LENGTH`` 文字で切る。"""
+    if value is None:
+        return None
+    return _CONTROL.sub("", str(value))[:MAX_SENSOR_NAME_LENGTH]
 
 
 def _status_key(description: Any) -> str | None:
     """ElementDescription の key を小文字にする（ラベルは言語で変わるので保存しない）。"""
     key = getattr(description, "key", None) if description is not None else None
-    return str(key).lower() if key is not None else None
+    text = _cut(key)
+    return text.lower() if text is not None else None
+
+
+def _sort_text(value: Any) -> tuple[bool, str]:
+    return (value is not None, str(value) if value is not None else "")
 
 
 def _unique(
-    items: list[tuple[str, StateValue]],
+    items: list[tuple[str, tuple[Any, ...], StateValue]],
 ) -> tuple[dict[str, StateValue], int, int]:
-    """重複した要素に ``#2``・``#3`` を付け、上限を超えた分を捨てる（元の並びの順）。"""
+    """要素の名前と並べ替えの鍵で並べてから、重複に ``#2``・``#3`` を付け、上限を超えた分を捨てる。
+
+    応答の順は観測ごとに変わりうるので、並べてから番号を付ける（番号と上限で残る要素が、
+    応答の順で入れ替わらないようにする）。鍵がすべて同じ要素は、比べる値も同じなので入れ替わっても
+    変化の行はできない。
+    """
     result: dict[str, StateValue] = {}
     seen: dict[str, int] = {}
     duplicates = dropped = 0
-    for base, value in items:
+    for base, _, value in sorted(items, key=lambda item: (item[0], item[1])):
         if len(result) >= MAX_ELEMENTS_PER_KEY:
             dropped += 1
             continue
@@ -520,6 +543,7 @@ def _empty_reading() -> HealthReading:
             "numeric_sensors": None,
             "hardware_elements": None,
             "dropped": 0,
+            "unlisted_types": 0,
         },
     )
 
@@ -538,30 +562,37 @@ def normalize_health_runtime(runtime: Any) -> HealthReading:
     numeric = (
         list(getattr(system, "numericSensorInfo", None) or ()) if system is not None else None
     )
-    sensor_items: list[tuple[str, StateValue]] = []
+    sensor_items: list[tuple[str, tuple[Any, ...], StateValue]] = []
+    unlisted = 0
     for info in numeric or ():
-        name = _cut(getattr(info, "name", None)) or ""
         kind = _cut(getattr(info, "sensorType", None)) or ""
+        if kind not in SENSOR_TYPES:
+            unlisted += 1
+            continue
+        name = _cut(getattr(info, "name", None)) or ""
         sensor_id = _cut(getattr(info, "id", None))
         base = f"id:{sensor_id}" if sensor_id else f"{kind}/{name}"
         reading = getattr(info, "currentReading", None)
         modifier = getattr(info, "unitModifier", None)
-        sensor_items.append(
-            (
-                base,
-                {
-                    "name": name,
-                    "type": kind,
-                    "health": _status_key(getattr(info, "healthState", None)),
-                    "reading": int(reading) if reading is not None else None,
-                    "unit_modifier": int(modifier) if modifier is not None else None,
-                    "base_units": _cut(getattr(info, "baseUnits", None)),
-                    "rate_units": _cut(getattr(info, "rateUnits", None)),
-                },
-            )
+        value: StateValue = {
+            "name": name,
+            "type": kind,
+            "health": _status_key(getattr(info, "healthState", None)),
+            "reading": int(reading) if reading is not None else None,
+            "unit_modifier": int(modifier) if modifier is not None else None,
+            "base_units": _cut(getattr(info, "baseUnits", None)),
+            "rate_units": _cut(getattr(info, "rateUnits", None)),
+        }
+        order = (
+            _sort_text(_cut(getattr(info, "sensorNumber", None))),
+            _sort_text(value["base_units"]),
+            _sort_text(value["rate_units"]),
+            _sort_text(value["unit_modifier"]),
+            _sort_text(value["health"]),
         )
+        sensor_items.append((base, order, value))
     hardware_info = getattr(runtime, "hardwareStatusInfo", None)
-    hardware_items: list[tuple[str, StateValue]] = []
+    hardware_items: list[tuple[str, tuple[Any, ...], StateValue]] = []
     if hardware_info is not None:
         for category, attr in (
             ("memory", "memoryStatusInfo"),
@@ -570,14 +601,12 @@ def normalize_health_runtime(runtime: Any) -> HealthReading:
         ):
             for info in getattr(hardware_info, attr, None) or ():
                 name = _cut(getattr(info, "name", None)) or ""
+                status = _status_key(getattr(info, "status", None))
                 hardware_items.append(
                     (
                         f"{category}/{name}",
-                        {
-                            "category": category,
-                            "name": name,
-                            "status": _status_key(getattr(info, "status", None)),
-                        },
+                        (_sort_text(status),),
+                        {"category": category, "name": name, "status": status},
                     )
                 )
     sensors, sensor_dups, sensor_dropped = _unique(sensor_items)
@@ -592,6 +621,7 @@ def normalize_health_runtime(runtime: Any) -> HealthReading:
             "numeric_sensors": len(numeric) if numeric is not None else None,
             "hardware_elements": len(hardware_items) if hardware_info is not None else None,
             "dropped": dropped,
+            "unlisted_types": unlisted,
         },
         duplicates=sensor_dups + hardware_dups,
         dropped=dropped,
@@ -646,9 +676,8 @@ def merge_health_rows(
             "前回の値を引き継ぎました。"
         )
     if duplicates:
-        observation.warnings.append(
-            f"センサーの ID が重複したため番号を付けた要素が {duplicates} 件ありました。"
-        )
+        # 同じ名前のセンサーは実機でも普通にある（番号で区別できる）ので、警告にせずログだけにする。
+        logger.info("host sensors numbered duplicates=%d", duplicates)
     if dropped:
         observation.warnings.append(
             f"{dropped_hosts} 台のホストで要素の数が上限（{MAX_ELEMENTS_PER_KEY}）を超え、"

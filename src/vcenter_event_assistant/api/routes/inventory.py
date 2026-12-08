@@ -143,7 +143,8 @@ async def inventory_config_diffs(
     response_model=EntityStatesResponse,
     description=(
         "対象（VM・ホスト・データストア）の記録した今の状態を返す。verified_at が last_started_at より前の値は、"
-        "読めなかったため前の値を持ち越したもの（carried_over）。key を渡すと、そのキーの行だけを返す"
+        "読めなかったため前の値を持ち越したもの（carried_over）。key を渡さないときは要素の無いキーだけを返し、"
+        "要素を持つキー（host.sensor・host.hardware_status）は key で指定したときだけ返す"
         "（センサーは 1 キーに要素が多いため）。要素の数はキーごとに 1000 までで、ページには分けない。"
     ),
 )
@@ -171,6 +172,7 @@ async def inventory_entity_states(
     description=(
         "指定期間に変化の幅（changed_after〜observed_at）が重なる状態の変化を、新しい順に 200 件ずつ返す。"
         "再起動（kind = reboot）の occurred_at はホストの時計の時刻で、期間の判定には使わない。"
+        "key を渡すと、そのキーの変化だけを返す。"
     ),
 )
 async def inventory_entity_state_changes(
@@ -179,9 +181,12 @@ async def inventory_entity_state_changes(
     from_time: Annotated[UtcDateTime | None, Query(alias="from")] = None,
     to_time: Annotated[UtcDateTime | None, Query(alias="to")] = None,
     cursor: Annotated[str | None, Query(min_length=1, max_length=4096)] = None,
+    key: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_app_settings),
 ) -> EntityStateChangesResponse:
+    if key is not None and key not in ENTITY_STATE_RULES:
+        raise HTTPException(status_code=422, detail="unknown key")
     if (from_time is None) != (to_time is None):
         raise HTTPException(
             status_code=422, detail="from and to must be provided together"
@@ -197,6 +202,7 @@ async def inventory_entity_state_changes(
             from_time=from_time,
             to_time=to_time,
             cursor=cursor,
+            key=key,
         )
     except InvalidCursor as exc:
         raise HTTPException(status_code=422, detail="Invalid entity state cursor") from exc

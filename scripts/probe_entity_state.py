@@ -6,7 +6,8 @@ Issue #561 で、ホストとデータストアの overallStatus と、``--senso
 - 本体のチェックアウト（.env と DB があるところ）を作業ディレクトリにして動かす。
 - vCenter にもアプリの DB にも書き込まない（DB は読み取り専用で開く）。
 - 対象の名前、moid、スナップショットの名前、ホスト名、センサーの名前は出さない。値は既知の
-  列挙値だけを出し、ほかは other にまとめる。
+  列挙値だけを出し、ほかは other にまとめる。センサーの種類だけは、列挙値に無いもの（本体が要素に
+  しないもの）を unlisted として数える（列挙値の other と混ぜない）。
 - 既定では 300 秒おきに 3 回読むので、終わるまで約 10 分かかる。
 """
 
@@ -575,6 +576,13 @@ def _known(value: Any, known: set[str]) -> str:
     return str(value) if str(value) in known else "other"
 
 
+def _sensor_type(value: Any) -> str:
+    """列挙値はそのまま、列挙値に無い種類は unlisted（本体は要素にせず件数だけを残す）。"""
+    if value is None:
+        return "none"
+    return str(value) if str(value) in _KNOWN["sensor_type"] else "unlisted"
+
+
 def _key(description: Any) -> str | None:
     key = getattr(description, "key", None)
     return str(key).lower() if key is not None else None
@@ -595,7 +603,7 @@ def host_health(row: PropertyRow) -> HostHealth:
         health.with_id += bool(getattr(info, "id", None))
         health.max_name = max(health.max_name, len(name))
         health.serial_like += bool(_SERIAL_LIKE.search(name))
-        health.types[_known(getattr(info, "sensorType", None), _KNOWN["sensor_type"])] += 1
+        health.types[_sensor_type(getattr(info, "sensorType", None))] += 1
         health.healths[
             _known(_key(getattr(info, "healthState", None)), _KNOWN["sensor_health"])
         ] += 1

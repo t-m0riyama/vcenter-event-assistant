@@ -613,11 +613,15 @@ async def _save_entity_states(
             states = await _wait_for_state(future, expires)
         if states is None:
             raise EntityStateReadMissing
-        if not states.entities and any(
+        if not any(
+            entity.entity_type in _STATE_ENTITY_TYPES for entity in states.entities.values()
+        ) and any(
             obj.entity_type in _STATE_ENTITY_TYPES
             for obj in observation.objects.values()
         ):
             # 関係では VM かホストが見えたのに 0 件だった観測を成功にすると、今の値がすべて消える。
+            # データストアだけの応答も同じ（VM とホストが応答に無かったものとして持ち越され、
+            # すべてのホストの接続の状態が消える）。
             raise EntityStateReadMissing
         # 一部だけ漏れた対象は、行を消さずに持ち越す（関係と状態は別の要求で読むため）。
         carry_over_unreported(states, observation.objects)

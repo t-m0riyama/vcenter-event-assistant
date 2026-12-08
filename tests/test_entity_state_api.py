@@ -626,19 +626,23 @@ async def test_sensor_keys_have_labels_and_can_be_filtered_by_key(state_client, 
     ])
     await state_session.flush()
 
+    # key を渡さないときは要素の無いキーだけ（ホストごとに数百あるセンサーの要素は返さない）。
     host = (await get_states(state_client, vc, "h1")).json()
     assert [(item["key"], item["key_label"], item["element"]) for item in host["items"]] == [
         ("host.boot", "ホストの起動時刻", ""),
         ("host.overall_status", "ホストの全体の状態", ""),
-        ("host.sensors", "センサーの取得", ""),
-        ("host.sensor", "センサー", "id:0.29.0.1"),
-        ("host.sensor", "センサー", "id:0.29.0.2"),
-        ("host.hardware_status", "ハードウェアの状態", "cpu/CPU 1"),
+        ("host.sensors", "センサーの取得結果", ""),
     ]
-    assert host["items"][3]["value"] == sensor
 
     only = (await get_states(state_client, vc, "h1", key="host.sensor")).json()
-    assert [item["element"] for item in only["items"]] == ["id:0.29.0.1", "id:0.29.0.2"]
+    assert [(item["key_label"], item["element"]) for item in only["items"]] == [
+        ("センサー", "id:0.29.0.1"), ("センサー", "id:0.29.0.2"),
+    ]
+    assert only["items"][0]["value"] == sensor
+    hardware = (await get_states(state_client, vc, "h1", key="host.hardware_status")).json()
+    assert [(item["key_label"], item["element"]) for item in hardware["items"]] == [
+        ("ハードウェアの状態", "cpu/CPU 1")
+    ]
     assert only["target"]["entity_type"] == "HostSystem"
     assert (await get_states(state_client, vc, "h1", key="vm.power")).json()["items"] == []
 
@@ -670,3 +674,21 @@ async def test_sensor_removal_summary_is_listed_as_a_change(state_client, state_
     (item,) = (await get_changes(state_client, vc, "h1")).json()["items"]
     assert (item["key_label"], item["kind"], item["element"]) == ("センサー", "summary", "")
     assert item["old_value"] is None and item["new_value"] == {"removed": 25}
+
+
+async def test_state_changes_can_be_filtered_by_key(state_client, state_session, fixed_now):
+    vc = await add_center(state_session)
+    await recorded(state_session, vc)
+    state_session.add_all([
+        change_row(vc, T1, T2, moid="h1", key="host.sensor", entity_type="HostSystem",
+                   element="id:1", old_value='{"health":"green"}', new_value='{"health":"red"}'),
+        change_row(vc, T1, T2, moid="h1", key="host.overall_status", entity_type="HostSystem",
+                   old_value='{"status":"green"}', new_value='{"status":"red"}'),
+    ])
+    await state_session.flush()
+    every = (await get_changes(state_client, vc, "h1")).json()["items"]
+    assert {item["key"] for item in every} == {"host.sensor", "host.overall_status"}
+    only = (await get_changes(state_client, vc, "h1", key="host.sensor")).json()["items"]
+    assert [(item["key"], item["element"]) for item in only] == [("host.sensor", "id:1")]
+    for key in ("unknown.key", "", "x" * 65):
+        assert (await get_changes(state_client, vc, "h1", key=key)).status_code == 422, key

@@ -3,13 +3,17 @@
 import hashlib
 import json
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import delete, select
 
 from vcenter_event_assistant.auth.timeutil import as_utc
 from vcenter_event_assistant.collectors.config_values import value_hash
-from vcenter_event_assistant.collectors.entity_state import EntityStateReadTimeout
+from vcenter_event_assistant.collectors.entity_state import (
+    EntityStateReadTimeout,
+    normalize_health_runtime,
+)
 from vcenter_event_assistant.db.models import (
     InventoryConfigDiff,
     InventoryConfigState,
@@ -26,6 +30,7 @@ from vcenter_event_assistant.services.entity_state import (
     EntityStateObservation,
     ObservedEntity,
     StateKeyRule,
+    _fit,
     apply_entity_states,
     persist_entity_states,
 )
@@ -43,6 +48,7 @@ SENSORS_UNAVAILABLE = {
     "numeric_sensors": 0,
     "hardware_elements": None,
     "dropped": 0,
+    "unlisted_types": 0,
 }
 
 
@@ -904,3 +910,117 @@ async def test_first_sync_with_sensors_creates_no_changes():
     await save(center, observe(T0, {"host-1": sensor_host({"a": 1}, health={"a": "red"})}))
     _, changes, _ = await stored(center)
     assert changes == []
+
+
+# --- レビューの指摘（9445dbf5 の後） ---------------------------------------------------
+
+
+def _runtime(sensors=(), hardware=()):
+    """正規化だけを通す偽の healthSystemRuntime（制御文字は SOAP を通らないため）。"""
+    return SimpleNamespace(
+        systemHealthInfo=SimpleNamespace(numericSensorInfo=list(sensors)),
+        hardwareStatusInfo=SimpleNamespace(
+            memoryStatusInfo=list(hardware), cpuStatusInfo=[], storageStatusInfo=[]
+        )
+        if hardware
+        else None,
+    )
+
+
+def _sensor(name, *, health="green", base="Degrees C", kind="temperature", reading=1):
+    return SimpleNamespace(
+        name=name, sensorType=kind, id=None, sensorNumber=None, currentReading=reading,
+        unitModifier=0, baseUnits=base, rateUnits=None, healthState=SimpleNamespace(key=health),
+    )
+
+
+def normalized_host(runtime):
+    """``normalize_health_runtime`` の結果を、接続中のホストの観測にする。"""
+    health = normalize_health_runtime(runtime)
+    values = {("host.sensors", ""): health.summary}
+    carry = []
+    for key, elements in (("host.sensor", health.sensors), ("host.hardware_status", health.hardware)):
+        if elements is None:
+            carry.append(key)
+            continue
+        values.update(((key, element), value) for element, value in elements.items())
+    return host(sensors=values, carry=carry)
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_names_with_nul_and_control_characters_are_saved(incident_db):
+    center = await add_center()
+    runtime = _runtime(
+        [_sensor("CPU\x00 1\x1fTemp", base="Deg\x00rees", health="re\x00d")],
+        [SimpleNamespace(name="DIMM\x00A1", status=SimpleNamespace(key="Gre\x7fen"))],
+    )
+    await save(center, observe(T0, {"host-1": normalized_host(runtime)}))
+    rows, _, status = await stored(center)
+    assert rows["host-1", "host.sensor", "temperature/CPU 1Temp"].value["health"] == "red"
+    assert rows["host-1", "host.hardware_status", "memory/DIMMA1"].value["status"] == "green"
+    assert status.state_last_error is None
+
+
+async def test_duplicates_in_reverse_order_write_no_changes():
+    center = await add_center()
+    fans = [
+        _sensor("Fan 1", kind="fan", base="RPM", health="red"),
+        _sensor("Fan 1", kind="fan", base="RPM", health="green"),
+    ]
+    await save(center, observe(T0, {"host-1": normalized_host(_runtime(fans))}))
+    await save(center, observe(T1, {"host-1": normalized_host(_runtime(list(reversed(fans))))}))
+    await save(center, observe(T2, {"host-1": normalized_host(_runtime(fans))}))
+    rows, changes, _ = await sensor_rows(center)
+    assert set(rows) == {"fan/Fan 1", "fan/Fan 1#2"}
+    assert changes == []
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "field"),
+    [
+        (
+            "host.sensor",
+            {"name": "温" * 200, "type": "temperature", "health": "red", "reading": 1,
+             "unit_modifier": 0, "base_units": "度" * 200, "rate_units": "秒" * 200},
+            "health",
+        ),
+        ("host.hardware_status", {"category": "memory", "name": "温" * 400, "status": "yellow"}, "status"),
+    ],
+)
+def test_large_element_values_keep_their_state_in_the_summary(key, value, field):
+    rule = ENTITY_STATE_RULES[key]
+    stored_value, truncated = _fit(rule, value, rule.digest(value))
+    assert truncated is True
+    assert stored_value[field] == value[field]
+    assert len(json.dumps(stored_value, ensure_ascii=False).encode("utf-8")) <= 1024
+
+
+@pytest.mark.parametrize(("removed", "summary"), [(20, False), (21, True)])
+@pytest.mark.parametrize("key", ["host.sensor", "host.hardware_status"])
+async def test_removal_summary_starts_above_twenty(removed, summary, key):
+    center = await add_center()
+    if key == "host.sensor":
+        def entity(names):
+            return sensor_host(dict.fromkeys(names, 1))
+    else:
+        def entity(names):
+            values = {
+                ("host.hardware_status", name): {"category": "memory", "name": name, "status": "green"}
+                for name in names
+            }
+            values["host.sensors", ""] = sensors_available(0)
+            return host(sensors=values, carry=("host.sensor",))
+
+    keep = [f"keep{i}" for i in range(5)]
+    gone = [f"gone{i}" for i in range(removed)]
+    await save(center, observe(T0, {"host-1": entity(keep + gone)}))
+    await save(center, observe(T1, {"host-1": entity(keep)}))
+    rows, changes, _ = await stored(center)
+    assert {element for (_, k, element) in rows if k == key} == set(keep)
+    changes = [change for change in changes if change.key == key]
+    if summary:
+        (change,) = changes
+        assert (change.kind, change.element) == ("summary", "")
+        assert json.loads(change.new_value) == {"removed": removed}
+    else:
+        assert len(changes) == removed and {c.kind for c in changes} == {"removed"}

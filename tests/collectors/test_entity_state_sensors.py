@@ -231,11 +231,10 @@ def test_duplicate_ids_are_numbered_too():
 
 def test_long_names_are_cut_before_making_the_element_and_the_value_stays_small():
     long_name = "温" * 2000
-    health = normalize_health_runtime(runtime([sensor(long_name, kind="t" * 300)]))
+    health = normalize_health_runtime(runtime([sensor(long_name, kind="temperature")]))
     ((element_id, value),) = health.sensors.items()
     assert len(value["name"]) == MAX_SENSOR_NAME_LENGTH
     assert len(element_id) <= 512
-    assert len(value["type"]) <= MAX_SENSOR_NAME_LENGTH
     # 要約（_too_large）に入ると状態（health）が今の値から消えるので、上限の内に収める。
     from vcenter_event_assistant.collectors.config_values import encode
 
@@ -288,6 +287,7 @@ def test_summary_counts_and_elements_cap():
         "numeric_sensors": MAX_ELEMENTS_PER_KEY + 5,
         "hardware_elements": 1,
         "dropped": 5,
+        "unlisted_types": 0,
     }
 
 
@@ -300,6 +300,7 @@ def test_no_runtime_means_no_information():
         "numeric_sensors": None,
         "hardware_elements": None,
         "dropped": 0,
+        "unlisted_types": 0,
     }
 
 
@@ -314,6 +315,7 @@ def test_runtime_with_zero_sensors_and_no_hardware_status_is_not_available():
         "numeric_sensors": 0,
         "hardware_elements": None,
         "dropped": 0,
+        "unlisted_types": 0,
     }
 
 
@@ -434,8 +436,8 @@ def test_duplicates_and_dropped_are_warned():
     observation = normalize(host_row())
     many = [sensor("x") for _ in range(3)] + [sensor(f"s{i}") for i in range(MAX_ELEMENTS_PER_KEY)]
     merge_health_rows(observation, [health_row("host-1", runtime(many))], complete=True)
+    # 重複は警告にしない（ログだけ）。上限を超えた分は警告に残す。
     assert observation.warnings == [
-        "センサーの ID が重複したため番号を付けた要素が 2 件ありました。",
         f"1 台のホストで要素の数が上限（{MAX_ELEMENTS_PER_KEY}）を超え、3 件を記録しませんでした。",
     ]
 
@@ -578,3 +580,122 @@ def test_sensor_read_is_skipped_when_the_share_is_already_used(monkeypatch):
     assert observation.warnings == [
         "センサーの読み取りが取り分の時間を超えたため、1 台のホストは前回の値を引き継ぎました。"
     ]
+
+
+# --- レビューの指摘（9445dbf5 の後） ---------------------------------------------------
+
+# pyVmomi の vim.host.NumericSensorInfo.SensorType の値（.venv で確かめた 13 個）。
+SENSOR_TYPE_ENUM = {
+    "fan", "power", "temperature", "voltage", "other", "processor", "memory", "storage",
+    "systemBoard", "battery", "bios", "cable", "watchdog",
+}
+_C0_OR_DEL = {chr(code) for code in range(0x20)} | {"\x7f"}
+
+
+def plain_sensor(name, *, kind="temperature", health="green", base="Degrees C", rate="\x01x",
+                 number=None, reading=1):
+    """制御文字は SOAP（XML 1.0）を通らないので、正規化だけを確かめる偽の値を使う。"""
+    return Obj(
+        name=name, sensorType=kind, id=None, sensorNumber=number, currentReading=reading,
+        unitModifier=0, baseUnits=base, rateUnits=rate, healthState=Obj(key=health),
+    )
+
+
+def plain_runtime(sensors=(), hardware=()):
+    return Obj(
+        systemHealthInfo=Obj(numericSensorInfo=list(sensors)),
+        hardwareStatusInfo=Obj(memoryStatusInfo=list(hardware), cpuStatusInfo=[], storageStatusInfo=[])
+        if hardware else None,
+    )
+
+
+def test_sensor_type_enum_is_the_one_in_pyvmomi():
+    assert set(vim.host.NumericSensorInfo.SensorType.values) == SENSOR_TYPE_ENUM
+    assert reader.SENSOR_TYPES == frozenset(SENSOR_TYPE_ENUM)
+
+
+def test_control_characters_are_removed_from_every_text():
+    health = normalize_health_runtime(
+        plain_runtime(
+            [plain_sensor("CPU\x00 1\x1f\x7fTemp", base="Deg\x00rees", health="Gr\x00een")],
+            [Obj(name="DIMM\x00A1\n", status=Obj(key="Ye\x7fllow"))],
+        )
+    )
+    ((element, value),) = health.sensors.items()
+    assert element == "temperature/CPU 1Temp"
+    assert value["name"] == "CPU 1Temp"
+    assert value["base_units"] == "Degrees" and value["rate_units"] == "x"
+    assert value["health"] == "green"
+    ((hw_element, hw_value),) = health.hardware.items()
+    assert hw_element == "memory/DIMMA1" and hw_value["status"] == "yellow"
+    texts = [element, hw_element, *(v for v in [*value.values(), *hw_value.values()] if isinstance(v, str))]
+    assert not any(set(text) & _C0_OR_DEL for text in texts)
+
+
+def test_duplicate_numbering_and_the_cap_do_not_depend_on_the_response_order():
+    items = [
+        plain_sensor("Fan 1", kind="fan", health="red", base="RPM"),
+        plain_sensor("Fan 1", kind="fan", health="green", base="RPM"),
+        plain_sensor("Fan 1", kind="fan", health="green", base="Percent"),
+        plain_sensor("Fan 2", kind="fan", number=7, reading=70),
+        plain_sensor("Fan 2", kind="fan", number=3, reading=30),
+    ]
+    forward = normalize_health_runtime(plain_runtime(items))
+    backward = normalize_health_runtime(plain_runtime(list(reversed(items))))
+    assert forward.sensors == backward.sensors
+    # 番号（sensorNumber）、単位、状態の順で並べてから番号を付ける。
+    assert {e: (v["base_units"], v["health"]) for e, v in forward.sensors.items()} == {
+        "fan/Fan 1": ("Percent", "green"),
+        "fan/Fan 1#2": ("RPM", "green"),
+        "fan/Fan 1#3": ("RPM", "red"),
+        "fan/Fan 2": ("Degrees C", "green"),
+        "fan/Fan 2#2": ("Degrees C", "green"),
+    }
+    assert forward.sensors["fan/Fan 2"]["reading"] == 30
+    many = [plain_sensor(f"s{i:04d}") for i in range(MAX_ELEMENTS_PER_KEY + 5)]
+    kept = normalize_health_runtime(plain_runtime(many)).sensors
+    assert kept.keys() == normalize_health_runtime(plain_runtime(list(reversed(many)))).sensors.keys()
+    assert "temperature/s0000" in kept and f"temperature/s{MAX_ELEMENTS_PER_KEY + 4:04d}" not in kept
+
+
+def test_hardware_numbering_does_not_depend_on_the_response_order():
+    items = [Obj(name="DIMM", status=Obj(key="Red")), Obj(name="DIMM", status=Obj(key="Green"))]
+    forward = normalize_health_runtime(plain_runtime(hardware=items)).hardware
+    backward = normalize_health_runtime(plain_runtime(hardware=list(reversed(items)))).hardware
+    assert forward == backward
+    assert forward["memory/DIMM"]["status"] == "green" and forward["memory/DIMM#2"]["status"] == "red"
+
+
+def test_types_outside_the_enum_are_counted_not_recorded():
+    health = normalize_health_runtime(
+        runtime(
+            [
+                sensor("vmw-ahci 2.0", kind="Software Components"),
+                sensor("CPU", kind="Processors"),
+                sensor("Fan 1", kind="fan", base="RPM"),
+            ]
+        )
+    )
+    assert list(health.sensors) == ["fan/Fan 1"]
+    assert health.summary["unlisted_types"] == 2
+    assert health.summary["numeric_sensors"] == 3
+    assert health.summary["available"] is True
+
+
+def test_a_host_returning_only_software_components_has_no_information():
+    health = normalize_health_runtime(
+        runtime([sensor("vmw-ahci 2.0", kind="Software Components")], hardware=False)
+    )
+    assert health.sensors is None and health.hardware is None
+    assert health.summary["available"] is False
+    assert health.summary["unlisted_types"] == 1
+
+
+def test_duplicates_are_logged_not_warned(caplog):
+    observation = normalize(host_row())
+    with caplog.at_level("INFO", logger=reader.__name__):
+        merge_health_rows(
+            observation, [health_row("host-1", runtime([sensor("x"), sensor("x")]))], complete=True
+        )
+    assert observation.warnings == []
+    assert any("duplicates=1" in record.getMessage() for record in caplog.records)
