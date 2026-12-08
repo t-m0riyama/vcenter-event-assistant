@@ -6266,6 +6266,41 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       }
     })
 
+    it('縮めている間に読み込みの注記（snapshotBanner）へ焦点が移ると開き、焦点が見出しの外へ出てから縮め直す（Issue #546）', async () => {
+      const original = globalThis.IntersectionObserver
+      FakeIntersectionObserver.reset()
+      vi.stubGlobal('IntersectionObserver', FakeIntersectionObserver)
+      try {
+        setup({ snapshots: [listItem()] })
+        harness.extra.set(`/api/incident-timeline/snapshots/manual/${SNAPSHOT_ID}`, () => jsonResponse(detailOf({ has_result: false, result: null })))
+        renderTimeline()
+        await answer(0, emptyViewResponse())
+        const header = screen.getByRole('region', { name: '調査の見出し' })
+        fireIntersection(header.nextElementSibling!, { isIntersecting: false, top: -20 })
+        expect(header).toHaveAttribute('data-condensed')
+        fireEvent.click(screen.getByRole('button', { name: /スナップショット/ }))
+        fireEvent.click(await screen.findByRole('button', { name: '結果つきメモ' }))
+        await answer(1, emptyViewResponse())
+        // 注記は縮めて隠す「調査の状態の知らせ」の中にあり、TimelinePanel が焦点を移す。
+        const note = await screen.findByRole('note', { name: '読み込みの注記' })
+        await waitFor(() => expect(note).toHaveFocus())
+        expect(note.closest('.timeline-investigation-header__notices')).not.toBeNull()
+        expect(header).not.toHaveAttribute('data-condensed')
+        // 見出しの外へ焦点が移ったら、次の描画で縮め直す。
+        const outside = document.createElement('button')
+        document.body.append(outside)
+        try {
+          act(() => outside.focus())
+          await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())))
+          await waitFor(() => expect(header).toHaveAttribute('data-condensed'))
+        } finally {
+          outside.remove()
+        }
+      } finally {
+        vi.stubGlobal('IntersectionObserver', original)
+      }
+    })
+
     it('保存結果は知らせだけを強調し、操作で外したあと同じ保存結果を開き直すと強調し直す', async () => {
       await openSnapshot(listItem(), detailOf())
       const note = await screen.findByRole('note', { name: '保存結果を表示中' })

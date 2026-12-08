@@ -941,7 +941,7 @@ test('縮めた見出しでは、Tab・Shift+Tab で隠した部分へ入ると�
   await waitForPageToSettle(page)
   await expect(header).toHaveAttribute('data-condensed')
   // Shift+Tab で前の「調査の状態の知らせ」（縮めて隠した部分）へ入ると開き、移った先が見える。
-  // （Chromium は固定した見出しの中の操作へ焦点が移るとページを送ることがある。固定前からのふるまいで、ここでは確かめない。）
+  // （Chromium は固定した見出しの中の操作へ焦点が移るとページを送ることがある。縮めずに開いたままの見出しでも起きるので、ここでは確かめない。）
   await page.keyboard.press('Shift+Tab')
   const notices = header.getByRole('region', { name: '調査の状態の知らせ' })
   await expect(notices).toBeFocused()
@@ -997,6 +997,13 @@ test('縮めた見出しでエラーから再読み込みしても、成功す�
   await header.getByRole('button', { name: '更新', exact: true }).press('Enter')
   await expect(header.getByRole('alert')).toBeVisible()
   await expect(header).not.toHaveAttribute('data-condensed')
+  // エラーの間も開閉のボタンは知らせの行の右端に収まり、行を増やさない（利用者の決定 B）。
+  await waitForPageToSettle(page)
+  const notices = (await header.getByRole('region', { name: '調査の状態の知らせ' }).boundingBox())!
+  const toggleBox = (await header.getByRole('button', { name: '調査の見出しの全体を表示' }).boundingBox())!
+  expect(toggleBox.y).toBeGreaterThanOrEqual(notices.y - 1)
+  expect(toggleBox.y + toggleBox.height).toBeLessThanOrEqual(notices.y + notices.height + 1)
+  expect(toggleBox.x).toBeGreaterThanOrEqual(notices.x + notices.width - 1)
   await header.evaluate((element) => {
     const changes: boolean[] = []
     Object.assign(window, { reloadCondensedChanges: changes })
