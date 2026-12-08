@@ -122,7 +122,7 @@ export function useMetricsPanelController(
   })
 
   /**
-   * グラフで選んだ時刻（Issue #548）。選んだときの vCenter・指標・対象を鍵に持ち、鍵が変わったら使わない。
+   * グラフで選んだ時刻（Issue #548）。選んだときの vCenter・指標・対象を鍵に持ち、鍵が変わったら外す。
    * 期間は鍵に入れない（直近 N 時間の自動更新で期間が進んでも保つ）。利用者が期間を替えたときと、自動更新で
    * X 軸の範囲の外に出たとき（下の `xDomain`）に外す。
    */
@@ -429,6 +429,8 @@ export function useMetricsPanelController(
     }
     return { min, max }
   }, [chartDataWithBaseline])
+  // 鍵（vCenter・指標・対象）が変わったら、隠すだけでなく選択そのものを外す（元の条件に戻しても戻らない）。
+  if (picked && picked.key !== pickKey) setPicked(null)
   const pickedForKey = picked && picked.key === pickKey ? picked.ms : null
   if (pickedForKey !== null && xDomain && (pickedForKey < xDomain.min || pickedForKey > xDomain.max)) {
     setPicked(null)

@@ -186,6 +186,14 @@ describe('グラフで選んだ時刻（Issue #548）', () => {
 
     act(() => result.current.setMetricKey(HOST_MEM))
     expect(result.current.pickedTimeMs).toBeNull()
+    // 元の指標に戻しても、前に選んだ時刻は戻らない（隠すだけでなく、選択そのものを外す）。
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    act(() => result.current.setMetricKey(HOST_METRIC))
+    await waitFor(() => expect(lastParams().get('metric_key')).toBe(HOST_METRIC))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.pickedTimeMs).toBeNull()
+    act(() => result.current.setMetricKey(HOST_MEM))
+    await waitFor(() => expect(result.current.loading).toBe(false))
 
     act(() => result.current.pickTime(t))
     await waitFor(() => expect(result.current.targetChoice.status).toBe('ready'))
