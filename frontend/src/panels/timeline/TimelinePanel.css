@@ -2650,3 +2650,63 @@
 .timeline-highlights__config-diffs {
   margin-block: var(--spacing-2);
 }
+
+/*
+ * 自動更新の知らせ（Issue #547）。画面の下に重ねて置き、一覧や固定の見出しを押し下げない（読んでいる行を動かさない）。
+ * 外枠はライブ領域で、中身が無いときは高さを持たず、押す操作も受けない。
+ * 知らせを出している間は、知らせの部品がパネルに --timeline-auto-refresh-space（知らせの高さ＋下の余白）を書き、
+ * パネルと作業台の列の下に同じだけの余白を足す（最後までスクロールしても、末尾の行や操作が知らせに隠れない）。
+ */
+.timeline-auto-refresh {
+  position: fixed;
+  inset-inline: 0;
+  bottom: var(--spacing-4);
+  z-index: 25;
+  display: flex;
+  justify-content: center;
+  padding-inline: var(--spacing-4);
+  pointer-events: none;
+}
+
+.panel.timeline-panel {
+  padding-bottom: calc(var(--spacing-4) + var(--timeline-auto-refresh-space, 0px));
+}
+
+.timeline-workbench__column {
+  padding-bottom: calc(var(--spacing-1) + var(--timeline-auto-refresh-space, 0px));
+}
+
+.timeline-auto-refresh__box {
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--spacing-2) var(--spacing-3);
+  max-width: min(40rem, 100%);
+  padding: var(--spacing-2) var(--spacing-3);
+  color: var(--color-text-primary);
+  background: var(--color-background-elevated);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--shadow-panel);
+  pointer-events: auto;
+  overflow-wrap: anywhere;
+}
+
+.timeline-auto-refresh__box--update {
+  border-color: var(--color-primary);
+}
+
+.timeline-auto-refresh__text {
+  margin: 0;
+  font-size: var(--font-size-subhead);
+}
+
+.timeline-auto-refresh__box--update .timeline-auto-refresh__text {
+  font-weight: var(--font-weight-semibold);
+}
+
+.timeline-auto-refresh__button {
+  min-height: 44px;
+}

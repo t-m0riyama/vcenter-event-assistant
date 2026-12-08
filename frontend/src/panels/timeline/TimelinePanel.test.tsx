@@ -12,6 +12,7 @@ import { INCIDENT_ID, INCIDENT_LIST, INCIDENT_TITLE } from '../../test/incidentF
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { TimeZoneProvider } from '../../datetime/TimeZoneProvider'
 import { DISPLAY_TIME_ZONE_STORAGE_KEY } from '../../datetime/timeZoneStorage'
+import { AutoRefreshPreferencesContext } from '../../preferences/autoRefreshPreferencesContext'
 import { TIMELINE_ENTITY_DEBOUNCE_MS } from '../../hooks/useTimelineViewController'
 import { timelineEntryHash } from '../../routing/timelineHash'
 import { incidentHash } from '../../routing/incidentHash'
@@ -10008,6 +10009,411 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await act(async () => linked.open(jsonResponse({ added: 1, results: [{ id: 11, result: 'added', link_id: 1 }] })))
       expect(await screen.findByRole('list', { name: 'この画面から追加した証跡' })).toHaveTextContent(DETECTED_PATTERN.title)
       expect(isDone(4)).toBe(false)
+    })
+  })
+
+  describe('直近 N 時間の自動更新（Issue #547）', () => {
+    const INTERVAL_MS = 5 * 60_000
+    /** 前の期間（00:00〜01:00）の終わりより後に始まる、新しい出来事の行。 */
+    const NEW_ROW = {
+      id: 'event:77', kind: 'event', timestamp_utc: '2026-03-22T01:03:00Z', level: 'warning',
+      title: 'HostConnectionLostEvent', detail: 'lost', entity_name: 'esx-new', vcenter_id: VC, vcenter_name: 'vc-main',
+      score: 60, count: 1, ref: { event_id: 77, event_type: 'HostConnectionLostEvent' },
+    }
+    const withNewRow = () => {
+      const response = populated({ from_utc: '2026-03-22T00:05:00Z', to_utc: '2026-03-22T01:05:00Z' })
+      return { ...response, items: [...response.items, NEW_ROW], total_items: response.items.length + 1 }
+    }
+    const tick = async (ms = INTERVAL_MS) => {
+      await act(async () => {
+        vi.advanceTimersByTime(ms)
+      })
+    }
+    const list = () => screen.getByRole('list', { name: '出来事の一覧' })
+    /** ライブ領域は常に置く。中身（「自動更新の知らせ」の区画）は知らせるときだけ出す。 */
+    const autoRefreshRegion = () => document.querySelector<HTMLElement>('.timeline-auto-refresh')!
+    const noticeSection = () => screen.queryByRole('region', { name: '自動更新の知らせ' })
+    const reloadButton = () => within(screen.getByRole('region', { name: '自動更新の知らせ' })).getByRole('button', { name: '今すぐ読み直す' })
+    const steps = () => within(investigationSteps()).getAllByRole('button').filter((button) => /^\d /.test(button.textContent ?? ''))
+    const anyStale = () => steps().some((button) => /（要確認）/.test(button.textContent ?? ''))
+    const panelElement = (active: boolean) => (
+      <ThemeProvider><TimeZoneProvider><TimelinePanel onError={onError} active={active} /></TimeZoneProvider></ThemeProvider>
+    )
+
+    it('直近 N 時間で操作していなければ、設定の間隔で読み直して新しい出来事を一覧に加え、要確認を付けない', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      await openFirstRow()
+      // 行を開いて閉じると段 3 は済みになる（調査の跡）。閉じたので調査の途中ではない。
+      fireEvent.click(await rowButton(/VmPoweredOffEvent/))
+      expect(harness.calls).toHaveLength(1)
+      await tick(INTERVAL_MS - 1000)
+      expect(harness.calls).toHaveLength(1)
+      await tick(1000)
+      expect(harness.calls).toHaveLength(2)
+      // 自動の読み直しでは「読み込み中…」「再集計中…」を出さない（表示の位置を動かさない）。
+      expect(screen.getByRole('status', { name: 'タイムラインの読み込み' })).toHaveTextContent('3 件の出来事を表示しています')
+      await answer(1, withNewRow())
+      expect(await within(list()).findByRole('button', { name: /HostConnectionLostEvent/ })).toBeInTheDocument()
+      expect(screen.getByRole('status', { name: 'タイムラインの読み込み' })).toHaveTextContent('4 件の出来事を表示しています')
+      expect(anyStale()).toBe(false)
+      expect(noticeSection()).not.toBeInTheDocument()
+    })
+
+    it('固定の期間・自動更新オフ・タブを表示していない間・ページが隠れている間は読み直さない', async () => {
+      setup()
+      window.history.replaceState(null, '', '/#/timeline?from=2026-03-22T00:00:00Z&to=2026-03-22T01:00:00Z')
+      const fixed = renderTimeline()
+      await answer(0)
+      await tick(INTERVAL_MS * 2)
+      expect(harness.calls).toHaveLength(1)
+      fixed.unmount()
+
+      setup()
+      window.history.replaceState(null, '', '/#/timeline')
+      const off = render(
+        <AutoRefreshPreferencesContext.Provider value={{
+          autoRefreshEnabled: false, setAutoRefreshEnabled: vi.fn(), autoRefreshIntervalMinutes: 5, setAutoRefreshIntervalMinutes: vi.fn(),
+        }}>
+          {panelElement(true)}
+        </AutoRefreshPreferencesContext.Provider>,
+      )
+      await answer(0)
+      await tick(INTERVAL_MS * 2)
+      expect(harness.calls).toHaveLength(1)
+      off.unmount()
+
+      setup()
+      const { rerender } = renderTimeline()
+      await answer(0)
+      window.history.replaceState(null, '', '/#/events')
+      rerender(panelElement(false))
+      await tick(INTERVAL_MS * 2)
+      expect(harness.calls).toHaveLength(1)
+      window.history.replaceState(null, '', '/#/timeline')
+      rerender(panelElement(true))
+      // 戻ったときは今までどおり 1 回読み直す（自動更新とは別）。
+      await answer(1)
+      const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+      try {
+        await tick(INTERVAL_MS * 2)
+        expect(harness.calls).toHaveLength(2)
+      } finally {
+        visibility.mockRestore()
+      }
+      await tick(INTERVAL_MS)
+      expect(harness.calls).toHaveLength(3)
+    })
+
+    it('保存結果の表示中は読み直さない', async () => {
+      const SNAPSHOT_ID = '00000000-0000-4000-8000-0000000000bb'
+      const viewRequest = {
+        from: '2026-03-10T00:00:00Z', to: '2026-03-10T03:00:00Z', vcenter_id: VC, entity: '', anchor: null, min_score: 40,
+        sources: ['event', 'alert'], metric_threshold_cpu_pct: 90, metric_threshold_memory_pct: 88,
+        metric_threshold_disk_pct: 75, metric_threshold_network_pct: 75, item_limit: 500,
+      }
+      const item = {
+        snapshot_id: SNAPSHOT_ID, from: viewRequest.from, to: viewRequest.to, operator_note: '自動更新のメモ',
+        timestamp_utc: '2026-03-10T03:30:00Z', build_request_payload: { from: viewRequest.from, to: viewRequest.to, vcenter_id: VC },
+        has_result: true, view_request: viewRequest,
+      }
+      setup({ snapshots: [item] })
+      harness.extra.set(`/api/incident-timeline/snapshots/manual/${SNAPSHOT_ID}`, () => jsonResponse({
+        ...item, result: populated({ from_utc: viewRequest.from, to_utc: viewRequest.to }),
+      }))
+      renderTimeline()
+      await answer(0, emptyViewResponse())
+      fireEvent.click(screen.getByRole('button', { name: /スナップショット/ }))
+      fireEvent.click(await screen.findByRole('button', { name: '自動更新のメモ' }))
+      await screen.findByRole('note', { name: '保存結果を表示中' })
+      await tick(INTERVAL_MS * 2)
+      expect(harness.calls).toHaveLength(1)
+    })
+
+    it('行を開いている間は一覧を書き換えずに新しい出来事の件数を知らせ、押すと読み直す', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      await openFirstRow()
+      await tick()
+      expect(harness.calls).toHaveLength(2)
+      await answer(1, withNewRow())
+      const region = autoRefreshRegion()
+      expect(region).toHaveAttribute('aria-live', 'polite')
+      expect(await within(region).findByText('新しい出来事が 1 件あります。')).toBeInTheDocument()
+      const notice = reloadButton()
+      expect(within(list()).queryByRole('button', { name: /HostConnectionLostEvent/ })).not.toBeInTheDocument()
+      expect(screen.getByRole('status', { name: 'タイムラインの読み込み' })).toHaveTextContent('3 件の出来事を表示しています')
+      expect(await rowButton(/VmPoweredOffEvent/)).toHaveAttribute('aria-expanded', 'true')
+
+      // 次の間隔でも同じ件数なら、知らせの文を書き換えない（同じ件数を読み上げ直さない）。
+      const changed = vi.fn()
+      const observer = new MutationObserver(changed)
+      observer.observe(region, { childList: true, characterData: true, subtree: true })
+      await tick()
+      await answer(2, withNewRow())
+      await act(async () => {})
+      observer.disconnect()
+      expect(changed).not.toHaveBeenCalled()
+
+      fireEvent.click(notice)
+      expect(harness.calls).toHaveLength(4)
+      await answer(3, withNewRow())
+      expect(await within(list()).findByRole('button', { name: /HostConnectionLostEvent/ })).toBeInTheDocument()
+      expect(noticeSection()).not.toBeInTheDocument()
+      // 押したボタンは消えるので、焦点を一覧の見出しへ移す（縮めた見出しの中の状態の行へ移すと、見出しが開いて動く）。
+      expect(screen.getByRole('heading', { name: '出来事の一覧' })).toHaveFocus()
+      expect(anyStale()).toBe(false)
+    })
+
+    it('条件を編集している間（下書きがある間）も一覧を書き換えない', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      await tick()
+      await answer(1, withNewRow())
+      expect(await within(autoRefreshRegion()).findByText('新しい出来事が 1 件あります。')).toBeInTheDocument()
+      expect(within(list()).queryByRole('button', { name: /HostConnectionLostEvent/ })).not.toBeInTheDocument()
+    })
+
+    it('自動の読み直しが失敗しても一覧を消さず、alert を出さずに控えめに知らせる', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      await tick()
+      await waitFor(() => expect(harness.calls.length).toBe(2))
+      await act(async () => {
+        harness.calls[1].resolve(jsonResponse({ detail: 'boom' }, 500))
+      })
+      expect(await within(autoRefreshRegion()).findByText(/自動更新に失敗しました/)).toBeInTheDocument()
+      expect(within(list()).getByRole('button', { name: /VmPoweredOffEvent/ })).toBeInTheDocument()
+      expect(within(investigationHeader()).queryByRole('alert')).not.toBeInTheDocument()
+      expect(screen.getByRole('status', { name: 'タイムラインの読み込み' })).toHaveTextContent('3 件の出来事を表示しています')
+      // 次の自動の読み直しが成功したら、失敗の知らせを消す。
+      await tick()
+      await answer(2, withNewRow())
+      await waitFor(() => expect(within(autoRefreshRegion()).queryByText(/自動更新に失敗しました/)).not.toBeInTheDocument())
+      expect(within(list()).getByRole('button', { name: /HostConnectionLostEvent/ })).toBeInTheDocument()
+    })
+
+    it('手の「更新」と重なったら、自動の読み直しの古い応答で新しい結果を上書きしない', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      await tick()
+      expect(harness.calls).toHaveLength(2)
+      // 自動の読み直しの応答を待つ間に「更新」を押す。サーバの同時実行数は 1 なので、送るのは前の応答のあと。
+      fireEvent.click(within(investigationHeader()).getByRole('button', { name: '更新', exact: true }))
+      await answer(1, withNewRow())
+      await waitFor(() => expect(harness.calls).toHaveLength(3))
+      expect(within(list()).queryByRole('button', { name: /HostConnectionLostEvent/ })).not.toBeInTheDocument()
+      const manual = populated()
+      await answer(2, { ...manual, items: manual.items.slice(0, 2), total_items: 2 })
+      expect(await screen.findByRole('status', { name: 'タイムラインの読み込み' })).toHaveTextContent('2 件の出来事を表示しています')
+      expect(within(list()).queryByRole('button', { name: /HostConnectionLostEvent/ })).not.toBeInTheDocument()
+
+      // 手の読み込みを待つ間に間隔が来ても、自動の読み直しは送らない（追い越さない）。
+      fireEvent.click(within(investigationHeader()).getByRole('button', { name: '更新', exact: true }))
+      await waitFor(() => expect(harness.calls).toHaveLength(4))
+      await tick()
+      expect(harness.calls).toHaveLength(4)
+      await answer(3)
+      expect(await screen.findByRole('status', { name: 'タイムラインの読み込み' })).toHaveTextContent('3 件の出来事を表示しています')
+    })
+
+    it('書き出し中・ダイアログを開いている間は、裏の読み直しを送らない（集計の枠を取り合わない）', async () => {
+      setup()
+      harness.extra.set('/api/incident-timeline/export?', () => new Promise<Response>(() => {}) as unknown as Response)
+      renderTimeline()
+      await answer(0)
+      fireEvent.click(mainExport().getByRole('button', markdownExport))
+      await tick()
+      expect(harness.calls).toHaveLength(1)
+    })
+
+    it('スナップショットを保存している間は、裏の読み直しを送らない（保存も同じ集計の枠を使う）', async () => {
+      setup()
+      harness.extra.set('/api/incident-timeline/snapshots/manual', () => new Promise<Response>(() => {}) as unknown as Response)
+      renderTimeline()
+      await answer(0)
+      fireEvent.click(screen.getByRole('button', { name: /スナップショット/ }))
+      fireEvent.change(await screen.findByLabelText('運用メモ（必須）'), { target: { value: 'memo' } })
+      const save = screen.getByRole('button', { name: 'スナップショットを保存' })
+      await waitFor(() => expect(save).toBeEnabled())
+      fireEvent.click(save)
+      act(() => (document.activeElement as HTMLElement | null)?.blur())
+      await tick()
+      expect(harness.calls).toHaveLength(1)
+    })
+
+    it('自動の読み直しが混み合い（503）なら、再試行も失敗の知らせもせず、次の間隔で送る', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      await tick()
+      expect(harness.calls).toHaveLength(2)
+      await act(async () => {
+        harness.calls[1].resolve(jsonResponse({ detail: 'busy' }, 503))
+      })
+      await act(async () => {
+        vi.advanceTimersByTime(30_000)
+      })
+      expect(harness.calls).toHaveLength(2)
+      expect(autoRefreshRegion()).toBeEmptyDOMElement()
+      expect(within(list()).getByRole('button', { name: /VmPoweredOffEvent/ })).toBeInTheDocument()
+      await tick(INTERVAL_MS - 30_000)
+      expect(harness.calls).toHaveLength(3)
+    })
+
+    it('手で読み込んでから間隔が経っていなければ、自動の読み直しを飛ばす', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      await tick(INTERVAL_MS - 60_000)
+      fireEvent.click(within(investigationHeader()).getByRole('button', { name: '更新', exact: true }))
+      await answer(1)
+      await tick(60_000)
+      expect(harness.calls).toHaveLength(2)
+      await tick()
+      expect(harness.calls).toHaveLength(3)
+    })
+
+    it('「更新」を押して焦点が残ったまま間隔が来ても、一覧に反映する（反映しても残るボタンでは保留しない）', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      const update = within(investigationHeader()).getByRole('button', { name: '更新', exact: true })
+      act(() => update.focus())
+      fireEvent.click(update)
+      await answer(1)
+      expect(update).toHaveFocus()
+      await tick()
+      expect(harness.calls).toHaveLength(3)
+      await answer(2, withNewRow())
+      expect(await within(list()).findByRole('button', { name: /HostConnectionLostEvent/ })).toBeInTheDocument()
+      expect(noticeSection()).not.toBeInTheDocument()
+      expect(update).toHaveFocus()
+    })
+
+    it('一覧の行の中のボタンに焦点がある間は、一覧を書き換えずに知らせる（反映で作り直されるため）', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      const row = await rowButton(/VmPoweredOffEvent/)
+      expect(row).toHaveAttribute('aria-expanded', 'false')
+      act(() => row.focus())
+      await tick()
+      await answer(1, withNewRow())
+      expect(await within(autoRefreshRegion()).findByText('新しい出来事が 1 件あります。')).toBeInTheDocument()
+      expect(within(list()).queryByRole('button', { name: /HostConnectionLostEvent/ })).not.toBeInTheDocument()
+      expect(row).toHaveFocus()
+    })
+
+    it('値を選ぶ部品（select）に焦点がある間は、一覧を書き換えずに知らせる', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      act(() => screen.getByRole('combobox', { name: '並び順' }).focus())
+      await tick()
+      await answer(1, withNewRow())
+      expect(await within(autoRefreshRegion()).findByText('新しい出来事が 1 件あります。')).toBeInTheDocument()
+      expect(within(list()).queryByRole('button', { name: /HostConnectionLostEvent/ })).not.toBeInTheDocument()
+    })
+
+    it('一部だけの一覧でも、窓がずれて古い行が外れただけなら知らせない', async () => {
+      setup()
+      renderTimeline()
+      await answer(0, populated({ truncated: true, total_items: 900 }))
+      await openFirstRow()
+      await tick()
+      const shifted = populated({ from_utc: '2026-03-22T00:05:00Z', to_utc: '2026-03-22T01:05:00Z', truncated: true, total_items: 880 })
+      await answer(1, shifted)
+      await act(async () => {})
+      expect(noticeSection()).not.toBeInTheDocument()
+    })
+
+    it('自動で反映したとき、影響範囲の時点の選択・構成の差分・負荷の高い VM・アラームの選択欄を消さず、読み込み中の文を出さない', async () => {
+      setup()
+      let stall = false
+      const later = (make: (url: string) => Response) => (url: string) =>
+        (stall ? new Promise<Response>(() => {}) : make(url)) as unknown as Response
+      harness.extra.set('/api/inventory/impact?', later((url) => jsonResponse({
+        target: { moid: 'host-10', entity_type: 'HostSystem', name: 'esx-10' },
+        at: new URL(url, window.location.origin).searchParams.get('at'), status: 'unknown_target', recorded_since: null,
+        last_success_at: null, observed_before: null, observed_after: null, groups: [],
+      })))
+      harness.extra.set('/api/inventory/config-diffs?', later(() => jsonResponse(configDiffResponse())))
+      harness.extra.set('/api/inventory/top-vms?', later(() => jsonResponse({ host_moid: 'host-10', is_host: true, host_peaks: [], metrics: [] })))
+      harness.extra.set('/api/alarms/history', later(() => alarmHistoryResponse()))
+      window.history.replaceState(null, '', `/#/timeline?vcenter_id=${VC}&entity_moid=host-10`)
+      renderTimeline()
+      const noSignal = (response: ReturnType<typeof populated>) => ({ ...response, highlights: { ...response.highlights, first_signal: null } })
+      await answer(0, noSignal(populated()))
+      await screen.findByText('この対象の関係の記録がありません。')
+      const select = screen.getByLabelText('影響範囲の時点')
+      fireEvent.change(select, { target: { value: 'end' } })
+      await configSection().findByText('VM の構成・CPU の数: 2 → 4')
+      await screen.findByRole('region', { name: '負荷の高い VM' })
+      await screen.findByRole('combobox', { name: '手掛かりを探すアラーム' })
+      await act(async () => {})
+
+      stall = true
+      await tick()
+      await answer(1, noSignal(withNewRow()))
+      expect(await within(list()).findByRole('button', { name: /HostConnectionLostEvent/ })).toBeInTheDocument()
+      await act(async () => {})
+      expect(select).toHaveValue('end')
+      expect(screen.getByText('この対象の関係の記録がありません。')).toBeInTheDocument()
+      expect(screen.queryByText('影響範囲を読み込み中…')).not.toBeInTheDocument()
+      expect(configSection().getByRole('status')).not.toHaveTextContent('更新中')
+      expect(configSection().getByText('VM の構成・CPU の数: 2 → 4')).toBeInTheDocument()
+      expect(screen.getByRole('region', { name: '負荷の高い VM' })).toBeInTheDocument()
+      expect(screen.getByRole('combobox', { name: '手掛かりを探すアラーム' })).toBeInTheDocument()
+    })
+
+    it('自動で反映したあとも、利用者が替えた時点と手の「更新」では今までどおり読み込み中・更新中を出す', async () => {
+      setup()
+      let stall = false
+      const later = (make: (url: string) => Response) => (url: string) =>
+        (stall ? new Promise<Response>(() => {}) : make(url)) as unknown as Response
+      harness.extra.set('/api/inventory/impact?', later((url) => jsonResponse({
+        target: { moid: 'host-10', entity_type: 'HostSystem', name: 'esx-10' },
+        at: new URL(url, window.location.origin).searchParams.get('at'), status: 'unknown_target', recorded_since: null,
+        last_success_at: null, observed_before: null, observed_after: null, groups: [],
+      })))
+      harness.extra.set('/api/inventory/config-diffs?', later(() => jsonResponse(configDiffResponse())))
+      window.history.replaceState(null, '', `/#/timeline?vcenter_id=${VC}&entity_moid=host-10`)
+      renderTimeline()
+      await answer(0)
+      await screen.findByText('この対象の関係の記録がありません。')
+      await configSection().findByText('VM の構成・CPU の数: 2 → 4')
+      await tick()
+      await answer(1, withNewRow())
+      await within(list()).findByRole('button', { name: /HostConnectionLostEvent/ })
+      await screen.findByText('この対象の関係の記録がありません。')
+      await act(async () => {})
+
+      stall = true
+      fireEvent.change(screen.getByLabelText('影響範囲の時点'), { target: { value: 'end' } })
+      expect(await screen.findByText('影響範囲を読み込み中…')).toBeInTheDocument()
+      expect(document.querySelector('.timeline-impact__content')).toHaveAttribute('aria-live', 'polite')
+
+      fireEvent.click(within(investigationHeader()).getByRole('button', { name: '更新', exact: true }))
+      await answer(2, withNewRow())
+      expect(await configSection().findByText('構成の差分を更新中…')).toBeInTheDocument()
+    })
+
+    it('手の「更新」は今までどおり要確認を付けない', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      await openFirstRow()
+      fireEvent.click(within(investigationHeader()).getByRole('button', { name: '更新', exact: true }))
+      await answer(1, withNewRow())
+      expect(await within(list()).findByRole('button', { name: /HostConnectionLostEvent/ })).toBeInTheDocument()
+      expect(anyStale()).toBe(false)
     })
   })
 
