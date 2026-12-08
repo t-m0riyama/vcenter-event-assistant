@@ -123,9 +123,15 @@ Issue #564 の状態の記録は、構成の記録（`inventory_config_states`�
 
 - **表:** 今の値は `inventory_entity_states`（`(vcenter_id, moid, key, element)` で一意。要素の無いキーは `element` が空文字で、NULL にしない）。変化は `inventory_entity_state_changes`（`kind` は `change`・`reboot`・`removed`・`summary`。`occurred_at` はホストの時計の時刻で、`changed_after`・`observed_at` はアプリの時計）。収集の状態は `inventory_sync_states` の `state_*` の列で、VM とホストのジョブ専用である。ほかの状態のジョブ（Issue #562 など）は自分の収集の状態の表を持つ。
 - **保存の関数:** `services/entity_state.py` の `apply_entity_states` が、渡された規則（`StateKeyRule`）のキーの集合だけを対象にする。再設定、要素の消去、対象の消去のどれも、集合の外のキーの行には触れない。`persist_entity_states` は VM とホストのジョブの 7 キー（`ENTITY_STATE_RULES`）で呼び、成功を `state_*` に記録する。失敗は `services/inventory.py` の `record_entity_state_failure` が `state_last_failure_at`・`state_last_error` だけに書く（`state_last_started_at` は成功のときだけ書く）。
-- **変化の規則:** 新しく作られた行は変化を作らない。持ち越し（`ObservedEntity.carry_over`）のキーは値も `verified_at` も動かさない。対象が見えていて要素が消えたら行を消し、履歴に残すキーでは `removed` を作る。対象そのものが消えたら行だけを消す。`host.boot` は 60 秒未満の差を変化にせず、進んだら `reboot`、戻ったら値だけを入れ替えて警告する。
-- **値の大きさ:** キーごとの上限（既定 1,024 バイト）を超えた今の値は、切り詰めずに要約へ置き換え、`truncated` を真にする。`value_hash` は要約の前の値から作る。変化の行の `old_value`・`new_value` だけを 1,024 文字で切る。要素が 512 文字を超えたら SHA-256 の先頭 32 文字にし、元の要素は値の `element` に入れる。
-- **保持期間:** 変化の行は `INVENTORY_STATE_RETENTION_DAYS` で `purge_old_inventory` が消す。今の値は時刻では消さない。
+- **観測の渡し方:** 要素を持たないキー（`StateKeyRule.elements` が偽）は、対象の種類（`entity_types`）に当てはまるものをすべて、値（`values`）・持ち越し（`carry_over`）・消去（`cleared`）のちょうど 1 つで渡す。どれにも無い、2 つに入っている、規則に無いキーがある、のどれかなら `ValueError` にして、行を黙って消さない。意図して行を消すとき（`host.connection` を読めなかったなど）は `cleared` に入れる。
+- **呼び出し元（PR D）への条件:**
+  - 切断中の対象も `entities` に入れ、`host.connection` 以外の全キーを `carry_over` にする。`entities` から外した対象は、見えなくなったものとして行がすべて消える（構成の記録と同じ）。
+  - 読み取りが 0 件の観測や途中で失敗した観測を、成功として渡さない。
+  - 関係の保存とは別の `session_scope` で、vCenter ごとのロックの内側で呼ぶ。同じセッションで呼ぶと、状態の保存の失敗が関係の保存まで巻き戻す。
+- **変化の規則:** 新しく作られた行は変化を作らない。持ち越しのキーは値も `verified_at` も動かさない。対象が見えていて要素が消えたら行を消し、履歴に残すキーでは `removed` を作る。対象そのものが消えたら行だけを消す。`host.boot` は 60 秒未満の差を変化にせず、60 秒以上進んだら `reboot`、戻ったら値だけを入れ替えて警告する。許容差の内側では値を更新しないため、小さなずれが積もって、保存済みの値との差が 60 秒に達した回に `reboot` になる。
+- **値の大きさ:** キーごとの上限（既定 1,024 バイト）を超えた今の値は、切り詰めずに要約へ置き換え、`truncated` を真にする。既定の要約は大きさ・元の値のハッシュの先頭 16 文字・値が持っていた `element` を残す。`value_hash` は要約の前の値から作る（`collectors/config_values.py` の `value_hash`）。変化の行の `old_value`・`new_value` だけを 1,024 文字で切る。要素が 512 文字を超えたら SHA-256 の先頭 32 文字にし、元の要素は値の `element` に入れる。
+- **保持期間:** 変化の行は `INVENTORY_STATE_RETENTION_DAYS` で `purge_old_inventory` が消す。今の値は時刻では消さない。再設定（`state_instance_uuid` の変化）も今の値だけを消し、変化の行は残す。
+- **後続の Issue のための制限:** 今の口では、「値は更新するが、見えない要素は消さない」観測（Issue #562 の軽い読み取り）と、「特定の対象を、見えない対象の削除から外す」こと（Issue #565 の `ServiceInstance`）を表せない。後続の PR で `apply_entity_states` に引数を足す。
 
 ## 4. 依存関係（概略）
 

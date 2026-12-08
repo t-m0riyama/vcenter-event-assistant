@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import delete, select
 
 from vcenter_event_assistant.auth.timeutil import as_utc
+from vcenter_event_assistant.collectors.config_values import value_hash
 from vcenter_event_assistant.collectors.entity_state import EntityStateReadTimeout
 from vcenter_event_assistant.db.models import (
     InventoryConfigDiff,
@@ -165,7 +166,8 @@ async def test_carried_over_key_keeps_value_and_verified_at_until_read_again():
     assert as_utc(change.changed_after) == T0
 
 
-async def test_disconnected_host_boot_is_carried_and_reboot_after_reconnect():
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_disconnected_host_boot_is_carried_and_reboot_after_reconnect(incident_db):
     center = await add_center()
     await save(center, observe(T0, {"host-1": host()}))
     await save(
@@ -187,7 +189,7 @@ async def test_disconnected_host_boot_is_carried_and_reboot_after_reconnect():
 
 
 @pytest.mark.parametrize(
-    ("seconds", "reboot"), [(59, False), (61, True), (-59, False)]
+    ("seconds", "reboot"), [(59, False), (60, True), (61, True), (-59, False)]
 )
 async def test_boot_time_within_sixty_seconds_is_not_a_change(seconds, reboot):
     center = await add_center()
@@ -200,7 +202,7 @@ async def test_boot_time_within_sixty_seconds_is_not_a_change(seconds, reboot):
     if reboot:
         (change,) = changes
         assert change.kind == "reboot" and as_utc(change.occurred_at) == moved
-        assert row.value == {"boot_time": "2026-12-01T03:01:01Z"}
+        assert row.value == {"boot_time": moved.isoformat().replace("+00:00", "Z")}
     else:
         assert changes == []
         assert row.value == {"boot_time": BOOT}
@@ -234,11 +236,12 @@ async def test_vm_power_and_maintenance_are_kept_in_history():
     assert sorted(change.key for change in changes) == ["host.maintenance", "vm.power"]
 
 
-async def test_vanished_element_is_removed_and_recorded_for_history_keys():
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_vanished_element_is_removed_and_recorded_for_history_keys(incident_db):
     center = await add_center()
     rules = {
-        "test.sensor": StateKeyRule(),
-        "test.quiet": StateKeyRule(history=False),
+        "test.sensor": StateKeyRule(elements=True),
+        "test.quiet": StateKeyRule(elements=True, history=False),
     }
 
     def entity(*elements):
@@ -275,10 +278,12 @@ async def test_vanished_element_is_removed_and_recorded_for_history_keys():
     assert rows == {} and len(changes) == 1
 
 
-async def test_value_over_the_key_limit_is_summarized_and_change_text_is_cut():
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_value_over_the_key_limit_is_summarized_and_change_text_is_cut(incident_db):
     center = await add_center()
     rules = {
         "test.big": StateKeyRule(
+            elements=True,
             max_value_bytes=16 * 1024,
             summarize=lambda value: {"path_count": len(value["paths"])},
         ),
@@ -307,8 +312,13 @@ async def test_value_over_the_key_limit_is_summarized_and_change_text_is_cut():
     assert big.truncated is True and big.value == {"path_count": 200}
     small = rows[("host-1", "test.small", "")]
     # 1,024 バイトの上限は既定の要約に置き換わる。今の値の JSON は切り詰めない。
-    assert small.truncated is True and small.value["truncated"] is True
-    json.dumps(small.value)
+    assert small.truncated is True
+    assert small.value == {
+        "truncated": True,
+        "bytes": len(json.dumps({"text": "b" * 2000}, separators=(",", ":"))),
+        "hash": value_hash({"text": "b" * 2000})[:16],
+    }
+    assert small.value_hash == value_hash({"text": "b" * 2000})
     by_key = {change.key: change for change in changes}
     assert by_key["test.big"].truncated is True
     assert json.loads(by_key["test.big"].new_value) == {"path_count": 200}
@@ -345,10 +355,11 @@ async def test_raising_the_key_limit_restores_the_full_value_without_a_change():
     assert changes == []
 
 
-async def test_long_element_is_replaced_with_the_hash_prefix():
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_long_element_is_replaced_with_the_hash_prefix(incident_db):
     center = await add_center()
     element = "x" * 513
-    rules = {"test.sensor": StateKeyRule()}
+    rules = {"test.sensor": StateKeyRule(elements=True)}
     entity = ObservedEntity("HostSystem", "esx", {("test.sensor", element): {"health": "green"}})
     async with session_scope() as session:
         await apply_entity_states(
@@ -436,11 +447,12 @@ async def test_removing_entities_and_elements_leaves_other_keys():
     assert await _foreign_counts(center) == (True, True)
 
 
-async def test_template_like_missing_key_without_carry_removes_the_row():
+async def test_cleared_key_removes_the_row_without_a_change():
     center = await add_center()
     await save(center, observe(T0, {"host-1": host()}))
     entity = host()
     del entity.values[("host.connection", "")]
+    entity.cleared.add("host.connection")
     await save(center, observe(T1, {"host-1": entity}, warnings=["host.connection を読めませんでした。"]))
     rows, changes, status = await stored(center)
     assert ("host-1", "host.connection", "") not in rows
@@ -599,6 +611,13 @@ def test_rules_cover_the_seven_keys_and_only_connection_skips_history():
         "host.boot"
     }
     assert all(rule.max_value_bytes == 1024 for rule in ENTITY_STATE_RULES.values())
+    assert not any(rule.elements for rule in ENTITY_STATE_RULES.values())
+    assert {
+        key: rule.entity_types for key, rule in ENTITY_STATE_RULES.items()
+    } == {
+        **dict.fromkeys(("vm.power", "vm.tools", "vm.heartbeat", "vm.snapshots"), frozenset({"VirtualMachine"})),
+        **dict.fromkeys(("host.boot", "host.maintenance", "host.connection"), frozenset({"HostSystem"})),
+    }
 
 
 def test_state_settings_defaults_and_lower_bound():
@@ -607,3 +626,64 @@ def test_state_settings_defaults_and_lower_bound():
     assert Settings(inventory_state_retention_days=1).inventory_state_retention_days == 1
     with pytest.raises(ValueError, match="greater than or equal to 1"):
         Settings(inventory_state_retention_days=0)
+
+
+def _broken(change):
+    entity = vm()
+    change(entity)
+    return entity
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda e: e.values.pop(("vm.tools", "")), "vm.tools"),
+        (lambda e: e.carry_over.add("vm.power"), "vm.power"),
+        (lambda e: e.carry_over.add("storage.lun"), "storage.lun"),
+        (lambda e: e.cleared.add("storage.lun"), "storage.lun"),
+        (lambda e: e.cleared.add("vm.power"), "vm.power"),
+        (lambda e: e.values.update({("vm.power", "x"): {"power_state": "poweredOn"}}), "vm.power"),
+        (lambda e: e.values.update({("storage.lun", ""): {}}), "storage.lun"),
+        (lambda e: e.values.update({("host.boot", ""): {"boot_time": None}}), "host.boot"),
+        (lambda e: e.carry_over.add("host.boot"), "host.boot"),
+    ],
+)
+async def test_every_key_must_be_observed_carried_or_cleared(change, message):
+    center = await add_center()
+    await save(center, observe(T0, {"vm-1": vm()}))
+    with pytest.raises(ValueError, match=message.replace(".", r"\.")):
+        await save(center, observe(T1, {"vm-1": _broken(change)}))
+    rows, changes, status = await stored(center)
+    assert len(rows) == 4 and changes == []
+    assert as_utc(status.state_last_started_at) == T0
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_reset_keeps_the_change_history(incident_db):
+    center = await add_center()
+    await save(center, observe(T0, {"vm-1": vm()}))
+    await save(center, observe(T1, {"vm-1": vm("poweredOff")}))
+    await save(center, observe(T2, {"vm-1": vm("poweredOn")}, instance="other"))
+    rows, (change,), _ = await stored(center)
+    assert change.key == "vm.power" and as_utc(change.changed_after) == T0
+    assert rows[("vm-1", "vm.power", "")].value == {"power_state": "poweredOn"}
+
+
+async def test_default_summary_keeps_the_element_and_tells_same_sized_values_apart():
+    center = await add_center()
+    rules = {"test.big": StateKeyRule(elements=True)}
+    element = "z" * 600
+
+    async def apply(start, text):
+        entity = ObservedEntity("HostSystem", "esx", {("test.big", element): {"text": text}})
+        async with session_scope() as session:
+            await apply_entity_states(
+                session, center.id, observe(start, {"host-1": entity}), rules, reset=False
+            )
+
+    await apply(T0, "a" * 2000)
+    await apply(T1, "b" * 2000)
+    rows, (change,), _ = await stored(center)
+    (row,) = rows.values()
+    assert row.value["element"] == element and row.value["truncated"] is True
+    assert change.old_value != change.new_value

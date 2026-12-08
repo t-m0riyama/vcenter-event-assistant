@@ -8,6 +8,8 @@
 - 対象は見えているのに要素が観測から消えたら、行を消し、履歴に残すキーでは ``removed`` を作る。
   対象そのもの（moid）が観測から消えたら、行を消すだけにする（構成の記録と同じ）。
 - 持ち越し（読めなかったキー）の行は、値も ``verified_at`` も動かさない。
+- 要素を持たないキーは、観測のたびに値・持ち越し・消去（``cleared``）のどれかで渡す。
+  どれにも無いと ``ValueError`` にし、行を黙って消さない。
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ from vcenter_event_assistant.collectors.config_values import (
     MAX_DIFF_VALUE_LENGTH,
     Value,
     encode,
+    value_hash,
 )
 from vcenter_event_assistant.db.models import (
     InventoryEntityState,
@@ -46,8 +49,12 @@ BOOT_TIME_TOLERANCE = timedelta(seconds=60)
 _WARNING_MIN_COMPARED = 20
 
 
-def _too_large(value: StateValue, size: int) -> StateValue:
-    return {"truncated": True, "bytes": size}
+def _too_large(value: StateValue, size: int, digest: str) -> StateValue:
+    # 大きさが同じで中身が違う値の要約を、変化の行で見分けられるようにハッシュの先頭を残す。
+    summary: StateValue = {"truncated": True, "bytes": size, "hash": digest[:16]}
+    if "element" in value:
+        summary["element"] = value["element"]
+    return summary
 
 
 @dataclass(frozen=True)
@@ -55,22 +62,31 @@ class StateKeyRule:
     """キーごとの保存の規則（計画書 3.5）。"""
 
     history: bool = True
+    # 要素を持つキーか。要素を持たないキーは element が空文字の 1 行だけを持つ。
+    elements: bool = False
+    # このキーを持つ対象の種類（``ObservedEntity.entity_type``）。None ならすべての種類。
+    entity_types: frozenset[str] | None = None
     max_value_bytes: int = DEFAULT_MAX_VALUE_BYTES
     compare: Literal["hash", "boot_time"] = "hash"
     # 上限を超えた値の代わりに保存する要約。無ければ大きさだけを残す。
     summarize: Callable[[StateValue], StateValue] | None = None
     format: int = 1
 
+    def applies_to(self, entity_type: str) -> bool:
+        return self.entity_types is None or entity_type in self.entity_types
 
+
+_VM = frozenset({"VirtualMachine"})
+_HOST = frozenset({"HostSystem"})
 # 本書のジョブ（VM とホストの状態）が書くキー。再設定と消去の範囲もこの集合に限る。
 ENTITY_STATE_RULES: Mapping[str, StateKeyRule] = {
-    "vm.power": StateKeyRule(),
-    "vm.tools": StateKeyRule(),
-    "vm.heartbeat": StateKeyRule(),
-    "vm.snapshots": StateKeyRule(),
-    "host.boot": StateKeyRule(compare="boot_time"),
-    "host.maintenance": StateKeyRule(),
-    "host.connection": StateKeyRule(history=False),
+    "vm.power": StateKeyRule(entity_types=_VM),
+    "vm.tools": StateKeyRule(entity_types=_VM),
+    "vm.heartbeat": StateKeyRule(entity_types=_VM),
+    "vm.snapshots": StateKeyRule(entity_types=_VM),
+    "host.boot": StateKeyRule(entity_types=_HOST, compare="boot_time"),
+    "host.maintenance": StateKeyRule(entity_types=_HOST),
+    "host.connection": StateKeyRule(entity_types=_HOST, history=False),
 }
 
 
@@ -80,17 +96,36 @@ class ObservedEntity:
 
     ``values`` は ``(key, element)`` ごとの正規化した値。要素の無いキーは element を空文字にする。
     ``carry_over`` のキーは読めなかったものとして、そのキーの行をすべてそのまま残す。
-    どちらにも無い規則のキーは、要素が 1 つも無いものとして扱う（行を消す）。
+    ``cleared`` のキーは、意図して今の値の行を消す（例: ``host.connection`` を読めなかった）。
+    履歴に残すキーなら ``removed`` の変化を作る。
+
+    要素を持たないキーは、``values``・``carry_over``・``cleared`` のちょうど 1 つに入れる。
+    要素を持つキーが ``values`` に無ければ、要素が 1 つも無いものとして行を消す。
+
+    呼び出し元（PR D の読み取り）への条件: 切断中の対象も ``entities`` に入れ、
+    ``host.connection`` 以外の全キーを ``carry_over`` にする。``entities`` から外した対象は、
+    見えなくなったものとして行がすべて消える。
     """
 
     entity_type: str
     name: str | None
     values: dict[tuple[str, str], StateValue] = field(default_factory=dict)
     carry_over: set[str] = field(default_factory=set)
+    cleared: set[str] = field(default_factory=set)
 
 
 @dataclass
 class EntityStateObservation:
+    """1 回の状態の観測。
+
+    呼び出し元（PR D）への条件:
+
+    - ``entities`` に無い対象の行は消える。読み取りが 0 件だった観測や、途中で失敗した観測を
+      成功として渡さない（失敗は ``record_entity_state_failure`` で記録する）。
+    - 関係の保存とは別の ``session_scope`` で、vCenter ごとのロックの内側で呼ぶ。同じセッションで
+      呼ぶと、状態の保存の失敗が関係の保存まで巻き戻す。
+    """
+
     instance_uuid: str
     # 読み始めの時刻（verified_at に使う）と、観測の完了の時刻（変化の observed_at）。
     started_at: datetime
@@ -114,7 +149,7 @@ def element_id(element: str) -> str:
     return hashlib.sha256(element.encode("utf-8")).hexdigest()[:32]
 
 
-def _fit(rule: StateKeyRule, value: StateValue) -> tuple[StateValue, bool]:
+def _fit(rule: StateKeyRule, value: StateValue, digest: str) -> tuple[StateValue, bool]:
     """上限を超えた値を要約に置き換える。今の値の JSON は切り詰めない。"""
     size = len(encode(value).encode("utf-8"))
     if size <= rule.max_value_bytes:
@@ -123,7 +158,7 @@ def _fit(rule: StateKeyRule, value: StateValue) -> tuple[StateValue, bool]:
         summary = rule.summarize(value)
         if len(encode(summary).encode("utf-8")) <= rule.max_value_bytes:
             return summary, True
-    return _too_large(value, size), True
+    return _too_large(value, size, digest), True
 
 
 def _text(value: StateValue | None) -> tuple[str | None, bool]:
@@ -143,8 +178,33 @@ def _boot_time(value: Any) -> datetime | None:
         return None
 
 
-def _hash(value: StateValue) -> str:
-    return hashlib.sha256(encode(value).encode("utf-8")).hexdigest()
+def _check(moid: str, entity: ObservedEntity, rules: Mapping[str, StateKeyRule]) -> None:
+    """値・持ち越し・消去の渡し方が規則に合うかを確かめる。行を黙って消さないため。"""
+    for key in entity.carry_over | entity.cleared:
+        if key not in rules or not rules[key].applies_to(entity.entity_type):
+            raise ValueError(f"規則に無い状態のキーです: {key}（{moid}）")
+    if entity.carry_over & entity.cleared:
+        raise ValueError(
+            f"持ち越しと消去の両方に入ったキーがあります: {sorted(entity.carry_over & entity.cleared)}（{moid}）"
+        )
+    observed = set()
+    for key, element in entity.values:
+        rule = rules.get(key)
+        if rule is None or not rule.applies_to(entity.entity_type):
+            raise ValueError(f"規則に無い状態のキーです: {key}（{moid}）")
+        if not rule.elements and element != "":
+            raise ValueError(f"要素を持たないキーに要素があります: {key}（{moid}）")
+        observed.add(key)
+    both = observed & (entity.carry_over | entity.cleared)
+    if both:
+        raise ValueError(
+            f"値と持ち越し・消去の両方に入ったキーがあります: {sorted(both)}（{moid}）"
+        )
+    for key, rule in rules.items():
+        if not rule.applies_to(entity.entity_type):
+            continue
+        if not rule.elements and key not in observed | entity.carry_over | entity.cleared:
+            raise ValueError(f"値も持ち越しも消去も無いキーがあります: {key}（{moid}）")
 
 
 async def apply_entity_states(
@@ -198,18 +258,19 @@ async def apply_entity_states(
     candidates: dict[int, tuple[Any, str, StateValue, StateValue, bool, str, dict[str, Any]]] = {}
     boot_went_back = 0
 
+    for moid, entity in observation.entities.items():
+        _check(moid, entity, rules)
+
     for moid, entity in sorted(observation.entities.items()):
         observed: dict[str, dict[str, StateValue]] = {}
         for (key, element), value in entity.values.items():
-            if key not in rules:
-                raise ValueError(f"規則に無い状態のキーです: {key}")
             name = element_id(element)
             if name != element:
                 value = {**value, "element": element}
             observed.setdefault(key, {})[name] = value
 
         for key, rule in rules.items():
-            if key in entity.carry_over:
+            if not rule.applies_to(entity.entity_type) or key in entity.carry_over:
                 continue
             olds = by_entity_key.get((moid, key), [])
             values = observed.get(key, {})
@@ -231,8 +292,8 @@ async def apply_entity_states(
             olds_by_element = {old.element: old for old in olds}
             for element, value in sorted(values.items()):
                 old = olds_by_element.get(element)
-                digest = _hash(value)
-                stored, truncated = _fit(rule, value)
+                digest = value_hash(value)
+                stored, truncated = _fit(rule, value, digest)
                 details = _entity(vcenter_id, moid, entity, old, key, element)
                 if old is None:
                     new_rows.append(
