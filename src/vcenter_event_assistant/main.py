@@ -128,6 +128,8 @@ _RATE_LIMITED_PATTERNS: tuple[tuple[str, tuple[str, ...], str, int], ...] = tupl
             "incident_timeline_view",
             60,
         ),
+        # インシデントの調査資料（最大でおよそ 28 MB の写しを読んで ZIP にする）も、同じ枠で数える。
+        ("GET", "/api/incidents/*/export", "incident_timeline_view", 60),
     )
 )
 

@@ -186,6 +186,13 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
   return (
     <article>
       <h2>{incident.title}</h2>
+      {/* 経過と紐付けをまとめた資料。viewer も出せる（Issue #548）。 */}
+      <TimelineExportControls
+        activity={exportActivity}
+        source={{ incidentId: incident.id }}
+        sourceLabel="インシデント"
+        timeZone={timeZone}
+      />
       {error && <p className="error-banner" role="alert">{error}</p>}
       {feedback && <p className="hint" role="status">{feedback}</p>}
       {stale && (

@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import uuid
-from collections.abc import Callable
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from functools import partial
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import ValidationError
@@ -26,6 +24,7 @@ from vcenter_event_assistant.api.auth_deps import (
     principal_owner_key,
 )
 from vcenter_event_assistant.api.deps import get_session
+from vcenter_event_assistant.api.investigation_export import export_time_zone, run_export
 from vcenter_event_assistant.api.schemas.chat import (
     IncidentTimelineBuildRequest,
     IncidentTimelineGraphContext,
@@ -47,7 +46,6 @@ from vcenter_event_assistant.services.incident_timeline_export import (
     DETAIL_MAX_CHARS,
     RESULT_MAX_BYTES,
     ExportFormat,
-    ExportResultTooLarge,
     SavedSnapshotSource,
     generate_investigation_export,
 )
@@ -193,59 +191,6 @@ async def post_incident_timeline_alarm_clues(
     return await build_alarm_clues(session, body, owner_key=principal_owner_key(principal))
 
 
-def _export_time_zone(time_zone: str) -> ZoneInfo:
-    try:
-        return ZoneInfo(time_zone)
-    except (ZoneInfoNotFoundError, ValueError):
-        raise HTTPException(
-            status_code=422,
-            detail="time_zone に有効な IANA タイムゾーン名を指定してください",
-        ) from None
-
-
-async def _run_export(
-    slot: ExitStack,
-    generate: Callable[[], tuple[str, bytes]],
-    export_format: ExportFormat,
-    source: str,
-) -> Response:
-    worker = asyncio.create_task(asyncio.to_thread(generate))
-    try:
-        filename, content = await asyncio.shield(worker)
-    except asyncio.CancelledError:
-        # 要求が取り消されてもスレッドは走り続けるので、生成が終わるまで枠を返さない。
-        held_slot = slot.pop_all()
-
-        def release_when_done(done: asyncio.Task[tuple[str, bytes]]) -> None:
-            held_slot.close()
-            if not done.cancelled():
-                done.exception()
-
-        worker.add_done_callback(release_when_done)
-        raise
-    except ExportResultTooLarge:
-        raise HTTPException(
-            status_code=413,
-            detail="出力する結果が大きすぎます。期間を狭めるか、種別を減らしてください",
-        ) from None
-    logger.info(
-        "Incident timeline export: source=%s format=%s bytes=%d",
-        source,
-        export_format,
-        len(content),
-    )
-    return Response(
-        content,
-        media_type="text/markdown; charset=utf-8"
-        if export_format == "md"
-        else "application/zip",
-        headers={
-            "Content-Disposition": f'attachment; filename="{filename}"',
-            "Cache-Control": "no-store",
-        },
-    )
-
-
 @router.post("/export", dependencies=[RequireViewer], response_class=Response)
 async def post_incident_timeline_export(
     body: IncidentTimelineViewRequest,
@@ -254,7 +199,7 @@ async def post_incident_timeline_export(
     session: AsyncSession = Depends(get_session),
     principal: Principal = Depends(get_current_principal),
 ) -> Response:
-    zone = _export_time_zone(time_zone)
+    zone = export_time_zone(time_zone)
     owner_key = principal_owner_key(principal)
     result = await build_incident_timeline_view(session, body, owner_key=owner_key)
     aggregated_at = datetime.now(timezone.utc)
@@ -267,7 +212,7 @@ async def post_incident_timeline_export(
             vcenter_name = await session.scalar(
                 select(VCenter.name).where(VCenter.id == body.vcenter_id)
             )
-        return await _run_export(
+        return await run_export(
             slot,
             partial(
                 generate_investigation_export,
@@ -280,6 +225,7 @@ async def post_incident_timeline_export(
                 current_vcenter_name=vcenter_name,
             ),
             format,
+            "Incident timeline",
             "current",
         )
 
@@ -453,18 +399,19 @@ async def get_manual_snapshot_export(
     session: AsyncSession = Depends(get_session),
     principal: Principal = Depends(get_current_principal),
 ) -> Response:
-    zone = _export_time_zone(time_zone)
+    zone = export_time_zone(time_zone)
     snapshot_id = _parse_snapshot_id(id)
     with ExitStack() as slot:
         slot.enter_context(timeline_aggregation_slot(principal_owner_key(principal)))
         row = await _get_snapshot(session, snapshot_id)
         # 要求の終了でセッションが閉じても、読み込んだ列をスレッドから参照できるようにする。
         session.expunge(row)
-        return await _run_export(
+        return await run_export(
             slot,
             partial(
                 _generate_saved_export, row, format, zone, datetime.now(timezone.utc)
             ),
             format,
+            "Incident timeline",
             str(row.id),
         )
