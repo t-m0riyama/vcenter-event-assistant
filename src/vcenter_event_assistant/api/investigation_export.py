@@ -4,16 +4,58 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
-from contextlib import ExitStack
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
+from threading import Lock
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException, Response
 
-from vcenter_event_assistant.services.incident_timeline_export import ExportResultTooLarge
-from vcenter_event_assistant.services.investigation_export_format import ExportFormat
+from vcenter_event_assistant.services.investigation_export_format import ExportFormat, ExportResultTooLarge
 
 logger = logging.getLogger(__name__)
+
+# インシデントの出力を同時に作る数の上限（プロセスごと）。上限いっぱいのインシデントでは、
+# ZIP の生成 1 本の山がおよそ 100 MB になる。レート制限（IP ごとに 1 分 20 回）だけでは、
+# 同時の要求の数を抑えられない。タイムラインの集計の枠（``timeline_aggregation_slot``）とは
+# 別に数え、タイムラインの自動更新や案 10 の出力とは取り合わない。
+INCIDENT_EXPORT_CONCURRENCY = 2
+_BUSY_RETRY_AFTER_SECONDS = 5
+
+
+class _ExportSlots:
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._used = 0
+
+    def try_acquire(self, limit: int) -> bool:
+        with self._lock:
+            if self._used >= limit:
+                return False
+            self._used += 1
+            return True
+
+    def release(self) -> None:
+        with self._lock:
+            self._used = max(0, self._used - 1)
+
+
+_incident_export_slots = _ExportSlots()
+
+
+@contextmanager
+def incident_export_slot() -> Iterator[None]:
+    """インシデントの出力の枠を待たずに 1 つ取る。空きが無ければ 503 と ``Retry-After`` を返す。"""
+    if not _incident_export_slots.try_acquire(INCIDENT_EXPORT_CONCURRENCY):
+        raise HTTPException(
+            status_code=503,
+            detail="調査資料の出力が混み合っています。しばらく待ってから再度お試しください。",
+            headers={"Retry-After": str(_BUSY_RETRY_AFTER_SECONDS)},
+        )
+    try:
+        yield
+    finally:
+        _incident_export_slots.release()
 
 
 def export_time_zone(time_zone: str) -> ZoneInfo:

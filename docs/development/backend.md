@@ -243,8 +243,10 @@
 - 応答は `text/markdown; charset=utf-8` か `application/zip`。`Content-Disposition: attachment; filename="incident-<YYYYmmdd-HHMMSS>-<ID の先頭 8 文字>.md"`（`.zip`）、`Cache-Control: no-store`。ファイル名の時刻は `time_zone` での出力の時刻で、件名は使わない。
 - `report.md` の見出しは、表題と出典（件名・ID・状態・重大度・担当・開始・作成・最終更新・解決・出力の時刻と、上限付きの要約である旨の注記）、概要（件数）、要約、経過、紐付けたイベント、紐付けた通知、紐付けたログ、紐付けたスナップショット、診断の実行の順。0 件の節は「なし」と書く。イベント・通知・ログの表は古い順の先頭 100 件まで、1 セル 200 文字まで。時刻は `2026/11/01 01:50:00 -04:00` のように時刻ごとに UTC からのずれを付ける。
 - ZIP は `report.md`、`incident.json`（`{"exported_at", "time_zone", "incident"}`。`incident` は `GET /api/incidents/{id}` と同じ形で、`diagnostic_runs` は `id`・`command_ref`・`command_title`・`product`・`host_name`・`status`・`exit_status`・`error_code`・`started_at`・`finished_at`・`run_by` だけ）、`events.csv`・`alerts.csv`・`logs.csv`（全件。UTF-8 の BOM、時刻の列ごとに `<列名>_utc_offset`、`time_zone` 列、文字列の列に数式の無害化）。
-- スナップショットの結果と、診断の出力・コマンドライン・接続先は入れない。出力した人の名前は入れない（記録の中の作った人・紐付けた人などの名前は入る）。
-- タイムラインの集計の同時実行の枠は使わない（503 を返さない）。レート制限はタイムラインの出力と同じ `incident_timeline_view` の枠で数える（429）。
+- 診断の実行は、報告書の表に実行の時刻・コマンドの表題・ホスト名・結果・終了コード・エラーの区分（`error_code`）を出す。`incident.json` には、上の `diagnostic_runs` の列が入る。どちらにも、診断の出力・コマンドライン・引数・接続先は入れない。
+- スナップショットの結果は入れない。出力した人の名前は入れない（記録の中の作った人・紐付けた人などの名前は入る）。
+- 同時に作る数は、インシデントの出力だけの枠（プロセスごとに 2 つ）で抑える。空きが無ければ、詳細を読む前に 503 と `Retry-After: 5` を返す。タイムラインの集計の枠とは別に数えるので、タイムラインの自動更新や 2.6 の出力が動いていても 503 にはならない。
+- レート制限はタイムラインの出力と同じ `incident_timeline_view` の枠で数える（429）。
 - 紐付けたログは、インシデント単位の調査資料の出力に含める。出力は Issue #548 の次の PR で作る（計画書の 10 章）。
 
 ## 3. 設定の要点（環境変数）

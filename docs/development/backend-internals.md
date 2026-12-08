@@ -174,10 +174,14 @@ Issue #548 で、インシデントにログを紐付ける表 `incident_logs`�
 
 Issue #548 で、インシデント単位の調査資料の出力（`GET /api/incidents/{id}/export`）を足した。理由の正本は [インシデント記録の計画書](../plans/2026-11-25-incident-records.md) の 11 章である。
 
-- **モジュール:** 生成は `services/incident_export.py` の `generate_incident_export`。タイムラインの出力（`services/incident_timeline_export.py`）と、無害化（`code_span`・`note_block`）・時刻の書式（`format_time`・`csv_time`）・CSV・JSON・ZIP の書き出しを `services/investigation_export_format.py` で共有する。`time_zone` の検査と添付の応答（スレッドでの生成、取り消し時の枠の扱い、アプリのログ）は `api/investigation_export.py` で共有する。外から来た文字列の規則を変えるときは、この共有のモジュールだけを直す。
+- **モジュール:** 生成は `services/incident_export.py` の `generate_incident_export`。タイムラインの出力（`services/incident_timeline_export.py`）と、無害化（`code_span`・`note_block`）・時刻の書式（`format_time`・`csv_time`）・CSV・JSON・ZIP の書き出し・`ExportResultTooLarge` を `services/investigation_export_format.py` で共有する。`time_zone` の検査と添付の応答（スレッドでの生成、取り消し時の枠の扱い、アプリのログ）は `api/investigation_export.py` で共有する。外から来た文字列の規則を変えるときは、この共有のモジュールだけを直す。
 - **読み込みとスレッド:** ルーターは `read_incident_detail` で読んだ行を `IncidentDetail`（Pydantic）に移してから、`asyncio.to_thread` で生成する。ORM の行をスレッドに渡すと、遅延読み込みや閉じたセッションで落ちる。SQLite の tz の無い時刻は `UtcDateTime` が UTC にそろえる。
-- **同時実行の枠:** `timeline_aggregation_slot` は使わない。プロセス全体で 1 つのカウンタなので、使うとタイムラインの自動の読み直しや案 10 の出力と取り合い、503 になる。読む量は詳細の API と同じ（最大でおよそ 28 MB）で、連打は `main.py` の `_RATE_LIMITED_PATTERNS`（`incident_timeline_view` の枠）で抑える。
-- **診断の結果:** `DIAGNOSTIC_RUN_FIELDS` の列だけを入れ、出力・コマンドライン・引数・接続先は入れない（案 9 の計画書の 10 章）。列を足すときは、この一覧と計画書を一緒に直す。
+- **同時実行の枠:** `api/investigation_export.py` の `incident_export_slot`（`INCIDENT_EXPORT_CONCURRENCY`、プロセスごとに 2 つ）を、詳細を読む前に待たずに取る。空きが無ければ 503 と `Retry-After: 5`。取った枠はルーターの `ExitStack` に入れて `run_export` に渡すので、要求が取り消されてもスレッドの生成が終わるまで返さない。
+  - 上限いっぱいのインシデント（詳細の JSON 32 MB）では、ZIP の生成 1 本の山が約 96 MB・約 0.8 秒だった。レート制限（`_RATE_LIMITED_PATTERNS` の `incident_timeline_view`）は IP ごとに数えるので、同時の数はこの枠で抑える。
+  - 経過の自動の記録には件数の上限が無いので、読み込む量と報告書（Markdown も経過を切らない）の大きさにも上限は無い。上限の決まっている写し・メモ・要約だけでおよそ 28 MB になる。
+  - `timeline_aggregation_slot` は使わない。チャット・タイムライン・案 10 の出力で共有の 1 つのカウンタなので、使うとタイムラインの自動の読み直しや案 10 の出力と取り合い、503 になる。
+- **DB の接続:** 詳細を Pydantic の値に移したあと、生成の前に `session.commit()` で接続をプールに返す。生成は数百ミリ秒〜1 秒かかり、そのあいだ接続を握るとプール（既定 5 + 10）が埋まるため。
+- **診断の結果:** 報告書の表には、実行の時刻・コマンドの表題・ホスト名・結果・終了コード・エラーの区分を出す。`incident.json` には `DIAGNOSTIC_RUN_FIELDS` の列（実行の ID、`command_ref`、`product`、`finished_at`、`run_by` も含む）が入る。出力・コマンドライン・引数・接続先はどちらにも入れない（案 9 の計画書の 10 章）。列を足すときは、この一覧と計画書を一緒に直す。
 - **テスト:** `tests/test_incident_export_api.py`。主な形は SQLite と PostgreSQL の両方で流す（CI の data-postgres に載せた）。
 
 ## 4. 依存関係（概略）

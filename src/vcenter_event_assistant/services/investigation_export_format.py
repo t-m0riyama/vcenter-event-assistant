@@ -23,12 +23,17 @@ from vcenter_event_assistant.api.datetime_utils import to_utc
 
 ExportFormat = Literal["md", "zip"]
 
+
+class ExportResultTooLarge(Exception):
+    """ZIP に入れる結果の JSON が上限を超えた（API は 413 にする）。"""
+
+
 # 表のセル（すべてのセル）の文字数の上限
 CELL_LIMIT = 200
 # 表の外の 1 行（ハイライトの項目、条件など）の文字数の上限
 HIGHLIGHT_LIMIT = 300
 
-_LINE_BREAKS = frozenset("\r\n  \t")
+_LINE_BREAKS = frozenset("\r\n\u2028\u2029\t")
 _BACKTICKS = re.compile(r"`+")
 
 

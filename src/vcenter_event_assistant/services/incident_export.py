@@ -224,12 +224,14 @@ def _diagnostics(incident: IncidentDetail, zone: ZoneInfo) -> list[str]:
     lines = [
         "コマンドの出力、コマンドライン、接続先は入れていません。画面の診断の結果で確かめてください。",
         "",
-        "| 実行の時刻 | コマンド | ホスト | 結果 | 終了コード |",
-        "| --- | --- | --- | --- | --- |",
+        "| 実行の時刻 | コマンド | ホスト | 結果 | 終了コード | エラーの区分 |",
+        "| --- | --- | --- | --- | --- | --- |",
     ]
+    # エラーの区分（error_code）は、結果がエラーの行で理由を読めるように出す。
     lines.extend(
         f"| {format_time(run.started_at, zone)} | {_cell(run.command_title)} | {_cell(run.host_name)} | "
-        f"{_RUN_STATUS_LABELS[run.status]} | {'-' if run.exit_status is None else run.exit_status} |"
+        f"{_RUN_STATUS_LABELS[run.status]} | {'-' if run.exit_status is None else run.exit_status} | "
+        f"{_cell(run.error_code)} |"
         for run in incident.diagnostic_runs
     )
     return lines

@@ -31,6 +31,7 @@ from vcenter_event_assistant.services.incident_timeline_view import (
 from vcenter_event_assistant.services.investigation_export_format import (
     CELL_LIMIT as _CELL_LIMIT,
     ExportFormat,
+    ExportResultTooLarge,
     code_span as _code,
     csv_bytes as _csv,
     csv_time as _csv_time,
@@ -110,10 +111,6 @@ _TEXT_COLUMNS = frozenset(
         "config_change_kind",
     )
 )
-
-
-class ExportResultTooLarge(Exception):
-    """ZIP に入れる結果の JSON が上限を超えた。"""
 
 
 @dataclass(frozen=True)
