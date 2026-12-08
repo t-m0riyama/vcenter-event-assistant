@@ -1,21 +1,26 @@
 """状態の読み取りを同期の流れにつないだ形を試験する（Issue #564 の PR D）。
 
 関係の読み取りの直後に、同じスレッドと接続で状態を読み、関係とは別のトランザクションで保存する。
-締め切りの取り分は全体の 2 割で、状態の失敗は関係と構成の記録を変えない。
+締め切りの取り分は全体の 2 割で、ページの間の打ち切りに使う。状態の失敗は関係と構成の記録を
+変えないが、構成に使える時間は状態の読み取りにかかった分だけ減る。
 """
 
 import asyncio
 import json
+import logging
+import re
 from datetime import datetime, timedelta, timezone
 from threading import Event, current_thread
+from time import sleep
 from types import SimpleNamespace as Obj
 from unittest.mock import Mock
 
 import pytest
-from pyVmomi import vmodl
+from pyVmomi import vim, vmodl
 from sqlalchemy import select
 
 from vcenter_event_assistant.auth.timeutil import as_utc
+from vcenter_event_assistant.collectors import entity_state as reader_module
 from vcenter_event_assistant.collectors.entity_state import EntityStateReadTimeout
 from vcenter_event_assistant.collectors.inventory import (
     InventoryObjectData,
@@ -74,8 +79,8 @@ def states(start=T0, *, power="poweredOn", instance="instance", entities=None):
                 "vm",
                 {
                     ("vm.power", ""): {"power_state": power},
-                    ("vm.tools", ""): {"running": "guestToolsRunning", "version": "guestToolsCurrent"},
-                    ("vm.heartbeat", ""): {"status": "green"},
+                    ("vm.tools", ""): {"running": "guestToolsRunning", "version": "guestToolsCurrent", "reason": None},
+                    ("vm.heartbeat", ""): {"status": "green", "reason": None},
                     ("vm.snapshots", ""): {"count": 0, "oldest_created_at": None},
                 },
             ),
@@ -157,7 +162,7 @@ async def test_states_are_read_after_relations_and_saved_with_relations_and_conf
     center = await add_center()
     order = []
 
-    def read_states(content, *, deadline):
+    def read_states(content, **_):
         order.append("state")
         return states()
 
@@ -186,11 +191,11 @@ async def test_states_are_read_after_relations_and_saved_with_relations_and_conf
 )
 async def test_state_failure_keeps_relations_config_and_previous_states(monkeypatch, failure, expected):
     center = await add_center()
-    wire(monkeypatch, state_reader=lambda content, *, deadline: states())
+    wire(monkeypatch, state_reader=lambda content, **_: states())
     await inventory.sync_inventory(require_settings())
     before = await stored(center)
 
-    def fail(content, *, deadline):
+    def fail(content, **_):
         raise failure
 
     wire(monkeypatch, state_reader=fail)
@@ -216,8 +221,8 @@ async def test_state_deadline_is_twenty_percent_and_config_deadline_is_unchanged
     seen = {}
     monkeypatch.setattr(inventory, "monotonic", lambda: 7.0)
 
-    def read_states(content, *, deadline):
-        seen["state"] = deadline
+    def read_states(content, *, share_deadline, deadline):
+        seen["state"] = (share_deadline, deadline)
         return states()
 
     def read_config(*args, deadline, **kwargs):
@@ -230,7 +235,11 @@ async def test_state_deadline_is_twenty_percent_and_config_deadline_is_unchanged
         await inventory.sync_inventory(
             require_settings().model_copy(update={"inventory_sync_timeout_seconds": timeout})
         )
-        assert seen == {"state": 7.0 + timeout * 0.2, "config": 7.0 + timeout * 0.8}
+        # 取り分はページの間の打ち切りに、構成の締め切りは読み終えた結果を捨てる判定に使う。
+        assert seen == {
+            "state": (7.0 + timeout * 0.2, 7.0 + timeout * 0.8),
+            "config": 7.0 + timeout * 0.8,
+        }
 
 
 async def test_state_share_is_capped_by_the_config_deadline(monkeypatch):
@@ -248,15 +257,15 @@ async def test_state_share_is_capped_by_the_config_deadline(monkeypatch):
 
     monkeypatch.setattr(inventory, "monotonic", monotonic)
 
-    def read_states(content, *, deadline):
-        seen.append(deadline)
+    def read_states(content, *, share_deadline, deadline):
+        seen.append((share_deadline, deadline))
         return states()
 
     wire(monkeypatch, state_reader=read_states)
     await inventory.sync_inventory(
         require_settings().model_copy(update={"inventory_sync_timeout_seconds": 300})
     )
-    assert seen == [240.0]
+    assert seen == [(240.0, 240.0)]
 
 
 async def test_states_are_saved_even_when_config_exhausts_the_deadline(monkeypatch):
@@ -267,7 +276,7 @@ async def test_states_are_saved_even_when_config_exhausts_the_deadline(monkeypat
         release.wait(5)
         raise ConfigReadTimeout
 
-    wire(monkeypatch, state_reader=lambda content, *, deadline: states(), config_reader=slow_config)
+    wire(monkeypatch, state_reader=lambda content, **_: states(), config_reader=slow_config)
     try:
         await asyncio.wait_for(
             inventory.sync_inventory(
@@ -285,12 +294,12 @@ async def test_states_are_saved_even_when_config_exhausts_the_deadline(monkeypat
         await drain()
 
 
-async def test_slow_state_read_times_out_without_holding_relations_and_config_reads_after(monkeypatch):
+async def test_stalled_state_read_times_out_states_and_config_but_keeps_relations(monkeypatch):
     center = await add_center()
     release = Event()
     config_reads = []
 
-    def slow_states(content, *, deadline):
+    def slow_states(content, **_):
         release.wait(5)
         return states()
 
@@ -310,6 +319,9 @@ async def test_slow_state_read_times_out_without_holding_relations_and_config_re
         assert saved.status.last_success_at is not None
         assert saved.status.state_last_error == "EntityStateReadTimeout: 状態の読み取りがタイムアウトしました。"
         assert not saved.rows
+        # 状態と構成は同じスレッドで順に読む。状態の要求が応答しないまま止まると、その回の構成も
+        # 時間切れになる（結び付きを書き留める。構成の時間は状態が使った分だけ減る）。
+        assert saved.status.config_last_error == "ConfigReadTimeout: 構成の読み取りがタイムアウトしました。"
         # スレッドが残っている間は枠を空けない。
         assert inventory._reads[center.id].thread.is_alive()
     finally:
@@ -321,7 +333,7 @@ async def test_slow_state_read_times_out_without_holding_relations_and_config_re
 
 async def test_disabled_states_are_neither_read_nor_saved(monkeypatch):
     center = await add_center()
-    wire(monkeypatch, state_reader=lambda content, *, deadline: states())
+    wire(monkeypatch, state_reader=lambda content, **_: states())
     await inventory.sync_inventory(require_settings())
     before = await stored(center)
 
@@ -390,7 +402,7 @@ async def test_states_are_saved_inside_the_vcenter_lock_in_their_own_transaction
         await session.flush()
         raise RuntimeError("private")
 
-    wire(monkeypatch, state_reader=lambda content, *, deadline: states())
+    wire(monkeypatch, state_reader=lambda content, **_: states())
     monkeypatch.setattr(inventory, "persist_entity_states", check_lock_then_fail)
     await inventory.sync_inventory(require_settings())
     saved = await stored(center)
@@ -405,10 +417,10 @@ async def test_states_are_saved_inside_the_vcenter_lock_in_their_own_transaction
 
 async def test_empty_state_read_is_a_failure_when_relations_saw_vms_or_hosts(monkeypatch):
     center = await add_center()
-    wire(monkeypatch, state_reader=lambda content, *, deadline: states())
+    wire(monkeypatch, state_reader=lambda content, **_: states())
     await inventory.sync_inventory(require_settings())
 
-    wire(monkeypatch, state_reader=lambda content, *, deadline: states(entities={}))
+    wire(monkeypatch, state_reader=lambda content, **_: states(entities={}))
     await inventory.sync_inventory(require_settings())
     saved = await stored(center)
     assert len(saved.rows) == 7
@@ -419,7 +431,7 @@ async def test_empty_state_read_succeeds_for_a_vcenter_without_vms_and_hosts(mon
     center = await add_center()
     wire(
         monkeypatch,
-        state_reader=lambda content, *, deadline: states(entities={}),
+        state_reader=lambda content, **_: states(entities={}),
         objects={"ds": InventoryObjectData("Datastore", "ds")},
     )
     await inventory.sync_inventory(require_settings())
@@ -431,7 +443,7 @@ async def test_empty_state_read_succeeds_for_a_vcenter_without_vms_and_hosts(mon
 
 async def test_missing_state_result_is_recorded(monkeypatch):
     center = await add_center()
-    wire(monkeypatch, state_reader=lambda content, *, deadline: None)
+    wire(monkeypatch, state_reader=lambda content, **_: None)
     await inventory.sync_inventory(require_settings())
     saved = await stored(center)
     assert saved.status.state_last_error == "EntityStateReadMissing: 状態の読み取り結果を受け取れませんでした。"
@@ -439,12 +451,12 @@ async def test_missing_state_result_is_recorded(monkeypatch):
 
 async def test_instance_change_resets_states_without_changes(monkeypatch):
     center = await add_center()
-    wire(monkeypatch, state_reader=lambda content, *, deadline: states(T0, power="poweredOn"))
+    wire(monkeypatch, state_reader=lambda content, **_: states(T0, power="poweredOn"))
     await inventory.sync_inventory(require_settings())
 
     wire(
         monkeypatch,
-        state_reader=lambda content, *, deadline: states(T1, power="poweredOff", instance="rebuilt"),
+        state_reader=lambda content, **_: states(T1, power="poweredOff", instance="rebuilt"),
         instance="rebuilt",
     )
     await inventory.sync_inventory(require_settings())
@@ -458,9 +470,9 @@ async def test_instance_change_resets_states_without_changes(monkeypatch):
 
 async def test_power_change_between_syncs_writes_a_change(monkeypatch):
     center = await add_center()
-    wire(monkeypatch, state_reader=lambda content, *, deadline: states(T0))
+    wire(monkeypatch, state_reader=lambda content, **_: states(T0))
     await inventory.sync_inventory(require_settings())
-    wire(monkeypatch, state_reader=lambda content, *, deadline: states(T1, power="poweredOff"))
+    wire(monkeypatch, state_reader=lambda content, **_: states(T1, power="poweredOff"))
     await inventory.sync_inventory(require_settings())
     (change,) = (await stored(center)).changes
     assert (change.key, change.kind) == ("vm.power", "change")
@@ -503,5 +515,112 @@ def test_mock_states_follow_the_relation_targets_and_normalized_shapes():
     off = later.entities["vm-mock-02"].values
     assert off["vm.power", ""] == {"power_state": "poweredOff"}
     assert off["vm.heartbeat", ""] == {"status": None, "reason": "powered_off"}
-    assert off["vm.tools", ""]["reason"] == "powered_off"
+    assert off["vm.tools", ""] == {"running": None, "version": "guestToolsCurrent", "reason": "powered_off"}
+    on = observation.entities["vm-mock-02"].values
+    assert on["vm.heartbeat", ""] == {"status": "green", "reason": None}
+    assert on["vm.tools", ""] == {"running": "guestToolsRunning", "version": "guestToolsCurrent", "reason": None}
     assert off["vm.snapshots", ""]["count"] == 1
+
+
+async def test_state_reply_past_its_share_inside_the_deadline_is_saved_with_a_warning(monkeypatch):
+    """取り分（2 割）を超えても全体の締め切りの内に読み終えた結果は捨てない（PR D のレビュー）。"""
+    center = await add_center()
+    wire(monkeypatch, state_reader=reader_module.read_entity_states)
+    collector = Mock()
+
+    def slow_page(**kwargs):
+        # 取り分は 1 秒 × 0.2 = 0.2 秒。1 ページの応答に 0.4 秒かかる（全体の締め切り 0.8 秒の内）。
+        sleep(0.4)
+        return Obj(
+            token=None,
+            objects=[
+                Obj(
+                    obj=vim.HostSystem("host"),
+                    propSet=[
+                        Obj(name="name", val="host"),
+                        Obj(name="runtime.connectionState", val="connected"),
+                        Obj(name="runtime.bootTime", val=T0),
+                        Obj(name="runtime.inMaintenanceMode", val=False),
+                    ],
+                    missingSet=[],
+                )
+            ],
+        )
+
+    collector.RetrievePropertiesEx.side_effect = slow_page
+    view_manager = Mock()
+    view_manager.CreateContainerView.return_value = vim.view.ContainerView("view-1")
+    content = Obj(
+        rootFolder=vim.Folder("folder-1"),
+        propertyCollector=collector,
+        viewManager=view_manager,
+        about=Obj(instanceUuid="instance"),
+    )
+    monkeypatch.setattr(vim.view.ContainerView, "Destroy", lambda self: None)
+    monkeypatch.setattr(inventory, "connect_vcenter", lambda **kwargs: Obj(RetrieveContent=lambda: content))
+    settings = require_settings().model_copy(
+        update={"inventory_sync_timeout_seconds": 1.0, "inventory_config_enabled": False}
+    )
+    await asyncio.wait_for(inventory.sync_inventory(settings), 5)
+    saved = await stored(center)
+    assert saved.status.state_last_error is None
+    assert saved.status.state_last_success_at is not None
+    assert ("host", "host.boot") in saved.rows
+    # 関係では見えた VM は状態の応答に無いので、前回の値を引き継いだ（今の行は無い）。
+    assert re.search(
+        r"状態の読み取りに 0\.[4-7] 秒かかりました（取り分は 0\.2 秒）。",
+        saved.status.state_last_warning,
+    ), saved.status.state_last_warning
+    assert "VM が 1 台あり" in saved.status.state_last_warning
+
+
+async def test_state_read_logs_seconds_and_counts(monkeypatch, caplog):
+    center = await add_center()
+    wire(monkeypatch, state_reader=lambda content, **_: states())
+    with caplog.at_level(logging.INFO, logger=inventory.__name__):
+        await inventory.sync_inventory(require_settings())
+    (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("inventory state read ")]
+    assert re.fullmatch(
+        rf"inventory state read vcenter_id={center.id} elapsed_seconds=\d+\.\d share_seconds=\d+\.\d "
+        r"vms=1 hosts=1",
+        line,
+    ), line
+
+
+async def test_state_read_failure_logs_seconds(monkeypatch, caplog):
+    center = await add_center()
+
+    def fail(content, **_):
+        raise EntityStateReadTimeout
+
+    wire(monkeypatch, state_reader=fail)
+    with caplog.at_level(logging.INFO, logger=inventory.__name__):
+        await inventory.sync_inventory(require_settings())
+    (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("inventory state read failed")]
+    assert re.fullmatch(
+        rf"inventory state read failed vcenter_id={center.id} elapsed_seconds=\d+\.\d share_seconds=\d+\.\d "
+        r"error=EntityStateReadTimeout",
+        line,
+    ), line
+
+
+async def test_targets_missing_from_the_state_reply_keep_their_rows(monkeypatch):
+    center = await add_center()
+    wire(monkeypatch, state_reader=lambda content, **_: states())
+    await inventory.sync_inventory(require_settings())
+    before = await stored(center)
+
+    def only_vm(content, **_):
+        observation = states(T1)
+        del observation.entities["host"]
+        return observation
+
+    wire(monkeypatch, state_reader=only_vm)
+    await inventory.sync_inventory(require_settings())
+    after = await stored(center)
+    # ホストの行は消さずに引き継ぐ。接続の状態だけは規則どおり消す（読めなかったものとして）。
+    assert {key for key in after.rows if key[0] == "host"} == {("host", "host.boot"), ("host", "host.maintenance")}
+    for key in (("host", "host.boot"), ("host", "host.maintenance")):
+        assert as_utc(after.rows[key].verified_at) == as_utc(before.rows[key].verified_at)
+    assert after.status.state_last_error is None
+    assert "ホストが 1 台あり" in after.status.state_last_warning

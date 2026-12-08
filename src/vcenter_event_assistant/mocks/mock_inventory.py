@@ -212,8 +212,8 @@ def _vm_state(*, powered_on: bool, snapshots: int) -> dict[tuple[str, str], Stat
     tools: StateValue
     heartbeat: StateValue
     if powered_on:
-        tools = {"running": "guestToolsRunning", "version": "guestToolsCurrent"}
-        heartbeat = {"status": "green"}
+        tools = {"running": "guestToolsRunning", "version": "guestToolsCurrent", "reason": None}
+        heartbeat = {"status": "green", "reason": None}
     else:
         # 電源が切れた VM は、正規化（collectors/entity_state.py）と同じ値にする。
         tools = {"running": None, "version": "guestToolsCurrent", "reason": "powered_off"}

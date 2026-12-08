@@ -182,7 +182,7 @@
 | 2 プラグイン API | 今回は `DataKind` に状態の種類を加えない |
 | 3 保持期間 | 変化の履歴は既定 30 日（`inventory_state_retention_days`） |
 | 4 有効フラグ | 構成とは別の `inventory_state_enabled`（既定は真） |
-| 5 締め切りの取り分 | 状態の読み取りに、全体の 2 割（既定の 300 秒なら 60 秒）。PR B で足りなければ見直す |
+| 5 締め切りの取り分 | 状態の読み取りに、全体の 2 割（既定の 300 秒なら 60 秒）。PR B で足りなければ見直す。取り分はページの間の打ち切りに使う。読み終えた結果は、取り分を超えても全体の締め切りの内なら保存して警告を残す（PR D のレビューで変更） |
 | 6 ちらつき | **1 回の観測で変わったら記録する**（実機の結果を見て、2026-12-08 に決定。9 章の「実機の確かめの結果」）。保留中の値の列は持たない。運用で履歴がちらつきで埋まると分かったら、後から 2 回確定を足す |
 | 7 起動時刻の許容差 | 差が 60 秒未満は変化にしない。PR B で揺れの大きさを確かめ、足りなければ見直す |
 | 8 電源が切れた VM | ハートビートと Tools は、電源が切れていることを表す値（`reason = powered_off`）で記録する |
@@ -205,13 +205,14 @@
 | キー | 対象 | 元の属性 | 値（JSON） | 履歴 | 持ち越し（接続していない場合） |
 |---|---|---|---|---|---|
 | `vm.power` | VM | `runtime.powerState` | `{"power_state": "poweredOn"}` | 残す（2.3 の 9） | 持ち越す（VM が接続していない場合） |
-| `vm.tools` | VM | `guest.toolsRunningStatus`・`guest.toolsVersionStatus2` | `{"running": "...", "version": "..."}` | 残す | 持ち越す |
-| `vm.heartbeat` | VM | `guestHeartbeatStatus` | `{"status": "green"}`。電源が切れた VM は 2.3 の 8 の値 | 残す（2.3 の 6） | 持ち越す |
+| `vm.tools` | VM | `guest.toolsRunningStatus`・`guest.toolsVersionStatus2` | `{"running": "guestToolsRunning", "version": "guestToolsCurrent", "reason": null}`。読めない欄は null で `reason = "not_reported"`、電源が切れた VM は `running` が null で `reason = "powered_off"` | 残す | 持ち越す |
+| `vm.heartbeat` | VM | `guestHeartbeatStatus` | `{"status": "green", "reason": null}`。読めなければ `{"status": null, "reason": "not_reported"}`、電源が切れた VM は 2.3 の 8 の値（`{"status": null, "reason": "powered_off"}`） | 残す（2.3 の 6） | 持ち越す |
 | `vm.snapshots` | VM | `snapshot.rootSnapshotList` | `{"count": 2, "oldest_created_at": "2026-11-01T01:00:00Z"}` | 残す（2.3 の 11） | 持ち越す |
 | `host.boot` | ホスト | `runtime.bootTime` | `{"boot_time": "2026-12-01T03:00:00Z"}` | 残す（再起動の行を作る） | 持ち越す |
 | `host.maintenance` | ホスト | `runtime.inMaintenanceMode` | `{"in_maintenance": false}` | 残す | 持ち越す |
 | `host.connection` | ホスト | `runtime.connectionState` | `{"connection_state": "connected"}` | 今の値だけ（2.3 の 10） | 持ち越さない |
 
+- `vm.tools` と `vm.heartbeat` の値には `reason` のキーを常に入れる（理由が無ければ null）。「読めない」は値の欄を null にし、`reason` で表す（値の欄に `not_reported` の文字列を入れない。PR D のレビューで変更）。
 - キーを分けるのは、変化の行を小さくするためである。ハートビートのちらつきが、Tools のバージョンの行を巻き込まないようにする。
 - スナップショットの名前と説明は、保存しない。名前には業務の情報が入りうるためである。
 - 時刻は、UTC の ISO 8601 の文字列にし、秒の単位にそろえる。`PropertyRow` の値は datetime のまま渡される。既存の `_scalar`（`collectors/config_values.py:37-44`）は datetime を扱えず TypeError になるため、状態の正規化では、日時を文字列にする処理を先に置く。
@@ -241,8 +242,9 @@
 | キー | propSet に無い（未設定） | missingSet に入った（読めなかった） | None（値が空） |
 |---|---|---|---|
 | `vm.power` | 持ち越す（必須のはずなので、読めなかったとみなす） | 持ち越す | 持ち越す |
-| `vm.tools` | 接続していれば `running` と `version` を `not_reported` にして記録する。接続していなければ持ち越す | 持ち越す | `not_reported` として記録する |
-| `vm.heartbeat` | 電源が切れていれば `reason = powered_off`。電源が入っていれば `reason = not_reported` として記録する | 持ち越す | `reason = not_reported` として記録する |
+| `vm.tools` | 接続していれば、無い欄を null にし `reason = not_reported` として記録する。接続していなければ持ち越す | 持ち越す（電源が切れた VM は下の行） | 欄を null にし `reason = not_reported` として記録する |
+| `vm.heartbeat` | 電源が切れていれば `reason = powered_off`。電源が入っていれば `status` を null にし `reason = not_reported` として記録する | 持ち越す（電源が切れた VM は下の行） | `status` を null にし `reason = not_reported` として記録する |
+| `vm.tools`・`vm.heartbeat`（電源が切れた VM） | `reason = powered_off` として記録する（Tools の版は無ければ null） | 持ち越さない。値は読まなくても決まるので `reason = powered_off` として記録する。Tools の版が missingSet なら版は null にする（PR D のレビューで追加） | `reason = powered_off` として記録する（Tools の版は null） |
 | `vm.snapshots` | 接続していれば、`{"count": 0, "oldest_created_at": null}` として記録する（1 から 0 への変化が出る）。接続していなければ持ち越す | 持ち越す | `count = 0` として記録する |
 | `host.boot` | 接続していれば持ち越し、件数を道具で確かめる（未確認） | 持ち越す | 持ち越す |
 | `host.maintenance` | 持ち越す（必須のはずなので） | 持ち越す | 持ち越す |

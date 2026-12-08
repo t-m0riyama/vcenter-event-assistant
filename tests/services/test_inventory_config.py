@@ -551,7 +551,7 @@ def wire_workers(monkeypatch, config_reader, *, instance="instance"):
     monkeypatch.setattr(
         inventory,
         "read_entity_states",
-        lambda content, *, deadline: mock_entity_states(
+        lambda content, **_: mock_entity_states(
             T0, observation=observation
         ),
     )

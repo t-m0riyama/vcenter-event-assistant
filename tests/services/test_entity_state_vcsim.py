@@ -119,6 +119,9 @@ async def test_vcsim_sync_records_current_states_and_power_off_change(vcsim, mon
     assert "DC0_H0_VM0" in vm_names and host_names
     for name in vm_names:
         assert {key for n, key in rows if n == name} == {"vm.power", "vm.tools", "vm.heartbeat", "vm.snapshots"}
+        # 値の形はどの VM でも同じキーを持つ（reason は常にある）。
+        assert set(rows[name, "vm.heartbeat"].value) == {"status", "reason"}
+        assert set(rows[name, "vm.tools"].value) == {"running", "version", "reason"}
     for name in host_names:
         assert {key for n, key in rows if n == name} == {"host.boot", "host.maintenance", "host.connection"}
         assert rows[name, "host.boot"].value["boot_time"].endswith("Z")
@@ -135,7 +138,9 @@ async def test_vcsim_sync_records_current_states_and_power_off_change(vcsim, mon
     assert json.loads(power.old_value) == {"power_state": "poweredOn"}
     assert json.loads(power.new_value) == {"power_state": "poweredOff"}
     assert rows["DC0_H0_VM0", "vm.heartbeat"].value == {"status": None, "reason": "powered_off"}
-    assert rows["DC0_H0_VM0", "vm.tools"].value["reason"] == "powered_off"
+    tools = rows["DC0_H0_VM0", "vm.tools"].value
+    assert set(tools) == {"running", "version", "reason"}
+    assert tools["running"] is None and tools["reason"] == "powered_off"
     snapshots = rows["DC0_H0_VM1", "vm.snapshots"].value
     assert snapshots["count"] == 1 and snapshots["oldest_created_at"].endswith("Z")
     assert ("DC0_H0_VM1", "vm.snapshots") in by_key

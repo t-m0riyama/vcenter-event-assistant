@@ -17,11 +17,13 @@ from vcenter_event_assistant.collectors import entity_state as reader
 from vcenter_event_assistant.collectors.entity_state import (
     ENTITY_STATE_PATHS,
     HOST_STATE_PATHS,
+    carry_over_unreported,
     VM_STATE_PATHS,
     EntityStateReadTimeout,
     normalize_entity_states,
     read_entity_states,
 )
+from vcenter_event_assistant.collectors.inventory import InventoryObjectData
 from vcenter_event_assistant.collectors.inventory_config import PropertyRow
 from vcenter_event_assistant.db.models import InventoryEntityState, VCenter
 from vcenter_event_assistant.db.session import session_scope
@@ -112,8 +114,8 @@ def test_connected_powered_on_vm_and_host_are_recorded_as_read():
     assert vm.entity_type == "VirtualMachine" and vm.name == "vm"
     assert vm.values == {
         ("vm.power", ""): {"power_state": "poweredOn"},
-        ("vm.tools", ""): {"running": "guestToolsRunning", "version": "guestToolsCurrent"},
-        ("vm.heartbeat", ""): {"status": "green"},
+        ("vm.tools", ""): {"running": "guestToolsRunning", "version": "guestToolsCurrent", "reason": None},
+        ("vm.heartbeat", ""): {"status": "green", "reason": None},
         ("vm.snapshots", ""): {"count": 0, "oldest_created_at": None},
     }
     assert not vm.carry_over and not vm.cleared
@@ -148,13 +150,14 @@ _TABLE = [
     ("vm", "runtime.powerState", "absent", {"vm.power": "carry", "vm.tools": "carry", "vm.heartbeat": "carry"}),
     ("vm", "runtime.powerState", "missing", {"vm.power": "carry", "vm.tools": "carry", "vm.heartbeat": "carry"}),
     ("vm", "runtime.powerState", "none", {"vm.power": "carry", "vm.tools": "carry", "vm.heartbeat": "carry"}),
-    # vm.tools: 未設定と None は not_reported、missingSet は持ち越す。2 つのパスのどちらでも同じ。
-    ("vm", "guest.toolsRunningStatus", "absent", {"vm.tools": {"running": "not_reported", "version": "guestToolsCurrent"}}),
+    # vm.tools: 未設定と None は値を null にして reason = not_reported、missingSet は持ち越す。
+    # 2 つのパスのどちらでも同じ。
+    ("vm", "guest.toolsRunningStatus", "absent", {"vm.tools": {"running": None, "version": "guestToolsCurrent", "reason": "not_reported"}}),
     ("vm", "guest.toolsRunningStatus", "missing", {"vm.tools": "carry"}),
-    ("vm", "guest.toolsRunningStatus", "none", {"vm.tools": {"running": "not_reported", "version": "guestToolsCurrent"}}),
-    ("vm", "guest.toolsVersionStatus2", "absent", {"vm.tools": {"running": "guestToolsRunning", "version": "not_reported"}}),
+    ("vm", "guest.toolsRunningStatus", "none", {"vm.tools": {"running": None, "version": "guestToolsCurrent", "reason": "not_reported"}}),
+    ("vm", "guest.toolsVersionStatus2", "absent", {"vm.tools": {"running": "guestToolsRunning", "version": None, "reason": "not_reported"}}),
     ("vm", "guest.toolsVersionStatus2", "missing", {"vm.tools": "carry"}),
-    ("vm", "guest.toolsVersionStatus2", "none", {"vm.tools": {"running": "guestToolsRunning", "version": "not_reported"}}),
+    ("vm", "guest.toolsVersionStatus2", "none", {"vm.tools": {"running": "guestToolsRunning", "version": None, "reason": "not_reported"}}),
     # vm.heartbeat: 電源が入っていれば、未設定と None は not_reported、missingSet は持ち越す。
     ("vm", "guestHeartbeatStatus", "absent", {"vm.heartbeat": {"status": None, "reason": "not_reported"}}),
     ("vm", "guestHeartbeatStatus", "missing", {"vm.heartbeat": "carry"}),
@@ -244,21 +247,74 @@ def test_powered_off_vm_is_recorded_as_powered_off_whatever_vcenter_returns(hear
     }
 
 
-def test_powered_off_vm_keeps_unreadable_heartbeat_and_tools_carried():
+@pytest.mark.parametrize(
+    "missing",
+    [
+        ["guestHeartbeatStatus"],
+        ["guest.toolsRunningStatus"],
+        ["guestHeartbeatStatus", "guest.toolsRunningStatus"],
+    ],
+)
+def test_powered_off_vm_records_powered_off_even_when_heartbeat_or_running_is_unreadable(missing):
+    # 電源オフと分かっていれば、ハートビートと Tools の動作は読まなくても決まる（持ち越さない）。
     vm = entity_of(
         vm_row(
-            missing=["guestHeartbeatStatus", "guest.toolsVersionStatus2"],
-            **{"runtime.powerState": "poweredOff"},
+            missing=missing,
+            **{"runtime.powerState": "poweredOff", "guest.toolsVersionStatus2": "guestToolsCurrent"},
         )
     )
-    assert {"vm.heartbeat", "vm.tools"} <= vm.carry_over
-    assert vm.values["vm.power", ""] == {"power_state": "poweredOff"}
+    assert not vm.carry_over
+    assert vm.values["vm.heartbeat", ""] == {"status": None, "reason": "powered_off"}
+    assert vm.values["vm.tools", ""] == {
+        "running": None,
+        "version": "guestToolsCurrent",
+        "reason": "powered_off",
+    }
+
+
+@pytest.mark.parametrize("how", ["missing", "absent", "none"])
+def test_powered_off_vm_without_a_readable_tools_version_records_null(how):
+    # 版の missingSet は持ち越せない（電源の理由で記録するため）ので null にする。
+    vm = entity_of(
+        vm_row(
+            missing=["guest.toolsVersionStatus2"] if how == "missing" else [],
+            drop=["guest.toolsVersionStatus2"] if how == "absent" else [],
+            **{"runtime.powerState": "poweredOff"},
+            **({"guest.toolsVersionStatus2": None} if how == "none" else {}),
+        )
+    )
+    assert not vm.carry_over
+    assert vm.values["vm.tools", ""] == {"running": None, "version": None, "reason": "powered_off"}
 
 
 def test_suspended_vm_is_not_treated_as_powered_off():
     vm = entity_of(vm_row(**{"runtime.powerState": "suspended", "guestHeartbeatStatus": "gray"}))
-    assert vm.values["vm.heartbeat", ""] == {"status": "gray"}
-    assert "reason" not in vm.values["vm.tools", ""]
+    assert vm.values["vm.heartbeat", ""] == {"status": "gray", "reason": None}
+    assert vm.values["vm.tools", ""]["reason"] is None
+
+
+@pytest.mark.parametrize("power", ["poweredOn", "poweredOff", "suspended"])
+@pytest.mark.parametrize("how", ["value", "absent", "none"])
+def test_heartbeat_and_tools_values_always_have_the_same_keys(power, how):
+    overrides = {"runtime.powerState": power}
+    row = vm_row(**overrides)
+    for path in ("guestHeartbeatStatus", "guest.toolsRunningStatus", "guest.toolsVersionStatus2"):
+        if how == "absent":
+            row.props.pop(path)
+        elif how == "none":
+            row.props[path] = None
+    vm = entity_of(row)
+    heartbeat = vm.values["vm.heartbeat", ""]
+    tools = vm.values["vm.tools", ""]
+    assert set(heartbeat) == {"status", "reason"}
+    assert set(tools) == {"running", "version", "reason"}
+    # 「読めない」は値の欄に文字列を入れず、null と理由で表す。
+    assert "not_reported" not in {heartbeat["status"], tools["running"], tools["version"]}
+    if how != "value" or power == "poweredOff":
+        assert heartbeat["reason"] in {"not_reported", "powered_off"}
+        assert tools["reason"] in {"not_reported", "powered_off"}
+    else:
+        assert heartbeat["reason"] is None and tools["reason"] is None
 
 
 @pytest.mark.parametrize("connection", ["disconnected", "orphaned", "inaccessible", None, "missing"])
@@ -450,7 +506,7 @@ def test_read_serializes_the_request_with_the_shared_paths(serialize_retrieve_ca
         )
     )
     monkeypatch.setattr(reader, "utcnow", lambda: NOW)
-    observation = read_entity_states(content, deadline=float("inf"))
+    observation = read_entity_states(content, share_deadline=float("inf"), deadline=float("inf"))
     xml = serialize_retrieve_call(collector)
     for path in (*VM_STATE_PATHS, *HOST_STATE_PATHS):
         assert f"<pathSet>{path}</pathSet>".encode() in xml
@@ -470,17 +526,76 @@ def test_read_serializes_the_request_with_the_shared_paths(serialize_retrieve_ca
     assert "vm.snapshots" in observation.entities["vm-1"].carry_over
 
 
-def test_read_raises_its_own_timeout_between_pages_and_after_the_last_page(monkeypatch):
+def test_read_is_cut_between_pages_after_its_share(monkeypatch):
+    # 取り分はページの間の打ち切りに使う。途中までの観測は失敗にする。
     content, collector = pc_content(page(raw(vim.HostSystem("host-1"), host_props()), token="next"))
     ticks = iter([5.0, 10.0])
     monkeypatch.setattr("vcenter_event_assistant.collectors.inventory_config.monotonic", lambda: next(ticks))
     with pytest.raises(EntityStateReadTimeout):
-        read_entity_states(content, deadline=10.0)
+        read_entity_states(content, share_deadline=10.0, deadline=100.0)
     collector.CancelRetrievePropertiesEx.assert_called_once_with("next")
 
-    # 1 ページの応答が遅く、読み終えたときに取り分を過ぎていた。
+
+def test_read_past_its_share_but_inside_the_deadline_is_kept_with_a_warning(monkeypatch):
+    # 1 ページの応答が遅く、読み終えたときに取り分（10 秒）を過ぎていたが、全体の締め切りの内。
     content, _ = pc_content(page(raw(vim.HostSystem("host-1"), host_props())))
     monkeypatch.setattr("vcenter_event_assistant.collectors.inventory_config.monotonic", lambda: 5.0)
-    monkeypatch.setattr(reader, "monotonic", lambda: 10.0)
+    ticks = iter([0.0, 25.0])
+    monkeypatch.setattr(reader, "monotonic", lambda: next(ticks))
+    observation = read_entity_states(content, share_deadline=10.0, deadline=100.0)
+    assert set(observation.entities) == {"host-1"}
+    assert observation.warnings == ["状態の読み取りに 25.0 秒かかりました（取り分は 10.0 秒）。"]
+
+
+def test_read_inside_its_share_has_no_warning(monkeypatch):
+    content, _ = pc_content(page(raw(vim.HostSystem("host-1"), host_props())))
+    monkeypatch.setattr("vcenter_event_assistant.collectors.inventory_config.monotonic", lambda: 0.0)
+    ticks = iter([0.0, 4.0])
+    monkeypatch.setattr(reader, "monotonic", lambda: next(ticks))
+    assert read_entity_states(content, share_deadline=10.0, deadline=100.0).warnings == []
+
+
+def test_read_finished_after_the_deadline_is_a_timeout(monkeypatch):
+    content, _ = pc_content(page(raw(vim.HostSystem("host-1"), host_props())))
+    monkeypatch.setattr("vcenter_event_assistant.collectors.inventory_config.monotonic", lambda: 5.0)
+    ticks = iter([0.0, 100.0])
+    monkeypatch.setattr(reader, "monotonic", lambda: next(ticks))
     with pytest.raises(EntityStateReadTimeout):
-        read_entity_states(content, deadline=10.0)
+        read_entity_states(content, share_deadline=10.0, deadline=100.0)
+
+
+def test_targets_seen_by_relations_but_missing_from_the_state_reply_are_carried():
+    observation = normalize(vm_row("vm-1"), host_row("host-1"))
+    objects = {
+        "vm-1": InventoryObjectData("VirtualMachine", "vm"),
+        "vm-2": InventoryObjectData("VirtualMachine", "vm2"),
+        "host-1": InventoryObjectData("HostSystem", "esx"),
+        "host-2": InventoryObjectData("HostSystem", "esx2"),
+        "ds-1": InventoryObjectData("Datastore", "ds"),
+    }
+    carry_over_unreported(observation, objects)
+    assert set(observation.entities) == {"vm-1", "vm-2", "host-1", "host-2"}
+    vm = observation.entities["vm-2"]
+    assert (vm.entity_type, vm.name) == ("VirtualMachine", "vm2")
+    assert vm.carry_over == VM_KEYS and not vm.values and not vm.cleared
+    host = observation.entities["host-2"]
+    assert (host.entity_type, host.name) == ("HostSystem", "esx2")
+    assert host.carry_over == {"host.boot", "host.maintenance"}
+    assert host.cleared == {"host.connection"} and not host.values
+    assert observation.warnings == [
+        "関係の読み取りでは見えたのに状態の応答に無かった VM が 1 台、ホストが 1 台あり、"
+        "前回の値を引き継ぎました（ホストの接続の状態は消しました）。"
+    ]
+    # 応答にあった対象は変えない。
+    assert observation.entities["vm-1"].values == entity_of(vm_row("vm-1")).values
+
+
+def test_nothing_is_added_when_every_relation_target_is_in_the_reply():
+    observation = normalize(vm_row("vm-1"))
+    carry_over_unreported(observation, {"vm-1": InventoryObjectData("VirtualMachine", "vm")})
+    assert set(observation.entities) == {"vm-1"} and observation.warnings == []
+    only_vms = normalize(vm_row("vm-1"))
+    carry_over_unreported(only_vms, {"vm-2": InventoryObjectData("VirtualMachine", "vm2")})
+    assert only_vms.warnings == [
+        "関係の読み取りでは見えたのに状態の応答に無かった VM が 1 台あり、前回の値を引き継ぎました。"
+    ]

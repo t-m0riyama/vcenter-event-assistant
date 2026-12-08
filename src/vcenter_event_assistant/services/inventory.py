@@ -30,6 +30,7 @@ from vcenter_event_assistant.collectors.inventory_config import (
 )
 from vcenter_event_assistant.collectors.entity_state import (
     EntityStateReadTimeout,
+    carry_over_unreported,
     read_entity_states,
 )
 from vcenter_event_assistant.db.models import (
@@ -389,6 +390,40 @@ async def _record_failure(
     )
 
 
+def _log_state_read(
+    vcenter_id: UUID,
+    started: float,
+    share_deadline: float,
+    *,
+    states: EntityStateObservation | None = None,
+    error: BaseException | None = None,
+) -> None:
+    """状態の読み取りにかかった秒数と件数を残す（取り分との比べ合わせに使う）。"""
+    elapsed = monotonic() - started
+    share = share_deadline - started
+    if error is not None:
+        logger.info(
+            "inventory state read failed vcenter_id=%s elapsed_seconds=%.1f "
+            "share_seconds=%.1f error=%s",
+            vcenter_id,
+            elapsed,
+            share,
+            type(error).__name__,
+        )
+        return
+    assert states is not None
+    kinds = [entity.entity_type for entity in states.entities.values()]
+    logger.info(
+        "inventory state read vcenter_id=%s elapsed_seconds=%.1f share_seconds=%.1f "
+        "vms=%d hosts=%d",
+        vcenter_id,
+        elapsed,
+        share,
+        kinds.count("VirtualMachine"),
+        kinds.count("HostSystem"),
+    )
+
+
 async def _read_with_timeout(
     vcenter: VCenter,
     settings: Settings,
@@ -405,8 +440,9 @@ async def _read_with_timeout(
 
     関係の結果を待って返し、状態と構成の ``Future`` は呼び出し元が関係を保存した後に待つ。
     スレッドは構成の ``Future`` が持ち、``_reads`` の枠はスレッドが生きている間は空けない。
-    状態は関係の直後に、締め切りの取り分（``_STATE_DEADLINE_FRACTION``）の中で読む。構成の
-    締め切りは読み始めに決めた絶対時刻のままで、状態が使った時間を含む。
+    状態は関係の直後に読む。締め切りの取り分（``_STATE_DEADLINE_FRACTION``）はページの間の
+    打ち切りに使い、読み終えた結果は構成の締め切りの内なら捨てない。構成の締め切りは読み始めに
+    決めた絶対時刻のままなので、構成に使える時間は状態の読み取りにかかった分だけ減る。
     """
     if _reads_closed:
         raise InventoryReadsClosed
@@ -439,18 +475,27 @@ async def _read_with_timeout(
         ) -> None:
             relation_future.set_result((observation, observed_at))
             if settings.inventory_state_enabled:
-                # 構成より前に読む。構成の段 2 が締め切りを使い切っても、状態は取り分で読める。
-                state_deadline = min(
-                    monotonic()
+                # 構成より前に読む。構成の段 2 が締め切りを使い切っても、状態は先に読める。
+                state_started = monotonic()
+                share_deadline = min(
+                    state_started
                     + settings.inventory_sync_timeout_seconds
                     * _STATE_DEADLINE_FRACTION,
                     deadline,
                 )
                 try:
-                    states = read_entity_states(content, deadline=state_deadline)
+                    states = read_entity_states(
+                        content, share_deadline=share_deadline, deadline=deadline
+                    )
                 except BaseException as exc:
+                    _log_state_read(
+                        vcenter.id, state_started, share_deadline, error=exc
+                    )
                     state_future.set_exception(exc)
                 else:
+                    _log_state_read(
+                        vcenter.id, state_started, share_deadline, states=states
+                    )
                     state_future.set_result(states)
             if not settings.inventory_config_enabled:
                 return
@@ -564,6 +609,8 @@ async def _save_entity_states(
         ):
             # 関係では VM かホストが見えたのに 0 件だった観測を成功にすると、今の値がすべて消える。
             raise EntityStateReadMissing
+        # 一部だけ漏れた対象は、行を消さずに持ち越す（関係と状態は別の要求で読むため）。
+        carry_over_unreported(states, observation.objects)
         async with session_scope(settings=settings) as session:
             await persist_entity_states(session, vcenter.id, states)
     except Exception as exc:

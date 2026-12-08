@@ -11,15 +11,20 @@
   ``row.missing`` を先に見て区別する。missingSet に入ったキーは持ち越す。
 - 接続していない対象は、``host.connection`` 以外の全キーを持ち越す。``host.connection`` は
   読めた値そのものを記録し、読めなければ今の値を消して（``cleared``）警告を残す。
-- 電源が切れた VM のハートビートと Tools の動作は、返り方（``gray`` か、値が無いか）に関わらず
-  同じ値（``reason = powered_off``）にする。Tools の版は電源が切れても意味があるので、そのまま残す。
+- ``vm.heartbeat`` と ``vm.tools`` の値には ``reason`` のキーを常に入れる（理由が無ければ None）。
+  読めない値は欄を None にして ``reason = not_reported`` にする（値の欄に文字列を入れない）。
+- 電源が切れた VM のハートビートと Tools の動作は、返り方（``gray`` か、値が無いか、missingSet か）に
+  関わらず同じ値（``reason = powered_off``）にする。読まなくても決まるので持ち越さない。Tools の版は
+  電源が切れても意味があるので読めた値を残し、読めなければ None にする。
 - 電源の状態を読めなかった VM は、電源で値が変わるハートビートと Tools も持ち越す。
 - テンプレートは対象から外す（関係と構成の読み取りと同じ）。
+- 関係の読み取りでは見えたのに状態の応答に無かった対象は、``carry_over_unreported`` で持ち越す
+  （行を消さない）。
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import datetime
 from time import monotonic
 from typing import Any
@@ -27,6 +32,7 @@ from typing import Any
 from pyVmomi import vim
 
 from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
+from vcenter_event_assistant.collectors.inventory import InventoryObjectData
 from vcenter_event_assistant.collectors.inventory_config import (
     PropertyRow,
     read_overview,
@@ -69,6 +75,7 @@ _BOOT = "runtime.bootTime"
 _MAINTENANCE = "runtime.inMaintenanceMode"
 
 VM_KEYS = ("vm.power", "vm.tools", "vm.heartbeat", "vm.snapshots")
+_STATE_TYPES = frozenset({"VirtualMachine", "HostSystem"})
 HOST_CARRIED_KEYS = ("host.boot", "host.maintenance")
 NOT_REPORTED = "not_reported"
 POWERED_OFF = "powered_off"
@@ -77,7 +84,7 @@ MAX_SNAPSHOT_DEPTH = 64
 
 
 class EntityStateReadTimeout(TimeoutError):
-    """状態の読み取りが、締め切りの取り分を使い切った。"""
+    """状態の読み取りが、ページの間で取り分を使い切ったか、全体の締め切りを過ぎた。"""
 
 
 def utc_text(value: datetime) -> str:
@@ -88,6 +95,10 @@ def utc_text(value: datetime) -> str:
 def _reported(row: PropertyRow, path: str) -> Any:
     """propSet にある値。無いときと None のときは None（missingSet は呼び出し元が先に見る）。"""
     return row.props.get(path)
+
+
+def _text(value: Any) -> str | None:
+    return str(value) if value is not None else None
 
 
 def count_snapshots(info: Any) -> tuple[StateValue, bool]:
@@ -131,32 +142,37 @@ def _normalize_vm(row: PropertyRow) -> tuple[ObservedEntity, bool]:
         powered_off = str(power) == "poweredOff"
         entity.values["vm.power", ""] = {"power_state": str(power)}
 
-        if {_TOOLS_RUNNING, _TOOLS_VERSION} & row.missing:
-            entity.carry_over.add("vm.tools")
-        else:
-            version = _reported(row, _TOOLS_VERSION)
-            tools: StateValue = {
+        if powered_off:
+            # 電源が切れていれば、動作とハートビートは読まなくても決まる（missingSet でも持ち越さない）。
+            # 版の missingSet は持ち越せない（キーごとに持ち越すため）ので None にする。
+            version = (
+                None if _TOOLS_VERSION in row.missing else _text(_reported(row, _TOOLS_VERSION))
+            )
+            entity.values["vm.tools", ""] = {
                 "running": None,
-                "version": str(version) if version is not None else NOT_REPORTED,
+                "version": version,
+                "reason": POWERED_OFF,
             }
-            if powered_off:
-                tools["reason"] = POWERED_OFF
-            else:
-                running = _reported(row, _TOOLS_RUNNING)
-                tools["running"] = str(running) if running is not None else NOT_REPORTED
-            entity.values["vm.tools", ""] = tools
-
-        if _HEARTBEAT in row.missing:
-            entity.carry_over.add("vm.heartbeat")
-        elif powered_off:
             entity.values["vm.heartbeat", ""] = {"status": None, "reason": POWERED_OFF}
         else:
-            status = _reported(row, _HEARTBEAT)
-            entity.values["vm.heartbeat", ""] = (
-                {"status": str(status)}
-                if status is not None
-                else {"status": None, "reason": NOT_REPORTED}
-            )
+            if {_TOOLS_RUNNING, _TOOLS_VERSION} & row.missing:
+                entity.carry_over.add("vm.tools")
+            else:
+                running = _text(_reported(row, _TOOLS_RUNNING))
+                version = _text(_reported(row, _TOOLS_VERSION))
+                entity.values["vm.tools", ""] = {
+                    "running": running,
+                    "version": version,
+                    "reason": NOT_REPORTED if running is None or version is None else None,
+                }
+            if _HEARTBEAT in row.missing:
+                entity.carry_over.add("vm.heartbeat")
+            else:
+                status = _text(_reported(row, _HEARTBEAT))
+                entity.values["vm.heartbeat", ""] = {
+                    "status": status,
+                    "reason": NOT_REPORTED if status is None else None,
+                }
 
     truncated = False
     if _SNAPSHOT in row.missing:
@@ -191,6 +207,16 @@ def _normalize_host(row: PropertyRow) -> tuple[ObservedEntity, bool]:
     else:
         entity.values["host.maintenance", ""] = {"in_maintenance": bool(maintenance)}
     return entity, unread_connection
+
+
+def _unread_connection_entity(name: str | None) -> ObservedEntity:
+    """接続の状態を読めなかったホスト（消去と持ち越し）。"""
+    return ObservedEntity(
+        "HostSystem",
+        name,
+        carry_over=set(HOST_CARRIED_KEYS),
+        cleared={"host.connection"},
+    )
 
 
 def normalize_entity_states(
@@ -229,23 +255,71 @@ def normalize_entity_states(
     return observation
 
 
-def read_entity_states(content: Any, *, deadline: float) -> EntityStateObservation:
+def carry_over_unreported(
+    observation: EntityStateObservation,
+    objects: Mapping[str, InventoryObjectData],
+) -> None:
+    """関係の読み取りで見えたのに状態の応答に無かった VM・ホストを、持ち越しで補う。
+
+    ``entities`` から外した対象は行がすべて消える（PR C の条件）ので、関係と状態の 2 つの要求の
+    間に応答から漏れた対象を消さないようにする。ホストの ``host.connection`` は、接続の状態を
+    読めなかったホストと同じく消す。件数は警告に 1 行で残す。
+    """
+    vms = hosts = 0
+    for moid, obj in objects.items():
+        if obj.entity_type not in _STATE_TYPES or moid in observation.entities:
+            continue
+        if obj.entity_type == "VirtualMachine":
+            observation.entities[moid] = ObservedEntity(
+                "VirtualMachine", obj.name, carry_over=set(VM_KEYS)
+            )
+            vms += 1
+        else:
+            observation.entities[moid] = _unread_connection_entity(obj.name)
+            hosts += 1
+    if not vms and not hosts:
+        return
+    counts = "、".join(
+        text
+        for text, n in ((f"VM が {vms} 台", vms), (f"ホストが {hosts} 台", hosts))
+        if n
+    )
+    note = "（ホストの接続の状態は消しました）" if hosts else ""
+    observation.warnings.append(
+        f"関係の読み取りでは見えたのに状態の応答に無かった {counts}あり、前回の値を引き継ぎました{note}。"
+    )
+
+
+def read_entity_states(
+    content: Any, *, share_deadline: float, deadline: float
+) -> EntityStateObservation:
     """VM とホストの状態を 1 つの要求で読み、正規化して返す。
 
-    締め切りを過ぎたら ``EntityStateReadTimeout`` を送出する。ページの間だけでなく、読み終えた
-    後にも確かめる（1 ページの応答が遅いと、ページの間の確かめでは気づかないため）。
+    ``share_deadline``（締め切りの取り分）は、ページの間の打ち切りにだけ使う。打ち切った回は途中
+    までの観測なので ``EntityStateReadTimeout`` にする。読み終えた結果は、取り分を超えていても
+    ``deadline``（全体の締め切り）の内なら返し、かかった秒数を警告に残す。``deadline`` を過ぎて
+    いたら ``EntityStateReadTimeout`` にする。取り分は読み取りの途中では効かない（1 ページの応答
+    を待つ間は打ち切れない）ので、構成に使える時間は状態の読み取りにかかった分だけ減る。
     """
+    started = monotonic()
     rows, started_at = read_overview(
         content,
         ENTITY_STATE_PATHS,
-        deadline=deadline,
+        deadline=share_deadline,
         timeout_error=EntityStateReadTimeout,
     )
-    if monotonic() >= deadline:
+    finished = monotonic()
+    if finished >= deadline:
         raise EntityStateReadTimeout
-    return normalize_entity_states(
+    observation = normalize_entity_states(
         rows,
         instance_uuid=content.about.instanceUuid or "",
         started_at=started_at,
         observed_at=utcnow(),
     )
+    if finished > share_deadline:
+        observation.warnings.append(
+            f"状態の読み取りに {finished - started:.1f} 秒かかりました"
+            f"（取り分は {share_deadline - started:.1f} 秒）。"
+        )
+    return observation
