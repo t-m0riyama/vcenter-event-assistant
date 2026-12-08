@@ -7,12 +7,17 @@ import { clueSummaryText, type PatternSummaryOptions } from './clueSummary'
  * 期間全体の手掛かり（`/view` の応答の highlights）から作り、取得は増やさない。押すと手掛かりの区画へ移る。
  * 読み込み中・失敗・結果なしでも同じ高さの 1 行を出し、読み込みの前後で高さを跳ねさせない。
  */
-export function TimelineClueSummary({ highlights, loading, failed, options, timeZone, onOpen }: {
+export function TimelineClueSummary({ highlights, loading, failed, options, periodWide = false, timeZone, onOpen }: {
   /** 表示中の結果の手掛かり。結果が無ければ null。 */
   highlights: TimelineHighlights | null
   loading: boolean
   failed: boolean
-  options: PatternSummaryOptions
+  options: PatternSummaryOptions & { hasCollectedSources?: boolean }
+  /**
+   * 手掛かりの区画がアラームの手掛かりを出しているか。要約は期間全体のものなので、「（期間全体）」と添えて食い違いを避ける。
+   * 押したときは、呼び出し側が期間全体の手掛かりに戻してから移す。
+   */
+  periodWide?: boolean
   timeZone: string
   onOpen: () => void
 }) {
@@ -29,10 +34,11 @@ export function TimelineClueSummary({ highlights, loading, failed, options, time
       text.firstSignal,
       text.topEntity,
     ].filter(Boolean)
-    const label = `手掛かりを見る: ${parts.join('・')}${loading ? '（前の結果）' : ''}`
+    const scope = periodWide ? '（期間全体）' : ''
+    const label = `手掛かりを見る${scope}: ${parts.join('・')}${loading ? '（前の結果）' : ''}`
     content = (
       <button type="button" className="timeline-clue-summary__button" aria-label={label} title={label} onClick={onOpen}>
-        <span className="timeline-clue-summary__label" aria-hidden="true">手掛かり{loading && '（前の結果）'}</span>
+        <span className="timeline-clue-summary__label" aria-hidden="true">手掛かり{scope}{loading && '（前の結果）'}</span>
         <span className="timeline-clue-summary__item" aria-hidden="true">{text.patterns}</span>
         {text.patternNames && (
           <span className="timeline-clue-summary__names" aria-hidden="true">{text.patternNames}</span>

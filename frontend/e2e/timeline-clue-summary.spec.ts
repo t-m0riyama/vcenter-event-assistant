@@ -121,8 +121,59 @@ test('裏付けの候補をキーボードで選び、1 つのボタンでまと
   await expect(dialog.getByRole('option', { name: INCIDENT_TITLE })).toBeAttached()
   await dialog.getByRole('combobox', { name: '未解決のインシデント' }).selectOption(INCIDENT_ID)
   await dialog.getByRole('button', { name: '追加' }).click()
-  await expect(dialog.getByRole('status')).toHaveText('選んだ 2 件の候補を追加しました。')
+  await expect(dialog.getByRole('status')).toHaveText('選んだ 2 件の候補は、すべてインシデントに紐付いています。')
   expect(sent).toHaveLength(2)
   await dialog.getByRole('button', { name: '閉じる' }).click()
   await expect(records.getByRole('list', { name: 'この画面から追加した証跡' }).getByRole('listitem')).toHaveCount(2)
+  // 送ったら選択を空にする（同じ候補をそのまま送り直させない）。
+  await expect(pattern).not.toBeChecked()
+  await expect(change).not.toBeChecked()
+  await expect(records.getByRole('button', { name: '選んだ 0 件をインシデントに追加' })).toBeVisible()
+})
+
+/** 畳んだ欄の中に焦点が残っていないか（隠れた操作に焦点を置かない）。 */
+const focusInsideControls = (page: Page) => page.evaluate(() => Boolean(document.activeElement?.closest('.timeline-bar__controls')))
+
+for (const via of ['クリック', 'Enter'] as const) {
+  test(`実際の操作で条件を変えて確定（${via}）すると、読み込みが済んだら欄を畳み、焦点を欄の中に残さない`, async ({ page }) => {
+    await openTimeline(page, 1440, 900)
+    const bar = page.getByRole('region', { name: 'タイムラインの条件' })
+    await expect(bar).toHaveAttribute('data-collapsed', 'true')
+    await bar.getByRole('button', { name: '条件を表示' }).click()
+    await expect(bar).not.toHaveAttribute('data-collapsed')
+    if (via === 'クリック') {
+      // 期間のプリセットを押すと焦点はそのボタンに移る（下書きに入る）。
+      await bar.getByRole('button', { name: '直近 6 時間' }).click()
+    } else {
+      await bar.getByRole('checkbox', { name: 'ログ' }).click()
+    }
+    const confirm = bar.getByRole('button', { name: 'この条件で読み込む' })
+    if (via === 'クリック') await confirm.click()
+    else await confirm.press('Enter')
+    await expect(bar).toHaveAttribute('data-collapsed', 'true')
+    await expect(bar.getByRole('button', { name: '条件を表示' })).toBeVisible()
+    expect(await focusInsideControls(page)).toBe(false)
+    if (via === 'クリック') expect(page.url()).toContain('range=6h')
+  })
+}
+
+test('欄の中のボタンに焦点を置いたまま読み込みが済んだら畳み、焦点を「条件を表示」へ移す', async ({ page }) => {
+  await openTimeline(page, 1440, 900)
+  const bar = page.getByRole('region', { name: 'タイムラインの条件' })
+  await bar.getByRole('button', { name: '条件を表示' }).click()
+  const preset = bar.getByRole('button', { name: '直近 6 時間' })
+  await preset.click()
+  // 確定を押した後、キーボードでプリセットへ戻ってから読み込みが済む場合を、読み込みを遅らせて作る。
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  await page.unroute('**/api/incident-timeline/view')
+  await page.route('**/api/incident-timeline/view', async (route) => {
+    await gate
+    await route.fulfill({ json: clueView() })
+  })
+  await bar.getByRole('button', { name: 'この条件で読み込む' }).click()
+  await preset.focus()
+  release()
+  await expect(bar).toHaveAttribute('data-collapsed', 'true')
+  await expect(bar.getByRole('button', { name: '条件を表示' })).toBeFocused()
 })

@@ -93,11 +93,18 @@ export function TimelineEvidenceSection({ clues, cluesUnavailableReason, timeZon
     JSON.stringify([candidate.summary, candidate.source]), candidate,
   ]))
   const disabledReasonId = !canLink && candidates.size > 0 ? `${id}-disabled` : undefined
-  // 選んだ候補。今の候補に無いものは数えない（読み込み中は前の結果の候補が残るので、選択も残る）。
+  // 選んだ候補。読み込み中は前の結果の候補が残るので、選択も残る。
+  // 候補が替わったら今の候補に無いキーを捨てる（候補が戻ったときに、前のチェックを黙って復活させない）。
   const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set())
+  const candidateKeys = JSON.stringify([...candidates.keys()])
+  const [chosenFor, setChosenFor] = useState(candidateKeys)
+  if (chosenFor !== candidateKeys) {
+    setChosenFor(candidateKeys)
+    if ([...chosen].some((key) => !candidates.has(key))) setChosen(new Set([...chosen].filter((key) => candidates.has(key))))
+  }
   const selected = [...candidates].filter(([key]) => chosen.has(key)).map(([, candidate]) => candidate)
   const choose = (key: string, checked: boolean) => setChosen((previous) => {
-    const next = new Set([...previous].filter((k) => candidates.has(k)))
+    const next = new Set(previous)
     if (checked) next.add(key)
     else next.delete(key)
     return next
@@ -121,6 +128,8 @@ export function TimelineEvidenceSection({ clues, cluesUnavailableReason, timeZon
               batch={selected.map(({ source, notice, summary }) => ({ source, notice, summary }))}
               reason={canLink && selected.length === 0 ? '追加する候補を選んでください' : undefined}
               sharedReasonId={disabledReasonId}
+              // 送ったら（途中の失敗を含む）選択を空にする。反映が分からない候補を同じ画面から送り直させない。
+              onSubmitted={() => setChosen(new Set())}
             >
               選んだ {selected.length} 件をインシデントに追加
             </IncidentLinkBatchButton>

@@ -1,6 +1,8 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { NetworkError } from '../../api'
+import { MUTATION_NETWORK_ERROR_MESSAGE } from '../../utils/errors'
 import { INCIDENT_DETAIL, INCIDENT_ID, INCIDENT_LIST, INCIDENT_TITLE, SNAPSHOT_ID } from '../../test/incidentFixtures'
 import { IncidentLinkBatchButton, IncidentLinkButton, IncidentLinkDialogProvider, type LinkBatchItem } from './IncidentLinkDialog'
 
@@ -164,7 +166,7 @@ describe('まとめて追加する（Issue #544）', () => {
     const dialog = within(screen.getByRole('dialog', { name: 'インシデントに追加', description: '障害パターン「A」 最初の兆候「B」' }))
     expect(dialog.getByText('1. 「障害パターン」: 22 件のうち、先頭の 20 件を追加します')).toBeInTheDocument()
     await submitLink(dialog, true)
-    expect(await dialog.findByRole('status')).toHaveTextContent('選んだ 2 件の候補を追加しました。')
+    expect(await dialog.findByRole('status')).toHaveTextContent('インシデントを作成しました。選んだ 2 件の候補は、すべてインシデントに紐付いています。')
     expect(api.createIncident).toHaveBeenCalledExactlyOnceWith({ title: '件名', events: events.items })
     expect(api.addIncidentLinks).toHaveBeenCalledExactlyOnceWith(INCIDENT_DETAIL.id, alerts)
     expect(onLinked.mock.calls).toEqual([
@@ -185,6 +187,88 @@ describe('まとめて追加する（Issue #544）', () => {
     expect(onLinked).not.toHaveBeenCalled()
     expect(dialog.getByRole('button', { name: '追加' })).toBeInTheDocument()
   })
+
+  const openBatch = (onSubmitted = vi.fn(), onCreated?: () => boolean) => {
+    const onLinked = vi.fn()
+    const view = render(
+      <IncidentLinkDialogProvider active onLinked={onLinked}>
+        <IncidentLinkBatchButton batch={batch} onSubmitted={onSubmitted} onCreated={onCreated}>まとめて追加</IncidentLinkBatchButton>
+      </IncidentLinkDialogProvider>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'まとめて追加' }))
+    return { view, onLinked, onSubmitted, dialog: within(screen.getByRole('dialog', { name: 'インシデントに追加' })) }
+  }
+
+  it('どれも紐付かなかったときは「追加しました」と言わず、候補ごとの理由を出す', async () => {
+    api.addIncidentLinks
+      .mockResolvedValueOnce({ added: 0, results: [{ id: 1, result: 'not_found' }] })
+      .mockResolvedValueOnce({ added: 0, results: [{ id: 2, result: 'limit_exceeded' }] })
+    const { dialog, onLinked, onSubmitted } = openBatch()
+    await submitLink(dialog, false)
+    const status = await dialog.findByRole('status')
+    expect(status).toHaveTextContent('選んだ 2 件の候補は、どれもインシデントに紐付いていません。')
+    expect(status).not.toHaveTextContent('追加しました')
+    expect(dialog.getByText('1. 「障害パターン」: 1 件は見つかりませんでした')).toBeVisible()
+    expect(dialog.getByText('2. 「CPU 高負荷」: 1 件は紐付けの上限を超えています')).toBeVisible()
+    expect(onLinked).not.toHaveBeenCalled()
+    // 送った（応答があった）ので、選択は空にさせる。
+    expect(onSubmitted).toHaveBeenCalledOnce()
+  })
+
+  it('一部だけ紐付いたとき（すでに紐付いている分も紐付いたと数える）は件数を分けて出す', async () => {
+    api.addIncidentLinks
+      .mockResolvedValueOnce({ added: 0, results: [{ id: 1, result: 'already_linked' }] })
+      .mockResolvedValueOnce({ added: 0, results: [{ id: 2, result: 'no_result' }] })
+    const { dialog } = openBatch()
+    await submitLink(dialog, false)
+    expect(await dialog.findByRole('status')).toHaveTextContent('選んだ 2 件のうち 1 件の候補がインシデントに紐付いています。')
+    expect(dialog.getByText('1. 「障害パターン」: 1 件はすでに紐付いています')).toBeVisible()
+    expect(dialog.getByText('2. 「CPU 高負荷」: 1 件には保存した結果がありません')).toBeVisible()
+  })
+
+  it('新しく作るときに 1 件目（作成）で失敗したら、インシデントは作られず、残りも送らない', async () => {
+    api.createIncident.mockRejectedValue(new Error('作成に失敗しました'))
+    const onCreated = vi.fn(() => true)
+    const { dialog, onLinked, onSubmitted } = openBatch(vi.fn(), onCreated)
+    await submitLink(dialog, true)
+    expect(await dialog.findByRole('alert')).toHaveTextContent('作成に失敗しました')
+    expect(api.createIncident).toHaveBeenCalledOnce()
+    expect(api.addIncidentLinks).not.toHaveBeenCalled()
+    expect(onCreated).not.toHaveBeenCalled()
+    expect(onLinked).not.toHaveBeenCalled()
+    expect(onSubmitted).not.toHaveBeenCalled()
+    expect(dialog.getByRole('button', { name: '作成' })).toBeInTheDocument()
+  })
+
+  it('新しく作ったあと 2 件目が通信断で失敗したら、作成を知らせ、反映が分からない旨を出して送り直させない', async () => {
+    api.createIncident.mockResolvedValue({
+      incident: INCIDENT_DETAIL,
+      link_results: { events: [{ id: 1, result: 'added', link_id: 1 }], alerts: [], snapshots: [] },
+    })
+    api.addIncidentLinks.mockRejectedValue(new NetworkError(new TypeError('Failed to fetch'), true))
+    const { dialog, onLinked, onSubmitted } = openBatch()
+    await submitLink(dialog, true)
+    expect(await dialog.findByRole('status')).toHaveTextContent(
+      'インシデントを作成しました。選んだ 2 件のうち 1 件の候補がインシデントに紐付いています。途中で失敗したため、残りの候補は送っていません。',
+    )
+    expect(dialog.getByText(`2. 「CPU 高負荷」: 送信に失敗しました。${MUTATION_NETWORK_ERROR_MESSAGE}`)).toBeVisible()
+    expect(MUTATION_NETWORK_ERROR_MESSAGE).toContain('反映されたかはわかりません')
+    expect(dialog.queryByRole('button', { name: '作成' })).not.toBeInTheDocument()
+    expect(dialog.queryByRole('button', { name: '追加' })).not.toBeInTheDocument()
+    expect(onLinked).toHaveBeenCalledExactlyOnceWith({ incidentId: INCIDENT_DETAIL.id, source: events, created: true })
+    expect(onSubmitted).toHaveBeenCalledOnce()
+  })
+
+  it('送っている途中でパネルが外れたら、残りの候補を送らない', async () => {
+    let resolveFirst!: (value: unknown) => void
+    api.addIncidentLinks.mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve }))
+    const { dialog, view } = openBatch()
+    await submitLink(dialog, false)
+    expect(api.addIncidentLinks).toHaveBeenCalledOnce()
+    view.unmount()
+    await act(async () => resolveFirst({ added: 1, results: [{ id: 1, result: 'added', link_id: 1 }] }))
+    expect(api.addIncidentLinks).toHaveBeenCalledOnce()
+  })
 })
 
 it('同じ名前の候補は番号で見分け、2 件目で失敗したらどちらが追加できたかを分けて出す（Issue #544）', async () => {
@@ -204,7 +288,7 @@ it('同じ名前の候補は番号で見分け、2 件目で失敗したらど�
   fireEvent.click(screen.getByRole('button', { name: 'まとめて追加' }))
   const dialog = within(screen.getByRole('dialog', { name: 'インシデントに追加' }))
   await submitLink(dialog, false)
-  expect(await dialog.findByRole('status')).toHaveTextContent('一部の候補を追加できませんでした。')
+  expect(await dialog.findByRole('status')).toHaveTextContent('選んだ 2 件のうち 1 件の候補がインシデントに紐付いています。途中で失敗したため、残りの候補は送っていません。')
   expect(dialog.getByText('1. 「同じパターン」: 1 件を追加しました')).toBeVisible()
   expect(dialog.getByText('2. 「同じパターン」: 送信に失敗しました。失敗しました')).toBeVisible()
   // 上の一覧も番号付きで、結果の番号と対応する。

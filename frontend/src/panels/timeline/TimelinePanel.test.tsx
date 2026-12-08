@@ -8469,6 +8469,25 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(region).toHaveAttribute('aria-busy', 'false')
       expect(region).toHaveTextContent('障害パターンは検知していません')
     })
+
+    it('アラームを選んでいる間は期間全体の要約と分かるように添え、押すと期間全体の手掛かりに戻してから移る', async () => {
+      setupAlarmClues()
+      renderTimeline()
+      await answer(0)
+      const picker = await screen.findByRole('combobox', { name: '手掛かりを探すアラーム' })
+      expect(clueSummary()).not.toHaveTextContent('期間全体')
+      fireEvent.change(picker, { target: { value: ALARM_ID } })
+      await screen.findByRole('region', { name: 'アラームの手掛かり' })
+      const button = within(clueSummary()).getByRole('button')
+      expect(button).toHaveTextContent('手掛かり（期間全体）')
+      expect(button).toHaveAccessibleName(/^手掛かりを見る（期間全体）: /)
+      fireEvent.click(button)
+      expect(picker).toHaveValue('')
+      expect(screen.getByRole('region', { name: '期間全体の手掛かり' })).toBeInTheDocument()
+      expect(screen.queryByRole('region', { name: 'アラームの手掛かり' })).toBeNull()
+      expect(screen.getByRole('heading', { name: '自動で見つけた手掛かり', exact: true })).toHaveFocus()
+      expect(within(clueSummary()).getByRole('button')).not.toHaveTextContent('期間全体')
+    })
   })
 
   describe('読み込みが済んだら調査条件の欄を畳む（Issue #544）', () => {
@@ -8502,6 +8521,36 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       // 焦点が外れても、勝手には畳まない（次に読み込みが済むまで開いたまま）。
       act(() => input.blur())
       expectOpen(true)
+    })
+
+    it('欄の中のボタンに焦点があるまま読み込みが済んだら畳み、焦点を「条件を表示」へ移す', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      fireEvent.click(toggle())
+      const preset = screen.getByRole('button', { name: '直近 6 時間' })
+      act(() => preset.focus())
+      fireEvent.click(preset)
+      loadDraft()
+      // キーボードで確定した場合のように、焦点はプリセットのボタンに残っている。
+      expect(preset).toHaveFocus()
+      await answer(1)
+      expectOpen(false)
+      expect(toggle()).toHaveFocus()
+    })
+
+    it('値を入れる部品に焦点があるまま確定の読み込みが済んだときは畳まない', async () => {
+      setup()
+      renderTimeline()
+      await answer(0)
+      fireEvent.click(toggle())
+      fireEvent.click(screen.getByRole('button', { name: '直近 6 時間' }))
+      const vcenter = screen.getByRole('combobox', { name: 'vCenter' })
+      act(() => vcenter.focus())
+      loadDraft()
+      await answer(1)
+      expectOpen(true)
+      expect(vcenter).toHaveFocus()
     })
 
     it('最初の読み込みの間に条件を変えた（下書きがある）ときは、読み込みが済んでも畳まない', async () => {
@@ -8607,7 +8656,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await picker.findByRole('option', { name: INCIDENT_TITLE })
       fireEvent.change(picker.getByRole('combobox', { name: '未解決のインシデント' }), { target: { value: INCIDENT_ID } })
       fireEvent.click(picker.getByRole('button', { name: '追加' }))
-      expect(await picker.findByText('選んだ 1 件の候補を追加しました。')).toBeVisible()
+      expect(await picker.findByText('選んだ 1 件の候補は、すべてインシデントに紐付いています。')).toBeVisible()
       expect(sent).toHaveBeenCalledWith({ items })
     }
 
@@ -8663,7 +8712,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         for (const checkbox of candidateList().getAllByRole('checkbox')) fireEvent.click(checkbox)
         fireEvent.click(addSelected(3))
         const dialog = await openAndPick()
-        expect(await dialog.findByText('選んだ 3 件の候補を追加しました。')).toBeVisible()
+        expect(await dialog.findByText('選んだ 3 件の候補は、すべてインシデントに紐付いています。')).toBeVisible()
         expect(dialog.getByText(`1. 「${DETECTED_PATTERN.title}」: 3 件を追加しました`)).toBeVisible()
         expect(dialog.getByText('3. 「CPU 高負荷: 発火」: 1 件はすでに紐付いています')).toBeVisible()
         expect(events).toHaveBeenCalledTimes(2)
@@ -8671,6 +8720,9 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         fireEvent.click(dialog.getByRole('button', { name: '閉じる' }))
         const linked = within(await screen.findByRole('list', { name: 'この画面から追加した証跡' }))
         expect(linked.getAllByRole('listitem')).toHaveLength(3)
+        // 送ったら選択を空にし、同じ候補をそのまま送り直させない。
+        for (const checkbox of candidateList().getAllByRole('checkbox')) expect(checkbox).not.toBeChecked()
+        expect(addSelected(0)).toBeDisabled()
       })
 
       it('途中で通信が切れたら止め、追加できた候補・反映が分からない候補・送らなかった候補を分けて知らせ、再送させない', async () => {
@@ -8687,15 +8739,19 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         for (const checkbox of candidateList().getAllByRole('checkbox')) fireEvent.click(checkbox)
         fireEvent.click(addSelected(3))
         const dialog = await openAndPick()
-        expect(await dialog.findByText('一部の候補を追加できませんでした。')).toBeVisible()
+        const message = '選んだ 3 件のうち 1 件の候補がインシデントに紐付いています。途中で失敗したため、残りの候補は送っていません。'
+        expect(await dialog.findByText(message)).toBeVisible()
         expect(dialog.getByText(`1. 「${DETECTED_PATTERN.title}」: 1 件を追加しました`)).toBeVisible()
         expect(dialog.getByText(/^2\. 「VM の構成変更」: 送信に失敗しました。/)).toBeVisible()
         expect(dialog.getByText('3. 「VmPoweredOffEvent」: 送っていません')).toBeVisible()
         expect(call).toBe(2)
         expect(dialog.queryByRole('button', { name: '追加' })).not.toBeInTheDocument()
-        expect(dialog.getByRole('status')).toHaveTextContent('一部の候補を追加できませんでした。')
+        expect(dialog.getByRole('status')).toHaveTextContent(message)
         fireEvent.click(dialog.getByRole('button', { name: '閉じる' }))
         expect(within(await screen.findByRole('list', { name: 'この画面から追加した証跡' })).getAllByRole('listitem')).toHaveLength(1)
+        // 反映が分からない候補を含むので、選択を空にして同じ画面から送り直させない。
+        for (const checkbox of candidateList().getAllByRole('checkbox')) expect(checkbox).not.toBeChecked()
+        expect(addSelected(0)).toBeDisabled()
       })
 
       it('選んだ候補が新しい結果に無くなったら、選んだ数から外す', async () => {
@@ -8711,6 +8767,11 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         await answer(1, { ...data, highlights: { ...data.highlights, detected_patterns: [], detected_patterns_total: 0 } })
         expect(addSelected(1)).toBeEnabled()
         expect(candidateList().getByRole('checkbox', { name: /^最初の兆候/ })).toBeChecked()
+        // 候補が戻っても、前のチェックを黙って復活させない。
+        fireEvent.click(within(investigationHeader()).getByRole('button', { name: '更新' }))
+        await answer(2, result())
+        expect(candidateList().getByRole('checkbox', { name: /^障害パターン/ })).not.toBeChecked()
+        expect(addSelected(1)).toBeEnabled()
       })
     })
 
@@ -8834,13 +8895,13 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       renderTimeline()
       await answer(0, result())
       const candidates = within(screen.getByRole('list', { name: '裏付けとして追加する候補' }))
-      fireEvent.click(candidates.getByRole('checkbox', { name: /^最初の兆候/ }))
-      const add = screen.getByRole('button', { name: '選んだ 1 件をインシデントに追加' })
       for (const { id, title } of [incident, second]) {
         harness.extra.set(`/api/incidents/${id}/events`, () => jsonResponse({
           added: 1, results: [{ id: 1, result: 'added', link_id: 1 }],
         }))
-        fireEvent.click(add)
+        // 送ると選択が空になるので、毎回選び直す。
+        fireEvent.click(candidates.getByRole('checkbox', { name: /^最初の兆候/ }))
+        fireEvent.click(screen.getByRole('button', { name: '選んだ 1 件をインシデントに追加' }))
         const dialog = within(screen.getByRole('dialog', { name: 'インシデントに追加' }))
         await dialog.findByRole('option', { name: title })
         fireEvent.change(dialog.getByRole('combobox', { name: '未解決のインシデント' }), { target: { value: id } })

@@ -68,6 +68,9 @@ describe('clueSummaryText', () => {
   it('最初の兆候は、判定してないときは出さず、判定して無いときは「なし」と書く', () => {
     expect(clueSummaryText(highlights(), opts, format).firstSignal).toBeNull()
     expect(clueSummaryText(highlights({ first_signal: null }), opts, format).firstSignal).toBe('最初の兆候なし')
+    // 取得した種別が無い（どの種別も集めていない）ときは、無いとは言わず判定していないとする（手掛かりの区画と同じ）。
+    expect(clueSummaryText(highlights({ first_signal: null }), { ...opts, hasCollectedSources: false }, format).firstSignal)
+      .toBe('最初の兆候は未判定')
     expect(clueSummaryText(highlights(), opts, format).topEntity).toBeNull()
   })
 })

@@ -115,6 +115,12 @@ function isHiddenFocusTarget(element: Element) {
 /**
  * タイムライン: 開くと自動で読み込み、期間・対象・種別の条件を URL に持つ。
  */
+/** 値を入れる部品（input・textarea・select）か。入力の途中かを見る。ボタンの類の input は含めない。 */
+function isEntryField(element: Element) {
+  if (element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement) return true
+  return element instanceof HTMLInputElement && !['button', 'submit', 'reset', 'image'].includes(element.type)
+}
+
 export function TimelinePanel({
   onError,
   onOpenSnapshotInMetrics,
@@ -273,8 +279,8 @@ export function TimelinePanel({
    */
   const [conditionsChoice, setConditionsChoice] = useState<'open' | 'closed' | null>(null)
   const setCompactConditionsOpen = (open: boolean) => setConditionsChoice(open ? 'open' : 'closed')
-  /** 条件の欄の入力に焦点があるか。読み込みが済んでも、入力の途中なら畳まない。 */
-  const [conditionsFocused, setConditionsFocused] = useState(false)
+  /** 畳んだときに焦点が欄の中（隠れる操作）にあったら、「条件を表示」へ移す要求（Issue #544）。 */
+  const [conditionsFocusReturn, setConditionsFocusReturn] = useState(0)
   const focusEntityInputAfterRender = useRef(false)
   const [entityFocusRequest, setEntityFocusRequest] = useState(0)
   /**
@@ -670,13 +676,24 @@ export function TimelinePanel({
   const [seenSettledConditions, setSeenSettledConditions] = useState<string | null>(null)
   if (settledConditionsKey !== null && settledConditionsKey !== seenSettledConditions) {
     setSeenSettledConditions(settledConditionsKey)
-    const keepOpen = conditionsFocused || c.hasDraft || c.rangeInputError !== null || (wideConditions && entityChoice !== null)
+    // 焦点は済んだ時点の DOM で見る。押したボタン（「この条件で読み込む」など）は消えて blur が届かないことがあるので、
+    // 焦点の出入りを覚えたフラグには頼らない。値を入れる部品（input・textarea・select）に焦点があるときだけ、入力の途中として畳まない。
+    const focused = document.activeElement
+    const focusInControls = focused instanceof HTMLElement && focused.closest('.timeline-bar__controls') !== null
+    const keepOpen = (focusInControls && isEntryField(focused)) || c.hasDraft || c.rangeInputError !== null
+      || (wideConditions && entityChoice !== null)
     if (!keepOpen) {
       if (conditionsChoice === 'open') setConditionsChoice(null)
+      // 畳むと欄の中の操作は隠れる。焦点を欄の中に残さず、欄を開き直せる「条件を表示」へ移す。
+      if (focusInControls) setConditionsFocusReturn((n) => n + 1)
     } else if (conditionsChoice === null && wideConditions) {
       setConditionsChoice('open')
     }
   }
+  useLayoutEffect(() => {
+    if (conditionsFocusReturn === 0) return
+    conditionsRef.current?.querySelector<HTMLButtonElement>('.timeline-bar__compact > button')?.focus({ preventScroll: true })
+  }, [conditionsFocusReturn])
   const pickEntityCandidate = (candidate: EntityCandidate) => {
     // 調査の跡があれば下書きに入れ、「この条件で読み込む」へフォーカスを移す（narrowToEntity）。
     if (narrowToEntity(candidate.entityName, candidate.vcenterId, candidate.entityMoid) !== 'loaded') return
@@ -1638,9 +1655,12 @@ export function TimelinePanel({
         highlights={data?.highlights ?? null}
         loading={c.loading}
         failed={c.error !== null}
-        options={{ includesEvents, showingSaved: c.savedView !== null }}
+        options={{ includesEvents, showingSaved: c.savedView !== null, hasCollectedSources }}
+        periodWide={selectedAlarm !== undefined}
         timeZone={c.timeZone}
         onOpen={() => {
+          // 要約は期間全体の手掛かり。アラームの手掛かりを出していたら、期間全体に戻してから移る。
+          if (selectedAlarm) selectAlarm('')
           setClueTab('detection')
           navigate(2, 'clues')
         }}
@@ -1651,7 +1671,6 @@ export function TimelinePanel({
         c={c}
         compactOpen={compactConditionsOpen}
         onCompactOpenChange={setCompactConditionsOpen}
-        onEditingChange={setConditionsFocused}
         entityChoice={entityChoice}
         onPickEntity={pickEntityCandidate}
         onCommitDraft={commitConditions}

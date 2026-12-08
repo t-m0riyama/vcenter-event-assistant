@@ -40,7 +40,10 @@ export type ClueSummaryText = {
  */
 export function clueSummaryText(
   highlights: PatternHighlights & Pick<TimelineHighlights, 'first_signal' | 'top_entities'>,
-  options: PatternSummaryOptions,
+  options: PatternSummaryOptions & {
+    /** 取得できた種別があるか。無ければ最初の兆候が無くても「なし」と言わない（手掛かりの区画と同じ）。既定は真。 */
+    hasCollectedSources?: boolean
+  },
   format: (iso: string) => string,
 ): ClueSummaryText {
   const { count, total, noSavedRecord } = summarizeDetectedPatterns(highlights, options)
@@ -57,7 +60,9 @@ export function clueSummaryText(
   return {
     patterns,
     patternNames,
-    firstSignal: first ? `最初の兆候 ${format(first.timestamp_utc)}` : first === null ? '最初の兆候なし' : null,
+    firstSignal: first ? `最初の兆候 ${format(first.timestamp_utc)}`
+      : first === null ? options.hasCollectedSources === false ? '最初の兆候は未判定' : '最初の兆候なし'
+        : null,
     topEntity: top ? `影響の大きい対象 ${top.entity_name}（${top.item_count} 件）` : null,
   }
 }

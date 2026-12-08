@@ -29,6 +29,8 @@ type LinkSelection = {
    * 2 件目以降で失敗したら止め、残りは送らない（反映が分からない要求を同じ画面から再送させない）。
    */
   batch?: readonly LinkBatchItem[]
+  /** まとめて追加を送り終えたら（成功・途中の失敗とも。1 件目で失敗したときは呼ばない）。呼び出し側の選択を空にする。 */
+  onSubmitted?: () => void
   notice?: string
   selectionSummary?: string
   draftTitle?: string
@@ -75,8 +77,10 @@ export function IncidentLinkDialogProvider({ active, className, hidden, onLinked
 }
 
 /** 選んだ証跡をまとめて追加するダイアログを開くボタン（タイムラインの裏付けの候補）。プロバイダの外では出さない。 */
-export function IncidentLinkBatchButton({ batch, reason, sharedReasonId, children }: {
+export function IncidentLinkBatchButton({ batch, reason, sharedReasonId, onSubmitted, onCreated, children }: {
   batch: readonly LinkBatchItem[]
+  onSubmitted?: () => void
+  onCreated?: LinkSelection['onCreated']
   reason?: string
   sharedReasonId?: string
   children: ReactNode
@@ -85,7 +89,7 @@ export function IncidentLinkBatchButton({ batch, reason, sharedReasonId, childre
   if (!open) return null
   return (
     <ButtonWithDisabledReason type="button" className="btn btn--gray" reason={reason} sharedReasonId={sharedReasonId}
-      onClick={() => open({ batch })}
+      onClick={() => open({ batch, onSubmitted, onCreated })}
     >
       {children}
     </ButtonWithDisabledReason>
@@ -118,7 +122,7 @@ export function IncidentLinkButton({ compact = false, describedBy, disabledReaso
 }
 
 function IncidentLinkDialog({
-  active, source, batch, notice, selectionSummary, draftTitle = '', createOnly = false, onClose, onCreated, onLinked,
+  active, source, batch, onSubmitted, notice, selectionSummary, draftTitle = '', createOnly = false, onClose, onCreated, onLinked,
 }: LinkSelection & { active: boolean; onClose: () => void; onLinked?: (link: IncidentLinked) => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const mounted = useRef(false)
@@ -210,7 +214,10 @@ function IncidentLinkDialog({
     let targetId = selectedId
     const details: string[] = []
     let failed = false
+    let linked = 0
     for (const [index, { source: item }] of items.entries()) {
+      // パネルが外れたら（ダイアログごと消えたら）残りは送らない。結果を見せる先が無く、送ったことを利用者が知れない。
+      if (index > 0 && !mounted.current) return
       const label = batchLabel(index, item)
       try {
         let results: IncidentLinkResult[]
@@ -223,7 +230,10 @@ function IncidentLinkDialog({
         } else {
           results = (await addIncidentLinks(targetId, item)).results
         }
-        if (isLinked(results)) onLinked?.({ incidentId: targetId, source: item, created })
+        if (isLinked(results)) {
+          linked += 1
+          onLinked?.({ incidentId: targetId, source: item, created })
+        }
         details.push(`${label}: ${formatIncidentLinkResults(results)}`)
       } catch (err) {
         if (index === 0) throw err
@@ -233,16 +243,22 @@ function IncidentLinkDialog({
         break
       }
     }
+    // 1 件目は届いたので、同じ候補を同じ画面からそのまま送り直させない（反映が分からない候補を含むときも）。
+    onSubmitted?.()
     if (!mounted.current) return
     if (create && onCreated?.(targetId, !wasHidden.current)) {
       onClose()
       return
     }
-    setDone({
-      id: targetId,
-      message: failed ? '一部の候補を追加できませんでした。' : `選んだ ${items.length} 件の候補を追加しました。`,
-      details,
-    })
+    const count = items.length
+    const message = [
+      create ? 'インシデントを作成しました。' : '',
+      linked === count ? `選んだ ${count} 件の候補は、すべてインシデントに紐付いています。`
+        : linked > 0 ? `選んだ ${count} 件のうち ${linked} 件の候補がインシデントに紐付いています。`
+          : `選んだ ${count} 件の候補は、どれもインシデントに紐付いていません。`,
+      failed ? '途中で失敗したため、残りの候補は送っていません。' : '',
+    ].join('')
+    setDone({ id: targetId, message, details })
   }
 
   return active ? createPortal(

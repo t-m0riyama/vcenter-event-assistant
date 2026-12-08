@@ -76,6 +76,14 @@
   border-color: var(--color-accent-text);
 }
 
+/* ほかのボタン（.btn）と同じ焦点の枠。 */
+.timeline-clue-summary__button:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 3px var(--color-focus-ring-surface),
+    0 0 0 6px var(--color-primary-focus-ring);
+}
+
 .timeline-clue-summary[data-loading] .timeline-clue-summary__button {
   border-style: dashed;
 }
@@ -110,10 +118,11 @@
 }
 
 @media (max-width: 768px) {
+  /* 項目ごとに折り返すが、項目の中では折り返さない。名前は 2 行目に 1 行で省き、対象も収まらない分を省く
+     （全文はボタンの名前と title にある）。要約の高さに上限を持たせる。 */
   .timeline-clue-summary__button {
     flex-wrap: wrap;
     gap: 0 var(--spacing-2);
-    white-space: normal;
   }
 
   .timeline-clue-summary__names {
