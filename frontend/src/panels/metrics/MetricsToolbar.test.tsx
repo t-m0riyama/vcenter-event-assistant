@@ -1,9 +1,15 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
+import { publishTimelineConditionShare } from '../../hooks/timelineConditionShare'
 import { MetricsToolbar } from './MetricsToolbar'
 
-function renderToolbar(metricKeys: string[], metricKey: string, setMetricKey = vi.fn()) {
+function renderToolbar(
+  metricKeys: string[],
+  metricKey: string,
+  setMetricKey = vi.fn(),
+  onUseTimelineCondition = vi.fn(() => ({ copied: [], notCopied: [] })),
+) {
   render(
     <MetricsToolbar
       vcenters={[]}
@@ -24,6 +30,7 @@ function renderToolbar(metricKeys: string[], metricKey: string, setMetricKey = v
       onReload={vi.fn()}
       onDownloadSvg={vi.fn()}
       onDownloadCsv={vi.fn()}
+      onUseTimelineCondition={onUseTimelineCondition}
     />,
   )
   return setMetricKey
@@ -62,5 +69,23 @@ describe('MetricsToolbar のメトリクスの選択肢', () => {
     const select = screen.getByLabelText('メトリクスキー')
     expect(within(select).queryAllByRole('group')).toEqual([])
     expect(within(select).getByRole('option', { name: 'メトリクスキーがありません' })).toBeInTheDocument()
+  })
+})
+
+describe('MetricsToolbar の「タイムラインの条件を使う」（Issue #549）', () => {
+  it('タイムラインを読み込んでいなければ押せない。読み込み済みなら押すと条件を渡し、写した項目を知らせる', () => {
+    const onUse = vi.fn(() => ({ copied: ['期間', 'vCenter', '対象'], notCopied: [], notes: ['指標は今のまま'] }))
+    renderToolbar(['host.cpu.usage_pct'], 'host.cpu.usage_pct', vi.fn(), onUse)
+    const button = screen.getByRole('button', { name: 'タイムラインの条件を使う' })
+    expect(button).toBeDisabled()
+    const condition = {
+      from: '2026-12-08T01:00:00.000Z', to: '2026-12-08T01:30:00.000Z', vcenterId: 'vc', entity: 'esx', entityMoid: 'host-1', anchor: null,
+    }
+    act(() => publishTimelineConditionShare({ status: 'loaded', condition }))
+    fireEvent.click(screen.getByRole('button', { name: 'タイムラインの条件を使う' }))
+    expect(onUse).toHaveBeenCalledWith(condition)
+    expect(document.querySelector('[aria-live="polite"]')).toHaveTextContent(
+      '写した: 期間・vCenter・対象。指標は今のまま。',
+    )
   })
 })

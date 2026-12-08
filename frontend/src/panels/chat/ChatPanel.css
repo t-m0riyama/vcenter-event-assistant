@@ -2,6 +2,19 @@
   margin-bottom: var(--spacing-4);
 }
 
+/* 表示期間の欄と「タイムラインの条件を使う」（Issue #549）を横に並べる。狭い幅では下へ回す。 */
+.chat-panel__range-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--spacing-3);
+}
+
+.chat-panel__range-row > .toolbar__filters-details {
+  flex: 1 1 24rem;
+  min-width: 0;
+}
+
 /* WEB 検索を許可するチェックボックス。 */
 .chat-panel__checkbox-label {
   display: inline-flex;

@@ -1,5 +1,5 @@
 /**
- * 概要・イベント・グラフの自動更新設定（有効／無効・間隔）を Context と localStorage で共有する。
+ * 概要・イベント・グラフ・タイムライン（直近 N 時間）の自動更新設定（有効／無効・間隔）を Context と localStorage で共有する。
  */
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import { AutoRefreshPreferencesContext } from './autoRefreshPreferencesContext'

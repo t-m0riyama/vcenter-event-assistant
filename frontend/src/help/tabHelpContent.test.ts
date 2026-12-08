@@ -89,6 +89,15 @@ describe('tabHelpContent', () => {
     expect(MAIN_TAB_HELP.timeline.summary).toContain('グラフと帯を横へスクロールできます。')
   })
 
+  it('イベント・ログ・グラフ・チャットのヘルプで「タイムラインの条件を使う」を説明する（Issue #549）', () => {
+    for (const id of ['events', 'logs', 'metrics', 'chat'] as const) {
+      const { summary } = MAIN_TAB_HELP[id]
+      expect(summary, id).toContain('「タイムラインの条件を使う」')
+      expect(summary, id).toContain('押さない限り')
+    }
+    expect(MAIN_TAB_HELP.chat.summary).toContain('送信はしません')
+  })
+
   it('summary, events and alerts help point to the timeline link', () => {
     for (const id of ['summary', 'events', 'alerts'] as const) {
       expect(MAIN_TAB_HELP[id].summary, id).toContain('「タイムライン」')

@@ -141,6 +141,7 @@ export function MetricsPanel({
         onReload={handleReload}
         onDownloadSvg={downloadSvg}
         onDownloadCsv={downloadCsv}
+        onUseTimelineCondition={controller.applyTimelineCondition}
       />
       <MetricsRangeFields
         graphRangeDisplayLabel={graphRangeDisplayLabel}
