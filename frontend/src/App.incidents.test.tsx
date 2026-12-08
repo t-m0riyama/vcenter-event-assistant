@@ -10,6 +10,7 @@ import { answerConfirm } from './test/confirmDialog'
 import { AT, INCIDENT_DETAIL, INCIDENT_ID, INCIDENT_LIST, INCIDENT_LOG_LINKS, INCIDENT_TITLE, SNAPSHOT_ID } from './test/incidentFixtures'
 import { formatIsoInTimeZone } from './datetime/formatIsoInTimeZone'
 import { logsAroundEvent } from './routing/correlationRange'
+import { parseTimelineHash } from './routing/timelineHash'
 import { emptyViewResponse, jsonResponse, VIEW_RESPONSE_EXAMPLE } from './test/timelineViewFixtures'
 
 const listHash = '#/incidents'
@@ -1047,7 +1048,9 @@ describe('App のインシデント画面', () => {
       expect(first.getByText(/vmkernel/)).toBeVisible()
       expect(first.getByText('エラー')).toBeVisible()
       expect(first.getByText(kept.message)).toBeVisible()
-      expect(first.getByRole('link', { name: '前後 5 分のログ' })).toHaveAttribute('href', logsAroundEvent(kept.vcenter_id, kept.effective_at))
+      // 行を見分けられるよう、読み上げの名前にホストと時刻を入れる（ログのタブの行のリンクと同じ言い方）
+      const keptAt = formatIsoInTimeZone(kept.effective_at, 'Asia/Tokyo')
+      expect(first.getByRole('link', { name: `demo-esxi-01 のログ（${keptAt}）の前後 5 分のログ` })).toHaveAttribute('href', logsAroundEvent(kept.vcenter_id, kept.effective_at))
       expect(first.queryByText(/保存時に切り詰め/)).toBeNull()
 
       const second = logItem('demo-esxi-02')
@@ -1060,9 +1063,27 @@ describe('App のインシデント画面', () => {
       expect(second.getByText('本文は保存時に切り詰めました（2,000 文字まで）')).toBeVisible()
       // 元の行が消えたときの文末は、イベント・通知の「元の行は削除されています」にそろえる。
       expect(second.getByText('元のログは削除されています')).toBeVisible()
-      expect(second.queryByRole('link', { name: '前後 5 分のログ' })).toBeNull()
+      expect(second.queryByRole('link', { name: /前後 5 分のログ/ })).toBeNull()
 
       expect(logsList().queryAllByRole('button', { name: '外す' })).toHaveLength(role === 'viewer' ? 0 : 2)
+    })
+
+    it.each(['viewer', 'operator'] as const)('%s に、ログの時刻を起点に、その vCenter の前後 30 分のタイムラインを開くリンクを出す（元のログが消えていても出す）', async (role) => {
+      renderApp(role)
+      await screen.findByRole('heading', { name: INCIDENT_TITLE })
+      for (const [host, log] of [['demo-esxi-01', INCIDENT_LOG_LINKS[0]], ['demo-esxi-02', INCIDENT_LOG_LINKS[1]]] as const) {
+        // 行を見分けられるよう、読み上げの名前にホストと時刻を入れる（見える文はそのまま名前に含める）
+        const at = formatIsoInTimeZone(log.effective_at, 'Asia/Tokyo')
+        const link = logItem(host).getByRole('link', { name: `${host} のログ（${at}）の前後 30 分のタイムライン` })
+        expect(link).toHaveTextContent('前後 30 分のタイムライン')
+        const parsed = parseTimelineHash(link.getAttribute('href')!)
+        expect(parsed?.issue).toBeNull()
+        expect(parsed?.conditions.anchor).toBe(new Date(log.effective_at).toISOString())
+        expect(parsed?.conditions.vcenterId).toBe(log.vcenter_id)
+        // 接続先のホスト名は vSphere の対象名と一致するとは限らないので、対象では絞らない（ログのタブの行と同じ）
+        expect(parsed?.conditions.entity).toBe('')
+        expect(parsed?.conditions.entityMoid).toBeNull()
+      }
     })
 
     it('確認してから紐付けを外し、読み直した詳細から消す', async () => {

@@ -11,6 +11,12 @@ vi.mock('../api', () => ({ apiGet: vi.fn() }))
 const VC = '00000000-0000-4000-8000-000000000001'
 /** VM の指標が 1 件も無い vCenter（指標を選び直すと VM 以外になる）。 */
 const VC_NO_VM = '00000000-0000-4000-8000-000000000002'
+/**
+ * `HOST_CUSTOM` の無い vCenter。ホストの指標は既知の一覧に常にあるので、既知の一覧に無いホストの指標で、
+ * 替わった先で指標を選び直す（先頭のデータストアの指標になる）場合を作る。
+ */
+const VC_NO_HOST = '00000000-0000-4000-8000-000000000003'
+const HOST_CUSTOM = 'host.custom.ready_pct'
 const VM_METRIC = 'vm.cpu.ready_pct'
 const shared = {
   from: '2026-12-08T01:00:00.000Z',
@@ -32,7 +38,9 @@ beforeEach(() => {
   localStorage.setItem('vea.displayTimeZone', 'UTC')
   vi.mocked(apiGet).mockReset().mockImplementation(async (path) => {
     if (path.startsWith('/api/metrics/keys')) {
-      return { metric_keys: path.includes(VC_NO_VM) ? ['host.cpu.usage_pct'] : ['host.cpu.usage_pct', VM_METRIC] }
+      if (path.includes(VC_NO_VM)) return { metric_keys: ['host.cpu.usage_pct'] }
+      if (path.includes(VC_NO_HOST)) return { metric_keys: [VM_METRIC] }
+      return { metric_keys: ['host.cpu.usage_pct', HOST_CUSTOM, VM_METRIC] }
     }
     if (path.startsWith('/api/metrics?')) return { items: [], total: 0 }
     if (path.startsWith('/api/events/event-types')) return { event_types: [] }
@@ -71,7 +79,7 @@ describe('グラフ: タイムラインの条件を使う（Issue #549）', () =
     expect(lastParams().get('vcenter_id')).toBe(VC)
     expect(lastParams().get('entity_moid')).toBe('vm-42')
     expect(lastParams().get('metric_key')).toBe(VM_METRIC)
-    expect(result.current.entityFilter).toEqual({ moid: 'vm-42', name: 'web-01' })
+    expect(result.current.entityFilter).toEqual({ moid: 'vm-42', name: 'web-01', kind: 'vm' })
     expect(result.current.metricKey).toBe(VM_METRIC)
     expect(result.current.chartEventType).toBe('VmPoweredOnEvent')
     // 直近 N 時間の追従はやめ、タイムラインで見ている時間帯に固定する
@@ -115,21 +123,40 @@ describe('グラフ: タイムラインの条件を使う（Issue #549）', () =
     expect(copy?.notes).toEqual(['指標は今のまま'])
   })
 
-  it('VM 以外の対象・名前だけの対象は写さず、前の対象の絞り込みを外して理由を言う', async () => {
+  it('VM・ホスト以外の対象・名前だけの対象は写さず、前の対象の絞り込みを外して理由を言う', async () => {
     const { result } = await ready({ vcenterId: VC, metric: VM_METRIC })
     act(() => { result.current.applyTimelineCondition(shared) })
     await waitFor(() => expect(result.current.entityFilter).not.toBeNull())
     let copy: Copy | undefined
-    act(() => { copy = result.current.applyTimelineCondition({ ...shared, entity: 'esx-01', entityMoid: 'host-1', anchor: null }) })
+    act(() => { copy = result.current.applyTimelineCondition({ ...shared, entity: 'ds-01', entityMoid: 'datastore-1', anchor: null }) })
     await waitFor(() => expect(lastParams().get('entity_moid')).toBeNull())
     expect(result.current.entityFilter).toBeNull()
     expect(copy).toEqual({
       copied: ['期間', 'vCenter'],
       notCopied: [],
-      notes: ['タイムラインの対象（esx-01）はこのタブでは絞れないため、対象の絞り込みを外しました', '指標は今のまま'],
+      notes: ['タイムラインの対象（ds-01）はこのタブでは絞れないため、対象の絞り込みを外しました', '指標は今のまま'],
     })
     act(() => { copy = result.current.applyTimelineCondition({ ...shared, entityMoid: null, anchor: null }) })
     expect(copy?.notes).toEqual(['タイムラインの対象（web-01）はこのタブでは絞れないため写していません', '指標は今のまま'])
+  })
+
+  it('ホストの対象は、今の指標がホストの指標なら写す（Issue #548 で広げた）。VM の指標では写さず、前の対象を外す', async () => {
+    const { result } = await ready({ vcenterId: VC, metric: VM_METRIC })
+    act(() => { result.current.applyTimelineCondition(shared) })
+    await waitFor(() => expect(result.current.entityFilter).not.toBeNull())
+    let copy: Copy | undefined
+    const host = { ...shared, entity: 'esx-01', entityMoid: 'host-1', anchor: null }
+    act(() => { copy = result.current.applyTimelineCondition(host) })
+    await waitFor(() => expect(lastParams().get('entity_moid')).toBeNull())
+    expect(result.current.entityFilter).toBeNull()
+    expect(copy?.notes).toEqual(['タイムラインの対象（esx-01）は今の指標では絞れないため、対象の絞り込みを外しました', '指標は今のまま'])
+
+    act(() => result.current.setMetricKey('host.cpu.usage_pct'))
+    await waitFor(() => expect(lastParams().get('metric_key')).toBe('host.cpu.usage_pct'))
+    act(() => { copy = result.current.applyTimelineCondition(host) })
+    await waitFor(() => expect(lastParams().get('entity_moid')).toBe('host-1'))
+    expect(result.current.entityFilter).toEqual({ moid: 'host-1', name: 'esx-01', kind: 'host' })
+    expect(copy?.copied).toEqual(['期間', 'vCenter', '対象'])
   })
 
   it('VM の対象でも、今の指標が VM の指標でなければ写さない', async () => {
@@ -163,6 +190,35 @@ describe('グラフ: タイムラインの条件を使う（Issue #549）', () =
     const mixed = metricRequests().map((u) => new URL(u, 'http://test').searchParams)
       .filter((p) => p.get('vcenter_id') === VC_NO_VM && p.get('entity_moid'))
     expect(mixed).toEqual([])
+  })
+
+  it.each([
+    ['VM', VM_METRIC, VC_NO_VM, { entity: 'web-01', entityMoid: 'vm-42' }],
+    ['ホスト', HOST_CUSTOM, VC_NO_HOST, { entity: 'esx-01', entityMoid: 'host-1' }],
+  ] as const)('%s: vCenter が替わり、選び直した指標の種類が変わって対象を外したら、知らせを「写していない: 対象」と理由に直す', async (_, metric, vcenterId, target) => {
+    const { result } = await ready({ vcenterId: VC, metric })
+    let copy: Copy | undefined
+    act(() => { copy = result.current.applyTimelineCondition({ ...shared, ...target, vcenterId, anchor: null }) })
+    await waitFor(() => expect(result.current.entityFilter).toBeNull())
+    expect(copy?.settled).toBeDefined()
+    const settled = await copy!.settled!
+    expect(settled.copied).toEqual(['期間', 'vCenter'])
+    expect(settled.notCopied).toEqual(['対象'])
+    expect(settled.notes).toEqual([
+      '期間を固定し、直近の自動の追従を止めました',
+      `vCenter を替えて選び直した指標ではタイムラインの対象（${target.entity}）を絞れないため、対象の絞り込みを外しました`,
+    ])
+  })
+
+  it('vCenter が替わっても、選び直した指標の種類が同じなら、写した対象のまま知らせる', async () => {
+    const { result } = await ready({ metric: VM_METRIC })
+    let copy: Copy | undefined
+    act(() => { copy = result.current.applyTimelineCondition({ ...shared, anchor: null }) })
+    await waitFor(() => expect(lastParams().get('entity_moid')).toBe('vm-42'))
+    const settled = await copy!.settled!
+    expect(settled.copied).toEqual(['期間', 'vCenter', '対象'])
+    expect(settled.notCopied).toEqual([])
+    expect(result.current.entityFilter).toEqual({ moid: 'vm-42', name: 'web-01', kind: 'vm' })
   })
 
   it('表示タイムゾーンの壁時計で欄に出す（30 分ずれる地域）', async () => {
