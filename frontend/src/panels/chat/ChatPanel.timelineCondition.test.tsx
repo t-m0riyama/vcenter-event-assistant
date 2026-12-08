@@ -95,7 +95,7 @@ describe('チャット: タイムラインの条件を使う（Issue #549）', (
     expect(screen.getByLabelText('終了時刻')).toHaveValue('07:00')
     expect(screen.getByRole('combobox', { name: /vCenter/ })).toHaveValue(VC)
     expect(document.querySelector('[aria-live="polite"]')).toHaveTextContent(
-      'タイムラインの条件を写しました（期間・vCenter）。対象・起点はこのタブでは使えないため写していません。',
+      '写した: 期間・vCenter ／ 写していない: 対象・起点。',
     )
     await new Promise((r) => setTimeout(r, 30))
     expect(chatPosts).toHaveLength(0)
@@ -120,6 +120,6 @@ describe('チャット: タイムラインの条件を使う（Issue #549）', (
     act(() => publishTimelineConditionShare({ status: 'loaded', condition: { ...shared, entity: '', entityMoid: null, anchor: null } }))
     fireEvent.click(button())
     expect(screen.queryByRole('note', { name: 'タイムラインからの引き継ぎ' })).not.toBeInTheDocument()
-    expect(document.querySelector('[aria-live="polite"]')).toHaveTextContent('タイムラインの条件を写しました（期間・vCenter）。')
+    expect(document.querySelector('[aria-live="polite"]')).toHaveTextContent(/^写した: 期間・vCenter。$/)
   })
 })

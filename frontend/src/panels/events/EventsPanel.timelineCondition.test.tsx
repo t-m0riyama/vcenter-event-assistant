@@ -30,6 +30,15 @@ const lastParams = () => new URLSearchParams(eventPaths().at(-1)!.split('?')[1])
 const button = () => screen.getByRole('button', { name: 'タイムラインの条件を使う' })
 const notice = () => document.querySelector('[aria-live="polite"]')
 
+/** 別の画面へ移る・戻る（hashchange は oldURL・newURL 付き。happy-dom は replaceState でも送るので、重なっても同じ結果になること）。 */
+function navigate(url: string) {
+  act(() => {
+    const oldURL = window.location.href
+    window.history.replaceState(null, '', url)
+    window.dispatchEvent(new HashChangeEvent('hashchange', { oldURL, newURL: window.location.href }))
+  })
+}
+
 function show(timeZone = 'UTC') {
   return render(
     <TimeZoneContext.Provider value={{ timeZone, setTimeZone: vi.fn() }}>
@@ -69,7 +78,7 @@ describe('イベント: タイムラインの条件を使う（Issue #549）', (
     expect(button()).toHaveAccessibleDescription('タイムラインは保存結果の表示中です')
   })
 
-  it('押すと期間（秒まで）・vCenter・対象名を写して 1 回だけ読み込み、ほかの絞り込みは残す。欄は表示タイムゾーンの壁時計で出す', async () => {
+  it('押すと期間・vCenter・対象名を写して 1 回だけ読み込み、ほかの絞り込みは残す。終わりは 1ms 前にする（タイムラインは終わりを含まない）', async () => {
     show('Asia/Kolkata')
     await screen.findByText('HostConnectionLostEvent')
     fireEvent.change(screen.getByRole('spinbutton', { name: '最小スコア' }), { target: { value: '0' } })
@@ -83,7 +92,7 @@ describe('イベント: タイムラインの条件を使う（Issue #549）', (
     await waitFor(() => expect(eventPaths()).toHaveLength(before + 1))
     const params = lastParams()
     expect(params.get('from')).toBe(shared.from)
-    expect(params.get('to')).toBe(shared.to)
+    expect(params.get('to')).toBe('2026-12-08T01:30:44.999Z')
     expect(params.get('vcenter_id')).toBe(VC)
     expect(params.get('entity_contains')).toBe('esx01')
     expect(params.get('min_score')).toBe('0')
@@ -95,10 +104,23 @@ describe('イベント: タイムラインの条件を使う（Issue #549）', (
     expect(screen.getByLabelText('開始時刻')).toHaveValue('06:30')
     expect(screen.getByLabelText('終了時刻')).toHaveValue('07:00')
     expect(notice()).toHaveTextContent(
-      'タイムラインの条件を写しました（期間・vCenter・対象（名前の部分一致））。起点はこのタブでは使えないため写していません。',
+      '写した: 期間・vCenter・対象 ／ 写していない: 起点。対象は名前に「esx01」を含むもの（似た名前も含む）。',
     )
     await new Promise((r) => setTimeout(r, 30))
     expect(eventPaths()).toHaveLength(before + 1)
+  })
+
+  it('終わりが分のちょうどなら、送る終わりは 1ms 前で、欄の終わりはその前の分になる', async () => {
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    act(() => publishTimelineConditionShare({
+      status: 'loaded', condition: { ...shared, from: '2026-12-08T01:00:00.000Z', to: '2026-12-08T01:30:00.000Z' },
+    }))
+    fireEvent.click(button())
+    await waitFor(() => expect(lastParams().get('vcenter_id')).toBe(VC))
+    expect(lastParams().get('from')).toBe('2026-12-08T01:00:00.000Z')
+    expect(lastParams().get('to')).toBe('2026-12-08T01:29:59.999Z')
+    expect(screen.getByLabelText('終了時刻')).toHaveValue('01:29')
   })
 
   it('押さなければ、タイムラインの条件が変わっても一覧の条件は変わらない', async () => {
@@ -125,7 +147,7 @@ describe('イベント: タイムラインの条件を使う（Issue #549）', (
     expect(lastParams().get('from')).toBe(shared.from)
   })
 
-  it('対象が moid だけ（名前なし）なら対象を写さずに知らせる。タイムラインに対象が無ければ対象の欄を空にする', async () => {
+  it('対象が moid だけなら対象の絞り込みを外し、理由を言う（前が空なら写していないと言う）', async () => {
     show()
     await screen.findByText('HostConnectionLostEvent')
     fireEvent.change(screen.getByLabelText('対象（含む）'), { target: { value: '前の値' } })
@@ -133,21 +155,31 @@ describe('イベント: タイムラインの条件を使う（Issue #549）', (
     fireEvent.click(button())
     await waitFor(() => expect(lastParams().get('vcenter_id')).toBe(VC))
     expect(lastParams().get('entity_contains')).toBeNull()
+    expect(screen.getByLabelText('対象（含む）')).toHaveValue('')
     expect(notice()).toHaveTextContent(
-      'タイムラインの条件を写しました（期間・vCenter）。対象はこのタブでは使えないため写していません。',
+      '写した: 期間・vCenter。タイムラインの対象（host-10）はこのタブでは絞れないため、対象の絞り込みを外しました。',
     )
+    fireEvent.click(button())
+    expect(notice()).toHaveTextContent('写した: 期間・vCenter。タイムラインの対象（host-10）はこのタブでは絞れないため写していません。')
+  })
 
+  it('タイムラインに対象が無ければ、対象の欄を空にして知らせる（前も空なら何も言わない）', async () => {
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    fireEvent.change(screen.getByLabelText('対象（含む）'), { target: { value: '前の値' } })
     act(() => publishTimelineConditionShare({
       status: 'loaded', condition: { ...shared, vcenterId: '', entity: '', entityMoid: null, anchor: null },
     }))
     fireEvent.click(button())
-    await waitFor(() => expect(lastParams().get('vcenter_id')).toBeNull())
+    await waitFor(() => expect(lastParams().get('entity_contains')).toBeNull())
     expect(screen.getByLabelText('対象（含む）')).toHaveValue('')
-    expect(notice()).toHaveTextContent('タイムラインの条件を写しました（期間・vCenter）。')
+    expect(notice()).toHaveTextContent('写した: 期間・vCenter。タイムラインに対象がないため、対象の絞り込みを外しました。')
+    fireEvent.click(button())
+    expect(notice()).toHaveTextContent(/^写した: 期間・vCenter。$/)
   })
 
-  it('URL の条件も写したあとの条件に合わせる（vCenter が「すべて」ならクエリを外す）', async () => {
-    window.history.replaceState(null, '', `/#/events?vcenter_id=${VC2}&from=2026-10-03T00:00:00Z&to=2026-10-03T03:00:00Z`)
+  it('URL の条件も写したあとの条件に合わせる（種別を含める。終わりは 1ms 前。vCenter が「すべて」ならクエリを外す）', async () => {
+    window.history.replaceState(null, '', `/#/events?vcenter_id=${VC2}&from=2026-10-03T00:00:00Z&to=2026-10-03T03:00:00Z&event_type=Host`)
     show()
     await screen.findByText('HostConnectionLostEvent')
     act(() => publishTimelineConditionShare({ status: 'loaded', condition: shared }))
@@ -157,7 +189,8 @@ describe('イベント: タイムラインの条件を使う（Issue #549）', (
     const hash = new URLSearchParams(window.location.hash.split('?')[1])
     expect(hash.get('vcenter_id')).toBe(VC)
     expect(hash.get('from')).toBe(shared.from)
-    expect(hash.get('to')).toBe(shared.to)
+    expect(hash.get('to')).toBe('2026-12-08T01:30:44.999Z')
+    expect(hash.get('event_type')).toBe('Host')
     // URL の書き換えで、写した対象を消さない（happy-dom は replaceState でも hashchange を送る）
     await new Promise((r) => setTimeout(r, 30))
     expect(screen.getByLabelText('対象（含む）')).toHaveValue('esx01')
@@ -166,5 +199,33 @@ describe('イベント: タイムラインの条件を使う（Issue #549）', (
     fireEvent.click(button())
     await waitFor(() => expect(lastParams().get('vcenter_id')).toBeNull())
     expect(window.location.hash).toBe('#/events')
+  })
+
+  it('写したあと別の画面へ移って戻っても、ほかの絞り込みを消さない。別の URL のリンクは今までどおり取り込む', async () => {
+    window.history.replaceState(null, '', '/#/events')
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    act(() => publishTimelineConditionShare({ status: 'loaded', condition: shared }))
+    fireEvent.click(button())
+    await waitFor(() => expect(lastParams().get('vcenter_id')).toBe(VC))
+    fireEvent.change(screen.getByLabelText('種別（含む）'), { target: { value: 'Host' } })
+    const copied = window.location.href
+
+    navigate(`/#/logs?vcenter_id=${VC}&from=2026-12-08T01:00:00Z&to=2026-12-08T02:00:00Z`)
+    navigate(copied)
+    await new Promise((r) => setTimeout(r, 30))
+    expect(screen.getByLabelText('対象（含む）')).toHaveValue('esx01')
+    expect(screen.getByLabelText('種別（含む）')).toHaveValue('Host')
+
+    // 別の URL の相関リンクは取り込む（ほかの絞り込みを外す）
+    navigate(`/#/events?vcenter_id=${VC2}&from=2026-10-03T00:00:00Z&to=2026-10-03T03:00:00Z`)
+    await waitFor(() => expect(lastParams().get('vcenter_id')).toBe(VC2))
+    expect(screen.getByLabelText('対象（含む）')).toHaveValue('')
+    expect(screen.getByLabelText('種別（含む）')).toHaveValue('')
+
+    // 取り込んだあとに写した URL へ戻ったら、それはもう自分の今の条件ではないので取り込む
+    navigate(copied)
+    await waitFor(() => expect(lastParams().get('vcenter_id')).toBe(VC))
+    expect(lastParams().get('to')).toBe('2026-12-08T01:30:44.999Z')
   })
 })

@@ -42,7 +42,18 @@ function show({ hash = '#/logs', timeZone = 'UTC' }: { hash?: string; timeZone?:
   const logRequests = () => fetchMock.mock.calls
     .map(([input]) => new URL(String(input), 'http://test'))
     .filter(({ pathname }) => pathname === '/api/logs')
-  return { logRequests, last: () => logRequests().at(-1)!.searchParams }
+  const patternRequests = () => fetchMock.mock.calls
+    .map(([input]) => new URL(String(input), 'http://test'))
+    .filter(({ pathname }) => pathname === '/api/logs/patterns')
+  return { logRequests, patternRequests, last: () => logRequests().at(-1)!.searchParams }
+}
+
+function navigate(url: string) {
+  act(() => {
+    const oldURL = window.location.href
+    window.history.replaceState(null, '', url)
+    window.dispatchEvent(new HashChangeEvent('hashchange', { oldURL, newURL: window.location.href }))
+  })
 }
 
 const button = () => screen.getByRole('button', { name: 'タイムラインの条件を使う' })
@@ -58,7 +69,7 @@ describe('ログ: タイムラインの条件を使う（Issue #549）', () => {
     expect(button()).toHaveAccessibleDescription('タイムラインは保存結果の表示中です')
   })
 
-  it('押すと期間（秒まで）と vCenter を写して 1 回だけ読み込み、対象と起点は写さないと知らせる。ほかの絞り込みは残す', async () => {
+  it('押すと期間と vCenter を写して 1 回だけ読み込み、対象と起点は写さないと知らせる。終わりは 1ms 前。ほかの絞り込みは残す', async () => {
     const { logRequests, last } = show({ timeZone: 'Asia/Kolkata' })
     await screen.findByText('esxi.local')
     fireEvent.change(screen.getByLabelText('本文（含む）'), { target: { value: 'error' } })
@@ -70,18 +81,16 @@ describe('ログ: タイムラインの条件を使う（Issue #549）', () => {
 
     await waitFor(() => expect(logRequests()).toHaveLength(before + 1))
     expect(last().get('from')).toBe(shared.from)
-    expect(last().get('to')).toBe(shared.to)
+    expect(last().get('to')).toBe('2026-12-08T01:30:44.999Z')
     expect(last().get('vcenter_id')).toBe('vc-2')
     expect(last().get('message_contains')).toBe('error')
     expect(screen.getByRole('combobox', { name: 'vCenter' })).toHaveValue('vc-2')
     expect(screen.getByLabelText('開始時刻')).toHaveValue('06:30')
     expect(screen.getByLabelText('終了時刻')).toHaveValue('07:00')
-    expect(notice()).toHaveTextContent(
-      'タイムラインの条件を写しました（期間・vCenter）。対象・起点はこのタブでは使えないため写していません。',
-    )
+    expect(notice()).toHaveTextContent('写した: 期間・vCenter ／ 写していない: 対象・起点。')
     await new Promise((r) => setTimeout(r, 30))
     expect(logRequests()).toHaveLength(before + 1)
-    expect(window.location.hash).toBe(`#/logs?vcenter_id=vc-2&from=${encodeURIComponent(shared.from)}&to=${encodeURIComponent(shared.to)}`)
+    expect(window.location.hash).toBe(`#/logs?vcenter_id=vc-2&from=${encodeURIComponent(shared.from)}&to=${encodeURIComponent('2026-12-08T01:30:44.999Z')}`)
     // URL の書き換えで本文の絞り込みを消さない（happy-dom は replaceState でも hashchange を送る）
     expect(screen.getByLabelText('本文（含む）')).toHaveValue('error')
   })
@@ -106,7 +115,7 @@ describe('ログ: タイムラインの条件を使う（Issue #549）', () => {
     await waitFor(() => expect(last().get('from')).toBe(shared.from))
     expect(last().get('vcenter_id')).toBeNull()
     expect(window.location.hash).toBe('#/logs')
-    expect(notice()).toHaveTextContent('タイムラインの条件を写しました（期間・vCenter）。')
+    expect(notice()).toHaveTextContent(/^写した: 期間・vCenter。$/)
     const before = logRequests().length
     fireEvent.click(button())
     await waitFor(() => expect(logRequests()).toHaveLength(before + 1))
@@ -121,6 +130,51 @@ describe('ログ: タイムラインの条件を使う（Issue #549）', () => {
     await waitFor(() => expect(last().get('vcenter_id')).toBe('vc-2'))
     expect(last().get('pattern_key')).toBeNull()
     expect(screen.queryByRole('button', { name: '型の絞り込みを解除' })).not.toBeInTheDocument()
-    expect(notice()).toHaveTextContent('タイムラインの条件を写しました（期間・vCenter）。型の絞り込みを解除しました。')
+    expect(notice()).toHaveTextContent('写した: 期間・vCenter。型の絞り込みを解除しました。')
+  })
+
+  it('終わりが分のちょうどなら、送る終わりは 1ms 前で、欄の終わりはその前の分になる', async () => {
+    const { last } = show()
+    await screen.findByText('esxi.local')
+    act(() => publishTimelineConditionShare({
+      status: 'loaded', condition: { ...shared, from: '2026-12-08T01:00:00.000Z', to: '2026-12-08T01:30:00.000Z' },
+    }))
+    fireEvent.click(button())
+    await waitFor(() => expect(last().get('vcenter_id')).toBe('vc-2'))
+    expect(last().get('to')).toBe('2026-12-08T01:29:59.999Z')
+    expect(screen.getByLabelText('終了時刻')).toHaveValue('01:29')
+  })
+
+  it('型ごとの表示でも、同じ条件でもう一度押すと集計を取り直す', async () => {
+    const { patternRequests } = show()
+    await screen.findByText('esxi.local')
+    fireEvent.click(screen.getByRole('button', { name: '型ごと' }))
+    act(() => publishTimelineConditionShare({ status: 'loaded', condition: shared }))
+    fireEvent.click(button())
+    await waitFor(() => expect(patternRequests()).toHaveLength(1), { timeout: 2000 })
+    expect(patternRequests()[0].searchParams.get('to')).toBe('2026-12-08T01:30:44.999Z')
+    fireEvent.click(button())
+    await waitFor(() => expect(patternRequests()).toHaveLength(2), { timeout: 2000 })
+  })
+
+  it('写したあと別の画面へ移って戻っても、ほかの絞り込みを消さない。別の URL のリンクは取り込む', async () => {
+    const { last } = show()
+    await screen.findByText('esxi.local')
+    act(() => publishTimelineConditionShare({ status: 'loaded', condition: shared }))
+    fireEvent.click(button())
+    await waitFor(() => expect(last().get('vcenter_id')).toBe('vc-2'))
+    fireEvent.change(screen.getByLabelText('本文（含む）'), { target: { value: 'error' } })
+    const copied = window.location.href
+
+    navigate('/#/events?vcenter_id=vc-1&from=2026-12-08T01:00:00Z&to=2026-12-08T02:00:00Z')
+    navigate(copied)
+    await new Promise((r) => setTimeout(r, 30))
+    expect(screen.getByLabelText('本文（含む）')).toHaveValue('error')
+
+    navigate('/#/logs?vcenter_id=vc-1&from=2026-10-02T09:00:00Z&to=2026-10-02T11:00:00Z')
+    await waitFor(() => expect(last().get('vcenter_id')).toBe('vc-1'))
+    expect(screen.getByLabelText('本文（含む）')).toHaveValue('')
+    navigate(copied)
+    await waitFor(() => expect(last().get('vcenter_id')).toBe('vc-2'))
   })
 })

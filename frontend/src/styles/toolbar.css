@@ -176,16 +176,13 @@
 }
 
 /*
- * 「タイムラインの条件を使う」（Issue #549）。押せない理由と写した知らせは小さく出し、
- * 1366×768 で条件の欄の高さを変えないよう、欄ごとにボタンの下（below）か右（beside）に置く。
+ * 「タイムラインの条件を使う」（Issue #549）。押せない理由は小さく、欄ごとにボタンの下（below）か右（beside）に置く。
+ * 写した知らせは、置かれた欄（`.toolbar` などの折り返す flex）の項目として 1 行で出す。押す前は場所を取らず、
+ * 押したあとも 1366×768 で欄が伸びるのは知らせの 1 行までにする（ボタンの下の細い列で折り返して何行も伸ばさない）。
+ * 包みの要素は `display: contents` にして、ボタンと知らせをそれぞれ欄の flex の項目にする。
  */
 .use-timeline-condition {
-  display: inline-flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  max-width: 100%;
-  min-width: 0;
+  display: contents;
 }
 
 .use-timeline-condition--below > .disabled-action {
@@ -194,23 +191,30 @@
   gap: 2px;
 }
 
-.use-timeline-condition--beside {
-  flex-direction: row;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--spacing-1) var(--spacing-2);
-}
-
 .use-timeline-condition > .disabled-action > .hint,
 .use-timeline-condition__notice {
   font-size: var(--font-size-footnote);
   line-height: 1.4;
 }
 
+/*
+ * ボタンの右に 20em 以上空いていればそこに（ボタンが折り返して 1 つで並ぶ行など）、無ければ次の行を横幅いっぱいに使う。
+ * `.toolbar__meta` の最小の高さ（44px）は外し、1 行の高さだけにする。
+ */
 .use-timeline-condition__notice {
   display: block;
+  flex: 1 1 20em;
+  align-self: center;
+  min-width: 0;
   min-height: 0;
-  max-width: 32em;
+  /* 次の行に回ったときに欄の行の間隔（spacing-3）を詰め、上の行に添えた一言に見せる */
+  margin-top: calc(var(--spacing-1) - var(--spacing-3));
+  overflow-wrap: anywhere;
+}
+
+/* 右に置く欄（グラフ・チャット）は、ボタンのあとにも項目が続くので、知らせは欄の最後の行に回す */
+.use-timeline-condition--beside > .use-timeline-condition__notice {
+  order: 1;
 }
 
 /* 空の知らせは場所を取らない。読み上げの領域としては残す（display: none にしない）。 */
@@ -218,6 +222,7 @@
   position: absolute;
   width: 1px;
   height: 1px;
+  margin: 0;
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;

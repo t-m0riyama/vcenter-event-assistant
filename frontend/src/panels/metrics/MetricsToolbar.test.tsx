@@ -8,7 +8,7 @@ function renderToolbar(
   metricKeys: string[],
   metricKey: string,
   setMetricKey = vi.fn(),
-  onUseTimelineCondition = vi.fn(() => ({ copied: [], skipped: [] })),
+  onUseTimelineCondition = vi.fn(() => ({ copied: [], notCopied: [] })),
 ) {
   render(
     <MetricsToolbar
@@ -74,7 +74,7 @@ describe('MetricsToolbar のメトリクスの選択肢', () => {
 
 describe('MetricsToolbar の「タイムラインの条件を使う」（Issue #549）', () => {
   it('タイムラインを読み込んでいなければ押せない。読み込み済みなら押すと条件を渡し、写した項目を知らせる', () => {
-    const onUse = vi.fn(() => ({ copied: ['期間', 'vCenter', '対象'], skipped: [], extra: '指標は今のままです。' }))
+    const onUse = vi.fn(() => ({ copied: ['期間', 'vCenter', '対象'], notCopied: [], notes: ['指標は今のまま'] }))
     renderToolbar(['host.cpu.usage_pct'], 'host.cpu.usage_pct', vi.fn(), onUse)
     const button = screen.getByRole('button', { name: 'タイムラインの条件を使う' })
     expect(button).toBeDisabled()
@@ -85,7 +85,7 @@ describe('MetricsToolbar の「タイムラインの条件を使う」（Issue #
     fireEvent.click(screen.getByRole('button', { name: 'タイムラインの条件を使う' }))
     expect(onUse).toHaveBeenCalledWith(condition)
     expect(document.querySelector('[aria-live="polite"]')).toHaveTextContent(
-      'タイムラインの条件を写しました（期間・vCenter・対象）。指標は今のままです。',
+      '写した: 期間・vCenter・対象。指標は今のまま。',
     )
   })
 })

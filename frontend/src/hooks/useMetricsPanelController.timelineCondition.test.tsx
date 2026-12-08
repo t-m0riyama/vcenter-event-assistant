@@ -9,12 +9,15 @@ import { useMetricsPanelController } from './useMetricsPanelController'
 vi.mock('../api', () => ({ apiGet: vi.fn() }))
 
 const VC = '00000000-0000-4000-8000-000000000001'
+/** VM の指標が 1 件も無い vCenter（指標を選び直すと VM 以外になる）。 */
+const VC_NO_VM = '00000000-0000-4000-8000-000000000002'
+const VM_METRIC = 'vm.cpu.ready_pct'
 const shared = {
   from: '2026-12-08T01:00:00.000Z',
   to: '2026-12-08T01:30:00.000Z',
   vcenterId: VC,
-  entity: 'esx-01',
-  entityMoid: 'host-1',
+  entity: 'web-01',
+  entityMoid: 'vm-42',
   anchor: '2026-12-08T01:15:00.000Z',
 }
 
@@ -28,7 +31,9 @@ const lastParams = () => new URL(metricRequests().at(-1)!, 'http://test').search
 beforeEach(() => {
   localStorage.setItem('vea.displayTimeZone', 'UTC')
   vi.mocked(apiGet).mockReset().mockImplementation(async (path) => {
-    if (path.startsWith('/api/metrics/keys')) return { metric_keys: ['host.cpu_usage_pct', 'host.memory_usage_pct'] }
+    if (path.startsWith('/api/metrics/keys')) {
+      return { metric_keys: path.includes(VC_NO_VM) ? ['host.cpu.usage_pct'] : ['host.cpu.usage_pct', VM_METRIC] }
+    }
     if (path.startsWith('/api/metrics?')) return { items: [], total: 0 }
     if (path.startsWith('/api/events/event-types')) return { event_types: [] }
     return []
@@ -36,63 +41,128 @@ beforeEach(() => {
 })
 afterEach(() => localStorage.removeItem('vea.displayTimeZone'))
 
-async function ready() {
+async function ready({ vcenterId = '', metric = '' }: { vcenterId?: string; metric?: string } = {}) {
   const hook = renderHook(() => useMetricsPanelController(vi.fn(), 300), { wrapper })
   await waitFor(() => expect(metricRequests().length).toBeGreaterThan(0))
+  await waitFor(() => expect(hook.result.current.loading).toBe(false))
+  if (vcenterId) {
+    act(() => hook.result.current.setVcenterId(vcenterId))
+    await waitFor(() => expect(lastParams().get('vcenter_id')).toBe(vcenterId))
+  }
+  if (metric) {
+    act(() => hook.result.current.setMetricKey(metric))
+    await waitFor(() => expect(lastParams().get('metric_key')).toBe(metric))
+  }
   await waitFor(() => expect(hook.result.current.loading).toBe(false))
   return hook
 }
 
+type Copy = ReturnType<ReturnType<typeof useMetricsPanelController>['applyTimelineCondition']>
+
 describe('グラフ: タイムラインの条件を使う（Issue #549）', () => {
-  it('期間を固定の端点で、vCenter と対象（moid）を写して 1 回だけ読み込む。指標とイベント種別は変えない', async () => {
-    const { result } = await ready()
+  it('VM の指標を表示中で、タイムラインの対象が VM なら、期間・vCenter・対象を写して 1 回だけ読み込む', async () => {
+    const { result } = await ready({ vcenterId: VC, metric: VM_METRIC })
     act(() => result.current.setChartEventType('VmPoweredOnEvent'))
-    const metric = result.current.metricKey
     const before = metricRequests().length
-    let copy: ReturnType<typeof result.current.applyTimelineCondition> | undefined
+    let copy: Copy | undefined
     act(() => { copy = result.current.applyTimelineCondition(shared) })
     await waitFor(() => expect(metricRequests()).toHaveLength(before + 1))
     await waitFor(() => expect(result.current.loading).toBe(false))
     expect(lastParams().get('vcenter_id')).toBe(VC)
-    expect(lastParams().get('entity_moid')).toBe('host-1')
-    expect(Date.parse(lastParams().get('from')!)).toBe(Date.parse(shared.from))
-    // グラフの欄は分単位で、終了はその分の終わり（59 秒）までを含む（既存の仕様）
-    const to = Date.parse(lastParams().get('to')!)
-    expect(to).toBeGreaterThanOrEqual(Date.parse(shared.to))
-    expect(to).toBeLessThan(Date.parse(shared.to) + 60_000)
-    expect(result.current.vcenterId).toBe(VC)
-    expect(result.current.entityFilter).toEqual({ moid: 'host-1', name: 'esx-01' })
-    expect(result.current.metricKey).toBe(metric)
+    expect(lastParams().get('entity_moid')).toBe('vm-42')
+    expect(lastParams().get('metric_key')).toBe(VM_METRIC)
+    expect(result.current.entityFilter).toEqual({ moid: 'vm-42', name: 'web-01' })
+    expect(result.current.metricKey).toBe(VM_METRIC)
     expect(result.current.chartEventType).toBe('VmPoweredOnEvent')
     // 直近 N 時間の追従はやめ、タイムラインで見ている時間帯に固定する
     expect(result.current.graphRangeDisplayLabel).not.toMatch(/直近/)
-    expect(result.current.rangeParts).toEqual({ fromDate: '2026-12-08', fromTime: '01:00', toDate: '2026-12-08', toTime: '01:30' })
     expect(result.current.snapshotChartGuidelineMs).toBeNull()
-    expect(copy).toEqual({ copied: ['期間', 'vCenter', '対象'], skipped: ['起点'], extra: '指標は今のままです。' })
+    expect(copy).toEqual({
+      copied: ['期間', 'vCenter', '対象'],
+      notCopied: ['起点'],
+      notes: ['期間を固定し、直近の自動の追従を止めました', '指標は今のまま'],
+    })
     await new Promise((r) => setTimeout(r, 30))
     expect(metricRequests()).toHaveLength(before + 1)
   })
 
-  it('同じ条件でもう一度写すと読み直す', async () => {
+  it('期間の終わりは 1ms 前の分にする（境目ちょうどは前の分）。始まりは分に切り捨てる', async () => {
     const { result } = await ready()
     act(() => { result.current.applyTimelineCondition(shared) })
     await waitFor(() => expect(lastParams().get('vcenter_id')).toBe(VC))
-    await waitFor(() => expect(result.current.loading).toBe(false))
-    const before = metricRequests().length
-    act(() => { result.current.applyTimelineCondition(shared) })
-    await waitFor(() => expect(metricRequests()).toHaveLength(before + 1))
+    expect(result.current.rangeParts).toEqual({ fromDate: '2026-12-08', fromTime: '01:00', toDate: '2026-12-08', toTime: '01:29' })
+    expect(lastParams().get('from')).toBe('2026-12-08T01:00:00.000Z')
+    expect(lastParams().get('to')).toBe('2026-12-08T01:29:59.000Z')
   })
 
-  it('対象が名前だけ（moid なし）なら対象を写さず、前の対象の絞り込みも外す', async () => {
+  it('秒の端数がある期間: 始まりはその分の 0 秒から、終わりはその分の 59 秒まで', async () => {
     const { result } = await ready()
+    act(() => { result.current.applyTimelineCondition({ ...shared, from: '2026-12-08T01:00:15.250Z', to: '2026-12-08T01:30:45.500Z' }) })
+    await waitFor(() => expect(lastParams().get('vcenter_id')).toBe(VC))
+    expect(lastParams().get('from')).toBe('2026-12-08T01:00:00.000Z')
+    expect(lastParams().get('to')).toBe('2026-12-08T01:30:59.000Z')
+  })
+
+  it('同じ条件でもう一度写すと読み直す。2 回目は追従の一言を言わない（もう固定のため）', async () => {
+    const { result } = await ready({ vcenterId: VC, metric: VM_METRIC })
+    act(() => { result.current.applyTimelineCondition(shared) })
+    await waitFor(() => expect(lastParams().get('entity_moid')).toBe('vm-42'))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    const before = metricRequests().length
+    let copy: Copy | undefined
+    act(() => { copy = result.current.applyTimelineCondition(shared) })
+    await waitFor(() => expect(metricRequests()).toHaveLength(before + 1))
+    expect(copy?.notes).toEqual(['指標は今のまま'])
+  })
+
+  it('VM 以外の対象・名前だけの対象は写さず、前の対象の絞り込みを外して理由を言う', async () => {
+    const { result } = await ready({ vcenterId: VC, metric: VM_METRIC })
     act(() => { result.current.applyTimelineCondition(shared) })
     await waitFor(() => expect(result.current.entityFilter).not.toBeNull())
-    let copy: ReturnType<typeof result.current.applyTimelineCondition> | undefined
-    act(() => { copy = result.current.applyTimelineCondition({ ...shared, vcenterId: '', entityMoid: null, anchor: null }) })
-    await waitFor(() => expect(lastParams().get('vcenter_id')).toBeNull())
-    expect(lastParams().get('entity_moid')).toBeNull()
+    let copy: Copy | undefined
+    act(() => { copy = result.current.applyTimelineCondition({ ...shared, entity: 'esx-01', entityMoid: 'host-1', anchor: null }) })
+    await waitFor(() => expect(lastParams().get('entity_moid')).toBeNull())
     expect(result.current.entityFilter).toBeNull()
-    expect(copy).toEqual({ copied: ['期間', 'vCenter'], skipped: ['対象'] })
+    expect(copy).toEqual({
+      copied: ['期間', 'vCenter'],
+      notCopied: [],
+      notes: ['タイムラインの対象（esx-01）はこのタブでは絞れないため、対象の絞り込みを外しました', '指標は今のまま'],
+    })
+    act(() => { copy = result.current.applyTimelineCondition({ ...shared, entityMoid: null, anchor: null }) })
+    expect(copy?.notes).toEqual(['タイムラインの対象（web-01）はこのタブでは絞れないため写していません', '指標は今のまま'])
+  })
+
+  it('VM の対象でも、今の指標が VM の指標でなければ写さない', async () => {
+    const { result } = await ready({ vcenterId: VC, metric: 'host.cpu.usage_pct' })
+    let copy: Copy | undefined
+    act(() => { copy = result.current.applyTimelineCondition({ ...shared, anchor: null }) })
+    await waitFor(() => expect(metricRequests().length).toBeGreaterThan(0))
+    expect(result.current.entityFilter).toBeNull()
+    expect(copy?.notes).toContain('タイムラインの対象（web-01）は今の指標では絞れないため写していません')
+  })
+
+  it('タイムラインに対象が無ければ、前の対象の絞り込みを外して知らせる', async () => {
+    const { result } = await ready({ vcenterId: VC, metric: VM_METRIC })
+    act(() => { result.current.applyTimelineCondition(shared) })
+    await waitFor(() => expect(result.current.entityFilter).not.toBeNull())
+    let copy: Copy | undefined
+    act(() => { copy = result.current.applyTimelineCondition({ ...shared, entity: '', entityMoid: null, anchor: null }) })
+    expect(result.current.entityFilter).toBeNull()
+    expect(copy?.notes).toEqual(['タイムラインに対象がないため、対象の絞り込みを外しました', '指標は今のまま'])
+  })
+
+  it('vCenter が替わるときは「指標は今のまま」と言わない。替わった先で VM の指標が無ければ、対象と指標の組を崩さない', async () => {
+    const { result } = await ready({ metric: VM_METRIC })
+    let copy: Copy | undefined
+    act(() => { copy = result.current.applyTimelineCondition({ ...shared, vcenterId: VC_NO_VM, anchor: null }) })
+    expect(copy?.notes).not.toContain('指標は今のまま')
+    await waitFor(() => expect(result.current.metricKey).not.toMatch(/^vm\./))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.entityFilter).toBeNull()
+    // VM 以外の指標を、VM の moid で絞って取りに行かない（空のグラフになる）
+    const mixed = metricRequests().map((u) => new URL(u, 'http://test').searchParams)
+      .filter((p) => p.get('vcenter_id') === VC_NO_VM && p.get('entity_moid'))
+    expect(mixed).toEqual([])
   })
 
   it('表示タイムゾーンの壁時計で欄に出す（30 分ずれる地域）', async () => {
@@ -100,7 +170,8 @@ describe('グラフ: タイムラインの条件を使う（Issue #549）', () =
     const { result } = await ready()
     act(() => { result.current.applyTimelineCondition(shared) })
     await waitFor(() => expect(result.current.rangeParts.fromTime).toBe('06:30'))
-    expect(result.current.rangeParts.toTime).toBe('07:00')
-    await waitFor(() => expect(Date.parse(lastParams().get('from')!)).toBe(Date.parse(shared.from)))
+    expect(result.current.rangeParts.toTime).toBe('06:59')
+    await waitFor(() => expect(lastParams().get('from')).toBe('2026-12-08T01:00:00.000Z'))
+    expect(lastParams().get('to')).toBe('2026-12-08T01:29:59.000Z')
   })
 })

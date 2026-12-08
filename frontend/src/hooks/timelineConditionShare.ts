@@ -40,6 +40,14 @@ export function publishTimelineConditionShare(next: TimelineConditionShare): voi
   for (const listener of listeners) listener()
 }
 
+/**
+ * 未読み込みに戻す。前の利用者の条件を次の利用者に見せないよう、ログアウトと利用者の切り替えで
+ * `AuthGate` が呼ぶ（チャットの保存の範囲を外すのと同じ時点）。
+ */
+export function clearTimelineConditionShare(): void {
+  publishTimelineConditionShare(NONE)
+}
+
 /** 単体テストの間で状態を持ち越さないよう、未読み込みに戻す（`src/test/setup.ts` が毎回呼ぶ）。 */
 export function resetTimelineConditionShareForTests(): void {
   current = NONE
@@ -82,19 +90,52 @@ export function sharedConditionFromRequest(request: {
   }
 }
 
-/** 各タブが写した結果。`copied` と `skipped` は項目の名前（「期間」「vCenter」「対象」「起点」）。 */
-export type TimelineCopyResult = {
-  readonly copied: readonly string[]
-  /** タイムラインで指定していたが、そのタブでは使えないため写さなかった項目。 */
-  readonly skipped: readonly string[]
-  /** 写したことで変わったほかの条件など、添える一言。 */
-  readonly extra?: string
+/**
+ * タイムラインの終わり（含まない）を、終わりを含む API（イベント・ログ）に渡す終わりにする（1ms 前）。
+ * グラフも、終わりの分をこの値の分にする（境目ちょうどの 01:30:00.000 は 01:29 になる）。
+ */
+export function timelineEndInclusive(to: string): string {
+  const ms = parseApiUtcInstantMs(to)
+  return Number.isFinite(ms) ? new Date(ms - 1).toISOString() : to
 }
 
-/** 写した項目と写していない項目を 1 行で言う（`aria-live="polite"` で読み上げる）。 */
-export function describeTimelineCopy({ copied, skipped, extra }: TimelineCopyResult): string {
-  let text = `タイムラインの条件を写しました（${copied.join('・')}）。`
-  if (skipped.length > 0) text += `${skipped.join('・')}はこのタブでは使えないため写していません。`
-  if (extra) text += extra
-  return text
+/** 各タブが写した結果。`copied` と `notCopied` は項目の名前（「期間」「vCenter」「対象」「起点」）。 */
+export type TimelineCopyResult = {
+  readonly copied: readonly string[]
+  /** タイムラインで指定していたが、写さなかった項目（理由を `notes` で言う項目は除く）。 */
+  readonly notCopied: readonly string[]
+  /** 必要なときだけ添える短い一言（句点なし）。外した絞り込み・写し方の違いなど。 */
+  readonly notes?: readonly string[]
+}
+
+/** 知らせに出す対象の名前。長い名前で知らせが折り返さないよう、ログの絞り込みの要約と同じく 18 文字までにする。 */
+export function timelineEntityLabel(condition: SharedTimelineCondition): string {
+  const text = condition.entity || condition.entityMoid || ''
+  return text.length > 18 ? `${text.slice(0, 17)}…` : text
+}
+
+/**
+ * 対象の欄があるタブ（イベント・グラフ）の規則は「タイムラインと同じ条件にする」。タイムラインの対象を
+ * そのタブで絞れないとき・タイムラインに対象が無いときは、対象の絞り込みを空にする。その一言を返す（空にする
+ * 前も空なら、絞れないことだけ言う。対象が無く前も空なら何も言わない）。
+ */
+export function clearedTargetNote(
+  condition: SharedTimelineCondition,
+  { hadTarget, reason = 'このタブでは絞れない' }: { hadTarget: boolean; reason?: string },
+): string | undefined {
+  const label = timelineEntityLabel(condition)
+  if (!label) return hadTarget ? 'タイムラインに対象がないため、対象の絞り込みを外しました' : undefined
+  return hadTarget
+    ? `タイムラインの対象（${label}）は${reason}ため、対象の絞り込みを外しました`
+    : `タイムラインの対象（${label}）は${reason}ため写していません`
+}
+
+/**
+ * 写した項目と写していない項目を 1 行で言う（`aria-live="polite"` で読み上げる）。
+ * 例: 「写した: 期間・vCenter ／ 写していない: 対象・起点。」
+ */
+export function describeTimelineCopy({ copied, notCopied, notes = [] }: TimelineCopyResult): string {
+  let text = `写した: ${copied.join('・')}`
+  if (notCopied.length > 0) text += ` ／ 写していない: ${notCopied.join('・')}`
+  return `${text}。${notes.map((note) => `${note}。`).join('')}`
 }

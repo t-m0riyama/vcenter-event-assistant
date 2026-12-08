@@ -212,10 +212,10 @@ export function useChatPanelController(
     setVcenterId(condition.vcenterId)
     // 引き継ぎの注記と、写した知らせを同時に出さない
     setHandoffNote(null)
-    const skipped: string[] = []
-    if (condition.entity || condition.entityMoid) skipped.push('対象')
-    if (condition.anchor) skipped.push('起点')
-    return { copied: ['期間', 'vCenter'], skipped }
+    const notCopied: string[] = []
+    if (condition.entity || condition.entityMoid) notCopied.push('対象')
+    if (condition.anchor) notCopied.push('起点')
+    return { copied: ['期間', 'vCenter'], notCopied }
   }, [restoreRange, timeZone])
 
   useEffect(() => {

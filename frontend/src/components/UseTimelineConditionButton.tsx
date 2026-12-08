@@ -11,7 +11,8 @@ import { ButtonWithDisabledReason } from './ButtonWithDisabledReason'
 export const USE_TIMELINE_CONDITION_LABEL = 'タイムラインの条件を使う'
 
 /**
- * 「タイムラインの条件を使う」ボタンと、写した項目の知らせ（1 行、`aria-live="polite"`）。
+ * 「タイムラインの条件を使う」ボタンと、写した項目の知らせ（1 行、`aria-live="polite"`）。知らせは置かれた
+ * 条件の欄の最後の行（横幅いっぱい）に出し、押す前は場所を取らない（`toolbar.css`）。
  * 押すと、タイムラインで読み込んでいる条件を `onApply` に渡す。タブはそれを自分の条件に写して読み込み、
  * 写した項目と写せなかった項目を返す。押さない限り、タブの条件には触らない。
  */
@@ -28,8 +29,10 @@ export function UseTimelineConditionButton({
   placement?: 'below' | 'beside'
 }) {
   const share = useTimelineConditionShare()
-  // 知らせは、押したときのタイムラインの条件に結び付ける（条件が変わったら古い知らせを出さない）
-  const [notice, setNotice] = useState<{ share: typeof share; text: string } | null>(null)
+  // 知らせは、押したときのタイムラインの条件に結び付ける（条件が変わったら古い知らせを出さない）。
+  // `presses` は押した回数。同じ文面でも読み上げられるよう、回ごとに末尾の空白（NBSP）の有無を替える
+  // （一度空にしてから入れると、空の間に知らせの行が消えて欄の高さが揺れるため）
+  const [notice, setNotice] = useState<{ share: typeof share; text: string; presses: number } | null>(null)
   const reason = share.status === 'none'
     ? 'タイムラインを読み込むと使えます'
     : share.status === 'saved'
@@ -43,14 +46,15 @@ export function UseTimelineConditionButton({
         reason={reason}
         onClick={() => {
           if (share.status !== 'loaded') return
-          setNotice({ share, text: describeTimelineCopy(onApply(share.condition)) })
+          const text = describeTimelineCopy(onApply(share.condition))
+          setNotice((previous) => ({ share, text, presses: (previous?.presses ?? 0) + 1 }))
         }}
       >
         {USE_TIMELINE_CONDITION_LABEL}
       </ButtonWithDisabledReason>
       {/* 領域は空のまま常に置き、最初の知らせも読み上げられるようにする */}
-      <span className="toolbar__meta use-timeline-condition__notice" aria-live="polite">
-        {notice?.share === share ? notice.text : ''}
+      <span className="toolbar__meta use-timeline-condition__notice" aria-live="polite" aria-atomic="true">
+        {notice?.share === share ? `${notice.text}${notice.presses % 2 === 0 ? '\u00A0' : ''}` : ''}
       </span>
     </span>
   )

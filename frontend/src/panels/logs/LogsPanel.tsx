@@ -17,7 +17,7 @@ import { resolveEventApiRange } from '../../datetime/graphRange'
 import { correlationHash, readCorrelationRange, type CorrelationRange } from '../../routing/correlationRange'
 import { createQuietHashWriter } from '../../routing/quietHash'
 import { UseTimelineConditionButton } from '../../components/UseTimelineConditionButton'
-import type { SharedTimelineCondition, TimelineCopyResult } from '../../hooks/timelineConditionShare'
+import { timelineEndInclusive, type SharedTimelineCondition, type TimelineCopyResult } from '../../hooks/timelineConditionShare'
 import { toErrorMessage } from '../../utils/errors'
 import { LogPatternsTable } from './LogPatternsTable'
 import { buildLogExportUrl, buildLogFilterSearchParams, buildLogListSearchParams, downloadLogCsv, logPageSchema as pageSchema } from './logExport'
@@ -123,11 +123,13 @@ export function LogsPanel({ onError, active = true }: { onError: (message: strin
 
   const [hashWriter] = useState(createQuietHashWriter)
   useEffect(() => {
-    const sync = (event: HashChangeEvent) => {
-      // 「タイムラインの条件を使う」で書き換えた URL の通知（happy-dom）は取り込まない（ほかの絞り込みを消さない）
-      if (hashWriter.isOwnEcho(event)) return
+    const sync = () => {
+      // 「タイムラインの条件を使う」で自分で書いた URL（書き換えの通知・「戻る」で戻ったとき）は取り込まない。
+      // 取り込むと、写したあとに入れたほかの絞り込み（本文など）を消してしまう
+      if (hashWriter.isOwnHash()) return
       const next = readCorrelationRange('logs')
       if (!next) return
+      hashWriter.forget()
       setVcenterSelection(next.vcenterId)
       setSelectedPattern(patternFromLink(next))
       setView('list')
@@ -143,14 +145,15 @@ export function LogsPanel({ onError, active = true }: { onError: (message: strin
   /**
    * タイムラインで読み込んでいる期間・vCenter を写して読み込む（Issue #549）。ログにはホストの絞り込みが無いので
    * 対象は写さない。型の絞り込みは vCenter に結び付くので、別の vCenter を写すときだけ解除する。ほかの絞り込みは残す。
+   * タイムラインは終わりを含まない（`< to`）が、ログの API は含む（`<= to`）ので、終わりは 1ms 前にする。
    */
   const applyTimelineCondition = (condition: SharedTimelineCondition): TimelineCopyResult => {
     const keepPattern = selectedPattern !== null && selectedPattern.vcenterId === condition.vcenterId
     if (selectedPattern && !keepPattern) setSelectedPattern(null)
-    const link = { vcenterId: condition.vcenterId, from: condition.from, to: condition.to }
+    const link = { vcenterId: condition.vcenterId, from: condition.from, to: timelineEndInclusive(condition.to) }
     setVcenterSelection(condition.vcenterId)
     setLinkedRange(link)
-    setRange(zonedRangePartsFromUtcIsoEndpoints(condition.from, condition.to, timeZone))
+    setRange(zonedRangePartsFromUtcIsoEndpoints(link.from, link.to, timeZone))
     setPage(0)
     setLinkNonce((n) => n + 1)
     if (window.location.hash.split('?', 1)[0] === '#/logs') {
@@ -159,13 +162,13 @@ export function LogsPanel({ onError, active = true }: { onError: (message: strin
         ? correlationHash('logs', { ...link, patternKey: keepPattern ? selectedPattern?.key : undefined })
         : '#/logs')
     }
-    const skipped: string[] = []
-    if (condition.entity || condition.entityMoid) skipped.push('対象')
-    if (condition.anchor) skipped.push('起点')
+    const notCopied: string[] = []
+    if (condition.entity || condition.entityMoid) notCopied.push('対象')
+    if (condition.anchor) notCopied.push('起点')
     return {
       copied: ['期間', 'vCenter'],
-      skipped,
-      extra: selectedPattern && !keepPattern ? '型の絞り込みを解除しました。' : undefined,
+      notCopied,
+      notes: selectedPattern && !keepPattern ? ['型の絞り込みを解除しました'] : [],
     }
   }
 
@@ -249,7 +252,8 @@ export function LogsPanel({ onError, active = true }: { onError: (message: strin
       window.clearTimeout(timer)
       request.abort()
     }
-  }, [view, rangeError, patternCondition, onError])
+    // linkNonce: 「タイムラインの条件を使う」・相関リンクで同じ条件を開き直したときも取り直す
+  }, [view, rangeError, patternCondition, onError, linkNonce])
 
   const downloadCsv = async () => {
     if (!listReady || data.total === 0) return
@@ -376,8 +380,11 @@ export function LogsPanel({ onError, active = true }: { onError: (message: strin
         {downloadStarted && <span role="status" className="toolbar__meta">ダウンロードを開始しました。進捗・完了はブラウザで確認してください。</span>}
       </>}
       {vcenter && from && to && <a className="btn btn--gray logs-panel__event-link" href={correlationHash('events', { vcenterId: vcenter, from, to })}>同じ期間のイベント</a>}
-      <UseTimelineConditionButton onApply={applyTimelineCondition} />
-      <details className="toolbar__filters-details">
+      {/*
+        「タイムラインの条件を使う」は絞り込み条件の行の右に置く（1 行目は vCenter を選ぶと「同じ期間のイベント」が出て
+        1366 幅で埋まり、置くと欄が 1 行伸びるため）。絞り込み条件を開いている間は、その下に回る。
+      */}
+      <details className="toolbar__filters-details logs-panel__filters-details">
         <summary className="toolbar__filters-summary">
           <span className="toolbar__filters-summary__title">絞り込み条件</span>
           <span className="toolbar__filters-summary__preview" title={`${rangeSummary} · ${filterSummary || '条件なし'}`}>
@@ -396,6 +403,7 @@ export function LogsPanel({ onError, active = true }: { onError: (message: strin
           <label>本文（含む）<input value={message} onChange={(e) => { setMessage(e.target.value); setPage(0) }} /></label>
         </div>
       </details>
+      <UseTimelineConditionButton onApply={applyTimelineCondition} placement="beside" />
     </div>
     {(problems.length > 0 || collectorStatusError) && <aside className="logs-panel__collection-status" aria-label="ログ収集状況">
       <p className="hint">収集状況に問題があります。保存済みログの検索は引き続き利用できます。収集失敗の詳細は「設定 → プラグイン」と本体の起動ターミナルで確認してください。</p>

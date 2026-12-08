@@ -34,7 +34,7 @@ describe('UseTimelineConditionButton', () => {
 
   it('押すと読み込み済みの条件を渡し、写した項目を polite で知らせる', () => {
     act(() => publishTimelineConditionShare({ status: 'loaded', condition }))
-    const onApply = vi.fn(() => ({ copied: ['期間', 'vCenter'], skipped: ['起点'] }))
+    const onApply = vi.fn(() => ({ copied: ['期間', 'vCenter'], notCopied: ['起点'] }))
     render(<UseTimelineConditionButton onApply={onApply} />)
     const live = document.querySelector('[aria-live="polite"]')
     expect(live).not.toBeNull()
@@ -42,15 +42,29 @@ describe('UseTimelineConditionButton', () => {
     fireEvent.click(screen.getByRole('button', { name: USE_TIMELINE_CONDITION_LABEL }))
     expect(onApply).toHaveBeenCalledTimes(1)
     expect(onApply).toHaveBeenCalledWith(condition)
-    expect(live).toHaveTextContent('タイムラインの条件を写しました（期間・vCenter）。起点はこのタブでは使えないため写していません。')
+    expect(live).toHaveTextContent('写した: 期間・vCenter ／ 写していない: 起点。')
+  })
+
+  it('同じ文面でも押すたびに読み上げられるよう、知らせの中身を替える', () => {
+    act(() => publishTimelineConditionShare({ status: 'loaded', condition }))
+    render(<UseTimelineConditionButton onApply={() => ({ copied: ['期間'], notCopied: [] })} />)
+    const live = document.querySelector('[aria-live="polite"]')!
+    const texts: string[] = []
+    for (let i = 0; i < 3; i += 1) {
+      fireEvent.click(screen.getByRole('button', { name: USE_TIMELINE_CONDITION_LABEL }))
+      texts.push(live.textContent ?? '')
+    }
+    expect(texts.map((t) => t.trim())).toEqual(['写した: 期間。', '写した: 期間。', '写した: 期間。'])
+    expect(texts[1]).not.toBe(texts[0])
+    expect(texts[2]).not.toBe(texts[1])
   })
 
   it('タイムラインの条件が変わったら、前の知らせを消す', () => {
     act(() => publishTimelineConditionShare({ status: 'loaded', condition }))
-    render(<UseTimelineConditionButton onApply={() => ({ copied: ['期間'], skipped: [] })} />)
+    render(<UseTimelineConditionButton onApply={() => ({ copied: ['期間'], notCopied: [] })} />)
     fireEvent.click(screen.getByRole('button', { name: USE_TIMELINE_CONDITION_LABEL }))
     const live = document.querySelector('[aria-live="polite"]')
-    expect(live).toHaveTextContent('タイムラインの条件を写しました（期間）。')
+    expect(live).toHaveTextContent('写した: 期間。')
     act(() => publishTimelineConditionShare({ status: 'loaded', condition: { ...condition, vcenterId: 'x' } }))
     expect(live).toHaveTextContent('')
   })
