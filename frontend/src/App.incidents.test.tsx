@@ -1138,7 +1138,7 @@ describe('App のインシデント画面', () => {
     fireEvent.click(await screen.findByRole('button', { name: '編集' }))
     fireEvent.change(screen.getByRole('textbox', { name: '件名' }), { target: { value: '編集中の件名' } })
     fireEvent.change(screen.getByRole('textbox', { name: 'メモ' }), { target: { value: '書きかけのメモ' } })
-    fireEvent.click(screen.getByRole('button', { name: /調査資料を Markdown で出力/ }))
+    fireEvent.click(screen.getByRole('button', { name: /スナップショット「.*」の調査資料を Markdown で出力/ }))
     await waitFor(() => expect(exportSignal).toBeDefined())
     fireEvent.click(screen.getByRole('button', { name: 'タイムラインで開く' }))
     expect(await screen.findByRole('button', { name: /VmPoweredOffEvent/ })).toBeVisible()
@@ -1147,7 +1147,7 @@ describe('App のインシデント画面', () => {
     fireEvent.click(tab('インシデント'))
     expect(screen.getByRole('textbox', { name: '件名' })).toHaveValue('編集中の件名')
     expect(screen.getByRole('textbox', { name: 'メモ' })).toHaveValue('書きかけのメモ')
-    expect(screen.getByRole('button', { name: /調査資料を Markdown で出力/ })).toHaveTextContent('出力中…')
+    expect(screen.getByRole('button', { name: /スナップショット「.*」の調査資料を Markdown で出力/ })).toHaveTextContent('出力中…')
     await act(async () => { finishExport(respond404()) })
     expect(await screen.findByText(/スナップショットが見つかりません/)).toBeVisible()
     // タブに戻ると詳細を 1 回だけ読み直し、読み直したあとも下書きを保つ
@@ -1634,4 +1634,81 @@ describe('App のインシデント画面', () => {
     expect(screen.queryByText(/保存時点の結果はいまの形式で読めない/)).toBeNull()
   })
 
+  describe('インシデントの調査資料の出力（Issue #548）', () => {
+    const exportPath = `${detailPath}/export`
+    const markdownButton = { name: 'インシデントの調査資料を Markdown で出力' }
+    let exportResponse: () => Promise<Response>
+
+    beforeEach(() => {
+      exportResponse = async () => new Response(new Blob(['# インシデント 調査資料\n']), {
+        status: 200,
+        headers: { 'Content-Disposition': 'attachment; filename="incident-20260322-090000-aaaaaaaa.md"' },
+      })
+      const original = fetchMock.getMockImplementation()!
+      fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+        if (new URL(String(input), location.href).pathname === exportPath) return exportResponse()
+        return original(input, init)
+      })
+      vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:incident')
+      vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      localStorage.setItem('vea.displayTimeZone', 'America/New_York')
+    })
+
+    afterEach(() => {
+      localStorage.removeItem('vea.displayTimeZone')
+      vi.restoreAllMocks()
+    })
+
+    const exportRequests = () => fetchMock.mock.calls
+      .map(([url, init]) => ({ url: new URL(String(url), location.href), init: init as RequestInit | undefined }))
+      .filter(({ url }) => url.pathname === exportPath)
+
+    it.each(['viewer', 'operator', 'admin'] as const)('%s も Markdown と ZIP を出力でき、表示のタイムゾーンを渡す', async (role) => {
+      const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+      renderApp(role)
+      const markdown = await screen.findByRole('button', markdownButton)
+      const zip = screen.getByRole('button', { name: 'インシデントの調査資料を ZIP で出力' })
+      expect(markdown).toBeEnabled()
+      expect(zip).toBeEnabled()
+      fireEvent.click(markdown)
+      expect(await screen.findByText('調査資料のダウンロードを開始しました。')).toBeVisible()
+      await waitFor(() => expect(zip).toBeEnabled())
+      fireEvent.click(zip)
+      await waitFor(() => expect(exportRequests()).toHaveLength(2))
+      const [md, archive] = exportRequests()
+      expect(md.init?.method).toBe('GET')
+      expect(md.init?.body).toBeUndefined()
+      expect(Object.fromEntries(md.url.searchParams)).toEqual({ format: 'md', time_zone: 'America/New_York' })
+      expect(Object.fromEntries(archive.url.searchParams)).toEqual({ format: 'zip', time_zone: 'America/New_York' })
+      await waitFor(() => expect(click).toHaveBeenCalledTimes(2))
+    })
+
+    it.each([
+      [404, 'インシデントが見つかりません。削除されたか、保持期間が過ぎた可能性があります。'],
+      [422, '出力条件を確認してください。time_zone に有効な IANA タイムゾーン名を指定してください'],
+      [429, '短時間に操作が多すぎます。少し待ってから出力してください。'],
+    ] as const)('%i の失敗の文言を出す', async (status, message) => {
+      exportResponse = async () => jsonResponse({ detail: 'time_zone に有効な IANA タイムゾーン名を指定してください' }, status)
+      renderApp('viewer')
+      fireEvent.click(await screen.findByRole('button', markdownButton))
+      expect(await screen.findByText(message)).toBeVisible()
+    })
+
+    it('503 は 1 回だけ再試行し、続けて失敗したら混雑の文言を出す', async () => {
+      exportResponse = async () => jsonResponse({ detail: 'busy' }, 503, { 'Retry-After': '0' })
+      renderApp('viewer')
+      fireEvent.click(await screen.findByRole('button', markdownButton))
+      expect(await screen.findByText('サーバが混み合っています。しばらく待ってから出力してください。')).toBeVisible()
+      expect(exportRequests()).toHaveLength(2)
+    })
+
+    it('通信が切れたら失敗を出す', async () => {
+      exportResponse = () => Promise.reject(new TypeError('Failed to fetch'))
+      renderApp('viewer')
+      fireEvent.click(await screen.findByRole('button', markdownButton))
+      const status = await screen.findByRole('status', { name: 'インシデントの調査資料の出力状況' })
+      await waitFor(() => expect(status).toHaveClass('timeline-export__message--error'))
+      expect(status.textContent).not.toBe('')
+    })
+  })
 })
