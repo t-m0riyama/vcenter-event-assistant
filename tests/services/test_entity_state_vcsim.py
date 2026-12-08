@@ -1,0 +1,146 @@
+"""vcsim の実際の SOAP 経路で、同期の本体（sync_inventory）から状態を読んで保存する（Issue #564）。
+
+CI には vcsim が無いので、このファイルは CI では常に skip される（手元で vcsim と govc を入れたときだけ流れる）。
+接続の守り（``connect_vcenter`` の SSRF の検査）はループバックを拒むので、ほかの vcsim のテストと同じく
+``SmartConnect`` で直接つなぐ。接続の差し替えのほかは、読み取り・正規化・保存の本体のコードを通る。
+vcsim の値は実機と同じとは限らないので、値が返ることと形を確かめる。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import ssl
+import subprocess
+import time
+from types import SimpleNamespace as Obj
+
+import pytest
+from pyVim.connect import SmartConnect
+from sqlalchemy import select
+
+from vcenter_event_assistant.db.models import (
+    InventoryEntityState,
+    InventoryEntityStateChange,
+    InventorySyncState,
+    VCenter,
+)
+from vcenter_event_assistant.db.session import session_scope
+from vcenter_event_assistant.services import inventory
+from vcenter_event_assistant.settings_binding import require_settings
+
+pytestmark = [
+    pytest.mark.needs_loopback,
+    pytest.mark.skipif(shutil.which("vcsim") is None, reason="vcsim is not installed"),
+    pytest.mark.skipif(shutil.which("govc") is None, reason="govc is not installed"),
+]
+
+
+@pytest.fixture(autouse=True)
+def _mock_vcenter_host_dns() -> None:
+    """共通の DNS の差し替えは socket.getaddrinfo 全体を替えるので、vcsim への接続のために無効にする。"""
+
+
+@pytest.fixture(autouse=True)
+def reads(monkeypatch):
+    monkeypatch.setattr(inventory, "_reads", {})
+    monkeypatch.setattr(inventory, "_reads_closed", False)
+
+
+@pytest.fixture
+def vcsim():
+    proc = subprocess.Popen(
+        [shutil.which("vcsim"), "-l", "127.0.0.1:0"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env={"TZ": "UTC", "PATH": "/usr/bin:/bin"},
+    )
+    try:
+        match = None
+        deadline = time.monotonic() + 15
+        while match is None and time.monotonic() < deadline:
+            line = proc.stdout.readline()
+            match = re.search(r"GOVC_URL=(https://([^:]+):([^@]+)@127\.0\.0\.1:(\d+)/sdk)", line)
+        assert match, "vcsim did not report its URL"
+        yield Obj(url=match[1], user=match[2], pwd=match[3], port=int(match[4]))
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
+
+
+def govc(sim, *args):
+    subprocess.run(
+        [shutil.which("govc"), *args],
+        check=True,
+        capture_output=True,
+        timeout=30,
+        env={**os.environ, "GOVC_URL": sim.url, "GOVC_INSECURE": "1"},
+    )
+
+
+async def stored():
+    async with session_scope() as session:
+        rows = (await session.scalars(select(InventoryEntityState))).all()
+        changes = (
+            await session.scalars(select(InventoryEntityStateChange).order_by(InventoryEntityStateChange.id))
+        ).all()
+        status = (await session.scalars(select(InventorySyncState))).one()
+        return {(row.entity_name, row.key): row for row in rows}, changes, status
+
+
+async def test_vcsim_sync_records_current_states_and_power_off_change(vcsim, monkeypatch):
+    def connect(**kwargs):
+        return SmartConnect(
+            host="127.0.0.1",
+            port=vcsim.port,
+            user=vcsim.user,
+            pwd=vcsim.pwd,
+            sslContext=ssl._create_unverified_context(),
+        )
+
+    monkeypatch.setattr(inventory, "connect_vcenter", connect)
+    async with session_scope() as session:
+        session.add(VCenter(name="vcsim", host="vc.example", username="u", password="p"))
+    settings = require_settings().model_copy(update={"inventory_sync_timeout_seconds": 60})
+
+    await inventory.sync_inventory(settings)
+    rows, changes, status = await stored()
+    assert status.last_error is None and status.state_last_error is None, (
+        status.last_error,
+        status.state_last_error,
+    )
+    assert status.state_last_success_at is not None and status.state_object_count > 0
+    assert not changes
+    vm_names = {name for name, key in rows if key == "vm.power"}
+    host_names = {name for name, key in rows if key == "host.connection"}
+    assert "DC0_H0_VM0" in vm_names and host_names
+    for name in vm_names:
+        assert {key for n, key in rows if n == name} == {"vm.power", "vm.tools", "vm.heartbeat", "vm.snapshots"}
+        # 値の形はどの VM でも同じキーを持つ（reason は常にある）。
+        assert set(rows[name, "vm.heartbeat"].value) == {"status", "reason"}
+        assert set(rows[name, "vm.tools"].value) == {"running", "version", "reason"}
+    for name in host_names:
+        assert {key for n, key in rows if n == name} == {"host.boot", "host.maintenance", "host.connection"}
+        assert rows[name, "host.boot"].value["boot_time"].endswith("Z")
+    assert rows["DC0_H0_VM0", "vm.power"].value == {"power_state": "poweredOn"}
+    assert rows["DC0_H0_VM1", "vm.snapshots"].value == {"count": 0, "oldest_created_at": None}
+
+    govc(vcsim, "vm.power", "-off", "-force", "DC0_H0_VM0")
+    govc(vcsim, "snapshot.create", "-vm", "DC0_H0_VM1", "vea-test")
+    await inventory.sync_inventory(settings)
+    rows, changes, status = await stored()
+    assert status.state_last_error is None
+    by_key = {(change.entity_name, change.key): change for change in changes}
+    power = by_key["DC0_H0_VM0", "vm.power"]
+    assert json.loads(power.old_value) == {"power_state": "poweredOn"}
+    assert json.loads(power.new_value) == {"power_state": "poweredOff"}
+    assert rows["DC0_H0_VM0", "vm.heartbeat"].value == {"status": None, "reason": "powered_off"}
+    tools = rows["DC0_H0_VM0", "vm.tools"].value
+    assert set(tools) == {"running", "version", "reason"}
+    assert tools["running"] is None and tools["reason"] == "powered_off"
+    snapshots = rows["DC0_H0_VM1", "vm.snapshots"].value
+    assert snapshots["count"] == 1 and snapshots["oldest_created_at"].endswith("Z")
+    assert ("DC0_H0_VM1", "vm.snapshots") in by_key

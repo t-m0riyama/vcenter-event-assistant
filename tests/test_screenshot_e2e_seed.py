@@ -633,3 +633,43 @@ async def test_screenshot_top_vms_include_ranked_samples_on_the_host(monkeypatch
         assert [right - left for left, right in zip(times, times[1:], strict=False)] == [
             timedelta(minutes=5), timedelta(minutes=10), timedelta(minutes=5),
         ]
+
+
+async def test_screenshot_e2e_seed_entity_states_have_current_values_and_one_change(monkeypatch):
+    """PR E（状態の API と画面）の画面写真のため、今の値と変化を 1 つ入れる（Issue #564）。"""
+    import json
+
+    from vcenter_event_assistant.auth.timeutil import as_utc
+    from vcenter_event_assistant.db.models import InventoryEntityState, InventoryEntityStateChange
+    from vcenter_event_assistant.mocks.mock_inventory import (
+        SCREENSHOT_HOSTS,
+        SCREENSHOT_VCENTER_NAME,
+        SCREENSHOT_VMS,
+        mock_entity_states,
+        mock_inventory,
+    )
+    from vcenter_event_assistant.services.entity_state import persist_entity_states
+
+    monkeypatch.setenv("SCREENSHOT_E2E_SEED", "1")
+    await run_screenshot_e2e_seed_if_enabled()
+    # 既存のデモの補いの経路でも、2 回目は何も足さない。
+    await run_screenshot_e2e_seed_if_enabled()
+    async with session_scope() as session:
+        vc = (await session.scalars(select(VCenter).where(VCenter.name == SCREENSHOT_VCENTER_NAME))).one()
+        state = await session.get(InventorySyncState, vc.id)
+        rows = (await session.scalars(select(InventoryEntityState))).all()
+        assert len(rows) == len(SCREENSHOT_VMS) * 4 + len(SCREENSHOT_HOSTS) * 3
+        (change,) = (await session.scalars(select(InventoryEntityStateChange))).all()
+        assert (change.entity_name, change.key, change.kind) == ("demo-vm-02", "vm.snapshots", "change")
+        assert json.loads(change.old_value)["count"] == 0
+        assert json.loads(change.new_value)["count"] == 1
+        assert as_utc(state.state_first_success_at) < as_utc(change.observed_at) <= as_utc(state.state_last_success_at)
+        assert state.state_instance_uuid == state.instance_uuid
+
+        # 後のモックの収集（同じ値）は、変化を足さない。
+        at = as_utc(state.state_last_success_at) + timedelta(minutes=30)
+        later = mock_entity_states(at, observation=mock_inventory(at, vcenter_name=vc.name), vcenter_name=vc.name)
+        later.started_at = later.observed_at = at
+        await persist_entity_states(session, vc.id, later)
+        await session.flush()
+        assert len((await session.scalars(select(InventoryEntityStateChange))).all()) == 1

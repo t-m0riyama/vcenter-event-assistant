@@ -138,8 +138,16 @@ def _retrieve(
 
 
 def read_overview(
-    content: Any, paths: dict[Any, tuple[str, ...]], *, deadline: float
+    content: Any,
+    paths: dict[Any, tuple[str, ...]],
+    *,
+    deadline: float,
+    timeout_error: type[TimeoutError] = ConfigReadTimeout,
 ) -> tuple[list[PropertyRow], datetime]:
+    """``paths`` を 1 つの要求で読む。締め切りを過ぎたら ``timeout_error`` を送出する。
+
+    収集の失敗の文言は例外の型で選ぶので、状態の読み取りは自分の型を渡す。
+    """
     view = content.viewManager.CreateContainerView(
         content.rootFolder, list(paths), True
     )
@@ -163,7 +171,7 @@ def read_overview(
 
         def check_deadline() -> None:
             if monotonic() >= deadline:
-                raise ConfigReadTimeout
+                raise timeout_error
 
         started_at = utcnow()
         rows = _retrieve(content.propertyCollector, spec, check_deadline)

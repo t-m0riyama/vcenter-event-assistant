@@ -42,6 +42,7 @@ from vcenter_event_assistant.mocks.mock_inventory import (
     SCREENSHOT_HOSTS,
     SCREENSHOT_VCENTER_NAME,
     SCREENSHOT_VMS,
+    mock_entity_states,
     mock_inventory,
     mock_inventory_config,
 )
@@ -546,6 +547,14 @@ def wire_workers(monkeypatch, config_reader, *, instance="instance"):
     monkeypatch.setattr(inventory, "disconnect", Mock())
     monkeypatch.setattr(inventory, "read_inventory", lambda _: observation)
     monkeypatch.setattr(inventory, "read_inventory_config", config_reader)
+    # 状態はすぐに返す。時刻（utcnow）を使わず、構成の待ち合わせの試験に影響しないようにする。
+    monkeypatch.setattr(
+        inventory,
+        "read_entity_states",
+        lambda content, **_: mock_entity_states(
+            T0, observation=observation
+        ),
+    )
 
 
 async def test_config_exception_leaves_relation_and_sync_records_separate_failure(
