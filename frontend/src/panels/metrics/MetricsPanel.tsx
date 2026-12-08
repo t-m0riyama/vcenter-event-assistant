@@ -16,6 +16,8 @@ import { useAutoRefreshPreferences } from '../../preferences/useAutoRefreshPrefe
 import { MetricsChart } from './MetricsChart'
 import { MetricsRangeFields } from './MetricsRangeFields'
 import { MetricsToolbar } from './MetricsToolbar'
+import { MetricsTimelineLinks } from './MetricsTimelineLinks'
+import { formatChartTooltipNumber } from '../../metrics/export/chartYAxisFormat'
 
 /** メトリクスグラフパネル（期間・系列・CSV/SVG export）。 */
 export function MetricsPanel({
@@ -34,7 +36,6 @@ export function MetricsPanel({
     vcenterId,
     setVcenterId,
     entityFilter,
-    clearEntityFilter,
     metricKeys,
     metricKey,
     setMetricKey,
@@ -126,8 +127,9 @@ export function MetricsPanel({
         vcenters={vcenters}
         vcenterId={vcenterId}
         setVcenterId={setVcenterId}
-        entityFilter={entityFilter}
-        onClearEntityFilter={clearEntityFilter}
+        targetChoice={controller.targetChoice}
+        selectedTarget={entityFilter}
+        onSelectTarget={controller.selectTarget}
         metricKeys={metricKeys}
         metricKey={metricKey}
         setMetricKey={setMetricKey}
@@ -196,6 +198,16 @@ export function MetricsPanel({
         snapshotChartGuidelineMs={snapshotChartGuidelineMs}
         chartGuidelineLabel={chartGuidelineLabel}
         baselineWeeks={baselineBand ? baselineBand.weeks : null}
+        pickedTimeMs={controller.pickedTimeMs}
+        onPickTime={controller.pickTime}
+      />
+      <MetricsTimelineLinks
+        vcenterId={vcenterId}
+        target={entityFilter}
+        peak={controller.chartPeak}
+        pickedTimeMs={controller.pickedTimeMs}
+        timeZone={timeZone}
+        formatValue={(value) => formatChartTooltipNumber(value, { metricKey, dataKey: '' })}
       />
       {baselineBand && (
         <p className="hint">

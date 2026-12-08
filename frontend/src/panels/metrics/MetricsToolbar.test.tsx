@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { publishTimelineConditionShare } from '../../hooks/timelineConditionShare'
+import type { MetricTargetChoice } from '../../metrics/metricTarget'
 import { MetricsToolbar } from './MetricsToolbar'
 
 function renderToolbar(
@@ -9,14 +10,20 @@ function renderToolbar(
   metricKey: string,
   setMetricKey = vi.fn(),
   onUseTimelineCondition = vi.fn(() => ({ copied: [], notCopied: [] })),
+  target: {
+    choice?: MetricTargetChoice
+    selected?: { moid: string; name: string } | null
+    onSelect?: (moid: string) => void
+  } = {},
 ) {
   render(
     <MetricsToolbar
       vcenters={[]}
       vcenterId=""
       setVcenterId={vi.fn()}
-      entityFilter={null}
-      onClearEntityFilter={vi.fn()}
+      targetChoice={target.choice ?? { status: 'needs-vcenter', options: [] }}
+      selectedTarget={target.selected ?? null}
+      onSelectTarget={target.onSelect ?? vi.fn()}
       metricKeys={metricKeys}
       metricKey={metricKey}
       setMetricKey={setMetricKey}
@@ -87,5 +94,59 @@ describe('MetricsToolbar の「タイムラインの条件を使う」（Issue #
     expect(document.querySelector('[aria-live="polite"]')).toHaveTextContent(
       '写した: 期間・vCenter・対象。指標は今のまま。',
     )
+  })
+})
+
+describe('MetricsToolbar の対象の欄（Issue #548）', () => {
+  it.each([
+    ['vCenter が「すべて」', { status: 'needs-vcenter', options: [] }, 'vCenter を選ぶと選べます'],
+    ['VM・ホスト以外の指標', { status: 'unsupported-metric', options: [] }, 'この指標では選べません'],
+  ] as const)('%sなら選べず、理由を選択肢の文で示す。キーボードで届くよう disabled にはせず aria-disabled にする', (_, choice, reason) => {
+    const onSelect = vi.fn()
+    renderToolbar(['host.cpu.usage_pct'], 'host.cpu.usage_pct', vi.fn(), undefined, { choice, onSelect })
+    const select = screen.getByRole('combobox', { name: '対象' })
+    expect(select).not.toBeDisabled()
+    expect(select).toHaveAttribute('aria-disabled', 'true')
+    select.focus()
+    expect(select).toHaveFocus()
+    // 選択肢は理由の 1 つだけ（値は空）なので、選んでも何も起きない
+    expect(within(select).getAllByRole('option').map((o) => [o.textContent, (o as HTMLOptionElement).value])).toEqual([[reason, '']])
+    fireEvent.change(select, { target: { value: '' } })
+    expect(onSelect).not.toHaveBeenCalled()
+  })
+
+  it('候補が表示の上限で切れているときは、末尾に選べない一言を添える', () => {
+    renderToolbar(['host.cpu.usage_pct'], 'host.cpu.usage_pct', vi.fn(), undefined, {
+      choice: { status: 'ready', options: [{ moid: 'host-1', name: 'esx' }], partial: true },
+    })
+    const select = screen.getByRole('combobox', { name: '対象' })
+    const options = within(select).getAllByRole('option') as HTMLOptionElement[]
+    expect(options.map((o) => o.textContent)).toEqual(['すべて', 'esx（host-1）', '候補は一部です（期間を短くすると増えます）'])
+    expect(options.at(-1)).toBeDisabled()
+  })
+
+  it('候補が切れていなければ、一言を添えない', () => {
+    renderToolbar(['host.cpu.usage_pct'], 'host.cpu.usage_pct', vi.fn(), undefined, {
+      choice: { status: 'ready', options: [{ moid: 'host-1', name: 'esx' }] },
+    })
+    expect(screen.queryByRole('option', { name: /候補は一部/ })).toBeNull()
+  })
+
+  it('候補は名前と moid で見分け、選ぶと moid を渡す。「すべて」で外す', () => {
+    const onSelect = vi.fn()
+    renderToolbar(['host.cpu.usage_pct'], 'host.cpu.usage_pct', vi.fn(), undefined, {
+      choice: { status: 'ready', options: [{ moid: 'host-1', name: 'esx' }, { moid: 'host-2', name: 'esx' }] },
+      selected: { moid: 'host-2', name: 'esx' },
+      onSelect,
+    })
+    const select = screen.getByRole('combobox', { name: '対象' })
+    expect(select).toBeEnabled()
+    expect(select).not.toHaveAttribute('aria-disabled')
+    expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['すべて', 'esx（host-1）', 'esx（host-2）'])
+    expect(select).toHaveValue('host-2')
+    fireEvent.change(select, { target: { value: 'host-1' } })
+    expect(onSelect).toHaveBeenLastCalledWith('host-1')
+    fireEvent.change(select, { target: { value: '' } })
+    expect(onSelect).toHaveBeenLastCalledWith('')
   })
 })

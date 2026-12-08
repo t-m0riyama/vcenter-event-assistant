@@ -10,6 +10,7 @@ import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import type { Role } from '../../api/schemas'
 import { AUTH_DISABLED_ME, AuthContext } from '../../auth/authContext'
 import { INCIDENT_DETAIL, INCIDENT_ID, INCIDENT_LIST, INCIDENT_TITLE } from '../../test/incidentFixtures'
+import { parseTimelineHash } from '../../routing/timelineHash'
 
 /** 上のページ切り替え。下にも同じボタンと件数があるので、上に絞って探す。 */
 const pager = () => within(screen.getByRole('navigation', { name: 'ページ切り替え（上）' }))
@@ -906,5 +907,67 @@ describe('ログの行をインシデントに追加する（Issue #548）', () 
     const tr = await openRow('esxi-b.local')
     expect(tr.getByRole('link', { name: '前後5分のイベント' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'インシデントに追加' })).not.toBeInTheDocument()
+  })
+})
+
+describe('ログの行からタイムラインを開く（Issue #548）', () => {
+  const VC_UUID = '00000000-0000-4000-8000-0000000000aa'
+  const timed = {
+    ...row, id: 11, vcenter_id: VC_UUID, host: 'esxi-t.local',
+    occurred_at: '2026-10-02T10:00:00.123456Z', effective_at: '2026-10-02T10:00:00.123456Z',
+  }
+
+  function renderRows(role: Role, items: unknown[] = [timed]) {
+    localStorage.setItem('vea.displayTimeZone', 'UTC')
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const { pathname } = new URL(String(input), 'http://test')
+      if (pathname === '/api/vcenters') return response([{ id: VC_UUID, name: 'Lab' }])
+      if (pathname === '/api/plugins/collectors') return collectorResponse('ok')
+      return response({ items, total: items.length })
+    }))
+    const roles: Role[] = ['viewer', 'operator', 'admin']
+    render(
+      <AuthContext.Provider value={{
+        me: { ...AUTH_DISABLED_ME, role },
+        hasRole: (minimum) => roles.indexOf(role) >= roles.indexOf(minimum),
+        logout: vi.fn(),
+        refresh: vi.fn(),
+      }}>
+        <TimeZoneProvider><LogsPanel onError={vi.fn()} /></TimeZoneProvider>
+      </AuthContext.Provider>,
+    )
+  }
+
+  async function timelineLinkOf(host: string) {
+    const tr = within((await screen.findByText(host)).closest('tr')!)
+    fireEvent.click(tr.getByText('Storage error', { selector: 'summary' }))
+    return tr.getByRole('link', { name: /をタイムラインで見る/ })
+  }
+
+  it('行を開いた中の「タイムライン」は、ログの時刻を起点に、その行の vCenter で前後 30 分を開く（対象は付けない）', async () => {
+    renderRows('operator')
+    const link = await timelineLinkOf('esxi-t.local')
+    expect(link).toHaveTextContent('タイムライン')
+    expect(link).toHaveAccessibleName(`esxi-t.local のログ（${formatIsoInTimeZone(timed.effective_at, 'UTC')}）をタイムラインで見る`)
+    const parsed = parseTimelineHash(link.getAttribute('href')!)
+    expect(parsed?.issue).toBeNull()
+    // マイクロ秒はミリ秒に切り捨てる（切り上げると起点がログより後になる）
+    expect(parsed?.conditions.anchor).toBe('2026-10-02T10:00:00.123Z')
+    expect(parsed?.conditions.range).toEqual({ mode: 'fixed', from: '2026-10-02T09:30:00.123Z', to: '2026-10-02T10:30:00.123Z' })
+    expect(parsed?.conditions.vcenterId).toBe(VC_UUID)
+    // ログの接続先はホスト名・IP・vCenter のことがあり、vSphere の対象名と一致するとは限らないので絞らない
+    expect(parsed?.conditions.entity).toBe('')
+    expect(parsed?.conditions.entityMoid).toBeNull()
+  })
+
+  it('発生時刻が未解析の行は、一覧と同じ取得時刻（effective_at）を起点にする', async () => {
+    renderRows('operator', [{ ...timed, occurred_at: null, effective_at: '2026-10-02T11:00:00Z' }])
+    const link = await timelineLinkOf('esxi-t.local')
+    expect(parseTimelineHash(link.getAttribute('href')!)?.conditions.anchor).toBe('2026-10-02T11:00:00.000Z')
+  })
+
+  it('viewer にも出す（タイムラインは閲覧だけ）', async () => {
+    renderRows('viewer')
+    expect(await timelineLinkOf('esxi-t.local')).toBeInTheDocument()
   })
 })

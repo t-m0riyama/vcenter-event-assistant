@@ -46,8 +46,15 @@ export function UseTimelineConditionButton({
         reason={reason}
         onClick={() => {
           if (share.status !== 'loaded') return
-          const text = describeTimelineCopy(onApply(share.condition))
-          setNotice((previous) => ({ share, text, presses: (previous?.presses ?? 0) + 1 }))
+          const result = onApply(share.condition)
+          const presses = (notice?.presses ?? 0) + 1
+          setNotice({ share, text: describeTimelineCopy(result), presses })
+          // 結果があとで決まるなら、決まった結果で直す（その間に押し直していたら直さない）
+          void result.settled?.then((settled) => {
+            setNotice((previous) => previous && previous.presses === presses
+              ? { ...previous, text: describeTimelineCopy(settled) }
+              : previous)
+          })
         }}
       >
         {USE_TIMELINE_CONDITION_LABEL}
