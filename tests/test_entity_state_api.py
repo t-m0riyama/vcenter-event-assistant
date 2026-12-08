@@ -1051,6 +1051,8 @@ async def test_expirations_conditions_across_vcenters(state_client, state_sessio
     licenses = (await state_client.get(EXPIRATIONS, params={"kind": "license"})).json()
     assert [item["element"] for item in licenses["items"]] == ["host-1"]
     assert licenses["total"] == 1 and licenses["counts"] == body["counts"]
+    # state_counts も counts と同じく kind で絞る前（レビュー F）。total は絞った後の件数。
+    assert licenses["state_counts"] == body["state_counts"]
 
     wide = (await state_client.get(EXPIRATIONS, params={"days": 400})).json()
     assert wide["warn_days"] == 400 and wide["total"] == 8
@@ -1058,6 +1060,52 @@ async def test_expirations_conditions_across_vcenters(state_client, state_sessio
     state_settings.inventory_state_expiry_warn_days = 5
     narrow = (await state_client.get(EXPIRATIONS)).json()
     assert narrow["warn_days"] == 5 and narrow["total"] == 3
+
+
+async def test_expirations_list_host_certificates_without_not_after_by_vcenter_status(
+    state_client, state_session, fixed_now
+):
+    """notAfter が無く vCenter の status が expired・expiring のホストの証明書は、期限を不明として出す。
+
+    取りこぼさないため（レビュー）。期限のある項目より前に並べ、days を狭めても出す。
+    notAfter のある証明書の判定には status を使わない（残りが警告の日数より長ければ出さない）。
+    """
+    vc = await add_center(state_session)
+    await recorded(state_session, vc)
+    state_session.add_all([
+        cert_row(vc, "h-dated", days(5), name="esx-dated"),
+        cert_row(vc, "h-x", None, status="expired", name="esx-x"),
+        cert_row(vc, "h-y", None, status="expiring", name="esx-y"),
+        cert_row(vc, "h-unknown", None, status="unknown", name="esx-unknown"),
+        cert_row(vc, "h-good", None, status="good", name="esx-good"),
+        cert_row(vc, "h-none", None, status=None, name="esx-none"),
+        # vCenter が expiring と言っていても、残りが警告の日数より長ければ出さない。
+        cert_row(vc, "h-long", days(200), status="expiring", name="esx-long"),
+    ])
+    await state_session.flush()
+    body = (await state_client.get(EXPIRATIONS)).json()
+    assert [(i["entity_moid"], i["state"], i["expires_at"], i["days_left"]) for i in body["items"]] == [
+        ("h-x", "expired", None, None),
+        ("h-y", "expiring", None, None),
+        ("h-dated", "expiring", days(5), 5),
+    ]
+    assert body["state_counts"] == {"expired": 1, "expiring": 2}
+    assert body["items"][0]["certificate_status"] == "expired"
+    narrow = (await state_client.get(EXPIRATIONS, params={"days": 1})).json()
+    assert [i["entity_moid"] for i in narrow["items"]] == ["h-x", "h-y"]
+
+
+async def test_expirations_paging_across_unknown_expiry(state_client, state_session, fixed_now):
+    vc = await add_center(state_session)
+    await recorded(state_session, vc)
+    for index in range(200):
+        state_session.add(cert_row(vc, f"h-{index:03d}", None, status="expired", name="same"))
+    state_session.add(cert_row(vc, "h-dated", days(1), name="dated"))
+    await state_session.flush()
+    first = (await state_client.get(EXPIRATIONS)).json()
+    assert len(first["items"]) == 200 and first["next_cursor"]
+    second = (await state_client.get(EXPIRATIONS, params={"cursor": first["next_cursor"]})).json()
+    assert [i["entity_moid"] for i in second["items"]] == ["h-dated"] and second["next_cursor"] is None
 
 
 async def test_expirations_paging_and_status(state_client, state_session, state_settings, fixed_now):

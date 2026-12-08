@@ -19,8 +19,8 @@ import binascii
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
-from typing import Any, get_args
+from datetime import datetime, timedelta, timezone
+from typing import Any, cast, get_args
 from uuid import UUID
 
 from pydantic import JsonValue
@@ -678,6 +678,8 @@ def _expiration_item(
 ) -> ExpirationItem | None:
     kind = _EXPIRATION_KEYS[key]
     value = value if isinstance(value, dict) else None
+    days_left: int | None
+    state: ExpirationState | None
     if kind == "license":
         # 期限の無い（none）・読めない（unreadable）割り当ては出さない。
         if _text(value, "expiration") != "date":
@@ -686,13 +688,21 @@ def _expiration_item(
     else:
         expires_at = _parse_time(_text(value, "not_after"))
     if expires_at is None:
-        return None
-    try:
-        days_left, state = expiry_state(expires_at, now, warn_days)
-    except OverflowError:
-        return None
-    if state is None:
-        return None
+        # ホストの証明書で notAfter が無く、vCenter が expired・expiring と判定しているものは、
+        # 取りこぼさないよう期限を不明として出す（状態は vCenter の判定を使う）。
+        status = _text(value, "status") if kind == "host_certificate" else None
+        if status not in ("expired", "expiring"):
+            return None
+        days_left, state = None, cast(ExpirationState, status)
+    else:
+        # notAfter があれば、一覧に入れるかは notAfter と警告の日数だけで決める（vCenter の status は
+        # 使わない。vCenter の expiring は既定で 240 日前からで、警告の日数とは別の基準のため）。
+        try:
+            days_left, state = expiry_state(expires_at, now, warn_days)
+        except OverflowError:
+            return None
+        if state is None:
+            return None
     is_license = kind == "license"
     return ExpirationItem(
         kind=kind,
@@ -716,8 +726,18 @@ def _expiration_item(
     )
 
 
+# 期限が不明な項目（notAfter の無いホストの証明書）の並びの位置。期限のある項目より前に置く。
+_UNKNOWN_EXPIRY = datetime(1, 1, 1, tzinfo=timezone.utc)
+
+
 def _expiration_position(item: ExpirationItem) -> tuple[datetime, str, str, str, str]:
-    return (item.expires_at, item.kind, str(item.vcenter_id), item.entity_moid, item.element)
+    return (
+        item.expires_at if item.expires_at is not None else _UNKNOWN_EXPIRY,
+        item.kind,
+        str(item.vcenter_id),
+        item.entity_moid,
+        item.element,
+    )
 
 
 async def get_expirations(
@@ -783,14 +803,14 @@ async def get_expirations(
             )
             if item is not None:
                 matched.append(item)
+    # counts と state_counts はどちらも kind で絞る前（attention/hosts の counts と同じ流儀）。
     counts = dict.fromkeys(EXPIRATION_KINDS, 0)
-    for item in matched:
-        counts[item.kind] += 1
-    if kind is not None:
-        matched = [item for item in matched if item.kind == kind]
     state_counts: dict[ExpirationState, int] = {"expiring": 0, "expired": 0}
     for item in matched:
+        counts[item.kind] += 1
         state_counts[item.state] += 1
+    if kind is not None:
+        matched = [item for item in matched if item.kind == kind]
     matched.sort(key=_expiration_position)
     total = len(matched)
     if after is not None:

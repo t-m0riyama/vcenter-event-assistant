@@ -688,13 +688,72 @@ async def test_service_instance_rows_survive_observations_without_it(incident_db
     assert kept == {"vcenter.license", "vcenter.licenses", "vcenter.certificate"}
     assert all(as_utc(rows[k].verified_at) == T0 for k in rows if k[0] == "ServiceInstance")
     assert changes == [] and status.state_object_count == 1
-    # 割り当てが消えた回は removed の行を作る（履歴に残すキー）。
-    vc2 = ObservedEntity("ServiceInstance", "vc", {("vcenter.licenses", ""): {"assignments": 0}},
-                         carry_over={"vcenter.certificate"})
-    await save(center, observe(T2, {"host-1": host(), "ServiceInstance": vc2}))
+    # 割り当てが 0 件の回が 2 回続くと removed の行を作る（履歴に残すキー。1 回目は持ち越す）。
+    await save(center, observe(T2, {"host-1": host(), "ServiceInstance": zero_licenses()}))
+    await save(center, observe(T3, {"host-1": host(), "ServiceInstance": zero_licenses()}))
     rows, changes, _ = await stored(center)
     assert ("ServiceInstance", "vcenter.license", "host-1") not in rows
     assert [(c.kind, c.key, c.element) for c in changes] == [("removed", "vcenter.license", "host-1")]
+
+
+def licenses_entity(*elements):
+    values = {
+        ("vcenter.license", element): {"license_name": "Evaluation Mode", "expires_at": None}
+        for element in elements
+    }
+    values["vcenter.licenses", ""] = {"assignments": len(elements)}
+    return ObservedEntity("ServiceInstance", "vc", values, carry_over={"vcenter.certificate"})
+
+
+def zero_licenses():
+    """割り当てが 0 件で返った回（VCenterRead と同じく vcenter.license を観測し、要素は無い）。"""
+    return licenses_entity()
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_zero_license_assignments_are_carried_once_then_recorded(incident_db):
+    """割り当てが 0 件の回は 1 回だけ前回の値を持ち越し、2 回続いたら消す（レビュー E）。"""
+    center = await add_center()
+    await save(center, observe(T0, {"ServiceInstance": licenses_entity("instance", "host-1")}))
+    await save(center, observe(T1, {"ServiceInstance": zero_licenses()}))
+    rows, changes, status = await stored(center)
+    assert {e for (m, k, e) in rows if k == "vcenter.license"} == {"instance", "host-1"}
+    assert all(as_utc(rows[k].verified_at) == T0 for k in rows if k[1] == "vcenter.license")
+    assert rows["ServiceInstance", "vcenter.licenses", ""].value["held"] == ["vcenter.license"]
+    assert changes == []
+    assert "ライセンスの割り当てが 0 件で返った" in status.state_last_warning
+
+    await save(center, observe(T2, {"ServiceInstance": zero_licenses()}))
+    rows, changes, _ = await stored(center)
+    assert not [k for k in rows if k[1] == "vcenter.license"]
+    assert sorted((c.kind, c.element) for c in changes) == [("removed", "host-1"), ("removed", "instance")]
+    assert "held" not in rows["ServiceInstance", "vcenter.licenses", ""].value
+
+
+async def test_zero_license_assignments_recover_without_changes_and_survive_a_failed_read():
+    center = await add_center()
+    await save(center, observe(T0, {"ServiceInstance": licenses_entity("host-1")}))
+    await save(center, observe(T1, {"ServiceInstance": zero_licenses()}))
+    # 読めなかった回（まとめも持ち越し）が挟まっても、印は残る。
+    failed = ObservedEntity("ServiceInstance", "vc", {}, carry_over={"vcenter.license", "vcenter.licenses",
+                                                                     "vcenter.certificate"})
+    await save(center, observe(T2, {"ServiceInstance": failed}))
+    rows, _, _ = await stored(center)
+    assert rows["ServiceInstance", "vcenter.licenses", ""].value["held"] == ["vcenter.license"]
+    # 戻った回は変化を作らず、印も消える。
+    await save(center, observe(T3, {"ServiceInstance": licenses_entity("host-1")}))
+    rows, changes, _ = await stored(center)
+    assert changes == []
+    assert ("ServiceInstance", "vcenter.license", "host-1") in rows
+    assert "held" not in rows["ServiceInstance", "vcenter.licenses", ""].value
+
+
+async def test_first_zero_license_reading_without_rows_records_nothing_to_hold():
+    center = await add_center()
+    await save(center, observe(T0, {"ServiceInstance": zero_licenses()}))
+    rows, changes, status = await stored(center)
+    assert "held" not in rows["ServiceInstance", "vcenter.licenses", ""].value
+    assert changes == [] and "0 件" not in (status.state_last_warning or "")
 
 
 @pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)

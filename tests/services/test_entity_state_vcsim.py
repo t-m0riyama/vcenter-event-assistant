@@ -118,8 +118,38 @@ async def _check_vcenter_rows(host_names):
     # vCenter の TLS の証明書は、溜めた接続のソケットから読める（検証を無効にした接続でも DER は返る）。
     (certificate,) = by_key["vcenter.certificate"]
     assert certificate.value["source"] == "tls_peer" and certificate.value["not_after"].endswith("Z")
-    # vcsim の評価版のキー（0 が並ぶ）は保存しない。
-    assert not any("00000-00000" in repr(row.value) for row in rows)
+
+
+def raw_license_keys(sim):
+    """vcsim が実際に返すライセンスキー（生の QueryAssignedLicenses と LicenseManager.licenses）。"""
+    si = SmartConnect(
+        host="127.0.0.1", port=sim.port, user=sim.user, pwd=sim.pwd,
+        sslContext=ssl._create_unverified_context(),
+    )
+    manager = si.content.licenseManager
+    assigned = manager.licenseAssignmentManager.QueryAssignedLicenses()
+    keys = {item.assignedLicense.licenseKey for item in assigned if item.assignedLicense.licenseKey}
+    keys |= {item.licenseKey for item in manager.licenses if item.licenseKey}
+    return keys
+
+
+async def _check_no_license_keys(keys):
+    """保存した値・要素・変化の行のどこにも、生のライセンスキーが無い（レビュー D）。"""
+    # 陽性の対照: 生の結果にキーがあること（無ければ下の確かめは空振りになる）。
+    assert keys, "vcsim がライセンスキーを返していない"
+    async with session_scope() as session:
+        rows = (await session.scalars(select(InventoryEntityState))).all()
+        changes = (await session.scalars(select(InventoryEntityStateChange))).all()
+    texts = [
+        *(f"{row.element}\n{json.dumps(row.value, ensure_ascii=False)}\n{row.value_hash}" for row in rows),
+        *(f"{c.element}\n{c.old_value}\n{c.new_value}" for c in changes),
+    ]
+    assert texts
+    for key in keys:
+        # キーの区切りを外した形でも探す（区切りの無い形で残していないか）。
+        compact = key.replace("-", "")
+        for text in texts:
+            assert key not in text and compact not in text.replace("-", "")
 
 
 async def test_vcsim_sync_records_current_states_and_power_off_change(vcsim, monkeypatch):
@@ -214,6 +244,8 @@ async def test_vcsim_sync_records_current_states_and_power_off_change(vcsim, mon
     assert rows["DC0_H0_VM0", "vm.power"].value == {"power_state": "poweredOn"}
     assert rows["DC0_H0_VM1", "vm.snapshots"].value == {"count": 0, "oldest_created_at": None}
     await _check_vcenter_rows(host_names)
+    keys = raw_license_keys(vcsim)
+    await _check_no_license_keys(keys)
 
     govc(vcsim, "vm.power", "-off", "-force", "DC0_H0_VM0")
     govc(vcsim, "snapshot.create", "-vm", "DC0_H0_VM1", "vea-test")
@@ -236,3 +268,5 @@ async def test_vcsim_sync_records_current_states_and_power_off_change(vcsim, mon
     # NTP の設定も変わらないので変化を作らない。時刻は 2 回目も読めない。
     assert not [c for c in changes if c.key in ("host.time", "host.ntp")]
     assert not [key for key in rows if key[1] == "host.time"]
+    # 変化の行ができた後も、キーはどこにも無い。
+    await _check_no_license_keys(keys)

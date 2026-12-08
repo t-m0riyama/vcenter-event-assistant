@@ -317,10 +317,13 @@ class ExpirationItem(BaseModel):
     entity_name: str
     # ライセンスは割り当て先の entityId（vCenter は instanceUuid、ホスト・クラスタは moid）。ほかは空。
     element: str
-    expires_at: datetime
-    # 期限までの日数（24 時間の区切りで切り捨て。切れた後は負）。
-    days_left: int
-    # ホストの証明書の、vCenter が判定した status（読んだときの値）。
+    # 期限。ホストの証明書で notAfter が無く、vCenter の status が expired・expiring のときだけ null
+    # （期限は不明。state は vCenter の判定を使い、期限のある項目より前に並べる）。
+    expires_at: datetime | None
+    # 期限までの日数（24 時間の区切りで切り捨て。切れた後は負）。expires_at が null なら null。
+    days_left: int | None
+    # ホストの証明書の、vCenter が判定した status（読んだときの値）。一覧に入れるかの判定には、
+    # notAfter が無いときのほかは使わない（判定は notAfter と警告の日数で行う）。
     certificate_status: str | None
     license_name: str | None
     edition_key: str | None
@@ -343,10 +346,12 @@ class ExpirationsResponse(BaseModel):
     expiry_enabled: bool
     # 判定に使った時刻。
     evaluated_at: datetime
-    # 種類ごとの件数（kind で絞る前）。
+    # 種類ごとの件数（kind で絞る前。vcenter_id と days は当てた後）。
     counts: dict[ExpirationKind, int]
+    # 状態ごとの件数（counts と同じく kind で絞る前）。
     state_counts: dict[ExpirationState, int]
     items: list[ExpirationItem]
+    # kind で絞った後の件数（items のページをまたいだ合計）。
     total: int
     next_cursor: str | None
     # 対象の vCenter ごとの収集の記録（名前の順）。

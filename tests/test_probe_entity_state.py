@@ -1118,6 +1118,50 @@ def test_expiration_read_uses_the_app_reads_and_relation_types(monkeypatch, caps
     assert "secret" not in out.lower() and "SECRET" not in out
     assert "read1 license assignments=3 recorded=3 dated=2" in out
     assert "read1 license target=cluster count=1" in out
+    # 評価版の判定の確かめ（レビュー C）。本体と同じ読み取りの生の割り当てから集計する。
+    lines = out.splitlines()
+    assert "read1 license edition eval=2 other=1 contains_eval=2" in lines
+    assert "read1 license property name=ProductName types=str sides=license" in lines
+    assert "read1 license property name=expirationDate types=datetime sides=license" in lines
+    assert "read1 license property_evaluation true=0 false=0 other_types=-" in lines
+
+
+def test_expiration_summary_prints_the_evaluation_profile_without_values(capsys):
+    """editionKey と Evaluation の値そのものは出さず、件数と型の名前だけを出す（レビュー C）。"""
+    from vcenter_event_assistant.collectors.entity_state import (
+        HostReadOutcome,
+        license_property_profile,
+    )
+
+    def assign(entity_id, edition, evaluation, *, side_props=()):
+        return vim.LicenseAssignmentManager.LicenseAssignment(
+            entityId=entity_id, entityDisplayName="secret-name",
+            assignedLicense=vim.LicenseManager.LicenseInfo(
+                licenseKey="SECRET-KEY", editionKey=edition, name="secret-license", total=0, used=1,
+                properties=[vim.KeyAnyValue(key="Evaluation", value=evaluation)],
+            ),
+            properties=list(side_props),
+        )
+
+    assignments = [
+        assign("secret-1", "secret-eval-edition", True),
+        assign("secret-2", "eval", False),
+        assign("secret-3", "secret-std", "secret-text",
+               side_props=[vim.KeyAnyValue(key="expirationHours", value=500)]),
+    ]
+    empty = HostReadOutcome(patches={}, warnings=(), finished_at=_EXP_NOW, hosts=0, elements=0)
+    sample = probe.ExpirationSample(
+        certificates=empty, vcenter=empty, property_keys=frozenset({"Evaluation", "expirationHours"}),
+        assignments=3, seconds=0.1, profile=license_property_profile(assignments),
+    )
+    probe.report_expirations("read1", sample, now=_EXP_NOW)
+    out = capsys.readouterr().out
+    assert "secret" not in out.lower() and "SECRET" not in out
+    lines = out.splitlines()
+    assert "read1 license edition eval=1 other=2 contains_eval=2" in lines
+    assert "read1 license property name=Evaluation types=bool,str sides=license" in lines
+    assert "read1 license property name=expirationHours types=int sides=assignment" in lines
+    assert "read1 license property_evaluation true=1 false=1 other_types=str:1" in lines
 
 
 def test_probe_main_with_expirations_reads_once(monkeypatch, capsys):

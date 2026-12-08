@@ -706,3 +706,45 @@ async def test_screenshot_e2e_seed_entity_states_have_current_values_and_one_cha
         )
         assert changes is not None and changes.total == 1
         assert changes.items[0].key == "vm.snapshots"
+
+
+async def test_screenshot_e2e_seed_states_do_not_change_across_utc_midnight(monkeypatch):
+    """シードの基準の時刻が UTC の 0 時の直後でも、後のモックの収集は変化を足さない（レビュー A）。
+
+    シードは基準の 55 分前と 25 分前に保存するので、基準が 00:20 なら前の日の 23:25・23:55、
+    後の収集は 00:25 になり、間に 0 時が入る。
+    """
+    from vcenter_event_assistant.auth.timeutil import as_utc
+    from vcenter_event_assistant.db.models import InventoryEntityStateChange
+    from vcenter_event_assistant.dev import screenshot_e2e_seed
+    from vcenter_event_assistant.mocks.mock_inventory import (
+        SCREENSHOT_VCENTER_NAME,
+        mock_entity_states,
+        mock_inventory,
+    )
+    from vcenter_event_assistant.services.entity_state import persist_entity_states
+
+    real = datetime.now(timezone.utc)
+    base = real.replace(hour=0, minute=20, second=0, microsecond=0)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return base if tz is not None else base.replace(tzinfo=None)
+
+    monkeypatch.setattr(screenshot_e2e_seed, "datetime", Clock)
+    monkeypatch.setenv("SCREENSHOT_E2E_SEED", "1")
+    await run_screenshot_e2e_seed_if_enabled()
+    async with session_scope() as session:
+        vc = (await session.scalars(select(VCenter).where(VCenter.name == SCREENSHOT_VCENTER_NAME))).one()
+        state = await session.get(InventorySyncState, vc.id)
+        last = as_utc(state.state_last_success_at)
+        assert last.date() != base.date()
+        at = last + timedelta(minutes=30)
+        assert at.date() == base.date()
+        later = mock_entity_states(at, observation=mock_inventory(at, vcenter_name=vc.name), vcenter_name=vc.name)
+        later.started_at = later.observed_at = at
+        await persist_entity_states(session, vc.id, later)
+        await session.flush()
+        changes = (await session.scalars(select(InventoryEntityStateChange))).all()
+        assert sorted(change.key for change in changes) == ["host.sensor", "vm.snapshots"]

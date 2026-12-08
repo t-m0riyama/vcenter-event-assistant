@@ -1719,6 +1719,8 @@ def is_vcenter_read(read: object) -> TypeGuard[VCenterStateRead]:
 
 
 _EXPIRATION_KEY = "expirationDate"
+# 期限までの残りの時間（読んだ時刻の分からない相対の値なので、期限の時刻にはしない）。
+_RELATIVE_EXPIRATION_KEYS = frozenset({"expirationHours", "expirationMinutes"})
 _EVALUATION_EDITION = "eval"
 
 
@@ -1732,16 +1734,24 @@ def _properties(items: Any) -> list[Any]:
 def license_expiration(property_lists: Iterable[Any]) -> tuple[str, datetime | None]:
     """KeyAnyValue の並び（割り当てとライセンスの ``properties``）から期限を読む。
 
-    - ``expirationDate`` が無ければ ``("none", None)``（期限の無い永久ライセンス）。
+    - ``expirationDate`` も ``expirationHours``・``expirationMinutes`` も無ければ ``("none", None)``
+      （期限の無い永久ライセンス）。
     - 値は datetime ならそのまま、文字列なら ISO 8601 として読む。時刻帯の無い値は UTC とみなす。
       読めない値（ほかの型・範囲外）は ``("unreadable", None)``。
     - 複数あれば最も早い時刻を使う。読めた値が 1 つでもあれば ``date``。
+    - ``expirationDate`` が無く ``expirationHours``・``expirationMinutes`` だけがあるときは
+      ``("unreadable", None)``（期限はあるが、いつからの時間かが分からない。「期限なし」にしない）。
+      実機では 3 つが並んで返るので、``expirationDate`` があればそれを使う。
     """
     found = False
     dates: list[datetime] = []
     for items in property_lists:
         for item in _properties(items):
-            if getattr(item, "key", None) != _EXPIRATION_KEY:
+            key = getattr(item, "key", None)
+            if key in _RELATIVE_EXPIRATION_KEYS:
+                found = True
+                continue
+            if key != _EXPIRATION_KEY:
                 continue
             found = True
             raw = getattr(item, "value", None)
@@ -1847,12 +1857,75 @@ def normalize_license_assignments(
     )
 
 
+_EVALUATION_PROPERTY = "Evaluation"
+
+
+@dataclass(frozen=True)
+class LicensePropertyProfile:
+    """道具（``--expirations``）が評価版の判定を実機で確かめるための集計。保存しない。
+
+    値そのもの（editionKey・properties の値）は持たず、件数・型の名前・どちらの側にあるかだけを持つ。
+    """
+
+    # editionKey が "eval" と一致（前後の空白と大文字小文字を無視。本体の判定と同じ）・それ以外・
+    # "eval" を含む（大文字小文字を無視した部分一致）の件数。
+    edition_eval: int = 0
+    edition_other: int = 0
+    edition_contains_eval: int = 0
+    # properties のキーごとの、値の型の名前（type(v).__name__）。
+    property_types: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    # キーが割り当ての側（assignment）とライセンスの側（license）のどちらにあったか。
+    property_sides: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    # Evaluation の値が真偽なら true・false の件数、ほかの型なら "type=<型の名前>" の件数。
+    evaluation_values: Mapping[str, int] = field(default_factory=dict)
+
+
+def license_property_profile(assignments: Iterable[Any]) -> LicensePropertyProfile:
+    """``QueryAssignedLicenses`` の生の結果から、値を持たない集計を作る（純粋な関数）。"""
+    edition_eval = edition_other = contains_eval = 0
+    types: dict[str, set[str]] = {}
+    sides: dict[str, set[str]] = {}
+    evaluation: dict[str, int] = {}
+    for assignment in assignments:
+        info = getattr(assignment, "assignedLicense", None)
+        edition = getattr(info, "editionKey", None)
+        text = edition.strip().lower() if isinstance(edition, str) else ""
+        if text == _EVALUATION_EDITION:
+            edition_eval += 1
+        else:
+            edition_other += 1
+        if _EVALUATION_EDITION in text:
+            contains_eval += 1
+        for side, owner in (("license", info), ("assignment", assignment)):
+            for item in _properties(getattr(owner, "properties", None)):
+                key = _cut(getattr(item, "key", None))
+                if not key:
+                    continue
+                raw = getattr(item, "value", None)
+                types.setdefault(key, set()).add(type(raw).__name__)
+                sides.setdefault(key, set()).add(side)
+                if key == _EVALUATION_PROPERTY:
+                    label = str(raw).lower() if isinstance(raw, bool) else f"type={type(raw).__name__}"
+                    evaluation[label] = evaluation.get(label, 0) + 1
+    return LicensePropertyProfile(
+        edition_eval=edition_eval,
+        edition_other=edition_other,
+        edition_contains_eval=contains_eval,
+        property_types={key: frozenset(names) for key, names in types.items()},
+        property_sides={key: frozenset(names) for key, names in sides.items()},
+        evaluation_values=evaluation,
+    )
+
+
 class LicenseAssignmentUnavailable(Exception):
     """``licenseAssignmentManager`` が無い（ESXi に直接つないだときなど）。"""
 
 
 def query_assigned_licenses(content: Any) -> list[Any]:
-    """``QueryAssignedLicenses()`` を 1 回呼ぶ（System.View の権限。途中で止められない）。"""
+    """``licenseAssignmentManager`` を読み、``QueryAssignedLicenses()`` を 1 回呼ぶ（System.View の権限）。
+
+    どちらも 1 回の SOAP の呼び出しで、途中で止められない。
+    """
     manager = content.licenseManager.licenseAssignmentManager
     if manager is None:
         raise LicenseAssignmentUnavailable
@@ -1860,7 +1933,10 @@ def query_assigned_licenses(content: Any) -> list[Any]:
 
 
 def owned_licenses(content: Any) -> list[Any] | None:
-    """``LicenseManager.licenses``（未割り当ての数を数えるためだけに読む。キーは保存しない）。"""
+    """``LicenseManager.licenses``（未割り当ての数を数えるためだけに読む。キーは保存しない）。
+
+    1 回の SOAP の呼び出し（プロパティの読み取り）で、途中で止められない。
+    """
     return list(content.licenseManager.licenses or [])
 
 
@@ -1868,8 +1944,9 @@ def tls_not_after(content: Any) -> datetime | None:
     """今の接続の相手（vCenter）の TLS の証明書の期限。読めなければ None。
 
     新しい接続は張らず、pyVmomi の接続の溜め（``SoapStubAdapter.pool``）にある接続のソケットから
-    DER を読む（検証を無効にした接続でも ``binary_form=True`` なら返る。vcsim で確かめた）。前に
-    負荷分散装置があれば、その装置の証明書になる。
+    DER を読む（検証を無効にした接続でも ``binary_form=True`` なら返る。vcsim で確かめた）。
+    TLS を終端する逆プロキシや負荷分散装置を通してつないでいると、読んだ証明書は vCenter のものでは
+    なく、その装置の証明書になる（``source: "tls_peer"`` は「接続の相手」の意味）。
     """
     from cryptography import x509
 
@@ -1904,9 +1981,12 @@ class VCenterRead:
     """vCenter のライセンスの割り当て（``vcenter.license``・``vcenter.licenses``）と TLS の証明書
     （``vcenter.certificate``）の読み取り。vCenter ごとに 1 回で、ホストの台数に依らない。
 
-    ``QueryAssignedLicenses`` は途中で止められないが、1 回だけなので、ホストごとに N 回呼ぶ時刻より
-    前に置く（止まったときの巻き添えは時刻だけ）。失敗は警告にして、そのキーを持ち越す。
-    割り当てが 0 件で返った回は、要素を消さずに持ち越す（権限で絞られた応答などで行を消さない）。
+    ライセンスの読み取りの実際の呼び出しは 3 つ（``licenseAssignmentManager`` の読み取り・
+    ``QueryAssignedLicenses``・未割り当ての数のための ``licenses`` の読み取り）で、どれも途中で止められない。
+    締め切りは呼ぶ前にだけ確かめる。vCenter ごとに 1 回なので、ホストごとに N 回呼ぶ時刻より前に置く
+    （止まったときの巻き添えは時刻だけ）。失敗は警告にして、そのキーを持ち越す。
+    割り当てが 0 件で返った回は、``vcenter.license`` を要素の無いまま観測したことにする。1 回目は前回の
+    値を持ち越し、2 回続いたら消すかは、前回の行を見られる保存の側（``hold_sudden_drops``）が決める。
     """
 
     query_licenses: Callable[[Any], list[Any]] = query_assigned_licenses
@@ -1920,6 +2000,8 @@ class VCenterRead:
 
     def read(self, content: Any, entities: Mapping[str, str], *, deadline: float) -> HostReadOutcome:
         values: dict[tuple[str, str], StateValue] = {}
+        # 値の無いまま観測したキー（割り当てが 0 件の回の vcenter.license）。
+        observed: set[str] = set()
         warnings: list[str] = []
         elements = 0
         if monotonic() >= deadline:
@@ -1948,6 +2030,8 @@ class VCenterRead:
         try:
             assignments = self.query_licenses(content)
         except Exception as exc:
+            # fault の本文（msg など）にはキーが入り得るので、型の名前だけを残す。
+            logger.info("license assignments unreadable error=%s", _fault_name(exc))
             warnings.append(
                 f"ライセンスの割り当てを読めませんでした（{_fault_name(exc)}）。前回の値を引き継ぎました。"
             )
@@ -1968,15 +2052,13 @@ class VCenterRead:
             summary = dict(reading.summary)
             summary["unassigned"] = self._unassigned(content, assigned_keys)
             values["vcenter.licenses", ""] = summary
-            if reading.values:
-                values.update(
-                    (("vcenter.license", element), value) for element, value in reading.values.items()
-                )
-                elements = len(reading.values)
-            else:
-                warnings.append(
-                    "ライセンスの割り当てが 0 件で返ったため、割り当ての値は前回の値を引き継ぎました。"
-                )
+            # 0 件の回も vcenter.license を観測したことにする（要素なし）。1 回目は前回の値を持ち越し、
+            # 2 回続いたら消すかは、前回の行を見られる保存の側（hold_sudden_drops）が決める。
+            observed.add("vcenter.license")
+            values.update(
+                (("vcenter.license", element), value) for element, value in reading.values.items()
+            )
+            elements = len(reading.values)
             if reading.summary["unreadable"]:
                 warnings.append(
                     f"期限を読めなかったライセンスの割り当てが {reading.summary['unreadable']} 件ありました"
@@ -1990,7 +2072,9 @@ class VCenterRead:
             if reading.summary["skipped"]:
                 logger.info("license assignments without entity id=%d", reading.summary["skipped"])
         patches = (
-            {VCENTER_MOID: HostPatch(frozenset(key for key, _ in values), values)} if values else {}
+            {VCENTER_MOID: HostPatch(frozenset({*(key for key, _ in values), *observed}), values)}
+            if values
+            else {}
         )
         return HostReadOutcome(
             patches=patches,
@@ -2053,6 +2137,8 @@ class ExpirationSample:
     property_keys: frozenset[str]
     assignments: int
     seconds: float
+    # 評価版の判定を実機で確かめるための集計（値は持たない。レビュー C）。
+    profile: LicensePropertyProfile = field(default_factory=LicensePropertyProfile)
 
 
 def read_expiration_rows(
@@ -2073,4 +2159,6 @@ def read_expiration_rows(
         instance_uuid=getattr(getattr(content, "about", None), "instanceUuid", None) or "",
         entity_types=entities,
     ).property_keys
-    return ExpirationSample(certificates, vcenter, keys, len(seen), monotonic() - started)
+    return ExpirationSample(
+        certificates, vcenter, keys, len(seen), monotonic() - started, license_property_profile(seen)
+    )

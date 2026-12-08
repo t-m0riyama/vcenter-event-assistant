@@ -38,6 +38,7 @@ from vcenter_event_assistant.collectors.entity_state import (
     apply_vcenter_read,
     is_vcenter_read,
     license_expiration,
+    license_property_profile,
     normalize_certificate_info,
     normalize_entity_states,
     normalize_license_assignments,
@@ -329,6 +330,35 @@ def test_license_expiration_reads_properties_defensively():
     assert license_expiration([[Obj(value=when), Obj(key=None, value=when)]]) == ("none", None)
 
 
+def test_license_with_only_hours_and_minutes_is_unreadable_not_perpetual():
+    """expirationDate が無く expirationHours・expirationMinutes だけがある形は「期限なし」にしない（レビュー B）。"""
+    only_relative = [[key_value("expirationHours", 500), key_value("expirationMinutes", 30000)]]
+    assert license_expiration(only_relative) == ("unreadable", None)
+    assert license_expiration([[key_value("expirationMinutes", 30000)]]) == ("unreadable", None)
+    # 実機では 3 つが並んで出る。expirationDate があればそれを使う。
+    when = datetime(2027, 1, 31, tzinfo=timezone.utc)
+    assert license_expiration(
+        [[key_value("expirationDate", when), key_value("expirationHours", 500),
+          key_value("expirationMinutes", 30000)]]
+    ) == ("date", when)
+    # 割り当て側に日付、ライセンス側に時間だけ、でも日付を使う。
+    assert license_expiration(
+        [[key_value("expirationDate", when)], [key_value("expirationHours", 500)]]
+    ) == ("date", when)
+    # 正規化では unreadable に数え、既存の「期限を読めなかった」の警告に乗る。
+    reading = normalize_license_assignments(
+        [assignment("host-1", "esx", properties=[key_value("expirationHours", 500),
+                                                 key_value("expirationMinutes", 30000)])],
+        instance_uuid="i",
+        entity_types={"host-1": "HostSystem"},
+    )
+    assert reading.values["host-1"]["expiration"] == "unreadable"
+    assert reading.summary["unreadable"] == 1
+    read, _ = vcenter_read([assignment("host-1", "esx", properties=[key_value("expirationHours", 500)])])
+    outcome = read.read(Obj(about=Obj(instanceUuid="i")), {"host-1": "HostSystem"}, deadline=float("inf"))
+    assert any("期限を読めなかった" in w for w in outcome.warnings)
+
+
 def test_license_assignments_are_normalized_per_entity_without_the_key():
     eval_until = NOW + timedelta(days=20)
     assignments = [
@@ -395,6 +425,41 @@ def test_license_assignments_dedupe_skip_and_limit():
     long_id = "x" * 300
     long = normalize_license_assignments([assignment(long_id, "esx")], instance_uuid="i", entity_types={})
     assert list(long.values) == ["x" * 200]
+
+
+def test_license_property_profile_counts_shapes_without_values():
+    """道具が評価版の判定を実機で確かめるための集計（レビュー C）。値そのものは持たない。"""
+    assignments = [
+        assignment("host-1", "esx01", info=license_info(
+            edition="eval", name="Evaluation Mode",
+            properties=[key_value("Evaluation", True), key_value("expirationDate", NOW),
+                        key_value("expirationHours", 500)],
+        )),
+        assignment("host-2", "esx02", info=license_info(
+            edition=" EVAL ", properties=[key_value("Evaluation", False)],
+        )),
+        assignment("instance", "vcsa", info=license_info(
+            edition="vc.evaluation.instance", properties=[key_value("Evaluation", "yes")],
+        ), properties=[key_value("expirationDate", "2027-01-01T00:00:00Z")]),
+        assignment("domain-c8", "cluster", info=license_info(edition="vsan.enterprise")),
+    ]
+    profile = license_property_profile(assignments)
+    # "eval" と一致（前後の空白と大文字小文字を無視）、それ以外、eval を含む（部分一致）。
+    assert (profile.edition_eval, profile.edition_other, profile.edition_contains_eval) == (2, 2, 3)
+    assert profile.property_types == {
+        "Evaluation": frozenset({"bool", "str"}),
+        "expirationDate": frozenset({"datetime", "str"}),
+        "expirationHours": frozenset({"int"}),
+    }
+    assert profile.property_sides == {
+        "Evaluation": frozenset({"license"}),
+        "expirationDate": frozenset({"assignment", "license"}),
+        "expirationHours": frozenset({"license"}),
+    }
+    assert dict(profile.evaluation_values) == {"true": 1, "false": 1, "type=str": 1}
+    text = repr(profile)
+    for secret in (SECRET_KEY, SECRET_LABEL, "vc.evaluation.instance", "vsan.enterprise", "esx01", "yes"):
+        assert secret not in text
 
 
 def test_license_value_summary_keeps_expiry_when_too_large():
@@ -510,14 +575,32 @@ def test_vcenter_read_failure_is_a_warning_and_carries_license_keys(caplog):
     patch = outcome.patches[VCENTER_MOID]
     assert patch.keys == frozenset({"vcenter.certificate"})
     assert any("ライセンス" in w and "NoPermission" in w for w in outcome.warnings)
+    # ログにも警告にも、ライセンスキー・ラベルの文字列が出ない（レビュー）。
+    assert caplog.records, "読み取りの失敗はログに残る"
+    assert all(SECRET_KEY not in r.getMessage() and SECRET_LABEL not in r.getMessage() for r in caplog.records)
+    assert SECRET_KEY not in caplog.text and SECRET_LABEL not in caplog.text
+    assert SECRET_KEY not in repr(outcome) and SECRET_LABEL not in repr(outcome)
 
 
-def test_vcenter_read_empty_assignments_carry_the_elements():
+def test_vcenter_read_failure_with_the_key_in_the_fault_does_not_log_the_key(caplog):
+    """fault の本文にキーが入っていても、ログと警告には型の名前しか出さない。"""
+    caplog.set_level(logging.DEBUG)
+    fault = vim.fault.InvalidLicense(licenseContent=SECRET_KEY)
+    fault.msg = f"bad key {SECRET_KEY}"
+    read, _ = vcenter_read(error=fault, licenses=[license_info()])
+    outcome = read.read(Obj(about=Obj(instanceUuid="i")), {}, deadline=float("inf"))
+    assert any("InvalidLicense" in w for w in outcome.warnings)
+    assert SECRET_KEY not in caplog.text and SECRET_KEY not in repr(outcome)
+
+
+def test_vcenter_read_empty_assignments_observe_the_license_key_without_elements():
+    """0 件の回は vcenter.license を観測したことにし（要素なし）、1 回持ち越すかは保存の側が決める（レビュー E）。"""
     read, _ = vcenter_read([])
     outcome = read.read(Obj(about=Obj(instanceUuid="i")), {}, deadline=float("inf"))
     patch = outcome.patches[VCENTER_MOID]
-    assert "vcenter.license" not in patch.keys and "vcenter.licenses" in patch.keys
-    assert any("0 件" in w for w in outcome.warnings)
+    assert {"vcenter.license", "vcenter.licenses"} <= patch.keys
+    assert not [key for key, _ in patch.values if key == "vcenter.license"]
+    assert patch.values["vcenter.licenses", ""]["assignments"] == 0
 
 
 def test_vcenter_read_without_tls_certificate_carries_it_with_a_warning():

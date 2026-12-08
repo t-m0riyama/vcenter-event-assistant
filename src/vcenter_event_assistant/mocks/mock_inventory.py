@@ -285,8 +285,12 @@ def mock_host_time(*, drifting: bool) -> dict[tuple[str, str], StateValue]:
 MOCK_CERTIFICATE_GOOD = "2035-01-01T00:00:00Z"
 MOCK_CERTIFICATE_EXPIRED = "2026-01-15T00:00:00Z"
 MOCK_VCENTER_CERTIFICATE = "2031-06-30T00:00:00Z"
-# 評価版のライセンスの残りの日数（読んだ日の 0 時から数える。既定の 30 日以内なので「期限が近い」に出る）。
+# 評価版のライセンスの残りの日数（基準の日の 0 時から数える。既定の 30 日以内なので「期限が近い」に出る）。
 MOCK_EVALUATION_DAYS = 20
+# 評価版の期限の基準（プロセスを起動した日の UTC の 0 時）。読んだ時刻から決めると、回の間に UTC の 0 時が
+# 入ったときに期限が 1 日ずれて変化の行ができる（シードとその後のモックの収集も同じ基準を使う）。
+# 同じプロセスの中では毎回同じ値になる。再起動すると基準が進み、日が変わっていれば変化が 1 つできる。
+MOCK_LICENSE_ANCHOR = utcnow().astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
 def mock_host_certificate(*, expired: bool) -> dict[tuple[str, str], StateValue]:
@@ -300,14 +304,16 @@ def mock_host_certificate(*, expired: bool) -> dict[tuple[str, str], StateValue]
 
 
 def mock_vcenter_entity(
-    now: datetime, hosts: list[tuple[str, str]], vcenter_name: str
+    hosts: list[tuple[str, str]], vcenter_name: str, *, license_anchor: datetime | None = None
 ) -> ObservedEntity:
     """vCenter 単位の対象（ライセンスと TLS の証明書。VCenterRead と同じ形）。
 
-    vCenter は期限の無いライセンス、1 台目のホストは評価版（読んだ日の 0 時 + 20 日で切れる）。
-    評価版の期限は日が変わるまで同じ値なので、30 分ごとの回では変化の行を作らない。
+    vCenter は期限の無いライセンス、1 台目のホストは評価版（基準の日の 0 時 + 20 日で切れる）。
+    基準は ``license_anchor``（省くと ``MOCK_LICENSE_ANCHOR``）で、読んだ時刻には依らないので、
+    UTC の 0 時をまたぐ回でも変化の行を作らない。
     """
-    day = now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    anchor = license_anchor if license_anchor is not None else MOCK_LICENSE_ANCHOR
+    day = anchor.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     licenses: dict[tuple[str, str], StateValue] = {
         ("vcenter.license", MOCK_INSTANCE_UUID): {
             "license_name": "VMware vCenter Server Standard",
@@ -384,8 +390,11 @@ def mock_entity_states(
     *,
     observation: InventoryObservation,
     vcenter_name: str = "",
+    license_anchor: datetime | None = None,
 ) -> EntityStateObservation:
     """関係のモックと同じ VM とホストの状態を返す。
+
+    ``license_anchor`` は評価版のライセンスの期限の基準（省くとプロセスの起動の日。``mock_vcenter_entity``）。
 
     通常は 30 分ごとに 2 台目の VM の電源とスナップショットの数、1 台目のホストのファンの状態
     （緑と黄）が入れ替わる（変化の行が入る）。2 台目のホストはセンサーの情報を返さない。
@@ -441,6 +450,6 @@ def mock_entity_states(
         for moid, obj in observation.objects.items()
         if obj.entity_type == "HostSystem"
     ]
-    result.entities[VCENTER_MOID] = mock_vcenter_entity(now, hosts, vcenter_name)
+    result.entities[VCENTER_MOID] = mock_vcenter_entity(hosts, vcenter_name, license_anchor=license_anchor)
     result.observed_at = utcnow()
     return result

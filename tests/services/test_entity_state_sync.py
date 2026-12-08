@@ -580,12 +580,13 @@ def test_mock_states_follow_the_relation_targets_and_normalized_shapes():
         if obj.entity_type in {"VirtualMachine", "HostSystem", "Datastore"}
     } | {reader_module.VCENTER_MOID}
     later = mock_entity_states(T0 + timedelta(minutes=30), observation=relations)
-    # vCenter の値は 30 分では変わらない（評価版の期限は読んだ日の 0 時 + 20 日）。
+    # vCenter の値は 30 分では変わらない（評価版の期限は基準の日の 0 時 + 20 日）。
     vc = observation.entities[reader_module.VCENTER_MOID]
     assert vc.values == later.entities[reader_module.VCENTER_MOID].values
-    dated = [v for (key, _), v in vc.values.items() if key == "vcenter.license" and v["expires_at"]]
-    assert [v["expires_at"] for v in dated] == ["2026-12-28T00:00:00Z"]
     assert all("license_key" not in v and "licenseKey" not in v for v in vc.values.values())
+    anchored = mock_entity_states(T0, observation=relations, license_anchor=T0).entities[reader_module.VCENTER_MOID]
+    dated = [v for (key, _), v in anchored.values.items() if key == "vcenter.license" and v["expires_at"]]
+    assert [v["expires_at"] for v in dated] == ["2026-12-28T00:00:00Z"]
     off = later.entities["vm-mock-02"].values
     assert off["vm.power", ""] == {"power_state": "poweredOff"}
     assert off["vm.heartbeat", ""] == {"status": None, "reason": "powered_off"}
@@ -600,6 +601,26 @@ def test_mock_states_follow_the_relation_targets_and_normalized_shapes():
         assert stopped["vm.power", ""] == {"power_state": "poweredOn"}
         assert stopped["vm.tools", ""] == {"running": "guestToolsNotRunning", "version": "guestToolsCurrent", "reason": None}
         assert stopped["vm.heartbeat", ""] == {"status": "gray", "reason": None}
+
+
+def test_mock_license_expiry_does_not_move_across_utc_midnight():
+    """読んだ時刻の間に UTC の 0 時が入っても、評価版の期限は同じ（レビュー A）。
+
+    期限を「読んだ日の 0 時 + 20 日」にしていたので、23:50 と 00:20 の回で 1 日ずれ、
+    変化の行が増えてシードのテストが落ちていた。
+    """
+    before = datetime(2026, 12, 8, 23, 50, tzinfo=timezone.utc)
+    after = before + timedelta(minutes=30)
+    relations = mock_inventory(before)
+    first = mock_entity_states(before, observation=relations).entities[reader_module.VCENTER_MOID]
+    second = mock_entity_states(after, observation=relations).entities[reader_module.VCENTER_MOID]
+    assert first.values == second.values
+    # 基準を渡せば、読んだ時刻に依らずその日から決まる。
+    pinned = [
+        mock_entity_states(at, observation=relations, license_anchor=before).entities[reader_module.VCENTER_MOID]
+        for at in (before, after, after + timedelta(days=3))
+    ]
+    assert pinned[0].values == pinned[1].values == pinned[2].values
 
 
 async def test_state_reply_past_its_share_inside_the_deadline_is_saved_with_a_warning(monkeypatch):

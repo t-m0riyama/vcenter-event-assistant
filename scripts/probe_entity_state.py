@@ -9,7 +9,9 @@ NTP サーバーの名前は出さない。
 Issue #565 の 2 つ目で、``--expirations`` でホストの証明書・ライセンスの割り当て・vCenter の TLS の
 証明書を本体と同じ読み取り（HostCertificateRead・VCenterRead）で読み、台数・残りの日数の分布・status の
 分布・割り当ての件数・properties のキーの名前・時間を足した（3.9 節）。ライセンスキーとライセンスの
-名前は出さない。
+名前は出さない。評価版の判定を実機で確かめるため、editionKey の分布（eval と一致・それ以外・eval を含む
+の件数）、properties のキーごとの値の型の名前とどちらの側にあるか、Evaluation の真偽の件数も出す
+（editionKey と properties の値そのものは出さない）。
 - 本体のチェックアウト（.env と DB があるところ）を作業ディレクトリにして動かす。
 - vCenter にもアプリの DB にも書き込まない（DB は読み取り専用で開く）。
 - 対象の名前、moid、スナップショットの名前、ホスト名、センサーの名前は出さない。値は既知の
@@ -48,6 +50,7 @@ from vcenter_event_assistant.collectors.entity_state import (
     ExpirationSample,
     is_non_hardware_sensor_type,
     HostReadOutcome,
+    LicensePropertyProfile,
     normalize_health_runtime,
     read_expiration_rows,
     read_health_rows,
@@ -910,6 +913,7 @@ def report_expirations(label: str, result: ExpirationSample, *, now: datetime) -
     keys = sorted(result.property_keys)
     shown = ",".join(key[:_PROPERTY_KEY_CHARS] for key in keys[:_MAX_PROPERTY_KEYS])
     print(f"{label} license property_keys count={len(keys)} names={shown or '-'}")
+    report_license_profile(label, result.profile)
     certificate = found.get(("vcenter.certificate", ""))
     vc_left = _days_left(certificate.get("not_after"), now) if certificate else None
     print(
@@ -919,6 +923,32 @@ def report_expirations(label: str, result: ExpirationSample, *, now: datetime) -
     # 本体の警告は件数と例外の型の名前だけで、名前を含まない。
     for warning in (*certificates.warnings, *result.vcenter.warnings):
         print(f"{label} expirations warning {warning}")
+
+
+def report_license_profile(label: str, profile: LicensePropertyProfile) -> None:
+    """評価版の判定（editionKey が eval か）を実機で確かめるための集計を出す（レビュー C）。
+
+    editionKey と properties の値そのものは出さない。出すのは件数・キーの名前・値の型の名前・
+    キーが割り当て（assignment）とライセンス（license）のどちらの側にあったか、Evaluation の真偽の件数。
+    """
+    print(
+        f"{label} license edition eval={profile.edition_eval} other={profile.edition_other}"
+        f" contains_eval={profile.edition_contains_eval}"
+    )
+    for key in sorted(profile.property_types)[:_MAX_PROPERTY_KEYS]:
+        types = ",".join(sorted(name[:_PROPERTY_KEY_CHARS] for name in profile.property_types[key]))
+        sides = ",".join(sorted(profile.property_sides.get(key, ())))
+        print(f"{label} license property name={key[:_PROPERTY_KEY_CHARS]} types={types} sides={sides or '-'}")
+    values = profile.evaluation_values
+    others = ",".join(
+        f"{name.removeprefix('type=')[:_PROPERTY_KEY_CHARS]}:{count}"
+        for name, count in sorted(values.items())
+        if name.startswith("type=")
+    )
+    print(
+        f"{label} license property_evaluation true={values.get('true', 0)} false={values.get('false', 0)}"
+        f" other_types={others or '-'}"
+    )
 
 
 def sample_expirations(content: Any, label: str, hosts: list[str]) -> ExpirationSample:

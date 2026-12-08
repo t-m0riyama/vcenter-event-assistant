@@ -651,6 +651,12 @@ DROP_GUARDED_KEYS: Mapping[str, str] = {
     "host.hardware_status": "host.sensors",
 }
 DROP_GUARD_MIN_ELEMENTS = 10
+# 要素が 0 件になったとき、1 回だけ前回の値を持ち越すキーと、印（held）を残す要素の無いキー
+# （Issue #565 の 2 つ目のレビュー E）。ライセンスの割り当ては数が少ないので、半分未満の規則ではなく
+# 0 件だけを見る。応答の一時的な欠けで割り当ての行と removed を作らず、2 回続いたら消す。
+ZERO_GUARDED_KEYS: Mapping[str, str] = {
+    "vcenter.license": "vcenter.licenses",
+}
 
 
 async def hold_sudden_drops(
@@ -662,13 +668,16 @@ async def hold_sudden_drops(
     次の回も半分未満なら、そのまま記録する（消えた要素は removed か要約の行になる）。移行は足さない。
     「2 回続けて」は、そのキーを観測できた回の続きで判定する。間にセンサーを読めずに持ち越した回
     （``host.sensors`` も持ち越し）が挟まっても、印は消えずに残る。
+    ``ZERO_GUARDED_KEYS``（ライセンスの割り当て）は、半分未満ではなく 0 件になったときに同じ扱いをする
+    （印は ``vcenter.licenses`` の ``held``）。
     """
     table = InventoryEntityState.__table__
+    guarded = {**DROP_GUARDED_KEYS, **ZERO_GUARDED_KEYS}
     counts = {
         (moid, key): count
         for moid, key, count in await session.execute(
             select(table.c.moid, table.c.key, func.count())
-            .where(table.c.vcenter_id == vcenter_id, table.c.key.in_(list(DROP_GUARDED_KEYS)))
+            .where(table.c.vcenter_id == vcenter_id, table.c.key.in_(list(guarded)))
             .group_by(table.c.moid, table.c.key)
         )
     }
@@ -678,7 +687,7 @@ async def hold_sudden_drops(
     for moid, value in await session.execute(
         select(table.c.moid, table.c.value).where(
             table.c.vcenter_id == vcenter_id,
-            table.c.key.in_(set(DROP_GUARDED_KEYS.values())),
+            table.c.key.in_(set(guarded.values())),
         )
     ):
         held = value.get("held") if isinstance(value, dict) else None
@@ -686,17 +695,20 @@ async def hold_sudden_drops(
             held_before[moid] = {str(key) for key in held}
 
     hosts: set[str] = set()
+    zero_held = False
     for moid, entity in observation.entities.items():
-        for key, marker in DROP_GUARDED_KEYS.items():
+        for key, marker in guarded.items():
             old = counts.get((moid, key), 0)
+            zero_rule = key in ZERO_GUARDED_KEYS
             if (
-                old < DROP_GUARD_MIN_ELEMENTS
+                old < (1 if zero_rule else DROP_GUARD_MIN_ELEMENTS)
                 or key in entity.carry_over
                 or (marker, "") not in entity.values
             ):
                 continue
             elements = [value_key for value_key in entity.values if value_key[0] == key]
-            if len(elements) * 2 >= old or key in held_before.get(moid, set()):
+            dropped = not elements if zero_rule else len(elements) * 2 < old
+            if not dropped or key in held_before.get(moid, set()):
                 continue
             for value_key in elements:
                 del entity.values[value_key]
@@ -707,7 +719,15 @@ async def hold_sudden_drops(
                 **summary,
                 "held": sorted({*(held if isinstance(held, list) else []), key}),
             }
-            hosts.add(moid)
+            if zero_rule:
+                zero_held = True
+            else:
+                hosts.add(moid)
+    if zero_held:
+        observation.warnings.append(
+            "ライセンスの割り当てが 0 件で返ったため、今回は前回の値を引き継ぎました"
+            "（次の回も 0 件なら割り当ての記録を消します）。"
+        )
     if hosts:
         observation.warnings.append(
             f"センサーやハードウェアの状態の要素が前回の半分未満に減ったホストが {len(hosts)} 台あり、"
