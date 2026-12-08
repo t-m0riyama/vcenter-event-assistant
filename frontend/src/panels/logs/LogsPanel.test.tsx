@@ -81,11 +81,14 @@ describe('LogsPanel', () => {
       const { requests } = renderPatterns()
       await screen.findByText('Storage error')
       expect(screen.getByRole('button', { name: '一覧' })).toHaveAttribute('aria-pressed', 'true')
+      // 認証が無効（既定のコンテキスト）なら、一覧のログの行には「インシデントに追加」が出る（Issue #548）。
+      // 本文を閉じた行の中にあるので hidden も数える。
+      expect(screen.getAllByRole('button', { name: 'インシデントに追加', hidden: true }).length).toBeGreaterThan(0)
       fireEvent.change(screen.getByLabelText('vCenter'), { target: { value: '' } })
       fireEvent.click(screen.getByRole('button', { name: '型ごと' }))
       const template = await screen.findByRole('button', { name: pattern.template })
-      // インシデントへの追加はログの行だけに付け、型の行には付けない（Issue #548）。
-      expect(screen.queryByRole('button', { name: 'インシデントに追加' })).not.toBeInTheDocument()
+      // 型の行には付けない。
+      expect(screen.queryByRole('button', { name: 'インシデントに追加', hidden: true })).not.toBeInTheDocument()
       const tr = template.closest('tr')
       const utcFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'medium', timeZone: 'UTC' })
       const timestamps = ['2026-03-22T00:10:00Z', '2026-03-22T00:15:00Z', '2026-03-21T00:00:00Z']
@@ -779,7 +782,7 @@ describe('ログの行をインシデントに追加する（Issue #548）', () 
 
   function renderLogs(role: Role = 'operator', linkResponse: () => unknown = () => ({
     added: 1, results: [{ id: 2, result: 'added', link_id: 9 }],
-  })) {
+  }), items: unknown[] = [first, second]) {
     HTMLDialogElement.prototype.showModal ??= function showModal(this: HTMLDialogElement) { this.open = true }
     localStorage.setItem('vea.displayTimeZone', 'UTC')
     const posts: { path: string; body: unknown }[] = []
@@ -794,7 +797,7 @@ describe('ログの行をインシデントに追加する（Issue #548）', () 
         }
         return response(INCIDENT_LIST)
       }
-      return response({ items: [first, second], total: 2 })
+      return response({ items, total: items.length })
     })
     vi.stubGlobal('fetch', fetchMock)
     const roles: Role[] = ['viewer', 'operator', 'admin']
@@ -867,6 +870,35 @@ describe('ログの行をインシデントに追加する（Issue #548）', () 
     const dialog = within(screen.getByRole('dialog', { name: 'インシデントに追加' }))
     await chooseIncident(dialog)
     expect(await dialog.findByText('1 件は紐付けの上限を超えています')).toBeVisible()
+  })
+
+  it('要約は、発生時刻未解析を一覧と同じ言い方で添え、先頭の空の行を飛ばし、絵文字の途中で切らず、本文を双方向の制御文字から囲う', async () => {
+    const head = `${'あ'.repeat(78)}😀`
+    renderLogs('operator', undefined, [
+      { ...row, id: 3, host: 'blank-head', occurred_at: null, message: '\n  \n実際の本文\n続き' },
+      { ...row, id: 4, host: 'emoji-edge', message: `${head}後ろの文字` },
+      { ...row, id: 5, host: 'bidi', message: '‮abc' },
+    ])
+    const open = async (host: string) => {
+      const tr = within((await screen.findByText(host)).closest('tr')!)
+      fireEvent.click(tr.getByRole('button', { name: 'インシデントに追加', hidden: true }))
+      const dialog = within(screen.getByRole('dialog', { name: 'インシデントに追加' }))
+      return { tr, dialog }
+    }
+    const blank = await open('blank-head')
+    // 行の本文の見出しも、空の行ではなく最初の中身のある行を出す。
+    expect(blank.tr.getByText('実際の本文', { selector: 'summary' })).toBeInTheDocument()
+    expect(blank.dialog.getByText(/blank-head/)).toHaveTextContent('発生時刻未解析（取得時刻）')
+    expect(blank.dialog.getByText('実際の本文', { selector: 'bdi' })).toBeVisible()
+    fireEvent.click(blank.dialog.getByRole('button', { name: 'キャンセル' }))
+
+    const emoji = await open('emoji-edge')
+    // 80 文字に収める（79 文字＋…）。79 文字目の絵文字を分断しない。
+    expect(emoji.dialog.getByText(`${head}…`, { selector: 'bdi' })).toBeVisible()
+    fireEvent.click(emoji.dialog.getByRole('button', { name: 'キャンセル' }))
+
+    const bidi = await open('bidi')
+    expect(bidi.dialog.getByText('‮abc', { selector: 'bdi', normalizer: (text) => text })).toBeVisible()
   })
 
   it('viewer には出さない', async () => {

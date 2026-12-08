@@ -227,7 +227,7 @@ function IncidentListView({ active, onOpen, onFilter }: {
                 <td>{item.assignee || '—'}</td>
                 <td>{item.started_at ? formatIsoInTimeZone(item.started_at, timeZone) : '—'}</td>
                 <td>{formatIsoInTimeZone(item.updated_at, timeZone)}</td>
-                <td>イベント {item.event_count} / 通知 {item.alert_count} / ログ {item.log_count} / スナップショット {item.snapshot_count}</td>
+                <td><LinkCounts counts={[['イベント', item.event_count], ['通知', item.alert_count], ['ログ', item.log_count], ['スナップショット', item.snapshot_count]]} /></td>
               </tr>
             ))}</tbody>
           </table>
@@ -239,6 +239,16 @@ function IncidentListView({ active, onOpen, onFilter }: {
       </ListState>
     </>
   )
+}
+
+/** 紐付けの件数。種類ごとの「名前 件数」の途中では折り返さず、区切りの間でだけ折り返す。 */
+function LinkCounts({ counts }: { counts: readonly (readonly [string, number])[] }) {
+  return counts.map(([label, count], index) => (
+    <span key={label}>
+      <span className="incident-link-count">{label} {count}{index < counts.length - 1 && ' /'}</span>
+      {index < counts.length - 1 && ' '}
+    </span>
+  ))
 }
 
 function IncidentDetailView({ ref, id, active, canRunDiagnostics, onBack, onOpenSnapshot, onDiagnosticDialog }: {

@@ -12,6 +12,7 @@ import { utcIsoToZonedLocalDateTimeInput, zonedLocalDateTimeToUtcIso } from '../
 import { severityLabel } from '../../events/severityLabels'
 import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import { logsAroundEvent } from '../../routing/correlationRange'
+import { logHeadline } from '../../utils/logText'
 import { timelineEntryHash } from '../../routing/timelineHash'
 import { toErrorMessage } from '../../utils/errors'
 import { TimelineExportControls } from '../timeline/TimelineExportControls'
@@ -314,10 +315,10 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
             <strong>{log.host}</strong>
             <div className="hint">
               {[
-                `${format(log.effective_at)}${log.occurred_at ? '' : '（発生時刻未解析のため取得時刻）'}`,
+                `${format(log.effective_at)}${log.occurred_at ? '' : ' 発生時刻未解析（取得時刻）'}`,
                 log.vcenter_name,
                 log.log_kind,
-              ].join(' ・ ')}
+              ].filter(Boolean).join(' ・ ')}
             </div>
             <div className="incident-actions"><SeverityBadge severity={log.severity} /></div>
             <LogMessage message={log.message} />
@@ -325,7 +326,7 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
             <div className="incident-actions">
               {log.source_exists
                 ? <a className="timeline-link" href={logsAroundEvent(log.vcenter_id, log.effective_at)}>前後 5 分のログ</a>
-                : <span className="hint">元のログは削除済み</span>}
+                : <span className="hint">元のログは削除されています</span>}
               {canWrite && unlink('logs', log.id)}
             </div>
           </li>
@@ -378,13 +379,17 @@ function Records({ empty, children }: { empty: string; children: ReactNode[] }) 
 
 const LOG_SUMMARY_LENGTH = 160
 
-/** ログの本文。1 行で短ければそのまま出し、長いか複数行なら 1 行目だけを見せて、開くと全文を読める（ログのタブと同じ 160 文字）。 */
+/**
+ * ログの本文。1 行で短ければそのまま出し、長いか複数行なら最初の中身のある行だけを見せて、開くと全文を読める
+ * （ログのタブと同じ 160 文字）。見出しは `<bdi>` で囲い、本文の双方向の制御文字が周りの文字の並びを変えないようにする。
+ */
 function LogMessage({ message }: { message: string }) {
-  const firstLine = message.split('\n')[0]
-  if (firstLine === message && message.length <= LOG_SUMMARY_LENGTH) return <p className="incident-text">{message}</p>
+  if (!message.includes('\n') && message.trim() !== '' && Array.from(message).length <= LOG_SUMMARY_LENGTH) {
+    return <p className="incident-text"><bdi>{message}</bdi></p>
+  }
   return (
     <details className="incident-log-message">
-      <summary>{firstLine.slice(0, LOG_SUMMARY_LENGTH)}</summary>
+      <summary><bdi>{logHeadline(message, LOG_SUMMARY_LENGTH)}</bdi></summary>
       <pre>{message}</pre>
     </details>
   )

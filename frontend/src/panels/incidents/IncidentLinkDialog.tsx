@@ -33,7 +33,8 @@ type LinkSelection = {
   /** まとめて追加を送り終えたら（成功・途中の失敗とも。1 件目で失敗したときは呼ばない）。呼び出し側の選択を空にする。 */
   onSubmitted?: () => void
   notice?: string
-  selectionSummary?: string
+  /** 選んだ行の要約。ログの本文のように利用者の文字を含むときは、その部分を `<bdi>` で囲って渡す。 */
+  selectionSummary?: ReactNode
   draftTitle?: string
   createOnly?: boolean
   /** 詳細に移った場合は true を返し、ダイアログの結果表示を省く。 */

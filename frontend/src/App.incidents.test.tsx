@@ -1051,13 +1051,15 @@ describe('App のインシデント画面', () => {
       expect(first.queryByText(/保存時に切り詰め/)).toBeNull()
 
       const second = logItem('demo-esxi-02')
-      expect(second.getByText(/取得時刻/)).toBeVisible()
+      // 取得時刻の添え書きは、ログのタブの一覧と同じ言い方にする。
+      expect(second.getByText(/発生時刻未解析（取得時刻）/)).toBeVisible()
       expect(second.getByText('警告')).toBeVisible()
       // 長い本文は 1 行目だけを見せ、開くと全文を読める。
-      expect(second.getByText('管理サービスが応答しません', { selector: 'summary' })).toBeVisible()
+      expect(second.getByText('管理サービスが応答しません', { selector: 'summary bdi' })).toBeVisible()
       expect(second.getByText(/詳細な行/, { selector: 'pre' }).textContent).toBe(removed.message)
       expect(second.getByText('本文は保存時に切り詰めました（2,000 文字まで）')).toBeVisible()
-      expect(second.getByText('元のログは削除済み')).toBeVisible()
+      // 元の行が消えたときの文末は、イベント・通知の「元の行は削除されています」にそろえる。
+      expect(second.getByText('元のログは削除されています')).toBeVisible()
       expect(second.queryByRole('link', { name: '前後 5 分のログ' })).toBeNull()
 
       expect(logsList().queryAllByRole('button', { name: '外す' })).toHaveLength(role === 'viewer' ? 0 : 2)
@@ -1080,6 +1082,36 @@ describe('App のインシデント画面', () => {
       await waitFor(() => expect(logsList().queryByText('demo-esxi-01')).toBeNull())
       expect(logsList().getByText('demo-esxi-02')).toBeVisible()
       expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'DELETE').map(([url]) => String(url))).toEqual([`${detailPath}/logs/5`])
+    })
+
+    it('vCenter の名前やログ種別が空なら、区切りを重ねない', async () => {
+      const [kept] = INCIDENT_LOG_LINKS
+      latest = { ...INCIDENT_DETAIL, logs: [{ ...kept, vcenter_name: '', log_kind: '' }] }
+      renderApp()
+      await screen.findByRole('heading', { name: INCIDENT_TITLE })
+      const time = formatIsoInTimeZone(kept.effective_at, 'Asia/Tokyo')
+      expect(logItem('demo-esxi-01').getByText(time).textContent).toBe(time)
+    })
+
+    it('本文の先頭の空の行を飛ばし、絵文字の途中で切らずに、双方向の制御文字を囲って出す', async () => {
+      const [kept] = INCIDENT_LOG_LINKS
+      const head = `${'あ'.repeat(159)}😀`
+      latest = {
+        ...INCIDENT_DETAIL,
+        logs: [
+          { ...kept, id: 11, host: 'blank-head', message: '\n   \n実際の本文\n続き' },
+          { ...kept, id: 12, host: 'emoji-edge', message: `${head}後ろ` },
+          { ...kept, id: 13, host: 'only-blank', message: '\n  \n' },
+          { ...kept, id: 14, host: 'bidi', message: '‮abc\ndef' },
+        ],
+      }
+      renderApp()
+      await screen.findByRole('heading', { name: INCIDENT_TITLE })
+      expect(logItem('blank-head').getByText('実際の本文', { selector: 'summary bdi' })).toBeVisible()
+      // 160 文字目の絵文字を分断しない（サロゲートの片割れを残さない）。
+      expect(logItem('emoji-edge').getByText(head, { selector: 'summary bdi' })).toBeVisible()
+      expect(logItem('only-blank').getByText('（本文なし）', { selector: 'summary bdi' })).toBeVisible()
+      expect(logItem('bidi').getByText('‮abc', { selector: 'summary bdi', normalizer: (text) => text })).toBeVisible()
     })
 
     it('0 件なら、その旨を出す', async () => {

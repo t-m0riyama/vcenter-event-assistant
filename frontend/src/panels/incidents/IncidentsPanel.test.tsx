@@ -83,6 +83,9 @@ describe('インシデントの一覧の状態', () => {
     render(panel())
     const tr = (await screen.findByRole('link', { name: INCIDENT_TITLE })).closest('tr')!
     expect(tr).toHaveTextContent('イベント 2 / 通知 1 / ログ 3 / スナップショット 0')
+    // 狭い幅では区切りの間でだけ折り返す（「ログ」と「3」を別の行に分けない）。種類ごとに 1 つのまとまりで出す。
+    expect(['イベント 2 /', '通知 1 /', 'ログ 3 /', 'スナップショット 0'].map((text) => within(tr).getByText(text).className))
+      .toEqual(Array(4).fill('incident-link-count'))
   })
 
   it('状態を変えた取得が失敗したら前の一覧を消し、件数を出さない', async () => {

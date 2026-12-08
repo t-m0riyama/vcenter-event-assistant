@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { z } from 'zod'
 import { ApiError, apiGet, prepareBrowserRequest, waitForRetryAfter } from '../../api'
 import { SeverityBadge } from '../../components/badges'
@@ -16,6 +16,7 @@ import { EMPTY_ZONED_RANGE_PARTS, zonedRangePartsFromUtcIsoEndpoints, zonedRange
 import { resolveEventApiRange } from '../../datetime/graphRange'
 import { correlationHash, readCorrelationRange, type CorrelationRange } from '../../routing/correlationRange'
 import { toErrorMessage } from '../../utils/errors'
+import { logHeadline } from '../../utils/logText'
 import { useAuth } from '../../auth/useAuth'
 import { IncidentLinkButton, IncidentLinkDialogProvider } from '../incidents/IncidentLinkDialog'
 import { LogPatternsTable } from './LogPatternsTable'
@@ -388,7 +389,7 @@ export function LogsPanel({ onError, active = true }: { onError: (message: strin
         {data.items.map((r) => <tr key={r.id}>
           <td>{formatIsoInTimeZone(r.effective_at, timeZone)}{!r.occurred_at && <small>発生時刻未解析（取得時刻）</small>}</td>
           <td>{r.host}<small>{r.source_id}</small></td><td>{r.log_kind}</td><td><SeverityBadge severity={r.severity} /></td>
-          <td><details><summary>{r.message.split('\n')[0].slice(0, 160)}</summary><pre>{r.message}</pre><small>世代: {r.file_generation} / バイト位置: {r.byte_offset}</small><p className="logs-panel__row-links"><a className="timeline-link" href={correlationHash('events', { vcenterId: r.vcenter_id, from: new Date(Date.parse(r.effective_at) - 300_000).toISOString(), to: new Date(Date.parse(r.effective_at) + 300_000).toISOString() })}>前後5分のイベント</a>
+          <td><details><summary>{logHeadline(r.message, 160)}</summary><pre>{r.message}</pre><small>世代: {r.file_generation} / バイト位置: {r.byte_offset}</small><p className="logs-panel__row-links"><a className="timeline-link" href={correlationHash('events', { vcenterId: r.vcenter_id, from: new Date(Date.parse(r.effective_at) - 300_000).toISOString(), to: new Date(Date.parse(r.effective_at) + 300_000).toISOString() })}>前後5分のイベント</a>
             {/* 閉じた行の高さを変えないよう、本文を開いた中に置く。時刻の確認には effective_at を送る（Issue #548）。 */}
             {canLink && <IncidentLinkButton compact source={{ kind: 'logs', items: [{ id: r.id, occurred_at: r.effective_at }] }} selectionSummary={logSelectionSummary(r, timeZone)} />}
           </p></details></td>
@@ -403,9 +404,8 @@ export function LogsPanel({ onError, active = true }: { onError: (message: strin
 /**
  * ダイアログに出す、押したログの要約。同じ本文のログが続くことが多いので、時刻・接続先・種別で見分ける。
  */
-function logSelectionSummary(row: LogPage['items'][number], timeZone: string): string {
-  const time = `${formatIsoInTimeZone(row.effective_at, timeZone)}${row.occurred_at ? '' : '（取得時刻）'}`
-  const firstLine = row.message.split('\n')[0]
-  const text = firstLine.length > 80 ? `${firstLine.slice(0, 79)}…` : firstLine
-  return `追加するログ: ${time} ・ ${row.host}（${row.source_id}）・ ${row.log_kind} ・ ${text}`
+function logSelectionSummary(row: LogPage['items'][number], timeZone: string): ReactNode {
+  const time = `${formatIsoInTimeZone(row.effective_at, timeZone)}${row.occurred_at ? '' : ' 発生時刻未解析（取得時刻）'}`
+  // 本文は <bdi> で囲い、双方向の制御文字が前の時刻やホストの並びを変えないようにする。
+  return <>追加するログ: {time} ・ {row.host}（{row.source_id}）・ {row.log_kind} ・ <bdi>{logHeadline(row.message, 80, true)}</bdi></>
 }

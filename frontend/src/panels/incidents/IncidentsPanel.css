@@ -91,7 +91,10 @@
   overflow-wrap: anywhere;
 }
 
-/* ログのタブの本文（.logs-panel pre）にそろえる。ログのタブの CSS はこの画面では読まれない。 */
+/*
+ * 見た目（文字の大きさ・余白・角・地の色・折り返し）はログのタブの本文（.logs-panel pre）にそろえる。ログのタブの CSS は
+ * この画面では読まれない。高さの上限だけは、詳細に何件も並ぶので、ログのタブ（32rem）より低い 18rem にする。
+ */
 .incident-log-message > pre {
   font-size: var(--font-size-footnote);
   margin-block: var(--spacing-2) 0;
@@ -102,6 +105,11 @@
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* 一覧の紐付けの件数は、種類ごと（「ログ 3 /」）の途中で折り返さない。 */
+.incident-link-count {
+  white-space: nowrap;
 }
 
 .incident-list-title,
