@@ -21,7 +21,15 @@ const endMs = (item: IncidentTimelineViewItem) => parseApiUtcInstantMs(item.end_
 
 /** まとめる単位（サーバーの merge_key に近いもの）。窓がずれて先頭が替わった行を見分けるのに使う。 */
 const groupKey = (item: IncidentTimelineViewItem) =>
-  JSON.stringify([item.kind, item.title, item.level, item.entity_name ?? null, item.vcenter_id ?? null])
+  // 同じ名前の対象が同じ vCenter に 2 つあっても取り違えないよう、moid も入れる（サーバーも moid でまとめる）。
+  JSON.stringify([
+    item.kind,
+    item.title,
+    item.level,
+    item.ref.entity_moid ?? null,
+    item.entity_name ?? null,
+    item.vcenter_id ?? null,
+  ])
 
 /**
  * 表示中の結果 `previous` に対して、裏に読んだ `next` に新しい出来事があるか、何件かを調べる。
