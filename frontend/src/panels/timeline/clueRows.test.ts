@@ -126,6 +126,10 @@ describe('clueRows', () => {
       primary: [own, otherMember], related: [sameHostInPeriod, secondHostInPeriod], missingAtLimit: false,
     })
     expect(match(clue, [thirdHost], { truncated: true })).toEqual({ primary: [], related: [], missingAtLimit: true })
+    // 一覧が上限で切れ、片方のホストの行だけが残っているときも、強調が全ホストに届かないことを知らせる
+    // （PR #633 の Codex の指摘）。
+    expect(match(clue, [own], { truncated: true })).toEqual({ primary: [own], related: [], missingAtLimit: true })
+    expect(match(clue, [own, otherMember], { truncated: true }).missingAtLimit).toBe(false)
   })
 
   it('構成変更は ID または同じ変更の種類・対象・時間帯でまとめたイベントを返す', () => {

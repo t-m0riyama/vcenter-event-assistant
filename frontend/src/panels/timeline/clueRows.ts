@@ -238,7 +238,8 @@ export function clueRows(
   }
 
   // ID が欠けているだけでは、まとめた行に含まれていることがある。
-  return { primary, related, missingAtLimit: primary.length === 0 && limited }
+  // まとまりは、メンバーのどれかの行が上限で欠けていれば、ほかのメンバーの行が見つかっていても欠けている。
+  return { primary, related, missingAtLimit: limited && (kind === 'patternGroup' || primary.length === 0) }
 }
 
 /** 押したときに読み込んでいた要求の vCenter・対象。指定があった項目だけを照合で要求する。 */

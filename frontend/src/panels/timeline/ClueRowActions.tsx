@@ -40,7 +40,13 @@ export function ClueRowActions({ link, highlight, description, withRelated = tru
           {relatedLabel}
         </button>
       )}
-      {missingAtLimit && <span className="hint">{unlisted}表示件数の上限により一覧に含まれていません。</span>}
+      {missingAtLimit && (
+        <span className="hint">
+          {primary.length > 0
+            ? '一部の行は、表示件数の上限により一覧に含まれていません。'
+            : `${unlisted}表示件数の上限により一覧に含まれていません。`}
+        </span>
+      )}
     </>
   )
 }
