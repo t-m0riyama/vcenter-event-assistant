@@ -107,6 +107,7 @@ async def _latest_event_identity(
     related = (
         select(
             EventRecord.occurred_at.label("occurred_at"),
+            EventRecord.id.label("event_id"),
             EventEntity.entity_type.label("entity_type"),
             EventEntity.entity_name.label("entity_name"),
         )
@@ -120,6 +121,7 @@ async def _latest_event_identity(
     )
     primary = select(
         EventRecord.occurred_at.label("occurred_at"),
+        EventRecord.id.label("event_id"),
         EventRecord.entity_type.label("entity_type"),
         EventRecord.entity_name.label("entity_name"),
     ).where(
@@ -131,7 +133,7 @@ async def _latest_event_identity(
     row = (
         await session.execute(
             select(rows.c.entity_type, rows.c.entity_name)
-            .order_by(rows.c.occurred_at.desc())
+            .order_by(rows.c.occurred_at.desc(), rows.c.event_id.desc())
             .limit(1)
         )
     ).one_or_none()

@@ -272,8 +272,14 @@ async def test_summary_reads_event_entities_once(inventory_client, inventory_ses
         sql_event.remove(engine, "before_cursor_execute", track)
 
 
-async def test_impact_keeps_event_type_fallback(inventory_client, inventory_session):
-    """影響範囲の状態と種類の補いは、問い合わせをまとめる前と同じ（子の表・主な対象の列のどちらでも補う）。"""
+async def test_impact_event_type_fallback_after_merging_queries(inventory_client, inventory_session):
+    """影響範囲の種類の補いを、summary と同じ 1 回の問い合わせにした後の動き。
+
+    既存の動き（記録のある対象、子の表から補う対象）は test_inventory_api.py の既存のテストで確かめている。
+    ここでは変わった 2 点を固定する: 主な対象の列だけにある古いイベントからも種類を補う（以前は null）、
+    所属の役割（computeResource）としてだけ出るクラスタは種類を補わない（以前は ClusterComputeResource）。
+    どちらも状態の判定は同じ規則で、所属としてだけ出るクラスタは以前と同じ unknown_target になる。
+    """
     session = inventory_session
     vc = await add_center(session)
     now = utcnow().replace(microsecond=0)
@@ -294,6 +300,13 @@ async def test_impact_keeps_event_type_fallback(inventory_client, inventory_sess
     legacy = (await impact(inventory_client, vc, "group-legacy")).json()
     assert legacy["status"] == "unsupported_type"
     assert legacy["target"]["entity_type"] == "Folder"
+    await add_event(
+        session, vc, now - timedelta(minutes=30), key=3, primary=("vm-x", "VirtualMachine", "guest-x"),
+        related=[("domain-c98", "ClusterComputeResource", "membership-only", "computeResource")],
+    )
+    membership_only = (await impact(inventory_client, vc, "domain-c98")).json()
+    assert membership_only["status"] == "unknown_target"
+    assert membership_only["target"]["entity_type"] is None
     host = (await impact(inventory_client, vc, "h1")).json()
     assert host["status"] == "ok"
     assert host["target"]["name"] == "esx-1"
