@@ -130,11 +130,12 @@ export const timelineDetectedPatternGroupSchema = z.object({
   vcenter_id: z.string(),
   vcenter_name: z.string().nullish(),
   scope: timelineDetectedPatternScopeSchema,
-  host_count: z.number().int().min(2),
+  host_count: z.number().int().min(0),
   first_utc: z.string(),
   last_utc: z.string(),
-  event_count: z.number().int().min(1),
-  members: z.array(timelineDetectedPatternSchema).max(50),
+  event_count: z.number().int().min(0),
+  // 件数の上限はサーバーが決める。ここで固く検証すると、上限を変えたときに応答全体を読めなくなる。
+  members: z.array(timelineDetectedPatternSchema),
   members_total: z.number().int().min(0),
 })
 export type TimelineDetectedPatternGroup = z.infer<typeof timelineDetectedPatternGroupSchema>

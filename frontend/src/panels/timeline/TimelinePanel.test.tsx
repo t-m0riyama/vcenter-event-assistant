@@ -1502,6 +1502,60 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(within((await rowButton(/VmPoweredOffEvent/)).closest('li')!).getByRole('button', { name: '手掛かり: PDL' })).toBeVisible()
   })
 
+  it('まとまりの行がある応答でも、単独の検知とまとまりのメンバーのカードを一覧の行と結ぶ（Issue #573）', async () => {
+    setup()
+    renderTimeline()
+    const response = populated()
+    const single = { ...DETECTED_PATTERN, title: '単独のパターン', entity_name: 'vm-a', entity_moid: 'vm-10', event_count: 1, event_ids: [1] }
+    const member = (n: number) => ({
+      ...DETECTED_PATTERN, pattern_id: 'pdl', title: 'PDL', level: 'critical' as const, subject: 'device' as const,
+      device_id: 'naa.600A', entity_moid: `host-${n}`, entity_name: `esx-${n}`, entity_type: 'HostSystem',
+      first_utc: '2026-03-22T00:20:00Z', last_utc: '2026-03-22T00:20:00Z', event_count: 1, event_ids: [20 + n],
+    })
+    const pdlItem = {
+      ...response.items[0], id: 'event:21', title: 'PdlEvent', timestamp_utc: '2026-03-22T00:20:00Z', end_utc: null, count: 1,
+      entity_name: 'esx-1', entity_type: 'HostSystem', ref: { event_id: 21, event_type: 'PdlEvent', entity_moid: 'host-1' },
+    }
+    const members = [member(1), member(2)]
+    await answer(0, populated({
+      items: [...response.items, pdlItem],
+      highlights: {
+        ...response.highlights,
+        detected_patterns: [...members, single], detected_patterns_total: 3,
+        detected_pattern_rows: [
+          { kind: 'group', group: {
+            group_id: '0123456789abcdef', pattern_id: 'pdl', title: 'PDL', description: '', level: 'critical', vcenter_id: VC,
+            vcenter_name: null, scope: { kind: 'device', moid: null, name: null, device_id: 'naa.600A' }, host_count: 2,
+            first_utc: '2026-03-22T00:20:00Z', last_utc: '2026-03-22T00:20:00Z', event_count: 2, members, members_total: 2,
+          } },
+          { kind: 'detection', detection: single },
+        ],
+        detected_pattern_rows_total: 2,
+      },
+    }))
+    const patterns = within(screen.getByRole('region', { name: '検知した障害パターン' }))
+    // (a) 単独の検知のカード
+    const singleCard = patterns.getByText('単独のパターン').closest('li')!
+    expect(singleCard).toHaveAttribute('data-clue-key')
+    fireEvent.click(within(singleCard).getByRole('button', { name: /^一覧の行へ移動/ }))
+    expect(highlights().map((row) => row.dataset.itemId)).toEqual(['event:1'])
+    // (b) 上位 20 件に入るまとまりのメンバーのカード
+    const details = patterns.getByText('ホストごとの検知（2 件）').closest('details')!
+    const memberCard = within(details).getByText('esx-1').closest('li')!
+    expect(memberCard).toHaveAttribute('data-clue-key')
+    fireEvent.click(patterns.getByText('ホストごとの検知（2 件）'))
+    fireEvent.click(within(memberCard).getByRole('button', { name: /^一覧の行へ移動/ }))
+    expect(highlights().map((row) => row.dataset.itemId)).toEqual(['event:21'])
+    // 一覧の行からカードへ戻る。メンバーが畳んだ中にあれば、開いてから移る。
+    fireEvent.click(patterns.getByText('ホストごとの検知（2 件）'))
+    expect(details).not.toHaveAttribute('open')
+    fireEvent.click(within((await rowButton(/PdlEvent/)).closest('li')!).getByRole('button', { name: /^手掛かり: PDL/ }))
+    expect(details).toHaveAttribute('open')
+    expect(memberCard).toHaveFocus()
+    fireEvent.click(within((await rowButton(/VmPoweredOffEvent/)).closest('li')!).getByRole('button', { name: /^手掛かり: 単独のパターン/ }))
+    expect(singleCard).toHaveFocus()
+  })
+
   it('主の ID がない障害パターンは定義からまとめた行を強調し、種別が違えば従の操作を出す', async () => {
     setup()
     const response = populated()
@@ -5333,6 +5387,49 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await answer(2, grouped([group({ scope: { kind: 'device', moid: null, name: null, device_id: 'naa.other' } })], 1))
       expect(await screen.findByText('デバイス naa.other のホスト 3 台')).toBeInTheDocument()
       expect(await hostsDetails()).not.toHaveAttribute('open')
+    })
+
+    it('時刻の順の一覧で省いた障害パターンの件数は、ホストごとの検知で数えていると添える', async () => {
+      setup()
+      renderTimeline()
+      const response = grouped([group(), { kind: 'detection', detection: DETECTED_PATTERN }], 2)
+      await answer(0, { ...response, highlights: { ...response.highlights, detected_patterns_total: 6 } })
+      const summary = await screen.findByText(/^手掛かりを時刻の順に並べる/, { selector: 'summary' })
+      fireEvent.click(summary)
+      expect(within(summary.closest('details')!).getByText('障害パターンはほかに 2 件あります（ホストごとの検知で数えています）。')).toBeVisible()
+    })
+
+    it('連鎖の上限で 2 つに分かれた同じデバイスのまとまりは、別々に開閉する', async () => {
+      setup()
+      renderTimeline()
+      const later = group({
+        group_id: 'aaaaaaaaaaaaaaaa', first_utc: '2026-03-22T00:30:00Z', last_utc: '2026-03-22T00:31:00Z',
+        members: members.map((m) => ({ ...m, first_utc: '2026-03-22T00:30:00Z', last_utc: '2026-03-22T00:30:00Z' })),
+      })
+      await answer(0, grouped([later, group()], 2))
+      const all = () => screen.getAllByText('ホストごとの検知（3 件）').map((summary) => summary.closest('details')!)
+      fireEvent.click(screen.getAllByText('ホストごとの検知（3 件）')[1])
+      expect(all().map((d) => d.hasAttribute('open'))).toEqual([false, true])
+    })
+
+    it('更新で最初の時刻と ID が変わっても、まとまりのカードを作り直さず、焦点と開閉を保つ', async () => {
+      setup()
+      renderTimeline()
+      await answer(0, grouped([group()], 1))
+      fireEvent.click(await screen.findByText('ホストごとの検知（3 件）'))
+      const anchor = screen.getByRole('button', { name: 'ここを起点にする', description: 'PDL デバイス naa.600a のホスト 3 台' })
+      anchor.focus()
+      fireEvent.click(screen.getByRole('button', { name: '更新' }))
+      // 更新ボタンを押すと焦点が移るので、押したあとで見出しのボタンへ戻してから応答を返す。
+      anchor.focus()
+      await answer(1, grouped([group({
+        group_id: 'fedcba9876543210', first_utc: '2026-03-22T00:04:00Z', host_count: 4, members_total: 4,
+        members: [...members, { ...members[0], entity_moid: 'host-0', entity_name: 'esx-0', first_utc: '2026-03-22T00:04:00Z' }],
+      })], 1))
+      expect(await screen.findByText('ホストごとの検知（4 件）')).toBeInTheDocument()
+      expect(anchor).toBeInTheDocument()
+      expect(anchor).toHaveFocus()
+      expect(screen.getByText('ホストごとの検知（4 件）').closest('details')).toHaveAttribute('open')
     })
 
     it('行が null のとき（保存済みの古い結果など）は、今の検知からカードを作る', async () => {

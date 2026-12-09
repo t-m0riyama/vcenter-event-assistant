@@ -1,6 +1,7 @@
 import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import type {
-  TimelineConfigChange, TimelineDetectedPattern, TimelineDetectedPatternGroup, TimelineHighlights as Highlights, TimelineViewItem,
+  TimelineConfigChange, TimelineDetectedPattern, TimelineDetectedPatternGroup, TimelineDetectedPatternRow,
+  TimelineHighlights as Highlights, TimelineViewItem,
 } from '../../api/schemas'
 import type { AlarmClueConditions } from '../../api/schemas/incidentTimelineAlarmClues'
 import type { TimelineNewLogPattern } from '../../api/schemas/logPatterns'
@@ -67,13 +68,15 @@ const CHRONOLOGY_LABELS = { signal: '最初の兆候', pattern: '障害パター
 
 export function ClueChronology({ source, timeZone, hasUnjudgedClues }: {
   source: Parameters<typeof chronologicalClues>[0]
-    & Partial<Pick<Highlights, 'detected_patterns_total' | 'config_changes_total' | 'config_changes_truncated'>>
+    & Partial<Pick<Highlights, 'detected_patterns_total' | 'detected_pattern_rows' | 'config_changes_total' | 'config_changes_truncated'>>
   timeZone: string
   hasUnjudgedClues: boolean
 }) {
   const headingId = useId()
   const clues = chronologicalClues(source)
   const hiddenPatterns = (source.detected_patterns_total ?? 0) - (source.detected_patterns?.length ?? 0)
+  // この一覧はまとまり（Issue #573）を使わず、ホストごとの検知で並べる。カードとタブはまとまりを 1 件と数えるので、単位を添える。
+  const patternsGrouped = source.detected_pattern_rows?.some((row) => row.kind === 'group') ?? false
   // 構成変更の総数は、表示上限を適用する前のグループ数。
   const hiddenChanges = (source.config_changes_total ?? 0) - (source.config_changes?.length ?? 0)
   const hasOmittedClues = hiddenPatterns > 0 || hiddenChanges > 0 || source.config_changes_truncated
@@ -109,7 +112,9 @@ export function ClueChronology({ source, timeZone, hasUnjudgedClues }: {
       {hasOmittedClues && (
         <div className="hint">
           <p>取得・表示の上限により、時刻順に並べられない手掛かりがあります。</p>
-          {hiddenPatterns > 0 && <p>障害パターンはほかに {hiddenPatterns} 件あります。</p>}
+          {hiddenPatterns > 0 && (
+            <p>障害パターンはほかに {hiddenPatterns} 件あります{patternsGrouped && '（ホストごとの検知で数えています）'}。</p>
+          )}
           {hiddenChanges > 0 && <p>構成変更はほかに {hiddenChanges} 件あります。</p>}
           {source.config_changes_truncated && <p>取得範囲の上限により、古い構成変更は省きました。</p>}
         </div>
@@ -247,10 +252,30 @@ function DetectedPatternItem({ pattern, timeZone, onSetAnchor, clueActions }: {
   )
 }
 
-/** まとまりの開閉の状態の鍵。group_id は first_utc で変わるので使わない（Issue #573 の計画書 3.7）。 */
-function patternGroupKey(group: TimelineDetectedPatternGroup): string {
+function patternGroupScopeKey(group: TimelineDetectedPatternGroup): string {
   const { scope } = group
-  return JSON.stringify([group.vcenter_id, group.pattern_id, scope.kind, scope.kind === 'device' ? scope.device_id : scope.moid])
+  return JSON.stringify([group.vcenter_id, group.pattern_id, scope.kind, scope.kind === 'device' ? scope.device_id?.toLowerCase() : scope.moid])
+}
+
+/**
+ * まとまりの開閉の状態と React の key に使う鍵（Issue #573 の計画書 3.7）。group_id は first_utc で変わるので使わない。
+ * 連鎖の上限で同じ対象のまとまりが 2 つ以上に分かれたときに見分けるため、同じ対象の中での first_utc の古い順の番号を添える。
+ */
+function patternGroupKeys(rows: readonly TimelineDetectedPatternRow[]): Map<TimelineDetectedPatternGroup, string> {
+  const byScope = new Map<string, TimelineDetectedPatternGroup[]>()
+  for (const row of rows) {
+    if (row.kind !== 'group') continue
+    const scopeKey = patternGroupScopeKey(row.group)
+    const groups = byScope.get(scopeKey)
+    if (groups) groups.push(row.group)
+    else byScope.set(scopeKey, [row.group])
+  }
+  const keys = new Map<TimelineDetectedPatternGroup, string>()
+  for (const [scopeKey, groups] of byScope) {
+    const ordered = [...groups].sort((a, b) => parseApiUtcInstantMs(a.first_utc) - parseApiUtcInstantMs(b.first_utc))
+    ordered.forEach((group, index) => keys.set(group, `${scopeKey}#${index}`))
+  }
+  return keys
 }
 
 function patternGroupScopeLabel(group: TimelineDetectedPatternGroup): string {
@@ -584,6 +609,7 @@ export function TimelineHighlights({
   const fresh = highlights.new_event_types
   // まとまりを 1 行とした一覧（Issue #573）。行の項目が無い古い結果では、今の検知を 1 件ずつの行にする。
   const { rows: patternRows } = detectedPatternRows(highlights)
+  const groupKeys = patternGroupKeys(patternRows)
   const omitted = highlights.omitted_patterns
   const {
     total: patternTotal, count: patternCount, evaluated: patternsEvaluated, noSavedRecord: noSavedPatterns,
@@ -705,10 +731,10 @@ export function TimelineHighlights({
             <ul>
               {patternRows.map((row) => {
                 if (row.kind === 'group') {
-                  const key = patternGroupKey(row.group)
+                  const key = groupKeys.get(row.group)!
                   return (
                     <DetectedPatternGroupItem
-                      key={row.group.group_id}
+                      key={key}
                       group={row.group}
                       open={openGroups.has(key)}
                       onToggle={(open) => toggleGroup(key, open)}

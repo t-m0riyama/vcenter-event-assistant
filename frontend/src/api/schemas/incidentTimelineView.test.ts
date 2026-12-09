@@ -160,6 +160,17 @@ describe('incidentTimelineViewResponseSchema', () => {
     expect(() => incidentTimelineViewResponseSchema.parse({
       ...VIEW_RESPONSE_EXAMPLE, highlights: { detected_pattern_rows: [{ kind: 'unknown' }] },
     })).toThrow()
+    // 件数の上限（メンバー 50 件、2 台以上）はサーバーが決める。上限を変えても応答全体は読める。
+    const wide = incidentTimelineViewResponseSchema.parse({
+      ...VIEW_RESPONSE_EXAMPLE,
+      highlights: { detected_pattern_rows: [{ kind: 'group', group: {
+        group_id: 'x', pattern_id: 'pdl', title: 'PDL', description: '', level: 'critical', vcenter_id: 'vc-1',
+        scope: { kind: 'device', device_id: 'naa.1' }, host_count: 1, first_utc: '2026-03-22T00:00:00Z',
+        last_utc: '2026-03-22T00:00:00Z', event_count: 0,
+        members: Array.from({ length: 60 }, (_, i) => ({ ...detection, entity_moid: `host-${i}` })), members_total: 60,
+      } }] },
+    })
+    expect(wide.highlights.detected_pattern_rows).toHaveLength(1)
   })
 
   it('パターン一覧でデバイスの発生を読める', () => {

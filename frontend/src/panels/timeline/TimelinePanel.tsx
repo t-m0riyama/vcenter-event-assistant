@@ -50,7 +50,7 @@ import { TimelineEvidenceSection, type RecordedEvidence } from './TimelineEviden
 import { TIMELINE_VIEWER_REASON } from './timelineEvidence'
 import { useTimelineExportActivity } from './useTimelineExportActivity'
 import { ConfigChangesCard, TimelineHighlights } from './TimelineHighlights'
-import { buildClueLinks, type ClueActions, type ClueTab } from './clueLinks'
+import { buildClueLinks, findClueLink, type ClueActions, type ClueTab } from './clueLinks'
 import { matchHighlight, needsPatternEventTypes, pressedRows, type HighlightDescription, type HighlightRule } from './clueRows'
 import { AlarmClueCards } from './AlarmClueCards'
 import { useAlarmClues } from './useAlarmClues'
@@ -912,7 +912,7 @@ export function TimelinePanel({
     alarmId, alarm, includesEvents, changesWithTarget: Boolean(changesWithTarget), logsNotCollected, timeZone: c.timeZone, patternEventTypes,
   }), [data, alarmId, alarm, includesEvents, changesWithTarget, logsNotCollected, c.timeZone, patternEventTypes])
   const clueActions: ClueActions = {
-    find: (clue) => clueLinks.byData.get(clue),
+    find: (clue) => findClueLink(clueLinks, clue),
     highlight: (link, includeRelated) => {
       const rows = includeRelated ? [...link.primary, ...link.related] : link.primary
       markDone('clues')
@@ -932,6 +932,10 @@ export function TimelinePanel({
     if (!card) {
       goTo(highlightsHeading.current)
       return
+    }
+    // まとまりのメンバーのように畳んだ中のカードは、開いてから移る（Issue #573）。開くと toggle で開閉の状態も更新される。
+    for (let closed = card.closest('details:not([open])'); closed; closed = closed.parentElement?.closest('details:not([open])') ?? null) {
+      (closed as HTMLDetailsElement).open = true
     }
     card.classList.add('timeline-clue--returned')
     card.focus({ preventScroll: true })

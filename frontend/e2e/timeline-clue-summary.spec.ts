@@ -134,7 +134,8 @@ test('裏付けの候補をキーボードで選び、1 つのボタンでまと
 /** 同じデバイスの PDL を 3 台のホストで検知したまとまりと、単独の検知 1 件（Issue #573）。 */
 function groupView() {
   const view = clueView()
-  const [single] = view.highlights.detected_patterns
+  // 単独の検知は一覧の 1 行（event:1）に当たる。
+  const single = { ...view.highlights.detected_patterns[0], event_ids: [1], event_count: 1 }
   const device = 'naa.6000d31000mock000000000000000001'
   const members = [1, 2, 3].map((n) => ({
     ...single, pattern_id: 'pdl', title: '永続的なデバイスの喪失（PDL）', entity_moid: `host-pdl-${n}`,
@@ -183,6 +184,16 @@ test('まとまりを 1 枚のカードで出し、ホストごとの検知を�
   for (const n of [1, 2, 3]) await expect(members.getByText(`esxi-pdl-0${n}.example.invalid`)).toBeVisible()
   await expect(members.getByRole('button', { name: 'インシデントに追加' })).toHaveCount(3)
   await expect(card.getByRole('button', { name: 'ここを起点にする' })).toHaveCount(4)
+})
+
+test('まとまりの行がある応答でも、単独の検知のカードの「一覧の行へ移動」で一覧の行を強調する（Issue #573）', async ({ page }) => {
+  const { patterns } = await openGroupCard(page, 1366)
+  const single = patterns.getByRole('listitem').filter({ hasText: 'esx-1' }).filter({ hasNotText: 'ホストごとの検知' })
+  await expect(single).toHaveAttribute('data-clue-key', /.+/)
+  await single.getByRole('button', { name: /^一覧の行へ移動/ }).click()
+  const list = page.getByRole('list', { name: '出来事の一覧' })
+  await expect(list.locator('[data-item-id="event:1"]')).toHaveClass(/timeline-row--highlighted/)
+  await expect(list.locator('.timeline-row--highlighted')).toHaveCount(1)
 })
 
 for (const theme of ['light', 'dark'] as const) {
