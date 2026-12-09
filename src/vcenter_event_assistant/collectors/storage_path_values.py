@@ -156,7 +156,7 @@ class LightPlan:
     mismatched: dict[str, str] = field(default_factory=dict)
     # 食い違いが、前の full のあとと同じで、full を要求しないホスト。
     suppressed: set[str] = field(default_factory=set)
-    # 状態が変わったが、最短の間隔の内なので full を頼まないホスト（呼び出し元が決める。PR E3）。
+    # 状態が変わったが、窓の中ですでに 2 回頼んでいるので full を頼まないホスト（呼び出し元が決める。PR E3）。
     throttled: set[str] = field(default_factory=set)
 
     @property

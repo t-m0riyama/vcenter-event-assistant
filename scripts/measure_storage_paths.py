@@ -219,19 +219,27 @@ async def measure(hosts: int, paths: int, *, events: int, flapping_hosts: int) -
     await step("light_flap_up", T0 + 3 * interval)
     fake.flapping = set()
     await step("full_expired", T0 + full_interval + interval)
-    # 全ホストの全パスが一斉に dead になり（light の変化と (c) の full）、次の回に戻る。
+    # 全ホストの全パスが一斉に dead になり（light の変化と、上限までの (c) の full）、要求を読み切るまで回す。
+    # そのあと一斉に戻り、また読み切るまで回す（backlog の段の数が、全ホストの full が済むまでの回数）。
     fake.flapping, fake.flip = {"*"}, True
-    await step("mass_down", T0 + full_interval + 2 * interval)
-    fake.flip = False
-    await step("mass_up", T0 + full_interval + 3 * interval)
+    at = T0 + full_interval + 2 * interval
+    for name, flip in (("mass_down", True), ("mass_up", False)):
+        fake.flip = flip
+        await step(name, at)
+        for _ in range(30):
+            if not results[-1]["requested_hosts"]:
+                break
+            at += interval
+            await step(f"{name}_backlog", at)
+        at += interval
     fake.flapping = set()
     for moid in sorted(fake.hosts)[: hosts // 2]:
         del fake.hosts[moid]
-    await step("half_hosts_vanished", T0 + full_interval + 4 * interval)
+    await step("half_hosts_vanished", at)
     started = time.perf_counter()
     async with session_scope() as session:
         deleted = await session.execute(
-            delete(InventoryEntityStateChange).where(InventoryEntityStateChange.observed_at < T0 + full_interval * 2)
+            delete(InventoryEntityStateChange).where(InventoryEntityStateChange.observed_at < at)
         )
     results.append(dict(step="retention_delete", hosts=hosts, paths_per_host=paths, total_s=round(time.perf_counter() - started, 3), deleted_change_rows=cast(CursorResult[Any], deleted).rowcount))
     print(json.dumps(results[-1]), flush=True)

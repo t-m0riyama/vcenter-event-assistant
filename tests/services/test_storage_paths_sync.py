@@ -1514,49 +1514,99 @@ async def test_a_host_whose_full_was_read_waits_behind_hosts_not_read_for_longer
 DOWN, UP = {P1: "dead", P2: "active"}, {P1: "active", P2: "active"}
 
 
-async def test_flapping_host_is_not_asked_for_a_full_again_within_the_minimum_interval(monkeypatch):
-    # 状態が回ごとに変わるホストでも、light の状態の変化で頼む full は最短の間隔（既定 15 分）に 1 回。
-    # 変化の行は抑えずに毎回記録し、見送った台数を警告に残す。
+def flap(fake, moid, state):
+    """light と full の両方で、ホストのパス P1 を state にする（dead のとき LUN は degraded）。"""
+    fake.light[moid] = DOWN if state == "dead" else UP
+    fake.luns[moid] = [
+        lun(paths=((P1, state), (P2, "active")), operational=("degraded",) if state == "dead" else ("ok",))
+    ]
+
+
+def lun_states(saved, moid="host-1"):
+    return [json.loads(c.new_value)["operational"] for c in saved.changes if c.key == LUN and c.moid == moid]
+
+
+async def test_one_drop_and_recovery_read_a_full_both_times(monkeypatch):
+    # 1 回落ちて戻っただけなら、落ちた回と戻った回の両方で full を読み、LUN の状態を遅らせない。
     center = await add_center()
     fake = FakeVCenter(("host-1",))
     await run(monkeypatch, center, fake, T0)
-    fake.light = {"host-1": DOWN}
-    fake.luns["host-1"] = [lun(paths=((P1, "dead"), (P2, "active")))]
+    flap(fake, "host-1", "dead")
     result = await run(monkeypatch, center, fake, T0 + FIVE)
     assert fake.requested_calls[-1] == ["host-1"] and result.throttled_hosts == 0
-    fake.light = {"host-1": UP}
-    fake.luns["host-1"] = [lun()]
+    flap(fake, "host-1", "active")
     result = await run(monkeypatch, center, fake, T0 + 2 * FIVE)
+    assert fake.requested_calls[-1] == ["host-1"] and result.throttled_hosts == 0
+    assert lun_states(await stored(center))[-2:] == [["degraded"], ["ok"]]
+
+
+async def test_third_change_within_the_window_is_deferred_and_every_change_is_recorded(monkeypatch):
+    # 最短の間隔（既定 15 分）の窓の中で、light の状態の変化で頼む full はホストごとに 2 回まで。
+    # 3 回目は見送るが、パスの変化の行は抑えずに記録し、見送った台数を警告に残す。
+    center = await add_center()
+    fake = FakeVCenter(("host-1",))
+    await run(monkeypatch, center, fake, T0)
+    flap(fake, "host-1", "dead")
+    await run(monkeypatch, center, fake, T0 + FIVE)
+    flap(fake, "host-1", "active")
+    await run(monkeypatch, center, fake, T0 + 2 * FIVE)
+    flap(fake, "host-1", "dead")
+    result = await run(monkeypatch, center, fake, T0 + 3 * FIVE)
     assert fake.requested_calls[-1] == [] and result.throttled_hosts == 1
     assert result.light_changed_hosts == 1
     saved = await stored(center)
-    assert [json.loads(c[3])["state"] for c in path_changes(saved)] == ["dead", "active"]
+    assert [json.loads(c[3])["state"] for c in path_changes(saved)] == ["dead", "active", "dead"]
     assert "full を見送ったホストが 1 台" in saved.status.paths_last_warning
-    # 見送った要求は持ち越さない（次の回の (a) にも並ばない）。
-    fake.light = {"host-1": DOWN}
-    fake.luns["host-1"] = [lun(paths=((P1, "dead"), (P2, "active")))]
-    result = await run(monkeypatch, center, fake, T0 + 3 * FIVE)
-    assert fake.due_calls[-1] == [] and fake.requested_calls[-1] == [] and result.throttled_hosts == 1
-    assert result.requested_hosts == 0
-    # 最短の間隔（最後に頼んだ T0+5 分から 15 分）が過ぎたら、また頼む。
-    fake.light = {"host-1": UP}
-    fake.luns["host-1"] = [lun()]
+
+
+async def test_deferred_full_is_read_once_in_the_first_run_after_the_window_opens(monkeypatch):
+    # 見送ったまま状態が落ち着いたホストも、窓が明けた最初の回に 1 回 full を読み、最後の状態の LUN を確かめる
+    # （full の間隔まで LUN を読まないままにしない）。読んだら、それ以上は頼まない。
+    center = await add_center()
+    fake = FakeVCenter(("host-1",))
+    await run(monkeypatch, center, fake, T0)
+    for index, state in enumerate(("dead", "active", "dead"), start=1):
+        flap(fake, "host-1", state)
+        await run(monkeypatch, center, fake, T0 + index * FIVE)
+    assert lun_states(await stored(center))[-1] == ["ok"]
+    # 窓の中（T0+5 分・T0+10 分に頼んだ 2 回がまだ窓の内）は読まない。
+    await run(monkeypatch, center, fake, T0 + 3 * FIVE + timedelta(minutes=2))
+    assert fake.due_calls[-1] == [] and fake.requested_calls[-1] == []
+    # T0+5 分の要求が窓から外れた最初の回に、(a) で 1 回読む。
+    await run(monkeypatch, center, fake, T0 + 4 * FIVE)
+    assert fake.due_calls[-1] == ["host-1"]
+    assert lun_states(await stored(center))[-1] == ["degraded"]
+    await run(monkeypatch, center, fake, T0 + 5 * FIVE)
+    assert fake.due_calls[-1] == [] and fake.requested_calls[-1] == []
+    assert storage_paths._light_memory[center.id].deferred == {}
+
+
+async def test_change_is_asked_for_a_full_again_once_the_window_has_room(monkeypatch):
+    # 窓の中の要求が 2 回に満たなくなれば、状態の変化でまた頼む（最後に頼んでから 15 分は待たない）。
+    center = await add_center()
+    fake = FakeVCenter(("host-1",))
+    await run(monkeypatch, center, fake, T0)
+    flap(fake, "host-1", "dead")
+    await run(monkeypatch, center, fake, T0 + FIVE)
+    flap(fake, "host-1", "active")
+    await run(monkeypatch, center, fake, T0 + 2 * FIVE)
+    await run(monkeypatch, center, fake, T0 + 3 * FIVE)
+    flap(fake, "host-1", "dead")
     result = await run(monkeypatch, center, fake, T0 + 4 * FIVE)
     assert fake.requested_calls[-1] == ["host-1"] and result.throttled_hosts == 0
-    assert [json.loads(c[3])["state"] for c in path_changes(await stored(center))] == ["dead", "active", "dead", "active"]
 
 
-async def test_full_request_interval_is_per_host(monkeypatch):
+async def test_full_request_window_is_per_host(monkeypatch):
     # 1 台がばたついても、ほかのホストの状態の変化はすぐに full を頼む。
     center = await add_center()
     fake = FakeVCenter(("host-1", "host-2"))
     await run(monkeypatch, center, fake, T0)
-    fake.light = {"host-1": DOWN, "host-2": UP}
-    fake.luns["host-1"] = [lun(paths=((P1, "dead"), (P2, "active")))]
-    await run(monkeypatch, center, fake, T0 + FIVE)
-    assert fake.requested_calls[-1] == ["host-1"]
-    fake.light = {"host-1": UP, "host-2": DOWN}
-    result = await run(monkeypatch, center, fake, T0 + 2 * FIVE)
+    for index, state in enumerate(("dead", "active"), start=1):
+        flap(fake, "host-1", state)
+        await run(monkeypatch, center, fake, T0 + index * FIVE)
+    flap(fake, "host-1", "dead")
+    flap(fake, "host-2", "dead")
+    result = await run(monkeypatch, center, fake, T0 + 3 * FIVE)
     assert fake.requested_calls[-1] == ["host-2"] and result.throttled_hosts == 1
 
 
@@ -1584,18 +1634,23 @@ async def test_event_request_is_not_throttled_by_the_state_change_interval(monke
     assert fake.due_calls[-1] == ["host-1"]
 
 
-async def test_full_request_interval_record_is_bounded_and_dropped_with_the_host(monkeypatch):
+async def test_full_request_window_record_is_bounded_and_dropped_with_the_host(monkeypatch):
+    # 記録はホストごとに時刻 2 つまで（ばたつきが続いても増えない）。消えた・読めないホストの記録は外す。
     center = await add_center()
     fake = FakeVCenter(("host-1", "host-2"))
     await run(monkeypatch, center, fake, T0)
-    fake.light = {"host-1": DOWN, "host-2": DOWN}
-    await run(monkeypatch, center, fake, T0 + FIVE)
+    for index in range(1, 7):
+        flap(fake, "host-1", "dead" if index % 2 else "active")
+        flap(fake, "host-2", "dead" if index % 2 else "active")
+        await run(monkeypatch, center, fake, T0 + index * FIVE)
     memory = storage_paths._light_memory[center.id]
     assert set(memory.change_requested_at) == {"host-1", "host-2"}
+    assert all(len(times) <= 2 for times in memory.change_requested_at.values())
+    assert set(memory.deferred) == {"host-1", "host-2"}
     del fake.hosts["host-2"]
     fake.hosts["host-1"] = PathHost("esx-host-1", "connected", True)
-    await run(monkeypatch, center, fake, T0 + 2 * FIVE)
-    assert memory.change_requested_at == {}
+    await run(monkeypatch, center, fake, T0 + 9 * FIVE)
+    assert memory.change_requested_at == {} and memory.deferred == {}
 
 
 async def test_minimum_full_request_interval_follows_the_settings():
@@ -1671,32 +1726,99 @@ async def test_local_mismatch_is_counted_only_for_hosts_read_by_full_in_the_run(
     assert (await run(monkeypatch, center, fake, T0 + FIVE)).local_mismatched_luns == 0
 
 
-async def test_full_request_interval_allows_the_read_to_start_a_little_after_the_job(monkeypatch):
+async def test_full_request_window_allows_the_read_to_start_a_little_after_the_job(monkeypatch):
     # 記録は読み始めの時刻（ジョブの時刻より遅れる）なので、判定にジョブの間隔の半分の余裕を持たせる。
-    # 余裕が無いと、最短の間隔ちょうどの回に頼めず、1 回分（5 分）遅れる。
+    # 余裕が無いと、最初の要求が窓から外れるちょうどの回に頼めず、1 回分（5 分）遅れる。
     center = await add_center()
     fake = FakeVCenter(("host-1",))
     fake.lag = timedelta(seconds=10)
     await run(monkeypatch, center, fake, T0)
-    fake.light = {"host-1": DOWN}
-    fake.luns["host-1"] = [lun(paths=((P1, "dead"), (P2, "active")))]
+    flap(fake, "host-1", "dead")
     await run(monkeypatch, center, fake, T0 + FIVE)
+    flap(fake, "host-1", "active")
+    await run(monkeypatch, center, fake, T0 + 2 * FIVE)
     assert fake.requested_calls[-1] == ["host-1"]
-    fake.light = {"host-1": UP}
-    fake.luns["host-1"] = [lun()]
+    flap(fake, "host-1", "dead")
     await run(monkeypatch, center, fake, T0 + 4 * FIVE)
     assert fake.requested_calls[-1] == ["host-1"]
 
 
 async def test_host_asked_for_a_full_by_a_name_mismatch_is_not_counted_as_throttled(monkeypatch):
-    # 状態の変化では見送る間隔の内でも、名前の食い違いで full を頼んだホストは「見送った」に数えない。
+    # 状態の変化では見送る窓の内でも、名前の食い違いで full を頼んだホストは「見送った」に数えない。
     center = await add_center()
     fake = FakeVCenter(("host-1",))
     await run(monkeypatch, center, fake, T0)
-    fake.light = {"host-1": DOWN}
-    fake.luns["host-1"] = [lun(paths=((P1, "dead"), (P2, "active")))]
-    await run(monkeypatch, center, fake, T0 + FIVE)
-    fake.light = {"host-1": {**UP, "vmhba4:C0:T0:L1": "active"}}
-    result = await run(monkeypatch, center, fake, T0 + 2 * FIVE)
+    for index, state in enumerate(("dead", "active"), start=1):
+        flap(fake, "host-1", state)
+        await run(monkeypatch, center, fake, T0 + index * FIVE)
+    fake.light = {"host-1": {**DOWN, "vmhba4:C0:T0:L1": "active"}}
+    result = await run(monkeypatch, center, fake, T0 + 3 * FIVE)
     assert fake.requested_calls[-1] == ["host-1"] and result.throttled_hosts == 0
     assert "見送った" not in ((await stored(center)).status.paths_last_warning or "")
+    assert storage_paths._light_memory[center.id].deferred == {}
+
+
+# --- PR E3: 1 回に要求で読む full の台数の上限 ------------------------------------------------------
+
+
+async def test_requested_fulls_are_capped_per_run_and_the_rest_are_read_in_later_runs(monkeypatch):
+    # 一斉の変化でも、パスの変化は light でその回に全部記録し、要求で読む full だけを 1 回あたりの上限で区切る。
+    # 超えた分は持ち越し、次の回の (a) で要求の古い順に同じ上限で読む。溜まっている台数は警告に出す。
+    monkeypatch.setattr(storage_paths, "REQUESTED_FULLS_PER_RUN", 2)
+    center = await add_center()
+    hosts = tuple(f"host-{i}" for i in range(1, 6))
+    fake = FakeVCenter(hosts)
+    await run(monkeypatch, center, fake, T0)
+    for moid in hosts:
+        flap(fake, moid, "dead")
+    result = await run(monkeypatch, center, fake, T0 + FIVE)
+    assert fake.requested_calls[-1] == ["host-1", "host-2"] and result.requested_hosts == 3
+    saved = await stored(center)
+    assert len(path_changes(saved)) == 5
+    assert "まだ読んでいないホストが 3 台" in saved.status.paths_last_warning
+    await run(monkeypatch, center, fake, T0 + 2 * FIVE)
+    assert fake.due_calls[-1] == ["host-3", "host-4"] and fake.requested_calls[-1] == []
+    result = await run(monkeypatch, center, fake, T0 + 3 * FIVE)
+    assert fake.due_calls[-1] == ["host-5"] and result.requested_hosts == 0
+    saved = await stored(center)
+    assert all(lun_states(saved, moid)[-1] == ["degraded"] for moid in hosts)
+
+
+async def test_carried_requests_read_in_the_run_leave_less_room_for_new_requests(monkeypatch):
+    # 持ち越した要求を (a) で読んだ回は、その台数だけ (c) で読む台数を減らす（合わせて上限まで）。
+    monkeypatch.setattr(storage_paths, "REQUESTED_FULLS_PER_RUN", 2)
+    center = await add_center()
+    hosts = tuple(f"host-{i}" for i in range(1, 6))
+    fake = FakeVCenter(hosts)
+    await run(monkeypatch, center, fake, T0)
+    for moid in hosts[:3]:
+        flap(fake, moid, "dead")
+    await run(monkeypatch, center, fake, T0 + FIVE)
+    assert fake.requested_calls[-1] == ["host-1", "host-2"]
+    flap(fake, "host-4", "dead")
+    flap(fake, "host-5", "dead")
+    result = await run(monkeypatch, center, fake, T0 + 2 * FIVE)
+    assert fake.due_calls[-1] == ["host-3"] and fake.requested_calls[-1] == ["host-4"]
+    assert result.requested_hosts == 1
+
+
+def test_cap_on_carried_requests_does_not_hold_back_new_or_expired_hosts():
+    # 上限は要求で読むホストだけに掛ける。初めてのホスト・期限の来たホストは E2a の決定のまま全部読む。
+    hosts = {m: PathHost(m, "connected", False) for m in ("a-new", "b-new", "c-old", "d-req", "e-req", "f-req")}
+    now = T0 + FULL
+    due = storage_paths.select_due_hosts(
+        hosts,
+        {"c-old": T0, "d-req": now, "e-req": now, "f-req": now},
+        now=now,
+        full_interval=FULL,
+        interval=timedelta(seconds=300),
+        retries={},
+        requested={"d-req": now - timedelta(minutes=3), "e-req": now - timedelta(minutes=2), "f-req": now},
+        requested_limit=2,
+    )
+    assert due == ["a-new", "b-new", "c-old", "d-req", "e-req"]
+
+
+def test_requested_fulls_per_run_and_fulls_per_window_are_fixed_constants():
+    assert storage_paths.REQUESTED_FULLS_PER_RUN == 50
+    assert storage_paths.CHANGE_FULLS_PER_WINDOW == 2

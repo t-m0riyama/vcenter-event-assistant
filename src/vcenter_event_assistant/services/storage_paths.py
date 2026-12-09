@@ -11,6 +11,8 @@
   パスは消さない。同じ回に頼んだ full も読めたら、light の観測を先に保存してから full を当てる）。
   状態が変わったホスト・名前が食い違うホスト（同じ食い違いが full のあとも続くなら要求しない）・
   PDL と APD のイベントが最後の full の後に届いたホストは、full を要求する。
+- PR E3: 状態の変化で同じホストに頼む full は、窓（既定 15 分）の中で 2 回まで（3 回目からは見送り、
+  窓が明けた最初の回に 1 回読む）。要求で読む full は 1 回に合わせて 50 台までで、残りは次の回に回す。
 - 保存の範囲は、この回に読めたホストと、インベントリから消えたホストだけにする。範囲の外の
   ホストの行・変化の行には触れない。消えたホストの行は、このジョブが毎回、行だけを消す
   （変化の行は書かない）。full の時期が来ないホストの行も残らない。
@@ -90,6 +92,13 @@ logger = logging.getLogger(__name__)
 FULL_READ_RESERVE_SECONDS = 60.0
 # 大量の変化の警告（Issue #564 の計画と同じしきい値）。
 _WARNING_MIN_COMPARED = 20
+# light・イベントの要求で読む full の、1 回あたりの台数の上限（PR E3。設定にしない）。測った値では、
+# 500 × 800 の全パスが一斉に落ちた回に 450 台の full を保存して 117 秒かかった（1 台あたり約 0.26 秒）。
+# 50 台なら保存は約 13 秒、読み取りは 1 台 1〜3 秒の仮定で 50〜150 秒で、時間切れ（既定 300 秒）の内に収まる。
+REQUESTED_FULLS_PER_RUN = 50
+# 最短の間隔の窓の中で、light の状態の変化で同じホストに頼む full の回数（PR E3）。2 回なら、1 回落ちて
+# 戻っただけの回復は両方の回で full を読む。3 回目からは、窓が明けるまで見送る。
+CHANGE_FULLS_PER_WINDOW = 2
 
 _reads: dict[UUID, Thread] = {}
 _reads_closed = False
@@ -128,8 +137,10 @@ class LightMemory:
     light_failed_at: dict[str, datetime] = field(default_factory=dict)
     # 最後に light か full でパスの状態を読めた時刻（古い順に light を読む。PR #643 の指摘 2）。
     light_read_at: dict[str, datetime] = field(default_factory=dict)
-    # light の状態の変化で最後に full を頼んだ時刻（ばたつくホストに毎回 full を頼まない。PR E3）。
-    change_requested_at: dict[str, datetime] = field(default_factory=dict)
+    # light の状態の変化で full を頼んだ時刻の、新しい 2 つまで（ばたつくホストに毎回 full を頼まない。PR E3）。
+    change_requested_at: dict[str, tuple[datetime, ...]] = field(default_factory=dict)
+    # 窓の中で full を見送ったホスト → 見送った時刻（窓が明けた最初の回に 1 回 full を読む。PR E3）。
+    deferred: dict[str, datetime] = field(default_factory=dict)
 
     def tables(self) -> tuple[dict, ...]:
         return (
@@ -140,6 +151,7 @@ class LightMemory:
             self.light_failed_at,
             self.light_read_at,
             self.change_requested_at,
+            self.deferred,
         )
 
     def known(self) -> set[str]:
@@ -183,10 +195,11 @@ def shutdown_storage_path_reads() -> None:
 
 
 def change_full_interval(settings: Settings) -> timedelta:
-    """light の状態の変化で、同じホストに full を頼む最短の間隔（PR E3）。
+    """light の状態の変化で同じホストに full を頼む回数を数える窓の長さ（PR E3）。
 
-    full の間隔の 4 分の 1 と、ジョブの間隔の大きいほう（既定 15 分）。状態が回ごとに変わるホストでも、
-    full は 1 時間に 4 回までにする。変化の行は light で毎回記録する（抑えない）。
+    full の間隔の 4 分の 1 と、ジョブの間隔の大きいほう（既定 15 分）。窓の中では
+    ``CHANGE_FULLS_PER_WINDOW`` 回（2 回）まで頼み、それを超える変化の full は窓が明けた最初の回に
+    1 回読む。変化の行は light で毎回記録する（抑えない）。
     """
     interval = timedelta(seconds=settings.storage_paths_interval_seconds)
     return max(interval, timedelta(seconds=settings.storage_paths_full_interval_seconds) / 4)
@@ -223,10 +236,13 @@ def select_due_hosts(
     interval: timedelta,
     retries: Mapping[str, HostRetry],
     requested: Mapping[str, datetime] | None = None,
+    requested_limit: int | None = None,
 ) -> list[str]:
     """full を読むホストの並び: 初めてのホスト（moid の順）、期限の来たホスト（古い順）、
     light・イベントで要求されたホスト（要求の古い順。PR E2b）、読めないことが続くホスト
     （読み直しの間隔が過ぎたもの。最後に試した時刻の古い順）。
+
+    ``requested_limit`` を渡すと、要求で読むホストをその台数までにする（残りは次の回）。
 
     要求を期限の来たホストより後ろにするのは、light が毎回 full を誘発しても、E2a の並びを
     飢えさせないため。読めないことが続くホストは、要求があっても読み直しの間隔に従う。
@@ -258,6 +274,9 @@ def select_due_hosts(
         (moid for moid in healthy if moid in asked and moid not in picked),
         key=lambda moid: (asked[moid], moid),
     )
+    if requested_limit is not None:
+        # 要求で読むホストだけを区切る（初めて・期限の来たホストは E2a の決定のまま全部読む。PR E3）。
+        wanted = wanted[: max(0, requested_limit)]
     return never + expired + wanted + failing
 
 
@@ -345,7 +364,7 @@ class StoragePathResult:
     mismatched_hosts: int = 0
     event_hosts: int = 0
     requested_hosts: int = 0
-    # light で状態が変わったが、最短の間隔の内なので full を頼まなかったホスト（PR E3）。
+    # light で状態が変わったが、窓の中ですでに 2 回頼んでいたので full を見送ったホスト（PR E3）。
     throttled_hosts: int = 0
     # この回に full で読んだ LUN のうち、共有かローカルかの判定がデータストアの対応と食い違うもの（PR E3）。
     local_mismatched_luns: int = 0
@@ -552,8 +571,9 @@ async def persist_storage_paths(
     throttled = (plan.throttled - plan.requested) & set(read.light) if plan is not None and not reset else set()
     if throttled:
         warnings.append(
-            f"light で状態が変わったが、直前に頼んでいたため full を見送ったホストが {len(throttled)} 台あります"
-            "（変化は記録しました。同じホストへの full は最短の間隔を空けて頼みます）。"
+            f"light で状態が変わったが、最短の間隔の内に {CHANGE_FULLS_PER_WINDOW} 回頼んでいたため"
+            f" full を見送ったホストが {len(throttled)} 台あります"
+            "（変化は記録しました。間隔が明けた最初の回に full を 1 回読みます）。"
         )
     if suppressed:
         warnings.append(
@@ -562,6 +582,11 @@ async def persist_storage_paths(
         )
     if memory is not None:
         _remember(memory, read, saved, None if reset else plan, reset=reset, started_at=started_at)
+        if memory.requests:
+            warnings.append(
+                f"light で頼んだ full のうち、まだ読んでいないホストが {len(memory.requests)} 台あります"
+                f"（要求で読む full は 1 回に {REQUESTED_FULLS_PER_RUN} 台までで、残りは次の回に回します）。"
+            )
     if read.failed:
         warnings.append(f"full の読み取りに失敗したホストが {read.failed} 台ありました。")
     if retries:
@@ -717,7 +742,11 @@ def _remember(
                 memory.requests.setdefault(moid, started_at)
         for moid in plan.changed & plan.requested:
             if moid in read.hosts and read.hosts[moid].readable:
-                memory.change_requested_at[moid] = started_at
+                _note_change_request(memory, moid, started_at)
+        # 窓の中で見送ったホストは、窓が明けた最初の回に 1 回 full を読む（すでに要求が残っていれば要らない）。
+        for moid in plan.throttled - plan.requested:
+            if moid in read.hosts and read.hosts[moid].readable and moid not in memory.requests:
+                memory.deferred.setdefault(moid, started_at)
         for moid in read.light:
             if moid not in plan.mismatched:
                 memory.after_full.pop(moid, None)
@@ -730,6 +759,14 @@ def _remember(
         memory.requests.pop(moid, None)
         if moid in memory.mismatch:
             memory.after_full[moid] = memory.mismatch.pop(moid)
+        if memory.deferred.pop(moid, None) is not None:
+            # 見送った変化の full も、窓の回数に数える（ばたつきが続いても窓に 2 回まで）。
+            _note_change_request(memory, moid, started_at)
+
+
+def _note_change_request(memory: LightMemory, moid: str, at: datetime) -> None:
+    """状態の変化で頼んだ full の時刻を、新しい ``CHANGE_FULLS_PER_WINDOW`` 個だけ残す（増え続けない）。"""
+    memory.change_requested_at[moid] = (*memory.change_requested_at.get(moid, ()), at)[-CHANGE_FULLS_PER_WINDOW:]
 
 
 async def record_storage_paths_failure(settings: Settings, vcenter_id: UUID, exc: Exception) -> str:
@@ -834,7 +871,14 @@ async def sync_storage_paths_once(
         known_light_failed = dict(memory.light_failed_at)
         known_light_read = dict(memory.light_read_at)
         known_change_requested = dict(memory.change_requested_at)
+        known_deferred = dict(memory.deferred)
         change_gap = change_full_interval(settings)
+        # この回の (a) で要求として読むホストの台数（(c) の台数と合わせて上限までにする）。
+        requested_in_due = [0]
+
+        def requests_in_window(moid: str) -> int:
+            # 判定にはジョブの間隔の半分の余裕を持たせる（記録は読み始めの時刻で、ジョブの時刻より遅れる）。
+            return sum(at + interval / 2 < t + change_gap for t in known_change_requested.get(moid, ()))
 
         def same_vcenter(instance_uuid: str) -> bool:
             return instance is None or instance == instance_uuid
@@ -859,12 +903,9 @@ async def sync_storage_paths_once(
 
         def plan(light: Mapping[str, LightStates]) -> LightPlan:
             result = plan_light(light, schedule.stored, ignored=known_ignored, after_full=known_after_full)
-            # 状態の変化で頼んだ full から最短の間隔が過ぎていないホストは頼まない（変化の行は記録する）。
-            # 判定にはジョブの間隔の半分の余裕を持たせる（記録は読み始めの時刻で、ジョブの時刻より遅れる）。
+            # 窓の中で状態の変化の full をすでに 2 回頼んだホストは頼まない（変化の行は記録する）。
             result.throttled = {
-                moid
-                for moid in result.changed
-                if moid in known_change_requested and at + interval / 2 < known_change_requested[moid] + change_gap
+                moid for moid in result.changed if requests_in_window(moid) >= CHANGE_FULLS_PER_WINDOW
             }
             planned["plan"] = result
             return result
@@ -872,32 +913,49 @@ async def sync_storage_paths_once(
         def select_requested(
             instance_uuid: str, hosts: Mapping[str, PathHost], light: Mapping[str, LightStates]
         ) -> list[str]:
-            """この回の light が頼んだ full（読めるホストで、読み直しの間隔の中にいないもの。moid の順）。"""
+            """この回の light が頼んだ full（読めるホストで、読み直しの間隔の中にいないもの。moid の順）。
+
+            (a) で読む要求と合わせて ``REQUESTED_FULLS_PER_RUN`` 台まで。残りは保存の側が持ち越す。
+            """
             if not same_vcenter(instance_uuid) or not light:
                 return []
-            return sorted(
+            wanted = sorted(
                 moid
                 for moid in plan(light).requested
                 if moid in hosts and hosts[moid].readable and moid not in known_retries
             )
+            return wanted[: max(0, REQUESTED_FULLS_PER_RUN - requested_in_due[0])]
 
         def select_due(instance_uuid: str, hosts: Mapping[str, PathHost]) -> list[str]:
-            """E2a の並び。前の回から持ち越した要求と PDL・APD のイベントは、light の前に読む。"""
+            """E2a の並び。前の回から持ち越した要求・PDL・APD のイベント・窓が明けた見送りは、light の前に読む。
+
+            要求で読むホストは ``REQUESTED_FULLS_PER_RUN`` 台まで（要求の古い順。残りは次の回）。
+            """
             same = same_vcenter(instance_uuid)
             requested: dict[str, datetime] = {}
             if same:
                 requested = dict(known_requests)
                 for moid in event_hosts:
                     requested.setdefault(moid, at)
-            return select_due_hosts(
-                hosts,
-                last_full if same else {},
-                now=at,
-                full_interval=full_interval,
-                interval=interval,
-                retries=known_retries if same else {},
-                requested=requested,
-            )
+                for moid, deferred_at in known_deferred.items():
+                    if requests_in_window(moid) < CHANGE_FULLS_PER_WINDOW:
+                        requested.setdefault(moid, deferred_at)
+            def order(asked: Mapping[str, datetime]) -> list[str]:
+                return select_due_hosts(
+                    hosts,
+                    last_full if same else {},
+                    now=at,
+                    full_interval=full_interval,
+                    interval=interval,
+                    retries=known_retries if same else {},
+                    requested=asked,
+                    requested_limit=REQUESTED_FULLS_PER_RUN,
+                )
+
+            due = order(requested)
+            # 要求が無いときの並びとの差が、要求として読む台数（初めて・期限の来たホストは数えない）。
+            requested_in_due[0] = len(due) - len(order({}))
+            return due
 
         if settings.mock_mode:
             read = mock_storage_paths(at, vcenter_name=vcenter.name, select_due=select_due)
