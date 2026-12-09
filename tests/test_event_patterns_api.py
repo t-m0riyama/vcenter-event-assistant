@@ -511,6 +511,7 @@ async def test_cluster_pattern_rows_group_hosts_of_one_cluster(client):
     assert {m["entity_moid"] for m in group["members"]} == {"host-1", "host-2", "host-3"}
     # 最も古いメンバーの first_utc（0 分）以前の最後の観測。観測の間は 10 分で、stale ではない。
     assert (group["relations_observed_at"], group["relations_status"]) == ("2026-03-22T00:00:00Z", "ok")
+    assert group["relations_unobserved_hosts"] == 0
     # 切断はストレージのパターンではないので、候補のデータストアを出さない。
     assert group["candidate_datastores"] is None
     assert sorted(row["detection"]["entity_moid"] for row in rows if row["kind"] == "detection") == ["host-4", "host-5"]
@@ -549,4 +550,24 @@ async def test_device_groups_have_no_relation_fields_and_old_detections_stay_sin
     [group] = [row["group"] for row in rows if row["kind"] == "group"]
     assert group["scope"]["kind"] == "device"
     assert (group["candidate_datastores"], group["relations_observed_at"], group["relations_status"]) == (None, None, None)
+    assert group["relations_unobserved_hosts"] is None
     assert sorted(row["detection"]["pattern_id"] for row in rows if row["kind"] == "detection") == ["host-conn-flapping"] * 2
+
+
+@pytest.mark.asyncio
+async def test_apd_on_two_hosts_of_one_cluster_is_one_group(client):
+    """受け入れ条件 1 の裏付け: デバイス ID の無い APD は、同じクラスタの 2 台で 1 つのまとまりになる。"""
+    vid = await _vc("vc-apd")
+    await _inventory(
+        vid, clusters={"host-1": "domain-c1", "host-2": "domain-c1"},
+        datastores={"host-1": ["ds-a"], "host-2": ["ds-a"]},
+    )
+    await _seed(vid, [
+        spec for i, host in enumerate(("host-1", "host-2"))
+        for spec in ((1 + i, APD, [_entity(host)]), (6 + i, TIMEOUT, [_entity(host)]))
+    ])
+    [row] = (await _view(client))["highlights"]["detected_pattern_rows"]
+    group = row["group"]
+    assert (group["pattern_id"], group["host_count"]) == ("apd-timeout", 2)
+    assert group["scope"] == {"kind": "cluster", "moid": "domain-c1", "name": "cl-domain-c1", "device_id": None}
+    assert group["candidate_datastores"] == {"total": 1, "items": [{"moid": "ds-a", "name": "name-ds-a"}]}

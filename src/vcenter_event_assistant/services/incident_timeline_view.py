@@ -1435,10 +1435,10 @@ def _detected_pattern_row(row: PatternDetection | DetectionGroup, ctx: _GroupCon
     names = ctx.names
     if not isinstance(row, DetectionGroup):
         return IncidentTimelineDetectedPatternDetectionRow(detection=_detected_pattern_item(row, names))
-    observed_at, status, candidates = None, None, None
+    observed_at, status, unobserved, candidates = None, None, None, None
     if row.scope.kind == "cluster":
         observation = relations_observation(row, ctx.relations, ctx.stale_after)
-        observed_at, status = observation.observed_at, observation.status
+        observed_at, status, unobserved = observation.observed_at, observation.status, observation.unobserved_hosts
         found = ctx.candidates.get(row.group_id)
         if found is not None:
             candidates = IncidentTimelineCandidateDatastores(
@@ -1463,6 +1463,7 @@ def _detected_pattern_row(row: PatternDetection | DetectionGroup, ctx: _GroupCon
         candidate_datastores=candidates,
         relations_observed_at=observed_at,
         relations_status=status,
+        relations_unobserved_hosts=unobserved,
     ))
 
 

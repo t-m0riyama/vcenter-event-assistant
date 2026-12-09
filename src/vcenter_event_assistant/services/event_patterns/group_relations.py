@@ -2,10 +2,14 @@
 
 正本は ``docs/plans/2026-12-09-detection-grouping.md`` の 3.5・3.6・3.8。
 
-- ホストのクラスタは ``host_cluster`` から、検知ごとの ``first_utc`` の時点で引く（影響範囲と同じ時点の引き方、
-  ``services/inventory_impact.py``）。同期の最初の成功より前の検知には使わない。
+- ホストのクラスタは ``host_cluster`` から、検知ごとの ``first_utc`` の時点で引く。関係の時点の条件
+  （``valid_from <= at`` かつ ``valid_to`` が空か ``at`` より後）は影響範囲（``services/inventory_impact.py``）と同じ。
+  記録の始まりは ``first_success_at`` だけで、影響範囲の ``max(first_success, now − 保持期間)`` とは違う。理由は
+  計画書 1.4 のとおり、関係・観測・イベントは同じ日数で同じジョブが消すので、残っている検知の時点の関係も残っている
+  （境目の直後で前の観測だけが消えている場合は、観測の時刻が分からないとして扱う）。
 - 問い合わせは、同期の状態に 1 回と、vCenter ごとに関係 1 回・観測の時刻 1 回。検知やホストの数では増えない。
-  クラスタでまとまりうる検知が無ければ、何も読まない。
+  クラスタでまとまりうる検知が無ければ何も読まない。最初の成功で絞ったあとに 2 台未満になった vCenter では関係を
+  読まず、クラスタが 1 つも引けなかった vCenter では観測を読まない。
 - 候補のデータストアは、クラスタでまとめたストレージのまとまりがあるときだけ、vCenter ごとに 1 回読む。
 """
 
@@ -66,8 +70,11 @@ class GroupRelations:
 
 @dataclass(frozen=True, slots=True)
 class RelationsObservation:
+    # 前の観測が分かったメンバーのうち、最も古い観測。全メンバーが分からなければ None。
     observed_at: datetime | None
     status: RelationsStatus
+    # 前の観測が分からない（保持期間の境目で消えた）相異なるホストの数。
+    unobserved_hosts: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,7 +136,8 @@ async def read_group_relations(session: AsyncSession, detections: Sequence[Patte
         if recorded_since is None:
             continue
         members = [d for d in members if d.first_utc >= recorded_since]
-        if not members:
+        # 2 台未満ならクラスタでまとまらないので、関係を読まない。
+        if len({d.entity_moid for d in members}) < 2:
             continue
         lo, hi = _span(members)
         intervals: dict[str, list[_Interval]] = defaultdict(list)
@@ -137,13 +145,19 @@ async def read_group_relations(session: AsyncSession, detections: Sequence[Patte
             await session.execute(_overlapping(vid, "host_cluster", (d.entity_moid for d in members), lo, hi))
         ).all():
             intervals[host].append((as_utc(start), as_utc(end) if end is not None else None, cluster))
-            if name is not None:
+            if name:
                 result.cluster_names[(vid, cluster)] = name
+        resolved = []
         for detection in members:
             clusters = _parent_at(intervals.get(detection.entity_moid, ()), detection.first_utc)
             # ホストの親は 1 つ。同時に 2 つ記録されていたら、どちらとも決めない。
             if len(clusters) == 1:
                 result.clusters[cluster_key(detection)] = clusters[0]
+                resolved.append(detection)
+        # クラスタが 1 つも引けなければ、まとまりは無いので観測を読まない。
+        if not resolved:
+            continue
+        lo, hi = _span(resolved)
 
         observed_at = InventorySyncRun.observed_at
         in_center = InventorySyncRun.vcenter_id == vid
@@ -162,15 +176,16 @@ def relations_observation(
 ) -> RelationsObservation:
     """まとまりの関係の時刻（メンバーの ``first_utc`` 以前の最後の観測のうち最も古いもの）と状態。
 
-    状態は影響範囲と同じ規則で、観測から ``stale_after`` を超えて離れたメンバーがいれば ``stale``。前の観測が
-    無いメンバー（保持期間の境目で消えた）がいると、時刻は None で ``stale``。
+    メンバーの ``first_utc`` から直前の観測までの間が ``stale_after``（同期の間隔の 2 倍）を超えたメンバーがいれば
+    ``stale``。前の観測が無いメンバー（保持期間の境目で消えた）がいるときも ``stale`` にし、その相異なるホストの数を
+    ``unobserved_hosts`` に入れる。時刻は分かったメンバーのうち最も古い観測で、全メンバーが分からなければ None。
     """
-    previous = [(m.first_utc, relations.observed_before(group.vcenter_id, m.first_utc)) for m in group.members]
-    if any(prev is None for _, prev in previous):
-        return RelationsObservation(None, "stale")
-    known = [(at, prev) for at, prev in previous if prev is not None]
-    stale = any(at - prev > stale_after for at, prev in known)
-    return RelationsObservation(min(prev for _, prev in known), "stale" if stale else "ok")
+    previous = [(m, relations.observed_before(group.vcenter_id, m.first_utc)) for m in group.members]
+    known = [(m.first_utc, prev) for m, prev in previous if prev is not None]
+    unobserved = len({m.entity_moid for m, prev in previous if prev is None})
+    stale = unobserved > 0 or any(at - prev > stale_after for at, prev in known)
+    observed_at = min((prev for _, prev in known), default=None)
+    return RelationsObservation(observed_at, "stale" if stale else "ok", unobserved)
 
 
 def _wants_candidates(group: DetectionGroup) -> bool:
@@ -198,7 +213,8 @@ async def read_candidate_datastores(
             await session.execute(_overlapping(vid, "host_datastore", (m.entity_moid for m in members), lo, hi))
         ).all():
             intervals[host].append((as_utc(start), as_utc(end) if end is not None else None, datastore))
-            names[datastore] = name if name is not None else datastore
+            # 空の名前は moid を出す（影響範囲の nullif(name, '') と同じ）。
+            names[datastore] = name or datastore
         for group in center_groups:
             shared: set[str] | None = None
             for member in group.members:
@@ -206,7 +222,9 @@ async def read_candidate_datastores(
                 shared = mounted if shared is None else shared & mounted
             shared = shared or set()
             items = (
-                tuple(sorted(((moid, names[moid]) for moid in shared), key=lambda item: (item[1], item[0])))
+                tuple(sorted(
+                    ((moid, names[moid]) for moid in shared), key=lambda item: (item[1].lower(), item[1], item[0]),
+                ))
                 if len(shared) <= CANDIDATE_DATASTORE_NAMES_LIMIT else ()
             )
             result[group.group_id] = CandidateDatastores(total=len(shared), items=items)

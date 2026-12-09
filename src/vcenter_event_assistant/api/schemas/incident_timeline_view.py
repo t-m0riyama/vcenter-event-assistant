@@ -281,11 +281,17 @@ class IncidentTimelineDetectedPatternGroup(BaseModel):
     )
     relations_observed_at: datetime | None = Field(
         default=None,
-        description="クラスタの関係の観測の時刻（メンバーの first_utc 以前の最後の観測のうち最も古いもの）。"
-        "クラスタでまとめたときだけ。保持期間の境目で観測が消えていると None",
+        description="クラスタの関係の観測の時刻（前の観測が分かったメンバーの、first_utc 以前の最後の観測のうち最も古いもの）。"
+        "クラスタでまとめたときだけ。全メンバーの前の観測が保持期間の境目で消えていると None",
     )
     relations_status: Literal["ok", "stale"] | None = Field(
-        default=None, description="観測の間が同期の間隔の 2 倍を超えて空いていたら stale。デバイスでまとめたときは None",
+        default=None,
+        description="メンバーの first_utc から直前の観測までの間が同期の間隔の 2 倍を超えたメンバーがいれば stale。"
+        "観測の時刻が分からないメンバーがいるときも stale。デバイスでまとめたときは None",
+    )
+    relations_unobserved_hosts: int | None = Field(
+        default=None, ge=0,
+        description="前の観測が保持期間の境目で消えていて、観測の時刻が分からないホストの数。クラスタでまとめたときだけ",
     )
 
 

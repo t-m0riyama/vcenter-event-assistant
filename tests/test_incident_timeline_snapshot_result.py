@@ -296,7 +296,7 @@ async def test_saved_b1_group_without_relation_fields_still_loads(client: AsyncC
     await _seed_pdl_on_hosts(["host-1", "host-2"])
     saved = (await client.post("/api/incident-timeline/view", json=_view_request())).json()
     [row] = saved["highlights"]["detected_pattern_rows"]
-    for key in ("candidate_datastores", "relations_observed_at", "relations_status"):
+    for key in ("candidate_datastores", "relations_observed_at", "relations_status", "relations_unobserved_hosts"):
         assert key in row["group"]
         del row["group"][key]
     sid = await _insert_row(result_payload=saved, view_request_payload=_view_request(), snapshot_kind="manual")
@@ -306,6 +306,7 @@ async def test_saved_b1_group_without_relation_fields_still_loads(client: AsyncC
     [loaded] = detail["result"]["highlights"]["detected_pattern_rows"]
     group = loaded["group"]
     assert (group["candidate_datastores"], group["relations_observed_at"], group["relations_status"]) == (None, None, None)
+    assert group["relations_unobserved_hosts"] is None
     assert group["host_count"] == 2
 
 

@@ -138,6 +138,10 @@ async def test_clusters_at_each_first_time_and_names(session):
     later = _det("host-4", 40, vc=vid)
     relations = await read_group_relations(session, [*detections, later])
     assert relations.clusters[cluster_key(later)] == "domain-c2"
+    # 移ったちょうどの時刻（first_utc == 古い行の valid_to == 新しい行の valid_from）は、新しいクラスタで引く。
+    moved = _det("host-4", 30, vc=vid)
+    relations = await read_group_relations(session, [*detections, moved])
+    assert relations.clusters[cluster_key(moved)] == "domain-c2"
 
 
 @pytest.mark.asyncio
@@ -145,12 +149,12 @@ async def test_detections_before_the_first_successful_sync_have_no_cluster(sessi
     vid = await _vcenter(session, first_success=_at(5))
     await _observations(session, vid, [5])
     # 関係は最初の成功より前から有効と記録されていても、それより前の検知には使わない。
-    for host in ("host-1", "host-2", "host-3"):
+    for host in ("host-1", "host-2", "host-3", "host-4"):
         await _relation(session, vid, "host_cluster", host, "domain-c1", start=-60)
     before = [_det("host-1", 0, vc=vid), _det("host-2", 1, vc=vid)]
-    after = _det("host-3", 6, vc=vid)
-    relations = await read_group_relations(session, [*before, after])
-    assert set(relations.clusters) == {cluster_key(after)}
+    after = [_det("host-3", 6, vc=vid), _det("host-4", 7, vc=vid)]
+    relations = await read_group_relations(session, [*before, *after])
+    assert set(relations.clusters) == {cluster_key(d) for d in after}
 
     never = await _vcenter(session, first_success=None)
     for host in ("host-1", "host-2"):
@@ -181,6 +185,20 @@ async def test_observation_time_and_stale_status(session):
 
 
 @pytest.mark.asyncio
+async def test_observation_exactly_at_the_first_time_counts_as_before(session):
+    vid = await _vcenter(session)
+    await _observations(session, vid, [-120, -30, 0])
+    for host in ("host-1", "host-2"):
+        await _relation(session, vid, "host_cluster", host, "domain-c1")
+    # 最も古いメンバーの first_utc が観測の時刻とちょうど等しい。その観測を「以前の最後の観測」にする。
+    detections = [_det("host-1", 0, vc=vid), _det("host-2", 1, vc=vid)]
+    relations = await read_group_relations(session, detections)
+    [group] = _groups(group_detections(detections, relations.clusters))
+    observation = relations_observation(group, relations, STALE_AFTER)
+    assert (observation.observed_at, observation.status, observation.unobserved_hosts) == (_at(0), "ok", 0)
+
+
+@pytest.mark.asyncio
 async def test_observation_lost_at_the_retention_boundary_is_unknown_and_stale(session):
     # 最初の成功より後でも、保持期間で古い観測が消えていると、first_utc 以前の観測が無い。
     vid = await _vcenter(session)
@@ -191,7 +209,53 @@ async def test_observation_lost_at_the_retention_boundary_is_unknown_and_stale(s
     relations = await read_group_relations(session, detections)
     [group] = _groups(group_detections(detections, relations.clusters))
     observation = relations_observation(group, relations, STALE_AFTER)
-    assert (observation.observed_at, observation.status) == (None, "stale")
+    assert (observation.observed_at, observation.status, observation.unobserved_hosts) == (None, "stale", 2)
+
+
+@pytest.mark.asyncio
+async def test_some_hosts_without_an_earlier_observation_keep_the_known_time(session):
+    # host-1（0 分）より前の観測は消えているが、host-2・host-3（12・14 分）には 10 分の観測がある。
+    vid = await _vcenter(session)
+    await _observations(session, vid, [10])
+    for host in ("host-1", "host-2", "host-3"):
+        await _relation(session, vid, "host_cluster", host, "domain-c1")
+    detections = [_det("host-1", 0, vc=vid), _det("host-2", 12, vc=vid), _det("host-3", 14, vc=vid)]
+    relations = await read_group_relations(session, detections)
+    [group] = _groups(group_detections(detections, relations.clusters))
+    observation = relations_observation(group, relations, STALE_AFTER)
+    assert (observation.observed_at, observation.status, observation.unobserved_hosts) == (_at(10), "stale", 1)
+
+
+def _counting(session):
+    statements: list[str] = []
+    bind = session.sync_session.get_bind()
+
+    def count(conn, cursor, statement, *args):
+        statements.append(statement)
+
+    return statements, bind, count
+
+
+@pytest.mark.asyncio
+async def test_relations_are_skipped_when_too_few_hosts_remain_or_no_cluster_is_found(session):
+    # (a) 最初の成功で絞ると 1 台しか残らない vCenter は、同期の状態のほかは読まない。
+    late = await _vcenter(session, first_success=_at(5))
+    for host in ("host-1", "host-2"):
+        await _relation(session, late, "host_cluster", host, "domain-c1", start=-60)
+    # (b) スタンドアロンのホストだけの vCenter は、関係は読むが、観測は読まない。
+    standalone = await _vcenter(session)
+    await _observations(session, standalone, [-120])
+    statements, bind, count = _counting(session)
+    event.listen(bind, "before_cursor_execute", count)
+    try:
+        only_one = await read_group_relations(session, [_det("host-1", 0, vc=late), _det("host-2", 6, vc=late)])
+        reads_after_state = len(statements)
+        none_found = await read_group_relations(session, [_det("host-1", 0, vc=standalone), _det("host-2", 0, vc=standalone)])
+    finally:
+        event.remove(bind, "before_cursor_execute", count)
+    assert only_one.clusters == {} and reads_after_state == 1
+    assert none_found.clusters == {} and none_found.observations == {}
+    assert len(statements) - reads_after_state == 2
 
 
 @pytest.mark.asyncio
@@ -226,6 +290,24 @@ async def _datastores(session: AsyncSession, vid: uuid.UUID, hosts: dict[str, li
         await _relation(session, vid, "host_cluster", host, "domain-c1")
         for ds in stores:
             await _relation(session, vid, "host_datastore", host, ds)
+
+
+@pytest.mark.asyncio
+async def test_candidate_datastore_names_fall_back_to_moid_and_sort_case_insensitively(session):
+    vid = await _vcenter(session)
+    await _observations(session, vid, [-120])
+    for moid, name in (("ds-1", "beta"), ("ds-2", "Alpha"), ("ds-3", "")):
+        await _object(session, vid, moid, "Datastore", name)
+    for host in ("host-1", "host-2"):
+        await _relation(session, vid, "host_cluster", host, "domain-c1")
+        for ds in ("ds-1", "ds-2", "ds-3"):
+            await _relation(session, vid, "host_datastore", host, ds)
+    detections = [_det(h, 0, vc=vid, pattern=PDL, device="mpx.a") for h in ("host-1", "host-2")]
+    relations = await read_group_relations(session, detections)
+    [group] = _groups(group_detections(detections, relations.clusters))
+    candidates = await read_candidate_datastores(session, [group])
+    # 空の名前は moid を出す（影響範囲の nullif(name, '') と同じ）。並びは大小文字を無視した名前の順。
+    assert candidates[group.group_id].items == (("ds-2", "Alpha"), ("ds-1", "beta"), ("ds-3", "ds-3"))
 
 
 @pytest.mark.asyncio
