@@ -140,9 +140,15 @@ async def _group_relations_or_empty(session: AsyncSession, detections: list[Patt
     """関係の読み取りが例外になっても、概要の障害パターンの全体は失敗させない（Issue #573 の PR D）。
 
     関係なしでまとめる（デバイスのまとまりだけになり、クラスタではまとめない）。本文は機微な値を含みうるので、型の名前だけをログに残す。
+    読み取りはセーブポイントの中で行う。PostgreSQL ではデータベースの例外でトランザクションが中断し、
+    このあとの問い合わせ（vCenter の名前の読み取りなど）まで失敗するため、セーブポイントまで戻す。
+    この結果も ``DETECTED_PATTERNS_CACHE_SECONDS`` の間は使い回す（関係なしのまとめが最長でその間続く）。
     """
+    if not detections:
+        return GroupRelations()
     try:
-        return await read_group_relations(session, detections)
+        async with session.begin_nested():
+            return await read_group_relations(session, detections)
     except Exception as exc:  # noqa: BLE001 - まとまりは付け足しの情報なので、検知の一覧は返す
         logger.warning("概要の障害パターンで、クラスタの関係を読めなかったため、関係なしでまとめました: %s", type(exc).__name__)
         return GroupRelations()

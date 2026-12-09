@@ -330,6 +330,10 @@ function DetectedPatternGroupItem({ group, open, onToggle, timeZone, onSetAnchor
   const membersCut = group.members_total > group.members.length
   // 強調と追加が全ホストに及ばないとき（メンバーの上限・一覧の表示件数の上限）。畳んだままでは短い印だけを出し、説明は開いた中に置く。
   const partial = membersCut || Boolean(link?.missingAtLimit)
+  // 読み上げの補足。メンバーが切れていれば強調と追加の両方、一覧の上限だけなら強調だけが一部になる。
+  const partialNote = membersCut
+    ? '（強調と追加の対象はホストの一部。ホストごとの検知に説明があります）'
+    : '（一覧の表示件数の上限により、強調できる行は一部。ホストごとの検知に説明があります）'
   return (
     <li className="timeline-highlights__pattern-group" {...clueFocusProps(link)}>
       <div role="group" aria-labelledby={describedBy}>
@@ -343,7 +347,7 @@ function DetectedPatternGroupItem({ group, open, onToggle, timeZone, onSetAnchor
             <>
               {' '}
               <span className="timeline-row__kind">
-                一部<span className="visually-hidden">（強調と追加の対象はホストの一部。ホストごとの検知に説明があります）</span>
+                一部<span className="visually-hidden">{partialNote}</span>
               </span>
             </>
           ) : null}
