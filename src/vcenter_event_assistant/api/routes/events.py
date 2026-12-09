@@ -123,6 +123,7 @@ async def list_events(
     comment_contains: str | None = Query(default=None),
     entity_contains: str | None = Query(default=None),
     entity_moid: OptionalEntityMoidQuery = None,
+    entity: str | None = Query(default=None, max_length=1024),
     limit: int = Query(default=100, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ) -> EventListResponse:
@@ -132,9 +133,15 @@ async def list_events(
     （Issue #553。条件はタイムラインと同じ ``services/entity_event_filter.py``）。moid は vCenter の中でしか一意で
     ないので ``vcenter_id`` が必要（無ければ 422）。そのときだけ期間の終わりを含まない（``[from, to)``。タイムラインと
     同じ）。渡さないときの終わりを含む（``<= to``）既存の挙動は変えない。
+    ``entity``（対象の名前）は ``entity_moid`` と一緒に渡し、moid の無い古い行を名前の完全一致（大文字と小文字を
+    区別しない）で拾う。タイムラインの ``entity`` と同じ意味で、タイムラインの条件を写した一覧がタイムラインと
+    同じイベントを出すために使う（PR #632 の指摘）。名前の部分一致は ``entity_contains``。
     """
     if entity_moid is not None and vcenter_id is None:
         raise HTTPException(status_code=422, detail="対象の moid（entity_moid）で絞るときは、vCenter（vcenter_id）も指定してください。")
+    rescue_name = _strip_query(entity)
+    if rescue_name is not None and entity_moid is None:
+        raise HTTPException(status_code=422, detail="対象の名前（entity）は、対象の moid（entity_moid）と一緒に指定してください。")
     conditions = []
     if vcenter_id is not None:
         conditions.append(EventRecord.vcenter_id == vcenter_id)
@@ -143,7 +150,7 @@ async def list_events(
     if to_time is not None:
         end = to_utc(to_time)
         conditions.append(EventRecord.occurred_at < end if entity_moid is not None else EventRecord.occurred_at <= end)
-    moid_match = entity_event_match(vcenter_id, entity_moid)
+    moid_match = entity_event_match(vcenter_id, entity_moid, rescue_name)
     if moid_match is not None:
         conditions.append(moid_match)
     if min_score is not None:
@@ -170,7 +177,7 @@ async def list_events(
         count_q = count_q.where(*conditions)
     total = int((await session.execute(count_q)).scalar_one() or 0)
 
-    match_column = entity_match_column(vcenter_id, entity_moid)
+    match_column = entity_match_column(vcenter_id, entity_moid, rescue_name)
     q = select(EventRecord) if match_column is None else select(EventRecord, match_column)
     if conditions:
         q = q.where(*conditions)

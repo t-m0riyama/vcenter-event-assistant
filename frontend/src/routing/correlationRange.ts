@@ -7,6 +7,11 @@ export type CorrelationRange = {
   minScore?: string
   /** イベントタブだけ。対象の moid の完全一致（Issue #553 の対象の詳細画面の「イベント一覧ですべて見る」）。 */
   entityMoid?: string
+  /**
+   * イベントタブだけ。``entityMoid`` と一緒のときだけ使う対象名。moid の無い古いイベントを名前の完全一致で拾う
+   * （タイムラインの対象名と同じ意味。「タイムラインの条件を使う」で写す。PR #632 の指摘）。
+   */
+  entityName?: string
 }
 
 export function readCorrelationRange(tab: 'logs' | 'events'): CorrelationRange | null {
@@ -25,7 +30,11 @@ export function readCorrelationRange(tab: 'logs' | 'events'): CorrelationRange |
   const minScore = tab === 'events' ? params.get('min_score') : null
   if (minScore && /^\d+$/.test(minScore)) range.minScore = minScore
   const entityMoid = tab === 'events' ? params.get('entity_moid')?.trim() : null
-  if (entityMoid && entityMoid.length <= 256) range.entityMoid = entityMoid
+  if (entityMoid && entityMoid.length <= 256) {
+    range.entityMoid = entityMoid
+    const entityName = params.get('entity')?.trim()
+    if (entityName && entityName.length <= 1024) range.entityName = entityName
+  }
   return range
 }
 
@@ -35,6 +44,7 @@ export function readCorrelationRange(tab: 'logs' | 'events'): CorrelationRange |
  *   注目度に関係なく数えた件数から開くときは `minScore: '0'` を渡す。
  * - イベントタブの `eventType` は部分一致（大文字と小文字を区別しない）で絞る。
  * - イベントタブの `entityMoid` は対象の moid の完全一致（主な対象と関連する対象）。期間の終わりは含まない（`[from, to)`）。
+ *   `entityName` を添えると、moid の無い古いイベントを対象名の完全一致で拾う（タイムラインと同じ）。
  * - ログタブにはホストの絞り込みが無い。ホストの件数から開いても、同じ vCenter・期間の別のホストの行が出る。
  */
 export function correlationHash(tab: 'logs' | 'events', range: CorrelationRange): string {
@@ -42,7 +52,10 @@ export function correlationHash(tab: 'logs' | 'events', range: CorrelationRange)
   if (tab === 'logs' && range.patternKey) params.set('pattern_key', range.patternKey)
   if (tab === 'events' && range.eventType) params.set('event_type', range.eventType)
   if (tab === 'events' && range.minScore) params.set('min_score', range.minScore)
-  if (tab === 'events' && range.entityMoid) params.set('entity_moid', range.entityMoid)
+  if (tab === 'events' && range.entityMoid) {
+    params.set('entity_moid', range.entityMoid)
+    if (range.entityName) params.set('entity', range.entityName)
+  }
   return `#/${tab}?${params}`
 }
 
