@@ -18,6 +18,7 @@
 | [graph.md](userguide/graph.md) | グラフタブ |
 | [timeline.md](userguide/timeline.md) | タイムラインタブ |
 | [entity-detail.md](userguide/entity-detail.md) | 対象の詳細 |
+| [global-search.md](userguide/global-search.md) | 横断検索（ヘッダーの検索欄とショートカット） |
 | [digests.md](userguide/digests.md) | ダイジェスト |
 | [chat.md](userguide/chat.md) | チャット |
 | [alerts.md](userguide/alerts.md) | アラート |

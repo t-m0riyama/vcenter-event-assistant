@@ -10,6 +10,13 @@ export type TabHelpEntry = {
   readonly markerId?: string
 }
 
+/** どのタブでも出す、ヘッダーの横断検索の案内（Issue #552）。 */
+export const GLOBAL_SEARCH_HELP: TabHelpEntry = {
+  summary:
+    '【検索】\n画面右上の検索欄で、対象・イベント種別・インシデントを探せます（2 文字以上）。/ か Ctrl+K（Mac は ⌘K）で欄へ移り、↑↓ で選んで Enter で開きます。対象はその対象で絞った直近 24 時間のタイムライン、種別はその種別のイベント一覧、インシデントは詳細を開きます。対象は Shift+Enter で詳細画面を開きます。幅が 999px 以下では虫眼鏡のボタンで欄を出します。',
+  userGuideDoc: 'docs/userguide/global-search.md',
+}
+
 /** メインタブごとの簡易ヘルプ（要約 + 利用者向けガイドへの対応）。 */
 export const MAIN_TAB_HELP: Record<MainTabId, TabHelpEntry> = {
   summary: {

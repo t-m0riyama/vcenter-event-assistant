@@ -32,6 +32,7 @@ import { AppProviders } from './components/AppProviders'
 import { PanelShell } from './components/PanelErrorBoundary'
 import { resolveTabHelp } from './help/tabHelpContent'
 import { UserMenu } from './auth/UserMenu'
+import { GlobalSearch } from './components/GlobalSearch'
 import { useAuth } from './auth/useAuth'
 import './App.css'
 
@@ -125,6 +126,10 @@ export default function App() {
   const entityReturnHash = useRef<string | null>(null)
   /** 画面の「戻る」で移る先のタブ。移ったら、そのパネルの見出しへフォーカスを移す（計画書 2.3）。 */
   const focusAfterBack = useRef<MainTabId | null>(null)
+  /** 同じタブの中で移ったとき（横断検索など）にも見出しへのフォーカスをやり直すための通し番号 */
+  const [focusNonce, setFocusNonce] = useState(0)
+  /** 見出しを待ち直す回数。横断検索からはまだ読み込んでいないパネル（遅延読み込み）へも移るので長く待つ */
+  const focusAttempts = useRef(5)
   const { retention, configLoading } = useAppConfig(setAppErr)
   const { me, hasRole } = useAuth()
   const canChat = hasRole('operator')
@@ -184,6 +189,15 @@ export default function App() {
     setShowHelp(false)
   }, [])
 
+  /** 横断検索の候補を開く（Issue #552）。履歴に残し、移った先のパネルの見出しへフォーカスを移す。 */
+  const navigateFromSearch = useCallback((hash: string) => {
+    focusAfterBack.current = parseAppHash(hash).tab
+    focusAttempts.current = 40
+    window.location.hash = hash
+    setShowHelp(false)
+    setFocusNonce((n) => n + 1)
+  }, [])
+
   useEffect(() => {
     // 押した「戻る」は隠れた詳細画面に残り、そのままだとフォーカスが body に落ちる。移った先のパネルの見出しへ移し、
     // 見出しが無ければタブのボタンへ移す。移る先は入る前に表示していた画面なので、パネルはふつう描画済みである。
@@ -191,6 +205,8 @@ export default function App() {
     const target = focusAfterBack.current
     if (target === null || tab !== target) return
     focusAfterBack.current = null
+    const limit = focusAttempts.current
+    focusAttempts.current = 5
     let attempts = 0
     let timer: number | undefined
     const tryFocus = () => {
@@ -199,12 +215,12 @@ export default function App() {
       if (current !== null && current !== document.body && current.closest('[hidden]') === null) return
       if (focusPanelHeading(target)) return
       attempts += 1
-      if (attempts < 5) timer = window.setTimeout(tryFocus, 30)
+      if (attempts < limit) timer = window.setTimeout(tryFocus, limit > 5 ? 50 : 30)
       else focusActiveTabButton()
     }
     timer = window.setTimeout(tryFocus, 0)
     return () => window.clearTimeout(timer)
-  }, [tab])
+  }, [tab, focusNonce])
 
   const ensureMainTabMounted = (id: MainTabId) => {
     setMountedMainTabs((prev) => (prev.has(id) ? prev : new Set(prev).add(id)))
@@ -484,6 +500,7 @@ export default function App() {
             <img src="/favicon-small.svg" alt="" className="header__logo header__logo--dark" width={44} height={44} />
             <h1>vCenter Event Assistant</h1>
             <div className="header__actions">
+              <GlobalSearch onNavigate={navigateFromSearch} />
               <button
                 type="button"
                 className="help-toggle-button"
