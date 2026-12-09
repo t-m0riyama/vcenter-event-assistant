@@ -24,8 +24,10 @@ from vcenter_event_assistant.api.schemas.inventory import (
     InventoryStatusResponse,
     InventoryTopVmsResponse,
     InventoryVCenterStatus,
+    StorageMountsResponse,
     VmAttentionResponse,
 )
+from vcenter_event_assistant.api.query_validation import OptionalEntityMoidQuery
 from vcenter_event_assistant.device_ids import DEVICE_ID_PATTERN
 from vcenter_event_assistant.db.models import (
     InventoryStorageSyncState,
@@ -51,6 +53,7 @@ from vcenter_event_assistant.services.entity_state_views import (
     get_entity_state_changes,
     get_entity_states,
     get_expirations,
+    get_storage_mounts,
     inventory_state_enabled,
 )
 from vcenter_event_assistant.services.inventory_config_diffs import (
@@ -322,6 +325,49 @@ async def inventory_attention_expirations(
         )
     except InvalidCursor as exc:
         raise HTTPException(status_code=422, detail="Invalid expiration cursor") from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail="vCenter not found")
+    return result
+
+
+@router.get(
+    "/storage/mounts",
+    dependencies=[RequireViewer],
+    response_model=StorageMountsResponse,
+    description=(
+        "ホストごとのマウントの状態（storage.mount。Issue #562 の PR F1a）を、ホスト（host_moid）か"
+        "データストア（datastore_moid）のどちらか 1 つで引く。mounts は今の状態（ホストが起点ならデータストアの"
+        "名前の順、データストアが起点ならホストの名前の順に 200 件まで）、changes は期間に変化の幅が重なる"
+        "変化（新しい順に 200 件まで）。from と to を省くと、変化は保持期間の内のもの。収集の状態はマウントの"
+        "ジョブの記録（mount_*）で、verified_at が last_started_at より前の値は持ち越し（carried_over）。"
+    ),
+)
+async def inventory_storage_mounts(
+    vcenter_id: UUID,
+    host_moid: OptionalEntityMoidQuery = None,
+    datastore_moid: OptionalEntityMoidQuery = None,
+    from_time: Annotated[UtcDateTime | None, Query(alias="from")] = None,
+    to_time: Annotated[UtcDateTime | None, Query(alias="to")] = None,
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_app_settings),
+) -> StorageMountsResponse:
+    if (host_moid is None) == (datastore_moid is None):
+        raise HTTPException(
+            status_code=422, detail="exactly one of host_moid and datastore_moid is required"
+        )
+    if (from_time is None) != (to_time is None):
+        raise HTTPException(status_code=422, detail="from and to must be provided together")
+    if from_time is not None and to_time is not None and from_time > to_time:
+        raise HTTPException(status_code=422, detail="from must not be after to")
+    result = await get_storage_mounts(
+        session,
+        settings,
+        vcenter_id=vcenter_id,
+        host_moid=host_moid,
+        datastore_moid=datastore_moid,
+        from_time=from_time,
+        to_time=to_time,
+    )
     if result is None:
         raise HTTPException(status_code=404, detail="vCenter not found")
     return result

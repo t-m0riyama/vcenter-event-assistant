@@ -404,6 +404,8 @@ class InventoryEntityState(Base):
         UniqueConstraint(
             "vcenter_id", "moid", "key", "element", name="uq_inventory_entity_states_entity"
         ),
+        # キーと要素で引く（データストアのマウントを引く、届かないマウントのホストを探す。Issue #562 の PR F1a）。
+        Index("ix_inventory_entity_states_key_element", "vcenter_id", "key", "element"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -430,6 +432,14 @@ class InventoryEntityStateChange(Base):
         ),
         Index("ix_inventory_entity_state_changes_entity", "vcenter_id", "moid", "observed_at"),
         Index("ix_inventory_entity_state_changes_observed", "observed_at"),
+        # データストアのマウントの変化を引く（Issue #562 の PR F1a）。
+        Index(
+            "ix_inventory_entity_state_changes_key_element",
+            "vcenter_id",
+            "key",
+            "element",
+            "observed_at",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

@@ -2155,3 +2155,65 @@ async def test_datastore_devices_migration_round_trip(tmp_path, backend) -> None
             await tx.rollback()
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+async def test_entity_state_element_indexes_migration_round_trip(tmp_path, backend) -> None:
+    """状態の表と変化の表に、キーと要素で引く索引を足す（Issue #562 の PR F1a）。"""
+    import os
+    from uuid import uuid4
+
+    from alembic import command
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from vcenter_event_assistant.db.alembic_runner import _run_with_connection, alembic_config
+
+    if backend == "postgres":
+        url = os.environ.get("VEA_TEST_POSTGRES_URL")
+        if not url:
+            pytest.skip("VEA_TEST_POSTGRES_URL must point to a dedicated test DB")
+    else:
+        url = f"sqlite+aiosqlite:///{tmp_path / 'element_indexes.db'}"
+    settings = get_settings().model_copy(update={"database_url": url})
+    cfg = alembic_config(settings=settings)
+    engine = create_async_engine(url)
+    before = "f562a1b2c3d4"
+    expected = {
+        "inventory_entity_states": ("ix_inventory_entity_states_key_element", ["vcenter_id", "key", "element"]),
+        "inventory_entity_state_changes": (
+            "ix_inventory_entity_state_changes_key_element",
+            ["vcenter_id", "key", "element", "observed_at"],
+        ),
+    }
+
+    def migrate(conn, action, revision):
+        _run_with_connection(conn, cfg, lambda cc: action(cc, revision))
+
+    def check_schema(conn, *, upgraded):
+        inspector = inspect(conn)
+        for table, (name, columns) in expected.items():
+            indexes = {index["name"]: index for index in inspector.get_indexes(table)}
+            if not upgraded:
+                assert name not in indexes
+                continue
+            assert indexes[name]["column_names"] == columns
+            assert not indexes[name]["unique"]
+
+    try:
+        async with engine.connect() as conn, conn.begin() as tx:
+            if backend == "postgres":
+                schema = f"element_indexes_{uuid4().hex}"
+                await conn.execute(text(f"CREATE SCHEMA {schema}"))
+                await conn.execute(text(f"SET LOCAL search_path TO {schema}"))
+            await conn.run_sync(migrate, command.upgrade, before)
+            await conn.run_sync(check_schema, upgraded=False)
+            for _ in range(2):
+                await conn.run_sync(migrate, command.upgrade, "head")
+                await conn.run_sync(check_schema, upgraded=True)
+                assert await get_applied_alembic_revision(conn) == get_alembic_head(settings=settings)
+                await conn.run_sync(migrate, command.downgrade, before)
+                await conn.run_sync(check_schema, upgraded=False)
+            await tx.rollback()
+    finally:
+        await engine.dispose()

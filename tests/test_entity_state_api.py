@@ -798,7 +798,7 @@ async def test_attention_hosts_conditions(state_client, state_session, state_set
         "b-skew", "c-noserver", "d-stopped", "h-carried", "i-ntponly",
     ]
     assert body["total"] == 5
-    assert body["counts"] == {"time_skew": 2, "ntp_no_servers": 2, "ntp_not_running": 2}
+    assert body["counts"] == {"time_skew": 2, "ntp_no_servers": 2, "ntp_not_running": 2, "mount_inaccessible": 0}
     carried = next(item for item in body["items"] if item["entity_moid"] == "h-carried")
     assert carried == {
         "vcenter_id": str(vc), "entity_moid": "h-carried", "entity_name": "h-carried",
@@ -806,6 +806,7 @@ async def test_attention_hosts_conditions(state_client, state_session, state_set
         "skew_seconds": 50.0, "threshold_seconds": 30, "time_exceeds": True,
         "ntp_protocol": "ntp", "ntp_servers": [], "ntp_server_count": 0,
         "ntp_running": True, "ntp_policy": "on", "ptp_running": None,
+        "inaccessible_mount_count": 0,
         "verified_at": iso(T1), "carried_over": True,
     }
     ntponly = next(item for item in body["items"] if item["entity_moid"] == "h-ntponly")
@@ -827,7 +828,7 @@ async def test_attention_hosts_status_and_paging(state_client, state_session, st
     empty = (await get_host_attention(state_client, vc)).json()
     assert empty["status"] == "not_recorded"
     assert empty["items"] == [] and empty["total"] == 0 and empty["next_cursor"] is None
-    assert empty["counts"] == {"time_skew": 0, "ntp_no_servers": 0, "ntp_not_running": 0}
+    assert empty["counts"] == {"time_skew": 0, "ntp_no_servers": 0, "ntp_not_running": 0, "mount_inaccessible": 0}
 
     await recorded(state_session, vc)
     for index in range(203):
@@ -1188,13 +1189,14 @@ async def mount_recorded(session, vc, *, first=T0, started=T2, success=None, **c
     return state
 
 
-def mount_row(vc, moid, datastore, *, accessible=True, verified=T2):
+def mount_row(vc, moid, datastore, *, accessible=True, mounted=True, verified=T2, name="esx-1",
+              datastore_type="NFS"):
     return state_row(
         vc, moid, "storage.mount", {
-            "datastore_type": "NFS", "mounted": True, "accessible": accessible,
-            "inaccessible_reason": None if accessible else "AllPathsDown_Start",
+            "datastore_type": datastore_type, "mounted": mounted, "accessible": accessible,
+            "inaccessible_reason": None if accessible is not False else "AllPathsDown_Start",
             "access_mode": "readWrite", "mount_failed_reason": None, "vmknic_active": False,
-        }, verified=verified, entity_type="HostSystem", name="esx-1", element=datastore,
+        }, verified=verified, entity_type="HostSystem", name=name, element=datastore,
     )
 
 
@@ -1287,6 +1289,295 @@ async def test_inventory_status_returns_mount_columns(state_client, state_sessio
         setattr(state_settings, flag, False)
         assert (await state_client.get(STATUS)).json()["mount_enabled"] is False, flag
         setattr(state_settings, flag, True)
+
+
+# --- 届かないマウントの要注意のホストと、マウントの照会（Issue #562 の PR F1a） ---
+
+
+async def test_attention_hosts_mount_inaccessible(state_client, state_session, state_settings):
+    vc = await add_center(state_session)
+    other = await add_center(state_session, "other")
+    # VM とホストのジョブ（T1 に読み始め）と、マウントのジョブ（T2 に読み始め）は別の時刻を持つ。
+    await recorded(state_session, vc, started=T1)
+    await mount_recorded(state_session, vc, started=T2)
+    state_session.add_all([
+        # 時刻の差と、届かないマウント 2 つ。
+        *host_time_rows(vc, "h-both", name="a-both", skew=40.0, exceeds=True, verified=T1),
+        mount_row(vc, "h-both", "datastore-1", accessible=False, name="a-both"),
+        mount_row(vc, "h-both", "datastore-2", accessible=False, name="a-both"),
+        mount_row(vc, "h-both", "datastore-3", name="a-both"),
+        # マウントの行しか無いホストも、マウントの行の名前で出す。
+        mount_row(vc, "h-mount", "datastore-1", accessible=False, name="b-mount"),
+        # マウントの記録の読み始めより前に確かめた値（持ち越し）。VM とホストのジョブの時刻では持ち越しでない。
+        mount_row(vc, "h-carried", "datastore-1", accessible=False, name="c-carried", verified=T1),
+        # マウントしていない・到達が分からない・届くものは、要注意にしない。
+        mount_row(vc, "h-unmounted", "datastore-1", accessible=False, mounted=False, name="d-unmounted"),
+        mount_row(vc, "h-unknown", "datastore-1", accessible=None, name="e-unknown"),
+        mount_row(vc, "h-mounted-unknown", "datastore-1", accessible=False, mounted=None, name="f-unknown"),
+        mount_row(vc, "h-ok", "datastore-1", name="g-ok"),
+        # VMFS のマウントも同じ条件で数える。
+        mount_row(vc, "h-vmfs", "datastore-9", accessible=False, name="h-vmfs", datastore_type="VMFS"),
+    ])
+    state_session.add(mount_row(other, "h-other", "datastore-1", accessible=False))
+    await state_session.flush()
+
+    body = (await get_host_attention(state_client, vc)).json()
+    reasons = {item["entity_moid"]: item["reasons"] for item in body["items"]}
+    assert reasons == {
+        "h-both": ["time_skew", "mount_inaccessible"],
+        "h-mount": ["mount_inaccessible"],
+        "h-carried": ["mount_inaccessible"],
+        "h-vmfs": ["mount_inaccessible"],
+    }
+    assert [item["entity_name"] for item in body["items"]] == ["a-both", "b-mount", "c-carried", "h-vmfs"]
+    assert body["counts"] == {"time_skew": 1, "ntp_no_servers": 0, "ntp_not_running": 0, "mount_inaccessible": 4}
+    items = {item["entity_moid"]: item for item in body["items"]}
+    assert items["h-both"]["inaccessible_mount_count"] == 2
+    assert items["h-both"]["carried_over"] is False
+    assert items["h-both"]["skew_seconds"] == 40.0
+    mount_only = items["h-mount"]
+    assert mount_only["inaccessible_mount_count"] == 1 and mount_only["carried_over"] is False
+    assert mount_only["skew_seconds"] is None and mount_only["ntp_servers"] is None
+    assert mount_only["verified_at"] == iso(T2)
+    # 持ち越しは、マウントの記録の読み始め（mount_last_started_at）で判定する。
+    assert items["h-carried"]["carried_over"] is True
+    # 理由と項目に、データストアの名前も moid も入れない（件数だけ）。
+    assert "datastore" not in json.dumps(body)
+
+    only = (await get_host_attention(state_client, vc, reason="mount_inaccessible")).json()
+    assert [item["entity_moid"] for item in only["items"]] == ["h-both", "h-mount", "h-carried", "h-vmfs"]
+
+    # マウントの記録を止めているときは、古い値で要注意にしない。
+    state_settings.storage_mount_enabled = False
+    body = (await get_host_attention(state_client, vc)).json()
+    assert {item["entity_moid"]: item["reasons"] for item in body["items"]} == {"h-both": ["time_skew"]}
+    assert body["counts"]["mount_inaccessible"] == 0
+    state_settings.storage_mount_enabled = True
+
+
+MOUNTS = "/api/inventory/storage/mounts"
+
+
+async def get_mounts(client, vc, **params):
+    return await client.get(MOUNTS, params={"vcenter_id": str(vc), **params})
+
+
+async def mounts_center(session):
+    """ホスト 2 台・データストア 2 つのマウントと、その変化。データストアの名前は関係の記録から引く。"""
+    vc = await add_center(session)
+    await persist_inventory(
+        session, vc,
+        InventoryObservation("vc", {
+            "h1": InventoryObjectData("HostSystem", "esx-1"),
+            "h2": InventoryObjectData("HostSystem", "esx-2"),
+            "datastore-1": InventoryObjectData("Datastore", "nfs-a"),
+            "datastore-2": InventoryObjectData("Datastore", "vmfs-b"),
+        }, set(), set()),
+        observed_at=T0, started_at=T0,
+    )
+    await mount_recorded(session, vc, started=T2)
+    session.add_all([
+        mount_row(vc, "h1", "datastore-1", accessible=False, name="esx-1"),
+        mount_row(vc, "h1", "datastore-2", name="esx-1", datastore_type="VMFS"),
+        mount_row(vc, "h2", "datastore-1", name="esx-2", verified=T1),
+        # 関係の記録に無いデータストアは moid を名前にする。
+        mount_row(vc, "h2", "datastore-9", name="esx-2"),
+        # マウントでないキーは混ぜない。
+        state_row(vc, "h1", "host.connection", {"connection_state": "connected"}, entity_type="HostSystem"),
+    ])
+    mount_change = {"moid": "h1", "key": "storage.mount", "entity_type": "HostSystem", "entity_name": "esx-1"}
+    session.add_all([
+        change_row(vc, T0, T1, element="datastore-1", **mount_change,
+                   old_value='{"mounted":true,"accessible":true}', new_value='{"mounted":true,"accessible":false}'),
+        change_row(vc, T1, T2, element="datastore-2", **mount_change,
+                   old_value=None, new_value='{"mounted":true,"accessible":true}'),
+        change_row(vc, T1, T2, moid="h2", key="storage.mount", entity_type="HostSystem", entity_name="esx-2",
+                   element="datastore-1", kind="removed",
+                   old_value='{"mounted":true,"accessible":true}', new_value=None),
+        change_row(vc, T1, T2, moid="h1", key="host.overall_status", entity_type="HostSystem", entity_name="esx-1"),
+    ])
+    await session.flush()
+    return vc
+
+
+async def test_storage_mounts_requires_viewer(viewer_client, anon_client):
+    async with session_scope() as session:
+        vc = await add_center(session)
+    query = {"vcenter_id": str(vc), "host_moid": "h1"}
+    assert (await viewer_client.get(MOUNTS, params=query)).status_code == 200
+    assert (await anon_client.get(MOUNTS, params=query)).status_code == 401
+
+
+async def test_storage_mounts_validates_query(state_client, state_session):
+    vc = await add_center(state_session)
+    assert (await get_mounts(state_client, uuid4(), host_moid="h1")).status_code == 404
+    # ホストかデータストアのどちらか 1 つを渡す。
+    assert (await get_mounts(state_client, vc)).status_code == 422
+    assert (await get_mounts(state_client, vc, host_moid="h1", datastore_moid="datastore-1")).status_code == 422
+    for bad in ("h\x00", "h\x1f", "h\x7f", "", "x" * 257):
+        assert (await get_mounts(state_client, vc, host_moid=bad)).status_code == 422, repr(bad)
+        assert (await get_mounts(state_client, vc, datastore_moid=bad)).status_code == 422, repr(bad)
+    assert (await get_mounts(state_client, vc, host_moid="h1", **{"from": iso(T0)})).status_code == 422
+    assert (await get_mounts(state_client, vc, host_moid="h1", **{"from": iso(T2), "to": iso(T0)})).status_code == 422
+
+
+async def test_storage_mounts_by_datastore(state_client, state_session, fixed_now):
+    vc = await mounts_center(state_session)
+    body = (await get_mounts(
+        state_client, vc, datastore_moid="datastore-1", **{"from": iso(T0), "to": iso(NOW)},
+    )).json()
+    assert body["status"] == "ok" and body["last_started_at"] == iso(T2)
+    assert body["target"] == {"moid": "datastore-1", "entity_type": "Datastore", "name": "nfs-a"}
+    assert body["recorded_since"] == iso(T0)
+    # どのホストがマウントしているか（ホストの名前の順）。持ち越しはマウントの記録の時刻で判定する。
+    assert [
+        (m["host_moid"], m["host_name"], m["datastore_moid"], m["datastore_name"], m["mounted"], m["accessible"],
+         m["inaccessible_reason"], m["datastore_type"], m["carried_over"])
+        for m in body["mounts"]
+    ] == [
+        ("h1", "esx-1", "datastore-1", "nfs-a", True, False, "AllPathsDown_Start", "NFS", False),
+        ("h2", "esx-2", "datastore-1", "nfs-a", True, True, None, "NFS", True),
+    ]
+    assert body["mounts_total"] == 2
+    # 期間中の変化（新しい順）。ホストの名前は変化の行に写した名前。
+    assert [
+        (c["host_moid"], c["host_name"], c["datastore_name"], c["kind"], c["old_value"], c["new_value"])
+        for c in body["changes"]
+    ] == [
+        ("h2", "esx-2", "nfs-a", "removed", {"mounted": True, "accessible": True}, None),
+        ("h1", "esx-1", "nfs-a", "change", {"mounted": True, "accessible": True},
+         {"mounted": True, "accessible": False}),
+    ]
+    assert body["changes_total"] == 2
+    assert body["changes"][0]["observed_at"] == iso(T2) and body["changes"][0]["changed_after"] == iso(T1)
+
+
+async def test_storage_mounts_by_host(state_client, state_session, fixed_now):
+    vc = await mounts_center(state_session)
+    body = (await get_mounts(state_client, vc, host_moid="h1", **{"from": iso(T0), "to": iso(NOW)})).json()
+    assert body["target"] == {"moid": "h1", "entity_type": "HostSystem", "name": "esx-1"}
+    # データストアの名前の順。
+    assert [(m["datastore_moid"], m["datastore_name"], m["accessible"]) for m in body["mounts"]] == [
+        ("datastore-1", "nfs-a", False), ("datastore-2", "vmfs-b", True),
+    ]
+    assert [(c["datastore_moid"], c["datastore_name"], c["kind"]) for c in body["changes"]] == [
+        ("datastore-2", "vmfs-b", "change"), ("datastore-1", "nfs-a", "change"),
+    ]
+    other = (await get_mounts(state_client, vc, host_moid="h2")).json()
+    # 関係の記録に無いデータストアは moid を名前にし、名前の順に並べる。
+    assert [(m["datastore_moid"], m["datastore_name"]) for m in other["mounts"]] == [
+        ("datastore-9", "datastore-9"), ("datastore-1", "nfs-a"),
+    ]
+    # 期間を渡さないときは、保持期間の内の変化を返す。
+    assert [c["kind"] for c in other["changes"]] == ["removed"]
+    # 期間の外の変化は返さない（幅が重なるものだけ）。
+    late = (await get_mounts(
+        state_client, vc, host_moid="h1", **{"from": iso(T2), "to": iso(NOW)},
+    )).json()
+    assert late["changes"] == [] and late["changes_total"] == 0
+    early = (await get_mounts(
+        state_client, vc, host_moid="h1", **{"from": iso(T0), "to": iso(T1)},
+    )).json()
+    assert [c["datastore_moid"] for c in early["changes"]] == ["datastore-1"]
+
+
+async def test_storage_mounts_status(state_client, state_session, state_settings, fixed_now):
+    vc = await add_center(state_session)
+    empty = (await get_mounts(state_client, vc, datastore_moid="datastore-1")).json()
+    assert empty["status"] == "not_recorded" and empty["recorded_since"] is None
+    assert empty["mounts"] == [] and empty["changes"] == []
+    assert empty["mounts_total"] == 0 and empty["changes_total"] == 0
+    # 記録の無いデータストアは、moid を名前にする。
+    assert empty["target"] == {"moid": "datastore-1", "entity_type": None, "name": "datastore-1"}
+    state_settings.storage_mount_enabled = False
+    assert (await get_mounts(state_client, vc, datastore_moid="datastore-1")).json()["status"] == "disabled"
+    state_settings.storage_mount_enabled = True
+
+
+async def test_storage_mounts_limit_and_total(state_client, state_session, fixed_now):
+    vc = await add_center(state_session)
+    await mount_recorded(state_session, vc)
+    for index in range(203):
+        state_session.add(mount_row(vc, f"h{index:03d}", "datastore-1", name=f"esx-{index:03d}"))
+        state_session.add(change_row(
+            vc, T1, T1 + timedelta(seconds=index + 1), moid=f"h{index:03d}", key="storage.mount",
+            entity_type="HostSystem", entity_name=f"esx-{index:03d}", element="datastore-1",
+            old_value='{"accessible":true}', new_value='{"accessible":false}',
+        ))
+    await state_session.flush()
+    body = (await get_mounts(state_client, vc, datastore_moid="datastore-1")).json()
+    assert body["mounts_total"] == 203 and len(body["mounts"]) == 200
+    assert body["mounts"][0]["host_name"] == "esx-000"
+    assert body["changes_total"] == 203 and len(body["changes"]) == 200
+    assert body["changes"][0]["host_moid"] == "h202"
+
+
+async def test_storage_mounts_query_count_does_not_grow(state_client, state_session, fixed_now):
+    from sqlalchemy import event
+
+    vc = await mounts_center(state_session)
+    statements: list[str] = []
+    engine = state_session.bind.sync_engine
+
+    def record(_conn, _cursor, statement, *_args):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        await get_mounts(state_client, vc, datastore_moid="datastore-1")
+        few = len(statements)
+        statements.clear()
+        await get_mounts(state_client, vc, host_moid="h1")
+        few_host = len(statements)
+        for index in range(30):
+            state_session.add(mount_row(vc, f"hx{index}", "datastore-1", name=f"x{index}"))
+            state_session.add(mount_row(vc, "h1", f"datastore-x{index}"))
+        await state_session.flush()
+        statements.clear()
+        await get_mounts(state_client, vc, datastore_moid="datastore-1")
+        assert len(statements) == few
+        statements.clear()
+        await get_mounts(state_client, vc, host_moid="h1")
+        assert len(statements) == few_host
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+
+async def test_storage_mount_queries_use_element_indexes(state_client, state_session, fixed_now):
+    """データストアで引く問い合わせと、届かないマウントの問い合わせが、要素の索引を使う（SQLite）。"""
+    from sqlalchemy import event
+
+    if state_session.bind.dialect.name != "sqlite":
+        pytest.skip("EXPLAIN QUERY PLAN は SQLite だけで確かめる")
+    vc = await mounts_center(state_session)
+    captured: list[tuple[str, object]] = []
+    engine = state_session.bind.sync_engine
+
+    def record(_conn, _cursor, statement, parameters, *_args):
+        if "storage.mount" in str(parameters) or "element" in statement:
+            captured.append((statement, parameters))
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        await get_mounts(state_client, vc, datastore_moid="datastore-1", **{"from": iso(T0), "to": iso(NOW)})
+        await get_host_attention(state_client, vc)
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    connection = await state_session.connection()
+    plans: dict[str, list[str]] = {}
+    for statement, parameters in captured:
+        if "FROM inventory_entity_state" not in statement:
+            continue
+        if "datastore-1" not in str(parameters) and "JSON_EXTRACT" not in statement:
+            continue
+        raw = await connection.exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", parameters)
+        plans[statement] = [row[-1] for row in raw.fetchall()]
+    used = " ".join(" ".join(plan) for plan in plans.values())
+    assert "ix_inventory_entity_states_key_element" in used, plans
+    assert "ix_inventory_entity_state_changes_key_element" in used, plans
+    for statement, plan in plans.items():
+        if "JSON_EXTRACT" in statement:
+            assert any("ix_inventory_entity_states_key_element" in step for step in plan), plan
 
 
 # --- NFS の接続先（Issue #562 の PR C） ---
