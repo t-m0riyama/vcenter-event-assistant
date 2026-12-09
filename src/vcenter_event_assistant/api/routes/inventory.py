@@ -170,19 +170,24 @@ async def inventory_config_diffs(
         "読めなかったため前の値を持ち越したもの（carried_over）。key を渡さないときは要素の無いキーだけを返し、"
         "要素を持つキー（host.sensor・host.hardware_status）は key で指定したときだけ返す"
         "（センサーは 1 キーに要素が多いため）。要素の数はキーごとに 1000 までで、ページには分けない。"
+        "element を key と一緒に渡すと、その要素の行だけを返す（ホストの詳細画面が、ServiceInstance の "
+        "vcenter.license からそのホストの割り当てだけを読む）。"
     ),
 )
 async def inventory_entity_states(
     vcenter_id: UUID,
     entity_moid: Annotated[str, Query(min_length=1, max_length=256)],
     key: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
+    element: Annotated[str | None, Query(min_length=1, max_length=512)] = None,
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_app_settings),
 ) -> EntityStatesResponse:
     if key is not None and key not in _KNOWN_KEYS:
         raise HTTPException(status_code=422, detail="unknown key")
+    if element is not None and key is None:
+        raise HTTPException(status_code=422, detail="element requires key")
     result = await get_entity_states(
-        session, settings, vcenter_id=vcenter_id, moid=entity_moid, key=key
+        session, settings, vcenter_id=vcenter_id, moid=entity_moid, key=key, element=element
     )
     if result is None:
         raise HTTPException(status_code=404, detail="vCenter not found")

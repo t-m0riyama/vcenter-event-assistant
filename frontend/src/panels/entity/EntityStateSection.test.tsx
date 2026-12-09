@@ -1,0 +1,256 @@
+import type { ReactNode } from 'react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { apiGet } from '../../api'
+import { TimeZoneContext } from '../../datetime/timeZoneContext'
+import { EntityStateSection } from './EntityStateSection'
+import type { EntitySectionProps } from './entitySections'
+import { ENTITY_STATE_READS, LICENSE_ELSEWHERE_NOTE } from './entityStates'
+
+vi.mock('../../api', async (importOriginal) => ({ ...await importOriginal<typeof import('../../api')>(), apiGet: vi.fn() }))
+
+const VC = '11111111-1111-4111-8111-111111111111'
+const NOW = new Date('2026-12-09T06:00:00Z')
+const PERIOD = { from: '2026-12-09T00:00:00.000Z', to: '2026-12-09T06:00:00.000Z' }
+const recording = (overrides: Record<string, unknown> = {}) => ({
+  status: 'ok',
+  first_success_at: '2026-12-01T00:00:00Z',
+  last_started_at: '2026-12-09T05:55:00Z',
+  last_success_at: '2026-12-09T05:56:00Z',
+  last_failure_at: null,
+  last_error: null,
+  last_warning: null,
+  last_warning_at: null,
+  ...overrides,
+})
+const target = { moid: 'host-10', entity_type: 'HostSystem', name: 'esx-01' }
+const item = (key: string, key_label: string, value: unknown, overrides: Record<string, unknown> = {}) => ({
+  key, key_label, element: '', value, truncated: false, verified_at: '2026-12-09T05:56:00Z', carried_over: false, ...overrides,
+})
+const HOST_ITEMS = [
+  item('host.boot', 'ホストの起動時刻', { boot_time: '2026-12-01T03:00:00Z' }),
+  item('host.maintenance', 'メンテナンスモード', { in_maintenance: false }),
+  item('host.connection', '接続の状態', { connection_state: 'connected' }),
+  item('host.overall_status', 'ホストの全体の状態', { status: 'yellow' }),
+  item('host.time', 'ホストの時刻の差', { skew_seconds: -42.5, round_trip_seconds: 0.1, uncertainty_seconds: 0.05, exceeds: true, threshold_seconds: 30 }),
+  item('host.ntp', 'NTP の設定', { protocol: 'ntp', servers: ['ntp-a.example', 'ntp-b.example'], server_count: 2, running: true, policy: 'on', ptp_running: false }),
+  item('host.certificate', 'ホストの証明書', { not_after: '2026-12-19T06:00:00Z', status: 'good' }),
+]
+const changes = (items: unknown[] = [], overrides: Record<string, unknown> = {}) => ({
+  ...recording(), target, recorded_since: '2026-12-01T00:00:00Z', items, total: items.length, next_cursor: null, ...overrides,
+})
+const change = (overrides: Record<string, unknown> = {}) => ({
+  id: 1, vcenter_id: VC, entity_moid: 'host-10', entity_type: 'HostSystem', entity_name: 'esx-01',
+  key: 'host.maintenance', key_label: 'メンテナンスモード', element: '', kind: 'change',
+  old_value: { in_maintenance: false }, new_value: { in_maintenance: true }, truncated: false,
+  occurred_at: null, changed_after: '2026-12-09T02:00:00Z', observed_at: '2026-12-09T02:05:00Z',
+  ...overrides,
+})
+type Responses = {
+  states?: unknown
+  changes?: unknown
+  sensor?: unknown
+  hardware?: unknown
+  license?: unknown
+}
+function route(responses: Responses = {}) {
+  vi.mocked(apiGet).mockImplementation(async (path: string) => {
+    const url = new URL(String(path), 'http://x')
+    const p = url.searchParams
+    const pick = (value: unknown) => {
+      if (value instanceof Error) throw value
+      return value
+    }
+    if (url.pathname === '/api/inventory/entity-state-changes') return pick(responses.changes ?? changes())
+    if (p.get('key') === 'host.sensor') return pick(responses.sensor ?? { ...recording(), target, items: [] })
+    if (p.get('key') === 'host.hardware_status') return pick(responses.hardware ?? { ...recording(), target, items: [] })
+    if (p.get('key') === 'vcenter.license') {
+      return pick(responses.license ?? { ...recording(), target: { moid: 'ServiceInstance', entity_type: 'ServiceInstance', name: 'ServiceInstance' }, items: [] })
+    }
+    return pick(responses.states ?? { ...recording(), target, items: HOST_ITEMS })
+  })
+}
+const calls = () => vi.mocked(apiGet).mock.calls.map(([p]) => String(p)).filter((p) => p.startsWith('/api/inventory/entity-state'))
+const query = (path: string) => Object.fromEntries(new URL(path, 'http://x').searchParams)
+const wrap = (child: ReactNode) => <TimeZoneContext.Provider value={{ timeZone: 'UTC', setTimeZone: vi.fn() }}>{child}</TimeZoneContext.Provider>
+const props = (overrides: Partial<EntitySectionProps> = {}): EntitySectionProps => ({
+  vcenterId: VC, moid: 'host-10', kind: 'host', inInventory: true, range: '6h', active: true, period: PERIOD, refreshRevision: 0,
+  ...overrides,
+})
+type Extra = { reads?: (typeof ENTITY_STATE_READS)['host'] }
+const renderSection = (overrides: Partial<EntitySectionProps> & Extra = {}) => {
+  const view = render(wrap(<EntityStateSection {...props(overrides)} reads={overrides.reads} />))
+  return {
+    ...view,
+    update: (next: Partial<EntitySectionProps>) => view.rerender(wrap(<EntityStateSection {...props({ ...overrides, ...next })} reads={overrides.reads} />)),
+  }
+}
+const row = (label: string) => screen.getByRole('rowheader', { name: label }).closest('tr')!
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  vi.setSystemTime(NOW)
+})
+afterEach(() => vi.useRealTimers())
+
+it('reads the host state with 5 requests: the plain keys, the changes of the period, the sensors, the hardware and the assigned license', async () => {
+  route()
+  renderSection()
+  await screen.findByRole('rowheader', { name: 'ホストの起動時刻' })
+  await waitFor(() => expect(calls()).toHaveLength(5))
+  const queries = calls().map(query)
+  expect(queries).toContainEqual({ vcenter_id: VC, entity_moid: 'host-10' })
+  expect(queries).toContainEqual({ vcenter_id: VC, entity_moid: 'host-10', from: PERIOD.from, to: PERIOD.to })
+  expect(queries).toContainEqual({ vcenter_id: VC, entity_moid: 'host-10', key: 'host.sensor' })
+  expect(queries).toContainEqual({ vcenter_id: VC, entity_moid: 'host-10', key: 'host.hardware_status' })
+  // ライセンスは vCenter 単位の対象に載るので、このホストの要素だけを引く（ほかのホスト・クラスタの割り当ては読まない）
+  expect(queries).toContainEqual({ vcenter_id: VC, entity_moid: 'ServiceInstance', key: 'vcenter.license', element: 'host-10' })
+})
+
+it.each([['vm', 'vm-1'], ['datastore', 'datastore-1']] as const)('reads the %s state with 2 requests (no sensors, no license)', async (kind, moid) => {
+  route({ states: { ...recording(), target: { ...target, moid }, items: [] } })
+  renderSection({ kind, moid })
+  await waitFor(() => expect(calls()).toHaveLength(2))
+  await act(async () => { await new Promise((r) => setTimeout(r, 30)) })
+  expect(calls()).toHaveLength(2)
+  expect(calls().map(query).every((q) => q.key === undefined)).toBe(true)
+})
+
+it('names each key by the key_label of the response and writes the values of the host (time skew, NTP, certificate)', async () => {
+  route()
+  renderSection()
+  await screen.findByRole('rowheader', { name: 'ホストの時刻の差' })
+  expect(row('ホストの起動時刻')).toHaveTextContent('12/1/26, 3:00:00 AM')
+  expect(row('メンテナンスモード')).toHaveTextContent('メンテナンスモードではない')
+  expect(row('接続の状態')).toHaveTextContent('接続中')
+  expect(row('ホストの全体の状態')).toHaveTextContent('警告')
+  expect(row('ホストの時刻の差')).toHaveTextContent('vCenter より 42.5 秒遅れ（しきい値 30 秒を超えています）')
+  expect(row('NTP の設定')).toHaveTextContent('NTP サーバー 2 件・ntpd 実行中・起動の方針 on')
+  // サーバーの名前は出さない（件数だけ）
+  expect(screen.queryByText(/ntp-a\.example/)).not.toBeInTheDocument()
+  expect(row('ホストの証明書')).toHaveTextContent('期限 12/19/26, 6:00:00 AM（あと 10 日）')
+})
+
+it('writes a key without a display part as the JSON of the value', async () => {
+  route({ states: { ...recording(), target, items: [item('host.future', '新しいキー', { a: 1, b: 'x' })] } })
+  renderSection()
+  await screen.findByRole('rowheader', { name: '新しいキー' })
+  expect(row('新しいキー')).toHaveTextContent('{"a":1,"b":"x"}')
+})
+
+it('adds the time last verified to a carried-over value', async () => {
+  route({ states: { ...recording(), target, items: [item('host.maintenance', 'メンテナンスモード', { in_maintenance: true }, { carried_over: true, verified_at: '2026-12-09T04:00:00Z' })] } })
+  renderSection()
+  await screen.findByRole('rowheader', { name: 'メンテナンスモード' })
+  expect(row('メンテナンスモード')).toHaveTextContent('前回の値（今回は読めませんでした。最後に確かめた時刻: 12/9/26, 4:00:00 AM）')
+})
+
+it.each([
+  ['disabled', 'この環境では、状態を収集していません。'],
+  ['not_recorded', 'まだ状態を収集していません。'],
+] as const)('says %s apart from the other cases, without rows or "no change"', async (status, text) => {
+  route({
+    states: { ...recording({ status, first_success_at: null, last_started_at: null, last_success_at: null }), target, items: [] },
+    changes: changes([], { ...recording({ status, first_success_at: null, last_started_at: null, last_success_at: null }), recorded_since: null }),
+  })
+  renderSection()
+  expect(await screen.findByText(text)).toBeInTheDocument()
+  expect(screen.queryByText(/状態の変化はありません/)).not.toBeInTheDocument()
+  expect(screen.queryByRole('table', { name: '今の状態' })).not.toBeInTheDocument()
+})
+
+it('says the last collection failed and the values are from the last success (the record is old)', async () => {
+  route({ states: { ...recording({ last_failure_at: '2026-12-09T05:58:00Z', last_error: 'Timeout' }), target, items: HOST_ITEMS } })
+  renderSection()
+  expect(await screen.findByText(
+    '最後の状態の収集（12/9/26, 5:58:00 AM）は失敗しました。値は最後に成功した収集（12/9/26, 5:56:00 AM）のものです。',
+  )).toBeInTheDocument()
+})
+
+it('lists the changes of the period with the reboot on the host clock, and the start of the record', async () => {
+  route({
+    changes: changes([
+      change({ id: 2, key: 'host.boot', key_label: 'ホストの起動時刻', kind: 'reboot', occurred_at: '2026-12-09T03:01:00Z',
+        old_value: { boot_time: '2026-12-01T03:00:00Z' }, new_value: { boot_time: '2026-12-09T03:01:00Z' },
+        changed_after: '2026-12-09T03:00:00Z', observed_at: '2026-12-09T03:05:00Z' }),
+      change(),
+    ], { recorded_since: '2026-12-09T01:00:00Z' }),
+  })
+  renderSection()
+  const list = await screen.findByRole('list', { name: '期間の状態の変化' })
+  const items = within(list).getAllByRole('listitem')
+  expect(items[0]).toHaveTextContent('ホストの再起動（ホストの時計で 12/9/26, 3:01:00 AM）')
+  expect(items[0]).toHaveTextContent('12/9/26, 3:05:00 AM')
+  expect(items[1]).toHaveTextContent('メンテナンスモード: メンテナンスモードではない → メンテナンスモード')
+  expect(screen.getByText('状態の変化の記録は 12/9/26, 1:00:00 AM からです。それより前の変化は分かりません。')).toBeInTheDocument()
+})
+
+it('says there is no change only after the start of the record', async () => {
+  route({ changes: changes([], { recorded_since: '2026-12-01T00:00:00Z' }) })
+  renderSection()
+  expect(await screen.findByText('この期間に記録した状態の変化はありません。')).toBeInTheDocument()
+})
+
+it('says the sensors have no record without guessing a reason, and lists the sensors and hardware that are not normal', async () => {
+  route({
+    states: { ...recording(), target, items: [item('host.sensors', 'センサーの取得結果', { available: false, runtime: true, numeric_sensors: 0, hardware_elements: 0, dropped: 0, non_hardware_sensors: 0 })] },
+    hardware: { ...recording(), target, items: [
+      item('host.hardware_status', 'ハードウェアの状態', { category: 'memory', name: 'DIMM 1', status: 'red' }, { element: 'memory/DIMM 1' }),
+      item('host.hardware_status', 'ハードウェアの状態', { category: 'cpu', name: 'CPU 1', status: 'green' }, { element: 'cpu/CPU 1' }),
+    ] },
+  })
+  renderSection()
+  expect(await screen.findByText('センサーの記録はありません。')).toBeInTheDocument()
+  expect(screen.queryByText(/物理|仮想/)).not.toBeInTheDocument()
+  expect(screen.getByText('ハードウェアの状態: 2 件（正常 1・異常 1）')).toBeInTheDocument()
+  const abnormal = screen.getByRole('table', { name: '正常でないハードウェアの状態' })
+  expect(within(abnormal).getByText('DIMM 1')).toBeInTheDocument()
+  expect(within(abnormal).queryByText('CPU 1')).not.toBeInTheDocument()
+})
+
+it('shows the license assigned to the host with its name and expiry, without the edition', async () => {
+  route({ license: { ...recording(), target: { moid: 'ServiceInstance', entity_type: 'ServiceInstance', name: 'ServiceInstance' }, items: [
+    item('vcenter.license', 'ライセンス', { license_name: 'vSphere 8 Enterprise Plus', edition_key: 'esx.enterprisePlus.cpuPackage', evaluation: false,
+      target: 'host', entity_name: 'esx-01', expires_at: '2026-12-01T00:00:00Z', expiration: 'date' }, { element: 'host-10' }),
+  ] } })
+  renderSection()
+  const license = await screen.findByRole('rowheader', { name: '割り当てたライセンス' })
+  expect(license.closest('tr')).toHaveTextContent('vSphere 8 Enterprise Plus・期限 12/1/26, 12:00:00 AM（8 日前に切れました）')
+  expect(screen.queryByText(/esx\.enterprisePlus/)).not.toBeInTheDocument()
+})
+
+it('does not read the license and points to the overview when the table turns it off', async () => {
+  route()
+  renderSection({ reads: { ...ENTITY_STATE_READS.host, assignedLicense: false } })
+  await screen.findByRole('rowheader', { name: 'ホストの起動時刻' })
+  await waitFor(() => expect(calls()).toHaveLength(4))
+  expect(calls().some((p) => p.includes('vcenter.license'))).toBe(false)
+  expect(screen.getByText(LICENSE_ELSEWHERE_NOTE)).toBeInTheDocument()
+})
+
+it('keeps the main table when only the sensors fail, and offers a retry there', async () => {
+  route({ sensor: new Error('boom') })
+  renderSection()
+  await screen.findByRole('rowheader', { name: 'ホストの起動時刻' })
+  expect(await screen.findByRole('button', { name: 'センサーを再試行' })).toBeInTheDocument()
+})
+
+it('reads each request once when the detail tab comes back with an advanced period (not twice)', async () => {
+  route()
+  const { update } = renderSection()
+  await screen.findByRole('rowheader', { name: 'ホストの起動時刻' })
+  await waitFor(() => expect(calls()).toHaveLength(5))
+  update({ active: false })
+  update({ active: true, period: { from: '2026-12-09T00:10:00.000Z', to: '2026-12-09T06:10:00.000Z' }, refreshRevision: 1 })
+  await waitFor(() => expect(calls()).toHaveLength(10))
+  await act(async () => { await new Promise((r) => setTimeout(r, 50)) })
+  expect(calls()).toHaveLength(10)
+  expect(calls().slice(5).map(query)).toContainEqual({ vcenter_id: VC, entity_moid: 'host-10', from: '2026-12-09T00:10:00.000Z', to: '2026-12-09T06:10:00.000Z' })
+})
+
+it('does not request anything while the detail tab is hidden', () => {
+  route()
+  renderSection({ active: false })
+  expect(apiGet).not.toHaveBeenCalled()
+})

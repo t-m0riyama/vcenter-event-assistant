@@ -1395,3 +1395,36 @@ async def test_inventory_status_returns_mapping_columns(state_client, state_sess
         setattr(state_settings, flag, False)
         assert (await state_client.get(STATUS)).json()["mapping_enabled"] is False, flag
         setattr(state_settings, flag, True)
+
+
+# --- 要素で引く（Issue #553 の PR G。ホストの詳細画面が、そのホストに割り当てたライセンスだけを読む） ---
+
+
+async def test_entity_states_can_be_filtered_by_element(state_client, state_session, fixed_now):
+    """``element`` を ``key`` と一緒に渡すと、その要素の行だけを返す（ほかのホスト・クラスタの割り当ては返さない）。"""
+    vc = await add_center(state_session)
+    await recorded(state_session, vc)
+    state_session.add_all([
+        license_row(vc, "host-10", "2027-01-01T00:00:00Z", entity_name="esx-10"),
+        license_row(vc, "host-11", "2027-02-01T00:00:00Z", entity_name="esx-11"),
+        license_row(vc, "domain-c1", None, target="cluster", entity_name="cl01"),
+    ])
+    await state_session.flush()
+
+    response = await get_states(state_client, vc, "ServiceInstance", key="vcenter.license", element="host-10")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "ok"
+    assert [(item["key"], item["key_label"], item["element"]) for item in body["items"]] == [
+        ("vcenter.license", "ライセンス", "host-10"),
+    ]
+    assert body["items"][0]["value"]["expires_at"] == "2027-01-01T00:00:00Z"
+    # 割り当てが無いホストは空（404 にしない）
+    empty = await get_states(state_client, vc, "ServiceInstance", key="vcenter.license", element="host-99")
+    assert empty.status_code == 200 and empty.json()["items"] == []
+    # 要素は key と一緒のときだけ。長さも確かめる
+    assert (await get_states(state_client, vc, "ServiceInstance", element="host-10")).status_code == 422
+    for element in ("", "x" * 513):
+        assert (await get_states(
+            state_client, vc, "ServiceInstance", key="vcenter.license", element=element,
+        )).status_code == 422, len(element)
