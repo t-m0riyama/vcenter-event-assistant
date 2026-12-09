@@ -1159,7 +1159,9 @@ class _Scenario:
             if rows.get(key, ("",))[0] != "firing":
                 continue
             firing = {u for u, (state, group, _, _) in units.items() if group == key and state == "firing"}
-            if firing & fresh:
+            # 解消したあとに新しい検知が来た単位（この評価か、別の鍵に写っていた間）。
+            renewed = fresh | (self.manual_rows[key] - self.manual_units)
+            if firing & renewed:
                 pass
             elif firing - self.manual_rows[key]:
                 self.sent["e4_moved_in"] += 1
