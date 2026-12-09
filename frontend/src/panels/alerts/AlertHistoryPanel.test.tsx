@@ -320,6 +320,27 @@ describe('対象の列', () => {
   })
 })
 
+it('共通の対象の鍵の行は表示名を出し、context_key を補助に残し、vCenter と時刻だけで開く（Issue #573 の PR F）', async () => {
+  const vcenter = '11111111-1111-4111-8111-111111111111'
+  const key = `${vcenter}:@cluster/domain-c1:host-conn-flapping`
+  vi.mocked(apiGet).mockResolvedValue({ total: 1, items: [{
+    ...base, id: 1, rule_name: 'flap', rule_type: 'event_pattern', context_key: key,
+    vcenter_id: vcenter, entity_name: null, entity_moid: null,
+    scope_kind: 'cluster', scope_value: 'domain-c1', scope_name: 'クラスタ cl-01',
+    occurred_at: '2026-10-03T01:00:00Z', delivery_status: 'succeeded', success: true, attempt_count: 1,
+  }] })
+  show()
+  const rows = (await screen.findAllByRole('row')).slice(1)
+  const cell = rows[0].querySelector('.col-context') as HTMLElement
+  expect(within(cell).getByText('クラスタ cl-01')).toHaveClass('entity-name')
+  expect(within(cell).getByText(key)).toHaveClass('context-key-note')
+  const link = await screen.findByRole('link', { name: /flap・クラスタ cl-01.*をタイムラインで見る/ })
+  const params = new URLSearchParams(link.getAttribute('href')!.split('?')[1])
+  expect(params.get('vcenter_id')).toBe(vcenter)
+  expect(params.has('entity')).toBe(false)
+  expect(params.has('entity_moid')).toBe(false)
+})
+
 it('障害パターンは vCenter と発生時刻で開き、対象のアラートを解消できる', async () => {
   const vcenter = '11111111-1111-4111-8111-111111111111'
   const key = `${vcenter}:domain-c1:ha-failover`
@@ -367,6 +388,19 @@ it('通知から作るときに件名を下書きし、通知の発生時刻を�
   fireEvent.click(dialog.getByRole('button', { name: '作成' }))
   expect(await dialog.findByText('インシデントを作成しました。1 件を追加しました')).toBeVisible()
   expect(apiPost).toHaveBeenCalledWith('/api/incidents', { title: 'CPU — demo-esxi', alerts: [{ id: 42, occurred_at: AT }] })
+})
+
+it('共通の対象の鍵の通知から作るときは、件名に共通の対象の表記を使う（鍵をそのまま出さない）', async () => {
+  vi.mocked(apiGet).mockResolvedValue({ total: 1, items: [{
+    ...base, id: 43, occurred_at: AT, rule_type: 'event_pattern',
+    context_key: '00000000-0000-4000-8000-000000000001:@cluster/domain-c1:pdl', entity_moid: null, entity_name: null,
+    scope_kind: 'cluster', scope_value: 'domain-c1', scope_name: 'クラスタ cl-01',
+    delivery_status: 'succeeded', attempt_count: 1,
+  }] })
+  show()
+  fireEvent.click(await screen.findByRole('button', { name: 'インシデントを作る' }))
+  const dialog = within(screen.getByRole('dialog', { name: 'インシデントを作る' }))
+  expect(dialog.getByRole('textbox', { name: '件名' })).toHaveValue('CPU — クラスタ cl-01')
 })
 
 

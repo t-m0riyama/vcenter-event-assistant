@@ -117,13 +117,13 @@ async def read_in_thread(
 
 
 async def save_under_lock(
-    settings: Settings, vcenter_id: UUID, persist: Callable[[AsyncSession], Awaitable[Any]]
-) -> None:
-    """vCenter ごとのロックの内側で、ほかの保存とは別の ``session_scope`` で保存する。"""
+    settings: Settings, vcenter_id: UUID, persist: Callable[[AsyncSession], Awaitable[T]]
+) -> T:
+    """vCenter ごとのロックの内側で、ほかの保存とは別の ``session_scope`` で保存し、その結果を返す。"""
     lock = inventory._locks.setdefault(vcenter_id, asyncio.Lock())
     async with lock:
         async with session_scope(settings=settings) as session:
-            await persist(session)
+            return await persist(session)
 
 
 async def record_failure(

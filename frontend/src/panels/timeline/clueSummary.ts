@@ -28,6 +28,19 @@ export function detectedPatternRows(highlights: PatternHighlights): { rows: Time
   return { rows, total: Math.max(rows.length, highlights.detected_pattern_rows_total ?? 0) }
 }
 
+type GroupScopeSource = {
+  host_count: number
+  scope: { kind: string; device_id?: string | null; name?: string | null; moid?: string | null }
+}
+
+/** まとまりの共通の対象と台数（Issue #573）。カード・時刻の順の一覧・手掛かりの説明で同じ書き方にする。 */
+export function patternGroupScopeLabel({ scope, host_count }: GroupScopeSource): string {
+  const target = scope.kind === 'device'
+    ? `デバイス ${scope.device_id ?? '不明'}`
+    : `クラスタ ${scope.name || scope.moid || '不明'}`
+  return `${target} のホスト ${host_count} 台`
+}
+
 export function summarizeDetectedPatterns(highlights: PatternHighlights, { includesEvents, showingSaved }: PatternSummaryOptions) {
   const { total } = detectedPatternRows(highlights)
   const omitted = highlights.omitted_patterns.length
