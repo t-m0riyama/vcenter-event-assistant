@@ -164,6 +164,29 @@ function withTarget(name: string, target: string | null | undefined) {
   return target ? `${name}・${target}` : name
 }
 
+type PatternRow = DashboardDetectedPatterns['items'][number]
+
+/**
+ * 障害パターンの 1 行の中身。まとまり（Issue #573）は共通の対象と台数を出し、vCenter と期間だけでタイムラインを開く
+ * （クラスタの moid で絞ると、ホストのパターンは出ないため）。単独の検知は対象で絞ったタイムラインを開く。
+ */
+function patternRowView(p: PatternRow) {
+  const group = p.group
+  if (!group) {
+    return {
+      target: p.entity_name ?? p.entity_moid, first: p.first_utc, last: p.last_utc, eventCount: p.event_count,
+      entity: p.entity_name, entityMoid: p.entity_moid as string | null,
+    }
+  }
+  const scope = group.scope_kind === 'device'
+    ? `デバイス ${group.device_id ?? '不明'}`
+    : `クラスタ ${group.scope_name || group.scope_moid || '不明'}`
+  return {
+    target: `${scope} のホスト ${group.host_count} 台`, first: group.first_utc, last: group.last_utc,
+    eventCount: group.event_count, entity: null, entityMoid: null,
+  }
+}
+
 /** 下の段の文（時刻、vCenter が 2 台以上なら vCenter 名、ほか） */
 function metaText(...parts: (string | null | undefined)[]) {
   return parts.filter(Boolean).join('・')
@@ -221,11 +244,13 @@ export function AttentionSection({ active = true, summaryFailed = false, vcenter
   // 有効なルールが無ければ確かめていないので、件数は「0 件」ではなく「—」にする
   const alertsChecked = alerts.data !== null && alerts.data.enabled_rule_count > 0
   const omittedPatterns = patterns.data?.omitted_patterns.length ?? 0
+  // まとまりを 1 件と数える（古い API には rows_total が無い）。
+  const patternCount = patterns.data ? patterns.data.rows_total ?? patterns.data.total : null
 
   const allReady = [alerts.list, alarms.list, patterns.list, incidents.list].every((l) => l.status === 'ready')
   let overall: string | null = null
   if (allReady && alerts.data && alarmView && patterns.data && incidents.data) {
-    const total = alerts.data.total + (alarmView.state === 'checked' ? alarmView.count : 0) + patterns.data.total + incidents.data.total
+    const total = alerts.data.total + (alarmView.state === 'checked' ? alarmView.count : 0) + (patternCount ?? 0) + incidents.data.total
     if (total === 0) {
       // 確かめていない・一部しか確かめていないものを括弧に書き、「ありません」と言い切らない
       const unchecked = [
@@ -365,7 +390,7 @@ export function AttentionSection({ active = true, summaryFailed = false, vcenter
           id="patterns"
           title="障害パターン（直近 24 時間）"
           noun="障害パターン"
-          count={patterns.data?.total ?? null}
+          count={patternCount}
           list={patterns.list}
           announceError={!summaryFailed}
           hasData={patterns.data !== null}
@@ -381,30 +406,30 @@ export function AttentionSection({ active = true, summaryFailed = false, vcenter
               ) : (
                 <ul className="summary-attention__rows">
                   {patterns.data.items.map((p) => {
-                    const target = p.entity_name ?? p.entity_moid
+                    const { target, first, last, eventCount, entity, entityMoid } = patternRowView(p)
                     const text = withTarget(p.title, target)
-                    // 起点は最後の時刻。最初の時刻まで入るよう、期間を検知の区間より広げる
-                    const span = parseApiUtcInstantMs(p.last_utc) - parseApiUtcInstantMs(p.first_utc)
+                    // 起点は最後の時刻。最初の時刻まで入るよう、期間を検知（まとまり）の区間より広げる
+                    const span = parseApiUtcInstantMs(last) - parseApiUtcInstantMs(first)
                     const halfWidthMs = Math.max(TIMELINE_ENTRY_HALF_WIDTH_MS, Number.isFinite(span) ? span + 5 * 60_000 : 0)
                     return (
                       <Row
-                        key={`${p.pattern_id}:${p.vcenter_id}:${p.entity_moid}:${p.device_id ?? ''}:${p.first_utc}`}
+                        key={`${p.group ? `group:${p.group.scope_kind}:${p.group.scope_moid ?? p.group.device_id ?? ''}` : 'detection'}:${p.pattern_id}:${p.vcenter_id}:${p.entity_moid}:${p.device_id ?? ''}:${p.first_utc}`}
                         badge={LEVEL_LABELS[p.level]}
                         badgeClass={LEVEL_BADGE_CLASS[p.level]}
                         link={(
                           <TimelineLink
-                            at={p.last_utc}
+                            at={last}
                             vcenterId={p.vcenter_id}
-                            entity={p.entity_name}
-                            entityMoid={p.entity_moid}
+                            entity={entity}
+                            entityMoid={entityMoid}
                             halfWidthMs={halfWidthMs}
-                            ariaLabel={`${p.title}（${target}・${time(p.last_utc)}）をタイムラインで開く`}
+                            ariaLabel={`${p.title}（${target}・${time(last)}）をタイムラインで開く`}
                             title={text}
                           >
                             {text}
                           </TimelineLink>
                         )}
-                        meta={metaText(time(p.last_utc), vcenterOf(p.vcenter_id), `${p.event_count} 件`)}
+                        meta={metaText(time(last), vcenterOf(p.vcenter_id), `${eventCount} 件`)}
                       />
                     )
                   })}
@@ -414,9 +439,9 @@ export function AttentionSection({ active = true, summaryFailed = false, vcenter
                 <Note>{`件数が多いため、${omittedPatterns} パターンの判定を省きました`}</Note>
               )}
               <More
-                hidden={patterns.data.total - patterns.data.items.length}
+                hidden={(patternCount ?? 0) - patterns.data.items.length}
                 href={buildTimelineHash({ ...DEFAULT_TIMELINE_CONDITIONS, range: { mode: 'rolling', durationMs: 24 * 3_600_000 } })}
-                label={`ほか ${patterns.data.total - patterns.data.items.length} 件の障害パターンをタイムラインで見る`}
+                label={`ほか ${(patternCount ?? 0) - patterns.data.items.length} 件の障害パターンをタイムラインで見る`}
               />
             </>
           )}

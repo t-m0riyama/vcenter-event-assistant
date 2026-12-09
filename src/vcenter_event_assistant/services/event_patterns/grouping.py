@@ -80,7 +80,10 @@ class DetectionGroup:
 
     @property
     def group_id(self) -> str:
-        """応答の中で行と手掛かりを結ぶための ID。保存しない。``first_utc`` が変わると変わる。"""
+        """応答の中でまとまりを見分けるための ID。保存しない。``first_utc`` が変わると変わる。
+
+        画面はこの値を使わない（手掛かりの鍵は、対象の組と ``first_utc`` から画面で作る。計画書 3.7）。
+        """
         raw = f"{self.vcenter_id}:{self.pattern.id}:{self.scope.kind}:{self.scope.value}:{int(self.first_utc.timestamp())}"
         return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
