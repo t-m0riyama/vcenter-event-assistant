@@ -33,6 +33,22 @@ export const inventoryImpactResponseSchema = z.object({
     })),
     total: countSchema,
   }).nullish(),
+  /**
+   * データストアに載っている LUN（Issue #562 の PR G）。データストア・ホスト・VM が起点のときだけ返る。
+   * `groups` に入れないのは、`relation` の値を固定している古い画面が応答全体を読めなくなるため。
+   */
+  luns: z.object({
+    status: z.enum(['ok', 'stale', 'not_recorded']),
+    recorded_since: observationSchema,
+    last_success_at: observationSchema,
+    items: z.array(z.object({
+      element: z.string(),
+      device_id: z.string(),
+      host_moid: z.string().nullable(),
+      host_name: z.string().nullable(),
+    })),
+    total: countSchema,
+  }).nullish(),
 })
 
 const hostPeakSchema = z.object({
