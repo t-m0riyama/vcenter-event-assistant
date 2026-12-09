@@ -1,9 +1,14 @@
 import type { ClueActions, ClueLink } from './clueLinks'
 
-export function ClueRowActions({ link, highlight, description }: {
+/**
+ * 手掛かりのカードから一覧の行へ移る・強調する操作。
+ * `withRelated` が偽なら「同じ対象・同じ時間帯の行」の操作を出さない（検知のまとまり。メンバーの行の全部を強調すれば足りる）。
+ */
+export function ClueRowActions({ link, highlight, description, withRelated = true }: {
   link: ClueLink | undefined
   highlight: ClueActions['highlight']
   description?: string
+  withRelated?: boolean
 }) {
   if (!link) return null
   const { primary, related, missingAtLimit } = link
@@ -25,7 +30,7 @@ export function ClueRowActions({ link, highlight, description }: {
           {label}
         </button>
       )}
-      {related.length > 0 && (
+      {withRelated && related.length > 0 && (
         <button
           type="button"
           className="btn btn--gray timeline-highlights__link"

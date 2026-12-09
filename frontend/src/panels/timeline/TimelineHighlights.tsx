@@ -317,14 +317,19 @@ function DetectedPatternGroupItem({ group, open, onToggle, timeZone, onSetAnchor
   const id = useId()
   const titleId = `${id}-title`
   const scopeId = `${id}-scope`
+  const timeId = `${id}-time`
   const sameTime = parseApiUtcInstantMs(group.first_utc) === parseApiUtcInstantMs(group.last_utc)
   const firstTime = formatIsoInTimeZone(group.first_utc, timeZone)
   const time = sameTime ? firstTime : `${firstTime} ～ ${formatIsoInTimeZone(group.last_utc, timeZone)}`
-  const describedBy = `${titleId} ${scopeId}`
+  // 連鎖の上限で同じ対象のまとまりが 2 つに分かれても見分けられるよう、期間（最初の時刻から）も添える。
+  const describedBy = `${titleId} ${scopeId} ${timeId}`
   const observed = relationsObservedLabel(group, timeZone)
   const candidates = candidateDatastoresLabel(group)
   const link = clueActions.find(group)
   const scopeLabel = patternGroupScopeLabel(group)
+  const membersCut = group.members_total > group.members.length
+  // 強調と追加が全ホストに及ばないとき（メンバーの上限・一覧の表示件数の上限）。畳んだままでは短い印だけを出し、説明は開いた中に置く。
+  const partial = membersCut || Boolean(link?.missingAtLimit)
   return (
     <li className="timeline-highlights__pattern-group" {...clueFocusProps(link)}>
       <div role="group" aria-labelledby={describedBy}>
@@ -334,25 +339,27 @@ function DetectedPatternGroupItem({ group, open, onToggle, timeZone, onSetAnchor
         </p>
         <p className="timeline-highlights__meta">
           <span id={scopeId}>{scopeLabel}</span>
+          {partial ? (
+            <>
+              {' '}
+              <span className="timeline-row__kind">
+                一部<span className="visually-hidden">（強調と追加の対象はホストの一部。ホストごとの検知に説明があります）</span>
+              </span>
+            </>
+          ) : null}
           {group.vcenter_name ? <>・<span>{group.vcenter_name}</span></> : null}
           ・<span>{`${group.event_count} 件`}</span>
         </p>
-        <p className="timeline-highlights__meta">{time}</p>
+        <p className="timeline-highlights__meta" id={timeId}>{time}</p>
         {observed && !observed.quiet ? <p className="timeline-highlights__meta">{observed.text}</p> : null}
         {candidates ? <p className="timeline-highlights__meta">{candidates}</p> : null}
-        {/* 応答のメンバーは上限（50 件）で切れる。見出しの強調と追加が全ホストに及ばないことを、畳んだままでも見せる。 */}
-        {group.members_total > group.members.length ? (
-          <p className="timeline-highlights__meta">
-            {`強調と追加は、ホストごとの検知 ${group.members_total} 件のうち先頭の ${group.members.length} 件が対象です`}
-          </p>
-        ) : null}
         <details>
           <summary aria-describedby={describedBy}>説明</summary>
           <p className="timeline-highlights__meta">{group.description}</p>
           {observed?.quiet ? <p className="timeline-highlights__meta">{observed.text}</p> : null}
         </details>
+        {/* 見出しの操作は 2 つだけにし、畳んだ高さを抑える（Issue #573 の PR D）。一覧の強調は「ホストごとの検知」の中に置く。 */}
         <div className="timeline-highlights__actions">
-          <ClueRowActions link={link} highlight={clueActions.highlight} />
           <button
             type="button"
             className="btn btn--gray timeline-highlights__link"
@@ -373,6 +380,17 @@ function DetectedPatternGroupItem({ group, open, onToggle, timeZone, onSetAnchor
           onToggle={(event) => onToggle(event.currentTarget.open)}
         >
           <summary aria-describedby={describedBy}>ホストごとの検知（{group.members_total} 件）</summary>
+          {link && (link.primary.length > 0 || link.missingAtLimit) ? (
+            <div className="timeline-highlights__actions">
+              <ClueRowActions link={link} highlight={clueActions.highlight} withRelated={false} />
+            </div>
+          ) : null}
+          {/* 応答のメンバーは上限（50 件）で切れる。見出しの強調と追加が全ホストに及ばないことを書く。 */}
+          {membersCut ? (
+            <p className="hint">
+              {`強調と追加は、ホストごとの検知 ${group.members_total} 件のうち先頭の ${group.members.length} 件が対象です`}
+            </p>
+          ) : null}
           <ul>
             {group.members.map((member) => (
               <DetectedPatternItem
