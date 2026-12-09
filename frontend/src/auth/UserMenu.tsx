@@ -68,7 +68,15 @@ export function UserMenu() {
   }
 
   return (
-    <div className="user-menu" ref={rootRef}>
+    <div
+      className="user-menu"
+      ref={rootRef}
+      onBlur={(e) => {
+        // フォーカスがメニューの外へ出たら閉じる（横断検索の / や Ctrl+K で欄へ移ったときなど。Tab と同じ扱い）。
+        // 行き先が分からない（null）ときは、ウィンドウを切り替えただけのことがあるので閉じない。
+        if (open && e.relatedTarget !== null && !rootRef.current?.contains(e.relatedTarget as Node)) setOpen(false)
+      }}
+    >
       {logoutError && (
         <span className="user-menu__error" role="alert">
           {logoutError}

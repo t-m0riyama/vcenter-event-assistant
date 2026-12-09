@@ -1,0 +1,248 @@
+/*
+ * ヘッダーの横断検索（Issue #552）。ヘッダーの行の高さ（44px の部品）を変えない。
+ * 広い幅では欄を置き、狭い幅（999px 以下）では虫眼鏡のボタンだけにして、押すとヘッダーの行に重ねて欄を出す。
+ */
+.global-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.global-search__open-button {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-button);
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.global-search__open-button:hover {
+  background: var(--color-background-secondary);
+  color: var(--color-text-primary);
+  border-color: var(--color-text-secondary);
+}
+
+.global-search__field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 20rem;
+}
+
+.global-search__icon {
+  position: absolute;
+  left: var(--spacing-3);
+  display: inline-flex;
+  color: var(--color-text-secondary);
+  pointer-events: none;
+}
+
+.global-search__field input {
+  width: 100%;
+  padding-left: calc(var(--spacing-3) + 18px + var(--spacing-2));
+  padding-right: calc(var(--spacing-3) + 1.5rem);
+  font-size: var(--font-size-footnote);
+}
+
+/* 検索欄の既定の「×」は Escape と重なるので出さない */
+.global-search__field input::-webkit-search-cancel-button {
+  appearance: none;
+}
+
+.global-search__kbd {
+  position: absolute;
+  right: var(--spacing-3);
+  min-width: 1.25rem;
+  padding: 0 var(--spacing-1);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  font-family: inherit;
+  font-size: var(--font-size-caption1);
+  line-height: 1.4;
+  text-align: center;
+  color: var(--color-text-secondary);
+  pointer-events: none;
+}
+
+.global-search__field input:focus + .global-search__kbd {
+  display: none;
+}
+
+.global-search__popup {
+  position: absolute;
+  top: calc(100% + var(--spacing-1));
+  right: 0;
+  z-index: 40; /* タブの帯（sticky、z-index 30）より上に出す */
+  width: min(34rem, calc(100vw - 2 * var(--spacing-4)));
+  max-height: min(32rem, 70dvh);
+  overflow: auto;
+  padding: var(--spacing-1);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-background-elevated);
+  box-shadow: var(--shadow-panel);
+}
+
+.global-search__message {
+  margin: 0;
+  padding: var(--spacing-3);
+  font-size: var(--font-size-footnote);
+  color: var(--color-text-secondary);
+}
+
+.global-search__message--error {
+  color: var(--color-error-text);
+}
+
+.global-search__group + .global-search__group {
+  margin-top: var(--spacing-1);
+  padding-top: var(--spacing-1);
+  border-top: 1px solid var(--color-border);
+}
+
+.global-search__group-heading {
+  padding: var(--spacing-1) var(--spacing-3);
+  font-size: var(--font-size-caption1);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-secondary);
+}
+
+.global-search__error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-2);
+  padding-right: var(--spacing-3);
+}
+
+.global-search__error .global-search__message {
+  flex: 1 1 12rem;
+}
+
+/* 行は候補（option）と、対象なら右端の「詳細」のリンクを並べる */
+.global-search__row {
+  display: flex;
+  align-items: stretch;
+  border-radius: var(--radius-sm);
+}
+
+/* 選んでいる候補の行。塗りは淡い灰にし、左の線で示す（原色で塗らない） */
+.global-search__row:has(> .global-search__option[aria-selected='true']) {
+  background: var(--color-background-secondary);
+  box-shadow: inset 3px 0 var(--color-accent-text);
+}
+
+.global-search__option {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  min-height: 44px;
+  padding: var(--spacing-1) var(--spacing-3);
+  color: var(--color-text-primary);
+  cursor: pointer;
+}
+
+/* 行の高さいっぱい・幅 44px 以上にして押しやすくする */
+.global-search__row-detail {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 var(--spacing-3);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-caption1);
+  color: var(--color-accent-text);
+  white-space: nowrap;
+}
+
+.global-search__row-detail:hover {
+  text-decoration: underline;
+}
+
+.global-search__option-primary {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  min-width: 0;
+  font-size: var(--font-size-subhead);
+  overflow-wrap: anywhere;
+}
+
+.global-search__option-secondary {
+  font-size: var(--font-size-caption1);
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.global-search__removed {
+  flex-shrink: 0;
+  padding: 0 var(--spacing-2);
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  font-size: var(--font-size-caption2);
+  color: var(--color-text-secondary);
+}
+
+.global-search__footer {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  margin-top: var(--spacing-1);
+  padding: 0 var(--spacing-3);
+  border-top: 1px solid var(--color-border);
+  font-size: var(--font-size-caption1);
+  color: var(--color-text-secondary);
+}
+
+.global-search__detail-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--color-accent-text);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 999px) {
+  /* 重ねる欄と候補は、ヘッダーの行を基準に置く */
+  .header__row {
+    position: relative;
+  }
+
+  .global-search {
+    position: static;
+  }
+
+  .global-search__open-button {
+    display: inline-flex;
+  }
+
+  .global-search__field {
+    display: none;
+  }
+
+  .global-search[data-open] .global-search__field {
+    position: absolute;
+    inset: 0;
+    z-index: 41;
+    display: flex;
+    width: auto;
+    background: var(--color-page-background);
+  }
+
+  .global-search__popup {
+    left: 0;
+    right: 0;
+    width: auto;
+  }
+}
