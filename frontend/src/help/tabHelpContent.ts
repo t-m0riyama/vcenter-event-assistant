@@ -111,7 +111,7 @@ export const SETTINGS_SUB_TAB_HELP: Partial<Record<SettingsSubTabId, TabHelpEntr
   },
   alerts: {
     summary:
-      '【アラート設定】\nメール通知ルール（イベントスコア・メトリクスのしきい値）の作成と有効化を行います。',
+      '【アラート設定】\nメール通知ルール（イベントスコア・メトリクスのしきい値・障害パターン）の作成と有効化を行います。\n- 障害パターンのルールは、通知のまとめ方を「ホストごとに通知」か「まとめて通知」（同じデバイス ID かクラスタの 2 台以上を 1 通にする）から選べます。まとめても、通知するかどうかと時期は変わりません。',
     userGuideDoc: 'docs/userguide/alerts.md',
     markerId: 'alerts',
   },

@@ -3,6 +3,9 @@
  */
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { MUTATION_NETWORK_ERROR_MESSAGE } from '../../api'
+import { AUTH_DISABLED_ME, AuthContext } from '../../auth/authContext'
+import { roleAtLeast } from '../../auth/roles'
 import { AlertRulesPanel } from './AlertRulesPanel'
 
 function jsonResponse(data: unknown, status = 200, headers?: Record<string, string>): Response {
@@ -472,7 +475,7 @@ it('障害パターンを複数選択して作り、一覧の行でパターン�
 
 describe('障害パターンの通知のまとめ方', () => {
   const revision = '81d535f3-9d2b-4050-a276-284566833a48'
-  const HINT = 'まとめると、同じ評価で通知する 2 台以上のホストを、共有のデバイス ID かクラスタごとに 1 通にし、件名と本文にその名前とホストの台数を出します。通知の時期はホストごとの通知と同じです。1 台だけのときは、ホストごとの通知と同じです。'
+  const HINT = 'まとめると、同じデバイス ID かクラスタの 2 台以上で検知したとき、そのまとまりの通知を 1 通にし、件名と本文にその名前とホストの台数を出します。通知するかどうかと時期は、ホストごとに通知するときと同じ判定で決まります。検知したホストが 1 台だけのときは、ホストごとの通知と同じです。'
 
   afterEach(() => {
     vi.unstubAllGlobals()
@@ -578,6 +581,82 @@ describe('障害パターンの通知のまとめ方', () => {
       config: { pattern_ids: [], cooldown_minutes: 20, grouping: 'shared' },
     })
     await waitFor(() => expect(reopened).toHaveTextContent('すべてのパターン・まとめて通知'))
+  })
+
+  const SHARED_RULE = {
+    id: 5, name: 'Grouped', rule_type: 'event_pattern', is_enabled: true, alert_level: 'error',
+    config: { pattern_ids: ['pdl'], cooldown_minutes: 10, grouping: 'shared', future_key: { keep: true } },
+    created_at: '2026-10-01T00:00:00Z', revision,
+  }
+
+  it('ホストごとに戻して保存すると grouping のキーを消し、知らないキーは残す', async () => {
+    const { bodies } = serve([SHARED_RULE])
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    const row = await screen.findByLabelText('Grouped、エラー、障害パターン、有効')
+    fireEvent.click(row)
+    const edit = within(row.closest('li')!)
+    fireEvent.change(edit.getByLabelText('Grouped の通知のまとめ方'), { target: { value: 'host' } })
+    fireEvent.click(edit.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(bodies('PATCH')).toHaveLength(1))
+    // 新規作成と同じく、ホストごとは設定に書かない（エクスポートに "host" が残らない）。
+    expect(bodies('PATCH')[0]).toEqual({
+      revision, config: { pattern_ids: ['pdl'], cooldown_minutes: 10, future_key: { keep: true } },
+    })
+  })
+
+  it('まとめ方だけを変えて保存しても、知らないキーを残す', async () => {
+    const { bodies } = serve([{ ...SHARED_RULE, config: { pattern_ids: [], cooldown_minutes: 10, future_key: 1 } }])
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    const row = await screen.findByLabelText('Grouped、エラー、障害パターン、有効')
+    fireEvent.click(row)
+    const edit = within(row.closest('li')!)
+    fireEvent.change(edit.getByLabelText('Grouped の通知のまとめ方'), { target: { value: 'shared' } })
+    fireEvent.click(edit.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(bodies('PATCH')).toHaveLength(1))
+    expect(bodies('PATCH')[0].config).toEqual({
+      pattern_ids: [], cooldown_minutes: 10, future_key: 1, grouping: 'shared',
+    })
+  })
+
+  it('viewer には選択を無効にして出す', async () => {
+    serve([SHARED_RULE])
+    const me = { ...AUTH_DISABLED_ME, auth_enabled: true, role: 'viewer' as const }
+    render(
+      <AuthContext.Provider value={{ me, hasRole: (r) => roleAtLeast(me.role, r), logout: async () => {} }}>
+        <AlertRulesPanel onError={vi.fn()} />
+      </AuthContext.Provider>,
+    )
+    const row = await screen.findByLabelText('Grouped、エラー、障害パターン、有効')
+    fireEvent.click(row)
+    const grouping = within(row.closest('li')!).getByLabelText('Grouped の通知のまとめ方')
+    expect(grouping).toHaveValue('shared')
+    expect(grouping).toBeDisabled()
+    expect(screen.queryByRole('button', { name: '追加' })).not.toBeInTheDocument()
+  })
+
+  it('保存の 422 と通信の失敗は onError に出し、選んだまとめ方を残す', async () => {
+    serve([SHARED_RULE])
+    const onError = vi.fn()
+    render(<AlertRulesPanel onError={onError} />)
+    const row = await screen.findByLabelText('Grouped、エラー、障害パターン、有効')
+    fireEvent.click(row)
+    const edit = within(row.closest('li')!)
+    const grouping = edit.getByLabelText('Grouped の通知のまとめ方')
+    fireEvent.change(grouping, { target: { value: 'host' } })
+
+    const realFetch = globalThis.fetch as ReturnType<typeof vi.fn>
+    realFetch.mockImplementationOnce(async () => jsonResponse(
+      { detail: 'config.grouping must be one of: host, shared' }, 422,
+    ))
+    fireEvent.click(edit.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(onError).toHaveBeenCalledWith('config.grouping must be one of: host, shared'))
+    expect(grouping).toHaveValue('host')
+
+    realFetch.mockImplementationOnce(async () => { throw new TypeError('Failed to fetch') })
+    fireEvent.click(edit.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(onError).toHaveBeenCalledWith(MUTATION_NETWORK_ERROR_MESSAGE))
+    expect(grouping).toHaveValue('host')
+    expect(edit.getByRole('button', { name: '保存' })).toBeEnabled()
   })
 
   it('障害パターン以外のルールには欄を出さない', async () => {

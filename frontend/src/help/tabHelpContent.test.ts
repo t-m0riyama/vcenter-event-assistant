@@ -69,6 +69,13 @@ describe('tabHelpContent', () => {
     expect(summary).toContain('追加のコマンドが読み取り専用かどうかは本体では確かめません。')
   })
 
+  it('アラート設定のヘルプで障害パターンのルールと通知のまとめ方を説明する', () => {
+    const { summary } = resolveTabHelp('settings', 'alerts')
+    expect(summary).toContain('障害パターン')
+    expect(summary).toContain('通知のまとめ方')
+    expect(summary).toContain('通知するかどうかと時期は変わりません')
+  })
+
   it('timeline help mentions metric breach intervals and error logs', () => {
     const { summary } = MAIN_TAB_HELP.timeline
     expect(summary).toContain('メトリクス')

@@ -112,7 +112,7 @@ function GroupingSelect({ value, ruleName, disabled, onChange }: {
         </select>
       </label>
       <p id={hintId} className="hint">
-        まとめると、同じ評価で通知する 2 台以上のホストを、共有のデバイス ID かクラスタごとに 1 通にし、件名と本文にその名前とホストの台数を出します。通知の時期はホストごとの通知と同じです。1 台だけのときは、ホストごとの通知と同じです。
+        まとめると、同じデバイス ID かクラスタの 2 台以上で検知したとき、そのまとまりの通知を 1 通にし、件名と本文にその名前とホストの台数を出します。通知するかどうかと時期は、ホストごとに通知するときと同じ判定で決まります。検知したホストが 1 台だけのときは、ホストごとの通知と同じです。
       </p>
     </div>
   )
@@ -400,9 +400,11 @@ export function AlertRulesPanel({
       nextConfig.pattern_ids = edits.pattern_ids
       configEdited = true
     }
-    // 変えたときだけ送る（grouping の無いルールを開いて保存しても、勝手に付けない）。
+    // 変えたときだけ送る（grouping の無いルールを開いて保存しても、勝手に付けない）。ホストごとに戻したときは、
+    // 新規作成と同じくキーを消す（既定の値をエクスポートに残さない）。
     if (rule.rule_type === 'event_pattern' && edits.grouping !== undefined) {
-      nextConfig.grouping = edits.grouping
+      if (edits.grouping === 'shared') nextConfig.grouping = 'shared'
+      else delete nextConfig.grouping
       configEdited = true
     }
     if (configEdited) body.config = nextConfig
