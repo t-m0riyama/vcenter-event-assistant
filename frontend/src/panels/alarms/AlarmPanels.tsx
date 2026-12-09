@@ -207,7 +207,9 @@ export function CurrentAlarms({ vcenterId, entityMoid, active, refreshRevision =
           <>
             <Sources sources={data.vcenters} />
             {data.items.length + visibleExtra.length === 0 ? (
-              <p>現在表示できるアラームはありません。取得状態を確認してください。</p>
+              sources.length > 0 && enabledSources.length === 0
+                ? <p>この環境では、アラームを収集していません。</p>
+                : <p>現在表示できるアラームはありません。取得状態を確認してください。</p>
             ) : (
               <div className="table-scroll">
                 <table className="table">

@@ -30,8 +30,13 @@ const PROPS: Omit<EntitySectionProps, 'kind' | 'inInventory'> = {
 }
 
 describe('entitySections', () => {
-  it('PR B の時点では区画の行は無い（見出しだけ）', () => {
-    expect(ENTITY_SECTIONS).toEqual([])
+  it('アラームとアラートの区画は、種類が分からなくても、構成の記録に無くても出す（PR C）', () => {
+    const ids = (kind: EntitySectionProps['kind'], inInventory: boolean) => sectionsFor({ kind, inInventory }).map((s) => s.id)
+    for (const kind of ['vm', 'host', 'datastore', 'cluster', 'network', null] as const) {
+      expect(ids(kind, true)).toContain('alarms')
+      expect(ids(kind, false)).toContain('alarms')
+    }
+    expect(ENTITY_SECTIONS.find((s) => s.id === 'alarms')?.title).toBe('アラームとアラート')
   })
 
   it('種類の区分で出す区画を選ぶ。種類が分からなければ履歴の区画だけ', () => {

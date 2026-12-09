@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { TimeZoneProvider } from '../../datetime/TimeZoneProvider'
 import { EntityDetailPanel } from './EntityDetailPanel'
-import { historySection, inventorySection, type EntitySection } from './entitySections'
+import { historySection, inventorySection, type EntitySection, type EntitySectionProps } from './entitySections'
 
 const VC = '11111111-1111-4111-8111-111111111111'
 const OTHER_VC = '22222222-2222-4222-8222-222222222222'
@@ -66,16 +66,19 @@ function navigate(hash: string) {
   })
 }
 
+/** 見出しの挙動だけを見るテストでは区画を描かない（区画の要求で fetch の順番がずれないように）。区画は個別に渡す。 */
+const NO_SECTIONS: EntitySection[] = []
+
 function renderPanel(props: Partial<Parameters<typeof EntityDetailPanel>[0]> = {}) {
   const onBack = vi.fn()
   const view = render(
     <TimeZoneProvider>
-      <EntityDetailPanel active onBack={onBack} {...props} />
+      <EntityDetailPanel active onBack={onBack} sections={NO_SECTIONS} {...props} />
     </TimeZoneProvider>,
   )
   const rerender = (next: Partial<Parameters<typeof EntityDetailPanel>[0]>) => view.rerender(
     <TimeZoneProvider>
-      <EntityDetailPanel active onBack={onBack} {...props} {...next} />
+      <EntityDetailPanel active onBack={onBack} sections={NO_SECTIONS} {...props} {...next} />
     </TimeZoneProvider>,
   )
   return { ...view, onBack, rerender }
@@ -146,6 +149,30 @@ describe('EntityDetailPanel', () => {
     expect(screen.queryByText('区画の中身')).not.toBeInTheDocument()
     expect(section).not.toHaveBeenCalled()
     expect(screen.queryByRole('button', { name: /再試行/ })).not.toBeInTheDocument()
+  })
+
+  it('見出しに、区画の応答から作った現在の重大アラームと発火中のアラートの件数を出す（PR C）', async () => {
+    setHash(`#/entity/${VC}/host-10`)
+    const reported: { report?: EntitySectionProps['reportCount'] } = {}
+    const sections: EntitySection[] = [{
+      id: 'alarms', title: 'アラームとアラート', appliesTo: historySection,
+      render: ({ reportCount }) => { reported.report = reportCount; return <p>区画</p> },
+    }]
+    renderPanel({ sections })
+    await answer(0, jsonResponse(summary()))
+    const facts = screen.getByRole('group', { name: '対象の情報' })
+    // 区画が知らせるまでは分からない（0 件と書かない）
+    expect(within(facts).getByText('現在の重大アラーム').nextSibling).toHaveTextContent('—')
+    expect(within(facts).getByText('発火中のアラート').nextSibling).toHaveTextContent('—')
+    act(() => {
+      reported.report?.('alarms', 2)
+      reported.report?.('alerts', 0)
+    })
+    expect(within(facts).getByText('現在の重大アラーム').nextSibling).toHaveTextContent('2 件')
+    expect(within(facts).getByText('発火中のアラート').nextSibling).toHaveTextContent('0 件')
+    // 自動更新で区画が新しくなると、見出しも同じ値になる
+    act(() => reported.report?.('alerts', 1))
+    expect(within(facts).getByText('発火中のアラート').nextSibling).toHaveTextContent('1 件')
   })
 
   it('vCenter 以外の 404（経路が無い古いサーバーなど）は、一般の失敗と同じく理由と再試行を出す', async () => {

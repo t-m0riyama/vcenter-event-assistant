@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 
 import { ApiError } from '../../api'
 import { getEntitySummary } from '../../api/entities'
@@ -16,7 +16,7 @@ import {
 } from '../../routing/entityHash'
 import { buildTimelineHash, DEFAULT_TIMELINE_CONDITIONS, TIMELINE_ROLLING_PRESETS } from '../../routing/timelineHash'
 import { ENTITY_TYPE_LABELS } from '../timeline/timelineLabels'
-import { ENTITY_SECTIONS, type EntitySection } from './entitySections'
+import { ENTITY_SECTIONS, type EntityCountKey, type EntitySection } from './entitySections'
 import { EntitySectionList } from './EntitySectionList'
 import './EntityDetailPanel.css'
 
@@ -162,6 +162,17 @@ export function EntityDetailPanel({ active, onBack, sections = ENTITY_SECTIONS }
   )
   // 別の対象の応答は表示しない（取り直しの間は、同じ対象の前の表示を残す）
   const result = summary !== null && summary.key === targetKey ? summary.result : null
+
+  // 見出しの件数（計画書 4.1）。区画の応答から作り、別の対象の件数は出さない
+  const [counts, setCounts] = useState<{ key: string | null; values: Partial<Record<EntityCountKey, number | null>> }>({ key: null, values: {} })
+  const reportCount = useCallback((countKey: EntityCountKey, count: number | null) => {
+    setCounts((old) => {
+      const values = old.key === targetKey ? old.values : {}
+      if (old.key === targetKey && values[countKey] === count) return old
+      return { key: targetKey, values: { ...values, [countKey]: count } }
+    })
+  }, [targetKey])
+  const shownCounts = counts.key === targetKey ? counts.values : {}
   const data = result?.kind === 'ok' ? result.data : null
 
   const changeRange = (range: EntityRangeKey) => {
@@ -174,6 +185,7 @@ export function EntityDetailPanel({ active, onBack, sections = ENTITY_SECTIONS }
     setParsed({ ...parsed, range, rangeIssue: null })
   }
 
+  const countLabel = (count: number | null | undefined) => (count === null || count === undefined ? '—' : `${count} 件`)
   const name = data ? data.last_seen_name ?? data.target.name : null
   const title = data && name !== null ? `対象の詳細: ${name}（${typeLabel(data.target.entity_type)}）` : '対象の詳細'
   const kind = data ? entityKindOf(data.target.entity_type) : null
@@ -243,6 +255,12 @@ export function EntityDetailPanel({ active, onBack, sections = ENTITY_SECTIONS }
               {data.target.removed_at && (
                 <div><dt>消えた時刻</dt><dd>{formatIsoInTimeZone(data.target.removed_at, timeZone)}</dd></div>
               )}
+              {showSections && (
+                <>
+                  <div><dt>現在の重大アラーム</dt><dd>{countLabel(shownCounts.alarms)}</dd></div>
+                  <div><dt>発火中のアラート</dt><dd>{countLabel(shownCounts.alerts)}</dd></div>
+                </>
+              )}
             </dl>
             <StatusMessage data={data} timeZone={timeZone} />
             {(kind === 'cluster' || kind === 'network') && <p className="hint">{NO_METRICS_NOTE}</p>}
@@ -252,7 +270,10 @@ export function EntityDetailPanel({ active, onBack, sections = ENTITY_SECTIONS }
 
       {showSections && parsed.ok && (
         <EntitySectionList
+          // 対象か期間が変わったら区画を作り直す（区画の期間は作ったときの時刻で決める。前の対象の表示を残さない）
+          key={JSON.stringify([parsed.vcenterId, parsed.moid, parsed.range])}
           sections={sections}
+          reportCount={reportCount}
           vcenterId={parsed.vcenterId}
           moid={parsed.moid}
           kind={kind}
