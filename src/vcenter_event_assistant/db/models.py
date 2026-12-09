@@ -1039,6 +1039,7 @@ class AlertRule(Base):
     )
 
     states: Mapped[list["AlertState"]] = relationship(back_populates="rule", cascade="all, delete-orphan")
+    event_pattern_units: Mapped[list["AlertEventPatternUnit"]] = relationship(cascade="all, delete-orphan")
     history: Mapped[list["AlertHistory"]] = relationship(back_populates="rule", cascade="all, delete-orphan")
 
 
@@ -1059,19 +1060,35 @@ class AlertState(Base):
     last_notified_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    # 障害パターンのルールで、最後に通知した時点のメンバー（ホストの moid → その検知の last_utc の ISO 8601）。
-    # 通知したときだけ書く。NULL は列を足す前の状態か、障害パターン以外のルール（Issue #573 の PR F2、
-    # services/alerting/event_pattern_members.py）。
-    notified_members: Mapped[dict[str, str] | None] = mapped_column(JSON, nullable=True)
-    # 障害パターンのルールで、検知が別の鍵に移って（入れ替わりで）閉じた時刻。この印のある解消済みの鍵の記録は、
-    # 引き継ぎで「知っている」とみなす。手動の解消・検知が範囲から外れての解消では付けず、記録のホストの検知が
-    # 範囲から無くなったら消す（Issue #573 の PR F2、計画書の F2 の決定 4 の R5）。
-    handed_over_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    # 今の発火で通知した、共通の対象の鍵の表記（台数つき）。概要の発火中の行が出す。引き継いで発火中にした鍵
-    # （自分の通知が無い）と、ホストの鍵は NULL。
+    # 障害パターンのルールで ``grouping: shared`` のとき、まとまりの鍵の行に写した今のメンバーの表記（台数つき）。
+    # 概要の発火中の行が出す。ホストの鍵とほかの種別は NULL（Issue #573 の PR F2）。
     resource_label: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     rule: Mapped["AlertRule"] = relationship(back_populates="states")
+
+
+class AlertEventPatternUnit(Base):
+    """``grouping: shared`` の障害パターンのルールの、（ルール, パターン, ホスト）ごとの通知の状態。
+
+    ``host`` のルールの ``alert_states`` のホストの鍵の行と同じ列・同じ判定で、いつ通知するかを決める。
+    ``alert_states`` の行は、ここから写す（``services/alerting/alert_eval_event_pattern.py``、Issue #573 の PR F2）。
+    """
+
+    __tablename__ = "alert_event_pattern_units"
+    __table_args__ = (
+        UniqueConstraint("rule_id", "context_key", name="uq_alert_event_pattern_units_rule_id_context_key"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    rule_id: Mapped[int] = mapped_column(Integer, ForeignKey("alert_rules.id", ondelete="CASCADE"))
+    # ホストの鍵 ``{vcenter_id}:{ホストの moid}:{パターン}``。
+    context_key: Mapped[str] = mapped_column(String(512))
+    # 最後の評価で、この単位を写した ``alert_states`` の鍵（まとまりの鍵かホストの鍵）。手動の解消が引く。
+    group_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    state: Mapped[str] = mapped_column(String(32))  # firing / resolved
+    fired_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class AlertHistory(Base):

@@ -14,7 +14,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vcenter_event_assistant.db.models import AlertRule, AlertState
+from vcenter_event_assistant.db.models import AlertEventPatternUnit, AlertRule, AlertState
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.alerting.alert_eval_common import (
     MANUALLY_RESOLVABLE_RULE_TYPES,
@@ -154,8 +154,17 @@ class AlertEvaluator:
             now = datetime.now(timezone.utc)
             state.state = "resolved"
             state.resolved_at = now
-            # 手動の解消は本当の解消。入れ替わりで閉じた印（障害パターンの R5）は付けない。
-            state.handed_over_at = None
+            # まとめるルール（Issue #573 の PR F2）では、この行に写した発火中の単位をすべて解消する。host の
+            # ルールのホストの鍵と同じく、単位は新しい検知が無いかぎり解消のまま。
+            if rule.rule_type == "event_pattern":
+                units = await session.scalars(select(AlertEventPatternUnit).where(
+                    AlertEventPatternUnit.rule_id == rule_id,
+                    AlertEventPatternUnit.group_key == context_key,
+                    AlertEventPatternUnit.state == "firing",
+                ))
+                for unit in units:
+                    unit.state = "resolved"
+                    unit.resolved_at = now
             await session.flush()
 
             target = "event pattern" if rule.rule_type == "event_pattern" else "event type"

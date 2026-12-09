@@ -1,23 +1,25 @@
 """障害パターン型アラートルールの評価。
 
-``grouping`` が ``shared`` のルール（Issue #573 の PR F2）は、相異なるホストが 2 台以上のまとまりを、共通の対象の
-鍵（``{vc}:@cluster/{moid}:{pattern}``・``{vc}:@device/{id}:{pattern}``）で 1 件の通知にする。それ以外の検知と、
-既定（``host``）のルールの検知は、今までどおりホストの鍵で通知する。鍵が入れ替わるときの引き継ぎの規則は
-``event_pattern_members`` と計画書 4.2、6 章の F2 の決定 3・4（P1〜P3）のとおり。
+``grouping`` が ``shared`` のルール（Issue #573 の PR F2）も、いつ通知するかは ``host`` のルールと同じ判定
+（``_judge``）で、（ルール, パターン, ホスト）の単位（``alert_event_pattern_units``）ごとに決める。同じ評価で
+通知する単位を、まとまりの鍵（``{vc}:@cluster/{moid}:{pattern}``・``{vc}:@device/{id}:{pattern}``。まとまらない
+単位はホストの鍵）ごとに束ねて 1 通にする。``alert_states`` の行は単位の状態から写すだけで、鍵が入れ替わっても
+通知の判定には影響しない（計画書の F2 の決定 4）。
 """
 
 import logging
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from typing import TypeVar
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.alert_levels import alert_level_label_ja
-from vcenter_event_assistant.db.models import AlertRule, AlertState, VCenter
+from vcenter_event_assistant.db.models import AlertEventPatternUnit, AlertRule, AlertState, VCenter
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.alerting.alert_entity_resolution import (
     ResolvedEntity,
@@ -33,15 +35,6 @@ from vcenter_event_assistant.services.alerting.alert_eval_common import (
     event_pattern_scope_key,
     parse_event_pattern_context_key,
 )
-from vcenter_event_assistant.services.alerting.event_pattern_members import (
-    Coverage,
-    borrowed_coverage,
-    encode_members,
-    extend_record,
-    is_known,
-    members_of,
-    own_coverage,
-)
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
 from vcenter_event_assistant.services.event_patterns.detection import PatternDetection
 from vcenter_event_assistant.services.event_patterns.group_relations import (
@@ -56,11 +49,52 @@ logger = logging.getLogger(__name__)
 _DEVICE_DETAILS_LIMIT = 10
 _HOST_DETAILS_LIMIT = 10
 
+# 判定する状態。host のルールはホストの鍵の行、shared のルールは単位。どちらも同じ列を持つ。
+_S = TypeVar("_S", AlertState, AlertEventPatternUnit)
 
-def _in_cooldown(states: Sequence[AlertState], now: datetime, cooldown_minutes: int) -> bool:
-    """``states`` のうち最も新しい通知から、クールダウンが過ぎていないか。通知の時刻が無ければ過ぎているとみなす。"""
-    notified = [as_utc(state.last_notified_at) for state in states if state.last_notified_at is not None]
-    return bool(notified) and (now - max(notified)).total_seconds() < cooldown_minutes * 60
+
+def _should_notify(state: AlertState | AlertEventPatternUnit, now: datetime, cooldown_minutes: int) -> bool:
+    """新しい検知に限り呼び、解消済みかクールダウンを過ぎていれば通知する。"""
+    return (
+        state.state == "resolved"
+        or state.last_notified_at is None
+        or (now - as_utc(state.last_notified_at)).total_seconds() >= cooldown_minutes * 60
+    )
+
+
+def _judge(
+    states: dict[str, _S], by_key: Mapping[str, list[PatternDetection]], create: Callable[[str], _S],
+    now: datetime, cooldown: int, resolvable: Callable[[str], bool],
+) -> tuple[list[str], int]:
+    """ホストの鍵ごとに、発火・再通知・クールダウン中の吸収・無通知の解消を決め、通知する鍵と解消の数を返す。
+
+    ``host`` と ``shared`` のルールが共有する。入力は評価の始めの ``states`` だけで、ほかの鍵の結果は読まない。
+    """
+    notified: list[str] = []
+    for key, matches in by_key.items():
+        last_utc = max(match.last_utc for match in matches)
+        state = states.get(key)
+        if state is None:
+            state = states[key] = create(key)
+        else:
+            if last_utc <= as_utc(state.fired_at):
+                continue
+            if not _should_notify(state, now, cooldown):
+                state.fired_at = last_utc
+                continue
+        state.state = "firing"
+        state.fired_at = last_utc
+        state.last_notified_at = now
+        state.resolved_at = None
+        notified.append(key)
+
+    resolutions = 0
+    for key, state in states.items():
+        if state.state == "firing" and key not in by_key and resolvable(key):
+            state.state = "resolved"
+            state.resolved_at = now
+            resolutions += 1
+    return notified, resolutions
 
 
 def _device_line(detections: list[PatternDetection]) -> str:
@@ -102,24 +136,27 @@ def _details(
 
 
 @dataclass(slots=True)
-class _SharedUnit:
-    """共通の対象の鍵 1 つ分。同じ鍵になる複数のまとまり（時間で分かれた連鎖）は 1 つに合わせる。"""
+class _Target:
+    """``alert_states`` の鍵 1 つ分の今の検知。まとまりの鍵なら ``scope`` があり、同じ鍵の連鎖を合わせる。"""
 
-    scope: EventPatternScope
+    scope: EventPatternScope | None
     members: list[PatternDetection]
 
     def group(self) -> DetectionGroup:
+        assert self.scope is not None
         head = self.members[0]
         return DetectionGroup(
             head.pattern, head.vcenter_id, GroupScope(self.scope.kind, self.scope.value), tuple(self.members),
         )
 
 
-def _resource_label(unit: _SharedUnit, relations: GroupRelations) -> str:
-    head = unit.members[0]
-    cluster_name = relations.cluster_name(head.vcenter_id, unit.scope.value) if unit.scope.kind == "cluster" else None
-    hosts = len({m.entity_moid for m in unit.members})
-    return f"{event_pattern_scope_label(unit.scope, cluster_name)}（ホスト {hosts} 台）"
+def _resource_label(target: _Target, relations: GroupRelations) -> str:
+    assert target.scope is not None
+    head = target.members[0]
+    scope = target.scope
+    cluster_name = relations.cluster_name(head.vcenter_id, scope.value) if scope.kind == "cluster" else None
+    hosts = len({m.entity_moid for m in target.members})
+    return f"{event_pattern_scope_label(scope, cluster_name)}（ホスト {hosts} 台）"
 
 
 def _host_names(members: Sequence[PatternDetection], entities: dict[tuple[UUID, str], ResolvedEntity]) -> str:
@@ -146,12 +183,13 @@ def _relations_line(group: DetectionGroup, relations: GroupRelations, stale_afte
 
 
 def _shared_details(
-    unit: _SharedUnit, label: str, vcenter_name: str | None,
+    target: _Target, label: str, vcenter_name: str | None,
     entities: dict[tuple[UUID, str], ResolvedEntity], relations: GroupRelations,
     stale_after: timedelta, lookback_hours: int,
 ) -> str:
-    group = unit.group()
+    group = target.group()
     pattern = group.pattern
+    kind = group.scope.kind
     lines = [
         f"パターン: {pattern.title} ({alert_level_label_ja(pattern.level)})",
         f"対象: {label}",
@@ -160,12 +198,116 @@ def _shared_details(
         f"期間: {group.first_utc.isoformat()} ～ {group.last_utc.isoformat()}",
         f"件数: {group.event_count}",
     ]
-    if unit.scope.kind == "cluster":
+    if kind == "cluster":
         lines.append(_relations_line(group, relations, stale_after))
     lines += [f"評価の範囲: 直近 {lookback_hours} 時間の検知", f"説明: {pattern.description}"]
-    if pattern.subject == "device" and unit.scope.kind == "cluster":
+    if pattern.subject == "device" and kind == "cluster":
         lines.append(_device_line(list(group.members)))
     return "\n".join(lines)
+
+
+def _copy_state(source: AlertState | AlertEventPatternUnit, target: AlertState | AlertEventPatternUnit) -> None:
+    target.state = source.state
+    target.fired_at = source.fired_at
+    target.resolved_at = source.resolved_at
+    target.last_notified_at = source.last_notified_at
+
+
+def _is_host_key(key: str) -> bool:
+    parsed = parse_event_pattern_context_key(key)
+    return parsed is not None and not parsed[1].startswith("@")
+
+
+async def _restore_host_rows(session: AsyncSession, rule: AlertRule, states: dict[str, AlertState]) -> None:
+    """``shared`` から ``host`` に戻したルールの単位を、ホストの鍵の行に戻して消す（送り直さない）。"""
+    units = (await session.scalars(select(AlertEventPatternUnit).where(AlertEventPatternUnit.rule_id == rule.id))).all()
+    for unit in units:
+        row = states.get(unit.context_key)
+        if row is None:
+            row = states[unit.context_key] = AlertState(rule_id=rule.id, context_key=unit.context_key)
+            session.add(row)
+        _copy_state(unit, row)
+        row.resource_label = None
+        await session.delete(unit)
+
+
+async def _read_units(
+    session: AsyncSession, rule: AlertRule, states: dict[str, AlertState],
+) -> dict[str, AlertEventPatternUnit]:
+    """単位を読む。無い単位は、``host`` のルールだったときのホストの鍵の行から起こす（送り直さない）。"""
+    units = {
+        unit.context_key: unit
+        for unit in await session.scalars(
+            select(AlertEventPatternUnit).where(AlertEventPatternUnit.rule_id == rule.id)
+        )
+    }
+    for key, row in states.items():
+        if key not in units and _is_host_key(key) and row.state in ("firing", "resolved"):
+            unit = units[key] = AlertEventPatternUnit(rule_id=rule.id, context_key=key)
+            _copy_state(row, unit)
+            session.add(unit)
+    return units
+
+
+def _targets(
+    detections: list[PatternDetection], relations: GroupRelations,
+) -> tuple[dict[str, _Target], dict[str, str]]:
+    """まとまりの鍵ごとの今の検知と、単位（ホストの鍵）を写す鍵。
+
+    ホストが複数のまとまりに入るときは、その単位の最も新しい検知のまとまり（同じ時刻なら鍵の大きいほう）に写す。
+    1 つの単位が 2 通に入らないようにするため。
+    """
+    targets: dict[str, _Target] = {}
+    newest: dict[str, tuple[datetime, str]] = {}
+    for row in group_detections(detections, relations.clusters):
+        scope: EventPatternScope | None
+        if isinstance(row, DetectionGroup):
+            scope = EventPatternScope(row.scope.kind, row.scope.value)
+            key = event_pattern_scope_key(row.vcenter_id, scope, row.pattern.id)
+            members = list(row.members)
+        else:
+            scope = None
+            key = event_pattern_context_key(row.vcenter_id, row.entity_moid, row.pattern.id)
+            members = [row]
+        targets.setdefault(key, _Target(scope, [])).members.extend(members)
+        for member in members:
+            unit_key = event_pattern_context_key(member.vcenter_id, member.entity_moid, member.pattern.id)
+            candidate = (member.last_utc, key)
+            if unit_key not in newest or candidate > newest[unit_key]:
+                newest[unit_key] = candidate
+    return targets, {unit_key: key for unit_key, (_, key) in newest.items()}
+
+
+def _map_rows(
+    session: AsyncSession, rule: AlertRule, states: dict[str, AlertState], units: dict[str, AlertEventPatternUnit],
+    owner: dict[str, str], now: datetime, resolvable: Callable[[str], bool],
+) -> dict[str, list[AlertEventPatternUnit]]:
+    """単位の状態を ``alert_states`` の行に写す（送らない）。鍵ごとに、写した単位を返す。"""
+    assigned: defaultdict[str, list[AlertEventPatternUnit]] = defaultdict(list)
+    for unit_key, key in owner.items():
+        units[unit_key].group_key = key
+        assigned[key].append(units[unit_key])
+    for key, members in assigned.items():
+        firing = [unit for unit in members if unit.state == "firing"]
+        row = states.get(key)
+        if not firing:
+            if row is not None and row.state == "firing":
+                row.state = "resolved"
+                row.resolved_at = now
+            continue
+        if row is None:
+            row = states[key] = AlertState(rule_id=rule.id, context_key=key)
+            session.add(row)
+        notified = [as_utc(unit.last_notified_at) for unit in firing if unit.last_notified_at is not None]
+        row.state = "firing"
+        row.fired_at = max(as_utc(unit.fired_at) for unit in firing)
+        row.last_notified_at = max(notified) if notified else None
+        row.resolved_at = None
+    for key, row in states.items():
+        if row.state == "firing" and key not in assigned and resolvable(key):
+            row.state = "resolved"
+            row.resolved_at = now
+    return assigned
 
 
 async def evaluate_event_pattern_rule(
@@ -195,7 +337,6 @@ async def evaluate_event_pattern_rule(
     now = datetime.now(timezone.utc)
     lookback_hours = deps.settings.alert_event_eval_lookback_hours
     window_start = now - timedelta(hours=lookback_hours)
-    firings = resolutions = 0
     async with session_scope(settings=deps.settings) as session:
         detections, omitted = await query_event_patterns(
             session, window_start, now, vcenter_id=None, entity_moid=None, patterns=patterns,
@@ -204,154 +345,43 @@ async def evaluate_event_pattern_rule(
             logger.warning("event_pattern rule=%s id=%s: row limit exceeded for %s", rule.name, rule.id, pattern_id)
         evaluated = selected.difference(omitted)
 
+        def resolvable(key: str) -> bool:
+            parsed = parse_event_pattern_context_key(key)
+            if parsed is None:
+                return False
+            return parsed[2] in evaluated or bool(requested and parsed[2] not in requested)
+
         by_key: defaultdict[str, list[PatternDetection]] = defaultdict(list)
-        shared: dict[str, _SharedUnit] = {}
-        relations = GroupRelations()
-        if grouping == "shared":
-            relations = await read_group_relations(session, detections)
-            for row in group_detections(detections, relations.clusters):
-                if isinstance(row, DetectionGroup):
-                    scope = EventPatternScope(row.scope.kind, row.scope.value)
-                    key = event_pattern_scope_key(row.vcenter_id, scope, row.pattern.id)
-                    shared.setdefault(key, _SharedUnit(scope, [])).members.extend(row.members)
-                    by_key[key].extend(row.members)
-                else:
-                    by_key[event_pattern_context_key(row.vcenter_id, row.entity_moid, row.pattern.id)].append(row)
-        else:
-            for detection in detections:
-                key = event_pattern_context_key(detection.vcenter_id, detection.entity_moid, detection.pattern.id)
-                by_key[key].append(detection)
+        for detection in detections:
+            key = event_pattern_context_key(detection.vcenter_id, detection.entity_moid, detection.pattern.id)
+            by_key[key].append(detection)
 
         states = {
             state.context_key: state
             for state in await session.scalars(select(AlertState).where(AlertState.rule_id == rule.id))
         }
-        # 評価を始めた時点で「知っている」鍵（発火中の鍵と、入れ替わりで閉じた印のある鍵）の、借りる範囲
-        # （vCenter とパターンごと）。規則は計画書の F2 の決定 4（R1〜R5）。
-        # 本当に解消した鍵（手動・範囲外）の記録は、単位を「知っている」ことにはしないが、記録の時刻までの検知は
-        # 済んだ（通知して閉じた）検知として数える（まとまりが変わって別の鍵に移っても蒸し返さない）。ホストごとの
-        # 通知では、別の鍵が自分のホストの検知を済ませることは無いので使わない（shared から戻したときの残りの鍵の
-        # 手動の解消は、ホストの鍵の送信を止めない）。
-        known: defaultdict[tuple[UUID, str], list[tuple[str, AlertState, Coverage]]] = defaultdict(list)
-        closed: defaultdict[tuple[UUID, str], list[tuple[str, Coverage]]] = defaultdict(list)
-        for key, state in states.items():
-            parsed = parse_event_pattern_context_key(key)
-            if parsed is None:
-                continue
-            if is_known(state):
-                known[(parsed[0], parsed[2])].append((key, state, borrowed_coverage(state)))
-            elif grouping == "shared" and state.notified_members:
-                closed[(parsed[0], parsed[2])].append((key, borrowed_coverage(state)))
+        if grouping == "shared":
+            firings, resolutions = await _evaluate_shared(
+                deps, session, rule, states, by_key, detections, now, cooldown, resolvable,
+            )
+            await deps.persist_pending(session)
+            return firings, resolutions
 
-        notifications: list[tuple[AlertState, PatternDetection]] = []
-        for key, matches in by_key.items():
-            detection = max(matches, key=lambda match: match.last_utc)
-            members = members_of(matches)
-            state = states.get(key)
-            own_known = state is not None and is_known(state)
-            own = own_coverage(state) if state is not None else Coverage()
-            others = [
-                (other, coverage) for other_key, other, coverage in known[(detection.vcenter_id, detection.pattern.id)]
-                if other_key != key
-            ]
-            done = [c for other_key, c in closed[(detection.vcenter_id, detection.pattern.id)] if other_key != key]
-            pending = [
-                m for m in matches
-                if not own.covers(m) and not any(c.covers(m) for _, c in others) and not any(c.covers(m) for c in done)
-            ]
-            if not pending:
-                # R4: 検知がすべて記録の時刻までで済んでいる。発火中の鍵はそのまま（記録に今のメンバーを足す）。
-                # 入れ替わりで閉じた鍵と、知っている鍵が記録している検知のある状態の無い鍵は、通知せずに発火中に
-                # する（引き継ぎ）。本当に解消した鍵（手動・範囲外）は、その検知を通知した鍵の最も新しい通知が
-                # 解消より前なら解消のまま（済んだ検知を蒸し返さない）。解消より後に通知された検知なら、前の出来事の
-                # 解消なので、状態が無い鍵と同じく引き継ぐ。本当に解消した鍵の記録だけで済んでいる検知は、閉じた
-                # 検知なので発火させない。
-                sources = [other for other, c in others if any(c.knows(m) for m in matches)]
-                if state is not None and state.state == "firing":
-                    extend_record(state, members)
-                elif own_known:
-                    states[key] = _take_over(session, rule, key, state, members, [state, *sources])
-                elif sources and (state is None or _notified_after_resolve(state, sources)):
-                    states[key] = _take_over(session, rule, key, state, members, sources)
-                continue
-            # 本当に解消した鍵（手動・範囲外）の新しい検知は、ホストごとの通知と同じく通知する。
-            truly_resolved = state is not None and not own_known
-            if not truly_resolved:
-                # R2: 知らない単位（R1。ホストの鍵・@cluster はホスト、@device は〔ホスト, デバイス〕）が 1 つでも
-                # あれば、クールダウンに関係なく通知する。R3: すべて知っている単位の延長なら、それらを記録している
-                # 鍵（自分を含む）の最も新しい通知でクールダウンを判定し、クールダウン中は吸収する。
-                unknown = [
-                    m for m in pending if not (own_known and own.knows(m)) and not any(c.knows(m) for _, c in others)
-                ]
-                if not unknown:
-                    sources = [other for other, c in others if any(c.knows(m) for m in pending)]
-                    clock = [state, *sources] if state is not None else sources
-                    if _in_cooldown(clock, now, cooldown):
-                        if state is not None and state.state == "firing":
-                            state.fired_at = max(as_utc(state.fired_at), detection.last_utc)
-                            extend_record(state, members)
-                        else:
-                            states[key] = _take_over(session, rule, key, state, members, clock)
-                        continue
-            if state is None:
-                state = AlertState(rule_id=rule.id, context_key=key)
-                session.add(state)
-            state.state = "firing"
-            state.fired_at = detection.last_utc
-            state.last_notified_at = now
-            state.resolved_at = None
-            state.handed_over_at = None
-            state.notified_members = encode_members(members)
-            notifications.append((state, detection))
-            firings += 1
+        await _restore_host_rows(session, rule, states)
 
-        # 範囲の検知（vCenter とパターンごと）。鍵が閉じるとき、記録の単位の検知がほかの鍵に移っていれば、
-        # 入れ替わりで閉じた印を付ける（R5）。印のある鍵は、単位の検知が範囲から無くなったら印を消す。
-        present: defaultdict[tuple[UUID, str], list[PatternDetection]] = defaultdict(list)
-        for found in detections:
-            present[(found.vcenter_id, found.pattern.id)].append(found)
-        for key, state in states.items():
-            if key in by_key or (state.state != "firing" and state.handed_over_at is None):
-                continue
-            parsed = parse_event_pattern_context_key(key)
-            if parsed is None:
-                continue
-            pattern_id = parsed[2]
-            if not (pattern_id in evaluated or (requested and pattern_id not in requested)):
-                continue
-            coverage = borrowed_coverage(state)
-            moved = any(coverage.knows(found) for found in present[(parsed[0], pattern_id)])
-            if state.state == "firing":
-                state.state = "resolved"
-                state.resolved_at = now
-                state.handed_over_at = now if moved else None
-                resolutions += 1
-            elif not moved:
-                state.handed_over_at = None
+        def new_row(key: str) -> AlertState:
+            state = AlertState(rule_id=rule.id, context_key=key)
+            session.add(state)
+            return state
 
-        if notifications:
+        notified, resolutions = _judge(states, by_key, new_row, now, cooldown, resolvable)
+        if notified:
+            notifications = [(states[key], max(by_key[key], key=lambda match: match.last_utc)) for key in notified]
             vcenter_ids = {detection.vcenter_id for _, detection in notifications}
             rows = await session.execute(select(VCenter.id, VCenter.name).where(VCenter.id.in_(vcenter_ids)))
             names = {row.id: row.name for row in rows}
-            keys = [state.context_key for state, _ in notifications]
-            keys += [
-                event_pattern_context_key(m.vcenter_id, m.entity_moid, m.pattern.id)
-                for state, _ in notifications if state.context_key in shared
-                for m in shared[state.context_key].members
-            ]
-            entities = await resolve_event_pattern_entities(session, keys)
-            stale_after = timedelta(seconds=2 * deps.settings.inventory_sync_interval_seconds)
+            entities = await resolve_event_pattern_entities(session, notified)
             for state, detection in notifications:
-                unit = shared.get(state.context_key)
-                if unit is not None:
-                    label = _resource_label(unit, relations)
-                    state.resource_label = label
-                    details = _shared_details(
-                        unit, label, names.get(detection.vcenter_id), entities, relations, stale_after, lookback_hours,
-                    )
-                    deps.queue_notify(rule, state, {"details": details, "resource_label": label})
-                    continue
-                state.resource_label = None
                 entity = entities.get((detection.vcenter_id, detection.entity_moid))
                 entity_name = entity.name if entity else detection.entity_name
                 details = _details(
@@ -360,38 +390,57 @@ async def evaluate_event_pattern_rule(
                 deps.queue_notify(rule, state, {"details": details})
         await deps.persist_pending(session)
 
-    return firings, resolutions
+    return len(notified), resolutions
 
 
-def _notified_after_resolve(state: AlertState, sources: Sequence[AlertState]) -> bool:
-    """本当に解消した鍵の検知を記録している鍵が、その解消より後に通知したか（R4）。
+async def _evaluate_shared(
+    deps: AlertEvaluationDeps, session: AsyncSession, rule: AlertRule, states: dict[str, AlertState],
+    by_key: Mapping[str, list[PatternDetection]], detections: list[PatternDetection],
+    now: datetime, cooldown: int, resolvable: Callable[[str], bool],
+) -> tuple[int, int]:
+    """単位ごとに host のルールと同じ判定をし、通知する単位を、写した鍵ごとに 1 通に束ねる。"""
+    units = await _read_units(session, rule, states)
 
-    手動の解消は、それまでに通知した検知を閉じる。解消より後の通知は別の出来事なので、解消のまま閉じ込めない
-    （範囲外で解消した古い鍵に、まとまりが割れて新しい検知が戻ってくる場合）。
-    """
-    notified = [as_utc(other.last_notified_at) for other in sources if other.last_notified_at is not None]
-    return bool(notified) and state.resolved_at is not None and max(notified) > as_utc(state.resolved_at)
+    def new_unit(key: str) -> AlertEventPatternUnit:
+        unit = AlertEventPatternUnit(rule_id=rule.id, context_key=key)
+        session.add(unit)
+        return unit
 
+    notified, resolutions = _judge(units, by_key, new_unit, now, cooldown, resolvable)
+    relations = await read_group_relations(session, detections)
+    targets, owner = _targets(detections, relations)
+    assigned = _map_rows(session, rule, states, units, owner, now, resolvable)
+    for key, target in targets.items():
+        if target.scope is not None and key in states:
+            states[key].resource_label = _resource_label(target, relations)
 
-def _take_over(
-    session: AsyncSession, rule: AlertRule, key: str, state: AlertState | None, members: dict[str, datetime],
-    sources: Sequence[AlertState],
-) -> AlertState:
-    """通知せずに発火中にする（引き継ぎ。R3 のクールダウン中の延長と、R4 の済んでいる検知だけの鍵）。
-
-    クールダウンを引き継ぐため、``sources``（検知の単位を記録している知っている鍵。自分を含むことがある）のうち
-    最も新しい通知の時刻を写す。記録には今のメンバーを書く（次の評価で、同じ検知を新しい出来事と数えないため）。
-    自分の通知が無いので、概要の表記（``resource_label``）は空にする。
-    """
-    if state is None:
-        state = AlertState(rule_id=rule.id, context_key=key)
-        session.add(state)
-    notified = [as_utc(other.last_notified_at) for other in sources if other.last_notified_at is not None]
-    state.state = "firing"
-    state.fired_at = max(members.values())
-    state.resolved_at = None
-    state.handed_over_at = None
-    state.resource_label = None
-    state.last_notified_at = max(notified) if notified else None
-    state.notified_members = encode_members(members)
-    return state
+    done = set(notified)
+    sends = [key for key, members in assigned.items() if any(unit.context_key in done for unit in members)]
+    if not sends:
+        return 0, resolutions
+    vcenter_ids = {targets[key].members[0].vcenter_id for key in sends}
+    rows = await session.execute(select(VCenter.id, VCenter.name).where(VCenter.id.in_(vcenter_ids)))
+    names = {row.id: row.name for row in rows}
+    entity_keys = list(sends) + [
+        event_pattern_context_key(m.vcenter_id, m.entity_moid, m.pattern.id)
+        for key in sends if targets[key].scope is not None for m in targets[key].members
+    ]
+    entities = await resolve_event_pattern_entities(session, entity_keys)
+    stale_after = timedelta(seconds=2 * deps.settings.inventory_sync_interval_seconds)
+    for key in sends:
+        state, target = states[key], targets[key]
+        vcenter_name = names.get(target.members[0].vcenter_id)
+        if target.scope is not None:
+            label = _resource_label(target, relations)
+            details = _shared_details(
+                target, label, vcenter_name, entities, relations, stale_after,
+                deps.settings.alert_event_eval_lookback_hours,
+            )
+            deps.queue_notify(rule, state, {"details": details, "resource_label": label})
+            continue
+        # まとまらない単位は、host のルールと同じ本文（そのホストの範囲の検知すべて）。
+        detection = max(by_key[key], key=lambda match: match.last_utc)
+        entity = entities.get((detection.vcenter_id, detection.entity_moid))
+        entity_name = entity.name if entity else detection.entity_name
+        deps.queue_notify(rule, state, {"details": _details(detection, vcenter_name, entity_name, by_key[key])})
+    return len(sends), resolutions

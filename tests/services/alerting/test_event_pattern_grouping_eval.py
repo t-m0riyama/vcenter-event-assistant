@@ -2,7 +2,12 @@
 
 PostgreSQL は ``VEA_TEST_POSTGRES_URL`` が専用のテスト DB を指すときだけ流す（スキーマを消す）。外への送信は
 ``mock_mode`` で模擬する（送信待ちの行を作るだけ）。評価のたびに新しい ``AlertEvaluator`` とセッションを使い、
-プロセスの再起動をまたいでも、状態の列（通知済みのメンバー）だけで同じ判断になることを確かめる。
+プロセスの再起動をまたいでも、保存した状態だけで同じ判断になることを確かめる。
+
+方式（計画書の F2 の決定 4）: 「いつ送るか」は ``host`` のルールと同じ判定を（ルール, パターン, ホスト）の単位
+（``alert_event_pattern_units``）ごとにし、「何通にするか」だけを、同じ評価で通知する単位をまとまりの鍵ごとに
+1 通に束ねて決める。そこで、多くのテストは同じ入力を ``host`` のルールにも流し、評価ごとに同じ時期に送ることを
+確かめる。
 
 PDL で場面を作る。``mpx.`` のデバイスはホストをまたいで共有と言えないのでクラスタでまとまり、``naa.`` の
 デバイスはデバイスでまとまる。PDL の時間幅は 5 分なので、開始が 5 分以内ならつながり、最初のメンバーから
@@ -14,7 +19,6 @@ from __future__ import annotations
 import logging
 import os
 import random
-import re
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
@@ -25,6 +29,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from vcenter_event_assistant.db.alembic_runner import _run_with_connection, alembic_config
 from vcenter_event_assistant.db.models import (
+    AlertEventPatternUnit,
     AlertHistory,
     AlertNotificationOutbox,
     AlertRule,
@@ -39,12 +44,7 @@ from vcenter_event_assistant.db.models import (
 )
 from vcenter_event_assistant.db.session import reset_db, session_scope
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
-from vcenter_event_assistant.services.alerting.alert_eval_common import (
-    as_utc,
-    parse_event_pattern_context_key,
-    parse_event_pattern_scope,
-)
-from vcenter_event_assistant.services.alerting.event_pattern_members import detection_device
+from vcenter_event_assistant.services.alerting.alert_eval_common import as_utc, parse_event_pattern_context_key
 from vcenter_event_assistant.services.event_patterns import grouping
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
 from vcenter_event_assistant.services.event_patterns.detection import PatternDetection
@@ -52,8 +52,10 @@ from vcenter_event_assistant.services.event_patterns.query import query_event_pa
 from vcenter_event_assistant.settings import get_settings
 
 _PDL = "esx.problem.scsi.device.state.permanentloss"
+_APD = "esx.problem.storage.apd.start"
 _LOCAL = "mpx.vmhba32:C0:T0:L0"
 _SHARED = "naa.600a0b80001"
+_SHARED_2 = "naa.600a0b80002"
 _CL1 = [f"host-1{i:02d}" for i in range(12)]
 _CL2 = ["host-201", "host-202", "host-203"]
 _keys = iter(range(1, 10_000_000))
@@ -98,8 +100,8 @@ class World:
         """いまから ``minutes`` 分前。"""
         return self.now - timedelta(minutes=minutes)
 
-    def key(self, middle: str) -> str:
-        return f"{self.vid}:{middle}:pdl"
+    def key(self, middle: str, pattern: str = "pdl") -> str:
+        return f"{self.vid}:{middle}:{pattern}"
 
     async def pdl(self, host: str, minutes_ago: float, device: str = _LOCAL) -> int:
         key = next(_keys)
@@ -121,7 +123,7 @@ class World:
             for minutes in minutes_ago:
                 session.add(EventRecord(
                     vcenter_id=self.vid, vmware_key=next(_keys), occurred_at=self.at(minutes),
-                    event_type="esx.problem.storage.apd.start", message=message,
+                    event_type=_APD, message=message,
                     entities=[EventEntity(
                         vcenter_id=self.vid, role="host", position=0, is_primary=True,
                         entity_moid=host, entity_name=f"esx-{host[5:]}", entity_type="HostSystem",
@@ -132,13 +134,13 @@ class World:
         """再起動をまたぐように、評価のたびに新しい評価器とセッションを使う。"""
         return (await AlertEvaluator(self.settings).evaluate_all()).firings
 
-    async def configure(self, **config) -> None:
+    async def configure(self, rule_id: int | None = None, **config) -> None:
         async with session_scope(settings=self.settings) as session:
-            rule = await session.get(AlertRule, self.rule_id)
+            rule = await session.get(AlertRule, rule_id or self.rule_id)
             rule.config = {"pattern_ids": ["pdl"], "cooldown_minutes": 10, **config}
 
     async def add_rule(self, **config) -> int:
-        """同じ入力を別の設定で評価して比べるための 2 つ目のルール。"""
+        """同じ入力を別の設定（既定は host）で評価して比べるための 2 つ目のルール。"""
         async with session_scope(settings=self.settings) as session:
             rule = AlertRule(
                 name=f"PDL {config}", rule_type="event_pattern", alert_level="critical",
@@ -161,36 +163,44 @@ class World:
             for h, o in rows
         ]
 
-    async def states(self, rule_id: int | None = None) -> dict[str, tuple[str, list[str] | None]]:
+    async def states(self, rule_id: int | None = None) -> dict[str, str]:
+        """``alert_states`` の行（鍵 → firing・resolved）。"""
         async with session_scope(settings=self.settings) as session:
             rows = (await session.scalars(
                 select(AlertState).where(AlertState.rule_id == (rule_id or self.rule_id)).order_by(AlertState.id)
             )).all()
+        return {s.context_key.replace(f"{self.vid}:", ""): s.state for s in rows}
+
+    async def units(self, rule_id: int | None = None) -> dict[str, tuple[str, str | None]]:
+        """単位（ホストの鍵 → 状態と、写した行の鍵）。"""
+        async with session_scope(settings=self.settings) as session:
+            rows = (await session.scalars(
+                select(AlertEventPatternUnit).where(AlertEventPatternUnit.rule_id == (rule_id or self.rule_id))
+            )).all()
+        strip = f"{self.vid}:"
         return {
-            s.context_key.replace(f"{self.vid}:", ""): (s.state, sorted(s.notified_members) if s.notified_members else None)
-            for s in rows
+            u.context_key.replace(strip, ""): (u.state, u.group_key.replace(strip, "") if u.group_key else None)
+            for u in rows
         }
 
     async def cooldown_passes(self) -> None:
         async with session_scope(settings=self.settings) as session:
-            await session.execute(update(AlertState).values(last_notified_at=self.now - timedelta(minutes=11)))
+            past = self.now - timedelta(minutes=11)
+            await session.execute(update(AlertState).values(last_notified_at=past))
+            await session.execute(update(AlertEventPatternUnit).values(last_notified_at=past))
 
     async def advance(self, minutes: float) -> None:
-        """時刻を進める（イベント・状態・記録の時刻を、まとめて ``minutes`` 分だけ過去へずらす）。"""
+        """時刻を進める（イベントと状態の時刻を、まとめて ``minutes`` 分だけ過去へずらす）。"""
         delta = timedelta(minutes=minutes)
         async with session_scope(settings=self.settings) as session:
             for event in (await session.scalars(select(EventRecord))).all():
                 event.occurred_at = as_utc(event.occurred_at) - delta
-            for state in (await session.scalars(select(AlertState))).all():
-                for name in ("fired_at", "resolved_at", "last_notified_at", "handed_over_at"):
-                    value = getattr(state, name, None)
-                    if value is not None:
-                        setattr(state, name, as_utc(value) - delta)
-                if state.notified_members:
-                    state.notified_members = {
-                        moid: (datetime.fromisoformat(at) - delta).isoformat()
-                        for moid, at in state.notified_members.items()
-                    }
+            for model in (AlertState, AlertEventPatternUnit):
+                for state in (await session.scalars(select(model))).all():
+                    for name in ("fired_at", "resolved_at", "last_notified_at"):
+                        value = getattr(state, name)
+                        if value is not None:
+                            setattr(state, name, as_utc(value) - delta)
 
     async def resolve(self, middle: str, rule_id: int | None = None) -> None:
         await AlertEvaluator(self.settings).resolve_event_alert_manually(rule_id or self.rule_id, self.key(middle))
@@ -199,6 +209,13 @@ class World:
         async with session_scope(settings=self.settings) as session:
             ids = select(EventEntity.event_id).where(EventEntity.entity_moid.in_(hosts))
             await session.execute(delete(EventRecord).where(EventRecord.id.in_(ids)))
+
+    async def move_hosts(self, cluster: str, *hosts: str) -> None:
+        """インベントリの記録を直し、``hosts`` が ``cluster`` の所属だったことにする。"""
+        async with session_scope(settings=self.settings) as session:
+            await session.execute(
+                update(InventoryRelation).where(InventoryRelation.child_moid.in_(hosts)).values(parent_moid=cluster)
+            )
 
 
 async def _world(settings, **config) -> World:
@@ -228,6 +245,24 @@ async def _world(settings, **config) -> World:
         return World(settings, vc.id, rule.id, now)
 
 
+async def _compare(settings, **config) -> tuple[World, int]:
+    """``shared`` のルール（``world.rule_id``）と、同じ入力を見る ``host`` のルール。"""
+    world = await _world(settings, grouping="shared", **config)
+    return world, await world.add_rule(**config)
+
+
+async def _step(world: World, host_rule: int) -> tuple[int, int]:
+    """1 回評価し、その評価で増えた通知の数（host, shared）を返す。``shared`` は ``host`` と同じ評価で送る。"""
+    before = len(await world.sends(host_rule)), len(await world.sends())
+    await world.evaluate()
+    host, shared = len(await world.sends(host_rule)) - before[0], len(await world.sends()) - before[1]
+    assert (host > 0) == (shared > 0) and shared <= host, (host, shared)
+    return host, shared
+
+
+# --- まとめ方と文面 ------------------------------------------------------------------------------
+
+
 @pytest.mark.asyncio
 async def test_shared_rule_sends_one_notification_for_a_cluster_with_the_host_count(settings) -> None:
     world = await _world(settings, grouping="shared")
@@ -246,21 +281,25 @@ async def test_shared_rule_sends_one_notification_for_a_cluster_with_the_host_co
     assert "件数: 12" in body
     # 候補のデータストアは通知に入れない（8.1 の 16）。
     assert "候補" not in body and "データストア" not in body
-    assert (await world.states())["@cluster/domain-c1:pdl"] == ("firing", sorted(_CL1))
+    assert await world.states() == {"@cluster/domain-c1:pdl": "firing"}
+    # 単位はホストごと。どれも発火中で、写した行はクラスタの鍵。
+    assert await world.units() == {f"{h}:pdl": ("firing", "@cluster/domain-c1:pdl") for h in _CL1}
     # 同じ検知では、評価をやり直しても送らない。
     assert await world.evaluate() == 0
 
 
 @pytest.mark.asyncio
 async def test_shared_rule_keeps_host_keys_for_a_single_host_and_sends_like_host_rules(settings) -> None:
-    world = await _world(settings, grouping="shared")
+    world, host_rule = await _compare(settings)
     await world.pdl("host-100", 5)
-    assert await world.evaluate() == 1
+    assert await _step(world, host_rule) == (1, 1)
     [(key, _, label, subject, body)] = await world.sends()
-    # 1 台だけならホストの鍵のまま。表記は残さず、件名と本文は既定のルールと同じ形。
+    # 1 台だけならホストの鍵のまま。表記は残さず、件名と本文は既定のルールと同じ。
     assert (key, label) == ("host-100:pdl", None)
     assert subject == f"[FIRING][critical] PDL - {world.key('host-100')}"
     assert "対象: esx-100 (host-100)\n" in body and "範囲内で検知したデバイス: mpx.vmhba32:C0:T0:L0" in body
+    host_body = (await world.sends(host_rule))[0][4]
+    assert body == host_body.replace("Rule: PDL {}\n", "Rule: PDL\n")
 
 
 @pytest.mark.asyncio
@@ -279,59 +318,13 @@ async def test_device_keys_use_lowercase_ids_and_cross_clusters(settings) -> Non
 
 
 @pytest.mark.asyncio
-async def test_members_grow_late_host_and_cooldown(settings) -> None:
+async def test_single_host_with_a_shared_device_keeps_the_host_key(settings) -> None:
+    """naa のデバイスでも、ホストが 1 台だけならホストの鍵（MIN_GROUP_HOSTS）。"""
     world = await _world(settings, grouping="shared")
-    await world.pdl("host-100", 10)
-    assert await world.evaluate() == 1  # 1 台: ホストの鍵
-    await world.pdl("host-101", 9)
-    # 2 台目が加わると共通の対象の鍵になり、host-101 は未通知なので送る。ホストの鍵は通知せずに解消する。
+    await world.pdl("host-100", 5, _SHARED)
+    await world.pdl("host-100", 4, _SHARED_2)
     assert await world.evaluate() == 1
-    assert await world.states() == {
-        "host-100:pdl": ("resolved", ["host-100"]),
-        "@cluster/domain-c1:pdl": ("firing", ["host-100", "host-101"]),
-    }
-    # 後から届いた別のホストの検知（まとまりの最後の時刻より前に終わる）は、まだどの通知にも入っていないので、
-    # クールダウン中でもその評価で送る（R2。待たせると、検知が評価の範囲から外れて一度も通知されないことがある）。
-    await world.pdl("host-102", 9.5)
-    assert await world.evaluate() == 1
-    # クールダウンを過ぎても、新しい検知が無ければ送らない。
-    await world.cooldown_passes()
-    assert await world.evaluate() == 0
-    sends = await world.sends()
-    assert [label for _, _, label, _, _ in sends] == [
-        None, "クラスタ cl-01（ホスト 2 台）", "クラスタ cl-01（ホスト 3 台）",
-    ]
-    # 同じ検知なら、クールダウンを過ぎても送らない。
-    await world.cooldown_passes()
-    assert await world.evaluate() == 0
-
-
-@pytest.mark.asyncio
-async def test_members_shrink_back_to_one_host_without_a_new_notification(settings) -> None:
-    world = await _world(settings, grouping="shared")
-    for host, minutes in (("host-100", 10), ("host-101", 9)):
-        await world.pdl(host, minutes)
-    assert await world.evaluate() == 1
-    await world.drop_events("host-101")
-    # 1 台に戻ると鍵はホストの鍵になるが、host-100 は共通の対象の鍵で通知済みなので送らずに引き継ぐ。
-    assert await world.evaluate() == 0
-    assert await world.states() == {
-        "@cluster/domain-c1:pdl": ("resolved", ["host-100", "host-101"]),
-        "host-100:pdl": ("firing", ["host-100"]),
-    }
-    async with session_scope(settings=settings) as session:
-        states = {s.context_key: s for s in await session.scalars(select(AlertState))}
-    # クールダウンも引き継ぐ。
-    assert states[world.key("host-100")].last_notified_at == states[world.key("@cluster/domain-c1")].last_notified_at
-    # 引き継いだあとの新しい検知は、クールダウン中なので吸収する（吸収した検知は、ホストのルールと同じく後から
-    # 送り直さない）。クールダウンを過ぎてから届いた検知は送る。
-    await world.pdl("host-100", 4)
-    assert await world.evaluate() == 0
-    await world.cooldown_passes()
-    assert await world.evaluate() == 0
-    await world.pdl("host-100", 0)
-    assert await world.evaluate() == 1
-    assert [key for key, *_ in await world.sends()] == ["@cluster/domain-c1:pdl", "host-100:pdl"]
+    assert [key for key, *_ in await world.sends()] == ["host-100:pdl"]
 
 
 @pytest.mark.asyncio
@@ -351,51 +344,227 @@ async def test_two_chains_in_one_cluster_share_one_key(settings) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_group_split_into_two_clusters_is_taken_over(settings) -> None:
-    world = await _world(settings, grouping="shared")
+async def test_invalid_grouping_in_a_stored_rule_is_skipped_with_a_warning(settings, caplog) -> None:
+    world = await _world(settings, grouping="cluster")
+    await world.pdl("host-100", 5)
+    with caplog.at_level(logging.WARNING):
+        assert await world.evaluate() == 0
+    assert "invalid config" in caplog.text
+    assert await world.sends() == []
+
+
+# --- 通知の時期は host と同じ（単位ごとの判定） ----------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_members_grow_late_host_and_cooldown(settings) -> None:
+    world, host_rule = await _compare(settings)
+    await world.pdl("host-100", 10)
+    assert await _step(world, host_rule) == (1, 1)  # 1 台: ホストの鍵
+    await world.pdl("host-101", 9)
+    # 2 台目は新しい単位なので送る。shared はまとまりの鍵で 1 通。ホストの鍵の行は、単位が移ったので解消する。
+    assert await _step(world, host_rule) == (1, 1)
+    assert await world.states() == {"host-100:pdl": "resolved", "@cluster/domain-c1:pdl": "firing"}
+    # 後から届いた別のホストの検知も、新しい単位なのでクールダウン中でも送る。
+    await world.pdl("host-102", 9.5)
+    assert await _step(world, host_rule) == (1, 1)
+    # 通知済みのホストの延長は、どちらもクールダウン中は吸収し、過ぎても送り直さない。
+    await world.pdl("host-100", 5)
+    assert await _step(world, host_rule) == (0, 0)
+    await world.cooldown_passes()
+    assert await _step(world, host_rule) == (0, 0)
+    # クールダウンの後の新しい延長は、どちらも送る（shared はまとまりで 1 通）。
+    await world.pdl("host-100", 1)
+    await world.pdl("host-101", 1)
+    assert await _step(world, host_rule) == (2, 1)
+    assert [label for _, _, label, _, _ in await world.sends()] == [
+        None, "クラスタ cl-01（ホスト 2 台）", "クラスタ cl-01（ホスト 3 台）", "クラスタ cl-01（ホスト 3 台）",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_members_shrink_back_to_one_host_without_a_new_notification(settings) -> None:
+    world, host_rule = await _compare(settings)
+    for host, minutes in (("host-100", 10), ("host-101", 9)):
+        await world.pdl(host, minutes)
+    assert await _step(world, host_rule) == (2, 1)
+    await world.drop_events("host-101")
+    # 1 台に戻ると行はホストの鍵に付け替わるだけ。送らない。
+    assert await _step(world, host_rule) == (0, 0)
+    assert await world.states() == {"@cluster/domain-c1:pdl": "resolved", "host-100:pdl": "firing"}
+    assert await world.units() == {
+        "host-100:pdl": ("firing", "host-100:pdl"), "host-101:pdl": ("resolved", "@cluster/domain-c1:pdl"),
+    }
+    async with session_scope(settings=settings) as session:
+        states = {s.context_key: s for s in await session.scalars(select(AlertState))}
+    # 行の時刻は単位の時刻（クールダウンは単位で数える）。
+    assert states[world.key("host-100")].last_notified_at == states[world.key("@cluster/domain-c1")].last_notified_at
+    # その後の延長は、host と同じくクールダウン中は吸収し、過ぎてから届いた検知は送る。
+    await world.pdl("host-100", 4)
+    assert await _step(world, host_rule) == (0, 0)
+    await world.cooldown_passes()
+    assert await _step(world, host_rule) == (0, 0)
+    await world.pdl("host-100", 0)
+    assert await _step(world, host_rule) == (1, 1)
+    assert [key for key, *_ in await world.sends()] == ["@cluster/domain-c1:pdl", "host-100:pdl"]
+
+
+@pytest.mark.asyncio
+async def test_a_group_split_into_two_clusters_only_moves_rows(settings) -> None:
+    world, host_rule = await _compare(settings)
     for host, minutes in (("host-100", 10), ("host-101", 9.8), ("host-102", 9.6), ("host-103", 9.4)):
         await world.pdl(host, minutes)
-    assert await world.evaluate() == 1
-    # インベントリの記録が直り、host-102・103 は cl-02 だったことになった。まとまりは 2 つに割れる。
-    async with session_scope(settings=settings) as session:
-        await session.execute(
-            update(InventoryRelation)
-            .where(InventoryRelation.child_moid.in_(["host-102", "host-103"]))
-            .values(parent_moid="domain-c2")
-        )
-    # どちらの鍵のメンバーも通知済みなので送らない。
-    assert await world.evaluate() == 0
-    states = await world.states()
-    assert states["@cluster/domain-c1:pdl"][0] == "firing"
-    assert states["@cluster/domain-c2:pdl"] == ("firing", ["host-102", "host-103"])
+    assert await _step(world, host_rule) == (4, 1)
+    # インベントリの記録が直り、host-102・103 は cl-02 だったことになった。まとまりは 2 つに割れるが、行の
+    # 付け替えだけで送らない。
+    await world.move_hosts("domain-c2", "host-102", "host-103")
+    assert await _step(world, host_rule) == (0, 0)
+    assert await world.states() == {"@cluster/domain-c1:pdl": "firing", "@cluster/domain-c2:pdl": "firing"}
     # 割れたあとの鍵に新しいホストが加われば送る。
     await world.pdl("host-201", 9.2)
     await world.cooldown_passes()
-    assert await world.evaluate() == 1
+    assert await _step(world, host_rule) == (1, 1)
     assert (await world.sends())[-1][2] == "クラスタ cl-02（ホスト 3 台）"
 
 
 @pytest.mark.asyncio
-async def test_cluster_and_device_keys_take_over_each_other(settings, monkeypatch) -> None:
-    world = await _world(settings, grouping="shared")
+async def test_cluster_and_device_keys_only_move_rows(settings, monkeypatch) -> None:
+    world, host_rule = await _compare(settings)
     for host, minutes in (("host-100", 10), ("host-101", 9)):
         await world.pdl(host, minutes, _SHARED)
     # まず、この naa の ID を共有のデバイスと読まない（クラスタでまとまる）。
     real = grouping.shared_device_id
     monkeypatch.setattr(grouping, "shared_device_id", lambda detection: None)
-    assert await world.evaluate() == 1
+    assert await _step(world, host_rule) == (2, 1)
     assert [key for key, *_ in await world.sends()] == ["@cluster/domain-c1:pdl"]
-
-    # 共有のデバイスの読み方が変わり（PR C・G）、共通の対象がクラスタからデバイスに変わった。通知済みなので送らない。
+    # 共有のデバイスの読み方が変わり（PR C・G）、共通の対象がクラスタからデバイスに変わった。行の付け替えだけ。
     monkeypatch.setattr(grouping, "shared_device_id", real)
-    assert await world.evaluate() == 0
-    assert (await world.states())[f"@device/{_SHARED}:pdl"] == ("firing", ["host-100", "host-101"])
-    # 逆も同じ（同じデバイスの検知なので、デバイスの鍵の記録で済んでいる）。
+    assert await _step(world, host_rule) == (0, 0)
+    assert await world.states() == {"@cluster/domain-c1:pdl": "resolved", f"@device/{_SHARED}:pdl": "firing"}
+    # 逆も同じ。
     monkeypatch.setattr(grouping, "shared_device_id", lambda detection: None)
+    assert await _step(world, host_rule) == (0, 0)
+    assert await world.states() == {"@cluster/domain-c1:pdl": "firing", f"@device/{_SHARED}:pdl": "resolved"}
+
+
+@pytest.mark.asyncio
+async def test_one_host_in_two_device_groups_is_sent_once(settings) -> None:
+    world, host_rule = await _compare(settings)
+    await world.pdl("host-100", 10, _SHARED)
+    await world.pdl("host-101", 9, _SHARED)
+    await world.pdl("host-100", 8, _SHARED_2)
+    await world.pdl("host-102", 7, _SHARED_2)
+    # host はホストごとに 3 通。shared はデバイスごとに 2 通。host-100 は最も新しい検知のまとまり（naa.…02）の
+    # 単位で、どちらの本文にもメンバーとして出る。
+    assert await _step(world, host_rule) == (3, 2)
+    assert all("esx-100" in body for *_, body in await world.sends())
+    assert (await world.units())["host-100:pdl"] == ("firing", f"@device/{_SHARED_2}:pdl")
+    await world.cooldown_passes()
+    # 片方のデバイスだけ伸びる。host は host-100 で 1 通、shared はその単位のまとまりで 1 通。
+    await world.pdl("host-100", 6, _SHARED_2)
+    assert await _step(world, host_rule) == (1, 1)
+    assert (await world.sends())[-1][0] == f"@device/{_SHARED_2}:pdl"
+
+
+@pytest.mark.asyncio
+async def test_group_resolves_and_recurs(settings) -> None:
+    world, host_rule = await _compare(settings)
+    for host, minutes in (("host-100", 10), ("host-101", 9)):
+        await world.pdl(host, minutes)
+    assert await _step(world, host_rule) == (2, 1)
+    await world.drop_events("host-100", "host-101")
+    assert await _step(world, host_rule) == (0, 0)
+    assert await world.states() == {"@cluster/domain-c1:pdl": "resolved"}
+    assert {state for state, _ in (await world.units()).values()} == {"resolved"}
+    # 再発。解消済みなので、どちらもクールダウンに関係なく送る。
+    for host, minutes in (("host-100", 3), ("host-101", 2)):
+        await world.pdl(host, minutes)
+    assert await _step(world, host_rule) == (2, 1)
+
+
+@pytest.mark.asyncio
+async def test_late_extension_older_than_the_group_is_sent_like_host(settings) -> None:
+    world, host_rule = await _compare(settings)
+    await world.pdl("host-100", 10)
+    await world.pdl("host-101", 8)
+    assert await _step(world, host_rule) == (2, 1)
+    await world.cooldown_passes()
+    # host-100 の検知が、まとまりの最後（8 分前）より前の 9 分前まで伸びた。どちらも送る。
+    await world.pdl("host-100", 9)
+    assert await _step(world, host_rule) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_other_device_of_a_grouped_host_follows_the_host_cooldown(settings) -> None:
+    """同じホストの別の LUN は、host のルールと同じく、クールダウン中は吸収し、過ぎていれば送る。"""
+    world, host_rule = await _compare(settings)
+    await world.pdl("host-100", 10, _SHARED)
+    await world.pdl("host-101", 8, _SHARED)
+    assert await _step(world, host_rule) == (2, 1)
+    await world.pdl("host-100", 5, _SHARED_2)
+    assert await _step(world, host_rule) == (0, 0)
+    await world.cooldown_passes()
+    await world.pdl("host-100", 3, _SHARED_2)
+    assert await _step(world, host_rule) == (1, 1)
+    assert (await world.sends())[-1][0] == "host-100:pdl"
+
+
+@pytest.mark.asyncio
+async def test_apd_device_groups_follow_the_host_timing(settings) -> None:
+    """APD の @device の鍵でも、同じホストの別のデバイスは host のルールと同じ時期に送る。"""
+    world, host_rule = await _compare(settings, pattern_ids=["apd-repeated"])
+    await world.apd("host-100", 50, 46, device=_SHARED)
+    await world.apd("host-101", 49, 45, device=_SHARED)
+    assert await _step(world, host_rule) == (2, 1)
+    assert await world.states() == {f"@device/{_SHARED}:apd-repeated": "firing"}
+    # クールダウン中に、host-100・101 は別のデバイスの APD が続き、host-102 にも名指しの無い APD が届く。
+    await world.apd("host-100", 5, 3, device=_SHARED_2)
+    await world.apd("host-101", 4, 2, device=_SHARED_2)
+    await world.apd("host-102", 5, 2)
+    # host は host-102 だけ送る（host-100・101 はクールダウン中の延長）。shared も host-102 の単位の 1 通。
+    assert await _step(world, host_rule) == (1, 1)
+    assert "esx-102" in (await world.sends())[-1][4]
+    assert await _step(world, host_rule) == (0, 0)
+
+
+# --- 手動の解消 ------------------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_manual_resolution_of_a_shared_key_resolves_its_units(settings) -> None:
+    world = await _world(settings, grouping="shared")
+    for host, minutes in (("host-100", 10), ("host-101", 9)):
+        await world.pdl(host, minutes)
+    assert await world.evaluate() == 1
+    await world.resolve("@cluster/domain-c1")
+    [_, (key, state, label, subject, body)] = await world.sends()
+    assert (key, state, label) == ("@cluster/domain-c1:pdl", "resolved", "クラスタ cl-01（ホスト 2 台）")
+    assert subject == "[RESOLVED][critical] PDL - クラスタ cl-01（ホスト 2 台）"
+    assert "（クラスタ cl-01（ホスト 2 台））" not in body and "(クラスタ cl-01（ホスト 2 台）)" in body
+    # メンバーの単位はすべて解消。同じ検知では、行も単位も発火に戻らない。
+    assert {state for state, _ in (await world.units()).values()} == {"resolved"}
     assert await world.evaluate() == 0
-    states = await world.states()
-    assert states["@cluster/domain-c1:pdl"][0] == "firing" and states[f"@device/{_SHARED}:pdl"][0] == "resolved"
-    assert len(await world.sends()) == 1
+    assert await world.states() == {"@cluster/domain-c1:pdl": "resolved"}
+
+
+@pytest.mark.asyncio
+async def test_manual_resolution_follows_host_and_new_detections_are_sent(settings) -> None:
+    world, host_rule = await _compare(settings)
+    for host, minutes in (("host-100", 10), ("host-101", 9)):
+        await world.pdl(host, minutes)
+    assert await _step(world, host_rule) == (2, 1)
+    await world.resolve("@cluster/domain-c1")
+    for host in ("host-100", "host-101"):
+        await world.resolve(host, host_rule)
+    assert await _step(world, host_rule) == (0, 0)
+    # 新しい検知があれば、どちらもクールダウンに関係なく送る。
+    await world.pdl("host-100", 1)
+    assert await _step(world, host_rule) == (1, 1)
+    # 新しい検知は単独なので、host-100 の単位はホストの鍵の行に写る。まとまりの行は解消のまま。
+    assert await world.states() == {"@cluster/domain-c1:pdl": "resolved", "host-100:pdl": "firing"}
+
+
+# --- ルールの切り替え・古い行・ルールの削除 --------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -406,17 +575,22 @@ async def test_switching_the_rule_between_host_and_shared_does_not_resend(settin
     assert await world.evaluate() == 3
     await world.configure(grouping="shared")
     assert await world.evaluate() == 0
-    states = await world.states()
-    assert states["@cluster/domain-c1:pdl"] == ("firing", ["host-100", "host-101", "host-102"])
-    assert {key: state for key, (state, _) in states.items() if key.startswith("host-")} == {
+    # ホストの鍵の行から単位を起こし、行はまとまりの鍵に付け替わる。
+    assert await world.states() == {
         "host-100:pdl": "resolved", "host-101:pdl": "resolved", "host-102:pdl": "resolved",
+        "@cluster/domain-c1:pdl": "firing",
     }
-    # host に戻しても送らない。ホストの鍵は発火中に戻り、共通の対象の鍵は通知せずに解消する。
+    assert {u: s for u, (s, _) in (await world.units()).items()} == {
+        "host-100:pdl": "firing", "host-101:pdl": "firing", "host-102:pdl": "firing",
+    }
+    # host に戻しても送らない。ホストの鍵の行は単位から戻り、単位は消え、まとまりの鍵の行は通知せずに解消する。
     await world.configure(grouping="host")
     assert await world.evaluate() == 0
-    states = await world.states()
-    assert states["@cluster/domain-c1:pdl"][0] == "resolved"
-    assert all(states[f"{host}:pdl"][0] == "firing" for host in ("host-100", "host-101", "host-102"))
+    assert await world.states() == {
+        "host-100:pdl": "firing", "host-101:pdl": "firing", "host-102:pdl": "firing",
+        "@cluster/domain-c1:pdl": "resolved",
+    }
+    assert await world.units() == {}
     # 新しいホストは送る（host のルールでは今までどおりホストごと）。
     await world.pdl("host-103", 7)
     assert await world.evaluate() == 1
@@ -424,35 +598,47 @@ async def test_switching_the_rule_between_host_and_shared_does_not_resend(settin
 
 
 @pytest.mark.asyncio
-async def test_legacy_states_without_members(settings) -> None:
+async def test_switching_keeps_manual_resolutions_and_cooldowns(settings) -> None:
+    world, host_rule = await _compare(settings)
+    await world.configure(grouping="host")
+    for host, minutes in (("host-100", 10), ("host-101", 9)):
+        await world.pdl(host, minutes)
+    assert await _step(world, host_rule) == (2, 2)
+    await world.resolve("host-100")
+    await world.resolve("host-100", host_rule)
+    await world.configure(grouping="shared")
+    assert await _step(world, host_rule) == (0, 0)
+    # 手動で解消したホストの鍵は、単位でも解消のまま。延長は host と同じく、解消した単位は送り、発火中の単位は
+    # クールダウン中なので吸収する。
+    assert (await world.units())["host-100:pdl"][0] == "resolved"
+    await world.pdl("host-100", 5)
+    await world.pdl("host-101", 5)
+    assert await _step(world, host_rule) == (1, 1)
+    await world.configure(grouping="host")
+    assert await _step(world, host_rule) == (0, 0)
+    async with session_scope(settings=settings) as session:
+        rows = {
+            (s.rule_id, s.context_key): (s.state, as_utc(s.fired_at))
+            for s in await session.scalars(select(AlertState).where(~AlertState.context_key.contains("@")))
+        }
+    for host in ("host-100", "host-101"):
+        assert rows[(world.rule_id, world.key(host))] == rows[(host_rule, world.key(host))]
+
+
+@pytest.mark.asyncio
+async def test_legacy_host_rows_seed_the_units(settings) -> None:
     world = await _world(settings, grouping="shared")
     for host, minutes in (("host-100", 10), ("host-101", 9)):
         await world.pdl(host, minutes)
-    # 列を足す前にホストの鍵で発火していた状態（記録は NULL）。host-100 は fired_at まで済んでいるとみなす。
+    # host のルールのときに、ホストの鍵で発火していた行。host-100 の単位はここから起こす（送り直さない）。
     async with session_scope(settings=settings) as session:
         session.add(AlertState(
             rule_id=world.rule_id, context_key=world.key("host-100"), state="firing",
             fired_at=world.at(10), last_notified_at=world.at(10),
         ))
-    # host-101 は済んでいないので送る。
+    # host-101 は新しい単位なので送る。
     assert await world.evaluate() == 1
     assert (await world.sends())[0][0] == "@cluster/domain-c1:pdl"
-
-
-@pytest.mark.asyncio
-async def test_manual_resolution_of_a_shared_key_uses_the_last_label(settings) -> None:
-    world = await _world(settings, grouping="shared")
-    for host, minutes in (("host-100", 10), ("host-101", 9)):
-        await world.pdl(host, minutes)
-    assert await world.evaluate() == 1
-    await AlertEvaluator(settings).resolve_event_alert_manually(world.rule_id, world.key("@cluster/domain-c1"))
-    [_, (key, state, label, subject, body)] = await world.sends()
-    assert (key, state, label) == ("@cluster/domain-c1:pdl", "resolved", "クラスタ cl-01（ホスト 2 台）")
-    assert subject == "[RESOLVED][critical] PDL - クラスタ cl-01（ホスト 2 台）"
-    assert "（クラスタ cl-01（ホスト 2 台））" not in body and "(クラスタ cl-01（ホスト 2 台）)" in body
-    # 手動で解消した鍵は、同じ検知では発火に戻さない。
-    assert await world.evaluate() == 0
-    assert (await world.states())["@cluster/domain-c1:pdl"][0] == "resolved"
 
 
 @pytest.mark.asyncio
@@ -460,224 +646,56 @@ async def test_host_rule_ignores_resolved_shared_states(settings) -> None:
     world = await _world(settings)
     for host, minutes in (("host-100", 10), ("host-101", 9)):
         await world.pdl(host, minutes)
-    # shared で通知し、手動で解消した鍵が残っている。host のルールでは、解消済みの鍵は送信を止めない。
+    # shared で通知し、手動で解消した鍵が残っている。host のルールでは、まとまりの鍵の行は送信を止めない。
     async with session_scope(settings=settings) as session:
         session.add(AlertState(
             rule_id=world.rule_id, context_key=world.key("@cluster/domain-c1"), state="resolved",
             fired_at=world.at(9), resolved_at=world.at(1), last_notified_at=world.at(9),
-            notified_members={"host-100": world.at(10).isoformat(), "host-101": world.at(9).isoformat()},
         ))
     assert await world.evaluate() == 2
     assert [key for key, *_ in await world.sends()] == ["host-100:pdl", "host-101:pdl"]
 
 
 @pytest.mark.asyncio
-async def test_invalid_grouping_in_a_stored_rule_is_skipped_with_a_warning(settings, caplog) -> None:
-    world = await _world(settings, grouping="cluster")
-    await world.pdl("host-100", 5)
-    with caplog.at_level(logging.WARNING):
-        assert await world.evaluate() == 0
-    assert "invalid config" in caplog.text
-    assert await world.sends() == []
-
-
-# --- PR F2 のレビュー（S1〜S3）の再現 -------------------------------------------------------
-
-_SHARED_2 = "naa.600a0b80002"
-
-
-@pytest.mark.asyncio
-async def test_manually_resolved_shared_key_stays_resolved(settings) -> None:
-    """S1・P1: 手動で解消した鍵は、新しい検知が無いかぎり、通知なしで発火中に戻らない。"""
+async def test_deleting_a_rule_deletes_its_units(settings) -> None:
     world = await _world(settings, grouping="shared")
-    for host, minutes in (("host-100", 40), ("host-101", 39), ("host-100", 10)):
-        await world.pdl(host, minutes)
-    assert await world.evaluate() == 2
-    assert {key for key, *_ in await world.sends()} == {"@cluster/domain-c1:pdl", "host-100:pdl"}
-    await AlertEvaluator(settings).resolve_event_alert_manually(world.rule_id, world.key("@cluster/domain-c1"))
-    assert await world.evaluate() == 0
-    assert (await world.states())["@cluster/domain-c1:pdl"][0] == "resolved"
-    assert len(await world.sends()) == 3  # 2 通と、手動の解消の 1 通
-
-
-@pytest.mark.asyncio
-async def test_extension_during_key_switch_respects_cooldown(settings) -> None:
-    """S2・P2: 鍵が入れ替わる評価で、通知済みのホストの検知が伸びただけなら、クールダウン中は吸収する。"""
-    world = await _world(settings, grouping="shared")
-    host_rule = await world.add_rule()
     for host, minutes in (("host-100", 10), ("host-101", 9)):
         await world.pdl(host, minutes)
     await world.evaluate()
-    assert len(await world.sends()) == 1
-    await world.drop_events("host-101")
-    await world.pdl("host-100", 4)
-    await world.evaluate()
-    # host のルールは、host-100 の延長をクールダウン中なので吸収する。shared も同じ。
-    assert len(await world.sends(host_rule)) == 2
-    assert len(await world.sends()) == 1
-    assert (await world.states())["host-100:pdl"][0] == "firing"
-    # クールダウンを過ぎても、吸収した延長は送り直さない（host のルールと同じ）。
-    await world.cooldown_passes()
-    await world.evaluate()
-    assert len(await world.sends(host_rule)) == 2
-    assert len(await world.sends()) == 1
+    assert len(await world.units()) == 2
+    async with session_scope(settings=settings) as session:
+        await session.delete(await session.get(AlertRule, world.rule_id))
+    async with session_scope(settings=settings) as session:
+        assert await session.scalar(select(func.count()).select_from(AlertEventPatternUnit)) == 0
 
 
 @pytest.mark.asyncio
-async def test_other_device_on_a_grouped_host_is_not_absorbed(settings) -> None:
-    """S3・P3: まとまりに入ったホストの別の LUN の PDL を、別の鍵の範囲で黙って吸収しない。"""
-    world = await _world(settings, grouping="shared")
-    host_rule = await world.add_rule()
-    await world.pdl("host-100", 10, _SHARED)
-    await world.pdl("host-101", 8, _SHARED)
-    await world.evaluate()
-    assert [key for key, *_ in await world.sends()] == [f"@device/{_SHARED}:pdl"]
-    await world.cooldown_passes()
-    await world.pdl("host-100", 9, _SHARED_2)
-    await world.evaluate()
-    assert len(await world.sends(host_rule)) == 3
-    sends = await world.sends()
-    assert [key for key, *_ in sends] == [f"@device/{_SHARED}:pdl", "host-100:pdl"]
-    assert _SHARED_2 in sends[-1][4]
+async def test_firing_units_moving_into_a_manually_resolved_row_make_it_firing_without_a_send(
+    settings, monkeypatch,
+) -> None:
+    """手動で解消した行に、解消していない発火中の単位が分類の切り替えで移ると、行は発火中になる（送らない）。
 
-
-@pytest.mark.asyncio
-async def test_single_host_with_a_shared_device_keeps_the_host_key(settings) -> None:
-    """naa のデバイスでも、ホストが 1 台だけならホストの鍵（MIN_GROUP_HOSTS）。"""
-    world = await _world(settings, grouping="shared")
-    await world.pdl("host-100", 5, _SHARED)
-    await world.pdl("host-100", 4, _SHARED_2)
-    assert await world.evaluate() == 1
-    assert [key for key, *_ in await world.sends()] == ["host-100:pdl"]
-
-
-# --- 同じ入力を host と shared のルールに流して比べる（P1〜P3） -------------------------------
-
-
-async def _compare(settings) -> tuple[World, int]:
-    world = await _world(settings, grouping="shared")
-    return world, await world.add_rule()
-
-
-async def _counts(world: World, host_rule: int) -> tuple[int, int]:
-    return len(await world.sends(host_rule)), len(await world.sends())
-
-
-@pytest.mark.asyncio
-async def test_compare_growth_late_hosts_and_cooldown(settings) -> None:
-    world, host_rule = await _compare(settings)
-    await world.pdl("host-100", 10)
-    await world.evaluate()
-    assert await _counts(world, host_rule) == (1, 1)
-    await world.pdl("host-101", 9)
-    await world.evaluate()
-    # 2 台目: host は host-101 の鍵で 1 通、shared はまとまりで 1 通（台数が増えた）。
-    assert await _counts(world, host_rule) == (2, 2)
-    # 通知済みのホストの延長は、どちらもクールダウン中は吸収する。
-    await world.pdl("host-100", 5)
-    await world.evaluate()
-    assert await _counts(world, host_rule) == (2, 2)
-    await world.cooldown_passes()
-    await world.evaluate()
-    assert await _counts(world, host_rule) == (2, 2)
-    # クールダウンの後の新しい延長は、どちらも送る（shared はまとまりで 1 通）。
-    await world.pdl("host-100", 1)
-    await world.pdl("host-101", 1)
-    await world.evaluate()
-    assert await _counts(world, host_rule) == (4, 3)
-
-
-@pytest.mark.asyncio
-async def test_compare_one_host_in_two_device_groups(settings) -> None:
-    world, host_rule = await _compare(settings)
-    await world.pdl("host-100", 10, _SHARED)
-    await world.pdl("host-101", 9, _SHARED)
-    await world.pdl("host-100", 8, _SHARED_2)
-    await world.pdl("host-102", 7, _SHARED_2)
-    await world.evaluate()
-    # host はホストごとに 3 通。shared はデバイスごとに 2 通で、host-100 は両方に入る（どちらの LUN も通知に出る）。
-    assert await _counts(world, host_rule) == (3, 2)
-    bodies = [body for *_, body in await world.sends()]
-    assert all("esx-100" in body for body in bodies)
-    await world.cooldown_passes()
-    # 片方のデバイスだけ伸びる。host は host-100 で 1 通、shared はそのデバイスのまとまりで 1 通。
-    await world.pdl("host-100", 2, _SHARED_2)
-    await world.evaluate()
-    assert await _counts(world, host_rule) == (4, 3)
-    assert (await world.sends())[-1][0] == f"@device/{_SHARED_2}:pdl"
-
-
-@pytest.mark.asyncio
-async def test_compare_group_resolves_and_recurs(settings) -> None:
-    world, host_rule = await _compare(settings)
-    for host, minutes in (("host-100", 10), ("host-101", 9)):
-        await world.pdl(host, minutes)
-    await world.evaluate()
-    assert await _counts(world, host_rule) == (2, 1)
-    await world.drop_events("host-100", "host-101")
-    await world.evaluate()
-    states = await world.states()
-    assert states["@cluster/domain-c1:pdl"][0] == "resolved"
-    # 再発。解消済みなので、どちらもクールダウンに関係なく送る。
-    for host, minutes in (("host-100", 3), ("host-101", 2)):
-        await world.pdl(host, minutes)
-    await world.evaluate()
-    assert await _counts(world, host_rule) == (4, 2)
-
-
-@pytest.mark.asyncio
-async def test_compare_manual_resolution(settings) -> None:
-    world, host_rule = await _compare(settings)
-    for host, minutes in (("host-100", 10), ("host-101", 9)):
-        await world.pdl(host, minutes)
-    await world.evaluate()
-    evaluator = AlertEvaluator(settings)
-    await evaluator.resolve_event_alert_manually(world.rule_id, world.key("@cluster/domain-c1"))
-    for host in ("host-100", "host-101"):
-        await evaluator.resolve_event_alert_manually(host_rule, world.key(host))
-    # 新しい検知が無いので、どちらも解消のまま（解消の通知だけ）。
-    await world.evaluate()
-    assert await _counts(world, host_rule) == (4, 2)
-    # 新しい検知があれば、どちらもクールダウンに関係なく送る。
-    await world.pdl("host-100", 1)
-    await world.evaluate()
-    assert await _counts(world, host_rule) == (5, 3)
-
-
-@pytest.mark.asyncio
-async def test_compare_late_extension_older_than_the_group(settings) -> None:
-    """共通の対象の鍵の fired_at（まとまりの最大）で、別のホストの延長を済ませない（P3）。"""
-    world, host_rule = await _compare(settings)
-    await world.pdl("host-100", 10)
-    await world.pdl("host-101", 8)
-    await world.evaluate()
-    assert await _counts(world, host_rule) == (2, 1)
-    await world.cooldown_passes()
-    # host-100 の検知が、まとまりの最後（8 分前）より前の 9 分前まで伸びた。どちらも送る。
-    await world.pdl("host-100", 9)
-    await world.evaluate()
-    assert await _counts(world, host_rule) == (3, 2)
-
-
-@pytest.mark.asyncio
-async def test_compare_other_device_during_cooldown(settings) -> None:
-    """許す差: まとまったホストの別の LUN は、host のルールならクールダウン中で吸収するが、shared ではすぐ送る。
-
-    shared のデバイスの鍵の記録は、そのデバイスの検知にしか当てないため。host のルールより知らせることが多い側の
-    差なので、P3 に沿う。
+    行を解消のままにすると、発火中の単位がどの発火中の行にも入らない（E5）。手動で解消した単位は解消のまま。
     """
     world, host_rule = await _compare(settings)
-    await world.pdl("host-100", 10, _SHARED)
-    await world.pdl("host-101", 8, _SHARED)
-    await world.evaluate()
-    assert await _counts(world, host_rule) == (2, 1)
-    await world.pdl("host-100", 5, _SHARED_2)
-    await world.evaluate()
-    assert await _counts(world, host_rule) == (2, 2)
-    assert (await world.sends())[-1][0] == "host-100:pdl"
+    await world.pdl("host-100", 10)
+    await world.pdl("host-101", 9)
+    await world.pdl("host-102", 8, _SHARED)
+    await world.pdl("host-103", 8, _SHARED)
+    assert await _step(world, host_rule) == (4, 2)
+    await world.resolve("@cluster/domain-c1")
+    for host in ("host-100", "host-101"):
+        await world.resolve(host, host_rule)
+    real = grouping.shared_device_id
+    monkeypatch.setattr(grouping, "shared_device_id", lambda d: None if real(d) == _SHARED else real(d))
+    assert await _step(world, host_rule) == (0, 0)
+    assert await world.states() == {"@cluster/domain-c1:pdl": "firing", f"@device/{_SHARED}:pdl": "resolved"}
+    units = await world.units()
+    assert units["host-100:pdl"][0] == units["host-101:pdl"][0] == "resolved"
+    assert units["host-102:pdl"] == ("firing", "@cluster/domain-c1:pdl")
 
 
-# --- 概要の発火中の行の表記（状態の resource_label、SQLite と PostgreSQL） ----------------------
+# --- 概要の発火中の行の表記（行の resource_label、SQLite と PostgreSQL） ---------------------------
 
 
 async def _labels(world: World) -> dict[str, str]:
@@ -689,257 +707,198 @@ async def _labels(world: World) -> dict[str, str]:
 
 
 @pytest.mark.asyncio
-async def test_dashboard_label_follows_the_current_firing(settings) -> None:
+async def test_dashboard_label_follows_the_current_members(settings) -> None:
     world = await _world(settings, grouping="shared")
     for host, minutes in (("host-100", 10), ("host-101", 9.8), ("host-102", 9.6), ("host-103", 9.4)):
         await world.pdl(host, minutes)
     await world.evaluate()
     assert await _labels(world) == {"@cluster/domain-c1:pdl": "クラスタ cl-01（ホスト 4 台）"}
-    # クールダウン中に吸収した延長（fired_at が通知より後に進む）のあとも、その発火の台数を出す。
+    # クールダウン中に吸収した延長のあとも、今のメンバーの台数。
     await world.pdl("host-100", 5)
     await world.evaluate()
     assert await _labels(world) == {"@cluster/domain-c1:pdl": "クラスタ cl-01（ホスト 4 台）"}
-    # まとまりが割れ、別の鍵から引き継いだ発火は、自分の通知が無いので表記を返さない（台数の無い名前を出す）。
-    async with session_scope(settings=settings) as session:
-        await session.execute(
-            update(InventoryRelation)
-            .where(InventoryRelation.child_moid.in_(["host-102", "host-103"]))
-            .values(parent_moid="domain-c2")
-        )
+    # まとまりが割れたら、付け替えた行の表記も今のメンバーにする。
+    await world.move_hosts("domain-c2", "host-102", "host-103")
     await world.evaluate()
-    labels = await _labels(world)
-    assert labels.get("@cluster/domain-c1:pdl") == "クラスタ cl-01（ホスト 4 台）"
-    assert "@cluster/domain-c2:pdl" not in labels
+    assert await _labels(world) == {
+        "@cluster/domain-c1:pdl": "クラスタ cl-01（ホスト 2 台）",
+        "@cluster/domain-c2:pdl": "クラスタ cl-02（ホスト 2 台）",
+    }
 
 
-# --- PR F2 の再レビュー（R1〜R5）の再現 ---------------------------------------------------------
+# --- 過去 3 回のレビューの再現（期待はすべて「host と同じ」） ---------------------------------------
+#
+# 1 回目（S1〜S3）と 2 回目（再レビューの 1〜3）は、レビューの手順のまま。3 回目（止める 3 件と M1）は、指摘の
+# 説明だけなので、その説明に合う場面を組み立てた（reconstructed）。
 
 
 @pytest.mark.asyncio
-async def test_rereview_1_extension_on_a_key_closed_by_a_switch_respects_cooldown(settings) -> None:
-    """R3・R5: 入れ替わりで閉じた鍵に戻った延長は、クールダウン中なら送らない（自動で解消した鍵でも）。"""
+async def test_review1_s1_manually_resolved_group_stays_resolved(settings) -> None:
+    world, host_rule = await _compare(settings)
+    for host, minutes in (("host-100", 40), ("host-101", 39), ("host-100", 10)):
+        await world.pdl(host, minutes)
+    assert await _step(world, host_rule) == (2, 2)
+    assert {key for key, *_ in await world.sends()} == {"@cluster/domain-c1:pdl", "host-100:pdl"}
+    await world.resolve("@cluster/domain-c1")
+    await world.resolve("host-101", host_rule)
+    assert await _step(world, host_rule) == (0, 0)
+    assert (await world.states())["@cluster/domain-c1:pdl"] == "resolved"
+
+
+@pytest.mark.asyncio
+async def test_review1_s2_extension_during_a_key_switch_respects_the_cooldown(settings) -> None:
+    world, host_rule = await _compare(settings)
+    for host, minutes in (("host-100", 10), ("host-101", 9)):
+        await world.pdl(host, minutes)
+    assert await _step(world, host_rule) == (2, 1)
+    await world.drop_events("host-101")
+    await world.pdl("host-100", 4)
+    assert await _step(world, host_rule) == (0, 0)
+    assert (await world.states())["host-100:pdl"] == "firing"
+    await world.cooldown_passes()
+    assert await _step(world, host_rule) == (0, 0)
+
+
+@pytest.mark.asyncio
+async def test_review1_s3_other_lun_after_the_cooldown_is_sent(settings) -> None:
+    world, host_rule = await _compare(settings)
+    await world.pdl("host-100", 10, _SHARED)
+    await world.pdl("host-101", 8, _SHARED)
+    assert await _step(world, host_rule) == (2, 1)
+    await world.cooldown_passes()
+    await world.pdl("host-100", 9, _SHARED_2)
+    assert await _step(world, host_rule) == (1, 1)
+    assert _SHARED_2 in (await world.sends())[-1][4]
+
+
+@pytest.mark.asyncio
+async def test_review2_1_extension_on_a_key_closed_by_a_switch_respects_the_cooldown(settings) -> None:
     world, host_rule = await _compare(settings)
     await world.pdl("host-100", 10)
-    await world.evaluate()
-    assert await _counts(world, host_rule) == (1, 1)
+    assert await _step(world, host_rule) == (1, 1)
     await world.pdl("host-101", 9)
-    await world.evaluate()
-    assert await _counts(world, host_rule) == (2, 2)
-    assert (await world.states())["host-100:pdl"][0] == "resolved"
+    assert await _step(world, host_rule) == (1, 1)
     await world.drop_events("host-101")
     await world.pdl("host-100", 1)
-    await world.evaluate()
-    assert await _counts(world, host_rule) == (2, 2)
-    assert (await world.states())["host-100:pdl"][0] == "firing"
+    assert await _step(world, host_rule) == (0, 0)
+    assert (await world.states())["host-100:pdl"] == "firing"
 
 
 @pytest.mark.asyncio
-async def test_rereview_2a_new_host_is_notified_at_once_with_a_long_cooldown(settings) -> None:
-    """R2: 記録に無いホストは、クールダウン中でもその評価で通知する（待たせると範囲から外れて消える）。"""
-    world, host_rule = await _compare(settings)
-    await world.configure(grouping="shared", cooldown_minutes=60)
-    async with session_scope(settings=settings) as session:
-        rule = await session.get(AlertRule, host_rule)
-        rule.config = {"pattern_ids": ["pdl"], "cooldown_minutes": 60}
+async def test_review2_2_new_host_is_sent_at_once_even_with_a_long_cooldown(settings) -> None:
+    world, host_rule = await _compare(settings, cooldown_minutes=60)
     await world.pdl("host-100", 5)
     await world.pdl("host-101", 4)
-    await world.evaluate()
-    assert await _counts(world, host_rule) == (2, 1)
+    assert await _step(world, host_rule) == (2, 1)
     await world.pdl("host-102", 4.5)
-    await world.evaluate()
-    assert await _counts(world, host_rule) == (3, 2)
+    assert await _step(world, host_rule) == (1, 1)
     assert "esx-102" in (await world.sends())[-1][4]
     await world.advance(70)
-    await world.evaluate()
-    assert await _counts(world, host_rule) == (3, 2)
-
-
-@pytest.mark.asyncio
-async def test_rereview_2b_new_host_is_notified_before_it_leaves_the_window(settings) -> None:
-    world, host_rule = await _compare(settings)
+    assert await _step(world, host_rule) == (0, 0)
+    # 範囲から外れる直前に届いたホストも、その評価で送る。
     await world.pdl("host-100", 52)
     await world.pdl("host-101", 51)
-    await world.evaluate()
-    assert await _counts(world, host_rule) == (2, 1)
+    assert await _step(world, host_rule) == (2, 1)
     await world.pdl("host-102", 51.5)
-    await world.evaluate()
-    assert await _counts(world, host_rule) == (3, 2)
-    assert "esx-102" in (await world.sends())[-1][4]
-    await world.advance(10)
-    await world.evaluate()
-    assert await _counts(world, host_rule) == (3, 2)
+    assert await _step(world, host_rule) == (1, 1)
 
 
 @pytest.mark.asyncio
-async def test_rereview_3_manually_resolved_group_stays_resolved(settings) -> None:
-    """R4: 手動で解消したまとまりは、検知がすべて別の鍵の記録で済んでいても、解消のまま。"""
-    world = await _world(settings, grouping="shared")
+async def test_review2_3_manually_resolved_group_with_old_members_stays_resolved(settings) -> None:
+    world, host_rule = await _compare(settings)
     for host, minutes in (("host-100", 50), ("host-101", 49), ("host-100", 30), ("host-101", 10)):
         await world.pdl(host, minutes)
-    assert await world.evaluate() == 3
+    assert await _step(world, host_rule) == (2, 2)
+    # どちらのホストも最も新しい検知は単独なので、単位はホストの鍵の行に写る（古いまとまりの行は作らない）。
+    assert await world.states() == {"host-100:pdl": "firing", "host-101:pdl": "firing"}
+    for host in ("host-100", "host-101"):
+        await world.resolve(host)
+        await world.resolve(host, host_rule)
+    assert await _step(world, host_rule) == (0, 0)
+    assert set((await world.states()).values()) == {"resolved"}
+
+
+@pytest.mark.asyncio
+async def test_review3_1_order_of_keys_in_one_evaluation_does_not_matter(settings) -> None:
+    """（reconstructed）同じ評価で先に通知した鍵の通知の時刻を、後の鍵のクールダウンに使わない。"""
+    world, host_rule = await _compare(settings)
+    await world.pdl("host-100", 30)
+    await world.pdl("host-101", 29)
+    assert await _step(world, host_rule) == (2, 1)
+    await world.cooldown_passes()
+    # 新しいホスト（host-102）を含むクラスタのまとまりと、通知済みのホストの延長だけのデバイスのまとまり。
+    await world.pdl("host-102", 5)
+    await world.pdl("host-100", 4)
+    await world.pdl("host-100", 3, _SHARED)
+    await world.pdl("host-101", 3, _SHARED)
+    assert await _step(world, host_rule) == (3, 2)
+
+
+@pytest.mark.asyncio
+async def test_review3_2_cooldown_is_the_host_own_not_the_group(settings) -> None:
+    """（reconstructed）まとまりの鍵の新しい通知で、通知されていないホストの延長を吸収しない。"""
+    world, host_rule = await _compare(settings)
+    await world.pdl("host-100", 10)
+    assert await _step(world, host_rule) == (1, 1)
+    await world.cooldown_passes()
+    await world.pdl("host-101", 9)
+    assert await _step(world, host_rule) == (1, 1)
+    # host-100 の最後の通知はクールダウンより前。まとまりの鍵はいま通知したが、host-100 の延長は送る。
+    await world.pdl("host-100", 5)
+    assert await _step(world, host_rule) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_review3_3_recurrence_after_a_manual_resolution_is_sent(settings) -> None:
+    """（reconstructed）手動で解消したまとまりは、まとまりが変わっても発火に戻らず、再発は送る。"""
+    world, host_rule = await _compare(settings)
+    for host, minutes in (("host-100", 10), ("host-101", 9)):
+        await world.pdl(host, minutes)
+    assert await _step(world, host_rule) == (2, 1)
     await world.resolve("@cluster/domain-c1")
-    assert await world.evaluate() == 0
-    assert (await world.states())["@cluster/domain-c1:pdl"][0] == "resolved"
+    for host in ("host-100", "host-101"):
+        await world.resolve(host, host_rule)
+    await world.move_hosts("domain-c2", "host-101")
+    assert await _step(world, host_rule) == (0, 0)
+    assert set((await world.states()).values()) == {"resolved"}
+    # クールダウン中の再発でも、解消した単位なので送る。
+    await world.pdl("host-101", 2)
+    assert await _step(world, host_rule) == (1, 1)
 
 
 @pytest.mark.asyncio
-async def test_rereview_apd_device_record_does_not_cover_another_device_of_the_host(settings) -> None:
-    """R1 の単位の変換: @device の記録は〔ホスト, そのデバイス〕だけを知る（レビュアーの推測の確認）。
-
-    APD のデバイスのまとまり（naa.…01）が通知済みのところへ、同じホストで別のデバイス（naa.…02）の APD が
-    続き（ホストの検知が 2 つのデバイスを名指しするので、クラスタのまとまりに落ちる）、host-102 にも届く。@device の記録を借りても、クラスタの鍵ではホストの単位を知らないので、同じ評価で
-    通知する（記録を広げて、記録の無い別のデバイスの検知を済んだことにはしない）。
-    """
+async def test_review3_m1_old_out_of_window_host_key_does_not_add_a_send(settings) -> None:
+    """（reconstructed）範囲外で解消したホストの鍵が残っていても、クールダウン中の延長は吸収する。"""
     world, host_rule = await _compare(settings)
-    await world.configure(grouping="shared", pattern_ids=["apd-repeated"])
-    async with session_scope(settings=settings) as session:
-        (await session.get(AlertRule, host_rule)).config = {"pattern_ids": ["apd-repeated"], "cooldown_minutes": 10}
-    await world.apd("host-100", 50, 46, device=_SHARED)
-    await world.apd("host-101", 49, 45, device=_SHARED)
-    await world.evaluate()
-    assert await _counts(world, host_rule) == (2, 1)
-    assert (await world.states())[f"@device/{_SHARED}:apd-repeated"][0] == "firing"
-    # クールダウン中に、host-100 は別のデバイスの APD が続き、host-102 にも名指しの無い APD が届く。
-    await world.apd("host-100", 5, 3, device=_SHARED_2)
-    await world.apd("host-102", 5, 2)
-    await world.evaluate()
-    states = await world.states()
-    assert states["@cluster/domain-c1:apd-repeated"][0] == "firing"
-    # host は host-102 だけ送る（host-100 はクールダウン中の延長）。shared はクラスタの鍵で送り、host-100 も本文に入る。
-    assert await _counts(world, host_rule) == (3, 2)
-    body = (await world.sends())[-1][4]
-    assert "esx-100" in body and "esx-102" in body
-    # 入力が変わらなければ、次の評価は送らない。
-    assert await world.evaluate() == 0
-
-
-
-@pytest.mark.asyncio
-async def test_rereview_apd_device_record_is_converted_to_the_pair_only(settings) -> None:
-    """@device の記録は、クラスタの鍵ではホストの単位にならない。同じホストたちが別のデバイスへ移ると通知する。
-
-    ホストごとの通知はホストの単位なので、クールダウン中の延長として送らない（許した差: @device は別の
-    デバイスを新しい単位とみなし、ホストごとの通知より早く送る）。
-    """
-    world, host_rule = await _compare(settings)
-    await world.configure(grouping="shared", pattern_ids=["apd-repeated"])
-    async with session_scope(settings=settings) as session:
-        (await session.get(AlertRule, host_rule)).config = {"pattern_ids": ["apd-repeated"], "cooldown_minutes": 10}
-    await world.apd("host-100", 50, 46, device=_SHARED)
-    await world.apd("host-101", 49, 45, device=_SHARED)
-    await world.evaluate()
-    assert await _counts(world, host_rule) == (2, 1)
-    await world.apd("host-100", 5, 3, device=_SHARED_2)
-    await world.apd("host-101", 4, 2, device=_SHARED_2)
-    await world.evaluate()
-    states = await world.states()
-    assert states["@cluster/domain-c1:apd-repeated"] == ("firing", ["host-100", "host-101"])
-    assert states[f"@device/{_SHARED}:apd-repeated"][0] == "resolved"
-    assert await _counts(world, host_rule) == (2, 2)
-    assert await world.evaluate() == 0
-
-
-
-@pytest.mark.asyncio
-async def test_rereview_seed219_old_resolved_key_takes_over_a_split_group(settings) -> None:
-    """乱数の筋書き seed 219（I5）: 範囲外で解消した古い鍵に、割れたまとまりの通知済みの検知が戻ると引き継ぐ。
-
-    R4 の「本当に解消した鍵は解消のまま」は、解消より前に通知した検知だけに当てる。解消より後に別の鍵が通知した
-    検知は前の出来事の解消と関係ないので、状態が無い鍵と同じく通知せずに発火中にする。
-    """
-    world = await _world(settings, grouping="shared")
     await world.pdl("host-100", 0)
-    assert await world.evaluate() == 1
+    assert await _step(world, host_rule) == (1, 1)
     await world.advance(70)
-    assert await world.evaluate() == 0
-    assert (await world.states())["host-100:pdl"][0] == "resolved"
+    assert await _step(world, host_rule) == (0, 0)
+    await world.pdl("host-100", 5)
     await world.pdl("host-101", 4)
-    await world.pdl("host-100", 0)
-    assert await world.evaluate() == 1
-    assert (await world.states())["@cluster/domain-c1:pdl"][0] == "firing"
-    # host-101 の検知の始まりが早まり、開始が 5 分を超えて離れるので、まとまりが割れる。
-    await world.pdl("host-101", 6)
-    assert await world.evaluate() == 0
-    states = await world.states()
-    assert states["host-100:pdl"][0] == "firing" and states["host-101:pdl"][0] == "firing"
-    assert states["@cluster/domain-c1:pdl"][0] == "resolved"
+    assert await _step(world, host_rule) == (2, 1)
+    await world.pdl("host-100", 2)
+    assert await _step(world, host_rule) == (0, 0)
 
 
-@pytest.mark.asyncio
-async def test_rereview_seed261_manually_resolved_detections_are_not_sent_again_after_a_split(settings) -> None:
-    """乱数の筋書き seed 261（I2）: 手動で解消したまとまりが割れても、閉じた検知をホストの鍵で送り直さない。
-
-    手動の解消の記録は単位を「知っている」ことにはしない（R1）が、記録の時刻までの検知は済んだ検知として数える。
-    その後の新しい検知は、本当の解消の後なので通知する。
-    """
-    world = await _world(settings, grouping="shared")
-    await world.pdl("host-202", 6, device=_SHARED_2)
-    await world.pdl("host-103", 2, device=_SHARED_2)
-    await world.pdl("host-100", 0, device=_SHARED_2)
-    assert await world.evaluate() == 1
-    await world.resolve(f"@device/{_SHARED_2}")
-    await world.drop_events("host-103")
-    assert await world.evaluate() == 0
-    assert "host-100:pdl" not in await world.states()
-    await world.pdl("host-100", 0, device=_SHARED_2)
-    await world.advance(1)
-    await world.pdl("host-100", 0, device=_SHARED_2)
-    assert await world.evaluate() == 1
-    assert (await world.sends())[-1][0] == "host-100:pdl"
-
-
-
-@pytest.mark.asyncio
-async def test_rereview_borrowed_range_is_the_record_not_fired_at(settings) -> None:
-    """別の鍵から借りる範囲は記録の時刻だけ（@cluster の fired_at はほかのホストを含めた最大なので広げない）。
-
-    host-100 の延長（6 分前。開始の差が 5 分以内なのでクラスタのまとまりに入る）を吸収して、@cluster の fired_at は
-    6 分前になる。host-101 の記録は 9 分前のまま。クールダウンの後、host-101 の 7 分前の検知がデバイスの鍵へ移る。
-    fired_at まで広げると済んだことになり、ホストごとの通知が送る host-101 を送らない。
-    """
-    world, host_rule = await _compare(settings)
-    await world.pdl("host-100", 10)
-    await world.pdl("host-101", 9)
-    await world.evaluate()
-    assert await _counts(world, host_rule) == (2, 1)
-    await world.pdl("host-100", 6)
-    await world.evaluate()
-    assert await _counts(world, host_rule) == (2, 1)
-    await world.cooldown_passes()
-    await world.pdl("host-100", 6.5, device=_SHARED)
-    await world.pdl("host-101", 7, device=_SHARED)
-    await world.evaluate()
-    assert await _counts(world, host_rule) == (3, 2)
-    assert (await world.sends())[-1][0] == f"@device/{_SHARED}:pdl"
-
-
-
-@pytest.mark.asyncio
-async def test_rereview_switch_after_an_absorbed_extension_does_not_resend(settings) -> None:
-    """ホストの鍵でクールダウン中に吸収した延長は、ルールを shared に切り替えて鍵が変わっても送り直さない。"""
-    world = await _world(settings)
-    await world.pdl("host-100", 10)
-    await world.pdl("host-101", 9)
-    assert await world.evaluate() == 2
-    # 開始の差が 5 分以内なので、shared ではクラスタのまとまりに入る（記録は 10 分前のまま、fired_at は 6 分前）。
-    await world.pdl("host-100", 6)
-    assert await world.evaluate() == 0
-    await world.cooldown_passes()
-    await world.configure(grouping="shared")
-    assert await world.evaluate() == 0
-    assert (await world.states())["@cluster/domain-c1:pdl"][0] == "firing"
-
-
-# --- 乱数の筋書きで不変条件を確かめる（PR F2 の再レビュー） -----------------------------------
+# --- 乱数の筋書きで E1〜E5 を確かめる ---------------------------------------------------------------
 #
-# 同じ入力を host と shared のルールに流し、評価のたびに I1〜I6 を確かめる。落ちたら種と手順を出す（固定の
-# テストに写す）。本数は環境変数 VEA_GROUPING_SCENARIOS（既定 300）。
+# 同じ入力を host のルールと、shared のルール（途中で host と shared を切り替える）に流し、評価ごとに確かめる。
+#   E1: shared のルールが「通知」と判定した単位（通知の時刻が進んだ単位）の集合 = host のルールが通知した鍵の
+#       集合（完全一致）。通知した単位は、その単位を写した行の鍵の通知に 1 通ずつ入り、本文にホストが出る。
+#       送る鍵は、通知した単位を写した鍵だけ（鍵ごとに 1 通）。単位の状態と fired_at は host のルールと同じ。
+#   E2: shared の通数 <= host の通数、shared が送る評価 <=> host が送る評価。
+#   E3: 入力を変えずに再評価すると 0 通。
+#   E4: 手動で解消した単位は、新しい検知が来るまで解消のまま（通知は E1 で host と同じ評価）。手動で解消した
+#       まとまりの行は、写した単位に新しい検知が来るか、解消していない発火中の単位が移ってくるまで解消のまま
+#       （移ってきた場合に行を解消のままにすると E5 が崩れる。数えて報告する）。
+#   E5: 発火中の単位は、発火中の行（写した鍵）のメンバー。
+# 落ちたら種と手順と状態を出す（固定のテストに写す）。本数は VEA_GROUPING_SCENARIOS（既定 300）、始まりの種は
+# VEA_GROUPING_SEED（既定 0）。
 
-_APD = "esx.problem.storage.apd.start"
 _RANDOM_HOSTS = ["host-100", "host-101", "host-102", "host-103", "host-201", "host-202"]
 _RANDOM_DEVICES = [_SHARED, _SHARED_2, _LOCAL]
 _PATTERNS = ["pdl", "apd-repeated"]
-_ESX = re.compile(r"esx-(\d+)")
 
 
 class _Scenario:
@@ -948,13 +907,12 @@ class _Scenario:
         self.host_rule = host_rule
         self.rng = random.Random(seed)
         self.seed = seed
+        self.mode = "shared"
+        self.evaluated_mode = "shared"  # 前の評価のときの方式（切り替えた直後の評価の前の状態は、こちらで読む）
         self.log: list[str] = []
-        self.shared_hosts: set[str] = set()  # shared のどれかの通知に入ったホスト（累積）
-        self.seen_pairs: set[tuple[str, str, str | None]] = set()  # 範囲に現れた（パターン, ホスト, デバイス）
-        self.ever_hosts: dict[str, set[str]] = defaultdict(set)  # 範囲に現れたホスト（デバイスごと、"*" は全部）
-        self.manual: dict[str, int] = {}  # 手動で解消した shared の鍵 → そのときの「入力の版」
-        self.input_version = 0  # イベントの追加と分類の切り替えで進む
-        self.sent = {"host": 0, "shared": 0, "scope": 0, "resolve": 0}
+        self.manual_rows: dict[str, set[str]] = {}  # 手動で解消したまとまりの鍵 → 解消した単位
+        self.manual_units: set[str] = set()  # 手動で解消し、まだ新しい検知の来ていない単位
+        self.sent = defaultdict(int)
         self.snapshot = ""
 
     def fail(self, message: str) -> None:
@@ -972,18 +930,28 @@ class _Scenario:
                     entity_moid=host, entity_name=f"esx-{host[5:]}", entity_type="HostSystem",
                 )],
             ))
-        self.input_version += 1
+
+    async def pdl(self, host: str, device: str, ago: float) -> None:
+        await self.add_event(host, ago, _PDL, f"Device {device} has been removed or is permanently inaccessible.")
 
     async def step(self, monkeypatch) -> None:
         rng = self.rng
         op = rng.choices(
-            ["pdl", "apd", "advance_short", "advance_long", "advance_out", "drop", "resolve", "classify"],
-            weights=[30, 8, 12, 10, 3, 6, 6, 4],
+            ["pdl", "burst", "apd", "advance_short", "advance_long", "advance_out", "drop", "drop_old", "resolve",
+             "classify", "switch"],
+            weights=[24, 10, 8, 12, 10, 3, 5, 4, 7, 4, 4],
         )[0]
-        if op == "pdl":
+        if op == "burst":
+            # 同じ頃に複数のホストで同じデバイスの PDL（同じ評価で複数の単位が通知され、束ねる場面）。
+            hosts = sorted(rng.sample(_RANDOM_HOSTS, rng.randint(2, 4)))
+            device, ago = rng.choice(_RANDOM_DEVICES), rng.choice([0, 1, 3])
+            self.log.append(f"pdl {hosts} {device} {ago}m")
+            for host in hosts:
+                await self.pdl(host, device, ago)
+        elif op == "pdl":
             host, device, ago = rng.choice(_RANDOM_HOSTS), rng.choice(_RANDOM_DEVICES), rng.choice([0, 1, 3, 6])
             self.log.append(f"pdl {host} {device} {ago}m")
-            await self.add_event(host, ago, _PDL, f"Device {device} has been removed or is permanently inaccessible.")
+            await self.pdl(host, device, ago)
         elif op == "apd":
             host, ago = rng.choice(_RANDOM_HOSTS), rng.choice([1, 4])
             device = rng.choice([_SHARED, _SHARED_2, None])
@@ -991,22 +959,23 @@ class _Scenario:
             message = f"Device {device} has entered the All Paths Down state." if device else "All Paths Down."
             for minutes in (ago + 4, ago):
                 await self.add_event(host, minutes, _APD, message)
-        elif op == "advance_short":
-            self.log.append("advance 3m")
-            await self.world.advance(3)
-        elif op == "advance_long":
-            self.log.append("advance 11m")
-            await self.world.advance(11)
-        elif op == "advance_out":
-            self.log.append("advance 70m")
-            await self.world.advance(70)
+        elif op in ("advance_short", "advance_long", "advance_out"):
+            minutes = {"advance_short": 3, "advance_long": 11, "advance_out": 70}[op]
+            self.log.append(f"advance {minutes}m")
+            await self.world.advance(minutes)
         elif op == "drop":
             host = rng.choice(_RANDOM_HOSTS)
             self.log.append(f"drop {host}")
             await self.world.drop_events(host)
+        elif op == "drop_old":
+            # 検知を消してから、前より古い時刻の検知を入れる（fired_at より古い検知は、どちらも新しいと数えない）。
+            host, device, ago = rng.choice(_RANDOM_HOSTS), rng.choice(_RANDOM_DEVICES), rng.choice([8, 15, 30])
+            self.log.append(f"drop {host} then pdl {device} {ago}m")
+            await self.world.drop_events(host)
+            await self.pdl(host, device, ago)
         elif op == "resolve":
             await self.resolve()
-        else:
+        elif op == "classify":
             if getattr(grouping.shared_device_id, "_scenario", False):
                 monkeypatch.undo()
                 self.log.append("classify naa.…01 as shared again")
@@ -1020,37 +989,77 @@ class _Scenario:
                 local_01._scenario = True  # type: ignore[attr-defined]
                 monkeypatch.setattr(grouping, "shared_device_id", local_01)
                 self.log.append("classify naa.…01 as local")
-            self.input_version += 1
+        else:
+            self.mode = "host" if self.mode == "shared" else "shared"
+            await self.world.configure(grouping=self.mode, pattern_ids=_PATTERNS)
+            self.sent["switch"] += 1
+            self.log.append(f"switch the rule to {self.mode}")
         await self.evaluate()
 
     async def resolve(self) -> None:
-        """shared の発火中の鍵を 1 つ手動で解消し、host のルールでも、そのメンバーのホストの鍵を解消する。"""
+        """shared のルールの発火中の行を 1 つ手動で解消し、host のルールでも、解消した単位のホストの鍵を解消する。"""
         async with session_scope(settings=self.world.settings) as session:
             firing = (await session.scalars(select(AlertState).where(
                 AlertState.rule_id == self.world.rule_id, AlertState.state == "firing",
             ).order_by(AlertState.id))).all()
-            host_firing = {s.context_key for s in (await session.scalars(select(AlertState).where(
-                AlertState.rule_id == self.host_rule, AlertState.state == "firing",
-            ))).all()}
         if not firing:
             self.log.append("resolve (nothing firing)")
             return
-        state = self.rng.choice(firing)
+        key = self.rng.choice(firing).context_key
+        before = await self.units_snapshot()
         evaluator = AlertEvaluator(self.world.settings)
-        await evaluator.resolve_event_alert_manually(self.world.rule_id, state.context_key)
-        parsed = parse_event_pattern_context_key(state.context_key)
-        assert parsed is not None
+        await evaluator.resolve_event_alert_manually(self.world.rule_id, key)
+        after = await self.units_snapshot()
+        if self.mode == "shared":
+            resolved = {u for u, (state, group, *_) in before.items() if state == "firing" and group == key}
+            changed = {u for u in after if after[u][0] != before[u][0]}
+            if changed != resolved or any(after[u][0] != "resolved" for u in resolved):
+                self.fail(f"manual resolve of {key} changed units {sorted(changed)}, expected {sorted(resolved)}")
+            self.manual_rows[key] = resolved
+        else:
+            resolved = {key}
+        self.manual_units |= resolved
+        host_states = await self.states(self.host_rule)
         mirrored = []
-        for host in sorted(state.notified_members or {}):
-            key = f"{self.world.vid}:{host}:{parsed[2]}"
-            if key in host_firing:
-                await evaluator.resolve_event_alert_manually(self.host_rule, key)
-                mirrored.append(host)
-        self.manual[state.context_key] = self.input_version
+        for unit in sorted(resolved):
+            if host_states.get(unit, ("",))[0] == "firing":
+                await evaluator.resolve_event_alert_manually(self.host_rule, unit)
+                mirrored.append(unit)
+        if sorted(resolved) != mirrored:
+            self.fail(f"resolved units {sorted(resolved)} but host rule had firing {mirrored}")
         self.sent["resolve"] += 1
-        self.log.append(f"resolve {state.context_key.split(':', 1)[1]} (host rule: {mirrored})")
+        self.log.append(f"resolve {key.split(':', 1)[1]} (units: {[u.split(':', 1)[1] for u in mirrored]})")
 
-    async def firing_notifications(self, rule_id: int, after: int) -> list[tuple[str, str]]:
+    async def states(self, rule_id: int) -> dict[str, tuple[str, datetime, datetime | None, str | None]]:
+        async with session_scope(settings=self.world.settings) as session:
+            rows = (await session.scalars(select(AlertState).where(AlertState.rule_id == rule_id))).all()
+        return {
+            s.context_key: (s.state, as_utc(s.fired_at), as_utc(s.last_notified_at) if s.last_notified_at else None, None)
+            for s in rows
+        }
+
+    async def units_snapshot(self) -> dict[str, tuple[str, str | None, datetime, datetime | None]]:
+        async with session_scope(settings=self.world.settings) as session:
+            rows = (await session.scalars(
+                select(AlertEventPatternUnit).where(AlertEventPatternUnit.rule_id == self.world.rule_id)
+            )).all()
+        return {
+            u.context_key: (
+                u.state, u.group_key, as_utc(u.fired_at), as_utc(u.last_notified_at) if u.last_notified_at else None,
+            )
+            for u in rows
+        }
+
+    async def shared_view(self, mode: str) -> dict[str, tuple[str, datetime, datetime | None]]:
+        """shared のルールの、ホストの鍵ごとの状態（shared なら単位、host ならホストの鍵の行）。"""
+        if mode == "shared":
+            return {k: (s, fired, notified) for k, (s, _, fired, notified) in (await self.units_snapshot()).items()}
+        return {
+            k: (s, fired, notified) for k, (s, fired, notified, _) in (await self.states(self.world.rule_id)).items()
+            if "@" not in k
+        }
+
+    async def history(self, rule_id: int, after: int) -> list[tuple[str, str]]:
         async with session_scope(settings=self.world.settings) as session:
             rows = (await session.execute(
                 select(AlertHistory.context_key, AlertNotificationOutbox.body)
@@ -1074,110 +1083,125 @@ class _Scenario:
         return found
 
     async def evaluate(self) -> None:
-        before = await self.last_history_id()
+        before_id = await self.last_history_id()
+        before_host = await self.states(self.host_rule)
+        before_shared = await self.shared_view(self.evaluated_mode)
         await self.world.evaluate()
-        host_sent = await self.firing_notifications(self.host_rule, before)
-        shared_sent = await self.firing_notifications(self.world.rule_id, before)
+        host_sent = await self.history(self.host_rule, before_id)
+        shared_sent = await self.history(self.world.rule_id, before_id)
+        after_host = await self.states(self.host_rule)
+        after_shared = await self.shared_view(self.mode)
+        self.evaluated_mode = self.mode
+        units = await self.units_snapshot() if self.mode == "shared" else {}
+        rows = await self.states(self.world.rule_id)
+        detections = await self.detections()
         self.log[-1] += f"  => host {len(host_sent)}, shared {len(shared_sent)}"
+        self.snapshot = "\n".join(
+            [f"  unit {k.split(':', 1)[1]} {s} -> {(g or '').split(':', 1)[-1]}" for k, (s, g, _, _) in units.items()]
+            + [f"  row {k.split(':', 1)[1]} {s}" for k, (s, *_) in rows.items()]
+            + [f"  detection {d.pattern.id} {d.entity_moid} {d.device_id} {d.first_utc:%H:%M}-{d.last_utc:%H:%M}"
+               for d in detections]
+        )
         self.sent["host"] += len(host_sent)
         self.sent["shared"] += len(shared_sent)
         self.sent["scope"] += sum(1 for key, _ in shared_sent if ":@" in key)
-        detections = await self.detections()
-        async with session_scope(settings=self.world.settings) as session:
-            rows = (await session.scalars(select(AlertState).order_by(AlertState.rule_id, AlertState.id))).all()
-        self.snapshot = "\n".join(
-            [f"  state r{s.rule_id} {s.context_key.split(':', 1)[1]} {s.state} {sorted(s.notified_members or {})} "
-             f"handed_over={s.handed_over_at is not None}" for s in rows]
-            + [f"  detection {d.pattern.id} {d.entity_moid} {detection_device(d)} "
-               f"{d.first_utc:%H:%M}-{d.last_utc:%H:%M}" for d in detections]
-        )
-        pairs = {(d.pattern.id, d.entity_moid, detection_device(d)) for d in detections}
-        new_pairs = pairs - self.seen_pairs
-        self.seen_pairs |= pairs
-        for d in detections:
-            self.ever_hosts["*"].add(d.entity_moid)
-            device = detection_device(d)
-            if device is not None:
-                self.ever_hosts[device].add(d.entity_moid)
 
-        for key, body in shared_sent:
-            middle = key.split(":", 1)[1].rsplit(":", 1)[0]
-            self.shared_hosts.add(middle)
-            self.shared_hosts.update(f"host-{n}" for n in _ESX.findall(body))
-        # I1: host のルールが通知したホストは、同じ評価までに shared のどれかの通知に入っている。
-        for key, _ in host_sent:
-            host = key.split(":", 1)[1].rsplit(":", 1)[0]
-            if host not in self.shared_hosts:
-                self.fail(f"I1: host rule notified {host}, shared never did")
-        # I2: shared が送るのは、host も送ったか、新しい（ホスト, デバイス）が現れたときだけ（R1: @device の
-        # 記録は〔ホスト, そのデバイス〕しか知らないので、同じホストの別のデバイスは、どの鍵でも新しい単位）。
-        if shared_sent and not host_sent and not new_pairs:
-            self.fail(f"I2: shared sent {[k for k, _ in shared_sent]} without a host send or a new pair")
-        # I3: 入力を変えずにもう一度評価すると 0 通。
+        def notified(before, after) -> set[str]:
+            return {k for k, v in after.items() if v[2] is not None and (k not in before or before[k][2] != v[2])}
+
+        host_notified = notified(before_host, after_host)
+        shared_notified = notified(before_shared, after_shared)
+        if {k for k, _ in host_sent} != host_notified:
+            self.fail(f"host rule sent {[k for k, _ in host_sent]} but notified {sorted(host_notified)}")
+        # E1: 通知した単位が完全に一致する。
+        if shared_notified != host_notified:
+            self.fail(f"E1: shared notified {sorted(shared_notified)}, host notified {sorted(host_notified)}")
+        # E1: 単位の状態と fired_at も同じ（通知の時刻は評価の時刻なので比べない）。
+        host_units = {k: v[:2] for k, v in after_host.items() if "@" not in k}
+        shared_units = {k: v[:2] for k, v in after_shared.items()}
+        if host_units != shared_units:
+            diff = sorted(set(host_units.items()) ^ set(shared_units.items()))
+            self.fail(f"E1: unit states differ: {diff}")
+        sent_keys = [k for k, _ in shared_sent]
+        bodies = dict(shared_sent)
+        if self.mode == "shared":
+            expected = {units[u][1] for u in shared_notified}
+            if sorted(sent_keys) != sorted(expected):
+                self.fail(f"E1: shared sent {sent_keys}, expected one per key {sorted(expected)}")
+            for unit in shared_notified:
+                moid = parse_event_pattern_context_key(unit)[1]  # type: ignore[index]
+                if f"({moid})" not in bodies[units[unit][1]]:
+                    self.fail(f"E1: {moid} is not in the body of {units[unit][1]}")
+        elif sorted(sent_keys) != sorted(host_notified):
+            self.fail(f"E1: shared (as host) sent {sent_keys}")
+        # E2
+        if len(shared_sent) > len(host_sent) or bool(shared_sent) != bool(host_sent):
+            self.fail(f"E2: host {len(host_sent)}, shared {len(shared_sent)}")
+        # E3
         again = await self.last_history_id()
         await self.world.evaluate()
         if await self.last_history_id() != again:
-            self.fail("I3: a second evaluation without new input sent notifications")
-
-        async with session_scope(settings=self.world.settings) as session:
-            states = (await session.scalars(select(AlertState).where(AlertState.rule_id == self.world.rule_id))).all()
-        by_key = {s.context_key: s for s in states}
-        # I4: 手動で解消した鍵は、新しい入力が無いかぎり解消のまま。
-        for key, version in list(self.manual.items()):
-            state = by_key.get(key)
-            if state is not None and state.state == "firing":
-                if version == self.input_version:
-                    self.fail(f"I4: {key} returned to firing without new input")
-                del self.manual[key]
-        # I5: 範囲に検知があるホストは、発火中の鍵のメンバー（手動で解消した鍵の分を除く）。
-        covered = set()
-        for state in states:
-            if state.state == "firing" or state.context_key in self.manual:
-                covered |= set(state.notified_members or {})
-        for host in sorted({d.entity_moid for d in detections} - covered):
-            self.fail(f"I5: {host} has detections but is in no firing key")
-        # I6: 記録のホストは、その鍵の対象で範囲に現れたことのあるホストだけ。
-        for state in states:
-            parsed = parse_event_pattern_context_key(state.context_key)
-            assert parsed is not None
-            scope = parse_event_pattern_scope(parsed[1])
-            allowed = (
-                self.ever_hosts.get(scope.value.lower(), set()) if scope is not None and scope.kind == "device"
-                else ({h for h in self.ever_hosts["*"] if h in _CL1} if scope is not None and scope.value == "domain-c1"
-                      else {h for h in self.ever_hosts["*"] if h in _CL2} if scope is not None
-                      else {parsed[1]})
-            )
-            extra = set(state.notified_members or {}) - allowed
-            if extra:
-                self.fail(f"I6: {state.context_key} records {sorted(extra)} outside its members")
+            self.fail("E3: a second evaluation without new input sent notifications")
+        # E4（単位）: 手動で解消した単位は、新しい検知（通知したか、クールダウン中で吸収したか。どちらも
+        # fired_at が進む）が来るまで解消のまま。新しい検知の通知は E1 で host と同じ評価になる。
+        fresh = {k for k, v in after_shared.items() if k not in before_shared or before_shared[k][1] != v[1]}
+        self.manual_units -= fresh
+        for unit in self.manual_units:
+            if after_shared.get(unit, ("resolved",))[0] != "resolved":
+                self.fail(f"E4: {unit} returned to firing without a new detection")
+        if self.mode != "shared":
+            self.manual_rows.clear()
+            return
+        # E4（行）: 手動で解消したまとまりの行は、解消した単位が解消のままなら、それだけでは発火に戻らない。
+        # 発火に戻るのは、写した単位に新しい検知が来たときか、解消していない発火中の単位が分類の切り替え・drop で
+        # この鍵に移ってきたとき（E5 を守るため。後者は数えて報告する）。
+        for key in list(self.manual_rows):
+            if rows.get(key, ("",))[0] != "firing":
+                continue
+            firing = {u for u, (state, group, _, _) in units.items() if group == key and state == "firing"}
+            if firing & fresh:
+                pass
+            elif firing - self.manual_rows[key]:
+                self.sent["e4_moved_in"] += 1
+            else:
+                self.fail(f"E4: {key} returned to firing without a new detection of its units")
+            del self.manual_rows[key]
+        # E5: 発火中の単位は、写した行が発火中。
+        for unit, (state, group, _, _) in units.items():
+            if state == "firing" and (group is None or rows.get(group, ("",))[0] != "firing"):
+                self.fail(f"E5: {unit} is firing but its row {group} is not")
 
 
-async def _reset_scenario(world: World, host_rule: int) -> None:
+async def _reset_scenario(world: World) -> None:
     async with session_scope(settings=world.settings) as session:
         await session.execute(delete(AlertNotificationOutbox))
         await session.execute(delete(AlertHistory))
         await session.execute(delete(AlertState))
+        await session.execute(delete(AlertEventPatternUnit))
         await session.execute(delete(EventEntity))
         await session.execute(delete(EventRecord))
+    await world.configure(grouping="shared", pattern_ids=_PATTERNS)
 
 
 @pytest.mark.asyncio
-async def test_random_scenarios_keep_the_invariants(settings, monkeypatch) -> None:
+async def test_random_scenarios_keep_e1_to_e5(settings, monkeypatch) -> None:
     if "postgres" in settings.database_url:
         pytest.skip("乱数の筋書きは SQLite だけで流す（規則は方言に依らない）")
     world = await _world(settings, grouping="shared", pattern_ids=_PATTERNS)
     host_rule = await world.add_rule(pattern_ids=_PATTERNS)
     count = int(os.environ.get("VEA_GROUPING_SCENARIOS", "300"))
-    totals: defaultdict[str, int] = defaultdict(int)
     first = int(os.environ.get("VEA_GROUPING_SEED", "0"))
+    totals: defaultdict[str, int] = defaultdict(int)
     for seed in range(first, first + count):
-        await _reset_scenario(world, host_rule)
+        await _reset_scenario(world)
         scenario = _Scenario(world, host_rule, seed)
         with monkeypatch.context() as patch:
             for _ in range(scenario.rng.randint(4, 14)):
                 await scenario.step(patch)
         for name, value in scenario.sent.items():
             totals[name] += value
-    print(f"random scenarios: {count}, {dict(totals)}")
-    # 筋書きが空回りしていない（共通の対象の鍵の通知と手動の解消が、十分に起きている）。
+    print(f"random scenarios: seeds {first}..{first + count - 1}, {dict(totals)}")
+    # 筋書きが空回りしていない（まとまりの鍵の通知・手動の解消・ルールの切り替えが、十分に起きている）。
     assert totals["scope"] >= count // 3 and totals["resolve"] >= count // 5, dict(totals)
+    assert totals["switch"] >= count // 5, dict(totals)
+    assert totals["shared"] < totals["host"] * 0.9, dict(totals)
