@@ -141,6 +141,9 @@ class IncidentTimelineItemRef(BaseModel):
     alert_state: str | None = None
     metric_key: str | None = None
     entity_moid: str | None = None
+    # 障害パターンの共通の対象の鍵（Issue #573 の PR F）のアラートの行でだけ入る。そのとき entity_moid は None。
+    scope_kind: Literal["cluster", "device"] | None = None
+    scope_value: str | None = None
     log_id: int | None = None
     # 以下はメトリクスの超過区間（kind="metric"）の行でだけ入る。
     threshold_pct: float | None = Field(default=None, description="当てた閾値（%）")

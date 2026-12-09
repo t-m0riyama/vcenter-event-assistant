@@ -26,6 +26,9 @@ export const timelineItemRefSchema = z.object({
   alert_state: z.string().nullable().optional(),
   metric_key: z.string().nullable().optional(),
   entity_moid: z.string().nullable().optional(),
+  // 障害パターンの共通の対象の鍵（Issue #573）のアラートの行だけ。そのとき entity_moid は null
+  scope_kind: z.string().nullable().optional(),
+  scope_value: z.string().nullable().optional(),
   log_id: z.number().nullable().optional(),
   // 以下はメトリクスの超過区間の行だけに入る構造化した値（古いサーバには無いので任意）
   threshold_pct: z.number().nullable().optional(),

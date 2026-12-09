@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any
 
@@ -32,6 +32,7 @@ from vcenter_event_assistant.services.alerting.alert_eval_metric import (
 )
 from vcenter_event_assistant.services.alerting.notification_outbox import (
     enqueue_notification,
+    with_resource_label,
 )
 from vcenter_event_assistant.settings import Settings
 
@@ -165,6 +166,13 @@ class AlertEvaluator:
                     ),
                 },
             )
+            # 共通の対象の鍵（Issue #573 の PR F）では、鍵に加えて「クラスタ cl01」のような表記を本文に出す。
+            # ホストの鍵とほかの種別では、本文も保存する内容も今までと同じ。
+            labelled = await with_resource_label(session, pending)
+            if labelled is not pending:
+                label = labelled.extra_context["resource_label"]
+                details = f"{labelled.extra_context['details']} ({label})"
+                pending = replace(labelled, extra_context={**labelled.extra_context, "details": details})
             await self._enqueue_notification(pending, session)
 
     async def _enqueue_notification(

@@ -97,6 +97,9 @@ async def dashboard_firing_alerts(
                 vcenter_name=labels.get(row.target.vcenter_id) if row.target.vcenter_id else None,
                 entity_moid=row.target.entity_moid,
                 entity_name=row.target.entity_name,
+                scope_kind=row.target.scope_kind,
+                scope_value=row.target.scope_value,
+                scope_name=row.target.scope_name,
             )
             for row in firing.rows
         ],

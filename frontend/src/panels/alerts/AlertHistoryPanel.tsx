@@ -35,6 +35,11 @@ interface AlertHistory {
   vcenter_id?: string | null
   entity_moid?: string | null
   entity_name?: string | null
+  /** 障害パターンの共通の対象の鍵（Issue #573）の行だけ。そのとき entity_moid・entity_name は null。古いサーバの応答には無い。 */
+  scope_kind?: string | null
+  scope_value?: string | null
+  /** 「クラスタ cl01」「デバイス naa.xxx」のような表示名。 */
+  scope_name?: string | null
   channel: string
   success: boolean | null
   error_message: string | null
@@ -43,6 +48,11 @@ interface AlertHistory {
   last_attempt_at: string | null
   next_attempt_at: string | null
   can_resolve: boolean
+}
+
+/** 行の対象の表示名。共通の対象の鍵ならその表記、それ以外は対象名。 */
+function targetName(h: AlertHistory): string | null | undefined {
+  return h.scope_name || h.entity_name
 }
 
 interface HistoryResponse {
@@ -350,9 +360,9 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
                     </span>
                   </td>
                   <td className="col-context">
-                    {h.entity_name ? (
+                    {targetName(h) ? (
                       <>
-                        <div className="entity-name">{h.entity_name}</div>
+                        <div className="entity-name">{targetName(h)}</div>
                         <div className="context-key-note">{h.context_key}</div>
                       </>
                     ) : (
@@ -396,7 +406,7 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
                         vcenterId={h.vcenter_id}
                         entity={h.rule_type === 'event_pattern' ? undefined : h.entity_name}
                         entityMoid={h.vcenter_id && h.rule_type !== 'event_pattern' ? h.entity_moid : undefined}
-                        ariaLabel={`${h.rule_name || `Rule #${h.rule_id}`}・${h.entity_name || h.context_key}（${formatIsoInTimeZone(h.occurred_at ?? h.notified_at, timeZone)}）をタイムラインで見る`}
+                        ariaLabel={`${h.rule_name || `Rule #${h.rule_id}`}・${targetName(h) || h.context_key}（${formatIsoInTimeZone(h.occurred_at ?? h.notified_at, timeZone)}）をタイムラインで見る`}
                       />
                       {canResolve && <AlertIncidentActions item={h} />}
                       {canDelete && (
@@ -426,7 +436,7 @@ function AlertIncidentActions({ item }: { item: AlertHistory }) {
   if (!item.occurred_at) return null
   const source: IncidentLinkSource = { kind: 'alerts', items: [{ id: item.id, occurred_at: item.occurred_at }] }
   const ruleName = item.rule_name || `ルール #${item.rule_id}`
-  const draftTitle = `${ruleName} — ${item.entity_name || item.context_key}`.slice(0, 200)
+  const draftTitle = `${ruleName} — ${targetName(item) || item.context_key}`.slice(0, 200)
   return (
     <>
       <IncidentLinkButton compact source={source} draftTitle={draftTitle} />

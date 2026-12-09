@@ -26,6 +26,7 @@ from vcenter_event_assistant.db.models import (
     EventEntity,
     EventRecord,
     EventScoreRule,
+    InventoryObject,
     LogRecord,
     MetricSample,
     VCenter,
@@ -1265,19 +1266,29 @@ async def test_event_pattern_alert_history_and_timeline_on_each_dialect(session:
     for vid, moid, pattern in (
         (v1, "a", "apd-timeout"), (v1, "a", "ha-failover"), (v1, "a:b", "apd-timeout"),
         (v1, "gone", "apd-timeout"), (v2, "a", "apd-timeout"),
+        # 共通の対象の鍵（Issue #573 の PR F）。同じクラスタの moid が別の vCenter にもある。domain-c9 は名前が無い。
+        (v1, "@cluster/domain-c1", "apd-timeout"), (v2, "@cluster/domain-c1", "apd-timeout"),
+        (v1, "@device/naa.1", "apd-timeout"), (v1, "@cluster/domain-c9", "apd-timeout"),
     ):
         session.add(AlertHistory(
             rule_id=rule.id, context_key=f"{vid}:{moid}:{pattern}", channel="none",
             state="firing", alert_level="error", occurred_at=FROM, notified_at=FROM,
         ))
+    for vid, name in ((v1, "cl-a"), (v2, "cl-b")):
+        session.add(InventoryObject(
+            vcenter_id=vid, moid="domain-c1", entity_type="ClusterComputeResource", name=name, first_seen_at=FROM,
+        ))
     await session.flush()
 
     statements = []
+    inventory_statements = []
     connection = (await session.connection()).sync_connection
 
     def track(conn, cursor, statement, parameters, context, executemany):
         if "event_entities" in statement.lower():
             statements.append(statement)
+        if "inventory_objects" in statement.lower():
+            inventory_statements.append(statement)
 
     event.listen(connection, "before_cursor_execute", track)
     try:
@@ -1285,10 +1296,20 @@ async def test_event_pattern_alert_history_and_timeline_on_each_dialect(session:
     finally:
         event.remove(connection, "before_cursor_execute", track)
     assert len(statements) == 1
-    assert sorted((str(row.vcenter_id), row.entity_moid, row.entity_name) for row in history.items) == sorted([
-        (str(v1), "a", "latest"), (str(v1), "a", "latest"), (str(v1), "a:b", "other moid"),
-        (str(v1), "gone", None), (str(v2), "a", "other vCenter"),
-    ])
+    # クラスタの名前は、vCenter とクラスタの組の IN で 1 本だけ読む。
+    assert len(inventory_statements) == 1
+    assert sorted((
+        (str(row.vcenter_id), row.entity_moid, row.entity_name, row.scope_kind, row.scope_value, row.scope_name)
+        for row in history.items
+    ), key=repr) == sorted([
+        (str(v1), "a", "latest", None, None, None), (str(v1), "a", "latest", None, None, None),
+        (str(v1), "a:b", "other moid", None, None, None),
+        (str(v1), "gone", None, None, None, None), (str(v2), "a", "other vCenter", None, None, None),
+        (str(v1), None, None, "cluster", "domain-c1", "クラスタ cl-a"),
+        (str(v2), None, None, "cluster", "domain-c1", "クラスタ cl-b"),
+        (str(v1), None, None, "device", "naa.1", "デバイス naa.1"),
+        (str(v1), None, None, "cluster", "domain-c9", "クラスタ domain-c9"),
+    ], key=repr)
 
     async def timeline(**filters):
         return await build_incident_timeline_view(
@@ -1298,15 +1319,64 @@ async def test_event_pattern_alert_history_and_timeline_on_each_dialect(session:
         )
 
     scoped = await timeline()
-    assert [(i.vcenter_id, i.ref.entity_moid, i.entity_name) for i in scoped.items] == [
-        (v1, "a", "latest"), (v1, "a", "latest"), (v1, "a:b", "other moid"), (v1, "gone", None),
+    assert sorted(
+        ((i.ref.entity_moid or "", i.ref.scope_kind or "", i.ref.scope_value or "", i.entity_name or "")
+         for i in scoped.items if i.vcenter_id == v1),
+    ) == sorted([
+        ("a", "", "", "latest"), ("a", "", "", "latest"), ("a:b", "", "", "other moid"), ("gone", "", "", ""),
+        ("", "cluster", "domain-c1", ""), ("", "device", "naa.1", ""), ("", "cluster", "domain-c9", ""),
+    ])
+    assert {i.vcenter_id for i in scoped.items} == {v1}
+    # v1 のクラスタで絞ると、v1 のクラスタの鍵だけが入る（v2 の同じ moid の鍵と、ほかのクラスタの鍵は入らない）。
+    cluster = await timeline(entity_moid="domain-c1")
+    assert [(i.vcenter_id, i.ref.scope_kind, i.ref.scope_value) for i in cluster.items] == [
+        (v1, "cluster", "domain-c1"),
     ]
+    assert "クラスタ cl-a" in cluster.items[0].detail
     assert all(i.ref.alert_rule_type == "event_pattern" for i in scoped.items)
     exact = await timeline(entity_moid="a")
+    # ホストで絞ると、クラスタ・デバイスの鍵は入らない。
     assert len(exact.items) == 2
+    assert all(i.ref.scope_kind is None for i in exact.items)
     assert all(i.ref.entity_moid == "a" and "latest" in i.detail for i in exact.items)
     colon = await timeline(entity_moid="a:b")
     assert [i.ref.entity_moid for i in colon.items] == ["a:b"]
     by_name = await timeline(entity="latest")
     assert [i.ref.entity_moid for i in by_name.items] == ["a", "a"]
     assert (await timeline(entity="gone")).items == []
+
+
+@pytest.mark.asyncio
+async def test_alert_history_without_scope_keys_reads_no_inventory_objects(session: AsyncSession) -> None:
+    """共通の対象の鍵が無ければ、クラスタの名前を引く問い合わせは流さない（Issue #573 の PR F1）。"""
+    from sqlalchemy import event
+
+    from vcenter_event_assistant.api.routes.alerts import list_alert_history
+    from vcenter_event_assistant.settings import get_settings
+
+    vid = uuid.uuid4()
+    session.add(VCenter(id=vid, name="one", host="h", username="u", password="p"))
+    rule = AlertRule(name="pattern", rule_type="event_pattern", alert_level="error", config={})
+    session.add(rule)
+    await session.flush()
+    for moid in ("host-1", "host-2"):
+        session.add(AlertHistory(
+            rule_id=rule.id, context_key=f"{vid}:{moid}:apd-timeout", channel="none",
+            state="firing", alert_level="error", occurred_at=FROM, notified_at=FROM,
+        ))
+    await session.flush()
+    statements = []
+    connection = (await session.connection()).sync_connection
+
+    def track(conn, cursor, statement, parameters, context, executemany):
+        if "inventory_objects" in statement.lower():
+            statements.append(statement)
+
+    event.listen(connection, "before_cursor_execute", track)
+    try:
+        history = await list_alert_history(limit=50, offset=0, session=session, settings=get_settings())
+    finally:
+        event.remove(connection, "before_cursor_execute", track)
+    assert statements == []
+    assert {row.entity_moid for row in history.items} == {"host-1", "host-2"}
+    assert all(row.scope_kind is None for row in history.items)
