@@ -16,7 +16,7 @@ import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/format
 import { chronologicalClues } from './clueTimeline'
 import { detectedPatternRows, patternGroupScopeLabel, summarizeDetectedPatterns } from './clueSummary'
 import { ClueRowActions } from './ClueRowActions'
-import { clueFocusProps, type ClueActions, type ClueTab } from './clueLinks'
+import { clueFocusProps, patternGroupScope, type ClueActions, type ClueTab } from './clueLinks'
 import { RelatedEntityMark } from './RelatedEntityMark'
 import { CONFIG_CHANGE_LABELS, KIND_LABELS, LEVEL_BADGE_CLASS, LEVEL_LABELS, titleStartsWithEntity } from './timelineLabels'
 
@@ -253,11 +253,6 @@ function DetectedPatternItem({ pattern, timeZone, onSetAnchor, clueActions }: {
   )
 }
 
-function patternGroupScopeKey(group: TimelineDetectedPatternGroup): string {
-  const { scope } = group
-  return JSON.stringify([group.vcenter_id, group.pattern_id, scope.kind, scope.kind === 'device' ? scope.device_id?.toLowerCase() : scope.moid])
-}
-
 /**
  * まとまりの開閉の状態と React の key に使う鍵（Issue #573 の計画書 3.7）。group_id は first_utc で変わるので使わない。
  * 連鎖の上限で同じ対象のまとまりが 2 つ以上に分かれたときに見分けるため、同じ対象の中での first_utc の古い順の番号を添える。
@@ -266,7 +261,7 @@ function patternGroupKeys(rows: readonly TimelineDetectedPatternRow[]): Map<Time
   const byScope = new Map<string, TimelineDetectedPatternGroup[]>()
   for (const row of rows) {
     if (row.kind !== 'group') continue
-    const scopeKey = patternGroupScopeKey(row.group)
+    const scopeKey = JSON.stringify(patternGroupScope(row.group))
     const groups = byScope.get(scopeKey)
     if (groups) groups.push(row.group)
     else byScope.set(scopeKey, [row.group])

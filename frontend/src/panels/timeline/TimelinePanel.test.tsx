@@ -5460,6 +5460,55 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(highlights().map((row) => row.dataset.itemId).sort()).toEqual(['event:31', 'event:32', 'event:33'])
     })
 
+    const pdlItems = (response: ReturnType<typeof grouped>, specs: [number, string][]) => [
+      ...response.items,
+      ...specs.map(([n, moid]) => ({
+        ...response.items[0], id: `event:${n}`, title: `PdlEvent ${n}`, timestamp_utc: '2026-03-22T00:05:00Z', end_utc: null,
+        count: 1, entity_name: moid, entity_type: 'HostSystem', ref: { event_id: n, event_type: 'PdlEvent', entity_moid: moid },
+      })),
+    ]
+
+    it('畳んだ「ホストごとの検知」の中のメンバーのカードへも、開いてから戻る（Issue #573 の PR D のレビュー）', async () => {
+      setup()
+      renderTimeline()
+      const response = grouped([group()], 1)
+      await answer(0, { ...response, items: pdlItems(response, [[31, 'host-1'], [32, 'host-2'], [33, 'host-3']]) })
+      const hosts = await screen.findByText('ホストごとの検知（3 件）')
+      const details = hosts.closest('details')!
+      fireEvent.click(hosts)
+      const memberCard = within(details).getByText('esx-a').closest('li')!
+      fireEvent.click(within(memberCard).getByRole('button', { name: /^一覧の行へ移動/ }))
+      expect(highlights().map((row) => row.dataset.itemId)).toEqual(['event:31'])
+      fireEvent.click(hosts)
+      expect(details).not.toHaveAttribute('open')
+      fireEvent.click(screen.getByRole('button', { name: '手掛かりに戻る', exact: true }))
+      expect(details).toHaveAttribute('open')
+      expect(memberCard).toHaveFocus()
+    })
+
+    it('まとまりを強調したあと、更新でメンバーが増えて終わりの時刻が延びても、まとまりのカードへ戻る（Issue #573 の PR D のレビュー）', async () => {
+      setup()
+      renderTimeline()
+      const response = grouped([group()], 1)
+      await answer(0, { ...response, items: pdlItems(response, [[31, 'host-1'], [32, 'host-2'], [33, 'host-3']]) })
+      const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
+      const card = within(patterns.getByRole('group', { name: 'PDL デバイス naa.600a のホスト 3 台' }))
+      fireEvent.click(card.getByRole('button', { name: /^一覧の該当行を強調（3 行）/ }))
+      fireEvent.click(screen.getByRole('button', { name: '更新' }))
+      // あとのメンバーが加わり、終わりの時刻が延びる。デバイス ID の大文字と小文字も変わる。
+      const added = { ...members[0], entity_moid: 'host-4', entity_name: 'esx-d', event_ids: [35], first_utc: '2026-03-22T00:09:00Z', last_utc: '2026-03-22T00:09:00Z' }
+      const next = grouped([group({
+        group_id: 'fedcba9876543210', last_utc: '2026-03-22T00:09:00Z', host_count: 4, members_total: 4, event_count: 5,
+        scope: { kind: 'device', moid: null, name: null, device_id: 'NAA.600A' }, members: [...members, added],
+      })], 1)
+      await answer(1, { ...next, items: pdlItems(next, [[31, 'host-1'], [32, 'host-2'], [33, 'host-3'], [35, 'host-4']]) })
+      expect(await screen.findByText('ホストごとの検知（4 件）')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: '手掛かりに戻る', exact: true }))
+      const groupCard = screen.getByText('ホストごとの検知（4 件）').closest('details')!.closest('li')!
+      expect(groupCard).toHaveFocus()
+      expect(screen.getByText('ホストごとの検知（4 件）').closest('details')).not.toHaveAttribute('open')
+    })
+
     it('連鎖の上限で 2 つに分かれた同じデバイスのまとまりは、別々に開閉する', async () => {
       setup()
       renderTimeline()

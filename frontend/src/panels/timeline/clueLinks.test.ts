@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { incidentTimelineViewResponseSchema } from '../../api/schemas'
 import { emptyViewResponse } from '../../test/timelineViewFixtures'
-import { buildClueLinks, findClueLink } from './clueLinks'
+import { buildClueLinks, findClueLink, patternGroupClueId } from './clueLinks'
 
 const VC = 'vc-a'
 const AT = '2026-03-22T00:10:00Z'
@@ -76,5 +76,39 @@ describe('buildClueLinks のまとまり（Issue #573 の PR D）', () => {
     const links = buildClueLinks(legacy, options)
     expect(findClueLink(links, legacy.highlights.detected_patterns[0])?.kind).toBe('pattern')
     expect(links.byRow.get('event:1')?.map(({ kind }) => kind)).toEqual(['pattern'])
+  })
+})
+
+describe('patternGroupClueId（Issue #573 の PR D のレビュー）', () => {
+  const group = (overrides: Record<string, unknown> = {}) => incidentTimelineViewResponseSchema.parse(emptyViewResponse({
+    highlights: {
+      first_signal: null, top_entities: [], new_event_types: [], detected_patterns: [], detected_patterns_total: 0,
+      detected_pattern_rows: [{
+        kind: 'group',
+        group: {
+          group_id: 'g1', pattern_id: 'pdl', title: 'PDL', description: '', level: 'critical', vcenter_id: VC,
+          scope: { kind: 'device', device_id: 'naa.1' }, host_count: 3, first_utc: AT, last_utc: AT, event_count: 3,
+          members, members_total: 3, ...overrides,
+        },
+      }],
+      detected_pattern_rows_total: 1,
+    },
+  })).highlights.detected_pattern_rows![0]
+
+  const idOf = (row: ReturnType<typeof group>) => {
+    if (row.kind !== 'group') throw new Error('group expected')
+    return patternGroupClueId(row.group)
+  }
+
+  it('メンバーが増えても、終わりの時刻が延びても、デバイス ID の大文字と小文字が変わっても同じ', () => {
+    const later = { ...member('host-4', 4), first_utc: '2026-03-22T00:20:00Z', last_utc: '2026-03-22T00:20:00Z' }
+    expect(idOf(group({
+      group_id: 'g2', last_utc: '2026-03-22T00:20:00Z', host_count: 4, members: [later, ...members], members_total: 4,
+      scope: { kind: 'device', device_id: 'NAA.1' },
+    }))).toBe(idOf(group()))
+  })
+
+  it('同じパターン・同じ対象でも、期間（最初の時刻）が違うまとまりは見分ける', () => {
+    expect(idOf(group({ first_utc: '2026-03-22T01:10:00Z', last_utc: '2026-03-22T01:10:00Z' }))).not.toBe(idOf(group()))
   })
 })

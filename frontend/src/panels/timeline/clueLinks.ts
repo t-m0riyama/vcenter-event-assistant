@@ -26,11 +26,22 @@ export function patternClueId(data: TimelineDetectedPattern): string {
   return JSON.stringify([data.pattern_id, data.vcenter_id, data.entity_moid, data.device_id, data.first_utc, data.last_utc, data.event_ids[0] ?? null])
 }
 
-/** まとまりを一意に決める組（Issue #573 の PR D）。カードと手掛かりは同じ応答から作るので、期間と先頭のメンバーで足りる。 */
-export function patternGroupClueId(group: TimelineDetectedPatternGroup): string {
+/**
+ * まとまりの対象を決める組（Issue #573 の PR D）。パターン・vCenter・対象の種類・対象の値（デバイス ID は小文字にする）。
+ * 開閉の状態の鍵（`patternGroupKeys`）と手掛かりの鍵（`patternGroupClueId`）で共有する。
+ */
+export function patternGroupScope(group: TimelineDetectedPatternGroup): (string | null)[] {
   const { scope } = group
-  return JSON.stringify([group.pattern_id, group.vcenter_id, scope.kind, scope.kind === 'device' ? scope.device_id : scope.moid,
-    group.first_utc, group.last_utc, group.members[0] ? patternClueId(group.members[0]) : null])
+  return [group.pattern_id, group.vcenter_id, scope.kind, (scope.kind === 'device' ? scope.device_id?.toLowerCase() : scope.moid) ?? null]
+}
+
+/**
+ * まとまりの手掛かりの鍵（Issue #573 の PR D）。対象の組に最初の時刻を添える。
+ * 更新であとのメンバーが加わって終わりの時刻が延びても変わらないので、強調から「手掛かりに戻る」で同じカードへ戻れる。
+ * 連鎖の上限で同じ対象のまとまりが分かれたときは、最初の時刻で見分ける。
+ */
+export function patternGroupClueId(group: TimelineDetectedPatternGroup): string {
+  return JSON.stringify([...patternGroupScope(group), group.first_utc])
 }
 
 export type ClueActions = {
@@ -114,8 +125,7 @@ export function buildClueLinks(
   const byData = new Map<TimelineClue['data'], ClueLink>()
   const byRow = new Map<string, ClueLink[]>()
   const byPattern = new Map<string, ClueLink>()
-  const byGroup = new Map<string, ClueLink>()
-  if (!view) return { byKey, byData, byRow, byPattern, byGroup }
+  if (!view) return { byKey, byData, byRow, byPattern }
 
   /** `listRows` が偽なら一覧の行には付けない（まとまりのメンバー。行にはまとまりの手掛かりを付ける）。 */
   const add = (clue: TimelineClue, tab: ClueTab | null, scope: string, listRows = true) => {
@@ -136,7 +146,6 @@ export function buildClueLinks(
     byKey.set(link.key, link)
     byData.set(data, link)
     if (clue.kind === 'pattern') byPattern.set(patternClueId(clue.data), link)
-    if (clue.kind === 'patternGroup') byGroup.set(patternGroupClueId(clue.data), link)
     if (!listRows || clue.kind === 'target' || clue.kind === 'newEvent') return
     for (const { id } of link.primary) {
       const links = byRow.get(id)
@@ -176,14 +185,17 @@ export function buildClueLinks(
       for (const data of highlights.unusual_log_hosts ?? []) add({ kind: 'unusualLog', data }, 'comparison', scope)
     }
   }
-  return { byKey, byData, byRow, byPattern, byGroup }
+  return { byKey, byData, byRow, byPattern }
 }
 
-/** カードのデータから手掛かりを引く。障害パターンは検知の組で引く（別のオブジェクトでも同じ検知なら当たる）。 */
+/**
+ * カードのデータから手掛かりを引く。障害パターンの検知は検知の組で引く（`detected_patterns` と `detected_pattern_rows` の
+ * 別のオブジェクトでも同じ検知なら当たる）。まとまりはカードも手掛かりも `detected_pattern_rows` の同じオブジェクトから作るので、
+ * オブジェクトで引けば足りる。
+ */
 export function findClueLink(links: ReturnType<typeof buildClueLinks>, data: TimelineClue['data']): ClueLink | undefined {
   const found = links.byData.get(data)
-  if (found || !('pattern_id' in data)) return found
-  if ('members' in data) return links.byGroup.get(patternGroupClueId(data))
+  if (found || !('pattern_id' in data) || 'members' in data) return found
   return links.byPattern.get(patternClueId(data))
 }
 
