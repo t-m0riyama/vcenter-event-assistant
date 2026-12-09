@@ -208,8 +208,7 @@ describe('EntityDetailPanel', () => {
     vi.useRealTimers()
   })
 
-  it('隠れている間に間隔を過ぎても読まず、見えるようになったら発火中のアラートをちょうど 1 回読み直す', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
+  function stubSectionFetch() {
     const urls: string[] = []
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
@@ -220,19 +219,60 @@ describe('EntityDetailPanel', () => {
             : { items: [], next_cursor: null, red_count: 0, yellow_count: 0 })
     }))
     const count = (prefix: string) => urls.filter((url) => url.startsWith(prefix)).length
-    setHash(`#/entity/${VC}/host-10`)
+    const lastWindow = (prefix: string) => {
+      const params = new URL(`http://x${urls.filter((url) => url.startsWith(prefix)).at(-1)}`).searchParams
+      return { from: params.get('from'), to: params.get('to') }
+    }
+    return { count, lastWindow }
+  }
+
+  it('隠れている間に間隔を過ぎても読まず、見えるようになったら全部分をちょうど 1 回、進めた期間で読み直す', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(new Date('2026-12-09T06:00:00Z'))
+    const { count, lastWindow } = stubSectionFetch()
+    setHash(`#/entity/${VC}/host-10?range=6h`)
     renderPanel({ sections: ENTITY_SECTIONS })
     await waitFor(() => expect(count('/api/entities/alerts')).toBe(1))
     await waitFor(() => expect(count('/api/alarms/history')).toBe(1))
+    expect(lastWindow('/api/alarms/history')).toEqual({ from: '2026-12-09T00:00:00.000Z', to: '2026-12-09T06:00:00.000Z' })
     act(() => setVisibility('hidden'))
     await act(async () => { await vi.advanceTimersByTimeAsync(10 * 60_000) })
     expect(count('/api/entities/alerts')).toBe(1)
+    const shownAt = Date.now()
     act(() => setVisibility('visible'))
     await waitFor(() => expect(count('/api/entities/alerts')).toBe(2))
     await waitFor(() => expect(count('/api/alarms/history')).toBe(2))
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
     expect(count('/api/entities/alerts')).toBe(2)
     expect(count('/api/alarms/active')).toBe(2)
+    expect(count('/api/alarms/history')).toBe(2)
+    // 要求の期間が、見えるようになった時刻まで進んでいる（見出しの「対象の期間」と同じ窓）
+    expect(lastWindow('/api/alarms/history')).toEqual({
+      from: new Date(shownAt - 6 * 3_600_000).toISOString(), to: new Date(shownAt).toISOString(),
+    })
+    vi.useRealTimers()
+  })
+
+  it('詳細画面のタブを離れて戻ると、全部分をちょうど 1 回、進めた期間で読み直す', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(new Date('2026-12-09T06:00:00Z'))
+    const { count, lastWindow } = stubSectionFetch()
+    setHash(`#/entity/${VC}/host-10?range=6h`)
+    const { rerender } = renderPanel({ sections: ENTITY_SECTIONS })
+    await waitFor(() => expect(count('/api/alarms/history')).toBe(1))
+    await waitFor(() => expect(count('/api/entities/alerts')).toBe(1))
+    await waitFor(() => expect(count('/api/alarms/active')).toBe(1))
+    rerender({ active: false })
+    await act(async () => { await vi.advanceTimersByTimeAsync(3 * 60_000) })
+    expect(count('/api/entities/alerts')).toBe(1)
+    const shownAt = Date.now()
+    rerender({ active: true })
+    await waitFor(() => expect(count('/api/alarms/history')).toBe(2))
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    expect(count('/api/entities/alerts')).toBe(2)
+    expect(count('/api/alarms/active')).toBe(2)
+    expect(count('/api/alarms/history')).toBe(2)
+    expect(lastWindow('/api/alarms/history').to).toBe(new Date(shownAt).toISOString())
     vi.useRealTimers()
   })
 
