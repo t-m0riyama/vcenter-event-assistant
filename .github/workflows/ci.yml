@@ -313,6 +313,7 @@ jobs:
           tests/test_inventory_api.py tests/test_entities_api.py tests/test_global_search_api.py
           tests/services/test_inventory_config.py tests/services/test_entity_state.py
           tests/test_entity_state_api.py tests/services/test_storage_mount_persist.py
+          tests/services/test_storage_mapping_persist.py
           tests/test_incident_timeline_config_changes.py
           tests/test_top_vms_api.py
           tests/test_log_pattern_ledger.py tests/test_log_patterns_api.py

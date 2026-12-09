@@ -289,6 +289,68 @@ class InventoryStorageSyncState(Base):
     mount_empty_held: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=false(), nullable=False
     )
+    # データストアと LUN の対応・NFS の接続先のジョブ（PR C、表 inventory_datastore_devices と
+    # storage.nfs）。時刻の意味は mount_* と同じ。instance_uuid は E1・E2 と共有しない。
+    mapping_instance_uuid: Mapped[str | None] = mapped_column(String(256))
+    mapping_first_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    mapping_last_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    mapping_last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    mapping_last_failure_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    mapping_last_error: Mapped[str | None] = mapped_column(Text)
+    mapping_last_warning: Mapped[str | None] = mapped_column(Text)
+    mapping_last_warning_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 開いている対応の行の数。
+    mapping_object_count: Mapped[int | None] = mapped_column(Integer)
+    # データストアか VMFS が 0 件の応答を、前回の対応を残して 1 回持ち越した印（mount_empty_held と同じ）。
+    mapping_empty_held: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
+    )
+
+
+class InventoryDatastoreDevice(Base):
+    """データストアと VMFS のエクステントのデバイスの対応（Issue #562 の PR C、計画書 2.3）。
+
+    関係の表（``inventory_relations``）は 600 秒の同期が閉じるので使わない。開いた行（``valid_to``
+    が NULL）は観測に無くなったときだけ閉じる。``device_element`` は ``device_element`` の規則の要素。
+    """
+
+    __tablename__ = "inventory_datastore_devices"
+    __table_args__ = (
+        CheckConstraint(
+            "valid_to IS NULL OR valid_to >= valid_from",
+            name="ck_inventory_datastore_devices_valid_period",
+        ),
+        Index(
+            "uq_inventory_datastore_devices_open",
+            "vcenter_id",
+            "datastore_moid",
+            "device_element",
+            unique=True,
+            sqlite_where=text("valid_to IS NULL"),
+            postgresql_where=text("valid_to IS NULL"),
+        ),
+        # PR D の照会（デバイスから、その時点のデータストア）。
+        Index(
+            "ix_inventory_datastore_devices_device",
+            "vcenter_id",
+            "device_element",
+            "valid_from",
+        ),
+        # 保持期間を過ぎた閉じた行の削除。
+        Index("ix_inventory_datastore_devices_valid_to", "valid_to"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    vcenter_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("vcenters.id", ondelete="CASCADE"))
+    datastore_moid: Mapped[str] = mapped_column(String(256))
+    datastore_name: Mapped[str | None] = mapped_column(String(1024))
+    device_element: Mapped[str] = mapped_column(String(512))
+    # 読んだ diskName の生の値（1,024 文字で切る）。
+    disk_name: Mapped[str] = mapped_column(String(1024))
+    valid_from: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    valid_to: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 最後にこの対応を観測した読み取りの読み始め。
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class InventoryConfigState(Base):
