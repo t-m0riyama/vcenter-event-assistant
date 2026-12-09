@@ -565,6 +565,14 @@ class IncidentTimelineAlarmClues(BaseModel):
             "配下を含めないときは None"
         ),
     )
+    member_config_changes_truncated: bool = Field(
+        default=False,
+        description=(
+            "配下の構成変更を上限（CONFIG_CHANGE_MAX_ROWS）で切り、配下の古い構成変更を省いたか。アラームの対象そのものの"
+            "構成変更は切らない（config_changes_truncated はアラームの対象の分）"
+        ),
+    )
     member_omitted_reason: Literal["too_many_events"] | None = Field(
-        default=None, description="配下を含めなかった理由。too_many_events は窓の中の vCenter のイベントが多すぎた"
+        default=None,
+        description="配下を含めなかった理由。too_many_events は窓か直前の同じ長さの期間の vCenter のイベントが多すぎた",
     )

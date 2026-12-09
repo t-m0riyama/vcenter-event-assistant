@@ -148,7 +148,6 @@ _ALARM_CLUES_SLOT_SUFFIX = ":alarm-clues"
 # 配下の対象を含める前に数える、窓の中の vCenter のイベントの数の上限（Issue #573 の計画書 5.4）。超えたら配下を含めない。
 # 配下の問い合わせは窓の中の vCenter のイベントを 1 件ずつ子の表と照らすので、時間はこの数に比例する。
 ALARM_CLUES_MEMBER_SCAN_LIMIT = 50_000
-_EVENTS_WINDOW_INDEX = "ix_events_vcenter_id_occurred_at"
 _ALARM_CLUES_PER_OWNER_LIMIT = 1
 ALARM_CLUES_LIMIT_MESSAGE = (
     "このアラームの前後の出来事が多すぎて、手掛かりを計算できません。"
@@ -1186,12 +1185,14 @@ async def build_alarm_clues(
             member_signal = None
             named = gathered.named
             if members is not None:
-                named = [*gathered.named, *members.named]
+                # 配下の構成変更の打ち切りは配下の項目にだけ当てる。アラームの対象の構成変更は切らない（計画書 5.3）
+                cut = members.config_truncated_from
+                named = [
+                    *gathered.named,
+                    *(e for e in members.named
+                      if cut is None or e.config_change_kind is None or e.timestamp_utc >= cut),
+                ]
                 gathered.new_types = members.new_types
-                if members.config_truncated_from is not None:
-                    gathered.config_truncated_from = max(
-                        members.config_truncated_from, gathered.config_truncated_from or members.config_truncated_from
-                    )
                 member_merged = merge_consecutive(
                     sort_entries(e for e in members.named if not e.added_config_change), max_gap=merge_max_gap(bucket_sec)
                 )
@@ -1217,6 +1218,7 @@ async def build_alarm_clues(
                 clues.member_events_truncated = members.truncated
                 clues.member_events_total = members.total
                 clues.member_omitted_reason = members.omitted_reason
+                clues.member_config_changes_truncated = members.config_truncated_from is not None
             if "event" in requested:
                 cards, counts = await _config_change_cards(
                     session, named, card_from=gathered.config_truncated_from or ft,
@@ -1272,16 +1274,29 @@ def _member_scope_of(interval: VCenterAlarmInterval) -> _MemberScope | None:
     return _MemberScope(scope, role, entity_types, interval.vcenter_id, interval.entity_moid)
 
 
+def _index_on(table: Any, *columns: str) -> str:
+    """モデルの索引の定義から、列の並びで索引の名前を引く（名前を二重に持たない）。"""
+    for index in table.indexes:
+        if tuple(column.name for column in index.columns) == columns:
+            return str(index.name)
+    raise LookupError(f"{table.name} に {columns} の索引がありません")
+
+
+_EVENTS_WINDOW_INDEX = _index_on(EventRecord.__table__, "vcenter_id", "occurred_at")
+
+
 def _member_filters(member: _MemberScope, from_utc: datetime, to_utc: datetime) -> list[ColumnElement[bool]]:
-    """配下のイベントの条件。外側は events の ``(vcenter_id, occurred_at)`` の窓で抑え、子の表は相関の EXISTS で引く。
+    """配下のイベントの条件。外側は events の ``(vcenter_id, occurred_at)`` の窓で抑え、子の表は窓の中のイベントごとに引く。
 
     子の表の索引に時刻が無いので、所属の役割の行を子の表から引く形（UNION ALL・``IN``）にすると、そのクラスタの
-    保持期間の全イベントを読む（計画書 5.4）。EXISTS は窓の中の vCenter のイベントの数だけ子の表を
+    保持期間の全イベントを読む（計画書 5.4）。``EXISTS`` も、PostgreSQL は準結合に引き上げ、計画によっては
+    Hash Semi Join で子の表の所属の行を全部読む。そこで、相関のスカラー副問い合わせ（``LIMIT 1``）にする。
+    これは結合に引き上げられず、どちらのデータベースでも窓の中のイベントごとに子の表を
     ``uq_event_entities_event_id_role_position``（``event_id, role`` が先頭）で引く。
     主な対象がアラームの対象そのもののイベントは、アラームの対象の問い合わせが primary として拾うので除く。
     """
     owner = aliased(EventEntity, name="member_entities")
-    belongs = (
+    probe = (
         select(literal(1))
         .where(
             owner.event_id == EventRecord.id,
@@ -1289,21 +1304,28 @@ def _member_filters(member: _MemberScope, from_utc: datetime, to_utc: datetime) 
             owner.vcenter_id == member.vcenter_id,
             owner.entity_moid == member.moid,
         )
-        .exists()
+        .limit(1)
+        .correlate(EventRecord)
+        .scalar_subquery()
     )
     clauses: list[ColumnElement[bool]] = [
         EventRecord.vcenter_id == member.vcenter_id,
         EventRecord.occurred_at >= from_utc,
         EventRecord.occurred_at < to_utc,
-        belongs,
         or_(EventRecord.entity_moid.is_(None), EventRecord.entity_moid != member.moid),
     ]
-    if member.entity_types == "hosts":
-        # パターンの問い合わせと同じ規則（query.py）。objectType の無い EventEx は種別が NULL で moid が host- になる。
-        clauses.append(or_(
-            EventRecord.entity_type == "HostSystem",
-            and_(EventRecord.entity_type.is_(None), func.substr(EventRecord.entity_moid, 1, 5) == "host-"),
-        ))
+    # 主な対象の種類で絞る。所属の役割はリソースプールなどのイベントにも付きうる。パターンの問い合わせ（query.py）と
+    # 同じく、objectType の無い EventEx は種別が NULL なので moid の接頭辞で決める。
+    kinds = ["HostSystem", "VirtualMachine"] if member.entity_types == "hosts_and_vms" else ["HostSystem"]
+    prefixes = [func.substr(EventRecord.entity_moid, 1, 5) == "host-"]
+    if member.entity_types == "hosts_and_vms":
+        prefixes.append(func.substr(EventRecord.entity_moid, 1, 3) == "vm-")
+    clauses.append(or_(
+        EventRecord.entity_type.in_(kinds),
+        and_(EventRecord.entity_type.is_(None), or_(*prefixes)),
+    ))
+    # 子の表を引く条件は最後に置く（SQLite は書いた順に評価するので、列だけの条件で先に落とす）
+    clauses.append(probe.is_not(None))
     return clauses
 
 
@@ -1314,6 +1336,67 @@ def _in_window(stmt: Any) -> Any:
 
 def _member_columns() -> tuple[Any, ...]:
     return (*_EVENT_LIST_COLUMNS, literal("member").label("entity_match"))
+
+
+def _capped_count(vcenter_id: uuid.UUID, from_utc: datetime, to_utc: datetime) -> Any:
+    """窓の中の vCenter のイベントを ``ALARM_CLUES_MEMBER_SCAN_LIMIT`` + 1 件まで数える（数える量にも上限を付ける）。"""
+    capped = _in_window(
+        select(literal(1).label("one"))
+        .select_from(EventRecord)
+        .where(EventRecord.vcenter_id == vcenter_id, EventRecord.occurred_at >= from_utc, EventRecord.occurred_at < to_utc)
+        .limit(ALARM_CLUES_MEMBER_SCAN_LIMIT + 1)
+    ).subquery()
+    return select(func.count()).select_from(capped).scalar_subquery()
+
+
+def _member_list_stmt(member: _MemberScope, from_utc: datetime, to_utc: datetime, *, min_score: int, limit: int) -> Any:
+    return _in_window(
+        select(*_member_columns())
+        .where(*_member_filters(member, from_utc, to_utc), EventRecord.notable_score >= min_score)
+        .order_by(EventRecord.notable_score.desc(), EventRecord.occurred_at, EventRecord.id)
+        .limit(limit + 1)
+    )
+
+
+def _member_total_stmt(member: _MemberScope, from_utc: datetime, to_utc: datetime, *, min_score: int) -> Any:
+    return _in_window(
+        select(func.count()).select_from(EventRecord)
+        .where(*_member_filters(member, from_utc, to_utc), EventRecord.notable_score >= min_score)
+    )
+
+
+def _member_previous_types_stmt(member: _MemberScope, from_utc: datetime, to_utc: datetime, types: Sequence[str]) -> Any:
+    return _in_window(
+        select(EventRecord.event_type)
+        .where(*_member_filters(member, from_utc, to_utc), EventRecord.event_type.in_(types))
+        .group_by(EventRecord.event_type)
+    )
+
+
+def _member_config_stmt(member: _MemberScope, from_utc: datetime, to_utc: datetime) -> Any:
+    return _in_window(
+        select(*_member_columns())
+        .where(
+            *_member_filters(member, from_utc, to_utc),
+            # スコアで絞らない。配下の一覧を上限で切ると、スコアの低い構成変更から落ちるため（一覧にあるものは除く）
+            EventRecord.event_type.in_(sorted(CONFIG_CHANGE_EVENT_TYPES)),
+        )
+        .order_by(EventRecord.occurred_at.desc(), EventRecord.id.desc())
+        .limit(CONFIG_CHANGE_MAX_ROWS + 1)
+    )
+
+
+def member_statements_for_explain(
+    member: _MemberScope, from_utc: datetime, to_utc: datetime, *, min_score: int, limit: int, types: Sequence[str],
+) -> list[Any]:
+    """配下の問い合わせ（一覧・総数・直前の期間の種別・構成変更の補い）。PostgreSQL の計画を確かめるテスト用。"""
+    previous_from = from_utc - (to_utc - from_utc)
+    return [
+        _member_list_stmt(member, from_utc, to_utc, min_score=min_score, limit=limit),
+        _member_total_stmt(member, from_utc, to_utc, min_score=min_score),
+        _member_previous_types_stmt(member, previous_from, from_utc, types),
+        _member_config_stmt(member, from_utc, to_utc),
+    ]
 
 
 @dataclass
@@ -1331,7 +1414,8 @@ async def _collect_member_events(
 ) -> _Members:
     """配下のイベント（計画書 5.3・5.4）。窓を読む問い合わせは最大 4 本で、アラームの対象の問い合わせと OR でつながない。
 
-    1. 窓の中の vCenter のイベントの数。``ALARM_CLUES_MEMBER_SCAN_LIMIT`` を超えたら配下を含めない。
+    1. 窓の中と直前の同じ長さの期間の、vCenter のイベントの数（それぞれ上限 + 1 件まで）。どちらかが
+       ``ALARM_CLUES_MEMBER_SCAN_LIMIT`` を超えたら配下を含めない。
     2. 配下のイベントの一覧（``min_score`` 以上）。上限を超えたら、スコアの高い順・時刻の早い順に残す。
     3. 直前の同じ長さの期間の種別。新しい種別をアラームの対象と配下を合わせて判定する。
     4. 配下の構成変更の補い（スコアを問わない。一覧で拾ったものは除く）。
@@ -1339,30 +1423,20 @@ async def _collect_member_events(
     アラームの対象として拾った id（primary・related）は配下に重ねない（``primary`` → ``related`` → ``member`` の優先）。
     """
     primary_entries = gathered.entries
-    count_stmt = _in_window(
-        select(func.count()).select_from(EventRecord).where(
-            EventRecord.vcenter_id == member.vcenter_id,
-            EventRecord.occurred_at >= scope.from_utc,
-            EventRecord.occurred_at < scope.to_utc,
-        )
-    )
-    if int((await session.execute(count_stmt)).scalar_one()) > ALARM_CLUES_MEMBER_SCAN_LIMIT:
+    previous_from = scope.from_utc - (scope.to_utc - scope.from_utc)
+    counts = (await session.execute(select(
+        _capped_count(member.vcenter_id, scope.from_utc, scope.to_utc),
+        _capped_count(member.vcenter_id, previous_from, scope.from_utc),
+    ))).one()
+    if max(int(counts[0]), int(counts[1])) > ALARM_CLUES_MEMBER_SCAN_LIMIT:
         new_types = await _judge_new_types(session, scope, None, primary_entries, [])
         return _Members(named=[], new_types=new_types, truncated=True, total=None, omitted_reason="too_many_events")
 
-    filters = _member_filters(member, scope.from_utc, scope.to_utc)
-    list_stmt = _in_window(
-        select(*_member_columns())
-        .where(*filters, EventRecord.notable_score >= scope.min_score)
-        .order_by(EventRecord.notable_score.desc(), EventRecord.occurred_at, EventRecord.id)
-        .limit(limit + 1)
-    )
+    list_stmt = _member_list_stmt(member, scope.from_utc, scope.to_utc, min_score=scope.min_score, limit=limit)
     rows = (await session.execute(list_stmt)).all()
     truncated = len(rows) > limit
     if truncated:
-        total_stmt = _in_window(
-            select(func.count()).select_from(EventRecord).where(*filters, EventRecord.notable_score >= scope.min_score)
-        )
+        total_stmt = _member_total_stmt(member, scope.from_utc, scope.to_utc, min_score=scope.min_score)
         total = int((await session.execute(total_stmt)).scalar_one())
     else:
         total = len(rows)
@@ -1373,16 +1447,7 @@ async def _collect_member_events(
     added: list[TimelineEntry] = []
     config_truncated_from: datetime | None = None
     if scope.from_utc < config_to:
-        config_stmt = _in_window(
-            select(*_member_columns())
-            .where(
-                *_member_filters(member, scope.from_utc, config_to),
-                # スコアで絞らない。配下の一覧を上限で切ると、スコアの低い構成変更から落ちるため（一覧にあるものは下で除く）
-                EventRecord.event_type.in_(sorted(CONFIG_CHANGE_EVENT_TYPES)),
-            )
-            .order_by(EventRecord.occurred_at.desc(), EventRecord.id.desc())
-            .limit(CONFIG_CHANGE_MAX_ROWS + 1)
-        )
+        config_stmt = _member_config_stmt(member, scope.from_utc, config_to)
         config_rows = (await session.execute(config_stmt)).all()
         seen = taken | {e.source_id for e in entries}
         added = [
@@ -1418,11 +1483,8 @@ async def _judge_new_types(
     seen = await _event_types_seen_in_previous_period(session, scope, stats.keys())
     if member is not None:
         prev_from = scope.from_utc - (scope.to_utc - scope.from_utc)
-        filters = _member_filters(member, prev_from, scope.from_utc)
         for chunk in chunks(sorted(set(stats) - seen), IN_CHUNK_SIZE):
-            stmt = _in_window(
-                select(EventRecord.event_type).where(*filters, EventRecord.event_type.in_(chunk)).group_by(EventRecord.event_type)
-            )
+            stmt = _member_previous_types_stmt(member, prev_from, scope.from_utc, chunk)
             seen.update(str(v) for v in (await session.execute(stmt)).scalars().all())
     picked = pick_new_event_types(stats, seen)
     if member is None:
