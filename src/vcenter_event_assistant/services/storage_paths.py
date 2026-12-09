@@ -5,11 +5,12 @@
 - ジョブは light の間隔（``storage_paths_interval_seconds``、既定 300 秒）で動く。毎回ホストの一覧を
   読み、初めてのホストと、最後の full から ``storage_paths_full_interval_seconds``（既定 3600 秒）が
   過ぎたホストだけを 1 台ずつ読む。
-- PR E2b: full の前に、full を読んだことのあるホストの light（``config.multipathState``）を 20 台ずつ
-  読む。名前が保存済みと一致するパスの状態を、その時点で記録する（``lun``・``adapter`` は今の値を保ち、
-  ``storage.lun`` は持ち越し、light に無いパスは消さない）。状態が変わったホスト・名前が食い違う
-  ホスト（同じ食い違いが full のあとも続くなら要求しない）・PDL と APD のイベントが最後の full の
-  後に届いたホストは、full を要求する。要求は初めて・期限の来たホストの後ろに並べる。
+- PR E2b: 期限の来た full のあとに、full を読んだことのあるホストの light（``config.multipathState``）を
+  20 台ずつ、最後にパスの状態を読めた時刻の古い順に読む。名前が保存済みと一致するパスの状態を、
+  その時点で記録する（``lun``・``adapter`` は今の値を保ち、``storage.lun`` は持ち越し、light に無い
+  パスは消さない。同じ回に頼んだ full も読めたら、light の観測を先に保存してから full を当てる）。
+  状態が変わったホスト・名前が食い違うホスト（同じ食い違いが full のあとも続くなら要求しない）・
+  PDL と APD のイベントが最後の full の後に届いたホストは、full を要求する。
 - 保存の範囲は、この回に読めたホストと、インベントリから消えたホストだけにする。範囲の外の
   ホストの行・変化の行には触れない。消えたホストの行は、このジョブが毎回、行だけを消す
   （変化の行は書かない）。full の時期が来ないホストの行も残らない。
@@ -32,7 +33,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from threading import Thread
 from time import monotonic
 from uuid import UUID
@@ -121,9 +122,11 @@ class LightMemory:
     mismatch: dict[str, str] = field(default_factory=dict)
     # light に失敗したホスト → 最後に失敗した時刻（次の回の light の後ろに回す。読めたら外す）。
     light_failed_at: dict[str, datetime] = field(default_factory=dict)
+    # 最後に light か full でパスの状態を読めた時刻（古い順に light を読む。PR #643 の指摘 2）。
+    light_read_at: dict[str, datetime] = field(default_factory=dict)
 
     def tables(self) -> tuple[dict, ...]:
-        return (self.requests, self.after_full, self.ignored, self.mismatch, self.light_failed_at)
+        return (self.requests, self.after_full, self.ignored, self.mismatch, self.light_failed_at, self.light_read_at)
 
     def known(self) -> set[str]:
         return {moid for table in self.tables() for moid in table}
@@ -135,6 +138,8 @@ class LightMemory:
 
 
 _light_memory: dict[UUID, LightMemory] = {}
+# まだ light を読んでいないホストの並びの時刻（どの記録よりも前）。
+_NEVER = datetime.min.replace(tzinfo=UTC)
 
 # full を要求する PDL・APD のイベント（障害パターンの定義が正本）と、ホストを指す役割。
 _STORAGE_PATTERNS = [p for p in BUILTIN_PATTERNS if p.id in {"pdl", "apd-timeout", "apd-repeated"}]
@@ -425,9 +430,27 @@ async def persist_storage_paths(
             zero.add(moid)
         else:
             carried.add(moid)
-    light = {} if reset else await _light_entities(session, vcenter_id, read, entities, stored, memory)
+    light = {} if reset else await _light_entities(session, vcenter_id, read, stored, memory)
+    # (c) で full も読めたホストは、light の観測を先に保存してから full を当てる（light が見た障害が、
+    # 同じ回の full の回復で消えないように。同じ状態ならハッシュが同じで変化の行は 1 つ）。
+    both = set(light) & set(entities)
+    if both:
+        await apply_entity_states(
+            session,
+            vcenter_id,
+            EntityStateObservation(
+                read.instance_uuid,
+                read.started_at,
+                read.light_observed_at or read.observed_at,
+                {moid: light[moid] for moid in both},
+                [],
+            ),
+            STORAGE_PATH_RULES,
+            reset=False,
+            moids=both,
+        )
     observation = EntityStateObservation(
-        read.instance_uuid, read.started_at, read.observed_at, {**entities, **light}, []
+        read.instance_uuid, read.started_at, read.observed_at, {**light, **entities}, []
     )
     result = await apply_entity_states(
         session,
@@ -532,19 +555,16 @@ async def _light_entities(
     session: AsyncSession,
     vcenter_id: UUID,
     read: StoragePathRead,
-    full: Mapping[str, ObservedEntity],
     stored: set[str],
     memory: LightMemory | None,
 ) -> dict[str, ObservedEntity]:
     """light の観測。名前が保存済みにあるパスの状態だけを渡し、``lun``・``adapter`` は今の値を写す。
 
-    この回に full を読めたホストと、行の無いホストは除く。``storage.lun`` は持ち越し、light に無い
-    パス（``keep_unseen``）と、light だけにある名前（行を作らない）は渡さない。
+    行の無いホストは除く。``storage.lun`` は持ち越し、light に無いパス（``keep_unseen``）と、light だけに
+    ある名前（行を作らない）は渡さない。同じ回の (c) で full も読めたホストは、呼び出し元が先に保存する。
     """
     moids = sorted(
-        moid
-        for moid in read.light
-        if moid not in full and moid in stored and moid in read.hosts and read.hosts[moid].readable
+        moid for moid in read.light if moid in stored and moid in read.hosts and read.hosts[moid].readable
     )
     table = InventoryEntityState.__table__
     olds: dict[str, dict[str, dict]] = {}
@@ -597,6 +617,10 @@ def _remember(
     memory.forget({m for m in memory.known() if m not in read.hosts or not read.hosts[m].readable})
     for moid in read.light:
         memory.light_failed_at.pop(moid, None)
+        memory.light_read_at[moid] = started_at
+    for moid in saved:
+        # full でもパスの状態を読んだので、light の順では新しく読めたホストとして扱う。
+        memory.light_read_at[moid] = started_at
     for moid in read.light_failed:
         if moid in read.hosts and read.hosts[moid].readable:
             memory.light_failed_at[moid] = started_at
@@ -721,6 +745,7 @@ async def sync_storage_paths_once(
         known_requests = dict(memory.requests)
         known_after_full, known_ignored = dict(memory.after_full), dict(memory.ignored)
         known_light_failed = dict(memory.light_failed_at)
+        known_light_read = dict(memory.light_read_at)
 
         def same_vcenter(instance_uuid: str) -> bool:
             return instance is None or instance == instance_uuid
@@ -728,13 +753,19 @@ async def sync_storage_paths_once(
         def select_light(instance_uuid: str, hosts: Mapping[str, PathHost]) -> list[str]:
             """full を読んだことのある、読めるホスト（同じ vCenter のときだけ）。
 
-            light に失敗したホストは後ろに（最後に失敗した時刻の古い順）、ほかは moid の順。
+            最後に light か full でパスの状態を読めた時刻の古い順（まだ light を読んでいないホスト・
+            打ち切りや上限で読まなかったホストが先）。light に失敗したホストは後ろに、最後に失敗した
+            時刻の古い順。1 回に読み切れなくても、回を重ねれば全ホストを順に読む。
             """
             if not same_vcenter(instance_uuid):
                 return []
             return sorted(
                 (moid for moid, host in hosts.items() if host.readable and moid in last_full),
-                key=lambda moid: (moid in known_light_failed, known_light_failed.get(moid, at), moid),
+                key=lambda moid: (
+                    moid in known_light_failed,
+                    known_light_failed.get(moid) or known_light_read.get(moid) or _NEVER,
+                    moid,
+                ),
             )
 
         def plan(light: Mapping[str, LightStates]) -> LightPlan:

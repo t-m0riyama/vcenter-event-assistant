@@ -85,6 +85,8 @@ class StoragePathRead:
     light: dict[str, LightStates] = field(default_factory=dict)
     light_failed: set[str] = field(default_factory=set)
     light_skipped: set[str] = field(default_factory=set)
+    # light を読み終えた時刻（light の変化の observed_at。同じ回の full より前の時刻にする）。
+    light_observed_at: datetime | None = None
     # 上限の時間か、続けての失敗で打ち切らず、選んだホストを最後まで試したか。
     complete: bool = True
     # 続けての失敗で打ち切ったときの例外の型の名前（ホストの一覧を読めていれば送出しない）。
@@ -161,6 +163,7 @@ class ReadProgress:
             self._light_requesting = []
             if not self._closed and self._read is not None:
                 self._read.light_skipped |= self._unrequested(self._read)
+                self._read.light_observed_at = utcnow()
             self._light_hosts = []
 
     def _unrequested(self, read: StoragePathRead) -> set[str]:

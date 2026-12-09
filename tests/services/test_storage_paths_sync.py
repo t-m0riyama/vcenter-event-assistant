@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import json
+
 import uuid
 
 import asyncio
@@ -99,6 +101,8 @@ class FakeVCenter:
         self.slow_light = False
         # select_light が返した並び（この回に full を読むホストを除く前）。
         self.light_selected: list[list[str]] = []
+        # 1 回に読める light の台数（時間の配分で残りは読まない）。None なら全部。
+        self.light_budget: int | None = None
 
     def _full(self, read, moids):
         for moid in moids:
@@ -126,8 +130,12 @@ class FakeVCenter:
         self.light_selected.append(selected)
         light_hosts = [m for m in selected if m not in due]
         self.light_calls.append(light_hosts)
-        for moid in light_hosts:
-            if moid in self.light_broken:
+        if light_hosts:
+            read.light_observed_at = self.start + timedelta(milliseconds=500)
+        for index, moid in enumerate(light_hosts):
+            if self.light_budget is not None and index >= self.light_budget:
+                read.light_skipped.add(moid)
+            elif moid in self.light_broken:
                 read.light_failed.add(moid)
             elif moid in self.light:
                 read.light[moid] = LightStates(states=dict(self.light[moid]))
@@ -1393,3 +1401,108 @@ async def test_future_events_do_not_request_a_full(monkeypatch):
     result = await run(monkeypatch, center, fake, T0 + FIVE)
     # host-2 は、未来の行に隠れずに、正しい時刻のイベントで頼む。
     assert fake.due_calls[-1] == ["host-2"] and result.event_hosts == 1
+
+
+# --- PR #643 の Codex の指摘 ---------------------------------------------------------------------
+
+
+@BOTH_DBS
+async def test_light_change_is_kept_when_the_requested_full_of_the_same_run_sees_a_recovery(
+    monkeypatch, incident_db
+):
+    # 指摘 1: light が active → dead を見て (c) の full を頼み、その full が active に戻っていた。
+    # light の変化を先に保存してから full を当てるので、障害と回復の 2 行が時刻の順に残る。
+    center = await add_center()
+    fake = FakeVCenter(("host-1",))
+    await run(monkeypatch, center, fake, T0)
+    fake.light = {"host-1": {P1: "dead", P2: "active"}}
+    result = await run(monkeypatch, center, fake, T0 + FIVE)
+    assert fake.requested_calls[-1] == ["host-1"] and result.read_hosts == 1
+    saved = await stored(center)
+    changes = [c for c in saved.changes if c.key == PATH]
+    assert [(c.element, json.loads(c.new_value)["state"]) for c in changes] == [(P1, "dead"), (P1, "active")]
+    assert as_utc(changes[0].observed_at) == T0 + FIVE + timedelta(milliseconds=500)
+    assert as_utc(changes[1].observed_at) == T0 + FIVE + timedelta(seconds=1)
+    assert as_utc(changes[0].changed_after) == T0 and as_utc(changes[1].changed_after) == T0 + FIVE
+    assert saved.rows["host-1", PATH, P1].value["state"] == "active"
+    assert result.light_changed_hosts == 1
+
+
+async def test_light_and_requested_full_with_the_same_state_make_one_change_row(monkeypatch):
+    center = await add_center()
+    fake = FakeVCenter(("host-1",))
+    await run(monkeypatch, center, fake, T0)
+    fake.light = {"host-1": {P1: "dead", P2: "active"}}
+    fake.luns["host-1"] = [lun(paths=((P1, "dead"), (P2, "active")))]
+    await run(monkeypatch, center, fake, T0 + FIVE)
+    assert fake.requested_calls[-1] == ["host-1"]
+    changes = path_changes(await stored(center))
+    assert [(c[2], json.loads(c[3])["state"]) for c in changes] == [(P1, "dead")]
+
+
+async def test_light_is_not_applied_to_hosts_whose_full_was_read_before_the_light(monkeypatch):
+    # 順序の (a) で full を読んだホストは light を読まないので、light の値は保存に混ざらない。
+    center = await add_center()
+    fake = FakeVCenter(("host-1",))
+    await run(monkeypatch, center, fake, T0)
+    fake.light = {"host-1": {P1: "dead", P2: "active"}}
+    await run(monkeypatch, center, fake, T0 + FULL)
+    assert fake.due_calls[-1] == ["host-1"] and fake.light_calls[-1] == []
+    assert path_changes(await stored(center)) == []
+
+
+async def test_light_reads_every_host_in_turn_when_only_part_fits_in_a_run(monkeypatch):
+    # 指摘 2: 60 台のうち 1 回に 20 台しか読めない配分でも、3 回で全ホストを 1 回ずつ読む
+    # （最後に light を読めた時刻の古い順。読まなかったホストを覚えて先に読む）。
+    center = await add_center()
+    moids = [f"host-{i:02d}" for i in range(1, 61)]
+    fake = FakeVCenter(moids)
+    await run(monkeypatch, center, fake, T0)
+    fake.light = {m: {P1: "active", P2: "active"} for m in moids}
+    fake.light_budget = 20
+    read: list[str] = []
+    for n in (1, 2, 3):
+        result = await run(monkeypatch, center, fake, T0 + n * FIVE)
+        assert result.light_hosts == 20 and result.light_skipped_hosts == 40
+        read += fake.light_calls[-1][:20]
+    assert sorted(read) == moids
+    # 4 回目は、いちばん前に読んだ最初の 20 台に戻る。
+    await run(monkeypatch, center, fake, T0 + 4 * FIVE)
+    assert fake.light_calls[-1][:20] == read[:20]
+    assert len(storage_paths._light_memory[center.id].light_read_at) == 60
+    # 消えたホストと読めないホストの記録は外す（記録はホストの数で頭打ち）。
+    for moid in moids[50:]:
+        del fake.hosts[moid]
+    fake.hosts["host-01"] = PathHost("esx-host-01", "connected", True)
+    await run(monkeypatch, center, fake, T0 + 5 * FIVE)
+    assert set(storage_paths._light_memory[center.id].light_read_at) == set(moids[1:50])
+
+
+async def test_hosts_left_by_a_light_abort_are_read_before_the_hosts_read_last_time(monkeypatch):
+    # 打ち切りで読まなかったホストも、前の回に読めたホストより先に読む（失敗したホストは後ろ）。
+    center = await add_center()
+    moids = [f"host-{i:02d}" for i in range(1, 44)]
+    fake = PyVmomiVCenter(moids)
+    await run_real(monkeypatch, center, fake, T0)
+    fake.light_failing = {"host-21", "host-22", "host-23"}
+    await run_real(monkeypatch, center, fake, T0 + FIVE)
+    assert fake.light_requested == [moids[:20], moids[20:40], ["host-21"], ["host-22"], ["host-23"]]
+    fake.light_failing = set()
+    await run_real(monkeypatch, center, fake, T0 + 2 * FIVE)
+    # 読まなかった 20 台（host-24〜43）→ 前の回に読めた 20 台 → 失敗した 3 台。
+    assert fake.light_requested == [moids[23:43], moids[:20], moids[20:23]]
+
+
+async def test_a_host_whose_full_was_read_waits_behind_hosts_not_read_for_longer(monkeypatch):
+    # full でもパスの状態を読んだので、そのホストの light は、長く読んでいないホストより後にする。
+    center = await add_center()
+    moids = ["host-01", "host-02", "host-03"]
+    fake = FakeVCenter(moids)
+    await run(monkeypatch, center, fake, T0)
+    fake.light = {m: {P1: "active", P2: "active"} for m in moids}
+    fake.light_budget = 1
+    await add_event(center, "esx.problem.scsi.device.state.permanentloss", "host-03", T0 + timedelta(minutes=2))
+    await run(monkeypatch, center, fake, T0 + FIVE)
+    assert fake.due_calls[-1] == ["host-03"] and fake.light_calls[-1][:1] == ["host-01"]
+    await run(monkeypatch, center, fake, T0 + 2 * FIVE)
+    assert fake.light_selected[-1] == ["host-02", "host-01", "host-03"]
