@@ -1,7 +1,7 @@
 """通知した時点のメンバーと、通知の対象の表記の列を追加する（Issue #573 の PR F2）。
 
 Revision ID: a573a1b2c3d4
-Revises: f562a1b2c3d4
+Revises: h562a1b2c3d4
 
 - ``alert_states.notified_members``: 障害パターンのルールで、最後に通知した時点のメンバー（ホストの moid →
   その検知の ``last_utc``）。鍵が入れ替わるときの引き継ぎに使う。
@@ -19,7 +19,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "a573a1b2c3d4"
-down_revision = "f562a1b2c3d4"
+down_revision = "h562a1b2c3d4"
 branch_labels = None
 depends_on = None
 
