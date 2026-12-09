@@ -1183,7 +1183,8 @@ async def test_sqlite_event_patterns_use_the_event_type_time_index(
         assert len(statements) == len(BUILTIN_PATTERNS)
         for pattern, stmt in zip(BUILTIN_PATTERNS, statements, strict=True):
             sql = str(stmt.compile(dialect=bind.dialect, compile_kwargs={"literal_binds": True}))
-            assert ("message" in stmt.selected_columns) == (pattern.id == "pdl")
+            # 本文を読むのは、デバイスで検知する PDL と、まとめるときにデバイスを使う APD（Issue #573 の PR C）。
+            assert ("message" in stmt.selected_columns) == (pattern.id in {"pdl", "apd-timeout", "apd-repeated"})
             plan = "\n".join(row[-1] for row in (await conn.exec_driver_sql("EXPLAIN QUERY PLAN " + sql)).all())
             assert re.search(
                 r"SEARCH events USING (COVERING )?INDEX ix_events_event_type_occurred_at "
