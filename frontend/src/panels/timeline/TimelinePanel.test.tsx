@@ -1480,7 +1480,10 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     }
   })
 
-  it('障害パターンは検知に使った行だけを強調し、別の操作で同じ対象と時間帯の行を加える', async () => {
+  it.each([
+    { label: '行の項目が無い応答', withRows: false },
+    { label: 'まとまりの行の項目がある応答（Issue #573）', withRows: true },
+  ])('障害パターンは検知に使った行だけを強調し、別の操作で同じ対象と時間帯の行を加える（$label）', async ({ withRows }) => {
     setup()
     renderTimeline()
     const response = populated()
@@ -1488,11 +1491,13 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       ...response.items[0], id: 'event:22', title: '同じ時間帯に起きた別のイベント',
       ref: { ...response.items[0].ref, event_type: 'OtherEvent' },
     }
+    const detection = { ...DETECTED_PATTERN, title: 'PDL', entity_name: 'vm-a', entity_moid: 'vm-10', event_count: 1, event_ids: [1] }
     await answer(0, populated({
       items: [...response.items, related],
       highlights: {
         ...response.highlights,
-        detected_patterns: [{ ...DETECTED_PATTERN, title: 'PDL', entity_name: 'vm-a', entity_moid: 'vm-10', event_count: 1, event_ids: [1] }],
+        detected_patterns: [detection],
+        ...(withRows ? { detected_pattern_rows: [{ kind: 'detection', detection }], detected_pattern_rows_total: 1 } : {}),
       },
     }))
     const pattern = within(screen.getByRole('region', { name: '検知した障害パターン' }))
@@ -1503,6 +1508,67 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     const relatedRow = (await rowButton(/同じ時間帯に起きた別のイベント/)).closest('li')!
     expect(within(relatedRow).queryByRole('button', { name: '手掛かり: PDL' })).not.toBeInTheDocument()
     expect(within((await rowButton(/VmPoweredOffEvent/)).closest('li')!).getByRole('button', { name: '手掛かり: PDL' })).toBeVisible()
+  })
+
+  it.each([
+    { kind: 'デバイス', device: 'naa.600A', scope: { kind: 'device', moid: null, name: null, device_id: 'naa.600A' }, relations: {} },
+    {
+      kind: 'クラスタ', device: 'mpx.vmhba1:C0:T0:L0', scope: { kind: 'cluster', moid: 'domain-c8', name: 'cl01', device_id: null },
+      relations: { relations_observed_at: '2026-03-22T00:10:00Z', relations_status: 'ok', candidate_datastores: { total: 5, items: [] } },
+    },
+  ])('まとまりの行がある応答でも、単独の検知と$kindのまとまりのメンバーのカードを一覧の行と結ぶ（Issue #573）', async ({ device, scope, relations }) => {
+    setup()
+    renderTimeline()
+    const response = populated()
+    const single = { ...DETECTED_PATTERN, title: '単独のパターン', entity_name: 'vm-a', entity_moid: 'vm-10', event_count: 1, event_ids: [1] }
+    const member = (n: number) => ({
+      ...DETECTED_PATTERN, pattern_id: 'pdl', title: 'PDL', level: 'critical' as const, subject: 'device' as const,
+      device_id: device, entity_moid: `host-${n}`, entity_name: `esx-${n}`, entity_type: 'HostSystem',
+      first_utc: '2026-03-22T00:20:00Z', last_utc: '2026-03-22T00:20:00Z', event_count: 1, event_ids: [20 + n],
+    })
+    const pdlItem = {
+      ...response.items[0], id: 'event:21', title: 'PdlEvent', timestamp_utc: '2026-03-22T00:20:00Z', end_utc: null, count: 1,
+      entity_name: 'esx-1', entity_type: 'HostSystem', ref: { event_id: 21, event_type: 'PdlEvent', entity_moid: 'host-1' },
+    }
+    const members = [member(1), member(2)]
+    await answer(0, populated({
+      items: [...response.items, pdlItem],
+      highlights: {
+        ...response.highlights,
+        detected_patterns: [...members, single], detected_patterns_total: 3,
+        detected_pattern_rows: [
+          { kind: 'group', group: {
+            group_id: '0123456789abcdef', pattern_id: 'pdl', title: 'PDL', description: '', level: 'critical', vcenter_id: VC,
+            vcenter_name: null, scope, host_count: 2,
+            first_utc: '2026-03-22T00:20:00Z', last_utc: '2026-03-22T00:20:00Z', event_count: 2, members, members_total: 2,
+            ...relations,
+          } },
+          { kind: 'detection', detection: single },
+        ],
+        detected_pattern_rows_total: 2,
+      },
+    }))
+    const patterns = within(screen.getByRole('region', { name: '検知した障害パターン' }))
+    // (a) 単独の検知のカード
+    const singleCard = patterns.getByText('単独のパターン').closest('li')!
+    expect(singleCard).toHaveAttribute('data-clue-key')
+    fireEvent.click(within(singleCard).getByRole('button', { name: /^一覧の行へ移動/ }))
+    expect(highlights().map((row) => row.dataset.itemId)).toEqual(['event:1'])
+    // (b) 上位 20 件に入るまとまりのメンバーのカード
+    const details = patterns.getByText('ホストごとの検知（2 件）').closest('details')!
+    const memberCard = within(details).getByText('esx-1').closest('li')!
+    expect(memberCard).toHaveAttribute('data-clue-key')
+    fireEvent.click(patterns.getByText('ホストごとの検知（2 件）'))
+    fireEvent.click(within(memberCard).getByRole('button', { name: /^一覧の行へ移動/ }))
+    expect(highlights().map((row) => row.dataset.itemId)).toEqual(['event:21'])
+    // 一覧の行からカードへ戻る。メンバーが畳んだ中にあれば、開いてから移る。
+    fireEvent.click(patterns.getByText('ホストごとの検知（2 件）'))
+    expect(details).not.toHaveAttribute('open')
+    fireEvent.click(within((await rowButton(/PdlEvent/)).closest('li')!).getByRole('button', { name: /^手掛かり: PDL/ }))
+    expect(details).toHaveAttribute('open')
+    expect(memberCard).toHaveFocus()
+    fireEvent.click(within((await rowButton(/VmPoweredOffEvent/)).closest('li')!).getByRole('button', { name: /^手掛かり: 単独のパターン/ }))
+    expect(singleCard).toHaveFocus()
   })
 
   it('主の ID がない障害パターンは定義からまとめた行を強調し、種別が違えば従の操作を出す', async () => {
@@ -5263,6 +5329,281 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(screen.getByText(/件数が多すぎるため判定しなかったパターンがあります/)).toHaveTextContent('apd-timeout')
   })
 
+  describe('検知のまとまり（Issue #573）', () => {
+    const PDL_MEMBER = {
+      ...DETECTED_PATTERN, pattern_id: 'pdl', title: 'PDL', level: 'critical', subject: 'device', device_id: 'naa.600a',
+      first_utc: '2026-03-22T00:05:00Z', last_utc: '2026-03-22T00:05:00Z', event_count: 1,
+    } as const
+    const members = [
+      { ...PDL_MEMBER, entity_moid: 'host-1', entity_name: 'esx-a', event_ids: [31] },
+      { ...PDL_MEMBER, entity_moid: 'host-2', entity_name: 'esx-b', event_ids: [32], first_utc: '2026-03-22T00:06:00Z', last_utc: '2026-03-22T00:06:00Z' },
+      { ...PDL_MEMBER, entity_moid: 'host-3', entity_name: 'esx-c', event_ids: [33, 34], event_count: 2 },
+    ]
+    const group = (overrides: Record<string, unknown> = {}) => ({
+      kind: 'group',
+      group: {
+        group_id: '0123456789abcdef', pattern_id: 'pdl', title: 'PDL', description: 'PDL の説明', level: 'critical',
+        vcenter_id: VC, vcenter_name: 'vc-pattern', scope: { kind: 'device', moid: null, name: null, device_id: 'naa.600a' },
+        host_count: 3, first_utc: '2026-03-22T00:05:00Z', last_utc: '2026-03-22T00:06:00Z', event_count: 4,
+        members, members_total: 3, ...overrides,
+      },
+    })
+    const grouped = (rows: unknown[], rowsTotal: number) => populated({ highlights: {
+      ...populated().highlights,
+      detected_patterns: [...members, DETECTED_PATTERN], detected_patterns_total: 4,
+      detected_pattern_rows: rows, detected_pattern_rows_total: rowsTotal,
+    } })
+
+    it('まとまりを 1 枚のカードにし、デバイスとホストの台数を出して、ホストごとの検知をたどれる', async () => {
+      localStorage.setItem(DISPLAY_TIME_ZONE_STORAGE_KEY, 'UTC')
+      setup()
+      renderTimeline()
+      await answer(0, grouped([group(), { kind: 'detection', detection: DETECTED_PATTERN }], 5))
+      const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
+      const card = within(patterns.getByRole('group', { name: 'PDL デバイス naa.600a のホスト 3 台' }))
+      expect(card.getByText('デバイス naa.600a のホスト 3 台')).toBeVisible()
+      expect(card.getByText('4 件')).toBeVisible()
+      expect(card.getByText(`${formatIsoInTimeZone('2026-03-22T00:05:00Z', 'UTC')} ～ ${formatIsoInTimeZone('2026-03-22T00:06:00Z', 'UTC')}`)).toBeVisible()
+      // まとまりは 1 行と数える（今の検知の 4 件ではなく、行の合計 5 件のうち 2 行を表示）。
+      expect(patterns.getByText('ほかに 3 件')).toBeInTheDocument()
+      expect(screen.getByRole('tab', { name: /検知と変更（障害 5・/ })).toBeInTheDocument()
+      // 見出しの「ここを起点にする」は、まとまりの最初の時刻。メンバーのボタンと説明で見分けられる。
+      const anchor = card.getByRole('button', { name: 'ここを起点にする', description: 'PDL デバイス naa.600a のホスト 3 台' })
+      const hosts = card.getByText('ホストごとの検知（3 件）')
+      const details = hosts.closest('details')!
+      expect(details).not.toHaveAttribute('open')
+      fireEvent.click(hosts)
+      expect(details).toHaveAttribute('open')
+      const time = formatIsoInTimeZone(PDL_MEMBER.first_utc, 'UTC')
+      for (const [name, text] of [['esx-a', time], ['esx-c', time]]) {
+        expect(within(details).getByRole('button', {
+          name: 'ここを起点にする', description: `PDL ${name} デバイス naa.600a ${text}`,
+        })).toBeInTheDocument()
+        expect(within(details).getByRole('button', {
+          name: 'インシデントに追加', description: `PDL ${name} デバイス naa.600a ${text}`,
+        })).toBeInTheDocument()
+      }
+      expect(within(details).getByText('esx-b')).toBeVisible()
+      // 単独の検知は今のカードのまま。
+      expect(patterns.getByRole('button', {
+        name: 'ここを起点にする', description: `${DETECTED_PATTERN.title} esx-pattern`,
+      })).toBeInTheDocument()
+      fireEvent.click(anchor)
+      await answer(1)
+      expect(harness.calls[1].body.anchor).toBe('2026-03-22T00:05:00.000Z')
+    })
+
+    it('メンバーが上限で切れたときは、表示した件数と総数を添える', async () => {
+      setup()
+      renderTimeline()
+      await answer(0, grouped([group({ host_count: 60, members_total: 60 })], 1))
+      const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
+      expect(patterns.getByText('ホストごとの検知（60 件）')).toBeInTheDocument()
+      expect(patterns.getByText('全 60 件のうち 3 件を表示しています')).toBeInTheDocument()
+    })
+
+    it('開閉の状態は、更新で最初の時刻と ID が変わっても、タブを切り替えても保つ', async () => {
+      setup()
+      renderTimeline()
+      await answer(0, grouped([group()], 1))
+      const hostsDetails = async () => (
+        await screen.findByText(/^ホストごとの検知（/)).closest('details')!
+      fireEvent.click(await screen.findByText('ホストごとの検知（3 件）'))
+      expect(await hostsDetails()).toHaveAttribute('open')
+      fireEvent.click(screen.getByRole('button', { name: '更新' }))
+      // 期間を広げてより前の検知が入ると、最初の時刻と group_id が変わる。
+      const earlier = { ...members[0], entity_moid: 'host-0', entity_name: 'esx-0', first_utc: '2026-03-22T00:04:00Z' }
+      await answer(1, grouped([group({
+        group_id: 'fedcba9876543210', first_utc: '2026-03-22T00:04:00Z', host_count: 4, members_total: 4,
+        members: [...members, earlier],
+      })], 1))
+      expect(await screen.findByText('ホストごとの検知（4 件）')).toBeInTheDocument()
+      expect(await hostsDetails()).toHaveAttribute('open')
+      openClueComparison()
+      fireEvent.click(screen.getByRole('tab', { name: /検知と変更/ }))
+      expect(await hostsDetails()).toHaveAttribute('open')
+      // 別の対象（デバイス）のまとまりは閉じたまま。
+      fireEvent.click(screen.getByRole('button', { name: '更新' }))
+      await answer(2, grouped([group({ scope: { kind: 'device', moid: null, name: null, device_id: 'naa.other' } })], 1))
+      expect(await screen.findByText('デバイス naa.other のホスト 3 台')).toBeInTheDocument()
+      expect(await hostsDetails()).not.toHaveAttribute('open')
+    })
+
+    it('時刻の順の一覧で省いた障害パターンの件数は、ホストごとの検知で数えていると添える', async () => {
+      setup()
+      renderTimeline()
+      const response = grouped([group(), { kind: 'detection', detection: DETECTED_PATTERN }], 2)
+      await answer(0, { ...response, highlights: { ...response.highlights, detected_patterns_total: 6 } })
+      const summary = await screen.findByText(/^手掛かりを時刻の順に並べる/, { selector: 'summary' })
+      fireEvent.click(summary)
+      expect(within(summary.closest('details')!).getByText('障害パターンはほかに 2 件あります（ホストごとの検知で数えています）。')).toBeVisible()
+    })
+
+    it('連鎖の上限で 2 つに分かれた同じデバイスのまとまりは、別々に開閉する', async () => {
+      setup()
+      renderTimeline()
+      const later = group({
+        group_id: 'aaaaaaaaaaaaaaaa', first_utc: '2026-03-22T00:30:00Z', last_utc: '2026-03-22T00:31:00Z',
+        members: members.map((m) => ({ ...m, first_utc: '2026-03-22T00:30:00Z', last_utc: '2026-03-22T00:30:00Z' })),
+      })
+      await answer(0, grouped([later, group()], 2))
+      const all = () => screen.getAllByText('ホストごとの検知（3 件）').map((summary) => summary.closest('details')!)
+      fireEvent.click(screen.getAllByText('ホストごとの検知（3 件）')[1])
+      expect(all().map((d) => d.hasAttribute('open'))).toEqual([false, true])
+    })
+
+    it('更新で最初の時刻と ID が変わっても、まとまりのカードを作り直さず、焦点と開閉を保つ', async () => {
+      setup()
+      renderTimeline()
+      await answer(0, grouped([group()], 1))
+      fireEvent.click(await screen.findByText('ホストごとの検知（3 件）'))
+      const anchor = screen.getByRole('button', { name: 'ここを起点にする', description: 'PDL デバイス naa.600a のホスト 3 台' })
+      anchor.focus()
+      fireEvent.click(screen.getByRole('button', { name: '更新' }))
+      // 更新ボタンを押すと焦点が移るので、押したあとで見出しのボタンへ戻してから応答を返す。
+      anchor.focus()
+      await answer(1, grouped([group({
+        group_id: 'fedcba9876543210', first_utc: '2026-03-22T00:04:00Z', host_count: 4, members_total: 4,
+        members: [...members, { ...members[0], entity_moid: 'host-0', entity_name: 'esx-0', first_utc: '2026-03-22T00:04:00Z' }],
+      })], 1))
+      expect(await screen.findByText('ホストごとの検知（4 件）')).toBeInTheDocument()
+      expect(anchor).toBeInTheDocument()
+      expect(anchor).toHaveFocus()
+      expect(screen.getByText('ホストごとの検知（4 件）').closest('details')).toHaveAttribute('open')
+    })
+
+    it('行が null のとき（保存済みの古い結果など）は、今の検知からカードを作る', async () => {
+      setup()
+      renderTimeline()
+      await answer(0, populated({ highlights: {
+        ...populated().highlights,
+        detected_patterns: members, detected_patterns_total: 3,
+        detected_pattern_rows: null, detected_pattern_rows_total: null,
+      } }))
+      const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
+      for (const name of ['esx-a', 'esx-b', 'esx-c']) expect(patterns.getByText(name)).toBeVisible()
+      expect(patterns.queryByText(/ホストごとの検知/)).not.toBeInTheDocument()
+      expect(screen.getByRole('tab', { name: /検知と変更（障害 3・/ })).toBeInTheDocument()
+    })
+
+    describe('クラスタのまとまり（PR B2）', () => {
+      const clusterMembers = members.map((m) => ({ ...m, device_id: 'mpx.vmhba1:C0:T0:L0' }))
+      const cluster = (overrides: Record<string, unknown> = {}) => group({
+        group_id: 'c1c1c1c1c1c1c1c1', scope: { kind: 'cluster', moid: 'domain-c8', name: 'cl01', device_id: null },
+        members: clusterMembers, relations_observed_at: '2026-03-22T00:00:00Z', relations_status: 'ok',
+        candidate_datastores: { total: 2, items: [{ moid: 'datastore-1', name: 'ds-shared-01' }, { moid: 'datastore-2', name: 'ds-shared-02' }] },
+        ...overrides,
+      })
+
+      it('クラスタとホストの台数、関係の観測の時刻、候補のデータストアの名前を出す', async () => {
+        localStorage.setItem(DISPLAY_TIME_ZONE_STORAGE_KEY, 'UTC')
+        setup()
+        renderTimeline()
+        await answer(0, grouped([cluster()], 1))
+        const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
+        const card = within(patterns.getByRole('group', { name: 'PDL クラスタ cl01 のホスト 3 台' }))
+        expect(card.getByText('クラスタ cl01 のホスト 3 台')).toBeVisible()
+        // 観測に問題が無いときの所属の時刻は、カードを軽くするため「説明」の中に置く。
+        const okLine = card.getByText(`クラスタの所属: ${formatIsoInTimeZone('2026-03-22T00:00:00Z', 'UTC')} の観測による`)
+        expect(okLine).not.toBeVisible()
+        // メンバーのカードにも「説明」があるので、まとまりの見出しの「説明」（最初のもの）を開く。
+        fireEvent.click(card.getAllByText('説明', { selector: 'summary' })[0])
+        expect(okLine).toBeVisible()
+        expect(okLine.closest('details')!.querySelector('summary')!.textContent).toBe('説明')
+        expect(card.getByText('候補のデータストア（全ホストがマウント。原因とは限りません）: ds-shared-01、ds-shared-02')).toBeVisible()
+        expect(card.queryByText(/観測の間が空いて/)).not.toBeInTheDocument()
+        // 見出しの「ここを起点にする」も、クラスタの対象で見分けられる。
+        expect(card.getByRole('button', { name: 'ここを起点にする', description: 'PDL クラスタ cl01 のホスト 3 台' })).toBeInTheDocument()
+      })
+
+      it('名前の無いクラスタは moid を出し、候補が 4 件以上なら件数だけ、共通が無ければそう書く', async () => {
+        setup()
+        renderTimeline()
+        await answer(0, grouped([
+          cluster({ scope: { kind: 'cluster', moid: 'domain-c8', name: null, device_id: null }, candidate_datastores: { total: 12, items: [] } }),
+          cluster({
+            group_id: 'c2c2c2c2c2c2c2c2', pattern_id: 'apd-timeout', title: 'APD',
+            scope: { kind: 'cluster', moid: 'domain-c9', name: 'cl02', device_id: null }, candidate_datastores: { total: 0, items: [] },
+          }),
+        ], 2))
+        const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
+        const first = within(patterns.getByRole('group', { name: 'PDL クラスタ domain-c8 のホスト 3 台' }))
+        expect(first.getByText('候補のデータストア: 全ホストがマウントするものが 12 件（4 件以上のため名前は出しません）')).toBeVisible()
+        const second = within(patterns.getByRole('group', { name: 'APD クラスタ cl02 のホスト 3 台' }))
+        expect(second.getByText('候補のデータストア: 全ホストに共通するものはありません')).toBeVisible()
+      })
+
+      it('観測が離れていれば注記し、保持期間の境目で観測が無ければそう書く。候補の無いまとまりは候補を出さない', async () => {
+        localStorage.setItem(DISPLAY_TIME_ZONE_STORAGE_KEY, 'UTC')
+        setup()
+        renderTimeline()
+        await answer(0, grouped([
+          cluster({ relations_status: 'stale', candidate_datastores: null }),
+          cluster({
+            group_id: 'c3c3c3c3c3c3c3c3', pattern_id: 'host-conn-flapping', title: '切断',
+            scope: { kind: 'cluster', moid: 'domain-c9', name: 'cl02', device_id: null },
+            relations_observed_at: null, relations_status: 'stale', candidate_datastores: null,
+          }),
+        ], 2))
+        const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
+        const stale = within(patterns.getByRole('group', { name: 'PDL クラスタ cl01 のホスト 3 台' }))
+        expect(stale.getByText(
+          `クラスタの所属: ${formatIsoInTimeZone('2026-03-22T00:00:00Z', 'UTC')} の観測による（観測の間が空いているため、所属が変わっていた可能性があります）`,
+        )).toBeVisible()
+        expect(stale.queryByText(/候補のデータストア/)).not.toBeInTheDocument()
+        const boundary = within(patterns.getByRole('group', { name: '切断 クラスタ cl02 のホスト 3 台' }))
+        expect(boundary.getByText('クラスタの所属: 保持期間の境目のため観測の時刻が分かりません')).toBeVisible()
+      })
+
+      it('一部のホストだけ観測が分からないときは分かった時刻に添え、知らない状態は断定しない', async () => {
+        localStorage.setItem(DISPLAY_TIME_ZONE_STORAGE_KEY, 'UTC')
+        setup()
+        renderTimeline()
+        await answer(0, grouped([
+          cluster({ relations_status: 'stale', relations_unobserved_hosts: 1, candidate_datastores: null }),
+          cluster({
+            group_id: 'c4c4c4c4c4c4c4c4', pattern_id: 'host-conn-flapping', title: '切断',
+            scope: { kind: 'cluster', moid: 'domain-c9', name: 'cl02', device_id: null },
+            relations_status: 'something-new', candidate_datastores: null,
+          }),
+        ], 2))
+        const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
+        const time = formatIsoInTimeZone('2026-03-22T00:00:00Z', 'UTC')
+        const partial = within(patterns.getByRole('group', { name: 'PDL クラスタ cl01 のホスト 3 台' }))
+        expect(partial.getByText(`クラスタの所属: ${time} の観測による（一部のホストは保持期間の境目のため観測の時刻が分かりません）`)).toBeVisible()
+        const unknown = within(patterns.getByRole('group', { name: '切断 クラスタ cl02 のホスト 3 台' }))
+        expect(unknown.getByText(`クラスタの所属: ${time} の観測（観測の状態は不明です）`)).toBeVisible()
+      })
+
+      it('デバイスのまとまりと B1 の形の応答には、関係の時刻と候補を出さない', async () => {
+        setup()
+        renderTimeline()
+        await answer(0, grouped([group()], 1))
+        const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
+        expect(patterns.getByText('デバイス naa.600a のホスト 3 台')).toBeVisible()
+        expect(patterns.queryByText(/クラスタの所属/)).not.toBeInTheDocument()
+        expect(patterns.queryByText(/候補のデータストア/)).not.toBeInTheDocument()
+      })
+
+      it('開閉の状態はクラスタの moid で持ち、別のクラスタのまとまりは閉じたまま', async () => {
+        setup()
+        renderTimeline()
+        await answer(0, grouped([cluster()], 1))
+        const hostsDetails = async () => (await screen.findByText(/^ホストごとの検知（/)).closest('details')!
+        fireEvent.click(await screen.findByText('ホストごとの検知（3 件）'))
+        fireEvent.click(screen.getByRole('button', { name: '更新' }))
+        // 名前が変わっても、moid が同じなら同じまとまり。
+        await answer(1, grouped([cluster({ group_id: 'ffffffffffffffff', scope: { kind: 'cluster', moid: 'domain-c8', name: 'cl01-renamed', device_id: null } })], 1))
+        expect(await screen.findByText('クラスタ cl01-renamed のホスト 3 台')).toBeInTheDocument()
+        expect(await hostsDetails()).toHaveAttribute('open')
+        fireEvent.click(screen.getByRole('button', { name: '更新' }))
+        await answer(2, grouped([cluster({ scope: { kind: 'cluster', moid: 'domain-c9', name: 'cl01', device_id: null } })], 1))
+        expect(await screen.findByText('クラスタ cl01 のホスト 3 台')).toBeInTheDocument()
+        expect(await hostsDetails()).not.toHaveAttribute('open')
+      })
+    })
+  })
+
   it('検知が 0 件でも省いたパターンの名前を出し、更新しても定義を取り直さない', async () => {
     setup()
     const loadDefinitions = vi.fn(() => jsonResponse([{
@@ -6806,6 +7147,22 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         from: '2026-03-10T00:00:00.000Z', to: '2026-03-10T03:00:00.000Z',
       })
       expect(harness.calls).toHaveLength(1)
+    })
+
+    it.each([
+      ['null の（API が古い結果を読み直した形）', { detected_pattern_rows: null, detected_pattern_rows_total: null }],
+      ['無い', {}],
+    ])('検知の行が%s保存済みの結果では、保存した検知をカードに出す（Issue #573）', async (_, rows) => {
+      const saved = populated({ from_utc: '2026-03-10T00:00:00Z', to_utc: '2026-03-10T03:00:00Z' })
+      const detail = detailOf({ result: { ...saved, highlights: {
+        ...saved.highlights, detected_patterns: [DETECTED_PATTERN], detected_patterns_total: 1, omitted_patterns: [], ...rows,
+      } } })
+      await openSnapshot(listItem(), detail)
+      await screen.findByRole('note', { name: '保存結果を表示中' })
+      const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
+      expect(patterns.getByText(DETECTED_PATTERN.title)).toBeVisible()
+      expect(patterns.getByText('esx-pattern')).toBeVisible()
+      expect(screen.getByRole('tab', { name: /検知と変更（障害 1・/ })).toBeVisible()
     })
 
     it('検知や構成変更の項目が無い保存済みの結果も表示する', async () => {

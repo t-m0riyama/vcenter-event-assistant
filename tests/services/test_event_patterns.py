@@ -55,6 +55,8 @@ def test_builtin_event_pattern_definitions():
             assert pattern.collapse_seconds >= 1
             assert pattern.within_minutes == ceil(pattern.collapse_seconds / 60)
         assert pattern.subject == ("device" if pattern.id == "pdl" else None)
+        # まとめる層（Issue #573）。すでにクラスタ単位の ha-failover だけはまとめない。
+        assert (pattern.group_by is None) == (pattern.id == "ha-failover")
         if pattern.id == "ha-failover":
             assert pattern.target.roles == {"computeResource"}
             assert pattern.target.entity_types == {"ClusterComputeResource"}

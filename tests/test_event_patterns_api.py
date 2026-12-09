@@ -10,7 +10,15 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from pyVmomi import vim
 
-from vcenter_event_assistant.db.models import EventEntity, EventRecord, VCenter
+from vcenter_event_assistant.db.models import (
+    EventEntity,
+    EventRecord,
+    InventoryObject,
+    InventoryRelation,
+    InventorySyncRun,
+    InventorySyncState,
+    VCenter,
+)
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant_plugin_api.vmware import event_entities
 
@@ -334,3 +342,232 @@ async def test_event_patterns_catalog_is_viewer_read_only(viewer_client, anon_cl
     assert pdl["steps"] == [{"event_types": [PDL_PSASTOR, PDL_SCSI]}]
     assert (await viewer_client.post(url, json={})).status_code == 405
     assert (await anon_client.get(url)).status_code == 401
+
+
+def _pdl_message(device):
+    return f"Device {device} has been removed or is permanently inaccessible"
+
+
+def _rows(highlights):
+    return [
+        (row["kind"], row["group"]["scope"]["device_id"] if row["kind"] == "group" else row["detection"]["entity_moid"])
+        for row in highlights["detected_pattern_rows"]
+    ]
+
+
+@pytest.mark.asyncio
+async def test_pdl_on_sixteen_hosts_is_one_row_and_leaves_room_for_other_patterns(client):
+    vid = await _vc("vc-group")
+    hosts = [f"host-{i:02}" for i in range(16)]
+    pdl_ids = await _seed(vid, [
+        (1 + i / 10, PDL_SCSI, [_entity(host, name=f"esx-{host}")], _pdl_message("naa.600A"))
+        for i, host in enumerate(hosts)
+    ])
+    # ほかのパターンの検知 10 件（APD のタイムアウト。PDL より古い）。
+    await _seed(vid, [
+        spec for i in range(10)
+        for spec in ((-30, APD, [_entity(f"host-a{i}")]), (-25, TIMEOUT, [_entity(f"host-a{i}")]))
+    ])
+    highlights = (await _view(client, **{"from": _at(-60).isoformat()}))["highlights"]
+
+    # 今の項目は変えない（16 + 10 = 26 件のうち 20 件）。
+    assert highlights["detected_patterns_total"] == 26
+    assert len(highlights["detected_patterns"]) == 20
+    assert [d["pattern_id"] for d in highlights["detected_patterns"]][:16] == ["pdl"] * 16
+
+    assert highlights["detected_pattern_rows_total"] == 11
+    rows = highlights["detected_pattern_rows"]
+    assert [row["kind"] for row in rows] == ["group"] + ["detection"] * 10
+    group = rows[0]["group"]
+    assert group["pattern_id"] == "pdl"
+    assert group["title"] == "デバイスの恒久的な喪失（PDL）"
+    assert group["level"] == "critical"
+    assert (group["vcenter_id"], group["vcenter_name"]) == (str(vid), "vc-group")
+    # 表示は代表のメンバーの元の大小文字（まとめる鍵だけ小文字）。
+    assert group["scope"] == {"kind": "device", "moid": None, "name": None, "device_id": "naa.600A"}
+    assert group["host_count"] == 16
+    assert group["event_count"] == 16
+    assert group["members_total"] == 16
+    assert len(group["group_id"]) == 16
+    assert group["first_utc"] == "2026-03-22T00:01:00Z"
+    assert group["last_utc"] == "2026-03-22T00:02:30Z"
+    # メンバーは今の検知と同じ形で、ホストごとの検知をたどれる。
+    member_by_host = {m["entity_moid"]: m for m in group["members"]}
+    assert set(member_by_host) == set(hosts)
+    assert member_by_host["host-00"]["event_ids"] == [pdl_ids[0]]
+    assert member_by_host["host-00"]["device_id"] == "naa.600A"
+    assert member_by_host["host-00"]["entity_name"] == "esx-host-00"
+    assert member_by_host["host-00"]["vcenter_name"] == "vc-group"
+    assert {row["detection"]["pattern_id"] for row in rows[1:]} == {"apd-timeout"}
+
+
+@pytest.mark.asyncio
+async def test_pattern_rows_limits_and_local_devices(client):
+    vid = await _vc("vc-limit")
+    # 同じ eui のデバイスの PDL が 55 台。メンバーは 50 件まで、総数を添える。
+    await _seed(vid, [
+        (1, PDL_PSASTOR, [_entity(f"host-g{i:02}")], _pdl_message("eui.0011")) for i in range(55)
+    ])
+    # mpx. のデバイス ID はホストをまたいで同じ名前になりうるので、デバイスではまとめない（25 台）。
+    # クラスタの関係が無いので、クラスタにも落ちない。
+    await _seed(vid, [
+        (1, PDL_SCSI, [_entity(f"host-m{i:02}")], _pdl_message("mpx.vmhba1:C0:T0:L0")) for i in range(25)
+    ])
+    highlights = (await _view(client))["highlights"]
+    assert highlights["detected_patterns_total"] == 80
+    assert highlights["detected_pattern_rows_total"] == 26
+    rows = highlights["detected_pattern_rows"]
+    assert len(rows) == 20
+    groups = [row["group"] for row in rows if row["kind"] == "group"]
+    assert len(groups) == 1
+    assert (groups[0]["host_count"], groups[0]["members_total"], len(groups[0]["members"])) == (55, 55, 50)
+    singles = [row["detection"] for row in rows if row["kind"] == "detection"]
+    assert {d["device_id"] for d in singles} == {"mpx.vmhba1:C0:T0:L0"}
+
+
+@pytest.mark.asyncio
+async def test_group_member_event_ids_are_capped_but_counted(client):
+    vid = await _vc()
+    # 同じホストで 5 分以内に 25 件の PDL（1 件の検知）と、別のホストの 1 件。
+    ids = await _seed(vid, [(1 + i / 10, PDL_SCSI, [_entity("host-1")], _pdl_message("naa.1")) for i in range(25)])
+    await _seed(vid, [(2, PDL_SCSI, [_entity("host-2")], _pdl_message("naa.1"))])
+    [row] = (await _view(client))["highlights"]["detected_pattern_rows"]
+    group = row["group"]
+    assert group["event_count"] == 26
+    [member] = [m for m in group["members"] if m["entity_moid"] == "host-1"]
+    assert (member["event_count"], member["event_ids"]) == (25, ids[:20])
+
+
+@pytest.mark.asyncio
+async def test_pattern_rows_do_not_cross_vcenters_and_follow_name_filter(client):
+    v1 = await _vc("vc-one", uuid.UUID(int=1))
+    v2 = await _vc("vc-two", uuid.UUID(int=2))
+    for vid in (v1, v2):
+        await _seed(vid, [(1, PDL_SCSI, [_entity("host-1", name="esx-a")], _pdl_message("naa.1"))])
+    highlights = (await _view(client))["highlights"]
+    assert _rows(highlights) == [("detection", "host-1"), ("detection", "host-1")]
+    await _seed(v1, [(2, PDL_SCSI, [_entity("host-2", name="esx-b")], _pdl_message("naa.1"))])
+    highlights = (await _view(client))["highlights"]
+    assert sorted(_rows(highlights)) == [("detection", "host-1"), ("group", "naa.1")]
+    # 名前で絞ったときは、落としたあとの検知をまとめる。
+    filtered = (await _view(client, entity="esx-a"))["highlights"]
+    assert _rows(filtered) == [("detection", "host-1"), ("detection", "host-1")]
+    assert filtered["detected_pattern_rows_total"] == 2
+
+
+@pytest.mark.asyncio
+async def test_pattern_rows_are_null_when_events_are_not_collected(client):
+    vid = await _vc()
+    await _seed(vid, [(1, PDL_SCSI, [_entity()], _pdl_message("naa.1"))])
+    highlights = (await _view(client, sources=["alert"]))["highlights"]
+    assert highlights["detected_pattern_rows"] is None
+    assert highlights["detected_pattern_rows_total"] is None
+
+
+async def _inventory(vid, *, clusters, datastores=None, observed=(-60, -10, 0, 10, 20, 30), first_success=-60):
+    """同期の状態・観測・関係（host_cluster と host_datastore）を -60 分から有効として保存する。"""
+    async with session_scope() as session:
+        session.add(InventorySyncState(vcenter_id=vid, first_success_at=_at(first_success)))
+        session.add_all(InventorySyncRun(vcenter_id=vid, observed_at=_at(m)) for m in observed)
+        for moid, name in {cluster: f"cl-{cluster}" for cluster in set(clusters.values())}.items():
+            session.add(InventoryObject(
+                vcenter_id=vid, moid=moid, entity_type="ClusterComputeResource", name=name, first_seen_at=_at(-60),
+            ))
+        for host, cluster in clusters.items():
+            session.add(InventoryRelation(
+                vcenter_id=vid, kind="host_cluster", child_moid=host, parent_moid=cluster, valid_from=_at(-60),
+            ))
+        for host, stores in (datastores or {}).items():
+            for ds in stores:
+                session.add(InventoryRelation(
+                    vcenter_id=vid, kind="host_datastore", child_moid=host, parent_moid=ds, valid_from=_at(-60),
+                ))
+        for ds in sorted({ds for stores in (datastores or {}).values() for ds in stores}):
+            session.add(InventoryObject(
+                vcenter_id=vid, moid=ds, entity_type="Datastore", name=f"name-{ds}", first_seen_at=_at(-60),
+            ))
+
+
+def _flapping(host, start=0.0):
+    return [(start + m, LOST, [_entity(host, name=f"esx-{host}")]) for m in (0, 5, 10)]
+
+
+@pytest.mark.asyncio
+async def test_cluster_pattern_rows_group_hosts_of_one_cluster(client):
+    vid = await _vc("vc-cluster")
+    clusters = {"host-1": "domain-c1", "host-2": "domain-c1", "host-3": "domain-c1", "host-4": "domain-c2"}
+    await _inventory(vid, clusters=clusters)
+    # host-5 はスタンドアロン。host-4 は別のクラスタで 1 台だけ。
+    await _seed(vid, [spec for host in ("host-1", "host-2", "host-3", "host-4", "host-5") for spec in _flapping(host)])
+    highlights = (await _view(client))["highlights"]
+
+    assert highlights["detected_patterns_total"] == 5
+    assert highlights["detected_pattern_rows_total"] == 3
+    rows = highlights["detected_pattern_rows"]
+    [group] = [row["group"] for row in rows if row["kind"] == "group"]
+    assert group["pattern_id"] == "host-conn-flapping"
+    assert group["scope"] == {"kind": "cluster", "moid": "domain-c1", "name": "cl-domain-c1", "device_id": None}
+    assert group["host_count"] == 3
+    assert {m["entity_moid"] for m in group["members"]} == {"host-1", "host-2", "host-3"}
+    # 最も古いメンバーの first_utc（0 分）以前の最後の観測。観測の間は 10 分で、stale ではない。
+    assert (group["relations_observed_at"], group["relations_status"]) == ("2026-03-22T00:00:00Z", "ok")
+    assert group["relations_unobserved_hosts"] == 0
+    # 切断はストレージのパターンではないので、候補のデータストアを出さない。
+    assert group["candidate_datastores"] is None
+    assert sorted(row["detection"]["entity_moid"] for row in rows if row["kind"] == "detection") == ["host-4", "host-5"]
+
+
+@pytest.mark.asyncio
+async def test_storage_rows_fall_back_to_the_cluster_with_candidate_datastores(client):
+    vid = await _vc("vc-storage")
+    await _inventory(
+        vid, clusters={"host-1": "domain-c1", "host-2": "domain-c1", "host-3": "domain-c1"},
+        datastores={"host-1": ["ds-a", "ds-b"], "host-2": ["ds-a", "ds-b", "ds-c"], "host-3": ["ds-b", "ds-a"]},
+        # 観測が 0 分より前は -60 分だけ（間が空いた）。
+        observed=(-60,),
+    )
+    await _seed(vid, [
+        (1 + i, PDL_SCSI, [_entity(host)], _pdl_message("mpx.vmhba1:C0:T0:L0"))
+        for i, host in enumerate(("host-1", "host-2", "host-3"))
+    ])
+    [row] = (await _view(client))["highlights"]["detected_pattern_rows"]
+    group = row["group"]
+    assert group["scope"]["kind"] == "cluster"
+    assert group["candidate_datastores"] == {
+        "total": 2, "items": [{"moid": "ds-a", "name": "name-ds-a"}, {"moid": "ds-b", "name": "name-ds-b"}],
+    }
+    assert (group["relations_observed_at"], group["relations_status"]) == ("2026-03-21T23:00:00Z", "stale")
+
+
+@pytest.mark.asyncio
+async def test_device_groups_have_no_relation_fields_and_old_detections_stay_single(client):
+    vid = await _vc("vc-device")
+    # 同期の最初の成功は 30 分。それより前の切断は、関係があっても単独のまま。
+    await _inventory(vid, clusters={"host-1": "domain-c1", "host-2": "domain-c1"}, first_success=30)
+    await _seed(vid, [spec for host in ("host-1", "host-2") for spec in _flapping(host)])
+    await _seed(vid, [(1 + i, PDL_SCSI, [_entity(host)], _pdl_message("naa.1")) for i, host in enumerate(("host-1", "host-2"))])
+    rows = (await _view(client))["highlights"]["detected_pattern_rows"]
+    [group] = [row["group"] for row in rows if row["kind"] == "group"]
+    assert group["scope"]["kind"] == "device"
+    assert (group["candidate_datastores"], group["relations_observed_at"], group["relations_status"]) == (None, None, None)
+    assert group["relations_unobserved_hosts"] is None
+    assert sorted(row["detection"]["pattern_id"] for row in rows if row["kind"] == "detection") == ["host-conn-flapping"] * 2
+
+
+@pytest.mark.asyncio
+async def test_apd_on_two_hosts_of_one_cluster_is_one_group(client):
+    """受け入れ条件 1 の裏付け: デバイス ID の無い APD は、同じクラスタの 2 台で 1 つのまとまりになる。"""
+    vid = await _vc("vc-apd")
+    await _inventory(
+        vid, clusters={"host-1": "domain-c1", "host-2": "domain-c1"},
+        datastores={"host-1": ["ds-a"], "host-2": ["ds-a"]},
+    )
+    await _seed(vid, [
+        spec for i, host in enumerate(("host-1", "host-2"))
+        for spec in ((1 + i, APD, [_entity(host)]), (6 + i, TIMEOUT, [_entity(host)]))
+    ])
+    [row] = (await _view(client))["highlights"]["detected_pattern_rows"]
+    group = row["group"]
+    assert (group["pattern_id"], group["host_count"]) == ("apd-timeout", 2)
+    assert group["scope"] == {"kind": "cluster", "moid": "domain-c1", "name": "cl-domain-c1", "device_id": None}
+    assert group["candidate_datastores"] == {"total": 1, "items": [{"moid": "ds-a", "name": "name-ds-a"}]}

@@ -19,6 +19,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    false,
     func,
     text,
 )
@@ -259,6 +260,35 @@ class InventorySyncState(Base):
     state_last_warning: Mapped[str | None] = mapped_column(Text)
     state_last_warning_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     state_object_count: Mapped[int | None] = mapped_column(Integer)
+
+
+class InventoryStorageSyncState(Base):
+    """ストレージの状態のジョブの収集の状態（Issue #562）。
+
+    ``mount_*`` はホストごとのマウントの状態のジョブ（PR E1、``storage.mount``）。時刻の意味は
+    ``InventorySyncState`` の ``state_*`` と同じで、``mount_last_started_at`` は最後に成功した観測の
+    読み始め（持ち越しの判定に使う）。後続の PR C・E2 は、同じ表に自分の列を足す（計画書 2.3・2.5）。
+    """
+
+    __tablename__ = "inventory_storage_sync_states"
+
+    vcenter_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("vcenters.id", ondelete="CASCADE"), primary_key=True
+    )
+    mount_instance_uuid: Mapped[str | None] = mapped_column(String(256))
+    mount_first_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    mount_last_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    mount_last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    mount_last_failure_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    mount_last_error: Mapped[str | None] = mapped_column(Text)
+    mount_last_warning: Mapped[str | None] = mapped_column(Text)
+    mount_last_warning_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    mount_object_count: Mapped[int | None] = mapped_column(Integer)
+    # ホストは返ったのにデータストアが 0 件の応答を、前回の行を残して 1 回持ち越した印
+    # （``ZERO_GUARDED_KEYS`` の ``held`` と同じ考え方。2 回続いたら記録する）。
+    mount_empty_held: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
+    )
 
 
 class InventoryConfigState(Base):

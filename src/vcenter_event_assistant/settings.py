@@ -90,6 +90,10 @@ class DatabaseSettingsMixin(BaseModel):
     inventory_state_retention_days: int = Field(default=30, ge=1)
     # 要注意の VM の「古いスナップショット」の日数（GET /api/inventory/attention/vms）。
     inventory_state_snapshot_age_days: int = Field(default=7, ge=1)
+    # ホストごとのデータストアのマウントの状態（storage.mount、Issue #562 の PR E1）を記録する。
+    # 600 秒の同期とは別のジョブで、inventory_sync_enabled が無効なら動かない。
+    storage_mount_enabled: bool = True
+    storage_mount_interval_seconds: int = Field(default=300, ge=60)
     event_rate_max_buckets: int = Field(
         default=5000,
         ge=1,

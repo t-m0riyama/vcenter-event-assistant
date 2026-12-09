@@ -209,7 +209,8 @@ for (const { width, height, theme } of CASES) {
     // 知らせは画面の下に重ねて出し、読んでいる行を押し下げない。画面からはみ出さず、横スクロールも出さない。
     expect(Math.abs((await row.boundingBox())!.y - before.y)).toBeLessThanOrEqual(1)
     await expectInsideViewport(page, box, width)
-    expect((await notice.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+    // 高さは小数の誤差（43.9999…）が出ることがあるので、44px ちょうどでは比べない（Issue #616）。
+    expect((await notice.boundingBox())!.height).toBeGreaterThanOrEqual(43.9)
     expect(await contrast(box)).toBeGreaterThanOrEqual(4.5)
     expect(await contrast(notice)).toBeGreaterThanOrEqual(4.5)
     await expectEndNotCovered(page, box)

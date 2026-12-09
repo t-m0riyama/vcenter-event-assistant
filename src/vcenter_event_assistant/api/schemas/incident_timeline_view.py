@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -235,6 +235,82 @@ class IncidentTimelineDetectedPattern(BaseModel):
     device_id: str | None = None
 
 
+class IncidentTimelineDetectedPatternScope(BaseModel):
+    """まとまりの共通の対象（Issue #573）。"""
+
+    kind: Literal["cluster", "device"]
+    moid: str | None = Field(default=None, description="クラスタの moid（kind が cluster のとき）")
+    name: str | None = Field(default=None, description="クラスタの名前（kind が cluster のとき）")
+    device_id: str | None = Field(default=None, description="小文字のデバイス ID（kind が device のとき）")
+
+
+class IncidentTimelineCandidateDatastore(BaseModel):
+    moid: str
+    name: str
+
+
+class IncidentTimelineCandidateDatastores(BaseModel):
+    """全メンバーがマウントしていたデータストア。原因ではなく候補（Issue #573 の PR B2）。"""
+
+    total: int = Field(ge=0)
+    items: list[IncidentTimelineCandidateDatastore] = Field(
+        default_factory=list, description="3 件以下のときだけ名前を出す。4 件以上なら空",
+    )
+
+
+class IncidentTimelineDetectedPatternGroup(BaseModel):
+    """同じパターンの、2 台以上のホストの検知を、共通の対象でまとめたもの。値はまとまり全体のもの。"""
+
+    group_id: str = Field(description="応答の中で行を結ぶための ID。保存せず、first_utc が変わると変わる")
+    pattern_id: str
+    title: str
+    description: str
+    level: PatternLevel
+    vcenter_id: uuid.UUID
+    vcenter_name: str | None = None
+    scope: IncidentTimelineDetectedPatternScope
+    host_count: int = Field(ge=2, description="相異なるホストの数")
+    first_utc: datetime
+    last_utc: datetime
+    event_count: int = Field(description="メンバーのイベントの件数の合計")
+    members: list[IncidentTimelineDetectedPattern] = Field(description="メンバーの検知（表示の順の先頭 50 件）")
+    members_total: int
+    # 以下は PR B2（クラスタでのまとめ）で足した。B1 で保存した結果でも読めるよう、どれも既定値は None。
+    candidate_datastores: IncidentTimelineCandidateDatastores | None = Field(
+        default=None, description="クラスタでまとめたストレージのまとまりだけ。全メンバーがマウントしていたデータストア（候補）",
+    )
+    relations_observed_at: datetime | None = Field(
+        default=None,
+        description="クラスタの関係の観測の時刻（前の観測が分かったメンバーの、first_utc 以前の最後の観測のうち最も古いもの）。"
+        "クラスタでまとめたときだけ。全メンバーの前の観測が保持期間の境目で消えていると None",
+    )
+    relations_status: Literal["ok", "stale"] | None = Field(
+        default=None,
+        description="メンバーの first_utc から直前の観測までの間が同期の間隔の 2 倍を超えたメンバーがいれば stale。"
+        "観測の時刻が分からないメンバーがいるときも stale。デバイスでまとめたときは None",
+    )
+    relations_unobserved_hosts: int | None = Field(
+        default=None, ge=0,
+        description="前の観測が保持期間の境目で消えていて、観測の時刻が分からないホストの数。クラスタでまとめたときだけ",
+    )
+
+
+class IncidentTimelineDetectedPatternDetectionRow(BaseModel):
+    kind: Literal["detection"] = "detection"
+    detection: IncidentTimelineDetectedPattern
+
+
+class IncidentTimelineDetectedPatternGroupRow(BaseModel):
+    kind: Literal["group"] = "group"
+    group: IncidentTimelineDetectedPatternGroup
+
+
+IncidentTimelineDetectedPatternRow = Annotated[
+    IncidentTimelineDetectedPatternDetectionRow | IncidentTimelineDetectedPatternGroupRow,
+    Field(discriminator="kind"),
+]
+
+
 class IncidentTimelineConfigChange(BaseModel):
     """関連するイベントとタスクをまとめた構成変更。"""
 
@@ -345,6 +421,17 @@ class IncidentTimelineHighlights(BaseModel):
     )
     detected_patterns: list[IncidentTimelineDetectedPattern] = Field(default_factory=list)
     detected_patterns_total: int = 0
+    detected_pattern_rows: list[IncidentTimelineDetectedPatternRow] | None = Field(
+        default=None,
+        description=(
+            "単独の検知とまとまり（Issue #573）を 1 行ずつ並べた先頭 20 件。レベルの高い順、行の最後の時刻の新しい順。"
+            "None はまとめていない（イベントを取得していない、またはこの項目より前に保存した結果）。"
+            "空の配列はまとめた結果が 0 件"
+        ),
+    )
+    detected_pattern_rows_total: int | None = Field(
+        default=None, description="単独の検知とまとまりの数の合計。None の意味は detected_pattern_rows と同じ",
+    )
     omitted_patterns: list[str] = Field(default_factory=list)
     config_changes: list[IncidentTimelineConfigChange] | None = None
     config_changes_total: int = 0

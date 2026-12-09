@@ -111,6 +111,55 @@ export const timelineDetectedPatternSchema = z.object({
 })
 export type TimelineDetectedPattern = z.infer<typeof timelineDetectedPatternSchema>
 
+/** 全メンバーがマウントしていたデータストア。原因ではなく候補（Issue #573 の PR B2）。4 件以上なら items は空。 */
+export const timelineCandidateDatastoresSchema = z.object({
+  total: z.number().int().min(0),
+  items: z.array(z.object({ moid: z.string(), name: z.string() })).default([]),
+})
+export type TimelineCandidateDatastores = z.infer<typeof timelineCandidateDatastoresSchema>
+
+/** まとまりの共通の対象（Issue #573）。デバイス（PR B1）かクラスタ（PR B2）。 */
+export const timelineDetectedPatternScopeSchema = z.object({
+  kind: z.enum(['cluster', 'device']),
+  moid: z.string().nullish(),
+  name: z.string().nullish(),
+  device_id: z.string().nullish(),
+})
+export type TimelineDetectedPatternScope = z.infer<typeof timelineDetectedPatternScopeSchema>
+
+/** 同じパターンの、2 台以上のホストの検知を、共通の対象でまとめたもの。 */
+export const timelineDetectedPatternGroupSchema = z.object({
+  group_id: z.string(),
+  pattern_id: z.string(),
+  title: z.string(),
+  description: z.string(),
+  level: eventPatternLevelSchema,
+  vcenter_id: z.string(),
+  vcenter_name: z.string().nullish(),
+  scope: timelineDetectedPatternScopeSchema,
+  host_count: z.number().int().min(0),
+  first_utc: z.string(),
+  last_utc: z.string(),
+  event_count: z.number().int().min(0),
+  // 件数の上限はサーバーが決める。ここで固く検証すると、上限を変えたときに応答全体を読めなくなる。
+  members: z.array(timelineDetectedPatternSchema),
+  members_total: z.number().int().min(0),
+  // 以下は PR B2（クラスタでのまとめ）。B1 の応答や保存済みの結果には無いので、省略と null を受ける。
+  candidate_datastores: timelineCandidateDatastoresSchema.nullish(),
+  relations_observed_at: z.string().nullish(),
+  // 'ok' か 'stale'。値が増えても応答全体を読めなくならないよう、文字列で受ける。
+  relations_status: z.string().nullish(),
+  // 観測の時刻が分からない（保持期間の境目で消えた）ホストの数。
+  relations_unobserved_hosts: z.number().int().min(0).nullish(),
+})
+export type TimelineDetectedPatternGroup = z.infer<typeof timelineDetectedPatternGroupSchema>
+
+export const timelineDetectedPatternRowSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('detection'), detection: timelineDetectedPatternSchema }),
+  z.object({ kind: z.literal('group'), group: timelineDetectedPatternGroupSchema }),
+])
+export type TimelineDetectedPatternRow = z.infer<typeof timelineDetectedPatternRowSchema>
+
 export const timelineConfigChangeSchema = z.object({
   kind: z.string(),
   label: z.string(),
@@ -201,6 +250,10 @@ export const timelineHighlightsSchema = z.object({
   new_log_patterns_out_of_retention: z.boolean().default(false),
   detected_patterns: z.array(timelineDetectedPatternSchema).default([]),
   detected_patterns_total: z.number().int().min(0).default(0),
+  // 単独の検知とまとまりの行（Issue #573）。項目が無い（保存済みの古い結果）か null（イベントを取得していない）ときは、
+  // 空の配列（まとめた結果が 0 件）と区別し、画面は detected_patterns からカードを作る。
+  detected_pattern_rows: z.array(timelineDetectedPatternRowSchema).nullish(),
+  detected_pattern_rows_total: z.number().int().min(0).nullish(),
   omitted_patterns: z.array(z.string()).default([]),
   config_changes: z.array(timelineConfigChangeSchema).nullable().optional(),
   config_changes_total: z.number().int().min(0).default(0),
