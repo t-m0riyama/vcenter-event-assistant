@@ -100,11 +100,14 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
    * タイムラインで読み込んでいる期間・vCenter・対象を写して読み込む（Issue #549）。ほかの絞り込みは残す。
    * - 期間: タイムラインは終わりを含まない（`< to`）が、イベントの API は含む（`<= to`）ので、終わりは 1ms 前にする。
    *   相関リンクと同じく秒まで保つ（欄は分単位の壁時計）。同じ条件でも読み直す。
-   * - 対象: 「タイムラインと同じ条件にする」。名前があれば名前の部分一致で写す（moid で絞ったタイムラインとは
-   *   件数がずれうるので、そう知らせる）。名前が無い（moid だけ）・対象が無いときは対象の欄を空にする。
+   * - 対象: 「タイムラインと同じ条件にする」。vCenter と moid があれば moid で写す（主な対象と関連する対象。
+   *   タイムラインと同じ条件。Issue #553 の PR D で一覧も moid で絞れるようになった）。このとき一覧の API は終わりを
+   *   含まない（``[from, to)``）ので、終わりは 1ms 前にせずそのまま渡す。moid が無く名前があれば名前の部分一致で写す
+   *   （件数がずれうるので、そう知らせる）。対象が無いときは対象の欄を空にする。
    */
   const applyTimelineCondition = useCallback((condition: SharedTimelineCondition): TimelineCopyResult => {
-    const to = timelineEndInclusive(condition.to)
+    const moid = condition.vcenterId && condition.entityMoid ? condition.entityMoid : ''
+    const to = moid ? condition.to : timelineEndInclusive(condition.to)
     const link = { vcenterId: condition.vcenterId, from: condition.from, to }
     setLinkedRange(link)
     setLinkNonce((n) => n + 1)
@@ -114,9 +117,12 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
     const copied = ['期間', 'vCenter']
     const notCopied: string[] = []
     const notes: string[] = []
-    setFilterEntity(condition.entity)
-    setFilterEntityMoid('')
-    if (condition.entity) {
+    setFilterEntity(moid ? '' : condition.entity)
+    setFilterEntityMoid(moid)
+    if (moid) {
+      copied.push('対象')
+      notes.push(`対象は moid（${moid}）で一致するもの（関連する対象を含む。タイムラインと同じ）`)
+    } else if (condition.entity) {
       copied.push('対象')
       notes.push(`対象は名前に「${timelineEntityLabel(condition)}」を含むもの（似た名前も含む）`)
     } else {
@@ -131,6 +137,7 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
           ...link,
           minScore: /^\d+$/.test(minScore) ? minScore : undefined,
           eventType: filterEventType.trim() || undefined,
+          entityMoid: moid || undefined,
         })
         : '#/events')
     }
