@@ -245,6 +245,8 @@ _FS_UUID = "5f3a1c2e-8b7d4e6f-1a2b-001122334455"
         ("Device vml.0200000000 has entered the All Paths Down state.", "Device naa.a1 has entered the All Paths Down Timeout state.", None),
         ("Device mpx.vmhba32:C0:T0:L0 has entered the All Paths Down state.", "Device naa.a1 has entered the All Paths Down Timeout state.", None),
         (f"Device or filesystem with identifier {_FS_UUID} has entered the All Paths Down state.", "Device naa.a1 has entered the All Paths Down Timeout state.", None),
+        # デバイスも UUID も名指ししない本文と naa.a1 の本文なら、naa.a1 を使う。
+        ("All paths are down.", "Device naa.a1 has entered the All Paths Down Timeout state.", "naa.a1"),
     ],
 )
 def test_apd_detection_keeps_the_device_id_only_for_grouping(start, timeout, expected):
