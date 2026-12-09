@@ -50,6 +50,17 @@ ALLOWED = {
     "services.storage_mounts",
     "services.storage_paths",
     "settings",
+    "services.event_patterns.group_relations",
+}
+# 守る側の入口から届いてよい、対応の表を読むモジュール（決めた理由つき）。名前の照合からも外す。
+# - group_relations（Issue #573 の PR G）: 検知の時点の対応の表で、デバイスがローカルか共有かを決め、共有なら
+#   データストアの moid と名前を返す。調整役の決定（2026-12-10、計画書 docs/plans/2026-12-09-detection-grouping.md の
+#   6 章の PR G の項）で、分類は通知の「ローカルのデバイス n 件」とまとめ方に使ってよく、データストアの名前は
+#   タイムラインのカードにだけ出す。名前が通知（件名・本文・JSON）と調査資料の出力（Markdown・ZIP、保存した
+#   スナップショットからも）に入らないことは、tests/services/alerting/test_event_pattern_grouping_eval.py と
+#   tests/test_event_patterns_api.py で固定している。要素（デバイス ID）と NFS の接続先は返さない。
+VETTED_READERS = {
+    "services.event_patterns.group_relations",
 }
 # 表を読み書きするモジュール。守る側の入口から import でたどり着いてはいけない。
 READERS = {
@@ -161,7 +172,8 @@ def violations(entries: list[str], sources: dict[str, tuple[bool, str]]) -> list
     found += [
         f"reference: {chain(name)}"
         for name in seen
-        if name not in DEFINITIONS and name not in READERS and references(sources[name][1])
+        if name not in DEFINITIONS and name not in READERS and name not in VETTED_READERS
+        and references(sources[name][1])
     ]
     return sorted(found)
 
