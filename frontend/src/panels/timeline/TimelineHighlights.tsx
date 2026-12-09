@@ -1,5 +1,7 @@
-import { useId, useRef, type KeyboardEvent, type ReactNode } from 'react'
-import type { TimelineConfigChange, TimelineDetectedPattern, TimelineHighlights as Highlights, TimelineViewItem } from '../../api/schemas'
+import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import type {
+  TimelineConfigChange, TimelineDetectedPattern, TimelineDetectedPatternGroup, TimelineHighlights as Highlights, TimelineViewItem,
+} from '../../api/schemas'
 import type { AlarmClueConditions } from '../../api/schemas/incidentTimelineAlarmClues'
 import type { TimelineNewLogPattern } from '../../api/schemas/logPatterns'
 import { BaselineCards, baselineSummaryParts } from './TimelineBaselineCards'
@@ -11,7 +13,7 @@ import { buildTimelineHash, DEFAULT_TIMELINE_CONDITIONS, type TimelineConditions
 import { logSeverityForRank } from '../logs/logSeverity'
 import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
 import { chronologicalClues } from './clueTimeline'
-import { summarizeDetectedPatterns } from './clueSummary'
+import { detectedPatternRows, summarizeDetectedPatterns } from './clueSummary'
 import { ClueRowActions } from './ClueRowActions'
 import { clueFocusProps, type ClueActions, type ClueTab } from './clueLinks'
 import { RelatedEntityMark } from './RelatedEntityMark'
@@ -240,6 +242,88 @@ function DetectedPatternItem({ pattern, timeZone, onSetAnchor, clueActions }: {
           describedBy={deviceLabel ? descriptionIds : undefined}
           selectionSummary={selectionSummary}
         />
+      </div>
+    </li>
+  )
+}
+
+/** まとまりの開閉の状態の鍵。group_id は first_utc で変わるので使わない（Issue #573 の計画書 3.7）。 */
+function patternGroupKey(group: TimelineDetectedPatternGroup): string {
+  const { scope } = group
+  return JSON.stringify([group.vcenter_id, group.pattern_id, scope.kind, scope.kind === 'device' ? scope.device_id : scope.moid])
+}
+
+function patternGroupScopeLabel(group: TimelineDetectedPatternGroup): string {
+  const { scope } = group
+  const target = scope.kind === 'device'
+    ? `デバイス ${scope.device_id ?? '不明'}`
+    : `クラスタ ${scope.name || scope.moid || '不明'}`
+  return `${target} のホスト ${group.host_count} 台`
+}
+
+function DetectedPatternGroupItem({ group, open, onToggle, timeZone, onSetAnchor, clueActions }: {
+  group: TimelineDetectedPatternGroup
+  open: boolean
+  onToggle: (open: boolean) => void
+  timeZone: string
+  onSetAnchor: Props['onSetAnchor']
+  clueActions: ClueActions
+}) {
+  const id = useId()
+  const titleId = `${id}-title`
+  const scopeId = `${id}-scope`
+  const sameTime = parseApiUtcInstantMs(group.first_utc) === parseApiUtcInstantMs(group.last_utc)
+  const firstTime = formatIsoInTimeZone(group.first_utc, timeZone)
+  const time = sameTime ? firstTime : `${firstTime} ～ ${formatIsoInTimeZone(group.last_utc, timeZone)}`
+  const describedBy = `${titleId} ${scopeId}`
+  return (
+    <li className="timeline-highlights__pattern-group">
+      <div role="group" aria-labelledby={describedBy}>
+        <p>
+          <strong id={titleId}>{group.title}</strong>{' '}
+          <span className={LEVEL_BADGE_CLASS[group.level]}>{LEVEL_LABELS[group.level]}</span>
+        </p>
+        <p className="timeline-highlights__meta">
+          <span id={scopeId}>{patternGroupScopeLabel(group)}</span>
+          {group.vcenter_name ? <>・<span>{group.vcenter_name}</span></> : null}
+          ・<span>{`${group.event_count} 件`}</span>
+        </p>
+        <p className="timeline-highlights__meta">{time}</p>
+        <details>
+          <summary aria-describedby={describedBy}>説明</summary>
+          <p className="timeline-highlights__meta">{group.description}</p>
+        </details>
+        <div className="timeline-highlights__actions">
+          <button
+            type="button"
+            className="btn btn--gray timeline-highlights__link"
+            aria-describedby={describedBy}
+            onClick={() => onSetAnchor(group.first_utc)}
+          >
+            ここを起点にする
+          </button>
+        </div>
+        <details
+          className="timeline-highlights__pattern-members"
+          open={open}
+          onToggle={(event) => onToggle(event.currentTarget.open)}
+        >
+          <summary aria-describedby={describedBy}>ホストごとの検知（{group.members_total} 件）</summary>
+          <ul>
+            {group.members.map((member) => (
+              <DetectedPatternItem
+                key={JSON.stringify([member.entity_moid, member.device_id, member.first_utc, member.event_ids[0] ?? member.last_utc])}
+                pattern={member}
+                clueActions={clueActions}
+                timeZone={timeZone}
+                onSetAnchor={onSetAnchor}
+              />
+            ))}
+          </ul>
+          {group.members_total > group.members.length && (
+            <p className="hint">全 {group.members_total} 件のうち {group.members.length} 件を表示しています</p>
+          )}
+        </details>
       </div>
     </li>
   )
@@ -484,6 +568,8 @@ export function TimelineHighlights({
   const headingId = useId()
   const tabId = useId()
   const tabButtons = useRef<(HTMLButtonElement | null)[]>([])
+  // まとまりの「ホストごとの検知」の開閉。タブの切り替えで中身が外れても、更新で group_id が変わっても保つ。
+  const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(() => new Set())
   // 対象名がない取得では、ログ関連の集計に返った空配列を判定済みの 0 件として扱えない。
   const highlights = logsNotCollected ? {
     ...resultHighlights,
@@ -496,17 +582,25 @@ export function TimelineHighlights({
   const first = highlights.first_signal ?? null
   const top = highlights.top_entities
   const fresh = highlights.new_event_types
-  const patterns = highlights.detected_patterns
+  // まとまりを 1 行とした一覧（Issue #573）。行の項目が無い古い結果では、今の検知を 1 件ずつの行にする。
+  const { rows: patternRows } = detectedPatternRows(highlights)
   const omitted = highlights.omitted_patterns
   const {
     total: patternTotal, count: patternCount, evaluated: patternsEvaluated, noSavedRecord: noSavedPatterns,
   } = summarizeDetectedPatterns(highlights, { includesEvents, showingSaved })
-  const remaining = patternTotal - patterns.length
+  const remaining = patternTotal - patternRows.length
+  const toggleGroup = (key: string, open: boolean) => setOpenGroups((current) => {
+    if (current.has(key) === open) return current
+    const next = new Set(current)
+    if (open) next.add(key)
+    else next.delete(key)
+    return next
+  })
   const showLogPatterns = !logsNotCollected
     && (includesLogs || highlights.log_patterns_backfill_pending || highlights.new_log_patterns !== null)
   const showConfigChanges = includesEvents && !onOpenTargetChanges
   const showBaseline = highlights.baseline_status != null || showingSaved
-  const showGrouped = patterns.length > 0 || showConfigChanges || showLogPatterns || showBaseline
+  const showGrouped = patternRows.length > 0 || showConfigChanges || showLogPatterns || showBaseline
   const showEmptyNotice = noItems || (!showGrouped && !onOpenTargetChanges && !first && top.length === 0 && fresh.length === 0 && omitted.length === 0)
   const logPatternsEvaluated = !highlights.log_patterns_backfill_pending && highlights.new_log_patterns !== null
   const logPatternTotal = logPatternsEvaluated ? resultCount(highlights.new_log_patterns, highlights.new_log_patterns_total) : 0
@@ -605,22 +699,39 @@ export function TimelineHighlights({
         ) : hasCollectedSources && highlights.first_signal === null && (
           <p className="hint">取得できた範囲を判定しましたが、最初の兆候はありません。</p>
         )}
-        {patterns.length > 0 ? (
+        {patternRows.length > 0 ? (
           <section className="timeline-highlights__card timeline-highlights__grouped" aria-labelledby={headingId}>
             <h4 id={headingId}>検知した障害パターン</h4>
             <ul>
-              {patterns.map((pattern) => (
-                <DetectedPatternItem
-                  key={JSON.stringify([
-                    pattern.pattern_id, pattern.vcenter_id, pattern.entity_moid, pattern.first_utc,
-                    pattern.event_ids[0] ?? pattern.last_utc,
-                  ])}
-                  pattern={pattern}
-                  clueActions={clueActions}
-                  timeZone={timeZone}
-                  onSetAnchor={onSetAnchor}
-                />
-              ))}
+              {patternRows.map((row) => {
+                if (row.kind === 'group') {
+                  const key = patternGroupKey(row.group)
+                  return (
+                    <DetectedPatternGroupItem
+                      key={row.group.group_id}
+                      group={row.group}
+                      open={openGroups.has(key)}
+                      onToggle={(open) => toggleGroup(key, open)}
+                      clueActions={clueActions}
+                      timeZone={timeZone}
+                      onSetAnchor={onSetAnchor}
+                    />
+                  )
+                }
+                const pattern = row.detection
+                return (
+                  <DetectedPatternItem
+                    key={JSON.stringify([
+                      pattern.pattern_id, pattern.vcenter_id, pattern.entity_moid, pattern.first_utc,
+                      pattern.event_ids[0] ?? pattern.last_utc,
+                    ])}
+                    pattern={pattern}
+                    clueActions={clueActions}
+                    timeZone={timeZone}
+                    onSetAnchor={onSetAnchor}
+                  />
+                )
+              })}
             </ul>
             {remaining > 0 ? <p className="hint">ほかに {remaining} 件</p> : null}
           </section>

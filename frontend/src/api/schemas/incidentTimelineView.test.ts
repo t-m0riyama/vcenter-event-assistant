@@ -118,6 +118,50 @@ describe('incidentTimelineViewResponseSchema', () => {
     expect(parsed.highlights.detected_patterns[0]).toMatchObject({ subject: null, device_id: null })
   })
 
+  // Issue #573: 行の項目が無い（保存済みの古い結果）・null（イベントを取得していない）を、空の配列（0 件）と区別する。
+  it.each([
+    ['項目が無い', {}],
+    ['null の', { detected_pattern_rows: null, detected_pattern_rows_total: null }],
+  ])('検知の行が%sときは null のまま読む', (_, rows) => {
+    const parsed = incidentTimelineViewResponseSchema.parse({ ...VIEW_RESPONSE_EXAMPLE, highlights: rows })
+    expect(parsed.highlights.detected_pattern_rows ?? null).toBeNull()
+    expect(parsed.highlights.detected_pattern_rows_total ?? null).toBeNull()
+  })
+
+  it('単独の検知とまとまりの行を読み、空の配列は空のまま保つ', () => {
+    const detection = {
+      pattern_id: 'pdl', title: 'PDL', description: '', level: 'critical', vcenter_id: 'vc-1',
+      entity_moid: 'host-1', first_utc: '2026-03-22T00:00:00Z', last_utc: '2026-03-22T00:00:00Z',
+      event_count: 1, event_ids: [1], subject: 'device', device_id: 'naa.1',
+    }
+    const parsed = incidentTimelineViewResponseSchema.parse({
+      ...VIEW_RESPONSE_EXAMPLE,
+      highlights: {
+        detected_pattern_rows: [
+          { kind: 'detection', detection },
+          { kind: 'group', group: {
+            group_id: '0123456789abcdef', pattern_id: 'pdl', title: 'PDL', description: '', level: 'critical',
+            vcenter_id: 'vc-1', vcenter_name: 'vc', scope: { kind: 'device', moid: null, name: null, device_id: 'naa.1' },
+            host_count: 2, first_utc: '2026-03-22T00:00:00Z', last_utc: '2026-03-22T00:01:00Z', event_count: 2,
+            members: [detection, { ...detection, entity_moid: 'host-2' }], members_total: 2,
+          } },
+        ],
+        detected_pattern_rows_total: 2,
+      },
+    })
+    const [single, group] = parsed.highlights.detected_pattern_rows ?? []
+    expect(single).toMatchObject({ kind: 'detection', detection: { entity_moid: 'host-1' } })
+    expect(group).toMatchObject({ kind: 'group', group: { host_count: 2, scope: { kind: 'device', device_id: 'naa.1' } } })
+    const empty = incidentTimelineViewResponseSchema.parse({
+      ...VIEW_RESPONSE_EXAMPLE, highlights: { detected_pattern_rows: [], detected_pattern_rows_total: 0 },
+    })
+    expect(empty.highlights.detected_pattern_rows).toEqual([])
+    expect(empty.highlights.detected_pattern_rows_total).toBe(0)
+    expect(() => incidentTimelineViewResponseSchema.parse({
+      ...VIEW_RESPONSE_EXAMPLE, highlights: { detected_pattern_rows: [{ kind: 'unknown' }] },
+    })).toThrow()
+  })
+
   it('パターン一覧でデバイスの発生を読める', () => {
     const [pattern] = eventPatternsResponseSchema.parse([{
       id: 'pdl',
