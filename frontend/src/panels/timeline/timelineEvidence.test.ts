@@ -46,6 +46,15 @@ describe('timelineGroupLinkSource（Issue #573 の PR D）', () => {
     expect(link?.notice).toBe('ホスト 60 台のうち、先頭の 2 台分（それぞれ最初のイベント）を追加します')
   })
 
+  it('ホストの最初のメンバーに ID が無ければ、同じホストのあとのメンバーの ID を使う（Issue #573 の PR D のレビュー）', () => {
+    const link = timelineGroupLinkSource(group([member('host-1', [], 1), member('host-2', [21], 2), member('host-1', [13], 3)], 2))
+    expect(link?.source.items).toEqual([
+      { id: 21, occurred_from: '2026-03-22T00:02:00Z', occurred_to: '2026-03-22T00:02:00Z' },
+      { id: 13, occurred_from: '2026-03-22T00:03:00Z', occurred_to: '2026-03-22T00:03:00Z' },
+    ])
+    expect(link?.notice).toBe('ホスト 2 台の、それぞれ最初のイベントを 1 件ずつ追加します')
+  })
+
   it('イベント ID の無いメンバーしかなければ追加の操作を出さない', () => {
     expect(timelineGroupLinkSource(group([member('host-1', []), member('host-2', [])], 2))).toBeNull()
   })

@@ -9312,6 +9312,27 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
           `障害パターン「PDL」・デバイス naa.600a のホスト 2 台・vc-pattern・${at}・4 件・先頭イベント ID 31、32`,
         )
       })
+
+      it('裏付けの候補は、カードと同じ行の順に並べる（まとまりを先にしない）', async () => {
+        setup()
+        renderTimeline()
+        const data = groupResult(members, 2)
+        const single = { ...DETECTED_PATTERN, event_ids: [41], event_count: 1 }
+        const rows = data.highlights.detected_pattern_rows
+        await answer(0, { ...data, highlights: {
+          ...data.highlights,
+          detected_patterns: [single, ...members], detected_patterns_total: 4,
+          detected_pattern_rows: [{ kind: 'detection', detection: single }, ...rows], detected_pattern_rows_total: 2,
+        } })
+        const list = within(screen.getByRole('list', { name: '裏付けとして追加する候補' }))
+        expect(list.getAllByRole('checkbox').map((box) => box.getAttribute('aria-label') ?? box.closest('label')?.textContent ?? ''))
+          .toEqual([
+            expect.stringMatching(new RegExp(`^障害パターン「${DETECTED_PATTERN.title}」・esx-pattern`)),
+            expect.stringMatching(/^障害パターン「PDL」・デバイス naa\.600a/),
+            expect.stringMatching(/^構成変更/),
+            expect.stringMatching(/^最初の兆候/),
+          ])
+      })
     })
 
     it('まとめた行は先頭の 1 件とその発生時刻を送る', async () => {

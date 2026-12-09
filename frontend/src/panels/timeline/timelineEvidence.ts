@@ -44,9 +44,10 @@ export function timelineGroupLinkSource(group: TimelineDetectedPatternGroup) {
   const items: { id: number; occurred_from: string; occurred_to: string }[] = []
   for (const member of group.members) {
     if (seen.has(member.entity_moid)) continue
-    seen.add(member.entity_moid)
     const id = member.event_ids[0]
+    // ID の無いメンバーではホストを使ったことにしない（同じホストのあとのメンバーの ID を使う）。
     if (id === undefined) continue
+    seen.add(member.entity_moid)
     items.push({ id, occurred_from: member.first_utc, occurred_to: member.last_utc })
     if (items.length >= GROUP_LINK_HOSTS_LIMIT) break
   }
