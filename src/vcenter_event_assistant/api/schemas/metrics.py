@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from vcenter_event_assistant.api.schemas.base import UtcDateTime, _normalize_to_utc
 
@@ -71,3 +71,6 @@ class MetricBaselineResponse(BaseModel):
     enabled: bool
     weeks: int
     points: list[MetricBaselinePoint]
+    # 指標が集計の対象（``BASELINE_METRIC_KEYS``）か（Issue #553 の PR E、計画書 6.4）。対象外と、記録が数週に
+    # 満たないことを見分ける。対象のときは出さない（項目を足す前と同じ形。読む側は、無ければ真とみなす）
+    aggregated: bool = Field(default=True, exclude_if=lambda value: value is True)

@@ -13,6 +13,7 @@ from vcenter_event_assistant.auth.timeutil import as_utc
 from vcenter_event_assistant.db.models import HourlyMetricStat, MetricSeries
 from vcenter_event_assistant.services.baseline.hours import HOUR, hour_starts
 from vcenter_event_assistant.services.baseline.judge import make_band, metric_uses_max, shift_weeks
+from vcenter_event_assistant.services.baseline.rollup import metric_key_is_aggregated
 from vcenter_event_assistant.services.digest.digest_timezone import resolve_digest_timezone
 from vcenter_event_assistant.settings import Settings
 
@@ -35,8 +36,12 @@ async def metric_baseline_band(
     時間帯の値は、タイムラインの判定と同じく平均（``_total`` は最大）。
     """
     weeks = settings.baseline_weeks
+    aggregated = metric_key_is_aggregated(settings, metric_key)
     if not settings.baseline_enabled:
-        return MetricBaselineResponse(enabled=False, weeks=weeks, points=[])
+        return MetricBaselineResponse(enabled=False, weeks=weeks, points=[], aggregated=aggregated)
+    if not aggregated:
+        # 集計していない指標の帯は作らない（設定を変える前の集計が残っていても使わない）
+        return MetricBaselineResponse(enabled=True, weeks=weeks, points=[], aggregated=False)
     series_id = await session.scalar(select(MetricSeries.id).where(
         MetricSeries.vcenter_id == vcenter_id,
         MetricSeries.entity_moid == entity_moid,
