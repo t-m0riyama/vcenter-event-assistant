@@ -390,6 +390,19 @@ it('通知から作るときに件名を下書きし、通知の発生時刻を�
   expect(apiPost).toHaveBeenCalledWith('/api/incidents', { title: 'CPU — demo-esxi', alerts: [{ id: 42, occurred_at: AT }] })
 })
 
+it('共通の対象の鍵の通知から作るときは、件名に共通の対象の表記を使う（鍵をそのまま出さない）', async () => {
+  vi.mocked(apiGet).mockResolvedValue({ total: 1, items: [{
+    ...base, id: 43, occurred_at: AT, rule_type: 'event_pattern',
+    context_key: '00000000-0000-4000-8000-000000000001:@cluster/domain-c1:pdl', entity_moid: null, entity_name: null,
+    scope_kind: 'cluster', scope_value: 'domain-c1', scope_name: 'クラスタ cl-01',
+    delivery_status: 'succeeded', attempt_count: 1,
+  }] })
+  show()
+  fireEvent.click(await screen.findByRole('button', { name: 'インシデントを作る' }))
+  const dialog = within(screen.getByRole('dialog', { name: 'インシデントを作る' }))
+  expect(dialog.getByRole('textbox', { name: '件名' })).toHaveValue('CPU — クラスタ cl-01')
+})
+
 
 it('定期更新で送信元の行が消えても、ダイアログと送信結果が残る', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
