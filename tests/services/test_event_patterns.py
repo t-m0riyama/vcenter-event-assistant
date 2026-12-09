@@ -301,6 +301,11 @@ _ONE_BODY_CASES = [
     (f"Device naa.600a0001 or filesystem with identifier {_FS_UUID} has entered the All Paths Down state.", None),
     ("Device naa.600a0001 (naa.600A0001) has entered the All Paths Down state.", "naa.600a0001"),
     ("Device naa.600a0001 on path vmhba1:C0:T0:L0 has entered the All Paths Down state.", "naa.600a0001"),
+    # 定型の文言「Device or filesystem with identifier [...]」でも、角括弧の中が共有の ID なら使う
+    # （tests/test_probe_event_types.py の実際の書式。PR #630 の Codex の 2 つ目の指摘）。
+    ("Device or filesystem with identifier [naa.600a0001] has entered the All Paths Down state.", "naa.600a0001"),
+    (f"Device or filesystem with identifier [{_FS_UUID}] has entered the All Paths Down state.", None),
+    ("Device or filesystem with identifier [t10.ATA_____DISK1] has entered the All Paths Down state.", None),
 ]
 
 
