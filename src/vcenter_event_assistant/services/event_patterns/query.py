@@ -11,7 +11,12 @@ from vcenter_event_assistant.api.datetime_utils import to_utc
 from vcenter_event_assistant.db.models import EventEntity, EventRecord
 from vcenter_event_assistant.db.sqlite_hints import indexed_by
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS, EventPattern
-from vcenter_event_assistant.services.event_patterns.detection import PatternDetection, PatternEvent, detect_pattern
+from vcenter_event_assistant.services.event_patterns.detection import (
+    PatternDetection,
+    PatternEvent,
+    detect_pattern,
+    reads_device_id,
+)
 
 PATTERN_ROW_LIMIT = 10_000
 _EVENT_TYPE_TIME_INDEX = "ix_events_event_type_occurred_at"
@@ -45,8 +50,12 @@ def _pattern_rows_statement(
         EventEntity.entity_name,
         EventEntity.entity_type,
     )
+    # PDL は本文と引数からデバイスを取る。APD は、まとめに使うデバイス ID を本文だけから取る（Issue #573 の
+    # PR C）。引数（JSON の列）は読まない。読む行は変わらない。
     if pattern.subject is not None:
         columns = columns.add_columns(EventRecord.message, EventRecord.arguments)
+    elif reads_device_id(pattern):
+        columns = columns.add_columns(EventRecord.message)
     stmt = (
         columns.select_from(EventRecord)
         .join(EventEntity, EventEntity.event_id == EventRecord.id)

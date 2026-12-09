@@ -16,24 +16,44 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from threading import Thread
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, case, func, insert, select, update
+from sqlalchemy import and_, case, func, insert, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vcenter_event_assistant.auth.timeutil import as_utc
+from vcenter_event_assistant.api.schemas.inventory import (
+    DeviceDatastoreStatus,
+    DeviceLookupDatastore,
+    DeviceLookupResponse,
+    DeviceLookupVm,
+    DeviceLookupVms,
+    DeviceVmStatus,
+)
+from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
 from vcenter_event_assistant.collectors.storage_mapping import (
     StorageMappingRead,
+    _fit_element,
+    disk_device,
     read_storage_mapping,
 )
 from vcenter_event_assistant.db.models import (
     InventoryDatastoreDevice,
     InventoryEntityState,
+    InventoryObject,
     InventoryStorageSyncState,
+    InventorySyncState,
     VCenter,
+)
+from vcenter_event_assistant.device_ids import DEVICE_ID_PATTERN
+from vcenter_event_assistant.services.inventory_impact import (
+    name_order,
+    related_moids,
+    relations_observed_before,
+    relations_recorded_since,
+    relations_stale_after,
 )
 from vcenter_event_assistant.mocks.mock_inventory import mock_storage_mapping
 from vcenter_event_assistant.services import inventory, storage_jobs
@@ -442,3 +462,217 @@ async def mapping_summary(session: AsyncSession, vcenter_id: UUID) -> dict[str, 
         "nfs_rows": int(nfs_rows or 0),
         "nfs_value_keys": sorted(keys),
     }
+
+
+# --- PDL の照会（PR D、計画書 2.4） -------------------------------------------------
+
+# 1 回の照会で返す VM の上限（共有のデータストアには VM が多い）。total は上限で切る前の数。
+LOOKUP_VM_LIMIT = 200
+
+
+def lookup_device_id(raw: str) -> str:
+    """検知のデバイス ID を、保存と同じ規則（末尾の区画の番号を外し、小文字にする）でならす。"""
+    device_id, _ = disk_device(raw)
+    return (device_id or raw).lower()
+
+
+def valid_lookup_host_moid(host_moid: str) -> bool:
+    """照会のホストの moid。``/`` を含むと、修飾つきの要素の区切りと区別できない。"""
+    return "/" not in host_moid
+
+
+def _open_at(at: datetime) -> Any:
+    devices = InventoryDatastoreDevice
+    return and_(devices.valid_from <= at, or_(devices.valid_to.is_(None), devices.valid_to > at))
+
+
+async def _datastores_at(
+    session: AsyncSession, vcenter_id: UUID, at: datetime, candidates: dict[str, str]
+) -> list[DeviceLookupDatastore]:
+    devices = InventoryDatastoreDevice
+    name = func.coalesce(func.nullif(devices.datastore_name, ""), func.nullif(InventoryObject.name, ""))
+    rows = (
+        await session.execute(
+            select(devices.datastore_moid, name, devices.device_element, devices.valid_from, devices.valid_to)
+            .outerjoin(
+                InventoryObject,
+                and_(InventoryObject.vcenter_id == vcenter_id, InventoryObject.moid == devices.datastore_moid),
+            )
+            .where(devices.vcenter_id == vcenter_id, devices.device_element.in_(candidates), _open_at(at))
+            .order_by(devices.datastore_moid, devices.device_element)
+        )
+    ).all()
+    return [
+        DeviceLookupDatastore(
+            moid=moid,
+            name=ds_name,
+            scope="shared" if candidates[element] == "shared" else "local",
+            valid_from=as_utc(valid_from),
+            valid_to=as_utc(valid_to) if valid_to is not None else None,
+        )
+        for moid, ds_name, element, valid_from, valid_to in rows
+    ]
+
+
+async def _qualified_only(session: AsyncSession, vcenter_id: UUID, at: datetime, device_id: str) -> bool:
+    # 末尾一致は索引を使えないが、ホストを渡さない照会で、修飾なしに当たらなかったときだけ行う。
+    # 「_」「%」を含む ID（t10. など）がワイルドカードに当たらないよう、エスケープする。
+    devices = InventoryDatastoreDevice
+    hit = await session.scalar(
+        select(devices.id)
+        .where(
+            devices.vcenter_id == vcenter_id,
+            devices.device_element.endswith(f"/{device_id}", autoescape=True),
+            _open_at(at),
+        )
+        .limit(1)
+    )
+    return hit is not None
+
+
+async def _vms_at(
+    session: AsyncSession,
+    vcenter_id: UUID,
+    at: datetime,
+    candidates: dict[str, str],
+    host_moid: str | None,
+) -> DeviceLookupVms:
+    devices = InventoryDatastoreDevice
+    datastores = select(devices.datastore_moid).where(
+        devices.vcenter_id == vcenter_id, devices.device_element.in_(candidates), _open_at(at)
+    )
+    on_datastores = related_moids(vcenter_id, at, datastores, ("vm_datastore", "child")).subquery()
+    moid = on_datastores.c.child_moid
+    query = select(moid).distinct()
+    if host_moid is not None:
+        # 8 章の 7: ホストを渡したら、同じ時点でそのホストにいる VM に絞る。
+        on_host = related_moids(vcenter_id, at, host_moid, ("vm_host", "child")).subquery()
+        query = query.where(moid.in_(select(on_host.c.child_moid)))
+    vms = query.subquery()
+    name = func.nullif(InventoryObject.name, "")
+    rows = (
+        await session.execute(
+            select(vms.c.child_moid, name, func.count().over())
+            .select_from(vms)
+            .outerjoin(
+                InventoryObject,
+                and_(InventoryObject.vcenter_id == vcenter_id, InventoryObject.moid == vms.c.child_moid),
+            )
+            # 影響範囲の一覧と同じ並べ方（照合順序を固定し、小文字の名前・名前・moid）。
+            .order_by(*name_order(session, func.coalesce(name, vms.c.child_moid), vms.c.child_moid))
+            .limit(LOOKUP_VM_LIMIT)
+        )
+    ).all()
+    return DeviceLookupVms(
+        items=[DeviceLookupVm(moid=vm, name=vm_name) for vm, vm_name, _ in rows],
+        total=rows[0][2] if rows else 0,
+    )
+
+
+async def lookup_storage_device(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    vcenter_id: UUID,
+    device_id: str,
+    at: datetime,
+    host_moid: str | None,
+) -> DeviceLookupResponse | None:
+    """``at`` の時点で、デバイスが載っているデータストアと、それを使う VM を引く。None は未登録の vCenter。
+
+    - 候補の要素は、修飾なしのデバイス ID と（``host_moid`` があれば）``{host_moid}/{デバイス ID}``。
+      接頭辞で共有かローカルかを決めつけず、当たった要素で決める（計画書 2.4）。
+    - データストアの記録の始まりは、対応のジョブの最初の成功と、対応の保持期間の始まりの遅いほう
+      （閉じた対応は ``storage_mapping_retention_days`` で消えるため）。VM は影響範囲と同じ始まり。
+    - ``at`` が対応のジョブの最後の成功＋間隔の 2 倍より後なら ``stale``（行があれば返す）。VM は
+      影響範囲と同じく、直前の関係の観測からの幅で ``stale`` を決める。
+    - 照会の結果（データストアの名前を含む）は LLM と調査資料の出力に渡さない。
+
+    ``device_id`` は検知と同じ形（``DEVICE_ID_PATTERN``）、``host_moid`` は ``/`` を含まないこと。
+    合わなければ ValueError（呼び出し側の誤り。``/`` を含む ID で別のホストの修飾つきの行に届かないため）。
+    """
+    if DEVICE_ID_PATTERN.fullmatch(device_id) is None:
+        raise ValueError("device_id must match DEVICE_ID_PATTERN")
+    if host_moid is not None and not valid_lookup_host_moid(host_moid):
+        raise ValueError("host_moid must not contain '/'")
+    center = (
+        await session.execute(
+            select(
+                VCenter.id,
+                InventorySyncState.first_success_at,
+                InventoryStorageSyncState.mapping_first_success_at,
+                InventoryStorageSyncState.mapping_last_success_at,
+            )
+            .outerjoin(InventorySyncState, InventorySyncState.vcenter_id == VCenter.id)
+            .outerjoin(InventoryStorageSyncState, InventoryStorageSyncState.vcenter_id == VCenter.id)
+            .where(VCenter.id == vcenter_id)
+        )
+    ).one_or_none()
+    if center is None:
+        return None
+    _, relations_first, mapping_first, mapping_last = center
+    mapping_last_at = as_utc(mapping_last) if mapping_last is not None else None
+    now = utcnow()
+    at = as_utc(at)
+    device = lookup_device_id(device_id)
+    datastores_since = (
+        max(as_utc(mapping_first), now - timedelta(days=settings.storage_mapping_retention_days))
+        if mapping_first is not None
+        else None
+    )
+    vms_since = relations_recorded_since(relations_first, settings, now)
+    candidates = {_fit_element(device): "shared"}
+    if host_moid is not None:
+        candidates[_fit_element(f"{host_moid}/{device}")] = "local"
+
+    datastores: list[DeviceLookupDatastore] = []
+    datastore_status: DeviceDatastoreStatus
+    if datastores_since is None or at < datastores_since:
+        datastore_status = "not_recorded"
+    else:
+        datastores = await _datastores_at(session, vcenter_id, at, candidates)
+        if datastores:
+            datastore_status = "ok"
+            if len({item.scope for item in datastores}) > 1:
+                # 2.2 の規則では起きない。デバイス ID・名前は出さない。
+                logger.warning(
+                    "storage device lookup matched both shared and host-qualified mappings: vcenter=%s rows=%d",
+                    vcenter_id,
+                    len(datastores),
+                )
+        elif host_moid is None and await _qualified_only(session, vcenter_id, at, device):
+            datastore_status = "host_required"
+        else:
+            datastore_status = "unknown_device"
+        stale_after = timedelta(seconds=2 * settings.storage_mapping_interval_seconds)
+        if datastore_status in ("ok", "unknown_device") and (
+            mapping_last_at is None or at > mapping_last_at + stale_after
+        ):
+            # ジョブが止まっている・失敗し続けている。対応が無いとも、変わっていないとも言えない。
+            datastore_status = "stale"
+
+    vm_status: DeviceVmStatus
+    if vms_since is None or at < vms_since:
+        vm_status = "not_recorded"
+    else:
+        observed = await relations_observed_before(session, vcenter_id, at)
+        stale = observed is None or at - observed > relations_stale_after(settings)
+        vm_status = "stale" if stale else "ok"
+    vms = (
+        await _vms_at(session, vcenter_id, at, candidates, host_moid)
+        if vm_status != "not_recorded" and datastores
+        else DeviceLookupVms(items=[], total=0)
+    )
+    return DeviceLookupResponse(
+        vcenter_id=vcenter_id,
+        device_id=device,
+        host_moid=host_moid,
+        at=at,
+        datastore_status=datastore_status,
+        datastores_recorded_since=datastores_since,
+        datastores_last_success_at=mapping_last_at,
+        datastores=datastores,
+        vm_status=vm_status,
+        vms_recorded_since=vms_since,
+        vms=vms,
+    )

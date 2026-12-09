@@ -12,6 +12,7 @@ from vcenter_event_assistant.api.deps import get_app_settings, get_session
 from vcenter_event_assistant.api.schemas.base import UtcDateTime
 from vcenter_event_assistant.api.schemas.inventory import (
     AttentionReason,
+    DeviceLookupResponse,
     HostAttentionReason,
     HostAttentionResponse,
     EntityStateChangesResponse,
@@ -25,6 +26,7 @@ from vcenter_event_assistant.api.schemas.inventory import (
     InventoryVCenterStatus,
     VmAttentionResponse,
 )
+from vcenter_event_assistant.device_ids import DEVICE_ID_PATTERN
 from vcenter_event_assistant.db.models import (
     InventoryStorageSyncState,
     InventorySyncState,
@@ -33,6 +35,8 @@ from vcenter_event_assistant.db.models import (
 from vcenter_event_assistant.services.entity_state import ENTITY_STATE_RULES
 from vcenter_event_assistant.services.storage_mapping import (
     STORAGE_NFS_RULES,
+    lookup_storage_device,
+    valid_lookup_host_moid,
     storage_mapping_enabled,
 )
 from vcenter_event_assistant.services.storage_mounts import (
@@ -312,6 +316,41 @@ async def inventory_attention_expirations(
         )
     except InvalidCursor as exc:
         raise HTTPException(status_code=422, detail="Invalid expiration cursor") from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail="vCenter not found")
+    return result
+
+
+@router.get(
+    "/storage/device-lookup",
+    dependencies=[RequireViewer],
+    response_model=DeviceLookupResponse,
+    description=(
+        "PDL の照会（Issue #562 の PR D）。at の時点で、デバイスが載っているデータストアと、それを使う VM を返す。"
+        "device_id は検知のデバイス ID のまま渡す（検知と同じ形 DEVICE_ID_PATTERN でなければ 422。"
+        "小文字にし、末尾の区画の番号を外して照会する）。"
+        "host_moid（/ を含まない）を渡すと、ホストで修飾した（ローカルの）対応も引き、VM をそのホストの VM に絞る。"
+        "ローカルとして記録したデバイスを host_moid なしで引くと datastore_status は host_required。"
+        "at が記録の始まりより前なら not_recorded、記録が止まっている時点なら stale"
+        "（データストアと VM で別に判定する）。vms は datastore_status が ok か stale のときだけ意味を持つ。"
+    ),
+)
+async def inventory_storage_device_lookup(
+    vcenter_id: UUID,
+    device_id: Annotated[str, Query(min_length=1, max_length=128)],
+    at: Annotated[UtcDateTime, Query()],
+    host_moid: Annotated[str | None, Query(min_length=1, max_length=256)] = None,
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_app_settings),
+) -> DeviceLookupResponse:
+    # 検知と同じデバイス ID の形だけを受け付ける（「/」で別のホストの修飾つきの行に届かないように）。
+    if DEVICE_ID_PATTERN.fullmatch(device_id) is None:
+        raise HTTPException(status_code=422, detail="device_id must be a storage device id")
+    if host_moid is not None and not valid_lookup_host_moid(host_moid):
+        raise HTTPException(status_code=422, detail="host_moid must not contain '/'")
+    result = await lookup_storage_device(
+        session, settings, vcenter_id=vcenter_id, device_id=device_id, at=at, host_moid=host_moid
+    )
     if result is None:
         raise HTTPException(status_code=404, detail="vCenter not found")
     return result
