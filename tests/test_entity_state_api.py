@@ -1167,3 +1167,123 @@ async def test_expirations_never_return_license_keys_from_persisted_rows(state_c
     assert (item["kind"], item["element"], item["days_left"]) == ("license", "host-1", 3)
     rows = (await state_session.execute(text("SELECT * FROM inventory_entity_states"))).all()
     assert rows and "SECRET" not in repr(rows)
+
+
+# --- ホストごとのマウントの状態（Issue #562 の PR E1） ---
+
+
+async def mount_recorded(session, vc, *, first=T0, started=T2, success=None, **columns):
+    from vcenter_event_assistant.db.models import InventoryStorageSyncState
+
+    state = InventoryStorageSyncState(
+        vcenter_id=vc,
+        mount_instance_uuid="vc",
+        mount_first_success_at=first,
+        mount_last_started_at=started,
+        mount_last_success_at=success or started + timedelta(seconds=5),
+        **columns,
+    )
+    session.add(state)
+    await session.flush()
+    return state
+
+
+def mount_row(vc, moid, datastore, *, accessible=True, verified=T2):
+    return state_row(
+        vc, moid, "storage.mount", {
+            "datastore_type": "NFS", "mounted": True, "accessible": accessible,
+            "inaccessible_reason": None if accessible else "AllPathsDown_Start",
+            "access_mode": "readWrite", "mount_failed_reason": None, "vmknic_active": False,
+        }, verified=verified, entity_type="HostSystem", name="esx-1", element=datastore,
+    )
+
+
+async def test_storage_mount_is_read_by_key_with_its_own_recording(state_client, state_session, state_settings):
+    vc = await add_center(state_session)
+    # VM とホストのジョブの記録と、マウントのジョブの記録は別の時刻を持つ。
+    await recorded(state_session, vc, started=T1)
+    await mount_recorded(state_session, vc, started=T2, mount_last_warning="mount warning", mount_last_warning_at=T2)
+    state_session.add_all([
+        state_row(vc, "h1", "host.connection", {"connection_state": "connected"}, verified=T1, entity_type="HostSystem"),
+        mount_row(vc, "h1", "datastore-1", verified=T2),
+        mount_row(vc, "h1", "datastore-2", verified=T1),
+    ])
+    await state_session.flush()
+
+    # key を渡さないときは、マウントの要素を返さない（要素を持つキー）。
+    plain = (await get_states(state_client, vc, "h1")).json()
+    assert [item["key"] for item in plain["items"]] == ["host.connection"]
+    assert plain["items"][0]["carried_over"] is False
+
+    body = (await get_states(state_client, vc, "h1", key="storage.mount")).json()
+    assert body["status"] == "ok"
+    assert body["last_started_at"] == iso(T2)
+    assert body["last_warning"] == "mount warning"
+    assert [(i["key"], i["key_label"], i["element"], i["carried_over"]) for i in body["items"]] == [
+        ("storage.mount", "データストアのマウント", "datastore-1", False),
+        ("storage.mount", "データストアのマウント", "datastore-2", True),
+    ]
+    assert body["items"][0]["value"]["datastore_type"] == "NFS"
+
+    state_settings.storage_mount_enabled = False
+    assert (await get_states(state_client, vc, "h1", key="storage.mount")).json()["status"] == "disabled"
+    # VM とホストのジョブの記録は、マウントの設定に左右されない。
+    assert (await get_states(state_client, vc, "h1")).json()["status"] == "ok"
+    state_settings.storage_mount_enabled = True
+
+
+async def test_storage_mount_not_recorded_and_target_name(state_client, state_session):
+    vc = await add_center(state_session)
+    state_session.add(mount_row(vc, "h1", "datastore-1"))
+    await state_session.flush()
+    body = (await get_states(state_client, vc, "h1", key="storage.mount")).json()
+    assert body["status"] == "not_recorded"
+    # 関係の記録が無いホストも、マウントの行に写した名前を使う。
+    assert body["target"] == {"moid": "h1", "entity_type": "HostSystem", "name": "esx-1"}
+
+
+async def test_storage_mount_changes_are_listed_only_by_key(state_client, state_session, fixed_now):
+    vc = await add_center(state_session)
+    await recorded(state_session, vc)
+    await mount_recorded(state_session, vc)
+    state_session.add_all([
+        change_row(vc, T1, T2, moid="h1", key="storage.mount", entity_type="HostSystem", element="datastore-1",
+                   old_value='{"accessible":true}', new_value='{"accessible":false}'),
+        change_row(vc, T1, T2, moid="h1", key="host.overall_status", entity_type="HostSystem",
+                   old_value='{"status":"green"}', new_value='{"status":"red"}'),
+    ])
+    await state_session.flush()
+    every = (await get_changes(state_client, vc, "h1")).json()["items"]
+    assert {item["key"] for item in every} == {"host.overall_status"}
+    body = (await get_changes(state_client, vc, "h1", key="storage.mount")).json()
+    assert [(i["key"], i["element"], i["new_value"]) for i in body["items"]] == [
+        ("storage.mount", "datastore-1", {"accessible": False}),
+    ]
+    assert body["first_success_at"] == iso(T0)
+
+
+async def test_inventory_status_returns_mount_columns(state_client, state_session, state_settings):
+    vc = await add_center(state_session)
+    await mount_recorded(
+        state_session, vc, success=T2 + timedelta(seconds=5),
+        mount_last_failure_at=T1, mount_last_error="InventoryReadTimeout: x",
+        mount_last_warning="warn", mount_last_warning_at=T2, mount_object_count=7,
+    )
+    body = (await state_client.get(STATUS)).json()
+    assert body["mount_enabled"] is True
+    assert body["mount_interval_seconds"] == state_settings.storage_mount_interval_seconds
+    item = body["vcenters"][0]
+    assert {key: item[key] for key in item if key.startswith("mount_")} == {
+        "mount_first_success_at": iso(T0),
+        "mount_last_started_at": iso(T2),
+        "mount_last_success_at": iso(T2 + timedelta(seconds=5)),
+        "mount_last_failure_at": iso(T1),
+        "mount_last_error": "InventoryReadTimeout: x",
+        "mount_last_warning": "warn",
+        "mount_last_warning_at": iso(T2),
+        "mount_object_count": 7,
+    }
+    for flag in ("scheduler_enabled", "inventory_sync_enabled", "storage_mount_enabled"):
+        setattr(state_settings, flag, False)
+        assert (await state_client.get(STATUS)).json()["mount_enabled"] is False, flag
+        setattr(state_settings, flag, True)

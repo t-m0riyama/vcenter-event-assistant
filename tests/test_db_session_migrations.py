@@ -1947,3 +1947,90 @@ async def test_incident_log_migration_round_trip(tmp_path, backend) -> None:
             await tx.rollback()
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+async def test_storage_sync_state_migration_round_trip(tmp_path, backend) -> None:
+    """マウントの状態のジョブの収集の状態の表を足す（Issue #562 の PR E1）。"""
+    import os
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    from alembic import command
+    from sqlalchemy import event
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from vcenter_event_assistant.db.alembic_runner import _run_with_connection, alembic_config
+    from vcenter_event_assistant.db.models import InventoryStorageSyncState, VCenter
+
+    if backend == "postgres":
+        url = os.environ.get("VEA_TEST_POSTGRES_URL")
+        if not url:
+            pytest.skip("VEA_TEST_POSTGRES_URL must point to a dedicated test DB")
+    else:
+        url = f"sqlite+aiosqlite:///{tmp_path / 'storage_sync.db'}"
+    settings = get_settings().model_copy(update={"database_url": url})
+    cfg = alembic_config(settings=settings)
+    engine = create_async_engine(url)
+    if backend == "sqlite":
+
+        @event.listens_for(engine.sync_engine, "connect")
+        def _enable_foreign_keys(dbapi_connection, _record) -> None:
+            # SQLite は既定で外部キーを守らない。CASCADE を確かめるため、接続のたびに有効にする。
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+    before = "d548a1b2c3d4"
+    table = "inventory_storage_sync_states"
+    states = InventoryStorageSyncState.__table__
+    vcenters = VCenter.__table__
+
+    def migrate(conn, action, revision):
+        _run_with_connection(conn, cfg, lambda cc: action(cc, revision))
+
+    def check_schema(conn, *, has_table):
+        inspector = inspect(conn)
+        if not has_table:
+            assert not inspector.has_table(table)
+            return
+        columns = {c["name"]: c for c in inspector.get_columns(table)}
+        assert columns.keys() == {
+            "vcenter_id", "mount_instance_uuid", "mount_first_success_at", "mount_last_started_at",
+            "mount_last_success_at", "mount_last_failure_at", "mount_last_error", "mount_last_warning",
+            "mount_last_warning_at", "mount_object_count", "mount_empty_held",
+        }
+        assert {name for name, c in columns.items() if not c["nullable"]} == {"vcenter_id", "mount_empty_held"}
+        key, = inspector.get_foreign_keys(table)
+        assert key["referred_table"] == "vcenters"
+        assert key["options"]["ondelete"] == "CASCADE"
+        assert inspector.get_pk_constraint(table)["constrained_columns"] == ["vcenter_id"]
+
+    try:
+        async with engine.connect() as conn, conn.begin() as tx:
+            if backend == "postgres":
+                schema = f"storage_sync_{uuid4().hex}"
+                await conn.execute(text(f"CREATE SCHEMA {schema}"))
+                await conn.execute(text(f"SET LOCAL search_path TO {schema}"))
+            await conn.run_sync(migrate, command.upgrade, before)
+            await conn.run_sync(check_schema, has_table=False)
+            for _ in range(2):
+                await conn.run_sync(migrate, command.upgrade, "head")
+                await conn.run_sync(check_schema, has_table=True)
+                assert await get_applied_alembic_revision(conn) == get_alembic_head(settings=settings)
+                vc = uuid4()
+                await conn.execute(vcenters.insert().values(
+                    id=vc, name=f"vc-{vc.hex}", host="vc.example", port=443, username="u", password="p",
+                    is_enabled=True,
+                ))
+                await conn.execute(states.insert().values(
+                    vcenter_id=vc, mount_instance_uuid="i", mount_last_success_at=datetime.now(timezone.utc),
+                ))
+                await conn.execute(vcenters.delete().where(vcenters.c.id == vc))
+                assert await conn.scalar(text(f"SELECT count(*) FROM {table}")) == 0
+                await conn.run_sync(migrate, command.downgrade, before)
+                await conn.run_sync(check_schema, has_table=False)
+            await tx.rollback()
+    finally:
+        await engine.dispose()
