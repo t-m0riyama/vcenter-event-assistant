@@ -72,6 +72,8 @@ STORAGE_MOUNT_RULES = {
     ),
 }
 _CONNECTED = "connected"
+# マウントの数の目安。超えても記録は続け、警告に件数を残す（設定にはしない。計画書 2.9 の見積もり）。
+MOUNT_WARN_COUNT = 50_000
 
 # vCenter ごとの読み取りのスレッド。前の回のスレッドが生きている間は、次の読み取りを始めない
 # （応答の来ない要求は接続の時間切れまで返らない）。停止の後も、止まったスレッドの数えに残す。
@@ -217,7 +219,14 @@ async def persist_storage_mounts(
         existing = {
             (row.moid, row.element): row
             for row in await session.execute(
-                select(table.c.id, table.c.moid, table.c.element, table.c.value, table.c.verified_at).where(
+                select(
+                    table.c.id,
+                    table.c.moid,
+                    table.c.element,
+                    table.c.value,
+                    table.c.verified_at,
+                    table.c.entity_name,
+                ).where(
                     table.c.vcenter_id == vcenter_id, table.c.key == STORAGE_MOUNT_KEY
                 )
             )
@@ -225,14 +234,31 @@ async def persist_storage_mounts(
     if not read.hosts and (existing or any(d.mounts for d in read.datastores.values())):
         # ホストが 0 台の応答を成功にすると、今の値がすべて消える。
         raise EntityStateReadMissing
+    # ホストは返ったのにデータストアが 0 件（権限の欠け・応答の欠け）。前回の行があれば 1 回目は
+    # 持ち越し、2 回続いたら記録する（ZERO_GUARDED_KEYS の held と同じ考え方）。
+    empty_held = bool(
+        read.hosts and not read.datastores and existing and not state.mount_empty_held
+    )
 
     entities: dict[str, ObservedEntity] = {}
     for moid, host in read.hosts.items():
         entity = ObservedEntity("HostSystem", host.name)
-        if host.connection != _CONNECTED:
+        if host.connection != _CONNECTED or empty_held:
             # vCenter の見え方が古いかもしれないので、値を変えない（計画書 2.9）。
             entity.carry_over.add(STORAGE_MOUNT_KEY)
         entities[moid] = entity
+
+    # マウントの一覧には出るのにホストの応答に無いホスト（応答の不整合）。前回の行があれば、
+    # 黙って消さずに持ち越す（600 秒の同期の carry_over_unreported と同じ考え方）。
+    names = {moid: row.entity_name for (moid, _), row in existing.items()}
+    unreported = {
+        mount.host
+        for datastore in read.datastores.values()
+        for mount in datastore.mounts
+        if mount.host not in entities and mount.host in names
+    }
+    for moid in sorted(unreported):
+        entities[moid] = ObservedEntity("HostSystem", names[moid], carry_over={STORAGE_MOUNT_KEY})
 
     def recording(moid: str) -> ObservedEntity | None:
         entity = entities.get(moid)
@@ -270,6 +296,22 @@ async def persist_storage_mounts(
         restore.append({"row_id": old.id, "verified_at": as_utc(old.verified_at)})
 
     warnings: list[str] = []
+    if empty_held:
+        warnings.append(
+            "ホストは返りましたがデータストアが 0 件でした。前回の値を引き継ぎました"
+            "（2 回続いたら記録します）。"
+        )
+    if unreported:
+        warnings.append(
+            f"マウントの一覧に出たのにホストの応答に無いホストが {len(unreported)} 台あり、"
+            "前回の値を引き継ぎました。"
+        )
+    total_mounts = sum(len(d.mounts) for d in read.datastores.values())
+    if total_mounts > MOUNT_WARN_COUNT:
+        warnings.append(
+            f"マウントが {total_mounts} 件あり、目安の {MOUNT_WARN_COUNT} 件を超えました。"
+            "応答と保存が大きくなるので、STORAGE_MOUNT_INTERVAL_SECONDS を延ばすことを検討してください。"
+        )
     if unreadable:
         warnings.append(
             f"マウントの状態を読めなかったデータストアが {len(unreadable)} 件あり、前回の値を引き継ぎました。"
@@ -302,7 +344,11 @@ async def persist_storage_mounts(
     # 最後に成功した観測の読み始め。持ち越しの判定に使うので、成功のときだけ書く。
     state.mount_last_started_at = started_at
     state.mount_last_success_at = success_at
-    state.mount_object_count = sum(len(entity.values) for entity in entities.values())
+    # この回に値を書いたマウントの数（要素ごとの持ち越しを含み、キーごとに持ち越したホスト〔切断中・
+    # 応答に無い〕のマウントは数えない）。データストアが 0 件で持ち越した回は前回の数のまま。
+    if not empty_held:
+        state.mount_object_count = sum(len(entity.values) for entity in entities.values())
+    state.mount_empty_held = empty_held
     all_warnings = [*result.warnings, *observation.warnings]
     if all_warnings:
         state.mount_last_warning = " ".join(all_warnings)

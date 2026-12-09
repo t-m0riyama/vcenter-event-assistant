@@ -38,6 +38,7 @@ def upgrade() -> None:
         sa.Column("mount_last_warning", sa.Text),
         sa.Column("mount_last_warning_at", sa.DateTime(timezone=True)),
         sa.Column("mount_object_count", sa.Integer),
+        sa.Column("mount_empty_held", sa.Boolean, nullable=False, server_default=sa.false()),
         if_not_exists=True,
     )
 

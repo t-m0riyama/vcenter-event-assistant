@@ -1999,9 +1999,9 @@ async def test_storage_sync_state_migration_round_trip(tmp_path, backend) -> Non
         assert columns.keys() == {
             "vcenter_id", "mount_instance_uuid", "mount_first_success_at", "mount_last_started_at",
             "mount_last_success_at", "mount_last_failure_at", "mount_last_error", "mount_last_warning",
-            "mount_last_warning_at", "mount_object_count",
+            "mount_last_warning_at", "mount_object_count", "mount_empty_held",
         }
-        assert {name for name, c in columns.items() if not c["nullable"]} == {"vcenter_id"}
+        assert {name for name, c in columns.items() if not c["nullable"]} == {"vcenter_id", "mount_empty_held"}
         key, = inspector.get_foreign_keys(table)
         assert key["referred_table"] == "vcenters"
         assert key["options"]["ondelete"] == "CASCADE"

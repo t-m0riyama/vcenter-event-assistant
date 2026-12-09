@@ -380,3 +380,107 @@ async def test_mount_status_lives_in_its_own_table(incident_db):
         await session.delete(await session.get(VCenter, center.id))
     async with session_scope() as session:
         assert await session.get(InventoryStorageSyncState, center.id) is None
+
+
+T3 = T2 + timedelta(minutes=5)
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_empty_datastore_response_is_held_once_then_recorded(incident_db):
+    # ホストは返ったのにデータストアが 0 件（権限の欠け・応答の欠け）。1 回目は持ち越し、2 回続いたら記録する。
+    center = await add_center()
+    await save(center, both(T0))
+    await save(center, read(T1, {}))
+    rows, changes, status = await stored(center)
+    assert len([k for k in rows if k[1] == KEY]) == 4
+    assert all(as_utc(r.verified_at) == T0 for r in rows.values())
+    assert changes == []
+    assert status.mount_last_error is None
+    assert "データストアが 0 件" in status.mount_last_warning
+    assert status.mount_empty_held is True
+
+    await save(center, read(T2, {}))
+    rows, changes, status = await stored(center)
+    assert [k for k in rows if k[1] == KEY] == []
+    assert sorted((c.moid, c.element, c.kind) for c in changes) == [
+        (host, ds, "removed") for host in ("host-1", "host-2") for ds in ("datastore-1", "datastore-2")
+    ]
+    assert status.mount_empty_held is False
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_empty_hold_is_cleared_by_a_normal_read(incident_db):
+    center = await add_center()
+    await save(center, both(T0))
+    await save(center, read(T1, {}))
+    await save(center, both(T2))
+    _, _, status = await stored(center)
+    assert status.mount_empty_held is False
+    # 間に通常の回を挟んだら、次の 0 件はまた 1 回目として持ち越す。
+    await save(center, read(T3, {}))
+    rows, changes, status = await stored(center)
+    assert len([k for k in rows if k[1] == KEY]) == 4
+    assert changes == []
+    assert status.mount_empty_held is True
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_empty_vcenter_without_rows_is_not_held(incident_db):
+    center = await add_center()
+    await save(center, read(T0, {}))
+    _, _, status = await stored(center)
+    assert status.mount_empty_held is False
+    assert status.mount_last_warning is None
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_host_in_mounts_but_missing_from_hosts_is_carried_over(incident_db):
+    # マウントの一覧には出るのにホストの応答に無い（応答の不整合）。前回の行は黙って消さず持ち越す。
+    center = await add_center()
+    await save(center, both(T0))
+    await save(center, both(T1, nfs_host2=reading("host-2", accessible=False), hosts={"host-1": "connected"}))
+    rows, changes, status = await stored(center)
+    for ds in ("datastore-1", "datastore-2"):
+        assert as_utc(rows["host-2", KEY, ds].verified_at) == T0
+        assert rows["host-2", KEY, ds].value["accessible"] is True
+        assert rows["host-2", KEY, ds].entity_name == "esx-host-2"
+    assert changes == []
+    assert "ホストの応答に無いホストが 1 台" in status.mount_last_warning
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_too_many_mounts_warns_and_still_records(incident_db, monkeypatch):
+    from vcenter_event_assistant.services import storage_mounts
+
+    monkeypatch.setattr(storage_mounts, "MOUNT_WARN_COUNT", 3)
+    center = await add_center()
+    await save(center, both(T0))
+    rows, _, status = await stored(center)
+    assert len([k for k in rows if k[1] == KEY]) == 4
+    assert "マウントが 4 件" in status.mount_last_warning
+    assert "3 件" in status.mount_last_warning
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_state_job_reset_keeps_mount_rows(incident_db):
+    # 600 秒の同期の再設定（instance_uuid の変化）は storage.mount の行を消さない。
+    center = await add_center()
+    await save_states(center, host_states(T0))
+    await save(center, both(T0))
+    before, _, _ = await stored(center)
+    mounts = {k: as_utc(r.verified_at) for k, r in before.items() if k[1] == KEY}
+    await save_states(center, host_states(T1, instance="other"))
+    rows, changes, _ = await stored(center)
+    assert {k: as_utc(r.verified_at) for k, r in rows.items() if k[1] == KEY} == mounts
+    assert changes == []
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_deleting_the_vcenter_removes_mount_rows(incident_db):
+    center = await add_center()
+    await save(center, both(T0))
+    await save(center, both(T1, nfs_host2=reading("host-2", accessible=False)))
+    async with session_scope() as session:
+        await session.delete(await session.get(VCenter, center.id))
+    rows, changes, status = await stored(center)
+    assert rows == {} and changes == [] and status is None

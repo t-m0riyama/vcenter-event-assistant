@@ -197,11 +197,16 @@ Issue #564 の状態の記録は、構成の記録（`inventory_config_states`�
 - **ホストごとのマウントの状態（Issue #562 の PR E1）:** 正本は [計画書](../plans/2026-12-08-storage-paths.md) の 2.9。今の値と変化は同じ表で、収集の状態は新しい表 `inventory_storage_sync_states`（`vcenter_id` が主キー、`mount_*` の列）。
   - 読み取りは `collectors/storage_mounts.py` の `read_storage_mounts`（`STORAGE_MOUNT_PATHS` を `read_overview` で 1 回の要求）と純粋な関数 `normalize_storage_mounts`。`host` のマウントの読み方と値の形は `collectors/storage_paths.py` の `read_mounts`・`mount_value`（調べる道具と共有）。データストアのパスが 1 つでも missingSet なら、そのデータストアは「読めなかった」とする。
   - 保存は `services/storage_mounts.py` の `persist_storage_mounts`。規則は `STORAGE_MOUNT_RULES`（`elements=True`・`hash_fields=MOUNT_HASH_FIELDS`（`vmknic_active` 以外の 6 項目）・`refresh_value=True`）。`apply_entity_states` にはこの規則だけを渡すので、ほかのキーの行には触れない。接続していないホストは `carry_over`（キーごと）。読めなかったデータストアと `mountInfo` の無いマウントは、要素ごとに持ち越すために、前の値を観測に入れて保存した後に `verified_at` を前の時刻に戻す（`carried_over` の判定を保つため）。`mount_instance_uuid` が変わったら `storage.mount` だけを再設定する。
+  - ホストは返ったのにデータストアが 0 件の応答は、前回の行があれば 1 回目は全ホストを `carry_over` にし、警告を残し、`mount_empty_held` を真にする（`mount_object_count` は前回のまま）。2 回続いたら記録して（全マウントが `removed`）印を戻す。通常の回でも印を戻す。ホストが 0 台の応答は従来どおり `EntityStateReadMissing`。
+  - マウントの一覧に出たのに `read.hosts` に無いホストは、前回の行があれば、前回の名前で `ObservedEntity` を作って `carry_over` にし、台数を警告に残す（`entities` から外すと行が黙って消えるため）。
+  - マウントの数が `MOUNT_WARN_COUNT`（5 万）を超えたら、記録は続けて件数を警告に残す。比べる項目が同じでも `refresh_value` で毎回すべての行を UPDATE する。
+  - `mount_object_count` は、その回に値を書いたマウントの数（要素ごとの持ち越しを含み、キーごとに持ち越したホスト〔切断中・応答に無い〕のマウントは数えない）。
+  - **制限:** 要素ごとの持ち越しの回避策では、持ち越した要素も `apply_entity_states` の「要素の半分以上が変わった」の警告の分母に数えられる。`ObservedEntity` に要素ごとの持ち越しを足すかは E2 で決める（計画書 2.5）。
   - ジョブは `storage_mount_sync`（`sync_storage_mounts` → vCenter ごとに `sync_storage_mounts_once`）。読み取りは `_read_in_thread` が起こす専用のデーモンスレッドで、前の回のスレッドが生きていれば `InventoryReadStillRunning`、停止の後は `InventoryReadsClosed`、上限を過ぎたら `InventoryReadTimeout`（例外の型はインベントリの同期のものを使う）。保存だけを `inventory._locks[vcenter.id]` の内側の別の `session_scope` で行う。`main.py` の起動と停止で `start_storage_mount_reads`・`shutdown_storage_mount_reads` を呼ぶ。
   - API（`services/entity_state_views.py`）は `key=storage.mount` のときだけ返し、`_recording` が `mount_*` の列と `storage_mount_enabled` から `status` と時刻を作る。`key` を省いた要求は従来どおり `ENTITY_STATE_RULES` のキーだけ。
   - モックは `mock_storage_mounts`（VMFS と NFS の 2 つのデータストア、奇数の 30 分の枠でホスト 2 の NFS が `AllPathsDown_Start` で届かなくなる）。
   - テストは `tests/collectors/test_storage_mounts.py`（pyVmomi の型を `serialize_retrieve_call` で直列化）、`tests/services/test_storage_mount_persist.py`（SQLite と PostgreSQL）、`tests/services/test_storage_mount_sync.py`、`tests/test_entity_state_api.py`。
-- **後続の Issue のための制限:** 今の口では、「値は更新するが、見えない要素は消さない」観測（Issue #562 の軽い読み取り）を表せない。後続の PR で `apply_entity_states` に引数を足す。「特定の対象を、見えない対象の削除から外す」こと（Issue #565 の `ServiceInstance`）は、`apply_entity_states` を変えずに、観測に必ず `ServiceInstance` を持ち越しで入れる形（`ensure_vcenter_entity`）で満たした。
+- **後続の Issue のための制限:** 今の口では、「値は更新するが、見えない要素は消さない」観測（Issue #562 の軽い読み取り）を表せない。後続の PR で `apply_entity_states` に引数を足す。E1 の `storage.mount` は、要素ごとの持ち越しを、前の値を観測に入れて `verified_at` を戻す回避策で表した（上の「ホストごとのマウントの状態」）。「特定の対象を、見えない対象の削除から外す」こと（Issue #565 の `ServiceInstance`）は、`apply_entity_states` を変えずに、観測に必ず `ServiceInstance` を持ち越しで入れる形（`ensure_vcenter_entity`）で満たした。
 
 ### インシデントのログの写し
 

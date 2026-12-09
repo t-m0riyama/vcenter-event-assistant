@@ -19,6 +19,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    false,
     func,
     text,
 )
@@ -283,6 +284,11 @@ class InventoryStorageSyncState(Base):
     mount_last_warning: Mapped[str | None] = mapped_column(Text)
     mount_last_warning_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     mount_object_count: Mapped[int | None] = mapped_column(Integer)
+    # ホストは返ったのにデータストアが 0 件の応答を、前回の行を残して 1 回持ち越した印
+    # （``ZERO_GUARDED_KEYS`` の ``held`` と同じ考え方。2 回続いたら記録する）。
+    mount_empty_held: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
+    )
 
 
 class InventoryConfigState(Base):
