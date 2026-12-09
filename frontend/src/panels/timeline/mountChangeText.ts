@@ -21,6 +21,11 @@ export function mountChangeText(change: StorageMountChange): string {
       return typeof reason === 'string' && reason ? `届かなくなった（${reason}）` : '届かなくなった'
     }
     if (before.accessible === false && after.accessible === true) return '届くようになった'
+    if (before.accessible === false && after.accessible === false && before.inaccessible_reason !== after.inaccessible_reason) {
+      // 理由は vSphere の列挙値のまま出す。
+      const reason = (value: unknown) => (typeof value === 'string' && value ? value : '不明')
+      return `届かないまま理由が変わった（${reason(before.inaccessible_reason)} → ${reason(after.inaccessible_reason)}）`
+    }
   }
   return 'マウントの状態が変わった'
 }
