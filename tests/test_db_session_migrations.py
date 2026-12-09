@@ -2004,6 +2004,8 @@ async def test_storage_sync_state_migration_round_trip(tmp_path, backend) -> Non
             "mount_last_warning_at", "mount_object_count", "mount_empty_held",
             # 対応のジョブの列（PR C、次の移行 f562a1b2c3d4）。
             *MAPPING_STATE_COLUMNS,
+            # LUN とパスのジョブの列（PR E2a、移行 h562a1b2c3d4）。
+            *PATHS_STATE_COLUMNS,
         }
         assert {name for name, c in columns.items() if not c["nullable"]} == {
             "vcenter_id", "mount_empty_held", "mapping_empty_held",
@@ -2154,6 +2156,92 @@ async def test_datastore_devices_migration_round_trip(tmp_path, backend) -> None
                 assert await conn.scalar(text(f"SELECT count(*) FROM {table}")) == 0
                 await conn.run_sync(migrate, command.downgrade, before)
                 await conn.run_sync(check_schema, upgraded=False)
+            await tx.rollback()
+    finally:
+        await engine.dispose()
+
+
+PATHS_STATE_COLUMNS = (
+    "paths_instance_uuid", "paths_first_success_at", "paths_last_started_at", "paths_last_success_at",
+    "paths_last_failure_at", "paths_last_error", "paths_last_warning", "paths_last_warning_at",
+    "paths_object_count", "paths_full_read_at",
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+async def test_storage_paths_state_migration_round_trip(tmp_path, backend) -> None:
+    """収集の状態の表に、LUN とパスのジョブの paths_* の列を足す（Issue #562 の PR E2a）。"""
+    import os
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    from alembic import command
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from vcenter_event_assistant.db.alembic_runner import _run_with_connection, alembic_config
+    from vcenter_event_assistant.db.models import InventoryStorageSyncState, VCenter
+
+    if backend == "postgres":
+        url = os.environ.get("VEA_TEST_POSTGRES_URL")
+        if not url:
+            pytest.skip("VEA_TEST_POSTGRES_URL must point to a dedicated test DB")
+    else:
+        url = f"sqlite+aiosqlite:///{tmp_path / 'storage_paths_state.db'}"
+    settings = get_settings().model_copy(update={"database_url": url})
+    cfg = alembic_config(settings=settings)
+    engine = create_async_engine(url)
+    before = "g562a1b2c3d4"
+    table = "inventory_storage_sync_states"
+    states = InventoryStorageSyncState.__table__
+    vcenters = VCenter.__table__
+
+    def migrate(conn, action, revision):
+        _run_with_connection(conn, cfg, lambda cc: action(cc, revision))
+
+    def check_schema(conn, *, upgraded):
+        columns = {c["name"]: c for c in inspect(conn).get_columns(table)}
+        assert "mapping_empty_held" in columns
+        if not upgraded:
+            assert not columns.keys() & set(PATHS_STATE_COLUMNS)
+            return
+        assert set(PATHS_STATE_COLUMNS) <= columns.keys()
+        assert all(columns[name]["nullable"] for name in PATHS_STATE_COLUMNS)
+
+    try:
+        async with engine.connect() as conn, conn.begin() as tx:
+            if backend == "postgres":
+                schema = f"storage_paths_state_{uuid4().hex}"
+                await conn.execute(text(f"CREATE SCHEMA {schema}"))
+                await conn.execute(text(f"SET LOCAL search_path TO {schema}"))
+            await conn.run_sync(migrate, command.upgrade, before)
+            vc = uuid4()
+            await conn.execute(vcenters.insert().values(
+                id=vc, name=f"vc-{vc.hex}", host="vc.example", port=443, username="u", password="p",
+                is_enabled=True,
+            ))
+            # 移行の前の行（マウントの記録だけ）が、移行の後も残る。
+            await conn.execute(text(
+                f"INSERT INTO {table} (vcenter_id, mount_instance_uuid, mount_empty_held, mapping_empty_held) "
+                "VALUES (:vc, 'i', false, false)"
+            ), {"vc": vc if backend == "postgres" else vc.hex})
+            await conn.run_sync(check_schema, upgraded=False)
+            for _ in range(2):
+                await conn.run_sync(migrate, command.upgrade, "head")
+                await conn.run_sync(check_schema, upgraded=True)
+                assert await get_applied_alembic_revision(conn) == get_alembic_head(settings=settings)
+                now = datetime.now(timezone.utc)
+                await conn.execute(states.update().where(states.c.vcenter_id == vc).values(
+                    paths_instance_uuid="i", paths_last_success_at=now,
+                    paths_full_read_at={"host-1": now.isoformat()},
+                ))
+                row = (await conn.execute(select(states).where(states.c.vcenter_id == vc))).mappings().one()
+                assert row["mount_instance_uuid"] == "i"
+                assert row["paths_full_read_at"] == {"host-1": now.isoformat()}
+                await conn.run_sync(migrate, command.downgrade, before)
+                await conn.run_sync(check_schema, upgraded=False)
+                assert await conn.scalar(text(f"SELECT count(*) FROM {table}")) == 1
             await tx.rollback()
     finally:
         await engine.dispose()

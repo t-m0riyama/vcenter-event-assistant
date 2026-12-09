@@ -57,7 +57,7 @@ MAX_MOUNT_TEXT = 64
 PATH_STATES: tuple[str, ...] = ("standby", "active", "disabled", "dead", "unknown")
 # 修飾なしの要素にしてよいデバイス ID の接頭辞（計画書 2.2。Issue #573 の計画書 3.2 と同じ）。
 SHARED_DEVICE_PREFIXES: tuple[str, ...] = ("naa.", "eui.")
-# storage.lun の値の上限（Issue #564 の計画のキーごとの上限）。
+# 案 A・B の LUN の値の上限（Issue #564 の計画のキーごとの上限。案 C の値は storage_path_values）。
 MAX_LUN_VALUE_BYTES = 16 * 1024
 # デバイス ID の接頭辞（device_ids.py の _STORAGE_ID_ARGUMENT と同じ並び）。
 DEVICE_PREFIXES: tuple[str, ...] = ("naa.", "eui.", "t10.", "mpx.", "vml.")
@@ -191,7 +191,7 @@ def read_luns(scsi_luns: Any, multipath_info: Any) -> list[LunReading]:
 
 
 def lun_value(lun: LunReading, *, full_verified_at: str) -> dict[str, Value]:
-    """計画書 2.5 の ``storage.lun`` の値の形。"""
+    """計画書 2.5 の改訂 5 の LUN の値の形（案 A・B。道具が使う。本体は案 C の storage_path_values）。"""
     return {
         "lun_type": lun.lun_type,
         "operational": list(lun.operational),

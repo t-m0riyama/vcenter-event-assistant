@@ -219,8 +219,32 @@ Issue #564 の状態の記録は、構成の記録（`inventory_config_states`�
   - 影響範囲の LUN のグループ（PR G、計画書 2.7。実装での決定は 2.7 の末尾）は `services/storage_mapping.py` の `add_impact_luns`。`api/routes/inventory.py` の `/impact` が `get_inventory_impact` の結果に合わせる（影響範囲の本体 `services/inventory_impact.py` は対応の表を読まない。`tests/test_storage_nfs_not_exported.py` の許可の一覧は変えていない）。データストアは `related_moids`（`host_datastore`・`vm_datastore`）で選び、ホストで修飾した要素（ローカルのデバイスとは限らない）は `startswith(f"{host}/", autoescape=True)` で起点のホスト（VM は `vm_host` のホスト）に絞る。記録の始まりと `stale` は PDL の照会と同じ `mapping_recorded_since`・`mapping_stale`。ジョブが無効（`storage_mapping_enabled`）で一度も成功していなければ `luns` を足さない。データストアが起点のときは対応の行の開閉を `datastore_lun` として `changes` に時刻の順で合わせる。問い合わせは件数で増えない（`tests/test_inventory_api.py` で数を固定）。
   - モックは `mock_storage_mapping`（VMFS に共有の LUN 1 つとホストごとのローカルの LUN、NFS に模擬の接続先）。
   - テストは `tests/collectors/test_storage_mapping.py`（直列化を含む）、`tests/services/test_storage_mapping_persist.py`（SQLite と PostgreSQL）、`tests/services/test_storage_mapping_sync.py`、`tests/test_entity_state_api.py`、`tests/test_storage_nfs_not_exported.py`（LLM と調査資料の出力のモジュールが状態の表・対応の表・`storage.nfs` を参照しないこと）、`tests/test_db_session_migrations.py`、`tests/services/test_storage_vcsim.py`（vcsim のあるときだけ。E1 のマウントの読み取りも）。
+- **LUN とパスの今の値と変化（Issue #562 の PR E2a、full だけ）:** 正本は [計画書](../plans/2026-12-08-storage-paths.md) の 2.5（実装での決定は 2.5 の末尾）。
+  - 値と規則は `collectors/storage_path_values.py` の 1 か所（`STORAGE_PATH_KEY`・`STORAGE_LUN_KEY`・`STORAGE_PATH_RULES`。案 C）。`host_values` が `read_luns` の結果からホストの観測の値を作る（disk 以外の LUN・名前の無いパス・同じパスの名前の 2 本目以降は、数えて除く）。`path_name_shape` はパスの名前の形（`runtime`・既知の接頭辞・`other`）だけを返し、`path_distributions` が状態と形の分布を数える（サービスは値の形を知らない）。
+  - 読み取りは `collectors/storage_path_reads.py` の `read_storage_paths`。ホストの一覧（`PATH_HOST_PATHS`）を `read_overview` で読み、`select_due(instance_uuid, hosts)` が返したホストだけを `read_host_pages(page_size=1)` 1 回で `PATH_FULL_PATHS`（`scsiLun`・`multipathInfo`）を読む（3 台続けて失敗したら打ち切る規則がそのまま効く。打ち切っても、一覧を読めていれば送出せず `error` に型の名前）。`full_deadline` を過ぎたら新しいホストの要求を始めない。結果は `StoragePathRead`（ホストごとに `HostFull` の `ok`・`missing`・`empty`。`multipathInfo` が返らず `scsiLun` がある応答は `missing`）。途中の結果は `ReadProgress` に置き、時間切れで呼び出し元が `take()` すると、その時点の結果（`read_host_pages` の `on_failure` で起きた時点に載せた失敗したホストと、`on_request` で知った要求中のホストを失敗として）を返し、以後のページは足さない。
+  - 保存は `services/storage_paths.py` の `persist_storage_paths`。`apply_entity_states` に `STORAGE_PATH_RULES` と保存の範囲 `moids`（読めたホストと、一覧から消えたホスト）を渡す。範囲の外の行には触れない。消えたホストは範囲にだけ入れて観測に入れないので、変化の行なしで消える。`missing` と、前の行がある `empty` のホストは範囲に入れない（持ち越し）。前の行が無い `empty` は 0 件として時期を進める。`retries`（`_retries` の vCenter の分）を受け取り、読めたホスト・一覧から消えたホスト・読めない状態のホストを外し（`reset` のときはすべて外す）、失敗と持ち越しのホストの回数を 1 増やす。結果は `PathSave`（読めたホストと持ち越したホスト）。`paths_full_read_at`（`{moid: 読み始めの時刻}`）は読めたホストだけ進め、消えたホストと読めないホスト（切断・メンテナンス）を外す。`paths_instance_uuid` が変わったら `reset=True` で 2 つのキーを消す。
+  - full の時期は `select_due_hosts`（初めてのホストを moid の順、期限の来たホストを古い順、`_retries` のホストのうち `retry_delay` が過ぎたものを最後に試した時刻の古い順。判定にはジョブの間隔の半分の余裕）。`_retries` はプロセスの中だけ。ホストの一覧を読めた回は、full が 1 台も読めなくても成功として保存する。
+  - ホストの状態の遷移ごとの、再試行の記録（`_retries`）・full の時期（`paths_full_read_at`）・途中の結果（`ReadProgress.take()`）の変わり方（PR #640 の指摘で洗い直した。各行にテストがある）。
+
+    | この回のホスト | `_retries` | `paths_full_read_at` | 時間切れのときの途中の結果 |
+    |---|---|---|---|
+    | 読めた（`ok`） | 外す | 読み始めの時刻にする | `full` に入る |
+    | LUN 0 件で前の行が無い（`empty`） | 外す | 読み始めの時刻にする | `full` に入る |
+    | 失敗した | 回数を 1 増やし、時刻を新しくする | 変えない | 失敗に入る（起きた時点で載せる） |
+    | 持ち越した（`missing`、前の行がある `empty`） | 回数を 1 増やし、時刻を新しくする | 変えない | `full` に入る（保存で持ち越す） |
+    | 要求が時間の上限まで返らない | 回数を 1 増やす | 変えない | 失敗に入る（要求中のホスト） |
+    | 打ち切り・時間の上限で要求を始めなかった | 変えない | 変えない | どちらにも入らない |
+    | 読めない状態（切断・メンテナンスモード・状態を読めない） | 外す（戻った次の回に初めてのホストとして読む） | 外す | 選ばれない |
+    | 一覧から消えた | 外す | 外す | 選ばれない（行は消す） |
+    | vCenter が入れ替わった（`reset`） | すべて外す | この回に読めたホストだけにする | — |
+    | ホストの一覧を読めない回（失敗の回） | 変えない | 変えない | 結果は無い（失敗として記録） |
+
+  - ジョブは `storage_paths_sync`（`sync_storage_paths` → `sync_storage_paths_once`）。`sync_storage_paths_once` は `storage_paths_enabled` を見ない（実機の確かめで呼ぶため）。部品は `storage_jobs` の `read_in_thread`・`read_with_connection`・`save_under_lock`・`record_failure`（prefix `paths`）。`main.py` の起動と停止で `start_storage_path_reads`・`shutdown_storage_path_reads`。
+  - 返す `StoragePathResult` は件数と分布（`states`・`shapes`。保存した値から数える）と例外の型の名前だけで、名前・パスの名前・デバイス ID は持たない。
+  - モックは `mock_storage_paths`（ホストごとに共有の LUN 2 つ〔パス 2 本ずつ〕とローカルの LUN 1 つ〔パス 1 本〕。奇数の 30 分の枠でホスト 1 の vmhba3 のパスが `dead`）。
+  - テストは `tests/collectors/test_storage_path_values.py`、`tests/collectors/test_storage_path_reads.py`（直列化と `pathSet` の list を含む）、`tests/services/test_storage_paths_sync.py`、`tests/services/test_entity_state.py`（範囲の引数）、`tests/test_db_session_migrations.py`、`tests/test_entity_state_api.py`、`tests/test_storage_nfs_not_exported.py`、`tests/services/test_storage_vcsim.py`（vcsim のあるときだけ）。
   - 対応の表の `datastore_name` は、LLM に渡すときは匿名化の対象にする（PR D・G で扱う。計画書 2.4）。出力に渡さないことのテストは、名前の照合（状態の表と変化の表・対応の表・状態を読む関数の名前）と、守る側の入口（LLM・チャット・ダイジェスト・調査資料の出力・通知・調べもの・監査ログ）からの import の推移（AST）の 2 つで確かめ、照合そのものが壊したときに落ちることも確かめる。
-- **後続の Issue のための制限:** 今の口では、「値は更新するが、見えない要素は消さない」観測（Issue #562 の軽い読み取り）を表せない。後続の PR で `apply_entity_states` に引数を足す。E1 の `storage.mount` は、要素ごとの持ち越しを、前の値を観測に入れて `verified_at` を戻す回避策で表した（上の「ホストごとのマウントの状態」）。「特定の対象を、見えない対象の削除から外す」こと（Issue #565 の `ServiceInstance`）は、`apply_entity_states` を変えずに、観測に必ず `ServiceInstance` を持ち越しで入れる形（`ensure_vcenter_entity`）で満たした。
+- **後続の Issue のための制限:** 今の口では、「値は更新するが、見えない要素は消さない」観測（Issue #562 の軽い読み取り）を表せない（PR E2b で決める）。「一部の対象だけを保存し、ほかの対象の行には触れない」ことは、PR E2a で `apply_entity_states` に足した保存の範囲 `moids` で表せる（引数を渡さない呼び出しは今までどおり、観測に無い対象の行を消す）。E1 の `storage.mount` は、要素ごとの持ち越しを、前の値を観測に入れて `verified_at` を戻す回避策で表した（上の「ホストごとのマウントの状態」）。「特定の対象を、見えない対象の削除から外す」こと（Issue #565 の `ServiceInstance`）は、`apply_entity_states` を変えずに、観測に必ず `ServiceInstance` を持ち越しで入れる形（`ensure_vcenter_entity`）で満たした。
 
 ### インシデントのログの写し
 

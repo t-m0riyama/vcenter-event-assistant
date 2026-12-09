@@ -41,6 +41,7 @@
 - `inventory_sync`（インベントリの関係を収集。`INVENTORY_SYNC_ENABLED=true` のときに登録）
 - `storage_mount_sync`（ホストごとのデータストアのマウントの状態を記録、既定 300 秒ごと。`INVENTORY_SYNC_ENABLED=true` かつ `STORAGE_MOUNT_ENABLED=true` のときに登録。[マウントの状態の記録](#ホストごとのデータストアのマウントの状態の記録)）
 - `storage_mapping_sync`（データストアと LUN の対応と NFS の接続先を記録、既定 3600 秒ごと。`INVENTORY_SYNC_ENABLED=true` かつ `STORAGE_MAPPING_ENABLED=true` のときに登録。[対応の記録](#データストアと-lun-の対応と-nfs-の接続先の記録)）
+- `storage_paths_sync`（ホストごとの LUN とパスの状態を記録、既定 300 秒ごと。`INVENTORY_SYNC_ENABLED=true` かつ `STORAGE_PATHS_ENABLED=true` のときに登録。既定で無効。[LUN とパスの記録](#lun-とパスの今の値と変化の記録)）
 - `evaluate_alerts`（アラート評価）
 - `log_pattern_backfill`（ログの型の埋め戻しと追いつき、5 分ごと。1 回で最大 50,000 行）
 - `purge_metrics`（古いログ・型の台帳など、保持期限を超えたデータの削除。既定は 6 時間ごと）
@@ -574,6 +575,49 @@ vCenter を順に収集するため、1 回のジョブの読み取り待ち時�
         print(await sync_storage_mapping_once(settings, vcenter))
         async with session_scope(settings=settings) as session:
             print(await mapping_summary(session, vcenter.id))
+
+    asyncio.run(main())
+    PY
+    ```
+
+#### LUN とパスの今の値と変化の記録
+
+ホストごとに、LUN（SCSI のディスク）とパスの状態を読み、今の値と変化を記録する（Issue #562 の PR E2a。[計画書の 2.5](../plans/2026-12-08-storage-paths.md)）。今の値と変化は状態の表に、キー `storage.path`（`moid` はホスト、要素はパスの名前）と `storage.lun`（`moid` はホスト、要素はデバイス ID）で入る。収集の状態は `inventory_storage_sync_states` の `paths_*` の列に入る。**既定で無効**で、記録した値を返す API と画面は後続の PR（計画書の F2）で足す。
+
+- **設定。** `STORAGE_PATHS_ENABLED`（既定 `false`）で切り替える。動くのは `SCHEDULER_ENABLED`・`INVENTORY_SYNC_ENABLED`・`STORAGE_PATHS_ENABLED` がすべて `true` のとき（マウント・対応のジョブとは独立）。`STORAGE_PATHS_INTERVAL_SECONDS`（既定 300、最小 60）でジョブの間隔を、`STORAGE_PATHS_FULL_INTERVAL_SECONDS`（既定 3600、最小 300）でホストごとに読み直す間隔を変える。無効にしている間は読み取りも保存もせず、記録をそのまま残す。
+- **読み方。** ジョブは間隔ごとに、ホストの一覧（`name`・`runtime.connectionState`・`runtime.inMaintenanceMode`）を 1 つの要求で読み、初めてのホストと、最後に読んでから `STORAGE_PATHS_FULL_INTERVAL_SECONDS` を過ぎたホストだけ、`config.storageDevice.scsiLun`・`multipathInfo` を 1 台ずつ読む（full。アダプタの一覧 `hostBusAdapter` は使わないので読まない）。時期の判定にはジョブの間隔の半分の余裕を持たせるので、各ホストは full の間隔に最も近いジョブの回で読まれる（既定ではちょうど 60 分ごと）。**E2b までは、変化の記録の細かさは full の間隔である**（light の読み取りは PR E2b で足す）。既定では、パスが落ちてから記録に出るまで最大で約 60 分かかる。時間の上限で次の回に回ったホストと、読めないことが続くホスト（下の「ジョブ」）は、さらに遅れる。接続していないホストとメンテナンスモードのホストは読まず、値をそのまま残す。
+- **ジョブ。** `storage_paths_sync`。読み取りはジョブ専用のスレッドで、保存のときだけ vCenter ごとのロックを取る（マウントのジョブと同じ）。vCenter ごとに、間隔ごとに 1 組のログインとログアウトが増える。読み取りの上限と HTTP のタイムアウトは `min(INVENTORY_SYNC_TIMEOUT_SECONDS, STORAGE_PATHS_INTERVAL_SECONDS)`。1 台の要求は途中で止められないので、新しいホストの要求は上限の `min(60 秒, 上限の半分)` 前までにだけ始める。間に合わなかったホストは次の回に読み、読めたホストの分は保存する。最後の 1 台の要求が上限を過ぎても返らないときは、それまでに読めたホストの分を保存し、返らなかった 1 台を失敗に数える。前の回が実行中・アプリの停止の扱いはマウントのジョブと同じ（停止の合計 75 秒は増えない）。
+- **読めないホストの後回し。** full に失敗したホストと、下の「持ち越し」のホストは、初めてのホスト・期限の来たホストのすべてより後ろに並べ、続けての回数に応じて読み直しの間隔を延ばす（ジョブの間隔から倍ずつ、既定で 5・10・20・40・60 分。上限は full の間隔）。読めたとき・インベントリから消えたときに記録を外す。毎回失敗するホストがあっても、健全なホストは期限どおりに読まれる（3 台続けて失敗したら、その回の残りは次の回に回す）。記録はプロセスの中だけに持つので、アプリを再起動した後の最初の回は、失敗の続くホストも「初めてのホスト」として先に並び、その回の健全なホストの読み直しが 1 回分遅れることがある。
+- **成功と失敗の記録の分け方。** ホストの一覧を読めた回は、full が 1 台も読めなくても（続けての失敗・時間切れ）成功として記録し（`paths_last_success_at` を進める）、読めた分・消えたホストの掃除・時期を保存する。一覧を読めない回（接続の失敗など）だけを失敗（`paths_last_error`）にする。
+- **値。** `storage.path` は `{"state", "lun", "adapter"}`（`state` はパスの状態 `active`・`standby`・`dead` など、`lun` は LUN の要素、`adapter` は `vmhba1` などのアダプタ名）。変化の行は `state` が変わったときだけ作る（`adapter` などは今の値だけを新しくする）。`storage.lun` は `{"lun_type", "operational", "policy", "path_count"}` で、どれかが変わったら変化の行を作る。disk 以外の LUN（CD-ROM など）は記録しない。パスや LUN が消えたら `kind = removed` の行を書き、1 回に 20 件を超えて消えたとき（rescan など）は要約の行 1 件にする。
+- **パスの名前をそのまま保存する。** パスの名前には、IQN・WWN・ターゲットのアドレスが入る。LLM（チャット・ダイジェスト）・調査資料の出力・通知には渡さない（`tests/test_storage_nfs_not_exported.py` が参照の無いことを確かめる）。ログと警告は件数だけ。
+- **持ち越しと消え方。** `config.storageDevice` を読めなかったホスト（missingSet）、`scsiLun` が返ったのに `multipathInfo` が返らなかったホスト、前の行があるのに LUN が 0 件で返ったホストは、前の値を残し（すべてのパスを `removed` にしない）、上の後回しの規則で読み直し、台数を警告（「LUN とパスの情報が返らなかったホストが N 台あり、前回の値を引き継ぎました（間隔を延ばして読み直します）。」）に残す。前の行が無いホストの LUN 0 件は、0 件として記録する（警告にしない）。名前の無いパスは記録せず、数だけを数える（LUN の `path_count` には含める）。vCenter から消えたホストの行は、このジョブが変化の行なしで消す。ホストが 0 台の応答で記録が残っていれば、失敗（「状態の読み取り結果を受け取れませんでした。」）にして消さない。vCenter の `instanceUuid` が変わったら、`storage.path`・`storage.lun` の行を消してやり直す。
+- **警告に残すもの。** 比べたパス（または LUN）が 20 以上で、半分以上が変わった回（「ストレージのパスの状態が、比べた N 本のパスのうち M 本で変わりました。」。ファブリックの障害では意図して出る）、上の持ち越し、その回の full の失敗の台数、読めないことが続いているホストの台数（「full を読めていないホストが N 台あり、間隔を延ばして読み直します。」。読めるまで毎回残る）、時間の上限などで読めずに次に回した台数。
+- **失敗の記録。** `paths_last_failure_at`・`paths_last_error` だけに残り、文言は例外の型の名前と定型句だけ。収集の状態は `GET /api/inventory/status` の `paths_enabled`・`paths_interval_seconds`・`paths_full_interval_seconds` と、vCenter ごとの `paths_*`（`paths_object_count` は保存しているパスの行の数）で確認できる。
+- **ログ。** 成功した回は `storage paths sync vcenter_id=… hosts=… due=… read=… carried=… failed=… retrying=… luns=… paths=… complete=…`（INFO。`retrying` は読めないことが続いているホストの数）、失敗した回は `storage paths sync failed vcenter_id=…: <型の名前>: <定型句>`（WARNING）。名前・パスの名前・デバイス ID は出さない。
+- **権限。** ホストの `config.storageDevice`（`scsiLun`・`multipathInfo`）を読むので、ホストの構成を参照できる読み取り権限（System.View・System.Read）が要る。インベントリの収集と同じアカウントで読める想定だが、実機では確かめていない。見える範囲は登録したアカウントの権限に従う。
+- **量の目安（測っていない推測）。** 今の値は、パス 1 本につき 1 行と LUN 1 つにつき 1 行（ホスト 100 台 × LUN 20 × パス 4 本で、パス 8,000 行と LUN 2,000 行）。変化の行は、full の間隔ごとに、状態の変わったパスにつき最大 1 行と、大量に消えたときの要約の行だけ増える（ばたつきの上限は PR E3）。full の 1 台分の応答は、LUN とパスの数に比例する（1 台で数十 KB〜数百 KB の見込み）。変化の履歴は `INVENTORY_STATE_RETENTION_DAYS` で消える。
+- **ホストの多い環境（1 回に読む台数の上限は設けない）。** 1 回に新しい要求を始められるのは、既定で上限 300 秒の 60 秒前までの約 240 秒である。最初の回は全ホストの時期が同じになるので、ホストの多い環境では full が数回に分かれ、以後もその束が毎時くり返す。測ったのは、検証用の実機でホスト 1 台を読んだ 1 回が約 5 秒（ログイン・ホストの一覧・ログアウトを含む）だけで、以下の 1 台あたり 1〜3 秒は測っていない仮定である。ホスト 100 台なら 100〜300 秒で、1〜2 回（5〜10 分）で 1 周する。500 台なら 500〜1,500 秒で、3〜7 回（15〜35 分）で 1 周し、どちらも full の間隔（60 分）に収まる。1 台あたり 10 秒かかる環境では、500 台の 1 周が約 21 回（約 105 分）になり、各ホストの full の間隔はその分延びる。上限を設けない理由: 要求はホスト 1 台ずつ順に送るので、vCenter にかかるのは常に 1 つの要求で、束になっても同時の負荷は増えない。1 回あたりの台数に上限（たとえば 20 台）を設けると、1 時間に読めるのは 240 台までになり、500 台では 1 周が約 125 分に延びる（full の間隔を守れない）。1 周が full の間隔を超える環境では、`STORAGE_PATHS_FULL_INTERVAL_SECONDS` を 1 周の時間より長くする。
+- **実機での確かめ。** アプリのコードの経路で 1 回だけ読んで保存し、件数と分布だけを出すには、アプリの `.env` があるチェックアウトで次を実行する。`sync_storage_paths_once` は `STORAGE_PATHS_ENABLED` を見ない（呼べば読む）。アプリを止めるか、試験用の DB で流す。出すのはホストの台数（読めないことが続く台数 `retrying_hosts` を含む）、LUN とパスの数（名前の無いパスの数 `unnamed_paths` を含む）、パスの状態の分布、パスの名前の形（`runtime`〔`vmhbaN:C:T:L`〕、`fc`・`iqn`・`sas`・`naa` などの接頭辞、`other`）の分布だけで、名前そのものは出さない。
+
+    ```bash
+    uv run python - '<vCenter 名>' <<'PY'
+    import asyncio, sys
+    from sqlalchemy import select
+    from vcenter_event_assistant.db.models import VCenter
+    from vcenter_event_assistant.db.session import session_scope
+    from vcenter_event_assistant.services.storage_paths import sync_storage_paths_once
+    from vcenter_event_assistant.settings import get_settings
+    from vcenter_event_assistant.settings_binding import bind_settings
+
+    async def main() -> None:
+        settings = get_settings()
+        bind_settings(settings)
+        async with session_scope(settings=settings) as session:
+            vcenter = await session.scalar(select(VCenter).where(VCenter.name == sys.argv[1]))
+        if vcenter is None:
+            raise SystemExit("登録された vCenter が見つかりません。")
+        print(await sync_storage_paths_once(settings, vcenter))
 
     asyncio.run(main())
     PY
