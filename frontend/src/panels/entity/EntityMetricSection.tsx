@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { Area, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 
 import { getEntityMetricSeries, getMetricBaseline, getMetricCatalog } from '../../api/entities'
@@ -19,11 +19,13 @@ import {
   metricSeriesLimit,
   NO_METRICS_IN_CATALOG,
   rememberedNotAggregated,
+  seriesRows,
   SHORTEST_SAMPLE_INTERVAL_SECONDS,
   VM_METRICS_NOTE,
   type MetricDefault,
 } from './entityMetrics'
 import type { EntitySectionProps } from './entitySections'
+import { useEntitySectionLoad } from './useEntitySectionLoad'
 
 type BandResult =
   | { kind: 'band'; data: MetricBaselineResponse }
@@ -44,27 +46,11 @@ function bandNote(band: BandResult): string | null {
     case 'band':
       if (!band.data.enabled) return '平常の帯は、設定で無効になっています。'
       if (!band.data.aggregated && band.data.points.length === 0) return 'この指標は、平常の帯を集計していません。'
+      // 集計の対象から外したが、外す前の集計が残っている（帯は出すが、もう更新されない）
+      if (!band.data.aggregated) return 'この指標は、平常の帯を集計していません。灰色の帯は集計の対象から外す前の範囲で、更新されません。'
       if (band.data.points.length === 0) return '平常の帯は、記録が数週たまってから出ます。'
       return `灰色の帯は平常の範囲（直近 ${band.data.weeks} 週）です。`
   }
-}
-
-/**
- * 値の行。間隔の 2.5 倍より開いたところに値の無い行を置き、線を切る（値が無いことを 0 や直線で描かない）。
- */
-function seriesRows(series: MetricSeriesResponse, intervalSeconds: number): MetricChartRowHost[] {
-  const gapMs = intervalSeconds * 1000 * 2.5
-  const points = series.points
-    .map((p) => ({ tMs: parseApiUtcInstantMs(p.sampled_at), v: p.value }))
-    .filter((p) => Number.isFinite(p.tMs))
-    .sort((a, b) => a.tMs - b.tMs)
-  const rows: MetricChartRowHost[] = []
-  points.forEach((p, i) => {
-    const prev = points[i - 1]
-    if (prev && p.tMs - prev.tMs > gapMs) rows.push({ tMs: prev.tMs + intervalSeconds * 1000, evCount: null, v: null })
-    rows.push({ tMs: p.tMs, evCount: null, v: p.v })
-  })
-  return rows
 }
 
 function latestSummary(series: MetricSeriesResponse, metricKey: string, unit: string, timeZone: string): string | null {
@@ -79,8 +65,6 @@ function latestSummary(series: MetricSeriesResponse, metricKey: string, unit: st
   return `最新 ${value(latest.value)}（${formatIsoInTimeZone(latest.sampled_at, timeZone, { omitSeconds: true })}）・期間の最大 ${value(max)}`
 }
 
-const UNIT_PATTERN = /（([^）]+)）$/
-
 type ChartProps = Pick<EntitySectionProps, 'vcenterId' | 'moid' | 'active' | 'period' | 'refreshRevision'> & {
   readonly metric: MetricDefault
   readonly intervalSeconds: number | null
@@ -91,11 +75,12 @@ function EntityMetricChart({ vcenterId, moid, active, period, refreshRevision, m
   const colors = useChartThemeColors()
   const titleId = useId()
   const noteId = useId()
-  const unit = UNIT_PATTERN.exec(metric.title)?.[1] ?? ''
+  const unit = metric.unit
   // 条件の鍵は対象と指標だけにする。期間はパネルが進めるので、進んだら表示を残したまま取り直す（下の effect）
   const key = JSON.stringify([vcenterId, moid, metric.key])
   const [state, setState] = useState<{ key: string; data: ChartResult; period: { from: string; to: string } } | null>(null)
-  const list = useListLoad<ChartResult>(
+  // パネルが期間を進めたら、前のグラフを残したまま取り直す（前の期間の取得が進行中でも合流しない）
+  const list = useEntitySectionLoad<ChartResult>(
     active
       ? {
           key,
@@ -108,7 +93,8 @@ function EntityMetricChart({ vcenterId, moid, active, period, refreshRevision, m
               readBand
                 ? getMetricBaseline(query, signal).then(
                   (data): BandResult => {
-                    if (!data.aggregated) rememberedNotAggregated.add(metric.key)
+                    // 覚えて読まなくなるのは、帯が 1 点も無いときだけ。外す前の帯が残っている間は毎回読んで出す
+                    if (!data.aggregated && data.points.length === 0) rememberedNotAggregated.add(metric.key)
                     return { kind: 'band', data }
                   },
                   (error: unknown): BandResult => {
@@ -124,18 +110,8 @@ function EntityMetricChart({ vcenterId, moid, active, period, refreshRevision, m
       : null,
     // 応答の期間を一緒に覚える（帯を今の期間に収め、軸を応答の期間で引く）
     { onData: (data) => setState({ key, data, period }), onClear: () => setState(null) },
+    { refreshRevision },
   )
-  const listRef = useRef(list)
-  useLayoutEffect(() => {
-    listRef.current = list
-  })
-  // パネルが期間を進めたら、前のグラフを残したまま取り直す（前の期間の取得が進行中でも合流しない）
-  const seenRevision = useRef(refreshRevision)
-  useEffect(() => {
-    if (seenRevision.current === refreshRevision) return
-    seenRevision.current = refreshRevision
-    if (active) void listRef.current.load({ background: true, force: true })
-  }, [refreshRevision, active])
 
   const shown = state?.key === key ? state : null
   const interval = intervalSeconds && intervalSeconds > 0 ? intervalSeconds : SHORTEST_SAMPLE_INTERVAL_SECONDS

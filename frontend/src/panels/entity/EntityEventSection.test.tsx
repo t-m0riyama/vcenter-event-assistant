@@ -168,6 +168,24 @@ it('re-reads the events and config diffs in the period the panel moved to, keepi
   expect(await within(eventsRegion()).findByText('NewerEvent')).toBeInTheDocument()
 })
 
+it('reads once in the advanced period when the detail tab comes back (not twice)', async () => {
+  route()
+  const { update } = renderSection()
+  await within(eventsRegion()).findByText('VmPoweredOffEvent')
+  await waitFor(() => expect(calls('/api/inventory/config-diffs')).toHaveLength(1))
+  update({ active: false })
+  const later = { from: '2026-12-09T00:10:00.000Z', to: '2026-12-09T06:10:00.000Z' }
+  // パネルは表示に戻った描画で期間を進める（useEntityPeriod）
+  update({ active: true, period: later, refreshRevision: 1 })
+  await waitFor(() => expect(calls('/api/events')).toHaveLength(2))
+  await waitFor(() => expect(calls('/api/inventory/config-diffs')).toHaveLength(2))
+  await act(async () => { await new Promise((r) => setTimeout(r, 50)) })
+  expect(calls('/api/events')).toHaveLength(2)
+  expect(calls('/api/inventory/config-diffs')).toHaveLength(2)
+  const q = new URLSearchParams(calls('/api/events')[1].split('?')[1])
+  expect([q.get('from'), q.get('to')]).toEqual([later.from, later.to])
+})
+
 it('does not request anything while the detail tab is hidden', () => {
   route()
   renderSection({ active: false })

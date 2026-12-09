@@ -93,7 +93,7 @@ afterEach(() => vi.useRealTimers())
 it('reads the catalog, four host metrics and four bands on first display (9 requests)', async () => {
   route()
   renderSection()
-  await findChart('ディスクの最大遅延（ms）')
+  await findChart('ディスク遅延（ms）')
   await waitFor(() => expect(calls('/api/metrics/baseline')).toHaveLength(4))
   expect(calls('/api/metrics/catalog')).toHaveLength(1)
   expect(calls('/api/metrics?').map((p) => query(p).metric_key)).toEqual([
@@ -150,7 +150,7 @@ it('says when the catalog has none of the metrics for the kind', async () => {
 it('shows the latest value, explains the disk latency and does not draw missing values as 0', async () => {
   route()
   renderSection()
-  const disk = await findChart('ディスクの最大遅延（ms）')
+  const disk = await findChart('ディスク遅延（ms）')
   expect(within(disk).getByText('収集の窓の中の最大値です。平均ではありません。')).toBeInTheDocument()
   expect(await within(chart('CPU 使用率（%）')).findByText(/最新 12\.5/)).toBeInTheDocument()
 })
@@ -184,7 +184,7 @@ it('tells a metric outside the aggregation from a band that is still warming up,
   expect(await within(await findChart('CPU 使用率（%）')).findByText('この指標は、平常の帯を集計していません。')).toBeInTheDocument()
   expect(await within(chart('メモリ使用率（%）')).findByText('平常の帯は、記録が数週たまってから出ます。')).toBeInTheDocument()
   expect(await within(chart('CPU Ready（%）')).findByText('平常の帯は、設定で無効になっています。')).toBeInTheDocument()
-  expect(await within(chart('ディスクの最大遅延（ms）')).findByText('灰色の帯は平常の範囲（直近 4 週）です。')).toBeInTheDocument()
+  expect(await within(chart('ディスク遅延（ms）')).findByText('灰色の帯は平常の範囲（直近 4 週）です。')).toBeInTheDocument()
 })
 
 it('remembers a metric outside the aggregation and does not read its band again', async () => {
@@ -197,6 +197,19 @@ it('remembers a metric outside the aggregation and does not read its band again'
   expect(await within(await findChart('CPU 使用率（%）')).findByText('この指標は、平常の帯を集計していません。')).toBeInTheDocument()
   await waitFor(() => expect(calls('/api/metrics/baseline')).toHaveLength(3))
   expect(calls('/api/metrics/baseline').map((p) => query(p).metric_key)).not.toContain('host.cpu.usage_pct')
+})
+
+it('keeps showing an old band of a metric outside the aggregation on every read, saying it is no longer updated', async () => {
+  const STALE_BAND_NOTE = 'この指標は、平常の帯を集計していません。灰色の帯は集計の対象から外す前の範囲で、更新されません。'
+  route({ baseline: (key) => key === 'host.cpu.usage_pct' ? { ...BAND, aggregated: false } : BAND })
+  const view = renderSection()
+  const cpu = await findChart('CPU 使用率（%）')
+  expect(await within(cpu).findByText(STALE_BAND_NOTE)).toBeInTheDocument()
+  view.update({ period: { from: '2026-12-09T00:05:00.000Z', to: '2026-12-09T06:05:00.000Z' }, refreshRevision: 1 })
+  await waitFor(() => expect(calls('/api/metrics/baseline').filter((p) => query(p).metric_key === 'host.cpu.usage_pct')).toHaveLength(2))
+  await waitFor(() => expect(calls('/api/metrics/baseline').filter((p) => query(p).from === '2026-12-09T00:05:00.000Z')).toHaveLength(4))
+  expect(within(chart('CPU 使用率（%）')).getByText(STALE_BAND_NOTE)).toBeInTheDocument()
+  expect(within(chart('CPU 使用率（%）')).queryByText('この指標は、平常の帯を集計していません。')).not.toBeInTheDocument()
 })
 
 it('says the band could not be read without failing the chart', async () => {
@@ -246,6 +259,23 @@ it('reports a failed catalog in the section with a retry', async () => {
   route()
   fireEvent.click(screen.getByRole('button', { name: '指標の一覧を再試行' }))
   expect(await findChart('CPU 使用率（%）')).toBeInTheDocument()
+})
+
+it('reads each metric and band once in the advanced period when the detail tab comes back (not twice)', async () => {
+  route()
+  const view = renderSection()
+  await findChart('ディスク遅延（ms）')
+  await waitFor(() => expect(paths()).toHaveLength(9))
+  view.update({ active: false })
+  const later = { from: '2026-12-09T00:10:00.000Z', to: '2026-12-09T06:10:00.000Z' }
+  view.update({ active: true, period: later, refreshRevision: 1 })
+  await waitFor(() => expect(calls('/api/metrics/baseline').filter((p) => query(p).from === later.from)).toHaveLength(4))
+  await act(async () => { await new Promise((r) => setTimeout(r, 50)) })
+  // カタログ・指標 4 本・帯 4 本を 1 回ずつ読み直す
+  expect(calls('/api/metrics/catalog')).toHaveLength(2)
+  expect(calls('/api/metrics?')).toHaveLength(8)
+  expect(calls('/api/metrics?').slice(4).every((p) => query(p).from === later.from)).toBe(true)
+  expect(calls('/api/metrics/baseline')).toHaveLength(8)
 })
 
 it('does not read while the panel is hidden', async () => {

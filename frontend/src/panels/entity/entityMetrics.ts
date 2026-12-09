@@ -1,3 +1,7 @@
+import { parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
+import type { MetricChartRowHost } from '../../metrics/buildMetricsChartModel'
+import { metricName, metricUnit } from '../../metrics/metricLabels'
+import type { MetricSeriesResponse } from '../../metrics/normalizeMetricSeriesResponse'
 import type { EntityKind } from '../../routing/entityHash'
 
 /*
@@ -10,10 +14,12 @@ export type MetricKind = Extract<EntityKind, 'host' | 'vm' | 'datastore'>
 
 export type MetricDefault = {
   readonly key: string
-  /** グラフの名前（単位を含む）。図の名前にも使う。 */
+  /** グラフの名前（単位を含む）。図の名前にも使う。``metricLabels`` の名前と単位から作る。 */
   readonly title: string
-  /** 再試行のボタンの名前に使う、単位を含まない名前。 */
+  /** 再試行のボタンの名前に使う、単位を含まない名前（``metricLabels`` の名前）。 */
   readonly name: string
+  /** 単位（``metricLabels`` の単位）。 */
+  readonly unit: string
   /** 平常の帯を読むか（決定 14。VM とデータストアは集計の対象に足さないので読まない）。 */
   readonly band: boolean
   /** 値が無い期間の文（計画書 6.4）。 */
@@ -23,28 +29,30 @@ export type MetricDefault = {
 }
 
 const NO_DATA = 'この期間は記録がありません。'
+const VM_NO_DATA = 'この期間は記録がありません（負荷の高いホストの上位の VM だけを記録します）。'
+
+/** 名前と単位は ``metricLabels`` の正本から引く（グラフのタブ・タイムラインと同じ名前にする。区画で手書きしない）。 */
+function labelled(key: string, rest: Omit<MetricDefault, 'key' | 'title' | 'name' | 'unit'>): MetricDefault {
+  const name = metricName(key) ?? key
+  const unit = metricUnit(key) ?? ''
+  return { key, name, unit, title: unit ? `${name}（${unit}）` : name, ...rest }
+}
 
 /** 種類ごとの既定の指標（計画書 6.4、決定 13・14）。 */
 export const ENTITY_METRIC_DEFAULTS: Readonly<Record<MetricKind, readonly MetricDefault[]>> = {
   host: [
-    { key: 'host.cpu.usage_pct', title: 'CPU 使用率（%）', name: 'CPU 使用率', band: true, empty: NO_DATA },
-    { key: 'host.mem.usage_pct', title: 'メモリ使用率（%）', name: 'メモリ使用率', band: true, empty: NO_DATA },
-    {
-      key: 'host.cpu.ready_pct', title: 'CPU Ready（%）', name: 'CPU Ready', band: true,
-      empty: 'この期間は記録がありません（電源の入った VM が無いホストでは記録しません）。',
-    },
-    {
-      key: 'host.disk.max_latency_ms', title: 'ディスクの最大遅延（ms）', name: 'ディスクの最大遅延', band: true, empty: NO_DATA,
-      note: '収集の窓の中の最大値です。平均ではありません。',
-    },
+    labelled('host.cpu.usage_pct', { band: true, empty: NO_DATA }),
+    labelled('host.mem.usage_pct', { band: true, empty: NO_DATA }),
+    labelled('host.cpu.ready_pct', { band: true, empty: 'この期間は記録がありません（電源の入った VM が無いホストでは記録しません）。' }),
+    labelled('host.disk.max_latency_ms', { band: true, empty: NO_DATA, note: '収集の窓の中の最大値です。平均ではありません。' }),
   ],
   vm: [
-    { key: 'vm.cpu.ready_pct', title: 'CPU Ready（%）', name: 'CPU Ready', band: false, empty: '' },
-    { key: 'vm.mem.balloon_bytes', title: 'バルーン（バイト）', name: 'バルーン', band: false, empty: '' },
-    { key: 'vm.disk.latency_ms', title: 'ディスク遅延（ms）', name: 'ディスク遅延', band: false, empty: '' },
-  ].map((d) => ({ ...d, empty: 'この期間は記録がありません（負荷の高いホストの上位の VM だけを記録します）。' })),
+    labelled('vm.cpu.ready_pct', { band: false, empty: VM_NO_DATA }),
+    labelled('vm.mem.balloon_bytes', { band: false, empty: VM_NO_DATA }),
+    labelled('vm.disk.latency_ms', { band: false, empty: VM_NO_DATA }),
+  ],
   datastore: [
-    { key: 'datastore.space.used_pct', title: '容量の使用率（%）', name: '容量の使用率', band: false, empty: NO_DATA },
+    labelled('datastore.space.used_pct', { band: false, empty: NO_DATA }),
   ],
 }
 
@@ -75,7 +83,8 @@ export function metricSeriesLimit(period: { from: string; to: string }, interval
 }
 
 /**
- * 集計の対象外と分かった指標（帯の応答の ``aggregated: false``）。2 回目からは帯を読まない（計画書 6.4）。
+ * 集計の対象外で、帯の点も無いと分かった指標（帯の応答の ``aggregated: false`` で ``points`` が空）。2 回目からは帯を読まない
+ * （計画書 6.4）。対象から外す前の帯が残っている指標は覚えず、毎回読んで出す（読み直しで帯が消えないように）。
  * 対象は設定（``BASELINE_METRIC_KEYS``）で決まり、対象・vCenter によらないので、指標のキーだけで覚える。
  * 設定を変えたら、画面を読み直すまで覚えたまま。
  */
@@ -86,3 +95,20 @@ export function forgetRememberedBaselineKeys(): void {
   rememberedNotAggregated.clear()
 }
 
+/**
+ * 値の行。間隔の 2.5 倍より開いたところに値の無い行を置き、線を切る（値が無いことを 0 や直線で描かない）。
+ */
+export function seriesRows(series: MetricSeriesResponse, intervalSeconds: number): MetricChartRowHost[] {
+  const gapMs = intervalSeconds * 1000 * 2.5
+  const points = series.points
+    .map((p) => ({ tMs: parseApiUtcInstantMs(p.sampled_at), v: p.value }))
+    .filter((p) => Number.isFinite(p.tMs))
+    .sort((a, b) => a.tMs - b.tMs)
+  const rows: MetricChartRowHost[] = []
+  points.forEach((p, i) => {
+    const prev = points[i - 1]
+    if (prev && p.tMs - prev.tMs > gapMs) rows.push({ tMs: prev.tMs + intervalSeconds * 1000, evCount: null, v: null })
+    rows.push({ tMs: p.tMs, evCount: null, v: p.v })
+  })
+  return rows
+}
