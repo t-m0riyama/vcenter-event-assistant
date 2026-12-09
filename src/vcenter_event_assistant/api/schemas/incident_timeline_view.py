@@ -305,6 +305,13 @@ class IncidentTimelineDetectedPatternGroup(BaseModel):
         default=None, ge=0,
         description="前の観測が保持期間の境目で消えていて、観測の時刻が分からないホストの数。クラスタでまとめたときだけ",
     )
+    # PR G で足した。前の結果でも読めるよう、既定値は None。
+    device_datastores: IncidentTimelineCandidateDatastores | None = Field(
+        default=None,
+        description="デバイスでまとめたときだけ。データストアと LUN の対応の表で、メンバーの first_utc の時点に、"
+        "このデバイス（共有と分かったもの）が載っていたデータストア（名前は 10 件まで、total は切る前の数）。"
+        "対応が分からないときは None。画面にだけ出し、通知・調査資料の出力・LLM には渡さない",
+    )
 
 
 class IncidentTimelineDetectedPatternDetectionRow(BaseModel):

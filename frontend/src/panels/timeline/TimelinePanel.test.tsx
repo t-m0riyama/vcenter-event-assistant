@@ -5694,6 +5694,38 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         expect(await hostsDetails()).not.toHaveAttribute('open')
       })
     })
+
+    describe('デバイスのまとまりのデータストア（PR G）', () => {
+      const datastores = (n: number) => Array.from({ length: n }, (_, i) => ({ moid: `datastore-${i}`, name: `vol-${i}` }))
+
+      it('対応の表で分かったデータストアの名前を出し、10 件を超えた分は件数にする', async () => {
+        setup()
+        renderTimeline()
+        await answer(0, grouped([
+          group({ device_datastores: { total: 2, items: datastores(2) } }),
+          group({
+            group_id: 'bbbbbbbbbbbbbbbb', scope: { kind: 'device', moid: null, name: null, device_id: 'naa.600b' },
+            device_datastores: { total: 12, items: datastores(10) },
+          }),
+        ], 2))
+        const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
+        const first = within(patterns.getByRole('group', { name: /^PDL デバイス naa\.600a のホスト 3 台 / }))
+        expect(first.getByText('このデバイスのデータストア: vol-0、vol-1')).toBeVisible()
+        const second = within(patterns.getByRole('group', { name: /^PDL デバイス naa\.600b のホスト 3 台 / }))
+        expect(second.getByText(`このデバイスのデータストア: ${datastores(10).map((d) => d.name).join('、')}、ほか 2 件`)).toBeVisible()
+        // デバイスのまとまりなので、クラスタの候補とは書かない。
+        expect(patterns.queryByText(/候補のデータストア/)).not.toBeInTheDocument()
+      })
+
+      it('項目が無い・null の応答（前の結果）では出さない', async () => {
+        setup()
+        renderTimeline()
+        await answer(0, grouped([group({ device_datastores: null })], 1))
+        const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
+        expect(patterns.getByText('デバイス naa.600a のホスト 3 台')).toBeVisible()
+        expect(patterns.queryByText(/このデバイスのデータストア/)).not.toBeInTheDocument()
+      })
+    })
   })
 
   it('検知が 0 件でも省いたパターンの名前を出し、更新しても定義を取り直さない', async () => {

@@ -16,6 +16,7 @@ PDL で場面を作る。``mpx.`` のデバイスはホストをまたいで共�
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import random
@@ -174,6 +175,18 @@ class World:
             session.add(rule)
             await session.flush()
             return rule.id
+
+    async def sent_text(self) -> str:
+        """全ルールの通知の件名・本文・JSON（送り先への中身）と、履歴の対象の表記をつないだもの。"""
+        async with session_scope(settings=self.settings) as session:
+            rows = (await session.execute(
+                select(AlertHistory, AlertNotificationOutbox)
+                .join(AlertNotificationOutbox, AlertNotificationOutbox.history_id == AlertHistory.id)
+            )).all()
+        return "\n".join(
+            f"{h.resource_label}\n{o.subject}\n{o.body}\n{json.dumps(o.notification, ensure_ascii=False)}"
+            for h, o in rows
+        )
 
     async def sends(self, rule_id: int | None = None) -> list[tuple[str, str, str | None, str, str]]:
         async with session_scope(settings=self.settings) as session:
@@ -648,6 +661,23 @@ async def test_cluster_and_device_keys_only_move_rows(settings, monkeypatch) -> 
     assert await _step(world, host_rule) == (0, 0)
     assert await world.states() == {"@cluster/domain-c1:pdl": "resolved", f"@device/{_SHARED}:pdl": "firing"}
     assert all("ds-" not in body and "datastore-" not in body for *_, body in await world.sends())
+
+
+@pytest.mark.asyncio
+async def test_datastore_names_from_the_mapping_never_reach_notifications(settings) -> None:
+    """対応の表で共有と分かったデバイスのまとまりも、データストアの名前は件名・本文・JSON に入れない（6 章の決定）。"""
+    world, host_rule = await _compare(settings)
+    await world.classify(_SHARED, shared=True)
+    await world.classify(_SHARED_2, local_hosts=["host-102", "host-103"])
+    for host, minutes in (("host-100", 10), ("host-101", 9)):
+        await world.pdl(host, minutes, _SHARED)
+    for host in ("host-102", "host-103"):
+        await world.pdl(host, 8, _SHARED_2)
+    assert await _step(world, host_rule) == (4, 2)
+    assert await world.states() == {f"@device/{_SHARED}:pdl": "firing", "@cluster/domain-c1:pdl": "firing"}
+    text = await world.sent_text()
+    assert _SHARED in text and "ローカルのデバイス 2 件" in text
+    assert "ds-" not in text and "datastore-" not in text
 
 
 @pytest.mark.asyncio

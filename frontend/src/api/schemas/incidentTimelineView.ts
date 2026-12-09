@@ -156,6 +156,8 @@ export const timelineDetectedPatternGroupSchema = z.object({
   relations_status: z.string().nullish(),
   // 観測の時刻が分からない（保持期間の境目で消えた）ホストの数。
   relations_unobserved_hosts: z.number().int().min(0).nullish(),
+  // PR G。デバイスのまとまりで、対応の表から分かったデータストア（名前は 10 件まで、total は切る前の数）。
+  device_datastores: timelineCandidateDatastoresSchema.nullish(),
 })
 export type TimelineDetectedPatternGroup = z.infer<typeof timelineDetectedPatternGroupSchema>
 

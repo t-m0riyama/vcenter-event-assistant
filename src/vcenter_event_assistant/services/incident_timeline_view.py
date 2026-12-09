@@ -125,6 +125,7 @@ from vcenter_event_assistant.services.event_patterns.detection import PatternDet
 from vcenter_event_assistant.services.event_patterns.group_relations import (
     CandidateDatastores,
     GroupRelations,
+    device_datastores,
     read_candidate_datastores,
     read_group_relations,
     relations_observation,
@@ -1740,7 +1741,7 @@ def _detected_pattern_row(row: PatternDetection | DetectionGroup, ctx: _GroupCon
     names = ctx.names
     if not isinstance(row, DetectionGroup):
         return IncidentTimelineDetectedPatternDetectionRow(detection=_detected_pattern_item(row, names))
-    observed_at, status, unobserved, candidates = None, None, None, None
+    observed_at, status, unobserved, candidates, on_device = None, None, None, None, None
     if row.scope.kind == "cluster":
         observation = relations_observation(row, ctx.relations, ctx.stale_after)
         observed_at, status, unobserved = observation.observed_at, observation.status, observation.unobserved_hosts
@@ -1749,6 +1750,13 @@ def _detected_pattern_row(row: PatternDetection | DetectionGroup, ctx: _GroupCon
             candidates = IncidentTimelineCandidateDatastores(
                 total=found.total,
                 items=[IncidentTimelineCandidateDatastore(moid=moid, name=name) for moid, name in found.items],
+            )
+    else:
+        mapped = device_datastores(row, ctx.relations)
+        if mapped is not None:
+            on_device = IncidentTimelineCandidateDatastores(
+                total=mapped.total,
+                items=[IncidentTimelineCandidateDatastore(moid=moid, name=name) for moid, name in mapped.items],
             )
     return IncidentTimelineDetectedPatternGroupRow(group=IncidentTimelineDetectedPatternGroup(
         group_id=row.group_id,
@@ -1769,6 +1777,7 @@ def _detected_pattern_row(row: PatternDetection | DetectionGroup, ctx: _GroupCon
         relations_observed_at=observed_at,
         relations_status=status,
         relations_unobserved_hosts=unobserved,
+        device_datastores=on_device,
     ))
 
 
