@@ -27,7 +27,7 @@ PR B の道具は、検証用の実機（vCenter 8.0.3、ホスト 1 台）で�
 | B | 実機の確認の道具（読み取り専用。DB には書かない）と、共有のモジュール | 実装と実機の確認が済み（1.5）。PR は未作成 |
 | E1 | ホストごとのマウントの状態（`storage.mount`、2.9）。今の保存の関数で作れる。既定で有効 | 実装済み。PR は未作成（収集の状態の列は `mount_*`、持ち越しは要素ごと。差は PR の説明に書く） |
 | C | データストアと LUN の対応（表 `inventory_datastore_devices`）と NFS の接続先（`storage.nfs`）。既定で有効 | 実装済み。PR は未作成（E1 のブランチの後。保持の索引は `valid_to`、0 件の持ち越しは `mapping_empty_held`。差は 2.3 の「実装での決定」） |
-| D | PDL の照会（時点を指定して、デバイスからデータストアと VM をたどる API） | 未着手。C の後 |
+| D | PDL の照会（時点を指定して、デバイスからデータストアと VM をたどる API） | 実装済み。PR は未作成（C のブランチの後。API だけで、画面は F。差は 2.4 の「実装での決定」） |
 | G | 影響範囲マップへの LUN（2.7） | 未着手。C の後（D と並べられる） |
 | E2 | LUN とパスの light と full、変化の行の仕組み（2.5）。設定 `storage_paths_enabled` は既定で無効 | 未着手。E1 の後 |
 | E3 | ばたつきと上限（2.5） | 未着手。E2 の後 |
@@ -266,6 +266,14 @@ LUN ごとに、要素（element）を次のように決める。要素は、**�
   - 検知のデバイス ID からも、保存と同じ規則（`collectors/storage_mapping.py` の `disk_device`）で末尾の区画の番号（`:数字`）を外してから候補を作る。保存の側は番号を外した形で持つ。
   - 512 文字を超えてハッシュ（SHA-256 の先頭 32 文字）にした要素は、`*/{デバイス ID}` の末尾一致にかからない。実際のデバイス ID は 512 文字よりずっと短いので、起きない見込みである。
   - 対応の表の `datastore_name` は、LLM に渡すときは匿名化の対象にする（PR D・G で扱う）。今は LLM と調査資料の出力から参照していない（`tests/test_storage_nfs_not_exported.py`）。
+- 実装での決定（PR D）:
+  - 照会は `services/storage_mapping.py` の `lookup_storage_device` に置いた（対応の表を読む既存のモジュール。`tests/test_storage_nfs_not_exported.py` の許可の一覧は変えていない）。照会の結果は LLM と調査資料の出力に渡さない（PR D では匿名化を足さない）。
+  - `at` は必須にした（影響範囲のような「省くと今」の丸めはしない）。`device_id` は 1〜1,024 文字、`host_moid` は 1〜256 文字。
+  - 候補の要素にも保存と同じ `_fit_element`（512 文字を超えたらハッシュ）を当てる。修飾なしの候補と修飾つきの候補のどちらに当たったかを、データストアごとの `scope`（`shared`・`local`）で返す。
+  - **データストアの記録の始まり（計画からの変更）:** `mapping_first_success_at` だけでなく、対応の保持期間の始まり（今 − `storage_mapping_retention_days`）との遅いほうにした。閉じた対応は保持期間で消えるため、それより前の時点を `unknown_device` と言えない。対応のジョブが一度も成功していない（状態の行が無い・`mapping_first_success_at` が空）ときも `not_recorded`。始まりは `datastores_recorded_since` で返す。
+  - `host_required` の末尾一致の確認も、`at` の時点で開いていた行だけを見る（前にローカルとして記録していただけのデバイスで、ホストを渡しても引けないのに `host_required` を返さないため）。`_`・`%` はエスケープする（`t10.` の ID は `_` を含む）。
+  - VM の記録の始まりは、影響範囲と同じ関数（`services/inventory_impact.py` の `relations_recorded_since`）で決め、`vms_recorded_since` で返す。`vm_status` はデータストアの状態にかかわらず時点で決め、データストアが無ければ VM は空。VM は名前の順に 200 件まで（`total` は切る前の数）。
+  - 2 つの候補が両方当たったときの警告は、vCenter の ID と行の数だけを出す（デバイス ID・名前は出さない）。
 
 ### 2.5 LUN とパスの今の値と変化（PR E）
 

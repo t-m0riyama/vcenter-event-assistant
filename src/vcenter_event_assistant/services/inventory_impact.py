@@ -321,6 +321,29 @@ async def _read_changes(
     )
 
 
+def relations_recorded_since(
+    first_success: datetime | None, settings: Settings, now: datetime
+) -> datetime | None:
+    """関係の記録の始まり。同期の最初の成功と、イベントの保持期間の始まりの遅いほう。
+
+    関係の閉じた行はイベントの保持期間で消えるため、その前の時点の関係は分からない。PDL の照会の
+    ``vm_status`` も同じ規則で決める。
+    """
+    if first_success is None:
+        return None
+    return max(as_utc(first_success), now - timedelta(days=settings.event_retention_days))
+
+
+def related_moids(
+    vcenter_id: UUID,
+    at: datetime,
+    origin: str | Select[tuple[str]],
+    step: RelationStep,
+) -> Select[tuple[str]]:
+    """``at`` の時点で、``origin`` から関係を 1 段たどった moid（PDL の照会でも使う）。"""
+    return _related_moids(vcenter_id, at, origin, step)
+
+
 @dataclass(frozen=True, slots=True)
 class ResolvedTarget:
     """影響範囲と対象の詳細画面の見出しで共通の、対象の解決結果。"""
@@ -369,11 +392,7 @@ async def resolve_inventory_target(
     last_success_at = as_utc(last_success) if last_success is not None else None
     ceiling = max(now, last_success_at or now)
     at = min(at, ceiling) if at is not None else ceiling
-    recorded_since = (
-        max(as_utc(first_success), now - timedelta(days=settings.event_retention_days))
-        if first_success is not None
-        else None
-    )
+    recorded_since = relations_recorded_since(first_success, settings, now)
     obj = await session.scalar(
         select(InventoryObject).where(
             InventoryObject.vcenter_id == vcenter_id, InventoryObject.moid == moid

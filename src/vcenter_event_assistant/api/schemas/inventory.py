@@ -59,6 +59,46 @@ class InventoryImpactResponse(BaseModel):
     changes: InventoryChanges | None = None
 
 
+# PDL の照会（Issue #562 の PR D、計画書 2.4）。
+DeviceDatastoreStatus = Literal["ok", "not_recorded", "unknown_device", "host_required"]
+DeviceVmStatus = Literal["ok", "not_recorded"]
+
+
+class DeviceLookupDatastore(BaseModel):
+    """その時点で、デバイスが載っているデータストア（対応の表の 1 行）。"""
+
+    moid: str
+    name: str | None
+    # shared: 修飾なしの要素に当たった。local: ホストで修飾した要素に当たった。
+    scope: Literal["shared", "local"]
+    valid_from: datetime
+    valid_to: datetime | None
+
+
+class DeviceLookupVm(BaseModel):
+    moid: str
+    name: str | None
+
+
+class DeviceLookupVms(BaseModel):
+    items: list[DeviceLookupVm]
+    total: int
+
+
+class DeviceLookupResponse(BaseModel):
+    vcenter_id: UUID
+    # 照会に使ったデバイス ID（小文字にし、末尾の区画の番号を外したもの）。
+    device_id: str
+    host_moid: str | None
+    at: datetime
+    datastore_status: DeviceDatastoreStatus
+    datastores_recorded_since: datetime | None
+    datastores: list[DeviceLookupDatastore]
+    vm_status: DeviceVmStatus
+    vms_recorded_since: datetime | None
+    vms: DeviceLookupVms
+
+
 class HostMetricPeak(BaseModel):
     metric_key: str
     peak_value: float
