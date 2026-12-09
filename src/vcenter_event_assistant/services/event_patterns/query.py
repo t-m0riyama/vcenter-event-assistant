@@ -1,6 +1,6 @@
 """障害パターンごとに判定の材料を子表から読む。"""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 from uuid import UUID
 
@@ -110,15 +110,27 @@ async def query_event_patterns(
 _LEVEL_RANK = {"warning": 1, "error": 2, "critical": 3}
 
 
+def sort_for_display[T](items: list[T], detection: Callable[[T], PatternDetection]) -> None:
+    """``detection`` が返す検知の表示の順に並べ替える（その場で）。
+
+    まとまりの行（``grouping.py``）は、表示の順で先頭のメンバーを渡して、検知と同じ規則で並べる。
+    """
+    items.sort(key=lambda item: _tie_break(detection(item)))
+    items.sort(key=lambda item: detection(item).last_utc, reverse=True)
+    items.sort(key=lambda item: _LEVEL_RANK[detection(item).pattern.level], reverse=True)
+
+
+def _tie_break(d: PatternDetection) -> tuple[str, UUID, str, bool, str, datetime, int]:
+    return (
+        d.pattern.id, d.vcenter_id, d.entity_moid, d.device_id is not None,
+        d.device_id or "", d.first_utc, d.event_ids[0],
+    )
+
+
 def sort_detections_for_display(detections: list[PatternDetection]) -> None:
     """表示の順に並べ替える（その場で）。レベルの高い順、同じレベルでは最後の時刻の新しい順。
 
     同順位は、パターン・vCenter・対象・デバイス・最初の時刻・最初のイベントの順で決める。
     タイムラインの手掛かりと概要の「対処が必要なもの」で同じ順にする。
     """
-    detections.sort(key=lambda d: (
-        d.pattern.id, d.vcenter_id, d.entity_moid, d.device_id is not None,
-        d.device_id or "", d.first_utc, d.event_ids[0],
-    ))
-    detections.sort(key=lambda d: d.last_utc, reverse=True)
-    detections.sort(key=lambda d: _LEVEL_RANK[d.pattern.level], reverse=True)
+    sort_for_display(detections, lambda d: d)

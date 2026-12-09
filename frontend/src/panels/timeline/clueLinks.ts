@@ -1,4 +1,4 @@
-import type { IncidentTimelineViewResponse } from '../../api/schemas'
+import type { IncidentTimelineViewResponse, TimelineDetectedPattern } from '../../api/schemas'
 import type { IncidentTimelineAlarmClues } from '../../api/schemas/incidentTimelineAlarmClues'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { clueRows, type HighlightRule, type TimelineClue } from './clueRows'
@@ -15,6 +15,14 @@ export type ClueLink = ReturnType<typeof clueRows> & {
   kind: TimelineClue['kind']
   /** 一覧の強調に持たせる当て方（6.5）。条件を変えたあとも、これで表示中の一覧と照らし合わせる。 */
   match: Pick<Extract<HighlightRule, { kind: 'clue' }>, 'clue' | 'alarm'>
+}
+
+/**
+ * 障害パターンの検知を一意に決める組（Issue #573）。カードには、`detected_patterns` とは別に作られた
+ * `detected_pattern_rows` の検知やまとまりのメンバーが渡るので、オブジェクトの同一性ではなくこの組で引く。
+ */
+export function patternClueId(data: TimelineDetectedPattern): string {
+  return JSON.stringify([data.pattern_id, data.vcenter_id, data.entity_moid, data.device_id, data.first_utc, data.last_utc, data.event_ids[0] ?? null])
 }
 
 export type ClueActions = {
@@ -91,7 +99,8 @@ export function buildClueLinks(
   const byKey = new Map<string, ClueLink>()
   const byData = new Map<TimelineClue['data'], ClueLink>()
   const byRow = new Map<string, ClueLink[]>()
-  if (!view) return { byKey, byData, byRow }
+  const byPattern = new Map<string, ClueLink>()
+  if (!view) return { byKey, byData, byRow, byPattern }
 
   const add = (clue: TimelineClue, tab: ClueTab | null, scope: string) => {
     const { identity, name, details } = describeClue(clue)
@@ -110,6 +119,7 @@ export function buildClueLinks(
     }
     byKey.set(link.key, link)
     byData.set(data, link)
+    if (clue.kind === 'pattern') byPattern.set(patternClueId(clue.data), link)
     if (clue.kind === 'target' || clue.kind === 'newEvent') return
     for (const { id } of link.primary) {
       const links = byRow.get(id)
@@ -141,7 +151,14 @@ export function buildClueLinks(
       for (const data of highlights.unusual_log_hosts ?? []) add({ kind: 'unusualLog', data }, 'comparison', scope)
     }
   }
-  return { byKey, byData, byRow }
+  return { byKey, byData, byRow, byPattern }
+}
+
+/** カードのデータから手掛かりを引く。障害パターンは検知の組で引く（別のオブジェクトでも同じ検知なら当たる）。 */
+export function findClueLink(links: ReturnType<typeof buildClueLinks>, data: TimelineClue['data']): ClueLink | undefined {
+  const found = links.byData.get(data)
+  if (found || !('pattern_id' in data)) return found
+  return links.byPattern.get(patternClueId(data))
 }
 
 export function rowClueLabel(link: ClueLink, clues: readonly ClueLink[]): string {
