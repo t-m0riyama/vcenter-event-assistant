@@ -100,13 +100,19 @@ from vcenter_event_assistant.services.alerting.alert_entity_resolution import (
     metric_key_of,
     metric_name_lookback,
     metric_probe,
+    EventPatternScopeKey,
     resolve_event_pattern_entities,
+    resolve_event_pattern_scope_labels,
     resolve_metric_entities_at,
 )
 from vcenter_event_assistant.services.alerting.alert_eval_common import (
+    EventPatternScope,
     event_pattern_context_key,
+    event_pattern_scope_key,
+    is_reserved_moid,
     metric_context_key,
     parse_event_pattern_context_key,
+    parse_event_pattern_scope,
 )
 from vcenter_event_assistant.services.chat.aggregation_limiter import (
     AggregationBusy,
@@ -2082,6 +2088,9 @@ async def _collect_alerts(session: AsyncSession, scope: _Scope) -> _Collected:
     - vCenter の絞り込みは行数の上限より前に SQL で行う。event_score は vCenter を持たないので
       全 vCenter にまたがる情報として残し、旧形式の metric の key は取り違えを避けるため除く。
     - moid の指定は metric_threshold と event_pattern の key の完全一致で SQL で絞る。名前だけの指定は解決後の名前に当てる。
+      event_pattern では、その moid をクラスタとする共通の対象の鍵（``{vc}:@cluster/{moid}:{pattern}``。Issue #573 の
+      PR F）も含める。ホストで絞ったとき、そのホストのクラスタの鍵は含めない。``@`` で始まる moid の指定には、
+      event_pattern のアラートを当てない（鍵の真ん中そのものは対象の moid ではない）。
     """
     stmt = (
         select(
@@ -2112,10 +2121,7 @@ async def _collect_alerts(session: AsyncSession, scope: _Scope) -> _Collected:
                 ),
                 and_(
                     AlertRule.rule_type == "event_pattern",
-                    AlertHistory.context_key.in_([
-                        event_pattern_context_key(scope.vcenter_id, scope.entity_moid, pattern.id)
-                        for pattern in BUILTIN_PATTERNS
-                    ]),
+                    AlertHistory.context_key.in_(_event_pattern_keys_of(scope.vcenter_id, scope.entity_moid)),
                 ),
             )
         )
@@ -2143,12 +2149,12 @@ async def _collect_alerts(session: AsyncSession, scope: _Scope) -> _Collected:
         session, probes, lookback=scope.metric_name_lookback
     )
 
-    pattern_entities = await resolve_event_pattern_entities(
-        session, (row.context_key for row in rows if row.rule_type == "event_pattern"),
-    )
+    pattern_keys = [row.context_key for row in rows if row.rule_type == "event_pattern"]
+    pattern_entities = await resolve_event_pattern_entities(session, pattern_keys)
+    scope_labels = await resolve_event_pattern_scope_labels(session, pattern_keys)
     entries: list[TimelineEntry] = []
     for row in rows:
-        entry = _alert_entry(row, resolved, pattern_entities)
+        entry = _alert_entry(row, resolved, pattern_entities, scope_labels)
         if (
             scope.vcenter_id is not None
             and row.rule_type in ("metric_threshold", "event_pattern")
@@ -2170,10 +2176,26 @@ async def _collect_alerts(session: AsyncSession, scope: _Scope) -> _Collected:
     return _Collected(entries=entries, overview={"alert": counts})
 
 
+def _event_pattern_keys_of(vcenter_id: uuid.UUID, entity_moid: str) -> list[str]:
+    """対象で絞ったタイムラインに出す event_pattern の鍵（ホストの鍵と、その moid をクラスタとする鍵）。"""
+    if is_reserved_moid(entity_moid):
+        return []
+    cluster = EventPatternScope("cluster", entity_moid)
+    return [
+        key
+        for pattern in BUILTIN_PATTERNS
+        for key in (
+            event_pattern_context_key(vcenter_id, entity_moid, pattern.id),
+            event_pattern_scope_key(vcenter_id, cluster, pattern.id),
+        )
+    ]
+
+
 def _alert_entry(
     row: Any,
     resolved: Mapping[MetricProbe, ResolvedEntity],
     pattern_entities: Mapping[EventPatternEntityKey, ResolvedEntity],
+    scope_labels: Mapping[EventPatternScopeKey, str],
 ) -> TimelineEntry:
     ref: dict[str, Any] = {
         "alert_history_id": int(row.id),
@@ -2204,12 +2226,22 @@ def _alert_entry(
         parsed = parse_event_pattern_context_key(row.context_key)
         if parsed is not None:
             vcenter_id, moid, pattern_id = parsed
-            ref["entity_moid"] = moid
-            hit = pattern_entities.get((vcenter_id, moid))
-            if hit is not None:
-                entity_name, entity_type = hit.name, hit.entity_type
             pattern = next((pattern for pattern in BUILTIN_PATTERNS if pattern.id == pattern_id), None)
-            target = f"{entity_name} ({moid})" if entity_name else moid
+            if is_reserved_moid(moid):
+                # 共通の対象の鍵（Issue #573 の PR F）。entity_moid に @… を入れず、対象名も持たない。
+                group_scope = parse_event_pattern_scope(moid)
+                if group_scope is not None:
+                    ref["scope_kind"] = group_scope.kind
+                    ref["scope_value"] = group_scope.value
+                    target = scope_labels.get((vcenter_id, group_scope)) or moid
+                else:
+                    target = moid
+            else:
+                ref["entity_moid"] = moid
+                hit = pattern_entities.get((vcenter_id, moid))
+                if hit is not None:
+                    entity_name, entity_type = hit.name, hit.entity_type
+                target = f"{entity_name} ({moid})" if entity_name else moid
             detail = f"{pattern.title if pattern else pattern_id} / 対象: {target}"
             if pattern is not None:
                 detail = f"{detail} / {pattern.description}"
