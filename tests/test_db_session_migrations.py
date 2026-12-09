@@ -2202,7 +2202,8 @@ async def test_alert_notified_members_migration_round_trip(tmp_path, backend) ->
                 await conn.execute(text(f"SET LOCAL search_path TO {schema}"))
             await conn.run_sync(migrate, command.upgrade, before)
             states, history = await conn.run_sync(columns)
-            assert "notified_members" not in states and "resource_label" not in history
+            assert not {"notified_members", "handed_over_at", "resource_label"} & set(states)
+            assert "resource_label" not in history
             await conn.execute(text(
                 "INSERT INTO alert_rules (id, name, rule_type, is_enabled, config, created_at, alert_level, revision) "
                 "VALUES (1, 'r', 'event_pattern', true, '{}', :now, 'error', :rev)"
@@ -2226,11 +2227,18 @@ async def test_alert_notified_members_migration_round_trip(tmp_path, backend) ->
                 await conn.run_sync(migrate, command.upgrade, "head")
                 states, history = await conn.run_sync(columns)
                 assert states["notified_members"]["nullable"] and history["resource_label"]["nullable"]
+                assert states["handed_over_at"]["nullable"] and states["resource_label"]["nullable"]
                 # 既存の行は NULL のまま（列を足す前の状態・ホストの鍵の通知として読む）。
-                assert (await conn.execute(select(state_table.c.notified_members))).scalar_one() is None
+                assert (await conn.execute(select(
+                    state_table.c.notified_members, state_table.c.handed_over_at, state_table.c.resource_label,
+                ))).one() == (None, None, None)
                 assert (await conn.execute(select(history_table.c.resource_label))).scalar_one() is None
                 members = {"host-1": "2026-12-09T01:02:03+00:00", "host-2": "2026-12-09T01:05:00+00:00"}
-                await conn.execute(state_table.update().values(notified_members=members))
+                await conn.execute(state_table.update().values(
+                    notified_members=members, handed_over_at=now, resource_label="クラスタ cl-01（ホスト 2 台）",
+                ))
+                handed_over = (await conn.execute(select(state_table.c.handed_over_at))).scalar_one()
+                assert handed_over.replace(tzinfo=timezone.utc) == now
                 await conn.execute(history_table.update().values(resource_label="クラスタ cl-01（ホスト 2 台）"))
                 assert (await conn.execute(select(state_table.c.notified_members))).scalar_one() == members
                 assert (await conn.execute(select(history_table.c.resource_label))).scalar_one() == (
@@ -2238,7 +2246,8 @@ async def test_alert_notified_members_migration_round_trip(tmp_path, backend) ->
                 )
                 await conn.run_sync(migrate, command.downgrade, before)
                 states, history = await conn.run_sync(columns)
-                assert "notified_members" not in states and "resource_label" not in history
+                assert not {"notified_members", "handed_over_at", "resource_label"} & set(states)
+                assert "resource_label" not in history
                 # 列を消しても、通知履歴に紐付く配信待ちは消えない（表を作り直さない）。
                 assert await conn.scalar(text("SELECT count(*) FROM alert_notification_outbox")) == 1
             await tx.rollback()

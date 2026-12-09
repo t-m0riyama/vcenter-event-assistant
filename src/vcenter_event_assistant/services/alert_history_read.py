@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vcenter_event_assistant.db.models import AlertHistory, AlertState
+from vcenter_event_assistant.db.models import AlertHistory
 from vcenter_event_assistant.services.alerting.alert_entity_resolution import (
     EventPatternEntityKey,
     EventPatternScopeKey,
@@ -117,42 +116,6 @@ async def resolve_alert_targets(
     pattern_entities = await resolve_event_pattern_entities(session, pattern_keys)
     scope_labels = await resolve_event_pattern_scope_labels(session, pattern_keys)
     return [_target(source, entities, pattern_entities, scope_labels) for source in sources]
-
-
-async def latest_resource_labels(
-    session: AsyncSession, keys: Iterable[tuple[int, str]],
-) -> dict[tuple[int, str], str]:
-    """ルールと共通の対象の鍵の組ごとに、今の発火の最後の通知の表記（``AlertHistory.resource_label``）。
-
-    概要の発火中の行（状態から作る）に、その発火の最新の通知と同じ表記を出すために使う。今の発火の通知は、
-    状態の ``last_notified_at`` 以後に登録した行（登録の時刻は評価の時刻より後）。別の鍵から引き継いだ発火は、
-    通知の時刻を写すだけで自分の行が無いので、表記を返さない（呼び出し側は台数の無い名前を出す。古い発火の
-    台数を出さないため）。共通の対象の鍵が無ければ問い合わせない。ホストの鍵の行は表記を持たないので引かない。
-    """
-    pairs = sorted({
-        (rule_id, key) for rule_id, key in keys
-        if (parsed := parse_event_pattern_context_key(key)) is not None and parse_event_pattern_scope(parsed[1])
-    })
-    if not pairs:
-        return {}
-    latest = (
-        select(func.max(AlertHistory.id))
-        .join(
-            AlertState,
-            (AlertState.rule_id == AlertHistory.rule_id) & (AlertState.context_key == AlertHistory.context_key),
-        )
-        .where(
-            tuple_(AlertHistory.rule_id, AlertHistory.context_key).in_(pairs),
-            AlertHistory.resource_label.is_not(None),
-            AlertHistory.notified_at >= AlertState.last_notified_at,
-        )
-        .group_by(AlertHistory.rule_id, AlertHistory.context_key)
-    )
-    rows = await session.execute(
-        select(AlertHistory.rule_id, AlertHistory.context_key, AlertHistory.resource_label)
-        .where(AlertHistory.id.in_(latest))
-    )
-    return {(rule_id, key): label for rule_id, key, label in rows.tuples() if label}
 
 
 async def resolve_alert_history_targets(

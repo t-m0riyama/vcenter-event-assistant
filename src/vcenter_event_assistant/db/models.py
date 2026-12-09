@@ -1039,6 +1039,13 @@ class AlertState(Base):
     # 通知したときだけ書く。NULL は列を足す前の状態か、障害パターン以外のルール（Issue #573 の PR F2、
     # services/alerting/event_pattern_members.py）。
     notified_members: Mapped[dict[str, str] | None] = mapped_column(JSON, nullable=True)
+    # 障害パターンのルールで、検知が別の鍵に移って（入れ替わりで）閉じた時刻。この印のある解消済みの鍵の記録は、
+    # 引き継ぎで「知っている」とみなす。手動の解消・検知が範囲から外れての解消では付けず、記録のホストの検知が
+    # 範囲から無くなったら消す（Issue #573 の PR F2、計画書の F2 の決定 4 の R5）。
+    handed_over_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # 今の発火で通知した、共通の対象の鍵の表記（台数つき）。概要の発火中の行が出す。引き継いで発火中にした鍵
+    # （自分の通知が無い）と、ホストの鍵は NULL。
+    resource_label: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     rule: Mapped["AlertRule"] = relationship(back_populates="states")
 

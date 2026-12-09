@@ -64,7 +64,7 @@ async def _host_event(at: datetime, moid: str = "host-9", name: str = "esxi-nine
 
 async def _history(
     key: str, at: datetime = T0, *, state: str = "firing", firing_state: bool = False, rule_name: str | None = None,
-    resource_label: str | None = None, rule_id: int | None = None, notified_at: datetime | None = None,
+    resource_label: str | None = None, rule_id: int | None = None, state_label: str | None = None,
 ) -> int:
     async with session_scope() as session:
         if rule_id is None:
@@ -83,8 +83,8 @@ async def _history(
         session.add(row)
         if firing_state:
             session.add(AlertState(
-                rule_id=rule.id, state="firing", context_key=key, fired_at=at,
-                last_notified_at=at if notified_at is None else notified_at,
+                rule_id=rule.id, state="firing", context_key=key, fired_at=at, last_notified_at=at,
+                resource_label=state_label,
             ))
         await session.flush()
         return row.id
@@ -523,14 +523,21 @@ async def test_stored_label_is_shown_for_shared_keys_in_history_timeline_and_inc
 
 
 @pytest.mark.asyncio
-async def test_dashboard_firing_row_uses_the_latest_label_of_that_rule(client: AsyncClient) -> None:
+async def test_dashboard_firing_row_shows_the_label_of_the_current_firing(client: AsyncClient) -> None:
+    """概要の行は、今の発火で通知した表記（状態に持つ）を出す。通知履歴のほかの行の表記は当たらない。"""
     await _vcenter()
     await _cluster()
-    first = await _history(CLUSTER_KEY, firing_state=True, resource_label="クラスタ cl-01（ホスト 2 台）")
+    first = await _history(CLUSTER_KEY, firing_state=True, resource_label="クラスタ cl-01（ホスト 2 台）",
+                           state_label=LABEL)
     async with session_scope() as session:
         rule_id = (await session.get(AlertHistory, first)).rule_id
-    await _history(CLUSTER_KEY, T0 + timedelta(minutes=20), rule_id=rule_id, resource_label=LABEL)
-    # 別のルールの同じ鍵の表記は混ぜない。
+    # 前の発火の通知で、配信のやり直しで時刻が今の通知より後に進んだ行と、手動の解消の行。
+    await _history(CLUSTER_KEY, T0 + timedelta(minutes=20), rule_id=rule_id, resource_label="クラスタ cl-01（ホスト 5 台）")
+    await _history(
+        CLUSTER_KEY, T0 + timedelta(minutes=25), rule_id=rule_id, state="resolved",
+        resource_label="クラスタ cl-01（ホスト 7 台）",
+    )
+    # 別のルールの同じ鍵の表記も混ぜない。
     await _history(CLUSTER_KEY, T0 + timedelta(minutes=30), resource_label="クラスタ cl-01（ホスト 99 台）")
     rows = (await client.get("/api/dashboard/firing-alerts")).json()["items"]
     assert [r["scope_name"] for r in rows] == [LABEL]
@@ -538,13 +545,12 @@ async def test_dashboard_firing_row_uses_the_latest_label_of_that_rule(client: A
 
 @pytest.mark.asyncio
 async def test_dashboard_firing_row_of_a_taken_over_key_does_not_show_an_old_count(client: AsyncClient) -> None:
-    """別の鍵から引き継いだ発火（状態の通知の時刻が、その鍵の通知の行より新しい）は、古い台数を出さない。"""
+    """別の鍵から引き継いだ発火（自分の通知が無い）は、前の発火の通知の台数を出さない。"""
     await _vcenter()
     await _cluster()
-    # 前の発火の通知（3 台）。その後、別の鍵から引き継いで、通知の時刻だけ写した。
+    # 前の発火の通知（3 台）で、配信のやり直しで時刻が後に進んだ行。今の発火は引き継いだので、状態に表記が無い。
     await _history(
-        CLUSTER_KEY, firing_state=True, resource_label="クラスタ cl-01（ホスト 3 台）",
-        notified_at=T0 + timedelta(minutes=30),
+        CLUSTER_KEY, T0 + timedelta(minutes=30), firing_state=True, resource_label="クラスタ cl-01（ホスト 3 台）",
     )
     rows = (await client.get("/api/dashboard/firing-alerts")).json()["items"]
     assert [r["scope_name"] for r in rows] == ["クラスタ cl-01"]
