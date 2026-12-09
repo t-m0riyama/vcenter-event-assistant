@@ -250,8 +250,20 @@ def _is_host_key(key: str) -> bool:
     return parsed is not None and not parsed[1].startswith("@")
 
 
-async def _restore_host_rows(session: AsyncSession, rule: AlertRule, states: dict[str, AlertState]) -> None:
-    """``shared`` から ``host`` に戻したルールの単位を、ホストの鍵の行に戻して消す（送り直さない）。"""
+async def _restore_host_rows(
+    session: AsyncSession, rule: AlertRule, states: dict[str, AlertState], now: datetime,
+) -> int:
+    """``shared`` から ``host`` に戻したルールの単位を、ホストの鍵の行に戻して消す（送り直さない）。
+
+    発火中のまとまりの行は、通知せずに解消する（単位はホストの鍵の行に移した）。打ち切りで評価できないパターンの
+    行も解消する（ホストの鍵の行と、まとまりの行の両方が発火中のまま残らない）。解消した行の数を返す。
+    """
+    resolved = 0
+    for key, row in states.items():
+        if row.state == "firing" and not _is_host_key(key):
+            row.state = "resolved"
+            row.resolved_at = now
+            resolved += 1
     units = (await session.scalars(select(AlertEventPatternUnit).where(AlertEventPatternUnit.rule_id == rule.id))).all()
     for unit in units:
         row = states.get(unit.context_key)
@@ -261,12 +273,17 @@ async def _restore_host_rows(session: AsyncSession, rule: AlertRule, states: dic
         _copy_state(unit, row)
         row.resource_label = None
         await session.delete(unit)
+    return resolved
 
 
 async def _read_units(
     session: AsyncSession, rule: AlertRule, states: dict[str, AlertState],
 ) -> dict[str, AlertEventPatternUnit]:
-    """単位を読む。無い単位は、``host`` のルールだったときのホストの鍵の行から起こす（送り直さない）。"""
+    """単位を読む。無い単位は、``host`` のルールだったときのホストの鍵の行から起こす（送り直さない）。
+
+    起こした単位は、元のホストの鍵の行に写したことにする。打ち切りで検知が無いパターンは鍵を割り当て直さないので、
+    この行が発火中のまま残り、その手動の解消が単位に届くようにする。
+    """
     units = {
         unit.context_key: unit
         for unit in await session.scalars(
@@ -275,7 +292,7 @@ async def _read_units(
     }
     for key, row in states.items():
         if key not in units and _is_host_key(key) and row.state in ("firing", "resolved"):
-            unit = units[key] = AlertEventPatternUnit(rule_id=rule.id, context_key=key)
+            unit = units[key] = AlertEventPatternUnit(rule_id=rule.id, context_key=key, group_key=key)
             _copy_state(row, unit)
             session.add(unit)
     return units
@@ -404,7 +421,7 @@ async def evaluate_event_pattern_rule(
             await deps.persist_pending(session)
             return firings, resolutions
 
-        await _restore_host_rows(session, rule, states)
+        restored = await _restore_host_rows(session, rule, states, now)
 
         def new_row(key: str) -> AlertState:
             state = AlertState(rule_id=rule.id, context_key=key)
@@ -427,7 +444,7 @@ async def evaluate_event_pattern_rule(
                 deps.queue_notify(rule, state, {"details": details})
         await deps.persist_pending(session)
 
-    return len(notified), resolutions
+    return len(notified), resolutions + restored
 
 
 async def _evaluate_shared(
