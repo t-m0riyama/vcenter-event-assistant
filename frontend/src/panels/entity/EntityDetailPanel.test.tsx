@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { TimeZoneProvider } from '../../datetime/TimeZoneProvider'
 import { EntityDetailPanel } from './EntityDetailPanel'
-import { historySection, inventorySection, type EntitySection, type EntitySectionProps } from './entitySections'
+import { ENTITY_SECTIONS, historySection, inventorySection, type EntitySection, type EntitySectionProps } from './entitySections'
 
 const VC = '11111111-1111-4111-8111-111111111111'
 const OTHER_VC = '22222222-2222-4222-8222-222222222222'
@@ -84,6 +84,11 @@ function renderPanel(props: Partial<Parameters<typeof EntityDetailPanel>[0]> = {
   return { ...view, onBack, rerender }
 }
 
+function setVisibility(state: DocumentVisibilityState) {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
+  document.dispatchEvent(new Event('visibilitychange'))
+}
+
 function heading() {
   return screen.getByRole('heading', { level: 2 })
 }
@@ -93,6 +98,8 @@ describe('EntityDetailPanel', () => {
     installFetch()
   })
   afterEach(() => {
+    vi.useRealTimers()
+    setVisibility('visible')
     vi.unstubAllGlobals()
     setHash('#/summary')
   })
@@ -173,6 +180,60 @@ describe('EntityDetailPanel', () => {
     // 自動更新で区画が新しくなると、見出しも同じ値になる
     act(() => reported.report?.('alerts', 1))
     expect(within(facts).getByText('発火中のアラート').nextSibling).toHaveTextContent('1 件')
+    // 取り直しに失敗した区画の件数は、前回の値だと分かるようにする
+    act(() => reported.report?.('alarms', 2, true))
+    expect(within(facts).getByText('現在の重大アラーム').nextSibling).toHaveTextContent('2 件（更新失敗・前回値）')
+  })
+
+  it('期間を 1 回だけ決めて全区画に渡し、見出しに絶対の期間を出す。見えるようになったら全区画の期間を進める', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(new Date('2026-12-09T06:00:00Z'))
+    const seen: Record<string, EntitySectionProps['period'][]> = { a: [], b: [] }
+    const sections: EntitySection[] = ['a', 'b'].map((id) => ({
+      id, title: id, appliesTo: historySection,
+      render: ({ period }) => { seen[id].push(period); return <p>{id}</p> },
+    }))
+    setHash(`#/entity/${VC}/host-10?range=6h`)
+    renderPanel({ sections })
+    await answer(0, jsonResponse(summary()))
+    expect(seen.a.at(-1)).toEqual({ from: '2026-12-09T00:00:00.000Z', to: '2026-12-09T06:00:00.000Z' })
+    expect(seen.b.at(-1)).toEqual(seen.a.at(-1))
+    expect(screen.getByText(/^対象の期間: .+ 〜 .+$/)).toBeInTheDocument()
+
+    act(() => setVisibility('hidden'))
+    act(() => { vi.setSystemTime(new Date('2026-12-09T06:10:00Z')) })
+    act(() => setVisibility('visible'))
+    expect(seen.a.at(-1)).toEqual({ from: '2026-12-09T00:10:00.000Z', to: '2026-12-09T06:10:00.000Z' })
+    expect(seen.b.at(-1)).toEqual(seen.a.at(-1))
+    vi.useRealTimers()
+  })
+
+  it('隠れている間に間隔を過ぎても読まず、見えるようになったら発火中のアラートをちょうど 1 回読み直す', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const urls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      urls.push(url)
+      return jsonResponse(url.startsWith('/api/entities/summary') ? summary()
+        : url.startsWith('/api/entities/alerts') ? { enabled_rule_count: 0, items: [] }
+          : url.startsWith('/api/alarms/active') ? { vcenters: [], items: [], next_cursor: null }
+            : { items: [], next_cursor: null, red_count: 0, yellow_count: 0 })
+    }))
+    const count = (prefix: string) => urls.filter((url) => url.startsWith(prefix)).length
+    setHash(`#/entity/${VC}/host-10`)
+    renderPanel({ sections: ENTITY_SECTIONS })
+    await waitFor(() => expect(count('/api/entities/alerts')).toBe(1))
+    await waitFor(() => expect(count('/api/alarms/history')).toBe(1))
+    act(() => setVisibility('hidden'))
+    await act(async () => { await vi.advanceTimersByTimeAsync(10 * 60_000) })
+    expect(count('/api/entities/alerts')).toBe(1)
+    act(() => setVisibility('visible'))
+    await waitFor(() => expect(count('/api/entities/alerts')).toBe(2))
+    await waitFor(() => expect(count('/api/alarms/history')).toBe(2))
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    expect(count('/api/entities/alerts')).toBe(2)
+    expect(count('/api/alarms/active')).toBe(2)
+    vi.useRealTimers()
   })
 
   it('vCenter 以外の 404（経路が無い古いサーバーなど）は、一般の失敗と同じく理由と再試行を出す', async () => {

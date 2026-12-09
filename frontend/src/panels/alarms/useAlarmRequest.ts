@@ -5,6 +5,8 @@ import { AutoRefreshPreferencesContext } from '../../preferences/autoRefreshPref
 
 type RequestResult<T> = {
   path: string
+  /** 前の結果を使い回す範囲（既定は ``path``。``retainKey`` を渡したときはその値） */
+  retain: string
   data: T | null
   error: boolean
   /** 最初の読み込み（前の結果が無い）中か */
@@ -24,8 +26,17 @@ type RequestResult<T> = {
  *   （計画書 2026-12-08-entity-detail.md の 6.1.1。frontend.md の「一覧の状態」）。
  * - 自動更新は利用者の設定に従い、ページが隠れている間は止める。見えるようになったら、最後の取得から間隔が
  *   過ぎていれば 1 回だけ取り直す。``path`` が null（タブが隠れているなど）の間も止まる。
+ *   ``autoRefresh: false`` なら自分の時計を持たない（対象の詳細画面は、パネルが期間と一緒に ``refreshRevision`` を進める）。
+ * - ``retainKey`` を渡すと、``path`` が変わっても ``retainKey`` が同じなら前の結果を残したまま取り直す（期間だけが
+ *   進んだときに表をちらつかせない。対象の詳細画面の期間のアラーム）。
  */
-export function useAlarmRequest<T>(path: string | null, parse: (value: unknown) => T, refreshRevision = 0) {
+export function useAlarmRequest<T>(
+  path: string | null,
+  parse: (value: unknown) => T,
+  refreshRevision = 0,
+  { autoRefresh = true, retainKey }: { autoRefresh?: boolean; retainKey?: string } = {},
+) {
+  const retain = path === null ? null : retainKey ?? path
   const [result, setResult] = useState<RequestResult<T> | null>(null)
   const [revision, setRevision] = useState(0)
   const sequence = useRef(0)
@@ -34,13 +45,13 @@ export function useAlarmRequest<T>(path: string | null, parse: (value: unknown) 
   const lastRequestAt = useRef<number | null>(null)
   const refresh = useCallback(() => setRevision((n) => n + 1), [])
   const preferences = useContext(AutoRefreshPreferencesContext)
-  const autoRefreshEnabled = preferences?.autoRefreshEnabled ?? true
+  const autoRefreshEnabled = autoRefresh && (preferences?.autoRefreshEnabled ?? true)
   const intervalMs = (preferences?.autoRefreshIntervalMinutes ?? 5) * 60_000
   const visible = usePageVisible()
 
   useEffect(() => {
     const id = ++sequence.current
-    if (!path) return
+    if (!path || retain === null) return
     lastRequestAt.current = Date.now()
     const controller = new AbortController()
     const set = (next: RequestResult<T>) => {
@@ -49,30 +60,30 @@ export function useAlarmRequest<T>(path: string | null, parse: (value: unknown) 
     }
     Promise.resolve().then(() => {
       if (id !== sequence.current) return
-      const previous = latest.current?.path === path ? latest.current : null
+      const previous = latest.current?.retain === retain ? latest.current : null
       if (previous?.data != null) set({ ...previous, refreshing: true })
-      else set({ path, data: null, error: false, loading: true, refreshing: false, lastSuccessAt: null })
+      else set({ path, retain, data: null, error: false, loading: true, refreshing: false, lastSuccessAt: null })
     })
     void apiGet<unknown>(path, controller.signal)
       .then(parse)
       .then((data) => {
         if (id === sequence.current) {
-          set({ path, data, error: false, loading: false, refreshing: false, lastSuccessAt: new Date().toISOString() })
+          set({ path, retain, data, error: false, loading: false, refreshing: false, lastSuccessAt: new Date().toISOString() })
         }
       })
       .catch(() => {
         if (id === sequence.current && !controller.signal.aborted) {
-          const previous = latest.current?.path === path ? latest.current : null
+          const previous = latest.current?.retain === retain ? latest.current : null
           set(previous?.data != null
             ? { ...previous, error: true, loading: false, refreshing: false }
-            : { path, data: null, error: true, loading: false, refreshing: false, lastSuccessAt: null })
+            : { path, retain, data: null, error: true, loading: false, refreshing: false, lastSuccessAt: null })
         }
       })
     return () => {
       controller.abort()
       sequence.current = id + 1
     }
-  }, [path, parse, revision, refreshRevision])
+  }, [path, retain, parse, revision, refreshRevision])
 
   // 自動更新: 最後の要求から間隔が過ぎたら 1 回取り直す（要求を起こすたびに、この効果を張り直す）。
   // ページが隠れている間は張らない。見えるようになった時点で間隔が過ぎていれば、すぐに 1 回取り直す。
@@ -84,7 +95,7 @@ export function useAlarmRequest<T>(path: string | null, parse: (value: unknown) 
     return () => clearTimeout(id)
   }, [timerEnabled, intervalMs, refresh, path, parse, revision, refreshRevision])
 
-  const current = result?.path === path ? result : null
+  const current = retain !== null && result?.retain === retain ? result : null
   return {
     data: current?.data ?? null,
     error: current?.error ?? false,

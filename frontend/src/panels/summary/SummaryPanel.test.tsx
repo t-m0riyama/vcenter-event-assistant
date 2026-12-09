@@ -387,6 +387,45 @@ describe('対処が必要なもの（Issue #542）', () => {
     expect(screen.queryAllByRole('alert')).toHaveLength(0)
   })
 
+  it('アラームとタスクの欄だけが失敗したら、欄の中で alert にし、本体の取り直しが失敗して帯が出ている間は外す', async () => {
+    let summaryCalls = 0
+    vi.mocked(apiGet).mockImplementation(async (path: string) => {
+      if (path.startsWith('/api/dashboard/summary')) {
+        summaryCalls += 1
+        if (summaryCalls === 1) return summary
+        throw new Error('down')
+      }
+      if (path.startsWith('/api/dashboard/firing-alerts')) return empty.firing
+      if (path.startsWith('/api/alarms/active')) return empty.alarms
+      if (path.startsWith('/api/dashboard/detected-patterns')) return empty.patterns
+      if (path.startsWith('/api/incidents')) return empty.incidents
+      if (path.startsWith('/api/alarms/summary')) throw new Error('alarms down')
+      if (path.startsWith('/api/tasks/running/summary')) throw new Error('tasks down')
+      if (path.startsWith('/api/vcenters')) return []
+      throw new Error(`unexpected ${path}`)
+    })
+    const onError = vi.fn()
+    const view = show(onError)
+    await screen.findByText('ホストが切断')
+    await waitFor(() => {
+      const text = screen.queryAllByRole('alert').map((el) => el.textContent).join('|')
+      expect(text).toMatch(/アラームを取得できませんでした。/)
+      expect(text).toMatch(/実行中のタスクを取得できませんでした。/)
+    })
+    // タブを離れて戻ると本体を取り直し、失敗すると上の帯が出る。その間は欄の失敗を読み上げない（文言は残す）
+    for (const active of [false, true]) {
+      view.rerender(
+        <TimeZoneContext.Provider value={{ timeZone: 'UTC', setTimeZone: vi.fn() }}>
+          <SummaryPanel onError={onError} active={active} />
+        </TimeZoneContext.Provider>,
+      )
+    }
+    await waitFor(() => expect(onError).toHaveBeenLastCalledWith('down'))
+    await waitFor(() => expect(screen.queryAllByRole('alert')).toHaveLength(0))
+    expect(screen.getByText(/^アラームを取得できませんでした。/)).toBeInTheDocument()
+    expect(screen.getByText(/^実行中のタスクを取得できませんでした。/)).toBeInTheDocument()
+  })
+
   it('区画だけが失敗したら、その区画の中に alert と再試行を出す', async () => {
     byPath(summary, new Error('firing down'))
     show()

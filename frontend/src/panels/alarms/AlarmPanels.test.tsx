@@ -162,11 +162,34 @@ it('timeline: keeps the rows while refreshing and after a failed refresh, with a
   expect(screen.getByText('alarm A')).toBeInTheDocument()
   expect(await screen.findByText(/^更新に失敗しました（.+ の結果を表示しています）。$/)).toBeInTheDocument()
   expect(screen.getByText('alarm A')).toBeInTheDocument()
-  // 見出しは前の結果の件数のまま（「取得失敗」にしない）
+  // 見出しは前の結果の件数のまま（「取得失敗」にしない）。閉じていても失敗が分かるよう「更新失敗」を足す
   expect(screen.queryByText('取得失敗')).not.toBeInTheDocument()
+  const summary = () => screen.getByText('alarm A').closest('details')!.querySelector('summary')!
+  expect(summary()).toHaveTextContent(/・更新失敗$/)
+  // 本体の失敗の帯と重ならない場所では、失敗を読み上げる（frontend.md）
+  expect(screen.getByText(/^更新に失敗しました/).closest('[role="alert"]')).not.toBeNull()
   fireEvent.click(screen.getByRole('button', { name: '現在のアラームを再試行' }))
   expect(await screen.findByText('alarm B')).toBeInTheDocument()
   expect(screen.queryByText(/更新に失敗しました/)).not.toBeInTheDocument()
+  expect(screen.getByText('alarm B').closest('details')!.querySelector('summary')!).not.toHaveTextContent('更新失敗')
+})
+
+it('timeline: does not announce the failure where the panel failure banner already does', async () => {
+  vi.mocked(apiGet).mockRejectedValueOnce(new Error('down'))
+  render(wrap(<CurrentAlarms active vcenterId={source.vcenter_id} entityMoid="vm-1" announceError={false} />))
+  const text = await screen.findByText('アラームを取得できませんでした。')
+  expect(text.closest('[role="alert"]')).toBeNull()
+})
+
+it('reports a stale current critical count after a failed refresh', async () => {
+  vi.mocked(apiGet)
+    .mockResolvedValueOnce({ vcenters: [readySource], items: [alarmItem('alarm A')], next_cursor: null })
+    .mockRejectedValueOnce(new Error('down'))
+  const onCount = vi.fn()
+  const view = render(wrap(<CurrentAlarms active vcenterId={source.vcenter_id} entityMoid="vm-1" refreshRevision={0} onCurrentRedCount={onCount} />))
+  await waitFor(() => expect(onCount).toHaveBeenLastCalledWith(3, false))
+  view.rerender(wrap(<CurrentAlarms active vcenterId={source.vcenter_id} entityMoid="vm-1" refreshRevision={1} onCurrentRedCount={onCount} />))
+  await waitFor(() => expect(onCount).toHaveBeenLastCalledWith(3, true))
 })
 
 it('timeline: offers a retry after a failed first load', async () => {

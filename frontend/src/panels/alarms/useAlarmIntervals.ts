@@ -15,10 +15,17 @@ export type AlarmIntervalsScope = {
    * （帯と「手掛かりを探すアラーム」の選択欄を消さない。Issue #547）。
    */
   keepWhilePeriodAdvances?: boolean
+  /**
+   * 期間だけが進んだとき、``data`` そのものを届くまで前の期間の結果のままにする（対象の詳細画面の表）。
+   * ``useAlarmRequest`` の ``retainKey`` に vCenter・対象を渡すので、進めた期間の取得に失敗しても前の結果を残す。
+   */
+  keepRowsWhilePeriodAdvances?: boolean
+  /** 自分の時計で自動更新するか（既定は真）。対象の詳細画面はパネルが期間を進めるので偽 */
+  autoRefresh?: boolean
 }
 
 /** 選択期間のアラーム区間の 1 ページ目のパス。要求しないときは null。 */
-export function alarmHistoryPath({ vcenterId, entityMoid, period, loading, active }: Omit<AlarmIntervalsScope, 'keepWhilePeriodAdvances'>): string | null {
+export function alarmHistoryPath({ vcenterId, entityMoid, period, loading, active }: Omit<AlarmIntervalsScope, 'keepWhilePeriodAdvances' | 'keepRowsWhilePeriodAdvances' | 'autoRefresh'>): string | null {
   if (!active || !period || loading) return null
   const params = new URLSearchParams({ from: period.from, to: period.to })
   if (vcenterId) params.set('vcenter_id', vcenterId)
@@ -52,12 +59,15 @@ export function useAlarmIntervals(scope: AlarmIntervalsScope, refreshRevision = 
   lastArrivedData: AlarmHistoryPage | null
 } {
   const path = alarmHistoryPath(scope)
-  const { data, error, loading, refreshing, lastSuccessAt, refresh } = useAlarmRequest(path, parseAlarmHistoryPage, refreshRevision)
+  // 期間を除いた範囲（vCenter・対象）。自動更新で期間だけが進んだときは、これが同じなら前の結果を使い回す。
+  const targetKey = JSON.stringify([scope.vcenterId, scope.vcenterId ? scope.entityMoid : null])
+  const { data, error, loading, refreshing, lastSuccessAt, refresh } = useAlarmRequest(path, parseAlarmHistoryPage, refreshRevision, {
+    retainKey: scope.keepRowsWhilePeriodAdvances ? targetKey : undefined,
+    autoRefresh: scope.autoRefresh ?? true,
+  })
   // 前の結果は、同じ範囲（期間・vCenter・対象）のときだけ使い回す。範囲が変わったら、
   // 新しいグラフに前の範囲の帯を重ねないよう、届くまで出さない
   const scopeKey = alarmHistoryPath({ ...scope, loading: false })
-  // 期間を除いた範囲（vCenter・対象）。自動更新で期間だけが進んだときは、これが同じなら前の結果を使い回す。
-  const targetKey = JSON.stringify([scope.vcenterId, scope.vcenterId ? scope.entityMoid : null])
   const [last, setLast] = useState<{ key: string | null; target: string; data: AlarmHistoryPage } | null>(null)
   if (data && path !== null && last?.data !== data) setLast({ key: path, target: targetKey, data })
   const keepLast = scope.loading || (path !== null && loading)

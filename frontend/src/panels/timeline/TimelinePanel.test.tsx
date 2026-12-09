@@ -3302,9 +3302,14 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(screen.getAllByRole('button', { name: '再読み込み' })).toEqual([retry])
       expect(screen.queryByRole('button', { name: '調査条件へ移動' })).not.toBeInTheDocument()
       expect(harness.calls).toHaveLength(failedCallCount)
+      // 読み込みの失敗の帯が出ている間は、アラームの欄の失敗（このテストではアラームの要求も失敗する）を読み上げない
+      expect(screen.getAllByRole('alert')).toHaveLength(1)
+      expect(screen.getAllByText('アラームを取得できませんでした。').length).toBeGreaterThan(0)
       fireEvent.click(retry)
       await answer(failedCallCount)
-      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      expect(document.querySelector('.timeline-error')).toBeNull()
+      // 帯が消えたあとも失敗しているアラームの欄は、欄の中で読み上げる（アラームの要求は帯を出さない）
+      await waitFor(() => expect(screen.getAllByRole('alert').map((el) => el.textContent).join('')).toMatch(/アラームを取得できませんでした。/))
     },
   )
 
