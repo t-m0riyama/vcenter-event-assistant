@@ -6,10 +6,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import httpx
 
-RULES = (
+RULES: tuple[dict[str, Any], ...] = (
     {
         "name": "ストレージの障害", "rule_type": "event_pattern", "alert_level": "critical",
         "config": {"pattern_ids": ["pdl", "apd-timeout"], "cooldown_minutes": 10},
