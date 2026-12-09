@@ -26,6 +26,13 @@ export const incidentTimelineAlarmCluesSchema = z.object({
   config_change_counts: z.record(z.string(), z.number().int().nonnegative()).default({}),
   config_changes_truncated: z.boolean().default(false),
   omitted_sources: z.array(timelineOmittedSourceSchema).default([]),
+  // 配下の対象（Issue #573 の PR E）。クラスタ・データセンターのアラームだけ
+  member_scope: z.enum(['cluster', 'datacenter']).nullable().default(null),
+  member_entity_types: z.enum(['hosts', 'hosts_and_vms']).nullable().default(null),
+  member_first_signal: timelineViewItemSchema.nullable().default(null),
+  member_events_truncated: z.boolean().default(false),
+  member_events_total: z.number().int().nonnegative().nullable().default(null),
+  member_omitted_reason: z.enum(['too_many_events']).nullable().default(null),
 })
 
 export type IncidentTimelineAlarmClues = z.infer<typeof incidentTimelineAlarmCluesSchema>

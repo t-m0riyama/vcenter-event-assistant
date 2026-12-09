@@ -124,16 +124,17 @@ export function ClueChronology({ source, timeZone, hasUnjudgedClues }: {
   )
 }
 
-export function FirstSignalCard({ first, clueActions, timeZone, onSetAnchor, canSetAnchor = true }: {
+export function FirstSignalCard({ first, clueActions, timeZone, onSetAnchor, canSetAnchor = true, heading = '最初の兆候' }: {
   first: TimelineViewItem
   onSetAnchor?: Props['onSetAnchor']
   canSetAnchor?: boolean
+  heading?: string
 } & Pick<Props, 'clueActions' | 'timeZone'>) {
   const label = firstSignalLabel(first)
   const link = clueActions.find(first)
   return (
     <div className="timeline-highlights__card" role="group" {...clueFocusProps(link)}>
-      <h4>最初の兆候</h4>
+      <h4>{heading}</h4>
       <p>
         {formatIsoInTimeZone(first.timestamp_utc, timeZone)}{' '}
         <span className={LEVEL_BADGE_CLASS[first.level]}>{LEVEL_LABELS[first.level]}</span>{' '}
@@ -153,6 +154,12 @@ export function FirstSignalCard({ first, clueActions, timeZone, onSetAnchor, can
   )
 }
 
+/** アラームの手掛かりで配下を含めたときの、種別の配下の件数（Issue #573 の PR E）。配下の無い種別とタイムライン本体は出さない */
+function memberCountLabel(type: Highlights['new_event_types'][number]): string | null {
+  if (!type.member_count) return null
+  return type.member_count === type.count ? '配下のイベントだけ' : `うち配下 ${type.member_count} 件`
+}
+
 export function NewEventTypesCard({ types, timeZone, clueActions }: {
   types: Highlights['new_event_types']
   timeZone: string
@@ -170,6 +177,7 @@ export function NewEventTypesCard({ types, timeZone, clueActions }: {
                 <span className="timeline-highlights__type">{type.event_type}</span>{' '}
                 <span className="timeline-highlights__meta">
                   {type.count} 件・最大スコア {type.max_score}・最初 {formatIsoInTimeZone(type.first_seen_utc, timeZone)}
+                  {memberCountLabel(type) && <>・{memberCountLabel(type)}</>}
                 </span>
                 <div className="timeline-highlights__actions">
                   <ClueRowActions link={link} highlight={clueActions.highlight} />

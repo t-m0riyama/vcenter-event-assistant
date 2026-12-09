@@ -181,7 +181,12 @@
 - 応答（`IncidentTimelineAlarmClues`）は、対象と窓（`anchor_utc` は発生時刻）、`first_signal`、`new_event_types`、構成変更（`config_changes`・`config_changes_total`・`config_change_counts`・`config_changes_truncated`）、`omitted_sources` を持つ。構成変更は窓の始まりから発生まで（発生を含む）で、`sources` に `event` が無いときは `config_changes` が `null` になる。新しい種別は、窓の直前の同じ長さの期間と比べる。
 - 平常との比較、障害パターン、初出のログパターン、影響の大きい対象、件数の推移は計算しない。件数の推移のためのイベントとログの時間帯ごとの GROUP BY（条件に合う全行を読む）も走らせない。
 - 同時実行の枠は、本体の集計（`/view`・資料の出力）と別の利用者キー（`<利用者キー>:alarm-clues`）で数え、利用者ごとに 1 本までにする。全体の上限（`CONTEXT_AGGREGATION_CONCURRENCY`）は共有する。空きが無ければ 503（`Retry-After` 付き）、行数が `CONTEXT_AGGREGATION_MAX_ROWS` を超えたら 422、区間が無ければ 404 を返す。全体の上限を共有するので、手掛かりの要求が全体の枠を使い切ると、ほかの利用者の `/view` は 503 になりうる。422 の文言は、窓も対象も利用者が変えられないので、期間や vCenter の指定を案内しない。
-- `entity_moid` の絞り込みは子の対象を含まないので、クラスタやデータセンターのアラームでは、ホストや VM の出来事は手掛かりに入らない。
+- 配下の対象（Issue #573 の PR E。計画書 `docs/plans/2026-12-09-detection-grouping.md` の 5 章）: アラームの対象の種類が `ClusterComputeResource`・`ComputeResource` ならホストと VM、`Datacenter` ならホストだけ（`entity_type` が `HostSystem`、または NULL で moid が `host-` で始まるもの）のイベントを、子の表 `event_entities` の所属の行（役割 `computeResource`・`datacenter`）で拾う。ほかの種類と、`sources` に `event` が無いときは含めない。ログは配下を含めない。
+  - 応答の `member_scope`（`cluster`・`datacenter`）・`member_entity_types`（`hosts_and_vms`・`hosts`）・`member_first_signal`（`entity_match` が `member`）・`member_events_truncated`・`member_events_total`・`member_omitted_reason`（`too_many_events`）と、新しい種別の `member_count`。`first_signal` はアラームの対象のイベントだけで決める。新しい種別は対象と配下を合わせて判定し、比べる先にも配下を含める。構成変更のカードにも配下の構成変更を入れる。
+  - 主な対象がアラームの対象そのもののイベントは、所属の行があっても配下に数えない（`primary` として 1 件）。アラームの対象として拾った id（`primary`・`related`）も配下に重ねない。
+  - 問い合わせは、外側を `ix_events_vcenter_id_occurred_at` の窓（SQLite は `INDEXED BY`）で読み、子の表を相関の `EXISTS`（`uq_event_entities_event_id_role_position` の `event_id, role`）で引く。アラームの対象の問い合わせと `OR` でつながない。窓の中の vCenter のイベントを先に数え、`ALARM_CLUES_MEMBER_SCAN_LIMIT`（50,000）を超えたら配下を含めず、`member_omitted_reason: too_many_events` と `member_events_truncated: true` を返す。
+  - 配下の一覧は `ALARM_CLUES_MEMBER_EVENT_LIMIT`（既定 2,000）件で、`notable_score` の高い順・時刻の早い順に切る。切ったときは条件に合う総数をもう 1 本の問い合わせで数えて `member_events_total` に入れる。422 の判定（`CONTEXT_AGGREGATION_MAX_ROWS`）はアラームの対象のイベントだけで行う。
+  - SQLite の計測（4 クラスタ・200 ホストに均等。所属の行と主な対象の行をイベントごとに持つ）: 全体 10 万件・30 万件で窓の中 1,000 件なら、一覧・総数とも 0.004 秒以下。窓の中 10,000 件なら一覧 0.03〜0.04 秒、総数 0.02〜0.03 秒。全体 25 万件・窓の中 5 万件（打ち切りの直前）でも一覧 0.20 秒、総数 0.22 秒。事前の数えはどれも 0.005 秒以下。PostgreSQL の計画と時間は未計測。
 
 #### 調査資料の出力
 

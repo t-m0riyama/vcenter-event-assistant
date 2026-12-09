@@ -30,7 +30,9 @@ export function AlarmClueCards({ clues, tab, loadedPeriod, clueConditions, clueA
     return ms >= fromMs && ms < toMs
   }
   const first = clues.first_signal
-  const outsidePeriod = (first && !clueActions.find(first)?.primary.length && !canSetAnchor(first.timestamp_utc))
+  const memberFirst = clues.member_first_signal
+  const memberNote = includesEvents ? memberScopeNote(clues) : null
+  const outsidePeriod = [first, memberFirst].some((signal) => signal && !clueActions.find(signal)?.primary.length && !canSetAnchor(signal.timestamp_utc))
     || clues.config_changes?.some((change) => !canSetAnchor(change.last_utc))
   return (
     <section aria-label="アラームの手掛かり">
@@ -38,6 +40,12 @@ export function AlarmClueCards({ clues, tab, loadedPeriod, clueConditions, clueA
       {omitted.length > 0 && <p className="hint" role="note">{omitted.join('・')}の手掛かりを省きました。件数の上限を超えたため取得していません。</p>}
       {logsNotCollected && <p className="hint">ログは取得していません（対象名がないため）。</p>}
       {eventsUnselected && <p className="hint">イベントは取得していません（調査条件の種別で選んでいません）。</p>}
+      {memberNote && <p className="hint">{memberNote}</p>}
+      {includesEvents && clues.member_scope && clues.member_events_truncated && !clues.member_omitted_reason && (
+        <p className="hint">
+          配下のイベントが多いため（{clues.member_events_total ?? '?'} 件）、スコアの高いものだけを含めています。件数は含めた範囲のものです。
+        </p>
+      )}
       {tab === 'detection' && outsidePeriod && (
         <p className="hint">現在のタイムラインの期間外の出来事を調べるには、構成変更の「この期間と対象でタイムラインを開く」を使ってください。</p>
       )}
@@ -52,6 +60,14 @@ export function AlarmClueCards({ clues, tab, loadedPeriod, clueConditions, clueA
                 {...{ clueActions, timeZone, onSetAnchor }}
               />
             ) : <p className="hint">取得できた範囲を判定しましたが、最初の兆候はありません。</p>}
+            {clues.member_scope && !clues.member_omitted_reason && (memberFirst ? (
+              <FirstSignalCard
+                first={memberFirst}
+                heading="配下で最初の兆候"
+                canSetAnchor={canSetAnchor(memberFirst.timestamp_utc)}
+                {...{ clueActions, timeZone, onSetAnchor }}
+              />
+            ) : <p className="hint">配下のイベントを判定しましたが、最初の兆候はありません。</p>)}
             <ConfigChangesCard
               highlights={clues}
               anchorUtc={clues.anchor_utc}
@@ -74,4 +90,14 @@ export function AlarmClueCards({ clues, tab, loadedPeriod, clueConditions, clueA
       )}
     </section>
   )
+}
+
+/** 配下の対象を含めたか（Issue #573 の PR E）。ホストと VM のアラームは配下が無いので何も出さない */
+function memberScopeNote(clues: IncidentTimelineAlarmClues): string | null {
+  if (clues.member_omitted_reason === 'too_many_events') return '件数が多いため配下を含めていません。'
+  if (clues.member_scope) {
+    return clues.member_entity_types === 'hosts' ? '配下のホストのイベントを含みます。' : '配下のホストと VM のイベントを含みます。'
+  }
+  if (clues.entity_type === 'HostSystem' || clues.entity_type === 'VirtualMachine') return null
+  return '配下を含めていません（クラスタとデータセンターのアラームだけが対象です）。'
 }
