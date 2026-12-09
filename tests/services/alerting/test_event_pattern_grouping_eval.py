@@ -134,19 +134,31 @@ class World:
                     )],
                 ))
 
-    async def classify(self, device: str, local_hosts: Sequence[str] = (), shared: bool = False) -> None:
+    async def classify(
+        self, device: str, local_hosts: Sequence[str] = (), shared: bool = False, since_minutes: float | None = None,
+    ) -> None:
         """データストアと LUN の対応の表（PR C）の、``device`` の行を書き直す（PR G）。
 
-        ``local_hosts`` のホストで修飾した要素（ローカル）と、``shared`` なら修飾なしの要素（共有）を、1 日前から
-        開いている行として入れる。どちらも無ければ行を消す（分からない。接頭辞の規則に戻る）。
+        ``local_hosts`` のホストで修飾した要素（ローカル）と、``shared`` なら修飾なしの要素（共有）を入れる。
+        どちらも無ければ行が無くなる（分からない。接頭辞の規則に戻る）。``since_minutes`` を省くと、前の行を消し、
+        1 日前から開いている行にする（過去にさかのぼって分類が変わる）。渡すと、その分だけ前の時刻で前の行を閉じ、
+        その時刻から新しい行を開く（ジョブが途中で記録を変えた形。それより前の検知は前の分類のまま）。
         """
         device = device.lower()
-        since = self.now - timedelta(days=1)
+        mine = (InventoryDatastoreDevice.vcenter_id == self.vid) & (InventoryDatastoreDevice.disk_name == device)
         async with session_scope(settings=self.settings) as session:
-            await session.execute(delete(InventoryDatastoreDevice).where(
-                InventoryDatastoreDevice.vcenter_id == self.vid,
-                InventoryDatastoreDevice.disk_name == device,
-            ))
+            if since_minutes is None:
+                since = self.now - timedelta(days=1)
+                await session.execute(delete(InventoryDatastoreDevice).where(mine))
+            else:
+                since = self.at(since_minutes)
+                # 新しい時刻より後に開いた行（前の切り替えの分）は消し、開いている行はその時刻で閉じる。
+                await session.execute(delete(InventoryDatastoreDevice).where(
+                    mine, InventoryDatastoreDevice.valid_from >= since,
+                ))
+                await session.execute(update(InventoryDatastoreDevice).where(
+                    mine, InventoryDatastoreDevice.valid_to.is_(None),
+                ).values(valid_to=since))
             elements = [f"{host}/{device}" for host in local_hosts] + ([device] if shared else [])
             session.add_all(
                 InventoryDatastoreDevice(
@@ -233,6 +245,11 @@ class World:
         async with session_scope(settings=self.settings) as session:
             for event in (await session.scalars(select(EventRecord))).all():
                 event.occurred_at = as_utc(event.occurred_at) - delta
+            # 対応の表（PR G）の行も、検知との前後を保つようにずらす。
+            for row in (await session.scalars(select(InventoryDatastoreDevice))).all():
+                row.valid_from = as_utc(row.valid_from) - delta
+                if row.valid_to is not None:
+                    row.valid_to = as_utc(row.valid_to) - delta
             for model in (AlertState, AlertEventPatternUnit):
                 for state in (await session.scalars(select(model))).all():
                     for name in ("fired_at", "resolved_at", "last_notified_at"):
@@ -1263,9 +1280,13 @@ class _Scenario:
             device = rng.choice([_SHARED, _SHARED_2])
             kind = rng.choice(["local", "local", "shared", "both", "none"])
             hosts = sorted(rng.sample(_RANDOM_HOSTS, rng.randint(1, len(_RANDOM_HOSTS)))) if kind in ("local", "both") else []
-            await self.world.classify(device, local_hosts=hosts, shared=kind in ("shared", "both"))
+            # さかのぼって変える（None）か、少し前・今の時刻から変える（それより前の検知は前の分類のまま）。
+            since = rng.choice([None, None, 4, 0])
+            await self.world.classify(device, local_hosts=hosts, shared=kind in ("shared", "both"), since_minutes=since)
             self.sent["classify"] += 1
-            self.log.append(f"classify {device} as {kind} {hosts}")
+            if since is not None:
+                self.sent["classify_from"] += 1
+            self.log.append(f"classify {device} as {kind} {hosts} from {since}m")
         else:
             self.mode = "host" if self.mode == "shared" else "shared"
             await self.world.configure(grouping=self.mode, pattern_ids=self.patterns)
@@ -1507,5 +1528,5 @@ async def test_random_scenarios_keep_e1_to_e5(settings, monkeypatch) -> None:
     assert min(totals["vc2"], totals["flood"], totals["patterns"], totals["move"]) >= count // 10, dict(totals)
     assert totals["limit"] >= count // 5, dict(totals)
     # 対応の表での分類の切り替え（PR G）も起きている。
-    assert totals["classify"] >= count // 10, dict(totals)
+    assert totals["classify"] >= count // 10 and totals["classify_from"] >= count // 20, dict(totals)
     assert totals["shared"] < totals["host"] * 0.9, dict(totals)

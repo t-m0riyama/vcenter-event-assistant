@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from pyVmomi import vim
+from sqlalchemy import delete
 
 from vcenter_event_assistant.db.models import (
     EventEntity,
@@ -715,3 +716,31 @@ async def test_local_device_group_falls_to_the_cluster(client):
     assert group["scope"] == {"kind": "cluster", "moid": "domain-c1", "name": "cl-domain-c1", "device_id": None}
     assert group["device_datastores"] is None
     assert group["candidate_datastores"] == {"total": 1, "items": [{"moid": "ds-a", "name": "name-ds-a"}]}
+
+
+@pytest.mark.asyncio
+async def test_view_follows_a_classification_switch(client):
+    """対応の行が共有からローカルへ、さらに行なしへ変わると、カードがデバイス → クラスタ → デバイス（名前なし）になる。"""
+    vid = await _vc("vc-mapped-switch")
+    await _inventory(vid, clusters={"host-1": "domain-c1", "host-2": "domain-c1"})
+    await _mapping(vid, [("naa.600a", "datastore-7", "SharedVolume-7")])
+    await _seed(vid, [(1 + i, PDL_SCSI, [_entity(host)], _pdl_message("naa.600a")) for i, host in enumerate(("host-1", "host-2"))])
+
+    async def card():
+        [row] = (await _view(client))["highlights"]["detected_pattern_rows"]
+        return row["group"]["scope"]["kind"], row["group"]["device_datastores"]
+
+    assert await card() == ("device", {"total": 1, "items": [{"moid": "datastore-7", "name": "SharedVolume-7"}]})
+    async with session_scope() as session:
+        await session.execute(delete(InventoryDatastoreDevice).where(InventoryDatastoreDevice.vcenter_id == vid))
+        session.add_all(
+            InventoryDatastoreDevice(
+                vcenter_id=vid, datastore_moid=f"datastore-{host}", datastore_name=f"local-{host}",
+                device_element=f"{host}/naa.600a", disk_name="naa.600a", valid_from=_at(-60), observed_at=_at(-60),
+            )
+            for host in ("host-1", "host-2")
+        )
+    assert await card() == ("cluster", None)
+    async with session_scope() as session:
+        await session.execute(delete(InventoryDatastoreDevice).where(InventoryDatastoreDevice.vcenter_id == vid))
+    assert await card() == ("device", None)

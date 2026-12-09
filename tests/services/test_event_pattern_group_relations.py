@@ -561,3 +561,41 @@ async def test_no_mapping_job_reads_nothing(session):
     await _lun(session, vid, "host-1/naa.600a", "datastore-9", "local")
     relations = await read_group_relations(session, [_pdl("host-1", 0, vid), _pdl("host-2", 1, vid)])
     assert relations.local_devices == set()
+
+
+@pytest.mark.asyncio
+async def test_mapping_query_count_does_not_grow_with_detections_and_hosts(session):
+    """対応の表の読み取り（PR G）も、検知とホストの数で問い合わせが増えない（vCenter ごとに状態 1 回・対応 1 回）。"""
+    vid = await _vcenter(session)
+    await _mapping(session, vid)
+    hosts = [f"host-{i}" for i in range(200)]
+    # 半分のホストはローカル（ホストで修飾した要素）、naa.600a は共有。
+    for i, host in enumerate(hosts):
+        if i % 2 == 0:
+            await _lun(session, vid, f"{host}/naa.6{i:03}", f"datastore-l{i}", f"local-{i}")
+    await _lun(session, vid, "naa.600a", "datastore-s", "shared")
+    bind = session.sync_session.get_bind()
+
+    async def measure(detections):
+        statements: list[str] = []
+
+        def count(conn, cursor, statement, *args):
+            statements.append(statement)
+
+        event.listen(bind, "before_cursor_execute", count)
+        try:
+            relations = await read_group_relations(session, detections)
+        finally:
+            event.remove(bind, "before_cursor_execute", count)
+        return [s for s in statements if "inventory_datastore_devices" in s or "inventory_storage_sync" in s], relations
+
+    def detections(n):
+        return [_pdl(h, i % 3, vid, f"naa.6{i:03}") for i, h in enumerate(hosts[:n])] + [
+            _pdl(h, i % 3, vid) for i, h in enumerate(hosts[:n])
+        ]
+
+    small, _ = await measure(detections(4))
+    large, relations = await measure(detections(200))
+    assert len(small) == len(large) == 2
+    assert len(relations.local_devices) == 100
+    assert len(relations.device_datastores) == 200
