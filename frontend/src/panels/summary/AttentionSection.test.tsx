@@ -153,6 +153,23 @@ describe('対処が必要なもの（Issue #542）', () => {
     expect(link).toHaveAttribute('title', 'rule-1・esxi-1')
   })
 
+  it('共通の対象の鍵の行は表示名を出し、vCenter と時刻だけでタイムラインを開く（Issue #573 の PR F）', async () => {
+    respond({ firing: { total: 1, enabled_rule_count: 1, items: [{
+      rule_id: 9, rule_name: 'flap', rule_type: 'event_pattern', alert_level: 'error',
+      context_key: `${VC}:@cluster/domain-c1:host-conn-flapping`, fired_at: '2026-12-08T02:00:00Z',
+      vcenter_id: VC, vcenter_name: 'vc-a', entity_moid: null, entity_name: null,
+      scope_kind: 'cluster', scope_value: 'domain-c1', scope_name: 'クラスタ cl-01',
+    }] } })
+    render(tree())
+    const alerts = card('発火中のアラート')
+    const link = await within(alerts).findByRole('link', { name: /^flap（クラスタ cl-01・.*2:00:00.*）をタイムラインで開く$/ })
+    expect(link).toHaveTextContent('flap・クラスタ cl-01')
+    const p = linkParams(link)
+    expect(p.get('vcenter_id')).toBe(VC)
+    expect(p.has('entity')).toBe(false)
+    expect(p.has('entity_moid')).toBe(false)
+  })
+
   it('vCenter が 2 台以上なら、行の下の段に vCenter 名を添える（1 台なら添えない）', async () => {
     const view = render(tree(true, false, (id) => (id === VC ? 'vc-a' : undefined)))
     const alerts = card('発火中のアラート')

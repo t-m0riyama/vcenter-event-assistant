@@ -563,6 +563,23 @@ describe('matchHighlight', () => {
     expect(ids(matchHighlight({ ids: new Set(), rule }, listing(items)))).toEqual(['alert:1', 'alert:4'])
   })
 
+  it('クラスタの moid で絞ると、そのクラスタの共通の対象の鍵のアラートも当てる（バックエンドと同じ）', () => {
+    const alert = (id: string, ref: Partial<TimelineViewItem['ref']>) => row(id, {
+      kind: 'alert', timestamp_utc: '2026-03-22T00:12:00Z', end_utc: null, vcenter_id: VC, entity_name: null,
+      ref: { alert_rule_type: 'event_pattern', ...ref },
+    })
+    const items = [
+      alert('alert:1', { scope_kind: 'cluster', scope_value: 'domain-c1' }),
+      alert('alert:2', { scope_kind: 'cluster', scope_value: 'domain-c9' }),
+      // デバイスの値がたまたま同じでも、クラスタの絞り込みには当てない。
+      alert('alert:3', { scope_kind: 'device', scope_value: 'domain-c1' }),
+      alert('alert:4', { entity_moid: 'domain-c1' }),
+    ]
+    const match = (scope: HighlightScope) => ids(matchHighlight({ ids: new Set(), rule: marker({ lane: 'alert', scope }) }, listing(items)))
+    expect(match({ vcenterId: VC, entityMoid: 'domain-c1' })).toEqual(['alert:1', 'alert:4'])
+    expect(match({ vcenterId: VC, entityMoid: 'host-1' })).toEqual([])
+  })
+
   it('手掛かりの強調は 5.1 の当て方で照らし合わせ、従の行は加えたときだけ当てる', () => {
     const pattern = timelineDetectedPatternSchema.parse({
       ...TARGET, pattern_id: 'p', title: 'パターン', description: '', level: 'error', entity_type: 'HostSystem',

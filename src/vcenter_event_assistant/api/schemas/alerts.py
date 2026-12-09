@@ -117,6 +117,11 @@ class AlertHistoryRead(BaseModel):
     entity_moid: str | None = None
     # 解決できないときは None。
     entity_name: str | None = None
+    # 共通の対象の鍵（Issue #573 の PR F の ``grouping: "shared"``）のときだけ入る。そのとき entity_moid・entity_name は
+    # null。scope_kind は cluster / device、scope_value はクラスタの moid かデバイス ID、scope_name は表示名。
+    scope_kind: Literal["cluster", "device"] | None = None
+    scope_value: str | None = None
+    scope_name: str | None = None
     channel: str
     success: bool | None
     error_message: str | None

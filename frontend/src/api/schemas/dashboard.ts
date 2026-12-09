@@ -50,6 +50,10 @@ export const dashboardFiringAlertsSchema = z.object({
     vcenter_name: z.string().nullable(),
     entity_moid: z.string().nullable(),
     entity_name: z.string().nullable(),
+    /** 障害パターンの共通の対象の鍵（Issue #573）の行だけ。そのとき entity_moid・entity_name は null。古い API には無い。 */
+    scope_kind: z.string().nullish(),
+    scope_value: z.string().nullish(),
+    scope_name: z.string().nullish(),
   })),
 })
 

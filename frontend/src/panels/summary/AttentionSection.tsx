@@ -290,7 +290,8 @@ export function AttentionSection({ active = true, summaryFailed = false, vcenter
             <>
               <ul className="summary-attention__rows">
                 {alerts.data.items.map((a) => {
-                  const target = a.entity_name ?? a.entity_moid
+                  // 共通の対象の鍵（Issue #573）は表示名だけを出し、リンクは vCenter と時刻だけにする（entity_moid が null）
+                  const target = a.scope_name ?? a.entity_name ?? a.entity_moid
                   const text = withTarget(a.rule_name, target)
                   return (
                     <Row
