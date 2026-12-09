@@ -303,15 +303,20 @@ describe('横断検索（Issue #552）', () => {
       expect(input).not.toHaveFocus()
     })
 
-    it('Ctrl+K と ⌘K は入力中でも欄へ移る', () => {
-      const { input } = show()
-      const other = screen.getByRole('textbox', { name: 'ほかの欄' })
-      for (const init of [{ ctrlKey: true }, { metaKey: true }]) {
-        other.focus()
-        const event = new KeyboardEvent('keydown', { key: 'k', bubbles: true, cancelable: true, ...init })
-        other.dispatchEvent(event)
-        expect(input).toHaveFocus()
-        expect(event.defaultPrevented).toBe(true)
+    it('Ctrl+K と ⌘K は入力中でも欄へ移る（Mac 以外）', () => {
+      Object.defineProperty(window.navigator, 'platform', { value: 'Linux x86_64', configurable: true })
+      try {
+        const { input } = show()
+        const other = screen.getByRole('textbox', { name: 'ほかの欄' })
+        for (const init of [{ ctrlKey: true }, { metaKey: true }]) {
+          other.focus()
+          const event = new KeyboardEvent('keydown', { key: 'k', bubbles: true, cancelable: true, ...init })
+          other.dispatchEvent(event)
+          expect(input).toHaveFocus()
+          expect(event.defaultPrevented).toBe(true)
+        }
+      } finally {
+        Reflect.deleteProperty(window.navigator, 'platform')
       }
     })
 
@@ -331,6 +336,199 @@ describe('横断検索（Issue #552）', () => {
       } finally {
         dialog.remove()
       }
+    })
+  })
+
+  describe('フォーカスの移動で閉じる（レビュー A・B）', () => {
+    it('重ねて出した欄から Tab で外へ移ると、候補と重ねた欄の両方を閉じる', async () => {
+      const { input } = show()
+      const open = screen.getByRole('button', { name: '検索を開く' })
+      fireEvent.click(open)
+      expect(input).toHaveFocus()
+      await typeAndWait(input, 'db')
+      const other = screen.getByRole('textbox', { name: 'ほかの欄' })
+      fireEvent.focusOut(input, { relatedTarget: other })
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+      expect(open).toHaveAttribute('aria-expanded', 'false')
+      expect(document.querySelector('.global-search')).not.toHaveAttribute('data-open')
+    })
+
+    it('Shift+Tab で開くボタンへ戻っても重ねた欄を閉じる（ボタンが欄の下に隠れたままにしない）', () => {
+      const { input } = show()
+      const open = screen.getByRole('button', { name: '検索を開く' })
+      fireEvent.click(open)
+      fireEvent.focusOut(input, { relatedTarget: open })
+      expect(open).toHaveAttribute('aria-expanded', 'false')
+    })
+
+    it('候補の下の詳細へのリンクから Tab で外へ移っても閉じる', async () => {
+      const { input } = show()
+      input.focus()
+      await typeAndWait(input, 'db')
+      fireEvent.keyDown(input, { key: 'ArrowDown' })
+      const detail = screen.getByRole('link', { name: 'db-vm の詳細を開く' })
+      // 欄からリンクへ移るときは閉じない
+      fireEvent.focusOut(input, { relatedTarget: detail })
+      expect(screen.getByRole('listbox')).toBeInTheDocument()
+      fireEvent.focusOut(detail, { relatedTarget: screen.getByRole('textbox', { name: 'ほかの欄' }) })
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+    })
+
+    it('詳細へのリンクで Escape を押すと候補を閉じ、欄へフォーカスを戻す', async () => {
+      const { input } = show()
+      input.focus()
+      await typeAndWait(input, 'db')
+      fireEvent.keyDown(input, { key: 'ArrowDown' })
+      const detail = screen.getByRole('link', { name: 'db-vm の詳細を開く' })
+      detail.focus()
+      fireEvent.keyDown(detail, { key: 'Escape' })
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+      expect(input).toHaveFocus()
+      expect(input).toHaveValue('db')
+    })
+  })
+
+  describe('行ごとの詳細のリンク（レビュー C）', () => {
+    it('対象の行の右端に、マウスで押す「詳細」を置く。支援技術には隠し、Tab では止まらない', async () => {
+      const { input, onNavigate } = show()
+      const listbox = await typeAndWait(input, 'db')
+      const links = Array.from(listbox.querySelectorAll<HTMLAnchorElement>('a.global-search__row-detail'))
+      // 対象の 2 行だけ（イベント種別・インシデントには無い）
+      expect(links).toHaveLength(2)
+      expect(links[0]).toHaveTextContent('詳細')
+      expect(links[0]).toHaveAttribute('href', `#/entity/${VC}/vm-42`)
+      expect(links[0]).toHaveAttribute('aria-hidden', 'true')
+      expect(links[0]).toHaveAttribute('tabindex', '-1')
+      // 候補（option）の中には入れない（option の子は表示だけの扱いになるため）
+      for (const option of within(listbox).getAllByRole('option')) expect(option).not.toContainElement(links[0])
+      fireEvent.click(links[1])
+      expect(onNavigate).toHaveBeenLastCalledWith(`#/entity/${VC}/host-1`)
+    })
+
+    it('リンクの上にマウスを置いても、その行を選んだ表示にする', async () => {
+      const { input } = show()
+      const listbox = await typeAndWait(input, 'db')
+      const link = listbox.querySelectorAll<HTMLAnchorElement>('a.global-search__row-detail')[1]
+      fireEvent.mouseMove(link)
+      expect(within(listbox).getAllByRole('option')[1]).toHaveAttribute('aria-selected', 'true')
+    })
+
+    it('候補の下の詳細へのリンクは、キーボードで選んだ対象のときだけ出す', async () => {
+      const { input } = show()
+      const listbox = await typeAndWait(input, 'db')
+      fireEvent.mouseMove(within(listbox).getAllByRole('option')[0])
+      expect(screen.queryByRole('link', { name: /の詳細を開く/ })).not.toBeInTheDocument()
+      fireEvent.keyDown(input, { key: 'ArrowDown' })
+      expect(screen.getByRole('link', { name: 'db-host の詳細を開く' })).toBeInTheDocument()
+    })
+  })
+
+  describe('検索の待ちの間の Enter（レビュー D）', () => {
+    it('表示中の結果が今の語のものでなければ、Enter で選ばずに「検索中」と知らせる', async () => {
+      const { input, onNavigate } = show()
+      input.focus()
+      await typeAndWait(input, 'db')
+      fireEvent.change(input, { target: { value: 'dbx' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+      expect(onNavigate).not.toHaveBeenCalled()
+      expect(screen.getByRole('status')).toHaveTextContent('検索中')
+      expect(screen.getByText(/検索中です/)).toBeInTheDocument()
+      // 結果が追いついたら、もう一度の Enter で今の語の候補を開く
+      await screen.findByRole('option', { name: /dbx-vm/ })
+      fireEvent.keyDown(input, { key: 'Enter' })
+      expect(onNavigate).toHaveBeenCalledTimes(1)
+      expect(new URLSearchParams(onNavigate.mock.calls[0][0].split('?')[1]).get('entity')).toBe('dbx-vm')
+    })
+  })
+
+  describe('失敗の後の再試行（レビュー E）', () => {
+    it('「検索を再試行」で同じ語をもう一度問い合わせ、欄へフォーカスを戻す', async () => {
+      vi.mocked(searchAll).mockRejectedValueOnce(new Error('boom'))
+      const { input } = show()
+      input.focus()
+      fireEvent.change(input, { target: { value: 'db' } })
+      const retry = await screen.findByRole('button', { name: '検索を再試行' })
+      fireEvent.click(retry)
+      await screen.findByRole('listbox', { name: '検索結果' })
+      expect(vi.mocked(searchAll)).toHaveBeenCalledTimes(2)
+      expect(vi.mocked(searchAll).mock.calls[1][0]).toBe('db')
+      expect(input).toHaveFocus()
+    })
+  })
+
+  describe('ポップアップの中のマウス（レビュー F）', () => {
+    it('押し下げで欄のフォーカスを外さない（Safari ではリンクにフォーカスが移らず、候補が消えて押せない）', async () => {
+      vi.mocked(searchAll).mockRejectedValueOnce(new Error('boom'))
+      const { input } = show()
+      fireEvent.change(input, { target: { value: 'db' } })
+      const message = await screen.findByText(/検索できませんでした/)
+      expect(fireEvent.mouseDown(message)).toBe(false)
+      const retry = screen.getByRole('button', { name: '検索を再試行' })
+      expect(fireEvent.mouseDown(retry)).toBe(false)
+    })
+
+    it('修飾キー付きでリンクを押したときは、ブラウザに任せる（新しいタブで開く）', async () => {
+      const { input, onNavigate } = show()
+      const listbox = await typeAndWait(input, 'db')
+      const link = listbox.querySelector<HTMLAnchorElement>('a.global-search__row-detail')!
+      for (const init of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }]) {
+        expect(fireEvent.click(link, init)).toBe(true)
+      }
+      fireEvent.keyDown(input, { key: 'ArrowDown' })
+      const footer = screen.getByRole('link', { name: 'db-vm の詳細を開く' })
+      expect(fireEvent.click(footer, { metaKey: true })).toBe(true)
+      expect(onNavigate).not.toHaveBeenCalled()
+      expect(screen.getByRole('listbox')).toBeInTheDocument()
+    })
+  })
+
+  describe('文字数はコードポイントで数える（レビュー I）', () => {
+    it('サロゲートペアの 1 文字は短すぎるとして問い合わせない', async () => {
+      const { input } = show()
+      fireEvent.change(input, { target: { value: '𠮷' } })
+      expect(await screen.findByText('2 文字以上入力してください')).toBeInTheDocument()
+      await act(async () => { await new Promise((r) => setTimeout(r, 400)) })
+      expect(vi.mocked(searchAll)).not.toHaveBeenCalled()
+      fireEvent.change(input, { target: { value: '𠮷野' } })
+      await screen.findByRole('listbox', { name: '検索結果' })
+      expect(vi.mocked(searchAll).mock.calls[0][0]).toBe('𠮷野')
+    })
+  })
+
+  describe('Mac の Ctrl+K', () => {
+    function stubPlatform(platform: string) {
+      Object.defineProperty(window.navigator, 'platform', { value: platform, configurable: true })
+    }
+    afterEach(() => {
+      Reflect.deleteProperty(window.navigator, 'platform')
+    })
+
+    it('Mac では Ctrl+K を奪わない（入力欄の行末までの削除を残す）。⌘K は欄へ移る', () => {
+      stubPlatform('MacIntel')
+      const { input } = show()
+      const other = screen.getByRole('textbox', { name: 'ほかの欄' })
+      other.focus()
+      const ctrl = new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true })
+      other.dispatchEvent(ctrl)
+      expect(ctrl.defaultPrevented).toBe(false)
+      expect(other).toHaveFocus()
+      const meta = new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true, cancelable: true })
+      other.dispatchEvent(meta)
+      expect(meta.defaultPrevented).toBe(true)
+      expect(input).toHaveFocus()
+      expect(screen.getByRole('button', { name: '検索を開く' })).toHaveAttribute('title', '検索（/ または ⌘K）')
+    })
+
+    it('Windows・Linux では Ctrl+K を入力中でも奪う', () => {
+      stubPlatform('Win32')
+      const { input } = show()
+      const other = screen.getByRole('textbox', { name: 'ほかの欄' })
+      other.focus()
+      const ctrl = new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true })
+      other.dispatchEvent(ctrl)
+      expect(ctrl.defaultPrevented).toBe(true)
+      expect(input).toHaveFocus()
+      expect(screen.getByRole('button', { name: '検索を開く' })).toHaveAttribute('title', '検索（/ または Ctrl+K）')
     })
   })
 

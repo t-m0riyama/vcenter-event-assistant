@@ -29,6 +29,20 @@ async function mockSearch(page: Page): Promise<string[]> {
   return queries
 }
 
+/**
+ * フォーカスのある部品が、ほかの要素に覆われずに見えているか（中心の点の一番上の要素がその部品か）。
+ * `toBeVisible()` は重なりを見ないので、重ねた欄がボタンを隠したままかどうかはこれで見る。
+ */
+async function focusedOnTop(page: Page): Promise<{ label: string; onTop: boolean }> {
+  return page.evaluate(() => {
+    const el = document.activeElement as HTMLElement | null
+    if (el === null || el === document.body) return { label: 'body', onTop: false }
+    const box = el.getBoundingClientRect()
+    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+    return { label: el.getAttribute('aria-label') ?? el.textContent ?? el.tagName, onTop: hit !== null && el.contains(hit) }
+  })
+}
+
 /** フォーカスがあるのが、指定したタブのパネルの見出し（h2）か。 */
 async function focusedPanelHeading(page: Page): Promise<string | null> {
   return page.evaluate(() => {
@@ -82,7 +96,7 @@ test('Shift+Enter で対象の詳細、種別はイベント一覧（すべて�
   const input = page.getByRole('combobox', { name: '横断検索' })
   await expect(input).toBeVisible()
 
-  await page.keyboard.press('Control+k')
+  await page.keyboard.press('ControlOrMeta+k')
   await expect(input).toBeFocused()
   await page.keyboard.type('db')
   await expect(page.getByRole('listbox', { name: '検索結果' }).getByRole('option')).toHaveCount(4)
@@ -98,7 +112,7 @@ test('Shift+Enter で対象の詳細、種別はイベント一覧（すべて�
     const url = new URL(req.url())
     return url.pathname === '/api/events' && url.searchParams.get('event_type_contains') === 'DbTestEvent'
   })
-  await page.keyboard.press('Control+k')
+  await page.keyboard.press('ControlOrMeta+k')
   await page.keyboard.type('db')
   await page.getByRole('listbox', { name: '検索結果' }).getByRole('option', { name: /DbTestEvent/ }).click()
   await expect(page).toHaveURL(/#\/events\?event_type=DbTestEvent&min_score=0$/)
@@ -119,12 +133,12 @@ test('Shift+Enter で対象の詳細、種別はイベント一覧（すべて�
   await expect(input).not.toBeFocused()
 
   // 同じ種別を選び直すと（URL が変わらなくても）、書き換えた絞り込みを種別だけに戻す
-  await page.keyboard.press('Control+k')
+  await page.keyboard.press('ControlOrMeta+k')
   await page.keyboard.type('db')
   await page.getByRole('listbox', { name: '検索結果' }).getByRole('option', { name: /DbTestEvent/ }).click()
   await expect(page.getByLabel('種別（含む）')).toHaveValue('DbTestEvent')
 
-  await page.keyboard.press('Control+k')
+  await page.keyboard.press('ControlOrMeta+k')
   await page.keyboard.type('db')
   await expect(page.getByRole('listbox', { name: '検索結果' }).getByRole('option')).toHaveCount(4)
   await page.keyboard.press('ArrowUp')
@@ -185,4 +199,104 @@ test('狭い幅では虫眼鏡のボタンで欄をヘッダーの行に重ね�
   await page.locator('body').press('/')
   await expect(input).toBeVisible()
   await expect(input).toBeFocused()
+})
+
+test('狭い幅で重ねて出した欄から Tab・Shift+Tab で抜けると欄を閉じ、移った先の部品が見える', async ({ page }) => {
+  await mockSearch(page)
+  await page.setViewportSize({ width: 768, height: 768 })
+  await page.goto('/#/summary')
+  const open = page.getByRole('button', { name: '検索を開く' })
+  const input = page.getByRole('combobox', { name: '横断検索' })
+  await expect(page.locator('.user-menu__avatar')).toBeVisible()
+
+  // Tab で次の部品（使い方を表示）へ
+  await open.click()
+  await page.keyboard.type('db')
+  await expect(page.getByRole('listbox', { name: '検索結果' }).getByRole('option')).toHaveCount(4)
+  await page.keyboard.press('Tab')
+  await expect(page.getByRole('button', { name: '使い方を表示' })).toBeFocused()
+  await expect(input).toBeHidden()
+  await expect(page.getByRole('listbox', { name: '検索結果' })).toBeHidden()
+  expect(await focusedOnTop(page)).toEqual({ label: '使い方を表示', onTop: true })
+  // その先のアバターも隠れない
+  await page.keyboard.press('Tab')
+  await expect(page.locator('.user-menu__avatar')).toBeFocused()
+  expect((await focusedOnTop(page)).onTop).toBe(true)
+
+  // Shift+Tab で開くボタンへ戻ったときも閉じる（ボタンが欄の下に隠れたままにしない）
+  await open.click()
+  await expect(input).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(open).toBeFocused()
+  await expect(input).toBeHidden()
+  expect(await focusedOnTop(page)).toEqual({ label: '検索を開く', onTop: true })
+
+  // アカウントのメニューを開いたまま / や ⌘K（Ctrl+K）で欄へ移ると、メニューを閉じる
+  for (const key of ['/', 'ControlOrMeta+k']) {
+    await page.locator('.user-menu__avatar').click()
+    await expect(page.getByRole('menu', { name: 'アカウント' })).toBeVisible()
+    await page.keyboard.press(key)
+    await expect(input).toBeFocused()
+    await expect(page.getByRole('menu', { name: 'アカウント' })).toBeHidden()
+    // 語が残っているので、Shift+Tab で抜けて重ねた欄を閉じる
+    await page.keyboard.press('Shift+Tab')
+    await expect(input).toBeHidden()
+  }
+})
+
+test('広い幅で、対象の行の「詳細」を押すと詳細を開き、修飾キー・中ボタンでは新しいタブで開く。下のリンクから Tab で抜けると閉じる', async ({ page, context }) => {
+  await mockSearch(page)
+  await page.setViewportSize({ width: 1366, height: 768 })
+  await page.goto('/#/summary')
+  const input = page.getByRole('combobox', { name: '横断検索' })
+  const listbox = page.getByRole('listbox', { name: '検索結果' })
+  await input.click()
+  await page.keyboard.type('db')
+  await expect(listbox.getByRole('option')).toHaveCount(4)
+
+  // 行の右端の「詳細」は、対象の 2 行だけ。行の高さいっぱい・幅 44px 以上
+  const links = page.locator('a.global-search__row-detail')
+  await expect(links).toHaveCount(2)
+  const row = (await page.locator('.global-search__row').first().boundingBox())!
+  const link = (await links.first().boundingBox())!
+  expect(link.height).toBe(row.height)
+  expect(link.height).toBeGreaterThanOrEqual(44)
+  expect(link.width).toBeGreaterThanOrEqual(44)
+  expect(link.x + link.width).toBeLessThanOrEqual(row.x + row.width + 0.5)
+  console.log(`MEASURE row=${row.width}x${row.height} detail=${link.width}x${link.height}`)
+
+  // 修飾キー付き・中ボタンはブラウザに任せる（新しいタブで開き、この画面と候補はそのまま）
+  for (const options of [{ modifiers: ['ControlOrMeta' as const] }, { button: 'middle' as const }]) {
+    const popup = context.waitForEvent('page')
+    await links.first().click(options)
+    const opened = await popup
+    await expect.poll(() => opened.url()).toContain(`#/entity/${VC}/vm-42`)
+    await opened.close()
+    await expect(page).toHaveURL(/#\/summary$/)
+    await expect(listbox).toBeVisible()
+    await expect(input).toBeFocused()
+  }
+
+  // 下の詳細へのリンク（キーボードで選んだときだけ出る）。Escape で閉じて欄へ戻る
+  await page.keyboard.press('ArrowDown')
+  const footer = page.getByRole('link', { name: /の詳細を開く$/ })
+  await page.keyboard.press('Tab')
+  await expect(footer).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(listbox).toBeHidden()
+  await expect(input).toBeFocused()
+  // リンクから Tab で外へ抜けると閉じる
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Tab')
+  await expect(footer).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(listbox).toBeHidden()
+  await expect(footer).toBeHidden()
+
+  // 普通に押すとこの画面で詳細を開く
+  await input.click()
+  await expect(listbox.getByRole('option')).toHaveCount(4)
+  await page.locator('a.global-search__row-detail').nth(1).click()
+  await expect(page).toHaveURL(new RegExp(`#/entity/${VC}/host-7$`))
 })

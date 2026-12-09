@@ -1,4 +1,15 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactElement } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type FocusEvent as ReactFocusEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type ReactElement,
+} from 'react'
 
 import type { SearchResponse } from '../api/schemas'
 import { SEARCH_QUERY_MAX_LENGTH, SEARCH_QUERY_MIN_LENGTH, searchAll } from '../api/search'
@@ -85,6 +96,26 @@ function modalOpen(): boolean {
   return document.querySelector('dialog[open], [role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]') !== null
 }
 
+/**
+ * Mac か。Mac では Ctrl+K を奪わない（入力欄の行末までの削除に使うため）。⌘K はどの OS でも欄へ移る。
+ * `navigator.userAgentData` が無いブラウザ（Safari・Firefox）では `navigator.platform` で見る。
+ */
+function isMacPlatform(): boolean {
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } }
+  const platform = nav.userAgentData?.platform || nav.platform || ''
+  return /mac|iphone|ipad|ipod/i.test(platform)
+}
+
+/** 文字数（コードポイントで数える。API の文字数の検査と合わせ、サロゲートペアの 1 文字を 2 文字と数えない）。 */
+function codePointLength(text: string): number {
+  return [...text].length
+}
+
+/** 修飾キー付き・中ボタンのクリックか。リンクではブラウザに任せる（新しいタブで開くなど）。 */
+function modifiedClick(event: ReactMouseEvent): boolean {
+  return event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey
+}
+
 /** 欄が見えているか（狭い幅では開くボタンを押すまで CSS で隠す）。 */
 function visible(element: HTMLElement): boolean {
   return element.getClientRects().length > 0 || element.offsetParent !== null
@@ -104,9 +135,14 @@ function SearchIcon(): ReactElement {
  *
  * - ARIA の combobox（リストの候補）。フォーカスは欄に置いたまま、`aria-activedescendant` で候補を指す。
  * - Enter で開く（対象はタイムライン、種別はイベント一覧、インシデントは詳細）。Shift+Enter で対象の詳細を開く。
- *   マウスでは、選んでいる対象の詳細へのリンクを候補の一覧の外に置く（option の中にリンクは置けない）。
- * - `/`（文字を打つ欄の外）と Ctrl+K・⌘K（どこでも）で欄へ移る。モーダルのダイアログの間は効かない。
+ *   出ている候補が今の語の結果でない（打ってから問い合わせの結果が届くまで）間の Enter では選ばず、「検索中」と知らせる。
+ * - 対象の行の右端に、マウスで押す「詳細」のリンクを置く。キーボードで対象を選んでいる間は、候補の一覧の下にも
+ *   その対象の詳細へのリンクを出す（Tab で届く、支援技術から見えるほうの入口）。
+ * - `/`（文字を打つ欄の外）と ⌘K（どこでも）で欄へ移る。Ctrl+K は Mac 以外だけ（どこでも）。
+ *   モーダルのダイアログの間は効かない。
  * - 狭い幅では欄を隠して虫眼鏡のボタンだけを置き、押すとヘッダーの行に重ねて欄を出す（ヘッダーを高くしない）。
+ * - フォーカスが欄とポップアップの外へ出たら、候補も重ねた欄も閉じる（開くボタンへ戻ったときも。重ねた欄が
+ *   ボタンを隠したままにしない）。
  */
 export function GlobalSearch({ onNavigate }: { onNavigate: (hash: string) => void }): ReactElement {
   const baseId = useId()
@@ -114,21 +150,36 @@ export function GlobalSearch({ onNavigate }: { onNavigate: (hash: string) => voi
   const statusId = `${baseId}-status`
   const hintId = `${baseId}-hint`
   const rootRef = useRef<HTMLDivElement>(null)
+  const fieldRef = useRef<HTMLDivElement>(null)
+  const popupRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const openButtonRef = useRef<HTMLButtonElement>(null)
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<Results>({ status: 'idle' })
   const [expanded, setExpanded] = useState(false)
   const [activeIndex, setActiveIndex] = useState(-1)
+  /** 選んでいる候補をキーボードで選んだか（マウスを載せただけなら偽。候補の下の詳細へのリンクはこのときだけ出す）。 */
+  const [activeByKeyboard, setActiveByKeyboard] = useState(false)
+  /** 結果が今の語に追いつく前に Enter を押したか（「検索中」と知らせる）。 */
+  const [enterWhileSearching, setEnterWhileSearching] = useState(false)
+  /** 失敗の後の「検索を再試行」の回数。問い合わせの効果の依存に混ぜて、同じ語で問い合わせ直す。 */
+  const [retryCount, setRetryCount] = useState(0)
   /** 狭い幅で欄を出しているか。 */
   const [overlayOpen, setOverlayOpen] = useState(false)
   const [focusRequest, setFocusRequest] = useState(0)
+  const mac = isMacPlatform()
+  const commandKLabel = mac ? '⌘K' : 'Ctrl+K'
 
   const trimmed = query.trim()
-  const tooShort = trimmed.length > 0 && trimmed.length < SEARCH_QUERY_MIN_LENGTH
+  const trimmedLength = codePointLength(trimmed)
+  const tooShort = trimmedLength > 0 && trimmedLength < SEARCH_QUERY_MIN_LENGTH
 
   useEffect(() => {
-    if (trimmed.length < SEARCH_QUERY_MIN_LENGTH) {
+    setEnterWhileSearching(false)
+  }, [trimmed, results])
+
+  useEffect(() => {
+    if (codePointLength(trimmed) < SEARCH_QUERY_MIN_LENGTH) {
       setResults({ status: 'idle' })
       return
     }
@@ -152,18 +203,29 @@ export function GlobalSearch({ onNavigate }: { onNavigate: (hash: string) => voi
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [trimmed])
+  }, [trimmed, retryCount])
 
   const options = useMemo(() => (results.status === 'ready' ? results.groups.flatMap((g) => g.options) : []), [results])
   const active = activeIndex >= 0 ? options[activeIndex] ?? null : null
   const optionId = (index: number) => `${baseId}-option-${index}`
-  const popupShown = expanded && (tooShort || results.status !== 'idle')
+  const popupShown = expanded && (tooShort || results.status !== 'idle' || enterWhileSearching)
   const listShown = popupShown && results.status === 'ready' && options.length > 0
+  /** 出ている結果が今の語のものか（打ってから問い合わせの結果が届くまでは、前の語の結果が出ている）。 */
+  const resultsCurrent = results.status === 'ready' && results.query === trimmed
 
   const close = useCallback(() => {
     setExpanded(false)
     setActiveIndex(-1)
   }, [])
+
+  /** 欄とポップアップの外へフォーカスが出たら、候補も重ねた欄も閉じる。 */
+  const onFocusLeave = (event: ReactFocusEvent<HTMLDivElement>) => {
+    const next = event.relatedTarget as Node | null
+    // 開くボタンは根の要素の中だが、重ねた欄の下に隠れるので「外」として扱う
+    if (next !== null && (fieldRef.current?.contains(next) || popupRef.current?.contains(next))) return
+    close()
+    setOverlayOpen(false)
+  }
 
   const focusInput = useCallback(() => {
     const input = inputRef.current
@@ -186,7 +248,9 @@ export function GlobalSearch({ onNavigate }: { onNavigate: (hash: string) => voi
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || modalOpen()) return
-      const commandK = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k'
+      // Mac の Ctrl+K は入力欄の行末までの削除なので奪わない（⌘K だけ）。ほかの OS では Ctrl+K も奪う
+      const modifier = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey || event.metaKey
+      const commandK = modifier && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k'
       const slash = event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing
         && !isTypingTarget(event.target)
       if (!commandK && !slash) return
@@ -195,7 +259,7 @@ export function GlobalSearch({ onNavigate }: { onNavigate: (hash: string) => voi
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [focusInput])
+  }, [focusInput, mac])
 
   useEffect(() => {
     if (!expanded && !overlayOpen) return
@@ -237,6 +301,7 @@ export function GlobalSearch({ onNavigate }: { onNavigate: (hash: string) => voi
         }
         if (options.length === 0) return
         const step = event.key === 'ArrowDown' ? 1 : -1
+        setActiveByKeyboard(true)
         setActiveIndex((current) => {
           if (current < 0) return step === 1 ? 0 : options.length - 1
           return (current + step + options.length) % options.length
@@ -244,6 +309,16 @@ export function GlobalSearch({ onNavigate }: { onNavigate: (hash: string) => voi
         return
       }
       case 'Enter': {
+        if (trimmedLength < SEARCH_QUERY_MIN_LENGTH) return
+        if (!resultsCurrent) {
+          // 前の語の結果が出ている（または問い合わせ中）。その候補を開かず、検索中と知らせる
+          event.preventDefault()
+          // 今の語で失敗しているなら、失敗の知らせと「検索を再試行」がもう出ている
+          if (results.status === 'error' && results.query === trimmed) return
+          setExpanded(true)
+          setEnterWhileSearching(true)
+          return
+        }
         if (!listShown) return
         event.preventDefault()
         const option = active ?? options[0]
@@ -271,6 +346,7 @@ export function GlobalSearch({ onNavigate }: { onNavigate: (hash: string) => voi
   const statusText = (() => {
     if (!popupShown) return ''
     if (tooShort) return `検索語が短すぎます（${SEARCH_QUERY_MIN_LENGTH} 文字以上）`
+    if (enterWhileSearching) return '検索中'
     switch (results.status) {
       case 'loading':
         return '検索しています'
@@ -283,16 +359,29 @@ export function GlobalSearch({ onNavigate }: { onNavigate: (hash: string) => voi
     }
   })()
 
+  const retry = () => {
+    // 押したボタンは問い合わせ中に消える。フォーカスを body へ落とさないよう、先に欄へ戻す
+    inputRef.current?.focus()
+    setRetryCount((n) => n + 1)
+  }
+
+  /** 詳細へのリンクを押したとき。修飾キー付き・中ボタンはブラウザに任せる（新しいタブで開く）。 */
+  const onDetailClick = (event: ReactMouseEvent<HTMLAnchorElement>, detail: SearchTarget) => {
+    if (modifiedClick(event)) return
+    event.preventDefault()
+    choose(detail)
+  }
+
   let optionIndex = 0
   return (
-    <div className="global-search" ref={rootRef} data-open={overlayOpen ? '' : undefined}>
+    <div className="global-search" ref={rootRef} data-open={overlayOpen ? '' : undefined} onBlur={onFocusLeave}>
       <button
         ref={openButtonRef}
         type="button"
         className="global-search__open-button"
         aria-label="検索を開く"
         aria-expanded={overlayOpen}
-        title="検索（/ または Ctrl+K）"
+        title={`検索（/ または ${commandKLabel}）`}
         onClick={() => {
           setOverlayOpen(true)
           setFocusRequest((n) => n + 1)
@@ -300,7 +389,7 @@ export function GlobalSearch({ onNavigate }: { onNavigate: (hash: string) => voi
       >
         <SearchIcon />
       </button>
-      <div className="global-search__field">
+      <div className="global-search__field" ref={fieldRef}>
         <span className="global-search__icon"><SearchIcon /></span>
         <input
           ref={inputRef}
@@ -323,24 +412,32 @@ export function GlobalSearch({ onNavigate }: { onNavigate: (hash: string) => voi
             setActiveIndex(-1)
           }}
           onFocus={() => { if (query.trim() !== '') setExpanded(true) }}
-          onBlur={(event) => {
-            // Tab などで検索の外へ移ったら閉じる（候補の下の詳細へのリンクへ移るときは閉じない）
-            if (rootRef.current?.contains(event.relatedTarget as Node | null)) return
-            close()
-          }}
           onKeyDown={onKeyDown}
         />
         <kbd className="global-search__kbd" aria-hidden="true">/</kbd>
-        <span id={hintId} hidden>↑↓ で候補を選び Enter で開きます。対象は Shift+Enter で詳細を開きます。/ または Ctrl+K でこの欄へ移れます。</span>
+        <span id={hintId} hidden>
+          ↑↓ で候補を選び Enter で開きます。対象は Shift+Enter で詳細を開きます。/ または {commandKLabel} でこの欄へ移れます。
+        </span>
       </div>
       {popupShown && (
-        <div className="global-search__popup">
+        // 押し下げで欄のフォーカスを外さない。外すと候補が閉じて、押した先のクリックが届かない（Safari はリンクや
+        // ボタンにフォーカスを移さない）。押し下げを止めてもクリックの既定の動き（リンクを新しいタブで開くなど）は残る
+        <div className="global-search__popup" ref={popupRef} onMouseDown={(event) => event.preventDefault()}>
+          {!tooShort && enterWhileSearching && (
+            <p className="global-search__message">検索中です。結果が出たら、もう一度 Enter を押してください</p>
+          )}
           {tooShort && <p className="global-search__message">{SEARCH_QUERY_MIN_LENGTH} 文字以上入力してください</p>}
-          {!tooShort && results.status === 'loading' && <p className="global-search__message">検索しています…</p>}
+          {!tooShort && !enterWhileSearching && results.status === 'loading' && <p className="global-search__message">検索しています…</p>}
           {!tooShort && results.status === 'error' && (
-            <p className="global-search__message global-search__message--error" role="alert">
-              検索できませんでした: {results.message}
-            </p>
+            <div className="global-search__error">
+              <p className="global-search__message global-search__message--error" role="alert">
+                検索できませんでした: {results.message}
+              </p>
+              {/* 再試行はほかのパネルにも並ぶので、名前で検索のものと分かるようにする（frontend.md の retryLabel の規則） */}
+              <button type="button" className="btn btn--gray global-search__retry" onClick={retry}>
+                検索を再試行
+              </button>
+            </div>
           )}
           {!tooShort && results.status === 'ready' && options.length === 0 && (
             <p className="global-search__message">「{results.query}」に一致するものはありません</p>
@@ -356,22 +453,47 @@ export function GlobalSearch({ onNavigate }: { onNavigate: (hash: string) => voi
                       {group.options.map((option) => {
                         const index = optionIndex++
                         const selected = index === activeIndex
+                        const detail = option.detail
+                        // 行は option と「詳細」のリンクを並べる包み。listbox と group が持てるのは option と group
+                        // だけで、option の子は表示だけの扱いになる（リンクとして伝わらない）。そこで包みは
+                        // presentation にして option を group の子のままにし、リンクは option の外に置いて
+                        // aria-hidden と tabindex="-1" で支援技術と Tab の順から外す。リンクはマウスのための
+                        // Shift+Enter の写しで、キーボードと支援技術には、選んだ対象の詳細へのリンクを一覧の下に出す
                         return (
                           <div
                             key={option.key}
-                            id={optionId(index)}
-                            role="option"
-                            aria-selected={selected}
-                            className="global-search__option"
-                            onMouseDown={(event) => event.preventDefault()}
-                            onMouseMove={() => { if (!selected) setActiveIndex(index) }}
-                            onClick={() => choose(option.target)}
+                            role="presentation"
+                            className="global-search__row"
+                            onMouseMove={() => {
+                              if (!selected) setActiveIndex(index)
+                              setActiveByKeyboard(false)
+                            }}
                           >
-                            <span className="global-search__option-primary">
-                              {option.primary}
-                              {option.removed && <span className="badge badge--gray global-search__removed">削除済み</span>}
-                            </span>
-                            {option.secondary && <span className="global-search__option-secondary">{option.secondary}</span>}
+                            <div
+                              id={optionId(index)}
+                              role="option"
+                              aria-selected={selected}
+                              className="global-search__option"
+                              onClick={() => choose(option.target)}
+                            >
+                              <span className="global-search__option-primary">
+                                {option.primary}
+                                {option.removed && <span className="badge badge--gray global-search__removed">削除済み</span>}
+                              </span>
+                              {option.secondary && <span className="global-search__option-secondary">{option.secondary}</span>}
+                            </div>
+                            {detail !== null && (
+                              <a
+                                className="global-search__row-detail"
+                                href={searchTargetHash(detail)}
+                                aria-hidden="true"
+                                tabIndex={-1}
+                                title={`${option.label} の詳細を開く`}
+                                onClick={(event) => onDetailClick(event, detail)}
+                              >
+                                詳細
+                              </a>
+                            )}
                           </div>
                         )
                       })}
@@ -380,13 +502,17 @@ export function GlobalSearch({ onNavigate }: { onNavigate: (hash: string) => voi
                 })}
               </div>
               <div className="global-search__footer">
-                {active?.detail ? (
+                {activeByKeyboard && active?.detail ? (
                   <a
                     className="global-search__detail-link"
                     href={searchTargetHash(active.detail)}
-                    onClick={(event) => {
+                    onClick={(event) => onDetailClick(event, active.detail!)}
+                    onKeyDown={(event) => {
+                      if (event.key !== 'Escape') return
                       event.preventDefault()
-                      choose(active.detail!)
+                      // 先に欄へ戻す（欄の onFocus が候補を開くので、閉じるのはその後）
+                      inputRef.current?.focus()
+                      close()
                     }}
                   >
                     {active.label} の詳細を開く
