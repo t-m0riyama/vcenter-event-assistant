@@ -32,7 +32,8 @@ export function AlarmClueCards({ clues, tab, loadedPeriod, clueConditions, clueA
   const first = clues.first_signal
   const memberFirst = clues.member_first_signal
   const memberNote = includesEvents ? memberScopeNote(clues) : null
-  const outsidePeriod = [first, memberFirst].some((signal) => signal && !clueActions.find(signal)?.primary.length && !canSetAnchor(signal.timestamp_utc))
+  // 配下の最初の兆候は数えない。案内するリンクはアラームの対象で絞るので、配下のイベントは出ない（Issue #572）。
+  const outsidePeriod = (first && !clueActions.find(first)?.primary.length && !canSetAnchor(first.timestamp_utc))
     || clues.config_changes?.some((change) => !canSetAnchor(change.last_utc))
   return (
     <section aria-label="アラームの手掛かり">

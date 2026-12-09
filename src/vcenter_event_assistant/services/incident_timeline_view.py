@@ -1334,7 +1334,7 @@ async def _collect_member_events(
     1. 窓の中の vCenter のイベントの数。``ALARM_CLUES_MEMBER_SCAN_LIMIT`` を超えたら配下を含めない。
     2. 配下のイベントの一覧（``min_score`` 以上）。上限を超えたら、スコアの高い順・時刻の早い順に残す。
     3. 直前の同じ長さの期間の種別。新しい種別をアラームの対象と配下を合わせて判定する。
-    4. 配下の構成変更の補い（``min_score`` より低いもの）。
+    4. 配下の構成変更の補い（スコアを問わない。一覧で拾ったものは除く）。
 
     アラームの対象として拾った id（primary・related）は配下に重ねない（``primary`` → ``related`` → ``member`` の優先）。
     """
@@ -1377,8 +1377,8 @@ async def _collect_member_events(
             select(*_member_columns())
             .where(
                 *_member_filters(member, scope.from_utc, config_to),
+                # スコアで絞らない。配下の一覧を上限で切ると、スコアの低い構成変更から落ちるため（一覧にあるものは下で除く）
                 EventRecord.event_type.in_(sorted(CONFIG_CHANGE_EVENT_TYPES)),
-                EventRecord.notable_score < scope.min_score,
             )
             .order_by(EventRecord.occurred_at.desc(), EventRecord.id.desc())
             .limit(CONFIG_CHANGE_MAX_ROWS + 1)

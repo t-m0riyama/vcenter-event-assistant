@@ -558,3 +558,17 @@ async def test_member_events_do_not_count_toward_the_422_limit(client: AsyncClie
     monkeypatch.setattr(require_settings(), "context_aggregation_max_rows", 2)
     data = await _post(client, interval_id)
     assert data["member_events_total"] == 3
+
+
+@pytest.mark.asyncio
+async def test_member_config_changes_survive_the_member_limit(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """配下の一覧を上限で切っても、min_score 以上の配下の構成変更はカードから落ちない。"""
+    vid = await _vcenter()
+    interval_id = await _cluster_interval(vid)
+    monkeypatch.setattr(require_settings(), "alarm_clues_member_event_limit", 1)
+    await _member_event(vid, -30, "HighScore", moid="host-1", score=90)
+    await _member_event(vid, -15, "vim.event.EnteredMaintenanceModeEvent", moid="host-2", score=50)
+    data = await _post(client, interval_id, min_score=40)
+    assert data["member_events_truncated"] is True
+    assert data["config_changes_total"] == 1
+    assert [c["entity_moid"] for c in data["config_changes"]] == ["host-2"]

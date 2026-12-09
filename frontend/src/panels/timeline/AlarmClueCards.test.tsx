@@ -218,5 +218,15 @@ describe('AlarmClueCards', () => {
       rerender(<AlarmClueCards {...props} />)
       expect(screen.queryByText(/配下/)).toBeNull()
     })
+
+    it('配下の最初の兆候が期間外でも、アラームの対象で絞るリンクは案内せず、起点ボタンも出さない', () => {
+      render(<AlarmClueCards {...props} clues={{
+        ...cluster,
+        member_first_signal: { ...cluster.member_first_signal, timestamp_utc: '2026-03-21T22:30:00Z' },
+      }} />)
+      const card = screen.getByRole('heading', { name: '配下で最初の兆候' }).closest('[role="group"]') as HTMLElement
+      expect(within(card).queryByRole('button', { name: 'ここを起点にする' })).toBeNull()
+      expect(screen.queryByText(/現在のタイムラインの期間外の出来事を調べるには/)).toBeNull()
+    })
   })
 })
