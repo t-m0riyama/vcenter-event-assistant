@@ -94,6 +94,35 @@ it('pages with limit and offset and shows the total', async () => {
   expect(query(1)).toMatchObject({ offset: String(ENTITY_INCIDENTS_PAGE_SIZE) })
 })
 
+it('goes back to the last page when incidents disappear and the page falls past the total, without saying there are none', async () => {
+  route({ items: [incident({ title: '1 ページ目' })], total: ENTITY_INCIDENTS_PAGE_SIZE + 5 })
+  const { update } = renderSection()
+  await screen.findByRole('link', { name: '1 ページ目' })
+  route({ items: [incident({ title: '2 ページ目' })], total: ENTITY_INCIDENTS_PAGE_SIZE + 5 })
+  fireEvent.click(screen.getAllByRole('button', { name: '次へ' })[0])
+  await screen.findByRole('link', { name: '2 ページ目' })
+  // 2 ページ目のインシデントが消えた: offset 50 の応答は空で、総数は 50
+  vi.mocked(apiGet).mockImplementation(async (path: string) => {
+    const offset = Number(new URLSearchParams(String(path).split('?')[1]).get('offset'))
+    return offset >= ENTITY_INCIDENTS_PAGE_SIZE
+      ? { items: [], total: ENTITY_INCIDENTS_PAGE_SIZE }
+      : { items: [incident({ title: '戻った 1 ページ目' })], total: ENTITY_INCIDENTS_PAGE_SIZE }
+  })
+  update({ refreshRevision: 1 })
+  expect(await screen.findByRole('link', { name: '戻った 1 ページ目' })).toBeInTheDocument()
+  expect(query(calls().length - 1)).toMatchObject({ offset: '0' })
+  expect(screen.queryByText(NO_INCIDENTS_TEXT)).not.toBeInTheDocument()
+})
+
+it('does not say there are none while the total is 1 or more, even when the page has no rows', async () => {
+  route({ items: [], total: 3 })
+  renderSection()
+  await waitFor(() => expect(calls()).toHaveLength(1))
+  await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+  expect(screen.queryByText(NO_INCIDENTS_TEXT)).not.toBeInTheDocument()
+  expect(screen.queryByText(NO_INCIDENTS_RELATED_NOTE)).not.toBeInTheDocument()
+})
+
 it('reports the total to the header and marks it stale when a refetch fails', async () => {
   const reportCount = vi.fn()
   route({ items: [incident()], total: 7 })
@@ -116,6 +145,17 @@ it('reports an unknown count when the first request fails', async () => {
   renderSection({ reportCount })
   expect(await screen.findByText(/インシデントを取得できませんでした。/)).toBeInTheDocument()
   expect(reportCount).not.toHaveBeenCalledWith('incidents', expect.any(Number), expect.anything())
+})
+
+it('reads once when the detail tab comes back with an advanced period (not twice)', async () => {
+  route({ items: [incident({ title: '戻る前' })], total: 1 })
+  const { update } = renderSection()
+  await screen.findByRole('link', { name: '戻る前' })
+  update({ active: false })
+  update({ active: true, period: { from: '2026-12-09T00:10:00.000Z', to: '2026-12-09T06:10:00.000Z' }, refreshRevision: 1 })
+  await waitFor(() => expect(calls()).toHaveLength(2))
+  await act(async () => { await new Promise((r) => setTimeout(r, 50)) })
+  expect(calls()).toHaveLength(2)
 })
 
 it('does not request anything while the detail tab is hidden', () => {

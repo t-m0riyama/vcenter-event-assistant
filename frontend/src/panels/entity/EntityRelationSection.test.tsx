@@ -133,6 +133,25 @@ it('reports a failed first request with a retry', async () => {
   expect(await screen.findByText(/関係する対象を取得できませんでした。/)).toBeInTheDocument()
 })
 
+it('explains an old record without speaking of a point in time (the detail reads the current relations)', async () => {
+  route(impact({ status: 'stale', observed_before: '2026-12-09T05:00:00Z', observed_after: null }))
+  renderSection()
+  const note = await screen.findByRole('note')
+  expect(note).toHaveTextContent('構成の記録が古くなっています（最後の観測: 12/9/26, 5:00:00 AM）。その後の関係の変化は反映していません。')
+  expect(note.textContent).not.toMatch(/この時点/)
+})
+
+it('reads once when the detail tab comes back with an advanced period (not twice)', async () => {
+  route()
+  const { update } = renderSection()
+  await screen.findByRole('link', { name: 'cl01' })
+  update({ active: false })
+  update({ active: true, period: { from: '2026-12-09T00:10:00.000Z', to: '2026-12-09T06:10:00.000Z' }, refreshRevision: 1 })
+  await waitFor(() => expect(calls()).toHaveLength(2))
+  await act(async () => { await new Promise((r) => setTimeout(r, 50)) })
+  expect(calls()).toHaveLength(2)
+})
+
 it('does not request anything while the detail tab is hidden', () => {
   route()
   renderSection({ active: false })

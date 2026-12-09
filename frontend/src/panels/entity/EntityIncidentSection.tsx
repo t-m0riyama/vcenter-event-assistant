@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { getEntityIncidents } from '../../api/entities'
 import type { EntityIncidents } from '../../api/schemas/incidents'
@@ -6,10 +6,10 @@ import { ListState } from '../../components/ListState'
 import { Pagination } from '../../components/Pagination'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { useTimeZone } from '../../datetime/useTimeZone'
-import { useListLoad } from '../../hooks/useListLoad'
 import { incidentHash } from '../../routing/incidentHash'
 import { INCIDENT_STATUS_BADGES, INCIDENT_STATUS_LABELS } from '../incidents/incidentLabels'
 import type { EntitySectionProps } from './entitySections'
+import { useEntitySectionLoad } from './useEntitySectionLoad'
 
 /** 1 ページに出すインシデントの数（API の既定と同じ）。 */
 export const ENTITY_INCIDENTS_PAGE_SIZE = 50
@@ -35,7 +35,7 @@ export function EntityIncidentSection({ vcenterId, moid, refreshRevision, active
   const [offset, setOffset] = useState(0)
   const key = JSON.stringify([vcenterId, moid, offset])
   const [state, setState] = useState<{ key: string; target: string; data: EntityIncidents } | null>(null)
-  const list = useListLoad<EntityIncidents>(
+  const list = useEntitySectionLoad<EntityIncidents>(
     active
       ? {
           key,
@@ -45,18 +45,20 @@ export function EntityIncidentSection({ vcenterId, moid, refreshRevision, active
           ),
         }
       : null,
-    { onData: (data) => setState({ key, target: JSON.stringify([vcenterId, moid]), data }), onClear: () => setState(null) },
+    {
+      onData: (data) => {
+        // インシデントが消えてページが総数の外になったら、最後のページへ戻す（インシデントの一覧と同じ補正。補正後の取得を待つ）
+        const lastOffset = Math.max(0, Math.ceil(data.total / ENTITY_INCIDENTS_PAGE_SIZE) - 1) * ENTITY_INCIDENTS_PAGE_SIZE
+        if (offset > lastOffset) {
+          setOffset(lastOffset)
+          return true
+        }
+        setState({ key, target: JSON.stringify([vcenterId, moid]), data })
+      },
+      onClear: () => setState(null),
+    },
+    { refreshRevision },
   )
-  const listRef = useRef(list)
-  useLayoutEffect(() => {
-    listRef.current = list
-  })
-  const seenRevision = useRef(refreshRevision)
-  useEffect(() => {
-    if (seenRevision.current === refreshRevision) return
-    seenRevision.current = refreshRevision
-    if (active) void listRef.current.load({ background: true, force: true })
-  }, [refreshRevision, active])
 
   const data = state?.key === key ? state.data : null
   // ページを替えて読み込む間も、同じ対象の総数は見出しに出し続ける
@@ -88,7 +90,8 @@ export function EntityIncidentSection({ vcenterId, moid, refreshRevision, active
       <ListState
         list={list}
         noun="インシデント"
-        hasRows={data !== null && data.items.length > 0}
+        // 総数が 1 以上なら「この対象はありません」と出さない（ページに行が無くても）
+        hasRows={data !== null && (data.items.length > 0 || data.total > 0)}
         timeZone={timeZone}
         retryLabel="インシデントを再試行"
         empty={NO_INCIDENTS_TEXT}
@@ -99,15 +102,23 @@ export function EntityIncidentSection({ vcenterId, moid, refreshRevision, active
             <div className="table-scroll">
               <table className="table">
                 <thead>
-                  <tr><th>件名</th><th>状態</th><th>開始</th><th>最終の更新</th><th>この対象の一致</th></tr>
+                  <tr>
+                    <th>件名</th>
+                    <th className="entity-incidents__nowrap">状態</th>
+                    <th className="entity-incidents__nowrap">開始</th>
+                    <th className="entity-incidents__nowrap">最終の更新</th>
+                    <th>この対象の一致</th>
+                  </tr>
                 </thead>
                 <tbody>
                   {data.items.map((incident) => (
                     <tr key={incident.id}>
                       <td><a href={incidentHash(incident.id)}>{incident.title}</a></td>
-                      <td><span className={INCIDENT_STATUS_BADGES[incident.status]}>{INCIDENT_STATUS_LABELS[incident.status]}</span></td>
-                      <td>{incident.started_at ? formatIsoInTimeZone(incident.started_at, timeZone) : '—'}</td>
-                      <td>{formatIsoInTimeZone(incident.updated_at, timeZone)}</td>
+                      <td className="entity-incidents__nowrap">
+                        <span className={INCIDENT_STATUS_BADGES[incident.status]}>{INCIDENT_STATUS_LABELS[incident.status]}</span>
+                      </td>
+                      <td className="entity-incidents__nowrap">{incident.started_at ? formatIsoInTimeZone(incident.started_at, timeZone) : '—'}</td>
+                      <td className="entity-incidents__nowrap">{formatIsoInTimeZone(incident.updated_at, timeZone)}</td>
                       <td>{matchesLabel(incident.entity_event_count, incident.entity_alert_count)}</td>
                     </tr>
                   ))}

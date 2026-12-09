@@ -569,6 +569,25 @@ async def test_incidents_linked_by_events_or_alerts_of_the_exact_target(inventor
     assert body["items"][0]["status"] == "resolved" and body["items"][0]["started_at"] is not None
 
 
+async def test_incidents_entity_counts_ignore_same_moid_of_other_vcenter(inventory_session, inventory_client):
+    """一致の数は vCenter でも絞る。同じインシデントに別の vCenter の同じ moid の写しがあっても数えない。"""
+    vc = await add_center(inventory_session)
+    other_vc = await add_center(inventory_session, "other")
+    incident = await add_incident(inventory_session, "mixed")
+    await link_event(inventory_session, incident, vc, "vm-1")
+    await link_alert(inventory_session, incident, vc, "vm-1")
+    await link_event(inventory_session, incident, other_vc, "vm-1")
+    await link_event(inventory_session, incident, other_vc, "vm-1")
+    await link_alert(inventory_session, incident, other_vc, "vm-1")
+    await inventory_session.flush()
+
+    response = await entity_incidents(inventory_client, vc, "vm-1")
+    assert response.status_code == 200, response.text
+    [item] = response.json()["items"]
+    assert (item["event_count"], item["alert_count"]) == (3, 2)
+    assert (item["entity_event_count"], item["entity_alert_count"]) == (1, 1)
+
+
 async def test_incidents_page_with_limit_and_offset(inventory_session, inventory_client):
     """同じ更新時刻なら id の順。limit と offset で区切っても総数は全体の数。"""
     vc = await add_center(inventory_session)

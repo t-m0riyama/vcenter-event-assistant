@@ -12,8 +12,16 @@ const relationLabels = {
   networks: 'ネットワーク',
 } satisfies Record<InventoryImpactResponse['groups'][number]['relation'], string>
 
-/** 区分の項目がこの数を超えたら、区分を折りたたむ。 */
-const INLINE_ITEM_LIMIT = 5
+/** 区分の項目がこの数を超えたら、区分を折りたたむ（``extraGroups`` に渡す区分も同じ数で折りたたむ）。 */
+export const INLINE_ITEM_LIMIT = 5
+
+type ImpactStatus = InventoryImpactResponse['status']
+
+/**
+ * 記録の状態ごとの説明を呼ぶ側で差し替える。渡さない状態は既定の文言（タイムラインの「この時点の…」）を使う。
+ * 時点を渡さずに今の関係を読む詳細画面は、時点に触れない文言を渡す。
+ */
+export type ImpactStatusMessages = Partial<Record<ImpactStatus, (impact: InventoryImpactResponse, timeZone: string) => ReactNode>>
 
 /** 区分の項目のうち、項目の描き方（``renderItem``）に渡すもの。 */
 export type ImpactGroupItem = { readonly moid: string; readonly name: string }
@@ -49,18 +57,27 @@ function statusMessage(impact: InventoryImpactResponse, timeZone: string) {
  * 応答の形（区分の種類、状態、消えた印、上限を超えた残りの数）に依る処理はここに置き、使う側は項目の描き方
  * （タイムラインは「〜で絞る」ボタン、詳細画面はその対象の詳細画面へのリンク）だけを渡す。
  */
-export function ImpactGroupList({ impact, timeZone, renderItem, vmOverflowNote }: {
+export function ImpactGroupList({ impact, timeZone, renderItem, vmOverflowNote, extraGroups, statusMessages }: {
   impact: InventoryImpactResponse
   timeZone: string
   renderItem: (item: ImpactGroupItem) => ReactNode
   /** VM の区分が上限を超えて「ほか N 件」を出すとき、その後に添える文（クラスタ・ネットワークの詳細画面）。 */
   vmOverflowNote?: string
+  /**
+   * 区分の後に、同じグリッドの中で最後に描く子（応答の ``groups`` とは別の欄で返る区分。PR #634 の LUN など）。
+   * 区分が 0 件でもこれがあればグリッドを出す。
+   */
+  extraGroups?: ReactNode
+  /** 記録の状態の説明の差し替え（{@link ImpactStatusMessages}）。 */
+  statusMessages?: ImpactStatusMessages
 }) {
-  const message = statusMessage(impact, timeZone)
+  const override = statusMessages?.[impact.status]
+  const message = override ? override(impact, timeZone) : statusMessage(impact, timeZone)
+  const hasExtra = extraGroups !== undefined && extraGroups !== null && extraGroups !== false
   return (
     <>
       {message && <p className="timeline-impact__notice impact-groups__notice" role="note">{message}</p>}
-      {impact.groups.length > 0 && (
+      {(impact.groups.length > 0 || hasExtra) && (
         <div className="timeline-impact__groups impact-groups">
           {impact.groups.map(({ relation, items, total }) => {
             const title = `${relationLabels[relation]}（${total} 件）`
@@ -89,6 +106,7 @@ export function ImpactGroupList({ impact, timeZone, renderItem, vmOverflowNote }
               </div>
             )
           })}
+          {extraGroups}
         </div>
       )}
     </>
