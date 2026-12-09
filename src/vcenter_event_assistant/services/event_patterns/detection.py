@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from uuid import UUID
 
-from vcenter_event_assistant.device_ids import storage_device_id
+from vcenter_event_assistant.device_ids import shareable_device_id_in_message, storage_device_id
 from vcenter_event_assistant.services.event_patterns.definitions import EventPattern
 
 
@@ -38,6 +38,31 @@ class PatternDetection:
     last_utc: datetime
     event_ids: tuple[int, ...]
     device_id: str | None = None
+    # まとめるときだけ使う共有のデバイス ID（``naa.``・``eui.``。APD の本文から。Issue #573 の PR C）。検知の単位と
+    # 応答の device_id は変えない。使った本文が、(a) 共有の ID がちょうど 1 つ取れた本文と、(b) デバイスも
+    # ファイルシステムの UUID も名指ししない本文だけで、(a) の ID（小文字で比べる）が 1 種類のときだけ、最初に出た
+    # 表記を入れる。ほかのデバイス・2 つ以上の ID・UUID を名指しする本文が 1 つでもあれば None（クラスタでまとめる）。
+    group_device_id: str | None = None
+
+
+def reads_device_id(pattern: EventPattern) -> bool:
+    """本文と引数からデバイス ID を読むパターンか（検知の単位にする PDL と、まとめに使う APD）。"""
+    return pattern.subject is not None or pattern.group_by == "device_or_cluster"
+
+
+def _group_device_id(pattern: EventPattern, events: list[PatternEvent]) -> str | None:
+    if pattern.subject is not None or pattern.group_by != "device_or_cluster":
+        return None
+    found: dict[str, str] = {}
+    for event in events:
+        # APD は引数を読まない（引数の {1} は「デバイスまたはファイルシステム」）。本文だけを見る。
+        device, named = shareable_device_id_in_message(event.message)
+        if device is not None:
+            found.setdefault(device.lower(), device)
+        elif named:
+            # 決められない本文があると、別の LUN の APD を誤ってまとめうる。クラスタに落とす側に倒す。
+            return None
+    return next(iter(found.values())) if len(found) == 1 else None
 
 
 def detect_pattern(pattern: EventPattern, rows: Iterable[PatternEvent]) -> list[PatternDetection]:
@@ -67,6 +92,7 @@ def detect_pattern(pattern: EventPattern, rows: Iterable[PatternEvent]) -> list[
                 pattern, last.vcenter_id, last.entity_moid, last.entity_name, last.entity_type,
                 first.occurred_at, last.occurred_at, tuple(e.event_id for e in matched),
                 first.device_id() if pattern.subject == "device" else None,
+                _group_device_id(pattern, matched),
             ))
     return detections
 
