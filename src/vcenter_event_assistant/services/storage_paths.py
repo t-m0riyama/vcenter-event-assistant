@@ -124,7 +124,14 @@ def _full_deadline(deadline: float, settings: Settings) -> float:
 
 def retry_delay(count: int, *, interval: timedelta, full_interval: timedelta) -> timedelta:
     """続けて ``count`` 回読めなかったホストを、次に読むまでの間隔（ジョブの間隔から倍に延ばす）。"""
-    return min(interval * 2 ** (max(count, 1) - 1), max(full_interval, interval))
+    cap = max(full_interval, interval)
+    delay = interval
+    # 上限に届いたら倍にするのをやめる。回数のまま累乗すると、失敗が続いたホストで timedelta に収まらず例外になる。
+    for _ in range(max(count, 1) - 1):
+        if delay >= cap:
+            break
+        delay *= 2
+    return min(delay, cap)
 
 
 def select_due_hosts(
