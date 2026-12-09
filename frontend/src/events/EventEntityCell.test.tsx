@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
-import { timelineEntryHash } from '../routing/timelineHash'
+import { entityDetailHash } from '../routing/entityHash'
 import { EventEntityCell } from './EventEntityCell'
 import { vcenterNameLookup } from './vcenterNameLookup'
 
@@ -13,6 +13,7 @@ const event = {
   vcenter_id: VC,
   entity_name: 'esx01.example.local',
   entity_moid: 'host-10',
+  entity_type: 'HostSystem',
 }
 
 function inRow(cell: React.ReactNode) {
@@ -25,39 +26,43 @@ function inRow(cell: React.ReactNode) {
   )
 }
 
-function params(link: HTMLElement) {
-  return new URLSearchParams(link.getAttribute('href')!.split('?')[1])
-}
-
 describe('EventEntityCell', () => {
-  it('対象名を、その vCenter と対象（moid）で絞ったタイムラインへのリンクにする', () => {
-    inRow(<EventEntityCell event={event} timeZone="UTC" />)
-    const link = screen.getByRole('link', {
-      name: /^esx01\.example\.local（.*1:00:00.*）の前後を、対象で絞ったタイムラインで開く$/,
-    })
+  it('対象名を、その対象の詳細画面へのリンクにする（行の「タイムライン」は各画面に残す）', () => {
+    inRow(<EventEntityCell event={event} />)
+    const link = screen.getByRole('link', { name: 'esx01.example.local の詳細を開く' })
     expect(link).toHaveTextContent(/^esx01\.example\.local$/)
-    const p = params(link)
-    expect(p.get('vcenter_id')).toBe(VC)
-    expect(p.get('entity')).toBe('esx01.example.local')
-    expect(p.get('entity_moid')).toBe('host-10')
-    // 行の「タイムライン」リンクと同じ部品・同じ組み立て（起点の前後 30 分）で開く
-    expect(link.getAttribute('href')).toBe(
-      timelineEntryHash({ at: event.occurred_at, vcenterId: VC, entity: event.entity_name, entityMoid: 'host-10' }),
-    )
+    expect(link.getAttribute('href')).toBe(entityDetailHash({ vcenterId: VC, moid: 'host-10' }))
+    // 1 つの名前にリンクは 1 つだけ（タイムラインへのリンクを重ねない）
+    expect(screen.getAllByRole('link')).toHaveLength(1)
   })
 
-  it('前後に空白のある対象名でも、href は行の「タイムライン」リンクと同じ（元の値を渡す）', () => {
-    const spaced = { ...event, entity_name: ' esx01 ' }
-    inRow(<EventEntityCell event={spaced} timeZone="UTC" />)
-    const link = screen.getByRole('link')
-    expect(link).toHaveTextContent(/^esx01$/)
-    expect(link.getAttribute('href')).toBe(
-      timelineEntryHash({ at: spaced.occurred_at, vcenterId: VC, entity: spaced.entity_name, entityMoid: 'host-10' }),
-    )
+  it.each([
+    'VirtualMachine', 'HostSystem', 'Datastore', 'ClusterComputeResource', 'Network', 'DistributedVirtualPortgroup', 'OpaqueNetwork',
+  ])('%s の対象は詳細画面へのリンクにする', (entityType) => {
+    inRow(<EventEntityCell event={{ ...event, entity_type: entityType, entity_moid: 'x-1' }} />)
+    expect(screen.getByRole('link').getAttribute('href')).toBe(entityDetailHash({ vcenterId: VC, moid: 'x-1' }))
+  })
+
+  it.each([
+    ['moid の無い行', { entity_moid: null }],
+    ['種類の無い行', { entity_type: null }],
+    ['フォルダ', { entity_type: 'Folder', entity_moid: 'group-d1' }],
+    ['データセンター', { entity_type: 'Datacenter', entity_moid: 'datacenter-1' }],
+    ['リソースプール', { entity_type: 'ResourcePool', entity_moid: 'resgroup-1' }],
+  ])('%sは、名前を文字だけで出す（詳細画面へのリンクを出さない）', (_name, overrides) => {
+    inRow(<EventEntityCell event={{ ...event, ...overrides }} />)
+    expect(screen.queryByRole('link')).toBeNull()
+    expect(screen.getByRole('cell')).toHaveTextContent(/^esx01\.example\.local$/)
+    expect(screen.getByTitle('esx01.example.local')).toHaveClass('event-entity-cell__name')
+  })
+
+  it('前後に空白のある対象名は、空白を除いて出す', () => {
+    inRow(<EventEntityCell event={{ ...event, entity_name: ' esx01 ' }} />)
+    expect(screen.getByRole('link', { name: 'esx01 の詳細を開く' })).toHaveTextContent(/^esx01$/)
   })
 
   it('対象名は点の後で折り返し、2 段に抑えるクラスと全体を見せる title を付ける', () => {
-    inRow(<EventEntityCell event={{ ...event, entity_name: 'esxi-prod-01.dc1.corp.example.co.jp' }} timeZone="UTC" />)
+    inRow(<EventEntityCell event={{ ...event, entity_name: 'esxi-prod-01.dc1.corp.example.co.jp' }} />)
     const link = screen.getByRole('link')
     expect(link.querySelectorAll('wbr')).toHaveLength(5)
     const name = link.closest('.event-entity-cell__name')!
@@ -66,30 +71,27 @@ describe('EventEntityCell', () => {
   })
 
   it('対象の無いイベントは「—」で、リンクを置かない', () => {
-    inRow(<EventEntityCell event={{ ...event, entity_name: null }} timeZone="UTC" />)
+    inRow(<EventEntityCell event={{ ...event, entity_name: null }} />)
     expect(screen.queryByRole('link')).toBeNull()
     expect(screen.getByRole('cell')).toHaveTextContent(/^—$/)
   })
 
   it('空白だけの対象名も「—」にする', () => {
-    inRow(<EventEntityCell event={{ ...event, entity_name: '  ' }} timeZone="UTC" />)
+    inRow(<EventEntityCell event={{ ...event, entity_name: '  ' }} />)
     expect(screen.queryByRole('link')).toBeNull()
     expect(screen.getByRole('cell')).toHaveTextContent(/^—$/)
   })
 
   it('vCenter 名を渡すと対象の下に添え、リンクの名前にも含める', () => {
-    inRow(<EventEntityCell event={event} timeZone="UTC" vcenterName="vc-tokyo" />)
-    const link = screen.getByRole('link', {
-      name: /^esx01\.example\.local（vCenter「vc-tokyo」、.*1:00:00.*）の前後を、対象で絞ったタイムラインで開く$/,
-    })
-    expect(link).toBeInTheDocument()
+    inRow(<EventEntityCell event={event} vcenterName="vc-tokyo" />)
+    expect(screen.getByRole('link', { name: 'esx01.example.local（vCenter「vc-tokyo」）の詳細を開く' })).toBeInTheDocument()
     const name = screen.getByText('vc-tokyo')
     expect(name).toHaveClass('event-entity-cell__vcenter')
     expect(name).toHaveAttribute('title', 'vc-tokyo')
   })
 
   it('対象の無いイベントでも vCenter 名は添える', () => {
-    inRow(<EventEntityCell event={{ ...event, entity_name: null }} timeZone="UTC" vcenterName="vc-tokyo" />)
+    inRow(<EventEntityCell event={{ ...event, entity_name: null }} vcenterName="vc-tokyo" />)
     expect(screen.getByRole('cell')).toHaveTextContent('—vc-tokyo')
   })
 })

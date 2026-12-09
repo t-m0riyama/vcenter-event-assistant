@@ -49,7 +49,7 @@ beforeEach(() => {
     return {
       total: 2,
       items: [
-        { ...base, id: 1, event_type: 'HostConnectionLostEvent', occurred_at: '2026-10-03T01:00:00Z', entity_name: 'esx01', entity_moid: 'host-10' },
+        { ...base, id: 1, event_type: 'HostConnectionLostEvent', occurred_at: '2026-10-03T01:00:00Z', entity_name: 'esx01', entity_moid: 'host-10', entity_type: 'HostSystem' },
         { ...base, id: 2, vcenter_id: VC2, event_type: 'VmPoweredOffEvent', occurred_at: '2026-10-03T02:00:00Z', entity_name: null, entity_moid: 'vm-20' },
       ],
     }
@@ -184,16 +184,12 @@ describe('対象の列（Issue #543）', () => {
     expect(within(unnamed).getAllByRole('cell')[cellIndex]).toHaveTextContent(/^—$/)
   })
 
-  it('対象名を押すと、その vCenter と moid で絞ったタイムラインを開く。行の「タイムライン」とは名前で区別する', async () => {
+  it('対象名を押すと、その対象の詳細画面を開く。タイムラインは行の「タイムライン」から開く（Issue #553 の PR H）', async () => {
     show()
     const row = (await screen.findByText('HostConnectionLostEvent')).closest('tr')!
-    // 名前は見える対象名で始まり、起点の時刻を含む（行き先の起点が違う同じ名前のリンクを区別する）
-    const entityLink = within(row).getByRole('link', { name: /^esx01（.*1:00:00.*）の前後を、対象で絞ったタイムラインで開く$/ })
-    const p = linkParams(entityLink)
-    expect(p.get('vcenter_id')).toBe(VC)
-    expect(p.get('entity')).toBe('esx01')
-    expect(p.get('entity_moid')).toBe('host-10')
-    // 既存の行のリンクは時刻を起点にした名前のまま、1 つだけ
+    const entityLink = within(row).getByRole('link', { name: 'esx01 の詳細を開く' })
+    expect(entityLink.getAttribute('href')).toBe(`#/entity/${VC}/host-10`)
+    // 行の「タイムライン」は時刻を起点にした名前のまま、1 つだけ
     expect(within(row).getAllByRole('link', { name: /をタイムラインで見る$/ })).toHaveLength(1)
   })
 
@@ -211,9 +207,7 @@ describe('対象の列（Issue #543）', () => {
     show()
     const named = (await screen.findByText('HostConnectionLostEvent')).closest('tr')!
     expect(await within(named).findByText('vc-tokyo', { selector: '.event-entity-cell__vcenter' })).toBeInTheDocument()
-    expect(within(named).getByRole('link', {
-      name: /^esx01（vCenter「vc-tokyo」、.*1:00:00.*）の前後を、対象で絞ったタイムラインで開く$/,
-    })).toBeInTheDocument()
+    expect(within(named).getByRole('link', { name: 'esx01（vCenter「vc-tokyo」）の詳細を開く' })).toBeInTheDocument()
     const unnamed = screen.getByText('VmPoweredOffEvent').closest('tr')!
     expect(within(unnamed).getByText('vc-osaka', { selector: '.event-entity-cell__vcenter' })).toBeInTheDocument()
   })
@@ -225,7 +219,7 @@ describe('対象の列（Issue #543）', () => {
     await screen.findByText('vc-tokyo', { selector: '.event-entity-cell__vcenter' })
     fireEvent.change(screen.getByRole('combobox', { name: 'vCenter' }), { target: { value: VC } })
     await waitFor(() => expect(document.querySelector('.event-entity-cell__vcenter')).toBeNull())
-    expect(screen.getByRole('link', { name: /^esx01（.*1:00:00.*）の前後を、対象で絞ったタイムラインで開く$/ })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'esx01 の詳細を開く' })).toBeInTheDocument()
   })
 
   it('運用メモを編集している行だけ、運用メモの列を広げるクラスを付ける', async () => {
