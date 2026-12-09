@@ -385,8 +385,8 @@ async def test_alerts_return_firing_rows_of_enabled_rules_for_the_exact_target(i
     response = await alerts(inventory_client, vc, "x")
     assert response.status_code == 200, response.text
     body = response.json()
-    # 有効なルールの数（確かめたかを見分けるため。概要の発火中のアラートと同じ数え方）
-    assert body["enabled_rule_count"] == 10
+    # 有効なルールのうち、対象に一致しうる種類（指標のしきい値と障害パターン）の数。event_score は数えない
+    assert body["enabled_rule_count"] == 9
     # 発火の新しい順
     assert [(i["rule_id"], i["rule_name"], i["rule_type"], i["alert_level"]) for i in body["items"]] == [
         (pattern, "pattern-x", "event_pattern", "warning"),
@@ -427,6 +427,14 @@ async def test_alerts_for_targets_outside_the_inventory(inventory_session, inven
 
 async def test_alerts_without_enabled_rules_report_zero_rules(inventory_session, inventory_client):
     vc = await add_center(inventory_session)
+    body = (await alerts(inventory_client, vc, "vm-1")).json()
+    assert body == {"enabled_rule_count": 0, "items": []}
+
+
+async def test_alerts_do_not_count_rules_that_cannot_match_a_target(inventory_session, inventory_client):
+    """event_score のルールは対象の鍵を持たないので、有るだけでは「確かめた」ことにしない。"""
+    vc = await add_center(inventory_session)
+    await add_alert(inventory_session, "event-score", "event_score", "VmEvent", utcnow())
     body = (await alerts(inventory_client, vc, "vm-1")).json()
     assert body == {"enabled_rule_count": 0, "items": []}
 
