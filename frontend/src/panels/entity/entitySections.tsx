@@ -6,6 +6,7 @@ import { EntityEventSection } from './EntityEventSection'
 import { EntityIncidentSection } from './EntityIncidentSection'
 import { EntityMetricSection } from './EntityMetricSection'
 import { EntityRelationSection } from './EntityRelationSection'
+import { EntityStateSection } from './EntityStateSection'
 import type { EntityPeriodRange } from './useEntityPeriod'
 
 /**
@@ -101,6 +102,13 @@ export const ENTITY_SECTIONS: readonly EntitySection[] = [
     title: '紐付いている過去のインシデント（解決済みを含む）',
     appliesTo: historySection,
     render: (props) => <EntityIncidentSection {...props} />,
+  },
+  // 現在の状態と期間の状態の変化（PR G、計画書 6.7）。状態のキーは構成の記録にある VM・ホスト・データストアだけにある
+  {
+    id: 'states',
+    title: '現在の状態',
+    appliesTo: inventorySection('host', 'vm', 'datastore'),
+    render: (props) => <EntityStateSection {...props} />,
   },
 ]
 

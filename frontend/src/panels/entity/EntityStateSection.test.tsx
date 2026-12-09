@@ -124,7 +124,8 @@ it('names each key by the key_label of the response and writes the values of the
   expect(row('ホストの起動時刻')).toHaveTextContent('12/1/26, 3:00:00 AM')
   expect(row('メンテナンスモード')).toHaveTextContent('メンテナンスモードではない')
   expect(row('接続の状態')).toHaveTextContent('接続中')
-  expect(row('ホストの全体の状態')).toHaveTextContent('警告')
+  // 印と同じ文は重ねない（「警告 警告」にしない）
+  expect(row('ホストの全体の状態').querySelector('td')).toHaveTextContent(/^警告$/)
   expect(row('ホストの時刻の差')).toHaveTextContent('vCenter より 42.5 秒遅れ（しきい値 30 秒を超えています）')
   expect(row('NTP の設定')).toHaveTextContent('NTP サーバー 2 件・ntpd 実行中・起動の方針 on')
   // サーバーの名前は出さない（件数だけ）

@@ -35,9 +35,12 @@ function useStateRead<T>(key: string | null, fetch: (signal: AbortSignal) => Pro
   return { list, data: state !== null && state.key === key ? state.data : null }
 }
 
-function Badge({ item, nowMs }: { item: Pick<StateItem, 'key' | 'value'>; nowMs: number }) {
+/** 印と値の文。印と同じ文（全体の状態の「異常」など）は重ねて書かない。 */
+function StateValue({ item, timeZone, nowMs }: { item: Pick<StateItem, 'key' | 'value'>; timeZone: string; nowMs: number }) {
   const badge = stateBadge(item.key, item.value, nowMs)
-  return badge ? <span className={badge.badge}>{badge.label}</span> : null
+  const text = formatStateValue(item.key, item.value, timeZone, nowMs)
+  if (!badge) return <>{text}</>
+  return <><span className={badge.badge}>{badge.label}</span>{badge.label === text ? null : ` ${text}`}</>
 }
 
 /**
@@ -93,13 +96,14 @@ export function EntityStateSection({
           <>
             {notice && <p className="entity-states__notice" role="note">{notice}</p>}
             {recorded && (data.items.length > 0 || licenseItems.length > 0) && (
-              <table className="entity-states__table" aria-label="今の状態">
+              <div className="table-scroll">
+              <table className="table entity-states__table" aria-label="今の状態">
                 <tbody>
                   {data.items.map((item) => (
                     <tr key={`${item.key}/${item.element}`}>
                       <th scope="row">{item.key_label}</th>
                       <td>
-                        <Badge item={item} nowMs={nowMs} /> {formatStateValue(item.key, item.value, timeZone, nowMs)}
+                        <StateValue item={item} timeZone={timeZone} nowMs={nowMs} />
                         {item.carried_over && <span className="hint entity-states__carried">{carriedOverNote(item.verified_at, timeZone)}</span>}
                       </td>
                     </tr>
@@ -108,13 +112,14 @@ export function EntityStateSection({
                     <tr key={`license/${item.element}`}>
                       <th scope="row">割り当てたライセンス</th>
                       <td>
-                        <Badge item={item} nowMs={nowMs} /> {formatStateValue(item.key, item.value, timeZone, nowMs)}
+                        <StateValue item={item} timeZone={timeZone} nowMs={nowMs} />
                         {item.carried_over && <span className="hint entity-states__carried">{carriedOverNote(item.verified_at, timeZone)}</span>}
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
+              </div>
             )}
             {recorded && data.items.length === 0 && licenseItems.length === 0 && <p className="hint">記録した状態はありません。</p>}
           </>
@@ -162,9 +167,10 @@ function ElementSummary({ title, elementKey, read, timeZone }: {
             ? <p className="hint">{`${title}の記録はありません。`}</p>
             : (
               <>
-                <p>{`${title}: ${items.length} 件（${breakdown}）`}</p>
+                <p className="entity-states__count">{`${title}: ${items.length} 件（${breakdown}）`}</p>
                 {abnormal.length > 0 && (
-                  <table className="entity-states__table" aria-label={`正常でない${title}`}>
+                  <div className="table-scroll">
+                  <table className="table entity-states__table" aria-label={`正常でない${title}`}>
                     <thead><tr><th>名前</th><th>{elementKey === 'host.sensor' ? '種類' : '分類'}</th><th>状態</th></tr></thead>
                     <tbody>
                       {abnormal.map((item) => {
@@ -173,13 +179,14 @@ function ElementSummary({ title, elementKey, read, timeZone }: {
                         return (
                           <tr key={item.element}>
                             <td>{String(value.name ?? item.element)}</td>
-                            <td>{String((elementKey === 'host.sensor' ? value.type : value.category) ?? '—')}</td>
-                            <td><span className={health.badge}>{health.label}</span></td>
+                            <td className="entity-states__nowrap">{String((elementKey === 'host.sensor' ? value.type : value.category) ?? '—')}</td>
+                            <td className="entity-states__nowrap"><span className={health.badge}>{health.label}</span></td>
                           </tr>
                         )
                       })}
                     </tbody>
                   </table>
+                  </div>
                 )}
               </>
             )
@@ -201,7 +208,7 @@ function ChangeList({ read, periodFrom, timeZone, nowMs }: {
   const startsLater = since !== null && parseApiUtcInstantMs(since) > parseApiUtcInstantMs(periodFrom)
   return (
     <section className="entity-states__changes" aria-label="期間の状態の変化">
-      <h4 className="entity-section__subtitle">期間の状態の変化</h4>
+      <h4 className="entity-states__subtitle">期間の状態の変化</h4>
       <ListState list={read.list} noun="状態の変化" hasRows={data !== null} timeZone={timeZone} retryLabel="状態の変化を再試行" empty="">
         {data && data.status === 'ok' && since !== null && (
           <>

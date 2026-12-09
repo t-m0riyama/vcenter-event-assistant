@@ -4,11 +4,13 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import AfterValidator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.api.auth_deps import RequireViewer
 from vcenter_event_assistant.api.deps import get_app_settings, get_session
+from vcenter_event_assistant.api.query_validation import reject_control_characters
 from vcenter_event_assistant.api.schemas.base import UtcDateTime
 from vcenter_event_assistant.api.schemas.inventory import (
     AttentionReason,
@@ -178,7 +180,9 @@ async def inventory_entity_states(
     vcenter_id: UUID,
     entity_moid: Annotated[str, Query(min_length=1, max_length=256)],
     key: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
-    element: Annotated[str | None, Query(min_length=1, max_length=512)] = None,
+    element: Annotated[
+        str | None, Query(min_length=1, max_length=512), AfterValidator(reject_control_characters)
+    ] = None,
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_app_settings),
 ) -> EntityStatesResponse:

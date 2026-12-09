@@ -6,7 +6,7 @@ import type { EntityKind } from '../../routing/entityHash'
  * 対象の詳細画面の「現在の状態」の区画の読み方と書き方（計画書 6.7、Issue #553 の PR G）。
  *
  * どの種類で何を読むかは {@link ENTITY_STATE_READS} の 1 つの表だけで決める（ライセンスの割り当てを出すかは、
- * 計画書 9 章の 22 が未決のため。決まったら表の 1 か所を変える）。
+ * 計画書 9 章の 22 の推す案で実装した。変えるときは表の 1 か所を変える）。
  */
 
 /** 現在の状態の区画を出す種類（クラスタとネットワークには状態のキーが無い。計画書 4.0）。 */
@@ -29,8 +29,11 @@ export const ENTITY_STATE_READS: Readonly<Record<EntityStateKind, EntityStateRea
   datastore: { elementKeys: [], assignedLicense: false },
 }
 
-/** ライセンスを読まない設定のときの案内（計画書 6.7）。 */
-export const LICENSE_ELSEWHERE_NOTE = 'ライセンスの期限は、概要の「対処が必要なもの」で確かめられます。'
+/**
+ * ライセンスを読まない設定のときの注記（計画書 6.7）。計画書は (a) の文言を「概要の『対処が必要なもの』で確かめられます」と
+ * していたが、今の概要の「対処が必要なもの」は期限（``attention/expirations``）を読んでいないので、無い場所へ案内しない。
+ */
+export const LICENSE_ELSEWHERE_NOTE = 'ホストに割り当てたライセンスは、この画面には出していません。'
 
 /** 要素の表示名（区画の小見出し）。 */
 export const ELEMENT_KEY_TITLES: Readonly<Record<EntityStateReads['elementKeys'][number], string>> = {
