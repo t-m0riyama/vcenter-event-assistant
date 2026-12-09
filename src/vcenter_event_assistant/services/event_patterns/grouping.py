@@ -3,9 +3,10 @@
 検知の判定（``detection.py``）は変えず、判定した検知の一覧をあとからまとめる。正本は
 ``docs/plans/2026-12-09-detection-grouping.md`` の 3 章。
 
-- 共通の対象は、PR B1 では PDL の共有のデバイス ID（``naa.``・``eui.``）だけ。``mpx.``・``t10.``・``vml.`` などは
-  ホストをまたいで同じ名前になりうるので使わない。クラスタでのまとめ（関係の読み取り）は PR B2 で
-  ``_scope_of`` に足す。
+- 共通の対象は、PDL の共有のデバイス ID（``naa.``・``eui.``、PR B1）と、検知の ``first_utc`` の時点のクラスタ
+  （PR B2）。``group_by`` が ``cluster`` のパターンと、``device_or_cluster`` で共有のデバイス ID が取れない検知
+  （``mpx.``・``t10.``・``vml.`` などはホストをまたいで同じ名前になりうるので使わない）をクラスタでまとめる。
+  クラスタは呼ぶ側が関係から引いて渡す（``group_relations.read_group_relations``）。渡さなければ B1 と同じ。
 - 時間の窓は上限つきの連鎖。同じパターン・vCenter・共通の対象の検知を ``first_utc`` の順に並べ、次の検知の
   ``first_utc`` が、まとまりの中で最も新しい ``first_utc`` から時間幅以内で、かつ最初のメンバーの
   ``first_utc`` から時間幅の 3 倍以内ならつなぐ。
@@ -16,7 +17,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
@@ -38,7 +39,7 @@ MIN_GROUP_HOSTS = 2
 @dataclass(frozen=True, slots=True)
 class GroupScope:
     kind: GroupScopeKind
-    # デバイスなら小文字のデバイス ID、クラスタなら moid（B2）。
+    # デバイスなら小文字のデバイス ID、クラスタなら moid。
     value: str
 
 
@@ -81,6 +82,12 @@ class DetectionGroup:
 
 
 DetectionRow = PatternDetection | DetectionGroup
+# 検知の ``first_utc`` の時点のクラスタを引く鍵（vCenter・ホストの moid・``first_utc``）。
+type ClusterKey = tuple[UUID, str, datetime]
+
+
+def cluster_key(detection: PatternDetection) -> ClusterKey:
+    return (detection.vcenter_id, detection.entity_moid, detection.first_utc)
 
 
 def shared_device_id(detection: PatternDetection) -> str | None:
@@ -92,12 +99,34 @@ def shared_device_id(detection: PatternDetection) -> str | None:
     return device if device.startswith(SHAREABLE_DEVICE_PREFIXES) else None
 
 
-def _scope_of(detection: PatternDetection) -> GroupScope | None:
-    if detection.pattern.group_by != "device_or_cluster":
-        # クラスタでのまとめは PR B2（関係を読んでから決める）。
+def _falls_to_cluster(detection: PatternDetection) -> bool:
+    """クラスタでまとめうる検知か。共有のデバイス ID がある検知は、相手がいなくてもデバイスのまま。"""
+    group_by = detection.pattern.group_by
+    return group_by == "cluster" or (group_by == "device_or_cluster" and shared_device_id(detection) is None)
+
+
+def cluster_candidates(detections: Sequence[PatternDetection]) -> list[PatternDetection]:
+    """クラスタでまとめうる検知のうち、同じパターン・vCenter に相異なるホストが 2 台以上あるもの。
+
+    空なら、クラスタでまとまるものは無いので、関係を読まなくてよい。
+    """
+    buckets: dict[tuple[str, UUID], list[PatternDetection]] = defaultdict(list)
+    for detection in detections:
+        if _falls_to_cluster(detection):
+            buckets[(detection.pattern.id, detection.vcenter_id)].append(detection)
+    wanted = {key for key, bucket in buckets.items() if len({d.entity_moid for d in bucket}) >= MIN_GROUP_HOSTS}
+    return [d for d in detections if _falls_to_cluster(d) and (d.pattern.id, d.vcenter_id) in wanted]
+
+
+def _scope_of(detection: PatternDetection, clusters: Mapping[ClusterKey, str]) -> GroupScope | None:
+    if detection.pattern.group_by is None:
         return None
-    device = shared_device_id(detection)
-    return GroupScope("device", device) if device is not None else None
+    if not _falls_to_cluster(detection):
+        device = shared_device_id(detection)
+        return GroupScope("device", device) if device is not None else None
+    # クラスタの関係が無い（スタンドアロン・同期の最初の成功より前など）検知は単独のまま。
+    cluster = clusters.get(cluster_key(detection))
+    return GroupScope("cluster", cluster) if cluster is not None else None
 
 
 def _chains(pattern: EventPattern, detections: list[PatternDetection]) -> list[list[PatternDetection]]:
@@ -118,8 +147,13 @@ def _display_head(row: DetectionRow) -> PatternDetection:
     return row.members[0] if isinstance(row, DetectionGroup) else row
 
 
-def group_detections(detections: Sequence[PatternDetection]) -> list[DetectionRow]:
+def group_detections(
+    detections: Sequence[PatternDetection], clusters: Mapping[ClusterKey, str] | None = None,
+) -> list[DetectionRow]:
     """検知をまとめ、単独の検知とまとまりを表示の順に並べて返す。
+
+    ``clusters`` は、検知ごとの ``first_utc`` の時点のクラスタの moid（``cluster_key`` で引く）。無い検知は
+    クラスタでまとめない。
 
     行の並びは、レベルの高い順、行の ``last_utc``（まとまりならメンバーの最大）の新しい順。同順位は、行の
     表示の順で先頭のメンバーの同順位の規則（``sort_detections_for_display``）で決める。こうすると、まとめる
@@ -128,7 +162,7 @@ def group_detections(detections: Sequence[PatternDetection]) -> list[DetectionRo
     rows: list[DetectionRow] = []
     buckets: dict[tuple[str, UUID, GroupScope], list[PatternDetection]] = defaultdict(list)
     for detection in detections:
-        scope = _scope_of(detection)
+        scope = _scope_of(detection, clusters or {})
         if scope is None:
             rows.append(detection)
         else:

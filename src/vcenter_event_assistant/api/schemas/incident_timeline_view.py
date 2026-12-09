@@ -244,6 +244,20 @@ class IncidentTimelineDetectedPatternScope(BaseModel):
     device_id: str | None = Field(default=None, description="小文字のデバイス ID（kind が device のとき）")
 
 
+class IncidentTimelineCandidateDatastore(BaseModel):
+    moid: str
+    name: str
+
+
+class IncidentTimelineCandidateDatastores(BaseModel):
+    """全メンバーがマウントしていたデータストア。原因ではなく候補（Issue #573 の PR B2）。"""
+
+    total: int = Field(ge=0)
+    items: list[IncidentTimelineCandidateDatastore] = Field(
+        default_factory=list, description="3 件以下のときだけ名前を出す。4 件以上なら空",
+    )
+
+
 class IncidentTimelineDetectedPatternGroup(BaseModel):
     """同じパターンの、2 台以上のホストの検知を、共通の対象でまとめたもの。値はまとまり全体のもの。"""
 
@@ -261,6 +275,24 @@ class IncidentTimelineDetectedPatternGroup(BaseModel):
     event_count: int = Field(description="メンバーのイベントの件数の合計")
     members: list[IncidentTimelineDetectedPattern] = Field(description="メンバーの検知（表示の順の先頭 50 件）")
     members_total: int
+    # 以下は PR B2（クラスタでのまとめ）で足した。B1 で保存した結果でも読めるよう、どれも既定値は None。
+    candidate_datastores: IncidentTimelineCandidateDatastores | None = Field(
+        default=None, description="クラスタでまとめたストレージのまとまりだけ。全メンバーがマウントしていたデータストア（候補）",
+    )
+    relations_observed_at: datetime | None = Field(
+        default=None,
+        description="クラスタの関係の観測の時刻（前の観測が分かったメンバーの、first_utc 以前の最後の観測のうち最も古いもの）。"
+        "クラスタでまとめたときだけ。全メンバーの前の観測が保持期間の境目で消えていると None",
+    )
+    relations_status: Literal["ok", "stale"] | None = Field(
+        default=None,
+        description="メンバーの first_utc から直前の観測までの間が同期の間隔の 2 倍を超えたメンバーがいれば stale。"
+        "観測の時刻が分からないメンバーがいるときも stale。デバイスでまとめたときは None",
+    )
+    relations_unobserved_hosts: int | None = Field(
+        default=None, ge=0,
+        description="前の観測が保持期間の境目で消えていて、観測の時刻が分からないホストの数。クラスタでまとめたときだけ",
+    )
 
 
 class IncidentTimelineDetectedPatternDetectionRow(BaseModel):
