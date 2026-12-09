@@ -244,6 +244,9 @@ class ObservedEntity:
     values: dict[tuple[str, str], StateValue] = field(default_factory=dict)
     carry_over: set[str] = field(default_factory=set)
     cleared: set[str] = field(default_factory=set)
+    # 要素を持つキーのうち、観測に無い要素を消さないキー（Issue #562 の PR E2b の light）。
+    # 観測に無い要素は値も verified_at も変えず、removed と要約の行も書かない。
+    keep_unseen: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -420,7 +423,7 @@ async def apply_entity_states(
                 continue
             olds = by_entity_key.get((moid, key), [])
             values = observed.get(key, {})
-            gone = [old for old in olds if old.element not in values]
+            gone = [] if key in entity.keep_unseen else [old for old in olds if old.element not in values]
             removed.extend({"row_id": old.id} for old in gone)
             if (
                 rule.history

@@ -30,7 +30,7 @@ PR B の道具は、検証用の実機（vCenter 8.0.3、ホスト 1 台）で�
 | D | PDL の照会（時点を指定して、デバイスからデータストアと VM をたどる API） | 完了（PR #629）。API だけで、画面は F。差は 2.4 の「実装での決定」 |
 | G | 影響範囲マップへの LUN（2.7） | 実装済み。PR は未作成（応答は `groups` ではなく別の欄 `luns`、読むのは影響範囲の API のルート。差は 2.7 の「実装での決定」） |
 | E2a | LUN とパスの full だけ（`storage.path`・`storage.lun`、案 C）、収集の状態の `paths_*`、設定 `storage_paths_enabled`（既定で無効）。light の間隔で動き、時期の来たホストだけを full で読む | 実装済み。PR は未作成（差は 2.5 の末尾の「実装での決定（PR E2a）」） |
-| E2b | light の読み取り（`config.multipathState`）、名前と状態の変化・PDL・APD のイベントによる full | 未着手。E2a の後 |
+| E2b | light の読み取り（`config.multipathState`）、名前と状態の変化・PDL・APD のイベントによる full | 実装済み。PR は未作成（差は 2.5 の末尾の「実装での決定（PR E2b）」） |
 | E3 | ばたつきと上限（2.5） | 未着手。E2b の後 |
 | F1a | 届かないマウントを要注意のホストの理由に足す、設定の画面にマウントと対応の記録の状態、マウントの照会の API（`/storage/mounts`）、タイムラインの区画「マウントの変化」 | 実装済み。PR は未作成（差は 2.6 の「実装での決定（PR F1a）」） |
 | F1b | PDL の照会（D）の画面 | 未着手。Issue #573 の PR の後 |
@@ -404,6 +404,22 @@ LUN ごとに、要素（element）を次のように決める。要素は、**�
 - **E2b への申し送り。** light（`config.multipathState`）では `lun`・`adapter` が取れない。`storage.path` は `refresh_value=True` なので、light の値をそのまま渡すと `lun`・`adapter` が None で上書きされる。前の値を混ぜて渡すか、規則を分ける。また「見えない要素を消さない」観測（light に出ないパスを `removed` にしない）には、`apply_entity_states` にさらに引数が要る（範囲の `moids` だけでは表せない）。
 - **足したもの。** 収集の状態の `paths_object_count`（保存後の `storage.path` の行の数。その vCenter の全ホストの分）。警告の文言はパスの本数で「ストレージのパスの状態が、比べた N 本のパスのうち M 本で変わりました。」（LUN も同じ形）。
 - **漏れの守り。** `tests/test_storage_nfs_not_exported.py` に `storage.path`・`storage.lun` と規則の名前を足した。パスの名前（IQN・WWN・アドレスを含む）は LLM・調査資料の出力・通知に渡さない。ログは件数だけ。
+
+**実装での決定（PR E2b）:**
+
+- **前提の確かめ（事実）。** 1 台のホストの light と full のパスの名前を比べる `compare_light_and_full`（件数だけを返す。保存しない）を足し、検証用の実機で流した。結果は light・full とも ok、パス 1 本が一致、light だけ・full だけとも 0、名前の形は runtime。**確かめたのはホスト 1 台・パス 1 本の環境だけ**で、マルチパス・FC・iSCSI では確かめていない。vcsim の `multipathState` はパスを返さない（前提が崩れる環境。vcsim のテストで、この場合の動きを確かめる）。有効にする前の手順は運用ガイドに書いた。
+- **読み方（レビューの S1 で改めた）。** full を読んだことのある読めるホスト（同じ vCenter のときだけ）の `config.multipathState` を 20 台ずつ読む。1 回の読み取りは次の順に進む（レビューの S1 で改めた）。(a) 初めてのホスト・期限の来たホスト・前の回から持ち越した full の要求と PDL・APD のイベントのホスト・読めないことが続くホスト（読み直しの間隔が過ぎたもの）の full（E2a の並びと時間の上限・余裕・再試行の規則のまま）、(b) 残りの時間の半分までで light（(a) に並んだホストは除く）、(c) この回の light が頼んだ full（残りの時間）。(a) は light より前に済むので、light の 1 要求が HTTP のタイムアウトまで返らなくても、(a) の full は飢えない。(b) の半分の上限は新しい要求を始めないだけで、始まった要求は止められないため、(c) を始められない回もある。そのときは要求を持ち越し、次の回の (a) で、light より前に読む（要求は 1 回分待つだけ）。確かめたテスト: `test_slow_light_does_not_take_the_time_of_the_due_full`（light の 1 要求が上限の直前に返っても (a) は読める）、`test_light_uses_at_most_half_of_the_rest_and_requested_full_still_runs`（(b) と (c) の配分）、`test_request_left_by_a_slow_light_is_read_before_the_light_next_run`（(c) を始められなかった要求を次の回の (a) で読む）、`test_job_reads_due_full_first_then_light_then_requested_full`（順序と直列化）。最初の実装（e9f0ad73）の「残りの半分までで、light が full の時間を食い尽くさない」は、始まった 1 要求を止められないので成り立たなかった。
+- **保存（`ObservedEntity.keep_unseen` を足した）。** 名前が保存済みの `storage.path` と一致するパスの `state` だけを、`lun`・`adapter` を今の値から写して渡す。`storage.lun` は `carry_over`、`storage.path` は `keep_unseen`（観測に無い要素は値も `verified_at` も残し、`removed` と要約の行を書かない）。`keep_unseen` は対象ごとなので、同じ呼び出しで full の対象と混ぜられる。引数を渡さない既存の呼び出しの動きは変わらない（既定は空）。変化の行は light の時点で作り、full がそのあと同じ状態を読んでも、ハッシュが同じなので二重にならない。light が頼んだ full を同じ回の (c) で読めたホストは、light の観測を先に保存してから full を当てる（light が見た障害が同じ回の full の回復で消えないように。PR #643 の指摘 1。状態が違えば 2 行が時刻の順に、同じなら 1 行）。(a) で full を読むホストは light を読まない。
+- **full の要求。** (1) light と保存済みでハッシュ（`state` だけ）が違うパスがある、(2) 名前の一覧が食い違う（light だけの名前・light に無い名前。記録しない LUN のパスは full の結果から覚えて除く）、(3) 最後の full の後に PDL・APD のイベント（障害パターン `pdl`・`apd-timeout`・`apd-repeated` の種類、ホストを指す役割）がある。(3) はイベントの収集に手を入れず、保存済みのイベントの表を full の間隔だけさかのぼって読む。(3) と前の回から持ち越した要求は (a) に、初めて・期限の来たホストの後ろ、読めないことが続くホストの前に、要求の古い順に並べる（調整役の文面では (3) も light の後だったが、light が毎回遅いと (3) が毎回始まらないので light の前にした）。(1)(2) はこの回の (c) で読み、読めなければ持ち越す。E2a の並び・読み直しの間隔・時間の上限・M1 の余裕はそのまま。読めないことが続くホストは要求があっても間隔に従う。今より先（ジョブの間隔の半分を超える）の時刻のイベントは、集計の前に除く（`test_future_events_do_not_request_a_full`）。
+- **名前の食い違いの上限（計画からの追加）。** 食い違いでは行を作らず消さず、full を正とする。full を読んだ後も同じ食い違い（要約のハッシュが同じ）が残るホストは要求せず、台数を警告に残す（名前は出さない）。食い違いの中身が変われば 1 回だけ要求する。回数を数えないので、溢れない。
+- **light の失敗と後回し（レビューの S1 (c)・N1）。** full の時期・`_retries`・要求には影響させず、台数を警告に残す。失敗（要求の失敗・missingSet・時間切れで返らなかった要求）は、最後に失敗した時刻だけを `light_failed_at` に覚え、次の回の light の後ろに回す（回数を累乗しない）。打ち切り・時間の上限で要求しなかったホストと応答に無かったホストは `light_skipped` に数え（失敗にしない）、次の回に先に読む。light の並びは、最後に light か full でパスの状態を読めた時刻（`light_read_at`）の古い順で、まだ読んでいないホストが先、失敗したホストは後ろ（PR #643 の指摘 2。それまでは失敗の記録の無いホストを moid の順に並べており、要求しなかったホストが先に読まれる保証は無かった）。1 回に 20 台しか読めない配分でも 60 台を 3 回で 1 回ずつ読む（`test_light_order_puts_failed_hosts_last_and_unread_hosts_first`、`test_light_reads_every_host_in_turn_when_only_part_fits_in_a_run`、`test_hosts_left_by_a_light_abort_are_read_before_the_hosts_read_last_time`）。
+- **時間切れ（レビューの S1 (d)）。** 途中の結果に、(a) の前に due を、light の途中なら要求中のホストを失敗・要求していないホストを読まなかったとして載せ、保存まで流して警告に台数を残す（`test_timeout_during_the_light_is_saved_with_the_due_full_and_light_failures`、`test_timeout_before_any_full_is_saved_as_a_success_with_the_unread_count`）。light の途中の時間切れでも、読めた light で変化を記録したホストは full の要求を持ち越す（`test_light_change_seen_before_a_timeout_requests_a_full_next_run`）。
+- **light の `verified_at`（レビューの N4）。** light で新しくなったパスの行の `verified_at` は、パスの `state` だけを確かめたことを表す。`lun`・`adapter` と LUN の新しさは、`storage.lun` の行の `verified_at` と `paths_full_read_at` で見る。
+- **F2 への申し送り（E2b）。** 画面でパスの新しさを示すときは、上の `verified_at` の意味に従う（パスの行だけが新しく、`storage.lun` が古いホストは、light だけで確かめている）。
+- **記録（`_light_memory`）。** vCenter ごとに、まだ読めていない要求の時刻、要求中の食い違いの要約（要求した full を後の回に読んだときに after_full へ移す）、full の後の食い違いの要約、記録しない LUN のパスの名前、light に最後に失敗した時刻だけを持つ（どれもホストごとに 1 つで、ホストの数で頭打ち）。full を読めたとき・ホストが消えた・読めない状態になったとき・vCenter が入れ替わったときに外す。削除・無効にした vCenter の分は、`_retries` とともにジョブの回ごとに外す（E2a の `_retries` にも無かった掃除を足した）。回数は持たない（増え続けないことをテストで確かめる）。
+- **費用。** 比べるために、毎回 vCenter の保存済みの `storage.path` の要素とハッシュを全部読む（2.5 の目安でパス 8,000 行。ホスト 500 台・パス 400,000 行の規模では重くなるので、E3 で測る）。
+- **食い違いの要約の時点。** full の後の食い違いの要約は、その回の full の前の保存済みの名前と light を比べたもの。その full で保存済みの名前が変わると、次の回の要約が違い、もう 1 回だけ full を要求する（2 回で止まる）。
+- **イベントの時計。** イベントの時刻は vCenter・ESXi の時計なので、時計がずれていると、ずれの分だけ full を続けて要求する。
 
 ### 2.6 変化の見せ方（PR F）
 

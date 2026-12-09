@@ -427,6 +427,34 @@ async def test_reset_with_scope_deletes_every_row_of_the_keys():
 
 
 @pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_keep_unseen_leaves_unobserved_elements_and_others_still_remove(incident_db):
+    # light の観測（Issue #562 の PR E2b）: 観測に無い要素を消さず、要約の行も書かない。
+    # keep_unseen を持たない対象は、同じ呼び出しの中でも今までどおり removed になる。
+    center = await add_center()
+    await _apply_scoped(center, T0, {"host-1": _paths("a", "b", "c", "d"), "host-2": _paths("a", "b")})
+    rows, _, _ = await stored(center)
+    before = {key: row.verified_at for key, row in rows.items() if key[1:] != ("test.path", "a")}
+
+    light = _paths("a", state="dead")
+    light.keep_unseen = {"test.path"}
+    await _apply_scoped(center, T1, {"host-1": light, "host-2": _paths("a")}, moids={"host-1", "host-2"})
+    rows, changes, _ = await stored(center)
+    assert {key for key in rows if key[0] == "host-1"} == {("host-1", "test.path", e) for e in "abcd"}
+    for element in "bcd":
+        key = ("host-1", "test.path", element)
+        assert rows[key].verified_at == before[key]
+    assert as_utc(rows["host-1", "test.path", "a"].verified_at) == T1
+    assert sorted((c.moid, c.kind, c.element) for c in changes) == [
+        ("host-1", "change", "a"),
+        ("host-2", "removed", "b"),
+    ]
+
+
+def test_keep_unseen_defaults_to_empty():
+    assert ObservedEntity("HostSystem", "esx").keep_unseen == set()
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
 async def test_value_over_the_key_limit_is_summarized_and_change_text_is_cut(incident_db):
     center = await add_center()
     rules = {
