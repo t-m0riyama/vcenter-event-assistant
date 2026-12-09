@@ -94,7 +94,7 @@ def storage(moid, *, missing=(), empty=False, quiet=False):
     return page(raw(vim.HostSystem(moid), props, () if quiet else missing))
 
 
-def everything(instance, hosts):
+def everything(instance, hosts, light=None):
     return [moid for moid, h in hosts.items() if h.readable]
 
 
@@ -137,7 +137,7 @@ def test_only_selected_hosts_are_read():
     content, collector = pc_content(page(host("host-1"), host("host-2")), storage("host-2"))
     seen = {}
 
-    def select(instance, hosts):
+    def select(instance, hosts, light=None):
         seen.update(instance=instance, hosts=dict(hosts))
         return ["host-2"]
 
