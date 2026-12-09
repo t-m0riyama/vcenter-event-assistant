@@ -4,6 +4,7 @@ import { EventsPanel } from './EventsPanel'
 import { TimeZoneContext } from '../../datetime/timeZoneContext'
 import { AT, INCIDENT_ID, INCIDENT_LIST, INCIDENT_TITLE } from '../../test/incidentFixtures'
 import { apiGet, apiPatch, apiPost } from '../../api'
+import { markExplicitNavigation } from '../../routing/quietHash'
 
 vi.mock('../../api', () => ({ apiGet: vi.fn(), apiPost: vi.fn(), apiPut: vi.fn(), apiPatch: vi.fn(), apiDelete: vi.fn() }))
 const autoRefresh = vi.hoisted(() => ({ enabled: false }))
@@ -410,6 +411,23 @@ describe('対象の moid の絞り込み（Issue #553 の対象の詳細画面�
       await go('#/timeline')
       await go(LINK.slice(1))
       expect(screen.getByRole('textbox', { name: '対象（含む）' })).toHaveValue('')
+    })
+
+    it('詳細画面から横断検索で、入る前と同じ URL を選んだときは取り込む（選び直しは条件を開いたときに戻す）', async () => {
+      await setup()
+      await go(ENTITY)
+      // App の navigateFromSearch と同じく、ハッシュを書き換えてから、明示的に選んだ URL として印を付ける
+      await act(async () => {
+        window.location.hash = LINK.slice(1)
+        markExplicitNavigation(window.location.hash)
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+      expect(screen.getByRole('textbox', { name: '対象（含む）' })).toHaveValue('')
+      // 印は 1 回で消える。もう一度詳細画面へ入って戻ったときは、今までどおり戻りとして扱う
+      fireEvent.change(screen.getByRole('textbox', { name: '対象（含む）' }), { target: { value: 'esx1' } })
+      await go(ENTITY)
+      await go(LINK.slice(1))
+      expect(screen.getByRole('textbox', { name: '対象（含む）' })).toHaveValue('esx1')
     })
   })
 

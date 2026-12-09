@@ -9,6 +9,17 @@ export function hashOfUrl(url: string): string | null {
   }
 }
 
+// 利用者が明示的に選んで開いた URL（横断検索の候補）。次の hashchange でその URL に来たら、詳細画面からの戻りと見なさない
+let explicitHash: string | null = null
+
+/**
+ * 横断検索の候補のように、利用者が明示的に選んだ URL を開いたときに、ハッシュを書き換えたあとの
+ * `window.location.hash` を渡す。詳細画面から、入る前と同じ URL を選んだときも、戻りではなく開き直しとして取り込ませる。
+ */
+export function markExplicitNavigation(hash: string): void {
+  explicitHash = hash
+}
+
 /**
  * 画面の条件に合わせて URL のハッシュを書き換え（履歴は replace）、最後に自分で書いたハッシュを覚える。
  *
@@ -48,9 +59,14 @@ export function createQuietHashWriter() {
      * true を返す。このとき画面はまだその URL の条件（＋あとから入れた絞り込みとページ）なので、取り込み直さない。
      * 詳細画面の中で対象を移ってから戻っても同じ。詳細画面のリンクで別の条件の URL に来たとき、ほかのタブを経て
      * 同じ URL のリンクで来たときは false（取り込む）。
+     * 横断検索で選んだ URL（`markExplicitNavigation()`）は、入る前と同じでも取り込む。
      * 限界: 詳細画面のリンクが、入る前の URL とたまたま同じなら、戻ったものとして取り込まない。
      */
     isReturnFromEntity(event: HashChangeEvent, ownTab: string): boolean {
+      // 印は、印を付けた URL への移動にだけ効かせ、ほかの URL へ移ったら消す。同じ hashchange を受けるほかの画面
+      // （イベントとログ）が先に読んでも、どの画面にも同じ答えになるよう、ここでは印を付けた URL への移動では消さない
+      if (explicitHash !== null && hashOfUrl(event.newURL) !== explicitHash) explicitHash = null
+      const explicit = explicitHash !== null && window.location.hash === explicitHash
       const previous = hashOfUrl(event.oldURL)
       const previousTab = previous === null ? null : parseAppHash(previous).tab
       const currentTab = parseAppHash(window.location.hash).tab
@@ -61,7 +77,7 @@ export function createQuietHashWriter() {
       if (currentTab !== ownTab) return false
       const left = leftForEntity
       leftForEntity = null
-      return previousTab === 'entity' && left !== null && window.location.hash === left
+      return !explicit && previousTab === 'entity' && left !== null && window.location.hash === left
     },
   }
 }

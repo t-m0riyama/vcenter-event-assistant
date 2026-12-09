@@ -6,7 +6,7 @@ import { useAppConfig } from './hooks/useAppConfig'
 import { useAttentionStatus } from './hooks/useAttentionStatus'
 import { useAppTabHashSync } from './hooks/useAppTabHashSync'
 import { buildAppHash, parseAppHash, TAB_ROW_IDS } from './routing/appHashRouting'
-import { hashOfUrl } from './routing/quietHash'
+import { hashOfUrl, markExplicitNavigation } from './routing/quietHash'
 import { focusActiveTabButton, focusPanelHeading, MAIN_TAB_PANEL_ATTRIBUTE } from './components/focusPanelHeading'
 import { LogsPanel } from './panels/logs/LogsPanel'
 import { EventsPanel } from './panels/events/EventsPanel'
@@ -190,6 +190,8 @@ export default function App() {
       window.dispatchEvent(new HashChangeEvent('hashchange', { oldURL: window.location.href, newURL: window.location.href }))
     } else {
       window.location.hash = hash
+      // 詳細画面から、入る前の一覧と同じ URL を選んでも、戻りではなく開き直しとして取り込ませる
+      markExplicitNavigation(window.location.hash)
     }
     setShowHelp(false)
     setFocusNonce((n) => n + 1)
