@@ -20,7 +20,18 @@ const renderItem = (item: { name: string }) => <span>{item.name}</span>
 
 describe('ImpactGroupList', () => {
   it('collapses a group past the exported inline limit', () => {
+    const items = Array.from({ length: INLINE_ITEM_LIMIT + 1 }, (_, i) => ({
+      moid: `vm-${i}`, entity_type: 'VirtualMachine', name: `vm${i}`, removed: false,
+    }))
+    const { container } = render(
+      <ImpactGroupList
+        impact={impact({ groups: [{ relation: 'vms', items, total: items.length }] } as Partial<InventoryImpactResponse>)}
+        timeZone="UTC"
+        renderItem={renderItem}
+      />,
+    )
     expect(INLINE_ITEM_LIMIT).toBe(5)
+    expect(container.querySelector('details.impact-groups__group')).not.toBeNull()
   })
 
   it('draws the extra groups last inside the same grid', () => {

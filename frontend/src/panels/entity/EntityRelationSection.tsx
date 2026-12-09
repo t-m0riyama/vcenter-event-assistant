@@ -22,9 +22,10 @@ export const VM_OVERFLOW_NOTE = 'すべての VM は、関係するホストの�
  * 今の関係では、見えていない対象（``absent_at_time``）は見出しの ``removed_at`` で先に分けるので、ここでは古い記録だけ。
  */
 const CURRENT_STATUS_MESSAGES: ImpactStatusMessages = {
-  stale: ({ observed_before: before }, timeZone) => before
-    ? `構成の記録が古くなっています（最後の観測: ${formatIsoInTimeZone(before, timeZone)}）。その後の関係の変化は反映していません。`
-    : '構成の記録が古くなっています。その後の関係の変化は反映していません。',
+  // 見出しの「構成の記録が古くなっています（最後の同期: …）」と同じ欄（last_success_at）と言葉にそろえる
+  stale: ({ last_success_at: last }, timeZone) => last
+    ? `構成の記録が古いため、最後の同期（${formatIsoInTimeZone(last, timeZone)}）の後の関係の変化は反映していません。`
+    : '構成の記録が古いため、その後の関係の変化は反映していません。',
 }
 
 /**

@@ -134,10 +134,11 @@ it('reports a failed first request with a retry', async () => {
 })
 
 it('explains an old record without speaking of a point in time (the detail reads the current relations)', async () => {
-  route(impact({ status: 'stale', observed_before: '2026-12-09T05:00:00Z', observed_after: null }))
+  route(impact({ status: 'stale', observed_before: '2026-12-09T04:00:00Z', observed_after: null, last_success_at: '2026-12-09T05:00:00Z' }))
   renderSection()
   const note = await screen.findByRole('note')
-  expect(note).toHaveTextContent('構成の記録が古くなっています（最後の観測: 12/9/26, 5:00:00 AM）。その後の関係の変化は反映していません。')
+  // 見出しの「最後の同期」と同じ欄・同じ言葉
+  expect(note).toHaveTextContent('構成の記録が古いため、最後の同期（12/9/26, 5:00:00 AM）の後の関係の変化は反映していません。')
   expect(note.textContent).not.toMatch(/この時点/)
 })
 
