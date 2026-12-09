@@ -38,6 +38,7 @@ from vcenter_event_assistant.services.alerting.event_pattern_members import (
     borrowed_coverage,
     encode_members,
     extend_record,
+    is_known,
     members_of,
     own_coverage,
 )
@@ -225,47 +226,73 @@ async def evaluate_event_pattern_rule(
             state.context_key: state
             for state in await session.scalars(select(AlertState).where(AlertState.rule_id == rule.id))
         }
-        # 評価を始めた時点で発火中の状態の、借りる範囲（vCenter とパターンごと）。鍵が入れ替わったとき（ルールの
-        # 切り替え・まとまりの増減・共通の対象の変化）の引き継ぎに使う。規則は計画書の F2 の決定 4（P1〜P3）。
-        firing: defaultdict[tuple[UUID, str], list[tuple[str, AlertState, Coverage]]] = defaultdict(list)
+        # 評価を始めた時点で「知っている」鍵（発火中の鍵と、入れ替わりで閉じた印のある鍵）の、借りる範囲
+        # （vCenter とパターンごと）。規則は計画書の F2 の決定 4（R1〜R5）。
+        # 本当に解消した鍵（手動・範囲外）の記録は、単位を「知っている」ことにはしないが、記録の時刻までの検知は
+        # 済んだ（通知して閉じた）検知として数える（まとまりが変わって別の鍵に移っても蒸し返さない）。ホストごとの
+        # 通知では、別の鍵が自分のホストの検知を済ませることは無いので使わない（shared から戻したときの残りの鍵の
+        # 手動の解消は、ホストの鍵の送信を止めない）。
+        known: defaultdict[tuple[UUID, str], list[tuple[str, AlertState, Coverage]]] = defaultdict(list)
+        closed: defaultdict[tuple[UUID, str], list[tuple[str, Coverage]]] = defaultdict(list)
         for key, state in states.items():
             parsed = parse_event_pattern_context_key(key)
-            if state.state == "firing" and parsed is not None:
-                firing[(parsed[0], parsed[2])].append((key, state, borrowed_coverage(state)))
+            if parsed is None:
+                continue
+            if is_known(state):
+                known[(parsed[0], parsed[2])].append((key, state, borrowed_coverage(state)))
+            elif grouping == "shared" and state.notified_members:
+                closed[(parsed[0], parsed[2])].append((key, borrowed_coverage(state)))
 
         notifications: list[tuple[AlertState, PatternDetection]] = []
         for key, matches in by_key.items():
             detection = max(matches, key=lambda match: match.last_utc)
             members = members_of(matches)
             state = states.get(key)
-            is_firing = state is not None and state.state == "firing"
+            own_known = state is not None and is_known(state)
             own = own_coverage(state) if state is not None else Coverage()
             others = [
-                (other, coverage) for other_key, other, coverage in firing[(detection.vcenter_id, detection.pattern.id)]
+                (other, coverage) for other_key, other, coverage in known[(detection.vcenter_id, detection.pattern.id)]
                 if other_key != key
             ]
-            pending = [m for m in matches if not own.covers(m) and not any(c.covers(m) for _, c in others)]
+            done = [c for other_key, c in closed[(detection.vcenter_id, detection.pattern.id)] if other_key != key]
+            pending = [
+                m for m in matches
+                if not own.covers(m) and not any(c.covers(m) for _, c in others) and not any(c.covers(m) for c in done)
+            ]
             if not pending:
-                # 新しい出来事は無い。発火中でない鍵は、検知がすべて別の発火中の鍵の記録で済んでいるときだけ、
-                # 鍵が入れ替わっただけとみなして引き継ぐ（P1: 手動で解消した鍵を、黙って発火中に戻さない）。
-                if not is_firing and all(any(c.covers(m) for _, c in others) for m in matches):
-                    sources = [other for other, c in others if any(c.knows(m) for m in matches)]
+                # R4: 検知がすべて記録の時刻までで済んでいる。発火中の鍵はそのまま（記録に今のメンバーを足す）。
+                # 入れ替わりで閉じた鍵と、知っている鍵が記録している検知のある状態の無い鍵は、通知せずに発火中に
+                # する（引き継ぎ）。本当に解消した鍵（手動・範囲外）は、その検知を通知した鍵の最も新しい通知が
+                # 解消より前なら解消のまま（済んだ検知を蒸し返さない）。解消より後に通知された検知なら、前の出来事の
+                # 解消なので、状態が無い鍵と同じく引き継ぐ。本当に解消した鍵の記録だけで済んでいる検知は、閉じた
+                # 検知なので発火させない。
+                sources = [other for other, c in others if any(c.knows(m) for m in matches)]
+                if state is not None and state.state == "firing":
+                    extend_record(state, members)
+                elif own_known:
+                    states[key] = _take_over(session, rule, key, state, members, [state, *sources])
+                elif sources and (state is None or _notified_after_resolve(state, sources)):
                     states[key] = _take_over(session, rule, key, state, members, sources)
                 continue
-            # 新しい検知のホストがすべて、自分（発火中のとき）か別の発火中の鍵の記録にいるなら、検知が伸びただけ。
-            # クールダウンは、それらの鍵の最も新しい通知の時刻で判定し、クールダウン中は吸収する（P2）。
-            # 記録にいないホスト（別のデバイスを含む）は、まだどの通知にも入っていない（P3）。発火中でない鍵なら
-            # すぐ通知する。発火中の鍵なら、今までどおりクールダウン中は待つが、記録には入れないので、クールダウンを
-            # 過ぎたら通知する（黙って捨てない）。解消済みの鍵は、ホストごとの通知と同じく、クールダウンに関係なく通知する。
-            known = [m for m in pending if (is_firing and own.knows(m)) or any(c.knows(m) for _, c in others)]
-            sources = [other for other, c in others if any(c.knows(m) for m in pending)]
-            if is_firing and state is not None and _in_cooldown([state, *sources], now, cooldown):
-                state.fired_at = max(as_utc(state.fired_at), detection.last_utc)
-                extend_record(state, members_of(known))
-                continue
-            if state is None and len(known) == len(pending) and _in_cooldown(sources, now, cooldown):
-                states[key] = _take_over(session, rule, key, state, members, sources)
-                continue
+            # 本当に解消した鍵（手動・範囲外）の新しい検知は、ホストごとの通知と同じく通知する。
+            truly_resolved = state is not None and not own_known
+            if not truly_resolved:
+                # R2: 知らない単位（R1。ホストの鍵・@cluster はホスト、@device は〔ホスト, デバイス〕）が 1 つでも
+                # あれば、クールダウンに関係なく通知する。R3: すべて知っている単位の延長なら、それらを記録している
+                # 鍵（自分を含む）の最も新しい通知でクールダウンを判定し、クールダウン中は吸収する。
+                unknown = [
+                    m for m in pending if not (own_known and own.knows(m)) and not any(c.knows(m) for _, c in others)
+                ]
+                if not unknown:
+                    sources = [other for other, c in others if any(c.knows(m) for m in pending)]
+                    clock = [state, *sources] if state is not None else sources
+                    if _in_cooldown(clock, now, cooldown):
+                        if state is not None and state.state == "firing":
+                            state.fired_at = max(as_utc(state.fired_at), detection.last_utc)
+                            extend_record(state, members)
+                        else:
+                            states[key] = _take_over(session, rule, key, state, members, clock)
+                        continue
             if state is None:
                 state = AlertState(rule_id=rule.id, context_key=key)
                 session.add(state)
@@ -273,21 +300,34 @@ async def evaluate_event_pattern_rule(
             state.fired_at = detection.last_utc
             state.last_notified_at = now
             state.resolved_at = None
+            state.handed_over_at = None
             state.notified_members = encode_members(members)
             notifications.append((state, detection))
             firings += 1
 
+        # 範囲の検知（vCenter とパターンごと）。鍵が閉じるとき、記録の単位の検知がほかの鍵に移っていれば、
+        # 入れ替わりで閉じた印を付ける（R5）。印のある鍵は、単位の検知が範囲から無くなったら印を消す。
+        present: defaultdict[tuple[UUID, str], list[PatternDetection]] = defaultdict(list)
+        for found in detections:
+            present[(found.vcenter_id, found.pattern.id)].append(found)
         for key, state in states.items():
-            if state.state != "firing" or key in by_key:
+            if key in by_key or (state.state != "firing" and state.handed_over_at is None):
                 continue
             parsed = parse_event_pattern_context_key(key)
             if parsed is None:
                 continue
             pattern_id = parsed[2]
-            if pattern_id in evaluated or (requested and pattern_id not in requested):
+            if not (pattern_id in evaluated or (requested and pattern_id not in requested)):
+                continue
+            coverage = borrowed_coverage(state)
+            moved = any(coverage.knows(found) for found in present[(parsed[0], pattern_id)])
+            if state.state == "firing":
                 state.state = "resolved"
                 state.resolved_at = now
+                state.handed_over_at = now if moved else None
                 resolutions += 1
+            elif not moved:
+                state.handed_over_at = None
 
         if notifications:
             vcenter_ids = {detection.vcenter_id for _, detection in notifications}
@@ -305,11 +345,13 @@ async def evaluate_event_pattern_rule(
                 unit = shared.get(state.context_key)
                 if unit is not None:
                     label = _resource_label(unit, relations)
+                    state.resource_label = label
                     details = _shared_details(
                         unit, label, names.get(detection.vcenter_id), entities, relations, stale_after, lookback_hours,
                     )
                     deps.queue_notify(rule, state, {"details": details, "resource_label": label})
                     continue
+                state.resource_label = None
                 entity = entities.get((detection.vcenter_id, detection.entity_moid))
                 entity_name = entity.name if entity else detection.entity_name
                 details = _details(
@@ -321,14 +363,25 @@ async def evaluate_event_pattern_rule(
     return firings, resolutions
 
 
+def _notified_after_resolve(state: AlertState, sources: Sequence[AlertState]) -> bool:
+    """本当に解消した鍵の検知を記録している鍵が、その解消より後に通知したか（R4）。
+
+    手動の解消は、それまでに通知した検知を閉じる。解消より後の通知は別の出来事なので、解消のまま閉じ込めない
+    （範囲外で解消した古い鍵に、まとまりが割れて新しい検知が戻ってくる場合）。
+    """
+    notified = [as_utc(other.last_notified_at) for other in sources if other.last_notified_at is not None]
+    return bool(notified) and state.resolved_at is not None and max(notified) > as_utc(state.resolved_at)
+
+
 def _take_over(
     session: AsyncSession, rule: AlertRule, key: str, state: AlertState | None, members: dict[str, datetime],
-    sources: list[AlertState],
+    sources: Sequence[AlertState],
 ) -> AlertState:
-    """検知がすべて別の発火中の鍵で済んでいるか、その延長でクールダウン中なので、通知せずに発火中にする（引き継ぐ）。
+    """通知せずに発火中にする（引き継ぎ。R3 のクールダウン中の延長と、R4 の済んでいる検知だけの鍵）。
 
-    クールダウンを引き継ぐため、``sources``（検知のホストを記録している発火中の鍵）のうち最も新しい通知の時刻を
-    写す。記録にはメンバーを写す（次の評価で、同じ検知を新しい出来事と数えないため）。
+    クールダウンを引き継ぐため、``sources``（検知の単位を記録している知っている鍵。自分を含むことがある）のうち
+    最も新しい通知の時刻を写す。記録には今のメンバーを書く（次の評価で、同じ検知を新しい出来事と数えないため）。
+    自分の通知が無いので、概要の表記（``resource_label``）は空にする。
     """
     if state is None:
         state = AlertState(rule_id=rule.id, context_key=key)
@@ -337,6 +390,8 @@ def _take_over(
     state.state = "firing"
     state.fired_at = max(members.values())
     state.resolved_at = None
+    state.handed_over_at = None
+    state.resource_label = None
     state.last_notified_at = max(notified) if notified else None
     state.notified_members = encode_members(members)
     return state

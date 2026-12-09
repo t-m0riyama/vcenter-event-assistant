@@ -98,6 +98,11 @@ def is_scope_state(state: AlertState) -> bool:
     return parsed is not None and is_reserved_moid(parsed[1])
 
 
+def is_known(state: AlertState) -> bool:
+    """記録の単位を「知っている」とみなす状態か（R1）。発火中か、入れ替わりで閉じた印（R5）のある状態。"""
+    return state.state == "firing" or state.handed_over_at is not None
+
+
 def own_coverage(state: AlertState) -> Coverage:
     """自分の鍵の範囲。ホストの鍵は ``fired_at`` まで広げ、共通の対象の鍵は記録の時刻だけ。"""
     record = recorded_members(state)
@@ -113,13 +118,12 @@ def borrowed_coverage(state: AlertState) -> Coverage:
 
 
 def extend_record(state: AlertState, members: Mapping[str, datetime]) -> None:
-    """共通の対象の鍵で、クールダウン中に吸収した延長を記録に入れる。
+    """クールダウン中に吸収した延長を記録に入れる（発火中の鍵で、R4 の済んだ検知のメンバーも）。
 
-    呼ぶのは、延長のホストがすべてどれかの記録にいるときだけ（記録にいないホストは吸収せずに通知する）。
-    ホストの鍵は今までどおり ``fired_at`` で済ませるので、記録を変えない。
+    呼ぶのは、延長の単位がすべてどれかの記録にいるときだけ（知らない単位は吸収せずに通知する）。ホストの鍵も
+    入れる（自分では ``fired_at`` で済ませるが、ほかの鍵は記録しか借りないので、ルールを切り替えて鍵が変わった
+    ときに、吸収した延長を送り直さないため）。
     """
-    if not is_scope_state(state):
-        return
     record = recorded_members(state)
     for moid, at in members.items():
         record[moid] = max(at, record.get(moid, at))

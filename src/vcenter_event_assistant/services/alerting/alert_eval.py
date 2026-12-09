@@ -154,6 +154,8 @@ class AlertEvaluator:
             now = datetime.now(timezone.utc)
             state.state = "resolved"
             state.resolved_at = now
+            # 手動の解消は本当の解消。入れ替わりで閉じた印（障害パターンの R5）は付けない。
+            state.handed_over_at = None
             await session.flush()
 
             target = "event pattern" if rule.rule_type == "event_pattern" else "event type"
