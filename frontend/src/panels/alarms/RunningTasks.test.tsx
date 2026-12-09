@@ -324,6 +324,22 @@ it('dashboard: keeps the counts after a failed automatic refresh', async () => {
   expect(screen.queryByText('実行中のタスクを取得できませんでした。')).not.toBeInTheDocument()
 })
 
+it('dashboard: shows the failure and a retry when a refresh after "disabled" fails (PR #631 Codex)', async () => {
+  vi.mocked(apiGet)
+    .mockResolvedValueOnce(summary({ status: 'disabled', vcenters: [] }))
+    .mockRejectedValueOnce(new Error('down'))
+    .mockResolvedValueOnce(summary({ running_count: 5 }))
+  render(wrap(<RunningTaskSummary />))
+  await screen.findByText('実行中のタスク: 収集は無効です（サーバーの設定）。')
+  await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000) })
+  const notice = await screen.findByText(/^更新に失敗しました（.+ の結果を表示しています）。$/)
+  expect(notice.closest('[role="alert"]')).not.toBeNull()
+  expect(screen.getByText('実行中のタスク: 収集は無効です（サーバーの設定）。')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '実行中のタスクを再試行' }))
+  expect(await screen.findByText(/実行中: 5/)).toBeInTheDocument()
+  expect(screen.queryByText(/更新に失敗しました/)).not.toBeInTheDocument()
+})
+
 it('timeline: does not request while the tab is inactive', () => {
   renderTasks({ active: false })
   expect(apiGet).not.toHaveBeenCalled()
