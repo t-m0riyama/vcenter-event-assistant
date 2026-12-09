@@ -1558,12 +1558,14 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     fireEvent.click(patterns.getByText('ホストごとの検知（2 件）'))
     fireEvent.click(within(memberCard).getByRole('button', { name: /^一覧の行へ移動/ }))
     expect(highlights().map((row) => row.dataset.itemId)).toEqual(['event:21'])
-    // 一覧の行からカードへ戻る。メンバーが畳んだ中にあれば、開いてから移る。
+    // 一覧の行からは、まとまりのカードへ戻る（Issue #573 の PR D）。メンバーの畳んだ中は開かない。
     fireEvent.click(patterns.getByText('ホストごとの検知（2 件）'))
     expect(details).not.toHaveAttribute('open')
-    fireEvent.click(within((await rowButton(/PdlEvent/)).closest('li')!).getByRole('button', { name: /^手掛かり: PDL/ }))
-    expect(details).toHaveAttribute('open')
-    expect(memberCard).toHaveFocus()
+    const pdlRow = (await rowButton(/PdlEvent/)).closest('li')!
+    expect(within(pdlRow).getAllByRole('button', { name: /^手掛かり: / })).toHaveLength(1)
+    fireEvent.click(within(pdlRow).getByRole('button', { name: /^手掛かり: PDL/ }))
+    expect(details).not.toHaveAttribute('open')
+    expect(details.closest('li')).toHaveFocus()
     fireEvent.click(within((await rowButton(/VmPoweredOffEvent/)).closest('li')!).getByRole('button', { name: /^手掛かり: 単独のパターン/ }))
     expect(singleCard).toHaveFocus()
   })
@@ -5396,7 +5398,9 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await answer(0, grouped([group({ host_count: 60, members_total: 60 })], 1))
       const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
       expect(patterns.getByText('ホストごとの検知（60 件）')).toBeInTheDocument()
-      expect(patterns.getByText('全 60 件のうち 3 件を表示しています')).toBeInTheDocument()
+      expect(patterns.getByText(
+        '全 60 件のうち 3 件を表示しています。表示していない検知のホストは、一覧の強調とインシデントへの追加に含まれません。',
+      )).toBeInTheDocument()
     })
 
     it('開閉の状態は、更新で最初の時刻と ID が変わっても、タブを切り替えても保つ', async () => {
@@ -5426,14 +5430,34 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(await hostsDetails()).not.toHaveAttribute('open')
     })
 
-    it('時刻の順の一覧で省いた障害パターンの件数は、ホストごとの検知で数えていると添える', async () => {
+    it('時刻の順の一覧は、まとまりを 1 件にし、省いた件数もまとまりを 1 件と数える（Issue #573 の PR D）', async () => {
       setup()
       renderTimeline()
-      const response = grouped([group(), { kind: 'detection', detection: DETECTED_PATTERN }], 2)
+      const response = grouped([group(), { kind: 'detection', detection: DETECTED_PATTERN }], 4)
       await answer(0, { ...response, highlights: { ...response.highlights, detected_patterns_total: 6 } })
       const summary = await screen.findByText(/^手掛かりを時刻の順に並べる/, { selector: 'summary' })
       fireEvent.click(summary)
-      expect(within(summary.closest('details')!).getByText('障害パターンはほかに 2 件あります（ホストごとの検知で数えています）。')).toBeVisible()
+      const chronology = within(summary.closest('details')!)
+      const entries = chronology.getAllByRole('listitem').filter((item) => /障害パターン/.test(item.textContent ?? ''))
+      expect(entries.map((item) => item.lastElementChild?.textContent)).toEqual([
+        `${DETECTED_PATTERN.title}（esx-pattern）`, 'PDL（デバイス naa.600a のホスト 3 台）',
+      ])
+      expect(chronology.getByText('障害パターンはほかに 2 件あります。')).toBeVisible()
+    })
+
+    it('まとまりのカードから、全メンバーの行を強調する（Issue #573 の PR D）', async () => {
+      setup()
+      renderTimeline()
+      const response = grouped([group()], 1)
+      const pdlRow = (n: number, moid: string) => ({
+        ...response.items[0], id: `event:${n}`, title: `PdlEvent ${n}`, timestamp_utc: '2026-03-22T00:05:00Z', end_utc: null,
+        count: 1, entity_name: moid, entity_type: 'HostSystem', ref: { event_id: n, event_type: 'PdlEvent', entity_moid: moid },
+      })
+      await answer(0, { ...response, items: [...response.items, pdlRow(31, 'host-1'), pdlRow(32, 'host-2'), pdlRow(33, 'host-3')] })
+      const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
+      const card = within(patterns.getByRole('group', { name: 'PDL デバイス naa.600a のホスト 3 台' }))
+      fireEvent.click(card.getByRole('button', { name: /^一覧の該当行を強調（3 行）/ }))
+      expect(highlights().map((row) => row.dataset.itemId).sort()).toEqual(['event:31', 'event:32', 'event:33'])
     })
 
     it('連鎖の上限で 2 つに分かれた同じデバイスのまとまりは、別々に開閉する', async () => {
@@ -9220,6 +9244,73 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       })), notice, {
         buttonDescription: `PDL esx-pattern デバイス naa.a01 ${at}`,
         dialogDescription: `esx-pattern・vc-pattern・デバイス naa.a01・${at}・${card.event_count} 件・先頭イベント ID ${card.event_ids[0]}`,
+      })
+    })
+
+    describe('まとまりのカードと候補（Issue #573 の PR D）', () => {
+      const member = (n: number, moid: string, ids: number[]) => ({
+        ...DETECTED_PATTERN, pattern_id: 'pdl', title: 'PDL', level: 'critical' as const, subject: 'device' as const,
+        device_id: 'naa.600a', entity_moid: moid, entity_name: `esx-${n}`, entity_type: 'HostSystem',
+        first_utc: `2026-03-22T00:0${n}:00Z`, last_utc: `2026-03-22T00:0${n}:00Z`, event_count: ids.length, event_ids: ids,
+      })
+      const groupResult = (members: ReturnType<typeof member>[], hostCount: number) => {
+        const data = result()
+        return { ...data, highlights: {
+          ...data.highlights,
+          detected_patterns: members, detected_patterns_total: members.length,
+          detected_pattern_rows: [{ kind: 'group', group: {
+            group_id: '0123456789abcdef', pattern_id: 'pdl', title: 'PDL', description: '', level: 'critical', vcenter_id: VC,
+            vcenter_name: 'vc-pattern', scope: { kind: 'device', moid: null, name: null, device_id: 'naa.600a' }, host_count: hostCount,
+            first_utc: members[0].first_utc, last_utc: members[members.length - 1].last_utc,
+            event_count: members.reduce((sum, m) => sum + m.event_count, 0), members, members_total: members.length,
+          } }],
+          detected_pattern_rows_total: 1,
+        } }
+      }
+      const members = [member(1, 'host-1', [31, 35]), member(2, 'host-2', [32]), member(3, 'host-1', [33])]
+
+      it('見出しの追加は、ホストごとに最初の検知の先頭のイベントを 1 件ずつ送る', async () => {
+        setup()
+        localStorage.setItem(DISPLAY_TIME_ZONE_STORAGE_KEY, 'UTC')
+        renderTimeline()
+        await answer(0, groupResult(members, 2))
+        const region = await screen.findByRole('region', { name: '検知した障害パターン' })
+        const at = `${formatIsoInTimeZone(members[0].first_utc, 'UTC')} ～ ${formatIsoInTimeZone(members[2].last_utc, 'UTC')}`
+        await expectLinkRequest(region, [
+          { id: 31, occurred_from: members[0].first_utc, occurred_to: members[0].last_utc },
+          { id: 32, occurred_from: members[1].first_utc, occurred_to: members[1].last_utc },
+        ], 'ホスト 2 台の、それぞれ最初のイベントを 1 件ずつ追加します', {
+          buttonDescription: 'PDL デバイス naa.600a のホスト 2 台',
+          dialogDescription: `デバイス naa.600a のホスト 2 台・vc-pattern・${at}・4 件`,
+        })
+      })
+
+      it('ホストが 20 台を超えると、先頭の 20 台分を追加すると添える', async () => {
+        setup()
+        renderTimeline()
+        const many = Array.from({ length: 25 }, (_, i) => ({ ...member(1, `host-${i}`, [100 + i]), entity_name: `esx-${i}` }))
+        await answer(0, groupResult(many, 25))
+        const region = await screen.findByRole('region', { name: '検知した障害パターン' })
+        await expectLinkRequest(region, many.slice(0, 20).map((m) => ({
+          id: m.event_ids[0], occurred_from: m.first_utc, occurred_to: m.last_utc,
+        })), 'ホスト 25 台のうち、先頭の 20 台分（それぞれ最初のイベント）を追加します', {
+          buttonDescription: 'PDL デバイス naa.600a のホスト 25 台',
+          dialogDescription: `デバイス naa.600a のホスト 25 台・vc-pattern・${formatIsoInTimeZone(many[0].first_utc, 'UTC')}・25 件`,
+        })
+      })
+
+      it('裏付けの候補は、まとまりを 1 件にし、メンバーを別の候補にしない', async () => {
+        setup()
+        localStorage.setItem(DISPLAY_TIME_ZONE_STORAGE_KEY, 'UTC')
+        renderTimeline()
+        await answer(0, groupResult(members, 2))
+        const list = within(screen.getByRole('list', { name: '裏付けとして追加する候補' }))
+        const patternCandidates = list.getAllByRole('checkbox', { name: /^障害パターン/ })
+        expect(patternCandidates).toHaveLength(1)
+        const at = `${formatIsoInTimeZone(members[0].first_utc, 'UTC')} ～ ${formatIsoInTimeZone(members[2].last_utc, 'UTC')}`
+        expect(patternCandidates[0]).toHaveAccessibleName(
+          `障害パターン「PDL」・デバイス naa.600a のホスト 2 台・vc-pattern・${at}・4 件・先頭イベント ID 31、32`,
+        )
       })
     })
 

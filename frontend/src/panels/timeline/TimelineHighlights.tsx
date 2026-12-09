@@ -7,14 +7,14 @@ import type { AlarmClueConditions } from '../../api/schemas/incidentTimelineAlar
 import type { TimelineNewLogPattern } from '../../api/schemas/logPatterns'
 import { BaselineCards, baselineSummaryParts } from './TimelineBaselineCards'
 import { TimelineConfigDiffList } from './TimelineConfigDiffList'
-import { TimelineCardIncidentButton } from './TimelineIncidentButtons'
+import { TimelineCardIncidentButton, TimelineGroupIncidentButton } from './TimelineIncidentButtons'
 import { SeverityBadge } from '../../components/badges'
 import { correlationHash } from '../../routing/correlationRange'
 import { buildTimelineHash, DEFAULT_TIMELINE_CONDITIONS, type TimelineConditions } from '../../routing/timelineHash'
 import { logSeverityForRank } from '../logs/logSeverity'
 import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
 import { chronologicalClues } from './clueTimeline'
-import { detectedPatternRows, summarizeDetectedPatterns } from './clueSummary'
+import { detectedPatternRows, patternGroupScopeLabel, summarizeDetectedPatterns } from './clueSummary'
 import { ClueRowActions } from './ClueRowActions'
 import { clueFocusProps, type ClueActions, type ClueTab } from './clueLinks'
 import { RelatedEntityMark } from './RelatedEntityMark'
@@ -68,15 +68,16 @@ const CHRONOLOGY_LABELS = { signal: '最初の兆候', pattern: '障害パター
 
 export function ClueChronology({ source, timeZone, hasUnjudgedClues }: {
   source: Parameters<typeof chronologicalClues>[0]
-    & Partial<Pick<Highlights, 'detected_patterns_total' | 'detected_pattern_rows' | 'config_changes_total' | 'config_changes_truncated'>>
+    & Partial<Pick<Highlights, 'detected_patterns_total' | 'detected_pattern_rows_total' | 'config_changes_total' | 'config_changes_truncated'>>
   timeZone: string
   hasUnjudgedClues: boolean
 }) {
   const headingId = useId()
   const clues = chronologicalClues(source)
-  const hiddenPatterns = (source.detected_patterns_total ?? 0) - (source.detected_patterns?.length ?? 0)
-  // この一覧はまとまり（Issue #573）を使わず、ホストごとの検知で並べる。カードとタブはまとまりを 1 件と数えるので、単位を添える。
-  const patternsGrouped = source.detected_pattern_rows?.some((row) => row.kind === 'group') ?? false
+  // カードと同じく、まとまりを 1 件と数える（Issue #573 の PR D）。行の項目が無い古い結果では今の検知で数える。
+  const hiddenPatterns = source.detected_pattern_rows != null
+    ? (source.detected_pattern_rows_total ?? 0) - source.detected_pattern_rows.length
+    : (source.detected_patterns_total ?? 0) - (source.detected_patterns?.length ?? 0)
   // 構成変更の総数は、表示上限を適用する前のグループ数。
   const hiddenChanges = (source.config_changes_total ?? 0) - (source.config_changes?.length ?? 0)
   const hasOmittedClues = hiddenPatterns > 0 || hiddenChanges > 0 || source.config_changes_truncated
@@ -113,7 +114,7 @@ export function ClueChronology({ source, timeZone, hasUnjudgedClues }: {
         <div className="hint">
           <p>取得・表示の上限により、時刻順に並べられない手掛かりがあります。</p>
           {hiddenPatterns > 0 && (
-            <p>障害パターンはほかに {hiddenPatterns} 件あります{patternsGrouped && '（ホストごとの検知で数えています）'}。</p>
+            <p>障害パターンはほかに {hiddenPatterns} 件あります。</p>
           )}
           {hiddenChanges > 0 && <p>構成変更はほかに {hiddenChanges} 件あります。</p>}
           {source.config_changes_truncated && <p>取得範囲の上限により、古い構成変更は省きました。</p>}
@@ -278,14 +279,6 @@ function patternGroupKeys(rows: readonly TimelineDetectedPatternRow[]): Map<Time
   return keys
 }
 
-function patternGroupScopeLabel(group: TimelineDetectedPatternGroup): string {
-  const { scope } = group
-  const target = scope.kind === 'device'
-    ? `デバイス ${scope.device_id ?? '不明'}`
-    : `クラスタ ${scope.name || scope.moid || '不明'}`
-  return `${target} のホスト ${group.host_count} 台`
-}
-
 /**
  * クラスタでまとめたときの、所属を決めた観測の時刻（PR B2）。デバイスのまとまりと B1 の形の応答では null。
  * `quiet` は観測に問題が無いとき（`ok`）で、カードの外には出さず「説明」の中に置く。
@@ -335,15 +328,17 @@ function DetectedPatternGroupItem({ group, open, onToggle, timeZone, onSetAnchor
   const describedBy = `${titleId} ${scopeId}`
   const observed = relationsObservedLabel(group, timeZone)
   const candidates = candidateDatastoresLabel(group)
+  const link = clueActions.find(group)
+  const scopeLabel = patternGroupScopeLabel(group)
   return (
-    <li className="timeline-highlights__pattern-group">
+    <li className="timeline-highlights__pattern-group" {...clueFocusProps(link)}>
       <div role="group" aria-labelledby={describedBy}>
         <p>
           <strong id={titleId}>{group.title}</strong>{' '}
           <span className={LEVEL_BADGE_CLASS[group.level]}>{LEVEL_LABELS[group.level]}</span>
         </p>
         <p className="timeline-highlights__meta">
-          <span id={scopeId}>{patternGroupScopeLabel(group)}</span>
+          <span id={scopeId}>{scopeLabel}</span>
           {group.vcenter_name ? <>・<span>{group.vcenter_name}</span></> : null}
           ・<span>{`${group.event_count} 件`}</span>
         </p>
@@ -356,6 +351,7 @@ function DetectedPatternGroupItem({ group, open, onToggle, timeZone, onSetAnchor
           {observed?.quiet ? <p className="timeline-highlights__meta">{observed.text}</p> : null}
         </details>
         <div className="timeline-highlights__actions">
+          <ClueRowActions link={link} highlight={clueActions.highlight} />
           <button
             type="button"
             className="btn btn--gray timeline-highlights__link"
@@ -364,6 +360,11 @@ function DetectedPatternGroupItem({ group, open, onToggle, timeZone, onSetAnchor
           >
             ここを起点にする
           </button>
+          <TimelineGroupIncidentButton
+            group={group}
+            describedBy={describedBy}
+            selectionSummary={[scopeLabel, group.vcenter_name, time, `${group.event_count} 件`].filter(Boolean).join('・')}
+          />
         </div>
         <details
           className="timeline-highlights__pattern-members"
@@ -383,7 +384,10 @@ function DetectedPatternGroupItem({ group, open, onToggle, timeZone, onSetAnchor
             ))}
           </ul>
           {group.members_total > group.members.length && (
-            <p className="hint">全 {group.members_total} 件のうち {group.members.length} 件を表示しています</p>
+            <p className="hint">
+              {`全 ${group.members_total} 件のうち ${group.members.length} 件を表示しています。`
+                + '表示していない検知のホストは、一覧の強調とインシデントへの追加に含まれません。'}
+            </p>
           )}
         </details>
       </div>

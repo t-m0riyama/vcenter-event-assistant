@@ -5,10 +5,11 @@ import { useAuth } from '../../auth/useAuth'
 import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
 import { incidentHash } from '../../routing/incidentHash'
 import { IncidentLinkBatchButton } from '../incidents/IncidentLinkDialog'
-import { timelineCardLinkSource, timelineRowLinkSource, TIMELINE_VIEWER_REASON } from './timelineEvidence'
+import { patternGroupScopeLabel } from './clueSummary'
+import { timelineCardLinkSource, timelineGroupLinkSource, timelineRowLinkSource, TIMELINE_VIEWER_REASON } from './timelineEvidence'
 
 type EvidenceClues = Pick<TimelineHighlights, 'first_signal' | 'config_changes'>
-  & Partial<Pick<TimelineHighlights, 'detected_patterns'>>
+  & Partial<Pick<TimelineHighlights, 'detected_patterns' | 'detected_pattern_rows'>>
 
 export type RecordedEvidence = { incidentId: string; label: string }
 
@@ -18,15 +19,38 @@ type Candidate = NonNullable<ReturnType<typeof timelineCardLinkSource> | ReturnT
 
 function evidenceCandidates(clues: EvidenceClues, timeZone: string): Candidate[] {
   const format = (at: string) => formatIsoInTimeZone(at, timeZone)
-  const cards = [...(clues.detected_patterns ?? []), ...(clues.config_changes ?? [])]
+  const timingOf = (first: string, last: string) => parseApiUtcInstantMs(first) === parseApiUtcInstantMs(last)
+    ? format(first)
+    : `${format(first)} ～ ${format(last)}`
+  // カードと同じく、まとまりを 1 件の候補にする（Issue #573 の PR D）。行の項目が無い古い結果は今の検知から作る。
+  const rows = clues.detected_pattern_rows ?? (clues.detected_patterns ?? []).map((detection) => ({ kind: 'detection' as const, detection }))
+  const cards = [
+    ...rows.flatMap((row) => (row.kind === 'detection' ? [row.detection] : [])),
+    ...(clues.config_changes ?? []),
+  ]
   const candidates: Candidate[] = []
+  for (const row of rows) {
+    if (row.kind !== 'group') continue
+    const { group } = row
+    const link = timelineGroupLinkSource(group)
+    if (!link) continue
+    candidates.push({
+      ...link,
+      summary: [
+        `障害パターン「${link.source.label}」`,
+        patternGroupScopeLabel(group),
+        group.vcenter_name || group.vcenter_id,
+        timingOf(group.first_utc, group.last_utc),
+        `${group.event_count} 件`,
+        `先頭イベント ID ${link.source.items.map(({ id }) => id).join('、')}`,
+      ].filter(Boolean).join('・'),
+    })
+  }
   for (const card of cards) {
     const link = timelineCardLinkSource(card)
     if (!link) continue
     const pattern = 'title' in card
-    const timing = parseApiUtcInstantMs(card.first_utc) === parseApiUtcInstantMs(card.last_utc)
-      ? format(card.first_utc)
-      : `${format(card.first_utc)} ～ ${format(card.last_utc)}`
+    const timing = timingOf(card.first_utc, card.last_utc)
     const device = pattern && card.subject === 'device'
       ? card.device_id ? `デバイス ${card.device_id}` : 'デバイスを特定できません'
       : null

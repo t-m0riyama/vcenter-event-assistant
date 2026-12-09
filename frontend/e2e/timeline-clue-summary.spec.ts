@@ -164,8 +164,15 @@ function groupView(kind: GroupKind = 'device') {
       })) },
     } : {}),
   }
+  // メンバーの先頭のイベントの行（PR D: まとまりの見出しの「一覧の該当行を強調」が出る、行がいちばん増える形）。
+  const memberRows = members.map((member, index) => ({
+    ...view.items[0], id: `event:${101 + index}`, title: `PdlEvent ${index + 1}`, timestamp_utc: member.first_utc,
+    entity_name: member.entity_name, ref: { event_id: 101 + index, event_type: 'PdlEvent', entity_moid: member.entity_moid },
+  }))
   return {
     ...view,
+    items: [...view.items, ...memberRows],
+    total_items: view.items.length + memberRows.length,
     highlights: {
       ...view.highlights,
       detected_patterns: [...members, single],
@@ -213,6 +220,30 @@ test('まとまりの行がある応答でも、単独の検知のカードの�
   await expect(list.locator('.timeline-row--highlighted')).toHaveCount(1)
 })
 
+test('まとまりの見出しから、全メンバーの行を強調し、ホストごとに先頭のイベントを追加する（Issue #573 の PR D）', async ({ page }) => {
+  const { card } = await openGroupCard(page, 1366)
+  await card.getByRole('button', { name: /^一覧の該当行を強調（3 行）/ }).click()
+  const list = page.getByRole('list', { name: '出来事の一覧' })
+  await expect(list.locator('.timeline-row--highlighted')).toHaveCount(3)
+  for (const id of [101, 102, 103]) await expect(list.locator(`[data-item-id="event:${id}"]`)).toHaveClass(/timeline-row--highlighted/)
+  const sent: unknown[] = []
+  await page.route(/\/api\/incidents\?/, (route) => route.fulfill({ json: INCIDENT_LIST }))
+  await page.route(`**/api/incidents/${INCIDENT_ID}/events`, async (route) => {
+    const body = route.request().postDataJSON() as { items: { id: number }[] }
+    sent.push(body)
+    await route.fulfill({ json: { added: body.items.length, results: body.items.map(({ id }) => ({ id, result: 'added', link_id: id })) } })
+  })
+  // 見出しの追加は 1 つ（メンバーの追加は畳んだ中にある）。
+  await card.locator(':scope > .timeline-highlights__actions').getByRole('button', { name: 'インシデントに追加' }).click()
+  const dialog = page.getByRole('dialog', { name: 'インシデントに追加' })
+  await expect(dialog.getByText('ホスト 3 台の、それぞれ最初のイベントを 1 件ずつ追加します')).toBeVisible()
+  await expect(dialog.getByRole('option', { name: INCIDENT_TITLE })).toBeAttached()
+  await dialog.getByRole('combobox', { name: '未解決のインシデント' }).selectOption(INCIDENT_ID)
+  await dialog.getByRole('button', { name: '追加' }).click()
+  await expect.poll(() => sent).toHaveLength(1)
+  expect((sent[0] as { items: { id: number }[] }).items.map(({ id }) => id)).toEqual([101, 102, 103])
+})
+
 test('クラスタのまとまりに、観測の注記と候補のデータストアを出し、メンバーを手掛かりと結ぶ（Issue #573 の PR B2）', async ({ page }) => {
   const { card } = await openGroupCard(page, 1366, 'cluster')
   await expect(card.getByText(CLUSTER_LABEL)).toBeVisible()
@@ -246,6 +277,9 @@ for (const theme of ['light', 'dark'] as const) for (const kind of ['device', 'c
           cardWidth: Math.round(cardBox.width),
           minButtonHeight: Math.round(Math.min(...buttons.map((b) => b.height))),
           minButtonWidth: Math.round(Math.min(...buttons.map((b) => b.width))),
+          // 見出しの操作の行（PR D で強調と追加を足した）。折り返して何段になるか。
+          headerButtons: el.querySelectorAll(':scope > .timeline-highlights__actions > button').length,
+          headerActionsHeight: Math.round(el.querySelector(':scope > .timeline-highlights__actions')!.getBoundingClientRect().height),
           overflowing,
           pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
           // 比べるための、まとまりの外の単独の検知のカードのボタン（今の形のまま）。

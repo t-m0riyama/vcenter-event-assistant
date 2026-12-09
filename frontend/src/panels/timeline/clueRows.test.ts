@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import { timelineConfigChangeSchema, timelineDetectedPatternSchema, type TimelineViewItem } from '../../api/schemas'
+import {
+  timelineConfigChangeSchema, timelineDetectedPatternGroupSchema, timelineDetectedPatternSchema, type TimelineViewItem,
+} from '../../api/schemas'
 import { timelineNewLogPatternSchema } from '../../api/schemas/logPatterns'
 import { NEW_LOG_PATTERN_EXAMPLE } from '../../test/timelineViewFixtures'
 import { clueRows, matchHighlight, pressedRows, timelineMergeKey, type HighlightRule, type HighlightScope, type TimelineClue } from './clueRows'
@@ -103,6 +105,27 @@ describe('clueRows', () => {
       [primaryInScope, merged], {}, { patternEventTypes: new Set(['HostEvent']) })).toEqual({
       primary: [primaryInScope], related: [merged], missingAtLimit: false,
     })
+  })
+
+  it('まとまりは、メンバーごとの ID の行と、メンバーの対象と期間の行を合わせて返す（Issue #573 の PR D）', () => {
+    const base = { ...TARGET, pattern_id: 'pdl', title: 'PDL', description: 'PDL', level: 'critical', first_utc: START, last_utc: END }
+    const first = timelineDetectedPatternSchema.parse({ ...base, event_count: 1, event_ids: [2] })
+    const second = timelineDetectedPatternSchema.parse({ ...base, entity_moid: 'host-2', event_count: 1, event_ids: [3] })
+    const group = timelineDetectedPatternGroupSchema.parse({
+      group_id: 'g', pattern_id: 'pdl', title: 'PDL', description: 'PDL', level: 'critical', vcenter_id: VC,
+      scope: { kind: 'device', device_id: 'naa.1' }, host_count: 2, first_utc: START, last_utc: END, event_count: 2,
+      members: [first, second], members_total: 2,
+    })
+    const own = row('event:2', { count: 1 })
+    const otherMember = row('event:3', { ...otherTarget, count: 1 })
+    const sameHostInPeriod = row('event:6', { timestamp_utc: END, end_utc: null, count: 1 })
+    const secondHostInPeriod = row('event:7', { ...otherTarget, timestamp_utc: END, end_utc: null, count: 1 })
+    const thirdHost = row('event:8', { ref: { entity_moid: 'host-3', event_type: 'HostEvent' } })
+    const clue = { kind: 'patternGroup', data: group } as const
+    expect(match(clue, [own, otherMember, sameHostInPeriod, secondHostInPeriod, thirdHost, row('event:9', later)])).toEqual({
+      primary: [own, otherMember], related: [sameHostInPeriod, secondHostInPeriod], missingAtLimit: false,
+    })
+    expect(match(clue, [thirdHost], { truncated: true })).toEqual({ primary: [], related: [], missingAtLimit: true })
   })
 
   it('構成変更は ID または同じ変更の種類・対象・時間帯でまとめたイベントを返す', () => {
