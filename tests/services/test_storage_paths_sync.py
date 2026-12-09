@@ -18,6 +18,7 @@ from pyVmomi import vim, vmodl
 from sqlalchemy import select
 
 from vcenter_event_assistant.auth.timeutil import as_utc
+from vcenter_event_assistant.collectors import storage_path_light as spl
 from vcenter_event_assistant.collectors import storage_path_reads as spr
 from vcenter_event_assistant.collectors.storage_path_reads import HostFull, PathHost, StoragePathRead
 from vcenter_event_assistant.collectors.storage_path_values import host_values
@@ -788,3 +789,34 @@ async def test_timeout_keeps_the_hosts_read_before_it(monkeypatch):
     assert result.failed_hosts == 1 and not result.complete
     assert set(storage_paths._retries[center.id]) == {"host-2"}
     assert "次の回に回しました（時間の上限）" in saved.status.paths_last_warning
+
+
+# --- 案 C の前提の確かめ（PR E2b）---------------------------------------------------------
+
+
+def test_compare_light_and_full_reads_through_the_connection(monkeypatch):
+    settings = require_settings()
+    center = Obj(id="center")
+    seen = {}
+
+    def connected(vcenter, given, *, timeout, label, read):
+        seen.update(vcenter=vcenter, settings=given, timeout=timeout, label=label)
+        return read("content")
+
+    def compare(content, *, deadline, timeout_error, host_moid=None):
+        seen.update(content=content, host_moid=host_moid, timeout_error=timeout_error)
+        return spl.PathNameComparison(hosts=1, readable_hosts=1, light="ok", full="ok", matched=2)
+
+    monkeypatch.setattr(storage_paths.storage_jobs, "read_with_connection", connected)
+    monkeypatch.setattr(storage_paths, "compare_path_names", compare)
+    result = storage_paths.compare_light_and_full(center, settings, host_moid="host-9")
+    assert result.matched == 2
+    assert seen == {
+        "vcenter": center,
+        "settings": settings,
+        "timeout": storage_paths._read_timeout(settings),
+        "label": "storage paths compare",
+        "content": "content",
+        "host_moid": "host-9",
+        "timeout_error": inventory.InventoryReadTimeout,
+    }

@@ -30,12 +30,14 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from threading import Thread
+from time import monotonic
 from uuid import UUID
 
 from sqlalchemy import distinct, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
+from vcenter_event_assistant.collectors.storage_path_light import PathNameComparison, compare_path_names
 from vcenter_event_assistant.collectors.storage_path_reads import (
     PathHost,
     ReadProgress,
@@ -184,6 +186,26 @@ def read_vcenter_paths(
             full_deadline=_full_deadline(deadline, settings),
             timeout_error=InventoryReadTimeout,
             progress=progress,
+        ),
+    )
+
+
+def compare_light_and_full(
+    vcenter: VCenter, settings: Settings, *, host_moid: str | None = None
+) -> PathNameComparison:
+    """案 C の前提の確かめ（PR E2b）: 1 台のホストの light と full のパスの名前の集合を比べる。
+
+    件数と名前の形だけを返し、vCenter にも DB にも書かない。呼び出したスレッドで接続する。
+    """
+    timeout = _read_timeout(settings)
+    deadline = monotonic() + timeout
+    return storage_jobs.read_with_connection(
+        vcenter,
+        settings,
+        timeout=timeout,
+        label="storage paths compare",
+        read=lambda content: compare_path_names(
+            content, deadline=deadline, timeout_error=InventoryReadTimeout, host_moid=host_moid
         ),
     )
 
