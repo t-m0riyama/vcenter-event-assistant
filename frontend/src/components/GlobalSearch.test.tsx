@@ -353,6 +353,22 @@ describe('横断検索（Issue #552）', () => {
       expect(document.querySelector('.global-search')).not.toHaveAttribute('data-open')
     })
 
+    it('行き先の無いフォーカスの移動（ウィンドウの切り替え）では、欄にフォーカスが残る限り閉じない', async () => {
+      const { input } = show()
+      const open = screen.getByRole('button', { name: '検索を開く' })
+      fireEvent.click(open)
+      await typeAndWait(input, 'db')
+      expect(input).toHaveFocus()
+      fireEvent.focusOut(input, { relatedTarget: null })
+      await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+      expect(open).toHaveAttribute('aria-expanded', 'true')
+      expect(screen.getByRole('listbox')).toBeInTheDocument()
+      // フォーカスが本当に外れた（body へ落ちた）なら閉じる
+      act(() => input.blur())
+      await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+      expect(open).toHaveAttribute('aria-expanded', 'false')
+    })
+
     it('Shift+Tab で開くボタンへ戻っても重ねた欄を閉じる（ボタンが欄の下に隠れたままにしない）', () => {
       const { input } = show()
       const open = screen.getByRole('button', { name: '検索を開く' })
@@ -493,6 +509,15 @@ describe('横断検索（Issue #552）', () => {
       await screen.findByRole('listbox', { name: '検索結果' })
       expect(vi.mocked(searchAll).mock.calls[0][0]).toBe('𠮷野')
     })
+  })
+
+  it('制御文字（貼り付けたタブなど）を含む語は問い合わせず、そう知らせる', async () => {
+    const { input } = show()
+    fireEvent.change(input, { target: { value: 'db\t01' } })
+    expect(await screen.findByText('タブや改行などの制御文字を含む語は探せません')).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('制御文字を含む語は探せません')
+    await act(async () => { await new Promise((r) => setTimeout(r, 400)) })
+    expect(vi.mocked(searchAll)).not.toHaveBeenCalled()
   })
 
   describe('Mac の Ctrl+K', () => {

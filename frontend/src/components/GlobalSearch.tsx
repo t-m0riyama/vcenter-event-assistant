@@ -111,6 +111,12 @@ function codePointLength(text: string): number {
   return [...text].length
 }
 
+/** C0 の制御文字（NUL・タブ・改行など）か DEL を含むか（API の検査と同じ）。 */
+function hasControlCharacters(text: string): boolean {
+  // eslint-disable-next-line no-control-regex
+  return /[\u0000-\u001f\u007f]/.test(text)
+}
+
 /** 修飾キー付き・中ボタンのクリックか。リンクではブラウザに任せる（新しいタブで開くなど）。 */
 function modifiedClick(event: ReactMouseEvent): boolean {
   return event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey
@@ -173,13 +179,16 @@ export function GlobalSearch({ onNavigate }: { onNavigate: (hash: string) => voi
   const trimmed = query.trim()
   const trimmedLength = codePointLength(trimmed)
   const tooShort = trimmedLength > 0 && trimmedLength < SEARCH_QUERY_MIN_LENGTH
+  /** 制御文字を含む（API が 422 で断るので問い合わせない。貼り付けたタブなど）。 */
+  const hasControlChars = !tooShort && hasControlCharacters(trimmed)
+  const invalid = tooShort || hasControlChars
 
   useEffect(() => {
     setEnterWhileSearching(false)
   }, [trimmed, results])
 
   useEffect(() => {
-    if (codePointLength(trimmed) < SEARCH_QUERY_MIN_LENGTH) {
+    if (codePointLength(trimmed) < SEARCH_QUERY_MIN_LENGTH || hasControlCharacters(trimmed)) {
       setResults({ status: 'idle' })
       return
     }
@@ -208,7 +217,7 @@ export function GlobalSearch({ onNavigate }: { onNavigate: (hash: string) => voi
   const options = useMemo(() => (results.status === 'ready' ? results.groups.flatMap((g) => g.options) : []), [results])
   const active = activeIndex >= 0 ? options[activeIndex] ?? null : null
   const optionId = (index: number) => `${baseId}-option-${index}`
-  const popupShown = expanded && (tooShort || results.status !== 'idle' || enterWhileSearching)
+  const popupShown = expanded && (invalid || results.status !== 'idle' || enterWhileSearching)
   const listShown = popupShown && results.status === 'ready' && options.length > 0
   /** 出ている結果が今の語のものか（打ってから問い合わせの結果が届くまでは、前の語の結果が出ている）。 */
   const resultsCurrent = results.status === 'ready' && results.query === trimmed
@@ -220,9 +229,21 @@ export function GlobalSearch({ onNavigate }: { onNavigate: (hash: string) => voi
 
   /** 欄とポップアップの外へフォーカスが出たら、候補も重ねた欄も閉じる。 */
   const onFocusLeave = (event: ReactFocusEvent<HTMLDivElement>) => {
+    const inside = (node: Node | null) =>
+      node !== null && Boolean(fieldRef.current?.contains(node) || popupRef.current?.contains(node))
     const next = event.relatedTarget as Node | null
+    if (next === null) {
+      // 行き先が無い: ウィンドウの切り替え（欄にフォーカスが残る）か、body へ落ちた（選んだ後・部品が消えた）か。
+      // 1 拍おいて、フォーカスが欄とポップアップの外にあるときだけ閉じる（別のアプリから戻ったら欄がそのまま）
+      window.setTimeout(() => {
+        if (inside(document.activeElement)) return
+        close()
+        setOverlayOpen(false)
+      }, 0)
+      return
+    }
     // 開くボタンは根の要素の中だが、重ねた欄の下に隠れるので「外」として扱う
-    if (next !== null && (fieldRef.current?.contains(next) || popupRef.current?.contains(next))) return
+    if (inside(next)) return
     close()
     setOverlayOpen(false)
   }
@@ -309,7 +330,7 @@ export function GlobalSearch({ onNavigate }: { onNavigate: (hash: string) => voi
         return
       }
       case 'Enter': {
-        if (trimmedLength < SEARCH_QUERY_MIN_LENGTH) return
+        if (trimmedLength < SEARCH_QUERY_MIN_LENGTH || hasControlChars) return
         if (!resultsCurrent) {
           // 前の語の結果が出ている（または問い合わせ中）。その候補を開かず、検索中と知らせる
           event.preventDefault()
@@ -346,6 +367,7 @@ export function GlobalSearch({ onNavigate }: { onNavigate: (hash: string) => voi
   const statusText = (() => {
     if (!popupShown) return ''
     if (tooShort) return `検索語が短すぎます（${SEARCH_QUERY_MIN_LENGTH} 文字以上）`
+    if (hasControlChars) return '制御文字を含む語は探せません'
     if (enterWhileSearching) return '検索中'
     switch (results.status) {
       case 'loading':
@@ -423,12 +445,13 @@ export function GlobalSearch({ onNavigate }: { onNavigate: (hash: string) => voi
         // 押し下げで欄のフォーカスを外さない。外すと候補が閉じて、押した先のクリックが届かない（Safari はリンクや
         // ボタンにフォーカスを移さない）。押し下げを止めてもクリックの既定の動き（リンクを新しいタブで開くなど）は残る
         <div className="global-search__popup" ref={popupRef} onMouseDown={(event) => event.preventDefault()}>
-          {!tooShort && enterWhileSearching && (
+          {!invalid && enterWhileSearching && (
             <p className="global-search__message">検索中です。結果が出たら、もう一度 Enter を押してください</p>
           )}
           {tooShort && <p className="global-search__message">{SEARCH_QUERY_MIN_LENGTH} 文字以上入力してください</p>}
-          {!tooShort && !enterWhileSearching && results.status === 'loading' && <p className="global-search__message">検索しています…</p>}
-          {!tooShort && results.status === 'error' && (
+          {hasControlChars && <p className="global-search__message">タブや改行などの制御文字を含む語は探せません</p>}
+          {!invalid && !enterWhileSearching && results.status === 'loading' && <p className="global-search__message">検索しています…</p>}
+          {!invalid && results.status === 'error' && (
             <div className="global-search__error">
               <p className="global-search__message global-search__message--error" role="alert">
                 検索できませんでした: {results.message}
@@ -439,7 +462,7 @@ export function GlobalSearch({ onNavigate }: { onNavigate: (hash: string) => voi
               </button>
             </div>
           )}
-          {!tooShort && results.status === 'ready' && options.length === 0 && (
+          {!invalid && results.status === 'ready' && options.length === 0 && (
             <p className="global-search__message">「{results.query}」に一致するものはありません</p>
           )}
           {listShown && results.status === 'ready' && (
