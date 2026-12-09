@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -38,6 +39,8 @@ class EventRead(BaseModel):
     notable_tags: list | None
     user_comment: str | None = None
     type_guide: EventTypeGuideSnippet | None = None
+    # 一覧を entity_moid で絞ったときだけ値が入る。主な対象として一致したか、関連する対象として一致したか（Issue #553）
+    entity_match: Literal["primary", "related"] | None = None
 
     @field_validator("occurred_at", mode="before")
     @classmethod
