@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useId, useState } from 'react'
 import { ApiError, apiGet, apiPost, apiPatch, apiDelete } from '../../api'
 import {
   alertRuleRowSchema,
@@ -35,8 +35,10 @@ import {
   draftValues,
   markAlertRuleDraftConflict,
   reconcileAlertRuleDrafts,
+  groupingOf,
   samePatternIds,
   type AlertLevel,
+  type AlertRuleGrouping,
   type AlertRuleDrafts,
   type AlertRuleDraftSource,
   type EditDraft,
@@ -77,6 +79,42 @@ function PatternSelection({ catalog, selected, ruleName, disabled, onChange }: {
         </label>
       ))}
     </fieldset>
+  )
+}
+
+const GROUPING_LABELS: Record<AlertRuleGrouping, string> = {
+  host: 'ホストごとに通知',
+  shared: '同じデバイス・同じクラスタのホストをまとめて通知',
+}
+
+/** 障害パターンのルールの通知のまとめ方（Issue #573）。補足の文を読み上げで欄に結び付ける。 */
+function GroupingSelect({ value, ruleName, disabled, onChange }: {
+  value: AlertRuleGrouping
+  ruleName?: string
+  disabled?: boolean
+  onChange: (value: AlertRuleGrouping) => void
+}) {
+  const hintId = useId()
+  return (
+    <div className="form-grid__field alert-rule-grouping">
+      <label>
+        通知のまとめ方
+        <select
+          value={value}
+          disabled={disabled}
+          aria-label={ruleName ? `${ruleName} の通知のまとめ方` : undefined}
+          aria-describedby={hintId}
+          onChange={(e) => onChange(e.target.value as AlertRuleGrouping)}
+        >
+          {Object.entries(GROUPING_LABELS).map(([grouping, label]) => (
+            <option key={grouping} value={grouping}>{label}</option>
+          ))}
+        </select>
+      </label>
+      <p id={hintId} className="hint">
+        まとめると、2 台以上のホストで同じ障害を検知したときに 1 通にし、件名と本文に共有のデバイス ID かクラスタ名と、ホストの台数を出します。1 台だけのときは、ホストごとの通知と同じです。
+      </p>
+    </div>
   )
 }
 
@@ -147,6 +185,7 @@ export function AlertRulesPanel({
   const [newThreshold, setNewThreshold] = useState(60)
   const [newPatternIds, setNewPatternIds] = useState<string[]>([])
   const [newCooldown, setNewCooldown] = useState(10)
+  const [newGrouping, setNewGrouping] = useState<AlertRuleGrouping>('host')
   const [patterns, setPatterns] = useState<EventPattern[]>([])
   const [patternLoadFailed, setPatternLoadFailed] = useState(false)
   const needsPatterns = newType === 'event_pattern' || rules.some((rule) => rule.rule_type === 'event_pattern')
@@ -231,6 +270,8 @@ export function AlertRulesPanel({
           break
         case 'event_pattern':
           config = { pattern_ids: newPatternIds, cooldown_minutes: newCooldown }
+          // ホストごと（既定）のときは送らない（今までのルールと同じ設定にする）。
+          if (newGrouping === 'shared') config.grouping = 'shared'
           break
       }
 
@@ -308,6 +349,7 @@ export function AlertRulesPanel({
     if (draft.alert_level !== rule.alert_level) return true
     if (draft.is_enabled !== rule.is_enabled) return true
     if (rule.rule_type === 'event_pattern' && !samePatternIds(rule.config.pattern_ids ?? [], draft.pattern_ids)) return true
+    if (rule.rule_type === 'event_pattern' && groupingOf(rule.config) !== draft.grouping) return true
     if (rule.rule_type !== 'event_pattern' && Number(rule.config.threshold ?? 0) !== draft.threshold) return true
     if (rule.rule_type === 'metric_threshold') return (rule.config.metric_key ?? '') !== draft.metric_key
     return Number(rule.config.cooldown_minutes ?? 10) !== draft.cooldown_minutes
@@ -356,6 +398,11 @@ export function AlertRulesPanel({
     }
     if (rule.rule_type === 'event_pattern' && edits.pattern_ids !== undefined) {
       nextConfig.pattern_ids = edits.pattern_ids
+      configEdited = true
+    }
+    // 変えたときだけ送る（grouping の無いルールを開いて保存しても、勝手に付けない）。
+    if (rule.rule_type === 'event_pattern' && edits.grouping !== undefined) {
+      nextConfig.grouping = edits.grouping
       configEdited = true
     }
     if (configEdited) body.config = nextConfig
@@ -543,6 +590,7 @@ export function AlertRulesPanel({
                     </label>
                     {addErrors.fieldError('cooldown')}
                   </div>
+                  <GroupingSelect value={newGrouping} onChange={setNewGrouping} />
                   <PatternSelection catalog={patternTitles} selected={newPatternIds} onChange={setNewPatternIds} />
                 </>
               ) : (
@@ -611,6 +659,7 @@ export function AlertRulesPanel({
                 break
               case 'event_pattern':
                 condition = r.config.pattern_ids?.map((id) => patternTitles.get(id) ?? id).join('、') || 'すべてのパターン'
+                if (groupingOf(r.config) === 'shared') condition += '・まとめて通知'
                 break
             }
             return (
@@ -703,6 +752,14 @@ export function AlertRulesPanel({
                           : `${r.name} の再通知間隔（分）`}
                       />
                     </label>
+                  )}
+                  {r.rule_type === 'event_pattern' && (
+                    <GroupingSelect
+                      value={draft.grouping}
+                      ruleName={r.name}
+                      disabled={!editable}
+                      onChange={(grouping) => updateDraft(r, { grouping })}
+                    />
                   )}
                   {r.rule_type === 'event_pattern' && (
                     <PatternSelection

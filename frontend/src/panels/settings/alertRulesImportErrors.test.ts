@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { ApiError } from '../../api'
-import { formatAlertRulesImportApiError } from './alertRulesImportErrors'
+import { describeAlertRulesZodIssues, formatAlertRulesImportApiError } from './alertRulesImportErrors'
 
 describe('アラートルールのインポートエラー', () => {
   it.each([
@@ -11,6 +11,24 @@ describe('アラートルールのインポートエラー', () => {
     const error = new ApiError('m', 422, null, null, detail)
     expect(formatAlertRulesImportApiError(error)).toBe(
       '未定義の障害パターン ID が指定されています（future, removed）。',
+    )
+  })
+})
+
+describe('通知のまとめ方（grouping）のエラー', () => {
+  it('ファイルの検証の誤りを日本語にする', () => {
+    expect(describeAlertRulesZodIssues([
+      { code: 'custom', message: 'grouping', path: ['rules', 0, 'config', 'grouping'], input: 'cluster' },
+    ] as never)).toBe('grouping は "host"（ホストごと）か "shared"（まとめて通知）で指定してください。')
+  })
+
+  it.each([
+    'event_pattern config.grouping must be "host" or "shared"',
+    [{ type: 'value_error', loc: ['body', 'rules', 0], msg: 'Value error, event_pattern config.grouping must be "host" or "shared"' }],
+  ])('HTTP 422 の詳細を日本語にする', (detail) => {
+    const error = new ApiError('m', 422, null, null, detail)
+    expect(formatAlertRulesImportApiError(error)).toBe(
+      'grouping は "host"（ホストごと）か "shared"（まとめて通知）で指定してください。',
     )
   })
 })

@@ -18,6 +18,9 @@ import type { AlertRuleRow } from '../../api/schemas'
 
 export type AlertLevel = 'critical' | 'error' | 'warning'
 
+/** 障害パターンのルールの通知のまとめ方（Issue #573）。設定に無ければホストごと。 */
+export type AlertRuleGrouping = 'host' | 'shared'
+
 export interface EditDraft {
   name: string
   alert_level: AlertLevel
@@ -26,6 +29,7 @@ export interface EditDraft {
   metric_key: string
   cooldown_minutes: number
   pattern_ids: string[]
+  grouping: AlertRuleGrouping
 }
 
 export interface AlertRuleDraftSource {
@@ -36,7 +40,13 @@ export interface AlertRuleDraftSource {
   rule_type: AlertRuleRow['rule_type']
   alert_level: string
   is_enabled: boolean
-  config: { threshold?: number; metric_key?: string; cooldown_minutes?: number; pattern_ids?: string[] }
+  config: {
+    threshold?: number
+    metric_key?: string
+    cooldown_minutes?: number
+    pattern_ids?: string[]
+    grouping?: unknown
+  }
 }
 
 export interface AlertRuleDraft {
@@ -57,6 +67,11 @@ export function draftKey(rule: Pick<AlertRuleDraftSource, 'id' | 'created_at'>):
   return `${rule.id}:${rule.created_at}`
 }
 
+/** 設定のまとめ方。省略（と、サーバが受け付けない値）はホストごととして出す。 */
+export function groupingOf(config: AlertRuleDraftSource['config']): AlertRuleGrouping {
+  return config.grouping === 'shared' ? 'shared' : 'host'
+}
+
 /** サーバのルールを、編集欄に出す値の形にする。 */
 export function editValuesFromRule(rule: AlertRuleDraftSource): EditDraft {
   return {
@@ -67,6 +82,7 @@ export function editValuesFromRule(rule: AlertRuleDraftSource): EditDraft {
     metric_key: rule.config.metric_key ?? '',
     cooldown_minutes: Number(rule.config.cooldown_minutes ?? 10),
     pattern_ids: rule.config.pattern_ids ?? [],
+    grouping: groupingOf(rule.config),
   }
 }
 

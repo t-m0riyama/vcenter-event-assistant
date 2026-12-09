@@ -74,6 +74,20 @@
   padding: var(--spacing-2) var(--spacing-3);
 }
 
+/* 通知のまとめ方（Issue #573）。選択肢の文が長いので、パターンの欄と同じく行の幅を使い、隣の欄を押し広げない。 */
+.alert-rule-grouping {
+  grid-column: 1 / -1;
+  min-inline-size: 0;
+}
+
+.alert-rule-grouping select {
+  max-inline-size: 100%;
+}
+
+.alert-rule-grouping .hint {
+  margin: var(--spacing-1) 0 0;
+}
+
 .alert-rule-patterns .check {
   margin-block: var(--spacing-2);
 }
