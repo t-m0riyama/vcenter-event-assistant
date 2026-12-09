@@ -2330,7 +2330,7 @@ async def test_incident_entity_index_migration_round_trip(tmp_path, backend) -> 
     settings = get_settings().model_copy(update={"database_url": url})
     cfg = alembic_config(settings=settings)
     engine = create_async_engine(url)
-    before = "f562a1b2c3d4"
+    before = "h562a1b2c3d4"
     expected = {
         "incident_events": ("ix_incident_events_entity", ["vcenter_id", "entity_moid"]),
         "incident_alerts": ("ix_incident_alerts_entity", ["vcenter_id", "entity_moid"]),

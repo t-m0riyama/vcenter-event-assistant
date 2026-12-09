@@ -3,14 +3,14 @@
 The entity detail screen (Issue #553 PR F) looks up incidents by the target they copied.
 
 Revision ID: g553a1b2c3d4
-Revises: f562a1b2c3d4
+Revises: h562a1b2c3d4
 """
 
 from alembic import op
 import sqlalchemy as sa
 
 revision = "g553a1b2c3d4"
-down_revision = "f562a1b2c3d4"
+down_revision = "h562a1b2c3d4"
 branch_labels = None
 depends_on = None
 
