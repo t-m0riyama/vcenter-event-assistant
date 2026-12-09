@@ -16,7 +16,7 @@
 | PR | 内容 | 依存 | 状態 |
 |---|---|---|---|
 | A | 本書 | なし | PR #618。8 章の論点は決定済み（8.1） |
-| B1 | まとめる処理の骨組みと、PDL のデバイス ID によるまとめ。タイムラインの API の新しい項目 `detected_pattern_rows` と、パターンのカードのまとまりの表示 | A の決定 | 未着手 |
+| B1 | まとめる処理の骨組みと、PDL のデバイス ID によるまとめ。タイムラインの API の新しい項目 `detected_pattern_rows` と、パターンのカードのまとまりの表示 | A の決定 | 実装済み |
 | B2 | クラスタによるまとめ（関係の読み取り、観測の時刻、`stale`、候補のデータストア） | B1 | 未着手 |
 | C | APD の本文からのデバイス ID の取り出しと、それによるまとめ | B1 | 未着手 |
 | D | 調査資料の出力・インシデントへの追加・手掛かりの行の強調・概要の「対処が必要なもの」を、まとまりの単位にする | B1（クラスタのまとまりも扱うなら B2） | 未着手 |
@@ -268,7 +268,7 @@ Issue #573 にコメントは無い（2026-12-09 に `gh issue view 573 --commen
 
 **並び:** 行は、レベルの高い順、行の `last_utc`（まとまりならメンバーの最大）の新しい順に並べる。同順位は、パターン・vCenter・共通の対象（単独なら対象の moid とデバイス）・行の `first_utc` の順で決める。まとまりは同じパターンのメンバーだけなので、レベルはパターンのレベルそのものである。これで、続いているまとまりは最新の時刻で並び、20 件の枠から押し出されない。
 
-**ID:** `group_id` は、`{vcenter_id}:{pattern_id}:{scope_kind}:{scope_value}:{first_utc の UNIX 秒}` を SHA-256 にした先頭 16 桁（16 進）とする。応答の中で行と手掛かりを結ぶためだけの値で、保存しない。期間を広げる・自動更新でより前の検知が入ると、`first_utc` が変わり ID も変わる。画面で開閉や選択の状態を持つときは、`(vcenter_id, pattern_id, scope.kind, scope の値)` を鍵にする。
+**ID:** `group_id` は、`{vcenter_id}:{pattern_id}:{scope_kind}:{scope_value}:{first_utc の UNIX 秒}` を SHA-256 にした先頭 16 桁（16 進）とする。応答の中で行と手掛かりを結ぶためだけの値で、保存しない。期間を広げる・自動更新でより前の検知が入ると、`first_utc` が変わり ID も変わる。画面で開閉や選択の状態を持つときは、`(vcenter_id, pattern_id, scope.kind, scope の値)` に、同じ組のまとまりの中での `first_utc` の古い順の番号を添えたものを鍵にする（連鎖の上限で同じデバイスのまとまりが 2 つに分かれても見分けるため）。React の key にも同じ鍵を使い、自動更新で `first_utc` が変わってもカードを作り直さない（中のボタンの焦点を保つ）。
 
 **既定値:** 新しい項目（`detected_pattern_rows`・`detected_pattern_rows_total`）は、省略可能で既定値を `None` にする（空の配列・0 にはしない）。保存済みの古い結果（手動のスナップショットなど）は、`_result_for_response`（`api/routes/incident_timeline.py`）が `IncidentTimelineViewResponse.model_validate` で読み直して返す。既定値を空の配列にすると、古い結果でも「行が 0 件」として返り、画面は保存済みの検知を隠してしまう（PR #618 の Codex の指摘）。`None`（項目が無かった）と空の配列（まとめた結果が 0 件）を区別し、画面の zod は `null` と省略の両方を受けて、そのときだけ今の `detected_patterns` からカードを作る（今の表示）。テストは、新しい項目の無い保存済みの JSON を、スナップショットの API で読み、カードに検知が出るところまでを通しで確かめる。
 
@@ -302,7 +302,7 @@ Issue #573 にコメントは無い（2026-12-09 に `gh issue view 573 --commen
 | 概要の「対処が必要なもの」 | 1 行を「パターン名 — クラスタ名（ホスト 16 台）」にする。API の行に、まとまりの要約（共通の対象・台数・まとまりの最初と最後の時刻）を足し、`AttentionSection.tsx` で出す | D |
 | ダイジェスト・チャット | 検知を使っていない（1.2）。範囲外 | — |
 
-- B1・B2 の間、まとまりのメンバーで、今の `detected_patterns` の 20 件に入らなかったものは、手掛かりのリンク（`clueActions.find`）が見つからず、行の強調の操作が出ない。カードの表示と、ホストごとのインシデントへの追加は動く。D でまとまりの単位に切り替えて解消する。
+- B1・B2 の間、まとまりのメンバーで、今の `detected_patterns` の 20 件に入らなかったものは、手掛かりのリンク（`clueActions.find`）が見つからず、行の強調の操作が出ない。`clueActions.find` は検知を識別子の組（パターン・vCenter・moid・デバイス・時刻・先頭イベント）で引くので、20 件に入る検知は、単独のカードでもまとまりのメンバーのカードでも手掛かりのリンクが付く。一覧の行からメンバーのカードへ戻るときは、畳んだ「ホストごとの検知」を開いてから移る。カードの表示と、ホストごとのインシデントへの追加は動く。D でまとまりの単位に切り替えて解消する。
 - 最初の PR は、タイムラインのカードと、そのための API の項目までにする（B1）。まとまりの見え方を画面で確かめてから、ほかの場所に広げるためである。
 
 ## 4. 設計: 通知への影響
@@ -434,7 +434,7 @@ LIMIT :member_limit + 1
 - `services/event_patterns/grouping.py` の純粋な関数（3.4、3.6、3.7）。共通の対象は PDL の `naa.`・`eui.` のデバイス ID だけ。関係は読まない。
 - `_collect_detected_patterns` で、`detected_pattern_rows`・`detected_pattern_rows_total` を足す。`detected_patterns` は変えない。
 - 画面: zod（`api/schemas/incidentTimelineView.ts`）、パターンのカードを行の一覧で描くこと、まとまりのカード、残りの件数（`TimelineHighlights.tsx:74`）、要約（`clueSummary.ts`）。
-- 開発用のデータ: ホスト 3 台に同時の PDL（同じ `naa.` のデバイス ID）と、`mpx.` のデバイス ID の PDL を足す（`dev/mock_mode_seed.py`、`dev/screenshot_e2e_seed.py`）。
+- 開発用のデータ: モックのインベントリのホスト 2 台に同時の PDL（同じ `naa.` のデバイス ID）と、1 台に `mpx.` のデバイス ID の PDL を足す（`dev/mock_mode_seed.py`）。モックのインベントリのホストは 2 台なので 3 台にはしない。画面写真用の種（`dev/screenshot_e2e_seed.py`）には足さない（`docs/images` の概要とタイムラインの画面写真と食い違わないようにするため。撮り直すときに足す）。
 - 文書: `docs/userguide/timeline.md`、`docs/development/backend.md`、CHANGELOG。
 
 ### PR B2: クラスタのまとめ（約 450 行）

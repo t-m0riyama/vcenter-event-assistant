@@ -111,6 +111,41 @@ export const timelineDetectedPatternSchema = z.object({
 })
 export type TimelineDetectedPattern = z.infer<typeof timelineDetectedPatternSchema>
 
+/** まとまりの共通の対象（Issue #573）。B1 はデバイスだけ、クラスタは B2 で入る。 */
+export const timelineDetectedPatternScopeSchema = z.object({
+  kind: z.enum(['cluster', 'device']),
+  moid: z.string().nullish(),
+  name: z.string().nullish(),
+  device_id: z.string().nullish(),
+})
+export type TimelineDetectedPatternScope = z.infer<typeof timelineDetectedPatternScopeSchema>
+
+/** 同じパターンの、2 台以上のホストの検知を、共通の対象でまとめたもの。 */
+export const timelineDetectedPatternGroupSchema = z.object({
+  group_id: z.string(),
+  pattern_id: z.string(),
+  title: z.string(),
+  description: z.string(),
+  level: eventPatternLevelSchema,
+  vcenter_id: z.string(),
+  vcenter_name: z.string().nullish(),
+  scope: timelineDetectedPatternScopeSchema,
+  host_count: z.number().int().min(0),
+  first_utc: z.string(),
+  last_utc: z.string(),
+  event_count: z.number().int().min(0),
+  // 件数の上限はサーバーが決める。ここで固く検証すると、上限を変えたときに応答全体を読めなくなる。
+  members: z.array(timelineDetectedPatternSchema),
+  members_total: z.number().int().min(0),
+})
+export type TimelineDetectedPatternGroup = z.infer<typeof timelineDetectedPatternGroupSchema>
+
+export const timelineDetectedPatternRowSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('detection'), detection: timelineDetectedPatternSchema }),
+  z.object({ kind: z.literal('group'), group: timelineDetectedPatternGroupSchema }),
+])
+export type TimelineDetectedPatternRow = z.infer<typeof timelineDetectedPatternRowSchema>
+
 export const timelineConfigChangeSchema = z.object({
   kind: z.string(),
   label: z.string(),
@@ -201,6 +236,10 @@ export const timelineHighlightsSchema = z.object({
   new_log_patterns_out_of_retention: z.boolean().default(false),
   detected_patterns: z.array(timelineDetectedPatternSchema).default([]),
   detected_patterns_total: z.number().int().min(0).default(0),
+  // 単独の検知とまとまりの行（Issue #573）。項目が無い（保存済みの古い結果）か null（イベントを取得していない）ときは、
+  // 空の配列（まとめた結果が 0 件）と区別し、画面は detected_patterns からカードを作る。
+  detected_pattern_rows: z.array(timelineDetectedPatternRowSchema).nullish(),
+  detected_pattern_rows_total: z.number().int().min(0).nullish(),
   omitted_patterns: z.array(z.string()).default([]),
   config_changes: z.array(timelineConfigChangeSchema).nullable().optional(),
   config_changes_total: z.number().int().min(0).default(0),

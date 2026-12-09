@@ -1983,6 +1983,21 @@
   font-size: var(--font-size-footnote);
 }
 
+/* まとまりのホストごとの検知（Issue #573）。外のカードの区切りと見分けるため、左に線を引いて字下げする。 */
+.timeline-highlights__pattern-members > ul {
+  margin-top: var(--spacing-2);
+  padding-left: var(--spacing-3);
+  border-left: 2px solid var(--color-border);
+}
+
+.timeline-highlights__pattern-members > .hint {
+  margin-top: var(--spacing-2);
+}
+
+.timeline-highlights__pattern-members[open] {
+  margin-bottom: 0;
+}
+
 .timeline-highlights__actions {
   display: flex;
   flex-wrap: wrap;
