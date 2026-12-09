@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 
 import type { MetricSeriesResponse } from '../../metrics/normalizeMetricSeriesResponse'
 import { metricName, metricUnit } from '../../metrics/metricLabels'
-import { ENTITY_METRIC_DEFAULTS, seriesRows } from './entityMetrics'
+import { mergeBaselineIntoRows } from '../../metrics/metricBaselineBand'
+import { ENTITY_METRIC_DEFAULTS, metricLineRows, seriesRows } from './entityMetrics'
 
 const VC = '11111111-1111-4111-8111-111111111111'
 const series = (...points: [string, number][]): MetricSeriesResponse => ({
@@ -54,5 +55,25 @@ describe('ENTITY_METRIC_DEFAULTS', () => {
       expect(metric.title).toBe(`${metricName(metric.key)}（${metricUnit(metric.key)}）`)
     }
     expect(ENTITY_METRIC_DEFAULTS.host.find((m) => m.key === 'host.disk.max_latency_ms')?.title).toBe('ディスク遅延（ms）')
+  })
+})
+
+describe('metricLineRows', () => {
+  const band = (hour: string) => ({ hour_start: hour, low: 1, median: 2, high: 3, weeks: 3 })
+  const range = { fromMs: ms('2026-12-09T03:00:00Z'), toMs: ms('2026-12-09T06:00:00Z') }
+
+  it('keeps the line connected across a band-only row that falls between two points', () => {
+    // 300 秒ごとの点の間（04:00）に帯の時間帯の始まりが落ちる。帯だけの行は v を持たない
+    const base = seriesRows(series(['2026-12-09T03:58:00Z', 10], ['2026-12-09T04:03:00Z', 11]), 300)
+    const merged = mergeBaselineIntoRows(base, [band('2026-12-09T04:00:00Z')], range, ms('2026-12-09T06:00:00Z'))
+    expect(merged.some((r) => r.tMs === ms('2026-12-09T04:00:00Z') && r.v === undefined)).toBe(true)
+    const line = metricLineRows(merged)
+    expect(line.map((r) => [r.tMs, r.v])).toEqual([[ms('2026-12-09T03:58:00Z'), 10], [ms('2026-12-09T04:03:00Z'), 11]])
+  })
+
+  it('still cuts the line at a gap in the collection (the null row stays)', () => {
+    const base = seriesRows(series(['2026-12-09T03:00:00Z', 10], ['2026-12-09T04:30:00Z', 11]), 300)
+    const merged = mergeBaselineIntoRows(base, [band('2026-12-09T04:00:00Z')], range, ms('2026-12-09T06:00:00Z'))
+    expect(metricLineRows(merged).map((r) => r.v)).toEqual([10, null, 11])
   })
 })

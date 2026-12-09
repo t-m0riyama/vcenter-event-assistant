@@ -16,8 +16,10 @@ import { useChartThemeColors } from '../../theme/useChartThemeColors'
 import {
   CATALOG_ENTITY_TYPES,
   ENTITY_METRIC_DEFAULTS,
+  metricLineRows,
   metricSeriesLimit,
   NO_METRICS_IN_CATALOG,
+  notAggregatedKey,
   rememberedNotAggregated,
   seriesRows,
   SHORTEST_SAMPLE_INTERVAL_SECONDS,
@@ -65,12 +67,12 @@ function latestSummary(series: MetricSeriesResponse, metricKey: string, unit: st
   return `最新 ${value(latest.value)}（${formatIsoInTimeZone(latest.sampled_at, timeZone, { omitSeconds: true })}）・期間の最大 ${value(max)}`
 }
 
-type ChartProps = Pick<EntitySectionProps, 'vcenterId' | 'moid' | 'active' | 'period' | 'refreshRevision'> & {
+type ChartProps = Pick<EntitySectionProps, 'vcenterId' | 'moid' | 'active' | 'period' | 'refreshRevision' | 'range'> & {
   readonly metric: MetricDefault
   readonly intervalSeconds: number | null
 }
 
-function EntityMetricChart({ vcenterId, moid, active, period, refreshRevision, metric, intervalSeconds }: ChartProps) {
+function EntityMetricChart({ vcenterId, moid, active, period, refreshRevision, range, metric, intervalSeconds }: ChartProps) {
   const { timeZone } = useTimeZone()
   const colors = useChartThemeColors()
   const titleId = useId()
@@ -86,7 +88,9 @@ function EntityMetricChart({ vcenterId, moid, active, period, refreshRevision, m
           key,
           fetch: async (signal) => {
             const query = { vcenter_id: vcenterId, entity_moid: moid, metric_key: metric.key, from: period.from, to: period.to }
-            const readBand = metric.band && !rememberedNotAggregated.has(metric.key)
+            // 覚える範囲は、問い合わせた対象と期間の種類（同じ種類のまま期間が進んだ読み直しでは読まない）
+            const remembered = notAggregatedKey(vcenterId, moid, metric.key, range)
+            const readBand = metric.band && !rememberedNotAggregated.has(remembered)
             const [series, band] = await Promise.all([
               getEntityMetricSeries({ ...query, limit: metricSeriesLimit(period, intervalSeconds) }, signal),
               // 帯は任意の情報なので、失敗してもグラフは出す（区画の中に読めなかったと書く）。値が空でも帯は読む（6.4）
@@ -94,7 +98,7 @@ function EntityMetricChart({ vcenterId, moid, active, period, refreshRevision, m
                 ? getMetricBaseline(query, signal).then(
                   (data): BandResult => {
                     // 覚えて読まなくなるのは、帯が 1 点も無いときだけ。外す前の帯が残っている間は毎回読んで出す
-                    if (!data.aggregated && data.points.length === 0) rememberedNotAggregated.add(metric.key)
+                    if (!data.aggregated && data.points.length === 0) rememberedNotAggregated.add(remembered)
                     return { kind: 'band', data }
                   },
                   (error: unknown): BandResult => {
@@ -129,7 +133,7 @@ function EntityMetricChart({ vcenterId, moid, active, period, refreshRevision, m
   const partial = shown !== null && shown.data.series.total > shown.data.series.points.length
   const domain = shown ? [Date.parse(shown.period.from), Date.parse(shown.period.to)] : [0, 1]
   // 点を出すかは、元の系列の行で決める（帯だけの行で変えない）。前後に値の無い点だけ点で描く
-  const valueRows = rows.filter((r) => r.v !== undefined)
+  const valueRows = useMemo(() => metricLineRows(rows), [rows])
   const lone = new Set(valueRows.filter((r, i) => r.v != null && valueRows[i - 1]?.v == null && valueRows[i + 1]?.v == null).map((r) => r.tMs))
   const showsBand = shown?.data.band.kind === 'band' && shown.data.band.data.enabled && shown.data.band.data.points.length > 0
 
@@ -207,8 +211,10 @@ function EntityMetricChart({ vcenterId, moid, active, period, refreshRevision, m
                     />
                   </>
                 )}
+                {/* 線には自分の行だけを渡す（帯だけの行で線を切らない。収集の間の null の行では切る） */}
                 <Line
                   type="linear"
+                  data={valueRows}
                   dataKey="v"
                   name={metric.name}
                   stroke={colors.primary}
@@ -244,7 +250,7 @@ function EntityMetricChart({ vcenterId, moid, active, period, refreshRevision, m
  * - 平常の帯はホストの指標だけ読む（決定 14）。帯の応答の ``aggregated`` で、集計の対象外と記録不足を見分ける。
  * - 自分では自動更新しない（計画書 9 章の 17）。パネルが期間を進めたら、前のグラフを残したまま読み直す。
  */
-export function EntityMetricSection({ vcenterId, moid, kind, period, refreshRevision, active, perfSampleIntervalSeconds }: EntitySectionProps) {
+export function EntityMetricSection({ vcenterId, moid, kind, range, period, refreshRevision, active, perfSampleIntervalSeconds }: EntitySectionProps) {
   const { timeZone } = useTimeZone()
   const metricKind = kind === 'host' || kind === 'vm' || kind === 'datastore' ? kind : null
   const [catalog, setCatalog] = useState<MetricCatalogResponse | null>(null)
@@ -280,6 +286,7 @@ export function EntityMetricSection({ vcenterId, moid, kind, period, refreshRevi
               active={active}
               period={period}
               refreshRevision={refreshRevision}
+              range={range}
               metric={metric}
               intervalSeconds={perfSampleIntervalSeconds ?? null}
             />

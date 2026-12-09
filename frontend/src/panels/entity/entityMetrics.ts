@@ -83,12 +83,19 @@ export function metricSeriesLimit(period: { from: string; to: string }, interval
 }
 
 /**
- * 集計の対象外で、帯の点も無いと分かった指標（帯の応答の ``aggregated: false`` で ``points`` が空）。2 回目からは帯を読まない
- * （計画書 6.4）。対象から外す前の帯が残っている指標は覚えず、毎回読んで出す（読み直しで帯が消えないように）。
- * 対象は設定（``BASELINE_METRIC_KEYS``）で決まり、対象・vCenter によらないので、指標のキーだけで覚える。
- * 設定を変えたら、画面を読み直すまで覚えたまま。
+ * 集計の対象外で、帯の点も無いと分かった問い合わせ（帯の応答の ``aggregated: false`` で ``points`` が空）。2 回目からは帯を
+ * 読まない（計画書 6.4）。対象から外す前の帯が残っている問い合わせは覚えず、毎回読んで出す（読み直しで帯が消えないように）。
+ *
+ * 鍵は {@link notAggregatedKey}（vCenter・moid・指標・期間の種類）。外す前の帯が残っているかは対象と期間で違うので、
+ * 指標のキーだけで覚えると、別のホストや長い期間で残っている帯まで読まなくなる（PR #637 のレビューで直した）。
+ * パネルが同じ期間の種類のまま期間を進めた読み直しでは省ける。設定を変えたら、画面を読み直すまで覚えたまま。
  */
 export const rememberedNotAggregated = new Set<string>()
+
+/** {@link rememberedNotAggregated} の鍵。 */
+export function notAggregatedKey(vcenterId: string, moid: string, metricKey: string, range: string): string {
+  return JSON.stringify([vcenterId, moid, metricKey, range])
+}
 
 /** テスト用。覚えた「集計の対象外」を忘れる。 */
 export function forgetRememberedBaselineKeys(): void {
@@ -98,6 +105,15 @@ export function forgetRememberedBaselineKeys(): void {
 /**
  * 値の行。間隔の 2.5 倍より開いたところに値の無い行を置き、線を切る（値が無いことを 0 や直線で描かない）。
  */
+/**
+ * 指標の線に渡す行（系列の点と、収集の間を切る ``v: null`` の行）。帯を重ねるために足した帯だけの行（``v`` が無い）は
+ * 除く。線は ``connectNulls={false}`` なので、帯だけの行が点の間に挟まると、収集が続いていても線が切れるため
+ * （PR #637 のレビューで直した。グラフのタブも、VM の線は系列ごとの行を ``data`` に渡している）。
+ */
+export function metricLineRows(rows: readonly MetricChartRowHost[]): MetricChartRowHost[] {
+  return rows.filter((r) => r.v !== undefined)
+}
+
 export function seriesRows(series: MetricSeriesResponse, intervalSeconds: number): MetricChartRowHost[] {
   const gapMs = intervalSeconds * 1000 * 2.5
   const points = series.points
