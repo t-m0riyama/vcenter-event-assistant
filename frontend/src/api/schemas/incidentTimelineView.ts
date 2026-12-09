@@ -149,6 +149,8 @@ export const timelineDetectedPatternGroupSchema = z.object({
   relations_observed_at: z.string().nullish(),
   // 'ok' か 'stale'。値が増えても応答全体を読めなくならないよう、文字列で受ける。
   relations_status: z.string().nullish(),
+  // 観測の時刻が分からない（保持期間の境目で消えた）ホストの数。
+  relations_unobserved_hosts: z.number().int().min(0).nullish(),
 })
 export type TimelineDetectedPatternGroup = z.infer<typeof timelineDetectedPatternGroupSchema>
 

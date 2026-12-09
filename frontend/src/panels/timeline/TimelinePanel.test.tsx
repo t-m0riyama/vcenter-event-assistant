@@ -5475,7 +5475,13 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
         const card = within(patterns.getByRole('group', { name: 'PDL クラスタ cl01 のホスト 3 台' }))
         expect(card.getByText('クラスタ cl01 のホスト 3 台')).toBeVisible()
-        expect(card.getByText(`クラスタの所属: ${formatIsoInTimeZone('2026-03-22T00:00:00Z', 'UTC')} の観測による`)).toBeVisible()
+        // 観測に問題が無いときの所属の時刻は、カードを軽くするため「説明」の中に置く。
+        const okLine = card.getByText(`クラスタの所属: ${formatIsoInTimeZone('2026-03-22T00:00:00Z', 'UTC')} の観測による`)
+        expect(okLine).not.toBeVisible()
+        // メンバーのカードにも「説明」があるので、まとまりの見出しの「説明」（最初のもの）を開く。
+        fireEvent.click(card.getAllByText('説明', { selector: 'summary' })[0])
+        expect(okLine).toBeVisible()
+        expect(okLine.closest('details')!.querySelector('summary')!.textContent).toBe('説明')
         expect(card.getByText('候補のデータストア（全ホストがマウント。原因とは限りません）: ds-shared-01、ds-shared-02')).toBeVisible()
         expect(card.queryByText(/観測の間が空いて/)).not.toBeInTheDocument()
         // 見出しの「ここを起点にする」も、クラスタの対象で見分けられる。
@@ -5519,6 +5525,26 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         expect(stale.queryByText(/候補のデータストア/)).not.toBeInTheDocument()
         const boundary = within(patterns.getByRole('group', { name: '切断 クラスタ cl02 のホスト 3 台' }))
         expect(boundary.getByText('クラスタの所属: 保持期間の境目のため観測の時刻が分かりません')).toBeVisible()
+      })
+
+      it('一部のホストだけ観測が分からないときは分かった時刻に添え、知らない状態は断定しない', async () => {
+        localStorage.setItem(DISPLAY_TIME_ZONE_STORAGE_KEY, 'UTC')
+        setup()
+        renderTimeline()
+        await answer(0, grouped([
+          cluster({ relations_status: 'stale', relations_unobserved_hosts: 1, candidate_datastores: null }),
+          cluster({
+            group_id: 'c4c4c4c4c4c4c4c4', pattern_id: 'host-conn-flapping', title: '切断',
+            scope: { kind: 'cluster', moid: 'domain-c9', name: 'cl02', device_id: null },
+            relations_status: 'something-new', candidate_datastores: null,
+          }),
+        ], 2))
+        const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
+        const time = formatIsoInTimeZone('2026-03-22T00:00:00Z', 'UTC')
+        const partial = within(patterns.getByRole('group', { name: 'PDL クラスタ cl01 のホスト 3 台' }))
+        expect(partial.getByText(`クラスタの所属: ${time} の観測による（一部のホストは保持期間の境目のため観測の時刻が分かりません）`)).toBeVisible()
+        const unknown = within(patterns.getByRole('group', { name: '切断 クラスタ cl02 のホスト 3 台' }))
+        expect(unknown.getByText(`クラスタの所属: ${time} の観測（観測の状態は不明です）`)).toBeVisible()
       })
 
       it('デバイスのまとまりと B1 の形の応答には、関係の時刻と候補を出さない', async () => {

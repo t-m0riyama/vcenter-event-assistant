@@ -286,12 +286,25 @@ function patternGroupScopeLabel(group: TimelineDetectedPatternGroup): string {
   return `${target} のホスト ${group.host_count} 台`
 }
 
-/** クラスタでまとめたときの、所属を決めた観測の時刻（PR B2）。デバイスのまとまりと B1 の形の応答では null。 */
-function relationsObservedLabel(group: TimelineDetectedPatternGroup, timeZone: string): string | null {
-  if (group.scope.kind !== 'cluster' || !group.relations_status) return null
-  if (!group.relations_observed_at) return 'クラスタの所属: 保持期間の境目のため観測の時刻が分かりません'
-  const label = `クラスタの所属: ${formatIsoInTimeZone(group.relations_observed_at, timeZone)} の観測による`
-  return group.relations_status === 'stale' ? `${label}（観測の間が空いているため、所属が変わっていた可能性があります）` : label
+/**
+ * クラスタでまとめたときの、所属を決めた観測の時刻（PR B2）。デバイスのまとまりと B1 の形の応答では null。
+ * `quiet` は観測に問題が無いとき（`ok`）で、カードの外には出さず「説明」の中に置く。
+ */
+function relationsObservedLabel(
+  group: TimelineDetectedPatternGroup, timeZone: string,
+): { text: string; quiet: boolean } | null {
+  const status = group.relations_status
+  if (group.scope.kind !== 'cluster' || !status) return null
+  if (!group.relations_observed_at) return { text: 'クラスタの所属: 保持期間の境目のため観測の時刻が分かりません', quiet: false }
+  const time = formatIsoInTimeZone(group.relations_observed_at, timeZone)
+  const label = `クラスタの所属: ${time} の観測による`
+  if ((group.relations_unobserved_hosts ?? 0) > 0) {
+    return { text: `${label}（一部のホストは保持期間の境目のため観測の時刻が分かりません）`, quiet: false }
+  }
+  if (status === 'ok') return { text: label, quiet: true }
+  if (status === 'stale') return { text: `${label}（観測の間が空いているため、所属が変わっていた可能性があります）`, quiet: false }
+  // 知らない状態は、所属を断定する文にしない。
+  return { text: `クラスタの所属: ${time} の観測（観測の状態は不明です）`, quiet: false }
 }
 
 /** 全メンバーがマウントしていたデータストア。原因と読まれないよう、必ず「候補」と書く（計画書 8 章の 4）。 */
@@ -335,11 +348,12 @@ function DetectedPatternGroupItem({ group, open, onToggle, timeZone, onSetAnchor
           ・<span>{`${group.event_count} 件`}</span>
         </p>
         <p className="timeline-highlights__meta">{time}</p>
-        {observed ? <p className="timeline-highlights__meta">{observed}</p> : null}
+        {observed && !observed.quiet ? <p className="timeline-highlights__meta">{observed.text}</p> : null}
         {candidates ? <p className="timeline-highlights__meta">{candidates}</p> : null}
         <details>
           <summary aria-describedby={describedBy}>説明</summary>
           <p className="timeline-highlights__meta">{group.description}</p>
+          {observed?.quiet ? <p className="timeline-highlights__meta">{observed.text}</p> : null}
         </details>
         <div className="timeline-highlights__actions">
           <button

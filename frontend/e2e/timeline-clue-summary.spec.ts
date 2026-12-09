@@ -131,7 +131,8 @@ test('裏付けの候補をキーボードで選び、1 つのボタンでまと
   await expect(records.getByRole('button', { name: '選んだ 0 件をインシデントに追加' })).toBeVisible()
 })
 
-type GroupKind = 'device' | 'cluster'
+// cluster は観測の注記が外に出る形（stale）、cluster-ok は所属の時刻を「説明」の中に置く形。
+type GroupKind = 'device' | 'cluster' | 'cluster-ok'
 // クラスタのまとまり（PR B2）は、長い名前・観測の注記・候補のデータストアで、いちばん行が増える形にする。
 const CLUSTER_NAME = 'production-cluster-with-a-very-long-name-01'
 const CLUSTER_LABEL = `クラスタ ${CLUSTER_NAME} のホスト 3 台`
@@ -156,8 +157,8 @@ function groupView(kind: GroupKind = 'device') {
       : { kind: 'cluster', moid: 'domain-c1001', name: CLUSTER_NAME, device_id: null },
     host_count: 3,
     first_utc: timestamp(11), last_utc: timestamp(13), event_count: 3, members, members_total: 3,
-    ...(kind === 'cluster' ? {
-      relations_observed_at: timestamp(0), relations_status: 'stale',
+    ...(kind !== 'device' ? {
+      relations_observed_at: timestamp(0), relations_status: kind === 'cluster' ? 'stale' : 'ok', relations_unobserved_hosts: 0,
       candidate_datastores: { total: 3, items: [1, 2, 3].map((n) => ({
         moid: `datastore-${n}`, name: `shared-datastore-for-production-workloads-with-a-long-name-0${n}`,
       })) },
@@ -222,7 +223,7 @@ test('クラスタのまとまりに、観測の注記と候補のデータス�
   await expect(member).toHaveAttribute('data-clue-key', /.+/)
 })
 
-for (const theme of ['light', 'dark'] as const) for (const kind of ['device', 'cluster'] as const) {
+for (const theme of ['light', 'dark'] as const) for (const kind of ['device', 'cluster', 'cluster-ok'] as const) {
   test(`まとまりのカード（${kind}）は ${theme} の 4 つの横幅で横にはみ出さない（Issue #573）`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: theme })
     const measured: Record<string, unknown>[] = []
