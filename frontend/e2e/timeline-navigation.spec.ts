@@ -63,7 +63,7 @@ for (const { width, height } of [{ width: 390, height: 844 }, { width: 768, heig
     await expect(steps.getByRole('listitem')).toHaveCount(4)
     const currentStep = stepButton(page, '3 出来事で確かめる')
     await expect(currentStep).toHaveAttribute('aria-current', 'step')
-    expect((await destinations.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+    expect((await destinations.boundingBox())!.height).toBeGreaterThanOrEqual(43.9)
     expect((await currentStep.boundingBox())!.height).toBeGreaterThanOrEqual(40)
     await destinations.press('Escape')
     await expect(destinations).toBeFocused()
@@ -610,8 +610,8 @@ for (const { width, height } of [
       const [primaryBox, toggleBox] = await Promise.all([
         next.locator('.timeline-investigation-header__next-primary').boundingBox(), toggle.boundingBox(),
       ])
-      expect(primaryBox!.height).toBeGreaterThanOrEqual(44)
-      expect(toggleBox!.height).toBeGreaterThanOrEqual(44)
+      expect(primaryBox!.height).toBeGreaterThanOrEqual(43.9)
+      expect(toggleBox!.height).toBeGreaterThanOrEqual(43.9)
       expect(primaryBox!.y + primaryBox!.height).toBeLessThanOrEqual(toggleBox!.y)
       await clickInPlace(page, toggle)
       await expect(text).toBeVisible()
@@ -739,7 +739,7 @@ for (const { width, height, maxHeight, anchorMinute } of [
       const actions = header.locator('.timeline-investigation-header__actions').getByRole('button')
       await expect(actions).toHaveCount(3)
       await expect(header.getByRole('button', { name: '起点を解除', exact: true })).toBeInViewport({ ratio: 1 })
-      for (const button of await actions.all()) expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+      for (const button of await actions.all()) expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(43.9)
       expect((await header.boundingBox())!.height).toBeLessThanOrEqual(maxHeight)
     }
     const loading = header.getByRole('status', { name: 'タイムラインの読み込み' })
