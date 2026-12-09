@@ -196,6 +196,32 @@ test('タイムラインから入り、ブラウザの戻る・タブ・画面�
   await expectFocusVisible(page)
 })
 
+test('イベント一覧の対象名から入り、「戻る」でイベント一覧に帰る。範囲外の種類の名前はリンクにしない（PR H）', async ({ page }) => {
+  await mockApis(page)
+  // 一覧の要求（moid で絞らないもの）にだけ答える。後から足した route が先に当たる
+  await page.route('**/api/events?*', (route) => (new URL(route.request().url()).searchParams.has('entity_moid')
+    ? route.fallback()
+    : route.fulfill({ json: { total: 2, items: [
+      { ...eventRow(1, 'HostConnectionLostEvent', 'primary'), entity_match: undefined },
+      { ...eventRow(2, 'VmFolderEvent', 'primary'), entity_name: 'Discovered virtual machine', entity_type: 'Folder', entity_moid: 'group-v3', entity_match: undefined },
+    ] } })))
+  await page.goto('/#/events')
+  const link = page.getByRole('link', { name: 'esx-01 の詳細を開く' })
+  await expect(link).toHaveAttribute('href', ENTITY_HASH)
+  // 範囲外の種類（フォルダ）は名前を文字だけで出す。行の「タイムライン」は残る
+  await expect(page.getByText('Discovered virtual machine')).toBeVisible()
+  await expect(page.getByRole('link', { name: /の詳細を開く$/ })).toHaveCount(1)
+  await expect(page.getByRole('link', { name: /をタイムラインで見る$/ })).toHaveCount(2)
+
+  await link.click()
+  await expect(page).toHaveURL(new RegExp(`${ENTITY_HASH}$`))
+  await expect(heading(page)).toBeFocused()
+  await expect(page.getByRole('combobox', { name: '期間' })).toHaveValue('24h')
+  await page.getByRole('button', { name: '戻る' }).click()
+  await expect(page).toHaveURL(/#\/events$/)
+  await expect(tabNav(page).getByRole('button', { name: 'イベント' })).toHaveAttribute('aria-current', 'page')
+})
+
 test('タイムライン（条件つき）→ 詳細画面 →「タイムライン」のタブで、タイムラインの条件が URL ごと戻る', async ({ page }) => {
   await mockApis(page)
   await page.goto(`/${TIMELINE_HASH}`)
