@@ -1686,3 +1686,17 @@ async def test_full_request_interval_allows_the_read_to_start_a_little_after_the
     fake.luns["host-1"] = [lun()]
     await run(monkeypatch, center, fake, T0 + 4 * FIVE)
     assert fake.requested_calls[-1] == ["host-1"]
+
+
+async def test_host_asked_for_a_full_by_a_name_mismatch_is_not_counted_as_throttled(monkeypatch):
+    # 状態の変化では見送る間隔の内でも、名前の食い違いで full を頼んだホストは「見送った」に数えない。
+    center = await add_center()
+    fake = FakeVCenter(("host-1",))
+    await run(monkeypatch, center, fake, T0)
+    fake.light = {"host-1": DOWN}
+    fake.luns["host-1"] = [lun(paths=((P1, "dead"), (P2, "active")))]
+    await run(monkeypatch, center, fake, T0 + FIVE)
+    fake.light = {"host-1": {**UP, "vmhba4:C0:T0:L1": "active"}}
+    result = await run(monkeypatch, center, fake, T0 + 2 * FIVE)
+    assert fake.requested_calls[-1] == ["host-1"] and result.throttled_hosts == 0
+    assert "見送った" not in ((await stored(center)).status.paths_last_warning or "")

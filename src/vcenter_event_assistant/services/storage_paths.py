@@ -548,7 +548,8 @@ async def persist_storage_paths(
             "次の回に先に読みます。"
         )
     suppressed = plan.suppressed if plan is not None and not reset else set()
-    throttled = plan.throttled & set(read.light) if plan is not None and not reset else set()
+    # 名前の食い違いで full を頼んだホストは、見送った台数に数えない。
+    throttled = (plan.throttled - plan.requested) & set(read.light) if plan is not None and not reset else set()
     if throttled:
         warnings.append(
             f"light で状態が変わったが、直前に頼んでいたため full を見送ったホストが {len(throttled)} 台あります"

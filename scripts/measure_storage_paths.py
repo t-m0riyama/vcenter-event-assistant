@@ -36,7 +36,8 @@ def _luns(moid: str, paths: int, flapping: set[str], flip: bool) -> list[Any]:
         readings = []
         for path in range(PATHS_PER_LUN):
             name = f"vmhba{path}:C0:T{index}:L0"
-            dead = flip and f"{moid}/{name}" in flapping
+            # "*" は全ホストの全パス（ファブリックの障害のように一斉に落ちる場合）。
+            dead = flip and ("*" in flapping or f"{moid}/{name}" in flapping)
             readings.append(PathReading(name, "dead" if dead else "active", f"vmhba{path}"))
         luns.append(
             LunReading(
@@ -162,7 +163,11 @@ async def _seed_events(center_id: Any, count: int, storage_share: float, hosts: 
 
 
 async def measure(hosts: int, paths: int, *, events: int, flapping_hosts: int) -> list[dict[str, Any]]:
-    from vcenter_event_assistant.db.models import VCenter
+    from typing import cast
+
+    from sqlalchemy import CursorResult, delete
+
+    from vcenter_event_assistant.db.models import InventoryEntityStateChange, VCenter
     from vcenter_event_assistant.db.session import session_scope
     from vcenter_event_assistant.services import storage_paths
     from vcenter_event_assistant.settings_binding import require_settings
@@ -173,10 +178,10 @@ async def measure(hosts: int, paths: int, *, events: int, flapping_hosts: int) -
         session.add(center)
     fake = SyntheticVCenter(hosts, paths)
     timer = Timer()
-    storage_paths.read_vcenter_paths = fake  # type: ignore[assignment]
-    storage_paths._load_schedule = timer.wrap("load_schedule", storage_paths._load_schedule)  # type: ignore[assignment]
-    storage_paths.persist_storage_paths = timer.wrap("persist", storage_paths.persist_storage_paths)  # type: ignore[assignment]
-    storage_paths._event_hosts = timer.wrap("event_hosts", storage_paths._event_hosts)  # type: ignore[assignment]
+    # 本体の関数を差し替える（測るためだけ）。
+    setattr(storage_paths, "read_vcenter_paths", fake)
+    for key, name in (("load_schedule", "_load_schedule"), ("persist", "persist_storage_paths"), ("event_hosts", "_event_hosts")):
+        setattr(storage_paths, name, timer.wrap(key, getattr(storage_paths, name)))
     await _seed_events(center.id, events, 0.01, sorted(fake.hosts))
     interval = timedelta(seconds=settings.storage_paths_interval_seconds)
     full_interval = timedelta(seconds=settings.storage_paths_full_interval_seconds)
@@ -198,7 +203,7 @@ async def measure(hosts: int, paths: int, *, events: int, flapping_hosts: int) -
                 event_hosts_s=round(timer.seconds.get("event_hosts", 0.0), 3),
                 persist_s=round(timer.seconds.get("persist", 0.0), 3),
                 full_hosts=result.read_hosts, light_hosts=result.light_hosts,
-                requested_hosts=result.requested_hosts, error=result.error,
+                requested_hosts=result.requested_hosts, throttled_hosts=result.throttled_hosts, error=result.error,
                 state_rows=after["state_rows"],
                 new_change_rows=after["change_rows"] - before["change_rows"],
             )
@@ -214,19 +219,21 @@ async def measure(hosts: int, paths: int, *, events: int, flapping_hosts: int) -
     await step("light_flap_up", T0 + 3 * interval)
     fake.flapping = set()
     await step("full_expired", T0 + full_interval + interval)
+    # 全ホストの全パスが一斉に dead になり（light の変化と (c) の full）、次の回に戻る。
+    fake.flapping, fake.flip = {"*"}, True
+    await step("mass_down", T0 + full_interval + 2 * interval)
+    fake.flip = False
+    await step("mass_up", T0 + full_interval + 3 * interval)
+    fake.flapping = set()
     for moid in sorted(fake.hosts)[: hosts // 2]:
         del fake.hosts[moid]
-    await step("half_hosts_vanished", T0 + full_interval + 2 * interval)
+    await step("half_hosts_vanished", T0 + full_interval + 4 * interval)
     started = time.perf_counter()
-    from sqlalchemy import delete
-
-    from vcenter_event_assistant.db.models import InventoryEntityStateChange
-
     async with session_scope() as session:
         deleted = await session.execute(
             delete(InventoryEntityStateChange).where(InventoryEntityStateChange.observed_at < T0 + full_interval * 2)
         )
-    results.append(dict(step="retention_delete", hosts=hosts, paths_per_host=paths, total_s=round(time.perf_counter() - started, 3), deleted_change_rows=deleted.rowcount))
+    results.append(dict(step="retention_delete", hosts=hosts, paths_per_host=paths, total_s=round(time.perf_counter() - started, 3), deleted_change_rows=cast(CursorResult[Any], deleted).rowcount))
     print(json.dumps(results[-1]), flush=True)
     return results
 
