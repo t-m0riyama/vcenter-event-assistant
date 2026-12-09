@@ -343,7 +343,9 @@ def _detected_patterns_highlight(result: IncidentTimelineViewResponse, zone: Zon
             if group.host_count > len(hosts):
                 lines.append(f"  - ほか {group.host_count - len(hosts)} 台")
         shown, total = len(rows), highlights.detected_pattern_rows_total or len(rows)
-        unit = "（まとまりは 1 件と数える）"
+        # 単位は、まとまりが 1 つでもあるときだけ添える（単独の検知だけなら数え方は今までと変わらない）。
+        grouped = any(not isinstance(row, IncidentTimelineDetectedPatternDetectionRow) for row in rows)
+        unit = "（まとまりは 1 件と数える）" if grouped else ""
     if shown == 0:
         lines.append("判定の無い結果と、判定して 0 件だった結果は見分けられません。")
         lines.append("")

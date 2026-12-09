@@ -18,6 +18,10 @@ from vcenter_event_assistant.db.models import (
     AlertState,
     EventEntity,
     EventRecord,
+    InventoryObject,
+    InventoryRelation,
+    InventorySyncRun,
+    InventorySyncState,
     MetricSample,
     VCenter,
 )
@@ -300,6 +304,75 @@ async def test_detected_patterns_count_a_group_as_one_row(client: AsyncClient) -
     # 表示のデバイス ID と、古い画面のための検知の項目は、代表のメンバー（新しい方の host-2）の値。
     assert (group["entity_moid"], group["device_id"]) == ("host-2", "naa.600a01")
     assert (flapping["pattern_id"], flapping["entity_moid"], flapping["group"]) == ("host-conn-flapping", "host-3", None)
+
+
+async def _inventory(vid: uuid.UUID, now: datetime, clusters: dict[str, str]) -> None:
+    """同期の状態・観測・host_cluster の関係を 3 時間前から有効として保存する（タイムラインの B2 のテストと同じ形）。"""
+    start = now - timedelta(hours=3)
+    async with session_scope() as session:
+        session.add(InventorySyncState(vcenter_id=vid, first_success_at=start))
+        session.add_all(InventorySyncRun(vcenter_id=vid, observed_at=start + timedelta(minutes=10 * i)) for i in range(18))
+        for moid in sorted(set(clusters.values())):
+            session.add(InventoryObject(
+                vcenter_id=vid, moid=moid, entity_type="ClusterComputeResource", name=f"cl-{moid}", first_seen_at=start,
+            ))
+        for host, cluster in clusters.items():
+            session.add(InventoryRelation(
+                vcenter_id=vid, kind="host_cluster", child_moid=host, parent_moid=cluster, valid_from=start,
+            ))
+
+
+@pytest.mark.asyncio
+async def test_detected_patterns_name_a_cluster_group(client: AsyncClient) -> None:
+    """同じクラスタの 3 台の切断の繰り返しは、名前つきのクラスタの 1 行になる（Issue #573 の PR D のレビュー）。"""
+    now = datetime.now(timezone.utc)
+    vid = await _vc("vc-cluster-group")
+    await _inventory(vid, now, {f"host-{n}": "domain-c1" for n in (1, 2, 3)})
+    flap = now - timedelta(hours=1)
+    for n in (1, 2, 3):
+        await _seed(vid, [(flap + timedelta(minutes=m), LOST, _host(f"host-{n}", f"esxi-{n}")) for m in (0, 5, 10)])
+
+    body = (await client.get("/api/dashboard/detected-patterns")).json()
+    assert (body["total"], body["rows_total"]) == (3, 1)
+    [row] = body["items"]
+    assert row["pattern_id"] == "host-conn-flapping"
+    group = row["group"]
+    assert (group["scope_kind"], group["scope_moid"], group["scope_name"], group["device_id"]) == (
+        "cluster", "domain-c1", "cl-domain-c1", None,
+    )
+    assert (group["host_count"], group["event_count"]) == (3, 9)
+
+
+@pytest.mark.asyncio
+async def test_detected_patterns_survive_a_failed_relation_read(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """関係の読み取りが例外になっても概要は失敗させず、関係なしでまとめる（デバイスのまとまりだけ）。型の名前をログに残す。"""
+    from vcenter_event_assistant.services import dashboard_attention
+
+    async def broken(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("relations down")
+
+    monkeypatch.setattr(dashboard_attention, "read_group_relations", broken)
+    now = datetime.now(timezone.utc)
+    vid = await _vc("vc-broken-relations")
+    await _inventory(vid, now, {f"host-{n}": "domain-c1" for n in (1, 2)})
+    await _seed_pdl(vid, now - timedelta(hours=1), _host("host-1", "esxi-1"), "naa.600a01")
+    await _seed_pdl(vid, now - timedelta(hours=1, minutes=-1), _host("host-2", "esxi-2"), "naa.600a01")
+    flap = now - timedelta(hours=2)
+    for n in (1, 2):
+        await _seed(vid, [(flap + timedelta(minutes=m), LOST, _host(f"host-{n}", f"esxi-{n}")) for m in (0, 5, 10)])
+
+    with caplog.at_level("WARNING", logger="vcenter_event_assistant.services.dashboard_attention"):
+        response = await client.get("/api/dashboard/detected-patterns")
+    assert response.status_code == 200
+    body = response.json()
+    # PDL はデバイスでまとまり、切断はクラスタが分からないので 2 台とも単独のまま。
+    assert (body["total"], body["rows_total"]) == (4, 3)
+    groups = [item["group"] for item in body["items"] if item["group"]]
+    assert [g["scope_kind"] for g in groups] == ["device"]
+    assert "RuntimeError" in caplog.text
+    assert "relations down" not in caplog.text
 
 
 # --- 権限 ----------------------------------------------------------------------------

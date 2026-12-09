@@ -1092,3 +1092,16 @@ async def test_report_without_rows_lists_detections_as_before(viewer_client: Asy
         "- ` 接続の不安定 ` / ` esx-host-1 ` / 2026/11/01 06:00:00 +00:00 ～ 2026/11/01 06:00:00 +00:00 / 2 件 / ` 説明 `",
         "- 総数: 2 件",
     ]
+
+
+@pytest.mark.asyncio
+async def test_report_without_groups_does_not_mention_how_groups_are_counted(viewer_client: AsyncClient) -> None:
+    """行が単独の検知だけなら、総数の行に「まとまりは 1 件と数える」を添えない（Issue #573 の PR D のレビュー）。"""
+    payload = _result().model_dump(mode="json")
+    detections = [_pattern(f"host-{i}", i) for i in range(20)]
+    payload["highlights"].update(
+        detected_patterns=detections, detected_patterns_total=25,
+        detected_pattern_rows=[{"kind": "detection", "detection": d} for d in detections], detected_pattern_rows_total=25,
+    )
+    response = await viewer_client.get(await _snapshot(payload), params={"format": "md"})
+    assert [line for line in _pattern_section(response.text) if line.startswith("- 総数")] == ["- 総数: 25 件"]

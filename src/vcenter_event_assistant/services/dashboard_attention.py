@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -35,6 +36,8 @@ DETECTED_PATTERNS_WINDOW = timedelta(hours=24)
 DETECTED_PATTERNS_CACHE_SECONDS = 60
 
 _FIRING = (AlertState.state == "firing", AlertRule.is_enabled.is_(True))
+
+logger = logging.getLogger(__name__)
 
 
 async def count_firing_alerts(session: AsyncSession) -> int:
@@ -133,6 +136,18 @@ def reset_detected_patterns_cache() -> None:
     _lock_loop = None
 
 
+async def _group_relations_or_empty(session: AsyncSession, detections: list[PatternDetection]) -> GroupRelations:
+    """関係の読み取りが例外になっても、概要の障害パターンの全体は失敗させない（Issue #573 の PR D）。
+
+    関係なしでまとめる（デバイスのまとまりだけになり、クラスタではまとめない）。本文は機微な値を含みうるので、型の名前だけをログに残す。
+    """
+    try:
+        return await read_group_relations(session, detections)
+    except Exception as exc:  # noqa: BLE001 - まとまりは付け足しの情報なので、検知の一覧は返す
+        logger.warning("概要の障害パターンで、クラスタの関係を読めなかったため、関係なしでまとめました: %s", type(exc).__name__)
+        return GroupRelations()
+
+
 async def detected_patterns_last_24h(session: AsyncSession) -> DetectedPatterns:
     """全 vCenter の直近 24 時間の検知。``DETECTED_PATTERNS_CACHE_SECONDS`` の間は前の判定を返す。
 
@@ -155,7 +170,7 @@ async def detected_patterns_last_24h(session: AsyncSession) -> DetectedPatterns:
         )
         sort_detections_for_display(detections)
         # タイムラインと同じく、検知ごとの first_utc の時点の関係でまとめる（クラスタでまとまりうる検知が無ければ読まない）。
-        relations = await read_group_relations(session, detections)
+        relations = await _group_relations_or_empty(session, detections)
         result = DetectedPatterns(
             evaluated_at=now, detections=detections, omitted=omitted, pattern_count=len(BUILTIN_PATTERNS),
             rows=group_detections(detections, relations.clusters), relations=relations,
