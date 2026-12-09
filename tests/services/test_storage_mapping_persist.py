@@ -11,7 +11,10 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select, update
+from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.dialects.postgresql import asyncpg
+from sqlalchemy.engine import Engine
 
 from vcenter_event_assistant.auth.timeutil import as_utc
 from vcenter_event_assistant.collectors.storage_mapping import (
@@ -133,6 +136,33 @@ async def stored(center):
         return devices, states, changes, status
 
 
+def is_mapping_update(statement: str) -> bool:
+    """方言によらず、対応の表への UPDATE の文か（表の名前は引用符つきでも当たる）。"""
+    head = statement.lstrip().upper()
+    return head.startswith("UPDATE ") and "INVENTORY_DATASTORE_DEVICES" in head.split(" SET ", 1)[0]
+
+
+@pytest.mark.parametrize("dialect", [sqlite.dialect(), postgresql.dialect(), asyncpg.dialect()])
+def test_update_statements_compile_and_are_counted_on_each_dialect(dialect):
+    # PostgreSQL では流せない環境でも、方言ごとに出る SQL の文字列に数える条件が当たることと、
+    # 時計が戻ったときの CASE の UPDATE が組み立てられることを確かめる。
+    from vcenter_event_assistant.services.storage_mapping import _close_time
+
+    devices = InventoryDatastoreDevice.__table__
+    statements = [
+        update(devices).where(devices.c.id.in_([1, 2])).values(valid_to=_close_time(T0)),
+        update(devices).where(devices.c.id.in_([1])).values(observed_at=T0, datastore_name="ds"),
+    ]
+    for statement in statements:
+        text = str(statement.compile(dialect=dialect, compile_kwargs={"render_postcompile": True}))
+        assert is_mapping_update(text), text
+    closing = str(statements[0].compile(dialect=dialect))
+    assert "CASE WHEN" in closing and "valid_from >" in closing
+    assert not is_mapping_update("INSERT INTO inventory_datastore_devices (id) VALUES (1)")
+    assert not is_mapping_update('UPDATE inventory_storage_sync_states SET mapping_last_error=NULL')
+    assert is_mapping_update('\n  update "inventory_datastore_devices" set valid_to=now()')
+
+
 def opened(devices):
     return {(d.datastore_moid, d.device_element) for d in devices if d.valid_to is None}
 
@@ -203,19 +233,17 @@ async def test_only_missing_mappings_are_closed(incident_db):
 @pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
 async def test_updates_are_split_into_chunks(incident_db, monkeypatch):
     # 多くの行を閉じる・進めるときも、1 回の UPDATE のバインド変数を上限の内に収める。
-    from sqlalchemy import event
-
-    from vcenter_event_assistant.db.session import get_engine
     from vcenter_event_assistant.services import storage_mapping
 
     updates = []
 
     def count(conn, cursor, statement, parameters, context, executemany):
-        if statement.lstrip().upper().startswith("UPDATE INVENTORY_DATASTORE_DEVICES"):
+        if is_mapping_update(statement):
             updates.append(statement)
 
-    engine = get_engine().sync_engine
-    event.listen(engine, "before_cursor_execute", count)
+    # PostgreSQL のフィクスチャはセッションのファクトリだけを自分のエンジンに差し替え、get_engine() は
+    # 既定の SQLite のエンジンのまま残る。どのエンジンでも数えるよう、Engine の型に聞き手を付ける。
+    event.listen(Engine, "before_cursor_execute", count)
     try:
         center = await add_center()
         await save(center, read(T0, {"datastore-1": vmfs("naa.1", "naa.2", "naa.3", "naa.4")}))
@@ -229,7 +257,7 @@ async def test_updates_are_split_into_chunks(incident_db, monkeypatch):
         await save(center, read(T2, {"datastore-1": vmfs("naa.1", "naa.2")}))
         assert len(updates) == 3
     finally:
-        event.remove(engine, "before_cursor_execute", count)
+        event.remove(Engine, "before_cursor_execute", count)
     devices, _, _, status = await stored(center)
     assert opened(devices) == {("datastore-1", "naa.1"), ("datastore-1", "naa.2")}
     assert closed(devices) == {("datastore-1", "naa.3"), ("datastore-1", "naa.4")}

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import datetime
 from threading import Thread
 from typing import Any
 from uuid import UUID
@@ -184,6 +185,13 @@ async def _update_ids(session: AsyncSession, ids: list[int], **values: Any) -> N
         await session.execute(update(devices).where(devices.c.id.in_(chunk)).values(**values))
 
 
+def _close_time(started_at: datetime) -> Any:
+    """閉じる時刻。時計が戻っても valid_to を valid_from より前にしない（CHECK。apply_entity_states の
+    max(started_at, verified_at) と同じ考え方）。"""
+    valid_from = InventoryDatastoreDevice.__table__.c.valid_from
+    return case((valid_from > started_at, valid_from), else_=started_at)
+
+
 async def persist_storage_mapping(
     session: AsyncSession, vcenter_id: UUID, read: StorageMappingRead
 ) -> None:
@@ -207,9 +215,7 @@ async def persist_storage_mapping(
     reset = state.mapping_instance_uuid is not None and state.mapping_instance_uuid != read.instance_uuid
     devices = InventoryDatastoreDevice.__table__
     is_open = and_(devices.c.vcenter_id == vcenter_id, devices.c.valid_to.is_(None))
-    # 時計が戻っても valid_to を valid_from より前にしない（CHECK。apply_entity_states の
-    # max(started_at, verified_at) と同じ考え方）。
-    closed_at = case((devices.c.valid_from > started_at, devices.c.valid_from), else_=started_at)
+    closed_at = _close_time(started_at)
     if reset:
         await session.execute(update(devices).where(is_open).values(valid_to=closed_at))
     open_rows: dict[tuple[str, str], int] = {}
