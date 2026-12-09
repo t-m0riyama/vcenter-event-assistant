@@ -67,6 +67,12 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
   const [filterMessage, setFilterMessage] = useState('')
   const [filterComment, setFilterComment] = useState('')
   const [filterEntity, setFilterEntity] = useState('')
+  // 対象の moid の絞り込み（Issue #553）。リンクからだけ入り、欄は無い。vCenter を変えたら外す
+  const [filterEntityMoid, setFilterEntityMoid] = useState(initialLink?.entityMoid ?? '')
+  const changeVcenterId = useCallback((id: string) => {
+    setVcenterId(id)
+    setFilterEntityMoid('')
+  }, [])
   const [pageSize, setPageSize] = useState<EventsPanelPageSize>(50)
   const [page, setPage] = useState(1)
   const [exporting, setExporting] = useState(false)
@@ -84,7 +90,7 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
       hashWriter.forget()
       setLinkedRange(link); setLinkNonce((n) => n + 1); setVcenterId(link.vcenterId)
       setRangePartsState(zonedRangePartsFromUtcIsoEndpoints(link.from, link.to, timeZone))
-      setPage(1); setMinScore(link.minScore ?? DEFAULT_EVENT_LIST_MIN_SCORE); setFilterEventType(link.eventType ?? ''); setFilterSeverity(''); setFilterMessage(''); setFilterComment(''); setFilterEntity('')
+      setPage(1); setMinScore(link.minScore ?? DEFAULT_EVENT_LIST_MIN_SCORE); setFilterEventType(link.eventType ?? ''); setFilterSeverity(''); setFilterMessage(''); setFilterComment(''); setFilterEntity(''); setFilterEntityMoid(link.entityMoid ?? '')
     }
     window.addEventListener('hashchange', sync)
     return () => window.removeEventListener('hashchange', sync)
@@ -109,6 +115,7 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
     const notCopied: string[] = []
     const notes: string[] = []
     setFilterEntity(condition.entity)
+    setFilterEntityMoid('')
     if (condition.entity) {
       copied.push('対象')
       notes.push(`対象は名前に「${timelineEntityLabel(condition)}」を含むもの（似た名前も含む）`)
@@ -143,8 +150,9 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
       filterMessage,
       filterComment,
       filterEntity,
+      filterEntityMoid,
     }),
-    [vcenterId, minScore, filterEventType, filterSeverity, filterMessage, filterComment, filterEntity],
+    [vcenterId, minScore, filterEventType, filterSeverity, filterMessage, filterComment, filterEntity, filterEntityMoid],
   )
 
   /**
@@ -274,7 +282,7 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
     listError,
     fetchedAt,
     vcenterId,
-    setVcenterId,
+    setVcenterId: changeVcenterId,
     vcenters,
     timeZone,
     rows,
@@ -291,6 +299,8 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
     setFilterComment,
     filterEntity,
     setFilterEntity,
+    filterEntityMoid,
+    clearFilterEntityMoid: () => { setFilterEntityMoid(''); setPage(1) },
     pageSize,
     setPageSize,
     page,

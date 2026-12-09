@@ -39,6 +39,19 @@ import { parseAppHash } from './appHashRouting'
     expect(readCorrelationRange('events')).not.toHaveProperty('minScore')
   })
 
+  it('carries the target moid only in event links (Issue #553)', () => {
+    const range = { vcenterId: 'vc-1', from: '2026-10-02T10:00:00Z', to: '2026-10-02T11:00:00Z', minScore: '1', entityMoid: 'host-10' }
+    const hash = correlationHash('events', range)
+    expect(new URLSearchParams(hash.split('?')[1]).get('entity_moid')).toBe('host-10')
+    window.history.replaceState(null, '', hash)
+    expect(readCorrelationRange('events')).toEqual(range)
+    expect(correlationHash('logs', range)).not.toContain('entity_moid')
+    window.history.replaceState(null, '', hash.replace('#/events', '#/logs'))
+    expect(readCorrelationRange('logs')).not.toHaveProperty('entityMoid')
+    window.history.replaceState(null, '', hash.replace('entity_moid=host-10', `entity_moid=${'x'.repeat(257)}`))
+    expect(readCorrelationRange('events')).not.toHaveProperty('entityMoid')
+  })
+
   it('rejects invalid or reversed ranges', () => {
     window.history.replaceState(null, '', '#/logs?vcenter_id=vc-1&from=bad&to=bad')
     expect(readCorrelationRange('logs')).toBeNull()

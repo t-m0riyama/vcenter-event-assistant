@@ -12,6 +12,11 @@ export type EventListFilterFields = {
   readonly filterComment: string
   /** 対象名（`entity_name`）の部分一致（Issue #543）。 */
   readonly filterEntity: string
+  /**
+   * 対象の moid の完全一致（Issue #553。主な対象と関連する対象）。vCenter を 1 つ選んでいるときだけ送る
+   * （moid は vCenter の中でしか一意でない）。送ると、サーバーは期間の終わりを含まない（`[from, to)`）。
+   */
+  readonly filterEntityMoid?: string
 }
 
 export type EventListUtcRange = {
@@ -35,6 +40,8 @@ export function buildEventListSearchParams(args: {
   const { minScore, filterEventType, filterSeverity, filterMessage, filterComment, filterEntity } =
     args.filters
   if (args.filters.vcenterId) q.set('vcenter_id', args.filters.vcenterId)
+  const moid = args.filters.filterEntityMoid?.trim()
+  if (args.filters.vcenterId && moid) q.set('entity_moid', moid)
   if (minScore) q.set('min_score', minScore)
   const et = filterEventType.trim()
   if (et) q.set('event_type_contains', et)
