@@ -19,6 +19,8 @@ from vcenter_event_assistant.db.models import (
     EventEntity,
     EventRecord,
     InventoryConfigDiff,
+    InventoryDatastoreDevice,
+    InventoryStorageSyncState,
     InventorySyncRun,
     InventorySyncState,
     VCenter,
@@ -881,3 +883,359 @@ async def test_inventory_config_diff_default_to_uses_later_success(
         "from": T0.isoformat(), "to": NOW.isoformat(),
     })).json()
     assert explicit["items"] == []
+
+
+# --- PDL の照会（Issue #562 の PR D、計画書 2.4） ---------------------------------
+
+LOOKUP = "/api/inventory/storage/device-lookup"
+LOOKUP_OBJECTS = {
+    "h1": InventoryObjectData("HostSystem", "esx-1"),
+    "h2": InventoryObjectData("HostSystem", "esx-2"),
+    "vm1": InventoryObjectData("VirtualMachine", "guest-1"),
+    "vm2": InventoryObjectData("VirtualMachine", "guest-2"),
+    "ds1": InventoryObjectData("Datastore", "inventory-ds1"),
+    "ds2": InventoryObjectData("Datastore", "inventory-ds2"),
+}
+LOOKUP_RELATIONS = {
+    ("vm_host", "vm1", "h1"),
+    ("vm_host", "vm2", "h2"),
+    ("vm_datastore", "vm1", "ds1"),
+    ("vm_datastore", "vm2", "ds1"),
+    ("vm_datastore", "vm2", "ds2"),
+}
+
+
+def mapping(vc, ds, element, valid_from=T0, valid_to=None, *, name=None):
+    return InventoryDatastoreDevice(
+        vcenter_id=vc, datastore_moid=ds, datastore_name=name, device_element=element,
+        disk_name=element.rsplit("/", 1)[-1], valid_from=valid_from, valid_to=valid_to,
+        observed_at=valid_to or NOW,
+    )
+
+
+async def lookup_center(
+    session, *rows, mapping_since=T0, inventory_at=T0, mapping_success=NOW, objects=LOOKUP_OBJECTS,
+):
+    vc = await add_center(session, f"lookup-{uuid4().hex[:8]}")
+    if inventory_at is not None:
+        await observe(session, vc, inventory_at, objects, LOOKUP_RELATIONS)
+    if mapping_since is not None:
+        session.add(InventoryStorageSyncState(
+            vcenter_id=vc, mapping_first_success_at=mapping_since, mapping_last_success_at=mapping_success,
+        ))
+    session.add_all([row(vc) for row in rows])
+    await session.flush()
+    return vc
+
+
+async def lookup(client, vc, device_id, at, **params):
+    return await client.get(LOOKUP, params={
+        "vcenter_id": str(vc), "device_id": device_id, "at": at.isoformat(), **params,
+    })
+
+
+def lookup_body(response):
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def datastore_moids(body):
+    return [(item["moid"], item["scope"]) for item in body["datastores"]]
+
+
+def vm_moids(body):
+    return [item["moid"] for item in body["vms"]["items"]]
+
+
+async def test_device_lookup_shared_device(inventory_client, inventory_session):
+    vc = await lookup_center(
+        inventory_session, lambda vc: mapping(vc, "ds1", "naa.600a", name="stored-ds1"),
+    )
+    # 大文字と小文字・末尾の区画の番号は、保存と同じ規則でならす。
+    body = lookup_body(await lookup(inventory_client, vc, "NAA.600A:1", T1))
+    assert body["device_id"] == "naa.600a"
+    assert body["datastore_status"] == "ok"
+    assert len(body["datastores"]) == 1
+    item = body["datastores"][0]
+    assert {k: item[k] for k in ("moid", "name", "scope", "valid_to")} == {
+        "moid": "ds1", "name": "stored-ds1", "scope": "shared", "valid_to": None,
+    }
+    assert utc_field(item, "valid_from") == T0
+    assert utc_field(body, "datastores_recorded_since") == T0
+    assert body["vm_status"] == "ok"
+    assert utc_field(body, "vms_recorded_since") == T0
+    assert vm_moids(body) == ["vm1", "vm2"]
+    assert body["vms"]["items"][0] == {"moid": "vm1", "name": "guest-1"}
+    assert body["vms"]["total"] == 2
+
+
+async def test_device_lookup_name_falls_back_to_inventory(inventory_client, inventory_session):
+    vc = await lookup_center(inventory_session, lambda vc: mapping(vc, "ds2", "naa.600a"))
+    body = lookup_body(await lookup(inventory_client, vc, "naa.600a", T1))
+    assert body["datastores"][0]["name"] == "inventory-ds2"
+
+
+async def test_device_lookup_time_boundaries(inventory_client, inventory_session):
+    vc = await lookup_center(
+        inventory_session, lambda vc: mapping(vc, "ds1", "naa.600a", T1, T2),
+    )
+    assert lookup_body(await lookup(inventory_client, vc, "naa.600a", T1))["datastore_status"] == "ok"
+    for at in (T1 - timedelta(seconds=1), T2):
+        body = lookup_body(await lookup(inventory_client, vc, "naa.600a", at))
+        assert body["datastore_status"] == "unknown_device", at
+        assert body["datastores"] == []
+        # データストアが分からなくても、VM の記録の状態は時点で決める（VM は空）。
+        assert body["vm_status"] == "ok"
+        assert body["vms"] == {"total": 0, "items": []}
+
+
+async def test_device_lookup_not_recorded_before_mapping_started(inventory_client, inventory_session):
+    vc = await lookup_center(
+        inventory_session, lambda vc: mapping(vc, "ds1", "naa.600a", T0), mapping_since=T1,
+    )
+    body = lookup_body(await lookup(inventory_client, vc, "naa.600a", T1 - timedelta(seconds=1)))
+    assert body["datastore_status"] == "not_recorded"
+    assert body["datastores"] == []
+    assert utc_field(body, "datastores_recorded_since") == T1
+
+
+async def test_device_lookup_not_recorded_without_mapping_success(inventory_client, inventory_session):
+    # 対応のジョブが一度も成功していない（状態の行が無い・最初の成功が空）。
+    vc = await lookup_center(inventory_session, mapping_since=None)
+    body = lookup_body(await lookup(inventory_client, vc, "naa.600a", T1))
+    assert body["datastore_status"] == "not_recorded"
+    assert body["datastores_recorded_since"] is None
+    other = await lookup_center(inventory_session, mapping_since=None)
+    inventory_session.add(InventoryStorageSyncState(vcenter_id=other))
+    await inventory_session.flush()
+    body = lookup_body(await lookup(inventory_client, other, "naa.600a", T1))
+    assert body["datastore_status"] == "not_recorded"
+
+
+async def test_device_lookup_not_recorded_past_mapping_retention(
+    inventory_client, inventory_session, inventory_settings,
+):
+    # 閉じた対応は保持期間で消えるため、その前の時点は「対応が無い」と言えない。
+    inventory_settings.storage_mapping_retention_days = 30
+    old = NOW - timedelta(days=40)
+    vc = await lookup_center(inventory_session, mapping_since=old)
+    body = lookup_body(await lookup(inventory_client, vc, "naa.600a", NOW - timedelta(days=31)))
+    assert body["datastore_status"] == "not_recorded"
+    since = utc_field(body, "datastores_recorded_since")
+    assert NOW - timedelta(days=30) <= since <= utcnow() - timedelta(days=30)
+
+
+async def test_device_lookup_datastore_ok_but_vms_not_recorded(inventory_client, inventory_session):
+    # 関係の同期の最初の成功より前の時点では、データストアは分かっても VM は分からない。
+    vc = await lookup_center(
+        inventory_session, lambda vc: mapping(vc, "ds1", "naa.600a", T0), inventory_at=T2,
+    )
+    body = lookup_body(await lookup(inventory_client, vc, "naa.600a", T1))
+    assert body["datastore_status"] == "ok"
+    assert body["vm_status"] == "not_recorded"
+    assert utc_field(body, "vms_recorded_since") == T2
+    assert body["vms"] == {"total": 0, "items": []}
+
+
+async def test_device_lookup_vms_not_recorded_past_event_retention(
+    inventory_client, inventory_session, inventory_settings,
+):
+    inventory_settings.event_retention_days = 7
+    old = NOW - timedelta(days=10)
+    vc = await lookup_center(
+        inventory_session, lambda vc: mapping(vc, "ds1", "naa.600a", old),
+        mapping_since=old, inventory_at=old,
+    )
+    body = lookup_body(await lookup(inventory_client, vc, "naa.600a", NOW - timedelta(days=8)))
+    assert body["datastore_status"] == "ok"
+    assert body["vm_status"] == "not_recorded"
+
+
+async def test_device_lookup_local_device_needs_host(inventory_client, inventory_session):
+    vc = await lookup_center(
+        inventory_session, lambda vc: mapping(vc, "ds1", "h1/mpx.vmhba0:c0:t0:l0"),
+    )
+    # mpx の L0 は区画の番号ではないので外さない。
+    with_host = lookup_body(await lookup(
+        inventory_client, vc, "mpx.vmhba0:C0:T0:L0", T1, host_moid="h1",
+    ))
+    assert with_host["datastore_status"] == "ok"
+    assert datastore_moids(with_host) == [("ds1", "local")]
+    without = lookup_body(await lookup(inventory_client, vc, "mpx.vmhba0:C0:T0:L0", T1))
+    assert without["datastore_status"] == "host_required"
+    assert without["datastores"] == [] and without["vms"]["items"] == []
+    other_host = lookup_body(await lookup(
+        inventory_client, vc, "mpx.vmhba0:C0:T0:L0", T1, host_moid="h2",
+    ))
+    assert other_host["datastore_status"] == "unknown_device"
+
+
+async def test_device_lookup_naa_stored_as_local(inventory_client, inventory_session):
+    # 接頭辞が naa. でも、VmfsVolume.local が真ならホストで修飾して保存している（計画書 2.2）。
+    vc = await lookup_center(inventory_session, lambda vc: mapping(vc, "ds2", "h2/naa.10ca1"))
+    body = lookup_body(await lookup(inventory_client, vc, "naa.10CA1", T1, host_moid="h2"))
+    assert datastore_moids(body) == [("ds2", "local")]
+    assert vm_moids(body) == ["vm2"]
+    without = lookup_body(await lookup(inventory_client, vc, "naa.10ca1", T1))
+    assert without["datastore_status"] == "host_required"
+
+
+async def test_device_lookup_host_required_only_when_open_at_time(inventory_client, inventory_session):
+    vc = await lookup_center(
+        inventory_session, lambda vc: mapping(vc, "ds1", "h1/naa.10ca1", T0, T1),
+    )
+    body = lookup_body(await lookup(inventory_client, vc, "naa.10ca1", T2))
+    assert body["datastore_status"] == "unknown_device"
+
+
+async def test_device_lookup_suffix_search_escapes_wildcards(inventory_client, inventory_session):
+    # t10. の ID は「_」を含む。LIKE の 1 文字の任意に当たってはいけない。
+    vc = await lookup_center(inventory_session, lambda vc: mapping(vc, "ds1", "h1/t10.ataxb"))
+    body = lookup_body(await lookup(inventory_client, vc, "t10.ATA_B", T1))
+    assert body["datastore_status"] == "unknown_device"
+    exact = await lookup_center(inventory_session, lambda vc: mapping(vc, "ds1", "h1/t10.ata_b"))
+    body = lookup_body(await lookup(inventory_client, exact, "t10.ATA_B", T1))
+    assert body["datastore_status"] == "host_required"
+
+
+async def test_device_lookup_narrows_vms_by_host(inventory_client, inventory_session):
+    vc = await lookup_center(inventory_session, lambda vc: mapping(vc, "ds1", "naa.600a"))
+    assert vm_moids(lookup_body(await lookup(inventory_client, vc, "naa.600a", T1))) == ["vm1", "vm2"]
+    body = lookup_body(await lookup(inventory_client, vc, "naa.600a", T1, host_moid="h1"))
+    assert body["host_moid"] == "h1"
+    assert datastore_moids(body) == [("ds1", "shared")]
+    assert vm_moids(body) == ["vm1"]
+
+
+async def test_device_lookup_vm_limit(inventory_client, inventory_session, monkeypatch):
+    from vcenter_event_assistant.services import storage_mapping
+
+    monkeypatch.setattr(storage_mapping, "LOOKUP_VM_LIMIT", 1)
+    vc = await lookup_center(inventory_session, lambda vc: mapping(vc, "ds1", "naa.600a"))
+    body = lookup_body(await lookup(inventory_client, vc, "naa.600a", T1))
+    assert body["vms"] == {"total": 2, "items": [{"moid": "vm1", "name": "guest-1"}]}
+
+
+async def test_device_lookup_does_not_cross_vcenters(inventory_client, inventory_session):
+    vc = await lookup_center(inventory_session)
+    await lookup_center(
+        inventory_session,
+        lambda other: mapping(other, "ds1", "naa.600a"),
+        lambda other: mapping(other, "ds1", "h1/mpx.vmhba0:c0:t0:l0"),
+    )
+    assert lookup_body(await lookup(inventory_client, vc, "naa.600a", T1))["datastore_status"] == "unknown_device"
+    body = lookup_body(await lookup(inventory_client, vc, "mpx.vmhba0:C0:T0:L0", T1))
+    assert body["datastore_status"] == "unknown_device"
+
+
+async def test_device_lookup_both_candidates_hit(inventory_client, inventory_session, caplog):
+    vc = await lookup_center(
+        inventory_session,
+        lambda vc: mapping(vc, "ds1", "naa.d0b1e"),
+        lambda vc: mapping(vc, "ds2", "h1/naa.d0b1e"),
+    )
+    with caplog.at_level("WARNING"):
+        body = lookup_body(await lookup(inventory_client, vc, "naa.d0b1e", T1, host_moid="h1"))
+    assert body["datastore_status"] == "ok"
+    assert sorted(datastore_moids(body)) == [("ds1", "shared"), ("ds2", "local")]
+    messages = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert messages and all("d0b1e" not in m and "inventory-ds" not in m for m in messages)
+
+
+async def test_device_lookup_validation(inventory_client, inventory_session):
+    vc = await add_center(inventory_session)
+    assert (await lookup(inventory_client, uuid4(), "naa.600a", T1)).status_code == 404
+    base = {"vcenter_id": str(vc), "device_id": "naa.600a", "at": T1.isoformat()}
+    for missing in base:
+        params = {k: v for k, v in base.items() if k != missing}
+        assert (await inventory_client.get(LOOKUP, params=params)).status_code == 422, missing
+    for params in (
+        {"device_id": ""}, {"device_id": "x" * 1025}, {"host_moid": ""}, {"host_moid": "h" * 257},
+        # 検知と同じデバイス ID の形（DEVICE_ID_PATTERN）だけを受け付ける。「/」で別のホストの行に届かない。
+        {"device_id": "h1/naa.600a"}, {"device_id": "naa.600a\x00"}, {"device_id": "x" * 129},
+        {"device_id": "naa.600a%"}, {"device_id": "naa.600a\\"}, {"host_moid": "a/b"},
+    ):
+        assert (await inventory_client.get(LOOKUP, params={**base, **params})).status_code == 422, params
+
+
+async def test_device_lookup_qualified_device_id_cannot_reach_other_host(inventory_client, inventory_session):
+    vc = await lookup_center(inventory_session, lambda vc: mapping(vc, "ds1", "h9/naa.10ca1"))
+    for params in ({}, {"host_moid": "h1"}):
+        response = await lookup(inventory_client, vc, "h9/naa.10ca1", T1, **params)
+        assert response.status_code == 422, params
+
+
+async def test_device_lookup_service_rejects_malformed_ids(inventory_session, inventory_settings):
+    from vcenter_event_assistant.services.storage_mapping import lookup_storage_device
+
+    vc = await lookup_center(inventory_session, lambda vc: mapping(vc, "ds1", "h9/naa.10ca1"))
+    for device_id, host_moid in (("h9/naa.10ca1", None), ("naa.10ca1", "a/b"), ("x" * 129, None)):
+        with pytest.raises(ValueError):
+            await lookup_storage_device(
+                inventory_session, inventory_settings, vcenter_id=vc, device_id=device_id, at=T1,
+                host_moid=host_moid,
+            )
+
+
+async def test_device_lookup_accepts_long_t10_id(inventory_client, inventory_session):
+    # 実機のローカルの LUN は t10. だった（計画書 1.5）。下線と製品名を含む形が通ること。
+    device = "t10.ATA_____Samsung_SSD_860_EVO_500GB_______________S3Z1NB0K123456X_____"
+    vc = await lookup_center(inventory_session, lambda vc: mapping(vc, "ds1", f"h1/{device.lower()}"))
+    body = lookup_body(await lookup(inventory_client, vc, device, T1, host_moid="h1"))
+    assert datastore_moids(body) == [("ds1", "local")]
+
+
+async def test_device_lookup_vm_order_matches_impact(inventory_client, inventory_session, monkeypatch):
+    from vcenter_event_assistant.services import storage_mapping
+
+    monkeypatch.setattr(storage_mapping, "LOOKUP_VM_LIMIT", 1)
+    objects = {
+        **LOOKUP_OBJECTS,
+        "vm1": InventoryObjectData("VirtualMachine", "Zeta"),
+        "vm2": InventoryObjectData("VirtualMachine", "alpha"),
+    }
+    vc = await lookup_center(inventory_session, lambda vc: mapping(vc, "ds1", "naa.600a"), objects=objects)
+    body = lookup_body(await lookup(inventory_client, vc, "naa.600a", T1))
+    assert body["vms"] == {"total": 2, "items": [{"moid": "vm2", "name": "alpha"}]}
+
+
+async def test_device_lookup_stale_when_mapping_job_stopped(
+    inventory_client, inventory_session, inventory_settings,
+):
+    inventory_settings.storage_mapping_interval_seconds = 3600
+    vc = await lookup_center(
+        inventory_session, lambda vc: mapping(vc, "ds1", "naa.600a"), mapping_success=T0,
+    )
+    within = lookup_body(await lookup(inventory_client, vc, "naa.600a", T0 + timedelta(hours=2)))
+    assert within["datastore_status"] == "ok"
+    assert utc_field(within, "datastores_last_success_at") == T0
+    late = T0 + timedelta(hours=2, seconds=1)
+    body = lookup_body(await lookup(inventory_client, vc, "naa.600a", late))
+    # 開いた行は返すが、確かでないと分かる状態にする。
+    assert body["datastore_status"] == "stale"
+    assert datastore_moids(body) == [("ds1", "shared")]
+    unknown = lookup_body(await lookup(inventory_client, vc, "naa.dead", late))
+    assert unknown["datastore_status"] == "stale"
+    assert unknown["datastores"] == []
+    never = await lookup_center(inventory_session, mapping_success=None)
+    assert lookup_body(await lookup(inventory_client, never, "naa.600a", T1))["datastore_status"] == "stale"
+
+
+async def test_device_lookup_vms_stale_when_relations_not_observed(
+    inventory_client, inventory_session, inventory_settings,
+):
+    # 影響範囲と同じ基準: 直前の関係の観測から同期の間隔の 2 倍を超えたら stale。
+    inventory_settings.inventory_sync_interval_seconds = 600
+    vc = await lookup_center(inventory_session, lambda vc: mapping(vc, "ds1", "naa.600a"))
+    body = lookup_body(await lookup(inventory_client, vc, "naa.600a", T0 + timedelta(seconds=1201)))
+    assert body["vm_status"] == "stale"
+    assert vm_moids(body) == ["vm1", "vm2"]
+    ok = lookup_body(await lookup(inventory_client, vc, "naa.600a", T0 + timedelta(seconds=1200)))
+    assert ok["vm_status"] == "ok"
+
+
+async def test_device_lookup_permissions(viewer_client, anon_client):
+    async with session_scope() as session:
+        vc = await add_center(session)
+    assert (await lookup(viewer_client, vc, "naa.600a", T1)).status_code == 200
+    assert (await lookup(anon_client, vc, "naa.600a", T1)).status_code == 401
