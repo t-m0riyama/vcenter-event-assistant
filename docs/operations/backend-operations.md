@@ -937,7 +937,7 @@ ESXi では診断用アカウントに Administrator ロールと Shell Access �
   - `log_records` の vCenter 付きの式の索引: PostgreSQL 16 で 605 万行 5.9 秒、SQLite で 30 万行 2.9 秒
   - `metric_samples` の vCenter・指標・時刻・値・moid・名前の索引（SQLite だけ）: SQLite で 243 万行 25〜34 秒
 - `c572e1a7d0b4`（`event_entities` の関連する対象の部分索引、Issue #572）: SQLite で 30 万行 0.4〜0.6 秒。PostgreSQL は未計測
-- `g562a1b2c3d4`（`inventory_entity_states` と `inventory_entity_state_changes` の要素の索引、Issue #562 の PR F1a）: SQLite でそれぞれ 12.8 万行 0.11 秒と 0.14 秒。PostgreSQL は未計測。どちらの表も、すべての状態のキー（VM・ホストの状態とマウント）の行が対象で、今の値の行はマウントが最も多い（データストア 2,000 × ホスト 64 で約 13 万行）。PostgreSQL では `CONCURRENTLY` を使わない通常の作成で、作成中はその表への書き込みが待つが、マイグレーションは起動時にジョブより先に流れるので、待つのは起動だけである
+- `g562a1b2c3d4`（`inventory_entity_states` と `inventory_entity_state_changes` の要素の索引、Issue #562 の PR F1a）: SQLite でそれぞれ 12.8 万行 0.11 秒と 0.14 秒。PostgreSQL は未計測。どちらの表も、すべての状態のキー（VM・ホストの状態とマウント）の行が対象で、今の値の行はマウントが最も多い（データストア 2,000 × ホスト 64 で約 13 万行）。PostgreSQL では `CONCURRENTLY` を使わない通常の作成で、作成中はその表への書き込みが待つが、マイグレーションは起動時にジョブより先に流れるので、待つのは起動だけである。ただし、古い版のプロセスを動かしたまま新しい版に入れ替える配置では、索引の作成中は古い版の書き込み（状態とマウントの記録）が待つ
 
 `b1c2d3e4f5a6`（ログの型の列・索引と台帳）を開発機で計測した。SQLite は 100 の出どころを持つログを使用した。PostgreSQL 16 は Docker 上で、605 万行（`log_records` 4.2 GB）を使用した。
 
