@@ -18,10 +18,10 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from threading import Thread
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
-from sqlalchemy import and_, case, func, insert, or_, select, update
+from sqlalchemy import and_, case, func, insert, literal, or_, select, union_all, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.api.schemas.inventory import (
@@ -31,6 +31,13 @@ from vcenter_event_assistant.api.schemas.inventory import (
     DeviceLookupVm,
     DeviceLookupVms,
     DeviceVmStatus,
+    ImpactLunStatus,
+    InventoryChange,
+    InventoryChanges,
+    InventoryImpactLun,
+    InventoryImpactLuns,
+    InventoryImpactResponse,
+    InventoryTarget,
 )
 from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
 from vcenter_event_assistant.collectors.storage_mapping import (
@@ -481,6 +488,25 @@ def valid_lookup_host_moid(host_moid: str) -> bool:
     return "/" not in host_moid
 
 
+def mapping_recorded_since(
+    mapping_first: datetime | None, settings: Settings, now: datetime
+) -> datetime | None:
+    """対応の記録の始まり。対応のジョブの最初の成功と、対応の保持期間の始まりの遅いほう。
+
+    閉じた対応は ``storage_mapping_retention_days`` で消えるため、その前の時点の対応は分からない。
+    PDL の照会と影響範囲の LUN のグループで共通。
+    """
+    if mapping_first is None:
+        return None
+    return max(as_utc(mapping_first), now - timedelta(days=settings.storage_mapping_retention_days))
+
+
+def mapping_stale(settings: Settings, at: datetime, mapping_last_at: datetime | None) -> bool:
+    """``at`` が対応のジョブの最後の成功＋間隔の 2 倍より後か（ジョブが止まっている・失敗し続けている）。"""
+    stale_after = timedelta(seconds=2 * settings.storage_mapping_interval_seconds)
+    return mapping_last_at is None or at > mapping_last_at + stale_after
+
+
 def _open_at(at: datetime) -> Any:
     devices = InventoryDatastoreDevice
     return and_(devices.valid_from <= at, or_(devices.valid_to.is_(None), devices.valid_to > at))
@@ -615,11 +641,7 @@ async def lookup_storage_device(
     now = utcnow()
     at = as_utc(at)
     device = lookup_device_id(device_id)
-    datastores_since = (
-        max(as_utc(mapping_first), now - timedelta(days=settings.storage_mapping_retention_days))
-        if mapping_first is not None
-        else None
-    )
+    datastores_since = mapping_recorded_since(mapping_first, settings, now)
     vms_since = relations_recorded_since(relations_first, settings, now)
     candidates = {_fit_element(device): "shared"}
     if host_moid is not None:
@@ -644,10 +666,7 @@ async def lookup_storage_device(
             datastore_status = "host_required"
         else:
             datastore_status = "unknown_device"
-        stale_after = timedelta(seconds=2 * settings.storage_mapping_interval_seconds)
-        if datastore_status in ("ok", "unknown_device") and (
-            mapping_last_at is None or at > mapping_last_at + stale_after
-        ):
+        if datastore_status in ("ok", "unknown_device") and mapping_stale(settings, at, mapping_last_at):
             # ジョブが止まっている・失敗し続けている。対応が無いとも、変わっていないとも言えない。
             datastore_status = "stale"
 
@@ -676,3 +695,211 @@ async def lookup_storage_device(
         vms_recorded_since=vms_since,
         vms=vms,
     )
+
+
+# --- 影響範囲の LUN のグループ（PR G、計画書 2.7） ------------------------------------
+
+# LUN のグループの件数の上限と、LUN の変化を合わせた後の変化の一覧の上限（影響範囲のほかのグループ・
+# 変化と同じ 200）。total は上限で切る前の数。
+IMPACT_LUN_LIMIT = 200
+LUN_CHANGE_KIND = "datastore_lun"
+# 起点からデータストアをたどる関係。データストアが起点なら、そのデータストア自身。
+_LUN_DATASTORE_STEPS: dict[str, tuple[str, Literal["parent"]]] = {
+    "HostSystem": ("host_datastore", "parent"),
+    "VirtualMachine": ("vm_datastore", "parent"),
+}
+_LUN_TARGET_TYPES = frozenset({"Datastore", *_LUN_DATASTORE_STEPS})
+# 影響範囲のほかのグループを読む状態と同じ。
+_LUN_READABLE = frozenset({"ok", "stale", "absent_at_time"})
+
+
+def _split_element(element: str) -> tuple[str, str | None]:
+    """要素をデバイス ID と（ローカルなら）ホストの moid に分ける。"""
+    host, separator, device = element.partition("/")
+    return (device, host) if separator else (element, None)
+
+
+def _byte_collation(session: AsyncSession) -> str:
+    """DB の既定の照合順序によらず、要素の文字列の順で上限を適用する照合順序。"""
+    return "C" if session.get_bind().dialect.name == "postgresql" else "BINARY"
+
+
+async def _impact_lun_rows(
+    session: AsyncSession, vcenter_id: UUID, moid: str, entity_type: str, at: datetime
+) -> tuple[list[str], int]:
+    devices = InventoryDatastoreDevice
+    conditions: list[Any] = [devices.vcenter_id == vcenter_id, _open_at(at)]
+    if entity_type == "Datastore":
+        # どのホストのローカルのデバイスも、そのデータストアの LUN として出す。
+        conditions.append(devices.datastore_moid == moid)
+    else:
+        datastores = related_moids(vcenter_id, at, moid, _LUN_DATASTORE_STEPS[entity_type])
+        conditions.append(devices.datastore_moid.in_(datastores))
+        if entity_type == "HostSystem":
+            hosts = [moid]
+        else:
+            # VM はその時点で動いていたホストのローカルだけ（PDL の照会の 8 章の 7 と同じ考え方）。
+            hosts = list(await session.scalars(related_moids(vcenter_id, at, moid, ("vm_host", "parent"))))
+        # ほかのホストのローカル（「別のホストの moid/…」）は入れない。前方一致は「moid/」までで区切り、
+        # moid の「_」「%」がワイルドカードに当たらないようエスケープする。
+        local = [
+            devices.device_element.startswith(f"{host}/", autoescape=True)
+            for host in hosts
+            if valid_lookup_host_moid(host)
+        ]
+        conditions.append(or_(~devices.device_element.contains("/"), *local))
+    elements = select(devices.device_element.label("element")).where(*conditions).distinct().subquery()
+    rows = (
+        await session.execute(
+            select(elements.c.element, func.count().over())
+            .order_by(elements.c.element.collate(_byte_collation(session)))
+            .limit(IMPACT_LUN_LIMIT)
+        )
+    ).all()
+    return [element for element, _ in rows], (rows[0][1] if rows else 0)
+
+
+async def _impact_lun_changes(
+    session: AsyncSession, vcenter_id: UUID, moid: str, start: datetime, end: datetime
+) -> tuple[list[tuple[str, datetime, bool]], int]:
+    devices = InventoryDatastoreDevice
+    rows_of = select(devices.id, devices.device_element.label("element")).where(
+        devices.vcenter_id == vcenter_id, devices.datastore_moid == moid
+    )
+    changes = union_all(
+        rows_of.add_columns(devices.valid_from.label("at"), literal(True).label("opened")).where(
+            devices.valid_from > start, devices.valid_from <= end
+        ),
+        rows_of.add_columns(devices.valid_to.label("at"), literal(False).label("opened")).where(
+            devices.valid_to > start, devices.valid_to <= end
+        ),
+    ).subquery()
+    rows = (
+        await session.execute(
+            select(changes.c.element, changes.c.at, changes.c.opened, func.count().over())
+            # 関係の変化と同じ並べ方（時刻・行・開始を先に）。
+            .order_by(changes.c.at, changes.c.id, changes.c.opened.desc())
+            .limit(IMPACT_LUN_LIMIT)
+        )
+    ).all()
+    return [(element, as_utc(at), bool(opened)) for element, at, opened, _ in rows], (
+        rows[0][3] if rows else 0
+    )
+
+
+async def _host_names(session: AsyncSession, vcenter_id: UUID, hosts: set[str]) -> dict[str, str]:
+    if not hosts:
+        return {}
+    rows = await session.execute(
+        select(InventoryObject.moid, InventoryObject.name).where(
+            InventoryObject.vcenter_id == vcenter_id, InventoryObject.moid.in_(sorted(hosts))
+        )
+    )
+    return {host: name for host, name in rows if name}
+
+
+async def add_impact_luns(
+    session: AsyncSession,
+    settings: Settings,
+    impact: InventoryImpactResponse,
+    *,
+    vcenter_id: UUID,
+    from_time: datetime | None,
+    to_time: datetime | None,
+) -> None:
+    """影響範囲の応答に LUN のグループ（``luns``）を足し、データストアが起点なら LUN の変化を合わせる。
+
+    影響範囲の API のルートだけが呼ぶ（対応の表を読むのはこのモジュールに限り、LLM と調査資料の出力に
+    つながる影響範囲の本体からは読まない）。
+
+    - データストア・ホスト・VM が起点で、影響範囲がほかのグループを読む状態のときだけ足す。時点は応答の
+      ``at``（影響範囲が切り詰めた後の時刻）を使う。
+    - 記録の始まりは、影響範囲の記録の始まりと対応の記録の始まりの遅いほう（2.7 の G2）。その前なら
+      ``not_recorded``。対応のジョブの最後の成功から間隔の 2 倍を超えたら ``stale``（行は返す）。
+    - ホストが起点なら、共有の要素とそのホストのローカルの要素だけ。VM が起点なら、その時点の VM のホストの
+      ローカルの要素だけ。データストアが起点なら、どのホストのローカルの要素も入れる。
+    - 変化（``changes``）は、期間を渡し、データストアが起点のときだけ、対応の行の開始と終了を種類
+      ``datastore_lun`` で時刻の順に合わせ、上限で切る。total は合わせた数。
+    """
+    entity_type = impact.target.entity_type
+    if impact.status not in _LUN_READABLE or entity_type not in _LUN_TARGET_TYPES:
+        return
+    moid, at = impact.target.moid, impact.at
+    state = (
+        await session.execute(
+            select(
+                InventoryStorageSyncState.mapping_first_success_at,
+                InventoryStorageSyncState.mapping_last_success_at,
+            ).where(InventoryStorageSyncState.vcenter_id == vcenter_id)
+        )
+    ).one_or_none()
+    mapping_first, mapping_last = state if state is not None else (None, None)
+    mapping_last_at = as_utc(mapping_last) if mapping_last is not None else None
+    mapping_since = mapping_recorded_since(mapping_first, settings, utcnow())
+    since = (
+        max(mapping_since, impact.recorded_since)
+        if mapping_since is not None and impact.recorded_since is not None
+        else None
+    )
+
+    elements: list[str] = []
+    total = 0
+    status: ImpactLunStatus
+    if since is None or at < since:
+        status = "not_recorded"
+    else:
+        status = "stale" if mapping_stale(settings, at, mapping_last_at) else "ok"
+        elements, total = await _impact_lun_rows(session, vcenter_id, moid, entity_type, at)
+
+    lun_changes: list[tuple[str, datetime, bool]] = []
+    change_total = 0
+    if (
+        impact.changes is not None
+        and entity_type == "Datastore"
+        and since is not None
+        and from_time is not None
+        and to_time is not None
+    ):
+        start = max(from_time, since)
+        if start < to_time:
+            lun_changes, change_total = await _impact_lun_changes(session, vcenter_id, moid, start, to_time)
+
+    split = {element: _split_element(element) for element in [*elements, *(c[0] for c in lun_changes)]}
+    names = await _host_names(session, vcenter_id, {host for _, host in split.values() if host is not None})
+
+    def host_name(host: str | None) -> str | None:
+        return None if host is None else names.get(host, host)
+
+    impact.luns = InventoryImpactLuns(
+        status=status,
+        recorded_since=since,
+        last_success_at=mapping_last_at,
+        items=[
+            InventoryImpactLun(
+                element=element,
+                device_id=split[element][0],
+                host_moid=split[element][1],
+                host_name=host_name(split[element][1]),
+            )
+            for element in elements
+        ],
+        total=total,
+    )
+    if impact.changes is not None and change_total:
+        added = []
+        for element, changed_at, opened in lun_changes:
+            device, host = split[element]
+            label = device if host is None else f"{device}（{host_name(host)}）"
+            added.append(
+                InventoryChange(
+                    kind=LUN_CHANGE_KIND,
+                    other=InventoryTarget(moid=element, entity_type="StorageDevice", name=label),
+                    at=changed_at,
+                    action="opened" if opened else "closed",
+                )
+            )
+        # どちらも時刻の順の先頭なので、合わせて並べ直してから切れば先頭の上限件になる。同じ時刻は関係を先に。
+        merged = sorted([*impact.changes.items, *added], key=lambda change: change.at)
+        impact.changes = InventoryChanges(
+            items=merged[:IMPACT_LUN_LIMIT], total=impact.changes.total + change_total
+        )
