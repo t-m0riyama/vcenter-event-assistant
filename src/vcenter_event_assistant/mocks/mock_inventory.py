@@ -14,6 +14,12 @@ from vcenter_event_assistant.collectors.inventory_config import (
     ConfigObservation,
     select_vm_details,
 )
+from vcenter_event_assistant.collectors.storage_mounts import (
+    MountDatastore,
+    MountHost,
+    StorageMountRead,
+)
+from vcenter_event_assistant.collectors.storage_paths import MountReading
 from vcenter_event_assistant.mocks.mock_collectors import MOCK_HOST_MOID, MOCK_VM_MOID
 from vcenter_event_assistant.services.entity_state import (
     VCENTER_ENTITY_TYPE,
@@ -451,5 +457,48 @@ def mock_entity_states(
         if obj.entity_type == "HostSystem"
     ]
     result.entities[VCENTER_MOID] = mock_vcenter_entity(hosts, vcenter_name, license_anchor=license_anchor)
+    result.observed_at = utcnow()
+    return result
+
+
+def mock_storage_mounts(now: datetime, *, vcenter_name: str = "") -> StorageMountRead:
+    """関係のモックと同じホストとデータストアの、ホストごとのマウントの状態（Issue #562 の PR E1）。
+
+    すべてのホストがすべてのデータストアをマウントする（関係のモックの host_datastore と同じ）。
+    1 つ目のデータストアは VMFS、2 つ目は NFS。通常は 30 分ごとに、2 台目のホストの NFS の
+    マウントが届かなくなる（APD の始まり。変化の行が入る）。スクリーンショット用の値は時刻で変えない。
+    """
+    started_at = utcnow()
+    screenshot = vcenter_name == SCREENSHOT_VCENTER_NAME
+    hosts = SCREENSHOT_HOSTS if screenshot else _HOSTS
+    datastores = (SCREENSHOT_DATASTORE, _DATASTORES[1]) if screenshot else _DATASTORES
+    odd_slot = (int(now.timestamp()) // MOCK_INVENTORY_SLOT_SECONDS) % 2 == 1
+    result = StorageMountRead(
+        MOCK_INSTANCE_UUID,
+        started_at,
+        started_at,
+        hosts={moid: MountHost(name, "connected") for moid, name in hosts},
+    )
+    for index, (ds, _) in enumerate(datastores):
+        nfs = index == 1
+        mounts = []
+        for host_index, (host, _) in enumerate(hosts):
+            down = nfs and host_index == 1 and odd_slot and not screenshot
+            mounts.append(
+                MountReading(
+                    host=host,
+                    info=True,
+                    mounted=True,
+                    accessible=not down,
+                    inaccessible_reason="AllPathsDown_Start" if down else None,
+                    access_mode="readWrite",
+                    mount_failed_reason=None,
+                    vmknic_name=nfs,
+                    # 検証用の実機と同じく、NFS でも届いている間は偽（計画書 1.5）。
+                    vmknic_active=False if nfs else None,
+                    tcp_connections=1 if nfs else None,
+                )
+            )
+        result.datastores[ds] = MountDatastore("NFS" if nfs else "VMFS", True, True, mounts)
     result.observed_at = utcnow()
     return result

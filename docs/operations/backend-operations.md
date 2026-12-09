@@ -39,6 +39,7 @@
 - `poll_events`（イベント収集）
 - `poll_perf`（メトリクス収集）
 - `inventory_sync`（インベントリの関係を収集。`INVENTORY_SYNC_ENABLED=true` のときに登録）
+- `storage_mount_sync`（ホストごとのデータストアのマウントの状態を記録、既定 300 秒ごと。`INVENTORY_SYNC_ENABLED=true` かつ `STORAGE_MOUNT_ENABLED=true` のときに登録。[マウントの状態の記録](#ホストごとのデータストアのマウントの状態の記録)）
 - `evaluate_alerts`（アラート評価）
 - `log_pattern_backfill`（ログの型の埋め戻しと追いつき、5 分ごと。1 回で最大 50,000 行）
 - `purge_metrics`（古いログ・型の台帳など、保持期限を超えたデータの削除。既定は 6 時間ごと）
@@ -492,6 +493,42 @@ vCenter を順に収集するため、1 回のジョブの読み取り待ち時�
 - **失敗の記録:** 状態の失敗は `state_last_failure_at`・`state_last_error` だけに残る。関係の読み取り自体が失敗した回（接続の失敗など）は、状態も読めていないので同じ文言を状態の列にも残す。状態の失敗は、関係と構成の保存（記録）を変えない。読み取りが 0 件だったのに、同じ回の関係の読み取りで VM かホストが見えていた場合は、今の値を消さないように失敗（「状態の読み取り結果を受け取れませんでした。」）として扱う。一部の VM・ホストだけが状態の応答に無かった場合（関係と状態は別の要求なので、その間に増減した対象など）は、行を消さずに前の値を持ち越し、件数を警告に残す。ホストの接続の状態だけは、読めなかったものとして消す。収集の状態は `GET /api/inventory/status` の `state_enabled` と、vCenter ごとの `state_last_success_at`・`state_last_failure_at`・`state_last_error`・`state_last_warning`・`state_object_count` で確認できる。画面では、設定の vCenter 一覧にある [状態の読み取りの状態](../userguide/summary.md#状態の読み取りの状態) で確認できる。
 - **値の扱い:** ハートビートの値は `{"status": …, "reason": …}`、Tools の値は `{"running": …, "version": …, "reason": …}` の形で、`reason` は常にある（理由が無ければ null）。vCenter が値を返さなかった欄は null にし、`reason` を `not_reported` にする。電源が切れた VM のハートビートと Tools の動作は、vCenter の返す値（`gray`・`guestToolsNotRunning`）や読めたかどうかに関わらず null にし、`reason` を `powered_off` にする。Tools の版は読めた値をそのまま記録する。`suspended` の VM は電源が切れたとはみなさない（ハートビートは `gray` のまま記録される）。vCenter と接続していない VM とホストは、前の値を持ち越す（ホストの接続の状態だけは読めた値を記録する）。権限などで読めなかった値（missingSet）も持ち越す。テンプレートは対象にしない。スナップショットの名前と説明は保存しない。
 - **権限と負荷:** 関係と構成の読み取りと同じく、対象の VM とホストを参照できる読み取り権限で足り、追加の権限は要らない。見える範囲は登録したアカウントの権限に従う。要求は 1 回の `RetrievePropertiesEx`（1,000 件ごとのページ）で、検証用の vCenter（ホスト 1 台・VM 22 台）では 1 回 0.15〜0.18 秒、応答は約 18 KB だった。今の値は VM 1 台あたり 4 行、ホスト 1 台あたり 3 行。変化の行は値が変わったときだけ増える。スナップショットの変化は観測の間（インベントリの収集の間隔）の数の差なので、バックアップ製品が毎晩スナップショットを作って消す環境では、スナップショットが収集の間隔より長く残った夜に、VM ごとに 2 行（作成で数が増えた行と、削除で減った行）増える。収集の間に作って消したスナップショットは記録に残らない。
+
+#### ホストごとのデータストアのマウントの状態の記録
+
+ホストごとに、データストア（VMFS と NFS）のマウントの状態を読み、今の値と変化を記録する（Issue #562 の PR E1。[計画書の 2.9](../plans/2026-12-08-storage-paths.md)）。今の値と変化は VM とホストの状態と同じ表（`inventory_entity_states`・`inventory_entity_state_changes`）に、キー `storage.mount`（`moid` はホスト、要素はデータストアの moid）で入る。収集の状態は別の表 `inventory_storage_sync_states` の `mount_*` の列に入る。記録した値は viewer 以上の `GET /api/inventory/entity-states`・`GET /api/inventory/entity-state-changes` に `key=storage.mount` を付けて読める（`key` を省くと返さない）。画面は今後の PR（計画書の F1）で追加する。
+
+- **設定。** `STORAGE_MOUNT_ENABLED`（既定 `true`）で切り替え、`STORAGE_MOUNT_INTERVAL_SECONDS`（既定 300、最小 60）で間隔を変える。動作には `SCHEDULER_ENABLED` と `INVENTORY_SYNC_ENABLED` も必要（VM とホストの状態の `INVENTORY_STATE_ENABLED` とは独立）。無効にしている間は読み取りも保存もせず、今の値と収集の状態をそのまま残す。
+- **ジョブ。** `storage_mount_sync`（600 秒のインベントリの同期とは別のジョブ）。読み取りはジョブ専用のスレッドで、インベントリの同期と vCenter ごとのロックを取り合わずに行い、保存のトランザクションのときだけロックを取る（同期の読み取り中は、保存が同期の終わりを待つ）。読み取りの上限と HTTP のタイムアウトは `min(INVENTORY_SYNC_TIMEOUT_SECONDS, STORAGE_MOUNT_INTERVAL_SECONDS)`。上限を過ぎたら「読み取りがタイムアウトしました。」として失敗に記録し、途中までの結果は保存しない。応答の無い要求は接続の時間切れまで返らないので、前の回のスレッドが生きている間は次の回を始めず「前回の読み取りがまだ実行中です。」として記録する。アプリの停止では新しい読み取りを始めず、実行中の 1 回は待たずに捨てる（停止の合計 75 秒は増えない）。
+- **読むもの。** データストアの `summary.type`・`summary.accessible`・`host`（マウントしているホストの一覧と `mountInfo`）と、ホストの `name`・`runtime.connectionState` を、1 つの `RetrievePropertiesEx`（1,000 件ごとのページ）で読む。ホストごとの呼び出しにはしない。応答はマウントの数（データストアの数 × 平均のホストの数）に比例する。
+- **値。** `{"datastore_type", "mounted", "accessible", "inaccessible_reason", "access_mode", "mount_failed_reason", "vmknic_active"}`。返らない項目（古い版）は null。列挙に無い値（後の版で足された理由など）はそのまま残し、制御文字を除いて 64 文字で切る。変化の行は `vmknic_active` 以外の 6 つの項目が変わったときだけ作る（`vmknic_active` は今の値だけを新しくする。検証用の実機では、届いている NFS でも偽だった）。TCP の接続の数・VMkernel のポートの名前・マウントのパス・データストアの名前・NFS のサーバーとパスは保存しない。
+- **持ち越しと消え方。** 接続していないホスト（接続の状態を読めなかったホストを含む）は、そのホストの値をすべて前のまま残す。読めなかったデータストア（パスが missingSet に入った）と `mountInfo` の無いマウントは、その要素だけを前のまま残し（API では `carried_over`）、警告（「マウントの状態を読めなかったデータストアが N 件あり、前回の値を引き継ぎました。」など）を残す。データストアをホストから外す・データストアを消すと、そのマウントの行を消し、変化の行（`kind = removed`）を書く。vCenter から消えたホストの行は、ほかの状態と同じく消すだけにする。ホストが 0 台の応答は、記録が残っていれば失敗（「状態の読み取り結果を受け取れませんでした。」）にして今の値を消さない。vCenter の `instanceUuid` が変わったら、`storage.mount` の行だけを消してやり直す。
+- **失敗の記録。** `mount_last_failure_at`・`mount_last_error` だけに残り、文言は例外の型の名前と定型句だけ。インベントリの同期の記録（`inventory_sync_states`）は変えない。収集の状態は `GET /api/inventory/status` の `mount_enabled`・`mount_interval_seconds` と、vCenter ごとの `mount_*` で確認できる。
+- **ログ。** 成功した回は `storage mount sync vcenter_id=… hosts=… disconnected=… datastores=… unreadable=… inaccessible=… mounts=…`（INFO。`inaccessible` は `summary.accessible` が偽のデータストアの数）、失敗した回は `storage mount sync failed vcenter_id=…: <型の名前>: <定型句>`（WARNING）。名前は出さない。
+- **権限。** データストアとホストを参照できる読み取り権限（System.View・System.Read）で足り、インベントリの収集と同じ権限で読める。見える範囲は登録したアカウントの権限に従う。
+- **行数の目安。** 今の値はマウント 1 つにつき 1 行（ホスト 100 台 × データストア 20 で 2,000 行）。変化の行は到達が変わったときだけ増える。変化の履歴は `INVENTORY_STATE_RETENTION_DAYS` で消える。
+- **実機での確かめ。** アプリのコードの経路で 1 回だけ読んで保存し、件数だけを出すには、アプリの `.env` があるチェックアウトで次を実行する（`<vCenter 名>` は登録名。保存するので、試験用の DB でない場合は注意する）。
+
+    ```bash
+    uv run python - '<vCenter 名>' <<'PY'
+    import asyncio, sys
+    from sqlalchemy import select
+    from vcenter_event_assistant.db.models import VCenter
+    from vcenter_event_assistant.db.session import session_scope
+    from vcenter_event_assistant.services.storage_mounts import sync_storage_mounts_once
+    from vcenter_event_assistant.settings import get_settings
+    from vcenter_event_assistant.settings_binding import bind_settings
+
+    async def main() -> None:
+        settings = get_settings()
+        bind_settings(settings)
+        async with session_scope(settings=settings) as session:
+            vcenter = await session.scalar(select(VCenter).where(VCenter.name == sys.argv[1]))
+        print(await sync_storage_mounts_once(settings, vcenter))
+
+    asyncio.run(main())
+    PY
+    ```
 
 #### PDL・APD のイベントを実機で確認する
 

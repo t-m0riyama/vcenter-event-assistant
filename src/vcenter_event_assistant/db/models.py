@@ -261,6 +261,30 @@ class InventorySyncState(Base):
     state_object_count: Mapped[int | None] = mapped_column(Integer)
 
 
+class InventoryStorageSyncState(Base):
+    """ストレージの状態のジョブの収集の状態（Issue #562）。
+
+    ``mount_*`` はホストごとのマウントの状態のジョブ（PR E1、``storage.mount``）。時刻の意味は
+    ``InventorySyncState`` の ``state_*`` と同じで、``mount_last_started_at`` は最後に成功した観測の
+    読み始め（持ち越しの判定に使う）。後続の PR C・E2 は、同じ表に自分の列を足す（計画書 2.3・2.5）。
+    """
+
+    __tablename__ = "inventory_storage_sync_states"
+
+    vcenter_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("vcenters.id", ondelete="CASCADE"), primary_key=True
+    )
+    mount_instance_uuid: Mapped[str | None] = mapped_column(String(256))
+    mount_first_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    mount_last_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    mount_last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    mount_last_failure_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    mount_last_error: Mapped[str | None] = mapped_column(Text)
+    mount_last_warning: Mapped[str | None] = mapped_column(Text)
+    mount_last_warning_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    mount_object_count: Mapped[int | None] = mapped_column(Integer)
+
+
 class InventoryConfigState(Base):
     __tablename__ = "inventory_config_states"
     __table_args__ = (

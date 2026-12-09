@@ -560,6 +560,15 @@ async def test_inventory_status_returns_configuration_and_empty_vcenters(
     assert body["config_enabled"] is False
     assert body["state_enabled"] is False
     missing, present = body["vcenters"]
+    # マウントのジョブの列（Issue #562 の PR E1）は、記録が無いので null。
+    # 値は tests/test_entity_state_api.py の test_inventory_status_returns_mount_columns が確かめる。
+    mount_columns = {key for key in present if key.startswith("mount_")}
+    assert mount_columns == {
+        "mount_first_success_at", "mount_last_started_at", "mount_last_success_at", "mount_last_failure_at",
+        "mount_last_error", "mount_last_warning", "mount_last_warning_at", "mount_object_count",
+    }
+    for item in (missing, present):
+        assert all(item.pop(key) is None for key in mount_columns)
     times = {
         "first_success_at": T0,
         "last_started_at": T2,
