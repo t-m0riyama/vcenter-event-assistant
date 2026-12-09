@@ -96,11 +96,8 @@ from vcenter_event_assistant.services.alerting.alert_entity_resolution import (
     resolve_event_pattern_entities,
     resolve_metric_entities_at,
 )
-from vcenter_event_assistant.services.alerting.alert_eval_common import (
-    event_pattern_context_key,
-    metric_context_key,
-    parse_event_pattern_context_key,
-)
+from vcenter_event_assistant.services.alerting.alert_eval_common import parse_event_pattern_context_key
+from vcenter_event_assistant.services.alerting.entity_alert_keys import entity_alert_condition
 from vcenter_event_assistant.services.chat.aggregation_limiter import (
     AggregationBusy,
     AggregationLimitExceeded,
@@ -1707,21 +1704,7 @@ async def _collect_alerts(session: AsyncSession, scope: _Scope) -> _Collected:
         .limit(scope.max_rows + 1)
     )
     if scope.entity_moid is not None and scope.vcenter_id is not None:
-        stmt = stmt.where(
-            or_(
-                and_(
-                    AlertRule.rule_type == "metric_threshold",
-                    AlertHistory.context_key == metric_context_key(scope.vcenter_id, scope.entity_moid),
-                ),
-                and_(
-                    AlertRule.rule_type == "event_pattern",
-                    AlertHistory.context_key.in_([
-                        event_pattern_context_key(scope.vcenter_id, scope.entity_moid, pattern.id)
-                        for pattern in BUILTIN_PATTERNS
-                    ]),
-                ),
-            )
-        )
+        stmt = stmt.where(entity_alert_condition(AlertHistory.context_key, scope.vcenter_id, scope.entity_moid))
     elif scope.vcenter_id is not None:
         # 対象を持つアラートは、行数の上限より前に vCenter で絞る。
         # event_score は vCenter にまたがる情報として残す。
