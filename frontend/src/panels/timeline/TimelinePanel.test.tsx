@@ -5398,9 +5398,9 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       await answer(0, grouped([group({ host_count: 60, members_total: 60 })], 1))
       const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
       expect(patterns.getByText('ホストごとの検知（60 件）')).toBeInTheDocument()
-      expect(patterns.getByText(
-        '全 60 件のうち 3 件を表示しています。表示していない検知のホストは、一覧の強調とインシデントへの追加に含まれません。',
-      )).toBeInTheDocument()
+      expect(patterns.getByText('全 60 件のうち 3 件を表示しています')).toBeInTheDocument()
+      // 見出しの強調と追加が全ホストに及ばないことは、畳んだままでも見える（Issue #573 の PR D）。
+      expect(patterns.getByText('強調と追加は、ホストごとの検知 60 件のうち先頭の 3 件が対象です')).toBeVisible()
     })
 
     it('開閉の状態は、更新で最初の時刻と ID が変わっても、タブを切り替えても保つ', async () => {

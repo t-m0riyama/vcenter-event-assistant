@@ -345,6 +345,12 @@ function DetectedPatternGroupItem({ group, open, onToggle, timeZone, onSetAnchor
         <p className="timeline-highlights__meta">{time}</p>
         {observed && !observed.quiet ? <p className="timeline-highlights__meta">{observed.text}</p> : null}
         {candidates ? <p className="timeline-highlights__meta">{candidates}</p> : null}
+        {/* 応答のメンバーは上限（50 件）で切れる。見出しの強調と追加が全ホストに及ばないことを、畳んだままでも見せる。 */}
+        {group.members_total > group.members.length ? (
+          <p className="timeline-highlights__meta">
+            {`強調と追加は、ホストごとの検知 ${group.members_total} 件のうち先頭の ${group.members.length} 件が対象です`}
+          </p>
+        ) : null}
         <details>
           <summary aria-describedby={describedBy}>説明</summary>
           <p className="timeline-highlights__meta">{group.description}</p>
@@ -384,10 +390,7 @@ function DetectedPatternGroupItem({ group, open, onToggle, timeZone, onSetAnchor
             ))}
           </ul>
           {group.members_total > group.members.length && (
-            <p className="hint">
-              {`全 ${group.members_total} 件のうち ${group.members.length} 件を表示しています。`
-                + '表示していない検知のホストは、一覧の強調とインシデントへの追加に含まれません。'}
-            </p>
+            <p className="hint">全 {group.members_total} 件のうち {group.members.length} 件を表示しています</p>
           )}
         </details>
       </div>
