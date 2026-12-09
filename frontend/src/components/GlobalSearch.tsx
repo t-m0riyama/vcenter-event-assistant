@@ -270,14 +270,14 @@ export function GlobalSearch({ onNavigate }: { onNavigate: (hash: string) => voi
 
   const statusText = (() => {
     if (!popupShown) return ''
-    if (tooShort) return ''
+    if (tooShort) return `検索語が短すぎます（${SEARCH_QUERY_MIN_LENGTH} 文字以上）`
     switch (results.status) {
       case 'loading':
         return '検索しています'
       case 'error':
         return ''
       case 'ready':
-        return options.length === 0 ? '' : `${options.length} 件の候補`
+        return options.length === 0 ? '一致する候補はありません' : `${options.length} 件の候補`
       default:
         return ''
     }

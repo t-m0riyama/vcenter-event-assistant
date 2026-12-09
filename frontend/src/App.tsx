@@ -193,7 +193,12 @@ export default function App() {
   const navigateFromSearch = useCallback((hash: string) => {
     focusAfterBack.current = parseAppHash(hash).tab
     focusAttempts.current = 40
-    window.location.hash = hash
+    if (window.location.hash === hash) {
+      // 同じ URL を開き直しても hashchange は届かない。選び直したら条件を開いたときに戻せるよう、自分で送る
+      window.dispatchEvent(new HashChangeEvent('hashchange', { oldURL: window.location.href, newURL: window.location.href }))
+    } else {
+      window.location.hash = hash
+    }
     setShowHelp(false)
     setFocusNonce((n) => n + 1)
   }, [])
@@ -215,7 +220,10 @@ export default function App() {
       if (current !== null && current !== document.body && current.closest('[hidden]') === null) return
       if (focusPanelHeading(target)) return
       attempts += 1
-      if (attempts < limit) timer = window.setTimeout(tryFocus, limit > 5 ? 50 : 30)
+      // 長く待つのは、パネルをまだ描いていない（遅延読み込みの途中）間だけ。描き終えて見出しが無ければすぐタブのボタンへ
+      const panel = document.querySelector(`[${MAIN_TAB_PANEL_ATTRIBUTE}="${target}"]`)
+      const loading = panel === null || panel.querySelector('[data-panel-loading]') !== null
+      if (attempts < (loading ? limit : 5)) timer = window.setTimeout(tryFocus, limit > 5 ? 50 : 30)
       else focusActiveTabButton()
     }
     timer = window.setTimeout(tryFocus, 0)
@@ -304,7 +312,7 @@ export default function App() {
         label: 'タイムライン',
         panelLabel: 'タイムライン',
         render: (onError, active) => (
-          <Suspense fallback={<p className="hint">タイムラインを読み込み中…</p>}>
+          <Suspense fallback={<p className="hint" data-panel-loading="">タイムラインを読み込み中…</p>}>
             <TimelinePanel
               onError={onError}
               active={active}
@@ -340,7 +348,7 @@ export default function App() {
         label: 'グラフ',
         panelLabel: 'グラフ',
         render: (onError) => (
-          <Suspense fallback={<p className="hint">グラフを読み込み中…</p>}>
+          <Suspense fallback={<p className="hint" data-panel-loading="">グラフを読み込み中…</p>}>
             <MetricsPanel
               onError={onError}
               perfBucketSeconds={retention?.perf_sample_interval_seconds ?? 300}
@@ -362,7 +370,7 @@ export default function App() {
         label: 'ダイジェスト',
         panelLabel: 'ダイジェスト',
         render: (onError, active) => (
-          <Suspense fallback={<p className="hint">ダイジェストを読み込み中…</p>}>
+          <Suspense fallback={<p className="hint" data-panel-loading="">ダイジェストを読み込み中…</p>}>
             <DigestsPanel onError={onError} active={active} />
           </Suspense>
         ),
@@ -372,7 +380,7 @@ export default function App() {
         label: 'チャット',
         panelLabel: 'チャット',
         render: (onError, active) => (
-          <Suspense fallback={<p className="hint">チャットを読み込み中…</p>}>
+          <Suspense fallback={<p className="hint" data-panel-loading="">チャットを読み込み中…</p>}>
             <ChatPanel onError={onError} handoff={chatHandoff} onHandoffApplied={clearChatHandoff} active={active} />
           </Suspense>
         ),
@@ -383,7 +391,7 @@ export default function App() {
         label: '対象の詳細',
         panelLabel: '対象の詳細',
         render: (_onError, active) => (
-          <Suspense fallback={<p className="hint">対象の詳細を読み込み中…</p>}>
+          <Suspense fallback={<p className="hint" data-panel-loading="">対象の詳細を読み込み中…</p>}>
             <EntityDetailPanel active={active} onBack={backFromEntity} />
           </Suspense>
         ),

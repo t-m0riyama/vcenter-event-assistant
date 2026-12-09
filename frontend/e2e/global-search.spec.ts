@@ -107,6 +107,8 @@ test('Shift+Enter で対象の詳細、種別はイベント一覧（すべて�
   expect(request.searchParams.has('vcenter_id')).toBe(false)
   expect(request.searchParams.has('from')).toBe(false)
   await expect(page.getByLabel('種別（含む）')).toHaveValue('DbTestEvent')
+  // イベントのタブには見出し（h2）が無いので、待たずにタブのボタンへフォーカスを移す
+  await expect(page.getByRole('navigation', { name: 'メインタブ' }).getByRole('button', { name: 'イベント' })).toBeFocused({ timeout: 1000 })
 
   // 文字を入れる欄にいる間の / は奪わない（種別の欄は「絞り込み条件」を開くと見える）
   await page.getByText('絞り込み条件', { exact: true }).click()
@@ -115,6 +117,12 @@ test('Shift+Enter で対象の詳細、種別はイベント一覧（すべて�
   await page.keyboard.press('/')
   await expect(page.getByLabel('種別（含む）')).toHaveValue('DbTestEvent/')
   await expect(input).not.toBeFocused()
+
+  // 同じ種別を選び直すと（URL が変わらなくても）、書き換えた絞り込みを種別だけに戻す
+  await page.keyboard.press('Control+k')
+  await page.keyboard.type('db')
+  await page.getByRole('listbox', { name: '検索結果' }).getByRole('option', { name: /DbTestEvent/ }).click()
+  await expect(page.getByLabel('種別（含む）')).toHaveValue('DbTestEvent')
 
   await page.keyboard.press('Control+k')
   await page.keyboard.type('db')

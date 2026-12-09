@@ -96,6 +96,7 @@ describe('横断検索（Issue #552）', () => {
     const { input } = show()
     fireEvent.change(input, { target: { value: ' d ' } })
     expect(await screen.findByText('2 文字以上入力してください')).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('検索語が短すぎます（2 文字以上）')
     await act(async () => { await new Promise((r) => setTimeout(r, 400)) })
     expect(vi.mocked(searchAll)).not.toHaveBeenCalled()
   })
@@ -141,6 +142,7 @@ describe('横断検索（Issue #552）', () => {
     const { input } = show()
     fireEvent.change(input, { target: { value: 'zz' } })
     expect(await screen.findByText('「zz」に一致するものはありません')).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('一致する候補はありません')
     expect(screen.queryByRole('option')).not.toBeInTheDocument()
   })
 
