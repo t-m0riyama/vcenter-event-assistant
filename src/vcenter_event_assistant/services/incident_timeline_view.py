@@ -1783,7 +1783,7 @@ async def _collect_detected_patterns(session: AsyncSession, scope: _Scope) -> _D
     # まとめる前の検知（今の項目）は変えず、まとまりは別の項目で返す（Issue #573）。
     # クラスタは検知ごとの first_utc の時点の関係で引く（クラスタでまとまりうる検知が無ければ読まない）。
     relations = await read_group_relations(session, detections)
-    rows = group_detections(detections, relations.clusters)
+    rows = group_detections(detections, relations.clusters, relations.local_devices)
     kept_rows = rows[:_DETECTED_PATTERNS_LIMIT]
     names = await _vcenter_names(session, {d.vcenter_id for d in kept} | {r.vcenter_id for r in kept_rows})
     ctx = _GroupContext(

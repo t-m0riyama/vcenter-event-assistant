@@ -20,6 +20,7 @@ import logging
 import os
 import random
 from collections import defaultdict
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -36,8 +37,10 @@ from vcenter_event_assistant.db.models import (
     AlertState,
     EventEntity,
     EventRecord,
+    InventoryDatastoreDevice,
     InventoryObject,
     InventoryRelation,
+    InventoryStorageSyncState,
     InventorySyncRun,
     InventorySyncState,
     VCenter,
@@ -45,7 +48,7 @@ from vcenter_event_assistant.db.models import (
 from vcenter_event_assistant.db.session import reset_db, session_scope
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
 from vcenter_event_assistant.services.alerting.alert_eval_common import as_utc, parse_event_pattern_context_key
-from vcenter_event_assistant.services.event_patterns import grouping, query
+from vcenter_event_assistant.services.event_patterns import query
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
 from vcenter_event_assistant.services.event_patterns.detection import PatternDetection
 from vcenter_event_assistant.services.event_patterns.query import query_event_patterns
@@ -129,6 +132,28 @@ class World:
                         entity_moid=host, entity_name=f"esx-{host[5:]}", entity_type="HostSystem",
                     )],
                 ))
+
+    async def classify(self, device: str, local_hosts: Sequence[str] = (), shared: bool = False) -> None:
+        """データストアと LUN の対応の表（PR C）の、``device`` の行を書き直す（PR G）。
+
+        ``local_hosts`` のホストで修飾した要素（ローカル）と、``shared`` なら修飾なしの要素（共有）を、1 日前から
+        開いている行として入れる。どちらも無ければ行を消す（分からない。接頭辞の規則に戻る）。
+        """
+        device = device.lower()
+        since = self.now - timedelta(days=1)
+        async with session_scope(settings=self.settings) as session:
+            await session.execute(delete(InventoryDatastoreDevice).where(
+                InventoryDatastoreDevice.vcenter_id == self.vid,
+                InventoryDatastoreDevice.disk_name == device,
+            ))
+            elements = [f"{host}/{device}" for host in local_hosts] + ([device] if shared else [])
+            session.add_all(
+                InventoryDatastoreDevice(
+                    vcenter_id=self.vid, datastore_moid=f"datastore-{i}", datastore_name=f"ds-{element}",
+                    device_element=element, disk_name=device, valid_from=since, observed_at=since,
+                )
+                for i, element in enumerate(elements)
+            )
 
     async def evaluate(self) -> int:
         """再起動をまたぐように、評価のたびに新しい評価器とセッションを使う。"""
@@ -236,6 +261,8 @@ def _add_inventory(session, vid, now: datetime) -> None:
     """クラスタ cl-01（12 台）・cl-02（3 台）の所属と、関係の観測の記録。"""
     since = now - timedelta(days=1)
     session.add(InventorySyncState(vcenter_id=vid, first_success_at=since))
+    # データストアと LUN の対応のジョブ（PR C）。行は ``World.classify`` で入れる。
+    session.add(InventoryStorageSyncState(vcenter_id=vid, mapping_first_success_at=since))
     session.add_all(InventorySyncRun(vcenter_id=vid, observed_at=now - timedelta(minutes=m)) for m in range(0, 70, 10))
     for moid, name in (("domain-c1", "cl-01"), ("domain-c2", "cl-02")):
         session.add(InventoryObject(
@@ -346,14 +373,15 @@ async def test_cluster_body_counts_host_local_devices(settings, monkeypatch) -> 
     world = await _world(settings, grouping="shared")
     for host in _CL1[:3]:
         await world.pdl(host, 5)
-    # ローカルと分かった naa のデバイス（共通でない）も件数に入る。
-    real = grouping.shared_device_id
-    monkeypatch.setattr(grouping, "shared_device_id", lambda d: None if real(d) == _SHARED else real(d))
+    # 対応の表でローカルと分かった naa のデバイス（共通でない）も件数に入る（PR G）。
+    await world.classify(_SHARED, local_hosts=["host-103"])
     await world.pdl("host-103", 4, _SHARED)
     assert await world.evaluate() == 1
     body = (await world.sends())[-1][4]
     assert "範囲内で検知したデバイス: ローカルのデバイス 4 件" in body
     assert _LOCAL not in body and _SHARED not in body
+    # 対応の表のデータストアの名前は、通知に入れない（計画書 6 章の PR G の決定）。
+    assert "ds-" not in body and "datastore-" not in body
 
 
 @pytest.mark.asyncio
@@ -603,19 +631,23 @@ async def test_cluster_and_device_keys_only_move_rows(settings, monkeypatch) -> 
     world, host_rule = await _compare(settings)
     for host, minutes in (("host-100", 10), ("host-101", 9)):
         await world.pdl(host, minutes, _SHARED)
-    # まず、この naa の ID を共有のデバイスと読まない（クラスタでまとまる）。
-    real = grouping.shared_device_id
-    monkeypatch.setattr(grouping, "shared_device_id", lambda detection: None)
+    # まず、対応の表でこの naa の ID が両方のホストのローカルと分かっている（クラスタでまとまる。PR G）。
+    await world.classify(_SHARED, local_hosts=["host-100", "host-101"])
     assert await _step(world, host_rule) == (2, 1)
     assert [key for key, *_ in await world.sends()] == ["@cluster/domain-c1:pdl"]
-    # 共有のデバイスの読み方が変わり（PR C・G）、共通の対象がクラスタからデバイスに変わった。行の付け替えだけ。
-    monkeypatch.setattr(grouping, "shared_device_id", real)
+    # 対応の表が共有に変わり、共通の対象がクラスタからデバイスに変わった。行の付け替えだけ。
+    await world.classify(_SHARED, shared=True)
     assert await _step(world, host_rule) == (0, 0)
     assert await world.states() == {"@cluster/domain-c1:pdl": "resolved", f"@device/{_SHARED}:pdl": "firing"}
     # 逆も同じ。
-    monkeypatch.setattr(grouping, "shared_device_id", lambda detection: None)
+    await world.classify(_SHARED, local_hosts=["host-100", "host-101"])
     assert await _step(world, host_rule) == (0, 0)
     assert await world.states() == {"@cluster/domain-c1:pdl": "firing", f"@device/{_SHARED}:pdl": "resolved"}
+    # 対応の行が無くなれば、接頭辞の規則（デバイス）に戻る。これも付け替えだけ。
+    await world.classify(_SHARED)
+    assert await _step(world, host_rule) == (0, 0)
+    assert await world.states() == {"@cluster/domain-c1:pdl": "resolved", f"@device/{_SHARED}:pdl": "firing"}
+    assert all("ds-" not in body and "datastore-" not in body for *_, body in await world.sends())
 
 
 @pytest.mark.asyncio
@@ -857,8 +889,7 @@ async def test_firing_units_moving_into_a_manually_resolved_row_make_it_firing_w
     await world.resolve("@cluster/domain-c1")
     for host in ("host-100", "host-101"):
         await world.resolve(host, host_rule)
-    real = grouping.shared_device_id
-    monkeypatch.setattr(grouping, "shared_device_id", lambda d: None if real(d) == _SHARED else real(d))
+    await world.classify(_SHARED, local_hosts=["host-102", "host-103"])
     assert await _step(world, host_rule) == (0, 0)
     assert await world.states() == {"@cluster/domain-c1:pdl": "firing", f"@device/{_SHARED}:pdl": "resolved"}
     units = await world.units()
@@ -1194,21 +1225,14 @@ class _Scenario:
             self.sent["limit"] += 1
             self.log.append(f"row limit {self.limit}")
         elif op == "classify":
-            if getattr(grouping.shared_device_id, "_scenario", False):
-                monkeypatch.undo()
-                if self.limit is not None:  # undo で戻した行の上限を、差し替え直す
-                    monkeypatch.setattr(query, "PATTERN_ROW_LIMIT", self.limit)
-                self.log.append("classify naa.…01 as shared again")
-            else:
-                real = grouping.shared_device_id
-
-                def local_01(detection):
-                    device = real(detection)
-                    return None if device == _SHARED else device
-
-                local_01._scenario = True  # type: ignore[attr-defined]
-                monkeypatch.setattr(grouping, "shared_device_id", local_01)
-                self.log.append("classify naa.…01 as local")
+            # データストアと LUN の対応の表（PR C）の行を書き直す（PR G）。1 つ目の vCenter だけ。ローカル（一部の
+            # ホスト）・共有・両方（分からない）・行なし（分からない）のどれか。まとめ方だけが変わる。
+            device = rng.choice([_SHARED, _SHARED_2])
+            kind = rng.choice(["local", "local", "shared", "both", "none"])
+            hosts = sorted(rng.sample(_RANDOM_HOSTS, rng.randint(1, len(_RANDOM_HOSTS)))) if kind in ("local", "both") else []
+            await self.world.classify(device, local_hosts=hosts, shared=kind in ("shared", "both"))
+            self.sent["classify"] += 1
+            self.log.append(f"classify {device} as {kind} {hosts}")
         else:
             self.mode = "host" if self.mode == "shared" else "shared"
             await self.world.configure(grouping=self.mode, pattern_ids=self.patterns)
@@ -1415,6 +1439,7 @@ async def _reset_scenario(world: World) -> None:
         await session.execute(delete(AlertEventPatternUnit))
         await session.execute(delete(EventEntity))
         await session.execute(delete(EventRecord))
+        await session.execute(delete(InventoryDatastoreDevice))
         for cluster, hosts in (("domain-c1", _CL1), ("domain-c2", _CL2)):
             await session.execute(
                 update(InventoryRelation).where(InventoryRelation.child_moid.in_(hosts)).values(parent_moid=cluster)
@@ -1448,4 +1473,6 @@ async def test_random_scenarios_keep_e1_to_e5(settings, monkeypatch) -> None:
     # 足した筋書き（2 つ目の vCenter・11 台以上・pattern_ids の変更・インベントリの移動）も起きている。
     assert min(totals["vc2"], totals["flood"], totals["patterns"], totals["move"]) >= count // 10, dict(totals)
     assert totals["limit"] >= count // 5, dict(totals)
+    # 対応の表での分類の切り替え（PR G）も起きている。
+    assert totals["classify"] >= count // 10, dict(totals)
     assert totals["shared"] < totals["host"] * 0.9, dict(totals)

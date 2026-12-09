@@ -17,8 +17,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from vcenter_event_assistant.db.base import Base
 from vcenter_event_assistant.db.models import (
+    InventoryDatastoreDevice,
     InventoryObject,
     InventoryRelation,
+    InventoryStorageSyncState,
     InventorySyncRun,
     InventorySyncState,
     VCenter,
@@ -27,6 +29,7 @@ from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_
 from vcenter_event_assistant.services.event_patterns.detection import PatternDetection
 from vcenter_event_assistant.services.event_patterns.group_relations import (
     CandidateDatastores,
+    device_datastores,
     read_candidate_datastores,
     read_group_relations,
     relations_observation,
@@ -34,6 +37,7 @@ from vcenter_event_assistant.services.event_patterns.group_relations import (
 from vcenter_event_assistant.services.event_patterns.grouping import (
     DetectionGroup,
     cluster_key,
+    device_key,
     group_detections,
 )
 
@@ -278,7 +282,8 @@ async def test_relations_are_not_read_without_cluster_candidates(session):
         ])
     finally:
         event.remove(bind, "before_cursor_execute", count)
-    assert statements == []
+    # naa. の 2 台は、対応の表のジョブの状態だけを読む（PR G。ジョブが無いので対応は読まない）。関係は読まない。
+    assert len(statements) == 1 and "inventory_storage_sync_states" in statements[0]
     assert relations.clusters == {}
 
 
@@ -443,3 +448,116 @@ async def test_query_count_does_not_grow_with_detections_and_hosts(session, caps
             f" large {len(large)} detections / {len(hosts)} hosts / 40 datastores -> {large_count} statements"
             f" {large_seconds * 1000:.1f} ms"
         )
+
+
+# --- PR G: データストアと LUN の対応の表で、共有かローカルかを決める ----------------------------------
+
+
+async def _mapping(session: AsyncSession, vid: uuid.UUID, *, first_success: datetime | None = _at(-120)) -> None:
+    session.add(InventoryStorageSyncState(
+        vcenter_id=vid, mapping_first_success_at=first_success, mapping_last_success_at=first_success,
+    ))
+    await session.flush()
+
+
+async def _lun(
+    session: AsyncSession, vid: uuid.UUID, element: str, datastore: str, name: str | None = None,
+    start: float = -120, end: float | None = None,
+) -> None:
+    session.add(InventoryDatastoreDevice(
+        vcenter_id=vid, datastore_moid=datastore, datastore_name=name, device_element=element,
+        disk_name=element.rsplit("/", 1)[-1], valid_from=_at(start), valid_to=None if end is None else _at(end),
+        observed_at=_at(start),
+    ))
+    await session.flush()
+
+
+def _pdl(host: str, minute: float, vid: uuid.UUID, device: str = "naa.600a") -> PatternDetection:
+    return _det(host, minute, vc=vid, pattern=PDL, device=device)
+
+
+@pytest.mark.asyncio
+async def test_device_recorded_with_the_host_is_local_and_groups_by_cluster(session):
+    """ホストで修飾した要素に当たったデバイスはローカル。デバイスでまとめず、同じクラスタでまとめる。"""
+    vid = await _vcenter(session)
+    await _mapping(session, vid)
+    await _observations(session, vid, [-120])
+    for host in ("host-1", "host-2"):
+        await _relation(session, vid, "host_cluster", host, "domain-c1")
+        await _lun(session, vid, f"{host}/naa.600a", f"datastore-{host}", f"local-{host}")
+    members = [_pdl("host-1", 0, vid, "NAA.600A"), _pdl("host-2", 1, vid)]
+    relations = await read_group_relations(session, members)
+    assert relations.local_devices == {device_key(m) for m in members}
+    [group] = _groups(group_detections(members, relations.clusters, relations.local_devices))
+    assert (group.scope.kind, group.scope.value) == ("cluster", "domain-c1")
+    # ローカルのデータストアの名前は、まとまりに添えない。
+    assert device_datastores(group, relations) is None
+
+
+@pytest.mark.asyncio
+async def test_shared_device_keeps_the_device_group_and_names_its_datastores(session):
+    vid = await _vcenter(session)
+    await _mapping(session, vid)
+    await _object(session, vid, "datastore-2", "Datastore", "Shared-B")
+    await _lun(session, vid, "naa.600a", "datastore-1", "shared-a")
+    # 名前の無い行は、インベントリの名前、それも無ければ moid。
+    await _lun(session, vid, "naa.600a", "datastore-2")
+    await _lun(session, vid, "naa.600a", "datastore-3", "")
+    # 検知より前に閉じた行は、その時点の対応ではない。
+    await _lun(session, vid, "naa.600a", "datastore-old", "old", start=-120, end=-60)
+    members = [_pdl("host-1", 0, vid), _pdl("host-2", 1, vid)]
+    relations = await read_group_relations(session, members)
+    assert relations.local_devices == set()
+    [group] = _groups(group_detections(members, relations.clusters, relations.local_devices))
+    assert (group.scope.kind, group.scope.value) == ("device", "naa.600a")
+    assert device_datastores(group, relations) == CandidateDatastores(
+        total=3, items=(("datastore-3", "datastore-3"), ("datastore-1", "shared-a"), ("datastore-2", "Shared-B")),
+    )
+
+
+@pytest.mark.asyncio
+async def test_device_datastores_are_named_up_to_ten(session):
+    vid = await _vcenter(session)
+    await _mapping(session, vid)
+    for i in range(12):
+        await _lun(session, vid, "naa.600a", f"datastore-{i:02}", f"ds{i:02}")
+    members = [_pdl("host-1", 0, vid), _pdl("host-2", 1, vid)]
+    relations = await read_group_relations(session, members)
+    [group] = _groups(group_detections(members, relations.clusters, relations.local_devices))
+    names = device_datastores(group, relations)
+    assert names is not None and names.total == 12
+    assert [name for _, name in names.items] == [f"ds{i:02}" for i in range(10)]
+
+
+@pytest.mark.asyncio
+async def test_device_matching_both_forms_or_no_record_keeps_the_prefix_rule(session):
+    """両方の要素に当たる（2.2 の規則では起きない）・記録が無い・記録の始まりより前は、接頭辞の規則のまま。"""
+    vid = await _vcenter(session)
+    await _mapping(session, vid, first_success=_at(-30))
+    await _lun(session, vid, "naa.600a", "datastore-1", "shared", start=-120)
+    await _lun(session, vid, "host-1/naa.600a", "datastore-9", "local", start=-120)
+    await _lun(session, vid, "host-3/naa.600b", "datastore-8", "local", start=-120)
+    both = _pdl("host-1", 0, vid)
+    unknown = _pdl("host-2", 1, vid, "naa.600c")
+    before = _pdl("host-3", -40, vid, "naa.600b")
+    shared = _pdl("host-4", 0, vid)
+    relations = await read_group_relations(session, [both, unknown, before, shared])
+    assert relations.local_devices == set()
+    assert relations.device_datastores == {device_key(shared): (("datastore-1", "shared"),)}
+
+
+@pytest.mark.asyncio
+async def test_single_host_storage_detections_do_not_read_the_mapping(session):
+    vid = await _vcenter(session)
+    await _mapping(session, vid)
+    await _lun(session, vid, "host-1/naa.600a", "datastore-9", "local")
+    relations = await read_group_relations(session, [_pdl("host-1", 0, vid), _pdl("host-1", 30, vid, "naa.600b")])
+    assert relations.local_devices == set()
+
+
+@pytest.mark.asyncio
+async def test_no_mapping_job_reads_nothing(session):
+    vid = await _vcenter(session)
+    await _lun(session, vid, "host-1/naa.600a", "datastore-9", "local")
+    relations = await read_group_relations(session, [_pdl("host-1", 0, vid), _pdl("host-2", 1, vid)])
+    assert relations.local_devices == set()

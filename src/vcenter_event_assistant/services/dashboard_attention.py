@@ -188,7 +188,7 @@ async def detected_patterns_last_24h(session: AsyncSession) -> DetectedPatterns:
         relations = await _group_relations_or_empty(session, detections)
         result = DetectedPatterns(
             evaluated_at=now, detections=detections, omitted=omitted, pattern_count=len(BUILTIN_PATTERNS),
-            rows=group_detections(detections, relations.clusters), relations=relations,
+            rows=group_detections(detections, relations.clusters, relations.local_devices), relations=relations,
         )
         _cache = (time.monotonic(), result)
         return result

@@ -11,6 +11,13 @@
   クラスタでまとまりうる検知が無ければ何も読まない。最初の成功で絞ったあとに 2 台未満になった vCenter では関係を
   読まず、クラスタが 1 つも引けなかった vCenter では観測を読まない。
 - 候補のデータストアは、クラスタでまとめたストレージのまとまりがあるときだけ、vCenter ごとに 1 回読む。
+- データストアと LUN の対応の表（Issue #562 の PR C、``inventory_datastore_devices``）を、``naa.``・``eui.`` の
+  デバイス ID を持つ検知の ``first_utc`` の時点で引く（PR G、計画書 3.9）。修飾なしの要素（小文字のデバイス ID）
+  だけに当たれば共有で、そのデータストアを添える。``{ホストの moid}/{デバイス ID}`` だけに当たればローカルで、
+  デバイスのまとめから外す（クラスタに落とす）。どちらにも当たらない・両方に当たる（2.2 の規則では起きない）・
+  対応のジョブの最初の成功より前・ジョブが無い vCenter は、分からないとして接頭辞の規則のまま。記録が古い（ジョブが
+  止まっている）ときも、その時点で開いている行を使う。分類はまとめ方だけを変え、通知の時期はホストごとの判定の
+  ままなので、記録が欠けても通知は抜けない。vCenter ごとに、ジョブの状態に 1 回と対応に 1 回読む。
 """
 
 from __future__ import annotations
@@ -27,9 +34,12 @@ from sqlalchemy import Select, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.auth.timeutil import as_utc
+from vcenter_event_assistant.collectors.storage_mapping import _fit_element, disk_device
 from vcenter_event_assistant.db.models import (
+    InventoryDatastoreDevice,
     InventoryObject,
     InventoryRelation,
+    InventoryStorageSyncState,
     InventorySyncRun,
     InventorySyncState,
 )
@@ -38,12 +48,16 @@ from vcenter_event_assistant.services.event_patterns.grouping import (
     MIN_GROUP_HOSTS,
     ClusterKey,
     DetectionGroup,
+    DeviceKey,
     cluster_candidates,
     cluster_key,
+    device_key,
 )
 
 # 候補のデータストアの名前を出す上限。これより多ければ件数だけ（計画書 8 章の 4 の決定）。
 CANDIDATE_DATASTORE_NAMES_LIMIT = 3
+# デバイスのまとまりに添えるデータストアの名前の上限（計画書 3.9）。total は上限で切る前の数。
+DEVICE_DATASTORE_NAMES_LIMIT = 10
 
 RelationsStatus = Literal["ok", "stale"]
 
@@ -58,6 +72,10 @@ class GroupRelations:
     cluster_names: dict[tuple[UUID, str], str] = field(default_factory=dict)
     # vCenter ごとの観測の時刻（古い順）。まとめの対象の ``min first_utc`` 以前の最後の 1 件から読む。
     observations: dict[UUID, list[datetime]] = field(default_factory=dict)
+    # 対応の表で、検知の時点にローカルと分かったデバイス（PR G）。
+    local_devices: set[DeviceKey] = field(default_factory=set)
+    # 対応の表で、検知の時点に共有と分かったデバイスが載っていたデータストア（moid と名前）。
+    device_datastores: dict[DeviceKey, tuple[tuple[str, str], ...]] = field(default_factory=dict)
 
     def cluster_name(self, vcenter_id: UUID, moid: str) -> str | None:
         return self.cluster_names.get((vcenter_id, moid))
@@ -115,11 +133,115 @@ def _parent_at(intervals: Sequence[_Interval], at: datetime) -> list[str]:
     return [parent for start, end, parent in intervals if start <= at and (end is None or end > at)]
 
 
+def _lookup_device(device: str) -> str:
+    # 対応の表に書いた形（末尾の区画の番号を外し、小文字）にそろえる（``storage_mapping.lookup_device_id`` と同じ）。
+    found, _ = disk_device(device)
+    return (found or device).lower()
+
+
+async def _read_device_mapping(
+    session: AsyncSession, detections: Sequence[PatternDetection], result: GroupRelations,
+) -> None:
+    """``naa.``・``eui.`` のデバイス ID を持つ検知について、``first_utc`` の時点の対応を読む（PR G）。"""
+    # 同じパターン・vCenter のストレージの検知が 1 台だけなら、分類でまとまり方は変わらないので読まない。
+    hosts: dict[tuple[str, UUID], set[str]] = defaultdict(set)
+    for detection in detections:
+        if detection.pattern.group_by == "device_or_cluster":
+            hosts[(detection.pattern.id, detection.vcenter_id)].add(detection.entity_moid)
+    by_center: dict[UUID, list[tuple[DeviceKey, PatternDetection]]] = defaultdict(list)
+    for detection in detections:
+        if len(hosts.get((detection.pattern.id, detection.vcenter_id), ())) < MIN_GROUP_HOSTS:
+            continue
+        key = device_key(detection)
+        if key is not None:
+            by_center[detection.vcenter_id].append((key, detection))
+    if not by_center:
+        return
+    recorded_since = {
+        vid: as_utc(at)
+        for vid, at in (await session.execute(
+            select(InventoryStorageSyncState.vcenter_id, InventoryStorageSyncState.mapping_first_success_at)
+            .where(
+                InventoryStorageSyncState.vcenter_id.in_(sorted(by_center)),
+                InventoryStorageSyncState.mapping_first_success_at.is_not(None),
+            )
+        )).all()
+    }
+    devices = InventoryDatastoreDevice
+    name = func.coalesce(
+        func.nullif(devices.datastore_name, ""), func.nullif(InventoryObject.name, ""), devices.datastore_moid,
+    )
+    for vid, keyed in by_center.items():
+        since = recorded_since.get(vid)
+        if since is None:
+            continue
+        keyed = [(key, d) for key, d in keyed if d.first_utc >= since]
+        if not keyed:
+            continue
+        # 要素の候補: 修飾なし（共有）と、ホストで修飾したもの（ローカル）。
+        candidates: dict[DeviceKey, tuple[str, str]] = {}
+        for key, detection in keyed:
+            device = _lookup_device(key[3])
+            candidates[key] = (_fit_element(device), _fit_element(f"{detection.entity_moid}/{device}"))
+        elements = sorted({element for pair in candidates.values() for element in pair})
+        lo, hi = _span(d for _, d in keyed)
+        rows: dict[str, list[tuple[datetime, datetime | None, str, str]]] = defaultdict(list)
+        for element, moid, ds_name, start, end in (await session.execute(
+            select(devices.device_element, devices.datastore_moid, name, devices.valid_from, devices.valid_to)
+            .outerjoin(
+                InventoryObject,
+                and_(InventoryObject.vcenter_id == vid, InventoryObject.moid == devices.datastore_moid),
+            )
+            .where(
+                devices.vcenter_id == vid,
+                devices.device_element.in_(elements),
+                devices.valid_from <= hi,
+                or_(devices.valid_to.is_(None), devices.valid_to > lo),
+            )
+        )).all():
+            rows[element].append((as_utc(start), as_utc(end) if end is not None else None, moid, ds_name))
+        for key, detection in keyed:
+            shared_element, local_element = candidates[key]
+
+            def open_at(element: str) -> list[tuple[str, str]]:
+                return sorted({
+                    (moid, ds_name) for start, end, moid, ds_name in rows.get(element, ())
+                    if start <= detection.first_utc and (end is None or end > detection.first_utc)
+                })
+
+            shared, local = open_at(shared_element), open_at(local_element)
+            if shared and not local:
+                result.device_datastores[key] = tuple(shared)
+            elif local and not shared:
+                result.local_devices.add(key)
+
+
+def device_datastores(group: DetectionGroup, relations: GroupRelations) -> CandidateDatastores | None:
+    """デバイスのまとまりのメンバーが、``first_utc`` の時点で載っていたデータストア（対応の表で共有と分かったもの）。
+
+    対応が 1 件も無ければ None。名前は 10 件まで（``total`` は切る前の数）。名前の小文字・名前・moid の順。
+    画面に出すだけで、通知・調査資料の出力・LLM には渡さない（計画書 6 章の PR G の決定）。
+    """
+    if group.scope.kind != "device":
+        return None
+    found: dict[str, str] = {}
+    for member in group.members:
+        key = device_key(member)
+        for moid, ds_name in relations.device_datastores.get(key, ()) if key is not None else ():
+            found[moid] = ds_name
+    if not found:
+        return None
+    items = sorted(found.items(), key=lambda item: (item[1].lower(), item[1], item[0]))
+    return CandidateDatastores(total=len(items), items=tuple(items[:DEVICE_DATASTORE_NAMES_LIMIT]))
+
+
 async def read_group_relations(session: AsyncSession, detections: Sequence[PatternDetection]) -> GroupRelations:
-    """クラスタでまとまりうる検知について、``first_utc`` の時点のクラスタと観測の時刻を読む。"""
-    candidates = cluster_candidates(detections)
+    """``first_utc`` の時点の、デバイスの対応（共有かローカルか）と、クラスタでまとまりうる検知のクラスタと観測の時刻を読む。"""
+    result = GroupRelations()
+    await _read_device_mapping(session, detections, result)
+    candidates = cluster_candidates(detections, result.local_devices)
     if not candidates:
-        return GroupRelations()
+        return result
     by_center: dict[UUID, list[PatternDetection]] = defaultdict(list)
     for detection in candidates:
         by_center[detection.vcenter_id].append(detection)
@@ -131,7 +253,6 @@ async def read_group_relations(session: AsyncSession, detections: Sequence[Patte
             .where(InventorySyncState.vcenter_id.in_(sorted(by_center)), InventorySyncState.first_success_at.is_not(None))
         )).all()
     }
-    result = GroupRelations()
     for vid, members in by_center.items():
         recorded_since = first_success.get(vid)
         if recorded_since is None:
