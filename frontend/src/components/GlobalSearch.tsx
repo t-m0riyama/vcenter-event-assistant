@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -266,7 +267,10 @@ export function GlobalSearch({ onNavigate }: { onNavigate: (hash: string) => voi
     inputRef.current?.focus()
   }, [focusRequest])
 
-  useEffect(() => {
+  // ショートカットの聞き手は、欄を DOM に入れたのと同じ同期の処理の中で付ける（useLayoutEffect）。useEffect は描いた
+  // 後に遅れて動くので、負荷が高いと「欄は見えているのに / や Ctrl+K が効かない」間ができる（CI の E2E で、欄が
+  // 見えた直後の Ctrl+K が body に落ちた。CPU を 20 倍遅くすると 20 回中 7 回再現した）
+  useLayoutEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || modalOpen()) return
       // Mac の Ctrl+K は入力欄の行末までの削除なので奪わない（⌘K だけ）。ほかの OS では Ctrl+K も奪う
@@ -548,7 +552,15 @@ export function GlobalSearch({ onNavigate }: { onNavigate: (hash: string) => voi
           )}
         </div>
       )}
-      <div id={statusId} role="status" className="visually-hidden">{statusText}</div>
+      {/*
+        候補の数などの読み上げ。ヘッダーにあってどの画面にも常に出るので role="status" は付けない（画面ごとの
+        「作成しました」などの status と並び、ページで status が 1 つという前提を崩す）。読み上げは role="status"
+        と同じ aria-live="polite"・aria-atomic="true" で保つ。live 領域は中身が変わる前から DOM にある必要があり、
+        出し入れすると最初の知らせを読み上げないことがあるので、常に置いて中身だけを変える
+      */}
+      <div id={statusId} aria-live="polite" aria-atomic="true" className="visually-hidden" data-global-search-status="">
+        {statusText}
+      </div>
     </div>
   )
 }

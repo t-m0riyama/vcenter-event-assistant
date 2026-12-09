@@ -54,6 +54,11 @@ async function typeAndWait(input: HTMLElement, value: string) {
   return await screen.findByRole('listbox', { name: '検索結果' })
 }
 
+/** 読み上げの領域（role="status" ではなく aria-live。ヘッダーに常にあるので、画面の status と重ねない）。 */
+function liveRegion(): HTMLElement {
+  return document.querySelector<HTMLElement>('[data-global-search-status]')!
+}
+
 function activeOption(input: HTMLElement) {
   const id = input.getAttribute('aria-activedescendant')
   return id ? document.getElementById(id) : null
@@ -89,14 +94,24 @@ describe('横断検索（Issue #552）', () => {
     expect(options[0]).toHaveTextContent('vc-a')
     expect(options[1]).toHaveTextContent('削除済み')
     expect(options[2]).toHaveTextContent('ホストとの接続が切れた')
-    expect(screen.getByRole('status')).toHaveTextContent('4 件の候補')
+    expect(liveRegion()).toHaveTextContent('4 件の候補')
+  })
+
+  it('読み上げの領域は role="status" にせず、aria-live の polite・atomic にする（画面の status と重ねない）', async () => {
+    const { input } = show()
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(liveRegion()).toHaveAttribute('aria-live', 'polite')
+    expect(liveRegion()).toHaveAttribute('aria-atomic', 'true')
+    await typeAndWait(input, 'db')
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(liveRegion()).toHaveTextContent('4 件の候補')
   })
 
   it('前後の空白を除いて 1 文字以下なら問い合わせず、案内を出す', async () => {
     const { input } = show()
     fireEvent.change(input, { target: { value: ' d ' } })
     expect(await screen.findByText('2 文字以上入力してください')).toBeInTheDocument()
-    expect(screen.getByRole('status')).toHaveTextContent('検索語が短すぎます（2 文字以上）')
+    expect(liveRegion()).toHaveTextContent('検索語が短すぎます（2 文字以上）')
     await act(async () => { await new Promise((r) => setTimeout(r, 400)) })
     expect(vi.mocked(searchAll)).not.toHaveBeenCalled()
   })
@@ -142,7 +157,7 @@ describe('横断検索（Issue #552）', () => {
     const { input } = show()
     fireEvent.change(input, { target: { value: 'zz' } })
     expect(await screen.findByText('「zz」に一致するものはありません')).toBeInTheDocument()
-    expect(screen.getByRole('status')).toHaveTextContent('一致する候補はありません')
+    expect(liveRegion()).toHaveTextContent('一致する候補はありません')
     expect(screen.queryByRole('option')).not.toBeInTheDocument()
   })
 
@@ -447,7 +462,7 @@ describe('横断検索（Issue #552）', () => {
       fireEvent.change(input, { target: { value: 'dbx' } })
       fireEvent.keyDown(input, { key: 'Enter' })
       expect(onNavigate).not.toHaveBeenCalled()
-      expect(screen.getByRole('status')).toHaveTextContent('検索中')
+      expect(liveRegion()).toHaveTextContent('検索中')
       expect(screen.getByText(/検索中です/)).toBeInTheDocument()
       // 結果が追いついたら、もう一度の Enter で今の語の候補を開く
       await screen.findByRole('option', { name: /dbx-vm/ })
@@ -515,7 +530,7 @@ describe('横断検索（Issue #552）', () => {
     const { input } = show()
     fireEvent.change(input, { target: { value: 'db\t01' } })
     expect(await screen.findByText('タブや改行などの制御文字を含む語は探せません')).toBeInTheDocument()
-    expect(screen.getByRole('status')).toHaveTextContent('制御文字を含む語は探せません')
+    expect(liveRegion()).toHaveTextContent('制御文字を含む語は探せません')
     await act(async () => { await new Promise((r) => setTimeout(r, 400)) })
     expect(vi.mocked(searchAll)).not.toHaveBeenCalled()
   })
