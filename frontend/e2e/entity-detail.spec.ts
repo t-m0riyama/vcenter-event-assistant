@@ -231,7 +231,12 @@ test('アラームの区画: 発火中のアラートの取得に失敗したら
 
 test('イベントの区画: 対象の件数・種類・関連の印を出し、イベント一覧とタイムラインを対象で絞って開ける', async ({ page }) => {
   await mockApis(page)
+  const sectionRequest = page.waitForRequest((request) => {
+    const url = new URL(request.url())
+    return url.pathname === '/api/events' && url.searchParams.get('entity_moid') === 'host-10'
+  })
   await page.goto(`/${ENTITY_HASH}?range=6h`)
+  const sectionWindow = new URL((await sectionRequest).url()).searchParams
   const section = page.getByRole('region', { name: '直近のイベントと構成の差分' })
   const events = section.getByRole('region', { name: '直近のイベント' })
   await expect(events).toContainText('スコア 1 以上のイベント: 2 件')
@@ -239,7 +244,10 @@ test('イベントの区画: 対象の件数・種類・関連の印を出し、
   await expect(section.getByRole('region', { name: '構成の差分' })).toContainText('この期間に観測した構成の差分はありません')
 
   const timeline = new URLSearchParams((await events.getByRole('link', { name: 'タイムラインですべて見る' }).getAttribute('href'))!.split('?')[1])
-  expect(Object.fromEntries(timeline)).toEqual({ range: '6h', vcenter_id: VC, entity_moid: 'host-10', min_score: '1' })
+  // タイムラインも区画と同じ固定の窓で開く
+  expect(Object.fromEntries(timeline)).toEqual({
+    from: sectionWindow.get('from'), to: sectionWindow.get('to'), vcenter_id: VC, entity_moid: 'host-10', min_score: '1',
+  })
 
   const listRequest = page.waitForRequest((request) => {
     const url = new URL(request.url())
