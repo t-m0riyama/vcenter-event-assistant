@@ -251,6 +251,28 @@ it('dashboard: keeps the counts after a failed automatic refresh', async () => {
   }
 })
 
+it('dashboard: shows the failure and a retry when a refresh after "disabled" fails (PR #631 Codex)', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    vi.mocked(apiGet)
+      .mockResolvedValueOnce({ status: 'disabled', red_count: 0, yellow_count: 0, vcenters: [] })
+      .mockRejectedValueOnce(new Error('down'))
+      .mockResolvedValueOnce({ status: 'ready', red_count: 2, yellow_count: 0, vcenters: [] })
+    render(wrap(<AlarmSummary />))
+    await screen.findByText('現在のアラーム: 収集は無効です（サーバーの設定）。')
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    // 「収集無効」は前回の結果。取り直しの失敗を隠さず、古い表示の注記と再試行を出す
+    const notice = await screen.findByText(/^更新に失敗しました（.+ の結果を表示しています）。$/)
+    expect(notice.closest('[role="alert"]')).not.toBeNull()
+    expect(screen.getByText('現在のアラーム: 収集は無効です（サーバーの設定）。')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'アラームを再試行' }))
+    expect(await screen.findByText(/正常.*重大: 2/)).toBeInTheDocument()
+    expect(screen.queryByText(/更新に失敗しました/)).not.toBeInTheDocument()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('says the current alarms are not the saved result when a saved result is open', async () => {
   vi.mocked(apiGet).mockResolvedValue({ vcenters: [{ ...source, status: 'ready' }], items: [], next_cursor: null })
   render(wrap(<CurrentAlarms active vcenterId="" entityMoid={null} showingSaved />))
