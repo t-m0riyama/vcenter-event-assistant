@@ -544,11 +544,11 @@ async def test_dashboard_firing_row_shows_the_label_of_the_current_firing(client
 
 
 @pytest.mark.asyncio
-async def test_dashboard_firing_row_of_a_taken_over_key_does_not_show_an_old_count(client: AsyncClient) -> None:
-    """別の鍵から引き継いだ発火（自分の通知が無い）は、前の発火の通知の台数を出さない。"""
+async def test_dashboard_firing_row_without_a_row_label_does_not_show_an_old_count(client: AsyncClient) -> None:
+    """行に表記が無いとき（列を足す前の行など）は、通知履歴の前の発火の台数を出さず、名前を引く。"""
     await _vcenter()
     await _cluster()
-    # 前の発火の通知（3 台）で、配信のやり直しで時刻が後に進んだ行。今の発火は引き継いだので、状態に表記が無い。
+    # 前の発火の通知（3 台）で、配信のやり直しで時刻が後に進んだ行。行には表記が無い。
     await _history(
         CLUSTER_KEY, T0 + timedelta(minutes=30), firing_state=True, resource_label="クラスタ cl-01（ホスト 3 台）",
     )
@@ -570,10 +570,13 @@ async def test_dashboard_firing_row_without_a_stored_label_reads_the_name(client
 
 
 @pytest.mark.asyncio
-async def test_manual_resolve_of_a_shared_key_reuses_the_last_label(settings) -> None:
+async def test_manual_resolve_of_a_shared_key_uses_the_row_label(settings) -> None:
+    """手動の解消の本文と履歴の表記は、行の今の表記（今のメンバーの台数）。最後の通知の台数は古いことがある。"""
     await _vcenter()
     await _cluster()
-    history_id = await _history(CLUSTER_KEY, firing_state=True, resource_label=LABEL)
+    history_id = await _history(
+        CLUSTER_KEY, firing_state=True, resource_label="クラスタ cl-01（ホスト 3 台）", state_label=LABEL,
+    )
     async with session_scope() as session:
         rule_id = (await session.get(AlertHistory, history_id)).rule_id
     await AlertEvaluator(settings).resolve_event_alert_manually(rule_id, CLUSTER_KEY)
