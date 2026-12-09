@@ -43,6 +43,7 @@ def reads(monkeypatch):
     for module in (storage_mapping, storage_mounts, storage_paths):
         monkeypatch.setattr(module, "_reads", {})
         monkeypatch.setattr(module, "_reads_closed", False)
+    monkeypatch.setattr(storage_paths, "_retries", {})
 
 
 @pytest.fixture

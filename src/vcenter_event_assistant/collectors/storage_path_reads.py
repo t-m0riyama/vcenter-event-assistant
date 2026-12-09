@@ -4,7 +4,10 @@
    ContainerView の要求で読む（消えたホストの行の掃除と、full を読むホストの選択に使う）。
 2. 呼び出し元（``select_due``）が選んだホストだけを、``read_host_pages(..., page_size=1)`` の 1 回の
    呼び出しで 1 台ずつ読む（続けて 3 台失敗したら打ち切る規則が効くように、1 回の呼び出しに渡す）。
-   ページごとに値の形に直し、pyVmomi の値を持ち続けない。
+   ページごとに値の形に直し、pyVmomi の値を持ち続けない。要求するのは ``scsiLun`` と
+   ``multipathInfo`` だけ（``hostBusAdapter`` は E2a で使わないので受け取らない）。
+3. 途中の結果は ``ReadProgress`` に置く。呼び出し元が時間切れで待つのをやめたら、その時点の結果を
+   取り（返らなかった要求のホストは失敗に数える）、それ以降のページは足さない。
 
 ここでは値の形に直すだけで、保存の規則（持ち越し・掃除）は ``services/storage_paths.py`` が決める。
 """
@@ -12,8 +15,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
+from threading import Lock
 from typing import Any, Literal
 
 from pyVmomi import vim
@@ -28,7 +32,9 @@ from vcenter_event_assistant.collectors.storage_path_values import (
 from vcenter_event_assistant.collectors.storage_paths import HOST_FULL_PATHS, read_luns
 
 PATH_HOST_PATHS: tuple[str, ...] = ("name", "runtime.connectionState", "runtime.inMaintenanceMode")
-_SCSI_LUN, _MULTIPATH, _HBA = HOST_FULL_PATHS
+# full で要求する項目（HOST_FULL_PATHS から hostBusAdapter を除く。道具は 3 つとも読む）。
+PATH_FULL_PATHS: tuple[str, ...] = HOST_FULL_PATHS[:2]
+_SCSI_LUN, _MULTIPATH = PATH_FULL_PATHS
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,8 +54,9 @@ class PathHost:
 class HostFull:
     """1 台の full の結果。``values`` が None のホストは、保存の側で持ち越す。"""
 
-    # ok = 値を作った、missing = パスが missingSet に入った（権限の欠けなど）、
-    # empty = LUN が 1 つも返らなかった（pyVmomi は空の配列を返さないことがあり、応答の欠けと区別できない）。
+    # ok = 値を作った、missing = パスが missingSet に入った（権限の欠けなど）か、scsiLun があるのに
+    # multipathInfo が返らなかった、empty = LUN が 1 つも返らなかった（pyVmomi は空の配列を返さない
+    # ことがあり、応答の欠けと区別できない。前の行が無ければ保存の側で 0 件として扱う）。
     reason: Literal["ok", "missing", "empty"]
     values: HostPathValues | None = None
 
@@ -66,7 +73,7 @@ class StoragePathRead:
     failed_hosts: set[str] = field(default_factory=set)
     # 上限の時間か、続けての失敗で打ち切らず、選んだホストを最後まで試したか。
     complete: bool = True
-    # 続けての失敗で打ち切ったときの例外の型の名前。
+    # 続けての失敗で打ち切ったときの例外の型の名前（ホストの一覧を読めていれば送出しない）。
     error: str | None = None
 
     @property
@@ -87,8 +94,54 @@ def _host(row: PropertyRow) -> PathHost:
     )
 
 
+class ReadProgress:
+    """読み取りのスレッドと、時間切れで待つのをやめた呼び出し元が共有する途中の結果。"""
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._read: StoragePathRead | None = None
+        self._requesting: list[str] = []
+        self._closed = False
+
+    def start(self, read: StoragePathRead) -> None:
+        """ホストの一覧と読むホストが決まった結果を置く（これより前に待つのをやめたら None を取る）。"""
+        with self._lock:
+            if not self._closed:
+                self._read = read
+
+    def requesting(self, moids: list[str]) -> None:
+        with self._lock:
+            self._requesting = list(moids)
+
+    def add(self, moid: str, full: HostFull) -> None:
+        with self._lock:
+            if not self._closed and self._read is not None:
+                self._read.full[moid] = full
+
+    def take(self) -> StoragePathRead | None:
+        """待つのをやめた時点の結果。返らなかった要求のホストを失敗に数え、以後の追加を受けない。"""
+        with self._lock:
+            self._closed = True
+            if self._read is None:
+                return None
+            read = self._read
+            pending = {moid for moid in self._requesting if moid not in read.full}
+            return replace(
+                read,
+                hosts=dict(read.hosts),
+                due=list(read.due),
+                full=dict(read.full),
+                failed_hosts=set(read.failed_hosts) | pending,
+                complete=False,
+                observed_at=utcnow(),
+            )
+
+
 def _full(row: PropertyRow) -> HostFull:
     if row.missing & {_SCSI_LUN, _MULTIPATH}:
+        return HostFull("missing")
+    if row.get(_MULTIPATH) is None and row.get(_SCSI_LUN):
+        # パスの一覧が無いまま値を作ると、すべてのパスが removed になる。
         return HostFull("missing")
     luns = read_luns(row.get(_SCSI_LUN), row.get(_MULTIPATH))
     if not luns:
@@ -103,13 +156,15 @@ def read_storage_paths(
     deadline: float,
     full_deadline: float,
     timeout_error: type[TimeoutError],
+    progress: ReadProgress | None = None,
 ) -> StoragePathRead:
     """ホストの一覧を読み、``select_due`` が選んだホストの full を 1 台ずつ読む。
 
     ``full_deadline`` を過ぎたら、次のホストの要求を始めない（実行中の 1 台は ``deadline`` の
-    内で終わるように、呼び出し元が余裕を取る）。続けての失敗で打ち切り、1 台も読めていなければ
-    その例外を送出する。
+    内で終わるように、呼び出し元が余裕を取る）。続けての失敗で打ち切っても、ホストの一覧を
+    読めていれば送出せず、``error`` に型の名前を残す（消えたホストの掃除と時期の記録に一覧を使う）。
     """
+    progress = progress or ReadProgress()
     instance_uuid = str(content.about.instanceUuid)
     rows, started_at = read_overview(
         content, {vim.HostSystem: PATH_HOST_PATHS}, deadline=deadline, timeout_error=timeout_error
@@ -117,24 +172,24 @@ def read_storage_paths(
     read = StoragePathRead(instance_uuid, started_at, started_at)
     read.hosts = {str(row.ref._moId): _host(row) for row in rows}
     read.due = list(select_due(instance_uuid, read.hosts))
+    progress.start(read)
 
     def on_page(page: list[PropertyRow]) -> None:
         for row in page:
-            read.full[str(row.ref._moId)] = _full(row)
+            progress.add(str(row.ref._moId), _full(row))
 
     pages = read_host_pages(
         content,
         read.due,
-        HOST_FULL_PATHS,
+        PATH_FULL_PATHS,
         deadline=min(deadline, full_deadline),
         on_page=on_page,
         page_size=1,
+        on_request=progress.requesting,
     )
     read.failed_hosts = set(pages.failed)
     read.complete = pages.complete
     if pages.error is not None:
-        if not read.full:
-            raise pages.error
         read.error = _fault_name(pages.error)
     read.observed_at = utcnow()
     return read

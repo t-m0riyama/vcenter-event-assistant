@@ -691,7 +691,8 @@ async def test_state_changes_can_be_filtered_by_key(state_client, state_session,
     assert {item["key"] for item in every} == {"host.sensor", "host.overall_status"}
     only = (await get_changes(state_client, vc, "h1", key="host.sensor")).json()["items"]
     assert [(item["key"], item["element"]) for item in only] == [("host.sensor", "id:1")]
-    for key in ("unknown.key", "", "x" * 65):
+    # storage.path・storage.lun（Issue #562 の PR E2a）の変化も、画面の PR F2 まで返さない。
+    for key in ("unknown.key", "", "x" * 65, "storage.path", "storage.lun"):
         assert (await get_changes(state_client, vc, "h1", key=key)).status_code == 422, key
 
 

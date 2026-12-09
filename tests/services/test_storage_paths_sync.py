@@ -14,9 +14,11 @@ from types import SimpleNamespace as Obj
 from unittest.mock import MagicMock, Mock
 
 import pytest
+from pyVmomi import vim, vmodl
 from sqlalchemy import select
 
 from vcenter_event_assistant.auth.timeutil import as_utc
+from vcenter_event_assistant.collectors import storage_path_reads as spr
 from vcenter_event_assistant.collectors.storage_path_reads import HostFull, PathHost, StoragePathRead
 from vcenter_event_assistant.collectors.storage_path_values import host_values
 from vcenter_event_assistant.collectors.storage_paths import LunReading, PathReading
@@ -37,13 +39,16 @@ from vcenter_event_assistant.settings_binding import require_settings
 T0 = datetime(2026, 12, 9, tzinfo=timezone.utc)
 PATH, LUN = "storage.path", "storage.lun"
 FULL = timedelta(seconds=3600)
+# full の時期の判定の余裕（ジョブの間隔の半分）。
+SLACK = timedelta(seconds=150)
+BOTH_DBS = pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
 
 
 @pytest.fixture(autouse=True)
 def reads(monkeypatch):
     monkeypatch.setattr(storage_paths, "_reads", {})
     monkeypatch.setattr(storage_paths, "_reads_closed", False)
-    monkeypatch.setattr(storage_paths, "_failed_hosts", {})
+    monkeypatch.setattr(storage_paths, "_retries", {})
 
 
 async def add_center(name="test", *, enabled=True):
@@ -78,7 +83,7 @@ class FakeVCenter:
         self.start = T0
         self.calls: list[list[str]] = []
 
-    def __call__(self, vcenter, settings, *, deadline, select_due):
+    def __call__(self, vcenter, settings, *, deadline, select_due, progress=None):
         due = list(select_due(self.instance, self.hosts))
         self.calls.append(due)
         read = StoragePathRead(
@@ -95,7 +100,7 @@ class FakeVCenter:
 
 
 async def run(monkeypatch, center, fake, at, settings=None):
-    fake.start = at
+    fake.start = at + getattr(fake, "lag", timedelta(0))
     monkeypatch.setattr(storage_paths, "read_vcenter_paths", fake)
     settings = settings or require_settings()
     return await storage_paths.sync_storage_paths_once(settings, center, now=at)
@@ -119,7 +124,8 @@ async def stored(center):
         )
 
 
-async def test_first_run_reads_every_host_and_stores_plan_c_values(monkeypatch):
+@BOTH_DBS
+async def test_first_run_reads_every_host_and_stores_plan_c_values(monkeypatch, incident_db):
     center = await add_center()
     fake = FakeVCenter(("host-1", "host-2"))
     result = await run(monkeypatch, center, fake, T0)
@@ -153,13 +159,16 @@ async def test_hosts_are_read_again_only_after_the_full_interval(monkeypatch):
     fake = FakeVCenter(("host-1",))
     await run(monkeypatch, center, fake, T0)
     fake.luns["host-1"] = [lun(paths=(("vmhba2:C0:T0:L1", "dead"), ("vmhba3:C0:T0:L1", "active")))]
-    result = await run(monkeypatch, center, fake, T0 + FULL - timedelta(seconds=1))
+    # 時期の判定には、ジョブの間隔の半分の余裕を持たせる（読み始めがジョブの時刻より遅れても、
+    # full の間隔に最も近い回で読む）。余裕より前では読まない。
+    early = T0 + FULL - SLACK - timedelta(seconds=1)
+    result = await run(monkeypatch, center, fake, early)
     assert fake.calls[-1] == [] and result.read_hosts == 0
     saved = await stored(center)
     assert saved.changes == []
     assert as_utc(saved.rows["host-1", PATH, "vmhba2:C0:T0:L1"].verified_at) == T0
     # 読むホストが無い回も成功として記録する（消えたホストの掃除は毎回行う）。
-    assert as_utc(saved.status.paths_last_started_at) == T0 + FULL - timedelta(seconds=1)
+    assert as_utc(saved.status.paths_last_started_at) == early
     await run(monkeypatch, center, fake, T0 + FULL)
     assert fake.calls[-1] == ["host-1"]
     saved = await stored(center)
@@ -192,7 +201,8 @@ async def test_path_and_lun_changes_are_separate_rows_with_their_own_periods(mon
     assert saved.rows["host-1", PATH, "vmhba3:C0:T0:L1"].value["adapter"] == "vmhba9"
 
 
-async def test_rows_of_hosts_outside_the_read_are_untouched(monkeypatch):
+@BOTH_DBS
+async def test_rows_of_hosts_outside_the_read_are_untouched(monkeypatch, incident_db):
     center = await add_center()
     fake = FakeVCenter(("host-1", "host-2"))
     await run(monkeypatch, center, fake, T0)
@@ -218,7 +228,8 @@ async def test_rows_of_hosts_outside_the_read_are_untouched(monkeypatch):
     assert all(moid == "host-2" for moid, *_ in removed)
 
 
-async def test_hosts_gone_from_the_inventory_are_purged_even_if_not_due(monkeypatch):
+@BOTH_DBS
+async def test_hosts_gone_from_the_inventory_are_purged_even_if_not_due(monkeypatch, incident_db):
     center = await add_center()
     fake = FakeVCenter(("host-1", "host-2"))
     await run(monkeypatch, center, fake, T0)
@@ -309,7 +320,9 @@ async def test_failed_hosts_are_read_after_the_others_next_time(monkeypatch):
 async def test_never_read_hosts_come_before_the_oldest_full(monkeypatch):
     hosts = {m: PathHost(m, "connected", False) for m in ("host-a", "host-b", "host-c", "host-new")}
     last = {"host-a": T0, "host-b": T0 - timedelta(minutes=10), "host-c": T0 + timedelta(minutes=30)}
-    due = storage_paths.select_due_hosts(hosts, last, now=T0 + FULL, full_interval=FULL, failed={})
+    due = storage_paths.select_due_hosts(
+        hosts, last, now=T0 + FULL, full_interval=FULL, interval=timedelta(seconds=300), retries={}
+    )
     assert due == ["host-new", "host-b", "host-a"]
 
 
@@ -408,13 +421,13 @@ async def test_read_does_not_hold_the_lock_and_save_runs_inside_it(monkeypatch):
     persist = storage_paths.persist_storage_paths
     locked_while_saving = []
 
-    def read(vcenter, settings, *, deadline, select_due):
+    def read(vcenter, settings, *, deadline, select_due, progress=None):
         locked_while_reading.append(lock.locked())
         return fake(vcenter, settings, deadline=deadline, select_due=select_due)
 
-    async def check(session, vcenter_id, observed):
+    async def check(session, vcenter_id, observed, **kwargs):
         locked_while_saving.append(lock.locked())
-        await persist(session, vcenter_id, observed)
+        return await persist(session, vcenter_id, observed, **kwargs)
 
     monkeypatch.setattr(storage_paths, "read_vcenter_paths", read)
     monkeypatch.setattr(storage_paths, "persist_storage_paths", check)
@@ -536,3 +549,242 @@ async def test_scheduler_adds_the_paths_job_only_when_enabled():
         assert job.max_instances == 1 and job.coalesce is True
     finally:
         scheduler.shutdown(wait=False)
+
+
+# --- レビューの指摘（S1・M1〜M3）への対応 -------------------------------------------------
+
+
+def raw(ref, props, missing=()):
+    return Obj(
+        obj=ref,
+        propSet=[Obj(name=name, val=val) for name, val in props.items()],
+        missingSet=[Obj(path=path) for path in missing],
+    )
+
+
+def raw_storage(moid):
+    disk = vim.host.ScsiDisk(
+        key="lun-1", canonicalName="naa.600a", lunType="disk", localDisk=False, operationalState=["ok"]
+    )
+    path = vim.host.MultipathInfo.Path(
+        key="k1", name="vmhba2:C0:T0:L1", pathState="active", adapter="key-vim.host.FibreChannelHba-vmhba2"
+    )
+    info = vim.host.MultipathInfo(
+        lun=[vim.host.MultipathInfo.LogicalUnit(key="mp-1", id="id-1", lun="lun-1", path=[path])]
+    )
+    props = {"config.storageDevice.scsiLun": [disk], "config.storageDevice.multipathInfo": info}
+    return raw(vim.HostSystem(moid), props)
+
+
+class PyVmomiVCenter:
+    """本物の ``read_storage_paths``（``read_host_pages`` の打ち切りの規則を含む）に渡す偽の応答。
+
+    ``failing`` のホストの full は、毎回 ``SystemError`` になる。
+    """
+
+    def __init__(self, hosts, failing=()):
+        self.hosts = list(hosts)
+        self.failing = set(failing)
+        self.requested: list[str] = []
+
+    def retrieve(self, *args, **kwargs):
+        (spec,) = kwargs["specSet"]
+        obj = spec.objectSet[0].obj
+        if isinstance(obj, vim.view.ContainerView):
+            props = {"runtime.connectionState": "connected", "runtime.inMaintenanceMode": False}
+            return Obj(token=None, objects=[
+                raw(vim.HostSystem(m), {"name": f"esx-{m}", **props}) for m in self.hosts
+            ])
+        moid = obj._moId
+        self.requested.append(moid)
+        if moid in self.failing:
+            raise vmodl.fault.SystemError(reason="secret")
+        return Obj(token=None, objects=[raw_storage(moid)])
+
+    def __call__(self, vcenter, settings, *, deadline, select_due, progress=None):
+        collector = Mock()
+        collector.RetrievePropertiesEx.side_effect = self.retrieve
+        view_manager = Mock()
+        view_manager.CreateContainerView.return_value = vim.view.ContainerView("view-1")
+        content = Obj(
+            rootFolder=vim.Folder("folder-1"),
+            propertyCollector=collector,
+            viewManager=view_manager,
+            about=Obj(instanceUuid="instance"),
+        )
+        kwargs = {"progress": progress} if progress is not None else {}
+        return spr.read_storage_paths(
+            content, select_due=select_due, deadline=deadline, full_deadline=deadline,
+            timeout_error=TimeoutError, **kwargs,
+        )
+
+
+async def run_real(monkeypatch, center, fake, at):
+    monkeypatch.setattr(vim.view.ContainerView, "Destroy", lambda self: None)
+    monkeypatch.setattr("vcenter_event_assistant.collectors.inventory_config.utcnow", lambda: at)
+    monkeypatch.setattr("vcenter_event_assistant.collectors.storage_path_reads.utcnow", lambda: at)
+    monkeypatch.setattr(storage_paths, "read_vcenter_paths", fake)
+    fake.requested.clear()
+    result = await storage_paths.sync_storage_paths_once(require_settings(), center, now=at)
+    await drain()
+    return result
+
+
+@BOTH_DBS
+async def test_hosts_that_always_fail_do_not_stop_the_healthy_ones(monkeypatch, incident_db):
+    # レビューの再現: host-1・2 を読んだあと、毎回 SystemError になる host-3〜5 を足す。
+    center = await add_center()
+    fake = PyVmomiVCenter(["host-1", "host-2"])
+    await run_real(monkeypatch, center, fake, T0)
+    fake.hosts += ["host-3", "host-4", "host-5"]
+    fake.failing = {"host-3", "host-4", "host-5"}
+    at = T0 + timedelta(minutes=5)
+    result = await run_real(monkeypatch, center, fake, at)
+    # 3 台続けて失敗して打ち切っても、ホストの一覧を読めた回は成功として記録する。
+    assert fake.requested == ["host-3", "host-4", "host-5"]
+    assert result.error is None and result.failed_hosts == 3
+    saved = await stored(center)
+    assert saved.status.paths_last_error is None
+    assert as_utc(saved.status.paths_last_success_at) == at
+    assert "full を読めていないホストが 3 台" in saved.status.paths_last_warning
+
+    # host-2 がインベントリから消えた。読むホストが失敗だけの回でも、消えたホストの行は消す。
+    fake.hosts.remove("host-2")
+    at = T0 + timedelta(minutes=10)
+    await run_real(monkeypatch, center, fake, at)
+    saved = await stored(center)
+    assert {key[0] for key in saved.rows} == {"host-1"}
+    assert set(saved.status.paths_full_read_at) == {"host-1"}
+    assert as_utc(saved.status.paths_last_success_at) == at
+
+    # full の時期が来た健全なホストは、失敗の続くホストより先に、期限どおりに読む。
+    at = T0 + FULL
+    await run_real(monkeypatch, center, fake, at)
+    assert fake.requested[0] == "host-1"
+    saved = await stored(center)
+    assert saved.status.paths_full_read_at["host-1"] == at.isoformat()
+    assert as_utc(saved.rows["host-1", PATH, "vmhba2:C0:T0:L1"].verified_at) == at
+    assert as_utc(saved.status.paths_last_success_at) == at
+    assert saved.status.paths_last_error is None
+
+
+def test_due_order_is_never_read_then_expired_then_failing():
+    hosts = {m: PathHost(m, "connected", False) for m in ("a-new", "b-old", "c-fail", "d-fail")}
+    now = T0 + FULL
+    retries = {
+        "c-fail": storage_paths.HostRetry(1, now - timedelta(minutes=5)),
+        "d-fail": storage_paths.HostRetry(1, now - timedelta(minutes=10)),
+    }
+    due = storage_paths.select_due_hosts(
+        hosts, {"b-old": T0}, now=now, full_interval=FULL, interval=timedelta(seconds=300), retries=retries
+    )
+    # 失敗の続くホストは両方の組より後ろで、試した時刻の古い順（打ち切りで残ったホストも回ってくる）。
+    assert due == ["a-new", "b-old", "d-fail", "c-fail"]
+
+
+def test_retry_delay_grows_with_failures_and_is_capped_by_the_full_interval():
+    interval = timedelta(seconds=300)
+    delays = [storage_paths.retry_delay(n, interval=interval, full_interval=FULL) for n in range(1, 7)]
+    assert delays == [
+        timedelta(seconds=300), timedelta(seconds=600), timedelta(seconds=1200),
+        timedelta(seconds=2400), FULL, FULL,
+    ]
+
+
+async def test_failing_host_is_retried_less_often_and_cleared_on_success(monkeypatch):
+    center = await add_center()
+    fake = FakeVCenter(("host-1",))
+    fake.failed = {"host-1"}
+    tried = []
+    for m in (0, 5, 10, 15, 20, 25, 30, 35):
+        await run(monkeypatch, center, fake, T0 + timedelta(minutes=m))
+        tried.append(fake.calls[-1] == ["host-1"])
+    # 1 回目の失敗の後は 5 分、2 回目の後は 10 分、3 回目の後は 20 分あける。
+    assert tried == [True, True, False, True, False, False, False, True]
+    assert storage_paths._retries[center.id]["host-1"].count == 4
+    fake.failed = set()
+    await run(monkeypatch, center, fake, T0 + timedelta(minutes=75))
+    assert fake.calls[-1] == ["host-1"]
+    assert "host-1" not in storage_paths._retries.get(center.id, {})
+
+
+async def test_retries_of_hosts_gone_from_the_inventory_are_forgotten(monkeypatch):
+    center = await add_center()
+    fake = FakeVCenter(("host-1", "host-2"))
+    fake.failed = {"host-2"}
+    await run(monkeypatch, center, fake, T0)
+    assert "host-2" in storage_paths._retries[center.id]
+    del fake.hosts["host-2"]
+    await run(monkeypatch, center, fake, T0 + timedelta(minutes=5))
+    assert "host-2" not in storage_paths._retries.get(center.id, {})
+
+
+async def test_full_interval_is_kept_when_the_read_starts_after_the_job(monkeypatch):
+    # 読み始め（verified_at・paths_full_read_at）がジョブの時刻より数秒遅れても、12 回目の回で読む。
+    center = await add_center()
+    fake = FakeVCenter(("host-1",))
+    fake.lag = timedelta(seconds=10)
+    interval = timedelta(seconds=300)
+    for n in range(13):
+        await run(monkeypatch, center, fake, T0 + n * interval)
+    assert [i for i, due in enumerate(fake.calls) if due] == [0, 12]
+
+
+async def test_host_without_luns_and_without_rows_is_read_as_zero(monkeypatch):
+    center = await add_center()
+    fake = FakeVCenter(("host-1", "host-2"))
+    fake.reasons["host-1"] = "empty"
+    result = await run(monkeypatch, center, fake, T0)
+    saved = await stored(center)
+    assert set(saved.status.paths_full_read_at) == {"host-1", "host-2"}
+    assert saved.status.paths_last_warning is None
+    assert result.carried_hosts == 0 and result.read_hosts == 2
+    await run(monkeypatch, center, fake, T0 + timedelta(minutes=5))
+    assert fake.calls[-1] == []
+
+
+@pytest.mark.parametrize("reason", ["missing", "empty"])
+async def test_carried_hosts_are_retried_less_often(monkeypatch, reason):
+    center = await add_center()
+    fake = FakeVCenter(("host-1",))
+    await run(monkeypatch, center, fake, T0)
+    fake.reasons["host-1"] = reason
+    tried = []
+    for m in (60, 65, 70, 75):
+        await run(monkeypatch, center, fake, T0 + timedelta(minutes=m))
+        tried.append(fake.calls[-1] == ["host-1"])
+    assert tried == [True, True, False, True]
+    saved = await stored(center)
+    assert len(saved.rows) == 3
+
+
+async def test_timeout_keeps_the_hosts_read_before_it(monkeypatch):
+    center = await add_center()
+    release = threading.Event()
+
+    def read(vcenter, settings, *, deadline, select_due, progress=None):
+        hosts = {m: PathHost(m, "connected", False) for m in ("host-1", "host-2", "host-3")}
+        result = StoragePathRead("instance", T0, T0, hosts=hosts, due=list(select_due("instance", hosts)))
+        progress.start(result)
+        progress.requesting(["host-1"])
+        progress.add("host-1", HostFull("ok", host_values("host-1", [lun()])))
+        progress.requesting(["host-2"])
+        release.wait(5)  # host-2 の要求が返らない
+        progress.add("host-2", HostFull("ok", host_values("host-2", [lun()])))
+        return result
+
+    monkeypatch.setattr(storage_paths, "read_vcenter_paths", read)
+    settings = require_settings().model_copy(update={"inventory_sync_timeout_seconds": 0.2})
+    try:
+        result = await storage_paths.sync_storage_paths_once(settings, center, now=T0)
+    finally:
+        release.set()
+        await drain()
+    saved = await stored(center)
+    # 読めたホストは保存し、返らなかった 1 台を失敗に、残りを次の回に回す。
+    assert {key[0] for key in saved.rows} == {"host-1"}
+    assert set(saved.status.paths_full_read_at) == {"host-1"}
+    assert saved.status.paths_last_error is None
+    assert result.failed_hosts == 1 and not result.complete
+    assert set(storage_paths._retries[center.id]) == {"host-2"}
+    assert "次の回に回しました（時間の上限）" in saved.status.paths_last_warning

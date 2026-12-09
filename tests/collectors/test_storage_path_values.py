@@ -82,6 +82,23 @@ def test_duplicate_path_names_keep_the_first_and_are_counted():
     assert result.values["storage.lun", "naa.2"]["path_count"] == 1
 
 
+def test_paths_without_a_name_are_skipped_and_counted():
+    result = spv.host_values("host-1", [lun("lun-1", "naa.1", paths=[("", "dead", "vmhba1"), ("p", "active", "vmhba1")])])
+    assert ("storage.path", "") not in result.values
+    assert result.unnamed_paths == 1 and result.paths == 1
+    assert result.values["storage.lun", "naa.1"]["path_count"] == 2
+
+
+def test_path_distributions_count_states_and_name_shapes_only():
+    result = spv.host_values(
+        "host-1",
+        [lun("lun-1", "naa.1", paths=[("vmhba1:C0:T0:L1", "active", "vmhba1"), ("iqn.x:1-naa.1", "dead", "vmhba64")])],
+    )
+    states, shapes = spv.path_distributions([result])
+    assert states == {"active": 1, "dead": 1}
+    assert shapes == {"runtime": 1, "iqn": 1}
+
+
 def test_enum_texts_are_cut_and_unknown_states_are_kept():
     long = "x" * 200
     result = spv.host_values(

@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
@@ -69,6 +70,8 @@ class HostPathValues:
     skipped_luns: int = 0
     # 同じホストで 2 回出たパスの名前（最初の 1 つを残す）。
     duplicate_paths: int = 0
+    # 名前の無いパス（要素にできないので記録しない。LUN の path_count には数える）。
+    unnamed_paths: int = 0
 
 
 def _lun_element(lun: LunReading, host_moid: str) -> str | None:
@@ -95,6 +98,9 @@ def host_values(host_moid: str, luns: Iterable[LunReading]) -> HostPathValues:
             "path_count": len(lun.paths),
         }
         for path in lun.paths:
+            if not path.name:
+                result.unnamed_paths += 1
+                continue
             if (STORAGE_PATH_KEY, path.name) in result.values:
                 result.duplicate_paths += 1
                 continue
@@ -114,3 +120,16 @@ def path_name_shape(name: Any) -> str:
     match = _NAME_PREFIX.match(name.lower()) if isinstance(name, str) else None
     prefix = match.group(1) if match else None
     return prefix if prefix in _NAME_PREFIXES else "other"
+
+
+def path_distributions(hosts: Iterable[HostPathValues]) -> tuple[dict[str, int], dict[str, int]]:
+    """パスの状態の分布と、パスの名前の形の分布（実機の確かめとログ用。名前そのものは返さない）。"""
+    states: Counter[str] = Counter()
+    shapes: Counter[str] = Counter()
+    for host in hosts:
+        for (key, element), value in host.values.items():
+            if key == STORAGE_PATH_KEY:
+                state = value.get("state")
+                states[state if isinstance(state, str) else "none"] += 1
+                shapes[path_name_shape(element)] += 1
+    return dict(states), dict(shapes)

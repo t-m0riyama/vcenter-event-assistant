@@ -12,7 +12,6 @@ import pytest
 from pyVmomi import vim, vmodl
 
 from vcenter_event_assistant.collectors import storage_path_reads as spr
-from vcenter_event_assistant.collectors import storage_paths as sp
 
 
 class ReadTimeout(TimeoutError):
@@ -57,7 +56,7 @@ def host(moid, connection="connected", maintenance=False, *, missing=()):
     return raw(vim.HostSystem(moid), props, missing)
 
 
-def storage(moid, *, missing=(), empty=False):
+def storage(moid, *, missing=(), empty=False, quiet=False):
     disk = vim.host.ScsiDisk(
         key="lun-1", canonicalName="naa.600a", lunType="disk", localDisk=False, operationalState=["ok"]
     )
@@ -88,11 +87,11 @@ def storage(moid, *, missing=(), empty=False):
     props = {
         "config.storageDevice.scsiLun": [] if empty else [disk],
         "config.storageDevice.multipathInfo": vim.host.MultipathInfo() if empty else info,
-        "config.storageDevice.hostBusAdapter": [],
     }
     for path in missing:
         props.pop(path)
-    return page(raw(vim.HostSystem(moid), props, missing))
+    # quiet: 項目が応答に無く、missingSet にも入らない。
+    return page(raw(vim.HostSystem(moid), props, () if quiet else missing))
 
 
 def everything(instance, hosts):
@@ -121,7 +120,11 @@ def test_host_list_is_one_request_and_full_reads_one_host_per_request(serialize_
         (spec,) = call.kwargs["specSet"]
         assert [o.obj._moId for o in spec.objectSet] == [moid]
         (prop,) = spec.propSet
-        assert isinstance(prop.pathSet, list) and list(prop.pathSet) == list(sp.HOST_FULL_PATHS)
+        # E2a で使わない hostBusAdapter（iSCSI のターゲットのアドレスなど）は要求しない。
+        assert isinstance(prop.pathSet, list) and list(prop.pathSet) == [
+            "config.storageDevice.scsiLun",
+            "config.storageDevice.multipathInfo",
+        ]
     assert result.instance_uuid == "instance"
     assert result.due == ["host-1", "host-2"]
     full = result.full["host-1"]
@@ -184,13 +187,52 @@ def test_failed_hosts_are_counted_and_the_rest_are_read():
     assert set(result.full) == {"host-2"}
 
 
-def test_consecutive_failures_with_nothing_read_raise():
+def test_consecutive_failures_with_nothing_read_return_the_host_list():
+    # ホストの一覧を読めたら、1 台も読めずに打ち切っても送出しない（消えたホストの掃除と時期の
+    # 記録に一覧を使う。レビューの S1）。
     content, _ = pc_content(
-        page(host("host-1"), host("host-2"), host("host-3")),
+        page(host("host-1"), host("host-2"), host("host-3"), host("host-4")),
         *[vmodl.fault.SystemError(reason="secret")] * 3,
     )
-    with pytest.raises(vmodl.fault.SystemError):
-        read(content)
+    result = read(content)
+    assert set(result.hosts) == {"host-1", "host-2", "host-3", "host-4"}
+    assert result.full == {} and result.failed_hosts == {"host-1", "host-2", "host-3"}
+    assert not result.complete and result.error == "SystemError"
+
+
+def test_multipath_info_not_returned_with_luns_is_missing():
+    # scsiLun だけが返り multipathInfo が返らない（missingSet にも無い）ときは、全パスを消さずに持ち越す。
+    content, _ = pc_content(
+        page(host("host-1")),
+        storage("host-1", missing=["config.storageDevice.multipathInfo"], quiet=True),
+    )
+    result = read(content)
+    assert result.full["host-1"].reason == "missing"
+
+
+def test_progress_knows_the_host_in_flight_and_ignores_late_pages():
+    content, _ = pc_content()
+    progress = spr.ReadProgress()
+    seen = []
+    replies = iter([page(host("host-1"), host("host-2"), host("host-3")), storage("host-1"), None, storage("host-3")])
+
+    def retrieve(*args, **kwargs):
+        reply = next(replies)
+        if reply is None:
+            # host-2 の要求の途中で、呼び出し元が待つのをやめた。
+            seen.append(progress.take())
+            raise vmodl.fault.SystemError(reason="secret")
+        return reply
+
+    content.propertyCollector.RetrievePropertiesEx.side_effect = retrieve
+    read(content, progress=progress)
+    (taken,) = seen
+    # 待つのをやめた時点の結果: host-1 は読めた、host-2 は要求の途中（失敗に数える）、host-3 は残り。
+    assert set(taken.full) == {"host-1"}
+    assert taken.failed_hosts == {"host-2"}
+    assert not taken.complete
+    # 待つのをやめた後に届いたページ（host-3）は、共有の結果に足さない。
+    assert set(progress.take().full) == {"host-1"}
 
 
 def test_consecutive_failures_after_some_reads_keep_what_was_read():
