@@ -321,6 +321,7 @@ LLM_DIGEST_API_KEY=ollama  # ダミー値
 | **定期実行** | イベント取得 | vCenter からイベント定期ポーリング | pyVmomi API + DB INSERT | ✅ |
 | | メトリクス取得 | vCenter からホストメトリクス定期サンプリング | pyVmomi API + DB INSERT | ✅ |
 | | データ削除 | 期限切れイベント・メトリクスの自動削除 | DB DELETE | ✅ |
+| **障害調査** | PDL の照会 | タイムラインの PDL のカードから、検知の時点でデバイスが載っていたデータストアと、それを使う VM を引く（`GET /api/inventory/storage/device-lookup`、viewer 以上） | DB クエリのみ（データストアと LUN の対応の記録） | ✅ |
 
 ---
 

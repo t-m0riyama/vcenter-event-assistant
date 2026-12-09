@@ -7,6 +7,7 @@ import type { AlarmClueConditions } from '../../api/schemas/incidentTimelineAlar
 import type { TimelineNewLogPattern } from '../../api/schemas/logPatterns'
 import { BaselineCards, baselineSummaryParts } from './TimelineBaselineCards'
 import { TimelineConfigDiffList } from './TimelineConfigDiffList'
+import { TimelineDeviceLookup } from './TimelineDeviceLookup'
 import { TimelineCardIncidentButton, TimelineGroupIncidentButton } from './TimelineIncidentButtons'
 import { SeverityBadge } from '../../components/badges'
 import { correlationHash } from '../../routing/correlationRange'
@@ -241,6 +242,15 @@ function DetectedPatternItem({ pattern, timeZone, onSetAnchor, clueActions }: {
         <summary aria-describedby={descriptionIds}>説明</summary>
         <p className="timeline-highlights__meta">{pattern.description}</p>
       </details>
+      {pattern.subject === 'device' && pattern.device_id && (
+        <TimelineDeviceLookup
+          vcenterId={pattern.vcenter_id}
+          deviceId={pattern.device_id}
+          at={pattern.first_utc}
+          hostMoid={!pattern.entity_type || pattern.entity_type === 'HostSystem' ? pattern.entity_moid : null}
+          timeZone={timeZone}
+        />
+      )}
       <div className="timeline-highlights__actions">
         <ClueRowActions link={link} highlight={clueActions.highlight} />
         <button

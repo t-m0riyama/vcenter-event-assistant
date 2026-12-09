@@ -5271,6 +5271,26 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     })).toBeInTheDocument()
   })
 
+  it('デバイスを特定できた PDL のカードにだけ、データストアと VM の照会を出す（Issue #562 の PR F1b）', async () => {
+    setup()
+    renderTimeline()
+    const pdl = { ...DETECTED_PATTERN, pattern_id: 'pdl', title: 'PDL',
+      subject: 'device', event_count: 1, last_utc: DETECTED_PATTERN.first_utc } as const
+    await answer(0, populated({ highlights: {
+      ...populated().highlights,
+      detected_patterns: [
+        { ...pdl, device_id: 'naa.a01', event_ids: [20] },
+        { ...pdl, device_id: null, event_ids: [22] },
+        DETECTED_PATTERN,
+      ],
+      detected_patterns_total: 3,
+    } }))
+    const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
+    const lookups = patterns.getAllByText('このデバイスのデータストアと VM', { selector: 'summary' })
+    expect(lookups).toHaveLength(1)
+    expect(lookups[0].closest('li')).toHaveTextContent('デバイス naa.a01')
+  })
+
   it('検知から「ここを起点にする」と、検知の最初の時刻で再集計する', async () => {
     setup()
     window.history.replaceState(null, '', '/#/timeline?from=2026-03-22T00:00:00Z&to=2026-03-22T01:00:00Z')
