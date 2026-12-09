@@ -64,7 +64,7 @@ async def _host_event(at: datetime, moid: str = "host-9", name: str = "esxi-nine
 
 async def _history(
     key: str, at: datetime = T0, *, state: str = "firing", firing_state: bool = False, rule_name: str | None = None,
-    resource_label: str | None = None, rule_id: int | None = None,
+    resource_label: str | None = None, rule_id: int | None = None, notified_at: datetime | None = None,
 ) -> int:
     async with session_scope() as session:
         if rule_id is None:
@@ -82,7 +82,10 @@ async def _history(
         )
         session.add(row)
         if firing_state:
-            session.add(AlertState(rule_id=rule.id, state="firing", context_key=key, fired_at=at))
+            session.add(AlertState(
+                rule_id=rule.id, state="firing", context_key=key, fired_at=at,
+                last_notified_at=at if notified_at is None else notified_at,
+            ))
         await session.flush()
         return row.id
 
@@ -531,6 +534,20 @@ async def test_dashboard_firing_row_uses_the_latest_label_of_that_rule(client: A
     await _history(CLUSTER_KEY, T0 + timedelta(minutes=30), resource_label="クラスタ cl-01（ホスト 99 台）")
     rows = (await client.get("/api/dashboard/firing-alerts")).json()["items"]
     assert [r["scope_name"] for r in rows] == [LABEL]
+
+
+@pytest.mark.asyncio
+async def test_dashboard_firing_row_of_a_taken_over_key_does_not_show_an_old_count(client: AsyncClient) -> None:
+    """別の鍵から引き継いだ発火（状態の通知の時刻が、その鍵の通知の行より新しい）は、古い台数を出さない。"""
+    await _vcenter()
+    await _cluster()
+    # 前の発火の通知（3 台）。その後、別の鍵から引き継いで、通知の時刻だけ写した。
+    await _history(
+        CLUSTER_KEY, firing_state=True, resource_label="クラスタ cl-01（ホスト 3 台）",
+        notified_at=T0 + timedelta(minutes=30),
+    )
+    rows = (await client.get("/api/dashboard/firing-alerts")).json()["items"]
+    assert [r["scope_name"] for r in rows] == ["クラスタ cl-01"]
 
 
 @pytest.mark.asyncio

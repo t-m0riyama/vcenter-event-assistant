@@ -35,6 +35,7 @@ from vcenter_event_assistant.db.models import (
 )
 from vcenter_event_assistant.services.event_patterns.detection import PatternDetection
 from vcenter_event_assistant.services.event_patterns.grouping import (
+    MIN_GROUP_HOSTS,
     ClusterKey,
     DetectionGroup,
     cluster_candidates,
@@ -136,8 +137,8 @@ async def read_group_relations(session: AsyncSession, detections: Sequence[Patte
         if recorded_since is None:
             continue
         members = [d for d in members if d.first_utc >= recorded_since]
-        # 2 台未満ならクラスタでまとまらないので、関係を読まない。
-        if len({d.entity_moid for d in members}) < 2:
+        # まとまりの最小の台数に満たなければクラスタでまとまらないので、関係を読まない。
+        if len({d.entity_moid for d in members}) < MIN_GROUP_HOSTS:
             continue
         lo, hi = _span(members)
         intervals: dict[str, list[_Interval]] = defaultdict(list)
