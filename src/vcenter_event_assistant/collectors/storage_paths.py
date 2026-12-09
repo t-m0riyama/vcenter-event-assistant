@@ -8,8 +8,8 @@ LUN の対応）と PR E（LUN とパスの今の値と変化）が、同じパ�
 - パスの一覧は ``property_specs.property_spec`` に渡す（``pathSet`` を list にするため）。
 - ``path.adapter`` と ``LogicalUnit.lun`` はリンクで、pyVmomi は解決せずにキーの文字列で返す
   （計画書 1.2）。アダプタの名前はキーの末尾から取り、パスの名前の形には頼らない。
-- 要素（デバイスの同一性）の規則（計画書 2.2）は、実機の値を見てから PR C・E で決めるので、
-  ここには置かない。
+- 要素（デバイスの同一性）の規則（計画書 2.2）は ``device_element`` の 1 つだけにし、ホスト側と
+  データストア側、道具の 3 か所で同じ関数を使う。
 """
 
 from __future__ import annotations
@@ -34,8 +34,11 @@ HOST_FULL_PATHS: tuple[str, ...] = (
 # データストアの読み取り（計画書 2.3）。派生型を経由するパス（info.vmfs.extent など）は避け、
 # info をオブジェクト全体で読む。summary.type は VMFS と NFS の内訳に使う。
 DATASTORE_PATHS: tuple[str, ...] = ("name", "summary.type", "summary.accessible", "info", "host")
-# パスの状態の列挙（vim.host.MultipathInfo.PathState）。列挙に無い値は other に数える。
-PATH_STATES: tuple[str, ...] = tuple(str(v) for v in vim.host.MultipathInfo.PathState.values)
+# パスの状態（vim.host.MultipathInfo.PathState の 5 つ）。保存する値の counts のキーなので、
+# pyVmomi の列挙からは作らず固定で持つ（版で列挙が増えても値の形を変えない）。ほかは other。
+PATH_STATES: tuple[str, ...] = ("standby", "active", "disabled", "dead", "unknown")
+# 修飾なしの要素にしてよいデバイス ID の接頭辞（計画書 2.2。Issue #573 の計画書 3.2 と同じ）。
+SHARED_DEVICE_PREFIXES: tuple[str, ...] = ("naa.", "eui.")
 # storage.lun の値の上限（Issue #564 の計画のキーごとの上限）。
 MAX_LUN_VALUE_BYTES = 16 * 1024
 # デバイス ID の接頭辞（device_ids.py の _STORAGE_ID_ARGUMENT と同じ並び）。
@@ -51,6 +54,34 @@ def device_prefix(name: Any) -> str | None:
         return None
     lowered = name.lower()
     return next((prefix for prefix in DEVICE_PREFIXES if lowered.startswith(prefix)), None)
+
+
+def device_element(device_id: str, *, host_moid: str, local: bool | None) -> str:
+    """デバイスの要素（計画書 2.2）。ホスト側とデータストア側の両方に、この 1 つの規則を当てる。
+
+    修飾なし（小文字のデバイス ID）にするのは、接頭辞が ``naa.``・``eui.`` で、``local``
+    （ホスト側は ``ScsiDisk.localDisk``、データストア側は ``VmfsVolume.local``）が真でないものだけ。
+    それ以外はすべて ``{host_moid}/{小文字のデバイス ID}`` にし、ほかのホストと結ばない。
+    """
+    lowered = device_id.lower()
+    if local is not True and lowered.startswith(SHARED_DEVICE_PREFIXES):
+        return lowered
+    return f"{host_moid}/{lowered}"
+
+
+def nfs_server_key(nas: Any) -> str | None:
+    """同じ NFS サーバーを使うデータストアをまとめる鍵（計画書 2.9）。
+
+    NFS 4.1 で ``remoteHostNames`` があれば、小文字にして並べ替え、``,`` でつなぐ。無ければ
+    小文字にした ``remoteHost``。どちらも無ければ None。
+    """
+    if nas is None:
+        return None
+    names = [n.lower() for n in (getattr(nas, "remoteHostNames", None) or ()) if isinstance(n, str) and n]
+    if getattr(nas, "type", None) == "NFS41" and names:
+        return ",".join(sorted(set(names)))
+    remote = getattr(nas, "remoteHost", None)
+    return remote.lower() if isinstance(remote, str) and remote else None
 
 
 def adapter_name(key: Any) -> str | None:

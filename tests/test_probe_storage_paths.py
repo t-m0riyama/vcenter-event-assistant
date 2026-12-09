@@ -35,6 +35,10 @@ LOCAL = "t10.showidlocal"
 CDROM = "mpx.vmhba32:C0:T0:L0"
 ORPHAN_EXTENT = "naa.600showid0009"
 UID_PATH = "fc.secret20000000-fc.secret50060000-" + SHARED
+# WWN（整数）と iSCSI の宛先。10 進でも 16 進でも出力に出ないこと。
+NODE_WWN = 2305843009213693953
+PORT_WWN = 5764607523034234881
+ISCSI_ADDRESS = "192.0.2.10:3260"
 
 
 def _path(name, state, adapter, transport=None):
@@ -75,7 +79,10 @@ def _host1_props(dead_path_state="dead"):
             key="lun-3", canonicalName=CDROM, lunType="cdrom", operationalState=["secret-op"]
         ),
     ]
-    iscsi = vim.host.InternetScsiTargetTransport(iScsiName="iqn.secret-target", iScsiAlias="secret")
+    iscsi = vim.host.InternetScsiTargetTransport(
+        iScsiName="iqn.secret-target", iScsiAlias="secret", address=[ISCSI_ADDRESS]
+    )
+    fc = vim.host.FibreChannelTargetTransport(nodeWorldWideName=NODE_WWN, portWorldWideName=PORT_WWN)
     info = vim.host.MultipathInfo(
         lun=[
             _mp_lun(
@@ -83,7 +90,7 @@ def _host1_props(dead_path_state="dead"):
                 "lun-1",
                 [
                     _path("vmhba65:C0:T0:L1", "active", "key-vim.host.InternetScsiHba-vmhba65", iscsi),
-                    _path(UID_PATH, dead_path_state, "key-vim.host.FibreChannelHba-vmhba2"),
+                    _path(UID_PATH, dead_path_state, "key-vim.host.FibreChannelHba-vmhba2", fc),
                 ],
                 "VMW_PSP_RR",
             ),
@@ -112,7 +119,12 @@ def _host1_props(dead_path_state="dead"):
         vim.host.InternetScsiHba(
             key="key-vim.host.InternetScsiHba-vmhba65", device="vmhba65", iScsiName="iqn.secret-initiator"
         ),
-        vim.host.FibreChannelHba(key="key-vim.host.FibreChannelHba-vmhba2", device="vmhba2"),
+        vim.host.FibreChannelHba(
+            key="key-vim.host.FibreChannelHba-vmhba2",
+            device="vmhba2",
+            nodeWorldWideName=NODE_WWN,
+            portWorldWideName=PORT_WWN,
+        ),
         vim.host.BlockHba(key="key-vim.host.BlockHba-vmhba0", device="vmhba0"),
     ]
     return {
@@ -231,6 +243,10 @@ class FakeVCenter:
         }
         self.datastores = _datastores()
         self.rejected: set[str] = set()
+        # このパスを含む要求は、この例外で拒まれる（InvalidProperty 以外の拒み方）。
+        self.rejected_with: dict[str, Exception] = {}
+        # この対象のこのパスは、propSet ではなく missingSet に入る。
+        self.missing: set[tuple[str, str]] = set()
         # このホストのこのパスを読むと、この例外になる。
         self.failures: dict[tuple[str, str], Exception] = {
             ("secret-host-3", "config.storageDevice.scsiLun"): vim.fault.NoPermission(
@@ -257,6 +273,8 @@ class FakeVCenter:
         for path in paths:
             if path in self.rejected:
                 raise vmodl.query.InvalidProperty(name=path)
+            if path in self.rejected_with:
+                raise self.rejected_with[path]
         source = self.hosts if kind == "HostSystem" else self.datastores
         targets = [o.obj for o in spec.objectSet]
         if isinstance(targets[0], vim.view.ContainerView):
@@ -276,9 +294,13 @@ class FakeVCenter:
                     propSet=[
                         SimpleNamespace(name=path, val=values[path])
                         for path in paths
-                        if path in values
+                        if path in values and (moid, path) not in self.missing
                     ],
-                    missingSet=[],
+                    missingSet=[
+                        SimpleNamespace(path=path, fault=vim.fault.NoPermission())
+                        for path in paths
+                        if (moid, path) in self.missing
+                    ],
                 )
             )
         return SimpleNamespace(token=None, objects=objects)
@@ -319,13 +341,18 @@ def _run(monkeypatch, fake, argv, on_sleep=None):
     return code
 
 
+_WWN_FORMS = tuple(
+    form for wwn in (NODE_WWN, PORT_WWN) for form in (str(wwn), f"{wwn:x}", f"{wwn:016x}")
+)
+
+
 def test_once_prints_counts_without_names_ids_or_moids(monkeypatch, fake, capsys):
     assert _run(monkeypatch, fake, ["--once"]) == 0
     captured = capsys.readouterr()
     text = captured.out + captured.err
     assert "secret" not in text
     assert "showid" not in text
-    for value in ("iqn.", "vmhba", "fc.", "ds:///", "/vmfs/"):
+    for value in ("iqn.", "vmhba", "fc.", "ds:///", "/vmfs/", "192.0.2", *_WWN_FORMS):
         assert value not in text
     lines = captured.out.splitlines()
     expected = [
@@ -383,6 +410,9 @@ def test_once_prints_counts_without_names_ids_or_moids(monkeypatch, fake, capsys
         "read1 lun policy=other count=1",
         "read1 lun satp=absent count=3",
         "read1 lun paths_per_lun min=1 median=1 max=2 total=4",
+        # 計画書 2.2 の要素の規則（disk だけ）。naa. で localDisk が偽なら修飾なし、t10. は修飾する。
+        "read1 lun element=host count=1",
+        "read1 lun element=shared count=1",
         "read1 path full_state=active count=2",
         "read1 path full_state=dead count=1",
         "read1 path full_state=other count=1",
@@ -395,7 +425,8 @@ def test_once_prints_counts_without_names_ids_or_moids(monkeypatch, fake, capsys
         "read1 path name_shape=uid:fc count=1",
         "read1 path adapter_key=parsed hba=matched count=3",
         "read1 path adapter_key=unparsed hba=unmatched count=1",
-        "read1 path transport=absent count=3",
+        "read1 path transport=absent count=2",
+        "read1 path transport=vim.host.FibreChannelTargetTransport count=1",
         "read1 path transport=vim.host.InternetScsiTargetTransport count=1",
         "read1 hba type=vim.host.BlockHba count=1",
         "read1 hba type=vim.host.FibreChannelHba count=1",
@@ -404,19 +435,25 @@ def test_once_prints_counts_without_names_ids_or_moids(monkeypatch, fake, capsys
         "read1 light_full hosts_same=1 hosts_different=0 light_only_paths=0 full_only_paths=0"
         " state_differs=0 light_none=1 light_not_read=0",
         # 4〜5: extent の diskName と canonicalName、localDisk と local。
-        "read1 extent match=exact local_agreement=agree count=2",
-        "read1 extent match=host_not_read local_agreement=- count=2",
-        "read1 extent match=none local_agreement=- count=1",
+        # ホスト側とデータストア側で、同じ規則から同じ要素が出るか。
+        "read1 extent match=exact local_agreement=agree element=agree count=2",
+        "read1 extent match=host_not_read local_agreement=- element=- count=2",
+        "read1 extent match=none local_agreement=- element=- count=1",
         "read1 lun value_fit summary0=3 summary1=0 summary2=0 limit=16384",
     ]
     missing = [line for line in expected if line not in lines]
     assert not missing, missing
-    assert any(line.startswith("read1 datastores seconds=") and " objects=5 bytes=" in line for line in lines)
+    # 大きさは JSON にした長さで、SOAP の通信量ではない。名前でそれと分かるようにする。
+    assert any(
+        line.startswith("read1 datastores seconds=") and " objects=5 json_bytes=" in line
+        for line in lines
+    )
     for read in ("light", "full"):
         assert any(line.startswith(f"read1 host {read} seconds min=") for line in lines)
-        assert any(line.startswith(f"read1 host {read} bytes min=") for line in lines)
+        assert any(line.startswith(f"read1 host {read} json_bytes min=") for line in lines)
     assert any(line.startswith("read1 path name_length min=") for line in lines)
-    assert any(line.startswith("read1 lun value_bytes min=") for line in lines)
+    assert any(line.startswith("read1 lun value_json_bytes min=") for line in lines)
+    assert not any(" bytes=" in line or " bytes min=" in line for line in lines)
     assert "read2" not in captured.out and "changed" not in captured.out
 
 
@@ -540,3 +577,71 @@ def test_missing_vcenter_and_connection_errors(monkeypatch, fake, capsys):
     captured = capsys.readouterr()
     assert "secret" not in captured.out + captured.err
     assert captured.err.strip() == "OSError"
+
+
+def test_show_ids_counts_values_without_a_device_prefix_as_other(monkeypatch, fake, capsys):
+    # 陽性の対照: DEVICE_ID_PATTERN だけではホスト名や IP アドレスの形も通る。接頭辞も見る。
+    scsi = fake.hosts["secret-host-1"]["config.storageDevice.scsiLun"]
+    scsi.extend(
+        [
+            vim.host.ScsiDisk(key="lun-8", canonicalName="esx01.example.local", lunType="disk"),
+            vim.host.ScsiDisk(key="lun-9", canonicalName="192.168.0.1", lunType="disk"),
+        ]
+    )
+    assert _run(monkeypatch, fake, ["--once", "--show-ids"]) == 0
+    captured = capsys.readouterr()
+    text = captured.out + captured.err
+    assert "example.local" not in text and "192.168" not in text
+    lines = captured.out.splitlines()
+    assert "read1 device id=other count=2" in lines
+    assert f"read1 device id={SHARED} lun_type=disk hosts=1" in lines
+
+
+def test_empty_disk_name_is_absent_not_a_prefix_match(monkeypatch, fake, capsys):
+    fake.datastores["secret-ds-2"]["info"] = _vmfs_info("secret-ds-local", [""], local=True)
+    assert _run(monkeypatch, fake, ["--once"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "read1 extent match=absent local_agreement=- element=- count=1" in lines
+    assert not any(line.startswith("read1 extent match=prefix") for line in lines)
+
+
+def test_missing_set_is_counted_separately(monkeypatch, fake, capsys):
+    fake.missing = {("secret-ds-5", "host"), ("secret-host-3", "config.multipathState")}
+    assert _run(monkeypatch, fake, ["--once"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "path Datastore host ok propSet=4 missingSet=1 absent=0 none=0 empty_array=0" in lines
+    assert (
+        "read1 host light config.multipathState propSet=1 missingSet=1 absent=0 none=0 empty_array=0"
+    ) in lines
+
+
+def test_nfs_datastores_on_the_same_server_are_grouped_case_insensitively(monkeypatch, fake, capsys):
+    nas = vim.host.NasVolume(
+        type="NFS41",
+        name="secret-nfs-volume-2",
+        remoteHost="SECRET-NFS.example",
+        remotePath="/secret/export2",
+        remoteHostNames=["Secret-NFS-B", "secret-nfs-a"],
+    )
+    fake.datastores["secret-ds-6"] = {
+        "name": "secret-ds-nfs-2",
+        "summary.type": "NFS41",
+        "summary.accessible": True,
+        "info": vim.host.NasDatastoreInfo(name="secret-ds-nfs-2", url="ds:///secret2/", nas=nas),
+        "host": [],
+    }
+    assert _run(monkeypatch, fake, ["--once"]) == 0
+    captured = capsys.readouterr()
+    assert "secret" not in (captured.out + captured.err).lower()
+    assert "read1 nfs servers=1 datastores_per_server_max=2" in captured.out.splitlines()
+
+
+def test_invalid_type_is_also_a_rejected_path(monkeypatch, fake, capsys):
+    fake.rejected_with = {"info": vmodl.fault.InvalidType(argument="secret")}
+    assert _run(monkeypatch, fake, ["--once"]) == 0
+    captured = capsys.readouterr()
+    assert "secret" not in captured.out + captured.err
+    lines = captured.out.splitlines()
+    assert "path Datastore info vmodl.fault.InvalidType" in lines
+    assert "read1 datastore info=not_read count=5" in lines
+    assert "read1 lun type=disk local_disk=false canonical_name=naa. count=1" in lines

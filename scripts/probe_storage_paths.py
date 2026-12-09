@@ -42,10 +42,12 @@ from vcenter_event_assistant.collectors.storage_paths import (
     PATH_STATES,
     LunReading,
     adapter_name,
+    device_element,
     device_prefix,
     fit_lun_value,
     is_runtime_path_name,
     lun_value,
+    nfs_server_key,
     read_luns,
 )
 from vcenter_event_assistant.device_ids import DEVICE_ID_PATTERN
@@ -287,8 +289,7 @@ def datastore_state(row: PropertyRow, read: set[str]) -> DatastoreState:
             state.remote_host_names = str(len(names)) if len(names) < 3 else "3+"
             state.security_type = _label(getattr(nas, "securityType", None), _KNOWN["security"])
             state.protocol_endpoint = _flag(getattr(nas, "protocolEndpoint", None))
-            remote = getattr(nas, "remoteHost", None)
-            state.server = remote.lower() if isinstance(remote, str) and remote else None
+            state.server = nfs_server_key(nas)
     return state
 
 
@@ -374,7 +375,7 @@ def sample_datastores(content: Any, paths: tuple[str, ...], label: str) -> dict[
     rows, _ = read_overview(content, {vim.Datastore: paths}, deadline=_NO_DEADLINE)
     print(
         f"{label} datastores seconds={monotonic() - start:.3f} objects={len(rows)}"
-        f" bytes={_json_size([row.props for row in rows])}"
+        f" json_bytes={_json_size([row.props for row in rows])}"
     )
     read = set(paths)
     states = {row.ref._moId: datastore_state(row, read) for row in rows}
@@ -503,8 +504,11 @@ def _uid_shape(name: str) -> str:
 def _match(disk_name: str, host: HostStorage | None) -> tuple[str, str | None]:
     """extent の diskName と、マウントしているホストの canonicalName の突き合わせ。
 
-    返すのは一致の形（exact・case_only・prefix・none・host_not_read）と、一致した canonicalName。
+    返すのは一致の形（absent・exact・case_only・prefix・none・host_not_read）と、一致した
+    canonicalName。diskName が空なら、前方一致がどの名前にも当たってしまうので先に absent を返す。
     """
+    if not disk_name:
+        return "absent", None
     if host is None or not host.full_read:
         return "host_not_read", None
     if disk_name in host.canonical:
@@ -528,6 +532,28 @@ def _local_agreement(host: HostStorage, name: str | None, local: str) -> str:
     return "agree" if _flag(local_disk) == local else "disagree"
 
 
+def _element_kind(lun: LunReading) -> str:
+    """計画書 2.2 の規則で、ホストで修飾する要素（host）か、修飾しない要素（shared）か。"""
+    element = device_element(lun.canonical_name or "", host_moid="-", local=lun.local_disk)
+    return "host" if element.startswith("-/") else "shared"
+
+
+def _bool(token: str) -> bool | None:
+    return {"true": True, "false": False}.get(token)
+
+
+def _element_agreement(
+    host: HostStorage | None, host_moid: str, disk: str, found: str | None, local: str
+) -> str:
+    """ホスト側（canonicalName と localDisk）とデータストア側（diskName と VmfsVolume.local）に
+    同じ規則（device_element）を当てて、同じ要素になるか。"""
+    if host is None or found is None:
+        return "-"
+    host_side = device_element(found, host_moid=host_moid, local=host.canonical.get(found))
+    datastore_side = device_element(disk, host_moid=host_moid, local=_bool(local))
+    return "agree" if host_side == datastore_side else "disagree"
+
+
 def report_hosts(
     label: str,
     hosts: dict[str, HostStorage],
@@ -546,7 +572,7 @@ def report_hosts(
             print(f"{label} host {name} {_NOT_READ}")
             continue
         print(f"{label} host {name} seconds {_distribution([s for s in seconds if s is not None], 3)}")
-        print(f"{label} host {name} bytes {_distribution([s for s in sizes if s is not None])}")
+        print(f"{label} host {name} json_bytes {_distribution([s for s in sizes if s is not None])}")
     if light:
         print(f"{label} host light {_LIGHT} {path_stats(h.light for h in values if h.light in _RETURNED)}")
     for path in full:
@@ -595,6 +621,14 @@ def report_hosts(
         satp.update(h.satp)
     _print_counts(f"{label} lun", Counter({(f"satp={k}",): n for k, n in satp.items()}))
     print(f"{label} lun paths_per_lun {_distribution([len(lun.paths) for lun in luns])}")
+    _print_counts(
+        f"{label} lun",
+        Counter(
+            (f"element={_element_kind(lun)}",)
+            for lun in luns
+            if lun.lun_type == "disk" and lun.canonical_name
+        ),
+    )
     orphans = sum(lun.lun_type is None and lun.canonical_name is None for lun in luns)
     print(f"{label} lun multipath_without_scsi_lun count={orphans}")
 
@@ -665,7 +699,8 @@ def report_hosts(
                 host = hosts.get(mount.host)
                 match, found = _match(disk, host)
                 agreement = "-" if host is None else _local_agreement(host, found, state.vmfs_local)
-                extents[f"match={match}", f"local_agreement={agreement}"] += 1
+                element = _element_agreement(host, mount.host, disk, found, state.vmfs_local)
+                extents[f"match={match}", f"local_agreement={agreement}", f"element={element}"] += 1
                 if match == "none":
                     unmatched.add(disk)
     _print_counts(f"{label} extent", extents)
@@ -676,7 +711,7 @@ def report_hosts(
         value = lun_value(lun, full_verified_at=_SAMPLE_TIME)
         value_sizes.append(len(encode(value).encode("utf-8")))
         levels[fit_lun_value(value)[1]] += 1
-    print(f"{label} lun value_bytes {_distribution(value_sizes)}")
+    print(f"{label} lun value_json_bytes {_distribution(value_sizes)}")
     print(
         f"{label} lun value_fit summary0={levels[0]} summary1={levels[1]} summary2={levels[2]}"
         f" limit={MAX_LUN_VALUE_BYTES}"
@@ -686,22 +721,39 @@ def report_hosts(
         report_device_ids(label, values, unmatched)
 
 
+def _is_device_id(name: str | None) -> bool:
+    """出してよいデバイス ID か。ID の形（DEVICE_ID_PATTERN）はホスト名や IP アドレスも通すので、
+    既知の接頭辞（naa. など）も見る。"""
+    return bool(name) and device_prefix(name) is not None and DEVICE_ID_PATTERN.fullmatch(name or "") is not None
+
+
 def report_device_ids(label: str, hosts: Iterable[HostStorage], unmatched: set[str]) -> None:
-    """``--show-ids`` のときだけ、デバイス ID を出す（ID の形に合う値だけ。ほかの名前は出さない）。"""
+    """``--show-ids`` のときだけ、デバイス ID を出す。接頭辞と形に合わない値は出さず、
+    ``id=other`` に数える。"""
     types: dict[str, set[str]] = {}
     host_counts: Counter = Counter()
+    others = 0
     for host in hosts:
         names = set()
         for lun in host.luns:
             name = lun.canonical_name
-            if name and DEVICE_ID_PATTERN.fullmatch(name):
-                types.setdefault(name, set()).add(_label(lun.lun_type, _KNOWN["lun_type"]))
-                names.add(name)
+            if not name:
+                continue
+            if not _is_device_id(name):
+                others += 1
+                continue
+            types.setdefault(name, set()).add(_label(lun.lun_type, _KNOWN["lun_type"]))
+            names.add(name)
         host_counts.update(names)
     for name in sorted(types):
         print(f"{label} device id={name} lun_type={','.join(sorted(types[name]))} hosts={host_counts[name]}")
-    for name in sorted(n for n in unmatched if DEVICE_ID_PATTERN.fullmatch(n)):
-        print(f"{label} device unmatched_extent id={name}")
+    for name in sorted(unmatched):
+        if _is_device_id(name):
+            print(f"{label} device unmatched_extent id={name}")
+        else:
+            others += 1
+    if others:
+        print(f"{label} device id=other count={others}")
 
 
 _RETURNED = frozenset({"value", "none", "empty", "missing", "absent"})

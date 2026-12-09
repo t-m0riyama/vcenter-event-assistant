@@ -16,7 +16,7 @@ def test_paths_match_the_plan():
         "config.storageDevice.hostBusAdapter",
     )
     assert sp.DATASTORE_PATHS == ("name", "summary.type", "summary.accessible", "info", "host")
-    assert sp.PATH_STATES == tuple(str(v) for v in vim.host.MultipathInfo.PathState.values)
+    assert set(sp.PATH_STATES) <= {str(v) for v in vim.host.MultipathInfo.PathState.values}
     assert sp.MAX_LUN_VALUE_BYTES == 16 * 1024
 
 
@@ -164,3 +164,63 @@ def test_fit_lun_value_summarizes_in_two_steps_without_truncating():
     assert level == 2
     assert "paths" not in fitted and "path_names" not in fitted
     assert fitted["path_names_omitted"] is True and fitted["counts"] == value["counts"]
+
+
+def test_path_states_are_five_fixed_values_not_built_from_pyvmomi():
+    # 計画書 2.5 の counts のキー。pyVmomi の版で列挙が増えても、保存の値の形を変えない。
+    import ast
+    import inspect
+
+    assert sp.PATH_STATES == ("standby", "active", "disabled", "dead", "unknown")
+    tree = ast.parse(inspect.getsource(sp))
+    assigned = [
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.AnnAssign)
+        and isinstance(node.target, ast.Name)
+        and node.target.id == "PATH_STATES"
+    ]
+    assert len(assigned) == 1
+    literal = assigned[0]
+    assert isinstance(literal, ast.Tuple)
+    assert all(isinstance(item, ast.Constant) for item in literal.elts)
+
+
+def test_device_element_qualifies_everything_but_non_local_naa_and_eui():
+    # 計画書 2.2 の 1 つの規則（Issue #573 の計画書 3.2 とそろえる）。ホスト側（localDisk）と
+    # データストア側（VmfsVolume.local）の両方に同じ関数を当てる。
+    assert sp.device_element("naa.600A", host_moid="host-1", local=False) == "naa.600a"
+    assert sp.device_element("EUI.0025", host_moid="host-1", local=None) == "eui.0025"
+    # naa.・eui. でも、ローカルと分かればホストで修飾する。
+    assert sp.device_element("naa.600a", host_moid="host-1", local=True) == "host-1/naa.600a"
+    # naa.・eui. 以外は、local が偽でも None でもホストで修飾する。
+    for name in ("t10.ATA_X", "mpx.vmhba32:C0:T0:L0", "vml.0200", "other-id"):
+        for local in (False, None, True):
+            assert sp.device_element(name, host_moid="host-7", local=local) == f"host-7/{name.lower()}"
+
+
+def test_device_element_gives_the_same_element_from_the_host_and_the_datastore():
+    host_side = sp.LunReading("k", "t10.Local", "disk", False, ("ok",), "FIXED", ())
+    assert sp.device_element(
+        host_side.canonical_name, host_moid="host-1", local=host_side.local_disk
+    ) == sp.device_element("t10.Local", host_moid="host-1", local=False)
+
+
+def _nas(nas_type, remote_host, names=None):
+    return vim.host.NasVolume(
+        type=nas_type, name="secret", capacity=1, remoteHost=remote_host, remotePath="/secret",
+        remoteHostNames=names,
+    )
+
+
+def test_nfs_server_key_lowercases_and_sorts_nfs41_addresses():
+    # 同じ NFS サーバーを使うデータストアをまとめる鍵（計画書 2.9）。
+    assert sp.nfs_server_key(_nas("NFS", "Filer01.Example")) == "filer01.example"
+    assert sp.nfs_server_key(_nas("NFS", "filer01.example")) == "filer01.example"
+    assert sp.nfs_server_key(_nas("NFS41", "B.example", ["B.example", "a.Example"])) == (
+        "a.example,b.example"
+    )
+    # NFS 4.1 でも remoteHostNames が無ければ remoteHost を使う。
+    assert sp.nfs_server_key(_nas("NFS41", "Filer02", None)) == "filer02"
+    assert sp.nfs_server_key(_nas("NFS", "")) is None
+    assert sp.nfs_server_key(None) is None
