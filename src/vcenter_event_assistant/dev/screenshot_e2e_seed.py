@@ -54,6 +54,7 @@ from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.dev.baseline_seed import DemoMetric, seed_baseline_history
 from vcenter_event_assistant.dev.diagnostics_seed import seed_screenshot_diagnostics
 from vcenter_event_assistant.dev.inventory_seed import seed_inventory
+from vcenter_event_assistant.dev.pattern_seed import add_pdl_demo_events
 from vcenter_event_assistant.mocks.mock_inventory import (
     SCREENSHOT_DATASTORE,
     MOCK_FAN_SENSOR,
@@ -567,6 +568,12 @@ async def _seed_timeline_demo(session: AsyncSession, vcenter_id: uuid.UUID, now:
                 notable_score=score,
             ),
         )
+    # 障害パターンのまとまり（Issue #573）: 同じ naa のデバイスの PDL がインベントリのホスト 2 台、
+    # mpx. のデバイスの PDL が 1 台（イベントの対象はインベントリにあるものだけにする）。
+    add_pdl_demo_events(
+        session, vcenter_id, at=ago(25),
+        shared_hosts=SCREENSHOT_HOSTS, local_hosts=SCREENSHOT_HOSTS[:1], first_key=9_005_001,
+    )
 
     # 3 分間隔の CPU・メモリ。CPU は demo-esxi-01 が 30〜21 分前に 80% 以上、
     # メモリは demo-esxi-02 が 36〜27 分前に 85% 以上（どちらも期間内で始まって終わる）。

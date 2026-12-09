@@ -77,8 +77,17 @@ async def test_mock_mode_seed_and_config_api(monkeypatch: pytest.MonkeyPatch, op
         })
         assert view.status_code == 200
         timeline = view.json()
-        [pattern] = timeline["highlights"]["detected_patterns"]
+        [pattern] = [p for p in timeline["highlights"]["detected_patterns"] if p["pattern_id"] != "pdl"]
         assert (pattern["pattern_id"], pattern["event_count"]) == ("host-conn-flapping", 3)
+        # 同じ naa のデバイスの PDL が 3 台で 1 つのまとまりになり、mpx. の PDL はまとまらない（Issue #573）。
+        rows = timeline["highlights"]["detected_pattern_rows"]
+        [group] = [row["group"] for row in rows if row["kind"] == "group"]
+        assert (group["pattern_id"], group["host_count"], group["scope"]["device_id"]) == (
+            "pdl", 3, "naa.6000d31000mock000000000000000001",
+        )
+        local = [row["detection"]["device_id"] for row in rows if row["kind"] == "detection"
+                 and row["detection"]["pattern_id"] == "pdl"]
+        assert local == ["mpx.vmhba0:C0:T0:L0", "mpx.vmhba0:C0:T0:L0"]
         disconnects = [e for e in timeline["items"] if e["ref"]["event_type"] == "vim.event.HostConnectionLostEvent"]
         assert sum(e["count"] for e in disconnects) == 3
         assert {e["score"] for e in disconnects} == {40}
@@ -141,7 +150,7 @@ async def test_mock_mode_ingestion_skips_pyvmomi(monkeypatch: pytest.MonkeyPatch
             ),
             owner_key="mock-ingestion-test",
         )
-        [pattern] = view.highlights.detected_patterns
+        [pattern] = [p for p in view.highlights.detected_patterns if p.pattern_id != "pdl"]
         assert (pattern.pattern_id, pattern.event_count) == ("host-conn-flapping", 6)
 
     assert n_ev >= 1

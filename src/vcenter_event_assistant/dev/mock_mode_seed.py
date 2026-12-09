@@ -24,6 +24,7 @@ from vcenter_event_assistant.db.models import (
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.dev.baseline_seed import DemoMetric, seed_baseline_history
 from vcenter_event_assistant.dev.inventory_seed import seed_inventory
+from vcenter_event_assistant.dev.pattern_seed import add_pdl_demo_events
 from vcenter_event_assistant.mocks.mock_collectors import MOCK_HOST_MOID, MOCK_VM_MOID
 from vcenter_event_assistant.rules.notable import final_notable_score
 from vcenter_event_assistant.settings_binding import require_settings
@@ -133,6 +134,12 @@ async def run_mock_mode_seed_if_enabled() -> None:
                     notable_score=score,
                 ),
             )
+        # 障害パターンのまとまり（Issue #573）: 同じ naa のデバイスの PDL が 3 台、mpx. のデバイスの PDL が 2 台。
+        pdl_hosts = [(f"host-mock-pdl-0{n}", f"esxi-mock-pdl-0{n}") for n in (1, 2, 3)]
+        add_pdl_demo_events(
+            session, vc.id, at=now - timedelta(minutes=20),
+            shared_hosts=pdl_hosts, local_hosts=pdl_hosts[:2], first_key=8_100_001,
+        )
 
         ds_moid = "datastore-mock-01"
         for i in range(32):

@@ -1,0 +1,201 @@
+"""検知のまとめ（Issue #573 の PR B1）を純粋な関数で確かめる。"""
+
+import hashlib
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from uuid import UUID
+
+import pytest
+
+from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
+from vcenter_event_assistant.services.event_patterns.detection import PatternDetection
+from vcenter_event_assistant.services.event_patterns.grouping import (
+    DetectionGroup,
+    group_detections,
+    shared_device_id,
+)
+from vcenter_event_assistant.services.event_patterns.query import sort_detections_for_display
+
+T0 = datetime(2026, 3, 22, tzinfo=timezone.utc)
+VC = UUID(int=1)
+VC2 = UUID(int=2)
+PATTERNS = {p.id: p for p in BUILTIN_PATTERNS}
+PDL = PATTERNS["pdl"]
+_ids = iter(range(1, 100_000))
+
+
+def _det(
+    host="host-1", minute=0.0, *, device="naa.600a", pattern=PDL, vc=VC, last=None, events=1,
+) -> PatternDetection:
+    first = T0 + timedelta(minutes=minute)
+    return PatternDetection(
+        pattern, vc, host, f"esx-{host}", "HostSystem", first,
+        first + timedelta(minutes=last or 0), tuple(next(_ids) for _ in range(events)),
+        device if pattern.subject == "device" else None,
+    )
+
+
+def _groups(rows):
+    return [row for row in rows if isinstance(row, DetectionGroup)]
+
+
+def test_group_by_values_of_builtin_patterns():
+    assert {p.id: p.group_by for p in BUILTIN_PATTERNS} == {
+        "host-conn-flapping": "cluster",
+        "host-reconnect-failed": "cluster",
+        "apd-timeout": "device_or_cluster",
+        "apd-repeated": "device_or_cluster",
+        "nic-link-flapping": "cluster",
+        "ha-failover": None,
+        "vmotion-failures": "cluster",
+        "pdl": "device_or_cluster",
+    }
+
+
+@pytest.mark.parametrize(("device", "expected"), [
+    ("naa.600A", "naa.600a"),
+    ("NAA.600a", "naa.600a"),
+    ("eui.0011", "eui.0011"),
+    ("mpx.vmhba1:C0:T0:L0", None),
+    ("t10.ATA___X", None),
+    ("vml.0200", None),
+    (None, None),
+])
+def test_shared_device_id_only_accepts_naa_and_eui(device, expected):
+    assert shared_device_id(_det(device=device)) == expected
+
+
+def test_same_naa_device_on_three_hosts_becomes_one_group_across_clusters():
+    # クラスタの関係は読まないので、どのクラスタのホストかに関係なくまとまる。
+    members = [_det("host-1", 0), _det("host-2", 1), _det("host-30", 2, events=3)]
+    [group] = group_detections(members)
+    assert isinstance(group, DetectionGroup)
+    assert (group.scope.kind, group.scope.value) == ("device", "naa.600a")
+    assert group.host_count == 3
+    assert group.event_count == 5
+    assert group.first_utc == T0
+    assert group.last_utc == T0 + timedelta(minutes=2)
+    assert set(group.members) == set(members)
+
+
+def test_device_ids_differing_only_in_case_are_the_same_device():
+    [group] = group_detections([_det("host-1", device="naa.A1"), _det("host-2", device="naa.a1")])
+    assert isinstance(group, DetectionGroup)
+    assert group.scope.value == "naa.a1"
+
+
+@pytest.mark.parametrize("device", ["mpx.vmhba1:C0:T0:L0", "t10.ATA___X", "vml.0200", None])
+def test_local_or_unknown_devices_are_not_grouped(device):
+    rows = group_detections([_det("host-1", device=device), _det("host-2", device=device)])
+    assert len(rows) == 2
+    assert _groups(rows) == []
+
+
+def test_two_detections_of_one_host_are_not_a_group():
+    rows = group_detections([_det("host-1", 0), _det("host-1", 4)])
+    assert len(rows) == 2 and _groups(rows) == []
+
+
+def test_host_count_counts_distinct_hosts():
+    [group] = group_detections([_det("host-1", 0), _det("host-1", 4), _det("host-2", 2)])
+    assert isinstance(group, DetectionGroup)
+    assert group.host_count == 2
+    assert len(group.members) == 3
+
+
+@pytest.mark.parametrize(("gap_seconds", "grouped"), [(300, True), (301, False)])
+def test_chain_joins_when_start_gap_is_within_the_pattern_width(gap_seconds, grouped):
+    rows = group_detections([_det("host-1", 0), _det("host-2", gap_seconds / 60)])
+    assert bool(_groups(rows)) is grouped
+
+
+def test_chain_is_bounded_to_three_times_the_width_from_the_first_member():
+    # 5 分おきに順に落ちる。最初から 15 分ちょうどまではつながり、20 分のホストは新しいまとまりになる。
+    rows = group_detections([_det(f"host-{i}", 5 * i) for i in range(6)])
+    groups = sorted(_groups(rows), key=lambda g: g.first_utc)
+    assert [sorted(m.entity_moid for m in g.members) for g in groups] == [
+        ["host-0", "host-1", "host-2", "host-3"],
+        ["host-4", "host-5"],
+    ]
+
+
+def test_long_repeat_detection_does_not_absorb_a_later_host():
+    flapping = PATTERNS["host-conn-flapping"]
+    # B1 ではクラスタでまとめないので、デバイスのまとめで確かめる。1 台目は 3 時間続く。
+    long = _det("host-1", 0, last=180)
+    later = _det("host-2", 60)
+    rows = group_detections([long, later])
+    assert _groups(rows) == []
+    # クラスタのパターンは B1 ではまとめない。
+    assert _groups(group_detections([_det("host-1", 0, pattern=flapping), _det("host-2", 0, pattern=flapping)])) == []
+
+
+def test_other_vcenter_and_other_pattern_are_separate():
+    other = replace(PDL, id="pdl-copy")
+    rows = group_detections([
+        _det("host-1", vc=VC), _det("host-1", vc=VC2), _det("host-2", pattern=other),
+    ])
+    assert _groups(rows) == []
+    rows = group_detections([
+        _det("host-1", vc=VC), _det("host-2", vc=VC), _det("host-1", vc=VC2), _det("host-2", vc=VC2),
+    ])
+    assert sorted((g.vcenter_id, g.host_count) for g in _groups(rows)) == [(VC, 2), (VC2, 2)]
+
+
+def test_pattern_without_group_by_is_never_grouped():
+    ha = PATTERNS["ha-failover"]
+    rows = group_detections([_det("domain-c1", pattern=ha), _det("domain-c2", pattern=ha)])
+    assert len(rows) == 2 and _groups(rows) == []
+
+
+def test_group_id_is_stable_and_derived_from_scope_and_first_time():
+    [group] = group_detections([_det("host-1", 0), _det("host-2", 1)])
+    assert isinstance(group, DetectionGroup)
+    raw = f"{VC}:pdl:device:naa.600a:{int(T0.timestamp())}"
+    assert group.group_id == hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+
+def test_ongoing_group_is_ordered_by_its_latest_time():
+    apd = PATTERNS["apd-timeout"]
+    # 古く始まったが最後の時刻が新しいまとまりは、新しい単独の検知より前に並ぶ（同じ critical）。
+    group_members = [_det("host-1", 0), _det("host-2", 1, last=100)]
+    single = _det("host-9", 50, pattern=apd)
+    rows = group_detections([single, *group_members])
+    assert isinstance(rows[0], DetectionGroup)
+    assert rows[1] is single
+
+
+def test_without_groups_rows_keep_the_detection_order():
+    flapping = PATTERNS["host-conn-flapping"]
+    detections = [
+        _det("host-1", 0, pattern=flapping), _det("host-2", 0, pattern=flapping),
+        _det("host-3", 10, device="mpx.a"), _det("host-4", 10, device=None),
+        _det("host-5", 30, pattern=PATTERNS["nic-link-flapping"]),
+    ]
+    expected = list(detections)
+    sort_detections_for_display(expected)
+    assert group_detections(detections) == expected
+
+
+def test_members_are_in_display_order():
+    members = [_det("host-1", 0), _det("host-2", 1, last=3), _det("host-3", 2)]
+    [group] = group_detections(members)
+    expected = list(members)
+    sort_detections_for_display(expected)
+    assert isinstance(group, DetectionGroup)
+    assert list(group.members) == expected
+
+
+def test_detections_in_the_top_twenty_stay_reachable_with_ties_at_the_boundary():
+    # 同じ last_utc の検知が 20 件の境目にまたがっても、上位 20 件の検知は、行か、行のメンバーとして残る。
+    apd = PATTERNS["apd-timeout"]
+    detections = [_det(f"host-{i:02}", 0, pattern=apd) for i in range(15)]
+    detections += [_det(f"host-{i:02}", 0, device="naa.b") for i in range(20, 30)]
+    detections += [_det(f"host-{i:02}", 0, device="mpx.x") for i in range(30, 40)]
+    top = list(detections)
+    sort_detections_for_display(top)
+    rows = group_detections(detections)[:20]
+    reachable = set()
+    for row in rows:
+        reachable.update(row.members if isinstance(row, DetectionGroup) else (row,))
+    assert set(top[:20]) <= reachable

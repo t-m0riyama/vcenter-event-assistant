@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -235,6 +235,50 @@ class IncidentTimelineDetectedPattern(BaseModel):
     device_id: str | None = None
 
 
+class IncidentTimelineDetectedPatternScope(BaseModel):
+    """まとまりの共通の対象（Issue #573）。"""
+
+    kind: Literal["cluster", "device"]
+    moid: str | None = Field(default=None, description="クラスタの moid（kind が cluster のとき）")
+    name: str | None = Field(default=None, description="クラスタの名前（kind が cluster のとき）")
+    device_id: str | None = Field(default=None, description="小文字のデバイス ID（kind が device のとき）")
+
+
+class IncidentTimelineDetectedPatternGroup(BaseModel):
+    """同じパターンの、2 台以上のホストの検知を、共通の対象でまとめたもの。値はまとまり全体のもの。"""
+
+    group_id: str = Field(description="応答の中で行を結ぶための ID。保存せず、first_utc が変わると変わる")
+    pattern_id: str
+    title: str
+    description: str
+    level: PatternLevel
+    vcenter_id: uuid.UUID
+    vcenter_name: str | None = None
+    scope: IncidentTimelineDetectedPatternScope
+    host_count: int = Field(ge=2, description="相異なるホストの数")
+    first_utc: datetime
+    last_utc: datetime
+    event_count: int = Field(description="メンバーのイベントの件数の合計")
+    members: list[IncidentTimelineDetectedPattern] = Field(description="メンバーの検知（表示の順の先頭 50 件）")
+    members_total: int
+
+
+class IncidentTimelineDetectedPatternDetectionRow(BaseModel):
+    kind: Literal["detection"] = "detection"
+    detection: IncidentTimelineDetectedPattern
+
+
+class IncidentTimelineDetectedPatternGroupRow(BaseModel):
+    kind: Literal["group"] = "group"
+    group: IncidentTimelineDetectedPatternGroup
+
+
+IncidentTimelineDetectedPatternRow = Annotated[
+    IncidentTimelineDetectedPatternDetectionRow | IncidentTimelineDetectedPatternGroupRow,
+    Field(discriminator="kind"),
+]
+
+
 class IncidentTimelineConfigChange(BaseModel):
     """関連するイベントとタスクをまとめた構成変更。"""
 
@@ -345,6 +389,17 @@ class IncidentTimelineHighlights(BaseModel):
     )
     detected_patterns: list[IncidentTimelineDetectedPattern] = Field(default_factory=list)
     detected_patterns_total: int = 0
+    detected_pattern_rows: list[IncidentTimelineDetectedPatternRow] | None = Field(
+        default=None,
+        description=(
+            "単独の検知とまとまり（Issue #573）を 1 行ずつ並べた先頭 20 件。レベルの高い順、行の最後の時刻の新しい順。"
+            "None はまとめていない（イベントを取得していない、またはこの項目より前に保存した結果）。"
+            "空の配列はまとめた結果が 0 件"
+        ),
+    )
+    detected_pattern_rows_total: int | None = Field(
+        default=None, description="単独の検知とまとまりの数の合計。None の意味は detected_pattern_rows と同じ",
+    )
     omitted_patterns: list[str] = Field(default_factory=list)
     config_changes: list[IncidentTimelineConfigChange] | None = None
     config_changes_total: int = 0
