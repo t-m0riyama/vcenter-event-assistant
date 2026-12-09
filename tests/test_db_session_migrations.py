@@ -2155,3 +2155,92 @@ async def test_datastore_devices_migration_round_trip(tmp_path, backend) -> None
             await tx.rollback()
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+async def test_alert_notified_members_migration_round_trip(tmp_path, backend) -> None:
+    """通知済みのメンバーと通知の対象の表記の列を足す（Issue #573 の PR F2）。既存の行は NULL のまま。"""
+    import os
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    from alembic import command
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from vcenter_event_assistant.db.alembic_runner import _run_with_connection, alembic_config
+    from vcenter_event_assistant.db.models import AlertHistory, AlertState
+
+    if backend == "postgres":
+        url = os.environ.get("VEA_TEST_POSTGRES_URL")
+        if not url:
+            pytest.skip("VEA_TEST_POSTGRES_URL must point to a dedicated test DB")
+    else:
+        url = f"sqlite+aiosqlite:///{tmp_path / 'notified_members.db'}"
+    settings = get_settings().model_copy(update={"database_url": url})
+    cfg = alembic_config(settings=settings)
+    engine = create_async_engine(url)
+    before = "f562a1b2c3d4"
+    now = datetime(2026, 12, 9, 1, 2, 3, tzinfo=timezone.utc)
+
+    def migrate(conn, action, revision):
+        _run_with_connection(conn, cfg, lambda cc: action(cc, revision))
+
+    def columns(conn) -> tuple[dict, dict]:
+        inspector = inspect(conn)
+        return (
+            {c["name"]: c for c in inspector.get_columns("alert_states")},
+            {c["name"]: c for c in inspector.get_columns("alert_history")},
+        )
+
+    try:
+        async with engine.connect() as conn, conn.begin() as tx:
+            if backend == "postgres":
+                schema = f"notified_members_{uuid4().hex}"
+                await conn.execute(text(f"CREATE SCHEMA {schema}"))
+                await conn.execute(text(f"SET LOCAL search_path TO {schema}"))
+            await conn.run_sync(migrate, command.upgrade, before)
+            states, history = await conn.run_sync(columns)
+            assert "notified_members" not in states and "resource_label" not in history
+            await conn.execute(text(
+                "INSERT INTO alert_rules (id, name, rule_type, is_enabled, config, created_at, alert_level, revision) "
+                "VALUES (1, 'r', 'event_pattern', true, '{}', :now, 'error', :rev)"
+            ), {"now": now, "rev": str(uuid4())})
+            await conn.execute(text(
+                "INSERT INTO alert_states (id, rule_id, state, context_key, fired_at) "
+                "VALUES (1, 1, 'firing', 'vc:host-1:pdl', :now)"
+            ), {"now": now})
+            await conn.execute(text(
+                "INSERT INTO alert_history (id, rule_id, alert_level, state, context_key, notified_at, occurred_at, "
+                "channel, delivery_status, attempt_count) "
+                "VALUES (1, 1, 'error', 'firing', 'vc:host-1:pdl', :now, :now, 'mock', 'pending', 0)"
+            ), {"now": now})
+            await conn.execute(text(
+                "INSERT INTO alert_notification_outbox (history_id, subject, body, from_address, to_address, "
+                "message_id, notification, created_at, expires_at, next_attempt_at) "
+                "VALUES (1, 's', 'b', 'f', 't', 'm-1', '{}', :now, :now, :now)"
+            ), {"now": now})
+            state_table, history_table = AlertState.__table__, AlertHistory.__table__
+            for _ in range(2):
+                await conn.run_sync(migrate, command.upgrade, "head")
+                states, history = await conn.run_sync(columns)
+                assert states["notified_members"]["nullable"] and history["resource_label"]["nullable"]
+                # 既存の行は NULL のまま（列を足す前の状態・ホストの鍵の通知として読む）。
+                assert (await conn.execute(select(state_table.c.notified_members))).scalar_one() is None
+                assert (await conn.execute(select(history_table.c.resource_label))).scalar_one() is None
+                members = {"host-1": "2026-12-09T01:02:03+00:00", "host-2": "2026-12-09T01:05:00+00:00"}
+                await conn.execute(state_table.update().values(notified_members=members))
+                await conn.execute(history_table.update().values(resource_label="クラスタ cl-01（ホスト 2 台）"))
+                assert (await conn.execute(select(state_table.c.notified_members))).scalar_one() == members
+                assert (await conn.execute(select(history_table.c.resource_label))).scalar_one() == (
+                    "クラスタ cl-01（ホスト 2 台）"
+                )
+                await conn.run_sync(migrate, command.downgrade, before)
+                states, history = await conn.run_sync(columns)
+                assert "notified_members" not in states and "resource_label" not in history
+                # 列を消しても、通知履歴に紐付く配信待ちは消えない（表を作り直さない）。
+                assert await conn.scalar(text("SELECT count(*) FROM alert_notification_outbox")) == 1
+            await tx.rollback()
+    finally:
+        await engine.dispose()

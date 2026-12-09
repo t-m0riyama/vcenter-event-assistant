@@ -25,6 +25,7 @@ from vcenter_event_assistant.services.alerting.alert_entity_resolution import (
     resolve_event_pattern_entities,
 )
 from vcenter_event_assistant.services.alerting.alert_eval_common import (
+    EVENT_PATTERN_GROUPINGS,
     AlertEvaluationDeps,
     EventPatternScope,
     as_utc,
@@ -51,7 +52,6 @@ from vcenter_event_assistant.services.event_patterns.query import query_event_pa
 logger = logging.getLogger(__name__)
 _DEVICE_DETAILS_LIMIT = 10
 _HOST_DETAILS_LIMIT = 10
-GROUPING_VALUES = ("host", "shared")
 
 
 def _should_notify(state: AlertState, now: datetime, cooldown_minutes: int) -> bool:
@@ -181,7 +181,7 @@ async def evaluate_event_pattern_rule(
         or type(cooldown) is not int
         or cooldown < 1
         or not isinstance(grouping, str)
-        or grouping not in GROUPING_VALUES
+        or grouping not in EVENT_PATTERN_GROUPINGS
     ):
         logger.warning("event_pattern rule=%s id=%s: invalid config", rule.name, rule.id)
         return 0, 0
@@ -244,11 +244,14 @@ async def evaluate_event_pattern_rule(
                 (other, coverage) for other_key, other, coverage in firing[(detection.vcenter_id, detection.pattern.id)]
                 if other_key != key
             ]
-            # 今の「検知の last_utc が fired_at 以下なら何もしない」と同じ（手動で解消した状態も解消のまま）。
-            if not uncovered(members, own):
-                continue
-            if not uncovered(members, own, *(coverage for _, coverage in others)):
-                if state is None or state.state != "firing":
+            coverages = [coverage for _, coverage in others]
+            if not uncovered(members, own, *coverages):
+                # 新しい出来事は無い。今の「検知の last_utc が fired_at 以下なら何もしない」と同じ。ただし、発火中で
+                # ない鍵のメンバーを、別の発火中の鍵が済ませているなら、鍵が入れ替わっただけなので引き継ぐ（ルールを
+                # shared から host に戻したときなど）。別の鍵が関わらない手動の解消は、今までどおり解消のまま。
+                if (state is None or state.state != "firing") and any(
+                    moid in coverage for coverage in coverages for moid in members
+                ):
                     states[key] = _take_over(session, rule, key, state, members, others)
                 continue
             if state is None:

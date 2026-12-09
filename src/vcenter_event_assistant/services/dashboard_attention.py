@@ -18,6 +18,7 @@ from vcenter_event_assistant.db.models import AlertRule, AlertState
 from vcenter_event_assistant.services.alert_history_read import (
     AlertHistoryTarget,
     AlertTargetSource,
+    latest_resource_labels,
     resolve_alert_targets,
 )
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
@@ -80,9 +81,19 @@ async def read_firing_alerts(session: AsyncSession, perf_sample_interval_seconds
             .limit(ATTENTION_ROWS_LIMIT)
         )
     ).tuples().all()
+    # 共通の対象の鍵の行は、その発火の最新の通知と同じ表記（台数つき）を出す（Issue #573 の PR F2）。
+    labels = await latest_resource_labels(
+        session, ((state.rule_id, state.context_key) for state, rule in rows if rule.rule_type == "event_pattern"),
+    )
     targets = await resolve_alert_targets(
         session,
-        [AlertTargetSource(rule.rule_type, state.context_key, rule.config, state.fired_at) for state, rule in rows],
+        [
+            AlertTargetSource(
+                rule.rule_type, state.context_key, rule.config, state.fired_at,
+                labels.get((state.rule_id, state.context_key)),
+            )
+            for state, rule in rows
+        ],
         perf_sample_interval_seconds,
     )
     return FiringAlerts(

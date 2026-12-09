@@ -64,16 +64,21 @@ async def _host_event(at: datetime, moid: str = "host-9", name: str = "esxi-nine
 
 async def _history(
     key: str, at: datetime = T0, *, state: str = "firing", firing_state: bool = False, rule_name: str | None = None,
+    resource_label: str | None = None, rule_id: int | None = None,
 ) -> int:
     async with session_scope() as session:
-        rule = AlertRule(
-            name=rule_name or f"切断の繰り返し {next(_KEYS)}", rule_type="event_pattern", alert_level="error", config={},
-        )
-        session.add(rule)
-        await session.flush()
+        if rule_id is None:
+            rule = AlertRule(
+                name=rule_name or f"切断の繰り返し {next(_KEYS)}", rule_type="event_pattern", alert_level="error",
+                config={},
+            )
+            session.add(rule)
+            await session.flush()
+        else:
+            rule = await session.get(AlertRule, rule_id)
         row = AlertHistory(
             rule_id=rule.id, alert_level="error", state=state, context_key=key,
-            occurred_at=at, notified_at=at, channel="none", success=None,
+            occurred_at=at, notified_at=at, channel="none", success=None, resource_label=resource_label,
         )
         session.add(row)
         if firing_state:
@@ -142,6 +147,9 @@ async def test_enqueued_host_key_notification_is_unchanged(settings, state: str)
     assert (outbox.subject, outbox.body) == _GOLDEN[state]
     assert outbox.notification["context_key"] == HOST_KEY
     assert outbox.notification["extra_context"] == {"details": "本文"}
+    # ホストの鍵の通知は表記を残さない（Issue #573 の PR F2）。
+    async with session_scope() as session:
+        assert (await session.scalars(select(AlertHistory))).one().resource_label is None
 
 
 @pytest.mark.asyncio
@@ -480,3 +488,74 @@ async def test_pattern_material_skips_at_moids_with_a_warning(
     await _host_event(T0 + timedelta(minutes=9), moid="@third", name="weird")
     assert any("@third" in message for message in await warnings_of_one_read())
     assert len(query._WARNED_RESERVED_MOIDS) <= 2
+
+
+# --- 登録したときの表記（alert_history.resource_label、Issue #573 の PR F2） -------------------
+
+LABEL = "クラスタ cl-01（ホスト 16 台）"
+
+
+@pytest.mark.asyncio
+async def test_stored_label_is_shown_for_shared_keys_in_history_timeline_and_incident(client: AsyncClient) -> None:
+    """通知した文面と同じ表記（台数つき）を出す。列が NULL の行（列を足す前の行）は今までどおり名前を引く。"""
+    await _vcenter()
+    await _cluster()
+    labelled = await _history(CLUSTER_KEY, resource_label=LABEL)
+    old = await _history(CLUSTER_KEY)
+    rows = {r["id"]: r for r in (await client.get("/api/alerts/history")).json()["items"]}
+    assert (rows[labelled]["scope_name"], rows[old]["scope_name"]) == (LABEL, "クラスタ cl-01")
+
+    window = {"from": "2026-12-01T09:30:00Z", "to": "2026-12-01T10:30:00Z", "sources": ["alert"]}
+    resp = await client.post("/api/incident-timeline/view", json={**window, "vcenter_id": str(VID)})
+    items = {i["id"]: i for i in resp.json()["items"]}
+    assert f"/ 対象: {LABEL} /" in items[f"alert:{labelled}"]["detail"]
+    assert "/ 対象: クラスタ cl-01 /" in items[f"alert:{old}"]["detail"]
+
+    resp = await client.post("/api/incidents", json={
+        "title": "まとまりの通知", "alerts": [{"id": labelled, "occurred_at": "2026-12-01T10:00:00Z"}],
+    })
+    assert resp.status_code == 201, resp.text
+    (link,) = resp.json()["incident"]["alerts"]
+    assert (link["entity_moid"], link["entity_name"]) == (None, LABEL)
+
+
+@pytest.mark.asyncio
+async def test_dashboard_firing_row_uses_the_latest_label_of_that_rule(client: AsyncClient) -> None:
+    await _vcenter()
+    await _cluster()
+    first = await _history(CLUSTER_KEY, firing_state=True, resource_label="クラスタ cl-01（ホスト 2 台）")
+    async with session_scope() as session:
+        rule_id = (await session.get(AlertHistory, first)).rule_id
+    await _history(CLUSTER_KEY, T0 + timedelta(minutes=20), rule_id=rule_id, resource_label=LABEL)
+    # 別のルールの同じ鍵の表記は混ぜない。
+    await _history(CLUSTER_KEY, T0 + timedelta(minutes=30), resource_label="クラスタ cl-01（ホスト 99 台）")
+    rows = (await client.get("/api/dashboard/firing-alerts")).json()["items"]
+    assert [r["scope_name"] for r in rows] == [LABEL]
+
+
+@pytest.mark.asyncio
+async def test_dashboard_firing_row_without_a_stored_label_reads_the_name(client: AsyncClient) -> None:
+    await _vcenter()
+    await _cluster()
+    await _host_event(T0 - timedelta(minutes=5))
+    await _history(CLUSTER_KEY, firing_state=True)
+    await _history(HOST_KEY, firing_state=True)
+    rows = (await client.get("/api/dashboard/firing-alerts")).json()["items"]
+    assert sorted(((r["entity_name"], r["scope_name"]) for r in rows), key=repr) == sorted(
+        [(None, "クラスタ cl-01"), ("esxi-nine", None)], key=repr,
+    )
+
+
+@pytest.mark.asyncio
+async def test_manual_resolve_of_a_shared_key_reuses_the_last_label(settings) -> None:
+    await _vcenter()
+    await _cluster()
+    history_id = await _history(CLUSTER_KEY, firing_state=True, resource_label=LABEL)
+    async with session_scope() as session:
+        rule_id = (await session.get(AlertHistory, history_id)).rule_id
+    await AlertEvaluator(settings).resolve_event_alert_manually(rule_id, CLUSTER_KEY)
+    async with session_scope() as session:
+        outbox = (await session.scalars(select(AlertNotificationOutbox))).one()
+        resolved = await session.get(AlertHistory, outbox.history_id)
+    assert outbox.subject.endswith(f" - {LABEL}")
+    assert resolved.resource_label == LABEL

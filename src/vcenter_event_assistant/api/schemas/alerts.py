@@ -10,6 +10,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, UUID4, model_validator
 
+from vcenter_event_assistant.services.alerting.alert_eval_common import EVENT_PATTERN_GROUPINGS
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
 
 
@@ -59,6 +60,10 @@ def validate_alert_rule_config(rule_type: str, cfg: dict) -> dict:
         cooldown = cfg.get("cooldown_minutes", 10)
         if type(cooldown) is not int or cooldown < 1:
             raise ValueError("event_pattern config.cooldown_minutes must be an integer >= 1")
+        # まとめ方（Issue #573 の PR F）。省略は今までどおりホストごと。
+        grouping = cfg.get("grouping", "host")
+        if not isinstance(grouping, str) or grouping not in EVENT_PATTERN_GROUPINGS:
+            raise ValueError('event_pattern config.grouping must be "host" or "shared"')
         if "pattern_ids" in cfg:
             return {**cfg, "pattern_ids": list(dict.fromkeys(pattern_ids))}
     return cfg

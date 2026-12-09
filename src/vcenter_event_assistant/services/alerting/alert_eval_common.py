@@ -11,6 +11,9 @@ from typing import TYPE_CHECKING, Any, Literal
 from sqlalchemy.ext.asyncio import AsyncSession
 
 MANUALLY_RESOLVABLE_RULE_TYPES = ("event_score", "event_pattern")
+# 障害パターンのルールの通知のまとめ方（Issue #573 の PR F）。host はホストごと（既定）、shared は相異なるホストが
+# 2 台以上のまとまりを共通の対象の鍵で 1 件にする。
+EVENT_PATTERN_GROUPINGS = ("host", "shared")
 
 if TYPE_CHECKING:
     from vcenter_event_assistant.db.models import AlertRule, AlertState

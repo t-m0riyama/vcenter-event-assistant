@@ -1054,6 +1054,9 @@ class AlertHistory(Base):
     alert_level: Mapped[str] = mapped_column(String(32), nullable=False, default="warning", index=True)
     state: Mapped[str] = mapped_column(String(32), index=True)
     context_key: Mapped[str] = mapped_column(String(512), index=True)
+    # 共通の対象の鍵（``@cluster/…``・``@device/…``）の通知を登録したときの表記（「クラスタ cl01（ホスト 16 台）」）。
+    # ホストの鍵とほかの種別の通知、列を足す前の行は NULL（Issue #573 の PR F2）。
+    resource_label: Mapped[str | None] = mapped_column(Text, nullable=True)
     # 通知履歴の一覧（降順）と保持期間の削除がこの列の順序・範囲で引く。タイムラインは occurred_at を使う。
     notified_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

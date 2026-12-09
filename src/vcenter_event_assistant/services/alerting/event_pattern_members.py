@@ -59,14 +59,6 @@ def recorded_members(state: AlertState) -> Members:
     return {parsed[1]: as_utc(state.fired_at)}
 
 
-def notified_member_count(state: AlertState) -> int:
-    """最後に通知した時点の相異なるホストの数（記録の無い古い状態は上の規則でみなす）。
-
-    発火中の行・インシデントの写しに台数を付ける案（計画書の PR F の項、F1 の決定 2 の (b)）のために置く。
-    """
-    return len(recorded_members(state))
-
-
 def covered_until(state: AlertState) -> dict[str, datetime]:
     """ホストごとに、この状態で済んでいる検知の ``last_utc`` の上限。"""
     fired_at = as_utc(state.fired_at)

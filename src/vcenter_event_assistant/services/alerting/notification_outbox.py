@@ -114,19 +114,38 @@ def transition_time(pending: PendingAlertNotification, now: datetime) -> datetim
     return now
 
 
+def _is_scope_key(pending: PendingAlertNotification) -> bool:
+    if pending.rule_type != "event_pattern":
+        return False
+    parsed = parse_event_pattern_context_key(pending.context_key)
+    return parsed is not None and parse_event_pattern_scope(parsed[1]) is not None
+
+
 async def with_resource_label(session: AsyncSession, pending: PendingAlertNotification) -> PendingAlertNotification:
     """共通の対象の鍵（Issue #573 の PR F）の通知に、テンプレートの ``resource_label`` を足す。
 
     評価が台数つきの表記を渡したとき（``extra_context`` にあるとき）と、共通の対象の鍵でないとき
     （ホストの鍵・ほかの種別）は何もしない。後者は ``extra_context`` も保存する内容も今までと同じになる。
+    渡されなかったとき（手動の解消など）は、同じルールと鍵の最後の通知の表記（台数つき）を使い、それも無ければ
+    名前を引いた表記（台数なし）にする。
     """
-    if pending.rule_type != "event_pattern" or "resource_label" in pending.extra_context:
+    if "resource_label" in pending.extra_context or not _is_scope_key(pending):
         return pending
-    parsed = parse_event_pattern_context_key(pending.context_key)
-    if parsed is None or (scope := parse_event_pattern_scope(parsed[1])) is None:
-        return pending
-    labels = await resolve_event_pattern_scope_labels(session, [pending.context_key])
-    label = labels.get((parsed[0], scope)) or event_pattern_scope_label(scope)
+    label = await session.scalar(
+        select(AlertHistory.resource_label)
+        .where(
+            AlertHistory.rule_id == pending.rule_id,
+            AlertHistory.context_key == pending.context_key,
+            AlertHistory.resource_label.is_not(None),
+        )
+        .order_by(AlertHistory.id.desc())
+        .limit(1)
+    )
+    if label is None:
+        parsed = parse_event_pattern_context_key(pending.context_key)
+        assert parsed is not None and (scope := parse_event_pattern_scope(parsed[1])) is not None
+        labels = await resolve_event_pattern_scope_labels(session, [pending.context_key])
+        label = labels.get((parsed[0], scope)) or event_pattern_scope_label(scope)
     return replace(pending, extra_context={**pending.extra_context, "resource_label": label})
 
 
@@ -135,11 +154,14 @@ async def enqueue_notification(
 ) -> None:
     """Called inside the same transaction as the alert state change."""
     now = utc_now()
+    pending = await with_resource_label(session, pending)
     history = AlertHistory(
         rule_id=pending.rule_id,
         alert_level=pending.alert_level,
         state=pending.state,
         context_key=pending.context_key,
+        # 共通の対象の鍵の通知だけ、登録したときの表記を残す（ホストの鍵とほかの種別は NULL のまま）。
+        resource_label=pending.extra_context.get("resource_label") if _is_scope_key(pending) else None,
         occurred_at=transition_time(pending, now),
         notified_at=now,
         channel="mock" if settings.mock_mode else "email",
@@ -163,7 +185,6 @@ async def enqueue_notification(
         await save_snapshot(session, pending, settings, now)
         return
 
-    pending = await with_resource_label(session, pending)
     rule, state = notification_models(pending)
     context = {
         "rule_name": pending.rule_name,

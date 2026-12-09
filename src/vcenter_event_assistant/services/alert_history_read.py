@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.db.models import AlertHistory
@@ -51,6 +52,9 @@ class AlertTargetSource:
     context_key: str
     rule_config: Any
     occurred_at: datetime
+    # 共通の対象の鍵の通知を登録したときの表記（台数つき、``AlertHistory.resource_label``）。あれば
+    # ``scope_name`` にそのまま使い、通知した文面と同じ表記にする（Issue #573 の PR F2）。
+    resource_label: str | None = None
 
 
 async def _resolve_metric_entities(
@@ -94,7 +98,8 @@ def _target(
                 scope = parse_event_pattern_scope(moid)
                 if scope is not None:
                     return AlertHistoryTarget(
-                        vcenter_id, None, None, scope.kind, scope.value, scope_labels.get((vcenter_id, scope)),
+                        vcenter_id, None, None, scope.kind, scope.value,
+                        source.resource_label or scope_labels.get((vcenter_id, scope)),
                     )
                 return AlertHistoryTarget(vcenter_id, None, None)
             entity_moid = moid
@@ -114,6 +119,32 @@ async def resolve_alert_targets(
     return [_target(source, entities, pattern_entities, scope_labels) for source in sources]
 
 
+async def latest_resource_labels(
+    session: AsyncSession, keys: Iterable[tuple[int, str]],
+) -> dict[tuple[int, str], str]:
+    """ルールと共通の対象の鍵の組ごとに、最後の通知の表記（``AlertHistory.resource_label``）。
+
+    概要の発火中の行（状態から作る）に、その発火の最新の通知と同じ表記を出すために使う。共通の対象の鍵が無ければ
+    問い合わせない。ホストの鍵の行は表記を持たないので引かない。
+    """
+    pairs = sorted({
+        (rule_id, key) for rule_id, key in keys
+        if (parsed := parse_event_pattern_context_key(key)) is not None and parse_event_pattern_scope(parsed[1])
+    })
+    if not pairs:
+        return {}
+    latest = (
+        select(func.max(AlertHistory.id))
+        .where(tuple_(AlertHistory.rule_id, AlertHistory.context_key).in_(pairs), AlertHistory.resource_label.is_not(None))
+        .group_by(AlertHistory.rule_id, AlertHistory.context_key)
+    )
+    rows = await session.execute(
+        select(AlertHistory.rule_id, AlertHistory.context_key, AlertHistory.resource_label)
+        .where(AlertHistory.id.in_(latest))
+    )
+    return {(rule_id, key): label for rule_id, key, label in rows.tuples() if label}
+
+
 async def resolve_alert_history_targets(
     session: AsyncSession, items: list[AlertHistory], perf_sample_interval_seconds: int,
 ) -> dict[int, AlertHistoryTarget]:
@@ -123,6 +154,7 @@ async def resolve_alert_history_targets(
             item.context_key,
             item.rule.config if item.rule else None,
             item.occurred_at,
+            item.resource_label,
         )
         for item in items
     ]
