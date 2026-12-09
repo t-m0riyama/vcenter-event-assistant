@@ -5,7 +5,9 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import event as sql_event
 from sqlalchemy import text
+from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from vcenter_event_assistant.api.deps import get_app_settings, get_session
@@ -27,7 +29,9 @@ from vcenter_event_assistant.db.models import (
 )
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.main import create_app
+from vcenter_event_assistant.services import storage_mapping
 from vcenter_event_assistant.services.inventory import persist_inventory
+from vcenter_event_assistant.services.inventory_impact import get_inventory_impact
 from vcenter_event_assistant.settings import get_settings
 
 IMPACT = "/api/inventory/impact"
@@ -915,10 +919,11 @@ def mapping(vc, ds, element, valid_from=T0, valid_to=None, *, name=None):
 
 async def lookup_center(
     session, *rows, mapping_since=T0, inventory_at=T0, mapping_success=NOW, objects=LOOKUP_OBJECTS,
+    relations=LOOKUP_RELATIONS,
 ):
     vc = await add_center(session, f"lookup-{uuid4().hex[:8]}")
     if inventory_at is not None:
-        await observe(session, vc, inventory_at, objects, LOOKUP_RELATIONS)
+        await observe(session, vc, inventory_at, objects, relations)
     if mapping_since is not None:
         session.add(InventoryStorageSyncState(
             vcenter_id=vc, mapping_first_success_at=mapping_since, mapping_last_success_at=mapping_success,
@@ -1239,3 +1244,341 @@ async def test_device_lookup_permissions(viewer_client, anon_client):
         vc = await add_center(session)
     assert (await lookup(viewer_client, vc, "naa.600a", T1)).status_code == 200
     assert (await lookup(anon_client, vc, "naa.600a", T1)).status_code == 401
+
+
+# --- 影響範囲の LUN のグループ（Issue #562 の PR G、計画書 2.7） --------------------------
+
+LUN_OBJECTS = {
+    **LOOKUP_OBJECTS,
+    "c1": InventoryObjectData("ClusterComputeResource", "cluster-1"),
+    "n1": InventoryObjectData("Network", "normal"),
+}
+LUN_RELATIONS = {
+    *LOOKUP_RELATIONS,
+    ("host_datastore", "h1", "ds1"),
+    ("host_datastore", "h2", "ds1"),
+    ("host_datastore", "h2", "ds2"),
+    ("host_cluster", "h1", "c1"),
+    ("host_network", "h1", "n1"),
+    ("vm_network", "vm1", "n1"),
+}
+LOCAL_A = "t10.ata_____disk_a"
+LOCAL_B = "t10.ata_____disk_b"
+LOCAL_OTHER = "h10/t10.ata_____disk_c"
+LUN_ROWS = (
+    lambda vc: mapping(vc, "ds1", "naa.600a"),
+    lambda vc: mapping(vc, "ds1", f"h1/{LOCAL_A}"),
+    lambda vc: mapping(vc, "ds1", f"h2/{LOCAL_B}"),
+    # 「h1/」までで前方一致を区切る（h10 の修飾つきの行を h1 のローカルにしない）。
+    lambda vc: mapping(vc, "ds1", LOCAL_OTHER),
+    lambda vc: mapping(vc, "ds2", "naa.600b"),
+)
+LUN_KEYS = {"status", "recorded_since", "last_success_at", "items", "total"}
+LUN_ITEM_KEYS = {"element", "device_id", "host_moid", "host_name"}
+
+
+async def lun_center(session, *rows, **options):
+    options.setdefault("objects", LUN_OBJECTS)
+    options.setdefault("relations", LUN_RELATIONS)
+    return await lookup_center(session, *(rows or LUN_ROWS), **options)
+
+
+async def lun_impact(client, vc, moid, at=T1, **params):
+    response = await impact(client, vc, moid, at, **params)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def lun_elements(body):
+    return [item["element"] for item in body["luns"]["items"]]
+
+
+def change_summary(body):
+    return [
+        (item["kind"], item["other"]["moid"], item["action"], utc_field(item, "at"))
+        for item in body["changes"]["items"]
+    ]
+
+
+async def test_impact_luns_for_datastore_target(inventory_client, inventory_session):
+    vc = await lun_center(inventory_session)
+    body = await lun_impact(inventory_client, vc, "ds1")
+    luns = body["luns"]
+    assert set(luns) == LUN_KEYS
+    assert luns["status"] == "ok"
+    assert utc_field(luns, "recorded_since") == T0
+    assert utc_field(luns, "last_success_at") == NOW
+    assert luns["total"] == 4
+    # 要素の文字列の順（照合順序によらない）。データストアが起点なら、どのホストのローカルも入れる。
+    assert lun_elements(body) == [f"h1/{LOCAL_A}", LOCAL_OTHER, f"h2/{LOCAL_B}", "naa.600a"]
+    items = {item["element"]: item for item in luns["items"]}
+    assert all(set(item) == LUN_ITEM_KEYS for item in luns["items"])
+    assert items["naa.600a"] == {
+        "element": "naa.600a", "device_id": "naa.600a", "host_moid": None, "host_name": None,
+    }
+    assert items[f"h1/{LOCAL_A}"] == {
+        "element": f"h1/{LOCAL_A}", "device_id": LOCAL_A, "host_moid": "h1", "host_name": "esx-1",
+    }
+    # 構成の記録に無いホストは moid で出す（要素をそのまま出さない）。
+    assert items[LOCAL_OTHER]["host_name"] == "h10"
+    assert items[LOCAL_OTHER]["device_id"] == "t10.ata_____disk_c"
+    # 既存のグループは変えない。
+    assert groups(body) == {"hosts": ["h1", "h2"], "vms": ["vm1", "vm2"]}
+
+
+async def test_impact_luns_for_host_target_keep_only_own_local(inventory_client, inventory_session):
+    vc = await lun_center(inventory_session)
+    h1 = await lun_impact(inventory_client, vc, "h1")
+    assert lun_elements(h1) == [f"h1/{LOCAL_A}", "naa.600a"]
+    assert h1["luns"]["total"] == 2
+    assert groups(h1) == {"cluster": ["c1"], "vms": ["vm1"], "datastores": ["ds1"], "networks": ["n1"]}
+    h2 = await lun_impact(inventory_client, vc, "h2")
+    assert lun_elements(h2) == [f"h2/{LOCAL_B}", "naa.600a", "naa.600b"]
+
+
+async def test_impact_luns_host_prefix_escapes_wildcards(inventory_client, inventory_session):
+    objects = {
+        "h_": InventoryObjectData("HostSystem", "esx-u"),
+        "hx": InventoryObjectData("HostSystem", "esx-x"),
+        "ds1": InventoryObjectData("Datastore", "ds"),
+    }
+    vc = await lun_center(
+        inventory_session,
+        lambda vc: mapping(vc, "ds1", "h_/t10.a"),
+        lambda vc: mapping(vc, "ds1", "hx/t10.b"),
+        objects=objects,
+        relations={("host_datastore", "h_", "ds1"), ("host_datastore", "hx", "ds1")},
+    )
+    assert lun_elements(await lun_impact(inventory_client, vc, "h_")) == ["h_/t10.a"]
+
+
+async def test_impact_luns_for_vm_target_keep_local_of_its_host(inventory_client, inventory_session):
+    vc = await lun_center(inventory_session)
+    vm1 = await lun_impact(inventory_client, vc, "vm1")
+    assert lun_elements(vm1) == [f"h1/{LOCAL_A}", "naa.600a"]
+    assert groups(vm1) == {"hosts": ["h1"], "cluster": ["c1"], "datastores": ["ds1"], "networks": ["n1"]}
+    vm2 = await lun_impact(inventory_client, vc, "vm2")
+    assert lun_elements(vm2) == [f"h2/{LOCAL_B}", "naa.600a", "naa.600b"]
+
+
+async def test_impact_luns_absent_for_cluster_network_and_unresolved(inventory_client, inventory_session):
+    vc = await lun_center(inventory_session)
+    for moid in ("c1", "n1", "missing"):
+        assert "luns" not in await lun_impact(inventory_client, vc, moid), moid
+    before = await lun_impact(inventory_client, vc, "ds1", T0 - timedelta(seconds=1))
+    assert before["status"] == "not_recorded"
+    assert "luns" not in before
+
+
+async def test_impact_luns_time_boundaries(inventory_client, inventory_session):
+    vc = await lun_center(inventory_session, lambda vc: mapping(vc, "ds1", "naa.600a", T1, T2))
+    assert lun_elements(await lun_impact(inventory_client, vc, "ds1", T1)) == ["naa.600a"]
+    for at in (T1 - timedelta(seconds=1), T2):
+        luns = (await lun_impact(inventory_client, vc, "ds1", at))["luns"]
+        assert (luns["status"], luns["items"], luns["total"]) == ("ok", [], 0), at
+
+
+async def test_impact_luns_recorded_since_and_not_recorded(inventory_client, inventory_session):
+    vc = await lun_center(
+        inventory_session, lambda vc: mapping(vc, "ds1", "naa.600a", T0), mapping_since=T1,
+    )
+    early = await lun_impact(inventory_client, vc, "ds1", T1 - timedelta(seconds=1))
+    assert early["status"] == "ok"
+    assert utc_field(early, "recorded_since") == T0
+    # LUN のグループだけ、対応の記録の始まりで判断する（2.7 の G2）。
+    assert early["luns"]["status"] == "not_recorded"
+    assert (early["luns"]["items"], early["luns"]["total"]) == ([], 0)
+    assert utc_field(early["luns"], "recorded_since") == T1
+    later = await lun_impact(inventory_client, vc, "ds1", T1)
+    assert later["luns"]["status"] == "ok"
+    assert utc_field(later["luns"], "recorded_since") == T1
+    assert lun_elements(later) == ["naa.600a"]
+
+
+def enable_mapping_job(settings, enabled=True):
+    settings.scheduler_enabled = True
+    settings.inventory_sync_enabled = True
+    settings.storage_mapping_enabled = enabled
+
+
+async def test_impact_luns_never_recorded_depends_on_job(
+    inventory_client, inventory_session, inventory_settings,
+):
+    never = await lun_center(inventory_session, mapping_since=None)
+    # ジョブが有効で、まだ一度も成功していない: 記録なしと分かる欄を返す。
+    enable_mapping_job(inventory_settings)
+    luns = (await lun_impact(inventory_client, never, "ds1"))["luns"]
+    assert luns == {"status": "not_recorded", "recorded_since": None, "last_success_at": None, "items": [], "total": 0}
+    # ジョブが無効で、一度も成功していない: 欄ごと返さない（「LUN（0 件）」と読み違えないため）。
+    enable_mapping_job(inventory_settings, enabled=False)
+    for moid in ("ds1", "h1", "vm1"):
+        assert "luns" not in await lun_impact(inventory_client, never, moid), moid
+    # 無効でも、前に記録した対応があれば返す。
+    recorded = await lun_center(inventory_session)
+    assert lun_elements(await lun_impact(inventory_client, recorded, "h1")) == [f"h1/{LOCAL_A}", "naa.600a"]
+
+
+async def test_impact_luns_recorded_since_follows_later_relations_start(inventory_client, inventory_session):
+    # 関係の記録が対応の記録より後に始まったときは、関係の側の始まりを使う（G2: 遅いほう）。
+    vc = await lun_center(inventory_session, inventory_at=T1, mapping_since=T0)
+    body = await lun_impact(inventory_client, vc, "h1", T2)
+    assert utc_field(body, "recorded_since") == T1
+    assert utc_field(body["luns"], "recorded_since") == T1
+
+
+async def test_impact_luns_for_datastore_absent_at_time(inventory_client, inventory_session):
+    vc = await lun_center(inventory_session)
+    # T2 に ds2 が見えなくなる（対応の行は閉じていない）。
+    objects = {moid: data for moid, data in LUN_OBJECTS.items() if moid != "ds2"}
+    relations = {relation for relation in LUN_RELATIONS if "ds2" not in relation}
+    await observe(inventory_session, vc, T2, objects, relations)
+    body = await lun_impact(inventory_client, vc, "ds2", T2 + timedelta(minutes=5))
+    assert body["status"] == "absent_at_time"
+    assert lun_elements(body) == ["naa.600b"]
+
+
+async def test_impact_luns_changes_put_relations_first_at_same_time(inventory_client, inventory_session):
+    vc = await lun_center(
+        inventory_session,
+        lambda vc: mapping(vc, "ds1", "naa.600a", T0, T2),
+    )
+    objects = {moid: data for moid, data in LUN_OBJECTS.items() if moid != "vm2"}
+    relations = {relation for relation in LUN_RELATIONS if "vm2" not in relation}
+    await observe(inventory_session, vc, T2, objects, relations)
+    params = {"from": T0.isoformat(), "to": NOW.isoformat()}
+    body = await lun_impact(inventory_client, vc, "ds1", T2 + timedelta(minutes=5), **params)
+    assert change_summary(body) == [
+        ("vm_datastore", "vm2", "closed", T2),
+        ("datastore_lun", "naa.600a", "closed", T2),
+    ]
+
+
+async def test_impact_luns_stale_when_mapping_job_stopped(
+    inventory_client, inventory_session, inventory_settings,
+):
+    # PDL の照会と同じ基準: 対応のジョブの最後の成功から、間隔の 2 倍を超えたら stale。
+    inventory_settings.storage_mapping_interval_seconds = 600
+    vc = await lun_center(
+        inventory_session, lambda vc: mapping(vc, "ds1", "naa.600a"), mapping_success=T0,
+    )
+    within = await lun_impact(inventory_client, vc, "ds1", T0 + timedelta(seconds=1200))
+    assert within["luns"]["status"] == "ok"
+    late = await lun_impact(inventory_client, vc, "ds1", T0 + timedelta(seconds=1201))
+    assert late["luns"]["status"] == "stale"
+    assert lun_elements(late) == ["naa.600a"]
+    assert utc_field(late["luns"], "last_success_at") == T0
+    never = await lun_center(inventory_session, lambda vc: mapping(vc, "ds1", "naa.600a"), mapping_success=None)
+    assert (await lun_impact(inventory_client, never, "ds1"))["luns"]["status"] == "stale"
+
+
+async def test_impact_luns_limit_total_and_distinct(inventory_client, inventory_session, monkeypatch):
+    monkeypatch.setattr(storage_mapping, "IMPACT_LUN_LIMIT", 2)
+    vc = await lun_center(
+        inventory_session,
+        *(lambda vc, i=i: mapping(vc, "ds1", f"naa.60{i}") for i in (3, 1, 2)),
+        # 同じ要素が 2 つのデータストアにあっても、一覧と総数には一度だけ含める。
+        lambda vc: mapping(vc, "ds2", "naa.601"),
+    )
+    body = await lun_impact(inventory_client, vc, "ds1")
+    assert lun_elements(body) == ["naa.601", "naa.602"]
+    assert body["luns"]["total"] == 3
+    h2 = await lun_impact(inventory_client, vc, "h2")
+    assert lun_elements(h2) == ["naa.601", "naa.602"]
+    assert h2["luns"]["total"] == 3
+
+
+async def test_impact_luns_changes_merge_for_datastore_target(
+    inventory_client, inventory_session, monkeypatch,
+):
+    late = T2 + timedelta(minutes=1)
+    vc = await lun_center(
+        inventory_session,
+        lambda vc: mapping(vc, "ds1", "naa.600a", T0, T1),
+        lambda vc: mapping(vc, "ds1", "naa.600b", T1),
+        lambda vc: mapping(vc, "ds1", f"h1/{LOCAL_A}", late),
+        lambda vc: mapping(vc, "ds2", "naa.600c", T1),
+    )
+    # T2 に vm2 が見えなくなる（vm2 と ds1 の関係が閉じる）。
+    objects = {moid: data for moid, data in LUN_OBJECTS.items() if moid != "vm2"}
+    relations = {relation for relation in LUN_RELATIONS if "vm2" not in relation}
+    await observe(inventory_session, vc, T2, objects, relations)
+    params = {"from": T0.isoformat(), "to": NOW.isoformat()}
+    body = await lun_impact(inventory_client, vc, "ds1", T2 + timedelta(minutes=5), **params)
+    expected = [
+        ("datastore_lun", "naa.600a", "closed", T1),
+        ("datastore_lun", "naa.600b", "opened", T1),
+        ("vm_datastore", "vm2", "closed", T2),
+        ("datastore_lun", f"h1/{LOCAL_A}", "opened", late),
+    ]
+    assert change_summary(body) == expected
+    assert body["changes"]["total"] == 4
+    items = body["changes"]["items"]
+    assert items[0]["other"] == {"moid": "naa.600a", "entity_type": "StorageDevice", "name": "naa.600a"}
+    # ローカルの要素はそのまま出さず、デバイス ID とホストの名前にする。
+    assert items[3]["other"]["name"] == f"{LOCAL_A}（esx-1）"
+
+    # 上限は関係の変化と合わせて数える（時刻の順に並べてから切る）。
+    monkeypatch.setattr(storage_mapping, "IMPACT_LUN_LIMIT", 3)
+    capped = await lun_impact(inventory_client, vc, "ds1", T2 + timedelta(minutes=5), **params)
+    assert change_summary(capped) == expected[:3]
+    assert capped["changes"]["total"] == 4
+
+    # データストア以外の起点には、LUN の変化を入れない。
+    host = await lun_impact(inventory_client, vc, "h1", T2 + timedelta(minutes=5), **params)
+    assert all(kind != "datastore_lun" for kind, *_ in change_summary(host))
+    # 期間を渡さなければ、変化の欄そのものを返さない（今までどおり）。
+    assert "changes" not in await lun_impact(inventory_client, vc, "ds1", T2 + timedelta(minutes=5))
+
+
+async def test_impact_luns_changes_start_at_mapping_recorded_since(inventory_client, inventory_session):
+    vc = await lun_center(
+        inventory_session,
+        lambda vc: mapping(vc, "ds1", "naa.600a", T0 + timedelta(minutes=5)),
+        lambda vc: mapping(vc, "ds1", "naa.600b", T2),
+        mapping_since=T1,
+    )
+    params = {"from": T0.isoformat(), "to": NOW.isoformat()}
+    body = await lun_impact(inventory_client, vc, "ds1", T2 + timedelta(minutes=5), **params)
+    # 対応の記録の始まり（T1）より前の行の開始は、変化に数えない。
+    assert change_summary(body) == [("datastore_lun", "naa.600b", "opened", T2)]
+
+
+async def test_impact_luns_are_added_only_by_route(inventory_session, inventory_settings):
+    # LUN は影響範囲の API のルートで足す。影響範囲の本体を直接呼ぶ経路には入らない（今はルートだけが呼ぶ）。
+    vc = await lun_center(inventory_session)
+    result = await get_inventory_impact(
+        inventory_session, inventory_settings, vcenter_id=vc, moid="ds1", at=T1, from_time=T0, to_time=T2,
+    )
+    assert result is not None and result.status == "ok"
+    assert result.luns is None
+    assert "luns" not in result.model_dump(exclude_unset=True)
+
+
+async def test_impact_luns_query_count_does_not_grow(inventory_client, inventory_session):
+    small = await lun_center(inventory_session, lambda vc: mapping(vc, "ds1", f"h1/{LOCAL_A}"))
+    large = await lun_center(
+        inventory_session,
+        *(lambda vc, i=i: mapping(vc, "ds1", f"h{i % 2 + 1}/t10.disk_{i}") for i in range(8)),
+        *(lambda vc, i=i: mapping(vc, "ds1", f"naa.60{i}", T0, T1 + timedelta(minutes=i)) for i in range(5)),
+    )
+    params = {"from": T0.isoformat(), "to": NOW.isoformat()}
+    statements: list[str] = []
+
+    def track(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    counts = {}
+    sql_event.listen(Engine, "before_cursor_execute", track)
+    try:
+        for moid in ("ds1", "h1", "vm1"):
+            for size, vc in (("small", small), ("large", large)):
+                statements.clear()
+                body = await lun_impact(inventory_client, vc, moid, T1, **params)
+                assert body["luns"]["total"] > 0, (moid, size)
+                counts[moid, size] = len(statements)
+    finally:
+        sql_event.remove(Engine, "before_cursor_execute", track)
+    for moid in ("ds1", "h1", "vm1"):
+        assert counts[moid, "small"] == counts[moid, "large"], counts
+    # LUN のぶんは、対応のジョブの状態・LUN の一覧・ホストの名前（VM はホストも）・変化（データストアだけ）。
+    assert {moid: counts[moid, "large"] for moid in ("ds1", "h1", "vm1")} == {"ds1": 10, "h1": 11, "vm1": 12}

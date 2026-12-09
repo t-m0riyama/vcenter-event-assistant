@@ -35,6 +35,7 @@ from vcenter_event_assistant.db.models import (
 from vcenter_event_assistant.services.entity_state import ENTITY_STATE_RULES
 from vcenter_event_assistant.services.storage_mapping import (
     STORAGE_NFS_RULES,
+    add_impact_luns,
     lookup_storage_device,
     valid_lookup_host_moid,
     storage_mapping_enabled,
@@ -101,6 +102,11 @@ async def inventory_impact(
     )
     if result is None:
         raise HTTPException(status_code=404, detail="vCenter not found")
+    # LUN のグループ（Issue #562 の PR G）はここで合わせる。対応の表は影響範囲の本体
+    # （services/inventory_impact.py）からは読まず、LLM と調査資料の出力に渡らないようにする。
+    await add_impact_luns(
+        session, settings, result, vcenter_id=vcenter_id, from_time=from_time, to_time=to_time
+    )
     return result
 
 
