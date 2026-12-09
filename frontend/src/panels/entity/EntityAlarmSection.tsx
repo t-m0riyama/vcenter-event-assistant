@@ -10,10 +10,10 @@ import { useIntervalWhenEnabled } from '../../hooks/useIntervalWhenEnabled'
 import { useListLoad } from '../../hooks/useListLoad'
 import { usePageVisible } from '../../hooks/usePageVisible'
 import { AutoRefreshPreferencesContext } from '../../preferences/autoRefreshPreferencesContext'
-import { TIMELINE_ROLLING_PRESETS } from '../../routing/timelineHash'
 import { AlarmHistory } from '../alarms/AlarmHistory'
 import { CurrentAlarms } from '../alarms/AlarmPanels'
 import { LEVEL_BADGE_CLASS, LEVEL_LABELS } from '../timeline/timelineLabels'
+import { entityPeriodOf } from './entityPeriod'
 import type { EntitySectionProps } from './entitySections'
 
 const RULE_TYPE_LABELS: Record<string, string> = {
@@ -23,13 +23,6 @@ const RULE_TYPE_LABELS: Record<string, string> = {
 
 /** クラスタとネットワークには指標が無い（計画書 4.0）。区画が空でも収集の不具合と読み違えないよう添える */
 export const NO_METRIC_ALERTS_NOTE = 'クラスタとネットワークには指標が無いため、指標のしきい値のアラートは出ません（障害パターンのアラートは出ます）。'
-
-/** 区画の期間（開いたとき・期間を変えたときの時刻から、直近の range）。 */
-function periodOf(range: EntitySectionProps['range']): { from: string; to: string } {
-  const preset = TIMELINE_ROLLING_PRESETS.find((p) => p.key === range) ?? TIMELINE_ROLLING_PRESETS[2]
-  const to = Date.now()
-  return { from: new Date(to - preset.durationMs).toISOString(), to: new Date(to).toISOString() }
-}
 
 /** 対象の発火中のアラート（`GET /api/entities/alerts`）。自動更新は表示を残したまま取り直す。 */
 function FiringAlerts({ vcenterId, moid, active, onCount }: {
@@ -132,7 +125,7 @@ function FiringAlerts({ vcenterId, moid, active, onCount }: {
  */
 export function EntityAlarmSection({ vcenterId, moid, kind, range, active, reportCount }: EntitySectionProps) {
   // 期間は区画を作ったときに決める（詳細画面は対象と期間が変わると区画を作り直す）
-  const [period] = useState(() => periodOf(range))
+  const [period] = useState(() => entityPeriodOf(range))
   const onAlarmCount = useCallback((count: number | null) => reportCount?.('alarms', count), [reportCount])
   const onAlertCount = useCallback((count: number | null) => reportCount?.('alerts', count), [reportCount])
   return (

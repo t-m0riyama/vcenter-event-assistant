@@ -52,6 +52,7 @@
 
 - `GET /api/events`  
   フィルタ付きイベント一覧（`total` を含む）。利用者向けの説明は [events.md](../userguide/events.md)。
+  `entity_moid`（1〜256 文字。Issue #553 の対象の詳細画面）を渡すと、その moid を主な対象に持つイベントと、子の表（`event_entities`）で所属以外の役割の関連する対象に持つイベントに絞り、各行に `entity_match`（`primary`・`related`）を付ける。条件はタイムラインと共通の `services/entity_event_filter.py` で作る。moid は vCenter の中でしか一意でないので `vcenter_id` が必須（無ければ 422）。`entity_moid` を渡したときだけ期間を `[from, to)`（タイムラインと同じ）にし、渡さないときは従来どおり終わりを含む（`<= to`）。`entity_contains` と両方を渡すと両方で絞る。並びは `occurred_at` の降順、同じ時刻は `id` の降順。
 - `PATCH /api/events/{event_id}`  
   イベントへのユーザーコメント（運用メモ）更新（利用者向けは上記 events.md）。
   イベント一覧の `items`、コメント更新の応答、ダッシュボードの `top_notable_events` はいずれも、主な対象の `entity_name`、`entity_type`、`entity_moid` を含む。moid が保存されていない場合、`entity_moid` は `null` になる。

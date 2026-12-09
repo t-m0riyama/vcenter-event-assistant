@@ -1,0 +1,138 @@
+import type { ReactNode } from 'react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { apiGet } from '../../api'
+import { TimeZoneContext } from '../../datetime/timeZoneContext'
+import { parseTimelineHash } from '../../routing/timelineHash'
+import { CLUSTER_EVENTS_NOTE, EntityEventSection, NO_CONFIG_DIFFS_NOTE } from './EntityEventSection'
+import type { EntitySectionProps } from './entitySections'
+
+vi.mock('../../api', async (importOriginal) => ({ ...await importOriginal<typeof import('../../api')>(), apiGet: vi.fn() }))
+
+const VC = '11111111-1111-4111-8111-111111111111'
+const NOW = new Date('2026-12-09T06:00:00Z')
+const row = (id: number, eventType: string, overrides: Record<string, unknown> = {}) => ({
+  id, vcenter_id: VC, occurred_at: `2026-12-09T0${5 - (id % 5)}:00:00Z`, event_type: eventType, message: 'm',
+  severity: 'warning', notable_score: 30, entity_name: 'esx-01', entity_moid: 'host-10', entity_type: 'HostSystem',
+  entity_match: 'primary', ...overrides,
+})
+const diffs = {
+  target: { moid: 'host-10', entity_type: 'HostSystem', name: 'esx-01' }, status: 'ok', total: 0, items: [],
+  recorded_since: '2026-12-01T00:00:00Z', first_success_at: '2026-12-01T00:00:00Z', last_success_at: '2026-12-09T05:00:00Z',
+}
+
+function route(events: unknown = { total: 3, items: [row(1, 'HostConnectionLostEvent'), row(2, 'HostConnectionLostEvent', { entity_match: 'related', entity_moid: 'vm-1', entity_name: 'vm-1' }), row(3, 'VmPoweredOffEvent')] }) {
+  vi.mocked(apiGet).mockImplementation(async (path: string) => {
+    const value = path.startsWith('/api/events') ? events : diffs
+    if (value instanceof Error) throw value
+    return value
+  })
+}
+const calls = (prefix: string) => vi.mocked(apiGet).mock.calls.map(([p]) => String(p)).filter((p) => p.startsWith(prefix))
+const wrap = (child: ReactNode) => <TimeZoneContext.Provider value={{ timeZone: 'UTC', setTimeZone: vi.fn() }}>{child}</TimeZoneContext.Provider>
+const props = (overrides: Partial<EntitySectionProps> = {}): EntitySectionProps => ({
+  vcenterId: VC, moid: 'host-10', kind: 'host', inInventory: true, range: '6h', active: true, ...overrides,
+})
+const renderSection = (overrides: Partial<EntitySectionProps> = {}) => render(wrap(<EntityEventSection {...props(overrides)} />))
+const eventsRegion = () => screen.getByRole('region', { name: '直近のイベント' })
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  vi.setSystemTime(NOW)
+})
+afterEach(() => vi.useRealTimers())
+
+it('reads the events of the target by moid in [from, to) with score 1 or more', async () => {
+  route()
+  renderSection()
+  await within(eventsRegion()).findByText('VmPoweredOffEvent')
+  const q = new URLSearchParams(calls('/api/events')[0].split('?')[1])
+  expect(Object.fromEntries(q)).toMatchObject({
+    vcenter_id: VC, entity_moid: 'host-10', from: '2026-12-09T00:00:00.000Z', to: '2026-12-09T06:00:00.000Z', min_score: '1',
+  })
+  expect(q.has('entity_contains')).toBe(false)
+})
+
+it('summarizes the count and the top event types, and marks rows matched as a related entity', async () => {
+  route()
+  renderSection()
+  await within(eventsRegion()).findByText('VmPoweredOffEvent')
+  expect(within(eventsRegion()).getByText(/スコア 1 以上のイベント: 3 件/)).toBeInTheDocument()
+  const types = within(eventsRegion()).getByRole('list', { name: '多い種類' })
+  expect(within(types).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['HostConnectionLostEvent 2 件', 'VmPoweredOffEvent 1 件'])
+  const related = within(eventsRegion()).getByText('vm-1').closest('tr')!
+  expect(within(related).getByText('関連')).toBeInTheDocument()
+  expect(within(within(eventsRegion()).getAllByText('esx-01')[0].closest('tr')!).queryByText('関連')).not.toBeInTheDocument()
+})
+
+it('says the types are from the newest rows when the total is larger than the rows read', async () => {
+  route({ total: 120, items: [row(1, 'A'), row(2, 'B')] })
+  renderSection()
+  expect(await within(eventsRegion()).findByText(/新しい 2 件の内訳/)).toBeInTheDocument()
+})
+
+it('links to the timeline and the event list with the moid, range and score only (no name)', async () => {
+  route()
+  renderSection()
+  await within(eventsRegion()).findByText('VmPoweredOffEvent')
+  const timeline = within(eventsRegion()).getByRole('link', { name: 'タイムラインですべて見る' }).getAttribute('href')!
+  const params = new URLSearchParams(timeline.split('?')[1])
+  expect(Object.fromEntries(params)).toEqual({ range: '6h', vcenter_id: VC, entity_moid: 'host-10', min_score: '1' })
+  const parsed = parseTimelineHash(timeline)!
+  expect(parsed.issue).toBeNull()
+  expect(parsed.conditions).toMatchObject({ vcenterId: VC, entityMoid: 'host-10', entity: '', minScore: 1 })
+  const list = within(eventsRegion()).getByRole('link', { name: 'イベント一覧ですべて見る' }).getAttribute('href')!
+  expect(list.startsWith('#/events?')).toBe(true)
+  expect(Object.fromEntries(new URLSearchParams(list.split('?')[1]))).toEqual({
+    vcenter_id: VC, from: '2026-12-09T00:00:00.000Z', to: '2026-12-09T06:00:00.000Z', min_score: '1', entity_moid: 'host-10',
+  })
+  const rowLink = within(within(eventsRegion()).getByText('VmPoweredOffEvent').closest('tr')!).getByRole('link', { name: /タイムラインで開く/ })
+  expect(rowLink.getAttribute('href')).toContain('entity_moid=host-10')
+  expect(rowLink.getAttribute('href')).not.toContain('entity=')
+})
+
+it('shows an empty state when no event has score 1 or more in the period', async () => {
+  route({ total: 0, items: [] })
+  renderSection()
+  expect(await within(eventsRegion()).findByText('この期間に、スコア 1 以上のイベントはありません。')).toBeInTheDocument()
+})
+
+it('reports a failed request in the section with a retry', async () => {
+  route(new Error('down'))
+  renderSection()
+  expect(await within(eventsRegion()).findByText(/イベントを取得できませんでした。/)).toBeInTheDocument()
+  route()
+  fireEvent.click(within(eventsRegion()).getByRole('button', { name: 'イベントを再試行' }))
+  expect(await within(eventsRegion()).findByText('VmPoweredOffEvent')).toBeInTheDocument()
+})
+
+it.each([['vm', true], ['host', true], ['cluster', true], [null, true], ['datastore', false], ['network', false]] as const)(
+  'reads config diffs for %s: %s',
+  async (kind, reads) => {
+    route()
+    renderSection({ kind })
+    await within(eventsRegion()).findByText('VmPoweredOffEvent')
+    const configRegion = screen.getByRole('region', { name: '構成の差分' })
+    if (reads) {
+      expect(await within(configRegion).findByText('この期間に観測した構成の差分はありません')).toBeInTheDocument()
+      const q = new URLSearchParams(calls('/api/inventory/config-diffs')[0].split('?')[1])
+      expect(Object.fromEntries(q)).toMatchObject({ vcenter_id: VC, entity_moid: 'host-10', from: '2026-12-09T00:00:00.000Z', to: '2026-12-09T06:00:00.000Z' })
+    } else {
+      expect(within(configRegion).getByText(NO_CONFIG_DIFFS_NOTE)).toBeInTheDocument()
+      expect(calls('/api/inventory/config-diffs')).toHaveLength(0)
+    }
+  },
+)
+
+it('explains what the cluster list holds', async () => {
+  route()
+  renderSection({ kind: 'cluster' })
+  expect(await screen.findByText(CLUSTER_EVENTS_NOTE)).toBeInTheDocument()
+})
+
+it('does not request anything while the detail tab is hidden', () => {
+  route()
+  renderSection({ active: false })
+  expect(apiGet).not.toHaveBeenCalled()
+})
