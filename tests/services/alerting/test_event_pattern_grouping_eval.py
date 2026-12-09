@@ -51,6 +51,8 @@ from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
 from vcenter_event_assistant.services.alerting.alert_eval_common import as_utc, parse_event_pattern_context_key
 from vcenter_event_assistant.services.alerting import alert_eval_event_pattern
 from vcenter_event_assistant.services.event_patterns import group_relations, query
+from vcenter_event_assistant.services.event_patterns.group_relations import GroupRelations
+from vcenter_event_assistant.services.event_patterns.grouping import cluster_candidates
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
 from vcenter_event_assistant.services.event_patterns.detection import PatternDetection
 from vcenter_event_assistant.services.event_patterns.query import query_event_patterns
@@ -1173,6 +1175,30 @@ class _Scenario:
         self.sent = defaultdict(int)
         self.snapshot = ""
         self.limit: int | None = None  # 差し替えた行の上限（None は本来の上限）
+        self.last_burst: tuple[list[str], str] | None = None  # 直前の手順が burst なら、そのホストとデバイス
+        self.failing: str | None = None  # この評価で例外にする読み取り（read fails の手順）
+        self.effective = False  # この評価で、対応の表の分類がまとめ方を変えたか
+        self.escaped: str | None = None  # まとめ方の材料の読み取りから評価まで上がった例外
+
+    async def spy_relations(self, session, detections, **kwargs):
+        """評価が読んだまとめ方の材料を、対応の表の分類なし（接頭辞の規則）と比べる（分類が効いた評価を数える）。
+
+        共有の分類は接頭辞の規則と同じまとめ方なので、ローカルと分かったデバイスがあるときだけ比べる。
+        """
+        try:
+            relations = await _real_read_group_relations_safely(session, detections, **kwargs)
+        except Exception as exc:
+            # 例外が評価まで上がると、両方のルールの評価が巻き戻って E1 が見かけ上守られるので、ここで落とす。
+            self.escaped = type(exc).__name__
+            raise
+        if relations.local_devices and self.failing is None:
+            bare = GroupRelations()
+            await group_relations._read_clusters(session, cluster_candidates(detections, set()), bare)
+            if alert_eval_event_pattern._targets(detections, relations)[1] != alert_eval_event_pattern._targets(
+                detections, bare,
+            )[1]:
+                self.effective = True
+        return relations
 
     def fail(self, message: str) -> None:
         steps = "\n".join(f"  {i}: {step}" for i, step in enumerate(self.log))
@@ -1207,9 +1233,13 @@ class _Scenario:
         rng = self.rng
         op = rng.choices(
             ["pdl", "burst", "flood", "apd", "advance_short", "advance_long", "advance_out", "drop", "drop_old",
-             "resolve", "classify", "switch", "patterns", "move", "limit"],
-            weights=[24, 10, 4, 8, 12, 10, 3, 5, 4, 7, 4, 5, 3, 3, 5],
+             "resolve", "classify", "switch", "patterns", "move", "limit", "fail"],
+            weights=[24, 14, 4, 8, 12, 10, 3, 5, 4, 7, 4, 5, 3, 3, 5, 4],
         )[0]
+        burst, self.last_burst = self.last_burst, None
+        # burst の直後は、分類がまとめ方を変える場面を増やすため、8 割はそのデバイスを分類し直す。
+        if burst is not None and rng.random() < 0.8:
+            op = "classify_burst"
         if op == "burst":
             # 同じ頃に複数のホストで同じデバイスの PDL（同じ評価で複数の単位が通知され、束ねる場面）。
             hosts = sorted(rng.sample(_RANDOM_HOSTS, rng.randint(2, 4)))
@@ -1218,6 +1248,8 @@ class _Scenario:
             self.log.append(f"pdl {hosts} {device} {ago}m{where}")
             for host in hosts:
                 await self.pdl(host, device, ago, vid)
+            if vid == self.world.vid and device != _LOCAL:
+                self.last_burst = (hosts, device)
         elif op == "flood":
             # 11 台以上のまとまり（本文のホストの一覧が 10 台で打ち切られる場面）。時刻はホストごとにずらす。
             hosts = sorted(rng.sample(_CL1, rng.randint(11, 12)))
@@ -1288,6 +1320,29 @@ class _Scenario:
             if since is not None:
                 self.sent["classify_from"] += 1
             self.log.append(f"classify {device} as {kind} {hosts} from {since}m")
+        elif op == "classify_burst":
+            # 直前の burst のデバイスを、その一部か全部のホストでローカルにする（さかのぼって）。
+            assert burst is not None
+            hosts, device = burst
+            local = sorted(rng.sample(hosts, rng.randint(1, len(hosts))))
+            await self.world.classify(device, local_hosts=local)
+            self.sent["classify"] += 1
+            self.sent["classify_burst"] += 1
+            self.log.append(f"classify {device} as local {local} (after burst)")
+        elif op == "fail":
+            # まとめ方の材料の読み取り（対応の表・クラスタの関係）が、この評価だけ例外になる。
+            which = rng.choice(["_read_device_mapping", "_read_clusters"])
+            self.sent["fail"] += 1
+            self.log.append(f"read fails: {which}")
+            original = getattr(group_relations, which)
+            self.failing = which
+            setattr(group_relations, which, _failing_read)
+            try:
+                await self.evaluate()
+            finally:
+                setattr(group_relations, which, original)
+                self.failing = None
+            return
         else:
             self.mode = "host" if self.mode == "shared" else "shared"
             await self.world.configure(grouping=self.mode, pattern_ids=self.patterns)
@@ -1385,7 +1440,13 @@ class _Scenario:
         before_id = await self.last_history_id()
         before_host = await self.states(self.host_rule)
         before_shared = await self.shared_view(self.evaluated_mode)
+        self.effective = False
         await self.world.evaluate()
+        if self.escaped is not None:
+            self.fail(f"the grouping read raised {self.escaped} into the evaluation")
+        self.sent["evaluations"] += 1
+        if self.effective:
+            self.sent["effective"] += 1
         host_sent = await self.history(self.host_rule, before_id)
         shared_sent = await self.history(self.world.rule_id, before_id)
         after_host = await self.states(self.host_rule)
@@ -1486,6 +1547,14 @@ class _Scenario:
                 self.fail(f"E5: row {key} is firing but no firing unit is mapped to it")
 
 
+_real_read_group_relations_safely = alert_eval_event_pattern.read_group_relations_safely
+
+
+async def _failing_read(session, *args, **kwargs):
+    # 本物のデータベースの例外（PostgreSQL ではトランザクションを中断させる種類）。
+    await session.execute(text("SELECT * FROM no_such_table_in_the_scenario"))
+
+
 async def _reset_scenario(world: World) -> None:
     async with session_scope(settings=world.settings) as session:
         await session.execute(delete(AlertNotificationOutbox))
@@ -1517,6 +1586,7 @@ async def test_random_scenarios_keep_e1_to_e5(settings, monkeypatch) -> None:
         await world.configure(rule_id=host_rule, pattern_ids=_PATTERNS)
         scenario = _Scenario(world, host_rule, seed, vid2)
         with monkeypatch.context() as patch:
+            patch.setattr(alert_eval_event_pattern, "read_group_relations_safely", scenario.spy_relations)
             for _ in range(scenario.rng.randint(4, 14)):
                 await scenario.step(patch)
         for name, value in scenario.sent.items():
@@ -1528,8 +1598,11 @@ async def test_random_scenarios_keep_e1_to_e5(settings, monkeypatch) -> None:
     # 足した筋書き（2 つ目の vCenter・11 台以上・pattern_ids の変更・インベントリの移動）も起きている。
     assert min(totals["vc2"], totals["flood"], totals["patterns"], totals["move"]) >= count // 10, dict(totals)
     assert totals["limit"] >= count // 5, dict(totals)
-    # 対応の表での分類の切り替え（PR G）も起きている。
+    # 対応の表での分類の切り替え（PR G）も起きている。書いた行の数ではなく、分類でまとめ方が変わった評価を数える。
     assert totals["classify"] >= count // 10 and totals["classify_from"] >= count // 20, dict(totals)
+    assert totals["effective"] >= totals["evaluations"] // 15, dict(totals)
+    # まとめ方の材料の読み取りが例外になる評価も起きている（そのときも E1〜E5 を守る）。
+    assert totals["fail"] >= count // 10, dict(totals)
     assert totals["shared"] < totals["host"] * 0.9, dict(totals)
 
 
