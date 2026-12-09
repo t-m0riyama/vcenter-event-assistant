@@ -132,7 +132,8 @@ test('裏付けの候補をキーボードで選び、1 つのボタンでまと
 })
 
 // cluster は観測の注記が外に出る形（stale）、cluster-ok は所属の時刻を「説明」の中に置く形。
-type GroupKind = 'device' | 'cluster' | 'cluster-ok'
+// device-cut: メンバーが上限で切れ（60 台のうち 3 件）、同じ対象・同じ時間帯の別の行もある、見出しがいちばん重くなりうる形。
+type GroupKind = 'device' | 'device-cut' | 'cluster' | 'cluster-ok'
 // クラスタのまとまり（PR B2）は、長い名前・観測の注記・候補のデータストアで、いちばん行が増える形にする。
 const CLUSTER_NAME = 'production-cluster-with-a-very-long-name-01'
 const CLUSTER_LABEL = `クラスタ ${CLUSTER_NAME} のホスト 3 台`
@@ -143,7 +144,8 @@ function groupView(kind: GroupKind = 'device') {
   const view = clueView()
   // 単独の検知は一覧の 1 行（event:1）に当たる。
   const single = { ...view.highlights.detected_patterns[0], event_ids: [1], event_count: 1 }
-  const device = kind === 'device' ? 'naa.6000d31000mock000000000000000001' : 'mpx.vmhba32:C0:T0:L0'
+  const byDevice = kind === 'device' || kind === 'device-cut'
+  const device = byDevice ? 'naa.6000d31000mock000000000000000001' : 'mpx.vmhba32:C0:T0:L0'
   const members = [1, 2, 3].map((n) => ({
     ...single, pattern_id: 'pdl', title: '永続的なデバイスの喪失（PDL）', entity_moid: `host-pdl-${n}`,
     entity_name: `esxi-pdl-0${n}.example.invalid`, subject: 'device', device_id: device,
@@ -152,20 +154,32 @@ function groupView(kind: GroupKind = 'device') {
   const group = {
     group_id: '0123456789abcdef', pattern_id: 'pdl', title: members[0].title, description: 'ストレージのパスを確認してください。',
     level: 'critical', vcenter_id: single.vcenter_id, vcenter_name: single.vcenter_name,
-    scope: kind === 'device'
+    scope: byDevice
       ? { kind: 'device', moid: null, name: null, device_id: device }
       : { kind: 'cluster', moid: 'domain-c1001', name: CLUSTER_NAME, device_id: null },
-    host_count: 3,
-    first_utc: timestamp(11), last_utc: timestamp(13), event_count: 3, members, members_total: 3,
-    ...(kind !== 'device' ? {
+    host_count: kind === 'device-cut' ? 60 : 3,
+    first_utc: timestamp(11), last_utc: timestamp(13), event_count: 3, members, members_total: kind === 'device-cut' ? 60 : 3,
+    ...(!byDevice ? {
       relations_observed_at: timestamp(0), relations_status: kind === 'cluster' ? 'stale' : 'ok', relations_unobserved_hosts: 0,
       candidate_datastores: { total: 3, items: [1, 2, 3].map((n) => ({
         moid: `datastore-${n}`, name: `shared-datastore-for-production-workloads-with-a-long-name-0${n}`,
       })) },
     } : {}),
   }
+  // メンバーの先頭のイベントの行（PR D: まとまりの見出しの「一覧の該当行を強調」が出る、行がいちばん増える形）。
+  const memberRows = members.map((member, index) => ({
+    ...view.items[0], id: `event:${101 + index}`, title: `PdlEvent ${index + 1}`, timestamp_utc: member.first_utc,
+    entity_name: member.entity_name, ref: { event_id: 101 + index, event_type: 'PdlEvent', entity_moid: member.entity_moid },
+  }))
+  // 同じ対象・同じ時間帯の、検知に入らない行（PR D の前は見出しに「ほかに同じ対象・同じ時間帯の行」が出た）。
+  const relatedRows = kind === 'device-cut' ? members.map((member, index) => ({
+    ...view.items[0], id: `event:${201 + index}`, title: `ScsiEvent ${index + 1}`, timestamp_utc: member.first_utc,
+    entity_name: member.entity_name, ref: { event_id: 201 + index, event_type: 'ScsiEvent', entity_moid: member.entity_moid },
+  })) : []
   return {
     ...view,
+    items: [...view.items, ...memberRows, ...relatedRows],
+    total_items: view.items.length + memberRows.length + relatedRows.length,
     highlights: {
       ...view.highlights,
       detected_patterns: [...members, single],
@@ -185,7 +199,8 @@ async function openGroupCard(page: Page, width: number, kind: GroupKind = 'devic
   await page.goto('about:blank')
   await page.goto(`/#/timeline?${params}`)
   const patterns = page.getByRole('region', { name: '検知した障害パターン' })
-  const card = patterns.getByRole('group', { name: kind === 'device' ? DEVICE_LABEL : CLUSTER_LABEL, exact: false })
+  const label = kind === 'device' ? DEVICE_LABEL : kind === 'device-cut' ? DEVICE_LABEL.replace('3 台', '60 台') : CLUSTER_LABEL
+  const card = patterns.getByRole('group', { name: label, exact: false })
   await expect(card).toBeVisible()
   return { patterns, card }
 }
@@ -213,6 +228,35 @@ test('まとまりの行がある応答でも、単独の検知のカードの�
   await expect(list.locator('.timeline-row--highlighted')).toHaveCount(1)
 })
 
+test('まとまりの「ホストごとの検知」から全メンバーの行を強調し、見出しからホストごとに先頭のイベントを追加する（Issue #573 の PR D）', async ({ page }) => {
+  const { card } = await openGroupCard(page, 1366)
+  // 見出しの操作は「ここを起点にする」と「インシデントに追加」だけ。一覧の強調は開いた中にある。
+  await expect(card.locator(':scope > .timeline-highlights__actions > button')).toHaveText(['ここを起点にする', 'インシデントに追加'])
+  const highlight = card.getByRole('button', { name: /^一覧の該当行を強調（3 行）/ })
+  await expect(highlight).toBeHidden()
+  await card.getByText('ホストごとの検知（3 件）').click()
+  await highlight.click()
+  const list = page.getByRole('list', { name: '出来事の一覧' })
+  await expect(list.locator('.timeline-row--highlighted')).toHaveCount(3)
+  for (const id of [101, 102, 103]) await expect(list.locator(`[data-item-id="event:${id}"]`)).toHaveClass(/timeline-row--highlighted/)
+  const sent: unknown[] = []
+  await page.route(/\/api\/incidents\?/, (route) => route.fulfill({ json: INCIDENT_LIST }))
+  await page.route(`**/api/incidents/${INCIDENT_ID}/events`, async (route) => {
+    const body = route.request().postDataJSON() as { items: { id: number }[] }
+    sent.push(body)
+    await route.fulfill({ json: { added: body.items.length, results: body.items.map(({ id }) => ({ id, result: 'added', link_id: id })) } })
+  })
+  // 見出しの追加は 1 つ（メンバーの追加は畳んだ中にある）。
+  await card.locator(':scope > .timeline-highlights__actions').getByRole('button', { name: 'インシデントに追加' }).click()
+  const dialog = page.getByRole('dialog', { name: 'インシデントに追加' })
+  await expect(dialog.getByText('ホスト 3 台の、それぞれ最初のイベントを 1 件ずつ追加します')).toBeVisible()
+  await expect(dialog.getByRole('option', { name: INCIDENT_TITLE })).toBeAttached()
+  await dialog.getByRole('combobox', { name: '未解決のインシデント' }).selectOption(INCIDENT_ID)
+  await dialog.getByRole('button', { name: '追加' }).click()
+  await expect.poll(() => sent).toHaveLength(1)
+  expect((sent[0] as { items: { id: number }[] }).items.map(({ id }) => id)).toEqual([101, 102, 103])
+})
+
 test('クラスタのまとまりに、観測の注記と候補のデータストアを出し、メンバーを手掛かりと結ぶ（Issue #573 の PR B2）', async ({ page }) => {
   const { card } = await openGroupCard(page, 1366, 'cluster')
   await expect(card.getByText(CLUSTER_LABEL)).toBeVisible()
@@ -223,15 +267,18 @@ test('クラスタのまとまりに、観測の注記と候補のデータス�
   await expect(member).toHaveAttribute('data-clue-key', /.+/)
 })
 
-for (const theme of ['light', 'dark'] as const) for (const kind of ['device', 'cluster', 'cluster-ok'] as const) {
+for (const theme of ['light', 'dark'] as const) for (const kind of ['device', 'device-cut', 'cluster', 'cluster-ok'] as const) {
   test(`まとまりのカード（${kind}）は ${theme} の 4 つの横幅で横にはみ出さない（Issue #573）`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: theme })
     const measured: Record<string, unknown>[] = []
     for (const width of [1920, 1366, 1024, 768]) {
       const { card } = await openGroupCard(page, width, kind)
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
-      const summary = card.getByText('ホストごとの検知（3 件）')
+      const summary = card.getByText(/^ホストごとの検知（(3|60) 件）$/)
       const closedHeight = (await card.boundingBox())!.height
+      // 畳んだ見出しの操作は 2 つ（Issue #573 の PR D のレビュー）。メンバーが切れたときは台数の近くに印だけを出す。
+      await expect(card.locator(':scope > .timeline-highlights__actions > button')).toHaveCount(2)
+      if (kind === 'device-cut') await expect(card.locator('.timeline-row__kind', { hasText: '一部' })).toBeVisible()
       await summary.click()
       await expect(card.getByText('esxi-pdl-03.example.invalid')).toBeVisible()
       const metrics = await card.evaluate((el) => {
@@ -246,6 +293,9 @@ for (const theme of ['light', 'dark'] as const) for (const kind of ['device', 'c
           cardWidth: Math.round(cardBox.width),
           minButtonHeight: Math.round(Math.min(...buttons.map((b) => b.height))),
           minButtonWidth: Math.round(Math.min(...buttons.map((b) => b.width))),
+          // 見出しの操作の行（PR D のレビューで「ここを起点にする」と「インシデントに追加」だけにした）。折り返して何段になるか。
+          headerButtons: el.querySelectorAll(':scope > .timeline-highlights__actions > button').length,
+          headerActionsHeight: Math.round(el.querySelector(':scope > .timeline-highlights__actions')!.getBoundingClientRect().height),
           overflowing,
           pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
           // 比べるための、まとまりの外の単独の検知のカードのボタン（今の形のまま）。

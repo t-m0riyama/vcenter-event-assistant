@@ -4,6 +4,7 @@ import { ApiError } from '../../api'
 import { getInventoryImpact } from '../../api/inventory'
 import type { InventoryImpactResponse } from '../../api/schemas'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
+import { TimelineMountChanges } from './TimelineMountChanges'
 import { ENTITY_TYPE_LABELS } from './timelineLabels'
 
 const relationLabels = {
@@ -21,6 +22,7 @@ const changeLabels: Record<string, string> = {
   host_datastore: 'ホストとデータストア',
   vm_network: 'VM とネットワーク',
   host_network: 'ホストとネットワーク',
+  datastore_lun: 'データストアと LUN',
 }
 
 
@@ -57,6 +59,72 @@ function combineChanges(changes: readonly Change[]) {
 }
 
 const INLINE_ITEM_LIMIT = 5
+
+type Luns = NonNullable<InventoryImpactResponse['luns']>
+
+/** LUN の対応の記録が無い・古いときの説明（PDL の照会と同じ判断）。 */
+function lunNotice({ status, recorded_since: since, last_success_at: last }: Luns, timeZone: string) {
+  switch (status) {
+    case 'ok':
+      return null
+    case 'not_recorded':
+      return since
+        ? `この時点の LUN の対応は記録されていません（記録は ${formatIsoInTimeZone(since, timeZone)} から）。`
+        : 'LUN の対応はまだ記録していません。'
+    case 'stale':
+      return last
+        ? `LUN の対応の最後の記録は ${formatIsoInTimeZone(last, timeZone)} です。その後の変化は反映していません。`
+        : 'LUN の対応の記録が成功していません。変化は反映していません。'
+  }
+}
+
+/**
+ * LUN のグループを出すか。ホスト・VM が起点で、記録があって 0 件のときは出さない（NFS だけを使うホスト・VM で
+ * 毎回「LUN（0 件）」を出さないため）。データストアが起点の 0 件は、対応の欠けに気づく材料として出す。
+ */
+function showLunGroup(impact: InventoryImpactResponse): impact is InventoryImpactResponse & { luns: Luns } {
+  const { luns } = impact
+  if (!luns) return false
+  return !(luns.status === 'ok' && luns.total === 0 && impact.target.entity_type !== 'Datastore')
+}
+
+/**
+ * LUN のグループ。デバイス ID はそのまま出し、絞り込みにもリンクにもしない。ホストで区別するデバイス（要素を
+ * ホストで修飾したもの。ローカルのデバイスとは限らない）はホストを添える。
+ */
+function LunGroup({ luns, timeZone }: { luns: Luns; timeZone: string }) {
+  const { items, total } = luns
+  // 記録が無いときは件数を出さない（「LUN（0 件）」と読み違えないため）。
+  const title = luns.status === 'not_recorded' ? 'LUN（記録なし）' : `LUN（${total} 件）`
+  const notice = lunNotice(luns, timeZone)
+  const body = (
+    <>
+      {notice && <p className="hint">{notice}</p>}
+      {total > 0 && (
+        <ul>
+          {items.map((item) => (
+            <li key={item.element} className="timeline-impact__lun">
+              <span className="timeline-impact__device">{item.device_id}</span>
+              {item.host_moid !== null && <span>（ホスト: {item.host_name ?? item.host_moid}）</span>}
+            </li>
+          ))}
+          {total > items.length && <li>ほか {total - items.length} 件</li>}
+        </ul>
+      )}
+    </>
+  )
+  return items.length > INLINE_ITEM_LIMIT ? (
+    <details className="timeline-impact__group">
+      <summary><h4>{title}</h4></summary>
+      {body}
+    </details>
+  ) : (
+    <div className="timeline-impact__group">
+      <h4>{title}</h4>
+      {body}
+    </div>
+  )
+}
 
 function statusMessage(impact: InventoryImpactResponse, timeZone: string) {
   const { status, recorded_since: since, observed_before: before, observed_after: after } = impact
@@ -186,6 +254,8 @@ function ImpactResult({
   const requestKey = JSON.stringify([at, from, to])
   const [fetched, setResult] = useState<{ key: string; value: { impact: InventoryImpactResponse } | { error: string } } | null>(null)
   const result = fetched && (fetched.key === requestKey || (keepPrevious && 'impact' in fetched.value)) ? fetched.value : null
+  // マウントの変化は対象と期間だけで決まる。時点を選び直して影響範囲を読み直す間も、開いた状態と結果を保つ。
+  const [targetType, setTargetType] = useState<string | null | undefined>(undefined)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -195,7 +265,9 @@ function ImpactResult({
       if (signal.aborted) return
       try {
         const impact = await getInventoryImpact({ vcenter_id: vcenterId, entity_moid: entityMoid, at, from, to }, signal)
-        if (!signal.aborted) setResult({ key: JSON.stringify([at, from, to]), value: { impact } })
+        if (signal.aborted) return
+        setResult({ key: JSON.stringify([at, from, to]), value: { impact } })
+        setTargetType(impact.target.entity_type ?? null)
       } catch (e) {
         if (signal.aborted) return
         setResult({
@@ -211,21 +283,35 @@ function ImpactResult({
     return () => controller.abort()
   }, [vcenterId, entityMoid, at, from, to])
 
-  if (failure) return <p className="hint" role="status">{failure}</p>
-  if (!result) return <p className="hint">影響範囲を読み込み中…</p>
-  if ('error' in result) return <p className="hint" role="status">{result.error}</p>
+  const mountChanges = targetType !== undefined && (
+    <TimelineMountChanges
+      vcenterId={vcenterId} entityMoid={entityMoid} entityType={targetType}
+      from={from} to={to} timeZone={timeZone} keepPrevious={keepPrevious}
+    />
+  )
+  const placeholder = failure ? <p className="hint" role="status">{failure}</p>
+    : !result ? <p className="hint">影響範囲を読み込み中…</p>
+    : 'error' in result ? <p className="hint" role="status">{result.error}</p>
+    : null
+  // 欄の位置（2 番目の子）を、読み込み中と結果とでそろえる。そろえないと、欄が作り直されて閉じる。
+  if (placeholder || !result || 'error' in result) return <>{placeholder}{mountChanges}</>
 
   const { impact } = result
   const message = statusMessage(impact, timeZone)
   const { changes } = impact
+  const luns = showLunGroup(impact) ? impact.luns : null
+  // データストアが起点で LUN を返すサーバーは、LUN の付け外しも変化に数える。
+  const lunChanges = (impact.target.entity_type === 'Datastore' && impact.luns != null) ||
+    (changes?.items.some((change) => change.kind === 'datastore_lun') ?? false)
 
   return (
     <>
+      <>
       <p className="hint">
         {impact.target.name} の関係（<time dateTime={impact.at}>{formatIsoInTimeZone(impact.at, timeZone)}</time>）
       </p>
       {message && <p className="timeline-impact__notice" role="note">{message}</p>}
-      {impact.groups.length > 0 && (
+      {(impact.groups.length > 0 || luns) && (
         <div className="timeline-impact__groups">
           {impact.groups.map(({ relation, items, total }) => {
             const title = `${relationLabels[relation]}（${total} 件）`
@@ -259,11 +345,12 @@ function ImpactResult({
               </div>
             )
           })}
+          {luns && <LunGroup luns={luns} timeZone={timeZone} />}
         </div>
       )}
       {changes && (
         <details className="timeline-impact__changes">
-          <summary>期間中の変化（関係の開始・終了 {changes.total} 件）</summary>
+          <summary>{`期間中の変化（${lunChanges ? '関係と LUN ' : '関係'}の開始・終了 ${changes.total} 件）`}</summary>
           {changes.total > 0 ? (
             <ul>
               {combineChanges(changes.items).map(({ at, text, index }) => (
@@ -277,6 +364,8 @@ function ImpactResult({
           ) : <p className="hint">記録された変化はありません。</p>}
         </details>
       )}
+      </>
+      {mountChanges}
       <p className="hint">
         最後の収集 {impact.last_success_at ? formatIsoInTimeZone(impact.last_success_at, timeZone) : '未収集'}。
         観測の時刻は実際の変化から最大で収集の間隔だけずれることがあります。

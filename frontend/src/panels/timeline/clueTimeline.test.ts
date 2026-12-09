@@ -20,6 +20,29 @@ describe('chronologicalClues', () => {
     expect(result[0].timeMs).toBe(Date.parse('2026-12-02T14:40:00Z'))
   })
 
+  it('行の一覧があれば、まとまりを 1 件にし、共通の対象と台数を添える（Issue #573 の PR D）', () => {
+    const result = chronologicalClues({
+      detected_patterns: [
+        { title: 'PDL', entity_name: 'esx-a', first_utc: '2026-12-02T17:10:00Z' },
+        { title: 'PDL', entity_name: 'esx-b', first_utc: '2026-12-02T17:11:00Z' },
+      ],
+      detected_pattern_rows: [
+        {
+          kind: 'group',
+          group: {
+            title: 'PDL', first_utc: '2026-12-02T17:10:00Z', host_count: 2,
+            scope: { kind: 'device', device_id: 'naa.1' },
+          },
+        },
+        { kind: 'detection', detection: { title: '切断', entity_name: 'esx-c', first_utc: '2026-12-02T17:00:00Z' } },
+      ],
+    })
+    expect(result.map(({ title, target }) => [title, target])).toEqual([
+      ['切断', 'esx-c'],
+      ['PDL', 'デバイス naa.1 のホスト 2 台'],
+    ])
+  })
+
   it('同時刻は最初の兆候・障害パターン・構成変更の順で、同じ種類では応答順を保つ', () => {
     const at = '2026-12-02T17:08:00Z'
     expect(chronologicalClues({

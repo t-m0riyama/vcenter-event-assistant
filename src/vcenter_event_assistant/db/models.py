@@ -305,6 +305,20 @@ class InventoryStorageSyncState(Base):
     mapping_empty_held: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=false(), nullable=False
     )
+    # LUN とパスのジョブ（PR E2a、storage.path と storage.lun）。時刻の意味は mount_* と同じで、
+    # paths_last_started_at は最後に成功した回の読み始め。full はホストを数台ずつ読むので、
+    # ホストごとの新しさは paths_full_read_at（{host_moid: ISO 8601}）で見る。
+    paths_instance_uuid: Mapped[str | None] = mapped_column(String(256))
+    paths_first_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    paths_last_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    paths_last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    paths_last_failure_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    paths_last_error: Mapped[str | None] = mapped_column(Text)
+    paths_last_warning: Mapped[str | None] = mapped_column(Text)
+    paths_last_warning_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 今の storage.path の行の数。
+    paths_object_count: Mapped[int | None] = mapped_column(Integer)
+    paths_full_read_at: Mapped[dict | None] = mapped_column(JSON)
 
 
 class InventoryDatastoreDevice(Base):
@@ -404,6 +418,8 @@ class InventoryEntityState(Base):
         UniqueConstraint(
             "vcenter_id", "moid", "key", "element", name="uq_inventory_entity_states_entity"
         ),
+        # キーと要素で引く（データストアのマウントを引く、届かないマウントのホストを探す。Issue #562 の PR F1a）。
+        Index("ix_inventory_entity_states_key_element", "vcenter_id", "key", "element"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -430,6 +446,14 @@ class InventoryEntityStateChange(Base):
         ),
         Index("ix_inventory_entity_state_changes_entity", "vcenter_id", "moid", "observed_at"),
         Index("ix_inventory_entity_state_changes_observed", "observed_at"),
+        # データストアのマウントの変化を引く（Issue #562 の PR F1a）。
+        Index(
+            "ix_inventory_entity_state_changes_key_element",
+            "vcenter_id",
+            "key",
+            "element",
+            "observed_at",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

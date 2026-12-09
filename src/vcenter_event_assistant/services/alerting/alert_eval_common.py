@@ -6,7 +6,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -51,6 +51,44 @@ def parse_event_pattern_context_key(context_key: str) -> tuple[uuid.UUID, str, s
         return uuid.UUID(prefix), moid, pattern_id
     except ValueError:
         return None
+
+
+EventPatternScopeKind = Literal["cluster", "device"]
+# 共通の対象の鍵の真ん中の印（Issue #573 の PR F）。vCenter の moid は ``@`` で始まらない前提で、
+# ``@`` で始まる moid の行はパターンの材料から除く（``event_patterns/query.py``）。
+RESERVED_MOID_PREFIX = "@"
+_SCOPE_PREFIXES: dict[EventPatternScopeKind, str] = {"cluster": "@cluster/", "device": "@device/"}
+
+
+@dataclass(frozen=True)
+class EventPatternScope:
+    """``grouping: "shared"`` のルールの鍵の、共通の対象（クラスタの moid かデバイス ID）。"""
+
+    kind: EventPatternScopeKind
+    value: str
+
+
+def is_reserved_moid(moid: str) -> bool:
+    """鍵の真ん中が共通の対象の印（``@``）で始まるか。ホストの moid として扱わない。"""
+    return moid.startswith(RESERVED_MOID_PREFIX)
+
+
+def parse_event_pattern_scope(moid: str) -> EventPatternScope | None:
+    """鍵の真ん中（``parse_event_pattern_context_key`` の 2 つ目）が共通の対象なら、その種類と値を返す。
+
+    ``@cluster/{moid}``・``@device/{id}`` だけを読む。値は最初の ``/`` より後ろのすべて（デバイス ID は
+    ``:``・``/`` を含み得る）。値の無いものや知らない印は ``None``（呼び出し側は ``is_reserved_moid`` で、
+    ホストの moid とも扱わない）。
+    """
+    for kind, prefix in _SCOPE_PREFIXES.items():
+        if moid.startswith(prefix) and len(moid) > len(prefix):
+            return EventPatternScope(kind, moid[len(prefix):])
+    return None
+
+
+def event_pattern_scope_key(vcenter_id: uuid.UUID, scope: EventPatternScope, pattern_id: str) -> str:
+    """共通の対象の鍵 ``{vcenter_id}:@cluster/{moid}:{pattern_id}``・``{vcenter_id}:@device/{id}:{pattern_id}``。"""
+    return event_pattern_context_key(vcenter_id, f"{_SCOPE_PREFIXES[scope.kind]}{scope.value}", pattern_id)
 
 
 def as_utc(dt: datetime) -> datetime:

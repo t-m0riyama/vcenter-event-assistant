@@ -100,10 +100,16 @@ from vcenter_event_assistant.services.alerting.alert_entity_resolution import (
     metric_key_of,
     metric_name_lookback,
     metric_probe,
+    EventPatternScopeKey,
     resolve_event_pattern_entities,
+    resolve_event_pattern_scope_labels,
     resolve_metric_entities_at,
 )
-from vcenter_event_assistant.services.alerting.alert_eval_common import parse_event_pattern_context_key
+from vcenter_event_assistant.services.alerting.alert_eval_common import (
+    is_reserved_moid,
+    parse_event_pattern_context_key,
+    parse_event_pattern_scope,
+)
 from vcenter_event_assistant.services.alerting.entity_alert_keys import entity_alert_condition
 from vcenter_event_assistant.services.chat.aggregation_limiter import (
     AggregationBusy,
@@ -142,6 +148,9 @@ ALARM_CLUES_AFTER = timedelta(minutes=30)
 # 手掛かりは本体の集計（/view・資料の出力）と別の利用者キーで数え、利用者ごとに 1 本までにする。
 # 本体と枠を取り合って、本体が 503 になるのを避けるため。
 _ALARM_CLUES_SLOT_SUFFIX = ":alarm-clues"
+# 配下の対象を含める前に数える、窓の中の vCenter のイベントの数の上限（Issue #573 の計画書 5.4）。超えたら配下を含めない。
+# 配下の問い合わせは窓の中の vCenter のイベントを 1 件ずつ子の表と照らすので、時間はこの数に比例する。
+ALARM_CLUES_MEMBER_SCAN_LIMIT = 50_000
 _ALARM_CLUES_PER_OWNER_LIMIT = 1
 ALARM_CLUES_LIMIT_MESSAGE = (
     "このアラームの前後の出来事が多すぎて、手掛かりを計算できません。"
@@ -228,7 +237,7 @@ _ERROR_SEVERITIES = frozenset({"error", "critical", "fatal"})
 _WARNING_SEVERITIES = frozenset({"warning", "warn"})
 _ALERT_LEVELS: frozenset[str] = frozenset({"critical", "error", "warning"})
 
-EntityMatch = Literal["primary", "related"]
+EntityMatch = Literal["primary", "related", "member"]
 # 関連する対象の照合で子の表を引く部分索引（モデルと移行 c572e1a7d0b4 で作る）
 _RELATED_MOID_INDEX = "ix_event_entities_related_moid"
 
@@ -940,7 +949,7 @@ class _Gathered:
 
 
 async def _gather_entries(
-    session: AsyncSession, scope: _Scope, requested: set[str], config_to: datetime
+    session: AsyncSession, scope: _Scope, requested: set[str], config_to: datetime, *, judge_new_types: bool = True
 ) -> _Gathered:
     """種別ごとの収集、構成変更の補い、新しい種別の判定、vCenter 名の付与。/view と手掛かりで共有する。"""
     entries: list[TimelineEntry] = []
@@ -962,7 +971,7 @@ async def _gather_entries(
             )
 
     new_types: list[IncidentTimelineNewEventType] = []
-    stats = summarize_event_types(entries)
+    stats = summarize_event_types(entries) if judge_new_types else {}
     if stats:
         seen = await _event_types_seen_in_previous_period(session, scope, stats.keys())
         new_types = pick_new_event_types(stats, seen)
@@ -1160,18 +1169,40 @@ async def build_alarm_clues(
     )
     requested = set(body.sources)
     config_to = _config_window_end(ft, tt, anchor)
+    member = _member_scope_of(interval) if "event" in requested else None
     try:
         with timeline_aggregation_slot(
             f"{owner_key}{_ALARM_CLUES_SLOT_SUFFIX}", per_owner_limit=_ALARM_CLUES_PER_OWNER_LIMIT
         ):
-            gathered = await _gather_entries(session, scope, requested, config_to)
+            # 配下を含めるときは、新しい種別をアラームの対象と配下を合わせて判定し直すので、ここでは判定しない。
+            gathered = await _gather_entries(session, scope, requested, config_to, judge_new_types=member is None)
             merged = merge_consecutive(sort_entries(gathered.entries), max_gap=merge_max_gap(bucket_sec))
-            signal = first_signal(merged)
-            if signal is not None:
-                ids = [signal.source_id]
-                events = await _event_messages(session, ids if signal.kind == "event" else [])
-                logs = await _log_messages(session, ids if signal.kind == "log" else [])
-                signal = _with_log_detail(_with_event_detail(signal, events), logs)
+            signal = await _signal_with_detail(session, first_signal(merged))
+            members = (
+                await _collect_member_events(
+                    session, scope, member, config_to, gathered,
+                    limit=settings.alarm_clues_member_event_limit,
+                )
+                if member is not None else None
+            )
+            member_signal = None
+            named = gathered.named
+            if members is not None:
+                # 配下の構成変更の打ち切りは配下の項目にだけ当てる。アラームの対象の構成変更は切らない（計画書 5.3）
+                cut = members.config_truncated_from
+                # 対象の側の打ち切りも対象の項目にだけ当てる（切れていない配下の古い構成変更を落とさない）
+                own_cut = gathered.config_truncated_from
+                named = [
+                    *(e for e in gathered.named
+                      if own_cut is None or e.config_change_kind is None or e.timestamp_utc >= own_cut),
+                    *(e for e in members.named
+                      if cut is None or e.config_change_kind is None or e.timestamp_utc >= cut),
+                ]
+                gathered.new_types = members.new_types
+                member_merged = merge_consecutive(
+                    sort_entries(e for e in members.named if not e.added_config_change), max_gap=merge_max_gap(bucket_sec)
+                )
+                member_signal = await _signal_with_detail(session, first_signal(member_merged))
             clues = IncidentTimelineAlarmClues(
                 alarm_interval_id=interval.id,
                 vcenter_id=interval.vcenter_id,
@@ -1186,9 +1217,18 @@ async def build_alarm_clues(
                 new_event_types=gathered.new_types,
                 omitted_sources=gathered.omitted,
             )
+            if member is not None and members is not None:
+                clues.member_scope = member.scope
+                clues.member_entity_types = member.entity_types
+                clues.member_first_signal = member_signal.to_item() if member_signal is not None else None
+                clues.member_events_truncated = members.truncated
+                clues.member_events_total = members.total
+                clues.member_omitted_reason = members.omitted_reason
+                clues.member_config_changes_truncated = members.config_truncated_from is not None
             if "event" in requested:
                 cards, counts = await _config_change_cards(
-                    session, gathered.named, card_from=gathered.config_truncated_from or ft,
+                    session, named,
+                    card_from=ft if members is not None else gathered.config_truncated_from or ft,
                     config_to=config_to, config_retention_days=settings.inventory_config_retention_days,
                 )
                 clues.config_changes = cards
@@ -1199,6 +1239,271 @@ async def build_alarm_clues(
     except AggregationLimitExceeded:
         # 窓も対象もサーバーが決めるので、/view の文言（期間を短く・vCenter を指定）は案内しない
         raise HTTPException(status_code=422, detail=ALARM_CLUES_LIMIT_MESSAGE) from None
+
+
+async def _signal_with_detail(session: AsyncSession, signal: TimelineEntry | None) -> TimelineEntry | None:
+    """最初の兆候に、イベントとログの本文を付ける。"""
+    if signal is None:
+        return None
+    ids = [signal.source_id]
+    events = await _event_messages(session, ids if signal.kind == "event" else [])
+    logs = await _log_messages(session, ids if signal.kind == "log" else [])
+    return _with_log_detail(_with_event_detail(signal, events), logs)
+
+
+# --- アラームの手掛かりの配下（Issue #573 の PR E） ---------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class _MemberScope:
+    """配下の対象の決め方（計画書 5.1、8.1 の 8・9）。イベントの子の表の所属の役割で拾う。"""
+
+    scope: Literal["cluster", "datacenter"]
+    role: str
+    entity_types: Literal["hosts", "hosts_and_vms"]
+    vcenter_id: uuid.UUID
+    moid: str
+
+
+# アラームの対象の種類ごとの、所属の役割と含める対象。ほか（フォルダ・リソースプール・ホスト・VM など）は含めない。
+_MEMBER_ROLES: dict[str, tuple[Literal["cluster", "datacenter"], str, Literal["hosts", "hosts_and_vms"]]] = {
+    "ClusterComputeResource": ("cluster", "computeResource", "hosts_and_vms"),
+    "ComputeResource": ("cluster", "computeResource", "hosts_and_vms"),
+    "Datacenter": ("datacenter", "datacenter", "hosts"),
+}
+
+
+def _member_scope_of(interval: VCenterAlarmInterval) -> _MemberScope | None:
+    found = _MEMBER_ROLES.get(interval.entity_type or "")
+    if found is None or not interval.entity_moid:
+        return None
+    scope, role, entity_types = found
+    return _MemberScope(scope, role, entity_types, interval.vcenter_id, interval.entity_moid)
+
+
+def _index_on(table: Any, *columns: str) -> str:
+    """モデルの索引の定義から、列の並びで索引の名前を引く（名前を二重に持たない）。"""
+    for index in table.indexes:
+        if tuple(column.name for column in index.columns) == columns:
+            return str(index.name)
+    raise LookupError(f"{table.name} に {columns} の索引がありません")
+
+
+_EVENTS_WINDOW_INDEX = _index_on(EventRecord.__table__, "vcenter_id", "occurred_at")
+
+
+def _member_filters(
+    member: _MemberScope, from_utc: datetime, to_utc: datetime, *extra: ColumnElement[bool],
+) -> list[ColumnElement[bool]]:
+    """配下のイベントの条件。外側は events の ``(vcenter_id, occurred_at)`` の窓で抑え、子の表は窓の中のイベントごとに引く。
+
+    子の表の索引に時刻が無いので、所属の役割の行を子の表から引く形（UNION ALL・``IN``）にすると、そのクラスタの
+    保持期間の全イベントを読む（計画書 5.4）。``EXISTS`` も、PostgreSQL は準結合に引き上げ、計画によっては
+    Hash Semi Join で子の表の所属の行を全部読む。そこで、相関のスカラー副問い合わせ（``LIMIT 1``）にする。
+    これは結合に引き上げられず、どちらのデータベースでも窓の中のイベントごとに子の表を
+    ``uq_event_entities_event_id_role_position``（``event_id, role`` が先頭）で引く。
+    主な対象がアラームの対象そのもののイベントは、アラームの対象の問い合わせが primary として拾うので除く。
+    ``extra`` は呼び出し側の列の条件（スコア・種別）。子の表を引く条件より前に置く。
+    """
+    owner = aliased(EventEntity, name="member_entities")
+    probe = (
+        select(literal(1))
+        .where(
+            owner.event_id == EventRecord.id,
+            owner.role == member.role,
+            owner.vcenter_id == member.vcenter_id,
+            owner.entity_moid == member.moid,
+        )
+        .limit(1)
+        .correlate(EventRecord)
+        .scalar_subquery()
+    )
+    clauses: list[ColumnElement[bool]] = [
+        EventRecord.vcenter_id == member.vcenter_id,
+        EventRecord.occurred_at >= from_utc,
+        EventRecord.occurred_at < to_utc,
+        or_(EventRecord.entity_moid.is_(None), EventRecord.entity_moid != member.moid),
+    ]
+    # 主な対象の種類で絞る。所属の役割はリソースプールなどのイベントにも付きうる。パターンの問い合わせ（query.py）と
+    # 同じく、objectType の無い EventEx は種別が NULL なので moid の接頭辞で決める。
+    kinds = ["HostSystem", "VirtualMachine"] if member.entity_types == "hosts_and_vms" else ["HostSystem"]
+    prefixes = [func.substr(EventRecord.entity_moid, 1, 5) == "host-"]
+    if member.entity_types == "hosts_and_vms":
+        prefixes.append(func.substr(EventRecord.entity_moid, 1, 3) == "vm-")
+    clauses.append(or_(
+        EventRecord.entity_type.in_(kinds),
+        and_(EventRecord.entity_type.is_(None), or_(*prefixes)),
+    ))
+    # 子の表を引く条件は最後に置く（SQLite は書いた順に評価するので、列だけの条件で先に落とす）
+    clauses.extend(extra)
+    clauses.append(probe.is_not(None))
+    return clauses
+
+
+def _in_window(stmt: Any) -> Any:
+    """SQLite は統計が無いと別の索引を選ぶので、外側の窓の索引を明示する（``query.py`` と同じ前例）。"""
+    return stmt.with_hint(EventRecord.__table__, indexed_by(_EVENTS_WINDOW_INDEX), dialect_name="sqlite")
+
+
+def _member_columns() -> tuple[Any, ...]:
+    return (*_EVENT_LIST_COLUMNS, literal("member").label("entity_match"))
+
+
+def _capped_count(vcenter_id: uuid.UUID, from_utc: datetime, to_utc: datetime) -> Any:
+    """窓の中の vCenter のイベントを ``ALARM_CLUES_MEMBER_SCAN_LIMIT`` + 1 件まで数える（数える量にも上限を付ける）。"""
+    capped = _in_window(
+        select(literal(1).label("one"))
+        .select_from(EventRecord)
+        .where(EventRecord.vcenter_id == vcenter_id, EventRecord.occurred_at >= from_utc, EventRecord.occurred_at < to_utc)
+        .limit(ALARM_CLUES_MEMBER_SCAN_LIMIT + 1)
+    ).subquery()
+    return select(func.count()).select_from(capped).scalar_subquery()
+
+
+def _member_list_stmt(member: _MemberScope, from_utc: datetime, to_utc: datetime, *, min_score: int, limit: int) -> Any:
+    return _in_window(
+        select(*_member_columns())
+        .where(*_member_filters(member, from_utc, to_utc, EventRecord.notable_score >= min_score))
+        .order_by(EventRecord.notable_score.desc(), EventRecord.occurred_at, EventRecord.id)
+        .limit(limit + 1)
+    )
+
+
+def _member_total_stmt(member: _MemberScope, from_utc: datetime, to_utc: datetime, *, min_score: int) -> Any:
+    return _in_window(
+        select(func.count()).select_from(EventRecord)
+        .where(*_member_filters(member, from_utc, to_utc, EventRecord.notable_score >= min_score))
+    )
+
+
+def _member_previous_types_stmt(member: _MemberScope, from_utc: datetime, to_utc: datetime, types: Sequence[str]) -> Any:
+    return _in_window(
+        select(EventRecord.event_type)
+        .where(*_member_filters(member, from_utc, to_utc, EventRecord.event_type.in_(types)))
+        .group_by(EventRecord.event_type)
+    )
+
+
+def _member_config_stmt(member: _MemberScope, from_utc: datetime, to_utc: datetime) -> Any:
+    return _in_window(
+        select(*_member_columns())
+        .where(
+            # スコアで絞らない。配下の一覧を上限で切ると、スコアの低い構成変更から落ちるため（一覧にあるものは除く）
+            *_member_filters(member, from_utc, to_utc, EventRecord.event_type.in_(sorted(CONFIG_CHANGE_EVENT_TYPES))),
+        )
+        .order_by(EventRecord.occurred_at.desc(), EventRecord.id.desc())
+        .limit(CONFIG_CHANGE_MAX_ROWS + 1)
+    )
+
+
+def member_statements_for_explain(
+    member: _MemberScope, from_utc: datetime, to_utc: datetime, *, min_score: int, limit: int, types: Sequence[str],
+) -> list[Any]:
+    """配下の問い合わせ（一覧・総数・直前の期間の種別・構成変更の補い）。PostgreSQL の計画を確かめるテスト用。"""
+    previous_from = from_utc - (to_utc - from_utc)
+    return [
+        _member_list_stmt(member, from_utc, to_utc, min_score=min_score, limit=limit),
+        _member_total_stmt(member, from_utc, to_utc, min_score=min_score),
+        _member_previous_types_stmt(member, previous_from, from_utc, types),
+        _member_config_stmt(member, from_utc, to_utc),
+    ]
+
+
+@dataclass
+class _Members:
+    named: list[TimelineEntry]
+    new_types: list[IncidentTimelineNewEventType]
+    truncated: bool
+    total: int | None
+    omitted_reason: Literal["too_many_events"] | None = None
+    config_truncated_from: datetime | None = None
+
+
+async def _collect_member_events(
+    session: AsyncSession, scope: _Scope, member: _MemberScope, config_to: datetime, gathered: _Gathered, *, limit: int,
+) -> _Members:
+    """配下のイベント（計画書 5.3・5.4）。窓を読む問い合わせは最大 4 本で、アラームの対象の問い合わせと OR でつながない。
+
+    1. 窓の中と直前の同じ長さの期間の、vCenter のイベントの数（それぞれ上限 + 1 件まで）。どちらかが
+       ``ALARM_CLUES_MEMBER_SCAN_LIMIT`` を超えたら配下を含めない。
+    2. 配下のイベントの一覧（``min_score`` 以上）。上限を超えたら、スコアの高い順・時刻の早い順に残す。
+    3. 直前の同じ長さの期間の種別。新しい種別をアラームの対象と配下を合わせて判定する。
+    4. 配下の構成変更の補い（スコアを問わない。一覧で拾ったものは除く）。
+
+    アラームの対象として拾った id（primary・related）は配下に重ねない（``primary`` → ``related`` → ``member`` の優先）。
+    """
+    primary_entries = gathered.entries
+    previous_from = scope.from_utc - (scope.to_utc - scope.from_utc)
+    counts = (await session.execute(select(
+        _capped_count(member.vcenter_id, scope.from_utc, scope.to_utc),
+        _capped_count(member.vcenter_id, previous_from, scope.from_utc),
+    ))).one()
+    if max(int(counts[0]), int(counts[1])) > ALARM_CLUES_MEMBER_SCAN_LIMIT:
+        new_types = await _judge_new_types(session, scope, None, primary_entries, [])
+        return _Members(named=[], new_types=new_types, truncated=True, total=None, omitted_reason="too_many_events")
+
+    list_stmt = _member_list_stmt(member, scope.from_utc, scope.to_utc, min_score=scope.min_score, limit=limit)
+    rows = (await session.execute(list_stmt)).all()
+    truncated = len(rows) > limit
+    if truncated:
+        total_stmt = _member_total_stmt(member, scope.from_utc, scope.to_utc, min_score=scope.min_score)
+        total = int((await session.execute(total_stmt)).scalar_one())
+    else:
+        total = len(rows)
+    taken = {e.source_id for e in gathered.named if e.kind == "event"}
+    entries = [_event_entry(row) for row in rows[:limit] if int(row.id) not in taken]
+    new_types = await _judge_new_types(session, scope, member, primary_entries, entries)
+
+    added: list[TimelineEntry] = []
+    config_truncated_from: datetime | None = None
+    if scope.from_utc < config_to:
+        config_stmt = _member_config_stmt(member, scope.from_utc, config_to)
+        config_rows = (await session.execute(config_stmt)).all()
+        seen = taken | {e.source_id for e in entries}
+        added = [
+            _event_entry(row, added_config_change=True)
+            for row in config_rows[:CONFIG_CHANGE_MAX_ROWS]
+            if int(row.id) not in seen
+        ]
+        if len(config_rows) > CONFIG_CHANGE_MAX_ROWS:
+            # 残した行のいちばん古い時刻。補った行（added）だけから決めると、一覧に既にある古い行まで落とす
+            config_truncated_from = to_utc(config_rows[CONFIG_CHANGE_MAX_ROWS - 1].occurred_at)
+    named = await _attach_vcenter_names(session, [*entries, *added])
+    return _Members(
+        named=named, new_types=new_types, truncated=truncated, total=total, config_truncated_from=config_truncated_from,
+    )
+
+
+async def _judge_new_types(
+    session: AsyncSession,
+    scope: _Scope,
+    member: _MemberScope | None,
+    primary_entries: Sequence[TimelineEntry],
+    member_entries: Sequence[TimelineEntry],
+) -> list[IncidentTimelineNewEventType]:
+    """アラームの対象と配下を合わせて新しい種別を判定し、配下の件数（``member_count``）を添える。
+
+    比べる先（直前の同じ長さの期間）にも配下を含める。含めないと、配下の種別がほぼすべて「新しい」になる。
+    配下を含めなかったとき（``member`` が None）は、アラームの対象だけで判定し、``member_count`` は 0 にしない（None）。
+    """
+    stats = summarize_event_types([*primary_entries, *member_entries])
+    if not stats:
+        return []
+    seen = await _event_types_seen_in_previous_period(session, scope, stats.keys())
+    if member is not None:
+        prev_from = scope.from_utc - (scope.to_utc - scope.from_utc)
+        for chunk in chunks(sorted(set(stats) - seen), IN_CHUNK_SIZE):
+            stmt = _member_previous_types_stmt(member, prev_from, scope.from_utc, chunk)
+            seen.update(str(v) for v in (await session.execute(stmt)).scalars().all())
+    picked = pick_new_event_types(stats, seen)
+    if member is None:
+        return picked
+    member_counts: Counter[str] = Counter()
+    for entry in member_entries:
+        event_type = entry.ref.get("event_type")
+        if entry.kind == "event" and event_type:
+            member_counts[str(event_type)] += entry.count
+    return [t.model_copy(update={"member_count": member_counts[t.event_type]}) for t in picked]
 
 
 # --- 構成変更のまとめ -------------------------------------------------------------------
@@ -1780,6 +2085,9 @@ async def _collect_alerts(session: AsyncSession, scope: _Scope) -> _Collected:
     - vCenter の絞り込みは行数の上限より前に SQL で行う。event_score は vCenter を持たないので
       全 vCenter にまたがる情報として残し、旧形式の metric の key は取り違えを避けるため除く。
     - moid の指定は metric_threshold と event_pattern の key の完全一致で SQL で絞る。名前だけの指定は解決後の名前に当てる。
+      event_pattern では、その moid をクラスタとする共通の対象の鍵（``{vc}:@cluster/{moid}:{pattern}``。Issue #573 の
+      PR F）も含める。ホストで絞ったとき、そのホストのクラスタの鍵は含めない。``@`` で始まる moid の指定には、
+      event_pattern のアラートを当てない（鍵の真ん中そのものは対象の moid ではない）。
     """
     stmt = (
         select(
@@ -1827,12 +2135,12 @@ async def _collect_alerts(session: AsyncSession, scope: _Scope) -> _Collected:
         session, probes, lookback=scope.metric_name_lookback
     )
 
-    pattern_entities = await resolve_event_pattern_entities(
-        session, (row.context_key for row in rows if row.rule_type == "event_pattern"),
-    )
+    pattern_keys = [row.context_key for row in rows if row.rule_type == "event_pattern"]
+    pattern_entities = await resolve_event_pattern_entities(session, pattern_keys)
+    scope_labels = await resolve_event_pattern_scope_labels(session, pattern_keys)
     entries: list[TimelineEntry] = []
     for row in rows:
-        entry = _alert_entry(row, resolved, pattern_entities)
+        entry = _alert_entry(row, resolved, pattern_entities, scope_labels)
         if (
             scope.vcenter_id is not None
             and row.rule_type in ("metric_threshold", "event_pattern")
@@ -1858,6 +2166,7 @@ def _alert_entry(
     row: Any,
     resolved: Mapping[MetricProbe, ResolvedEntity],
     pattern_entities: Mapping[EventPatternEntityKey, ResolvedEntity],
+    scope_labels: Mapping[EventPatternScopeKey, str],
 ) -> TimelineEntry:
     ref: dict[str, Any] = {
         "alert_history_id": int(row.id),
@@ -1888,12 +2197,22 @@ def _alert_entry(
         parsed = parse_event_pattern_context_key(row.context_key)
         if parsed is not None:
             vcenter_id, moid, pattern_id = parsed
-            ref["entity_moid"] = moid
-            hit = pattern_entities.get((vcenter_id, moid))
-            if hit is not None:
-                entity_name, entity_type = hit.name, hit.entity_type
             pattern = next((pattern for pattern in BUILTIN_PATTERNS if pattern.id == pattern_id), None)
-            target = f"{entity_name} ({moid})" if entity_name else moid
+            if is_reserved_moid(moid):
+                # 共通の対象の鍵（Issue #573 の PR F）。entity_moid に @… を入れず、対象名も持たない。
+                group_scope = parse_event_pattern_scope(moid)
+                if group_scope is not None:
+                    ref["scope_kind"] = group_scope.kind
+                    ref["scope_value"] = group_scope.value
+                    target = scope_labels.get((vcenter_id, group_scope)) or moid
+                else:
+                    target = moid
+            else:
+                ref["entity_moid"] = moid
+                hit = pattern_entities.get((vcenter_id, moid))
+                if hit is not None:
+                    entity_name, entity_type = hit.name, hit.entity_type
+                target = f"{entity_name} ({moid})" if entity_name else moid
             detail = f"{pattern.title if pattern else pattern_id} / 対象: {target}"
             if pattern is not None:
                 detail = f"{detail} / {pattern.description}"
