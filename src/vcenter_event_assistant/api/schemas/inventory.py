@@ -471,7 +471,7 @@ class StorageMountsResponse(EntityStateRecording):
 
 
 class StoragePathLun(BaseModel):
-    """ホストの LUN の今の値（``storage.lun`` の 1 行）と、そのパスの状態ごとの本数（Issue #562 の PR F2）。"""
+    """ホストの LUN の今の値（LUN の状態の 1 行）と、そのパスの状態ごとの本数（Issue #562 の PR F2）。"""
 
     device_id: str
     # ホストで修飾した要素（naa.・eui. でないか、ホストがローカルと報告したデバイス）。
@@ -479,7 +479,7 @@ class StoragePathLun(BaseModel):
     operational: list[str] | None
     policy: str | None
     path_count: int | None
-    # このホストの storage.path の行を、値の lun で LUN に当てて状態ごとに数えたもの。
+    # このホストのパスの行を、値の lun で LUN に当てて状態ごとに数えたもの。
     path_states: dict[str, int]
     verified_at: datetime
 
@@ -488,7 +488,8 @@ class StoragePathChangeItem(BaseModel):
     """パスか LUN の変化 1 件。値は状態の項目だけに絞る（パスの名前・接続先は入れない）。"""
 
     id: int
-    key: Literal["storage.path", "storage.lun"]
+    # パスの変化か、LUN の変化か。
+    key: Literal["path", "lun"]
     kind: Literal["change", "reboot", "removed", "summary"]
     # vmhbaN:CN:TN:LN の形（path_name_shape が runtime）の名前だけ。ほかの形（IQN・WWN を含みうる）は None。
     path_name: str | None
@@ -518,7 +519,7 @@ class StoragePathsResponse(EntityStateRecording):
     # ok / delayed（full の間隔とジョブの間隔の和より古い）/ skipped（行があるのに full の時刻が無い。
     # 接続中でメンテナンスモードでないと確かめられなかったホスト）/ not_read（行も full の時刻も無い）。
     full_status: StoragePathFullStatus
-    # パスの状態を最後に確かめた時刻（storage.path の verified_at の最新。light はパスの状態だけを確かめる）。
+    # パスの状態を最後に確かめた時刻（パスの行の verified_at の最新。light はパスの状態だけを確かめる）。
     paths_verified_at: datetime | None
     # デバイス ID の順に最大 200 件。
     luns: list[StoragePathLun]

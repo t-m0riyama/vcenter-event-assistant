@@ -2082,14 +2082,14 @@ async def test_storage_paths_by_host(state_client, state_session, state_settings
          c["new_value"])
         for c in body["changes"]
     ] == [
-        ("storage.path", "summary", None, None, None, False, None, {"removed": 25}),
-        ("storage.path", "removed", "vmhba3:C0:T0:L1", "vmhba3", "naa.600a", False, {"state": "active"}, None),
-        ("storage.path", "change", "vmhba1:C0:T0:L1", None, None, False, None, None),
-        ("storage.lun", "change", None, None, "naa.600a", False,
+        ("path", "summary", None, None, None, False, None, {"removed": 25}),
+        ("path", "removed", "vmhba3:C0:T0:L1", "vmhba3", "naa.600a", False, {"state": "active"}, None),
+        ("path", "change", "vmhba1:C0:T0:L1", None, None, False, None, None),
+        ("lun", "change", None, None, "naa.600a", False,
          {"operational": ["ok"], "policy": "VMW_PSP_RR", "path_count": 2},
          {"operational": ["lostCommunication"], "policy": "VMW_PSP_RR", "path_count": 1}),
-        ("storage.path", "change", None, "vmhba64", "t10.local1", True, {"state": "active"}, {"state": "dead"}),
-        ("storage.path", "change", "vmhba2:C0:T1:L1", "vmhba2", "naa.600a", False,
+        ("path", "change", None, "vmhba64", "t10.local1", True, {"state": "active"}, {"state": "dead"}),
+        ("path", "change", "vmhba2:C0:T1:L1", "vmhba2", "naa.600a", False,
          {"state": "active"}, {"state": "dead"}),
     ]
     assert body["changes"][2]["truncated"] is True

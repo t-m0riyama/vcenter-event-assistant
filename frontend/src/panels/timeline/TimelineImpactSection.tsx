@@ -6,6 +6,7 @@ import type { InventoryImpactResponse } from '../../api/schemas'
 import { ImpactGroupList, INLINE_ITEM_LIMIT } from '../../components/ImpactGroupList'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { TimelineMountChanges } from './TimelineMountChanges'
+import { TimelinePathChanges } from './TimelinePathChanges'
 import { ENTITY_TYPE_LABELS } from './timelineLabels'
 
 const changeLabels: Record<string, string> = {
@@ -250,11 +251,18 @@ function ImpactResult({
     return () => controller.abort()
   }, [vcenterId, entityMoid, at, from, to])
 
+  // マウントの変化とパスと LUN の変化（どちらも開いたときだけ読む）。1 つの子にまとめ、位置をそろえる。
   const mountChanges = targetType !== undefined && (
-    <TimelineMountChanges
-      vcenterId={vcenterId} entityMoid={entityMoid} entityType={targetType}
-      from={from} to={to} timeZone={timeZone} keepPrevious={keepPrevious}
-    />
+    <>
+      <TimelineMountChanges
+        vcenterId={vcenterId} entityMoid={entityMoid} entityType={targetType}
+        from={from} to={to} timeZone={timeZone} keepPrevious={keepPrevious}
+      />
+      <TimelinePathChanges
+        vcenterId={vcenterId} entityMoid={entityMoid} entityType={targetType}
+        from={from} to={to} timeZone={timeZone} keepPrevious={keepPrevious}
+      />
+    </>
   )
   const placeholder = failure ? <p className="hint" role="status">{failure}</p>
     : !result ? <p className="hint">影響範囲を読み込み中…</p>

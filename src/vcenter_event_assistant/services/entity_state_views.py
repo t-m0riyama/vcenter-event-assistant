@@ -1047,7 +1047,7 @@ async def get_storage_paths(
         changes.append(
             StoragePathChangeItem(
                 id=row.id,
-                key=cast(Any, row.key),
+                key="path" if row.key == STORAGE_PATH_KEY else "lun",
                 kind=cast(Any, row.kind),
                 path_name=name,
                 adapter=adapter,

@@ -277,7 +277,51 @@ export const storageMountsResponseSchema = entityStateRecordingSchema.extend({
   changes_total: countSchema,
 })
 
+/**
+ * ホストのパスと LUN（Issue #562 の PR F2）。パスの名前は vmhbaN:CN:TN:LN の形のものだけが返る（ほかの形は
+ * API が返さずに数える）。full_read_at は LUN とパスの一覧（full）の時刻、paths_verified_at はパスの状態を最後に
+ * 確かめた時刻（light はパスの状態だけを確かめる）。
+ */
+export const storagePathsResponseSchema = entityStateRecordingSchema.extend({
+  target: inventoryTargetSchema,
+  recorded_since: observationSchema,
+  full_interval_seconds: countSchema,
+  full_read_at: observationSchema,
+  full_status: z.enum(['ok', 'delayed', 'skipped', 'not_read']),
+  paths_verified_at: observationSchema,
+  luns: z.array(z.object({
+    device_id: z.string(),
+    host_scoped: z.boolean(),
+    operational: z.array(z.string()).nullable(),
+    policy: z.string().nullable(),
+    path_count: z.number().int().nullable(),
+    path_states: z.record(z.string(), countSchema),
+    verified_at: isoOffsetDateTimeSchema,
+  })),
+  luns_total: countSchema,
+  paths_total: countSchema,
+  hidden_path_names: countSchema,
+  changes: z.array(z.object({
+    id: z.number().int(),
+    key: z.enum(['path', 'lun']),
+    kind: z.enum(['change', 'reboot', 'removed', 'summary']),
+    path_name: z.string().nullable(),
+    adapter: z.string().nullable(),
+    device_id: z.string().nullable(),
+    host_scoped: z.boolean(),
+    old_value: z.json(),
+    new_value: z.json(),
+    truncated: z.boolean(),
+    changed_after: isoOffsetDateTimeSchema,
+    observed_at: isoOffsetDateTimeSchema,
+  })),
+  changes_total: countSchema,
+  hidden_change_names: countSchema,
+})
+
 export type StorageMountsResponse = z.infer<typeof storageMountsResponseSchema>
+export type StoragePathsResponse = z.infer<typeof storagePathsResponseSchema>
+export type StoragePathChange = StoragePathsResponse['changes'][number]
 export type StorageMountChange = StorageMountsResponse['changes'][number]
 
 export type EntityStatesResponse = z.infer<typeof entityStatesResponseSchema>

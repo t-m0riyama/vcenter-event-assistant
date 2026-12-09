@@ -1024,6 +1024,12 @@
     min-height: 40px;
   }
 
+  /* パスと LUN の変化（Issue #562 の PR F2）。新しい折りたたみは押せる高さを 44px にする。 */
+  .timeline-panel .timeline-impact .timeline-path-changes > summary,
+  .timeline-panel .timeline-impact .timeline-path-changes__more > summary {
+    min-height: 44px;
+  }
+
   .timeline-panel :is(.timeline-highlights__card, .timeline-records__frame, .timeline-row__actions,
     .timeline-impact, .timeline-snapshots__list) :is(button, a).btn {
     min-height: 40px;
@@ -2567,6 +2573,27 @@
 
 .timeline-impact__changes {
   margin-top: var(--spacing-3);
+}
+
+/* パスと LUN の変化（Issue #562 の PR F2）。 */
+.timeline-path-changes__heading {
+  margin: var(--spacing-2) 0 0;
+  font-size: var(--font-size-footnote);
+  font-weight: var(--font-weight-semibold);
+}
+
+.timeline-path-changes li {
+  font-size: var(--font-size-footnote);
+}
+
+.timeline-impact .timeline-path-changes__more > summary {
+  cursor: pointer;
+  font-size: var(--font-size-footnote);
+  font-weight: var(--font-weight-regular);
+}
+
+.timeline-path-changes__more {
+  margin-top: var(--spacing-1);
 }
 
 .timeline-impact__content > :last-child {
