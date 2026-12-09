@@ -33,6 +33,7 @@ from vcenter_event_assistant.api.routes.chat import router as chat_router
 from vcenter_event_assistant.api.routes.config import router as config_router
 from vcenter_event_assistant.api.routes.dashboard import router as dashboard_router
 from vcenter_event_assistant.api.routes.digests import router as digests_router
+from vcenter_event_assistant.api.routes.entities import router as entities_router
 from vcenter_event_assistant.api.routes.event_patterns import router as event_patterns_router
 from vcenter_event_assistant.api.routes.event_score_rules import router as event_score_rules_router
 from vcenter_event_assistant.api.routes.event_type_guides import router as event_type_guides_router
@@ -361,6 +362,7 @@ def create_app() -> FastAPI:
     api.include_router(alerts_router)
     api.include_router(ingest_router)
     api.include_router(inventory_router)
+    api.include_router(entities_router)
     api.include_router(vcenter_alarms_router)
     api.include_router(running_tasks_router)
     api.include_router(plugins_router)

@@ -5,7 +5,8 @@ import type { MetricsFocus } from './hooks/metricsReplay'
 import { useAppConfig } from './hooks/useAppConfig'
 import { useAttentionStatus } from './hooks/useAttentionStatus'
 import { useAppTabHashSync } from './hooks/useAppTabHashSync'
-import { buildAppHash, parseAppHash } from './routing/appHashRouting'
+import { buildAppHash, parseAppHash, TAB_ROW_IDS } from './routing/appHashRouting'
+import { focusActiveTabButton, focusPanelHeading, MAIN_TAB_PANEL_ATTRIBUTE } from './components/focusPanelHeading'
 import { LogsPanel } from './panels/logs/LogsPanel'
 import { EventsPanel } from './panels/events/EventsPanel'
 import { ChatSamplePromptsPanel } from './panels/settings/ChatSamplePromptsPanel'
@@ -22,7 +23,7 @@ import { PluginsPanel } from './panels/settings/PluginsPanel'
 import { AlertHistoryPanel } from './panels/alerts/AlertHistoryPanel'
 import { SummaryPanel } from './panels/summary/SummaryPanel'
 import { IncidentsPanel, type IncidentsPanelHandle } from './panels/incidents/IncidentsPanel'
-import type { MainTabId } from './components/main-tab-icons'
+import type { MainTabId, TabRowId } from './components/main-tab-icons'
 import { MainTabNavigation } from './components/MainTabNavigation'
 import { SettingsSubTabIcon, type SettingsSubTabId } from './components/settings-subtab-icons'
 import { HelpIcon } from './components/help-icon'
@@ -47,6 +48,11 @@ const DigestsPanel = lazy(async () => {
 const ChatPanel = lazy(async () => {
   const m = await import('./panels/chat/ChatPanel')
   return { default: m.ChatPanel }
+})
+
+const EntityDetailPanel = lazy(async () => {
+  const m = await import('./panels/entity/EntityDetailPanel')
+  return { default: m.EntityDetailPanel }
 })
 
 const TimelinePanel = lazy(async () => {
@@ -77,6 +83,15 @@ type SettingsSubTabConfig = {
 /** 認証の管理（admin のみ、認証が有効なときだけ出す）の設定サブタブ。 */
 const AUTH_ADMIN_SUB_TABS: ReadonlySet<SettingsSubTabId> = new Set(['users', 'directories'])
 
+/** hashchange の URL からハッシュを取り出す。読めなければ null。 */
+function hashOfUrl(url: string): string | null {
+  try {
+    return new URL(url).hash || '#/summary'
+  } catch {
+    return null
+  }
+}
+
 function initialMountedMainTabs(): Set<MainTabId> {
   return new Set([parseAppHash(window.location.hash).tab])
 }
@@ -106,6 +121,10 @@ export default function App() {
   const [chatHandoffNonce, setChatHandoffNonce] = useState(0)
   const [appErr, setAppErr] = useState<string | null>(null)
   const [showHelp, setShowHelp] = useState(false)
+  /** 対象の詳細に入る直前の画面の URL（Issue #553 の計画書 2.3）。URL を直接開いたときは null（「戻る」は概要へ）。 */
+  const entityReturnHash = useRef<string | null>(null)
+  /** 画面の「戻る」で移る先のタブ。移ったら、そのパネルの見出しへフォーカスを移す（計画書 2.3）。 */
+  const focusAfterBack = useRef<MainTabId | null>(null)
   const { retention, configLoading } = useAppConfig(setAppErr)
   const { me, hasRole } = useAuth()
   const canChat = hasRole('operator')
@@ -145,6 +164,46 @@ export default function App() {
     if (tab !== 'metrics') {
       setMetricsReplaySource(null)
     }
+  }, [tab])
+
+  useEffect(() => {
+    const rememberReturn = (event: HashChangeEvent) => {
+      if (parseAppHash(window.location.hash).tab !== 'entity') return
+      const previous = hashOfUrl(event.oldURL)
+      // 詳細画面の中で対象を移ったときは、最初に入る前の画面を覚えたままにする
+      if (previous !== null && parseAppHash(previous).tab !== 'entity') entityReturnHash.current = previous
+    }
+    window.addEventListener('hashchange', rememberReturn)
+    return () => window.removeEventListener('hashchange', rememberReturn)
+  }, [])
+
+  const backFromEntity = useCallback(() => {
+    const next = entityReturnHash.current ?? buildAppHash('summary')
+    focusAfterBack.current = parseAppHash(next).tab
+    window.location.hash = next
+    setShowHelp(false)
+  }, [])
+
+  useEffect(() => {
+    // 押した「戻る」は隠れた詳細画面に残り、そのままだとフォーカスが body に落ちる。移った先のパネルの見出しへ移し、
+    // 見出しが無ければタブのボタンへ移す。移る先は入る前に表示していた画面なので、パネルはふつう描画済みである。
+    // 見出しを読み込みの後に出すパネルに備えて、少しだけ待ち直す
+    const target = focusAfterBack.current
+    if (target === null || tab !== target) return
+    focusAfterBack.current = null
+    let attempts = 0
+    let timer: number | undefined
+    const tryFocus = () => {
+      const current = document.activeElement
+      // 待つ間に利用者が見えている場所へフォーカスを移したら触らない
+      if (current !== null && current !== document.body && current.closest('[hidden]') === null) return
+      if (focusPanelHeading(target)) return
+      attempts += 1
+      if (attempts < 5) timer = window.setTimeout(tryFocus, 30)
+      else focusActiveTabButton()
+    }
+    timer = window.setTimeout(tryFocus, 0)
+    return () => window.clearTimeout(timer)
   }, [tab])
 
   const ensureMainTabMounted = (id: MainTabId) => {
@@ -200,7 +259,7 @@ export default function App() {
   /** チャットが引き継ぎを適用したら消す（チャットが作り直されても、古い引き継ぎを当て直さない）。 */
   const clearChatHandoff = useCallback(() => setChatHandoff(null), [])
 
-  const selectMainTab = (next: MainTabId) => {
+  const selectMainTab = (next: TabRowId) => {
     ensureMainTabMounted(next)
     if (next === 'incidents' && tab === next) {
       incidentsRef.current?.showList()
@@ -302,8 +361,20 @@ export default function App() {
           </Suspense>
         ),
       },
+      {
+        // タブの並びには出さない（URL `#/entity/...` で開く。Issue #553）
+        id: 'entity',
+        label: '対象の詳細',
+        panelLabel: '対象の詳細',
+        render: (_onError, active) => (
+          <Suspense fallback={<p className="hint">対象の詳細を読み込み中…</p>}>
+            <EntityDetailPanel active={active} onBack={backFromEntity} />
+          </Suspense>
+        ),
+      },
     ],
     [
+      backFromEntity,
       canChat,
       canManageDiagnostics,
       clearSnapshotToOpen,
@@ -448,7 +519,11 @@ export default function App() {
 
         <MainTabNavigation
           items={[
-            ...visibleMainTabs.map(({ id, label }) => ({ id, label, attention: tabAttention[id] })),
+            ...visibleMainTabs
+              .flatMap(({ id, label }) => {
+                const rowId = TAB_ROW_IDS.find((row) => row === id)
+                return rowId === undefined ? [] : [{ id: rowId, label, attention: tabAttention[rowId] }]
+              }),
             { id: 'settings', label: '設定' },
           ]}
           activeTab={tab}
@@ -457,7 +532,12 @@ export default function App() {
 
         <main className="main">
           {mountedMainTabs.has('settings') && (
-            <div className="settings-view" hidden={tab !== 'settings'} aria-hidden={tab !== 'settings'}>
+            <div
+              className="settings-view"
+              hidden={tab !== 'settings'}
+              aria-hidden={tab !== 'settings'}
+              {...{ [MAIN_TAB_PANEL_ATTRIBUTE]: 'settings' }}
+            >
               <nav className="settings-subtabs" aria-label="設定">
                 {visibleSettingsSubTabs.map((sub) => (
                   <button
@@ -506,7 +586,7 @@ export default function App() {
             (t) =>
               mountedMainTabs.has(t.id) &&
               t.id !== 'settings' && (
-                <div key={t.id} hidden={tab !== t.id} aria-hidden={tab !== t.id}>
+                <div key={t.id} hidden={tab !== t.id} aria-hidden={tab !== t.id} {...{ [MAIN_TAB_PANEL_ATTRIBUTE]: t.id }}>
                   <PanelShell panelLabel={t.panelLabel}>
                     {(onError) => t.render(onError, tab === t.id)}
                   </PanelShell>

@@ -1,10 +1,11 @@
 """保存した観測から指定時刻の影響範囲を引く。"""
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import Select, case, false, func, literal, or_, select, union_all
+from sqlalchemy import Select, case, false, func, literal, or_, select, text, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.api.schemas.inventory import (
@@ -25,6 +26,7 @@ from vcenter_event_assistant.db.models import (
     InventoryRelation,
     InventorySyncRun,
     InventorySyncState,
+    RELATED_ENTITY_ROLE_PREDICATE,
     VCenter,
 )
 from vcenter_event_assistant.settings import Settings
@@ -91,20 +93,54 @@ def _as_of_status(
     return "ok"
 
 
-async def _latest_event_type(
+async def _latest_event_identity(
     session: AsyncSession, vcenter_id: UUID, moid: str
-) -> str | None:
-    return await session.scalar(
-        select(EventEntity.entity_type)
+) -> tuple[str | None, str | None]:
+    """構成の記録に無い対象の種類と名前を、最新のイベントから 1 回の問い合わせで補う。
+
+    子の表（関連する対象）と、主な対象の列（子の表の行が無い古いイベント）を UNION ALL にし、新しい順の 1 行を取る。
+    子の表は所属の役割（``MEMBERSHIP_ENTITY_ROLES``）を除き、部分索引 ``ix_event_entities_related_moid`` と同じ
+    条件の文字列で引く。所属の行はホストと VM のほぼ全イベントに付くので、クラスタの moid で含めると
+    保持期間の全イベントを読んで並べることになる。クラスタ自身のイベントは、主な対象の列で引ける。
+    種類の無い行は使わない（名前は同じ行のもの。無ければ None）。
+    """
+    related = (
+        select(
+            EventRecord.occurred_at.label("occurred_at"),
+            EventRecord.id.label("event_id"),
+            EventEntity.entity_type.label("entity_type"),
+            EventEntity.entity_name.label("entity_name"),
+        )
         .join(EventRecord, EventRecord.id == EventEntity.event_id)
         .where(
             EventEntity.vcenter_id == vcenter_id,
             EventEntity.entity_moid == moid,
+            text(RELATED_ENTITY_ROLE_PREDICATE),
             EventEntity.entity_type.is_not(None),
         )
-        .order_by(EventRecord.occurred_at.desc(), EventEntity.id.desc())
-        .limit(1)
     )
+    primary = select(
+        EventRecord.occurred_at.label("occurred_at"),
+        EventRecord.id.label("event_id"),
+        EventRecord.entity_type.label("entity_type"),
+        EventRecord.entity_name.label("entity_name"),
+    ).where(
+        EventRecord.vcenter_id == vcenter_id,
+        EventRecord.entity_moid == moid,
+        EventRecord.entity_type.is_not(None),
+    )
+    rows = union_all(related, primary).subquery()
+    row = (
+        await session.execute(
+            select(rows.c.entity_type, rows.c.entity_name)
+            .order_by(rows.c.occurred_at.desc(), rows.c.event_id.desc())
+            .limit(1)
+        )
+    ).one_or_none()
+    if row is None:
+        return None, None
+    entity_type, name = row
+    return entity_type, (name or None)
 
 
 async def _surrounding_observations(
@@ -285,21 +321,39 @@ async def _read_changes(
     )
 
 
-async def get_inventory_impact(
+@dataclass(frozen=True, slots=True)
+class ResolvedTarget:
+    """影響範囲と対象の詳細画面の見出しで共通の、対象の解決結果。"""
+
+    vcenter_name: str
+    obj: InventoryObject | None
+    entity_type: str | None
+    # 構成の記録に無い対象（obj が None）だけ、最新のイベントでの名前を入れる。記録がある対象は None
+    event_name: str | None
+    at: datetime
+    status: ImpactStatus
+    recorded_since: datetime | None
+    last_success_at: datetime | None
+    observed_before: datetime | None
+    observed_after: datetime | None
+
+
+async def resolve_inventory_target(
     session: AsyncSession,
     settings: Settings,
     *,
     vcenter_id: UUID,
     moid: str,
     at: datetime | None,
-    from_time: datetime | None,
-    to_time: datetime | None,
-) -> InventoryImpactResponse | None:
-    """None は登録されていない vCenter を表す。"""
+) -> ResolvedTarget | None:
+    """vCenter・記録の始まり・対象の行・種類（無ければイベントの子の表で補う）・状態を決める。
+
+    None は登録されていない vCenter を表す。``at`` を省くと今（最後の同期が未来ならその時刻）にする。
+    """
     center = (
         await session.execute(
             select(
-                VCenter.id,
+                VCenter.name,
                 InventorySyncState.first_success_at,
                 InventorySyncState.last_success_at,
             )
@@ -310,7 +364,7 @@ async def get_inventory_impact(
     if center is None:
         return None
 
-    _, first_success, last_success = center
+    vcenter_name, first_success, last_success = center
     now = utcnow()
     last_success_at = as_utc(last_success) if last_success is not None else None
     ceiling = max(now, last_success_at or now)
@@ -325,11 +379,10 @@ async def get_inventory_impact(
             InventoryObject.vcenter_id == vcenter_id, InventoryObject.moid == moid
         )
     )
-    entity_type = (
-        obj.entity_type
-        if obj is not None
-        else await _latest_event_type(session, vcenter_id, moid)
-    )
+    if obj is not None:
+        entity_type, event_name = obj.entity_type, None
+    else:
+        entity_type, event_name = await _latest_event_identity(session, vcenter_id, moid)
     prev, next_observation = await _surrounding_observations(session, vcenter_id, at)
     status = _as_of_status(
         entity_type=entity_type,
@@ -339,6 +392,38 @@ async def get_inventory_impact(
         prev=prev,
         stale_after=timedelta(seconds=2 * settings.inventory_sync_interval_seconds),
     )
+    return ResolvedTarget(
+        vcenter_name=vcenter_name,
+        obj=obj,
+        entity_type=entity_type,
+        event_name=event_name,
+        at=at,
+        status=status,
+        recorded_since=recorded_since,
+        last_success_at=last_success_at,
+        observed_before=prev,
+        observed_after=next_observation,
+    )
+
+
+async def get_inventory_impact(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    vcenter_id: UUID,
+    moid: str,
+    at: datetime | None,
+    from_time: datetime | None,
+    to_time: datetime | None,
+) -> InventoryImpactResponse | None:
+    """None は登録されていない vCenter を表す。"""
+    resolved = await resolve_inventory_target(
+        session, settings, vcenter_id=vcenter_id, moid=moid, at=at
+    )
+    if resolved is None:
+        return None
+    obj, entity_type, status = resolved.obj, resolved.entity_type, resolved.status
+    at, recorded_since = resolved.at, resolved.recorded_since
     groups = []
     if status in {"ok", "stale", "absent_at_time"} and entity_type is not None:
         groups = [
@@ -353,9 +438,9 @@ async def get_inventory_impact(
         at=at,
         status=status,
         recorded_since=recorded_since,
-        last_success_at=last_success_at,
-        observed_before=prev,
-        observed_after=next_observation,
+        last_success_at=resolved.last_success_at,
+        observed_before=resolved.observed_before,
+        observed_after=resolved.observed_after,
         groups=groups,
     )
     if from_time is not None and to_time is not None:

@@ -1,0 +1,55 @@
+import type { ReactNode } from 'react'
+
+import type { EntityKind, EntityRangeKey } from '../../routing/entityHash'
+
+/**
+ * 区画を出すかの判定に使う、対象の状態（計画書 4.1）。
+ *
+ * - ``kind``: 種類の区分。分からないとき（種類の名前が null）は null。構成の記録に無い対象では、イベントから補った種類。
+ * - ``inInventory``: 構成の記録にある対象か（summary の状態が ``ok``・``stale``・``absent_at_time``）。
+ *   ``not_recorded``・``unknown_target`` では偽。種類が分かっても、構成の記録で決まる区画は出さない。
+ */
+export type EntitySectionTarget = {
+  readonly kind: EntityKind | null
+  readonly inInventory: boolean
+}
+
+/** 区画の部品に渡す値（計画書 4.1）。読み込みは各区画の部品が持つ（区画ごとに失敗を分けるため）。 */
+export type EntitySectionProps = EntitySectionTarget & {
+  readonly vcenterId: string
+  readonly moid: string
+  readonly range: EntityRangeKey
+  /** 詳細画面が表示中か。隠れている間は読み込みと自動更新を止める。 */
+  readonly active: boolean
+}
+
+/**
+ * 区画の定義。区画を足すときは ``ENTITY_SECTIONS`` に 1 行を足す。
+ *
+ * ``appliesTo`` で出すかを決める。moid だけで引ける履歴の区画（アラーム・アラート、イベント、過去のインシデント）は
+ * ``historySection``（いつも出す）。構成の記録で決まる区画（メトリクス、関係、現在の状態）は ``inventorySection`` で、
+ * 構成の記録にある対象の、挙げた種類だけに出す。
+ */
+export type EntitySection = {
+  readonly id: string
+  readonly title: string
+  readonly appliesTo: (target: EntitySectionTarget) => boolean
+  readonly render: (props: EntitySectionProps) => ReactNode
+}
+
+/** 履歴の区画。種類が分からなくても、構成の記録に無くても出す。 */
+export function historySection(): boolean {
+  return true
+}
+
+/** 構成の記録で決まる区画。構成の記録にある対象で、種類が ``kinds`` のどれかのときだけ出す。 */
+export function inventorySection(...kinds: readonly EntityKind[]): (target: EntitySectionTarget) => boolean {
+  return ({ kind, inInventory }) => inInventory && kind !== null && kinds.includes(kind)
+}
+
+/** 詳細画面の区画の一覧（上から並べる順）。PR B の時点では見出しだけで、区画は PR C 以降で足す。 */
+export const ENTITY_SECTIONS: readonly EntitySection[] = []
+
+export function sectionsFor(target: EntitySectionTarget, sections: readonly EntitySection[] = ENTITY_SECTIONS): EntitySection[] {
+  return sections.filter((section) => section.appliesTo(target))
+}
