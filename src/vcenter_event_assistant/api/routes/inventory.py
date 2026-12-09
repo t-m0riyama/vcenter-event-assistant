@@ -31,6 +31,10 @@ from vcenter_event_assistant.db.models import (
     VCenter,
 )
 from vcenter_event_assistant.services.entity_state import ENTITY_STATE_RULES
+from vcenter_event_assistant.services.storage_mapping import (
+    STORAGE_NFS_RULES,
+    storage_mapping_enabled,
+)
 from vcenter_event_assistant.services.storage_mounts import (
     STORAGE_MOUNT_RULES,
     storage_mount_enabled,
@@ -57,6 +61,8 @@ from vcenter_event_assistant.services.top_vms import (
 from vcenter_event_assistant.settings import Settings
 
 router = APIRouter(prefix="/inventory", tags=["inventory"])
+# key で指定できるキー（VM とホストのジョブと、ストレージのジョブ。Issue #562）。
+_KNOWN_KEYS = frozenset({*ENTITY_STATE_RULES, *STORAGE_MOUNT_RULES, *STORAGE_NFS_RULES})
 
 
 @router.get(
@@ -169,7 +175,7 @@ async def inventory_entity_states(
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_app_settings),
 ) -> EntityStatesResponse:
-    if key is not None and key not in ENTITY_STATE_RULES and key not in STORAGE_MOUNT_RULES:
+    if key is not None and key not in _KNOWN_KEYS:
         raise HTTPException(status_code=422, detail="unknown key")
     result = await get_entity_states(
         session, settings, vcenter_id=vcenter_id, moid=entity_moid, key=key
@@ -199,7 +205,7 @@ async def inventory_entity_state_changes(
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_app_settings),
 ) -> EntityStateChangesResponse:
-    if key is not None and key not in ENTITY_STATE_RULES and key not in STORAGE_MOUNT_RULES:
+    if key is not None and key not in _KNOWN_KEYS:
         raise HTTPException(status_code=422, detail="unknown key")
     if (from_time is None) != (to_time is None):
         raise HTTPException(
@@ -357,6 +363,14 @@ async def inventory_status(
             InventoryStorageSyncState.mount_last_warning,
             InventoryStorageSyncState.mount_last_warning_at,
             InventoryStorageSyncState.mount_object_count,
+            InventoryStorageSyncState.mapping_first_success_at,
+            InventoryStorageSyncState.mapping_last_started_at,
+            InventoryStorageSyncState.mapping_last_success_at,
+            InventoryStorageSyncState.mapping_last_failure_at,
+            InventoryStorageSyncState.mapping_last_error,
+            InventoryStorageSyncState.mapping_last_warning,
+            InventoryStorageSyncState.mapping_last_warning_at,
+            InventoryStorageSyncState.mapping_object_count,
         )
         .outerjoin(InventorySyncState, InventorySyncState.vcenter_id == VCenter.id)
         .outerjoin(
@@ -372,6 +386,8 @@ async def inventory_status(
         timeout_seconds=settings.inventory_sync_timeout_seconds,
         mount_enabled=storage_mount_enabled(settings),
         mount_interval_seconds=settings.storage_mount_interval_seconds,
+        mapping_enabled=storage_mapping_enabled(settings),
+        mapping_interval_seconds=settings.storage_mapping_interval_seconds,
         vcenters=[
             InventoryVCenterStatus.model_validate(row) for row in rows.mappings()
         ],

@@ -567,8 +567,16 @@ async def test_inventory_status_returns_configuration_and_empty_vcenters(
         "mount_first_success_at", "mount_last_started_at", "mount_last_success_at", "mount_last_failure_at",
         "mount_last_error", "mount_last_warning", "mount_last_warning_at", "mount_object_count",
     }
+    # 対応のジョブの列（Issue #562 の PR C）も、記録が無いので null。
+    # 値は tests/test_entity_state_api.py の test_inventory_status_returns_mapping_columns が確かめる。
+    mapping_columns = {key for key in present if key.startswith("mapping_")}
+    assert mapping_columns == {
+        "mapping_first_success_at", "mapping_last_started_at", "mapping_last_success_at",
+        "mapping_last_failure_at", "mapping_last_error", "mapping_last_warning", "mapping_last_warning_at",
+        "mapping_object_count",
+    }
     for item in (missing, present):
-        assert all(item.pop(key) is None for key in mount_columns)
+        assert all(item.pop(key) is None for key in mount_columns | mapping_columns)
     times = {
         "first_success_at": T0,
         "last_started_at": T2,
