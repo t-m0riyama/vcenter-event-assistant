@@ -1562,6 +1562,8 @@ async def test_inventory_entity_state_migration_round_trip(tmp_path, backend) ->
         } == {
             "ix_inventory_entity_state_changes_entity": ("vcenter_id", "moid", "observed_at"),
             "ix_inventory_entity_state_changes_observed": ("observed_at",),
+            # 要素で引く索引（Issue #562 の PR F1a。マイグレーション g562a1b2c3d4）。
+            "ix_inventory_entity_state_changes_key_element": ("vcenter_id", "key", "element", "observed_at"),
         }
 
     def statement(sql):
