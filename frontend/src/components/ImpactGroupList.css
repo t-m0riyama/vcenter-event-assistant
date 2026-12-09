@@ -44,3 +44,7 @@
 .impact-groups__group li + li {
   margin-top: var(--spacing-2);
 }
+
+.impact-groups__group summary > h4 {
+  display: inline;
+}
