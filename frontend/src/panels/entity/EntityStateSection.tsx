@@ -57,7 +57,8 @@ export function EntityStateSection({
 }: EntitySectionProps & { reads?: EntityStateReads }) {
   const { timeZone } = useTimeZone()
   const reads = readsOverride ?? ENTITY_STATE_READS[kind as EntityStateKind] ?? ENTITY_STATE_READS.vm
-  const nowMs = Date.now()
+  // 期限の日数は、パネルが決めた期間の終わり（区画が値を読んだ時刻）で数える。区画は自分で時計を読まない（4.1）
+  const nowMs = parseApiUtcInstantMs(period.to)
   const target = JSON.stringify([vcenterId, moid])
   const on = (suffix: unknown, enabled = true) => (active && enabled ? JSON.stringify([target, suffix]) : null)
 
