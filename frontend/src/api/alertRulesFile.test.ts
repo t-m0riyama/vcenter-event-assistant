@@ -123,3 +123,18 @@ it('障害パターンの通知のまとめ方（grouping）を往復させ、�
     expect(result.error?.issues[0].path).toEqual(['rules', 0, 'config', 'grouping'])
   }
 })
+
+it('障害パターン以外のルールに付けた grouping は読み込まない（サーバーと同じく 422 の前に止める）', () => {
+  for (const [ruleType, config] of [
+    ['metric_threshold', { metric_key: 'x', threshold: 80, grouping: 'shared' }],
+    ['event_score', { threshold: 60, grouping: 'host' }],
+  ] as const) {
+    const result = alertRulesFileSchema.safeParse({
+      format: 'vea-alert-rules', version: 1,
+      rules: [{ name: 'Other', rule_type: ruleType, is_enabled: true, alert_level: 'warning', config }],
+    })
+    expect(result.success, ruleType).toBe(false)
+    expect(result.error?.issues[0].message).toBe('grouping_rule_type')
+    expect(result.error?.issues[0].path).toEqual(['rules', 0, 'config', 'grouping'])
+  }
+})

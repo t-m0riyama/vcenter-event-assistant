@@ -16,6 +16,21 @@ describe('アラートルールのインポートエラー', () => {
 })
 
 describe('通知のまとめ方（grouping）のエラー', () => {
+  const ONLY_PATTERN = 'grouping は障害パターン（event_pattern）のルールだけに指定できます。ほかの種類のルールからは grouping を消してください。'
+
+  it('障害パターン以外のルールの grouping を日本語にする（ファイルの検証）', () => {
+    expect(describeAlertRulesZodIssues([
+      { code: 'custom', message: 'grouping_rule_type', path: ['rules', 0, 'config', 'grouping'], input: 'shared' },
+    ] as never)).toBe(ONLY_PATTERN)
+  })
+
+  it('障害パターン以外のルールの grouping を日本語にする（HTTP 422）', () => {
+    const error = new ApiError('m', 422, null, null, [
+      { type: 'value_error', loc: ['body', 'rules', 0], msg: 'Value error, config.grouping is only for event_pattern rules' },
+    ])
+    expect(formatAlertRulesImportApiError(error)).toBe(ONLY_PATTERN)
+  })
+
   it('ファイルの検証の誤りを日本語にする', () => {
     expect(describeAlertRulesZodIssues([
       { code: 'custom', message: 'grouping', path: ['rules', 0, 'config', 'grouping'], input: 'cluster' },

@@ -4,6 +4,8 @@ import { formatImportApiError } from './importExport/fastApiImportError'
 import { formatJsonFileParseError, zodIssuePathKey } from './importExport/formatJsonFileParseError'
 
 const GROUPING_MESSAGE = 'grouping は "host"（ホストごと）か "shared"（まとめて通知）で指定してください。'
+const GROUPING_RULE_TYPE_MESSAGE =
+  'grouping は障害パターン（event_pattern）のルールだけに指定できます。ほかの種類のルールからは grouping を消してください。'
 
 /** アラートルール import 時の JSON パースエラーメッセージ。 */
 export function formatAlertRulesFileParseError(err: unknown): string {
@@ -46,7 +48,7 @@ export function describeAlertRulesZodIssues(issues: readonly ZodIssue[]): string
     return 'pattern_ids は障害パターン ID の文字列配列で指定してください。'
   }
   if (pathArr.includes('grouping')) {
-    return GROUPING_MESSAGE
+    return first.message === 'grouping_rule_type' ? GROUPING_RULE_TYPE_MESSAGE : GROUPING_MESSAGE
   }
   if (pathArr.includes('cooldown_minutes')) {
     return 'cooldown_minutes は 1 以上の整数で指定してください。'
@@ -71,6 +73,7 @@ export function formatAlertRulesImportApiError(err: unknown): string {
       const unknown = detailText?.match(/unknown event_pattern pattern_ids: ([^/]+)/)?.[1]?.trim()
       if (unknown) return `未定義の障害パターン ID が指定されています（${unknown}）。`
       if (detailText?.includes('config.grouping must be')) return GROUPING_MESSAGE
+      if (detailText?.includes('config.grouping is only for event_pattern')) return GROUPING_RULE_TYPE_MESSAGE
       return 'サーバーが送信内容を検証できませんでした。ルールの値（name、rule_type、alert_level、config）を確認してください。'
     },
   })

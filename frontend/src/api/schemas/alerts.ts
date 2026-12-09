@@ -57,6 +57,9 @@ export const alertRulesFileSchema = z
         if (grouping !== undefined && grouping !== 'host' && grouping !== 'shared') {
           ctx.addIssue({ code: 'custom', message: 'grouping', path: ['rules', i, 'config', 'grouping'] })
         }
+      } else if (config.grouping !== undefined) {
+        // まとめ方は障害パターンのルールだけの設定（サーバーも 422 にする）。
+        ctx.addIssue({ code: 'custom', message: 'grouping_rule_type', path: ['rules', i, 'config', 'grouping'] })
       }
       if (seen.has(ruleName)) {
         ctx.addIssue({
