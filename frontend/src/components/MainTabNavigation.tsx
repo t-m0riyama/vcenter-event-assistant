@@ -1,8 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { MainTabIcon, type MainTabId } from './main-tab-icons'
+import { MainTabIcon, type MainTabId, type TabRowId } from './main-tab-icons'
 
 type MainTabItem = {
-  readonly id: MainTabId
+  readonly id: TabRowId
   readonly label: string
   readonly attention?: boolean
 }
@@ -24,7 +24,7 @@ function TabLabel({ item }: { item: MainTabItem }) {
 export function MainTabNavigation({ items, activeTab, onSelect }: {
   items: readonly MainTabItem[]
   activeTab: MainTabId
-  onSelect: (id: MainTabId) => void
+  onSelect: (id: TabRowId) => void
 }) {
   const trackRef = useRef<HTMLDivElement>(null)
   const menuRootRef = useRef<HTMLDivElement>(null)

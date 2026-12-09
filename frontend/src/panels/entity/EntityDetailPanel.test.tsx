@@ -1,0 +1,334 @@
+/**
+ * @vitest-environment happy-dom
+ */
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { TimeZoneProvider } from '../../datetime/TimeZoneProvider'
+import { EntityDetailPanel } from './EntityDetailPanel'
+import { historySection, inventorySection, type EntitySection } from './entitySections'
+
+const VC = '11111111-1111-4111-8111-111111111111'
+const OTHER_VC = '22222222-2222-4222-8222-222222222222'
+
+type Summary = {
+  target: { moid: string; entity_type: string | null; name: string; removed_at: string | null }
+  vcenter: { id: string; name: string }
+  status: 'unsupported_type' | 'not_recorded' | 'unknown_target' | 'absent_at_time' | 'stale' | 'ok'
+  last_success_at: string | null
+  recorded_since: string | null
+  last_seen_name: string | null
+}
+
+function summary(overrides: Partial<Summary> = {}, target: Partial<Summary['target']> = {}): Summary {
+  return {
+    target: { moid: 'host-10', entity_type: 'HostSystem', name: 'esx-01', removed_at: null, ...target },
+    vcenter: { id: VC, name: 'vc-main' },
+    status: 'ok',
+    last_success_at: '2026-12-09T00:00:00Z',
+    recorded_since: '2026-12-01T00:00:00Z',
+    last_seen_name: null,
+    ...overrides,
+  }
+}
+
+function jsonResponse(data: unknown, status = 200) {
+  return new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } })
+}
+
+type Pending = { url: string; resolve: (response: Response) => void }
+let calls: Pending[] = []
+
+function installFetch() {
+  calls = []
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => new Promise<Response>((resolve) => {
+    calls.push({ url: String(input), resolve })
+  })))
+}
+
+async function answer(index: number, response: Response) {
+  await waitFor(() => expect(calls.length).toBeGreaterThan(index))
+  await act(async () => {
+    calls[index].resolve(response)
+  })
+}
+
+function setHash(hash: string) {
+  window.history.replaceState(null, '', `/${hash}`)
+}
+
+/** 入口のリンクを押したときと同じく、URL を変えて hashchange を送る。 */
+function navigate(hash: string) {
+  const oldURL = window.location.href
+  setHash(hash)
+  act(() => {
+    window.dispatchEvent(new HashChangeEvent('hashchange', { oldURL, newURL: window.location.href }))
+  })
+}
+
+function renderPanel(props: Partial<Parameters<typeof EntityDetailPanel>[0]> = {}) {
+  const onBack = vi.fn()
+  const view = render(
+    <TimeZoneProvider>
+      <EntityDetailPanel active onBack={onBack} {...props} />
+    </TimeZoneProvider>,
+  )
+  const rerender = (next: Partial<Parameters<typeof EntityDetailPanel>[0]>) => view.rerender(
+    <TimeZoneProvider>
+      <EntityDetailPanel active onBack={onBack} {...props} {...next} />
+    </TimeZoneProvider>,
+  )
+  return { ...view, onBack, rerender }
+}
+
+function heading() {
+  return screen.getByRole('heading', { level: 2 })
+}
+
+describe('EntityDetailPanel', () => {
+  beforeEach(() => {
+    installFetch()
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    setHash('#/summary')
+  })
+
+  it('URL の対象の見出しを読み、名前・種類・vCenter・moid・記録の状態を出す', async () => {
+    setHash(`#/entity/${VC}/host-10`)
+    renderPanel()
+    expect(screen.getByText('見出しを読み込み中…')).toBeInTheDocument()
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0].url).toBe(`/api/entities/summary?vcenter_id=${VC}&entity_moid=host-10`)
+    await answer(0, jsonResponse(summary()))
+
+    expect(heading()).toHaveTextContent('対象の詳細: esx-01（ホスト）')
+    const facts = screen.getByRole('group', { name: '対象の情報' })
+    expect(within(facts).getByText('vc-main')).toBeInTheDocument()
+    expect(within(facts).getByText('host-10')).toBeInTheDocument()
+    expect(within(facts).getByText('記録あり')).toBeInTheDocument()
+    expect(screen.queryByText(/メトリクスと現在の状態の記録がありません/)).not.toBeInTheDocument()
+  })
+
+  it('moid に記号が入っても、エンコードして問い合わせる', async () => {
+    setHash(`#/entity/${VC}/vm%201%2Fa`)
+    renderPanel()
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0].url).toBe(`/api/entities/summary?vcenter_id=${VC}&entity_moid=vm+1%2Fa`)
+  })
+
+  it.each([
+    ['unknown_target', summary({ status: 'unknown_target', last_seen_name: 'old-esx' }, { name: 'host-10' }),
+      'この対象は、構成の記録に見つかりません。', '対象の詳細: old-esx（ホスト）'],
+    ['absent_at_time', summary({ status: 'absent_at_time' }, { removed_at: '2026-12-08T03:00:00Z' }),
+      /^現在の一覧にありません（.+ に見えなくなりました）。$/, '対象の詳細: esx-01（ホスト）'],
+    ['unsupported_type', summary({ status: 'unsupported_type' }, { entity_type: 'Folder', name: 'group-d1', moid: 'group-d1' }),
+      'この種類の対象（Folder）の詳細は出せません。', '対象の詳細: group-d1（Folder）'],
+    ['not_recorded', summary({ status: 'not_recorded', recorded_since: null, last_success_at: null }, { entity_type: null, name: 'host-10' }),
+      'まだ構成を収集していません。', '対象の詳細: host-10（種類不明）'],
+    ['stale', summary({ status: 'stale' }),
+      /^構成の記録が古くなっています（最後の同期: .+）。$/, '対象の詳細: esx-01（ホスト）'],
+  ] as const)('%s の文を見出しに出す', async (_status, body, message, title) => {
+    setHash(`#/entity/${VC}/host-10`)
+    renderPanel()
+    await answer(0, jsonResponse(body))
+    expect(heading()).toHaveTextContent(title)
+    expect(screen.getByText(message)).toBeInTheDocument()
+  })
+
+  it('vCenter が登録されていなければ 404 の文を出し、区画を描かない', async () => {
+    const section = vi.fn(() => <p>区画の中身</p>)
+    const sections: EntitySection[] = [{ id: 'events', title: '直近のイベント', appliesTo: historySection, render: section }]
+    setHash(`#/entity/${VC}/host-10`)
+    renderPanel({ sections })
+    await answer(0, jsonResponse({ detail: 'vCenter not found' }, 404))
+    expect(screen.getByText('この vCenter は登録されていません。')).toBeInTheDocument()
+    expect(screen.queryByText('区画の中身')).not.toBeInTheDocument()
+    expect(section).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: /再試行/ })).not.toBeInTheDocument()
+  })
+
+  it('vCenter 以外の 404（経路が無い古いサーバーなど）は、一般の失敗と同じく理由と再試行を出す', async () => {
+    setHash(`#/entity/${VC}/host-10`)
+    renderPanel()
+    await answer(0, jsonResponse({ detail: 'Not Found' }, 404))
+    expect(screen.queryByText('この vCenter は登録されていません。')).not.toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(/^見出しを読み込めませんでした/)
+    fireEvent.click(screen.getByRole('button', { name: '見出しを再試行' }))
+    await answer(1, jsonResponse(summary()))
+    expect(heading()).toHaveTextContent('対象の詳細: esx-01（ホスト）')
+  })
+
+  it('種類が範囲外なら区画を描かない。種類が分からなければ、種類で決まる区画だけ外す', async () => {
+    const sections: EntitySection[] = [
+      { id: 'events', title: '直近のイベント', appliesTo: historySection, render: () => <p>イベントの中身</p> },
+      { id: 'metrics', title: '主なメトリクス', appliesTo: inventorySection('host'), render: () => <p>メトリクスの中身</p> },
+    ]
+    setHash(`#/entity/${VC}/group-d1`)
+    const view = renderPanel({ sections })
+    await answer(0, jsonResponse(summary({ status: 'unsupported_type' }, { entity_type: 'Folder', moid: 'group-d1' })))
+    expect(screen.queryByText('イベントの中身')).not.toBeInTheDocument()
+    view.unmount()
+
+    calls = []
+    setHash(`#/entity/${VC}/host-99`)
+    renderPanel({ sections })
+    await answer(0, jsonResponse(summary({ status: 'unknown_target' }, { entity_type: null, moid: 'host-99', name: 'host-99' })))
+    expect(screen.getByRole('region', { name: '直近のイベント' })).toHaveTextContent('イベントの中身')
+    expect(screen.queryByText('メトリクスの中身')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['not_recorded', summary({ status: 'not_recorded', recorded_since: null, last_success_at: null, last_seen_name: 'esx-01' }, { name: 'host-10' })],
+    ['unknown_target', summary({ status: 'unknown_target', last_seen_name: 'esx-01' }, { name: 'host-10' })],
+  ] as const)('%s は、見出しには補った種類を出すが、構成の記録で決まる区画は出さない', async (_status, body) => {
+    const sections: EntitySection[] = [
+      { id: 'events', title: '直近のイベント', appliesTo: historySection, render: () => <p>イベントの中身</p> },
+      { id: 'metrics', title: '主なメトリクス', appliesTo: inventorySection('host'), render: () => <p>メトリクスの中身</p> },
+    ]
+    setHash(`#/entity/${VC}/host-10`)
+    renderPanel({ sections })
+    await answer(0, jsonResponse(body))
+    expect(heading()).toHaveTextContent('対象の詳細: esx-01（ホスト）')
+    expect(screen.getByRole('region', { name: '直近のイベント' })).toBeInTheDocument()
+    expect(screen.queryByText('メトリクスの中身')).not.toBeInTheDocument()
+  })
+
+  it('見出しの名前が届いたら、控えめな読み上げの領域で知らせる（フォーカスは読み込みの前に移るため）', async () => {
+    setHash(`#/entity/${VC}/host-10`)
+    const { container } = renderPanel()
+    const live = container.querySelector('.entity-detail [aria-live="polite"]')
+    expect(live).not.toBeNull()
+    expect(live).toHaveTextContent('')
+    await answer(0, jsonResponse(summary()))
+    expect(live).toHaveTextContent('対象の詳細: esx-01（ホスト）を開きました。')
+  })
+
+  it.each([
+    ['ClusterComputeResource', 'クラスタ'],
+    ['DistributedVirtualPortgroup', 'ネットワーク'],
+  ])('%s では、メトリクスと現在の状態が無いことを見出しの下に 1 行で書く', async (entityType, label) => {
+    setHash(`#/entity/${VC}/obj-1`)
+    renderPanel()
+    await answer(0, jsonResponse(summary({}, { entity_type: entityType, name: 'obj', moid: 'obj-1' })))
+    expect(heading()).toHaveTextContent(`対象の詳細: obj（${label}）`)
+    expect(screen.getByText('クラスタとネットワークには、メトリクスと現在の状態の記録がありません（収集していない種類のため）。'))
+      .toBeInTheDocument()
+  })
+
+  it('読めない URL では問い合わせず、理由を出す', async () => {
+    setHash('#/entity/not-a-uuid/host-10')
+    renderPanel()
+    expect(screen.getByText('この URL では対象を開けません。vCenter の ID が UUID の形ではありません。')).toBeInTheDocument()
+    expect(heading()).toHaveTextContent('対象の詳細')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(calls).toHaveLength(0)
+  })
+
+  it('失敗したら見出しの区画に理由と再試行を出す', async () => {
+    setHash(`#/entity/${VC}/host-10`)
+    renderPanel()
+    await answer(0, jsonResponse({ detail: 'boom' }, 500))
+    const retry = screen.getByRole('button', { name: '見出しを再試行' })
+    fireEvent.click(retry)
+    await answer(1, jsonResponse(summary()))
+    expect(heading()).toHaveTextContent('対象の詳細: esx-01（ホスト）')
+  })
+
+  it('知らない期間は 24h で開いて理由を出し、期間を変えると URL に書く（フォーカスは移さない）', async () => {
+    setHash(`#/entity/${VC}/host-10?range=7d`)
+    renderPanel()
+    await answer(0, jsonResponse(summary()))
+    expect(screen.getByText('期間の指定（7d）は使えないため、直近 24 時間で表示しています。')).toBeInTheDocument()
+    const select = screen.getByRole('combobox', { name: '期間' })
+    expect(select).toHaveValue('24h')
+    expect(heading()).toHaveFocus()
+
+    select.focus()
+    fireEvent.change(select, { target: { value: '6h' } })
+    expect(window.location.hash).toBe(`#/entity/${VC}/host-10?range=6h`)
+    expect(select).toHaveFocus()
+    expect(screen.queryByText(/期間の指定（7d）/)).not.toBeInTheDocument()
+    // 期間だけの変更では見出しを読み直さない
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(calls).toHaveLength(1)
+  })
+
+  it('「タイムラインで見る」は同じ vCenter・対象・期間でタイムラインを開く', async () => {
+    setHash(`#/entity/${VC}/host-10?range=6h`)
+    renderPanel()
+    await answer(0, jsonResponse(summary()))
+    const link = screen.getByRole('link', { name: 'タイムラインで見る' })
+    const href = link.getAttribute('href') ?? ''
+    expect(href.startsWith('#/timeline?')).toBe(true)
+    const params = new URLSearchParams(href.split('?')[1])
+    expect(params.get('range')).toBe('6h')
+    expect(params.get('vcenter_id')).toBe(VC)
+    expect(params.get('entity_moid')).toBe('host-10')
+  })
+
+  it('「戻る」で onBack を呼ぶ', async () => {
+    setHash(`#/entity/${VC}/host-10`)
+    const { onBack } = renderPanel()
+    await answer(0, jsonResponse(summary()))
+    fireEvent.click(screen.getByRole('button', { name: '戻る' }))
+    expect(onBack).toHaveBeenCalledTimes(1)
+  })
+
+  it('隠れている間は読み込まず、表示に戻ったら読み直す', async () => {
+    setHash(`#/entity/${VC}/host-10`)
+    const view = renderPanel({ active: false })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(calls).toHaveLength(0)
+    view.rerender({ active: true })
+    await answer(0, jsonResponse(summary()))
+    expect(heading()).toHaveTextContent('esx-01')
+
+    // 隠れて戻ると、表示を残したまま取り直す
+    view.rerender({ active: false })
+    view.rerender({ active: true })
+    await waitFor(() => expect(calls).toHaveLength(2))
+    expect(heading()).toHaveTextContent('esx-01')
+    expect(screen.queryByText('見出しを読み込み中…')).not.toBeInTheDocument()
+  })
+
+  it('隠れている間の URL の変更（ほかのタブ）は読まない', async () => {
+    setHash(`#/entity/${VC}/host-10`)
+    const view = renderPanel()
+    await answer(0, jsonResponse(summary()))
+    view.rerender({ active: false })
+    navigate('#/events')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(calls).toHaveLength(1)
+    expect(heading()).toHaveTextContent('esx-01')
+  })
+
+  it('対象を変えた直後に前の対象の応答が届いても表示しない', async () => {
+    setHash(`#/entity/${VC}/host-10`)
+    renderPanel()
+    await waitFor(() => expect(calls).toHaveLength(1))
+    navigate(`#/entity/${OTHER_VC}/vm-20`)
+    await waitFor(() => expect(calls).toHaveLength(2))
+    expect(calls[1].url).toContain(`vcenter_id=${OTHER_VC}`)
+    await answer(0, jsonResponse(summary()))
+    expect(screen.queryByText(/esx-01/)).not.toBeInTheDocument()
+    await answer(1, jsonResponse(summary({ vcenter: { id: OTHER_VC, name: 'vc-2' } }, { moid: 'vm-20', entity_type: 'VirtualMachine', name: 'guest-1' })))
+    expect(heading()).toHaveTextContent('対象の詳細: guest-1（VM）')
+  })
+
+  it('入ったとき（表示に戻ったとき・対象を変えたとき）は見出しにフォーカスを移す', async () => {
+    setHash(`#/entity/${VC}/host-10`)
+    const view = renderPanel({ active: false })
+    const outside = document.createElement('button')
+    document.body.append(outside)
+    outside.focus()
+    view.rerender({ active: true })
+    expect(heading()).toHaveFocus()
+    expect(heading()).toHaveAttribute('tabindex', '-1')
+
+    outside.focus()
+    navigate(`#/entity/${VC}/host-11`)
+    expect(heading()).toHaveFocus()
+    outside.remove()
+  })
+})
