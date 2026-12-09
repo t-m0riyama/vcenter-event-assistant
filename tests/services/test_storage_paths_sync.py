@@ -30,6 +30,7 @@ from vcenter_event_assistant.collectors.storage_paths import LunReading, PathRea
 from vcenter_event_assistant.db.models import (
     EventEntity,
     EventRecord,
+    InventoryDatastoreDevice,
     InventoryEntityState,
     InventoryEntityStateChange,
     InventoryStorageSyncState,
@@ -1506,3 +1507,182 @@ async def test_a_host_whose_full_was_read_waits_behind_hosts_not_read_for_longer
     assert fake.due_calls[-1] == ["host-03"] and fake.light_calls[-1][:1] == ["host-01"]
     await run(monkeypatch, center, fake, T0 + 2 * FIVE)
     assert fake.light_selected[-1] == ["host-02", "host-01", "host-03"]
+
+
+# --- PR E3: ばたつくパスの full の要求の抑え -------------------------------------------------------
+
+DOWN, UP = {P1: "dead", P2: "active"}, {P1: "active", P2: "active"}
+
+
+async def test_flapping_host_is_not_asked_for_a_full_again_within_the_minimum_interval(monkeypatch):
+    # 状態が回ごとに変わるホストでも、light の状態の変化で頼む full は最短の間隔（既定 15 分）に 1 回。
+    # 変化の行は抑えずに毎回記録し、見送った台数を警告に残す。
+    center = await add_center()
+    fake = FakeVCenter(("host-1",))
+    await run(monkeypatch, center, fake, T0)
+    fake.light = {"host-1": DOWN}
+    fake.luns["host-1"] = [lun(paths=((P1, "dead"), (P2, "active")))]
+    result = await run(monkeypatch, center, fake, T0 + FIVE)
+    assert fake.requested_calls[-1] == ["host-1"] and result.throttled_hosts == 0
+    fake.light = {"host-1": UP}
+    fake.luns["host-1"] = [lun()]
+    result = await run(monkeypatch, center, fake, T0 + 2 * FIVE)
+    assert fake.requested_calls[-1] == [] and result.throttled_hosts == 1
+    assert result.light_changed_hosts == 1
+    saved = await stored(center)
+    assert [json.loads(c[3])["state"] for c in path_changes(saved)] == ["dead", "active"]
+    assert "full を見送ったホストが 1 台" in saved.status.paths_last_warning
+    # 見送った要求は持ち越さない（次の回の (a) にも並ばない）。
+    fake.light = {"host-1": DOWN}
+    fake.luns["host-1"] = [lun(paths=((P1, "dead"), (P2, "active")))]
+    result = await run(monkeypatch, center, fake, T0 + 3 * FIVE)
+    assert fake.due_calls[-1] == [] and fake.requested_calls[-1] == [] and result.throttled_hosts == 1
+    assert result.requested_hosts == 0
+    # 最短の間隔（最後に頼んだ T0+5 分から 15 分）が過ぎたら、また頼む。
+    fake.light = {"host-1": UP}
+    fake.luns["host-1"] = [lun()]
+    result = await run(monkeypatch, center, fake, T0 + 4 * FIVE)
+    assert fake.requested_calls[-1] == ["host-1"] and result.throttled_hosts == 0
+    assert [json.loads(c[3])["state"] for c in path_changes(await stored(center))] == ["dead", "active", "dead", "active"]
+
+
+async def test_full_request_interval_is_per_host(monkeypatch):
+    # 1 台がばたついても、ほかのホストの状態の変化はすぐに full を頼む。
+    center = await add_center()
+    fake = FakeVCenter(("host-1", "host-2"))
+    await run(monkeypatch, center, fake, T0)
+    fake.light = {"host-1": DOWN, "host-2": UP}
+    fake.luns["host-1"] = [lun(paths=((P1, "dead"), (P2, "active")))]
+    await run(monkeypatch, center, fake, T0 + FIVE)
+    assert fake.requested_calls[-1] == ["host-1"]
+    fake.light = {"host-1": UP, "host-2": DOWN}
+    result = await run(monkeypatch, center, fake, T0 + 2 * FIVE)
+    assert fake.requested_calls[-1] == ["host-2"] and result.throttled_hosts == 1
+
+
+async def test_name_mismatch_is_not_throttled_by_the_state_change_interval(monkeypatch):
+    # 名前の食い違い（パスの追加・削除）は、状態の変化の間隔に関わらず頼む（同じ食い違いの抑えは E2b のまま）。
+    center = await add_center()
+    fake = FakeVCenter(("host-1",))
+    await run(monkeypatch, center, fake, T0)
+    fake.light = {"host-1": DOWN}
+    await run(monkeypatch, center, fake, T0 + FIVE)
+    assert fake.requested_calls[-1] == ["host-1"]
+    fake.light = {"host-1": {**UP, "vmhba4:C0:T0:L1": "active"}}
+    result = await run(monkeypatch, center, fake, T0 + 2 * FIVE)
+    assert fake.requested_calls[-1] == ["host-1"] and result.throttled_hosts == 0
+
+
+async def test_event_request_is_not_throttled_by_the_state_change_interval(monkeypatch):
+    center = await add_center()
+    fake = FakeVCenter(("host-1",))
+    await run(monkeypatch, center, fake, T0)
+    fake.light = {"host-1": DOWN}
+    await run(monkeypatch, center, fake, T0 + FIVE)
+    await add_event(center, "esx.problem.storage.apd.start", "host-1", T0 + FIVE + timedelta(minutes=2))
+    await run(monkeypatch, center, fake, T0 + 2 * FIVE)
+    assert fake.due_calls[-1] == ["host-1"]
+
+
+async def test_full_request_interval_record_is_bounded_and_dropped_with_the_host(monkeypatch):
+    center = await add_center()
+    fake = FakeVCenter(("host-1", "host-2"))
+    await run(monkeypatch, center, fake, T0)
+    fake.light = {"host-1": DOWN, "host-2": DOWN}
+    await run(monkeypatch, center, fake, T0 + FIVE)
+    memory = storage_paths._light_memory[center.id]
+    assert set(memory.change_requested_at) == {"host-1", "host-2"}
+    del fake.hosts["host-2"]
+    fake.hosts["host-1"] = PathHost("esx-host-1", "connected", True)
+    await run(monkeypatch, center, fake, T0 + 2 * FIVE)
+    assert memory.change_requested_at == {}
+
+
+async def test_minimum_full_request_interval_follows_the_settings():
+    settings = Settings(storage_paths_interval_seconds=600, storage_paths_full_interval_seconds=1200)
+    # full の間隔の 4 分の 1 と、ジョブの間隔の大きいほう。
+    assert storage_paths.change_full_interval(settings) == timedelta(seconds=600)
+    assert storage_paths.change_full_interval(Settings()) == timedelta(minutes=15)
+
+
+# --- PR E3: localDisk（ホスト）と local（データストア）の不一致 --------------------------------------
+
+
+async def add_mapping(center, element, *, datastore="datastore-1", closed=False):
+    async with session_scope() as session:
+        session.add(InventoryDatastoreDevice(
+            vcenter_id=center.id, datastore_moid=datastore, datastore_name="ds", device_element=element,
+            disk_name=element.split("/")[-1], valid_from=T0 - FULL, valid_to=T0 - FIVE if closed else None,
+            observed_at=T0 - FULL,
+        ))
+
+
+def disk(name, *, local, key):
+    return LunReading(
+        key=key, canonical_name=name, lun_type="disk", local_disk=local, operational=("ok",),
+        policy="VMW_PSP_RR", paths=((PathReading(f"vmhba2:C0:T0:{key}", "active", "vmhba2")),),
+    )
+
+
+@BOTH_DBS
+async def test_luns_whose_local_flag_disagrees_with_the_datastore_mapping_are_counted(monkeypatch, incident_db):
+    # ホストは localDisk=True（修飾つきの要素）、データストアは local=False（修飾なし）と見た LUN と、
+    # その逆の LUN を数え、件数だけを警告に残す（デバイス ID は出さない）。
+    center = await add_center()
+    await add_mapping(center, "naa.6000a")  # ホストはローカル、データストアは共有 → 不一致
+    await add_mapping(center, "host-1/naa.6000b")  # ホストは共有、データストアはローカル → 不一致
+    await add_mapping(center, "naa.6000c")  # どちらも共有 → 一致
+    await add_mapping(center, "host-2/naa.6000d")  # ほかのホストのローカル → 数えない
+    await add_mapping(center, "naa.6000e", closed=True)  # 閉じた対応 → 数えない
+    await add_mapping(center, "host-1/mpx.vmhba0:c0:t0:l0")  # naa・eui 以外は常に修飾 → 数えない
+    fake = FakeVCenter(("host-1",))
+    fake.luns["host-1"] = [
+        disk("naa.6000A", local=True, key="L1"),
+        disk("naa.6000B", local=False, key="L2"),
+        disk("naa.6000C", local=False, key="L3"),
+        disk("naa.6000D", local=False, key="L4"),
+        disk("naa.6000E", local=True, key="L5"),
+        disk("mpx.vmhba0:C0:T0:L0", local=True, key="L6"),
+    ]
+    result = await run(monkeypatch, center, fake, T0)
+    assert result.local_mismatched_luns == 2
+    warning = (await stored(center)).status.paths_last_warning
+    assert "共有かローカルかの判定が、データストアの対応と食い違う LUN が 2 個" in warning
+    assert "naa." not in warning
+
+
+async def test_no_local_mismatch_warning_without_a_mapping(monkeypatch):
+    center = await add_center()
+    fake = FakeVCenter(("host-1",))
+    fake.luns["host-1"] = [disk("naa.6000a", local=True, key="L1")]
+    result = await run(monkeypatch, center, fake, T0)
+    assert result.local_mismatched_luns == 0
+    assert (await stored(center)).status.paths_last_warning is None
+
+
+async def test_local_mismatch_is_counted_only_for_hosts_read_by_full_in_the_run(monkeypatch):
+    # light だけの回は LUN を読まないので数えない（前の回の件数を引き継がない）。
+    center = await add_center()
+    await add_mapping(center, "naa.6000a")
+    fake = FakeVCenter(("host-1",))
+    fake.luns["host-1"] = [disk("naa.6000a", local=True, key="L1")]
+    assert (await run(monkeypatch, center, fake, T0)).local_mismatched_luns == 1
+    fake.light = {"host-1": {"vmhba2:C0:T0:L1": "active"}}
+    assert (await run(monkeypatch, center, fake, T0 + FIVE)).local_mismatched_luns == 0
+
+
+async def test_full_request_interval_allows_the_read_to_start_a_little_after_the_job(monkeypatch):
+    # 記録は読み始めの時刻（ジョブの時刻より遅れる）なので、判定にジョブの間隔の半分の余裕を持たせる。
+    # 余裕が無いと、最短の間隔ちょうどの回に頼めず、1 回分（5 分）遅れる。
+    center = await add_center()
+    fake = FakeVCenter(("host-1",))
+    fake.lag = timedelta(seconds=10)
+    await run(monkeypatch, center, fake, T0)
+    fake.light = {"host-1": DOWN}
+    fake.luns["host-1"] = [lun(paths=((P1, "dead"), (P2, "active")))]
+    await run(monkeypatch, center, fake, T0 + FIVE)
+    assert fake.requested_calls[-1] == ["host-1"]
+    fake.light = {"host-1": UP}
+    fake.luns["host-1"] = [lun()]
+    await run(monkeypatch, center, fake, T0 + 4 * FIVE)
+    assert fake.requested_calls[-1] == ["host-1"]

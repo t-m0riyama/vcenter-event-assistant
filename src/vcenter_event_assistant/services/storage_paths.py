@@ -33,6 +33,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from itertools import batched
 from datetime import UTC, datetime, timedelta
 from threading import Thread
 from time import monotonic
@@ -42,6 +43,7 @@ from sqlalchemy import distinct, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
+from vcenter_event_assistant.collectors.storage_mapping import _fit_element
 from vcenter_event_assistant.collectors.storage_path_light import PathNameComparison, compare_path_names
 from vcenter_event_assistant.collectors.storage_path_reads import (
     PathHost,
@@ -58,9 +60,11 @@ from vcenter_event_assistant.collectors.storage_path_values import (
     path_distributions,
     plan_light,
 )
+from vcenter_event_assistant.collectors.storage_paths import SHARED_DEVICE_PREFIXES
 from vcenter_event_assistant.db.models import (
     EventEntity,
     EventRecord,
+    InventoryDatastoreDevice,
     InventoryEntityState,
     InventoryStorageSyncState,
     VCenter,
@@ -124,9 +128,19 @@ class LightMemory:
     light_failed_at: dict[str, datetime] = field(default_factory=dict)
     # 最後に light か full でパスの状態を読めた時刻（古い順に light を読む。PR #643 の指摘 2）。
     light_read_at: dict[str, datetime] = field(default_factory=dict)
+    # light の状態の変化で最後に full を頼んだ時刻（ばたつくホストに毎回 full を頼まない。PR E3）。
+    change_requested_at: dict[str, datetime] = field(default_factory=dict)
 
     def tables(self) -> tuple[dict, ...]:
-        return (self.requests, self.after_full, self.ignored, self.mismatch, self.light_failed_at, self.light_read_at)
+        return (
+            self.requests,
+            self.after_full,
+            self.ignored,
+            self.mismatch,
+            self.light_failed_at,
+            self.light_read_at,
+            self.change_requested_at,
+        )
 
     def known(self) -> set[str]:
         return {moid for table in self.tables() for moid in table}
@@ -166,6 +180,16 @@ def shutdown_storage_path_reads() -> None:
     """新しい読み取りの受付を閉じる。実行中のデーモンスレッドは終了を待たない。"""
     global _reads_closed
     _reads_closed = True
+
+
+def change_full_interval(settings: Settings) -> timedelta:
+    """light の状態の変化で、同じホストに full を頼む最短の間隔（PR E3）。
+
+    full の間隔の 4 分の 1 と、ジョブの間隔の大きいほう（既定 15 分）。状態が回ごとに変わるホストでも、
+    full は 1 時間に 4 回までにする。変化の行は light で毎回記録する（抑えない）。
+    """
+    interval = timedelta(seconds=settings.storage_paths_interval_seconds)
+    return max(interval, timedelta(seconds=settings.storage_paths_full_interval_seconds) / 4)
 
 
 def _read_timeout(settings: Settings) -> float:
@@ -321,6 +345,10 @@ class StoragePathResult:
     mismatched_hosts: int = 0
     event_hosts: int = 0
     requested_hosts: int = 0
+    # light で状態が変わったが、最短の間隔の内なので full を頼まなかったホスト（PR E3）。
+    throttled_hosts: int = 0
+    # この回に full で読んだ LUN のうち、共有かローカルかの判定がデータストアの対応と食い違うもの（PR E3）。
+    local_mismatched_luns: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -333,6 +361,8 @@ class PathSave:
     light_changed: int = 0
     mismatched: int = 0
     requested: int = 0
+    throttled: int = 0
+    local_mismatched: int = 0
 
 
 def _counts(
@@ -365,6 +395,8 @@ def _counts(
         mismatched_hosts=save.mismatched if save is not None else 0,
         event_hosts=event_hosts,
         requested_hosts=save.requested if save is not None else 0,
+        throttled_hosts=save.throttled if save is not None else 0,
+        local_mismatched_luns=save.local_mismatched if save is not None else 0,
     )
 
 
@@ -493,6 +525,13 @@ async def persist_storage_paths(
     compared, changed = result.compared[STORAGE_LUN_KEY], result.changed[STORAGE_LUN_KEY]
     if compared >= _WARNING_MIN_COMPARED and changed * 2 >= compared:
         warnings.append(f"LUN の状態が、比べた {compared} 個の LUN のうち {changed} 個で変わりました。")
+    local_mismatched = await _local_mismatches(session, vcenter_id, entities)
+    if local_mismatched:
+        warnings.append(
+            f"共有かローカルかの判定が、データストアの対応と食い違う LUN が {local_mismatched} 個あります"
+            "（ホストは localDisk、データストアは local で判定。デバイスからデータストアを引く照会で、"
+            "この LUN は結びつきません）。"
+        )
     if carried:
         warnings.append(
             f"LUN とパスの情報が返らなかったホストが {len(carried)} 台あり、前回の値を引き継ぎました"
@@ -509,6 +548,12 @@ async def persist_storage_paths(
             "次の回に先に読みます。"
         )
     suppressed = plan.suppressed if plan is not None and not reset else set()
+    throttled = plan.throttled & set(read.light) if plan is not None and not reset else set()
+    if throttled:
+        warnings.append(
+            f"light で状態が変わったが、直前に頼んでいたため full を見送ったホストが {len(throttled)} 台あります"
+            "（変化は記録しました。同じホストへの full は最短の間隔を空けて頼みます）。"
+        )
     if suppressed:
         warnings.append(
             f"light とパスの名前の一覧が full のあとも食い違うホストが {len(suppressed)} 台あり、"
@@ -548,7 +593,45 @@ async def persist_storage_paths(
         light_changed=len(changed_hosts),
         mismatched=len(suppressed),
         requested=len(memory.requests) if memory is not None else 0,
+        throttled=len(throttled),
+        local_mismatched=local_mismatched,
     )
+
+
+async def _local_mismatches(
+    session: AsyncSession, vcenter_id: UUID, entities: Mapping[str, ObservedEntity]
+) -> int:
+    """この回に full で読んだ LUN のうち、共有かローカルかの判定がデータストアの対応と食い違う数（PR E3）。
+
+    要素は ``device_element`` の規則で、ホスト側は ``localDisk``、データストア側（PR C）は ``local``
+    で修飾を決める。``naa.``・``eui.`` の LUN を、ホストが修飾つき（ローカル）にしたのにデータストアの
+    開いた対応が修飾なし（共有）のもの、またはその逆（データストアが同じホストで修飾）を数える。
+    それ以外の接頭辞は常に修飾するので数えない。件数だけを返す（デバイス ID はログ・警告に出さない）。
+    """
+    candidates: set[str] = set()
+    for moid, entity in entities.items():
+        for key, element in entity.values:
+            if key != STORAGE_LUN_KEY:
+                continue
+            _, slash, device = element.partition("/")
+            if slash:
+                # データストアは naa・eui 以外を修飾なしにしないので、修飾なしの行が当たるのは naa・eui だけ。
+                candidates.add(_fit_element(device))
+            elif element.startswith(SHARED_DEVICE_PREFIXES):
+                candidates.add(_fit_element(f"{moid}/{element}"))
+    devices = InventoryDatastoreDevice
+    found: set[str] = set()
+    for chunk in batched(sorted(candidates), 500):
+        found.update(
+            await session.scalars(
+                select(distinct(devices.device_element)).where(
+                    devices.vcenter_id == vcenter_id,
+                    devices.device_element.in_(chunk),
+                    devices.valid_to.is_(None),
+                )
+            )
+        )
+    return len(found)
 
 
 async def _light_entities(
@@ -631,6 +714,9 @@ def _remember(
         for moid in plan.requested - saved:
             if moid in read.hosts and read.hosts[moid].readable:
                 memory.requests.setdefault(moid, started_at)
+        for moid in plan.changed & plan.requested:
+            if moid in read.hosts and read.hosts[moid].readable:
+                memory.change_requested_at[moid] = started_at
         for moid in read.light:
             if moid not in plan.mismatched:
                 memory.after_full.pop(moid, None)
@@ -746,6 +832,8 @@ async def sync_storage_paths_once(
         known_after_full, known_ignored = dict(memory.after_full), dict(memory.ignored)
         known_light_failed = dict(memory.light_failed_at)
         known_light_read = dict(memory.light_read_at)
+        known_change_requested = dict(memory.change_requested_at)
+        change_gap = change_full_interval(settings)
 
         def same_vcenter(instance_uuid: str) -> bool:
             return instance is None or instance == instance_uuid
@@ -769,8 +857,16 @@ async def sync_storage_paths_once(
             )
 
         def plan(light: Mapping[str, LightStates]) -> LightPlan:
-            planned["plan"] = plan_light(light, schedule.stored, ignored=known_ignored, after_full=known_after_full)
-            return planned["plan"]
+            result = plan_light(light, schedule.stored, ignored=known_ignored, after_full=known_after_full)
+            # 状態の変化で頼んだ full から最短の間隔が過ぎていないホストは頼まない（変化の行は記録する）。
+            # 判定にはジョブの間隔の半分の余裕を持たせる（記録は読み始めの時刻で、ジョブの時刻より遅れる）。
+            result.throttled = {
+                moid
+                for moid in result.changed
+                if moid in known_change_requested and at + interval / 2 < known_change_requested[moid] + change_gap
+            }
+            planned["plan"] = result
+            return result
 
         def select_requested(
             instance_uuid: str, hosts: Mapping[str, PathHost], light: Mapping[str, LightStates]
@@ -849,7 +945,7 @@ async def sync_storage_paths_once(
     logger.info(
         "storage paths sync vcenter_id=%s hosts=%d due=%d read=%d carried=%d failed=%d retrying=%d "
         "luns=%d paths=%d complete=%s light=%d light_failed=%d light_skipped=%d light_changed=%d mismatched=%d "
-        "event_hosts=%d requested=%d",
+        "event_hosts=%d requested=%d throttled=%d",
         vcenter.id,
         result.hosts,
         result.due_hosts,
@@ -867,6 +963,7 @@ async def sync_storage_paths_once(
         result.mismatched_hosts,
         result.event_hosts,
         result.requested_hosts,
+        result.throttled_hosts,
     )
     return result
 

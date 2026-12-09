@@ -156,11 +156,13 @@ class LightPlan:
     mismatched: dict[str, str] = field(default_factory=dict)
     # 食い違いが、前の full のあとと同じで、full を要求しないホスト。
     suppressed: set[str] = field(default_factory=set)
+    # 状態が変わったが、最短の間隔の内なので full を頼まないホスト（呼び出し元が決める。PR E3）。
+    throttled: set[str] = field(default_factory=set)
 
     @property
     def requested(self) -> set[str]:
-        """full を要求するホスト。"""
-        return self.changed | (set(self.mismatched) - self.suppressed)
+        """full を要求するホスト（名前の食い違いは、状態の変化の間隔に関わらず頼む）。"""
+        return (self.changed - self.throttled) | (set(self.mismatched) - self.suppressed)
 
 
 def plan_light(
