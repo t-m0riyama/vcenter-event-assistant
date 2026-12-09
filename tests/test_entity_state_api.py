@@ -2024,6 +2024,10 @@ async def paths_center(session):
         change_row(vc, T0, T1 + timedelta(minutes=3), moid="h1", key="storage.path", entity_type="HostSystem",
                    entity_name="esx-1", element="vmhba1:C0:T0:L1",
                    old_value=f'{{"truncated":true,"element":"{IQN_PATH[:60]}"', new_value="{}", truncated=True),
+        # アダプターが vmhbaN の形でない値（接続先の名前を含みうる）は、アダプターを返さない。
+        path_change(vc, T0, T1 - timedelta(seconds=30), "vmhba5:C0:T0:L1",
+                    {"state": "active", "lun": "naa.600a", "adapter": "iqn.2001-05.com.example:SECRET-hba"},
+                    {"state": "dead", "lun": "naa.600a", "adapter": "iqn.2001-05.com.example:SECRET-hba"}),
         # パスと LUN でない変化は混ぜない。
         change_row(vc, T0, T1, moid="h1", key="storage.mount", entity_type="HostSystem", entity_name="esx-1",
                    element="datastore-1"),
@@ -2091,9 +2095,10 @@ async def test_storage_paths_by_host(state_client, state_session, state_settings
         ("path", "change", None, "vmhba64", "t10.local1", True, {"state": "active"}, {"state": "dead"}),
         ("path", "change", "vmhba2:C0:T1:L1", "vmhba2", "naa.600a", False,
          {"state": "active"}, {"state": "dead"}),
+        ("path", "change", "vmhba5:C0:T0:L1", None, "naa.600a", False, {"state": "active"}, {"state": "dead"}),
     ]
     assert body["changes"][2]["truncated"] is True
-    assert body["changes_total"] == 6
+    assert body["changes_total"] == 7
     assert body["hidden_change_names"] == 1
     # 名前の形が runtime でないパスの名前（IQN・ターゲット）は、応答のどこにも入らない。
     assert "iqn" not in response.text.lower() and "SECRET" not in response.text

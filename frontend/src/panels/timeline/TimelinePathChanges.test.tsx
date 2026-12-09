@@ -128,8 +128,8 @@ describe('TimelinePathChanges', () => {
       't10.local1（このホストで区別するデバイス）: パス active 1、動作状態 ok、ポリシー VMW_PSP_FIXED',
     ])
     expect(shownItems(box.getByRole('list', { name: '期間中の変化（2 件）' }))).toEqual([
-      `${time(at)}　vmhba2:C0:T1:L1（LUN naa.600a）: 状態 active → dead`,
-      `${time(at)}　LUN naa.600a: 動作状態 ok → lostCommunication、パス数 2 → 1`,
+      `${time(at)}\u3000vmhba2:C0:T1:L1（LUN naa.600a）: 状態 active → dead`,
+      `${time(at)}\u3000LUN naa.600a: 動作状態 ok → lostCommunication、パス数 2 → 1`,
     ])
     // 新しさは、一覧（full）の時刻と、パスの状態を確かめた時刻（light を含む）を分けて出す。
     expect(box.getByText(`LUN とパスの一覧（full）を最後に読んだ時刻: ${time(fullAt)}`)).toBeInTheDocument()
