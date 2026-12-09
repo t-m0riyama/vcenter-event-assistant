@@ -100,6 +100,12 @@ class DatabaseSettingsMixin(BaseModel):
     storage_mapping_interval_seconds: int = Field(default=3600, ge=300)
     # 閉じた対応の行を残す日数（計画書 8.1 の 11）。
     storage_mapping_retention_days: int = Field(default=30, ge=1)
+    # LUN とパスの今の値と変化（storage.path・storage.lun、Issue #562 の PR E2a）を記録する。既定で無効
+    # （量を検証の環境で確かめられないため。計画書 8.1 の 14）。ジョブは light の間隔で動き、full の
+    # 間隔を過ぎたホストと初めてのホストだけを 1 台ずつ読む（light の読み取りは PR E2b で足す）。
+    storage_paths_enabled: bool = False
+    storage_paths_interval_seconds: int = Field(default=300, ge=60)
+    storage_paths_full_interval_seconds: int = Field(default=3600, ge=300)
     event_rate_max_buckets: int = Field(
         default=5000,
         ge=1,
@@ -336,6 +342,16 @@ class AppLogSettingsMixin(BaseModel):
             "（``TIMELINE_METRIC_BREACH_SAMPLE_LIMIT``）。CPU とメモリを合わせて数え、vCenter・対象で絞った後の数で"
             "判定する。超えると区間の問い合わせを実行せず、メトリクスを省く（応答の omitted_sources）。区間の"
             "問い合わせの時間はこの数に比例するので、上げると省かれにくくなる代わりに、応答が遅くなり得る。"
+        ),
+    )
+    alarm_clues_member_event_limit: int = Field(
+        default=2_000,
+        ge=1,
+        le=100_000,
+        description=(
+            "アラームの手掛かりで、クラスタ・データセンターに付いたアラームの配下の対象のイベントを読む件数の上限"
+            "（``ALARM_CLUES_MEMBER_EVENT_LIMIT``）。超えたら、スコアの高い順・同じなら時刻の早い順に残し、応答の"
+            "member_events_truncated を真にする。アラームの対象そのもののイベントには当てない（Issue #573 の PR E）。"
         ),
     )
     uvicorn_host: str = Field(default="0.0.0.0", description="Uvicorn bind host (UVICORN_HOST)")

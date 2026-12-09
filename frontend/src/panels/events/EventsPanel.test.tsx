@@ -130,6 +130,49 @@ it('同じ条件の相関リンクで開き直しても、一覧を取り直す'
   })
 })
 
+describe('横断検索のイベント種別のリンク（Issue #552）', () => {
+  const lastEventParams = () => {
+    const path = vi.mocked(apiGet).mock.calls.map(([p]) => p).filter((p) => p.startsWith('/api/events')).at(-1)!
+    return new URLSearchParams(path.split('?')[1])
+  }
+
+  it('開いた URL の種別で、すべての vCenter・期間なし・最小スコア 0 で取得する', async () => {
+    window.history.replaceState(null, '', '/#/events?event_type=HostConnectionLostEvent&min_score=0')
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    const p = lastEventParams()
+    expect(p.get('event_type_contains')).toBe('HostConnectionLostEvent')
+    expect(p.get('min_score')).toBe('0')
+    expect(p.has('vcenter_id')).toBe(false)
+    expect(p.has('from')).toBe(false)
+    expect(p.has('to')).toBe(false)
+    expect(screen.getByLabelText('種別（含む）')).toHaveValue('HostConnectionLostEvent')
+    expect(screen.getByRole('spinbutton', { name: '最小スコア' })).toHaveValue(0)
+  })
+
+  it('表示中に種別のリンクで開き直すと、ほかの絞り込みと vCenter・期間を外して種別だけにする', async () => {
+    window.history.replaceState(
+      null,
+      '',
+      `/#/events?vcenter_id=${VC}&from=2026-10-03T00:00:00.000Z&to=2026-10-03T03:00:00.000Z`,
+    )
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    fireEvent.change(screen.getByLabelText('対象（含む）'), { target: { value: 'esx' } })
+    await act(async () => {
+      window.location.hash = '#/events?event_type=VmPoweredOffEvent&min_score=0'
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    await waitFor(() => expect(lastEventParams().get('event_type_contains')).toBe('VmPoweredOffEvent'))
+    const p = lastEventParams()
+    expect(p.get('min_score')).toBe('0')
+    expect(p.has('vcenter_id')).toBe(false)
+    expect(p.has('from')).toBe(false)
+    expect(p.has('entity_contains')).toBe(false)
+    expect(screen.getByLabelText('対象（含む）')).toHaveValue('')
+  })
+})
+
 describe('タイムラインで見る', () => {
   it('行の発生時刻・vCenter・対象（entity_name）で開くリンクを置く', async () => {
     show()
