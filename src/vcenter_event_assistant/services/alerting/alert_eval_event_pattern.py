@@ -35,6 +35,7 @@ from vcenter_event_assistant.services.alerting.alert_eval_common import (
     event_pattern_scope_key,
     parse_event_pattern_context_key,
 )
+from vcenter_event_assistant.services.event_patterns import grouping as event_grouping
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
 from vcenter_event_assistant.services.event_patterns.detection import PatternDetection
 from vcenter_event_assistant.services.event_patterns.group_relations import (
@@ -112,6 +113,30 @@ def _device_line(detections: list[PatternDetection]) -> str:
     return f"範囲内で検知したデバイス: {'、'.join(shown)}"
 
 
+def _scope_device_line(detections: Sequence[PatternDetection]) -> str:
+    """まとまりの本文のデバイスの行。ホストで修飾される（共通でない）デバイスは、ホストの数だけ並べず件数にする。"""
+    shared: list[str] = []
+    local: set[tuple[str, str]] = set()
+    unknown = 0
+    for match in sorted(detections, key=lambda d: (d.first_utc, d.event_ids[0])):
+        if match.device_id is None:
+            unknown += 1
+            continue
+        device = event_grouping.shared_device_id(match)
+        if device is None:
+            local.add((match.entity_moid, match.device_id.lower()))
+        elif device not in shared:
+            shared.append(device)
+    shown = shared[:_DEVICE_DETAILS_LIMIT]
+    if len(shared) > _DEVICE_DETAILS_LIMIT:
+        shown.append(f"ほかに {len(shared) - _DEVICE_DETAILS_LIMIT} 件")
+    if local:
+        shown.append(f"ローカルのデバイス {len(local)} 件")
+    if unknown:
+        shown.append(f"デバイスを特定できません（{unknown} 件）")
+    return f"範囲内で検知したデバイス: {'、'.join(shown)}"
+
+
 def _vcenter_text(vcenter_id: UUID, vcenter_name: str | None) -> str:
     return f"{vcenter_name} ({vcenter_id})" if vcenter_name else str(vcenter_id)
 
@@ -159,13 +184,20 @@ def _resource_label(target: _Target, relations: GroupRelations) -> str:
     return f"{event_pattern_scope_label(scope, cluster_name)}（ホスト {hosts} 台）"
 
 
-def _host_names(members: Sequence[PatternDetection], entities: dict[tuple[UUID, str], ResolvedEntity]) -> str:
+def _host_names(
+    members: Sequence[PatternDetection], entities: dict[tuple[UUID, str], ResolvedEntity], first: set[str],
+) -> str:
+    """ホストの一覧。その評価で通知と判定したホスト（``first``）を先に並べ、残りで 10 台まで埋める。
+
+    通知と判定したホストが 10 台を超えるときは、超えた分を「ほか n 台」に含める。
+    """
     hosts: dict[str, str | None] = {}
     for member in members:
         if member.entity_moid not in hosts:
             entity = entities.get((member.vcenter_id, member.entity_moid))
             hosts[member.entity_moid] = entity.name if entity else member.entity_name
-    shown = [f"{name} ({moid})" if name else moid for moid, name in list(hosts.items())[:_HOST_DETAILS_LIMIT]]
+    ordered = sorted(hosts.items(), key=lambda item: item[0] not in first)
+    shown = [f"{name} ({moid})" if name else moid for moid, name in ordered[:_HOST_DETAILS_LIMIT]]
     if len(hosts) > _HOST_DETAILS_LIMIT:
         shown.append(f"ほか {len(hosts) - _HOST_DETAILS_LIMIT} 台")
     return "、".join(shown)
@@ -185,7 +217,7 @@ def _relations_line(group: DetectionGroup, relations: GroupRelations, stale_afte
 def _shared_details(
     target: _Target, label: str, vcenter_name: str | None,
     entities: dict[tuple[UUID, str], ResolvedEntity], relations: GroupRelations,
-    stale_after: timedelta, lookback_hours: int,
+    stale_after: timedelta, lookback_hours: int, notified_hosts: set[str],
 ) -> str:
     group = target.group()
     pattern = group.pattern
@@ -193,7 +225,7 @@ def _shared_details(
     lines = [
         f"パターン: {pattern.title} ({alert_level_label_ja(pattern.level)})",
         f"対象: {label}",
-        f"ホスト: {_host_names(group.members, entities)}",
+        f"ホスト: {_host_names(group.members, entities, notified_hosts)}",
         f"vCenter: {_vcenter_text(group.vcenter_id, vcenter_name)}",
         f"期間: {group.first_utc.isoformat()} ～ {group.last_utc.isoformat()}",
         f"件数: {group.event_count}",
@@ -202,7 +234,7 @@ def _shared_details(
         lines.append(_relations_line(group, relations, stale_after))
     lines += [f"評価の範囲: 直近 {lookback_hours} 時間の検知", f"説明: {pattern.description}"]
     if pattern.subject == "device" and kind == "cluster":
-        lines.append(_device_line(list(group.members)))
+        lines.append(_scope_device_line(group.members))
     return "\n".join(lines)
 
 
@@ -255,7 +287,8 @@ def _targets(
     """まとまりの鍵ごとの今の検知と、単位（ホストの鍵）を写す鍵。
 
     ホストが複数のまとまりに入るときは、その単位の最も新しい検知のまとまり（同じ時刻なら鍵の大きいほう）に写す。
-    1 つの単位が 2 通に入らないようにするため。
+    通知の判定は 1 つの鍵にだけ写す（本文のメンバーの一覧には、その鍵の今の検知のホストが全部出るので、同じ
+    評価の 2 通の両方の本文に出ることはある）。
     """
     targets: dict[str, _Target] = {}
     newest: dict[str, tuple[datetime, str]] = {}
@@ -299,8 +332,12 @@ def _map_rows(
             row = states[key] = AlertState(rule_id=rule.id, context_key=key)
             session.add(row)
         notified = [as_utc(unit.last_notified_at) for unit in firing if unit.last_notified_at is not None]
+        fired_at = max(as_utc(unit.fired_at) for unit in firing)
+        # 発火中の行の fired_at は減らさない（単位が抜けても、概要の並び〔fired_at の新しい順〕が戻らない）。
+        if row.state == "firing" and row.fired_at is not None:
+            fired_at = max(fired_at, as_utc(row.fired_at))
         row.state = "firing"
-        row.fired_at = max(as_utc(unit.fired_at) for unit in firing)
+        row.fired_at = fired_at
         row.last_notified_at = max(notified) if notified else None
         row.resolved_at = None
     for key, row in states.items():
@@ -432,9 +469,13 @@ async def _evaluate_shared(
         vcenter_name = names.get(target.members[0].vcenter_id)
         if target.scope is not None:
             label = _resource_label(target, relations)
+            notified_hosts = {
+                parsed[1] for unit in assigned[key] if unit.context_key in done
+                if (parsed := parse_event_pattern_context_key(unit.context_key)) is not None
+            }
             details = _shared_details(
                 target, label, vcenter_name, entities, relations, stale_after,
-                deps.settings.alert_event_eval_lookback_hours,
+                deps.settings.alert_event_eval_lookback_hours, notified_hosts,
             )
             deps.queue_notify(rule, state, {"details": details, "resource_label": label})
             continue

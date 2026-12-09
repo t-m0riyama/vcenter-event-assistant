@@ -126,20 +126,15 @@ async def with_resource_label(session: AsyncSession, pending: PendingAlertNotifi
 
     評価が台数つきの表記を渡したとき（``extra_context`` にあるとき）と、共通の対象の鍵でないとき
     （ホストの鍵・ほかの種別）は何もしない。後者は ``extra_context`` も保存する内容も今までと同じになる。
-    渡されなかったとき（手動の解消など）は、同じルールと鍵の最後の通知の表記（台数つき）を使い、それも無ければ
-    名前を引いた表記（台数なし）にする。
+    渡されなかったとき（手動の解消など）は、同じルールと鍵の行の今の表記（今のメンバーの台数）を使い、それも
+    無ければ名前を引いた表記（台数なし）にする。最後の通知の表記は、台数が古いことがあるので使わない。
     """
     if "resource_label" in pending.extra_context or not _is_scope_key(pending):
         return pending
     label = await session.scalar(
-        select(AlertHistory.resource_label)
-        .where(
-            AlertHistory.rule_id == pending.rule_id,
-            AlertHistory.context_key == pending.context_key,
-            AlertHistory.resource_label.is_not(None),
+        select(AlertState.resource_label).where(
+            AlertState.rule_id == pending.rule_id, AlertState.context_key == pending.context_key,
         )
-        .order_by(AlertHistory.id.desc())
-        .limit(1)
     )
     if label is None:
         parsed = parse_event_pattern_context_key(pending.context_key)

@@ -228,21 +228,36 @@ async def _world(settings, **config) -> World:
         )
         session.add_all([vc, rule])
         await session.flush()
-        since = now - timedelta(days=1)
-        session.add(InventorySyncState(vcenter_id=vc.id, first_success_at=since))
-        session.add_all(InventorySyncRun(vcenter_id=vc.id, observed_at=now - timedelta(minutes=m)) for m in range(0, 70, 10))
-        for moid, name in (("domain-c1", "cl-01"), ("domain-c2", "cl-02")):
-            session.add(InventoryObject(
-                vcenter_id=vc.id, moid=moid, entity_type="ClusterComputeResource", name=name, first_seen_at=since,
-            ))
-        for cluster, hosts in (("domain-c1", _CL1), ("domain-c2", _CL2)):
-            session.add_all(
-                InventoryRelation(
-                    vcenter_id=vc.id, kind="host_cluster", child_moid=host, parent_moid=cluster, valid_from=since,
-                )
-                for host in hosts
-            )
+        _add_inventory(session, vc.id, now)
         return World(settings, vc.id, rule.id, now)
+
+
+def _add_inventory(session, vid, now: datetime) -> None:
+    """クラスタ cl-01（12 台）・cl-02（3 台）の所属と、関係の観測の記録。"""
+    since = now - timedelta(days=1)
+    session.add(InventorySyncState(vcenter_id=vid, first_success_at=since))
+    session.add_all(InventorySyncRun(vcenter_id=vid, observed_at=now - timedelta(minutes=m)) for m in range(0, 70, 10))
+    for moid, name in (("domain-c1", "cl-01"), ("domain-c2", "cl-02")):
+        session.add(InventoryObject(
+            vcenter_id=vid, moid=moid, entity_type="ClusterComputeResource", name=name, first_seen_at=since,
+        ))
+    for cluster, hosts in (("domain-c1", _CL1), ("domain-c2", _CL2)):
+        session.add_all(
+            InventoryRelation(
+                vcenter_id=vid, kind="host_cluster", child_moid=host, parent_moid=cluster, valid_from=since,
+            )
+            for host in hosts
+        )
+
+
+async def _add_vcenter(world: World):
+    """同じ moid のホストとクラスタを持つ 2 つ目の vCenter。"""
+    async with session_scope(settings=world.settings) as session:
+        vc = VCenter(name="vc-group-2", host="vc-group-2", username="u", password="p")
+        session.add(vc)
+        await session.flush()
+        _add_inventory(session, vc.id, world.now)
+        return vc.id
 
 
 async def _compare(settings, **config) -> tuple[World, int]:
@@ -286,6 +301,109 @@ async def test_shared_rule_sends_one_notification_for_a_cluster_with_the_host_co
     assert await world.units() == {f"{h}:pdl": ("firing", "@cluster/domain-c1:pdl") for h in _CL1}
     # 同じ検知では、評価をやり直しても送らない。
     assert await world.evaluate() == 0
+
+
+@pytest.mark.asyncio
+async def test_hosts_notified_in_the_evaluation_come_first_in_the_host_list(settings) -> None:
+    """11 台目以降に並ぶ新しいホストも、そのホストのための通知の本文に名前が出る（レビューの指摘 1）。"""
+    world, host_rule = await _compare(settings)
+    for host in _CL1[:11]:
+        await world.pdl(host, 6)
+    assert await _step(world, host_rule) == (11, 1)
+    # クールダウン中に 11 台の検知が伸び（吸収）、それより古い時刻の検知で host-111 が加わる。
+    for host in _CL1[:11]:
+        await world.pdl(host, 1)
+    await world.pdl("host-111", 3)
+    assert await _step(world, host_rule) == (1, 1)
+    body = (await world.sends())[-1][4]
+    # 通知と判定したホストを先に並べ、残りで 10 台まで埋める。
+    assert "ホスト: esx-111 (host-111)、" in body
+    assert "ほか 2 台" in body and body.count("(host-1") == 10
+
+
+@pytest.mark.asyncio
+async def test_hosts_notified_beyond_the_limit_are_counted_in_the_rest(settings) -> None:
+    """通知と判定したホストが 10 台を超えるときは、超えた分を「ほか n 台」に含める。"""
+    world = await _world(settings, grouping="shared")
+    for host in _CL1[:2]:
+        await world.pdl(host, 9)
+    assert await world.evaluate() == 1
+    # 通知済みの 2 台はクールダウン中に検知が伸び（吸収）、新しい 10 台より新しい時刻になる。
+    for host in _CL1[:2]:
+        await world.pdl(host, 7)
+    for host in _CL1[2:]:
+        await world.pdl(host, 8)
+    assert await world.evaluate() == 1
+    body = (await world.sends())[-1][4]
+    # 通知した 10 台（host-102〜host-111 は新しい単位）が先に並び、通知済みの 2 台は「ほか 2 台」に入る。
+    assert all(f"({host})" in body for host in _CL1[2:]) and "(host-100)" not in body and "(host-101)" not in body
+    assert "ほか 2 台" in body
+
+
+@pytest.mark.asyncio
+async def test_cluster_body_counts_host_local_devices(settings, monkeypatch) -> None:
+    """クラスタのまとまりの本文では、ホストで修飾される（共通でない）デバイスを件数にまとめる（レビューの指摘 4）。"""
+    world = await _world(settings, grouping="shared")
+    for host in _CL1[:3]:
+        await world.pdl(host, 5)
+    # ローカルと分かった naa のデバイス（共通でない）も件数に入る。
+    real = grouping.shared_device_id
+    monkeypatch.setattr(grouping, "shared_device_id", lambda d: None if real(d) == _SHARED else real(d))
+    await world.pdl("host-103", 4, _SHARED)
+    assert await world.evaluate() == 1
+    body = (await world.sends())[-1][4]
+    assert "範囲内で検知したデバイス: ローカルのデバイス 4 件" in body
+    assert _LOCAL not in body and _SHARED not in body
+
+
+@pytest.mark.asyncio
+async def test_firing_row_fired_at_does_not_go_back_when_a_unit_leaves(settings) -> None:
+    """行の fired_at は、発火中のあいだ減らさない（概要の並び順が戻らない。レビューの指摘 7）。"""
+    world = await _world(settings, grouping="shared")
+    for host, minutes in (("host-100", 8), ("host-101", 7), ("host-102", 2)):
+        await world.pdl(host, minutes)
+    assert await world.evaluate() == 1
+    key = world.key("@cluster/domain-c1")
+
+    async def fired_at() -> datetime:
+        async with session_scope(settings=settings) as session:
+            row = (await session.scalars(select(AlertState).where(AlertState.context_key == key))).one()
+            return as_utc(row.fired_at)
+
+    first = await fired_at()
+    assert first == world.at(2)
+    await world.drop_events("host-102")
+    assert await world.evaluate() == 0
+    assert await world.states() == {"@cluster/domain-c1:pdl": "firing"}
+    assert await fired_at() == first
+
+
+@pytest.mark.asyncio
+async def test_row_limit_keeps_states_like_host_rules(settings, monkeypatch) -> None:
+    """行の上限で打ち切ったパターンは、host のルールと同じく状態を変えない。戻れば同じ評価で通知する。"""
+    from vcenter_event_assistant.services.event_patterns import query
+
+    world, host_rule = await _compare(settings, pattern_ids=_PATTERNS)
+    for host in ("host-100", "host-101"):
+        await world.pdl(host, 5)
+    await world.apd("host-201", 9, 5)
+    assert await _step(world, host_rule) == (3, 2)
+
+    async def unit_states() -> dict[str, str]:
+        return {k: s for k, (s, _) in (await world.units()).items()}
+
+    monkeypatch.setattr(query, "PATTERN_ROW_LIMIT", 2)
+    await world.pdl("host-102", 1)
+    await world.drop_events("host-201")
+    assert await _step(world, host_rule) == (0, 0)
+    units = await unit_states()
+    assert units == await world.states(host_rule)
+    # PDL は打ち切ったので発火中のまま、評価できた APD は範囲に無いので解消。
+    assert units == {"host-100:pdl": "firing", "host-101:pdl": "firing", "host-201:apd-repeated": "resolved"}
+    assert (await world.states())["@cluster/domain-c1:pdl"] == "firing"
+    monkeypatch.undo()
+    assert await _step(world, host_rule) == (1, 1)
+    assert await unit_states() == await world.states(host_rule)
 
 
 @pytest.mark.asyncio
@@ -902,9 +1020,11 @@ _PATTERNS = ["pdl", "apd-repeated"]
 
 
 class _Scenario:
-    def __init__(self, world: World, host_rule: int, seed: int) -> None:
+    def __init__(self, world: World, host_rule: int, seed: int, vid2) -> None:
         self.world = world
         self.host_rule = host_rule
+        self.vid2 = vid2
+        self.patterns = list(_PATTERNS)
         self.rng = random.Random(seed)
         self.seed = seed
         self.mode = "shared"
@@ -919,39 +1039,74 @@ class _Scenario:
         steps = "\n".join(f"  {i}: {step}" for i, step in enumerate(self.log))
         raise AssertionError(f"seed={self.seed}: {message}\n{steps}\n{self.snapshot}")
 
-    async def add_event(self, host: str, minutes_ago: float, event_type: str, message: str) -> None:
+    async def add_event(self, host: str, minutes_ago: float, event_type: str, message: str, vid=None) -> None:
+        vid = vid or self.world.vid
         async with session_scope(settings=self.world.settings) as session:
             session.add(EventRecord(
-                vcenter_id=self.world.vid, vmware_key=next(_keys),
+                vcenter_id=vid, vmware_key=next(_keys),
                 occurred_at=datetime.now(timezone.utc) - timedelta(minutes=minutes_ago),
                 event_type=event_type, message=message,
                 entities=[EventEntity(
-                    vcenter_id=self.world.vid, role="host", position=0, is_primary=True,
+                    vcenter_id=vid, role="host", position=0, is_primary=True,
                     entity_moid=host, entity_name=f"esx-{host[5:]}", entity_type="HostSystem",
                 )],
             ))
 
-    async def pdl(self, host: str, device: str, ago: float) -> None:
-        await self.add_event(host, ago, _PDL, f"Device {device} has been removed or is permanently inaccessible.")
+    async def pdl(self, host: str, device: str, ago: float, vid=None) -> None:
+        await self.add_event(
+            host, ago, _PDL, f"Device {device} has been removed or is permanently inaccessible.", vid,
+        )
+
+    def pick_vcenter(self):
+        """多くは 1 つ目の vCenter、ときどき同じ moid のホストを持つ 2 つ目の vCenter。"""
+        if self.rng.random() < 0.25:
+            self.sent["vc2"] += 1
+            return self.vid2, " (vc2)"
+        return self.world.vid, ""
 
     async def step(self, monkeypatch) -> None:
         rng = self.rng
         op = rng.choices(
-            ["pdl", "burst", "apd", "advance_short", "advance_long", "advance_out", "drop", "drop_old", "resolve",
-             "classify", "switch"],
-            weights=[24, 10, 8, 12, 10, 3, 5, 4, 7, 4, 4],
+            ["pdl", "burst", "flood", "apd", "advance_short", "advance_long", "advance_out", "drop", "drop_old",
+             "resolve", "classify", "switch", "patterns", "move"],
+            weights=[24, 10, 4, 8, 12, 10, 3, 5, 4, 7, 4, 4, 3, 3],
         )[0]
         if op == "burst":
             # 同じ頃に複数のホストで同じデバイスの PDL（同じ評価で複数の単位が通知され、束ねる場面）。
             hosts = sorted(rng.sample(_RANDOM_HOSTS, rng.randint(2, 4)))
             device, ago = rng.choice(_RANDOM_DEVICES), rng.choice([0, 1, 3])
-            self.log.append(f"pdl {hosts} {device} {ago}m")
+            vid, where = self.pick_vcenter()
+            self.log.append(f"pdl {hosts} {device} {ago}m{where}")
             for host in hosts:
+                await self.pdl(host, device, ago, vid)
+        elif op == "flood":
+            # 11 台以上のまとまり（本文のホストの一覧が 10 台で打ち切られる場面）。時刻はホストごとにずらす。
+            hosts = sorted(rng.sample(_CL1, rng.randint(11, 12)))
+            device = rng.choice([_LOCAL, _SHARED])
+            times = {host: rng.choice([0, 1, 3, 6]) for host in hosts}
+            self.log.append(f"flood {device} {times}")
+            self.sent["flood"] += 1
+            for host, ago in times.items():
                 await self.pdl(host, device, ago)
         elif op == "pdl":
             host, device, ago = rng.choice(_RANDOM_HOSTS), rng.choice(_RANDOM_DEVICES), rng.choice([0, 1, 3, 6])
-            self.log.append(f"pdl {host} {device} {ago}m")
-            await self.pdl(host, device, ago)
+            vid, where = self.pick_vcenter()
+            self.log.append(f"pdl {host} {device} {ago}m{where}")
+            await self.pdl(host, device, ago, vid)
+        elif op == "patterns":
+            # 両方のルールの pattern_ids を同じに変える（外したパターンの状態は、どちらも通知せずに解消する）。
+            self.patterns = rng.choice([["pdl"], ["apd-repeated"], list(_PATTERNS)])
+            await self.world.configure(grouping=self.mode, pattern_ids=self.patterns)
+            await self.world.configure(rule_id=self.host_rule, pattern_ids=self.patterns)
+            self.sent["patterns"] += 1
+            self.log.append(f"pattern_ids {self.patterns}")
+        elif op == "move":
+            # インベントリの移動: ホストが別のクラスタの所属になる（両方の vCenter で）。
+            host = rng.choice(_RANDOM_HOSTS)
+            cluster = rng.choice(["domain-c1", "domain-c2"])
+            self.sent["move"] += 1
+            self.log.append(f"move {host} to {cluster}")
+            await self.world.move_hosts(cluster, host)
         elif op == "apd":
             host, ago = rng.choice(_RANDOM_HOSTS), rng.choice([1, 4])
             device = rng.choice([_SHARED, _SHARED_2, None])
@@ -991,7 +1146,7 @@ class _Scenario:
                 self.log.append("classify naa.…01 as local")
         else:
             self.mode = "host" if self.mode == "shared" else "shared"
-            await self.world.configure(grouping=self.mode, pattern_ids=_PATTERNS)
+            await self.world.configure(grouping=self.mode, pattern_ids=self.patterns)
             self.sent["switch"] += 1
             self.log.append(f"switch the rule to {self.mode}")
         await self.evaluate()
@@ -1128,10 +1283,14 @@ class _Scenario:
             expected = {units[u][1] for u in shared_notified}
             if sorted(sent_keys) != sorted(expected):
                 self.fail(f"E1: shared sent {sent_keys}, expected one per key {sorted(expected)}")
+            # 通知と判定したホストは本文の一覧に出る（一覧は 10 台までで、通知と判定したホストを先に並べる）。
+            by_send: defaultdict[str, list[str]] = defaultdict(list)
             for unit in shared_notified:
-                moid = parse_event_pattern_context_key(unit)[1]  # type: ignore[index]
-                if f"({moid})" not in bodies[units[unit][1]]:
-                    self.fail(f"E1: {moid} is not in the body of {units[unit][1]}")
+                by_send[units[unit][1]].append(parse_event_pattern_context_key(unit)[1])  # type: ignore[index]
+            for key, moids in by_send.items():
+                shown = [moid for moid in moids if f"({moid})" in bodies[key]]
+                if len(shown) < min(len(moids), 10):
+                    self.fail(f"E1: only {sorted(shown)} of {sorted(moids)} are in the body of {key}")
         elif sorted(sent_keys) != sorted(host_notified):
             self.fail(f"E1: shared (as host) sent {sent_keys}")
         # E2
@@ -1182,6 +1341,10 @@ async def _reset_scenario(world: World) -> None:
         await session.execute(delete(AlertEventPatternUnit))
         await session.execute(delete(EventEntity))
         await session.execute(delete(EventRecord))
+        for cluster, hosts in (("domain-c1", _CL1), ("domain-c2", _CL2)):
+            await session.execute(
+                update(InventoryRelation).where(InventoryRelation.child_moid.in_(hosts)).values(parent_moid=cluster)
+            )
     await world.configure(grouping="shared", pattern_ids=_PATTERNS)
 
 
@@ -1191,12 +1354,14 @@ async def test_random_scenarios_keep_e1_to_e5(settings, monkeypatch) -> None:
         pytest.skip("乱数の筋書きは SQLite だけで流す（規則は方言に依らない）")
     world = await _world(settings, grouping="shared", pattern_ids=_PATTERNS)
     host_rule = await world.add_rule(pattern_ids=_PATTERNS)
+    vid2 = await _add_vcenter(world)
     count = int(os.environ.get("VEA_GROUPING_SCENARIOS", "300"))
     first = int(os.environ.get("VEA_GROUPING_SEED", "0"))
     totals: defaultdict[str, int] = defaultdict(int)
     for seed in range(first, first + count):
         await _reset_scenario(world)
-        scenario = _Scenario(world, host_rule, seed)
+        await world.configure(rule_id=host_rule, pattern_ids=_PATTERNS)
+        scenario = _Scenario(world, host_rule, seed, vid2)
         with monkeypatch.context() as patch:
             for _ in range(scenario.rng.randint(4, 14)):
                 await scenario.step(patch)
@@ -1206,4 +1371,6 @@ async def test_random_scenarios_keep_e1_to_e5(settings, monkeypatch) -> None:
     # 筋書きが空回りしていない（まとまりの鍵の通知・手動の解消・ルールの切り替えが、十分に起きている）。
     assert totals["scope"] >= count // 3 and totals["resolve"] >= count // 5, dict(totals)
     assert totals["switch"] >= count // 5, dict(totals)
+    # 足した筋書き（2 つ目の vCenter・11 台以上・pattern_ids の変更・インベントリの移動）も起きている。
+    assert min(totals["vc2"], totals["flood"], totals["patterns"], totals["move"]) >= count // 10, dict(totals)
     assert totals["shared"] < totals["host"] * 0.9, dict(totals)
