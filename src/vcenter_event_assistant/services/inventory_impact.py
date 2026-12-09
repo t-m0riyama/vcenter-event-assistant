@@ -2,10 +2,10 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
-from sqlalchemy import Select, case, false, func, literal, or_, select, text, union_all
+from sqlalchemy import ColumnElement, Select, case, false, func, literal, or_, select, text, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.api.schemas.inventory import (
@@ -206,6 +206,15 @@ def vm_host_intervals(
     )
 
 
+def name_order(
+    session: AsyncSession, name: ColumnElement[str], moid: ColumnElement[str]
+) -> tuple[ColumnElement[Any], ...]:
+    """名前の順の並べ方。DB の既定の照合順序によらず、同じ名前順で上限を適用する（PDL の照会でも使う）。"""
+    collation = "C" if session.get_bind().dialect.name == "postgresql" else "BINARY"
+    sort_name = name.collate(collation)
+    return func.lower(sort_name), sort_name, moid.collate(collation)
+
+
 async def _read_group(
     session: AsyncSession, vcenter_id: UUID, moid: str, at: datetime, path: GroupPath
 ) -> InventoryImpactGroup:
@@ -217,9 +226,6 @@ async def _read_group(
     endpoints = related.distinct().subquery()
     endpoint_moid = endpoints.c[0]
     name = func.coalesce(func.nullif(InventoryObject.name, ""), endpoint_moid)
-    # DB の既定の照合順序によらず、同じ名前順で上限を適用する。
-    collation = "C" if session.get_bind().dialect.name == "postgresql" else "BINARY"
-    sort_name = name.collate(collation)
     rows = (
         await session.execute(
             select(
@@ -235,9 +241,7 @@ async def _read_group(
                 (InventoryObject.vcenter_id == vcenter_id)
                 & (InventoryObject.moid == endpoint_moid),
             )
-            .order_by(
-                func.lower(sort_name), sort_name, endpoint_moid.collate(collation)
-            )
+            .order_by(*name_order(session, name, endpoint_moid))
             .limit(_LIMIT)
         )
     ).all()
@@ -321,6 +325,42 @@ async def _read_changes(
     )
 
 
+def relations_recorded_since(
+    first_success: datetime | None, settings: Settings, now: datetime
+) -> datetime | None:
+    """関係の記録の始まり。同期の最初の成功と、イベントの保持期間の始まりの遅いほう。
+
+    関係の閉じた行はイベントの保持期間で消えるため、その前の時点の関係は分からない。PDL の照会の
+    ``vm_status`` も同じ規則で決める。
+    """
+    if first_success is None:
+        return None
+    return max(as_utc(first_success), now - timedelta(days=settings.event_retention_days))
+
+
+def relations_stale_after(settings: Settings) -> timedelta:
+    """直前の関係の観測からこの幅を超えた時点は ``stale``（影響範囲と PDL の照会で共通）。"""
+    return timedelta(seconds=2 * settings.inventory_sync_interval_seconds)
+
+
+async def relations_observed_before(
+    session: AsyncSession, vcenter_id: UUID, at: datetime
+) -> datetime | None:
+    """``at`` 以前の最後の関係の観測の時刻。"""
+    before, _ = await _surrounding_observations(session, vcenter_id, at)
+    return before
+
+
+def related_moids(
+    vcenter_id: UUID,
+    at: datetime,
+    origin: str | Select[tuple[str]],
+    step: RelationStep,
+) -> Select[tuple[str]]:
+    """``at`` の時点で、``origin`` から関係を 1 段たどった moid（PDL の照会でも使う）。"""
+    return _related_moids(vcenter_id, at, origin, step)
+
+
 @dataclass(frozen=True, slots=True)
 class ResolvedTarget:
     """影響範囲と対象の詳細画面の見出しで共通の、対象の解決結果。"""
@@ -369,11 +409,7 @@ async def resolve_inventory_target(
     last_success_at = as_utc(last_success) if last_success is not None else None
     ceiling = max(now, last_success_at or now)
     at = min(at, ceiling) if at is not None else ceiling
-    recorded_since = (
-        max(as_utc(first_success), now - timedelta(days=settings.event_retention_days))
-        if first_success is not None
-        else None
-    )
+    recorded_since = relations_recorded_since(first_success, settings, now)
     obj = await session.scalar(
         select(InventoryObject).where(
             InventoryObject.vcenter_id == vcenter_id, InventoryObject.moid == moid
@@ -390,7 +426,7 @@ async def resolve_inventory_target(
         target=obj,
         at=at,
         prev=prev,
-        stale_after=timedelta(seconds=2 * settings.inventory_sync_interval_seconds),
+        stale_after=relations_stale_after(settings),
     )
     return ResolvedTarget(
         vcenter_name=vcenter_name,

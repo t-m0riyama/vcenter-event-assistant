@@ -26,8 +26,8 @@ PR B の道具は、検証用の実機（vCenter 8.0.3、ホスト 1 台）で�
 | A | 本書（Issue #562 の計画） | 完了（PR #584、決定の記録は PR #597） |
 | B | 実機の確認の道具（読み取り専用。DB には書かない）と、共有のモジュール | 実装と実機の確認が済み（1.5）。PR は未作成 |
 | E1 | ホストごとのマウントの状態（`storage.mount`、2.9）。今の保存の関数で作れる。既定で有効 | 実装済み。PR は未作成（収集の状態の列は `mount_*`、持ち越しは要素ごと。差は PR の説明に書く） |
-| C | データストアと LUN の対応（表 `inventory_datastore_devices`）と NFS の接続先（`storage.nfs`）。既定で有効 | 未着手。B の後 |
-| D | PDL の照会（時点を指定して、デバイスからデータストアと VM をたどる API） | 未着手。C の後 |
+| C | データストアと LUN の対応（表 `inventory_datastore_devices`）と NFS の接続先（`storage.nfs`）。既定で有効 | 実装済み。PR は未作成（E1 のブランチの後。保持の索引は `valid_to`、0 件の持ち越しは `mapping_empty_held`。差は 2.3 の「実装での決定」） |
+| D | PDL の照会（時点を指定して、デバイスからデータストアと VM をたどる API） | 実装済み。PR は未作成（C のブランチの後。API だけで、画面は F。差は 2.4 の「実装での決定」） |
 | G | 影響範囲マップへの LUN（2.7） | 未着手。C の後（D と並べられる） |
 | E2 | LUN とパスの light と full、変化の行の仕組み（2.5）。設定 `storage_paths_enabled` は既定で無効 | 未着手。E1 の後 |
 | E3 | ばたつきと上限（2.5） | 未着手。E2 の後 |
@@ -229,10 +229,25 @@ LUN ごとに、要素（element）を次のように決める。要素は、**�
 
 **保持:** 閉じた行は、`valid_to` が保持期間より前のものを消す。保持期間の既定は 8 章の 11 で決める。ただし、VM までたどれるのは関係の保持期間（既定 7 日）の内だけである（2.4）。
 
+**実装での決定（PR C）:**
+- 保持の削除は `valid_to` で判定するので、索引は `(observed_at)` ではなく `(valid_to)` に置いた。保持期間は設定 `storage_mapping_retention_days`（既定 30、8.1 の 11）で、既存の削除のジョブ（`purge_old_inventory`）が消す。開いた行は時刻では消さない。
+- `valid_from`・`valid_to` は読み始めの時刻（`started_at`）。`observed_at` は、観測に残った行を読むたびに読み始めの時刻へ進める。
+- 区画の番号の付いた `diskName`（`naa.x:1`）は、番号を外して要素にし、件数を警告に残す。既知でない接頭辞もそのまま要素にし、件数を警告に残す。要素が 512 文字を超えたら SHA-256 の先頭 32 文字にする。
+- `cdrom` はデータストアのエクステントには現れない（エクステントはディスク）ので、除外の処理は置いていない。
+- ローカルの形の要素（`host/デバイス`）は、マウントしているホストごとに 1 行。マウントしているホストが無いと要素を作れないので、対応にせず件数を警告に残す。
+- 0 件の持ち越し: 前回の対応があるのに VMFS のデータストアが 0 件（データストアが 0 件を含む）、または前回の `storage.nfs` があるのにデータストアが 0 件の応答は、1 回目は対応も `storage.nfs` もすべて持ち越して警告を残し、2 回続いたら記録する（印は `mapping_empty_held`。E1 の `mount_empty_held` と同じ）。持ち越した回の `mapping_object_count` は前回のまま。
+- `storage.nfs` の対象は、NAS の情報を持つか `summary.type` が `NFS`・`NFS41` のデータストアと、前回 `storage.nfs` を書いたデータストア。値が読めたら記録し、読めたのに NAS でなくなったら行を消し（`cleared`）、それ以外（読めない・`info.nas` が無い）は持ち越す。値が 4,096 バイトを超えたら `remote_path` と `remote_host_names` を省いた要約（`remote_path_omitted: true`）にする。
+- `instance_uuid` が変わったら、開いている対応をすべて閉じ、`storage.nfs` の行だけを消してやり直す（`reset=True`。E1 の `mount_instance_uuid` とは共有しない）。
+- （レビューで追加）閉じる時刻は、時計が戻っても `valid_from` を下限にする（CHECK で保存が失敗し続けないため。`apply_entity_states` の `max(started_at, verified_at)` と同じ考え方）。
+- （レビューで追加）続けて見えた行は `observed_at` を進め、データストアの名前が変わった行だけ `datastore_name` も直す。
+- （レビューで追加）`mpx.` も末尾の `:数字` だけを外す（`mpx.vmhba0:C0:T0:L0` は変わらない。E2 の `canonicalName` と同じ形）。moid の無いマウントは飛ばし、件数を `no_host` に数える。修飾の要る要素をホストが無いために作れなかった VMFS は、届いていても対応を閉じずに持ち越す（`MappingDatastore.incomplete`）。
+- （レビューで追加）vcsim のテストは `tests/services/test_storage_vcsim.py` に、C の対応の読み取りと E1 のマウントの読み取りを 1 本ずつ置いた（vcsim が無い環境と CI では skip）。vcsim のデータストアはローカルの形で、VMFS のエクステントも NFS も無いので、読み取りが通ること・件数・収集の状態だけを確かめる。
+- 600 秒の同期・E1 と共通の部品（専用のスレッドでの読み取り、接続と切断、保存のときのロック、失敗の記録）は `services/storage_jobs.py` に出し、E1 もそれを使うように直した（振る舞いは変えていない）。
+
 ### 2.4 PDL の照会（PR D）
 
 - API: `GET /api/inventory/storage/device-lookup?vcenter_id=…&device_id=…&at=…&host_moid=…`（viewer 以上）。
-  - `device_id`: 検知のデバイス ID（`detection.py:65` の表記のまま）。ローカルのデバイスの要素は `/` を含むため、経路の引数ではなく、問い合わせの引数で受け取る。
+  - `device_id`: 検知のデバイス ID（`detection.py:65` の表記のまま）。検知と同じ形（`device_ids.py` の `DEVICE_ID_PATTERN`。`/` を含まない 128 文字まで）だけを受け付け、合わなければ 422 にする（PR D のレビュー。`/` を含む値を受けると、別のホストの修飾つきの要素に当たるため）。デバイス ID の文字の集合（`.`・`:` を含む）を経路の区切りと混ぜないよう、問い合わせの引数で受け取る。
   - `host_moid`: 検知のホスト。任意。
   - サーバーは、`device_id` を小文字にし、要素の候補を作る。接頭辞で共有かローカルかを決めつけない。2.2 では、接頭辞が `naa.`・`eui.` でも、`VmfsVolume.local` が真ならホストで修飾して保存するためである。
     - `host_moid` があるとき: 修飾なしのデバイス ID と、`{host_moid}/{デバイス ID}` の 2 つを候補にし、保存済みの対応から両方を引く。どちらに当たったかで、共有かローカルかが決まる。
@@ -247,6 +262,19 @@ LUN ごとに、要素（element）を次のように決める。要素は、**�
   - `vms`: その時点で、上のデータストアを使う VM。時点の判定は、影響範囲の `_related_moids`（`services/inventory_impact.py:133`）と同じ条件（`valid_from <= at` かつ `valid_to` が空か `at` より後）で行う。絞る場合は、同じ時点の `vm_host` で、そのホストの VM だけにする。
   - 応答に、「どのホストがこのデバイスを見ているか」は含めない。それは E の後に分かる（2.5）。
 - 対応手順: `services/diagnostics/procedures.py` の PDL の手順（57 行〜）に、この照会の結果を使う手順を足すのは F の作業とする。
+- PR C の実装から引き継ぐこと（PR C のレビュー）:
+  - 検知のデバイス ID からも、保存と同じ規則（`collectors/storage_mapping.py` の `disk_device`）で末尾の区画の番号（`:数字`）を外してから候補を作る。保存の側は番号を外した形で持つ。
+  - 512 文字を超えてハッシュ（SHA-256 の先頭 32 文字）にした要素は、`*/{デバイス ID}` の末尾一致にかからない。実際のデバイス ID は 512 文字よりずっと短いので、起きない見込みである。
+  - 対応の表の `datastore_name` は、LLM に渡すときは匿名化の対象にする（PR D・G で扱う）。今は LLM と調査資料の出力から参照していない（`tests/test_storage_nfs_not_exported.py`）。
+- 実装での決定（PR D）:
+  - 照会は `services/storage_mapping.py` の `lookup_storage_device` に置いた（対応の表を読む既存のモジュール。`tests/test_storage_nfs_not_exported.py` の許可の一覧は変えていない）。照会の結果は LLM と調査資料の出力に渡さない（PR D では匿名化を足さない）。
+  - `at` は必須にした（影響範囲のような「省くと今」の丸めはしない）。`device_id` は `DEVICE_ID_PATTERN` の全体一致（1〜128 文字）、`host_moid` は 1〜256 文字で `/` を含まないもの。合わなければ API は 422、サービスの関数は ValueError（PR D のレビュー）。
+  - （レビューで追加）`datastore_status` に `stale` を足した。`at` が対応のジョブの最後の成功（`datastores_last_success_at`）＋ `STORAGE_MAPPING_INTERVAL_SECONDS` の 2 倍より後なら、`ok`・`unknown_device` のどちらになるはずでも `stale` にし、行があれば返す。`vm_status` も影響範囲と同じ基準（`at` 以前の最後の関係の観測から同期の間隔の 2 倍を超えたら）で `stale` を返す。VM の並びは影響範囲と同じ並べ方（`name_order`）にした。
+  - 候補の要素にも保存と同じ `_fit_element`（512 文字を超えたらハッシュ）を当てる。修飾なしの候補と修飾つきの候補のどちらに当たったかを、データストアごとの `scope`（`shared`・`local`）で返す。
+  - **データストアの記録の始まり（計画からの変更）:** `mapping_first_success_at` だけでなく、対応の保持期間の始まり（今 − `storage_mapping_retention_days`）との遅いほうにした。閉じた対応は保持期間で消えるため、それより前の時点を `unknown_device` と言えない。対応のジョブが一度も成功していない（状態の行が無い・`mapping_first_success_at` が空）ときも `not_recorded`。始まりは `datastores_recorded_since` で返す。
+  - `host_required` の末尾一致の確認も、`at` の時点で開いていた行だけを見る（前にローカルとして記録していただけのデバイスで、ホストを渡しても引けないのに `host_required` を返さないため）。`_`・`%` はエスケープする（`t10.` の ID は `_` を含む）。
+  - VM の記録の始まりは、影響範囲と同じ関数（`services/inventory_impact.py` の `relations_recorded_since`）で決め、`vms_recorded_since` で返す。`vm_status` はデータストアの状態にかかわらず時点で決め、データストアが無ければ VM は空。VM は名前の順に 200 件まで（`total` は切る前の数）。
+  - 2 つの候補が両方当たったときの警告は、vCenter の ID と行の数だけを出す（デバイス ID・名前は出さない）。
 
 ### 2.5 LUN とパスの今の値と変化（PR E）
 
