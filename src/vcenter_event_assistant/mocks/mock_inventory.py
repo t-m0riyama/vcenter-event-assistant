@@ -14,6 +14,10 @@ from vcenter_event_assistant.collectors.inventory_config import (
     ConfigObservation,
     select_vm_details,
 )
+from vcenter_event_assistant.collectors.storage_mapping import (
+    MappingDatastore,
+    StorageMappingRead,
+)
 from vcenter_event_assistant.collectors.storage_mounts import (
     MountDatastore,
     MountHost,
@@ -500,5 +504,55 @@ def mock_storage_mounts(now: datetime, *, vcenter_name: str = "") -> StorageMoun
                 )
             )
         result.datastores[ds] = MountDatastore("NFS" if nfs else "VMFS", True, True, mounts)
+    result.observed_at = utcnow()
+    return result
+
+
+# 模擬の共有の LUN とローカルの LUN（計画書 2.3 の「模擬のモード」）。
+MOCK_SHARED_DEVICE = "naa.600a0b80001234560000000000000001"
+MOCK_LOCAL_DEVICE = "mpx.vmhba0:C0:T0:L0"
+
+
+def mock_storage_mapping(now: datetime, *, vcenter_name: str = "") -> StorageMappingRead:
+    """関係のモックと同じデータストアの、LUN の対応と NFS の接続先（Issue #562 の PR C）。
+
+    1 つ目のデータストア（VMFS）は、共有の LUN 1 つとローカルの LUN 1 つ（ホストごとに修飾した要素）を
+    エクステントに持つ。2 つ目（NFS）は模擬の接続先を持つ。値は時刻で変えない。
+    """
+    started_at = utcnow()
+    screenshot = vcenter_name == SCREENSHOT_VCENTER_NAME
+    hosts = SCREENSHOT_HOSTS if screenshot else _HOSTS
+    datastores = (SCREENSHOT_DATASTORE, _DATASTORES[1]) if screenshot else _DATASTORES
+    (vmfs_moid, vmfs_name), (nfs_moid, nfs_name) = datastores[0], datastores[1]
+    devices = {MOCK_SHARED_DEVICE: MOCK_SHARED_DEVICE}
+    for host, _ in hosts:
+        devices[f"{host}/{MOCK_LOCAL_DEVICE.lower()}"] = MOCK_LOCAL_DEVICE
+    result = StorageMappingRead(MOCK_INSTANCE_UUID, started_at, started_at)
+    result.datastores[vmfs_moid] = MappingDatastore(
+        name=vmfs_name,
+        datastore_type="VMFS",
+        accessible=True,
+        readable=True,
+        kind="vmfs",
+        vmfs_present=True,
+        devices=devices,
+    )
+    result.datastores[nfs_moid] = MappingDatastore(
+        name=nfs_name,
+        datastore_type="NFS",
+        accessible=True,
+        readable=True,
+        kind="nas",
+        nfs={
+            "type": "NFS",
+            "security_type": None,
+            "protocol_endpoint": False,
+            "remote_host": "nfs-mock.example",
+            "remote_path": "/export/mock",
+            "remote_host_names": None,
+            "remote_host_names_count": 0,
+            "server_key": "nfs-mock.example",
+        },
+    )
     result.observed_at = utcnow()
     return result

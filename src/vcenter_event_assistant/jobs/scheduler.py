@@ -62,6 +62,10 @@ from vcenter_event_assistant.services.inventory import (
     sync_inventory,
 )
 from vcenter_event_assistant.services.log_patterns.backfill import log_pattern_backfill
+from vcenter_event_assistant.services.storage_mapping import (
+    storage_mapping_enabled,
+    sync_storage_mapping,
+)
 from vcenter_event_assistant.services.storage_mounts import (
     storage_mount_enabled,
     sync_storage_mounts,
@@ -445,6 +449,17 @@ def setup_scheduler(app: "FastAPI", settings: Settings, *, registry=None) -> Asy
             "interval",
             seconds=interval,
             id="storage_mount_sync",
+            kwargs={"settings": settings},
+            **_job_options_for_interval(interval),
+        )
+    # データストアと LUN の対応・NFS の接続先（Issue #562 の PR C）。マウントのジョブとも別のジョブ。
+    if storage_mapping_enabled(settings):
+        interval = settings.storage_mapping_interval_seconds
+        scheduler.add_job(
+            sync_storage_mapping,
+            "interval",
+            seconds=interval,
+            id="storage_mapping_sync",
             kwargs={"settings": settings},
             **_job_options_for_interval(interval),
         )

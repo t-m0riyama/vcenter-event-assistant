@@ -40,6 +40,7 @@
 - `poll_perf`（メトリクス収集）
 - `inventory_sync`（インベントリの関係を収集。`INVENTORY_SYNC_ENABLED=true` のときに登録）
 - `storage_mount_sync`（ホストごとのデータストアのマウントの状態を記録、既定 300 秒ごと。`INVENTORY_SYNC_ENABLED=true` かつ `STORAGE_MOUNT_ENABLED=true` のときに登録。[マウントの状態の記録](#ホストごとのデータストアのマウントの状態の記録)）
+- `storage_mapping_sync`（データストアと LUN の対応と NFS の接続先を記録、既定 3600 秒ごと。`INVENTORY_SYNC_ENABLED=true` かつ `STORAGE_MAPPING_ENABLED=true` のときに登録。[対応の記録](#データストアと-lun-の対応と-nfs-の接続先の記録)）
 - `evaluate_alerts`（アラート評価）
 - `log_pattern_backfill`（ログの型の埋め戻しと追いつき、5 分ごと。1 回で最大 50,000 行）
 - `purge_metrics`（古いログ・型の台帳など、保持期限を超えたデータの削除。既定は 6 時間ごと）
@@ -528,6 +529,47 @@ vCenter を順に収集するため、1 回のジョブの読み取り待ち時�
         if vcenter is None:
             raise SystemExit("登録された vCenter が見つかりません。")
         print(await sync_storage_mounts_once(settings, vcenter))
+
+    asyncio.run(main())
+    PY
+    ```
+
+#### データストアと LUN の対応と NFS の接続先の記録
+
+データストア（VMFS）とエクステントのデバイス（LUN）の対応を履歴つきで記録し、NFS のデータストアの接続先を状態として記録する（Issue #562 の PR C。[計画書の 2.3・2.9](../plans/2026-12-08-storage-paths.md)）。対応は新しい表 `inventory_datastore_devices`（開いた時刻 `valid_from` と閉じた時刻 `valid_to`）に、NFS の接続先は状態の表に、キー `storage.nfs`（`moid` はデータストア、要素なし）で入る。収集の状態は `inventory_storage_sync_states` の `mapping_*` の列に入る。PDL のときにデバイスからデータストアをたどる照会（計画書の PR D）の土台で、対応そのものを返す API はまだ無い。
+
+- **設定。** `STORAGE_MAPPING_ENABLED`（既定 `true`）で切り替え、`STORAGE_MAPPING_INTERVAL_SECONDS`（既定 3600、最小 300）で間隔を、`STORAGE_MAPPING_RETENTION_DAYS`（既定 30、最小 1）で閉じた対応を残す日数を変える。動作には `SCHEDULER_ENABLED` と `INVENTORY_SYNC_ENABLED` も必要（マウントの状態の `STORAGE_MOUNT_ENABLED` とは独立）。無効にしている間は読み取りも保存もせず、記録をそのまま残す。
+- **ジョブ。** `storage_mapping_sync`（600 秒の同期ともマウントのジョブとも別のジョブ）。読み取りはジョブ専用のスレッドで、vCenter ごとのロックを持たずに行い、保存のトランザクションのときだけロックを取る。マウントのジョブと同じ時刻に走っても、接続と読み取りは別々なので互いを待たない。vCenter ごとに、1 時間（間隔）に 1 組のログインとログアウトが増える。読み取りの上限と HTTP のタイムアウトは `min(INVENTORY_SYNC_TIMEOUT_SECONDS, STORAGE_MAPPING_INTERVAL_SECONDS)`。時間切れ・前の回が実行中・アプリの停止の扱いはマウントのジョブと同じ。
+- **読むもの。** データストアの `name`・`summary.type`・`summary.accessible`・`info`・`host` を、1 つの `RetrievePropertiesEx` で読む。VMFS は `info.vmfs.extent[].diskName` と `info.vmfs.local` から対応を、NFS は `info.nas` から接続先を作る。vVol・vSAN などは対象にしない。
+- **NFS の接続先を保存する。** `storage.nfs` の値には、NFS のサーバーの名前（`remote_host`。NFS 4.1 は複数の名前 `remote_host_names` も）とエクスポートのパス（`remote_path`）をそのまま入れる（計画書 8.3 の N3）。ほかに `type`・`security_type`・`protocol_endpoint`・同じサーバーをまとめる鍵 `server_key` を入れる。NFS の利用者名（`userName`）は保存しない。値が 4,096 バイトを超えたら、パスと複数の名前を省いた要約にする。接続先は viewer 以上の `GET /api/inventory/entity-states`・`GET /api/inventory/entity-state-changes` に `key=storage.nfs` を付けて読める（`key` を省くと返さない）。チャット・ダイジェスト（LLM）と調査資料の出力には渡さない。
+- **持ち越しと閉じ方。** 対応は、観測に無くなった対応だけを閉じる。読めなかったデータストア（パスが missingSet に入った）、届かないデータストア（`summary.accessible` が偽）、`info.vmfs` の無い VMFS は、対応を閉じずに持ち越し、警告（「対応を読めなかったか届かないデータストアが N 件あり、前回の対応を引き継ぎました。」）を残す。APD や PDL の最中に対応が閉じると、その時点の照会ができなくなるためである。データストアが vCenter から消えたら、その対応を閉じ、`storage.nfs` の行を消す。前回の対応があるのに VMFS が 0 件（データストアが 0 件を含む）、または前回の接続先があるのにデータストアが 0 件の応答（権限の欠けなど）は、1 回目はすべて持ち越して警告を残し、2 回続いたら記録する。vCenter の `instanceUuid` が変わったら、開いている対応をすべて閉じ、`storage.nfs` の行を消してやり直す。
+- **警告に残すもの。** 形の違うデバイス ID（区画の番号つき・既知でない接頭辞）の件数、空のデバイス ID の件数、マウントしているホストが無く要素を作れないエクステントの件数、接続先を読めなかった NFS の件数。
+- **失敗の記録。** `mapping_last_failure_at`・`mapping_last_error` だけに残り、文言は例外の型の名前と定型句だけ。収集の状態は `GET /api/inventory/status` の `mapping_enabled`・`mapping_interval_seconds` と、vCenter ごとの `mapping_*` で確認できる。`mapping_object_count` は開いている対応の行の数。
+- **ログ。** 成功した回は `storage mapping sync vcenter_id=… datastores=… vmfs=… nfs=… carried=… devices=…`（INFO）、失敗した回は `storage mapping sync failed vcenter_id=…: <型の名前>: <定型句>`（WARNING）。データストアの名前・デバイス ID・NFS の接続先は出さない。
+- **権限。** データストアを参照できる読み取り権限（System.View・System.Read）で足り、インベントリの収集と同じ権限で読める。見える範囲は登録したアカウントの権限に従う。
+- **行数の目安。** 共有の LUN はデータストアのエクステント 1 つにつき 1 行、ローカルの形のデバイス（`t10.`・`mpx.` など）はマウントしているホストごとに 1 行。行は対応が変わったときだけ増え、閉じた行は保持期間を過ぎたら定期削除（`purge_metrics`）で消える。
+- **実機での確かめ。** アプリのコードの経路で 1 回だけ読んで保存し、件数だけを出すには、アプリの `.env` があるチェックアウトで次を実行する（保存するので、試験用の DB でない場合は注意する）。出すのは件数と、`storage.nfs` の値の項目の名前だけで、名前・デバイス ID・接続先は出さない。
+
+    ```bash
+    uv run python - '<vCenter 名>' <<'PY'
+    import asyncio, sys
+    from sqlalchemy import select
+    from vcenter_event_assistant.db.models import VCenter
+    from vcenter_event_assistant.db.session import session_scope
+    from vcenter_event_assistant.services.storage_mapping import mapping_summary, sync_storage_mapping_once
+    from vcenter_event_assistant.settings import get_settings
+    from vcenter_event_assistant.settings_binding import bind_settings
+
+    async def main() -> None:
+        settings = get_settings()
+        bind_settings(settings)
+        async with session_scope(settings=settings) as session:
+            vcenter = await session.scalar(select(VCenter).where(VCenter.name == sys.argv[1]))
+        if vcenter is None:
+            raise SystemExit("登録された vCenter が見つかりません。")
+        print(await sync_storage_mapping_once(settings, vcenter))
+        async with session_scope(settings=settings) as session:
+            print(await mapping_summary(session, vcenter.id))
 
     asyncio.run(main())
     PY

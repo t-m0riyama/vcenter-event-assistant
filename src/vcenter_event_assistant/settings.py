@@ -94,6 +94,12 @@ class DatabaseSettingsMixin(BaseModel):
     # 600 秒の同期とは別のジョブで、inventory_sync_enabled が無効なら動かない。
     storage_mount_enabled: bool = True
     storage_mount_interval_seconds: int = Field(default=300, ge=60)
+    # データストアと LUN の対応・NFS の接続先（storage.nfs）を記録する（Issue #562 の PR C）。
+    # 600 秒の同期とは別のジョブで、inventory_sync_enabled が無効なら動かない。
+    storage_mapping_enabled: bool = True
+    storage_mapping_interval_seconds: int = Field(default=3600, ge=300)
+    # 閉じた対応の行を残す日数（計画書 8.1 の 11）。
+    storage_mapping_retention_days: int = Field(default=30, ge=1)
     event_rate_max_buckets: int = Field(
         default=5000,
         ge=1,

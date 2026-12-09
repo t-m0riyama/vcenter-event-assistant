@@ -46,6 +46,7 @@ from vcenter_event_assistant.collectors.entity_state import (
 )
 from vcenter_event_assistant.db.models import (
     InventoryConfigDiff,
+    InventoryDatastoreDevice,
     InventoryEntityStateChange,
     InventoryObject,
     InventoryRelation,
@@ -1110,7 +1111,7 @@ async def _sync_enabled_vcenters(settings: Settings) -> None:
 
 
 async def purge_old_inventory(session: AsyncSession, *, settings: Settings) -> None:
-    """保持期間を過ぎた関係、管理対象、観測時刻、構成の差分、状態の変化を削除する。
+    """保持期間を過ぎた関係、管理対象、観測時刻、構成の差分、状態の変化、閉じたデータストアの対応を削除する。
 
     状態の今の値は時刻では消さない（対象・要素が見えなくなったときと vCenter の削除で消える）。
     """
@@ -1130,6 +1131,11 @@ async def purge_old_inventory(session: AsyncSession, *, settings: Settings) -> N
         delete(InventoryConfigDiff).where(
             InventoryConfigDiff.observed_at < config_cutoff
         )
+    )
+    # 閉じたデータストアと LUN の対応（Issue #562 の PR C）。開いた行は時刻では消さない。
+    mapping_cutoff = now - timedelta(days=settings.storage_mapping_retention_days)
+    await session.execute(
+        delete(InventoryDatastoreDevice).where(InventoryDatastoreDevice.valid_to < mapping_cutoff)
     )
     state_cutoff = now - timedelta(days=settings.inventory_state_retention_days)
     await session.execute(
