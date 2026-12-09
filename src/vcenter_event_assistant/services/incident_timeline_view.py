@@ -1285,7 +1285,9 @@ def _index_on(table: Any, *columns: str) -> str:
 _EVENTS_WINDOW_INDEX = _index_on(EventRecord.__table__, "vcenter_id", "occurred_at")
 
 
-def _member_filters(member: _MemberScope, from_utc: datetime, to_utc: datetime) -> list[ColumnElement[bool]]:
+def _member_filters(
+    member: _MemberScope, from_utc: datetime, to_utc: datetime, *extra: ColumnElement[bool],
+) -> list[ColumnElement[bool]]:
     """配下のイベントの条件。外側は events の ``(vcenter_id, occurred_at)`` の窓で抑え、子の表は窓の中のイベントごとに引く。
 
     子の表の索引に時刻が無いので、所属の役割の行を子の表から引く形（UNION ALL・``IN``）にすると、そのクラスタの
@@ -1294,6 +1296,7 @@ def _member_filters(member: _MemberScope, from_utc: datetime, to_utc: datetime) 
     これは結合に引き上げられず、どちらのデータベースでも窓の中のイベントごとに子の表を
     ``uq_event_entities_event_id_role_position``（``event_id, role`` が先頭）で引く。
     主な対象がアラームの対象そのもののイベントは、アラームの対象の問い合わせが primary として拾うので除く。
+    ``extra`` は呼び出し側の列の条件（スコア・種別）。子の表を引く条件より前に置く。
     """
     owner = aliased(EventEntity, name="member_entities")
     probe = (
@@ -1325,6 +1328,7 @@ def _member_filters(member: _MemberScope, from_utc: datetime, to_utc: datetime) 
         and_(EventRecord.entity_type.is_(None), or_(*prefixes)),
     ))
     # 子の表を引く条件は最後に置く（SQLite は書いた順に評価するので、列だけの条件で先に落とす）
+    clauses.extend(extra)
     clauses.append(probe.is_not(None))
     return clauses
 
@@ -1352,7 +1356,7 @@ def _capped_count(vcenter_id: uuid.UUID, from_utc: datetime, to_utc: datetime) -
 def _member_list_stmt(member: _MemberScope, from_utc: datetime, to_utc: datetime, *, min_score: int, limit: int) -> Any:
     return _in_window(
         select(*_member_columns())
-        .where(*_member_filters(member, from_utc, to_utc), EventRecord.notable_score >= min_score)
+        .where(*_member_filters(member, from_utc, to_utc, EventRecord.notable_score >= min_score))
         .order_by(EventRecord.notable_score.desc(), EventRecord.occurred_at, EventRecord.id)
         .limit(limit + 1)
     )
@@ -1361,14 +1365,14 @@ def _member_list_stmt(member: _MemberScope, from_utc: datetime, to_utc: datetime
 def _member_total_stmt(member: _MemberScope, from_utc: datetime, to_utc: datetime, *, min_score: int) -> Any:
     return _in_window(
         select(func.count()).select_from(EventRecord)
-        .where(*_member_filters(member, from_utc, to_utc), EventRecord.notable_score >= min_score)
+        .where(*_member_filters(member, from_utc, to_utc, EventRecord.notable_score >= min_score))
     )
 
 
 def _member_previous_types_stmt(member: _MemberScope, from_utc: datetime, to_utc: datetime, types: Sequence[str]) -> Any:
     return _in_window(
         select(EventRecord.event_type)
-        .where(*_member_filters(member, from_utc, to_utc), EventRecord.event_type.in_(types))
+        .where(*_member_filters(member, from_utc, to_utc, EventRecord.event_type.in_(types)))
         .group_by(EventRecord.event_type)
     )
 
@@ -1377,9 +1381,8 @@ def _member_config_stmt(member: _MemberScope, from_utc: datetime, to_utc: dateti
     return _in_window(
         select(*_member_columns())
         .where(
-            *_member_filters(member, from_utc, to_utc),
             # スコアで絞らない。配下の一覧を上限で切ると、スコアの低い構成変更から落ちるため（一覧にあるものは除く）
-            EventRecord.event_type.in_(sorted(CONFIG_CHANGE_EVENT_TYPES)),
+            *_member_filters(member, from_utc, to_utc, EventRecord.event_type.in_(sorted(CONFIG_CHANGE_EVENT_TYPES))),
         )
         .order_by(EventRecord.occurred_at.desc(), EventRecord.id.desc())
         .limit(CONFIG_CHANGE_MAX_ROWS + 1)
