@@ -64,6 +64,12 @@ export const MAIN_TAB_HELP: Record<MainTabId, TabHelpEntry> = {
     userGuideDoc: 'docs/userguide/incidents.md',
     markerId: 'incidents',
   },
+  entity: {
+    summary:
+      '【対象の詳細】\n1 つの VM・ホスト・データストア・クラスタ・ネットワークについて、名前・種類・vCenter・moid・構成の記録の状態を見る画面です。タブの並びには無く、タイムラインで対象を moid で絞ったときの「対象の詳細を開く」などから開きます。\n- URL（#/entity/<vCenter の ID>/<moid>）を共有すると、同じ対象を開けます。名前が変わっても moid で同じ対象を開きます。\n- 「期間」で直近 1 / 6 / 24 時間を選べます（既定は 24 時間）。「タイムラインで見る」で、同じ vCenter・対象・期間のタイムラインを開きます。\n- 「戻る」で、詳細画面に入る直前の画面に戻ります（URL を直接開いたときは概要）。詳細画面からタブを押したときも、ブラウザの戻るで詳細画面に帰れます。\n- 構成の記録に無い対象は、最新のイベントでの名前を出します。クラスタとネットワークには、メトリクスと現在の状態の記録がありません。\n- アラーム・イベント・メトリクスなどの区画は、順に追加します。',
+    userGuideDoc: 'docs/userguide/entity-detail.md',
+    markerId: 'entity',
+  },
   settings: {
     summary:
       '【設定】\nアプリケーションの動作環境を構成します。\n- 一般: リフレッシュ間隔やタイムゾーンの設定\n- vCenter: 接続先サーバーの管理\n- スコアルール: イベントの重要度判定ロジックの定義\n- プラグイン: コレクタの構成と実行状態の確認',

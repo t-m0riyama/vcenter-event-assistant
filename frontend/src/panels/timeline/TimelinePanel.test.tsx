@@ -3149,6 +3149,31 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     frameHeadings.forEach((heading, index) => expect(heading).toHaveAccessibleName(frameNames[index]))
   })
 
+  it('対象を moid で絞ったときだけ「対象の詳細を開く」を出し、直近の期間なら同じ期間を渡す', async () => {
+    const detailLink = () => within(screen.getByRole('region', { name: '絞った対象の影響範囲と変更' }))
+      .queryByRole('link', { name: '対象の詳細を開く' })
+    // 固定の期間は渡さない（詳細画面の既定の 24h で開く）
+    window.history.replaceState(null, '', FIXED_IMPACT_HASH)
+    setup()
+    const fixed = renderTimeline()
+    await answer(0)
+    expect(detailLink()).toHaveAttribute('href', `#/entity/${VC}/vm-10`)
+    fixed.unmount()
+
+    window.history.replaceState(null, '', `/#/timeline?range=6h&vcenter_id=${VC}&entity_moid=vm%2010`)
+    setup()
+    const rolling = renderTimeline()
+    await answer(0)
+    expect(detailLink()).toHaveAttribute('href', `#/entity/${VC}/vm%2010?range=6h`)
+    rolling.unmount()
+
+    window.history.replaceState(null, '', `/#/timeline?range=1h&vcenter_id=${VC}`)
+    setup()
+    renderTimeline()
+    await answer(0)
+    expect(detailLink()).toBeNull()
+  })
+
   const after = (a: Element, b: Element) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
   const groupHeadings = () => {
     const groups = screen.getAllByRole('heading', { level: 2 })

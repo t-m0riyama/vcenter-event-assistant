@@ -17,6 +17,7 @@
 | [events.md](userguide/events.md) | イベントタブ |
 | [graph.md](userguide/graph.md) | グラフタブ |
 | [timeline.md](userguide/timeline.md) | タイムラインタブ |
+| [entity-detail.md](userguide/entity-detail.md) | 対象の詳細 |
 | [digests.md](userguide/digests.md) | ダイジェスト |
 | [chat.md](userguide/chat.md) | チャット |
 | [alerts.md](userguide/alerts.md) | アラート |
