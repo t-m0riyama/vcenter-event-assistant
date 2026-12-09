@@ -1187,8 +1187,11 @@ async def build_alarm_clues(
             if members is not None:
                 # 配下の構成変更の打ち切りは配下の項目にだけ当てる。アラームの対象の構成変更は切らない（計画書 5.3）
                 cut = members.config_truncated_from
+                # 対象の側の打ち切りも対象の項目にだけ当てる（切れていない配下の古い構成変更を落とさない）
+                own_cut = gathered.config_truncated_from
                 named = [
-                    *gathered.named,
+                    *(e for e in gathered.named
+                      if own_cut is None or e.config_change_kind is None or e.timestamp_utc >= own_cut),
                     *(e for e in members.named
                       if cut is None or e.config_change_kind is None or e.timestamp_utc >= cut),
                 ]
@@ -1221,7 +1224,8 @@ async def build_alarm_clues(
                 clues.member_config_changes_truncated = members.config_truncated_from is not None
             if "event" in requested:
                 cards, counts = await _config_change_cards(
-                    session, named, card_from=gathered.config_truncated_from or ft,
+                    session, named,
+                    card_from=ft if members is not None else gathered.config_truncated_from or ft,
                     config_to=config_to, config_retention_days=settings.inventory_config_retention_days,
                 )
                 clues.config_changes = cards
@@ -1459,9 +1463,8 @@ async def _collect_member_events(
             if int(row.id) not in seen
         ]
         if len(config_rows) > CONFIG_CHANGE_MAX_ROWS:
-            config_truncated_from = (
-                added[-1].timestamp_utc if added else to_utc(config_rows[CONFIG_CHANGE_MAX_ROWS - 1].occurred_at)
-            )
+            # 残した行のいちばん古い時刻。補った行（added）だけから決めると、一覧に既にある古い行まで落とす
+            config_truncated_from = to_utc(config_rows[CONFIG_CHANGE_MAX_ROWS - 1].occurred_at)
     named = await _attach_vcenter_names(session, [*entries, *added])
     return _Members(
         named=named, new_types=new_types, truncated=truncated, total=total, config_truncated_from=config_truncated_from,

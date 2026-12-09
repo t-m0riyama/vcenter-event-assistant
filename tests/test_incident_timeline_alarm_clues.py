@@ -598,6 +598,36 @@ async def test_member_config_changes_are_cut_apart_from_the_target(client: Async
 
 
 @pytest.mark.asyncio
+async def test_target_config_cutoff_does_not_drop_member_config_changes(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """アラームの対象の構成変更を上限で切っても、切れていない配下の古い構成変更は落とさない（PR #635 の Codex の指摘）。"""
+    vid = await _vcenter()
+    interval_id = await _cluster_interval(vid)
+    monkeypatch.setattr(view_module, "CONFIG_CHANGE_MAX_ROWS", 1)
+    await _event(vid, -50, "vim.event.EnteredMaintenanceModeEvent", moid="domain-c1", entity_name="cl01", score=30)
+    await _event(vid, -10, "vim.event.ExitMaintenanceModeEvent", moid="domain-c1", entity_name="cl01", score=30)
+    await _member_event(vid, -40, "vim.event.EnteredMaintenanceModeEvent", moid="host-1", score=30)
+    data = await _post(client, interval_id, min_score=40)
+    assert sorted(c["entity_moid"] for c in data["config_changes"]) == ["domain-c1", "host-1"]
+    assert data["config_changes_total"] == 2
+    assert (data["config_changes_truncated"], data["member_config_changes_truncated"]) == (True, False)
+
+
+@pytest.mark.asyncio
+async def test_member_config_cutoff_is_the_oldest_kept_row(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """配下の構成変更の打ち切りの時刻は、残した行のいちばん古いもの。補った行だけからは決めない（PR #635 の Codex の指摘）。"""
+    vid = await _vcenter()
+    interval_id = await _cluster_interval(vid)
+    monkeypatch.setattr(view_module, "CONFIG_CHANGE_MAX_ROWS", 2)
+    await _member_event(vid, -10, "vim.event.EnteredMaintenanceModeEvent", moid="host-1", score=30)
+    await _member_event(vid, -20, "vim.event.EnteredMaintenanceModeEvent", moid="host-2", score=50)
+    await _member_event(vid, -30, "vim.event.EnteredMaintenanceModeEvent", moid="host-3", score=50)
+    await _member_event(vid, -40, "vim.event.EnteredMaintenanceModeEvent", moid="host-4", score=50)
+    data = await _post(client, interval_id, min_score=40)
+    assert sorted(c["entity_moid"] for c in data["config_changes"]) == ["host-1", "host-2"]
+    assert data["member_config_changes_truncated"] is True
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
 async def test_events_matched_as_the_target_are_not_counted_again_as_members(client: AsyncClient) -> None:
     """関連する対象として拾ったイベントと、moid が無く名前で拾ったイベントは、配下に重ねない。"""
