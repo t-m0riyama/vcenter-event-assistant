@@ -165,6 +165,16 @@ class LightMemory:
             for moid in moids:
                 table.pop(moid, None)
 
+    def copy(self) -> LightMemory:
+        """表ごとの写し（値は変えない型なので、表だけを写す）。"""
+        return LightMemory(*(dict(table) for table in self.tables()))
+
+    def take(self, other: LightMemory) -> None:
+        """``other`` の中身で置き換える（同じ物を持っている呼び出し元にも見えるよう、表を入れ替えずに写す）。"""
+        for mine, theirs in zip(self.tables(), other.tables(), strict=True):
+            mine.clear()
+            mine.update(theirs)
+
 
 _light_memory: dict[UUID, LightMemory] = {}
 # まだ light を読んでいないホストの並びの時刻（どの記録よりも前）。
@@ -913,10 +923,14 @@ async def sync_storage_paths_once(
     """
     read: StoragePathRead | None = None
     at = as_utc(now) if now is not None else utcnow()
-    retries = _retries.setdefault(vcenter.id, {})
+    # プロセスの中の記録は、この回の写しを変え、保存が通ってから写し戻す（PR #645 の指摘）。時期の読み込み・
+    # 読み取り・保存のどこで失敗しても、DB が巻き戻ったのに記録だけが進む（要求を読んだことにする・窓の回数が
+    # 進む・再起動のあとの起こし直しが済んだことになる）ことがない。
+    retries = dict(_retries.get(vcenter.id, {}))
     # プロセスの中の記録が無い（再起動の直後・有効にし直した）回は、保存済みの変化の行から要求を作り直す。
+    # 記録は保存が通った回にだけ作るので、失敗した回の次も作り直す。
     restarted = vcenter.id not in _light_memory
-    memory = _light_memory.setdefault(vcenter.id, LightMemory())
+    memory = _light_memory[vcenter.id].copy() if not restarted else LightMemory()
     planned: dict[str, LightPlan] = {}
     event_hosts: dict[str, datetime] = {}
     try:
@@ -1063,6 +1077,10 @@ async def sync_storage_paths_once(
                 session, vcenter.id, observed, retries=retries, plan=planned.get("plan"), memory=memory
             ),
         )
+        # 保存（commit まで）が通ったので、写しを記録に戻す。
+        _retries.setdefault(vcenter.id, {}).clear()
+        _retries[vcenter.id].update(retries)
+        _light_memory.setdefault(vcenter.id, LightMemory()).take(memory)
     except Exception as exc:
         error = await record_storage_paths_failure(settings, vcenter.id, exc)
         if read is None:

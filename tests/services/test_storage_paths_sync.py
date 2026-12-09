@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 
 import uuid
@@ -1976,3 +1977,99 @@ async def test_local_mismatch_counts_each_host_lun_once(monkeypatch):
     result = await run(monkeypatch, center, fake, T0)
     assert result.local_mismatched_luns == 2
     assert "ホストごとに数えて 2 個" in (await stored(center)).status.paths_last_warning
+
+
+def break_save_after_persist(monkeypatch):
+    """保存（``persist_storage_paths``）を最後まで走らせてから失敗させる（書き込みは巻き戻る。commit の失敗を模す）。"""
+    original = storage_paths.storage_jobs.save_under_lock
+
+    async def save(settings, vcenter_id, persist):
+        async def broken(session):
+            await persist(session)
+            raise RuntimeError("commit failed")
+
+        return await original(settings, vcenter_id, broken)
+
+    monkeypatch.setattr(storage_paths.storage_jobs, "save_under_lock", save)
+    return lambda: monkeypatch.setattr(storage_paths.storage_jobs, "save_under_lock", original)
+
+
+@pytest.mark.parametrize("failure", ["load", "read", "save"])
+async def test_restart_requests_are_rebuilt_when_the_first_run_after_the_restart_fails(monkeypatch, failure):
+    # 再起動のあとの最初の回が失敗したら（時期の読み込み・vCenter の読み取り・保存のどこでも）、
+    # 次の回にもう一度、変化の行から要求を起こし直す（記憶だけが「起こし直した」ことにならない）。
+    monkeypatch.setattr(storage_paths, "REQUESTED_FULLS_PER_RUN", 1)
+    center = await add_center()
+    hosts = ("host-1", "host-2", "host-3")
+    fake = FakeVCenter(hosts)
+    await run(monkeypatch, center, fake, T0)
+    for moid in hosts:
+        flap(fake, moid, "dead")
+    await run(monkeypatch, center, fake, T0 + FIVE)
+    storage_paths._light_memory.clear()
+    load = storage_paths._load_schedule
+
+    async def broken_load(*args, **kwargs):
+        raise RuntimeError("db")
+
+    def broken_read(*args, **kwargs):
+        raise RuntimeError("vcenter")
+
+    if failure == "load":
+        monkeypatch.setattr(storage_paths, "_load_schedule", broken_load)
+        result = await run(monkeypatch, center, fake, T0 + 2 * FIVE)
+        monkeypatch.setattr(storage_paths, "_load_schedule", load)
+    elif failure == "read":
+        monkeypatch.setattr(storage_paths, "read_vcenter_paths", broken_read)
+        result = await storage_paths.sync_storage_paths_once(require_settings(), center, now=T0 + 2 * FIVE)
+    else:
+        restore = break_save_after_persist(monkeypatch)
+        result = await run(monkeypatch, center, fake, T0 + 2 * FIVE)
+        restore()
+    assert result.error
+    await run(monkeypatch, center, fake, T0 + 3 * FIVE)
+    assert fake.due_calls[-1] == ["host-2"]
+    assert set(storage_paths._light_memory[center.id].requests) == {"host-3"}
+
+
+async def test_restart_requests_are_not_rebuilt_after_the_first_successful_run(monkeypatch):
+    # 再起動のあとの最初の回が成功したら、次の回からは変化の行を読み直さない。
+    monkeypatch.setattr(storage_paths, "REQUESTED_FULLS_PER_RUN", 1)
+    center = await add_center()
+    hosts = ("host-1", "host-2", "host-3")
+    fake = FakeVCenter(hosts)
+    await run(monkeypatch, center, fake, T0)
+    for moid in hosts:
+        flap(fake, moid, "dead")
+    await run(monkeypatch, center, fake, T0 + FIVE)
+    storage_paths._light_memory.clear()
+    await run(monkeypatch, center, fake, T0 + 2 * FIVE)
+    assert fake.due_calls[-1] == ["host-2"]
+    storage_paths._light_memory[center.id].requests.clear()
+    await run(monkeypatch, center, fake, T0 + 3 * FIVE)
+    assert fake.due_calls[-1] == []
+
+
+async def test_a_failed_save_does_not_advance_the_light_memory_or_the_retries(monkeypatch):
+    # 保存が失敗して DB が巻き戻ったら、プロセスの中の記録（要求・見送り・窓の回数・再試行）も進めない。
+    # 次の回は、読んだことにならなかった要求と変化を、もう一度読む。
+    center = await add_center()
+    fake = FakeVCenter(("host-1", "host-2"))
+    await run(monkeypatch, center, fake, T0)
+    memory = storage_paths._light_memory[center.id]
+    memory.requests["host-1"] = T0 + timedelta(minutes=1)
+    flap(fake, "host-2", "dead")
+    fake.hosts["host-3"] = PathHost("esx-host-3", "connected", False)
+    fake.luns["host-3"] = [lun()]
+    fake.failed = {"host-3"}
+    before = copy.deepcopy(memory.tables())
+    retries = dict(storage_paths._retries[center.id])
+    restore = break_save_after_persist(monkeypatch)
+    result = await run(monkeypatch, center, fake, T0 + FIVE)
+    restore()
+    assert result.error
+    assert fake.due_calls[-1] == ["host-3", "host-1"] and fake.requested_calls[-1] == ["host-2"]
+    assert memory.tables() == before and storage_paths._retries[center.id] == retries
+    fake.failed = set()
+    await run(monkeypatch, center, fake, T0 + 2 * FIVE)
+    assert sorted(fake.due_calls[-1]) == ["host-1", "host-3"] and fake.requested_calls[-1] == ["host-2"]
