@@ -650,7 +650,9 @@ def _items_csv(result: IncidentTimelineViewResponse, zone: ZoneInfo) -> bytes:
         for item in result.items:
             fields = item.model_dump(exclude={"ref", "timestamp_utc", "end_utc"})
             fields["kind_label"] = _SOURCES[item.kind]
-            fields.update(item.ref.model_dump(exclude={"peak_at_utc"}))
+            # 共通の対象の鍵（Issue #573 の PR F）の scope_kind・scope_value は列に足さない（今の列を変えない）。
+            # 対象は detail の「対象: クラスタ cl01」に出る。
+            fields.update(item.ref.model_dump(exclude={"peak_at_utc", "scope_kind", "scope_value"}))
             for key, value in (
                 ("timestamp", item.timestamp_utc),
                 ("end", item.end_utc),

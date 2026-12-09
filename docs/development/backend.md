@@ -99,7 +99,7 @@
 
 - 通知履歴（`GET /api/alerts/history`）と概要の発火中の行（`GET /api/dashboard/firing-alerts`）: `entity_moid`・`entity_name` は `null`（行のリンクは vCenter と時刻だけで開く）。`scope_kind`（`cluster`・`device`）・`scope_value`（クラスタの moid かデバイス ID）・`scope_name`（「クラスタ cl01」「デバイス naa.xxx」。クラスタの名前は `inventory_objects` から引き、引けなければ moid）を返す。ほかの行では 3 つとも `null`（古いサーバーの応答には無い）。
 - インシデントへの通知の写し: `entity_moid` は `null`、`entity_name` に `scope_name` を写す。`context_key` はそのまま写す。
-- タイムラインのアラート行: `ref.entity_moid` は `null`、`ref.scope_kind`・`ref.scope_value` を入れ、`detail` の対象を「対象: クラスタ cl01」にする。対象の moid で絞ったときは、ホストの鍵に加えて、その moid をクラスタとする鍵（`{vc}:@cluster/{moid}:{pattern}`）も当てる。ホストで絞ったとき、そのホストのクラスタの鍵は当てない。`@` で始まる moid で絞ったときは、障害パターンのアラートを当てない。
+- タイムラインのアラート行: `ref.entity_moid` は `null`、`ref.scope_kind`・`ref.scope_value` を入れ、`detail` の対象を「対象: クラスタ cl01」にする（調査資料の `items.csv` には `scope_*` の列を足さない。対象は `detail` に出る）。対象の moid で絞ったときは、ホストの鍵に加えて、その moid をクラスタとする鍵（`{vc}:@cluster/{moid}:{pattern}`）も当てる。ホストで絞ったとき、そのホストのクラスタの鍵は当てない。`@` で始まる moid で絞ったときは、障害パターンのアラートを当てない。
 - 対応手順の候補: 共通の対象の鍵からはホストを取らない（写しのイベントからだけ取る）。
 - 通知のテンプレート: 変数 `resource_label` を足し、組み込みのテンプレートの件名と `Resource:` に使う。ホストの鍵とほかの種別では `context_key` と同じ値。共通の対象の鍵では、評価が `extra_context` に渡した値（台数つき）を使い、無ければ `scope_name` と同じ表記を引いて `extra_context` に足す。手動の解消の本文は、共通の対象の鍵のときだけ末尾に ` (クラスタ cl01)` の形で表記を添える（ホストの鍵では前の版と同じ文）。
 
