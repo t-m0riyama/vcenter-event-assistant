@@ -331,6 +331,16 @@ def test_job_light_abort_counts_only_the_failed_hosts_as_failures():
     assert set(result.full) == {"host-99", "host-05"} and result.error is None and result.complete
 
 
+def test_job_light_host_absent_from_a_reply_is_skipped_not_failed():
+    # 要求は成功したのに応答に無かったホスト（読み取りの間に消えたなど）は、失敗に数えない。
+    content, _ = pc_content(
+        page(host("host-1"), host("host-2")),
+        light("host-1", ("p", "active")),
+    )
+    result = read_job(content, all_readable, lambda instance, hosts: [], none_requested)
+    assert set(result.light) == {"host-1"} and result.light_failed == set() and result.light_skipped == {"host-2"}
+
+
 def test_job_light_missing_is_a_light_failure():
     content, _ = pc_content(
         page(host("host-1")),
