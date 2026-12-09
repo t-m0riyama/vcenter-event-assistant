@@ -19,6 +19,7 @@ import type { ChatHandoff } from '../../hooks/chatHandoff'
 import type { MetricsFocus } from '../../hooks/metricsReplay'
 import { publishTimelineConditionShare, sharedConditionFromRequest } from '../../hooks/timelineConditionShare'
 import { DEFAULT_TIMELINE_CONDITIONS, type TimelineConditions } from '../../routing/timelineHash'
+import { entityDetailHash, entityRangeOf } from '../../routing/entityHash'
 import { useTimelineSnapshots } from '../../hooks/useTimelineSnapshots'
 import { useTimelineViewController } from '../../hooks/useTimelineViewController'
 import { useIntervalWhenEnabled } from '../../hooks/useIntervalWhenEnabled'
@@ -1428,6 +1429,9 @@ export function TimelinePanel({
       {showImpact ? (
         <>
           <p className="hint">指定した対象（moid）に関係する構成要素、構成の差分、構成変更などを確かめられます。</p>
+          <p className="hint timeline-target-sections__detail">
+            <a href={entityDetailHash({ vcenterId, moid: entityMoid, range: entityRangeOf(c.conditions.range) })}>対象の詳細を開く</a>
+          </p>
           {c.savedView && <p className="hint">影響範囲・負荷の高い VM・構成の差分は、現在取得できる記録を参照しています。</p>}
           <TimelineImpactSection
             vcenterId={vcenterId}

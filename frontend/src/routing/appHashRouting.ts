@@ -1,4 +1,4 @@
-import type { MainTabId } from '../components/main-tab-icons'
+import type { MainTabId, TabRowId } from '../components/main-tab-icons'
 import type { SettingsSubTabId } from '../components/settings-subtab-icons'
 
 export const MAIN_TAB_IDS: readonly MainTabId[] = [
@@ -12,7 +12,13 @@ export const MAIN_TAB_IDS: readonly MainTabId[] = [
   'digests',
   'chat',
   'settings',
+  'entity',
 ] as const
+
+/**
+ * タブの並びに出すタブ。対象の詳細（`entity`）は URL で開く画面で、並びには出さない（Issue #553 の計画書 2.2）。
+ */
+export const TAB_ROW_IDS: readonly TabRowId[] = MAIN_TAB_IDS.filter((id): id is TabRowId => id !== 'entity')
 
 export const SETTINGS_SUB_TAB_IDS: readonly SettingsSubTabId[] = [
   'general',
@@ -72,15 +78,20 @@ export function parseAppHash(hash: string): ParsedAppHash {
 }
 
 /** 現在のタブ状態から共有・リロード可能なハッシュ文字列を組み立てる。 */
-export function buildAppHash(tab: MainTabId, settingsSubTab: SettingsSubTabId = 'general'): string {
+export function buildAppHash(tab: TabRowId, settingsSubTab: SettingsSubTabId = 'general'): string {
   if (tab === 'settings') {
     return `#/settings/${settingsSubTab}`
+  }
+  // 対象の詳細の URL（vCenter と moid）は詳細画面のパネルが持ち、ここでは作れない。型で弾いているが、
+  // 型を外して呼ばれたら黙って別の画面へ移さず、例外にする
+  if ((tab as MainTabId) === 'entity') {
+    throw new Error('buildAppHash: the entity tab has no tab-only URL; use entityDetailHash')
   }
   return `#/${tab}`
 }
 
 /** ブラウザ URL のハッシュを更新する（履歴は replace）。 */
-export function replaceAppHash(tab: MainTabId, settingsSubTab: SettingsSubTabId = 'general'): void {
+export function replaceAppHash(tab: TabRowId, settingsSubTab: SettingsSubTabId = 'general'): void {
   const nextHash = buildAppHash(tab, settingsSubTab)
   const { pathname, search, hash } = window.location
   if (hash === nextHash) {
