@@ -132,6 +132,7 @@ async def test_entity_moid_list_matches_the_timeline_on_the_same_fixture(invento
 async def test_entity_moid_requires_vcenter(inventory_client, inventory_session):
     response = await inventory_client.get(EVENTS, params={"entity_moid": "host-1"})
     assert response.status_code == 422, response.text
+    assert response.json()["detail"] == "対象の moid（entity_moid）で絞るときは、vCenter（vcenter_id）も指定してください。"
     for moid in ("", "x" * 257):
         response = await inventory_client.get(EVENTS, params={"vcenter_id": str(uuid4()), "entity_moid": moid})
         assert response.status_code == 422, (moid, response.text)

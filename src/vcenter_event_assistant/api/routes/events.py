@@ -132,7 +132,7 @@ async def list_events(
     同じ）。渡さないときの終わりを含む（``<= to``）既存の挙動は変えない。
     """
     if entity_moid is not None and vcenter_id is None:
-        raise HTTPException(status_code=422, detail="entity_moid requires vcenter_id")
+        raise HTTPException(status_code=422, detail="対象の moid（entity_moid）で絞るときは、vCenter（vcenter_id）も指定してください。")
     conditions = []
     if vcenter_id is not None:
         conditions.append(EventRecord.vcenter_id == vcenter_id)
