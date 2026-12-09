@@ -111,7 +111,14 @@ export const timelineDetectedPatternSchema = z.object({
 })
 export type TimelineDetectedPattern = z.infer<typeof timelineDetectedPatternSchema>
 
-/** まとまりの共通の対象（Issue #573）。B1 はデバイスだけ、クラスタは B2 で入る。 */
+/** 全メンバーがマウントしていたデータストア。原因ではなく候補（Issue #573 の PR B2）。4 件以上なら items は空。 */
+export const timelineCandidateDatastoresSchema = z.object({
+  total: z.number().int().min(0),
+  items: z.array(z.object({ moid: z.string(), name: z.string() })).default([]),
+})
+export type TimelineCandidateDatastores = z.infer<typeof timelineCandidateDatastoresSchema>
+
+/** まとまりの共通の対象（Issue #573）。デバイス（PR B1）かクラスタ（PR B2）。 */
 export const timelineDetectedPatternScopeSchema = z.object({
   kind: z.enum(['cluster', 'device']),
   moid: z.string().nullish(),
@@ -137,6 +144,13 @@ export const timelineDetectedPatternGroupSchema = z.object({
   // 件数の上限はサーバーが決める。ここで固く検証すると、上限を変えたときに応答全体を読めなくなる。
   members: z.array(timelineDetectedPatternSchema),
   members_total: z.number().int().min(0),
+  // 以下は PR B2（クラスタでのまとめ）。B1 の応答や保存済みの結果には無いので、省略と null を受ける。
+  candidate_datastores: timelineCandidateDatastoresSchema.nullish(),
+  relations_observed_at: z.string().nullish(),
+  // 'ok' か 'stale'。値が増えても応答全体を読めなくならないよう、文字列で受ける。
+  relations_status: z.string().nullish(),
+  // 観測の時刻が分からない（保持期間の境目で消えた）ホストの数。
+  relations_unobserved_hosts: z.number().int().min(0).nullish(),
 })
 export type TimelineDetectedPatternGroup = z.infer<typeof timelineDetectedPatternGroupSchema>
 
