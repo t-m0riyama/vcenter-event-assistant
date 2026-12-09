@@ -571,3 +571,39 @@ async def test_apd_on_two_hosts_of_one_cluster_is_one_group(client):
     assert (group["pattern_id"], group["host_count"]) == ("apd-timeout", 2)
     assert group["scope"] == {"kind": "cluster", "moid": "domain-c1", "name": "cl-domain-c1", "device_id": None}
     assert group["candidate_datastores"] == {"total": 1, "items": [{"moid": "ds-a", "name": "name-ds-a"}]}
+
+
+@pytest.mark.asyncio
+async def test_apd_with_the_same_device_groups_across_clusters_by_device(client):
+    """受け入れ条件 1（クラスタをまたぐ場合）: 本文に同じ naa. の ID がある APD は、デバイスでまとまる（PR C）。"""
+    vid = await _vc("vc-apd-device")
+    await _inventory(vid, clusters={"host-1": "domain-c1", "host-2": "domain-c2"})
+    message = "Device naa.600A0001 has entered the All Paths Down state."
+    timeout = "Device naa.600a0001 has entered the All Paths Down Timeout state."
+    await _seed(vid, [
+        spec for i, host in enumerate(("host-1", "host-2"))
+        for spec in ((1 + i, APD, [_entity(host)], message), (6 + i, TIMEOUT, [_entity(host)], timeout))
+    ])
+    view = (await _view(client))["highlights"]
+    [row] = view["detected_pattern_rows"]
+    group = row["group"]
+    assert (group["pattern_id"], group["host_count"]) == ("apd-timeout", 2)
+    assert group["scope"] == {"kind": "device", "moid": None, "name": None, "device_id": "naa.600A0001"}
+    # デバイスでまとめたので、クラスタの関係の項目は無い。検知の device_id は今どおり PDL だけ。
+    assert (group["candidate_datastores"], group["relations_status"]) == (None, None)
+    assert {d["device_id"] for d in view["detected_patterns"]} == {None}
+    assert {m["device_id"] for m in group["members"]} == {None}
+
+
+@pytest.mark.asyncio
+async def test_apd_with_only_a_local_device_still_groups_by_cluster(client):
+    vid = await _vc("vc-apd-mpx")
+    await _inventory(vid, clusters={"host-1": "domain-c1", "host-2": "domain-c1"})
+    message = "Device mpx.vmhba32:C0:T0:L0 has entered the All Paths Down state."
+    await _seed(vid, [
+        spec for i, host in enumerate(("host-1", "host-2"))
+        for spec in ((1 + i, APD, [_entity(host)], message), (6 + i, TIMEOUT, [_entity(host)], message))
+    ])
+    [row] = (await _view(client))["highlights"]["detected_pattern_rows"]
+    assert row["group"]["scope"]["kind"] == "cluster"
+    assert row["group"]["scope"]["moid"] == "domain-c1"

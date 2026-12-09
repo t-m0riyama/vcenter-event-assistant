@@ -362,3 +362,32 @@ def test_cluster_candidates_need_two_hosts_of_one_pattern_and_vcenter():
     assert cluster_candidates(pair) == pair
     local = [_det("host-1", 0, device="mpx.a"), _det("host-2", 0, device=None)]
     assert cluster_candidates(local) == local
+
+
+def _apd(host, minute, device):
+    return replace(_det(host, minute, pattern=APD_TIMEOUT), group_device_id=device)
+
+
+def test_apd_with_the_same_naa_device_groups_by_device_across_clusters():
+    """APD の本文のデバイス ID（PR C）は、クラスタより先に使う。クラスタをまたいでもまとまる。"""
+    # 表示の順の先頭は、最後の時刻が新しい host-2。
+    members = [_apd("host-1", 0, "naa.600a"), _apd("host-2", 1, "naa.600A")]
+    clusters = {cluster_key(members[0]): "domain-c1", cluster_key(members[1]): "domain-c2"}
+    [group] = group_detections(members, clusters)
+    assert isinstance(group, DetectionGroup)
+    assert (group.scope.kind, group.scope.value) == ("device", "naa.600a")
+    # 表示は代表のメンバーの元の表記。検知の device_id（PDL だけ）は None のまま。
+    assert group.display_device_id == "naa.600A"
+    assert all(m.device_id is None for m in group.members)
+    # 共有のデバイス ID があるので、クラスタの関係を読む対象にならない。
+    assert cluster_candidates(members) == []
+
+
+@pytest.mark.parametrize("device", [None, "mpx.vmhba32:C0:T0:L0"])
+def test_apd_without_a_shared_device_falls_back_to_the_cluster(device):
+    members = [_apd("host-1", 0, device), _apd("host-2", 1, device)]
+    assert shared_device_id(members[0]) is None
+    clusters = {cluster_key(m): "domain-c1" for m in members}
+    [group] = group_detections(members, clusters)
+    assert isinstance(group, DetectionGroup)
+    assert (group.scope.kind, group.scope.value, group.display_device_id) == ("cluster", "domain-c1", None)

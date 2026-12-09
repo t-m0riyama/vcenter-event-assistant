@@ -38,6 +38,25 @@ class PatternDetection:
     last_utc: datetime
     event_ids: tuple[int, ...]
     device_id: str | None = None
+    # まとめるときだけ使うデバイス ID（APD の本文から。Issue #573 の PR C）。検知の単位と応答の device_id は
+    # 変えない。使ったイベントから取れた ID（小文字で比べる）がちょうど 1 つのときだけ、最初に出た表記を入れる。
+    group_device_id: str | None = None
+
+
+def reads_device_id(pattern: EventPattern) -> bool:
+    """本文と引数からデバイス ID を読むパターンか（検知の単位にする PDL と、まとめに使う APD）。"""
+    return pattern.subject is not None or pattern.group_by == "device_or_cluster"
+
+
+def _group_device_id(pattern: EventPattern, events: list[PatternEvent]) -> str | None:
+    if pattern.subject is not None or pattern.group_by != "device_or_cluster":
+        return None
+    found: dict[str, str] = {}
+    for event in events:
+        device = event.device_id()
+        if device is not None:
+            found.setdefault(device.lower(), device)
+    return next(iter(found.values())) if len(found) == 1 else None
 
 
 def detect_pattern(pattern: EventPattern, rows: Iterable[PatternEvent]) -> list[PatternDetection]:
@@ -67,6 +86,7 @@ def detect_pattern(pattern: EventPattern, rows: Iterable[PatternEvent]) -> list[
                 pattern, last.vcenter_id, last.entity_moid, last.entity_name, last.entity_type,
                 first.occurred_at, last.occurred_at, tuple(e.event_id for e in matched),
                 first.device_id() if pattern.subject == "device" else None,
+                _group_device_id(pattern, matched),
             ))
     return detections
 

@@ -3,8 +3,8 @@
 検知の判定（``detection.py``）は変えず、判定した検知の一覧をあとからまとめる。正本は
 ``docs/plans/2026-12-09-detection-grouping.md`` の 3 章。
 
-- 共通の対象は、PDL の共有のデバイス ID（``naa.``・``eui.``、PR B1）と、検知の ``first_utc`` の時点のクラスタ
-  （PR B2）。``group_by`` が ``cluster`` のパターンと、``device_or_cluster`` で共有のデバイス ID が取れない検知
+- 共通の対象は、PDL と APD の共有のデバイス ID（``naa.``・``eui.``。PDL は PR B1、APD は本文から取る PR C）と、
+  検知の ``first_utc`` の時点のクラスタ（PR B2）。``group_by`` が ``cluster`` のパターンと、``device_or_cluster`` で共有のデバイス ID が取れない検知
   （``mpx.``・``t10.``・``vml.`` などはホストをまたいで同じ名前になりうるので使わない）をクラスタでまとめる。
   クラスタは呼ぶ側が関係から引いて渡す（``group_relations.read_group_relations``）。渡さなければ B1 と同じ。
 - 時間の窓は上限つきの連鎖。同じパターン・vCenter・共通の対象の検知を ``first_utc`` の順に並べ、次の検知の
@@ -72,7 +72,7 @@ class DetectionGroup:
     @property
     def display_device_id(self) -> str | None:
         """画面に出すデバイス ID。まとめる鍵は小文字だが、表示は代表のメンバーの元の大小文字にそろえる。"""
-        return self.members[0].device_id if self.scope.kind == "device" else None
+        return _device_of(self.members[0]) if self.scope.kind == "device" else None
 
     @property
     def group_id(self) -> str:
@@ -90,9 +90,14 @@ def cluster_key(detection: PatternDetection) -> ClusterKey:
     return (detection.vcenter_id, detection.entity_moid, detection.first_utc)
 
 
+def _device_of(detection: PatternDetection) -> str | None:
+    # PDL は検知のデバイス、APD はまとめるときだけ使う本文のデバイス。
+    return detection.device_id if detection.device_id is not None else detection.group_device_id
+
+
 def shared_device_id(detection: PatternDetection) -> str | None:
     """デバイスでまとめてよい ID（小文字）。``naa.``・``eui.`` 以外と、取れないときは None。"""
-    device = detection.device_id
+    device = _device_of(detection)
     if device is None:
         return None
     device = device.lower()

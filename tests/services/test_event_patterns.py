@@ -214,3 +214,53 @@ def test_same_event_counts_once_per_target():
         ("host-2", (1, 2, 3)),
     ]
     assert detections == detect_pattern(REPEAT, events)
+
+
+_APD_START = "esx.problem.storage.apd.start"
+_APD_TIMEOUT = "esx.problem.storage.apd.timeout"
+_FS_UUID = "5f3a1c2e-8b7d4e6f-1a2b-001122334455"
+
+
+@pytest.mark.parametrize(
+    ("start", "timeout", "expected"),
+    [
+        # 本文に naa. の ID が 1 つ。表示は最初に出た表記、まとめは小文字で比べる。
+        ("Device naa.600A0001 has entered the All Paths Down state.", "Device naa.600a0001 has entered the All Paths Down Timeout state.", "naa.600A0001"),
+        # 本文に naa. の ID が 2 つ。どちらとも決めない。
+        ("Paths to naa.600a0001 and naa.600a0002 are down.", "Paths to naa.600a0001 and naa.600a0002 timed out.", None),
+        # 本文に ID が無い。
+        ("All paths are down.", "All paths are down. Timeout.", None),
+        # mpx. だけ。取り出すが、ホストをまたいで同じ名前になりうるので共有の ID にはしない（grouping 側）。
+        ("Device mpx.vmhba32:C0:T0:L0 has entered the All Paths Down state.", "All paths are down. Timeout.", "mpx.vmhba32:C0:T0:L0"),
+        # ファイルシステムの UUID だけ。デバイス ID の形でないので取り出さない。
+        (f"Device or filesystem with identifier {_FS_UUID} has entered the All Paths Down state.", f"Device or filesystem with identifier {_FS_UUID} has entered the All Paths Down Timeout state.", None),
+        # 開始とタイムアウトで別の ID。
+        ("Device naa.600a0001 has entered the All Paths Down state.", "Device naa.600a0002 has entered the All Paths Down Timeout state.", None),
+        # ID が取れるのは片方だけ。取れた ID は 1 つなので使う。
+        ("Device eui.0011 has entered the All Paths Down state.", "All paths are down. Timeout.", "eui.0011"),
+    ],
+)
+def test_apd_detection_keeps_the_device_id_only_for_grouping(start, timeout, expected):
+    """APD の検知の単位はホストのまま。本文のデバイス ID はまとめるときだけ使う（Issue #573 の PR C）。"""
+    events = [_event(1, 0, _APD_START, message=start), _event(2, 5, _APD_TIMEOUT, message=timeout)]
+    [detection] = detect_pattern(PATTERNS["apd-timeout"], events)
+    assert detection.event_ids == (1, 2)
+    assert detection.device_id is None
+    assert detection.group_device_id == expected
+
+
+def test_apd_repeated_on_two_devices_stays_one_detection_without_a_device():
+    events = [
+        _event(1, 0, _APD_START, message="Device naa.a1 has entered the All Paths Down state."),
+        _event(2, 10, _APD_START, message="Device naa.b2 has entered the All Paths Down state."),
+    ]
+    [detection] = detect_pattern(PATTERNS["apd-repeated"], events)
+    assert (detection.event_ids, detection.group_device_id) == ((1, 2), None)
+
+
+def test_other_patterns_do_not_read_a_device_for_grouping():
+    events = [_event(i, i, message="Device naa.a1 lost") for i in (1, 2, 3)]
+    assert [d.group_device_id for d in detect_pattern(REPEAT, events)] == [None]
+    pdl = [_event(1, 0, "esx.problem.scsi.device.state.permanentloss", message="Device naa.A1 has been removed or is permanently inaccessible")]
+    [detection] = detect_pattern(PATTERNS["pdl"], pdl)
+    assert (detection.device_id, detection.group_device_id) == ("naa.A1", None)
