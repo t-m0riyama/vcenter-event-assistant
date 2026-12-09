@@ -1477,7 +1477,10 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     }
   })
 
-  it('障害パターンは検知に使った行だけを強調し、別の操作で同じ対象と時間帯の行を加える', async () => {
+  it.each([
+    { label: '行の項目が無い応答', withRows: false },
+    { label: 'まとまりの行の項目がある応答（Issue #573）', withRows: true },
+  ])('障害パターンは検知に使った行だけを強調し、別の操作で同じ対象と時間帯の行を加える（$label）', async ({ withRows }) => {
     setup()
     renderTimeline()
     const response = populated()
@@ -1485,11 +1488,13 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       ...response.items[0], id: 'event:22', title: '同じ時間帯に起きた別のイベント',
       ref: { ...response.items[0].ref, event_type: 'OtherEvent' },
     }
+    const detection = { ...DETECTED_PATTERN, title: 'PDL', entity_name: 'vm-a', entity_moid: 'vm-10', event_count: 1, event_ids: [1] }
     await answer(0, populated({
       items: [...response.items, related],
       highlights: {
         ...response.highlights,
-        detected_patterns: [{ ...DETECTED_PATTERN, title: 'PDL', entity_name: 'vm-a', entity_moid: 'vm-10', event_count: 1, event_ids: [1] }],
+        detected_patterns: [detection],
+        ...(withRows ? { detected_pattern_rows: [{ kind: 'detection', detection }], detected_pattern_rows_total: 1 } : {}),
       },
     }))
     const pattern = within(screen.getByRole('region', { name: '検知した障害パターン' }))
@@ -1502,14 +1507,20 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(within((await rowButton(/VmPoweredOffEvent/)).closest('li')!).getByRole('button', { name: '手掛かり: PDL' })).toBeVisible()
   })
 
-  it('まとまりの行がある応答でも、単独の検知とまとまりのメンバーのカードを一覧の行と結ぶ（Issue #573）', async () => {
+  it.each([
+    { kind: 'デバイス', device: 'naa.600A', scope: { kind: 'device', moid: null, name: null, device_id: 'naa.600A' }, relations: {} },
+    {
+      kind: 'クラスタ', device: 'mpx.vmhba1:C0:T0:L0', scope: { kind: 'cluster', moid: 'domain-c8', name: 'cl01', device_id: null },
+      relations: { relations_observed_at: '2026-03-22T00:10:00Z', relations_status: 'ok', candidate_datastores: { total: 5, items: [] } },
+    },
+  ])('まとまりの行がある応答でも、単独の検知と$kindのまとまりのメンバーのカードを一覧の行と結ぶ（Issue #573）', async ({ device, scope, relations }) => {
     setup()
     renderTimeline()
     const response = populated()
     const single = { ...DETECTED_PATTERN, title: '単独のパターン', entity_name: 'vm-a', entity_moid: 'vm-10', event_count: 1, event_ids: [1] }
     const member = (n: number) => ({
       ...DETECTED_PATTERN, pattern_id: 'pdl', title: 'PDL', level: 'critical' as const, subject: 'device' as const,
-      device_id: 'naa.600A', entity_moid: `host-${n}`, entity_name: `esx-${n}`, entity_type: 'HostSystem',
+      device_id: device, entity_moid: `host-${n}`, entity_name: `esx-${n}`, entity_type: 'HostSystem',
       first_utc: '2026-03-22T00:20:00Z', last_utc: '2026-03-22T00:20:00Z', event_count: 1, event_ids: [20 + n],
     })
     const pdlItem = {
@@ -1525,8 +1536,9 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         detected_pattern_rows: [
           { kind: 'group', group: {
             group_id: '0123456789abcdef', pattern_id: 'pdl', title: 'PDL', description: '', level: 'critical', vcenter_id: VC,
-            vcenter_name: null, scope: { kind: 'device', moid: null, name: null, device_id: 'naa.600A' }, host_count: 2,
+            vcenter_name: null, scope, host_count: 2,
             first_utc: '2026-03-22T00:20:00Z', last_utc: '2026-03-22T00:20:00Z', event_count: 2, members, members_total: 2,
+            ...relations,
           } },
           { kind: 'detection', detection: single },
         ],
@@ -5469,6 +5481,123 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       for (const name of ['esx-a', 'esx-b', 'esx-c']) expect(patterns.getByText(name)).toBeVisible()
       expect(patterns.queryByText(/ホストごとの検知/)).not.toBeInTheDocument()
       expect(screen.getByRole('tab', { name: /検知と変更（障害 3・/ })).toBeInTheDocument()
+    })
+
+    describe('クラスタのまとまり（PR B2）', () => {
+      const clusterMembers = members.map((m) => ({ ...m, device_id: 'mpx.vmhba1:C0:T0:L0' }))
+      const cluster = (overrides: Record<string, unknown> = {}) => group({
+        group_id: 'c1c1c1c1c1c1c1c1', scope: { kind: 'cluster', moid: 'domain-c8', name: 'cl01', device_id: null },
+        members: clusterMembers, relations_observed_at: '2026-03-22T00:00:00Z', relations_status: 'ok',
+        candidate_datastores: { total: 2, items: [{ moid: 'datastore-1', name: 'ds-shared-01' }, { moid: 'datastore-2', name: 'ds-shared-02' }] },
+        ...overrides,
+      })
+
+      it('クラスタとホストの台数、関係の観測の時刻、候補のデータストアの名前を出す', async () => {
+        localStorage.setItem(DISPLAY_TIME_ZONE_STORAGE_KEY, 'UTC')
+        setup()
+        renderTimeline()
+        await answer(0, grouped([cluster()], 1))
+        const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
+        const card = within(patterns.getByRole('group', { name: 'PDL クラスタ cl01 のホスト 3 台' }))
+        expect(card.getByText('クラスタ cl01 のホスト 3 台')).toBeVisible()
+        // 観測に問題が無いときの所属の時刻は、カードを軽くするため「説明」の中に置く。
+        const okLine = card.getByText(`クラスタの所属: ${formatIsoInTimeZone('2026-03-22T00:00:00Z', 'UTC')} の観測による`)
+        expect(okLine).not.toBeVisible()
+        // メンバーのカードにも「説明」があるので、まとまりの見出しの「説明」（最初のもの）を開く。
+        fireEvent.click(card.getAllByText('説明', { selector: 'summary' })[0])
+        expect(okLine).toBeVisible()
+        expect(okLine.closest('details')!.querySelector('summary')!.textContent).toBe('説明')
+        expect(card.getByText('候補のデータストア（全ホストがマウント。原因とは限りません）: ds-shared-01、ds-shared-02')).toBeVisible()
+        expect(card.queryByText(/観測の間が空いて/)).not.toBeInTheDocument()
+        // 見出しの「ここを起点にする」も、クラスタの対象で見分けられる。
+        expect(card.getByRole('button', { name: 'ここを起点にする', description: 'PDL クラスタ cl01 のホスト 3 台' })).toBeInTheDocument()
+      })
+
+      it('名前の無いクラスタは moid を出し、候補が 4 件以上なら件数だけ、共通が無ければそう書く', async () => {
+        setup()
+        renderTimeline()
+        await answer(0, grouped([
+          cluster({ scope: { kind: 'cluster', moid: 'domain-c8', name: null, device_id: null }, candidate_datastores: { total: 12, items: [] } }),
+          cluster({
+            group_id: 'c2c2c2c2c2c2c2c2', pattern_id: 'apd-timeout', title: 'APD',
+            scope: { kind: 'cluster', moid: 'domain-c9', name: 'cl02', device_id: null }, candidate_datastores: { total: 0, items: [] },
+          }),
+        ], 2))
+        const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
+        const first = within(patterns.getByRole('group', { name: 'PDL クラスタ domain-c8 のホスト 3 台' }))
+        expect(first.getByText('候補のデータストア: 全ホストがマウントするものが 12 件（4 件以上のため名前は出しません）')).toBeVisible()
+        const second = within(patterns.getByRole('group', { name: 'APD クラスタ cl02 のホスト 3 台' }))
+        expect(second.getByText('候補のデータストア: 全ホストに共通するものはありません')).toBeVisible()
+      })
+
+      it('観測が離れていれば注記し、保持期間の境目で観測が無ければそう書く。候補の無いまとまりは候補を出さない', async () => {
+        localStorage.setItem(DISPLAY_TIME_ZONE_STORAGE_KEY, 'UTC')
+        setup()
+        renderTimeline()
+        await answer(0, grouped([
+          cluster({ relations_status: 'stale', candidate_datastores: null }),
+          cluster({
+            group_id: 'c3c3c3c3c3c3c3c3', pattern_id: 'host-conn-flapping', title: '切断',
+            scope: { kind: 'cluster', moid: 'domain-c9', name: 'cl02', device_id: null },
+            relations_observed_at: null, relations_status: 'stale', candidate_datastores: null,
+          }),
+        ], 2))
+        const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
+        const stale = within(patterns.getByRole('group', { name: 'PDL クラスタ cl01 のホスト 3 台' }))
+        expect(stale.getByText(
+          `クラスタの所属: ${formatIsoInTimeZone('2026-03-22T00:00:00Z', 'UTC')} の観測による（観測の間が空いているため、所属が変わっていた可能性があります）`,
+        )).toBeVisible()
+        expect(stale.queryByText(/候補のデータストア/)).not.toBeInTheDocument()
+        const boundary = within(patterns.getByRole('group', { name: '切断 クラスタ cl02 のホスト 3 台' }))
+        expect(boundary.getByText('クラスタの所属: 保持期間の境目のため観測の時刻が分かりません')).toBeVisible()
+      })
+
+      it('一部のホストだけ観測が分からないときは分かった時刻に添え、知らない状態は断定しない', async () => {
+        localStorage.setItem(DISPLAY_TIME_ZONE_STORAGE_KEY, 'UTC')
+        setup()
+        renderTimeline()
+        await answer(0, grouped([
+          cluster({ relations_status: 'stale', relations_unobserved_hosts: 1, candidate_datastores: null }),
+          cluster({
+            group_id: 'c4c4c4c4c4c4c4c4', pattern_id: 'host-conn-flapping', title: '切断',
+            scope: { kind: 'cluster', moid: 'domain-c9', name: 'cl02', device_id: null },
+            relations_status: 'something-new', candidate_datastores: null,
+          }),
+        ], 2))
+        const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
+        const time = formatIsoInTimeZone('2026-03-22T00:00:00Z', 'UTC')
+        const partial = within(patterns.getByRole('group', { name: 'PDL クラスタ cl01 のホスト 3 台' }))
+        expect(partial.getByText(`クラスタの所属: ${time} の観測による（一部のホストは保持期間の境目のため観測の時刻が分かりません）`)).toBeVisible()
+        const unknown = within(patterns.getByRole('group', { name: '切断 クラスタ cl02 のホスト 3 台' }))
+        expect(unknown.getByText(`クラスタの所属: ${time} の観測（観測の状態は不明です）`)).toBeVisible()
+      })
+
+      it('デバイスのまとまりと B1 の形の応答には、関係の時刻と候補を出さない', async () => {
+        setup()
+        renderTimeline()
+        await answer(0, grouped([group()], 1))
+        const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
+        expect(patterns.getByText('デバイス naa.600a のホスト 3 台')).toBeVisible()
+        expect(patterns.queryByText(/クラスタの所属/)).not.toBeInTheDocument()
+        expect(patterns.queryByText(/候補のデータストア/)).not.toBeInTheDocument()
+      })
+
+      it('開閉の状態はクラスタの moid で持ち、別のクラスタのまとまりは閉じたまま', async () => {
+        setup()
+        renderTimeline()
+        await answer(0, grouped([cluster()], 1))
+        const hostsDetails = async () => (await screen.findByText(/^ホストごとの検知（/)).closest('details')!
+        fireEvent.click(await screen.findByText('ホストごとの検知（3 件）'))
+        fireEvent.click(screen.getByRole('button', { name: '更新' }))
+        // 名前が変わっても、moid が同じなら同じまとまり。
+        await answer(1, grouped([cluster({ group_id: 'ffffffffffffffff', scope: { kind: 'cluster', moid: 'domain-c8', name: 'cl01-renamed', device_id: null } })], 1))
+        expect(await screen.findByText('クラスタ cl01-renamed のホスト 3 台')).toBeInTheDocument()
+        expect(await hostsDetails()).toHaveAttribute('open')
+        fireEvent.click(screen.getByRole('button', { name: '更新' }))
+        await answer(2, grouped([cluster({ scope: { kind: 'cluster', moid: 'domain-c9', name: 'cl01', device_id: null } })], 1))
+        expect(await screen.findByText('クラスタ cl01 のホスト 3 台')).toBeInTheDocument()
+        expect(await hostsDetails()).not.toHaveAttribute('open')
+      })
     })
   })
 

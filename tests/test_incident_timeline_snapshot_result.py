@@ -291,6 +291,26 @@ async def test_saved_result_keeps_pattern_rows(client: AsyncClient) -> None:
 
 
 @pytest.mark.asyncio
+async def test_saved_b1_group_without_relation_fields_still_loads(client: AsyncClient) -> None:
+    """Issue #573 の B1 で保存したまとまり（B2 の項目が無い）は、B2 の項目を null にして読む。"""
+    await _seed_pdl_on_hosts(["host-1", "host-2"])
+    saved = (await client.post("/api/incident-timeline/view", json=_view_request())).json()
+    [row] = saved["highlights"]["detected_pattern_rows"]
+    for key in ("candidate_datastores", "relations_observed_at", "relations_status", "relations_unobserved_hosts"):
+        assert key in row["group"]
+        del row["group"][key]
+    sid = await _insert_row(result_payload=saved, view_request_payload=_view_request(), snapshot_kind="manual")
+
+    detail = (await client.get(f"{URL}/{sid}")).json()
+    assert detail["has_result"] is True
+    [loaded] = detail["result"]["highlights"]["detected_pattern_rows"]
+    group = loaded["group"]
+    assert (group["candidate_datastores"], group["relations_observed_at"], group["relations_status"]) == (None, None, None)
+    assert group["relations_unobserved_hosts"] is None
+    assert group["host_count"] == 2
+
+
+@pytest.mark.asyncio
 async def test_unreadable_view_request_does_not_break_detail(client: AsyncClient) -> None:
     sid = await _insert_row(view_request_payload={"unknown": True})
     r = await client.get(f"{URL}/{sid}")

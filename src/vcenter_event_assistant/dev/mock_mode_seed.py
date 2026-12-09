@@ -141,6 +141,29 @@ async def run_mock_mode_seed_if_enabled() -> None:
             session, vc.id, at=now - timedelta(minutes=20),
             shared_hosts=MOCK_HOSTS, local_hosts=MOCK_HOSTS[:1], first_key=8_100_001,
         )
+        # クラスタのまとまり（Issue #573 の PR B2）: 1 台目と同じ時刻に、同じクラスタの 2 台目も切断を繰り返す。
+        # モックのインベントリのクラスタはホスト 2 台なので、2 台でまとめる。
+        second_host, second_name = MOCK_HOSTS[1]
+        for i, minutes in enumerate((12, 8, 4)):
+            session.add(EventRecord(
+                vcenter_id=vc.id,
+                occurred_at=now - timedelta(minutes=minutes),
+                event_type="vim.event.HostConnectionLostEvent",
+                message="（モック）ホストと vCenter の接続が切れました。",
+                severity="info",
+                entity_name=second_name,
+                entity_type="HostSystem",
+                entity_moid=second_host,
+                entities=[EventEntity(
+                    vcenter_id=vc.id, role="host", position=0, is_primary=True,
+                    entity_name=second_name, entity_type="HostSystem", entity_moid=second_host,
+                )],
+                vmware_key=8_200_001 + i,
+                notable_score=final_notable_score(
+                    event_type="vim.event.HostConnectionLostEvent", severity="info",
+                    message="（モック）ホストと vCenter の接続が切れました。",
+                ),
+            ))
 
         ds_moid = "datastore-mock-01"
         for i in range(32):
