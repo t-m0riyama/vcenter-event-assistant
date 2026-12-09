@@ -39,13 +39,16 @@ def _luns(moid: str, paths: int, flapping: set[str], flip: bool) -> list[Any]:
             # "*" は全ホストの全パス（ファブリックの障害のように一斉に落ちる場合）。
             dead = flip and ("*" in flapping or f"{moid}/{name}" in flapping)
             readings.append(PathReading(name, "dead" if dead else "active", f"vmhba{path}"))
+        # LUN の状態はパスに合わせる（全部 dead なら通信を失い、一部なら縮退。LUN の変化の行も測る）。
+        dead_paths = sum(r.state == "dead" for r in readings)
+        operational = ("lostCommunication",) if dead_paths == len(readings) else ("degraded",) if dead_paths else ("ok",)
         luns.append(
             LunReading(
                 key=f"lun-{index}",
                 canonical_name=f"naa.{index:032x}",
                 lun_type="disk",
                 local_disk=False,
-                operational=("ok",),
+                operational=operational,
                 policy="VMW_PSP_RR",
                 paths=tuple(readings),
             )
@@ -119,12 +122,45 @@ async def _counts(center_id: Any) -> dict[str, int]:
         rows = await session.scalar(
             select(func.count()).select_from(InventoryEntityState).where(InventoryEntityState.vcenter_id == center_id)
         )
-        changes = await session.scalar(
-            select(func.count())
-            .select_from(InventoryEntityStateChange)
+        grouped = await session.execute(
+            select(InventoryEntityStateChange.key, func.count())
             .where(InventoryEntityStateChange.vcenter_id == center_id)
+            .group_by(InventoryEntityStateChange.key)
         )
-    return {"state_rows": int(rows or 0), "change_rows": int(changes or 0)}
+        changes: dict[str, int] = {str(key): int(count) for key, count in grouped.all()}
+    return {
+        "state_rows": int(rows or 0),
+        "change_rows": int(sum(changes.values())),
+        "lun_change_rows": int(changes.get("storage.lun", 0)),
+    }
+
+
+async def _seed_mappings(center_id: Any, hosts: list[str], paths: int) -> int:
+    """データストアの対応（PR C の表）に、共有の LUN 全部と、ホストごとのローカルのデバイス 1 つを入れる。"""
+    from sqlalchemy import insert
+
+    from vcenter_event_assistant.db.models import InventoryDatastoreDevice
+    from vcenter_event_assistant.db.session import session_scope
+
+    rows = [
+        dict(
+            vcenter_id=center_id, datastore_moid=f"datastore-{index}", datastore_name="ds",
+            device_element=f"naa.{index:032x}", disk_name=f"naa.{index:032x}",
+            valid_from=T0 - timedelta(days=1), observed_at=T0 - timedelta(days=1),
+        )
+        for index in range(max(1, paths // PATHS_PER_LUN))
+    ] + [
+        dict(
+            vcenter_id=center_id, datastore_moid=f"local-{moid}", datastore_name="ds",
+            device_element=f"{moid}/mpx.vmhba32:c0:t0:l0", disk_name="mpx.vmhba32:C0:T0:L0",
+            valid_from=T0 - timedelta(days=1), observed_at=T0 - timedelta(days=1),
+        )
+        for moid in hosts
+    ]
+    async with session_scope() as session:
+        for start in range(0, len(rows), 5000):
+            await session.execute(insert(InventoryDatastoreDevice), rows[start : start + 5000])
+    return len(rows)
 
 
 async def _seed_events(center_id: Any, count: int, storage_share: float, hosts: list[str]) -> None:
@@ -180,17 +216,27 @@ async def measure(hosts: int, paths: int, *, events: int, flapping_hosts: int) -
     timer = Timer()
     # 本体の関数を差し替える（測るためだけ）。
     setattr(storage_paths, "read_vcenter_paths", fake)
-    for key, name in (("load_schedule", "_load_schedule"), ("persist", "persist_storage_paths"), ("event_hosts", "_event_hosts")):
+    for key, name in (
+        ("load_schedule", "_load_schedule"),
+        ("persist", "persist_storage_paths"),
+        ("event_hosts", "_event_hosts"),
+        ("local_mismatches", "_local_mismatches"),
+        ("unread_changes", "_unread_changes"),
+    ):
         setattr(storage_paths, name, timer.wrap(key, getattr(storage_paths, name)))
     await _seed_events(center.id, events, 0.01, sorted(fake.hosts))
+    mappings = await _seed_mappings(center.id, sorted(fake.hosts), paths)
     interval = timedelta(seconds=settings.storage_paths_interval_seconds)
     full_interval = timedelta(seconds=settings.storage_paths_full_interval_seconds)
     results: list[dict[str, Any]] = []
 
-    async def step(name: str, at: datetime) -> None:
+    async def step(name: str, at: datetime, *, restart: bool = False) -> None:
         timer.seconds.clear()
         before = await _counts(center.id)
         fake.start = at
+        if restart:
+            # 再起動を模す（プロセスの中の記録を消す。次の回は保存済みの変化の行から要求を作り直す）。
+            storage_paths._light_memory.pop(center.id, None)
         started = time.perf_counter()
         result = await storage_paths.sync_storage_paths_once(settings, center, now=at)
         total = time.perf_counter() - started
@@ -202,10 +248,14 @@ async def measure(hosts: int, paths: int, *, events: int, flapping_hosts: int) -
                 load_schedule_s=round(timer.seconds.get("load_schedule", 0.0), 3),
                 event_hosts_s=round(timer.seconds.get("event_hosts", 0.0), 3),
                 persist_s=round(timer.seconds.get("persist", 0.0), 3),
+                local_mismatches_s=round(timer.seconds.get("local_mismatches", 0.0), 3),
+                unread_changes_s=round(timer.seconds.get("unread_changes", 0.0), 3),
+                mappings=mappings, local_mismatched_luns=result.local_mismatched_luns,
                 full_hosts=result.read_hosts, light_hosts=result.light_hosts,
                 requested_hosts=result.requested_hosts, throttled_hosts=result.throttled_hosts, error=result.error,
                 state_rows=after["state_rows"],
                 new_change_rows=after["change_rows"] - before["change_rows"],
+                new_lun_change_rows=after["lun_change_rows"] - before["lun_change_rows"],
             )
         )
         print(json.dumps(results[-1]), flush=True)
@@ -226,11 +276,13 @@ async def measure(hosts: int, paths: int, *, events: int, flapping_hosts: int) -
     for name, flip in (("mass_down", True), ("mass_up", False)):
         fake.flip = flip
         await step(name, at)
-        for _ in range(30):
+        for count in range(30):
             if not results[-1]["requested_hosts"]:
                 break
             at += interval
-            await step(f"{name}_backlog", at)
+            # 落ちた直後の次の回は、再起動の直後として回す（変化の行から要求を作り直す重さを測る）。
+            restart = name == "mass_down" and count == 0
+            await step(f"{name}_restart" if restart else f"{name}_backlog", at, restart=restart)
         at += interval
     fake.flapping = set()
     for moid in sorted(fake.hosts)[: hosts // 2]:
@@ -260,6 +312,8 @@ async def main() -> None:
         with tempfile.TemporaryDirectory() as directory:
             os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{Path(directory) / 'measure.db'}"
             os.environ["VEA_SECRET_KEY"] = Fernet.generate_key().decode()
+            # 作業ツリーの .env（MOCK_MODE など）に引かれないようにする。
+            os.environ["VEA_SETTINGS_IGNORE_DOTENV"] = "1"
             from vcenter_event_assistant.db.session import init_db, reset_db
             from vcenter_event_assistant.settings import get_settings
             from vcenter_event_assistant.settings_binding import bind_settings

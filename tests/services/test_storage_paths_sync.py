@@ -1702,7 +1702,7 @@ async def test_luns_whose_local_flag_disagrees_with_the_datastore_mapping_are_co
     result = await run(monkeypatch, center, fake, T0)
     assert result.local_mismatched_luns == 2
     warning = (await stored(center)).status.paths_last_warning
-    assert "共有かローカルかの判定が、データストアの対応と食い違う LUN が 2 個" in warning
+    assert "共有かローカルかの判定が、データストアの対応と食い違う LUN が、ホストごとに数えて 2 個" in warning
     assert "naa." not in warning
 
 
@@ -1822,3 +1822,157 @@ def test_cap_on_carried_requests_does_not_hold_back_new_or_expired_hosts():
 def test_requested_fulls_per_run_and_fulls_per_window_are_fixed_constants():
     assert storage_paths.REQUESTED_FULLS_PER_RUN == 50
     assert storage_paths.CHANGE_FULLS_PER_WINDOW == 2
+
+
+# --- PR E3 のレビュー: イベントの要求の並び・再起動・見送りの並び・食い違いの数え方 ------------------
+
+
+async def add_events(center, event_type, host_moids, at):
+    async with session_scope() as session:
+        for index, moid in enumerate(host_moids):
+            event = EventRecord(vcenter_id=center.id, occurred_at=at, event_type=event_type, vmware_key=900000 + index)
+            session.add(event)
+            await session.flush()
+            session.add(EventEntity(
+                event_id=event.id, vcenter_id=center.id, role="host", position=0, is_primary=True,
+                entity_type="HostSystem", entity_moid=moid, entity_name="esx",
+            ))
+
+
+async def test_event_host_is_read_next_run_even_when_carried_requests_fill_the_cap(monkeypatch):
+    # PDL・APD のイベントは障害の合図なので、持ち越しの要求より先に読む（持ち越しが上限を埋め続けても押し出されない）。
+    monkeypatch.setattr(storage_paths, "REQUESTED_FULLS_PER_RUN", 2)
+    center = await add_center()
+    hosts = tuple(f"host-{i}" for i in range(1, 7))
+    fake = FakeVCenter(hosts)
+    await run(monkeypatch, center, fake, T0)
+    for moid in hosts[:4]:
+        flap(fake, moid, "dead")
+    await run(monkeypatch, center, fake, T0 + FIVE)
+    assert fake.requested_calls[-1] == ["host-1", "host-2"]
+    await add_event(center, "esx.problem.storage.apd.start", "host-6", T0 + FIVE + timedelta(minutes=2))
+    await run(monkeypatch, center, fake, T0 + 2 * FIVE)
+    assert fake.due_calls[-1] == ["host-6", "host-3"]
+    await run(monkeypatch, center, fake, T0 + 3 * FIVE)
+    assert fake.due_calls[-1] == ["host-4"]
+
+
+async def test_event_hosts_are_read_oldest_event_first_and_carried_requests_are_not_starved(monkeypatch):
+    # イベントのホストどうしはイベントの時刻の古い順。full を読めば合図が消えるので、列は進み、持ち越しも読む。
+    monkeypatch.setattr(storage_paths, "REQUESTED_FULLS_PER_RUN", 2)
+    center = await add_center()
+    hosts = tuple(f"host-{i}" for i in range(1, 6))
+    fake = FakeVCenter(hosts)
+    await run(monkeypatch, center, fake, T0)
+    for moid in ("host-3", "host-4", "host-5"):
+        flap(fake, moid, "dead")
+    await run(monkeypatch, center, fake, T0 + FIVE)
+    assert fake.requested_calls[-1] == ["host-3", "host-4"]
+    pdl = "esx.problem.scsi.device.state.permanentloss"
+    await add_event(center, pdl, "host-2", T0 + FIVE + timedelta(minutes=1))
+    await add_event(center, pdl, "host-1", T0 + FIVE + timedelta(minutes=2))
+    await add_event(center, pdl, "host-3", T0 + FIVE + timedelta(minutes=3))
+    await run(monkeypatch, center, fake, T0 + 2 * FIVE)
+    assert fake.due_calls[-1] == ["host-2", "host-1"]
+    await run(monkeypatch, center, fake, T0 + 3 * FIVE)
+    assert fake.due_calls[-1] == ["host-3", "host-5"]
+    result = await run(monkeypatch, center, fake, T0 + 4 * FIVE)
+    assert fake.due_calls[-1] == [] and result.requested_hosts == 0
+
+
+async def test_mass_pdl_on_every_host_finishes_in_the_same_number_of_runs(monkeypatch):
+    # 500 台の一斉の PDL: 1 回 50 台ずつ、10 回で全台を 1 回ずつ読む（イベントを先にしても回数は変わらない）。
+    center = await add_center()
+    hosts = tuple(f"host-{i:03d}" for i in range(500))
+    fake = FakeVCenter(hosts)
+    await run(monkeypatch, center, fake, T0)
+    await add_events(center, "esx.problem.scsi.device.state.permanentloss", hosts, T0 + timedelta(minutes=2))
+    read: list[str] = []
+    for index in range(1, 12):
+        await run(monkeypatch, center, fake, T0 + index * FIVE)
+        if not fake.due_calls[-1]:
+            break
+        read += fake.due_calls[-1]
+    assert index == 11 and sorted(read) == sorted(hosts)
+
+
+async def test_restart_requests_a_full_for_hosts_whose_path_change_has_no_full_after_it(monkeypatch):
+    # 再起動で持ち越しと見送りの記録が消えても、保存済みの変化の行と full の時刻から、変化のあとに full を
+    # 読めていないホストを要求に戻す（同じ回の (c) で full を読んだホストは戻さない）。
+    monkeypatch.setattr(storage_paths, "REQUESTED_FULLS_PER_RUN", 1)
+    center = await add_center()
+    hosts = ("host-1", "host-2", "host-3")
+    fake = FakeVCenter(hosts)
+    await run(monkeypatch, center, fake, T0)
+    for moid in hosts:
+        flap(fake, moid, "dead")
+    await run(monkeypatch, center, fake, T0 + FIVE)
+    assert fake.requested_calls[-1] == ["host-1"]
+    storage_paths._light_memory.clear()
+    result = await run(monkeypatch, center, fake, T0 + 2 * FIVE)
+    assert fake.due_calls[-1] == ["host-2"]
+    assert set(storage_paths._light_memory[center.id].requests) == {"host-3"} and result.requested_hosts == 1
+    await run(monkeypatch, center, fake, T0 + 3 * FIVE)
+    assert fake.due_calls[-1] == ["host-3"]
+
+
+async def test_no_restart_request_without_a_restart(monkeypatch):
+    # 再起動でない回は、変化の行を読み直さない（プロセスの中の記録だけを使う）。
+    center = await add_center()
+    fake = FakeVCenter(("host-1",))
+    await run(monkeypatch, center, fake, T0)
+    flap(fake, "host-1", "dead")
+    fake.reasons["host-1"] = "missing"
+    await run(monkeypatch, center, fake, T0 + FIVE)
+    storage_paths._retries.clear()
+    storage_paths._light_memory[center.id].requests.clear()
+    await run(monkeypatch, center, fake, T0 + 2 * FIVE)
+    assert fake.due_calls[-1] == []
+
+
+async def test_deferred_hosts_are_read_oldest_first_and_a_new_change_keeps_the_older_time(monkeypatch):
+    # 窓が明けた見送りは、見送った時刻の古い順。上限で待つあいだに再び変わって要求の時刻が新しくなっても、
+    # 古いほうの時刻で並べる（並びが下がらない）。
+    monkeypatch.setattr(storage_paths, "REQUESTED_FULLS_PER_RUN", 1)
+    center = await add_center()
+    fake = FakeVCenter(("host-1", "host-2", "host-3"))
+    await run(monkeypatch, center, fake, T0)
+    memory = storage_paths._light_memory[center.id]
+    memory.deferred.update({"host-2": T0 + timedelta(minutes=1), "host-1": T0 + timedelta(minutes=2)})
+    await run(monkeypatch, center, fake, T0 + FIVE)
+    assert fake.due_calls[-1] == ["host-2"]
+    memory.deferred.update({"host-3": T0 + timedelta(minutes=1)})
+    memory.requests.update({"host-3": T0 + 2 * FIVE})
+    await run(monkeypatch, center, fake, T0 + 2 * FIVE)
+    assert fake.due_calls[-1] == ["host-3"]
+
+
+async def test_local_mismatch_ignores_mappings_of_another_vcenter(monkeypatch):
+    center = await add_center()
+    other = await add_center("other")
+    await add_mapping(other, "naa.6000a")
+    fake = FakeVCenter(("host-1",))
+    fake.luns["host-1"] = [disk("naa.6000a", local=True, key="L1")]
+    assert (await run(monkeypatch, center, fake, T0)).local_mismatched_luns == 0
+
+
+async def test_local_mismatch_does_not_count_luns_whose_local_disk_is_unknown(monkeypatch):
+    # ホストの localDisk が None（分からない）の LUN は、食い違いに数えない（毎回の警告にしない）。
+    center = await add_center()
+    await add_mapping(center, "host-1/naa.6000a")
+    await add_mapping(center, "host-1/naa.6000b")
+    fake = FakeVCenter(("host-1",))
+    fake.luns["host-1"] = [disk("naa.6000a", local=None, key="L1"), disk("naa.6000b", local=False, key="L2")]
+    assert (await run(monkeypatch, center, fake, T0)).local_mismatched_luns == 1
+
+
+async def test_local_mismatch_counts_each_host_lun_once(monkeypatch):
+    # 数える単位は「ホストごとの LUN」（同じ共有の LUN を 2 台のホストがローカルと見たら 2）。
+    center = await add_center()
+    await add_mapping(center, "naa.6000a")
+    fake = FakeVCenter(("host-1", "host-2"))
+    fake.luns["host-1"] = [disk("naa.6000a", local=True, key="L1")]
+    fake.luns["host-2"] = [disk("naa.6000a", local=True, key="L1")]
+    result = await run(monkeypatch, center, fake, T0)
+    assert result.local_mismatched_luns == 2
+    assert "ホストごとに数えて 2 個" in (await stored(center)).status.paths_last_warning
