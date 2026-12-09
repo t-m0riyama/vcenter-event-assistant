@@ -55,7 +55,7 @@ async def test_screenshot_e2e_seed_inserts_rows_and_api_exposes_guide(
         n_hist = (await session.execute(select(func.count()).select_from(AlertHistory))).scalar_one()
     assert n_vc == 1
     assert n_g == 3
-    assert n_ev == 16
+    assert n_ev == 13
     assert n_m >= 1
     assert n_logs == 7
     assert n_d == 1
@@ -156,18 +156,14 @@ async def test_screenshot_e2e_seed_fills_timeline_with_all_four_kinds(
     kinds = {i["kind"] for i in items}
     assert kinds == {"event", "alert", "metric", "log"}
     assert body["omitted_sources"] == []
-    [pattern] = [p for p in body["highlights"]["detected_patterns"] if p["pattern_id"] != "pdl"]
+    [pattern] = body["highlights"]["detected_patterns"]
     assert (pattern["pattern_id"], pattern["entity_name"], pattern["event_count"]) == (
         "host-conn-flapping", "demo-esxi-01", 3,
     )
-    # 同じ naa のデバイスの PDL が 2 台で 1 つのまとまり、mpx. の PDL は単独（Issue #573）。
-    pattern_rows = body["highlights"]["detected_pattern_rows"]
-    [group] = [row["group"] for row in pattern_rows if row["kind"] == "group"]
-    assert (group["pattern_id"], group["host_count"]) == ("pdl", 2)
-    assert [
-        row["detection"]["entity_name"] for row in pattern_rows
-        if row["kind"] == "detection" and row["detection"]["pattern_id"] == "pdl"
-    ] == ["demo-esxi-01"]
+    # 画面写真（docs/images の summary.png・timeline.png）と食い違わないよう、まとまりのデモは入れない（Issue #573）。
+    # まとまりは開発用のモックモードの種（mock_mode_seed.py）で見せる。
+    assert body["highlights"]["detected_pattern_rows"] == [{"kind": "detection", "detection": pattern}]
+    assert body["highlights"]["detected_pattern_rows_total"] == 1
 
     metrics = [i for i in items if i["kind"] == "metric"]
     assert sorted(m["title"] for m in metrics) == [

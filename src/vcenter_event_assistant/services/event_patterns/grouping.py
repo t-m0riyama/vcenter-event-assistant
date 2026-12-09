@@ -69,6 +69,11 @@ class DetectionGroup:
         return sum(len(m.event_ids) for m in self.members)
 
     @property
+    def display_device_id(self) -> str | None:
+        """画面に出すデバイス ID。まとめる鍵は小文字だが、表示は代表のメンバーの元の大小文字にそろえる。"""
+        return self.members[0].device_id if self.scope.kind == "device" else None
+
+    @property
     def group_id(self) -> str:
         """応答の中で行と手掛かりを結ぶための ID。保存しない。``first_utc`` が変わると変わる。"""
         raw = f"{self.vcenter_id}:{self.pattern.id}:{self.scope.kind}:{self.scope.value}:{int(self.first_utc.timestamp())}"

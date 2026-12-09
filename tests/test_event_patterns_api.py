@@ -375,7 +375,8 @@ async def test_pdl_on_sixteen_hosts_is_one_row_and_leaves_room_for_other_pattern
     assert group["title"] == "デバイスの恒久的な喪失（PDL）"
     assert group["level"] == "critical"
     assert (group["vcenter_id"], group["vcenter_name"]) == (str(vid), "vc-group")
-    assert group["scope"] == {"kind": "device", "moid": None, "name": None, "device_id": "naa.600a"}
+    # 表示は代表のメンバーの元の大小文字（まとめる鍵だけ小文字）。
+    assert group["scope"] == {"kind": "device", "moid": None, "name": None, "device_id": "naa.600A"}
     assert group["host_count"] == 16
     assert group["event_count"] == 16
     assert group["members_total"] == 16

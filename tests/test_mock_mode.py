@@ -13,6 +13,7 @@ from vcenter_event_assistant.db.models import EventRecord, HourlyCoverage, Hourl
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.dev.mock_mode_seed import run_mock_mode_seed_if_enabled
 from vcenter_event_assistant.main import create_app
+from vcenter_event_assistant.mocks.mock_inventory import MOCK_HOSTS
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
 from vcenter_event_assistant.services.incident_timeline_view import build_incident_timeline_view
 from vcenter_event_assistant.services.ingestion import (
@@ -79,15 +80,17 @@ async def test_mock_mode_seed_and_config_api(monkeypatch: pytest.MonkeyPatch, op
         timeline = view.json()
         [pattern] = [p for p in timeline["highlights"]["detected_patterns"] if p["pattern_id"] != "pdl"]
         assert (pattern["pattern_id"], pattern["event_count"]) == ("host-conn-flapping", 3)
-        # 同じ naa のデバイスの PDL が 3 台で 1 つのまとまりになり、mpx. の PDL はまとまらない（Issue #573）。
+        # 同じ naa のデバイスの PDL がインベントリの 2 台で 1 つのまとまりになり、mpx. の PDL はまとまらない（Issue #573）。
+        # 対象のリンクや影響範囲が空にならないよう、ホストはモックのインベントリにあるものにする。
         rows = timeline["highlights"]["detected_pattern_rows"]
         [group] = [row["group"] for row in rows if row["kind"] == "group"]
         assert (group["pattern_id"], group["host_count"], group["scope"]["device_id"]) == (
-            "pdl", 3, "naa.6000d31000mock000000000000000001",
+            "pdl", 2, "naa.6000d31000mock000000000000000001",
         )
-        local = [row["detection"]["device_id"] for row in rows if row["kind"] == "detection"
-                 and row["detection"]["pattern_id"] == "pdl"]
-        assert local == ["mpx.vmhba0:C0:T0:L0", "mpx.vmhba0:C0:T0:L0"]
+        assert sorted((m["entity_moid"], m["entity_name"]) for m in group["members"]) == sorted(MOCK_HOSTS)
+        local = [(row["detection"]["entity_moid"], row["detection"]["device_id"]) for row in rows
+                 if row["kind"] == "detection" and row["detection"]["pattern_id"] == "pdl"]
+        assert local == [(MOCK_HOSTS[0][0], "mpx.vmhba0:C0:T0:L0")]
         disconnects = [e for e in timeline["items"] if e["ref"]["event_type"] == "vim.event.HostConnectionLostEvent"]
         assert sum(e["count"] for e in disconnects) == 3
         assert {e["score"] for e in disconnects} == {40}

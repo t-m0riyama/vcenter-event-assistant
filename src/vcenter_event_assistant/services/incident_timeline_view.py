@@ -1418,7 +1418,7 @@ def _detected_pattern_row(
         vcenter_id=row.vcenter_id,
         vcenter_name=names.get(row.vcenter_id),
         # B1 はデバイスだけ。クラスタ（moid・名前）は PR B2 で足す。
-        scope=IncidentTimelineDetectedPatternScope(kind=row.scope.kind, device_id=row.scope.value),
+        scope=IncidentTimelineDetectedPatternScope(kind=row.scope.kind, device_id=row.display_device_id),
         host_count=row.host_count,
         first_utc=row.first_utc,
         last_utc=row.last_utc,

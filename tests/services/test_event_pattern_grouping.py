@@ -199,3 +199,44 @@ def test_detections_in_the_top_twenty_stay_reachable_with_ties_at_the_boundary()
     for row in rows:
         reachable.update(row.members if isinstance(row, DetectionGroup) else (row,))
     assert set(top[:20]) <= reachable
+
+
+def test_display_device_id_keeps_the_case_of_the_representative_member():
+    # まとめる鍵は小文字、表示は代表のメンバー（表示の順の先頭）の元の大小文字。
+    [group] = group_detections([_det("host-1", 1, device="naa.600A"), _det("host-2", 0, device="NAA.600a")])
+    assert isinstance(group, DetectionGroup)
+    assert group.scope.value == "naa.600a"
+    assert group.display_device_id == group.members[0].device_id == "naa.600A"
+
+
+def _shape(rows):
+    return [
+        ("group", tuple(m.event_ids for m in row.members), row.group_id) if isinstance(row, DetectionGroup)
+        else ("detection", row.event_ids)
+        for row in rows
+    ]
+
+
+def test_result_does_not_depend_on_the_input_order():
+    detections = [
+        _det("host-3", 0), _det("host-1", 2), _det("host-2", 2), _det("host-5", 20), _det("host-4", 30),
+        _det("host-6", 1, device="mpx.vmhba0:C0:T0:L0"), _det("host-7", 0, device="eui.0011"), _det("host-8", 3, device="eui.0011"),
+    ]
+    expected = _shape(group_detections(detections))
+    assert _shape(group_detections(list(reversed(detections)))) == expected
+    assert _shape(group_detections(detections[3:] + detections[:3])) == expected
+
+
+def test_a_host_left_alone_after_the_chain_breaks_returns_to_a_single_detection():
+    # 0・5・10・15 分の 4 台がまとまり、上限を超えた 20 分の 1 台は単独の検知に戻る。
+    alone = _det("host-4", 20)
+    rows = group_detections([_det(f"host-{i}", 5 * i) for i in range(4)] + [alone])
+    [group] = _groups(rows)
+    assert group.host_count == 4
+    assert alone in rows
+
+
+def test_members_starting_at_the_same_time_are_ordered_by_host_moid():
+    rows = group_detections([_det("host-c", 0), _det("host-a", 0), _det("host-b", 0)])
+    [group] = _groups(rows)
+    assert [m.entity_moid for m in group.members] == ["host-a", "host-b", "host-c"]
