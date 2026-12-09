@@ -43,7 +43,6 @@ from vcenter_event_assistant.db.models import (
 )
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.mocks.mock_inventory import mock_storage_mounts
-from vcenter_event_assistant.plugins.runtime import _safe_error
 from vcenter_event_assistant.services import inventory
 from vcenter_event_assistant.services.entity_state import (
     EntityStateObservation,
@@ -128,7 +127,7 @@ def read_vcenter_mounts(vcenter: VCenter, settings: Settings, *, deadline: float
             disconnect(si)
         except Exception as exc:
             logger.warning(
-                "storage mount disconnect failed vcenter_id=%s: %s", vcenter.id, _safe_error(exc)
+                "storage mount disconnect failed vcenter_id=%s: %s", vcenter.id, inventory._failure_text(exc)
             )
 
 
@@ -330,7 +329,7 @@ async def record_storage_mount_failure(
         logger.warning(
             "storage mount failure record failed vcenter_id=%s: %s (sync failure: %s)",
             vcenter_id,
-            _safe_error(record_error),
+            inventory._failure_text(record_error),
             error,
         )
         return error

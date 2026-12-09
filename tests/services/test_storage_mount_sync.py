@@ -127,6 +127,21 @@ async def test_job_reads_and_saves_every_enabled_vcenter(monkeypatch):
     assert saved.sync is None
 
 
+async def test_job_failure_logs_the_type_name_without_the_message(monkeypatch, caplog):
+    def broken(**kwargs):
+        raise RuntimeError("secret-datastore-name")
+
+    monkeypatch.setattr(storage_mounts, "session_scope", broken)
+    with caplog.at_level("WARNING", logger=storage_mounts.logger.name):
+        await storage_mounts.sync_storage_mounts(require_settings())
+    records = [r for r in caplog.records if "storage mount sync job failed" in r.getMessage()]
+    assert len(records) == 1
+    assert records[0].levelname == "WARNING"
+    assert records[0].exc_info is None
+    assert "RuntimeError" in records[0].getMessage()
+    assert "secret-datastore-name" not in caplog.text
+
+
 async def test_read_does_not_hold_the_lock_and_save_waits_for_it(monkeypatch):
     center = await add_center()
     read_started = threading.Event()

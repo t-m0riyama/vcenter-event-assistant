@@ -524,6 +524,8 @@ vCenter を順に収集するため、1 回のジョブの読み取り待ち時�
         bind_settings(settings)
         async with session_scope(settings=settings) as session:
             vcenter = await session.scalar(select(VCenter).where(VCenter.name == sys.argv[1]))
+        if vcenter is None:
+            raise SystemExit("登録された vCenter が見つかりません。")
         print(await sync_storage_mounts_once(settings, vcenter))
 
     asyncio.run(main())
