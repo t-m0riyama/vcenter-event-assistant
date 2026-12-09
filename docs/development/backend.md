@@ -275,7 +275,7 @@
 
 ヘッダーの検索欄（Issue #552）が使う。実装は `services/global_search.py`。
 
-- `GET /api/search?q=<語>&limit=<1〜20>`（viewer 以上。未ログインは 401）。`q` は前後の空白（全角の空白を含む）を除いて 2 文字以上、除く前で 100 文字まで。外れたら 422。`limit` は種類ごとの上限で既定 8。
+- `GET /api/search?q=<語>&limit=<1〜20>`（viewer 以上。未ログインは 401）。`q` は前後の空白（全角の空白を含む）を除いて 2 文字以上、除く前で 100 文字まで（文字数はコードポイントで数える。画面も同じ数え方で、サロゲートペアの 1 文字を 2 文字と数えない）。外れたら 422。前後の空白を除いた語に制御文字（C0 の `\x00`〜`\x1f` と DEL）を含むときも 422（PostgreSQL は NUL を含む文字列を受け付けず、500 になるため。間に挟んだタブや改行も断る）。`limit` は種類ごとの上限で既定 8。
 - 応答は `{"query", "entities", "event_types", "incidents"}`。`query` は空白を除いた語。3 つの種類はどれも `{"items": [...], "total": n}` で、`total` は上限で切る前の件数。
   - `entities`: 構成の記録（`inventory_objects`）のうち、対象の詳細画面とタイムラインで扱う 7 つの種類（`VirtualMachine`・`HostSystem`・`Datastore`・`ClusterComputeResource`・`Network`・`DistributedVirtualPortgroup`・`OpaqueNetwork`）。名前の部分一致か moid の完全一致で探す。各項目は `vcenter_id`・`vcenter_name`・`moid`・`entity_type`・`name`（空なら moid）・`removed_at`（見えなくなった対象は時刻、今ある対象は null）。すべての vCenter から返し、同じ名前は vCenter の名前で並べる。
   - `event_types`: 種別ガイド（`event_type_guides`）と、保存済みのイベントに出た種別。種別の名前か、ガイドの `general_meaning` の部分一致。各項目は `event_type`・`description`（ガイドの `general_meaning`。無ければ null）。保存済みの種別は、種別の索引を飛ばして読む（loose index scan。イベントの行数によらず、種別の数だけ索引を引く）。読む種別は 5,000 までで、超えた分は候補に出ない。

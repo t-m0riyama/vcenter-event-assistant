@@ -74,6 +74,25 @@ async def test_search_validates_query(inventory_client):
     assert (await search(client, "ab", limit=20)).status_code == 200
 
 
+async def test_search_rejects_control_characters(inventory_client):
+    """制御文字（NUL ほかの C0 と DEL）を含む語は 422 にする。PostgreSQL は NUL を含む文字列を受け付けず、
+    500 になるため。前後の空白を除いたあとの語で調べる（strip は NUL を除かない）。"""
+    client = inventory_client
+    for q in ("a\x00b", "\x00ab", "ab\x00", "a\tb", "a\nb", "a\x1fb", "a\x7fb"):
+        response = await search(client, q)
+        assert response.status_code == 422, repr(q)
+    # 前後の空白（タブ・改行を含む）は除いてから数えるので通す
+    assert (await search(client, "\tab\n")).status_code == 200
+
+
+async def test_search_works_when_auth_disabled(inventory_client, inventory_settings):
+    """認証が無効なら、ログインなしで 200 を返す。"""
+    assert inventory_settings.auth_enabled is False
+    response = await search(inventory_client, "ab")
+    assert response.status_code == 200
+    assert response.json()["query"] == "ab"
+
+
 async def test_search_response_shape_when_empty(inventory_client):
     body = (await search(inventory_client, "  nothing  ")).json()
     assert body == {
@@ -345,6 +364,32 @@ async def test_event_types_escape_and_case(inventory_client, inventory_session):
     assert [t["event_type"] for t in (await search(inventory_client, "CUSTOMX")).json()["event_types"]["items"]] == [
         "CustomX100YEvent"
     ]
+    # バックスラッシュも文字どおりに扱う
+    await add_event_type(session, vc, r"Back\SlashEvent", key=3)
+    await add_event_type(session, vc, "BackXSlashEvent", key=4)
+    assert [t["event_type"] for t in (await search(inventory_client, "k\\s")).json()["event_types"]["items"]] == [
+        r"Back\SlashEvent"
+    ]
+
+
+async def test_event_types_from_events_stop_at_distinct_limit(inventory_client, inventory_session, monkeypatch):
+    """保存済みのイベントの種別は、種別の並び（バイト順）で上限までしか読まない。上限を超えた種別は候補に出ない。"""
+    from vcenter_event_assistant.services import global_search
+
+    monkeypatch.setattr(global_search, "_DISTINCT_EVENT_TYPES_LIMIT", 2)
+    session = inventory_session
+    vc = await add_center(session, "vc")
+    for key, event_type in enumerate(["CutDEvent", "CutBEvent", "CutAEvent", "CutCEvent"], start=1):
+        await add_event_type(session, vc, event_type, key=key)
+    body = (await search(inventory_client, "cut")).json()["event_types"]
+    assert [t["event_type"] for t in body["items"]] == ["CutAEvent", "CutBEvent"]
+    assert body["total"] == 2
+    # 種別ガイドにある種別は上限に関わらず出る
+    session.add(EventTypeGuide(event_type="CutDEvent", general_meaning=None))
+    await session.flush()
+    assert [t["event_type"] for t in (await search(inventory_client, "cut")).json()["event_types"]["items"]] == [
+        "CutAEvent", "CutBEvent", "CutDEvent",
+    ]
 
 
 # --- インシデント -------------------------------------------------------------
@@ -373,6 +418,11 @@ async def test_incidents_rank_status_and_limit(inventory_client, inventory_sessi
     assert body["total"] == 5
     escaped = (await search(inventory_client, "%_s")).json()["incidents"]["items"]
     assert [i["title"] for i in escaped] == ["100%_storage"]
+    await add_incident(session, r"back\slash")
+    await add_incident(session, "backXslash")
+    assert [i["title"] for i in (await search(inventory_client, "k\\s")).json()["incidents"]["items"]] == [
+        r"back\slash"
+    ]
     limited = (await search(inventory_client, "storage", limit=1)).json()["incidents"]
     assert [i["title"] for i in limited["items"]] == ["Storage"]
     assert limited["total"] == 5
