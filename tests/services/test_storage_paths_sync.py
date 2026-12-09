@@ -692,6 +692,13 @@ def test_retry_delay_grows_with_failures_and_is_capped_by_the_full_interval():
     ]
 
 
+def test_retry_delay_stays_capped_however_long_a_host_keeps_failing():
+    """失敗が何日続いても上限のまま。倍にした値が timedelta に収まらなくなっても例外にしない（PR #640 の指摘）。"""
+    interval = timedelta(seconds=300)
+    for count in (40, 41, 500, 10_000, 10**9):
+        assert storage_paths.retry_delay(count, interval=interval, full_interval=FULL) == FULL
+
+
 async def test_failing_host_is_retried_less_often_and_cleared_on_success(monkeypatch):
     center = await add_center()
     fake = FakeVCenter(("host-1",))
