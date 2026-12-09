@@ -1,6 +1,6 @@
 """モックモードとシードで共有するインベントリの構成。"""
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 from vcenter_event_assistant.auth.timeutil import utcnow
@@ -594,13 +594,14 @@ def mock_storage_paths(
     now: datetime,
     *,
     vcenter_name: str = "",
-    select_due: Callable[[str, Mapping[str, PathHost]], list[str]],
+    select_due: Callable[..., list[str]],
 ) -> StoragePathRead:
     """関係のモックと同じホストの、LUN とパスの full の読み取り（Issue #562 の PR E2a）。
 
     ホストごとに共有の LUN 2 つ（パス 2 本ずつ）とローカルの LUN 1 つ（パス 1 本）。通常は 30 分ごとに、
     2 台目のホストの 1 つ目の LUN の 2 本目のパスが dead になる（full の時期が来たときだけ変化の行が入る）。
-    読むホストは本物と同じく ``select_due`` で選ぶ。スクリーンショット用の値は時刻で変えない。
+    読むホストは本物と同じく ``select_due`` で選ぶ。light（PR E2b）は読まない（変化は full の時期にだけ入る）。
+    スクリーンショット用の値は時刻で変えない。
     """
     started_at = utcnow()
     screenshot = vcenter_name == SCREENSHOT_VCENTER_NAME
