@@ -77,3 +77,106 @@ it('refreshes once per interval when auto refresh is on', async () => {
   await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
   expect(apiGet).toHaveBeenCalledTimes(3)
 })
+
+// --- 改修で変える挙動（計画書 6.1.1） ---
+
+function setVisibility(state: DocumentVisibilityState) {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
+  document.dispatchEvent(new Event('visibilitychange'))
+}
+afterEach(() => setVisibility('visible'))
+
+it('keeps the data while the same path refetches by refresh, and flags refreshing instead of loading', async () => {
+  let resolveSecond: (value: unknown) => void = () => {}
+  vi.mocked(apiGet).mockResolvedValueOnce({ id: 'a' }).mockReturnValueOnce(new Promise((r) => { resolveSecond = r }))
+  const { result } = renderHook(() => useAlarmRequest('/api/a', parse), { wrapper: wrapper(preferences()) })
+  await waitFor(() => expect(result.current.data?.id).toBe('a'))
+  expect(result.current.refreshing).toBe(false)
+  expect(result.current.lastSuccessAt).not.toBeNull()
+  act(() => result.current.refresh())
+  await waitFor(() => expect(result.current.refreshing).toBe(true))
+  expect(result.current.data?.id).toBe('a')
+  expect(result.current.loading).toBe(false)
+  await act(async () => { resolveSecond({ id: 'b' }) })
+  expect(result.current.data?.id).toBe('b')
+  expect(result.current.refreshing).toBe(false)
+})
+
+it('keeps the data while the refresh revision refetches', async () => {
+  vi.mocked(apiGet).mockResolvedValueOnce({ id: 'a' }).mockReturnValueOnce(new Promise(() => {}))
+  const { result, rerender } = renderHook(({ revision }) => useAlarmRequest('/api/a', parse, revision), {
+    initialProps: { revision: 0 },
+    wrapper: wrapper(preferences()),
+  })
+  await waitFor(() => expect(result.current.data?.id).toBe('a'))
+  rerender({ revision: 1 })
+  await waitFor(() => expect(result.current.refreshing).toBe(true))
+  expect(result.current.data?.id).toBe('a')
+  expect(result.current.loading).toBe(false)
+})
+
+it('keeps the data while the timer refetches', async () => {
+  vi.useFakeTimers()
+  vi.mocked(apiGet).mockResolvedValueOnce({ id: 'a' }).mockReturnValueOnce(new Promise(() => {}))
+  const { result } = renderHook(() => useAlarmRequest('/api/a', parse), { wrapper: wrapper(preferences()) })
+  await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+  expect(result.current.data?.id).toBe('a')
+  await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+  expect(apiGet).toHaveBeenCalledTimes(2)
+  expect(result.current.data?.id).toBe('a')
+  expect(result.current.refreshing).toBe(true)
+  expect(result.current.loading).toBe(false)
+})
+
+it('keeps the previous data and flags an error when a refresh fails', async () => {
+  vi.mocked(apiGet).mockResolvedValueOnce({ id: 'a' }).mockRejectedValueOnce(new Error('down'))
+  const { result } = renderHook(() => useAlarmRequest('/api/a', parse), { wrapper: wrapper(preferences()) })
+  await waitFor(() => expect(result.current.data?.id).toBe('a'))
+  const at = result.current.lastSuccessAt
+  act(() => result.current.refresh())
+  await waitFor(() => expect(result.current.error).toBe(true))
+  expect(result.current.data?.id).toBe('a')
+  expect(result.current.refreshing).toBe(false)
+  expect(result.current.lastSuccessAt).toBe(at)
+})
+
+it('pauses the timer while the page is hidden, and refetches once when it becomes visible after the interval', async () => {
+  vi.useFakeTimers()
+  vi.mocked(apiGet).mockResolvedValue({ id: 'a' })
+  renderHook(() => useAlarmRequest('/api/a', parse), { wrapper: wrapper(preferences()) })
+  await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+  expect(apiGet).toHaveBeenCalledTimes(1)
+  act(() => setVisibility('hidden'))
+  await act(async () => { await vi.advanceTimersByTimeAsync(3 * 60_000) })
+  expect(apiGet).toHaveBeenCalledTimes(1)
+  act(() => setVisibility('visible'))
+  await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+  expect(apiGet).toHaveBeenCalledTimes(2)
+})
+
+it('does not refetch when the page becomes visible before the interval has passed', async () => {
+  vi.useFakeTimers()
+  vi.mocked(apiGet).mockResolvedValue({ id: 'a' })
+  renderHook(() => useAlarmRequest('/api/a', parse), { wrapper: wrapper(preferences()) })
+  await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+  act(() => setVisibility('hidden'))
+  await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+  act(() => setVisibility('visible'))
+  await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+  expect(apiGet).toHaveBeenCalledTimes(1)
+  // 見えるようになった後は、最後の取得から間隔が過ぎたところで取り直す
+  await act(async () => { await vi.advanceTimersByTimeAsync(40_000) })
+  expect(apiGet).toHaveBeenCalledTimes(2)
+})
+
+it('does not refetch on becoming visible when auto refresh is off', async () => {
+  vi.useFakeTimers()
+  vi.mocked(apiGet).mockResolvedValue({ id: 'a' })
+  renderHook(() => useAlarmRequest('/api/a', parse), { wrapper: wrapper(preferences({ autoRefreshEnabled: false })) })
+  await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+  act(() => setVisibility('hidden'))
+  await act(async () => { await vi.advanceTimersByTimeAsync(3 * 60_000) })
+  act(() => setVisibility('visible'))
+  await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+  expect(apiGet).toHaveBeenCalledTimes(1)
+})

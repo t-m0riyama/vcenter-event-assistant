@@ -3,7 +3,9 @@ import { z } from 'zod'
 import { apiGet, ApiError } from '../../api'
 import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
 import { useTimeZone } from '../../datetime/useTimeZone'
+import { TimelineLink } from '../../components/TimelineLink'
 import { buildTimelineHash, DEFAULT_TIMELINE_CONDITIONS } from '../../routing/timelineHash'
+import { AlarmFetchError } from './AlarmFetchError'
 import { alarmSourceSchema, parseActiveAlarms, type ActiveAlarms, type AlarmSource } from './activeAlarms'
 import { isPreviousStatus, observationLabels } from './observation'
 import { useAlarmRequest } from './useAlarmRequest'
@@ -63,7 +65,7 @@ const parseActive = parseActiveAlarms
 const visibilityNote = '収集アカウントから参照できるアラームのみ表示します。'
 
 export function AlarmSummary() {
-  const { data, error, loading } = useAlarmRequest('/api/alarms/summary', parseSummary)
+  const { data, error, loading, refreshing, lastSuccessAt, refresh } = useAlarmRequest('/api/alarms/summary', parseSummary)
   if (data?.status === 'disabled') {
     // 収集が無効なら表は出さず 1 行にする（Issue #542。無効でも表が約 300px を使っていた）
     return (
@@ -77,7 +79,9 @@ export function AlarmSummary() {
       <h3>現在のアラーム</h3>
       <p className="hint">{visibilityNote}</p>
       {loading && <p>読み込み中…</p>}
-      {error && <p>アラームを取得できませんでした。</p>}
+      {error && (
+        <AlarmFetchError noun="アラーム" hasData={data !== null} lastSuccessAt={lastSuccessAt} refreshing={refreshing} onRetry={refresh} />
+      )}
       {data && (
         <>
           <p>
@@ -92,13 +96,20 @@ export function AlarmSummary() {
   )
 }
 
-export function CurrentAlarms({ vcenterId, entityMoid, active, refreshRevision = 0, showingSaved = false }: {
+export function CurrentAlarms({ vcenterId, entityMoid, active, refreshRevision = 0, showingSaved = false, timelineLinks = false, onCurrentRedCount }: {
   vcenterId: string
   entityMoid: string | null
   active: boolean
   refreshRevision?: number
   /** 保存したスナップショットの結果を開いているか。この欄は保存時点ではなく現在の状態。 */
   showingSaved?: boolean
+  /**
+   * 各行に、発生時刻の前後を対象で絞ったタイムラインのリンクを付けるか（対象の詳細画面）。タイムラインの中では付けない。
+   * 絞り込みは vCenter と moid だけで、名前は渡さない（計画書 2026-12-08-entity-detail.md の 9 章の 20）。
+   */
+  timelineLinks?: boolean
+  /** 現在の重大アラームの件数（取得できた接続元のみ。分からなければ null）。対象の詳細画面の見出しに使う。 */
+  onCurrentRedCount?: (count: number | null) => void
 }) {
   const { timeZone } = useTimeZone()
   const [extra, setExtra] = useState<Active['items']>([])
@@ -112,7 +123,7 @@ export function CurrentAlarms({ vcenterId, entityMoid, active, refreshRevision =
   if (vcenterId) params.set('vcenter_id', vcenterId)
   if (vcenterId && entityMoid) params.set('entity_moid', entityMoid)
   const path = active ? `/api/alarms/active?${params}` : null
-  const { data, error, loading, refresh } = useAlarmRequest(path, parseActive, refreshRevision)
+  const { data, error, loading, refreshing, lastSuccessAt, refresh } = useAlarmRequest(path, parseActive, refreshRevision)
   useEffect(() => {
     const id = ++scope.current
     request.current?.abort()
@@ -145,7 +156,11 @@ export function CurrentAlarms({ vcenterId, entityMoid, active, refreshRevision =
   const lastSuccess = enabledSources.reduce<string | null>((latest, { last_success_at: at }) =>
     at && (!latest || parseApiUtcInstantMs(at) > parseApiUtcInstantMs(latest)) ? at : latest, null)
   const acquisitionLabel = enabledSources.length > 1 ? '最終取得（最新）' : '最終取得'
-  const summary = error ? '取得失敗' : !data ? '読み込み中…' : [
+  const currentRedKnown = data !== null && currentSources.length > 0 ? currentRedCount : null
+  useEffect(() => {
+    onCurrentRedCount?.(currentRedKnown)
+  }, [onCurrentRedCount, currentRedKnown])
+  const summary = error && !data ? '取得失敗' : !data ? '読み込み中…' : [
     sources.length > 0 && enabledSources.length === 0 ? '収集無効' : alarmCounts,
     currentSources.length > 0 && currentSources.length < enabledSources.length ? '一部のみ取得' : null,
     lastSuccess ? `${acquisitionLabel} ${formatIsoInTimeZone(lastSuccess, timeZone)}` : null,
@@ -185,7 +200,9 @@ export function CurrentAlarms({ vcenterId, entityMoid, active, refreshRevision =
       <section aria-label="現在のアラーム">
         <p className="hint">{visibilityNote}</p>
         <p className="hint">対象は直接指定された moid に限ります。</p>
-        {error && <p>アラームを取得できませんでした。</p>}
+        {error && (
+          <AlarmFetchError noun="現在のアラーム" failedText="アラームを取得できませんでした。" hasData={data !== null} lastSuccessAt={lastSuccessAt} refreshing={refreshing} onRetry={refresh} />
+        )}
         {data && (
           <>
             <Sources sources={data.vcenters} />
@@ -198,6 +215,7 @@ export function CurrentAlarms({ vcenterId, entityMoid, active, refreshRevision =
                     <tr>
                       <th>vCenter（接続元）</th><th>状態</th><th>重要度</th>
                       <th>アラーム</th><th>対象</th><th>発生時刻</th><th>確認</th>
+                      {timelineLinks && <th>操作</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -213,6 +231,16 @@ export function CurrentAlarms({ vcenterId, entityMoid, active, refreshRevision =
                           <td>{item.entity_name ?? item.entity_moid} ({item.entity_type}, {item.entity_moid})</td>
                           <td>{formatIsoInTimeZone(item.triggered_at, timeZone)}</td>
                           <td>{item.acknowledged === null ? '不明' : item.acknowledged ? '確認済み' : '未確認'}</td>
+                          {timelineLinks && (
+                            <td>
+                              <TimelineLink
+                                at={item.triggered_at}
+                                vcenterId={item.vcenter_id}
+                                entityMoid={item.entity_moid}
+                                ariaLabel={`${item.alarm_name ?? item.alarm_moid}（${formatIsoInTimeZone(item.triggered_at, timeZone)} 発生）の前後をタイムラインで開く`}
+                              />
+                            </td>
+                          )}
                         </tr>
                       )
                     })}

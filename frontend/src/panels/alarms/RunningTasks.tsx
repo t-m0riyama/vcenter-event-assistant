@@ -5,6 +5,7 @@ import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/format
 import { useTimeZone } from '../../datetime/useTimeZone'
 import { buildTimelineHash, DEFAULT_TIMELINE_CONDITIONS } from '../../routing/timelineHash'
 import { formatDurationMs } from '../timeline/timelineModel'
+import { AlarmFetchError } from './AlarmFetchError'
 import { isPreviousStatus, observationLabels, observationStatusSchema } from './observation'
 import { useAlarmRequest } from './useAlarmRequest'
 
@@ -104,7 +105,7 @@ function Sources({ sources, withLink = false }: { sources: Source[]; withLink?: 
 
 /** ダッシュボードの「実行中のタスク」。 */
 export function RunningTaskSummary() {
-  const { data, error, loading } = useAlarmRequest('/api/tasks/running/summary', parseSummary)
+  const { data, error, loading, refreshing, lastSuccessAt, refresh } = useAlarmRequest('/api/tasks/running/summary', parseSummary)
   if (data?.status === 'disabled') {
     // 収集が無効なら表は出さず 1 行にする（Issue #542）
     return (
@@ -118,7 +119,9 @@ export function RunningTaskSummary() {
       <h3>実行中のタスク</h3>
       <p className="hint">{visibilityNote}</p>
       {loading && <p>読み込み中…</p>}
-      {error && <p>実行中のタスクを取得できませんでした。</p>}
+      {error && (
+        <AlarmFetchError noun="実行中のタスク" hasData={data !== null} lastSuccessAt={lastSuccessAt} refreshing={refreshing} onRetry={refresh} />
+      )}
       {data && (
         <>
           <p>
@@ -205,7 +208,7 @@ export function RunningTasks({ vcenterId, entityMoid, active, refreshRevision = 
   if (vcenterId) params.set('vcenter_id', vcenterId)
   if (vcenterId && entityMoid) params.set('entity_moid', entityMoid)
   const path = active ? `/api/tasks/running?${params}` : null
-  const { data, error, loading, refresh } = useAlarmRequest(path, parsePage, refreshRevision)
+  const { data, error, loading, refreshing, lastSuccessAt, refresh } = useAlarmRequest(path, parsePage, refreshRevision)
   useEffect(() => {
     const id = ++scope.current
     request.current?.abort()
@@ -242,7 +245,7 @@ export function RunningTasks({ vcenterId, entityMoid, active, refreshRevision = 
   const lastSuccess = enabledSources.reduce<string | null>((latest, { last_success_at: at }) =>
     at && (!latest || parseApiUtcInstantMs(at) > parseApiUtcInstantMs(latest)) ? at : latest, null)
   const acquisitionLabel = enabledSources.length > 1 ? '最終取得（最新）' : '最終取得'
-  const summary = error ? '取得失敗' : !data ? '読み込み中…' : [
+  const summary = error && !data ? '取得失敗' : !data ? '読み込み中…' : [
     sources.length > 0 && enabledSources.length === 0 ? '収集無効' : taskCounts,
     currentSources.length > 0 && currentSources.length < enabledSources.length ? '一部のみ取得' : null,
     lastSuccess ? `${acquisitionLabel} ${formatIsoInTimeZone(lastSuccess, timeZone)}` : null,
@@ -292,7 +295,9 @@ export function RunningTasks({ vcenterId, entityMoid, active, refreshRevision = 
         <p className="hint">{visibilityNote}</p>
         <p className="hint">対象は直接指定された moid に限ります。</p>
         <p className="hint">完了したタスクは、イベント（task.*）として一覧に入ります。</p>
-        {error && <p>実行中のタスクを取得できませんでした。</p>}
+        {error && (
+          <AlarmFetchError noun="実行中のタスク" hasData={data !== null} lastSuccessAt={lastSuccessAt} refreshing={refreshing} onRetry={refresh} />
+        )}
         {data && pageCurrent && (
           <>
             <Sources sources={data.vcenters} />

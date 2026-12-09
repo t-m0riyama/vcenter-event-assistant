@@ -288,6 +288,32 @@ it('timeline: refetches when the refresh revision changes', async () => {
   expect(apiGet).toHaveBeenCalledTimes(2)
 })
 
+it('timeline: keeps the rows while refreshing and after a failed refresh, with a retry', async () => {
+  vi.mocked(apiGet)
+    .mockResolvedValueOnce(page([task({ operation: 'before' })]))
+    .mockRejectedValueOnce(new Error('down'))
+    .mockResolvedValueOnce(page([task({ operation: 'after' })]))
+  const view = renderTasks({ refreshRevision: 0 })
+  await screen.findByText('before')
+  view.rerender(wrap(<RunningTasks active vcenterId="" entityMoid={null} refreshRevision={1} />))
+  expect(screen.getByText('before')).toBeInTheDocument()
+  expect(await screen.findByText(/^更新に失敗しました（.+ の結果を表示しています）。$/)).toBeInTheDocument()
+  expect(screen.getByText('before')).toBeInTheDocument()
+  expect(screen.queryByText('取得失敗')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '実行中のタスクを再試行' }))
+  expect(await screen.findByText('after')).toBeInTheDocument()
+})
+
+it('dashboard: keeps the counts after a failed automatic refresh', async () => {
+  vi.mocked(apiGet).mockResolvedValueOnce(summary({ running_count: 7 })).mockRejectedValueOnce(new Error('down'))
+  render(wrap(<RunningTaskSummary />))
+  await screen.findByText(/実行中: 7/)
+  await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000) })
+  expect(await screen.findByText(/^更新に失敗しました（.+ の結果を表示しています）。$/)).toBeInTheDocument()
+  expect(screen.getByText(/実行中: 7/)).toBeInTheDocument()
+  expect(screen.queryByText('実行中のタスクを取得できませんでした。')).not.toBeInTheDocument()
+})
+
 it('timeline: does not request while the tab is inactive', () => {
   renderTasks({ active: false })
   expect(apiGet).not.toHaveBeenCalled()

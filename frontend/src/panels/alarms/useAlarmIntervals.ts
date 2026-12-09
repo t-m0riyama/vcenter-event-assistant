@@ -34,9 +34,16 @@ export type AlarmIntervalsState = {
   loading: boolean
   /**
    * グラフの帯に使う 1 ページ目。同じ範囲の読み直し（自動更新や「更新」）の間は前の結果を返し続け、
-   * 帯がちらつかないようにする。範囲が変わったとき・要求しない状態・取得の失敗では null にする。
+   * 帯がちらつかないようにする。範囲が変わったとき・要求しない状態・最初の読み込みの失敗では null にする。
+   * 同じ範囲の取り直しの失敗では、前の結果を残す（``useAlarmRequest`` が ``data`` を残すため。Issue #553）。
    */
   lastData: AlarmHistoryPage | null
+  /** 前の結果を残したまま取り直している最中か（``useAlarmRequest`` の値） */
+  refreshing?: boolean
+  /** 最後に成功した時刻（取り直しの失敗の文に使う） */
+  lastSuccessAt?: string | null
+  /** 同じ範囲で取り直す（「再試行」） */
+  refresh?: () => void
 }
 
 /** 選択期間のアラーム区間の 1 ページ目を取る。表（AlarmHistory）とグラフの帯で同じ結果を使う。 */
@@ -45,7 +52,7 @@ export function useAlarmIntervals(scope: AlarmIntervalsScope, refreshRevision = 
   lastArrivedData: AlarmHistoryPage | null
 } {
   const path = alarmHistoryPath(scope)
-  const { data, error, loading } = useAlarmRequest(path, parseAlarmHistoryPage, refreshRevision)
+  const { data, error, loading, refreshing, lastSuccessAt, refresh } = useAlarmRequest(path, parseAlarmHistoryPage, refreshRevision)
   // 前の結果は、同じ範囲（期間・vCenter・対象）のときだけ使い回す。範囲が変わったら、
   // 新しいグラフに前の範囲の帯を重ねないよう、届くまで出さない
   const scopeKey = alarmHistoryPath({ ...scope, loading: false })
@@ -56,5 +63,5 @@ export function useAlarmIntervals(scope: AlarmIntervalsScope, refreshRevision = 
   const keepLast = scope.loading || (path !== null && loading)
   const sameScope = last !== null && (last.key === scopeKey || (scope.keepWhilePeriodAdvances === true && last.target === targetKey))
   const lastData = data ?? (keepLast && !error && sameScope ? last.data : null)
-  return { path, data, error, loading, lastData, lastArrivedData: data ?? last?.data ?? null }
+  return { path, data, error, loading, refreshing, lastSuccessAt, refresh, lastData, lastArrivedData: data ?? last?.data ?? null }
 }

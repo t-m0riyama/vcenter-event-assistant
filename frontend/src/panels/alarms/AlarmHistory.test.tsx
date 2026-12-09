@@ -125,6 +125,22 @@ it('shows an empty state and a failure message', async () => {
   expect(screen.getAllByText('取得失敗').length).toBeGreaterThan(0)
 })
 
+it('keeps the rows while refreshing and after a failed refresh, with a retry', async () => {
+  vi.mocked(apiGet)
+    .mockResolvedValueOnce(page([interval({ alarm_name: 'before' })]))
+    .mockRejectedValueOnce(new Error('boom'))
+    .mockResolvedValueOnce(page([interval({ alarm_name: 'after' })]))
+  const view = renderHistory({ refreshRevision: 0 })
+  await screen.findByText('before')
+  view.rerender(wrap(<AlarmHistory active vcenterId="" entityMoid={null} period={period} refreshRevision={1} />))
+  expect(screen.getByText('before')).toBeInTheDocument()
+  expect(await screen.findByText(/^更新に失敗しました（.+ の結果を表示しています）。$/)).toBeInTheDocument()
+  expect(screen.getByText('before')).toBeInTheDocument()
+  expect(screen.queryByText('取得失敗')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '選択期間のアラームを再試行' }))
+  expect(await screen.findByText('after')).toBeInTheDocument()
+})
+
 it('does not request while the timeline load is pending', () => {
   renderHistory({ loading: true })
   expect(apiGet).not.toHaveBeenCalled()

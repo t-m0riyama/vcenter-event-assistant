@@ -5,6 +5,7 @@ import { ALARM_NARROW_CLEAR_WINDOW_MS, parseAlarmHistoryPage, type AlarmHistoryP
 import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
 import { useTimeZone } from '../../datetime/useTimeZone'
 import { timelineEntryHash } from '../../routing/timelineHash'
+import { AlarmFetchError } from './AlarmFetchError'
 import { ALARM_HISTORY_ID } from './alarmHistoryAnchor'
 import { useAlarmIntervals, type AlarmIntervalsState } from './useAlarmIntervals'
 
@@ -128,7 +129,7 @@ export function AlarmHistoryView({ page, period, periodLoading = false, showingS
   showingSaved?: boolean
   layout?: AlarmHistoryLayout
 }) {
-  const { path, data, error, loading } = page
+  const { path, data, error, loading, refreshing = false, lastSuccessAt = null, refresh } = page
   const { timeZone } = useTimeZone()
   const [extra, setExtra] = useState<Interval[]>([])
   const [cursor, setCursor] = useState<string | null>(null)
@@ -190,7 +191,7 @@ export function AlarmHistoryView({ page, period, periodLoading = false, showingS
   const warnings = `警告 ${data?.yellow_count ?? 0} 件`
   const summary = !period ? '期間を確認してください'
     : periodLoading ? '読み込み中…'
-      : error ? '取得失敗'
+      : error && !data ? '取得失敗'
         : !data ? '読み込み中…'
           : red > 0 ? warnings : `重大 0 件・${warnings}`
   return (
@@ -213,7 +214,11 @@ export function AlarmHistoryView({ page, period, periodLoading = false, showingS
             保存時点の内容ではなく、現在の記録から別途取得しています。区間が保持期間を過ぎて消えている場合は表示されません。
           </p>
         )}
-        {error && <p>選択期間のアラームを取得できませんでした。</p>}
+        {error && (refresh ? (
+          <AlarmFetchError noun="選択期間のアラーム" hasData={data !== null} lastSuccessAt={lastSuccessAt} refreshing={refreshing} onRetry={refresh} />
+        ) : (
+          <p>選択期間のアラームを取得できませんでした。</p>
+        ))}
         {!periodLoading && data && (rows.length === 0 ? (
           <p>この期間に発生していたアラームはありません。</p>
         ) : layout === 'cards' ? (
