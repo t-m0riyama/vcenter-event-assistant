@@ -47,7 +47,9 @@ SCREENSHOT_VMS = (
 SCREENSHOT_DATASTORE = ("datastore-1001", "demo-datastore")
 
 _CLUSTER = "domain-c-mock-01"
-_HOSTS = ((MOCK_HOST_MOID, "esxi-mock-01"), ("host-mock-02", "esxi-mock-02"))
+# モックのインベントリのホスト（moid, 名前）。開発用の種のイベントもこのホストを対象にする。
+MOCK_HOSTS = ((MOCK_HOST_MOID, "esxi-mock-01"), ("host-mock-02", "esxi-mock-02"))
+_HOSTS = MOCK_HOSTS
 _VMS = (
     (MOCK_VM_MOID, "vm-mock-web-01"),
     ("vm-mock-02", "vm-mock-app-02"),

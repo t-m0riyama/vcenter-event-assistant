@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { timelineHighlightsSchema, type TimelineDetectedPattern } from '../../api/schemas'
-import { clueSummaryText, summarizeDetectedPatterns } from './clueSummary'
+import { clueSummaryText, detectedPatternRows, summarizeDetectedPatterns } from './clueSummary'
 
 const pattern = (title: string): TimelineDetectedPattern => ({
   pattern_id: title, title, description: '', level: 'critical',
@@ -72,5 +72,44 @@ describe('clueSummaryText', () => {
     expect(clueSummaryText(highlights({ first_signal: null }), { ...opts, hasCollectedSources: false }, format).firstSignal)
       .toBe('最初の兆候は未判定')
     expect(clueSummaryText(highlights(), opts, format).topEntity).toBeNull()
+  })
+})
+
+describe('検知の行（Issue #573）', () => {
+  const format = (iso: string) => iso
+  const group = (title: string, hosts: number) => ({
+    kind: 'group' as const,
+    group: {
+      group_id: title, pattern_id: title, title, description: '', level: 'critical' as const,
+      vcenter_id: 'vc', vcenter_name: null, scope: { kind: 'device' as const, moid: null, name: null, device_id: 'naa.1' },
+      host_count: hosts, first_utc: '2026-03-22T00:10:00Z', last_utc: '2026-03-22T00:12:00Z', event_count: hosts,
+      members: Array.from({ length: hosts }, (_, i) => ({ ...pattern(title), entity_moid: `host-${i}` })),
+      members_total: hosts,
+    },
+  })
+
+  it('行があれば、まとまりを 1 件と数え、名前と「ほか N 件」も行から作る', () => {
+    const h = highlights({
+      detected_patterns: Array.from({ length: 16 }, () => pattern('PDL')).concat([pattern('APD')]),
+      detected_patterns_total: 30,
+      detected_pattern_rows: [group('PDL', 16), { kind: 'detection', detection: pattern('APD') }],
+      detected_pattern_rows_total: 5,
+    })
+    expect(detectedPatternRows(h)).toMatchObject({ total: 5 })
+    expect(summarizeDetectedPatterns(h, opts)).toMatchObject({ total: 5, count: 5 })
+    expect(clueSummaryText(h, opts, format)).toMatchObject({ patterns: '障害パターン 5 件', patternNames: 'PDL・APD ほか 3 件' })
+  })
+
+  it('行が無い（保存済みの古い結果など）ときは、今の検知を 1 件ずつの行にする', () => {
+    const h = highlights({ detected_patterns: [pattern('A'), pattern('B')], detected_patterns_total: 3 })
+    const { rows, total } = detectedPatternRows(h)
+    expect(rows).toEqual([{ kind: 'detection', detection: pattern('A') }, { kind: 'detection', detection: pattern('B') }])
+    expect(total).toBe(3)
+    expect(summarizeDetectedPatterns(h, opts).count).toBe(3)
+  })
+
+  it('行が空の配列なら、まとめた結果の 0 件として扱う（今の検知に戻らない）', () => {
+    const h = highlights({ detected_pattern_rows: [], detected_pattern_rows_total: 0 })
+    expect(detectedPatternRows(h)).toEqual({ rows: [], total: 0 })
   })
 })

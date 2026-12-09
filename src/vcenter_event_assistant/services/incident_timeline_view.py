@@ -49,6 +49,11 @@ from vcenter_event_assistant.api.schemas.incident_timeline_view import (
     IncidentTimelineAlarmCluesRequest,
     IncidentTimelineConfigChange,
     IncidentTimelineDetectedPattern,
+    IncidentTimelineDetectedPatternDetectionRow,
+    IncidentTimelineDetectedPatternGroup,
+    IncidentTimelineDetectedPatternGroupRow,
+    IncidentTimelineDetectedPatternRow,
+    IncidentTimelineDetectedPatternScope,
     IncidentTimelineHighlights,
     IncidentTimelineItemRef,
     IncidentTimelineNewEventType,
@@ -108,6 +113,8 @@ from vcenter_event_assistant.services.chat.aggregation_limiter import (
 )
 from vcenter_event_assistant.services.chat.chat_period_metrics import METRIC_CPU, METRIC_MEM
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
+from vcenter_event_assistant.services.event_patterns.detection import PatternDetection
+from vcenter_event_assistant.services.event_patterns.grouping import DetectionGroup, group_detections
 from vcenter_event_assistant.services.event_patterns.query import query_event_patterns, sort_detections_for_display
 from vcenter_event_assistant.services.inventory_config_diffs import config_recorded_since, read_config_diffs
 from vcenter_event_assistant.services.baseline.compare import collect_baseline_comparison
@@ -151,6 +158,7 @@ _TOP_ENTITIES_LIMIT = 5
 _NEW_EVENT_TYPES_LIMIT = 10
 _DETECTED_PATTERNS_LIMIT = 20
 _DETECTED_PATTERN_EVENT_IDS_LIMIT = 20
+_DETECTED_PATTERN_GROUP_MEMBERS_LIMIT = 50
 CONFIG_CHANGE_MAX_ROWS = 2_000
 CONFIG_CHANGE_ITEM_LIMIT = 50
 _CONFIG_CHANGE_CARD_LIMIT = 20
@@ -1060,10 +1068,12 @@ async def _build_in_slot(
         highlights.config_changes_total = sum(counts.values())
         highlights.config_change_counts = counts
         highlights.config_changes_truncated = config_truncated_from is not None
-        patterns, total, omitted_patterns = await _collect_detected_patterns(session, scope)
-        highlights.detected_patterns = patterns
-        highlights.detected_patterns_total = total
-        highlights.omitted_patterns = omitted_patterns
+        detected = await _collect_detected_patterns(session, scope)
+        highlights.detected_patterns = detected.patterns
+        highlights.detected_patterns_total = detected.total
+        highlights.detected_pattern_rows = detected.rows
+        highlights.detected_pattern_rows_total = detected.rows_total
+        highlights.omitted_patterns = detected.omitted
     await collect_baseline_comparison(
         session, highlights, settings=require_settings(), from_utc=ft, to_utc=tt, vcenter_id=scope.vcenter_id,
         entity=scope.entity, entity_moid=scope.entity_moid, sources=requested,
@@ -1365,9 +1375,60 @@ async def _attach_config_diffs(
 # --- 収集: イベント ---------------------------------------------------------------------
 
 
-async def _collect_detected_patterns(
-    session: AsyncSession, scope: _Scope,
-) -> tuple[list[IncidentTimelineDetectedPattern], int, list[str]]:
+@dataclass(frozen=True, slots=True)
+class _DetectedPatterns:
+    patterns: list[IncidentTimelineDetectedPattern]
+    total: int
+    rows: list[IncidentTimelineDetectedPatternRow]
+    rows_total: int
+    omitted: list[str]
+
+
+def _detected_pattern_item(d: PatternDetection, names: Mapping[uuid.UUID, str]) -> IncidentTimelineDetectedPattern:
+    return IncidentTimelineDetectedPattern(
+        pattern_id=d.pattern.id,
+        title=d.pattern.title,
+        description=d.pattern.description,
+        level=d.pattern.level,
+        vcenter_id=d.vcenter_id,
+        vcenter_name=names.get(d.vcenter_id),
+        entity_moid=d.entity_moid,
+        entity_name=d.entity_name,
+        entity_type=d.entity_type,
+        first_utc=d.first_utc,
+        last_utc=d.last_utc,
+        event_count=len(d.event_ids),
+        event_ids=list(d.event_ids[:_DETECTED_PATTERN_EVENT_IDS_LIMIT]),
+        subject=d.pattern.subject,
+        device_id=d.device_id,
+    )
+
+
+def _detected_pattern_row(
+    row: PatternDetection | DetectionGroup, names: Mapping[uuid.UUID, str],
+) -> IncidentTimelineDetectedPatternRow:
+    if not isinstance(row, DetectionGroup):
+        return IncidentTimelineDetectedPatternDetectionRow(detection=_detected_pattern_item(row, names))
+    return IncidentTimelineDetectedPatternGroupRow(group=IncidentTimelineDetectedPatternGroup(
+        group_id=row.group_id,
+        pattern_id=row.pattern.id,
+        title=row.pattern.title,
+        description=row.pattern.description,
+        level=row.pattern.level,
+        vcenter_id=row.vcenter_id,
+        vcenter_name=names.get(row.vcenter_id),
+        # B1 はデバイスだけ。クラスタ（moid・名前）は PR B2 で足す。
+        scope=IncidentTimelineDetectedPatternScope(kind=row.scope.kind, device_id=row.display_device_id),
+        host_count=row.host_count,
+        first_utc=row.first_utc,
+        last_utc=row.last_utc,
+        event_count=row.event_count,
+        members=[_detected_pattern_item(m, names) for m in row.members[:_DETECTED_PATTERN_GROUP_MEMBERS_LIMIT]],
+        members_total=len(row.members),
+    ))
+
+
+async def _collect_detected_patterns(session: AsyncSession, scope: _Scope) -> _DetectedPatterns:
     detections, omitted = await query_event_patterns(
         session, scope.from_utc, scope.to_utc, vcenter_id=scope.vcenter_id, entity_moid=scope.entity_moid
     )
@@ -1375,28 +1436,17 @@ async def _collect_detected_patterns(
         detections = [d for d in detections if entity_matches(d.entity_name, scope.entity)]
     sort_detections_for_display(detections)
     kept = detections[:_DETECTED_PATTERNS_LIMIT]
-    names = await _vcenter_names(session, {d.vcenter_id for d in kept})
-    patterns = [
-        IncidentTimelineDetectedPattern(
-            pattern_id=d.pattern.id,
-            title=d.pattern.title,
-            description=d.pattern.description,
-            level=d.pattern.level,
-            vcenter_id=d.vcenter_id,
-            vcenter_name=names.get(d.vcenter_id),
-            entity_moid=d.entity_moid,
-            entity_name=d.entity_name,
-            entity_type=d.entity_type,
-            first_utc=d.first_utc,
-            last_utc=d.last_utc,
-            event_count=len(d.event_ids),
-            event_ids=list(d.event_ids[:_DETECTED_PATTERN_EVENT_IDS_LIMIT]),
-            subject=d.pattern.subject,
-            device_id=d.device_id,
-        )
-        for d in kept
-    ]
-    return patterns, len(detections), omitted
+    # まとめる前の検知（今の項目）は変えず、まとまりは別の項目で返す（Issue #573）。
+    rows = group_detections(detections)
+    kept_rows = rows[:_DETECTED_PATTERNS_LIMIT]
+    names = await _vcenter_names(session, {d.vcenter_id for d in kept} | {r.vcenter_id for r in kept_rows})
+    return _DetectedPatterns(
+        patterns=[_detected_pattern_item(d, names) for d in kept],
+        total=len(detections),
+        rows=[_detected_pattern_row(r, names) for r in kept_rows],
+        rows_total=len(rows),
+        omitted=omitted,
+    )
 
 
 def _primary_entity_match(scope: _Scope, events: Any = EventRecord) -> ColumnElement[bool] | None:

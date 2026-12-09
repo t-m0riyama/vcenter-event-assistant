@@ -131,6 +131,112 @@ test('裏付けの候補をキーボードで選び、1 つのボタンでまと
   await expect(records.getByRole('button', { name: '選んだ 0 件をインシデントに追加' })).toBeVisible()
 })
 
+/** 同じデバイスの PDL を 3 台のホストで検知したまとまりと、単独の検知 1 件（Issue #573）。 */
+function groupView() {
+  const view = clueView()
+  // 単独の検知は一覧の 1 行（event:1）に当たる。
+  const single = { ...view.highlights.detected_patterns[0], event_ids: [1], event_count: 1 }
+  const device = 'naa.6000d31000mock000000000000000001'
+  const members = [1, 2, 3].map((n) => ({
+    ...single, pattern_id: 'pdl', title: '永続的なデバイスの喪失（PDL）', entity_moid: `host-pdl-${n}`,
+    entity_name: `esxi-pdl-0${n}.example.invalid`, subject: 'device', device_id: device,
+    first_utc: timestamp(10 + n), last_utc: timestamp(10 + n), event_count: 1, event_ids: [100 + n],
+  }))
+  const group = {
+    group_id: '0123456789abcdef', pattern_id: 'pdl', title: members[0].title, description: 'ストレージのパスを確認してください。',
+    level: 'critical', vcenter_id: single.vcenter_id, vcenter_name: single.vcenter_name,
+    scope: { kind: 'device', moid: null, name: null, device_id: device }, host_count: 3,
+    first_utc: timestamp(11), last_utc: timestamp(13), event_count: 3, members, members_total: 3,
+  }
+  return {
+    ...view,
+    highlights: {
+      ...view.highlights,
+      detected_patterns: [...members, single],
+      detected_patterns_total: 4,
+      detected_pattern_rows: [{ kind: 'group', group }, { kind: 'detection', detection: single }],
+      detected_pattern_rows_total: 2,
+    },
+  }
+}
+
+async function openGroupCard(page: Page, width: number) {
+  await page.setViewportSize({ width, height: 900 })
+  await page.route('**/api/incident-timeline/view', (route) => route.fulfill({ json: groupView() }))
+  const params = new URLSearchParams({ from: response.from_utc, to: response.to_utc })
+  // 同じ URL の goto はハッシュだけの移動で読み込み直さない（開閉の状態が残る）ので、横幅ごとに読み込み直す。
+  await page.goto('about:blank')
+  await page.goto(`/#/timeline?${params}`)
+  const patterns = page.getByRole('region', { name: '検知した障害パターン' })
+  const card = patterns.getByRole('group', { name: /デバイス naa\.6000d31000mock000000000000000001 のホスト 3 台/ })
+  await expect(card).toBeVisible()
+  return { patterns, card }
+}
+
+test('まとまりを 1 枚のカードで出し、ホストごとの検知を開いてたどれる（Issue #573）', async ({ page }) => {
+  const { patterns, card } = await openGroupCard(page, 1366)
+  await expect(page.getByRole('region', { name: '手掛かりの要約' }).getByRole('button', { name: /^手掛かりを見る: 障害パターン 2 件/ })).toBeVisible()
+  await expect(card.getByText('デバイス naa.6000d31000mock000000000000000001 のホスト 3 台')).toBeVisible()
+  await expect(patterns.getByText('esx-1')).toBeVisible()
+  const members = card.locator('details.timeline-highlights__pattern-members')
+  await expect(members.getByText('esxi-pdl-01.example.invalid')).toBeHidden()
+  await card.getByText('ホストごとの検知（3 件）').click()
+  for (const n of [1, 2, 3]) await expect(members.getByText(`esxi-pdl-0${n}.example.invalid`)).toBeVisible()
+  await expect(members.getByRole('button', { name: 'インシデントに追加' })).toHaveCount(3)
+  await expect(card.getByRole('button', { name: 'ここを起点にする' })).toHaveCount(4)
+})
+
+test('まとまりの行がある応答でも、単独の検知のカードの「一覧の行へ移動」で一覧の行を強調する（Issue #573）', async ({ page }) => {
+  const { patterns } = await openGroupCard(page, 1366)
+  const single = patterns.getByRole('listitem').filter({ hasText: 'esx-1' }).filter({ hasNotText: 'ホストごとの検知' })
+  await expect(single).toHaveAttribute('data-clue-key', /.+/)
+  await single.getByRole('button', { name: /^一覧の行へ移動/ }).click()
+  const list = page.getByRole('list', { name: '出来事の一覧' })
+  await expect(list.locator('[data-item-id="event:1"]')).toHaveClass(/timeline-row--highlighted/)
+  await expect(list.locator('.timeline-row--highlighted')).toHaveCount(1)
+})
+
+for (const theme of ['light', 'dark'] as const) {
+  test(`まとまりのカードは ${theme} の 4 つの横幅で横にはみ出さない（Issue #573）`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: theme })
+    const measured: Record<string, unknown>[] = []
+    for (const width of [1920, 1366, 1024, 768]) {
+      const { card } = await openGroupCard(page, width)
+      await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+      const summary = card.getByText('ホストごとの検知（3 件）')
+      const closedHeight = (await card.boundingBox())!.height
+      await summary.click()
+      await expect(card.getByText('esxi-pdl-03.example.invalid')).toBeVisible()
+      const metrics = await card.evaluate((el) => {
+        const cardBox = el.getBoundingClientRect()
+        const buttons = Array.from(el.querySelectorAll('button')).map((b) => b.getBoundingClientRect())
+        const overflowing = Array.from(el.querySelectorAll('*')).filter((child) => {
+          const r = child.getBoundingClientRect()
+          return r.width > 0 && (r.right > cardBox.right + 0.5 || r.left < cardBox.left - 0.5)
+        }).length
+        return {
+          openHeight: Math.round(cardBox.height),
+          cardWidth: Math.round(cardBox.width),
+          minButtonHeight: Math.round(Math.min(...buttons.map((b) => b.height))),
+          minButtonWidth: Math.round(Math.min(...buttons.map((b) => b.width))),
+          overflowing,
+          pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
+          // 比べるための、まとまりの外の単独の検知のカードのボタン（今の形のまま）。
+          singleMinButtonHeight: Math.round(Math.min(...Array.from(
+            el.closest('ul')!.querySelectorAll(':scope > li:not(.timeline-highlights__pattern-group) button'),
+          ).map((b) => b.getBoundingClientRect().height))),
+        }
+      })
+      measured.push({ width, closedHeight: Math.round(closedHeight), ...metrics })
+      expect(metrics.overflowing).toBe(0)
+      expect(metrics.pageOverflow).toBeLessThanOrEqual(0)
+      expect(metrics.minButtonHeight).toBeGreaterThanOrEqual(24)
+      expect(metrics.minButtonHeight).toBe(metrics.singleMinButtonHeight)
+    }
+    console.log(`[group-card ${theme}] ${JSON.stringify(measured)}`)
+  })
+}
+
 /** 畳んだ欄の中に焦点が残っていないか（隠れた操作に焦点を置かない）。 */
 const focusInsideControls = (page: Page) => page.evaluate(() => Boolean(document.activeElement?.closest('.timeline-bar__controls')))
 
