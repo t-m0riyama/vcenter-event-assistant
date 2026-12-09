@@ -370,7 +370,8 @@ class VmAttentionResponse(EntityStateRecording):
 # 要注意のホストの理由（Issue #565）。並びは画面と API の表示の順。センサー（Issue #561）などの
 # ホストの理由は、この列挙に足す。証明書・ライセンスの期限（Issue #565 の 2 つ目の PR）は vCenter 単位の
 # 対象なので、ここには足さず別の一覧（案: GET /api/inventory/attention/expirations）にする。
-HostAttentionReason = Literal["time_skew", "ntp_no_servers", "ntp_not_running"]
+# mount_inaccessible は、マウントしていて届かないデータストアがある（Issue #562 の PR F1a。storage.mount）。
+HostAttentionReason = Literal["time_skew", "ntp_no_servers", "ntp_not_running", "mount_inaccessible"]
 
 
 class HostAttentionItem(BaseModel):
@@ -390,7 +391,10 @@ class HostAttentionItem(BaseModel):
     ntp_running: bool | None
     ntp_policy: str | None
     ptp_running: bool | None
-    # host.time と host.ntp のうち最も古い verified_at。
+    # マウントしていて届かない（mounted が真で accessible が偽）データストアの数。名前は入れない。
+    inaccessible_mount_count: int = 0
+    # host.time・host.ntp と、届かないマウントの行のうち最も古い verified_at。持ち越しは、マウントの行は
+    # マウントのジョブの記録（mount_last_started_at）で判定する。
     verified_at: datetime
     carried_over: bool
 
@@ -403,6 +407,49 @@ class HostAttentionResponse(EntityStateRecording):
     items: list[HostAttentionItem]
     total: int
     next_cursor: str | None
+
+
+class StorageMountItem(BaseModel):
+    """ホストごとのマウントの今の状態（``storage.mount`` の 1 行。Issue #562 の PR F1a）。"""
+
+    host_moid: str
+    host_name: str
+    datastore_moid: str
+    # 関係の記録に無いデータストアは moid。
+    datastore_name: str
+    datastore_type: str | None
+    mounted: bool | None
+    accessible: bool | None
+    inaccessible_reason: str | None
+    verified_at: datetime
+    carried_over: bool
+
+
+class StorageMountChangeItem(BaseModel):
+    id: int
+    host_moid: str
+    host_name: str
+    datastore_moid: str
+    datastore_name: str
+    kind: Literal["change", "reboot", "removed", "summary"]
+    old_value: JsonValue
+    new_value: JsonValue
+    truncated: bool
+    changed_after: datetime
+    observed_at: datetime
+
+
+class StorageMountsResponse(EntityStateRecording):
+    """ホストかデータストアのマウント（今の状態と期間中の変化）。収集の状態はマウントのジョブの記録。"""
+
+    target: InventoryTarget
+    recorded_since: datetime | None
+    # ホストが起点ならデータストアの名前の順、データストアが起点ならホストの名前の順に、最大 200 件。
+    mounts: list[StorageMountItem]
+    mounts_total: int
+    # 新しい順（observed_at の降順、同じ時刻は id の降順）に最大 200 件。
+    changes: list[StorageMountChangeItem]
+    changes_total: int
 
 
 # 証明書とライセンスの期限（Issue #565 の 2 つ目。計画書 3.9）。

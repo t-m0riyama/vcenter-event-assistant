@@ -4,6 +4,7 @@ import { ApiError } from '../../api'
 import { getInventoryImpact } from '../../api/inventory'
 import type { InventoryImpactResponse } from '../../api/schemas'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
+import { TimelineMountChanges } from './TimelineMountChanges'
 import { ENTITY_TYPE_LABELS } from './timelineLabels'
 
 const relationLabels = {
@@ -253,6 +254,8 @@ function ImpactResult({
   const requestKey = JSON.stringify([at, from, to])
   const [fetched, setResult] = useState<{ key: string; value: { impact: InventoryImpactResponse } | { error: string } } | null>(null)
   const result = fetched && (fetched.key === requestKey || (keepPrevious && 'impact' in fetched.value)) ? fetched.value : null
+  // マウントの変化は対象と期間だけで決まる。時点を選び直して影響範囲を読み直す間も、開いた状態と結果を保つ。
+  const [targetType, setTargetType] = useState<string | null | undefined>(undefined)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -262,7 +265,9 @@ function ImpactResult({
       if (signal.aborted) return
       try {
         const impact = await getInventoryImpact({ vcenter_id: vcenterId, entity_moid: entityMoid, at, from, to }, signal)
-        if (!signal.aborted) setResult({ key: JSON.stringify([at, from, to]), value: { impact } })
+        if (signal.aborted) return
+        setResult({ key: JSON.stringify([at, from, to]), value: { impact } })
+        setTargetType(impact.target.entity_type ?? null)
       } catch (e) {
         if (signal.aborted) return
         setResult({
@@ -278,9 +283,18 @@ function ImpactResult({
     return () => controller.abort()
   }, [vcenterId, entityMoid, at, from, to])
 
-  if (failure) return <p className="hint" role="status">{failure}</p>
-  if (!result) return <p className="hint">影響範囲を読み込み中…</p>
-  if ('error' in result) return <p className="hint" role="status">{result.error}</p>
+  const mountChanges = targetType !== undefined && (
+    <TimelineMountChanges
+      vcenterId={vcenterId} entityMoid={entityMoid} entityType={targetType}
+      from={from} to={to} timeZone={timeZone} keepPrevious={keepPrevious}
+    />
+  )
+  const placeholder = failure ? <p className="hint" role="status">{failure}</p>
+    : !result ? <p className="hint">影響範囲を読み込み中…</p>
+    : 'error' in result ? <p className="hint" role="status">{result.error}</p>
+    : null
+  // 欄の位置（2 番目の子）を、読み込み中と結果とでそろえる。そろえないと、欄が作り直されて閉じる。
+  if (placeholder || !result || 'error' in result) return <>{placeholder}{mountChanges}</>
 
   const { impact } = result
   const message = statusMessage(impact, timeZone)
@@ -292,6 +306,7 @@ function ImpactResult({
 
   return (
     <>
+      <>
       <p className="hint">
         {impact.target.name} の関係（<time dateTime={impact.at}>{formatIsoInTimeZone(impact.at, timeZone)}</time>）
       </p>
@@ -349,6 +364,8 @@ function ImpactResult({
           ) : <p className="hint">記録された変化はありません。</p>}
         </details>
       )}
+      </>
+      {mountChanges}
       <p className="hint">
         最後の収集 {impact.last_success_at ? formatIsoInTimeZone(impact.last_success_at, timeZone) : '未収集'}。
         観測の時刻は実際の変化から最大で収集の間隔だけずれることがあります。
