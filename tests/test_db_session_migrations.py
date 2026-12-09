@@ -2155,3 +2155,76 @@ async def test_datastore_devices_migration_round_trip(tmp_path, backend) -> None
             await tx.rollback()
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+async def test_incident_entity_index_migration_round_trip(tmp_path, backend) -> None:
+    """写しの表に (vcenter_id, entity_moid) の索引を足す（Issue #553 の PR F）。索引が既にあっても通り、戻すと消える。"""
+    import os
+    from uuid import uuid4
+
+    from alembic import command
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from vcenter_event_assistant.db.alembic_runner import _run_with_connection, alembic_config
+
+    if backend == "postgres":
+        url = os.environ.get("VEA_TEST_POSTGRES_URL")
+        if not url:
+            pytest.skip("VEA_TEST_POSTGRES_URL must point to a dedicated test DB")
+    else:
+        url = f"sqlite+aiosqlite:///{tmp_path / 'incident_entity_index.db'}"
+    settings = get_settings().model_copy(update={"database_url": url})
+    cfg = alembic_config(settings=settings)
+    engine = create_async_engine(url)
+    before = "f562a1b2c3d4"
+    expected = {
+        "incident_events": ("ix_incident_events_entity", ["vcenter_id", "entity_moid"]),
+        "incident_alerts": ("ix_incident_alerts_entity", ["vcenter_id", "entity_moid"]),
+    }
+
+    def migrate(conn, action, revision):
+        _run_with_connection(conn, cfg, lambda cc: action(cc, revision))
+
+    def check_schema(conn, *, upgraded):
+        inspector = inspect(conn)
+        for table, (name, columns) in expected.items():
+            indexes = {i["name"]: i["column_names"] for i in inspector.get_indexes(table)}
+            if upgraded:
+                assert indexes.get(name) == columns, (table, indexes)
+            else:
+                assert name not in indexes, (table, indexes)
+
+    try:
+        async with engine.connect() as conn, conn.begin() as tx:
+            if backend == "postgres":
+                schema = f"incident_entity_index_{uuid4().hex}"
+                await conn.execute(text(f"CREATE SCHEMA {schema}"))
+                await conn.execute(text(f"SET LOCAL search_path TO {schema}"))
+            await conn.run_sync(migrate, command.upgrade, before)
+            await conn.run_sync(check_schema, upgraded=False)
+            for _ in range(2):
+                await conn.run_sync(migrate, command.upgrade, "head")
+                await conn.run_sync(check_schema, upgraded=True)
+                assert await get_applied_alembic_revision(conn) == get_alembic_head(settings=settings)
+                await conn.run_sync(migrate, command.downgrade, before)
+                await conn.run_sync(check_schema, upgraded=False)
+            # 片方の索引が既にある DB（手で作った、途中で止まった）でも上げられる
+            await conn.execute(text(
+                "CREATE INDEX ix_incident_events_entity ON incident_events (vcenter_id, entity_moid)"
+            ))
+            await conn.run_sync(migrate, command.upgrade, "head")
+            await conn.run_sync(check_schema, upgraded=True)
+            await tx.rollback()
+    finally:
+        await engine.dispose()
+
+
+def test_incident_entity_indexes_match_the_model() -> None:
+    """モデルにも同じ索引を置く（新しい DB と移行した DB で同じ形にする）。"""
+    from vcenter_event_assistant.db.models import IncidentAlert, IncidentEvent
+
+    for model, name in ((IncidentEvent, "ix_incident_events_entity"), (IncidentAlert, "ix_incident_alerts_entity")):
+        indexes = {index.name: [c.name for c in index.columns] for index in model.__table__.indexes}
+        assert indexes.get(name) == ["vcenter_id", "entity_moid"], indexes

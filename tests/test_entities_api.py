@@ -12,7 +12,15 @@ from sqlalchemy import event as sql_event
 from vcenter_event_assistant.auth.timeutil import utcnow
 from vcenter_event_assistant.collectors.inventory import InventoryObjectData
 from vcenter_event_assistant.db import session_scope
-from vcenter_event_assistant.db.models import AlertRule, AlertState, EventEntity, EventRecord
+from vcenter_event_assistant.db.models import (
+    AlertRule,
+    AlertState,
+    EventEntity,
+    EventRecord,
+    Incident,
+    IncidentAlert,
+    IncidentEvent,
+)
 from vcenter_event_assistant.services.alerting.alert_eval_common import (
     event_pattern_context_key,
     metric_context_key,
@@ -459,3 +467,149 @@ async def test_alerts_require_login_and_allow_viewer(viewer_client, anon_client)
     response = await viewer_client.get(ALERTS, params={"vcenter_id": str(vc), "entity_moid": "vm-1"})
     assert response.status_code == 200, response.text
     assert [i["rule_name"] for i in response.json()["items"]] == ["viewer-rule"]
+
+
+# --- 紐付いている過去のインシデント（GET /api/entities/incidents、PR F） ---------------------------
+
+INCIDENTS = "/api/entities/incidents"
+
+# 既存のインシデントの一覧（GET /api/incidents）の行の項目。詳細画面の API はこれに対象の一致の数を足す。
+INCIDENT_LIST_ITEM_KEYS = {
+    "id", "title", "status", "level", "assignee", "started_at", "resolved_at", "created_by", "updated_by",
+    "created_at", "updated_at", "revision", "event_count", "alert_count", "snapshot_count", "log_count",
+}
+
+
+async def entity_incidents(client, vc, moid, **params):
+    return await client.get(INCIDENTS, params={"vcenter_id": str(vc), "entity_moid": moid, **params})
+
+
+async def add_incident(session, title, *, status="open", updated_at=None, started_at=None):
+    at = updated_at or utcnow()
+    incident = Incident(
+        title=title, status=status, summary="", started_at=started_at, created_by="u", updated_by="u",
+        created_at=at, updated_at=at, resolved_at=at if status == "resolved" else None,
+    )
+    session.add(incident)
+    await session.flush()
+    return incident
+
+
+_link_keys = iter(range(1, 1_000_000))
+
+
+async def link_event(session, incident, vc, moid):
+    key = next(_link_keys)
+    session.add(IncidentEvent(
+        incident_id=incident.id, event_id=key, vcenter_id=vc, collector_id="c", vmware_key=key,
+        vcenter_name="vc", occurred_at=utcnow(), event_type="VmEvent", severity=None, notable_score=0,
+        entity_type=None, entity_name=None, entity_moid=moid, user_name=None, message="", user_comment=None,
+        added_by="u", added_at=utcnow(),
+    ))
+    await session.flush()
+
+
+async def link_alert(session, incident, vc, moid):
+    key = next(_link_keys)
+    session.add(IncidentAlert(
+        incident_id=incident.id, alert_history_id=key, rule_id=1, rule_name="r", rule_type="metric_threshold",
+        alert_level="warning", state="firing", context_key=f"{vc}:{moid}", occurred_at=utcnow(), vcenter_id=vc,
+        vcenter_name="vc", entity_moid=moid, entity_name=None, added_by="u", added_at=utcnow(),
+    ))
+    await session.flush()
+
+
+async def test_incidents_unknown_vcenter_is_404_and_moid_is_checked(inventory_session, inventory_client):
+    response = await entity_incidents(inventory_client, uuid4(), "vm-1")
+    assert response.status_code == 404
+    assert response.json()["detail"] == "vCenter not found"
+    vc = await add_center(inventory_session)
+    for moid in ("", "x" * 257, "vm\x001", "vm\x7f"):
+        assert (await entity_incidents(inventory_client, vc, moid)).status_code == 422, repr(moid)
+    assert (await entity_incidents(inventory_client, vc, "x" * 256)).status_code == 200
+    for params in ({"limit": 0}, {"limit": 201}, {"offset": -1}):
+        assert (await entity_incidents(inventory_client, vc, "vm-1", **params)).status_code == 422, params
+
+
+async def test_incidents_linked_by_events_or_alerts_of_the_exact_target(inventory_session, inventory_client):
+    """写しの (vCenter, moid) の完全一致で引き、解決済みも含め、一覧と同じ並び（更新の新しい順）で返す。"""
+    vc = await add_center(inventory_session)
+    other_vc = await add_center(inventory_session, "other")
+    now = utcnow()
+    by_event = await add_incident(inventory_session, "event", updated_at=now - timedelta(minutes=3))
+    by_alert = await add_incident(
+        inventory_session, "alert", status="resolved", updated_at=now - timedelta(minutes=1), started_at=now,
+    )
+    both = await add_incident(inventory_session, "both", status="monitoring", updated_at=now - timedelta(minutes=2))
+    unrelated = await add_incident(inventory_session, "unrelated", updated_at=now)
+    await link_event(inventory_session, by_event, vc, "vm-1")
+    await link_alert(inventory_session, by_alert, vc, "vm-1")
+    await link_event(inventory_session, both, vc, "vm-1")
+    await link_event(inventory_session, both, vc, "vm-1")
+    await link_alert(inventory_session, both, vc, "vm-1")
+    await link_event(inventory_session, both, vc, "vm-2")
+    # 同じ moid でも別の vCenter、前方一致の moid、別の moid は一致しない
+    await link_event(inventory_session, unrelated, other_vc, "vm-1")
+    await link_alert(inventory_session, unrelated, vc, "vm-10")
+    await link_event(inventory_session, unrelated, vc, "vm-")
+    await inventory_session.flush()
+
+    response = await entity_incidents(inventory_client, vc, "vm-1")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["total"] == 3
+    assert [i["title"] for i in body["items"]] == ["alert", "both", "event"]
+    item = body["items"][1]
+    assert set(item) == INCIDENT_LIST_ITEM_KEYS | {"entity_event_count", "entity_alert_count"}
+    # 一覧と同じ件数（インシデント全体の紐付けの数）と、この対象に一致した数
+    assert (item["event_count"], item["alert_count"], item["snapshot_count"], item["log_count"]) == (3, 1, 0, 0)
+    assert (item["entity_event_count"], item["entity_alert_count"]) == (2, 1)
+    assert item["status"] == "monitoring" and item["started_at"] is None
+    assert [(i["entity_event_count"], i["entity_alert_count"]) for i in body["items"]] == [(0, 1), (2, 1), (1, 0)]
+    assert body["items"][0]["status"] == "resolved" and body["items"][0]["started_at"] is not None
+
+
+async def test_incidents_page_with_limit_and_offset(inventory_session, inventory_client):
+    """同じ更新時刻なら id の順。limit と offset で区切っても総数は全体の数。"""
+    vc = await add_center(inventory_session)
+    at = utcnow()
+    incidents = [await add_incident(inventory_session, f"i{n}", updated_at=at) for n in range(3)]
+    for incident in incidents:
+        await link_event(inventory_session, incident, vc, "host-1")
+    ordered = sorted(str(i.id) for i in incidents)
+    first = (await entity_incidents(inventory_client, vc, "host-1", limit=2)).json()
+    second = (await entity_incidents(inventory_client, vc, "host-1", limit=2, offset=2)).json()
+    assert (first["total"], second["total"]) == (3, 3)
+    assert [i["id"] for i in first["items"]] + [i["id"] for i in second["items"]] == ordered
+
+
+async def test_incidents_empty_for_a_target_without_links(inventory_session, inventory_client):
+    vc = await add_center(inventory_session)
+    await add_incident(inventory_session, "other")
+    body = (await entity_incidents(inventory_client, vc, "vm-1")).json()
+    assert body == {"items": [], "total": 0}
+
+
+async def test_incident_list_keeps_its_shape_and_default_statuses(inventory_session, inventory_client):
+    """詳細画面のために一覧の関数を広げても、既存の一覧（既定は open と monitoring）の応答は変わらない。"""
+    vc = await add_center(inventory_session)
+    open_incident = await add_incident(inventory_session, "open")
+    await add_incident(inventory_session, "resolved", status="resolved")
+    await link_event(inventory_session, open_incident, vc, "vm-1")
+    body = (await inventory_client.get("/api/incidents")).json()
+    assert [i["title"] for i in body["items"]] == ["open"]
+    assert body["total"] == 1
+    assert set(body["items"][0]) == INCIDENT_LIST_ITEM_KEYS
+
+
+async def test_incidents_require_login_and_allow_viewer(viewer_client, anon_client):
+    params = {"vcenter_id": str(uuid4()), "entity_moid": "vm-1"}
+    assert (await anon_client.get(INCIDENTS, params=params)).status_code == 401
+    assert (await viewer_client.get(INCIDENTS, params=params)).status_code == 404
+    async with session_scope() as session:
+        vc = await add_center(session, "viewer-incidents")
+        incident = await add_incident(session, "viewer-incident")
+        await link_alert(session, incident, vc, "vm-1")
+    response = await viewer_client.get(INCIDENTS, params={"vcenter_id": str(vc), "entity_moid": "vm-1"})
+    assert response.status_code == 200, response.text
+    assert [i["title"] for i in response.json()["items"]] == ["viewer-incident"]

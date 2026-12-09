@@ -72,6 +72,9 @@ class IncidentListRow:
     alert_count: int
     snapshot_count: int
     log_count: int
+    # ``list_incidents`` に ``entity`` を渡したときだけ入る、その対象に一致した写しの数（Issue #553 の詳細画面）。
+    entity_event_count: int | None = None
+    entity_alert_count: int | None = None
 
 
 @dataclass(frozen=True)
@@ -110,12 +113,39 @@ CHANGE_LABELS = {
 STATUS_LABELS = {"open": "対応中", "monitoring": "様子見", "resolved": "解決"}
 
 
+def _entity_link_count(model: type[IncidentEvent] | type[IncidentAlert], vcenter_id: UUID, moid: str):
+    """写しの表のうち、対象（vCenter と moid の完全一致）の行を数える問い合わせ（インシデントごと）。"""
+    return (
+        select(model.incident_id, func.count())
+        .where(model.vcenter_id == vcenter_id, model.entity_moid == moid)
+        .group_by(model.incident_id)
+    )
+
+
 async def list_incidents(
     session: AsyncSession, statuses: list[IncidentStatus], q: str | None, limit: int, offset: int,
+    *, entity: tuple[UUID, str] | None = None,
 ) -> IncidentPage:
+    """インシデントの一覧（更新の新しい順、同じなら id の順）。
+
+    ``entity``（vCenter の ID と moid）を渡すと、その対象を写したイベントか通知を持つインシデントに絞り、
+    各行に一致した写しの数を入れる（対象の詳細画面、Issue #553）。写しは ``(vcenter_id, entity_moid)`` の
+    完全一致で引く（``incident_alerts.vcenter_id`` が NULL の行は一致しない）。
+    """
     filters = [Incident.status.in_(statuses)]
     if q:
         filters.append(contains_case_insensitive(Incident.title, q))
+    if entity is not None:
+        vcenter_id, moid = entity
+        linked = (
+            select(IncidentEvent.incident_id)
+            .where(IncidentEvent.vcenter_id == vcenter_id, IncidentEvent.entity_moid == moid)
+            .union(
+                select(IncidentAlert.incident_id)
+                .where(IncidentAlert.vcenter_id == vcenter_id, IncidentAlert.entity_moid == moid)
+            )
+        )
+        filters.append(Incident.id.in_(linked))
     total = await session.scalar(select(func.count()).select_from(Incident).where(*filters))
     incidents = (await session.scalars(
         select(Incident)
@@ -133,6 +163,13 @@ async def list_incidents(
                 select(model.incident_id, func.count()).where(model.incident_id.in_(ids)).group_by(model.incident_id)
             )
             counts[model] = dict(result.tuples().all())
+    entity_counts: dict[LinkModel, dict[UUID, int]] = {}
+    if ids and entity is not None:
+        for model in (IncidentEvent, IncidentAlert):
+            result = await session.execute(
+                _entity_link_count(model, *entity).where(model.incident_id.in_(ids))
+            )
+            entity_counts[model] = dict(result.tuples().all())
 
     return IncidentPage(
         items=[
@@ -142,6 +179,8 @@ async def list_incidents(
                 alert_count=counts[IncidentAlert].get(row.id, 0),
                 snapshot_count=counts[IncidentSnapshot].get(row.id, 0),
                 log_count=counts[IncidentLog].get(row.id, 0),
+                entity_event_count=entity_counts[IncidentEvent].get(row.id, 0) if entity is not None else None,
+                entity_alert_count=entity_counts[IncidentAlert].get(row.id, 0) if entity is not None else None,
             )
             for row in incidents
         ],

@@ -6,7 +6,9 @@ from uuid import UUID
 from pydantic import BaseModel, Field, field_validator
 
 from vcenter_event_assistant.api.schemas.base import _normalize_to_utc
+from vcenter_event_assistant.api.schemas.incidents import IncidentListItem, IncidentRead
 from vcenter_event_assistant.api.schemas.inventory import ImpactStatus
+from vcenter_event_assistant.services.incidents import IncidentPage
 
 
 class EntitySummaryTarget(BaseModel):
@@ -52,3 +54,33 @@ class EntityAlertRow(BaseModel):
 class EntityAlertsResponse(BaseModel):
     enabled_rule_count: int = Field(description="有効なアラートルールの数。0 のときは何も確かめていない")
     items: list[EntityAlertRow] = Field(description="発火の新しい順、同じなら状態の行の順")
+
+
+class EntityIncidentItem(IncidentListItem):
+    """インシデントの一覧の行（``GET /api/incidents`` と同じ項目）に、この対象に一致した写しの数を足したもの。"""
+
+    entity_event_count: int
+    entity_alert_count: int
+
+
+class EntityIncidentsResponse(BaseModel):
+    items: list[EntityIncidentItem]
+    total: int
+
+    @classmethod
+    def from_page(cls, page: IncidentPage) -> "EntityIncidentsResponse":
+        return cls(
+            items=[
+                EntityIncidentItem(
+                    **IncidentRead.model_validate(row.incident).model_dump(),
+                    event_count=row.event_count,
+                    alert_count=row.alert_count,
+                    snapshot_count=row.snapshot_count,
+                    log_count=row.log_count,
+                    entity_event_count=row.entity_event_count or 0,
+                    entity_alert_count=row.entity_alert_count or 0,
+                )
+                for row in page.items
+            ],
+            total=page.total,
+        )
