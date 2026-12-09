@@ -16,6 +16,9 @@ from pydantic import JsonValue
 from vcenter_event_assistant.api.datetime_utils import to_utc
 from vcenter_event_assistant.api.schemas.incident_timeline_view import (
     BaselineBand,
+    IncidentTimelineDetectedPattern,
+    IncidentTimelineDetectedPatternDetectionRow,
+    IncidentTimelineDetectedPatternGroup,
     IncidentTimelineSavedViewRequest,
     IncidentTimelineViewItem,
     IncidentTimelineViewRequest,
@@ -263,32 +266,89 @@ def _highlights(result: IncidentTimelineViewResponse, zone: ZoneInfo) -> list[st
     lines.extend(("", "### 初めて警告以上で出たログの型", ""))
     lines.extend(_new_log_patterns_highlight(result, zone))
     lines.extend(("", "### 検知した障害パターン", ""))
-    for pattern in highlights.detected_patterns:
-        parts = [_code(pattern.title), _code(pattern.entity_name or pattern.entity_moid)]
-        if pattern.subject == "device":
-            if pattern.device_id:
-                parts.append(_code(pattern.device_id))
-            elif pattern.event_ids:
-                parts.append(f"デバイスを特定できません（イベント ID {pattern.event_ids[0]}）")
-            else:
-                parts.append("デバイスを特定できません")
-        parts.extend((
-            f"{_time(pattern.first_utc, zone)} ～ {_time(pattern.last_utc, zone)}",
-            f"{pattern.event_count} 件",
-            _code(pattern.description),
-        ))
-        lines.append("- " + " / ".join(parts))
-    if not highlights.detected_patterns:
-        lines.append("判定の無い結果と、判定して 0 件だった結果は見分けられません。")
-        lines.append("")
-    if highlights.detected_patterns_total > len(highlights.detected_patterns):
-        lines.append(f"- 総数: {highlights.detected_patterns_total} 件")
+    lines.extend(_detected_patterns_highlight(result, zone))
     omitted = "、".join(_code(pattern) for pattern in highlights.omitted_patterns)
     lines.append(f"- 判定を省いたパターン: {omitted or '-'}")
     lines.extend(("", "### 構成変更", ""))
     lines.extend(_config_changes_highlight(result, zone))
     lines.extend(("", "### 平常との比較", ""))
     lines.extend(_baseline_highlight(result, zone))
+    return lines
+
+
+# まとまりの下に並べるホストの数（Issue #573 の PR D）。インシデントへの追加と同じ 20 台。
+_GROUP_HOSTS_LIMIT = 20
+
+
+def _pattern_parts(pattern: IncidentTimelineDetectedPattern, zone: ZoneInfo) -> list[str]:
+    """検知 1 件の、対象・デバイス・期間・件数の欄。"""
+    parts = [_code(pattern.entity_name or pattern.entity_moid)]
+    if pattern.subject == "device":
+        if pattern.device_id:
+            parts.append(_code(pattern.device_id))
+        elif pattern.event_ids:
+            parts.append(f"デバイスを特定できません（イベント ID {pattern.event_ids[0]}）")
+        else:
+            parts.append("デバイスを特定できません")
+    parts.extend((f"{_time(pattern.first_utc, zone)} ～ {_time(pattern.last_utc, zone)}", f"{pattern.event_count} 件"))
+    return parts
+
+
+def _group_scope_label(group: IncidentTimelineDetectedPatternGroup) -> str:
+    scope = group.scope
+    if scope.kind == "device":
+        target = f"デバイス {_code(scope.device_id or '不明')}"
+    else:
+        target = f"クラスタ {_code(scope.name or scope.moid or '不明')}"
+    return f"{target} のホスト {group.host_count} 台"
+
+
+def _group_hosts(group: IncidentTimelineDetectedPatternGroup) -> list[IncidentTimelineDetectedPattern]:
+    """ホストごとに最初のメンバー（表示の順）。同じホストの 2 件目以降の検知は数えない。"""
+    seen: set[str] = set()
+    hosts = []
+    for member in group.members:
+        if member.entity_moid not in seen:
+            seen.add(member.entity_moid)
+            hosts.append(member)
+    return hosts
+
+
+def _detected_patterns_highlight(result: IncidentTimelineViewResponse, zone: ZoneInfo) -> list[str]:
+    """検知した障害パターン。まとまり（Issue #573）は 1 行にし、その下にホストを 20 台まで並べる。
+
+    行の項目の無い保存済みの結果（``detected_pattern_rows`` が None）は、今までどおり検知を 1 件ずつ書く。
+    """
+    highlights = result.highlights
+    lines: list[str] = []
+    rows = highlights.detected_pattern_rows
+    if rows is None:
+        for pattern in highlights.detected_patterns:
+            lines.append("- " + " / ".join([_code(pattern.title), *_pattern_parts(pattern, zone), _code(pattern.description)]))
+        shown, total, unit = len(highlights.detected_patterns), highlights.detected_patterns_total, ""
+    else:
+        for row in rows:
+            if isinstance(row, IncidentTimelineDetectedPatternDetectionRow):
+                pattern = row.detection
+                lines.append("- " + " / ".join([_code(pattern.title), *_pattern_parts(pattern, zone), _code(pattern.description)]))
+                continue
+            group = row.group
+            lines.append("- " + " / ".join((
+                _code(group.title), _group_scope_label(group), _code(group.vcenter_name or str(group.vcenter_id)),
+                f"{_time(group.first_utc, zone)} ～ {_time(group.last_utc, zone)}", f"{group.event_count} 件",
+                _code(group.description),
+            )))
+            hosts = _group_hosts(group)[:_GROUP_HOSTS_LIMIT]
+            lines.extend("  - " + " / ".join(_pattern_parts(member, zone)) for member in hosts)
+            if group.host_count > len(hosts):
+                lines.append(f"  - ほか {group.host_count - len(hosts)} 台")
+        shown, total = len(rows), highlights.detected_pattern_rows_total or len(rows)
+        unit = "（まとまりは 1 件と数える）"
+    if shown == 0:
+        lines.append("判定の無い結果と、判定して 0 件だった結果は見分けられません。")
+        lines.append("")
+    if total > shown:
+        lines.append(f"- 総数: {total} 件{unit}")
     return lines
 
 
