@@ -162,8 +162,40 @@ describe('イベント: タイムラインの条件を使う（Issue #549）', (
     expect(screen.getByLabelText('対象（含む）')).toHaveValue('')
     expect(screen.getByText(/対象を moid/)).toHaveTextContent('host-10')
     expect(notice()).toHaveTextContent(
-      '写した: 期間・vCenter・対象 ／ 写していない: 起点。対象は moid（host-10）で一致するもの（関連する対象を含む。タイムラインと同じ）。',
+      '写した: 期間・vCenter・対象 ／ 写していない: 起点。対象は moid（host-10）で一致するものと、moid の無い古いイベントのうち対象名が「esx01」のもの（関連する対象を含む。タイムラインと同じ）。',
     )
+  })
+
+  it('タイムラインに名前と moid の両方があれば、名前も写して moid の無い古いイベントを名前で拾う（タイムラインと同じ。PR #632 の指摘）', async () => {
+    window.history.replaceState(null, '', '/#/events')
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    act(() => publishTimelineConditionShare({ status: 'loaded', condition: shared }))
+    fireEvent.click(button())
+    await waitFor(() => expect(lastParams().get('entity_moid')).toBe('host-10'))
+    // 名前は部分一致の欄（entity_contains）とは別の引数で送る
+    expect(lastParams().get('entity')).toBe('esx01')
+    expect(lastParams().get('entity_contains')).toBeNull()
+    expect(screen.getByText(/対象を moid/)).toHaveTextContent('moid の無い古いイベントは、対象名「esx01」で拾います')
+    // URL にも残す（再読み込みで同じ一覧）
+    const hash = new URLSearchParams(window.location.hash.split('?')[1])
+    expect(hash.get('entity_moid')).toBe('host-10')
+    expect(hash.get('entity')).toBe('esx01')
+    // 対象の絞り込みを外すと、名前も外れる
+    fireEvent.click(screen.getByRole('button', { name: '対象の絞り込みを外す' }))
+    await waitFor(() => expect(lastParams().has('entity_moid')).toBe(false))
+    expect(lastParams().has('entity')).toBe(false)
+  })
+
+  it('moid だけのタイムライン（名前なし）なら名前は送らない', async () => {
+    window.history.replaceState(null, '', '/#/events')
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    act(() => publishTimelineConditionShare({ status: 'loaded', condition: { ...shared, entity: '' } }))
+    fireEvent.click(button())
+    await waitFor(() => expect(lastParams().get('entity_moid')).toBe('host-10'))
+    expect(lastParams().has('entity')).toBe(false)
+    expect(new URLSearchParams(window.location.hash.split('?')[1]).has('entity')).toBe(false)
   })
 
   it('moid だけで絞ったタイムライン（名前なし）も moid で写す', async () => {

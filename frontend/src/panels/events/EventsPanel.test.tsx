@@ -360,6 +360,39 @@ describe('対象の moid の絞り込み（Issue #553 の対象の詳細画面�
     expect(window.location.hash).toContain('entity_moid=host-10')
   })
 
+  it('リンクに対象名（entity）があれば moid と一緒に送り、CSV も同じ条件で取る。vCenter を変えると両方外す', async () => {
+    window.history.replaceState(null, '', `${LINK}&entity=esx01`)
+    const createObjectURL = vi.fn(() => 'blob:x')
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() }))
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    expect(lastEventQuery().get('entity_moid')).toBe('host-10')
+    expect(lastEventQuery().get('entity')).toBe('esx01')
+    expect(lastEventQuery().has('entity_contains')).toBe(false)
+    const before = vi.mocked(apiGet).mock.calls.length
+    fireEvent.click(screen.getByRole('button', { name: 'CSV をダウンロード' }))
+    await waitFor(() => expect(createObjectURL).toHaveBeenCalled())
+    const exported = vi.mocked(apiGet).mock.calls.slice(before).map(([p]) => p).filter((p) => p.startsWith('/api/events?'))
+    expect(exported.length).toBeGreaterThan(0)
+    for (const path of exported) expect(new URLSearchParams(path.split('?')[1]).get('entity')).toBe('esx01')
+    click.mockRestore()
+    vi.unstubAllGlobals()
+    await screen.findByRole('option', { name: 'vc B' })
+    fireEvent.change(screen.getByRole('combobox', { name: 'vCenter' }), { target: { value: VC2 } })
+    await waitFor(() => expect(lastEventQuery().get('vcenter_id')).toBe(VC2))
+    expect(lastEventQuery().has('entity_moid')).toBe(false)
+    expect(lastEventQuery().has('entity')).toBe(false)
+  })
+
+  it('moid の無いリンクの対象名（entity）は使わない（名前は moid の補いだけ）', async () => {
+    window.history.replaceState(null, '', `/#/events?vcenter_id=${VC}&from=2026-10-03T00:00:00.000Z&to=2026-10-03T06:00:00.000Z&entity=esx01`)
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    expect(lastEventQuery().has('entity')).toBe(false)
+    expect(lastEventQuery().has('entity_moid')).toBe(false)
+  })
+
   it('vCenter を変えると、moid の絞り込みを外す（moid は vCenter の中でしか一意でない）', async () => {
     window.history.replaceState(null, '', LINK)
     show()

@@ -214,6 +214,47 @@ async def test_entity_moid_with_control_characters_is_422(inventory_client, inve
         assert response.status_code == 422, (repr(moid), response.text)
 
 
+async def test_entity_name_rescues_rows_without_moid_like_the_timeline(inventory_client, inventory_session):
+    """``entity``（名前）を moid と一緒に渡すと、moid の無い古い行を名前の完全一致で拾う（タイムラインと同じ。PR #632 の指摘）。
+
+    タイムラインの条件を写したイベント一覧が、タイムラインと同じイベントを出す。名前を渡さないときは今までどおり拾わない。
+    """
+    vc, _other, ids = await seed(inventory_session)
+    no_moid = await add_event(inventory_session, vc, T0 + timedelta(hours=5), key=20, primary=None)
+    (await inventory_session.get(EventRecord, no_moid)).entity_name = "ESX-1"
+    empty_moid = await add_event(inventory_session, vc, T0 + timedelta(hours=5, minutes=1), key=21, primary=("", "esx-1"))
+    other_name = await add_event(inventory_session, vc, T0 + timedelta(hours=5, minutes=2), key=22, primary=None)
+    (await inventory_session.get(EventRecord, other_name)).entity_name = "esx-10"
+    await inventory_session.flush()
+
+    without_name = {item["id"] for item in (await list_by_moid(inventory_client, vc, min_score=1)).json()["items"]}
+    assert no_moid not in without_name and empty_moid not in without_name
+
+    listed = (await list_by_moid(inventory_client, vc, min_score=1, entity="esx-1")).json()
+    got = {item["id"]: item["entity_match"] for item in listed["items"]}
+    assert got[no_moid] == "primary" and got[empty_moid] == "primary"
+    assert other_name not in got
+    assert listed["total"] == len(without_name) + 2
+    view = await inventory_client.post(VIEW, json={
+        "from": iso(FROM), "to": iso(TO), "vcenter_id": str(vc), "entity_moid": "host-1", "entity": "esx-1",
+        "min_score": 1, "sources": ["event"],
+    })
+    assert view.status_code == 200, view.text
+    timeline = {
+        int(item["id"].removeprefix("event:")): item["entity_match"]
+        for item in view.json()["items"] if item["kind"] == "event"
+    }
+    assert got == timeline
+
+
+async def test_entity_name_needs_entity_moid(inventory_client, inventory_session):
+    """名前（``entity``）は moid の補いだけに使う。名前の部分一致は ``entity_contains``。"""
+    vc = await add_center(inventory_session, "vc-a")
+    response = await inventory_client.get(EVENTS, params={"vcenter_id": str(vc), "entity": "esx-1"})
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"] == "対象の名前（entity）は、対象の moid（entity_moid）と一緒に指定してください。"
+
+
 async def test_entity_moid_and_name_contains_both_apply(inventory_client, inventory_session):
     vc, _other, ids = await seed(inventory_session)
     body = (await list_by_moid(inventory_client, vc, entity_contains="guest")).json()
