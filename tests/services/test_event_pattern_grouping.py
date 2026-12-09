@@ -391,3 +391,71 @@ def test_apd_without_a_shared_device_falls_back_to_the_cluster(device):
     [group] = group_detections(members, clusters)
     assert isinstance(group, DetectionGroup)
     assert (group.scope.kind, group.scope.value, group.display_device_id) == ("cluster", "domain-c1", None)
+
+
+
+# デバイスのまとまりに入れなかった APD は、ID の無い検知と同じくクラスタの候補に戻す（調整役の決定。B2 からの後退を防ぐ）。
+def _apd_rows(members, cluster_of):
+    clusters = {cluster_key(m): cluster_of[m.entity_moid] for m in members}
+    return group_detections(members, clusters), cluster_candidates(members)
+
+
+def _shape(rows):
+    groups = sorted(
+        (g.scope.kind, g.scope.value, g.display_device_id, tuple(sorted(m.entity_moid for m in g.members)))
+        for g in _groups(rows)
+    )
+    singles = sorted(r.entity_moid for r in rows if not isinstance(r, DetectionGroup))
+    return groups, singles
+
+
+def test_apd_alone_on_its_device_falls_back_to_the_cluster_with_a_host_without_an_id():
+    # (a) 同じクラスタの 2 台。片方は naa.X、片方は ID なし。
+    members = [_apd("host-1", 0, "naa.X"), _apd("host-2", 1, None)]
+    rows, candidates = _apd_rows(members, {"host-1": "domain-c1", "host-2": "domain-c1"})
+    assert _shape(rows) == ([("cluster", "domain-c1", None, ("host-1", "host-2"))], [])
+    assert candidates == members
+
+
+def test_apd_device_group_leaves_the_host_without_an_id_alone():
+    # (b) 同じクラスタの 3 台。2 台が naa.X、1 台が ID なし。クラスタの候補は 1 台だけなのでまとまらない。
+    members = [_apd("host-1", 0, "naa.X"), _apd("host-2", 1, "naa.x"), _apd("host-3", 2, None)]
+    rows, candidates = _apd_rows(members, {h: "domain-c1" for h in ("host-1", "host-2", "host-3")})
+    assert _shape(rows) == ([("device", "naa.x", "naa.x", ("host-1", "host-2"))], ["host-3"])
+    assert candidates == []
+
+
+def test_apd_on_different_devices_of_one_cluster_groups_by_the_cluster_without_naming_a_device():
+    # (c) 同じクラスタの 2 台が、別々の LUN（naa.X と naa.Y）で APD。同じクラスタで同じ時間帯、という B2 のまとまり。
+    members = [_apd("host-1", 0, "naa.X"), _apd("host-2", 1, "naa.Y")]
+    rows, candidates = _apd_rows(members, {"host-1": "domain-c1", "host-2": "domain-c1"})
+    assert _shape(rows) == ([("cluster", "domain-c1", None, ("host-1", "host-2"))], [])
+    assert candidates == members
+
+
+def test_pdl_alone_on_its_device_still_does_not_fall_back_to_the_cluster():
+    # (e) PDL はデバイスが検知の単位なので、相手がいなくてもクラスタに落とさない（B1・B2 のまま）。
+    naa = _det("host-1", 0, device="naa.600a")
+    other = _det("host-2", 0, device="naa.600b")
+    rows, candidates = _apd_rows([naa, other], {"host-1": "domain-c1", "host-2": "domain-c1"})
+    assert _shape(rows) == ([], ["host-1", "host-2"])
+    assert candidates == []
+
+
+def test_apd_grouping_does_not_depend_on_the_input_order():
+    # (f) 入力の順を入れ替えても、まとまりと単独の行が同じ。1 つの検知が 2 つのまとまりに入らない。
+    members = [
+        _apd("host-1", 0, "naa.X"), _apd("host-2", 1, "naa.x"), _apd("host-3", 2, None),
+        _apd("host-4", 3, "naa.Y"), _apd("host-5", 4, None), _apd("host-6", 0, "eui.Z"),
+    ]
+    cluster_of = {"host-1": "c1", "host-2": "c1", "host-3": "c1", "host-4": "c2", "host-5": "c2", "host-6": "c3"}
+    expected = (
+        [("cluster", "c2", None, ("host-4", "host-5")), ("device", "naa.x", "naa.x", ("host-1", "host-2"))],
+        ["host-3", "host-6"],
+    )
+    for order in (members, members[::-1], members[3:] + members[:3]):
+        rows, _ = _apd_rows(order, cluster_of)
+        assert _shape(rows) == expected
+        seen = [m.event_ids for g in _groups(rows) for m in g.members]
+        assert len(seen) == len(set(seen))
+        assert rows == _apd_rows(members, cluster_of)[0]

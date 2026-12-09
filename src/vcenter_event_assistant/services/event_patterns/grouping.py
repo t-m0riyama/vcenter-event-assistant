@@ -4,8 +4,13 @@
 ``docs/plans/2026-12-09-detection-grouping.md`` の 3 章。
 
 - 共通の対象は、PDL と APD の共有のデバイス ID（``naa.``・``eui.``。PDL は PR B1、APD は本文から取る PR C）と、
-  検知の ``first_utc`` の時点のクラスタ（PR B2）。``group_by`` が ``cluster`` のパターンと、``device_or_cluster`` で共有のデバイス ID が取れない検知
-  （``mpx.``・``t10.``・``vml.`` などはホストをまたいで同じ名前になりうるので使わない）をクラスタでまとめる。
+  検知の ``first_utc`` の時点のクラスタ（PR B2）。まずデバイスでまとめ、次の検知をクラスタでまとめる。
+  - ``group_by`` が ``cluster`` のパターン。
+  - ``device_or_cluster`` で共有のデバイス ID が取れない検知（``mpx.``・``t10.``・``vml.`` などはホストをまたいで
+    同じ名前になりうるので使わない）。
+  - APD で、本文のデバイス ID ではまとまりに入れなかった検知（相手のホストがいない）。ESXi の版で本文の形式が
+    混ざっても、B2 のとおり同じクラスタでまとまるようにするため。PDL はデバイスが検知の単位なので、相手が
+    いなくてもクラスタに落とさない。
   クラスタは呼ぶ側が関係から引いて渡す（``group_relations.read_group_relations``）。渡さなければ B1 と同じ。
 - 時間の窓は上限つきの連鎖。同じパターン・vCenter・共通の対象の検知を ``first_utc`` の順に並べ、次の検知の
   ``first_utc`` が、まとまりの中で最も新しい ``first_utc`` から時間幅以内で、かつ最初のメンバーの
@@ -105,9 +110,50 @@ def shared_device_id(detection: PatternDetection) -> str | None:
 
 
 def _falls_to_cluster(detection: PatternDetection) -> bool:
-    """クラスタでまとめうる検知か。共有のデバイス ID がある検知は、相手がいなくてもデバイスのまま。"""
+    """デバイスを見る前から、クラスタでまとめうる検知か（``cluster`` のパターンと、共有のデバイス ID が無い検知）。"""
     group_by = detection.pattern.group_by
     return group_by == "cluster" or (group_by == "device_or_cluster" and shared_device_id(detection) is None)
+
+
+def _device_bucket_key(detection: PatternDetection) -> tuple[str, UUID, str] | None:
+    if detection.pattern.group_by != "device_or_cluster":
+        return None
+    device = shared_device_id(detection)
+    return (detection.pattern.id, detection.vcenter_id, device) if device is not None else None
+
+
+@dataclass(frozen=True, slots=True)
+class _DeviceSplit:
+    groups: list[DetectionGroup]
+    # まとまりに入れず、単独のまま返す検知（PDL）。
+    singles: list[PatternDetection]
+    # クラスタでまとめうる検知（デバイスのまとまりに入れなかった APD を含む）。入力の順。
+    cluster_pool: list[PatternDetection]
+
+
+def _split_by_device(detections: Sequence[PatternDetection]) -> _DeviceSplit:
+    buckets: dict[tuple[str, UUID, str], list[PatternDetection]] = defaultdict(list)
+    for detection in detections:
+        key = _device_bucket_key(detection)
+        if key is not None:
+            buckets[key].append(detection)
+    groups: list[DetectionGroup] = []
+    singles: list[PatternDetection] = []
+    back_to_cluster: set[int] = set()
+    for (_, vcenter_id, device), bucket in sorted(buckets.items(), key=lambda item: item[0]):
+        for chain in _chains(bucket[0].pattern, bucket):
+            if len({d.entity_moid for d in chain}) >= MIN_GROUP_HOSTS:
+                sort_for_display(chain, lambda d: d)
+                groups.append(DetectionGroup(chain[0].pattern, vcenter_id, GroupScope("device", device), tuple(chain)))
+                continue
+            for detection in chain:
+                # 本文から取った ID（APD）は検知の単位ではないので、相手がいなければクラスタの候補に戻す。
+                if detection.device_id is None:
+                    back_to_cluster.add(id(detection))
+                else:
+                    singles.append(detection)
+    pool = [d for d in detections if _falls_to_cluster(d) or id(d) in back_to_cluster]
+    return _DeviceSplit(groups, singles, pool)
 
 
 def cluster_candidates(detections: Sequence[PatternDetection]) -> list[PatternDetection]:
@@ -115,23 +161,11 @@ def cluster_candidates(detections: Sequence[PatternDetection]) -> list[PatternDe
 
     空なら、クラスタでまとまるものは無いので、関係を読まなくてよい。
     """
-    buckets: dict[tuple[str, UUID], list[PatternDetection]] = defaultdict(list)
-    for detection in detections:
-        if _falls_to_cluster(detection):
-            buckets[(detection.pattern.id, detection.vcenter_id)].append(detection)
-    wanted = {key for key, bucket in buckets.items() if len({d.entity_moid for d in bucket}) >= MIN_GROUP_HOSTS}
-    return [d for d in detections if _falls_to_cluster(d) and (d.pattern.id, d.vcenter_id) in wanted]
-
-
-def _scope_of(detection: PatternDetection, clusters: Mapping[ClusterKey, str]) -> GroupScope | None:
-    if detection.pattern.group_by is None:
-        return None
-    if not _falls_to_cluster(detection):
-        device = shared_device_id(detection)
-        return GroupScope("device", device) if device is not None else None
-    # クラスタの関係が無い（スタンドアロン・同期の最初の成功より前など）検知は単独のまま。
-    cluster = clusters.get(cluster_key(detection))
-    return GroupScope("cluster", cluster) if cluster is not None else None
+    pool = _split_by_device(detections).cluster_pool
+    hosts: dict[tuple[str, UUID], set[str]] = defaultdict(set)
+    for detection in pool:
+        hosts[(detection.pattern.id, detection.vcenter_id)].add(detection.entity_moid)
+    return [d for d in pool if len(hosts[(d.pattern.id, d.vcenter_id)]) >= MIN_GROUP_HOSTS]
 
 
 def _chains(pattern: EventPattern, detections: list[PatternDetection]) -> list[list[PatternDetection]]:
@@ -164,14 +198,21 @@ def group_detections(
     表示の順で先頭のメンバーの同順位の規則（``sort_detections_for_display``）で決める。こうすると、まとめる
     前の検知の上位 N 件は、どれも行の上位 N 件に、行かそのメンバーとして入る。
     """
-    rows: list[DetectionRow] = []
+    split = _split_by_device(detections)
+    rows: list[DetectionRow] = [*split.groups, *split.singles]
+    in_split = {id(d) for d in split.singles} | {id(m) for g in split.groups for m in g.members}
+    pool = {id(d) for d in split.cluster_pool}
+    # まとめる層の無いパターン（ha-failover）は単独のまま。
+    rows.extend(d for d in detections if id(d) not in in_split and id(d) not in pool)
+
     buckets: dict[tuple[str, UUID, GroupScope], list[PatternDetection]] = defaultdict(list)
-    for detection in detections:
-        scope = _scope_of(detection, clusters or {})
-        if scope is None:
+    for detection in split.cluster_pool:
+        # クラスタの関係が無い（スタンドアロン・同期の最初の成功より前など）検知は単独のまま。
+        cluster = (clusters or {}).get(cluster_key(detection))
+        if cluster is None:
             rows.append(detection)
         else:
-            buckets[(detection.pattern.id, detection.vcenter_id, scope)].append(detection)
+            buckets[(detection.pattern.id, detection.vcenter_id, GroupScope("cluster", cluster))].append(detection)
 
     for (_, vcenter_id, scope), bucket in buckets.items():
         for chain in _chains(bucket[0].pattern, bucket):

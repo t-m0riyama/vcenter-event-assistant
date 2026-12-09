@@ -607,3 +607,20 @@ async def test_apd_with_only_a_local_device_still_groups_by_cluster(client):
     [row] = (await _view(client))["highlights"]["detected_pattern_rows"]
     assert row["group"]["scope"]["kind"] == "cluster"
     assert row["group"]["scope"]["moid"] == "domain-c1"
+
+
+
+@pytest.mark.asyncio
+async def test_apd_alone_on_its_device_groups_by_cluster_with_a_host_without_an_id(client):
+    """ESXi の版で本文の形式が混ざっても、同じクラスタの 2 台の APD は B2 のとおりクラスタでまとまる。"""
+    vid = await _vc("vc-apd-mixed")
+    await _inventory(vid, clusters={"host-1": "domain-c1", "host-2": "domain-c1"})
+    with_id = "Device naa.600a0001 has entered the All Paths Down state."
+    await _seed(vid, [
+        (1, APD, [_entity("host-1")], with_id), (6, TIMEOUT, [_entity("host-1")], with_id),
+        (2, APD, [_entity("host-2")], "All paths are down."), (7, TIMEOUT, [_entity("host-2")], "Timeout."),
+    ])
+    [row] = (await _view(client))["highlights"]["detected_pattern_rows"]
+    group = row["group"]
+    assert (group["pattern_id"], group["host_count"]) == ("apd-timeout", 2)
+    assert group["scope"] == {"kind": "cluster", "moid": "domain-c1", "name": "cl-domain-c1", "device_id": None}
