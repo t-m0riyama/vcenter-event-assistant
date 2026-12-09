@@ -13,8 +13,11 @@ _PREFIX_ALTERNATION = "|".join(STORAGE_ID_PREFIXES)
 _STORAGE_ID_ARGUMENT = re.compile(rf"(?ai:{_PREFIX_ALTERNATION})\.[A-Za-z0-9._:-]+")
 # 本文の中のデバイスの名指し（取り出せるかは問わない）。接頭辞は引数と同じ集合。
 _STORAGE_ID_MENTION = re.compile(rf"(?<![A-Za-z0-9._:-])(?ai:{_PREFIX_ALTERNATION})\.[A-Za-z0-9._:-]*[A-Za-z0-9_]")
-# APD の本文の「Device or filesystem with identifier [UUID]」の形。ファイルシステムを名指ししている。
+# APD の本文の定型の文言「Device or filesystem with identifier [...]」。角括弧の中はデバイス ID のことも、
+# ファイルシステムの UUID のこともある。文言だけではファイルシステムの名指しと決めない。
 _FILESYSTEM_IDENTIFIER = re.compile(r"(?i)\bfilesystem with identifier\b")
+# ファイルシステム（VMFS）の UUID の形。
+_FILESYSTEM_UUID = re.compile(r"(?i)(?<![0-9a-f.-])[0-9a-f]{8}-[0-9a-f]{4,8}-[0-9a-f]{4}-[0-9a-f]{4,12}(?![0-9a-f])")
 _PDL_MESSAGE = re.compile(r"Device (.*?) has been removed or is permanently inaccessible", re.DOTALL)
 _STORAGE_ID_IN_MESSAGE = re.compile(
     r"(?<![A-Za-z0-9._:-])(?ai:naa|eui|mpx|t10)\.[A-Za-z0-9_.:-]*[A-Za-z0-9_]"
@@ -63,7 +66,8 @@ def shareable_device_id_in_message(message: str | None) -> tuple[str | None, boo
     """本文から、ホストをまたいで共有しうるデバイス ID（``naa.``・``eui.``）を取り出す。
 
     返すのは ``(ID, 名指しの有無)``。名指しの有無は、本文がデバイス（``naa``・``eui``・``t10``・``mpx``・
-    ``vml``）かファイルシステムの UUID（「Device or filesystem with identifier …」）を名指ししているか。
+    ``vml``）かファイルシステムの UUID を名指ししているか（定型の文言「Device or filesystem with identifier
+    […]」は、角括弧の中が共有の ID だけなら、その ID を使う。UUID か、デバイスの名指しが無ければ決められない）。
     ID は、本文の中のデバイスの名指しをすべて数え（同じ ID の 2 回目は数えない）、名指しがちょうど 1 つで、
     それが共有の接頭辞の ID で、ファイルシステムの名指しが無いときだけ返す。LUN のパスの名前
     （``vmhba1:C0:T0:L0``）はデバイス ID ではないので数えない。ID が None で名指しがあれば、決められない本文
@@ -72,7 +76,11 @@ def shareable_device_id_in_message(message: str | None) -> tuple[str | None, boo
     if not message:
         return None, False
     mentions = {match[0].lower() for match in _STORAGE_ID_MENTION.finditer(message)}
-    filesystem = _FILESYSTEM_IDENTIFIER.search(message) is not None
+    # ファイルシステムの名指しとみなすのは、UUID の形の値があるときと、定型の文言があるのにデバイスの
+    # 名指しが 1 つも無いとき（何を指しているか分からない）。定型の文言の ID が共有の ID だけなら、使う。
+    filesystem = _FILESYSTEM_UUID.search(message) is not None or (
+        _FILESYSTEM_IDENTIFIER.search(message) is not None and not mentions
+    )
     device = extract_storage_device_id(message)
     if (
         device is not None

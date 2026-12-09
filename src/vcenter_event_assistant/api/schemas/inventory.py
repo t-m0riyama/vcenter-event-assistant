@@ -59,6 +59,48 @@ class InventoryImpactResponse(BaseModel):
     changes: InventoryChanges | None = None
 
 
+# PDL の照会（Issue #562 の PR D、計画書 2.4）。
+DeviceDatastoreStatus = Literal["ok", "stale", "not_recorded", "unknown_device", "host_required"]
+DeviceVmStatus = Literal["ok", "stale", "not_recorded"]
+
+
+class DeviceLookupDatastore(BaseModel):
+    """その時点で、デバイスが載っているデータストア（対応の表の 1 行）。"""
+
+    moid: str
+    name: str | None
+    # shared: 修飾なしの要素に当たった。local: ホストで修飾した要素に当たった。
+    scope: Literal["shared", "local"]
+    valid_from: datetime
+    valid_to: datetime | None
+
+
+class DeviceLookupVm(BaseModel):
+    moid: str
+    name: str | None
+
+
+class DeviceLookupVms(BaseModel):
+    items: list[DeviceLookupVm]
+    total: int
+
+
+class DeviceLookupResponse(BaseModel):
+    vcenter_id: UUID
+    # 照会に使ったデバイス ID（小文字にし、末尾の区画の番号を外したもの）。
+    device_id: str
+    host_moid: str | None
+    at: datetime
+    datastore_status: DeviceDatastoreStatus
+    datastores_recorded_since: datetime | None
+    # 対応のジョブの最後の成功（mapping_last_success_at）。at がこれ＋間隔の 2 倍より後なら stale。
+    datastores_last_success_at: datetime | None
+    datastores: list[DeviceLookupDatastore]
+    vm_status: DeviceVmStatus
+    vms_recorded_since: datetime | None
+    vms: DeviceLookupVms
+
+
 class HostMetricPeak(BaseModel):
     metric_key: str
     peak_value: float
@@ -153,6 +195,15 @@ class InventoryVCenterStatus(BaseModel):
     mount_last_warning: str | None = None
     mount_last_warning_at: datetime | None = None
     mount_object_count: int | None = None
+    # データストアと LUN の対応・NFS の接続先のジョブ（Issue #562 の PR C）。
+    mapping_first_success_at: datetime | None = None
+    mapping_last_started_at: datetime | None = None
+    mapping_last_success_at: datetime | None = None
+    mapping_last_failure_at: datetime | None = None
+    mapping_last_error: str | None = None
+    mapping_last_warning: str | None = None
+    mapping_last_warning_at: datetime | None = None
+    mapping_object_count: int | None = None
 
     @field_validator(
         "first_success_at",
@@ -175,6 +226,11 @@ class InventoryVCenterStatus(BaseModel):
         "mount_last_success_at",
         "mount_last_failure_at",
         "mount_last_warning_at",
+        "mapping_first_success_at",
+        "mapping_last_started_at",
+        "mapping_last_success_at",
+        "mapping_last_failure_at",
+        "mapping_last_warning_at",
         mode="before",
     )
     @classmethod
@@ -192,6 +248,9 @@ class InventoryStatusResponse(BaseModel):
     # マウントの状態のジョブ（Issue #562 の PR E1）の有効と間隔。
     mount_enabled: bool = False
     mount_interval_seconds: int = 300
+    # データストアと LUN の対応のジョブ（Issue #562 の PR C）の有効と間隔。
+    mapping_enabled: bool = False
+    mapping_interval_seconds: int = 3600
 
 
 class EntityStateRecording(BaseModel):
