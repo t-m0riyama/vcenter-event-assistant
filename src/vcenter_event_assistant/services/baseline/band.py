@@ -34,25 +34,25 @@ async def metric_baseline_band(
     """``[from_utc, to_utc)`` に重なる時間帯ごとに、過去の同じ曜日・同じ時間帯の値から帯を作る。
 
     時間帯の値は、タイムラインの判定と同じく平均（``_total`` は最大）。
+
+    ``aggregated`` は、指標が ``BASELINE_METRIC_KEYS`` の対象かを伝えるだけで、帯の計算は変えない
+    （対象から外す前の集計が残っていれば、今までどおり帯を返す。Issue #553 の PR E）。
     """
     weeks = settings.baseline_weeks
     aggregated = metric_key_is_aggregated(settings, metric_key)
     if not settings.baseline_enabled:
         return MetricBaselineResponse(enabled=False, weeks=weeks, points=[], aggregated=aggregated)
-    if not aggregated:
-        # 集計していない指標の帯は作らない（設定を変える前の集計が残っていても使わない）
-        return MetricBaselineResponse(enabled=True, weeks=weeks, points=[], aggregated=False)
     series_id = await session.scalar(select(MetricSeries.id).where(
         MetricSeries.vcenter_id == vcenter_id,
         MetricSeries.entity_moid == entity_moid,
         MetricSeries.metric_key == metric_key,
     ))
     if series_id is None:
-        return MetricBaselineResponse(enabled=True, weeks=weeks, points=[])
+        return MetricBaselineResponse(enabled=True, weeks=weeks, points=[], aggregated=aggregated)
     tz, _ = resolve_digest_timezone(settings)
     hours = list(hour_starts(from_utc, to_utc, tz))
     if not hours:
-        return MetricBaselineResponse(enabled=True, weeks=weeks, points=[])
+        return MetricBaselineResponse(enabled=True, weeks=weeks, points=[], aggregated=aggregated)
     # 夏時間をまたいでも足りるよう、1 時間多く読む。
     start = hours[0] - timedelta(weeks=weeks) - HOUR
     rows = await session.execute(
@@ -84,4 +84,4 @@ async def metric_baseline_band(
             points.append(MetricBaselinePoint(
                 hour_start=hour, low=band.low, median=band.median, high=band.high, weeks=band.weeks,
             ))
-    return MetricBaselineResponse(enabled=True, weeks=weeks, points=points)
+    return MetricBaselineResponse(enabled=True, weeks=weeks, points=points, aggregated=aggregated)

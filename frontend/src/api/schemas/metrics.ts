@@ -15,5 +15,10 @@ export const metricBaselineResponseSchema = z.object({
   enabled: z.boolean(),
   weeks: z.number().int(),
   points: z.array(metricBaselinePointSchema),
+  /**
+   * 指標が平常の帯の集計の対象（`BASELINE_METRIC_KEYS`）か。対象のときは API が項目を出さないので、無ければ真。
+   * 対象外でも、外す前の集計が残っていれば `points` はある（グラフのタブはそのまま帯を描く）。
+   */
+  aggregated: z.boolean().default(true),
 })
 export type MetricBaselineResponse = z.infer<typeof metricBaselineResponseSchema>
