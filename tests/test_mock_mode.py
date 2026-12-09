@@ -13,6 +13,7 @@ from vcenter_event_assistant.db.models import EventRecord, HourlyCoverage, Hourl
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.dev.mock_mode_seed import run_mock_mode_seed_if_enabled
 from vcenter_event_assistant.main import create_app
+from vcenter_event_assistant.mocks.mock_inventory import MOCK_HOSTS
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
 from vcenter_event_assistant.services.incident_timeline_view import build_incident_timeline_view
 from vcenter_event_assistant.services.ingestion import (
@@ -77,10 +78,32 @@ async def test_mock_mode_seed_and_config_api(monkeypatch: pytest.MonkeyPatch, op
         })
         assert view.status_code == 200
         timeline = view.json()
-        [pattern] = timeline["highlights"]["detected_patterns"]
-        assert (pattern["pattern_id"], pattern["event_count"]) == ("host-conn-flapping", 3)
+        patterns = [p for p in timeline["highlights"]["detected_patterns"] if p["pattern_id"] != "pdl"]
+        assert sorted((p["pattern_id"], p["entity_moid"], p["event_count"]) for p in patterns) == [
+            ("host-conn-flapping", moid, 3) for moid, _ in MOCK_HOSTS
+        ]
+        # 同じ naa のデバイスの PDL がインベントリの 2 台で 1 つのまとまりになり、mpx. の PDL はまとまらない（Issue #573）。
+        # 同じクラスタの 2 台の切断の繰り返しは、クラスタで 1 つのまとまりになる（PR B2）。
+        # 対象のリンクや影響範囲が空にならないよう、ホストはモックのインベントリにあるものにする。
+        rows = timeline["highlights"]["detected_pattern_rows"]
+        groups = {row["group"]["pattern_id"]: row["group"] for row in rows if row["kind"] == "group"}
+        assert set(groups) == {"pdl", "host-conn-flapping"}
+        group = groups["pdl"]
+        assert (group["host_count"], group["scope"]["kind"], group["scope"]["device_id"]) == (
+            2, "device", "naa.6000d31000mock000000000000000001",
+        )
+        assert sorted((m["entity_moid"], m["entity_name"]) for m in group["members"]) == sorted(MOCK_HOSTS)
+        cluster = groups["host-conn-flapping"]
+        assert cluster["scope"] == {"kind": "cluster", "moid": "domain-c-mock-01", "name": "mock-cluster", "device_id": None}
+        assert sorted((m["entity_moid"], m["entity_name"]) for m in cluster["members"]) == sorted(MOCK_HOSTS)
+        # 観測は 10 分ごとに入れてあるので、関係の時刻は stale にならない。
+        assert cluster["relations_status"] == "ok" and cluster["relations_observed_at"] is not None
+        assert cluster["candidate_datastores"] is None
+        local = [(row["detection"]["entity_moid"], row["detection"]["device_id"]) for row in rows
+                 if row["kind"] == "detection" and row["detection"]["pattern_id"] == "pdl"]
+        assert local == [(MOCK_HOSTS[0][0], "mpx.vmhba0:C0:T0:L0")]
         disconnects = [e for e in timeline["items"] if e["ref"]["event_type"] == "vim.event.HostConnectionLostEvent"]
-        assert sum(e["count"] for e in disconnects) == 3
+        assert sum(e["count"] for e in disconnects) == 6
         assert {e["score"] for e in disconnects} == {40}
 
         vcs = await ac.get("/api/vcenters")
@@ -141,8 +164,9 @@ async def test_mock_mode_ingestion_skips_pyvmomi(monkeypatch: pytest.MonkeyPatch
             ),
             owner_key="mock-ingestion-test",
         )
-        [pattern] = view.highlights.detected_patterns
-        assert (pattern.pattern_id, pattern.event_count) == ("host-conn-flapping", 6)
+        counts = {p.entity_moid: p.event_count for p in view.highlights.detected_patterns if p.pattern_id != "pdl"}
+        # 収集した切断は 1 台目のホストだけ（シードの 3 件 + 収集の 3 件）。2 台目はシードの 3 件。
+        assert counts == {MOCK_HOSTS[0][0]: 6, MOCK_HOSTS[1][0]: 3}
 
     assert n_ev >= 1
     assert n_m >= 1
@@ -276,8 +300,10 @@ async def test_mock_mode_alert_notify_skips_smtp(
         rows = (await session.scalars(select(AlertHistory))).all()
         assert rows and all(row.channel == 'mock' and row.delivery_status == 'succeeded' for row in rows)
         assert any(row.context_key == "vim.event.HostConnectionLostEvent" for row in rows)
-        [pattern] = [row for row in rows if row.context_key.endswith(":host-conn-flapping")]
-        assert pattern.state == "firing"
+        patterns = [row for row in rows if row.context_key.endswith(":host-conn-flapping")]
+        # 通知はホストごとのまま（まとまりの単位の通知は PR F）。
+        assert len(patterns) == len(MOCK_HOSTS)
+        assert all(row.state == "firing" for row in patterns)
 
 
 @pytest.mark.asyncio

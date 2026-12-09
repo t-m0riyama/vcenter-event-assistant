@@ -300,8 +300,18 @@ it('timeline: keeps the rows while refreshing and after a failed refresh, with a
   expect(await screen.findByText(/^更新に失敗しました（.+ の結果を表示しています）。$/)).toBeInTheDocument()
   expect(screen.getByText('before')).toBeInTheDocument()
   expect(screen.queryByText('取得失敗')).not.toBeInTheDocument()
+  expect(screen.getByText('before').closest('details')!.querySelector('summary')!).toHaveTextContent(/・更新失敗$/)
+  expect(screen.getByText(/^更新に失敗しました/).closest('[role="alert"]')).not.toBeNull()
   fireEvent.click(screen.getByRole('button', { name: '実行中のタスクを再試行' }))
   expect(await screen.findByText('after')).toBeInTheDocument()
+  expect(screen.getByText('after').closest('details')!.querySelector('summary')!).not.toHaveTextContent('更新失敗')
+})
+
+it('timeline: does not announce the failure where the panel failure banner already does', async () => {
+  vi.mocked(apiGet).mockRejectedValueOnce(new Error('down'))
+  render(wrap(<RunningTasks active vcenterId="" entityMoid={null} announceError={false} />))
+  const text = await screen.findByText(/実行中のタスクを取得できませんでした。/)
+  expect(text.closest('[role="alert"]')).toBeNull()
 })
 
 it('dashboard: keeps the counts after a failed automatic refresh', async () => {

@@ -6,6 +6,9 @@ from typing import Literal
 PatternLevel = Literal["critical", "error", "warning"]
 PatternKind = Literal["repeat", "sequence", "occurrence"]
 PatternSubject = Literal["device"]
+# 複数のホストの検知をまとめる層（Issue #573）。cluster はクラスタ、device_or_cluster は共有のデバイス ID で、
+# 取れなければクラスタ。None はまとめない（ha-failover はすでにクラスタ単位）。
+PatternGroupBy = Literal["cluster", "device_or_cluster"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,6 +35,7 @@ class EventPattern:
     min_count: int | None = None
     collapse_seconds: int = 0
     subject: PatternSubject | None = None
+    group_by: PatternGroupBy | None = None
 
 
 def _step(*event_types: str) -> PatternStep:
@@ -54,6 +58,7 @@ BUILTIN_PATTERNS = (
         target=_HOST,
         within_minutes=60,
         min_count=3,
+        group_by="cluster",
     ),
     EventPattern(
         id="host-reconnect-failed",
@@ -64,6 +69,7 @@ BUILTIN_PATTERNS = (
         steps=(_HOST_CONNECTION_LOST, _step("vim.event.HostReconnectionFailedEvent")),
         target=_HOST,
         within_minutes=30,
+        group_by="cluster",
     ),
     EventPattern(
         id="apd-timeout",
@@ -74,6 +80,7 @@ BUILTIN_PATTERNS = (
         steps=(_APD_START, _step("esx.problem.storage.apd.timeout")),
         target=_HOST,
         within_minutes=10,
+        group_by="device_or_cluster",
     ),
     EventPattern(
         id="apd-repeated",
@@ -86,6 +93,7 @@ BUILTIN_PATTERNS = (
         within_minutes=60,
         min_count=2,
         collapse_seconds=120,
+        group_by="device_or_cluster",
     ),
     EventPattern(
         id="nic-link-flapping",
@@ -98,6 +106,7 @@ BUILTIN_PATTERNS = (
         within_minutes=30,
         min_count=3,
         collapse_seconds=60,
+        group_by="cluster",
     ),
     EventPattern(
         id="ha-failover",
@@ -122,6 +131,7 @@ BUILTIN_PATTERNS = (
         target=_HOST,
         within_minutes=60,
         min_count=3,
+        group_by="cluster",
     ),
     EventPattern(
         id="pdl",
@@ -141,5 +151,6 @@ BUILTIN_PATTERNS = (
         within_minutes=5,
         collapse_seconds=300,
         subject="device",
+        group_by="device_or_cluster",
     ),
 )

@@ -160,6 +160,10 @@ async def test_screenshot_e2e_seed_fills_timeline_with_all_four_kinds(
     assert (pattern["pattern_id"], pattern["entity_name"], pattern["event_count"]) == (
         "host-conn-flapping", "demo-esxi-01", 3,
     )
+    # 画面写真（docs/images の summary.png・timeline.png）と食い違わないよう、まとまりのデモは入れない（Issue #573）。
+    # まとまりは開発用のモックモードの種（mock_mode_seed.py）で見せる。
+    assert body["highlights"]["detected_pattern_rows"] == [{"kind": "detection", "detection": pattern}]
+    assert body["highlights"]["detected_pattern_rows_total"] == 1
 
     metrics = [i for i in items if i["kind"] == "metric"]
     assert sorted(m["title"] for m in metrics) == [

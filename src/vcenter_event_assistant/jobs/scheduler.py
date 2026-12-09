@@ -62,6 +62,10 @@ from vcenter_event_assistant.services.inventory import (
     sync_inventory,
 )
 from vcenter_event_assistant.services.log_patterns.backfill import log_pattern_backfill
+from vcenter_event_assistant.services.storage_mounts import (
+    storage_mount_enabled,
+    sync_storage_mounts,
+)
 from vcenter_event_assistant.services.log_patterns.retention import purge_old_log_patterns
 from vcenter_event_assistant.services.research.research_job import run_research_cycle
 from vcenter_event_assistant.services.research.search_provider import (
@@ -429,6 +433,18 @@ def setup_scheduler(app: "FastAPI", settings: Settings, *, registry=None) -> Asy
             "interval",
             seconds=interval,
             id="inventory_sync",
+            kwargs={"settings": settings},
+            **_job_options_for_interval(interval),
+        )
+    # ホストごとのマウントの状態（Issue #562 の PR E1）。600 秒の同期とは別のジョブで、
+    # 読み取りの間は vCenter ごとのロックを持たない。
+    if storage_mount_enabled(settings):
+        interval = settings.storage_mount_interval_seconds
+        scheduler.add_job(
+            sync_storage_mounts,
+            "interval",
+            seconds=interval,
+            id="storage_mount_sync",
             kwargs={"settings": settings},
             **_job_options_for_interval(interval),
         )

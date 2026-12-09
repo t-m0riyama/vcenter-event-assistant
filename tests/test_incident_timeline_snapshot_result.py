@@ -12,7 +12,7 @@ import re
 
 from sqlalchemy import event, func, select, text
 
-from vcenter_event_assistant.db.models import EventRecord, IncidentTimelineManualSnapshot, VCenter
+from vcenter_event_assistant.db.models import EventEntity, EventRecord, IncidentTimelineManualSnapshot, VCenter
 from vcenter_event_assistant.api.routes import incident_timeline as route_module
 from vcenter_event_assistant.db.session import get_engine, session_scope
 from vcenter_event_assistant.services.chat.aggregation_limiter import aggregation_slot
@@ -227,6 +227,87 @@ async def test_result_that_no_longer_matches_the_schema_is_treated_as_no_result(
     assert detail["has_result"] is False
     assert detail["result"] is None
     assert detail["view_request"]["from"] == "2026-03-22T00:00:00Z"
+
+
+async def _seed_pdl_on_hosts(hosts: list[str], device: str = "naa.600a") -> uuid.UUID:
+    vid = uuid.uuid4()
+    async with session_scope() as session:
+        session.add(VCenter(id=vid, name="vc-pdl", host="h", port=443, username="u", password="p"))
+        for i, host in enumerate(hosts):
+            session.add(EventRecord(
+                vcenter_id=vid,
+                occurred_at=T0 + timedelta(minutes=10, seconds=i),
+                event_type="esx.problem.scsi.device.state.permanentloss",
+                message=f"Device {device} has been removed or is permanently inaccessible",
+                entity_moid=host, entity_name=f"esx-{host}", entity_type="HostSystem",
+                notable_score=80, vmware_key=next(_keys),
+                entities=[EventEntity(
+                    vcenter_id=vid, role="host", position=0, is_primary=True,
+                    entity_moid=host, entity_name=f"esx-{host}", entity_type="HostSystem",
+                )],
+            ))
+    return vid
+
+
+@pytest.mark.asyncio
+async def test_saved_result_without_pattern_rows_returns_null_rows_and_keeps_detections(client: AsyncClient) -> None:
+    """Issue #573 の B1 より前に保存した結果（行の項目が無い）は、行を null で返し、今の検知を残す。"""
+    await _seed_pdl_on_hosts(["host-1", "host-2"])
+    view = await client.post("/api/incident-timeline/view", json=_view_request())
+    assert view.status_code == 200, view.text
+    legacy = view.json()
+    assert legacy["highlights"]["detected_pattern_rows_total"] == 1
+    del legacy["highlights"]["detected_pattern_rows"]
+    del legacy["highlights"]["detected_pattern_rows_total"]
+    sid = await _insert_row(result_payload=legacy, view_request_payload=_view_request(), snapshot_kind="manual")
+
+    detail = (await client.get(f"{URL}/{sid}")).json()
+    assert detail["has_result"] is True
+    highlights = detail["result"]["highlights"]
+    # 「項目が無い」を「0 件」と区別する（キーはあり、値は null）。
+    assert "detected_pattern_rows" in highlights and highlights["detected_pattern_rows"] is None
+    assert "detected_pattern_rows_total" in highlights and highlights["detected_pattern_rows_total"] is None
+    assert [d["entity_moid"] for d in highlights["detected_patterns"]] == ["host-2", "host-1"]
+    assert highlights["detected_patterns_total"] == 2
+    # 保存済みの結果の出力も、今の検知のまま出る。
+    exported = await client.get(f"{URL}/{sid}/export", params={"format": "md"})
+    assert exported.status_code == 200, exported.text
+    assert "esx-host-1" in exported.text and "esx-host-2" in exported.text
+
+
+@pytest.mark.asyncio
+async def test_saved_result_keeps_pattern_rows(client: AsyncClient) -> None:
+    await _seed_pdl_on_hosts(["host-1", "host-2", "host-3"])
+    r = await client.post(URL, json=_body(view_request=_view_request()))
+    assert r.status_code == 201, r.text
+    detail = (await client.get(f"{URL}/{r.json()['snapshot_id']}")).json()
+    highlights = detail["result"]["highlights"]
+    assert highlights["detected_pattern_rows_total"] == 1
+    [row] = highlights["detected_pattern_rows"]
+    assert row["kind"] == "group"
+    assert row["group"]["host_count"] == 3
+    assert row["group"]["scope"]["device_id"] == "naa.600a"
+    assert len(highlights["detected_patterns"]) == 3
+
+
+@pytest.mark.asyncio
+async def test_saved_b1_group_without_relation_fields_still_loads(client: AsyncClient) -> None:
+    """Issue #573 の B1 で保存したまとまり（B2 の項目が無い）は、B2 の項目を null にして読む。"""
+    await _seed_pdl_on_hosts(["host-1", "host-2"])
+    saved = (await client.post("/api/incident-timeline/view", json=_view_request())).json()
+    [row] = saved["highlights"]["detected_pattern_rows"]
+    for key in ("candidate_datastores", "relations_observed_at", "relations_status", "relations_unobserved_hosts"):
+        assert key in row["group"]
+        del row["group"][key]
+    sid = await _insert_row(result_payload=saved, view_request_payload=_view_request(), snapshot_kind="manual")
+
+    detail = (await client.get(f"{URL}/{sid}")).json()
+    assert detail["has_result"] is True
+    [loaded] = detail["result"]["highlights"]["detected_pattern_rows"]
+    group = loaded["group"]
+    assert (group["candidate_datastores"], group["relations_observed_at"], group["relations_status"]) == (None, None, None)
+    assert group["relations_unobserved_hosts"] is None
+    assert group["host_count"] == 2
 
 
 @pytest.mark.asyncio

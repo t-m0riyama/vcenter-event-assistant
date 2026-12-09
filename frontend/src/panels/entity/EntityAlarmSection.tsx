@@ -1,19 +1,15 @@
-import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 
 import { getEntityAlerts } from '../../api/entities'
 import type { EntityAlertsResponse } from '../../api/schemas'
 import { ListState } from '../../components/ListState'
 import { TimelineLink } from '../../components/TimelineLink'
-import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
+import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { useTimeZone } from '../../datetime/useTimeZone'
-import { useIntervalWhenEnabled } from '../../hooks/useIntervalWhenEnabled'
 import { useListLoad } from '../../hooks/useListLoad'
-import { usePageVisible } from '../../hooks/usePageVisible'
-import { AutoRefreshPreferencesContext } from '../../preferences/autoRefreshPreferencesContext'
 import { AlarmHistory } from '../alarms/AlarmHistory'
 import { CurrentAlarms } from '../alarms/AlarmPanels'
 import { LEVEL_BADGE_CLASS, LEVEL_LABELS } from '../timeline/timelineLabels'
-import { entityPeriodOf } from './entityPeriod'
 import type { EntitySectionProps } from './entitySections'
 
 const RULE_TYPE_LABELS: Record<string, string> = {
@@ -24,21 +20,19 @@ const RULE_TYPE_LABELS: Record<string, string> = {
 /** クラスタとネットワークには指標が無い（計画書 4.0）。区画が空でも収集の不具合と読み違えないよう添える */
 export const NO_METRIC_ALERTS_NOTE = 'クラスタとネットワークには指標が無いため、指標のしきい値のアラートは出ません（障害パターンのアラートは出ます）。'
 
-/** 対象の発火中のアラート（`GET /api/entities/alerts`）。自動更新は表示を残したまま取り直す。 */
-function FiringAlerts({ vcenterId, moid, active, onCount }: {
+/**
+ * 対象の発火中のアラート（`GET /api/entities/alerts`）。自分の時計は持たず、パネルが期間を決め直したとき
+ * （``refreshRevision``）に表示を残したまま取り直す。
+ */
+function FiringAlerts({ vcenterId, moid, active, refreshRevision, onCount }: {
   vcenterId: string
   moid: string
   active: boolean
-  onCount?: (count: number | null) => void
+  refreshRevision: number
+  onCount?: (count: number | null, stale: boolean) => void
 }) {
   const { timeZone } = useTimeZone()
   const titleId = useId()
-  // アラームの区画（useAlarmRequest）と同じく、設定が無ければ既定（有効・5 分）で動く
-  const preferences = useContext(AutoRefreshPreferencesContext)
-  const autoRefreshEnabled = preferences?.autoRefreshEnabled ?? true
-  const autoRefreshIntervalMinutes = preferences?.autoRefreshIntervalMinutes ?? 5
-  const visible = usePageVisible()
-  const intervalMs = autoRefreshIntervalMinutes * 60_000
   const key = JSON.stringify([vcenterId, moid])
   const [state, setState] = useState<{ key: string; data: EntityAlertsResponse } | null>(null)
   const list = useListLoad<EntityAlertsResponse>(
@@ -52,23 +46,20 @@ function FiringAlerts({ vcenterId, moid, active, onCount }: {
   useLayoutEffect(() => {
     listRef.current = list
   })
-  const autoRefresh = useCallback(() => void listRef.current.load({ background: true }), [])
-  useIntervalWhenEnabled(autoRefreshEnabled && active && visible, intervalMs, autoRefresh)
-  // ページが見えるようになったとき、最後の取得から間隔を過ぎていれば 1 回だけ取り直す（アラームの区画と同じ）
-  const wasVisible = useRef(visible)
+  // パネルが期間を決め直したら、表示を残したまま取り直す（同じ条件の取得が進行中なら合流する）
+  const seenRevision = useRef(refreshRevision)
   useEffect(() => {
-    if (visible && !wasVisible.current && autoRefreshEnabled && active) {
-      const fetchedAt = listRef.current.fetchedAt
-      if (!fetchedAt || Date.now() - parseApiUtcInstantMs(fetchedAt) >= intervalMs) autoRefresh()
-    }
-    wasVisible.current = visible
-  }, [visible, autoRefreshEnabled, active, intervalMs, autoRefresh])
+    if (seenRevision.current === refreshRevision) return
+    seenRevision.current = refreshRevision
+    if (active) void listRef.current.load({ background: true })
+  }, [refreshRevision, active])
 
   const data = state?.key === key ? state.data : null
   const count = data ? data.items.length : null
+  const stale = data !== null && list.status === 'error'
   useEffect(() => {
-    onCount?.(count)
-  }, [onCount, count])
+    onCount?.(count, stale)
+  }, [onCount, count, stale])
 
   return (
     <section className="entity-alarms__alerts" aria-labelledby={titleId}>
@@ -120,14 +111,12 @@ function FiringAlerts({ vcenterId, moid, active, onCount }: {
  *
  * - 現在のアラーム: 既存の ``CurrentAlarms``（対象の moid で絞る。行からタイムラインを開く）。
  * - 発火中のアラート: ``GET /api/entities/alerts``。
- * - 期間のアラームの区間: 既存の ``AlarmHistory``（期間は開いたとき・期間を変えたときに決める）。
- * - 自動更新は利用者の設定に従い、詳細画面のタブとページが隠れている間は止める（8.2）。
+ * - 期間のアラームの区間: 既存の ``AlarmHistory``（期間はパネルが決める。期間が進む間も前の行を残す）。
+ * - 自動更新はパネルが期間と一緒に進める（``useEntityPeriod``。8.2）。3 つとも自分の時計は持たず、全区画が同じ窓を読む。
  */
-export function EntityAlarmSection({ vcenterId, moid, kind, range, active, reportCount }: EntitySectionProps) {
-  // 期間は区画を作ったときに決める（詳細画面は対象と期間が変わると区画を作り直す）
-  const [period] = useState(() => entityPeriodOf(range))
-  const onAlarmCount = useCallback((count: number | null) => reportCount?.('alarms', count), [reportCount])
-  const onAlertCount = useCallback((count: number | null) => reportCount?.('alerts', count), [reportCount])
+export function EntityAlarmSection({ vcenterId, moid, kind, period, refreshRevision, active, reportCount }: EntitySectionProps) {
+  const onAlarmCount = useCallback((count: number | null, stale: boolean) => reportCount?.('alarms', count, stale), [reportCount])
+  const onAlertCount = useCallback((count: number | null, stale: boolean) => reportCount?.('alerts', count, stale), [reportCount])
   return (
     <div className="entity-alarms">
       {(kind === 'cluster' || kind === 'network') && <p className="hint">{NO_METRIC_ALERTS_NOTE}</p>}
@@ -135,11 +124,13 @@ export function EntityAlarmSection({ vcenterId, moid, kind, range, active, repor
         vcenterId={vcenterId}
         entityMoid={moid}
         active={active}
+        refreshRevision={refreshRevision}
+        autoRefresh={false}
         timelineLinks
         onCurrentRedCount={onAlarmCount}
       />
-      <FiringAlerts vcenterId={vcenterId} moid={moid} active={active} onCount={onAlertCount} />
-      <AlarmHistory vcenterId={vcenterId} entityMoid={moid} period={period} active={active} />
+      <FiringAlerts vcenterId={vcenterId} moid={moid} active={active} refreshRevision={refreshRevision} onCount={onAlertCount} />
+      <AlarmHistory vcenterId={vcenterId} entityMoid={moid} period={period} active={active} keepRowsWhilePeriodAdvances autoRefresh={false} />
     </div>
   )
 }

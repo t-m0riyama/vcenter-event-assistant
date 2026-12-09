@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import { ApiError } from '../../api'
 import { getEntitySummary } from '../../api/entities'
@@ -15,9 +15,11 @@ import {
   type ParsedEntityHash,
 } from '../../routing/entityHash'
 import { buildTimelineHash, DEFAULT_TIMELINE_CONDITIONS, TIMELINE_ROLLING_PRESETS } from '../../routing/timelineHash'
+import { formatTimelineEndpoints } from '../timeline/formatTimelineRangeLabel'
 import { ENTITY_TYPE_LABELS } from '../timeline/timelineLabels'
 import { ENTITY_SECTIONS, type EntityCountKey, type EntitySection } from './entitySections'
 import { EntitySectionList } from './EntitySectionList'
+import { useEntityPeriod } from './useEntityPeriod'
 import './EntityDetailPanel.css'
 
 type SummaryResult = { kind: 'ok'; data: EntitySummaryResponse } | { kind: 'not_found' }
@@ -163,13 +165,15 @@ export function EntityDetailPanel({ active, onBack, sections = ENTITY_SECTIONS }
   // 別の対象の応答は表示しない（取り直しの間は、同じ対象の前の表示を残す）
   const result = summary !== null && summary.key === targetKey ? summary.result : null
 
-  // 見出しの件数（計画書 4.1）。区画の応答から作り、別の対象の件数は出さない
-  const [counts, setCounts] = useState<{ key: string | null; values: Partial<Record<EntityCountKey, number | null>> }>({ key: null, values: {} })
-  const reportCount = useCallback((countKey: EntityCountKey, count: number | null) => {
+  // 見出しの件数（計画書 4.1）。区画の応答から作り、別の対象の件数は出さない。取り直しに失敗した区画の件数は前回の値と書く
+  type Count = { count: number | null; stale: boolean }
+  const [counts, setCounts] = useState<{ key: string | null; values: Partial<Record<EntityCountKey, Count>> }>({ key: null, values: {} })
+  const reportCount = useCallback((countKey: EntityCountKey, count: number | null, stale = false) => {
     setCounts((old) => {
       const values = old.key === targetKey ? old.values : {}
-      if (old.key === targetKey && values[countKey] === count) return old
-      return { key: targetKey, values: { ...values, [countKey]: count } }
+      const before = values[countKey]
+      if (old.key === targetKey && before?.count === count && before.stale === stale) return old
+      return { key: targetKey, values: { ...values, [countKey]: { count, stale } } }
     })
   }, [targetKey])
   const shownCounts = counts.key === targetKey ? counts.values : {}
@@ -185,7 +189,16 @@ export function EntityDetailPanel({ active, onBack, sections = ENTITY_SECTIONS }
     setParsed({ ...parsed, range, rangeIssue: null })
   }
 
-  const countLabel = (count: number | null | undefined) => (count === null || count === undefined ? '—' : `${count} 件`)
+  const countLabel = (value: Count | undefined) => (value === undefined || value.count === null ? '—'
+    : `${value.count} 件${value.stale ? '（更新失敗・前回値）' : ''}`)
+  // 区画が読む期間はパネルで 1 回だけ決め、全区画に渡す（4.1）。対象か期間の種類が変わったとき、表示に戻ったとき、
+  // 自動更新の間隔ごとに決め直す
+  const period = useEntityPeriod({
+    scopeKey: parsed.ok ? JSON.stringify([parsed.vcenterId, parsed.moid, parsed.range]) : null,
+    range: parsed.ok ? parsed.range : '24h',
+    active,
+  })
+  const sectionPeriod = useMemo(() => ({ from: period.from, to: period.to }), [period.from, period.to])
   const name = data ? data.last_seen_name ?? data.target.name : null
   const title = data && name !== null ? `対象の詳細: ${name}（${typeLabel(data.target.entity_type)}）` : '対象の詳細'
   const kind = data ? entityKindOf(data.target.entity_type) : null
@@ -225,6 +238,9 @@ export function EntityDetailPanel({ active, onBack, sections = ENTITY_SECTIONS }
           <p className="entity-detail__status" role="alert">{`この URL では対象を開けません。${parsed.reason}`}</p>
         )}
         {parsed.ok && parsed.rangeIssue && <p className="hint">{parsed.rangeIssue}</p>}
+        {parsed.ok && (
+          <p className="hint entity-detail__period">{`対象の期間: ${formatTimelineEndpoints(period, timeZone, Date.parse(period.to))}`}</p>
+        )}
 
         {parsed.ok && result === null && load.status === 'loading' && (
           <p className="hint" role="status">見出しを読み込み中…</p>
@@ -270,7 +286,7 @@ export function EntityDetailPanel({ active, onBack, sections = ENTITY_SECTIONS }
 
       {showSections && parsed.ok && (
         <EntitySectionList
-          // 対象か期間が変わったら区画を作り直す（区画の期間は作ったときの時刻で決める。前の対象の表示を残さない）
+          // 対象か期間の種類が変わったら区画を作り直す（前の対象の表示を残さない）。期間が進むだけなら作り直さない
           key={JSON.stringify([parsed.vcenterId, parsed.moid, parsed.range])}
           sections={sections}
           reportCount={reportCount}
@@ -279,6 +295,8 @@ export function EntityDetailPanel({ active, onBack, sections = ENTITY_SECTIONS }
           kind={kind}
           inInventory={IN_INVENTORY_STATUSES.has(data.status)}
           range={parsed.range}
+          period={sectionPeriod}
+          refreshRevision={period.revision}
           active={active}
         />
       )}

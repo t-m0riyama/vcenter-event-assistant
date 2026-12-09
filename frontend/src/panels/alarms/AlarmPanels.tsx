@@ -64,7 +64,10 @@ const parseActive = parseActiveAlarms
 
 const visibilityNote = '収集アカウントから参照できるアラームのみ表示します。'
 
-export function AlarmSummary() {
+export function AlarmSummary({ announceError = true }: {
+  /** 失敗を読み上げるか。概要の上の帯が本体の失敗を知らせている間は偽（``AlarmFetchError``） */
+  announceError?: boolean
+} = {}) {
   const { data, error, loading, refreshing, lastSuccessAt, refresh } = useAlarmRequest('/api/alarms/summary', parseSummary)
   if (data?.status === 'disabled') {
     // 収集が無効なら表は出さず 1 行にする（Issue #542。無効でも表が約 300px を使っていた）
@@ -80,7 +83,7 @@ export function AlarmSummary() {
       <p className="hint">{visibilityNote}</p>
       {loading && <p>読み込み中…</p>}
       {error && (
-        <AlarmFetchError noun="アラーム" hasData={data !== null} lastSuccessAt={lastSuccessAt} refreshing={refreshing} onRetry={refresh} />
+        <AlarmFetchError noun="アラーム" hasData={data !== null} lastSuccessAt={lastSuccessAt} refreshing={refreshing} onRetry={refresh} announceError={announceError} />
       )}
       {data && (
         <>
@@ -96,7 +99,7 @@ export function AlarmSummary() {
   )
 }
 
-export function CurrentAlarms({ vcenterId, entityMoid, active, refreshRevision = 0, showingSaved = false, timelineLinks = false, onCurrentRedCount }: {
+export function CurrentAlarms({ vcenterId, entityMoid, active, refreshRevision = 0, showingSaved = false, timelineLinks = false, onCurrentRedCount, autoRefresh = true, announceError = true }: {
   vcenterId: string
   entityMoid: string | null
   active: boolean
@@ -108,8 +111,15 @@ export function CurrentAlarms({ vcenterId, entityMoid, active, refreshRevision =
    * 絞り込みは vCenter と moid だけで、名前は渡さない（計画書 2026-12-08-entity-detail.md の 9 章の 20）。
    */
   timelineLinks?: boolean
-  /** 現在の重大アラームの件数（取得できた接続元のみ。分からなければ null）。対象の詳細画面の見出しに使う。 */
-  onCurrentRedCount?: (count: number | null) => void
+  /**
+   * 現在の重大アラームの件数（取得できた接続元のみ。分からなければ null）と、取り直しに失敗して前回の値か（``stale``）。
+   * 対象の詳細画面の見出しに使う。
+   */
+  onCurrentRedCount?: (count: number | null, stale: boolean) => void
+  /** 自分の時計で自動更新するか。対象の詳細画面はパネルが期間と一緒に進める（``refreshRevision``）ので偽を渡す */
+  autoRefresh?: boolean
+  /** 失敗を読み上げるか。タイムラインの読み込みの失敗の帯が出ている間は偽（``AlarmFetchError``） */
+  announceError?: boolean
 }) {
   const { timeZone } = useTimeZone()
   const [extra, setExtra] = useState<Active['items']>([])
@@ -123,7 +133,7 @@ export function CurrentAlarms({ vcenterId, entityMoid, active, refreshRevision =
   if (vcenterId) params.set('vcenter_id', vcenterId)
   if (vcenterId && entityMoid) params.set('entity_moid', entityMoid)
   const path = active ? `/api/alarms/active?${params}` : null
-  const { data, error, loading, refreshing, lastSuccessAt, refresh } = useAlarmRequest(path, parseActive, refreshRevision)
+  const { data, error, loading, refreshing, lastSuccessAt, refresh } = useAlarmRequest(path, parseActive, refreshRevision, { autoRefresh })
   useEffect(() => {
     const id = ++scope.current
     request.current?.abort()
@@ -157,13 +167,16 @@ export function CurrentAlarms({ vcenterId, entityMoid, active, refreshRevision =
     at && (!latest || parseApiUtcInstantMs(at) > parseApiUtcInstantMs(latest)) ? at : latest, null)
   const acquisitionLabel = enabledSources.length > 1 ? '最終取得（最新）' : '最終取得'
   const currentRedKnown = data !== null && currentSources.length > 0 ? currentRedCount : null
+  const stale = error && data !== null
   useEffect(() => {
-    onCurrentRedCount?.(currentRedKnown)
-  }, [onCurrentRedCount, currentRedKnown])
+    onCurrentRedCount?.(currentRedKnown, stale)
+  }, [onCurrentRedCount, currentRedKnown, stale])
+  // 取り直しに失敗したら、閉じた見出しの行でも分かるよう「更新失敗」を足す（件数は前の結果のまま）
   const summary = error && !data ? '取得失敗' : !data ? '読み込み中…' : [
     sources.length > 0 && enabledSources.length === 0 ? '収集無効' : alarmCounts,
     currentSources.length > 0 && currentSources.length < enabledSources.length ? '一部のみ取得' : null,
     lastSuccess ? `${acquisitionLabel} ${formatIsoInTimeZone(lastSuccess, timeZone)}` : null,
+    stale ? '更新失敗' : null,
   ].filter(Boolean).join('・')
 
   const loadMore = async () => {
@@ -201,7 +214,7 @@ export function CurrentAlarms({ vcenterId, entityMoid, active, refreshRevision =
         <p className="hint">{visibilityNote}</p>
         <p className="hint">対象は直接指定された moid に限ります。</p>
         {error && (
-          <AlarmFetchError noun="現在のアラーム" failedText="アラームを取得できませんでした。" hasData={data !== null} lastSuccessAt={lastSuccessAt} refreshing={refreshing} onRetry={refresh} />
+          <AlarmFetchError noun="現在のアラーム" failedText="アラームを取得できませんでした。" hasData={data !== null} lastSuccessAt={lastSuccessAt} refreshing={refreshing} onRetry={refresh} announceError={announceError} />
         )}
         {data && (
           <>

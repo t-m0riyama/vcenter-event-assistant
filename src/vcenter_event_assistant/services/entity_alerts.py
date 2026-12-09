@@ -1,7 +1,8 @@
 """1 つの対象の発火中のアラート（Issue #553 の詳細画面、``GET /api/entities/alerts``）。
 
 - 鍵はタイムラインと同じ ``entity_alert_condition``（完全一致の ``IN`` とルールの種類の組）で引く。
-- 数え方は概要の発火中のアラートとタブの印と同じ（``state = 'firing'`` かつ有効なルール）。``stale`` は出さない。
+- 行の数え方は概要の発火中のアラートとタブの印と同じ（``state = 'firing'`` かつ有効なルール）。``stale`` は出さない。
+- ``enabled_rule_count`` は、対象の鍵を持ちうる種類（``metric_threshold``・``event_pattern``）の有効なルールだけを数える。
 - 並びは発火の新しい順、同じなら ``AlertState.id`` の順。
 """
 
@@ -14,8 +15,14 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.db.models import AlertRule, AlertState, VCenter
-from vcenter_event_assistant.services.alerting.entity_alert_keys import entity_alert_condition
+from vcenter_event_assistant.services.alerting.entity_alert_keys import (
+    EVENT_PATTERN_RULE_TYPE,
+    METRIC_RULE_TYPE,
+    entity_alert_condition,
+)
 from vcenter_event_assistant.services.dashboard_attention import FIRING_ALERT_CONDITIONS
+
+ENTITY_RULE_TYPES = (METRIC_RULE_TYPE, EVENT_PATTERN_RULE_TYPE)
 
 
 @dataclass(frozen=True)
@@ -32,8 +39,11 @@ async def read_entity_alerts(session: AsyncSession, vcenter_id: uuid.UUID, entit
     """
     if await session.get(VCenter, vcenter_id) is None:
         return None
+    # 対象の鍵を持ちうる種類（指標のしきい値と障害パターン）だけを数える。event_score などは有っても対象を確かめない
     enabled = await session.scalar(
-        select(func.count()).select_from(AlertRule).where(AlertRule.is_enabled.is_(True))
+        select(func.count())
+        .select_from(AlertRule)
+        .where(AlertRule.is_enabled.is_(True), AlertRule.rule_type.in_(ENTITY_RULE_TYPES))
     )
     rows = (
         await session.execute(

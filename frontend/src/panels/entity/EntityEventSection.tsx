@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 
 import { getEntityEvents } from '../../api/entities'
 import type { EventRow } from '../../api/schemas'
@@ -9,10 +9,9 @@ import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { useTimeZone } from '../../datetime/useTimeZone'
 import { useListLoad } from '../../hooks/useListLoad'
 import { correlationHash } from '../../routing/correlationRange'
-import { buildTimelineHash, DEFAULT_TIMELINE_CONDITIONS, TIMELINE_ROLLING_PRESETS } from '../../routing/timelineHash'
+import { buildTimelineHash, DEFAULT_TIMELINE_CONDITIONS } from '../../routing/timelineHash'
 import { RelatedEntityMark } from '../timeline/RelatedEntityMark'
 import { TimelineConfigDiffSection } from '../timeline/TimelineConfigDiffSection'
-import { entityPeriodOf } from './entityPeriod'
 import type { EntitySectionProps } from './entitySections'
 
 /** 詳細画面のイベントのスコアの下限（計画書 9 章の 7）。タイムラインの既定と同じ。リンクにも渡す。 */
@@ -39,13 +38,13 @@ function topTypes(items: readonly EventRow[]): { type: string; count: number }[]
 
 /**
  * 「タイムラインですべて見る」の URL。名前は渡さず、vCenter・moid・期間・スコアの下限だけを渡す（計画書 6.2、9 章の 20）。
+ * 期間は区画と同じ固定の窓（from・to）にする。直近 N 時間で開くと、押した時刻までの窓になり、区画と行がずれる。
  * スコアの下限はタイムラインの既定と同じでも書く（既定が変わっても、詳細画面と同じ件数を開くため）。
  */
-function timelineHref(vcenterId: string, moid: string, range: EntitySectionProps['range']): string {
-  const preset = TIMELINE_ROLLING_PRESETS.find((p) => p.key === range) ?? TIMELINE_ROLLING_PRESETS[2]
+function timelineHref(vcenterId: string, moid: string, period: EntitySectionProps['period']): string {
   const hash = buildTimelineHash({
     ...DEFAULT_TIMELINE_CONDITIONS,
-    range: { mode: 'rolling', durationMs: preset.durationMs },
+    range: { mode: 'fixed', from: period.from, to: period.to },
     vcenterId,
     entityMoid: moid,
     minScore: ENTITY_EVENTS_MIN_SCORE,
@@ -56,13 +55,13 @@ function timelineHref(vcenterId: string, moid: string, range: EntitySectionProps
   return `${path}?${params}`
 }
 
-function EntityEvents({ vcenterId, moid, range, active, period }: Pick<EntitySectionProps, 'vcenterId' | 'moid' | 'range' | 'active'> & {
-  period: { from: string; to: string }
-}) {
+function EntityEvents({ vcenterId, moid, active, period, refreshRevision }: Pick<EntitySectionProps, 'vcenterId' | 'moid' | 'active' | 'period' | 'refreshRevision'>) {
   const { timeZone } = useTimeZone()
   const titleId = useId()
   const typesId = useId()
-  const key = JSON.stringify([vcenterId, moid, period.from, period.to])
+  // 条件の鍵は対象だけにする。期間はパネルが進めるので、進んだら表示を残したまま取り直す（下の effect）。
+  // 取得は呼んだときの描画の期間を読む（useListLoad は load の時点の条件を使う）
+  const key = JSON.stringify([vcenterId, moid])
   const [state, setState] = useState<{ key: string; data: EventsResult } | null>(null)
   const list = useListLoad<EventsResult>(
     active
@@ -76,6 +75,19 @@ function EntityEvents({ vcenterId, moid, range, active, period }: Pick<EntitySec
       : null,
     { onData: (data) => setState({ key, data }), onClear: () => setState(null) },
   )
+  const listRef = useRef(list)
+  useLayoutEffect(() => {
+    listRef.current = list
+  })
+  // パネルが期間を進めたら、前の行を残したまま取り直す（自動更新はしないが、パネルの期間に合わせる）。
+  // 前の期間の取得が進行中でも合流せず、新しい期間で取り直す（force）
+  const seenRevision = useRef(refreshRevision)
+  useEffect(() => {
+    if (seenRevision.current === refreshRevision) return
+    seenRevision.current = refreshRevision
+    if (active) void listRef.current.load({ background: true, force: true })
+  }, [refreshRevision, active])
+
   const data = state?.key === key ? state.data : null
   const types = data ? topTypes(data.items) : []
   const partial = data !== null && data.total > data.items.length
@@ -133,7 +145,7 @@ function EntityEvents({ vcenterId, moid, range, active, period }: Pick<EntitySec
         )}
       </ListState>
       <p className="entity-events__more">
-        <a className="timeline-link" href={timelineHref(vcenterId, moid, range)}>タイムラインですべて見る</a>
+        <a className="timeline-link" href={timelineHref(vcenterId, moid, period)}>タイムラインですべて見る</a>
         <a
           className="timeline-link"
           href={correlationHash('events', {
@@ -153,23 +165,25 @@ function EntityEvents({ vcenterId, moid, range, active, period }: Pick<EntitySec
  * - イベントは moid で絞る（主な対象と関連する対象。名前では補わない）。期間は ``[from, to)``、スコアは 1 以上で、
  *   同じ条件のタイムラインと同じイベントになる。
  * - 構成の差分は、記録のある種類（VM・ホスト・クラスタ。種類が分からないときも読む）だけ読む。
- * - 自動更新はしない（計画書 9 章の 17）。期間は区画を作ったときに決める。
+ * - 自分では自動更新しない（計画書 9 章の 17）。期間はパネルが決めて渡す（``useEntityPeriod``）。パネルが期間を
+ *   進めたら（自動更新の間隔、表示に戻ったとき）、前の結果を残したまま新しい期間で読み直す。
  */
-export function EntityEventSection({ vcenterId, moid, kind, range, active }: EntitySectionProps) {
-  const [period] = useState(() => entityPeriodOf(range))
+export function EntityEventSection({ vcenterId, moid, kind, period, refreshRevision, active }: EntitySectionProps) {
   const { timeZone } = useTimeZone()
   const noDiffsId = useId()
   const recordsDiffs = kind !== 'datastore' && kind !== 'network'
   return (
     <div className="entity-events">
       {kind === 'cluster' && <p className="hint">{CLUSTER_EVENTS_NOTE}</p>}
-      <EntityEvents vcenterId={vcenterId} moid={moid} range={range} active={active} period={period} />
+      <EntityEvents vcenterId={vcenterId} moid={moid} active={active} period={period} refreshRevision={refreshRevision} />
       {recordsDiffs ? (
         active && (
           <TimelineConfigDiffSection
             query={{ vcenter_id: vcenterId, entity_moid: moid, from: period.from, to: period.to }}
             timeZone={timeZone}
             showingSaved={false}
+            // 期間が進むたびに「更新中…」を読み上げない（区画は作り直さずに期間だけ進む。前の結果は残る）
+            quiet
             headingLevel={4}
           />
         )

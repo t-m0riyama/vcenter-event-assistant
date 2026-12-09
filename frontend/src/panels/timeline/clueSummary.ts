@@ -1,4 +1,4 @@
-import type { TimelineHighlights } from '../../api/schemas'
+import type { TimelineDetectedPatternRow, TimelineHighlights } from '../../api/schemas'
 
 /** 障害パターンの件数。判定していないときは理由の文字にする（手掛かりの区画とその要約で共有する）。 */
 export type DetectedPatternCount = number | '未判定' | '未取得'
@@ -11,9 +11,25 @@ export type PatternSummaryOptions = {
 }
 
 type PatternHighlights = Pick<TimelineHighlights, 'detected_patterns' | 'detected_patterns_total' | 'omitted_patterns'>
+  & Partial<Pick<TimelineHighlights, 'detected_pattern_rows' | 'detected_pattern_rows_total'>>
+
+/**
+ * パターンのカードに出す行と、その合計（Issue #573）。まとまりは 1 行と数える。
+ * 行の項目が無い・null（保存済みの古い結果、イベントを取得していない）ときは、今の検知を 1 件ずつの行にする。
+ */
+export function detectedPatternRows(highlights: PatternHighlights): { rows: TimelineDetectedPatternRow[]; total: number } {
+  const rows = highlights.detected_pattern_rows
+  if (rows == null) {
+    return {
+      rows: highlights.detected_patterns.map((detection) => ({ kind: 'detection' as const, detection })),
+      total: Math.max(highlights.detected_patterns.length, highlights.detected_patterns_total),
+    }
+  }
+  return { rows, total: Math.max(rows.length, highlights.detected_pattern_rows_total ?? 0) }
+}
 
 export function summarizeDetectedPatterns(highlights: PatternHighlights, { includesEvents, showingSaved }: PatternSummaryOptions) {
-  const total = Math.max(highlights.detected_patterns.length, highlights.detected_patterns_total)
+  const { total } = detectedPatternRows(highlights)
   const omitted = highlights.omitted_patterns.length
   const evaluated = includesEvents && omitted === 0 && !showingSaved
   const count: DetectedPatternCount = total > 0 || evaluated ? total : includesEvents ? '未判定' : '未取得'
@@ -52,8 +68,9 @@ export function clueSummaryText(
       : count === '未取得' ? '障害パターンは未取得（イベントを選んでいません）'
         : count === 0 ? '障害パターンは検知していません'
           : `障害パターン ${count} 件`
-  const titles = [...new Set(highlights.detected_patterns.map(({ title }) => title.trim()).filter(Boolean))]
-  const rest = total - highlights.detected_patterns.length
+  const { rows } = detectedPatternRows(highlights)
+  const titles = [...new Set(rows.map((row) => (row.kind === 'group' ? row.group : row.detection).title.trim()).filter(Boolean))]
+  const rest = total - rows.length
   const patternNames = titles.length > 0 ? `${titles.join('・')}${rest > 0 ? ` ほか ${rest} 件` : ''}` : null
   const first = highlights.first_signal
   const top = highlights.top_entities[0]

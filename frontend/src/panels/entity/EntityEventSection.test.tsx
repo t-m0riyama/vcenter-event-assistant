@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { apiGet } from '../../api'
 import { TimeZoneContext } from '../../datetime/timeZoneContext'
@@ -30,10 +30,15 @@ function route(events: unknown = { total: 3, items: [row(1, 'HostConnectionLostE
 }
 const calls = (prefix: string) => vi.mocked(apiGet).mock.calls.map(([p]) => String(p)).filter((p) => p.startsWith(prefix))
 const wrap = (child: ReactNode) => <TimeZoneContext.Provider value={{ timeZone: 'UTC', setTimeZone: vi.fn() }}>{child}</TimeZoneContext.Provider>
+const PERIOD = { from: '2026-12-09T00:00:00.000Z', to: '2026-12-09T06:00:00.000Z' }
 const props = (overrides: Partial<EntitySectionProps> = {}): EntitySectionProps => ({
-  vcenterId: VC, moid: 'host-10', kind: 'host', inInventory: true, range: '6h', active: true, ...overrides,
+  vcenterId: VC, moid: 'host-10', kind: 'host', inInventory: true, range: '6h', active: true, period: PERIOD, refreshRevision: 0,
+  ...overrides,
 })
-const renderSection = (overrides: Partial<EntitySectionProps> = {}) => render(wrap(<EntityEventSection {...props(overrides)} />))
+const renderSection = (overrides: Partial<EntitySectionProps> = {}) => {
+  const view = render(wrap(<EntityEventSection {...props(overrides)} />))
+  return { ...view, update: (next: Partial<EntitySectionProps>) => view.rerender(wrap(<EntityEventSection {...props({ ...overrides, ...next })} />)) }
+}
 const eventsRegion = () => screen.getByRole('region', { name: '直近のイベント' })
 
 beforeEach(() => {
@@ -72,16 +77,19 @@ it('says the types are from the newest rows when the total is larger than the ro
   expect(await within(eventsRegion()).findByText(/新しい 2 件の内訳/)).toBeInTheDocument()
 })
 
-it('links to the timeline and the event list with the moid, range and score only (no name)', async () => {
+it('links to the timeline and the event list with the moid, the same window as the section and score only (no name)', async () => {
   route()
   renderSection()
   await within(eventsRegion()).findByText('VmPoweredOffEvent')
   const timeline = within(eventsRegion()).getByRole('link', { name: 'タイムラインですべて見る' }).getAttribute('href')!
   const params = new URLSearchParams(timeline.split('?')[1])
-  expect(Object.fromEntries(params)).toEqual({ range: '6h', vcenter_id: VC, entity_moid: 'host-10', min_score: '1' })
+  // タイムラインも区画と同じ固定の窓で開く（押した時刻からの直近ではない）
+  expect(Object.fromEntries(params)).toEqual({ from: PERIOD.from, to: PERIOD.to, vcenter_id: VC, entity_moid: 'host-10', min_score: '1' })
   const parsed = parseTimelineHash(timeline)!
   expect(parsed.issue).toBeNull()
-  expect(parsed.conditions).toMatchObject({ vcenterId: VC, entityMoid: 'host-10', entity: '', minScore: 1 })
+  expect(parsed.conditions).toMatchObject({
+    vcenterId: VC, entityMoid: 'host-10', entity: '', minScore: 1, range: { mode: 'fixed', from: PERIOD.from, to: PERIOD.to },
+  })
   const list = within(eventsRegion()).getByRole('link', { name: 'イベント一覧ですべて見る' }).getAttribute('href')!
   expect(list.startsWith('#/events?')).toBe(true)
   expect(Object.fromEntries(new URLSearchParams(list.split('?')[1]))).toEqual({
@@ -129,6 +137,35 @@ it('explains what the cluster list holds', async () => {
   route()
   renderSection({ kind: 'cluster' })
   expect(await screen.findByText(CLUSTER_EVENTS_NOTE)).toBeInTheDocument()
+})
+
+it('re-reads the events and config diffs in the period the panel moved to, keeping the rows without a busy state', async () => {
+  route()
+  const { update } = renderSection()
+  await within(eventsRegion()).findByText('VmPoweredOffEvent')
+  await within(screen.getByRole('region', { name: '構成の差分' })).findByText('この期間に観測した構成の差分はありません')
+  let resolveEvents: (value: unknown) => void = () => {}
+  vi.mocked(apiGet).mockImplementation(async (path: string) => {
+    if (path.startsWith('/api/events')) return new Promise((r) => { resolveEvents = r })
+    return diffs
+  })
+  const later = { from: '2026-12-09T00:10:00.000Z', to: '2026-12-09T06:10:00.000Z' }
+  update({ period: later, refreshRevision: 1 })
+  await waitFor(() => expect(calls('/api/events')).toHaveLength(2))
+  const q = new URLSearchParams(calls('/api/events')[1].split('?')[1])
+  expect([q.get('from'), q.get('to')]).toEqual([later.from, later.to])
+  await waitFor(() => expect(calls('/api/inventory/config-diffs')).toHaveLength(2))
+  const d = new URLSearchParams(calls('/api/inventory/config-diffs')[1].split('?')[1])
+  expect([d.get('from'), d.get('to')]).toEqual([later.from, later.to])
+  // 取り直しの間も前の行を残し、読み込み中の印や「更新中…」を出さない
+  expect(within(eventsRegion()).getByText('VmPoweredOffEvent')).toBeInTheDocument()
+  expect(eventsRegion().querySelector('[aria-busy="true"]')).toBeNull()
+  expect(screen.queryByText(/更新中/)).not.toBeInTheDocument()
+  // リンクは区画が読んでいる窓に合わせる
+  const list = within(eventsRegion()).getByRole('link', { name: 'イベント一覧ですべて見る' }).getAttribute('href')!
+  expect(new URLSearchParams(list.split('?')[1]).get('to')).toBe(later.to)
+  await act(async () => { resolveEvents({ total: 1, items: [row(4, 'NewerEvent')] }) })
+  expect(await within(eventsRegion()).findByText('NewerEvent')).toBeInTheDocument()
 })
 
 it('does not request anything while the detail tab is hidden', () => {

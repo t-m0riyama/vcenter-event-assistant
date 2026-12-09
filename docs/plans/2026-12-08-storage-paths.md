@@ -25,7 +25,7 @@ PR B の道具は、検証用の実機（vCenter 8.0.3、ホスト 1 台）で�
 |---|---|---|
 | A | 本書（Issue #562 の計画） | 完了（PR #584、決定の記録は PR #597） |
 | B | 実機の確認の道具（読み取り専用。DB には書かない）と、共有のモジュール | 実装と実機の確認が済み（1.5）。PR は未作成 |
-| E1 | ホストごとのマウントの状態（`storage.mount`、2.9）。今の保存の関数で作れる。既定で有効 | 未着手。B の後（C の前でもよい） |
+| E1 | ホストごとのマウントの状態（`storage.mount`、2.9）。今の保存の関数で作れる。既定で有効 | 実装済み。PR は未作成（収集の状態の列は `mount_*`、持ち越しは要素ごと。差は PR の説明に書く） |
 | C | データストアと LUN の対応（表 `inventory_datastore_devices`）と NFS の接続先（`storage.nfs`）。既定で有効 | 未着手。B の後 |
 | D | PDL の照会（時点を指定して、デバイスからデータストアと VM をたどる API） | 未着手。C の後 |
 | G | 影響範囲マップへの LUN（2.7） | 未着手。C の後（D と並べられる） |
@@ -342,9 +342,11 @@ LUN ごとに、要素（element）を次のように決める。要素は、**�
 
 **持ち越し:** 接続していないホストは、今の値と `verified_at` を変えない（構成の記録と同じ規則）。
 
-**vCenter の入れ替わり:** `paths_instance_uuid` が変わったら、E のジョブのキーの集合（`storage.lun`・`storage.mount`。案 C なら `storage.path` も）の今の値を消して、やり直す。`apply_entity_states` の `reset=True` は、渡した規則のキーの行だけを消す（`services/entity_state.py:353-355`）。ほかのジョブのキー（VM とホストのジョブ、C の `storage.nfs`）の行は消さない。
+**vCenter の入れ替わり:** `paths_instance_uuid` が変わったら、E2 のジョブのキーの集合（`storage.lun`。案 C なら `storage.path` も）の今の値を消して、やり直す。`storage.mount` は E1 のジョブが自分の列 `mount_instance_uuid` で判定し、自分のキーだけを消す（実装済み）。E2 も自分の列 `paths_instance_uuid` を持ち、`mount_instance_uuid` とは共有しない（調整役の決定、8.3）。`apply_entity_states` の `reset=True` は、渡した規則のキーの行だけを消す（`services/entity_state.py:353-355`）。ほかのジョブのキー（VM とホストのジョブ、C の `storage.nfs`）の行は消さない。
 
 **有効フラグ:** 設定 `storage_paths_enabled` を持つ。既定は 8 章の 14 で決める。構成の読み取りのフラグ（`inventory_config_enabled`）とは独立にする。
+
+**要素ごとの持ち越し（E2 で決める）:** E1 は、読めなかったデータストアと `mountInfo` の無いマウントを、前の値を観測に入れて保存した後に `verified_at` を前の時刻に戻す回避策で、要素ごとに持ち越している（`services/storage_mounts.py`）。この回避策では、持ち越した要素も「要素の半分以上が変わった」の警告の分母に数えられる。E2 で、要素ごとの持ち越し（例: `ObservedEntity` に `(key, element)` の集合を足す）を保存の関数に足すかを決める。
 
 **収集の状態:** `inventory_storage_sync_states` の `paths_instance_uuid`・`paths_first_success_at`・`paths_last_started_at`・`paths_last_success_at`・`paths_last_failure_at`・`paths_last_error`・`paths_last_warning`・`paths_last_warning_at`・`paths_full_read_at`（ホストごと、JSON）・`paths_flap_state`（ホストごと、JSON）・`paths_unmapped`（ホストごと、JSON。対応に無い名前の集合のハッシュと件数）を持つ。時刻の意味は、Issue #564 の計画の 4.1 と同じにする。`*_last_started_at` は最後に成功した観測の読み始めの時刻（成功のときだけ書く）、`*_last_success_at` はその観測の完了の時刻である。持ち越しを判定するときは、行の `verified_at`（読み始めの時刻）を `*_last_started_at` と比べ、`*_last_success_at` とは比べない（2.3 の `mapping_*` も同じ）。
 
@@ -406,7 +408,8 @@ D の照会（デバイスからデータストアと VM）と G（データス�
 - **`storage.mount` は VMFS にも当てはめる:** `MountInfo` は種類によらない型で、`inaccessibleReason` に `PermanentDeviceLoss` と APD がある（1.4）。VMFS のデータストアでも、ホストごとの到達と理由を、LUN のパスとは別の見え方（vCenter のデータストアの見え方）で記録できる。行の数はホスト × マウントの数で、`storage.lun` より少ない見込みである。`datastore_type` は、画面と照会で NFS と VMFS を分けるために持つ。値は、同じ要求に `summary.type` を足して得る（C の値から引くと、E1 が C に依存し、C より先に作れなくなるため）。
 - **比べ方:** `storage.mount` は、`mounted`・`accessible`・`inaccessible_reason`・`access_mode`・`mount_failed_reason`・`datastore_type` を比べる（`hash_fields`）。`numTcpConnections`（TCP の接続の数）は値に入れない（8.3 の N2）。`vmknic_active` は値に持つが、比べる項目に入れない（`refresh_value=True` で、変化の行を作らずに新しくする。`services/entity_state.py:71-91`。センサーの読み値と同じ使い方）。検証用の実機では、`vmknic_active` は偽のまま、マウントは `accessible=true` だった（1.5）。したがって `vmknic_active` は到達の指標ではない。`vmknicName` は環境の名前（VMkernel のポートの名前）なので保存しない。
 - **読む間隔とジョブ:** `storage.mount` は、E1 のジョブが 300 秒ごとに、Datastore の `summary.type`・`summary.accessible`・`host` を 1 つの要求で読んで記録する（8.3 の N1）。データストアの数を D とすると、応答はマウントの数（D × 平均のホストの数）に比例する。検証用の実機では、データストア 3 つ・マウント 3 つの読み取りが 0.14 秒、JSON にした長さ 4,155 だった（`info` を含む。1.5）。大きな環境の量は確かめていない。`storage.nfs` は、C のジョブがデータストアの対応と同じ読み取り（3600 秒、2.3）で記録する。
-- **持ち越しと消え方:** データストアの読み取りが失敗したら、`storage.mount`・`storage.nfs` の行は持ち越す（閉じない）。`Datastore.host` からマウントが消えたら（データストアをホストから外した）、`storage.mount` の要素を消し、`kind = removed` の行を書く（Issue #564 の 3.5）。ホストが接続していないときは、そのホストの `storage.mount` は持ち越す（vCenter の見え方が古い可能性があるため）。
+- **応答と保存の量（E1 の実装の時点。測っていない推測）:** `HostMount` 1 件が XML で 0.4〜0.6 KB と仮定すると、データストア 2,000 × ホスト 64 で約 13 万マウント、1 回の応答が 50〜80 MB になる。保存は、比べる項目が変わらなくても `refresh_value` で毎回すべての行の値と `verified_at` を UPDATE する（13 万行なら 5 分ごとに 13 万行の UPDATE）。大きな環境では `STORAGE_MOUNT_INTERVAL_SECONDS` を延ばす。マウントの数が定数 `MOUNT_WARN_COUNT`（5 万。設定にはしない）を超えたら、記録は続けたまま、件数を入れた警告を収集の状態に残す。検証用の実機（ホスト 1 台・データストア 3 つ）では 1 回約 0.1 秒だった。
+- **持ち越しと消え方:** データストアの読み取りが失敗したら、`storage.mount`・`storage.nfs` の行は持ち越す（閉じない）。`Datastore.host` からマウントが消えたら（データストアをホストから外した）、`storage.mount` の要素を消し、`kind = removed` の行を書く（Issue #564 の 3.5）。ホストが接続していないときは、そのホストの `storage.mount` は持ち越す（vCenter の見え方が古い可能性があるため）。E1 の実装では、さらに次の 2 つを持ち越す（Opus のレビューで追加）。ホストは返ったのにデータストアが 0 件の応答（権限の欠け・応答の欠け）は、前回の行があれば 1 回目はすべて持ち越して警告を残し、2 回続いたら記録する（印は `mount_empty_held`。`ZERO_GUARDED_KEYS` と同じ考え方）。マウントの一覧に出たのにホストの応答に無いホスト（応答の不整合）は、前回の行があれば持ち越し、台数を警告に残す（600 秒の同期の `carry_over_unreported` と同じ考え方）。
 - **値の上限:** `storage.mount` の値は小さいので、既定の上限（1,024 バイト）に収まる見込みで、要約は要らない。`storage.nfs` は接続先をそのまま保存する（8.3 の N3）。`remotePath` の長さは確かめていない（検証用の実機の道具は長さを出していない）ので、`storage.nfs` の上限は 4 KB とし、超えたら `remote_path` を省いて `remote_path_omitted: true` にする要約を推す（C の PR で決める）。
 - **同じサーバーをまとめる鍵（`server_key`）:** 小文字にした `remoteHost`。`NFS41` で `remoteHostNames` があれば、それを小文字にして並べ替え、`,` でつないだもの。`collectors/storage_paths.py` の `nfs_server_key` に置き、道具と C が使う。IP アドレスと名前で同じサーバーを指している場合は、別の鍵になる（名前の解決はしない）。
 
@@ -685,6 +688,9 @@ uv run python scripts/probe_storage_paths.py <vCenter 名> [--once] [--show-ids]
 | G2 記録の始まり | LUN のグループごとの `recorded_since` を足す。値は全体の `recorded_since` と `mapping_first_success_at` の遅いほう |
 | G3 変化の一覧の LUN の変化 | データストアが起点のときに `datastore_lun` の変化を同じ一覧に入れる |
 | E1 失敗したホストの後回し | E2 の PR の実装で決め、PR の説明に書く |
+| 届かないマウントを要注意のホストに出すか | `attention/hosts` の理由には E1 では足さない。F1 か Issue #553 で、条件 `mounted is True and accessible is False`、持ち越しは `mount_last_started_at` で判定する形で足す |
+| マウントの収集の状態の画面 | 設定の画面に出すのは F1 で行う（API は E1 で返す） |
+| `instanceUuid` の列 | E2 は `paths_instance_uuid` を自分で持ち、E1 の `mount_instance_uuid` と共有しない（2.5） |
 
 **未決（E2 の着手の前に決める）:**
 

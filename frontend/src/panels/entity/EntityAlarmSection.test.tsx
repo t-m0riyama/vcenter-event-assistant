@@ -37,10 +37,15 @@ const wrap = (child: ReactNode) => (
     <TimeZoneContext.Provider value={{ timeZone: 'UTC', setTimeZone: vi.fn() }}>{child}</TimeZoneContext.Provider>
   </AutoRefreshPreferencesContext.Provider>
 )
+const PERIOD = { from: '2026-12-09T00:00:00.000Z', to: '2026-12-09T06:00:00.000Z' }
 const props = (overrides: Partial<EntitySectionProps> = {}): EntitySectionProps => ({
-  vcenterId: VC, moid: 'host-10', kind: 'host', inInventory: true, range: '6h', active: true, ...overrides,
+  vcenterId: VC, moid: 'host-10', kind: 'host', inInventory: true, range: '6h', active: true, period: PERIOD, refreshRevision: 0,
+  ...overrides,
 })
-const renderSection = (overrides: Partial<EntitySectionProps> = {}) => render(wrap(<EntityAlarmSection {...props(overrides)} />))
+const renderSection = (overrides: Partial<EntitySectionProps> = {}) => {
+  const view = render(wrap(<EntityAlarmSection {...props(overrides)} />))
+  return { ...view, update: (next: Partial<EntitySectionProps>) => view.rerender(wrap(<EntityAlarmSection {...props({ ...overrides, ...next })} />)) }
+}
 const alertsRegion = () => screen.getByRole('region', { name: '発火中のアラート' })
 
 function setVisibility(state: DocumentVisibilityState) {
@@ -55,8 +60,6 @@ afterEach(() => {
 })
 
 it('reads the current alarms, firing alerts and the period intervals for the target only', async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true })
-  vi.setSystemTime(new Date('2026-12-09T06:00:00Z'))
   route()
   renderSection()
   await within(alertsRegion()).findByText('CPU 高負荷')
@@ -139,8 +142,8 @@ it('reports the current critical alarm and firing alert counts for the header', 
   route()
   const reportCount = vi.fn()
   renderSection({ reportCount })
-  await waitFor(() => expect(reportCount).toHaveBeenCalledWith('alerts', 1))
-  await waitFor(() => expect(reportCount).toHaveBeenCalledWith('alarms', 1))
+  await waitFor(() => expect(reportCount).toHaveBeenCalledWith('alerts', 1, false))
+  await waitFor(() => expect(reportCount).toHaveBeenCalledWith('alarms', 1, false))
 })
 
 it('does not request anything while the detail tab is hidden', () => {
@@ -149,10 +152,9 @@ it('does not request anything while the detail tab is hidden', () => {
   expect(apiGet).not.toHaveBeenCalled()
 })
 
-it('refreshes the alarms and alerts on the interval keeping the rows, and stops while the page is hidden', async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true })
+it('re-reads every part when the panel moves the period, keeping the rows without a busy state', async () => {
   route()
-  renderSection()
+  const { update } = renderSection()
   await within(alertsRegion()).findByText('CPU 高負荷')
   const before = { active: calls('/api/alarms/active').length, alerts: calls('/api/entities/alerts').length }
   let resolveAlerts: (value: unknown) => void = () => {}
@@ -160,16 +162,38 @@ it('refreshes the alarms and alerts on the interval keeping the rows, and stops 
     if (path.startsWith('/api/entities/alerts')) return new Promise((r) => { resolveAlerts = r })
     return path.startsWith('/api/alarms/active') ? { vcenters: [source], items: [alarm], next_cursor: null } : historyPage
   })
-  await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+  const later = { from: '2026-12-09T00:05:00.000Z', to: '2026-12-09T06:05:00.000Z' }
+  update({ period: later, refreshRevision: 1 })
+  await waitFor(() => expect(calls('/api/entities/alerts').length).toBe(before.alerts + 1))
   expect(calls('/api/alarms/active').length).toBe(before.active + 1)
-  expect(calls('/api/entities/alerts').length).toBe(before.alerts + 1)
-  // 取り直しの間も行を残す
+  const history = new URL(`http://x${calls('/api/alarms/history').at(-1)![0]}`)
+  expect(history.searchParams.get('from')).toBe(later.from)
+  expect(history.searchParams.get('to')).toBe(later.to)
+  // 取り直しの間も行を残し、読み込み中の印（aria-busy）を付けない
   expect(within(alertsRegion()).getByText('CPU 高負荷')).toBeInTheDocument()
+  expect(alertsRegion().querySelector('[aria-busy="true"]')).toBeNull()
   await act(async () => { resolveAlerts({ enabled_rule_count: 3, items: [alert({ rule_name: '新しいアラート' })] }) })
   expect(await within(alertsRegion()).findByText('新しいアラート')).toBeInTheDocument()
+})
 
-  const hidden = vi.mocked(apiGet).mock.calls.length
-  act(() => setVisibility('hidden'))
+it('keeps the alert rows after a failed refresh and reports the header count as stale', async () => {
+  route()
+  const reportCount = vi.fn()
+  const { update } = renderSection({ reportCount })
+  await within(alertsRegion()).findByText('CPU 高負荷')
+  route({ alerts: new Error('down') })
+  update({ refreshRevision: 1 })
+  expect(await within(alertsRegion()).findByText(/発火中のアラートを取得できませんでした。.*表示中の一覧は/)).toBeInTheDocument()
+  expect(within(alertsRegion()).getByText('CPU 高負荷')).toBeInTheDocument()
+  await waitFor(() => expect(reportCount).toHaveBeenLastCalledWith('alerts', 1, true))
+})
+
+it('has no timer of its own (the panel moves the period for every section)', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  route()
+  renderSection()
+  await within(alertsRegion()).findByText('CPU 高負荷')
+  const before = vi.mocked(apiGet).mock.calls.length
   await act(async () => { await vi.advanceTimersByTimeAsync(3 * 60_000) })
-  expect(vi.mocked(apiGet).mock.calls.length).toBe(hidden)
+  expect(vi.mocked(apiGet).mock.calls.length).toBe(before)
 })
