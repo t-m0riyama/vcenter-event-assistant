@@ -330,8 +330,13 @@ async def persist_storage_paths(
     saved = set(entities) | zero
     last_full.update(dict.fromkeys(saved, started_at))
     if retries is not None:
+        if reset:
+            # 前の vCenter の記録は、同じ moid の別のホストのものになり得る。
+            retries.clear()
         for moid in list(retries):
-            if moid in saved or moid not in read.hosts:
+            # 読めた・一覧から消えた・読めない状態（切断・メンテナンスモード）のホストは外す。
+            # 読めない状態のホストは、戻った次の回に初めてのホストとして読む（PR #640 の指摘）。
+            if moid in saved or moid not in read.hosts or not read.hosts[moid].readable:
                 del retries[moid]
         for moid in read.failed_hosts | carried:
             before = retries.get(moid)

@@ -101,6 +101,8 @@ class ReadProgress:
         self._lock = Lock()
         self._read: StoragePathRead | None = None
         self._requesting: list[str] = []
+        # 失敗したホスト（起きた時点で載せる。時間切れの後も再試行の記録に入れるため）。
+        self._failed: set[str] = set()
         self._closed = False
 
     def start(self, read: StoragePathRead) -> None:
@@ -112,6 +114,11 @@ class ReadProgress:
     def requesting(self, moids: list[str]) -> None:
         with self._lock:
             self._requesting = list(moids)
+
+    def failed(self, moid: str) -> None:
+        with self._lock:
+            if not self._closed:
+                self._failed.add(moid)
 
     def add(self, moid: str, full: HostFull) -> None:
         with self._lock:
@@ -131,7 +138,7 @@ class ReadProgress:
                 hosts=dict(read.hosts),
                 due=list(read.due),
                 full=dict(read.full),
-                failed_hosts=set(read.failed_hosts) | pending,
+                failed_hosts=set(read.failed_hosts) | self._failed | pending,
                 complete=False,
                 observed_at=utcnow(),
             )
@@ -186,6 +193,7 @@ def read_storage_paths(
         on_page=on_page,
         page_size=1,
         on_request=progress.requesting,
+        on_failure=progress.failed,
     )
     read.failed_hosts = set(pages.failed)
     read.complete = pages.complete

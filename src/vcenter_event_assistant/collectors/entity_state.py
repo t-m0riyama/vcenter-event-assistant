@@ -721,6 +721,7 @@ def read_host_pages(
     on_page: Callable[[list[PropertyRow]], None],
     page_size: int = SENSOR_PAGE_SIZE,
     on_request: Callable[[list[str]], None] | None = None,
+    on_failure: Callable[[str], None] | None = None,
 ) -> HostPagesResult:
     """``hosts`` の ``paths`` を、``SENSOR_PAGE_SIZE`` 台ずつの要求で並びの順に読む。
 
@@ -774,6 +775,8 @@ def read_host_pages(
                     # 読み直せなかった残りも、失敗した要求で試したホストとして返す。
                     for rest, _ in singles[index:]:
                         result.failed[rest] = chunk_error
+                        if on_failure is not None:
+                            on_failure(rest)
                     result.complete = False
                     return result
                 try:
@@ -790,6 +793,8 @@ def read_host_pages(
                 consecutive = 0
                 continue
             result.failed[moid] = error
+            if on_failure is not None:
+                on_failure(moid)
             consecutive += 1
             if consecutive >= HOST_READ_MAX_CONSECUTIVE_FAILURES:
                 result.complete = False
