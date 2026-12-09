@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import type { EntityKind, EntityRangeKey } from '../../routing/entityHash'
 import { EntityAlarmSection } from './EntityAlarmSection'
 import { EntityEventSection } from './EntityEventSection'
+import { EntityMetricSection } from './EntityMetricSection'
 import type { EntityPeriodRange } from './useEntityPeriod'
 
 /**
@@ -30,6 +31,11 @@ export type EntitySectionProps = EntitySectionTarget & {
   readonly refreshRevision: number
   /** 詳細画面が表示中か。隠れている間は読み込みを止める。 */
   readonly active: boolean
+  /**
+   * 性能の収集の間隔（秒。サーバーの設定 ``perf_sample_interval_seconds``）。メトリクスの区画が ``limit`` を決めるのに使う。
+   * 設定を読む前は null（区画は下限の 60 秒とみなす）。
+   */
+  readonly perfSampleIntervalSeconds?: number | null
   /**
    * 見出しに出す件数を知らせる（計画書 4.1。件数は見出しの API ではなく区画の応答から作り、自動更新で食い違わない）。
    * 分からないときは null。``stale`` は、取り直しに失敗して前回の値を出しているとき真。
@@ -70,6 +76,8 @@ export const ENTITY_SECTIONS: readonly EntitySection[] = [
   { id: 'alarms', title: 'アラームとアラート', appliesTo: historySection, render: (props) => <EntityAlarmSection {...props} /> },
   // 直近のイベントと構成の差分（PR D、計画書 6.2・6.3）。イベントは moid だけで引けるので、いつも出す。構成の差分は区画の中で種類を見る
   { id: 'events', title: '直近のイベントと構成の差分', appliesTo: historySection, render: (props) => <EntityEventSection {...props} /> },
+  // 主なメトリクス（PR E、計画書 6.4）。指標は構成の記録にある対象の、ホスト・VM・データストアだけにある
+  { id: 'metrics', title: '主なメトリクス', appliesTo: inventorySection('host', 'vm', 'datastore'), render: (props) => <EntityMetricSection {...props} /> },
 ]
 
 export function sectionsFor(target: EntitySectionTarget, sections: readonly EntitySection[] = ENTITY_SECTIONS): EntitySection[] {

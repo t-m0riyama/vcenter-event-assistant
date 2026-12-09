@@ -110,12 +110,14 @@ function StatusMessage({ data, timeZone }: { data: EntitySummaryResponse; timeZo
  * 開いている対象と期間は URL（`#/entity/<vCenter>/<moid>?range=`）だけで決める。表示中の URL の変更だけを読み、
  * 期間の変更は表示中だけ URL に書く（ほかのタブのパネルと同じ守り）。隠れている間は読み込まない。
  */
-export function EntityDetailPanel({ active, onBack, sections = ENTITY_SECTIONS }: {
+export function EntityDetailPanel({ active, onBack, sections = ENTITY_SECTIONS, perfSampleIntervalSeconds = null }: {
   active: boolean
   /** 「戻る」。入る直前の画面（無ければ概要）へ移すのは App が持つ。 */
   onBack: () => void
   /** 区画の一覧（テストで差し替える）。 */
   sections?: readonly EntitySection[]
+  /** 性能の収集の間隔（秒）。App が設定（`/api/config`）から渡す。読む前は null。 */
+  perfSampleIntervalSeconds?: number | null
 }) {
   const { timeZone } = useTimeZone()
   const [parsed, setParsed] = useState<ParsedEntityHash>(readHash)
@@ -298,6 +300,7 @@ export function EntityDetailPanel({ active, onBack, sections = ENTITY_SECTIONS }
           period={sectionPeriod}
           refreshRevision={period.revision}
           active={active}
+          perfSampleIntervalSeconds={perfSampleIntervalSeconds}
         />
       )}
     </section>

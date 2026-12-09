@@ -280,6 +280,86 @@ test('イベントの区画: データストアでは構成の差分を読まず
   expect(diffRequests).toBe(0)
 })
 
+const metricDef = (key: string, entityType: string) => ({
+  collector_id: 'builtin', key, display_name: key, unit: '%', entity_type: entityType, series_mode: 'entity', category: 'c', description: '',
+})
+
+/** メトリクスの区画（PR E）の API。値は期間の終わりの 1 時間前から 5 分ごとに、帯は host.cpu.usage_pct だけ集計の対象外にする。 */
+async function mockMetrics(page: Page) {
+  await page.route('**/api/metrics/catalog', (route) => route.fulfill({ json: { metrics: [
+    metricDef('host.cpu.usage_pct', 'HostSystem'), metricDef('host.mem.usage_pct', 'HostSystem'),
+    metricDef('host.cpu.ready_pct', 'HostSystem'), metricDef('host.disk.max_latency_ms', 'HostSystem'),
+    metricDef('vm.cpu.ready_pct', 'VirtualMachine'), metricDef('vm.mem.balloon_bytes', 'VirtualMachine'),
+    metricDef('vm.disk.latency_ms', 'VirtualMachine'), metricDef('datastore.space.used_pct', 'Datastore'),
+  ] } }))
+  await page.route('**/api/metrics?*', (route) => {
+    const params = new URL(route.request().url()).searchParams
+    const to = Date.parse(params.get('to')!)
+    const key = params.get('metric_key')!
+    const points = key === 'host.cpu.ready_pct' ? [] : Array.from({ length: 12 }, (_, i) => ({
+      sampled_at: new Date(to - (12 - i) * 300_000).toISOString(), value: 10 + i, entity_name: 'esx-01',
+      entity_moid: params.get('entity_moid'), metric_key: key, vcenter_id: VC,
+    }))
+    return route.fulfill({ json: { points, total: points.length } })
+  })
+  await page.route('**/api/metrics/baseline?*', (route) => {
+    const params = new URL(route.request().url()).searchParams
+    const hour = new Date(Math.floor(Date.parse(params.get('to')!) / 3_600_000) * 3_600_000 - 3_600_000).toISOString()
+    return route.fulfill({ json: params.get('metric_key') === 'host.cpu.usage_pct'
+      ? { enabled: true, weeks: 4, points: [], aggregated: false }
+      : { enabled: true, weeks: 4, points: [{ hour_start: hour, low: 8, median: 14, high: 20, weeks: 4 }] } })
+  })
+}
+
+test('メトリクスの区画: ホストは 4 つの指標と平常の帯を同じ期間で読み、帯の状態を書く（初回の要求は 9 本）', async ({ page }) => {
+  await mockApis(page)
+  await mockMetrics(page)
+  const metricRequests: URL[] = []
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (url.pathname.startsWith('/api/metrics')) metricRequests.push(url)
+  })
+  const sectionRequest = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/events'
+    && new URL(request.url()).searchParams.get('entity_moid') === 'host-10')
+  await page.goto(`/${ENTITY_HASH}?range=6h`)
+  const sectionWindow = new URL((await sectionRequest).url()).searchParams
+  const section = page.getByRole('region', { name: '主なメトリクス' })
+  await expect(section.getByRole('figure')).toHaveCount(4)
+  await expect(section.getByRole('figure', { name: 'CPU 使用率（%）' })).toContainText('この指標は、平常の帯を集計していません。')
+  await expect(section.getByRole('figure', { name: 'メモリ使用率（%）' })).toContainText('灰色の帯は平常の範囲（直近 4 週）です。')
+  await expect(section.getByRole('figure', { name: 'メモリ使用率（%）' })).toContainText('最新 21')
+  await expect(section.getByRole('figure', { name: 'CPU Ready（%）' }))
+    .toContainText('この期間は記録がありません（電源の入った VM が無いホストでは記録しません）。')
+  await expect(section.getByRole('figure', { name: 'ディスクの最大遅延（ms）' })).toContainText('収集の窓の中の最大値です。平均ではありません。')
+  await expect.poll(() => metricRequests.length).toBe(9)
+  expect(metricRequests.filter((u) => u.pathname === '/api/metrics/catalog')).toHaveLength(1)
+  for (const url of metricRequests.filter((u) => u.pathname !== '/api/metrics/catalog')) {
+    // 区画は、イベントの区画と同じ期間で読む
+    expect([url.searchParams.get('from'), url.searchParams.get('to')]).toEqual([sectionWindow.get('from'), sectionWindow.get('to')])
+    expect(url.searchParams.get('entity_moid')).toBe('host-10')
+  }
+  await expect(section.locator('.recharts-surface')).toHaveCount(4)
+})
+
+test('メトリクスの区画: VM は 3 つの指標を読み、平常の帯は読まない（初回の要求は 4 本）', async ({ page }) => {
+  await mockApis(page)
+  await mockMetrics(page)
+  await page.route('**/api/entities/summary?*', (route) => route.fulfill({ json: {
+    ...summary, target: { ...summary.target, moid: 'vm-1', entity_type: 'VirtualMachine', name: 'vm-01' },
+  } }))
+  const metricRequests: URL[] = []
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (url.pathname.startsWith('/api/metrics')) metricRequests.push(url)
+  })
+  await page.goto(`/#/entity/${VC}/vm-1`)
+  const section = page.getByRole('region', { name: '主なメトリクス' })
+  await expect(section.getByRole('figure')).toHaveCount(3)
+  await expect(section).toContainText('VM の値は、負荷の高いホストの上位の VM だけを記録します。')
+  await expect.poll(() => metricRequests.length).toBe(4)
+  expect(metricRequests.filter((u) => u.pathname === '/api/metrics/baseline')).toHaveLength(0)
+})
+
 test('読めない URL では問い合わせず、理由を出す', async ({ page }) => {
   let requested = 0
   await page.route('**/api/entities/summary?*', (route) => {

@@ -236,3 +236,54 @@
   font-weight: var(--font-weight-semibold);
   color: var(--color-text-primary);
 }
+
+/* ---- 主なメトリクスの区画（PR E）。グラフのタブの CSS（遅延読み込み）に頼らない ---- */
+.entity-metrics {
+  display: grid;
+  gap: var(--spacing-3);
+  min-width: 0;
+}
+
+.entity-metrics > .hint {
+  margin: 0;
+  color: var(--color-text-primary);
+}
+
+.entity-metrics__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
+  gap: var(--spacing-3) var(--spacing-4);
+  min-width: 0;
+}
+
+.entity-metric {
+  display: grid;
+  gap: var(--spacing-1);
+  align-content: start;
+  min-width: 0;
+  margin: 0;
+}
+
+.entity-metric__title {
+  font-size: var(--font-size-footnote);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.entity-metric__summary {
+  margin: 0;
+  font-size: var(--font-size-footnote);
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.entity-metric__chart {
+  min-width: 0;
+}
+
+.entity-metric .hint {
+  margin: 0;
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+}

@@ -401,6 +401,19 @@ describe('EntityDetailPanel', () => {
     expect(params.get('entity_moid')).toBe('host-10')
   })
 
+  it('性能の収集の間隔を区画に渡す（メトリクスの区画が limit を決める。読む前は null）', async () => {
+    const probe: EntitySection = {
+      id: 'probe', title: '間隔', appliesTo: historySection,
+      render: ({ perfSampleIntervalSeconds }) => <p>間隔 {String(perfSampleIntervalSeconds)}</p>,
+    }
+    setHash(`#/entity/${VC}/host-10`)
+    const view = renderPanel({ sections: [probe] })
+    await answer(0, jsonResponse(summary()))
+    expect(await screen.findByText('間隔 null')).toBeInTheDocument()
+    view.rerender({ sections: [probe], perfSampleIntervalSeconds: 60 })
+    expect(await screen.findByText('間隔 60')).toBeInTheDocument()
+  })
+
   it('「戻る」で onBack を呼ぶ', async () => {
     setHash(`#/entity/${VC}/host-10`)
     const { onBack } = renderPanel()

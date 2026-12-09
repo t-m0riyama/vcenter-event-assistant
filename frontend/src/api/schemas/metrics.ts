@@ -22,3 +22,14 @@ export const metricBaselineResponseSchema = z.object({
   aggregated: z.boolean().default(true),
 })
 export type MetricBaselineResponse = z.infer<typeof metricBaselineResponseSchema>
+
+/** `GET /api/metrics/catalog` の 1 つの指標（詳細画面が使う項目だけを読む）。 */
+export const metricCatalogEntrySchema = z.object({
+  key: z.string(),
+  entity_type: z.string(),
+})
+
+export const metricCatalogResponseSchema = z.object({
+  metrics: z.array(metricCatalogEntrySchema),
+})
+export type MetricCatalogResponse = z.infer<typeof metricCatalogResponseSchema>
