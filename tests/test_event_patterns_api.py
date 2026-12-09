@@ -26,6 +26,7 @@ from vcenter_event_assistant.db.models import (
     VCenter,
 )
 from vcenter_event_assistant.db.session import session_scope
+from vcenter_event_assistant.services.event_patterns import group_relations
 from vcenter_event_assistant_plugin_api.vmware import event_entities
 
 T0 = datetime(2026, 3, 22, tzinfo=timezone.utc)
@@ -635,6 +636,12 @@ async def test_apd_alone_on_its_device_groups_by_cluster_with_a_host_without_an_
 # --- PR G: データストアと LUN の対応の表 ------------------------------------------------------------
 
 
+@pytest.fixture
+def mapping_now(monkeypatch):
+    """対応の表の保持期間（既定 30 日）の始まりより後に検知があるよう、読み取りの「いま」を T0 の近くにする。"""
+    monkeypatch.setattr(group_relations, "utcnow", lambda: _at(120))
+
+
 async def _mapping(vid, rows, *, first_success=-60):
     """対応のジョブの最初の成功と、対応の行（要素・データストアの moid・名前）を -60 分から有効として保存する。"""
     async with session_scope() as session:
@@ -651,7 +658,7 @@ async def _mapping(vid, rows, *, first_success=-60):
 
 
 @pytest.mark.asyncio
-async def test_shared_device_group_shows_its_datastores_on_the_card_only(client):
+async def test_shared_device_group_shows_its_datastores_on_the_card_only(client, mapping_now):
     """共有と分かったデバイスのまとまりに、データストアの名前を添える。調査資料の出力には入れない（6 章の決定）。"""
     vid = await _vc("vc-mapped-shared")
     await _inventory(vid, clusters={"host-1": "domain-c1", "host-2": "domain-c2"})
@@ -663,6 +670,7 @@ async def test_shared_device_group_shows_its_datastores_on_the_card_only(client)
     assert group["device_datastores"] == {
         "total": 2,
         "items": [{"moid": "datastore-7", "name": "SharedVolume-7"}, {"moid": "datastore-8", "name": "SharedVolume-8"}],
+        "stale": False,
     }
     assert group["candidate_datastores"] is None
     body = {"from": T0.isoformat(), "to": _at(120).isoformat(), "sources": ["event"]}
@@ -700,7 +708,7 @@ async def test_shared_device_group_shows_its_datastores_on_the_card_only(client)
 
 
 @pytest.mark.asyncio
-async def test_local_device_group_falls_to_the_cluster(client):
+async def test_local_device_group_falls_to_the_cluster(client, mapping_now):
     """ホストで修飾した要素に当たったデバイスはローカル。デバイスでまとめず、同じクラスタでまとめる。"""
     vid = await _vc("vc-mapped-local")
     await _inventory(
@@ -719,7 +727,7 @@ async def test_local_device_group_falls_to_the_cluster(client):
 
 
 @pytest.mark.asyncio
-async def test_view_follows_a_classification_switch(client):
+async def test_view_follows_a_classification_switch(client, mapping_now):
     """対応の行が共有からローカルへ、さらに行なしへ変わると、カードがデバイス → クラスタ → デバイス（名前なし）になる。"""
     vid = await _vc("vc-mapped-switch")
     await _inventory(vid, clusters={"host-1": "domain-c1", "host-2": "domain-c1"})
@@ -730,7 +738,9 @@ async def test_view_follows_a_classification_switch(client):
         [row] = (await _view(client))["highlights"]["detected_pattern_rows"]
         return row["group"]["scope"]["kind"], row["group"]["device_datastores"]
 
-    assert await card() == ("device", {"total": 1, "items": [{"moid": "datastore-7", "name": "SharedVolume-7"}]})
+    assert await card() == (
+        "device", {"total": 1, "items": [{"moid": "datastore-7", "name": "SharedVolume-7"}], "stale": False},
+    )
     async with session_scope() as session:
         await session.execute(delete(InventoryDatastoreDevice).where(InventoryDatastoreDevice.vcenter_id == vid))
         session.add_all(
@@ -744,3 +754,23 @@ async def test_view_follows_a_classification_switch(client):
     async with session_scope() as session:
         await session.execute(delete(InventoryDatastoreDevice).where(InventoryDatastoreDevice.vcenter_id == vid))
     assert await card() == ("device", None)
+
+
+@pytest.mark.asyncio
+async def test_view_is_returned_when_the_grouping_reads_fail(client, mapping_now, monkeypatch):
+    """まとめ方の材料（対応の表・クラスタの関係）が読めなくても、ビュー全体は返す（読めた分でまとめる）。"""
+    vid = await _vc("vc-mapped-broken")
+    await _inventory(vid, clusters={"host-1": "domain-c1", "host-2": "domain-c1"})
+    await _mapping(vid, [("host-1/naa.600a", "datastore-1", "local-1"), ("host-2/naa.600a", "datastore-2", "local-2")])
+    await _seed(vid, [(1 + i, PDL_SCSI, [_entity(host)], _pdl_message("naa.600a")) for i, host in enumerate(("host-1", "host-2"))])
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("secret")
+
+    monkeypatch.setattr(group_relations, "_read_device_mapping", broken)
+    [row] = (await _view(client))["highlights"]["detected_pattern_rows"]
+    # 対応の表が読めないので接頭辞の規則（naa. は共有）で、デバイスでまとめる。名前は出さない。
+    assert (row["group"]["scope"]["kind"], row["group"]["device_datastores"]) == ("device", None)
+    monkeypatch.setattr(group_relations, "_read_clusters", broken)
+    rows = (await _view(client))["highlights"]["detected_pattern_rows"]
+    assert [r["kind"] for r in rows] == ["group"]

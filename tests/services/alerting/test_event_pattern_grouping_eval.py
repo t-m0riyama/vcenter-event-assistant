@@ -49,7 +49,8 @@ from vcenter_event_assistant.db.models import (
 from vcenter_event_assistant.db.session import reset_db, session_scope
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
 from vcenter_event_assistant.services.alerting.alert_eval_common import as_utc, parse_event_pattern_context_key
-from vcenter_event_assistant.services.event_patterns import query
+from vcenter_event_assistant.services.alerting import alert_eval_event_pattern
+from vcenter_event_assistant.services.event_patterns import group_relations, query
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
 from vcenter_event_assistant.services.event_patterns.detection import PatternDetection
 from vcenter_event_assistant.services.event_patterns.query import query_event_patterns
@@ -1530,3 +1531,55 @@ async def test_random_scenarios_keep_e1_to_e5(settings, monkeypatch) -> None:
     # 対応の表での分類の切り替え（PR G）も起きている。
     assert totals["classify"] >= count // 10 and totals["classify_from"] >= count // 20, dict(totals)
     assert totals["shared"] < totals["host"] * 0.9, dict(totals)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken", ["_read_device_mapping", "_read_clusters"])
+async def test_failed_grouping_reads_still_send_the_same_hosts(settings, monkeypatch, caplog, broken) -> None:
+    """対応の表・クラスタの関係の読み取りが例外でも、shared のルールは host のルールと同じホストを通知する。
+
+    対応の表が読めなければ接頭辞の規則、関係が読めなければクラスタでまとめない。セッションは壊れず、あとの評価も続く。
+    ログには例外の型の名前だけ（本文・SQL の引数は出さない）。
+    """
+    caplog.set_level(logging.WARNING)
+    world, host_rule = await _compare(settings)
+    await world.classify(_SHARED, local_hosts=["host-100", "host-101"])
+    for host, minutes in (("host-100", 10), ("host-101", 9), ("host-102", 8)):
+        await world.pdl(host, minutes, _SHARED if host != "host-102" else _LOCAL)
+
+    async def fail(session, *args, **kwargs):
+        # 本物のデータベースの例外（PostgreSQL ではトランザクションを中断させる種類）。
+        await session.execute(text("SELECT secret_column FROM no_such_table"))
+
+    monkeypatch.setattr(group_relations, broken, fail)
+    # 対応の表が読めなければ naa. のデバイスと host-102 の 2 通、関係が読めなければホストごとの 3 通。
+    assert await _step(world, host_rule) == (3, 2 if broken == "_read_device_mapping" else 3)
+    host_keys = {key for key, *_ in await world.sends(host_rule)}
+    assert host_keys == {f"host-10{i}:pdl" for i in range(3)}
+    units = await world.units()
+    assert {key for key, (state, _) in units.items() if state == "firing"} == host_keys
+    assert "secret_column" not in caplog.text and "no_such_table" not in caplog.text
+    # 読めるようになったあとの評価も続く（付け替えだけで送らない）。新しいホストは通知する。
+    monkeypatch.undo()
+    await world.pdl("host-103", 5, _LOCAL)
+    assert await _step(world, host_rule) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_notifications_never_read_datastore_names(settings, monkeypatch) -> None:
+    """通知の評価は、対応の表から分類だけを読み、データストアの名前は読まない（結果に名前が無い）。"""
+    world, host_rule = await _compare(settings)
+    await world.classify(_SHARED, shared=True)
+    for host, minutes in (("host-100", 10), ("host-101", 9)):
+        await world.pdl(host, minutes, _SHARED)
+    seen = []
+    real = alert_eval_event_pattern.read_group_relations_safely
+
+    async def spy(*args, **kwargs):
+        relations = await real(*args, **kwargs)
+        seen.append((kwargs.get("with_datastores", False), dict(relations.device_datastores)))
+        return relations
+
+    monkeypatch.setattr(alert_eval_event_pattern, "read_group_relations_safely", spy)
+    assert await _step(world, host_rule) == (2, 1)
+    assert seen and all(flag is False and names == {} for flag, names in seen)

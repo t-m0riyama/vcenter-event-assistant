@@ -315,13 +315,16 @@ function candidateDatastoresLabel(group: TimelineDetectedPatternGroup): string |
 }
 
 /** デバイスのまとまりで、対応の表から分かった、このデバイスを載せていたデータストア（PR G）。画面にだけ出す。 */
-function deviceDatastoresLabel(group: TimelineDetectedPatternGroup): string | null {
+function deviceDatastoresLabel(group: TimelineDetectedPatternGroup): { text: string; stale: boolean } | null {
   const found = group.device_datastores
   if (group.scope.kind !== 'device' || !found || found.items.length === 0) return null
   const rest = found.total - found.items.length
   const names = found.items.map((ds) => ds.name)
   if (rest > 0) names.push(`ほか ${rest} 件`)
-  return `このデバイスのデータストア: ${names.join('、')}`
+  return {
+    text: `検知の時点の記録で、このデバイスに載っていたデータストア（名前は今のもの）: ${names.join('、')}`,
+    stale: found.stale,
+  }
 }
 
 function DetectedPatternGroupItem({ group, open, onToggle, timeZone, onSetAnchor, clueActions }: {
@@ -376,7 +379,10 @@ function DetectedPatternGroupItem({ group, open, onToggle, timeZone, onSetAnchor
         <p className="timeline-highlights__meta" id={timeId}>{time}</p>
         {observed && !observed.quiet ? <p className="timeline-highlights__meta">{observed.text}</p> : null}
         {candidates ? <p className="timeline-highlights__meta">{candidates}</p> : null}
-        {onDevice ? <p className="timeline-highlights__meta">{onDevice}</p> : null}
+        {onDevice ? <p className="timeline-highlights__meta">{onDevice.text}</p> : null}
+        {onDevice?.stale ? (
+          <p className="timeline-highlights__meta">対応の記録が止まっていたため、古い可能性があります</p>
+        ) : null}
         <details>
           <summary aria-describedby={describedBy}>説明</summary>
           <p className="timeline-highlights__meta">{group.description}</p>

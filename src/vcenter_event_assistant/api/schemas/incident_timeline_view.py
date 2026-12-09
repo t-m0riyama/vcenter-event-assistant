@@ -270,6 +270,17 @@ class IncidentTimelineCandidateDatastores(BaseModel):
     )
 
 
+class IncidentTimelineDeviceDatastores(BaseModel):
+    """デバイスのまとまりの検知の時点に、このデバイスが載っていたデータストア（PR G）。名前は今のもの。"""
+
+    total: int = Field(ge=0)
+    items: list[IncidentTimelineCandidateDatastore] = Field(default_factory=list, description="10 件まで")
+    stale: bool = Field(
+        default=False,
+        description="メンバーの検知の時点で、対応のジョブが止まっていた（最後の成功から間隔の 2 倍を超えた）。古い可能性がある",
+    )
+
+
 class IncidentTimelineDetectedPatternGroup(BaseModel):
     """同じパターンの、2 台以上のホストの検知を、共通の対象でまとめたもの。値はまとまり全体のもの。"""
 
@@ -306,7 +317,7 @@ class IncidentTimelineDetectedPatternGroup(BaseModel):
         description="前の観測が保持期間の境目で消えていて、観測の時刻が分からないホストの数。クラスタでまとめたときだけ",
     )
     # PR G で足した。前の結果でも読めるよう、既定値は None。
-    device_datastores: IncidentTimelineCandidateDatastores | None = Field(
+    device_datastores: IncidentTimelineDeviceDatastores | None = Field(
         default=None,
         description="デバイスでまとめたときだけ。データストアと LUN の対応の表で、メンバーの first_utc の時点に、"
         "このデバイス（共有と分かったもの）が載っていたデータストア（名前は 10 件まで、total は切る前の数）。"

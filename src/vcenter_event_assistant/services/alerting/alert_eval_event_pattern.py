@@ -40,7 +40,7 @@ from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_
 from vcenter_event_assistant.services.event_patterns.detection import PatternDetection
 from vcenter_event_assistant.services.event_patterns.group_relations import (
     GroupRelations,
-    read_group_relations,
+    read_group_relations_safely,
     relations_observation,
 )
 from vcenter_event_assistant.services.event_patterns.grouping import DetectionGroup, GroupScope, group_detections
@@ -465,7 +465,8 @@ async def _evaluate_shared(
         return unit
 
     notified, resolutions = _judge(units, by_key, new_unit, now, cooldown, resolvable)
-    relations = await read_group_relations(session, detections)
+    # 読み取りが例外でも、まとめ方が粗くなるだけで、ホストごとの判定で通知する（データストアの名前は読まない）。
+    relations = await read_group_relations_safely(session, detections, context="障害パターンのアラート")
     targets, owner = _targets(detections, relations)
     assigned = _map_rows(session, rule, states, units, owner, now, resolvable)
     for key, target in targets.items():

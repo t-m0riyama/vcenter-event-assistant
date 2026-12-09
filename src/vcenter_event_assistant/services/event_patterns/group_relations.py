@@ -7,7 +7,7 @@
   記録の始まりは ``first_success_at`` だけで、影響範囲の ``max(first_success, now − 保持期間)`` とは違う。理由は
   計画書 1.4 のとおり、関係・観測・イベントは同じ日数で同じジョブが消すので、残っている検知の時点の関係も残っている
   （境目の直後で前の観測だけが消えている場合は、観測の時刻が分からないとして扱う）。
-- 問い合わせは、同期の状態に 1 回と、vCenter ごとに関係 1 回・観測の時刻 1 回。検知やホストの数では増えない。
+- 問い合わせは、同期の状態に全 vCenter で 1 回と、vCenter ごとに関係 1 回・観測の時刻 1 回。検知やホストの数では増えない。
   クラスタでまとまりうる検知が無ければ何も読まない。最初の成功で絞ったあとに 2 台未満になった vCenter では関係を
   読まず、クラスタが 1 つも引けなかった vCenter では観測を読まない。
 - 候補のデータストアは、クラスタでまとめたストレージのまとまりがあるときだけ、vCenter ごとに 1 回読む。
@@ -15,14 +15,20 @@
   デバイス ID を持つ検知の ``first_utc`` の時点で引く（PR G、計画書 3.9）。修飾なしの要素（小文字のデバイス ID）
   だけに当たれば共有で、そのデータストアを添える。``{ホストの moid}/{デバイス ID}`` だけに当たればローカルで、
   デバイスのまとめから外す（クラスタに落とす）。どちらにも当たらない・両方に当たる（2.2 の規則では起きない）・
-  対応のジョブの最初の成功より前・ジョブが無い vCenter は、分からないとして接頭辞の規則のまま。記録が古い（ジョブが
-  止まっている）ときも、その時点で開いている行を使う。分類はまとめ方だけを変え、通知の時期はホストごとの判定の
-  ままなので、記録が欠けても通知は抜けない。vCenter ごとに、ジョブの状態に 1 回と対応に 1 回読む。
+  記録の始まり（ジョブの最初の成功と、対応の保持期間の始まりの遅いほう。PDL の照会と同じ）より前・ジョブが無い
+  vCenter は、分からないとして接頭辞の規則のまま。記録が古い（ジョブが止まっている）ときも、その時点で開いている行を
+  使い、名前に ``stale`` を添える（判定は PDL の照会の ``mapping_stale`` と同じ）。分類はまとめ方だけを変え、通知の
+  時期はホストごとの判定のままなので、記録が欠けても通知は抜けない。ジョブの状態は全 vCenter で 1 回、対応は
+  vCenter ごとに要素 500 件ずつ 1 回読む。データストアの名前を読むのは ``with_datastores=True``（タイムラインの画面）
+  のときだけで、通知と概要は分類だけを読む。
+- 呼ぶ側は ``read_group_relations_safely`` を使う。対応の表・関係の読み取りはそれぞれセーブポイントの中で行い、
+  例外なら、対応の表は接頭辞の規則、関係はクラスタでまとめないに戻す（通知・画面・概要は失敗させない）。
 """
 
 from __future__ import annotations
 
 import bisect
+import logging
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -33,7 +39,7 @@ from uuid import UUID
 from sqlalchemy import Select, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vcenter_event_assistant.auth.timeutil import as_utc
+from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
 from vcenter_event_assistant.collectors.storage_mapping import _fit_element, disk_device
 from vcenter_event_assistant.db.models import (
     InventoryDatastoreDevice,
@@ -53,11 +59,17 @@ from vcenter_event_assistant.services.event_patterns.grouping import (
     cluster_key,
     device_key,
 )
+from vcenter_event_assistant.settings import Settings
+from vcenter_event_assistant.settings_binding import require_settings
+
+logger = logging.getLogger(__name__)
 
 # 候補のデータストアの名前を出す上限。これより多ければ件数だけ（計画書 8 章の 4 の決定）。
 CANDIDATE_DATASTORE_NAMES_LIMIT = 3
 # デバイスのまとまりに添えるデータストアの名前の上限（計画書 3.9）。total は上限で切る前の数。
 DEVICE_DATASTORE_NAMES_LIMIT = 10
+# 対応の表を引く要素の 1 回の数（SQLite の引数の上限 999・asyncpg の 32767 より十分少なく）。
+MAPPING_ELEMENTS_CHUNK = 500
 
 RelationsStatus = Literal["ok", "stale"]
 
@@ -75,7 +87,10 @@ class GroupRelations:
     # 対応の表で、検知の時点にローカルと分かったデバイス（PR G）。
     local_devices: set[DeviceKey] = field(default_factory=set)
     # 対応の表で、検知の時点に共有と分かったデバイスが載っていたデータストア（moid と名前）。
+    # ``with_datastores=True`` のときだけ埋める。
     device_datastores: dict[DeviceKey, tuple[tuple[str, str], ...]] = field(default_factory=dict)
+    # 共有と分かったデバイスのうち、対応のジョブが止まっていた（記録が古い可能性がある）もの。
+    stale_devices: set[DeviceKey] = field(default_factory=set)
 
     def cluster_name(self, vcenter_id: UUID, moid: str) -> str | None:
         return self.cluster_names.get((vcenter_id, moid))
@@ -101,6 +116,27 @@ class CandidateDatastores:
     total: int
     # (moid, 名前)。``total`` が上限を超えたら空。
     items: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class DeviceDatastores:
+    total: int
+    # (moid, 名前)。上限（10 件）まで。
+    items: tuple[tuple[str, str], ...]
+    # メンバーの検知の時点で、対応のジョブが止まっていた（PDL の照会の ``mapping_stale`` と同じ判定）。
+    stale: bool
+
+
+def _mapping_recorded_since(mapping_first: datetime, settings: Settings, now: datetime) -> datetime:
+    # ``services.storage_mapping.mapping_recorded_since`` と同じ（あちらは見張りのテストの読み手なので取り込まない）。
+    return max(as_utc(mapping_first), as_utc(now) - timedelta(days=settings.storage_mapping_retention_days))
+
+
+def _mapping_stale(settings: Settings, at: datetime, mapping_last_at: datetime | None) -> bool:
+    # ``services.storage_mapping.mapping_stale`` と同じ。
+    if mapping_last_at is None:
+        return True
+    return as_utc(at) > as_utc(mapping_last_at) + timedelta(seconds=2 * settings.storage_mapping_interval_seconds)
 
 
 def _span(detections: Iterable[PatternDetection]) -> tuple[datetime, datetime]:
@@ -141,9 +177,11 @@ def _lookup_device(device: str) -> str:
 
 async def _read_device_mapping(
     session: AsyncSession, detections: Sequence[PatternDetection], result: GroupRelations,
+    *, with_datastores: bool, now: datetime,
 ) -> None:
     """``naa.``・``eui.`` のデバイス ID を持つ検知について、``first_utc`` の時点の対応を読む（PR G）。"""
     # 同じパターン・vCenter のストレージの検知が 1 台だけなら、分類でまとまり方は変わらないので読まない。
+    # 台数には、デバイス ID の無い検知（APD など）のホストも数える。
     hosts: dict[tuple[str, UUID], set[str]] = defaultdict(set)
     for detection in detections:
         if detection.pattern.group_by == "device_or_cluster":
@@ -157,10 +195,15 @@ async def _read_device_mapping(
             by_center[detection.vcenter_id].append((key, detection))
     if not by_center:
         return
-    recorded_since = {
-        vid: as_utc(at)
-        for vid, at in (await session.execute(
-            select(InventoryStorageSyncState.vcenter_id, InventoryStorageSyncState.mapping_first_success_at)
+    settings = require_settings()
+    states = {
+        vid: (_mapping_recorded_since(first, settings, now), as_utc(last) if last is not None else None)
+        for vid, first, last in (await session.execute(
+            select(
+                InventoryStorageSyncState.vcenter_id,
+                InventoryStorageSyncState.mapping_first_success_at,
+                InventoryStorageSyncState.mapping_last_success_at,
+            )
             .where(
                 InventoryStorageSyncState.vcenter_id.in_(sorted(by_center)),
                 InventoryStorageSyncState.mapping_first_success_at.is_not(None),
@@ -172,9 +215,9 @@ async def _read_device_mapping(
         func.nullif(devices.datastore_name, ""), func.nullif(InventoryObject.name, ""), devices.datastore_moid,
     )
     for vid, keyed in by_center.items():
-        since = recorded_since.get(vid)
-        if since is None:
+        if vid not in states:
             continue
+        since, last_success = states[vid]
         keyed = [(key, d) for key, d in keyed if d.first_utc >= since]
         if not keyed:
             continue
@@ -186,20 +229,32 @@ async def _read_device_mapping(
         elements = sorted({element for pair in candidates.values() for element in pair})
         lo, hi = _span(d for _, d in keyed)
         rows: dict[str, list[tuple[datetime, datetime | None, str, str]]] = defaultdict(list)
-        for element, moid, ds_name, start, end in (await session.execute(
-            select(devices.device_element, devices.datastore_moid, name, devices.valid_from, devices.valid_to)
-            .outerjoin(
-                InventoryObject,
-                and_(InventoryObject.vcenter_id == vid, InventoryObject.moid == devices.datastore_moid),
-            )
-            .where(
+        for offset in range(0, len(elements), MAPPING_ELEMENTS_CHUNK):
+            chunk = elements[offset:offset + MAPPING_ELEMENTS_CHUNK]
+            span = (
                 devices.vcenter_id == vid,
-                devices.device_element.in_(elements),
+                devices.device_element.in_(chunk),
                 devices.valid_from <= hi,
                 or_(devices.valid_to.is_(None), devices.valid_to > lo),
             )
-        )).all():
-            rows[element].append((as_utc(start), as_utc(end) if end is not None else None, moid, ds_name))
+            if with_datastores:
+                named = (await session.execute(
+                    select(devices.device_element, devices.valid_from, devices.valid_to, devices.datastore_moid, name)
+                    .outerjoin(
+                        InventoryObject,
+                        and_(InventoryObject.vcenter_id == vid, InventoryObject.moid == devices.datastore_moid),
+                    )
+                    .where(*span)
+                )).all()
+                for element, start, end, moid, ds_name in named:
+                    rows[element].append((as_utc(start), as_utc(end) if end is not None else None, moid, ds_name))
+            else:
+                # 分類だけ。データストアは読まない（通知・概要）。
+                bare = (await session.execute(
+                    select(devices.device_element, devices.valid_from, devices.valid_to).where(*span)
+                )).all()
+                for element, start, end in bare:
+                    rows[element].append((as_utc(start), as_utc(end) if end is not None else None, "", ""))
         for key, detection in keyed:
             shared_element, local_element = candidates[key]
 
@@ -211,37 +266,101 @@ async def _read_device_mapping(
 
             shared, local = open_at(shared_element), open_at(local_element)
             if shared and not local:
-                result.device_datastores[key] = tuple(shared)
+                if with_datastores:
+                    result.device_datastores[key] = tuple(shared)
+                    if _mapping_stale(settings, detection.first_utc, last_success):
+                        result.stale_devices.add(key)
             elif local and not shared:
                 result.local_devices.add(key)
 
 
-def device_datastores(group: DetectionGroup, relations: GroupRelations) -> CandidateDatastores | None:
+def device_datastores(group: DetectionGroup, relations: GroupRelations) -> DeviceDatastores | None:
     """デバイスのまとまりのメンバーが、``first_utc`` の時点で載っていたデータストア（対応の表で共有と分かったもの）。
 
     対応が 1 件も無ければ None。名前は 10 件まで（``total`` は切る前の数）。名前の小文字・名前・moid の順。
+    名前は今のもの（インベントリ・対応の表の最新の名前）。メンバーのどれかの時点で対応のジョブが止まっていたら ``stale``。
     画面に出すだけで、通知・調査資料の出力・LLM には渡さない（計画書 6 章の PR G の決定）。
     """
     if group.scope.kind != "device":
         return None
     found: dict[str, str] = {}
+    stale = False
     for member in group.members:
         key = device_key(member)
-        for moid, ds_name in relations.device_datastores.get(key, ()) if key is not None else ():
+        if key is None or key not in relations.device_datastores:
+            continue
+        stale = stale or key in relations.stale_devices
+        for moid, ds_name in relations.device_datastores[key]:
             found[moid] = ds_name
     if not found:
         return None
     items = sorted(found.items(), key=lambda item: (item[1].lower(), item[1], item[0]))
-    return CandidateDatastores(total=len(items), items=tuple(items[:DEVICE_DATASTORE_NAMES_LIMIT]))
+    return DeviceDatastores(total=len(items), items=tuple(items[:DEVICE_DATASTORE_NAMES_LIMIT]), stale=stale)
 
 
-async def read_group_relations(session: AsyncSession, detections: Sequence[PatternDetection]) -> GroupRelations:
-    """``first_utc`` の時点の、デバイスの対応（共有かローカルか）と、クラスタでまとまりうる検知のクラスタと観測の時刻を読む。"""
+async def read_group_relations(
+    session: AsyncSession, detections: Sequence[PatternDetection],
+    *, with_datastores: bool = False, now: datetime | None = None,
+) -> GroupRelations:
+    """``first_utc`` の時点の、デバイスの対応（共有かローカルか）と、クラスタでまとまりうる検知のクラスタと観測の時刻を読む。
+
+    データストアの名前は ``with_datastores=True`` のときだけ読む（画面だけ）。例外はそのまま上げる。呼ぶ側は
+    ``read_group_relations_safely`` を使う。
+    """
     result = GroupRelations()
-    await _read_device_mapping(session, detections, result)
-    candidates = cluster_candidates(detections, result.local_devices)
+    await _read_device_mapping(session, detections, result, with_datastores=with_datastores, now=now or utcnow())
+    await _read_clusters(session, cluster_candidates(detections, result.local_devices), result)
+    return result
+
+
+async def read_group_relations_safely(
+    session: AsyncSession, detections: Sequence[PatternDetection],
+    *, context: str, with_datastores: bool = False, now: datetime | None = None,
+) -> GroupRelations:
+    """``read_group_relations`` と同じだが、読み取りの例外では、まとめ方の材料だけを空にして返す。
+
+    対応の表が読めなければ接頭辞の規則（分類なし）、クラスタの関係が読めなければクラスタでまとめない（ホストごと・
+    デバイスごと）。通知の時期はホストごとの判定なので、まとめ方が粗くなるだけで通知は抜けない。それぞれの読み取りは
+    セーブポイントの中で行う（PostgreSQL ではデータベースの例外でトランザクションが中断し、あとの問い合わせまで
+    失敗するため）。例外の本文は機微な値を含みうるので、ログには型の名前だけを出す。
+    """
+    if not detections:
+        return GroupRelations()
+    mapping = GroupRelations()
+    try:
+        async with session.begin_nested():
+            await _read_device_mapping(
+                session, detections, mapping, with_datastores=with_datastores, now=now or utcnow(),
+            )
+    except Exception as exc:  # noqa: BLE001 - まとめ方の材料が欠けるだけにする
+        logger.warning(
+            "%s: データストアと LUN の対応を読めなかったため、接頭辞の規則でまとめました: %s", context, type(exc).__name__,
+        )
+        mapping = GroupRelations()
+    result = GroupRelations(
+        local_devices=mapping.local_devices, device_datastores=mapping.device_datastores,
+        stale_devices=mapping.stale_devices,
+    )
+    try:
+        async with session.begin_nested():
+            await _read_clusters(session, cluster_candidates(detections, result.local_devices), result)
+    except Exception as exc:  # noqa: BLE001 - まとめ方の材料が欠けるだけにする
+        logger.warning(
+            "%s: クラスタの関係を読めなかったため、クラスタではまとめませんでした: %s", context, type(exc).__name__,
+        )
+        result = GroupRelations(
+            local_devices=mapping.local_devices, device_datastores=mapping.device_datastores,
+            stale_devices=mapping.stale_devices,
+        )
+    return result
+
+
+async def _read_clusters(
+    session: AsyncSession, candidates: Sequence[PatternDetection], result: GroupRelations,
+) -> None:
+    """クラスタでまとまりうる検知の、``first_utc`` の時点のクラスタと観測の時刻を読む。"""
     if not candidates:
-        return result
+        return
     by_center: dict[UUID, list[PatternDetection]] = defaultdict(list)
     for detection in candidates:
         by_center[detection.vcenter_id].append(detection)
@@ -290,7 +409,6 @@ async def read_group_relations(session: AsyncSession, detections: Sequence[Patte
             .order_by(observed_at)
         )).all()
         result.observations[vid] = [as_utc(t) for t in times]
-    return result
 
 
 def relations_observation(

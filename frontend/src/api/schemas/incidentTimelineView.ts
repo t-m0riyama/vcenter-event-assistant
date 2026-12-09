@@ -123,6 +123,12 @@ export const timelineCandidateDatastoresSchema = z.object({
 })
 export type TimelineCandidateDatastores = z.infer<typeof timelineCandidateDatastoresSchema>
 
+/** デバイスのまとまりの検知の時点に、このデバイスが載っていたデータストア（PR G）。名前は今のもの、10 件まで。 */
+export const timelineDeviceDatastoresSchema = timelineCandidateDatastoresSchema.extend({
+  // 検知の時点で対応のジョブが止まっていた（古い可能性がある）。
+  stale: z.boolean().default(false),
+})
+
 /** まとまりの共通の対象（Issue #573）。デバイス（PR B1）かクラスタ（PR B2）。 */
 export const timelineDetectedPatternScopeSchema = z.object({
   kind: z.enum(['cluster', 'device']),
@@ -157,7 +163,7 @@ export const timelineDetectedPatternGroupSchema = z.object({
   // 観測の時刻が分からない（保持期間の境目で消えた）ホストの数。
   relations_unobserved_hosts: z.number().int().min(0).nullish(),
   // PR G。デバイスのまとまりで、対応の表から分かったデータストア（名前は 10 件まで、total は切る前の数）。
-  device_datastores: timelineCandidateDatastoresSchema.nullish(),
+  device_datastores: timelineDeviceDatastoresSchema.nullish(),
 })
 export type TimelineDetectedPatternGroup = z.infer<typeof timelineDetectedPatternGroupSchema>
 

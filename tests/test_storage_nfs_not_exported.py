@@ -59,8 +59,24 @@ ALLOWED = {
 #   タイムラインのカードにだけ出す。名前が通知（件名・本文・JSON）と調査資料の出力（Markdown・ZIP、保存した
 #   スナップショットからも）に入らないことは、tests/services/alerting/test_event_pattern_grouping_eval.py と
 #   tests/test_event_patterns_api.py で固定している。要素（デバイス ID）と NFS の接続先は返さない。
-VETTED_READERS = {
+#   通知と概要は名前を読まない（``read_group_relations`` の ``with_datastores`` の既定は False。名前を読むのは
+#   タイムラインだけ）。届いてよい守る側の入口は、ここに挙げたものだけ（ほかの入口から届いたら落とす）。
+VETTED_READERS: dict[str, frozenset[str]] = {
+    "services.event_patterns.group_relations": frozenset({
+        "services.alerting.alert_eval",
+        "services.alerting.alert_eval_event_pattern",
+        "services.incident_timeline_view",
+        "services.incident_timeline_export",
+    }),
+}
+# まとまりに添えたデータストア（PR G の ``device_datastores``）を名前で参照してよいモジュール。
+# 調査資料の出力は、外すためだけに参照する。
+DEVICE_DATASTORES = re.compile(r"\bdevice_datastores\b")
+DEVICE_DATASTORES_ALLOWED = {
+    "api.schemas.incident_timeline_view",
     "services.event_patterns.group_relations",
+    "services.incident_timeline_export",
+    "services.incident_timeline_view",
 }
 # 表を読み書きするモジュール。守る側の入口から import でたどり着いてはいけない。
 READERS = {
@@ -169,6 +185,13 @@ def violations(entries: list[str], sources: dict[str, tuple[bool, str]]) -> list
         return " <- ".join(path)
 
     found = [f"reader: {chain(name)}" for name in seen if name in READERS]
+    # 決めた入口だけが届いてよい読み手。入口ごとにたどり、ほかの入口から届いたら違反にする。
+    for reader, allowed in VETTED_READERS.items():
+        if reader not in seen:
+            continue
+        for entry in entries:
+            if entry not in allowed and reader in reachable([entry], sources):
+                found.append(f"vetted reader {reader} reached from {entry}")
     found += [
         f"reference: {chain(name)}"
         for name in seen
@@ -269,3 +292,18 @@ def test_definitions_are_followed_but_not_matched():
     assert violations(["services.chat.run"], sources) == [
         "reader: services.storage_mapping <- mocks.mock_inventory <- services.chat.run"
     ]
+
+
+def test_only_allowed_modules_reference_device_datastores():
+    referencing = {name for name, (_, text) in load_sources().items() if DEVICE_DATASTORES.search(text)}
+    assert referencing <= DEVICE_DATASTORES_ALLOWED, sorted(referencing - DEVICE_DATASTORES_ALLOWED)
+
+
+def test_vetted_reader_from_another_guarded_entry_fails():
+    sources = fake(
+        services__digest__job="from vcenter_event_assistant.services.event_patterns import group_relations",
+        services__event_patterns__group_relations="InventoryDatastoreDevice",
+        services__alerting__alert_eval="from vcenter_event_assistant.services.event_patterns import group_relations",
+    )
+    found = violations(["services.digest.job", "services.alerting.alert_eval"], sources)
+    assert found == ["vetted reader services.event_patterns.group_relations reached from services.digest.job"]
