@@ -2,6 +2,7 @@ import type {
   IncidentTimelineViewResponse,
   TimelineConfigChange,
   TimelineDetectedPattern,
+  TimelineDetectedPatternGroup,
   TimelineNewEventType,
   TimelineTopEntity,
   TimelineUnusualEventType,
@@ -17,6 +18,8 @@ import { itemMarkerLane, type ItemMarkerKind } from './timelineModel'
 export type TimelineClue =
   | { kind: 'signal'; data: TimelineViewItem }
   | { kind: 'pattern'; data: TimelineDetectedPattern }
+  /** 検知のまとまり（Issue #573 の PR D）。応答に入ったメンバー（上限 50 件）の行を合わせて選ぶ。 */
+  | { kind: 'patternGroup'; data: TimelineDetectedPatternGroup }
   | { kind: 'change'; data: TimelineConfigChange }
   | { kind: 'target'; data: TimelineTopEntity }
   | { kind: 'newEvent'; data: TimelineNewEventType }
@@ -128,7 +131,11 @@ function patternRowsInScope(pattern: TimelineDetectedPattern, items: readonly Ti
   return items.filter((row) => row.kind === 'event' && sameMoid(row, pattern) && overlaps(row, first, last))
 }
 
-export function needsPatternEventTypes(pattern: TimelineDetectedPattern, items: readonly TimelineViewItem[]): boolean {
+/** まとまりは、どれかのメンバーが定義を要るときに要る（Issue #573 の PR D）。 */
+export function needsPatternEventTypes(
+  pattern: TimelineDetectedPattern | TimelineDetectedPatternGroup, items: readonly TimelineViewItem[],
+): boolean {
+  if ('members' in pattern) return pattern.members.some((member) => needsPatternEventTypes(member, items))
   const ids = eventRowIds(pattern.event_ids)
   const listed = items.filter((row) => row.kind === 'event' && ids.has(row.id)).length
   return (listed < ids.size || pattern.event_count > ids.size)
@@ -194,6 +201,16 @@ export function clueRows(
         && (truncated || (kind === 'change' && listing.config_change_items_truncated))
       break
     }
+    case 'patternGroup': {
+      // メンバーごとに検知と同じ照合をし、どれかのメンバーで主の行は主にする。
+      const results = data.members.map((member) => clueRows({ kind: 'pattern', data: member }, listing, { alarm, patternEventTypes }))
+      const primaryIds = new Set(results.flatMap((result) => result.primary.map(({ id }) => id)))
+      const relatedIds = new Set(results.flatMap((result) => result.related.map(({ id }) => id)))
+      primary = items.filter(({ id }) => primaryIds.has(id))
+      related = items.filter(({ id }) => relatedIds.has(id) && !primaryIds.has(id))
+      limited = results.some((result) => result.missingAtLimit)
+      break
+    }
     case 'target':
       primary = topEntityRows(data, items, listing.highlights?.top_entities ?? [])
       limited = truncated
@@ -221,7 +238,8 @@ export function clueRows(
   }
 
   // ID が欠けているだけでは、まとめた行に含まれていることがある。
-  return { primary, related, missingAtLimit: primary.length === 0 && limited }
+  // まとまりは、メンバーのどれかの行が上限で欠けていれば、ほかのメンバーの行が見つかっていても欠けている。
+  return { primary, related, missingAtLimit: limited && (kind === 'patternGroup' || primary.length === 0) }
 }
 
 /** 押したときに読み込んでいた要求の vCenter・対象。指定があった項目だけを照合で要求する。 */
@@ -421,7 +439,7 @@ export function matchHighlight(
     const { clue } = rule
     const { primary, related } = clueRows(clue, listing, {
       alarm: rule.alarm,
-      patternEventTypes: clue.kind === 'pattern' ? patternEventTypes?.get(clue.data.pattern_id) : undefined,
+      patternEventTypes: clue.kind === 'pattern' || clue.kind === 'patternGroup' ? patternEventTypes?.get(clue.data.pattern_id) : undefined,
     })
     const periodFrom = parseApiUtcInstantMs(rule.period.fromUtc)
     const periodTo = parseApiUtcInstantMs(rule.period.toUtc)

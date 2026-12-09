@@ -1004,3 +1004,104 @@ async def test_markdown_note_strips_unicode_format_characters(
     response = await client.get(url, params={"format": "md"})
     assert response.status_code == 200
     assert "\n`````\nAB\n````\n\t> メモ\n`````\n" in response.text
+
+
+
+def _pattern(moid: str, minute: int, **fields: object) -> dict:
+    at = f"2026-11-01T06:{minute:02d}:00Z"
+    return {
+        "pattern_id": "host-conn-flapping", "title": "接続の不安定", "description": "説明", "level": "error",
+        "vcenter_id": str(VC), "vcenter_name": "vc-a", "entity_moid": moid, "entity_name": f"esx-{moid}",
+        "first_utc": at, "last_utc": at, "event_count": 2, "event_ids": [minute * 10 + 1, minute * 10 + 2],
+        **fields,
+    }
+
+
+def _group(members: list[dict], **fields: object) -> dict:
+    return {
+        "group_id": "abc", "pattern_id": "host-conn-flapping", "title": "接続の不安定", "description": "説明",
+        "level": "error", "vcenter_id": str(VC), "vcenter_name": "vc-a",
+        "scope": {"kind": "cluster", "moid": "domain-c1", "name": "cl01"},
+        "host_count": len({m["entity_moid"] for m in members}),
+        "first_utc": members[0]["first_utc"], "last_utc": members[-1]["last_utc"],
+        "event_count": sum(m["event_count"] for m in members), "members": members, "members_total": len(members),
+        **fields,
+    }
+
+
+def _pattern_section(report: str) -> list[str]:
+    lines = report.splitlines()
+    start = lines.index("### 検知した障害パターン")
+    end = lines.index("### 構成変更")
+    return [line for line in lines[start + 1:end] if line]
+
+
+@pytest.mark.asyncio
+async def test_report_writes_a_group_as_one_line_with_its_hosts(viewer_client: AsyncClient) -> None:
+    """まとまりは 1 行にし、その下にホストを並べる（Issue #573 の PR D）。単独の検知は今の形のまま。"""
+    members = [_pattern("host-1", 0), _pattern("host-2", 1), _pattern("host-2", 2)]
+    single = _pattern("host-9", 5, pattern_id="pdl", title="PDL", subject="device", device_id="naa.1")
+    payload = _result().model_dump(mode="json")
+    payload["highlights"].update(
+        detected_patterns=[*members, single], detected_patterns_total=4,
+        detected_pattern_rows=[{"kind": "group", "group": _group(members)}, {"kind": "detection", "detection": single}],
+        detected_pattern_rows_total=3,
+    )
+    response = await viewer_client.get(await _snapshot(payload), params={"format": "md"})
+    assert response.status_code == 200
+    section = _pattern_section(response.text)
+    assert section[0] == (
+        "- ` 接続の不安定 ` / クラスタ ` cl01 ` のホスト 2 台 / ` vc-a ` / 2026/11/01 06:00:00 +00:00 ～ 2026/11/01 06:02:00 +00:00"
+        " / 6 件 / ` 説明 `"
+    )
+    # ホストごとに 1 行（同じホストの 2 件目の検知は、ホストの行に入れない）。
+    assert section[1] == "  - ` esx-host-1 ` / 2026/11/01 06:00:00 +00:00 ～ 2026/11/01 06:00:00 +00:00 / 2 件"
+    assert section[2] == "  - ` esx-host-2 ` / 2026/11/01 06:01:00 +00:00 ～ 2026/11/01 06:01:00 +00:00 / 2 件"
+    assert section[3].startswith("- ` PDL ` / ` esx-host-9 ` / ` naa.1 ` / ")
+    assert section[4] == "- 総数: 3 件（まとまりは 1 件と数える）"
+
+
+@pytest.mark.asyncio
+async def test_report_lists_at_most_20_hosts_of_a_group(viewer_client: AsyncClient) -> None:
+    members = [_pattern(f"host-{i:02d}", i % 60) for i in range(23)]
+    payload = _result().model_dump(mode="json")
+    payload["highlights"].update(
+        detected_patterns=members[:20], detected_patterns_total=23,
+        detected_pattern_rows=[{"kind": "group", "group": _group(members, scope={"kind": "device", "device_id": "naa.6a"})}],
+        detected_pattern_rows_total=1,
+    )
+    response = await viewer_client.get(await _snapshot(payload), params={"format": "md"})
+    section = _pattern_section(response.text)
+    assert section[0].startswith("- ` 接続の不安定 ` / デバイス ` naa.6a ` のホスト 23 台 / ")
+    assert [line for line in section if line.startswith("  - ` esx-")] == [
+        f"  - ` esx-host-{i:02d} ` / 2026/11/01 06:{i:02d}:00 +00:00 ～ 2026/11/01 06:{i:02d}:00 +00:00 / 2 件" for i in range(20)
+    ]
+    assert "  - ほか 3 台" in section
+    assert not any(line.startswith("- 総数") for line in section)
+
+
+@pytest.mark.asyncio
+async def test_report_without_rows_lists_detections_as_before(viewer_client: AsyncClient) -> None:
+    """行の項目の無い保存済みの結果（B1 より前）は、今の検知の一覧のまま書く。"""
+    payload = _result().model_dump(mode="json")
+    payload["highlights"].update(detected_patterns=[_pattern("host-1", 0)], detected_patterns_total=2)
+    payload["highlights"].pop("detected_pattern_rows", None)
+    payload["highlights"].pop("detected_pattern_rows_total", None)
+    response = await viewer_client.get(await _snapshot(payload), params={"format": "md"})
+    assert _pattern_section(response.text)[:2] == [
+        "- ` 接続の不安定 ` / ` esx-host-1 ` / 2026/11/01 06:00:00 +00:00 ～ 2026/11/01 06:00:00 +00:00 / 2 件 / ` 説明 `",
+        "- 総数: 2 件",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_report_without_groups_does_not_mention_how_groups_are_counted(viewer_client: AsyncClient) -> None:
+    """行が単独の検知だけなら、総数の行に「まとまりは 1 件と数える」を添えない（Issue #573 の PR D のレビュー）。"""
+    payload = _result().model_dump(mode="json")
+    detections = [_pattern(f"host-{i}", i) for i in range(20)]
+    payload["highlights"].update(
+        detected_patterns=detections, detected_patterns_total=25,
+        detected_pattern_rows=[{"kind": "detection", "detection": d} for d in detections], detected_pattern_rows_total=25,
+    )
+    response = await viewer_client.get(await _snapshot(payload), params={"format": "md"})
+    assert [line for line in _pattern_section(response.text) if line.startswith("- 総数")] == ["- 総数: 25 件"]

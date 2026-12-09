@@ -218,6 +218,51 @@ describe('対処が必要なもの（Issue #542）', () => {
     expect(within(box).getByText('エラー')).toBeInTheDocument()
   })
 
+  it('まとまりの行は 1 行で、共通の対象と台数を出し、vCenter と期間だけでタイムラインを開く（Issue #573 の PR D）', async () => {
+    const member = patterns.items[0]
+    respond({
+      patterns: {
+        ...patterns,
+        total: 20,
+        rows_total: 4,
+        items: [
+          {
+            ...member, pattern_id: 'pdl', title: 'PDL', level: 'critical', device_id: 'naa.6a',
+            group: {
+              scope_kind: 'device', scope_moid: null, scope_name: null, device_id: 'naa.6a', host_count: 16,
+              first_utc: '2026-12-08T03:00:00Z', last_utc: '2026-12-08T06:00:00Z', event_count: 40,
+            },
+          },
+          {
+            ...member,
+            group: {
+              scope_kind: 'cluster', scope_moid: 'domain-c1', scope_name: 'cl01', device_id: null, host_count: 3,
+              first_utc: '2026-12-08T04:00:00Z', last_utc: '2026-12-08T05:00:00Z', event_count: 9,
+            },
+          },
+          member,
+        ],
+      },
+    })
+    render(tree())
+    const box = card('障害パターン（直近 24 時間）')
+    // 件数はまとまりを 1 件と数える（rows_total）。
+    await waitFor(() => expect(within(box).getByTestId('attention-count')).toHaveTextContent('4 件'))
+    const device = within(box).getByRole('link', { name: /^PDL（デバイス naa\.6a のホスト 16 台・.*6:00:00.*）をタイムラインで開く$/ })
+    expect(device).toHaveTextContent('PDL・デバイス naa.6a のホスト 16 台')
+    const p = linkParams(device)
+    expect(p.get('vcenter_id')).toBe(VC)
+    expect(p.get('entity_moid')).toBeNull()
+    expect(p.get('entity')).toBeNull()
+    expect(p.get('anchor')).toBe('2026-12-08T06:00:00.000Z')
+    expect(Date.parse(p.get('from')!)).toBeLessThanOrEqual(Date.parse('2026-12-08T03:00:00Z'))
+    expect(device.closest('li')).toHaveTextContent('40 件')
+    expect(within(box).getByRole('link', { name: /^ホストの切断の繰り返し（クラスタ cl01 のホスト 3 台・/ })).toBeInTheDocument()
+    // 単独の検知は今の形のまま。残りは rows_total から数える。
+    expect(within(box).getByRole('link', { name: /^ホストの切断の繰り返し（esxi-1・/ })).toBeInTheDocument()
+    expect(within(box).getByRole('link', { name: 'ほか 1 件の障害パターンをタイムラインで見る' })).toBeInTheDocument()
+  })
+
   it('インシデントの行は詳細を開く。対応中と様子見だけを 3 件まで取る', async () => {
     render(tree())
     const box = card('未解決のインシデント')

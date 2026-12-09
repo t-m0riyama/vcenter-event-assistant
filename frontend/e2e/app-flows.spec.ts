@@ -79,6 +79,66 @@ test.describe('概要（空データ）', () => {
   })
 })
 
+test.describe('概要の障害パターンのまとまり（Issue #573 の PR D）', () => {
+  const VC = '11111111-1111-1111-1111-111111111111'
+  const member = {
+    pattern_id: 'pdl', title: '永続的なデバイスの喪失（PDL）', level: 'critical', vcenter_id: VC, vcenter_name: 'vc-production-01',
+    entity_moid: 'host-1', entity_name: 'esxi-pdl-01.example.invalid', entity_type: 'HostSystem',
+    first_utc: new Date(Date.now() - 3 * 3_600_000).toISOString(), last_utc: new Date(Date.now() - 3_600_000).toISOString(),
+    event_count: 3, device_id: 'naa.6000d31000mock000000000000000001',
+  }
+  const detected = {
+    total: 40, rows_total: 3, pattern_count: 8, omitted_patterns: [], evaluated_at: new Date().toISOString(),
+    items: [
+      { ...member, group: {
+        scope_kind: 'device', scope_moid: null, scope_name: null, device_id: member.device_id, host_count: 16,
+        first_utc: member.first_utc, last_utc: member.last_utc, event_count: 48,
+      } },
+      { ...member, pattern_id: 'host-conn-flapping', title: 'ホストの切断の繰り返し', level: 'error', device_id: null, group: {
+        scope_kind: 'cluster', scope_moid: 'domain-c1001', scope_name: 'production-cluster-with-a-very-long-name-01', device_id: null,
+        host_count: 3, first_utc: member.first_utc, last_utc: member.last_utc, event_count: 9,
+      } },
+      { ...member, pattern_id: 'nic-flapping', title: 'NIC のリンクの不安定', level: 'warning', device_id: null },
+    ],
+  }
+
+  for (const theme of ['light', 'dark'] as const) {
+    test(`まとまりの行は ${theme} の 4 つの横幅で横にはみ出さない`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme: theme })
+      await page.route('**/api/dashboard/detected-patterns', (route) => route.fulfill({ json: detected }))
+      const measured: Record<string, unknown>[] = []
+      for (const width of [1920, 1366, 1024, 768]) {
+        await page.setViewportSize({ width, height: 900 })
+        await page.goto('about:blank')
+        await page.goto('/')
+        await page.getByRole('button', { name: '概要' }).click()
+        await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+        const box = page.getByRole('region', { name: '対処が必要なもの' }).getByRole('region', { name: '障害パターン（直近 24 時間）' })
+        await expect(box.getByTestId('attention-count')).toHaveText('3 件')
+        await expect(box.getByRole('link', { name: /^永続的なデバイスの喪失（PDL）（デバイス naa\.6000d31000mock000000000000000001 のホスト 16 台・/ })).toBeVisible()
+        const metrics = await box.evaluate((el) => {
+          const boxRect = el.getBoundingClientRect()
+          const rows = Array.from(el.querySelectorAll('li')).map((li) => li.getBoundingClientRect())
+          const overflowing = Array.from(el.querySelectorAll('*')).filter((child) => {
+            const r = child.getBoundingClientRect()
+            return r.width > 0 && (r.right > boxRect.right + 0.5 || r.left < boxRect.left - 0.5)
+          }).length
+          return {
+            boxWidth: Math.round(boxRect.width),
+            rowHeights: rows.map((r) => Math.round(r.height)),
+            overflowing,
+            pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
+          }
+        })
+        measured.push({ width, ...metrics })
+        expect(metrics.overflowing).toBe(0)
+        expect(metrics.pageOverflow).toBeLessThanOrEqual(0)
+      }
+      console.log(`[attention-group ${theme}] ${JSON.stringify(measured)}`)
+    })
+  }
+})
+
 test.describe('イベント（空）', () => {
   test('件数 0 と CSV 無効', async ({ page }) => {
     await page.goto('/')
