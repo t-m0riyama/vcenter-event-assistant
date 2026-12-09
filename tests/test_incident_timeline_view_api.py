@@ -2019,6 +2019,33 @@ async def test_alert_row_limit_with_entity_moid_only_suggests_shorter_period(
 
 
 @pytest.mark.asyncio
+async def test_entity_moid_alert_filter_matches_exact_keys_with_their_rule_types(client: AsyncClient) -> None:
+    """対象で絞ったアラートは、鍵の完全一致とルールの種類の組で引く（Issue #553 の鍵の切り出しの前後で変えない）。"""
+    from vcenter_event_assistant.services.alerting.alert_eval_common import event_pattern_context_key
+    from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
+
+    vid = await _vcenter()
+    other = await _vcenter("vc-2")
+    pattern_id = BUILTIN_PATTERNS[0].id
+    metric = await _metric_alert(vid, "x", 1, name="metric-x")
+    pattern = await _alert_history("event_pattern", event_pattern_context_key(vid, "x", pattern_id), 2, name="pattern-x")
+    # moid がコロンを含む別の対象 x:y の鍵には一致しない
+    await _metric_alert(vid, "x:y", 3, name="metric-xy")
+    await _alert_history("event_pattern", event_pattern_context_key(vid, "x:y", pattern_id), 4, name="pattern-xy")
+    # 鍵が同じでも、ルールの種類が違えば一致しない
+    await _alert_history("event_pattern", metric_context_key(vid, "x"), 5, name="pattern-with-metric-key")
+    await _alert_history("metric_threshold", event_pattern_context_key(vid, "x", pattern_id), 6, name="metric-with-pattern-key")
+    # 定義に無いパターン、別の vCenter、vCenter の無い旧形式の鍵、event_score は出さない
+    await _alert_history("event_pattern", event_pattern_context_key(vid, "x", "no-such-pattern"), 7, name="unknown-pattern")
+    await _metric_alert(other, "x", 8, name="metric-other-vc")
+    await _alert_history("metric_threshold", "x", 9, name="legacy")
+    await _alert_history("event_score", "x", 10, name="event-score")
+
+    data = await _post(client, vcenter_id=str(vid), entity_moid="x", sources=["alert"])
+    assert [item["id"] for item in data["items"]] == [f"alert:{metric}", f"alert:{pattern}"]
+
+
+@pytest.mark.asyncio
 async def test_top_entities_groups_case_variants_without_moid(client: AsyncClient) -> None:
     vid = await _vcenter()
     await _events(vid, (1, "Event", "wEB-1", 50), (2, "Event", "WEB-1", 50))
