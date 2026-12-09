@@ -249,6 +249,7 @@ function DetectedPatternItem({ pattern, timeZone, onSetAnchor, clueActions }: {
           at={pattern.first_utc}
           hostMoid={!pattern.entity_type || pattern.entity_type === 'HostSystem' ? pattern.entity_moid : null}
           timeZone={timeZone}
+          describedBy={descriptionIds}
         />
       )}
       <div className="timeline-highlights__actions">

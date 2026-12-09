@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 
 import { getStorageDeviceLookup } from '../../api/inventory'
 import type { StorageDeviceLookupResponse } from '../../api/schemas'
@@ -7,6 +7,8 @@ import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { useListLoad } from '../../hooks/useListLoad'
 
 const SUMMARY = 'このデバイスのデータストアと VM'
+/** 畳まずに出す件数。残りは「ほか n 件を表示」の折りたたみに入れる（カードを伸ばしすぎない）。 */
+const SHOWN = 10
 
 /** データストアを引けなかったときの文（事実だけ。理由は推測しない）。引けたときは null。 */
 function datastoreNote(lookup: StorageDeviceLookupResponse, time: (at: string) => string) {
@@ -20,6 +22,12 @@ function datastoreNote(lookup: StorageDeviceLookupResponse, time: (at: string) =
     case 'host_required':
       return 'このデバイスはホストごとに区別して記録しています。検知のホストが分からないため、データストアを引けません。'
     case 'stale':
+      if (lookup.datastores.length === 0) {
+        // 対応の行が無くても、記録が止まっていたので「無い」とは言えない（API は VM も照会しない）。
+        return lookup.datastores_last_success_at
+          ? `記録が止まっていたため、この時点でこのデバイスが載っていたデータストアは分かりません（最後の成功 ${time(lookup.datastores_last_success_at)}）。`
+          : '記録が止まっていたため、この時点でこのデバイスが載っていたデータストアは分かりません。'
+      }
       return lookup.datastores_last_success_at
         ? `この時点では、データストアと LUN の対応の記録が止まっていました（最後の成功 ${time(lookup.datastores_last_success_at)}）。その時点までの記録を出しています。`
         : 'この時点では、データストアと LUN の対応の記録が止まっていました。その時点までの記録を出しています。'
@@ -40,6 +48,33 @@ function vmNote(lookup: StorageDeviceLookupResponse, time: (at: string) => strin
   return null
 }
 
+/** 見出しと一覧。先頭の ``SHOWN`` 件だけを出し、残りは折りたたみに入れる（キーボードで開ける）。 */
+function FoldedList<T>({ heading, items, render }: {
+  heading: string
+  items: readonly T[]
+  render: (item: T) => { key: string; label: ReactNode }
+}) {
+  const headingId = useId()
+  const rows = items.map(render)
+  const rest = rows.slice(SHOWN)
+  return (
+    <>
+      <p className="timeline-device-lookup__heading" id={headingId}>{heading}</p>
+      <ul aria-labelledby={headingId}>
+        {rows.slice(0, SHOWN).map((row) => <li key={row.key}>{row.label}</li>)}
+      </ul>
+      {rest.length > 0 && (
+        <details className="timeline-device-lookup__more">
+          <summary>ほか {rest.length} 件を表示</summary>
+          <ul aria-label={`${heading}の残り`}>
+            {rest.map((row) => <li key={row.key}>{row.label}</li>)}
+          </ul>
+        </details>
+      )}
+    </>
+  )
+}
+
 function LookupResult({ lookup, filtered, timeZone }: {
   lookup: StorageDeviceLookupResponse
   filtered: boolean
@@ -47,7 +82,8 @@ function LookupResult({ lookup, filtered, timeZone }: {
 }) {
   const time = (at: string) => formatIsoInTimeZone(at, timeZone)
   const note = datastoreNote(lookup, time)
-  const found = lookup.datastore_status === 'ok' || lookup.datastore_status === 'stale'
+  // データストアが 0 件なら、API は VM を照会していない。VM の欄（「VM の記録はありません」を含む）は出さない。
+  const found = (lookup.datastore_status === 'ok' || lookup.datastore_status === 'stale') && lookup.datastores.length > 0
   const vmText = found ? vmNote(lookup, time) : null
   const vms = lookup.vms
   return (
@@ -55,27 +91,33 @@ function LookupResult({ lookup, filtered, timeZone }: {
       {note && <p className="hint">{note}</p>}
       {found && (
         <>
-          <p className="timeline-device-lookup__heading">データストア（{lookup.datastores.length} 件）</p>
-          <ul>
-            {lookup.datastores.map((datastore) => (
-              <li key={`${datastore.moid}:${datastore.scope}`}>
-                {datastore.name ?? datastore.moid}
-                {datastore.scope === 'local' ? '（検知のホストで区別するデバイス）' : ''}
-              </li>
-            ))}
-          </ul>
+          <FoldedList
+            heading={`データストア（${lookup.datastores.length} 件）`}
+            items={lookup.datastores}
+            render={(datastore) => ({
+              key: `${datastore.moid}:${datastore.scope}`,
+              label: `${datastore.name ?? datastore.moid}${datastore.scope === 'local' ? '（検知のホストで区別するデバイス）' : ''}`,
+            })}
+          />
           {vmText && <p className="hint">{vmText}</p>}
           {lookup.vm_status !== 'not_recorded' && (
             vms.total > 0 ? (
               <>
-                <p className="timeline-device-lookup__heading">{filtered ? 'このホストの VM' : 'VM'}（{vms.total} 件）</p>
-                <ul>
-                  {vms.items.map((vm) => <li key={vm.moid}>{vm.name ?? vm.moid}</li>)}
-                </ul>
-                {vms.total > vms.items.length && <p className="hint">ほか {vms.total - vms.items.length} 件</p>}
+                <FoldedList
+                  heading={`${filtered ? 'このホストの VM' : 'VM'}（${vms.total} 件）`}
+                  items={vms.items}
+                  render={(vm) => ({ key: vm.moid, label: vm.name ?? vm.moid })}
+                />
+                {vms.total > vms.items.length && (
+                  <p className="hint">ほか {vms.total - vms.items.length} 件は一覧に出していません（一覧は {vms.items.length} 件まで）。</p>
+                )}
               </>
             ) : (
-              <p className="hint">この時点で、これらのデータストアを使う VM の記録はありません。</p>
+              <p className="hint">
+                {lookup.vm_status === 'stale'
+                  ? '残っている記録では、これらのデータストアを使う VM はありません。'
+                  : 'この時点で、これらのデータストアを使う VM の記録はありません。'}
+              </p>
             )
           )}
         </>
@@ -96,13 +138,15 @@ type Props = {
   /** 検知のホスト。分かるときはそのホストで区別するデバイスも引き、VM をそのホストの VM に絞る。 */
   hostMoid: string | null
   timeZone: string
+  /** 開閉の summary の説明（同じカードの「説明」の summary と同じ。どの検知の照会か読み上げで分かるように）。 */
+  describedBy?: string
 }
 
 /**
  * PDL の照会（Issue #562 の PR F1b）。検知のカードの折りたたみで、検知の時点にデバイスが載っていた
  * データストアと、それを使う VM を出す。開いたときだけ読み、閉じて開き直したら読み直す。
  */
-export function TimelineDeviceLookup({ vcenterId, deviceId, at, hostMoid, timeZone }: Props) {
+export function TimelineDeviceLookup({ vcenterId, deviceId, at, hostMoid, timeZone, describedBy }: Props) {
   const [open, setOpen] = useState(false)
   const [opened, setOpened] = useState(0)
   const [loaded, setLoaded] = useState<StorageDeviceLookupResponse | null>(null)
@@ -125,12 +169,14 @@ export function TimelineDeviceLookup({ vcenterId, deviceId, at, hostMoid, timeZo
     <details
       className="timeline-device-lookup"
       onToggle={(e) => {
+        // React は中の折りたたみ（「ほか n 件を表示」）の toggle もここへ伝える。この折りたたみの開閉だけを数える。
+        if (e.target !== e.currentTarget) return
         const next = e.currentTarget.open
         setOpen(next)
         if (next) setOpened((count) => count + 1)
       }}
     >
-      <summary>{SUMMARY}</summary>
+      <summary aria-describedby={describedBy}>{SUMMARY}</summary>
       {open && (
         <ListState
           list={list}
@@ -138,7 +184,7 @@ export function TimelineDeviceLookup({ vcenterId, deviceId, at, hostMoid, timeZo
           hasRows={loaded !== null}
           timeZone={timeZone}
           empty={null}
-          retryLabel="データストアと VM を再試行"
+          retryLabel={`データストアと VM を再試行（${deviceId}）`}
         >
           {loaded && <LookupResult lookup={loaded} filtered={hostMoid !== null} timeZone={timeZone} />}
         </ListState>

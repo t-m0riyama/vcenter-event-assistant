@@ -1025,7 +1025,8 @@
   }
 
   /* PDL の照会の折りたたみは押せる部品として 44px にする（カードの中の見出しの 40px より優先）。 */
-  .timeline-panel .timeline-highlights__card .timeline-device-lookup > summary {
+  .timeline-panel .timeline-highlights__card .timeline-device-lookup > summary,
+  .timeline-panel .timeline-highlights__card .timeline-device-lookup__more > summary {
     min-height: 44px;
   }
 
@@ -1993,9 +1994,15 @@
   margin-bottom: var(--spacing-2);
 }
 
-.timeline-device-lookup > summary {
+.timeline-device-lookup > summary,
+.timeline-device-lookup__more > summary {
   cursor: pointer;
   font-size: var(--font-size-footnote);
+}
+
+.timeline-device-lookup__more {
+  margin-top: var(--spacing-1);
+  padding-left: var(--spacing-3);
 }
 
 .timeline-device-lookup__heading {
