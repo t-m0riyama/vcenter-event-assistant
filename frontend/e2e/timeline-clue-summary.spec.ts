@@ -210,12 +210,17 @@ for (const theme of ['light', 'dark'] as const) {
           minButtonWidth: Math.round(Math.min(...buttons.map((b) => b.width))),
           overflowing,
           pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
+          // 比べるための、まとまりの外の単独の検知のカードのボタン（今の形のまま）。
+          singleMinButtonHeight: Math.round(Math.min(...Array.from(
+            el.closest('ul')!.querySelectorAll(':scope > li:not(.timeline-highlights__pattern-group) button'),
+          ).map((b) => b.getBoundingClientRect().height))),
         }
       })
       measured.push({ width, closedHeight: Math.round(closedHeight), ...metrics })
       expect(metrics.overflowing).toBe(0)
       expect(metrics.pageOverflow).toBeLessThanOrEqual(0)
       expect(metrics.minButtonHeight).toBeGreaterThanOrEqual(24)
+      expect(metrics.minButtonHeight).toBe(metrics.singleMinButtonHeight)
     }
     console.log(`[group-card ${theme}] ${JSON.stringify(measured)}`)
   })
