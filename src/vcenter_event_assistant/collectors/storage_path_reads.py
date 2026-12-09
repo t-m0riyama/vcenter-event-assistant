@@ -6,6 +6,9 @@
    呼び出しで 1 台ずつ読む（続けて 3 台失敗したら打ち切る規則が効くように、1 回の呼び出しに渡す）。
    ページごとに値の形に直し、pyVmomi の値を持ち続けない。要求するのは ``scsiLun`` と
    ``multipathInfo`` だけ（``hostBusAdapter`` は E2a で使わないので受け取らない）。
+   PR E2b: full の前に、``select_light`` が選んだホストの light（``config.multipathState``）を
+   20 台ずつ（``SENSOR_PAGE_SIZE``）読み、その結果を ``select_due`` に渡す（状態の変化・名前の
+   食い違いで full を要求するため）。light の失敗・打ち切りは送出せず、full へ進む。
 3. 途中の結果は ``ReadProgress`` に置く。呼び出し元が時間切れで待つのをやめたら、その時点の結果を
    取り（返らなかった要求のホストは失敗に数える）、それ以降のページは足さない。
 
@@ -23,18 +26,21 @@ from typing import Any, Literal
 from pyVmomi import vim
 
 from vcenter_event_assistant.auth.timeutil import utcnow
-from vcenter_event_assistant.collectors.entity_state import _fault_name, read_host_pages
+from vcenter_event_assistant.collectors.entity_state import SENSOR_PAGE_SIZE, _fault_name, read_host_pages
 from vcenter_event_assistant.collectors.inventory_config import PropertyRow, read_overview
 from vcenter_event_assistant.collectors.storage_path_values import (
     HostPathValues,
+    LightStates,
     host_values,
+    light_states,
 )
-from vcenter_event_assistant.collectors.storage_paths import HOST_FULL_PATHS, read_luns
+from vcenter_event_assistant.collectors.storage_paths import HOST_FULL_PATHS, HOST_LIGHT_PATHS, read_luns
 
 PATH_HOST_PATHS: tuple[str, ...] = ("name", "runtime.connectionState", "runtime.inMaintenanceMode")
 # full で要求する項目（HOST_FULL_PATHS から hostBusAdapter を除く。道具は 3 つとも読む）。
 PATH_FULL_PATHS: tuple[str, ...] = HOST_FULL_PATHS[:2]
 _SCSI_LUN, _MULTIPATH = PATH_FULL_PATHS
+(_LIGHT,) = HOST_LIGHT_PATHS
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +77,9 @@ class StoragePathRead:
     due: list[str] = field(default_factory=list)
     full: dict[str, HostFull] = field(default_factory=dict)
     failed_hosts: set[str] = field(default_factory=set)
+    # light の結果と、light を読めなかったホスト（要求の失敗・missingSet。PR E2b）。
+    light: dict[str, LightStates] = field(default_factory=dict)
+    light_failed: set[str] = field(default_factory=set)
     # 上限の時間か、続けての失敗で打ち切らず、選んだホストを最後まで試したか。
     complete: bool = True
     # 続けての失敗で打ち切ったときの例外の型の名前（ホストの一覧を読めていれば送出しない）。
@@ -115,6 +124,30 @@ class ReadProgress:
         with self._lock:
             self._requesting = list(moids)
 
+    def add_light(self, row: PropertyRow) -> None:
+        with self._lock:
+            if self._closed or self._read is None:
+                return
+            moid = str(row.ref._moId)
+            if _LIGHT in row.missing:
+                self._read.light_failed.add(moid)
+            else:
+                self._read.light[moid] = light_states(row.get(_LIGHT))
+
+    def light_failed(self, moid: str) -> None:
+        with self._lock:
+            if not self._closed and self._read is not None:
+                self._read.light_failed.add(moid)
+
+    def light(self) -> dict[str, LightStates]:
+        with self._lock:
+            return dict(self._read.light) if self._read is not None else {}
+
+    def set_due(self, due: list[str]) -> None:
+        with self._lock:
+            if self._read is not None:
+                self._read.due = list(due)
+
     def failed(self, moid: str) -> None:
         with self._lock:
             if not self._closed:
@@ -138,6 +171,8 @@ class ReadProgress:
                 hosts=dict(read.hosts),
                 due=list(read.due),
                 full=dict(read.full),
+                light=dict(read.light),
+                light_failed=set(read.light_failed),
                 failed_hosts=set(read.failed_hosts) | self._failed | pending,
                 complete=False,
                 observed_at=utcnow(),
@@ -159,11 +194,12 @@ def _full(row: PropertyRow) -> HostFull:
 def read_storage_paths(
     content: Any,
     *,
-    select_due: Callable[[str, Mapping[str, PathHost]], list[str]],
+    select_due: Callable[[str, Mapping[str, PathHost], Mapping[str, LightStates]], list[str]],
     deadline: float,
     full_deadline: float,
     timeout_error: type[TimeoutError],
     progress: ReadProgress | None = None,
+    select_light: Callable[[str, Mapping[str, PathHost]], list[str]] | None = None,
 ) -> StoragePathRead:
     """ホストの一覧を読み、``select_due`` が選んだホストの full を 1 台ずつ読む。
 
@@ -178,8 +214,25 @@ def read_storage_paths(
     )
     read = StoragePathRead(instance_uuid, started_at, started_at)
     read.hosts = {str(row.ref._moId): _host(row) for row in rows}
-    read.due = list(select_due(instance_uuid, read.hosts))
     progress.start(read)
+    light_hosts = list(select_light(instance_uuid, read.hosts)) if select_light is not None else []
+    if light_hosts:
+
+        def on_light(page: list[PropertyRow]) -> None:
+            for row in page:
+                progress.add_light(row)
+
+        # 失敗・打ち切り・時間の上限でも送出せず、full へ進む（読めなかったホストは light_failed）。
+        read_host_pages(
+            content,
+            light_hosts,
+            HOST_LIGHT_PATHS,
+            deadline=min(deadline, full_deadline),
+            on_page=on_light,
+            page_size=SENSOR_PAGE_SIZE,
+            on_failure=progress.light_failed,
+        )
+    progress.set_due(list(select_due(instance_uuid, read.hosts, progress.light())))
 
     def on_page(page: list[PropertyRow]) -> None:
         for row in page:

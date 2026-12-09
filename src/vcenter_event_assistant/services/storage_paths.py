@@ -4,8 +4,12 @@
   保存は ``apply_entity_states`` に、この 2 つのキーの規則だけを渡す。
 - ジョブは light の間隔（``storage_paths_interval_seconds``、既定 300 秒）で動く。毎回ホストの一覧を
   読み、初めてのホストと、最後の full から ``storage_paths_full_interval_seconds``（既定 3600 秒）が
-  過ぎたホストだけを 1 台ずつ読む。light の読み取り（``config.multipathState``）は PR E2b で足す。
-  それまでは、変化の記録の細かさは full の間隔になる。
+  過ぎたホストだけを 1 台ずつ読む。
+- PR E2b: full の前に、full を読んだことのあるホストの light（``config.multipathState``）を 20 台ずつ
+  読む。名前が保存済みと一致するパスの状態を、その時点で記録する（``lun``・``adapter`` は今の値を保ち、
+  ``storage.lun`` は持ち越し、light に無いパスは消さない）。状態が変わったホスト・名前が食い違う
+  ホスト（同じ食い違いが full のあとも続くなら要求しない）・PDL と APD のイベントが最後の full の
+  後に届いたホストは、full を要求する。要求は初めて・期限の来たホストの後ろに並べる。
 - 保存の範囲は、この回に読めたホストと、インベントリから消えたホストだけにする。範囲の外の
   ホストの行・変化の行には触れない。消えたホストの行は、このジョブが毎回、行だけを消す
   （変化の行は書かない）。full の時期が来ないホストの行も残らない。
@@ -48,9 +52,14 @@ from vcenter_event_assistant.collectors.storage_path_values import (
     STORAGE_LUN_KEY,
     STORAGE_PATH_KEY,
     STORAGE_PATH_RULES,
+    LightPlan,
+    LightStates,
     path_distributions,
+    plan_light,
 )
 from vcenter_event_assistant.db.models import (
+    EventEntity,
+    EventRecord,
     InventoryEntityState,
     InventoryStorageSyncState,
     VCenter,
@@ -63,6 +72,7 @@ from vcenter_event_assistant.services.entity_state import (
     ObservedEntity,
     apply_entity_states,
 )
+from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
 from vcenter_event_assistant.services.inventory import (
     EntityStateReadMissing,
     InventoryReadTimeout,
@@ -91,6 +101,35 @@ class HostRetry:
 # vCenter ごとの、full を読めなかったホスト。読めたとき・ホストが一覧から消えたときに外す。
 # プロセスの中だけに持つ（再起動の後の初めの回は、失敗の続くホストも「初めてのホスト」に並ぶ）。
 _retries: dict[UUID, dict[str, HostRetry]] = {}
+
+
+@dataclass(slots=True)
+class LightMemory:
+    """vCenter ごとの light の記録（プロセスの中だけ。PR E2b）。回数は持たない。
+
+    ホストが一覧から消えた・読めない状態になった・vCenter が入れ替わったときに外す。
+    パスの名前を含むので、ログと収集の状態には出さない（件数だけ）。
+    """
+
+    # light の状態の変化・名前の食い違いで要求し、まだ full を読めていないホスト → 要求の時刻。
+    requests: dict[str, datetime] = field(default_factory=dict)
+    # full のあとも残った名前の食い違いの要約（同じ食い違いでは full を要求しない）。
+    after_full: dict[str, str] = field(default_factory=dict)
+    # 最後の full で、記録しない LUN のパスの名前（light の側から除く）。
+    ignored: dict[str, frozenset[str]] = field(default_factory=dict)
+
+    def forget(self, moids: set[str]) -> None:
+        for table in (self.requests, self.after_full, self.ignored):
+            for moid in moids:
+                table.pop(moid, None)
+
+
+_light_memory: dict[UUID, LightMemory] = {}
+
+# full を要求する PDL・APD のイベント（障害パターンの定義が正本）と、ホストを指す役割。
+_STORAGE_PATTERNS = [p for p in BUILTIN_PATTERNS if p.id in {"pdl", "apd-timeout", "apd-repeated"}]
+STORAGE_EVENT_TYPES = frozenset(t for p in _STORAGE_PATTERNS for step in p.steps for t in step.event_types)
+_EVENT_HOST_ROLES = frozenset(role for p in _STORAGE_PATTERNS for role in p.target.roles)
 
 
 def storage_paths_enabled(settings: Settings) -> bool:
@@ -144,9 +183,14 @@ def select_due_hosts(
     full_interval: timedelta,
     interval: timedelta,
     retries: Mapping[str, HostRetry],
+    requested: Mapping[str, datetime] | None = None,
 ) -> list[str]:
     """full を読むホストの並び: 初めてのホスト（moid の順）、期限の来たホスト（古い順）、
-    読めないことが続くホスト（読み直しの間隔が過ぎたもの。最後に試した時刻の古い順）。
+    light・イベントで要求されたホスト（要求の古い順。PR E2b）、読めないことが続くホスト
+    （読み直しの間隔が過ぎたもの。最後に試した時刻の古い順）。
+
+    要求を期限の来たホストより後ろにするのは、light が毎回 full を誘発しても、E2a の並びを
+    飢えさせないため。読めないことが続くホストは、要求があっても読み直しの間隔に従う。
 
     読めないホストが先頭に並ぶと、続けての失敗の打ち切りで健全なホストまで読めなくなるため、
     最後に回す。時期の判定には、ジョブの間隔の半分の余裕を持たせる。
@@ -169,7 +213,13 @@ def select_due_hosts(
         ),
         key=lambda moid: (retries[moid].at, moid),
     )
-    return never + expired + failing
+    asked = requested or {}
+    picked = set(never) | set(expired)
+    wanted = sorted(
+        (moid for moid in healthy if moid in asked and moid not in picked),
+        key=lambda moid: (asked[moid], moid),
+    )
+    return never + expired + wanted + failing
 
 
 def read_vcenter_paths(
@@ -177,8 +227,9 @@ def read_vcenter_paths(
     settings: Settings,
     *,
     deadline: float,
-    select_due: Callable[[str, Mapping[str, PathHost]], list[str]],
+    select_due: Callable[[str, Mapping[str, PathHost], Mapping[str, LightStates]], list[str]],
     progress: ReadProgress | None = None,
+    select_light: Callable[[str, Mapping[str, PathHost]], list[str]] | None = None,
 ) -> StoragePathRead:
     """接続から切断までを、呼び出したスレッドで行う（ジョブは専用のスレッドから呼ぶ）。"""
     return storage_jobs.read_with_connection(
@@ -193,6 +244,7 @@ def read_vcenter_paths(
             full_deadline=_full_deadline(deadline, settings),
             timeout_error=InventoryReadTimeout,
             progress=progress,
+            select_light=select_light,
         ),
     )
 
@@ -240,6 +292,15 @@ class StoragePathResult:
     shapes: dict[str, int] = field(default_factory=dict)
     complete: bool = True
     error: str | None = None
+    # light（PR E2b）: 読めたホスト・読めなかったホスト・状態を記録して変化があったホスト、
+    # full のあとも名前が食い違い full を要求しなかったホスト、PDL・APD のイベントで要求したホスト、
+    # この回の後に残った full の要求。
+    light_hosts: int = 0
+    light_failed_hosts: int = 0
+    light_changed_hosts: int = 0
+    mismatched_hosts: int = 0
+    event_hosts: int = 0
+    requested_hosts: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,9 +310,14 @@ class PathSave:
     saved: frozenset[str]
     carried: frozenset[str]
     retrying: int
+    light_changed: int = 0
+    mismatched: int = 0
+    requested: int = 0
 
 
-def _counts(read: StoragePathRead, save: PathSave | None, error: str | None = None) -> StoragePathResult:
+def _counts(
+    read: StoragePathRead, save: PathSave | None, error: str | None = None, *, event_hosts: int = 0
+) -> StoragePathResult:
     values = [full.values for full in read.full.values() if full.values is not None]
     states, shapes = path_distributions(values)
     unsaved = sum(full.values is None for full in read.full.values())
@@ -272,6 +338,12 @@ def _counts(read: StoragePathRead, save: PathSave | None, error: str | None = No
         shapes=shapes,
         complete=read.complete,
         error=error,
+        light_hosts=len(read.light),
+        light_failed_hosts=len(read.light_failed),
+        light_changed_hosts=save.light_changed if save is not None else 0,
+        mismatched_hosts=save.mismatched if save is not None else 0,
+        event_hosts=event_hosts,
+        requested_hosts=save.requested if save is not None else 0,
     )
 
 
@@ -292,6 +364,8 @@ async def persist_storage_paths(
     read: StoragePathRead,
     *,
     retries: dict[str, HostRetry] | None = None,
+    plan: LightPlan | None = None,
+    memory: LightMemory | None = None,
 ) -> PathSave:
     """読めたホストの値と、消えたホストの掃除を保存し、成功を ``paths_*`` の列に記録する。
 
@@ -335,8 +409,9 @@ async def persist_storage_paths(
             zero.add(moid)
         else:
             carried.add(moid)
+    light = {} if reset else await _light_entities(session, vcenter_id, read, entities, stored, memory)
     observation = EntityStateObservation(
-        read.instance_uuid, read.started_at, read.observed_at, entities, []
+        read.instance_uuid, read.started_at, read.observed_at, {**entities, **light}, []
     )
     result = await apply_entity_states(
         session,
@@ -344,7 +419,7 @@ async def persist_storage_paths(
         observation,
         STORAGE_PATH_RULES,
         reset=reset,
-        moids=set(entities) | vanished,
+        moids=set(entities) | set(light) | vanished,
     )
 
     started_at = as_utc(read.started_at)
@@ -384,6 +459,19 @@ async def persist_storage_paths(
             f"LUN とパスの情報が返らなかったホストが {len(carried)} 台あり、前回の値を引き継ぎました"
             "（間隔を延ばして読み直します）。"
         )
+    if read.light_failed:
+        warnings.append(
+            f"light の読み取りに失敗したホストが {len(read.light_failed)} 台ありました"
+            "（full の時期と読み直しには影響させません）。"
+        )
+    suppressed = plan.suppressed if plan is not None and not reset else set()
+    if suppressed:
+        warnings.append(
+            f"light とパスの名前の一覧が full のあとも食い違うホストが {len(suppressed)} 台あり、"
+            "full の間隔で読み直します（両方にあるパスの状態だけを light で記録します）。"
+        )
+    if memory is not None:
+        _remember(memory, read, saved, None if reset else plan, reset=reset, started_at=started_at)
     if read.failed:
         warnings.append(f"full の読み取りに失敗したホストが {read.failed} 台ありました。")
     if retries:
@@ -408,7 +496,96 @@ async def persist_storage_paths(
     if warnings:
         state.paths_last_warning = " ".join(warnings)
         state.paths_last_warning_at = success_at
-    return PathSave(frozenset(saved), frozenset(carried), len(retries) if retries is not None else 0)
+    changed_hosts = plan.changed & set(light) if plan is not None else set()
+    return PathSave(
+        frozenset(saved),
+        frozenset(carried),
+        len(retries) if retries is not None else 0,
+        light_changed=len(changed_hosts),
+        mismatched=len(suppressed),
+        requested=len(memory.requests) if memory is not None else 0,
+    )
+
+
+async def _light_entities(
+    session: AsyncSession,
+    vcenter_id: UUID,
+    read: StoragePathRead,
+    full: Mapping[str, ObservedEntity],
+    stored: set[str],
+    memory: LightMemory | None,
+) -> dict[str, ObservedEntity]:
+    """light の観測。名前が保存済みにあるパスの状態だけを渡し、``lun``・``adapter`` は今の値を写す。
+
+    この回に full を読めたホストと、行の無いホストは除く。``storage.lun`` は持ち越し、light に無い
+    パス（``keep_unseen``）と、light だけにある名前（行を作らない）は渡さない。
+    """
+    moids = sorted(
+        moid
+        for moid in read.light
+        if moid not in full and moid in stored and moid in read.hosts and read.hosts[moid].readable
+    )
+    table = InventoryEntityState.__table__
+    olds: dict[str, dict[str, dict]] = {}
+    for start in range(0, len(moids), 500):
+        rows = await session.execute(
+            select(table.c.moid, table.c.element, table.c.value).where(
+                table.c.vcenter_id == vcenter_id,
+                table.c.key == STORAGE_PATH_KEY,
+                table.c.moid.in_(moids[start : start + 500]),
+            )
+        )
+        for moid, element, value in rows:
+            value = value if isinstance(value, dict) else {}
+            olds.setdefault(moid, {})[str(value.get("element") or element)] = value
+    ignored = memory.ignored if memory is not None else {}
+    entities: dict[str, ObservedEntity] = {}
+    for moid in moids:
+        saved, skip = olds.get(moid, {}), ignored.get(moid, frozenset())
+        values = {
+            (STORAGE_PATH_KEY, name): {"state": state, "lun": saved[name].get("lun"), "adapter": saved[name].get("adapter")}
+            for name, state in read.light[moid].states.items()
+            if name in saved and name not in skip
+        }
+        if values:
+            entities[moid] = ObservedEntity(
+                "HostSystem",
+                read.hosts[moid].name,
+                values,
+                carry_over={STORAGE_LUN_KEY},
+                keep_unseen={STORAGE_PATH_KEY},
+            )
+    return entities
+
+
+def _remember(
+    memory: LightMemory,
+    read: StoragePathRead,
+    saved: set[str],
+    plan: LightPlan | None,
+    *,
+    reset: bool,
+    started_at: datetime,
+) -> None:
+    """light の記録を、この回の結果で新しくする（消えた・読めないホストと、入れ替わりの前の分は外す）。"""
+    if reset:
+        memory.forget(set(memory.requests) | set(memory.after_full) | set(memory.ignored))
+    known = set(memory.requests) | set(memory.after_full) | set(memory.ignored)
+    memory.forget({m for m in known if m not in read.hosts or not read.hosts[m].readable})
+    memory.forget(saved & set(memory.requests))
+    for moid, full in read.full.items():
+        if full.values is not None:
+            memory.ignored[moid] = full.values.ignored_paths
+    if plan is None:
+        return
+    for moid in plan.requested - saved:
+        if moid in read.hosts and read.hosts[moid].readable:
+            memory.requests.setdefault(moid, started_at)
+    for moid in read.light:
+        if moid not in plan.mismatched:
+            memory.after_full.pop(moid, None)
+    for moid in saved & set(plan.mismatched):
+        memory.after_full[moid] = plan.mismatched[moid]
 
 
 async def record_storage_paths_failure(settings: Settings, vcenter_id: UUID, exc: Exception) -> str:
@@ -418,10 +595,62 @@ async def record_storage_paths_failure(settings: Settings, vcenter_id: UUID, exc
     )
 
 
-async def _load_schedule(settings: Settings, vcenter_id: UUID) -> tuple[str | None, dict[str, datetime]]:
+@dataclass(slots=True)
+class _Schedule:
+    instance: str | None
+    last_full: dict[str, datetime]
+    # 保存済みの storage.path（moid → 要素 → value_hash）。light と比べる。
+    stored: dict[str, dict[str, str]]
+    # 最後の full の後に PDL・APD のイベントが届いたホスト。
+    event_hosts: set[str]
+
+
+async def _load_schedule(settings: Settings, vcenter_id: UUID, *, since: datetime) -> _Schedule:
     async with session_scope(settings=settings) as session:
         state = await session.get(InventoryStorageSyncState, vcenter_id)
-        return (state.paths_instance_uuid if state is not None else None), _last_full(state)
+        last_full = _last_full(state)
+        table = InventoryEntityState.__table__
+        stored: dict[str, dict[str, str]] = {}
+        rows = await session.execute(
+            select(table.c.moid, table.c.element, table.c.value_hash).where(
+                table.c.vcenter_id == vcenter_id, table.c.key == STORAGE_PATH_KEY
+            )
+        )
+        for moid, element, digest in rows:
+            stored.setdefault(moid, {})[element] = digest
+        return _Schedule(
+            state.paths_instance_uuid if state is not None else None,
+            last_full,
+            stored,
+            await _event_hosts(session, vcenter_id, last_full, since=since),
+        )
+
+
+async def _event_hosts(
+    session: AsyncSession, vcenter_id: UUID, last_full: Mapping[str, datetime], *, since: datetime
+) -> set[str]:
+    """``since`` 以降の PDL・APD のイベントのうち、そのホストの最後の full より後のものがあるホスト。
+
+    イベントの収集には手を入れず、保存済みのイベントの表を読む（障害パターンと同じ役割でホストを引く）。
+    出来事の時刻は vCenter・ESXi の時計なので、時計がずれていると、ずれの分だけ full を続けて要求する。
+    """
+    rows = await session.execute(
+        select(EventEntity.entity_moid, func.max(EventRecord.occurred_at))
+        .join(EventRecord, EventRecord.id == EventEntity.event_id)
+        .where(
+            EventRecord.vcenter_id == vcenter_id,
+            EventRecord.event_type.in_(sorted(STORAGE_EVENT_TYPES)),
+            EventRecord.occurred_at >= since,
+            EventEntity.role.in_(sorted(_EVENT_HOST_ROLES)),
+            EventEntity.entity_type == "HostSystem",
+        )
+        .group_by(EventEntity.entity_moid)
+    )
+    return {
+        str(moid)
+        for moid, occurred in rows
+        if moid in last_full and occurred is not None and as_utc(occurred) > last_full[moid]
+    }
 
 
 async def sync_storage_paths_once(
@@ -435,14 +664,42 @@ async def sync_storage_paths_once(
     read: StoragePathRead | None = None
     at = as_utc(now) if now is not None else utcnow()
     retries = _retries.setdefault(vcenter.id, {})
+    memory = _light_memory.setdefault(vcenter.id, LightMemory())
+    planned: dict[str, LightPlan] = {}
+    event_hosts: set[str] = set()
     try:
-        instance, last_full = await _load_schedule(settings, vcenter.id)
-        known_retries = dict(retries)
         full_interval = timedelta(seconds=settings.storage_paths_full_interval_seconds)
         interval = timedelta(seconds=settings.storage_paths_interval_seconds)
+        schedule = await _load_schedule(settings, vcenter.id, since=at - full_interval)
+        instance, last_full = schedule.instance, schedule.last_full
+        event_hosts = schedule.event_hosts
+        known_retries = dict(retries)
+        # 読み取りのスレッドには写しを渡す（保存の側だけが記録を変える）。
+        known_requests = dict(memory.requests)
+        known_after_full, known_ignored = dict(memory.after_full), dict(memory.ignored)
 
-        def select_due(instance_uuid: str, hosts: Mapping[str, PathHost]) -> list[str]:
+        def select_light(instance_uuid: str, hosts: Mapping[str, PathHost]) -> list[str]:
+            """full を読んだことのある、読めるホスト（同じ vCenter のときだけ）。"""
+            if instance is not None and instance != instance_uuid:
+                return []
+            return sorted(moid for moid, host in hosts.items() if host.readable and moid in last_full)
+
+        def select_due(
+            instance_uuid: str,
+            hosts: Mapping[str, PathHost],
+            light: Mapping[str, LightStates] | None = None,
+        ) -> list[str]:
             same = instance is None or instance == instance_uuid
+            requested: dict[str, datetime] = {}
+            if same:
+                requested = dict(known_requests)
+                for moid in event_hosts:
+                    requested.setdefault(moid, at)
+                if light:
+                    plan = plan_light(light, schedule.stored, ignored=known_ignored, after_full=known_after_full)
+                    planned["plan"] = plan
+                    for moid in plan.requested:
+                        requested.setdefault(moid, at)
             return select_due_hosts(
                 hosts,
                 last_full if same else {},
@@ -450,6 +707,7 @@ async def sync_storage_paths_once(
                 full_interval=full_interval,
                 interval=interval,
                 retries=known_retries if same else {},
+                requested=requested,
             )
 
         if settings.mock_mode:
@@ -464,7 +722,12 @@ async def sync_storage_paths_once(
                     timeout=_read_timeout(settings),
                     name=f"storage-paths-{vcenter.id}",
                     read=lambda deadline: read_vcenter_paths(
-                        vcenter, settings, deadline=deadline, select_due=select_due, progress=progress
+                        vcenter,
+                        settings,
+                        deadline=deadline,
+                        select_due=select_due,
+                        progress=progress,
+                        select_light=select_light,
                     ),
                 )
             except InventoryReadTimeout:
@@ -477,15 +740,20 @@ async def sync_storage_paths_once(
         save = await storage_jobs.save_under_lock(
             settings,
             vcenter.id,
-            lambda session: persist_storage_paths(session, vcenter.id, observed, retries=retries),
+            lambda session: persist_storage_paths(
+                session, vcenter.id, observed, retries=retries, plan=planned.get("plan"), memory=memory
+            ),
         )
     except Exception as exc:
         error = await record_storage_paths_failure(settings, vcenter.id, exc)
-        return _counts(read, None, error) if read is not None else StoragePathResult(error=error)
-    result = _counts(read, save)
+        if read is None:
+            return StoragePathResult(error=error)
+        return _counts(read, None, error, event_hosts=len(event_hosts))
+    result = _counts(read, save, event_hosts=len(event_hosts))
     logger.info(
         "storage paths sync vcenter_id=%s hosts=%d due=%d read=%d carried=%d failed=%d retrying=%d "
-        "luns=%d paths=%d complete=%s",
+        "luns=%d paths=%d complete=%s light=%d light_failed=%d light_changed=%d mismatched=%d "
+        "event_hosts=%d requested=%d",
         vcenter.id,
         result.hosts,
         result.due_hosts,
@@ -496,6 +764,12 @@ async def sync_storage_paths_once(
         result.luns,
         result.paths,
         result.complete,
+        result.light_hosts,
+        result.light_failed_hosts,
+        result.light_changed_hosts,
+        result.mismatched_hosts,
+        result.event_hosts,
+        result.requested_hosts,
     )
     return result
 

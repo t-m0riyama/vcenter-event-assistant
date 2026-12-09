@@ -17,13 +17,15 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from vcenter_event_assistant.collectors.config_values import Value, value_hash
+from vcenter_event_assistant.collectors.config_values import Value
 from vcenter_event_assistant.collectors.storage_paths import (
     LunReading,
     device_element,
@@ -183,7 +185,8 @@ def plan_light(
         saved = stored.get(moid, {})
         light_only, saved_only = seen.keys() - saved.keys(), saved.keys() - seen.keys()
         if light_only or saved_only:
-            digest = value_hash({"light": sorted(light_only), "stored": sorted(saved_only)})
+            text = json.dumps([sorted(light_only), sorted(saved_only)], ensure_ascii=False)
+            digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
             plan.mismatched[moid] = digest
             if after_full.get(moid) == digest:
                 plan.suppressed.add(moid)

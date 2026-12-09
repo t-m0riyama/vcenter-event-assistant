@@ -13,6 +13,7 @@ import pytest
 from pyVmomi import vim, vmodl
 
 from vcenter_event_assistant.collectors import storage_path_light as spl
+from vcenter_event_assistant.collectors import storage_path_reads as spr
 from vcenter_event_assistant.collectors import storage_path_values as spv
 from vcenter_event_assistant.collectors.storage_path_values import STORAGE_PATH_RULES, LightStates
 from vcenter_event_assistant.collectors.storage_paths import LunReading, PathReading
@@ -180,6 +181,101 @@ def test_compare_without_a_readable_host():
     result = spl.compare_path_names(content, deadline=float("inf"), timeout_error=ReadTimeout)
     assert (result.light, result.full) == ("not_read", "not_read")
     assert collector.RetrievePropertiesEx.call_count == 1
+
+
+# --- ジョブの読み取り（read_storage_paths の light。PR E2b）-----------------------------------
+
+
+def read_job(content, select_light, select_due, **kwargs):
+    return spr.read_storage_paths(
+        content, select_light=select_light, select_due=select_due, deadline=float("inf"),
+        full_deadline=float("inf"), timeout_error=ReadTimeout, **kwargs,
+    )
+
+
+def all_readable(instance, hosts):
+    return sorted(moid for moid, h in hosts.items() if h.readable)
+
+
+def test_job_reads_light_in_pages_of_twenty_and_selects_full_from_it(serialize_retrieve_call):
+    moids = [f"host-{i:02d}" for i in range(1, 26)]
+    lights = [raw(vim.HostSystem(m), {"config.multipathState": state_info(("p", "active"))}) for m in moids]
+    content, collector = pc_content(
+        page(*(host(m) for m in moids)),
+        page(*lights[:20]),
+        page(*lights[20:]),
+        full("host-03", [("naa.1", "disk", [("p", "dead")])]),
+    )
+    seen = {}
+
+    def select_due(instance, hosts, light=None):
+        seen.update(light or {})
+        return ["host-03"]
+
+    result = read_job(content, all_readable, select_due)
+    serialize_retrieve_call(collector)
+    _, first, second, last = collector.RetrievePropertiesEx.call_args_list
+    for call, count, paths in ((first, 20, ["config.multipathState"]), (second, 5, ["config.multipathState"])):
+        (spec,) = call.kwargs["specSet"]
+        assert len(spec.objectSet) == count
+        (prop,) = spec.propSet
+        assert isinstance(prop.pathSet, list) and list(prop.pathSet) == paths
+    (spec,) = last.kwargs["specSet"]
+    assert [o.obj._moId for o in spec.objectSet] == ["host-03"]
+    assert set(seen) == set(moids) and seen["host-01"].states == {"p": "active"}
+    assert set(result.light) == set(moids) and result.light_failed == set()
+    assert set(result.full) == {"host-03"}
+
+
+def test_job_light_failures_and_abort_do_not_stop_full():
+    error = vmodl.fault.SystemError(reason="secret")
+    content, _ = pc_content(
+        page(host("host-1"), host("host-2"), host("host-3"), host("host-4")),
+        # 4 台の要求が失敗し、1 台ずつの読み直しが 3 台続けて失敗して打ち切る。
+        error, error, error, error,
+        full("host-4", [("naa.1", "disk", [("p", "active")])]),
+    )
+    result = read_job(content, all_readable, lambda instance, hosts, light=None: ["host-4"])
+    assert result.light == {} and result.light_failed == {"host-1", "host-2", "host-3"}
+    assert set(result.full) == {"host-4"} and result.error is None and result.complete
+
+
+def test_job_light_missing_is_a_light_failure():
+    content, _ = pc_content(
+        page(host("host-1")),
+        light("host-1", missing=True),
+    )
+    result = read_job(content, all_readable, lambda instance, hosts, light=None: [])
+    assert result.light == {} and result.light_failed == {"host-1"}
+
+
+def test_job_without_select_light_reads_no_light():
+    content, collector = pc_content(page(host("host-1")))
+    result = spr.read_storage_paths(
+        content, select_due=lambda instance, hosts, light=None: [], deadline=float("inf"),
+        full_deadline=float("inf"), timeout_error=ReadTimeout,
+    )
+    assert collector.RetrievePropertiesEx.call_count == 1 and result.light == {}
+
+
+def test_progress_keeps_light_read_before_the_timeout():
+    content, _ = pc_content()
+    progress = spr.ReadProgress()
+    seen = []
+    replies = iter([page(host("host-1")), light("host-1", ("p", "dead")), None])
+
+    def retrieve(*args, **kwargs):
+        reply = next(replies)
+        if reply is None:
+            seen.append(progress.take())
+            raise vmodl.fault.SystemError(reason="secret")
+        return reply
+
+    content.propertyCollector.RetrievePropertiesEx.side_effect = retrieve
+    read_job(content, all_readable, lambda instance, hosts, light=None: ["host-1"], progress=progress)
+    (taken,) = seen
+    assert taken.light["host-1"].states == {"p": "dead"}
+    assert taken.due == ["host-1"] and taken.failed_hosts == {"host-1"}
 
 
 # --- light と保存済みの値の比べ（PR E2b）------------------------------------------------------

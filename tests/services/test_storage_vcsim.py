@@ -44,6 +44,7 @@ def reads(monkeypatch):
         monkeypatch.setattr(module, "_reads", {})
         monkeypatch.setattr(module, "_reads_closed", False)
     monkeypatch.setattr(storage_paths, "_retries", {})
+    monkeypatch.setattr(storage_paths, "_light_memory", {})
 
 
 @pytest.fixture
@@ -135,6 +136,19 @@ async def test_vcsim_paths_full_read_succeeds(vcsim):
     assert result.shapes == {"runtime": result.paths}
     assert sum(row.key == "storage.path" for row in rows) == result.paths
     assert sum(row.key == "storage.lun" for row in rows) == result.luns
-    # 2 回目は full の間隔の前なので、どのホストも読まない。
+    # 2 回目は light を実際の SOAP で読む（PR E2b）。vcsim の multipathState はパスを返さない
+    # （案 C の前提が崩れる環境）ので、名前の食い違いで full を 1 回だけ要求する。
     again = await storage_paths.sync_storage_paths_once(settings, center)
-    assert again.error is None and again.due_hosts == 0
+    assert again.error is None and again.light_hosts == again.readable_hosts
+    assert again.light_failed_hosts == 0 and again.due_hosts == again.readable_hosts
+    # 3 回目は、full のあとも同じ食い違いなので要求しない（行は消さず、警告に台数）。
+    third = await storage_paths.sync_storage_paths_once(settings, center)
+    assert third.error is None and third.due_hosts == 0
+    assert third.mismatched_hosts == third.readable_hosts
+    async with session_scope() as session:
+        status = await session.get(InventoryStorageSyncState, center.id)
+        count = len(
+            (await session.scalars(select(InventoryEntityState).where(InventoryEntityState.key == "storage.path"))).all()
+        )
+    assert count == result.paths
+    assert f"full のあとも食い違うホストが {third.readable_hosts} 台" in status.paths_last_warning
