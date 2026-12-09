@@ -39,3 +39,30 @@ export function logsAroundEvent(vcenterId: string, occurredAt: string): string {
     vcenterId, from: new Date(time - 300_000).toISOString(), to: new Date(time + 300_000).toISOString(),
   })
 }
+
+/** イベント種別だけで開くイベント一覧のリンク（横断検索の行き先、Issue #552）。vCenter と期間は付けない。 */
+export type EventTypeLink = { eventType: string; minScore?: string }
+
+/**
+ * `#/events?event_type=<種別>&min_score=<数>` を読む。vCenter・期間のどれかを持つ URL は相関リンク
+ * （`readCorrelationRange`）なので、ここでは読まない。
+ */
+export function readEventTypeLink(): EventTypeLink | null {
+  const [path, query] = window.location.hash.split('?', 2)
+  if (path !== '#/events') return null
+  const params = new URLSearchParams(query)
+  if (params.has('vcenter_id') || params.has('from') || params.has('to')) return null
+  const eventType = params.get('event_type') ?? ''
+  if (!eventType) return null
+  const link: EventTypeLink = { eventType }
+  const minScore = params.get('min_score')
+  if (minScore && /^\d+$/.test(minScore)) link.minScore = minScore
+  return link
+}
+
+/** イベント種別だけで開くイベント一覧のリンク。すべての vCenter・期間なしで、その種別（部分一致）に絞る。 */
+export function eventTypeHash(link: EventTypeLink): string {
+  const params = new URLSearchParams({ event_type: link.eventType })
+  if (link.minScore) params.set('min_score', link.minScore)
+  return `#/events?${params}`
+}
