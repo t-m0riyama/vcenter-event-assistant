@@ -12,7 +12,12 @@ from sqlalchemy import event as sql_event
 from vcenter_event_assistant.auth.timeutil import utcnow
 from vcenter_event_assistant.collectors.inventory import InventoryObjectData
 from vcenter_event_assistant.db import session_scope
-from vcenter_event_assistant.db.models import EventEntity, EventRecord
+from vcenter_event_assistant.db.models import AlertRule, AlertState, EventEntity, EventRecord
+from vcenter_event_assistant.services.alerting.alert_eval_common import (
+    event_pattern_context_key,
+    metric_context_key,
+)
+from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
 
 from test_inventory_api import (  # noqa: F401  (fixture の再利用)
     OBJECTS,
@@ -323,3 +328,116 @@ async def test_summary_requires_login_and_allows_viewer(viewer_client, anon_clie
     response = await viewer_client.get(SUMMARY, params={"vcenter_id": str(vc), "entity_moid": "host-10"})
     assert response.status_code == 200, response.text
     assert response.json()["vcenter"] == {"id": str(vc), "name": "viewer-vc"}
+
+
+# --- 発火中のアラート（GET /api/entities/alerts、PR C） ----------------------------------------
+
+ALERTS = "/api/entities/alerts"
+
+
+async def alerts(client, vc, moid):
+    return await client.get(ALERTS, params={"vcenter_id": str(vc), "entity_moid": moid})
+
+
+async def add_alert(session, name, rule_type, context_key, fired_at, *, state="firing", enabled=True, level="warning"):
+    rule = AlertRule(name=name, rule_type=rule_type, alert_level=level, is_enabled=enabled, config={})
+    session.add(rule)
+    await session.flush()
+    row = AlertState(rule_id=rule.id, state=state, context_key=context_key, fired_at=fired_at)
+    session.add(row)
+    await session.flush()
+    return rule.id
+
+
+async def test_alerts_unknown_vcenter_is_404_and_moid_length_is_checked(inventory_client):
+    response = await alerts(inventory_client, uuid4(), "vm-1")
+    assert response.status_code == 404
+    assert response.json()["detail"] == "vCenter not found"
+    too_long = await inventory_client.get(ALERTS, params={"vcenter_id": str(uuid4()), "entity_moid": "x" * 257})
+    assert too_long.status_code == 422
+    empty = await inventory_client.get(ALERTS, params={"vcenter_id": str(uuid4()), "entity_moid": ""})
+    assert empty.status_code == 422
+
+
+async def test_alerts_return_firing_rows_of_enabled_rules_for_the_exact_target(inventory_session, inventory_client):
+    session = inventory_session
+    vc = await add_center(session)
+    other = await add_center(session, "other")
+    now = utcnow()
+    pattern_id = BUILTIN_PATTERNS[0].id
+    metric = await add_alert(
+        session, "metric-x", "metric_threshold", metric_context_key(vc, "x"), now - timedelta(minutes=5), level="critical"
+    )
+    pattern = await add_alert(
+        session, "pattern-x", "event_pattern", event_pattern_context_key(vc, "x", pattern_id), now - timedelta(minutes=1)
+    )
+    # 出さないもの: 解消・stale・無効なルール、x:y の鍵、種類の取り違え、別の vCenter、旧形式の鍵、event_score
+    await add_alert(session, "resolved", "metric_threshold", metric_context_key(vc, "x"), now, state="resolved")
+    await add_alert(session, "stale", "metric_threshold", metric_context_key(vc, "x"), now, state="stale")
+    await add_alert(session, "disabled", "metric_threshold", metric_context_key(vc, "x"), now, enabled=False)
+    await add_alert(session, "metric-xy", "metric_threshold", metric_context_key(vc, "x:y"), now)
+    await add_alert(session, "pattern-xy", "event_pattern", event_pattern_context_key(vc, "x:y", pattern_id), now)
+    await add_alert(session, "pattern-with-metric-key", "event_pattern", metric_context_key(vc, "x"), now)
+    await add_alert(session, "other-vc", "metric_threshold", metric_context_key(other, "x"), now)
+    await add_alert(session, "legacy", "metric_threshold", "x", now)
+    await add_alert(session, "event-score", "event_score", "x", now)
+
+    response = await alerts(inventory_client, vc, "x")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    # 有効なルールの数（確かめたかを見分けるため。概要の発火中のアラートと同じ数え方）
+    assert body["enabled_rule_count"] == 10
+    # 発火の新しい順
+    assert [(i["rule_id"], i["rule_name"], i["rule_type"], i["alert_level"]) for i in body["items"]] == [
+        (pattern, "pattern-x", "event_pattern", "warning"),
+        (metric, "metric-x", "metric_threshold", "critical"),
+    ]
+    assert body["items"][0]["context_key"] == event_pattern_context_key(vc, "x", pattern_id)
+    assert datetime.fromisoformat(body["items"][0]["fired_at"]) == now - timedelta(minutes=1)
+    # 返す列は、概要の発火中のアラートが viewer に返す列の中に収める
+    assert set(body["items"][0]) == {"rule_id", "rule_name", "rule_type", "alert_level", "context_key", "fired_at"}
+
+    # 別の vCenter の同じ moid は混ざらない
+    other_body = (await alerts(inventory_client, other, "x")).json()
+    assert [i["rule_name"] for i in other_body["items"]] == ["other-vc"]
+
+
+async def test_alerts_same_fired_at_is_ordered_by_state_id(inventory_session, inventory_client):
+    session = inventory_session
+    vc = await add_center(session)
+    at = utcnow()
+    first = await add_alert(session, "first", "metric_threshold", metric_context_key(vc, "vm-1"), at)
+    pattern_id = BUILTIN_PATTERNS[0].id
+    second = await add_alert(
+        session, "second", "event_pattern", event_pattern_context_key(vc, "vm-1", pattern_id), at
+    )
+    body = (await alerts(inventory_client, vc, "vm-1")).json()
+    assert [i["rule_id"] for i in body["items"]] == [first, second]
+
+
+async def test_alerts_for_targets_outside_the_inventory(inventory_session, inventory_client):
+    session = inventory_session
+    vc = await add_center(session)
+    # 構成の記録に無い対象（消えた対象を含む）でも、鍵が一致すれば返す
+    await add_alert(session, "gone", "metric_threshold", metric_context_key(vc, "vm-gone"), utcnow())
+    body = (await alerts(inventory_client, vc, "vm-gone")).json()
+    assert [i["rule_name"] for i in body["items"]] == ["gone"]
+    assert body["enabled_rule_count"] == 1
+
+
+async def test_alerts_without_enabled_rules_report_zero_rules(inventory_session, inventory_client):
+    vc = await add_center(inventory_session)
+    body = (await alerts(inventory_client, vc, "vm-1")).json()
+    assert body == {"enabled_rule_count": 0, "items": []}
+
+
+async def test_alerts_require_login_and_allow_viewer(viewer_client, anon_client):
+    params = {"vcenter_id": str(uuid4()), "entity_moid": "vm-1"}
+    assert (await anon_client.get(ALERTS, params=params)).status_code == 401
+    assert (await viewer_client.get(ALERTS, params=params)).status_code == 404
+    async with session_scope() as session:
+        vc = await add_center(session, "viewer-alerts")
+        await add_alert(session, "viewer-rule", "metric_threshold", metric_context_key(vc, "vm-1"), utcnow())
+    response = await viewer_client.get(ALERTS, params={"vcenter_id": str(vc), "entity_moid": "vm-1"})
+    assert response.status_code == 200, response.text
+    assert [i["rule_name"] for i in response.json()["items"]] == ["viewer-rule"]

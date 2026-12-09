@@ -3,8 +3,9 @@
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
+from vcenter_event_assistant.api.schemas.base import _normalize_to_utc
 from vcenter_event_assistant.api.schemas.inventory import ImpactStatus
 
 
@@ -30,3 +31,24 @@ class EntitySummaryResponse(BaseModel):
     recorded_since: datetime | None
     # 構成の記録に無い対象の、最新のイベントでの名前。記録があれば null。
     last_seen_name: str | None
+
+
+class EntityAlertRow(BaseModel):
+    """対象の発火中のアラート 1 件。列は概要の発火中のアラート（``DashboardFiringAlertRow``）の中に収める。"""
+
+    rule_id: int
+    rule_name: str
+    rule_type: str
+    alert_level: str = Field(description="critical / error / warning")
+    context_key: str
+    fired_at: datetime
+
+    @field_validator("fired_at", mode="before")
+    @classmethod
+    def fired_at_to_utc(cls, v: object) -> datetime:
+        return _normalize_to_utc(v)
+
+
+class EntityAlertsResponse(BaseModel):
+    enabled_rule_count: int = Field(description="有効なアラートルールの数。0 のときは何も確かめていない")
+    items: list[EntityAlertRow] = Field(description="発火の新しい順、同じなら状態の行の順")

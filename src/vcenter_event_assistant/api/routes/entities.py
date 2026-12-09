@@ -8,7 +8,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.api.auth_deps import RequireViewer
 from vcenter_event_assistant.api.deps import get_app_settings, get_session
-from vcenter_event_assistant.api.schemas.entities import EntitySummaryResponse
+from vcenter_event_assistant.api.schemas.entities import (
+    EntityAlertRow,
+    EntityAlertsResponse,
+    EntitySummaryResponse,
+)
+from vcenter_event_assistant.services.entity_alerts import read_entity_alerts
 from vcenter_event_assistant.services.entity_summary import get_entity_summary
 from vcenter_event_assistant.settings import Settings
 
@@ -37,3 +42,37 @@ async def entity_summary(
     if result is None:
         raise HTTPException(status_code=404, detail="vCenter not found")
     return result
+
+
+@router.get(
+    "/alerts",
+    dependencies=[RequireViewer],
+    response_model=EntityAlertsResponse,
+    description=(
+        "対象の発火中のアラート（有効なルールで state が firing のもの。stale は含めない）。"
+        "鍵はタイムラインと同じ完全一致（metric の鍵と組み込みのパターンの鍵）で引き、event_score と "
+        "vCenter の無い旧形式の鍵は含めない。発火の新しい順。有効なルールの数も返す。vCenter が無ければ 404。"
+    ),
+)
+async def entity_alerts(
+    vcenter_id: UUID,
+    entity_moid: Annotated[str, Query(min_length=1, max_length=256)],
+    session: AsyncSession = Depends(get_session),
+) -> EntityAlertsResponse:
+    result = await read_entity_alerts(session, vcenter_id, entity_moid)
+    if result is None:
+        raise HTTPException(status_code=404, detail="vCenter not found")
+    return EntityAlertsResponse(
+        enabled_rule_count=result.enabled_rule_count,
+        items=[
+            EntityAlertRow(
+                rule_id=rule.id,
+                rule_name=rule.name,
+                rule_type=rule.rule_type,
+                alert_level=rule.alert_level,
+                context_key=state.context_key,
+                fired_at=state.fired_at,
+            )
+            for state, rule in result.rows
+        ],
+    )
