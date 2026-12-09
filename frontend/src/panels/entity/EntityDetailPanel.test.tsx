@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TimeZoneProvider } from '../../datetime/TimeZoneProvider'
 import { EntityDetailPanel } from './EntityDetailPanel'
 import { ENTITY_SECTIONS, historySection, inventorySection, type EntitySection, type EntitySectionProps } from './entitySections'
+import { REMOVED_STATES_NOTE } from './entityStates'
 
 const VC = '11111111-1111-4111-8111-111111111111'
 const OTHER_VC = '22222222-2222-4222-8222-222222222222'
@@ -673,6 +674,40 @@ describe('EntityDetailPanel', () => {
       expect(count('/api/entities/summary')).toBe(2)
       expect(count('/api/inventory/entity-states')).toBe(8)
       expect(count('/api/inventory/entity-state-changes')).toBe(2)
+    })
+
+    it('開いている間に対象が消えたら、現在の状態の区画は 1 行の注記に切り替わり、その後は状態を読まない', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      vi.setSystemTime(new Date('2026-12-09T06:00:00Z'))
+      const urls: string[] = []
+      let head = 0
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        urls.push(url)
+        if (url.startsWith('/api/entities/summary')) return jsonResponse(head++ === 0 ? summary() : REMOVED)
+        if (url.startsWith('/api/inventory/entity-state-changes')) {
+          return jsonResponse({ ...STATE_RECORDING, target: STATE_TARGET, recorded_since: '2026-12-01T00:00:00Z', items: [], total: 0, next_cursor: null })
+        }
+        return jsonResponse({ ...STATE_RECORDING, target: STATE_TARGET, items: [] })
+      }))
+      const count = (prefix: string) => urls.filter((url) => url.startsWith(prefix)).length
+      setHash(`#/entity/${VC}/host-10?range=6h`)
+      renderPanel({ sections: ENTITY_SECTIONS.filter((s) => s.id === 'states') })
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+      expect(count('/api/inventory/entity-states')).toBe(4)
+      expect(count('/api/inventory/entity-state-changes')).toBe(1)
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000) })
+      expect(await screen.findByText(REMOVED_STATES_NOTE)).toBeInTheDocument()
+      // 同じ自動更新で区画も並んで読み直す。見出しが消えたと知らせた後は読まない
+      const states = count('/api/inventory/entity-states')
+      const changes = count('/api/inventory/entity-state-changes')
+      expect(states).toBe(8)
+      expect(changes).toBe(2)
+      await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000) })
+      expect(count('/api/entities/summary')).toBe(3)
+      expect(count('/api/inventory/entity-states')).toBe(states)
+      expect(count('/api/inventory/entity-state-changes')).toBe(changes)
     })
 
     it('見出しの要求は、自動更新で 1 本増え、詳細画面のタブに戻ったときは 1 本だけ、期間の種類を変えても増えない', async () => {

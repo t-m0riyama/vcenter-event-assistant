@@ -1,11 +1,11 @@
 import type { ReactNode } from 'react'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiGet } from '../../api'
 import { TimeZoneContext } from '../../datetime/timeZoneContext'
 import { EntityStateSection } from './EntityStateSection'
 import type { EntitySectionProps } from './entitySections'
-import { ENTITY_STATE_READS, LICENSE_ELSEWHERE_NOTE } from './entityStates'
+import { ENTITY_STATE_READS, LICENSE_ELSEWHERE_NOTE, REMOVED_STATES_NOTE } from './entityStates'
 
 vi.mock('../../api', async (importOriginal) => ({ ...await importOriginal<typeof import('../../api')>(), apiGet: vi.fn() }))
 
@@ -133,11 +133,12 @@ it('names each key by the key_label of the response and writes the values of the
   expect(row('ホストの証明書')).toHaveTextContent('期限 12/19/26, 6:00:00 AM（あと 10 日）')
 })
 
-it('writes a key without a display part as the JSON of the value', async () => {
-  route({ states: { ...recording(), target, items: [item('host.future', '新しいキー', { a: 1, b: 'x' })] } })
+it('does not write the raw value of a key without a display part (names or addresses may be in it)', async () => {
+  route({ states: { ...recording(), target, items: [item('host.future', '新しいキー', { address: '10.0.0.1', b: 'x' })] } })
   renderSection()
   await screen.findByRole('rowheader', { name: '新しいキー' })
-  expect(row('新しいキー')).toHaveTextContent('{"a":1,"b":"x"}')
+  expect(row('新しいキー')).toHaveTextContent('（この画面では値を出していません）')
+  expect(row('新しいキー')).not.toHaveTextContent(/10\.0\.0\.1|\{/)
 })
 
 it('adds the time last verified to a carried-over value', async () => {
@@ -254,4 +255,148 @@ it('does not request anything while the detail tab is hidden', () => {
   route()
   renderSection({ active: false })
   expect(apiGet).not.toHaveBeenCalled()
+})
+
+describe('review fixes (PR G)', () => {
+  const NEXT = { from: '2026-12-09T00:05:00.000Z', to: '2026-12-09T06:05:00.000Z' }
+  const changePaths = () => calls().filter((p) => p.startsWith('/api/inventory/entity-state-changes'))
+
+  /** 2 本目以降の変化の要求を ``second`` で返す（保留・失敗を作る）。 */
+  function routeChanges(first: unknown, second: () => Promise<unknown>) {
+    route({ changes: first })
+    const base = vi.mocked(apiGet).getMockImplementation()!
+    let n = 0
+    vi.mocked(apiGet).mockImplementation(async (path: string, ...rest: unknown[]) => {
+      if (String(path).startsWith('/api/inventory/entity-state-changes') && n++ > 0) return second()
+      return (base as (p: string, ...r: unknown[]) => Promise<unknown>)(path, ...rest)
+    })
+  }
+
+  it('keeps the change list while the panel advances the period, and reads the new period', async () => {
+    let release: (value: unknown) => void = () => {}
+    routeChanges(changes([change()]), () => new Promise((resolve) => { release = resolve }))
+    const { update } = renderSection()
+    await screen.findByRole('list', { name: '期間の状態の変化' })
+    update({ period: NEXT, refreshRevision: 1 })
+    await waitFor(() => expect(changePaths()).toHaveLength(2))
+    expect(screen.getByRole('list', { name: '期間の状態の変化' })).toBeInTheDocument()
+    expect(screen.queryByText(/状態の変化を読み込み中/)).not.toBeInTheDocument()
+    expect(query(changePaths()[1])).toMatchObject({ from: NEXT.from, to: NEXT.to })
+    await act(async () => { release(changes([change(), change({ id: 3 })])) })
+    expect(await screen.findAllByText(/メンテナンスモードではない → メンテナンスモード/)).toHaveLength(2)
+  })
+
+  it('keeps the previous change list when the re-read fails', async () => {
+    routeChanges(changes([change()]), async () => { throw new Error('boom') })
+    const { update } = renderSection()
+    await screen.findByRole('list', { name: '期間の状態の変化' })
+    update({ period: NEXT, refreshRevision: 1 })
+    expect(await screen.findByRole('button', { name: '状態の変化を再試行' })).toBeInTheDocument()
+    expect(screen.getByRole('list', { name: '期間の状態の変化' })).toHaveTextContent('メンテナンスモードではない → メンテナンスモード')
+  })
+
+  it.each([
+    ['a cut JSON text', '{"protocol":"ntp","servers":["ntp-secret.example","ntp-b.exa', '（値が大きいため省略）'],
+    ['the summary JSON', '{"truncated":true,"protocol":"ntp","servers":null,"server_count":40,"running":true,"policy":"on","ptp_running":false}', 'NTP サーバー 40 件'],
+    ['the generic summary', '{"truncated":true,"bytes":5000,"hash":"0123456789abcdef"}', '（値が大きいため省略）'],
+  ])('writes a truncated NTP change from %s without the raw text', async (_name, raw, expected) => {
+    route({ changes: changes([change({ key: 'host.ntp', key_label: 'NTP の設定', truncated: true, old_value: raw, new_value: raw })]) })
+    renderSection()
+    const list = await screen.findByRole('list', { name: '期間の状態の変化' })
+    expect(list).toHaveTextContent(expected)
+    expect(list).not.toHaveTextContent(/ntp-secret|ntp-b|servers|hash|\{/)
+  })
+
+  it('writes a truncated change of a key without a display part as omitted', async () => {
+    route({ changes: changes([change({ key: 'host.future', key_label: '新しいキー', truncated: true, old_value: '{"address":"10.0.0.1"', new_value: '{"a":1}' })]) })
+    renderSection()
+    const list = await screen.findByRole('list', { name: '期間の状態の変化' })
+    expect(list).toHaveTextContent('新しいキー: （値が大きいため省略） → （値が大きいため省略）')
+    expect(list).not.toHaveTextContent(/10\.0\.0\.1|\{/)
+  })
+
+  it('writes a sensor change by its health, not as JSON', async () => {
+    route({ changes: changes([change({ key: 'host.sensor', key_label: 'センサー', element: 'power/PSU 1',
+      old_value: { name: 'PSU 1', type: 'power', health: 'green' }, new_value: { name: 'PSU 1', type: 'power', health: 'red' } })]) })
+    renderSection()
+    const list = await screen.findByRole('list', { name: '期間の状態の変化' })
+    expect(list).toHaveTextContent('センサー（PSU 1）: 正常 → 異常')
+    expect(list).not.toHaveTextContent('{')
+  })
+
+  it('says the last collection failed when the failure is later only below a millisecond', async () => {
+    route({ states: { ...recording({ last_success_at: '2026-12-09T05:56:00.000100Z', last_failure_at: '2026-12-09T05:56:00.000200Z' }), target, items: HOST_ITEMS } })
+    renderSection()
+    expect(await screen.findByText(/^最後の状態の収集（.*）は失敗しました。/)).toBeInTheDocument()
+  })
+
+  it('shows the saved values, elements and changes when the collection is disabled, with the note', async () => {
+    const disabled = recording({ status: 'disabled' })
+    route({
+      states: { ...disabled, target, items: HOST_ITEMS },
+      hardware: { ...disabled, target, items: [item('host.hardware_status', 'ハードウェアの状態', { category: 'memory', name: 'DIMM 1', status: 'red' }, { element: 'memory/DIMM 1' })] },
+      changes: changes([change()], { ...disabled }),
+    })
+    renderSection()
+    expect(await screen.findByText(/^この環境では、状態を収集していません。値は最後に収集した/)).toBeInTheDocument()
+    expect(screen.getByRole('table', { name: '今の状態' })).toBeInTheDocument()
+    expect(await screen.findByText('ハードウェアの状態: 1 件（異常 1）')).toBeInTheDocument()
+    expect(screen.getByRole('list', { name: '期間の状態の変化' })).toHaveTextContent('メンテナンスモードではない → メンテナンスモード')
+    expect(screen.getByText('状態の収集を止めているので、止めた後の変化は記録していません。')).toBeInTheDocument()
+  })
+
+  it('says under the change subtitle that nothing is recorded yet', async () => {
+    const none = recording({ status: 'not_recorded', first_success_at: null, last_started_at: null, last_success_at: null })
+    route({ states: { ...none, target, items: [] }, changes: changes([], { ...none, recorded_since: null }) })
+    renderSection()
+    const section = await screen.findByRole('region', { name: '期間の状態の変化' })
+    expect(await within(section).findByText('まだ状態を収集していないので、変化の記録はありません。')).toBeInTheDocument()
+  })
+
+  it('does not read any state for a kind outside the table (cluster)', async () => {
+    route()
+    renderSection({ kind: 'cluster', moid: 'domain-c1' })
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)) })
+    expect(apiGet).not.toHaveBeenCalled()
+  })
+
+  it('shows the newest 20 changes and folds the rest with the count, and the rest beyond the cap', async () => {
+    const many = Array.from({ length: 25 }, (_, i) => change({ id: 100 - i }))
+    route({ changes: changes(many, { total: 230 }) })
+    renderSection()
+    const list = await screen.findByRole('list', { name: '期間の状態の変化' })
+    expect(within(list).getAllByRole('listitem')).toHaveLength(20)
+    const folded = screen.getByText('古い変化 5 件').closest('details')!
+    expect(folded).not.toHaveAttribute('open')
+    expect(within(folded).getAllByRole('listitem')).toHaveLength(5)
+    expect(screen.getByText('ほか 205 件（新しい 25 件だけを出しています）')).toBeInTheDocument()
+  })
+
+  it('says vCenter did not return the health information, without a reason', async () => {
+    route({ states: { ...recording(), target, items: [item('host.sensors', 'センサーの取得結果', { available: false, runtime: false })] } })
+    renderSection()
+    await screen.findByRole('rowheader', { name: 'センサーの取得結果' })
+    expect(row('センサーの取得結果')).toHaveTextContent('vCenter がホストの健全性の情報を返しませんでした。')
+  })
+
+  it('reads no state for a removed target and says so in one line', async () => {
+    route()
+    renderSection({ removedAt: '2026-12-08T12:00:00Z' })
+    expect(screen.getByText(REMOVED_STATES_NOTE)).toBeInTheDocument()
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)) })
+    expect(apiGet).not.toHaveBeenCalled()
+  })
+
+  it('shows the license rows that were read when the plain values fail', async () => {
+    route({
+      states: new Error('boom'),
+      license: { ...recording(), target: { moid: 'ServiceInstance', entity_type: 'ServiceInstance', name: 'ServiceInstance' }, items: [
+        item('vcenter.license', 'ライセンス', { license_name: 'vSphere 8 Enterprise Plus', evaluation: false, expiration: 'none' }, { element: 'host-10' }),
+      ] },
+    })
+    renderSection()
+    expect(await screen.findByRole('button', { name: '現在の状態を再試行' })).toBeInTheDocument()
+    expect(await screen.findByRole('rowheader', { name: '割り当てたライセンス' })).toBeInTheDocument()
+    expect(row('割り当てたライセンス')).toHaveTextContent('vSphere 8 Enterprise Plus・期限なし')
+  })
 })

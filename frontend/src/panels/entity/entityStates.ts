@@ -1,6 +1,7 @@
 import type { EntityStateChangesResponse, EntityStatesResponse } from '../../api/schemas'
 import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
 import type { EntityKind } from '../../routing/entityHash'
+import { getCollectionFailureState } from '../../utils/collectionFailureState'
 
 /**
  * 対象の詳細画面の「現在の状態」の区画の読み方と書き方（計画書 6.7、Issue #553 の PR G）。
@@ -16,13 +17,20 @@ export type EntityStateReads = {
   /** ``key`` を付けて別に読む、要素を持つキー（1 キーに数百の要素があるので、``key`` を省いた応答には入らない）。 */
   readonly elementKeys: readonly ('host.sensor' | 'host.hardware_status')[]
   /**
-   * そのホストに割り当てたライセンスを読むか（計画書 9 章の 22。未決で、推す案の「ホストだけ出す」で実装した）。
+   * そのホストに割り当てたライセンスを読むか（計画書 9 章の 22）。推す案 (b)〔ホストに割り当てたライセンスの名前と
+   * 期限を出す〕で実装。利用者の確認待ち。出さない場合は ``ENTITY_STATE_READS.host.assignedLicense`` を false。
    * 偽にすると、要求を送らず、{@link LICENSE_ELSEWHERE_NOTE} を出す。
+   *
+   * 制限: 収集は 1 つのホストに 2 つ目の割り当てがあると、その要素を ``<moid>#2`` と名付ける。この区画は要素を
+   * ホストの moid と等しいもので絞るので、2 つ目以降の割り当ては出ない（計画書 6.7）。
    */
   readonly assignedLicense: boolean
 }
 
-/** 種類ごとの読み方の表（ここだけを変える）。ホストは 5 本（ライセンスを読まなければ 4 本）、VM とデータストアは 2 本。 */
+/**
+ * 種類ごとの読み方の表（ここだけを変える）。ホストは 5 本（ライセンスを読まなければ 4 本）、VM とデータストアは 2 本。
+ * 表に無い種類（クラスタ・ネットワークなど）は、何も読まない。
+ */
 export const ENTITY_STATE_READS: Readonly<Record<EntityStateKind, EntityStateReads>> = {
   host: { elementKeys: ['host.sensor', 'host.hardware_status'], assignedLicense: true },
   vm: { elementKeys: [], assignedLicense: false },
@@ -34,6 +42,17 @@ export const ENTITY_STATE_READS: Readonly<Record<EntityStateKind, EntityStateRea
  * していたが、今の概要の「対処が必要なもの」は期限（``attention/expirations``）を読んでいないので、無い場所へ案内しない。
  */
 export const LICENSE_ELSEWHERE_NOTE = 'ホストに割り当てたライセンスは、この画面には出していません。'
+
+/** 今の一覧から消えた対象（見出しの ``removed_at``）は状態を読まない。関係の区画と同じ扱い。 */
+export const REMOVED_STATES_NOTE = '現在の状態はありません（この対象は今の一覧にありません）。'
+
+/** 切り詰めた値・この画面で書き方を決めていない値の代わりの文（生の文字列には名前やアドレスが入りうる）。 */
+export const OMITTED_VALUE = '（値が大きいため省略）'
+export const UNDESCRIBED_VALUE = '（この画面では値を出していません）'
+
+/** 収集を止めた環境で、保存した変化を出すときの注記。 */
+export const DISABLED_CHANGES_NOTE = '状態の収集を止めているので、止めた後の変化は記録していません。'
+export const NOT_RECORDED_CHANGES_NOTE = 'まだ状態を収集していないので、変化の記録はありません。'
 
 /** 要素の表示名（区画の小見出し）。 */
 export const ELEMENT_KEY_TITLES: Readonly<Record<EntityStateReads['elementKeys'][number], string>> = {
@@ -55,7 +74,8 @@ export function recordingNotice({ status, last_success_at: success, last_failure
       : 'この環境では、状態を収集していません。'
   }
   if (status === 'not_recorded') return 'まだ状態を収集していません。'
-  if (failure && (!success || parseApiUtcInstantMs(failure) > parseApiUtcInstantMs(success))) {
+  // 失敗が最後の成功より新しいか（ミリ秒より細かい差も見る）は、収集の失敗の表示と同じ判定にする
+  if (failure && getCollectionFailureState(success, failure) === 'current') {
     return success
       ? `最後の状態の収集（${time(failure)}）は失敗しました。値は最後に成功した収集（${time(success)}）のものです。`
       : `最後の状態の収集（${time(failure)}）は失敗しました。`
@@ -142,7 +162,7 @@ function describe(key: string, v: Obj, timeZone: string, nowMs: number): string 
     case 'datastore.overall_status':
       return healthOf(v.status).label
     case 'host.sensors': {
-      if (!v.runtime) return '健全性の情報を取得できませんでした'
+      if (!v.runtime) return 'vCenter がホストの健全性の情報を返しませんでした。'
       const count = (value: unknown) => (typeof value === 'number' ? `${value}` : '不明')
       const dropped = typeof v.dropped === 'number' && v.dropped > 0 ? `・上限で記録しなかった要素 ${v.dropped}` : ''
       return `数値のセンサー ${count(v.numeric_sensors)}・ハードウェアの要素 ${count(v.hardware_elements)}${dropped}`
@@ -171,19 +191,47 @@ function describe(key: string, v: Obj, timeZone: string, nowMs: number): string 
       const expiry = v.expiration === 'none' ? '期限なし' : v.expiration === 'unreadable' ? '期限を読めません' : expiryText(v.expires_at, timeZone, nowMs)
       return `${name}${v.evaluation ? '（評価版）' : ''}・${expiry}`
     }
+    // 要素の値（変化の行に出る）。名前は変化の行の見出しに付けるので、ここでは健全性だけを書く
+    case 'host.sensor':
+    case 'host.hardware_status': {
+      const health = elementHealth(key, v)
+      return health === null ? null : healthOf(health).label
+    }
     default:
       return null
   }
 }
 
-/** 値の書き方。切り詰めた値（文字列）と部品の無いキーは、そのまま・JSON の文字列で出す。 */
+/** 上限を超えた値の汎用の要約（``{truncated, bytes, hash}``）。キーの項目が残っていないので書けない。 */
+const isGenericSummary = (v: Obj) => v.truncated === true && 'hash' in v && 'bytes' in v
+
+/**
+ * 値の書き方。書き方を決めていない値（部品の無いキー・形の違う値）は、生の値を出さない（名前やアドレスが
+ * 入りうるので）。
+ */
 export function formatStateValue(key: string, value: unknown, timeZone: string, nowMs: number): string {
-  if (isObj(value)) {
-    const text = describe(key, value, timeZone, nowMs)
-    if (text !== null) return text
-  }
   if (value === null || value === undefined) return '—'
-  return typeof value === 'string' ? value : JSON.stringify(value)
+  if (!isObj(value)) return UNDESCRIBED_VALUE
+  if (isGenericSummary(value)) return OMITTED_VALUE
+  return describe(key, value, timeZone, nowMs) ?? UNDESCRIBED_VALUE
+}
+
+/**
+ * 変化の行の切り詰めた値（API は JSON の文字列のまま返す）。JSON として読めれば部品で書き、読めなければ
+ * （途中で切れている）生の文字列を出さずに省略と書く。
+ */
+function truncatedValue(key: string, value: unknown, timeZone: string, nowMs: number): string {
+  if (value === null || value === undefined) return '—'
+  let parsed: unknown = value
+  if (typeof value === 'string') {
+    try {
+      parsed = JSON.parse(value)
+    } catch {
+      return OMITTED_VALUE
+    }
+  }
+  if (!isObj(parsed) || isGenericSummary(parsed)) return OMITTED_VALUE
+  return describe(key, parsed, timeZone, nowMs) ?? OMITTED_VALUE
 }
 
 /** 重大度の印（色だけに頼らず、文字の印を添える）。印の要らない値は null。 */
@@ -220,7 +268,8 @@ function elementName(change: Change): string {
 /** 変化の 1 行の文。再起動の時刻はホストの時計の時刻なので、そう書く。 */
 export function formatChange(change: Change, timeZone: string, nowMs: number): string {
   const label = `${change.key_label}${elementName(change)}`
-  const value = (v: unknown) => (change.truncated ? `${String(v)}（切り詰め）` : formatStateValue(change.key, v, timeZone, nowMs))
+  // 切り詰めの印は行ごと（どちらの側が切れたかは分からない）なので、両側をそれぞれ読む
+  const value = (v: unknown) => (change.truncated ? truncatedValue : formatStateValue)(change.key, v, timeZone, nowMs)
   switch (change.kind) {
     case 'reboot':
       return change.occurred_at
@@ -228,10 +277,13 @@ export function formatChange(change: Change, timeZone: string, nowMs: number): s
         : 'ホストの再起動'
     case 'removed':
       return `${label}: 値が無くなりました（前の値: ${value(change.old_value)}）`
-    case 'summary':
-      return `${label}: 多くの要素が無くなりました（${value(change.old_value)}）`
+    case 'summary': {
+      // 新しい値は消えた要素の数（{removed: n}）
+      const removed = isObj(change.new_value) ? change.new_value.removed : null
+      return `${label}: 多くの要素が無くなりました${typeof removed === 'number' ? `（${removed} 件）` : ''}`
+    }
     default:
-      return `${label}: ${change.old_value == null ? '—' : value(change.old_value)} → ${change.new_value == null ? '—' : value(change.new_value)}`
+      return `${label}: ${value(change.old_value)} → ${value(change.new_value)}`
   }
 }
 

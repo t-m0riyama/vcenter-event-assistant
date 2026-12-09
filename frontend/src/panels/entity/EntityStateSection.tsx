@@ -8,6 +8,7 @@ import { useTimeZone } from '../../datetime/useTimeZone'
 import type { EntitySectionProps } from './entitySections'
 import {
   carriedOverNote,
+  DISABLED_CHANGES_NOTE,
   ELEMENT_KEY_TITLES,
   elementHealth,
   ENTITY_STATE_READS,
@@ -17,7 +18,9 @@ import {
   formatStateValue,
   healthOf,
   LICENSE_ELSEWHERE_NOTE,
+  NOT_RECORDED_CHANGES_NOTE,
   recordingNotice,
+  REMOVED_STATES_NOTE,
   stateBadge,
 } from './entityStates'
 import { useEntitySectionLoad } from './useEntitySectionLoad'
@@ -53,41 +56,53 @@ function StateValue({ item, timeZone, nowMs }: { item: Pick<StateItem, 'key' | '
  * - パネルが期間を進めたら、前の結果を残したまま読み直す（``useEntitySectionLoad``）。
  */
 export function EntityStateSection({
-  vcenterId, moid, kind, period, refreshRevision, active, reads: readsOverride,
+  vcenterId, moid, kind, period, refreshRevision, active, removedAt, reads: readsOverride,
 }: EntitySectionProps & { reads?: EntityStateReads }) {
   const { timeZone } = useTimeZone()
-  const reads = readsOverride ?? ENTITY_STATE_READS[kind as EntityStateKind] ?? ENTITY_STATE_READS.vm
+  // 表に無い種類（クラスタなど）は何も読まない（ほかの種類の読み方を借りない）
+  const reads = readsOverride ?? (kind !== null && Object.hasOwn(ENTITY_STATE_READS, kind) ? ENTITY_STATE_READS[kind as EntityStateKind] : null)
+  // 今の一覧から消えた対象は読まない（関係の区画と同じ）
+  const enabled = active && reads !== null && !removedAt
   // 期限の日数は、パネルが決めた期間の終わり（区画が値を読んだ時刻）で数える。区画は自分で時計を読まない（4.1）
   const nowMs = parseApiUtcInstantMs(period.to)
   const target = JSON.stringify([vcenterId, moid])
-  const on = (suffix: unknown, enabled = true) => (active && enabled ? JSON.stringify([target, suffix]) : null)
+  const on = (suffix: string, wanted = true) => (enabled && wanted ? JSON.stringify([target, suffix]) : null)
 
   const states = useStateRead(on('plain'), (signal) => getEntityStates({ vcenter_id: vcenterId, entity_moid: moid }, signal), refreshRevision)
+  // 条件の鍵に期間を入れない。パネルが期間を進めたら、前の一覧を残したまま読み直す（失敗しても前の一覧を残す）。
+  // 取得は呼んだ描画の期間を読む。期間の種類を変えたときは、パネルが区画を作り直す（鍵 [vc, moid, range]）
   const changes = useStateRead(
-    on(['changes', period.from, period.to]),
+    on('changes'),
     (signal) => getEntityStateChanges({ vcenter_id: vcenterId, entity_moid: moid, from: period.from, to: period.to }, signal),
     refreshRevision,
   )
   const sensor = useStateRead(
-    on('host.sensor', reads.elementKeys.includes('host.sensor')),
+    on('host.sensor', reads?.elementKeys.includes('host.sensor')),
     (signal) => getEntityStates({ vcenter_id: vcenterId, entity_moid: moid, key: 'host.sensor' }, signal),
     refreshRevision,
   )
   const hardware = useStateRead(
-    on('host.hardware_status', reads.elementKeys.includes('host.hardware_status')),
+    on('host.hardware_status', reads?.elementKeys.includes('host.hardware_status')),
     (signal) => getEntityStates({ vcenter_id: vcenterId, entity_moid: moid, key: 'host.hardware_status' }, signal),
     refreshRevision,
   )
   // ライセンスは vCenter 単位の対象（ServiceInstance）に載る。このホストの要素だけを引く（計画書 1.11・9 章の 22）
   const license = useStateRead(
-    on('license', reads.assignedLicense),
+    on('license', reads?.assignedLicense),
     (signal) => getEntityStates({ vcenter_id: vcenterId, entity_moid: 'ServiceInstance', key: 'vcenter.license', element: moid }, signal),
     refreshRevision,
   )
 
+  if (reads === null) return null
+  if (removedAt) {
+    return <div className="entity-states"><p className="hint">{REMOVED_STATES_NOTE}</p></div>
+  }
+
   const data = states.data
   const notice = data && recordingNotice(data, timeZone)
-  const recorded = data !== null && data.status !== 'not_recorded'
+  // 収集を止めた環境でも、保存した値は出す（上の注記で、いつの値かを書く）
+  const plainItems = data && data.status !== 'not_recorded' ? data.items : []
+  // ライセンスは別の要求なので、今の値の要求が失敗しても、読めた行は出す
   const licenseItems = license.data?.items ?? []
 
   return (
@@ -96,36 +111,36 @@ export function EntityStateSection({
         {data && (
           <>
             {notice && <p className="entity-states__notice" role="note">{notice}</p>}
-            {recorded && (data.items.length > 0 || licenseItems.length > 0) && (
-              <div className="table-scroll">
-              <table className="table entity-states__table" aria-label="今の状態">
-                <tbody>
-                  {data.items.map((item) => (
-                    <tr key={`${item.key}/${item.element}`}>
-                      <th scope="row">{item.key_label}</th>
-                      <td>
-                        <StateValue item={item} timeZone={timeZone} nowMs={nowMs} />
-                        {item.carried_over && <span className="hint entity-states__carried">{carriedOverNote(item.verified_at, timeZone)}</span>}
-                      </td>
-                    </tr>
-                  ))}
-                  {licenseItems.map((item) => (
-                    <tr key={`license/${item.element}`}>
-                      <th scope="row">割り当てたライセンス</th>
-                      <td>
-                        <StateValue item={item} timeZone={timeZone} nowMs={nowMs} />
-                        {item.carried_over && <span className="hint entity-states__carried">{carriedOverNote(item.verified_at, timeZone)}</span>}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              </div>
-            )}
-            {recorded && data.items.length === 0 && licenseItems.length === 0 && <p className="hint">記録した状態はありません。</p>}
+            {data.status !== 'not_recorded' && plainItems.length === 0 && licenseItems.length === 0 && <p className="hint">記録した状態はありません。</p>}
           </>
         )}
       </ListState>
+      {(plainItems.length > 0 || licenseItems.length > 0) && (
+        <div className="table-scroll">
+          <table className="table entity-states__table" aria-label="今の状態">
+            <tbody>
+              {plainItems.map((item) => (
+                <tr key={`${item.key}/${item.element}`}>
+                  <th scope="row">{item.key_label}</th>
+                  <td>
+                    <StateValue item={item} timeZone={timeZone} nowMs={nowMs} />
+                    {item.carried_over && <span className="hint entity-states__carried">{carriedOverNote(item.verified_at, timeZone)}</span>}
+                  </td>
+                </tr>
+              ))}
+              {licenseItems.map((item) => (
+                <tr key={`license/${item.element}`}>
+                  <th scope="row">割り当てたライセンス</th>
+                  <td>
+                    <StateValue item={item} timeZone={timeZone} nowMs={nowMs} />
+                    {item.carried_over && <span className="hint entity-states__carried">{carriedOverNote(item.verified_at, timeZone)}</span>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
       {reads.assignedLicense
         ? license.list.status === 'error' && (
           <ListState list={license.list} noun="割り当てたライセンス" hasRows={false} timeZone={timeZone} retryLabel="ライセンスを再試行" empty="">{null}</ListState>
@@ -151,7 +166,8 @@ function ElementSummary({ title, elementKey, read, timeZone }: {
   read: Read<EntityStatesResponse>
   timeZone: string
 }) {
-  const items = read.data?.status === 'ok' ? read.data.items : []
+  // 収集を止めた環境でも、保存した要素は出す（未収集なら行は無い）
+  const items = read.data?.items ?? []
   const counts = new Map<string, number>()
   for (const item of items) {
     const label = healthOf(elementHealth(elementKey, item.value)).label
@@ -163,7 +179,7 @@ function ElementSummary({ title, elementKey, read, timeZone }: {
   return (
     <section className="entity-states__element" aria-label={title}>
       <ListState list={read.list} noun={title} hasRows={read.data !== null} timeZone={timeZone} retryLabel={`${title}を再試行`} empty="">
-        {read.data && read.data.status === 'ok' && (
+        {read.data && (
           items.length === 0
             ? <p className="hint">{`${title}の記録はありません。`}</p>
             : (
@@ -197,7 +213,13 @@ function ElementSummary({ title, elementKey, read, timeZone }: {
   )
 }
 
-/** 期間の状態の変化。記録の始まりより前の期間を「変化なし」と書かない。続き（200 件より後）は読まずに数だけ出す。 */
+/** 変化の一覧でそのまま出す件数（新しい順の先頭）。残りは折りたたむ。 */
+const INLINE_CHANGES = 20
+
+/**
+ * 期間の状態の変化。記録の始まりより前の期間を「変化なし」と書かない。新しい 20 件を出し、残りは折りたたむ。
+ * 続き（200 件より後）は読まずに数だけ出す。
+ */
 function ChangeList({ read, periodFrom, timeZone, nowMs }: {
   read: Read<EntityStateChangesResponse>
   periodFrom: string
@@ -207,12 +229,21 @@ function ChangeList({ read, periodFrom, timeZone, nowMs }: {
   const data = read.data
   const since = data?.recorded_since ?? null
   const startsLater = since !== null && parseApiUtcInstantMs(since) > parseApiUtcInstantMs(periodFrom)
+  const rows = (items: EntityStateChangesResponse['items']) => items.map((change) => (
+    <li key={change.id}>
+      <time dateTime={change.observed_at}>{formatIsoInTimeZone(change.observed_at, timeZone)}</time>
+      {'　'}{formatChange(change, timeZone, nowMs)}
+    </li>
+  ))
+  const older = data ? data.items.slice(INLINE_CHANGES) : []
   return (
     <section className="entity-states__changes" aria-label="期間の状態の変化">
       <h4 className="entity-states__subtitle">期間の状態の変化</h4>
       <ListState list={read.list} noun="状態の変化" hasRows={data !== null} timeZone={timeZone} retryLabel="状態の変化を再試行" empty="">
-        {data && data.status === 'ok' && since !== null && (
+        {data && data.status === 'not_recorded' && <p className="hint">{NOT_RECORDED_CHANGES_NOTE}</p>}
+        {data && data.status !== 'not_recorded' && since !== null && (
           <>
+            {data.status === 'disabled' && <p className="hint">{DISABLED_CHANGES_NOTE}</p>}
             {startsLater && (
               <p className="hint">{`状態の変化の記録は ${formatIsoInTimeZone(since, timeZone)} からです。それより前の変化は分かりません。`}</p>
             )}
@@ -222,14 +253,15 @@ function ChangeList({ read, periodFrom, timeZone, nowMs }: {
                 <>
                   <p className="hint">時刻は変化に気づいた観測の時刻です。実際の変化は、その前の観測との間に起きています。</p>
                   <ul className="entity-states__change-list" aria-label="期間の状態の変化">
-                    {data.items.map((change) => (
-                      <li key={change.id}>
-                        <time dateTime={change.observed_at}>{formatIsoInTimeZone(change.observed_at, timeZone)}</time>
-                        {'　'}{formatChange(change, timeZone, nowMs)}
-                      </li>
-                    ))}
-                    {data.total > data.items.length && <li className="hint">{`ほか ${data.total - data.items.length} 件（新しい ${data.items.length} 件だけを出しています）`}</li>}
+                    {rows(data.items.slice(0, INLINE_CHANGES))}
                   </ul>
+                  {older.length > 0 && (
+                    <details className="entity-states__older">
+                      <summary>{`古い変化 ${older.length} 件`}</summary>
+                      <ul className="entity-states__change-list">{rows(older)}</ul>
+                    </details>
+                  )}
+                  {data.total > data.items.length && <p className="hint">{`ほか ${data.total - data.items.length} 件（新しい ${data.items.length} 件だけを出しています）`}</p>}
                 </>
               )}
           </>

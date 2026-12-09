@@ -409,3 +409,15 @@
   font-size: var(--font-size-footnote);
   overflow-wrap: anywhere;
 }
+
+/* 21 件目からの古い変化（折りたたむ） */
+.entity-states__older {
+  margin-top: var(--spacing-2);
+}
+
+.entity-states__older summary {
+  cursor: pointer;
+  font-size: var(--font-size-footnote);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+}
