@@ -29,8 +29,9 @@ PR B の道具は、検証用の実機（vCenter 8.0.3、ホスト 1 台）で�
 | C | データストアと LUN の対応（表 `inventory_datastore_devices`）と NFS の接続先（`storage.nfs`）。既定で有効 | 完了（PR #627）。保持の索引は `valid_to`、0 件の持ち越しは `mapping_empty_held`。差は 2.3 の「実装での決定」 |
 | D | PDL の照会（時点を指定して、デバイスからデータストアと VM をたどる API） | 完了（PR #629）。API だけで、画面は F。差は 2.4 の「実装での決定」 |
 | G | 影響範囲マップへの LUN（2.7） | 実装済み。PR は未作成（応答は `groups` ではなく別の欄 `luns`、読むのは影響範囲の API のルート。差は 2.7 の「実装での決定」） |
-| E2 | LUN とパスの light と full、変化の行の仕組み（2.5）。設定 `storage_paths_enabled` は既定で無効 | 未着手。E1 の後 |
-| E3 | ばたつきと上限（2.5） | 未着手。E2 の後 |
+| E2a | LUN とパスの full だけ（`storage.path`・`storage.lun`、案 C）、収集の状態の `paths_*`、設定 `storage_paths_enabled`（既定で無効）。light の間隔で動き、時期の来たホストだけを full で読む | 実装済み。PR は未作成（差は 2.5 の末尾の「実装での決定（PR E2a）」） |
+| E2b | light の読み取り（`config.multipathState`）、名前と状態の変化・PDL・APD のイベントによる full | 未着手。E2a の後 |
+| E3 | ばたつきと上限（2.5） | 未着手。E2b の後 |
 | F1a | 届かないマウントを要注意のホストの理由に足す、設定の画面にマウントと対応の記録の状態、マウントの照会の API（`/storage/mounts`）、タイムラインの区画「マウントの変化」 | 実装済み。PR は未作成（差は 2.6 の「実装での決定（PR F1a）」） |
 | F1b | PDL の照会（D）の画面 | 未着手。Issue #573 の PR の後 |
 | F2 | LUN とパスの変化を F1a の区画に足す、`paths_first_success_at` より前の期間、要約の行とばたつきの行、`storage_paths_enabled` が無効のときの見え方、利用者ガイド | 未着手。E2 の後 |
@@ -384,6 +385,19 @@ LUN ごとに、要素（element）を次のように決める。要素は、**�
 **スレッドと停止、模擬のモード:** 2.3 と同じである。ジョブ専用の読み取りの枠とロックを持ち、停止の待ちの合計を増やさない。`settings.mock_mode` では、模擬のホストに、共有の LUN 2 つ（パス 2 本ずつ）とローカルの LUN 1 つを返す。
 
 **保持:** 変化の行の保持期間は、Issue #564 の計画の、キーの種類ごとの保持期間に従う（8 章の 11）。今の値は時刻では消さず、対象や要素が見えなくなったときと CASCADE で消す。
+
+**実装での決定（PR E2a）:** E2 を、full だけの E2a と、light を足す E2b に分けた（調整役の決定）。E2a で決めたこと・計画と違うことは次のとおり。
+
+- **保存の形は案 C（S1）。** キーは `storage.path`（値 `{"state", "lun", "adapter"}`、`hash_fields=("state",)`、`refresh_value=True`）と `storage.lun`（値 `{"lun_type", "operational", "policy", "path_count"}`、値の全体で比べる）。規則は `collectors/storage_path_values.py` の `STORAGE_PATH_RULES` の 1 か所に置く。どちらも `removal_summary_over=20`（rescan などで 1 回に 20 件を超えて消えたら要約の行 1 件）。S1 は利用者の確認待ち。
+- **間隔。** ジョブは light の間隔（`storage_paths_interval_seconds`、既定 300 秒）で動き、毎回ホストの一覧（`name`・接続の状態・メンテナンスモード）を読む。full は、初めてのホストと、最後の full から `storage_paths_full_interval_seconds`（既定 3600 秒）を過ぎたホストだけを 1 台ずつ読む。E2b までは、変化の記録の細かさは full の間隔である。
+- **保存の範囲（`apply_entity_states` の引数 `moids`）。** 計画では保存の関数を変えないとしていたが、このジョブは毎回一部のホストしか読まないため、保存の関数に範囲の引数を足した。範囲を渡すと、範囲の外の行と変化の行には触れず、範囲の中で観測に無い要素は `removed` になり、範囲の中で観測に無い対象の行は変化の行なしで消える。引数を渡さない既存の呼び出しの挙動は変わらない（テストで固定）。範囲を渡したときの今の値の読み込みは 500 件ずつ。
+- **消えたホストの行は、このジョブが消す。** 毎回のホストの一覧に無いのに `storage.path`・`storage.lun` の行が残るホストを範囲に足し、変化の行なしで消す（600 秒の同期のほかの状態と同じく「消すだけ」）。ホストが 0 台の応答で行が残っていれば、失敗（`EntityStateReadMissing`）にして消さない。
+- **読めないホスト。** 接続していない・メンテナンスモードのホストは読まず、値をそのまま残し、`paths_full_read_at` から外す（戻ったらすぐに読み直す）。`config.storageDevice` が missingSet のホスト（`missing`）と、LUN が 0 件のホスト（`empty`）は、値を持ち越し（範囲に入れない）、`paths_full_read_at` を進めず、次の回に読み直す。台数は警告に残す。
+- **失敗したホストの後回し。** 失敗したホストを、プロセスの中の表に 1 時間だけ覚え、次の回は同じ組（初めてのホスト・期限を過ぎたホスト）の中で後ろに回す。計画の「残りの時間の 1/4」の取り分は作っていない。
+- **時間の上限。** 読み取りの上限は `min(INVENTORY_SYNC_TIMEOUT_SECONDS, storage_paths_interval_seconds)`。新しいホストの full は、上限の `min(60 秒, 上限の半分)` 前までにだけ始める（1 台の要求は途中で止められないため）。読めたホストの分は保存し、残りは次の回に回す（警告に台数）。1 台も読めずに連続の失敗で打ち切ったときだけ失敗にする。
+- **作らなかったもの。** light・PDL と APD のイベントによる full（E2b）、ばたつきと上限・`paths_flap_state`（E3）、`paths_unmapped` と要約 1・2（案 C では要らない）。値の大きさの上限は既存の要素の上限（512 文字を超えるパスの名前はハッシュ）に任せた。
+- **足したもの。** 収集の状態の `paths_object_count`（保存後の `storage.path` の行の数。その vCenter の全ホストの分）。警告の文言はパスの本数で「ストレージのパスの状態が、比べた N 本のパスのうち M 本で変わりました。」（LUN も同じ形）。
+- **漏れの守り。** `tests/test_storage_nfs_not_exported.py` に `storage.path`・`storage.lun` と規則の名前を足した。パスの名前（IQN・WWN・アドレスを含む）は LLM・調査資料の出力・通知に渡さない。ログは件数だけ。
 
 ### 2.6 変化の見せ方（PR F）
 
@@ -750,7 +764,7 @@ uv run python scripts/probe_storage_paths.py <vCenter 名> [--once] [--show-ids]
 
 | 論点 | 選択肢 | 推す案 |
 |---|---|---|
-| S1. `storage.lun` の保存の形 | 案 A 保存の関数を広げる ／ 案 B 変化の行を E が自分で書く ／ 案 C キーを分ける（2.5） | 案 C。複数のパスの環境で light と full の名前の集合が一致しないなら、light では `storage.path` も持ち越す |
+| S1. `storage.lun` の保存の形 | 案 A 保存の関数を広げる ／ 案 B 変化の行を E が自分で書く ／ 案 C キーを分ける（2.5） | 案 C。複数のパスの環境で light と full の名前の集合が一致しないなら、light では `storage.path` も持ち越す。**案 C で実装（PR E2a）。利用者の確認待ち** |
 
 ## 9. 範囲外（後続）
 

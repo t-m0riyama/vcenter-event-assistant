@@ -651,7 +651,8 @@ async def test_sensor_keys_have_labels_and_can_be_filtered_by_key(state_client, 
         ("データストアの全体の状態", {"status": "red"})
     ]
 
-    for key in ("unknown.key", "", "x" * 65, "storage.lun"):
+    # storage.path・storage.lun（Issue #562 の PR E2a）は、画面の PR F2 まで返さない。
+    for key in ("unknown.key", "", "x" * 65, "storage.lun", "storage.path"):
         assert (await get_states(state_client, vc, "h1", key=key)).status_code == 422, key
 
 
