@@ -4,7 +4,7 @@ import { patternGroupScopeLabel } from './clueSummary'
 type PatternSource = { title: string; entity_name?: string | null; entity_moid?: string | null; first_utc?: string | null }
 
 type ClueTimelineSource = {
-  first_signal?: { title: string; entity_name?: string | null; timestamp_utc?: string | null; entity_match?: 'primary' | 'related' | null } | null
+  first_signal?: { title: string; entity_name?: string | null; timestamp_utc?: string | null; entity_match?: 'primary' | 'related' | 'member' | null } | null
   detected_patterns?: readonly PatternSource[]
   /** まとまりを 1 行とした一覧（Issue #573）。あればこちらで並べる。null・省略は古い結果。 */
   detected_pattern_rows?: readonly (

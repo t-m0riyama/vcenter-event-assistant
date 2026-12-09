@@ -338,6 +338,16 @@ class AppLogSettingsMixin(BaseModel):
             "問い合わせの時間はこの数に比例するので、上げると省かれにくくなる代わりに、応答が遅くなり得る。"
         ),
     )
+    alarm_clues_member_event_limit: int = Field(
+        default=2_000,
+        ge=1,
+        le=100_000,
+        description=(
+            "アラームの手掛かりで、クラスタ・データセンターに付いたアラームの配下の対象のイベントを読む件数の上限"
+            "（``ALARM_CLUES_MEMBER_EVENT_LIMIT``）。超えたら、スコアの高い順・同じなら時刻の早い順に残し、応答の"
+            "member_events_truncated を真にする。アラームの対象そのもののイベントには当てない（Issue #573 の PR E）。"
+        ),
+    )
     uvicorn_host: str = Field(default="0.0.0.0", description="Uvicorn bind host (UVICORN_HOST)")
     uvicorn_port: int = Field(default=8000, ge=1, le=65535, description="Uvicorn bind port (UVICORN_PORT)")
     uvicorn_graceful_shutdown_seconds: int = Field(

@@ -142,6 +142,20 @@ export function needsPatternEventTypes(
     && patternRowsInScope(pattern, items).some((row) => !ids.has(row.id) && row.count > 1 && Boolean(row.ref.event_type))
 }
 
+/** 配下の最初の兆候・配下だけの新しい種別・アラームの対象ではない構成変更。一覧の絞り込みの外にある。 */
+function outsideAlarmTarget(clue: TimelineClue, alarm: AlarmScope): boolean {
+  switch (clue.kind) {
+    case 'signal':
+      return clue.data.entity_match === 'member'
+    case 'newEvent':
+      return clue.data.member_count != null && clue.data.member_count > 0 && clue.data.member_count === clue.data.count
+    case 'change':
+      return Boolean(alarm.entity_moid && clue.data.entity_moid) && clue.data.entity_moid !== alarm.entity_moid
+    default:
+      return false
+  }
+}
+
 export function clueRows(
   clue: TimelineClue,
   listing: Listing,
@@ -237,6 +251,8 @@ export function clueRows(
       break
   }
 
+  // アラームを選んでいるとき、一覧はアラームの対象で絞るので、配下の項目に行が無いのは上限のせいではない（Issue #573 の PR E）。
+  if (alarm && outsideAlarmTarget(clue, alarm)) limited = false
   // ID が欠けているだけでは、まとめた行に含まれていることがある。
   // まとまりは、メンバーのどれかの行が上限で欠けていれば、ほかのメンバーの行が見つかっていても欠けている。
   return { primary, related, missingAtLimit: limited && (kind === 'patternGroup' || primary.length === 0) }
