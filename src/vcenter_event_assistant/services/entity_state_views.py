@@ -7,7 +7,8 @@
 - 変化の期間は幅（``changed_after < to`` かつ ``observed_at > from``）で重なりを見る。
   再起動の行の ``occurred_at``（ホストの時計）では絞らない（計画書 3.6）。
 - 返すのは、VM とホストのジョブのキー（``ENTITY_STATE_RULES``）だけ。同じ表に書くほかの
-  ジョブ（Issue #562 の ``storage.lun`` など）の行は、別の収集の状態を持つので混ぜない。
+  ジョブ（Issue #562 の ``storage.mount`` など）の行は、別の収集の状態を持つので混ぜない。
+  ``storage.mount`` は key で指定したときだけ返し、収集の状態は ``mount_*`` の列から作る。
 - 持ち越しは ``verified_at < state_last_started_at`` で判定する（計画書 6 章）。状態の読み取りを
   無効にしていた間はどちらも止まるので、``status = disabled`` と最後の成功の時刻を必ず返す。
 """
@@ -50,10 +51,15 @@ from vcenter_event_assistant.db.models import (
     InventoryEntityState,
     InventoryEntityStateChange,
     InventoryObject,
+    InventoryStorageSyncState,
     InventorySyncState,
     VCenter,
 )
 from vcenter_event_assistant.services.entity_state import ENTITY_STATE_RULES
+from vcenter_event_assistant.services.storage_mounts import (
+    STORAGE_MOUNT_RULES,
+    storage_mount_enabled,
+)
 from vcenter_event_assistant.settings import Settings
 
 PAGE_SIZE = 200
@@ -79,8 +85,13 @@ KEY_LABELS = {
     "vcenter.licenses": "ライセンスの取得結果",
     "vcenter.certificate": "vCenter の証明書",
     "datastore.overall_status": "データストアの全体の状態",
+    # ホストごとのマウントの状態（Issue #562 の PR E1）。
+    "storage.mount": "データストアのマウント",
 }
 _KEYS = tuple(ENTITY_STATE_RULES)
+# key で指定したときだけ返す、ほかのジョブのキー（自分の収集の状態を持つ。Issue #562）。
+_STORAGE_KEYS = tuple(STORAGE_MOUNT_RULES)
+_ORDER = {key: index for index, key in enumerate((*_KEYS, *_STORAGE_KEYS))}
 # key を渡さないときに返すキー（要素の無いキー）。センサーの要素はホストごとに数百あるため、
 # key で指定したときだけ返す（Issue #561 のレビュー）。
 _PLAIN_KEYS = tuple(key for key, rule in ENTITY_STATE_RULES.items() if not rule.elements)
@@ -159,23 +170,45 @@ def _utc(value: datetime | None) -> datetime | None:
     return as_utc(value) if value is not None else None
 
 
-async def _recording(session: AsyncSession, settings: Settings, vcenter_id: UUID) -> _Recording | None:
-    """vCenter が無ければ None。状態の収集の記録から ``status`` と時刻を作る。"""
-    state = InventorySyncState
+async def _recording(
+    session: AsyncSession, settings: Settings, vcenter_id: UUID, key: str | None = None
+) -> _Recording | None:
+    """vCenter が無ければ None。収集の記録から ``status`` と時刻を作る。
+
+    ``storage.mount`` はマウントのジョブの記録（``inventory_storage_sync_states`` の ``mount_*``）、
+    ほかのキーは VM とホストのジョブの記録（``state_*``）を使う。
+    """
+    if key in STORAGE_MOUNT_RULES:
+        mount = InventoryStorageSyncState
+        columns: tuple[Any, ...] = (
+            mount.mount_first_success_at,
+            mount.mount_last_started_at,
+            mount.mount_last_success_at,
+            mount.mount_last_failure_at,
+            mount.mount_last_error,
+            mount.mount_last_warning,
+            mount.mount_last_warning_at,
+        )
+        table: Any = mount
+        job_enabled = storage_mount_enabled(settings)
+    else:
+        state = InventorySyncState
+        columns = (
+            state.state_first_success_at,
+            state.state_last_started_at,
+            state.state_last_success_at,
+            state.state_last_failure_at,
+            state.state_last_error,
+            state.state_last_warning,
+            state.state_last_warning_at,
+        )
+        table = state
+        job_enabled = inventory_state_enabled(settings)
     row = (
         await session.execute(
-            select(
-                VCenter.is_enabled,
-                state.state_first_success_at,
-                state.state_last_started_at,
-                state.state_last_success_at,
-                state.state_last_failure_at,
-                state.state_last_error,
-                state.state_last_warning,
-                state.state_last_warning_at,
-            )
+            select(VCenter.is_enabled, *columns)
             .select_from(VCenter)
-            .outerjoin(state, state.vcenter_id == VCenter.id)
+            .outerjoin(table, table.vcenter_id == VCenter.id)
             .where(VCenter.id == vcenter_id)
         )
     ).one_or_none()
@@ -184,7 +217,7 @@ async def _recording(session: AsyncSession, settings: Settings, vcenter_id: UUID
     enabled, first, started, success, failure, error, warning, warning_at = row
     status = "ok" if first is not None else "not_recorded"
     # 接続を無効にした vCenter は収集されない。値が止まっていることを、設定での無効と同じ語で伝える。
-    if not inventory_state_enabled(settings) or not enabled:
+    if not job_enabled or not enabled:
         status = "disabled"
     return _Recording(
         status=status,
@@ -210,7 +243,7 @@ async def _target(session: AsyncSession, vcenter_id: UUID, moid: str) -> Invento
         .where(
             InventoryEntityState.vcenter_id == vcenter_id,
             InventoryEntityState.moid == moid,
-            InventoryEntityState.key.in_(_KEYS),
+            InventoryEntityState.key.in_(tuple(_ORDER)),
         )
         # 持ち越したキーの行には古い名前が残るので、最後に確かめた行の名前を使う。
         .order_by(InventoryEntityState.verified_at.desc(), InventoryEntityState.key, InventoryEntityState.element)
@@ -221,7 +254,7 @@ async def _target(session: AsyncSession, vcenter_id: UUID, moid: str) -> Invento
     change = InventoryEntityStateChange
     latest = await session.scalar(
         select(change)
-        .where(change.vcenter_id == vcenter_id, change.moid == moid, change.key.in_(_KEYS))
+        .where(change.vcenter_id == vcenter_id, change.moid == moid, change.key.in_(tuple(_ORDER)))
         .order_by(change.observed_at.desc(), change.id.desc())
         .limit(1)
     )
@@ -246,7 +279,7 @@ async def get_entity_states(
     要素の数はキーごとに上限（collectors/entity_state.py の MAX_ELEMENTS_PER_KEY）があるため、
     ページには分けない。
     """
-    recording = await _recording(session, settings, vcenter_id)
+    recording = await _recording(session, settings, vcenter_id, key)
     if recording is None:
         return None
     rows = (
@@ -259,7 +292,7 @@ async def get_entity_states(
         )
     ).all()
     # 規則の順（電源・Tools・ハートビート・スナップショット、ホストは起動時刻から）に並べる。
-    order = {key: index for index, key in enumerate(_KEYS)}
+    order = _ORDER
     items = [
         EntityStateItem(
             key=row.key,
@@ -296,7 +329,7 @@ async def get_entity_state_changes(
     key: str | None = None,
 ) -> EntityStateChangesResponse | None:
     """対象の状態の変化を返す。key を渡すとそのキーの変化だけ（Issue #561 のレビュー）。"""
-    recording = await _recording(session, settings, vcenter_id)
+    recording = await _recording(session, settings, vcenter_id, key)
     if recording is None:
         return None
     position = decode_cursor(cursor, (str, int)) if cursor is not None else None

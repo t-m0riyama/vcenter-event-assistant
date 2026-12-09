@@ -49,6 +49,7 @@ from vcenter_event_assistant.collectors.storage_paths import (
     lun_value,
     nfs_server_key,
     read_luns,
+    read_mounts,
 )
 from vcenter_event_assistant.device_ids import DEVICE_ID_PATTERN
 from vcenter_event_assistant.settings import get_settings
@@ -225,29 +226,21 @@ def _info_kind(row: PropertyRow) -> str:
 
 
 def _mounts(row: PropertyRow) -> list[Mount]:
-    mounts: list[Mount] = []
-    for item in row.get("host") or ():
-        info = getattr(item, "mountInfo", None)
-        host = getattr(getattr(item, "key", None), "_moId", None)
-        connections = getattr(info, "numTcpConnections", None)
-        mounts.append(
-            Mount(
-                host=str(host or ""),
-                mounted=_flag(getattr(info, "mounted", None)),
-                accessible=_flag(getattr(info, "accessible", None)),
-                inaccessible_reason=_label(
-                    getattr(info, "inaccessibleReason", None), _KNOWN["inaccessible"]
-                ),
-                access_mode=_label(getattr(info, "accessMode", None), _KNOWN["access_mode"]),
-                mount_failed_reason=_label(
-                    getattr(info, "mountFailedReason", None), _KNOWN["mount_failed"]
-                ),
-                vmknic_name="present" if getattr(info, "vmknicName", None) else "absent",
-                vmknic_active=_flag(getattr(info, "vmknicActive", None)),
-                tcp_connections=connections if isinstance(connections, int) else None,
-            )
+    # 読み方は本体の storage.mount（PR E1）と共有する（collectors/storage_paths.py の read_mounts）。
+    return [
+        Mount(
+            host=m.host,
+            mounted=_flag(m.mounted),
+            accessible=_flag(m.accessible),
+            inaccessible_reason=_label(m.inaccessible_reason, _KNOWN["inaccessible"]),
+            access_mode=_label(m.access_mode, _KNOWN["access_mode"]),
+            mount_failed_reason=_label(m.mount_failed_reason, _KNOWN["mount_failed"]),
+            vmknic_name="present" if m.vmknic_name else "absent",
+            vmknic_active=_flag(m.vmknic_active),
+            tcp_connections=m.tcp_connections,
         )
-    return mounts
+        for m in read_mounts(row.get("host"))
+    ]
 
 
 def datastore_state(row: PropertyRow, read: set[str]) -> DatastoreState:

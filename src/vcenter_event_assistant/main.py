@@ -75,6 +75,10 @@ from vcenter_event_assistant.services.inventory import (
     shutdown_inventory_reads,
     start_inventory_reads,
 )
+from vcenter_event_assistant.services.storage_mounts import (
+    shutdown_storage_mount_reads,
+    start_storage_mount_reads,
+)
 from vcenter_event_assistant.settings import get_settings
 from vcenter_event_assistant.settings_binding import bind_settings
 from vcenter_event_assistant.process_hardening import harden_process, warn_if_parent_keeps_secrets
@@ -196,6 +200,7 @@ async def lifespan(app: FastAPI):
     await run_screenshot_e2e_seed_if_enabled()
     await run_mock_mode_seed_if_enabled()
     start_inventory_reads()
+    start_storage_mount_reads()
     try:
         # 起動中に停止の合図を受けて検出を打ち切ったときは、すぐ走るジョブを始めない。
         if settings.scheduler_enabled and not discoveries_aborted():
@@ -216,6 +221,8 @@ async def lifespan(app: FastAPI):
                 logger.error("shutdown step failed", exc_info=result)
         # 実行中の inventory_sync を待ち終えてから、読み取りの受付を閉じる。
         shutdown_inventory_reads()
+        # マウントの状態のジョブ（Issue #562 の PR E1）も同じ時点で閉じる。待ち時間は足さない。
+        shutdown_storage_mount_reads()
         alarm_poller = getattr(app.state, "alarm_poller", None)
         if alarm_poller is not None:
             await alarm_poller.shutdown()
