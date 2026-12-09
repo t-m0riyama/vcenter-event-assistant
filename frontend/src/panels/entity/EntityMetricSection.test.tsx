@@ -199,6 +199,33 @@ it('remembers a metric outside the aggregation and does not read its band again'
   expect(calls('/api/metrics/baseline').map((p) => query(p).metric_key)).not.toContain('host.cpu.usage_pct')
 })
 
+it('remembers a metric outside the aggregation only for the target and range it read, and still reads the band of another target', async () => {
+  // host-10 には外す前の帯が残っていない（覚える）。host-11 には残っている
+  route({ baseline: (key) => key === 'host.cpu.usage_pct' ? { enabled: true, weeks: 4, points: [], aggregated: false } : BAND })
+  const first = renderSection()
+  await within(await findChart('CPU 使用率（%）')).findByText('この指標は、平常の帯を集計していません。')
+  first.unmount()
+  vi.mocked(apiGet).mockClear()
+  route({ baseline: (key) => key === 'host.cpu.usage_pct' ? { ...BAND, aggregated: false } : BAND })
+  renderSection({ moid: 'host-11' })
+  const cpu = await findChart('CPU 使用率（%）')
+  expect(await within(cpu).findByText('この指標は、平常の帯を集計していません。灰色の帯は集計の対象から外す前の範囲で、更新されません。')).toBeInTheDocument()
+  expect(calls('/api/metrics/baseline').filter((p) => query(p).metric_key === 'host.cpu.usage_pct')).toHaveLength(1)
+})
+
+it('reads the band again when the range changes, but not when the panel only advances the period', async () => {
+  route({ baseline: (key) => key === 'host.cpu.usage_pct' ? { enabled: true, weeks: 4, points: [], aggregated: false } : BAND })
+  const view = renderSection()
+  await within(await findChart('CPU 使用率（%）')).findByText('この指標は、平常の帯を集計していません。')
+  const cpuBands = () => calls('/api/metrics/baseline').filter((p) => query(p).metric_key === 'host.cpu.usage_pct')
+  expect(cpuBands()).toHaveLength(1)
+  view.update({ period: { from: '2026-12-09T00:05:00.000Z', to: '2026-12-09T06:05:00.000Z' }, refreshRevision: 1 })
+  await waitFor(() => expect(calls('/api/metrics/baseline').filter((p) => query(p).from === '2026-12-09T00:05:00.000Z')).toHaveLength(3))
+  expect(cpuBands()).toHaveLength(1)
+  view.update({ range: '24h', period: { from: '2026-12-08T06:05:00.000Z', to: '2026-12-09T06:05:00.000Z' }, refreshRevision: 2 })
+  await waitFor(() => expect(cpuBands()).toHaveLength(2))
+})
+
 it('keeps showing an old band of a metric outside the aggregation on every read, saying it is no longer updated', async () => {
   const STALE_BAND_NOTE = 'この指標は、平常の帯を集計していません。灰色の帯は集計の対象から外す前の範囲で、更新されません。'
   route({ baseline: (key) => key === 'host.cpu.usage_pct' ? { ...BAND, aggregated: false } : BAND })
