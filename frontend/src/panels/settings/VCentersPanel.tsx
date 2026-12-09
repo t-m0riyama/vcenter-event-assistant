@@ -620,6 +620,16 @@ export function VCentersPanel({ onError, active = true }: { onError: (e: string 
                           timeZone={timeZone}
                         />
                       )}
+                      {inventory && inventory !== 'error' &&
+                        (inventory.mount_enabled !== undefined || inventory.mapping_enabled !== undefined) && (
+                        <StorageRecordStatus
+                          status={inventoryById.get(v.id)}
+                          mountEnabled={inventory.mount_enabled}
+                          mappingEnabled={inventory.mapping_enabled}
+                          connectionEnabled={v.is_enabled}
+                          timeZone={timeZone}
+                        />
+                      )}
                     </td>
                   )}
                   <td className="actions">
@@ -785,7 +795,90 @@ function StateReadStatus({ status, collectionEnabled, connectionEnabled, timeZon
   )
 }
 
-/** 関係の収集の下に並べる読み取り（構成・状態）の最後の成功・失敗・警告。 */
+const storageJobs = { mount: 'マウント', mapping: 'LUN の対応' } as const
+
+/**
+ * ホストごとのマウントの記録と、データストアと LUN の対応の記録（Issue #562）を 1 つの欄にまとめる。
+ * 普段は 1 行ずつ（最後の成功と件数）にし、失敗・警告があるときだけその行に詳細を折りたたんで添える
+ * （一覧の行を高くしない）。件数はマウントの組（ホストとデータストア）と、開いている対応の数。
+ */
+function StorageRecordStatus({ status, mountEnabled, mappingEnabled, connectionEnabled, timeZone }: {
+  status?: InventoryVCenterStatus
+  mountEnabled: boolean | undefined
+  mappingEnabled: boolean | undefined
+  connectionEnabled: boolean
+  timeZone: string
+}) {
+  const label = 'ストレージの記録'
+  const jobs = (['mount', 'mapping'] as const).filter((job) => (job === 'mount' ? mountEnabled : mappingEnabled) !== undefined)
+  const connected = status?.is_enabled ?? connectionEnabled
+  const collecting = (job: keyof typeof storageJobs) => (job === 'mount' ? mountEnabled : mappingEnabled) === true
+  const allOff = !connected || jobs.every((job) => !collecting(job))
+  return (
+    <div className="vcenter-inventory-status vcenter-storage-status" role="group" aria-label={label}>
+      <strong>{label}</strong>
+      {allOff ? (
+        <div>
+          無効（{!connected ? '接続' : 'スケジューラ、関係の収集、またはストレージの記録の設定'}が無効のため収集しません）
+        </div>
+      ) : (
+        <ul className="vcenter-storage-status__lines">
+          {jobs.map((job) => (
+            <li key={job}>
+              {collecting(job)
+                ? <StorageJobLine job={job} status={status} timeZone={timeZone} />
+                : `${storageJobs[job]}: 無効`}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+function StorageJobLine({ job, status, timeZone }: {
+  job: keyof typeof storageJobs
+  status?: InventoryVCenterStatus
+  timeZone: string
+}) {
+  const name = storageJobs[job]
+  const success = status?.[`${job}_last_success_at`] ?? null
+  const failure = status?.[`${job}_last_failure_at`] ?? null
+  const error = status?.[`${job}_last_error`] ?? null
+  const warning = status?.[`${job}_last_warning`] ?? null
+  const warningAt = status?.[`${job}_last_warning_at`] ?? null
+  const count = status?.[`${job}_object_count`]
+  const failureState = getCollectionFailureState(success, failure)
+  const showTime = (at: string) => <time dateTime={at}>{formatIsoInTimeZone(at, timeZone)}</time>
+  const summary = success
+    ? <>最後の成功 {showTime(success)}{count != null && `・${count} 件`}</>
+    : '未収集'
+  const hasWarning = Boolean(warningAt || warning)
+  const hasFailure = failureState !== 'unknown' || Boolean(error)
+  if (!hasWarning && !hasFailure) return <>{name}: {summary}</>
+  return (
+    <details>
+      <summary>
+        {name}:{' '}
+        {failureState === 'current' ? <CurrentCollectionFailure /> : hasFailure ? '過去の失敗あり' : '警告あり'}{' '}
+        {summary}
+      </summary>
+      <CollectionFailure
+        state={failureState}
+        targetName={`${status?.vcenter_name ?? ''} の${name}の記録`}
+        lastSuccessAt={success}
+        lastFailureAt={failure}
+        error={error}
+        timeZone={timeZone}
+        showFailureTime={hasFailure}
+        hideCurrentLabel
+      />
+      {hasWarning && <div>警告 {warningAt ? showTime(warningAt) : '—'}{warning && <div>{warning}</div>}</div>}
+    </details>
+  )
+}
+
+/** 関係の収集の下に並べる読み取り（構成・状態・マウント・対応）の最後の成功・失敗・警告。 */
 function ReadStatus({
   label, className, flagsLabel, status, record, collectionEnabled, connectionEnabled, timeZone, extra,
 }: {

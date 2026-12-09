@@ -2556,6 +2556,15 @@
   text-align: start;
 }
 
+/* LUN は絞り込みのボタンにしない（Issue #562 の PR G）。デバイス ID は長いので等幅で折り返す。 */
+.timeline-impact__lun {
+  font-size: var(--font-size-footnote);
+}
+
+.timeline-impact__device {
+  font-family: var(--font-family-mono);
+}
+
 .timeline-impact__changes {
   margin-top: var(--spacing-3);
 }

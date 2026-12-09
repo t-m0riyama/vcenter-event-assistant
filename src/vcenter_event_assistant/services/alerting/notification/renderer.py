@@ -49,6 +49,9 @@ class NotificationRenderer:
         level = getattr(rule, "alert_level", None) or merged.get("alert_level") or "warning"
         merged.setdefault("alert_level", level)
         merged.setdefault("alert_level_label", alert_level_label_ja(str(merged["alert_level"])))
+        # 組み込みのテンプレートの件名と Resource: に出す対象。共通の対象の鍵（Issue #573 の PR F）では
+        # 「クラスタ cl01」のような表記を呼び出し側が渡す。渡さなければ今までどおり context_key。
+        merged.setdefault("resource_label", merged.get("context_key"))
         
         if state.state == "firing":
             custom_path = settings.alert_template_firing_path

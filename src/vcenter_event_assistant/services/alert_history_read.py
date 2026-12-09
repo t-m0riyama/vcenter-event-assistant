@@ -13,15 +13,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vcenter_event_assistant.db.models import AlertHistory
 from vcenter_event_assistant.services.alerting.alert_entity_resolution import (
     EventPatternEntityKey,
+    EventPatternScopeKey,
     MetricProbe,
     ResolvedEntity,
     collect_metric_probes,
     metric_name_lookback,
     metric_probe,
     resolve_event_pattern_entities,
+    resolve_event_pattern_scope_labels,
     resolve_metric_entities_at,
 )
-from vcenter_event_assistant.services.alerting.alert_eval_common import parse_event_pattern_context_key
+from vcenter_event_assistant.services.alerting.alert_eval_common import (
+    EventPatternScopeKind,
+    is_reserved_moid,
+    parse_event_pattern_context_key,
+    parse_event_pattern_scope,
+)
 
 
 @dataclass(frozen=True)
@@ -29,6 +36,11 @@ class AlertHistoryTarget:
     vcenter_id: uuid.UUID | None
     entity_moid: str | None
     entity_name: str | None
+    # 共通の対象の鍵（``@cluster/…``・``@device/…``。Issue #573 の PR F）のときだけ入る。そのとき
+    # ``entity_moid``・``entity_name`` は None（リンクを対象で絞らない。ホストのパターンは 0 件になるため）。
+    scope_kind: EventPatternScopeKind | None = None
+    scope_value: str | None = None
+    scope_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -63,6 +75,7 @@ def _target(
     source: AlertTargetSource,
     entities: Mapping[MetricProbe, ResolvedEntity],
     pattern_entities: Mapping[EventPatternEntityKey, ResolvedEntity],
+    scope_labels: Mapping[EventPatternScopeKey, str],
 ) -> AlertHistoryTarget:
     vcenter_id: uuid.UUID | None = None
     entity_moid: str | None = None
@@ -76,7 +89,15 @@ def _target(
     elif source.rule_type == "event_pattern":
         parsed = parse_event_pattern_context_key(source.context_key)
         if parsed is not None:
-            vcenter_id, entity_moid, _ = parsed
+            vcenter_id, moid, _ = parsed
+            if is_reserved_moid(moid):
+                scope = parse_event_pattern_scope(moid)
+                if scope is not None:
+                    return AlertHistoryTarget(
+                        vcenter_id, None, None, scope.kind, scope.value, scope_labels.get((vcenter_id, scope)),
+                    )
+                return AlertHistoryTarget(vcenter_id, None, None)
+            entity_moid = moid
             hit = pattern_entities.get((vcenter_id, entity_moid))
             entity_name = hit.name if hit is not None else None
     return AlertHistoryTarget(vcenter_id, entity_moid, entity_name)
@@ -87,10 +108,10 @@ async def resolve_alert_targets(
 ) -> list[AlertHistoryTarget]:
     """アラートごとの対象（vCenter・moid・名前）を、渡した順に返す。"""
     entities = await _resolve_metric_entities(session, sources, perf_sample_interval_seconds)
-    pattern_entities = await resolve_event_pattern_entities(
-        session, (source.context_key for source in sources if source.rule_type == "event_pattern"),
-    )
-    return [_target(source, entities, pattern_entities) for source in sources]
+    pattern_keys = [source.context_key for source in sources if source.rule_type == "event_pattern"]
+    pattern_entities = await resolve_event_pattern_entities(session, pattern_keys)
+    scope_labels = await resolve_event_pattern_scope_labels(session, pattern_keys)
+    return [_target(source, entities, pattern_entities, scope_labels) for source in sources]
 
 
 async def resolve_alert_history_targets(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -100,6 +101,11 @@ class DashboardFiringAlertRow(BaseModel):
     vcenter_name: str | None
     entity_moid: str | None
     entity_name: str | None
+    # 共通の対象の鍵（Issue #573 の PR F の ``grouping: "shared"``）のときだけ入る。そのとき entity_moid・entity_name は
+    # null。scope_kind は cluster / device、scope_value はクラスタの moid かデバイス ID、scope_name は表示名。
+    scope_kind: Literal["cluster", "device"] | None = None
+    scope_value: str | None = None
+    scope_name: str | None = None
 
     @field_validator("fired_at", mode="before")
     @classmethod
@@ -113,8 +119,29 @@ class DashboardFiringAlerts(BaseModel):
     items: list[DashboardFiringAlertRow] = Field(description="重大度の高い順、同じ重大度では新しい順の先頭 3 件")
 
 
+class DashboardDetectedPatternGroupSummary(BaseModel):
+    """行がまとまり（Issue #573）のときの要約。2 台以上のホストの同じパターンの検知を、共通の対象でまとめたもの。"""
+
+    scope_kind: Literal["cluster", "device"]
+    scope_moid: str | None = Field(default=None, description="クラスタの moid（scope_kind が cluster のとき）")
+    scope_name: str | None = Field(default=None, description="クラスタの名前（scope_kind が cluster のとき）")
+    device_id: str | None = Field(default=None, description="デバイス ID（scope_kind が device のとき）")
+    host_count: int = Field(ge=2, description="相異なるホストの数")
+    first_utc: datetime = Field(description="メンバーの最初の時刻の最小")
+    last_utc: datetime = Field(description="メンバーの最後の時刻の最大")
+    event_count: int = Field(description="メンバーのイベントの件数の合計")
+
+    @field_validator("first_utc", "last_utc", mode="before")
+    @classmethod
+    def times_to_utc(cls, v: object) -> datetime:
+        return _normalize_to_utc(v)
+
+
 class DashboardDetectedPatternRow(BaseModel):
-    """直近 24 時間に検知した障害パターン 1 件。"""
+    """直近 24 時間に検知した障害パターン 1 行。単独の検知か、まとまり（``group`` がある）。
+
+    まとまりの行でも、検知の項目（``entity_moid`` など）には代表のメンバーの値を入れる（古い画面のため）。
+    """
 
     pattern_id: str
     title: str
@@ -128,6 +155,9 @@ class DashboardDetectedPatternRow(BaseModel):
     last_utc: datetime
     event_count: int
     device_id: str | None = None
+    group: DashboardDetectedPatternGroupSummary | None = Field(
+        default=None, description="行がまとまりのときの要約（Issue #573 の PR D）。単独の検知なら None",
+    )
 
     @field_validator("first_utc", "last_utc", mode="before")
     @classmethod
@@ -136,11 +166,14 @@ class DashboardDetectedPatternRow(BaseModel):
 
 
 class DashboardDetectedPatterns(BaseModel):
-    total: int = Field(description="直近 24 時間に検知した数（全 vCenter）")
+    total: int = Field(description="直近 24 時間に検知した数（全 vCenter。ホストごとの検知で数える）")
+    rows_total: int | None = Field(
+        default=None, description="まとまりを 1 件と数えた行の数（Issue #573 の PR D）。items はこの行の先頭 3 件",
+    )
     pattern_count: int = Field(description="判定に使った組み込みのパターンの数")
     omitted_patterns: list[str] = Field(description="行数の上限を超えて判定を省いたパターンの ID")
     evaluated_at: datetime = Field(description="判定した時刻。短い間は同じ判定を返す")
-    items: list[DashboardDetectedPatternRow] = Field(description="レベルの高い順、新しい順の先頭 3 件")
+    items: list[DashboardDetectedPatternRow] = Field(description="レベルの高い順、新しい順の先頭 3 行（まとまりは 1 行）")
 
     @field_validator("evaluated_at", mode="before")
     @classmethod
