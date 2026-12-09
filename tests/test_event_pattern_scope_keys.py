@@ -444,20 +444,39 @@ async def test_manual_resolve_text_names_a_shared_key(settings) -> None:
 
 
 @pytest.mark.asyncio
-async def test_pattern_material_skips_at_moids_with_a_warning(caplog: pytest.LogCaptureFixture) -> None:
-    """``@`` で始まる moid の行は、まとめの設定に関係なく材料から除き、警告を残す。"""
+async def test_pattern_material_skips_at_moids_with_a_warning(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``@`` で始まる moid の行は、まとめの設定に関係なく材料から除き、同じ組では 1 プロセスで 1 回だけ警告する。"""
+    from vcenter_event_assistant.services.event_patterns import query
     from vcenter_event_assistant.services.event_patterns.query import query_event_patterns
 
+    monkeypatch.setattr(query, "_WARNED_RESERVED_MOIDS", set())
     await _vcenter()
     for minutes in (0, 2, 4, 6):
         await _host_event(T0 + timedelta(minutes=minutes), moid="@cluster/domain-c1", name="weird")
         await _host_event(T0 + timedelta(minutes=minutes), moid="host-9", name="esxi-nine")
-    async with session_scope() as session:
-        with caplog.at_level(logging.WARNING):
-            detections, _ = await query_event_patterns(
-                session, T0 - timedelta(hours=1), T0 + timedelta(hours=1), vcenter_id=VID, entity_moid=None,
-                patterns=[FLAPPING],
-            )
-    assert {d.entity_moid for d in detections} == {"host-9"}
-    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
-    assert any("@cluster/domain-c1" in message for message in warnings), warnings
+
+    async def warnings_of_one_read() -> list[str]:
+        caplog.clear()
+        async with session_scope() as session:
+            with caplog.at_level(logging.WARNING):
+                detections, _ = await query_event_patterns(
+                    session, T0 - timedelta(hours=1), T0 + timedelta(hours=1), vcenter_id=VID, entity_moid=None,
+                    patterns=[FLAPPING],
+                )
+        assert {d.entity_moid for d in detections} == {"host-9"}
+        return [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+
+    first = await warnings_of_one_read()
+    assert any("@cluster/domain-c1" in message for message in first), first
+    # 評価や画面を開くたびに繰り返さない。
+    assert await warnings_of_one_read() == []
+    # 新しい moid は警告する。覚える組には上限があり、超えたら覚え直す（増え続けない）。
+    await _host_event(T0 + timedelta(minutes=8), moid="@other", name="weird")
+    second = await warnings_of_one_read()
+    assert len(second) == 1 and "@other" in second[0] and "@cluster/domain-c1" not in second[0], second
+    monkeypatch.setattr(query, "_WARNED_RESERVED_MOIDS_LIMIT", 2)
+    await _host_event(T0 + timedelta(minutes=9), moid="@third", name="weird")
+    assert any("@third" in message for message in await warnings_of_one_read())
+    assert len(query._WARNED_RESERVED_MOIDS) <= 2
