@@ -179,58 +179,112 @@ describe('VCentersPanel protocol selector', () => {
     expect(empty.queryByText(/VM とホスト/)).not.toBeInTheDocument()
   })
 
-  it.each([
-    ['マウントの記録', 'mount', 'マウント 12 件', 'スケジューラ、関係の収集、またはマウントの記録'],
-    ['データストアと LUN の対応の記録', 'mapping', 'データストアと LUN の対応 4 件', 'スケジューラ、関係の収集、または対応の記録'],
-  ] as const)('%s の状態を表示する（Issue #562）', async (name, prefix, count, flags) => {
+  describe('ストレージの記録（Issue #562）', () => {
     const success = '2026-04-24T00:00:00Z'
     const failure = '2026-04-24T00:05:00Z'
     const warning = '2026-04-24T00:06:00Z'
     const zone = 'UTC'
-    localStorage.setItem(DISPLAY_TIME_ZONE_STORAGE_KEY, zone)
-    const status = (enabled: boolean) => ({
-      ...inventory, state_enabled: true, mount_enabled: enabled, mapping_enabled: enabled,
-      mount_interval_seconds: 300, mapping_interval_seconds: 3600,
-      vcenters: [{
-        vcenter_id: center.id, vcenter_name: center.name, is_enabled: true,
-        first_success_at: null, last_started_at: null, last_success_at: null, last_failure_at: null,
-        last_error: null, last_warning: null, last_warning_at: null, object_count: null, relation_count: null,
-        [`${prefix}_last_success_at`]: success, [`${prefix}_last_failure_at`]: failure,
-        [`${prefix}_last_error`]: 'InventoryReadTimeout: 読み取りがタイムアウトしました。',
-        [`${prefix}_last_warning`]: '件数が急減しました。', [`${prefix}_last_warning_at`]: warning,
-        [`${prefix}_object_count`]: prefix === 'mount' ? 12 : 4,
-      }],
+    const time = (at: string) => formatIsoInTimeZone(at, zone)
+    const ok = {
+      mount_last_success_at: success, mount_last_failure_at: null, mount_last_error: null,
+      mount_last_warning: null, mount_last_warning_at: null, mount_object_count: 12,
+      mapping_last_success_at: success, mapping_last_failure_at: null, mapping_last_error: null,
+      mapping_last_warning: null, mapping_last_warning_at: null, mapping_object_count: 3,
+    }
+
+    async function showStorage(
+      fields: Record<string, unknown>,
+      { mount = true, mapping = true, connection = true }: { mount?: boolean; mapping?: boolean; connection?: boolean } = {},
+    ) {
+      localStorage.setItem(DISPLAY_TIME_ZONE_STORAGE_KEY, zone)
+      const status = {
+        ...inventory, state_enabled: true, mount_enabled: mount, mapping_enabled: mapping,
+        mount_interval_seconds: 300, mapping_interval_seconds: 3600,
+        vcenters: [{
+          vcenter_id: center.id, vcenter_name: center.name, is_enabled: connection,
+          first_success_at: null, last_started_at: null, last_success_at: null, last_failure_at: null,
+          last_error: null, last_warning: null, last_warning_at: null, object_count: null, relation_count: null,
+          ...ok, ...fields,
+        }],
+      }
+      vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/inventory/status'
+        ? jsonResponse(status)
+        : jsonResponse([{ ...center, is_enabled: connection }])))
+      render(<TimeZoneProvider><VCentersPanel onError={vi.fn()} /></TimeZoneProvider>)
+      return screen.findByRole('group', { name: 'ストレージの記録' })
+    }
+
+    it('普段はマウントと LUN の対応を 1 行ずつ出し、折りたたみを出さない', async () => {
+      const section = await showStorage({})
+      const lines = within(section).getAllByRole('listitem')
+      expect(lines.map((line) => line.textContent)).toEqual([
+        `マウント: 最後の成功 ${time(success)}・12 件`,
+        `LUN の対応: 最後の成功 ${time(success)}・3 件`,
+      ])
+      expect(section.querySelector('details')).toBeNull()
+      // 古い 2 つの欄は出さない。
+      expect(screen.queryByRole('group', { name: 'マウントの記録' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('group', { name: 'データストアと LUN の対応の記録' })).not.toBeInTheDocument()
     })
-    let enabled = true
-    vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/inventory/status'
-      ? jsonResponse(status(enabled))
-      : jsonResponse([{ ...center, is_enabled: true }])))
-    const view = render(<TimeZoneProvider><VCentersPanel onError={vi.fn()} /></TimeZoneProvider>)
-    const section = within(await screen.findByRole('group', { name }))
-    expect(section.getByText('失敗中')).toBeInTheDocument()
-    expect(section.getByText('最後の成功')).toHaveTextContent(formatIsoInTimeZone(success, zone))
-    expect(section.getByText('最後の失敗')).toHaveTextContent(formatIsoInTimeZone(failure, zone))
-    expect(section.getByText('警告')).toHaveTextContent(formatIsoInTimeZone(warning, zone))
-    expect(section.getByText('件数が急減しました。')).toBeInTheDocument()
-    expect(section.getByText(count)).toBeInTheDocument()
-    // ほかの読み取りの欄には、この失敗を出さない。
-    expect(within(screen.getByRole('group', { name: '状態の読み取り' })).queryByText('失敗中')).not.toBeInTheDocument()
-    view.unmount()
 
-    enabled = false
-    render(<TimeZoneProvider><VCentersPanel onError={vi.fn()} /></TimeZoneProvider>)
-    const disabled = within(await screen.findByRole('group', { name }))
-    expect(disabled.getByText(`無効（${flags}が無効のため収集しません）`)).toBeInTheDocument()
-  })
+    it('未収集の行は件数を付けずに出す', async () => {
+      const section = await showStorage({ mapping_last_success_at: null, mapping_object_count: null })
+      expect(within(section).getAllByRole('listitem')[1]).toHaveTextContent(/^LUN の対応: 未収集$/)
+    })
 
-  it('mount_enabled・mapping_enabled の無い古い応答ではマウントと対応の記録を出さない', async () => {
-    vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/inventory/status'
-      ? jsonResponse({ ...inventory, state_enabled: true, vcenters: [] })
-      : jsonResponse([{ ...center, is_enabled: true }])))
-    render(<TimeZoneProvider><VCentersPanel onError={vi.fn()} /></TimeZoneProvider>)
-    expect(await screen.findByRole('group', { name: '状態の読み取り' })).toBeInTheDocument()
-    expect(screen.queryByRole('group', { name: 'マウントの記録' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('group', { name: 'データストアと LUN の対応の記録' })).not.toBeInTheDocument()
+    it('失敗している行だけ、失敗中を出して詳細を折りたたむ', async () => {
+      const section = await showStorage({
+        mount_last_failure_at: failure,
+        mount_last_error: 'InventoryReadTimeout: 読み取りがタイムアウトしました。',
+      })
+      const [mountLine, mappingLine] = within(section).getAllByRole('listitem')
+      const fold = mountLine.querySelector('details')!
+      expect(fold).not.toHaveAttribute('open')
+      expect(fold.querySelector('summary')).toHaveTextContent(`マウント: 失敗中 最後の成功 ${time(success)}・12 件`)
+      expect(within(fold).getByText('最後の失敗')).toHaveTextContent(time(failure))
+      expect(within(fold).getByText(/^読み取りがタイムアウトしました。vCenter の応答/)).toBeInTheDocument()
+      expect(within(fold).getByLabelText(`詳細（${center.name} のマウントの記録 のエラー）`)).toBeInTheDocument()
+      expect(mappingLine.querySelector('details')).toBeNull()
+      // ほかの読み取りの欄には、この失敗を出さない。
+      expect(within(screen.getByRole('group', { name: '状態の読み取り' })).queryByText('失敗中')).not.toBeInTheDocument()
+    })
+
+    it('警告がある行だけ、警告ありを出して詳細を折りたたむ', async () => {
+      const section = await showStorage({ mapping_last_warning: '件数が急減しました。', mapping_last_warning_at: warning })
+      const [mountLine, mappingLine] = within(section).getAllByRole('listitem')
+      expect(mountLine.querySelector('details')).toBeNull()
+      const fold = mappingLine.querySelector('details')!
+      expect(fold.querySelector('summary')).toHaveTextContent(`LUN の対応: 警告あり 最後の成功 ${time(success)}・3 件`)
+      expect(within(fold).getByText('警告')).toHaveTextContent(time(warning))
+      expect(within(fold).getByText('件数が急減しました。')).toBeInTheDocument()
+    })
+
+    it.each([
+      [{ mount: false, mapping: false }, '無効（スケジューラ、関係の収集、またはストレージの記録の設定が無効のため収集しません）'],
+      [{ connection: false }, '無効（接続が無効のため収集しません）'],
+    ])('両方とも無効なら 1 行だけ出す（%o）', async (flags, text) => {
+      const section = await showStorage({}, flags)
+      expect(within(section).queryAllByRole('listitem')).toHaveLength(0)
+      expect(within(section).getByText(text)).toBeInTheDocument()
+      expect(within(section).queryByText(/最後の成功/)).not.toBeInTheDocument()
+    })
+
+    it('片方だけ無効なら、その行を無効にする', async () => {
+      const section = await showStorage({}, { mapping: false })
+      expect(within(section).getAllByRole('listitem').map((line) => line.textContent)).toEqual([
+        `マウント: 最後の成功 ${time(success)}・12 件`,
+        'LUN の対応: 無効',
+      ])
+    })
+
+    it('mount_enabled・mapping_enabled の無い古い応答では出さない', async () => {
+      vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/inventory/status'
+        ? jsonResponse({ ...inventory, state_enabled: true, vcenters: [] })
+        : jsonResponse([{ ...center, is_enabled: true }])))
+      render(<TimeZoneProvider><VCentersPanel onError={vi.fn()} /></TimeZoneProvider>)
+      expect(await screen.findByRole('group', { name: '状態の読み取り' })).toBeInTheDocument()
+      expect(screen.queryByRole('group', { name: 'ストレージの記録' })).not.toBeInTheDocument()
+    })
   })
 
   it('state_enabled の無い古い応答では状態の読み取りを出さない', async () => {
