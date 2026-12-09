@@ -1035,6 +1035,10 @@ class AlertState(Base):
     last_notified_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # 障害パターンのルールで、最後に通知した時点のメンバー（ホストの moid → その検知の last_utc の ISO 8601）。
+    # 通知したときだけ書く。NULL は列を足す前の状態か、障害パターン以外のルール（Issue #573 の PR F2、
+    # services/alerting/event_pattern_members.py）。
+    notified_members: Mapped[dict[str, str] | None] = mapped_column(JSON, nullable=True)
 
     rule: Mapped["AlertRule"] = relationship(back_populates="states")
 
