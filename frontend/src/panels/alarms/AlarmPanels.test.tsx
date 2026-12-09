@@ -130,6 +130,21 @@ it('filters by current direct entity, and restarts pagination on 409', async () 
   expect(vi.mocked(apiGet).mock.calls[2][0]).not.toContain('cursor=')
 })
 
+it('dashboard: reports a failed first load without a stale table', async () => {
+  vi.mocked(apiGet).mockRejectedValueOnce(new Error('down'))
+  render(wrap(<AlarmSummary />))
+  expect(await screen.findByText('アラームを取得できませんでした。')).toBeInTheDocument()
+  expect(screen.queryByRole('table')).not.toBeInTheDocument()
+})
+
+it('timeline: reports a failed first load in the heading and the body', async () => {
+  vi.mocked(apiGet).mockRejectedValueOnce(new Error('down'))
+  render(wrap(<CurrentAlarms active vcenterId={source.vcenter_id} entityMoid="vm-1" />))
+  expect(await screen.findByText('取得失敗')).toBeInTheDocument()
+  expect(screen.getByText('アラームを取得できませんでした。')).toBeInTheDocument()
+  expect(screen.queryByRole('table')).not.toBeInTheDocument()
+})
+
 it('says the current alarms are not the saved result when a saved result is open', async () => {
   vi.mocked(apiGet).mockResolvedValue({ vcenters: [{ ...source, status: 'ready' }], items: [], next_cursor: null })
   render(wrap(<CurrentAlarms active vcenterId="" entityMoid={null} showingSaved />))
