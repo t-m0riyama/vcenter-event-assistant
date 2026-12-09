@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
@@ -111,6 +111,26 @@ describe('TimelineMountChanges', () => {
     show({ ...response, ...overrides })
     fireEvent.click(screen.getByText('マウントの変化'))
     expect(await screen.findByText(message)).toBeInTheDocument()
+  })
+
+  it.each([true, false])('期間が進んだら開いたまま読み直し、自動更新の間は前の結果を出し続ける（%s）', async (keepPrevious) => {
+    const resolves: ((response: Response) => void)[] = []
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => resolves.push(resolve))))
+    const props = { vcenterId, entityMoid: 'host-1', entityType: 'HostSystem', timeZone }
+    const view = render(<TimelineMountChanges {...props} from={from} to={to} keepPrevious={keepPrevious} />)
+    fireEvent.click(screen.getByText('マウントの変化'))
+    await waitFor(() => expect(resolves).toHaveLength(1))
+    await act(async () => resolves[0](jsonResponse(response)))
+    expect(await screen.findByText(/届かなくなった/)).toBeInTheDocument()
+
+    const later = '2026-03-22T02:00:00Z'
+    view.rerender(<TimelineMountChanges {...props} from={to} to={later} keepPrevious={keepPrevious} />)
+    await waitFor(() => expect(resolves).toHaveLength(2))
+    expect(Boolean(screen.queryByText(/届かなくなった/))).toBe(keepPrevious)
+    expect(Boolean(screen.queryByText('マウントの変化を読み込み中…'))).toBe(!keepPrevious)
+    await act(async () => resolves[1](jsonResponse({ ...response, changes: [change(3, { old_value: bad, new_value: ok })] })))
+    expect(await screen.findByText(/届くようになった/)).toBeInTheDocument()
+    expect(screen.queryByText(/届かなくなった/)).not.toBeInTheDocument()
   })
 
   it('読み込めないときは説明を出す', async () => {

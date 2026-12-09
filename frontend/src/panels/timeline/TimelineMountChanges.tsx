@@ -25,6 +25,8 @@ type Props = {
   from: string
   to: string
   timeZone: string
+  /** 期間を取り直す間も、前の結果を出し続ける（自動更新。影響範囲と同じ）。偽なら「読み込み中…」にする。 */
+  keepPrevious?: boolean
 }
 
 /**
@@ -36,16 +38,17 @@ export function TimelineMountChanges({ entityType, ...props }: Props) {
   return <MountChanges {...props} byHost={entityType === 'HostSystem'} />
 }
 
-function MountChanges({ vcenterId, entityMoid, from, to, timeZone, byHost }: Omit<Props, 'entityType'> & {
+function MountChanges({ vcenterId, entityMoid, from, to, timeZone, keepPrevious = false, byHost }: Omit<Props, 'entityType'> & {
   byHost: boolean
 }) {
   const [open, setOpen] = useState(false)
   const requestKey = JSON.stringify([vcenterId, entityMoid, byHost, from, to])
-  const [fetched, setFetched] = useState<{ key: string; value: StorageMountsResponse | 'error' } | null>(null)
-  const result = fetched?.key === requestKey ? fetched.value : null
+  const [fetched, setFetched] = useState<{ key: string; from: string; value: StorageMountsResponse | 'error' } | null>(null)
+  const current = fetched?.key === requestKey
+  const result = fetched && (current || (keepPrevious && fetched.value !== 'error')) ? fetched.value : null
 
   useEffect(() => {
-    if (!open || result) return
+    if (!open || current) return
     const controller = new AbortController()
     const { signal } = controller
     const target = byHost ? { host_moid: entityMoid } : { datastore_moid: entityMoid }
@@ -53,16 +56,17 @@ function MountChanges({ vcenterId, entityMoid, from, to, timeZone, byHost }: Omi
       if (signal.aborted) return
       try {
         const value = await getStorageMounts({ vcenter_id: vcenterId, ...target, from, to }, signal)
-        if (!signal.aborted) setFetched({ key: requestKey, value })
+        if (!signal.aborted) setFetched({ key: requestKey, from, value })
       } catch {
-        if (!signal.aborted) setFetched({ key: requestKey, value: 'error' })
+        if (!signal.aborted) setFetched({ key: requestKey, from, value: 'error' })
       }
     })
     return () => controller.abort()
-  }, [open, result, requestKey, vcenterId, entityMoid, byHost, from, to])
+  }, [open, current, requestKey, vcenterId, entityMoid, byHost, from, to])
 
   const loaded = result && result !== 'error' ? result : null
-  const message = loaded && notice(loaded, from, timeZone)
+  // 前の結果を出し続ける間は、その結果の期間の始まりで説明する。
+  const message = loaded && fetched && notice(loaded, fetched.from, timeZone)
   const shown = loaded && !message ? loaded.changes.slice(0, MOUNT_CHANGE_LIMIT) : []
 
   return (

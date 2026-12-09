@@ -352,7 +352,7 @@ function ImpactResult({
       )}
       <TimelineMountChanges
         vcenterId={vcenterId} entityMoid={entityMoid} entityType={impact.target.entity_type ?? null}
-        from={from} to={to} timeZone={timeZone}
+        from={from} to={to} timeZone={timeZone} keepPrevious={keepPrevious}
       />
       <p className="hint">
         最後の収集 {impact.last_success_at ? formatIsoInTimeZone(impact.last_success_at, timeZone) : '未収集'}。

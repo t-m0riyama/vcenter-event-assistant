@@ -1355,6 +1355,40 @@ async def test_attention_hosts_mount_inaccessible(state_client, state_session, s
     state_settings.storage_mount_enabled = True
 
 
+async def test_attention_hosts_mount_only_hosts_page_with_cursor(state_client, state_session, monkeypatch):
+    """マウントの行しか無いホストも、状態の行のホストと同じ並びでカーソルをまたぐ（重複も欠けも無い）。"""
+    from vcenter_event_assistant.services import entity_state_views
+
+    monkeypatch.setattr(entity_state_views, "PAGE_SIZE", 2)
+    vc = await add_center(state_session)
+    await recorded(state_session, vc, started=T1)
+    await mount_recorded(state_session, vc, started=T2)
+    state_session.add_all([
+        *host_time_rows(vc, "h-a", name="a", skew=40.0, exceeds=True, verified=T1),
+        mount_row(vc, "h-b", "datastore-1", accessible=False, name="b"),
+        *host_time_rows(vc, "h-c", name="c", skew=40.0, exceeds=True, verified=T1),
+        mount_row(vc, "h-d", "datastore-1", accessible=False, name="d"),
+        *host_time_rows(vc, "h-e", name="e", skew=40.0, exceeds=True, verified=T1),
+    ])
+    await state_session.flush()
+
+    seen: list[str] = []
+    cursor = None
+    while True:
+        params = {"cursor": cursor} if cursor else {}
+        body = (await get_host_attention(state_client, vc, **params)).json()
+        assert body["total"] == 5
+        seen += [item["entity_moid"] for item in body["items"]]
+        cursor = body["next_cursor"]
+        if cursor is None:
+            break
+    assert seen == ["h-a", "h-b", "h-c", "h-d", "h-e"]
+
+    skew = (await get_host_attention(state_client, vc, reason="time_skew")).json()
+    assert skew["total"] == 3
+    assert [item["entity_moid"] for item in skew["items"]] == ["h-a", "h-c"]
+
+
 MOUNTS = "/api/inventory/storage/mounts"
 
 
@@ -1544,7 +1578,10 @@ async def test_storage_mounts_query_count_does_not_grow(state_client, state_sess
 
 
 async def test_storage_mount_queries_use_element_indexes(state_client, state_session, fixed_now):
-    """データストアで引く問い合わせと、届かないマウントの問い合わせが、要素の索引を使う（SQLite）。"""
+    """データストアで引く問い合わせ（今の状態と変化）が、要素の索引を使う（SQLite）。
+
+    届かないマウントの問い合わせ（JSON の値で絞る）は、どの索引でもマウントの行をすべて見るので、計画は固定しない。
+    """
     from sqlalchemy import event
 
     if state_session.bind.dialect.name != "sqlite":
@@ -1560,7 +1597,6 @@ async def test_storage_mount_queries_use_element_indexes(state_client, state_ses
     event.listen(engine, "before_cursor_execute", record)
     try:
         await get_mounts(state_client, vc, datastore_moid="datastore-1", **{"from": iso(T0), "to": iso(NOW)})
-        await get_host_attention(state_client, vc)
     finally:
         event.remove(engine, "before_cursor_execute", record)
     connection = await state_session.connection()
@@ -1568,16 +1604,13 @@ async def test_storage_mount_queries_use_element_indexes(state_client, state_ses
     for statement, parameters in captured:
         if "FROM inventory_entity_state" not in statement:
             continue
-        if "datastore-1" not in str(parameters) and "JSON_EXTRACT" not in statement:
+        if "datastore-1" not in str(parameters):
             continue
         raw = await connection.exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", parameters)
         plans[statement] = [row[-1] for row in raw.fetchall()]
     used = " ".join(" ".join(plan) for plan in plans.values())
     assert "ix_inventory_entity_states_key_element" in used, plans
     assert "ix_inventory_entity_state_changes_key_element" in used, plans
-    for statement, plan in plans.items():
-        if "JSON_EXTRACT" in statement:
-            assert any("ix_inventory_entity_states_key_element" in step for step in plan), plan
 
 
 # --- NFS の接続先（Issue #562 の PR C） ---
