@@ -4,6 +4,7 @@ import { ApiError } from '../../api'
 import { getInventoryImpact } from '../../api/inventory'
 import type { InventoryImpactResponse } from '../../api/schemas'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
+import { TimelineMountChanges } from './TimelineMountChanges'
 import { ENTITY_TYPE_LABELS } from './timelineLabels'
 
 const relationLabels = {
@@ -349,6 +350,10 @@ function ImpactResult({
           ) : <p className="hint">記録された変化はありません。</p>}
         </details>
       )}
+      <TimelineMountChanges
+        vcenterId={vcenterId} entityMoid={entityMoid} entityType={impact.target.entity_type ?? null}
+        from={from} to={to} timeZone={timeZone}
+      />
       <p className="hint">
         最後の収集 {impact.last_success_at ? formatIsoInTimeZone(impact.last_success_at, timeZone) : '未収集'}。
         観測の時刻は実際の変化から最大で収集の間隔だけずれることがあります。

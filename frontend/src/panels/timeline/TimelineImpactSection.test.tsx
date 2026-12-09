@@ -61,6 +61,21 @@ describe('TimelineImpactSection', () => {
     expect(await screen.findByText(message)).toBeInTheDocument()
   })
 
+  it.each([
+    ['HostSystem', true], ['Datastore', true], ['VirtualMachine', false], [null, false],
+  ])('起点が %s ならマウントの変化の欄を関係の変化の後に出す（%s）', async (entityType, shown) => {
+    show({ target: { ...vm, entity_type: entityType }, changes: { items: [], total: 0 } })
+    await screen.findByText(/の関係（/)
+    const summary = screen.queryByText('マウントの変化')
+    expect(Boolean(summary)).toBe(shown)
+    if (summary) {
+      const changes = screen.getByText(/期間中の変化/).closest('details')!
+      expect(changes.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      // 開くまで読まない（影響範囲の 1 回だけ）。
+      expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1)
+    }
+  })
+
   it('未収集のとき設定の vCenter 一覧に案内する', async () => {
     show({ status: 'not_recorded', recorded_since: null })
     expect(await screen.findByText(/まだ関係を収集していません/)).toBeInTheDocument()

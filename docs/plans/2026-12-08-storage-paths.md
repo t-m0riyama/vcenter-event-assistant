@@ -31,8 +31,9 @@ PR B の道具は、検証用の実機（vCenter 8.0.3、ホスト 1 台）で�
 | G | 影響範囲マップへの LUN（2.7） | 実装済み。PR は未作成（応答は `groups` ではなく別の欄 `luns`、読むのは影響範囲の API のルート。差は 2.7 の「実装での決定」） |
 | E2 | LUN とパスの light と full、変化の行の仕組み（2.5）。設定 `storage_paths_enabled` は既定で無効 | 未着手。E1 の後 |
 | E3 | ばたつきと上限（2.5） | 未着手。E2 の後 |
-| F1 | マウントの変化の一覧の API と、タイムラインの区画 | 未着手。E1 の後 |
-| F2 | LUN とパスの変化を F1 の一覧と区画に足す、利用者ガイド | 未着手。E2 の後 |
+| F1a | 届かないマウントを要注意のホストの理由に足す、設定の画面にマウントと対応の記録の状態、マウントの照会の API（`/storage/mounts`）、タイムラインの区画「マウントの変化」 | 実装済み。PR は未作成（差は 2.6 の「実装での決定（PR F1a）」） |
+| F1b | PDL の照会（D）の画面 | 未着手。Issue #573 の PR の後 |
+| F2 | LUN とパスの変化を F1a の区画に足す、`paths_first_success_at` より前の期間、要約の行とばたつきの行、`storage_paths_enabled` が無効のときの見え方、利用者ガイド | 未着手。E2 の後 |
 
 各 PR は単独でマージでき、テストが通る状態にする。使われない API だけの PR にはしない。
 
@@ -391,6 +392,16 @@ LUN ごとに、要素（element）を次のように決める。要素は、**�
 - タイムライン: `TimelineImpactSection` の中に、ホストで絞ったときだけ「ストレージのパスの変化」の区画を足す。最大 50 件とし、総数を出す。構成の差分の欄とは別の区画にする。要約の行とばたつきの行は、それと分かる文言で出す。
 - 調査資料の出力には、F の後の別の作業として扱う。本書では含めない。
 
+**実装での決定（PR F1a）:**
+
+- **分け方（計画からの変更）:** F1 を F1a（マウント）と F1b（PDL の照会の画面。Issue #573 の PR の後）に分けた。LUN とパスの変化、`paths_first_success_at` より前の期間、要約の行とばたつきの行、`storage_paths_enabled` が無効のときの見え方は F2 に送った。区画の名前は「ストレージのパスの変化」ではなく「マウントの変化」にした（F1a はマウントだけを出すため）。
+- **API（計画からの変更）:** `path-changes` は作らず、`GET /api/inventory/storage/mounts?vcenter_id=…&(host_moid=…|datastore_moid=…)&from=…&to=…`（viewer 以上）にした。ホストかデータストアのどちらか 1 つを渡し（両方・どちらも無しは 422）、今のマウントの状態（`mounts`、200 件まで、`mounts_total`）と、期間に変化の幅が重なる変化（`changes`、新しい順〔`observed_at` の降順、同じ時刻は `id` の降順〕に 200 件まで、`changes_total`）を返す。ホストが起点の変化は今の `entity-state-changes?key=storage.mount` でも読めるが、要素（データストアの moid）に名前が付かないため、ホストが起点もこの API で返し、データストアの名前を 1 回の問い合わせで付ける（関係の記録に無ければ moid）。データストアが起点の照会は Issue #553 の詳細画面でも使う。収集の状態は `mount_*`（`status`・`first_success_at` など）、記録の始まり（`recorded_since`）は `mount_first_success_at` と保持期間の始まりの遅いほうで、`entity-state-changes` と同じ関数で決める。moid の引数は PR #632 の `api/query_validation.py` と同じ規則で制御文字を拒む（1〜256 文字）。
+- **索引:** データストアが起点の読み方（要素で引く）のために、`inventory_entity_states (vcenter_id, key, element)` と `inventory_entity_state_changes (vcenter_id, key, element, observed_at)` を足した（マイグレーション `g562a1b2c3d4`）。今の索引は moid が先頭で、要素だけでは使えない。SQLite の `EXPLAIN QUERY PLAN` で使われることをテストで固定した。
+- **要注意のホスト:** 理由 `mount_inaccessible` を足した（`mounted is True and accessible is False`）。項目に `inaccessible_mount_count`（既定 0）を足し、データストアの名前と NFS の接続先は返さない。マウントのジョブが無効のときは古い値で要注意にしない。持ち越しはマウントの行の `verified_at` と `mount_last_started_at` で判定する。JSON の値での絞り込みは SQLite と PostgreSQL で同じ結果になることをテストで固定した（値に `mounted`・`accessible` を書くのは `storage.mount` の正規化だけで、真偽値か None）。マウントの行をすべて読んで Python で判定する案と比べ、件数が多いときに速い JSON の絞り込みを選んだ（128,000 行で 188 ms と 897 ms。SQLite）。今は要注意のホストの API を読む画面は無い。
+- **設定の画面:** vCenter の一覧の収集の状態に「マウントの記録」と「データストアと LUN の対応の記録」を足した（最後の成功・失敗・警告と件数）。`mount_enabled`・`mapping_enabled` の無い古い応答では出さない。
+- **タイムライン:** 影響範囲の中、関係の変化の後に「マウントの変化」の折りたたみを足した。起点がホストかデータストアのときだけ出し、開いたときだけ読む。50 件まで出し、総数を見出しに出す。文言は「届かなくなった（理由）」「届くようになった」「マウントが外れた」「マウントされた」「マウントの記録が無くなった」など。構成の差分の欄とは混ぜない。
+- マウントの状態・変化は LLM・調査資料の出力・通知に渡さない（`tests/test_storage_nfs_not_exported.py` の許可の一覧は変えていない）。
+
 ### 2.7 影響範囲マップへの LUN（PR G。決定 12 で範囲に含めた）
 
 決定 12 により、影響範囲マップで LUN を見せる。ただし、2.1 で「LUN を関係の表（`inventory_relations`）と対象の表（`inventory_objects`）に入れる案は採らない」とした理由（同期で閉じられる、一意キーが `(vcenter_id, moid)`、関係のページの大きさを件数でしか抑えられない）は変わらない。そこで、**影響範囲の API が、独自の表 `inventory_datastore_devices`（2.3）から LUN を読んで、グループの 1 つとして返す**形にする。関係の表と対象の表には何も書かない。
@@ -573,7 +584,7 @@ uv run python scripts/probe_storage_paths.py <vCenter 名> [--once] [--show-ids]
 | G | 影響範囲マップへの LUN（2.7）: 影響範囲の API が `inventory_datastore_devices` から LUN のグループと変化を返す、`ImpactRelation` の `luns`、画面、テスト | 400〜500 | C（D と並べられる） |
 | E2 | LUN とパスの light と full（2.5）、変化の行の仕組み（推す案 C なら `storage.path`・`storage.lun` の規則）、PDL・APD のイベントによる full、設定 `storage_paths_enabled`（既定で無効）、模擬のモード、停止、テスト | 600〜700 | E1、8.3 の S1 の決定 |
 | E3 | ばたつきと上限（1 回の観測あたり、1 時間あたり、ばたつき中の開始と終了の行）。推す案では `StateKeyRule` に上限の項目を足す | 300〜400 | E2 |
-| F1 | マウントの変化の一覧の API（2.6）、タイムラインの区画、画面、利用者ガイド、画面写真 | 400〜500 | E1 |
+| F1 | マウントの変化の一覧の API（2.6）、タイムラインの区画、画面、利用者ガイド、画面写真。実装では F1a（マウント）と F1b（PDL の照会の画面）に分けた | 400〜500 | E1 |
 | F2 | LUN とパスの変化を F1 の一覧と区画に足す、ばたつきの行の表示、利用者ガイド | 250〜350 | E2（E3 の後なら要約の行も） |
 
 - E1 は、今の `apply_entity_states` の規則（`hash_fields`・`refresh_value`）だけで作れ、C の前に出せる。NFS とデータストアの到達の変化が、最初に届く。
@@ -730,8 +741,8 @@ uv run python scripts/probe_storage_paths.py <vCenter 名> [--once] [--show-ids]
 | G2 記録の始まり | LUN のグループごとの `recorded_since` を足す。値は全体の `recorded_since` と `mapping_first_success_at` の遅いほう |
 | G3 変化の一覧の LUN の変化 | データストアが起点のときに `datastore_lun` の変化を同じ一覧に入れる |
 | E1 失敗したホストの後回し | E2 の PR の実装で決め、PR の説明に書く |
-| 届かないマウントを要注意のホストに出すか | `attention/hosts` の理由には E1 では足さない。F1 か Issue #553 で、条件 `mounted is True and accessible is False`、持ち越しは `mount_last_started_at` で判定する形で足す |
-| マウントの収集の状態の画面 | 設定の画面に出すのは F1 で行う（API は E1 で返す） |
+| 届かないマウントを要注意のホストに出すか | `attention/hosts` の理由には E1 では足さない。F1 か Issue #553 で、条件 `mounted is True and accessible is False`、持ち越しは `mount_last_started_at` で判定する形で足す（F1a で足した。読む画面は無く、API だけ） |
+| マウントの収集の状態の画面 | 設定の画面に出すのは F1 で行う（API は E1 で返す。F1a で、対応の記録の状態と合わせて出した） |
 | `instanceUuid` の列 | E2 は `paths_instance_uuid` を自分で持ち、E1 の `mount_instance_uuid` と共有しない（2.5） |
 
 **未決（E2 の着手の前に決める）:**

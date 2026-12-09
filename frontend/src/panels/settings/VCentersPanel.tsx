@@ -620,6 +620,24 @@ export function VCentersPanel({ onError, active = true }: { onError: (e: string 
                           timeZone={timeZone}
                         />
                       )}
+                      {inventory && inventory !== 'error' && inventory.mount_enabled !== undefined && (
+                        <StorageJobStatus
+                          job="mount"
+                          status={inventoryById.get(v.id)}
+                          collectionEnabled={inventory.mount_enabled}
+                          connectionEnabled={v.is_enabled}
+                          timeZone={timeZone}
+                        />
+                      )}
+                      {inventory && inventory !== 'error' && inventory.mapping_enabled !== undefined && (
+                        <StorageJobStatus
+                          job="mapping"
+                          status={inventoryById.get(v.id)}
+                          collectionEnabled={inventory.mapping_enabled}
+                          connectionEnabled={v.is_enabled}
+                          timeZone={timeZone}
+                        />
+                      )}
                     </td>
                   )}
                   <td className="actions">
@@ -785,7 +803,50 @@ function StateReadStatus({ status, collectionEnabled, connectionEnabled, timeZon
   )
 }
 
-/** 関係の収集の下に並べる読み取り（構成・状態）の最後の成功・失敗・警告。 */
+const storageJobs = {
+  mount: { label: 'マウントの記録', flags: 'スケジューラ、関係の収集、またはマウントの記録', count: 'マウント' },
+  mapping: {
+    label: 'データストアと LUN の対応の記録',
+    flags: 'スケジューラ、関係の収集、または対応の記録',
+    count: 'データストアと LUN の対応',
+  },
+} as const
+
+/**
+ * ホストごとのマウントの記録と、データストアと LUN の対応の記録（Issue #562）。件数はマウントの組（ホストと
+ * データストア）と、開いている対応の数。
+ */
+function StorageJobStatus({ job, status, collectionEnabled, connectionEnabled, timeZone }: {
+  job: keyof typeof storageJobs
+  status?: InventoryVCenterStatus
+  collectionEnabled: boolean
+  connectionEnabled: boolean
+  timeZone: string
+}) {
+  const { label, flags, count: countLabel } = storageJobs[job]
+  const count = status?.[`${job}_object_count`]
+  return (
+    <ReadStatus
+      label={label}
+      className="vcenter-storage-status"
+      flagsLabel={flags}
+      status={status}
+      record={{
+        success: status?.[`${job}_last_success_at`] ?? null,
+        failure: status?.[`${job}_last_failure_at`] ?? null,
+        error: status?.[`${job}_last_error`] ?? null,
+        warning: status?.[`${job}_last_warning`] ?? null,
+        warningAt: status?.[`${job}_last_warning_at`] ?? null,
+      }}
+      collectionEnabled={collectionEnabled}
+      connectionEnabled={connectionEnabled}
+      timeZone={timeZone}
+      extra={count != null ? <div>{countLabel} {count} 件</div> : null}
+    />
+  )
+}
+
+/** 関係の収集の下に並べる読み取り（構成・状態・マウント・対応）の最後の成功・失敗・警告。 */
 function ReadStatus({
   label, className, flagsLabel, status, record, collectionEnabled, connectionEnabled, timeZone, extra,
 }: {
