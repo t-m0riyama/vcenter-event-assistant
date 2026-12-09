@@ -19,6 +19,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -47,6 +48,10 @@ from vcenter_event_assistant.api.schemas.inventory import (
     StorageMountChangeItem,
     StorageMountItem,
     StorageMountsResponse,
+    StoragePathChangeItem,
+    StoragePathFullStatus,
+    StoragePathLun,
+    StoragePathsResponse,
     VmAttentionItem,
     VmAttentionResponse,
 )
@@ -59,6 +64,12 @@ from vcenter_event_assistant.db.models import (
     InventorySyncState,
     VCenter,
 )
+from vcenter_event_assistant.collectors.storage_path_values import (
+    STORAGE_LUN_KEY,
+    STORAGE_PATH_KEY,
+    STORAGE_PATH_RULES,
+    path_name_shape,
+)
 from vcenter_event_assistant.services.entity_state import ENTITY_STATE_RULES
 from vcenter_event_assistant.services.storage_mapping import (
     STORAGE_NFS_RULES,
@@ -68,6 +79,7 @@ from vcenter_event_assistant.services.storage_mounts import (
     STORAGE_MOUNT_RULES,
     storage_mount_enabled,
 )
+from vcenter_event_assistant.services.storage_paths import storage_paths_enabled
 from vcenter_event_assistant.settings import Settings
 
 PAGE_SIZE = 200
@@ -186,11 +198,17 @@ async def _recording(
     """vCenter が無ければ None。収集の記録から ``status`` と時刻を作る。
 
     ``storage.mount`` はマウントのジョブの記録（``inventory_storage_sync_states`` の ``mount_*``）、
-    ``storage.nfs`` は対応のジョブの記録（同じ表の ``mapping_*``）、ほかのキーは VM とホストの
-    ジョブの記録（``state_*``）を使う。
+    ``storage.nfs`` は対応のジョブの記録（同じ表の ``mapping_*``）、``storage.path``・``storage.lun`` は
+    LUN とパスのジョブの記録（同じ表の ``paths_*``）、ほかのキーは VM とホストのジョブの記録（``state_*``）を使う。
     """
     storage_prefix = (
-        "mount" if key in STORAGE_MOUNT_RULES else "mapping" if key in STORAGE_NFS_RULES else None
+        "mount"
+        if key in STORAGE_MOUNT_RULES
+        else "mapping"
+        if key in STORAGE_NFS_RULES
+        else "paths"
+        if key in STORAGE_PATH_RULES
+        else None
     )
     if storage_prefix is not None:
         table: Any = InventoryStorageSyncState
@@ -206,11 +224,11 @@ async def _recording(
                 "last_warning_at",
             )
         )
-        job_enabled = (
-            storage_mount_enabled(settings)
-            if storage_prefix == "mount"
-            else storage_mapping_enabled(settings)
-        )
+        job_enabled = {
+            "mount": storage_mount_enabled,
+            "mapping": storage_mapping_enabled,
+            "paths": storage_paths_enabled,
+        }[storage_prefix](settings)
     else:
         state = InventorySyncState
         columns = (
@@ -864,6 +882,198 @@ async def get_storage_mounts(
         mounts_total=len(mounts),
         changes=changes,
         changes_total=changes_total,
+        **recording.fields(),
+    )
+
+
+# --- ホストのパスと LUN（Issue #562 の PR F2。storage.path・storage.lun） ---
+
+_ADAPTER = re.compile(r"vmhba\d+")
+
+
+def _device(element: object) -> tuple[str | None, bool]:
+    """LUN の要素をデバイス ID と、ホストで修飾した要素か、に分ける（PR G の影響範囲と同じ分け方）。"""
+    if not isinstance(element, str) or not element:
+        return None, False
+    _host, separator, device = element.partition("/")
+    return (device, True) if separator else (element, False)
+
+
+def _adapter(value: object) -> str | None:
+    raw = value.get("adapter") if isinstance(value, dict) else None
+    return raw if isinstance(raw, str) and _ADAPTER.fullmatch(raw) else None
+
+
+def _path_name(element: str) -> str | None:
+    """vmhbaN:CN:TN:LN の形の名前だけを返す（ほかの形は IQN・WWN・アドレスを含みうる。PR F2 の決定）。"""
+    return element if path_name_shape(element) == "runtime" else None
+
+
+def _states(key: str, kind: str, value: JsonValue) -> JsonValue:
+    """変化の値を、状態の項目だけに絞る（要約は件数だけ）。読めない値は None。"""
+    if not isinstance(value, dict):
+        return None
+    if kind == "summary":
+        removed = value.get("removed")
+        return {"removed": removed} if isinstance(removed, int) and not isinstance(removed, bool) else None
+    fields = ("state",) if key == STORAGE_PATH_KEY else ("operational", "policy", "path_count")
+    return {name: value.get(name) for name in fields}
+
+
+def _parsed(text: str | None, truncated: bool) -> JsonValue:
+    if text is None or truncated:
+        return None
+    try:
+        return cast(JsonValue, json.loads(text))
+    except ValueError:
+        return None
+
+
+def _full_status(
+    full_read_at: datetime | None, has_rows: bool, now: datetime, settings: Settings
+) -> StoragePathFullStatus:
+    if full_read_at is None:
+        return "skipped" if has_rows else "not_read"
+    limit = timedelta(
+        seconds=settings.storage_paths_full_interval_seconds + settings.storage_paths_interval_seconds
+    )
+    return "delayed" if now - full_read_at > limit else "ok"
+
+
+async def get_storage_paths(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    vcenter_id: UUID,
+    host_moid: str,
+    from_time: datetime | None,
+    to_time: datetime | None,
+) -> StoragePathsResponse | None:
+    """ホストの LUN とパスの今の値と、期間中の変化を返す。
+
+    パスの名前は ``path_name_shape`` が ``runtime``（vmhbaN:CN:TN:LN）のものだけを返し、ほかの形は返さずに
+    数える（IQN・WWN・アドレスを含みうるため。viewer に返す値を絞る）。変化の値は状態の項目だけにする
+    （切り詰めた値の要約には元の要素＝パスの名前の先頭が残るので、中身を返さない）。
+    問い合わせの数は件数で増えない（記録、full の時刻、対象、今の行、変化の数と行）。
+    """
+    recording = await _recording(session, settings, vcenter_id, STORAGE_PATH_KEY)
+    if recording is None:
+        return None
+    raw_full = await session.scalar(
+        select(InventoryStorageSyncState.paths_full_read_at).where(
+            InventoryStorageSyncState.vcenter_id == vcenter_id
+        )
+    )
+    full_text = raw_full.get(host_moid) if isinstance(raw_full, dict) else None
+    try:
+        full_read_at = as_utc(datetime.fromisoformat(full_text)) if isinstance(full_text, str) else None
+    except ValueError:
+        full_read_at = None
+    target = await _target(session, vcenter_id, host_moid)
+
+    state = InventoryEntityState
+    keys = (STORAGE_PATH_KEY, STORAGE_LUN_KEY)
+    rows = (
+        await session.execute(
+            select(state.key, state.element, state.value, state.verified_at).where(
+                state.vcenter_id == vcenter_id, state.moid == host_moid, state.key.in_(keys)
+            )
+        )
+    ).all()
+    path_states: dict[str, dict[str, int]] = {}
+    paths_total = hidden_paths = 0
+    paths_verified: datetime | None = None
+    lun_rows = []
+    for key, element, value, verified_at in rows:
+        if key == STORAGE_LUN_KEY:
+            lun_rows.append((element, value, as_utc(verified_at)))
+            continue
+        paths_total += 1
+        hidden_paths += _path_name(element) is None
+        verified = as_utc(verified_at)
+        paths_verified = verified if paths_verified is None else max(paths_verified, verified)
+        lun = value.get("lun") if isinstance(value, dict) else None
+        path_state = _text(value, "state") or "unknown"
+        counts = path_states.setdefault(lun if isinstance(lun, str) else "", {})
+        counts[path_state] = counts.get(path_state, 0) + 1
+    luns = []
+    for element, value, verified in lun_rows:
+        device_id, host_scoped = _device(element)
+        operational = value.get("operational") if isinstance(value, dict) else None
+        luns.append(
+            StoragePathLun(
+                device_id=device_id or element,
+                host_scoped=host_scoped,
+                operational=[item for item in operational if isinstance(item, str)]
+                if isinstance(operational, list)
+                else None,
+                policy=_text(value, "policy"),
+                path_count=_count(value, "path_count"),
+                path_states=dict(sorted(path_states.get(element, {}).items())),
+                verified_at=verified,
+            )
+        )
+    luns.sort(key=lambda lun: (lun.device_id, lun.host_scoped))
+
+    lower, upper, recorded_since = _change_window(recording, settings, from_time, to_time)
+    change = InventoryEntityStateChange
+    matching = (
+        change.vcenter_id == vcenter_id,
+        change.moid == host_moid,
+        change.key.in_(keys),
+        change.changed_after < upper,
+        change.observed_at > lower,
+    )
+    changes_total = await session.scalar(select(func.count()).select_from(change).where(*matching)) or 0
+    change_rows = (
+        await session.scalars(
+            select(change).where(*matching).order_by(change.observed_at.desc(), change.id.desc()).limit(PAGE_SIZE)
+        )
+    ).all()
+    changes = []
+    hidden_changes = 0
+    for row in change_rows:
+        old = _parsed(row.old_value, row.truncated)
+        new = _parsed(row.new_value, row.truncated)
+        current = new if isinstance(new, dict) else old
+        if row.key == STORAGE_PATH_KEY:
+            name = _path_name(row.element)
+            hidden_changes += row.kind != "summary" and name is None
+            device_id, host_scoped = _device(current.get("lun") if isinstance(current, dict) else None)
+            adapter = _adapter(current)
+        else:
+            name, adapter = None, None
+            device_id, host_scoped = _device(row.element) if row.kind != "summary" else (None, False)
+        changes.append(
+            StoragePathChangeItem(
+                id=row.id,
+                key=cast(Any, row.key),
+                kind=cast(Any, row.kind),
+                path_name=name,
+                adapter=adapter,
+                device_id=device_id,
+                host_scoped=host_scoped,
+                old_value=_states(row.key, row.kind, old),
+                new_value=_states(row.key, row.kind, new),
+                truncated=row.truncated,
+                changed_after=as_utc(row.changed_after),
+                observed_at=as_utc(row.observed_at),
+            )
+        )
+    return StoragePathsResponse(
+        target=target,
+        recorded_since=recorded_since,
+        full_interval_seconds=settings.storage_paths_full_interval_seconds,
+        full_read_at=full_read_at,
+        full_status=_full_status(full_read_at, bool(rows), utcnow(), settings),
+        paths_verified_at=paths_verified,
+        luns=luns[:PAGE_SIZE],
+        luns_total=len(luns),
+        paths_total=paths_total,
+        hidden_path_names=hidden_paths,
+        changes=changes,
+        changes_total=changes_total,
+        hidden_change_names=hidden_changes,
         **recording.fields(),
     )
 
