@@ -32,6 +32,7 @@ import { AppProviders } from './components/AppProviders'
 import { PanelShell } from './components/PanelErrorBoundary'
 import { resolveTabHelp } from './help/tabHelpContent'
 import { UserMenu } from './auth/UserMenu'
+import { GlobalSearch } from './components/GlobalSearch'
 import { useAuth } from './auth/useAuth'
 import './App.css'
 
@@ -125,6 +126,10 @@ export default function App() {
   const entityReturnHash = useRef<string | null>(null)
   /** 画面の「戻る」で移る先のタブ。移ったら、そのパネルの見出しへフォーカスを移す（計画書 2.3）。 */
   const focusAfterBack = useRef<MainTabId | null>(null)
+  /** 同じタブの中で移ったとき（横断検索など）にも見出しへのフォーカスをやり直すための通し番号 */
+  const [focusNonce, setFocusNonce] = useState(0)
+  /** 見出しを待ち直す回数。横断検索からはまだ読み込んでいないパネル（遅延読み込み）へも移るので長く待つ */
+  const focusAttempts = useRef(5)
   const { retention, configLoading } = useAppConfig(setAppErr)
   const { me, hasRole } = useAuth()
   const canChat = hasRole('operator')
@@ -184,6 +189,20 @@ export default function App() {
     setShowHelp(false)
   }, [])
 
+  /** 横断検索の候補を開く（Issue #552）。履歴に残し、移った先のパネルの見出しへフォーカスを移す。 */
+  const navigateFromSearch = useCallback((hash: string) => {
+    focusAfterBack.current = parseAppHash(hash).tab
+    focusAttempts.current = 40
+    if (window.location.hash === hash) {
+      // 同じ URL を開き直しても hashchange は届かない。選び直したら条件を開いたときに戻せるよう、自分で送る
+      window.dispatchEvent(new HashChangeEvent('hashchange', { oldURL: window.location.href, newURL: window.location.href }))
+    } else {
+      window.location.hash = hash
+    }
+    setShowHelp(false)
+    setFocusNonce((n) => n + 1)
+  }, [])
+
   useEffect(() => {
     // 押した「戻る」は隠れた詳細画面に残り、そのままだとフォーカスが body に落ちる。移った先のパネルの見出しへ移し、
     // 見出しが無ければタブのボタンへ移す。移る先は入る前に表示していた画面なので、パネルはふつう描画済みである。
@@ -191,6 +210,8 @@ export default function App() {
     const target = focusAfterBack.current
     if (target === null || tab !== target) return
     focusAfterBack.current = null
+    const limit = focusAttempts.current
+    focusAttempts.current = 5
     let attempts = 0
     let timer: number | undefined
     const tryFocus = () => {
@@ -199,12 +220,15 @@ export default function App() {
       if (current !== null && current !== document.body && current.closest('[hidden]') === null) return
       if (focusPanelHeading(target)) return
       attempts += 1
-      if (attempts < 5) timer = window.setTimeout(tryFocus, 30)
+      // 長く待つのは、パネルをまだ描いていない（遅延読み込みの途中）間だけ。描き終えて見出しが無ければすぐタブのボタンへ
+      const panel = document.querySelector(`[${MAIN_TAB_PANEL_ATTRIBUTE}="${target}"]`)
+      const loading = panel === null || panel.querySelector('[data-panel-loading]') !== null
+      if (attempts < (loading ? limit : 5)) timer = window.setTimeout(tryFocus, limit > 5 ? 50 : 30)
       else focusActiveTabButton()
     }
     timer = window.setTimeout(tryFocus, 0)
     return () => window.clearTimeout(timer)
-  }, [tab])
+  }, [tab, focusNonce])
 
   const ensureMainTabMounted = (id: MainTabId) => {
     setMountedMainTabs((prev) => (prev.has(id) ? prev : new Set(prev).add(id)))
@@ -288,7 +312,7 @@ export default function App() {
         label: 'タイムライン',
         panelLabel: 'タイムライン',
         render: (onError, active) => (
-          <Suspense fallback={<p className="hint">タイムラインを読み込み中…</p>}>
+          <Suspense fallback={<p className="hint" data-panel-loading="">タイムラインを読み込み中…</p>}>
             <TimelinePanel
               onError={onError}
               active={active}
@@ -324,7 +348,7 @@ export default function App() {
         label: 'グラフ',
         panelLabel: 'グラフ',
         render: (onError) => (
-          <Suspense fallback={<p className="hint">グラフを読み込み中…</p>}>
+          <Suspense fallback={<p className="hint" data-panel-loading="">グラフを読み込み中…</p>}>
             <MetricsPanel
               onError={onError}
               perfBucketSeconds={retention?.perf_sample_interval_seconds ?? 300}
@@ -346,7 +370,7 @@ export default function App() {
         label: 'ダイジェスト',
         panelLabel: 'ダイジェスト',
         render: (onError, active) => (
-          <Suspense fallback={<p className="hint">ダイジェストを読み込み中…</p>}>
+          <Suspense fallback={<p className="hint" data-panel-loading="">ダイジェストを読み込み中…</p>}>
             <DigestsPanel onError={onError} active={active} />
           </Suspense>
         ),
@@ -356,7 +380,7 @@ export default function App() {
         label: 'チャット',
         panelLabel: 'チャット',
         render: (onError, active) => (
-          <Suspense fallback={<p className="hint">チャットを読み込み中…</p>}>
+          <Suspense fallback={<p className="hint" data-panel-loading="">チャットを読み込み中…</p>}>
             <ChatPanel onError={onError} handoff={chatHandoff} onHandoffApplied={clearChatHandoff} active={active} />
           </Suspense>
         ),
@@ -367,7 +391,7 @@ export default function App() {
         label: '対象の詳細',
         panelLabel: '対象の詳細',
         render: (_onError, active) => (
-          <Suspense fallback={<p className="hint">対象の詳細を読み込み中…</p>}>
+          <Suspense fallback={<p className="hint" data-panel-loading="">対象の詳細を読み込み中…</p>}>
             <EntityDetailPanel active={active} onBack={backFromEntity} />
           </Suspense>
         ),
@@ -484,6 +508,7 @@ export default function App() {
             <img src="/favicon-small.svg" alt="" className="header__logo header__logo--dark" width={44} height={44} />
             <h1>vCenter Event Assistant</h1>
             <div className="header__actions">
+              <GlobalSearch onNavigate={navigateFromSearch} />
               <button
                 type="button"
                 className="help-toggle-button"
