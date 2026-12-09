@@ -184,12 +184,15 @@ def test_compare_without_a_readable_host():
 
 
 # --- ジョブの読み取り（read_storage_paths の light。PR E2b）-----------------------------------
+# 順序（レビューの S1）: E2a の並びの full → 残りの時間で light → light が頼んだ full。
 
 
-def read_job(content, select_light, select_due, **kwargs):
+def read_job(content, select_light, select_due, select_requested=None, **kwargs):
+    kwargs.setdefault("deadline", float("inf"))
+    kwargs.setdefault("full_deadline", kwargs["deadline"])
     return spr.read_storage_paths(
-        content, select_light=select_light, select_due=select_due, deadline=float("inf"),
-        full_deadline=float("inf"), timeout_error=ReadTimeout, **kwargs,
+        content, select_light=select_light, select_due=select_due, select_requested=select_requested,
+        timeout_error=ReadTimeout, **kwargs,
     )
 
 
@@ -197,59 +200,93 @@ def all_readable(instance, hosts):
     return sorted(moid for moid, h in hosts.items() if h.readable)
 
 
-def test_job_reads_light_in_pages_of_twenty_and_selects_full_from_it(serialize_retrieve_call):
+def none_requested(instance, hosts, light):
+    return []
+
+
+def fake_clock(monkeypatch):
+    clock = [0.0]
+    for target in (
+        "vcenter_event_assistant.collectors.storage_path_reads.monotonic",
+        "vcenter_event_assistant.collectors.entity_state.monotonic",
+        "vcenter_event_assistant.collectors.inventory_config.monotonic",
+    ):
+        monkeypatch.setattr(target, lambda: clock[0])
+    return clock
+
+
+def light_rows(moids, state="active"):
+    return [raw(vim.HostSystem(m), {"config.multipathState": state_info(("p", state))}) for m in moids]
+
+
+def test_job_reads_due_full_first_then_light_then_requested_full(serialize_retrieve_call):
     moids = [f"host-{i:02d}" for i in range(1, 26)]
-    lights = [raw(vim.HostSystem(m), {"config.multipathState": state_info(("p", "active"))}) for m in moids]
+    others = [m for m in moids if m != "host-03"]
+    lights = light_rows(others)
     content, collector = pc_content(
         page(*(host(m) for m in moids)),
+        full("host-03", [("naa.1", "disk", [("p", "dead")])]),
         page(*lights[:20]),
         page(*lights[20:]),
-        full("host-03", [("naa.1", "disk", [("p", "dead")])]),
+        full("host-07", [("naa.1", "disk", [("p", "active")])]),
     )
     seen = {}
 
-    def select_due(instance, hosts, light=None):
-        seen.update(light or {})
-        return ["host-03"]
+    def select_requested(instance, hosts, light):
+        seen.update(light)
+        return ["host-07", "host-03"]
 
-    result = read_job(content, all_readable, select_due)
+    result = read_job(content, all_readable, lambda instance, hosts: ["host-03"], select_requested)
     serialize_retrieve_call(collector)
-    _, first, second, last = collector.RetrievePropertiesEx.call_args_list
-    for call, count, paths in ((first, 20, ["config.multipathState"]), (second, 5, ["config.multipathState"])):
+    _, due, first, second, requested = collector.RetrievePropertiesEx.call_args_list
+    for call, count, paths in (
+        (due, 1, ["config.storageDevice.scsiLun", "config.storageDevice.multipathInfo"]),
+        (first, 20, ["config.multipathState"]),
+        (second, 4, ["config.multipathState"]),
+        (requested, 1, ["config.storageDevice.scsiLun", "config.storageDevice.multipathInfo"]),
+    ):
         (spec,) = call.kwargs["specSet"]
         assert len(spec.objectSet) == count
         (prop,) = spec.propSet
         assert isinstance(prop.pathSet, list) and list(prop.pathSet) == paths
-    (spec,) = last.kwargs["specSet"]
-    assert [o.obj._moId for o in spec.objectSet] == ["host-03"]
-    assert set(seen) == set(moids) and seen["host-01"].states == {"p": "active"}
-    assert set(result.light) == set(moids) and result.light_failed == set()
-    assert set(result.full) == {"host-03"}
+    # light は、この回に full を読むホストを読まない。頼まれた full は、読んだホストを除く。
+    assert [o.obj._moId for o in requested.kwargs["specSet"][0].objectSet] == ["host-07"]
+    assert set(seen) == set(others) and seen["host-01"].states == {"p": "active"}
+    assert set(result.light) == set(others) and result.light_failed == set() and result.light_skipped == set()
+    assert set(result.full) == {"host-03", "host-07"} and result.due == ["host-03", "host-07"]
 
 
-def test_job_light_failures_and_abort_do_not_stop_full():
-    error = vmodl.fault.SystemError(reason="secret")
-    content, _ = pc_content(
-        page(host("host-1"), host("host-2"), host("host-3"), host("host-4")),
-        # 4 台の要求が失敗し、1 台ずつの読み直しが 3 台続けて失敗して打ち切る。
-        error, error, error, error,
-        full("host-4", [("naa.1", "disk", [("p", "active")])]),
+def test_slow_light_does_not_take_the_time_of_the_due_full(monkeypatch):
+    # レビューの S1 の再現 1: 上限 100 秒、light の 1 要求が 99 秒に返る。E2a の並びの full は先に読む。
+    clock = fake_clock(monkeypatch)
+    replies = iter([
+        page(host("host-1"), host("host-2")),
+        full("host-1", [("naa.1", "disk", [("p", "active")])]),
+        light("host-2", ("p", "dead")),
+    ])
+
+    def retrieve(*args, **kwargs):
+        reply = next(replies)
+        if "config.multipathState" in kwargs["specSet"][0].propSet[0].pathSet:
+            clock[0] = 99.0
+        return reply
+
+    content, collector = pc_content()
+    collector.RetrievePropertiesEx.side_effect = retrieve
+    result = read_job(
+        content, all_readable, lambda instance, hosts: ["host-1"],
+        lambda instance, hosts, light: ["host-2"], deadline=100.0, full_deadline=90.0,
     )
-    result = read_job(content, all_readable, lambda instance, hosts, light=None: ["host-4"])
-    # 打ち切りで読まなかった host-4 も、light を読めなかったホストに数える。
-    assert result.light == {} and result.light_failed == {"host-1", "host-2", "host-3", "host-4"}
-    assert set(result.full) == {"host-4"} and result.error is None and result.complete
+    assert set(result.full) == {"host-1"} and set(result.light) == {"host-2"}
+    # 頼まれた full は始められず、未読として残る（保存の側が要求を持ち越す）。
+    assert result.due == ["host-1", "host-2"] and not result.complete
 
 
-def test_light_uses_at_most_half_of_the_time_and_due_full_still_runs(monkeypatch):
-    # light が遅くても、full の時間を食い尽くさない（E2a の並びを飢えさせない）。light の上限は、
-    # 一覧を読んだ後から full の上限までの半分。上限で読まなかったホストは light の失敗に数える。
-    clock = [0.0]
-    monkeypatch.setattr(spr, "monotonic", lambda: clock[0])
-    monkeypatch.setattr("vcenter_event_assistant.collectors.entity_state.monotonic", lambda: clock[0])
-    monkeypatch.setattr("vcenter_event_assistant.collectors.inventory_config.monotonic", lambda: clock[0])
+def test_light_uses_at_most_half_of_the_rest_and_requested_full_still_runs(monkeypatch):
+    # light と頼まれた full の時間の配分: light は残りの半分までだけ要求を始め、残りで頼まれた full を読む。
+    clock = fake_clock(monkeypatch)
     moids = [f"host-{i:02d}" for i in range(1, 26)]
-    lights = [raw(vim.HostSystem(m), {"config.multipathState": state_info(("p", "active"))}) for m in moids]
+    lights = light_rows(moids)
     replies = iter([
         page(*(host(m) for m in moids)),
         page(*lights[:20]),
@@ -264,13 +301,34 @@ def test_light_uses_at_most_half_of_the_time_and_due_full_still_runs(monkeypatch
 
     content, collector = pc_content()
     collector.RetrievePropertiesEx.side_effect = retrieve
-    result = spr.read_storage_paths(
-        content, select_light=all_readable, select_due=lambda instance, hosts, light=None: ["host-01"],
-        deadline=100.0, full_deadline=100.0, timeout_error=ReadTimeout,
+    result = read_job(
+        content, all_readable, lambda instance, hosts: [], lambda instance, hosts, light: ["host-01"],
+        deadline=100.0,
     )
     assert collector.RetrievePropertiesEx.call_count == 3
-    assert set(result.light) == set(moids[:20]) and result.light_failed == set(moids[20:])
+    # 上限で要求しなかったホストは、失敗ではなく「読まなかった」に数える（次の回に先に読む）。
+    assert set(result.light) == set(moids[:20]) and result.light_skipped == set(moids[20:])
+    assert result.light_failed == set()
     assert set(result.full) == {"host-01"} and result.complete
+
+
+def test_job_light_abort_counts_only_the_failed_hosts_as_failures():
+    # 20 台の要求が失敗し、1 台ずつの読み直しが 3 台続けて失敗して打ち切る（N1 の形）。残りの 17 台は
+    # 失敗に数えない（次の回に先に読む）。light の打ち切りでも、頼まれた full は読む。
+    moids = [f"host-{i:02d}" for i in range(1, 21)]
+    error = vmodl.fault.SystemError(reason="secret")
+    content, _ = pc_content(
+        page(*(host(m) for m in moids), host("host-99")),
+        full("host-99", [("naa.1", "disk", [("p", "active")])]),
+        error, error, error, error,
+        full("host-05", [("naa.1", "disk", [("p", "active")])]),
+    )
+    result = read_job(
+        content, all_readable, lambda instance, hosts: ["host-99"], lambda instance, hosts, light: ["host-05"],
+    )
+    assert result.light == {} and result.light_failed == {"host-01", "host-02", "host-03"}
+    assert result.light_skipped == set(moids[3:])
+    assert set(result.full) == {"host-99", "host-05"} and result.error is None and result.complete
 
 
 def test_job_light_missing_is_a_light_failure():
@@ -278,14 +336,14 @@ def test_job_light_missing_is_a_light_failure():
         page(host("host-1")),
         light("host-1", missing=True),
     )
-    result = read_job(content, all_readable, lambda instance, hosts, light=None: [])
+    result = read_job(content, all_readable, lambda instance, hosts: [], none_requested)
     assert result.light == {} and result.light_failed == {"host-1"}
 
 
 def test_job_without_select_light_reads_no_light():
     content, collector = pc_content(page(host("host-1")))
     result = spr.read_storage_paths(
-        content, select_due=lambda instance, hosts, light=None: [], deadline=float("inf"),
+        content, select_due=lambda instance, hosts: [], deadline=float("inf"),
         full_deadline=float("inf"), timeout_error=ReadTimeout,
     )
     assert collector.RetrievePropertiesEx.call_count == 1 and result.light == {}
@@ -305,10 +363,40 @@ def test_progress_keeps_light_read_before_the_timeout():
         return reply
 
     content.propertyCollector.RetrievePropertiesEx.side_effect = retrieve
-    read_job(content, all_readable, lambda instance, hosts, light=None: ["host-1"], progress=progress)
+    read_job(content, all_readable, lambda instance, hosts: [], lambda instance, hosts, light: ["host-1"],
+             progress=progress)
     (taken,) = seen
     assert taken.light["host-1"].states == {"p": "dead"}
     assert taken.due == ["host-1"] and taken.failed_hosts == {"host-1"}
+
+
+def test_progress_at_a_timeout_in_the_light_keeps_due_and_the_light_in_flight():
+    # レビューの S1 の再現 2: light の 2 ページ目の途中で外側が時間切れになる。読む予定だった full
+    # （due）と、要求中だった light のホスト（失敗）と、要求していないホスト（読まなかった）を残す。
+    moids = [f"host-{i:02d}" for i in range(1, 46)]
+    content, _ = pc_content()
+    progress = spr.ReadProgress()
+    seen = []
+    replies = iter([
+        page(*(host(m) for m in moids)),
+        full("host-45", [("naa.1", "disk", [("p", "active")])]),
+        page(*light_rows(moids[:20])),
+        None,
+    ])
+
+    def retrieve(*args, **kwargs):
+        reply = next(replies)
+        if reply is None:
+            seen.append(progress.take())
+            raise vmodl.fault.SystemError(reason="secret")
+        return reply
+
+    content.propertyCollector.RetrievePropertiesEx.side_effect = retrieve
+    read_job(content, all_readable, lambda instance, hosts: ["host-45"], none_requested, progress=progress)
+    (taken,) = seen
+    assert taken.due == ["host-45"] and set(taken.full) == {"host-45"} and not taken.complete
+    assert set(taken.light) == set(moids[:20])
+    assert taken.light_failed == set(moids[20:40]) and taken.light_skipped == {"host-41", "host-42", "host-43", "host-44"}
 
 
 # --- light と保存済みの値の比べ（PR E2b）------------------------------------------------------

@@ -92,20 +92,16 @@ class FakeVCenter:
         self.light: dict[str, dict[str, str]] = {}
         self.light_broken: set[str] = set()
         self.light_calls: list[list[str]] = []
+        # 段ごとの記録（E2a の並びの full と、頼まれた full）。calls は 2 つをつないだもの。
+        self.due_calls: list[list[str]] = []
+        self.requested_calls: list[list[str]] = []
+        self.timeout_after_light = False
+        self.slow_light = False
+        # select_light が返した並び（この回に full を読むホストを除く前）。
+        self.light_selected: list[list[str]] = []
 
-    def __call__(self, vcenter, settings, *, deadline, select_due, progress=None, select_light=None):
-        read = StoragePathRead(self.instance, self.start, self.start + timedelta(seconds=1), hosts=dict(self.hosts))
-        # light（PR E2b）: light に値を持つホストは読めた、light_broken のホストは失敗。
-        self.light_calls.append(list(select_light(self.instance, self.hosts)) if select_light else [])
-        for moid in self.light_calls[-1]:
-            if moid in self.light_broken:
-                read.light_failed.add(moid)
-            elif moid in self.light:
-                read.light[moid] = LightStates(states=dict(self.light[moid]))
-        due = list(select_due(self.instance, self.hosts, dict(read.light)))
-        self.calls.append(due)
-        read.due = due
-        for moid in due:
+    def _full(self, read, moids):
+        for moid in moids:
             if moid in getattr(self, "unreached", ()):
                 read.complete = False
             elif moid in self.failed:
@@ -114,6 +110,47 @@ class FakeVCenter:
                 read.full[moid] = HostFull(self.reasons[moid])  # type: ignore[arg-type]
             else:
                 read.full[moid] = HostFull("ok", host_values(moid, self.luns[moid]))
+
+    def __call__(
+        self, vcenter, settings, *, deadline, select_due, progress=None, select_light=None, select_requested=None
+    ):
+        read = StoragePathRead(self.instance, self.start, self.start + timedelta(seconds=1), hosts=dict(self.hosts))
+        # (a) E2a の並びの full。
+        due = list(select_due(self.instance, self.hosts))
+        self.due_calls.append(due)
+        read.due = list(due)
+        self._full(read, due)
+        # (b) light（この回に full を読むホストを除く）。light に値を持つホストは読めた、light_broken の
+        # ホストは失敗、どちらでもないホストは読まなかった。
+        selected = list(select_light(self.instance, self.hosts)) if select_light else []
+        self.light_selected.append(selected)
+        light_hosts = [m for m in selected if m not in due]
+        self.light_calls.append(light_hosts)
+        for moid in light_hosts:
+            if moid in self.light_broken:
+                read.light_failed.add(moid)
+            elif moid in self.light:
+                read.light[moid] = LightStates(states=dict(self.light[moid]))
+            else:
+                read.light_skipped.add(moid)
+        if self.timeout_after_light:
+            # light の直後に外側が時間切れになった（take の結果。頼まれた full は選ばれない）。
+            read.complete = False
+            self.requested_calls.append([])
+            self.calls.append(due)
+            return read
+        # (c) 頼まれた full。slow_light のときは、light が残りを使い切って始められない。
+        more = [
+            m for m in (select_requested(self.instance, self.hosts, dict(read.light)) if select_requested else [])
+            if m not in due
+        ]
+        self.requested_calls.append(more)
+        read.due = [*due, *more]
+        if self.slow_light and more:
+            read.complete = False
+        else:
+            self._full(read, more)
+        self.calls.append([*due, *more])
         return read
 
 
@@ -439,7 +476,7 @@ async def test_read_does_not_hold_the_lock_and_save_runs_inside_it(monkeypatch):
     persist = storage_paths.persist_storage_paths
     locked_while_saving = []
 
-    def read(vcenter, settings, *, deadline, select_due, progress=None, select_light=None):
+    def read(vcenter, settings, *, deadline, select_due, progress=None, select_light=None, select_requested=None):
         locked_while_reading.append(lock.locked())
         return fake(vcenter, settings, deadline=deadline, select_due=select_due)
 
@@ -621,6 +658,9 @@ class PyVmomiVCenter:
         self.failing = set(failing)
         self.requested: list[str] = []
         self.light_requested: list[list[str]] = []
+        # light の要求が失敗する・返らないホスト（どれかを含む要求ごと）。
+        self.light_failing: set[str] = set()
+        self.light_blocking: set[str] = set()
         # 要求が返らない（時間切れ）ホストと、それを返す合図。
         self.blocking: set[str] = set()
         self.release = threading.Event()
@@ -638,7 +678,13 @@ class PyVmomiVCenter:
             state = vim.host.MultipathStateInfo(
                 path=[vim.host.MultipathStateInfo.Path(name="vmhba2:C0:T0:L1", pathState="active")]
             )
-            self.light_requested.append([o.obj._moId for o in spec.objectSet])
+            moids = [o.obj._moId for o in spec.objectSet]
+            self.light_requested.append(moids)
+            if self.light_blocking & set(moids):
+                self.release.wait(5)
+                raise vmodl.fault.SystemError(reason="secret")
+            if self.light_failing & set(moids):
+                raise vmodl.fault.SystemError(reason="secret")
             return Obj(token=None, objects=[
                 raw(o.obj, {"config.multipathState": state}) for o in spec.objectSet
             ])
@@ -651,7 +697,9 @@ class PyVmomiVCenter:
             raise vmodl.fault.SystemError(reason="secret")
         return Obj(token=None, objects=[raw_storage(moid)])
 
-    def __call__(self, vcenter, settings, *, deadline, select_due, progress=None, select_light=None):
+    def __call__(
+        self, vcenter, settings, *, deadline, select_due, progress=None, select_light=None, select_requested=None
+    ):
         collector = Mock()
         collector.RetrievePropertiesEx.side_effect = self.retrieve
         view_manager = Mock()
@@ -665,7 +713,7 @@ class PyVmomiVCenter:
         kwargs = {"progress": progress} if progress is not None else {}
         return spr.read_storage_paths(
             content, select_due=select_due, deadline=deadline, full_deadline=deadline,
-            timeout_error=TimeoutError, select_light=select_light, **kwargs,
+            timeout_error=TimeoutError, select_light=select_light, select_requested=select_requested, **kwargs,
         )
 
 
@@ -675,6 +723,7 @@ async def run_real(monkeypatch, center, fake, at, settings=None):
     monkeypatch.setattr("vcenter_event_assistant.collectors.storage_path_reads.utcnow", lambda: at)
     monkeypatch.setattr(storage_paths, "read_vcenter_paths", fake)
     fake.requested.clear()
+    fake.light_requested.clear()
     try:
         result = await storage_paths.sync_storage_paths_once(settings or require_settings(), center, now=at)
     finally:
@@ -889,7 +938,7 @@ async def test_timeout_keeps_the_hosts_read_before_it(monkeypatch):
     center = await add_center()
     release = threading.Event()
 
-    def read(vcenter, settings, *, deadline, select_due, progress=None, select_light=None):
+    def read(vcenter, settings, *, deadline, select_due, progress=None, select_light=None, select_requested=None):
         hosts = {m: PathHost(m, "connected", False) for m in ("host-1", "host-2", "host-3")}
         result = StoragePathRead("instance", T0, T0, hosts=hosts, due=list(select_due("instance", hosts)))
         progress.start(result)
@@ -1114,6 +1163,49 @@ async def test_light_memory_of_vanished_hosts_and_old_vcenters_is_dropped(monkey
     assert set(memory.requests) <= {"host-1"} and "host-2" not in memory.after_full
 
 
+async def test_light_failure_records_are_dropped_with_vanished_and_unreadable_hosts(monkeypatch):
+    center = await add_center()
+    fake = FakeVCenter(("host-1", "host-2", "host-3"))
+    await run(monkeypatch, center, fake, T0)
+    fake.light_broken = {"host-1", "host-2", "host-3"}
+    await run(monkeypatch, center, fake, T0 + FIVE)
+    memory = storage_paths._light_memory[center.id]
+    assert memory.light_failed_at == dict.fromkeys(("host-1", "host-2", "host-3"), T0 + FIVE)
+    # 失敗が続いても、時刻を書き換えるだけで増えない（回数は持たない）。
+    for n in range(2, 10):
+        await run(monkeypatch, center, fake, T0 + n * FIVE)
+    assert len(memory.light_failed_at) == 3 and memory.light_failed_at["host-1"] == T0 + 9 * FIVE
+    del fake.hosts["host-2"]
+    fake.hosts["host-3"] = PathHost("esx-host-3", "disconnected", False)
+    fake.light_broken = set()
+    fake.light = {"host-1": {P1: "active", P2: "active"}}
+    await run(monkeypatch, center, fake, T0 + 10 * FIVE)
+    # 読めたホスト・消えたホスト・読めない状態のホストの記録は外す。
+    assert memory.light_failed_at == {}
+
+
+async def test_reset_forgets_every_light_record_of_the_old_vcenter(monkeypatch):
+    # M12: 入れ替わった vCenter に同じ moid のホストがあっても、前の vCenter の記録を使わない。
+    center = await add_center()
+    fake = FakeVCenter(("host-1", "host-2"))
+    await run(monkeypatch, center, fake, T0)
+    fake.light = {"host-1": {P1: "dead", P2: "active"}, "host-2": {P1: "active", "x": "active"}}
+    fake.unreached = {"host-1", "host-2"}
+    await run(monkeypatch, center, fake, T0 + FIVE)
+    fake.unreached = set()
+    await run(monkeypatch, center, fake, T0 + 2 * FIVE)
+    fake.light, fake.light_broken = {}, {"host-1"}
+    await run(monkeypatch, center, fake, T0 + 3 * FIVE)
+    memory = storage_paths._light_memory[center.id]
+    assert memory.after_full and memory.ignored and memory.light_failed_at
+    fake.instance, fake.light_broken = "other", set()
+    await run(monkeypatch, center, fake, T0 + 4 * FIVE)
+    assert fake.light_calls[-1] == [] and fake.due_calls[-1] == ["host-1", "host-2"]
+    assert memory.requests == {} and memory.after_full == {} and memory.light_failed_at == {}
+    # ignored は新しい vCenter の full の結果だけ。
+    assert memory.ignored == {"host-1": frozenset(), "host-2": frozenset()}
+
+
 def test_requested_hosts_come_after_expired_and_before_failing():
     hosts = {m: PathHost(m, "connected", False) for m in ("a-new", "b-old", "c-req", "d-fail", "e-req")}
     now = T0 + FULL
@@ -1134,7 +1226,7 @@ def test_requested_hosts_come_after_expired_and_before_failing():
 async def add_event(center, event_type, host_moid, at, *, role="host"):
     async with session_scope() as session:
         event = EventRecord(
-            vcenter_id=center.id, occurred_at=at, event_type=event_type, vmware_key=hash((event_type, at)) % 10**6,
+            vcenter_id=center.id, occurred_at=at, event_type=event_type, vmware_key=hash((event_type, at, host_moid)) % 10**6,
         )
         session.add(event)
         await session.flush()
@@ -1159,3 +1251,145 @@ async def test_pdl_and_apd_events_after_the_last_full_request_a_full(monkeypatch
     assert fake.calls[-1] == ["host-1", "host-2"] and result.event_hosts == 2
     await run(monkeypatch, center, fake, T0 + 2 * FIVE)
     assert fake.calls[-1] == []
+
+
+# --- レビューの指摘（S1・N2・N3 ほか）------------------------------------------------------------
+
+
+async def test_request_left_by_a_slow_light_is_read_before_the_light_next_run(monkeypatch):
+    # S1 (a): light が残りを使い切って頼まれた full を始められなくても、次の回は light の前（E2a の
+    # 並び）で読む。light が毎回遅くても、要求は 1 回待つだけ。
+    center = await add_center()
+    fake = FakeVCenter(("host-1", "host-2"))
+    await run(monkeypatch, center, fake, T0)
+    fake.light = {"host-1": {P1: "dead", P2: "active"}, "host-2": {P1: "active", P2: "active"}}
+    fake.luns["host-1"] = [lun(paths=((P1, "dead"), (P2, "active")))]
+    fake.slow_light = True
+    result = await run(monkeypatch, center, fake, T0 + FIVE)
+    assert fake.due_calls[-1] == [] and fake.requested_calls[-1] == ["host-1"]
+    assert result.read_hosts == 0 and result.requested_hosts == 1
+    saved = await stored(center)
+    assert "full を読めなかったホストが 1 台" in saved.status.paths_last_warning
+    await run(monkeypatch, center, fake, T0 + 2 * FIVE)
+    assert fake.due_calls[-1] == ["host-1"] and fake.light_calls[-1] == ["host-2"]
+    assert storage_paths._light_memory[center.id].requests == {}
+
+
+async def test_light_change_seen_before_a_timeout_requests_a_full_next_run(monkeypatch):
+    # light の途中の時間切れで見つけた変化: 変化の行を記録し、full の要求を持ち越す。
+    center = await add_center()
+    fake = FakeVCenter(("host-1",))
+    await run(monkeypatch, center, fake, T0)
+    fake.light = {"host-1": {P1: "dead", P2: "active"}}
+    fake.timeout_after_light = True
+    result = await run(monkeypatch, center, fake, T0 + FIVE)
+    saved = await stored(center)
+    assert [change[:3] for change in path_changes(saved)] == [("host-1", "change", P1)]
+    assert result.light_changed_hosts == 1 and set(storage_paths._light_memory[center.id].requests) == {"host-1"}
+    # 次の回の light は保存済みと同じ（dead）でも、持ち越した要求で full を読む。
+    fake.timeout_after_light = False
+    fake.luns["host-1"] = [lun(paths=((P1, "dead"), (P2, "active")))]
+    await run(monkeypatch, center, fake, T0 + 2 * FIVE)
+    assert fake.due_calls[-1] == ["host-1"]
+    assert len(path_changes(await stored(center))) == 1
+
+
+async def test_light_order_puts_failed_hosts_last_and_unread_hosts_first(monkeypatch):
+    # S1 (c)・N1: moid の順で先頭の 3 台が失敗して打ち切っても、次の回は読まなかったホストを先に、
+    # 失敗したホストを後ろに読む。
+    center = await add_center()
+    moids = [f"host-{i:02d}" for i in range(1, 24)]
+    fake = PyVmomiVCenter(moids)
+    await run_real(monkeypatch, center, fake, T0)
+    fake.light_failing = {"host-01", "host-02", "host-03"}
+    result = await run_real(monkeypatch, center, fake, T0 + FIVE)
+    assert fake.light_requested == [moids[:20], ["host-01"], ["host-02"], ["host-03"]]
+    assert (result.light_failed_hosts, result.light_skipped_hosts) == (3, 20)
+    saved = await stored(center)
+    assert "light の読み取りに失敗したホストが 3 台" in saved.status.paths_last_warning
+    assert "light を読まなかったホストが 20 台" in saved.status.paths_last_warning
+    fake.light_failing = set()
+    result = await run_real(monkeypatch, center, fake, T0 + 2 * FIVE)
+    assert fake.light_requested == [moids[3:], moids[:3]]
+    assert result.light_hosts == 23 and storage_paths._light_memory[center.id].light_failed_at == {}
+
+
+async def test_timeout_during_the_light_is_saved_with_the_due_full_and_light_failures(monkeypatch):
+    # S1 (d): E2a の並びの full を読んだあと、light の要求が上限まで返らない。読めた full を保存し、
+    # 要求中だった light のホストを失敗に数えて警告に残し、次の回は後ろに回す。
+    center = await add_center()
+    fake = PyVmomiVCenter(["host-1", "host-2", "host-3"])
+    await run_real(monkeypatch, center, fake, T0)
+    fake.hosts.append("host-0")
+    fake.light_blocking = {"host-2"}
+    fake.release = threading.Event()  # 1 回目の後始末で合図が立っている
+    settings = require_settings().model_copy(update={"inventory_sync_timeout_seconds": 0.3})
+    result = await run_real(monkeypatch, center, fake, T0 + FIVE, settings)
+    # 時間切れの後も読み取りのスレッドは 1 台ずつの読み直しを続けるので、最初の要求だけを見る。
+    assert fake.requested == ["host-0"] and fake.light_requested[0] == ["host-1", "host-2", "host-3"]
+    assert result.read_hosts == 1 and not result.complete
+    assert result.light_failed_hosts == 3 and result.light_hosts == 0
+    saved = await stored(center)
+    assert saved.status.paths_last_error is None
+    assert "light の読み取りに失敗したホストが 3 台" in saved.status.paths_last_warning
+    assert set(saved.status.paths_full_read_at) == {"host-0", "host-1", "host-2", "host-3"}
+    memory = storage_paths._light_memory[center.id]
+    assert set(memory.light_failed_at) == {"host-1", "host-2", "host-3"}
+    fake.light_blocking = set()
+    fake.release = threading.Event()
+    await run_real(monkeypatch, center, fake, T0 + 2 * FIVE)
+    # host-0 は記録が無いので先、失敗した 3 台はその後ろ。
+    assert fake.light_requested == [["host-0", "host-1", "host-2", "host-3"]]
+    assert memory.light_failed_at == {}
+
+
+async def test_timeout_before_any_full_is_saved_as_a_success_with_the_unread_count(monkeypatch):
+    # S1 (d): full が 1 台も読めなかった回も、一覧を読めていれば成功として記録し、未読の台数を残す。
+    center = await add_center()
+    fake = PyVmomiVCenter(["host-1", "host-2"])
+    fake.blocking = {"host-1"}
+    settings = require_settings().model_copy(update={"inventory_sync_timeout_seconds": 0.3})
+    result = await run_real(monkeypatch, center, fake, T0, settings)
+    assert result.read_hosts == 0 and result.due_hosts == 2 and not result.complete
+    saved = await stored(center)
+    assert saved.status.paths_last_success_at is not None and saved.status.paths_last_error is None
+    assert "full を読めなかったホストが 1 台" in saved.status.paths_last_warning
+    assert "full の読み取りに失敗したホストが 1 台" in saved.status.paths_last_warning
+
+
+async def test_light_is_not_read_when_the_vcenter_was_replaced(monkeypatch):
+    # N3: instanceUuid が変わった回は、前の vCenter の full の時期で light を選ばない。
+    center = await add_center()
+    fake = FakeVCenter(("host-1",))
+    await run(monkeypatch, center, fake, T0)
+    fake.instance = "other"
+    fake.light = {"host-1": {P1: "dead", P2: "active"}}
+    await run(monkeypatch, center, fake, T0 + FIVE)
+    # 入れ替わりの回は全ホストが「初めて」で full に並ぶので、light の選択そのものも空であることを見る。
+    assert fake.light_selected[-1] == [] and fake.light_calls[-1] == [] and fake.due_calls[-1] == ["host-1"]
+    assert fake.requested_calls[-1] == []
+
+
+async def test_events_of_another_vcenter_do_not_request_a_full(monkeypatch):
+    # N2: 別の vCenter の、同じ moid のホストの PDL は、この vCenter の full を頼まない。
+    center = await add_center()
+    other = await add_center("other")
+    fake = FakeVCenter(("host-1",))
+    await run(monkeypatch, center, fake, T0)
+    await add_event(other, "esx.problem.scsi.device.state.permanentloss", "host-1", T0 + timedelta(minutes=2))
+    result = await run(monkeypatch, center, fake, T0 + FIVE)
+    assert fake.calls[-1] == [] and result.event_hosts == 0
+
+
+async def test_future_events_do_not_request_a_full(monkeypatch):
+    # 時計のずれで今より先の時刻のイベントは、合図に数えない（毎回 full になるのを防ぐ）。
+    center = await add_center()
+    fake = FakeVCenter(("host-1", "host-2"))
+    await run(monkeypatch, center, fake, T0)
+    later = T0 + FIVE + timedelta(hours=1)
+    await add_event(center, "esx.problem.storage.apd.timeout", "host-1", later)
+    await add_event(center, "esx.problem.storage.apd.timeout", "host-2", later)
+    await add_event(center, "esx.problem.storage.apd.start", "host-2", T0 + timedelta(minutes=2))
+    result = await run(monkeypatch, center, fake, T0 + FIVE)
+    # host-2 は、未来の行に隠れずに、正しい時刻のイベントで頼む。
+    assert fake.due_calls[-1] == ["host-2"] and result.event_hosts == 1

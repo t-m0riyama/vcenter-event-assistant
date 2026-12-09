@@ -6,9 +6,11 @@
    呼び出しで 1 台ずつ読む（続けて 3 台失敗したら打ち切る規則が効くように、1 回の呼び出しに渡す）。
    ページごとに値の形に直し、pyVmomi の値を持ち続けない。要求するのは ``scsiLun`` と
    ``multipathInfo`` だけ（``hostBusAdapter`` は E2a で使わないので受け取らない）。
-   PR E2b: full の前に、``select_light`` が選んだホストの light（``config.multipathState``）を
-   20 台ずつ（``SENSOR_PAGE_SIZE``）読み、その結果を ``select_due`` に渡す（状態の変化・名前の
-   食い違いで full を要求するため）。light の失敗・打ち切りは送出せず、full へ進む。
+   PR E2b（レビューの S1 で順序を改めた）: (a) ``select_due`` が選んだホスト（E2a の並び）の full を
+   先に読み、(b) 残りの時間の半分までで ``select_light`` が選んだホストの light
+   （``config.multipathState``）を 20 台ずつ（``SENSOR_PAGE_SIZE``）読み、(c) その結果で
+   ``select_requested`` が頼んだホストの full を残りの時間で読む。light がどれだけ遅くても、
+   (a) は先に済んでいる。light の失敗・打ち切りは送出しない。
 3. 途中の結果は ``ReadProgress`` に置く。呼び出し元が時間切れで待つのをやめたら、その時点の結果を
    取り（返らなかった要求のホストは失敗に数える）、それ以降のページは足さない。
 
@@ -78,9 +80,11 @@ class StoragePathRead:
     due: list[str] = field(default_factory=list)
     full: dict[str, HostFull] = field(default_factory=dict)
     failed_hosts: set[str] = field(default_factory=set)
-    # light の結果と、light を読めなかったホスト（要求の失敗・missingSet。PR E2b）。
+    # light の結果、light を読めなかったホスト（要求の失敗・missingSet・時間切れで返らなかった要求）、
+    # 打ち切り・時間の上限で要求しなかったホスト（PR E2b）。
     light: dict[str, LightStates] = field(default_factory=dict)
     light_failed: set[str] = field(default_factory=set)
+    light_skipped: set[str] = field(default_factory=set)
     # 上限の時間か、続けての失敗で打ち切らず、選んだホストを最後まで試したか。
     complete: bool = True
     # 続けての失敗で打ち切ったときの例外の型の名前（ホストの一覧を読めていれば送出しない）。
@@ -111,6 +115,9 @@ class ReadProgress:
         self._lock = Lock()
         self._read: StoragePathRead | None = None
         self._requesting: list[str] = []
+        # light で読む予定のホストと、要求中の light（時間切れで返らなかったら失敗に数える）。
+        self._light_hosts: list[str] = []
+        self._light_requesting: list[str] = []
         # 失敗したホスト（起きた時点で載せる。時間切れの後も再試行の記録に入れるため）。
         self._failed: set[str] = set()
         self._closed = False
@@ -140,12 +147,27 @@ class ReadProgress:
             if not self._closed and self._read is not None:
                 self._read.light_failed.add(moid)
 
-    def unread_light(self, hosts: list[str]) -> list[str]:
+    def light_start(self, hosts: list[str]) -> None:
         with self._lock:
-            if self._read is None:
-                return []
-            done = self._read.light.keys() | self._read.light_failed
-            return [moid for moid in hosts if moid not in done]
+            self._light_hosts = list(hosts)
+
+    def light_requesting(self, moids: list[str]) -> None:
+        with self._lock:
+            self._light_requesting = list(moids)
+
+    def light_end(self) -> None:
+        """light を終えた。要求しなかったホストを「読まなかった」に数える。"""
+        with self._lock:
+            self._light_requesting = []
+            if not self._closed and self._read is not None:
+                self._read.light_skipped |= self._unrequested(self._read)
+            self._light_hosts = []
+
+    def _unrequested(self, read: StoragePathRead) -> set[str]:
+        # 打ち切った塊の残り（1 台ずつの読み直しの前）と、応答に無かったホストも、失敗ではなく
+        # 「読まなかった」に数える（次の回の light の先に並ぶ）。要求中の塊は除く（take が失敗に数える）。
+        done = read.light.keys() | read.light_failed | set(self._light_requesting)
+        return {moid for moid in self._light_hosts if moid not in done}
 
     def light(self) -> dict[str, LightStates]:
         with self._lock:
@@ -153,8 +175,13 @@ class ReadProgress:
 
     def set_due(self, due: list[str]) -> None:
         with self._lock:
-            if self._read is not None:
+            if not self._closed and self._read is not None:
                 self._read.due = list(due)
+
+    def add_due(self, due: list[str]) -> None:
+        with self._lock:
+            if not self._closed and self._read is not None:
+                self._read.due = [*self._read.due, *due]
 
     def failed(self, moid: str) -> None:
         with self._lock:
@@ -174,13 +201,16 @@ class ReadProgress:
                 return None
             read = self._read
             pending = {moid for moid in self._requesting if moid not in read.full}
+            # 要求中だった light の塊は、返らなかった失敗に数える（次の回の light の後ろに回す）。
+            in_flight = {moid for moid in self._light_requesting if moid not in read.light}
             return replace(
                 read,
                 hosts=dict(read.hosts),
                 due=list(read.due),
                 full=dict(read.full),
                 light=dict(read.light),
-                light_failed=set(read.light_failed),
+                light_failed=set(read.light_failed) | in_flight,
+                light_skipped=set(read.light_skipped) | (self._unrequested(read) - in_flight),
                 failed_hosts=set(read.failed_hosts) | self._failed | pending,
                 complete=False,
                 observed_at=utcnow(),
@@ -202,12 +232,14 @@ def _full(row: PropertyRow) -> HostFull:
 def read_storage_paths(
     content: Any,
     *,
-    select_due: Callable[[str, Mapping[str, PathHost], Mapping[str, LightStates]], list[str]],
+    select_due: Callable[[str, Mapping[str, PathHost]], list[str]],
     deadline: float,
     full_deadline: float,
     timeout_error: type[TimeoutError],
     progress: ReadProgress | None = None,
     select_light: Callable[[str, Mapping[str, PathHost]], list[str]] | None = None,
+    select_requested: Callable[[str, Mapping[str, PathHost], Mapping[str, LightStates]], list[str]]
+    | None = None,
 ) -> StoragePathRead:
     """ホストの一覧を読み、``select_due`` が選んだホストの full を 1 台ずつ読む。
 
@@ -223,17 +255,45 @@ def read_storage_paths(
     read = StoragePathRead(instance_uuid, started_at, started_at)
     read.hosts = {str(row.ref._moId): _host(row) for row in rows}
     progress.start(read)
-    light_hosts = list(select_light(instance_uuid, read.hosts)) if select_light is not None else []
+    limit = min(deadline, full_deadline)
+
+    def on_page(page: list[PropertyRow]) -> None:
+        for row in page:
+            progress.add(str(row.ref._moId), _full(row))
+
+    def read_full(moids: list[str]) -> None:
+        pages = read_host_pages(
+            content,
+            moids,
+            PATH_FULL_PATHS,
+            deadline=limit,
+            on_page=on_page,
+            page_size=1,
+            on_request=progress.requesting,
+            on_failure=progress.failed,
+        )
+        read.failed_hosts |= set(pages.failed)
+        read.complete = read.complete and pages.complete
+        if pages.error is not None and read.error is None:
+            read.error = _fault_name(pages.error)
+
+    # (a) E2a の並び（初めて・期限・前の回からの要求・読めないことが続くホスト）。
+    due = list(select_due(instance_uuid, read.hosts))
+    progress.set_due(due)
+    read_full(due)
+    # (b) light（この回に full を読むホストは除く）。残りの時間の半分までだけ要求を始める。
+    picked = set(due)
+    light_hosts = [
+        moid for moid in (select_light(instance_uuid, read.hosts) if select_light is not None else [])
+        if moid not in picked
+    ]
     if light_hosts:
 
         def on_light(page: list[PropertyRow]) -> None:
             for row in page:
                 progress.add_light(row)
 
-        # 失敗・打ち切り・時間の上限でも送出せず、full へ進む（読めなかったホストは light_failed）。
-        # light は、full の上限までの残りの半分までだけ要求を始める（遅い light が、時期の来た
-        # ホストの full の時間を食い尽くさない）。
-        limit = min(deadline, full_deadline)
+        progress.light_start(light_hosts)
         now = monotonic()
         read_host_pages(
             content,
@@ -242,30 +302,15 @@ def read_storage_paths(
             deadline=now + max(0.0, limit - now) / 2,
             on_page=on_light,
             page_size=SENSOR_PAGE_SIZE,
+            on_request=progress.light_requesting,
             on_failure=progress.light_failed,
         )
-        # 打ち切り・時間の上限で要求しなかったホストも、light を読めなかったホストに数える。
-        for moid in progress.unread_light(light_hosts):
-            progress.light_failed(moid)
-    progress.set_due(list(select_due(instance_uuid, read.hosts, progress.light())))
-
-    def on_page(page: list[PropertyRow]) -> None:
-        for row in page:
-            progress.add(str(row.ref._moId), _full(row))
-
-    pages = read_host_pages(
-        content,
-        read.due,
-        PATH_FULL_PATHS,
-        deadline=min(deadline, full_deadline),
-        on_page=on_page,
-        page_size=1,
-        on_request=progress.requesting,
-        on_failure=progress.failed,
-    )
-    read.failed_hosts = set(pages.failed)
-    read.complete = pages.complete
-    if pages.error is not None:
-        read.error = _fault_name(pages.error)
+        progress.light_end()
+    # (c) light・イベントが頼んだ full（残りの時間。読めなかった要求は保存の側が持ち越す）。
+    if select_requested is not None:
+        more = [moid for moid in select_requested(instance_uuid, read.hosts, progress.light()) if moid not in picked]
+        progress.add_due(more)
+        if more:
+            read_full(more)
     read.observed_at = utcnow()
     return read
