@@ -1,4 +1,4 @@
-import type { TabHelpEntry } from '../help/tabHelpContent'
+import { GLOBAL_SEARCH_HELP, type TabHelpEntry } from '../help/tabHelpContent'
 import { HelpIcon } from './help-icon'
 
 type TabHelpSectionProps = {
@@ -20,6 +20,11 @@ export function TabHelpSection({ entry }: TabHelpSectionProps) {
           <code className="help-doc-path">{entry.userGuideDoc}</code>
         </p>
       ) : null}
+      <p className="help-text">{GLOBAL_SEARCH_HELP.summary}</p>
+      <p className="help-doc-link">
+        検索の使い方:{' '}
+        <code className="help-doc-path">{GLOBAL_SEARCH_HELP.userGuideDoc}</code>
+      </p>
     </section>
   )
 }

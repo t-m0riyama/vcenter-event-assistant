@@ -47,6 +47,34 @@ class InventoryChanges(BaseModel):
     total: int
 
 
+ImpactLunStatus = Literal["ok", "stale", "not_recorded"]
+
+
+class InventoryImpactLun(BaseModel):
+    """データストアに載っている LUN（デバイス）の 1 件。画面では絞り込みにもリンクにもしない。"""
+
+    # 保存した要素（修飾なしはデバイス ID、ホストで区別するデバイスは「ホストの moid/デバイス ID」）。一覧の鍵に使う。
+    element: str
+    device_id: str
+    # ホストで修飾した要素だけ（ローカルのデバイスとは限らない）。名前が記録に無ければ moid を入れる。
+    host_moid: str | None
+    host_name: str | None
+
+
+class InventoryImpactLuns(BaseModel):
+    """影響範囲の LUN のグループ（Issue #562 の PR G）。
+
+    ``groups`` には入れず、別の欄にする（古い画面の型は ``relation`` の値を固定しているため）。
+    記録の始まり・状態は、データストアとデバイスの対応のジョブで決める。
+    """
+
+    status: ImpactLunStatus
+    recorded_since: datetime | None
+    last_success_at: datetime | None
+    items: list[InventoryImpactLun]
+    total: int
+
+
 class InventoryImpactResponse(BaseModel):
     target: InventoryTarget
     at: datetime
@@ -57,6 +85,8 @@ class InventoryImpactResponse(BaseModel):
     observed_after: datetime | None
     groups: list[InventoryImpactGroup]
     changes: InventoryChanges | None = None
+    # データストア・ホスト・VM が起点で、関係を読める状態のときだけ入れる（ほかと、対応の記録が無く記録もしない設定のときは欄ごと返さない）。
+    luns: InventoryImpactLuns | None = None
 
 
 # PDL の照会（Issue #562 の PR D、計画書 2.4）。
@@ -204,6 +234,15 @@ class InventoryVCenterStatus(BaseModel):
     mapping_last_warning: str | None = None
     mapping_last_warning_at: datetime | None = None
     mapping_object_count: int | None = None
+    # LUN とパスのジョブ（Issue #562 の PR E2a）。ホストごとの full の時刻は返さない。
+    paths_first_success_at: datetime | None = None
+    paths_last_started_at: datetime | None = None
+    paths_last_success_at: datetime | None = None
+    paths_last_failure_at: datetime | None = None
+    paths_last_error: str | None = None
+    paths_last_warning: str | None = None
+    paths_last_warning_at: datetime | None = None
+    paths_object_count: int | None = None
 
     @field_validator(
         "first_success_at",
@@ -231,6 +270,11 @@ class InventoryVCenterStatus(BaseModel):
         "mapping_last_success_at",
         "mapping_last_failure_at",
         "mapping_last_warning_at",
+        "paths_first_success_at",
+        "paths_last_started_at",
+        "paths_last_success_at",
+        "paths_last_failure_at",
+        "paths_last_warning_at",
         mode="before",
     )
     @classmethod
@@ -251,6 +295,10 @@ class InventoryStatusResponse(BaseModel):
     # データストアと LUN の対応のジョブ（Issue #562 の PR C）の有効と間隔。
     mapping_enabled: bool = False
     mapping_interval_seconds: int = 3600
+    # LUN とパスのジョブ（Issue #562 の PR E2a）の有効と間隔。既定で無効。
+    paths_enabled: bool = False
+    paths_interval_seconds: int = 300
+    paths_full_interval_seconds: int = 3600
 
 
 class EntityStateRecording(BaseModel):
@@ -340,7 +388,8 @@ class VmAttentionResponse(EntityStateRecording):
 # 要注意のホストの理由（Issue #565）。並びは画面と API の表示の順。センサー（Issue #561）などの
 # ホストの理由は、この列挙に足す。証明書・ライセンスの期限（Issue #565 の 2 つ目の PR）は vCenter 単位の
 # 対象なので、ここには足さず別の一覧（案: GET /api/inventory/attention/expirations）にする。
-HostAttentionReason = Literal["time_skew", "ntp_no_servers", "ntp_not_running"]
+# mount_inaccessible は、マウントしていて届かないデータストアがある（Issue #562 の PR F1a。storage.mount）。
+HostAttentionReason = Literal["time_skew", "ntp_no_servers", "ntp_not_running", "mount_inaccessible"]
 
 
 class HostAttentionItem(BaseModel):
@@ -360,7 +409,10 @@ class HostAttentionItem(BaseModel):
     ntp_running: bool | None
     ntp_policy: str | None
     ptp_running: bool | None
-    # host.time と host.ntp のうち最も古い verified_at。
+    # マウントしていて届かない（mounted が真で accessible が偽）データストアの数。名前は入れない。
+    inaccessible_mount_count: int = 0
+    # host.time・host.ntp と、届かないマウントの行のうち最も古い verified_at。持ち越しは、マウントの行は
+    # マウントのジョブの記録（mount_last_started_at）で判定する。
     verified_at: datetime
     carried_over: bool
 
@@ -373,6 +425,49 @@ class HostAttentionResponse(EntityStateRecording):
     items: list[HostAttentionItem]
     total: int
     next_cursor: str | None
+
+
+class StorageMountItem(BaseModel):
+    """ホストごとのマウントの今の状態（``storage.mount`` の 1 行。Issue #562 の PR F1a）。"""
+
+    host_moid: str
+    host_name: str
+    datastore_moid: str
+    # 関係の記録に無いデータストアは moid。
+    datastore_name: str
+    datastore_type: str | None
+    mounted: bool | None
+    accessible: bool | None
+    inaccessible_reason: str | None
+    verified_at: datetime
+    carried_over: bool
+
+
+class StorageMountChangeItem(BaseModel):
+    id: int
+    host_moid: str
+    host_name: str
+    datastore_moid: str
+    datastore_name: str
+    kind: Literal["change", "reboot", "removed", "summary"]
+    old_value: JsonValue
+    new_value: JsonValue
+    truncated: bool
+    changed_after: datetime
+    observed_at: datetime
+
+
+class StorageMountsResponse(EntityStateRecording):
+    """ホストかデータストアのマウント（今の状態と期間中の変化）。収集の状態はマウントのジョブの記録。"""
+
+    target: InventoryTarget
+    recorded_since: datetime | None
+    # ホストが起点ならデータストアの名前の順、データストアが起点ならホストの名前の順に、最大 200 件。
+    mounts: list[StorageMountItem]
+    mounts_total: int
+    # 新しい順（observed_at の降順、同じ時刻は id の降順）に最大 200 件。
+    changes: list[StorageMountChangeItem]
+    changes_total: int
 
 
 # 証明書とライセンスの期限（Issue #565 の 2 つ目。計画書 3.9）。

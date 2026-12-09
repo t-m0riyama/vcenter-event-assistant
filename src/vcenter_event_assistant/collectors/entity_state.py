@@ -720,6 +720,8 @@ def read_host_pages(
     deadline: float,
     on_page: Callable[[list[PropertyRow]], None],
     page_size: int = SENSOR_PAGE_SIZE,
+    on_request: Callable[[list[str]], None] | None = None,
+    on_failure: Callable[[str], None] | None = None,
 ) -> HostPagesResult:
     """``hosts`` の ``paths`` を、``SENSOR_PAGE_SIZE`` 台ずつの要求で並びの順に読む。
 
@@ -735,6 +737,8 @@ def read_host_pages(
     要求の失敗の時点で上限を過ぎていて 1 台ずつ読み直せなかったホストも、その要求の例外で
     ``failed`` に入れる（試したホストとして次の回は後に回し、毎回同じ要求で止まらないようにする）。
     ``page_size`` を 1 にすると、1 台ずつ読む（前回失敗したホストを、ほかのホストと混ぜずに読む）。
+    ``on_request`` は要求を送る前に、その要求のホストを受け取る（時間切れのときに、返らなかった
+    要求のホストを呼び出し元が知るため。Issue #562 の PR E2a）。
     """
     collector = content.propertyCollector
     result = HostPagesResult()
@@ -745,6 +749,8 @@ def read_host_pages(
             result.complete = False
             return result
         try:
+            if on_request is not None:
+                on_request(chunk)
             if not _read_host_chunk(collector, chunk, paths, deadline=deadline, on_page=on_page):
                 result.complete = False
                 return result
@@ -769,9 +775,13 @@ def read_host_pages(
                     # 読み直せなかった残りも、失敗した要求で試したホストとして返す。
                     for rest, _ in singles[index:]:
                         result.failed[rest] = chunk_error
+                        if on_failure is not None:
+                            on_failure(rest)
                     result.complete = False
                     return result
                 try:
+                    if on_request is not None:
+                        on_request([moid])
                     if not _read_host_chunk(
                         collector, [moid], paths, deadline=deadline, on_page=on_page
                     ):
@@ -783,6 +793,8 @@ def read_host_pages(
                 consecutive = 0
                 continue
             result.failed[moid] = error
+            if on_failure is not None:
+                on_failure(moid)
             consecutive += 1
             if consecutive >= HOST_READ_MAX_CONSECUTIVE_FAILURES:
                 result.complete = False

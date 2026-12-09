@@ -41,6 +41,7 @@
 - `inventory_sync`（インベントリの関係を収集。`INVENTORY_SYNC_ENABLED=true` のときに登録）
 - `storage_mount_sync`（ホストごとのデータストアのマウントの状態を記録、既定 300 秒ごと。`INVENTORY_SYNC_ENABLED=true` かつ `STORAGE_MOUNT_ENABLED=true` のときに登録。[マウントの状態の記録](#ホストごとのデータストアのマウントの状態の記録)）
 - `storage_mapping_sync`（データストアと LUN の対応と NFS の接続先を記録、既定 3600 秒ごと。`INVENTORY_SYNC_ENABLED=true` かつ `STORAGE_MAPPING_ENABLED=true` のときに登録。[対応の記録](#データストアと-lun-の対応と-nfs-の接続先の記録)）
+- `storage_paths_sync`（ホストごとの LUN とパスの状態を記録、既定 300 秒ごと。`INVENTORY_SYNC_ENABLED=true` かつ `STORAGE_PATHS_ENABLED=true` のときに登録。既定で無効。[LUN とパスの記録](#lun-とパスの今の値と変化の記録)）
 - `evaluate_alerts`（アラート評価）
 - `log_pattern_backfill`（ログの型の埋め戻しと追いつき、5 分ごと。1 回で最大 50,000 行）
 - `purge_metrics`（古いログ・型の台帳など、保持期限を超えたデータの削除。既定は 6 時間ごと）
@@ -311,9 +312,9 @@ TLS:
 - テンプレート描画エラーは失敗履歴を残し、再送しない。スナップショット保存失敗はメール配送を止めずログに残す。メール未設定でも自動スナップショットの保存を試みる。
 - 件名・本文のテンプレートは `ALERT_TEMPLATE_FIRING_PATH`・`ALERT_TEMPLATE_RESOLVED_PATH`・`ALERT_TEMPLATE_STALE_PATH` で差し替えられる（1 行目が件名）。組み込みのテンプレートは、件名と `Resource:` に変数 `resource_label` を使う。ホストごとに通知するルール（既定）では `resource_label` は `context_key` と同じ値なので、出力は前の版と変わらない。障害パターンのルールで **通知のまとめ方** を「まとめて通知」（`config.grouping: "shared"`）にすると、2 台以上のまとまりの `context_key` が `{vcenter_id}:@cluster/{クラスタの moid}:{パターン}`・`{vcenter_id}:@device/{デバイス ID}:{パターン}` になり、`resource_label` は「クラスタ cl01（ホスト 16 台）」「デバイス naa.xxx（ホスト 3 台）」のような表記になる。差し替えたテンプレートは `context_key` のまま動くが、件名を読みやすくするなら `resource_label` に書き換える。
 - イベントの対象の moid が `@` で始まる行は、障害パターンの判定に使わず、`Skipped … event rows whose moid starts with '@'` の警告をログに出す（通知の鍵の印と取り違えないため。今の vCenter の moid の形には出ない見込み）。警告は、同じ vCenter・moid・パターンの組ごとに、プロセスを起動してから 1 回だけ出す（評価や画面を開くたびには繰り返さない。覚える組は 1,024 までで、超えたら覚え直すので、同じ組をもう一度警告することがある）。
-- 障害パターンのルールの **通知のまとめ方** を切り替えたとき（ホストごと ⇔ まとめて通知）は、次の評価で状態の鍵が入れ替わる。どのホストについて通知したかを状態の `notified_members` に記録しているので、通知済みの検知だけなら通知し直さず、新しい鍵が発火を引き継ぐ（前回の通知の時刻も写すので、再通知間隔も引き継ぐ）。通知済みのホストの検知が伸びただけなら、引き継いだ再通知間隔の中では送らない。前の鍵の発火は、その鍵の検知が無くなるので、同じ評価で回復のメールなしで解消し、検知がほかの鍵に移ったことを状態の `handed_over_at` に印として残す（後で検知が前の鍵に戻ったときも、再通知間隔を引き継ぐため）。まだどの通知にも入っていないホスト（デバイスでまとめた通知では、同じホストの別のデバイスの検知も）があれば、再通知間隔の中でもその評価で通知する（発火中のまとまりにホストが加わったときも同じ）。切り替えの前に発火していた状態（`notified_members` が無いもの）は、鍵のホストを発火の時刻まで通知済みとみなす。
-- 引き継ぎの材料は、評価の開始の時点で発火中の鍵と、`handed_over_at` の印のある鍵である。手動で解消した鍵（通知履歴の **解消**）は、新しい検知が無いかぎり解消のまま。まとめて通知するルールでは、まとまりが割れたり 1 台に減ったりしても、解消した時点までの検知は送り直さず、その後の新しい検知から改めて通知する。まとめ方をホストごとに戻したときは、ホストの鍵が改めて通知する（ホストごとのルールは、まとまりの鍵の記録を使わない）。再通知を避けたいときは、切り替えの前に解消しない。
-- まとめて通知する鍵の通知を登録したときの表記（台数つき）は `alert_history.resource_label` に残り、通知履歴・インシデントへの写し・タイムラインはこれを出す。概要の発火中の行は、状態の `alert_states.resource_label`（今の発火で通知したときの表記）を出し、別の鍵から引き継いだ発火（自分の通知が無い）は台数の無い名前を出す（配信のやり直しで時刻が進んだ前の発火の通知や、解消の通知の表記は当たらない）。ホストごとの通知の行と、この列を足す前の行は空（NULL）で、今までの表示のまま。
+- 障害パターンのルールの **通知のまとめ方** を切り替えたとき（ホストごと ⇔ まとめて通知）は、送り直さない。まとめて通知するルールは、ホストごとの通知の状態を表 `alert_event_pattern_units` に持ち、ホストごとに通知するルールと同じ規則で、いつ通知するかを決める（まとめる設定は、通知の時期を変えず、同じ評価で通知される複数のホストを、共通の対象ごとに 1 通にまとめる）。切り替えたときは、ホストの鍵の状態とこの表の間で状態（発火の時刻・最後の通知の時刻・手動の解消）を写すので、再通知間隔もそのまま続く。
+- `alert_states` の行（通知履歴・概要に出る鍵）は、ホストごとの状態から写す。台数やまとまりの形が変わったときは行が付け替わるだけで、前の行は回復のメールなしで解消する。手動で解消した行は、その行のホストをすべて解消にし、ホストは新しい検知が来るまで解消のまま。
+- まとめて通知する鍵の通知を登録したときの表記（台数つき）は `alert_history.resource_label` に残り、通知履歴・インシデントへの写し・タイムラインはこれを出す。概要の発火中の行は、状態の `alert_states.resource_label`（今のメンバーの表記）を出す（配信のやり直しで時刻が進んだ前の発火の通知や、解消の通知の表記は当たらない）。ホストごとの通知の行と、この列を足す前の行は空（NULL）で、今までの表示のまま。
 - SMTP受理後の切断、または送信後の結果保存失敗では重複メールが起こり得る。固定 Message-ID は追跡用であり、重複排除を保証しない。
 - 回復・ルール無効化後も確定済みの発火通知は配送する。履歴／ルールの削除は待機中通知も削除するが、送信開始済みメールは取り消せない。
 - 再送はアラート状態や event_score の cooldown を更新しない。旧バージョンの失敗履歴は自動再送しない。
@@ -554,6 +555,7 @@ vCenter を順に収集するため、1 回のジョブの読み取り待ち時�
 - **権限。** データストアを参照できる読み取り権限（System.View・System.Read）で足り、インベントリの収集と同じ権限で読める。見える範囲は登録したアカウントの権限に従う。
 - **行数の目安。** 共有の LUN はデータストアのエクステント 1 つにつき 1 行、ローカルの形のデバイス（`t10.`・`mpx.` など）はマウントしているホストごとに 1 行。行は対応が変わったときだけ増え、閉じた行は保持期間を過ぎたら定期削除（`purge_metrics`）で消える。
 - **PDL の照会（PR D）。** 記録した対応から、デバイス ID と時刻で、その時点にデバイスが載っていたデータストアと、それを使う VM を引ける（`GET /api/inventory/storage/device-lookup`。[API の仕様](../development/backend.md)）。記録を始める前の時刻と、`STORAGE_MAPPING_RETENTION_DAYS` より前の時刻は `not_recorded` になる（閉じた対応が消えているため）。保持期間を延ばすと、さかのぼれる期間も延びる。対応の変化は最大で `STORAGE_MAPPING_INTERVAL_SECONDS`（既定 3600 秒）遅れて記録され、検知の時刻は vCenter の時計である。遅れは両側に出る: データストアの構成を変えた直後の時刻では前の対応が返ることがあり、検知の直前に作った・エクステントを足したデバイスは `unknown_device` になることがある。ジョブが止まっている・失敗し続けている時刻（最後の成功から間隔の 2 倍を超えた時刻）は `stale` になる。
+- **影響範囲の LUN（PR G）。** タイムラインの影響範囲の欄で、データストア・ホスト・VM が起点のときに、その時点で載っている LUN を出す（`GET /api/inventory/impact` の `luns`。[API の仕様](../development/backend.md)）。PDL の照会と同じく、記録を始める前・保持期間より前の時刻は「記録されていません」、ジョブが止まっている時刻は「その後の変化は反映していません」と出る。
 - **実機での確かめ。** アプリのコードの経路で 1 回だけ読んで保存し、件数だけを出すには、アプリの `.env` があるチェックアウトで次を実行する。アプリを止めるか、試験用の DB で流す（vCenter ごとのロックはプロセスの中だけなので、動いているアプリの定期のジョブと同時に保存すると、片方が失敗として記録されることがある）。出すのは件数と、`storage.nfs` の値の項目の名前だけで、名前・デバイス ID・接続先は出さない。
 
     ```bash
@@ -580,6 +582,63 @@ vCenter を順に収集するため、1 回のジョブの読み取り待ち時�
     asyncio.run(main())
     PY
     ```
+
+#### LUN とパスの今の値と変化の記録
+
+ホストごとに、LUN（SCSI のディスク）とパスの状態を読み、今の値と変化を記録する（Issue #562 の PR E2a。[計画書の 2.5](../plans/2026-12-08-storage-paths.md)）。今の値と変化は状態の表に、キー `storage.path`（`moid` はホスト、要素はパスの名前）と `storage.lun`（`moid` はホスト、要素はデバイス ID）で入る。収集の状態は `inventory_storage_sync_states` の `paths_*` の列に入る。**既定で無効**で、記録した値を返す API と画面は後続の PR（計画書の F2）で足す。
+
+- **設定。** `STORAGE_PATHS_ENABLED`（既定 `false`）で切り替える。動くのは `SCHEDULER_ENABLED`・`INVENTORY_SYNC_ENABLED`・`STORAGE_PATHS_ENABLED` がすべて `true` のとき（マウント・対応のジョブとは独立）。`STORAGE_PATHS_INTERVAL_SECONDS`（既定 300、最小 60）でジョブの間隔を、`STORAGE_PATHS_FULL_INTERVAL_SECONDS`（既定 3600、最小 300）でホストごとに読み直す間隔を変える。無効にしている間は読み取りも保存もせず、記録をそのまま残す。
+- **読み方。** ジョブは間隔ごとに、ホストの一覧（`name`・`runtime.connectionState`・`runtime.inMaintenanceMode`）を 1 つの要求で読み、初めてのホストと、最後に読んでから `STORAGE_PATHS_FULL_INTERVAL_SECONDS` を過ぎたホストだけ、`config.storageDevice.scsiLun`・`multipathInfo` を 1 台ずつ読む（full。アダプタの一覧 `hostBusAdapter` は使わないので読まない）。時期の判定にはジョブの間隔の半分の余裕を持たせるので、各ホストは full の間隔に最も近いジョブの回で読まれる（既定ではちょうど 60 分ごと）。full を読んだことのある読めるホストの `config.multipathState` を 20 台ずつ読む（light。PR E2b。下の「light」）。1 回の読み取りは次の順に進む（レビューの S1 で改めた）。(a) 初めてのホスト・期限の来たホスト・前の回から持ち越した full の要求と PDL・APD のイベントのホスト・読めないことが続くホスト（読み直しの間隔が過ぎたもの）の full（E2a の並びと時間の上限・余裕・再試行の規則のまま）、(b) 残りの時間の半分までで light（(a) に並んだホストは除く）、(c) この回の light が頼んだ full（残りの時間）。(a) は light より前に済むので、light の 1 要求が HTTP のタイムアウトまで返らなくても、(a) の full は飢えない。(b) の半分の上限は新しい要求を始めないだけで、始まった要求は止められないため、(c) を始められない回もある。そのときは要求を持ち越し、次の回の (a) で、light より前に読む（要求は 1 回分待つだけ）。light で読めたパスの状態は、ジョブの間隔（既定 5 分）の細かさで記録に出る。時間の上限で次の回に回ったホストと、読めないことが続くホスト（下の「ジョブ」）は、さらに遅れる。接続していないホストとメンテナンスモードのホストは読まず、値をそのまま残す。
+- **ジョブ。** `storage_paths_sync`。読み取りはジョブ専用のスレッドで、保存のときだけ vCenter ごとのロックを取る（マウントのジョブと同じ）。vCenter ごとに、間隔ごとに 1 組のログインとログアウトが増える。読み取りの上限と HTTP のタイムアウトは `min(INVENTORY_SYNC_TIMEOUT_SECONDS, STORAGE_PATHS_INTERVAL_SECONDS)`。1 台の要求は途中で止められないので、新しいホストの要求は上限の `min(60 秒, 上限の半分)` 前までにだけ始める。間に合わなかったホストは次の回に読み、読めたホストの分は保存する。最後の 1 台の要求が上限を過ぎても返らないときは、それまでに読めたホストの分を保存し、返らなかった 1 台を失敗に数える。前の回が実行中・アプリの停止の扱いはマウントのジョブと同じ（停止の合計 75 秒は増えない）。
+- **light（PR E2b）。** light はパスの名前と状態だけを返す（LUN・アダプタは返らない）。名前が保存済みの `storage.path` と一致するパスの `state` を、その回のうちに記録する（変化の行もその時点で作り、`changed_after` は前の値の時刻）。`lun`・`adapter` は今の値を保ち、`storage.lun` は前の値を引き継ぎ、light に返らなかったパスは消さない（消えたことの判定は full だけが行う）。light が状態の変化を見て頼んだ full を同じ回の (c) で読めたときも、light の観測を先に記録してから full を当てる。full が同じ状態を読んでも、変化の行は二重にならない。full が別の状態を読んだら（たとえば light で `dead`、full で `active` に戻っていた）、2 行が時刻の順に残る（light の行の `observed_at` は light を読み終えた時刻、full の行は full を読み終えた時刻）。(a) で full を読むホストは light を読まない。**パスの行の `verified_at` が light で新しくなったときは、パスの `state` だけを確かめた**ことを表す（`lun`・`adapter` と LUN の新しさは、`storage.lun` の行の `verified_at` と `paths_full_read_at` で見る）。次のホストは full を読み直す（この回の (c)。始められなければ次の回の (a)。読めないことが続くホストは、要求があっても読み直しの間隔に従う）。
+  - light で状態が変わったホスト。
+  - light の名前の一覧と保存済みの名前が食い違うホスト（light にだけある名前、light に無い名前）。行は作らず・消さず、full を正とする。full のあとも同じ食い違いが残るホストは、次からは要求せず（full の間隔で読み直す）、台数を警告（「light とパスの名前の一覧が full のあとも食い違うホストが N 台あり、full の間隔で読み直します（両方にあるパスの状態だけを light で記録します）。」）に残す。食い違いの中身が変わったら、もう一度だけ要求する。記録しない LUN（CD-ROM など）のパスは、light の側から除いて比べる。
+  - 最後の full より後に、PDL・APD のイベント（障害パターン `pdl`・`apd-timeout`・`apd-repeated` の種類で、ホストを指すもの）が保存されたホスト。イベントの収集には手を入れず、保存済みのイベントの表を `STORAGE_PATHS_FULL_INTERVAL_SECONDS` の分だけさかのぼって読む。イベントの時刻は vCenter・ESXi の時計なので、時計がずれていると、ずれの分だけ full を続けて要求する。今より先（ジョブの間隔の半分を超える）の時刻のイベントは数えない（時計が進んでいるときに毎回 full になるのを防ぐ）。
+  light の要求と食い違いの記録はプロセスの中だけに持ち（回数は持たない）、full を読めたとき・ホストが消えた・読めない状態になったとき・vCenter が入れ替わったときに外す。light の読み取りの失敗（要求の失敗・missingSet・時間切れで返らなかった要求）は full の時期と読み直しの間隔には影響させず、台数を警告（「light の読み取りに失敗したホストが N 台ありました（full の時期と読み直しには影響させず、次の回の light の後ろに回します）。」）に残す。light の並びは、ホストごとに最後にパスの状態を読めた時刻（light か full）の古い順で、まだ読んでいないホストが先になる。失敗したホストは最後に失敗した時刻を覚え、次の回の light の後ろに（時刻の古い順に）回す。続けて 3 台失敗した打ち切りや light の時間の上限で要求しなかったホストは、失敗に数えず、台数を警告（「light を読まなかったホストが N 台あり（打ち切り・時間の上限）、次の回に先に読みます。」）に残す。読んだ時刻が進まないので、次の回は前の回に読めたホストより先に読む。1 回に一部のホストしか読めない規模でも、回を重ねれば全ホストを順に読む（たとえば 1 回に 20 台なら、60 台を 3 回で 1 回ずつ）。記録はホストごとに 1 つで、消えた・読めないホストと入れ替わった vCenter の分は外す。時間切れの回も、読めた full・light と、読めなかった台数を保存して警告に残す（ホストの一覧を読めていれば成功として記録する。E2a と同じ）。light の途中で時間切れになっても、読めた light で変化を記録したホストは full の要求を持ち越す。削除・無効にした vCenter の記録は、ジョブの回ごとに外す。比べるために、毎回 vCenter の保存済みの `storage.path` の要素とハッシュを全部読む（ホスト 100 台 × パス 80 本で 8,000 行）。
+- **読めないホストの後回し。** full に失敗したホストと、下の「持ち越し」のホストは、初めてのホスト・期限の来たホストのすべてより後ろに並べ、続けての回数に応じて読み直しの間隔を延ばす（ジョブの間隔から倍ずつ、既定で 5・10・20・40・60 分。上限は full の間隔）。読めたとき・インベントリから消えたときに記録を外す。毎回失敗するホストがあっても、健全なホストは期限どおりに読まれる（3 台続けて失敗したら、その回の残りは次の回に回す）。記録はプロセスの中だけに持つので、アプリを再起動した後の最初の回は、失敗の続くホストも「初めてのホスト」として先に並び、その回の健全なホストの読み直しが 1 回分遅れることがある。light の記録（記録しない LUN のパスの名前を含む）もプロセスの中だけなので、再起動の直後は、記録しない LUN（CD-ROM など）のパスが `multipathState` に出る環境では、全ホストが名前の食い違いになり full を 1 回ずつ要求しうる（実機の `multipathState` にそのパスが出るかは確かめていない）。
+- **成功と失敗の記録の分け方。** ホストの一覧を読めた回は、full が 1 台も読めなくても（続けての失敗・時間切れ）成功として記録し（`paths_last_success_at` を進める）、読めた分・消えたホストの掃除・時期を保存する。一覧を読めない回（接続の失敗など）だけを失敗（`paths_last_error`）にする。
+- **値。** `storage.path` は `{"state", "lun", "adapter"}`（`state` はパスの状態 `active`・`standby`・`dead` など、`lun` は LUN の要素、`adapter` は `vmhba1` などのアダプタ名）。変化の行は `state` が変わったときだけ作る（`adapter` などは今の値だけを新しくする）。`storage.lun` は `{"lun_type", "operational", "policy", "path_count"}` で、どれかが変わったら変化の行を作る。disk 以外の LUN（CD-ROM など）は記録しない。パスや LUN が消えたら `kind = removed` の行を書き、1 回に 20 件を超えて消えたとき（rescan など）は要約の行 1 件にする。
+- **パスの名前をそのまま保存する。** パスの名前には、IQN・WWN・ターゲットのアドレスが入る。LLM（チャット・ダイジェスト）・調査資料の出力・通知には渡さない（`tests/test_storage_nfs_not_exported.py` が参照の無いことを確かめる）。ログと警告は件数だけ。
+- **持ち越しと消え方。** `config.storageDevice` を読めなかったホスト（missingSet）、`scsiLun` が返ったのに `multipathInfo` が返らなかったホスト、前の行があるのに LUN が 0 件で返ったホストは、前の値を残し（すべてのパスを `removed` にしない）、上の後回しの規則で読み直し、台数を警告（「LUN とパスの情報が返らなかったホストが N 台あり、前回の値を引き継ぎました（間隔を延ばして読み直します）。」）に残す。前の行が無いホストの LUN 0 件は、0 件として記録する（警告にしない）。名前の無いパスは記録せず、数だけを数える（LUN の `path_count` には含める）。vCenter から消えたホストの行は、このジョブが変化の行なしで消す。ホストが 0 台の応答で記録が残っていれば、失敗（「状態の読み取り結果を受け取れませんでした。」）にして消さない。vCenter の `instanceUuid` が変わったら、`storage.path`・`storage.lun` の行を消してやり直す。
+- **警告に残すもの。** 比べたパス（または LUN）が 20 以上で、半分以上が変わった回（「ストレージのパスの状態が、比べた N 本のパスのうち M 本で変わりました。」。ファブリックの障害では意図して出る）、上の持ち越し、その回の full の失敗の台数、light の失敗の台数と読まなかった台数、full のあとも名前が食い違うホストの台数、読めないことが続いているホストの台数（「full を読めていないホストが N 台あり、間隔を延ばして読み直します。」。読めるまで毎回残る）、時間の上限などで読めずに次に回した台数。
+- **失敗の記録。** `paths_last_failure_at`・`paths_last_error` だけに残り、文言は例外の型の名前と定型句だけ。収集の状態は `GET /api/inventory/status` の `paths_enabled`・`paths_interval_seconds`・`paths_full_interval_seconds` と、vCenter ごとの `paths_*`（`paths_object_count` は保存しているパスの行の数）で確認できる。
+- **ログ。** 成功した回は `storage paths sync vcenter_id=… hosts=… due=… read=… carried=… failed=… retrying=… luns=… paths=… complete=… light=… light_failed=… light_skipped=… light_changed=… mismatched=… event_hosts=… requested=…`（INFO。`retrying` は読めないことが続いているホストの数、`light_changed` は light で状態を記録して変化のあったホスト、`mismatched` は full のあとも名前が食い違い要求しなかったホスト、`event_hosts` は PDL・APD のイベントで要求したホスト、`requested` はまだ full を読めていない要求の数）、失敗した回は `storage paths sync failed vcenter_id=…: <型の名前>: <定型句>`（WARNING）。名前・パスの名前・デバイス ID は出さない。
+- **権限。** ホストの `config.storageDevice`（`scsiLun`・`multipathInfo`）を読むので、ホストの構成を参照できる読み取り権限（System.View・System.Read）が要る。インベントリの収集と同じアカウントで読める想定だが、実機では確かめていない。見える範囲は登録したアカウントの権限に従う。
+- **量の目安（測っていない推測）。** 今の値は、パス 1 本につき 1 行と LUN 1 つにつき 1 行（ホスト 100 台 × LUN 20 × パス 4 本で、パス 8,000 行と LUN 2,000 行）。変化の行は、full の間隔ごとに、状態の変わったパスにつき最大 1 行と、大量に消えたときの要約の行だけ増える（ばたつきの上限は PR E3）。full の 1 台分の応答は、LUN とパスの数に比例する（1 台で数十 KB〜数百 KB の見込み）。変化の履歴は `INVENTORY_STATE_RETENTION_DAYS` で消える。
+- **ホストの多い環境（1 回に読む台数の上限は設けない）。** 1 回に新しい要求を始められるのは、既定で上限 300 秒の 60 秒前までの約 240 秒である。最初の回は全ホストの時期が同じになるので、ホストの多い環境では full が数回に分かれ、以後もその束が毎時くり返す。測ったのは、検証用の実機でホスト 1 台を読んだ 1 回が約 5 秒（ログイン・ホストの一覧・ログアウトを含む）だけで、以下の 1 台あたり 1〜3 秒は測っていない仮定である。ホスト 100 台なら 100〜300 秒で、1〜2 回（5〜10 分）で 1 周する。500 台なら 500〜1,500 秒で、3〜7 回（15〜35 分）で 1 周し、どちらも full の間隔（60 分）に収まる。1 台あたり 10 秒かかる環境では、500 台の 1 周が約 21 回（約 105 分）になり、各ホストの full の間隔はその分延びる。上限を設けない理由: 要求はホスト 1 台ずつ順に送るので、vCenter にかかるのは常に 1 つの要求で、束になっても同時の負荷は増えない。1 回あたりの台数に上限（たとえば 20 台）を設けると、1 時間に読めるのは 240 台までになり、500 台では 1 周が約 125 分に延びる（full の間隔を守れない）。1 周が full の間隔を超える環境では、`STORAGE_PATHS_FULL_INTERVAL_SECONDS` を 1 周の時間より長くする。
+- **実機での確かめ。** アプリのコードの経路で 1 回だけ読んで保存し、件数と分布だけを出すには、アプリの `.env` があるチェックアウトで次を実行する。`sync_storage_paths_once` は `STORAGE_PATHS_ENABLED` を見ない（呼べば読む）。アプリを止めるか、試験用の DB で流す。出すのはホストの台数（読めないことが続く台数 `retrying_hosts` を含む）、LUN とパスの数（名前の無いパスの数 `unnamed_paths` を含む）、パスの状態の分布、パスの名前の形（`runtime`〔`vmhbaN:C:T:L`〕、`fc`・`iqn`・`sas`・`naa` などの接頭辞、`other`）の分布だけで、名前そのものは出さない。
+
+    ```bash
+    uv run python - '<vCenter 名>' <<'PY'
+    import asyncio, sys
+    from sqlalchemy import select
+    from vcenter_event_assistant.db.models import VCenter
+    from vcenter_event_assistant.db.session import session_scope
+    from vcenter_event_assistant.services.storage_paths import sync_storage_paths_once
+    from vcenter_event_assistant.settings import get_settings
+    from vcenter_event_assistant.settings_binding import bind_settings
+
+    async def main() -> None:
+        settings = get_settings()
+        bind_settings(settings)
+        async with session_scope(settings=settings) as session:
+            vcenter = await session.scalar(select(VCenter).where(VCenter.name == sys.argv[1]))
+        if vcenter is None:
+            raise SystemExit("登録された vCenter が見つかりません。")
+        print(await sync_storage_paths_once(settings, vcenter))
+
+    asyncio.run(main())
+    PY
+    ```
+
+- **有効にする前に前提を確かめる手順（PR E2b）。** light は「`config.multipathState` のパスの名前が、full（`multipathInfo`）のパスの名前と同じ」ことを前提にする。環境ごとに、有効にする前に `compare_light_and_full` で確かめる。1 台のホストの light と full を読み比べ、件数だけを返す（名前・moid・デバイス ID は出さない。保存はしない）。上と同じ準備で、`print(...)` の行を次に替える（`host_moid=` でホストを指定できる。省くと最初の読めるホスト）。
+
+    ```python
+    from vcenter_event_assistant.services.storage_paths import compare_light_and_full
+    print(await asyncio.to_thread(compare_light_and_full, vcenter, settings))
+    ```
+
+    合格の条件: `light == "ok"` かつ `full == "ok"`、`light_only == 0` かつ `full_only == 0`、`light_unnamed == 0`。`state_differs` は読み取りの間に状態が変わったときだけ 0 でない。`full_non_disk_paths` は参考の値（full の側の、記録しない LUN のパスの数。ジョブはこれらのパスを比べない）。満たさない環境では、ジョブは名前の食い違うホストに full を 1 回要求した後は full の間隔で読む（両方にある名前の状態だけを light で記録する）。確かめたのは検証用の実機のホスト 1 台・パス 1 本の環境だけで、マルチパス・FC・iSCSI では確かめていない。
 
 #### PDL・APD のイベントを実機で確認する
 
@@ -942,6 +1001,7 @@ ESXi では診断用アカウントに Administrator ロールと Shell Access �
   - `log_records` の vCenter 付きの式の索引: PostgreSQL 16 で 605 万行 5.9 秒、SQLite で 30 万行 2.9 秒
   - `metric_samples` の vCenter・指標・時刻・値・moid・名前の索引（SQLite だけ）: SQLite で 243 万行 25〜34 秒
 - `c572e1a7d0b4`（`event_entities` の関連する対象の部分索引、Issue #572）: SQLite で 30 万行 0.4〜0.6 秒。PostgreSQL は未計測
+- `g562a1b2c3d4`（`inventory_entity_states` と `inventory_entity_state_changes` の要素の索引、Issue #562 の PR F1a）: SQLite でそれぞれ 12.8 万行 0.11 秒と 0.14 秒。PostgreSQL は未計測。どちらの表も、すべての状態のキー（VM・ホストの状態とマウント）の行が対象で、今の値の行はマウントが最も多い（データストア 2,000 × ホスト 64 で約 13 万行）。PostgreSQL では `CONCURRENTLY` を使わない通常の作成で、作成中はその表への書き込みが待つが、マイグレーションは起動時にジョブより先に流れるので、待つのは起動だけである。ただし、古い版のプロセスを動かしたまま新しい版に入れ替える配置では、索引の作成中は古い版の書き込み（状態とマウントの記録）が待つ
 
 `b1c2d3e4f5a6`（ログの型の列・索引と台帳）を開発機で計測した。SQLite は 100 の出どころを持つログを使用した。PostgreSQL 16 は Docker 上で、605 万行（`log_records` 4.2 GB）を使用した。
 

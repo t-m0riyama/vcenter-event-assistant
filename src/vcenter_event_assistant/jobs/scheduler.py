@@ -70,6 +70,10 @@ from vcenter_event_assistant.services.storage_mounts import (
     storage_mount_enabled,
     sync_storage_mounts,
 )
+from vcenter_event_assistant.services.storage_paths import (
+    storage_paths_enabled,
+    sync_storage_paths,
+)
 from vcenter_event_assistant.services.log_patterns.retention import purge_old_log_patterns
 from vcenter_event_assistant.services.research.research_job import run_research_cycle
 from vcenter_event_assistant.services.research.search_provider import (
@@ -460,6 +464,17 @@ def setup_scheduler(app: "FastAPI", settings: Settings, *, registry=None) -> Asy
             "interval",
             seconds=interval,
             id="storage_mapping_sync",
+            kwargs={"settings": settings},
+            **_job_options_for_interval(interval),
+        )
+    # LUN とパス（Issue #562 の PR E2a）。既定で無効。light の間隔で動き、時期が来たホストだけ full を読む。
+    if storage_paths_enabled(settings):
+        interval = settings.storage_paths_interval_seconds
+        scheduler.add_job(
+            sync_storage_paths,
+            "interval",
+            seconds=interval,
+            id="storage_paths_sync",
             kwargs={"settings": settings},
             **_job_options_for_interval(interval),
         )

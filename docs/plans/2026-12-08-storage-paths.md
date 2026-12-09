@@ -25,14 +25,16 @@ PR B の道具は、検証用の実機（vCenter 8.0.3、ホスト 1 台）で�
 |---|---|---|
 | A | 本書（Issue #562 の計画） | 完了（PR #584、決定の記録は PR #597） |
 | B | 実機の確認の道具（読み取り専用。DB には書かない）と、共有のモジュール | 実装と実機の確認が済み（1.5）。PR は未作成 |
-| E1 | ホストごとのマウントの状態（`storage.mount`、2.9）。今の保存の関数で作れる。既定で有効 | 実装済み。PR は未作成（収集の状態の列は `mount_*`、持ち越しは要素ごと。差は PR の説明に書く） |
-| C | データストアと LUN の対応（表 `inventory_datastore_devices`）と NFS の接続先（`storage.nfs`）。既定で有効 | 実装済み。PR は未作成（E1 のブランチの後。保持の索引は `valid_to`、0 件の持ち越しは `mapping_empty_held`。差は 2.3 の「実装での決定」） |
-| D | PDL の照会（時点を指定して、デバイスからデータストアと VM をたどる API） | 実装済み。PR は未作成（C のブランチの後。API だけで、画面は F。差は 2.4 の「実装での決定」） |
-| G | 影響範囲マップへの LUN（2.7） | 未着手。C の後（D と並べられる） |
-| E2 | LUN とパスの light と full、変化の行の仕組み（2.5）。設定 `storage_paths_enabled` は既定で無効 | 未着手。E1 の後 |
-| E3 | ばたつきと上限（2.5） | 未着手。E2 の後 |
-| F1 | マウントの変化の一覧の API と、タイムラインの区画 | 未着手。E1 の後 |
-| F2 | LUN とパスの変化を F1 の一覧と区画に足す、利用者ガイド | 未着手。E2 の後 |
+| E1 | ホストごとのマウントの状態（`storage.mount`、2.9）。今の保存の関数で作れる。既定で有効 | 完了（PR #622）。収集の状態の列は `mount_*`、持ち越しは要素ごと。差は PR の説明に書く |
+| C | データストアと LUN の対応（表 `inventory_datastore_devices`）と NFS の接続先（`storage.nfs`）。既定で有効 | 完了（PR #627）。保持の索引は `valid_to`、0 件の持ち越しは `mapping_empty_held`。差は 2.3 の「実装での決定」 |
+| D | PDL の照会（時点を指定して、デバイスからデータストアと VM をたどる API） | 完了（PR #629）。API だけで、画面は F。差は 2.4 の「実装での決定」 |
+| G | 影響範囲マップへの LUN（2.7） | 実装済み。PR は未作成（応答は `groups` ではなく別の欄 `luns`、読むのは影響範囲の API のルート。差は 2.7 の「実装での決定」） |
+| E2a | LUN とパスの full だけ（`storage.path`・`storage.lun`、案 C）、収集の状態の `paths_*`、設定 `storage_paths_enabled`（既定で無効）。light の間隔で動き、時期の来たホストだけを full で読む | 実装済み。PR は未作成（差は 2.5 の末尾の「実装での決定（PR E2a）」） |
+| E2b | light の読み取り（`config.multipathState`）、名前と状態の変化・PDL・APD のイベントによる full | 実装済み。PR は未作成（差は 2.5 の末尾の「実装での決定（PR E2b）」） |
+| E3 | ばたつきと上限（2.5） | 未着手。E2b の後 |
+| F1a | 届かないマウントを要注意のホストの理由に足す、設定の画面にマウントと対応の記録の状態、マウントの照会の API（`/storage/mounts`）、タイムラインの区画「マウントの変化」 | 実装済み。PR は未作成（差は 2.6 の「実装での決定（PR F1a）」） |
+| F1b | PDL の照会（D）の画面 | 未着手。Issue #573 の PR の後 |
+| F2 | LUN とパスの変化を F1a の区画に足す、`paths_first_success_at` より前の期間、要約の行とばたつきの行、`storage_paths_enabled` が無効のときの見え方、利用者ガイド | 未着手。E2 の後 |
 
 各 PR は単独でマージでき、テストが通る状態にする。使われない API だけの PR にはしない。
 
@@ -384,12 +386,58 @@ LUN ごとに、要素（element）を次のように決める。要素は、**�
 
 **保持:** 変化の行の保持期間は、Issue #564 の計画の、キーの種類ごとの保持期間に従う（8 章の 11）。今の値は時刻では消さず、対象や要素が見えなくなったときと CASCADE で消す。
 
+**実装での決定（PR E2a）:** E2 を、full だけの E2a と、light を足す E2b に分けた（調整役の決定）。E2a で決めたこと・計画と違うことは次のとおり。
+
+- **保存の形は案 C（S1）。** キーは `storage.path`（値 `{"state", "lun", "adapter"}`、`hash_fields=("state",)`、`refresh_value=True`）と `storage.lun`（値 `{"lun_type", "operational", "policy", "path_count"}`、値の全体で比べる）。規則は `collectors/storage_path_values.py` の `STORAGE_PATH_RULES` の 1 か所に置く。どちらも `removal_summary_over=20`（rescan などで 1 回に 20 件を超えて消えたら要約の行 1 件）。S1 は利用者の確認待ち。
+- **間隔。** ジョブは light の間隔（`storage_paths_interval_seconds`、既定 300 秒）で動き、毎回ホストの一覧（`name`・接続の状態・メンテナンスモード）を読む。full は、初めてのホストと、最後の full から `storage_paths_full_interval_seconds`（既定 3600 秒）を過ぎたホストだけを 1 台ずつ読む。E2b までは、変化の記録の細かさは full の間隔である。
+- **保存の範囲（`apply_entity_states` の引数 `moids`）。** 計画では保存の関数を変えないとしていたが、このジョブは毎回一部のホストしか読まないため、保存の関数に範囲の引数を足した。範囲を渡すと、範囲の外の行と変化の行には触れず、範囲の中で観測に無い要素は `removed` になり、範囲の中で観測に無い対象の行は変化の行なしで消える。引数を渡さない既存の呼び出しの挙動は変わらない（テストで固定）。範囲を渡したときの今の値の読み込みは 500 件ずつ。
+- **消えたホストの行は、このジョブが消す。** 毎回のホストの一覧に無いのに `storage.path`・`storage.lun` の行が残るホストを範囲に足し、変化の行なしで消す（600 秒の同期のほかの状態と同じく「消すだけ」）。ホストが 0 台の応答で行が残っていれば、失敗（`EntityStateReadMissing`）にして消さない。
+- **読めないホスト。** 接続していない・メンテナンスモードのホストは読まず、値をそのまま残し、`paths_full_read_at` から外す（戻ったらすぐに読み直す）。`config.storageDevice` が missingSet のホスト・`scsiLun` があるのに `multipathInfo` が返らないホスト（`missing`）と、前の行があるのに LUN が 0 件のホスト（`empty`）は、値を持ち越し（範囲に入れない）、`paths_full_read_at` を進めない。前の行が無い LUN 0 件のホストは、0 件として時期を進める（警告にしない）。名前の無いパスは記録せず数える（`unnamed_paths`）。
+- **読めないホストの後回し（レビューの S1・M2 で改めた）。** full に失敗したホストと持ち越したホストを、プロセスの中の `_retries`（続けての回数と最後に試した時刻）に覚え、初めてのホスト・期限の来たホストのすべてより後ろに、最後に試した時刻の古い順で並べる。読み直しの間隔は回数で延ばす（ジョブの間隔の 2 の累乗倍、上限は full の間隔）。記録は読めたとき・一覧から消えたとき・読めない状態（切断・メンテナンスモード）になったとき・vCenter が入れ替わったときに外し、時間では消えない（読めない状態と入れ替わりは PR #640 の指摘で足した。読めない状態から戻ったホストは次の回に読む）。時間切れの途中の結果には、先に失敗したホストも入れる（同じく PR #640）。状態の遷移ごとの表は `docs/development/backend-internals.md`。前は同じ組の中で後ろに回すだけで、1 時間で記録が消えたため、毎回失敗する 3 台が先頭に並ぶと、続けての失敗の打ち切りでジョブ全体が止まり続けた。計画の「残りの時間の 1/4」の取り分は作っていない。再起動の後の初めの回は、失敗の続くホストも初めてのホストに並ぶ（健全なホストの読み直しが 1 回遅れることがある）。
+- **成功と失敗（レビューの S1）。** ホストの一覧を読めた回は、full が 1 台も読めなくても成功として記録し、読めた分・消えたホストの掃除・時期を保存する。読めていないホストの台数は毎回 `paths_last_warning` に残す（「full を読めていないホストが N 台あり、間隔を延ばして読み直します。」）。一覧を読めない回だけを失敗にする。
+- **時期の判定（レビューの M1）。** 判定はジョブの時刻、`paths_full_read_at` と `verified_at` は読み始めの時刻で、読み始めは数秒遅れる。そのままだと full の間隔が「full の間隔＋ジョブの間隔」になるため、判定にジョブの間隔の半分の余裕を持たせた（読み直しの間隔も同じ）。
+- **時間の上限。** 読み取りの上限は `min(INVENTORY_SYNC_TIMEOUT_SECONDS, storage_paths_interval_seconds)`。新しいホストの full は、上限の `min(60 秒, 上限の半分)` 前までにだけ始める（1 台の要求は途中で止められないため）。読めたホストの分は保存し、残りは次の回に回す（警告に台数）。最後の要求が上限を過ぎても返らないときも、読めた分を保存し、返らなかった 1 台を失敗に数える（レビューの M3。途中の結果は `ReadProgress` に置き、要求中のホストは `read_host_pages` の `on_request` で知る）。
+- **要求する項目（レビューの M4）。** `scsiLun`・`multipathInfo` だけ（`PATH_FULL_PATHS`）。`hostBusAdapter`（iSCSI のターゲットのアドレスなど）は E2a で使わないので受け取らない。E2b・E3 で要るなら、そのとき足す。
+- **1 回に読む台数の上限（レビューの M7）。** 設けない。要求は 1 台ずつ順に送るので同時の負荷は増えず、上限は 1 周を延ばすだけである（理由と、ホスト 100 台・500 台の見積もりは運用ガイド）。
+- **作らなかったもの。** light・PDL と APD のイベントによる full（E2b）、ばたつきと上限・`paths_flap_state`（E3）、`paths_unmapped` と要約 1・2（案 C では要らない）、8 章の「共有の LUN で `localDisk` と `local` が一致しない件数を警告に残す」（E3 に回す）。値の大きさの上限は既存の要素の上限（512 文字を超えるパスの名前はハッシュ）に任せた。
+- **F2 への申し送り。** `paths_last_success_at` は、読んだホストが 0 台の回（時期の来たホストが無い回・full が 1 台も読めなかった回）でも進む。画面で記録の範囲や新しさを示すときは、ホストごとの `verified_at` か `paths_full_read_at` で持ち越しを判定する。
+- **E2b への申し送り。** light（`config.multipathState`）では `lun`・`adapter` が取れない。`storage.path` は `refresh_value=True` なので、light の値をそのまま渡すと `lun`・`adapter` が None で上書きされる。前の値を混ぜて渡すか、規則を分ける。また「見えない要素を消さない」観測（light に出ないパスを `removed` にしない）には、`apply_entity_states` にさらに引数が要る（範囲の `moids` だけでは表せない）。
+- **足したもの。** 収集の状態の `paths_object_count`（保存後の `storage.path` の行の数。その vCenter の全ホストの分）。警告の文言はパスの本数で「ストレージのパスの状態が、比べた N 本のパスのうち M 本で変わりました。」（LUN も同じ形）。
+- **漏れの守り。** `tests/test_storage_nfs_not_exported.py` に `storage.path`・`storage.lun` と規則の名前を足した。パスの名前（IQN・WWN・アドレスを含む）は LLM・調査資料の出力・通知に渡さない。ログは件数だけ。
+
+**実装での決定（PR E2b）:**
+
+- **前提の確かめ（事実）。** 1 台のホストの light と full のパスの名前を比べる `compare_light_and_full`（件数だけを返す。保存しない）を足し、検証用の実機で流した。結果は light・full とも ok、パス 1 本が一致、light だけ・full だけとも 0、名前の形は runtime。**確かめたのはホスト 1 台・パス 1 本の環境だけ**で、マルチパス・FC・iSCSI では確かめていない。vcsim の `multipathState` はパスを返さない（前提が崩れる環境。vcsim のテストで、この場合の動きを確かめる）。有効にする前の手順は運用ガイドに書いた。
+- **読み方（レビューの S1 で改めた）。** full を読んだことのある読めるホスト（同じ vCenter のときだけ）の `config.multipathState` を 20 台ずつ読む。1 回の読み取りは次の順に進む（レビューの S1 で改めた）。(a) 初めてのホスト・期限の来たホスト・前の回から持ち越した full の要求と PDL・APD のイベントのホスト・読めないことが続くホスト（読み直しの間隔が過ぎたもの）の full（E2a の並びと時間の上限・余裕・再試行の規則のまま）、(b) 残りの時間の半分までで light（(a) に並んだホストは除く）、(c) この回の light が頼んだ full（残りの時間）。(a) は light より前に済むので、light の 1 要求が HTTP のタイムアウトまで返らなくても、(a) の full は飢えない。(b) の半分の上限は新しい要求を始めないだけで、始まった要求は止められないため、(c) を始められない回もある。そのときは要求を持ち越し、次の回の (a) で、light より前に読む（要求は 1 回分待つだけ）。確かめたテスト: `test_slow_light_does_not_take_the_time_of_the_due_full`（light の 1 要求が上限の直前に返っても (a) は読める）、`test_light_uses_at_most_half_of_the_rest_and_requested_full_still_runs`（(b) と (c) の配分）、`test_request_left_by_a_slow_light_is_read_before_the_light_next_run`（(c) を始められなかった要求を次の回の (a) で読む）、`test_job_reads_due_full_first_then_light_then_requested_full`（順序と直列化）。最初の実装（e9f0ad73）の「残りの半分までで、light が full の時間を食い尽くさない」は、始まった 1 要求を止められないので成り立たなかった。
+- **保存（`ObservedEntity.keep_unseen` を足した）。** 名前が保存済みの `storage.path` と一致するパスの `state` だけを、`lun`・`adapter` を今の値から写して渡す。`storage.lun` は `carry_over`、`storage.path` は `keep_unseen`（観測に無い要素は値も `verified_at` も残し、`removed` と要約の行を書かない）。`keep_unseen` は対象ごとなので、同じ呼び出しで full の対象と混ぜられる。引数を渡さない既存の呼び出しの動きは変わらない（既定は空）。変化の行は light の時点で作り、full がそのあと同じ状態を読んでも、ハッシュが同じなので二重にならない。light が頼んだ full を同じ回の (c) で読めたホストは、light の観測を先に保存してから full を当てる（light が見た障害が同じ回の full の回復で消えないように。PR #643 の指摘 1。状態が違えば 2 行が時刻の順に、同じなら 1 行）。(a) で full を読むホストは light を読まない。
+- **full の要求。** (1) light と保存済みでハッシュ（`state` だけ）が違うパスがある、(2) 名前の一覧が食い違う（light だけの名前・light に無い名前。記録しない LUN のパスは full の結果から覚えて除く）、(3) 最後の full の後に PDL・APD のイベント（障害パターン `pdl`・`apd-timeout`・`apd-repeated` の種類、ホストを指す役割）がある。(3) はイベントの収集に手を入れず、保存済みのイベントの表を full の間隔だけさかのぼって読む。(3) と前の回から持ち越した要求は (a) に、初めて・期限の来たホストの後ろ、読めないことが続くホストの前に、要求の古い順に並べる（調整役の文面では (3) も light の後だったが、light が毎回遅いと (3) が毎回始まらないので light の前にした）。(1)(2) はこの回の (c) で読み、読めなければ持ち越す。E2a の並び・読み直しの間隔・時間の上限・M1 の余裕はそのまま。読めないことが続くホストは要求があっても間隔に従う。今より先（ジョブの間隔の半分を超える）の時刻のイベントは、集計の前に除く（`test_future_events_do_not_request_a_full`）。
+- **名前の食い違いの上限（計画からの追加）。** 食い違いでは行を作らず消さず、full を正とする。full を読んだ後も同じ食い違い（要約のハッシュが同じ）が残るホストは要求せず、台数を警告に残す（名前は出さない）。食い違いの中身が変われば 1 回だけ要求する。回数を数えないので、溢れない。
+- **light の失敗と後回し（レビューの S1 (c)・N1）。** full の時期・`_retries`・要求には影響させず、台数を警告に残す。失敗（要求の失敗・missingSet・時間切れで返らなかった要求）は、最後に失敗した時刻だけを `light_failed_at` に覚え、次の回の light の後ろに回す（回数を累乗しない）。打ち切り・時間の上限で要求しなかったホストと応答に無かったホストは `light_skipped` に数え（失敗にしない）、次の回に先に読む。light の並びは、最後に light か full でパスの状態を読めた時刻（`light_read_at`）の古い順で、まだ読んでいないホストが先、失敗したホストは後ろ（PR #643 の指摘 2。それまでは失敗の記録の無いホストを moid の順に並べており、要求しなかったホストが先に読まれる保証は無かった）。1 回に 20 台しか読めない配分でも 60 台を 3 回で 1 回ずつ読む（`test_light_order_puts_failed_hosts_last_and_unread_hosts_first`、`test_light_reads_every_host_in_turn_when_only_part_fits_in_a_run`、`test_hosts_left_by_a_light_abort_are_read_before_the_hosts_read_last_time`）。
+- **時間切れ（レビューの S1 (d)）。** 途中の結果に、(a) の前に due を、light の途中なら要求中のホストを失敗・要求していないホストを読まなかったとして載せ、保存まで流して警告に台数を残す（`test_timeout_during_the_light_is_saved_with_the_due_full_and_light_failures`、`test_timeout_before_any_full_is_saved_as_a_success_with_the_unread_count`）。light の途中の時間切れでも、読めた light で変化を記録したホストは full の要求を持ち越す（`test_light_change_seen_before_a_timeout_requests_a_full_next_run`）。
+- **light の `verified_at`（レビューの N4）。** light で新しくなったパスの行の `verified_at` は、パスの `state` だけを確かめたことを表す。`lun`・`adapter` と LUN の新しさは、`storage.lun` の行の `verified_at` と `paths_full_read_at` で見る。
+- **F2 への申し送り（E2b）。** 画面でパスの新しさを示すときは、上の `verified_at` の意味に従う（パスの行だけが新しく、`storage.lun` が古いホストは、light だけで確かめている）。
+- **記録（`_light_memory`）。** vCenter ごとに、まだ読めていない要求の時刻、要求中の食い違いの要約（要求した full を後の回に読んだときに after_full へ移す）、full の後の食い違いの要約、記録しない LUN のパスの名前、light に最後に失敗した時刻だけを持つ（どれもホストごとに 1 つで、ホストの数で頭打ち）。full を読めたとき・ホストが消えた・読めない状態になったとき・vCenter が入れ替わったときに外す。削除・無効にした vCenter の分は、`_retries` とともにジョブの回ごとに外す（E2a の `_retries` にも無かった掃除を足した）。回数は持たない（増え続けないことをテストで確かめる）。
+- **費用。** 比べるために、毎回 vCenter の保存済みの `storage.path` の要素とハッシュを全部読む（2.5 の目安でパス 8,000 行。ホスト 500 台・パス 400,000 行の規模では重くなるので、E3 で測る）。
+- **食い違いの要約の時点。** full の後の食い違いの要約は、その回の full の前の保存済みの名前と light を比べたもの。その full で保存済みの名前が変わると、次の回の要約が違い、もう 1 回だけ full を要求する（2 回で止まる）。
+- **イベントの時計。** イベントの時刻は vCenter・ESXi の時計なので、時計がずれていると、ずれの分だけ full を続けて要求する。
+
 ### 2.6 変化の見せ方（PR F）
 
 - 構成の差分の欄とカードには出さない。構成の変更のイベントのカードは、パスの変化を扱えないため（1.3）。
 - 新しい API: `GET /api/inventory/storage/path-changes?vcenter_id=…&host_moid=…&from=…&to=…`（viewer 以上）。変化の行を新しい順（`observed_at` の降順、同じ時刻は `id` の降順）に最大 200 件と総数で返す。`paths_first_success_at` より前の期間は、「記録を始めていない」と返す。
 - タイムライン: `TimelineImpactSection` の中に、ホストで絞ったときだけ「ストレージのパスの変化」の区画を足す。最大 50 件とし、総数を出す。構成の差分の欄とは別の区画にする。要約の行とばたつきの行は、それと分かる文言で出す。
 - 調査資料の出力には、F の後の別の作業として扱う。本書では含めない。
+
+**実装での決定（PR F1a）:**
+
+- **分け方（計画からの変更）:** F1 を F1a（マウント）と F1b（PDL の照会の画面。Issue #573 の PR の後）に分けた。LUN とパスの変化、`paths_first_success_at` より前の期間、要約の行とばたつきの行、`storage_paths_enabled` が無効のときの見え方は F2 に送った。区画の名前は「ストレージのパスの変化」ではなく「マウントの変化」にした（F1a はマウントだけを出すため）。
+- **API（計画からの変更）:** `path-changes` は作らず、`GET /api/inventory/storage/mounts?vcenter_id=…&(host_moid=…|datastore_moid=…)&from=…&to=…`（viewer 以上）にした。ホストかデータストアのどちらか 1 つを渡し（両方・どちらも無しは 422）、今のマウントの状態（`mounts`、200 件まで、`mounts_total`）と、期間に変化の幅が重なる変化（`changes`、新しい順〔`observed_at` の降順、同じ時刻は `id` の降順〕に 200 件まで、`changes_total`）を返す。ホストが起点の変化は今の `entity-state-changes?key=storage.mount` でも読めるが、要素（データストアの moid）に名前が付かないため、ホストが起点もこの API で返し、データストアの名前を 1 回の問い合わせで付ける（関係の記録に無ければ moid）。データストアが起点の照会は Issue #553 の詳細画面でも使う。収集の状態は `mount_*`（`status`・`first_success_at` など）、記録の始まり（`recorded_since`）は `mount_first_success_at` と保持期間の始まりの遅いほうで、`entity-state-changes` と同じ関数で決める。moid の引数は PR #632 の `api/query_validation.py` と同じ規則で制御文字を拒む（1〜256 文字）。
+- **索引:** データストアが起点の読み方（要素で引く）のために、`inventory_entity_states (vcenter_id, key, element)` と `inventory_entity_state_changes (vcenter_id, key, element, observed_at)` を足した（マイグレーション `g562a1b2c3d4`）。今の索引は moid が先頭で、要素だけでは使えない。SQLite の `EXPLAIN QUERY PLAN` で使われることをテストで固定した。SQLite で 12.8 万行（ホスト 64 × データストア 2,000）のとき、データストアで引く照会は索引なしの 31 ms から 3.5 ms になった。要注意のホストの届かないマウントの問い合わせには効かない（すべてのマウントの行が vCenter とキーに当たるため。索引ありで 188 ms、なしで 106 ms）。
+- **要注意のホスト:** 理由 `mount_inaccessible` を足した（`mounted is True and accessible is False`）。項目に `inaccessible_mount_count`（既定 0）を足し、データストアの名前と NFS の接続先は返さない。マウントのジョブが無効のときは古い値で要注意にしない。持ち越しはマウントの行の `verified_at` と `mount_last_started_at` で判定する。JSON の値での絞り込みは SQLite と PostgreSQL で同じ結果になることをテストで固定した（値に `mounted`・`accessible` を書くのは `storage.mount` の正規化だけで、真偽値か None）。マウントの行をすべて読んで Python で判定する案と比べ、件数が多いときに速い JSON の絞り込みを選んだ（128,000 行で 188 ms と 897 ms。SQLite）。今は要注意のホストの API を読む画面は無い。
+- **設定の画面:** vCenter の一覧の収集の状態に「ストレージの記録」の 1 欄を足した。普段は「マウント: 最後の成功 …・n 件」「LUN の対応: 最後の成功 …・n 件」の 1 行ずつで、失敗・警告がある行だけ詳細を折りたたんで添える。両方とも無効（接続かジョブ）なら「無効（…）」の 1 行にする（レビューで、2 つの欄に分けると一覧の行が main の 198 px から最大 608 px まで高くなったため。まとめて 1920 px で 276〜318 px）。`mount_enabled`・`mapping_enabled` の無い古い応答では出さない。
+- **タイムライン:** 影響範囲の中、関係の変化の後に「マウントの変化」の折りたたみを足した。起点がホストかデータストアのときだけ出し、開いたときだけ読み、閉じて開き直したら読み直す。読み込みと失敗は一覧の状態の共通部品（`useListLoad`・`ListState`）で出す（失敗は alert と再試行、読み込み中は `aria-busy`）。50 件まで出し、総数は今の期間で読み終えたときだけ見出しに出す。文言は「届かなくなった（理由）」「届くようになった」「届かないまま理由が変わった（前 → 今）」「マウントが外れた」「マウントされた」「マウントの記録が無くなった」など。記録が無効・失敗が続くときも保存済みの変化は隠さず注記を添える（構成の差分と同じ）。最新の記録で届かないマウントの件数を添える（0 件なら出さない）。構成の差分の欄とは混ぜない。
+- **画面写真:** F1 の画面写真（利用者ガイドの `docs/images`）は、PR F1b の後にまとめて撮る。
+- マウントの状態・変化は LLM・調査資料の出力・通知に渡さない（`tests/test_storage_nfs_not_exported.py` の許可の一覧は変えていない）。
 
 ### 2.7 影響範囲マップへの LUN（PR G。決定 12 で範囲に含めた）
 
@@ -415,6 +463,20 @@ LUN ごとに、要素（element）を次のように決める。要素は、**�
 - **G3 変化の一覧の上限:** 上の推す案（同じ上限 200 件）で足りるかは、対応の変化の頻度による。変化の多い環境が分かったら、種類での絞り込みの引数を足す。
 
 D の照会（デバイスからデータストアと VM）と G（データストア・ホスト・VM から LUN）は、向きが逆の読み方で、同じ表 `inventory_datastore_devices` を使う。
+
+**実装での決定（PR G）:**
+
+- **置き場所（計画からの変更）:** LUN を読む関数は `services/inventory_impact.py` ではなく `services/storage_mapping.py` の `add_impact_luns` に置き、影響範囲の API のルート（`api/routes/inventory.py` の `/impact`）で、`get_inventory_impact` の結果に合わせる。影響範囲の本体で対応の表を名前で参照すると、`tests/test_storage_nfs_not_exported.py` の許可の一覧を広げることになるため。どちらのモジュールも、すでに許可の一覧と表を読むモジュールの一覧に入っている（一覧は変えていない）。影響範囲の本体（`get_inventory_impact`）を直接呼ぶ経路には `luns` は入らない（今は影響範囲の API のルートだけが呼ぶ）。
+- **応答の形（計画からの変更。G1 の「項目の型を分ける案」。了承済み）:** `ImpactRelation` に `luns` を足して `groups` に入れるのではなく、別の任意の欄 `luns`（`status`・`recorded_since`・`last_success_at`・`items`・`total`）にした。項目は `element`（保存した要素）・`device_id`・`host_moid`・`host_name`。古い画面の zod は `relation` の値を固定しており、`groups` に知らない値が入ると応答全体を読めなくなる。知らない欄は読み飛ばされる（画面のテストで固定）。
+- `luns` は、起点がデータストア・ホスト・VM で、影響範囲の状態がほかのグループを読む状態（`ok`・`stale`・`absent_at_time`）のときだけ返す。ほかは欄ごと返さない。対応のジョブが無効（`storage_mapping_enabled` が偽）で一度も成功していないときも欄ごと返さない（記録しない設定で「LUN（0 件）」と出さないため。レビューで追加）。時点は応答の `at`（影響範囲が丸めた後）を使う。
+- **記録の始まりと状態:** `recorded_since` は、影響範囲の `recorded_since` と、PR D と同じ対応の記録の始まり（`mapping_first_success_at` と対応の保持期間の始まりの遅いほう）の遅いほう。その前の時点は `not_recorded`（項目は空）。対応のジョブの最後の成功から間隔の 2 倍を超えたら `stale`（項目は返す）。判定は PR D の照会と同じ関数（`mapping_recorded_since`・`mapping_stale`）にまとめた。
+- **ホストで修飾した要素（計画に書いていなかったところ）:** 要素をホストで修飾するのはローカルのデバイスに限らない（2.2 の規則で、`naa.`・`eui.` でローカルでないもの以外のすべて。共有の VMFS に載る `t10.` の LUN や、`local` が分からない LUN も）。そのため文書と画面では「ローカル」と呼ばず、「ホストで区別するデバイス」「（ホスト: ホストの名前）」と書く。VM が起点のときは、その時点で VM が動いていたホスト（`vm_host`）で修飾した要素だけを返す（PR D の 8 章の 7 と同じ考え方。同じデバイスをホストの数だけ並べないため）。ホストが起点のときは、修飾なしの要素とそのホストで修飾した要素だけ。データストアが起点のときは、どのホストで修飾した要素も返す。このため、共有のデータストアが `t10.` などの LUN に載っていると、データストアが起点の一覧には、マウントしているホストの数だけ同じ LUN が並び、件数もその数だけ増える。ホストの前方一致は「moid/」までで区切り、`_`・`%` はエスケープする。
+- 並びは要素の文字列の順（照合順序は PostgreSQL が `C`、SQLite が `BINARY`）。上限 200 件、`total` は切る前の数。同じ要素が 2 つのデータストアにあっても一度だけ数える。ホストの名前はまとめて 1 回で引き、記録に無ければ moid を入れる。
+- **変化の一覧:** データストアが起点で期間を渡したときだけ、対応の行の開始と終了を種類 `datastore_lun` で足す。関係の変化と LUN の変化をそれぞれ時刻の順に 200 件まで読み、合わせて時刻の順に並べ直してから 200 件で切る（同じ時刻は関係を先に）。`total` は合わせた数。LUN の変化の始まりは、期間の始まりと LUN のグループの `recorded_since` の遅いほう。相手（`other`）は `moid` が要素、`entity_type` が `StorageDevice`、`name` がデバイス ID（ホストで修飾した要素なら「デバイス ID（ホストの名前）」）。データストアが起点で `luns` を返すときは、画面の要約を「期間中の変化（関係と LUN の開始・終了 n 件）」にする（LUN の変化が無いときの文言は変えない）。
+- 問い合わせの数は件数で増えない（データストアが起点で 4、ホストで 3、VM で 4 増える。テストで固定）。
+- 画面: ほかのグループの後ろに「LUN（n 件）」を出す。デバイス ID は等幅でそのまま出し、絞り込みのボタンにもリンクにもしない。ホストで区別するデバイスは「（ホスト: ホストの名前）」を添える。`not_recorded`・`stale` のときは説明を出し、`not_recorded` の見出しは件数を出さず「LUN（記録なし）」にする。ホスト・VM が起点で `ok` かつ 0 件のときはグループを出さない（NFS だけを使うホスト・VM で毎回「LUN（0 件）」を出さないため。画面の側で判定し、応答は変えない）。データストアが起点の 0 件は出す（NFS のデータストアでは 0 件になるが、対応が欠けていることに気づく材料になる）。6 件以上は折りたたみ、上限を超えたぶんは「ほか n 件」。
+- 512 文字を超えてハッシュにした要素は `/` を含まないので、共有のデバイスとして出る（PR D と同じく、起きない見込み）。
+- LUN のグループと変化は LLM と調査資料の出力に渡さない（調査資料の出力は影響範囲の本体を使わない）。
 
 ### 2.8 プラグイン API
 
@@ -538,7 +600,7 @@ uv run python scripts/probe_storage_paths.py <vCenter 名> [--once] [--show-ids]
 | 確かめられないこと | 決まるまでの扱い |
 |---|---|
 | パスの名前が UID の形で長いか（FC・iSCSI） | 値の上限は 2.5 のとおり。案 C ならパスごとの値で、上限の問題は小さい |
-| 共有の LUN で `localDisk` と `local` が一致するか、`diskName` に区画の番号が付くか | 一致しない・形が違う件数を、C と E2 で警告に残す |
+| 共有の LUN で `localDisk` と `local` が一致するか、`diskName` に区画の番号が付くか | 一致しない・形が違う件数を、C と E2 で警告に残す（E2 の側は未実装。E3 に回す。2.5 の「実装での決定（PR E2a）」） |
 | 複数のパスで、light と full のパスの名前の集合が一致するか | 2.5 の案 C の前提。E2 の着手の前に決める（8.3 の S1） |
 | パスやマウントが切れたときの値（`dead`・`AllPathsDown_*` など）、届かないときに `info.vmfs` が欠けるか | 2.3・2.9 の持ち越しの規則のとおり（閉じない） |
 | NFS 4.1 の `type` と `remoteHostNames` | `nfs_server_key` は `NFS41` を想定して作った。単体テストだけで確かめた |
@@ -559,7 +621,7 @@ uv run python scripts/probe_storage_paths.py <vCenter 名> [--once] [--show-ids]
 | G | 影響範囲マップへの LUN（2.7）: 影響範囲の API が `inventory_datastore_devices` から LUN のグループと変化を返す、`ImpactRelation` の `luns`、画面、テスト | 400〜500 | C（D と並べられる） |
 | E2 | LUN とパスの light と full（2.5）、変化の行の仕組み（推す案 C なら `storage.path`・`storage.lun` の規則）、PDL・APD のイベントによる full、設定 `storage_paths_enabled`（既定で無効）、模擬のモード、停止、テスト | 600〜700 | E1、8.3 の S1 の決定 |
 | E3 | ばたつきと上限（1 回の観測あたり、1 時間あたり、ばたつき中の開始と終了の行）。推す案では `StateKeyRule` に上限の項目を足す | 300〜400 | E2 |
-| F1 | マウントの変化の一覧の API（2.6）、タイムラインの区画、画面、利用者ガイド、画面写真 | 400〜500 | E1 |
+| F1 | マウントの変化の一覧の API（2.6）、タイムラインの区画、画面、利用者ガイド、画面写真。実装では F1a（マウント）と F1b（PDL の照会の画面）に分けた | 400〜500 | E1 |
 | F2 | LUN とパスの変化を F1 の一覧と区画に足す、ばたつきの行の表示、利用者ガイド | 250〜350 | E2（E3 の後なら要約の行も） |
 
 - E1 は、今の `apply_entity_states` の規則（`hash_fields`・`refresh_value`）だけで作れ、C の前に出せる。NFS とデータストアの到達の変化が、最初に届く。
@@ -712,19 +774,19 @@ uv run python scripts/probe_storage_paths.py <vCenter 名> [--once] [--show-ids]
 |---|---|
 | N1 マウントを読む間隔 | 300 秒（E1） |
 | N2 TCP の接続の数 | 値に入れない。`vmknic_active` も比べる項目に入れない（到達の指標ではない。1.5） |
-| G1 LUN の項目の形 | `InventoryImpactItem` に要素を入れる（2.7）。LUN の項目は絞り込みのボタンにせず、ローカルの要素をそのまま表示名にしない |
+| G1 LUN の項目の形 | （PR G で変更し、了承済み）`groups` には入れず、別の任意の欄 `luns`（項目は `element`・`device_id`・`host_moid`・`host_name`）にした。古い画面の zod は `relation` の値を固定しており、`groups` に `luns` が入ると影響範囲の応答全体を読めなくなるため（知らない欄は読み飛ばされる）。LUN の項目は絞り込みのボタンにせず、ホストで修飾した要素をそのまま表示名にしない（2.7 の「実装での決定」） |
 | G2 記録の始まり | LUN のグループごとの `recorded_since` を足す。値は全体の `recorded_since` と `mapping_first_success_at` の遅いほう |
 | G3 変化の一覧の LUN の変化 | データストアが起点のときに `datastore_lun` の変化を同じ一覧に入れる |
 | E1 失敗したホストの後回し | E2 の PR の実装で決め、PR の説明に書く |
-| 届かないマウントを要注意のホストに出すか | `attention/hosts` の理由には E1 では足さない。F1 か Issue #553 で、条件 `mounted is True and accessible is False`、持ち越しは `mount_last_started_at` で判定する形で足す |
-| マウントの収集の状態の画面 | 設定の画面に出すのは F1 で行う（API は E1 で返す） |
+| 届かないマウントを要注意のホストに出すか | `attention/hosts` の理由には E1 では足さない。F1 か Issue #553 で、条件 `mounted is True and accessible is False`、持ち越しは `mount_last_started_at` で判定する形で足す（F1a で足した。読む画面は無く、API だけ） |
+| マウントの収集の状態の画面 | 設定の画面に出すのは F1 で行う（API は E1 で返す。F1a で、対応の記録の状態と合わせて出した） |
 | `instanceUuid` の列 | E2 は `paths_instance_uuid` を自分で持ち、E1 の `mount_instance_uuid` と共有しない（2.5） |
 
 **未決（E2 の着手の前に決める）:**
 
 | 論点 | 選択肢 | 推す案 |
 |---|---|---|
-| S1. `storage.lun` の保存の形 | 案 A 保存の関数を広げる ／ 案 B 変化の行を E が自分で書く ／ 案 C キーを分ける（2.5） | 案 C。複数のパスの環境で light と full の名前の集合が一致しないなら、light では `storage.path` も持ち越す |
+| S1. `storage.lun` の保存の形 | 案 A 保存の関数を広げる ／ 案 B 変化の行を E が自分で書く ／ 案 C キーを分ける（2.5） | 案 C。複数のパスの環境で light と full の名前の集合が一致しないなら、light では `storage.path` も持ち越す。**案 C で実装（PR E2a）。利用者の確認待ち** |
 
 ## 9. 範囲外（後続）
 

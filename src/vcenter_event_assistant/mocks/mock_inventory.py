@@ -1,5 +1,6 @@
 """モックモードとシードで共有するインベントリの構成。"""
 
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 from vcenter_event_assistant.auth.timeutil import utcnow
@@ -23,7 +24,13 @@ from vcenter_event_assistant.collectors.storage_mounts import (
     MountHost,
     StorageMountRead,
 )
-from vcenter_event_assistant.collectors.storage_paths import MountReading
+from vcenter_event_assistant.collectors.storage_path_reads import (
+    HostFull,
+    PathHost,
+    StoragePathRead,
+)
+from vcenter_event_assistant.collectors.storage_path_values import host_values
+from vcenter_event_assistant.collectors.storage_paths import LunReading, MountReading, PathReading
 from vcenter_event_assistant.mocks.mock_collectors import MOCK_HOST_MOID, MOCK_VM_MOID
 from vcenter_event_assistant.services.entity_state import (
     VCENTER_ENTITY_TYPE,
@@ -556,5 +563,60 @@ def mock_storage_mapping(*, vcenter_name: str = "") -> StorageMappingRead:
             "server_key": "nfs-mock.example",
         },
     )
+    result.observed_at = utcnow()
+    return result
+
+
+# 2 つ目の模擬の共有の LUN（計画書 2.5 の「模擬のモード」: 共有の LUN 2 つとローカルの LUN 1 つ）。
+MOCK_SHARED_DEVICE_2 = "naa.600a0b80001234560000000000000002"
+
+
+def _mock_luns(host_index: int, *, down: bool) -> list[LunReading]:
+    def path(adapter: str, target: int, lun: int, state: str = "active") -> PathReading:
+        return PathReading(f"{adapter}:C0:T{target}:L{lun}", state, adapter)
+
+    def disk(key: str, name: str, paths: tuple[PathReading, ...], *, local: bool) -> LunReading:
+        return LunReading(key, name, "disk", local, ("ok",), "VMW_PSP_RR" if not local else "VMW_PSP_FIXED", paths)
+
+    return [
+        disk(
+            "key-vim.host.ScsiDisk-1",
+            MOCK_SHARED_DEVICE,
+            (path("vmhba2", 0, 1), path("vmhba3", 0, 1, "dead" if down and host_index == 1 else "active")),
+            local=False,
+        ),
+        disk("key-vim.host.ScsiDisk-2", MOCK_SHARED_DEVICE_2, (path("vmhba2", 0, 2), path("vmhba3", 0, 2)), local=False),
+        disk("key-vim.host.ScsiDisk-0", MOCK_LOCAL_DEVICE, (path("vmhba0", 0, 0),), local=True),
+    ]
+
+
+def mock_storage_paths(
+    now: datetime,
+    *,
+    vcenter_name: str = "",
+    select_due: Callable[..., list[str]],
+) -> StoragePathRead:
+    """関係のモックと同じホストの、LUN とパスの full の読み取り（Issue #562 の PR E2a）。
+
+    ホストごとに共有の LUN 2 つ（パス 2 本ずつ）とローカルの LUN 1 つ（パス 1 本）。通常は 30 分ごとに、
+    2 台目のホストの 1 つ目の LUN の 2 本目のパスが dead になる（full の時期が来たときだけ変化の行が入る）。
+    読むホストは本物と同じく ``select_due`` で選ぶ。light（PR E2b）は読まない（変化は full の時期にだけ入る）。
+    スクリーンショット用の値は時刻で変えない。
+    """
+    started_at = utcnow()
+    screenshot = vcenter_name == SCREENSHOT_VCENTER_NAME
+    hosts = SCREENSHOT_HOSTS if screenshot else _HOSTS
+    odd_slot = (int(now.timestamp()) // MOCK_INVENTORY_SLOT_SECONDS) % 2 == 1
+    result = StoragePathRead(
+        MOCK_INSTANCE_UUID,
+        started_at,
+        started_at,
+        hosts={moid: PathHost(name, "connected", False) for moid, name in hosts},
+    )
+    result.due = list(select_due(MOCK_INSTANCE_UUID, result.hosts))
+    index = {moid: i for i, (moid, _) in enumerate(hosts)}
+    for moid in result.due:
+        luns = _mock_luns(index[moid], down=odd_slot and not screenshot)
+        result.full[moid] = HostFull("ok", host_values(moid, luns))
     result.observed_at = utcnow()
     return result

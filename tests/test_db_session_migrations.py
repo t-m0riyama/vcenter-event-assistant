@@ -1562,6 +1562,8 @@ async def test_inventory_entity_state_migration_round_trip(tmp_path, backend) ->
         } == {
             "ix_inventory_entity_state_changes_entity": ("vcenter_id", "moid", "observed_at"),
             "ix_inventory_entity_state_changes_observed": ("observed_at",),
+            # 要素で引く索引（Issue #562 の PR F1a。マイグレーション g562a1b2c3d4）。
+            "ix_inventory_entity_state_changes_key_element": ("vcenter_id", "key", "element", "observed_at"),
         }
 
     def statement(sql):
@@ -2002,6 +2004,8 @@ async def test_storage_sync_state_migration_round_trip(tmp_path, backend) -> Non
             "mount_last_warning_at", "mount_object_count", "mount_empty_held",
             # 対応のジョブの列（PR C、次の移行 f562a1b2c3d4）。
             *MAPPING_STATE_COLUMNS,
+            # LUN とパスのジョブの列（PR E2a、移行 h562a1b2c3d4）。
+            *PATHS_STATE_COLUMNS,
         }
         assert {name for name, c in columns.items() if not c["nullable"]} == {
             "vcenter_id", "mount_empty_held", "mapping_empty_held",
@@ -2157,10 +2161,17 @@ async def test_datastore_devices_migration_round_trip(tmp_path, backend) -> None
         await engine.dispose()
 
 
+PATHS_STATE_COLUMNS = (
+    "paths_instance_uuid", "paths_first_success_at", "paths_last_started_at", "paths_last_success_at",
+    "paths_last_failure_at", "paths_last_error", "paths_last_warning", "paths_last_warning_at",
+    "paths_object_count", "paths_full_read_at",
+)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("backend", ["sqlite", "postgres"])
-async def test_alert_notified_members_migration_round_trip(tmp_path, backend) -> None:
-    """通知済みのメンバーと通知の対象の表記の列を足す（Issue #573 の PR F2）。既存の行は NULL のまま。"""
+async def test_storage_paths_state_migration_round_trip(tmp_path, backend) -> None:
+    """収集の状態の表に、LUN とパスのジョブの paths_* の列を足す（Issue #562 の PR E2a）。"""
     import os
     from datetime import datetime, timezone
     from uuid import uuid4
@@ -2170,40 +2181,185 @@ async def test_alert_notified_members_migration_round_trip(tmp_path, backend) ->
     from sqlalchemy.ext.asyncio import create_async_engine
 
     from vcenter_event_assistant.db.alembic_runner import _run_with_connection, alembic_config
-    from vcenter_event_assistant.db.models import AlertHistory, AlertState
+    from vcenter_event_assistant.db.models import InventoryStorageSyncState, VCenter
 
     if backend == "postgres":
         url = os.environ.get("VEA_TEST_POSTGRES_URL")
         if not url:
             pytest.skip("VEA_TEST_POSTGRES_URL must point to a dedicated test DB")
     else:
-        url = f"sqlite+aiosqlite:///{tmp_path / 'notified_members.db'}"
+        url = f"sqlite+aiosqlite:///{tmp_path / 'storage_paths_state.db'}"
+    settings = get_settings().model_copy(update={"database_url": url})
+    cfg = alembic_config(settings=settings)
+    engine = create_async_engine(url)
+    before = "g562a1b2c3d4"
+    table = "inventory_storage_sync_states"
+    states = InventoryStorageSyncState.__table__
+    vcenters = VCenter.__table__
+
+    def migrate(conn, action, revision):
+        _run_with_connection(conn, cfg, lambda cc: action(cc, revision))
+
+    def check_schema(conn, *, upgraded):
+        columns = {c["name"]: c for c in inspect(conn).get_columns(table)}
+        assert "mapping_empty_held" in columns
+        if not upgraded:
+            assert not columns.keys() & set(PATHS_STATE_COLUMNS)
+            return
+        assert set(PATHS_STATE_COLUMNS) <= columns.keys()
+        assert all(columns[name]["nullable"] for name in PATHS_STATE_COLUMNS)
+
+    try:
+        async with engine.connect() as conn, conn.begin() as tx:
+            if backend == "postgres":
+                schema = f"storage_paths_state_{uuid4().hex}"
+                await conn.execute(text(f"CREATE SCHEMA {schema}"))
+                await conn.execute(text(f"SET LOCAL search_path TO {schema}"))
+            await conn.run_sync(migrate, command.upgrade, before)
+            vc = uuid4()
+            await conn.execute(vcenters.insert().values(
+                id=vc, name=f"vc-{vc.hex}", host="vc.example", port=443, username="u", password="p",
+                is_enabled=True,
+            ))
+            # 移行の前の行（マウントの記録だけ）が、移行の後も残る。
+            await conn.execute(text(
+                f"INSERT INTO {table} (vcenter_id, mount_instance_uuid, mount_empty_held, mapping_empty_held) "
+                "VALUES (:vc, 'i', false, false)"
+            ), {"vc": vc if backend == "postgres" else vc.hex})
+            await conn.run_sync(check_schema, upgraded=False)
+            for _ in range(2):
+                await conn.run_sync(migrate, command.upgrade, "head")
+                await conn.run_sync(check_schema, upgraded=True)
+                assert await get_applied_alembic_revision(conn) == get_alembic_head(settings=settings)
+                now = datetime.now(timezone.utc)
+                await conn.execute(states.update().where(states.c.vcenter_id == vc).values(
+                    paths_instance_uuid="i", paths_last_success_at=now,
+                    paths_full_read_at={"host-1": now.isoformat()},
+                ))
+                row = (await conn.execute(select(states).where(states.c.vcenter_id == vc))).mappings().one()
+                assert row["mount_instance_uuid"] == "i"
+                assert row["paths_full_read_at"] == {"host-1": now.isoformat()}
+                await conn.run_sync(migrate, command.downgrade, before)
+                await conn.run_sync(check_schema, upgraded=False)
+                assert await conn.scalar(text(f"SELECT count(*) FROM {table}")) == 1
+            await tx.rollback()
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+async def test_entity_state_element_indexes_migration_round_trip(tmp_path, backend) -> None:
+    """状態の表と変化の表に、キーと要素で引く索引を足す（Issue #562 の PR F1a）。"""
+    import os
+    from uuid import uuid4
+
+    from alembic import command
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from vcenter_event_assistant.db.alembic_runner import _run_with_connection, alembic_config
+
+    if backend == "postgres":
+        url = os.environ.get("VEA_TEST_POSTGRES_URL")
+        if not url:
+            pytest.skip("VEA_TEST_POSTGRES_URL must point to a dedicated test DB")
+    else:
+        url = f"sqlite+aiosqlite:///{tmp_path / 'element_indexes.db'}"
     settings = get_settings().model_copy(update={"database_url": url})
     cfg = alembic_config(settings=settings)
     engine = create_async_engine(url)
     before = "f562a1b2c3d4"
+    expected = {
+        "inventory_entity_states": ("ix_inventory_entity_states_key_element", ["vcenter_id", "key", "element"]),
+        "inventory_entity_state_changes": (
+            "ix_inventory_entity_state_changes_key_element",
+            ["vcenter_id", "key", "element", "observed_at"],
+        ),
+    }
+
+    def migrate(conn, action, revision):
+        _run_with_connection(conn, cfg, lambda cc: action(cc, revision))
+
+    def check_schema(conn, *, upgraded):
+        inspector = inspect(conn)
+        for table, (name, columns) in expected.items():
+            indexes = {index["name"]: index for index in inspector.get_indexes(table)}
+            if not upgraded:
+                assert name not in indexes
+                continue
+            assert indexes[name]["column_names"] == columns
+            assert not indexes[name]["unique"]
+
+    try:
+        async with engine.connect() as conn, conn.begin() as tx:
+            if backend == "postgres":
+                schema = f"element_indexes_{uuid4().hex}"
+                await conn.execute(text(f"CREATE SCHEMA {schema}"))
+                await conn.execute(text(f"SET LOCAL search_path TO {schema}"))
+            await conn.run_sync(migrate, command.upgrade, before)
+            await conn.run_sync(check_schema, upgraded=False)
+            for _ in range(2):
+                await conn.run_sync(migrate, command.upgrade, "head")
+                await conn.run_sync(check_schema, upgraded=True)
+                assert await get_applied_alembic_revision(conn) == get_alembic_head(settings=settings)
+                await conn.run_sync(migrate, command.downgrade, before)
+                await conn.run_sync(check_schema, upgraded=False)
+            await tx.rollback()
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+async def test_alert_event_pattern_units_migration_round_trip(tmp_path, backend) -> None:
+    """単位の表と、通知の対象の表記の列を足す（Issue #573 の PR F2）。既存の行は NULL のまま。"""
+    import os
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    from alembic import command
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from vcenter_event_assistant.db.alembic_runner import _run_with_connection, alembic_config
+    from vcenter_event_assistant.db.models import AlertEventPatternUnit, AlertHistory, AlertState
+
+    if backend == "postgres":
+        url = os.environ.get("VEA_TEST_POSTGRES_URL")
+        if not url:
+            pytest.skip("VEA_TEST_POSTGRES_URL must point to a dedicated test DB")
+    else:
+        url = f"sqlite+aiosqlite:///{tmp_path / 'pattern_units.db'}"
+    settings = get_settings().model_copy(update={"database_url": url})
+    cfg = alembic_config(settings=settings)
+    engine = create_async_engine(url)
+    before = "h562a1b2c3d4"
     now = datetime(2026, 12, 9, 1, 2, 3, tzinfo=timezone.utc)
 
     def migrate(conn, action, revision):
         _run_with_connection(conn, cfg, lambda cc: action(cc, revision))
 
-    def columns(conn) -> tuple[dict, dict]:
+    def schema(conn) -> tuple[dict, dict, dict | None]:
         inspector = inspect(conn)
+        units = (
+            {c["name"]: c for c in inspector.get_columns("alert_event_pattern_units")}
+            if inspector.has_table("alert_event_pattern_units") else None
+        )
         return (
             {c["name"]: c for c in inspector.get_columns("alert_states")},
             {c["name"]: c for c in inspector.get_columns("alert_history")},
+            units,
         )
 
     try:
         async with engine.connect() as conn, conn.begin() as tx:
             if backend == "postgres":
-                schema = f"notified_members_{uuid4().hex}"
-                await conn.execute(text(f"CREATE SCHEMA {schema}"))
-                await conn.execute(text(f"SET LOCAL search_path TO {schema}"))
+                schema_name = f"pattern_units_{uuid4().hex}"
+                await conn.execute(text(f"CREATE SCHEMA {schema_name}"))
+                await conn.execute(text(f"SET LOCAL search_path TO {schema_name}"))
             await conn.run_sync(migrate, command.upgrade, before)
-            states, history = await conn.run_sync(columns)
-            assert not {"notified_members", "handed_over_at", "resource_label"} & set(states)
-            assert "resource_label" not in history
+            states, history, units = await conn.run_sync(schema)
+            assert "resource_label" not in states and "resource_label" not in history and units is None
             await conn.execute(text(
                 "INSERT INTO alert_rules (id, name, rule_type, is_enabled, config, created_at, alert_level, revision) "
                 "VALUES (1, 'r', 'event_pattern', true, '{}', :now, 'error', :rev)"
@@ -2223,31 +2379,32 @@ async def test_alert_notified_members_migration_round_trip(tmp_path, backend) ->
                 "VALUES (1, 's', 'b', 'f', 't', 'm-1', '{}', :now, :now, :now)"
             ), {"now": now})
             state_table, history_table = AlertState.__table__, AlertHistory.__table__
+            unit_table = AlertEventPatternUnit.__table__
             for _ in range(2):
                 await conn.run_sync(migrate, command.upgrade, "head")
-                states, history = await conn.run_sync(columns)
-                assert states["notified_members"]["nullable"] and history["resource_label"]["nullable"]
-                assert states["handed_over_at"]["nullable"] and states["resource_label"]["nullable"]
-                # 既存の行は NULL のまま（列を足す前の状態・ホストの鍵の通知として読む）。
-                assert (await conn.execute(select(
-                    state_table.c.notified_members, state_table.c.handed_over_at, state_table.c.resource_label,
-                ))).one() == (None, None, None)
+                states, history, units = await conn.run_sync(schema)
+                assert states["resource_label"]["nullable"] and history["resource_label"]["nullable"]
+                assert units is not None and set(units) == {
+                    "id", "rule_id", "context_key", "group_key", "state", "fired_at", "resolved_at",
+                    "last_notified_at",
+                }
+                assert units["group_key"]["nullable"] and not units["fired_at"]["nullable"]
+                # 既存の行は NULL のまま（ホストの鍵の通知として読む）。
+                assert (await conn.execute(select(state_table.c.resource_label))).scalar_one() is None
                 assert (await conn.execute(select(history_table.c.resource_label))).scalar_one() is None
-                members = {"host-1": "2026-12-09T01:02:03+00:00", "host-2": "2026-12-09T01:05:00+00:00"}
-                await conn.execute(state_table.update().values(
-                    notified_members=members, handed_over_at=now, resource_label="クラスタ cl-01（ホスト 2 台）",
+                label = "クラスタ cl-01（ホスト 2 台）"
+                await conn.execute(state_table.update().values(resource_label=label))
+                await conn.execute(history_table.update().values(resource_label=label))
+                await conn.execute(unit_table.insert().values(
+                    rule_id=1, context_key="vc:host-1:pdl", group_key="vc:@cluster/domain-c1:pdl", state="firing",
+                    fired_at=now, last_notified_at=now,
                 ))
-                handed_over = (await conn.execute(select(state_table.c.handed_over_at))).scalar_one()
-                assert handed_over.replace(tzinfo=timezone.utc) == now
-                await conn.execute(history_table.update().values(resource_label="クラスタ cl-01（ホスト 2 台）"))
-                assert (await conn.execute(select(state_table.c.notified_members))).scalar_one() == members
-                assert (await conn.execute(select(history_table.c.resource_label))).scalar_one() == (
-                    "クラスタ cl-01（ホスト 2 台）"
-                )
+                unit = (await conn.execute(select(unit_table))).one()
+                assert (unit.state, unit.fired_at.replace(tzinfo=timezone.utc)) == ("firing", now)
+                assert (await conn.execute(select(history_table.c.resource_label))).scalar_one() == label
                 await conn.run_sync(migrate, command.downgrade, before)
-                states, history = await conn.run_sync(columns)
-                assert not {"notified_members", "handed_over_at", "resource_label"} & set(states)
-                assert "resource_label" not in history
+                states, history, units = await conn.run_sync(schema)
+                assert "resource_label" not in states and "resource_label" not in history and units is None
                 # 列を消しても、通知履歴に紐付く配信待ちは消えない（表を作り直さない）。
                 assert await conn.scalar(text("SELECT count(*) FROM alert_notification_outbox")) == 1
             await tx.rollback()

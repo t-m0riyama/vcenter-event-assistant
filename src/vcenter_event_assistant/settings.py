@@ -100,6 +100,12 @@ class DatabaseSettingsMixin(BaseModel):
     storage_mapping_interval_seconds: int = Field(default=3600, ge=300)
     # 閉じた対応の行を残す日数（計画書 8.1 の 11）。
     storage_mapping_retention_days: int = Field(default=30, ge=1)
+    # LUN とパスの今の値と変化（storage.path・storage.lun、Issue #562 の PR E2a）を記録する。既定で無効
+    # （量を検証の環境で確かめられないため。計画書 8.1 の 14）。ジョブは light の間隔で動き、full の
+    # 間隔を過ぎたホストと初めてのホストだけを 1 台ずつ読む（light の読み取りは PR E2b で足す）。
+    storage_paths_enabled: bool = False
+    storage_paths_interval_seconds: int = Field(default=300, ge=60)
+    storage_paths_full_interval_seconds: int = Field(default=3600, ge=300)
     event_rate_max_buckets: int = Field(
         default=5000,
         ge=1,

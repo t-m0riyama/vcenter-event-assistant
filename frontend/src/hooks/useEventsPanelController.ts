@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { correlationHash, readCorrelationRange } from '../routing/correlationRange'
+import { correlationHash, readCorrelationRange, readEventTypeLink } from '../routing/correlationRange'
 import { createQuietHashWriter } from '../routing/quietHash'
 import {
   clearedTargetNote,
@@ -47,6 +47,8 @@ export type EventListLoadOptions = ListLoadOptions
 export function useEventsPanelController(onError: (e: string | null) => void) {
   const { timeZone } = useTimeZone()
   const initialLink = readCorrelationRange('events')
+  /** 横断検索の種別だけのリンク（`#/events?event_type=…`）。すべての vCenter・期間なしで開く */
+  const initialTypeLink = initialLink ? null : readEventTypeLink()
   const [linkedRange, setLinkedRange] = useState(initialLink)
   /** 相関リンクで開き直した回数。同じ条件のリンクでも取り直すよう、一覧の取得条件の ``key`` に混ぜる（API には送らない） */
   const [linkNonce, setLinkNonce] = useState(0)
@@ -61,8 +63,8 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
   }, [onError])
   const [rows, setRows] = useState<EventRow[]>([])
   const [total, setTotal] = useState(0)
-  const [minScore, setMinScore] = useState(initialLink?.minScore ?? DEFAULT_EVENT_LIST_MIN_SCORE)
-  const [filterEventType, setFilterEventType] = useState(initialLink?.eventType ?? '')
+  const [minScore, setMinScore] = useState(initialLink?.minScore ?? initialTypeLink?.minScore ?? DEFAULT_EVENT_LIST_MIN_SCORE)
+  const [filterEventType, setFilterEventType] = useState(initialLink?.eventType ?? initialTypeLink?.eventType ?? '')
   const [filterSeverity, setFilterSeverity] = useState('')
   const [filterMessage, setFilterMessage] = useState('')
   const [filterComment, setFilterComment] = useState('')
@@ -80,11 +82,13 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
       // 取り込むと、写したあとに入れたほかの絞り込み（種別・対象など）を消してしまう
       if (hashWriter.isOwnHash()) return
       const link = readCorrelationRange('events')
-      if (!link) return
+      const typeLink = link ? null : readEventTypeLink()
+      if (!link && !typeLink) return
       hashWriter.forget()
-      setLinkedRange(link); setLinkNonce((n) => n + 1); setVcenterId(link.vcenterId)
-      setRangePartsState(zonedRangePartsFromUtcIsoEndpoints(link.from, link.to, timeZone))
-      setPage(1); setMinScore(link.minScore ?? DEFAULT_EVENT_LIST_MIN_SCORE); setFilterEventType(link.eventType ?? ''); setFilterSeverity(''); setFilterMessage(''); setFilterComment(''); setFilterEntity('')
+      setLinkedRange(link); setLinkNonce((n) => n + 1); setVcenterId(link?.vcenterId ?? '')
+      setRangePartsState(link ? zonedRangePartsFromUtcIsoEndpoints(link.from, link.to, timeZone) : EMPTY_ZONED_RANGE_PARTS)
+      const opened = link ?? typeLink
+      setPage(1); setMinScore(opened?.minScore ?? DEFAULT_EVENT_LIST_MIN_SCORE); setFilterEventType(opened?.eventType ?? ''); setFilterSeverity(''); setFilterMessage(''); setFilterComment(''); setFilterEntity('')
     }
     window.addEventListener('hashchange', sync)
     return () => window.removeEventListener('hashchange', sync)

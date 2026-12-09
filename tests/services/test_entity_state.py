@@ -315,6 +315,145 @@ async def test_vanished_element_is_removed_and_recorded_for_history_keys(inciden
     assert rows == {} and len(changes) == 1
 
 
+# --- 保存の範囲（moids。Issue #562 の PR E2a） ---
+
+SCOPED_RULES = {"test.path": StateKeyRule(elements=True, removal_summary_over=2)}
+
+
+def _paths(*elements, state="active"):
+    return ObservedEntity(
+        "HostSystem", "esx", {("test.path", element): {"state": state} for element in elements}
+    )
+
+
+async def _apply_scoped(center, start, entities, *, moids=None, reset=False):
+    async with session_scope() as session:
+        if moids is None:
+            return await apply_entity_states(
+                session, center.id, observe(start, entities), SCOPED_RULES, reset=reset
+            )
+        return await apply_entity_states(
+            session, center.id, observe(start, entities), SCOPED_RULES, reset=reset, moids=moids
+        )
+
+
+def _row_snapshot(rows, moid):
+    return {
+        key: (row.value, row.value_hash, as_utc(row.verified_at), row.entity_name)
+        for key, row in rows.items()
+        if key[0] == moid
+    }
+
+
+def _change_snapshot(changes, moid):
+    return [
+        (c.id, c.kind, c.element, c.old_value, c.new_value, as_utc(c.observed_at))
+        for c in changes
+        if c.moid == moid
+    ]
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_without_scope_rows_of_hosts_missing_from_the_observation_are_deleted(incident_db):
+    # 範囲を渡さない既存の呼び出し（関係・構成・状態・マウント・NFS）の挙動を固定する。
+    center = await add_center()
+    await _apply_scoped(center, T0, {"host-1": _paths("a"), "host-2": _paths("b")})
+    await _apply_scoped(center, T1, {"host-1": _paths("a")})
+    rows, changes, _ = await stored(center)
+    assert set(rows) == {("host-1", "test.path", "a")}
+    assert changes == []
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_scope_leaves_rows_changes_and_summaries_outside_untouched(incident_db):
+    center = await add_center()
+    await _apply_scoped(
+        center, T0, {"host-1": _paths("a", "b"), "host-2": _paths("a", "b", "c", "d")}
+    )
+    # host-2 は 3 つの要素が消えて要約の行、残った a は状態が変わって変化の行になる。
+    await _apply_scoped(center, T1, {"host-1": _paths("a", "b"), "host-2": _paths("a", state="dead")})
+    rows, changes, _ = await stored(center)
+    assert sorted(c.kind for c in changes if c.moid == "host-2") == ["change", "summary"]
+    before_rows = _row_snapshot(rows, "host-2")
+    before_changes = _change_snapshot(changes, "host-2")
+
+    # host-1 だけを範囲にした観測。host-2 は観測に無いが、範囲の外なので消さない。
+    await _apply_scoped(center, T2, {"host-1": _paths("a")}, moids={"host-1"})
+    rows, changes, _ = await stored(center)
+    assert _row_snapshot(rows, "host-2") == before_rows
+    assert _change_snapshot(changes, "host-2") == before_changes
+    # 範囲の中で消えた要素は removed になる。
+    assert set(rows) - set(before_rows) == {("host-1", "test.path", "a")}
+    (removed,) = [c for c in changes if c.moid == "host-1"]
+    assert (removed.kind, removed.element, removed.new_value) == ("removed", "b", None)
+    assert as_utc(removed.changed_after) == T1
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_scope_member_missing_from_the_observation_is_deleted_without_changes(incident_db):
+    # 範囲に入れて観測に入れない対象（インベントリから消えたホスト）は、行だけを消す。
+    center = await add_center()
+    await _apply_scoped(center, T0, {"host-1": _paths("a"), "host-2": _paths("b"), "host-3": _paths("c")})
+    await _apply_scoped(center, T1, {"host-1": _paths("a")}, moids={"host-1", "host-2"})
+    rows, changes, _ = await stored(center)
+    assert set(rows) == {("host-1", "test.path", "a"), ("host-3", "test.path", "c")}
+    assert changes == []
+
+
+async def test_scope_rejects_entities_outside_it():
+    center = await add_center()
+    with pytest.raises(ValueError, match="範囲"):
+        await _apply_scoped(center, T0, {"host-1": _paths("a")}, moids={"host-2"})
+
+
+async def test_scope_loads_more_hosts_than_one_batch():
+    center = await add_center()
+    hosts = {f"host-{i}": _paths("a") for i in range(1100)}
+    await _apply_scoped(center, T0, hosts)
+    hosts = {moid: _paths("a", state="dead") for moid in hosts}
+    result = await _apply_scoped(center, T1, hosts, moids=set(hosts))
+    assert result.changed["test.path"] == 1100
+
+
+async def test_reset_with_scope_deletes_every_row_of_the_keys():
+    # vCenter の入れ替わり（reset）は範囲によらず、渡した規則のキーの行をすべて消す。
+    center = await add_center()
+    await _foreign_rows(center)
+    await _apply_scoped(center, T0, {"host-1": _paths("a"), "host-2": _paths("b")})
+    await _apply_scoped(center, T1, {"host-1": _paths("a")}, moids={"host-1"}, reset=True)
+    rows, changes, _ = await stored(center)
+    assert set(rows) == {("host-1", "test.path", "a"), ("host-1", "storage.lun", "naa.1")}
+    assert changes == []
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_keep_unseen_leaves_unobserved_elements_and_others_still_remove(incident_db):
+    # light の観測（Issue #562 の PR E2b）: 観測に無い要素を消さず、要約の行も書かない。
+    # keep_unseen を持たない対象は、同じ呼び出しの中でも今までどおり removed になる。
+    center = await add_center()
+    await _apply_scoped(center, T0, {"host-1": _paths("a", "b", "c", "d"), "host-2": _paths("a", "b")})
+    rows, _, _ = await stored(center)
+    before = {key: row.verified_at for key, row in rows.items() if key[1:] != ("test.path", "a")}
+
+    light = _paths("a", state="dead")
+    light.keep_unseen = {"test.path"}
+    await _apply_scoped(center, T1, {"host-1": light, "host-2": _paths("a")}, moids={"host-1", "host-2"})
+    rows, changes, _ = await stored(center)
+    assert {key for key in rows if key[0] == "host-1"} == {("host-1", "test.path", e) for e in "abcd"}
+    for element in "bcd":
+        key = ("host-1", "test.path", element)
+        assert rows[key].verified_at == before[key]
+    assert as_utc(rows["host-1", "test.path", "a"].verified_at) == T1
+    assert sorted((c.moid, c.kind, c.element) for c in changes) == [
+        ("host-1", "change", "a"),
+        ("host-2", "removed", "b"),
+    ]
+
+
+def test_keep_unseen_defaults_to_empty():
+    assert ObservedEntity("HostSystem", "esx").keep_unseen == set()
+
+
 @pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
 async def test_value_over_the_key_limit_is_summarized_and_change_text_is_cut(incident_db):
     center = await add_center()

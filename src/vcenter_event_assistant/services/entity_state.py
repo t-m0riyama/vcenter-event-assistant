@@ -10,13 +10,16 @@
 - 持ち越し（読めなかったキー）の行は、値も ``verified_at`` も動かさない。
 - 要素を持たないキーは、観測のたびに値・持ち越し・消去（``cleared``）のどれかで渡す。
   どれにも無いと ``ValueError`` にし、行を黙って消さない。
+- 保存の範囲（``moids``）を渡したときは、範囲の中の対象の行だけを読み・比べ・消す。範囲の外の
+  対象の行・変化の行には触れない（Issue #562 の PR E2a。ホストを数台ずつ読むジョブのため）。
+  渡さないときは今までどおり、観測に無い対象の行をすべて消す。
 """
 
 from __future__ import annotations
 
 import hashlib
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from itertools import batched
@@ -241,6 +244,9 @@ class ObservedEntity:
     values: dict[tuple[str, str], StateValue] = field(default_factory=dict)
     carry_over: set[str] = field(default_factory=set)
     cleared: set[str] = field(default_factory=set)
+    # 要素を持つキーのうち、観測に無い要素を消さないキー（Issue #562 の PR E2b の light）。
+    # 観測に無い要素は値も verified_at も変えず、removed と要約の行も書かない。
+    keep_unseen: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -343,34 +349,47 @@ async def apply_entity_states(
     rules: Mapping[str, StateKeyRule],
     *,
     reset: bool,
+    moids: Collection[str] | None = None,
 ) -> StateApplyResult:
     """観測した値で今の値を更新し、変化の行を作る。収集の状態の列には触れない。
 
     ``value_hash`` は要約に置き換える前の値から作る。要約の中身が変わらなくても、
     元の値の変化に気づくためである。
+
+    ``moids`` は保存の範囲。渡したら、範囲の中の対象の行だけを読み、範囲の中で観測に無い対象の
+    行を消す（変化の行は書かない）。観測の対象は範囲に入っていなければならない。``reset`` は
+    範囲によらず、渡した規則のキーの行をすべて消す（vCenter の入れ替わり）。
     """
     table = InventoryEntityState.__table__
     target = (table.c.vcenter_id == vcenter_id) & table.c.key.in_(list(rules))
+    if moids is not None:
+        outside = set(observation.entities) - set(moids)
+        if outside:
+            raise ValueError(f"保存の範囲の外の対象があります: {len(outside)} 件")
     if reset:
         await session.execute(delete(table).where(target))
 
-    existing = {
-        (row.moid, row.key, row.element): row
-        for row in await session.execute(
-            select(
-                table.c.id,
-                table.c.moid,
-                table.c.key,
-                table.c.element,
-                table.c.value_hash,
-                table.c.format,
-                table.c.truncated,
-                table.c.verified_at,
-                table.c.entity_name,
-                table.c.entity_type,
-            ).where(target)
-        )
-    }
+    columns = (
+        table.c.id,
+        table.c.moid,
+        table.c.key,
+        table.c.element,
+        table.c.value_hash,
+        table.c.format,
+        table.c.truncated,
+        table.c.verified_at,
+        table.c.entity_name,
+        table.c.entity_type,
+    )
+    if moids is None:
+        loaded = list(await session.execute(select(*columns).where(target)))
+    else:
+        loaded = []
+        for chunk in batched(sorted(set(moids)), 500):
+            loaded.extend(
+                await session.execute(select(*columns).where(target, table.c.moid.in_(chunk)))
+            )
+    existing = {(row.moid, row.key, row.element): row for row in loaded}
     by_entity_key: dict[tuple[str, str], list[Any]] = {}
     for row in existing.values():
         by_entity_key.setdefault((row.moid, row.key), []).append(row)
@@ -404,7 +423,7 @@ async def apply_entity_states(
                 continue
             olds = by_entity_key.get((moid, key), [])
             values = observed.get(key, {})
-            gone = [old for old in olds if old.element not in values]
+            gone = [] if key in entity.keep_unseen else [old for old in olds if old.element not in values]
             removed.extend({"row_id": old.id} for old in gone)
             if (
                 rule.history
