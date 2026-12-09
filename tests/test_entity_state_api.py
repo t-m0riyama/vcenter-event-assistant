@@ -1748,3 +1748,44 @@ async def test_inventory_status_returns_mapping_columns(state_client, state_sess
         setattr(state_settings, flag, False)
         assert (await state_client.get(STATUS)).json()["mapping_enabled"] is False, flag
         setattr(state_settings, flag, True)
+
+
+async def test_inventory_status_returns_paths_columns(state_client, state_session, state_settings):
+    # LUN とパスのジョブ（Issue #562 の PR E2a）。ホストごとの full の時刻（paths_full_read_at）と
+    # instance UUID は返さない。
+    from vcenter_event_assistant.db.models import InventoryStorageSyncState
+
+    vc = await add_center(state_session)
+    state_session.add(InventoryStorageSyncState(
+        vcenter_id=vc, paths_instance_uuid="hidden", paths_first_success_at=T0,
+        paths_last_started_at=T2, paths_last_success_at=T2 + timedelta(seconds=5),
+        paths_last_failure_at=T1, paths_last_error="InventoryReadTimeout: x",
+        paths_last_warning="warn", paths_last_warning_at=T2, paths_object_count=12,
+        paths_full_read_at={"host-1": T2.isoformat()},
+    ))
+    await state_session.flush()
+    state_settings.storage_paths_enabled = False
+    body = (await state_client.get(STATUS)).json()
+    # 既定で無効。
+    assert body["paths_enabled"] is False
+    assert body["paths_interval_seconds"] == state_settings.storage_paths_interval_seconds
+    assert body["paths_full_interval_seconds"] == state_settings.storage_paths_full_interval_seconds
+    item = body["vcenters"][0]
+    assert {key: item[key] for key in item if key.startswith("paths_")} == {
+        "paths_first_success_at": iso(T0),
+        "paths_last_started_at": iso(T2),
+        "paths_last_success_at": iso(T2 + timedelta(seconds=5)),
+        "paths_last_failure_at": iso(T1),
+        "paths_last_error": "InventoryReadTimeout: x",
+        "paths_last_warning": "warn",
+        "paths_last_warning_at": iso(T2),
+        "paths_object_count": 12,
+    }
+    flags = ("scheduler_enabled", "inventory_sync_enabled", "storage_paths_enabled")
+    for flag in flags:
+        setattr(state_settings, flag, True)
+    assert (await state_client.get(STATUS)).json()["paths_enabled"] is True
+    for flag in flags:
+        setattr(state_settings, flag, False)
+        assert (await state_client.get(STATUS)).json()["paths_enabled"] is False, flag
+        setattr(state_settings, flag, True)

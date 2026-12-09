@@ -127,8 +127,6 @@ def test_host_list_is_one_request_and_full_reads_one_host_per_request(serialize_
     full = result.full["host-1"]
     assert full.reason == "ok"
     assert (full.values.luns, full.values.paths) == (1, 2)
-    assert result.shapes == {"runtime": 2, "fc": 2}
-    assert result.states == {"active": 2, "dead": 2}
     assert result.complete and result.failed == 0
 
 

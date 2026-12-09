@@ -234,6 +234,15 @@ class InventoryVCenterStatus(BaseModel):
     mapping_last_warning: str | None = None
     mapping_last_warning_at: datetime | None = None
     mapping_object_count: int | None = None
+    # LUN とパスのジョブ（Issue #562 の PR E2a）。ホストごとの full の時刻は返さない。
+    paths_first_success_at: datetime | None = None
+    paths_last_started_at: datetime | None = None
+    paths_last_success_at: datetime | None = None
+    paths_last_failure_at: datetime | None = None
+    paths_last_error: str | None = None
+    paths_last_warning: str | None = None
+    paths_last_warning_at: datetime | None = None
+    paths_object_count: int | None = None
 
     @field_validator(
         "first_success_at",
@@ -261,6 +270,11 @@ class InventoryVCenterStatus(BaseModel):
         "mapping_last_success_at",
         "mapping_last_failure_at",
         "mapping_last_warning_at",
+        "paths_first_success_at",
+        "paths_last_started_at",
+        "paths_last_success_at",
+        "paths_last_failure_at",
+        "paths_last_warning_at",
         mode="before",
     )
     @classmethod
@@ -281,6 +295,10 @@ class InventoryStatusResponse(BaseModel):
     # データストアと LUN の対応のジョブ（Issue #562 の PR C）の有効と間隔。
     mapping_enabled: bool = False
     mapping_interval_seconds: int = 3600
+    # LUN とパスのジョブ（Issue #562 の PR E2a）の有効と間隔。既定で無効。
+    paths_enabled: bool = False
+    paths_interval_seconds: int = 300
+    paths_full_interval_seconds: int = 3600
 
 
 class EntityStateRecording(BaseModel):

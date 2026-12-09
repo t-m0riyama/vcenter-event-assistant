@@ -581,8 +581,15 @@ async def test_inventory_status_returns_configuration_and_empty_vcenters(
         "mapping_last_failure_at", "mapping_last_error", "mapping_last_warning", "mapping_last_warning_at",
         "mapping_object_count",
     }
+    # LUN とパスのジョブの列（Issue #562 の PR E2a）も、記録が無いので null。
+    # 値は tests/test_entity_state_api.py の test_inventory_status_returns_paths_columns が確かめる。
+    paths_columns = {key for key in present if key.startswith("paths_")}
+    assert paths_columns == {
+        "paths_first_success_at", "paths_last_started_at", "paths_last_success_at", "paths_last_failure_at",
+        "paths_last_error", "paths_last_warning", "paths_last_warning_at", "paths_object_count",
+    }
     for item in (missing, present):
-        assert all(item.pop(key) is None for key in mount_columns | mapping_columns)
+        assert all(item.pop(key) is None for key in mount_columns | mapping_columns | paths_columns)
     times = {
         "first_success_at": T0,
         "last_started_at": T2,

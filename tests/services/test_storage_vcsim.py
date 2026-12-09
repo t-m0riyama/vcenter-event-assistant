@@ -1,4 +1,4 @@
-"""vcsim の実際の SOAP 経路で、ストレージのジョブの読み取りが通ることを確かめる（Issue #562 の E1・C）。
+"""vcsim の実際の SOAP 経路で、ストレージのジョブの読み取りが通ることを確かめる（Issue #562 の E1・C・E2a）。
 
 計画書 5 章の「vcsim では、読み取りが通ることだけを確かめる」。vcsim のデータストアはローカルの形
 （``LocalDatastoreInfo``）で、VMFS のエクステントも NFS の接続先も無いので、対応と ``storage.nfs`` の値は
@@ -23,7 +23,7 @@ from sqlalchemy import select
 
 from vcenter_event_assistant.db.models import InventoryEntityState, InventoryStorageSyncState, VCenter
 from vcenter_event_assistant.db.session import session_scope
-from vcenter_event_assistant.services import storage_jobs, storage_mapping, storage_mounts
+from vcenter_event_assistant.services import storage_jobs, storage_mapping, storage_mounts, storage_paths
 from vcenter_event_assistant.services.storage_mapping import mapping_summary
 from vcenter_event_assistant.settings_binding import require_settings
 
@@ -40,7 +40,7 @@ def _mock_vcenter_host_dns() -> None:
 
 @pytest.fixture(autouse=True)
 def reads(monkeypatch):
-    for module in (storage_mapping, storage_mounts):
+    for module in (storage_mapping, storage_mounts, storage_paths):
         monkeypatch.setattr(module, "_reads", {})
         monkeypatch.setattr(module, "_reads_closed", False)
 
@@ -111,3 +111,29 @@ async def test_vcsim_mount_read_succeeds(vcsim):
     assert status.mount_last_error is None and status.mount_last_success_at is not None
     assert rows and all(row.entity_type == "HostSystem" for row in rows)
     assert {"datastore_type", "mounted", "accessible"} <= set(rows[0].value)
+
+
+async def test_vcsim_paths_full_read_succeeds(vcsim):
+    # ホストの一覧と、ホストごとの full（1 台ずつの要求）が、実際の SOAP で通る（PR E2a）。
+    center = await add_center()
+    settings = require_settings().model_copy(update={"inventory_sync_timeout_seconds": 60})
+    result = await storage_paths.sync_storage_paths_once(settings, center)
+    assert result.error is None
+    assert result.hosts > 0 and result.read_hosts == result.due_hosts == result.readable_hosts
+    async with session_scope() as session:
+        status = await session.get(InventoryStorageSyncState, center.id)
+        rows = (
+            await session.scalars(
+                select(InventoryEntityState).where(InventoryEntityState.key.in_(["storage.path", "storage.lun"]))
+            )
+        ).all()
+    assert status.paths_last_error is None and status.paths_last_success_at is not None
+    assert len(status.paths_full_read_at) == result.read_hosts
+    # vcsim のホストは disk の LUN を 1 つ（パス 1 本、runtime の形）と、disk でない LUN を持つ。
+    assert result.luns > 0 and result.paths > 0 and result.skipped_luns > 0
+    assert result.shapes == {"runtime": result.paths}
+    assert sum(row.key == "storage.path" for row in rows) == result.paths
+    assert sum(row.key == "storage.lun" for row in rows) == result.luns
+    # 2 回目は full の間隔の前なので、どのホストも読まない。
+    again = await storage_paths.sync_storage_paths_once(settings, center)
+    assert again.error is None and again.due_hosts == 0

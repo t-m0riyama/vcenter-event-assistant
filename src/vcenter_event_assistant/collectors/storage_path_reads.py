@@ -11,7 +11,6 @@
 
 from __future__ import annotations
 
-from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -25,7 +24,6 @@ from vcenter_event_assistant.collectors.inventory_config import PropertyRow, rea
 from vcenter_event_assistant.collectors.storage_path_values import (
     HostPathValues,
     host_values,
-    path_name_shape,
 )
 from vcenter_event_assistant.collectors.storage_paths import HOST_FULL_PATHS, read_luns
 
@@ -70,9 +68,6 @@ class StoragePathRead:
     complete: bool = True
     # 続けての失敗で打ち切ったときの例外の型の名前。
     error: str | None = None
-    # 実機の確かめ用の分布（パスの名前の形と状態。名前そのものは持たない）。
-    shapes: Counter[str] = field(default_factory=Counter)
-    states: Counter[str] = field(default_factory=Counter)
 
     @property
     def failed(self) -> int:
@@ -92,18 +87,13 @@ def _host(row: PropertyRow) -> PathHost:
     )
 
 
-def _full(row: PropertyRow, read: StoragePathRead) -> HostFull:
+def _full(row: PropertyRow) -> HostFull:
     if row.missing & {_SCSI_LUN, _MULTIPATH}:
         return HostFull("missing")
     luns = read_luns(row.get(_SCSI_LUN), row.get(_MULTIPATH))
     if not luns:
         return HostFull("empty")
-    moid = str(row.ref._moId)
-    for lun in luns:
-        for path in lun.paths:
-            read.shapes[path_name_shape(path.name)] += 1
-            read.states[path.state if isinstance(path.state, str) else "none"] += 1
-    return HostFull("ok", host_values(moid, luns))
+    return HostFull("ok", host_values(str(row.ref._moId), luns))
 
 
 def read_storage_paths(
@@ -130,7 +120,7 @@ def read_storage_paths(
 
     def on_page(page: list[PropertyRow]) -> None:
         for row in page:
-            read.full[str(row.ref._moId)] = _full(row, read)
+            read.full[str(row.ref._moId)] = _full(row)
 
     pages = read_host_pages(
         content,

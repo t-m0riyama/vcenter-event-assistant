@@ -46,6 +46,7 @@ from vcenter_event_assistant.services.storage_mounts import (
     STORAGE_MOUNT_RULES,
     storage_mount_enabled,
 )
+from vcenter_event_assistant.services.storage_paths import storage_paths_enabled
 from vcenter_event_assistant.services.entity_state_views import (
     InvalidCursor,
     get_attention_hosts,
@@ -462,6 +463,14 @@ async def inventory_status(
             InventoryStorageSyncState.mapping_last_warning,
             InventoryStorageSyncState.mapping_last_warning_at,
             InventoryStorageSyncState.mapping_object_count,
+            InventoryStorageSyncState.paths_first_success_at,
+            InventoryStorageSyncState.paths_last_started_at,
+            InventoryStorageSyncState.paths_last_success_at,
+            InventoryStorageSyncState.paths_last_failure_at,
+            InventoryStorageSyncState.paths_last_error,
+            InventoryStorageSyncState.paths_last_warning,
+            InventoryStorageSyncState.paths_last_warning_at,
+            InventoryStorageSyncState.paths_object_count,
         )
         .outerjoin(InventorySyncState, InventorySyncState.vcenter_id == VCenter.id)
         .outerjoin(
@@ -479,6 +488,9 @@ async def inventory_status(
         mount_interval_seconds=settings.storage_mount_interval_seconds,
         mapping_enabled=storage_mapping_enabled(settings),
         mapping_interval_seconds=settings.storage_mapping_interval_seconds,
+        paths_enabled=storage_paths_enabled(settings),
+        paths_interval_seconds=settings.storage_paths_interval_seconds,
+        paths_full_interval_seconds=settings.storage_paths_full_interval_seconds,
         vcenters=[
             InventoryVCenterStatus.model_validate(row) for row in rows.mappings()
         ],

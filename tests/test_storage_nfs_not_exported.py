@@ -1,4 +1,7 @@
-"""NFS の接続先（``storage.nfs``）を LLM・通知・調査資料の出力に渡さないことを固定する（Issue #562 の PR C）。
+"""NFS の接続先（``storage.nfs``）と、LUN とパス（``storage.path``・``storage.lun``）を LLM・通知・
+調査資料の出力に渡さないことを固定する（Issue #562 の PR C・PR E2a）。
+
+パスの名前には IQN・WWN・iSCSI のアドレスが入り、LUN の要素はデバイス ID である。
 
 接続先はそのまま保存し（今の値と、``history=True`` の変化の ``old_value``・``new_value``）、viewer 以上の
 API で返す（計画書 8.3 の N3）。対応の表の ``datastore_name`` も、LLM に渡すなら匿名化の対象になる。
@@ -29,11 +32,13 @@ PATTERN = re.compile(
     r"InventoryEntityState\w*|inventory_entity_state\w*|InventoryDatastoreDevice|inventory_datastore_devices"
     r"|storage\.nfs|STORAGE_NFS|entity_state_views|storage_mapping|apply_entity_states"
     r"|get_entity_state\w*|ENTITY_STATE_RULES"
+    r"|storage\.path\b|storage\.lun\b|STORAGE_PATH_KEY|STORAGE_LUN_KEY|STORAGE_PATH_RULES"
 )
 # 状態の表・対応の表・storage.nfs を名前で参照してよいモジュール。
 ALLOWED = {
     "api.routes.inventory",
     "collectors.storage_mapping",
+    "collectors.storage_path_values",
     "db.models",
     "jobs.scheduler",
     "main",
@@ -43,6 +48,7 @@ ALLOWED = {
     "services.inventory",
     "services.storage_mapping",
     "services.storage_mounts",
+    "services.storage_paths",
     "settings",
 }
 # 表を読み書きするモジュール。守る側の入口から import でたどり着いてはいけない。
@@ -53,11 +59,13 @@ READERS = {
     "services.storage_jobs",
     "services.storage_mapping",
     "services.storage_mounts",
+    "services.storage_paths",
 }
 # 型・規則・模擬のデータを定義するだけのモジュール（名前の照合から外す。import はたどる）。
 DEFINITIONS = {
     "collectors.entity_state",
     "collectors.storage_mapping",
+    "collectors.storage_path_values",
     "db.models",
     "mocks.mock_inventory",
     "services.entity_state",
@@ -197,9 +205,26 @@ def test_references_match_the_change_table_and_reader_functions():
         "await apply_entity_states(session)",
         "InventoryDatastoreDevice.datastore_name",
         "key == 'storage.nfs'",
+        "key == 'storage.path'",
+        "key = \"storage.lun\"",
+        "from vcenter_event_assistant.collectors.storage_path_values import STORAGE_PATH_RULES",
+        "rows[STORAGE_LUN_KEY]",
     ):
         assert references(text), text
     assert not references("from vcenter_event_assistant.db.models import InventoryObject")
+    # 共有のモジュールの名前（collectors.storage_paths）には当てない。
+    assert not references("from vcenter_event_assistant.collectors.storage_paths import device_element")
+    assert not references("storage.paths_enabled")
+
+
+def test_violations_catch_a_reader_of_the_path_values():
+    sources = fake(
+        services__incident_export="from vcenter_event_assistant.services.storage_paths import x",
+        services__storage_paths="STORAGE_PATH_KEY = 'storage.path'",
+    )
+    assert violations(["services.incident_export"], sources) == [
+        "reader: services.storage_paths <- services.incident_export"
+    ]
 
 
 def test_violations_catch_a_direct_import_of_the_change_table():
