@@ -144,19 +144,41 @@ for (const theme of ['light', 'dark'] as const) {
   })
 }
 
+/**
+ * 一覧を上端に寄せたとき、貼り付く調査の見出しの下に収まる行の数。
+ * - 行の位置の差で数える。一覧の文書上の位置には小数があり、スクロールは整数の px で止まるので、
+ *   画面上の位置で数えると境界の 1 行が上のカードの高さやフォント次第で出入りする（PR #647 の CI で 768 幅が割れた原因）。
+ * - 見出しはスクロールのあとで非同期に縮むので、見出しの位置と数が 2 回続けて同じになるまで待つ。
+ */
+async function visibleRows(page: Page) {
+  const list = page.getByRole('list', { name: '出来事の一覧' })
+  await expect(list).toBeVisible()
+  await list.evaluate((el) => el.scrollIntoView({ block: 'start' }))
+  const measure = () => list.evaluate((el) => {
+    const header = document.querySelector('.timeline-investigation-header')
+    const headerBottom = header ? Math.max(0, header.getBoundingClientRect().bottom) : 0
+    const rows = Array.from(el.querySelectorAll('[data-item-id]'))
+      .map((row) => row.getBoundingClientRect())
+      .filter((r) => r.height > 0)
+    const room = window.innerHeight - headerBottom
+    const rowsFit = rows.filter((r) => r.bottom - rows[0].top <= room + 1).length
+    return JSON.stringify({ headerBottom: Math.round(headerBottom), rowsFit })
+  })
+  let previous = ''
+  await expect.poll(async () => {
+    const now = await measure()
+    const settled = now === previous
+    previous = now
+    return settled
+  }, { intervals: [100, 200, 300] }).toBe(true)
+  return (JSON.parse(previous) as { rowsFit: number }).rowsFit
+}
+
+// 見える行数の絶対値は環境のフォントで変わるので条件にしない（開発機での変更の前後の値は報告に書く）。
 for (const width of [1366, 768]) {
   test(`${width}×768 で、パスと LUN の変化を開いても出来事の一覧の見える行数が閉じたときより減らない`, async ({ page }) => {
     const section = await openTimeline(page, width, 768)
-    const list = page.getByRole('list', { name: '出来事の一覧' })
-    await expect(list).toBeVisible()
-    const count = async () => {
-      // 一覧を画面の上端に寄せてから、縦に収まっている行を数える。
-      await list.evaluate((el) => el.scrollIntoView({ block: 'start' }))
-      return list.evaluate((el) => Array.from(el.querySelectorAll('[data-item-id]')).filter((row) => {
-        const r = row.getBoundingClientRect()
-        return r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight
-      }).length)
-    }
+    const count = () => visibleRows(page)
     const closed = await count()
     console.log(JSON.stringify({ width, height: 768, visibleRowsClosed: closed }))
     expect(closed).toBeGreaterThanOrEqual(1)
