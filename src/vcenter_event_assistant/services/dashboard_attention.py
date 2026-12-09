@@ -21,6 +21,8 @@ from vcenter_event_assistant.services.alert_history_read import (
 )
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
 from vcenter_event_assistant.services.event_patterns.detection import PatternDetection
+from vcenter_event_assistant.services.event_patterns.group_relations import GroupRelations, read_group_relations
+from vcenter_event_assistant.services.event_patterns.grouping import DetectionRow, group_detections
 from vcenter_event_assistant.services.event_patterns.query import (
     query_event_patterns,
     sort_detections_for_display,
@@ -94,6 +96,10 @@ class DetectedPatterns:
     detections: list[PatternDetection]
     omitted: list[str]
     pattern_count: int
+    # 検知をまとめた行（Issue #573 の PR D）。まとまりを 1 件と数え、表示の順に並べる。
+    rows: list[DetectionRow]
+    # まとまりのクラスタの名前を引くための関係（検知の first_utc の時点）。
+    relations: GroupRelations
 
 
 _cache: tuple[float, DetectedPatterns] | None = None
@@ -148,8 +154,11 @@ async def detected_patterns_last_24h(session: AsyncSession) -> DetectedPatterns:
             session, now - DETECTED_PATTERNS_WINDOW, now, vcenter_id=None, entity_moid=None
         )
         sort_detections_for_display(detections)
+        # タイムラインと同じく、検知ごとの first_utc の時点の関係でまとめる（クラスタでまとまりうる検知が無ければ読まない）。
+        relations = await read_group_relations(session, detections)
         result = DetectedPatterns(
-            evaluated_at=now, detections=detections, omitted=omitted, pattern_count=len(BUILTIN_PATTERNS)
+            evaluated_at=now, detections=detections, omitted=omitted, pattern_count=len(BUILTIN_PATTERNS),
+            rows=group_detections(detections, relations.clusters), relations=relations,
         )
         _cache = (time.monotonic(), result)
         return result

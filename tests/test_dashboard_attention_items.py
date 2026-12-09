@@ -169,7 +169,7 @@ async def test_detected_patterns_last_24h_sorted_by_level_then_time(client: Asyn
     await _seed(vid, [(old + timedelta(minutes=m), LOST, _host("host-3", "esxi-3")) for m in (0, 10, 20)])
 
     body = (await client.get("/api/dashboard/detected-patterns")).json()
-    assert body["total"] == 2
+    assert body["total"] == body["rows_total"] == 2
     assert body["omitted_patterns"] == []
     assert body["pattern_count"] >= 8
     assert [(row["pattern_id"], row["level"], row["entity_moid"]) for row in body["items"]] == [
@@ -257,6 +257,49 @@ async def test_detected_patterns_failure_is_not_cached(monkeypatch: pytest.Monke
     result = await dashboard_attention.detected_patterns_last_24h(None)  # type: ignore[arg-type]
     assert calls == 2
     assert result.detections == []
+
+
+PDL = "esx.problem.scsi.device.state.permanentloss"
+
+
+async def _seed_pdl(vid: uuid.UUID, at: datetime, host: dict, device: str) -> None:
+    async with session_scope() as session:
+        session.add(EventRecord(
+            vcenter_id=vid, occurred_at=at, event_type=PDL, vmware_key=next(_KEYS),
+            message=f"Device {device} has been removed or is permanently inaccessible.",
+            entities=[EventEntity(vcenter_id=vid, **host)],
+        ))
+
+
+@pytest.mark.asyncio
+async def test_detected_patterns_count_a_group_as_one_row(client: AsyncClient) -> None:
+    """同じデバイスの PDL を 2 台で検知すると、概要の行では 1 件と数える（Issue #573 の PR D）。"""
+    now = datetime.now(timezone.utc)
+    vid = await _vc("vc-group")
+    pdl_at = now - timedelta(hours=1)
+    await _seed_pdl(vid, pdl_at, _host("host-1", "esxi-1"), "naa.600A01")
+    await _seed_pdl(vid, pdl_at + timedelta(minutes=1), _host("host-2", "esxi-2"), "naa.600a01")
+    flap = now - timedelta(hours=2)
+    await _seed(vid, [(flap + timedelta(minutes=m), LOST, _host("host-3", "esxi-3")) for m in (0, 10, 20)])
+    for i in range(3):
+        base = now - timedelta(hours=3 + i)
+        await _seed(vid, [(base + timedelta(minutes=m), LOST, _host(f"host-{9 + i}", f"esxi-{9 + i}")) for m in (0, 10, 20)])
+
+    body = (await client.get("/api/dashboard/detected-patterns")).json()
+    # total はホストごとの検知の数のまま。rows_total はまとまりを 1 件と数える。
+    assert (body["total"], body["rows_total"]) == (6, 5)
+    group, flapping, _ = body["items"]
+    assert group["pattern_id"] == "pdl"
+    assert group["group"] == {
+        "scope_kind": "device", "scope_moid": None, "scope_name": None, "device_id": "naa.600a01",
+        "host_count": 2, "first_utc": group["group"]["first_utc"], "last_utc": group["group"]["last_utc"],
+        "event_count": 2,
+    }
+    assert datetime.fromisoformat(group["group"]["first_utc"]) == pdl_at
+    assert datetime.fromisoformat(group["group"]["last_utc"]) == pdl_at + timedelta(minutes=1)
+    # 表示のデバイス ID と、古い画面のための検知の項目は、代表のメンバー（新しい方の host-2）の値。
+    assert (group["entity_moid"], group["device_id"]) == ("host-2", "naa.600a01")
+    assert (flapping["pattern_id"], flapping["entity_moid"], flapping["group"]) == ("host-conn-flapping", "host-3", None)
 
 
 # --- 権限 ----------------------------------------------------------------------------
