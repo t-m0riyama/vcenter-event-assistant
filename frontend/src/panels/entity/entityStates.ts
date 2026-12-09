@@ -87,6 +87,18 @@ export function carriedOverNote(verifiedAt: string, timeZone: string): string {
   return `前回の値（今回は読めませんでした。最後に確かめた時刻: ${formatIsoInTimeZone(verifiedAt, timeZone)}）`
 }
 
+/**
+ * センサー・ハードウェアの状態の内訳に添える持ち越しの注記。要素ごとに確かめた時刻が違いうるので、件数と、いちばん古い
+ * 時刻を 1 つ書く（正常な要素だけが持ち越しで、正常でない要素の表に行が無いときも、内訳の側で分かるように）。
+ * 持ち越した要素が無ければ null。
+ */
+export function carriedOverElementsNote(items: readonly { carried_over: boolean; verified_at: string }[], timeZone: string): string | null {
+  const carried = items.filter((item) => item.carried_over)
+  if (carried.length === 0) return null
+  const oldest = carried.reduce((a, b) => (parseApiUtcInstantMs(b.verified_at) < parseApiUtcInstantMs(a.verified_at) ? b : a))
+  return `うち ${carried.length} 件は前回の値です（今回は読めませんでした。最も古いものを最後に確かめた時刻: ${formatIsoInTimeZone(oldest.verified_at, timeZone)}）`
+}
+
 /** 健全性の色の名前（vSphere の ``ManagedEntityStatus`` とセンサーの ``healthState`` の key）。 */
 const HEALTH: Record<string, { label: string; badge: string }> = {
   green: { label: '正常', badge: 'badge badge--success' },

@@ -257,6 +257,57 @@ it('does not request anything while the detail tab is hidden', () => {
   expect(apiGet).not.toHaveBeenCalled()
 })
 
+describe('carried-over sensors and hardware (Codex review of PR #641)', () => {
+  const hw = (name: string, status: string, overrides: Record<string, unknown> = {}) =>
+    item('host.hardware_status', 'ハードウェアの状態', { category: 'memory', name, status }, { element: `memory/${name}`, ...overrides })
+  const OLD = { carried_over: true, verified_at: '2026-12-09T03:00:00Z' }
+  const OLDER = { carried_over: true, verified_at: '2026-12-09T02:00:00Z' }
+  const section = () => screen.getByRole('region', { name: 'ハードウェアの状態' })
+
+  it('marks the carried-over abnormal row and counts the carried elements in the breakdown (some carried)', async () => {
+    route({ hardware: { ...recording(), target, items: [hw('DIMM 1', 'red', OLD), hw('DIMM 2', 'red'), hw('CPU 1', 'green')] } })
+    renderSection()
+    expect(await screen.findByText('ハードウェアの状態: 3 件（正常 1・異常 2）')).toBeInTheDocument()
+    expect(within(section()).getByText('うち 1 件は前回の値です（今回は読めませんでした。最も古いものを最後に確かめた時刻: 12/9/26, 3:00:00 AM）')).toBeInTheDocument()
+    const table = within(section()).getByRole('table', { name: '正常でないハードウェアの状態' })
+    expect(within(table).getByText('DIMM 1').closest('tr')).toHaveTextContent('前回の値（今回は読めませんでした。最後に確かめた時刻: 12/9/26, 3:00:00 AM）')
+    expect(within(table).getByText('DIMM 2').closest('tr')).not.toHaveTextContent('前回の値')
+  })
+
+  it('says all elements are carried over with the oldest time (all carried)', async () => {
+    route({ hardware: { ...recording(), target, items: [hw('DIMM 1', 'red', OLD), hw('CPU 1', 'green', OLDER)] } })
+    renderSection()
+    await screen.findByText('ハードウェアの状態: 2 件（正常 1・異常 1）')
+    expect(within(section()).getByText('うち 2 件は前回の値です（今回は読めませんでした。最も古いものを最後に確かめた時刻: 12/9/26, 2:00:00 AM）')).toBeInTheDocument()
+  })
+
+  it('says so in the breakdown when only normal elements are carried over (no row in the table)', async () => {
+    route({ hardware: { ...recording(), target, items: [hw('CPU 1', 'green', OLD), hw('CPU 2', 'green')] } })
+    renderSection()
+    await screen.findByText('ハードウェアの状態: 2 件（正常 2）')
+    expect(within(section()).queryByRole('table')).toBeNull()
+    expect(within(section()).getByText('うち 1 件は前回の値です（今回は読めませんでした。最も古いものを最後に確かめた時刻: 12/9/26, 3:00:00 AM）')).toBeInTheDocument()
+  })
+
+  it('writes nothing about carrying over when no element is carried', async () => {
+    route({ hardware: { ...recording(), target, items: [hw('DIMM 1', 'red'), hw('CPU 1', 'green')] } })
+    renderSection()
+    await screen.findByText('ハードウェアの状態: 2 件（正常 1・異常 1）')
+    expect(within(section()).queryByText(/前回の値/)).toBeNull()
+  })
+
+  it('does the same for the sensors', async () => {
+    route({ sensor: { ...recording(), target, items: [
+      item('host.sensor', 'センサー', { name: 'PSU 1', type: 'power', health: 'red' }, { element: 'power/PSU 1', ...OLD }),
+    ] } })
+    renderSection()
+    await screen.findByText('センサー: 1 件（異常 1）')
+    const sensors = screen.getByRole('region', { name: 'センサー' })
+    expect(within(sensors).getByText(/^うち 1 件は前回の値です/)).toBeInTheDocument()
+    expect(within(sensors).getByText('PSU 1').closest('tr')).toHaveTextContent('前回の値（今回は読めませんでした。')
+  })
+})
+
 describe('review fixes (PR G)', () => {
   const NEXT = { from: '2026-12-09T00:05:00.000Z', to: '2026-12-09T06:05:00.000Z' }
   const changePaths = () => calls().filter((p) => p.startsWith('/api/inventory/entity-state-changes'))

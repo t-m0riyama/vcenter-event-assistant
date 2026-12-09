@@ -7,6 +7,7 @@ import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/format
 import { useTimeZone } from '../../datetime/useTimeZone'
 import type { EntitySectionProps } from './entitySections'
 import {
+  carriedOverElementsNote,
   carriedOverNote,
   DISABLED_CHANGES_NOTE,
   ELEMENT_KEY_TITLES,
@@ -176,6 +177,8 @@ function ElementSummary({ title, elementKey, read, timeZone }: {
   const order = ['正常', '警告', '異常', '不明']
   const breakdown = [...counts].sort(([a], [b]) => order.indexOf(a) - order.indexOf(b)).map(([label, n]) => `${label} ${n}`).join('・')
   const abnormal = items.filter((item) => elementHealth(elementKey, item.value) !== 'green')
+  // 収集の全体は成功しても、要素だけ前の値のことがある（収集の失敗の注記では覆えない）
+  const carriedNote = carriedOverElementsNote(items, timeZone)
   return (
     <section className="entity-states__element" aria-label={title}>
       <ListState list={read.list} noun={title} hasRows={read.data !== null} timeZone={timeZone} retryLabel={`${title}を再試行`} empty="">
@@ -185,6 +188,7 @@ function ElementSummary({ title, elementKey, read, timeZone }: {
             : (
               <>
                 <p className="entity-states__count">{`${title}: ${items.length} 件（${breakdown}）`}</p>
+                {carriedNote && <p className="hint entity-states__carried">{carriedNote}</p>}
                 {abnormal.length > 0 && (
                   <div className="table-scroll">
                   <table className="table entity-states__table" aria-label={`正常でない${title}`}>
@@ -195,7 +199,11 @@ function ElementSummary({ title, elementKey, read, timeZone }: {
                         const health = healthOf(elementHealth(elementKey, item.value))
                         return (
                           <tr key={item.element}>
-                            <td>{String(value.name ?? item.element)}</td>
+                            <td>
+                              <span>{String(value.name ?? item.element)}</span>
+                              {/* 今の値の行と同じく、持ち越した要素は行ごとに確かめた時刻を添える */}
+                              {item.carried_over && <span className="hint entity-states__carried">{carriedOverNote(item.verified_at, timeZone)}</span>}
+                            </td>
                             <td className="entity-states__nowrap">{String((elementKey === 'host.sensor' ? value.type : value.category) ?? '—')}</td>
                             <td className="entity-states__nowrap"><span className={health.badge}>{health.label}</span></td>
                           </tr>
