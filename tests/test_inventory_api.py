@@ -1394,9 +1394,63 @@ async def test_impact_luns_recorded_since_and_not_recorded(inventory_client, inv
     assert utc_field(later["luns"], "recorded_since") == T1
     assert lun_elements(later) == ["naa.600a"]
 
+
+def enable_mapping_job(settings, enabled=True):
+    settings.scheduler_enabled = True
+    settings.inventory_sync_enabled = True
+    settings.storage_mapping_enabled = enabled
+
+
+async def test_impact_luns_never_recorded_depends_on_job(
+    inventory_client, inventory_session, inventory_settings,
+):
     never = await lun_center(inventory_session, mapping_since=None)
+    # ジョブが有効で、まだ一度も成功していない: 記録なしと分かる欄を返す。
+    enable_mapping_job(inventory_settings)
     luns = (await lun_impact(inventory_client, never, "ds1"))["luns"]
     assert luns == {"status": "not_recorded", "recorded_since": None, "last_success_at": None, "items": [], "total": 0}
+    # ジョブが無効で、一度も成功していない: 欄ごと返さない（「LUN（0 件）」と読み違えないため）。
+    enable_mapping_job(inventory_settings, enabled=False)
+    for moid in ("ds1", "h1", "vm1"):
+        assert "luns" not in await lun_impact(inventory_client, never, moid), moid
+    # 無効でも、前に記録した対応があれば返す。
+    recorded = await lun_center(inventory_session)
+    assert lun_elements(await lun_impact(inventory_client, recorded, "h1")) == [f"h1/{LOCAL_A}", "naa.600a"]
+
+
+async def test_impact_luns_recorded_since_follows_later_relations_start(inventory_client, inventory_session):
+    # 関係の記録が対応の記録より後に始まったときは、関係の側の始まりを使う（G2: 遅いほう）。
+    vc = await lun_center(inventory_session, inventory_at=T1, mapping_since=T0)
+    body = await lun_impact(inventory_client, vc, "h1", T2)
+    assert utc_field(body, "recorded_since") == T1
+    assert utc_field(body["luns"], "recorded_since") == T1
+
+
+async def test_impact_luns_for_datastore_absent_at_time(inventory_client, inventory_session):
+    vc = await lun_center(inventory_session)
+    # T2 に ds2 が見えなくなる（対応の行は閉じていない）。
+    objects = {moid: data for moid, data in LUN_OBJECTS.items() if moid != "ds2"}
+    relations = {relation for relation in LUN_RELATIONS if "ds2" not in relation}
+    await observe(inventory_session, vc, T2, objects, relations)
+    body = await lun_impact(inventory_client, vc, "ds2", T2 + timedelta(minutes=5))
+    assert body["status"] == "absent_at_time"
+    assert lun_elements(body) == ["naa.600b"]
+
+
+async def test_impact_luns_changes_put_relations_first_at_same_time(inventory_client, inventory_session):
+    vc = await lun_center(
+        inventory_session,
+        lambda vc: mapping(vc, "ds1", "naa.600a", T0, T2),
+    )
+    objects = {moid: data for moid, data in LUN_OBJECTS.items() if moid != "vm2"}
+    relations = {relation for relation in LUN_RELATIONS if "vm2" not in relation}
+    await observe(inventory_session, vc, T2, objects, relations)
+    params = {"from": T0.isoformat(), "to": NOW.isoformat()}
+    body = await lun_impact(inventory_client, vc, "ds1", T2 + timedelta(minutes=5), **params)
+    assert change_summary(body) == [
+        ("vm_datastore", "vm2", "closed", T2),
+        ("datastore_lun", "naa.600a", "closed", T2),
+    ]
 
 
 async def test_impact_luns_stale_when_mapping_job_stopped(
@@ -1490,7 +1544,7 @@ async def test_impact_luns_changes_start_at_mapping_recorded_since(inventory_cli
 
 
 async def test_impact_luns_are_added_only_by_route(inventory_session, inventory_settings):
-    # 影響範囲の本体（対象の詳細画面の見出しなどでも使う）は、対応の表を読まない。
+    # LUN は影響範囲の API のルートで足す。影響範囲の本体を直接呼ぶ経路には入らない（今はルートだけが呼ぶ）。
     vc = await lun_center(inventory_session)
     result = await get_inventory_impact(
         inventory_session, inventory_settings, vcenter_id=vc, moid="ds1", at=T1, from_time=T0, to_time=T2,

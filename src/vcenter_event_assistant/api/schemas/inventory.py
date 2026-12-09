@@ -53,10 +53,10 @@ ImpactLunStatus = Literal["ok", "stale", "not_recorded"]
 class InventoryImpactLun(BaseModel):
     """データストアに載っている LUN（デバイス）の 1 件。画面では絞り込みにもリンクにもしない。"""
 
-    # 保存した要素（共有はデバイス ID、ローカルは「ホストの moid/デバイス ID」）。一覧の鍵に使う。
+    # 保存した要素（修飾なしはデバイス ID、ホストで区別するデバイスは「ホストの moid/デバイス ID」）。一覧の鍵に使う。
     element: str
     device_id: str
-    # ローカルのデバイス（ホストで修飾した要素）だけ。名前が記録に無ければ moid を入れる。
+    # ホストで修飾した要素だけ（ローカルのデバイスとは限らない）。名前が記録に無ければ moid を入れる。
     host_moid: str | None
     host_name: str | None
 
@@ -85,7 +85,7 @@ class InventoryImpactResponse(BaseModel):
     observed_after: datetime | None
     groups: list[InventoryImpactGroup]
     changes: InventoryChanges | None = None
-    # データストア・ホスト・VM が起点で、関係を読める状態のときだけ入れる（ほかは欄ごと返さない）。
+    # データストア・ホスト・VM が起点で、関係を読める状態のときだけ入れる（ほかと、対応の記録が無く記録もしない設定のときは欄ごと返さない）。
     luns: InventoryImpactLuns | None = None
 
 

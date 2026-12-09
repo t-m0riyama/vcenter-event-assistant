@@ -714,7 +714,7 @@ _LUN_READABLE = frozenset({"ok", "stale", "absent_at_time"})
 
 
 def _split_element(element: str) -> tuple[str, str | None]:
-    """要素をデバイス ID と（ローカルなら）ホストの moid に分ける。"""
+    """要素をデバイス ID と（ホストで修飾した要素なら）ホストの moid に分ける。"""
     host, separator, device = element.partition("/")
     return (device, host) if separator else (element, None)
 
@@ -730,7 +730,7 @@ async def _impact_lun_rows(
     devices = InventoryDatastoreDevice
     conditions: list[Any] = [devices.vcenter_id == vcenter_id, _open_at(at)]
     if entity_type == "Datastore":
-        # どのホストのローカルのデバイスも、そのデータストアの LUN として出す。
+        # どのホストで修飾した要素も、そのデータストアの LUN として出す。
         conditions.append(devices.datastore_moid == moid)
     else:
         datastores = related_moids(vcenter_id, at, moid, _LUN_DATASTORE_STEPS[entity_type])
@@ -738,9 +738,9 @@ async def _impact_lun_rows(
         if entity_type == "HostSystem":
             hosts = [moid]
         else:
-            # VM はその時点で動いていたホストのローカルだけ（PDL の照会の 8 章の 7 と同じ考え方）。
+            # VM はその時点で動いていたホストで修飾した要素だけ（PDL の照会の 8 章の 7 と同じ考え方）。
             hosts = list(await session.scalars(related_moids(vcenter_id, at, moid, ("vm_host", "parent"))))
-        # ほかのホストのローカル（「別のホストの moid/…」）は入れない。前方一致は「moid/」までで区切り、
+        # ほかのホストで修飾した要素（「別のホストの moid/…」）は入れない。前方一致は「moid/」までで区切り、
         # moid の「_」「%」がワイルドカードに当たらないようエスケープする。
         local = [
             devices.device_element.startswith(f"{host}/", autoescape=True)
@@ -816,8 +816,10 @@ async def add_impact_luns(
       ``at``（影響範囲が切り詰めた後の時刻）を使う。
     - 記録の始まりは、影響範囲の記録の始まりと対応の記録の始まりの遅いほう（2.7 の G2）。その前なら
       ``not_recorded``。対応のジョブの最後の成功から間隔の 2 倍を超えたら ``stale``（行は返す）。
-    - ホストが起点なら、共有の要素とそのホストのローカルの要素だけ。VM が起点なら、その時点の VM のホストの
-      ローカルの要素だけ。データストアが起点なら、どのホストのローカルの要素も入れる。
+    - ホストが起点なら、修飾なしの要素とそのホストで修飾した要素だけ。VM が起点なら、その時点の VM のホストで
+      修飾した要素だけ。データストアが起点なら、どのホストで修飾した要素も入れる。修飾するのは
+      ローカルのデバイスに限らない（naa.・eui. でローカルでないもの以外のすべて。共有の VMFS の t10. の LUN も）。
+    - 対応のジョブが無効で一度も成功していないときは、欄ごと返さない。
     - 変化（``changes``）は、期間を渡し、データストアが起点のときだけ、対応の行の開始と終了を種類
       ``datastore_lun`` で時刻の順に合わせ、上限で切る。total は合わせた数。
     """
@@ -834,6 +836,9 @@ async def add_impact_luns(
         )
     ).one_or_none()
     mapping_first, mapping_last = state if state is not None else (None, None)
+    if mapping_first is None and not storage_mapping_enabled(settings):
+        # ジョブが無効で一度も記録していない。「LUN（0 件）」と読み違えないよう、欄ごと返さない。
+        return
     mapping_last_at = as_utc(mapping_last) if mapping_last is not None else None
     mapping_since = mapping_recorded_since(mapping_first, settings, utcnow())
     since = (
