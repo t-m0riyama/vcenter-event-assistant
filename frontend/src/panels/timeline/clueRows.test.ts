@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import { timelineConfigChangeSchema, timelineDetectedPatternSchema, type TimelineViewItem } from '../../api/schemas'
+import {
+  timelineConfigChangeSchema, timelineDetectedPatternGroupSchema, timelineDetectedPatternSchema, type TimelineViewItem,
+} from '../../api/schemas'
 import { timelineNewLogPatternSchema } from '../../api/schemas/logPatterns'
 import { NEW_LOG_PATTERN_EXAMPLE } from '../../test/timelineViewFixtures'
 import { clueRows, matchHighlight, pressedRows, timelineMergeKey, type HighlightRule, type HighlightScope, type TimelineClue } from './clueRows'
@@ -103,6 +105,31 @@ describe('clueRows', () => {
       [primaryInScope, merged], {}, { patternEventTypes: new Set(['HostEvent']) })).toEqual({
       primary: [primaryInScope], related: [merged], missingAtLimit: false,
     })
+  })
+
+  it('まとまりは、メンバーごとの ID の行と、メンバーの対象と期間の行を合わせて返す（Issue #573 の PR D）', () => {
+    const base = { ...TARGET, pattern_id: 'pdl', title: 'PDL', description: 'PDL', level: 'critical', first_utc: START, last_utc: END }
+    const first = timelineDetectedPatternSchema.parse({ ...base, event_count: 1, event_ids: [2] })
+    const second = timelineDetectedPatternSchema.parse({ ...base, entity_moid: 'host-2', event_count: 1, event_ids: [3] })
+    const group = timelineDetectedPatternGroupSchema.parse({
+      group_id: 'g', pattern_id: 'pdl', title: 'PDL', description: 'PDL', level: 'critical', vcenter_id: VC,
+      scope: { kind: 'device', device_id: 'naa.1' }, host_count: 2, first_utc: START, last_utc: END, event_count: 2,
+      members: [first, second], members_total: 2,
+    })
+    const own = row('event:2', { count: 1 })
+    const otherMember = row('event:3', { ...otherTarget, count: 1 })
+    const sameHostInPeriod = row('event:6', { timestamp_utc: END, end_utc: null, count: 1 })
+    const secondHostInPeriod = row('event:7', { ...otherTarget, timestamp_utc: END, end_utc: null, count: 1 })
+    const thirdHost = row('event:8', { ref: { entity_moid: 'host-3', event_type: 'HostEvent' } })
+    const clue = { kind: 'patternGroup', data: group } as const
+    expect(match(clue, [own, otherMember, sameHostInPeriod, secondHostInPeriod, thirdHost, row('event:9', later)])).toEqual({
+      primary: [own, otherMember], related: [sameHostInPeriod, secondHostInPeriod], missingAtLimit: false,
+    })
+    expect(match(clue, [thirdHost], { truncated: true })).toEqual({ primary: [], related: [], missingAtLimit: true })
+    // 一覧が上限で切れ、片方のホストの行だけが残っているときも、強調が全ホストに届かないことを知らせる
+    // （PR #633 の Codex の指摘）。
+    expect(match(clue, [own], { truncated: true })).toEqual({ primary: [own], related: [], missingAtLimit: true })
+    expect(match(clue, [own, otherMember], { truncated: true }).missingAtLimit).toBe(false)
   })
 
   it('構成変更は ID または同じ変更の種類・対象・時間帯でまとめたイベントを返す', () => {
@@ -575,5 +602,31 @@ describe('matchHighlight', () => {
     const across = row('event:3', { timestamp_utc: '2026-03-22T00:50:00Z', end_utc: '2026-03-22T01:40:00Z' })
     const rule: HighlightRule = { kind: 'clue', clue: target, includeRelated: false, period: { fromUtc: START, toUtc: END } }
     expect(ids(matchHighlight({ ids: new Set(), rule }, listing([inside, outside, across])))).toEqual(['event:1', 'event:3'])
+  })
+})
+
+describe('アラームの配下の手掛かり（Issue #573 の PR E）', () => {
+  const alarm = { vcenter_id: VC, entity_moid: 'domain-c1', entity_name: 'cl01', from_utc: START, to_utc: END }
+  const limits = { truncated: true, config_change_items_truncated: true }
+  const memberSignal = {
+    ...row('event:9'), entity_name: 'esx02', entity_match: 'member' as const, timestamp_utc: '2026-03-22T00:40:00Z',
+    ref: { entity_moid: 'host-2', event_type: 'HostEvent' },
+  }
+
+  it('一覧はアラームの対象で絞るので、配下の兆候・配下だけの種別・配下の構成変更は上限のせいにしない', () => {
+    expect(match({ kind: 'signal', data: memberSignal }, [], limits, { alarm }).missingAtLimit).toBe(false)
+    const memberOnly = { event_type: 'HostEvent', first_seen_utc: '2026-03-22T00:40:00Z', count: 2, member_count: 2, max_score: 70 }
+    expect(match({ kind: 'newEvent', data: memberOnly }, [], limits, { alarm }).missingAtLimit).toBe(false)
+    const memberChange = { ...CHANGE, entity_moid: 'host-2', entity_name: 'esx02' }
+    expect(match({ kind: 'change', data: memberChange }, [], limits, { alarm }).missingAtLimit).toBe(false)
+  })
+
+  it('アラームの対象の分と、一部が配下の種別は、今までどおり上限で無いと示す', () => {
+    const mixed = { event_type: 'HostEvent', first_seen_utc: '2026-03-22T00:40:00Z', count: 3, member_count: 1, max_score: 70 }
+    expect(match({ kind: 'newEvent', data: mixed }, [], limits, { alarm }).missingAtLimit).toBe(true)
+    const own = { ...CHANGE, entity_moid: 'domain-c1', entity_name: 'cl01' }
+    expect(match({ kind: 'change', data: own }, [], limits, { alarm }).missingAtLimit).toBe(true)
+    const ownSignal = { ...memberSignal, entity_match: 'primary' as const }
+    expect(match({ kind: 'signal', data: ownSignal }, [], limits, { alarm }).missingAtLimit).toBe(true)
   })
 })

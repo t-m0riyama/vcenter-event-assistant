@@ -177,11 +177,13 @@ class IncidentTimelineViewItem(BaseModel):
     count: int = Field(default=1, ge=1)
     ref: IncidentTimelineItemRef = Field(default_factory=IncidentTimelineItemRef)
     config_change_kind: str | None = None
-    entity_match: Literal["primary", "related"] | None = Field(
+    entity_match: Literal["primary", "related", "member"] | None = Field(
         default=None,
         description=(
             "moid で絞ったときのイベントの行だけに入る。primary は主な対象（moid が無い古い行は名前）として一致、"
             "related は主な対象ではなく、関連する対象（子の表 event_entities）として一致。"
+            "member はアラームの手掛かりの配下の最初の兆候（member_first_signal）だけに入り、アラームの対象の"
+            "クラスタ・データセンターに所属するイベント（Issue #573 の PR E）。"
             "絞り込みが無いとき、名前だけで絞ったとき、イベント以外の行、保存済みの古い結果では None"
         ),
     )
@@ -215,6 +217,13 @@ class IncidentTimelineNewEventType(BaseModel):
     count: int
     first_seen_utc: datetime
     max_score: int
+    member_count: int | None = Field(
+        default=None,
+        description=(
+            "アラームの手掛かりで配下を含めたときだけ入る、count のうち配下の対象のイベントの件数（Issue #573 の PR E）。"
+            "count と等しければ配下のイベントだけの種別。配下を含めないとき・タイムライン本体では None"
+        ),
+    )
 
 
 class IncidentTimelineDetectedPattern(BaseModel):
@@ -527,3 +536,43 @@ class IncidentTimelineAlarmClues(BaseModel):
     config_change_counts: dict[str, int] = Field(default_factory=dict)
     config_changes_truncated: bool = False
     omitted_sources: list[IncidentTimelineOmittedSource] = Field(default_factory=list)
+    member_scope: Literal["cluster", "datacenter"] | None = Field(
+        default=None,
+        description=(
+            "配下の対象のイベントを含めたときの、アラームの対象の種類（Issue #573 の PR E）。クラスタ"
+            "（ClusterComputeResource・ComputeResource）とデータセンターだけ。ほかの対象と、イベントを種別に"
+            "含めないときは None"
+        ),
+    )
+    member_entity_types: Literal["hosts", "hosts_and_vms"] | None = Field(
+        default=None, description="含めた配下の対象。クラスタはホストと VM、データセンターはホストだけ"
+    )
+    member_first_signal: IncidentTimelineViewItem | None = Field(
+        default=None,
+        description="配下のイベントで最初の兆候（entity_match は member）。first_signal はアラームの対象だけで決める",
+    )
+    member_events_truncated: bool = Field(
+        default=False,
+        description=(
+            "配下のイベントを上限（ALARM_CLUES_MEMBER_EVENT_LIMIT）で切ったか、窓の中のイベントが多すぎて"
+            "配下を含めなかったか（member_omitted_reason）。切ったときの新しい種別の件数は切った範囲のもの"
+        ),
+    )
+    member_events_total: int | None = Field(
+        default=None,
+        description=(
+            "窓の中で配下の条件に合うイベントの数（min_score 以上。主な対象がアラームの対象そのもののイベントは除く）。"
+            "配下を含めないときは None"
+        ),
+    )
+    member_config_changes_truncated: bool = Field(
+        default=False,
+        description=(
+            "配下の構成変更を上限（CONFIG_CHANGE_MAX_ROWS）で切り、配下の古い構成変更を省いたか。アラームの対象そのものの"
+            "構成変更は切らない（config_changes_truncated はアラームの対象の分）"
+        ),
+    )
+    member_omitted_reason: Literal["too_many_events"] | None = Field(
+        default=None,
+        description="配下を含めなかった理由。too_many_events は窓か直前の同じ長さの期間の vCenter のイベントが多すぎた",
+    )

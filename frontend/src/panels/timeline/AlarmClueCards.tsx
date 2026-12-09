@@ -30,14 +30,23 @@ export function AlarmClueCards({ clues, tab, loadedPeriod, clueConditions, clueA
     return ms >= fromMs && ms < toMs
   }
   const first = clues.first_signal
+  const memberFirst = clues.member_first_signal
+  const memberNote = includesEvents ? memberScopeNote(clues) : null
+  // 配下の最初の兆候と配下の構成変更は数えない。案内するリンクはアラームの対象で絞るので、配下のイベントは出ない（Issue #572）。
   const outsidePeriod = (first && !clueActions.find(first)?.primary.length && !canSetAnchor(first.timestamp_utc))
-    || clues.config_changes?.some((change) => !canSetAnchor(change.last_utc))
+    || clues.config_changes?.some((change) => !isMemberChange(clues, change) && !canSetAnchor(change.last_utc))
   return (
     <section aria-label="アラームの手掛かり">
       <h4>対象: {clues.alarm_name}（{entity}）の発生 {formatIsoInTimeZone(clues.anchor_utc, timeZone)} の 1 時間前〜{end}</h4>
       {omitted.length > 0 && <p className="hint" role="note">{omitted.join('・')}の手掛かりを省きました。件数の上限を超えたため取得していません。</p>}
       {logsNotCollected && <p className="hint">ログは取得していません（対象名がないため）。</p>}
       {eventsUnselected && <p className="hint">イベントは取得していません（調査条件の種別で選んでいません）。</p>}
+      {memberNote && <p className="hint">{memberNote}</p>}
+      {includesEvents && clues.member_scope && clues.member_events_truncated && !clues.member_omitted_reason && (
+        <p className="hint">
+          配下のイベントが多いため（{clues.member_events_total ?? '?'} 件）、スコアの高いものだけを含めています。配下の最初の兆候と件数は、含めた範囲のものです。
+        </p>
+      )}
       {tab === 'detection' && outsidePeriod && (
         <p className="hint">現在のタイムラインの期間外の出来事を調べるには、構成変更の「この期間と対象でタイムラインを開く」を使ってください。</p>
       )}
@@ -52,6 +61,14 @@ export function AlarmClueCards({ clues, tab, loadedPeriod, clueConditions, clueA
                 {...{ clueActions, timeZone, onSetAnchor }}
               />
             ) : <p className="hint">取得できた範囲を判定しましたが、最初の兆候はありません。</p>}
+            {clues.member_scope && !clues.member_omitted_reason && (memberFirst ? (
+              <FirstSignalCard
+                first={memberFirst}
+                heading="配下で最初の兆候"
+                canSetAnchor={canSetAnchor(memberFirst.timestamp_utc)}
+                {...{ clueActions, timeZone, onSetAnchor }}
+              />
+            ) : <p className="hint">配下のイベントを判定しましたが、最初の兆候はありません。</p>)}
             <ConfigChangesCard
               highlights={clues}
               anchorUtc={clues.anchor_utc}
@@ -64,6 +81,7 @@ export function AlarmClueCards({ clues, tab, loadedPeriod, clueConditions, clueA
               {...{ clueActions, timeZone, onSetAnchor }}
             />
           </div>
+          {clues.member_config_changes_truncated && <p className="hint">取得範囲の上限により、配下の古い構成変更は省きました。</p>}
           <p className="hint">障害パターンと影響の大きい対象は判定していません。</p>
         </>
       ) : (
@@ -74,4 +92,23 @@ export function AlarmClueCards({ clues, tab, loadedPeriod, clueConditions, clueA
       )}
     </section>
   )
+}
+
+/** 配下の対象を含めたか（Issue #573 の PR E）。ホストと VM のアラームは配下が無いので何も出さない */
+function memberScopeNote(clues: IncidentTimelineAlarmClues): string | null {
+  if (clues.member_omitted_reason === 'too_many_events') return '件数が多いため配下を含めていません。'
+  if (clues.member_scope) {
+    const included = clues.member_entity_types === 'hosts' ? '配下のホストのイベントを含みます。' : '配下のホストと VM のイベントを含みます。'
+    return `${included}一覧の行はアラームの対象だけです。`
+  }
+  if (MEMBER_ENTITY_TYPES.has(clues.entity_type) && !clues.entity_moid) return '対象を特定できないため、配下を含めていません。'
+  if (clues.entity_type === 'HostSystem' || clues.entity_type === 'VirtualMachine') return null
+  return '配下を含めていません（クラスタとデータセンターのアラームだけが対象です）。'
+}
+
+const MEMBER_ENTITY_TYPES = new Set(['ClusterComputeResource', 'ComputeResource', 'Datacenter'])
+
+/** アラームの対象ではない（配下の）構成変更。一覧と「この期間と対象でタイムラインを開く」はアラームの対象で絞る */
+function isMemberChange(clues: IncidentTimelineAlarmClues, change: { entity_moid?: string | null }): boolean {
+  return Boolean(clues.member_scope && clues.entity_moid && change.entity_moid) && change.entity_moid !== clues.entity_moid
 }

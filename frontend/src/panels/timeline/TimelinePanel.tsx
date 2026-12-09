@@ -53,6 +53,7 @@ import { useTimelineExportActivity } from './useTimelineExportActivity'
 import { ConfigChangesCard, TimelineHighlights } from './TimelineHighlights'
 import { buildClueLinks, findClueLink, type ClueActions, type ClueTab } from './clueLinks'
 import { matchHighlight, needsPatternEventTypes, pressedRows, type HighlightDescription, type HighlightRule } from './clueRows'
+import { detectedPatternRows } from './clueSummary'
 import { AlarmClueCards } from './AlarmClueCards'
 import { useAlarmClues } from './useAlarmClues'
 import { TimelineConfigDiffSection } from './TimelineConfigDiffSection'
@@ -566,7 +567,8 @@ export function TimelinePanel({
   } : null
   const needsPatternDefinitions = useMemo(() => Boolean(data && (
     data.highlights.omitted_patterns.length > 0
-    || data.highlights.detected_patterns.some((pattern) => needsPatternEventTypes(pattern, data.items))
+    || detectedPatternRows(data.highlights).rows
+      .some((row) => needsPatternEventTypes(row.kind === 'group' ? row.group : row.detection, data.items))
   )), [data])
   useEffect(() => {
     if (!needsPatternDefinitions || requestedPatternDefinitions.current) return

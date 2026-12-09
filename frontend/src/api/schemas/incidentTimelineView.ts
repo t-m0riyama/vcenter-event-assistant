@@ -57,7 +57,7 @@ export const timelineViewItemSchema = z.object({
    * moid で絞ったときのイベントの行だけに入る。`related` は、絞り込んだ対象が主な対象ではなく、
    * 関連する対象（vMotion の移動先のホストなど）として入っている行。保存済みの古い結果には無い。
    */
-  entity_match: z.enum(['primary', 'related']).nullable().optional(),
+  entity_match: z.enum(['primary', 'related', 'member']).nullable().optional(),
   count: z.number().int().min(1).default(1),
   ref: timelineItemRefSchema.default({}),
 })
@@ -89,6 +89,8 @@ export const timelineNewEventTypeSchema = z.object({
   count: z.number().int(),
   first_seen_utc: z.string(),
   max_score: z.number().int(),
+  /** アラームの手掛かりで配下を含めたときだけ入る、count のうち配下の対象のイベントの件数（Issue #573 の PR E） */
+  member_count: z.number().int().nonnegative().nullable().optional(),
 })
 export type TimelineNewEventType = z.infer<typeof timelineNewEventTypeSchema>
 
