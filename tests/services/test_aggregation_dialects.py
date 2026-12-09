@@ -1049,6 +1049,35 @@ async def test_pdl_pattern_reads_saved_arguments_on_each_dialect(session: AsyncS
         ("", (ids[4],)), ("", (ids[5],)),
         ("naa.X", (ids[0], ids[1])), ("naa.body", (ids[3],)), ("naa.y", (ids[2],)),
     ]
+
+
+async def test_apd_pattern_reads_the_message_device_on_each_dialect(session: AsyncSession) -> None:
+    """APD は本文だけを読み、まとめに使うデバイス ID を取る（Issue #573 の PR C）。検知の device_id は None。"""
+    from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
+    from vcenter_event_assistant.services.event_patterns.query import query_event_patterns
+
+    [apd] = [pattern for pattern in BUILTIN_PATTERNS if pattern.id == "apd-timeout"]
+    vid = uuid.uuid4()
+    session.add(VCenter(id=vid, name="vc-apd", host="h", port=443, username="u", password="p"))
+    await session.flush()
+    for minute, event_type, message in (
+        (0, "esx.problem.storage.apd.start", "Device naa.600A0001 has entered the All Paths Down state."),
+        (5, "esx.problem.storage.apd.timeout", "Device naa.600a0001 has entered the All Paths Down Timeout state."),
+    ):
+        session.add(EventRecord(
+            vcenter_id=vid, occurred_at=FROM + timedelta(minutes=minute), event_type=event_type,
+            vmware_key=next(_keys), message=message, arguments={"1": "naa.argument"},
+            entities=[EventEntity(
+                vcenter_id=vid, role="object", position=0, is_primary=True,
+                entity_moid="host-1", entity_type="HostSystem", entity_name="ESXi",
+            )],
+        ))
+    await session.flush()
+    [detection], omitted = await query_event_patterns(
+        session, FROM, TO, vcenter_id=vid, entity_moid=None, patterns=[apd],
+    )
+    assert omitted == []
+    assert (detection.device_id, detection.group_device_id) == (None, "naa.600A0001")
 async def test_timeline_related_entity_on_each_dialect(session: AsyncSession) -> None:
     """moid で絞ると、子表に同じ vCenter と moid を持つイベントも出て、件数の推移と食い違わない（Issue #572）。"""
     v1, v2 = uuid.uuid4(), uuid.uuid4()
@@ -1184,7 +1213,9 @@ async def test_sqlite_event_patterns_use_the_event_type_time_index(
         for pattern, stmt in zip(BUILTIN_PATTERNS, statements, strict=True):
             sql = str(stmt.compile(dialect=bind.dialect, compile_kwargs={"literal_binds": True}))
             # 本文を読むのは、デバイスで検知する PDL と、まとめるときにデバイスを使う APD（Issue #573 の PR C）。
+            # 引数（JSON の列）は PDL だけ。APD は引数を使わない。
             assert ("message" in stmt.selected_columns) == (pattern.id in {"pdl", "apd-timeout", "apd-repeated"})
+            assert ("arguments" in stmt.selected_columns) == (pattern.id == "pdl")
             plan = "\n".join(row[-1] for row in (await conn.exec_driver_sql("EXPLAIN QUERY PLAN " + sql)).all())
             assert re.search(
                 r"SEARCH events USING (COVERING )?INDEX ix_events_event_type_occurred_at "

@@ -50,9 +50,12 @@ def _pattern_rows_statement(
         EventEntity.entity_name,
         EventEntity.entity_type,
     )
-    # APD も、まとめに使うデバイス ID を本文から取るので読む（Issue #573 の PR C）。読む行は変わらない。
-    if reads_device_id(pattern):
+    # PDL は本文と引数からデバイスを取る。APD は、まとめに使うデバイス ID を本文だけから取る（Issue #573 の
+    # PR C）。引数（JSON の列）は読まない。読む行は変わらない。
+    if pattern.subject is not None:
         columns = columns.add_columns(EventRecord.message, EventRecord.arguments)
+    elif reads_device_id(pattern):
+        columns = columns.add_columns(EventRecord.message)
     stmt = (
         columns.select_from(EventRecord)
         .join(EventEntity, EventEntity.event_id == EventRecord.id)

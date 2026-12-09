@@ -459,3 +459,19 @@ def test_apd_grouping_does_not_depend_on_the_input_order():
         seen = [m.event_ids for g in _groups(rows) for m in g.members]
         assert len(seen) == len(set(seen))
         assert rows == _apd_rows(members, cluster_of)[0]
+
+
+
+def test_apd_with_the_same_naa_on_different_vcenters_does_not_group():
+    members = [_apd("host-1", 0, "naa.X"), replace(_apd("host-2", 1, "naa.X"), vcenter_id=VC2)]
+    rows, candidates = _apd_rows(members, {"host-1": "domain-c1", "host-2": "domain-c1"})
+    # 別の vCenter なので、デバイスでもクラスタでも（同じ moid のクラスタでも）まとまらない。
+    assert _shape(rows) == ([], ["host-1", "host-2"])
+    assert candidates == []
+
+
+def test_apd_with_the_same_naa_far_apart_groups_neither_by_device_nor_by_cluster():
+    # apd-timeout の時間幅は 10 分。開始の差が 11 分なら、同じデバイス・同じクラスタでもつながらない。
+    members = [_apd("host-1", 0, "naa.X"), _apd("host-2", 11, "naa.X")]
+    rows, _ = _apd_rows(members, {"host-1": "domain-c1", "host-2": "domain-c1"})
+    assert _shape(rows) == ([], ["host-1", "host-2"])

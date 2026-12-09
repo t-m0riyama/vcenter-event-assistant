@@ -28,14 +28,13 @@ from datetime import datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
+from vcenter_event_assistant.device_ids import SHAREABLE_DEVICE_PREFIXES
 from vcenter_event_assistant.services.event_patterns.definitions import EventPattern
 from vcenter_event_assistant.services.event_patterns.detection import PatternDetection
 from vcenter_event_assistant.services.event_patterns.query import sort_for_display
 
 GroupScopeKind = Literal["device", "cluster"]
 
-# 世界で一意の識別子の規格（NAA・EUI-64）の接頭辞。大小文字を区別しない。
-SHAREABLE_DEVICE_PREFIXES = ("naa.", "eui.")
 # 最初のメンバーからの、まとまりの開始の幅の上限（パターンの時間幅の倍数）。
 GROUP_SPAN_FACTOR = 3
 MIN_GROUP_HOSTS = 2

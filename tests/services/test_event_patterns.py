@@ -230,16 +230,21 @@ _FS_UUID = "5f3a1c2e-8b7d4e6f-1a2b-001122334455"
         ("Paths to naa.600a0001 and naa.600a0002 are down.", "Paths to naa.600a0001 and naa.600a0002 timed out.", None),
         # 本文に ID が無い。
         ("All paths are down.", "All paths are down. Timeout.", None),
-        # mpx. だけ。取り出すが、ホストをまたいで同じ名前になりうるので共有の ID にはしない（grouping 側）。
-        ("Device mpx.vmhba32:C0:T0:L0 has entered the All Paths Down state.", "All paths are down. Timeout.", "mpx.vmhba32:C0:T0:L0"),
+        # mpx. だけ。ホストをまたいで同じ名前になりうるので使わない（共有の ID だけを持つ）。
+        ("Device mpx.vmhba32:C0:T0:L0 has entered the All Paths Down state.", "All paths are down. Timeout.", None),
         # ファイルシステムの UUID だけ。デバイス ID の形でないので取り出さない。
         (f"Device or filesystem with identifier {_FS_UUID} has entered the All Paths Down state.", f"Device or filesystem with identifier {_FS_UUID} has entered the All Paths Down Timeout state.", None),
         # 片方の本文に ID が 2 つ。もう片方に 1 つあっても、誤ってまとめないよう使わない（クラスタに落とす）。
         ("Paths to naa.600a0001 and naa.600a0002 are down.", "Device naa.600a0001 has entered the All Paths Down Timeout state.", None),
         # 開始とタイムアウトで別の ID。
         ("Device naa.600a0001 has entered the All Paths Down state.", "Device naa.600a0002 has entered the All Paths Down Timeout state.", None),
-        # ID が取れるのは片方だけ。取れた ID は 1 つなので使う。
+        # ID が取れるのは片方だけ。もう片方はデバイスも UUID も名指ししないので、取れた ID を使う。
         ("Device eui.0011 has entered the All Paths Down state.", "All paths are down. Timeout.", "eui.0011"),
+        # 別のデバイス（t10.・vml.・mpx.）やファイルシステムの UUID を名指しする本文があれば、決められない側に倒す。
+        ("Device t10.ATA_____DISK1 has entered the All Paths Down state.", "Device naa.a1 has entered the All Paths Down Timeout state.", None),
+        ("Device vml.0200000000 has entered the All Paths Down state.", "Device naa.a1 has entered the All Paths Down Timeout state.", None),
+        ("Device mpx.vmhba32:C0:T0:L0 has entered the All Paths Down state.", "Device naa.a1 has entered the All Paths Down Timeout state.", None),
+        (f"Device or filesystem with identifier {_FS_UUID} has entered the All Paths Down state.", "Device naa.a1 has entered the All Paths Down Timeout state.", None),
     ],
 )
 def test_apd_detection_keeps_the_device_id_only_for_grouping(start, timeout, expected):
@@ -266,3 +271,17 @@ def test_other_patterns_do_not_read_a_device_for_grouping():
     pdl = [_event(1, 0, "esx.problem.scsi.device.state.permanentloss", message="Device naa.A1 has been removed or is permanently inaccessible")]
     [detection] = detect_pattern(PATTERNS["pdl"], pdl)
     assert (detection.device_id, detection.group_device_id) == ("naa.A1", None)
+
+
+
+@pytest.mark.parametrize("other", [
+    "Device t10.ATA_____DISK1 has entered the All Paths Down state.",
+    "Device vml.0200000000 has entered the All Paths Down state.",
+])
+def test_apd_repeated_with_a_body_naming_another_device_has_no_group_device(other):
+    events = [
+        _event(1, 0, _APD_START, message=other),
+        _event(2, 10, _APD_START, message="Device naa.a1 has entered the All Paths Down state."),
+    ]
+    [detection] = detect_pattern(PATTERNS["apd-repeated"], events)
+    assert detection.group_device_id is None

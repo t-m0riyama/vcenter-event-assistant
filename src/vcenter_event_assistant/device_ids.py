@@ -4,8 +4,17 @@ import re
 from collections.abc import Mapping
 
 DEVICE_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+# ストレージのデバイス ID の接頭辞（大小文字を区別しない）。
+STORAGE_ID_PREFIXES = ("naa", "eui", "t10", "mpx", "vml")
+# 世界で一意の識別子の規格（NAA・EUI-64）の接頭辞。ホストをまたいで同じデバイスと言える ID。
+SHAREABLE_DEVICE_PREFIXES = ("naa.", "eui.")
+_PREFIX_ALTERNATION = "|".join(STORAGE_ID_PREFIXES)
 # 引数から採るのは、ストレージのデバイス ID の形の値だけ（ホスト名や利用者名を ID にしない）。
-_STORAGE_ID_ARGUMENT = re.compile(r"(?ai:naa|eui|t10|mpx|vml)\.[A-Za-z0-9._:-]+")
+_STORAGE_ID_ARGUMENT = re.compile(rf"(?ai:{_PREFIX_ALTERNATION})\.[A-Za-z0-9._:-]+")
+# 本文がデバイスを名指ししているか（取り出せるかは問わない）。接頭辞は引数と同じ集合。
+_STORAGE_ID_MENTION = re.compile(rf"(?<![A-Za-z0-9._:-])(?ai:{_PREFIX_ALTERNATION})\.[A-Za-z0-9]")
+# APD の本文の「Device or filesystem with identifier [UUID]」の形。ファイルシステムを名指ししている。
+_FILESYSTEM_IDENTIFIER = re.compile(r"(?i)\bfilesystem with identifier\b")
 _PDL_MESSAGE = re.compile(r"Device (.*?) has been removed or is permanently inaccessible", re.DOTALL)
 _STORAGE_ID_IN_MESSAGE = re.compile(
     r"(?<![A-Za-z0-9._:-])(?ai:naa|eui|mpx|t10)\.[A-Za-z0-9_.:-]*[A-Za-z0-9_]"
@@ -50,14 +59,21 @@ def storage_device_id(
     return None
 
 
-def mentions_storage_device_id(message: str | None) -> bool:
-    """本文にデバイス ID らしい値（``naa.``・``eui.``・``mpx.``）があるか。取り出せたかは問わない。
+def shareable_device_id_in_message(message: str | None) -> tuple[str | None, bool]:
+    """本文から、ホストをまたいで共有しうるデバイス ID（``naa.``・``eui.``）を取り出す。
 
-    ``extract_storage_device_id`` が None を返したとき、ID が無いのか、2 つ以上あって決められないのかを分ける。
+    返すのは ``(ID, 名指しの有無)``。ID は、本文から取り出せた ID がちょうど 1 つで、共有の接頭辞のときだけ
+    返す。名指しの有無は、本文がデバイス（``naa``・``eui``・``t10``・``mpx``・``vml``）かファイルシステムの
+    UUID（「Device or filesystem with identifier …」）を名指ししているか。ID が None で名指しがあれば、
+    決められない本文である（別のデバイス・2 つ以上の ID・ファイルシステム）。
     """
-    return bool(message) and any(
-        not match[0].lower().startswith("t10.") for match in _STORAGE_ID_IN_MESSAGE.finditer(message or "")
-    )
+    if not message:
+        return None, False
+    device = extract_storage_device_id(message)
+    if device is not None and device.lower().startswith(SHAREABLE_DEVICE_PREFIXES):
+        return device, True
+    named = _STORAGE_ID_MENTION.search(message) is not None or _FILESYSTEM_IDENTIFIER.search(message) is not None
+    return None, named
 
 
 def extract_storage_device_id(message: str | None) -> str | None:
