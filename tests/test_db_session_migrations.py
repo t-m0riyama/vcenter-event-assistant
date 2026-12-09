@@ -2000,8 +2000,12 @@ async def test_storage_sync_state_migration_round_trip(tmp_path, backend) -> Non
             "vcenter_id", "mount_instance_uuid", "mount_first_success_at", "mount_last_started_at",
             "mount_last_success_at", "mount_last_failure_at", "mount_last_error", "mount_last_warning",
             "mount_last_warning_at", "mount_object_count", "mount_empty_held",
+            # 対応のジョブの列（PR C、次の移行 f562a1b2c3d4）。
+            *MAPPING_STATE_COLUMNS,
         }
-        assert {name for name, c in columns.items() if not c["nullable"]} == {"vcenter_id", "mount_empty_held"}
+        assert {name for name, c in columns.items() if not c["nullable"]} == {
+            "vcenter_id", "mount_empty_held", "mapping_empty_held",
+        }
         key, = inspector.get_foreign_keys(table)
         assert key["referred_table"] == "vcenters"
         assert key["options"]["ondelete"] == "CASCADE"
@@ -2031,6 +2035,123 @@ async def test_storage_sync_state_migration_round_trip(tmp_path, backend) -> Non
                 assert await conn.scalar(text(f"SELECT count(*) FROM {table}")) == 0
                 await conn.run_sync(migrate, command.downgrade, before)
                 await conn.run_sync(check_schema, has_table=False)
+            await tx.rollback()
+    finally:
+        await engine.dispose()
+
+
+MAPPING_STATE_COLUMNS = (
+    "mapping_instance_uuid", "mapping_first_success_at", "mapping_last_started_at", "mapping_last_success_at",
+    "mapping_last_failure_at", "mapping_last_error", "mapping_last_warning", "mapping_last_warning_at",
+    "mapping_object_count", "mapping_empty_held",
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+async def test_datastore_devices_migration_round_trip(tmp_path, backend) -> None:
+    """データストアと LUN の対応の表と mapping_* の列を足す（Issue #562 の PR C）。"""
+    import os
+    from datetime import datetime, timedelta, timezone
+    from uuid import uuid4
+
+    from alembic import command
+    from sqlalchemy import event
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from vcenter_event_assistant.db.alembic_runner import _run_with_connection, alembic_config
+    from vcenter_event_assistant.db.models import InventoryDatastoreDevice, VCenter
+
+    if backend == "postgres":
+        url = os.environ.get("VEA_TEST_POSTGRES_URL")
+        if not url:
+            pytest.skip("VEA_TEST_POSTGRES_URL must point to a dedicated test DB")
+    else:
+        url = f"sqlite+aiosqlite:///{tmp_path / 'datastore_devices.db'}"
+    settings = get_settings().model_copy(update={"database_url": url})
+    cfg = alembic_config(settings=settings)
+    engine = create_async_engine(url)
+    if backend == "sqlite":
+
+        @event.listens_for(engine.sync_engine, "connect")
+        def _enable_foreign_keys(dbapi_connection, _record) -> None:
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+    before = "e562a1b2c3d4"
+    table = "inventory_datastore_devices"
+    devices = InventoryDatastoreDevice.__table__
+    vcenters = VCenter.__table__
+    now = datetime.now(timezone.utc)
+
+    def migrate(conn, action, revision):
+        _run_with_connection(conn, cfg, lambda cc: action(cc, revision))
+
+    def check_schema(conn, *, upgraded):
+        inspector = inspect(conn)
+        state_columns = {c["name"] for c in inspector.get_columns("inventory_storage_sync_states")}
+        if not upgraded:
+            assert not inspector.has_table(table)
+            assert not state_columns & set(MAPPING_STATE_COLUMNS)
+            assert "mount_empty_held" in state_columns
+            return
+        assert set(MAPPING_STATE_COLUMNS) <= state_columns
+        columns = {c["name"]: c for c in inspector.get_columns(table)}
+        assert columns.keys() == {
+            "id", "vcenter_id", "datastore_moid", "datastore_name", "device_element", "disk_name",
+            "valid_from", "valid_to", "observed_at",
+        }
+        assert {name for name, c in columns.items() if c["nullable"]} == {"datastore_name", "valid_to"}
+        key, = inspector.get_foreign_keys(table)
+        assert key["referred_table"] == "vcenters" and key["options"]["ondelete"] == "CASCADE"
+        indexes = {i["name"]: i for i in inspector.get_indexes(table)}
+        assert set(indexes) >= {
+            "uq_inventory_datastore_devices_open",
+            "ix_inventory_datastore_devices_device",
+            "ix_inventory_datastore_devices_valid_to",
+        }
+        assert indexes["uq_inventory_datastore_devices_open"]["unique"]
+
+    def row(vc, **values):
+        return {
+            "vcenter_id": vc, "datastore_moid": "datastore-1", "datastore_name": None,
+            "device_element": "naa.1", "disk_name": "naa.1", "valid_from": now, "valid_to": None,
+            "observed_at": now, **values,
+        }
+
+    try:
+        async with engine.connect() as conn, conn.begin() as tx:
+            if backend == "postgres":
+                schema = f"datastore_devices_{uuid4().hex}"
+                await conn.execute(text(f"CREATE SCHEMA {schema}"))
+                await conn.execute(text(f"SET LOCAL search_path TO {schema}"))
+            await conn.run_sync(migrate, command.upgrade, before)
+            await conn.run_sync(check_schema, upgraded=False)
+            for _ in range(2):
+                await conn.run_sync(migrate, command.upgrade, "head")
+                await conn.run_sync(check_schema, upgraded=True)
+                assert await get_applied_alembic_revision(conn) == get_alembic_head(settings=settings)
+                vc = uuid4()
+                await conn.execute(vcenters.insert().values(
+                    id=vc, name=f"vc-{vc.hex}", host="vc.example", port=443, username="u", password="p",
+                    is_enabled=True,
+                ))
+                await conn.execute(devices.insert().values(**row(vc)))
+                # 開いた行は (vCenter, データストア, 要素) で 1 つだけ。閉じた行は重ねてよい。
+                with pytest.raises(IntegrityError):
+                    async with conn.begin_nested():
+                        await conn.execute(devices.insert().values(**row(vc)))
+                await conn.execute(devices.insert().values(**row(vc, valid_to=now)))
+                # 閉じた時刻は開いた時刻より前にしない。
+                with pytest.raises(IntegrityError):
+                    async with conn.begin_nested():
+                        await conn.execute(devices.insert().values(**row(vc, valid_to=now - timedelta(1))))
+                await conn.execute(vcenters.delete().where(vcenters.c.id == vc))
+                assert await conn.scalar(text(f"SELECT count(*) FROM {table}")) == 0
+                await conn.run_sync(migrate, command.downgrade, before)
+                await conn.run_sync(check_schema, upgraded=False)
             await tx.rollback()
     finally:
         await engine.dispose()

@@ -9,6 +9,7 @@
 - 返すのは、VM とホストのジョブのキー（``ENTITY_STATE_RULES``）だけ。同じ表に書くほかの
   ジョブ（Issue #562 の ``storage.mount`` など）の行は、別の収集の状態を持つので混ぜない。
   ``storage.mount`` は key で指定したときだけ返し、収集の状態は ``mount_*`` の列から作る。
+  ``storage.nfs``（PR C）も同じく key で指定したときだけ返し、収集の状態は ``mapping_*`` の列から作る。
 - 持ち越しは ``verified_at < state_last_started_at`` で判定する（計画書 6 章）。状態の読み取りを
   無効にしていた間はどちらも止まるので、``status = disabled`` と最後の成功の時刻を必ず返す。
 """
@@ -56,6 +57,10 @@ from vcenter_event_assistant.db.models import (
     VCenter,
 )
 from vcenter_event_assistant.services.entity_state import ENTITY_STATE_RULES
+from vcenter_event_assistant.services.storage_mapping import (
+    STORAGE_NFS_RULES,
+    storage_mapping_enabled,
+)
 from vcenter_event_assistant.services.storage_mounts import (
     STORAGE_MOUNT_RULES,
     storage_mount_enabled,
@@ -87,10 +92,12 @@ KEY_LABELS = {
     "datastore.overall_status": "データストアの全体の状態",
     # ホストごとのマウントの状態（Issue #562 の PR E1）。
     "storage.mount": "データストアのマウント",
+    # NFS の接続先（Issue #562 の PR C）。
+    "storage.nfs": "NFS の接続先",
 }
 _KEYS = tuple(ENTITY_STATE_RULES)
 # key で指定したときだけ返す、ほかのジョブのキー（自分の収集の状態を持つ。Issue #562）。
-_STORAGE_KEYS = tuple(STORAGE_MOUNT_RULES)
+_STORAGE_KEYS = (*STORAGE_MOUNT_RULES, *STORAGE_NFS_RULES)
 _ORDER = {key: index for index, key in enumerate((*_KEYS, *_STORAGE_KEYS))}
 # key を渡さないときに返すキー（要素の無いキー）。センサーの要素はホストごとに数百あるため、
 # key で指定したときだけ返す（Issue #561 のレビュー）。
@@ -176,21 +183,31 @@ async def _recording(
     """vCenter が無ければ None。収集の記録から ``status`` と時刻を作る。
 
     ``storage.mount`` はマウントのジョブの記録（``inventory_storage_sync_states`` の ``mount_*``）、
-    ほかのキーは VM とホストのジョブの記録（``state_*``）を使う。
+    ``storage.nfs`` は対応のジョブの記録（同じ表の ``mapping_*``）、ほかのキーは VM とホストの
+    ジョブの記録（``state_*``）を使う。
     """
-    if key in STORAGE_MOUNT_RULES:
-        mount = InventoryStorageSyncState
-        columns: tuple[Any, ...] = (
-            mount.mount_first_success_at,
-            mount.mount_last_started_at,
-            mount.mount_last_success_at,
-            mount.mount_last_failure_at,
-            mount.mount_last_error,
-            mount.mount_last_warning,
-            mount.mount_last_warning_at,
+    storage_prefix = (
+        "mount" if key in STORAGE_MOUNT_RULES else "mapping" if key in STORAGE_NFS_RULES else None
+    )
+    if storage_prefix is not None:
+        table: Any = InventoryStorageSyncState
+        columns: tuple[Any, ...] = tuple(
+            getattr(table, f"{storage_prefix}_{name}")
+            for name in (
+                "first_success_at",
+                "last_started_at",
+                "last_success_at",
+                "last_failure_at",
+                "last_error",
+                "last_warning",
+                "last_warning_at",
+            )
         )
-        table: Any = mount
-        job_enabled = storage_mount_enabled(settings)
+        job_enabled = (
+            storage_mount_enabled(settings)
+            if storage_prefix == "mount"
+            else storage_mapping_enabled(settings)
+        )
     else:
         state = InventorySyncState
         columns = (

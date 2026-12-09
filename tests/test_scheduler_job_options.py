@@ -19,6 +19,7 @@ _INTERVAL_JOB_IDS = frozenset(
         "poll_perf",
         "inventory_sync",
         "storage_mount_sync",
+        "storage_mapping_sync",
         "evaluate_alerts",
         "purge_metrics",
     },
@@ -30,6 +31,7 @@ _INTERVAL_JOB_MISFIRE = {
     "poll_perf": 150,  # default 300s / 2
     "inventory_sync": 300,  # default 600s / 2
     "storage_mount_sync": 150,  # default 300s / 2
+    "storage_mapping_sync": 1800,  # default 3600s / 2
     "evaluate_alerts": 30,  # default 60s / 2
     "purge_metrics": 6 * 3600 // 2,  # default 6h / 2
 }
@@ -61,6 +63,7 @@ async def test_setup_scheduler_interval_misfire_scales_with_settings() -> None:
         perf_sample_interval_seconds=400,
         inventory_sync_interval_seconds=180,
         storage_mount_interval_seconds=120,
+        storage_mapping_interval_seconds=600,
         alert_eval_interval_seconds=100,
         purge_interval_hours=4,
     )
@@ -70,6 +73,7 @@ async def test_setup_scheduler_interval_misfire_scales_with_settings() -> None:
         assert scheduler.get_job("poll_perf").misfire_grace_time == 200
         assert scheduler.get_job("inventory_sync").misfire_grace_time == 90
         assert scheduler.get_job("storage_mount_sync").misfire_grace_time == 60
+        assert scheduler.get_job("storage_mapping_sync").misfire_grace_time == 300
         assert scheduler.get_job("evaluate_alerts").misfire_grace_time == 50
         assert scheduler.get_job("purge_metrics").misfire_grace_time == 4 * 3600 // 2
     finally:
