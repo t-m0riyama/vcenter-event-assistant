@@ -652,10 +652,13 @@ async def test_cluster_and_device_keys_only_move_rows(settings, monkeypatch) -> 
     await world.classify(_SHARED, shared=True)
     assert await _step(world, host_rule) == (0, 0)
     assert await world.states() == {"@cluster/domain-c1:pdl": "resolved", f"@device/{_SHARED}:pdl": "firing"}
+    # 概要の発火中の行の表記も付け替わる（データストアの名前は入らない）。
+    assert await _labels(world) == {f"@device/{_SHARED}:pdl": f"デバイス {_SHARED}（ホスト 2 台）"}
     # 逆も同じ。
     await world.classify(_SHARED, local_hosts=["host-100", "host-101"])
     assert await _step(world, host_rule) == (0, 0)
     assert await world.states() == {"@cluster/domain-c1:pdl": "firing", f"@device/{_SHARED}:pdl": "resolved"}
+    assert await _labels(world) == {"@cluster/domain-c1:pdl": "クラスタ cl-01（ホスト 2 台）"}
     # 対応の行が無くなれば、接頭辞の規則（デバイス）に戻る。これも付け替えだけ。
     await world.classify(_SHARED)
     assert await _step(world, host_rule) == (0, 0)
