@@ -1,0 +1,96 @@
+/* 対象の詳細画面（Issue #553）。色・余白・角丸は variables.css のトークンだけを使う。 */
+
+.entity-detail__header {
+  display: grid;
+  gap: var(--spacing-2);
+}
+
+.panel .entity-detail__title {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.entity-detail__title:focus-visible {
+  outline: 2px solid var(--color-primary-focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+.entity-detail__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-2) var(--spacing-4);
+}
+
+.entity-detail__range {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  font-size: var(--font-size-footnote);
+}
+
+.entity-detail__status {
+  margin: 0;
+  font-size: var(--font-size-subhead);
+  color: var(--color-text-primary);
+}
+
+.entity-detail__header .hint {
+  margin: 0;
+}
+
+.entity-detail__error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-2) var(--spacing-3);
+  padding: var(--spacing-2) var(--spacing-3);
+  border: 1px solid var(--color-error-border);
+  border-radius: var(--radius-control);
+  background: var(--color-error-surface);
+  color: var(--color-error-text);
+}
+
+.entity-detail__error p {
+  margin: 0;
+}
+
+.entity-detail__facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: var(--spacing-2) var(--spacing-4);
+  margin: 0;
+  font-size: var(--font-size-footnote);
+}
+
+.entity-detail__facts dt {
+  color: var(--color-text-secondary);
+}
+
+.entity-detail__facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.entity-detail__mono {
+  font-family: var(--font-family-mono);
+}
+
+.entity-detail__sections {
+  display: grid;
+  gap: var(--spacing-4);
+  margin-top: var(--spacing-4);
+}
+
+.entity-detail__section {
+  border-top: 1px solid var(--color-border);
+  padding-top: var(--spacing-3);
+}
+
+.entity-detail__section-title {
+  margin: 0 0 var(--spacing-2);
+  font-size: var(--font-size-subhead);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+}
