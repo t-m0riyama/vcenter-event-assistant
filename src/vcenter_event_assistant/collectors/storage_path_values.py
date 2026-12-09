@@ -17,9 +17,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -30,7 +32,7 @@ from vcenter_event_assistant.collectors.storage_paths import (
     is_runtime_path_name,
     mount_text,
 )
-from vcenter_event_assistant.services.entity_state import StateKeyRule
+from vcenter_event_assistant.services.entity_state import StateKeyRule, element_id
 
 STORAGE_PATH_KEY = "storage.path"
 STORAGE_LUN_KEY = "storage.lun"
@@ -72,6 +74,9 @@ class HostPathValues:
     duplicate_paths: int = 0
     # 名前の無いパス（要素にできないので記録しない。LUN の path_count には数える）。
     unnamed_paths: int = 0
+    # 記録しない LUN（disk でないなど）のパスの名前。light の名前と比べるときに除く（PR E2b）。
+    # プロセスの中でだけ使い、ログと収集の状態には出さない。
+    ignored_paths: frozenset[str] = frozenset()
 
 
 def _lun_element(lun: LunReading, host_moid: str) -> str | None:
@@ -85,10 +90,12 @@ def _lun_element(lun: LunReading, host_moid: str) -> str | None:
 def host_values(host_moid: str, luns: Iterable[LunReading]) -> HostPathValues:
     """full の読み取りの LUN を、``storage.lun`` と ``storage.path`` の値にする。"""
     result = HostPathValues()
+    ignored: set[str] = set()
     for lun in luns:
         element = None if lun.lun_type not in (None, "disk") else _lun_element(lun, host_moid)
         if element is None:
             result.skipped_luns += 1
+            ignored.update(path.name for path in lun.paths if path.name)
             continue
         result.luns += 1
         result.values[STORAGE_LUN_KEY, element] = {
@@ -110,7 +117,82 @@ def host_values(host_moid: str, luns: Iterable[LunReading]) -> HostPathValues:
                 "lun": element,
                 "adapter": mount_text(path.adapter),
             }
+    result.ignored_paths = frozenset(ignored - {name for key, name in result.values if key == STORAGE_PATH_KEY})
     return result
+
+
+@dataclass(slots=True)
+class LightStates:
+    """1 台のホストの light の結果（パスの名前 → 状態。PR E2b）。"""
+
+    states: dict[str, str | None] = field(default_factory=dict)
+    # 名前の無いパスと、同じ名前の 2 本目以降（最初の 1 つを残す）。
+    unnamed: int = 0
+    duplicate: int = 0
+
+
+def light_states(value: Any) -> LightStates:
+    """``HostMultipathStateInfo`` を、パスの名前と状態の組にする（状態は full と同じ ``mount_text``）。"""
+    result = LightStates()
+    for path in getattr(value, "path", None) or ():
+        name = getattr(path, "name", None)
+        if not isinstance(name, str) or not name:
+            result.unnamed += 1
+            continue
+        if name in result.states:
+            result.duplicate += 1
+            continue
+        result.states[name] = mount_text(getattr(path, "pathState", None))
+    return result
+
+
+@dataclass(slots=True)
+class LightPlan:
+    """light と保存済みの ``storage.path`` の比べ（ホストの moid の集合と、食い違いの要約だけ）。"""
+
+    # 名前が一致し、どれかのパスの状態が変わったホスト。
+    changed: set[str] = field(default_factory=set)
+    # 名前の集合が食い違うホストと、食い違いの要約（light だけ・保存だけの要素の集合のハッシュ）。
+    mismatched: dict[str, str] = field(default_factory=dict)
+    # 食い違いが、前の full のあとと同じで、full を要求しないホスト。
+    suppressed: set[str] = field(default_factory=set)
+
+    @property
+    def requested(self) -> set[str]:
+        """full を要求するホスト。"""
+        return self.changed | (set(self.mismatched) - self.suppressed)
+
+
+def plan_light(
+    light: Mapping[str, LightStates],
+    stored: Mapping[str, Mapping[str, str]],
+    *,
+    ignored: Mapping[str, frozenset[str]],
+    after_full: Mapping[str, str],
+) -> LightPlan:
+    """light の結果を、保存済みの要素と ``value_hash``（``stored``: moid → 要素 → ハッシュ）と比べる。
+
+    - 要素は ``element_id`` で比べる（512 文字を超える名前はハッシュになっているため）。
+    - ``ignored``（full が記録しない LUN のパスの名前）は light の側から除く。
+    - 名前の集合が食い違えば full を要求する。ただし、前の full のあとの食い違い（``after_full``）と
+      同じなら要求しない（full の間隔で読み直す）。数は持たないので、続いても値は増えない。
+    """
+    rule = STORAGE_PATH_RULES[STORAGE_PATH_KEY]
+    plan = LightPlan()
+    for moid, result in light.items():
+        skip = ignored.get(moid, frozenset())
+        seen = {element_id(name): state for name, state in result.states.items() if name not in skip}
+        saved = stored.get(moid, {})
+        light_only, saved_only = seen.keys() - saved.keys(), saved.keys() - seen.keys()
+        if light_only or saved_only:
+            text = json.dumps([sorted(light_only), sorted(saved_only)], ensure_ascii=False)
+            digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            plan.mismatched[moid] = digest
+            if after_full.get(moid) == digest:
+                plan.suppressed.add(moid)
+        if any(rule.digest({"state": seen[e]}) != saved[e] for e in seen.keys() & saved.keys()):
+            plan.changed.add(moid)
+    return plan
 
 
 def path_name_shape(name: Any) -> str:
