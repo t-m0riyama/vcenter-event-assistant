@@ -893,20 +893,21 @@ async def test_rereview_seed261_manually_resolved_detections_are_not_sent_again_
 async def test_rereview_borrowed_range_is_the_record_not_fired_at(settings) -> None:
     """別の鍵から借りる範囲は記録の時刻だけ（@cluster の fired_at はほかのホストを含めた最大なので広げない）。
 
-    host-101 の記録（9 分前）より新しい 5 分前の検知が、クールダウンの後にデバイスの鍵へ移る。fired_at（host-100
-    の延長の 2 分前）まで広げると済んだことになり、ホストごとの通知が送る host-101 を送らない。
+    host-100 の延長（6 分前。開始の差が 5 分以内なのでクラスタのまとまりに入る）を吸収して、@cluster の fired_at は
+    6 分前になる。host-101 の記録は 9 分前のまま。クールダウンの後、host-101 の 7 分前の検知がデバイスの鍵へ移る。
+    fired_at まで広げると済んだことになり、ホストごとの通知が送る host-101 を送らない。
     """
     world, host_rule = await _compare(settings)
     await world.pdl("host-100", 10)
     await world.pdl("host-101", 9)
     await world.evaluate()
     assert await _counts(world, host_rule) == (2, 1)
-    await world.pdl("host-100", 2)
+    await world.pdl("host-100", 6)
     await world.evaluate()
     assert await _counts(world, host_rule) == (2, 1)
     await world.cooldown_passes()
-    await world.pdl("host-100", 3, device=_SHARED)
-    await world.pdl("host-101", 5, device=_SHARED)
+    await world.pdl("host-100", 6.5, device=_SHARED)
+    await world.pdl("host-101", 7, device=_SHARED)
     await world.evaluate()
     assert await _counts(world, host_rule) == (3, 2)
     assert (await world.sends())[-1][0] == f"@device/{_SHARED}:pdl"
