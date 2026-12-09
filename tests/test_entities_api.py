@@ -7,14 +7,18 @@
 from datetime import datetime, timedelta
 from uuid import uuid4
 
+from sqlalchemy import event as sql_event
+
 from vcenter_event_assistant.auth.timeutil import utcnow
 from vcenter_event_assistant.collectors.inventory import InventoryObjectData
+from vcenter_event_assistant.db import session_scope
 from vcenter_event_assistant.db.models import EventEntity, EventRecord
 
 from test_inventory_api import (  # noqa: F401  (fixture の再利用)
     OBJECTS,
     RELATIONS,
     add_center,
+    impact,
     inventory_client,
     inventory_session,
     inventory_settings,
@@ -35,6 +39,7 @@ async def add_event(
     *,
     key: int,
     primary: tuple[str, str, str] | None = None,
+    primary_role: str = "vm",
     related: list[tuple[str, str, str, str]] = (),  # type: ignore[assignment]
 ):
     """主な対象 (moid, 種類, 名前) と、関連する対象 (moid, 種類, 名前, 役割) を持つイベントを足す。"""
@@ -44,7 +49,7 @@ async def add_event(
         entities.append(
             EventEntity(
                 vcenter_id=vc, entity_moid=moid, entity_type=entity_type, entity_name=name,
-                role="vm", position=0, is_primary=True,
+                role=primary_role, position=0, is_primary=True,
             )
         )
     for position, (moid, entity_type, name, role) in enumerate(related, start=1):
@@ -159,14 +164,27 @@ async def test_summary_last_seen_name(inventory_client, inventory_session):
     vc = await add_center(session)
     now = utcnow().replace(microsecond=0)
     await observe(session, vc, now - timedelta(minutes=5), OBJECTS, RELATIONS)
-    # 関連する対象（クラスタ）としてだけ出る名前。新しい方を返す
+    # 関連する対象（所属以外の役割）としてだけ出る名前。新しい方を返す
     await add_event(
         session, vc, now - timedelta(hours=3), key=1, primary=("vm-old", "VirtualMachine", "guest-a"),
-        related=[("domain-c99", "ClusterComputeResource", "old-cluster-name", "computeResource")],
+        related=[("network-9", "Network", "old-net-name", "net")],
     )
     await add_event(
         session, vc, now - timedelta(hours=2), key=2, primary=("vm-old", "VirtualMachine", "guest-b"),
-        related=[("domain-c99", "ClusterComputeResource", "renamed-cluster", "computeResource")],
+        related=[("network-9", "Network", "renamed-net", "net")],
+    )
+    # クラスタ自身のイベント（主な対象の役割は computeResource）
+    await add_event(
+        session, vc, now - timedelta(hours=4), key=5,
+        primary=("domain-c99", "ClusterComputeResource", "renamed-cluster"), primary_role="computeResource",
+    )
+    # 所属の役割の行は、名前と種類の補いに使わない（ほぼ全イベントに付くため）。新しくても無視する
+    await add_event(
+        session, vc, now - timedelta(minutes=30), key=6, primary=("vm-old", "VirtualMachine", "guest-b"),
+        related=[
+            ("domain-c99", "ClusterComputeResource", "membership-name", "computeResource"),
+            ("domain-c98", "ClusterComputeResource", "membership-only", "computeResource"),
+        ],
     )
     # 子の表の行が無い古いイベントは、主な対象の名前で補う
     session.add(
@@ -186,6 +204,14 @@ async def test_summary_last_seen_name(inventory_client, inventory_session):
         "removed_at": None,
     }
     assert cluster["last_seen_name"] == "renamed-cluster"
+
+    network = (await summary(inventory_client, vc, "network-9")).json()
+    assert network["target"]["entity_type"] == "Network"
+    assert network["last_seen_name"] == "renamed-net"
+
+    membership_only = (await summary(inventory_client, vc, "domain-c98")).json()
+    assert membership_only["target"]["entity_type"] is None
+    assert membership_only["last_seen_name"] is None
 
     vm = (await summary(inventory_client, vc, "vm-old")).json()
     assert vm["last_seen_name"] == "guest-b"
@@ -217,8 +243,70 @@ async def test_summary_ignores_other_vcenter_names(inventory_client, inventory_s
     assert body["target"]["entity_type"] is None
 
 
+async def test_summary_reads_event_entities_once(inventory_client, inventory_session):
+    """構成の記録に無い対象は、種類と名前を 1 回の問い合わせでイベントから補う（子の表は 1 回だけ読む）。"""
+    session = inventory_session
+    vc = await add_center(session)
+    empty = await add_center(session, "empty")
+    now = utcnow().replace(microsecond=0)
+    await observe(session, vc, now - timedelta(minutes=5), OBJECTS, RELATIONS)
+    await add_event(session, vc, now - timedelta(hours=1), key=1, primary=("vm-gone", "VirtualMachine", "gone"))
+    await add_event(session, empty, now - timedelta(hours=1), key=2, primary=("h1", "HostSystem", "esx-1"))
+
+    statements: list[str] = []
+
+    def track(conn, cursor, statement, parameters, context, executemany):
+        if "event_entities" in statement:
+            statements.append(statement)
+
+    engine = session.bind.sync_engine
+    sql_event.listen(engine, "before_cursor_execute", track)
+    try:
+        for center, moid, status in ((vc, "vm-gone", "unknown_target"), (empty, "h1", "not_recorded")):
+            statements.clear()
+            body = (await summary(inventory_client, center, moid)).json()
+            assert body["status"] == status
+            assert body["last_seen_name"] is not None
+            assert len(statements) == 1, statements
+    finally:
+        sql_event.remove(engine, "before_cursor_execute", track)
+
+
+async def test_impact_keeps_event_type_fallback(inventory_client, inventory_session):
+    """影響範囲の状態と種類の補いは、問い合わせをまとめる前と同じ（子の表・主な対象の列のどちらでも補う）。"""
+    session = inventory_session
+    vc = await add_center(session)
+    now = utcnow().replace(microsecond=0)
+    await observe(session, vc, now - timedelta(minutes=5), OBJECTS, RELATIONS)
+    await add_event(session, vc, now - timedelta(hours=1), key=1, primary=("vm-gone", "VirtualMachine", "gone"))
+    session.add(
+        EventRecord(
+            vcenter_id=vc, occurred_at=now - timedelta(hours=1), event_type="FolderEvent", vmware_key=2,
+            entity_moid="group-legacy", entity_type="Folder", entity_name="Legacy",
+        )
+    )
+    await session.flush()
+
+    gone = (await impact(inventory_client, vc, "vm-gone")).json()
+    assert gone["status"] == "unknown_target"
+    assert gone["target"] == {"moid": "vm-gone", "entity_type": "VirtualMachine", "name": "vm-gone"}
+    assert gone["groups"] == []
+    legacy = (await impact(inventory_client, vc, "group-legacy")).json()
+    assert legacy["status"] == "unsupported_type"
+    assert legacy["target"]["entity_type"] == "Folder"
+    host = (await impact(inventory_client, vc, "h1")).json()
+    assert host["status"] == "ok"
+    assert host["target"]["name"] == "esx-1"
+
+
 async def test_summary_requires_login_and_allows_viewer(viewer_client, anon_client):
     params = {"vcenter_id": str(uuid4()), "entity_moid": "host-10"}
     assert (await anon_client.get(SUMMARY, params=params)).status_code == 401
     # viewer は読める（存在しない vCenter なので 404）
     assert (await viewer_client.get(SUMMARY, params=params)).status_code == 404
+    # データのある vCenter では 200 で中身を返す
+    async with session_scope() as session:
+        vc = await add_center(session, "viewer-vc")
+    response = await viewer_client.get(SUMMARY, params={"vcenter_id": str(vc), "entity_moid": "host-10"})
+    assert response.status_code == 200, response.text
+    assert response.json()["vcenter"] == {"id": str(vc), "name": "viewer-vc"}

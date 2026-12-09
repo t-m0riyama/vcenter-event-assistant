@@ -132,14 +132,25 @@ describe('App の対象の詳細', () => {
     fireEvent.click(await screen.findByRole('button', { name: '戻る' }))
     await waitFor(() => expect(window.location.hash).toBe('#/events'))
     await waitFor(() => expect(within(tabNav()).getByRole('button', { name: 'イベント' })).toHaveAttribute('aria-current', 'page'))
+    // 押したボタンは隠れた詳細画面に残るので、フォーカスを移った先へ移す。イベントの画面には h2 が無いので、タブのボタンへ
+    await waitFor(() => expect(within(tabNav()).getByRole('button', { name: 'イベント' })).toHaveFocus())
   })
 
   it('URL を直接開いたときの「戻る」は概要へ移る', async () => {
     setHash(ENTITY_HASH)
     render(<App />)
     await entityHeading()
-    fireEvent.click(screen.getByRole('button', { name: '戻る' }))
+    const back = screen.getByRole('button', { name: '戻る' })
+    back.focus()
+    fireEvent.click(back)
     await waitFor(() => expect(window.location.hash).toBe('#/summary'))
+    // 移った先のパネル（概要）の見出しへフォーカスを移す
+    await waitFor(() => {
+      const focused = document.activeElement
+      expect(focused?.tagName).toBe('H2')
+      expect(focused?.closest('[hidden]')).toBeNull()
+      expect(focused?.closest('[data-main-tab-panel="summary"]')).not.toBeNull()
+    })
   })
 
   it('ほかのタブのパネルは、詳細画面の表示中に URL を書き換えない', async () => {
@@ -154,6 +165,7 @@ describe('App の対象の詳細', () => {
     await waitFor(() => expect(window.location.hash).toMatch(/^#\/timeline\?/), { timeout: 10_000 })
     navigate(`${ENTITY_HASH}?range=6h`)
     await entityHeading()
+    // 「書き換えられないこと」を確かめるので、待つ合図が無い。ほかのパネルの effect が走りきるだけの時間を置く
     await new Promise((resolve) => setTimeout(resolve, 200))
     expect(window.location.hash).toBe(`${ENTITY_HASH}?range=6h`)
   })

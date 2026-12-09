@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 
-import type { MainTabId } from '../components/main-tab-icons'
+import type { MainTabId, TabRowId } from '../components/main-tab-icons'
 import type { SettingsSubTabId } from '../components/settings-subtab-icons'
 import { buildAppHash, parseAppHash, replaceAppHash } from '../routing/appHashRouting'
 
@@ -14,7 +14,8 @@ export function useAppTabHashSync() {
   )
 
   useEffect(() => {
-    if (!window.location.hash) {
+    // 空のハッシュは詳細画面にならない（parseAppHash は概要を返す）
+    if (!window.location.hash && tab !== 'entity') {
       replaceAppHash(tab, settingsSubTab)
     }
     // 初回のみ空ハッシュを正規化する
@@ -31,8 +32,8 @@ export function useAppTabHashSync() {
     return () => window.removeEventListener('hashchange', syncFromHash)
   }, [])
 
-  const setTab = useCallback((next: MainTabId) => {
-    if (parseAppHash(window.location.hash).tab === 'entity' && next !== 'entity') {
+  const setTab = useCallback((next: TabRowId) => {
+    if (parseAppHash(window.location.hash).tab === 'entity') {
       // 対象の詳細からタブへ移るときは履歴に積む（ブラウザの戻るで詳細画面に帰れるように。Issue #553 の計画書 2.3）
       window.location.hash = buildAppHash(next, settingsSubTab)
     } else {

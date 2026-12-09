@@ -2,7 +2,6 @@
 
 from uuid import UUID
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.api.schemas.entities import (
@@ -11,43 +10,8 @@ from vcenter_event_assistant.api.schemas.entities import (
     EntitySummaryVCenter,
 )
 from vcenter_event_assistant.auth.timeutil import as_utc
-from vcenter_event_assistant.db.models import EventEntity, EventRecord
 from vcenter_event_assistant.services.inventory_impact import resolve_inventory_target
 from vcenter_event_assistant.settings import Settings
-
-
-async def _last_seen_name(session: AsyncSession, vcenter_id: UUID, moid: str) -> str | None:
-    """最新のイベントでの対象の名前。
-
-    子の表を先に引く（クラスタやネットワークは関連する対象として出ることが多く、子の表には主な対象の行も
-    入る）。子の表の行が無い古いイベントに備えて、無ければ主な対象の列で補う。どちらも
-    ``(vcenter_id, entity_moid)`` の索引で引く。
-    """
-    name = await session.scalar(
-        select(EventEntity.entity_name)
-        .join(EventRecord, EventRecord.id == EventEntity.event_id)
-        .where(
-            EventEntity.vcenter_id == vcenter_id,
-            EventEntity.entity_moid == moid,
-            EventEntity.entity_name.is_not(None),
-            EventEntity.entity_name != "",
-        )
-        .order_by(EventRecord.occurred_at.desc(), EventEntity.id.desc())
-        .limit(1)
-    )
-    if name is not None:
-        return name
-    return await session.scalar(
-        select(EventRecord.entity_name)
-        .where(
-            EventRecord.vcenter_id == vcenter_id,
-            EventRecord.entity_moid == moid,
-            EventRecord.entity_name.is_not(None),
-            EventRecord.entity_name != "",
-        )
-        .order_by(EventRecord.occurred_at.desc(), EventRecord.id.desc())
-        .limit(1)
-    )
 
 
 async def get_entity_summary(
@@ -76,7 +40,6 @@ async def get_entity_summary(
         status=resolved.status,
         last_success_at=resolved.last_success_at,
         recorded_since=resolved.recorded_since,
-        last_seen_name=(
-            None if obj is not None else await _last_seen_name(session, vcenter_id, moid)
-        ),
+        # 種類と同じ問い合わせで補った名前（resolve_inventory_target。所属の役割の行は使わない）
+        last_seen_name=resolved.event_name,
     )

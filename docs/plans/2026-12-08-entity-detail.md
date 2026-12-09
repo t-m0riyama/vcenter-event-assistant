@@ -1,6 +1,6 @@
 # 対象（ホスト・VM・データストア・クラスタ・ネットワーク）の詳細画面
 
-最終更新: 2026-12-09（計画の改訂 3。9.1 の決定のうち推す案と違う 2 つ（5 と 13）を本文に反映し、PR B の着手に合わせて今のコード（origin/main 41b10412）で前提を確かめ直した。PR A は PR #587 でマージ済み。PR B の実装で分かったことを 10 章の PR B に書いた）
+最終更新: 2026-12-09（計画の改訂 3。9.1 の決定のうち推す案と違う 2 つ（5 と 13）を本文に反映し、PR B の着手に合わせて今のコード（origin/main 41b10412）で前提を確かめ直した。PR A は PR #587 でマージ済み。PR B の実装で分かったことを 10 章の PR B に書いた。PR B のレビューを受けて 1.8・3 章・4.0・4.1・9 章の 22 を直した）
 
 [障害調査の UX 改善レポート](../reports/ux-troubleshooting/report.md) の未実装の提案 UXP-02（[Issue #553](https://github.com/t-m0riyama/vcenter-event-assistant/issues/553)）の計画である。追跡は [Issue #558](https://github.com/t-m0riyama/vcenter-event-assistant/issues/558)、進める順は [UX 改善と機能追加の進め方](2026-12-08-ux-and-feature-roadmap.md)（PR #581。以下「ロードマップ」）にある。
 
@@ -144,7 +144,7 @@
 
 ### 1.8 画面の切り替えと URL
 
-- メインタブの id は `routing/appHashRouting.ts:4-15` の `MAIN_TAB_IDS` で、型は `components/main-tab-icons.tsx:8` の `MainTabId` である。`parseAppHash`（`appHashRouting.ts:50-72`）は、先頭の区分がタブの id でなければ概要にする。今の `#/entity/...` は概要になる。
+- メインタブの id は `routing/appHashRouting.ts:4-15` の `MAIN_TAB_IDS` で、型は `components/main-tab-icons.tsx:8` の `MainTabId` である。`parseAppHash`（`appHashRouting.ts:50-72`）は、先頭の区分がタブの id でなければ概要にする。改訂前の時点（93d86f70）では、`#/entity/...` は概要になっていた（PR B で詳細画面のタブにした）。
 - タブとハッシュの同期は `hooks/useAppTabHashSync.ts` が行う。タブを押すと `setTab` が `replaceAppHash` を呼び、履歴を置き換える（`useAppTabHashSync.ts:34-37`、`appHashRouting.ts:83-90`）。`replaceState` では `hashchange` が出ない。
 - 一度開いたタブのパネルは、マウントしたまま `hidden` で隠す（`App.tsx:505-514`）。各パネルには `active={tab === t.id}` を渡す。
 - **非表示のタブが URL を奪わない仕組み:** URL を書き戻すパネルは、`parseAppHash(location.hash).tab` が自分のタブのときだけ書く（`panels/incidents/IncidentsPanel.tsx:67,80,84`、`hooks/useTimelineViewController.ts:507,539-543`、`routing/timelineHash.ts:113`）。イベントとログの相関リンクは、パスがちょうど `#/events`・`#/logs` のときだけ読む（`routing/correlationRange.ts:3-5`）。
@@ -159,7 +159,7 @@
   - `entity_moid` には UUID の形の `vcenter_id` が要る（`timelineHash.ts:125-135`）。
 - 文書のタイトル（`document.title`）をタブごとに変える処理は無い。
 - **改訂 3 で確かめた（41b10412）:**
-  - `MAIN_TAB_IDS` は `appHashRouting.ts:4-15`、`parseAppHash` は 50-72 行、`replaceAppHash` は 83-90 行で、形は変わっていない。`#/entity/...` は今も概要になる。
+  - `MAIN_TAB_IDS` は `appHashRouting.ts:4-15`、`parseAppHash` は 50-72 行、`replaceAppHash` は 83-90 行で、形は変わっていない。`#/entity/...` は改訂 3 の時点（PR B の前）でも概要になっていた。
   - `App.tsx` は、`visibleMainTabs`（322 行）を、タブの並び（`MainTabNavigation` の `items`、449-456 行）とパネルの描画（505-515 行）の両方に使っている。`entity` は、並びに渡す配列からだけ外し、描画からは外さない。
   - URL のハッシュを書く処理は、次の 6 つである（`location.hash =`・`replaceState`・`pushState` を探した）。どれも自分のタブ（パス）のときだけ書くか、利用者の操作で積む。詳細画面の URL を奪うものは無い。
     - `App.tsx:182`（保存結果をタイムラインで開く操作。利用者の操作で積む）
@@ -249,6 +249,7 @@
 - `range` を省いた URL は 24h で開き、URL には書き足さない。知らない `range`（`7d` など）は 24h で開き、画面に「期間の指定（7d）は使えないため、直近 24 時間で表示しています」と書く（タイムラインの「理由つきで既定に戻す」と同じ考え方。`timelineHash.ts:74`）。
 - タイムラインからの入口（7 章）は、タイムラインの期間がプリセット（rolling）なら同じ `range` を渡し、固定の期間なら `range` を付けない（詳細画面の既定の 24h で開く）。
 - vCenter の ID を含める理由: moid は vCenter をまたぐと重なる（`InventoryObject` の一意の制約）。アラートの鍵も、vCenter を含む形を使う（1.3）。
+- 末尾の `/`（`#/entity/<vc>/host-10/`。手で書いた URL）は moid に入れない。途中のエンコードしていない `/` は moid の一部のままにする（作る側は moid の `/` を `%2F` にするので、作った URL の往復は変わらない）。`entityHash.test.ts` で固定している。
 - 名前は URL に入れない。名前は同期で変わる（1.1）。名前は応答から表示する。古い名前のときに共有した URL も、moid で同じ対象を開く。
 - 種類は moid の接頭辞に頼らず、`InventoryObject.entity_type` から決める。無いときは子の表の最新の種別で補う（1.1 の方法）。
 - **URL が読めないとき:** vCenter の ID が UUID の形でない、moid が空、moid が 256 文字を超える、のいずれかなら、概要に戻さず、詳細画面に「この URL では対象を開けません」と理由を出す。共有した URL が黙って別の画面になると、Issue #553 の受け入れ条件 2（URL で同じ対象を開ける）を満たしているかが利用者に分からないためである。存在しない vCenter のときは 5.4 のとおりにする。
@@ -277,12 +278,17 @@
 - **出さない区画: 主なメトリクスと現在の状態。** 区画ごと出さず、要求も送らない。代わりに、見出しの下に 1 行「クラスタとネットワークには、メトリクスと現在の状態の記録がありません（収集していない種類のため）」と書く。
   - 理由: この 2 つは、クラスタとネットワークでは指標もキーも定義が無く（1.6、1.11）、どの期間を選んでも値が無い。区画を出して「ありません」と書くと、VM のメトリクスの「この期間は記録がありません」（記録の条件による一時的な空。6.4）と見分けにくく、利用者が収集の不具合と読み違える。種類として無いことは、区画の空ではなく、見出しの 1 行で 1 度だけ伝える。
   - プラグインがクラスタの指標を定義した場合（1.6）は、PR E の指標の選び方（`metrics/catalog` の `entity_type`）で拾えるが、初版の既定の指標には入れない。
-- **入口を出す条件:** 7 章のとおり。種類の名前が 1.1 の 7 つのどれかで、vCenter と moid がそろうときにリンクにする。
+- **入口を出す条件:** 7 章のとおりで、入口によって違う。タイムラインの入口（PR B）は種類を確かめない（影響範囲の応答を読むまで種類を知らないため。範囲外の種類は詳細画面が 5.4 の文で伝える）。イベント一覧と概要の入口（PR H）は、種類の名前が 1.1 の 7 つのどれかで、vCenter と moid がそろうときだけリンクにする。
 
 ### 4.1 区画の仕組み
 
 - 区画は「見出し」「出す種類」「表示の部品」の組として、1 つの一覧（`panels/entity/entitySections.tsx`）で定義する。区画の追加は、一覧に 1 行を足すことで済ませる。読み込みは各区画の部品が持つ（区画ごとに失敗を分けるため）。
-- 「出す種類」は、種類の区分（`vm`・`host`・`datastore`・`cluster`・`network`。1.1 の 7 つの名前から決める）を受け取る関数 `appliesTo(kind)` で書く。種類が分からないとき（summary の `target.entity_type` が null。`unknown_target` でイベントも無い、または `not_recorded`）は、`kind = null` を渡す。null で出す区画は、moid だけで引ける履歴の区画（アラーム・アラート、イベント、過去のインシデント）にする。種類で決まる区画（メトリクス、関係、現在の状態）は出さない。
+- 「出す種類」は、関数 `appliesTo({ kind, inInventory })` で書く（PR B のレビューで決めた。2026-12-09）。
+  - `kind` は種類の区分（`vm`・`host`・`datastore`・`cluster`・`network`。1.1 の 7 つの名前から決める）。構成の記録に無い対象（`unknown_target`・`not_recorded`）では、イベントから補った種類（5.3）を渡す。補えなければ null。
+  - `inInventory` は、構成の記録にある対象か（summary の状態が `ok`・`stale`・`absent_at_time` のとき真）。`unknown_target`・`not_recorded` では偽。
+  - moid だけで引ける履歴の区画（アラーム・アラート、イベント、過去のインシデント）は `historySection` で、いつも出す。
+  - 構成の記録で決まる区画（メトリクス、関係、現在の状態）は `inventorySection(...kinds)` で、`inInventory` が真で、種類が挙げたもののときだけ出す。`not_recorded`・`unknown_target` では、見出しには補った種類（例「ホスト」）を出すが、これらの区画は出さない。メトリクスと現在の状態は利用者の決定で、関係は影響範囲の API が構成の記録に無い対象で空を返す（1.1）ので同じ扱いにする。
+  - 構成の差分（PR D）は、構成の記録（`InventoryObject`）とは別の収集なので、種類だけで決める（`inInventory` を見ない）。
 - 区画の部品には、vCenter の ID、moid、種類の区分、期間（`from`・`to` と `range`）、`active`、summary の応答を渡す。
 - 見出しが「ほかの区画を読まない」と決めた場合（5.4 の 404 と `unsupported_type`）は、一覧を描かない。
 - 区画が失敗しても、ほかの区画は表示を続ける（アラームの収集が無効でも、イベントは出す）。
@@ -355,6 +361,7 @@
 - クラスタとネットワーク（決定 5）は、ふつうイベントの主な対象ではなく、子の表の関連する対象（役割 `computeResource`・`net` など）として出る。`EventRecord` の主な対象だけでは名前が見つからない。
 - 子の表には主な対象の行も入る（`is_primary`）ので、子の表を引けば主な対象の名前も拾える。種類の補い（`_latest_event_type`）と同じ表・同じ索引（`ix_event_entities_vcenter_id_entity_moid`）で引ける。
 - 子の表の行が無い古いイベント（古いプラグイン）に備えて、子の表に無ければ `EventRecord` の主な対象の名前で補う（索引 `ix_events_vcenter_id_entity_moid`）。
+- **種類と名前は 1 回の問い合わせで取る（PR B のレビューで直した。2026-12-09）。** 子の表と主な対象の列を UNION ALL にし、種類のある行のうち新しい 1 行の種類と名前を取る（`inventory_impact.py` の `_latest_event_identity`）。`resolve_inventory_target` が名前も返し、summary はそれを `last_seen_name` にする。子の表は所属の役割（`MEMBERSHIP_ENTITY_ROLES` = `computeResource`・`datacenter`）を除き、部分索引 `ix_event_entities_related_moid` と同じ条件で引く。所属の行はホストと VM のほぼ全イベントに付くので、クラスタの moid で含めると保持期間の全イベントを読んで並べることになるためである。クラスタ自身のイベント（主な対象の役割が `computeResource`）は、主な対象の列で引ける。そのため、所属としてだけ出るクラスタ（自身のイベントが無い）は、種類も名前も補えない（null）。影響範囲の種類の補いも同じ関数を使うので、主な対象の列だけにある古いイベントでも種類を補うようになった。
 - インシデントの写し（`IncidentEvent`）は引かない。`(vcenter_id, entity_moid)` の索引が無く（1.7。PR F で足す）、保持期間を過ぎたイベントの名前は、写しにしか残らない場合に限られるためである。必要なら PR F で、索引を足した後に補いに加える。
 
 対象の解決は、`services/inventory_impact.py` の判定（vCenter の確認、`recorded_since`、対象の行、種類の補い、`_as_of_status`）を関数 `resolve_inventory_target` に切り出し、影響範囲と summary の両方から使う。関係の区分（`_read_group`）は読まない。件数は返さない（4.1）。
@@ -553,7 +560,7 @@
 | 19 | 画面写真 | デモのシードで撮り、実環境の名前を PR に載せない、ほかの方法 | デモのシード（1.10 の既存の運用。規則として書かれた文書は見つけていない） |
 | 20 | イベントの名前の補い | (a) 補わない（moid だけ）、(b) タイムラインと同じく名前で補い、タイムラインにも名前を渡す | (a)（6.2）。名前で補うと、同名の別の対象のイベントを拾うことがある |
 | 21 | `useAlarmRequest` を使う既存の画面（概要の 2 つ、タイムラインの 3 つ）の自動更新の動き | (a) すべて変える（取り直しで消えない、失敗で前の結果を残す、ページが隠れたら止まる）、(b) オプションにして詳細画面だけで使う | (a)（6.1.1）。今の動きは frontend.md の「一覧の状態」の規則に反している |
-| 22 | ホスト・クラスタに割り当てたライセンスを、その対象の詳細画面に出すか（改訂 3 で足した。未決定） | (a) 出さない。期限は概要の「対処が必要なもの」で見る、(b) PR G で `ServiceInstance` の `vcenter.license` を `key=vcenter.license` で読み、要素の名前がこの moid の行だけを出す | (a)。(b) は vCenter の全割り当て（数百件になりうる）を読んでから 1 行を選ぶので、要素で引く API を足すか、要求の重さを測ってから決める（6.7） |
+| 22 | ホスト・クラスタに割り当てたライセンスを、その対象の詳細画面に出すか（改訂 3 で足した。未決定） | (a) 出さない。期限は概要の「対処が必要なもの」で見る、(b) PR G で `ServiceInstance` の `vcenter.license` を `key=vcenter.license` で読み、要素の名前がこの moid の行だけを出す | (b) のうちホストだけ（9.1 の 22。2026-12-09 に改めた。改訂 3 の時点の推す案は (a)） |
 
 ### 9.1 決まったこと（2026-12-08、利用者の決定）
 
@@ -582,6 +589,7 @@
 | 19 画面写真 | デモのシードで撮る |
 | 20 イベントの名前の補い | (a) 補わない（moid だけ） |
 | 21 `useAlarmRequest` の既存の画面 | (a) すべて変える |
+| 22 割り当てたライセンス | **未決。PR G の着手のときに利用者に確かめる。** 推す案: PR G で、ホストの詳細画面の「現在の状態」に、そのホストに割り当てられたライセンスの期限を出す（`vcenter.license` の要素のうち、要素の名前がそのホストの moid のもの）。ライセンスの名前は出すが、キーは保存していないので出さない。vCenter の証明書は対象外。クラスタの割り当ては出さない（クラスタは現在の状態の区画を出さない。4.0）。要素で引く API を足すか、要求の重さを測ってから決める（6.7） |
 
 ## 10. PR の分け方
 

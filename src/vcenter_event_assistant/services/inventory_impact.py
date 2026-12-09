@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import Select, case, false, func, literal, or_, select, union_all
+from sqlalchemy import Select, case, false, func, literal, or_, select, text, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.api.schemas.inventory import (
@@ -26,6 +26,7 @@ from vcenter_event_assistant.db.models import (
     InventoryRelation,
     InventorySyncRun,
     InventorySyncState,
+    RELATED_ENTITY_ROLE_PREDICATE,
     VCenter,
 )
 from vcenter_event_assistant.settings import Settings
@@ -92,20 +93,52 @@ def _as_of_status(
     return "ok"
 
 
-async def _latest_event_type(
+async def _latest_event_identity(
     session: AsyncSession, vcenter_id: UUID, moid: str
-) -> str | None:
-    return await session.scalar(
-        select(EventEntity.entity_type)
+) -> tuple[str | None, str | None]:
+    """構成の記録に無い対象の種類と名前を、最新のイベントから 1 回の問い合わせで補う。
+
+    子の表（関連する対象）と、主な対象の列（子の表の行が無い古いイベント）を UNION ALL にし、新しい順の 1 行を取る。
+    子の表は所属の役割（``MEMBERSHIP_ENTITY_ROLES``）を除き、部分索引 ``ix_event_entities_related_moid`` と同じ
+    条件の文字列で引く。所属の行はホストと VM のほぼ全イベントに付くので、クラスタの moid で含めると
+    保持期間の全イベントを読んで並べることになる。クラスタ自身のイベントは、主な対象の列で引ける。
+    種類の無い行は使わない（名前は同じ行のもの。無ければ None）。
+    """
+    related = (
+        select(
+            EventRecord.occurred_at.label("occurred_at"),
+            EventEntity.entity_type.label("entity_type"),
+            EventEntity.entity_name.label("entity_name"),
+        )
         .join(EventRecord, EventRecord.id == EventEntity.event_id)
         .where(
             EventEntity.vcenter_id == vcenter_id,
             EventEntity.entity_moid == moid,
+            text(RELATED_ENTITY_ROLE_PREDICATE),
             EventEntity.entity_type.is_not(None),
         )
-        .order_by(EventRecord.occurred_at.desc(), EventEntity.id.desc())
-        .limit(1)
     )
+    primary = select(
+        EventRecord.occurred_at.label("occurred_at"),
+        EventRecord.entity_type.label("entity_type"),
+        EventRecord.entity_name.label("entity_name"),
+    ).where(
+        EventRecord.vcenter_id == vcenter_id,
+        EventRecord.entity_moid == moid,
+        EventRecord.entity_type.is_not(None),
+    )
+    rows = union_all(related, primary).subquery()
+    row = (
+        await session.execute(
+            select(rows.c.entity_type, rows.c.entity_name)
+            .order_by(rows.c.occurred_at.desc())
+            .limit(1)
+        )
+    ).one_or_none()
+    if row is None:
+        return None, None
+    entity_type, name = row
+    return entity_type, (name or None)
 
 
 async def _surrounding_observations(
@@ -293,6 +326,8 @@ class ResolvedTarget:
     vcenter_name: str
     obj: InventoryObject | None
     entity_type: str | None
+    # 構成の記録に無い対象（obj が None）だけ、最新のイベントでの名前を入れる。記録がある対象は None
+    event_name: str | None
     at: datetime
     status: ImpactStatus
     recorded_since: datetime | None
@@ -342,11 +377,10 @@ async def resolve_inventory_target(
             InventoryObject.vcenter_id == vcenter_id, InventoryObject.moid == moid
         )
     )
-    entity_type = (
-        obj.entity_type
-        if obj is not None
-        else await _latest_event_type(session, vcenter_id, moid)
-    )
+    if obj is not None:
+        entity_type, event_name = obj.entity_type, None
+    else:
+        entity_type, event_name = await _latest_event_identity(session, vcenter_id, moid)
     prev, next_observation = await _surrounding_observations(session, vcenter_id, at)
     status = _as_of_status(
         entity_type=entity_type,
@@ -360,6 +394,7 @@ async def resolve_inventory_target(
         vcenter_name=vcenter_name,
         obj=obj,
         entity_type=entity_type,
+        event_name=event_name,
         at=at,
         status=status,
         recorded_since=recorded_since,

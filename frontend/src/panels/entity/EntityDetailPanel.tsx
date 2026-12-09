@@ -31,6 +31,14 @@ const STATUS_LABELS: Record<EntitySummaryResponse['status'], string> = {
   not_recorded: '未収集',
 }
 
+/** 構成の記録にある対象の状態。ほかの状態（not_recorded・unknown_target）では、構成の記録で決まる区画を出さない。 */
+const IN_INVENTORY_STATUSES: ReadonlySet<EntitySummaryResponse['status']> = new Set(['ok', 'stale', 'absent_at_time'])
+
+/** 登録されていない vCenter の 404（`api/routes/entities.py`）。経路が無い古いサーバーの 404 と見分ける。 */
+function isUnknownVCenter(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404 && error.detail === 'vCenter not found'
+}
+
 const NO_METRICS_NOTE = 'クラスタとネットワークには、メトリクスと現在の状態の記録がありません（収集していない種類のため）。'
 
 function readHash(): ParsedEntityHash {
@@ -139,7 +147,7 @@ export function EntityDetailPanel({ active, onBack, sections = ENTITY_SECTIONS }
           try {
             return { kind: 'ok', data: await getEntitySummary({ vcenter_id: target.vcenterId, entity_moid: target.moid }, signal) }
           } catch (e) {
-            if (e instanceof ApiError && e.status === 404) return { kind: 'not_found' }
+            if (isUnknownVCenter(e)) return { kind: 'not_found' }
             throw e
           }
         },
@@ -170,11 +178,14 @@ export function EntityDetailPanel({ active, onBack, sections = ENTITY_SECTIONS }
   const title = data && name !== null ? `対象の詳細: ${name}（${typeLabel(data.target.entity_type)}）` : '対象の詳細'
   const kind = data ? entityKindOf(data.target.entity_type) : null
   const showSections = parsed.ok && data !== null && data.status !== 'unsupported_type'
+  // フォーカスは読み込みの前に見出しへ移るので、名前が届いたことを控えめに知らせる
+  const announcement = data && name !== null ? `${title}を開きました。` : ''
 
   return (
     <section className="panel entity-detail">
       <div className="entity-detail__header">
         <h2 ref={headingRef} tabIndex={-1} className="entity-detail__title">{title}</h2>
+        <p className="visually-hidden" aria-live="polite">{announcement}</p>
         <div className="entity-detail__actions">
           <button type="button" className="btn btn--gray" onClick={onBack}>戻る</button>
           {parsed.ok && data && (
@@ -210,7 +221,7 @@ export function EntityDetailPanel({ active, onBack, sections = ENTITY_SECTIONS }
           <div className="entity-detail__error" role="alert">
             <p>{`見出しを読み込めませんでした: ${load.listError ?? ''}`}</p>
             <button type="button" className="btn btn--gray" onClick={() => void load.retry()} disabled={load.retrying}>
-              {load.retrying ? '再試行中…' : '再試行'}
+              {load.retrying ? '再試行中…' : '見出しを再試行'}
             </button>
           </div>
         )}
@@ -245,6 +256,7 @@ export function EntityDetailPanel({ active, onBack, sections = ENTITY_SECTIONS }
           vcenterId={parsed.vcenterId}
           moid={parsed.moid}
           kind={kind}
+          inInventory={IN_INVENTORY_STATUSES.has(data.status)}
           range={parsed.range}
           active={active}
         />

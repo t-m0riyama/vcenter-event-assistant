@@ -45,8 +45,9 @@ describe('buildAppHash', () => {
     expect(buildAppHash('settings', 'plugins')).toBe('#/settings/plugins')
   })
 
-  it('対象の詳細は URL をパネルが持つので、概要の URL を返す', () => {
-    expect(buildAppHash('entity')).toBe('#/summary')
+  it('対象の詳細の URL は作らない（パネルが持つ）', () => {
+    // 詳細画面の URL（vCenter と moid）はここでは作れない。誤って呼べないよう型で弾き、呼ばれたら例外にする
+    expect(() => buildAppHash('entity' as never)).toThrow(/entity/)
   })
 })
 

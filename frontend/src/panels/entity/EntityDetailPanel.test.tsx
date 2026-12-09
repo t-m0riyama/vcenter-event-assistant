@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { TimeZoneProvider } from '../../datetime/TimeZoneProvider'
 import { EntityDetailPanel } from './EntityDetailPanel'
-import type { EntitySection } from './entitySections'
+import { historySection, inventorySection, type EntitySection } from './entitySections'
 
 const VC = '11111111-1111-4111-8111-111111111111'
 const OTHER_VC = '22222222-2222-4222-8222-222222222222'
@@ -138,20 +138,31 @@ describe('EntityDetailPanel', () => {
 
   it('vCenter が登録されていなければ 404 の文を出し、区画を描かない', async () => {
     const section = vi.fn(() => <p>区画の中身</p>)
-    const sections: EntitySection[] = [{ id: 'events', title: '直近のイベント', appliesTo: () => true, render: section }]
+    const sections: EntitySection[] = [{ id: 'events', title: '直近のイベント', appliesTo: historySection, render: section }]
     setHash(`#/entity/${VC}/host-10`)
     renderPanel({ sections })
     await answer(0, jsonResponse({ detail: 'vCenter not found' }, 404))
     expect(screen.getByText('この vCenter は登録されていません。')).toBeInTheDocument()
     expect(screen.queryByText('区画の中身')).not.toBeInTheDocument()
     expect(section).not.toHaveBeenCalled()
-    expect(screen.queryByRole('button', { name: '再試行' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /再試行/ })).not.toBeInTheDocument()
+  })
+
+  it('vCenter 以外の 404（経路が無い古いサーバーなど）は、一般の失敗と同じく理由と再試行を出す', async () => {
+    setHash(`#/entity/${VC}/host-10`)
+    renderPanel()
+    await answer(0, jsonResponse({ detail: 'Not Found' }, 404))
+    expect(screen.queryByText('この vCenter は登録されていません。')).not.toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(/^見出しを読み込めませんでした/)
+    fireEvent.click(screen.getByRole('button', { name: '見出しを再試行' }))
+    await answer(1, jsonResponse(summary()))
+    expect(heading()).toHaveTextContent('対象の詳細: esx-01（ホスト）')
   })
 
   it('種類が範囲外なら区画を描かない。種類が分からなければ、種類で決まる区画だけ外す', async () => {
     const sections: EntitySection[] = [
-      { id: 'events', title: '直近のイベント', appliesTo: () => true, render: () => <p>イベントの中身</p> },
-      { id: 'metrics', title: '主なメトリクス', appliesTo: (kind) => kind === 'host', render: () => <p>メトリクスの中身</p> },
+      { id: 'events', title: '直近のイベント', appliesTo: historySection, render: () => <p>イベントの中身</p> },
+      { id: 'metrics', title: '主なメトリクス', appliesTo: inventorySection('host'), render: () => <p>メトリクスの中身</p> },
     ]
     setHash(`#/entity/${VC}/group-d1`)
     const view = renderPanel({ sections })
@@ -165,6 +176,32 @@ describe('EntityDetailPanel', () => {
     await answer(0, jsonResponse(summary({ status: 'unknown_target' }, { entity_type: null, moid: 'host-99', name: 'host-99' })))
     expect(screen.getByRole('region', { name: '直近のイベント' })).toHaveTextContent('イベントの中身')
     expect(screen.queryByText('メトリクスの中身')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['not_recorded', summary({ status: 'not_recorded', recorded_since: null, last_success_at: null, last_seen_name: 'esx-01' }, { name: 'host-10' })],
+    ['unknown_target', summary({ status: 'unknown_target', last_seen_name: 'esx-01' }, { name: 'host-10' })],
+  ] as const)('%s は、見出しには補った種類を出すが、構成の記録で決まる区画は出さない', async (_status, body) => {
+    const sections: EntitySection[] = [
+      { id: 'events', title: '直近のイベント', appliesTo: historySection, render: () => <p>イベントの中身</p> },
+      { id: 'metrics', title: '主なメトリクス', appliesTo: inventorySection('host'), render: () => <p>メトリクスの中身</p> },
+    ]
+    setHash(`#/entity/${VC}/host-10`)
+    renderPanel({ sections })
+    await answer(0, jsonResponse(body))
+    expect(heading()).toHaveTextContent('対象の詳細: esx-01（ホスト）')
+    expect(screen.getByRole('region', { name: '直近のイベント' })).toBeInTheDocument()
+    expect(screen.queryByText('メトリクスの中身')).not.toBeInTheDocument()
+  })
+
+  it('見出しの名前が届いたら、控えめな読み上げの領域で知らせる（フォーカスは読み込みの前に移るため）', async () => {
+    setHash(`#/entity/${VC}/host-10`)
+    const { container } = renderPanel()
+    const live = container.querySelector('.entity-detail [aria-live="polite"]')
+    expect(live).not.toBeNull()
+    expect(live).toHaveTextContent('')
+    await answer(0, jsonResponse(summary()))
+    expect(live).toHaveTextContent('対象の詳細: esx-01（ホスト）を開きました。')
   })
 
   it.each([
@@ -192,7 +229,7 @@ describe('EntityDetailPanel', () => {
     setHash(`#/entity/${VC}/host-10`)
     renderPanel()
     await answer(0, jsonResponse({ detail: 'boom' }, 500))
-    const retry = screen.getByRole('button', { name: '再試行' })
+    const retry = screen.getByRole('button', { name: '見出しを再試行' })
     fireEvent.click(retry)
     await answer(1, jsonResponse(summary()))
     expect(heading()).toHaveTextContent('対象の詳細: esx-01（ホスト）')

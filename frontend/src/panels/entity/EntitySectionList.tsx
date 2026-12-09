@@ -14,7 +14,7 @@ function EntitySectionFrame({ section, props }: { section: EntitySection; props:
 
 /** 種類に合う区画を順に描く。出す区画が無ければ何も描かない。 */
 export function EntitySectionList({ sections = ENTITY_SECTIONS, ...props }: EntitySectionProps & { sections?: readonly EntitySection[] }) {
-  const shown = sectionsFor(props.kind, sections)
+  const shown = sectionsFor({ kind: props.kind, inInventory: props.inInventory }, sections)
   if (shown.length === 0) return null
   return (
     <div className="entity-detail__sections">

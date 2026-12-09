@@ -55,6 +55,15 @@ describe('entityFromHash', () => {
     expect(entityFromHash(`#/entity/${VC}/${'x'.repeat(256)}`)?.ok).toBe(true)
   })
 
+  it('末尾の / は moid に入れない（手で書いた URL）。途中のエンコードしていない / は moid の一部のまま', () => {
+    expect(entityFromHash(`#/entity/${VC}/host-10/`))
+      .toEqual({ ok: true, vcenterId: VC, moid: 'host-10', range: '24h', rangeIssue: null })
+    expect(entityFromHash(`#/entity/${VC}/host-10/?range=6h`)).toMatchObject({ ok: true, moid: 'host-10', range: '6h' })
+    expect(entityFromHash(`#/entity/${VC}/a/b`)).toMatchObject({ ok: true, moid: 'a/b' })
+    // エンコードした末尾の /（%2F）は moid の一部（作った URL の往復を保つ）
+    expect(entityFromHash(`#/entity/${VC}/host-10%2F`)).toMatchObject({ ok: true, moid: 'host-10/' })
+  })
+
   it('読めない % の並びは、そのままの文字を moid にする', () => {
     expect(entityFromHash(`#/entity/${VC}/vm-%E0`)).toMatchObject({ ok: true, moid: 'vm-%E0' })
   })

@@ -19,6 +19,15 @@ async function mockApis(page: Page) {
   await page.route('**/api/entities/summary?*', (route) => route.fulfill({ json: summary }))
 }
 
+/** フォーカスが body に落ちていない（隠れたパネルの中でもない）ことを確かめる。 */
+async function expectFocusVisible(page: Page) {
+  await expect.poll(() => page.evaluate(() => {
+    const el = document.activeElement
+    if (el === null || el === document.body) return 'body'
+    return el.closest('[hidden]') === null ? 'visible' : 'hidden'
+  })).toBe('visible')
+}
+
 const heading = (page: Page) => page.getByRole('heading', { level: 2, name: '対象の詳細: esx-01（ホスト）' })
 const tabNav = (page: Page) => page.getByRole('navigation', { name: 'メインタブ' })
 
@@ -47,6 +56,7 @@ test('タイムラインから入り、ブラウザの戻る・タブ・画面�
   // 期間を変えても URL を書き換えるだけで、タイムラインのパネルは URL を奪わない
   await page.getByRole('combobox', { name: '期間' }).selectOption('1h')
   await expect(page).toHaveURL(new RegExp(`${ENTITY_HASH}\\?range=1h$`))
+  // 「書き換えられないこと」を確かめるので、待つ合図が無い。タイムラインの effect が走りきるだけの時間を置く
   await page.waitForTimeout(300)
   await expect(page).toHaveURL(new RegExp(`${ENTITY_HASH}\\?range=1h$`))
   await expect(page.getByRole('link', { name: 'タイムラインで見る' })).toHaveAttribute('href', /range=1h/)
@@ -55,6 +65,8 @@ test('タイムラインから入り、ブラウザの戻る・タブ・画面�
   await page.getByRole('button', { name: '戻る' }).click()
   await expect(page).toHaveURL(/#\/timeline\?/)
   await expect(tabNav(page).getByRole('button', { name: 'タイムライン' })).toHaveAttribute('aria-current', 'page')
+  // 押したボタンは隠れた詳細画面に残る。フォーカスは移った先へ移す（body に落とさない）
+  await expectFocusVisible(page)
 
   // 詳細画面からタブを押すと履歴に積む。ブラウザの戻るで詳細画面に帰れる
   await page.goBack()
@@ -68,6 +80,43 @@ test('タイムラインから入り、ブラウザの戻る・タブ・画面�
   await page.getByRole('button', { name: '戻る' }).click()
   await expect(page).toHaveURL(/#\/events$/)
   await expect(tabNav(page).getByRole('button', { name: 'イベント' })).toHaveAttribute('aria-current', 'page')
+  await expectFocusVisible(page)
+})
+
+test('タイムライン（条件つき）→ 詳細画面 →「タイムライン」のタブで、タイムラインの条件が URL ごと戻る', async ({ page }) => {
+  await mockApis(page)
+  await page.goto(`/${TIMELINE_HASH}`)
+  await expect(page).toHaveURL(/#\/timeline\?/)
+  const conditions = new URL(page.url()).hash
+  expect(conditions).toContain('entity_moid=host-10')
+  await page.getByRole('region', { name: '絞った対象の影響範囲と変更' }).getByRole('link', { name: '対象の詳細を開く' }).click()
+  await expect(heading(page)).toBeVisible()
+
+  await tabNav(page).getByRole('button', { name: 'タイムライン' }).click()
+  await expect(tabNav(page).getByRole('button', { name: 'タイムライン' })).toHaveAttribute('aria-current', 'page')
+  await expect.poll(() => new URL(page.url()).hash).toBe(conditions)
+  await expect(page.getByRole('region', { name: '絞った対象の影響範囲と変更' })).toBeVisible()
+})
+
+test('インシデントの詳細 → 詳細画面 →「インシデント」のタブで、詳細が開いたまま URL も詳細に戻る', async ({ page }) => {
+  await mockApis(page)
+  const title = `E2E 対象の詳細 ${Date.now()}`
+  const created = await page.request.post('/api/incidents', {
+    data: { title },
+    headers: { 'X-Requested-With': 'XMLHttpRequest' },
+  })
+  expect(created.status()).toBe(201)
+  const { incident: { id } } = (await created.json()) as { incident: { id: string } }
+
+  await page.goto(`/#/incidents/${id}`)
+  await expect(page.getByRole('heading', { name: title })).toBeVisible()
+  // 入口のリンクと同じく、ハッシュの代入で詳細画面へ移る
+  await page.evaluate((hash) => { window.location.hash = hash }, ENTITY_HASH)
+  await expect(heading(page)).toBeVisible()
+
+  await tabNav(page).getByRole('button', { name: 'インシデント' }).click()
+  await expect(page).toHaveURL(new RegExp(`#/incidents/${id}$`))
+  await expect(page.getByRole('heading', { name: title })).toBeVisible()
 })
 
 test('URL を新しいタブで開くと同じ対象を開き、「戻る」は概要へ移る', async ({ page, context }) => {

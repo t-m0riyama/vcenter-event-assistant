@@ -67,7 +67,8 @@ function decode(value: string): string {
 
 /** 対象の詳細の URL を読む。対象の詳細の URL でなければ null、読めなければ理由を返す（概要には戻さない）。 */
 export function entityFromHash(hash: string): ParsedEntityHash | null {
-  const match = /^#\/entity(?:\/([^/?#]*))?(?:\/([^?#]*))?(?:\?([^#]*))?$/.exec(hash)
+  // 末尾の / は moid に入れない（手で書いた URL。作る側は moid の / を %2F にするので、往復は変わらない）
+  const match = /^#\/entity(?:\/([^/?#]*))?(?:\/([^?#]*?))?\/?(?:\?([^#]*))?$/.exec(hash)
   if (!match) return null
   const vcenterId = decode(match[1] ?? '')
   const moid = decode(match[2] ?? '')

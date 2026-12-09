@@ -20,6 +20,12 @@ export type MainTabId =
   | 'entity'
 
 /**
+ * タブの並びに出すタブ（`entity` を除く）。タブの切り替えと `buildAppHash` はこの型だけを受け取る。
+ * 詳細画面の URL は vCenter と moid を要るので、タブの切り替えでは開けない（Issue #553）。
+ */
+export type TabRowId = Exclude<MainTabId, 'entity'>
+
+/**
  * メインタブ用の装飾アイコン（`currentColor` でテーマに追従。スクリーンリーダーからは隠す）。
  */
 export function MainTabIcon({ tabId }: { readonly tabId: MainTabId }): ReactElement {

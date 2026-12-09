@@ -5,17 +5,24 @@ import { render, screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
 import { EntitySectionList } from './EntitySectionList'
-import { ENTITY_SECTIONS, sectionsFor, type EntitySection, type EntitySectionProps } from './entitySections'
+import {
+  ENTITY_SECTIONS,
+  historySection,
+  inventorySection,
+  sectionsFor,
+  type EntitySection,
+  type EntitySectionProps,
+} from './entitySections'
 
 const VC = '11111111-1111-4111-8111-111111111111'
 
 const SECTIONS: EntitySection[] = [
-  { id: 'alarms', title: '現在のアラームと発火中のアラート', appliesTo: () => true, render: ({ moid }) => <p>アラーム {moid}</p> },
-  { id: 'metrics', title: '主なメトリクス', appliesTo: (kind) => kind === 'vm' || kind === 'host' || kind === 'datastore', render: ({ range }) => <p>メトリクス {range}</p> },
-  { id: 'config', title: '構成の差分', appliesTo: (kind) => kind === 'vm' || kind === 'host' || kind === 'cluster', render: () => <p>構成</p> },
+  { id: 'alarms', title: '現在のアラームと発火中のアラート', appliesTo: historySection, render: ({ moid }) => <p>アラーム {moid}</p> },
+  { id: 'metrics', title: '主なメトリクス', appliesTo: inventorySection('vm', 'host', 'datastore'), render: ({ range }) => <p>メトリクス {range}</p> },
+  { id: 'config', title: '構成の差分', appliesTo: ({ kind }) => kind === 'vm' || kind === 'host' || kind === 'cluster', render: () => <p>構成</p> },
 ]
 
-const PROPS: Omit<EntitySectionProps, 'kind'> = {
+const PROPS: Omit<EntitySectionProps, 'kind' | 'inInventory'> = {
   vcenterId: VC,
   moid: 'domain-c7',
   range: '6h',
@@ -27,15 +34,24 @@ describe('entitySections', () => {
     expect(ENTITY_SECTIONS).toEqual([])
   })
 
-  it('種類の区分で出す区画を選ぶ。種類が分からなければ appliesTo(null) が真の区画だけ', () => {
-    expect(sectionsFor('cluster', SECTIONS).map((s) => s.id)).toEqual(['alarms', 'config'])
-    expect(sectionsFor('datastore', SECTIONS).map((s) => s.id)).toEqual(['alarms', 'metrics'])
-    expect(sectionsFor('network', SECTIONS).map((s) => s.id)).toEqual(['alarms'])
-    expect(sectionsFor(null, SECTIONS).map((s) => s.id)).toEqual(['alarms'])
+  it('種類の区分で出す区画を選ぶ。種類が分からなければ履歴の区画だけ', () => {
+    const ids = (kind: EntitySectionProps['kind']) => sectionsFor({ kind, inInventory: true }, SECTIONS).map((s) => s.id)
+    expect(ids('cluster')).toEqual(['alarms', 'config'])
+    expect(ids('datastore')).toEqual(['alarms', 'metrics'])
+    expect(ids('network')).toEqual(['alarms'])
+    expect(sectionsFor({ kind: null, inInventory: false }, SECTIONS).map((s) => s.id)).toEqual(['alarms'])
+  })
+
+  it('構成の記録に無い対象（not_recorded・unknown_target）は、種類が分かっても構成の記録で決まる区画を出さない', () => {
+    expect(sectionsFor({ kind: 'host', inInventory: false }, SECTIONS).map((s) => s.id)).toEqual(['alarms', 'config'])
+    expect(inventorySection('host')({ kind: 'host', inInventory: false })).toBe(false)
+    expect(inventorySection('host')({ kind: 'host', inInventory: true })).toBe(true)
+    expect(inventorySection('host')({ kind: 'vm', inInventory: true })).toBe(false)
+    expect(historySection({ kind: null, inInventory: false })).toBe(true)
   })
 
   it('区画ごとに見出しつきの region を描き、対象と期間を渡す', () => {
-    render(<EntitySectionList sections={SECTIONS} {...PROPS} kind="cluster" />)
+    render(<EntitySectionList sections={SECTIONS} {...PROPS} kind="cluster" inInventory />)
     const alarms = screen.getByRole('region', { name: '現在のアラームと発火中のアラート' })
     expect(within(alarms).getByRole('heading', { level: 3 })).toHaveTextContent('現在のアラームと発火中のアラート')
     expect(alarms).toHaveTextContent('アラーム domain-c7')
@@ -44,7 +60,7 @@ describe('entitySections', () => {
   })
 
   it('出す区画が無ければ何も描かない', () => {
-    const { container } = render(<EntitySectionList sections={[]} {...PROPS} kind="host" />)
+    const { container } = render(<EntitySectionList sections={[]} {...PROPS} kind="host" inInventory />)
     expect(container).toBeEmptyDOMElement()
   })
 })
