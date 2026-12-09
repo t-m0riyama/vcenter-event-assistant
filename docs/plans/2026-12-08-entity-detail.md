@@ -394,6 +394,7 @@
 - 発火中のアラートは、新しい `GET /api/entities/alerts` で読む。鍵は、前置きの検索ではなく完全一致の `IN` で引く。
   - タイムラインの 1609-1622 行の鍵の組み立てを、共通の関数 `entity_alert_keys(vcenter_id, moid)`（metric の鍵 1 つと、`BUILTIN_PATTERNS` から作った event_pattern の鍵）に切り出す。ルールの種類との組（metric の鍵は `metric_threshold`、event_pattern の鍵は `event_pattern`）も一緒に返し、条件に入れる。
   - タイムラインもこの関数を使う。切り出す前に、タイムラインの今の挙動を固定するテストを書く（frontend.md の「部品の切り出し」と同じ考え方）。
+  - main の取り込み（2026-12-10）: Issue #573 の PR #639 が、タイムラインの対象の絞り込みに「その moid をクラスタとするまとまりの鍵」（`{vc}:@cluster/{moid}:{pattern}`）を足し、`@` で始まる moid では障害パターンの鍵を作らないようにした。競合を解くときに、この規則を `entity_alert_keys` に移した（タイムラインと詳細画面の両方に効く。クラスタの詳細画面には、まとまりで通知するルールの発火中のアラートも出る）。
   - 完全一致にすると、moid がコロンを含む場合（1.3）に、`x` の前置き `{vc}:x:` が別の対象 `x:y` の鍵に一致する誤りが起きない。ルールの種類を条件に入れるので、metric の鍵と event_pattern の鍵も取り違えない。`context_key` の索引も使える。
 - 条件は `AlertState.state = 'firing'` かつ `AlertRule.is_enabled` とする。概要の件数とタブの印（`dashboard.py:53`）と同じ数え方である。`stale` は出さない（9.1 の 8）。
 - クラスタとネットワーク: 鍵の作り方は同じである。metric の鍵は、指標が無いので一致しない。event_pattern の鍵は、クラスタを対象にするパターン（4.0）で一致しうる。
