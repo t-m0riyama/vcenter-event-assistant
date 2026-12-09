@@ -81,6 +81,7 @@ EXPECTED: dict[tuple[str, str], str] = {
     ("GET", "/api/metrics"): VIEWER,
     ("GET", "/api/inventory/impact"): VIEWER,
     ("GET", "/api/entities/summary"): VIEWER,
+    ("GET", "/api/search"): VIEWER,
     ("GET", "/api/inventory/top-vms"): VIEWER,
     ("GET", "/api/inventory/config-diffs"): VIEWER,
     ("GET", "/api/inventory/entity-states"): VIEWER,
