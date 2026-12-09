@@ -22,36 +22,11 @@ from vcenter_event_assistant.collectors.storage_path_reads import (
     PATH_HOST_PATHS,
     _host,
 )
-from vcenter_event_assistant.collectors.storage_path_values import path_name_shape
+from vcenter_event_assistant.collectors.storage_path_values import LightStates, light_states, path_name_shape
 from vcenter_event_assistant.collectors.storage_paths import HOST_LIGHT_PATHS, mount_text, read_luns
 
 (_LIGHT,) = HOST_LIGHT_PATHS
 _SCSI_LUN, _MULTIPATH = PATH_FULL_PATHS
-
-
-@dataclass(slots=True)
-class LightStates:
-    """1 台のホストの light の結果（パスの名前 → 状態）。"""
-
-    states: dict[str, str | None] = field(default_factory=dict)
-    # 名前の無いパスと、同じ名前の 2 本目以降（最初の 1 つを残す）。
-    unnamed: int = 0
-    duplicate: int = 0
-
-
-def light_states(value: Any) -> LightStates:
-    """``HostMultipathStateInfo`` を、パスの名前と状態の組にする（状態は full と同じく 64 文字まで）。"""
-    result = LightStates()
-    for path in getattr(value, "path", None) or ():
-        name = getattr(path, "name", None)
-        if not isinstance(name, str) or not name:
-            result.unnamed += 1
-            continue
-        if name in result.states:
-            result.duplicate += 1
-            continue
-        result.states[name] = mount_text(getattr(path, "pathState", None))
-    return result
 
 
 @dataclass(slots=True)

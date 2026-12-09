@@ -13,6 +13,10 @@ import pytest
 from pyVmomi import vim, vmodl
 
 from vcenter_event_assistant.collectors import storage_path_light as spl
+from vcenter_event_assistant.collectors import storage_path_values as spv
+from vcenter_event_assistant.collectors.storage_path_values import STORAGE_PATH_RULES, LightStates
+from vcenter_event_assistant.collectors.storage_paths import LunReading, PathReading
+from vcenter_event_assistant.services.entity_state import element_id
 
 
 class ReadTimeout(TimeoutError):
@@ -176,3 +180,72 @@ def test_compare_without_a_readable_host():
     result = spl.compare_path_names(content, deadline=float("inf"), timeout_error=ReadTimeout)
     assert (result.light, result.full) == ("not_read", "not_read")
     assert collector.RetrievePropertiesEx.call_count == 1
+
+
+# --- light と保存済みの値の比べ（PR E2b）------------------------------------------------------
+
+RULE = STORAGE_PATH_RULES["storage.path"]
+
+
+def h(state):
+    return RULE.digest({"state": state, "lun": "naa.1", "adapter": "vmhba2"})
+
+
+def states(**paths):
+    return LightStates(states=dict(paths))
+
+
+def test_plan_compares_states_by_hash_and_names_by_element_id():
+    long = "iqn." + "x" * 600
+    stored = {
+        "host-1": {"a": h("active"), "b": h("active")},
+        "host-2": {"a": h("active"), element_id(long): h("active")},
+        "host-3": {"a": h("active")},
+    }
+    light = {
+        "host-1": states(a="active", b="dead"),
+        "host-2": LightStates(states={"a": "active", long: "active"}),
+        "host-3": states(a="active"),
+    }
+    plan = spv.plan_light(light, stored, ignored={}, after_full={})
+    assert plan.changed == {"host-1"}
+    assert plan.mismatched == {} and plan.requested == {"host-1"}
+
+
+def test_plan_requests_full_once_for_the_same_mismatch_after_full():
+    stored = {"host-1": {"a": h("active"), "gone": h("active")}}
+    light = {"host-1": states(a="active", new="active", cd="active")}
+    ignored = {"host-1": frozenset({"cd"})}
+    plan = spv.plan_light(light, stored, ignored=ignored, after_full={})
+    (digest,) = plan.mismatched.values()
+    assert plan.requested == {"host-1"} and plan.suppressed == set()
+    # full のあとも同じ食い違いなら要求しない。何回続いても、持つのはハッシュだけで増えない。
+    for _ in range(100):
+        again = spv.plan_light(light, stored, ignored=ignored, after_full={"host-1": digest})
+        assert again.suppressed == {"host-1"} and again.requested == set()
+        assert again.mismatched == {"host-1": digest}
+    # 食い違いが変われば、もう一度要求する。
+    light["host-1"].states["other"] = "active"
+    assert spv.plan_light(light, stored, ignored=ignored, after_full={"host-1": digest}).requested == {"host-1"}
+
+
+def test_plan_state_change_is_requested_even_when_the_mismatch_is_suppressed():
+    stored = {"host-1": {"a": h("active"), "gone": h("active")}}
+    light = {"host-1": states(a="dead")}
+    first = spv.plan_light(light, stored, ignored={}, after_full={})
+    plan = spv.plan_light(light, stored, ignored={}, after_full=dict(first.mismatched))
+    assert plan.suppressed == {"host-1"} and plan.requested == {"host-1"}
+
+
+def test_host_values_keeps_paths_of_unrecorded_luns_for_light():
+    def lun(key, name, lun_type, path):
+        return LunReading(
+            key=key, canonical_name=name, lun_type=lun_type, local_disk=False,
+            operational=("ok",), policy="FIXED", paths=(PathReading(path, "active", "vmhba2"),),
+        )
+
+    values = spv.host_values(
+        "host-1", [lun("k1", "naa.1", "disk", "vmhba2:C0:T0:L1"), lun("k2", "mpx.x", "cdrom", "vmhba64:C0:T0:L0")]
+    )
+    assert values.ignored_paths == frozenset({"vmhba64:C0:T0:L0"})
+    assert ("storage.path", "vmhba64:C0:T0:L0") not in values.values
