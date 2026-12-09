@@ -1,10 +1,10 @@
-[STALE][{{ alert_level }}] {{ rule_name }} - {{ context_key }}
+[STALE][{{ alert_level }}] {{ rule_name }} - {{ resource_label }}
 
 Alert is STALE (metric data is outdated).
 
 Level: {{ alert_level_label }} ({{ alert_level }})
 Rule: {{ rule_name }}
-Resource: {{ context_key }}
+Resource: {{ resource_label }}
 Fired At: {{ fired_at.isoformat() }}
 
 Details:

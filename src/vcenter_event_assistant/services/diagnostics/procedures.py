@@ -9,7 +9,10 @@ from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.db.models import DiagnosticTarget, IncidentAlert, IncidentEvent
-from vcenter_event_assistant.services.alerting.alert_eval_common import parse_event_pattern_context_key
+from vcenter_event_assistant.services.alerting.alert_eval_common import (
+    is_reserved_moid,
+    parse_event_pattern_context_key,
+)
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS, EventPattern
 
 
@@ -149,7 +152,8 @@ async def read_procedure_candidates(session: AsyncSession, incident_id: UUID) ->
         if pattern is None:
             continue
         reasons[pattern_id].append(ProcedureReason("alert", link_id))
-        if "HostSystem" in pattern.target.entity_types:
+        # 共通の対象の鍵（@cluster/…・@device/…。Issue #573 の PR F）からはホストを取らない（写しのイベントからだけ取る）。
+        if "HostSystem" in pattern.target.entity_types and not is_reserved_moid(moid):
             hosts[pattern_id].add((vcenter_id, moid))
 
     events = (await session.execute(

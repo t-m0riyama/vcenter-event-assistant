@@ -1105,3 +1105,20 @@ async def test_report_without_groups_does_not_mention_how_groups_are_counted(vie
     )
     response = await viewer_client.get(await _snapshot(payload), params={"format": "md"})
     assert [line for line in _pattern_section(response.text) if line.startswith("- 総数")] == ["- 総数: 25 件"]
+
+
+@pytest.mark.asyncio
+async def test_shared_key_alert_row_keeps_the_csv_columns(viewer_client: AsyncClient) -> None:
+    """共通の対象の鍵（Issue #573 の PR F）のアラート行の ref の scope_* は、items.csv の列を増やさない。"""
+    alert = {
+        **_item(1), "id": "alert:1", "kind": "alert", "detail": "ホストの切断の繰り返し / 対象: クラスタ cl-01",
+        "ref": {"alert_history_id": 1, "alert_rule_type": "event_pattern", "scope_kind": "cluster",
+                "scope_value": "domain-c1"},
+    }
+    url = await _snapshot(_result(items=[alert], total_items=1))
+    response = await viewer_client.get(url, params={"format": "zip"})
+    assert response.status_code == 200, response.text
+    reader = csv.DictReader(io.StringIO(_archive(response.content)["items.csv"].decode("utf-8-sig")))
+    (row,) = list(reader)
+    assert "scope_kind" not in (reader.fieldnames or [])
+    assert (row["id"], row["entity_moid"], row["detail"]) == ("alert:1", "", alert["detail"])

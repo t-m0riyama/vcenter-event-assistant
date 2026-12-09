@@ -358,6 +358,8 @@ function inScope(row: TimelineViewItem, scope: HighlightScope): boolean {
   const name = scope.entity?.trim().toLowerCase()
   const rowName = row.entity_name?.toLowerCase()
   if (scope.entityMoid) {
+    // クラスタの共通の対象の鍵のアラート（Issue #573 の PR F）は、バックエンドと同じくクラスタの moid で当てる。
+    if (row.kind === 'alert' && row.ref.scope_kind === 'cluster') return row.ref.scope_value === scope.entityMoid
     // moid の無いイベントやログは、収集と同じく名前の完全一致（大文字・小文字は区別しない）で照合する。
     return row.ref.entity_moid ? row.ref.entity_moid === scope.entityMoid : Boolean(name) && rowName === name
   }

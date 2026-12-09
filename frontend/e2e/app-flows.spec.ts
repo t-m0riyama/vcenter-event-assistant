@@ -139,6 +139,90 @@ test.describe('概要の障害パターンのまとまり（Issue #573 の PR D�
   }
 })
 
+test.describe('共通の対象の鍵の通知（Issue #573 の PR F1）', () => {
+  const VC = '11111111-1111-1111-1111-111111111111'
+  const KEY = `${VC}:@cluster/domain-c1001:host-conn-flapping`
+  const NAME = 'クラスタ production-cluster-with-a-very-long-name-01'
+  const at = new Date(Date.now() - 3_600_000).toISOString()
+  const firing = {
+    total: 1, enabled_rule_count: 1,
+    items: [{
+      rule_id: 1, rule_name: 'ホストの切断の繰り返し（まとまり）', rule_type: 'event_pattern', alert_level: 'error',
+      context_key: KEY, fired_at: at, vcenter_id: VC, vcenter_name: 'vc-production-01', entity_moid: null, entity_name: null,
+      scope_kind: 'cluster', scope_value: 'domain-c1001', scope_name: NAME,
+    }],
+  }
+  const history = {
+    total: 1,
+    items: [{
+      id: 1, rule_id: 1, rule_name: 'ホストの切断の繰り返し（まとまり）', rule_type: 'event_pattern', alert_level: 'error',
+      state: 'firing', context_key: KEY, notified_at: at, occurred_at: at, vcenter_id: VC, entity_moid: null,
+      entity_name: null, scope_kind: 'cluster', scope_value: 'domain-c1001', scope_name: NAME, channel: 'mock',
+      success: true, error_message: null, delivery_status: 'succeeded', attempt_count: 1, last_attempt_at: at,
+      next_attempt_at: null, can_resolve: false,
+    }],
+  }
+
+  for (const theme of ['light', 'dark'] as const) {
+    test(`発火中の行と通知履歴の行は、${theme} の 4 つの横幅で表示名を出し、横にはみ出さない`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme: theme })
+      await page.route('**/api/dashboard/firing-alerts*', (route) => route.fulfill({ json: firing }))
+      await page.route('**/api/alerts/history?*', (route) => route.fulfill({ json: history }))
+      const measured: Record<string, unknown>[] = []
+      for (const width of [1920, 1366, 1024, 768]) {
+        await page.setViewportSize({ width, height: 900 })
+        await page.goto('about:blank')
+        await page.goto('/')
+        await page.getByRole('button', { name: '概要' }).click()
+        await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+        const box = page.getByRole('region', { name: '対処が必要なもの' }).getByRole('region', { name: '発火中のアラート' })
+        await expect(box.getByTestId('attention-count')).toHaveText('1 件')
+        const summary = await box.evaluate((el) => {
+          const boxRect = el.getBoundingClientRect()
+          const rows = Array.from(el.querySelectorAll('li')).map((li) => li.getBoundingClientRect())
+          const overflowing = Array.from(el.querySelectorAll('*')).filter((child) => {
+            const r = child.getBoundingClientRect()
+            return r.width > 0 && (r.right > boxRect.right + 0.5 || r.left < boxRect.left - 0.5)
+          }).length
+          return {
+            rowHeights: rows.map((r) => Math.round(r.height)),
+            linkText: el.querySelector('a')?.textContent ?? null,
+            overflowing,
+            pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
+          }
+        })
+
+        await openMainTab(page, '通知履歴')
+        const table = page.locator('.alert-history-table')
+        await expect(table.locator('tbody tr')).toHaveCount(1)
+        const historyRow = await table.evaluate((el) => {
+          const cell = el.querySelector('tbody .col-context') as HTMLElement
+          const scroller = el.closest('.table-scroll') as HTMLElement
+          const r = cell.getBoundingClientRect()
+          return {
+            cellWidth: Math.round(r.width),
+            cellHeight: Math.round(r.height),
+            name: cell.querySelector('.entity-name')?.textContent ?? null,
+            tableOverflow: scroller.scrollWidth - scroller.clientWidth,
+            pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
+          }
+        })
+        measured.push({ width, summary, history: historyRow })
+        console.log(`[scope-key ${theme} ${width}] ${JSON.stringify({ summary, history: historyRow })}`)
+        expect(summary.overflowing).toBe(0)
+        expect(summary.pageOverflow).toBeLessThanOrEqual(0)
+        expect(historyRow.pageOverflow).toBeLessThanOrEqual(0)
+        expect(summary.linkText).toContain(NAME)
+        expect(historyRow.name).toBe(NAME)
+        const link = page.getByRole('link', { name: new RegExp(`${NAME}.*をタイムラインで見る`) })
+        const params = new URLSearchParams((await link.getAttribute('href'))!.split('?')[1])
+        expect(params.get('vcenter_id')).toBe(VC)
+        expect(params.has('entity_moid')).toBe(false)
+      }
+    })
+  }
+})
+
 test.describe('イベント（空）', () => {
   test('件数 0 と CSV 無効', async ({ page }) => {
     await page.goto('/')

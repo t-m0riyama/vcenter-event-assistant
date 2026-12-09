@@ -4,6 +4,8 @@
   **そのアラートの ``occurred_at`` の時点の** ``MetricSample`` の名前で対象名を引く（``resolve_metric_entities_at``）。
   旧形式（moid だけ）は vCenter が分からず、moid は vCenter をまたいで重複し得るので、解決しない。
 - ``event_pattern``: vCenter と moid の組ごとに、保持されている最新のイベントの子表から対象を解決する。
+  共通の対象の鍵（``@cluster/…``・``@device/…``。Issue #573 の PR F）はホストとして引かず、
+  ``resolve_event_pattern_scope_labels`` で「クラスタ cl01」「デバイス naa.xxx」の表記にする。
 - ``event_score``: ``context_key`` はイベント種別。vCenter も対象も持たない。
 
 メトリクスの名前はアラートの時刻で決めるので、表示期間（タイムライン）やページの区切り（通知履歴）が変わっても
@@ -19,17 +21,20 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, TypeVar
 
-from sqlalchemy import Integer, and_, column, select
+from sqlalchemy import Integer, and_, column, select, tuple_
 from sqlalchemy import values as sql_values
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
 
 from vcenter_event_assistant.api.datetime_utils import to_utc
-from vcenter_event_assistant.db.models import EventEntity, EventRecord, MetricSample
+from vcenter_event_assistant.db.models import EventEntity, EventRecord, InventoryObject, MetricSample
 from vcenter_event_assistant.services.alerting.alert_eval_common import (
+    EventPatternScope,
+    is_reserved_moid,
     is_vcenter_scoped_context_key,
     parse_event_pattern_context_key,
+    parse_event_pattern_scope,
 )
 
 # アラートの時刻からさかのぼって、メトリクスの対象名を探す幅の最小値。metric_name_lookback を参照。
@@ -249,8 +254,11 @@ EventPatternEntityKey = tuple[uuid.UUID, str]
 async def resolve_event_pattern_entities(
     session: AsyncSession, context_keys: Iterable[str],
 ) -> dict[EventPatternEntityKey, ResolvedEntity]:
-    """vCenter と moid の組ごとに、最新のイベントの子表から名前と種類を引く。"""
-    keys = sorted({parsed[:2] for key in context_keys if (parsed := parse_event_pattern_context_key(key)) is not None})
+    """vCenter と moid の組ごとに、最新のイベントの子表から名前と種類を引く。共通の対象の鍵（``@…``）は引かない。"""
+    keys = sorted({
+        parsed[:2] for key in context_keys
+        if (parsed := parse_event_pattern_context_key(key)) is not None and not is_reserved_moid(parsed[1])
+    })
     resolved: dict[EventPatternEntityKey, ResolvedEntity] = {}
     for batch in chunks(keys, IN_CHUNK_SIZE):
         table = EventEntity.__table__.c
@@ -305,3 +313,41 @@ async def resolve_event_pattern_entities(
             if name:
                 resolved[vid, moid] = ResolvedEntity(name, entity_type)
     return resolved
+
+
+EventPatternScopeKey = tuple[uuid.UUID, EventPatternScope]
+
+
+def event_pattern_scope_label(scope: EventPatternScope, cluster_name: str | None = None) -> str:
+    """共通の対象の表記。クラスタは名前（引けなければ moid）、デバイスは ID をそのまま使う。
+
+    台数（「（ホスト 16 台）」）は、評価のときのメンバーでしか数えられないので、ここでは付けない。
+    """
+    if scope.kind == "cluster":
+        return f"クラスタ {cluster_name or scope.value}"
+    return f"デバイス {scope.value}"
+
+
+async def resolve_event_pattern_scope_labels(
+    session: AsyncSession, context_keys: Iterable[str],
+) -> dict[EventPatternScopeKey, str]:
+    """共通の対象の鍵ごとの表記。クラスタの名前は ``inventory_objects`` から引く（削除済みでも最後の名前）。"""
+    scopes: set[EventPatternScopeKey] = set()
+    for key in context_keys:
+        parsed = parse_event_pattern_context_key(key)
+        if parsed is not None and (scope := parse_event_pattern_scope(parsed[1])) is not None:
+            scopes.add((parsed[0], scope))
+    if not scopes:
+        return {}
+    clusters = sorted({(vid, scope.value) for vid, scope in scopes if scope.kind == "cluster"})
+    names: dict[tuple[uuid.UUID, str], str] = {}
+    for batch in chunks(clusters, IN_CHUNK_SIZE):
+        rows = await session.execute(
+            select(InventoryObject.vcenter_id, InventoryObject.moid, InventoryObject.name).where(
+                tuple_(InventoryObject.vcenter_id, InventoryObject.moid).in_(batch)
+            )
+        )
+        names.update({(vid, moid): name for vid, moid, name in rows.tuples() if name})
+    return {
+        (vid, scope): event_pattern_scope_label(scope, names.get((vid, scope.value))) for vid, scope in scopes
+    }
