@@ -286,6 +286,25 @@ function patternGroupScopeLabel(group: TimelineDetectedPatternGroup): string {
   return `${target} のホスト ${group.host_count} 台`
 }
 
+/** クラスタでまとめたときの、所属を決めた観測の時刻（PR B2）。デバイスのまとまりと B1 の形の応答では null。 */
+function relationsObservedLabel(group: TimelineDetectedPatternGroup, timeZone: string): string | null {
+  if (group.scope.kind !== 'cluster' || !group.relations_status) return null
+  if (!group.relations_observed_at) return 'クラスタの所属: 保持期間の境目のため観測の時刻が分かりません'
+  const label = `クラスタの所属: ${formatIsoInTimeZone(group.relations_observed_at, timeZone)} の観測による`
+  return group.relations_status === 'stale' ? `${label}（観測の間が空いているため、所属が変わっていた可能性があります）` : label
+}
+
+/** 全メンバーがマウントしていたデータストア。原因と読まれないよう、必ず「候補」と書く（計画書 8 章の 4）。 */
+function candidateDatastoresLabel(group: TimelineDetectedPatternGroup): string | null {
+  const candidates = group.candidate_datastores
+  if (!candidates) return null
+  if (candidates.total === 0) return '候補のデータストア: 全ホストに共通するものはありません'
+  if (candidates.items.length === 0) {
+    return `候補のデータストア: 全ホストがマウントするものが ${candidates.total} 件（4 件以上のため名前は出しません）`
+  }
+  return `候補のデータストア（全ホストがマウント。原因とは限りません）: ${candidates.items.map((ds) => ds.name).join('、')}`
+}
+
 function DetectedPatternGroupItem({ group, open, onToggle, timeZone, onSetAnchor, clueActions }: {
   group: TimelineDetectedPatternGroup
   open: boolean
@@ -301,6 +320,8 @@ function DetectedPatternGroupItem({ group, open, onToggle, timeZone, onSetAnchor
   const firstTime = formatIsoInTimeZone(group.first_utc, timeZone)
   const time = sameTime ? firstTime : `${firstTime} ～ ${formatIsoInTimeZone(group.last_utc, timeZone)}`
   const describedBy = `${titleId} ${scopeId}`
+  const observed = relationsObservedLabel(group, timeZone)
+  const candidates = candidateDatastoresLabel(group)
   return (
     <li className="timeline-highlights__pattern-group">
       <div role="group" aria-labelledby={describedBy}>
@@ -314,6 +335,8 @@ function DetectedPatternGroupItem({ group, open, onToggle, timeZone, onSetAnchor
           ・<span>{`${group.event_count} 件`}</span>
         </p>
         <p className="timeline-highlights__meta">{time}</p>
+        {observed ? <p className="timeline-highlights__meta">{observed}</p> : null}
+        {candidates ? <p className="timeline-highlights__meta">{candidates}</p> : null}
         <details>
           <summary aria-describedby={describedBy}>説明</summary>
           <p className="timeline-highlights__meta">{group.description}</p>
