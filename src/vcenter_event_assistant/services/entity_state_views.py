@@ -44,6 +44,9 @@ from vcenter_event_assistant.api.schemas.inventory import (
     HostAttentionReason,
     HostAttentionResponse,
     InventoryTarget,
+    StorageMountChangeItem,
+    StorageMountItem,
+    StorageMountsResponse,
     VmAttentionItem,
     VmAttentionResponse,
 )
@@ -327,6 +330,19 @@ async def get_entity_states(
     )
 
 
+def _change_window(
+    recording: _Recording, settings: Settings, from_time: datetime | None, to_time: datetime | None
+) -> tuple[datetime, datetime, datetime | None]:
+    """変化の期間の下限と上限（幅が重なるものを返す）と、記録の始まり（保持期間の始まりより前にしない）。"""
+    now = utcnow()
+    ceiling = max(now, recording.last_success_at or now)
+    retention_start = now - timedelta(days=settings.inventory_state_retention_days)
+    recorded_since = (
+        max(recording.first_success_at, retention_start) if recording.first_success_at is not None else None
+    )
+    return from_time or retention_start, to_time or ceiling, recorded_since
+
+
 def _change_value(text: str | None, truncated: bool) -> JsonValue:
     # 切り詰めた値は JSON として読めないので、文字列のまま返す（構成の差分と同じ）。
     if text is None or truncated:
@@ -358,19 +374,14 @@ async def get_entity_state_changes(
             # UTC に直すと年の範囲を外れる時刻は OverflowError になる。
             raise InvalidCursor from exc
 
-    now = utcnow()
-    ceiling = max(now, recording.last_success_at or now)
-    retention_start = now - timedelta(days=settings.inventory_state_retention_days)
-    recorded_since = (
-        max(recording.first_success_at, retention_start) if recording.first_success_at is not None else None
-    )
+    lower, upper, recorded_since = _change_window(recording, settings, from_time, to_time)
     change = InventoryEntityStateChange
     matching = (
         change.vcenter_id == vcenter_id,
         change.moid == moid,
         change.key.in_(_KEYS if key is None else (key,)),
-        change.changed_after < (to_time or ceiling),
-        change.observed_at > (from_time or retention_start),
+        change.changed_after < upper,
+        change.observed_at > lower,
     )
     total = await session.scalar(select(func.count()).select_from(change).where(*matching)) or 0
     statement = (
@@ -624,22 +635,28 @@ async def get_attention_hosts(
         host = hosts.setdefault(moid, {"name": name, "values": {}, "verified": []})
         host["values"][key] = value
         host["verified"].append(as_utc(verified_at))
+    mounts = await _inaccessible_mounts(session, settings, vcenter_id)
 
     counts = dict.fromkeys(HOST_ATTENTION_REASONS, 0)
     matched: list[HostAttentionItem] = []
-    for moid, host in hosts.items():
+    for moid in hosts.keys() | mounts.keys():
+        host = hosts.get(moid) or {"name": None, "values": {}, "verified": []}
+        mount = mounts.get(moid)
         reasons = host_attention_reasons(host["values"])
+        if mount is not None:
+            reasons.append("mount_inaccessible")
         for item_reason in reasons:
             counts[item_reason] += 1
         if not reasons or (reason is not None and reason not in reasons):
             continue
         time_value = host["values"].get("host.time")
         ntp = host["values"].get("host.ntp")
+        verified = [*host["verified"], *(mount.verified if mount else [])]
         matched.append(
             HostAttentionItem(
                 vcenter_id=vcenter_id,
                 entity_moid=moid,
-                entity_name=host["name"] or moid,
+                entity_name=host["name"] or (mount.name if mount else None) or moid,
                 reasons=reasons,
                 skew_seconds=_number(time_value, "skew_seconds"),
                 threshold_seconds=_count(time_value, "threshold_seconds"),
@@ -650,8 +667,11 @@ async def get_attention_hosts(
                 ntp_running=_flag(ntp, "running"),
                 ntp_policy=_text(ntp, "policy"),
                 ptp_running=_flag(ntp, "ptp_running"),
-                verified_at=min(host["verified"]),
-                carried_over=any(recording.carried_over(at) for at in host["verified"]),
+                inaccessible_mount_count=mount.count if mount else 0,
+                verified_at=min(verified),
+                # マウントの行の持ち越しは、マウントのジョブの記録で判定する。
+                carried_over=any(recording.carried_over(at) for at in host["verified"])
+                or (mount is not None and mount.carried_over),
             )
         )
     matched.sort(key=lambda item: (item.entity_name, item.entity_moid))
@@ -668,6 +688,177 @@ async def get_attention_hosts(
         items=page,
         total=total,
         next_cursor=next_cursor,
+        **recording.fields(),
+    )
+
+
+# --- ホストごとのマウント（Issue #562 の PR F1a。storage.mount） ---
+
+_MOUNT_KEY = "storage.mount"
+
+
+@dataclass
+class _InaccessibleMounts:
+    name: str | None
+    count: int
+    verified: list[datetime]
+    carried_over: bool
+
+
+async def _inaccessible_mounts(
+    session: AsyncSession, settings: Settings, vcenter_id: UUID
+) -> dict[str, _InaccessibleMounts]:
+    """マウントしていて届かない（``mounted`` が真で ``accessible`` が偽）行を、ホストごとにまとめる。
+
+    マウントの記録の状態が ``disabled``（ジョブを止めている、または vCenter の接続を無効にしている）ときは、
+    止まった古い値で要注意にしないため空にする。問い合わせは 2 つ
+    （マウントの記録と、届かない行）。JSON の中の真偽値の判定は DB の中で行い、届かない行だけを
+    受け取る（判定はマウントの行のすべてに対して行う。行をすべて Python に読んで判定するより速い）。
+    ``mounted``・``accessible`` を値に書くのは ``storage.mount`` の正規化だけで、値は真偽値か None なので、
+    PostgreSQL の真偽値への変換は失敗しない。
+    """
+    if not storage_mount_enabled(settings):
+        return {}
+    recording = await _recording(session, settings, vcenter_id, _MOUNT_KEY)
+    if recording is None or recording.status == "disabled":
+        return {}
+    state = InventoryEntityState
+    rows = (
+        await session.execute(
+            select(state.moid, state.entity_name, state.verified_at).where(
+                state.vcenter_id == vcenter_id,
+                state.key == _MOUNT_KEY,
+                state.value["mounted"].as_boolean().is_(True),
+                state.value["accessible"].as_boolean().is_(False),
+            )
+        )
+    ).all()
+    hosts: dict[str, _InaccessibleMounts] = {}
+    for moid, name, verified_at in rows:
+        host = hosts.setdefault(moid, _InaccessibleMounts(name=name, count=0, verified=[], carried_over=False))
+        host.count += 1
+        # 名前は行の並びに依らないよう、小さいほうにする（同じホストの行は普通は同じ名前）。
+        if name is not None and (host.name is None or name < host.name):
+            host.name = name
+        host.verified.append(as_utc(verified_at))
+        host.carried_over = host.carried_over or recording.carried_over(verified_at)
+    return hosts
+
+
+async def _datastore_names(session: AsyncSession, vcenter_id: UUID, moids: set[str]) -> dict[str, str]:
+    """データストアの名前（関係の記録から。1 回の問い合わせ）。記録に無いものは含めない。"""
+    if not moids:
+        return {}
+    rows = await session.execute(
+        select(InventoryObject.moid, InventoryObject.name).where(
+            InventoryObject.vcenter_id == vcenter_id, InventoryObject.moid.in_(moids)
+        )
+    )
+    return {moid: name for moid, name in rows.all() if name}
+
+
+async def get_storage_mounts(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    vcenter_id: UUID,
+    host_moid: str | None,
+    datastore_moid: str | None,
+    from_time: datetime | None,
+    to_time: datetime | None,
+) -> StorageMountsResponse | None:
+    """ホストかデータストア（どちらか 1 つ）のマウントの今の状態と、期間中の変化を返す。
+
+    ``storage.mount`` は moid がホスト、要素がデータストアの moid なので、データストアが起点のときは要素で
+    引く（``ix_inventory_entity_states_key_element``・``ix_inventory_entity_state_changes_key_element``）。
+    問い合わせの数は件数で増えない（記録、対象、今の状態、変化の数と行、データストアの名前）。
+    """
+    recording = await _recording(session, settings, vcenter_id, _MOUNT_KEY)
+    if recording is None:
+        return None
+    by_host = host_moid is not None
+    target_moid = host_moid if host_moid is not None else datastore_moid
+    assert target_moid is not None
+    target = await _target(session, vcenter_id, target_moid)
+
+    state = InventoryEntityState
+    state_scope = state.moid == host_moid if by_host else state.element == datastore_moid
+    mount_rows = (
+        await session.scalars(
+            select(state).where(state.vcenter_id == vcenter_id, state.key == _MOUNT_KEY, state_scope)
+        )
+    ).all()
+
+    lower, upper, recorded_since = _change_window(recording, settings, from_time, to_time)
+    change = InventoryEntityStateChange
+    change_scope = change.moid == host_moid if by_host else change.element == datastore_moid
+    matching = (
+        change.vcenter_id == vcenter_id,
+        change.key == _MOUNT_KEY,
+        change_scope,
+        change.changed_after < upper,
+        change.observed_at > lower,
+    )
+    changes_total = await session.scalar(select(func.count()).select_from(change).where(*matching)) or 0
+    change_rows = (
+        await session.scalars(
+            select(change).where(*matching).order_by(change.observed_at.desc(), change.id.desc()).limit(PAGE_SIZE)
+        )
+    ).all()
+
+    if by_host:
+        names = await _datastore_names(
+            session, vcenter_id, {row.element for row in mount_rows} | {row.element for row in change_rows}
+        )
+    else:
+        names = {target_moid: target.name}
+
+    def datastore_name(moid: str) -> str:
+        return names.get(moid) or moid
+
+    mounts = [
+        StorageMountItem(
+            host_moid=row.moid,
+            host_name=row.entity_name or row.moid,
+            datastore_moid=row.element,
+            datastore_name=datastore_name(row.element),
+            datastore_type=_text(row.value, "datastore_type"),
+            mounted=_flag(row.value, "mounted"),
+            accessible=_flag(row.value, "accessible"),
+            inaccessible_reason=_text(row.value, "inaccessible_reason"),
+            verified_at=as_utc(row.verified_at),
+            carried_over=recording.carried_over(row.verified_at),
+        )
+        for row in mount_rows
+    ]
+    mounts.sort(
+        key=(lambda item: (item.datastore_name, item.datastore_moid))
+        if by_host
+        else (lambda item: (item.host_name, item.host_moid))
+    )
+    changes = [
+        StorageMountChangeItem(
+            id=row.id,
+            host_moid=row.moid,
+            host_name=row.entity_name or row.moid,
+            datastore_moid=row.element,
+            datastore_name=datastore_name(row.element),
+            kind=row.kind,
+            old_value=_change_value(row.old_value, row.truncated),
+            new_value=_change_value(row.new_value, row.truncated),
+            truncated=row.truncated,
+            changed_after=as_utc(row.changed_after),
+            observed_at=as_utc(row.observed_at),
+        )
+        for row in change_rows
+    ]
+    return StorageMountsResponse(
+        target=target,
+        recorded_since=recorded_since,
+        mounts=mounts[:PAGE_SIZE],
+        mounts_total=len(mounts),
+        changes=changes,
+        changes_total=changes_total,
         **recording.fields(),
     )
 

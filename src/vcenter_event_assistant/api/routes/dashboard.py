@@ -19,6 +19,7 @@ from vcenter_event_assistant.api.schemas import (
 )
 from vcenter_event_assistant.api.schemas.dashboard import (
     DashboardAttention,
+    DashboardDetectedPatternGroupSummary,
     DashboardDetectedPatternRow,
     DashboardDetectedPatterns,
     DashboardFiringAlertRow,
@@ -31,6 +32,7 @@ from vcenter_event_assistant.services.dashboard_attention import (
     detected_patterns_last_24h,
     read_firing_alerts,
 )
+from vcenter_event_assistant.services.event_patterns.grouping import DetectionGroup, DetectionRow
 from vcenter_event_assistant.settings import Settings
 from vcenter_event_assistant.services.vcenter_labels import load_vcenter_labels_map
 from vcenter_event_assistant.services.event_type_guide_attach import (
@@ -95,6 +97,9 @@ async def dashboard_firing_alerts(
                 vcenter_name=labels.get(row.target.vcenter_id) if row.target.vcenter_id else None,
                 entity_moid=row.target.entity_moid,
                 entity_name=row.target.entity_name,
+                scope_kind=row.target.scope_kind,
+                scope_value=row.target.scope_value,
+                scope_name=row.target.scope_name,
             )
             for row in firing.rows
         ],
@@ -107,30 +112,49 @@ async def dashboard_detected_patterns(
 ) -> DashboardDetectedPatterns:
     """全 vCenter で直近 24 時間に検知した障害パターンの数と、先頭の行。判定は短い間だけ覚えて使い回す。"""
     result = await detected_patterns_last_24h(session)
-    kept = result.detections[:ATTENTION_ROWS_LIMIT]
-    labels = await load_vcenter_labels_map(session, {d.vcenter_id for d in kept})
+    # まとまり（Issue #573）を 1 行と数えてから先頭の行に切る。
+    kept = result.rows[:ATTENTION_ROWS_LIMIT]
+    labels = await load_vcenter_labels_map(session, {row.vcenter_id for row in kept})
+
+    def item(row: DetectionRow) -> DashboardDetectedPatternRow:
+        # まとまりの行でも、検知の項目には代表のメンバー（表示の順の先頭）の値を入れる（古い画面のため）。
+        d = row.members[0] if isinstance(row, DetectionGroup) else row
+        group = None
+        if isinstance(row, DetectionGroup):
+            cluster = row.scope.kind == "cluster"
+            group = DashboardDetectedPatternGroupSummary(
+                scope_kind=row.scope.kind,
+                scope_moid=row.scope.value if cluster else None,
+                scope_name=result.relations.cluster_name(row.vcenter_id, row.scope.value) if cluster else None,
+                device_id=row.display_device_id,
+                host_count=row.host_count,
+                first_utc=row.first_utc,
+                last_utc=row.last_utc,
+                event_count=row.event_count,
+            )
+        return DashboardDetectedPatternRow(
+            pattern_id=d.pattern.id,
+            title=d.pattern.title,
+            level=d.pattern.level,
+            vcenter_id=d.vcenter_id,
+            vcenter_name=labels.get(d.vcenter_id),
+            entity_moid=d.entity_moid,
+            entity_name=d.entity_name,
+            entity_type=d.entity_type,
+            first_utc=d.first_utc,
+            last_utc=d.last_utc,
+            event_count=len(d.event_ids),
+            device_id=d.device_id,
+            group=group,
+        )
+
     return DashboardDetectedPatterns(
         total=len(result.detections),
+        rows_total=len(result.rows),
         pattern_count=result.pattern_count,
         omitted_patterns=result.omitted,
         evaluated_at=result.evaluated_at,
-        items=[
-            DashboardDetectedPatternRow(
-                pattern_id=d.pattern.id,
-                title=d.pattern.title,
-                level=d.pattern.level,
-                vcenter_id=d.vcenter_id,
-                vcenter_name=labels.get(d.vcenter_id),
-                entity_moid=d.entity_moid,
-                entity_name=d.entity_name,
-                entity_type=d.entity_type,
-                first_utc=d.first_utc,
-                last_utc=d.last_utc,
-                event_count=len(d.event_ids),
-                device_id=d.device_id,
-            )
-            for d in kept
-        ],
+        items=[item(row) for row in kept],
     )
 
 

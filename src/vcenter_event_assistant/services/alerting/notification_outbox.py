@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from email.utils import make_msgid
 from email.message import EmailMessage
@@ -20,9 +20,15 @@ from vcenter_event_assistant.db.models import (
     AlertState,
 )
 from vcenter_event_assistant.db.session import session_scope
+from vcenter_event_assistant.services.alerting.alert_entity_resolution import (
+    event_pattern_scope_label,
+    resolve_event_pattern_scope_labels,
+)
 from vcenter_event_assistant.services.alerting.alert_eval_common import (
     PendingAlertNotification,
     as_utc,
+    parse_event_pattern_context_key,
+    parse_event_pattern_scope,
 )
 from vcenter_event_assistant.services.alerting.notification.channel_factory import (
     build_notification_channel,
@@ -108,6 +114,22 @@ def transition_time(pending: PendingAlertNotification, now: datetime) -> datetim
     return now
 
 
+async def with_resource_label(session: AsyncSession, pending: PendingAlertNotification) -> PendingAlertNotification:
+    """共通の対象の鍵（Issue #573 の PR F）の通知に、テンプレートの ``resource_label`` を足す。
+
+    評価が台数つきの表記を渡したとき（``extra_context`` にあるとき）と、共通の対象の鍵でないとき
+    （ホストの鍵・ほかの種別）は何もしない。後者は ``extra_context`` も保存する内容も今までと同じになる。
+    """
+    if pending.rule_type != "event_pattern" or "resource_label" in pending.extra_context:
+        return pending
+    parsed = parse_event_pattern_context_key(pending.context_key)
+    if parsed is None or (scope := parse_event_pattern_scope(parsed[1])) is None:
+        return pending
+    labels = await resolve_event_pattern_scope_labels(session, [pending.context_key])
+    label = labels.get((parsed[0], scope)) or event_pattern_scope_label(scope)
+    return replace(pending, extra_context={**pending.extra_context, "resource_label": label})
+
+
 async def enqueue_notification(
     session: AsyncSession, settings: Settings, pending: PendingAlertNotification
 ) -> None:
@@ -141,6 +163,7 @@ async def enqueue_notification(
         await save_snapshot(session, pending, settings, now)
         return
 
+    pending = await with_resource_label(session, pending)
     rule, state = notification_models(pending)
     context = {
         "rule_name": pending.rule_name,

@@ -4,6 +4,8 @@ import {
   inventoryImpactResponseSchema,
   inventoryStatusResponseSchema,
   inventoryTopVmsResponseSchema,
+  storageMountsResponseSchema,
+  type StorageMountsResponse,
   type InventoryTopVmsResponse,
   type InventoryConfigDiffResponse,
   type InventoryImpactResponse,
@@ -53,4 +55,13 @@ export async function getInventoryConfigDiffs(
 export async function getInventoryStatus(): Promise<InventoryStatusResponse> {
   const raw = await apiGet<unknown>('/api/inventory/status')
   return inventoryStatusResponseSchema.parse(raw)
+}
+
+/** ホスト（host_moid）かデータストア（datastore_moid）のマウントの状態と、期間中の変化（Issue #562）。 */
+export async function getStorageMounts(
+  query: { vcenter_id: string; from: string; to: string } & ({ host_moid: string } | { datastore_moid: string }),
+  signal?: AbortSignal,
+): Promise<StorageMountsResponse> {
+  const raw = await apiGet<unknown>(`/api/inventory/storage/mounts?${new URLSearchParams(query)}`, signal)
+  return storageMountsResponseSchema.parse(raw)
 }

@@ -18,6 +18,10 @@ from vcenter_event_assistant.db.models import (
     AlertState,
     EventEntity,
     EventRecord,
+    InventoryObject,
+    InventoryRelation,
+    InventorySyncRun,
+    InventorySyncState,
     MetricSample,
     VCenter,
 )
@@ -169,7 +173,7 @@ async def test_detected_patterns_last_24h_sorted_by_level_then_time(client: Asyn
     await _seed(vid, [(old + timedelta(minutes=m), LOST, _host("host-3", "esxi-3")) for m in (0, 10, 20)])
 
     body = (await client.get("/api/dashboard/detected-patterns")).json()
-    assert body["total"] == 2
+    assert body["total"] == body["rows_total"] == 2
     assert body["omitted_patterns"] == []
     assert body["pattern_count"] >= 8
     assert [(row["pattern_id"], row["level"], row["entity_moid"]) for row in body["items"]] == [
@@ -257,6 +261,118 @@ async def test_detected_patterns_failure_is_not_cached(monkeypatch: pytest.Monke
     result = await dashboard_attention.detected_patterns_last_24h(None)  # type: ignore[arg-type]
     assert calls == 2
     assert result.detections == []
+
+
+PDL = "esx.problem.scsi.device.state.permanentloss"
+
+
+async def _seed_pdl(vid: uuid.UUID, at: datetime, host: dict, device: str) -> None:
+    async with session_scope() as session:
+        session.add(EventRecord(
+            vcenter_id=vid, occurred_at=at, event_type=PDL, vmware_key=next(_KEYS),
+            message=f"Device {device} has been removed or is permanently inaccessible.",
+            entities=[EventEntity(vcenter_id=vid, **host)],
+        ))
+
+
+@pytest.mark.asyncio
+async def test_detected_patterns_count_a_group_as_one_row(client: AsyncClient) -> None:
+    """同じデバイスの PDL を 2 台で検知すると、概要の行では 1 件と数える（Issue #573 の PR D）。"""
+    now = datetime.now(timezone.utc)
+    vid = await _vc("vc-group")
+    pdl_at = now - timedelta(hours=1)
+    await _seed_pdl(vid, pdl_at, _host("host-1", "esxi-1"), "naa.600A01")
+    await _seed_pdl(vid, pdl_at + timedelta(minutes=1), _host("host-2", "esxi-2"), "naa.600a01")
+    flap = now - timedelta(hours=2)
+    await _seed(vid, [(flap + timedelta(minutes=m), LOST, _host("host-3", "esxi-3")) for m in (0, 10, 20)])
+    for i in range(3):
+        base = now - timedelta(hours=3 + i)
+        await _seed(vid, [(base + timedelta(minutes=m), LOST, _host(f"host-{9 + i}", f"esxi-{9 + i}")) for m in (0, 10, 20)])
+
+    body = (await client.get("/api/dashboard/detected-patterns")).json()
+    # total はホストごとの検知の数のまま。rows_total はまとまりを 1 件と数える。
+    assert (body["total"], body["rows_total"]) == (6, 5)
+    group, flapping, _ = body["items"]
+    assert group["pattern_id"] == "pdl"
+    assert group["group"] == {
+        "scope_kind": "device", "scope_moid": None, "scope_name": None, "device_id": "naa.600a01",
+        "host_count": 2, "first_utc": group["group"]["first_utc"], "last_utc": group["group"]["last_utc"],
+        "event_count": 2,
+    }
+    assert datetime.fromisoformat(group["group"]["first_utc"]) == pdl_at
+    assert datetime.fromisoformat(group["group"]["last_utc"]) == pdl_at + timedelta(minutes=1)
+    # 表示のデバイス ID と、古い画面のための検知の項目は、代表のメンバー（新しい方の host-2）の値。
+    assert (group["entity_moid"], group["device_id"]) == ("host-2", "naa.600a01")
+    assert (flapping["pattern_id"], flapping["entity_moid"], flapping["group"]) == ("host-conn-flapping", "host-3", None)
+
+
+async def _inventory(vid: uuid.UUID, now: datetime, clusters: dict[str, str]) -> None:
+    """同期の状態・観測・host_cluster の関係を 3 時間前から有効として保存する（タイムラインの B2 のテストと同じ形）。"""
+    start = now - timedelta(hours=3)
+    async with session_scope() as session:
+        session.add(InventorySyncState(vcenter_id=vid, first_success_at=start))
+        session.add_all(InventorySyncRun(vcenter_id=vid, observed_at=start + timedelta(minutes=10 * i)) for i in range(18))
+        for moid in sorted(set(clusters.values())):
+            session.add(InventoryObject(
+                vcenter_id=vid, moid=moid, entity_type="ClusterComputeResource", name=f"cl-{moid}", first_seen_at=start,
+            ))
+        for host, cluster in clusters.items():
+            session.add(InventoryRelation(
+                vcenter_id=vid, kind="host_cluster", child_moid=host, parent_moid=cluster, valid_from=start,
+            ))
+
+
+@pytest.mark.asyncio
+async def test_detected_patterns_name_a_cluster_group(client: AsyncClient) -> None:
+    """同じクラスタの 3 台の切断の繰り返しは、名前つきのクラスタの 1 行になる（Issue #573 の PR D のレビュー）。"""
+    now = datetime.now(timezone.utc)
+    vid = await _vc("vc-cluster-group")
+    await _inventory(vid, now, {f"host-{n}": "domain-c1" for n in (1, 2, 3)})
+    flap = now - timedelta(hours=1)
+    for n in (1, 2, 3):
+        await _seed(vid, [(flap + timedelta(minutes=m), LOST, _host(f"host-{n}", f"esxi-{n}")) for m in (0, 5, 10)])
+
+    body = (await client.get("/api/dashboard/detected-patterns")).json()
+    assert (body["total"], body["rows_total"]) == (3, 1)
+    [row] = body["items"]
+    assert row["pattern_id"] == "host-conn-flapping"
+    group = row["group"]
+    assert (group["scope_kind"], group["scope_moid"], group["scope_name"], group["device_id"]) == (
+        "cluster", "domain-c1", "cl-domain-c1", None,
+    )
+    assert (group["host_count"], group["event_count"]) == (3, 9)
+
+
+@pytest.mark.asyncio
+async def test_detected_patterns_survive_a_failed_relation_read(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """関係の読み取りが例外になっても概要は失敗させず、関係なしでまとめる（デバイスのまとまりだけ）。型の名前をログに残す。"""
+    from vcenter_event_assistant.services import dashboard_attention
+
+    async def broken(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("relations down")
+
+    monkeypatch.setattr(dashboard_attention, "read_group_relations", broken)
+    now = datetime.now(timezone.utc)
+    vid = await _vc("vc-broken-relations")
+    await _inventory(vid, now, {f"host-{n}": "domain-c1" for n in (1, 2)})
+    await _seed_pdl(vid, now - timedelta(hours=1), _host("host-1", "esxi-1"), "naa.600a01")
+    await _seed_pdl(vid, now - timedelta(hours=1, minutes=-1), _host("host-2", "esxi-2"), "naa.600a01")
+    flap = now - timedelta(hours=2)
+    for n in (1, 2):
+        await _seed(vid, [(flap + timedelta(minutes=m), LOST, _host(f"host-{n}", f"esxi-{n}")) for m in (0, 5, 10)])
+
+    with caplog.at_level("WARNING", logger="vcenter_event_assistant.services.dashboard_attention"):
+        response = await client.get("/api/dashboard/detected-patterns")
+    assert response.status_code == 200
+    body = response.json()
+    # PDL はデバイスでまとまり、切断はクラスタが分からないので 2 台とも単独のまま。
+    assert (body["total"], body["rows_total"]) == (4, 3)
+    groups = [item["group"] for item in body["items"] if item["group"]]
+    assert [g["scope_kind"] for g in groups] == ["device"]
+    assert "RuntimeError" in caplog.text
+    assert "relations down" not in caplog.text
 
 
 # --- 権限 ----------------------------------------------------------------------------

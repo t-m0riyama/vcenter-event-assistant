@@ -113,3 +113,18 @@ def test_timeline_metric_breach_sample_limit_rejects_invalid_values(
     monkeypatch.setenv("TIMELINE_METRIC_BREACH_SAMPLE_LIMIT", value)
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
+
+
+def test_alarm_clues_member_event_limit_defaults_and_reads_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ALARM_CLUES_MEMBER_EVENT_LIMIT", raising=False)
+    assert Settings(_env_file=None).alarm_clues_member_event_limit == 2_000
+
+    monkeypatch.setenv("ALARM_CLUES_MEMBER_EVENT_LIMIT", "5000")
+    assert Settings(_env_file=None).alarm_clues_member_event_limit == 5_000
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "100001", "many"])
+def test_alarm_clues_member_event_limit_rejects_invalid_values(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("ALARM_CLUES_MEMBER_EVENT_LIMIT", value)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)

@@ -394,7 +394,9 @@ async def _copy_alerts(
             alert_history_id=alert.id, rule_id=alert.rule_id, rule_name=alert.rule.name if alert.rule else None,
             rule_type=alert.rule.rule_type if alert.rule else "", alert_level=alert.alert_level, state=alert.state,
             context_key=alert.context_key, occurred_at=as_utc(alert.occurred_at), vcenter_id=target.vcenter_id,
-            vcenter_name=names.get(target.vcenter_id), entity_moid=target.entity_moid, entity_name=target.entity_name,
+            vcenter_name=names.get(target.vcenter_id), entity_moid=target.entity_moid,
+            # 共通の対象の鍵（Issue #573 の PR F）は moid を写さず、「クラスタ cl01」のような表記を名前に写す。
+            entity_name=target.scope_name or target.entity_name,
         )
     return copies
 

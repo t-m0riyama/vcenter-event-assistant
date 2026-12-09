@@ -50,6 +50,10 @@ export const dashboardFiringAlertsSchema = z.object({
     vcenter_name: z.string().nullable(),
     entity_moid: z.string().nullable(),
     entity_name: z.string().nullable(),
+    /** 障害パターンの共通の対象の鍵（Issue #573）の行だけ。そのとき entity_moid・entity_name は null。古い API には無い。 */
+    scope_kind: z.string().nullish(),
+    scope_value: z.string().nullish(),
+    scope_name: z.string().nullish(),
   })),
 })
 
@@ -57,7 +61,10 @@ export type DashboardFiringAlerts = z.infer<typeof dashboardFiringAlertsSchema>
 
 /** 概要の「対処が必要なもの」の障害パターン（GET /api/dashboard/detected-patterns、Issue #542）。 */
 export const dashboardDetectedPatternsSchema = z.object({
+  /** ホストごとの検知の数。 */
   total: z.number(),
+  /** まとまり（Issue #573）を 1 件と数えた行の数。古い API には無い。 */
+  rows_total: z.number().nullable().optional(),
   pattern_count: z.number(),
   omitted_patterns: z.array(z.string()),
   evaluated_at: z.string(),
@@ -74,6 +81,17 @@ export const dashboardDetectedPatternsSchema = z.object({
     last_utc: z.string(),
     event_count: z.number(),
     device_id: z.string().nullable().optional(),
+    /** 行がまとまりのときの要約（Issue #573 の PR D）。検知の項目には代表のメンバーの値が入る。 */
+    group: z.object({
+      scope_kind: z.enum(['cluster', 'device']),
+      scope_moid: z.string().nullable().optional(),
+      scope_name: z.string().nullable().optional(),
+      device_id: z.string().nullable().optional(),
+      host_count: z.number(),
+      first_utc: z.string(),
+      last_utc: z.string(),
+      event_count: z.number(),
+    }).nullable().optional(),
   })),
 })
 
