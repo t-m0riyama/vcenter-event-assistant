@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from uuid import UUID
 
-from vcenter_event_assistant.device_ids import storage_device_id
+from vcenter_event_assistant.device_ids import mentions_storage_device_id, storage_device_id
 from vcenter_event_assistant.services.event_patterns.definitions import EventPattern
 
 
@@ -40,6 +40,7 @@ class PatternDetection:
     device_id: str | None = None
     # まとめるときだけ使うデバイス ID（APD の本文から。Issue #573 の PR C）。検知の単位と応答の device_id は
     # 変えない。使ったイベントから取れた ID（小文字で比べる）がちょうど 1 つのときだけ、最初に出た表記を入れる。
+    # ID の無い本文は数えないが、ID が 2 つ以上あって決められない本文が 1 つでもあれば None にする。
     group_device_id: str | None = None
 
 
@@ -56,6 +57,9 @@ def _group_device_id(pattern: EventPattern, events: list[PatternEvent]) -> str |
         device = event.device_id()
         if device is not None:
             found.setdefault(device.lower(), device)
+        elif mentions_storage_device_id(event.message):
+            # 決められない本文があると、別の LUN の APD を誤ってまとめうる。クラスタに落とす側に倒す。
+            return None
     return next(iter(found.values())) if len(found) == 1 else None
 
 

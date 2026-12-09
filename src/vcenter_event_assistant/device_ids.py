@@ -50,6 +50,16 @@ def storage_device_id(
     return None
 
 
+def mentions_storage_device_id(message: str | None) -> bool:
+    """本文にデバイス ID らしい値（``naa.``・``eui.``・``mpx.``）があるか。取り出せたかは問わない。
+
+    ``extract_storage_device_id`` が None を返したとき、ID が無いのか、2 つ以上あって決められないのかを分ける。
+    """
+    return bool(message) and any(
+        not match[0].lower().startswith("t10.") for match in _STORAGE_ID_IN_MESSAGE.finditer(message or "")
+    )
+
+
 def extract_storage_device_id(message: str | None) -> str | None:
     if not message:
         return None

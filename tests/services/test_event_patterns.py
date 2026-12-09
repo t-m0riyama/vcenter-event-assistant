@@ -234,6 +234,8 @@ _FS_UUID = "5f3a1c2e-8b7d4e6f-1a2b-001122334455"
         ("Device mpx.vmhba32:C0:T0:L0 has entered the All Paths Down state.", "All paths are down. Timeout.", "mpx.vmhba32:C0:T0:L0"),
         # ファイルシステムの UUID だけ。デバイス ID の形でないので取り出さない。
         (f"Device or filesystem with identifier {_FS_UUID} has entered the All Paths Down state.", f"Device or filesystem with identifier {_FS_UUID} has entered the All Paths Down Timeout state.", None),
+        # 片方の本文に ID が 2 つ。もう片方に 1 つあっても、誤ってまとめないよう使わない（クラスタに落とす）。
+        ("Paths to naa.600a0001 and naa.600a0002 are down.", "Device naa.600a0001 has entered the All Paths Down Timeout state.", None),
         # 開始とタイムアウトで別の ID。
         ("Device naa.600a0001 has entered the All Paths Down state.", "Device naa.600a0002 has entered the All Paths Down Timeout state.", None),
         # ID が取れるのは片方だけ。取れた ID は 1 つなので使う。
