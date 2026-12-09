@@ -10,6 +10,8 @@ LUN の対応）と PR E（LUN とパスの今の値と変化）が、同じパ�
   （計画書 1.2）。アダプタの名前はキーの末尾から取り、パスの名前の形には頼らない。
 - 要素（デバイスの同一性）の規則（計画書 2.2）は ``device_element`` の 1 つだけにし、ホスト側と
   データストア側、道具の 3 か所で同じ関数を使う。
+- ホストごとのマウントの状態（PR E1、``storage.mount``）は、``read_mounts`` で読み、
+  ``mount_value`` で値にする。道具はマウントの分布を、本体は今の値を、同じ読み方から作る。
 """
 
 from __future__ import annotations
@@ -34,6 +36,22 @@ HOST_FULL_PATHS: tuple[str, ...] = (
 # データストアの読み取り（計画書 2.3）。派生型を経由するパス（info.vmfs.extent など）は避け、
 # info をオブジェクト全体で読む。summary.type は VMFS と NFS の内訳に使う。
 DATASTORE_PATHS: tuple[str, ...] = ("name", "summary.type", "summary.accessible", "info", "host")
+# ホストごとのマウントの状態（storage.mount、計画書 2.9。PR E1）の読み取り。DATASTORE_PATHS の
+# 部分集合で、info と name は読まない（応答を小さくし、名前を受け取らない）。ホストは接続の状態を読み、
+# 切断中のホストを持ち越すのに使う。name は保存の行の entity_name（ホストの名前）に使う。
+MOUNT_DATASTORE_PATHS: tuple[str, ...] = ("summary.type", "summary.accessible", "host")
+MOUNT_HOST_PATHS: tuple[str, ...] = ("name", "runtime.connectionState")
+# storage.mount で比べる項目（計画書 2.9・8.3 の N2）。vmknic_active は値に持つが比べない。
+MOUNT_HASH_FIELDS: tuple[str, ...] = (
+    "datastore_type",
+    "mounted",
+    "accessible",
+    "inaccessible_reason",
+    "access_mode",
+    "mount_failed_reason",
+)
+# 列挙の文字列の項目の上限。列挙に無い値（後の版で足された理由など）は、そのまま残してこの長さで切る。
+MAX_MOUNT_TEXT = 64
 # パスの状態（vim.host.MultipathInfo.PathState の 5 つ）。保存する値の counts のキーなので、
 # pyVmomi の列挙からは作らず固定で持つ（版で列挙が増えても値の形を変えない）。ほかは other。
 PATH_STATES: tuple[str, ...] = ("standby", "active", "disabled", "dead", "unknown")
@@ -181,6 +199,80 @@ def lun_value(lun: LunReading, *, full_verified_at: str) -> dict[str, Value]:
         "paths": {p.name: {"state": p.state, "adapter": p.adapter} for p in lun.paths},
         "counts": dict(path_counts(p.state for p in lun.paths)),
         "full_verified_at": full_verified_at,
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class MountReading:
+    """``Datastore.host[]`` の 1 つのマウント（pyVmomi の値は持たない。道具と本体が共有する）。
+
+    ``info`` は ``mountInfo`` が返ったか。返らなかったマウントは、値を作らずに持ち越す。
+    ``vmknic_name`` は名前が返ったかだけを持つ（名前は環境の名前なので持たない）。
+    ``tcp_connections`` は道具の分布にだけ使い、保存しない（計画書 8.3 の N2）。
+    """
+
+    host: str
+    info: bool
+    mounted: bool | None
+    accessible: bool | None
+    inaccessible_reason: str | None
+    access_mode: str | None
+    mount_failed_reason: str | None
+    vmknic_name: bool
+    vmknic_active: bool | None
+    tcp_connections: int | None
+
+
+_CONTROL = re.compile("[\x00-\x1f\x7f]")
+
+
+def mount_text(value: Any) -> str | None:
+    """列挙の文字列を、制御文字を除いて ``MAX_MOUNT_TEXT`` 文字で切る。返らなければ None。"""
+    if value is None:
+        return None
+    return _CONTROL.sub("", str(value))[:MAX_MOUNT_TEXT]
+
+
+def _flag(value: Any) -> bool | None:
+    return value if isinstance(value, bool) else None
+
+
+def read_mounts(host_mounts: Any) -> list[MountReading]:
+    """``Datastore.host`` の値（``HostMount`` の配列）を、項目ごとに読む。"""
+    readings: list[MountReading] = []
+    for item in host_mounts or ():
+        info = getattr(item, "mountInfo", None)
+        host = getattr(getattr(item, "key", None), "_moId", None)
+        connections = getattr(info, "numTcpConnections", None)
+        readings.append(
+            MountReading(
+                host=str(host or ""),
+                info=info is not None,
+                mounted=_flag(getattr(info, "mounted", None)),
+                accessible=_flag(getattr(info, "accessible", None)),
+                inaccessible_reason=_text(getattr(info, "inaccessibleReason", None)),
+                access_mode=_text(getattr(info, "accessMode", None)),
+                mount_failed_reason=_text(getattr(info, "mountFailedReason", None)),
+                vmknic_name=bool(getattr(info, "vmknicName", None)),
+                vmknic_active=_flag(getattr(info, "vmknicActive", None)),
+                tcp_connections=connections
+                if isinstance(connections, int) and not isinstance(connections, bool)
+                else None,
+            )
+        )
+    return readings
+
+
+def mount_value(reading: MountReading, *, datastore_type: Any) -> dict[str, Value]:
+    """計画書 2.9 の ``storage.mount`` の値の形。返らない項目は None（古い版。計画書 1.4）。"""
+    return {
+        "datastore_type": mount_text(datastore_type),
+        "mounted": reading.mounted,
+        "accessible": reading.accessible,
+        "inaccessible_reason": mount_text(reading.inaccessible_reason),
+        "access_mode": mount_text(reading.access_mode),
+        "mount_failed_reason": mount_text(reading.mount_failed_reason),
+        "vmknic_active": reading.vmknic_active,
     }
 
 

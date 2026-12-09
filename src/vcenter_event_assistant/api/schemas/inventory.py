@@ -144,6 +144,15 @@ class InventoryVCenterStatus(BaseModel):
     state_last_warning: str | None = None
     state_last_warning_at: datetime | None = None
     state_object_count: int | None = None
+    # ホストごとのマウントの状態のジョブ（Issue #562 の PR E1）。
+    mount_first_success_at: datetime | None = None
+    mount_last_started_at: datetime | None = None
+    mount_last_success_at: datetime | None = None
+    mount_last_failure_at: datetime | None = None
+    mount_last_error: str | None = None
+    mount_last_warning: str | None = None
+    mount_last_warning_at: datetime | None = None
+    mount_object_count: int | None = None
 
     @field_validator(
         "first_success_at",
@@ -161,6 +170,11 @@ class InventoryVCenterStatus(BaseModel):
         "state_last_success_at",
         "state_last_failure_at",
         "state_last_warning_at",
+        "mount_first_success_at",
+        "mount_last_started_at",
+        "mount_last_success_at",
+        "mount_last_failure_at",
+        "mount_last_warning_at",
         mode="before",
     )
     @classmethod
@@ -175,6 +189,9 @@ class InventoryStatusResponse(BaseModel):
     interval_seconds: int
     timeout_seconds: int
     vcenters: list[InventoryVCenterStatus]
+    # マウントの状態のジョブ（Issue #562 の PR E1）の有効と間隔。
+    mount_enabled: bool = False
+    mount_interval_seconds: int = 300
 
 
 class EntityStateRecording(BaseModel):
