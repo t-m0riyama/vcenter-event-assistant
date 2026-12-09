@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { Me } from '../api/schemas'
 import { AuthContext } from './authContext'
@@ -70,6 +70,20 @@ describe('UserMenu', () => {
     fireEvent.click(avatar())
     fireEvent.pointerDown(screen.getByRole('button', { name: '外のボタン' }))
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  })
+
+  it('フォーカスがメニューの外へ移ったら閉じる（横断検索の / や Ctrl+K で欄へ移ったときなど。Issue #552）', () => {
+    renderMenu()
+    fireEvent.click(avatar())
+    const outside = screen.getByRole('button', { name: '外のボタン' })
+    // メニューの中で移るときは閉じない
+    fireEvent.focusOut(screen.getByRole('menuitem', { name: 'パスワード変更' }), {
+      relatedTarget: screen.getByRole('menuitem', { name: 'ログアウト' }),
+    })
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+    act(() => outside.focus())
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    expect(outside).toHaveFocus()
   })
 
   it('パスワード変更を選ぶとメニューを閉じてダイアログを開く。変更できない利用者には出さない', () => {
