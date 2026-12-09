@@ -779,7 +779,13 @@ async def sync_storage_paths(settings: Settings) -> None:
     if not (settings.inventory_sync_enabled and settings.storage_paths_enabled):
         return
     try:
-        for vcenter in await storage_jobs.enabled_vcenters(settings):
+        vcenters = await storage_jobs.enabled_vcenters(settings)
+        # 削除・無効にした vCenter の記録（再試行と light）を外す（辞書が増え続けない）。
+        alive = {vcenter.id for vcenter in vcenters}
+        for table in (_retries, _light_memory):
+            for vcenter_id in [key for key in table if key not in alive]:
+                del table[vcenter_id]
+        for vcenter in vcenters:
             await sync_storage_paths_once(settings, vcenter)
     except Exception as exc:
         # トレースバックは出さない（例外の本文に名前が入り得るため。型の名前と定型句だけ）。

@@ -236,8 +236,41 @@ def test_job_light_failures_and_abort_do_not_stop_full():
         full("host-4", [("naa.1", "disk", [("p", "active")])]),
     )
     result = read_job(content, all_readable, lambda instance, hosts, light=None: ["host-4"])
-    assert result.light == {} and result.light_failed == {"host-1", "host-2", "host-3"}
+    # 打ち切りで読まなかった host-4 も、light を読めなかったホストに数える。
+    assert result.light == {} and result.light_failed == {"host-1", "host-2", "host-3", "host-4"}
     assert set(result.full) == {"host-4"} and result.error is None and result.complete
+
+
+def test_light_uses_at_most_half_of_the_time_and_due_full_still_runs(monkeypatch):
+    # light が遅くても、full の時間を食い尽くさない（E2a の並びを飢えさせない）。light の上限は、
+    # 一覧を読んだ後から full の上限までの半分。上限で読まなかったホストは light の失敗に数える。
+    clock = [0.0]
+    monkeypatch.setattr(spr, "monotonic", lambda: clock[0])
+    monkeypatch.setattr("vcenter_event_assistant.collectors.entity_state.monotonic", lambda: clock[0])
+    monkeypatch.setattr("vcenter_event_assistant.collectors.inventory_config.monotonic", lambda: clock[0])
+    moids = [f"host-{i:02d}" for i in range(1, 26)]
+    lights = [raw(vim.HostSystem(m), {"config.multipathState": state_info(("p", "active"))}) for m in moids]
+    replies = iter([
+        page(*(host(m) for m in moids)),
+        page(*lights[:20]),
+        full("host-01", [("naa.1", "disk", [("p", "dead")])]),
+    ])
+
+    def retrieve(*args, **kwargs):
+        reply = next(replies)
+        if len(kwargs["specSet"][0].objectSet) == 20:
+            clock[0] = 60.0  # 1 ページ目の light で、上限 100 の半分（50）を過ぎる
+        return reply
+
+    content, collector = pc_content()
+    collector.RetrievePropertiesEx.side_effect = retrieve
+    result = spr.read_storage_paths(
+        content, select_light=all_readable, select_due=lambda instance, hosts, light=None: ["host-01"],
+        deadline=100.0, full_deadline=100.0, timeout_error=ReadTimeout,
+    )
+    assert collector.RetrievePropertiesEx.call_count == 3
+    assert set(result.light) == set(moids[:20]) and result.light_failed == set(moids[20:])
+    assert set(result.full) == {"host-01"} and result.complete
 
 
 def test_job_light_missing_is_a_light_failure():

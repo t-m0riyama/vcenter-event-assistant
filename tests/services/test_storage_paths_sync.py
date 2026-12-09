@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import uuid
+
 import asyncio
 import threading
 from datetime import datetime, timedelta, timezone
@@ -35,6 +37,7 @@ from vcenter_event_assistant.db.models import (
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.jobs.scheduler import setup_scheduler
 from vcenter_event_assistant.mocks.mock_inventory import MOCK_HOST_MOID
+from vcenter_event_assistant.services.entity_state import element_id
 from vcenter_event_assistant.services import inventory, storage_paths
 from vcenter_event_assistant.settings import Settings
 from vcenter_event_assistant.settings_binding import require_settings
@@ -519,6 +522,22 @@ async def test_job_reads_enabled_vcenters_only_when_enabled(monkeypatch):
     assert (await stored(center)).rows
 
 
+async def test_job_forgets_records_of_deleted_and_disabled_vcenters(monkeypatch):
+    # 削除・無効にした vCenter の再試行と light の記録を、ジョブの回ごとに外す（辞書が増え続けない）。
+    center = await add_center()
+    off = await add_center("off", enabled=False)
+    gone = uuid.uuid4()
+    for table, value in ((storage_paths._retries, {}), (storage_paths._light_memory, storage_paths.LightMemory())):
+        table[off.id] = value
+        table[gone] = value
+    fake = FakeVCenter(("host-1",))
+    monkeypatch.setattr(storage_paths, "read_vcenter_paths", fake)
+    await storage_paths.sync_storage_paths(require_settings().model_copy(update={"storage_paths_enabled": True}))
+    await drain()
+    assert set(storage_paths._retries) == {center.id}
+    assert set(storage_paths._light_memory) == {center.id}
+
+
 async def test_mock_mode_records_shared_and_local_luns(monkeypatch):
     center = await add_center()
     read = Mock()
@@ -970,6 +989,24 @@ async def test_light_records_a_state_change_at_once_and_keeps_lun_and_adapter(mo
     assert len(path_changes(saved)) == 1
     assert saved.rows["host-1", PATH, P1].value["adapter"] == "vmhba9"
     assert as_utc(saved.rows["host-1", LUN, "naa.600a"].verified_at) == T0 + 2 * FIVE
+
+
+async def test_light_records_paths_whose_names_are_stored_as_a_hash(monkeypatch):
+    # 512 文字を超える名前は、要素が sha256 の接頭辞になる。light でも同じ要素で引いて記録する。
+    long = "iqn.1998-01.com.vmware:" + "x" * 600
+    center = await add_center()
+    fake = FakeVCenter(("host-1",))
+    fake.luns["host-1"] = [lun(paths=((long, "active"),))]
+    await run(monkeypatch, center, fake, T0)
+    element = element_id(long)
+    assert element != long and ("host-1", PATH, element) in (await stored(center)).rows
+    fake.light["host-1"] = {long: "dead"}
+    fake.failed = {"host-1"}
+    result = await run(monkeypatch, center, fake, T0 + FIVE)
+    saved = await stored(center)
+    assert saved.rows["host-1", PATH, element].value["state"] == "dead"
+    assert [change[:3] for change in path_changes(saved)] == [("host-1", "change", element)]
+    assert result.light_changed_hosts == 1
 
 
 async def test_light_change_requests_full_in_the_same_run(monkeypatch):

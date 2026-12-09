@@ -21,6 +21,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from threading import Lock
+from time import monotonic
 from typing import Any, Literal
 
 from pyVmomi import vim
@@ -139,6 +140,13 @@ class ReadProgress:
             if not self._closed and self._read is not None:
                 self._read.light_failed.add(moid)
 
+    def unread_light(self, hosts: list[str]) -> list[str]:
+        with self._lock:
+            if self._read is None:
+                return []
+            done = self._read.light.keys() | self._read.light_failed
+            return [moid for moid in hosts if moid not in done]
+
     def light(self) -> dict[str, LightStates]:
         with self._lock:
             return dict(self._read.light) if self._read is not None else {}
@@ -223,15 +231,22 @@ def read_storage_paths(
                 progress.add_light(row)
 
         # 失敗・打ち切り・時間の上限でも送出せず、full へ進む（読めなかったホストは light_failed）。
+        # light は、full の上限までの残りの半分までだけ要求を始める（遅い light が、時期の来た
+        # ホストの full の時間を食い尽くさない）。
+        limit = min(deadline, full_deadline)
+        now = monotonic()
         read_host_pages(
             content,
             light_hosts,
             HOST_LIGHT_PATHS,
-            deadline=min(deadline, full_deadline),
+            deadline=now + max(0.0, limit - now) / 2,
             on_page=on_light,
             page_size=SENSOR_PAGE_SIZE,
             on_failure=progress.light_failed,
         )
+        # 打ち切り・時間の上限で要求しなかったホストも、light を読めなかったホストに数える。
+        for moid in progress.unread_light(light_hosts):
+            progress.light_failed(moid)
     progress.set_due(list(select_due(instance_uuid, read.hosts, progress.light())))
 
     def on_page(page: list[PropertyRow]) -> None:
