@@ -1306,7 +1306,8 @@ async def test_attention_hosts_mount_inaccessible(state_client, state_session, s
         mount_row(vc, "h-both", "datastore-1", accessible=False, name="a-both"),
         mount_row(vc, "h-both", "datastore-2", accessible=False, name="a-both"),
         mount_row(vc, "h-both", "datastore-3", name="a-both"),
-        # マウントの行しか無いホストも、マウントの行の名前で出す。
+        # マウントの行しか無いホストも、マウントの行の名前で出す（名前が行ごとに違えば、行の並びに依らず小さいほう）。
+        mount_row(vc, "h-mount", "datastore-0", accessible=False, name="z-mount"),
         mount_row(vc, "h-mount", "datastore-1", accessible=False, name="b-mount"),
         # マウントの記録の読み始めより前に確かめた値（持ち越し）。VM とホストのジョブの時刻では持ち越しでない。
         mount_row(vc, "h-carried", "datastore-1", accessible=False, name="c-carried", verified=T1),
@@ -1315,6 +1316,9 @@ async def test_attention_hosts_mount_inaccessible(state_client, state_session, s
         mount_row(vc, "h-unknown", "datastore-1", accessible=None, name="e-unknown"),
         mount_row(vc, "h-mounted-unknown", "datastore-1", accessible=False, mounted=None, name="f-unknown"),
         mount_row(vc, "h-ok", "datastore-1", name="g-ok"),
+        # 値に mounted・accessible のキーが無い行は数えない（JSON の値で絞っても欠けたキーは偽にも真にもならない）。
+        state_row(vc, "h-nokeys", "storage.mount", {"datastore_type": "NFS"}, verified=T2,
+                  entity_type="HostSystem", name="i-nokeys", element="datastore-1"),
         # VMFS のマウントも同じ条件で数える。
         mount_row(vc, "h-vmfs", "datastore-9", accessible=False, name="h-vmfs", datastore_type="VMFS"),
     ])
@@ -1336,7 +1340,7 @@ async def test_attention_hosts_mount_inaccessible(state_client, state_session, s
     assert items["h-both"]["carried_over"] is False
     assert items["h-both"]["skew_seconds"] == 40.0
     mount_only = items["h-mount"]
-    assert mount_only["inaccessible_mount_count"] == 1 and mount_only["carried_over"] is False
+    assert mount_only["inaccessible_mount_count"] == 2 and mount_only["carried_over"] is False
     assert mount_only["skew_seconds"] is None and mount_only["ntp_servers"] is None
     assert mount_only["verified_at"] == iso(T2)
     # 持ち越しは、マウントの記録の読み始め（mount_last_started_at）で判定する。
@@ -1353,6 +1357,14 @@ async def test_attention_hosts_mount_inaccessible(state_client, state_session, s
     assert {item["entity_moid"]: item["reasons"] for item in body["items"]} == {"h-both": ["time_skew"]}
     assert body["counts"]["mount_inaccessible"] == 0
     state_settings.storage_mount_enabled = True
+
+    # 接続を無効にした vCenter でも、止まった古い値で要注意にしない（マウントの記録の状態が disabled）。
+    center = await state_session.get(VCenter, vc)
+    center.is_enabled = False
+    await state_session.flush()
+    body = (await get_host_attention(state_client, vc)).json()
+    assert {item["entity_moid"]: item["reasons"] for item in body["items"]} == {"h-both": ["time_skew"]}
+    assert body["counts"]["mount_inaccessible"] == 0
 
 
 async def test_attention_hosts_mount_only_hosts_page_with_cursor(state_client, state_session, monkeypatch):
@@ -1432,6 +1444,23 @@ async def mounts_center(session):
     ])
     await session.flush()
     return vc
+
+
+async def test_storage_mounts_same_time_changes_are_newest_id_first(state_client, state_session):
+    """同じ観測の時刻の変化は、id の降順（後に書いた行が先）に並ぶ。"""
+    vc = await mounts_center(state_session)
+    mount_change = {"moid": "h1", "key": "storage.mount", "entity_type": "HostSystem", "entity_name": "esx-1"}
+    first = change_row(vc, T2, NOW, element="datastore-1", **mount_change,
+                       old_value='{"mounted":true,"accessible":false}', new_value='{"mounted":true,"accessible":true}')
+    state_session.add(first)
+    await state_session.flush()
+    second = change_row(vc, T2, NOW, element="datastore-2", **mount_change,
+                        old_value='{"mounted":true,"accessible":true}', new_value='{"mounted":false,"accessible":true}')
+    state_session.add(second)
+    await state_session.flush()
+    body = (await get_mounts(state_client, vc, host_moid="h1")).json()
+    assert second.id > first.id
+    assert [c["id"] for c in body["changes"][:2]] == [second.id, first.id]
 
 
 async def test_storage_mounts_requires_viewer(viewer_client, anon_client):

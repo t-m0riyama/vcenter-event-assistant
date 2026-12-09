@@ -710,7 +710,8 @@ async def _inaccessible_mounts(
 ) -> dict[str, _InaccessibleMounts]:
     """マウントしていて届かない（``mounted`` が真で ``accessible`` が偽）行を、ホストごとにまとめる。
 
-    マウントのジョブを止めているときは、古い値で要注意にしないため空にする。問い合わせは 2 つ
+    マウントの記録の状態が ``disabled``（ジョブを止めている、または vCenter の接続を無効にしている）ときは、
+    止まった古い値で要注意にしないため空にする。問い合わせは 2 つ
     （マウントの記録と、届かない行）。JSON の中の真偽値の判定は DB の中で行い、届かない行だけを
     受け取る（判定はマウントの行のすべてに対して行う。行をすべて Python に読んで判定するより速い）。
     ``mounted``・``accessible`` を値に書くのは ``storage.mount`` の正規化だけで、値は真偽値か None なので、
@@ -719,7 +720,7 @@ async def _inaccessible_mounts(
     if not storage_mount_enabled(settings):
         return {}
     recording = await _recording(session, settings, vcenter_id, _MOUNT_KEY)
-    if recording is None:
+    if recording is None or recording.status == "disabled":
         return {}
     state = InventoryEntityState
     rows = (
@@ -736,6 +737,9 @@ async def _inaccessible_mounts(
     for moid, name, verified_at in rows:
         host = hosts.setdefault(moid, _InaccessibleMounts(name=name, count=0, verified=[], carried_over=False))
         host.count += 1
+        # 名前は行の並びに依らないよう、小さいほうにする（同じホストの行は普通は同じ名前）。
+        if name is not None and (host.name is None or name < host.name):
+            host.name = name
         host.verified.append(as_utc(verified_at))
         host.carried_over = host.carried_over or recording.carried_over(verified_at)
     return hosts
