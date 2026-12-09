@@ -247,7 +247,7 @@ LUN ごとに、要素（element）を次のように決める。要素は、**�
 ### 2.4 PDL の照会（PR D）
 
 - API: `GET /api/inventory/storage/device-lookup?vcenter_id=…&device_id=…&at=…&host_moid=…`（viewer 以上）。
-  - `device_id`: 検知のデバイス ID（`detection.py:65` の表記のまま）。ローカルのデバイスの要素は `/` を含むため、経路の引数ではなく、問い合わせの引数で受け取る。
+  - `device_id`: 検知のデバイス ID（`detection.py:65` の表記のまま）。検知と同じ形（`device_ids.py` の `DEVICE_ID_PATTERN`。`/` を含まない 128 文字まで）だけを受け付け、合わなければ 422 にする（PR D のレビュー。`/` を含む値を受けると、別のホストの修飾つきの要素に当たるため）。デバイス ID の文字の集合（`.`・`:` を含む）を経路の区切りと混ぜないよう、問い合わせの引数で受け取る。
   - `host_moid`: 検知のホスト。任意。
   - サーバーは、`device_id` を小文字にし、要素の候補を作る。接頭辞で共有かローカルかを決めつけない。2.2 では、接頭辞が `naa.`・`eui.` でも、`VmfsVolume.local` が真ならホストで修飾して保存するためである。
     - `host_moid` があるとき: 修飾なしのデバイス ID と、`{host_moid}/{デバイス ID}` の 2 つを候補にし、保存済みの対応から両方を引く。どちらに当たったかで、共有かローカルかが決まる。
@@ -268,7 +268,8 @@ LUN ごとに、要素（element）を次のように決める。要素は、**�
   - 対応の表の `datastore_name` は、LLM に渡すときは匿名化の対象にする（PR D・G で扱う）。今は LLM と調査資料の出力から参照していない（`tests/test_storage_nfs_not_exported.py`）。
 - 実装での決定（PR D）:
   - 照会は `services/storage_mapping.py` の `lookup_storage_device` に置いた（対応の表を読む既存のモジュール。`tests/test_storage_nfs_not_exported.py` の許可の一覧は変えていない）。照会の結果は LLM と調査資料の出力に渡さない（PR D では匿名化を足さない）。
-  - `at` は必須にした（影響範囲のような「省くと今」の丸めはしない）。`device_id` は 1〜1,024 文字、`host_moid` は 1〜256 文字。
+  - `at` は必須にした（影響範囲のような「省くと今」の丸めはしない）。`device_id` は `DEVICE_ID_PATTERN` の全体一致（1〜128 文字）、`host_moid` は 1〜256 文字で `/` を含まないもの。合わなければ API は 422、サービスの関数は ValueError（PR D のレビュー）。
+  - （レビューで追加）`datastore_status` に `stale` を足した。`at` が対応のジョブの最後の成功（`datastores_last_success_at`）＋ `STORAGE_MAPPING_INTERVAL_SECONDS` の 2 倍より後なら、`ok`・`unknown_device` のどちらになるはずでも `stale` にし、行があれば返す。`vm_status` も影響範囲と同じ基準（`at` 以前の最後の関係の観測から同期の間隔の 2 倍を超えたら）で `stale` を返す。VM の並びは影響範囲と同じ並べ方（`name_order`）にした。
   - 候補の要素にも保存と同じ `_fit_element`（512 文字を超えたらハッシュ）を当てる。修飾なしの候補と修飾つきの候補のどちらに当たったかを、データストアごとの `scope`（`shared`・`local`）で返す。
   - **データストアの記録の始まり（計画からの変更）:** `mapping_first_success_at` だけでなく、対応の保持期間の始まり（今 − `storage_mapping_retention_days`）との遅いほうにした。閉じた対応は保持期間で消えるため、それより前の時点を `unknown_device` と言えない。対応のジョブが一度も成功していない（状態の行が無い・`mapping_first_success_at` が空）ときも `not_recorded`。始まりは `datastores_recorded_since` で返す。
   - `host_required` の末尾一致の確認も、`at` の時点で開いていた行だけを見る（前にローカルとして記録していただけのデバイスで、ホストを渡しても引けないのに `host_required` を返さないため）。`_`・`%` はエスケープする（`t10.` の ID は `_` を含む）。

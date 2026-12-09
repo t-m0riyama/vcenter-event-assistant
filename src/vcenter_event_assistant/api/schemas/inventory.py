@@ -60,8 +60,8 @@ class InventoryImpactResponse(BaseModel):
 
 
 # PDL の照会（Issue #562 の PR D、計画書 2.4）。
-DeviceDatastoreStatus = Literal["ok", "not_recorded", "unknown_device", "host_required"]
-DeviceVmStatus = Literal["ok", "not_recorded"]
+DeviceDatastoreStatus = Literal["ok", "stale", "not_recorded", "unknown_device", "host_required"]
+DeviceVmStatus = Literal["ok", "stale", "not_recorded"]
 
 
 class DeviceLookupDatastore(BaseModel):
@@ -93,6 +93,8 @@ class DeviceLookupResponse(BaseModel):
     at: datetime
     datastore_status: DeviceDatastoreStatus
     datastores_recorded_since: datetime | None
+    # 対応のジョブの最後の成功（mapping_last_success_at）。at がこれ＋間隔の 2 倍より後なら stale。
+    datastores_last_success_at: datetime | None
     datastores: list[DeviceLookupDatastore]
     vm_status: DeviceVmStatus
     vms_recorded_since: datetime | None

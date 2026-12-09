@@ -548,7 +548,7 @@ vCenter を順に収集するため、1 回のジョブの読み取り待ち時�
 - **ログ。** 成功した回は `storage mapping sync vcenter_id=… datastores=… vmfs=… nfs=… carried=… devices=…`（INFO）、失敗した回は `storage mapping sync failed vcenter_id=…: <型の名前>: <定型句>`（WARNING）。データストアの名前・デバイス ID・NFS の接続先は出さない。
 - **権限。** データストアを参照できる読み取り権限（System.View・System.Read）で足り、インベントリの収集と同じ権限で読める。見える範囲は登録したアカウントの権限に従う。
 - **行数の目安。** 共有の LUN はデータストアのエクステント 1 つにつき 1 行、ローカルの形のデバイス（`t10.`・`mpx.` など）はマウントしているホストごとに 1 行。行は対応が変わったときだけ増え、閉じた行は保持期間を過ぎたら定期削除（`purge_metrics`）で消える。
-- **PDL の照会（PR D）。** 記録した対応から、デバイス ID と時刻で、その時点にデバイスが載っていたデータストアと、それを使う VM を引ける（`GET /api/inventory/storage/device-lookup`。[API の仕様](../development/backend.md)）。記録を始める前の時刻と、`STORAGE_MAPPING_RETENTION_DAYS` より前の時刻は `not_recorded` になる（閉じた対応が消えているため）。保持期間を延ばすと、さかのぼれる期間も延びる。対応の変化は最大で `STORAGE_MAPPING_INTERVAL_SECONDS`（既定 3600 秒）遅れて記録され、検知の時刻は vCenter の時計なので、データストアの構成を変えた直後の時刻では前の対応が返ることがある。
+- **PDL の照会（PR D）。** 記録した対応から、デバイス ID と時刻で、その時点にデバイスが載っていたデータストアと、それを使う VM を引ける（`GET /api/inventory/storage/device-lookup`。[API の仕様](../development/backend.md)）。記録を始める前の時刻と、`STORAGE_MAPPING_RETENTION_DAYS` より前の時刻は `not_recorded` になる（閉じた対応が消えているため）。保持期間を延ばすと、さかのぼれる期間も延びる。対応の変化は最大で `STORAGE_MAPPING_INTERVAL_SECONDS`（既定 3600 秒）遅れて記録され、検知の時刻は vCenter の時計である。遅れは両側に出る: データストアの構成を変えた直後の時刻では前の対応が返ることがあり、検知の直前に作った・エクステントを足したデバイスは `unknown_device` になることがある。ジョブが止まっている・失敗し続けている時刻（最後の成功から間隔の 2 倍を超えた時刻）は `stale` になる。
 - **実機での確かめ。** アプリのコードの経路で 1 回だけ読んで保存し、件数だけを出すには、アプリの `.env` があるチェックアウトで次を実行する。アプリを止めるか、試験用の DB で流す（vCenter ごとのロックはプロセスの中だけなので、動いているアプリの定期のジョブと同時に保存すると、片方が失敗として記録されることがある）。出すのは件数と、`storage.nfs` の値の項目の名前だけで、名前・デバイス ID・接続先は出さない。
 
     ```bash

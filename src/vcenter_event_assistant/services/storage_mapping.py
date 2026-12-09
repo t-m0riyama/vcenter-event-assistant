@@ -47,7 +47,14 @@ from vcenter_event_assistant.db.models import (
     InventorySyncState,
     VCenter,
 )
-from vcenter_event_assistant.services.inventory_impact import related_moids, relations_recorded_since
+from vcenter_event_assistant.device_ids import DEVICE_ID_PATTERN
+from vcenter_event_assistant.services.inventory_impact import (
+    name_order,
+    related_moids,
+    relations_observed_before,
+    relations_recorded_since,
+    relations_stale_after,
+)
 from vcenter_event_assistant.mocks.mock_inventory import mock_storage_mapping
 from vcenter_event_assistant.services import inventory, storage_jobs
 from vcenter_event_assistant.services.entity_state import (
@@ -469,6 +476,11 @@ def lookup_device_id(raw: str) -> str:
     return (device_id or raw).lower()
 
 
+def valid_lookup_host_moid(host_moid: str) -> bool:
+    """照会のホストの moid。``/`` を含むと、修飾つきの要素の区切りと区別できない。"""
+    return "/" not in host_moid
+
+
 def _open_at(at: datetime) -> Any:
     devices = InventoryDatastoreDevice
     return and_(devices.valid_from <= at, or_(devices.valid_to.is_(None), devices.valid_to > at))
@@ -546,7 +558,8 @@ async def _vms_at(
                 InventoryObject,
                 and_(InventoryObject.vcenter_id == vcenter_id, InventoryObject.moid == vms.c.child_moid),
             )
-            .order_by(func.coalesce(name, vms.c.child_moid), vms.c.child_moid)
+            # 影響範囲の一覧と同じ並べ方（照合順序を固定し、小文字の名前・名前・moid）。
+            .order_by(*name_order(session, func.coalesce(name, vms.c.child_moid), vms.c.child_moid))
             .limit(LOOKUP_VM_LIMIT)
         )
     ).all()
@@ -571,11 +584,25 @@ async def lookup_storage_device(
       接頭辞で共有かローカルかを決めつけず、当たった要素で決める（計画書 2.4）。
     - データストアの記録の始まりは、対応のジョブの最初の成功と、対応の保持期間の始まりの遅いほう
       （閉じた対応は ``storage_mapping_retention_days`` で消えるため）。VM は影響範囲と同じ始まり。
+    - ``at`` が対応のジョブの最後の成功＋間隔の 2 倍より後なら ``stale``（行があれば返す）。VM は
+      影響範囲と同じく、直前の関係の観測からの幅で ``stale`` を決める。
     - 照会の結果（データストアの名前を含む）は LLM と調査資料の出力に渡さない。
+
+    ``device_id`` は検知と同じ形（``DEVICE_ID_PATTERN``）、``host_moid`` は ``/`` を含まないこと。
+    合わなければ ValueError（呼び出し側の誤り。``/`` を含む ID で別のホストの修飾つきの行に届かないため）。
     """
+    if DEVICE_ID_PATTERN.fullmatch(device_id) is None:
+        raise ValueError("device_id must match DEVICE_ID_PATTERN")
+    if host_moid is not None and not valid_lookup_host_moid(host_moid):
+        raise ValueError("host_moid must not contain '/'")
     center = (
         await session.execute(
-            select(VCenter.id, InventorySyncState.first_success_at, InventoryStorageSyncState.mapping_first_success_at)
+            select(
+                VCenter.id,
+                InventorySyncState.first_success_at,
+                InventoryStorageSyncState.mapping_first_success_at,
+                InventoryStorageSyncState.mapping_last_success_at,
+            )
             .outerjoin(InventorySyncState, InventorySyncState.vcenter_id == VCenter.id)
             .outerjoin(InventoryStorageSyncState, InventoryStorageSyncState.vcenter_id == VCenter.id)
             .where(VCenter.id == vcenter_id)
@@ -583,7 +610,8 @@ async def lookup_storage_device(
     ).one_or_none()
     if center is None:
         return None
-    _, relations_first, mapping_first = center
+    _, relations_first, mapping_first, mapping_last = center
+    mapping_last_at = as_utc(mapping_last) if mapping_last is not None else None
     now = utcnow()
     at = as_utc(at)
     device = lookup_device_id(device_id)
@@ -616,11 +644,23 @@ async def lookup_storage_device(
             datastore_status = "host_required"
         else:
             datastore_status = "unknown_device"
+        stale_after = timedelta(seconds=2 * settings.storage_mapping_interval_seconds)
+        if datastore_status in ("ok", "unknown_device") and (
+            mapping_last_at is None or at > mapping_last_at + stale_after
+        ):
+            # ジョブが止まっている・失敗し続けている。対応が無いとも、変わっていないとも言えない。
+            datastore_status = "stale"
 
-    vm_status: DeviceVmStatus = "not_recorded" if vms_since is None or at < vms_since else "ok"
+    vm_status: DeviceVmStatus
+    if vms_since is None or at < vms_since:
+        vm_status = "not_recorded"
+    else:
+        observed = await relations_observed_before(session, vcenter_id, at)
+        stale = observed is None or at - observed > relations_stale_after(settings)
+        vm_status = "stale" if stale else "ok"
     vms = (
         await _vms_at(session, vcenter_id, at, candidates, host_moid)
-        if vm_status == "ok" and datastores
+        if vm_status != "not_recorded" and datastores
         else DeviceLookupVms(items=[], total=0)
     )
     return DeviceLookupResponse(
@@ -630,6 +670,7 @@ async def lookup_storage_device(
         at=at,
         datastore_status=datastore_status,
         datastores_recorded_since=datastores_since,
+        datastores_last_success_at=mapping_last_at,
         datastores=datastores,
         vm_status=vm_status,
         vms_recorded_since=vms_since,

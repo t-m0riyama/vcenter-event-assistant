@@ -913,12 +913,16 @@ def mapping(vc, ds, element, valid_from=T0, valid_to=None, *, name=None):
     )
 
 
-async def lookup_center(session, *rows, mapping_since=T0, inventory_at=T0):
+async def lookup_center(
+    session, *rows, mapping_since=T0, inventory_at=T0, mapping_success=NOW, objects=LOOKUP_OBJECTS,
+):
     vc = await add_center(session, f"lookup-{uuid4().hex[:8]}")
     if inventory_at is not None:
-        await observe(session, vc, inventory_at, LOOKUP_OBJECTS, LOOKUP_RELATIONS)
+        await observe(session, vc, inventory_at, objects, LOOKUP_RELATIONS)
     if mapping_since is not None:
-        session.add(InventoryStorageSyncState(vcenter_id=vc, mapping_first_success_at=mapping_since))
+        session.add(InventoryStorageSyncState(
+            vcenter_id=vc, mapping_first_success_at=mapping_since, mapping_last_success_at=mapping_success,
+        ))
     session.add_all([row(vc) for row in rows])
     await session.flush()
     return vc
@@ -1147,8 +1151,87 @@ async def test_device_lookup_validation(inventory_client, inventory_session):
         assert (await inventory_client.get(LOOKUP, params=params)).status_code == 422, missing
     for params in (
         {"device_id": ""}, {"device_id": "x" * 1025}, {"host_moid": ""}, {"host_moid": "h" * 257},
+        # 検知と同じデバイス ID の形（DEVICE_ID_PATTERN）だけを受け付ける。「/」で別のホストの行に届かない。
+        {"device_id": "h1/naa.600a"}, {"device_id": "naa.600a\x00"}, {"device_id": "x" * 129},
+        {"device_id": "naa.600a%"}, {"device_id": "naa.600a\\"}, {"host_moid": "a/b"},
     ):
         assert (await inventory_client.get(LOOKUP, params={**base, **params})).status_code == 422, params
+
+
+async def test_device_lookup_qualified_device_id_cannot_reach_other_host(inventory_client, inventory_session):
+    vc = await lookup_center(inventory_session, lambda vc: mapping(vc, "ds1", "h9/naa.10ca1"))
+    for params in ({}, {"host_moid": "h1"}):
+        response = await lookup(inventory_client, vc, "h9/naa.10ca1", T1, **params)
+        assert response.status_code == 422, params
+
+
+async def test_device_lookup_service_rejects_malformed_ids(inventory_session, inventory_settings):
+    from vcenter_event_assistant.services.storage_mapping import lookup_storage_device
+
+    vc = await lookup_center(inventory_session, lambda vc: mapping(vc, "ds1", "h9/naa.10ca1"))
+    for device_id, host_moid in (("h9/naa.10ca1", None), ("naa.10ca1", "a/b"), ("x" * 129, None)):
+        with pytest.raises(ValueError):
+            await lookup_storage_device(
+                inventory_session, inventory_settings, vcenter_id=vc, device_id=device_id, at=T1,
+                host_moid=host_moid,
+            )
+
+
+async def test_device_lookup_accepts_long_t10_id(inventory_client, inventory_session):
+    # 実機のローカルの LUN は t10. だった（計画書 1.5）。下線と製品名を含む形が通ること。
+    device = "t10.ATA_____Samsung_SSD_860_EVO_500GB_______________S3Z1NB0K123456X_____"
+    vc = await lookup_center(inventory_session, lambda vc: mapping(vc, "ds1", f"h1/{device.lower()}"))
+    body = lookup_body(await lookup(inventory_client, vc, device, T1, host_moid="h1"))
+    assert datastore_moids(body) == [("ds1", "local")]
+
+
+async def test_device_lookup_vm_order_matches_impact(inventory_client, inventory_session, monkeypatch):
+    from vcenter_event_assistant.services import storage_mapping
+
+    monkeypatch.setattr(storage_mapping, "LOOKUP_VM_LIMIT", 1)
+    objects = {
+        **LOOKUP_OBJECTS,
+        "vm1": InventoryObjectData("VirtualMachine", "Zeta"),
+        "vm2": InventoryObjectData("VirtualMachine", "alpha"),
+    }
+    vc = await lookup_center(inventory_session, lambda vc: mapping(vc, "ds1", "naa.600a"), objects=objects)
+    body = lookup_body(await lookup(inventory_client, vc, "naa.600a", T1))
+    assert body["vms"] == {"total": 2, "items": [{"moid": "vm2", "name": "alpha"}]}
+
+
+async def test_device_lookup_stale_when_mapping_job_stopped(
+    inventory_client, inventory_session, inventory_settings,
+):
+    inventory_settings.storage_mapping_interval_seconds = 3600
+    vc = await lookup_center(
+        inventory_session, lambda vc: mapping(vc, "ds1", "naa.600a"), mapping_success=T0,
+    )
+    within = lookup_body(await lookup(inventory_client, vc, "naa.600a", T0 + timedelta(hours=2)))
+    assert within["datastore_status"] == "ok"
+    assert utc_field(within, "datastores_last_success_at") == T0
+    late = T0 + timedelta(hours=2, seconds=1)
+    body = lookup_body(await lookup(inventory_client, vc, "naa.600a", late))
+    # 開いた行は返すが、確かでないと分かる状態にする。
+    assert body["datastore_status"] == "stale"
+    assert datastore_moids(body) == [("ds1", "shared")]
+    unknown = lookup_body(await lookup(inventory_client, vc, "naa.dead", late))
+    assert unknown["datastore_status"] == "stale"
+    assert unknown["datastores"] == []
+    never = await lookup_center(inventory_session, mapping_success=None)
+    assert lookup_body(await lookup(inventory_client, never, "naa.600a", T1))["datastore_status"] == "stale"
+
+
+async def test_device_lookup_vms_stale_when_relations_not_observed(
+    inventory_client, inventory_session, inventory_settings,
+):
+    # 影響範囲と同じ基準: 直前の関係の観測から同期の間隔の 2 倍を超えたら stale。
+    inventory_settings.inventory_sync_interval_seconds = 600
+    vc = await lookup_center(inventory_session, lambda vc: mapping(vc, "ds1", "naa.600a"))
+    body = lookup_body(await lookup(inventory_client, vc, "naa.600a", T0 + timedelta(seconds=1201)))
+    assert body["vm_status"] == "stale"
+    assert vm_moids(body) == ["vm1", "vm2"]
+    ok = lookup_body(await lookup(inventory_client, vc, "naa.600a", T0 + timedelta(seconds=1200)))
+    assert ok["vm_status"] == "ok"
 
 
 async def test_device_lookup_permissions(viewer_client, anon_client):

@@ -2,10 +2,10 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
-from sqlalchemy import Select, case, false, func, literal, or_, select, text, union_all
+from sqlalchemy import ColumnElement, Select, case, false, func, literal, or_, select, text, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.api.schemas.inventory import (
@@ -206,6 +206,15 @@ def vm_host_intervals(
     )
 
 
+def name_order(
+    session: AsyncSession, name: ColumnElement[str], moid: ColumnElement[str]
+) -> tuple[ColumnElement[Any], ...]:
+    """名前の順の並べ方。DB の既定の照合順序によらず、同じ名前順で上限を適用する（PDL の照会でも使う）。"""
+    collation = "C" if session.get_bind().dialect.name == "postgresql" else "BINARY"
+    sort_name = name.collate(collation)
+    return func.lower(sort_name), sort_name, moid.collate(collation)
+
+
 async def _read_group(
     session: AsyncSession, vcenter_id: UUID, moid: str, at: datetime, path: GroupPath
 ) -> InventoryImpactGroup:
@@ -217,9 +226,6 @@ async def _read_group(
     endpoints = related.distinct().subquery()
     endpoint_moid = endpoints.c[0]
     name = func.coalesce(func.nullif(InventoryObject.name, ""), endpoint_moid)
-    # DB の既定の照合順序によらず、同じ名前順で上限を適用する。
-    collation = "C" if session.get_bind().dialect.name == "postgresql" else "BINARY"
-    sort_name = name.collate(collation)
     rows = (
         await session.execute(
             select(
@@ -235,9 +241,7 @@ async def _read_group(
                 (InventoryObject.vcenter_id == vcenter_id)
                 & (InventoryObject.moid == endpoint_moid),
             )
-            .order_by(
-                func.lower(sort_name), sort_name, endpoint_moid.collate(collation)
-            )
+            .order_by(*name_order(session, name, endpoint_moid))
             .limit(_LIMIT)
         )
     ).all()
@@ -334,6 +338,19 @@ def relations_recorded_since(
     return max(as_utc(first_success), now - timedelta(days=settings.event_retention_days))
 
 
+def relations_stale_after(settings: Settings) -> timedelta:
+    """直前の関係の観測からこの幅を超えた時点は ``stale``（影響範囲と PDL の照会で共通）。"""
+    return timedelta(seconds=2 * settings.inventory_sync_interval_seconds)
+
+
+async def relations_observed_before(
+    session: AsyncSession, vcenter_id: UUID, at: datetime
+) -> datetime | None:
+    """``at`` 以前の最後の関係の観測の時刻。"""
+    before, _ = await _surrounding_observations(session, vcenter_id, at)
+    return before
+
+
 def related_moids(
     vcenter_id: UUID,
     at: datetime,
@@ -409,7 +426,7 @@ async def resolve_inventory_target(
         target=obj,
         at=at,
         prev=prev,
-        stale_after=timedelta(seconds=2 * settings.inventory_sync_interval_seconds),
+        stale_after=relations_stale_after(settings),
     )
     return ResolvedTarget(
         vcenter_name=vcenter_name,
