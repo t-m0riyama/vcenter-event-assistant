@@ -437,4 +437,20 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
       animations: 'disabled',
     })
   }
+
+  // 対象の詳細（Issue #553）。イベント一覧の対象名から入る（シードの demo-esxi-01 にアラーム・イベント・インシデント・状態がある）。
+  // 詳細画面は隠れても残り、アラームの区画がタイムラインと同じ部品なので、タイムラインの手順より後に撮る
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.goto('/#/events')
+  const entityLink = page.locator('.panel:visible').getByRole('link', { name: 'demo-esxi-01 の詳細を開く' }).first()
+  await entityLink.click()
+  await expect(page.getByRole('heading', { level: 2, name: '対象の詳細: demo-esxi-01（ホスト）' })).toBeVisible()
+  // 見出しの件数は区画の結果から作るので、件数が出たら区画も読み終えている
+  await expect(page.getByText('紐付くインシデント', { exact: true }).locator('xpath=..')).toContainText(/\d+ 件/)
+  await page.evaluate(() => window.scrollTo(0, 0))
+  await settleTabChrome(page)
+  await page.screenshot({
+    path: path.join(screenshotOutputDir, 'entity-detail.png'),
+    fullPage: false,
+  })
 })
