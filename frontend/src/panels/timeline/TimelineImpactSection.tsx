@@ -77,10 +77,24 @@ function lunNotice({ status, recorded_since: since, last_success_at: last }: Lun
   }
 }
 
-/** LUN のグループ。デバイス ID はそのまま出し、絞り込みにもリンクにもしない。ローカルのデバイスはホストを添える。 */
+/**
+ * LUN のグループを出すか。ホスト・VM が起点で、記録があって 0 件のときは出さない（NFS だけを使うホスト・VM で
+ * 毎回「LUN（0 件）」を出さないため）。データストアが起点の 0 件は、対応の欠けに気づく材料として出す。
+ */
+function showLunGroup(impact: InventoryImpactResponse): impact is InventoryImpactResponse & { luns: Luns } {
+  const { luns } = impact
+  if (!luns) return false
+  return !(luns.status === 'ok' && luns.total === 0 && impact.target.entity_type !== 'Datastore')
+}
+
+/**
+ * LUN のグループ。デバイス ID はそのまま出し、絞り込みにもリンクにもしない。ホストで区別するデバイス（要素を
+ * ホストで修飾したもの。ローカルのデバイスとは限らない）はホストを添える。
+ */
 function LunGroup({ luns, timeZone }: { luns: Luns; timeZone: string }) {
   const { items, total } = luns
-  const title = `LUN（${total} 件）`
+  // 記録が無いときは件数を出さない（「LUN（0 件）」と読み違えないため）。
+  const title = luns.status === 'not_recorded' ? 'LUN（記録なし）' : `LUN（${total} 件）`
   const notice = lunNotice(luns, timeZone)
   const body = (
     <>
@@ -90,7 +104,7 @@ function LunGroup({ luns, timeZone }: { luns: Luns; timeZone: string }) {
           {items.map((item) => (
             <li key={item.element} className="timeline-impact__lun">
               <span className="timeline-impact__device">{item.device_id}</span>
-              {item.host_moid !== null && <span>（ローカル: {item.host_name ?? item.host_moid}）</span>}
+              {item.host_moid !== null && <span>（ホスト: {item.host_name ?? item.host_moid}）</span>}
             </li>
           ))}
           {total > items.length && <li>ほか {total - items.length} 件</li>}
@@ -270,7 +284,11 @@ function ImpactResult({
 
   const { impact } = result
   const message = statusMessage(impact, timeZone)
-  const { changes, luns } = impact
+  const { changes } = impact
+  const luns = showLunGroup(impact) ? impact.luns : null
+  // データストアが起点で LUN を返すサーバーは、LUN の付け外しも変化に数える。
+  const lunChanges = (impact.target.entity_type === 'Datastore' && impact.luns != null) ||
+    (changes?.items.some((change) => change.kind === 'datastore_lun') ?? false)
 
   return (
     <>
@@ -317,7 +335,7 @@ function ImpactResult({
       )}
       {changes && (
         <details className="timeline-impact__changes">
-          <summary>期間中の変化（関係の開始・終了 {changes.total} 件）</summary>
+          <summary>{`期間中の変化（${lunChanges ? '関係と LUN ' : '関係'}の開始・終了 ${changes.total} 件）`}</summary>
           {changes.total > 0 ? (
             <ul>
               {combineChanges(changes.items).map(({ at, text, index }) => (
