@@ -1287,3 +1287,111 @@ async def test_inventory_status_returns_mount_columns(state_client, state_sessio
         setattr(state_settings, flag, False)
         assert (await state_client.get(STATUS)).json()["mount_enabled"] is False, flag
         setattr(state_settings, flag, True)
+
+
+# --- NFS の接続先（Issue #562 の PR C） ---
+
+
+async def mapping_recorded(session, vc, *, first=T0, started=T2, success=None, **columns):
+    from vcenter_event_assistant.db.models import InventoryStorageSyncState
+
+    state = InventoryStorageSyncState(
+        vcenter_id=vc,
+        mapping_instance_uuid="vc",
+        mapping_first_success_at=first,
+        mapping_last_started_at=started,
+        mapping_last_success_at=success or started + timedelta(seconds=5),
+        **columns,
+    )
+    session.add(state)
+    await session.flush()
+    return state
+
+
+def nfs_row(vc, moid, *, verified=T2):
+    return state_row(
+        vc, moid, "storage.nfs", {
+            "type": "NFS", "security_type": None, "protocol_endpoint": False,
+            "remote_host": "nas.example", "remote_path": "/export/a",
+            "remote_host_names": None, "remote_host_names_count": 0, "server_key": "nas.example",
+        }, verified=verified, entity_type="Datastore", name="nfs-1",
+    )
+
+
+async def test_storage_nfs_is_read_by_key_with_the_mapping_recording(state_client, state_session, state_settings):
+    vc = await add_center(state_session)
+    await recorded(state_session, vc, started=T1)
+    await mapping_recorded(
+        state_session, vc, started=T2, mapping_last_warning="mapping warning", mapping_last_warning_at=T2
+    )
+    state_session.add(nfs_row(vc, "datastore-9"))
+    await state_session.flush()
+
+    # key を渡さないときは返さない（ストレージのキーは key で指定したときだけ）。
+    assert (await get_states(state_client, vc, "datastore-9")).json()["items"] == []
+    body = (await get_states(state_client, vc, "datastore-9", key="storage.nfs")).json()
+    assert body["status"] == "ok"
+    assert body["last_started_at"] == iso(T2)
+    assert body["last_warning"] == "mapping warning"
+    assert [(i["key"], i["key_label"], i["carried_over"]) for i in body["items"]] == [
+        ("storage.nfs", "NFS の接続先", False),
+    ]
+    # 接続先はそのまま返す（viewer 以上、計画書 8.3 の N3）。
+    assert body["items"][0]["value"]["remote_host"] == "nas.example"
+    assert body["target"] == {"moid": "datastore-9", "entity_type": "Datastore", "name": "nfs-1"}
+
+    state_settings.storage_mapping_enabled = False
+    disabled = (await get_states(state_client, vc, "datastore-9", key="storage.nfs")).json()
+    assert disabled["status"] == "disabled"
+    state_settings.storage_mapping_enabled = True
+
+
+async def test_storage_nfs_changes_are_listed_only_by_key(state_client, state_session, fixed_now):
+    vc = await add_center(state_session)
+    await recorded(state_session, vc)
+    await mapping_recorded(state_session, vc)
+    state_session.add(
+        change_row(vc, T1, T2, moid="datastore-9", key="storage.nfs", entity_type="Datastore",
+                   old_value='{"remote_host":"a"}', new_value='{"remote_host":"b"}'),
+    )
+    await state_session.flush()
+    assert (await get_changes(state_client, vc, "datastore-9")).json()["items"] == []
+    body = (await get_changes(state_client, vc, "datastore-9", key="storage.nfs")).json()
+    assert [(i["key"], i["new_value"]) for i in body["items"]] == [("storage.nfs", {"remote_host": "b"})]
+    assert body["first_success_at"] == iso(T0)
+
+
+async def test_storage_nfs_requires_viewer(viewer_client, anon_client):
+    async with session_scope() as session:
+        vc = await add_center(session)
+    for path in (STATES, CHANGES):
+        query = {"vcenter_id": str(vc), "entity_moid": "datastore-9", "key": "storage.nfs"}
+        assert (await viewer_client.get(path, params=query)).status_code == 200, path
+        assert (await anon_client.get(path, params=query)).status_code == 401, path
+
+
+async def test_inventory_status_returns_mapping_columns(state_client, state_session, state_settings):
+    vc = await add_center(state_session)
+    await mapping_recorded(
+        state_session, vc, success=T2 + timedelta(seconds=5),
+        mapping_last_failure_at=T1, mapping_last_error="InventoryReadTimeout: x",
+        mapping_last_warning="warn", mapping_last_warning_at=T2, mapping_object_count=4,
+    )
+    body = (await state_client.get(STATUS)).json()
+    assert body["mapping_enabled"] is True
+    assert body["mapping_interval_seconds"] == state_settings.storage_mapping_interval_seconds
+    item = body["vcenters"][0]
+    assert {key: item[key] for key in item if key.startswith("mapping_")} == {
+        "mapping_first_success_at": iso(T0),
+        "mapping_last_started_at": iso(T2),
+        "mapping_last_success_at": iso(T2 + timedelta(seconds=5)),
+        "mapping_last_failure_at": iso(T1),
+        "mapping_last_error": "InventoryReadTimeout: x",
+        "mapping_last_warning": "warn",
+        "mapping_last_warning_at": iso(T2),
+        "mapping_object_count": 4,
+    }
+    for flag in ("scheduler_enabled", "inventory_sync_enabled", "storage_mapping_enabled"):
+        setattr(state_settings, flag, False)
+        assert (await state_client.get(STATUS)).json()["mapping_enabled"] is False, flag
+        setattr(state_settings, flag, True)

@@ -13,13 +13,10 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
-from concurrent.futures import Future
 from dataclasses import dataclass
 from datetime import datetime
 from threading import Thread
-from time import monotonic
 from typing import Any
 from uuid import UUID
 
@@ -27,7 +24,6 @@ from sqlalchemy import bindparam, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
-from vcenter_event_assistant.collectors.connection import connect_vcenter, disconnect
 from vcenter_event_assistant.collectors.storage_mounts import (
     StorageMountRead,
     read_storage_mounts,
@@ -43,7 +39,7 @@ from vcenter_event_assistant.db.models import (
 )
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.mocks.mock_inventory import mock_storage_mounts
-from vcenter_event_assistant.services import inventory
+from vcenter_event_assistant.services import inventory, storage_jobs
 from vcenter_event_assistant.services.entity_state import (
     EntityStateObservation,
     ObservedEntity,
@@ -52,8 +48,6 @@ from vcenter_event_assistant.services.entity_state import (
 )
 from vcenter_event_assistant.services.inventory import (
     EntityStateReadMissing,
-    InventoryReadsClosed,
-    InventoryReadStillRunning,
     InventoryReadTimeout,
 )
 from vcenter_event_assistant.settings import Settings
@@ -109,61 +103,26 @@ def _read_timeout(settings: Settings) -> float:
 
 def read_vcenter_mounts(vcenter: VCenter, settings: Settings, *, deadline: float) -> StorageMountRead:
     """接続から切断までを、呼び出したスレッドで行う（ジョブは専用のスレッドから呼ぶ）。"""
-    si = connect_vcenter(
-        host=vcenter.host,
-        protocol=vcenter.protocol,
-        port=vcenter.port,
-        username=vcenter.username,
-        password=vcenter.password,
-        verify_ssl=vcenter.verify_ssl,
-        proxy_url=settings.vcenter_http_proxy,
-        ca_bundle_path=settings.vcenter_ca_bundle,
-        http_connection_timeout=_read_timeout(settings),
+    return storage_jobs.read_with_connection(
+        vcenter,
+        settings,
+        timeout=_read_timeout(settings),
+        label="storage mount",
+        read=lambda content: read_storage_mounts(
+            content, deadline=deadline, timeout_error=InventoryReadTimeout
+        ),
     )
-    try:
-        return read_storage_mounts(
-            si.RetrieveContent(), deadline=deadline, timeout_error=InventoryReadTimeout
-        )
-    finally:
-        try:
-            disconnect(si)
-        except Exception as exc:
-            logger.warning(
-                "storage mount disconnect failed vcenter_id=%s: %s", vcenter.id, inventory._failure_text(exc)
-            )
 
 
 async def _read_in_thread(vcenter: VCenter, settings: Settings) -> StorageMountRead:
-    if _reads_closed:
-        raise InventoryReadsClosed
-    running = _reads.get(vcenter.id)
-    if running is not None:
-        if running.is_alive():
-            raise InventoryReadStillRunning
-        _reads.pop(vcenter.id, None)
-
-    timeout = _read_timeout(settings)
-    future: Future[StorageMountRead] = Future()
-    future.set_running_or_notify_cancel()
-    deadline = monotonic() + timeout
-
-    def run() -> None:
-        try:
-            future.set_result(read_vcenter_mounts(vcenter, settings, deadline=deadline))
-        except BaseException as exc:
-            future.set_exception(exc)
-
-    thread = Thread(target=run, name=f"storage-mount-{vcenter.id}", daemon=True)
-    _reads[vcenter.id] = thread
-    thread.start()
-    try:
-        async with asyncio.timeout(timeout):
-            # 取り消し（停止）のときは待たずに抜ける。スレッドの結果は捨てる。
-            return await asyncio.wrap_future(future)
-    except TimeoutError:
-        if future.done():
-            raise
-        raise InventoryReadTimeout from None
+    return await storage_jobs.read_in_thread(
+        _reads,
+        closed=_reads_closed,
+        vcenter_id=vcenter.id,
+        timeout=_read_timeout(settings),
+        name=f"storage-mount-{vcenter.id}",
+        read=lambda deadline: read_vcenter_mounts(vcenter, settings, deadline=deadline),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -359,28 +318,9 @@ async def record_storage_mount_failure(
     settings: Settings, vcenter_id: UUID, exc: Exception
 ) -> str:
     """失敗を ``mount_*`` の列だけに残す。文言は例外の型の名前と定型句だけ。"""
-    error = inventory._failure_text(exc)
-    try:
-        async with session_scope(settings=settings) as session:
-            if await session.get(VCenter, vcenter_id) is None:
-                logger.warning("storage mount target deleted vcenter_id=%s: %s", vcenter_id, error)
-                return error
-            state = await session.get(InventoryStorageSyncState, vcenter_id)
-            if state is None:
-                state = InventoryStorageSyncState(vcenter_id=vcenter_id)
-                session.add(state)
-            state.mount_last_failure_at = utcnow()
-            state.mount_last_error = error
-    except Exception as record_error:
-        logger.warning(
-            "storage mount failure record failed vcenter_id=%s: %s (sync failure: %s)",
-            vcenter_id,
-            inventory._failure_text(record_error),
-            error,
-        )
-        return error
-    logger.warning("storage mount sync failed vcenter_id=%s: %s", vcenter_id, error)
-    return error
+    return await storage_jobs.record_failure(
+        settings, vcenter_id, exc, prefix="mount", label="storage mount"
+    )
 
 
 async def sync_storage_mounts_once(
@@ -397,10 +337,10 @@ async def sync_storage_mounts_once(
             read = mock_storage_mounts(now or utcnow(), vcenter_name=vcenter.name)
         else:
             read = await _read_in_thread(vcenter, settings)
-        lock = inventory._locks.setdefault(vcenter.id, asyncio.Lock())
-        async with lock:
-            async with session_scope(settings=settings) as session:
-                await persist_storage_mounts(session, vcenter.id, read)
+        mounts = read
+        await storage_jobs.save_under_lock(
+            settings, vcenter.id, lambda session: persist_storage_mounts(session, vcenter.id, mounts)
+        )
     except Exception as exc:
         error = await record_storage_mount_failure(settings, vcenter.id, exc)
         if read is None:

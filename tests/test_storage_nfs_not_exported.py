@@ -1,0 +1,234 @@
+"""NFS の接続先（``storage.nfs``）を LLM・通知・調査資料の出力に渡さないことを固定する（Issue #562 の PR C）。
+
+接続先はそのまま保存し（今の値と、``history=True`` の変化の ``old_value``・``new_value``）、viewer 以上の
+API で返す（計画書 8.3 の N3）。対応の表の ``datastore_name`` も、LLM に渡すなら匿名化の対象になる。
+
+確かめ方:
+
+1. 名前の照合（``references``）: 状態の表（今の値と変化）・対応の表・``storage.nfs``・状態を読む関数の名前を
+   ソースの文字列で探す。参照してよいモジュールは ``ALLOWED`` に固定する。
+2. import の推移（``reachable``）: 守る側の入口（LLM・チャット・ダイジェスト・調査資料の出力・通知・
+   調べもの・監査ログ）から import を AST で推移的にたどり、表を読むモジュール（``READERS``）に届かない
+   ことと、届いたモジュールが名前の照合に当たらないことを確かめる。型と模擬のデータだけを定義する
+   モジュール（``DEFINITIONS``）は、名前の照合からは外す（たどるのは続ける）。
+
+読むモジュールを足すときは、匿名化か除外を決めてから、この一覧を直す。
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+from pathlib import Path
+
+import vcenter_event_assistant
+
+ROOT = Path(vcenter_event_assistant.__file__).parent
+PACKAGE = "vcenter_event_assistant"
+PATTERN = re.compile(
+    r"InventoryEntityState\w*|inventory_entity_state\w*|InventoryDatastoreDevice|inventory_datastore_devices"
+    r"|storage\.nfs|STORAGE_NFS|entity_state_views|storage_mapping|apply_entity_states"
+    r"|get_entity_state\w*|ENTITY_STATE_RULES"
+)
+# 状態の表・対応の表・storage.nfs を名前で参照してよいモジュール。
+ALLOWED = {
+    "api.routes.inventory",
+    "collectors.storage_mapping",
+    "db.models",
+    "jobs.scheduler",
+    "main",
+    "mocks.mock_inventory",
+    "services.entity_state",
+    "services.entity_state_views",
+    "services.inventory",
+    "services.storage_mapping",
+    "services.storage_mounts",
+    "settings",
+}
+# 表を読み書きするモジュール。守る側の入口から import でたどり着いてはいけない。
+READERS = {
+    "api.routes.inventory",
+    "services.entity_state_views",
+    "services.inventory",
+    "services.storage_jobs",
+    "services.storage_mapping",
+    "services.storage_mounts",
+}
+# 型・規則・模擬のデータを定義するだけのモジュール（名前の照合から外す。import はたどる）。
+DEFINITIONS = {
+    "collectors.entity_state",
+    "collectors.storage_mapping",
+    "db.models",
+    "mocks.mock_inventory",
+    "services.entity_state",
+    "settings",
+}
+GUARDED = (
+    "services.llm",
+    "services.chat",
+    "services.digest",
+    "services.incident_export",
+    "services.incident_timeline_export",
+    "services.incident_timeline_snapshot",
+    "services.incident_timeline_view",
+    "services.investigation_export_format",
+    "services.alerting",
+    "services.research",
+    "auth.audit",
+    "api.diagnostics_audit",
+)
+
+
+def references(text: str) -> bool:
+    return PATTERN.search(text) is not None
+
+
+def _module_name(path: Path) -> str:
+    parts = path.relative_to(ROOT).with_suffix("").parts
+    return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+
+
+def load_sources() -> dict[str, tuple[bool, str]]:
+    """モジュール名（パッケージ名を除く）→（パッケージか、ソース）。"""
+    return {
+        _module_name(path): (path.name == "__init__.py", path.read_text(encoding="utf-8"))
+        for path in ROOT.rglob("*.py")
+        if "__pycache__" not in path.parts
+    }
+
+
+def imports(name: str, sources: dict[str, tuple[bool, str]]) -> set[str]:
+    """``name`` が import するパッケージ内のモジュール（相対 import と ``from a import b`` の b も見る）。"""
+    is_package, text = sources[name]
+    here = name if is_package else name.rpartition(".")[0]
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.Import):
+            found.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                parts = [p for p in here.split(".") if p]
+                parts = parts[: len(parts) - (node.level - 1)] if node.level > 1 else parts
+                base = ".".join([PACKAGE, *parts, *([node.module] if node.module else [])])
+            else:
+                base = node.module or ""
+            found.add(base)
+            found.update(f"{base}.{alias.name}" for alias in node.names)
+    result: set[str] = set()
+    for target in found:
+        if target != PACKAGE and not target.startswith(f"{PACKAGE}."):
+            continue
+        local = target.removeprefix(PACKAGE).removeprefix(".")
+        while local and local not in sources:
+            local = local.rpartition(".")[0]
+        if local:
+            result.add(local)
+    return result
+
+
+def reachable(entries: list[str], sources: dict[str, tuple[bool, str]]) -> dict[str, str | None]:
+    """入口から import でたどり着くモジュールと、たどり着いた元（入口は None）。"""
+    seen: dict[str, str | None] = {entry: None for entry in entries}
+    stack = list(entries)
+    while stack:
+        current = stack.pop()
+        for target in imports(current, sources):
+            if target not in seen:
+                seen[target] = current
+                stack.append(target)
+    return seen
+
+
+def violations(entries: list[str], sources: dict[str, tuple[bool, str]]) -> list[str]:
+    """表を読むモジュールに届いた経路と、名前の照合に当たったモジュールを返す。"""
+    seen = reachable(entries, sources)
+
+    def chain(name: str) -> str:
+        path = [name]
+        while (parent := seen[path[-1]]) is not None:
+            path.append(parent)
+        return " <- ".join(path)
+
+    found = [f"reader: {chain(name)}" for name in seen if name in READERS]
+    found += [
+        f"reference: {chain(name)}"
+        for name in seen
+        if name not in DEFINITIONS and name not in READERS and references(sources[name][1])
+    ]
+    return sorted(found)
+
+
+def guarded_entries(sources: dict[str, tuple[bool, str]]) -> list[str]:
+    return [name for name in sources if any(name == g or name.startswith(f"{g}.") for g in GUARDED)]
+
+
+def test_only_allowed_modules_reference_the_state_and_mapping_tables():
+    referencing = {name for name, (_, text) in load_sources().items() if references(text)}
+    assert referencing <= ALLOWED, sorted(referencing - ALLOWED)
+
+
+def test_guarded_modules_do_not_reach_the_state_and_mapping_tables():
+    sources = load_sources()
+    entries = guarded_entries(sources)
+    # 入口のパスが変わったら、この試験が空振りしないように気づけるようにする。
+    for guarded in GUARDED:
+        assert any(name == guarded or name.startswith(f"{guarded}.") for name in entries), guarded
+    assert violations(entries, sources) == []
+
+
+# --- 照合そのものが、壊したときに落ちること ---
+
+
+def fake(**modules: str) -> dict[str, tuple[bool, str]]:
+    sources = {name.replace("__", "."): (False, text) for name, text in modules.items()}
+    for name in list(sources):
+        parts = name.split(".")
+        for i in range(1, len(parts)):
+            sources.setdefault(".".join(parts[:i]), (True, ""))
+    return sources
+
+
+def test_references_match_the_change_table_and_reader_functions():
+    for text in (
+        "from vcenter_event_assistant.db.models import InventoryEntityStateChange",
+        "select(inventory_entity_state_changes)",
+        "from vcenter_event_assistant.services.entity_state import ENTITY_STATE_RULES",
+        "await get_entity_state_changes(session)",
+        "await apply_entity_states(session)",
+        "InventoryDatastoreDevice.datastore_name",
+        "key == 'storage.nfs'",
+    ):
+        assert references(text), text
+    assert not references("from vcenter_event_assistant.db.models import InventoryObject")
+
+
+def test_violations_catch_a_direct_import_of_the_change_table():
+    sources = fake(
+        services__digest__context="from vcenter_event_assistant.db.models import InventoryEntityStateChange",
+        db__models="class InventoryEntityStateChange: ...",
+    )
+    assert violations(["services.digest.context"], sources) == [
+        "reference: services.digest.context"
+    ]
+
+
+def test_violations_catch_a_reader_reached_through_a_helper():
+    sources = fake(
+        services__digest__context="from vcenter_event_assistant.services import helper",
+        services__helper="from ..services.entity_state_views import get_entity_states  # noqa",
+        services__entity_state_views="def get_entity_states(): ...",
+    )
+    found = violations(["services.digest.context"], sources)
+    assert "reader: services.entity_state_views <- services.helper <- services.digest.context" in found
+    assert "reference: services.helper <- services.digest.context" in found
+
+
+def test_definitions_are_followed_but_not_matched():
+    sources = fake(
+        services__chat__run="from vcenter_event_assistant.mocks.mock_inventory import data",
+        mocks__mock_inventory="from vcenter_event_assistant.services.storage_mapping import x",
+        services__storage_mapping="STORAGE_NFS_KEY = 'storage.nfs'",
+    )
+    assert violations(["services.chat.run"], sources) == [
+        "reader: services.storage_mapping <- mocks.mock_inventory <- services.chat.run"
+    ]
