@@ -33,6 +33,22 @@ export const inventoryImpactResponseSchema = z.object({
     })),
     total: countSchema,
   }).nullish(),
+  /**
+   * データストアに載っている LUN（Issue #562 の PR G）。データストア・ホスト・VM が起点のときだけ返る。
+   * `groups` に入れないのは、`relation` の値を固定している古い画面が応答全体を読めなくなるため。
+   */
+  luns: z.object({
+    status: z.enum(['ok', 'stale', 'not_recorded']),
+    recorded_since: observationSchema,
+    last_success_at: observationSchema,
+    items: z.array(z.object({
+      element: z.string(),
+      device_id: z.string(),
+      host_moid: z.string().nullable(),
+      host_name: z.string().nullable(),
+    })),
+    total: countSchema,
+  }).nullish(),
 })
 
 const hostPeakSchema = z.object({
@@ -120,6 +136,23 @@ const inventoryVCenterStatusSchema = z.object({
   state_last_warning: z.string().nullable().optional(),
   state_last_warning_at: observationSchema.optional(),
   state_object_count: countSchema.nullable().optional(),
+  // マウントの記録と、データストアと LUN の対応の記録（Issue #562）。項目の無い古い応答も読む。
+  mount_first_success_at: observationSchema.optional(),
+  mount_last_started_at: observationSchema.optional(),
+  mount_last_success_at: observationSchema.optional(),
+  mount_last_failure_at: observationSchema.optional(),
+  mount_last_error: z.string().nullable().optional(),
+  mount_last_warning: z.string().nullable().optional(),
+  mount_last_warning_at: observationSchema.optional(),
+  mount_object_count: countSchema.nullable().optional(),
+  mapping_first_success_at: observationSchema.optional(),
+  mapping_last_started_at: observationSchema.optional(),
+  mapping_last_success_at: observationSchema.optional(),
+  mapping_last_failure_at: observationSchema.optional(),
+  mapping_last_error: z.string().nullable().optional(),
+  mapping_last_warning: z.string().nullable().optional(),
+  mapping_last_warning_at: observationSchema.optional(),
+  mapping_object_count: countSchema.nullable().optional(),
 })
 
 export const inventoryStatusResponseSchema = z.object({
@@ -127,6 +160,9 @@ export const inventoryStatusResponseSchema = z.object({
   config_enabled: z.boolean(),
   // 無い応答（古いサーバー）では、状態の読み取りの表示を出さない。
   state_enabled: z.boolean().optional(),
+  // 無い応答（古いサーバー）では、マウントと対応の記録の表示を出さない（Issue #562）。
+  mount_enabled: z.boolean().optional(),
+  mapping_enabled: z.boolean().optional(),
   interval_seconds: z.number().int(),
   timeout_seconds: z.number().int(),
   vcenters: z.array(inventoryVCenterStatusSchema),
@@ -207,6 +243,42 @@ export const vmAttentionResponseSchema = entityStateRecordingSchema.extend({
   total: countSchema,
   next_cursor: z.string().nullable(),
 })
+
+/** ホストかデータストアのマウントの状態と変化（Issue #562 の PR F1a）。 */
+export const storageMountsResponseSchema = entityStateRecordingSchema.extend({
+  target: inventoryTargetSchema,
+  recorded_since: observationSchema,
+  mounts: z.array(z.object({
+    host_moid: z.string(),
+    host_name: z.string(),
+    datastore_moid: z.string(),
+    datastore_name: z.string(),
+    datastore_type: z.string().nullable(),
+    mounted: z.boolean().nullable(),
+    accessible: z.boolean().nullable(),
+    inaccessible_reason: z.string().nullable(),
+    verified_at: isoOffsetDateTimeSchema,
+    carried_over: z.boolean(),
+  })),
+  mounts_total: countSchema,
+  changes: z.array(z.object({
+    id: z.number().int(),
+    host_moid: z.string(),
+    host_name: z.string(),
+    datastore_moid: z.string(),
+    datastore_name: z.string(),
+    kind: z.enum(['change', 'reboot', 'removed', 'summary']),
+    old_value: z.json(),
+    new_value: z.json(),
+    truncated: z.boolean(),
+    changed_after: isoOffsetDateTimeSchema,
+    observed_at: isoOffsetDateTimeSchema,
+  })),
+  changes_total: countSchema,
+})
+
+export type StorageMountsResponse = z.infer<typeof storageMountsResponseSchema>
+export type StorageMountChange = StorageMountsResponse['changes'][number]
 
 export type EntityStatesResponse = z.infer<typeof entityStatesResponseSchema>
 export type EntityStateChangesResponse = z.infer<typeof entityStateChangesResponseSchema>
