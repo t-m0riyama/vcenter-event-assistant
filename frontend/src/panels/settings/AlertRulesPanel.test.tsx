@@ -517,6 +517,10 @@ describe('障害パターンの通知のまとめ方', () => {
     const grouping = screen.getByLabelText('通知のまとめ方')
     expect(grouping).toHaveValue('host')
     expect(grouping).toHaveAccessibleDescription(HINT)
+    // 説明は畳んでおき（編集行を伸ばさず、保存を画面の下へ押し出さない）、開けば読める。
+    const more = screen.getByText('まとめ方の説明').closest('details')!
+    expect(more).not.toHaveAttribute('open')
+    expect(more).toHaveTextContent(HINT)
     expect(within(grouping).getAllByRole('option').map((o) => o.textContent)).toEqual([
       'ホストごとに通知', '同じデバイス・同じクラスタのホストをまとめて通知',
     ])

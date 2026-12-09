@@ -27,6 +27,8 @@ test('障害パターンのルールのまとめ方を保存し、ホストご�
   expect(await stored()).not.toHaveProperty('grouping')
 
   await summary.click()
+  // 説明は畳んであるが、選択の説明としては読み上げる。
+  await expect(page.getByLabel(`${name} の通知のまとめ方`)).toHaveAccessibleDescription(/^まとめると、同じデバイス ID/)
   await page.getByLabel(`${name} の通知のまとめ方`).selectOption('shared')
   await page.getByRole('button', { name: '保存' }).click()
   await expect(summary).toContainText('まとめて通知')

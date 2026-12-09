@@ -84,7 +84,16 @@
   max-inline-size: 100%;
 }
 
-.alert-rule-grouping .hint {
+.alert-rule-grouping__more {
+  margin: var(--spacing-1) 0 0;
+}
+
+.alert-rule-grouping__more summary {
+  cursor: pointer;
+  inline-size: fit-content;
+}
+
+.alert-rule-grouping__more p {
   margin: var(--spacing-1) 0 0;
 }
 
