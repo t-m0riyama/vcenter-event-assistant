@@ -90,6 +90,9 @@ def test_paths_are_the_probe_datastore_paths():
         ("t10.ATA_disk", ("t10.ATA_disk", "exact")),
         # 区画の番号の付いた形（実機では確かめていない）。番号を除いてデバイス ID にし、件数を警告に数える。
         ("naa.600A:3", ("naa.600A", "partition")),
+        # mpx. も末尾の番号だけを外す（L0 は数字だけではないので外れない）。E2 の canonicalName と同じ形。
+        ("mpx.vmhba0:C0:T0:L0:1", ("mpx.vmhba0:C0:T0:L0", "partition")),
+        ("mpx.vmhba0:C0:T0:L0", ("mpx.vmhba0:C0:T0:L0", "exact")),
         # 既知の接頭辞でない形も対応にする（ホストで修飾される）。件数を警告に数える。
         ("weird-disk", ("weird-disk", "other")),
         ("", (None, "empty")),
@@ -144,6 +147,27 @@ def test_qualified_device_without_mounting_hosts_is_not_mapped():
     read = normalize(ds_row(info=vmfs_info("t10.x"), hosts=()))
     assert read.datastores["datastore-1"].devices == {}
     assert read.forms["no_host"] == 1
+    # 要素を作れなかったデータストアは、保存の側が持ち越す（修飾つきの行を閉じない）。
+    assert read.datastores["datastore-1"].incomplete is True
+
+
+def test_shared_device_without_mounting_hosts_is_complete():
+    read = normalize(ds_row(info=vmfs_info("naa.1"), hosts=()))
+    ds = read.datastores["datastore-1"]
+    assert ds.devices == {"naa.1": "naa.1"} and ds.incomplete is False
+    assert read.forms["no_host"] == 0
+
+
+def test_mount_without_a_host_moid_is_skipped_and_counted():
+    row = ds_row(info=vmfs_info("t10.x"), hosts=("host-1",))
+    # pyVmomi の型は key を必須にするので、応答の欠けを模した物で表す。
+    row.props["host"].append(Obj(key=None, mountInfo=vim.host.MountInfo(accessMode="readWrite")))
+    read = normalize(row)
+    ds = read.datastores["datastore-1"]
+    # 空のホストで "/t10.x" の要素を作らない。
+    assert ds.devices == {"host-1/t10.x": "t10.x"}
+    assert read.forms["no_host"] == 1
+    assert ds.incomplete is True
 
 
 def test_empty_and_odd_disk_names_are_counted():

@@ -509,7 +509,7 @@ vCenter を順に収集するため、1 回のジョブの読み取り待ち時�
 - **ログ。** 成功した回は `storage mount sync vcenter_id=… hosts=… disconnected=… datastores=… unreadable=… inaccessible=… mounts=…`（INFO。`inaccessible` は `summary.accessible` が偽のデータストアの数）、失敗した回は `storage mount sync failed vcenter_id=…: <型の名前>: <定型句>`（WARNING）。名前は出さない。
 - **権限。** データストアとホストを参照できる読み取り権限（System.View・System.Read）で足り、インベントリの収集と同じ権限で読める。見える範囲は登録したアカウントの権限に従う。
 - **行数の目安。** 今の値はマウント 1 つにつき 1 行（ホスト 100 台 × データストア 20 で 2,000 行）。変化の行は到達が変わったときだけ増える。変化の履歴は `INVENTORY_STATE_RETENTION_DAYS` で消える。
-- **実機での確かめ。** アプリのコードの経路で 1 回だけ読んで保存し、件数だけを出すには、アプリの `.env` があるチェックアウトで次を実行する（`<vCenter 名>` は登録名。保存するので、試験用の DB でない場合は注意する）。
+- **実機での確かめ。** アプリのコードの経路で 1 回だけ読んで保存し、件数だけを出すには、アプリの `.env` があるチェックアウトで次を実行する（`<vCenter 名>` は登録名）。アプリを止めるか、試験用の DB で流す（vCenter ごとのロックはプロセスの中だけなので、動いているアプリの定期のジョブと同時に保存すると、片方が失敗として記録されることがある）。
 
     ```bash
     uv run python - '<vCenter 名>' <<'PY'
@@ -542,13 +542,13 @@ vCenter を順に収集するため、1 回のジョブの読み取り待ち時�
 - **ジョブ。** `storage_mapping_sync`（600 秒の同期ともマウントのジョブとも別のジョブ）。読み取りはジョブ専用のスレッドで、vCenter ごとのロックを持たずに行い、保存のトランザクションのときだけロックを取る。マウントのジョブと同じ時刻に走っても、接続と読み取りは別々なので互いを待たない。vCenter ごとに、1 時間（間隔）に 1 組のログインとログアウトが増える。読み取りの上限と HTTP のタイムアウトは `min(INVENTORY_SYNC_TIMEOUT_SECONDS, STORAGE_MAPPING_INTERVAL_SECONDS)`。時間切れ・前の回が実行中・アプリの停止の扱いはマウントのジョブと同じ。
 - **読むもの。** データストアの `name`・`summary.type`・`summary.accessible`・`info`・`host` を、1 つの `RetrievePropertiesEx` で読む。VMFS は `info.vmfs.extent[].diskName` と `info.vmfs.local` から対応を、NFS は `info.nas` から接続先を作る。vVol・vSAN などは対象にしない。
 - **NFS の接続先を保存する。** `storage.nfs` の値には、NFS のサーバーの名前（`remote_host`。NFS 4.1 は複数の名前 `remote_host_names` も）とエクスポートのパス（`remote_path`）をそのまま入れる（計画書 8.3 の N3）。ほかに `type`・`security_type`・`protocol_endpoint`・同じサーバーをまとめる鍵 `server_key` を入れる。NFS の利用者名（`userName`）は保存しない。値が 4,096 バイトを超えたら、パスと複数の名前を省いた要約にする。接続先は viewer 以上の `GET /api/inventory/entity-states`・`GET /api/inventory/entity-state-changes` に `key=storage.nfs` を付けて読める（`key` を省くと返さない）。チャット・ダイジェスト（LLM）と調査資料の出力には渡さない。
-- **持ち越しと閉じ方。** 対応は、観測に無くなった対応だけを閉じる。読めなかったデータストア（パスが missingSet に入った）、届かないデータストア（`summary.accessible` が偽）、`info.vmfs` の無い VMFS は、対応を閉じずに持ち越し、警告（「対応を読めなかったか届かないデータストアが N 件あり、前回の対応を引き継ぎました。」）を残す。APD や PDL の最中に対応が閉じると、その時点の照会ができなくなるためである。データストアが vCenter から消えたら、その対応を閉じ、`storage.nfs` の行を消す。前回の対応があるのに VMFS が 0 件（データストアが 0 件を含む）、または前回の接続先があるのにデータストアが 0 件の応答（権限の欠けなど）は、1 回目はすべて持ち越して警告を残し、2 回続いたら記録する。vCenter の `instanceUuid` が変わったら、開いている対応をすべて閉じ、`storage.nfs` の行を消してやり直す。
+- **持ち越しと閉じ方。** 対応は、観測に無くなった対応だけを閉じる。読めなかったデータストア（パスが missingSet に入った）、届かないデータストア（`summary.accessible` が偽）、`info.vmfs` の無い VMFS、マウントしているホストが分からずローカルの形のデバイスの要素を作れなかった VMFS は、対応を閉じずに持ち越し、警告（「対応を読めなかったか届かないデータストアが N 件あり、前回の対応を引き継ぎました。」）を残す。APD や PDL の最中に対応が閉じると、その時点の照会ができなくなるためである。データストアが vCenter から消えたら、その対応を閉じ、`storage.nfs` の行を消す。前回の対応があるのに VMFS が 0 件（データストアが 0 件を含む）、または前回の接続先があるのにデータストアが 0 件の応答（権限の欠けなど）は、1 回目はすべて持ち越して警告を残し、2 回続いたら記録する。vCenter の `instanceUuid` が変わったら、開いている対応をすべて閉じ、`storage.nfs` の行を消してやり直す。
 - **警告に残すもの。** 形の違うデバイス ID（区画の番号つき・既知でない接頭辞）の件数、空のデバイス ID の件数、マウントしているホストが無く要素を作れないエクステントの件数、接続先を読めなかった NFS の件数。
 - **失敗の記録。** `mapping_last_failure_at`・`mapping_last_error` だけに残り、文言は例外の型の名前と定型句だけ。収集の状態は `GET /api/inventory/status` の `mapping_enabled`・`mapping_interval_seconds` と、vCenter ごとの `mapping_*` で確認できる。`mapping_object_count` は開いている対応の行の数。
 - **ログ。** 成功した回は `storage mapping sync vcenter_id=… datastores=… vmfs=… nfs=… carried=… devices=…`（INFO）、失敗した回は `storage mapping sync failed vcenter_id=…: <型の名前>: <定型句>`（WARNING）。データストアの名前・デバイス ID・NFS の接続先は出さない。
 - **権限。** データストアを参照できる読み取り権限（System.View・System.Read）で足り、インベントリの収集と同じ権限で読める。見える範囲は登録したアカウントの権限に従う。
 - **行数の目安。** 共有の LUN はデータストアのエクステント 1 つにつき 1 行、ローカルの形のデバイス（`t10.`・`mpx.` など）はマウントしているホストごとに 1 行。行は対応が変わったときだけ増え、閉じた行は保持期間を過ぎたら定期削除（`purge_metrics`）で消える。
-- **実機での確かめ。** アプリのコードの経路で 1 回だけ読んで保存し、件数だけを出すには、アプリの `.env` があるチェックアウトで次を実行する（保存するので、試験用の DB でない場合は注意する）。出すのは件数と、`storage.nfs` の値の項目の名前だけで、名前・デバイス ID・接続先は出さない。
+- **実機での確かめ。** アプリのコードの経路で 1 回だけ読んで保存し、件数だけを出すには、アプリの `.env` があるチェックアウトで次を実行する。アプリを止めるか、試験用の DB で流す（vCenter ごとのロックはプロセスの中だけなので、動いているアプリの定期のジョブと同時に保存すると、片方が失敗として記録されることがある）。出すのは件数と、`storage.nfs` の値の項目の名前だけで、名前・デバイス ID・接続先は出さない。
 
     ```bash
     uv run python - '<vCenter 名>' <<'PY'

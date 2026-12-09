@@ -238,6 +238,10 @@ LUN ごとに、要素（element）を次のように決める。要素は、**�
 - 0 件の持ち越し: 前回の対応があるのに VMFS のデータストアが 0 件（データストアが 0 件を含む）、または前回の `storage.nfs` があるのにデータストアが 0 件の応答は、1 回目は対応も `storage.nfs` もすべて持ち越して警告を残し、2 回続いたら記録する（印は `mapping_empty_held`。E1 の `mount_empty_held` と同じ）。持ち越した回の `mapping_object_count` は前回のまま。
 - `storage.nfs` の対象は、NAS の情報を持つか `summary.type` が `NFS`・`NFS41` のデータストアと、前回 `storage.nfs` を書いたデータストア。値が読めたら記録し、読めたのに NAS でなくなったら行を消し（`cleared`）、それ以外（読めない・`info.nas` が無い）は持ち越す。値が 4,096 バイトを超えたら `remote_path` と `remote_host_names` を省いた要約（`remote_path_omitted: true`）にする。
 - `instance_uuid` が変わったら、開いている対応をすべて閉じ、`storage.nfs` の行だけを消してやり直す（`reset=True`。E1 の `mount_instance_uuid` とは共有しない）。
+- （レビューで追加）閉じる時刻は、時計が戻っても `valid_from` を下限にする（CHECK で保存が失敗し続けないため。`apply_entity_states` の `max(started_at, verified_at)` と同じ考え方）。
+- （レビューで追加）続けて見えた行は `observed_at` を進め、データストアの名前が変わった行だけ `datastore_name` も直す。
+- （レビューで追加）`mpx.` も末尾の `:数字` だけを外す（`mpx.vmhba0:C0:T0:L0` は変わらない。E2 の `canonicalName` と同じ形）。moid の無いマウントは飛ばし、件数を `no_host` に数える。修飾の要る要素をホストが無いために作れなかった VMFS は、届いていても対応を閉じずに持ち越す（`MappingDatastore.incomplete`）。
+- （レビューで追加）vcsim のテストは `tests/services/test_storage_vcsim.py` に、C の対応の読み取りと E1 のマウントの読み取りを 1 本ずつ置いた（vcsim が無い環境と CI では skip）。vcsim のデータストアはローカルの形で、VMFS のエクステントも NFS も無いので、読み取りが通ること・件数・収集の状態だけを確かめる。
 - 600 秒の同期・E1 と共通の部品（専用のスレッドでの読み取り、接続と切断、保存のときのロック、失敗の記録）は `services/storage_jobs.py` に出し、E1 もそれを使うように直した（振る舞いは変えていない）。
 
 ### 2.4 PDL の照会（PR D）
@@ -258,6 +262,10 @@ LUN ごとに、要素（element）を次のように決める。要素は、**�
   - `vms`: その時点で、上のデータストアを使う VM。時点の判定は、影響範囲の `_related_moids`（`services/inventory_impact.py:133`）と同じ条件（`valid_from <= at` かつ `valid_to` が空か `at` より後）で行う。絞る場合は、同じ時点の `vm_host` で、そのホストの VM だけにする。
   - 応答に、「どのホストがこのデバイスを見ているか」は含めない。それは E の後に分かる（2.5）。
 - 対応手順: `services/diagnostics/procedures.py` の PDL の手順（57 行〜）に、この照会の結果を使う手順を足すのは F の作業とする。
+- PR C の実装から引き継ぐこと（PR C のレビュー）:
+  - 検知のデバイス ID からも、保存と同じ規則（`collectors/storage_mapping.py` の `disk_device`）で末尾の区画の番号（`:数字`）を外してから候補を作る。保存の側は番号を外した形で持つ。
+  - 512 文字を超えてハッシュ（SHA-256 の先頭 32 文字）にした要素は、`*/{デバイス ID}` の末尾一致にかからない。実際のデバイス ID は 512 文字よりずっと短いので、起きない見込みである。
+  - 対応の表の `datastore_name` は、LLM に渡すときは匿名化の対象にする（PR D・G で扱う）。今は LLM と調査資料の出力から参照していない（`tests/test_storage_nfs_not_exported.py`）。
 
 ### 2.5 LUN とパスの今の値と変化（PR E）
 

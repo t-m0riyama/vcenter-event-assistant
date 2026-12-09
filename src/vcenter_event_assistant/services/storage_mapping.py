@@ -16,15 +16,14 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime
 from threading import Thread
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, func, insert, select, update
+from sqlalchemy import and_, case, func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
+from vcenter_event_assistant.auth.timeutil import as_utc
 from vcenter_event_assistant.collectors.storage_mapping import (
     StorageMappingRead,
     read_storage_mapping,
@@ -162,6 +161,7 @@ def _carried(datastore: Any) -> bool:
         or datastore.accessible is False
         or datastore.kind == "unknown"
         or (datastore.kind == "vmfs" and not datastore.vmfs_present)
+        or datastore.incomplete
     )
 
 
@@ -207,14 +207,20 @@ async def persist_storage_mapping(
     reset = state.mapping_instance_uuid is not None and state.mapping_instance_uuid != read.instance_uuid
     devices = InventoryDatastoreDevice.__table__
     is_open = and_(devices.c.vcenter_id == vcenter_id, devices.c.valid_to.is_(None))
+    # 時計が戻っても valid_to を valid_from より前にしない（CHECK。apply_entity_states の
+    # max(started_at, verified_at) と同じ考え方）。
+    closed_at = case((devices.c.valid_from > started_at, devices.c.valid_from), else_=started_at)
     if reset:
-        await session.execute(update(devices).where(is_open).values(valid_to=started_at))
-    open_rows = {
-        (row.datastore_moid, row.device_element): row.id
-        for row in await session.execute(
-            select(devices.c.id, devices.c.datastore_moid, devices.c.device_element).where(is_open)
-        )
-    }
+        await session.execute(update(devices).where(is_open).values(valid_to=closed_at))
+    open_rows: dict[tuple[str, str], int] = {}
+    open_names: dict[int, str | None] = {}
+    for row in await session.execute(
+        select(
+            devices.c.id, devices.c.datastore_moid, devices.c.device_element, devices.c.datastore_name
+        ).where(is_open)
+    ):
+        open_rows[row.datastore_moid, row.device_element] = row.id
+        open_names[row.id] = row.datastore_name
     states = InventoryEntityState.__table__
     nfs_names: dict[str, str | None] = {}
     if not reset:
@@ -257,9 +263,21 @@ async def persist_storage_mapping(
             for key, row_id in open_rows.items()
             if key[0] not in carried and key not in observed
         ]
-        await _update_ids(session, closing, valid_to=started_at)
-        seen = [row_id for key, row_id in open_rows.items() if key in observed]
+        await _update_ids(session, closing, valid_to=closed_at)
+        # 続けて見えた行は observed_at を進める。名前が変わった行だけ datastore_name も直す。
+        renamed: dict[str | None, list[int]] = {}
+        seen: list[int] = []
+        for key, row_id in open_rows.items():
+            if key not in observed:
+                continue
+            name = observed[key][0]
+            if name != open_names[row_id]:
+                renamed.setdefault(name, []).append(row_id)
+            else:
+                seen.append(row_id)
         await _update_ids(session, seen, observed_at=started_at)
+        for name, ids in renamed.items():
+            await _update_ids(session, ids, observed_at=started_at, datastore_name=name)
         opening = [
             {
                 "vcenter_id": vcenter_id,
@@ -340,9 +358,7 @@ async def record_storage_mapping_failure(settings: Settings, vcenter_id: UUID, e
     return await storage_jobs.record_failure(settings, vcenter_id, exc, prefix="mapping", label=_LABEL)
 
 
-async def sync_storage_mapping_once(
-    settings: Settings, vcenter: VCenter, *, now: datetime | None = None
-) -> StorageMappingResult:
+async def sync_storage_mapping_once(settings: Settings, vcenter: VCenter) -> StorageMappingResult:
     """1 つの vCenter の対応を読み、保存する。失敗は ``mapping_*`` に記録し、件数に入れて返す。
 
     実機での確かめにも使う（返すのは件数と例外の型の名前だけ）。
@@ -350,7 +366,7 @@ async def sync_storage_mapping_once(
     read: StorageMappingRead | None = None
     try:
         if settings.mock_mode:
-            read = mock_storage_mapping(now or utcnow(), vcenter_name=vcenter.name)
+            read = mock_storage_mapping(vcenter_name=vcenter.name)
         else:
             read = await _read_in_thread(vcenter, settings)
         mapping = read

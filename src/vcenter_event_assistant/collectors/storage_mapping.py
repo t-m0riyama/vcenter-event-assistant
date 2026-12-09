@@ -65,6 +65,9 @@ class MappingDatastore:
     devices: dict[str, str] = field(default_factory=dict)
     # storage.nfs の値。NFS で info.nas が無ければ None。
     nfs: dict[str, Value] | None = None
+    # 修飾の要る要素を、マウントしているホストが無い（moid の無いマウントを含む）ために作れなかった。
+    # 保存の側は、このデータストアの対応を閉じずに持ち越す。
+    incomplete: bool = False
 
 
 @dataclass(slots=True)
@@ -97,7 +100,8 @@ def disk_device(disk_name: Any) -> tuple[str | None, str]:
     if device_prefix(disk_name) is None:
         return disk_name, "other"
     match = _PARTITION.fullmatch(disk_name)
-    if match is not None and device_prefix(match.group(1)) is not None and not disk_name.lower().startswith("mpx."):
+    # 末尾の「:数字」だけを外す（mpx.vmhba0:C0:T0:L0 の L0 は外れない）。PR D の照会でも同じ規則で外す。
+    if match is not None and device_prefix(match.group(1)) is not None:
         return match.group(1), "partition"
     return disk_name, "exact"
 
@@ -137,14 +141,18 @@ def _kind(row: PropertyRow) -> str:
     return "other"
 
 
-def _devices(row: PropertyRow, forms: Counter[str]) -> tuple[bool, dict[str, str]]:
+def _devices(row: PropertyRow, forms: Counter[str], datastore: MappingDatastore) -> None:
     volume = getattr(row.props["info"], "vmfs", None)
     if volume is None:
-        return False, {}
+        return
+    datastore.vmfs_present = True
     local = getattr(volume, "local", None)
     local = local if isinstance(local, bool) else None
-    hosts = sorted({m.host for m in read_mounts(row.get("host"))})
-    devices: dict[str, str] = {}
+    mounts = read_mounts(row.get("host"))
+    hosts = sorted({m.host for m in mounts if m.host})
+    # moid の無いマウント（応答の欠け）は、そのホストの要素を作れない。
+    unnamed = sum(not m.host for m in mounts)
+    devices = datastore.devices
     for extent in getattr(volume, "extent", None) or ():
         disk_name = getattr(extent, "diskName", None)
         device_id, form = disk_device(disk_name)
@@ -157,12 +165,11 @@ def _devices(row: PropertyRow, forms: Counter[str]) -> tuple[bool, dict[str, str
         if not shared.startswith("/"):
             devices[_fit_element(shared)] = stored
             continue
-        if not hosts:
+        if not hosts or unnamed:
             forms["no_host"] += 1
-            continue
+            datastore.incomplete = True
         for host in hosts:
             devices[_fit_element(device_element(device_id, host_moid=host, local=local))] = stored
-    return True, devices
 
 
 def normalize_storage_mapping(
@@ -187,7 +194,7 @@ def normalize_storage_mapping(
             kind=_kind(row),
         )
         if datastore.readable and datastore.kind == "vmfs":
-            datastore.vmfs_present, datastore.devices = _devices(row, read.forms)
+            _devices(row, read.forms, datastore)
         elif datastore.readable and datastore.kind == "nas":
             nas = getattr(row.props["info"], "nas", None)
             datastore.nfs = nfs_value(nas) if nas is not None else None

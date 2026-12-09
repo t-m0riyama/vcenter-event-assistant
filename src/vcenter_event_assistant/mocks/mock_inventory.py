@@ -513,11 +513,11 @@ MOCK_SHARED_DEVICE = "naa.600a0b80001234560000000000000001"
 MOCK_LOCAL_DEVICE = "mpx.vmhba0:C0:T0:L0"
 
 
-def mock_storage_mapping(now: datetime, *, vcenter_name: str = "") -> StorageMappingRead:
+def mock_storage_mapping(*, vcenter_name: str = "") -> StorageMappingRead:
     """関係のモックと同じデータストアの、LUN の対応と NFS の接続先（Issue #562 の PR C）。
 
     1 つ目のデータストア（VMFS）は、共有の LUN 1 つとローカルの LUN 1 つ（ホストごとに修飾した要素）を
-    エクステントに持つ。2 つ目（NFS）は模擬の接続先を持つ。値は時刻で変えない。
+    エクステントに持つ。2 つ目（NFS）は模擬の接続先を持つ。値は時刻で変えない（時刻の引数は取らない）。
     """
     started_at = utcnow()
     screenshot = vcenter_name == SCREENSHOT_VCENTER_NAME

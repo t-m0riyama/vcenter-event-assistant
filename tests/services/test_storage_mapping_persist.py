@@ -203,17 +203,94 @@ async def test_only_missing_mappings_are_closed(incident_db):
 @pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
 async def test_updates_are_split_into_chunks(incident_db, monkeypatch):
     # 多くの行を閉じる・進めるときも、1 回の UPDATE のバインド変数を上限の内に収める。
+    from sqlalchemy import event
+
+    from vcenter_event_assistant.db.session import get_engine
     from vcenter_event_assistant.services import storage_mapping
 
-    monkeypatch.setattr(storage_mapping, "_ID_CHUNK", 1)
-    center = await add_center()
-    await save(center, read(T0, {"datastore-1": vmfs("naa.1", "naa.2", "naa.3", "naa.4")}))
-    await save(center, read(T1, {"datastore-1": vmfs("naa.1", "naa.2")}))
+    updates = []
+
+    def count(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("UPDATE INVENTORY_DATASTORE_DEVICES"):
+            updates.append(statement)
+
+    engine = get_engine().sync_engine
+    event.listen(engine, "before_cursor_execute", count)
+    try:
+        center = await add_center()
+        await save(center, read(T0, {"datastore-1": vmfs("naa.1", "naa.2", "naa.3", "naa.4")}))
+        assert updates == []
+        # 既定（500 件ずつ）では、閉じる 1 回と進める 1 回。
+        await save(center, read(T1, {"datastore-1": vmfs("naa.1", "naa.2", "naa.3")}))
+        assert len(updates) == 2
+        updates.clear()
+        # 1 件ずつに分けると、閉じる 1 件と進める 2 件で 3 回。
+        monkeypatch.setattr(storage_mapping, "_ID_CHUNK", 1)
+        await save(center, read(T2, {"datastore-1": vmfs("naa.1", "naa.2")}))
+        assert len(updates) == 3
+    finally:
+        event.remove(engine, "before_cursor_execute", count)
     devices, _, _, status = await stored(center)
     assert opened(devices) == {("datastore-1", "naa.1"), ("datastore-1", "naa.2")}
     assert closed(devices) == {("datastore-1", "naa.3"), ("datastore-1", "naa.4")}
-    assert all(as_utc(d.observed_at) == T1 for d in devices if d.valid_to is None)
+    assert all(as_utc(d.observed_at) == T2 for d in devices if d.valid_to is None)
     assert status.mapping_object_count == 2
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_clock_going_back_does_not_break_the_period_check(incident_db):
+    # 時計が戻っても、閉じた時刻は開いた時刻より前にしない（CHECK で保存が失敗し続けないように）。
+    center = await add_center()
+    await save(center, base(T1))
+    await save(center, read(T0, {"datastore-1": vmfs("naa.600a"), "datastore-2": nfs()}))
+    devices, _, _, status = await stored(center)
+    (gone,) = [d for d in devices if d.valid_to is not None]
+    assert as_utc(gone.valid_to) == as_utc(gone.valid_from) == T1
+    assert opened(devices) == {("datastore-1", "naa.600a")}
+    assert status.mapping_object_count == 1
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_clock_going_back_with_a_new_instance(incident_db):
+    center = await add_center()
+    await save(center, base(T1))
+    await save(center, base(T0, instance="other"))
+    devices, _, _, _ = await stored(center)
+    assert len(devices) == 4
+    assert all(as_utc(d.valid_to) == T1 for d in devices if d.valid_to is not None)
+    assert len(opened(devices)) == 2
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_open_rows_follow_a_datastore_rename(incident_db):
+    center = await add_center()
+    await save(center, base(T0))
+    renamed = read(
+        T1,
+        {
+            "datastore-1": vmfs("naa.600a", "host-1/t10.local", name="ds-renamed"),
+            "datastore-2": nfs(),
+        },
+    )
+    await save(center, renamed)
+    devices, _, _, _ = await stored(center)
+    assert len(devices) == 2
+    assert {d.datastore_name for d in devices} == {"ds-renamed"}
+    assert all(as_utc(d.observed_at) == T1 and as_utc(d.valid_from) == T0 for d in devices)
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_incomplete_datastore_is_carried_over(incident_db):
+    # Datastore.host が空で、修飾の要る要素を作れなかった VMFS は、届いていても閉じない。
+    center = await add_center()
+    await save(center, base(T0))
+    partial = vmfs("naa.600a")
+    partial.incomplete = True
+    await save(center, read(T1, {"datastore-1": partial, "datastore-2": nfs()}))
+    devices, _, _, status = await stored(center)
+    assert closed(devices) == set()
+    assert opened(devices) == {("datastore-1", "naa.600a"), ("datastore-1", "host-1/t10.local")}
+    assert "前回の対応を引き継ぎました" in status.mapping_last_warning
 
 
 @pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
