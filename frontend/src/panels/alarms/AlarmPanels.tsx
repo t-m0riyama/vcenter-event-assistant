@@ -70,10 +70,14 @@ export function AlarmSummary({ announceError = true }: {
 } = {}) {
   const { data, error, loading, refreshing, lastSuccessAt, refresh } = useAlarmRequest('/api/alarms/summary', parseSummary)
   if (data?.status === 'disabled') {
-    // 収集が無効なら表は出さず 1 行にする（Issue #542。無効でも表が約 300px を使っていた）
+    // 収集が無効なら表は出さず 1 行にする（Issue #542。無効でも表が約 300px を使っていた）。
+    // 「無効」は前回の結果かもしれない。取り直しに失敗していれば、古い表示の注記と再試行を出す（失敗を隠さない）
     return (
       <section aria-label="現在のアラーム" className="collection-off">
         <p className="hint collection-off__text">現在のアラーム: 収集は無効です（サーバーの設定）。</p>
+        {error && (
+          <AlarmFetchError noun="アラーム" hasData lastSuccessAt={lastSuccessAt} refreshing={refreshing} onRetry={refresh} announceError={announceError} />
+        )}
       </section>
     )
   }
