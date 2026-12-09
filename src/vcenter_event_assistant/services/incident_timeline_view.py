@@ -71,6 +71,7 @@ from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
 from vcenter_event_assistant.db.models import (
     AlertHistory,
     AlertRule,
+    EventEntity,
     EventRecord,
     InventoryConfigDiff,
     InventorySyncState,
@@ -79,6 +80,7 @@ from vcenter_event_assistant.db.models import (
     VCenter,
     VCenterAlarmInterval,
 )
+from vcenter_event_assistant.db.sqlite_hints import indexed_by
 from vcenter_event_assistant.plugins.builtin import EventsCollector, TasksCollector
 from vcenter_event_assistant.rules.config_changes import (
     CONFIG_CHANGE_DEFINITIONS,
