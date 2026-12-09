@@ -163,6 +163,19 @@ describe('イベント: タイムラインの条件を使う（Issue #549）', (
     expect(notice()).toHaveTextContent('写した: 期間・vCenter。タイムラインの対象（host-10）はこのタブでは絞れないため写していません。')
   })
 
+  it('詳細画面のリンクの moid で絞っている一覧にタイムラインの条件を写すと、moid の絞り込みは外れる（名前で写す）', async () => {
+    window.history.replaceState(null, '', `/#/events?vcenter_id=${VC}&from=2026-12-08T00:00:00.000Z&to=2026-12-08T06:00:00.000Z&min_score=1&entity_moid=host-99`)
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    expect(lastParams().get('entity_moid')).toBe('host-99')
+    act(() => publishTimelineConditionShare({ status: 'loaded', condition: shared }))
+    fireEvent.click(button())
+    await waitFor(() => expect(lastParams().get('from')).toBe(shared.from))
+    expect(lastParams().has('entity_moid')).toBe(false)
+    expect(lastParams().get('entity_contains')).toBe('esx01')
+    expect(screen.queryByText(/対象を moid/)).not.toBeInTheDocument()
+  })
+
   it('タイムラインに対象が無ければ、対象の欄を空にして知らせる（前も空なら何も言わない）', async () => {
     show()
     await screen.findByText('HostConnectionLostEvent')

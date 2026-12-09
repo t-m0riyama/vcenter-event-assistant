@@ -149,6 +149,71 @@ async def test_without_entity_moid_the_list_keeps_the_inclusive_end_and_no_match
     assert {item.get("entity_match") for item in body["items"]} == {None}
 
 
+# entity_moid を指定しない一覧の行と、1 件の取得・メモの更新・概要の行は、PR D の前と同じ形（entity_match を持たない）
+EVENT_ROW_KEYS = {
+    "id", "vcenter_id", "occurred_at", "event_type", "message", "severity", "user_name", "entity_name", "entity_type",
+    "entity_moid", "notable_score", "notable_tags", "user_comment", "type_guide",
+}
+
+
+async def test_rows_without_entity_moid_keep_the_shape_before_the_match_field(inventory_client, inventory_session):
+    vc, _other, ids = await seed(inventory_session)
+    await inventory_session.commit()
+    body = (await inventory_client.get(EVENTS, params={"vcenter_id": str(vc), "limit": 200})).json()
+    assert body["items"]
+    assert {frozenset(item) for item in body["items"]} == {frozenset(EVENT_ROW_KEYS)}
+    # moid で絞った行だけが entity_match を持つ
+    matched = (await list_by_moid(inventory_client, vc)).json()["items"]
+    assert {frozenset(item) for item in matched} == {frozenset(EVENT_ROW_KEYS | {"entity_match"})}
+    detail = (await inventory_client.get(f"{EVENTS}/{ids['own']}")).json()
+    assert "entity_match" not in detail
+    patched = await inventory_client.patch(f"{EVENTS}/{ids['own']}", json={"user_comment": "memo"})
+    assert patched.status_code == 200, patched.text
+    assert set(patched.json()) == EVENT_ROW_KEYS
+    dashboard = (await inventory_client.get("/api/dashboard/summary")).json()
+    assert dashboard["top_notable_events"]
+    assert all("entity_match" not in row for row in dashboard["top_notable_events"])
+
+
+async def test_same_time_rows_page_in_id_descending_order_without_overlap(inventory_client, inventory_session):
+    """同じ時刻の行は id の降順に並び、limit=1 で送っても重ならず抜けない（moid の有無の両方）。
+
+    同じ時刻の行の順は、id の条件が無いと実行計画で変わる。SQLite では、時刻の索引を逆に読む条件（vCenter と期間）だと
+    id の条件が無くても降順になるが、スコアだけで絞ると昇順になる（id の条件を外すと ``min_score`` の組で落ちることを
+    確かめた）。条件の組をいくつか流し、PostgreSQL の CI（data-postgres）でも流す。
+    """
+    vc = await add_center(inventory_session, "vc-a")
+    at = T0 + timedelta(hours=1)
+    expected = []
+    for key in (1, 2, 3):
+        event_id = await add_event(inventory_session, vc, at, key=key, primary=("host-1", "esx-1"))
+        expected.append(event_id)
+    expected.sort(reverse=True)
+    await inventory_session.commit()
+    variants = (
+        {"vcenter_id": str(vc), "from": iso(FROM), "to": iso(TO)},
+        {"vcenter_id": str(vc), "from": iso(FROM), "to": iso(TO), "entity_moid": "host-1"},
+        {},
+        {"min_score": 1},
+        {"event_type_contains": "VmEvent"},
+    )
+    for extra in variants:
+        pages = []
+        for offset in range(3):
+            response = await inventory_client.get(EVENTS, params={"limit": 1, "offset": offset, **extra})
+            assert response.status_code == 200, response.text
+            assert response.json()["total"] == 3
+            pages.extend(item["id"] for item in response.json()["items"])
+        assert pages == expected, extra
+
+
+async def test_entity_moid_with_control_characters_is_422(inventory_client, inventory_session):
+    vc = await add_center(inventory_session, "vc-a")
+    for moid in ("host\x001", "host\x0d1", "host\x7f"):
+        response = await inventory_client.get(EVENTS, params={"vcenter_id": str(vc), "entity_moid": moid})
+        assert response.status_code == 422, (repr(moid), response.text)
+
+
 async def test_entity_moid_and_name_contains_both_apply(inventory_client, inventory_session):
     vc, _other, ids = await seed(inventory_session)
     body = (await list_by_moid(inventory_client, vc, entity_contains="guest")).json()

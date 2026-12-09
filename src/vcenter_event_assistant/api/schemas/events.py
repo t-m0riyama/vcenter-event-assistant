@@ -39,8 +39,6 @@ class EventRead(BaseModel):
     notable_tags: list | None
     user_comment: str | None = None
     type_guide: EventTypeGuideSnippet | None = None
-    # 一覧を entity_moid で絞ったときだけ値が入る。主な対象として一致したか、関連する対象として一致したか（Issue #553）
-    entity_match: Literal["primary", "related"] | None = None
 
     @field_validator("occurred_at", mode="before")
     @classmethod
@@ -69,10 +67,21 @@ class EventUserCommentPatch(BaseModel):
         return v
 
 
+class EventListRow(EventRead):
+    """一覧（``GET /api/events``）の行。
+
+    ``entity_match`` は、一覧を ``entity_moid`` で絞ったときだけ入る（主な対象として一致したか、関連する対象として
+    一致したか。Issue #553）。絞らないときは鍵ごと出さず、行の形を変える前と同じにする。1 件の取得・メモの更新・
+    概要の行（``EventRead``）は持たない。
+    """
+
+    entity_match: Literal["primary", "related"] | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class EventListResponse(BaseModel):
     """Event list page: ``total`` matches filters before ``limit``/``offset``; ``items`` is the current page."""
 
-    items: list[EventRead]
+    items: list[EventListRow]
     total: int
 
 

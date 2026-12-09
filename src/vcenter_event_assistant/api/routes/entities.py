@@ -1,13 +1,13 @@
 """対象（VM・ホスト・データストア・クラスタ・ネットワーク）の詳細画面の読み取り（Issue #553）。"""
 
-from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.api.auth_deps import RequireViewer
 from vcenter_event_assistant.api.deps import get_app_settings, get_session
+from vcenter_event_assistant.api.query_validation import EntityMoidQuery
 from vcenter_event_assistant.api.schemas.entities import (
     EntityAlertRow,
     EntityAlertsResponse,
@@ -32,7 +32,7 @@ router = APIRouter(prefix="/entities", tags=["entities"])
 )
 async def entity_summary(
     vcenter_id: UUID,
-    entity_moid: Annotated[str, Query(min_length=1, max_length=256)],
+    entity_moid: EntityMoidQuery,
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_app_settings),
 ) -> EntitySummaryResponse:
@@ -56,7 +56,7 @@ async def entity_summary(
 )
 async def entity_alerts(
     vcenter_id: UUID,
-    entity_moid: Annotated[str, Query(min_length=1, max_length=256)],
+    entity_moid: EntityMoidQuery,
     session: AsyncSession = Depends(get_session),
 ) -> EntityAlertsResponse:
     result = await read_entity_alerts(session, vcenter_id, entity_moid)

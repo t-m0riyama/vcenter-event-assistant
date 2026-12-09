@@ -14,9 +14,11 @@ from vcenter_event_assistant.api.auth_deps import RequireOperator, RequireViewer
 from vcenter_event_assistant.api.datetime_utils import to_utc
 from vcenter_event_assistant.api.schemas.base import UtcDateTime
 from vcenter_event_assistant.api.deps import get_app_settings, get_session
+from vcenter_event_assistant.api.query_validation import OptionalEntityMoidQuery
 from vcenter_event_assistant.api.schemas import (
     EventDetailRead,
     EventListResponse,
+    EventListRow,
     EventRateBucket,
     EventRateSeriesResponse,
     EventRead,
@@ -120,7 +122,7 @@ async def list_events(
     message_contains: str | None = Query(default=None),
     comment_contains: str | None = Query(default=None),
     entity_contains: str | None = Query(default=None),
-    entity_moid: str | None = Query(default=None, min_length=1, max_length=256),
+    entity_moid: OptionalEntityMoidQuery = None,
     limit: int = Query(default=100, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ) -> EventListResponse:
@@ -176,12 +178,15 @@ async def list_events(
     q = q.order_by(EventRecord.occurred_at.desc(), EventRecord.id.desc()).offset(offset).limit(limit)
     res = await session.execute(q)
     if match_column is None:
-        rows = list(res.scalars().all())
-        items = await attach_type_guides_to_event_reads(session, rows)
+        pairs = [(record, None) for record in res.scalars().all()]
     else:
         pairs = [(row[0], row[1]) for row in res.all()]
-        reads = await attach_type_guides_to_event_reads(session, [record for record, _ in pairs])
-        items = [read.model_copy(update={"entity_match": match}) for read, (_, match) in zip(reads, pairs, strict=True)]
+    reads = await attach_type_guides_to_event_reads(session, [record for record, _ in pairs])
+    # entity_match は moid で絞ったときだけ入り、None の行は鍵ごと出ない（EventListRow）
+    items = [
+        EventListRow.model_validate({**read.model_dump(), "entity_match": match})
+        for read, (_, match) in zip(reads, pairs, strict=True)
+    ]
 
     return EventListResponse(
         items=items,
