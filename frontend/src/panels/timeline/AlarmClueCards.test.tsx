@@ -174,7 +174,7 @@ describe('AlarmClueCards', () => {
 
     it('クラスタは配下のホストと VM を含むと示し、配下で最初の兆候を別のカードに「配下」の印で出す', () => {
       render(<AlarmClueCards {...props} clues={cluster} />)
-      expect(screen.getByText('配下のホストと VM のイベントを含みます。')).toBeVisible()
+      expect(screen.getByText('配下のホストと VM のイベントを含みます。一覧の行はアラームの対象だけです。')).toBeVisible()
       expect(screen.getByRole('heading', { name: '最初の兆候' })).toBeVisible()
       const card = screen.getByRole('heading', { name: '配下で最初の兆候' }).closest('[role="group"]') as HTMLElement
       expect(card).toHaveTextContent('esx.problem.storage.apd.start')
@@ -185,7 +185,7 @@ describe('AlarmClueCards', () => {
     it('データセンターは配下のホストだけを含むと示し、配下に兆候が無ければ判定済みと示す', () => {
       render(<AlarmClueCards {...props}
         clues={{ ...cluster, member_scope: 'datacenter', member_entity_types: 'hosts', member_first_signal: null }} />)
-      expect(screen.getByText('配下のホストのイベントを含みます。')).toBeVisible()
+      expect(screen.getByText(/^配下のホストのイベントを含みます。/)).toBeVisible()
       expect(screen.getByText('配下のイベントを判定しましたが、最初の兆候はありません。')).toBeVisible()
     })
 
@@ -200,14 +200,14 @@ describe('AlarmClueCards', () => {
     it('配下を上限で切ったときは、件数が切り詰めた範囲のものと添える', () => {
       render(<AlarmClueCards {...props} tab="comparison"
         clues={{ ...cluster, member_events_truncated: true, member_events_total: 5000 }} />)
-      expect(screen.getByText('配下のイベントが多いため（5000 件）、スコアの高いものだけを含めています。件数は含めた範囲のものです。')).toBeVisible()
+      expect(screen.getByText('配下のイベントが多いため（5000 件）、スコアの高いものだけを含めています。配下の最初の兆候と件数は、含めた範囲のものです。')).toBeVisible()
     })
 
     it('窓の中のイベントが多すぎて配下を含めなかったときは、そう示す', () => {
       render(<AlarmClueCards {...props}
         clues={{ ...cluster, member_events_truncated: true, member_events_total: null, member_omitted_reason: 'too_many_events', member_first_signal: null }} />)
       expect(screen.getByText('件数が多いため配下を含めていません。')).toBeVisible()
-      expect(screen.queryByText('配下のホストと VM のイベントを含みます。')).toBeNull()
+      expect(screen.queryByText(/^配下のホストと VM のイベントを含みます。/)).toBeNull()
       expect(screen.queryByRole('heading', { name: '配下で最初の兆候' })).toBeNull()
     })
 
@@ -227,6 +227,28 @@ describe('AlarmClueCards', () => {
       const card = screen.getByRole('heading', { name: '配下で最初の兆候' }).closest('[role="group"]') as HTMLElement
       expect(within(card).queryByRole('button', { name: 'ここを起点にする' })).toBeNull()
       expect(screen.queryByText(/現在のタイムラインの期間外の出来事を調べるには/)).toBeNull()
+    })
+
+    it('期間外の案内は、アラームの対象の構成変更だけで決める', () => {
+      const change = timelineConfigChangeSchema.parse({
+        kind: 'host_config', label: 'ホストの設定の変更', vcenter_id: ALARM_VCENTER, entity_moid: 'host-2', entity_name: 'esx02',
+        first_utc: '2026-03-21T22:30:00Z', last_utc: '2026-03-21T22:30:00Z', event_ids: [7],
+      })
+      const { rerender } = render(<AlarmClueCards {...props} clues={{ ...cluster, config_changes: [change] }} />)
+      expect(screen.queryByText(/現在のタイムラインの期間外の出来事を調べるには/)).toBeNull()
+      rerender(<AlarmClueCards {...props}
+        clues={{ ...cluster, config_changes: [{ ...change, entity_moid: 'domain-c1', entity_name: 'cl01' }] }} />)
+      expect(screen.getByText(/現在のタイムラインの期間外の出来事を調べるには/)).toBeVisible()
+    })
+
+    it('配下の構成変更を上限で切ったときは、配下の分だと示す', () => {
+      render(<AlarmClueCards {...props} clues={{ ...cluster, config_changes: [], member_config_changes_truncated: true }} />)
+      expect(screen.getByText('取得範囲の上限により、配下の古い構成変更は省きました。')).toBeVisible()
+    })
+
+    it('クラスタでも対象の ID が無いときは、対象を特定できないと示す', () => {
+      render(<AlarmClueCards {...props} clues={{ ...ALARM_CLUES, entity_type: 'ClusterComputeResource', entity_moid: '' }} />)
+      expect(screen.getByText('対象を特定できないため、配下を含めていません。')).toBeVisible()
     })
   })
 })

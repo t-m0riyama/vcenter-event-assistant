@@ -404,20 +404,23 @@ SELECT ... FROM events INDEXED BY ix_events_vcenter_id_occurred_at  -- SQLite �
 WHERE events.vcenter_id = :vc
   AND events.occurred_at >= :ft AND events.occurred_at < :tt
   AND events.notable_score >= :min_score
-  AND EXISTS (
-    SELECT 1 FROM event_entities m
-    WHERE m.event_id = events.id AND m.role = :member_role
-      AND m.vcenter_id = :vc AND m.entity_moid = :moid
-  )
-  [AND (events.entity_type = 'HostSystem'
-        OR (events.entity_type IS NULL AND substr(events.entity_moid, 1, 5) = 'host-'))  -- ホストだけのとき]
+  AND (events.entity_moid IS NULL OR events.entity_moid != :moid)
+  AND (events.entity_type IN ('HostSystem', 'VirtualMachine')   -- データセンターは 'HostSystem' だけ
+       OR (events.entity_type IS NULL
+           AND (substr(events.entity_moid, 1, 5) = 'host-'
+                OR substr(events.entity_moid, 1, 3) = 'vm-')))  -- 'vm-' はクラスタだけ
+  AND (SELECT 1 FROM event_entities m          -- 実装（PR E のレビュー後）: EXISTS ではなくスカラー副問い合わせ
+       WHERE m.event_id = events.id AND m.role = :member_role
+         AND m.vcenter_id = :vc AND m.entity_moid = :moid
+       LIMIT 1) IS NOT NULL
 ORDER BY events.notable_score DESC, events.occurred_at, events.id
 LIMIT :member_limit + 1
 ```
 
 - `notable_score >= :min_score` は、今の一覧（1546 行）と揃える。
+- **実装での変更（PR E のレビュー後）:** 子の表の条件は `EXISTS` ではなく相関のスカラー副問い合わせにした。PostgreSQL は `EXISTS` を準結合に引き上げ、統計によっては Hash Semi Join で所属の行を保持期間の全体ぶん読むが、スカラー副問い合わせは引き上げられず、窓の中のイベントごとの SubPlan になる。SQLite の計画（`CORRELATED SCALAR SUBQUERY`、自動索引の `event_id=? AND role=?`）と時間は `EXISTS` と変わらなかった。クラスタの配下も主な対象の種類（ホストと VM）で絞る（所属の役割はリソースプールなどのイベントにも付きうるため）。事前の数えは `LIMIT 50,001` の副問い合わせで数え、直前の同じ長さの期間も数える。
 - SQLite は統計が無いと別の索引を選ぶことがあるので、今の前例（`query.py:53-54`、`incident_timeline_view.py:1466-1467`）と同じく `indexed_by` で外側の索引を明示する。子の表の側は `uq_event_entities_event_id_role_position` の先頭 2 列（`event_id, role`）で引ける。
-- **PostgreSQL の見積もり（未計測）:** 外側を `(vcenter_id, occurred_at)` の Index Scan で読み、各行で子の表を Index Scan する Nested Loop（または Semi Join）になる見込みである。窓の中のイベントが 10,000 件なら、子の表の索引の参照が 10,000 回で、数十ミリ秒の桁と見込む。計画が Hash Semi Join になり、子の表の `(vcenter_id, entity_moid)` で所属の行を全部読む形を選ぶと、保持期間の全体を読む。その場合は実装で計画を確かめ、必要なら書き方を変える。
+- **PostgreSQL の見積もり（未計測。上の実装での変更の前に書いた）:** 外側を `(vcenter_id, occurred_at)` の Index Scan で読み、各行で子の表を Index Scan する Nested Loop（または Semi Join）になる見込みである。窓の中のイベントが 10,000 件なら、子の表の索引の参照が 10,000 回で、数十ミリ秒の桁と見込む。計画が Hash Semi Join になり、子の表の `(vcenter_id, entity_moid)` で所属の行を全部読む形を選ぶと、保持期間の全体を読む。その場合は実装で計画を確かめ、必要なら書き方を変える。
 - **窓を読む問い合わせの数:** 配下のために窓を読む問い合わせは、最大 4 本になる。(1) 窓の中の件数の事前の数え（下記）、(2) 配下のイベントの一覧、(3) 直前の期間の種別（`GROUP BY`）、(4) 構成変更の補い。いずれも主な対象の問い合わせとは別の 1 本にし、`OR` でつながない。
 - **打ち切り:** 窓の中の vCenter のイベントが多すぎる場合（例: 1 時間 30 分で 10 万件）は、(1) で窓の中の件数を先に数え、上限（例: 50,000 件）を超えたら配下を含めず、`member_events_truncated` と「件数が多いため配下を含めていません」を返す。
 - **計測（PR E）:** イベント 10 万件・30 万件、窓の中のイベント 1,000 件・10,000 件の条件で、上の 4 本の問い合わせの SQLite と PostgreSQL の実行計画と時間を測り、PR の説明に記録する。

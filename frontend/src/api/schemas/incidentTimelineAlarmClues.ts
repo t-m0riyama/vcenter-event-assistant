@@ -33,6 +33,7 @@ export const incidentTimelineAlarmCluesSchema = z.object({
   member_events_truncated: z.boolean().default(false),
   member_events_total: z.number().int().nonnegative().nullable().default(null),
   member_omitted_reason: z.enum(['too_many_events']).nullable().default(null),
+  member_config_changes_truncated: z.boolean().default(false),
 })
 
 export type IncidentTimelineAlarmClues = z.infer<typeof incidentTimelineAlarmCluesSchema>

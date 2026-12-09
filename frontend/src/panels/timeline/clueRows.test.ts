@@ -600,3 +600,29 @@ describe('matchHighlight', () => {
     expect(ids(matchHighlight({ ids: new Set(), rule }, listing([inside, outside, across])))).toEqual(['event:1', 'event:3'])
   })
 })
+
+describe('アラームの配下の手掛かり（Issue #573 の PR E）', () => {
+  const alarm = { vcenter_id: VC, entity_moid: 'domain-c1', entity_name: 'cl01', from_utc: START, to_utc: END }
+  const limits = { truncated: true, config_change_items_truncated: true }
+  const memberSignal = {
+    ...row('event:9'), entity_name: 'esx02', entity_match: 'member' as const, timestamp_utc: '2026-03-22T00:40:00Z',
+    ref: { entity_moid: 'host-2', event_type: 'HostEvent' },
+  }
+
+  it('一覧はアラームの対象で絞るので、配下の兆候・配下だけの種別・配下の構成変更は上限のせいにしない', () => {
+    expect(match({ kind: 'signal', data: memberSignal }, [], limits, { alarm }).missingAtLimit).toBe(false)
+    const memberOnly = { event_type: 'HostEvent', first_seen_utc: '2026-03-22T00:40:00Z', count: 2, member_count: 2, max_score: 70 }
+    expect(match({ kind: 'newEvent', data: memberOnly }, [], limits, { alarm }).missingAtLimit).toBe(false)
+    const memberChange = { ...CHANGE, entity_moid: 'host-2', entity_name: 'esx02' }
+    expect(match({ kind: 'change', data: memberChange }, [], limits, { alarm }).missingAtLimit).toBe(false)
+  })
+
+  it('アラームの対象の分と、一部が配下の種別は、今までどおり上限で無いと示す', () => {
+    const mixed = { event_type: 'HostEvent', first_seen_utc: '2026-03-22T00:40:00Z', count: 3, member_count: 1, max_score: 70 }
+    expect(match({ kind: 'newEvent', data: mixed }, [], limits, { alarm }).missingAtLimit).toBe(true)
+    const own = { ...CHANGE, entity_moid: 'domain-c1', entity_name: 'cl01' }
+    expect(match({ kind: 'change', data: own }, [], limits, { alarm }).missingAtLimit).toBe(true)
+    const ownSignal = { ...memberSignal, entity_match: 'primary' as const }
+    expect(match({ kind: 'signal', data: ownSignal }, [], limits, { alarm }).missingAtLimit).toBe(true)
+  })
+})
