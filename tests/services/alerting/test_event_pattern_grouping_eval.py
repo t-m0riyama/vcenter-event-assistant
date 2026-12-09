@@ -45,7 +45,7 @@ from vcenter_event_assistant.db.models import (
 from vcenter_event_assistant.db.session import reset_db, session_scope
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
 from vcenter_event_assistant.services.alerting.alert_eval_common import as_utc, parse_event_pattern_context_key
-from vcenter_event_assistant.services.event_patterns import grouping
+from vcenter_event_assistant.services.event_patterns import grouping, query
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
 from vcenter_event_assistant.services.event_patterns.detection import PatternDetection
 from vcenter_event_assistant.services.event_patterns.query import query_event_patterns
@@ -404,6 +404,59 @@ async def test_row_limit_keeps_states_like_host_rules(settings, monkeypatch) -> 
     monkeypatch.undo()
     assert await _step(world, host_rule) == (1, 1)
     assert await unit_states() == await world.states(host_rule)
+
+
+@pytest.mark.asyncio
+async def test_switch_to_shared_while_truncated_keeps_manual_resolve_on_the_units(settings, monkeypatch) -> None:
+    """打ち切り中に shared へ切り替えても、行から起こした単位はホストの鍵の行に写り、手動の解消が届く。"""
+    from vcenter_event_assistant.services.event_patterns import query
+
+    world = await _world(settings)
+    await world.pdl("host-100", 5)
+    assert await world.evaluate() == 1
+    monkeypatch.setattr(query, "PATTERN_ROW_LIMIT", 0)
+    await world.configure(grouping="shared")
+    assert await world.evaluate() == 0
+    # 打ち切ったパターンは検知が無いので鍵を割り当てないが、単位は元のホストの鍵の行に写したことにする。
+    assert await world.units() == {"host-100:pdl": ("firing", "host-100:pdl")}
+    await world.resolve("host-100")
+    assert await world.units() == {"host-100:pdl": ("resolved", "host-100:pdl")}
+    monkeypatch.undo()
+    # 上限を下回っても、新しい検知が無いので発火に戻らない（E4）。
+    assert await world.evaluate() == 0
+    assert await world.states() == {"host-100:pdl": "resolved"}
+    assert await world.units() == {"host-100:pdl": ("resolved", "host-100:pdl")}
+
+
+@pytest.mark.asyncio
+async def test_switch_to_host_while_truncated_moves_group_rows_to_host_rows(settings, monkeypatch) -> None:
+    """打ち切り中に host へ戻しても、まとまりの行は発火中のまま残らない（ホストの鍵の行に付け替わる。送らない）。"""
+    from vcenter_event_assistant.services.event_patterns import query
+
+    world = await _world(settings, grouping="shared")
+    for host in ("host-100", "host-101"):
+        await world.pdl(host, 5)
+    assert await world.evaluate() == 1
+    assert (await world.states())["@cluster/domain-c1:pdl"] == "firing"
+    monkeypatch.setattr(query, "PATTERN_ROW_LIMIT", 0)
+    await world.configure(grouping="host")
+    assert await world.evaluate() == 0
+    assert await world.states() == {
+        "@cluster/domain-c1:pdl": "resolved", "host-100:pdl": "firing", "host-101:pdl": "firing",
+    }
+    assert [state for _, state, *_ in await world.sends()] == ["firing"]
+
+
+@pytest.mark.asyncio
+async def test_manual_resolve_of_a_host_key_also_takes_the_unit_of_that_key(settings) -> None:
+    """守り: 行の鍵に写っていない単位でも、同じホストの鍵の単位なら、その行の手動の解消で解消する。"""
+    world = await _world(settings, grouping="shared")
+    await world.pdl("host-100", 5)
+    assert await world.evaluate() == 1
+    async with session_scope(settings=settings) as session:
+        await session.execute(update(AlertEventPatternUnit).values(group_key=None))
+    await world.resolve("host-100")
+    assert await world.units() == {"host-100:pdl": ("resolved", None)}
 
 
 @pytest.mark.asyncio
@@ -1010,13 +1063,16 @@ async def test_review3_m1_old_out_of_window_host_key_does_not_add_a_send(setting
 #   E4: 手動で解消した単位は、新しい検知が来るまで解消のまま（通知は E1 で host と同じ評価）。手動で解消した
 #       まとまりの行は、写した単位に新しい検知が来るか、解消していない発火中の単位が移ってくるまで解消のまま
 #       （移ってきた場合に行を解消のままにすると E5 が崩れる。数えて報告する）。
-#   E5: 発火中の単位は、発火中の行（写した鍵）のメンバー。
+#   E5: 発火中の単位は、発火中の行（写した鍵）のメンバー。逆に、発火中の行には、写した発火中の単位がある
+#       （手動の解消が単位に届く）。host に戻したルールには、発火中のまとまりの行が残らない。
+# 行の上限（PATTERN_ROW_LIMIT）を小さく差し替えて打ち切る手順と、ルールの切り替えを混ぜる（Codex の指摘）。
 # 落ちたら種と手順と状態を出す（固定のテストに写す）。本数は VEA_GROUPING_SCENARIOS（既定 300）、始まりの種は
 # VEA_GROUPING_SEED（既定 0）。
 
 _RANDOM_HOSTS = ["host-100", "host-101", "host-102", "host-103", "host-201", "host-202"]
 _RANDOM_DEVICES = [_SHARED, _SHARED_2, _LOCAL]
 _PATTERNS = ["pdl", "apd-repeated"]
+_ROW_LIMIT = query.PATTERN_ROW_LIMIT
 
 
 class _Scenario:
@@ -1034,6 +1090,7 @@ class _Scenario:
         self.manual_units: set[str] = set()  # 手動で解消し、まだ新しい検知の来ていない単位
         self.sent = defaultdict(int)
         self.snapshot = ""
+        self.limit: int | None = None  # 差し替えた行の上限（None は本来の上限）
 
     def fail(self, message: str) -> None:
         steps = "\n".join(f"  {i}: {step}" for i, step in enumerate(self.log))
@@ -1068,8 +1125,8 @@ class _Scenario:
         rng = self.rng
         op = rng.choices(
             ["pdl", "burst", "flood", "apd", "advance_short", "advance_long", "advance_out", "drop", "drop_old",
-             "resolve", "classify", "switch", "patterns", "move"],
-            weights=[24, 10, 4, 8, 12, 10, 3, 5, 4, 7, 4, 4, 3, 3],
+             "resolve", "classify", "switch", "patterns", "move", "limit"],
+            weights=[24, 10, 4, 8, 12, 10, 3, 5, 4, 7, 4, 5, 3, 3, 5],
         )[0]
         if op == "burst":
             # 同じ頃に複数のホストで同じデバイスの PDL（同じ評価で複数の単位が通知され、束ねる場面）。
@@ -1130,9 +1187,17 @@ class _Scenario:
             await self.pdl(host, device, ago)
         elif op == "resolve":
             await self.resolve()
+        elif op == "limit":
+            # 行の上限で打ち切る（両方のルールで同じ。打ち切ったパターンの状態は、どちらも変えない）か、戻す。
+            self.limit = rng.choice([0, 2, 4]) if self.limit is None else None
+            monkeypatch.setattr(query, "PATTERN_ROW_LIMIT", _ROW_LIMIT if self.limit is None else self.limit)
+            self.sent["limit"] += 1
+            self.log.append(f"row limit {self.limit}")
         elif op == "classify":
             if getattr(grouping.shared_device_id, "_scenario", False):
                 monkeypatch.undo()
+                if self.limit is not None:  # undo で戻した行の上限を、差し替え直す
+                    monkeypatch.setattr(query, "PATTERN_ROW_LIMIT", self.limit)
                 self.log.append("classify naa.…01 as shared again")
             else:
                 real = grouping.shared_device_id
@@ -1310,6 +1375,10 @@ class _Scenario:
                 self.fail(f"E4: {unit} returned to firing without a new detection")
         if self.mode != "shared":
             self.manual_rows.clear()
+            # host に戻したルールには、発火中のまとまりの行が残らない（打ち切り中に戻しても）。
+            scope_firing = sorted(k for k, (state, *_) in rows.items() if ":@" in k and state == "firing")
+            if scope_firing:
+                self.fail(f"E5: group rows {scope_firing} are firing after switching to host")
             return
         # E4（行）: 手動で解消したまとまりの行は、解消した単位が解消のままなら、それだけでは発火に戻らない。
         # 発火に戻るのは、写した単位に新しい検知が来たときか、解消していない発火中の単位が分類の切り替え・drop で
@@ -1331,6 +1400,11 @@ class _Scenario:
         for unit, (state, group, _, _) in units.items():
             if state == "firing" and (group is None or rows.get(group, ("",))[0] != "firing"):
                 self.fail(f"E5: {unit} is firing but its row {group} is not")
+        # E5（逆）: 発火中の行には、写した発火中の単位がある（その行の手動の解消が単位に届く）。
+        mapped = {group for state, group, _, _ in units.values() if state == "firing"}
+        for key, (state, *_) in rows.items():
+            if state == "firing" and key not in mapped:
+                self.fail(f"E5: row {key} is firing but no firing unit is mapped to it")
 
 
 async def _reset_scenario(world: World) -> None:
@@ -1373,4 +1447,5 @@ async def test_random_scenarios_keep_e1_to_e5(settings, monkeypatch) -> None:
     assert totals["switch"] >= count // 5, dict(totals)
     # 足した筋書き（2 つ目の vCenter・11 台以上・pattern_ids の変更・インベントリの移動）も起きている。
     assert min(totals["vc2"], totals["flood"], totals["patterns"], totals["move"]) >= count // 10, dict(totals)
+    assert totals["limit"] >= count // 5, dict(totals)
     assert totals["shared"] < totals["host"] * 0.9, dict(totals)
