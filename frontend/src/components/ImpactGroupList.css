@@ -1,0 +1,46 @@
+/*
+ * 影響範囲の区分の一覧（ImpactGroupList）。タイムラインの .timeline-impact__* と同じ値にする
+ * （タイムラインでは両方が当たる。詳細画面はタイムラインの CSS を読まないことがあるので、ここに置く）。
+ */
+.impact-groups__notice {
+  border-inline-start: 3px solid var(--color-warning-text);
+  padding-inline-start: var(--spacing-2);
+}
+
+.impact-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: var(--spacing-2);
+}
+
+.impact-groups__group {
+  padding: var(--spacing-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-background-elevated);
+  overflow-wrap: anywhere;
+}
+
+.impact-groups__group h4 {
+  margin: 0;
+}
+
+.impact-groups__group summary {
+  cursor: pointer;
+}
+
+.impact-groups__group h4,
+.impact-groups__group summary {
+  font-size: var(--font-size-subhead);
+  font-weight: var(--font-weight-semibold);
+}
+
+.impact-groups__group ul {
+  margin: var(--spacing-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.impact-groups__group li + li {
+  margin-top: var(--spacing-2);
+}

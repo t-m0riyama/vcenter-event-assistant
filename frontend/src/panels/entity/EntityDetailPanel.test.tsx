@@ -414,6 +414,66 @@ describe('EntityDetailPanel', () => {
     expect(await screen.findByText('間隔 60')).toBeInTheDocument()
   })
 
+  it('見出しに、区画から知らされた紐付くインシデントの件数を出す（PR F）', async () => {
+    setHash(`#/entity/${VC}/host-10`)
+    const reported: { report?: EntitySectionProps['reportCount'] } = {}
+    const sections: EntitySection[] = [{
+      id: 'incidents', title: 'インシデント', appliesTo: historySection,
+      render: ({ reportCount }) => { reported.report = reportCount; return <p>区画</p> },
+    }]
+    renderPanel({ sections })
+    await answer(0, jsonResponse(summary()))
+    const facts = screen.getByRole('group', { name: '対象の情報' })
+    expect(within(facts).getByText('紐付くインシデント').nextSibling).toHaveTextContent('—')
+    act(() => reported.report?.('incidents', 3))
+    expect(within(facts).getByText('紐付くインシデント').nextSibling).toHaveTextContent('3 件')
+    act(() => reported.report?.('incidents', 3, true))
+    expect(within(facts).getByText('紐付くインシデント').nextSibling).toHaveTextContent('3 件（更新失敗・前回値）')
+  })
+
+  it('見出しの消えた時刻を区画に渡す（関係の区画が、消えた対象の影響範囲を読まないため）', async () => {
+    const probe: EntitySection = {
+      id: 'probe', title: '消えた時刻', appliesTo: historySection,
+      render: ({ removedAt }) => <p>消えた {String(removedAt)}</p>,
+    }
+    setHash(`#/entity/${VC}/host-10`)
+    renderPanel({ sections: [probe] })
+    await answer(0, jsonResponse(summary({ status: 'absent_at_time' }, { removed_at: '2026-12-08T03:00:00Z' })))
+    expect(await screen.findByText('消えた 2026-12-08T03:00:00Z')).toBeInTheDocument()
+  })
+
+  it('関係する対象のリンクで別の対象へ移ると、前の対象の関係を出さず、移った先の関係を読む（PR F）', async () => {
+    const relations = ENTITY_SECTIONS.filter((s) => s.id === 'relations')
+    const impact = (target: Record<string, unknown>, groups: unknown[]) => ({
+      target, at: '2026-12-09T00:00:00Z', status: 'ok', recorded_since: '2026-12-01T00:00:00Z',
+      last_success_at: '2026-12-09T00:00:00Z', observed_before: null, observed_after: null, groups, changes: null,
+    })
+    setHash(`#/entity/${VC}/host-10?range=6h`)
+    renderPanel({ sections: relations })
+    await answer(0, jsonResponse(summary()))
+    await waitFor(() => expect(calls).toHaveLength(2))
+    expect(calls[1].url).toBe(`/api/inventory/impact?vcenter_id=${VC}&entity_moid=host-10`)
+    await answer(1, jsonResponse(impact(
+      { moid: 'host-10', entity_type: 'HostSystem', name: 'esx-01' },
+      [{ relation: 'vms', items: [{ moid: 'vm-20', entity_type: 'VirtualMachine', name: 'guest-1', removed: false }], total: 1 }],
+    )))
+    const link = await screen.findByRole('link', { name: 'guest-1' })
+    expect(link).toHaveAttribute('href', `#/entity/${VC}/vm-20?range=6h`)
+
+    navigate(link.getAttribute('href')!)
+    // 移った直後（見出しが届く前）から、前の対象の関係は出さない
+    expect(screen.queryByRole('link', { name: 'guest-1' })).not.toBeInTheDocument()
+    await answer(2, jsonResponse(summary({}, { moid: 'vm-20', entity_type: 'VirtualMachine', name: 'guest-1' })))
+    await waitFor(() => expect(calls).toHaveLength(4))
+    expect(calls[3].url).toBe(`/api/inventory/impact?vcenter_id=${VC}&entity_moid=vm-20`)
+    await answer(3, jsonResponse(impact(
+      { moid: 'vm-20', entity_type: 'VirtualMachine', name: 'guest-1' },
+      [{ relation: 'hosts', items: [{ moid: 'host-10', entity_type: 'HostSystem', name: 'esx-01', removed: false }], total: 1 }],
+    )))
+    expect(await screen.findByRole('link', { name: 'esx-01' })).toHaveAttribute('href', `#/entity/${VC}/host-10?range=6h`)
+    expect(heading()).toHaveTextContent('対象の詳細: guest-1（VM）')
+  })
+
   it('「戻る」で onBack を呼ぶ', async () => {
     setHash(`#/entity/${VC}/host-10`)
     const { onBack } = renderPanel()

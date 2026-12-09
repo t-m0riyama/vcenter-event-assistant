@@ -287,3 +287,34 @@
   color: var(--color-text-primary);
   overflow-wrap: anywhere;
 }
+
+/* 関係する対象（PR F）。区分の一覧は ImpactGroupList の CSS */
+.entity-relations {
+  display: grid;
+  gap: var(--spacing-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.entity-relations .hint,
+.entity-relations p {
+  margin: 0;
+}
+
+.entity-relations__link {
+  overflow-wrap: anywhere;
+}
+
+/* 紐付いている過去のインシデント（PR F） */
+.entity-incidents {
+  min-width: 0;
+}
+
+.entity-incidents td {
+  overflow-wrap: anywhere;
+}
+
+.entity-incidents__notes {
+  margin: var(--spacing-2) 0 0;
+  padding-inline-start: var(--spacing-4);
+}

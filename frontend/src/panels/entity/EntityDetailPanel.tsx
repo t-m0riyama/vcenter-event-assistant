@@ -277,6 +277,7 @@ export function EntityDetailPanel({ active, onBack, sections = ENTITY_SECTIONS, 
                 <>
                   <div><dt>現在の重大アラーム</dt><dd>{countLabel(shownCounts.alarms)}</dd></div>
                   <div><dt>発火中のアラート</dt><dd>{countLabel(shownCounts.alerts)}</dd></div>
+                  <div><dt>紐付くインシデント</dt><dd>{countLabel(shownCounts.incidents)}</dd></div>
                 </>
               )}
             </dl>
@@ -301,6 +302,7 @@ export function EntityDetailPanel({ active, onBack, sections = ENTITY_SECTIONS, 
           refreshRevision={period.revision}
           active={active}
           perfSampleIntervalSeconds={perfSampleIntervalSeconds}
+          removedAt={data.target.removed_at}
         />
       )}
     </section>

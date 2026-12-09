@@ -68,6 +68,12 @@ const incidentListItemSchema = incidentReadSchema.extend({
   log_count: integer.default(0),
 })
 export const incidentListSchema = z.object({ items: incidentListItemSchema.array(), total: integer })
+/** 対象の詳細画面の「紐付いている過去のインシデント」（`GET /api/entities/incidents`）。一覧の行に、対象に一致した写しの数を足す。 */
+export const entityIncidentsSchema = z.object({
+  items: incidentListItemSchema.extend({ entity_event_count: integer, entity_alert_count: integer }).array(),
+  total: integer,
+})
+export type EntityIncidents = z.infer<typeof entityIncidentsSchema>
 
 export const incidentEntrySchema = z.object({
   id: integer,

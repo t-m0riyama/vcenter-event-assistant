@@ -5,6 +5,7 @@ import {
   type MetricBaselineResponse,
   type MetricCatalogResponse,
 } from './schemas/metrics'
+import { entityIncidentsSchema, type EntityIncidents } from './schemas/incidents'
 import {
   normalizeMetricSeriesResponse,
   type MetricSeriesResponse,
@@ -17,6 +18,16 @@ import {
   type EntityAlertsResponse,
   type EntitySummaryResponse,
 } from './schemas'
+
+/** 対象を写したイベントか通知を紐付けたインシデント（解決済みを含む、更新の新しい順）。登録されていない vCenter は 404。 */
+export async function getEntityIncidents(
+  query: { vcenter_id: string; entity_moid: string; limit: number; offset: number },
+  signal?: AbortSignal,
+): Promise<EntityIncidents> {
+  const params = new URLSearchParams({ ...query, limit: String(query.limit), offset: String(query.offset) })
+  const raw = await apiGet<unknown>(`/api/entities/incidents?${params}`, signal)
+  return entityIncidentsSchema.parse(raw)
+}
 
 /** 対象の発火中のアラート。登録されていない vCenter は 404（`ApiError`）。 */
 export async function getEntityAlerts(

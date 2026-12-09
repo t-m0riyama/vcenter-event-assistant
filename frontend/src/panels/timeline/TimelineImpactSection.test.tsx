@@ -93,6 +93,31 @@ describe('TimelineImpactSection', () => {
     expect(screen.getByText(/最後の収集/)).toHaveTextContent(formatIsoInTimeZone(to, timeZone))
   })
 
+  it('5 件までは開いたまま、6 件からは折りたたみ、0 件の区分は見出しだけを出す（区分の部品の切り出しの前後で同じ）', async () => {
+    const items = (n: number, prefix: string) =>
+      Array.from({ length: n }, (_, i) => ({ ...vm, moid: `${prefix}-${i}`, name: `${prefix}-${i}`, removed: false }))
+    show({
+      groups: [
+        { relation: 'cluster', items: [], total: 0 },
+        { relation: 'datastores', items: items(5, 'ds'), total: 5 },
+        { relation: 'networks', items: items(6, 'net'), total: 6 },
+      ],
+    })
+    const empty = await screen.findByRole('heading', { level: 4, name: 'クラスタ（0 件）' })
+    expect(empty.closest('details')).toBeNull()
+    expect(empty.parentElement!.querySelector('ul')).toBeNull()
+    const five = screen.getByRole('heading', { level: 4, name: 'データストア（5 件）' })
+    expect(five.closest('details')).toBeNull()
+    expect(within(five.parentElement!).getAllByRole('button')).toHaveLength(5)
+    expect(within(five.parentElement!).queryByText(/^ほか/)).not.toBeInTheDocument()
+    const six = screen.getByRole('heading', { level: 4, name: 'ネットワーク（6 件）' })
+    expect(six.closest('details')).not.toBeNull()
+    expect(within(six.closest('details')!).getByRole('button', { name: 'net-0 で絞る' })).toHaveTextContent('net-0')
+    // 区分の順は応答のまま
+    expect(screen.getAllByRole('heading', { level: 4 }).map((h) => h.textContent))
+      .toEqual(['クラスタ（0 件）', 'データストア（5 件）', 'ネットワーク（6 件）'])
+  })
+
   it('同時刻・同じ種類の開始と終了を一行にまとめ、残りを個別に表示する', async () => {
     show({
       changes: { items: [
