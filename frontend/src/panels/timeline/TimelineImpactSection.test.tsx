@@ -252,4 +252,49 @@ describe('TimelineImpactSection', () => {
     expect(screen.getByText(/新しい結果 の関係/)).toBeInTheDocument()
     expect(screen.getByRole('region', { name: '影響範囲' }).querySelector('[aria-live="polite"]')).toBe(live)
   })
+  it('時点を選び直して影響範囲を読み直す間も、開いたマウントの変化の欄と結果を保つ（PR #636 の指摘）', async () => {
+    const mounts = {
+      status: 'ok', first_success_at: from, last_started_at: to, last_success_at: to, last_failure_at: null,
+      last_error: null, last_warning: null, last_warning_at: null, recorded_since: from, target: host,
+      mounts: [], mounts_total: 0, changes_total: 1,
+      changes: [{
+        id: 1, host_moid: 'host-2', host_name: 'esx-02', datastore_moid: 'datastore-1', datastore_name: 'nfs-a',
+        kind: 'removed', old_value: { mounted: true, accessible: true, inaccessible_reason: null, datastore_type: 'NFS' },
+        new_value: null, truncated: false, changed_after: from, observed_at: at,
+      }],
+    }
+    const pending: Array<(response: Response) => void> = []
+    let impacts = 0
+    let mountRequests = 0
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      if (String(input).includes('/storage/mounts')) {
+        mountRequests += 1
+        return Promise.resolve(jsonResponse(mounts))
+      }
+      impacts += 1
+      if (impacts === 1) return Promise.resolve(jsonResponse({ ...impact, target: host }))
+      return new Promise<Response>((resolve) => pending.push(resolve))
+    }))
+    render(<TimelineImpactSection
+      vcenterId={vcenterId} entityMoid="host-2" period={{ from, to, defaultAt: at, anchor: null }}
+      timeZone={timeZone} onFilterEntity={vi.fn()}
+    />)
+    const details = (await screen.findByText('マウントの変化')).closest('details')!
+    details.open = true
+    fireEvent(details, new Event('toggle'))
+    await within(details).findByText(/nfs-a/)
+    expect(mountRequests).toBe(1)
+
+    fireEvent.change(screen.getByLabelText('影響範囲の時点'), { target: { value: 'end' } })
+    expect(await screen.findByText('影響範囲を読み込み中…')).toBeInTheDocument()
+    // 読み直しの間も、同じ欄が開いたまま結果を出している。
+    expect(details.isConnected).toBe(true)
+    expect(details.open).toBe(true)
+    expect(within(details).getByText(/nfs-a/)).toBeInTheDocument()
+    await act(async () => pending[0](jsonResponse({ ...impact, target: host })))
+    await screen.findByText(/esx-02 の関係/)
+    expect(details.isConnected).toBe(true)
+    expect(details.open).toBe(true)
+    expect(mountRequests).toBe(1)
+  })
 })
