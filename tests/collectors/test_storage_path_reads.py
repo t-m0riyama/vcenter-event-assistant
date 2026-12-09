@@ -235,6 +235,34 @@ def test_progress_knows_the_host_in_flight_and_ignores_late_pages():
     assert set(progress.take().full) == {"host-1"}
 
 
+def test_progress_keeps_hosts_that_failed_before_the_timeout():
+    # PR #640 の指摘: 2 台が失敗したあと、3 台目の要求が返らないまま待つのをやめた。
+    content, _ = pc_content()
+    progress = spr.ReadProgress()
+    seen = []
+    replies = iter([
+        page(*(host(f"host-{i}") for i in range(1, 5))),
+        vmodl.fault.SystemError(reason="secret"),
+        vmodl.fault.SystemError(reason="secret"),
+        None,
+    ])
+
+    def retrieve(*args, **kwargs):
+        reply = next(replies)
+        if reply is None:
+            seen.append(progress.take())
+            raise vmodl.fault.SystemError(reason="secret")
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    content.propertyCollector.RetrievePropertiesEx.side_effect = retrieve
+    read(content, progress=progress)
+    (taken,) = seen
+    assert taken.failed_hosts == {"host-1", "host-2", "host-3"}
+    assert taken.full == {} and not taken.complete
+
+
 def test_consecutive_failures_after_some_reads_keep_what_was_read():
     content, _ = pc_content(
         page(*(host(f"host-{i}") for i in range(5))),
