@@ -287,3 +287,32 @@ def test_apd_repeated_with_a_body_naming_another_device_has_no_group_device(othe
     ]
     [detection] = detect_pattern(PATTERNS["apd-repeated"], events)
     assert detection.group_device_id is None
+
+
+
+# 1 つの本文の中の名指し（Issue #573 の PR C、PR #630 の Codex の指摘）。本文の中のデバイスの名指しが
+# ちょうど 1 つで、それが共有の ID のときだけ使う。同じ ID が 2 回出るのは 1 つと数える。LUN のパスの名前は
+# デバイス ID ではないので数えない。
+_ONE_BODY_CASES = [
+    ("Paths to naa.600a0001 and t10.ATA_____DISK1 are down.", None),
+    ("Paths to naa.600a0001 and vml.0200000000 are down.", None),
+    ("Paths to naa.600a0001 and mpx.vmhba32:C0:T0:L0 are down.", None),
+    ("Paths to naa.600a0001 and naa.600a0002 are down.", None),
+    (f"Device naa.600a0001 or filesystem with identifier {_FS_UUID} has entered the All Paths Down state.", None),
+    ("Device naa.600a0001 (naa.600A0001) has entered the All Paths Down state.", "naa.600a0001"),
+    ("Device naa.600a0001 on path vmhba1:C0:T0:L0 has entered the All Paths Down state.", "naa.600a0001"),
+]
+
+
+@pytest.mark.parametrize(("message", "expected"), _ONE_BODY_CASES)
+def test_apd_timeout_counts_every_device_named_in_one_body(message, expected):
+    events = [_event(1, 0, _APD_START, message=message), _event(2, 5, _APD_TIMEOUT, message="All paths are down. Timeout.")]
+    [detection] = detect_pattern(PATTERNS["apd-timeout"], events)
+    assert detection.group_device_id == expected
+
+
+@pytest.mark.parametrize(("message", "expected"), _ONE_BODY_CASES)
+def test_apd_repeated_counts_every_device_named_in_one_body(message, expected):
+    events = [_event(1, 0, _APD_START, message=message), _event(2, 10, _APD_START, message=message)]
+    [detection] = detect_pattern(PATTERNS["apd-repeated"], events)
+    assert detection.group_device_id == expected
