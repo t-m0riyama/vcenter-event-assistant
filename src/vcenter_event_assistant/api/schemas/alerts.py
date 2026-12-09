@@ -35,6 +35,9 @@ def ensure_alert_rule_config_json(config: dict) -> None:
 
 def validate_alert_rule_config(rule_type: str, cfg: dict) -> dict:
     """種類に応じて検証し、保存用の設定を返す。"""
+    # まとめ方（Issue #573 の PR F）は障害パターンのルールだけの設定。ほかの種類では効かないので受け付けない。
+    if rule_type != "event_pattern" and "grouping" in cfg:
+        raise ValueError("config.grouping is only for event_pattern rules")
     if rule_type == "metric_threshold":
         if "metric_key" not in cfg or not isinstance(cfg.get("metric_key"), str) or not cfg["metric_key"].strip():
             raise ValueError("metric_threshold config requires non-empty string metric_key")
