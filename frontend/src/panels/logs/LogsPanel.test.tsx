@@ -764,6 +764,35 @@ describe('LogsPanel', () => {
       })
     })
 
+    it('対象の詳細画面から入る前の URL へ戻ったときは、相関リンクとして取り込み直さない（Issue #553 の PR H のレビュー）', async () => {
+      const LINK = '#/logs?vcenter_id=vc-1&from=2026-10-02T09%3A55%3A25Z&to=2026-10-02T10%3A05%3A25Z'
+      const go = async (hash: string) => {
+        await act(async () => {
+          window.location.hash = hash
+          await new Promise((resolve) => setTimeout(resolve, 0))
+        })
+      }
+      window.history.replaceState(null, '', '/')
+      const { pending, listRequests, unmount } = renderDeferred()
+      await waitFor(() => expect(pending).toHaveLength(1))
+      await act(async () => { pending[0].resolve(await response({ items: [row], total: 1 })) })
+      await go('#/summary')
+      await go(LINK)
+      await waitFor(() => expect(listRequests()).toHaveLength(2))
+      await act(async () => { pending[1].resolve(await response({ items: [row], total: 1 })) })
+      await go('#/entity/11111111-1111-4111-8111-111111111111/host-10')
+      await go(LINK)
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      })
+      expect(listRequests()).toHaveLength(2)
+      unmount()
+      window.history.replaceState(null, '', '/')
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      })
+    })
+
     it('失敗したままタブを離れて戻ったら取り直す', async () => {
       const { pending, rerender, listRequests, onError } = renderDeferred()
       await waitFor(() => expect(pending).toHaveLength(1))

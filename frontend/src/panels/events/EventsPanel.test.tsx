@@ -322,6 +322,54 @@ describe('対象の moid の絞り込み（Issue #553 の対象の詳細画面�
     expect(screen.queryByText(/対象を moid/)).not.toBeInTheDocument()
   })
 
+  describe('対象の詳細画面との往復（PR H のレビュー）', () => {
+    const ENTITY = `#/entity/${VC}/host-10`
+    // リンクを押したときと同じく hash を書き換え、本物の hashchange（oldURL つき）を待つ
+    const go = async (hash: string) => {
+      await act(async () => {
+        window.location.hash = hash
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+    }
+    const setup = async () => {
+      window.history.replaceState(null, '', '/#/summary')
+      await go(LINK.slice(1))
+      show()
+      await screen.findByText('HostConnectionLostEvent')
+      fireEvent.change(screen.getByRole('textbox', { name: '対象（含む）' }), { target: { value: 'esx0' } })
+      await waitFor(() => expect(lastEventQuery().get('entity_contains')).toBe('esx0'))
+    }
+
+    it('詳細画面から「戻る」（入る前の URL へ）で戻っても、URL の条件を取り込み直さず、あとから入れた絞り込みを残す', async () => {
+      await setup()
+      await go(ENTITY)
+      // 詳細画面の中で別の対象へ移ってから戻っても同じ
+      await go(`#/entity/${VC}/vm-1`)
+      const calls = vi.mocked(apiGet).mock.calls.length
+      await go(LINK.slice(1))
+      expect(screen.getByRole('textbox', { name: '対象（含む）' })).toHaveValue('esx0')
+      expect(lastEventQuery().get('entity_contains')).toBe('esx0')
+      expect(vi.mocked(apiGet).mock.calls.filter(([p]) => p.startsWith('/api/events')).length)
+        .toBe(vi.mocked(apiGet).mock.calls.slice(0, calls).filter(([p]) => p.startsWith('/api/events')).length)
+    })
+
+    it('詳細画面から別の条件のリンク（イベント一覧ですべて見る）で来たときは取り込む', async () => {
+      await setup()
+      await go(ENTITY)
+      await go(`#/events?vcenter_id=${VC}&from=2026-10-03T00:00:00.000Z&to=2026-10-03T03:00:00.000Z`)
+      expect(screen.getByRole('textbox', { name: '対象（含む）' })).toHaveValue('')
+      await waitFor(() => expect(lastEventQuery().get('to')).toBe('2026-10-03T03:00:00.000Z'))
+    })
+
+    it('詳細画面からほかのタブを経て、同じ URL のリンクで来たときは取り込む', async () => {
+      await setup()
+      await go(ENTITY)
+      await go('#/timeline')
+      await go(LINK.slice(1))
+      expect(screen.getByRole('textbox', { name: '対象（含む）' })).toHaveValue('')
+    })
+  })
+
   it('絞っている間の CSV は、同じ moid（と期間・vCenter・スコア）で全件を取る', async () => {
     window.history.replaceState(null, '', LINK)
     const createObjectURL = vi.fn(() => 'blob:x')

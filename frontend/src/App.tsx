@@ -6,6 +6,7 @@ import { useAppConfig } from './hooks/useAppConfig'
 import { useAttentionStatus } from './hooks/useAttentionStatus'
 import { useAppTabHashSync } from './hooks/useAppTabHashSync'
 import { buildAppHash, parseAppHash, TAB_ROW_IDS } from './routing/appHashRouting'
+import { hashOfUrl } from './routing/quietHash'
 import { focusActiveTabButton, focusPanelHeading, MAIN_TAB_PANEL_ATTRIBUTE } from './components/focusPanelHeading'
 import { LogsPanel } from './panels/logs/LogsPanel'
 import { EventsPanel } from './panels/events/EventsPanel'
@@ -82,15 +83,6 @@ type SettingsSubTabConfig = {
 
 /** 認証の管理（admin のみ、認証が有効なときだけ出す）の設定サブタブ。 */
 const AUTH_ADMIN_SUB_TABS: ReadonlySet<SettingsSubTabId> = new Set(['users', 'directories'])
-
-/** hashchange の URL からハッシュを取り出す。読めなければ null。 */
-function hashOfUrl(url: string): string | null {
-  try {
-    return new URL(url).hash || '#/summary'
-  } catch {
-    return null
-  }
-}
 
 function initialMountedMainTabs(): Set<MainTabId> {
   return new Set([parseAppHash(window.location.hash).tab])

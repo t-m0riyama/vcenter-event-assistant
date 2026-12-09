@@ -84,7 +84,9 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
   const setRangeParts = (next: ZonedRangeParts) => { setLinkedRange(null); setRangePartsState(next) }
   const [hashWriter] = useState(createQuietHashWriter)
   useEffect(() => {
-    const sync = () => {
+    const sync = (event: HashChangeEvent) => {
+      // 対象の詳細画面から入る前の URL へ戻ったとき（PR H）は取り込まない。絞り込みとページを残す
+      if (hashWriter.isReturnFromEntity(event, 'events')) return
       // 「タイムラインの条件を使う」で自分で書いた URL（書き換えの通知・「戻る」で戻ったとき）は取り込まない。
       // 取り込むと、写したあとに入れたほかの絞り込み（種別・対象など）を消してしまう
       if (hashWriter.isOwnHash()) return

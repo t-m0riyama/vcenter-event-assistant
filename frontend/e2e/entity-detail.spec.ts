@@ -222,6 +222,47 @@ test('イベント一覧の対象名から入り、「戻る」でイベント�
   await expect(tabNav(page).getByRole('button', { name: 'イベント' })).toHaveAttribute('aria-current', 'page')
 })
 
+test('条件つきの URL で入ったイベント一覧で絞り込みとページを変え、詳細画面と往復しても残る（PR H のレビュー）', async ({ page }) => {
+  await mockApis(page)
+  // 一覧の要求に、ページ（offset）ごとの行と 120 件の総数で答える
+  await page.route('**/api/events?*', (route) => {
+    const params = new URL(route.request().url()).searchParams
+    if (params.has('entity_moid')) return route.fallback()
+    const offset = Number(params.get('offset') ?? 0)
+    return route.fulfill({ json: { total: 120, items: Array.from({ length: 50 }, (_, i) => ({
+      ...eventRow(1, 'HostConnectionLostEvent', 'primary'), id: 1000 - offset - i, entity_match: undefined,
+    })) } })
+  })
+  const LINKED = `#/events?vcenter_id=${VC}&from=2026-12-09T00:00:00.000Z&to=2026-12-09T06:00:00.000Z`
+  await page.goto(`/${LINKED}`)
+  const panel = page.locator('main .panel:visible')
+  const status = panel.getByRole('status').first()
+  await expect(status).toHaveText('全 120 件中 1–50 件を表示')
+  const entityFilter = panel.getByRole('textbox', { name: '対象（含む）' })
+  if (!(await entityFilter.isVisible())) await panel.getByText(/^絞り込み/).first().click()
+  await entityFilter.fill('esx')
+  await expect(status).toHaveText('全 120 件中 1–50 件を表示')
+  await panel.getByRole('navigation', { name: 'ページ切り替え（上）' }).getByRole('button', { name: '次へ' }).click()
+  await expect(status).toHaveText('全 120 件中 51–100 件を表示')
+
+  // 画面の「戻る」で帰る
+  await panel.getByRole('link', { name: 'esx-01 の詳細を開く' }).first().click()
+  await expect(heading(page)).toBeFocused()
+  await page.getByRole('button', { name: '戻る' }).click()
+  await expect(page).toHaveURL(new RegExp(`${LINKED.replace(/[?.]/g, '\\$&')}$`))
+  await expect(status).toHaveText('全 120 件中 51–100 件を表示')
+  await expect(entityFilter).toHaveValue('esx')
+  await expectFocusVisible(page)
+
+  // ブラウザの戻るで帰っても同じ
+  await panel.getByRole('link', { name: 'esx-01 の詳細を開く' }).first().click()
+  await expect(heading(page)).toBeVisible()
+  await page.goBack()
+  await expect(tabNav(page).getByRole('button', { name: 'イベント' })).toHaveAttribute('aria-current', 'page')
+  await expect(status).toHaveText('全 120 件中 51–100 件を表示')
+  await expect(entityFilter).toHaveValue('esx')
+})
+
 test('タイムライン（条件つき）→ 詳細画面 →「タイムライン」のタブで、タイムラインの条件が URL ごと戻る', async ({ page }) => {
   await mockApis(page)
   await page.goto(`/${TIMELINE_HASH}`)

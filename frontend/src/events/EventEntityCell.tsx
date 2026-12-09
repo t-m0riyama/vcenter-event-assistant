@@ -25,6 +25,8 @@ export function EventEntityCell({
   const href = event.vcenter_id && event.entity_moid && entityKindOf(event.entity_type)
     ? entityDetailHash({ vcenterId: event.vcenter_id, moid: event.entity_moid })
     : null
+  // リンクは詳細画面へ行くが、クラスは timeline-link のままにする。見た目と、EventEntityCell.css の負の余白・2 段の切り詰めを
+  // 行の「タイムライン」と同じにするため（行の高さと列の幅を変えない）
   const label = vcenterName ? `${entity}（vCenter「${vcenterName}」）の詳細を開く` : `${entity} の詳細を開く`
   return (
     <td className="event-entity-cell">
