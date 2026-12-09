@@ -1,4 +1,4 @@
-"""検知のまとめ（Issue #573 の PR B1）を純粋な関数で確かめる。"""
+"""検知のまとめ（Issue #573 の PR B1・B2）を純粋な関数で確かめる。"""
 
 import hashlib
 from dataclasses import replace
@@ -11,6 +11,8 @@ from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_
 from vcenter_event_assistant.services.event_patterns.detection import PatternDetection
 from vcenter_event_assistant.services.event_patterns.grouping import (
     DetectionGroup,
+    cluster_candidates,
+    cluster_key,
     group_detections,
     shared_device_id,
 )
@@ -121,12 +123,12 @@ def test_chain_is_bounded_to_three_times_the_width_from_the_first_member():
 
 def test_long_repeat_detection_does_not_absorb_a_later_host():
     flapping = PATTERNS["host-conn-flapping"]
-    # B1 ではクラスタでまとめないので、デバイスのまとめで確かめる。1 台目は 3 時間続く。
+    # デバイスのまとめで確かめる。1 台目は 3 時間続く。
     long = _det("host-1", 0, last=180)
     later = _det("host-2", 60)
     rows = group_detections([long, later])
     assert _groups(rows) == []
-    # クラスタのパターンは B1 ではまとめない。
+    # クラスタの関係を渡さなければ、クラスタのパターンはまとめない。
     assert _groups(group_detections([_det("host-1", 0, pattern=flapping), _det("host-2", 0, pattern=flapping)])) == []
 
 
@@ -240,3 +242,123 @@ def test_members_starting_at_the_same_time_are_ordered_by_host_moid():
     rows = group_detections([_det("host-c", 0), _det("host-a", 0), _det("host-b", 0)])
     [group] = _groups(rows)
     assert [m.entity_moid for m in group.members] == ["host-a", "host-b", "host-c"]
+
+
+# --- クラスタでのまとめ（PR B2） ---
+
+FLAPPING = PATTERNS["host-conn-flapping"]
+APD_TIMEOUT = PATTERNS["apd-timeout"]
+
+
+def _clusters(detections, cluster_by_host):
+    """検知ごとの ``first_utc`` の時点のクラスタ（関係を読んだ結果）を、ホストの対応から作る。"""
+    return {
+        cluster_key(d): cluster_by_host[d.entity_moid]
+        for d in detections if cluster_by_host.get(d.entity_moid) is not None
+    }
+
+
+def test_cluster_pattern_groups_hosts_of_the_same_cluster():
+    detections = [
+        _det("host-1", 0, pattern=FLAPPING), _det("host-2", 1, pattern=FLAPPING), _det("host-3", 2, pattern=FLAPPING),
+        _det("host-4", 0, pattern=FLAPPING), _det("host-5", 1, pattern=FLAPPING),
+        # スタンドアロンのホスト（クラスタの関係が無い）。
+        _det("host-6", 0, pattern=FLAPPING), _det("host-7", 0, pattern=FLAPPING),
+    ]
+    clusters = _clusters(detections, {
+        "host-1": "domain-c1", "host-2": "domain-c1", "host-3": "domain-c1",
+        "host-4": "domain-c2", "host-5": "domain-c2",
+    })
+    rows = group_detections(detections, clusters)
+    groups = sorted(_groups(rows), key=lambda g: g.scope.value)
+    assert [(g.scope.kind, g.scope.value, g.host_count) for g in groups] == [
+        ("cluster", "domain-c1", 3), ("cluster", "domain-c2", 2),
+    ]
+    singles = [row.entity_moid for row in rows if not isinstance(row, DetectionGroup)]
+    assert sorted(singles) == ["host-6", "host-7"]
+    assert all(g.display_device_id is None for g in groups)
+
+
+def test_without_relations_cluster_patterns_stay_single_as_in_b1():
+    detections = [_det("host-1", 0, pattern=FLAPPING), _det("host-2", 0, pattern=FLAPPING)]
+    assert _groups(group_detections(detections)) == []
+    assert _groups(group_detections(detections, {})) == []
+
+
+def test_each_member_uses_the_cluster_at_its_own_first_time():
+    # host-2 は障害の後に domain-c2 へ移った。障害の時点（first_utc）の domain-c1 でまとまる。
+    h1, h2 = _det("host-1", 0, pattern=FLAPPING), _det("host-2", 3, pattern=FLAPPING)
+    later = _det("host-2", 60, pattern=FLAPPING)
+    clusters = {cluster_key(h1): "domain-c1", cluster_key(h2): "domain-c1", cluster_key(later): "domain-c2"}
+    rows = group_detections([h1, h2, later], clusters)
+    [group] = _groups(rows)
+    assert group.scope.value == "domain-c1"
+    assert set(group.members) == {h1, h2}
+    assert later in rows
+
+
+@pytest.mark.parametrize("device", ["mpx.vmhba1:C0:T0:L0", "t10.ATA___X", None])
+def test_storage_detection_without_a_shared_device_falls_back_to_the_cluster(device):
+    detections = [_det("host-1", 0, device=device), _det("host-2", 1, device=device)]
+    rows = group_detections(detections, _clusters(detections, {"host-1": "domain-c1", "host-2": "domain-c1"}))
+    [group] = _groups(rows)
+    assert (group.scope.kind, group.scope.value) == ("cluster", "domain-c1")
+
+
+def test_apd_without_device_falls_back_to_the_cluster():
+    detections = [_det("host-1", 0, pattern=APD_TIMEOUT), _det("host-2", 1, pattern=APD_TIMEOUT)]
+    rows = group_detections(detections, _clusters(detections, {"host-1": "domain-c1", "host-2": "domain-c1"}))
+    [group] = _groups(rows)
+    assert (group.pattern.id, group.scope.kind) == ("apd-timeout", "cluster")
+
+
+def test_shared_device_stays_on_the_device_even_when_alone():
+    # naa. の検知はデバイスでまとめる。相手がいなくても、クラスタには落とさない。
+    naa = _det("host-1", 0, device="naa.600a")
+    local = _det("host-2", 0, device="mpx.vmhba1:C0:T0:L0")
+    rows = group_detections([naa, local], _clusters([naa, local], {"host-1": "domain-c1", "host-2": "domain-c1"}))
+    assert _groups(rows) == []
+    # 同じ naa. の 2 台は、クラスタが違ってもデバイスでまとまる。
+    other = _det("host-3", 1, device="naa.600A")
+    rows = group_detections([naa, other], _clusters([naa, other], {"host-1": "domain-c1", "host-3": "domain-c2"}))
+    [group] = _groups(rows)
+    assert (group.scope.kind, group.scope.value) == ("device", "naa.600a")
+
+
+def test_ha_failover_is_not_grouped_by_cluster():
+    ha = PATTERNS["ha-failover"]
+    detections = [_det("host-1", 0, pattern=ha), _det("host-2", 0, pattern=ha)]
+    rows = group_detections(detections, _clusters(detections, {"host-1": "domain-c1", "host-2": "domain-c1"}))
+    assert _groups(rows) == []
+
+
+def test_cluster_groups_do_not_cross_vcenters_or_patterns():
+    link = PATTERNS["nic-link-flapping"]
+    detections = [
+        _det("host-1", 0, pattern=FLAPPING, vc=VC), _det("host-2", 0, pattern=FLAPPING, vc=VC2),
+        _det("host-3", 0, pattern=link, vc=VC),
+    ]
+    clusters = _clusters(detections, {"host-1": "domain-c1", "host-2": "domain-c1", "host-3": "domain-c1"})
+    assert _groups(group_detections(detections, clusters)) == []
+
+
+def test_cluster_group_id_uses_the_cluster_moid():
+    detections = [_det("host-1", 0, pattern=FLAPPING), _det("host-2", 1, pattern=FLAPPING)]
+    [group] = group_detections(detections, _clusters(detections, {"host-1": "domain-c1", "host-2": "domain-c1"}))
+    assert isinstance(group, DetectionGroup)
+    raw = f"{VC}:host-conn-flapping:cluster:domain-c1:{int(T0.timestamp())}"
+    assert group.group_id == hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+
+def test_cluster_candidates_need_two_hosts_of_one_pattern_and_vcenter():
+    # 関係を読む必要があるのは、同じパターン・vCenter でクラスタに落ちうるホストが 2 台以上あるときだけ。
+    assert cluster_candidates([_det("host-1", 0, pattern=FLAPPING)]) == []
+    assert cluster_candidates([_det("host-1", 0, pattern=FLAPPING), _det("host-1", 9, pattern=FLAPPING)]) == []
+    assert cluster_candidates([_det("host-1", 0, pattern=FLAPPING), _det("host-2", 0, pattern=FLAPPING, vc=VC2)]) == []
+    assert cluster_candidates([_det("host-1", 0), _det("host-2", 0)]) == []
+    ha = PATTERNS["ha-failover"]
+    assert cluster_candidates([_det("host-1", 0, pattern=ha), _det("host-2", 0, pattern=ha)]) == []
+    pair = [_det("host-1", 0, pattern=FLAPPING), _det("host-2", 0, pattern=FLAPPING)]
+    assert cluster_candidates(pair) == pair
+    local = [_det("host-1", 0, device="mpx.a"), _det("host-2", 0, device=None)]
+    assert cluster_candidates(local) == local
