@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useState } from 'react'
 
 import { getEntityAlerts } from '../../api/entities'
 import type { EntityAlertsResponse } from '../../api/schemas'
@@ -6,11 +6,11 @@ import { ListState } from '../../components/ListState'
 import { TimelineLink } from '../../components/TimelineLink'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { useTimeZone } from '../../datetime/useTimeZone'
-import { useListLoad } from '../../hooks/useListLoad'
 import { AlarmHistory } from '../alarms/AlarmHistory'
 import { CurrentAlarms } from '../alarms/AlarmPanels'
 import { LEVEL_BADGE_CLASS, LEVEL_LABELS } from '../timeline/timelineLabels'
 import type { EntitySectionProps } from './entitySections'
+import { useEntitySectionLoad } from './useEntitySectionLoad'
 
 const RULE_TYPE_LABELS: Record<string, string> = {
   metric_threshold: '指標のしきい値',
@@ -35,24 +35,15 @@ function FiringAlerts({ vcenterId, moid, active, refreshRevision, onCount }: {
   const titleId = useId()
   const key = JSON.stringify([vcenterId, moid])
   const [state, setState] = useState<{ key: string; data: EntityAlertsResponse } | null>(null)
-  const list = useListLoad<EntityAlertsResponse>(
+  // パネルが期間を決め直したら、表示を残したまま取り直す（同じ条件の取得が進行中なら合流する）
+  const list = useEntitySectionLoad<EntityAlertsResponse>(
     active ? { key, fetch: (signal) => getEntityAlerts({ vcenter_id: vcenterId, entity_moid: moid }, signal) } : null,
     {
       onData: (data) => setState({ key, data }),
       onClear: () => setState(null),
     },
+    { refreshRevision, force: false },
   )
-  const listRef = useRef(list)
-  useLayoutEffect(() => {
-    listRef.current = list
-  })
-  // パネルが期間を決め直したら、表示を残したまま取り直す（同じ条件の取得が進行中なら合流する）
-  const seenRevision = useRef(refreshRevision)
-  useEffect(() => {
-    if (seenRevision.current === refreshRevision) return
-    seenRevision.current = refreshRevision
-    if (active) void listRef.current.load({ background: true })
-  }, [refreshRevision, active])
 
   const data = state?.key === key ? state.data : null
   const count = data ? data.items.length : null

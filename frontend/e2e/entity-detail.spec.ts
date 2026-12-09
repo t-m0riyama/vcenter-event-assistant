@@ -358,7 +358,7 @@ test('メトリクスの区画: ホストは 4 つの指標と平常の帯を同
   await expect(section.getByRole('figure', { name: 'メモリ使用率（%）' })).toContainText('最新 21')
   await expect(section.getByRole('figure', { name: 'CPU Ready（%）' }))
     .toContainText('この期間は記録がありません（電源の入った VM が無いホストでは記録しません）。')
-  await expect(section.getByRole('figure', { name: 'ディスクの最大遅延（ms）' })).toContainText('収集の窓の中の最大値です。平均ではありません。')
+  await expect(section.getByRole('figure', { name: 'ディスク遅延（ms）' })).toContainText('収集の窓の中の最大値です。平均ではありません。')
   await expect.poll(() => metricRequests.length).toBe(9)
   expect(metricRequests.filter((u) => u.pathname === '/api/metrics/catalog')).toHaveLength(1)
   for (const url of metricRequests.filter((u) => u.pathname !== '/api/metrics/catalog')) {
