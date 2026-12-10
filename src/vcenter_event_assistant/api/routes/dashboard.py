@@ -27,6 +27,7 @@ from vcenter_event_assistant.api.schemas.dashboard import (
     NewFiredAlertRow,
     NewFiredAlerts,
     NewRedAlarmRow,
+    NewRedAlarmMark,
     NewRedAlarms,
 )
 from vcenter_event_assistant.api.schemas.base import UtcDateTime
@@ -37,6 +38,7 @@ from vcenter_event_assistant.services.dashboard_attention import (
     detected_patterns_last_24h,
     latest_alarm_seen_at,
     latest_fired_history_id,
+    latest_fired_occurred_at,
     read_firing_alerts,
     read_new_fired,
     read_new_red_alarms,
@@ -65,11 +67,15 @@ async def dashboard_attention(
     settings: Settings = Depends(get_app_settings),
     fired_after_id: Annotated[int | None, Query(ge=0)] = None,
     red_alarms_after: Annotated[UtcDateTime | None, Query()] = None,
+    fired_after_at: Annotated[UtcDateTime | None, Query()] = None,
 ) -> DashboardAttention:
     """タブのアテンションドット用の軽量カウント。summary と違い一覧やガイドは返さない。
 
     画面を開いている間の新しいアラートの知らせ（Issue #556）にも使う。基準を渡したときだけ、
     それより後に発火したアラートと、新しく見えた重大アラームを返す（行は上限まで、件数は全部）。
+    発火の基準は ``fired_after_id`` と、任意で ``fired_after_at``（基準を取った応答の
+    ``latest_fired_occurred_at``）の組。``fired_after_at`` を併せて渡すと、消した行の id を SQLite が使い回したときも
+    数える。
     """
     day_ago = datetime.now(timezone.utc) - timedelta(hours=24)
     notable = await session.execute(
@@ -81,14 +87,17 @@ async def dashboard_attention(
         notable_events_last_24h=int(notable.scalar_one() or 0),
         firing_alerts=await count_firing_alerts(session),
         latest_fired_history_id=await latest_fired_history_id(session),
+        latest_fired_occurred_at=await latest_fired_occurred_at(session),
         latest_alarm_seen_at=await latest_alarm_seen_at(session, red_alarms_after),
-        new_fired=None if fired_after_id is None else await _new_fired(session, settings, fired_after_id),
+        new_fired=None if fired_after_id is None else await _new_fired(session, settings, fired_after_id, fired_after_at),
         new_red_alarms=None if red_alarms_after is None else await _new_red_alarms(session, red_alarms_after),
     )
 
 
-async def _new_fired(session: AsyncSession, settings: Settings, after_id: int) -> NewFiredAlerts:
-    fired = await read_new_fired(session, after_id, settings.perf_sample_interval_seconds)
+async def _new_fired(
+    session: AsyncSession, settings: Settings, after_id: int, after_at: datetime | None
+) -> NewFiredAlerts:
+    fired = await read_new_fired(session, after_id, settings.perf_sample_interval_seconds, after_at)
     return NewFiredAlerts(
         total=fired.total,
         items=[
@@ -126,6 +135,7 @@ async def _new_red_alarms(session: AsyncSession, after: datetime) -> NewRedAlarm
             )
             for row in alarms.rows
         ],
+        marks=[NewRedAlarmMark(id=row_id, first_seen_at=seen) for row_id, seen in alarms.marks],
     )
 
 
