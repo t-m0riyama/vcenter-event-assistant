@@ -251,8 +251,8 @@ class IncidentTimelineDetectionHistory(BaseModel):
     last_last_utc: datetime | None = Field(default=None, description="そのうち最も新しい 1 回分の終わり")
     recorded_since: datetime | None = Field(
         default=None,
-        description="回数を数えられる範囲の始まり。記録の始まり（最初の回か、読めない範囲があって進めた回）の時刻から"
-        "窓を引いた時刻と、保持期間の始まりの遅いほう",
+        description="回数を数えられる範囲の始まり。これより後に終わった検知はすべて記録した確かな下限（最初の回は"
+        "窓の始まり、読めない範囲があった回は窓の始まりかその回の時刻）と、保持期間の始まりの遅いほう",
     )
     window_days: int | None = Field(default=None, description="記録の保持期間（日）。0（消さない）なら None")
 

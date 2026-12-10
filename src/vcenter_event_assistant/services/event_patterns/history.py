@@ -389,16 +389,19 @@ def _holes(
     cursor: EventPatternRecordCursor | None, *, late_clipped: bool, late_omitted: Sequence[str],
     omitted: Sequence[str], retention_floor: datetime,
 ) -> list[str]:
-    """前の回の続きを読めなかった理由（無ければ空）。あれば、記録の始まりをこの回に進める（PR B）。
+    """前の回の続きを読めなかった理由（無ければ空）。あれば、記録の始まりをこの回の時刻にする（PR B）。
 
     前の回より後に起きたイベントは前の回より新しい ID を持つので、窓より古くても遅れて届いた範囲で読む。
     読めないのは、保持期間の削除で消えたか（前の回が保持期間の下限より前）、下限で切ったか、行数の上限で
     省いたときだけ。いつもの窓で省いたパターンは、そのパターンだけの話だが、カーソルは vCenter ごとなので
     全体を進める（安全側）。
     """
-    if cursor is None:
-        return []
     reasons: list[str] = []
+    if cursor is None:
+        # 最初の回でも、窓を行数の上限で省いたら、窓を読めたとは言えない（PR #668 の指摘）
+        if omitted:
+            reasons.append("窓を行数の上限で省いた: " + ", ".join(omitted))
+        return reasons
     if as_utc(cursor.updated_at) < retention_floor:
         reasons.append("前の回がイベントの保持期間より前")
     if late_clipped:
@@ -521,15 +524,23 @@ async def record_detections_for_vcenter(
     # 鍵のセーブポイントより前に、必ず SQL を出す書き込みをしておく。pysqlite は SELECT の前に BEGIN を出さないので、
     # これが無いと最初のセーブポイントが一番外のトランザクションになり、その RELEASE で確定してしまう。
     # 読む前に書くと、問い合わせの間ずっと SQLite の書き込みのロックを持つので、鍵のループの直前にする。
+    # 記録の始まり（recorded_since）は、それより後に終わった検知をすべて記録したと言える確かな下限そのもの
+    # （読む側は窓を引かない。PR #668 の指摘: 省いた回の時刻から窓を引くと、省いた窓そのものを「記録した」と
+    # 告げてしまう）。窓を読めた回は、窓の始まりより後に終わった検知をすべて記録している（問い合わせは窓の前を
+    # 幅だけ読み、窓に掛かる検知を返す）ので窓の始まり。窓を行数の上限で省いた回は、その回の時刻。
+    # 穴が遅れた範囲・保持期間だけなら、穴より前が確かでないだけなので、窓の始まりに進める。
+    certain_from = now if omitted else window_from
     if cursor is None:
-        cursor = EventPatternRecordCursor(vcenter_id=vcenter_id, last_event_id=0, recorded_since=now, updated_at=now)
+        cursor = EventPatternRecordCursor(
+            vcenter_id=vcenter_id, last_event_id=0, recorded_since=certain_from, updated_at=now,
+        )
         session.add(cursor)
         await session.flush()
     else:
         await session.execute(
             update(EventPatternRecordCursor)
             .where(EventPatternRecordCursor.vcenter_id == vcenter_id)
-            .values(updated_at=now, **({"recorded_since": now} if holes else {}))
+            .values(updated_at=now, **({"recorded_since": certain_from} if holes else {}))
         )
         if reset:
             # 戻る前の ID で数えた行は、その ID のイベントがもう無い。使い回された ID を数え落とさないよう、
@@ -604,7 +615,7 @@ def stale_after(settings: Settings) -> timedelta:
 
 @dataclass(frozen=True, slots=True)
 class RecordingState:
-    """vCenter の記録の状態。``recorded_since`` は回数を数えられる範囲の始まり。
+    """vCenter の記録の状態。``recorded_since`` は回数を数えられる範囲の始まり（それより後に終わった検知は記録済み）。
 
     ``reason`` は記録していない理由（``disabled``: 間隔 0、``no_cursor``: まだ 1 回も記録していない、
     ``stale``: カーソルが ``stale_after`` より古い）。記録しているときは None。
@@ -635,8 +646,8 @@ async def recording_states(
 ) -> dict[UUID, RecordingState]:
     """vCenter ごとの記録の状態を 1 本で読む。
 
-    数えられる範囲の始まりは、記録の始まり（最初の回か、読めない範囲があって進めた回）の時刻から窓を引いた時刻
-    （その回も窓を読む）と、保持期間の始まりの遅いほう。ジョブを止めている（間隔 0）、カーソルがまだ無い、
+    数えられる範囲の始まりは、カーソルの ``recorded_since``（確かな下限そのもの。最初の回は窓の始まり、
+    読めない範囲があった回はその回の時刻）と、保持期間の始まりの遅いほう。窓は引かない（PR #668 の指摘）。ジョブを止めている（間隔 0）、カーソルがまだ無い、
     カーソルが ``stale_after`` より古い（ジョブが動いていない）vCenter は ``recording`` が偽。プロセスの
     ``SCHEDULER_ENABLED`` は見ず、DB のカーソルで決める（ジョブはほかのプロセスで動くことがある）。
     """
@@ -653,7 +664,7 @@ async def recording_states(
         )
         .where(EventPatternRecordCursor.vcenter_id.in_(sorted(ids)))
     )).all():
-        since = as_utc(started) - timedelta(minutes=settings.detection_record_window_minutes)
+        since = as_utc(started)
         if window_days is not None:
             since = max(since, now - timedelta(days=window_days))
         if as_utc(updated) < now - stale_after(settings):
