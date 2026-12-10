@@ -274,9 +274,9 @@ LUN ごとに、要素（element）を次のように決める。要素は、**�
 - PR C の実装から引き継ぐこと（PR C のレビュー）:
   - 検知のデバイス ID からも、保存と同じ規則（`collectors/storage_mapping.py` の `disk_device`）で末尾の区画の番号（`:数字`）を外してから候補を作る。保存の側は番号を外した形で持つ。
   - 512 文字を超えてハッシュ（SHA-256 の先頭 32 文字）にした要素は、`*/{デバイス ID}` の末尾一致にかからない。実際のデバイス ID は 512 文字よりずっと短いので、起きない見込みである。
-  - 対応の表の `datastore_name` は、LLM に渡すときは匿名化の対象にする（PR D・G で扱う）。今は LLM と調査資料の出力から参照していない（`tests/test_storage_nfs_not_exported.py`）。
+  - 対応の表の `datastore_name` は、LLM に渡すときは匿名化の対象にする（PR D・G で扱う）。今は LLM と調査資料の出力から参照していない（`tests/test_storage_nfs_not_exported.py`）。（注記 2026-12-10: 利用者が、Issue #555 の生成に限り匿名化して送ると決めた。チャットとダイジェストには引き続き渡さない。扱いは [llm-investigation-summary](2026-12-08-llm-investigation-summary.md) の 2.4.2・3.4）
 - 実装での決定（PR D）:
-  - 照会は `services/storage_mapping.py` の `lookup_storage_device` に置いた（対応の表を読む既存のモジュール。`tests/test_storage_nfs_not_exported.py` の許可の一覧は変えていない）。照会の結果は LLM と調査資料の出力に渡さない（PR D では匿名化を足さない）。
+  - 照会は `services/storage_mapping.py` の `lookup_storage_device` に置いた（対応の表を読む既存のモジュール。`tests/test_storage_nfs_not_exported.py` の許可の一覧は変えていない）。照会の結果は LLM と調査資料の出力に渡さない（PR D では匿名化を足さない）。（注記 2026-12-10: 利用者が、Issue #555 の生成に限り匿名化して送ると決めた。チャットとダイジェストには引き続き渡さない。扱いは [llm-investigation-summary](2026-12-08-llm-investigation-summary.md) の 2.4.2・3.4）
   - `at` は必須にした（影響範囲のような「省くと今」の丸めはしない）。`device_id` は `DEVICE_ID_PATTERN` の全体一致（1〜128 文字）、`host_moid` は 1〜256 文字で `/` を含まないもの。合わなければ API は 422、サービスの関数は ValueError（PR D のレビュー）。
   - （レビューで追加）`datastore_status` に `stale` を足した。`at` が対応のジョブの最後の成功（`datastores_last_success_at`）＋ `STORAGE_MAPPING_INTERVAL_SECONDS` の 2 倍より後なら、`ok`・`unknown_device` のどちらになるはずでも `stale` にし、行があれば返す。`vm_status` も影響範囲と同じ基準（`at` 以前の最後の関係の観測から同期の間隔の 2 倍を超えたら）で `stale` を返す。VM の並びは影響範囲と同じ並べ方（`name_order`）にした。
   - 候補の要素にも保存と同じ `_fit_element`（512 文字を超えたらハッシュ）を当てる。修飾なしの候補と修飾つきの候補のどちらに当たったかを、データストアごとの `scope`（`shared`・`local`）で返す。
@@ -410,7 +410,7 @@ LUN ごとに、要素（element）を次のように決める。要素は、**�
 - **F2 への申し送り。** `paths_last_success_at` は、読んだホストが 0 台の回（時期の来たホストが無い回・full が 1 台も読めなかった回）でも進む。画面で記録の範囲や新しさを示すときは、ホストごとの `verified_at` か `paths_full_read_at` で持ち越しを判定する。
 - **E2b への申し送り。** light（`config.multipathState`）では `lun`・`adapter` が取れない。`storage.path` は `refresh_value=True` なので、light の値をそのまま渡すと `lun`・`adapter` が None で上書きされる。前の値を混ぜて渡すか、規則を分ける。また「見えない要素を消さない」観測（light に出ないパスを `removed` にしない）には、`apply_entity_states` にさらに引数が要る（範囲の `moids` だけでは表せない）。
 - **足したもの。** 収集の状態の `paths_object_count`（保存後の `storage.path` の行の数。その vCenter の全ホストの分）。警告の文言はパスの本数で「ストレージのパスの状態が、比べた N 本のパスのうち M 本で変わりました。」（LUN も同じ形）。
-- **漏れの守り。** `tests/test_storage_nfs_not_exported.py` に `storage.path`・`storage.lun` と規則の名前を足した。パスの名前（IQN・WWN・アドレスを含む）は LLM・調査資料の出力・通知に渡さない。ログは件数だけ。
+- **漏れの守り。** `tests/test_storage_nfs_not_exported.py` に `storage.path`・`storage.lun` と規則の名前を足した。パスの名前（IQN・WWN・アドレスを含む）は LLM・調査資料の出力・通知に渡さない。ログは件数だけ。（注記 2026-12-10: 利用者が、Issue #555 の生成に限り匿名化して送ると決めた。チャットとダイジェストには引き続き渡さない。扱いは [llm-investigation-summary](2026-12-08-llm-investigation-summary.md) の 2.4.2（パスの名前は `vmhbaN:CN:TN:LN` の形だけをトークンにして送る））
 
 **実装での決定（PR E2b）:**
 
@@ -452,7 +452,7 @@ LUN ごとに、要素（element）を次のように決める。要素は、**�
 - **設定の画面:** vCenter の一覧の収集の状態に「ストレージの記録」の 1 欄を足した。普段は「マウント: 最後の成功 …・n 件」「LUN の対応: 最後の成功 …・n 件」の 1 行ずつで、失敗・警告がある行だけ詳細を折りたたんで添える。両方とも無効（接続かジョブ）なら「無効（…）」の 1 行にする（レビューで、2 つの欄に分けると一覧の行が main の 198 px から最大 608 px まで高くなったため。まとめて 1920 px で 276〜318 px）。`mount_enabled`・`mapping_enabled` の無い古い応答では出さない。
 - **タイムライン:** 影響範囲の中、関係の変化の後に「マウントの変化」の折りたたみを足した。起点がホストかデータストアのときだけ出し、開いたときだけ読み、閉じて開き直したら読み直す。読み込みと失敗は一覧の状態の共通部品（`useListLoad`・`ListState`）で出す（失敗は alert と再試行、読み込み中は `aria-busy`）。50 件まで出し、総数は今の期間で読み終えたときだけ見出しに出す。文言は「届かなくなった（理由）」「届くようになった」「届かないまま理由が変わった（前 → 今）」「マウントが外れた」「マウントされた」「マウントの記録が無くなった」など。記録が無効・失敗が続くときも保存済みの変化は隠さず注記を添える（構成の差分と同じ）。最新の記録で届かないマウントの件数を添える（0 件なら出さない）。構成の差分の欄とは混ぜない。
 - **画面写真:** F1 の画面写真（利用者ガイドの `docs/images`）は、PR F1b の後にまとめて撮る。
-- マウントの状態・変化は LLM・調査資料の出力・通知に渡さない（`tests/test_storage_nfs_not_exported.py` の許可の一覧は変えていない）。
+- マウントの状態・変化は LLM・調査資料の出力・通知に渡さない（`tests/test_storage_nfs_not_exported.py` の許可の一覧は変えていない）。（注記 2026-12-10: 利用者が、Issue #555 の生成に限り匿名化して送ると決めた。チャットとダイジェストには引き続き渡さない。扱いは [llm-investigation-summary](2026-12-08-llm-investigation-summary.md) の 2.4.2・3.4）
 
 **実装での決定（PR F1b）:**
 
@@ -462,7 +462,7 @@ LUN ごとに、要素（element）を次のように決める。要素は、**�
 - **多いとき:** データストアと VM は先頭の 10 件を出し、残りは「ほか n 件を表示」の折りたたみに入れる（VM 200 件でカードが数千 px 伸びないように）。中の折りたたみの開閉は、照会の開き直しとして数えない。
 - **読み上げ:** 開閉の summary に、同じカードの「説明」の summary と同じ `aria-describedby` を付ける。再試行のボタンの名前にデバイス ID を入れる。
 - **対応手順:** `services/diagnostics/procedures.py` の PDL の手順に、コマンドの前の段として、この照会を見る段（コマンドなし）を足した（2.4 の申し送り）。
-- 照会の結果は LLM・調査資料の出力・通知に渡さない（画面だけ。API は PR D のまま）。
+- 照会の結果は LLM・調査資料の出力・通知に渡さない（画面だけ。API は PR D のまま）。（注記 2026-12-10: 利用者が、Issue #555 の生成に限り匿名化して送ると決めた。チャットとダイジェストには引き続き渡さない。扱いは [llm-investigation-summary](2026-12-08-llm-investigation-summary.md) の 2.4.2・3.4）
 
 **実装での決定（PR F2）:**
 
@@ -514,7 +514,7 @@ D の照会（デバイスからデータストアと VM）と G（データス�
 - 問い合わせの数は件数で増えない（データストアが起点で 4、ホストで 3、VM で 4 増える。テストで固定）。
 - 画面: ほかのグループの後ろに「LUN（n 件）」を出す。デバイス ID は等幅でそのまま出し、絞り込みのボタンにもリンクにもしない。ホストで区別するデバイスは「（ホスト: ホストの名前）」を添える。`not_recorded`・`stale` のときは説明を出し、`not_recorded` の見出しは件数を出さず「LUN（記録なし）」にする。ホスト・VM が起点で `ok` かつ 0 件のときはグループを出さない（NFS だけを使うホスト・VM で毎回「LUN（0 件）」を出さないため。画面の側で判定し、応答は変えない）。データストアが起点の 0 件は出す（NFS のデータストアでは 0 件になるが、対応が欠けていることに気づく材料になる）。6 件以上は折りたたみ、上限を超えたぶんは「ほか n 件」。
 - 512 文字を超えてハッシュにした要素は `/` を含まないので、共有のデバイスとして出る（PR D と同じく、起きない見込み）。
-- LUN のグループと変化は LLM と調査資料の出力に渡さない（調査資料の出力は影響範囲の本体を使わない）。
+- LUN のグループと変化は LLM と調査資料の出力に渡さない（調査資料の出力は影響範囲の本体を使わない）。（注記 2026-12-10: 利用者が、Issue #555 の生成に限り匿名化して送ると決めた。チャットとダイジェストには引き続き渡さない。扱いは [llm-investigation-summary](2026-12-08-llm-investigation-summary.md) の 2.4.3・3.4）
 
 ### 2.8 プラグイン API
 
@@ -802,7 +802,7 @@ uv run python scripts/probe_storage_paths.py <vCenter 名> [--once] [--show-ids]
 
 | 論点 | 決定 |
 |---|---|
-| N3 NFS の接続先 | (a) `remoteHost`・`remotePath`・`remoteHostNames` をそのまま `storage.nfs` に保存する。データストアの名前と同じ扱いで、閲覧者以上に API と画面で返す。LLM（チャット、ダイジェスト）には渡さない。`userName` は保存しない。理由: 利用者が、どの NFS サーバーの障害かを特定できるようにするため。同じサーバーをまとめる鍵は、小文字にした `remoteHost`（`NFS41` で `remoteHostNames` があれば、小文字にして並べ替えたもの。`nfs_server_key`） |
+| N3 NFS の接続先 | (a) `remoteHost`・`remotePath`・`remoteHostNames` をそのまま `storage.nfs` に保存する。データストアの名前と同じ扱いで、閲覧者以上に API と画面で返す。LLM（チャット、ダイジェスト）には渡さない。`userName` は保存しない。理由: 利用者が、どの NFS サーバーの障害かを特定できるようにするため。同じサーバーをまとめる鍵は、小文字にした `remoteHost`（`NFS41` で `remoteHostNames` があれば、小文字にして並べ替えたもの。`nfs_server_key`） （注記 2026-12-10: 利用者が、Issue #555 の生成に限り匿名化して送ると決めた。チャットとダイジェストには引き続き渡さない。扱いは [llm-investigation-summary](2026-12-08-llm-investigation-summary.md) の 2.4.2・3.4） |
 | 12 影響範囲マップの LUN（再確認） | LUN は専用の表（`inventory_datastore_devices`）から読み、影響範囲の API と画面に LUN のグループとして出す（2.7 の形） |
 | 14 有効フラグの既定（変更） | **`storage_paths_enabled`（LUN とパスの記録）は既定で無効にする。** マウントの状態（`storage.mount`）と、データストアと LUN の対応（`storage_mapping_enabled`）は既定で有効。理由: 検証環境では、共有の LUN、複数のパス、量を確かめられないため。8.1 の決定 9（実機 1 台の値からの外挿で受け入れとする）は、LUN 1 つ・パス 1 本の値では成り立たない（1.5） |
 
@@ -835,7 +835,7 @@ uv run python scripts/probe_storage_paths.py <vCenter 名> [--once] [--show-ids]
 - マルチパスのポリシーを変えたときの、構成の差分の扱い。構成の記録の計画書の 8 章で範囲外にした。本書は、ポリシーを LUN の項目として記録するだけである（8 章の 6）。
 - NVMe の名前空間（`nvmeTopology`）と、PSA のプラグイン（`plugStoreTopology`）。対象外である。
 - プラグイン API への公開（2.8）。
-- LLM への受け渡しと匿名化。`services/llm/llm_anonymization.py` の `_MOID_PATTERN`（40〜43 行）は `naa.*` に当たらない。今は、影響範囲も構成の差分も LLM に渡していないため（`services/chat`・`services/llm`・`services/digest` に参照がない）、すぐには問題にならない。Issue #555 と Issue #557 で渡すときに、デバイス ID・WWN・IQN・表示名の扱いを決める。NFS の接続先は、8.3 の N3 で LLM に渡さないと決めた。
+- LLM への受け渡しと匿名化。`services/llm/llm_anonymization.py` の `_MOID_PATTERN`（40〜43 行）は `naa.*` に当たらない。今は、影響範囲も構成の差分も LLM に渡していないため（`services/chat`・`services/llm`・`services/digest` に参照がない）、すぐには問題にならない。Issue #555 と Issue #557 で渡すときに、デバイス ID・WWN・IQN・表示名の扱いを決める。NFS の接続先は、8.3 の N3 で LLM に渡さないと決めた。（注記 2026-12-10: 利用者が、Issue #555 の生成に限り匿名化して送ると決めた。チャットとダイジェストには引き続き渡さない。扱いは [llm-investigation-summary](2026-12-08-llm-investigation-summary.md) の 2.1・2.4.2（デバイス ID は区分 `device` のトークンにする））
 - 調査資料の出力への変化の追加（F の後の別の作業）。
 - light の回に、読めたパスの行の `verified_at` を全部書き換える重さ（500 × 800 で 13〜26 秒。PR E3 で測った値）を減らすこと（変化の無いときは書かない、など）。PR E3 では変えない（2026-12-10 の決定）。
 - 「LUN の関係で、TSF-13 のまとめる処理をする」こと。TSF-13（Issue #573）は、本書の C と D の成果（デバイス ID の対応と時点の照会）を使う。
@@ -857,7 +857,7 @@ uv run python scripts/probe_storage_paths.py <vCenter 名> [--once] [--show-ids]
 - **権限による欠損:** 権限で値が読めないと、`propSet` に無いか、`missingSet` に入る。持ち越しにより、古い値が残る。
 - **vcsim と実機の違い:** vcsim は、`multipathState` を返さず、VMFS の対応も再現しない（1.2）。
 - **NFS の項目が版で欠ける（改訂 5）:** `MountInfo` の項目は版ごとに足されており（1.4）、古い ESXi では理由や vmknic の項目が返らない。4.3 のとおり `null` で記録する。
-- **NFS の接続先の扱い（改訂 5、改訂 6 で決定）:** N3 で接続先を保存するので、DB に NFS サーバーの名前と輸出のパスが入る。LLM には渡さないと決めた（8.3）が、LLM に渡す処理（Issue #555・Issue #557）で `storage.nfs` を誤って含めるおそれがある。その PR のテストで、接続先が渡らないことを確かめる。
+- **NFS の接続先の扱い（改訂 5、改訂 6 で決定）:** N3 で接続先を保存するので、DB に NFS サーバーの名前と輸出のパスが入る。LLM には渡さないと決めた（8.3）が、LLM に渡す処理（Issue #555・Issue #557）で `storage.nfs` を誤って含めるおそれがある。その PR のテストで、接続先が渡らないことを確かめる。（注記 2026-12-10: 利用者が、Issue #555 の生成に限り匿名化して送ると決めた。チャットとダイジェストには引き続き渡さない。扱いは [llm-investigation-summary](2026-12-08-llm-investigation-summary.md) の 2.4.2・9.1（その PR のテストは「接続先が原文で渡らず、トークンだけが渡ること」を確かめる））
 - **影響範囲の API の変更（改訂 5）:** G は、今の応答の型（`ImpactRelation`）と画面の zod を同じ PR で変える。片方だけ変えると、画面が応答の検証で落ちる。
 - **マウントの読み取りの量（改訂 5）:** 検証用の実機（データストア 3 つ）では 0.14 秒だった（1.5）。大きな環境の量は確かめていない。大きければ N1 を見直す。
 

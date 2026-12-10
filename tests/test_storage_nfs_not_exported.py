@@ -226,6 +226,41 @@ def test_guarded_modules_do_not_reach_the_state_and_mapping_tables():
     assert violations(entries, sources) == []
 
 
+# Issue #555 の材料のモジュール（データストアの名前などを匿名化して LLM に渡す）。チャット・ダイジェスト・
+# 通知・調査資料の出力から import で届かないことを固定する（計画書 2.7 の線引き）。届いてよい入口は
+# ``MATERIAL_ENTRIES`` に理由つきで足す（今は無い。生成の入口は PR D1・D2 で足す）。
+MATERIAL_MODULES = frozenset({"services.llm.incident_llm_material", "services.llm.incident_llm_values"})
+MATERIAL_ENTRIES: frozenset[str] = frozenset()
+
+
+def material_violations(entries: list[str], sources: dict[str, tuple[bool, str]]) -> list[str]:
+    found: list[str] = []
+    for entry in entries:
+        if entry in MATERIAL_MODULES or entry in MATERIAL_ENTRIES:
+            continue
+        reached = reachable([entry], sources)
+        found += [f"{module} reached from {entry}" for module in sorted(MATERIAL_MODULES) if module in reached]
+    return sorted(found)
+
+
+def test_guarded_modules_do_not_reach_the_llm_material():
+    sources = load_sources()
+    assert all(module in sources for module in MATERIAL_MODULES)
+    assert material_violations(guarded_entries(sources), sources) == []
+
+
+def test_material_violations_catch_an_import_from_chat():
+    sources = fake(
+        services__chat__x="from vcenter_event_assistant.services.llm import incident_llm_material",
+        services__llm__incident_llm_material="from vcenter_event_assistant.services.llm import incident_llm_values",
+        services__llm__incident_llm_values="",
+    )
+    assert material_violations(["services.chat.x"], sources) == [
+        "services.llm.incident_llm_material reached from services.chat.x",
+        "services.llm.incident_llm_values reached from services.chat.x",
+    ]
+
+
 # --- 照合そのものが、壊したときに落ちること ---
 
 

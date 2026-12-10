@@ -10,7 +10,8 @@
 
 from __future__ import annotations
 
-from typing import get_args
+from collections.abc import Mapping
+from typing import Any, get_args
 
 from vcenter_event_assistant.api.schemas.alerts import AlertRuleCreate, AlertRuleType
 from vcenter_event_assistant.api.schemas.chat import IncidentTimelineManualSnapshotCreateResponse
@@ -99,4 +100,10 @@ LINK_REASONS = ("紐付け済みでした", "見つかりませんでした", "�
 COMMAND_TITLES = {ref: command.title for ref, command in BUILTIN_COMMANDS.items()}
 COMMAND_PARAMS = {
     ref: {d["name"]: d["type"] for d in command.param_definitions} for ref, command in BUILTIN_COMMANDS.items()
+}
+# 出どころの表（``STRING_SOURCES`` の ``constant:<名前>``）の名前 → 表。名前が実在することをテストで確かめる。
+NAMED_CONSTANTS: dict[str, Mapping[str, Any]] = {
+    **{name: table for name, (_, table) in CONSTANTS.items()},
+    "command_titles": COMMAND_TITLES,
+    "command_params": COMMAND_PARAMS,
 }
