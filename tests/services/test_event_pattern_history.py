@@ -1,0 +1,387 @@
+"""障害パターンの検知の記録（Issue #574 の PR A）。
+
+正本は ``docs/plans/2026-12-10-detection-history-and-evidence.md`` の 3 章と 6 章。SQLite で流す。
+PostgreSQL でしか確かめられないものは ``tests/test_detection_history_postgres.py`` にある。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import itertools
+import logging
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from sqlalchemy import delete, select
+
+from vcenter_event_assistant.db.models import (
+    EventEntity,
+    EventPatternDetectionRecord,
+    EventPatternRecordCursor,
+    EventRecord,
+    InventoryRelation,
+    InventorySyncRun,
+    InventorySyncState,
+    VCenter,
+)
+from vcenter_event_assistant.db.session import session_scope
+from vcenter_event_assistant.services.event_patterns import history, query
+from vcenter_event_assistant.services.ingestion import purge_old_detection_records
+from vcenter_event_assistant.settings import get_settings
+
+T0 = datetime(2026, 3, 22, tzinfo=timezone.utc)
+LOST = "vim.event.HostConnectionLostEvent"
+PDL = "esx.problem.scsi.device.state.permanentloss"
+FLAPPING = "host-conn-flapping"
+_KEYS = itertools.count(1)
+
+
+def _at(minute: float) -> datetime:
+    return T0 + timedelta(minutes=minute)
+
+
+def _host(moid: str, name: str | None = None, role: str = "host") -> dict:
+    return dict(
+        entity_moid=moid, role=role, entity_type="HostSystem", entity_name=name or f"esx-{moid}",
+        position=0, is_primary=False,
+    )
+
+
+async def _vc(name: str = "vc") -> uuid.UUID:
+    async with session_scope() as session:
+        vc = VCenter(id=uuid.uuid4(), name=name, host="h", port=443, username="u", password="p")
+        session.add(vc)
+        return vc.id
+
+
+async def _seed(vid: uuid.UUID, specs: list[tuple]) -> list[int]:
+    """``(分, 種別, ホストの moid[, 本文])`` の並びをイベントにする。"""
+    async with session_scope() as session:
+        events = []
+        for minute, event_type, moid, *message in specs:
+            event = EventRecord(
+                vcenter_id=vid, occurred_at=_at(minute), event_type=event_type, vmware_key=next(_KEYS),
+                entity_moid="vm-primary", entity_name="Primary VM", message=message[0] if message else "secret",
+                entities=[EventEntity(vcenter_id=vid, **_host(moid))],
+            )
+            session.add(event)
+            events.append(event)
+        await session.flush()
+        return [e.id for e in events]
+
+
+async def _flap(vid: uuid.UUID, moid: str, *minutes: float) -> list[int]:
+    return await _seed(vid, [(m, LOST, moid) for m in minutes])
+
+
+async def _record(vid: uuid.UUID, now_minute: float, **overrides):
+    settings = get_settings().model_copy(update=overrides)
+    async with session_scope() as session:
+        return await history.record_detections_for_vcenter(session, vid, settings=settings, now=_at(now_minute))
+
+
+async def _rows(vid: uuid.UUID, *, unit_kind: str | None = None, pattern: str = FLAPPING):
+    async with session_scope() as session:
+        stmt = select(EventPatternDetectionRecord).where(
+            EventPatternDetectionRecord.vcenter_id == vid, EventPatternDetectionRecord.pattern_id == pattern,
+        )
+        if unit_kind is not None:
+            stmt = stmt.where(EventPatternDetectionRecord.unit_kind == unit_kind)
+        rows = (await session.scalars(stmt)).all()
+    return sorted(rows, key=lambda r: (r.unit_kind, r.subject_key, r.device_key, r.first_utc))
+
+
+def _span(row) -> tuple[datetime, datetime]:
+    return (row.first_utc.replace(tzinfo=timezone.utc), row.last_utc.replace(tzinfo=timezone.utc))
+
+
+async def _cluster(vid: uuid.UUID, hosts: list[str], cluster: str = "domain-c1") -> None:
+    async with session_scope() as session:
+        session.add(InventorySyncState(vcenter_id=vid, first_success_at=_at(-600)))
+        session.add_all(InventorySyncRun(vcenter_id=vid, observed_at=_at(m)) for m in (-600, -10, 0, 30, 60))
+        session.add_all(
+            InventoryRelation(
+                vcenter_id=vid, kind="host_cluster", child_moid=h, parent_moid=cluster, valid_from=_at(-600),
+            )
+            for h in hosts
+        )
+
+
+@pytest.mark.asyncio
+async def test_same_window_twice_keeps_one_row_and_count():
+    vid = await _vc()
+    ids = await _flap(vid, "host-1", 0, 5, 10)
+    await _record(vid, 30)
+    await _record(vid, 30)
+    [row] = await _rows(vid)
+    assert (row.unit_kind, row.subject_key, row.device_key) == ("entity", "host-1", "")
+    assert _span(row) == (_at(0), _at(10))
+    assert (row.event_count, row.max_event_id) == (3, max(ids))
+    assert (row.entity_type, row.name_snapshot) == ("HostSystem", "esx-host-1")
+    # 見本は ID・時刻・種別・対象の写しだけで、本文を入れない。
+    assert [s["id"] for s in row.samples] == ids
+    assert row.samples[0] == {
+        "id": ids[0], "at": _at(0).isoformat(), "type": LOST, "moid": "host-1", "name": "esx-host-1",
+    }
+    assert "secret" not in str(row.samples)
+
+
+@pytest.mark.asyncio
+async def test_continuing_detection_extends_the_row_and_counts_only_new_events():
+    vid = await _vc()
+    await _flap(vid, "host-1", 0, 5, 10)
+    await _record(vid, 15)
+    await _flap(vid, "host-1", 20, 25)
+    await _record(vid, 40)
+    [row] = await _rows(vid)
+    assert _span(row) == (_at(0), _at(25))
+    assert row.event_count == 5
+
+
+@pytest.mark.asyncio
+async def test_samples_keep_the_first_and_last_five_events():
+    vid = await _vc()
+    ids = await _flap(vid, "host-1", *range(12))
+    await _record(vid, 20)
+    ids += await _flap(vid, "host-1", 12, 13)
+    await _record(vid, 20)
+    [row] = await _rows(vid)
+    assert row.event_count == 14
+    assert [s["id"] for s in row.samples] == ids[:5] + ids[-5:]
+
+
+@pytest.mark.asyncio
+async def test_earlier_detection_lowers_first_utc():
+    vid = await _vc()
+    await _flap(vid, "host-1", 30, 35, 40)
+    await _record(vid, 60)
+    # 遅れて届いた、前の時刻のイベント（ID は新しい）。
+    await _flap(vid, "host-1", 10, 15, 20)
+    await _record(vid, 60)
+    [row] = await _rows(vid)
+    assert _span(row) == (_at(10), _at(40))
+    assert row.event_count == 6
+    # 見本は時刻の順に、最初の 5 件と最後の 5 件（ここでは 6 件すべて）。
+    assert [s["at"] for s in row.samples] == [_at(m).isoformat() for m in (10, 15, 20, 30, 35, 40)]
+
+
+@pytest.mark.asyncio
+async def test_far_detection_is_a_separate_row_and_old_rows_are_not_absorbed():
+    vid = await _vc()
+    await _flap(vid, "host-1", 0, 5, 10)
+    await _record(vid, 30)
+    await _flap(vid, "host-1", 200, 205, 210)
+    await _record(vid, 230)
+    await _flap(vid, "host-1", 400, 405, 410)
+    await _record(vid, 430)
+    rows = await _rows(vid)
+    assert [_span(r) for r in rows] == [(_at(0), _at(10)), (_at(200), _at(210)), (_at(400), _at(410))]
+    assert [r.event_count for r in rows] == [3, 3, 3]
+
+
+@pytest.mark.asyncio
+async def test_two_matches_in_one_run_and_a_gap_filler_merges_into_the_oldest_row():
+    vid = await _vc()
+    await _flap(vid, "host-1", 0, 5, 10, 100, 105, 110)
+    await _record(vid, 115)
+    rows = await _rows(vid)
+    assert [_span(r) for r in rows] == [(_at(0), _at(10)), (_at(100), _at(110))]
+    oldest_id = rows[0].id
+    # 間を埋めるイベントが来ると 1 つの続きになり、古い行にまとめて新しい行を消す。
+    await _flap(vid, "host-1", 40, 70)
+    await _record(vid, 115)
+    [row] = await _rows(vid)
+    assert row.id == oldest_id
+    assert _span(row) == (_at(0), _at(110))
+    assert row.event_count == 8
+    assert len(row.samples) == 8
+
+
+@pytest.mark.asyncio
+async def test_device_rows_are_counted_apart_from_rows_without_a_device():
+    vid = await _vc()
+    msg = "Device {} has been removed or is permanently inaccessible"
+    await _seed(vid, [(0, PDL, "host-1", msg.format("naa.A")), (1, PDL, "host-1", msg.format("naa.b")),
+                      (2, PDL, "host-1", "")])
+    await _record(vid, 30)
+    await _record(vid, 30)
+    rows = await _rows(vid, pattern="pdl")
+    assert [(r.unit_kind, r.subject_key, r.device_key, r.event_count) for r in rows] == [
+        ("entity", "host-1", "", 1), ("entity", "host-1", "naa.a", 1), ("entity", "host-1", "naa.b", 1),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_cluster_group_is_recorded_beside_the_hosts():
+    vid = await _vc()
+    await _cluster(vid, ["host-1", "host-2"])
+    await _flap(vid, "host-1", 0, 1, 2)
+    await _flap(vid, "host-2", 3, 4, 5)
+    await _record(vid, 30)
+    await _record(vid, 30)
+    assert [r.subject_key for r in await _rows(vid, unit_kind="entity")] == ["host-1", "host-2"]
+    [group] = await _rows(vid, unit_kind="cluster")
+    assert (group.subject_key, group.device_key, group.entity_type) == ("domain-c1", "", "ClusterComputeResource")
+    assert _span(group) == (_at(0), _at(5))
+    assert group.event_count == 6
+    assert group.member_moids == ["host-1", "host-2"] and group.member_overflow is False
+    assert group.members == [{"moid": "host-1", "name": "esx-host-1"}, {"moid": "host-2", "name": "esx-host-2"}]
+    assert [s["moid"] for s in group.samples] == ["host-1"] * 3 + ["host-2"] * 3
+
+
+@pytest.mark.asyncio
+async def test_member_moids_union_counts_hosts_outside_the_display_sample():
+    vid = await _vc()
+    hosts = [f"host-{i:02d}" for i in range(1, 28)]
+    await _cluster(vid, hosts)
+    for host in hosts[:25]:
+        await _flap(vid, host, 0, 1, 2)
+    await _record(vid, 30)
+    [group] = await _rows(vid, unit_kind="cluster")
+    assert len(group.member_moids) == 25 and len(group.members) == 20
+    shown = [m["moid"] for m in group.members]
+    # 次の回は host-01・host-02 の検知が窓の外で、host-26・host-27 が新しく加わる。
+    for host in hosts[2:]:
+        await _flap(vid, host, 55, 58, 61)
+    await _record(vid, 70, detection_record_window_minutes=10)
+    [group] = await _rows(vid, unit_kind="cluster")
+    assert group.member_moids == hosts
+    assert [m["moid"] for m in group.members] == shown
+    assert _span(group) == (_at(0), _at(61))
+
+
+@pytest.mark.asyncio
+async def test_member_moids_stop_at_the_limit(monkeypatch):
+    monkeypatch.setattr(history, "MEMBER_MOIDS_LIMIT", 3)
+    vid = await _vc()
+    hosts = ["host-1", "host-2", "host-3", "host-4"]
+    await _cluster(vid, hosts)
+    for host in hosts:
+        await _flap(vid, host, 0, 1, 2)
+    await _record(vid, 30)
+    [group] = await _rows(vid, unit_kind="cluster")
+    assert group.member_moids == hosts[:3] and group.member_overflow is True
+
+
+@pytest.mark.asyncio
+async def test_omitted_pattern_is_not_recorded_but_the_cursor_moves_and_other_vcenters_are_recorded(
+    monkeypatch, caplog,
+):
+    monkeypatch.setattr(query, "PATTERN_ROW_LIMIT", 3)
+    noisy, quiet = await _vc("noisy"), await _vc("quiet")
+    noisy_ids = await _flap(noisy, "host-1", 0, 1, 2, 3)
+    await _flap(quiet, "host-9", 0, 1, 2)
+    with caplog.at_level(logging.WARNING, logger=history.__name__):
+        await history.record_all_vcenters(get_settings(), now=_at(30))
+    assert await _rows(noisy) == []
+    assert len(await _rows(quiet)) == 1
+    assert FLAPPING in caplog.text
+    async with session_scope() as session:
+        cursor = await session.get(EventPatternRecordCursor, noisy)
+        assert cursor is not None and cursor.last_event_id == max(noisy_ids)
+
+
+@pytest.mark.asyncio
+async def test_late_events_widen_the_window_down_to_the_event_retention():
+    vid = await _vc()
+    await _record(vid, 3000)
+    async with session_scope() as session:
+        cursor = await session.get(EventPatternRecordCursor, vid)
+        assert cursor is not None and cursor.recorded_since.replace(tzinfo=timezone.utc) == _at(3000)
+    # 窓（2 時間）より古い時刻で、新しい ID のイベントが追いつきで入る。片方はイベントの保持（1 日）より古い。
+    await _flap(vid, "host-1", 2000, 2001, 2002)
+    await _flap(vid, "host-2", 1500, 1501, 1502)
+    result = await _record(vid, 3010, event_retention_days=1)
+    assert result is not None and result.window_from == _at(3010 - 24 * 60)
+    assert [r.subject_key for r in await _rows(vid)] == ["host-1"]
+    # 次の回は窓を広げない。
+    result = await _record(vid, 3015, event_retention_days=1)
+    assert result is not None and result.window_from == _at(3015 - 120)
+
+
+@pytest.mark.asyncio
+async def test_unique_conflict_rolls_back_only_that_key(monkeypatch):
+    vid = await _vc()
+    await _flap(vid, "host-1", 0, 1, 2)
+    await _flap(vid, "host-2", 0, 1, 2)
+    await _record(vid, 30)
+    original = history._overlapping_rows
+
+    async def miss_host_1(session, key, *args):
+        # 同時に動いた書き手が先に挿入した状況を作る（重なる行を見落とし、同じ鍵で挿入する）。
+        return [] if key.subject_key == "host-1" else await original(session, key, *args)
+
+    monkeypatch.setattr(history, "_overlapping_rows", miss_host_1)
+    await _flap(vid, "host-1", 3)
+    await _flap(vid, "host-2", 3)
+    await _record(vid, 30)
+    rows = await _rows(vid)
+    assert [(r.subject_key, r.event_count) for r in rows] == [("host-1", 3), ("host-2", 4)]
+
+
+@pytest.mark.asyncio
+async def test_purge_old_detection_records():
+    vid = await _vc()
+    await _flap(vid, "host-1", 0, 1, 2)
+    await _record(vid, 30)
+    settings = get_settings()
+    async with session_scope() as session:
+        [row] = (await session.scalars(select(EventPatternDetectionRecord))).all()
+        recent = datetime.now(timezone.utc) - timedelta(days=10)
+        old = EventPatternDetectionRecord(
+            vcenter_id=vid, pattern_id=FLAPPING, unit_kind="entity", subject_key="host-2",
+            first_utc=recent - timedelta(days=81), last_utc=recent - timedelta(days=81), event_count=1,
+            max_event_id=1, samples=[], created_at=recent, updated_at=recent,
+        )
+        row.last_utc = recent
+        session.add(old)
+    async with session_scope() as session:
+        assert await purge_old_detection_records(
+            session, settings=settings.model_copy(update={"detection_record_retention_days": 0}),
+        ) == 0
+        assert await purge_old_detection_records(session, settings=settings) == 1
+    assert [r.subject_key for r in await _rows(vid)] == ["host-1"]
+
+
+@pytest.mark.asyncio
+async def test_deleting_the_vcenter_deletes_records_and_the_cursor():
+    vid = await _vc()
+    await _flap(vid, "host-1", 0, 1, 2)
+    await _record(vid, 30)
+    async with session_scope() as session:
+        await session.execute(delete(EventRecord))
+        await session.delete(await session.get(VCenter, vid))
+    async with session_scope() as session:
+        assert (await session.scalars(select(EventPatternDetectionRecord))).all() == []
+        assert (await session.scalars(select(EventPatternRecordCursor))).all() == []
+
+
+@pytest.mark.asyncio
+async def test_cancelled_run_leaves_finished_vcenters_and_nothing_partial(monkeypatch):
+    first, second = await _vc("a-first"), await _vc("b-second")
+    await _flap(first, "host-1", 0, 1, 2)
+    await _flap(second, "host-2", 0, 1, 2)
+    reached = asyncio.Event()
+    original = history.query_event_patterns
+
+    async def hang_on_second(session, *args, vcenter_id, **kwargs):
+        if vcenter_id == second:
+            reached.set()
+            await asyncio.sleep(60)
+        return await original(session, *args, vcenter_id=vcenter_id, **kwargs)
+
+    monkeypatch.setattr(history, "query_event_patterns", hang_on_second)
+    task = asyncio.create_task(history.record_all_vcenters(get_settings(), now=_at(30)))
+    await asyncio.wait_for(reached.wait(), timeout=5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert len(await _rows(first)) == 1 and await _rows(second) == []
+    async with session_scope() as session:
+        assert await session.get(EventPatternRecordCursor, second) is None
+
+    monkeypatch.setattr(history, "query_event_patterns", original)
+    await history.record_all_vcenters(get_settings(), now=_at(30))
+    assert [r.event_count for r in await _rows(first)] == [3]
+    assert [r.event_count for r in await _rows(second)] == [3]
