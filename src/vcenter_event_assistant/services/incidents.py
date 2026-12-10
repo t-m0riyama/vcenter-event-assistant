@@ -106,9 +106,11 @@ LINK_KEY_FIELDS: dict[LinkModel, tuple[str, ...]] = {
 LINK_NAMES: dict[LinkModel, str] = {
     IncidentEvent: "イベント", IncidentAlert: "通知", IncidentSnapshot: "スナップショット", IncidentLog: "ログ",
 }
+# 経過の change の本文は、この順に文を書く。自由記述の件名と担当を末尾に置き、その前の定型の文を
+# Issue #555 の材料が読めるようにする（services/llm/incident_llm_material.py の _changes）。
 CHANGE_LABELS = {
-    "title": "件名", "status": "状態", "level": "重大度", "assignee": "担当", "summary": "要約",
-    "started_at": "開始の時刻",
+    "status": "状態", "level": "重大度", "summary": "要約", "started_at": "開始の時刻", "title": "件名",
+    "assignee": "担当",
 }
 STATUS_LABELS = {"open": "対応中", "monitoring": "様子見", "resolved": "解決"}
 
