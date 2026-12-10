@@ -124,11 +124,66 @@ describe('この出来事を説明させる（Issue #557）', () => {
     expect(handoff.draft).not.toContain('本文のメッセージ')
   })
 
-  it('イベント以外の行は、行の見出しを種別にする', () => {
+  it('アラートの行は、管理者の付けたルール名（見出し）を入れず、イベント種別か指標のキーを種別にする', () => {
     const open = vi.fn()
-    renderWithChat(open, [{ ...base, id: 'alert:1', kind: 'alert', title: 'ホストの接続断', ref: { alert_rule_name: 'ホストの接続断' } }])
+    renderWithChat(open, [
+      { ...base, id: 'alert:1', kind: 'alert', title: 'ルール名 が発火', ref: { event_type: 'HostConnectionLostEvent' } },
+      { ...base, id: 'alert:2', kind: 'alert', title: 'ルール名 が発火', ref: { metric_key: 'host.cpu.usage_pct', entity_moid: 'host-1' } },
+      { ...base, id: 'alert:3', kind: 'alert', title: 'ルール名 が回復', ref: {} },
+    ])
+    for (const button of screen.getAllByRole('button', BUTTON)) fireEvent.click(button)
+    const drafts = open.mock.calls.map((c) => (c[0] as ChatHandoff).draft)
+    expect(drafts[0]).toContain('- 種類: アラート\n- 種別: HostConnectionLostEvent')
+    expect(drafts[1]).toContain('- 種類: アラート\n- 種別: host.cpu.usage_pct')
+    // 種別に使える値が無ければ、種別の行を省く
+    expect(drafts[2]).toContain('- 種類: アラート\n- 対象:')
+    for (const draft of drafts) expect(draft).not.toContain('ルール名')
+  })
+
+  it('ログの行は、見出し（ホスト名とログの種類）からログの種類だけを種別にする', () => {
+    const open = vi.fn()
+    renderWithChat(open, [
+      { ...base, id: 'log:1', kind: 'log', title: 'esx-77.example.local vmkernel', entity_name: 'esx-77.example.local', entity_type: 'HostSystem', ref: { log_id: 1 } },
+    ])
     fireEvent.click(screen.getByRole('button', BUTTON))
-    expect((open.mock.calls[0][0] as ChatHandoff).draft).toContain('- 種類: アラート\n- 種別: ホストの接続断')
+    const handoff = open.mock.calls[0][0] as ChatHandoff
+    expect(handoff.draft).toContain('- 種類: ログ\n- 種別: vmkernel\n- 対象: esx-77.example.local')
+    expect(handoff.draftWithoutEntity).toContain('- 種別: vmkernel')
+  })
+
+  describe('対象の名前を入れられないとき、下書きのどの欄にも名前が残らない', () => {
+    const MARK = 'MARK-x9'
+    // 行の種類ごとに、サーバーが見出し（title）・本文（detail）に名前を混ぜて作る行
+    const rows = (name: string): TimelineViewItem[] => [
+      { ...base, id: 'event:1', kind: 'event', title: 'VmMigratedEvent', detail: `${name} moved`, entity_name: name, ref: { event_id: 1, event_type: 'VmMigratedEvent' } },
+      { ...base, id: 'alert:1', kind: 'alert', title: `${name} の監視 が発火`, detail: `対象: ${name}`, entity_name: name, ref: { metric_key: 'host.cpu.usage_pct', entity_moid: 'host-9' } },
+      { ...base, id: 'metric:1', kind: 'metric', title: 'CPU 使用率がしきい値（90%）を超過', detail: 'ピーク 95%', entity_name: name, ref: { metric_key: 'host.cpu.usage_pct', entity_moid: 'host-9' } },
+      { ...base, id: 'log:1', kind: 'log', title: `${name} vmkernel`, detail: `${name}: error`, entity_name: name, ref: { log_id: 1 } },
+    ]
+
+    it('登録の上限のときに使う下書き（draftWithoutEntity）に、名前が出ない', () => {
+      const open = vi.fn()
+      renderWithChat(open, rows(`${MARK}.example.local`))
+      const buttons = screen.getAllByRole('button', BUTTON)
+      expect(buttons).toHaveLength(4)
+      for (const button of buttons) fireEvent.click(button)
+      for (const [handoff] of open.mock.calls as [ChatHandoff][]) {
+        expect(handoff.draft).toContain(MARK)
+        expect(handoff.draftWithoutEntity).toBeDefined()
+        expect(handoff.draftWithoutEntity).not.toContain(MARK)
+      }
+    })
+
+    it('サーバーが断る名前（トークンの形を含む）のとき、下書きに名前が出ない', () => {
+      const open = vi.fn()
+      renderWithChat(open, rows(`${MARK}__LM_ENTITY_001__`))
+      for (const button of screen.getAllByRole('button', BUTTON)) fireEvent.click(button)
+      expect(open).toHaveBeenCalledTimes(4)
+      for (const [handoff] of open.mock.calls as [ChatHandoff][]) {
+        expect(handoff.draft).not.toContain(MARK)
+        expect(handoff.entityName).toBeUndefined()
+      }
+    })
   })
 
   it('名前の代わりに moid が入った行は、対象を下書きにも匿名化の登録にも入れない', () => {

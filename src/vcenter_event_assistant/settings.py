@@ -146,6 +146,22 @@ class DatabaseSettingsMixin(BaseModel):
         ge=0,
         description="Delete closed alarm intervals ended more than this many days ago (ended_at). 0 disables purge.",
     )
+    detection_record_retention_days: int = Field(
+        default=90,
+        ge=0,
+        description="障害パターンの検知の記録を、終わり（last_utc）からこの日数で削除する。0 で削除しない。",
+    )
+    detection_record_interval_seconds: int = Field(
+        default=300,
+        ge=0,
+        description="障害パターンの検知を記録するジョブの間隔（秒）。0 でジョブを止める。",
+    )
+    detection_record_window_minutes: int = Field(
+        default=120,
+        ge=1,
+        le=10080,
+        description="記録のジョブが毎回読み直す窓（分）。60 分以下にすると起動時に警告する。",
+    )
     collector_run_retention_days: int = Field(
         default=30,
         ge=0,

@@ -313,12 +313,12 @@ function ItemRow({
                 グラフ
               </button>
             ) : null}
-            {/* 種別はイベントならイベント種別、ほかは行の見出し（ルール名・指標・ホストとログの種類）。メッセージは入れない */}
+            {/* 種別は名前の混ざらない値だけ（explainTypeName）。見出し・メッセージは入れない */}
             <ExplainInChatButton
               className="btn btn--gray"
               subject={{
                 kind: KIND_LABELS[item.kind],
-                typeName: (item.kind === 'event' ? item.ref.event_type : null) || item.title,
+                typeName: explainTypeName(item),
                 // 名前の分からない行は、名前の欄に moid が入る（メトリクスの超過区間）。moid は下書きに入れない
                 entityName: item.entity_name !== item.ref.entity_moid ? item.entity_name : null,
                 at: item.timestamp_utc,
@@ -336,6 +336,32 @@ function ItemRow({
 }
 
 /** 出来事の一覧（縦）。行を開くと詳細と操作が出る。 */
+/**
+ * 「この出来事を説明させる」の種別（Issue #557）。サーバーは行の見出し（title）に名前や自由記述を混ぜて作るので、
+ * 名前の混ざらない値だけを使う（incident_timeline_view.py の組み立てに合わせる）。
+ * - イベント: イベント種別（見出しも同じ）
+ * - アラート: 見出しは管理者の付けたルール名を含むので使わず、イベント種別か指標のキー。無ければ省く
+ * - メトリクス: 見出しは指標の名前（コードの定数）としきい値だけ
+ * - ログ: 見出しは「ホスト名 ログの種類」なので、ログの種類だけを取り出す
+ */
+function explainTypeName(item: TimelineViewItem): string | null {
+  const text = (value: unknown) => (typeof value === 'string' && value ? value : null)
+  switch (item.kind) {
+    case 'event':
+      return text(item.ref.event_type)
+    case 'alert':
+      return text(item.ref.event_type) ?? text(item.ref.metric_key)
+    case 'metric':
+      return item.title
+    case 'log': {
+      const host = item.entity_name
+      return host && item.title.startsWith(`${host} `) ? item.title.slice(host.length + 1) || null : null
+    }
+    default:
+      return null
+  }
+}
+
 export function TimelineItemList({
   items,
   timeZone,

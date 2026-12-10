@@ -173,6 +173,7 @@ vCenter Event Assistant のフロントエンドは、以下のタブなどで�
 | `poll_perf` | **Interval** | vCenter からホストメトリクス定期サンプリング（CPU/メモリ%） → DB挿入 | `perf_sample_interval_seconds` (既定300秒) | ❌ | **pyVmomi** (`quickStats`) |
 | `inventory_sync` | **Interval** | 有効な vCenter の管理対象と関係を収集し、変化の履歴を保存 | `inventory_sync_interval_seconds`（既定 600 秒） | ❌ | pyVmomi（PropertyCollector） |
 | `purge_metrics` | **Interval** | 期限切れイベント・メトリクス・インベントリ履歴などを削除 | 6時間ごと | ❌ | DB |
+| `purge_llm_previews` | **Interval** | 期限（15 分）を過ぎた LLM のプレビューの一時保存を削除（Issue #555） | 60 秒ごと（起動直後にも 1 回） | ❌ | DB |
 | `digest_daily` | **Cron** | 日次ダイジェスト生成（テンプレート + オプション: LLM要約） | `DIGEST_DAILY_CRON` (既定`0 7 * * *`) | ✅ **オプション** | DB (イベント・メトリクス) + LLM |
 | `digest_weekly` | **Cron** | 週次ダイジェスト生成 | `DIGEST_WEEKLY_CRON` (既定`0 8 * * 0`) | ✅ **オプション** | DB + LLM |
 | `digest_monthly` | **Cron** | 月次ダイジェスト生成 | `DIGEST_MONTHLY_CRON` (既定`5 0 1 * *`) | ✅ **オプション** | DB + LLM |
@@ -198,10 +199,14 @@ vCenter Event Assistant のフロントエンドは、以下のタブなどで�
 | **incident_alerts** | 紐付けた通知履歴の写し | id, incident_id, alert_history_id, rule_id, occurred_at, context_key | 解除またはインシデントの削除まで保持 |
 | **incident_logs** | 紐付けたログの写し（本文は 2,000 文字まで） | id, incident_id, log_id, vcenter_id, source_id, log_kind, file_generation, byte_offset, effective_at | 解除またはインシデントの削除まで保持 |
 | **incident_snapshots** | 保存済みスナップショットとの紐付け | id, incident_id, snapshot_id, added_by, added_at | 解除または参照先の削除まで保持。紐付けがある間はスナップショットの行と保存結果を自動削除しない |
+| **incident_llm_texts** | インシデントに紐付けて生成した LLM の文（Issue #555。機能は未提供） | id, incident_id, kind, target_scope, body, period_from/to, evidence, provider, model, input_sha256, generated_by, generated_at | インシデントの削除に連動 |
+| **incident_llm_previews** | LLM に送る前のプレビューの一時保存（利用者とインシデントの組ごとに 1 行。匿名化の対応表を含む） | id, incident_id, owner_key, kind, target_scope, payload, reverse_map, refs, input_sha256, input_summary, expires_at | 期限（15 分）を過ぎたら `purge_llm_previews` が削除。インシデントの削除に連動 |
 | **ssh_credentials**, **ssh_connections** | SSH の鍵と接続先 | id, purpose（`logs` または `diagnostics`）, credential_id, revision | 接続先で使用中の鍵は削除不可 |
 | **diagnostic_targets** | 診断対象と接続先の紐付け | vcenter_id, product, host_moid, host_name, ssh_connection_id, revision | 手動削除または vCenter 削除まで保持 |
 | **diagnostic_commands** | 追加の診断コマンド | product, title, description, template, param_definitions, revision | 手動削除まで保持 |
 | **collector_runs** | 収集の実行 1 回ごとの履歴（Issue #571） | id, vcenter_id, collector_id, collector_version, started_at, finished_at, status (ok/failed), events/metrics/logs_inserted, truncated（読み残し）, error_type, error_message | 開始から `COLLECTOR_RUN_RETENTION_DAYS`（既定 30 日、0 で削除しない）で自動削除。vCenter 削除時に削除 |
+| **event_pattern_detection_records** | 障害パターンの検知の 1 回分（Issue #574） | id, vcenter_id, pattern_id, unit_kind (entity/cluster/device), subject_key, device_key, entity_type, name_snapshot, first_utc, last_utc, event_count（目安）, max_event_id, samples（見本。本文は入れない）, member_moids, member_overflow, members | 終わりの時刻から `DETECTION_RECORD_RETENTION_DAYS`（既定 90 日、0 で削除しない）で自動削除。vCenter 削除時に削除 |
+| **event_pattern_record_cursors** | 検知の記録の処理し終えたイベントの ID（vCenter ごと） | vcenter_id, last_event_id, recorded_since, updated_at | vCenter 削除時に削除 |
 | **ingestion_state** | 取得進捗カーソル | id, vcenter_id, kind (event/metric), cursor_value | イベント・メトリクス再ポーリング時に更新 |
 
 ---

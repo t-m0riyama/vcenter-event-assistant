@@ -718,6 +718,31 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(handoff.draft).not.toContain(DETECTED_PATTERN.description)
   })
 
+  it.each([
+    ['登録の上限のときの下書き', 'MARK-p1.example.local', 'draftWithoutEntity'],
+    ['サーバーが断る名前のときの下書き', 'MARK-p1__LM_ENTITY_001__', 'draft'],
+  ] as const)('障害パターンの対象の名前を入れられないとき、%sのどの欄にも名前が残らない（Issue #557）', async (_label, name, key) => {
+    setup()
+    const open = vi.fn()
+    render(
+      <ExplainInChatContext.Provider value={open}>
+        <ThemeProvider><TimeZoneProvider><TimelinePanel onError={onError} /></TimeZoneProvider></ThemeProvider>
+      </ExplainInChatContext.Provider>,
+    )
+    await answer(0, populated({
+      highlights: {
+        ...populated().highlights,
+        detected_patterns: [{ ...DETECTED_PATTERN, entity_name: name, description: `${name} の説明` }],
+        detected_patterns_total: 1,
+      },
+    }))
+    const card = within(screen.getByRole('region', { name: '検知した障害パターン' })).getByText(DETECTED_PATTERN.title).closest('li')!
+    fireEvent.click(within(card).getByRole('button', { name: /をチャットで説明させる$/ }))
+    const handoff = open.mock.calls[0][0] as ChatHandoff
+    expect(handoff[key]).toBeDefined()
+    expect(handoff[key]).not.toContain('MARK-p1')
+  })
+
   it('障害パターンの対象の名前が無いときは、カードに出る moid を下書きに入れない（Issue #557）', async () => {
     setup()
     const open = vi.fn()
