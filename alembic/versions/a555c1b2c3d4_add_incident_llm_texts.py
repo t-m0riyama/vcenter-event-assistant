@@ -64,7 +64,7 @@ def upgrade() -> None:
     op.create_index(
         "ix_incident_llm_texts_incident_id_generated_at", _TEXTS, ["incident_id", "generated_at"], if_not_exists=True,
     )
-    op.create_index("ix_incident_llm_texts_generated_at", _TEXTS, ["generated_at"], if_not_exists=True)
+    op.create_index("ix_incident_llm_texts_generated_at_id", _TEXTS, ["generated_at", "id"], if_not_exists=True)
     op.create_table(
         _PREVIEWS,
         sa.Column("id", sa.Uuid(), primary_key=True),
@@ -77,6 +77,7 @@ def upgrade() -> None:
         sa.Column("reverse_map", sa.JSON(), nullable=False),
         sa.Column("refs", sa.JSON(), nullable=False),
         sa.Column("input_sha256", sa.String(64), nullable=False),
+        sa.Column("input_summary", sa.JSON(), nullable=False),
         sa.Column("estimated_input_tokens", sa.Integer(), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),

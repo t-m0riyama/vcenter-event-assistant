@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
 import pytest
@@ -253,7 +254,8 @@ async def test_llm_preview_purge_runs_every_minute_apart_from_retention(purge_in
         assert job.trigger.interval.total_seconds() == 60
         assert job.max_instances == 1
         assert job.coalesce is True
-        assert job.next_run_time is not None
+        # 起動直後に 1 回回す（指定しないと 60 秒後になる）。
+        assert (job.next_run_time - datetime.now(timezone.utc)).total_seconds() <= 5
         assert job.func.__name__ == "purge_llm_previews"
         assert scheduler.get_job("purge_metrics").func.__name__ == "purge_retention"
     finally:

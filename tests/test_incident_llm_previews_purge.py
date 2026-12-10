@@ -8,8 +8,8 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError, StatementError
 
 from vcenter_event_assistant.db import session as db
 from vcenter_event_assistant.db.models import Incident, IncidentLlmPreview, IncidentLlmText
@@ -47,7 +47,7 @@ def _preview(incident_id: UUID, *, expires_at: datetime, owner_key: str = "user:
         id=uuid4(), incident_id=incident_id, owner_key=owner_key, kind="investigation_summary",
         target_scope="all", period_from=expires_at - timedelta(hours=2), period_to=expires_at - timedelta(hours=1),
         payload={"events": []}, reverse_map={"H1": "esx01.example.local"}, refs={"E1": {"kind": "incident_event"}},
-        input_sha256="0" * 64, estimated_input_tokens=10,
+        input_sha256="0" * 64, input_summary={"I": 1}, estimated_input_tokens=10,
         created_at=expires_at - PREVIEW_TTL, expires_at=expires_at,
     )
 
@@ -123,16 +123,92 @@ async def test_purge_removes_many_rows_for_every_owner() -> None:
 
 
 async def test_committed_purge_survives_a_later_failure() -> None:
-    """要求のたびの削除は自分のセッションでコミットし、後の手順が失敗しても残る（計画書 4.2 の 2）。"""
+    """要求のたびの削除は自分の接続でコミットし、後の書き込みのセッションが失敗しても残る（計画書 4.2 の 2）。
+
+    書き込みのセッションは、インシデントの書き込みと同じく ``isolate_memory=True`` で別の接続を借りる。
+    テストの DB（接続 1 本の :memory:）でも、2 つのセッションの分離を確かめられる。
+    """
     now = _now()
     incident_id = await _incident()
     await _add(_preview(incident_id, expires_at=now - timedelta(minutes=1)))
 
     with pytest.raises(RuntimeError):
-        async with db.session_scope():
+        async with db.session_scope(isolate_memory=True) as write:
+            # 前提: 呼び出し元のセッションで書き込みを始める前に呼ぶ。
             assert await purge_expired_llm_previews_committed(now=now) == 1
+            await write.execute(update(Incident).where(Incident.id == incident_id).values(title="巻き戻る"))
             raise RuntimeError("後の手順の失敗")
     assert await _count(IncidentLlmPreview) == 0
+    async with db.session_scope() as session:
+        assert await session.scalar(select(Incident.title).where(Incident.id == incident_id)) == "LLM"
+
+
+async def test_committed_purge_failure_is_logged_without_failing_the_request(monkeypatch, caplog) -> None:
+    """削除に失敗しても要求は落とさない。ログに対応表と材料を出さない（例外の文とパラメータを出さない）。"""
+    from sqlalchemy.exc import OperationalError
+
+    from vcenter_event_assistant.services import incident_llm_previews as service
+
+    async def locked(session, *, now=None):
+        raise OperationalError("DELETE ...", {"secret": "esx01.example.local"}, Exception("database is locked"))
+
+    monkeypatch.setattr(service, "purge_expired_llm_previews", locked)
+    assert await purge_expired_llm_previews_committed(now=_now()) == 0
+    assert "OperationalError" in caplog.text
+    assert "esx01.example.local" not in caplog.text
+    assert "database is locked" not in caplog.text
+
+
+async def test_committed_purge_does_not_swallow_cancellation(monkeypatch) -> None:
+    from vcenter_event_assistant.services import incident_llm_previews as service
+
+    async def cancelled(session, *, now=None):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(service, "purge_expired_llm_previews", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await purge_expired_llm_previews_committed(now=_now())
+
+
+async def test_rows_written_in_another_time_zone_expire_on_time() -> None:
+    """UTC 以外の tz の時刻で入れても、UTC にそろえて保存し、期限どおりに消える。"""
+    now = _now()
+    jst = timezone(timedelta(hours=9))
+    incident_id = await _incident()
+    expired = _preview(incident_id, expires_at=(now - timedelta(minutes=1)).astimezone(jst), owner_key="a")
+    live = _preview(incident_id, expires_at=(now + timedelta(minutes=1)).astimezone(jst), owner_key="b")
+    await _add(expired, live)
+
+    assert await purge_expired_llm_previews_committed(now=now) == 1
+    async with db.session_scope() as session:
+        row = await session.get(IncidentLlmPreview, live.id)
+        assert row is not None
+        await session.refresh(row)
+        assert row.expires_at == now + timedelta(minutes=1)
+        assert row.expires_at.utcoffset() == timedelta(0)
+        assert row.created_at.utcoffset() == timedelta(0)
+
+    text = _text(incident_id, generated_at=now.astimezone(jst))
+    await _add(text)
+    async with db.session_scope() as session:
+        stored = await session.scalar(select(IncidentLlmText).where(IncidentLlmText.id == text.id))
+        assert stored is not None
+        await session.refresh(stored)
+        assert (stored.generated_at, stored.generated_at.utcoffset()) == (now, timedelta(0))
+        # 並びと範囲の条件も UTC で比べる。
+        assert await session.scalar(select(func.count()).where(IncidentLlmText.generated_at >= now)) == 1
+
+
+async def test_naive_times_are_rejected() -> None:
+    """tz の無い時刻は、どの地域の時刻か分からないので断る（保存と削除の両方）。"""
+    naive = datetime.now(timezone.utc).replace(tzinfo=None)
+    with pytest.raises(StatementError):
+        await _add(_preview(await _incident(), expires_at=naive))
+    with pytest.raises(ValueError):
+        await purge_expired_llm_previews_committed(now=naive)
+    with pytest.raises(ValueError):
+        async with db.session_scope() as session:
+            await purge_expired_llm_previews(session, now=naive)
 
 
 async def test_job_removes_rows_with_reverse_map_within_a_minute_of_expiry() -> None:
@@ -207,7 +283,7 @@ async def test_one_preview_per_owner_and_incident() -> None:
     assert await _count(IncidentLlmPreview) == 3
 
 
-@pytest.mark.parametrize("column", ["payload", "reverse_map", "refs"])
+@pytest.mark.parametrize("column", ["payload", "reverse_map", "refs", "input_summary"])
 async def test_required_preview_json_rejects_none(column: str) -> None:
     """None を JSON の null として保存せず、NOT NULL で止める。"""
     row = _preview(await _incident(), expires_at=_now() + PREVIEW_TTL)
@@ -278,3 +354,9 @@ async def test_texts_are_never_reused_ids_after_delete() -> None:
     second = _text(incident_id, generated_at=now)
     await _add(second)
     assert second.id > first.id
+
+
+def test_text_index_supports_cursor_pagination() -> None:
+    """チャットのタブの一覧（PR C2）は (generated_at, id) の新しい順でページを送る。"""
+    indexes = {i.name: tuple(c.name for c in i.columns) for i in IncidentLlmText.__table__.indexes}
+    assert indexes["ix_incident_llm_texts_generated_at_id"] == ("generated_at", "id")

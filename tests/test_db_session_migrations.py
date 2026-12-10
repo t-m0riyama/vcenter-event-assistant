@@ -2568,7 +2568,7 @@ async def test_incident_llm_tables_migration_round_trip(tmp_path, backend) -> No
         return {
             "id": uuid4(), "incident_id": incident_id, "owner_key": "user:1", "kind": "investigation_summary",
             "target_scope": "all", "period_from": now, "period_to": now, "payload": {}, "reverse_map": {},
-            "refs": {}, "input_sha256": "0" * 64, "estimated_input_tokens": 1, "created_at": now,
+            "refs": {}, "input_sha256": "0" * 64, "input_summary": {}, "estimated_input_tokens": 1, "created_at": now,
             "expires_at": now + timedelta(minutes=15),
         }
 
