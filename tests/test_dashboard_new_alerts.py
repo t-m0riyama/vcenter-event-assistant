@@ -153,6 +153,74 @@ async def test_new_fired_time_part_is_newest_by_time_and_id(client: AsyncClient)
 
 
 @pytest.mark.asyncio
+async def test_new_fired_row_committed_after_marker_is_counted_once(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """基準（最新の id と時刻）を読んだ後・行を読む前に確定した発火は、次の問い合わせに回す（Codex の指摘）。
+    同じ応答で行に含めると、返す基準がその行より前になり、次の問い合わせでもう一度数える。"""
+    from vcenter_event_assistant.api.routes import dashboard as route
+
+    rule_id = await _rule()
+    await _history(rule_id, "firing", 0, "ctx-0")
+    body = (await client.get("/api/dashboard/attention")).json()
+    original = route.latest_fired_occurred_at
+    raced: list[int] = []
+
+    async def marker_then_commit(session):  # type: ignore[no-untyped-def]
+        value = await original(session)
+        if not raced:
+            raced.append(await _history(rule_id, "firing", 1, "ctx-race"))
+        return value
+
+    monkeypatch.setattr(route, "latest_fired_occurred_at", marker_then_commit)
+    totals: list[int] = []
+    seen: list[int] = []
+    for _ in range(2):
+        body = (
+            await client.get(
+                "/api/dashboard/attention",
+                params={"fired_after_id": body["latest_fired_history_id"], "fired_after_at": body["latest_fired_occurred_at"]},
+            )
+        ).json()
+        totals.append(body["new_fired"]["total"])
+        seen += [item["id"] for item in body["new_fired"]["items"]]
+    assert seen == raced
+    assert sum(totals) == 1
+
+
+@pytest.mark.asyncio
+async def test_new_red_alarm_seen_after_marker_is_counted_once(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """重大アラームの側も、基準（``latest_alarm_seen_at``）を読んだ後に見えた区間は、次の問い合わせに回す。"""
+    from vcenter_event_assistant.api.routes import dashboard as route
+
+    vid = await _vcenter()
+    await _interval(vid, BASE)
+    original = route.latest_alarm_seen_at
+    raced: list[uuid.UUID] = []
+
+    async def marker_then_commit(session, after=None):  # type: ignore[no-untyped-def]
+        value = await original(session, after)
+        if not raced:
+            raced.append(await _interval(vid, BASE + timedelta(minutes=1)))
+        return value
+
+    monkeypatch.setattr(route, "latest_alarm_seen_at", marker_then_commit)
+    cursor = BASE.isoformat()
+    totals: list[int] = []
+    marks: list[str] = []
+    for _ in range(2):
+        body = (await client.get("/api/dashboard/attention", params={"red_alarms_after": cursor})).json()
+        totals.append(body["new_red_alarms"]["total"])
+        marks += [m["id"] for m in body["new_red_alarms"]["marks"]]
+        assert len(body["new_red_alarms"]["items"]) == totals[-1]
+        cursor = body["latest_alarm_seen_at"]
+    assert marks == [str(r) for r in raced]
+    assert sum(totals) == 1
+
+
+@pytest.mark.asyncio
 async def test_new_red_alarms_after_cursor_are_open_red_intervals_only(client: AsyncClient) -> None:
     """基準の時刻より後に初めて見えた、開いている重大のアラームだけを返す。"""
     vid = await _vcenter()
@@ -203,7 +271,8 @@ async def test_alarm_marker_with_cursor_does_not_go_before_cursor(client: AsyncC
 
 @pytest.mark.asyncio
 async def test_alarm_marker_with_cursor_uses_last_seen_index(client: AsyncClient) -> None:
-    """基準を渡したときの最新のアラームの時刻は、``last_seen_at`` の索引で引く（全タブから 60 秒ごとに呼ばれる）。"""
+    """基準を渡したときの最新のアラームの時刻と、新しい区間の件数・行・``marks`` は、``last_seen_at`` の索引の範囲で
+    引く（全タブから 60 秒ごとに呼ばれる。基準で上から区切っても表を全件読まない）。"""
     from sqlalchemy import event
 
     vid = await _vcenter()
@@ -215,7 +284,7 @@ async def test_alarm_marker_with_cursor_uses_last_seen_index(client: AsyncClient
     captured: list[tuple[str, object]] = []
 
     def record(_conn, _cursor, statement, parameters, *_args):  # type: ignore[no-untyped-def]
-        if "max(vcenter_alarm_intervals.first_seen_at)" in statement:
+        if "FROM vcenter_alarm_intervals" in statement:
             captured.append((statement, parameters))
 
     sync_engine = engine.sync_engine if hasattr(engine, "sync_engine") else engine
@@ -231,7 +300,9 @@ async def test_alarm_marker_with_cursor_uses_last_seen_index(client: AsyncClient
         for statement, parameters in captured:
             plan = (await connection.exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", parameters)).fetchall()
             details = " ".join(str(row[-1]) for row in plan)
-            assert "ix_vcenter_alarm_intervals_last_seen_at" in details, details
+            assert "ix_vcenter_alarm_intervals_last_seen_at (last_seen_at>?)" in details, details
+            assert "SCAN vcenter_alarm_intervals" not in details, details
+    assert len(captured) == 4, [statement for statement, _ in captured]  # 最新の時刻・件数・行・marks
 
 
 @pytest.mark.asyncio
@@ -365,9 +436,10 @@ async def test_new_fired_with_time_cursor_uses_indexes(client: AsyncClient) -> N
             is_id_part_rows = "alert_history.id >" in statement and "count(" not in statement
             assert "TEMP B-TREE" not in details or is_id_part_rows, details
             if "alert_history.occurred_at >" in statement:
-                assert "ix_alert_history_occurred_at (occurred_at>?)" in details, details
+                assert "ix_alert_history_occurred_at (occurred_at>? AND occurred_at<?)" in details, details
             elif "alert_history.id >" in statement:
-                assert "ix_alert_history_state (state=? AND rowid>?)" in details, details
+                # 基準より後で、同じ応答で返す基準以下の範囲
+                assert "ix_alert_history_state (state=? AND rowid>? AND rowid<?)" in details, details
             elif "max(alert_history.occurred_at)" in statement:
                 assert "ix_alert_history_occurred_at" in details, details
 
