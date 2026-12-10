@@ -2483,3 +2483,129 @@ async def test_alert_event_pattern_units_migration_round_trip(tmp_path, backend)
             await tx.rollback()
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+async def test_incident_llm_tables_migration_round_trip(tmp_path, backend) -> None:
+    """LLM の文とプレビューの一時保存の表を足す（Issue #555 の PR C1）。形はモデルから作って比べる。"""
+    import os
+    from datetime import datetime, timedelta, timezone
+    from uuid import uuid4
+
+    from alembic import command
+    from sqlalchemy import CheckConstraint, ForeignKeyConstraint, UniqueConstraint, event
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from vcenter_event_assistant.db.alembic_runner import _run_with_connection, alembic_config
+    from vcenter_event_assistant.db.models import Incident, IncidentLlmPreview, IncidentLlmText
+
+    if backend == "postgres":
+        url = os.environ.get("VEA_TEST_POSTGRES_URL")
+        if not url:
+            pytest.skip("VEA_TEST_POSTGRES_URL must point to a dedicated test DB")
+    else:
+        url = f"sqlite+aiosqlite:///{tmp_path / 'incident_llm.db'}"
+    settings = get_settings().model_copy(update={"database_url": url})
+    cfg = alembic_config(settings=settings)
+    engine = create_async_engine(url)
+    if backend == "sqlite":
+
+        @event.listens_for(engine.sync_engine, "connect")
+        def _enable_foreign_keys(dbapi_connection, _record) -> None:
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+    # 親を付け替えたら、ここも付け替える（マイグレーションの down_revision と同じ値）。
+    before = "a573a1b2c3d4"
+    models = (IncidentLlmText.__table__, IncidentLlmPreview.__table__)
+    incidents = Incident.__table__
+
+    def migrate(conn, action, revision):
+        _run_with_connection(conn, cfg, lambda cc: action(cc, revision))
+
+    def check_schema(conn, *, has_tables):
+        inspector = inspect(conn)
+        assert inspector.has_table("incidents")
+        for model in models:
+            if not has_tables:
+                assert not inspector.has_table(model.name)
+                continue
+            columns = {c["name"]: c["nullable"] for c in inspector.get_columns(model.name)}
+            assert columns == {c.name: c.nullable for c in model.columns}, model.name
+            assert {
+                i["name"]: tuple(i["column_names"])
+                for i in inspector.get_indexes(model.name) if not i.get("duplicates_constraint")
+            } == {i.name: tuple(c.name for c in i.columns) for i in model.indexes}, model.name
+            assert {
+                u["name"]: tuple(u["column_names"]) for u in inspector.get_unique_constraints(model.name)
+            } == {
+                c.name: tuple(col.name for col in c.columns)
+                for c in model.constraints if isinstance(c, UniqueConstraint)
+            }, model.name
+            assert {
+                k["referred_table"]: k["options"].get("ondelete") for k in inspector.get_foreign_keys(model.name)
+            } == {
+                c.referred_table.name: c.ondelete for c in model.constraints if isinstance(c, ForeignKeyConstraint)
+            }, model.name
+            assert {c["name"] for c in inspector.get_check_constraints(model.name)} == {
+                c.name for c in model.constraints if isinstance(c, CheckConstraint)
+            }, model.name
+
+    now = datetime.now(timezone.utc)
+
+    def text_row(incident_id):
+        return {
+            "incident_id": incident_id, "kind": "report_draft", "target_scope": "linked", "body": {},
+            "period_from": now, "period_to": now, "evidence": [], "provider": "p", "model": "m",
+            "input_sha256": "0" * 64, "input_summary": {}, "estimated_input_tokens": 1, "output_chars": 1,
+            "generated_by": "t", "generated_at": now,
+        }
+
+    def preview_row(incident_id):
+        return {
+            "id": uuid4(), "incident_id": incident_id, "owner_key": "user:1", "kind": "investigation_summary",
+            "target_scope": "all", "period_from": now, "period_to": now, "payload": {}, "reverse_map": {},
+            "refs": {}, "input_sha256": "0" * 64, "estimated_input_tokens": 1, "created_at": now,
+            "expires_at": now + timedelta(minutes=15),
+        }
+
+    try:
+        async with engine.connect() as conn, conn.begin() as tx:
+            if backend == "postgres":
+                schema = f"incident_llm_{uuid4().hex}"
+                await conn.execute(text(f"CREATE SCHEMA {schema}"))
+                await conn.execute(text(f"SET LOCAL search_path TO {schema}"))
+            await conn.run_sync(migrate, command.upgrade, before)
+            await conn.run_sync(check_schema, has_tables=False)
+            for _ in range(2):
+                await conn.run_sync(migrate, command.upgrade, "head")
+                await conn.run_sync(check_schema, has_tables=True)
+                assert await get_applied_alembic_revision(conn) == get_alembic_head(settings=settings)
+                if backend == "sqlite":
+                    ddl = await conn.scalar(text("SELECT sql FROM sqlite_master WHERE name = 'incident_llm_texts'"))
+                    assert "AUTOINCREMENT" in ddl
+                incident_id = uuid4()
+                await conn.execute(incidents.insert().values(
+                    id=incident_id, title="LLM", status="open", summary="", created_by="t", updated_by="t",
+                    created_at=now, updated_at=now, revision=uuid4(),
+                ))
+                await conn.execute(models[0].insert().values(**text_row(incident_id)))
+                await conn.execute(models[1].insert().values(**preview_row(incident_id)))
+                # 先に書き込みを流してから SAVEPOINT に入る（Issue #660）。
+                with pytest.raises(IntegrityError):
+                    async with conn.begin_nested():
+                        await conn.execute(models[1].insert().values(**preview_row(incident_id)))
+                with pytest.raises(IntegrityError):
+                    async with conn.begin_nested():
+                        await conn.execute(models[0].insert().values(**{**text_row(incident_id), "kind": "x"}))
+                await conn.execute(incidents.delete().where(incidents.c.id == incident_id))
+                for model in models:
+                    assert await conn.scalar(text(f"SELECT count(*) FROM {model.name}")) == 0
+                await conn.run_sync(migrate, command.downgrade, before)
+                await conn.run_sync(check_schema, has_tables=False)
+            await tx.rollback()
+    finally:
+        await engine.dispose()
