@@ -1,0 +1,642 @@
+# 検知の記録・発火時の材料の保存・調査資料の追加（Issue #574・Issue #577・Issue #578）
+
+最終更新: 2026-12-10（レビューの指摘と、利用者の決定を反映）
+
+本書は、次の 3 件を 1 つの計画にまとめる。3 件は、保存した結果を次が使う順に並ぶ（[ロードマップ](2026-12-08-ux-and-feature-roadmap.md) の 69 行）。
+
+- [Issue #574](https://github.com/t-m0riyama/vcenter-event-assistant/issues/574)（TSF-14）: 障害パターンの検知の結果を保存し、同じパターンと対象の再発を数える。
+- [Issue #577](https://github.com/t-m0riyama/vcenter-event-assistant/issues/577)（TSF-17）: アラートが発火した時点の調査の材料を、自動で保存する。
+- [Issue #578](https://github.com/t-m0riyama/vcenter-event-assistant/issues/578)（TSF-18）: 調査資料に、影響範囲・原因 VM・アラームの区間・診断の結果を加える。
+
+用語。
+
+- **検知**: 障害パターンの判定が返す 1 件（`PatternDetection`）。対象はホスト（`ha-failover` はクラスタ）で、デバイスを主語にするパターンはデバイス ID も持つ。
+- **まとまり**: Issue #573 で作った、複数のホストの検知をクラスタかデバイスで 1 件にしたもの（`DetectionGroup`）。
+- **検知の記録**: 本書で新しく作る表の 1 行。検知かまとまりの、始まりから終わりまでの 1 回分。
+- **発火時の材料**: 本書で新しく作る表の 1 行。自動のスナップショット 1 件に付き、発火の前後のタイムラインの結果（スナップショットの `result_payload`）と、影響範囲・アラーム・タスク・対象の状態（材料の表の `evidence_payload`）を持つ。
+- **調査資料**: タイムラインの出力（案 10、`services/incident_timeline_export.py`）と、インシデント単位の出力（Issue #548、`services/incident_export.py`）の 2 つを指す。区別するときは「タイムラインの出力」「インシデントの出力」と書く。
+
+コードの場所は `src/vcenter_event_assistant/` を起点に書く。行番号は origin/main のコミット 5106c544 のものである。
+
+## 進捗
+
+| PR | 内容 | 状態 |
+|----|------|------|
+| — | 本計画書 | 作成。レビューの指摘と利用者の決定を反映済み |
+| A | 検知の記録の表と、記録のジョブ（Issue #574） | 未着手 |
+| B | 過去の回数を返す API（Issue #574） | 未着手 |
+| C | 過去の回数の画面（Issue #574） | 未着手 |
+| G1 | タイムラインの結果と出力に 3 つを足す: サービス・スキーマ・出力（Issue #578） | 未着手 |
+| G2 | 同: 画面（Issue #578） | 未着手 |
+| D | 発火時の材料の表と、軽い行の作成（Issue #577） | 未着手 |
+| E1 | 発火時の材料を集めるジョブと、紐付けの条件（Issue #577） | 未着手 |
+| E2 | 自動の行の出力と報告書（Issue #577） | 未着手 |
+| F | 発火時の材料の画面（Issue #577） | 未着手 |
+| H | インシデントの出力に診断の結果を選んで入れる（Issue #578） | 未着手 |
+
+## Context
+
+3 件の Issue にコメントは無い（2026-12-10 に `gh issue view` で確かめた）。受け入れ条件と、本書の節・PR の対応は次のとおり。
+
+| Issue | 受け入れ条件（Issue の本文から） | 節 | PR |
+|------|------|------|------|
+| Issue #574 | 検知が、元のイベントの保持期間を過ぎた後も参照できる | 3.1・3.2 | A |
+| Issue #574 | 検知の結果に、同じパターンと対象の過去の回数と直近の日時が含まれる | 3.5・3.6 | B・C |
+| Issue #574 | 同じ検知が評価のたびに重複して保存されない | 3.3 | A |
+| Issue #574 | 保持期間（アラームの区間と同じ 90 日を提案） | 3.7 | A |
+| Issue #577 | 対象に設定したアラートが発火すると、その時点の材料が保存される | 4.1〜4.6 | D・E1 |
+| Issue #577 | 元のイベントの保持期間を過ぎた後も参照できる | 4.2・4.7 | E1・F |
+| Issue #577 | 後から作ったインシデントに紐付けられる | 4.8 | E1・F |
+| Issue #577 | 同じアラートが繰り返し発火しても、保存する回数に上限がある | 4.5 | D |
+| Issue #577 | 下書きは作らない | 4.10 | — |
+| Issue #578 | 対象を絞った調査資料に、その対象の影響範囲が含まれる | 5.1・5.2 | G1・G2 |
+| Issue #578 | 期間に重なるアラームの区間が資料に含まれる | 5.1・5.2 | G1・G2 |
+| Issue #578 | インシデントに紐付いた診断の実行の結果を、資料に含めるかを選べる | 5.4 | H |
+| Issue #578 | 8 MiB の上限の扱いを決める | 5.3 | G1・H |
+| Issue #578 | スナップショットの結果に 4 つを保存する変更 | 5.1（診断の結果だけはスナップショットに入れない） | G1 |
+
+Issue の本文から読み替えたところが 2 つある（8.1 に決定として書いた）。
+
+- Issue #577 の本文は、材料を保存する対象を「重大度の高いアラート」と書く。本書は、ルールごとのチェックで選ぶ形にした（既定はオフ）。
+- Issue #578 の本文の「調査資料」は、タイムラインの出力（`services/incident_timeline_export.py`）を指す。診断の結果は、タイムラインの出力ではなくインシデントの出力に入れる。
+
+## 1. 前提（コードで確かめたこと）
+
+### 1.1 障害パターンの検知は保存していない
+
+- 判定は `services/event_patterns/detection.py` の `detect_pattern`（68-97 行）。イベントを `(vcenter_id, entity_moid)` でまとめ、主語がデバイスのパターンはデバイス ID も足す。種類は occurrence（100-111 行、`collapse_seconds` で近い出来事を 1 件にする）・repeat（114-139 行）・sequence（142-168 行）。
+- `PatternDetection`（30-45 行）は、パターン・vCenter・moid・名前・種類・`first_utc`・`last_utc`・`event_ids`（イベントの ID の組）・`device_id`・`group_device_id` を持つ。イベントの時刻は持たない。
+- 問い合わせは `services/event_patterns/query.py` の `query_event_patterns`（98-123 行）。パターンごとに、窓の始まりから `within_minutes` 前（`occurred_at >= from - within_minutes`、72 行）から読む。10,000 行（`PATTERN_ROW_LIMIT`、24 行）の上限は、パターンごとに、vCenter を絞らなければ全 vCenter を合わせて数え、超えたパターンは判定せず `omitted` に入れる（110-115 行）。返すのは `last_utc >= from` の検知（122 行）。
+- まとまりを作るには、先に `read_group_relations_safely`（`services/event_patterns/group_relations.py:316`）でクラスタとデバイスの関係を読み、`group_detections` に渡す。呼び出し元は、タイムライン（`services/incident_timeline_view.py:1796`）、アラートの評価（`services/alerting/alert_eval_event_pattern.py:469`）、概要（`services/dashboard_attention.py:173`）の 3 か所。
+- タイムライン（`_collect_detected_patterns`、1785-1815 行）は検知を 20 件（179 行）、まとまりのメンバーを 50 件（`_DETECTED_PATTERN_GROUP_MEMBERS_LIMIT`、181 行）まで出す。どの呼び出し元も、結果を表に残さない。
+- 元のイベントの保持は `event_retention_days`（既定 7 日、`settings.py:124`）。過ぎるとイベントが消え、検知も作れなくなる。
+- `events.id` は整数の連番で、`event_ids` はこの値の組である。`events` の表（`db/models.py:476` 〜）に、取り込んだ時刻の列は無い。
+
+### 1.2 アラートの評価は、ルールごとに判定し直す
+
+- `services/alerting/alert_eval.py` の `AlertEvaluator.evaluate_all`（85-124 行）が、有効なルールをそれぞれのセッションで評価する。間隔は `alert_eval_interval_seconds`（既定 60 秒、`settings.py:610`）。ジョブは `jobs/scheduler.py` の 505-512 行で登録し、`_BASE_JOB_OPTIONS` は `coalesce=True`・`max_instances=1`。
+- 障害パターンのルールは `evaluate_event_pattern_rule`（`alert_eval_event_pattern.py:371-451`）。ルールごとに `query_event_patterns(now - alert_event_eval_lookback_hours, now)`（395-401 行）を呼ぶ。窓の既定は 1 時間（`settings.py:631-639`）。読むのはルールが選んだパターンだけで、選ばなければ組み込みの 8 パターン全部（388-390 行）。障害パターンのルールが n 件あると、毎分の問い合わせは最大 8n 本になる。
+- まとまりの通知（`grouping: shared`）は `_evaluate_shared`（454-509 行）で、単位ごとの状態は `alert_event_pattern_units`（`db/models.py:1070-1091`）に残す。通知の鍵は `{vc}:@cluster/{moid}:{pattern}`・`{vc}:@device/{id}:{pattern}`（[detection-grouping](2026-12-09-detection-grouping.md) の 4.2）。
+- ルールのクールダウンの既定は 10 分（`api/schemas/alerts.py:63`）。
+
+### 1.3 発火で作る自動のスナップショット
+
+- `services/alerting/notification_outbox.py` の `enqueue_notification`（147-243 行）は、評価と同じトランザクションで `AlertHistory` と outbox の行を作る。
+  - 本番の動き（`mock_mode` でない）で、`SMTP_HOST` か `ALERT_EMAIL_TO` が無いときは、その場で `save_snapshot` を呼んで返る（169-181 行）。
+  - 通知の本文の組み立てに失敗したときは、通知履歴を failed にして返る。スナップショットは作らない（204-214 行）。
+  - outbox の通知には `snapshot_lookback_hours` を入れる（237 行）。
+- 配信の `_deliver_one`（280-387 行）は、初回の試行で、別のトランザクションで `save_snapshot` を呼んでから SMTP に進む（309-323 行）。配信は `_delivery_lock` で直列。間隔は 10 秒、1 回 20 件（`settings.py:613-614`）。
+- `save_snapshot`（75-101 行）は firing だけを対象にし、`session.begin_nested()` の中で `persist_alert_rule_firing_snapshot` を呼ぶ。例外はログに残して握りつぶす。
+- `services/incident_timeline_snapshot.py` の `persist_alert_rule_firing_snapshot`（49-107 行）は、`snapshot_kind="auto"` の行を作る。
+  - 期間は `fired_at - alert_snapshot_lookback_hours` から通知の時刻まで（`build_alert_rule_snapshot_build_request`、33-46 行）。前の幅の既定は 2 時間で、1〜168（`settings.py:625-630`）。
+  - 根拠（`trigger_evidence`）は `trigger_type`・`rule_id`・`rule_name`・`context_key`・`state`・`fired_at_utc`・`details`。
+  - **結果（`result_payload`）と表示の要求（`view_request_payload`）は保存しない。**
+  - kind・from・to・timestamp・`trigger_id` が同じ行があれば作らない。`trigger_id` は `alert_rule_{rule_id}_{slug}` で、128 文字を超えるとハッシュで切る（24-30 行）。
+- 表は `IncidentTimelineManualSnapshot`（`db/models.py:1160-1182`）。vCenter・通知履歴への外部キーは無い。通知履歴 `AlertHistory`（1094-1137 行）も vCenter への外部キーを持たない。
+
+### 1.4 スナップショットの API・紐付け・出力
+
+- `api/routes/incident_timeline.py`:
+  - 結果の上限は 8 MiB（`MAX_SNAPSHOT_RESULT_BYTES`、61-65 行）。詳細の文字は 2,000 文字で切る（`_truncate_details_for_storage`、68-81 行）。
+  - 手動の保存 `post_manual_snapshot`（233-297 行）は `view_request` を受け取り、**サーバーが** `build_incident_timeline_view` で集計し直して保存する。超えると 413。`view_request_payload` に要求を残す。
+  - 一覧の `get_manual_snapshots`（300-323 行）は `result_payload` だけを読まずに `has_result` を返す。
+  - 保存したスナップショットの出力 `_generate_saved_export`（360 行〜）は `result = _result_for_response(row) if row.snapshot_kind == "manual" else None` で、**自動の行は結果があっても 409 `snapshot_result_missing` になる。**
+  - スナップショットを消す API は無い（`router.delete` が無い）。保持期間の削除だけで消える。
+- 画面の `frontend/src/hooks/useTimelineSnapshots.ts`（130-147 行）は、保存した結果を出すときに `view_request` を表示の条件に使い、無ければ期間と vCenter だけの条件にする。`TimelineSnapshotSection.tsx` は、`has_result` が真の行にだけ出力の操作を出す（110 行）。
+- インシデントとの紐付けは `IncidentSnapshot`（`db/models.py:1358-1373`、スナップショットを消すと CASCADE で消える）。API は `POST /api/incidents/{id}/snapshots`（`api/routes/incidents.py:338-343`、operator 以上）と、作成時の `snapshot_ids`（229-262 行）。どちらも `reference_snapshot`（`services/incidents.py:417-426`）を通り、**`result_payload` が NULL の行は `no_result` で断る。**
+- インシデントの詳細 `read_incident_detail` は、スナップショットの大きな列を列ごとに defer して読む（`services/incidents.py:216-227`）。
+
+### 1.5 保持期間の削除
+
+- `jobs/scheduler.py` の `purge_retention`（152-211 行）が、`purge_interval_hours`（既定 6、`settings.py:119`）ごとに表ごとの削除を順に呼ぶ。PostgreSQL では advisory lock（`PURGE_RETENTION_LOCK_KEY`）で直列にする。通知履歴は、スナップショットより先に消す。
+- `services/ingestion.py`:
+  - 通知履歴は `notified_at` で 90 日（334-344 行、`settings.py:139`）。
+  - アラームの区間は閉じたものを `ended_at` で 90 日（347-359 行、`settings.py:144`）。
+  - スナップショットは `created_at` で 90 日、インシデントに紐付いていないものだけ（`_SNAPSHOT_IS_UNLINKED`、388-405 行、`settings.py:167`）。
+  - 結果だけを早く消す設定もある（408-429 行、`incident_timeline_snapshot_result_retention_days`、既定 0 = 消さない、`settings.py:175`）。条件は `result_payload IS NOT NULL` で、`null()` で SQL の NULL にする（JSON の null を入れないため）。
+- ほかの既定: ログ 7 日（129 行）、ログのパターン 90 日（130 行）、メトリクス 7 日（134 行）、状態の変化 30 日（`inventory_state_retention_days`、90 行）、ストレージの対応 30 日（102 行）、インシデント 90 日（162 行）。
+- SQLite は `PRAGMA foreign_keys=ON`（`db/session.py:22-36`）。vCenter を消す API（`api/routes/vcenters.py:135-144`）は `session.delete(vc)` で、外部キーの CASCADE に頼る。
+
+### 1.6 タイムラインの集計の枠と例外
+
+- `services/incident_timeline_view.py` の `timeline_aggregation_slot`（860-880 行）は、全体の同時数（`context_aggregation_concurrency`、既定 4）と所有者ごとの数（既定 1）で枠を取る。空きが無ければ 503。行の上限は `context_aggregation_max_rows`（既定 100,000、`settings.py:307-335`）で、超えると 422。枠はプロセスの中だけで効く。
+- `build_incident_timeline_view(session, body, *, owner_key)`（883 行〜）が結果を作る。要求は `IncidentTimelineViewRequest`（`api/schemas/incident_timeline_view.py:49-98`、項目の既定 500・上限 1,000）。失敗は `HTTPException`（503・422・400）で返す。
+
+### 1.7 調査資料の出力
+
+- タイムラインの出力 `generate_investigation_export`（`services/incident_timeline_export.py:761-811`）は、report.md・items.csv・overview.csv・result.json・conditions.json の ZIP を作る。今の表示の出力だけ、`_json(...)` の長さが 8 MiB を超えると `ExportResultTooLarge` で 413（782-784 行）。報告書の見出しは 条件・メモ・概要・ハイライト・注目すべき出来事（`_report`、608-646 行）。
+- インシデントの出力 `generate_incident_export`（`services/incident_export.py:315-340`）は、Markdown か ZIP（report.md・incident.json・events.csv・alerts.csv・logs.csv）。
+  - 表は 100 件まで（`TABLE_LIMIT`、37 行）。**バイト数の上限は無い。**
+  - 診断の実行は `DIAGNOSTIC_RUN_FIELDS`（45-57 行）の項目だけを書き、出力（stdout・stderr）・コマンドライン・接続先は入れない。
+  - スナップショットの節は「スナップショットの結果は入れていません」と書く（`_snapshots`、203-218 行）。
+  - API は `GET /api/incidents/{id}/export`（`api/routes/incidents.py:191-220`）で、**viewer 以上**。同時に作る数は `incident_export_slot`（`api/investigation_export.py:47`）で抑え、タイムラインの集計の枠は取らない。
+- 診断の実行の結果（`IncidentDiagnosticRun`、`db/models.py:1226-1256`）は stdout 64 KiB・stderr 16 KiB まで（[diagnostics](2026-11-25-diagnostics.md) の 331 行）、1 件のインシデントに 100 件まで（同 189 行）。**viewer は今も、`GET /api/incidents/{id}/diagnostic-runs/{run_id}`（`api/routes/incidents.py:164-175`）で stdout と stderr を読める。**
+
+### 1.8 足す 3 つの材料の読み方
+
+- 影響範囲: `services/inventory_impact.py` の `get_inventory_impact(session, settings, *, vcenter_id, moid, at, from_time, to_time)`（445-489 行）。1 グループ 200 件まで（`_LIMIT`、34 行）。LUN のグループは API のルート（`api/routes/inventory.py:81-118`）で `add_impact_luns` が足し、「LLM と調査資料の出力に渡らないように」本体からは読まない。
+- 原因 VM: `services/top_vms.py` の `get_top_vms`。API は `GET /api/inventory/top-vms`（`api/routes/inventory.py:121-142`、既定 5 台・上限 20 台）。ホストが対象のときだけ意味がある。
+- アラームの区間: `GET /api/alarms/history`（`api/routes/alarms.py` の 278 行〜）。重なりの条件は `triggered_at < to` かつ `last_seen_at >= from`。1 ページずつ返す。
+- 実行中のタスク: `VCenterTaskSnapshot`（`db/models.py:132-146`）。vCenter ごとに最新の一覧だけを持つ（`items`・`truncated`・`dropped_count`、500 件まで）。過去の時点の一覧は残らない。
+- 対象の状態: Issue #564・Issue #561 の状態（`GET /api/inventory/entity-states`、`api/routes/inventory.py:178-210`。要素はキーごとに 1,000 件まで）と、Issue #562 のストレージのマウント・パス。状態の変化は 30 日、ストレージの対応は 30 日で消える。
+
+### 1.9 画面の場所
+
+- 通知履歴: `frontend/src/panels/alerts/AlertHistoryPanel.tsx`。列は 日時・ルール名・レベル・状態・対象・結果・操作（328-334 行）。操作の列（393-421 行）に、解消・「タイムラインで見る」（`TimelineLink`）・インシデントの操作（`AlertIncidentActions`）・削除がある。1 ページは 200 件まで（`api/routes/alerts.py:236-238`）。
+- タイムラインの検知のカード: `frontend/src/panels/timeline/TimelineHighlights.tsx` の `DetectedPatternItem`（195 行〜）と、まとまりの `DetectedPatternGroupItem`（341 行〜）。カードには、題・レベル・対象・vCenter・件数・デバイス・時刻・「説明」の開閉がある（228-244 行）。
+- 対象の詳細画面: `frontend/src/panels/entity/entitySections.tsx` の `ENTITY_SECTIONS`（85-113 行）。区画は アラームとアラート・直近のイベントと構成の差分・主なメトリクス・関係する対象・紐付いている過去のインシデント・現在の状態 の順。moid だけで引ける区画は `historySection`（いつも出す）。
+
+### 1.10 マイグレーションと停止
+
+- 先頭は `alembic/versions/a573a1b2c3d4_add_alert_event_pattern_units.py`（親は `g553a1b2c3d4`）。テスト `tests/test_db_session_migrations.py` は、適用後の版が `get_alembic_head()` と一致することを見る。`get_alembic_head`（`db/alembic_runner.py:33-44`）は、先頭が 1 つでなければ `RuntimeError` を出す。
+- 既存の表への列の追加は `op.batch_alter_table` を使う前例がある（`alembic/versions/f562a1b2c3d4_add_inventory_datastore_devices.py:36-43`）。この前例が足した列は外部キーを持たない。
+- 本書の新しい表は、どれも `op.create_table` で作る。既存の表は変えない（4.1 の理由）。
+- 停止のとき、定期ジョブの終わりは 10 秒待ち、その後は取り消して 5 秒待つ（`jobs/scheduler.py:339-344`）。
+
+## 2. 既存の計画書が範囲外・後続とした箇所
+
+| 計画書 | 箇所 | 書いてあること | 本書での扱い |
+|------|------|------|------|
+| [event-patterns](2026-11-23-event-patterns.md) | 367 行 | 判定が重ければ、判定の結果を保存する表を作る（後続） | 3 章で作る |
+| 同 | 380 行（範囲外） | 検知の結果を保存する表と、検知の一覧の画面 | 3 章。一覧の画面は対象の詳細画面の区画にし、全体の一覧の画面は作らない（9 章） |
+| [detection-grouping](2026-12-09-detection-grouping.md) | 3.1・3.8・9 章 | 結果は保存しない。検知の保存は Issue #574 で扱う。まとまりだけを保存すると検知と食い違う | 検知とまとまりの両方を記録する（3.1） |
+| [impact-map](2026-11-23-impact-map.md) | 246・357 行 | 保存したスナップショットを開くと、関係（7 日）が消えていて `not_recorded` になることが多い | 影響範囲を結果に保存する（5.1） |
+| [noisy-vms](2026-12-03-noisy-vms.md) | 229・276 行 | 調査資料の出力とスナップショットへの保存は範囲外 | 5.1 で保存する |
+| [alarm-history-running-tasks](2026-12-01-alarm-history-running-tasks.md) | 249 行 | 保存したスナップショットを開いたときは、区間を表から引き直し、「別途取得」と分かる表示を付ける | 結果に保存した区間があればそれを出し、無い古い結果だけ今の動きで引き直す（5.2） |
+| 同 | 379 行（範囲外） | スナップショット・調査資料にアラームの区間や実行中のタスクを写すこと。写す範囲と大きさの上限を決めてから行う | 5.3 で上限を決める。実行中のタスクは発火時の材料だけに入れる（4.2） |
+| [investigation-export](2026-11-24-investigation-export.md) | 7 章（303-310 行） | 影響範囲を資料に含めること。自動のスナップショットにも結果を残すこと（アラートの評価の負荷と合わせて決める）。結果を残したら根拠（`trigger_evidence`）も報告書に書く | 4 章・5 章。根拠は 4.9 で報告書に書く |
+| [diagnostics](2026-11-25-diagnostics.md) | 10 章（509-520 行）・11 章（529 行） | 出力（IP・WWN・利用者名を含みうる）は、チャットにも案 10 の出力にも入れない。インシデントの出力にも入れない | 既定は入れないまま、選んだときだけインシデントの出力に入れる（5.4、8.1 の (e)・(k)） |
+| [incident-records](2026-11-25-incident-records.md) | 429 行（範囲外） | アラートの発火でインシデントを自動で作ること | 本書でも作らない。材料の保存まで（4.10） |
+
+## 3. Issue #574: 検知の記録
+
+### 3.1 何を記録するか
+
+- 記録の単位は「検知の単位」と「まとまり」の 2 種類にする。検知の単位はホスト（`ha-failover` はクラスタ）ごとの検知で、デバイスが主語のパターンはデバイス ID も鍵に入れる。まとまりは Issue #573 の `group_detections` の結果で、クラスタかデバイスが鍵になる。
+- 両方を残すのは、対象の詳細画面（ホスト）では単位の回数を、タイムラインのまとまりのカードではまとまりの回数を出すためである。まとまりだけを残すと、ホストごとの回数が出せない（detection-grouping の 3.8 の懸念）。
+- 記録は「1 回分の続き」を 1 行にする。同じ鍵の検知が、前の行と時間の幅の中で重なれば、同じ行を延ばす（3.3）。
+
+### 3.2 表の形
+
+新しい表 `event_pattern_detection_records`（名前は実装で変えてよい）。
+
+| 列 | 型 | 説明 |
+|----|----|------|
+| `id` | 整数の連番 | |
+| `vcenter_id` | UUID、`vcenters.id` への外部キー、`ondelete="CASCADE"` | vCenter を消すと記録も消える（3.9） |
+| `pattern_id` | 文字列（64） | 組み込みのパターンの ID |
+| `unit_kind` | 文字列（16） | `entity`（検知の単位）・`cluster`・`device`（まとまり） |
+| `subject_key` | 文字列（256）、NOT NULL | `entity` は moid、`cluster` はクラスタの moid、`device` はデバイス ID（小文字） |
+| `device_key` | 文字列（256）、NOT NULL、既定 `''` | `entity` でデバイスが主語のパターンだけデバイス ID。ほかは `''` |
+| `entity_type` | 文字列（64）、NULL 可 | `HostSystem`・`ClusterComputeResource` など |
+| `name_snapshot` | 文字列（512）、NULL 可 | 記録した時点の対象の名前（3.8） |
+| `first_utc`・`last_utc` | 時刻 | 1 回分の始まりと終わり |
+| `event_count` | 整数 | 1 回分に数えたイベントの数（目安。3.3） |
+| `max_event_id` | 整数 | 数えたイベントの ID の最大（3.3） |
+| `samples` | JSON | 根拠のイベントの見本。最初の 5 件と最後の 5 件の、ID・時刻・種別・対象の moid と名前の写し。**本文の抜粋は入れない**（8.1 の (o)） |
+| `member_moids` | JSON、NULL 可 | まとまりだけ。台数を数えるための、見たホストの moid の全部（500 台まで、moid の順） |
+| `member_overflow` | 真偽、既定 false | まとまりだけ。`member_moids` が 500 台の上限に達し、それ以上のホストを数えていないことの印 |
+| `members` | JSON、NULL 可 | まとまりだけ。表示用の見本（moid と名前、20 台まで） |
+| `created_at`・`updated_at` | 時刻 | |
+
+- 一意の制約: `(vcenter_id, pattern_id, unit_kind, subject_key, device_key, first_utc)`。SQLite も PostgreSQL も、一意の制約は NULL どうしを別の値として扱う。鍵の列に NULL を入れないよう、`device_key` は `''` を番兵にし、`subject_key` は NOT NULL にする。
+- 索引: `(vcenter_id, subject_key, last_utc)`（対象の詳細画面）、`(pattern_id, last_utc)`（一覧）、`(last_utc)`（保持期間の削除）。
+- まとまりのメンバーは、数えるためのものと表示のためのものを分ける。
+  - `DetectionGroup.members` は、まとまりに入ったホストの検知を全部持つ（`services/event_patterns/grouping.py:53-60`）。
+  - 行を延ばすたびに、今の回のメンバーの moid を `member_moids` と和集合にする。台数は `member_moids` の数。
+  - 和集合が 500 台を超えたら、500 台で止めて `member_overflow` を真にする。台数の表示は「500 台以上」にする。
+  - 表示用の見本 `members` は、先に入っていたものを残し、20 台に満たなければ新しいホストを足す。
+  - 見本だけで和集合を取ると、見本に入らなかった既存のホストと新しいホストを区別できず、台数が正しく数えられない。そのため数えるための moid は全部持つ。
+- 1 行の大きさの見積もり（測っていない）: 見本 10 件 × 約 150 バイト + 列で、約 2 KB。まとまりは、表示の見本 20 台（約 1 KB）と、数えるための moid（1 台 約 15 バイト、500 台で約 7.5 KB）を足して、最大約 11 KB。
+
+記録の進み具合を覚える表 `event_pattern_record_cursors` も作る（3.4 の窓の広げ方）。
+
+| 列 | 説明 |
+|----|------|
+| `vcenter_id` | 主キー、`vcenters.id` への外部キー、`ondelete="CASCADE"` |
+| `last_event_id` | 処理し終えた `events.id` の最大 |
+| `recorded_since` | この vCenter の記録を始めた時刻（3.6 の表示に使う） |
+| `updated_at` | |
+
+### 3.3 重複を防ぐ規則と、続いている検知の更新
+
+記録のジョブ（3.4）は、毎回、窓の中の検知をすべて読み直す。同じ検知を重ねて記録しないよう、次の規則で行を更新する。
+
+1. 1 回の中の検知を、鍵ごとに `first_utc` の昇順に処理する。
+2. 鍵 `(vcenter_id, pattern_id, unit_kind, subject_key, device_key)` が同じ行のうち、新しい検知と重なる行を探す。重なりの条件は両側で見る: `row.first_utc - 幅 <= new.last_utc` かつ `new.first_utc <= row.last_utc + 幅`。幅は、occurrence は `collapse_seconds`、repeat と sequence は `within_minutes`。同じ回で作った行も探す対象にする。
+3. 重なる行があれば、同じ 1 回分とみなして延ばす。`first_utc` は `min`、`last_utc` は `max` にする。`first_utc` は一意の制約の列だが、衝突しなければ更新できる。重なる行が 2 つ以上あれば（間を埋める検知が来たとき）、古い行に合わせて新しい行を消す。
+4. 件数は、検知の `event_ids` のうち `max_event_id` より大きい ID の数を足し、`max_event_id` を更新する。遅れて届いたイベントも、ID が新しければ 1 回だけ数える。ID の割り当ての順と確定の順がずれると取りこぼしうるので、件数は目安として表示する。
+5. 重なる行が無ければ、新しい行を作る。
+6. 根拠の見本は、最初の 5 件を保ち、最後の 5 件を入れ替える。
+
+- 規則 3 の「延ばす」は一意の制約では表せない。正しさは、記録のジョブを同時に 1 つしか動かさないことで保つ。APScheduler の `max_instances=1` と、PostgreSQL の advisory lock（新しい鍵。`purge_retention` と同じ作り）である。
+- 一意の制約は、規則 5 の挿入が重なったときの安全網にする。PostgreSQL では一意の違反でトランザクション全体が中断するので、鍵ごとに `begin_nested` で書き、違反した鍵だけを戻して次の回に回す。
+- 問い合わせは窓の始まりから `within_minutes` 前まで読む（1.1）。組み込みのパターンの `within_minutes` は最大 60 分（`services/event_patterns/definitions.py` の 59・93・132 行）。窓を 2 時間（3.4）にしたうえで、さらに 3.4 の窓の広げ方で遅れて届いたイベントを拾う。
+- 限界:
+  - 窓の外に始まった続きの repeat は、読む範囲の中で閾値に届かないと延びないことがある。
+  - APD は、回によってデバイスのまとまり（`group_device_id`）とクラスタのまとまりを行き来しうる（`services/event_patterns/grouping.py` の `_device_bucket_key`）。そのとき、まとまりの回数は 2 つの鍵に分かれる。単位（ホスト）の回数は分かれない。
+
+### 3.4 記録のジョブ
+
+- 新しいジョブ `record_event_pattern_detections` を `jobs/scheduler.py` に足す。間隔は 300 秒（設定 `detection_record_interval_seconds`、0 で止める）。窓は `[now - 2 時間, now]`（設定 `detection_record_window_minutes`、既定 120）。60 分以下にしたときは起動時に警告する。
+- **vCenter ごとに問い合わせる。** 10,000 行の上限は全 vCenter を合わせて数えるので（1.1）、騒がしい vCenter が 1 つあると、そのパターンが全 vCenter で記録されなくなる。vCenter ごとに `query_event_patterns(..., vcenter_id=…)` を呼べば、`omitted` はその vCenter だけになる。
+- **窓の広げ方（遅れて届いたイベント）:** `events` には取り込んだ時刻の列が無い（1.1）。vCenter との接続が切れた後の追いつきでは、窓より古い `occurred_at` のイベントが入り、窓の中に入らない。そこで vCenter ごとに、処理し終えた `events.id` の最大（`event_pattern_record_cursors.last_event_id`）を覚える。次の回は、それより大きい ID のイベントの最も古い `occurred_at` まで窓の始まりを下げる。下げる上限は `now - event_retention_days`。回の終わりに、読んだ時点の `events.id` の最大を書く。
+- 1 回の流れ（vCenter ごと）:
+  1. 窓を決める（上の広げ方）。
+  2. `query_event_patterns(window, vcenter_id=…)`。
+  3. `read_group_relations_safely` でクラスタとデバイスの関係を読み、`group_detections` に渡す（1.1。渡さないとクラスタのまとまりが 1 件も作られない）。
+  4. 3.3 の規則で、鍵ごとに `begin_nested` で書く。
+  5. カーソルを進めて確定する。
+- `omitted` になったパターンは、その回は記録しない。警告をログに残す。カーソルは進める（進めないと、同じ窓を読み続けて止まる）。
+- 負荷と、アラートの評価との二重の計算:
+  - 評価は、障害パターンのルールが n 件のとき、毎分最大 8n 本の問い合わせを読む（1.2）。窓は 1 時間。
+  - 記録は、5 分ごとに vCenter の数 × 8 本。窓は普段は 2 時間。vCenter が 1 つなら、ルールが 1 件でもあれば、記録の読みは評価より少ない。
+  - 評価が記録の表を読む案は採らない（8.1 の (h)）。評価の遅れが最大 5 分（記録の間隔）増え、通知の時期が変わるからである。評価は今のまま毎分判定し、記録は独立に動かす。
+  - ルールが 1 件も無くても記録する（Issue #574 の「ルールが無くても定期的に評価」）。
+
+### 3.5 過去の回数と直近の日時を返す API
+
+- タイムラインの応答の検知（`_detected_pattern_item`、`services/incident_timeline_view.py:1702-1719`）とまとまりに、省略できる項目 `history` を足す。中身は `{count, last_first_utc, last_last_utc, recorded_since}`。既定は None にして、保存済みの結果も読めるようにする。
+- 数えるのは、同じ鍵の記録のうち、今の検知と重ならない行の数と、そのうち最も新しい行の時刻。重ならない条件は `row.last_utc < 今の検知の first_utc - 幅` にする（同じ回の前半を、過去の 1 回と数えないため）。
+- まとまりのメンバー（最大 50 件）には `history` を入れない。メンバーのホストごとの回数は、対象の詳細画面で見る。
+- 引き方: 表示する検知 20 件とまとまりの鍵をまとめて 1 本で引く（N+1 にしない）。鍵は最大 40 個ほどになる。
+- 一覧の API `GET /api/event-patterns/history?vcenter_id=&entity_moid=&pattern=&from=&to=&cursor=`（viewer 以上）を、既存の `api/routes/event_patterns.py` に足す。対象の詳細画面が使う。並びは `last_utc` の新しい順、1 ページ 50 件。`entity_moid` を渡したときは、`unit_kind=entity` の行だけを返す。まとまりは見本が 20 台までで、漏れるからである。
+- 通知の本文（`details`）に過去の回数は書かない（8.1 の (g)）。
+
+### 3.6 画面
+
+- **タイムラインの検知のカード**（`DetectedPatternItem`・`DetectedPatternGroupItem`）: 件数の行（234-238 行の「対象・vCenter・N 件」）の下に 1 行を足す。
+  - `history.count > 0` のとき: 「記録の開始（YYYY-MM-DD）以降 N 回（直近 YYYY-MM-DD HH:mm）」。
+  - 0 件のとき: 「記録の開始（YYYY-MM-DD）以降で初めて」。
+  - 開始日は `recorded_since` と、保持期間の始まり（`now - 90 日`）の遅いほう。機能を入れてから 90 日の間や、ジョブを止めていた期間、`omitted` の回に「初めて」と言い切らないためである。
+  - `history` が None（保存済みの古い結果）なら出さない。
+- **対象の詳細画面**: `ENTITY_SECTIONS` の「直近のイベントと構成の差分」の次に、区画「過去の障害パターンの検知」を足す。`historySection`（いつも出す）。表の列は パターン・始まり〜終わり・件数（目安）・デバイス。行から、その期間のタイムラインを開くリンクを付ける。区画の説明の文に「イベントは 7 日で消えます。記録は 90 日残ります」と書く（日数は設定から出す）。
+- 全体の一覧の画面は作らない（9 章）。
+
+### 3.7 保持期間
+
+- 設定 `detection_record_retention_days`、既定 90（8.1 の (a)）。0 で消さない。`last_utc` で消す。
+- `services/ingestion.py` に `purge_old_detection_records` を足し、`purge_retention` のアラームの区間の次に呼ぶ。
+- 増え方の見積もり（測っていない）: 記録は検知が起きたときだけ増える。1 日 100 回分の検知（ホスト 50 台の環境で、各ホストが 1 日 2 回）で 90 日に 9,000 行、約 18 MB。
+
+### 3.8 匿名化と名前の変更
+
+- 数えるのは moid（とデバイス ID）。名前を変えても回数は続く。
+- 表示の名前は、今のインベントリの名前を先に使い、無ければ `name_snapshot`、それも無ければ moid にする（原因 VM の計画書と同じ順。8.1 の (j)）。
+- `samples` に本文を入れないので、イベントの本文（IP や利用者名を含みうる）は 7 日を超えて残らない。
+- 記録を LLM に渡す経路は作らない（9 章）。渡すときは moid を含むので、PR #356 の匿名化を通す。
+
+### 3.9 vCenter の削除
+
+- `vcenter_id` の外部キーを CASCADE にし、vCenter を消すと記録とカーソルも消える。ほかの収集の表（アラームの区間など）と同じである。
+
+## 4. Issue #577: 発火時の材料
+
+### 4.1 方針
+
+- 今の自動のスナップショットの行は今のまま作る。材料と収集の状態は、**新しい表 `alert_evidence_captures`** に置く。スナップショットの表には列を足さない。
+- 新しい表にする理由:
+  - 既存の表に外部キーつきの列を足すと、SQLite では `batch_alter_table` が表を作り直す。外部キーが有効な接続（1.5）で元の表を消すと、`incident_snapshots` の CASCADE で紐付けが消えるおそれがある（レビューの指摘。alembic の内部は本書では読んでいない）。`create_table` なら、`ON DELETE` つきの外部キーを SQLite でもそのまま作れる。
+  - スナップショットの一覧（1.4）とインシデントの詳細（1.4）は、スナップショットの表だけを読む。材料（最大 8 MiB）を別の表に置けば、どちらも材料を読まない。defer を足す必要が無い。
+- 発火の経路では軽い行（材料は空、状態は pending）だけを作る。重い集計は、別のジョブでする。これで「材料の収集が失敗しても通知は出る」を構造で保つ。
+
+### 4.2 保存する材料と大きさ
+
+| 材料 | 置き場所 | 中身 | 1 件の上限 |
+|------|------|------|------|
+| 前後のタイムラインの結果 | スナップショットの `result_payload`（今の手動の結果と同じ形） | `build_incident_timeline_view` の結果。対象は通知の対象（4.6）に絞る | 8 MiB と 2,000 文字の切り詰め（1.4 と同じ） |
+| 影響範囲 | 同（5.1 の `impact`） | `get_inventory_impact` の結果。LUN のグループは入れない | 1 グループ 200 件 |
+| 原因 VM | 同（5.1 の `top_vms`） | 対象がホストのとき、上位 5 台 | 5 台 |
+| アラームの区間 | 同（5.1 の `alarm_intervals`） | 期間に重なる区間 | 200 件（5.3） |
+| 実行中のタスク | 材料の表の `evidence_payload` | 対象の vCenter の最新の一覧（収集の時刻も） | 500 件 |
+| 対象の状態 | `evidence_payload` | Issue #564・Issue #561 の現在の状態と、期間の状態の変化。Issue #562 のマウントとパス（パスの記録が有効なときだけ） | 状態は要素がキーごとに 1,000 件、変化は 500 件、マウントとパスは 500 件 |
+| 検知の記録 | `evidence_payload` | 障害パターンのルールのとき、その鍵の記録の ID と過去の回数（3.5） | 1 件 |
+| 時刻 | `evidence_payload` | 発火の時刻（`fired_at`）と、集めた時刻（`captured_at`） | — |
+
+- 影響範囲・原因 VM・アラームの区間は、Issue #578 で手動の結果にも入れる 3 つと同じ形にし、作る関数を共通にする（5.5）。
+- 実行中のタスクと対象の状態は「今の値」しか残らない（1.8）。発火の直後に集めないと、後からは取れない。遅れて集めたときは、画面に 2 つの時刻を並べて出す（4.8）。
+- 1 件の大きさの見積もり（測っていない）: タイムラインの結果は、項目 500 件で約 1〜2 MB（上限 8 MiB）。`evidence_payload` は、タスク 500 件 × 約 1 KB で約 0.5 MB、状態は約 0.5 MB で、合わせて約 1 MB が普通の最大。`evidence_payload` にも 8 MiB の上限を置き、超えたら対象の状態から先に外し、外したことを `evidence_payload.omitted` に書く。
+- DB の増え方の最悪: 1 件 9 MiB × 回数の上限（4.5、ルールと鍵ごとに 1 日 3 回）× 対象のルールの数。対象のルールが 5 件、鍵が各 10 個で毎日上限まで発火すると、1 日 150 件 × 9 MiB で約 1.3 GB、90 日で約 120 GB になる。全体の上限（設定 `alert_evidence_max_per_day`、既定 50 件）をかけた後の最悪は、材料の残る `failed` の行も上限に数える（4.5）ので、1 日 50 件 × 9 MiB で約 450 MB、90 日で約 40 GB である。1 件が 2 MB なら、上限まで発火し続けても 90 日で約 9 GB になる。
+
+### 4.3 表の形と、保存の時点
+
+新しい表 `alert_evidence_captures`。`op.create_table` で作る。
+
+| 列 | 説明 |
+|----|------|
+| `id` | UUID |
+| `snapshot_id` | `incident_timeline_manual_snapshots.id` への外部キー、`ondelete="CASCADE"`、一意。スナップショットが消えると消える |
+| `alert_history_id` | `alert_history.id` への外部キー、`ondelete="SET NULL"`、NULL 可 |
+| `rule_id`・`context_key` | 4.5 の数え方のため。外部キーは付けない（ルールを消しても行は残す） |
+| `capture_status` | `pending`・`partial`・`complete`・`failed`・`skipped` |
+| `fired_at` | 発火の時刻 |
+| `capture_due_at` | タイムラインを集める時刻（`fired_at + 30 分`。8.1 の (d)） |
+| `deadline_at` | 集め終える期限（`fired_at + 6 時間`） |
+| `capture_attempts` | 失敗した回数 |
+| `capture_error` | 最後の失敗、または skipped の理由の要約（500 文字まで） |
+| `evidence_payload` | JSON、NULL 可（4.2） |
+| `created_at`・`updated_at` | |
+
+- 索引: `alert_history_id`（4.8 の通知履歴からの引き当て）、`(rule_id, context_key, created_at)`（4.5 の数え方）、`(capture_status, capture_due_at)`（ジョブ）。
+- `alert_history_id` を SET NULL にするのは、`purge_retention` が通知履歴（90 日）をスナップショットより先に消すからである。CASCADE だと、インシデントに紐付いた材料まで消える。外部キーを付けないと、ルールの削除で通知履歴が DB の CASCADE で消えたとき NULL にできず、ID の使い回しで別の通知を指しうる。SET NULL なら、通知履歴が消えても材料と、インシデントとの紐付けは残る。通知履歴の要点はスナップショットの `trigger_evidence` に写っている。
+- 流れ:
+  1. **発火の経路（今の 2 か所）**: `enqueue_notification`（SMTP が未設定のとき）と `_deliver_one` の初回が、今と同じく `save_snapshot` を呼ぶ。対象のルール（4.6）なら、同じ `begin_nested` の中でスナップショットの行に続けて材料の行を `pending` で作る（上限を超えていれば `skipped`、4.5）。スナップショットの行には、通知の対象で絞った `view_request_payload` と、それに合わせた `build_request_payload` も保存する（今の自動の行は保存していない。1.3）。ここでは集計しない。失敗しても通知の登録と配信は続く（今と同じ）。
+  2. **1 段目（すぐ集めるもの）**: 新しいジョブ `capture_alert_evidence`（60 秒ごと）が、`pending` の行を古い順に 5 件まで読み、影響範囲・アラームの区間・実行中のタスク・対象の状態・検知の記録を集めて `evidence_payload` に書き、`partial` にする。行ごとに確定する。
+  3. **2 段目（後で集めるもの）**: `capture_due_at` を過ぎた `partial` の行を 1 回に **1 件だけ** 取り、タイムラインの結果を集めてスナップショットの `result_payload` に書き、`complete` にする。スナップショットの `to_time` は `max(元の to_time, capture_due_at)` にし、`view_request_payload` と `build_request_payload` の終わりも合わせる（期間を縮めないため）。
+  4. **期限**: `deadline_at`（発火から 6 時間）を過ぎた `pending`・`partial` の行は `failed`（理由は期限切れ）にする。集め終えた部分は残す。期限の前なら、遅れても集める（捨てない）。
+  5. **失敗の分け方**（`build_incident_timeline_view` は `HTTPException` を投げる。1.6）:
+     - 503（集計の枠が空いていない）: 回数を増やさず、次の回に回す。
+     - 422（行数の上限）・400: 決まって失敗するので、すぐ `failed` にする。
+     - 結果が 8 MiB を超えたとき（5.3 で足した節を外しても超えるとき）: 結果は保存せず、`failed`（理由は大きさ）にする。`evidence_payload` は残す。
+     - そのほかの例外: `capture_error` に書き、`capture_attempts` を増やす。3 回で `failed`。
+- ジョブは評価のトランザクションの外、配信とも別のジョブで動く。配信の `_delivery_lock` も取らない。だから材料の収集が遅くても、通知は遅れない。
+- 停止との関係（1.10）: 行ごとに確定するので、取り消されたら、その行は確定前の状態のまま残る。取り消しでは回数を増やさず、次の起動で拾う。重い集計（2 段目）は 1 回の実行で 1 件だけにし、10 秒の待ちを超えにくくする。
+- タイムラインの集計の枠: ジョブは所有者の鍵 `system:alert-evidence` で、1 つだけ枠を取る。全体の枠（既定 4）を利用者と取り合わないよう、2 段目は 1 回に 1 件にする。
+- 本書のジョブは、1 つのプロセスで動かすことを前提にする。集計の枠はプロセスの中だけで効き（1.6）、今の評価のジョブも複数のプロセスを前提にしていない。
+- 2 段にする理由: 発火の時点では、後ろの幅のイベントがまだ無い。今の自動の行も、期間の終わりは通知の時刻である（1.3）。一方、実行中のタスクと状態は今の値しか無いので、待つと失われる。
+
+### 4.4 評価の負荷
+
+- 評価そのものは変えない。発火の経路で増えるのは、軽い行の 1 回の挿入だけ。
+- ジョブは 60 秒ごとに、1 段目を最大 5 件（それぞれ数本の軽い問い合わせ）、2 段目を最大 1 件。2 段目の 1 件は、手動でタイムラインを開くのと同じ重さである。全体の上限の 50 件がまとめて発火すると、1 段目は最後の 1 件まで約 10 分かかる。そのずれは、集めた時刻として画面に出る（4.8）。
+
+### 4.5 繰り返しの発火の上限
+
+- 今の重複の判定（kind・from・to・timestamp・`trigger_id`）は、発火のたびに timestamp が変わるので上限にならない（1.3）。
+- 新しい規則: 同じルールと `context_key` の材料は、24 時間の窓で 3 件まで（設定 `alert_evidence_max_per_key_per_day`）。全体は 24 時間で 50 件まで（`alert_evidence_max_per_day`）。超えた発火は、材料の行を `skipped`（理由は上限）で作る（発火があったことは残す）。
+- 数えるのは、材料が残る行と、これから材料が入る行。具体的には、`pending`・`partial`・`complete` の行と、`evidence_payload` か結果（スナップショットの `result_payload`）が残る `failed` の行。数えないのは `skipped` と、材料も結果も空の `failed` だけ。
+  - 1 段目が成功して 2 段目が恒久的に失敗した行は、`failed` でも数 MiB の材料を持つ。これを数えないと、繰り返しの発火で大きな材料が上限を超えて溜まる。
+  - `skipped` を数えないのは、クールダウン（既定 10 分、1.2）ごとに発火し続けるアラートで、24 時間の窓が常に 3 件以上になり、二度と集まらなくなるからである。
+  - 材料の空の `failed` を数えないのは、すぐ失敗する行（422 など）が上限を食い、成功しうる発火まで止めないためである。
+- 数える鍵は、材料の表の `(rule_id, context_key, created_at)`。`trigger_evidence` の JSON の中は、SQLite と PostgreSQL で書き方が分かれるので引かない。`trigger_id` は鍵が長いとハッシュで切るので（1.3）、使わない。
+- 1 つのプロセスなら競合しない。評価は `max_instances=1` でルールを順に処理し、配信は `_delivery_lock` で直列で、SMTP の有無で経路は片方だけだからである。複数のプロセスで動かすと、数えてから入れるまでの間に競合して、上限を少し超えうる（軟らかい上限）。
+
+### 4.6 対象のアラートの絞り方
+
+- ルールの `config` に `capture_evidence`（真偽）を足す。ルールの編集の画面に「発火時の調査の材料を保存する」のチェックを足す。
+- 新しいルールも既存のルールも、既定はオフ（8.1 の (b)）。利用者が選んだルールだけ集める。Issue #577 の本文の「重大度の高いアラート」を、ルールごとに選ぶ形に読み替えた。
+- PR D を単独でマージしても `pending` の行が溜まらないよう、PR D の間は、ルールの API が `capture_evidence` を受け付けない（422）。受け付けるのは、集めるジョブが入る PR E1 からにする。
+- 材料の対象は通知の対象である。
+  - `metric_threshold` は指標の対象（`services/alert_history_read.py` の `_target`、77-107 行）。
+  - `event_pattern` のホストの鍵は、そのホスト。
+  - まとまりの鍵（`@cluster/…`・`@device/…`）は、タイムラインは対象で絞らずにクラスタかデバイスの全体。影響範囲は、クラスタのときそのクラスタ。
+  - 対象が解けない行は、タイムラインは対象で絞らず、影響範囲は集めない。
+
+### 4.7 保持期間
+
+- 今のスナップショットの規則のまま、`created_at` で 90 日、インシデントに紐付いたものは消さない（1.5）。材料の行は、スナップショットが消えると CASCADE で消える。新しい設定は作らない（8.2 の (c)）。
+- `incident_timeline_snapshot_result_retention_days` が 0 でないときは、`purge_old_incident_timeline_snapshot_results` に、材料の表の `evidence_payload` を `null()` で SQL の NULL にする UPDATE を足す。条件は、スナップショットが紐付いておらず古いこと、`evidence_payload IS NOT NULL`。`capture_status` は変えない。画面は「`complete` で材料が空」を「材料は保持期間で消えました」と出す。
+- スナップショットと通知履歴は vCenter への外部キーを持たない（1.3）。vCenter を消しても材料は残る。今の自動の行と同じ扱いである。
+
+### 4.8 通知履歴から開く画面と、インシデントへの紐付け
+
+- **紐付けの条件**（PR E1）: `reference_snapshot`（1.4）を、「結果か材料のどちらかがあれば紐付けられる」に変える。具体的には、`result_payload` があるか、材料の行が `pending`・`partial`・`complete` か、`evidence_payload` があれば受け付ける。集めている途中の行も先に紐付けられ、紐付いた行は保持期間で消えない（1.5 の規則のまま）。材料の無い `skipped` の行と、今ある結果の無い自動の行は、今と同じく `no_result`。
+- **API**（PR F）: 通知履歴の一覧の行に `evidence_snapshot_id` と `evidence_status` を足す。1 ページ（最大 200 件）の ID で 1 本の問い合わせで引く。スナップショットの一覧の項目に `capture_status` を、詳細に `evidence`（`evidence_payload` と 2 つの時刻）を足す。どちらも材料の表を別に引く。
+- **通知履歴**（`AlertHistoryPanel.tsx`）: 操作の列の「タイムラインで見る」の次に、「発火時の材料」のボタンを足す。
+  - 材料の行が無い行には出さない。
+  - `pending`・`partial` のときは「集めています」と出して押せなくする。
+  - `skipped`・`failed` のときは理由を title に出す。`failed` でも集めた部分があれば押せる。
+  - 押すと、タイムラインのタブを、そのスナップショットを選んだ状態で開く（`TimelineSnapshotSection` の選択と同じ）。保存した `view_request_payload` で、通知の対象に絞った表示になる（4.3）。
+- **スナップショットの区画**（`TimelineSnapshotSection.tsx`）: 自動の行に「材料あり」「集めています」などの印を足す。行を選んだときに、`evidence_payload` の実行中のタスクと対象の状態を、結果の下に「発火時の状態」として出す。今の値として引き直さない。見出しの横に「発火 HH:mm・集めた時刻 HH:mm」を並べて出す。
+- **紐付け**: 既存の `POST /api/incidents/{id}/snapshots` と、インシデントの作成の `snapshot_ids` を使う。通知履歴の「インシデントを作る」（`AlertIncidentActions`）は、材料の行があればその ID を `snapshot_ids` に入れる。
+
+### 4.9 出力（PR E2）
+
+- `_generate_saved_export`（1.4）の `snapshot_kind == "manual"` の条件を外し、自動の行も結果があれば出力できるようにする。結果が無い行は今と同じく 409。
+- 自動の行の報告書には、「条件」の節の下に「アラートの根拠」の節を足し、`trigger_evidence` のルール名・鍵・発火の時刻・詳細を書く（investigation-export の 7 章の約束）。セルは無害化の規則（200 文字、コードスパン）に従う。
+- `evidence_payload` は ZIP に `evidence.json` として入れる。報告書には件数と 2 つの時刻だけを書く。
+
+### 4.10 範囲の線引きと限界
+
+- インシデントの下書きは作らない。インシデントは人が作る（incident-records の 429 行）。
+- 通知の本文の組み立てに失敗すると、スナップショットも材料も作らない（1.3。今と同じ）。
+
+## 5. Issue #578: 調査資料の追加
+
+### 5.1 タイムラインの結果に足す 3 つ
+
+`IncidentTimelineViewResponse`（`api/schemas/incident_timeline_view.py:499-519`）に、省略できる項目を足す。既定は None にし、保存済みの結果も読めるようにする。
+
+| 項目 | 入れる条件 | 中身 |
+|------|------|------|
+| `impact` | 要求で対象を moid（`entity_moid`）で絞ったとき。名前の部分一致（`entity`）だけで絞ったときは入れない | `get_inventory_impact` の結果（対象の時点は期間の終わり）。LUN のグループは入れない |
+| `top_vms` | moid で絞った対象がホストのとき | `get_top_vms` の上位 5 台と、ホストの指標の最大値 |
+| `alarm_intervals` | いつも（moid で絞ったときはその対象だけ） | 期間に重なるアラームの区間。重大を先、発生の新しい順 |
+
+- 4 つ目の診断の結果は、スナップショット（期間の単位）ではなくインシデントに属するので、タイムラインの結果には入れない。インシデントの出力に入れる（5.4）。
+- 集めるのは、タイムラインを開いたときではなく、サーバーが保存と出力をするときだけ（8.1 の (m)）。
+  - 手動の保存（`post_manual_snapshot`）は、サーバーが集計し直して保存する（1.4）。この経路と、タイムラインの出力（`POST /export`）と、発火時の材料（4.3）の経路でだけ、内部の引数で 3 つを集める。
+  - 画面からの要求（`IncidentTimelineViewRequest`）には項目を足さない。`view_request_payload` にも残さない。残すと、開き直したときの自動更新が毎回重くなる。
+
+### 5.2 画面と報告書
+
+- タイムラインの出力の報告書（`_report`）の「ハイライト」の次に、節「影響範囲」「原因の候補の VM」「期間のアラーム」を足す。表は 20 行まで、超えたら「全 N 件のうち 20 件。全件は result.json」と書く（インシデントの出力の `TABLE_LIMIT` の書き方に合わせる）。
+- 保存したスナップショットを開いたとき、結果に `alarm_intervals` があればそれを「保存した時点の区間」として出す。無い古い結果は、今の動き（表から引き直し、「別途取得」と出す。alarm-history の 249 行）のまま。影響範囲と原因 VM も同じ分け方にする（`TimelineImpactSection.tsx`・`TimelineTopVmsSection.tsx`）。
+
+### 5.3 8 MiB の上限
+
+- 足す 3 つに、節ごとの件数の上限を置く。影響範囲は 1 グループ 200 件（今の上限）、原因 VM は 5 台、アラームの区間は 200 件。切ったら、節に `total` と `truncated` を入れ、画面と報告書に「全 N 件のうち M 件」と出す。
+- 判定は、各経路の最後の判定と同じ数え方で測る。保存は `_json_utf8_size`（`api/routes/incident_timeline.py:84-85`）、今の表示の出力は `_json(...)` の長さ（`services/incident_timeline_export.py:782-784`）。
+- 先に、足す前の結果だけで判定する。超えていれば今と同じ扱い（手動の保存は 413、今の表示の出力は 413）。超えていなければ、影響範囲 → 原因 VM → アラームの区間の順に、足しても上限に収まる節だけを足す。足せなかった節は `omitted_sections` に名前を入れ、報告書の該当の節に「大きさの上限のため入れていません」と書く。`omitted_sections` の数バイトも含めて測る。こうすると、今まで通った要求は通り続ける。
+- 発火時の材料の `evidence_payload` も同じ考えで 8 MiB に収める（4.2）。
+
+### 5.4 診断の結果を含めるかを選ぶ
+
+- 入れる先は、インシデントの出力（`GET /api/incidents/{id}/export`）にする（8.1 の (k)。Issue #578 の本文の「調査資料」からの読み替え）。診断の実行はインシデントに属し、タイムラインの出力は期間の単位だからである。
+- 問い合わせの引数 `include_diagnostic_output`（真偽、既定 false。8.1 の (e)）を足す。既定は今のまま（出力・コマンドライン・接続先は入れない）。真のときだけ、実行ごとの stdout と stderr を入れる。
+  - Markdown: 診断の節の各実行の下に、コードブロックで先頭 4 KiB ずつ。切ったら「先頭 4 KiB。全文は ZIP の diagnostics/」と書く。
+  - ZIP: `diagnostics/{実行の番号}-stdout.txt`・`-stderr.txt` を全文（保存の上限の 64 KiB・16 KiB まで）。
+  - 全体の上限: 出力の合計を 4 MiB までにする。100 件 × 80 KiB で約 7.8 MiB になりうるので、新しい順に入れ、超えた分は「上限のため入れていません」と一覧に書く。
+- 権限: インシデントの出力の今の権限（viewer 以上、1.7）と同じにし、新しい権限の分岐は作らない（8.1 の (l)）。viewer は今も、診断の結果の API で stdout と stderr を読めるからである（1.7）。
+- 画面: インシデントの詳細の「調査資料を出力」の操作の横に、チェック「診断の出力を含める（IP・WWN・利用者名を含むことがあります）」を足す。既定はオフ。
+- これは診断の計画書の 10 章の決定（出力は資料に入れない）を変える。既定はオフで、選んだときだけ入れる。チャット（LLM）には今も渡さない。
+
+### 5.5 Issue #577 の材料との共通化
+
+- 影響範囲・原因 VM・アラームの区間を集める関数を、新しいサービス（例 `services/timeline_context.py`）に 1 つ置く。入力は `(session, settings, vcenter_id, entity_moid, entity_type, from, to)`、出力は 5.1 の 3 項目と、5.3 の件数の切り方を当てた結果。
+- 手動の保存・出力（Issue #578）と、発火時の材料（Issue #577 の PR E1）の両方がこれを呼ぶ。PR G1 を PR D より先にすると、PR E1 は呼ぶだけになる（7 章の順）。
+
+## 6. テスト
+
+テストは SQLite で書く。CI の PostgreSQL のジョブ（`.github/workflows/ci.yml` の `auth-postgres`、237 行〜）は今 `tests/test_auth_postgres.py` だけを流す。PR A と PR D で、次の 4 つを新しいテストのファイル（例 `tests/test_detection_history_postgres.py`）に書き、同じジョブで流す（8.1 の (n)）。1 つ目は SQLite には無い仕組みで、残りの 3 つは SQLite のテストに加えて PostgreSQL でも流す。
+
+- 記録のジョブが advisory lock を取れないとき、その回を飛ばす（PR A）。
+- 一意の制約の衝突で、その鍵だけが戻り、ほかの鍵は書かれる（PR A。鍵ごとの `begin_nested`）。
+- 通知履歴を消したときの `alert_history_id` の SET NULL（PR D）。
+- 4.5 の数え方の問い合わせ（PR D）。
+
+PR ごとの主なテスト。
+
+- **重複しない保存（PR A）**: 同じ窓を 2 回記録しても行は 1 つで件数も同じ。窓をずらして続きの検知を記録すると、同じ行が延び、件数は増えたイベントの分だけ増える。前より早い時刻の検知で `first_utc` が下がる。幅より離れた検知は別の行になる。重ならない古い検知が、最も新しい行に吸い込まれない。1 回の中に同じ鍵の検知が 2 つあるとき（repeat の複数の一致）の扱い。`device_key` が空の行と、デバイスのある行が別に数えられる。まとまり（cluster・device）と単位が別に記録され、クラスタのまとまりが関係から作られる。`member_moids` の和集合で台数が正しく増え、見本に入らなかった既存のホストを新しいホストと数えない。500 台を超えると `member_overflow` が真になる。
+- **窓の広げ方（PR A）**: 窓より古い `occurred_at` で新しい ID のイベントを入れると、次の回に記録される。広げる下限がイベントの保持期間で止まる。`omitted` の回でもカーソルが進む。vCenter ごとに問い合わせ、1 つの vCenter の `omitted` がほかに及ばない。
+- **保持期間（PR A・D）**: `last_utc` が 90 日より前の記録が消え、新しいものは残る。0 で消えない。vCenter を消すと記録とカーソルも消える。通知履歴を消しても、材料の行と `IncidentSnapshot` の紐付けが残り、`alert_history_id` は NULL になる。インシデントに紐付いた材料は 90 日を過ぎても残る。マイグレーションの前後で、紐付けの入った DB の `incident_snapshots` の件数が変わらない。
+- **過去の回数（PR B）**: タイムラインの検知とまとまりに `history` が付き、今の検知と重なる記録と同じ回の前半は数えない。鍵を 1 本の問い合わせで引く（問い合わせの数を数える）。`history` の無い保存済みの JSON が読める。一覧の API の並び、ページ、viewer の権限。
+- **失敗しても通知が出る（PR D・E1）**: 材料の収集が例外を出しても、outbox の行が作られ、配信され、通知履歴に残る。SMTP が未設定の経路と、配信の初回の経路の両方で確かめる。軽い行の作成が失敗しても通知は出る。
+- **上限（PR D・E1）**: 同じルールと鍵の 4 回目の発火が `skipped` になる。`skipped` と、材料も結果も空の `failed` は数えない。`evidence_payload` が残る `failed`（2 段目の失敗）は数え、その後の発火が `skipped` になる。24 時間たてばまた集まる。全体の上限も同じ数え方。PR D の間、ルールの API が `capture_evidence` を 422 で断る。
+- **2 段の収集（PR E1）**: `pending` → `partial` → `complete` の移り。`capture_due_at` の前はタイムラインを集めない。503 では回数を増やさず次の回に回す。422・400 はすぐ `failed`。3 回の失敗で `failed`、集めた部分は残る。6 時間の期限で `failed`（期限切れ）。8 MiB を超えた結果は保存せず `failed`、材料は残る。`to_time` が縮まない。`view_request_payload` が対象で絞られている。2 段目が 1 回に 1 件。対象のルールでなければ行を作らない。
+- **紐付け（PR E1）**: `pending`・`partial`・材料のある `failed` の行をインシデントに紐付けられる。材料の無い `skipped` の行は `no_result`。
+- **出力（PR E2）**: 自動の行の結果を出力でき、報告書にアラートの根拠の節が出る。ZIP に `evidence.json` が入る。結果の無い自動の行は 409。
+- **8 MiB（PR G1）**: 足した節の件数の上限と `total`。大きな影響範囲で、足せない節が `omitted_sections` に入り、報告書に注記が出る。足す前の結果で通っていた要求が、今と同じく保存・出力できる（退行しない）。足す前に超える要求は、今と同じ 413。`entity` だけで絞ったときは `impact` が入らない。`view_request_payload` に 3 つを集める指定が残らない。
+- **診断の結果（PR H）**: 既定では出力が入らない（今のテストのまま）。真で、Markdown に先頭 4 KiB、ZIP に全文が入る。合計 4 MiB の上限と注記。viewer も真にできる。
+- **画面（PR C・G2・F・H）**: Vitest で、カードの 1 行（初めて・N 回・None、記録の開始日）、詳細画面の区画、通知履歴のボタンの状態ごとの出し分け、2 つの時刻、チェックの既定。E2E は通知履歴から材料を開く流れを 1 本足す。
+
+## 7. PR の分け方
+
+- 1 つの PR はコードとテストで 1,000 行ほどまで。各 PR は単独でマージでき、テストが通る。
+- 順:
+  - A → B → C（Issue #574）。
+  - G1 → G2（Issue #578 の 3 つ）。
+  - G1 → D → E1 → E2 → F（Issue #577）。
+  - H（Issue #578 の診断）は独立で、いつでも出せる。
+- ロードマップの順（Issue #574 → Issue #577 → Issue #578）と違い、G1 を D より前に置く。5.5 の共通の関数を先に作るためである。
+- マイグレーションは PR A（2 つの表）と PR D（1 つの表）にある。どちらも `op.create_table` だけで、既存の表は変えない。並行する Issue #555 も足す予定なので、**親（`down_revision`）は着手のときに、その時点の先頭に付け替える**。今の先頭は `a573a1b2c3d4`（1.10）。
+- PR D を単独でマージしても `pending` の行は作られない。ルールの API が `capture_evidence` を受け付けるのは PR E1 からである（4.6）。
+
+| PR | 内容 | 目安の行数 | マイグレーション |
+|----|------|------|------|
+| A | 検知の記録の表と、記録のジョブ（窓の広げ方を含む） | 約 1,000 | あり |
+| B | 過去の回数を返す API | 約 600 | なし |
+| C | 過去の回数の画面 | 約 600 | なし |
+| G1 | 3 つを集めるサービス・スキーマ・保存と出力 | 約 750 | なし |
+| G2 | 3 つの画面の出し分け | 約 450 | なし |
+| D | 発火時の材料の表と、軽い行の作成・上限 | 約 700 | あり |
+| E1 | 材料を集めるジョブと、紐付けの条件 | 約 900 | なし |
+| E2 | 自動の行の出力・報告書・`evidence.json` | 約 400 | なし |
+| F | 発火時の材料の画面と API の項目 | 約 800 | なし |
+| H | インシデントの出力に診断の結果を選んで入れる | 約 500 | なし |
+
+### PR A: 検知の記録の表と、記録のジョブ（約 1,000 行）
+
+- 触るファイル: `db/models.py`、`alembic/versions/`（新規。記録の表とカーソルの表）、`services/event_patterns/history.py`（新規。3.3 の規則と 3.4 の窓）、`jobs/scheduler.py`（ジョブと削除の呼び出し）、`services/ingestion.py`（`purge_old_detection_records`）、`settings.py`（間隔・窓・保持の 3 つ）、`docs/operations/`（設定の説明）、テスト、PostgreSQL のテスト、`.github/workflows/ci.yml`（PostgreSQL のジョブにファイルを足す）。
+- 窓の広げ方（3.4）は、カーソルの表（列 4 つ）と、窓の始まりを下げる 1 本の問い合わせで、テストを含め約 150 行の見込み。PR A の 1,000 行に収まるので入れる。着手して超えそうなら、窓の広げ方を PR A2 に分け、その間は 10 章のリスクに書いた取りこぼしが残る。
+- 主なテスト: 6 章の「重複しない保存」「窓の広げ方」「保持期間」の記録の分と、PostgreSQL の 2 つ。
+
+### PR B: 過去の回数を返す API（約 600 行）
+
+- 触るファイル: `services/incident_timeline_view.py`（`_detected_pattern_item` とまとまりに `history`）、`api/schemas/incident_timeline_view.py`、既存の `api/routes/event_patterns.py`（一覧の API）、`services/event_patterns/history.py`（読み取り）、テスト。
+- 主なテスト: 6 章の「過去の回数」。
+
+### PR C: 過去の回数の画面（約 600 行）
+
+- 触るファイル: `frontend/src/panels/timeline/TimelineHighlights.tsx`、`frontend/src/panels/entity/entitySections.tsx`、新しい区画 `frontend/src/panels/entity/EntityDetectionHistorySection.tsx`、API の型、Vitest。
+- 主なテスト: カードの 1 行の出し分け、区画の表とページ、明暗のテーマ。
+
+### PR G1: 3 つを集めるサービス・スキーマ・保存と出力（約 750 行）
+
+- 触るファイル: `services/timeline_context.py`（新規。5.5）、`api/schemas/incident_timeline_view.py`（応答の 3 項目）、`services/incident_timeline_view.py`（内部の引数）、`api/routes/incident_timeline.py`（手動の保存と出力で集める、5.3 の判定）、`services/incident_timeline_export.py`（報告書の節）、テスト。
+- 主なテスト: 6 章の「8 MiB」。
+
+### PR G2: 3 つの画面の出し分け（約 450 行）
+
+- 触るファイル: `TimelineSnapshotSection.tsx`・`TimelineImpactSection.tsx`・`TimelineTopVmsSection.tsx`・`AlarmClueCards.tsx` まわり（保存した値と引き直しの出し分け、「全 N 件のうち M 件」と外した節の表示）、Vitest。
+
+### PR D: 発火時の材料の表と、軽い行の作成・上限（約 700 行）
+
+- 触るファイル: `db/models.py`（新しい表）、`alembic/versions/`（新規、`create_table`）、`services/incident_timeline_snapshot.py`（材料の行・上限・`view_request_payload` の保存）、`services/alerting/notification_outbox.py`（`alert_history_id` を渡す）、ルールの `config` の検証（`capture_evidence` を 422 で断る）、`settings.py`（2 つの上限・後ろの幅・期限）、`services/ingestion.py`（`evidence_payload` の削除）、テスト、PostgreSQL のテスト。
+- 主なテスト: 6 章の「失敗しても通知が出る」（軽い行の分）「上限」「保持期間」の材料の分と、PostgreSQL の 2 つ。
+
+### PR E1: 材料を集めるジョブと、紐付けの条件（約 900 行）
+
+- 触るファイル: `services/alert_evidence.py`（新規。2 段の収集・期限・失敗の分け方）、`jobs/scheduler.py`、`services/timeline_context.py` を呼ぶ、`services/incidents.py`（`reference_snapshot` の条件）、ルールの `config` の検証（`capture_evidence` を受け付ける）、テスト。
+- 主なテスト: 6 章の「2 段の収集」「失敗しても通知が出る」（収集の分）「紐付け」。
+
+### PR E2: 自動の行の出力・報告書・`evidence.json`（約 400 行）
+
+- 触るファイル: `api/routes/incident_timeline.py`（409 の条件）、`services/incident_timeline_export.py`（アラートの根拠の節と `evidence.json`）、テスト。
+- 主なテスト: 6 章の「出力」。
+
+### PR F: 発火時の材料の画面と API の項目（約 800 行）
+
+- 触るファイル: 通知履歴の API（`evidence_snapshot_id`・`evidence_status`）、スナップショットの一覧と詳細の API（`capture_status`・`evidence`）、`frontend/src/panels/alerts/AlertHistoryPanel.tsx`、`AlertIncidentActions`（`snapshot_ids`）、`TimelineSnapshotSection.tsx`（印・「発火時の状態」・2 つの時刻）、ルールの編集の画面（チェック）、Vitest、E2E 1 本。
+- 主なテスト: 6 章の「画面」の材料の分。利用者ガイドの画面写真が変わる箇所は、この PR で撮り直す。
+
+### PR H: インシデントの出力に診断の結果を選んで入れる（約 500 行）
+
+- 触るファイル: `services/incident_export.py`、`api/routes/incidents.py`（引数）、インシデントの詳細画面の出力の操作、`docs/plans/2026-11-25-diagnostics.md`（10 章に決定の変更を追記）、テスト。
+- 主なテスト: 6 章の「診断の結果」。
+
+## 8. 決まったこと・残っていること
+
+### 8.1 決まったこと（2026-12-10）
+
+利用者が決めたこと。
+
+| # | 論点 | 決定 |
+|---|------|------|
+| (a) | Issue #574 の記録の保持期間 | 90 日（`detection_record_retention_days`、0 で消さない） |
+| (b) | Issue #577 の対象のアラート | ルールごとのチェックで選ぶ。新しいルールも既存のルールも既定はオフ。Issue #577 の本文の「重大度の高いアラート」からの読み替え |
+| (d) | 前後の時間の幅 | 前は今の `alert_snapshot_lookback_hours`（2 時間）のまま。後ろは 30 分（設定 `alert_evidence_after_minutes`） |
+| (e) | 診断の結果を資料に含める既定 | 既定は含めない。選んだときだけ含める |
+
+依頼者が設計として決めたこと。
+
+| # | 論点 | 決定 |
+|---|------|------|
+| 材料の置き場所 | 既存の表に列を足すか、新しい表か | 新しい表 `alert_evidence_captures`（4.1・4.3） |
+| 紐付けの条件 | 結果の無い自動の行を紐付けられるか | 結果か材料のどちらかがあれば紐付けられる。`pending`・`partial` も受け付ける（4.8、PR E1） |
+| 材料の期限 | 集め終える期限と、遅れて集めた状態の扱い | 発火から 6 時間で `failed`（期限切れ）。期限の前なら遅れても集め、発火の時刻と集めた時刻を両方出す（4.3・4.8） |
+| (f) | 繰り返しの発火の上限 | ルールと鍵ごとに 24 時間で 3 件、全体で 24 時間 50 件。数えないのは `skipped` と、材料も結果も空の `failed` だけ（4.5） |
+| (g) | 通知の本文に過去の回数を書くか | 書かない |
+| (h) | 評価が記録の表を読むか | 読まない（独立に動かす）。読むと通知が最大 5 分遅れる |
+| (i) | 記録のジョブの間隔と窓 | 300 秒・2 時間。窓は 3.4 の方法で広げる |
+| (j) | 名前の写しを持つか | moid で数え、写しも持つ |
+| (k) | 診断の結果を入れる出力 | インシデントの出力。Issue #578 の本文の「調査資料」（タイムラインの出力）からの読み替え |
+| (l) | 診断の出力を選べるロール | インシデントの出力の今の権限と同じ（viewer 以上）。viewer は今も診断の結果の API で出力を読める（1.7）。新しい権限の分岐は作らない。チェックは既定オフ |
+| (m) | 結果に 3 つを集める時点 | サーバーの保存と出力のときだけ（5.1） |
+| (n) | PostgreSQL でしか確かめられないテスト | CI の `auth-postgres` のジョブに新しいテストのファイルを足す（6 章） |
+| (o) | `samples` に本文を入れるか | 入れない。ID・時刻・種別・対象の moid と名前の写しだけ。イベントが消えた後も「何がいつ起きたか」は残り、自由な本文は 7 日を超えて残さない |
+| 窓の広げ方 | 遅れて届いたイベントを拾うか | 拾う。PR A に入れる（3.4・7 章） |
+
+### 8.2 残っていること
+
+| # | 論点 | 選択肢 | 推す案と理由 | 選ぶと何が変わるか |
+|---|------|------|------|------|
+| (c) | Issue #577 の材料の保持期間 | ① 今のスナップショットと同じ 90 日（紐付いたものは残す）② 材料だけ別の設定（例 30 日）にする | ①。新しい設定を増やさず、インシデントに紐付けたものは今と同じく残る。本書は ① で書いた | ② は材料の表の行だけを消す削除の関数と設定を足す（4.7） |
+
+## 9. 範囲外
+
+- 検知の記録の全体の一覧の画面（パターンごとの回数の集計、グラフ）。対象の詳細画面の区画とタイムラインのカードだけにする。
+- 記録や材料を、チャット（LLM）やダイジェストに渡すこと。Issue #555 の計画で扱う。
+- インシデントの自動作成と下書き（4.10）。
+- 過去にさかのぼった記録（機能を入れる前のイベントからの記録）。窓の広げ方は、カーソルを置いた後に入ったイベントだけを拾う。
+- 実行中のタスクを、手動の保存とタイムラインの出力に入れること。発火時の材料だけに入れる。
+- 原因 VM の、VM の指標の時系列を保存すること。上位 5 台の最大値だけを入れる。
+- 影響範囲の LUN のグループを資料に入れること（今の方針のまま、本体からは読まない）。
+- 元のイベント・メトリクス・ログの保持期間の既定を変えること（Issue #579 で登録しなかったもの）。
+- 複数のプロセスで動かすこと（4.3・4.5）。
+
+## 10. リスク
+
+- **記録の取りこぼし**: 窓の外に始まった続きの repeat は、読む範囲の中で閾値に届かないと延びない（3.3）。窓を長くすると問い合わせが重くなる。窓の広げ方を PR A2 に分けた場合は、その間、接続が切れた後に遅れて入ったイベントが記録されない。
+- **10,000 行の上限**: イベントの多い vCenter では、パターンが `omitted` になり、その回は記録されない。窓を広げた回ほど起きやすい。警告のログで気づけるようにする。
+- **件数の目安**: ID の割り当てと確定の順がずれると、件数を取りこぼしうる（3.3）。
+- **容量**: 材料は 1 件で最大約 9 MiB。上限（4.5）と既定オフ（4.6）で抑えるが、対象のルールを増やすと増える。運用の文書に見積もりを書く。
+- **集計の枠の取り合い**: 材料のジョブが枠を 1 つ使う間、利用者のタイムラインが 503 になる場面が増えうる。2 段目を 1 回 1 件で抑える。
+- **発火時の状態のずれ**: 発火がまとまると、1 段目が発火から数分遅れる（4.4）。時刻を並べて出すことで、利用者が判断できるようにする。
+
+## 11. 確かめたこと・確かめていないこと
+
+確かめたこと（2026-12-10、origin/main 5106c544 のコード）。
+
+- 1 章の各項目。主なもの:
+  - 自動の行が出力で 409 になる条件（1.4）。
+  - 結果の無い行の紐付けが `no_result` になること（1.4）。
+  - 手動の保存がサーバーで集計し直すこと（1.4）。
+  - インシデントの出力にバイト数の上限が無く、viewer 以上で使えること（1.7）。
+  - viewer が診断の出力を API で読めること（1.7）。
+  - 10,000 行の上限を全 vCenter で数えること（1.1）。
+  - まとまりの前に関係を読むこと（1.1）。
+  - `events` に取り込んだ時刻の列が無いこと（1.1）。
+  - 本文の組み立てに失敗するとスナップショットを作らないこと（1.3）。
+  - `within_minutes` の最大が 60 分であること（3.3）。
+  - CI の PostgreSQL のジョブが流すテスト（6 章）。
+- 3 件の Issue にコメントが無いこと。
+- レビュー（2026-12-10）の指摘のうち、本書のコードの事実に関わるものは、上のとおりコードで確かめた。
+
+確かめていないこと。
+
+- alembic の `batch_alter_table` が SQLite で表を作り直す動きと、そのときの CASCADE（4.1）。本書は新しい表を `create_table` で作るので、この動きに頼らない。
+- 見積もりの数字（3.2・3.7・4.2 の行の大きさ、タイムラインの結果の大きさ、PR A の窓の広げ方の行数）は、実際のデータで測っていない。PR A と PR E1 で、テストのデータから測って本書を直す。
+- 記録のジョブと材料のジョブを足したときの、実際の DB の負荷（PostgreSQL・SQLite とも）。
+- 同じ vCenter のイベントを 2 つの書き手が並んで書く経路があるか（3.3 の件数の目安）。
+- 実機の vCenter での動き。本書の作成ではつないでいない。
