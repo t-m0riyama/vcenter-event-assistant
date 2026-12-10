@@ -4,8 +4,8 @@ import binascii
 import re
 import uuid
 from datetime import datetime
-from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from typing import Annotated, Literal
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from vcenter_event_assistant.api.schemas.base import UtcDateTime
 from vcenter_event_assistant.api.schemas.incident_timeline_view import (
     IncidentTimelineSavedViewRequest,
@@ -21,6 +21,9 @@ from vcenter_event_assistant.services.chat.chat_incident_timeline import (
 MAX_CHAT_ATTACHMENTS = 20
 MAX_ATTACHMENT_TEXT_CHARS = 200_000
 MAX_ATTACHMENT_IMAGE_BYTES = 10 * 1024 * 1024
+# 匿名化に登録する対象の名前の上限。長さは DB の entity_name 列（String(1024)）に合わせる。
+MAX_ANONYMIZE_ENTITY_NAMES = 20
+MAX_ANONYMIZE_ENTITY_NAME_CHARS = 1024
 
 ALLOWED_ATTACHMENT_IMAGE_MEDIA_TYPES: frozenset[str] = frozenset(
     {"image/png", "image/jpeg"},
@@ -130,6 +133,19 @@ class ChatRequest(BaseModel):
         ),
     )
     vcenter_id: uuid.UUID | None = None
+    anonymize_entity_names: list[
+        Annotated[
+            str,
+            StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_ANONYMIZE_ENTITY_NAME_CHARS),
+        ]
+    ] = Field(
+        default_factory=list,
+        max_length=MAX_ANONYMIZE_ENTITY_NAMES,
+        description=(
+            "匿名化が有効なとき、会話の本文で対象としてトークンにする名前（「この出来事を説明させる」の"
+            "下書きの対象など、期間の集計に出ないことがある名前）。本文に無い名前は何も変えない"
+        ),
+    )
     top_notable_min_score: int = Field(default=1, ge=0, le=100)
     include_period_metrics_cpu: bool = Field(
         default=False,

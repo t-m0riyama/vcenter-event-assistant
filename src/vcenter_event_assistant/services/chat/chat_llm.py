@@ -132,6 +132,7 @@ def build_chat_preview(
     event_time_buckets: EventTimeBucketsPayload | None = None,
     incident_timeline: IncidentTimelinePayload | None = None,
     extra_vcenter_strings: Sequence[str] | None = None,
+    extra_entity_strings: Sequence[str] | None = None,
     settings: Settings | None = None,
     attachments: Sequence[ChatAttachment] | None = None,
 ) -> tuple[str, list[ChatMessage], ChatLlmContextMeta | None]:
@@ -155,6 +156,7 @@ def build_chat_preview(
         settings=s,
         attachments=attachments,
         supports_images=chat_provider_supports_images(s),
+        extra_entity_strings=extra_entity_strings,
     )
     block = ctx.block
     if ctx.attachment_block:
@@ -171,6 +173,7 @@ async def run_period_chat(
     incident_timeline: IncidentTimelinePayload | None = None,
     runnable_config: RunnableConfig | None = None,
     extra_vcenter_strings: Sequence[str] | None = None,
+    extra_entity_strings: Sequence[str] | None = None,
     settings: Settings | None = None,
     enable_web_search: bool = False,
     web_search_scope: WebSearchScope = DEFAULT_WEB_SEARCH_SCOPE,
@@ -187,6 +190,8 @@ async def run_period_chat(
 
     ``extra_vcenter_strings`` に DB 登録済み vCenter の表示名・接続 host 等を渡すと、
     匿名化有効時に会話本文からもトークン化する（API ルートでは全件読込を渡す）。
+    ``extra_entity_strings`` は集計に出ないことがある対象の名前（説明させる下書きの対象）で、
+    匿名化有効時に対象としてトークン化する。
 
     ``attachments`` はこの送信ターン限りの添付。テキストは匿名化のうえ専用ブロックとして、
     画像は最後の user メッセージのマルチモーダル content として渡す（保存はしない）。
@@ -210,6 +215,7 @@ async def run_period_chat(
         settings=s,
         attachments=attachments,
         supports_images=chat_provider_supports_images(s),
+        extra_entity_strings=extra_entity_strings,
     )
     block = ctx.block
     trimmed = ctx.trimmed
