@@ -370,6 +370,7 @@ def prepare_chat_payload(
     *,
     settings: Settings | None = None,
     attachments: Sequence[ChatAttachment] | None = None,
+    extra_entity_strings: Sequence[str] | None = None,
 ) -> tuple[dict[str, Any], list[ChatMessage], str | None, dict[str, str]]:
     """digest_context から high_cpu/mem を除外 → payload 構築 → 匿名化。
 
@@ -397,6 +398,7 @@ def prepare_chat_payload(
             payload,
             [m.content for m in trimmed_msgs],
             extra_vcenter_strings=extra_vcenter_strings,
+            extra_entity_strings=extra_entity_strings,
             attachment_texts=attachment_bodies,
             attachment_filenames=[a.filename for a in attachment_list],
             incident_timeline=incident_timeline,
@@ -449,6 +451,7 @@ def build_chat_llm_context(
     settings: Settings | None = None,
     attachments: Sequence[ChatAttachment] | None = None,
     supports_images: bool = True,
+    extra_entity_strings: Sequence[str] | None = None,
 ) -> ChatLlmContext:
     """LLM 呼び出し前のコンテキストブロック・会話・添付・メタデータを構築する。
 
@@ -465,6 +468,7 @@ def build_chat_llm_context(
         extra_vcenter_strings,
         settings=settings,
         attachments=attachment_list,
+        extra_entity_strings=extra_entity_strings,
     )
 
     dropped_reason: str | None = None

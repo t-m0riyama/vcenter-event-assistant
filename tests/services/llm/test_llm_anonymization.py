@@ -266,6 +266,47 @@ def test_anonymize_chat_for_llm_extra_vcenter_strings_in_messages() -> None:
     assert deanonymize_text(out_contents[0], rev) == contents[0]
 
 
+def test_anonymize_chat_for_llm_extra_entity_strings_tokenize_names_absent_from_payload() -> None:
+    """集計に出ない対象の名前（説明させる下書きの対象。Issue #557）も、対象のトークンにする。"""
+    from vcenter_event_assistant.services.llm.llm_anonymization import anonymize_chat_for_llm
+
+    payload = {"digest_context": {"total_events": 0}}
+    contents = ["- 対象: esxi-07.lab.local\nesxi-07 の状態は？"]
+    _pl, out_contents, _att, _filenames, rev = anonymize_chat_for_llm(
+        payload,
+        contents,
+        extra_entity_strings=["esxi-07.lab.local"],
+    )
+    assert "esxi-07" not in out_contents[0]
+    assert re.search(r"__LM_ENTITY_\d{3}__", out_contents[0]) is not None
+    # FQDN の短い名前も同じトークンにする（集計に出た名前と同じ扱い）
+    assert deanonymize_text(out_contents[0], rev) == "- 対象: esxi-07.lab.local\nesxi-07.lab.local の状態は？"
+
+
+def test_anonymize_chat_for_llm_extra_entity_strings_shares_token_with_payload() -> None:
+    """集計にも出ている名前は、集計と同じトークンにする。"""
+    from vcenter_event_assistant.services.llm.llm_anonymization import anonymize_chat_for_llm
+
+    payload = {"digest_context": {"top_notable_event_groups": [{"entity_name": "vm-a"}]}}
+    out_payload, out_contents, _att, _filenames, _rev = anonymize_chat_for_llm(
+        payload, ["vm-a は？"], extra_entity_strings=["vm-a"]
+    )
+    token = out_payload["digest_context"]["top_notable_event_groups"][0]["entity_name"]
+    assert out_contents[0] == f"{token} は？"
+
+
+def test_anonymize_chat_for_llm_extra_entity_strings_absent_from_text_change_nothing() -> None:
+    """利用者が下書きから名前を消しても、登録だけでは文は変わらない。"""
+    from vcenter_event_assistant.services.llm.llm_anonymization import anonymize_chat_for_llm
+
+    contents = ["最近の重要なエラーは？"]
+    out_payload, out_contents, _att, _filenames, _rev = anonymize_chat_for_llm(
+        {"digest_context": {"total_events": 0}}, contents, extra_entity_strings=["vm-secret-01"]
+    )
+    assert out_contents == contents
+    assert out_payload == {"digest_context": {"total_events": 0}}
+
+
 def test_anonymize_chat_for_llm_tokenizes_short_hostname_when_entity_name_is_fqdn() -> None:
     """period_metrics の entity_name が FQDN のとき、第1ラベル（短縮名）も会話からトークン化する。"""
     from vcenter_event_assistant.services.llm.llm_anonymization import anonymize_chat_for_llm
