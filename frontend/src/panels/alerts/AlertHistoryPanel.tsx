@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { beginNewAlertsView } from '../../alerts/newAlertCount'
+import { beginNewAlertsView, NEW_ALERTS_KNOWN_EVENT } from '../../alerts/newAlertCount'
 import { apiGet, apiPost, apiDelete } from '../../api'
 import { useTimeZone } from '../../datetime/useTimeZone'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
@@ -154,6 +154,16 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
     if (active && !wasActiveRef.current) void load({ background: true })
     wasActiveRef.current = active
   }, [active, load])
+
+  // 開いたまま読み込み直したタブでは、件数の基準が分かる前に一覧を読み終えて見たことにできない。
+  // 最初の応答で基準が分かったら、表示中なら表示を残したまま取り直す
+  useEffect(() => {
+    const onKnown = () => {
+      if (activeRef.current) void load({ background: true, force: true })
+    }
+    window.addEventListener(NEW_ALERTS_KNOWN_EVENT, onKnown)
+    return () => window.removeEventListener(NEW_ALERTS_KNOWN_EVENT, onKnown)
+  }, [load])
 
   /**
    * 解消・削除・「再読み込み」の後の取り直し。表示を残したまま、進行中の取得には合流せずに取り直す

@@ -104,16 +104,33 @@ class NewRedAlarmRow(BaseModel):
         return _normalize_to_utc(v)
 
 
+class NewRedAlarmMark(BaseModel):
+    """新しい重大アラームの区間の id と、初めて見た時刻。"""
+
+    id: uuid.UUID
+    first_seen_at: datetime
+
+    @field_validator("first_seen_at", mode="before")
+    @classmethod
+    def seen_to_utc(cls, v: object) -> datetime:
+        return _normalize_to_utc(v)
+
+
 class NewRedAlarms(BaseModel):
     total: int
     items: list[NewRedAlarmRow]
+    marks: list[NewRedAlarmMark] = Field(
+        default_factory=list,
+        description="当てはまる区間の id と初めて見た時刻を、新しい順に 500 件まで（items より多い）。"
+        "画面が遡った幅の中で見た区間を id で除くのに使う",
+    )
 
 
 class DashboardAttention(BaseModel):
     """タブのアテンションドット用の軽量サマリ（カウントのみ）。
 
     新しいアラートの知らせ（Issue #556）のため、最新の発火の id と最新のアラームの時刻も返す。
-    基準（``fired_after_id``・``red_alarms_after``）を渡したときだけ、それより後の行を返す。
+    基準（``fired_after_id``〔と任意の ``fired_after_at``〕・``red_alarms_after``）を渡したときだけ、それより後の行を返す。
     """
 
     notable_events_last_24h: int = Field(
@@ -126,10 +143,15 @@ class DashboardAttention(BaseModel):
     latest_alarm_seen_at: datetime | None = Field(
         default=None, description="アラームの区間を初めて見た時刻の最大（アプリの時計。区間が無ければ null）"
     )
+    latest_fired_occurred_at: datetime | None = Field(
+        default=None,
+        description="通知履歴の発火の行の発火の時刻の最大（アプリの時計。行が無ければ null）。"
+        "``fired_after_at`` に渡すと、消した行の id が使い回されたときも新しい発火を数える",
+    )
     new_fired: NewFiredAlerts | None = None
     new_red_alarms: NewRedAlarms | None = None
 
-    @field_validator("latest_alarm_seen_at", mode="before")
+    @field_validator("latest_alarm_seen_at", "latest_fired_occurred_at", mode="before")
     @classmethod
     def latest_alarm_seen_at_to_utc(cls, v: object) -> datetime | None:
         return None if v is None else _normalize_to_utc(v)
