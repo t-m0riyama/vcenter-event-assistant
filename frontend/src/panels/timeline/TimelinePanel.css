@@ -1024,9 +1024,11 @@
     min-height: 40px;
   }
 
-  /* PDL の照会の折りたたみは押せる部品として 44px にする（カードの中の見出しの 40px より優先）。 */
+  /* 新しい折りたたみ（PDL の照会、パスと LUN の変化）は、押せる高さを 44px にする（カードの中の見出しの 40px より優先）。 */
   .timeline-panel .timeline-highlights__card .timeline-device-lookup > summary,
-  .timeline-panel .timeline-highlights__card .timeline-device-lookup__more > summary {
+  .timeline-panel .timeline-highlights__card .timeline-device-lookup__more > summary,
+  .timeline-panel .timeline-impact .timeline-path-changes > summary,
+  .timeline-panel .timeline-impact .timeline-path-changes__more > summary {
     min-height: 44px;
   }
 
@@ -2607,6 +2609,33 @@
 
 .timeline-impact__changes {
   margin-top: var(--spacing-3);
+}
+
+/* パスと LUN の変化（Issue #562 の PR F2）。 */
+.timeline-path-changes__heading {
+  margin: var(--spacing-2) 0 0;
+  font-size: var(--font-size-footnote);
+  font-weight: var(--font-weight-semibold);
+}
+
+/* 見出しに添える注記（今の値であること）。見出しより控えめにする。 */
+.timeline-path-changes__note {
+  font-weight: var(--font-weight-regular);
+  color: var(--color-text-secondary);
+}
+
+.timeline-path-changes li {
+  font-size: var(--font-size-footnote);
+}
+
+.timeline-impact .timeline-path-changes__more > summary {
+  cursor: pointer;
+  font-size: var(--font-size-footnote);
+  font-weight: var(--font-weight-regular);
+}
+
+.timeline-path-changes__more {
+  margin-top: var(--spacing-1);
 }
 
 .timeline-impact__content > :last-child {

@@ -470,6 +470,76 @@ class StorageMountsResponse(EntityStateRecording):
     changes_total: int
 
 
+class StoragePathLun(BaseModel):
+    """ホストの LUN の今の値（``storage.lun`` の 1 行）と、そのパスの状態ごとの本数（Issue #562 の PR F2）。"""
+
+    device_id: str
+    # ホストで修飾した要素（naa.・eui. でないか、ホストがローカルと報告したデバイス）。
+    host_scoped: bool
+    operational: list[str] | None
+    policy: str | None
+    path_count: int | None
+    # このホストのパスの行を、値の lun で LUN に当てて状態ごとに数えたもの。
+    path_states: dict[str, int]
+    verified_at: datetime
+
+
+class StoragePathChangeItem(BaseModel):
+    """パスか LUN の変化 1 件。値は状態の項目だけに絞る（パスの名前・接続先は入れない）。"""
+
+    id: int
+    # ``storage.path`` の変化は path、``storage.lun`` の変化は lun。
+    key: Literal["path", "lun"]
+    kind: Literal["change", "reboot", "removed", "summary"]
+    # vmhbaN:CN:TN:LN の形（path_name_shape が runtime）の名前だけ。ほかの形（IQN・WWN を含みうる）は None。
+    path_name: str | None
+    # パスのアダプター（vmhbaN の形だけ）。
+    adapter: str | None
+    device_id: str | None
+    host_scoped: bool
+    # パスは {"state"}、LUN は {"operational", "policy", "path_count"}、要約は {"removed"}。切り詰めた値は None。
+    old_value: JsonValue
+    new_value: JsonValue
+    truncated: bool
+    changed_after: datetime
+    observed_at: datetime
+
+
+StoragePathFullStatus = Literal["ok", "delayed", "skipped", "not_read"]
+
+
+class StoragePathsResponse(EntityStateRecording):
+    """ホストのパスと LUN（今の値と期間中の変化）。収集の状態は LUN とパスのジョブの記録（paths_*）。"""
+
+    target: InventoryTarget
+    recorded_since: datetime | None
+    full_interval_seconds: int
+    # このホストの LUN とパスの一覧（full）を最後に読み始めた時刻（paths_full_read_at）。
+    full_read_at: datetime | None
+    # ok / delayed（full の間隔とジョブの間隔の和より古い）/ skipped（行があるのに full の時刻が無い。
+    # 接続中でメンテナンスモードでないと確かめられなかったホスト）/ not_read（行も full の時刻も無い）。
+    full_status: StoragePathFullStatus
+    # パスの状態を最後に確かめた時刻（パスの行の verified_at の最新。light はパスの状態だけを確かめる）。
+    paths_verified_at: datetime | None
+    # デバイス ID の順に最大 200 件。
+    luns: list[StoragePathLun]
+    luns_total: int
+    paths_total: int
+    # 今の行のうち、名前の形が runtime でないパスの本数（名前は返さない）。
+    hidden_path_names: int
+    # 新しい順（observed_at の降順、同じ時刻は id の降順）に最大 200 件。
+    changes: list[StoragePathChangeItem]
+    changes_total: int
+    # changes のうち、名前を返さなかったパスの変化の数。
+    hidden_change_names: int
+    # 今の LUN の行のうち、デバイス ID の形でないため返さなかった数（luns_total には入れない）。
+    hidden_luns: int
+    # changes のうち、デバイス ID の形でないため device_id を返さなかった変化の数。
+    hidden_change_devices: int
+    # 一度に消えた要素がこの数を超えると、要約の 1 行（kind が summary）にまとめる。
+    summary_over: int
+
+
 # 証明書とライセンスの期限（Issue #565 の 2 つ目。計画書 3.9）。
 ExpirationKind = Literal["host_certificate", "license", "vcenter_certificate"]
 ExpirationState = Literal["expiring", "expired"]

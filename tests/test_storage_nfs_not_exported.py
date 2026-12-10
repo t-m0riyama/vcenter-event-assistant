@@ -37,6 +37,7 @@ PATTERN = re.compile(
 # 状態の表・対応の表・storage.nfs を名前で参照してよいモジュール。
 ALLOWED = {
     "api.routes.inventory",
+    "api.schemas.inventory",
     "collectors.storage_mapping",
     "collectors.storage_path_values",
     "db.models",
@@ -90,6 +91,8 @@ READERS = {
 }
 # 型・規則・模擬のデータを定義するだけのモジュール（名前の照合から外す。import はたどる）。
 DEFINITIONS = {
+    # 応答の型だけ（パスと LUN の応答の説明にキーの名前を書く）。
+    "api.schemas.inventory",
     "collectors.entity_state",
     "collectors.storage_mapping",
     "collectors.storage_path_values",
