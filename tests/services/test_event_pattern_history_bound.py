@@ -16,6 +16,7 @@ from datetime import datetime
 
 import pytest
 from sqlalchemy import select
+from vcenter_event_assistant_plugin_api.validation import PLUGIN_ID_PATTERN
 
 from tests.services.test_event_pattern_history import FLAPPING, _at, _flap, _record, _vc
 from vcenter_event_assistant.auth.timeutil import as_utc
@@ -23,6 +24,7 @@ from vcenter_event_assistant.db.models import EventPatternDetectionRecord
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.event_patterns import history, query
 from vcenter_event_assistant.services.event_patterns.query import query_event_patterns
+from vcenter_event_assistant.services.event_patterns.record_bound import EVENT_PURGE_KIND, events_kept_from
 from vcenter_event_assistant.services.ingestion import purge_old_detection_records, purge_old_events
 from vcenter_event_assistant.settings import get_settings
 
@@ -218,3 +220,40 @@ _TABLE: dict[str, list[tuple]] = {
 async def test_no_unrecorded_detection_after_the_claimed_start(name, monkeypatch):
     world = await _play(_TABLE[name], monkeypatch)
     assert world.checked > 0
+
+
+async def _kept_from(vid, now_minute: float, **overrides) -> datetime:
+    settings = get_settings().model_copy(update=overrides)
+    async with session_scope() as session:
+        return await events_kept_from(session, vid, settings=settings, now=_at(now_minute))
+
+
+async def _purge_events(now_minute: float, days: int) -> None:
+    settings = get_settings().model_copy(update={"event_retention_days": days})
+    async with session_scope() as session:
+        await purge_old_events(session, settings=settings, now=_at(now_minute))
+
+
+@pytest.mark.asyncio
+async def test_event_purge_remembers_its_cutoff_for_every_vcenter_and_never_moves_it_back():
+    """保持期間を後から延ばしても、消した期間はイベントの残っている始まりに含めない。"""
+    first, second = await _vc("a"), await _vc("b")
+    await _purge_events(10 * DAY, 1)
+    assert await _kept_from(first, 10 * DAY, event_retention_days=30) == _at(9 * DAY)
+    assert await _kept_from(second, 10 * DAY, event_retention_days=30) == _at(9 * DAY)
+    # 延ばした後の削除の締め切りは前に戻るが、残す値は変えない。
+    await _purge_events(11 * DAY, 30)
+    assert await _kept_from(first, 11 * DAY, event_retention_days=30) == _at(9 * DAY)
+    # 設定の保持期間の始まりのほうが遅ければ、そちら。
+    assert await _kept_from(first, 11 * DAY, event_retention_days=1) == _at(10 * DAY)
+    # 後から足した vCenter には、次の削除から残す（それまでにその vCenter のイベントは消えていない）。
+    third = await _vc("c")
+    assert await _kept_from(third, 11 * DAY, event_retention_days=30) == _at(-19 * DAY)
+    await _purge_events(12 * DAY, 1)
+    assert await _kept_from(third, 12 * DAY, event_retention_days=30) == _at(11 * DAY)
+
+
+def test_the_purge_state_kind_cannot_be_a_plugin_id():
+    """``ingestion_state`` の種類はプラグインの ID と同じ列。プラグインの ID に使えない名前にする。"""
+    assert PLUGIN_ID_PATTERN.fullmatch(EVENT_PURGE_KIND) is None
+    assert len(EVENT_PURGE_KIND) <= 64
