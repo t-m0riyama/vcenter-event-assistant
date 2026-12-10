@@ -106,7 +106,13 @@ for (const theme of ['light', 'dark'] as const) {
       })
       const heightAfter = (await after.single.boundingBox())!.height
       const groupAfter = (await after.group.boundingBox())!.height
-      results.push({ theme, width, heightBefore, heightAfter, groupBefore, groupAfter, ...metrics })
+      // 操作の行（ここを起点にする など）の高さ。入口のリンクを足しても 1366・1280 で折り返さないこと（PR C2）
+      const actionsRows = await after.single.locator('.timeline-highlights__actions').evaluate((el) => {
+        const tops = new Set(Array.from(el.children).map((c) => Math.round(c.getBoundingClientRect().top)))
+        return tops.size
+      })
+      results.push({ theme, width, heightBefore, heightAfter, groupBefore, groupAfter, actionsRows, ...metrics })
+      if (width >= 1280) expect(actionsRows).toBe(1)
       expect(metrics.overflow).toBe(false)
       expect(metrics.scrollX).toBe(false)
       expect(metrics.contrast).toBeGreaterThanOrEqual(4.5)

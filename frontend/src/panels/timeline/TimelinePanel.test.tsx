@@ -5793,6 +5793,12 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         const detail = `記録の始まり ${formatIsoInTimeZone(SINCE, 'UTC', { omitSeconds: true })}。`
         expect(line.getAttribute('title')).toContain(detail)
         expect(patterns.getAllByText((content) => content.includes(detail)).length).toBeGreaterThan(1)
+        // 単独の検知とメンバーのカードから、そのパターンで絞った対象の詳細の一覧を開ける（Issue #574 の PR C2）。
+        const singleCard = line.closest('li')!
+        expect(within(singleCard).getByRole('link', { name: '過去の検知を見る' })).toHaveAttribute(
+          'href', `#/entity/${VC}/${DETECTED_PATTERN.entity_moid}?pattern=${DETECTED_PATTERN.pattern_id}`,
+        )
+        expect(card.getAllByRole('link', { name: '過去の検知を見る' })).toHaveLength(3)
         // 目安であることと、原因が同じとは限らないことは「説明」の中に書く。
         expect(patterns.getAllByText(/原因が同じとは限りません/).length).toBeGreaterThan(0)
         expect(patterns.queryByText(/0 回/)).not.toBeInTheDocument()
@@ -5814,7 +5820,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         await answer(0, grouped([group(), { kind: 'detection', detection: DETECTED_PATTERN }], 2))
         const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
         expect(patterns.getByText('デバイス naa.600a のホスト 3 台')).toBeVisible()
-        expect(patterns.queryByText(/過去の検知/)).not.toBeInTheDocument()
+        expect(patterns.queryByText(/^過去の検知:/)).not.toBeInTheDocument()
       })
     })
   })

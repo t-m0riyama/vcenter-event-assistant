@@ -11,6 +11,7 @@ import { TimelineDeviceLookup } from './TimelineDeviceLookup'
 import { TimelineCardIncidentButton, TimelineGroupIncidentButton } from './TimelineIncidentButtons'
 import { SeverityBadge } from '../../components/badges'
 import { correlationHash } from '../../routing/correlationRange'
+import { entityDetailHash } from '../../routing/entityHash'
 import { buildTimelineHash, DEFAULT_TIMELINE_CONDITIONS, type TimelineConditions } from '../../routing/timelineHash'
 import { logSeverityForRank } from '../logs/logSeverity'
 import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
@@ -230,6 +231,10 @@ function DetectedPatternItem({ pattern, history = pattern.history, saved, timeZo
   ].filter(Boolean).join('・') : undefined
   const link = clueActions.find(pattern)
   const historyLine = detectionHistoryLine(history, { timeZone, saved })
+  // 対象の詳細の「過去の障害パターンの検知」を、このパターンで絞って開く（Issue #574 の PR C2）
+  const historyHref = pattern.vcenter_id && pattern.entity_moid
+    ? entityDetailHash({ vcenterId: pattern.vcenter_id, moid: pattern.entity_moid, pattern: pattern.pattern_id })
+    : null
 
   return (
     <li {...clueFocusProps(link)}>
@@ -249,6 +254,8 @@ function DetectedPatternItem({ pattern, history = pattern.history, saved, timeZo
         <summary aria-describedby={descriptionIds}>説明</summary>
         <p className="timeline-highlights__meta">{pattern.description}</p>
         {historyLine && <p className="timeline-highlights__meta">{`${historyLine.detail}${DETECTION_HISTORY_NOTE}`}</p>}
+        {/* 操作の行に置くと 1366px でも折り返してカードが 1 行分高くなるため、「説明」の中に置く */}
+        {historyHref && <p className="timeline-highlights__meta"><a href={historyHref}>過去の検知を見る</a></p>}
       </details>
       {pattern.subject === 'device' && pattern.device_id && (
         <TimelineDeviceLookup
