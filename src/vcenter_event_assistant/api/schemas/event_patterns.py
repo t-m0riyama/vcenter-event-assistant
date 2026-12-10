@@ -50,10 +50,15 @@ class DetectionRecordRead(BaseModel):
 
 class DetectionHistoryPage(BaseModel):
     status: Literal["recorded", "not_recorded"] = Field(
-        description="not_recorded は、記録のジョブを止めているか、この vCenter の記録がまだ無い",
+        description="not_recorded は、記録のジョブを止めている・この vCenter の記録がまだ無い・ジョブが動いていない",
+    )
+    reason: Literal["disabled", "no_cursor", "stale"] | None = Field(
+        default=None, description="not_recorded の理由（タイムラインの history の reason と同じ）。recorded なら None",
     )
     recorded_since: datetime | None = Field(
-        default=None, description="記録の始まり（最初の回の時刻から窓を引いた時刻と、保持期間の始まりの遅いほう）",
+        default=None,
+        description="回数を数えられる範囲の始まり（記録の始まりの回の時刻から窓を引いた時刻と、保持期間の始まりの遅いほう）。"
+        "これより前の行も返すが、間に読めなかった範囲がありうる",
     )
     window_days: int | None = Field(default=None, description="記録の保持期間（日）。0（消さない）なら None")
     items: list[DetectionRecordRead]

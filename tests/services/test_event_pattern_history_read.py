@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 from sqlalchemy import event
 
@@ -19,9 +21,10 @@ from tests.services.test_event_pattern_history import (
     _seed,
     _vc,
 )
-from vcenter_event_assistant.db.models import EventPatternDetectionRecord
+from vcenter_event_assistant.auth.timeutil import as_utc
+from vcenter_event_assistant.db.models import EventPatternDetectionRecord, EventPatternRecordCursor
 from vcenter_event_assistant.db.session import get_engine, session_scope
-from vcenter_event_assistant.services.event_patterns import history
+from vcenter_event_assistant.services.event_patterns import history, query
 from vcenter_event_assistant.services.event_patterns.group_relations import read_group_relations_safely
 from vcenter_event_assistant.services.event_patterns.grouping import DetectionGroup, group_detections
 from vcenter_event_assistant.services.event_patterns.query import query_event_patterns
@@ -31,10 +34,16 @@ _NOW = _at(1000)
 _PDL_MESSAGE = "Device naa.A has been removed or is permanently inaccessible"
 
 
-async def _current(vid, from_minute: float, to_minute: float, now=_NOW, **overrides):
-    """タイムラインと同じ作り方で検知とまとまりを作り、過去の回数を引く。"""
+async def _current(vid, from_minute: float, to_minute: float, now=None, **overrides):
+    """タイムラインと同じ作り方で検知とまとまりを作り、過去の回数を引く。
+
+    ``now`` を渡さなければ、記録の最後の回の 1 分後（ジョブが動いている）に読む。記録が無ければ ``_NOW``。
+    """
     settings = get_settings().model_copy(update=overrides)
     async with session_scope() as session:
+        if now is None:
+            cursor = await session.get(EventPatternRecordCursor, vid)
+            now = _NOW if cursor is None else as_utc(cursor.updated_at) + timedelta(minutes=1)
         detections, _ = await query_event_patterns(
             session, _at(from_minute), _at(to_minute), vcenter_id=vid, entity_moid=None,
         )
@@ -133,7 +142,10 @@ async def test_retention_zero_counts_from_the_recording_start():
     [(_, found)] = await _current(vid, 390, 420, detection_record_retention_days=0)
     assert (found.count, found.recorded_since, found.window_days) == (1, _at(-90), None)
     # 保持期間の始まりより前に終わった行は数えない（削除のジョブがまだ消していなくても）。
-    [(_, found)] = await _current(vid, 390, 420, now=_at(100 + 24 * 60), detection_record_retention_days=1)
+    [(_, found)] = await _current(
+        vid, 390, 420, now=_at(100 + 24 * 60), detection_record_retention_days=1,
+        detection_record_interval_seconds=24 * 3600,
+    )
     assert (found.status, found.count, found.recorded_since, found.window_days) == ("recorded", 0, _at(100), 1)
 
 
@@ -160,3 +172,102 @@ async def test_records_are_read_in_one_query_for_any_number_of_keys():
         event.remove(engine, "before_cursor_execute", count)
     assert len(results) == 6 and {f.count for _, f in results} == {1}
     assert len(statements) == 1
+
+
+DAY = 24 * 60
+
+
+@pytest.mark.asyncio
+async def test_cursor_not_updated_lately_is_not_recorded():
+    """カーソルはあるがジョブが動いていない。最後の回が間隔の 3 倍（既定 5 分 → 15 分）より前なら記録していない。"""
+    vid = await _vc()
+    await _record(vid, 30)
+    await _flap(vid, "host-1", 200, 201, 202)
+    await _flap(vid, "host-1", 400, 401, 402)
+    [(_, found)] = await _current(vid, 390, 420, now=_at(30 + 15))
+    assert (found.status, found.reason) == ("recorded", None)
+    [(_, found)] = await _current(vid, 390, 420, now=_at(30 + 15) + timedelta(seconds=1))
+    assert (found.status, found.reason, found.count) == ("not_recorded", "stale", None)
+    # 間隔が長ければ、その 3 倍まで待つ。
+    [(_, found)] = await _current(vid, 390, 420, now=_at(30 + 90), detection_record_interval_seconds=1800)
+    assert found.status == "recorded"
+    [(_, found)] = await _current(vid, 390, 420, detection_record_interval_seconds=0)
+    assert (found.status, found.reason) == ("not_recorded", "disabled")
+
+
+@pytest.mark.asyncio
+async def test_gap_beyond_the_event_retention_moves_the_recording_start():
+    """ジョブが止まっている間に、読む前のイベントが保持期間の外に出た。記録の始まりを再開した回に進める。"""
+    vid = await _vc()
+    await _flap(vid, "host-1", 0, 1, 2)
+    await _record(vid, 30, event_retention_days=7)
+    await _flap(vid, "host-1", 1 * DAY, 1 * DAY + 1, 1 * DAY + 2)
+    await _flap(vid, "host-1", 10 * DAY - 100, 10 * DAY - 99, 10 * DAY - 98)
+    await _flap(vid, "host-1", 10 * DAY, 10 * DAY + 1, 10 * DAY + 2)
+    await _record(vid, 10 * DAY + 30, event_retention_days=7)
+    results = await _current(vid, 10 * DAY - 110, 10 * DAY + 20)
+    by_first = {item.first_utc: found for item, found in results}
+    found = by_first[_at(10 * DAY)]
+    # 記録の始まりは再開した回の時刻 − 窓。穴より前の行（分 0）は数えない。
+    assert (found.status, found.count, found.recorded_since) == ("recorded", 0, _at(10 * DAY + 30 - 120))
+    before = by_first[_at(10 * DAY - 100)]
+    assert (before.status, before.reason, before.count) == ("not_recorded", "before_recorded_since", None)
+
+
+@pytest.mark.asyncio
+async def test_events_purged_while_the_job_was_stopped_move_the_recording_start():
+    """止めていた間のイベントが保持期間の削除で消え、遅れて届いた範囲にも出ないとき（前の回が保持期間より前）。"""
+    vid = await _vc()
+    await _record(vid, 30, event_retention_days=7)
+    await _flap(vid, "host-1", 10 * DAY, 10 * DAY + 1, 10 * DAY + 2)
+    await _record(vid, 10 * DAY + 30, event_retention_days=7)
+    [(_, found)] = await _current(vid, 10 * DAY - 10, 10 * DAY + 20)
+    assert (found.status, found.recorded_since) == ("recorded", _at(10 * DAY + 30 - 120))
+
+
+@pytest.mark.asyncio
+async def test_gap_within_the_event_retention_keeps_the_recording_start():
+    """保持期間の中の空きは、前の回より新しい ID のイベントを遅れて届いた範囲で読むので、記録の始まりを動かさない。"""
+    vid = await _vc()
+    await _record(vid, 30)
+    await _flap(vid, "host-1", 600, 601, 602)
+    await _flap(vid, "host-1", 1200, 1201, 1202)
+    await _record(vid, 1230)
+    [(_, found)] = await _current(vid, 1190, 1220)
+    assert (found.status, found.count, found.recorded_since) == ("recorded", 1, _at(30 - 120))
+
+
+@pytest.mark.asyncio
+async def test_rows_over_the_limit_move_the_recording_start(monkeypatch):
+    """窓か遅れて届いた範囲を行数の上限で省いた回は、そのパターンを記録できないので、記録の始まりを進める。"""
+    monkeypatch.setattr(query, "PATTERN_ROW_LIMIT", 3)
+    vid = await _vc()
+    await _record(vid, 30)
+    await _flap(vid, "host-1", 40, 41, 42, 43)
+    await _record(vid, 60)
+    async with session_scope() as session:
+        cursor = await session.get(EventPatternRecordCursor, vid)
+        assert cursor is not None and as_utc(cursor.recorded_since) == _at(60)
+    late = await _vc("late")
+    await _record(late, 30)
+    await _flap(late, "host-1", 100, 101, 102, 103)
+    result = await _record(late, 400)
+    assert result is not None and result.late_omitted
+    async with session_scope() as session:
+        cursor = await session.get(EventPatternRecordCursor, late)
+        assert cursor is not None and as_utc(cursor.recorded_since) == _at(400)
+
+
+@pytest.mark.asyncio
+async def test_group_count_is_the_times_it_was_recorded_as_a_group():
+    """まとまりの回数は、2 台以上のまとまりとして記録された回数。過去に 1 台だけで起きた回は数えない。"""
+    vid = await _vc()
+    await _cluster(vid, ["host-1", "host-2"])
+    await _flap(vid, "host-1", 0, 1, 2)
+    await _record(vid, 30)
+    await _flap(vid, "host-1", 400, 401, 402)
+    await _flap(vid, "host-2", 403, 404, 405)
+    await _record(vid, 430)
+    results = await _current(vid, 390, 420)
+    assert _by(results, "cluster", "domain-c1").count == 0
+    assert _by(results, "entity", "host-1").count == 1

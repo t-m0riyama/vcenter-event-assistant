@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vcenter_event_assistant.api.auth_deps import RequireViewer
 from vcenter_event_assistant.api.deps import get_app_settings, get_session
 from vcenter_event_assistant.api.query_validation import OptionalEntityMoidQuery
-from vcenter_event_assistant.api.schemas.base import UtcDateTime
+from vcenter_event_assistant.api.schemas.base import UtcDateTime, to_utc_or_value_error
 from vcenter_event_assistant.api.schemas.diagnostics import ProcedureRead
 from vcenter_event_assistant.api.schemas.event_patterns import (
     DetectionHistoryPage,
@@ -109,6 +109,7 @@ async def list_detection_history(
     last = page[-1] if len(rows) > _HISTORY_PAGE_SIZE else None
     return DetectionHistoryPage(
         status="recorded" if state.recording else "not_recorded",
+        reason=state.reason,
         recorded_since=state.recorded_since,
         window_days=state.window_days,
         items=[_record_read(r, names) for r in page],
@@ -121,15 +122,20 @@ def _encode_cursor(last_utc: datetime, row_id: int) -> str:
     return base64.urlsafe_b64encode(json.dumps([last_utc.isoformat(), row_id]).encode()).decode()
 
 
+# 行の id は int4。入らない値は問い合わせの前に拒む（entity_state_views.decode_cursor と同じ上限）。
+_MAX_ROW_ID = 2**31 - 1
+
+
 def _decode_cursor(cursor: str) -> tuple[datetime, int]:
     try:
         at, row_id = json.loads(base64.b64decode(cursor, altchars=b"-_", validate=True))
         if not isinstance(at, str) or not isinstance(row_id, int) or isinstance(row_id, bool):
             raise ValueError(cursor)
-        if not 1 <= row_id <= 2**63 - 1:
+        if not 1 <= row_id <= _MAX_ROW_ID:
             raise ValueError(cursor)
-        return as_utc(datetime.fromisoformat(at)), row_id
-    except (binascii.Error, ValueError, TypeError, UnicodeDecodeError) as exc:
+        # UTC に直せない日時（0001-01-01T00:00:00+14:00 など）は OverflowError を ValueError にして 422。
+        return to_utc_or_value_error(datetime.fromisoformat(at)), row_id
+    except (binascii.Error, ValueError, TypeError, UnicodeDecodeError, RecursionError) as exc:
         raise HTTPException(status_code=422, detail="Invalid detection history cursor") from exc
 
 

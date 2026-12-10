@@ -233,17 +233,26 @@ class IncidentTimelineDetectionHistory(BaseModel):
     """同じパターン・対象の、今の検知より前の記録の回数（Issue #574 の PR B）。"""
 
     status: Literal["recorded", "not_recorded"] = Field(
-        description="not_recorded は、記録のジョブを止めている・記録がまだ無い・記録の始まりより前の検知。"
-        "このとき count は None で、0 回（初めて）とは読まない",
+        description="not_recorded は、記録のジョブを止めている・記録がまだ無い・ジョブが動いていない・記録の始まりより"
+        "前の検知。このとき count は None で、0 回（初めて）とは読まない",
+    )
+    reason: Literal["disabled", "no_cursor", "stale", "before_recorded_since"] | None = Field(
+        default=None,
+        description="not_recorded の理由。disabled は記録のジョブを止めている（間隔 0）、no_cursor はこの vCenter の"
+        "記録がまだ無い、stale は記録の最後の回が間隔の 3 倍（15 分以上）より前、before_recorded_since は検知が"
+        "記録の始まりより前に始まった。recorded のときは None",
     )
     count: int | None = Field(
-        default=None, ge=0, description="recorded_since から今の検知の前（first_utc − 幅より前に終わった行）までの回数",
+        default=None, ge=0,
+        description="recorded_since から今の検知の前（first_utc − 幅より前に終わった行）までの回数。まとまりは、"
+        "同じ共通の対象で 2 台以上のまとまりとして記録された回数で、1 台だけで起きた回は数えない",
     )
     last_first_utc: datetime | None = Field(default=None, description="そのうち最も新しい 1 回分の始まり")
     last_last_utc: datetime | None = Field(default=None, description="そのうち最も新しい 1 回分の終わり")
     recorded_since: datetime | None = Field(
         default=None,
-        description="回数を数えられる範囲の始まり。最初の記録の回の時刻から窓を引いた時刻と、保持期間の始まりの遅いほう",
+        description="回数を数えられる範囲の始まり。記録の始まり（最初の回か、読めない範囲があって進めた回）の時刻から"
+        "窓を引いた時刻と、保持期間の始まりの遅いほう",
     )
     window_days: int | None = Field(default=None, description="記録の保持期間（日）。0（消さない）なら None")
 

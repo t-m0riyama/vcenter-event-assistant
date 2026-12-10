@@ -6,12 +6,14 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import itertools
 import json
 import uuid
 import zipfile
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -28,10 +30,12 @@ from vcenter_event_assistant.db.models import (
 )
 from vcenter_event_assistant.api.schemas.incident_timeline_view import (
     IncidentTimelineDetectedPattern,
+    IncidentTimelineViewResponse,
     IncidentTimelineDetectedPatternGroup,
 )
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.event_patterns import history
+from vcenter_event_assistant.services.incident_timeline_export import _highlights
 from vcenter_event_assistant.settings import get_settings
 from vcenter_event_assistant.settings_binding import bind_settings
 
@@ -70,12 +74,16 @@ async def _flap(vid: uuid.UUID, moid: str, *minutes: float) -> None:
 async def _record(vid: uuid.UUID, now_minute: float) -> None:
     async with session_scope() as session:
         await history.record_detections_for_vcenter(session, vid, settings=get_settings(), now=_at(now_minute))
+        # 記録の最後の回を今にする（古いとジョブが動いていないとみなされる）。
+        cursor = await session.get(EventPatternRecordCursor, vid)
+        assert cursor is not None
+        cursor.updated_at = datetime.now(timezone.utc)
 
 
 async def _start_recording(vid: uuid.UUID, minute: float = -600) -> None:
     async with session_scope() as session:
         session.add(EventPatternRecordCursor(
-            vcenter_id=vid, last_event_id=0, recorded_since=_at(minute), updated_at=_at(minute),
+            vcenter_id=vid, last_event_id=0, recorded_since=_at(minute), updated_at=datetime.now(timezone.utc),
         ))
 
 
@@ -114,13 +122,32 @@ async def test_timeline_carries_history_on_detections_and_groups_but_not_members
     [group] = [r["group"] for r in highlights["detected_pattern_rows"]
                if r["kind"] == "group" and r["group"]["pattern_id"] == FLAPPING]
     assert group["history"] == {
-        "status": "recorded", "count": 2,
+        "status": "recorded", "reason": None, "count": 2,
         "last_first_utc": _at(200).isoformat().replace("+00:00", "Z"),
         "last_last_utc": _at(205).isoformat().replace("+00:00", "Z"),
         "recorded_since": _at(30 - 120).isoformat().replace("+00:00", "Z"),
         "window_days": 90,
     }
     assert all(member["history"] is None for member in group["members"])
+
+
+@pytest.mark.asyncio
+async def test_timeline_carries_history_on_a_single_host_detection_row(client):
+    """1 台だけの検知は、行の一覧で kind=detection の行になる。その検知にも過去の回数が付く。"""
+    vid = await _vc()
+    for start in (0, 400):
+        await _flap(vid, "host-1", start, start + 1, start + 2)
+        await _record(vid, start + 30)
+    response = await client.post("/api/incident-timeline/view", json={
+        "from": _at(390).isoformat(), "to": _at(420).isoformat(), "sources": ["event"],
+    })
+    assert response.status_code == 200
+    [row] = [r for r in response.json()["highlights"]["detected_pattern_rows"]
+             if r["kind"] == "detection" and r["detection"]["pattern_id"] == FLAPPING]
+    found = row["detection"]["history"]
+    assert (found["status"], found["count"], found["last_first_utc"]) == (
+        "recorded", 1, _at(0).isoformat().replace("+00:00", "Z"),
+    )
 
 
 @pytest.mark.asyncio
@@ -134,7 +161,20 @@ async def test_timeline_says_not_recorded_while_the_job_is_stopped(client):
     })
     [found] = [p["history"] for p in response.json()["highlights"]["detected_patterns"]
                if p["pattern_id"] == FLAPPING]
-    assert (found["status"], found["count"]) == ("not_recorded", None)
+    assert (found["status"], found["reason"], found["count"]) == ("not_recorded", "disabled", None)
+
+
+@pytest.mark.asyncio
+async def test_history_list_says_not_recorded_when_the_job_has_not_run_lately(client):
+    """カーソルはあるが、最後の回が間隔の 3 倍（15 分以上）より前なら、ジョブが動いていないとみなす。"""
+    vid = await _vc()
+    async with session_scope() as session:
+        session.add(EventPatternRecordCursor(
+            vcenter_id=vid, last_event_id=0, recorded_since=_at(-600),
+            updated_at=datetime.now(timezone.utc) - timedelta(minutes=16),
+        ))
+    body = (await client.get(URL, params={"vcenter_id": str(vid)})).json()
+    assert (body["status"], body["reason"]) == ("not_recorded", "stale")
 
 
 @pytest.mark.asyncio
@@ -189,12 +229,21 @@ async def test_history_list_rejects_bad_input_and_says_not_recorded(client):
     vid = await _vc()
     assert (await client.get(URL, params={"vcenter_id": str(uuid.uuid4())})).status_code == 404
     assert (await client.get(URL, params={"vcenter_id": str(vid), "cursor": "bad"})).status_code == 422
+    # UTC に直せない日時・int4 に入らない id のカーソルも 422（500 にしない）。
+    for broken in (["0001-01-01T00:00:00+14:00", 1], ["9999-12-31T23:59:59-14:00", 1],
+                   ["2026-01-01T00:00:00Z", 2**31], ["2026-01-01T00:00:00Z", 0]):
+        cursor = base64.urlsafe_b64encode(json.dumps(broken).encode()).decode()
+        assert (await client.get(URL, params={"vcenter_id": str(vid), "cursor": cursor})).status_code == 422, broken
+    for name in ("from", "to"):
+        assert (await client.get(URL, params={
+            "vcenter_id": str(vid), name: "0001-01-01T00:00:00+14:00",
+        })).status_code == 422, name
     assert (await client.get(URL, params={"vcenter_id": str(vid), "pattern": "nope"})).status_code == 422
     assert (await client.get(URL, params={
         "vcenter_id": str(vid), "from": _at(10).isoformat(), "to": _at(0).isoformat(),
     })).status_code == 422
     body = (await client.get(URL, params={"vcenter_id": str(vid)})).json()
-    assert body == {"status": "not_recorded", "recorded_since": None, "window_days": 90,
+    assert body == {"status": "not_recorded", "reason": "no_cursor", "recorded_since": None, "window_days": 90,
                     "items": [], "next_cursor": None}
 
 
@@ -231,8 +280,21 @@ async def test_saved_snapshot_keeps_the_history_of_the_save_time_and_exports_it_
         result = json.loads(zf.read("result.json"))
     assert [p["history"]["count"] for p in result["highlights"]["detected_patterns"]
             if p["pattern_id"] == FLAPPING] == [1]
-    markdown = (await client.get(f"{url}/export", params={"format": "md", "time_zone": "UTC"})).text
-    assert "recorded_since" not in markdown and "記録の開始" not in markdown
+    # Markdown は history を書かない。history のある結果と、history を除いた結果で、出力が同じになる。
+    saved_result = IncidentTimelineViewResponse.model_validate(detail["result"])
+    assert any(p.history is not None for p in saved_result.highlights.detected_patterns)
+    stripped = IncidentTimelineViewResponse.model_validate(_without_history(detail["result"]))
+    assert all(p.history is None for p in stripped.highlights.detected_patterns)
+    zone = ZoneInfo("UTC")
+    assert _highlights(saved_result, zone) == _highlights(stripped, zone)
+
+
+def _without_history(value):
+    if isinstance(value, dict):
+        return {k: _without_history(v) for k, v in value.items() if k != "history"}
+    if isinstance(value, list):
+        return [_without_history(v) for v in value]
+    return value
 
 
 def test_results_saved_before_history_are_still_readable():
