@@ -325,7 +325,7 @@ jobs:
           tests/test_top_vms_api.py
           tests/test_log_pattern_ledger.py tests/test_log_patterns_api.py
           tests/test_incidents_api.py tests/test_incident_retention.py tests/test_incident_logs_api.py
-          tests/test_incident_export_api.py
+          tests/test_incident_export_api.py tests/test_incident_llm_texts_api.py
           tests/test_diagnostics_api.py tests/test_diagnostics_catalog.py
           tests/test_diagnostics_worker.py tests/test_diagnostics_runs_api.py
           tests/test_diagnostics_ssh_integration.py tests/test_diagnostics_procedures.py
