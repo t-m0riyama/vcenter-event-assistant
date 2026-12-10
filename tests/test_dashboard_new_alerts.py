@@ -224,6 +224,121 @@ async def test_red_alarms_bound_is_exclusive_so_clients_can_look_back(client: As
 
 
 @pytest.mark.asyncio
+async def test_new_fired_after_latest_row_deleted_and_id_reused(client: AsyncClient) -> None:
+    """通知履歴の最新の行を消した後の発火（Codex の指摘）。SQLite は消した最大の id を使い回すので、
+    id だけの基準では新しい発火が基準と同じ id になり、数えない。基準の発火の時刻を併せて渡せば数える。"""
+    rule_id = await _rule()
+    await _history(rule_id, "firing", 0, "ctx-0")
+    latest = await _history(rule_id, "firing", 1, "ctx-1")
+    marker = (await client.get("/api/dashboard/attention")).json()
+    assert marker["latest_fired_history_id"] == latest
+
+    assert (await client.delete(f"/api/alerts/history/{latest}")).status_code == 204
+    reused = await _history(rule_id, "firing", 2, "ctx-2")
+    async with session_scope() as session:
+        dialect = session.get_bind().dialect.name
+    if dialect == "sqlite":
+        assert reused == latest  # 使い回しを再現できている
+        # id だけの基準（前の形）では数えない
+        body = (await client.get("/api/dashboard/attention", params={"fired_after_id": latest})).json()
+        assert body["new_fired"] == {"total": 0, "items": []}
+
+    cursor_at = marker["latest_fired_occurred_at"]
+    assert datetime.fromisoformat(cursor_at) == BASE + timedelta(minutes=1)
+
+    body = (await client.get(
+        "/api/dashboard/attention", params={"fired_after_id": latest, "fired_after_at": cursor_at}
+    )).json()
+    assert body["new_fired"]["total"] == 1
+    assert [item["context_key"] for item in body["new_fired"]["items"]] == ["ctx-2"]
+    assert datetime.fromisoformat(body["latest_fired_occurred_at"]) == BASE + timedelta(minutes=2)
+
+    # 見た後（基準を進めた後）は数えない
+    body = (await client.get(
+        "/api/dashboard/attention",
+        params={"fired_after_id": body["latest_fired_history_id"], "fired_after_at": body["latest_fired_occurred_at"]},
+    )).json()
+    assert body["new_fired"] == {"total": 0, "items": []}
+
+
+@pytest.mark.asyncio
+async def test_new_fired_time_cursor_does_not_count_old_rows_twice(client: AsyncClient) -> None:
+    """発火の時刻の順と id の順が入れ替わっていても（配信の順で行を作るため）、基準の時刻は最大の時刻なので、
+    基準以前の行を新しいと数えない。配信のやり直しで進む ``notified_at`` は見ない。"""
+    rule_id = await _rule()
+    late_time = await _history(rule_id, "firing", 5, "ctx-late-time")
+    early_time = await _history(rule_id, "firing", 3, "ctx-early-time")
+    assert early_time > late_time
+    marker = (await client.get("/api/dashboard/attention")).json()
+    assert datetime.fromisoformat(marker["latest_fired_occurred_at"]) == BASE + timedelta(minutes=5)
+
+    async with session_scope() as session:
+        row = await session.get(AlertHistory, late_time)
+        assert row is not None
+        row.notified_at = BASE + timedelta(hours=1)  # 配信のやり直し
+    body = (await client.get(
+        "/api/dashboard/attention",
+        params={"fired_after_id": early_time, "fired_after_at": marker["latest_fired_occurred_at"]},
+    )).json()
+    assert body["new_fired"] == {"total": 0, "items": []}
+
+    new = await _history(rule_id, "firing", 4, "ctx-new")  # 時刻は基準より前でも、id が新しい
+    body = (await client.get(
+        "/api/dashboard/attention",
+        params={"fired_after_id": early_time, "fired_after_at": marker["latest_fired_occurred_at"]},
+    )).json()
+    assert body["new_fired"]["total"] == 1
+    assert [item["id"] for item in body["new_fired"]["items"]] == [new]
+
+
+@pytest.mark.asyncio
+async def test_new_fired_with_time_cursor_uses_indexes(client: AsyncClient) -> None:
+    """id と時刻の組の基準でも、基準より後の範囲だけを索引で引く（全タブから 60 秒ごとに呼ばれる）。
+
+    - id の側: 状態の索引の中の ``rowid>?`` の範囲
+    - 時刻の側: ``occurred_at`` の索引の範囲（状態の索引で基準以前の発火の行を全部たどらない）
+    - 最大の時刻: 索引の端だけ（並べ替えの一時の木を作らない）
+    """
+    from sqlalchemy import event
+
+    rule_id = await _rule()
+    await _history(rule_id, "firing", 0)
+    async with session_scope() as session:
+        engine = session.get_bind()
+    if engine.dialect.name != "sqlite":
+        pytest.skip("EXPLAIN QUERY PLAN は SQLite だけで確かめる")
+    captured: list[tuple[str, object]] = []
+
+    def record(_conn, _cursor, statement, parameters, *_args):  # type: ignore[no-untyped-def]
+        if "FROM alert_history" in statement:
+            captured.append((statement, parameters))
+
+    sync_engine = engine.sync_engine if hasattr(engine, "sync_engine") else engine
+    event.listen(sync_engine, "before_cursor_execute", record)
+    try:
+        resp = await client.get(
+            "/api/dashboard/attention", params={"fired_after_id": 1, "fired_after_at": BASE.isoformat()}
+        )
+    finally:
+        event.remove(sync_engine, "before_cursor_execute", record)
+    assert resp.status_code == 200
+    assert captured, "通知履歴の問い合わせが見つからない"
+    async with session_scope() as session:
+        connection = await session.connection()
+        for statement, parameters in captured:
+            plan = (await connection.exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", parameters)).fetchall()
+            details = " ".join(str(row[-1]) for row in plan)
+            assert "SCAN alert_history" not in details, details
+            assert "TEMP B-TREE" not in details or "occurred_at >" in statement, details
+            if "alert_history.occurred_at >" in statement:
+                assert "ix_alert_history_occurred_at (occurred_at>?)" in details, details
+            elif "alert_history.id >" in statement:
+                assert "ix_alert_history_state (state=? AND rowid>?)" in details, details
+            elif "max(alert_history.occurred_at)" in statement:
+                assert "ix_alert_history_occurred_at" in details, details
+
+
+@pytest.mark.asyncio
 async def test_attention_rejects_negative_cursor(client: AsyncClient) -> None:
     resp = await client.get("/api/dashboard/attention?fired_after_id=-1")
     assert resp.status_code == 422

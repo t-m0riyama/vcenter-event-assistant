@@ -191,6 +191,18 @@ async def latest_fired_history_id(session: AsyncSession) -> int | None:
     return await session.scalar(select(func.max(AlertHistory.id)).where(AlertHistory.state == "firing"))
 
 
+async def latest_fired_occurred_at(session: AsyncSession) -> datetime | None:
+    """通知履歴の行の、遷移の時刻（``occurred_at``）の最大。
+
+    ``occurred_at`` は発火・回復を評価したときのアプリの時計で、配信のやり直しでは動かない。行は配信の順に作るので、
+    id の順と入れ替わることがある。そのため最大の id の行の時刻ではなく、時刻の最大を基準にする
+    （基準以前の行を新しいと数えないため）。状態で絞らないのは、索引の端を読むだけで済ませるため
+    （回復の行の時刻が基準になっても、基準が少し後ろへ寄るだけで、基準以前の行を数えないことは変わらない）。
+    """
+    latest = await session.scalar(select(func.max(AlertHistory.occurred_at)))
+    return None if latest is None else as_utc(latest)
+
+
 async def latest_alarm_seen_at(session: AsyncSession, after: datetime | None = None) -> datetime | None:
     """アラームの区間を初めて見た時刻（アプリの時計）の最大。
 
@@ -213,23 +225,47 @@ class NewFired:
     rows: list[tuple[AlertHistory, AlertHistoryTarget]]
 
 
-async def read_new_fired(session: AsyncSession, after_id: int, perf_sample_interval_seconds: int) -> NewFired:
-    """基準の id より後の発火の行の数と、新しい順の先頭の行。対象は通知履歴と同じ関数で解決する。"""
-    where = (AlertHistory.state == "firing", AlertHistory.id > after_id)
-    total = await session.scalar(select(func.count()).select_from(AlertHistory).where(*where))
-    items = list(
-        (
-            await session.scalars(
-                select(AlertHistory)
-                .options(selectinload(AlertHistory.rule))
-                .where(*where)
-                .order_by(AlertHistory.id.desc())
-                .limit(NEW_ALERT_ROWS_LIMIT)
-            )
-        ).all()
-    )
+async def read_new_fired(
+    session: AsyncSession, after_id: int, perf_sample_interval_seconds: int, after_at: datetime | None = None
+) -> NewFired:
+    """基準より後の発火の行の数と、新しい順の先頭の行。対象は通知履歴と同じ関数で解決する。
+
+    新しい行は「id が基準の id より大きい」行。基準の発火の時刻 ``after_at`` を渡したときは、「id は基準以下だが、
+    発火の時刻が基準より後」の行も加える。SQLite は消した最大の id を次の行に使い回す（表に
+    ``sqlite_autoincrement`` が無い）ため、通知履歴の最新の行を消した後の発火は、基準と同じ id になりうる。
+    2 つの条件は重ならないので、それぞれ主キーと ``occurred_at`` の索引で引いて足す。
+    """
+    firing = AlertHistory.state == "firing"
+    # (条件, 並べる順)。それぞれの条件の索引の順で先頭を取る
+    parts = [((firing, AlertHistory.id > after_id), AlertHistory.id.desc())]
+    if after_at is not None:
+        # 状態と id は式にして索引を使わせず、``occurred_at`` の索引の範囲（基準より後）だけで引かせる。
+        # 状態の索引を選ばれると、基準以前の発火の行を全部たどることになる
+        time_part = (
+            (AlertHistory.state + "") == "firing",
+            (AlertHistory.id + 0) <= after_id,
+            AlertHistory.occurred_at > after_at,
+        )
+        parts.append((time_part, AlertHistory.occurred_at.desc()))
+    total = 0
+    items: list[AlertHistory] = []
+    for where, order in parts:
+        total += int(await session.scalar(select(func.count()).select_from(AlertHistory).where(*where)) or 0)
+        items.extend(
+            (
+                await session.scalars(
+                    select(AlertHistory)
+                    .options(selectinload(AlertHistory.rule))
+                    .where(*where)
+                    .order_by(order)
+                    .limit(NEW_ALERT_ROWS_LIMIT)
+                )
+            ).all()
+        )
+    items.sort(key=lambda item: (as_utc(item.occurred_at), item.id), reverse=True)
+    items = items[:NEW_ALERT_ROWS_LIMIT]
     targets = await resolve_alert_history_targets(session, items, perf_sample_interval_seconds)
-    return NewFired(total=int(total or 0), rows=[(item, targets[item.id]) for item in items])
+    return NewFired(total=total, rows=[(item, targets[item.id]) for item in items])
 
 
 @dataclass(frozen=True)
