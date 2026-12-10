@@ -46,6 +46,16 @@ describe('entitySections', () => {
     expect(ENTITY_SECTIONS.find((s) => s.id === 'events')?.title).toBe('直近のイベントと構成の差分')
   })
 
+  it('主なメトリクスの区画は、構成の記録にあるホスト・VM・データストアだけに出す（PR E、計画書 4.0）', () => {
+    const ids = (kind: EntitySectionProps['kind'], inInventory: boolean) => sectionsFor({ kind, inInventory }).map((s) => s.id)
+    for (const kind of ['host', 'vm', 'datastore'] as const) {
+      expect(ids(kind, true)).toEqual(['alarms', 'events', 'metrics'])
+      expect(ids(kind, false)).toEqual(['alarms', 'events'])
+    }
+    for (const kind of ['cluster', 'network', null] as const) expect(ids(kind, true)).toEqual(['alarms', 'events'])
+    expect(ENTITY_SECTIONS.find((s) => s.id === 'metrics')?.title).toBe('主なメトリクス')
+  })
+
   it('種類の区分で出す区画を選ぶ。種類が分からなければ履歴の区画だけ', () => {
     const ids = (kind: EntitySectionProps['kind']) => sectionsFor({ kind, inInventory: true }, SECTIONS).map((s) => s.id)
     expect(ids('cluster')).toEqual(['alarms', 'config'])

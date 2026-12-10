@@ -70,6 +70,8 @@
   メトリクスキー一覧。
 - `GET /api/metrics`  
   メトリクス系列（`total` と `X-Total-Count` を返却）。利用者向けの説明は [graph.md](../userguide/graph.md)。
+- `GET /api/metrics/baseline`
+  グラフに重ねる平常の帯（`vcenter_id`・`entity_moid`・`metric_key`・`from`・`to` が必須、期間は 31 日まで。viewer 以上）。応答は `enabled`・`weeks`・`points`（時間帯ごとの `hour_start`・`low`・`median`・`high`・`weeks`）。指標が `BASELINE_METRIC_KEYS` の対象外のときだけ `aggregated: false` を足す（Issue #553 の PR E。対象のときは項目を出さず、足す前と同じ形。読む側は、無ければ真とみなす）。判定は集計（`services/baseline/rollup.py` の `metric_key_condition`）と同じ規則の `metric_key_is_aggregated` で行う。`aggregated` は判定を伝えるだけで帯の計算は変えないので、対象から外す前の集計が残っていれば `points` は返る。対象の詳細画面の **主なメトリクス** は、`aggregated: false` を「集計していない」、対象で `points` が空なら「記録が数週たまってから出る」と書き分ける。
 - `GET /api/dashboard/summary` — 利用者向けの説明は [summary.md](../userguide/summary.md)  
   直近24hの集約サマリー。
 - `GET /api/dashboard/firing-alerts` — 概要の「対処が必要なもの」（[summary.md](../userguide/summary.md#3-対処が必要なもの)）  

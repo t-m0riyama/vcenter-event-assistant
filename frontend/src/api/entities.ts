@@ -1,5 +1,15 @@
 import { apiGet } from '../api'
 import {
+  metricBaselineResponseSchema,
+  metricCatalogResponseSchema,
+  type MetricBaselineResponse,
+  type MetricCatalogResponse,
+} from './schemas/metrics'
+import {
+  normalizeMetricSeriesResponse,
+  type MetricSeriesResponse,
+} from '../metrics/normalizeMetricSeriesResponse'
+import {
   entityAlertsResponseSchema,
   entitySummaryResponseSchema,
   normalizeEventListPayload,
@@ -40,4 +50,29 @@ export async function getEntitySummary(
 ): Promise<EntitySummaryResponse> {
   const raw = await apiGet<unknown>(`/api/entities/summary?${new URLSearchParams(query)}`, signal)
   return entitySummaryResponseSchema.parse(raw)
+}
+
+/** 指標の一覧（`GET /api/metrics/catalog`）。詳細画面は、種類に合う既定の指標がカタログにあるかを見る。 */
+export async function getMetricCatalog(signal?: AbortSignal): Promise<MetricCatalogResponse> {
+  return metricCatalogResponseSchema.parse(await apiGet<unknown>('/api/metrics/catalog', signal))
+}
+
+/** 対象の 1 つの指標の値（`GET /api/metrics`。古い順に ``limit`` 件まで、期間は `[from, to]`）。 */
+export async function getEntityMetricSeries(
+  query: { vcenter_id: string; entity_moid: string; metric_key: string; from: string; to: string; limit: number },
+  signal?: AbortSignal,
+): Promise<MetricSeriesResponse> {
+  const params = new URLSearchParams({
+    metric_key: query.metric_key, vcenter_id: query.vcenter_id, entity_moid: query.entity_moid,
+    from: query.from, to: query.to, limit: String(query.limit),
+  })
+  return normalizeMetricSeriesResponse(await apiGet<unknown>(`/api/metrics?${params}`, signal))
+}
+
+/** 対象の 1 つの指標の平常の帯（`GET /api/metrics/baseline`）。 */
+export async function getMetricBaseline(
+  query: { vcenter_id: string; entity_moid: string; metric_key: string; from: string; to: string },
+  signal?: AbortSignal,
+): Promise<MetricBaselineResponse> {
+  return metricBaselineResponseSchema.parse(await apiGet<unknown>(`/api/metrics/baseline?${new URLSearchParams(query)}`, signal))
 }

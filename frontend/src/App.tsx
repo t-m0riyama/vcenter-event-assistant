@@ -392,7 +392,11 @@ export default function App() {
         panelLabel: '対象の詳細',
         render: (_onError, active) => (
           <Suspense fallback={<p className="hint" data-panel-loading="">対象の詳細を読み込み中…</p>}>
-            <EntityDetailPanel active={active} onBack={backFromEntity} />
+            <EntityDetailPanel
+              active={active}
+              onBack={backFromEntity}
+              perfSampleIntervalSeconds={retention?.perf_sample_interval_seconds ?? null}
+            />
           </Suspense>
         ),
       },

@@ -246,14 +246,30 @@ async def _refresh_event_coverage(session: AsyncSession, vcenter_id: UUID, hour:
     ])
 
 
-def _metric_key_condition(settings: Settings) -> ColumnElement[bool]:
+def metric_key_condition(
+    settings: Settings, column: ColumnElement[str] | None = None,
+) -> ColumnElement[bool]:
+    """集計の対象の指標の条件（``BASELINE_METRIC_KEYS``。末尾 * は前方一致、ほかは完全一致）。
+
+    ``column`` は指標のキーの列（既定は ``MetricSample.metric_key``）。判定を Python で行う
+    ``metric_key_is_aggregated`` と同じ規則にする（テストで両方を比べる）。
+    """
+    key = MetricSample.metric_key if column is None else column
     conditions: list[ColumnElement[bool]] = []
     for pattern in settings.baseline_metric_key_patterns():
         if pattern.endswith("*"):
-            conditions.append(MetricSample.metric_key.startswith(pattern[:-1], autoescape=True))
+            conditions.append(key.startswith(pattern[:-1], autoescape=True))
         else:
-            conditions.append(MetricSample.metric_key == pattern)
+            conditions.append(key == pattern)
     return or_(*conditions)
+
+
+def metric_key_is_aggregated(settings: Settings, metric_key: str) -> bool:
+    """指標が平常の帯の集計の対象か（``metric_key_condition`` と同じ規則）。帯の応答の ``aggregated`` に使う。"""
+    return any(
+        metric_key.startswith(pattern[:-1]) if pattern.endswith("*") else metric_key == pattern
+        for pattern in settings.baseline_metric_key_patterns()
+    )
 
 
 async def _recount_metrics(session: AsyncSession, settings: Settings, vcenter_id: UUID, hour: datetime) -> None:
@@ -277,7 +293,7 @@ async def _recount_metrics(session: AsyncSession, settings: Settings, vcenter_id
             MetricSample.sampled_at >= hour,
             MetricSample.sampled_at < end,
             MetricSample.entity_type == _METRIC_ENTITY_TYPE,
-            _metric_key_condition(settings),
+            metric_key_condition(settings),
         )
         .group_by(MetricSample.entity_moid, MetricSample.metric_key)
         # 系列の行をロックする順を揃え、複数のインスタンスが同じ vCenter を数え直すときのデッドロックを避ける。

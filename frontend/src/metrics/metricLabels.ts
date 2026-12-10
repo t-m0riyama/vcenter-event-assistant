@@ -46,6 +46,11 @@ export function metricName(metricKey: string): string | undefined {
   return labelsByKey.get(metricKey)?.name
 }
 
+/** 単位（例: 「%」「ms」）。対応が無ければ `undefined`。 */
+export function metricUnit(metricKey: string): string | undefined {
+  return labelsByKey.get(metricKey)?.unit
+}
+
 /** 選択肢の文言。例: 「CPU Ready（%）— host.cpu.ready_pct」。対応が無ければキーのまま。 */
 export function metricOptionLabel(metricKey: string): string {
   const label = labelsByKey.get(metricKey)
