@@ -352,6 +352,7 @@
   - `EVENT_RETENTION_DAYS`
   - `METRIC_RETENTION_DAYS`
   - `COLLECTOR_RUN_RETENTION_DAYS`（収集の実行の履歴 `collector_runs` の保持。既定 30 日、0 で削除しない）
+  - `DETECTION_RECORD_RETENTION_DAYS`（障害パターンの検知の記録 `event_pattern_detection_records` の保持。既定 90 日、0 で削除しない）、`DETECTION_RECORD_INTERVAL_SECONDS`（記録のジョブの間隔。0 で止める）、`DETECTION_RECORD_WINDOW_MINUTES`（毎回読み直す窓）
 - ジョブ:
   - `SCHEDULER_ENABLED`
   - `ALERT_EVAL_INTERVAL_SECONDS`
