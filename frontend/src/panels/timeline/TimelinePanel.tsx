@@ -51,6 +51,9 @@ import { TimelineEvidenceSection, type RecordedEvidence } from './TimelineEviden
 import { TIMELINE_VIEWER_REASON } from './timelineEvidence'
 import { useTimelineExportActivity } from './useTimelineExportActivity'
 import { ConfigChangesCard, TimelineHighlights } from './TimelineHighlights'
+import { findSymptom } from './symptoms'
+import { TimelineSymptomGuide } from './TimelineSymptomGuide'
+import { SymptomStartButton } from '../../components/SymptomStart'
 import { buildClueLinks, findClueLink, type ClueActions, type ClueTab } from './clueLinks'
 import { matchHighlight, needsPatternEventTypes, pressedRows, type HighlightDescription, type HighlightRule } from './clueRows'
 import { detectedPatternRows } from './clueSummary'
@@ -144,6 +147,7 @@ export function TimelinePanel({
   onSnapshotOpenRequested,
   onOpenInMetrics,
   onOpenInChat,
+  onNavigate,
   active = true,
 }: {
   onError: (e: string | null) => void
@@ -156,6 +160,8 @@ export function TimelinePanel({
   onOpenInChat?: (handoff: ChatHandoff) => void
   /** このタブが表示中か。表示中のときだけ URL を書き、戻ったときに読み直す。 */
   active?: boolean
+  /** 症状から調査を始めるときの画面の移り方（App の横断検索と同じ）。無ければハッシュを書き換える。 */
+  onNavigate?: (hash: string) => void
 }) {
   const canChat = useAuth().hasRole('operator')
   /** 保存結果から外れる直前に呼ぶ（4.3）。最新の描画で数えた調査の跡で、要確認を付けるかを決める。 */
@@ -337,6 +343,13 @@ export function TimelinePanel({
   const highlightsHeading = useRef<HTMLHeadingElement>(null)
   const alarmPickerRef = useRef<HTMLSelectElement>(null)
   const [clueTab, setClueTab] = useState<ClueTab>('detection')
+  // 症状から開いたら（同じ症状を選び直したときも）、その症状で最初に見る手掛かりのタブを開く（Issue #554）。
+  const [appliedSymptomNonce, setAppliedSymptomNonce] = useState(0)
+  if (c.symptomNonce !== appliedSymptomNonce) {
+    setAppliedSymptomNonce(c.symptomNonce)
+    const symptomTab = findSymptom(c.symptom)?.clueTab
+    if (symptomTab) setClueTab(symptomTab)
+  }
   const pendingClueKey = useRef<string | null>(null)
   const clearClueEmphasis = useRef<(() => void) | undefined>(undefined)
   useEffect(() => () => clearClueEmphasis.current?.(), [])
@@ -1766,20 +1779,25 @@ export function TimelinePanel({
         emphasizeSavedNotice={showEntryEmphasis && c.entry === 'saved'}
         savedDetailsRequest={savedDetailsRequest}
       />
-      <TimelineClueSummary
-        highlights={data?.highlights ?? null}
-        loading={c.loading}
-        failed={c.error !== null}
-        options={{ includesEvents, showingSaved: c.savedView !== null, hasCollectedSources }}
-        periodWide={selectedAlarm !== undefined}
-        timeZone={c.timeZone}
-        onOpen={() => {
-          // 要約は期間全体の手掛かり。アラームの手掛かりを出していたら、期間全体に戻してから移る。
-          if (selectedAlarm) selectAlarm('')
-          setClueTab('detection')
-          navigate(2, 'clues')
-        }}
-      />
+      {/* 手掛かりの要約と、症状から調査を始める入口（Issue #554）を 1 行に並べ、行を増やさない */}
+      <div className="timeline-lead">
+        <TimelineClueSummary
+          highlights={data?.highlights ?? null}
+          loading={c.loading}
+          failed={c.error !== null}
+          options={{ includesEvents, showingSaved: c.savedView !== null, hasCollectedSources }}
+          periodWide={selectedAlarm !== undefined}
+          timeZone={c.timeZone}
+          onOpen={() => {
+            // 要約は期間全体の手掛かり。アラームの手掛かりを出していたら、期間全体に戻してから移る。
+            if (selectedAlarm) selectAlarm('')
+            setClueTab('detection')
+            navigate(2, 'clues')
+          }}
+        />
+        {!c.symptom && <SymptomStartButton onNavigate={onNavigate} className="btn btn--gray timeline-lead__symptom" />}
+      </div>
+      <TimelineSymptomGuide symptom={c.symptom} onClose={c.clearSymptom} onNavigate={onNavigate} />
       <TimelineConditionBar
         ref={conditionsRef}
         headingRef={conditionsHeading}

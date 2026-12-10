@@ -46,6 +46,7 @@ import {
   DEFAULT_TIMELINE_CONDITIONS,
   readTimelineHash,
   replaceTimelineHash,
+  type TimelineSymptomId,
   TIMELINE_ROLLING_PRESETS,
   TIMELINE_SOURCE_KINDS,
   type TimelineConditions,
@@ -230,6 +231,21 @@ export function useTimelineViewController(
     setEntry(next)
     setEntryNonce((n) => n + 1)
   }, [])
+  /**
+   * 症状から調査を始めたときの症状（Issue #554）。読み込みの条件ではないので、変えても読み直さない。
+   * 条件を変えても残し、閉じるか、症状の無いほかの入口・保存結果で開き直すと外す。URL には条件と一緒に書く。
+   */
+  const [symptom, setSymptom] = useState<TimelineSymptomId | null>(() => initial?.symptom ?? null)
+  const symptomRef = useRef(symptom)
+  symptomRef.current = symptom
+  /** 症状を取り込んだ回数。パネルはこれが変わったときに、症状の手掛かりのタブを開く（同じ症状を選び直したときも）。 */
+  const [symptomNonce, setSymptomNonce] = useState(() => (initial?.symptom ? 1 : 0))
+  const adoptSymptom = useCallback((next: TimelineSymptomId | null) => {
+    symptomRef.current = next
+    setSymptom(next)
+    if (next) setSymptomNonce((n) => n + 1)
+  }, [])
+  const clearSymptom = useCallback(() => adoptSymptom(null), [adoptSymptom])
   /** URL の条件が読めなかった理由。あるあいだは読み込まず、URL も書き換えない（条件を変えると消える）。 */
   const [urlIssue, setUrlIssue] = useState<string | null>(() => initial?.issue ?? null)
   const [entityDraft, setEntityDraft] = useState({ value: conditions.entity, edited: false })
@@ -570,7 +586,7 @@ export function useTimelineViewController(
   const lastHashWrite = useRef<{ oldURL: string; newURL: string } | null>(null)
   const writeHash = useCallback((next: TimelineConditions) => {
     const oldURL = window.location.href
-    replaceTimelineHash(next)
+    replaceTimelineHash(next, symptomRef.current)
     const newURL = window.location.href
     if (oldURL !== newURL) lastHashWrite.current = { oldURL, newURL }
   }, [])
@@ -606,6 +622,10 @@ export function useTimelineViewController(
     const sameConditions =
       buildTimelineHash(incoming.conditions) === buildTimelineHash(conditionsRef.current) &&
       incoming.issue === urlIssueRef.current
+    // 同じ条件なら、症状が変わったとき（と、症状のある URL を開き直したとき）だけ取り込む。条件が変わったら URL のとおりにする
+    if (!sameConditions || incoming.symptom !== symptomRef.current || (fromNavigation && incoming.symptom)) {
+      adoptSymptom(incoming.symptom)
+    }
     if (sameConditions && !fromNavigation) return false
     setEntryHasAnchor(incoming.conditions.anchor !== null)
     if (sameConditions && !savedViewActiveRef.current && !snapshotNoticeRef.current) {
@@ -622,7 +642,7 @@ export function useTimelineViewController(
     setRangeHistory([])
     setRangeInputError(null)
     return true
-  }, [writeHash, enterWith, dropDraftForNewEntry])
+  }, [writeHash, enterWith, dropDraftForNewEntry, adoptSymptom])
 
   useEffect(() => {
     const onHashChange = (event: HashChangeEvent) => {
@@ -678,7 +698,7 @@ export function useTimelineViewController(
     }
     // URL が読めなかったあいだは書き換えない（共有リンクの条件を消さない）
     if (active && !urlIssue && isTimelineHash()) writeHash(conditions)
-  }, [active, conditions, urlIssue, writeHash])
+  }, [active, conditions, urlIssue, writeHash, symptom])
 
   const loadKey = useMemo(
     () => JSON.stringify({ conditions, urlIssue, reloadNonce }),
@@ -1050,6 +1070,7 @@ export function useTimelineViewController(
   const applySnapshotConditions = useCallback(
     (range: ResolvedRange, vcenterId: string) => {
       dropDraftForNewEntry()
+      adoptSymptom(null)
       setEntityDraft({ value: '', edited: false })
       setRangeHistory([])
       setRangeInputError(null)
@@ -1066,7 +1087,7 @@ export function useTimelineViewController(
       setReloadNonce((n) => n + 1)
       enterWith('saved')
     },
-    [setConditions, enterWith, dropDraftForNewEntry],
+    [setConditions, enterWith, dropDraftForNewEntry, adoptSymptom],
   )
 
   /**
@@ -1086,6 +1107,7 @@ export function useTimelineViewController(
       setLoaded(null)
       setNotice(null)
       dropDraftForNewEntry()
+      adoptSymptom(null)
       setEntityDraft({ value: conditions.entity, edited: false })
       setRangeHistory([])
       setRangeInputError(null)
@@ -1106,7 +1128,7 @@ export function useTimelineViewController(
       setSavedView({ ...saved, range })
       setLoading(false)
     },
-    [enterWith, dropDraftForNewEntry],
+    [enterWith, dropDraftForNewEntry, adoptSymptom],
   )
 
   /** 保存時の `view_request` の条件へ戻して、現在のデータで集計し直す（保存済みの結果の表示ではないとき）。 */
@@ -1114,6 +1136,7 @@ export function useTimelineViewController(
     (request: SavedIncidentTimelineViewRequest, options: { notice?: string } = {}) => {
       const conditions = conditionsFromViewRequest(request)
       dropDraftForNewEntry()
+      adoptSymptom(null)
       setEntityDraft({ value: conditions.entity, edited: false })
       setRangeHistory([])
       setRangeInputError(null)
@@ -1124,7 +1147,7 @@ export function useTimelineViewController(
       // 保存結果の入口（4.1 の優先 1）。起点が付いていても保存結果の入口にする。
       enterWith('saved')
     },
-    [setConditions, enterWith, dropDraftForNewEntry],
+    [setConditions, enterWith, dropDraftForNewEntry, adoptSymptom],
   )
 
   /** 保存済みの結果の表示をやめ、同じ条件で現在のデータを読み直す。下書きは残す（6.4）。 */
@@ -1185,6 +1208,10 @@ export function useTimelineViewController(
     setRangeParts,
     applyRangeParts,
     urlIssue,
+    /** 症状から始めたときの症状の id（Issue #554）。 */
+    symptom,
+    symptomNonce,
+    clearSymptom,
     vcentersLoaded,
     rangeInputError,
     resolvedPeriod,
