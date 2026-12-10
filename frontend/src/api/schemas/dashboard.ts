@@ -28,6 +28,41 @@ export type TopEventTypeRow = z.infer<typeof topEventTypeRowSchema>
 export const dashboardAttentionSchema = z.object({
   notable_events_last_24h: z.number(),
   firing_alerts: z.number(),
+  // 新しいアラートの知らせ（Issue #556）。古いサーバーの応答には無い
+  latest_fired_history_id: z.number().nullable().optional(),
+  latest_alarm_seen_at: z.string().nullable().optional(),
+  // 通知履歴の行の発火の時刻の最大。fired_after_at に渡すと、SQLite が消した行の id を使い回したときも数える
+  latest_fired_occurred_at: z.string().nullable().optional(),
+  new_fired: z.object({
+    total: z.number(),
+    items: z.array(z.object({
+      id: z.number(),
+      rule_id: z.number(),
+      rule_name: z.string().nullable(),
+      rule_type: z.string(),
+      alert_level: z.string(),
+      context_key: z.string(),
+      occurred_at: z.string(),
+      vcenter_id: z.string().nullable().optional(),
+      entity_moid: z.string().nullable().optional(),
+      entity_name: z.string().nullable().optional(),
+      scope_name: z.string().nullable().optional(),
+    })),
+  }).nullable().optional(),
+  new_red_alarms: z.object({
+    total: z.number(),
+    items: z.array(z.object({
+      id: z.string(),
+      vcenter_id: z.string(),
+      alarm_name: z.string(),
+      entity_name: z.string(),
+      entity_moid: z.string(),
+      triggered_at: z.string(),
+      first_seen_at: z.string(),
+    })),
+    // 当てはまる区間の id と初めて見た時刻（新しい順に 500 件まで、items より多い）。古いサーバーには無い
+    marks: z.array(z.object({ id: z.string(), first_seen_at: z.string() })).optional(),
+  }).nullable().optional(),
 })
 
 export type DashboardAttention = z.infer<typeof dashboardAttentionSchema>
