@@ -27,6 +27,12 @@
   color: var(--color-text-secondary);
 }
 
+/* 見出しの行の右端の操作（症状から調査を始める、Issue #554）。行を増やさないよう見出しと並べる */
+.summary-attention__head-action {
+  margin-left: auto;
+  align-self: center;
+}
+
 .summary-attention__grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
