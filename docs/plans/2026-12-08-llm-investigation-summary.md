@@ -715,7 +715,7 @@ LLM の出力の根拠は、材料の短い ID（`E1`、`A2` など、リクエ�
 ### 5.4 マイグレーション
 
 - Alembic（`alembic/versions`）に、2 つの表（5.1 と 5.1.1）を作るリビジョンを 1 つ追加する（PR C1）。5.1.1 の表には、`(owner_key, incident_id)` の一意の制約（名前を付ける）と、`expires_at` の索引を作る。既存の表は変えない。
-- 親（`down_revision`）は、改訂 6 の時点の先頭 `a573a1b2c3d4`。並行して Issue #574 が別のマイグレーションを足す予定なので、親は PR C1 の着手のときに、その時点の先頭に付け替える。先頭の版を固定で書いたテストは無い（`tests/test_db_session_migrations.py:28-` は `get_alembic_head()` と比べる）。
+- 親（`down_revision`）は `a574a1b2c3d4`（Issue #574 の検知の記録の表。PR #657 が先にマージされたので、PR C1 のマージの前に付け替えた）。先頭の版を固定で書いたテストは無い（`tests/test_db_session_migrations.py:28-` は `get_alembic_head()` と比べる）。
 - 既存のインシデントには行が無いことが正常。
 - 戻す（downgrade）は 2 つの表を削除する。
 - 経過の新しい `kind`（5.5）は、列に検査制約が無いため（1.4）、マイグレーションを要らない。広げた材料（PR B2〜B4）も表を増やさない。

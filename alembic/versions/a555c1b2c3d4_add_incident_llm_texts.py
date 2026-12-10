@@ -1,7 +1,7 @@
 """インシデントの LLM の文と、プレビューの一時保存の表を追加する（Issue #555 の PR C1）。
 
 Revision ID: a555c1b2c3d4
-Revises: a573a1b2c3d4
+Revises: a574a1b2c3d4
 
 - ``incident_llm_texts``: 生成した文。1 回の生成につき 1 行。インシデントの削除で一緒に消える。
 - ``incident_llm_previews``: 送る前のプレビューの一時保存。``(owner_key, incident_id)`` で一意。
@@ -16,7 +16,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "a555c1b2c3d4"
-down_revision = "a573a1b2c3d4"
+down_revision = "a574a1b2c3d4"
 branch_labels = None
 depends_on = None
 

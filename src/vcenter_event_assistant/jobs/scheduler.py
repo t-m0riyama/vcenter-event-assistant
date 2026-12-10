@@ -53,6 +53,7 @@ from vcenter_event_assistant.services.ingestion import (
     lock_incident_snapshot_links_for_purge,
     purge_old_alert_history,
     purge_old_alarm_intervals,
+    purge_old_detection_records,
     purge_old_digest_records,
     purge_old_events,
     purge_old_logs,
@@ -65,6 +66,7 @@ from vcenter_event_assistant.services.inventory import (
     purge_old_inventory,
     sync_inventory,
 )
+from vcenter_event_assistant.services.event_patterns.history import record_all_vcenters
 from vcenter_event_assistant.services.log_patterns.backfill import log_pattern_backfill
 from vcenter_event_assistant.services.storage_mapping import (
     storage_mapping_enabled,
@@ -180,6 +182,9 @@ async def purge_retention(settings: Settings) -> None:
             n_al = await purge_old_alarm_intervals(session, settings=settings)
             if n_al:
                 logger.info("purged old alarm intervals count=%s", n_al)
+            n_dr = await purge_old_detection_records(session, settings=settings)
+            if n_dr:
+                logger.info("purged old event pattern detection records count=%s", n_dr)
             n_cr = await purge_old_collector_runs(session, settings=settings)
             if n_cr:
                 logger.info("purged old collector runs count=%s", n_cr)
@@ -237,6 +242,14 @@ async def evaluate_alerts(settings: Settings) -> None:
         await evaluator.evaluate_all()
     except Exception:
         logger.exception("alert evaluation job failed")
+
+
+async def record_event_pattern_detections(settings: Settings) -> None:
+    """障害パターンの検知を記録する（Issue #574）。アラートの評価とは独立に動く。"""
+    try:
+        await record_all_vcenters(settings)
+    except Exception:
+        logger.exception("event pattern detection record job failed")
 
 
 async def deliver_alert_notifications(settings: Settings) -> None:
@@ -529,6 +542,21 @@ def setup_scheduler(app: "FastAPI", settings: Settings, *, registry=None) -> Asy
         kwargs={"settings": settings},
         **_job_options_for_interval(settings.alert_eval_interval_seconds),
     )
+    if settings.detection_record_interval_seconds > 0:
+        interval = settings.detection_record_interval_seconds
+        if settings.detection_record_window_minutes <= 60:
+            logger.warning(
+                "detection_record_window_minutes=%s は 60 分以下です。窓の前に始まった続きの検知が延びにくくなります",
+                settings.detection_record_window_minutes,
+            )
+        scheduler.add_job(
+            record_event_pattern_detections,
+            "interval",
+            seconds=interval,
+            id="record_event_pattern_detections",
+            kwargs={"settings": settings},
+            **_job_options_for_interval(interval),
+        )
     scheduler.add_job(
         deliver_alert_notifications,
         "interval",

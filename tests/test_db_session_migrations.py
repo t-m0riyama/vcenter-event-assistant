@@ -2487,6 +2487,83 @@ async def test_alert_event_pattern_units_migration_round_trip(tmp_path, backend)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+async def test_detection_records_migration_round_trip(tmp_path, backend) -> None:
+    """検知の記録の表とカーソルの表を作る（Issue #574 の PR A）。vCenter を消すと両方の行が消える。"""
+    import os
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    from alembic import command
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from vcenter_event_assistant.db.alembic_runner import _run_with_connection, alembic_config
+    from vcenter_event_assistant.db.models import EventPatternDetectionRecord, EventPatternRecordCursor, VCenter
+
+    if backend == "postgres":
+        url = os.environ.get("VEA_TEST_POSTGRES_URL")
+        if not url:
+            pytest.skip("VEA_TEST_POSTGRES_URL must point to a dedicated test DB")
+    else:
+        url = f"sqlite+aiosqlite:///{tmp_path / 'detection_records.db'}"
+    settings = get_settings().model_copy(update={"database_url": url})
+    cfg = alembic_config(settings=settings)
+    engine = create_async_engine(url)
+    before = "a573a1b2c3d4"
+    tables = ("event_pattern_detection_records", "event_pattern_record_cursors")
+    now = datetime(2026, 12, 10, 1, 2, 3, tzinfo=timezone.utc)
+
+    def migrate(conn, action, revision):
+        _run_with_connection(conn, cfg, lambda cc: action(cc, revision))
+
+    def schema(conn) -> dict[str, set[str]]:
+        inspector = inspect(conn)
+        return {t: {c["name"] for c in inspector.get_columns(t)} for t in tables if inspector.has_table(t)}
+
+    try:
+        async with engine.connect() as conn:
+            if backend == "sqlite":
+                await conn.execute(text("PRAGMA foreign_keys=ON"))
+                await conn.commit()
+            async with conn.begin() as tx:
+                if backend == "postgres":
+                    schema_name = f"detection_records_{uuid4().hex}"
+                    await conn.execute(text(f"CREATE SCHEMA {schema_name}"))
+                    await conn.execute(text(f"SET LOCAL search_path TO {schema_name}"))
+                await conn.run_sync(migrate, command.upgrade, before)
+                assert await conn.run_sync(schema) == {}
+                for _ in range(2):
+                    await conn.run_sync(migrate, command.upgrade, "head")
+                    assert await get_applied_alembic_revision(conn) == get_alembic_head(settings=settings)
+                    columns = await conn.run_sync(schema)
+                    assert columns[tables[0]] == {c.name for c in EventPatternDetectionRecord.__table__.columns}
+                    assert columns[tables[1]] == {c.name for c in EventPatternRecordCursor.__table__.columns}
+                    vc = uuid4()
+                    await conn.execute(VCenter.__table__.insert().values(
+                        id=vc, name=f"vc-{vc.hex}", host="h", port=443, username="u", password="p",
+                        is_enabled=True,
+                    ))
+                    await conn.execute(text(
+                        f"INSERT INTO {tables[0]} (vcenter_id, pattern_id, unit_kind, subject_key, first_utc, "
+                        "last_utc, event_count, max_event_id, samples, created_at, updated_at) "
+                        "VALUES (:vc, 'pdl', 'entity', 'host-1', :now, :now, 1, 1, '[]', :now, :now)"
+                    ), {"vc": vc if backend == "postgres" else vc.hex, "now": now})
+                    await conn.execute(EventPatternRecordCursor.__table__.insert().values(
+                        vcenter_id=vc, last_event_id=1, recorded_since=now, updated_at=now,
+                    ))
+                    row = (await conn.execute(text(f"SELECT device_key, member_overflow FROM {tables[0]}"))).one()
+                    assert (row[0], bool(row[1])) == ("", False)
+                    await conn.execute(VCenter.__table__.delete().where(VCenter.__table__.c.id == vc))
+                    for table in tables:
+                        assert await conn.scalar(text(f"SELECT count(*) FROM {table}")) == 0
+                    await conn.run_sync(migrate, command.downgrade, before)
+                    assert await conn.run_sync(schema) == {}
+                await tx.rollback()
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
 async def test_incident_llm_tables_migration_round_trip(tmp_path, backend) -> None:
     """LLM の文とプレビューの一時保存の表を足す（Issue #555 の PR C1）。形はモデルから作って比べる。"""
     import os
@@ -2519,7 +2596,7 @@ async def test_incident_llm_tables_migration_round_trip(tmp_path, backend) -> No
             cursor.close()
 
     # 親を付け替えたら、ここも付け替える（マイグレーションの down_revision と同じ値）。
-    before = "a573a1b2c3d4"
+    before = "a574a1b2c3d4"
     models = (IncidentLlmText.__table__, IncidentLlmPreview.__table__)
     incidents = Incident.__table__
 

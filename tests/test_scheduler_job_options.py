@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+import logging
 from unittest.mock import MagicMock
 
 import pytest
@@ -24,6 +25,7 @@ _INTERVAL_JOB_IDS = frozenset(
         "evaluate_alerts",
         "purge_metrics",
         "purge_llm_previews",
+        "record_event_pattern_detections",
     },
 )
 
@@ -37,6 +39,7 @@ _INTERVAL_JOB_MISFIRE = {
     "evaluate_alerts": 30,  # default 60s / 2
     "purge_metrics": 6 * 3600 // 2,  # default 6h / 2
     "purge_llm_previews": 30,  # 60s / 2
+    "record_event_pattern_detections": 150,  # default 300s / 2
 }
 
 
@@ -258,5 +261,30 @@ async def test_llm_preview_purge_runs_every_minute_apart_from_retention(purge_in
         assert (job.next_run_time - datetime.now(timezone.utc)).total_seconds() <= 5
         assert job.func.__name__ == "purge_llm_previews"
         assert scheduler.get_job("purge_metrics").func.__name__ == "purge_retention"
+    finally:
+        scheduler.shutdown(wait=False)
+
+
+@pytest.mark.asyncio
+async def test_detection_record_job_follows_its_interval_and_stops_at_zero(caplog) -> None:
+    """検知の記録のジョブ（Issue #574）。0 で登録しない。窓が 60 分以下なら起動時に警告する。"""
+    scheduler = setup_scheduler(MagicMock(), Settings(scheduler_enabled=True, detection_record_interval_seconds=600))
+    try:
+        assert scheduler.get_job("record_event_pattern_detections").misfire_grace_time == 300
+        assert "detection_record_window_minutes" not in caplog.text
+    finally:
+        scheduler.shutdown(wait=False)
+    scheduler = setup_scheduler(
+        MagicMock(),
+        Settings(scheduler_enabled=True, detection_record_interval_seconds=0, detection_record_window_minutes=30),
+    )
+    try:
+        assert scheduler.get_job("record_event_pattern_detections") is None
+    finally:
+        scheduler.shutdown(wait=False)
+    with caplog.at_level(logging.WARNING, logger="vcenter_event_assistant.jobs.scheduler"):
+        scheduler = setup_scheduler(MagicMock(), Settings(scheduler_enabled=True, detection_record_window_minutes=60))
+    try:
+        assert "detection_record_window_minutes" in caplog.text
     finally:
         scheduler.shutdown(wait=False)

@@ -199,7 +199,7 @@
 
 整合確認:
 
-- アプリの保持設定（`EVENT_RETENTION_DAYS`, `METRIC_RETENTION_DAYS`, `ALERT_HISTORY_RETENTION_DAYS`, `ALARM_HISTORY_RETENTION_DAYS`, `COLLECTOR_RUN_RETENTION_DAYS`, `DIGEST_RETENTION_DAYS`, `INCIDENT_RETENTION_DAYS`, `INCIDENT_TIMELINE_SNAPSHOT_RETENTION_DAYS`, `INCIDENT_TIMELINE_SNAPSHOT_RESULT_RETENTION_DAYS`）と、DBディスクの増加傾向が矛盾していないかを週次で確認する
+- アプリの保持設定（`EVENT_RETENTION_DAYS`, `METRIC_RETENTION_DAYS`, `ALERT_HISTORY_RETENTION_DAYS`, `ALARM_HISTORY_RETENTION_DAYS`, `DETECTION_RECORD_RETENTION_DAYS`, `COLLECTOR_RUN_RETENTION_DAYS`, `DIGEST_RETENTION_DAYS`, `INCIDENT_RETENTION_DAYS`, `INCIDENT_TIMELINE_SNAPSHOT_RETENTION_DAYS`, `INCIDENT_TIMELINE_SNAPSHOT_RESULT_RETENTION_DAYS`）と、DBディスクの増加傾向が矛盾していないかを週次で確認する
 
 - インベントリは `EVENT_RETENTION_DAYS`（既定 7 日）を使う。週次の容量点検では、期限を超えた閉じた関係、見えなくなった管理対象、成功した観測の記録が削除されているかも確認する。開いている関係と見えている管理対象は、収集を停止しても残る。
 
@@ -221,6 +221,31 @@
 収集のたびに、発生したアラームと解消したアラームの区間が `vcenter_alarm_intervals` に残る。行が増えるのはアラームの発生 1 回につき 1 行で、取得のたびには増えない。2 分間隔のため、1 つのアラームが出たり消えたりを繰り返しても最大で 1 日 360 行である。最悪の場合、100 個のアラームが 2 分ごとに出入りすると 1 日 3.6 万行、90 日で 324 万行になる。
 
 閉じた区間は、閉じた時刻から `ALARM_HISTORY_RETENTION_DAYS`（既定 90、0 で削除しない）日を過ぎると削除する。開いている区間は消さない。出入りの多い環境では、この値を短くすると行数を減らせる。区間を間引く仕組みは無い。
+
+**障害パターンの検知の記録**
+
+イベントは `EVENT_RETENTION_DAYS`（既定 7 日）で消えるため、障害パターンの検知も作れなくなる。検知を後から数えられるよう、記録のジョブ `record_event_pattern_detections` が、検知とまとまりの 1 回分を `event_pattern_detection_records` に 1 行ずつ残す（Issue #574）。アラートのルールが無くても動き、アラートの評価とは独立に動く（評価はこの表を読まない）。
+
+| 設定 | 既定 | 内容 |
+|------|------|------|
+| `DETECTION_RECORD_INTERVAL_SECONDS` | 300 | ジョブの間隔（秒）。`0` でジョブを止める |
+| `DETECTION_RECORD_WINDOW_MINUTES` | 120 | 毎回読み直す窓（分）。60 以下にすると起動時に警告を出す |
+| `DETECTION_RECORD_RETENTION_DAYS` | 90 | 1 回分の終わりの時刻からこの日数を過ぎた行を、保持期間の削除のジョブが消す。`0` で消さない |
+
+- 同じパターン・対象（デバイスが主語のパターンはデバイスも）で時間の重なる検知は、同じ行を延ばす。窓を読み直しても行と件数は増えない。件数は次のように決めるので、目安である。
+  - その回に読んだ範囲（窓の始まりの 4 時間前から今まで。遅れて届いた範囲を読んだ回はその範囲も）が、行の範囲の前後にパターンの幅（occurrence は `collapse_seconds`、ほかは `within_minutes`）を足した範囲を覆うときは、その回に行にまとまった検知のイベントの ID の数まで件数を上げる（下げない）。前の回に取り込み済みで、どの検知にも入っていなかったイベント（閾値に届く前の繰り返し、相手の無い並びの起点）が、後から届いたイベントで検知に入ったときも数える。
+  - 覆わないとき（行が窓の始まりの 4 時間前より前、またはイベントの保持期間より前から続くとき）は、前の回より新しいイベントの ID の数を足す。前の回より古い ID のイベントが後から検知に入っても数えず、件数が少なく出る。まとまりに新しく加わったホストは、そのホストの検知のイベントをすべて数える。ただし、数えるための moid が 500 台に達した（`member_overflow`）まとまりは新しく加わったかが分からないため、前の回より古い ID のイベントを数えない。
+  - 並び（sequence）は、遅れて届いた前の起点で、それまで検知にあったイベントが外れることがある。件数は下げないので、外れたイベントも数えたまま残り、件数が多く出ることがある。まとまりの行も、ある回の組み方で外れたホストのイベントを数えたまま残す。
+- 行には、根拠のイベントの見本（時刻の順の最初の 5 件と最後の 5 件の ID・時刻・種別・対象の moid と名前）を入れる。**イベントの本文は入れない。** まとまりの行は、数えるためのホストの moid（500 台まで）と、表示の見本（20 台まで）を持つ。
+- vCenter ごとに問い合わせる。1 つの vCenter でパターンの読む行が上限（10,000 行）を超えると、その回のそのパターンは記録せず、警告をログに残す。
+- 複数のホストのまとまりは、窓の端をまたいでも記録できるよう、窓の前に 4 時間（組み込みのパターンの最大の時間幅 60 分の 4 倍）広げた範囲を別に読んで作る。窓より前で閉じるまとまりは書かない。ホストごとの行は窓に掛かる検知だけから作るが、検知は同じ広げた読みのものを使う（行の範囲を覆う読みとして件数を合わせるため）。このため、毎回の問い合わせは窓（既定 2 時間）に加えて、窓の始まりの 4 時間前から今までの計 6 時間を読む（パターンごとに読む行の上限は同じ）。広げた範囲だけが行数の上限を超えたパターンは、窓の検知だけでまとめ、警告をログに残す。
+- 処理し終えたイベントの ID を vCenter ごとに `event_pattern_record_cursors` に覚える。接続が切れた後の追いつきで、パターンの手順の種別のイベントが窓より古い時刻で入ったときは、次の回にその時刻から窓の始まりまでを別に読む（`EVENT_RETENTION_DAYS` より前は読まない）。前の回に記録したほかのホストの検知とまとまりを作れるよう、この範囲は前後に 4 時間広げて読む。この範囲が行数の上限を超えると、その範囲の検知は記録せず、範囲の時刻を警告に残す。カーソルは進めるので、その範囲は次の回から読まない（いつもの窓の検知は記録する）。
+- 最初の回（カーソルが無い）は、窓（既定 2 時間）だけを読む。登録の直後に過去のイベントを取り込んだ vCenter では、最初の回がカーソルを作るまでに取り込んだ分は読まないことがあり、それより後に取り込んだ古い時刻のイベントは次の回に読む。記録の始まりは `recorded_since` に残る。
+- 鍵の書き込みを一意の違反で戻した回は、カーソルを進めない（次の回に同じ範囲を読み直す）。
+- イベントの ID が戻ったとき（SQLite ではイベントの表が空になると ID を使い回す。その vCenter のイベントが全部消えたときも同じに見える）は、カーソルより最大の ID が小さいことで見分け、警告をログに残して、その回は保持期間の範囲で読み直す。今の最大の ID より大きい ID で数えた記録の行は、数えた位置を 0 に戻す。表が空になった後、次の回までに前の最大の ID を超えるほどイベントが入ると、ID が戻ったと分からない。そのとき、使い回された ID のうちカーソル以下で窓より古い時刻のイベントは記録しない（窓の中のものは記録する）。
+- PostgreSQL では、イベントの ID は確定の順と一致しない。記録の回が読む時点で確定していない小さい ID をカーソルが越えると、そのイベントが窓より古い時刻のときは読まない（窓の中なら次の回に読む）。
+- 1 行の大きさ（JSON の列、テストのデータで測った値）: 検知の単位は約 1.3 KB、30 台のまとまりは約 2.5 KB。500 台のまとまりは moid の一覧が約 6.5 KB 増える。見本と表示の見本の名前は 256 文字で切る（`name_snapshot` は 512 文字）。最悪の例（500 台のまとまりで、名前がすべて 1,024 文字）は、JSON の列と名前で約 17 KB、名前が日本語（1 文字 3 バイト）なら約 32 KB である。
+- PostgreSQL では advisory lock で、記録のジョブを同時に 1 つだけ動かす。vCenter を消すと、その記録とカーソルも消える。
 
 **収集の実行の履歴**
 
@@ -792,7 +817,7 @@ uv run --project <worktree> python <worktree>/scripts/probe_storage_paths.py '<v
 - スケジューラ有効化: `SCHEDULER_ENABLED`
 - インベントリ収集は `INVENTORY_SYNC_ENABLED`（既定 `true`）で切り替える。`INVENTORY_SYNC_INTERVAL_SECONDS`（既定 600 秒、下限 60 秒）で収集間隔を、`INVENTORY_SYNC_TIMEOUT_SECONDS`（既定 300 秒）で vCenter ごとの読み取りを待つ上限を設定する。
 - APScheduler の `misfire_grace_time`: interval ジョブは各間隔の半分、cron ダイジェストは 3600 秒（`jobs/scheduler.py`）。イベントループ停止後の取りこぼし軽減用
-- イベントとインベントリの関係の保持期間は `EVENT_RETENTION_DAYS`（既定 7 日、下限 1 日）で設定する。メトリクスは `METRIC_RETENTION_DAYS` で設定する。`ALERT_HISTORY_RETENTION_DAYS`、`ALARM_HISTORY_RETENTION_DAYS`（閉じたアラームの区間）、`COLLECTOR_RUN_RETENTION_DAYS`（収集の実行の履歴、既定 30 日）、`DIGEST_RETENTION_DAYS`、`INCIDENT_RETENTION_DAYS`、`INCIDENT_TIMELINE_SNAPSHOT_RETENTION_DAYS` は `0` でそれぞれの削除を無効にする。`INCIDENT_TIMELINE_SNAPSHOT_RESULT_RETENTION_DAYS` は保存結果だけの保持期間を設定し、`0` で保存結果の削除を無効にする。詳細は「インシデントの保持期間」と「スナップショットの保存結果の保持期間」を参照する。
+- イベントとインベントリの関係の保持期間は `EVENT_RETENTION_DAYS`（既定 7 日、下限 1 日）で設定する。メトリクスは `METRIC_RETENTION_DAYS` で設定する。`ALERT_HISTORY_RETENTION_DAYS`、`ALARM_HISTORY_RETENTION_DAYS`（閉じたアラームの区間）、`DETECTION_RECORD_RETENTION_DAYS`（障害パターンの検知の記録、既定 90 日）、`COLLECTOR_RUN_RETENTION_DAYS`（収集の実行の履歴、既定 30 日）、`DIGEST_RETENTION_DAYS`、`INCIDENT_RETENTION_DAYS`、`INCIDENT_TIMELINE_SNAPSHOT_RETENTION_DAYS` は `0` でそれぞれの削除を無効にする。`INCIDENT_TIMELINE_SNAPSHOT_RESULT_RETENTION_DAYS` は保存結果だけの保持期間を設定し、`0` で保存結果の削除を無効にする。詳細は「インシデントの保持期間」と「スナップショットの保存結果の保持期間」を参照する。
   - タイムラインのスナップショットは、保存時点の結果（JSON）も残す。結果は、元のイベント・ログ・メトリクスの保持期間を過ぎても、`INCIDENT_TIMELINE_SNAPSHOT_RETENTION_DAYS`（既定 90 日）のあいだは残る。先に結果だけを消したいときは、`INCIDENT_TIMELINE_SNAPSHOT_RESULT_RETENTION_DAYS` を設定する。紐付いたスナップショットは行と保存結果の両方が削除の対象外になる。保存する結果は 1 件あたり最大 8 MiB で、超えると保存せず 413 を返す。
   - SQLite は、削除した行の領域をファイルサイズへ戻さない（空いた領域は次の書き込みで再利用される）。ファイルを縮めるには `VACUUM` が要る。
 - ダイジェスト: `DIGEST_*`
