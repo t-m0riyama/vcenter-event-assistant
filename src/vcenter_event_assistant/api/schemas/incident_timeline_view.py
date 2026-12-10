@@ -251,8 +251,8 @@ class IncidentTimelineDetectionHistory(BaseModel):
     last_last_utc: datetime | None = Field(default=None, description="そのうち最も新しい 1 回分の終わり")
     recorded_since: datetime | None = Field(
         default=None,
-        description="回数を数えられる範囲の始まり。記録の始まり（最初の回か、読めない範囲があって進めた回）の時刻から"
-        "窓を引いた時刻と、保持期間の始まりの遅いほう",
+        description="回数を数えられる範囲の始まり。これより後に終わった検知はすべて記録した確かな下限（最初の回は"
+        "窓の始まり、読めない範囲があった回は窓の始まりかその回の時刻）と、保持期間の始まりの遅いほう",
     )
     window_days: int | None = Field(default=None, description="記録の保持期間（日）。0（消さない）なら None")
 
@@ -353,7 +353,8 @@ class IncidentTimelineDetectedPatternGroup(BaseModel):
         default=None,
         description="デバイスでまとめたときだけ。データストアと LUN の対応の表で、メンバーの first_utc の時点に、"
         "このデバイス（共有と分かったもの）が載っていたデータストア（名前は 10 件まで、total は切る前の数）。"
-        "対応が分からないときは None。画面にだけ出し、通知・調査資料の出力・LLM には渡さない",
+        "対応が分からないときは None。画面に出し、LLM には Issue #555 の生成でだけ名前を匿名化して渡す。"
+        "通知・調査資料の出力・チャット・ダイジェストには渡さない",
     )
     history: IncidentTimelineDetectionHistory | None = Field(
         default=None, description="まとまりの過去の回数（Issue #574 の PR B）。前の結果では None",

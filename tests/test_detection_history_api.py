@@ -195,7 +195,8 @@ async def test_history_list_pages_newest_first_and_names_the_subject(client):
         ])
     first = (await client.get(URL, params={"vcenter_id": str(vid), "entity_moid": "host-1"})).json()
     assert first["status"] == "recorded" and first["window_days"] == 90
-    assert first["recorded_since"] == _at(-600 - 120).isoformat().replace("+00:00", "Z")
+    # カーソルの recorded_since は確かな下限そのもの（窓を引かない。PR #668）
+    assert first["recorded_since"] == _at(-600).isoformat().replace("+00:00", "Z")
     assert len(first["items"]) == 50 and first["next_cursor"]
     assert [i["first_utc"] for i in first["items"][:2]] == [
         _at(605).isoformat().replace("+00:00", "Z"), _at(600).isoformat().replace("+00:00", "Z"),
