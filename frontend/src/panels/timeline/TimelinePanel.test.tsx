@@ -9,6 +9,7 @@ import type { TimelineDetectedPattern, TimelineViewItem } from '../../api/schema
 import { AUTH_DISABLED_ME, AuthContext } from '../../auth/authContext'
 import { ALARM_CLUES, ALARM_ID, ALARM_VCENTER, OTHER_ALARM_ID, alarmInterval } from '../../test/alarmCluesFixtures'
 import { INCIDENT_ID, INCIDENT_LIST, INCIDENT_TITLE } from '../../test/incidentFixtures'
+import { historyDate, historyShortTime } from './detectionHistory'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { TimeZoneProvider } from '../../datetime/TimeZoneProvider'
 import { DISPLAY_TIME_ZONE_STORAGE_KEY } from '../../datetime/timeZoneStorage'
@@ -5765,7 +5766,8 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         status: 'recorded', reason: null, count, last_first_utc: count > 0 ? '2026-03-01T00:00:00Z' : null,
         last_last_utc: count > 0 ? '2026-03-01T00:10:00Z' : null, recorded_since: SINCE, window_days: 90, ...extra,
       })
-      const at = (iso: string) => formatIsoInTimeZone(iso, 'UTC', { omitSeconds: true })
+      const day = (iso: string) => historyDate(iso, 'UTC')
+      const short = (iso: string) => historyShortTime(iso, 'UTC')
 
       it('単独の検知とまとまりに 1 行ずつ出し、まとまりは「まとまりとして」、メンバーは上位の検知の回数を添える', async () => {
         localStorage.setItem(DISPLAY_TIME_ZONE_STORAGE_KEY, 'UTC')
@@ -5781,11 +5783,16 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         } }))
         const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
         const card = within(patterns.getByRole('group', { name: /^PDL デバイス naa\.600a のホスト 3 台 / }))
-        expect(card.getByText(`過去の検知: まとまりとしては、記録の始まり（${at(SINCE)}）以降では初めて`)).toBeVisible()
+        expect(card.getByText(`過去の検知: まとまりとしては、記録の始まり（${day(SINCE)}）以降の記録では初めて`)).toBeVisible()
         fireEvent.click(card.getByText('ホストごとの検知（3 件）'))
-        expect(card.getByText(`過去の検知: ${at(SINCE)} 以降に 3 回（前回 ${at('2026-03-01T00:00:00Z')}）`)).toBeVisible()
+        expect(card.getByText(`過去の検知: ${day(SINCE)} 以降に約 3 回（前回 ${short('2026-03-01T00:00:00Z')}）`)).toBeVisible()
         expect(card.getAllByText(/^過去の検知:/)).toHaveLength(2)
-        expect(patterns.getByText(`過去の検知: ${at(SINCE)} 以降に 2 回（前回 ${at('2026-03-01T00:00:00Z')}）`)).toBeVisible()
+        const line = patterns.getByText(`過去の検知: ${day(SINCE)} 以降に約 2 回（前回 ${short('2026-03-01T00:00:00Z')}）`)
+        expect(line).toBeVisible()
+        // 日時の全体は title と「説明」の中に置く。
+        const detail = `記録の始まり ${formatIsoInTimeZone(SINCE, 'UTC', { omitSeconds: true })}。`
+        expect(line.getAttribute('title')).toContain(detail)
+        expect(patterns.getAllByText((content) => content.includes(detail)).length).toBeGreaterThan(1)
         // 目安であることと、原因が同じとは限らないことは「説明」の中に書く。
         expect(patterns.getAllByText(/原因が同じとは限りません/).length).toBeGreaterThan(0)
         expect(patterns.queryByText(/0 回/)).not.toBeInTheDocument()
@@ -7231,7 +7238,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         } }),
       }))
       const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
-      expect(patterns.getByText(/^過去の検知: .* 以降に 1 回（前回 .*）（保存した時点の値）$/)).toBeVisible()
+      expect(patterns.getByText(/^過去の検知: .* 以降に 1 回（目安。前回 .*）（保存した時点の値）$/)).toBeVisible()
     })
 
     it('保存したホストと期間で現在の上位 VM を取得し、同じ区画に注記を表示する', async () => {

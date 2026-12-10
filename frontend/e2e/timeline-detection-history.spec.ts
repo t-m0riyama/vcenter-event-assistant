@@ -59,11 +59,11 @@ async function open(page: Page, width: number, withHistory: boolean) {
 
 test('単独の検知は回数と前回を、まとまりは記録していない理由を出し、メンバーには上位の検知の回数を添える', async ({ page }) => {
   const { single, group } = await open(page, 1366, true)
-  await expect(single.getByText(/^過去の検知: .* 以降に 12 回（前回 .*）$/)).toBeVisible()
+  await expect(single.getByText(/^過去の検知: \S+ 以降に約 12 回（前回 [^）]+）$/)).toBeVisible()
   await expect(group.getByText(/^過去の検知: 記録の始まり（.*）より前に始まった検知のため、過去の回数は分かりません$/)).toBeVisible()
   await expect(group.getByText(/初めて/)).toHaveCount(0)
   await group.getByText('ホストごとの検知（2 件）').click()
-  await expect(group.getByText(/^過去の検知: .* 以降に 12 回/)).toHaveCount(2)
+  await expect(group.getByText(/^過去の検知: \S+ 以降に約 12 回/)).toHaveCount(2)
 })
 
 for (const theme of ['light', 'dark'] as const) {
@@ -97,6 +97,7 @@ for (const theme of ['light', 'dark'] as const) {
         const style = getComputedStyle(el)
         return {
           margin: parseFloat(style.marginTop) + parseFloat(style.marginBottom),
+          textLine: parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.5,
           contrast: Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100,
           overflow: box.right > card.right + 0.5 || el.scrollWidth > el.clientWidth + 1,
           lineHeight: box.height,
@@ -112,6 +113,8 @@ for (const theme of ['light', 'dark'] as const) {
       // 足すのは過去の検知の 1 段落だけ（狭い幅で折り返しても 2 行分まで）。
       expect(heightAfter - heightBefore).toBeLessThanOrEqual(metrics.lineHeight + metrics.margin + 1)
       expect(metrics.lineHeight).toBeLessThanOrEqual(48)
+      // 1366・1280 では 1 行に収める（日付だけにした。1024・768 で 2 行になるのは許す）。
+      if (width >= 1280) expect(metrics.lineHeight).toBeLessThan(metrics.textLine * 1.5)
     }
     console.log(`detection-history-metrics ${JSON.stringify(results)}`)
   })

@@ -17,7 +17,7 @@ import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/format
 import { chronologicalClues } from './clueTimeline'
 import { detectedPatternRows, patternGroupScopeLabel, summarizeDetectedPatterns } from './clueSummary'
 import { ClueRowActions } from './ClueRowActions'
-import { DETECTION_HISTORY_NOTE, detectionHistoryText, memberHistoryFinder } from './detectionHistory'
+import { DETECTION_HISTORY_NOTE, detectionHistoryLine, memberHistoryFinder } from './detectionHistory'
 import { clueFocusProps, patternGroupScope, type ClueActions, type ClueTab } from './clueLinks'
 import { RelatedEntityMark } from './RelatedEntityMark'
 import { CONFIG_CHANGE_LABELS, KIND_LABELS, LEVEL_BADGE_CLASS, LEVEL_LABELS, titleStartsWithEntity } from './timelineLabels'
@@ -229,7 +229,7 @@ function DetectedPatternItem({ pattern, history = pattern.history, saved, timeZo
     pattern.device_id && firstEventId !== undefined ? `先頭イベント ID ${firstEventId}` : undefined,
   ].filter(Boolean).join('・') : undefined
   const link = clueActions.find(pattern)
-  const historyText = detectionHistoryText(history, { timeZone, saved })
+  const historyLine = detectionHistoryLine(history, { timeZone, saved })
 
   return (
     <li {...clueFocusProps(link)}>
@@ -242,13 +242,13 @@ function DetectedPatternItem({ pattern, history = pattern.history, saved, timeZo
         {pattern.vcenter_name ? <>・<span>{pattern.vcenter_name}</span></> : null}
         ・<span>{eventCount}</span>
       </p>
-      {historyText && <p className="timeline-highlights__meta">{historyText}</p>}
+      {historyLine && <p className="timeline-highlights__meta" title={historyLine.detail}>{historyLine.text}</p>}
       {deviceLabel && <p className="timeline-highlights__meta" id={deviceId}>{deviceLabel}</p>}
       <p className="timeline-highlights__meta" id={timeId}>{time}</p>
       <details>
         <summary aria-describedby={descriptionIds}>説明</summary>
         <p className="timeline-highlights__meta">{pattern.description}</p>
-        {historyText && <p className="timeline-highlights__meta">{DETECTION_HISTORY_NOTE}</p>}
+        {historyLine && <p className="timeline-highlights__meta">{`${historyLine.detail}${DETECTION_HISTORY_NOTE}`}</p>}
       </details>
       {pattern.subject === 'device' && pattern.device_id && (
         <TimelineDeviceLookup
@@ -371,7 +371,7 @@ function DetectedPatternGroupItem({ group, memberHistory, saved, open, onToggle,
   const onDevice = deviceDatastoresLabel(group)
   const link = clueActions.find(group)
   const scopeLabel = patternGroupScopeLabel(group)
-  const historyText = detectionHistoryText(group.history, { timeZone, group: true, saved })
+  const historyLine = detectionHistoryLine(group.history, { timeZone, group: true, saved })
   const membersCut = group.members_total > group.members.length
   // 強調と追加が全ホストに及ばないとき（メンバーの上限・一覧の表示件数の上限）。畳んだままでは短い印だけを出し、説明は開いた中に置く。
   const partial = membersCut || Boolean(link?.missingAtLimit)
@@ -399,7 +399,7 @@ function DetectedPatternGroupItem({ group, memberHistory, saved, open, onToggle,
           {group.vcenter_name ? <>・<span>{group.vcenter_name}</span></> : null}
           ・<span>{`${group.event_count} 件`}</span>
         </p>
-        {historyText && <p className="timeline-highlights__meta">{historyText}</p>}
+        {historyLine && <p className="timeline-highlights__meta" title={historyLine.detail}>{historyLine.text}</p>}
         <p className="timeline-highlights__meta" id={timeId}>{time}</p>
         {observed && !observed.quiet ? <p className="timeline-highlights__meta">{observed.text}</p> : null}
         {candidates ? <p className="timeline-highlights__meta">{candidates}</p> : null}
@@ -411,9 +411,9 @@ function DetectedPatternGroupItem({ group, memberHistory, saved, open, onToggle,
           <summary aria-describedby={describedBy}>説明</summary>
           <p className="timeline-highlights__meta">{group.description}</p>
           {observed?.quiet ? <p className="timeline-highlights__meta">{observed.text}</p> : null}
-          {historyText && (
+          {historyLine && (
             <p className="timeline-highlights__meta">
-              {`${DETECTION_HISTORY_NOTE}まとまりの回数は、2 台以上のまとまりとして記録された回数です。ホストごとの回数は「ホストごとの検知」に出します（上位の検知に入ったホストだけ）。`}
+              {`${historyLine.detail}${DETECTION_HISTORY_NOTE}まとまりの回数は、2 台以上のまとまりとして記録された回数です。ホストごとの回数は「ホストごとの検知」に出します（上位の検知に入ったホストだけ）。`}
             </p>
           )}
         </details>
