@@ -5,7 +5,6 @@ import { getEntitySummary } from '../../api/entities'
 import type { EntitySummaryResponse } from '../../api/schemas'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { useTimeZone } from '../../datetime/useTimeZone'
-import { useListLoad } from '../../hooks/useListLoad'
 import { parseAppHash } from '../../routing/appHashRouting'
 import {
   entityDetailHash,
@@ -20,6 +19,7 @@ import { ENTITY_TYPE_LABELS } from '../timeline/timelineLabels'
 import { ENTITY_SECTIONS, type EntityCountKey, type EntitySection } from './entitySections'
 import { EntitySectionList } from './EntitySectionList'
 import { useEntityPeriod } from './useEntityPeriod'
+import { useEntitySectionLoad } from './useEntitySectionLoad'
 import './EntityDetailPanel.css'
 
 type SummaryResult = { kind: 'ok'; data: EntitySummaryResponse } | { kind: 'not_found' }
@@ -110,12 +110,14 @@ function StatusMessage({ data, timeZone }: { data: EntitySummaryResponse; timeZo
  * 開いている対象と期間は URL（`#/entity/<vCenter>/<moid>?range=`）だけで決める。表示中の URL の変更だけを読み、
  * 期間の変更は表示中だけ URL に書く（ほかのタブのパネルと同じ守り）。隠れている間は読み込まない。
  */
-export function EntityDetailPanel({ active, onBack, sections = ENTITY_SECTIONS }: {
+export function EntityDetailPanel({ active, onBack, sections = ENTITY_SECTIONS, perfSampleIntervalSeconds = null }: {
   active: boolean
   /** 「戻る」。入る直前の画面（無ければ概要）へ移すのは App が持つ。 */
   onBack: () => void
   /** 区画の一覧（テストで差し替える）。 */
   sections?: readonly EntitySection[]
+  /** 性能の収集の間隔（秒）。App が設定（`/api/config`）から渡す。読む前は null。 */
+  perfSampleIntervalSeconds?: number | null
 }) {
   const { timeZone } = useTimeZone()
   const [parsed, setParsed] = useState<ParsedEntityHash>(readHash)
@@ -140,8 +142,16 @@ export function EntityDetailPanel({ active, onBack, sections = ENTITY_SECTIONS }
     if (active) headingRef.current?.focus()
   }, [active, targetKey])
 
+  // 区画が読む期間はパネルで 1 回だけ決め、全区画に渡す（4.1）。対象か期間の種類が変わったとき、表示に戻ったとき、
+  // 自動更新の間隔ごとに決め直す
+  const scopeKey = parsed.ok ? JSON.stringify([parsed.vcenterId, parsed.moid, parsed.range]) : null
+  const period = useEntityPeriod({ scopeKey, range: parsed.ok ? parsed.range : '24h', active })
+  const headerRevision = useSameScopeRevision(period.revision, scopeKey)
+
   const [summary, setSummary] = useState<{ key: string; result: SummaryResult } | null>(null)
-  const load = useListLoad<SummaryResult>(
+  // 見出し（消えた時刻を含む）も、パネルが期間を進めたら表示を残したまま読み直す。消えた・一覧に戻ったを関係の区画へ
+  // 渡すため。期間の種類だけを変えたときは対象が同じなので読み直さない（``headerRevision`` が進まない）
+  const load = useEntitySectionLoad<SummaryResult>(
     active && target && targetKey
       ? {
         key: targetKey,
@@ -161,6 +171,7 @@ export function EntityDetailPanel({ active, onBack, sections = ENTITY_SECTIONS }
       },
       onClear: () => setSummary(null),
     },
+    { refreshRevision: headerRevision },
   )
   // 別の対象の応答は表示しない（取り直しの間は、同じ対象の前の表示を残す）
   const result = summary !== null && summary.key === targetKey ? summary.result : null
@@ -191,13 +202,6 @@ export function EntityDetailPanel({ active, onBack, sections = ENTITY_SECTIONS }
 
   const countLabel = (value: Count | undefined) => (value === undefined || value.count === null ? '—'
     : `${value.count} 件${value.stale ? '（更新失敗・前回値）' : ''}`)
-  // 区画が読む期間はパネルで 1 回だけ決め、全区画に渡す（4.1）。対象か期間の種類が変わったとき、表示に戻ったとき、
-  // 自動更新の間隔ごとに決め直す
-  const period = useEntityPeriod({
-    scopeKey: parsed.ok ? JSON.stringify([parsed.vcenterId, parsed.moid, parsed.range]) : null,
-    range: parsed.ok ? parsed.range : '24h',
-    active,
-  })
   const sectionPeriod = useMemo(() => ({ from: period.from, to: period.to }), [period.from, period.to])
   const name = data ? data.last_seen_name ?? data.target.name : null
   const title = data && name !== null ? `対象の詳細: ${name}（${typeLabel(data.target.entity_type)}）` : '対象の詳細'
@@ -275,6 +279,7 @@ export function EntityDetailPanel({ active, onBack, sections = ENTITY_SECTIONS }
                 <>
                   <div><dt>現在の重大アラーム</dt><dd>{countLabel(shownCounts.alarms)}</dd></div>
                   <div><dt>発火中のアラート</dt><dd>{countLabel(shownCounts.alerts)}</dd></div>
+                  <div><dt>紐付くインシデント</dt><dd>{countLabel(shownCounts.incidents)}</dd></div>
                 </>
               )}
             </dl>
@@ -298,8 +303,22 @@ export function EntityDetailPanel({ active, onBack, sections = ENTITY_SECTIONS }
           period={sectionPeriod}
           refreshRevision={period.revision}
           active={active}
+          perfSampleIntervalSeconds={perfSampleIntervalSeconds}
+          removedAt={data.target.removed_at}
         />
       )}
     </section>
   )
+}
+
+/**
+ * ``revision`` のうち、``scopeKey`` が変わらずに進んだ回数（自動更新・表示に戻ったとき）。対象か期間の種類が変わって
+ * 決め直したときは進めない（見出しは対象だけで決まるので、期間の種類の変更で読み直さない）。
+ */
+function useSameScopeRevision(revision: number, scopeKey: string | null): number {
+  const [state, setState] = useState({ revision, scopeKey, count: 0 })
+  if (state.revision === revision && state.scopeKey === scopeKey) return state.count
+  const next = { revision, scopeKey, count: state.scopeKey === scopeKey ? state.count + 1 : state.count }
+  setState(next)
+  return next.count
 }

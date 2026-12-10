@@ -41,9 +41,34 @@ describe('entitySections', () => {
 
   it('イベントと構成の差分の区画も、種類と構成の記録によらず出す（PR D。構成の差分は区画の中で種類を見る）', () => {
     for (const kind of ['vm', 'host', 'datastore', 'cluster', 'network', null] as const) {
-      expect(sectionsFor({ kind, inInventory: false }).map((s) => s.id)).toEqual(['alarms', 'events'])
+      expect(sectionsFor({ kind, inInventory: false }).map((s) => s.id)).toEqual(['alarms', 'events', 'incidents'])
     }
     expect(ENTITY_SECTIONS.find((s) => s.id === 'events')?.title).toBe('直近のイベントと構成の差分')
+  })
+
+  it('主なメトリクスの区画は、構成の記録にあるホスト・VM・データストアだけに出す（PR E、計画書 4.0）', () => {
+    const ids = (kind: EntitySectionProps['kind'], inInventory: boolean) => sectionsFor({ kind, inInventory }).map((s) => s.id)
+    for (const kind of ['host', 'vm', 'datastore'] as const) {
+      expect(ids(kind, true)).toEqual(['alarms', 'events', 'metrics', 'relations', 'incidents'])
+      expect(ids(kind, false)).toEqual(['alarms', 'events', 'incidents'])
+    }
+    for (const kind of ['cluster', 'network'] as const) expect(ids(kind, true)).toEqual(['alarms', 'events', 'relations', 'incidents'])
+    expect(ids(null, true)).toEqual(['alarms', 'events', 'incidents'])
+    expect(ENTITY_SECTIONS.find((s) => s.id === 'metrics')?.title).toBe('主なメトリクス')
+  })
+
+  it('関係する対象は構成の記録にある 5 つの種類に、過去のインシデントは種類と記録によらず出す（PR F、計画書 4.1）', () => {
+    const ids = (kind: EntitySectionProps['kind'], inInventory: boolean) => sectionsFor({ kind, inInventory }).map((s) => s.id)
+    for (const kind of ['host', 'vm', 'datastore', 'cluster', 'network'] as const) {
+      expect(ids(kind, true)).toContain('relations')
+      // 影響範囲は構成の記録に無い対象（unknown_target・not_recorded）では空を返すので出さない
+      expect(ids(kind, false)).not.toContain('relations')
+      expect(ids(kind, false)).toContain('incidents')
+    }
+    expect(ids(null, true)).not.toContain('relations')
+    expect(ids(null, false)).toContain('incidents')
+    expect(ENTITY_SECTIONS.find((s) => s.id === 'relations')?.title).toBe('関係する対象')
+    expect(ENTITY_SECTIONS.find((s) => s.id === 'incidents')?.title).toBe('紐付いている過去のインシデント（解決済みを含む）')
   })
 
   it('種類の区分で出す区画を選ぶ。種類が分からなければ履歴の区画だけ', () => {

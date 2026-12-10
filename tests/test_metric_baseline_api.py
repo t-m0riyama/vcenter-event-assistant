@@ -175,3 +175,56 @@ async def test_disabled_baseline(make_client) -> None:
         resp = await client.get("/api/metrics/baseline", params=_params(vid))
     assert resp.status_code == 200
     assert resp.json() == {"enabled": False, "weeks": 4, "points": []}
+
+
+@pytest.mark.asyncio
+async def test_metric_not_aggregated_says_so(make_client) -> None:
+    """集計の対象外の指標は ``aggregated: false`` を返す（Issue #553 の PR E、計画書 6.4）。
+
+    集計の対象の指標の応答は、項目を足す前と同じ形にする（``aggregated`` を出さない。無ければ真とみなす）。
+    """
+    vid = await _vcenter()
+    await _series(vid, "vm.cpu.ready_pct")
+    async with make_client() as client:
+        not_aggregated = await client.get("/api/metrics/baseline", params=_params(vid, "vm.cpu.ready_pct"))
+        aggregated = await client.get("/api/metrics/baseline", params=_params(vid, CPU))
+    assert not_aggregated.status_code == 200
+    assert not_aggregated.json() == {"enabled": True, "weeks": 4, "points": [], "aggregated": False}
+    assert aggregated.json() == {"enabled": True, "weeks": 4, "points": []}
+
+
+@pytest.mark.asyncio
+async def test_metric_not_aggregated_follows_the_setting(make_client) -> None:
+    """判定は ``BASELINE_METRIC_KEYS`` に従う（完全一致と、末尾 * の前方一致）。集計が無効でも対象外は伝える。"""
+    vid = await _vcenter()
+    async with make_client(baseline_metric_keys="vm.cpu.ready_pct, datastore.*") as client:
+        vm = await client.get("/api/metrics/baseline", params=_params(vid, "vm.cpu.ready_pct"))
+        ds = await client.get("/api/metrics/baseline", params=_params(vid, "datastore.space.used_pct"))
+        host = await client.get("/api/metrics/baseline", params=_params(vid, CPU))
+    assert "aggregated" not in vm.json()
+    assert "aggregated" not in ds.json()
+    assert host.json()["aggregated"] is False
+
+
+@pytest.mark.asyncio
+async def test_metric_not_aggregated_keeps_the_band_left_from_before(make_client) -> None:
+    """集計の対象から外した指標でも、外す前の集計が残っていれば、帯は今までどおり返す。
+
+    ``aggregated`` は判定を足すだけで、グラフのタブの帯（点の計算）は変えない（Issue #553 の PR E）。
+    """
+    vid = await _vcenter()
+    sid = await _series(vid)
+    await _stats(sid, 1, total=100.0, count=10, vmax=99.0)
+    await _stats(sid, 2, total=40.0, count=2, vmax=99.0)
+    async with make_client(baseline_metric_keys="vm.*") as client:
+        body = (await client.get("/api/metrics/baseline", params=_params(vid))).json()
+    assert body["aggregated"] is False
+    assert [(p["low"], p["median"], p["high"], p["weeks"]) for p in body["points"]] == [(10.0, 15.0, 20.0, 2)]
+
+
+@pytest.mark.asyncio
+async def test_metric_not_aggregated_while_disabled(make_client) -> None:
+    vid = await _vcenter()
+    async with make_client(baseline_enabled=False) as client:
+        disabled = await client.get("/api/metrics/baseline", params=_params(vid, "vm.cpu.ready_pct"))
+    assert disabled.json() == {"enabled": False, "weeks": 4, "points": [], "aggregated": False}

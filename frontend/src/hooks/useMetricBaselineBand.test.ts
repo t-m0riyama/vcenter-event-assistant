@@ -36,4 +36,15 @@ describe('useMetricBaselineBand', () => {
     rerender({ t: { vcenterId: 'vc-1', moid: 'host-2' }, from: '2026-01-01T00:05:00Z' })
     expect(result.current).toBeNull()
   })
+
+  it('集計の対象外（aggregated: false）でも、点があれば今までどおり帯を返す（グラフのタブの表示を変えない）', async () => {
+    vi.mocked(apiGet).mockResolvedValueOnce({ ...band(10), aggregated: false })
+    const { result } = renderHook(() =>
+      useMetricBaselineBand({ vcenterId: 'vc-1', moid: 'host-1' }, 'host.cpu.usage_pct', {
+        from: '2026-01-01T00:00:00Z',
+        to: '2026-01-01T02:00:00Z',
+      }),
+    )
+    await waitFor(() => expect(result.current?.points[0].low).toBe(10))
+  })
 })
