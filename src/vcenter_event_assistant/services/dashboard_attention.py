@@ -22,7 +22,7 @@ from vcenter_event_assistant.services.alert_history_read import (
 )
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
 from vcenter_event_assistant.services.event_patterns.detection import PatternDetection
-from vcenter_event_assistant.services.event_patterns.group_relations import GroupRelations, read_group_relations
+from vcenter_event_assistant.services.event_patterns.group_relations import GroupRelations, read_group_relations_safely
 from vcenter_event_assistant.services.event_patterns.grouping import DetectionRow, group_detections
 from vcenter_event_assistant.services.event_patterns.query import (
     query_event_patterns,
@@ -146,24 +146,6 @@ def reset_detected_patterns_cache() -> None:
     _lock_loop = None
 
 
-async def _group_relations_or_empty(session: AsyncSession, detections: list[PatternDetection]) -> GroupRelations:
-    """関係の読み取りが例外になっても、概要の障害パターンの全体は失敗させない（Issue #573 の PR D）。
-
-    関係なしでまとめる（デバイスのまとまりだけになり、クラスタではまとめない）。本文は機微な値を含みうるので、型の名前だけをログに残す。
-    読み取りはセーブポイントの中で行う。PostgreSQL ではデータベースの例外でトランザクションが中断し、
-    このあとの問い合わせ（vCenter の名前の読み取りなど）まで失敗するため、セーブポイントまで戻す。
-    この結果も ``DETECTED_PATTERNS_CACHE_SECONDS`` の間は使い回す（関係なしのまとめが最長でその間続く）。
-    """
-    if not detections:
-        return GroupRelations()
-    try:
-        async with session.begin_nested():
-            return await read_group_relations(session, detections)
-    except Exception as exc:  # noqa: BLE001 - まとまりは付け足しの情報なので、検知の一覧は返す
-        logger.warning("概要の障害パターンで、クラスタの関係を読めなかったため、関係なしでまとめました: %s", type(exc).__name__)
-        return GroupRelations()
-
-
 async def detected_patterns_last_24h(session: AsyncSession) -> DetectedPatterns:
     """全 vCenter の直近 24 時間の検知。``DETECTED_PATTERNS_CACHE_SECONDS`` の間は前の判定を返す。
 
@@ -186,10 +168,12 @@ async def detected_patterns_last_24h(session: AsyncSession) -> DetectedPatterns:
         )
         sort_detections_for_display(detections)
         # タイムラインと同じく、検知ごとの first_utc の時点の関係でまとめる（クラスタでまとまりうる検知が無ければ読まない）。
-        relations = await _group_relations_or_empty(session, detections)
+        # 読み取りが例外でも、概要の全体は失敗させない（読めた分でまとめる）。この結果も
+        # DETECTED_PATTERNS_CACHE_SECONDS の間は使い回す。
+        relations = await read_group_relations_safely(session, detections, context="概要の障害パターン")
         result = DetectedPatterns(
             evaluated_at=now, detections=detections, omitted=omitted, pattern_count=len(BUILTIN_PATTERNS),
-            rows=group_detections(detections, relations.clusters), relations=relations,
+            rows=group_detections(detections, relations.clusters, relations.local_devices), relations=relations,
         )
         _cache = (time.monotonic(), result)
         return result

@@ -40,7 +40,7 @@ from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_
 from vcenter_event_assistant.services.event_patterns.detection import PatternDetection
 from vcenter_event_assistant.services.event_patterns.group_relations import (
     GroupRelations,
-    read_group_relations,
+    read_group_relations_safely,
     relations_observation,
 )
 from vcenter_event_assistant.services.event_patterns.grouping import DetectionGroup, GroupScope, group_detections
@@ -113,8 +113,12 @@ def _device_line(detections: list[PatternDetection]) -> str:
     return f"範囲内で検知したデバイス: {'、'.join(shown)}"
 
 
-def _scope_device_line(detections: Sequence[PatternDetection]) -> str:
-    """まとまりの本文のデバイスの行。ホストで修飾される（共通でない）デバイスは、ホストの数だけ並べず件数にする。"""
+def _scope_device_line(detections: Sequence[PatternDetection], relations: GroupRelations) -> str:
+    """まとまりの本文のデバイスの行。ホストで修飾される（共通でない）デバイスは、ホストの数だけ並べず件数にする。
+
+    共通かどうかは、まとめ方と同じ（接頭辞の規則と、対応の表でローカルと分かったデバイス。PR G）。対応の表の
+    データストアの名前は、本文に入れない（計画書 6 章の PR G の決定）。
+    """
     shared: list[str] = []
     local: set[tuple[str, str]] = set()
     unknown = 0
@@ -122,7 +126,7 @@ def _scope_device_line(detections: Sequence[PatternDetection]) -> str:
         if match.device_id is None:
             unknown += 1
             continue
-        device = event_grouping.shared_device_id(match)
+        device = event_grouping.shared_device_id(match, relations.local_devices)
         if device is None:
             local.add((match.entity_moid, match.device_id.lower()))
         elif device not in shared:
@@ -234,7 +238,7 @@ def _shared_details(
         lines.append(_relations_line(group, relations, stale_after))
     lines += [f"評価の範囲: 直近 {lookback_hours} 時間の検知", f"説明: {pattern.description}"]
     if pattern.subject == "device" and kind == "cluster":
-        lines.append(_scope_device_line(group.members))
+        lines.append(_scope_device_line(group.members, relations))
     return "\n".join(lines)
 
 
@@ -309,7 +313,7 @@ def _targets(
     """
     targets: dict[str, _Target] = {}
     newest: dict[str, tuple[datetime, str]] = {}
-    for row in group_detections(detections, relations.clusters):
+    for row in group_detections(detections, relations.clusters, relations.local_devices):
         scope: EventPatternScope | None
         if isinstance(row, DetectionGroup):
             scope = EventPatternScope(row.scope.kind, row.scope.value)
@@ -461,7 +465,8 @@ async def _evaluate_shared(
         return unit
 
     notified, resolutions = _judge(units, by_key, new_unit, now, cooldown, resolvable)
-    relations = await read_group_relations(session, detections)
+    # 読み取りが例外でも、まとめ方が粗くなるだけで、ホストごとの判定で通知する（データストアの名前は読まない）。
+    relations = await read_group_relations_safely(session, detections, context="障害パターンのアラート")
     targets, owner = _targets(detections, relations)
     assigned = _map_rows(session, rule, states, units, owner, now, resolvable)
     for key, target in targets.items():

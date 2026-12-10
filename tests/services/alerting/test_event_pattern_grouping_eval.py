@@ -16,10 +16,12 @@ PDL で場面を作る。``mpx.`` のデバイスはホストをまたいで共�
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import random
 from collections import defaultdict
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -36,8 +38,10 @@ from vcenter_event_assistant.db.models import (
     AlertState,
     EventEntity,
     EventRecord,
+    InventoryDatastoreDevice,
     InventoryObject,
     InventoryRelation,
+    InventoryStorageSyncState,
     InventorySyncRun,
     InventorySyncState,
     VCenter,
@@ -45,7 +49,10 @@ from vcenter_event_assistant.db.models import (
 from vcenter_event_assistant.db.session import reset_db, session_scope
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
 from vcenter_event_assistant.services.alerting.alert_eval_common import as_utc, parse_event_pattern_context_key
-from vcenter_event_assistant.services.event_patterns import grouping, query
+from vcenter_event_assistant.services.alerting import alert_eval_event_pattern
+from vcenter_event_assistant.services.event_patterns import group_relations, query
+from vcenter_event_assistant.services.event_patterns.group_relations import GroupRelations
+from vcenter_event_assistant.services.event_patterns.grouping import cluster_candidates
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
 from vcenter_event_assistant.services.event_patterns.detection import PatternDetection
 from vcenter_event_assistant.services.event_patterns.query import query_event_patterns
@@ -130,6 +137,40 @@ class World:
                     )],
                 ))
 
+    async def classify(
+        self, device: str, local_hosts: Sequence[str] = (), shared: bool = False, since_minutes: float | None = None,
+    ) -> None:
+        """データストアと LUN の対応の表（PR C）の、``device`` の行を書き直す（PR G）。
+
+        ``local_hosts`` のホストで修飾した要素（ローカル）と、``shared`` なら修飾なしの要素（共有）を入れる。
+        どちらも無ければ行が無くなる（分からない。接頭辞の規則に戻る）。``since_minutes`` を省くと、前の行を消し、
+        1 日前から開いている行にする（過去にさかのぼって分類が変わる）。渡すと、その分だけ前の時刻で前の行を閉じ、
+        その時刻から新しい行を開く（ジョブが途中で記録を変えた形。それより前の検知は前の分類のまま）。
+        """
+        device = device.lower()
+        mine = (InventoryDatastoreDevice.vcenter_id == self.vid) & (InventoryDatastoreDevice.disk_name == device)
+        async with session_scope(settings=self.settings) as session:
+            if since_minutes is None:
+                since = self.now - timedelta(days=1)
+                await session.execute(delete(InventoryDatastoreDevice).where(mine))
+            else:
+                since = self.at(since_minutes)
+                # 新しい時刻より後に開いた行（前の切り替えの分）は消し、開いている行はその時刻で閉じる。
+                await session.execute(delete(InventoryDatastoreDevice).where(
+                    mine, InventoryDatastoreDevice.valid_from >= since,
+                ))
+                await session.execute(update(InventoryDatastoreDevice).where(
+                    mine, InventoryDatastoreDevice.valid_to.is_(None),
+                ).values(valid_to=since))
+            elements = [f"{host}/{device}" for host in local_hosts] + ([device] if shared else [])
+            session.add_all(
+                InventoryDatastoreDevice(
+                    vcenter_id=self.vid, datastore_moid=f"datastore-{i}", datastore_name=f"ds-{element}",
+                    device_element=element, disk_name=device, valid_from=since, observed_at=since,
+                )
+                for i, element in enumerate(elements)
+            )
+
     async def evaluate(self) -> int:
         """再起動をまたぐように、評価のたびに新しい評価器とセッションを使う。"""
         return (await AlertEvaluator(self.settings).evaluate_all()).firings
@@ -149,6 +190,18 @@ class World:
             session.add(rule)
             await session.flush()
             return rule.id
+
+    async def sent_text(self) -> str:
+        """全ルールの通知の件名・本文・JSON（送り先への中身）と、履歴の対象の表記をつないだもの。"""
+        async with session_scope(settings=self.settings) as session:
+            rows = (await session.execute(
+                select(AlertHistory, AlertNotificationOutbox)
+                .join(AlertNotificationOutbox, AlertNotificationOutbox.history_id == AlertHistory.id)
+            )).all()
+        return "\n".join(
+            f"{h.resource_label}\n{o.subject}\n{o.body}\n{json.dumps(o.notification, ensure_ascii=False)}"
+            for h, o in rows
+        )
 
     async def sends(self, rule_id: int | None = None) -> list[tuple[str, str, str | None, str, str]]:
         async with session_scope(settings=self.settings) as session:
@@ -195,6 +248,11 @@ class World:
         async with session_scope(settings=self.settings) as session:
             for event in (await session.scalars(select(EventRecord))).all():
                 event.occurred_at = as_utc(event.occurred_at) - delta
+            # 対応の表（PR G）の行も、検知との前後を保つようにずらす。
+            for row in (await session.scalars(select(InventoryDatastoreDevice))).all():
+                row.valid_from = as_utc(row.valid_from) - delta
+                if row.valid_to is not None:
+                    row.valid_to = as_utc(row.valid_to) - delta
             for model in (AlertState, AlertEventPatternUnit):
                 for state in (await session.scalars(select(model))).all():
                     for name in ("fired_at", "resolved_at", "last_notified_at"):
@@ -236,6 +294,8 @@ def _add_inventory(session, vid, now: datetime) -> None:
     """クラスタ cl-01（12 台）・cl-02（3 台）の所属と、関係の観測の記録。"""
     since = now - timedelta(days=1)
     session.add(InventorySyncState(vcenter_id=vid, first_success_at=since))
+    # データストアと LUN の対応のジョブ（PR C）。行は ``World.classify`` で入れる。
+    session.add(InventoryStorageSyncState(vcenter_id=vid, mapping_first_success_at=since))
     session.add_all(InventorySyncRun(vcenter_id=vid, observed_at=now - timedelta(minutes=m)) for m in range(0, 70, 10))
     for moid, name in (("domain-c1", "cl-01"), ("domain-c2", "cl-02")):
         session.add(InventoryObject(
@@ -346,14 +406,15 @@ async def test_cluster_body_counts_host_local_devices(settings, monkeypatch) -> 
     world = await _world(settings, grouping="shared")
     for host in _CL1[:3]:
         await world.pdl(host, 5)
-    # ローカルと分かった naa のデバイス（共通でない）も件数に入る。
-    real = grouping.shared_device_id
-    monkeypatch.setattr(grouping, "shared_device_id", lambda d: None if real(d) == _SHARED else real(d))
+    # 対応の表でローカルと分かった naa のデバイス（共通でない）も件数に入る（PR G）。
+    await world.classify(_SHARED, local_hosts=["host-103"])
     await world.pdl("host-103", 4, _SHARED)
     assert await world.evaluate() == 1
     body = (await world.sends())[-1][4]
     assert "範囲内で検知したデバイス: ローカルのデバイス 4 件" in body
     assert _LOCAL not in body and _SHARED not in body
+    # 対応の表のデータストアの名前は、通知に入れない（計画書 6 章の PR G の決定）。
+    assert "ds-" not in body and "datastore-" not in body
 
 
 @pytest.mark.asyncio
@@ -603,19 +664,43 @@ async def test_cluster_and_device_keys_only_move_rows(settings, monkeypatch) -> 
     world, host_rule = await _compare(settings)
     for host, minutes in (("host-100", 10), ("host-101", 9)):
         await world.pdl(host, minutes, _SHARED)
-    # まず、この naa の ID を共有のデバイスと読まない（クラスタでまとまる）。
-    real = grouping.shared_device_id
-    monkeypatch.setattr(grouping, "shared_device_id", lambda detection: None)
+    # まず、対応の表でこの naa の ID が両方のホストのローカルと分かっている（クラスタでまとまる。PR G）。
+    await world.classify(_SHARED, local_hosts=["host-100", "host-101"])
     assert await _step(world, host_rule) == (2, 1)
     assert [key for key, *_ in await world.sends()] == ["@cluster/domain-c1:pdl"]
-    # 共有のデバイスの読み方が変わり（PR C・G）、共通の対象がクラスタからデバイスに変わった。行の付け替えだけ。
-    monkeypatch.setattr(grouping, "shared_device_id", real)
+    # 対応の表が共有に変わり、共通の対象がクラスタからデバイスに変わった。行の付け替えだけ。
+    await world.classify(_SHARED, shared=True)
     assert await _step(world, host_rule) == (0, 0)
     assert await world.states() == {"@cluster/domain-c1:pdl": "resolved", f"@device/{_SHARED}:pdl": "firing"}
+    # 概要の発火中の行の表記も付け替わる（データストアの名前は入らない）。
+    assert await _labels(world) == {f"@device/{_SHARED}:pdl": f"デバイス {_SHARED}（ホスト 2 台）"}
     # 逆も同じ。
-    monkeypatch.setattr(grouping, "shared_device_id", lambda detection: None)
+    await world.classify(_SHARED, local_hosts=["host-100", "host-101"])
     assert await _step(world, host_rule) == (0, 0)
     assert await world.states() == {"@cluster/domain-c1:pdl": "firing", f"@device/{_SHARED}:pdl": "resolved"}
+    assert await _labels(world) == {"@cluster/domain-c1:pdl": "クラスタ cl-01（ホスト 2 台）"}
+    # 対応の行が無くなれば、接頭辞の規則（デバイス）に戻る。これも付け替えだけ。
+    await world.classify(_SHARED)
+    assert await _step(world, host_rule) == (0, 0)
+    assert await world.states() == {"@cluster/domain-c1:pdl": "resolved", f"@device/{_SHARED}:pdl": "firing"}
+    assert all("ds-" not in body and "datastore-" not in body for *_, body in await world.sends())
+
+
+@pytest.mark.asyncio
+async def test_datastore_names_from_the_mapping_never_reach_notifications(settings) -> None:
+    """対応の表で共有と分かったデバイスのまとまりも、データストアの名前は件名・本文・JSON に入れない（6 章の決定）。"""
+    world, host_rule = await _compare(settings)
+    await world.classify(_SHARED, shared=True)
+    await world.classify(_SHARED_2, local_hosts=["host-102", "host-103"])
+    for host, minutes in (("host-100", 10), ("host-101", 9)):
+        await world.pdl(host, minutes, _SHARED)
+    for host in ("host-102", "host-103"):
+        await world.pdl(host, 8, _SHARED_2)
+    assert await _step(world, host_rule) == (4, 2)
+    assert await world.states() == {f"@device/{_SHARED}:pdl": "firing", "@cluster/domain-c1:pdl": "firing"}
+    text = await world.sent_text()
+    assert _SHARED in text and "ローカルのデバイス 2 件" in text
+    assert "ds-" not in text and "datastore-" not in text
 
 
 @pytest.mark.asyncio
@@ -857,8 +942,7 @@ async def test_firing_units_moving_into_a_manually_resolved_row_make_it_firing_w
     await world.resolve("@cluster/domain-c1")
     for host in ("host-100", "host-101"):
         await world.resolve(host, host_rule)
-    real = grouping.shared_device_id
-    monkeypatch.setattr(grouping, "shared_device_id", lambda d: None if real(d) == _SHARED else real(d))
+    await world.classify(_SHARED, local_hosts=["host-102", "host-103"])
     assert await _step(world, host_rule) == (0, 0)
     assert await world.states() == {"@cluster/domain-c1:pdl": "firing", f"@device/{_SHARED}:pdl": "resolved"}
     units = await world.units()
@@ -1091,6 +1175,30 @@ class _Scenario:
         self.sent = defaultdict(int)
         self.snapshot = ""
         self.limit: int | None = None  # 差し替えた行の上限（None は本来の上限）
+        self.last_burst: tuple[list[str], str] | None = None  # 直前の手順が burst なら、そのホストとデバイス
+        self.failing: str | None = None  # この評価で例外にする読み取り（read fails の手順）
+        self.effective = False  # この評価で、対応の表の分類がまとめ方を変えたか
+        self.escaped: str | None = None  # まとめ方の材料の読み取りから評価まで上がった例外
+
+    async def spy_relations(self, session, detections, **kwargs):
+        """評価が読んだまとめ方の材料を、対応の表の分類なし（接頭辞の規則）と比べる（分類が効いた評価を数える）。
+
+        共有の分類は接頭辞の規則と同じまとめ方なので、ローカルと分かったデバイスがあるときだけ比べる。
+        """
+        try:
+            relations = await _real_read_group_relations_safely(session, detections, **kwargs)
+        except Exception as exc:
+            # 例外が評価まで上がると、両方のルールの評価が巻き戻って E1 が見かけ上守られるので、ここで落とす。
+            self.escaped = type(exc).__name__
+            raise
+        if relations.local_devices and self.failing is None:
+            bare = GroupRelations()
+            await group_relations._read_clusters(session, cluster_candidates(detections, set()), bare)
+            if alert_eval_event_pattern._targets(detections, relations)[1] != alert_eval_event_pattern._targets(
+                detections, bare,
+            )[1]:
+                self.effective = True
+        return relations
 
     def fail(self, message: str) -> None:
         steps = "\n".join(f"  {i}: {step}" for i, step in enumerate(self.log))
@@ -1125,9 +1233,13 @@ class _Scenario:
         rng = self.rng
         op = rng.choices(
             ["pdl", "burst", "flood", "apd", "advance_short", "advance_long", "advance_out", "drop", "drop_old",
-             "resolve", "classify", "switch", "patterns", "move", "limit"],
-            weights=[24, 10, 4, 8, 12, 10, 3, 5, 4, 7, 4, 5, 3, 3, 5],
+             "resolve", "classify", "switch", "patterns", "move", "limit", "fail"],
+            weights=[24, 14, 4, 8, 12, 10, 3, 5, 4, 7, 4, 5, 3, 3, 5, 4],
         )[0]
+        burst, self.last_burst = self.last_burst, None
+        # burst の直後は、分類がまとめ方を変える場面を増やすため、8 割はそのデバイスを分類し直す。
+        if burst is not None and rng.random() < 0.8:
+            op = "classify_burst"
         if op == "burst":
             # 同じ頃に複数のホストで同じデバイスの PDL（同じ評価で複数の単位が通知され、束ねる場面）。
             hosts = sorted(rng.sample(_RANDOM_HOSTS, rng.randint(2, 4)))
@@ -1136,6 +1248,8 @@ class _Scenario:
             self.log.append(f"pdl {hosts} {device} {ago}m{where}")
             for host in hosts:
                 await self.pdl(host, device, ago, vid)
+            if vid == self.world.vid and device != _LOCAL:
+                self.last_burst = (hosts, device)
         elif op == "flood":
             # 11 台以上のまとまり（本文のホストの一覧が 10 台で打ち切られる場面）。時刻はホストごとにずらす。
             hosts = sorted(rng.sample(_CL1, rng.randint(11, 12)))
@@ -1194,21 +1308,41 @@ class _Scenario:
             self.sent["limit"] += 1
             self.log.append(f"row limit {self.limit}")
         elif op == "classify":
-            if getattr(grouping.shared_device_id, "_scenario", False):
-                monkeypatch.undo()
-                if self.limit is not None:  # undo で戻した行の上限を、差し替え直す
-                    monkeypatch.setattr(query, "PATTERN_ROW_LIMIT", self.limit)
-                self.log.append("classify naa.…01 as shared again")
-            else:
-                real = grouping.shared_device_id
-
-                def local_01(detection):
-                    device = real(detection)
-                    return None if device == _SHARED else device
-
-                local_01._scenario = True  # type: ignore[attr-defined]
-                monkeypatch.setattr(grouping, "shared_device_id", local_01)
-                self.log.append("classify naa.…01 as local")
+            # データストアと LUN の対応の表（PR C）の行を書き直す（PR G）。1 つ目の vCenter だけ。ローカル（一部の
+            # ホスト）・共有・両方（分からない）・行なし（分からない）のどれか。まとめ方だけが変わる。
+            device = rng.choice([_SHARED, _SHARED_2])
+            kind = rng.choice(["local", "local", "shared", "both", "none"])
+            hosts = sorted(rng.sample(_RANDOM_HOSTS, rng.randint(1, len(_RANDOM_HOSTS)))) if kind in ("local", "both") else []
+            # さかのぼって変える（None）か、少し前・今の時刻から変える（それより前の検知は前の分類のまま）。
+            since = rng.choice([None, None, 4, 0])
+            await self.world.classify(device, local_hosts=hosts, shared=kind in ("shared", "both"), since_minutes=since)
+            self.sent["classify"] += 1
+            if since is not None:
+                self.sent["classify_from"] += 1
+            self.log.append(f"classify {device} as {kind} {hosts} from {since}m")
+        elif op == "classify_burst":
+            # 直前の burst のデバイスを、その一部か全部のホストでローカルにする（さかのぼって）。
+            assert burst is not None
+            hosts, device = burst
+            local = sorted(rng.sample(hosts, rng.randint(1, len(hosts))))
+            await self.world.classify(device, local_hosts=local)
+            self.sent["classify"] += 1
+            self.sent["classify_burst"] += 1
+            self.log.append(f"classify {device} as local {local} (after burst)")
+        elif op == "fail":
+            # まとめ方の材料の読み取り（対応の表・クラスタの関係）が、この評価だけ例外になる。
+            which = rng.choice(["_read_device_mapping", "_read_clusters"])
+            self.sent["fail"] += 1
+            self.log.append(f"read fails: {which}")
+            original = getattr(group_relations, which)
+            self.failing = which
+            setattr(group_relations, which, _failing_read)
+            try:
+                await self.evaluate()
+            finally:
+                setattr(group_relations, which, original)
+                self.failing = None
+            return
         else:
             self.mode = "host" if self.mode == "shared" else "shared"
             await self.world.configure(grouping=self.mode, pattern_ids=self.patterns)
@@ -1306,7 +1440,13 @@ class _Scenario:
         before_id = await self.last_history_id()
         before_host = await self.states(self.host_rule)
         before_shared = await self.shared_view(self.evaluated_mode)
+        self.effective = False
         await self.world.evaluate()
+        if self.escaped is not None:
+            self.fail(f"the grouping read raised {self.escaped} into the evaluation")
+        self.sent["evaluations"] += 1
+        if self.effective:
+            self.sent["effective"] += 1
         host_sent = await self.history(self.host_rule, before_id)
         shared_sent = await self.history(self.world.rule_id, before_id)
         after_host = await self.states(self.host_rule)
@@ -1407,6 +1547,14 @@ class _Scenario:
                 self.fail(f"E5: row {key} is firing but no firing unit is mapped to it")
 
 
+_real_read_group_relations_safely = alert_eval_event_pattern.read_group_relations_safely
+
+
+async def _failing_read(session, *args, **kwargs):
+    # 本物のデータベースの例外（PostgreSQL ではトランザクションを中断させる種類）。
+    await session.execute(text("SELECT * FROM no_such_table_in_the_scenario"))
+
+
 async def _reset_scenario(world: World) -> None:
     async with session_scope(settings=world.settings) as session:
         await session.execute(delete(AlertNotificationOutbox))
@@ -1415,6 +1563,7 @@ async def _reset_scenario(world: World) -> None:
         await session.execute(delete(AlertEventPatternUnit))
         await session.execute(delete(EventEntity))
         await session.execute(delete(EventRecord))
+        await session.execute(delete(InventoryDatastoreDevice))
         for cluster, hosts in (("domain-c1", _CL1), ("domain-c2", _CL2)):
             await session.execute(
                 update(InventoryRelation).where(InventoryRelation.child_moid.in_(hosts)).values(parent_moid=cluster)
@@ -1437,6 +1586,7 @@ async def test_random_scenarios_keep_e1_to_e5(settings, monkeypatch) -> None:
         await world.configure(rule_id=host_rule, pattern_ids=_PATTERNS)
         scenario = _Scenario(world, host_rule, seed, vid2)
         with monkeypatch.context() as patch:
+            patch.setattr(alert_eval_event_pattern, "read_group_relations_safely", scenario.spy_relations)
             for _ in range(scenario.rng.randint(4, 14)):
                 await scenario.step(patch)
         for name, value in scenario.sent.items():
@@ -1448,4 +1598,61 @@ async def test_random_scenarios_keep_e1_to_e5(settings, monkeypatch) -> None:
     # 足した筋書き（2 つ目の vCenter・11 台以上・pattern_ids の変更・インベントリの移動）も起きている。
     assert min(totals["vc2"], totals["flood"], totals["patterns"], totals["move"]) >= count // 10, dict(totals)
     assert totals["limit"] >= count // 5, dict(totals)
+    # 対応の表での分類の切り替え（PR G）も起きている。書いた行の数ではなく、分類でまとめ方が変わった評価を数える。
+    assert totals["classify"] >= count // 10 and totals["classify_from"] >= count // 20, dict(totals)
+    assert totals["effective"] >= totals["evaluations"] // 15, dict(totals)
+    # まとめ方の材料の読み取りが例外になる評価も起きている（そのときも E1〜E5 を守る）。
+    assert totals["fail"] >= count // 10, dict(totals)
     assert totals["shared"] < totals["host"] * 0.9, dict(totals)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken", ["_read_device_mapping", "_read_clusters"])
+async def test_failed_grouping_reads_still_send_the_same_hosts(settings, monkeypatch, caplog, broken) -> None:
+    """対応の表・クラスタの関係の読み取りが例外でも、shared のルールは host のルールと同じホストを通知する。
+
+    対応の表が読めなければ接頭辞の規則、関係が読めなければクラスタでまとめない。セッションは壊れず、あとの評価も続く。
+    ログには例外の型の名前だけ（本文・SQL の引数は出さない）。
+    """
+    caplog.set_level(logging.WARNING)
+    world, host_rule = await _compare(settings)
+    await world.classify(_SHARED, local_hosts=["host-100", "host-101"])
+    for host, minutes in (("host-100", 10), ("host-101", 9), ("host-102", 8)):
+        await world.pdl(host, minutes, _SHARED if host != "host-102" else _LOCAL)
+
+    async def fail(session, *args, **kwargs):
+        # 本物のデータベースの例外（PostgreSQL ではトランザクションを中断させる種類）。
+        await session.execute(text("SELECT secret_column FROM no_such_table"))
+
+    monkeypatch.setattr(group_relations, broken, fail)
+    # 対応の表が読めなければ naa. のデバイスと host-102 の 2 通、関係が読めなければホストごとの 3 通。
+    assert await _step(world, host_rule) == (3, 2 if broken == "_read_device_mapping" else 3)
+    host_keys = {key for key, *_ in await world.sends(host_rule)}
+    assert host_keys == {f"host-10{i}:pdl" for i in range(3)}
+    units = await world.units()
+    assert {key for key, (state, _) in units.items() if state == "firing"} == host_keys
+    assert "secret_column" not in caplog.text and "no_such_table" not in caplog.text
+    # 読めるようになったあとの評価も続く（付け替えだけで送らない）。新しいホストは通知する。
+    monkeypatch.undo()
+    await world.pdl("host-103", 5, _LOCAL)
+    assert await _step(world, host_rule) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_notifications_never_read_datastore_names(settings, monkeypatch) -> None:
+    """通知の評価は、対応の表から分類だけを読み、データストアの名前は読まない（結果に名前が無い）。"""
+    world, host_rule = await _compare(settings)
+    await world.classify(_SHARED, shared=True)
+    for host, minutes in (("host-100", 10), ("host-101", 9)):
+        await world.pdl(host, minutes, _SHARED)
+    seen = []
+    real = alert_eval_event_pattern.read_group_relations_safely
+
+    async def spy(*args, **kwargs):
+        relations = await real(*args, **kwargs)
+        seen.append((kwargs.get("with_datastores", False), dict(relations.device_datastores)))
+        return relations
+
+    monkeypatch.setattr(alert_eval_event_pattern, "read_group_relations_safely", spy)
+    assert await _step(world, host_rule) == (2, 1)
+    assert seen and all(flag is False and names == {} for flag, names in seen)

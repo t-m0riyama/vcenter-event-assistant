@@ -13,6 +13,7 @@ from vcenter_event_assistant.services.event_patterns.grouping import (
     DetectionGroup,
     cluster_candidates,
     cluster_key,
+    device_key,
     group_detections,
     shared_device_id,
 )
@@ -475,3 +476,42 @@ def test_apd_with_the_same_naa_far_apart_groups_neither_by_device_nor_by_cluster
     members = [_apd("host-1", 0, "naa.X"), _apd("host-2", 11, "naa.X")]
     rows, _ = _apd_rows(members, {"host-1": "domain-c1", "host-2": "domain-c1"})
     assert _shape(rows) == ([], ["host-1", "host-2"])
+
+
+# --- PR G: 対応の表でローカルと分かったデバイス --------------------------------------------------
+
+
+def test_device_recorded_as_local_falls_to_the_cluster():
+    """対応の表でローカル（ホストで修飾した要素）と分かった naa. は、デバイスでまとめず、クラスタに落とす。"""
+    members = [_det("host-1", 0), _det("host-2", 1), _det("host-3", 2)]
+    clusters = {cluster_key(m): "domain-c1" for m in members}
+    local = {device_key(members[0])}
+    assert shared_device_id(members[0], local) is None
+    assert shared_device_id(members[1], local) == "naa.600a"
+    rows = group_detections(members, clusters, local)
+    # host-2・host-3 は共有のまま、デバイスでまとまる。host-1 はクラスタの候補になるが、相手がいないので単独。
+    assert _shape(rows) == ([("device", "naa.600a", "naa.600a", ("host-2", "host-3"))], ["host-1"])
+    assert cluster_candidates(members, local) == []
+    # 3 台ともローカルなら、同じクラスタの 3 台のまとまりになる。
+    all_local = {device_key(m) for m in members}
+    rows = group_detections(members, clusters, all_local)
+    assert _shape(rows) == ([("cluster", "domain-c1", None, ("host-1", "host-2", "host-3"))], [])
+    assert cluster_candidates(members, all_local) == members
+
+
+def test_local_device_key_depends_on_the_host_time_and_device():
+    """鍵は vCenter・ホスト・first_utc・小文字のデバイス ID。ほかの検知には効かない。"""
+    member = _det("host-1", 0, device="NAA.600A")
+    assert device_key(member) == (VC, "host-1", member.first_utc, "naa.600a")
+    assert device_key(_det("host-1", 0, device="mpx.vmhba1:C0:T0:L0")) is None
+    assert device_key(_apd("host-1", 0, None)) is None
+    assert device_key(_apd("host-1", 0, "eui.0011")) == (VC, "host-1", T0, "eui.0011")
+    other = _det("host-1", 0, device="naa.600b")
+    assert shared_device_id(other, {device_key(member)}) == "naa.600b"
+
+
+def test_apd_with_a_local_device_falls_to_the_cluster():
+    members = [_apd("host-1", 0, "naa.X"), _apd("host-2", 1, "naa.X")]
+    clusters = {cluster_key(m): "domain-c1" for m in members}
+    rows = group_detections(members, clusters, {device_key(members[1])})
+    assert _shape(rows) == ([("cluster", "domain-c1", None, ("host-1", "host-2"))], [])
