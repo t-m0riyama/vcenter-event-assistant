@@ -12,10 +12,20 @@ from __future__ import annotations
 
 from typing import get_args
 
-from vcenter_event_assistant.api.schemas.alerts import AlertRuleType
+from vcenter_event_assistant.api.schemas.alerts import AlertRuleCreate, AlertRuleType
+from vcenter_event_assistant.api.schemas.chat import IncidentTimelineManualSnapshotCreateResponse
+from vcenter_event_assistant.api.schemas.diagnostics import DiagnosticRunRead
+from vcenter_event_assistant.api.schemas.incidents import EntryKind, IncidentLevel
 from vcenter_event_assistant.rules.config_changes import CONFIG_CHANGE_LABELS
+from vcenter_event_assistant.services.diagnostics.catalog import BUILTIN_COMMANDS
+from vcenter_event_assistant.services.diagnostics.ssh import ErrorCode, Product
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
+from vcenter_event_assistant.services.incidents import CHANGE_LABELS, LINK_NAMES, STATUS_LABELS, IncidentStatus
 
+# vSphere の EventSeverity を小文字にした値（collectors/events.py が小文字にそろえる）。
+EVENT_SEVERITIES = frozenset({"error", "warning", "info", "user"})
+# 遠隔のログのコレクタの重大度（parser.py の LEVEL。warn は warning にそろえる）。
+LOG_SEVERITIES = frozenset({"panic", "critical", "error", "warning", "info", "debug", "verbose"})
 # 遠隔のログのコレクタの組み込みの種類（config.py の PRESETS）。
 LOG_KINDS = frozenset({"vmkernel", "hostd", "vpxa", "vpxd"})
 # タイムラインのログの項目の entity_type（incident_timeline_view.py の _LOG_ENTITY_TYPE）。
@@ -54,6 +64,21 @@ ALLOWED_VALUES: dict[str, frozenset[str]] = {
     "alert_state": ALERT_STATES,
     "config_change_kind": frozenset(CONFIG_CHANGE_LABELS),
     "pattern_id": frozenset(PATTERN_TITLES),
+    # インシデントの写し（DB の文字列の列。型が値を検査しないので一覧で確かめる）。
+    "event_severity": EVENT_SEVERITIES,
+    "log_severity": LOG_SEVERITIES,
+    "incident_status": frozenset(get_args(IncidentStatus)),
+    "incident_level": frozenset(get_args(IncidentLevel)),
+    # 改訂 6 で生成した文を経過に残す種類（llm）を足す。
+    "entry_kind": frozenset(get_args(EntryKind)) | {"llm"},
+    "alert_level": frozenset(get_args(AlertRuleCreate.model_fields["alert_level"].annotation)),
+    "command_kind": frozenset(get_args(DiagnosticRunRead.model_fields["command_kind"].annotation)),
+    "diagnostic_status": frozenset(get_args(DiagnosticRunRead.model_fields["status"].annotation)),
+    "product": frozenset(get_args(Product)),
+    "error_code": frozenset(get_args(ErrorCode)),
+    "snapshot_kind": frozenset(
+        get_args(IncidentTimelineManualSnapshotCreateResponse.model_fields["snapshot_kind"].annotation),
+    ),
 }
 
 # 欄の規則（``C:<名前>``）から引く定数の表: 鍵の欄の名前と、鍵 → 送る値。応答の値は使わない。
@@ -61,4 +86,17 @@ CONSTANTS: dict[str, tuple[str, dict[str, str]]] = {
     "pattern_title": ("pattern_id", PATTERN_TITLES),
     "pattern_description": ("pattern_id", PATTERN_DESCRIPTIONS),
     "config_change_label": ("kind", CONFIG_CHANGE_LABELS),
+}
+
+# 経過の定型の文の語（services/incidents.py と api/routes/incidents.py）。紐付けの結果の語は関数の中の
+# 定数なので写して持ち、文字列が元のコードにあることをテストで確かめる。
+INCIDENT_STATUS_LABELS = STATUS_LABELS
+INCIDENT_CHANGE_LABELS = CHANGE_LABELS
+INCIDENT_LEVELS = get_args(IncidentLevel)
+INCIDENT_LINK_NAMES = tuple(LINK_NAMES.values())
+LINK_REASONS = ("紐付け済みでした", "見つかりませんでした", "結果がありませんでした", "上限を超えました")
+# 組み込みの診断コマンドの題（command_ref から引き直す）と、引数の名前 → 型。
+COMMAND_TITLES = {ref: command.title for ref, command in BUILTIN_COMMANDS.items()}
+COMMAND_PARAMS = {
+    ref: {d["name"]: d["type"] for d in command.param_definitions} for ref, command in BUILTIN_COMMANDS.items()
 }
