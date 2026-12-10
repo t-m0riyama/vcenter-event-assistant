@@ -5,12 +5,15 @@
 # ruff: noqa: F811
 
 from datetime import timedelta
+from typing import get_args
 from uuid import UUID
 
+from vcenter_event_assistant.api.routes.search import SearchableEntityType
 from vcenter_event_assistant.auth.timeutil import utcnow
 from vcenter_event_assistant.collectors.inventory import InventoryObjectData
 from vcenter_event_assistant.db import session_scope
 from vcenter_event_assistant.db.models import EventRecord, EventTypeGuide, Incident
+from vcenter_event_assistant.services.global_search import SEARCHABLE_ENTITY_TYPES
 
 from test_inventory_api import (  # noqa: F401  (fixture の再利用)
     add_center,
@@ -230,6 +233,52 @@ async def test_entities_rank_exact_prefix_contains_then_name(inventory_client, i
     limited = (await search(inventory_client, "db", limit=3)).json()["entities"]
     assert names(limited) == ["DB", "db-01", "db-02"]
     assert limited["total"] == 8
+
+
+async def test_entities_narrowed_by_entity_types(inventory_client, inventory_session):
+    """entity_types を渡すと、対象をその種類だけから探し、上限と total もその種類で数える（Issue #554）。
+    種別とインシデントは変えない。"""
+    session = inventory_session
+    vc = await add_center(session, "vc")
+    objects = {f"ds-{i}": InventoryObjectData("Datastore", f"db-store-{i}") for i in range(10)}
+    objects |= {
+        "host-1": InventoryObjectData("HostSystem", "esx-db"),
+        "vm-1": InventoryObjectData("VirtualMachine", "web-db"),
+    }
+    await observe(session, vc, NOW - timedelta(minutes=5), objects, set())
+    session.add(EventTypeGuide(event_type="DbEvent", general_meaning="db の説明"))
+    await session.flush()
+
+    # 種類を絞らないと、上位 8 件がデータストアで埋まる
+    plain = (await search(inventory_client, "db")).json()
+    assert {e["entity_type"] for e in plain["entities"]["items"]} == {"Datastore"}
+    assert plain["entities"]["total"] == 12
+
+    narrowed = (
+        await search(inventory_client, "db", entity_types=["HostSystem", "VirtualMachine"])
+    ).json()
+    assert [(e["entity_type"], e["name"]) for e in narrowed["entities"]["items"]] == [
+        ("HostSystem", "esx-db"),
+        ("VirtualMachine", "web-db"),
+    ]
+    assert narrowed["entities"]["total"] == 2
+    assert narrowed["event_types"] == plain["event_types"]
+    assert narrowed["incidents"] == plain["incidents"]
+
+    one = (await search(inventory_client, "db", entity_types="Datastore", limit=3)).json()["entities"]
+    assert [e["entity_type"] for e in one["items"]] == ["Datastore"] * 3
+    assert one["total"] == 10
+
+
+def test_entity_types_parameter_matches_searchable_types():
+    assert set(get_args(SearchableEntityType)) == set(SEARCHABLE_ENTITY_TYPES)
+
+
+async def test_entity_types_rejects_unknown_types(inventory_client):
+    """検索できる 7 つの種類のほか（フォルダなど）と空の値は 422。"""
+    for value in ("Folder", "", "virtualmachine"):
+        response = await search(inventory_client, "db", entity_types=value)
+        assert response.status_code == 422, value
 
 
 async def test_entities_case_insensitive_and_japanese(inventory_client, inventory_session):

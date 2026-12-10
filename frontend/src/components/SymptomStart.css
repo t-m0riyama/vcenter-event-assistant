@@ -1,0 +1,93 @@
+/** 症状から調査を始めるダイアログ（Issue #554）。 */
+.symptom-start {
+  width: min(640px, calc(100vw - 2 * var(--spacing-6)));
+}
+
+/* 本文だけをスクロールさせ、見出しと「タイムラインを開く」を常に見せる */
+.symptom-start[open] > form {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 2 * var(--spacing-8));
+}
+
+.symptom-start .dialog__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-3);
+  min-height: 0;
+}
+
+.symptom-start .dialog__body p {
+  margin: 0;
+}
+
+.symptom-start__legend {
+  font-weight: var(--font-weight-semibold);
+}
+
+.symptom-start__symptoms {
+  display: flex;
+  flex-direction: column;
+}
+
+.symptom-start__symptom {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  min-height: 44px;
+  cursor: pointer;
+}
+
+.symptom-start__target {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-2);
+  align-items: flex-start;
+}
+
+.symptom-start__target input[type='search'] {
+  width: 100%;
+  min-height: 44px;
+}
+
+.symptom-start__candidates {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  width: 100%;
+}
+
+.symptom-start__candidates li {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  min-width: 0;
+}
+
+.symptom-start__candidates .btn {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+/* 削除済みは、ボタンの名前に含めて読み上げにも入れ、見た目は弱い文字にする */
+.symptom-start__removed {
+  margin-inline-start: var(--spacing-2);
+  font-weight: normal;
+  color: var(--color-text-secondary);
+}
+
+/* ヒントの最後の 1 文字だけが次の行に残らないようにする */
+.symptom-start .hint {
+  text-wrap: pretty;
+}
+
+.symptom-start__error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-2);
+}
