@@ -24,13 +24,22 @@ from vcenter_event_assistant.api.schemas.dashboard import (
     DashboardDetectedPatterns,
     DashboardFiringAlertRow,
     DashboardFiringAlerts,
+    NewFiredAlertRow,
+    NewFiredAlerts,
+    NewRedAlarmRow,
+    NewRedAlarms,
 )
+from vcenter_event_assistant.api.schemas.base import UtcDateTime
 from vcenter_event_assistant.db.models import EventRecord, VCenter
 from vcenter_event_assistant.services.dashboard_attention import (
     ATTENTION_ROWS_LIMIT,
     count_firing_alerts,
     detected_patterns_last_24h,
+    latest_alarm_seen_at,
+    latest_fired_history_id,
     read_firing_alerts,
+    read_new_fired,
+    read_new_red_alarms,
 )
 from vcenter_event_assistant.services.event_patterns.grouping import DetectionGroup, DetectionRow
 from vcenter_event_assistant.settings import Settings
@@ -53,8 +62,15 @@ _TOP_EVENT_TYPES_LIMIT = 10
 @router.get("/attention", dependencies=[RequireViewer], response_model=DashboardAttention)
 async def dashboard_attention(
     session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_app_settings),
+    fired_after_id: Annotated[int | None, Query(ge=0)] = None,
+    red_alarms_after: Annotated[UtcDateTime | None, Query()] = None,
 ) -> DashboardAttention:
-    """タブのアテンションドット用の軽量カウント。summary と違い一覧やガイドは返さない。"""
+    """タブのアテンションドット用の軽量カウント。summary と違い一覧やガイドは返さない。
+
+    画面を開いている間の新しいアラートの知らせ（Issue #556）にも使う。基準を渡したときだけ、
+    それより後に発火したアラートと、新しく見えた重大アラームを返す（行は上限まで、件数は全部）。
+    """
     day_ago = datetime.now(timezone.utc) - timedelta(hours=24)
     notable = await session.execute(
         select(func.count())
@@ -64,6 +80,52 @@ async def dashboard_attention(
     return DashboardAttention(
         notable_events_last_24h=int(notable.scalar_one() or 0),
         firing_alerts=await count_firing_alerts(session),
+        latest_fired_history_id=await latest_fired_history_id(session),
+        latest_alarm_seen_at=await latest_alarm_seen_at(session, red_alarms_after),
+        new_fired=None if fired_after_id is None else await _new_fired(session, settings, fired_after_id),
+        new_red_alarms=None if red_alarms_after is None else await _new_red_alarms(session, red_alarms_after),
+    )
+
+
+async def _new_fired(session: AsyncSession, settings: Settings, after_id: int) -> NewFiredAlerts:
+    fired = await read_new_fired(session, after_id, settings.perf_sample_interval_seconds)
+    return NewFiredAlerts(
+        total=fired.total,
+        items=[
+            NewFiredAlertRow(
+                id=item.id,
+                rule_id=item.rule_id,
+                rule_name=item.rule.name if item.rule else None,
+                rule_type=item.rule.rule_type if item.rule else "",
+                alert_level=item.alert_level,
+                context_key=item.context_key,
+                occurred_at=item.occurred_at,
+                vcenter_id=str(target.vcenter_id) if target.vcenter_id else None,
+                entity_moid=target.entity_moid,
+                entity_name=target.entity_name,
+                scope_name=target.scope_name,
+            )
+            for item, target in fired.rows
+        ],
+    )
+
+
+async def _new_red_alarms(session: AsyncSession, after: datetime) -> NewRedAlarms:
+    alarms = await read_new_red_alarms(session, after)
+    return NewRedAlarms(
+        total=alarms.total,
+        items=[
+            NewRedAlarmRow(
+                id=row.id,
+                vcenter_id=row.vcenter_id,
+                alarm_name=row.alarm_name,
+                entity_name=row.entity_name,
+                entity_moid=row.entity_moid,
+                triggered_at=row.triggered_at,
+                first_seen_at=row.first_seen_at,
+            )
+            for row in alarms.rows
+        ],
     )
 
 

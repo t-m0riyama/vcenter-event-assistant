@@ -13,11 +13,14 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
-from vcenter_event_assistant.db.models import AlertRule, AlertState
+from vcenter_event_assistant.auth.timeutil import as_utc
+from vcenter_event_assistant.db.models import AlertHistory, AlertRule, AlertState, VCenterAlarmInterval
 from vcenter_event_assistant.services.alert_history_read import (
     AlertHistoryTarget,
     AlertTargetSource,
+    resolve_alert_history_targets,
     resolve_alert_targets,
 )
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
@@ -177,3 +180,87 @@ async def detected_patterns_last_24h(session: AsyncSession) -> DetectedPatterns:
         )
         _cache = (time.monotonic(), result)
         return result
+
+
+# 新しいアラートの知らせ（Issue #556）で一度に返す行の数。件数は total で別に数える。
+NEW_ALERT_ROWS_LIMIT = 20
+
+
+async def latest_fired_history_id(session: AsyncSession) -> int | None:
+    """通知履歴の発火の行の最大の id。``notified_at`` は配信のやり直しで進むので、新しさは id で見る。"""
+    return await session.scalar(select(func.max(AlertHistory.id)).where(AlertHistory.state == "firing"))
+
+
+async def latest_alarm_seen_at(session: AsyncSession, after: datetime | None = None) -> datetime | None:
+    """アラームの区間を初めて見た時刻（アプリの時計）の最大。
+
+    基準 ``after`` を渡したときは、``last_seen_at > after`` の区間だけから取り、無ければ ``after`` を返す。
+    ``last_seen_at`` は常に ``first_seen_at`` 以上なので、基準より後に見えた区間を取りこぼさず、
+    その索引（``ix_vcenter_alarm_intervals_last_seen_at``）で引ける。全件を読むのは基準の無い要求
+    （ブラウザのタブの最初の 1 回）だけになる。アラームの時刻はアプリの時計なので、DB を作り直しても戻らない。
+    """
+    model = VCenterAlarmInterval
+    if after is None:
+        return await session.scalar(select(func.max(model.first_seen_at)))
+    latest = await session.scalar(select(func.max(model.first_seen_at)).where(model.last_seen_at > after))
+    # SQLite の集計は時刻の型を落として naive で返る
+    return after if latest is None else max(as_utc(latest), as_utc(after))
+
+
+@dataclass(frozen=True)
+class NewFired:
+    total: int
+    rows: list[tuple[AlertHistory, AlertHistoryTarget]]
+
+
+async def read_new_fired(session: AsyncSession, after_id: int, perf_sample_interval_seconds: int) -> NewFired:
+    """基準の id より後の発火の行の数と、新しい順の先頭の行。対象は通知履歴と同じ関数で解決する。"""
+    where = (AlertHistory.state == "firing", AlertHistory.id > after_id)
+    total = await session.scalar(select(func.count()).select_from(AlertHistory).where(*where))
+    items = list(
+        (
+            await session.scalars(
+                select(AlertHistory)
+                .options(selectinload(AlertHistory.rule))
+                .where(*where)
+                .order_by(AlertHistory.id.desc())
+                .limit(NEW_ALERT_ROWS_LIMIT)
+            )
+        ).all()
+    )
+    targets = await resolve_alert_history_targets(session, items, perf_sample_interval_seconds)
+    return NewFired(total=int(total or 0), rows=[(item, targets[item.id]) for item in items])
+
+
+@dataclass(frozen=True)
+class NewRedAlarms:
+    total: int
+    rows: list[VCenterAlarmInterval]
+
+
+async def read_new_red_alarms(session: AsyncSession, after: datetime) -> NewRedAlarms:
+    """基準の時刻より後に初めて見えた、開いている重大のアラームの区間。
+
+    基準ちょうどの区間は含めない（排他の境界）。区間の ``first_seen_at`` は保存の直前の時刻で、2 台の vCenter の
+    保存が並ぶと、基準より前の時刻の区間が後から確定することがある。画面はそれを拾うため基準を少し遡らせて渡し、
+    重複は区間の id で除く。
+    警告から重大に上がった区間は ``first_seen_at`` が動かないので含まない。
+    ``last_seen_at`` は常に ``first_seen_at`` 以上なので、``last_seen_at > after`` を足しても結果は変わらず、
+    その索引（``ix_vcenter_alarm_intervals_last_seen_at``）で引ける（全タブから 60 秒ごとに呼ばれる）。
+    """
+    model = VCenterAlarmInterval
+    where = (
+        model.last_seen_at > after,
+        model.first_seen_at > after,
+        model.ended_at.is_(None),
+        model.last_severity == "red",
+    )
+    total = await session.scalar(select(func.count()).select_from(model).where(*where))
+    rows = list(
+        (
+            await session.scalars(
+                select(model).where(*where).order_by(model.first_seen_at.desc(), model.id).limit(NEW_ALERT_ROWS_LIMIT)
+            )
+        ).all()
+    )
+    return NewRedAlarms(total=int(total or 0), rows=rows)
