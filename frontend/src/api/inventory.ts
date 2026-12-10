@@ -12,14 +12,19 @@ import {
   type InventoryStatusResponse,
 } from './schemas'
 
+/**
+ * 対象の影響範囲。`at` を省くと今（サーバーの上限）の関係を返す（対象の詳細画面）。`from`・`to` を渡すと期間中の変化も返す。
+ */
 export async function getInventoryImpact(query: {
   vcenter_id: string
   entity_moid: string
-  at: string
-  from: string
-  to: string
+  at?: string
+  from?: string
+  to?: string
 }, signal?: AbortSignal): Promise<InventoryImpactResponse> {
-  const raw = await apiGet<unknown>(`/api/inventory/impact?${new URLSearchParams(query)}`, signal)
+  const params = new URLSearchParams()
+  for (const [name, value] of Object.entries(query)) if (value !== undefined) params.set(name, value)
+  const raw = await apiGet<unknown>(`/api/inventory/impact?${params}`, signal)
   return inventoryImpactResponseSchema.parse(raw)
 }
 

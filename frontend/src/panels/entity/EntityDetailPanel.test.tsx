@@ -247,6 +247,8 @@ describe('EntityDetailPanel', () => {
     expect(count('/api/entities/alerts')).toBe(2)
     expect(count('/api/alarms/active')).toBe(2)
     expect(count('/api/alarms/history')).toBe(2)
+    // 見出しも 1 回だけ読み直す（消えた・戻ったを関係の区画に渡すため）
+    expect(count('/api/entities/summary')).toBe(2)
     // 要求の期間が、見えるようになった時刻まで進んでいる（見出しの「対象の期間」と同じ窓）
     expect(lastWindow('/api/alarms/history')).toEqual({
       from: new Date(shownAt - 6 * 3_600_000).toISOString(), to: new Date(shownAt).toISOString(),
@@ -278,6 +280,7 @@ describe('EntityDetailPanel', () => {
     expect(count('/api/entities/alerts')).toBe(2)
     expect(count('/api/alarms/active')).toBe(2)
     expect(count('/api/alarms/history')).toBe(2)
+    expect(count('/api/entities/summary')).toBe(2)
     expect(lastWindow('/api/alarms/history').to).toBe(new Date(shownAt).toISOString())
     vi.useRealTimers()
   })
@@ -414,6 +417,66 @@ describe('EntityDetailPanel', () => {
     expect(await screen.findByText('間隔 60')).toBeInTheDocument()
   })
 
+  it('見出しに、区画から知らされた紐付くインシデントの件数を出す（PR F）', async () => {
+    setHash(`#/entity/${VC}/host-10`)
+    const reported: { report?: EntitySectionProps['reportCount'] } = {}
+    const sections: EntitySection[] = [{
+      id: 'incidents', title: 'インシデント', appliesTo: historySection,
+      render: ({ reportCount }) => { reported.report = reportCount; return <p>区画</p> },
+    }]
+    renderPanel({ sections })
+    await answer(0, jsonResponse(summary()))
+    const facts = screen.getByRole('group', { name: '対象の情報' })
+    expect(within(facts).getByText('紐付くインシデント').nextSibling).toHaveTextContent('—')
+    act(() => reported.report?.('incidents', 3))
+    expect(within(facts).getByText('紐付くインシデント').nextSibling).toHaveTextContent('3 件')
+    act(() => reported.report?.('incidents', 3, true))
+    expect(within(facts).getByText('紐付くインシデント').nextSibling).toHaveTextContent('3 件（更新失敗・前回値）')
+  })
+
+  it('見出しの消えた時刻を区画に渡す（関係の区画が、消えた対象の影響範囲を読まないため）', async () => {
+    const probe: EntitySection = {
+      id: 'probe', title: '消えた時刻', appliesTo: historySection,
+      render: ({ removedAt }) => <p>消えた {String(removedAt)}</p>,
+    }
+    setHash(`#/entity/${VC}/host-10`)
+    renderPanel({ sections: [probe] })
+    await answer(0, jsonResponse(summary({ status: 'absent_at_time' }, { removed_at: '2026-12-08T03:00:00Z' })))
+    expect(await screen.findByText('消えた 2026-12-08T03:00:00Z')).toBeInTheDocument()
+  })
+
+  it('関係する対象のリンクで別の対象へ移ると、前の対象の関係を出さず、移った先の関係を読む（PR F）', async () => {
+    const relations = ENTITY_SECTIONS.filter((s) => s.id === 'relations')
+    const impact = (target: Record<string, unknown>, groups: unknown[]) => ({
+      target, at: '2026-12-09T00:00:00Z', status: 'ok', recorded_since: '2026-12-01T00:00:00Z',
+      last_success_at: '2026-12-09T00:00:00Z', observed_before: null, observed_after: null, groups, changes: null,
+    })
+    setHash(`#/entity/${VC}/host-10?range=6h`)
+    renderPanel({ sections: relations })
+    await answer(0, jsonResponse(summary()))
+    await waitFor(() => expect(calls).toHaveLength(2))
+    expect(calls[1].url).toBe(`/api/inventory/impact?vcenter_id=${VC}&entity_moid=host-10`)
+    await answer(1, jsonResponse(impact(
+      { moid: 'host-10', entity_type: 'HostSystem', name: 'esx-01' },
+      [{ relation: 'vms', items: [{ moid: 'vm-20', entity_type: 'VirtualMachine', name: 'guest-1', removed: false }], total: 1 }],
+    )))
+    const link = await screen.findByRole('link', { name: 'guest-1' })
+    expect(link).toHaveAttribute('href', `#/entity/${VC}/vm-20?range=6h`)
+
+    navigate(link.getAttribute('href')!)
+    // 移った直後（見出しが届く前）から、前の対象の関係は出さない
+    expect(screen.queryByRole('link', { name: 'guest-1' })).not.toBeInTheDocument()
+    await answer(2, jsonResponse(summary({}, { moid: 'vm-20', entity_type: 'VirtualMachine', name: 'guest-1' })))
+    await waitFor(() => expect(calls).toHaveLength(4))
+    expect(calls[3].url).toBe(`/api/inventory/impact?vcenter_id=${VC}&entity_moid=vm-20`)
+    await answer(3, jsonResponse(impact(
+      { moid: 'vm-20', entity_type: 'VirtualMachine', name: 'guest-1' },
+      [{ relation: 'hosts', items: [{ moid: 'host-10', entity_type: 'HostSystem', name: 'esx-01', removed: false }], total: 1 }],
+    )))
+    expect(await screen.findByRole('link', { name: 'esx-01' })).toHaveAttribute('href', `#/entity/${VC}/host-10?range=6h`)
+    expect(heading()).toHaveTextContent('対象の詳細: guest-1（VM）')
+  })
+
   it('「戻る」で onBack を呼ぶ', async () => {
     setHash(`#/entity/${VC}/host-10`)
     const { onBack } = renderPanel()
@@ -477,5 +540,117 @@ describe('EntityDetailPanel', () => {
     navigate(`#/entity/${VC}/host-11`)
     expect(heading()).toHaveFocus()
     outside.remove()
+  })
+
+  describe('見出しの読み直し（パネルが期間を進めたとき）', () => {
+    const REMOVED = summary({ status: 'absent_at_time' }, { removed_at: '2026-12-08T03:00:00Z' })
+    const impactBody = {
+      target: { moid: 'host-10', entity_type: 'HostSystem', name: 'esx-01' }, at: '2026-12-09T00:00:00Z', status: 'ok',
+      recorded_since: '2026-12-01T00:00:00Z', last_success_at: '2026-12-09T00:00:00Z', observed_before: null, observed_after: null,
+      groups: [{ relation: 'vms', items: [{ moid: 'vm-20', entity_type: 'VirtualMachine', name: 'guest-1', removed: false }], total: 1 }],
+      changes: null,
+    }
+
+    /** 見出しは ``heads`` を順に返す（尽きたら最後の値。``'fail'`` は 500）。関係は常に同じ影響範囲。 */
+    function stubHeads(heads: (Summary | 'fail')[]) {
+      const urls: string[] = []
+      let next = 0
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        urls.push(url)
+        if (url.startsWith('/api/entities/summary')) {
+          const head = heads[Math.min(next++, heads.length - 1)]
+          return head === 'fail' ? jsonResponse({ detail: 'boom' }, 500) : jsonResponse(head)
+        }
+        return jsonResponse(impactBody)
+      }))
+      return (prefix: string) => urls.filter((url) => url.startsWith(prefix)).length
+    }
+
+    const relations = () => ENTITY_SECTIONS.filter((s) => s.id === 'relations')
+
+    it('開いている間に対象が一覧に戻ったら、自動更新の読み直しで関係を読み、見出しは読み込み中に戻らない', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      const count = stubHeads([REMOVED, summary()])
+      setHash(`#/entity/${VC}/host-10`)
+      renderPanel({ sections: relations() })
+      expect(await screen.findByText(/現在の関係はありません/)).toBeInTheDocument()
+      expect(count('/api/inventory/impact')).toBe(0)
+      expect(screen.getByText('消えた時刻')).toBeInTheDocument()
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000) })
+      expect(screen.queryByText('見出しを読み込み中…')).not.toBeInTheDocument()
+      expect(await screen.findByRole('link', { name: 'guest-1' })).toBeInTheDocument()
+      expect(screen.queryByText('消えた時刻')).not.toBeInTheDocument()
+      expect(count('/api/entities/summary')).toBe(2)
+      expect(count('/api/inventory/impact')).toBe(1)
+      expect(heading()).toHaveTextContent('対象の詳細: esx-01（ホスト）')
+    })
+
+    it('開いている間に対象が消えたら、自動更新の読み直しで関係の区画が注記に切り替わる', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      const count = stubHeads([summary(), REMOVED])
+      setHash(`#/entity/${VC}/host-10`)
+      renderPanel({ sections: relations() })
+      expect(await screen.findByRole('link', { name: 'guest-1' })).toBeInTheDocument()
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000) })
+      expect(await screen.findByText(/現在の関係はありません/)).toBeInTheDocument()
+      expect(screen.queryByRole('link', { name: 'guest-1' })).not.toBeInTheDocument()
+      expect(screen.getByText('消えた時刻')).toBeInTheDocument()
+      expect(count('/api/entities/summary')).toBe(2)
+      // 同じ自動更新で関係の区画も読み直す（見出しと並んで出る）。見出しが消えたと知らせた後は読まない
+      expect(count('/api/inventory/impact')).toBe(2)
+      await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000) })
+      expect(count('/api/entities/summary')).toBe(3)
+      expect(count('/api/inventory/impact')).toBe(2)
+    })
+
+    it('読み直しに失敗しても、前の見出しを残す', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      const count = stubHeads([summary(), 'fail'])
+      setHash(`#/entity/${VC}/host-10`)
+      renderPanel()
+      await waitFor(() => expect(heading()).toHaveTextContent('対象の詳細: esx-01（ホスト）'))
+      await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000) })
+      await waitFor(() => expect(count('/api/entities/summary')).toBe(2))
+      expect(await screen.findByText(/^見出しを読み込めませんでした/)).toBeInTheDocument()
+      expect(heading()).toHaveTextContent('対象の詳細: esx-01（ホスト）')
+      expect(screen.getByRole('group', { name: '対象の情報' })).toHaveTextContent('vc-main')
+      expect(screen.queryByText('見出しを読み込み中…')).not.toBeInTheDocument()
+    })
+
+    it('見出しの要求は、自動更新で 1 本増え、詳細画面のタブに戻ったときは 1 本だけ、期間の種類を変えても増えない', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      const count = stubHeads([summary()])
+      setHash(`#/entity/${VC}/host-10?range=6h`)
+      const view = renderPanel()
+      await waitFor(() => expect(count('/api/entities/summary')).toBe(1))
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+      expect(count('/api/entities/summary')).toBe(1)
+
+      // 自動更新の間隔ごとに 1 本
+      await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000) })
+      expect(count('/api/entities/summary')).toBe(2)
+
+      // 期間の種類を変えても、見出しは読み直さない（対象は同じ）
+      fireEvent.change(screen.getByLabelText('期間'), { target: { value: '24h' } })
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+      expect(count('/api/entities/summary')).toBe(2)
+
+      // 詳細画面のタブを離れて戻ると 1 本（二重にしない）
+      view.rerender({ active: false })
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+      view.rerender({ active: true })
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+      expect(count('/api/entities/summary')).toBe(3)
+
+      // ページが隠れて見えるようになったときも 1 本
+      act(() => setVisibility('hidden'))
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+      act(() => setVisibility('visible'))
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+      expect(count('/api/entities/summary')).toBe(4)
+    })
   })
 })

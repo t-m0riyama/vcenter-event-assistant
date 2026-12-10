@@ -3,17 +3,10 @@ import { useEffect, useId, useState } from 'react'
 import { ApiError } from '../../api'
 import { getInventoryImpact } from '../../api/inventory'
 import type { InventoryImpactResponse } from '../../api/schemas'
+import { ImpactGroupList, INLINE_ITEM_LIMIT } from '../../components/ImpactGroupList'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { TimelineMountChanges } from './TimelineMountChanges'
 import { ENTITY_TYPE_LABELS } from './timelineLabels'
-
-const relationLabels = {
-  cluster: 'クラスタ',
-  hosts: 'ホスト',
-  vms: 'VM',
-  datastores: 'データストア',
-  networks: 'ネットワーク',
-} satisfies Record<InventoryImpactResponse['groups'][number]['relation'], string>
 
 const changeLabels: Record<string, string> = {
   vm_host: 'VM とホスト',
@@ -57,8 +50,6 @@ function combineChanges(changes: readonly Change[]) {
     return [{ index, at: change.at, text }]
   })
 }
-
-const INLINE_ITEM_LIMIT = 5
 
 type Luns = NonNullable<InventoryImpactResponse['luns']>
 
@@ -114,40 +105,16 @@ function LunGroup({ luns, timeZone }: { luns: Luns; timeZone: string }) {
     </>
   )
   return items.length > INLINE_ITEM_LIMIT ? (
-    <details className="timeline-impact__group">
+    <details className="timeline-impact__group impact-groups__group">
       <summary><h4>{title}</h4></summary>
       {body}
     </details>
   ) : (
-    <div className="timeline-impact__group">
+    <div className="timeline-impact__group impact-groups__group">
       <h4>{title}</h4>
       {body}
     </div>
   )
-}
-
-function statusMessage(impact: InventoryImpactResponse, timeZone: string) {
-  const { status, recorded_since: since, observed_before: before, observed_after: after } = impact
-  const previous = before ? formatIsoInTimeZone(before, timeZone) : '直前の観測なし'
-  const next = after ? formatIsoInTimeZone(after, timeZone) : '直後の観測なし'
-  switch (status) {
-    case 'ok':
-      return null
-    case 'not_recorded':
-      return since
-        ? `この時点の関係は記録されていません（記録は ${formatIsoInTimeZone(since, timeZone)} から）。`
-        : <>まだ関係を収集していません。<a href="#/settings/vcenters">設定の vCenter 一覧</a>で収集状態を確認できます。</>
-    case 'unknown_target':
-      return 'この対象の関係の記録がありません。'
-    case 'unsupported_type':
-      return 'この種類の対象の影響範囲は出せません。'
-    case 'absent_at_time':
-      return `この時点の観測では、この対象は見えていませんでした（直前: ${previous}、直後: ${next}）。`
-    case 'stale':
-      return before && after
-        ? `この時点の前後は ${previous} と ${next} に観測しています。その間の変化は反映していません。`
-        : `この時点の前後の観測（${previous}・${next}）。その間の変化は反映していません。`
-  }
 }
 
 type ImpactPeriod = { from: string; to: string; defaultAt: string; anchor: string | null }
@@ -297,7 +264,6 @@ function ImpactResult({
   if (placeholder || !result || 'error' in result) return <>{placeholder}{mountChanges}</>
 
   const { impact } = result
-  const message = statusMessage(impact, timeZone)
   const { changes } = impact
   const luns = showLunGroup(impact) ? impact.luns : null
   // データストアが起点で LUN を返すサーバーは、LUN の付け外しも変化に数える。
@@ -310,44 +276,21 @@ function ImpactResult({
       <p className="hint">
         {impact.target.name} の関係（<time dateTime={impact.at}>{formatIsoInTimeZone(impact.at, timeZone)}</time>）
       </p>
-      {message && <p className="timeline-impact__notice" role="note">{message}</p>}
-      {(impact.groups.length > 0 || luns) && (
-        <div className="timeline-impact__groups">
-          {impact.groups.map(({ relation, items, total }) => {
-            const title = `${relationLabels[relation]}（${total} 件）`
-            const list = total > 0 && (
-              <ul>
-                {items.map((item) => (
-                  <li key={item.moid}>
-                    <button
-                      type="button"
-                      className="btn btn--gray timeline-impact__filter"
-                      aria-label={`${item.name} で絞る`}
-                      onClick={() => onFilterEntity(item.name, vcenterId, item.moid)}
-                    >
-                      {item.name}
-                    </button>
-                    {item.removed && <span>（現在は見えない）</span>}
-                  </li>
-                ))}
-                {total > items.length && <li>ほか {total - items.length} 件</li>}
-              </ul>
-            )
-            return items.length > INLINE_ITEM_LIMIT ? (
-              <details key={relation} className="timeline-impact__group">
-                <summary><h4>{title}</h4></summary>
-                {list}
-              </details>
-            ) : (
-              <div key={relation} className="timeline-impact__group">
-                <h4>{title}</h4>
-                {list}
-              </div>
-            )
-          })}
-          {luns && <LunGroup luns={luns} timeZone={timeZone} />}
-        </div>
-      )}
+      <ImpactGroupList
+        impact={impact}
+        timeZone={timeZone}
+        renderItem={(item) => (
+          <button
+            type="button"
+            className="btn btn--gray timeline-impact__filter"
+            aria-label={`${item.name} で絞る`}
+            onClick={() => onFilterEntity(item.name, vcenterId, item.moid)}
+          >
+            {item.name}
+          </button>
+        )}
+        extraGroups={luns && <LunGroup luns={luns} timeZone={timeZone} />}
+      />
       {changes && (
         <details className="timeline-impact__changes">
           <summary>{`期間中の変化（${lunChanges ? '関係と LUN ' : '関係'}の開始・終了 ${changes.total} 件）`}</summary>

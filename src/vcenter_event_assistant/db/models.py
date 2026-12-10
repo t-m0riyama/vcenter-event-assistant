@@ -1231,6 +1231,8 @@ class IncidentEvent(Base):
     __tablename__ = "incident_events"
     __table_args__ = (
         UniqueConstraint("incident_id", "vcenter_id", "collector_id", "vmware_key", name="uq_incident_events_source"),
+        # 対象の詳細画面の逆引き（Issue #553）。
+        Index("ix_incident_events_entity", "vcenter_id", "entity_moid"),
         {"sqlite_autoincrement": True},
     )
 
@@ -1261,6 +1263,8 @@ class IncidentAlert(Base):
     __tablename__ = "incident_alerts"
     __table_args__ = (
         UniqueConstraint("incident_id", "alert_history_id", "occurred_at", name="uq_incident_alerts_source"),
+        # 対象の詳細画面の逆引き（Issue #553）。vcenter_id が NULL の行は等号で一致しない。
+        Index("ix_incident_alerts_entity", "vcenter_id", "entity_moid"),
         {"sqlite_autoincrement": True},
     )
 
