@@ -157,6 +157,60 @@ async def test_incident_list_of_incident_without_texts_is_empty(client):
     assert (await client.get(_path(incident_id))).json() == {"items": []}
 
 
+async def test_incident_list_returns_at_most_the_limit_newest_first(client):
+    """保存の上限を超えて行があっても（移行や手で足した行）、一覧は上限の件数の新しい分だけを返す。"""
+    incident_id = await _incident()
+    await _fill(incident_id, MAX_LLM_TEXTS_PER_INCIDENT + 1)
+    async with db.session_scope() as session:
+        oldest = await session.scalar(
+            select(IncidentLlmText.id)
+            .where(IncidentLlmText.incident_id == incident_id)
+            .order_by(IncidentLlmText.generated_at.asc())
+            .limit(1)
+        )
+    response = await client.get(_path(incident_id))
+    assert response.status_code == 200
+    ids = [item["id"] for item in response.json()["items"]]
+    assert len(ids) == MAX_LLM_TEXTS_PER_INCIDENT == 200
+    assert oldest not in ids
+
+
+# 一覧が読む列。本文・根拠・入力の指紋と要約は、要点の一覧では DB からも読まない。
+SUMMARY_COLUMN_NAMES = {
+    "id", "incident_id", "kind", "target_scope", "period_from", "period_to", "generated_by", "generated_at",
+}
+NOT_IN_LISTS = ("body", "evidence", "input_sha256", "input_summary", "provider", "model")
+
+
+async def test_list_queries_read_only_the_summary_columns(client):
+    from sqlalchemy import event
+
+    assert {column.key for column in texts_service.SUMMARY_COLUMNS} == SUMMARY_COLUMN_NAMES
+    incident_id = await _incident()
+    await _add(_text(incident_id))
+    statements: list[str] = []
+    engines = [db.get_engine()]
+    if db._isolated_memory_engine is not None:
+        engines.append(db._isolated_memory_engine)
+
+    def record(conn, cursor, statement, params, context, executemany):
+        if "incident_llm_texts" in statement:
+            statements.append(statement)
+
+    for engine in engines:
+        event.listen(engine.sync_engine, "before_cursor_execute", record)
+    try:
+        assert (await client.get(_path(incident_id))).status_code == 200
+        assert (await client.get(ACROSS)).status_code == 200
+    finally:
+        for engine in engines:
+            event.remove(engine.sync_engine, "before_cursor_execute", record)
+    assert len(statements) == 2
+    for statement in statements:
+        for column in NOT_IN_LISTS:
+            assert f"incident_llm_texts.{column}" not in statement, (column, statement)
+
+
 @pytest.mark.parametrize("incident", ["missing", "not-a-uuid"])
 async def test_incident_list_of_missing_incident_is_404(client, incident):
     target = str(uuid4()) if incident == "missing" else incident
@@ -244,6 +298,36 @@ async def test_delete_of_missing_or_other_incident_text_is_404_without_audit(cli
             assert (await client.delete(path)).status_code == 404, path
     assert not [r for r in caplog.records if r.name == "vcenter_event_assistant.audit"]
     assert await _count_all() == 1
+
+
+async def test_delete_whose_commit_fails_keeps_the_row_and_writes_no_audit(client, caplog, monkeypatch):
+    """削除の経路の確定だけを失敗させる。確定してから監査を残す順なので、行は残り監査は出ない。"""
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from vcenter_event_assistant.api.routes import incident_llm_texts as route
+
+    incident_id = await _incident()
+    [text_id] = await _add(_text(incident_id))
+    real_delete, real_commit = route.delete_incident_llm_text, AsyncSession.commit
+
+    async def marked_delete(session, incident_id, text_id):
+        session.info["llm_text_delete"] = True
+        return await real_delete(session, incident_id, text_id)
+
+    async def commit(self):
+        if self.info.get("llm_text_delete"):
+            raise RuntimeError("commit failed on the delete route")
+        return await real_commit(self)
+
+    monkeypatch.setattr(route, "delete_incident_llm_text", marked_delete)
+    monkeypatch.setattr(AsyncSession, "commit", commit)
+    with caplog.at_level(logging.INFO, logger="vcenter_event_assistant.audit"):
+        with pytest.raises(RuntimeError, match="commit failed"):
+            # ASGITransport はアプリの例外をそのまま上げる（実際の応答は 500）。
+            await client.delete(_path(incident_id, text_id))
+    monkeypatch.setattr(AsyncSession, "commit", real_commit)
+    assert await _count_all() == 1
+    assert not [r for r in caplog.records if r.name.endswith("audit") and "llm_text.delete" in r.getMessage()]
 
 
 @pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
@@ -438,6 +522,63 @@ async def test_save_locks_the_incident_before_counting(monkeypatch):
     async with db.session_scope(isolate_memory=True) as session:
         await save_llm_text(session, _text(incident_id))
     assert calls == ["lock", "count"]
+
+
+def _exception_texts(exc: BaseException) -> str:
+    """例外と、連鎖した例外（``__cause__``・``__context__``）の ``str`` と ``repr`` をつなぐ。"""
+    seen: set[int] = set()
+    pending: list[BaseException] = [exc]
+    parts: list[str] = []
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        parts += [str(current), repr(current)]
+        pending += [e for e in (current.__cause__, current.__context__) if e is not None]
+    return "\n".join(parts)
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_save_failure_message_hides_body_evidence_and_fingerprint(incident_db):
+    """DB が保存を拒んだとき（ここでは種類の検査制約）、例外の文に本文・根拠・入力の指紋を出さない（計画書 9.4）。"""
+    from sqlalchemy.exc import IntegrityError
+
+    incident_id = await _incident()
+    with pytest.raises(IntegrityError) as caught:
+        async with db.session_scope(isolate_memory=True) as session:
+            await save_llm_text(session, _text(incident_id, kind="bogus_kind"))
+    message = _exception_texts(caught.value)
+    assert "ck_incident_llm_texts_kind" in message  # 何が起きたか（制約の名前）は読める
+    for canary in (CANARY_BODY, CANARY_EVIDENCE, "f" * 64, "担当（op）"):
+        assert canary not in message
+    assert await _count_all() == 0
+
+
+async def test_save_failure_hides_the_failing_row_postgres_puts_in_detail(monkeypatch):
+    """PostgreSQL（asyncpg）は検査制約の違反の文に ``DETAIL: Failing row contains (...)`` で行の値を入れ、
+    SQLAlchemy はそれを自分の文に写して、元の例外を ``__cause__`` に残す。``hide_parameters`` だけでは隠れない。
+    手元では PostgreSQL を流さないので、その形の例外を ``flush`` から送って確かめる。"""
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    class CheckViolationError(Exception):  # asyncpg の例外の形（文に DETAIL、属性に制約の名前）
+        constraint_name = "ck_incident_llm_texts_kind"
+
+    async def failing_flush(self, objects=None):
+        driver = CheckViolationError(f"violates check constraint\nDETAIL:  Failing row contains ({CANARY_BODY}).")
+        adapted = Exception(f"<class 'asyncpg.exceptions.CheckViolationError'>: {driver}")
+        adapted.__cause__ = driver
+        raise IntegrityError("INSERT INTO incident_llm_texts ...", {"body": CANARY_EVIDENCE}, adapted)
+
+    incident_id = await _incident()
+    monkeypatch.setattr(AsyncSession, "flush", failing_flush)
+    with pytest.raises(IntegrityError) as caught:
+        async with db.session_scope(isolate_memory=True) as session:
+            await save_llm_text(session, _text(incident_id))
+    message = _exception_texts(caught.value)
+    assert "ck_incident_llm_texts_kind" in message
+    assert CANARY_BODY not in message and CANARY_EVIDENCE not in message
 
 
 @pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)

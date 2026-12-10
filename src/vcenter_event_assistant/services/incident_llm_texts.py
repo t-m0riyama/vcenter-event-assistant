@@ -14,12 +14,13 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import delete, func, select, tuple_
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.api.schemas.base import to_utc_or_value_error
 from vcenter_event_assistant.db.models import Incident, IncidentLlmText
+from vcenter_event_assistant.db.redacted_errors import without_values
 from vcenter_event_assistant.services.incidents import fits_integer_id, lock_incident
 from vcenter_event_assistant.services.page_cursor import InvalidCursor, decode_cursor, encode_cursor
 
@@ -71,7 +72,9 @@ async def save_llm_text(session: AsyncSession, row: IncidentLlmText) -> Incident
     if await count_llm_texts(session, row.incident_id) >= MAX_LLM_TEXTS_PER_INCIDENT:
         raise LlmTextLimitReached
     session.add(row)
-    await session.flush()
+    # 送った値（本文・根拠・入力の指紋・生成した人）を、例外の文と連鎖した例外に出さない（計画書 9.4）。
+    # PostgreSQL は違反の文の DETAIL に行の値を入れるので、hide_parameters だけでは足りない。
+    await without_values(session.flush())
     return row
 
 
@@ -142,10 +145,8 @@ async def list_llm_texts_across(session: AsyncSession, *, cursor: str | None, li
     if after is not None:
         at, row_id = after
         statement = statement.where(
-            or_(
-                IncidentLlmText.generated_at < at,
-                and_(IncidentLlmText.generated_at == at, IncidentLlmText.id < row_id),
-            )
+            # 行の値の比べ方にすると、SQLite も索引の範囲で引く（``or_`` の形では全体を読む）。
+            tuple_(IncidentLlmText.generated_at, IncidentLlmText.id) < tuple_(at, row_id)
         )
     rows = list((await session.execute(statement)).all())
     next_cursor = None
