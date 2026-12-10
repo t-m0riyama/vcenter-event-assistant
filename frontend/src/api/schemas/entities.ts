@@ -19,3 +19,19 @@ export const entitySummaryResponseSchema = z.object({
 })
 
 export type EntitySummaryResponse = z.infer<typeof entitySummaryResponseSchema>
+
+/** 対象の発火中のアラート（`GET /api/entities/alerts`、Issue #553 の PR C）。 */
+export const entityAlertsResponseSchema = z.object({
+  enabled_rule_count: z.number(),
+  items: z.array(z.object({
+    rule_id: z.number(),
+    rule_name: z.string(),
+    rule_type: z.string(),
+    // 知らない重大度は警告として扱う（概要の発火中のアラートと同じ）
+    alert_level: z.enum(['critical', 'error', 'warning']).catch('warning'),
+    context_key: z.string(),
+    fired_at: z.string(),
+  })),
+})
+
+export type EntityAlertsResponse = z.infer<typeof entityAlertsResponseSchema>

@@ -5,6 +5,7 @@ import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/format
 import { useTimeZone } from '../../datetime/useTimeZone'
 import { buildTimelineHash, DEFAULT_TIMELINE_CONDITIONS } from '../../routing/timelineHash'
 import { formatDurationMs } from '../timeline/timelineModel'
+import { AlarmFetchError } from './AlarmFetchError'
 import { isPreviousStatus, observationLabels, observationStatusSchema } from './observation'
 import { useAlarmRequest } from './useAlarmRequest'
 
@@ -103,13 +104,20 @@ function Sources({ sources, withLink = false }: { sources: Source[]; withLink?: 
 }
 
 /** ダッシュボードの「実行中のタスク」。 */
-export function RunningTaskSummary() {
-  const { data, error, loading } = useAlarmRequest('/api/tasks/running/summary', parseSummary)
+export function RunningTaskSummary({ announceError = true }: {
+  /** 失敗を読み上げるか。概要の上の帯が本体の失敗を知らせている間は偽（``AlarmFetchError``） */
+  announceError?: boolean
+} = {}) {
+  const { data, error, loading, refreshing, lastSuccessAt, refresh } = useAlarmRequest('/api/tasks/running/summary', parseSummary)
   if (data?.status === 'disabled') {
-    // 収集が無効なら表は出さず 1 行にする（Issue #542）
+    // 収集が無効なら表は出さず 1 行にする（Issue #542）。
+    // 「無効」は前回の結果かもしれない。取り直しに失敗していれば、古い表示の注記と再試行を出す（失敗を隠さない）
     return (
       <section aria-label="実行中のタスク" className="collection-off">
         <p className="hint collection-off__text">実行中のタスク: 収集は無効です（サーバーの設定）。</p>
+        {error && (
+          <AlarmFetchError noun="実行中のタスク" hasData lastSuccessAt={lastSuccessAt} refreshing={refreshing} onRetry={refresh} announceError={announceError} />
+        )}
       </section>
     )
   }
@@ -118,7 +126,9 @@ export function RunningTaskSummary() {
       <h3>実行中のタスク</h3>
       <p className="hint">{visibilityNote}</p>
       {loading && <p>読み込み中…</p>}
-      {error && <p>実行中のタスクを取得できませんでした。</p>}
+      {error && (
+        <AlarmFetchError noun="実行中のタスク" hasData={data !== null} lastSuccessAt={lastSuccessAt} refreshing={refreshing} onRetry={refresh} announceError={announceError} />
+      )}
       {data && (
         <>
           <p>
@@ -185,13 +195,15 @@ function sameObservations(first: Source[], next: Source[]): boolean {
   return next.length === first.length && next.every((source) => before.get(source.vcenter_id) === key(source))
 }
 
-export function RunningTasks({ vcenterId, entityMoid, active, refreshRevision = 0, showingSaved = false }: {
+export function RunningTasks({ vcenterId, entityMoid, active, refreshRevision = 0, showingSaved = false, announceError = true }: {
   vcenterId: string
   entityMoid: string | null
   active: boolean
   refreshRevision?: number
   /** 保存したスナップショットの結果を開いているか。この欄は保存時点ではなく現在の状態。 */
   showingSaved?: boolean
+  /** 失敗を読み上げるか。タイムラインの読み込みの失敗の帯が出ている間は偽（``AlarmFetchError``） */
+  announceError?: boolean
 }) {
   const { timeZone } = useTimeZone()
   const [extra, setExtra] = useState<Task[]>([])
@@ -205,7 +217,7 @@ export function RunningTasks({ vcenterId, entityMoid, active, refreshRevision = 
   if (vcenterId) params.set('vcenter_id', vcenterId)
   if (vcenterId && entityMoid) params.set('entity_moid', entityMoid)
   const path = active ? `/api/tasks/running?${params}` : null
-  const { data, error, loading, refresh } = useAlarmRequest(path, parsePage, refreshRevision)
+  const { data, error, loading, refreshing, lastSuccessAt, refresh } = useAlarmRequest(path, parsePage, refreshRevision)
   useEffect(() => {
     const id = ++scope.current
     request.current?.abort()
@@ -242,10 +254,12 @@ export function RunningTasks({ vcenterId, entityMoid, active, refreshRevision = 
   const lastSuccess = enabledSources.reduce<string | null>((latest, { last_success_at: at }) =>
     at && (!latest || parseApiUtcInstantMs(at) > parseApiUtcInstantMs(latest)) ? at : latest, null)
   const acquisitionLabel = enabledSources.length > 1 ? '最終取得（最新）' : '最終取得'
-  const summary = error ? '取得失敗' : !data ? '読み込み中…' : [
+  // 取り直しに失敗したら、閉じた見出しの行でも分かるよう「更新失敗」を足す（件数は前の結果のまま）
+  const summary = error && !data ? '取得失敗' : !data ? '読み込み中…' : [
     sources.length > 0 && enabledSources.length === 0 ? '収集無効' : taskCounts,
     currentSources.length > 0 && currentSources.length < enabledSources.length ? '一部のみ取得' : null,
     lastSuccess ? `${acquisitionLabel} ${formatIsoInTimeZone(lastSuccess, timeZone)}` : null,
+    error ? '更新失敗' : null,
   ].filter(Boolean).join('・')
 
   const loadMore = async () => {
@@ -292,7 +306,9 @@ export function RunningTasks({ vcenterId, entityMoid, active, refreshRevision = 
         <p className="hint">{visibilityNote}</p>
         <p className="hint">対象は直接指定された moid に限ります。</p>
         <p className="hint">完了したタスクは、イベント（task.*）として一覧に入ります。</p>
-        {error && <p>実行中のタスクを取得できませんでした。</p>}
+        {error && (
+          <AlarmFetchError noun="実行中のタスク" hasData={data !== null} lastSuccessAt={lastSuccessAt} refreshing={refreshing} onRetry={refresh} announceError={announceError} />
+        )}
         {data && pageCurrent && (
           <>
             <Sources sources={data.vcenters} />

@@ -106,14 +106,11 @@ from vcenter_event_assistant.services.alerting.alert_entity_resolution import (
     resolve_metric_entities_at,
 )
 from vcenter_event_assistant.services.alerting.alert_eval_common import (
-    EventPatternScope,
-    event_pattern_context_key,
-    event_pattern_scope_key,
     is_reserved_moid,
-    metric_context_key,
     parse_event_pattern_context_key,
     parse_event_pattern_scope,
 )
+from vcenter_event_assistant.services.alerting.entity_alert_keys import entity_alert_condition
 from vcenter_event_assistant.services.chat.aggregation_limiter import (
     AggregationBusy,
     AggregationLimitExceeded,
@@ -2113,18 +2110,7 @@ async def _collect_alerts(session: AsyncSession, scope: _Scope) -> _Collected:
         .limit(scope.max_rows + 1)
     )
     if scope.entity_moid is not None and scope.vcenter_id is not None:
-        stmt = stmt.where(
-            or_(
-                and_(
-                    AlertRule.rule_type == "metric_threshold",
-                    AlertHistory.context_key == metric_context_key(scope.vcenter_id, scope.entity_moid),
-                ),
-                and_(
-                    AlertRule.rule_type == "event_pattern",
-                    AlertHistory.context_key.in_(_event_pattern_keys_of(scope.vcenter_id, scope.entity_moid)),
-                ),
-            )
-        )
+        stmt = stmt.where(entity_alert_condition(AlertHistory.context_key, scope.vcenter_id, scope.entity_moid))
     elif scope.vcenter_id is not None:
         # 対象を持つアラートは、行数の上限より前に vCenter で絞る。
         # event_score は vCenter にまたがる情報として残す。
@@ -2174,21 +2160,6 @@ async def _collect_alerts(session: AsyncSession, scope: _Scope) -> _Collected:
         scope.bucket_count,
     )
     return _Collected(entries=entries, overview={"alert": counts})
-
-
-def _event_pattern_keys_of(vcenter_id: uuid.UUID, entity_moid: str) -> list[str]:
-    """対象で絞ったタイムラインに出す event_pattern の鍵（ホストの鍵と、その moid をクラスタとする鍵）。"""
-    if is_reserved_moid(entity_moid):
-        return []
-    cluster = EventPatternScope("cluster", entity_moid)
-    return [
-        key
-        for pattern in BUILTIN_PATTERNS
-        for key in (
-            event_pattern_context_key(vcenter_id, entity_moid, pattern.id),
-            event_pattern_scope_key(vcenter_id, cluster, pattern.id),
-        )
-    ]
 
 
 def _alert_entry(

@@ -1,6 +1,8 @@
 import type { ReactNode } from 'react'
 
 import type { EntityKind, EntityRangeKey } from '../../routing/entityHash'
+import { EntityAlarmSection } from './EntityAlarmSection'
+import type { EntityPeriodRange } from './useEntityPeriod'
 
 /**
  * 区画を出すかの判定に使う、対象の状態（計画書 4.1）。
@@ -19,9 +21,23 @@ export type EntitySectionProps = EntitySectionTarget & {
   readonly vcenterId: string
   readonly moid: string
   readonly range: EntityRangeKey
-  /** 詳細画面が表示中か。隠れている間は読み込みと自動更新を止める。 */
+  /**
+   * 区画が読む期間（パネルが 1 回だけ決め、全区画に同じ値を渡す。``useEntityPeriod``）。区画は自分で時刻を読まない。
+   */
+  readonly period: EntityPeriodRange
+  /** パネルが期間を決め直した回数。期間を持たない部分（現在のアラームなど）も、これが変わったら取り直す。 */
+  readonly refreshRevision: number
+  /** 詳細画面が表示中か。隠れている間は読み込みを止める。 */
   readonly active: boolean
+  /**
+   * 見出しに出す件数を知らせる（計画書 4.1。件数は見出しの API ではなく区画の応答から作り、自動更新で食い違わない）。
+   * 分からないときは null。``stale`` は、取り直しに失敗して前回の値を出しているとき真。
+   */
+  readonly reportCount?: (key: EntityCountKey, count: number | null, stale: boolean) => void
 }
+
+/** 見出しに出す件数の種類。``alarms`` は現在の重大アラーム、``alerts`` は発火中のアラート。 */
+export type EntityCountKey = 'alarms' | 'alerts'
 
 /**
  * 区画の定義。区画を足すときは ``ENTITY_SECTIONS`` に 1 行を足す。
@@ -47,8 +63,11 @@ export function inventorySection(...kinds: readonly EntityKind[]): (target: Enti
   return ({ kind, inInventory }) => inInventory && kind !== null && kinds.includes(kind)
 }
 
-/** 詳細画面の区画の一覧（上から並べる順）。PR B の時点では見出しだけで、区画は PR C 以降で足す。 */
-export const ENTITY_SECTIONS: readonly EntitySection[] = []
+/** 詳細画面の区画の一覧（上から並べる順）。 */
+export const ENTITY_SECTIONS: readonly EntitySection[] = [
+  // 現在のアラーム・発火中のアラート・期間のアラームの区間（PR C、計画書 6.1）。moid だけで引けるので、いつも出す
+  { id: 'alarms', title: 'アラームとアラート', appliesTo: historySection, render: (props) => <EntityAlarmSection {...props} /> },
+]
 
 export function sectionsFor(target: EntitySectionTarget, sections: readonly EntitySection[] = ENTITY_SECTIONS): EntitySection[] {
   return sections.filter((section) => section.appliesTo(target))
