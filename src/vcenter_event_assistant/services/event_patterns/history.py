@@ -1,0 +1,537 @@
+"""障害パターンの検知を表に記録する（Issue #574 の PR A）。
+
+正本は ``docs/plans/2026-12-10-detection-history-and-evidence.md`` の 3.1〜3.4。記録のジョブは vCenter ごとに
+窓の中の検知を読み直し、同じ鍵（パターン・単位の種類・対象・デバイス）で時間の重なる行を 1 回分として延ばす。
+アラートの評価とは独立に動き、評価はこの表を読まない。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+from collections import defaultdict
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
+from uuid import UUID
+
+from sqlalchemy import func, select, text, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
+from vcenter_event_assistant.db.models import (
+    EventPatternDetectionRecord,
+    EventPatternRecordCursor,
+    EventRecord,
+    VCenter,
+)
+from vcenter_event_assistant.db.session import session_scope
+from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS, EventPattern
+from vcenter_event_assistant.services.event_patterns.detection import PatternDetection
+from vcenter_event_assistant.services.event_patterns.group_relations import (
+    GroupRelations,
+    read_group_relations_safely,
+)
+from vcenter_event_assistant.services.event_patterns.grouping import (
+    GROUP_SPAN_FACTOR,
+    DetectionGroup,
+    group_detections,
+)
+from vcenter_event_assistant.services.event_patterns.query import query_event_patterns
+from vcenter_event_assistant.settings import Settings
+
+logger = logging.getLogger(__name__)
+
+RECORD_LOCK_KEY = int.from_bytes(hashlib.sha256(b"VEA detection records").digest()[:8], "big", signed=True)
+# 見本は時刻の順で最初と最後の 5 件ずつ。
+SAMPLE_EDGE = 5
+MEMBER_SAMPLES_LIMIT = 20
+MEMBER_MOIDS_LIMIT = 500
+_LOOKUP_CHUNK = 500
+_ENTITY_TYPE_LENGTH = 64
+_NAME_LENGTH = 512
+# 見本と members の名前は短く切る（1 行の JSON を小さく保つ）。name_snapshot は _NAME_LENGTH のまま。
+_SAMPLE_NAME_LENGTH = 256
+# 窓を広げるかを決めるときに見る種別。パターンの手順に無い種別のイベントでは広げない。
+_STEP_EVENT_TYPES = tuple(sorted({
+    event_type for pattern in BUILTIN_PATTERNS for step in pattern.steps for event_type in step.event_types
+}))
+# まとまりの入力を読むときに、窓（と遅れて届いた範囲）の前後に足す幅。まとまりで隣り合うメンバーの first_utc は
+# 幅の中にあり、検知は最初のイベントから幅の中でそろうので、隣のホストの検知は「幅の 2 倍＋間隔－窓」の中に
+# last_utc がある。離れたメンバーは、間のメンバーで重なった行が 1 つになる。余裕を見て、まとまりの開始の幅の
+# 上限（幅の 3 倍）に幅を足した 4 倍にする（組み込みのパターンでは 240 分）。
+_GROUP_PAD = max(timedelta(minutes=p.within_minutes) for p in BUILTIN_PATTERNS) * (1 + GROUP_SPAN_FACTOR)
+
+
+@dataclass(frozen=True, slots=True)
+class RecordKey:
+    vcenter_id: UUID
+    pattern_id: str
+    unit_kind: str
+    subject_key: str
+    device_key: str
+
+
+@dataclass(frozen=True, slots=True)
+class _Unit:
+    """今の回の検知かまとまりの 1 件。"""
+
+    key: RecordKey
+    pattern: EventPattern
+    entity_type: str | None
+    name: str | None
+    first_utc: datetime
+    last_utc: datetime
+    event_ids: tuple[int, ...]
+    # 見本の候補の (イベントの ID, 対象の moid, 対象の名前)。対象ごとに時刻の順で最初と最後の 5 件。
+    candidates: tuple[tuple[int, str, str | None], ...]
+    # まとまりだけ。moid の順の (moid, 名前) と、対象ごとのイベントの ID。
+    members: tuple[tuple[str, str | None], ...] | None = None
+    member_event_ids: dict[str, tuple[int, ...]] | None = None
+    # この単位を作った読みの範囲（検知の last_utc の下限と、読んだ終わり）。行の範囲を覆うかを決める。
+    read: tuple[datetime, datetime] | None = None
+
+
+@dataclass(slots=True)
+class _Counted:
+    """1 つの鍵の、この回で数えた状態（行の ID ごと）。
+
+    ``baseline`` は回の始まりの ``max_event_id``（この回で作った行は 0）。``ids`` はこの回で数えた ID。
+    同じ回で時刻の早い単位ほど ID が新しくても、数え落とさず二重にも数えない。``seen`` はこの回で行に
+    まとまった単位のイベントの ID すべて、``reads`` はその単位を作った読みの範囲。
+    """
+
+    baseline: dict[int, int] = field(default_factory=dict)
+    ids: dict[int, set[int]] = field(default_factory=dict)
+    seen: dict[int, set[int]] = field(default_factory=dict)
+    reads: dict[int, list[tuple[datetime, datetime]]] = field(default_factory=dict)
+
+    def see(self, row: EventPatternDetectionRecord) -> None:
+        self.baseline.setdefault(row.id, row.max_event_id)
+        self.ids.setdefault(row.id, set())
+        self.seen.setdefault(row.id, set())
+        self.reads.setdefault(row.id, [])
+
+    def fold(self, target: int, other: int) -> None:
+        self.baseline[target] = max(self.baseline[target], self.baseline.pop(other))
+        self.ids[target] |= self.ids.pop(other)
+        self.seen[target] |= self.seen.pop(other)
+        self.reads[target] += self.reads.pop(other)
+
+    def gather(self, row: int, unit: _Unit) -> None:
+        self.seen[row].update(unit.event_ids)
+        if unit.read is not None:
+            self.reads[row].append(unit.read)
+
+    def add(self, row: int, candidates: Iterable[int], everything: Iterable[int]) -> int:
+        """``baseline`` より新しい ID と、``everything`` のうち、まだ数えていない ID の数。"""
+        new = ({i for i in candidates if i > self.baseline[row]} | set(everything)) - self.ids[row]
+        self.ids[row] |= new
+        return len(new)
+
+
+@dataclass(frozen=True, slots=True)
+class RecordResult:
+    window_from: datetime
+    written_keys: int
+    failed_keys: int
+    omitted: tuple[str, ...]
+    # 遅れて届いたイベントのために、いつもの窓とは別に読んだ範囲の始まり（読まなかった回は None）と、
+    # その範囲で行数の上限を超えたパターン。
+    late_from: datetime | None = None
+    late_omitted: tuple[str, ...] = ()
+
+
+def _width(pattern: EventPattern) -> timedelta:
+    if pattern.kind == "occurrence":
+        return timedelta(seconds=pattern.collapse_seconds)
+    return timedelta(minutes=pattern.within_minutes)
+
+
+def _clip(value: str | None, length: int) -> str | None:
+    return value[:length] if value else None
+
+
+def _entity_unit(d: PatternDetection) -> _Unit:
+    device = d.device_id.lower() if d.device_id else ""
+    return _Unit(
+        RecordKey(d.vcenter_id, d.pattern.id, "entity", d.entity_moid, device), d.pattern,
+        _clip(d.entity_type, _ENTITY_TYPE_LENGTH), _clip(d.entity_name, _NAME_LENGTH), d.first_utc, d.last_utc,
+        d.event_ids, tuple((event_id, d.entity_moid, d.entity_name) for event_id in _edges(d.event_ids)),
+    )
+
+
+def _group_unit(g: DetectionGroup, relations: GroupRelations) -> _Unit:
+    if g.scope.kind == "cluster":
+        entity_type, name = "ClusterComputeResource", relations.cluster_names.get((g.vcenter_id, g.scope.value))
+    else:
+        entity_type, name = None, g.display_device_id
+    members = {m.entity_moid: m.entity_name for m in g.members}
+    member_event_ids: dict[str, set[int]] = defaultdict(set)
+    for m in g.members:
+        member_event_ids[m.entity_moid].update(m.event_ids)
+    return _Unit(
+        RecordKey(g.vcenter_id, g.pattern.id, g.scope.kind, g.scope.value, ""), g.pattern, entity_type,
+        _clip(name, _NAME_LENGTH), g.first_utc, g.last_utc,
+        tuple(event_id for m in g.members for event_id in m.event_ids),
+        tuple(
+            (event_id, m.entity_moid, m.entity_name)
+            for m in g.members for event_id in _edges(m.event_ids)
+        ),
+        tuple(sorted(members.items())),
+        {moid: tuple(sorted(ids)) for moid, ids in member_event_ids.items()},
+    )
+
+
+def _edges[T](items: Sequence[T]) -> Sequence[T]:
+    return items if len(items) <= 2 * SAMPLE_EDGE else [*items[:SAMPLE_EDGE], *items[-SAMPLE_EDGE:]]
+
+
+async def _event_facts(session: AsyncSession, units: Iterable[_Unit]) -> dict[int, tuple[datetime, str]]:
+    """見本に写すイベントの時刻と種別。本文と引数は読まない。"""
+    ids = sorted({event_id for unit in units for event_id, _, _ in unit.candidates})
+    facts: dict[int, tuple[datetime, str]] = {}
+    for start in range(0, len(ids), _LOOKUP_CHUNK):
+        chunk = ids[start:start + _LOOKUP_CHUNK]
+        for event_id, occurred_at, event_type in (await session.execute(
+            select(EventRecord.id, EventRecord.occurred_at, EventRecord.event_type).where(EventRecord.id.in_(chunk))
+        )).all():
+            facts[event_id] = (as_utc(occurred_at), event_type)
+    return facts
+
+
+def _samples(unit: _Unit, facts: dict[int, tuple[datetime, str]]) -> list[dict]:
+    return [
+        {
+            "id": event_id, "at": facts[event_id][0].isoformat(), "type": facts[event_id][1], "moid": moid,
+            "name": _clip(name, _SAMPLE_NAME_LENGTH),
+        }
+        for event_id, moid, name in unit.candidates if event_id in facts
+    ]
+
+
+def _merge_samples(*groups: Sequence[dict]) -> list[dict]:
+    """時刻の順に並べ、最初の 5 件と最後の 5 件を残す。前の時刻の検知が来れば最初の 5 件も入れ替わる。"""
+    by_id = {sample["id"]: sample for group in groups for sample in group}
+    ordered = sorted(by_id.values(), key=lambda s: (datetime.fromisoformat(s["at"]), s["id"]))
+    return list(_edges(ordered))
+
+
+def _merge_members(
+    row: EventPatternDetectionRecord, moids: Iterable[str], display: Iterable[dict],
+) -> list[str]:
+    """数えるための moid は和集合（上限で止める）、表示の見本は先に入っていたものを残して足す。
+
+    新しく加えた moid を返す。上限に達した後は加えないので、どれが新しいか分からず空になる。
+    """
+    kept = list(row.member_moids or [])
+    known = set(kept)
+    added: list[str] = []
+    for moid in sorted(set(moids) - known):
+        if len(kept) >= MEMBER_MOIDS_LIMIT:
+            row.member_overflow = True
+            break
+        kept.append(moid)
+        added.append(moid)
+    row.member_moids = sorted(kept)
+    shown = list(row.members or [])
+    seen = {m["moid"] for m in shown}
+    for member in display:
+        if len(shown) >= MEMBER_SAMPLES_LIMIT:
+            break
+        if member["moid"] not in seen:
+            shown.append(member)
+            seen.add(member["moid"])
+    row.members = shown
+    return added
+
+
+async def _overlapping_rows(
+    session: AsyncSession, key: RecordKey, first_utc: datetime, last_utc: datetime, width: timedelta,
+) -> list[EventPatternDetectionRecord]:
+    """同じ鍵で、両側の幅を含めて時間の重なる行を古い順に返す（同じ回で作った行も含む）。"""
+    return list((await session.scalars(
+        select(EventPatternDetectionRecord)
+        .where(
+            EventPatternDetectionRecord.vcenter_id == key.vcenter_id,
+            EventPatternDetectionRecord.pattern_id == key.pattern_id,
+            EventPatternDetectionRecord.unit_kind == key.unit_kind,
+            EventPatternDetectionRecord.subject_key == key.subject_key,
+            EventPatternDetectionRecord.device_key == key.device_key,
+            EventPatternDetectionRecord.first_utc <= last_utc + width,
+            EventPatternDetectionRecord.last_utc >= first_utc - width,
+        )
+        .order_by(EventPatternDetectionRecord.first_utc, EventPatternDetectionRecord.id)
+    )).all())
+
+
+def _fold(target: EventPatternDetectionRecord, other: EventPatternDetectionRecord) -> None:
+    """間を埋める検知で 1 つになった 2 つの行を、古い行にまとめる。"""
+    target.first_utc = min(as_utc(target.first_utc), as_utc(other.first_utc))
+    target.last_utc = max(as_utc(target.last_utc), as_utc(other.last_utc))
+    target.event_count += other.event_count
+    target.max_event_id = max(target.max_event_id, other.max_event_id)
+    target.samples = _merge_samples(target.samples, other.samples)
+    if other.member_moids is not None:
+        target.member_overflow = target.member_overflow or other.member_overflow
+        _merge_members(target, other.member_moids, other.members or [])
+    target.name_snapshot = target.name_snapshot or other.name_snapshot
+
+
+async def _write_unit(
+    session: AsyncSession, unit: _Unit, facts: dict[int, tuple[datetime, str]], now: datetime,
+    counted: _Counted,
+) -> None:
+    rows = await _overlapping_rows(session, unit.key, unit.first_utc, unit.last_utc, _width(unit.pattern))
+    for row in rows:
+        counted.see(row)
+    event_ids = unit.event_ids
+    samples = _samples(unit, facts)
+    display = [{"moid": moid, "name": _clip(name, _SAMPLE_NAME_LENGTH)} for moid, name in unit.members or ()]
+    if not rows:
+        row = EventPatternDetectionRecord(
+            vcenter_id=unit.key.vcenter_id, pattern_id=unit.key.pattern_id, unit_kind=unit.key.unit_kind,
+            subject_key=unit.key.subject_key, device_key=unit.key.device_key, entity_type=unit.entity_type,
+            name_snapshot=unit.name, first_utc=unit.first_utc, last_utc=unit.last_utc,
+            event_count=len(set(event_ids)), max_event_id=max(event_ids), samples=_merge_samples(samples),
+            member_overflow=False, created_at=now, updated_at=now,
+        )
+        if unit.members is not None:
+            _merge_members(row, (moid for moid, _ in unit.members), display)
+        session.add(row)
+        await session.flush()
+        counted.see(row)
+        counted.baseline[row.id] = 0
+        counted.ids[row.id] = set(event_ids)
+        counted.gather(row.id, unit)
+        return
+    target, *others = rows
+    for other in others:
+        _fold(target, other)
+        counted.fold(target.id, other.id)
+        await session.delete(other)
+    # 消した行の first_utc に合わせる前に消しておく（一意の制約の衝突を避ける）。
+    await session.flush()
+    target.first_utc = min(as_utc(target.first_utc), unit.first_utc)
+    target.last_utc = max(as_utc(target.last_utc), unit.last_utc)
+    added: list[str] = []
+    if unit.members is not None:
+        added = _merge_members(target, (moid for moid, _ in unit.members), display)
+    # 数えるのは、回の始まりに数えてあった最大の ID より新しいイベント（遅れて届いたものも 1 回だけ）と、
+    # まとまりに新しく加わった対象のイベントすべて（それまで数えていないことが確か）。
+    joined = (i for moid in added for i in (unit.member_event_ids or {}).get(moid, ()))
+    target.event_count += counted.add(target.id, event_ids, joined)
+    counted.gather(target.id, unit)
+    target.max_event_id = max(target.max_event_id, *event_ids)
+    target.samples = _merge_samples(target.samples, samples)
+    target.entity_type = unit.entity_type or target.entity_type
+    target.name_snapshot = unit.name or target.name_snapshot
+    target.updated_at = now
+    await session.flush()
+
+
+async def _settle_counts(
+    session: AsyncSession, counted: _Counted, width: timedelta, now: datetime,
+) -> None:
+    """読んだ範囲が行の範囲を覆う行は、件数をまとまった検知の ID の数まで上げる（下げない）。
+
+    行の範囲の前後の幅まで読んでいれば、その行に入る検知はこの回にすべて出ているので、ID の和集合が件数になる。
+    前の回に取り込み済みで、どの検知にも入っていなかったイベントが、後から届いたイベントで検知に入ったときも
+    数える（``max_event_id`` より古い ID は、足し算では数えられない）。覆えない行は足し算のまま。
+    """
+    for row_id, ids in counted.seen.items():
+        row = await session.get(EventPatternDetectionRecord, row_id)
+        if row is None or not ids:
+            continue
+        first, last = as_utc(row.first_utc), as_utc(row.last_utc)
+        if any(start <= first - width and (end >= now or last + width <= end) for start, end in counted.reads[row_id]):
+            row.event_count = max(row.event_count, len(ids))
+    await session.flush()
+
+
+async def _late_from(
+    session: AsyncSession, after_id: int | None, vcenter_id: UUID, max_id: int,
+    window_from: datetime, *, settings: Settings, now: datetime,
+) -> datetime | None:
+    """前の回より後に入った、パターンの手順の種別のイベントが窓より古ければ、その時刻（保持期間を下限に）。"""
+    if after_id is None:
+        return None
+    oldest = await session.scalar(
+        select(func.min(EventRecord.occurred_at)).where(
+            EventRecord.vcenter_id == vcenter_id,
+            EventRecord.id > after_id,
+            EventRecord.id <= max_id,
+            EventRecord.event_type.in_(_STEP_EVENT_TYPES),
+        )
+    )
+    if oldest is None or as_utc(oldest) >= window_from:
+        return None
+    return min(max(as_utc(oldest), now - timedelta(days=settings.event_retention_days)), window_from)
+
+
+async def record_detections_for_vcenter(
+    session: AsyncSession, vcenter_id: UUID, *, settings: Settings, now: datetime,
+) -> RecordResult | None:
+    """1 つの vCenter の窓の検知を記録し、カーソルを進める。確定は呼ぶ側（同じトランザクション）。
+
+    PostgreSQL では advisory lock を取れなければ何もせず None を返す。鍵の書き込みを 1 つでも戻した回は、
+    カーソルを進めない（次の回に同じ範囲を読み直す）。
+    """
+    if session.get_bind().dialect.name == "postgresql":
+        acquired = await session.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": RECORD_LOCK_KEY})
+        if not acquired:
+            return None
+    # 読む前の最大の ID をカーソルにする。読んでいる間に入ったイベントは次の回に拾う。
+    max_id = await session.scalar(select(func.max(EventRecord.id)).where(EventRecord.vcenter_id == vcenter_id)) or 0
+    cursor = await session.get(EventPatternRecordCursor, vcenter_id)
+    # 最大の ID がカーソルより小さければ、イベントの ID が戻った（SQLite は表が空になると ID を使い回す。
+    # PostgreSQL でも、その vCenter のイベントが全部消えると起きる）。この回は保持期間の範囲で読み直す。
+    reset = cursor is not None and max_id < cursor.last_event_id
+    if reset:
+        logger.warning(
+            "検知の記録: vCenter %s のイベントの最大の ID（%s）が記録の位置（%s）より小さいため、位置を戻して読み直します",
+            vcenter_id, max_id, cursor.last_event_id if cursor is not None else None,
+        )
+    after_id = None if cursor is None else 0 if reset else cursor.last_event_id
+    window_from = now - timedelta(minutes=settings.detection_record_window_minutes)
+    late_from = await _late_from(session, after_id, vcenter_id, max_id, window_from, settings=settings, now=now)
+
+    detections, omitted = await query_event_patterns(session, window_from, now, vcenter_id=vcenter_id, entity_moid=None)
+    if omitted:
+        logger.warning(
+            "検知の記録: vCenter %s で行数の上限を超えたため、この回は記録しませんでした: %s",
+            vcenter_id, ", ".join(omitted),
+        )
+    retention_floor = now - timedelta(days=settings.event_retention_days)
+    # まとまりの入力は、窓より前に _GROUP_PAD だけ広げて別に読む。前の回に窓を出たほかのホストの検知とも
+    # まとまりを作る（窓の端をまたぐまとまりを、どの回も記録しない穴を塞ぐ）。対象ごとの行も、
+    # この読みの窓に掛かる検知から作る（下の units）。広げた読みで上限を超えたパターンは、窓の検知を使う。
+    padded_from = max(window_from - _GROUP_PAD, retention_floor)
+    padded, padded_omitted = await query_event_patterns(
+        session, padded_from, now, vcenter_id=vcenter_id, entity_moid=None,
+    )
+    if padded_omitted:
+        logger.warning(
+            "検知の記録: vCenter %s でまとまりのために広げて読んだ範囲が行数の上限を超えたため、"
+            "窓の中の検知だけでまとめました: %s",
+            vcenter_id, ", ".join(padded_omitted),
+        )
+    fallback = set(padded_omitted)
+    grouping_input = [
+        *(d for d in padded if d.pattern.id not in fallback and d.pattern.id not in omitted),
+        *(d for d in detections if d.pattern.id in fallback),
+    ]
+    late_omitted: list[str] = []
+    late: list[PatternDetection] = []
+    late_read: tuple[datetime, datetime] | None = None
+    if late_from is not None and late_from < window_from:
+        # 遅れて届いた範囲は別に読む。上限を超えても、いつもの窓の検知は失わない。前後をまとまりの幅だけ広げ、
+        # 前の回に記録したほかのホストの検知とも、まとまりを作る。いつもの窓と重なって同じ検知が 2 回出ても、
+        # 行は重なりの規則で 1 つになり、件数は ID の集合で 1 回だけ数える。
+        late_read = (max(late_from - _GROUP_PAD, retention_floor), min(window_from + _GROUP_PAD, now))
+        late, late_omitted = await query_event_patterns(
+            session, *late_read, vcenter_id=vcenter_id, entity_moid=None,
+        )
+        if late_omitted:
+            logger.warning(
+                "検知の記録: vCenter %s で遅れて届いたイベントの範囲 %s〜%s が行数の上限を超えたため、"
+                "記録しませんでした（次の回からは読みません）: %s",
+                vcenter_id, late_from.isoformat(), window_from.isoformat(), ", ".join(late_omitted),
+            )
+    relations = await read_group_relations_safely(
+        session, [*detections, *grouping_input, *late], context="検知の記録", now=now,
+    )
+    # いつもの窓と遅れた範囲は別々にまとめる（同じ検知を 2 回入れると、同じホストが 2 回まとまりに入る）。
+    # 広げた部分だけで閉じるまとまりは、前の回に記録してあるので書かない。
+    window_read, padded_read = (window_from, now), (padded_from, now)
+    # 対象ごとの行は窓の検知から作る。広げた読みで出た同じ検知（窓に掛かるもの）を使い、行の範囲を覆う読みとして
+    # 件数を合わせる。広げた読みで上限を超えたパターンは、窓だけの読みの検知を使う。
+    units = [
+        *(
+            replace(_entity_unit(d), read=padded_read)
+            for d in grouping_input if d.pattern.id not in fallback and d.last_utc >= window_from
+        ),
+        *(replace(_entity_unit(d), read=window_read) for d in detections if d.pattern.id in fallback),
+        *(replace(_entity_unit(d), read=late_read) for d in late),
+    ]
+    for row in group_detections(grouping_input, relations.clusters, relations.local_devices):
+        if isinstance(row, DetectionGroup) and row.last_utc >= window_from:
+            read = window_read if row.pattern.id in fallback else padded_read
+            units.append(replace(_group_unit(row, relations), read=read))
+    for row in group_detections(late, relations.clusters, relations.local_devices):
+        if isinstance(row, DetectionGroup):
+            units.append(replace(_group_unit(row, relations), read=late_read))
+    facts = await _event_facts(session, units)
+
+    by_key: dict[RecordKey, list[_Unit]] = defaultdict(list)
+    for unit in units:
+        by_key[unit.key].append(unit)
+    # 鍵のセーブポイントより前に、必ず SQL を出す書き込みをしておく。pysqlite は SELECT の前に BEGIN を出さないので、
+    # これが無いと最初のセーブポイントが一番外のトランザクションになり、その RELEASE で確定してしまう。
+    # 読む前に書くと、問い合わせの間ずっと SQLite の書き込みのロックを持つので、鍵のループの直前にする。
+    if cursor is None:
+        cursor = EventPatternRecordCursor(vcenter_id=vcenter_id, last_event_id=0, recorded_since=now, updated_at=now)
+        session.add(cursor)
+        await session.flush()
+    else:
+        await session.execute(
+            update(EventPatternRecordCursor)
+            .where(EventPatternRecordCursor.vcenter_id == vcenter_id)
+            .values(updated_at=now)
+        )
+        if reset:
+            # 戻る前の ID で数えた行は、その ID のイベントがもう無い。使い回された ID を数え落とさないよう、
+            # 今の最大より大きい max_event_id を 0 に戻す。
+            cursor.last_event_id = 0
+            await session.execute(
+                update(EventPatternDetectionRecord)
+                .where(
+                    EventPatternDetectionRecord.vcenter_id == vcenter_id,
+                    EventPatternDetectionRecord.max_event_id > max_id,
+                )
+                .values(max_event_id=0)
+            )
+    written = failed = 0
+    for key in sorted(by_key, key=lambda k: (k.pattern_id, k.unit_kind, k.subject_key, k.device_key)):
+        counted = _Counted()
+        try:
+            # 一意の違反（同時に動いた書き手）は、その鍵だけを戻して次の回に回す。
+            async with session.begin_nested():
+                for unit in sorted(by_key[key], key=lambda u: (u.first_utc, u.last_utc)):
+                    await _write_unit(session, unit, facts, now, counted)
+                await _settle_counts(session, counted, _width(by_key[key][0].pattern), now)
+            written += 1
+        except IntegrityError as exc:
+            failed += 1
+            logger.warning(
+                "検知の記録: %s/%s/%s の書き込みを戻しました: %s",
+                key.pattern_id, key.unit_kind, key.subject_key, type(exc).__name__,
+            )
+
+    if failed == 0:
+        cursor.last_event_id = max(cursor.last_event_id, max_id)
+    await session.flush()
+    return RecordResult(window_from, written, failed, tuple(omitted), late_from, tuple(late_omitted))
+
+
+async def record_all_vcenters(settings: Settings, *, now: datetime | None = None) -> None:
+    """有効な vCenter ごとに、別のトランザクションで記録する。
+
+    取り消しや失敗のときは、その vCenter の書き込み（行とカーソル）をすべて戻し、記録の済んだ vCenter は残す。
+    """
+    now = now or utcnow()
+    async with session_scope(settings=settings) as session:
+        vcenter_ids = list((await session.scalars(
+            select(VCenter.id).where(VCenter.is_enabled.is_(True)).order_by(VCenter.name)
+        )).all())
+    for vcenter_id in vcenter_ids:
+        try:
+            async with session_scope(settings=settings) as session:
+                result = await record_detections_for_vcenter(session, vcenter_id, settings=settings, now=now)
+        except Exception:
+            logger.exception("検知の記録に失敗しました: vCenter %s", vcenter_id)
+            continue
+        if result is None:
+            logger.info("検知の記録: ほかのトランザクションがロックを持っているため、この回を飛ばしました")
+            return
