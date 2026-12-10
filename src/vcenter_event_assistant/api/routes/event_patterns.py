@@ -122,7 +122,7 @@ def _encode_cursor(last_utc: datetime, row_id: int) -> str:
     return base64.urlsafe_b64encode(json.dumps([last_utc.isoformat(), row_id]).encode()).decode()
 
 
-# 行の id は int4。入らない値は問い合わせの前に拒む（entity_state_views.decode_cursor と同じ上限）。
+# 行の id は int4。入らない値は問い合わせの前に拒む（状態の一覧の API のカーソルと同じ上限）。
 _MAX_ROW_ID = 2**31 - 1
 
 
