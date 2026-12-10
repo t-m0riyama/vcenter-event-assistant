@@ -1,0 +1,199 @@
+"""検知の過去の回数の API（Issue #574 の PR B）。
+
+正本は ``docs/plans/2026-12-10-detection-history-and-evidence.md`` の 3.5。API は今の時刻で保持期間を見るので、
+時刻は今からの相対で作る。読み取りの規則そのものは ``tests/services/test_event_pattern_history_read.py`` にある。
+"""
+
+from __future__ import annotations
+
+import itertools
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from vcenter_event_assistant.db.models import (
+    EventEntity,
+    EventPatternDetectionRecord,
+    EventPatternRecordCursor,
+    EventRecord,
+    InventoryObject,
+    InventoryRelation,
+    InventorySyncRun,
+    InventorySyncState,
+    VCenter,
+)
+from vcenter_event_assistant.db.session import session_scope
+from vcenter_event_assistant.services.event_patterns import history
+from vcenter_event_assistant.settings import get_settings
+from vcenter_event_assistant.settings_binding import bind_settings
+
+URL = "/api/event-patterns/history"
+LOST = "vim.event.HostConnectionLostEvent"
+FLAPPING = "host-conn-flapping"
+BASE = datetime.now(timezone.utc).replace(second=0, microsecond=0) - timedelta(days=1)
+_KEYS = itertools.count(1)
+
+
+def _at(minute: float) -> datetime:
+    return BASE + timedelta(minutes=minute)
+
+
+async def _vc() -> uuid.UUID:
+    async with session_scope() as session:
+        vc = VCenter(id=uuid.uuid4(), name="vc", host="h", port=443, username="u", password="p")
+        session.add(vc)
+        return vc.id
+
+
+async def _flap(vid: uuid.UUID, moid: str, *minutes: float) -> None:
+    async with session_scope() as session:
+        session.add_all(
+            EventRecord(
+                vcenter_id=vid, occurred_at=_at(m), event_type=LOST, vmware_key=next(_KEYS),
+                entities=[EventEntity(
+                    vcenter_id=vid, entity_moid=moid, role="host", entity_type="HostSystem",
+                    entity_name=f"esx-{moid}", position=0, is_primary=False,
+                )],
+            )
+            for m in minutes
+        )
+
+
+async def _record(vid: uuid.UUID, now_minute: float) -> None:
+    async with session_scope() as session:
+        await history.record_detections_for_vcenter(session, vid, settings=get_settings(), now=_at(now_minute))
+
+
+async def _start_recording(vid: uuid.UUID, minute: float = -600) -> None:
+    async with session_scope() as session:
+        session.add(EventPatternRecordCursor(
+            vcenter_id=vid, last_event_id=0, recorded_since=_at(minute), updated_at=_at(minute),
+        ))
+
+
+def _row(vid: uuid.UUID, subject: str, first: float, last: float, **extra) -> EventPatternDetectionRecord:
+    values = dict(
+        vcenter_id=vid, pattern_id=FLAPPING, unit_kind="entity", subject_key=subject, first_utc=_at(first),
+        last_utc=_at(last), event_count=3, max_event_id=1, samples=[], created_at=_at(0), updated_at=_at(0),
+    )
+    values.update(extra)
+    return EventPatternDetectionRecord(**values)
+
+
+@pytest.mark.asyncio
+async def test_timeline_carries_history_on_detections_and_groups_but_not_members(client):
+    vid = await _vc()
+    async with session_scope() as session:
+        session.add(InventorySyncState(vcenter_id=vid, first_success_at=_at(-600)))
+        session.add_all(InventorySyncRun(vcenter_id=vid, observed_at=_at(m)) for m in (-600, 0, 200, 400))
+        session.add_all(
+            InventoryRelation(
+                vcenter_id=vid, kind="host_cluster", child_moid=h, parent_moid="domain-c1", valid_from=_at(-600),
+            )
+            for h in ("host-1", "host-2")
+        )
+    for start in (0, 200, 400):
+        await _flap(vid, "host-1", start, start + 1, start + 2)
+        await _flap(vid, "host-2", start + 3, start + 4, start + 5)
+        await _record(vid, start + 30)
+    response = await client.post("/api/incident-timeline/view", json={
+        "from": _at(390).isoformat(), "to": _at(420).isoformat(), "sources": ["event"],
+    })
+    assert response.status_code == 200
+    highlights = response.json()["highlights"]
+    flapping = [p for p in highlights["detected_patterns"] if p["pattern_id"] == FLAPPING]
+    assert {p["entity_moid"]: p["history"]["count"] for p in flapping} == {"host-1": 2, "host-2": 2}
+    [group] = [r["group"] for r in highlights["detected_pattern_rows"]
+               if r["kind"] == "group" and r["group"]["pattern_id"] == FLAPPING]
+    assert group["history"] == {
+        "status": "recorded", "count": 2,
+        "last_first_utc": _at(200).isoformat().replace("+00:00", "Z"),
+        "last_last_utc": _at(205).isoformat().replace("+00:00", "Z"),
+        "recorded_since": _at(30 - 120).isoformat().replace("+00:00", "Z"),
+        "window_days": 90,
+    }
+    assert all(member["history"] is None for member in group["members"])
+
+
+@pytest.mark.asyncio
+async def test_timeline_says_not_recorded_while_the_job_is_stopped(client):
+    vid = await _vc()
+    await _flap(vid, "host-1", 400, 401, 402)
+    await _record(vid, 430)
+    bind_settings(get_settings().model_copy(update={"detection_record_interval_seconds": 0}))
+    response = await client.post("/api/incident-timeline/view", json={
+        "from": _at(390).isoformat(), "to": _at(420).isoformat(), "sources": ["event"],
+    })
+    [found] = [p["history"] for p in response.json()["highlights"]["detected_patterns"]
+               if p["pattern_id"] == FLAPPING]
+    assert (found["status"], found["count"]) == ("not_recorded", None)
+
+
+@pytest.mark.asyncio
+async def test_history_list_pages_newest_first_and_names_the_subject(client):
+    vid = await _vc()
+    await _start_recording(vid)
+    async with session_scope() as session:
+        # 53 行。最後の 2 行は同じ last_utc（id の新しい順に並ぶ）。
+        session.add_all(_row(vid, "host-1", m, m + 2) for m in range(0, 510, 10))
+        session.add_all([_row(vid, "host-1", 600, 610), _row(vid, "host-1", 605, 610)])
+        session.add_all([
+            _row(vid, "domain-c1", 0, 5, unit_kind="cluster", member_moids=["host-1", "host-2"]),
+            _row(vid, "host-2", 0, 5, name_snapshot="old-esx-2"),
+            _row(vid, "host-3", 0, 5),
+            InventoryObject(
+                vcenter_id=vid, moid="host-1", entity_type="HostSystem", name="esx-now-1", first_seen_at=_at(0),
+            ),
+        ])
+    first = (await client.get(URL, params={"vcenter_id": str(vid), "entity_moid": "host-1"})).json()
+    assert first["status"] == "recorded" and first["window_days"] == 90
+    assert first["recorded_since"] == _at(-600 - 120).isoformat().replace("+00:00", "Z")
+    assert len(first["items"]) == 50 and first["next_cursor"]
+    assert [i["first_utc"] for i in first["items"][:2]] == [
+        _at(605).isoformat().replace("+00:00", "Z"), _at(600).isoformat().replace("+00:00", "Z"),
+    ]
+    assert {(i["unit_kind"], i["name"], i["title"]) for i in first["items"]} == {
+        ("entity", "esx-now-1", "ホストの切断の繰り返し"),
+    }
+    rest = (await client.get(URL, params={
+        "vcenter_id": str(vid), "entity_moid": "host-1", "cursor": first["next_cursor"],
+    })).json()
+    assert len(rest["items"]) == 3 and rest["next_cursor"] is None
+    seen = [i["id"] for i in first["items"] + rest["items"]]
+    assert len(set(seen)) == 53
+    # 対象で絞らなければまとまりの行も返す。名前は今の名前、無ければ写し、それも無ければ moid。
+    everything = (await client.get(URL, params={"vcenter_id": str(vid), "to": _at(5).isoformat()})).json()
+    names = {(i["unit_kind"], i["subject_key"]): (i["name"], i["host_count"]) for i in everything["items"]}
+    assert names[("cluster", "domain-c1")] == ("domain-c1", 2)
+    assert names[("entity", "host-2")] == ("old-esx-2", None)
+    assert names[("entity", "host-3")] == ("host-3", None)
+    # 期間は重なりで絞る。
+    window = (await client.get(URL, params={
+        "vcenter_id": str(vid), "entity_moid": "host-1", "from": _at(11).isoformat(), "to": _at(21).isoformat(),
+    })).json()
+    assert [i["first_utc"] for i in window["items"]] == [
+        _at(20).isoformat().replace("+00:00", "Z"), _at(10).isoformat().replace("+00:00", "Z"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_history_list_rejects_bad_input_and_says_not_recorded(client):
+    vid = await _vc()
+    assert (await client.get(URL, params={"vcenter_id": str(uuid.uuid4())})).status_code == 404
+    assert (await client.get(URL, params={"vcenter_id": str(vid), "cursor": "bad"})).status_code == 422
+    assert (await client.get(URL, params={"vcenter_id": str(vid), "pattern": "nope"})).status_code == 422
+    assert (await client.get(URL, params={
+        "vcenter_id": str(vid), "from": _at(10).isoformat(), "to": _at(0).isoformat(),
+    })).status_code == 422
+    body = (await client.get(URL, params={"vcenter_id": str(vid)})).json()
+    assert body == {"status": "not_recorded", "recorded_since": None, "window_days": 90,
+                    "items": [], "next_cursor": None}
+
+
+@pytest.mark.asyncio
+async def test_history_list_is_for_viewers(viewer_client, anon_client):
+    vid = await _vc()
+    assert (await viewer_client.get(URL, params={"vcenter_id": str(vid)})).status_code == 200
+    assert (await anon_client.get(URL, params={"vcenter_id": str(vid)})).status_code == 401
+    assert (await viewer_client.post(URL, json={})).status_code == 405

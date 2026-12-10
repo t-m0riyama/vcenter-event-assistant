@@ -1,6 +1,9 @@
 """組み込みの障害パターンの一覧 API のスキーマ。"""
 
-from pydantic import BaseModel
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, Field
 
 from vcenter_event_assistant.services.event_patterns.definitions import PatternKind, PatternLevel, PatternSubject
 
@@ -19,3 +22,34 @@ class EventPatternRead(BaseModel):
     within_minutes: int
     min_count: int | None
     subject: PatternSubject | None = None
+
+
+class DetectionRecordRead(BaseModel):
+    """検知の記録の 1 回分（Issue #574 の PR B）。"""
+
+    id: int
+    pattern_id: str
+    title: str = Field(description="パターンの題名。組み込みに無くなったパターンは pattern_id")
+    level: PatternLevel | None = None
+    unit_kind: Literal["entity", "cluster", "device"]
+    subject_key: str = Field(description="entity はホストの moid、cluster はクラスタの moid、device は小文字のデバイス ID")
+    device_id: str | None = Field(default=None, description="entity でデバイスが主語のパターンだけ。小文字")
+    entity_type: str | None = None
+    name: str = Field(description="今のインベントリの名前、無ければ記録した時点の名前、それも無ければ subject_key")
+    first_utc: datetime
+    last_utc: datetime
+    event_count: int = Field(description="1 回分に数えたイベントの数（目安）")
+    host_count: int | None = Field(default=None, description="まとまりだけ。見たホストの数（500 台まで）")
+    host_overflow: bool = Field(default=False, description="まとまりのホストが 500 台の上限に達した")
+
+
+class DetectionHistoryPage(BaseModel):
+    status: Literal["recorded", "not_recorded"] = Field(
+        description="not_recorded は、記録のジョブを止めているか、この vCenter の記録がまだ無い",
+    )
+    recorded_since: datetime | None = Field(
+        default=None, description="記録の始まり（最初の回の時刻から窓を引いた時刻と、保持期間の始まりの遅いほう）",
+    )
+    window_days: int | None = Field(default=None, description="記録の保持期間（日）。0（消さない）なら None")
+    items: list[DetectionRecordRead]
+    next_cursor: str | None = None

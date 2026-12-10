@@ -13,9 +13,10 @@ from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -120,7 +121,8 @@ class RecordResult:
     late_omitted: tuple[str, ...] = ()
 
 
-def _width(pattern: EventPattern) -> timedelta:
+def detection_width(pattern: EventPattern) -> timedelta:
+    """同じ 1 回分とみなす時間の幅。occurrence は ``collapse_seconds``、ほかは ``within_minutes``。"""
     if pattern.kind == "occurrence":
         return timedelta(seconds=pattern.collapse_seconds)
     return timedelta(minutes=pattern.within_minutes)
@@ -130,10 +132,19 @@ def _clip(value: str | None, length: int) -> str | None:
     return value[:length] if value else None
 
 
+def entity_key(d: PatternDetection) -> RecordKey:
+    """検知の単位の鍵。デバイスが主語のパターンはデバイス ID（小文字）も鍵に入れる。"""
+    return RecordKey(d.vcenter_id, d.pattern.id, "entity", d.entity_moid, d.device_id.lower() if d.device_id else "")
+
+
+def group_key(g: DetectionGroup) -> RecordKey:
+    """まとまりの鍵。クラスタは moid、デバイスは小文字のデバイス ID。"""
+    return RecordKey(g.vcenter_id, g.pattern.id, g.scope.kind, g.scope.value, "")
+
+
 def _entity_unit(d: PatternDetection) -> _Unit:
-    device = d.device_id.lower() if d.device_id else ""
     return _Unit(
-        RecordKey(d.vcenter_id, d.pattern.id, "entity", d.entity_moid, device), d.pattern,
+        entity_key(d), d.pattern,
         _clip(d.entity_type, _ENTITY_TYPE_LENGTH), _clip(d.entity_name, _NAME_LENGTH), d.first_utc, d.last_utc,
         d.event_ids, tuple((event_id, d.entity_moid, d.entity_name) for event_id in _edges(d.event_ids)),
     )
@@ -149,7 +160,7 @@ def _group_unit(g: DetectionGroup, relations: GroupRelations) -> _Unit:
     for m in g.members:
         member_event_ids[m.entity_moid].update(m.event_ids)
     return _Unit(
-        RecordKey(g.vcenter_id, g.pattern.id, g.scope.kind, g.scope.value, ""), g.pattern, entity_type,
+        group_key(g), g.pattern, entity_type,
         _clip(name, _NAME_LENGTH), g.first_utc, g.last_utc,
         tuple(event_id for m in g.members for event_id in m.event_ids),
         tuple(
@@ -260,7 +271,7 @@ async def _write_unit(
     session: AsyncSession, unit: _Unit, facts: dict[int, tuple[datetime, str]], now: datetime,
     counted: _Counted,
 ) -> None:
-    rows = await _overlapping_rows(session, unit.key, unit.first_utc, unit.last_utc, _width(unit.pattern))
+    rows = await _overlapping_rows(session, unit.key, unit.first_utc, unit.last_utc, detection_width(unit.pattern))
     for row in rows:
         counted.see(row)
     event_ids = unit.event_ids
@@ -426,3 +437,108 @@ async def record_all_vcenters(settings: Settings, *, now: datetime | None = None
         if result is None:
             logger.info("検知の記録: ほかのトランザクションがロックを持っているため、この回を飛ばしました")
             return
+
+
+# --- 読み取り（Issue #574 の PR B） --------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class RecordingState:
+    """vCenter の記録の状態。``recorded_since`` は回数を数えられる範囲の始まり。"""
+
+    recording: bool
+    recorded_since: datetime | None
+    window_days: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class DetectionHistory:
+    """今の検知より前の、同じ鍵の記録の回数。記録していないときは ``count`` が None（0 回と区別する）。"""
+
+    status: Literal["recorded", "not_recorded"]
+    count: int | None
+    last_first_utc: datetime | None
+    last_last_utc: datetime | None
+    recorded_since: datetime | None
+    window_days: int | None
+
+
+async def recording_states(
+    session: AsyncSession, vcenter_ids: Iterable[UUID], *, settings: Settings, now: datetime,
+) -> dict[UUID, RecordingState]:
+    """vCenter ごとの記録の状態を 1 本で読む。
+
+    数えられる範囲の始まりは、最初の回の時刻から窓を引いた時刻（最初の回も窓を読む）と、保持期間の始まりの遅いほう。
+    ジョブを止めている（間隔 0）か、カーソルがまだ無い vCenter は ``recording`` が偽。
+    """
+    ids = set(vcenter_ids)
+    window_days = settings.detection_record_retention_days or None
+    states = {vid: RecordingState(False, None, window_days) for vid in ids}
+    if settings.detection_record_interval_seconds == 0 or not ids:
+        return states
+    for vid, started in (await session.execute(
+        select(EventPatternRecordCursor.vcenter_id, EventPatternRecordCursor.recorded_since)
+        .where(EventPatternRecordCursor.vcenter_id.in_(sorted(ids)))
+    )).all():
+        since = as_utc(started) - timedelta(minutes=settings.detection_record_window_minutes)
+        if window_days is not None:
+            since = max(since, now - timedelta(days=window_days))
+        states[vid] = RecordingState(True, since, window_days)
+    return states
+
+
+async def read_detection_history(
+    session: AsyncSession, items: Sequence[PatternDetection | DetectionGroup], *, settings: Settings, now: datetime,
+) -> list[DetectionHistory]:
+    """検知とまとまりごとに、同じ鍵の記録のうち ``last_utc < first_utc - 幅`` の行を数える（items と同じ順）。
+
+    今の 1 回分（同じ回の前半を含む）は数えない。記録の行は全部の鍵をまとめて 1 本で読む。
+    記録の始まりより前に始まった検知は、過去を数えられないので記録していないとして返す。
+    """
+    keyed = [
+        (group_key(item) if isinstance(item, DetectionGroup) else entity_key(item),
+         item.first_utc, item.first_utc - detection_width(item.pattern))
+        for item in items
+    ]
+    states = await recording_states(session, {key.vcenter_id for key, _, _ in keyed}, settings=settings, now=now)
+
+    def counted(key: RecordKey, first_utc: datetime) -> RecordingState | None:
+        state = states[key.vcenter_id]
+        ok = state.recording and state.recorded_since is not None and first_utc >= state.recorded_since
+        return state if ok else None
+
+    wanted = [(key, cutoff, state) for key, first, cutoff in keyed if (state := counted(key, first)) is not None]
+    spans: dict[RecordKey, list[tuple[datetime, datetime]]] = defaultdict(list)
+    if wanted:
+        record = EventPatternDetectionRecord
+        keys = sorted({key for key, _, _ in wanted}, key=lambda k: (str(k.vcenter_id), k.pattern_id, k.unit_kind,
+                                                                     k.subject_key, k.device_key))
+        for vid, pattern_id, unit_kind, subject_key, device_key, first_utc, last_utc in (await session.execute(
+            select(record.vcenter_id, record.pattern_id, record.unit_kind, record.subject_key, record.device_key,
+                   record.first_utc, record.last_utc)
+            .where(
+                or_(*(and_(
+                    record.vcenter_id == k.vcenter_id, record.pattern_id == k.pattern_id,
+                    record.unit_kind == k.unit_kind, record.subject_key == k.subject_key,
+                    record.device_key == k.device_key,
+                ) for k in keys)),
+                record.last_utc >= min(state.recorded_since for _, _, state in wanted if state.recorded_since),
+                record.last_utc < max(cutoff for _, cutoff, _ in wanted),
+            )
+        )).all():
+            spans[RecordKey(vid, pattern_id, unit_kind, subject_key, device_key)].append(
+                (as_utc(first_utc), as_utc(last_utc)),
+            )
+
+    results: list[DetectionHistory] = []
+    for key, first, cutoff in keyed:
+        state = states[key.vcenter_id]
+        if counted(key, first) is None:
+            results.append(DetectionHistory("not_recorded", None, None, None, state.recorded_since, state.window_days))
+            continue
+        since = state.recorded_since
+        assert since is not None
+        past = [span for span in spans.get(key, ()) if since <= span[1] < cutoff]
+        latest = max(past, key=lambda span: span[1], default=(None, None))
+        results.append(DetectionHistory("recorded", len(past), latest[0], latest[1], since, state.window_days))
+    return results
