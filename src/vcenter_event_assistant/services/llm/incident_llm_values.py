@@ -1,16 +1,21 @@
-"""Issue #555 の材料で、そのまま送ってよい組み込みの値の一覧（計画書 2.1.1）。
+"""Issue #555 の材料で、そのまま送ってよい組み込みの値の一覧と、引き直す定数の表（計画書 2.1・2.1.1）。
 
-プラグインや外部が任意の文字列を入れられる欄は、ここに有る値だけを送る。一覧は出どころを import せずに
-写して持ち（材料のモジュールから収集や DB の処理へ import が広がらないように）、出どころとの一致は
-``tests/services/llm/test_incident_llm_material.py`` で固定する。
+プラグインや外部が任意の文字列を入れられる欄と、型が ``str`` の欄は、ここに有る値だけを送る。
+
+- コードの型と定数から作れる一覧は、出どころを import して作る（漏れ止めのテストの守りに触れないことを
+  確かめた。``tests/test_storage_nfs_not_exported.py``）。
+- 収集やプラグインのパッケージにある一覧は、import が収集の処理へ広がらないよう写して持ち、出どころとの
+  一致を ``tests/services/llm/test_incident_llm_material.py`` で固定する。
 """
 
 from __future__ import annotations
 
-# vSphere の EventSeverity を小文字にした値（collectors/events.py が小文字にそろえる）。
-EVENT_SEVERITIES = frozenset({"error", "warning", "info", "user"})
-# 遠隔のログのコレクタの重大度（parser.py の LEVEL。warn は warning にそろえる）。
-LOG_SEVERITIES = frozenset({"panic", "critical", "error", "warning", "info", "debug", "verbose"})
+from typing import get_args
+
+from vcenter_event_assistant.api.schemas.alerts import AlertRuleType
+from vcenter_event_assistant.rules.config_changes import CONFIG_CHANGE_LABELS
+from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
+
 # 遠隔のログのコレクタの組み込みの種類（config.py の PRESETS）。
 LOG_KINDS = frozenset({"vmkernel", "hostd", "vpxa", "vpxd"})
 # タイムラインのログの項目の entity_type（incident_timeline_view.py の _LOG_ENTITY_TYPE）。
@@ -33,22 +38,27 @@ METRIC_KEYS = frozenset({
     "host.net.errors_tx_total", "host.net.usage_kbps", "vm.cpu.costop_pct", "vm.cpu.ready_pct",
     "vm.disk.latency_ms", "vm.mem.balloon_bytes", "vm.mem.swapped_bytes",
 })
+# 通知履歴の状態（db/models.py の AlertHistory.state。型の Literal が無いので、書く箇所から集めた）。
+ALERT_STATES = frozenset({"firing", "resolved", "stale"})
+
+# 組み込みの障害パターンの題と説明（pattern_id から引き直す）。
+PATTERN_TITLES = {pattern.id: pattern.title for pattern in BUILTIN_PATTERNS}
+PATTERN_DESCRIPTIONS = {pattern.id: pattern.description for pattern in BUILTIN_PATTERNS}
 
 # 欄の規則（``V:<名前>``）から引く一覧。
 ALLOWED_VALUES: dict[str, frozenset[str]] = {
-    "event_severity": EVENT_SEVERITIES,
-    "log_severity": LOG_SEVERITIES,
     "log_kind": LOG_KINDS,
     "entity_type": ENTITY_TYPES,
     "metric_key": METRIC_KEYS,
+    "alert_rule_type": frozenset(get_args(AlertRuleType)),
+    "alert_state": ALERT_STATES,
+    "config_change_kind": frozenset(CONFIG_CHANGE_LABELS),
+    "pattern_id": frozenset(PATTERN_TITLES),
 }
 
-# 経過の定型の文の語（services/incidents.py と routes/incidents.py）。
-STATUS_LABELS = {"open": "対応中", "monitoring": "様子見", "resolved": "解決"}
-CHANGE_LABELS = {
-    "title": "件名", "status": "状態", "level": "重大度", "assignee": "担当", "summary": "要約",
-    "started_at": "開始の時刻",
+# 欄の規則（``C:<名前>``）から引く定数の表: 鍵の欄の名前と、鍵 → 送る値。応答の値は使わない。
+CONSTANTS: dict[str, tuple[str, dict[str, str]]] = {
+    "pattern_title": ("pattern_id", PATTERN_TITLES),
+    "pattern_description": ("pattern_id", PATTERN_DESCRIPTIONS),
+    "config_change_label": ("kind", CONFIG_CHANGE_LABELS),
 }
-INCIDENT_LEVELS = ("critical", "error", "warning")
-LINK_NAMES = ("イベント", "通知", "スナップショット", "ログ")
-LINK_REASONS = ("紐付け済みでした", "見つかりませんでした", "結果がありませんでした", "上限を超えました")
