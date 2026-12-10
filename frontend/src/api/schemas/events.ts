@@ -19,6 +19,8 @@ export const eventRowSchema = z
     entity_moid: z.string().nullable().optional(),
     user_comment: z.string().nullable().optional(),
     type_guide: eventTypeGuideSnippetSchema.nullable().optional(),
+    /** ``entity_moid`` で絞ったときだけ返る。主な対象として一致したか、関連する対象として一致したか（Issue #553）。 */
+    entity_match: z.enum(['primary', 'related']).nullable().optional().catch(null),
   })
   .passthrough()
 

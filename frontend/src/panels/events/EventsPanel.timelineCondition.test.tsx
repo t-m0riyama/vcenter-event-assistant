@@ -84,7 +84,8 @@ describe('イベント: タイムラインの条件を使う（Issue #549）', (
     fireEvent.change(screen.getByRole('spinbutton', { name: '最小スコア' }), { target: { value: '0' } })
     fireEvent.change(screen.getByLabelText('種別（含む）'), { target: { value: 'Host' } })
     await waitFor(() => expect(lastParams().get('event_type_contains')).toBe('Host'))
-    act(() => publishTimelineConditionShare({ status: 'loaded', condition: shared }))
+    // 名前だけで絞ったタイムライン（moid が無い）
+    act(() => publishTimelineConditionShare({ status: 'loaded', condition: { ...shared, entityMoid: null } }))
     const before = eventPaths().length
 
     fireEvent.click(button())
@@ -114,7 +115,7 @@ describe('イベント: タイムラインの条件を使う（Issue #549）', (
     show()
     await screen.findByText('HostConnectionLostEvent')
     act(() => publishTimelineConditionShare({
-      status: 'loaded', condition: { ...shared, from: '2026-12-08T01:00:00.000Z', to: '2026-12-08T01:30:00.000Z' },
+      status: 'loaded', condition: { ...shared, entityMoid: null, from: '2026-12-08T01:00:00.000Z', to: '2026-12-08T01:30:00.000Z' },
     }))
     fireEvent.click(button())
     await waitFor(() => expect(lastParams().get('vcenter_id')).toBe(VC))
@@ -147,20 +148,82 @@ describe('イベント: タイムラインの条件を使う（Issue #549）', (
     expect(lastParams().get('from')).toBe(shared.from)
   })
 
-  it('対象が moid だけなら対象の絞り込みを外し、理由を言う（前が空なら写していないと言う）', async () => {
+  it('タイムラインが vCenter と moid で絞っていれば、moid で写す（名前の欄は空にし、終わりはそのまま。moid の一覧は終わりを含まない）', async () => {
     show()
     await screen.findByText('HostConnectionLostEvent')
     fireEvent.change(screen.getByLabelText('対象（含む）'), { target: { value: '前の値' } })
-    act(() => publishTimelineConditionShare({ status: 'loaded', condition: { ...shared, entity: '', anchor: null } }))
+    act(() => publishTimelineConditionShare({ status: 'loaded', condition: shared }))
     fireEvent.click(button())
-    await waitFor(() => expect(lastParams().get('vcenter_id')).toBe(VC))
+    await waitFor(() => expect(lastParams().get('entity_moid')).toBe('host-10'))
+    expect(lastParams().get('vcenter_id')).toBe(VC)
+    expect(lastParams().get('from')).toBe(shared.from)
+    expect(lastParams().get('to')).toBe(shared.to)
     expect(lastParams().get('entity_contains')).toBeNull()
     expect(screen.getByLabelText('対象（含む）')).toHaveValue('')
+    expect(screen.getByText(/対象を moid/)).toHaveTextContent('host-10')
     expect(notice()).toHaveTextContent(
-      '写した: 期間・vCenter。タイムラインの対象（host-10）はこのタブでは絞れないため、対象の絞り込みを外しました。',
+      '写した: 期間・vCenter・対象 ／ 写していない: 起点。対象は moid（host-10）で一致するものと、moid の無い古いイベントのうち対象名が「esx01」のもの（関連する対象を含む。タイムラインと同じ）。',
     )
+  })
+
+  it('タイムラインに名前と moid の両方があれば、名前も写して moid の無い古いイベントを名前で拾う（タイムラインと同じ。PR #632 の指摘）', async () => {
+    window.history.replaceState(null, '', '/#/events')
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    act(() => publishTimelineConditionShare({ status: 'loaded', condition: shared }))
     fireEvent.click(button())
-    expect(notice()).toHaveTextContent('写した: 期間・vCenter。タイムラインの対象（host-10）はこのタブでは絞れないため写していません。')
+    await waitFor(() => expect(lastParams().get('entity_moid')).toBe('host-10'))
+    // 名前は部分一致の欄（entity_contains）とは別の引数で送る
+    expect(lastParams().get('entity')).toBe('esx01')
+    expect(lastParams().get('entity_contains')).toBeNull()
+    expect(screen.getByText(/対象を moid/)).toHaveTextContent('moid の無い古いイベントは、対象名「esx01」で拾います')
+    // URL にも残す（再読み込みで同じ一覧）
+    const hash = new URLSearchParams(window.location.hash.split('?')[1])
+    expect(hash.get('entity_moid')).toBe('host-10')
+    expect(hash.get('entity')).toBe('esx01')
+    // 対象の絞り込みを外すと、名前も外れる
+    fireEvent.click(screen.getByRole('button', { name: '対象の絞り込みを外す' }))
+    await waitFor(() => expect(lastParams().has('entity_moid')).toBe(false))
+    expect(lastParams().has('entity')).toBe(false)
+  })
+
+  it('moid だけのタイムライン（名前なし）なら名前は送らない', async () => {
+    window.history.replaceState(null, '', '/#/events')
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    act(() => publishTimelineConditionShare({ status: 'loaded', condition: { ...shared, entity: '' } }))
+    fireEvent.click(button())
+    await waitFor(() => expect(lastParams().get('entity_moid')).toBe('host-10'))
+    expect(lastParams().has('entity')).toBe(false)
+    expect(new URLSearchParams(window.location.hash.split('?')[1]).has('entity')).toBe(false)
+  })
+
+  it('moid だけで絞ったタイムライン（名前なし）も moid で写す', async () => {
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    act(() => publishTimelineConditionShare({ status: 'loaded', condition: { ...shared, entity: '', anchor: null } }))
+    fireEvent.click(button())
+    await waitFor(() => expect(lastParams().get('entity_moid')).toBe('host-10'))
+    expect(lastParams().get('to')).toBe(shared.to)
+    expect(notice()).toHaveTextContent('写した: 期間・vCenter・対象。対象は moid（host-10）で一致するもの（関連する対象を含む。タイムラインと同じ）。')
+  })
+
+  it('詳細画面のリンクの moid で絞っている一覧にタイムラインの条件を写すと、タイムラインの moid に入れ替わる。名前だけのタイムラインなら moid は外れる', async () => {
+    window.history.replaceState(null, '', `/#/events?vcenter_id=${VC}&from=2026-12-08T00:00:00.000Z&to=2026-12-08T06:00:00.000Z&min_score=1&entity_moid=host-99`)
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    expect(lastParams().get('entity_moid')).toBe('host-99')
+    act(() => publishTimelineConditionShare({ status: 'loaded', condition: shared }))
+    fireEvent.click(button())
+    await waitFor(() => expect(lastParams().get('from')).toBe(shared.from))
+    expect(lastParams().get('entity_moid')).toBe('host-10')
+    // 写した条件は URL にも残す（再読み込みで同じ一覧）
+    expect(window.location.hash).toContain('entity_moid=host-10')
+    act(() => publishTimelineConditionShare({ status: 'loaded', condition: { ...shared, entityMoid: null } }))
+    fireEvent.click(button())
+    await waitFor(() => expect(lastParams().has('entity_moid')).toBe(false))
+    expect(lastParams().get('entity_contains')).toBe('esx01')
+    expect(screen.queryByText(/対象を moid/)).not.toBeInTheDocument()
   })
 
   it('タイムラインに対象が無ければ、対象の欄を空にして知らせる（前も空なら何も言わない）', async () => {
@@ -182,7 +245,7 @@ describe('イベント: タイムラインの条件を使う（Issue #549）', (
     window.history.replaceState(null, '', `/#/events?vcenter_id=${VC2}&from=2026-10-03T00:00:00Z&to=2026-10-03T03:00:00Z&event_type=Host`)
     show()
     await screen.findByText('HostConnectionLostEvent')
-    act(() => publishTimelineConditionShare({ status: 'loaded', condition: shared }))
+    act(() => publishTimelineConditionShare({ status: 'loaded', condition: { ...shared, entityMoid: null } }))
     fireEvent.click(button())
     await waitFor(() => expect(lastParams().get('vcenter_id')).toBe(VC))
     expect(window.location.hash.startsWith('#/events?')).toBe(true)
@@ -205,7 +268,7 @@ describe('イベント: タイムラインの条件を使う（Issue #549）', (
     window.history.replaceState(null, '', '/#/events')
     show()
     await screen.findByText('HostConnectionLostEvent')
-    act(() => publishTimelineConditionShare({ status: 'loaded', condition: shared }))
+    act(() => publishTimelineConditionShare({ status: 'loaded', condition: { ...shared, entityMoid: null } }))
     fireEvent.click(button())
     await waitFor(() => expect(lastParams().get('vcenter_id')).toBe(VC))
     fireEvent.change(screen.getByLabelText('種別（含む）'), { target: { value: 'Host' } })

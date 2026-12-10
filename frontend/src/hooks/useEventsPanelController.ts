@@ -69,6 +69,15 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
   const [filterMessage, setFilterMessage] = useState('')
   const [filterComment, setFilterComment] = useState('')
   const [filterEntity, setFilterEntity] = useState('')
+  // 対象の moid の絞り込み（Issue #553）。リンクからだけ入り、欄は無い。vCenter を変えたら外す
+  const [filterEntityMoid, setFilterEntityMoid] = useState(initialLink?.entityMoid ?? '')
+  // moid と一緒に送る対象名（moid の無い古いイベントを名前で拾う。タイムラインと同じ）。moid と一緒に入り、一緒に外れる
+  const [filterEntityMoidName, setFilterEntityMoidName] = useState(initialLink?.entityName ?? '')
+  const changeVcenterId = useCallback((id: string) => {
+    setVcenterId(id)
+    setFilterEntityMoid('')
+    setFilterEntityMoidName('')
+  }, [])
   const [pageSize, setPageSize] = useState<EventsPanelPageSize>(50)
   const [page, setPage] = useState(1)
   const [exporting, setExporting] = useState(false)
@@ -89,6 +98,8 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
       setRangePartsState(link ? zonedRangePartsFromUtcIsoEndpoints(link.from, link.to, timeZone) : EMPTY_ZONED_RANGE_PARTS)
       const opened = link ?? typeLink
       setPage(1); setMinScore(opened?.minScore ?? DEFAULT_EVENT_LIST_MIN_SCORE); setFilterEventType(opened?.eventType ?? ''); setFilterSeverity(''); setFilterMessage(''); setFilterComment(''); setFilterEntity('')
+      // 対象の moid は相関リンクからだけ入る（種別だけのリンクでは外す）
+      setFilterEntityMoid(link?.entityMoid ?? ''); setFilterEntityMoidName(link?.entityName ?? '')
     }
     window.addEventListener('hashchange', sync)
     return () => window.removeEventListener('hashchange', sync)
@@ -98,11 +109,15 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
    * タイムラインで読み込んでいる期間・vCenter・対象を写して読み込む（Issue #549）。ほかの絞り込みは残す。
    * - 期間: タイムラインは終わりを含まない（`< to`）が、イベントの API は含む（`<= to`）ので、終わりは 1ms 前にする。
    *   相関リンクと同じく秒まで保つ（欄は分単位の壁時計）。同じ条件でも読み直す。
-   * - 対象: 「タイムラインと同じ条件にする」。名前があれば名前の部分一致で写す（moid で絞ったタイムラインとは
-   *   件数がずれうるので、そう知らせる）。名前が無い（moid だけ）・対象が無いときは対象の欄を空にする。
+   * - 対象: 「タイムラインと同じ条件にする」。vCenter と moid があれば moid で写す（主な対象と関連する対象。
+   *   タイムラインと同じ条件。Issue #553 の PR D で一覧も moid で絞れるようになった）。このとき一覧の API は終わりを
+   *   含まない（``[from, to)``）ので、終わりは 1ms 前にせずそのまま渡す。タイムラインに名前もあれば名前も写し、
+   *   moid の無い古いイベントを名前の完全一致で拾う（タイムラインと同じ。API の ``entity``）。moid が無く名前があれば名前の部分一致で写す
+   *   （件数がずれうるので、そう知らせる）。対象が無いときは対象の欄を空にする。
    */
   const applyTimelineCondition = useCallback((condition: SharedTimelineCondition): TimelineCopyResult => {
-    const to = timelineEndInclusive(condition.to)
+    const moid = condition.vcenterId && condition.entityMoid ? condition.entityMoid : ''
+    const to = moid ? condition.to : timelineEndInclusive(condition.to)
     const link = { vcenterId: condition.vcenterId, from: condition.from, to }
     setLinkedRange(link)
     setLinkNonce((n) => n + 1)
@@ -112,8 +127,17 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
     const copied = ['期間', 'vCenter']
     const notCopied: string[] = []
     const notes: string[] = []
-    setFilterEntity(condition.entity)
-    if (condition.entity) {
+    // moid で写すときは、タイムラインの対象名も写す（moid の無い古いイベントを名前の完全一致で拾う。タイムラインと同じ）
+    const moidName = moid ? condition.entity.trim() : ''
+    setFilterEntity(moid ? '' : condition.entity)
+    setFilterEntityMoid(moid)
+    setFilterEntityMoidName(moidName)
+    if (moid) {
+      copied.push('対象')
+      notes.push(moidName
+        ? `対象は moid（${moid}）で一致するものと、moid の無い古いイベントのうち対象名が「${moidName}」のもの（関連する対象を含む。タイムラインと同じ）`
+        : `対象は moid（${moid}）で一致するもの（関連する対象を含む。タイムラインと同じ）`)
+    } else if (condition.entity) {
       copied.push('対象')
       notes.push(`対象は名前に「${timelineEntityLabel(condition)}」を含むもの（似た名前も含む）`)
     } else {
@@ -128,6 +152,8 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
           ...link,
           minScore: /^\d+$/.test(minScore) ? minScore : undefined,
           eventType: filterEventType.trim() || undefined,
+          entityMoid: moid || undefined,
+          entityName: moidName || undefined,
         })
         : '#/events')
     }
@@ -147,8 +173,10 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
       filterMessage,
       filterComment,
       filterEntity,
+      filterEntityMoid,
+      filterEntityMoidName,
     }),
-    [vcenterId, minScore, filterEventType, filterSeverity, filterMessage, filterComment, filterEntity],
+    [vcenterId, minScore, filterEventType, filterSeverity, filterMessage, filterComment, filterEntity, filterEntityMoid, filterEntityMoidName],
   )
 
   /**
@@ -278,7 +306,7 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
     listError,
     fetchedAt,
     vcenterId,
-    setVcenterId,
+    setVcenterId: changeVcenterId,
     vcenters,
     timeZone,
     rows,
@@ -295,6 +323,9 @@ export function useEventsPanelController(onError: (e: string | null) => void) {
     setFilterComment,
     filterEntity,
     setFilterEntity,
+    filterEntityMoid,
+    filterEntityMoidName,
+    clearFilterEntityMoid: () => { setFilterEntityMoid(''); setFilterEntityMoidName(''); setPage(1) },
     pageSize,
     setPageSize,
     page,

@@ -331,6 +331,123 @@ describe('対象の列（Issue #543）', () => {
   })
 })
 
+describe('対象の moid の絞り込み（Issue #553 の対象の詳細画面から）', () => {
+  const LINK = `/#/events?vcenter_id=${VC}&from=2026-10-03T00:00:00.000Z&to=2026-10-03T06:00:00.000Z&min_score=1&entity_moid=host-10`
+  const lastEventQuery = () => new URLSearchParams(
+    vi.mocked(apiGet).mock.calls.map(([p]) => p).filter((p) => p.startsWith('/api/events')).at(-1)!.split('?')[1],
+  )
+  const vcenters = [{ id: VC, name: 'vc A' }, { id: VC2, name: 'vc B' }]
+  beforeEach(() => {
+    const fallback = vi.mocked(apiGet).getMockImplementation()!
+    vi.mocked(apiGet).mockImplementation(async (path: string) => path.startsWith('/api/vcenters') ? vcenters : fallback(path))
+  })
+
+  it('リンクの moid と期間（そのままの時刻）で取得し、絞っていることと外すボタンを出す', async () => {
+    window.history.replaceState(null, '', LINK)
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    const q = lastEventQuery()
+    expect(q.get('entity_moid')).toBe('host-10')
+    expect(q.get('vcenter_id')).toBe(VC)
+    expect(q.get('min_score')).toBe('1')
+    expect(q.get('from')).toBe('2026-10-03T00:00:00.000Z')
+    expect(q.get('to')).toBe('2026-10-03T06:00:00.000Z')
+    expect(screen.getByText(/対象を moid/)).toHaveTextContent('host-10')
+    fireEvent.click(screen.getByRole('button', { name: '対象の絞り込みを外す' }))
+    await waitFor(() => expect(lastEventQuery().has('entity_moid')).toBe(false))
+    expect(screen.queryByRole('button', { name: '対象の絞り込みを外す' })).not.toBeInTheDocument()
+  })
+
+  it('moid の無い相関リンクで開き直すと、moid の絞り込みを外す', async () => {
+    window.history.replaceState(null, '', LINK)
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    act(() => {
+      window.history.replaceState(null, '', `/#/events?vcenter_id=${VC}&from=2026-10-03T00:00:00.000Z&to=2026-10-03T03:00:00.000Z`)
+      window.dispatchEvent(new HashChangeEvent('hashchange'))
+    })
+    await waitFor(() => expect(lastEventQuery().get('to')).toBe('2026-10-03T03:00:00.000Z'))
+    expect(lastEventQuery().has('entity_moid')).toBe(false)
+    expect(screen.queryByText(/対象を moid/)).not.toBeInTheDocument()
+  })
+
+  it('絞っている間の CSV は、同じ moid（と期間・vCenter・スコア）で全件を取る', async () => {
+    window.history.replaceState(null, '', LINK)
+    const createObjectURL = vi.fn(() => 'blob:x')
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() }))
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    const before = vi.mocked(apiGet).mock.calls.length
+    fireEvent.click(screen.getByRole('button', { name: 'CSV をダウンロード' }))
+    await waitFor(() => expect(createObjectURL).toHaveBeenCalled())
+    const exported = vi.mocked(apiGet).mock.calls.slice(before).map(([p]) => p).filter((p) => p.startsWith('/api/events?'))
+    expect(exported.length).toBeGreaterThan(0)
+    for (const path of exported) {
+      const q = new URLSearchParams(path.split('?')[1])
+      expect(q.get('entity_moid')).toBe('host-10')
+      expect(q.get('vcenter_id')).toBe(VC)
+      expect(q.get('min_score')).toBe('1')
+      expect([q.get('from'), q.get('to')]).toEqual(['2026-10-03T00:00:00.000Z', '2026-10-03T06:00:00.000Z'])
+    }
+    click.mockRestore()
+    vi.unstubAllGlobals()
+  })
+
+  it('対象の絞り込みを外しても URL は書き換えない（再読み込みすると、リンクの moid の絞り込みに戻る）', async () => {
+    window.history.replaceState(null, '', LINK)
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    fireEvent.click(screen.getByRole('button', { name: '対象の絞り込みを外す' }))
+    await waitFor(() => expect(lastEventQuery().has('entity_moid')).toBe(false))
+    expect(window.location.hash).toContain('entity_moid=host-10')
+  })
+
+  it('リンクに対象名（entity）があれば moid と一緒に送り、CSV も同じ条件で取る。vCenter を変えると両方外す', async () => {
+    window.history.replaceState(null, '', `${LINK}&entity=esx01`)
+    const createObjectURL = vi.fn(() => 'blob:x')
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() }))
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    expect(lastEventQuery().get('entity_moid')).toBe('host-10')
+    expect(lastEventQuery().get('entity')).toBe('esx01')
+    expect(lastEventQuery().has('entity_contains')).toBe(false)
+    const before = vi.mocked(apiGet).mock.calls.length
+    fireEvent.click(screen.getByRole('button', { name: 'CSV をダウンロード' }))
+    await waitFor(() => expect(createObjectURL).toHaveBeenCalled())
+    const exported = vi.mocked(apiGet).mock.calls.slice(before).map(([p]) => p).filter((p) => p.startsWith('/api/events?'))
+    expect(exported.length).toBeGreaterThan(0)
+    for (const path of exported) expect(new URLSearchParams(path.split('?')[1]).get('entity')).toBe('esx01')
+    click.mockRestore()
+    vi.unstubAllGlobals()
+    await screen.findByRole('option', { name: 'vc B' })
+    fireEvent.change(screen.getByRole('combobox', { name: 'vCenter' }), { target: { value: VC2 } })
+    await waitFor(() => expect(lastEventQuery().get('vcenter_id')).toBe(VC2))
+    expect(lastEventQuery().has('entity_moid')).toBe(false)
+    expect(lastEventQuery().has('entity')).toBe(false)
+  })
+
+  it('moid の無いリンクの対象名（entity）は使わない（名前は moid の補いだけ）', async () => {
+    window.history.replaceState(null, '', `/#/events?vcenter_id=${VC}&from=2026-10-03T00:00:00.000Z&to=2026-10-03T06:00:00.000Z&entity=esx01`)
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    expect(lastEventQuery().has('entity')).toBe(false)
+    expect(lastEventQuery().has('entity_moid')).toBe(false)
+  })
+
+  it('vCenter を変えると、moid の絞り込みを外す（moid は vCenter の中でしか一意でない）', async () => {
+    window.history.replaceState(null, '', LINK)
+    show()
+    await screen.findByText('HostConnectionLostEvent')
+    await screen.findByRole('option', { name: 'vc B' })
+    fireEvent.change(screen.getByRole('combobox', { name: 'vCenter' }), { target: { value: VC2 } })
+    await waitFor(() => expect(lastEventQuery().get('vcenter_id')).toBe(VC2))
+    expect(lastEventQuery().has('entity_moid')).toBe(false)
+    expect(screen.queryByText(/対象を moid/)).not.toBeInTheDocument()
+  })
+})
+
 describe('行を低くする（Issue #508）', () => {
   function withRows(items: Record<string, unknown>[]) {
     vi.mocked(apiGet).mockImplementation(async (path: string) => {
