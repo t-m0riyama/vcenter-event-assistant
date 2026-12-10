@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import and_, func, or_, select, text, update
+from sqlalchemy import and_, case, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -540,7 +540,12 @@ async def record_detections_for_vcenter(
         await session.execute(
             update(EventPatternRecordCursor)
             .where(EventPatternRecordCursor.vcenter_id == vcenter_id)
-            .values(updated_at=now, **({"recorded_since": certain_from} if holes else {}))
+            # 記録の始まりは後ろに戻さない（窓が記録の保持期間より長いと、窓の始まりが削除の締め切りより前になる）。
+            # 削除のジョブが同時に進めた値も、読み直さずに SQL の中で比べて守る。
+            .values(updated_at=now, **({"recorded_since": case(
+                (EventPatternRecordCursor.recorded_since < certain_from, certain_from),
+                else_=EventPatternRecordCursor.recorded_since,
+            )} if holes else {}))
         )
         if reset:
             # 戻る前の ID で数えた行は、その ID のイベントがもう無い。使い回された ID を数え落とさないよう、
