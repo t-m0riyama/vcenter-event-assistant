@@ -475,3 +475,102 @@ describe('古いサーバーと壊れた保存の値（レビューの軽い指�
     expect(readCursor('session', NEW_ALERT_BASELINE_KEY, SCOPE.session)?.alarms).toEqual([{ id: 'b', at: '2026-12-10T00:00:00Z' }])
   })
 })
+
+describe('時刻をミリ秒より細かい桁まで比べる（Codex の指摘）', () => {
+  const T1 = '2026-12-10T01:00:00.123100Z'
+  const T2 = '2026-12-10T01:00:00.123900Z'
+
+  function timed(latestId: number, latestAt: string, rows: Fired[] = []): DashboardAttention {
+    return { ...attention(latestId, '2026-12-10T00:00:00Z', rows, []), latest_fired_occurred_at: latestAt }
+  }
+
+  it('同じミリ秒の中で後の発火を見たら、基準はその時刻まで進む', () => {
+    poll(timed(5, T1))
+    expect(poll(timed(6, T2, [{ ...fired(6), occurred_at: T2 }])).count).toBe(1)
+    beginNewAlertsView('fired')(true)
+    expect(query().get('fired_after_at')).toBe(T2)
+  })
+
+  it('表記の違い（+00:00 と Z、小数の桁数）でも、後の時刻を取る', () => {
+    expect(newAlertCount.compareAt('2026-12-10T01:00:00.1239+00:00', '2026-12-10T01:00:00.123100Z')).toBeGreaterThan(0)
+    expect(newAlertCount.compareAt('2026-12-10T10:00:00.5+09:00', '2026-12-10T01:00:00.500000Z')).toBe(0)
+    expect(newAlertCount.compareAt('2026-12-10T01:00:00Z', '2026-12-10T01:00:00.000001Z')).toBeLessThan(0)
+    expect(newAlertCount.compareAt('2026-12-10T01:00:00', '2026-12-10T01:00:00.000000+00:00')).toBe(0)
+    expect(newAlertCount.compareAt(null, '1970-01-01T00:00:00Z')).toBeLessThan(0)
+  })
+
+  it('発火の行は、同じミリ秒でも基準より後の時刻なら新しい', () => {
+    const cursor = { historyId: 6, firedAt: T1, alarmsAt: null, alarms: [] }
+    expect(newAlertCount.isNewFired(cursor, { id: 6, occurred_at: T2 })).toBe(true)
+    expect(newAlertCount.isNewFired({ ...cursor, firedAt: T2 }, { id: 6, occurred_at: T1 })).toBe(false)
+  })
+
+  it('重大アラームは、同じミリ秒でも基準より後に見えた区間を数える', () => {
+    const cursor = { historyId: 0, firedAt: null, alarmsAt: T1, alarms: [] }
+    expect(newAlertCount.coversAlarm(cursor, { id: 'a2', first_seen_at: T2 })).toBe(false)
+    expect(newAlertCount.coversAlarm({ ...cursor, alarmsAt: T2 }, { id: 'a1', first_seen_at: T1 })).toBe(false)
+    expect(
+      newAlertCount.coversAlarm({ ...cursor, alarmsAt: T2, alarms: [{ id: 'a1', at: T1 }] }, { id: 'a1', first_seen_at: T1 }),
+    ).toBe(true)
+  })
+
+  it('同じミリ秒の 2 つの区間を見たら、区間の時刻の基準は後の方', () => {
+    poll(attention(5, T1))
+    expect(poll(attention(5, T2, [], [alarm('a2', T2)])).count).toBe(1)
+    beginNewAlertsView('alarms')(true)
+    expect(readCursor('local', NEW_ALERT_SEEN_KEY, SCOPE.user)?.alarmsAt).toBe(T2)
+  })
+})
+
+describe('保存先が使えないときはメモリの記憶で続ける（Codex の指摘）', () => {
+  const denied = () => { throw new DOMException('denied', 'SecurityError') }
+
+  it('sessionStorage に書けなくても、最初の応答の後は基準を付けて問い合わせ、新しい発火を数える', () => {
+    vi.spyOn(sessionStorage, 'setItem').mockImplementation(denied)
+    expect(poll(attention(5, '2026-12-10T00:00:00Z')).baseline).toBe(true)
+    expect(query().get('fired_after_id')).toBe('5')
+    expect(poll(attention(6, '2026-12-10T00:00:00Z', [fired(6)], [])).count).toBe(1)
+  })
+
+  it('localStorage に書けなくても、見たらそのタブでは件数が消える', () => {
+    vi.spyOn(localStorage, 'setItem').mockImplementation(denied)
+    poll(attention(5, '2026-12-10T00:00:00Z'))
+    expect(poll(attention(6, '2026-12-10T00:00:00Z', [fired(6)], [])).count).toBe(1)
+    beginNewAlertsView('fired')(true)
+    expect(query().get('fired_after_id')).toBe('6')
+  })
+
+  it('保存先が読めないときも、メモリの記憶で続ける', () => {
+    vi.spyOn(sessionStorage, 'getItem').mockImplementation(denied)
+    vi.spyOn(sessionStorage, 'setItem').mockImplementation(denied)
+    poll(attention(5, '2026-12-10T00:00:00Z'))
+    expect(query().get('fired_after_id')).toBe('5')
+  })
+
+  it('書けるように戻ったら保存先を使い、メモリの古い値を残さない', () => {
+    const set = vi.spyOn(localStorage, 'setItem').mockImplementation(denied)
+    poll(attention(5, '2026-12-10T00:00:00Z'))
+    poll(attention(6, '2026-12-10T00:00:00Z', [fired(6)], []))
+    beginNewAlertsView('fired')(true) // メモリに 6
+    set.mockRestore()
+    poll(attention(7, '2026-12-10T00:00:00Z', [fired(7)], []))
+    beginNewAlertsView('fired')(true) // 保存先に 7
+    expect(readCursor('local', NEW_ALERT_SEEN_KEY, SCOPE.user)?.historyId).toBe(7)
+    // ほかのタブが保存先を進めたら、それを読む（メモリの古い値で隠さない）
+    localStorage.setItem(NEW_ALERT_SEEN_KEY, JSON.stringify({ owner: SCOPE.user, value: { historyId: 9, firedAt: null, alarmsAt: null, alarms: [] } }))
+    expect(readCursor('local', NEW_ALERT_SEEN_KEY, SCOPE.user)?.historyId).toBe(9)
+  })
+
+  it('利用者が替わったら、前の利用者のメモリの記憶を使わない', () => {
+    vi.spyOn(sessionStorage, 'setItem').mockImplementation(denied)
+    vi.spyOn(localStorage, 'setItem').mockImplementation(denied)
+    poll(attention(5, '2026-12-10T00:00:00Z'))
+    poll(attention(6, '2026-12-10T00:00:00Z', [fired(6)], []))
+    beginNewAlertsView('fired')(true)
+    newAlertCount.activateNewAlertScope({ user: 'user:u2', session: 'session:u2:s1' })
+    expect(attentionQuery()).toBe('')
+    expect(readCursor('local', NEW_ALERT_SEEN_KEY, 'user:u2')).toBeNull()
+    expect(poll(attention(6, '2026-12-10T00:00:00Z')).baseline).toBe(true)
+    expect(query().get('fired_after_id')).toBe('6')
+  })
+})
