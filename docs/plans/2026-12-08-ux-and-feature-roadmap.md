@@ -45,7 +45,7 @@
 
 計画書 4 件（Issue #564・#562・#553・#555）の未決の項目は、2026-12-08 に決定して各計画書の「決まったこと」の節に記録した（PR #597）。
 
-個別の計画書: Issue #564 は [entity-state](2026-12-08-entity-state.md)（PR #582）、Issue #562 は [storage-paths](2026-12-08-storage-paths.md)（PR #584）、Issue #555 は PR #585、Issue #553 は PR #587。それぞれ、着手の前に決める項目を計画書の中に挙げている。
+個別の計画書: Issue #564 は [entity-state](2026-12-08-entity-state.md)（PR #582）、Issue #562 は [storage-paths](2026-12-08-storage-paths.md)（PR #584）、Issue #555 は PR #585、Issue #553 は PR #587。それぞれ、着手の前に決める項目を計画書の中に挙げている。第 6 波の Issue #574・#577・#578 は 1 つの計画書 [detection-history-and-evidence](2026-12-10-detection-history-and-evidence.md) にまとめ、決める項目を 8 章に挙げた。
 
 ## 全体の順序
 
