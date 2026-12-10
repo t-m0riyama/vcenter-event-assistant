@@ -6,8 +6,10 @@ import {
   inventoryImpactResponseSchema,
   inventoryStatusResponseSchema,
   inventoryTopVmsResponseSchema,
+  storageDeviceLookupResponseSchema,
   storageMountsResponseSchema,
   storagePathsResponseSchema,
+  type StorageDeviceLookupResponse,
   type StorageMountsResponse,
   type StoragePathsResponse,
   type InventoryTopVmsResponse,
@@ -106,4 +108,13 @@ export async function getStorageMounts(
 ): Promise<StorageMountsResponse> {
   const raw = await apiGet<unknown>(`/api/inventory/storage/mounts?${new URLSearchParams(query)}`, signal)
   return storageMountsResponseSchema.parse(raw)
+}
+
+/** PDL の照会（Issue #562）。検知のデバイス ID と時点から、データストアと VM を引く。host_moid は検知のホスト。 */
+export async function getStorageDeviceLookup(
+  query: { vcenter_id: string; device_id: string; at: string; host_moid?: string },
+  signal?: AbortSignal,
+): Promise<StorageDeviceLookupResponse> {
+  const raw = await apiGet<unknown>(`/api/inventory/storage/device-lookup?${new URLSearchParams(query)}`, signal)
+  return storageDeviceLookupResponseSchema.parse(raw)
 }
