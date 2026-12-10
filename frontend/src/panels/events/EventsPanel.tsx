@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef } from 'react'
 import './EventsPanel.css'
 
 import { logsAroundEvent } from '../../routing/correlationRange'
@@ -17,6 +17,8 @@ import { summarizeEventTextFilters } from '../../events/eventFilterSummary'
 import { ScoreBadge, SeverityBadge } from '../../components/badges'
 import { ListState } from '../../components/ListState'
 import { Pagination } from '../../components/Pagination'
+import { ExplainInChatButton } from '../../components/ExplainInChatButton'
+import { ExplainInChatContext } from '../../components/explainInChatContext'
 import { TimelineLink } from '../../components/TimelineLink'
 import { UseTimelineConditionButton } from '../../components/UseTimelineConditionButton'
 import { useEventsPanelController } from '../../hooks/useEventsPanelController'
@@ -30,6 +32,7 @@ import { useAuth } from '../../auth/useAuth'
 /** イベント一覧パネル（フィルタ・ページング・詳細・CSV export）。 */
 export function EventsPanel({ onError, active = true }: { onError: (e: string | null) => void; active?: boolean }) {
   const canEditComment = useAuth().hasRole('operator')
+  const canExplain = useContext(ExplainInChatContext) !== null
   const c = useEventsPanelController(onError)
   const rangeInputs = zonedRangePartsToCombinedInputs(c.rangeParts)
   const { load: reloadEvents } = c
@@ -223,7 +226,8 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
         empty="条件に一致するイベントはありません"
         className="events-list"
       >
-      <table className="table">
+      {/* 「解説」が出る利用者だけ、メッセージの列にその分の幅を確保する（EventsPanel.css） */}
+      <table className={canExplain ? 'table event-table--explain' : 'table'}>
         <thead>
           <tr>
             <th>時刻</th>
@@ -288,6 +292,18 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
                     entityMoid={e.vcenter_id ? e.entity_moid : undefined}
                     ariaLabel={`${e.entity_name || e.event_type}（${formatIsoInTimeZone(e.occurred_at, c.timeZone)}）をタイムラインで見る`}
                   />
+                  {/*
+                    「この出来事を説明させる」（Issue #557）。新しい列は足さず、行の操作の並びに置く。
+                    行の高さを変えないよう見える文は 2 文字にし、何をするかは読み上げの名前と title で伝える。
+                    タイムラインの障害パターンのカードの「説明」（説明文を開く）と取り違えないよう「解説」にする。
+                    狭い画面で 1 段に収まりやすいよう、文の長い「インシデントに追加」より前に置く。
+                  */}
+                  <ExplainInChatButton
+                    subject={{ kind: 'イベント', typeName: e.event_type, entityName: e.entity_name, at: e.occurred_at, vcenterId: e.vcenter_id }}
+                    timeZone={c.timeZone}
+                  >
+                    解説
+                  </ExplainInChatButton>
                   {canEditComment && (
                     <IncidentLinkButton compact source={{ kind: 'events', items: [{ id: e.id, occurred_at: e.occurred_at }] }} />
                   )}
