@@ -83,21 +83,40 @@ async def dashboard_attention(
         .select_from(EventRecord)
         .where(EventRecord.occurred_at >= day_ago, EventRecord.notable_score >= 40)
     )
+    # 返す基準を先に読み、結果はその基準で上から区切る（基準を読んだ後に確定した行は、次の問い合わせで数える）
+    fired_upto_id = await latest_fired_history_id(session)
+    fired_upto_at = await latest_fired_occurred_at(session)
+    alarm_upto = await latest_alarm_seen_at(session, red_alarms_after)
+    new_fired = (
+        None
+        if fired_after_id is None
+        else await _new_fired(session, settings, fired_after_id, fired_after_at, fired_upto_id, fired_upto_at)
+    )
+    new_red_alarms = (
+        None if red_alarms_after is None or alarm_upto is None else await _new_red_alarms(session, red_alarms_after, alarm_upto)
+    )
     return DashboardAttention(
         notable_events_last_24h=int(notable.scalar_one() or 0),
         firing_alerts=await count_firing_alerts(session),
-        latest_fired_history_id=await latest_fired_history_id(session),
-        latest_fired_occurred_at=await latest_fired_occurred_at(session),
-        latest_alarm_seen_at=await latest_alarm_seen_at(session, red_alarms_after),
-        new_fired=None if fired_after_id is None else await _new_fired(session, settings, fired_after_id, fired_after_at),
-        new_red_alarms=None if red_alarms_after is None else await _new_red_alarms(session, red_alarms_after),
+        latest_fired_history_id=fired_upto_id,
+        latest_fired_occurred_at=fired_upto_at,
+        latest_alarm_seen_at=alarm_upto,
+        new_fired=new_fired,
+        new_red_alarms=new_red_alarms,
     )
 
 
 async def _new_fired(
-    session: AsyncSession, settings: Settings, after_id: int, after_at: datetime | None
+    session: AsyncSession,
+    settings: Settings,
+    after_id: int,
+    after_at: datetime | None,
+    upto_id: int | None,
+    upto_at: datetime | None,
 ) -> NewFiredAlerts:
-    fired = await read_new_fired(session, after_id, settings.perf_sample_interval_seconds, after_at)
+    fired = await read_new_fired(
+        session, after_id, settings.perf_sample_interval_seconds, after_at, upto_id=upto_id, upto_at=upto_at
+    )
     return NewFiredAlerts(
         total=fired.total,
         items=[
@@ -119,8 +138,8 @@ async def _new_fired(
     )
 
 
-async def _new_red_alarms(session: AsyncSession, after: datetime) -> NewRedAlarms:
-    alarms = await read_new_red_alarms(session, after)
+async def _new_red_alarms(session: AsyncSession, after: datetime, upto: datetime) -> NewRedAlarms:
+    alarms = await read_new_red_alarms(session, after, upto=upto)
     return NewRedAlarms(
         total=alarms.total,
         items=[
