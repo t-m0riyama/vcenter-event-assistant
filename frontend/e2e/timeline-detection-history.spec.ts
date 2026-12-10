@@ -42,6 +42,18 @@ function view(withHistory: boolean) {
   }
 }
 
+/** まとまりのカードの行の書き方（日付は 4 桁の年の長い形。前回に年の付かない今年の形）。 */
+const GROUP_SAMPLES = {
+  count: '過去の検知: まとまりとして 12/31/2026 以降に約 999 回',
+  once: '過去の検知: まとまりとして 12/31/2026 以降に 1 回（目安）',
+  first: '過去の検知: まとまりとしては、12/31/2026 以降の記録で初めて',
+  disabled: '過去の検知: まとまりの回数は不明（記録を止めている）',
+  noCursor: '過去の検知: まとまりの回数は不明（記録がまだ無い）',
+  stale: '過去の検知: まとまりの回数は不明（記録ジョブが動いていない）',
+  before: '過去の検知: まとまりの回数は不明（記録は 12/31/2026 から）',
+  unknown: '過去の検知: まとまりの回数は不明（記録していない）',
+}
+
 async function open(page: Page, width: number, withHistory: boolean) {
   await page.setViewportSize({ width, height: 900 })
   await page.unroute('**/api/incident-timeline/view')
@@ -60,7 +72,7 @@ async function open(page: Page, width: number, withHistory: boolean) {
 test('単独の検知は回数と前回を、まとまりは記録していない理由を出し、メンバーには上位の検知の回数を添える', async ({ page }) => {
   const { single, group } = await open(page, 1366, true)
   await expect(single.getByText(/^過去の検知: \S+ 以降に約 12 回（前回 [^）]+）$/)).toBeVisible()
-  await expect(group.getByText(/^過去の検知: 記録の始まり（.*）より前に始まった検知のため、過去の回数は分かりません$/)).toBeVisible()
+  await expect(group.getByText(/^過去の検知: まとまりの回数は不明（記録は \S+ から）$/)).toBeVisible()
   await expect(group.getByText(/初めて/)).toHaveCount(0)
   await group.getByText('ホストごとの検知（2 件）').click()
   await expect(group.getByText(/^過去の検知: \S+ 以降に約 12 回/)).toHaveCount(2)
@@ -106,7 +118,30 @@ for (const theme of ['light', 'dark'] as const) {
       })
       const heightAfter = (await after.single.boundingBox())!.height
       const groupAfter = (await after.group.boundingBox())!.height
-      results.push({ theme, width, heightBefore, heightAfter, groupBefore, groupAfter, ...metrics })
+      // まとまりのカードの行（レビューの C1-a）。今の文と、ほかの書き方に差し替えたときの行の数を測る
+      const groupLine = after.group.getByText(/^過去の検知:/).first()
+      const { lines: groupLines, widths: groupWidths } = await groupLine.evaluate((el, samples) => {
+        const lineOf = () => Math.round(el.getBoundingClientRect().height / (parseFloat(getComputedStyle(el).lineHeight) || 1))
+        const original = el.textContent
+        const result: Record<string, number> = { current: lineOf() }
+        const widths: Record<string, number> = { available: Math.round(el.clientWidth) }
+        for (const [name, text] of Object.entries(samples)) {
+          el.textContent = text
+          result[name] = lineOf()
+          const probe = document.createElement('span')
+          probe.style.whiteSpace = 'nowrap'
+          probe.textContent = text
+          el.replaceChildren(probe)
+          widths[name] = Math.round(probe.getBoundingClientRect().width)
+        }
+        el.textContent = original
+        return { lines: result, widths }
+      }, GROUP_SAMPLES)
+      results.push({ theme, width, heightBefore, heightAfter, groupBefore, groupAfter, groupLines, ...metrics })
+      console.log(`detection-history-group-lines ${theme} ${width} ${JSON.stringify({ groupLines, groupWidths })}`)
+      // まとまりの行も 1366・1280 では 1 行（どの書き方でも）。足す高さは 1 行分まで
+      if (width >= 1280) for (const lines of Object.values(groupLines)) expect(lines).toBe(1)
+      if (width >= 1280) expect(groupAfter - groupBefore).toBeLessThanOrEqual(metrics.lineHeight + metrics.margin + 1)
       expect(metrics.overflow).toBe(false)
       expect(metrics.scrollX).toBe(false)
       expect(metrics.contrast).toBeGreaterThanOrEqual(4.5)
