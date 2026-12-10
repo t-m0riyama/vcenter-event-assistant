@@ -62,3 +62,6 @@ CONSTANTS: dict[str, tuple[str, dict[str, str]]] = {
     "pattern_description": ("pattern_id", PATTERN_DESCRIPTIONS),
     "config_change_label": ("kind", CONFIG_CHANGE_LABELS),
 }
+
+# 出どころの表（``STRING_SOURCES`` の ``constant:<名前>``）の名前 → 表。名前が実在することをテストで確かめる。
+NAMED_CONSTANTS: dict[str, dict[str, str]] = {name: table for name, (_, table) in CONSTANTS.items()}

@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, Union, get_args, get_origin
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, JsonValue
 
 import vcenter_event_assistant
 from vcenter_event_assistant.rules.config_changes import CONFIG_CHANGE_LABELS
@@ -29,6 +29,7 @@ from vcenter_event_assistant.services.llm import incident_llm_values as values
 from vcenter_event_assistant.services.llm.incident_llm_material import (
     EVENT_TYPE_FIELDS,
     STRING_SOURCES,
+    TEMPLATES,
     TIMELINE_FIELDS,
     IncidentMaterialSource,
     build_incident_material,
@@ -64,9 +65,18 @@ def _models_in(tp: Any) -> list[type[BaseModel]]:
     return found
 
 
-def _has_str(tp: Any) -> bool:
-    """型の注釈が ``str`` を含むか（``list[str]``・``dict[str, int]``・``str | None`` も含む）。"""
-    return tp is str or any(_has_str(arg) for arg in get_args(tp) if not isinstance(arg, str))
+_SCALARS = (int, float, bool, datetime, type(None))
+
+
+def _only_scalars(tp: Any) -> bool:
+    """型の注釈を開いた結果が int・float・bool・datetime・None だけか。それ以外（str・Any・JsonValue・list・
+    dict など）は、文字列を含みうるとみなす。"""
+    origin = get_origin(tp)
+    if origin is Annotated:
+        return _only_scalars(get_args(tp)[0])
+    if origin in (Union, types.UnionType):
+        return all(_only_scalars(arg) for arg in get_args(tp))
+    return tp in _SCALARS
 
 
 def test_timeline_fields_are_all_classified() -> None:
@@ -103,10 +113,15 @@ def _source_problems(
             if rule.startswith("C:"):
                 if source != f"constant:{rule[2:]}":
                     problems.append(f"{owner}.{name}: C の欄の出どころが constant:{rule[2:]} でない")
-            elif rule == "P" and _has_str(annotation) and source is None:
+            elif rule == "P" and not _only_scalars(annotation) and source is None:
                 problems.append(f"{owner}.{name}: P の文字列の欄に出どころが無い")
             if source is None:
                 continue
+            kind, _, source_name = source.partition(":")
+            if kind == "constant" and source_name not in values.NAMED_CONSTANTS:
+                problems.append(f"{owner}.{name}: 定数の表 {source_name} が無い")
+            if kind == "template" and source_name not in TEMPLATES:
+                problems.append(f"{owner}.{name}: 定型の読み方 {source_name} が無い")
             if rule not in ("P",) and not rule.startswith("C:"):
                 problems.append(f"{owner}.{name}: P・C でない欄に出どころがある")
             if source == "literal" and literal_values(annotation) is None:
@@ -131,6 +146,9 @@ class _Fake(BaseModel):
     plain: str
     status: Literal["a", "b"] | None = None
     event_type: str = ""
+    extra_any: Any = None
+    extra_json: JsonValue = None
+    count: int | None = None
 
 
 class _FakeSchema:
@@ -148,11 +166,19 @@ class _FakeSchema:
          "イベントの種別の欄でないのに例外が付いている"),
         ({"plain": "C:pattern_title", "status": "P", "event_type": "N"}, {"status": "literal"},
          "C の欄の出どころが constant:pattern_title でない"),
+        ({"extra_any": "P"}, {}, "P の文字列の欄に出どころが無い"),
+        ({"extra_json": "P"}, {}, "P の文字列の欄に出どころが無い"),
+        ({"plain": "C:no_such_table"}, {"plain": "constant:no_such_table"}, "定数の表 no_such_table が無い"),
+        ({"plain": "P"}, {"plain": "template:no_such_regex"}, "定型の読み方 no_such_regex が無い"),
     ],
 )
 def test_source_problems_catch_broken_tables(rules: dict[str, str], sources: dict[str, str], expected: str) -> None:
     problems = _source_problems({"Fake": rules}, {"Fake": sources}, _FakeSchema)
     assert any(expected in problem for problem in problems), problems
+
+
+def test_scalar_fields_need_no_source() -> None:
+    assert _source_problems({"Fake": {"count": "P"}}, {}, _FakeSchema) == []
 
 
 def test_literal_values_follow_the_type() -> None:
@@ -481,3 +507,63 @@ def test_alert_states_match_the_writers() -> None:
         for match in re.finditer(r"(?:\.state = |\bstate=)\"([a-z_]+)\"", path.read_text(encoding="utf-8"))
     }
     assert written == values.ALERT_STATES
+
+
+# --- 型どおりでない値と、トークンと同じ形の原文（レビューの指摘） ----------------------------------------------------
+
+
+def test_plain_fields_drop_values_of_the_wrong_type() -> None:
+    """出どころの無い P の欄は、型どおりの数値・真偽・時刻だけを送る（model_construct で作り直した値でも）。"""
+    band = timeline_schema.BaselineBand.model_construct(low="CANARY-LOW", median=[1], high={"a": 1}, weeks=4)
+    metric = timeline_schema.IncidentTimelineUnusualEventType.model_construct(
+        vcenter_id=uuid.uuid4(), vcenter_name="vc", event_type="E", count="CANARY-COUNT", hour_start_utc=_T0, band=band,
+    )
+    highlights = timeline_schema.IncidentTimelineHighlights.model_construct(
+        unusual_event_types=[metric], config_change_counts={"host_config": "CANARY-N", "vm_reconfigure": 2},
+        detected_pattern_rows=None,
+    )
+    response = _response().model_copy(update={"highlights": highlights})
+    sent, _ = _build(response)
+    assert "CANARY" not in json.dumps(sent, ensure_ascii=False)
+    row = sent[0]["highlights"]["unusual_event_types"][0]
+    assert row["band"] == {"weeks": 4} and "count" not in row
+    assert sent[0]["highlights"]["config_change_counts"] == {"vm_reconfigure": 2}
+
+
+def test_token_shaped_values_are_not_sent() -> None:
+    """原文がトークンの形を含むと、LLM が本物のトークンと見分けられず、戻すときに別の値へ連鎖する。
+
+    識別子の欄はその値を送らず、対応表にも入れない。イベントの種別（13.16 の U1）も、この形を含むときだけは送らない。
+    """
+    forged = "__LM_HOST_002__"
+    item = IncidentTimelineViewItem(
+        id="event:1", kind="event", timestamp_utc=_T0, level="info", title="t", entity_name=forged,
+        entity_type="HostSystem", ref={"event_type": f"x {forged} y"},
+    )
+    highlights = {
+        "top_entities": [{"entity_name": "esx-real.corp", "entity_type": "HostSystem", "item_count": 1,
+                          "first_seen_utc": _T0}],
+        "new_event_types": [{"event_type": "__LM_USER_001__", "count": 1, "first_seen_utc": _T0, "max_score": 1}],
+        "config_changes": [_config_change(event_types=["ok.Event", "__LM_NFS_SERVER_001__"])],
+    }
+    sent, reverse = _build(_response(items=[item], highlights=highlights))
+    assert forged not in reverse.values()
+    assert "entity_name" not in sent[0]["items"][0] and "event_type" not in sent[0]["items"][0]["ref"]
+    assert "event_type" not in sent[0]["highlights"]["new_event_types"][0]
+    assert sent[0]["highlights"]["config_changes"][0]["event_types"] == ["ok.Event"]
+    assert reverse == {sent[0]["highlights"]["top_entities"][0]["entity_name"]: "esx-real.corp"}
+
+
+def test_host_names_are_stripped_and_devices_keep_the_first_spelling() -> None:
+    highlights = {
+        "top_entities": [
+            {"entity_name": name, "entity_type": "HostSystem", "item_count": 1, "first_seen_utc": _T0}
+            for name in ("esx01.corp", " esx01.corp ")
+        ],
+        "detected_patterns": [_detection(device_id=device) for device in ("naa.600A", "naa.600a")],
+    }
+    sent, reverse = _build(_response(highlights=highlights))
+    first, second = (row["entity_name"] for row in sent[0]["highlights"]["top_entities"])
+    assert first == second and reverse[first] == "esx01.corp"
+    one, two = (row["device_id"] for row in sent[0]["highlights"]["detected_patterns"])
+    assert one == two and reverse[one] == "naa.600A"

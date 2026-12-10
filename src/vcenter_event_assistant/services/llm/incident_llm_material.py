@@ -2,7 +2,8 @@
 
 JSON 全体には匿名化をかけない。分類表で欄ごとに送り方を決め、表に無い欄は送らない。規則:
 
-- ``P``: そのまま送る（数値・真偽・時刻と、出どころを ``STRING_SOURCES`` に書いた文字列）。
+- ``P``: そのまま送る。出どころを ``STRING_SOURCES`` に書いていない欄は、数値・真偽・時刻の値だけを送り、
+  文字列・配列・辞書の値は落とす（型どおりでない値は送らない）。
 - ``N``: 送らない。
 - ``M``: 入れ子の型。型の名前で、この表をたどる。配列は 20 件まで（``M+`` は切らない）。
 - ``I:<区分>``: 値の全体を区分ごとのトークンに置き換える。配列は要素ごと。
@@ -13,13 +14,18 @@ JSON 全体には匿名化をかけない。分類表で欄ごとに送り方を
 - ``S:<名前>``: 欄ごとの読み方（``_Builder._s_<名前>``）。
 
 P の文字列の欄の出どころ（計画書 2.1 の総則）は ``STRING_SOURCES`` に持つ。``literal`` の欄は型の
-``Literal`` の値だけを送る（保存した結果を ``model_construct`` で作り直したものが来ても、一覧の外の値は出ない）。
+``Literal`` の値だけを送る。出どころの無い欄の型違いの値も落とすので、``model_construct`` で作り直した応答が
+来ても、一覧の外の文字列は出ない。
+
+原文がトークンの形（``__LM_HOST_001__`` など）を含む値は、識別子の欄でもイベントの種別の欄でも送らない。
+LLM が本物のトークンと見分けられず、戻すときに別の値へ連鎖するのを防ぐ（偽装の防止）。
 
 型の欄が分類表とそろっていることは、``tests/services/llm/test_incident_llm_material.py`` で固定する。
 """
 
 from __future__ import annotations
 
+import re
 import types
 from collections import Counter
 from collections.abc import Sequence
@@ -167,6 +173,9 @@ STRING_SOURCES: dict[str, dict[str, str]] = {
     "IncidentTimelineUnusualEventType": {"event_type": "event_type_exception"},
     "IncidentTimelineUnusualMetric": {"direction": "literal"},
 }
+# 出どころの ``template:<名前>`` から引く、サーバーの定型の文の正規表現。タイムラインの応答には無い。
+TEMPLATES: dict[str, re.Pattern[str]] = {}
+
 # ``event_type_exception`` を付けてよい欄の名前（イベントの種別の値を持つ欄）。
 EVENT_TYPE_FIELDS = frozenset({"event_type", "event_types"})
 
@@ -197,6 +206,11 @@ def _literal_table() -> dict[tuple[str, str], frozenset[Any] | None]:
 
 
 _LITERALS = _literal_table()
+_EVENT_TYPES = frozenset(
+    (owner, name) for owner, fields in STRING_SOURCES.items() for name, s in fields.items() if s == "event_type_exception"
+)
+# LlmAnonymizer のトークンの形（区分には ``NFS_SERVER`` のような _ も入る）。
+TOKEN_SHAPE = re.compile(r"__LM_[A-Z0-9_]+_\d+__")
 _LEVEL_RANK = {"critical": 0, "error": 1, "warning": 2, "info": 3}
 
 
@@ -205,6 +219,8 @@ class _Ident:
     """トークンに置き換える前の値。組み終えてから、moid を先に登録してまとめて置き換える。"""
 
     category: str
+    # トークンを決める値（デバイス ID は小文字にそろえる）と、戻すときの原文（最初に出た綴り）。
+    key: str
     value: str
 
 
@@ -252,26 +268,35 @@ def _utc(value: datetime) -> datetime:
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
 
 
-def _plain(value: Any) -> Any:
+def _scalar(value: Any) -> Any:
+    """出どころの無い P の欄の値。数値・真偽・時刻だけを送り、文字列・配列・辞書・入れ子の型は落とす。"""
     if isinstance(value, datetime):
         return _utc(value).isoformat()
-    if isinstance(value, str | int | float | bool):
+    if isinstance(value, int | float | bool):
         return value
+    return None
+
+
+def _event_type(value: Any) -> Any:
+    """イベントの種別はそのまま送る（13.16 の U1）。トークンの形を含む値だけは送らない。"""
     if isinstance(value, list):
-        return [_plain(v) for v in value]
-    if isinstance(value, dict):
-        return {str(k): _plain(v) for k, v in value.items()}
-    # 入れ子の型や UUID をそのまま送らない（型は M で欄ごとにたどる）。
-    raise TypeError(f"not a plain value: {type(value).__name__}")
+        return [v for v in value if _event_type(v) is not None]
+    if not isinstance(value, str) or TOKEN_SHAPE.search(value):
+        return None
+    return value
 
 
 def _ident(category: str, value: Any) -> Any:
     if isinstance(value, list):
         return [ident for v in value if (ident := _ident(category, v)) is not None]
-    if not isinstance(value, str) or not value:
+    if not isinstance(value, str):
         return None
-    # デバイス ID は大文字小文字で別のトークンにならないよう、小文字にそろえる。
-    return _Ident(category, value.lower() if category == "device" else value)
+    # 前後の空白だけで別のトークンにならないようにする（大小と FQDN・短い名前の別名はそろえない）。
+    value = value.strip()
+    if not value or TOKEN_SHAPE.search(value):
+        return None
+    # デバイス ID は大文字小文字で別のトークンにならないよう、小文字にそろえる。戻す原文は元の綴り。
+    return _Ident(category, value.lower() if category == "device" else value, value)
 
 
 def _entity_category(entity_type: object) -> str:
@@ -318,7 +343,9 @@ class _Builder:
             if field in _LITERALS:
                 allowed = _LITERALS[field]
                 return value if allowed is not None and value in allowed else None
-            return _plain(value)
+            if field in _EVENT_TYPES:
+                return _event_type(value)
+            return _scalar(value)
         if rule in ("M", "M+"):
             if isinstance(value, list):
                 return [self.model(v) for v in (value if rule == "M+" else value[:CLUE_LIMIT])]
@@ -360,7 +387,8 @@ class _Builder:
     def _s_config_change_counts(self, value: dict[str, int], owner: object) -> dict[str, Any]:
         # 一覧に無い種類のキーは、件数ごと送らない。
         allowed = values.ALLOWED_VALUES["config_change_kind"]
-        return {"config_change_counts": {k: v for k, v in (value or {}).items() if k in allowed}}
+        counts = {k: v for k, v in (value or {}).items() if k in allowed and _scalar(v) is not None}
+        return {"config_change_counts": counts}
 
 
 def _collect(node: Any, found: list[_Ident]) -> None:
@@ -376,7 +404,7 @@ def _collect(node: Any, found: list[_Ident]) -> None:
 
 def _replace(node: Any, anonymizer: LlmAnonymizer) -> Any:
     if isinstance(node, _Ident):
-        return anonymizer.token_for(node.category, node.value)
+        return anonymizer.token_for(node.category, node.key)
     if isinstance(node, dict):
         return {k: _replace(v, anonymizer) for k, v in node.items()}
     if isinstance(node, list):
@@ -391,6 +419,13 @@ def _tokenize(payload: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
     anonymizer = LlmAnonymizer()
     for ident in idents:
         if ident.category == "moid":
-            anonymizer.token_for("moid", ident.value)
+            anonymizer.token_for("moid", ident.key)
     tokens = _replace(payload, anonymizer)
-    return tokens, anonymizer.reverse_map
+    reverse_map = anonymizer.reverse_map
+    spelled: set[str] = set()
+    for ident in idents:
+        token = anonymizer.token_for(ident.category, ident.key)
+        if token not in spelled:
+            spelled.add(token)
+            reverse_map[token] = ident.value
+    return tokens, reverse_map
