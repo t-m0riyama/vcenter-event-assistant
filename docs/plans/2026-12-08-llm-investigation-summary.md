@@ -305,14 +305,24 @@ I の区分（`token_for` に渡す名前）は、既存の `entity`、`moid`、
 |---|---|---|
 | `EntityStateItem.key`、`key_label`、`truncated`、`verified_at`、`carried_over` | P | キーは `ENTITY_STATE_RULES`（`services/entity_state.py:141-`）の定数。ラベルも定数 |
 | `EntityStateItem.element` | 空の文字列なら P、それ以外は N | センサーは `{種類}/{名前}` か `id:{ID}`、ライセンスは割り当て先の ID を含む。名前は値の欄から I で送る |
-| `EntityStateItem.value`（キーごとの許可リスト） | 下の行 | 値は JSON。キーごとに欄を選び、許可していない欄と、一覧に無いキーの値は送らない |
-| `vm.power`、`vm.tools`、`vm.heartbeat`、`vm.snapshots`、`host.boot`、`host.maintenance`、`host.connection`、`host.overall_status`、`datastore.overall_status`、`host.time` の値 | 列挙、真偽、数値、時刻の欄は P。文字列の欄は vSphere の列挙の一覧（2.1.1）に有れば P、無ければ N | 状態の値。entity-state の計画書の「状態の値は LLM に渡さない」（640 行目）は、Issue #555 の生成に限って変わる |
-| `host.sensors`、`host.sensor`、`host.hardware_status` の値 | `name` は I（sensor）。`type`、`health`、`reading`、`unit_modifier`、`base_units`、`rate_units` は P（列挙は一覧の規則） | センサーの名前は値の全体が名前（`collectors/entity_state.py:542-555`） |
-| `host.ntp` の値 | `servers` は要素ごとに I（ntp）。`protocol`、`running`、`policy`、`ptp_running` は P（列挙は一覧の規則） | entity-state の計画書の「NTP サーバーの名前は LLM に渡さない」（463 行目）は、Issue #555 の生成に限って変わる |
-| `host.certificate`、`vcenter.certificate` の値 | `not_after`、`status` は P（`status` は vCenter の列挙。`collectors/entity_state.py:1478-1483`） | `subject` と `issuer` は保存していない（1.9） |
-| `vcenter.license` の値 | `license_name`、`edition_key` は I（license）。`entity_name` は I（host か entity）。`evaluation`、`expires_at`、`expiration` は P。`target` は N | ライセンスのキーは保存していないので、材料に入る経路が無い（N。1.9） |
-| `vcenter.licenses` の値（要約） | 件数と真偽の欄は P | 要約 |
-| `EntityStateChangeItem` | `entity_moid` は I（moid）、`entity_name` は I（host か entity）。`entity_type` は一覧の規則。`key`、`key_label`、`kind`、`truncated`、`occurred_at`、`changed_after`、`observed_at` は P。`element` は上と同じ。`old_value`、`new_value` は上のキーごとの許可リスト。`id`、`vcenter_id` は N | 期間の中の変化 |
+| `EntityStateItem.value`（キーごとの許可リスト） | 下の行 | 値は JSON。キーごとに欄を選び、許可していない欄と、一覧に無いキーの値は送らない。値の形は、収集の正規化の関数を全部読んで確かめた（14 章）。entity-state の計画書の「状態の値は LLM に渡さない」（640 行目）は、Issue #555 の生成に限って変わる |
+| `vm.power` の値 `{power_state}` | 一覧の規則（vSphere の電源の列挙） | `collectors/entity_state.py:222` |
+| `vm.tools` の値 `{running, version, reason}` | `running` は一覧の規則（Tools の動作の列挙）。`reason` は P（`POWERED_OFF`・`NOT_REPORTED` の定数か None）。`version` は数字だけの文字列なら P、それ以外は N | `:230-246`。`version` は Tools が報告する文字列で、形を固定できないため |
+| `vm.heartbeat` の値 `{status, reason}` | `status` は一覧の規則（ハートビートの色の列挙）。`reason` は P（定数か None） | `:235`、`:251-254` |
+| `vm.snapshots` の値 `{count, oldest_created_at}` | P | 数と時刻（`:204-207`） |
+| `host.boot` の値 `{boot_time}`、`host.maintenance` の値 `{in_maintenance}` | P | 時刻と真偽（`:288`、`:295`） |
+| `host.connection` の値 `{connection_state}`、`host.overall_status`・`datastore.overall_status` の値 `{status}` | 一覧の規則（接続の状態と、全体の状態の色の列挙） | `:273`、`:284`、`:305` |
+| `host.time` の値 `{skew_seconds, round_trip_seconds, uncertainty_seconds, exceeds, threshold_seconds}` | P | 数値と真偽（`measure_skew`、`:1149-1155`） |
+| `host.sensors` の値（要約）`{available, runtime, numeric_sensors, hardware_elements, dropped, non_hardware_sensors}` | P | 真偽と件数だけ（`_empty_reading`・`normalize_health_runtime`、`:505-517`、`:588-595`）。センサーの欄は持たない |
+| `host.sensor` の値 `{name, type, health, reading, unit_modifier, base_units, rate_units}` | `name` は I（sensor）。`health` は一覧の規則（ヘルスの状態のキーの列挙。`_status_key` で小文字）。`type`、`base_units`、`rate_units` は一覧の規則（vSphere のセンサーの種類と単位の列挙。種類は列挙に無い値も切ってそのまま保存するため、`:537-538`）。`reading`、`unit_modifier` は P | `normalize_health_runtime`（`:542-555`） |
+| `host.hardware_status` の値 `{category, name, status}` | `category` は P（`memory`・`cpu`・`storage` の定数。外の値は N）。`status` は一覧の規則（ヘルスの状態のキーの列挙）。`name` は I（sensor） | `normalize_health_runtime`（`:567-581`）。センサーの数値の欄は持たない。部品の名前は値の全体が名前 |
+| `host.ntp` の値 `{protocol, servers, server_count, running, policy, ptp_running}` | `servers` は要素ごとに I（ntp）。`protocol`、`policy` は一覧の規則（時刻の方式と、サービスの方針の列挙）。`server_count`、`running`、`ptp_running` は P | `normalize_ntp`（`:1096-1103`）。entity-state の計画書の「NTP サーバーの名前は LLM に渡さない」（463 行目）は、Issue #555 の生成に限って変わる |
+| `host.certificate` の値 `{not_after, status}` | `not_after` は P。`status` は一覧の規則（`unknown`・`good`・`expiring`・`expiringShortly`・`expirationImminent`・`expired`） | `normalize_certificate_info`（`:1479-1490`）。`subject` と `issuer` は保存していない（1.9） |
+| `vcenter.certificate` の値 `{not_after, source}` | `not_after` は P。`source` は P（定数 `tls_peer`。外の値は N） | `:2047-2050`。`status` の欄は無い |
+| `vcenter.license` の値 `{license_name, edition_key, evaluation, target, entity_name, expires_at, expiration}` | `license_name`、`edition_key` は I（license）。`entity_name` は I（host か entity）。`evaluation`、`expires_at` は P。`target` は P（`vcenter`・`host`・`cluster`・`other` の定数。`_target`、`:1800-1808`）。`expiration` は P（`date`・`none`・`unreadable` の定数） | `normalize_license_assignments`（`:1841-1849`）。ライセンスのキーは読まず保存しないので、材料に入る経路が無い（1.9） |
+| `vcenter.licenses` の値（要約）`{assignments, dated, evaluation, unreadable, skipped, dropped, unassigned}` | P | 件数だけ（`:1869-1876`、`:2078`） |
+| 要約した値（`truncated` が真。上限を超えた値を規則の `summarize` が縮めたもの。`services/entity_state.py:109-123`、`:182-193`、`:200-`） | 上の同じキーの許可リストのうち、残った欄だけを送る。`truncated` は P。先頭だけにした名前（`name`、`license_name`）は、切った値の全体を I にする | 要約でも欄の名前は同じ |
+| `EntityStateChangeItem` | `entity_moid` は I（moid）、`entity_name` は I（host か entity）。`entity_type` は一覧の規則。`key`、`key_label`、`kind`、`truncated`、`occurred_at`、`changed_after`、`observed_at` は P。`element` は上と同じ。`old_value`、`new_value` は上のキーごとの許可リスト（`host.hardware_status` の変化も `{category, name, status}` の許可リストで読む）。`kind` が `summary` の行の値 `{removed}` は P（`services/entity_state.py:433-443`）。`truncated` が真の行の `old_value`、`new_value` は、JSON として読めない文字列のまま返る（`services/entity_state_views.py:372-376`）ので N。`id`、`vcenter_id` は N | 期間の中の変化 |
 | `EntityStateRecording` の欄（`status`、時刻） | `status`、時刻は P。`last_error`、`last_warning` は N | 記録の状態。エラーの文は自由記述 |
 | `ExpirationItem` | `kind`、`state`、`expires_at`、`days_left`、`certificate_status`、`evaluation`、`assignee_kind`、`verified_at`、`carried_over` は P。`entity_type` は一覧の規則。`vcenter_name` は I（vcenter）、`entity_moid` は I（moid）、`entity_name`、`assignee_name` は I（host か entity）、`license_name`、`edition_key` は I（license）。`element`、`vcenter_id` は N | 証明書とライセンスの期限 |
 
@@ -456,8 +466,10 @@ Issue #579 は、機能追加で増える情報を、Issue #555 と Issue #557 �
 
 | 材料（PR） | 関数 | 対象と引数 | 件数の上限 |
 |---|---|---|---|
-| 状態の今の値（B2） | `get_entity_states(vcenter_id, moid)` | 対象の組ごと（解決していないときだけ） | 対象ごとに 30 件 |
-| 状態の変化（B2） | `get_entity_state_changes(vcenter_id, moid, from_time, to_time, cursor=None)` | 対象の組ごと、期間 | 対象ごとに 30 件（最初のページだけ） |
+| 状態の今の値: 要素の無いキー（B2） | `get_entity_states(vcenter_id, moid)` | 対象の組ごと（解決していないときだけ） | 対象ごとに 30 件を、下の要素を持つキーと分け合う（下の「今の値の 30 件の分け方」） |
+| 状態の今の値: ハードウェアの状態とセンサー（B2） | `get_entity_states(vcenter_id, moid, key="host.hardware_status")` と `get_entity_states(vcenter_id, moid, key="host.sensor")` の 2 回 | 種類がホストの対象の組ごと（解決していないときだけ） | 同上 |
+| 状態の今の値: ホストのライセンス（B2） | `get_entity_states(vcenter_id, "ServiceInstance", key="vcenter.license", element=<ホストの moid>)` | 種類がホストの対象の組ごと（解決していないときだけ） | 対象ごとに 1 件（同上の 30 件に含める） |
+| 状態の変化（B2） | `get_entity_state_changes(vcenter_id, moid, from_time, to_time, cursor=None)` | 対象の組ごと、期間 | 対象ごとに 30 件（最初のページの 200 件から、下の「変化の 30 件の選び方」で選ぶ） |
 | 期限（B2） | `get_expirations(vcenter_id, days=None, kind=None, cursor=None)` | 選んだ vCenter ごと（解決していないときだけ） | vCenter ごとに 20 件 |
 | マウント（B3） | `get_storage_mounts(vcenter_id, host_moid か datastore_moid, from_time, to_time)` | 種類がホストかデータストアの対象の組ごと、期間 | 対象ごとに、今の値 30 件と変化 30 件 |
 | LUN とパス（B3） | `get_storage_paths(vcenter_id, host_moid, from_time, to_time)` | 種類がホストの対象の組ごと、期間 | 対象ごとに、LUN 30 件と変化 30 件 |
@@ -466,6 +478,12 @@ Issue #579 は、機能追加で増える情報を、Issue #555 と Issue #557 �
 | 影響範囲（B4） | `get_inventory_impact(vcenter_id, moid, at, from_time, to_time)` | 対象の組ごと、`at` は期間の始まり、期間 | 対象ごとに、関係の対象を合わせて 30 件、変化 20 件、LUN 20 件 |
 | 原因 VM（B4） | `get_top_vms(vcenter_id, host_moid, from_time, to_time, limit=5)` | 種類がホストの対象の組ごと、期間 | 指標ごとに 5 台 |
 
+- **要素を持つキーを別に読む理由（事実）**: `get_entity_states` は、`key` を省くと要素の無いキー（`_PLAIN_KEYS`）だけを返し、要素を持つキー（`host.sensor`、`host.hardware_status`、`vcenter.license`）は `key` を指定したときだけ返す（`services/entity_state_views.py:122`、`:307-338`）。省いたままだと、期間の中に変化の無かった既存のハードウェアの故障が材料に入らない。
+- **今の値の 30 件の分け方（設計）**: 対象ごとに 30 件を、次の順で埋める。
+  1. 要素の無いキーの全件（ホストは最大 8 キー、VM は 4 キー、データストアは 1 キー。`services/entity_state.py:141-`）と、ホストのライセンスの 1 件。
+  2. `host.hardware_status` と `host.sensor` の要素のうち、状態（`status`、`health`）が `green` でないもの。`red`、`yellow`、それ以外（`unknown` と一覧に無い値）の順に、同じ順位ではハードウェアの状態をセンサーより先にし、要素の名前の順に並べて、残りの枠を埋める。
+  3. 状態が `green` の要素は送らない。代わりに、キーごと・状態ごとの件数（P）と、枠を超えて送れなかった `green` でない要素の件数（P）を、対象の区画に付ける。要約のキー `host.sensors`（件数と真偽だけ）は 1 に含まれる。
+- **変化の 30 件の選び方（設計）**: 最初のページ（新しい順に 200 件。`PAGE_SIZE`、`services/entity_state_views.py:87`）から、要素の無いキーの変化、`host.hardware_status` と `host.sensor` の変化のうち新しい値か古い値の状態が `green` でないもの、`kind` が `summary`・`removed` のもの、残りの順に取り、各組の中は新しい順にする。ページの総数（`total`）と、選ばなかった件数を P で付ける。
 - 広げた材料は、対象ごとの区画にまとめ、2.4 の許可リストで欄を選ぶ。
 - 入力のトークン数の上限を超えるときは、広げた材料から先に切る（8.2）。
 - 読む関数は、どれも状態の表・対応の表・関係の表を読む。1.8 のテストへの載せ方は 9.1。
@@ -832,6 +850,7 @@ LLM の出力の根拠は、材料の短い ID（`E1`、`A2` など、リクエ�
 - 紐付けたスナップショットの結果のうち、新しい 3 件の `highlights` だけが材料に入ること。`detected_pattern_rows` が None の古い結果で、`detected_patterns` が単独の検知の行として入ること。読めない結果が省かれ、数が応答に入ること。
 - `items[]` の 20 件が 3.3 の順で選ばれ、`first_signal` が必ず入ること。
 - 広げた材料（PR B2〜B4）: 解決したインシデントでは今の値を読まず、期間の中の変化だけを読むこと。件数の上限（3.4）で切れること。記録が無効な環境では区画が省かれ、応答に入ること。トークン数の上限を超えたとき、広げた材料から先に切られること。
+- 対象の状態（PR B2）: 期間の中に変化の無い `host.hardware_status` の `red` の要素が、今の値に入ること。今の値の 30 件が 3.4 の順で埋まり、`green` の要素が送られず件数だけが付くこと。`host.hardware_status` の値と変化が `{category, name, status}` の許可リストで読まれ、`name` がトークンになり、一覧に無い `status` と `category` が出ないこと。`truncated` が真の変化の行の値が送られないこと。
 
 ### 9.5 権限と設定
 
@@ -984,7 +1003,7 @@ LLM の出力の根拠は、材料の短い ID（`E1`、`A2` など、リクエ�
 - `highlights.omitted_patterns` は、行数の上限で省いた組み込みの障害パターンの `pattern.id`（`services/event_patterns/query.py:105-123`）。組み込みの障害パターンの題と説明は、8 件すべて文字列の定数（`definitions.py:50-`）。
 - 影響範囲、照会、原因 VM の応答の形（`api/schemas/inventory.py:22-157`）と、読む関数の引数（`services/inventory_impact.py:445`、`services/storage_mapping.py:598`、`services/top_vms.py:189`）。
 - 状態、マウント、パス、期限の応答の形（`api/schemas/inventory.py:304-599`）と、読む関数の引数（`services/entity_state_views.py:307`、`:379`、`:786`、`:962`、`:1228`）。パスの名前を `vmhbaN:CN:TN:LN` の形だけ返すこと（`:970-974`）。
-- 状態の値の形: センサー（`collectors/entity_state.py:542-555`）、NTP（`:1097-1102`）、証明書（`:1478-1490`）、ライセンス（`:1817-1852`）、NFS（`collectors/storage_mapping.py:116-129`）。ライセンスのキー、証明書の `subject` と `issuer` を保存しないこと。
+- 状態の値の形: `collectors/entity_state.py` の正規化の関数（`_normalize_vm`、`_normalize_host`、`_normalize_datastore`、`normalize_health_runtime`、`health_patch`、`normalize_ntp`、`measure_skew`、`normalize_certificate_info`、`normalize_license_assignments`、`VCenterRead` の証明書とライセンスの要約）を全部読み、キーごとの欄を 2.4.1 の表と突き合わせた。`host.hardware_status` は `{category, name, status}`（`:567-581`）、`host.sensors` は件数と真偽だけの要約（`:505-517`、`:588-595`）、`vcenter.certificate` は `{not_after, source}`（`:2047-2050`）。要約した値（`services/entity_state.py:109-123`）と、消えた要素をまとめた変化の行（`:433-443`）の形。NFS（`collectors/storage_mapping.py:116-129`）。ライセンスのキー、証明書の `subject` と `issuer` を保存しないこと。`get_entity_states` が `key` を省くと要素の無いキーだけを返すこと（`services/entity_state_views.py:122`、`:307-338`）。
 - プラグインの入力の型と上限（`packages/plugin-api/src/vcenter_event_assistant_plugin_api/__init__.py:100-159`、`limits.py:33-44`）、イベントの種別と重大度の取り方（`collectors/events.py:109-115`、`:141-143`）、ログの種類と重大度（`packages/remote-log-collector/src/vea_remote_log_collector/config.py:8-13`、`parser.py:7`、`:50-56`）。
 - 共通の対象の鍵の通知の写しの `entity_name` の形（`services/alerting/alert_eval_event_pattern.py:188`、`alert_entity_resolution.py:321-328`、`services/incidents.py:399-401`）と、鍵を読む関数（`alert_eval_common.py:47`、`:79`）。
 - インシデントの写しの型（`db/models.py:1160-1373`）、ログの写し（`services/incidents.py:344-363`）、通知の写し（`:366-403`）、書き込みのロック（`services/incidents.py:260-270`、`routes/incidents.py:124-142`）。
