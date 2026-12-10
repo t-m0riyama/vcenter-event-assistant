@@ -83,7 +83,16 @@ async def read_firing_alerts(session: AsyncSession, perf_sample_interval_seconds
     ).tuples().all()
     targets = await resolve_alert_targets(
         session,
-        [AlertTargetSource(rule.rule_type, state.context_key, rule.config, state.fired_at) for state, rule in rows],
+        [
+            AlertTargetSource(
+                # 共通の対象の鍵の行は、行の今のメンバーの表記（台数つき）を出す（Issue #573 の PR F2）。行に
+                # 持つので、配信のやり直しで時刻が進んだ前の発火の通知や、解消の通知の表記は当たらない。表記の
+                # 無い行（列を足す前の行）は NULL で、台数の無い名前を出す。
+                rule.rule_type, state.context_key, rule.config, state.fired_at,
+                state.resource_label if rule.rule_type == "event_pattern" else None,
+            )
+            for state, rule in rows
+        ],
         perf_sample_interval_seconds,
     )
     return FiringAlerts(

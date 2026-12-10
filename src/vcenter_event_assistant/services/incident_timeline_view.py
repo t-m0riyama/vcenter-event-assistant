@@ -2042,6 +2042,7 @@ async def _collect_alerts(session: AsyncSession, scope: _Scope) -> _Collected:
             AlertHistory.alert_level,
             AlertHistory.state,
             AlertHistory.context_key,
+            AlertHistory.resource_label,
             AlertHistory.rule_id,
             AlertRule.name.label("rule_name"),
             AlertRule.rule_type,
@@ -2150,7 +2151,8 @@ def _alert_entry(
                 if group_scope is not None:
                     ref["scope_kind"] = group_scope.kind
                     ref["scope_value"] = group_scope.value
-                    target = scope_labels.get((vcenter_id, group_scope)) or moid
+                    # 登録したときの表記（台数つき）があればそれを使い、通知した文面と同じにする（PR F2）。
+                    target = row.resource_label or scope_labels.get((vcenter_id, group_scope)) or moid
                 else:
                     target = moid
             else:

@@ -51,6 +51,9 @@ class AlertTargetSource:
     context_key: str
     rule_config: Any
     occurred_at: datetime
+    # 共通の対象の鍵の通知を登録したときの表記（台数つき、``AlertHistory.resource_label``）。あれば
+    # ``scope_name`` にそのまま使い、通知した文面と同じ表記にする（Issue #573 の PR F2）。
+    resource_label: str | None = None
 
 
 async def _resolve_metric_entities(
@@ -94,7 +97,8 @@ def _target(
                 scope = parse_event_pattern_scope(moid)
                 if scope is not None:
                     return AlertHistoryTarget(
-                        vcenter_id, None, None, scope.kind, scope.value, scope_labels.get((vcenter_id, scope)),
+                        vcenter_id, None, None, scope.kind, scope.value,
+                        source.resource_label or scope_labels.get((vcenter_id, scope)),
                     )
                 return AlertHistoryTarget(vcenter_id, None, None)
             entity_moid = moid
@@ -123,6 +127,7 @@ async def resolve_alert_history_targets(
             item.context_key,
             item.rule.config if item.rule else None,
             item.occurred_at,
+            item.resource_label,
         )
         for item in items
     ]

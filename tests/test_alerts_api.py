@@ -819,6 +819,86 @@ async def test_event_pattern_rule_create_patch_and_import(client: AsyncClient):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("grouping", ["cluster", "", "SHARED", None, 1, ["shared"]])
+async def test_event_pattern_rejects_unknown_grouping_on_create_patch_and_import(client: AsyncClient, grouping):
+    """まとめ方は host と shared だけ（Issue #573 の PR F2）。作成・変更・読み込みのどれでも 422。"""
+    rule = {
+        "name": "PDL", "rule_type": "event_pattern", "alert_level": "critical",
+        "config": {"pattern_ids": ["pdl"], "cooldown_minutes": 10},
+    }
+    invalid_rule = {**rule, "config": {**rule["config"], "grouping": grouping}}
+    assert (await client.post("/api/alerts/rules", json=invalid_rule)).status_code == 422
+    created = await client.post("/api/alerts/rules", json=rule)
+    assert created.status_code == 201
+    stored = created.json()
+    path = f"/api/alerts/rules/{stored['id']}"
+    assert (await client.patch(path, json={
+        "revision": stored["revision"], "config": invalid_rule["config"],
+    })).status_code == 422
+    assert (await client.post("/api/alerts/rules/import", json={"rules": [invalid_rule]})).status_code == 422
+    assert [r["config"] for r in (await client.get("/api/alerts/rules")).json()] == [rule["config"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grouping", ["host", "shared"])
+async def test_event_pattern_accepts_known_grouping(client: AsyncClient, grouping):
+    config = {"pattern_ids": ["pdl"], "cooldown_minutes": 10, "grouping": grouping}
+    rule = {"name": "PDL", "rule_type": "event_pattern", "alert_level": "critical", "config": config}
+    created = await client.post("/api/alerts/rules", json=rule)
+    assert created.status_code == 201 and created.json()["config"] == config
+    imported = await client.post("/api/alerts/rules/import", json={"rules": [rule]})
+    assert imported.status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("rule_type", "config"), [
+    ("metric_threshold", {"metric_key": "x", "threshold": 80}),
+    ("event_score", {"threshold": 60}),
+])
+@pytest.mark.parametrize("grouping", ["host", "shared"])
+async def test_grouping_is_rejected_on_other_rule_types(client: AsyncClient, rule_type, config, grouping):
+    """grouping は障害パターンのルールだけの設定。ほかの種類では作成・変更・読み込みのどれでも 422。"""
+    rule = {"name": "Other", "rule_type": rule_type, "alert_level": "warning", "config": config}
+    invalid_rule = {**rule, "config": {**config, "grouping": grouping}}
+    assert (await client.post("/api/alerts/rules", json=invalid_rule)).status_code == 422
+    created = await client.post("/api/alerts/rules", json=rule)
+    assert created.status_code == 201
+    stored = created.json()
+    assert (await client.patch(f"/api/alerts/rules/{stored['id']}", json={
+        "revision": stored["revision"], "config": invalid_rule["config"],
+    })).status_code == 422
+    assert (await client.post("/api/alerts/rules/import", json={"rules": [invalid_rule]})).status_code == 422
+    assert [r["config"] for r in (await client.get("/api/alerts/rules")).json()] == [config]
+
+
+@pytest.mark.asyncio
+async def test_event_pattern_rules_round_trip_through_export_and_import(client: AsyncClient):
+    """一覧（画面の書き出しの元）を読み込み直しても、grouping のあるルールと無いルールがそのまま戻る。"""
+    rules = [
+        {
+            "name": "PDL まとめ", "rule_type": "event_pattern", "alert_level": "critical",
+            "config": {"pattern_ids": ["pdl"], "cooldown_minutes": 10, "grouping": "shared"},
+        },
+        {
+            "name": "PDL ホスト", "rule_type": "event_pattern", "alert_level": "critical",
+            "config": {"pattern_ids": ["pdl"], "cooldown_minutes": 10},
+        },
+    ]
+    assert (await client.post("/api/alerts/rules/import", json={"rules": rules})).status_code == 200
+    fields = ("name", "rule_type", "alert_level", "is_enabled", "config")
+    exported = [{k: r[k] for k in fields} for r in (await client.get("/api/alerts/rules")).json()]
+    assert sorted((r["name"], r["config"].get("grouping")) for r in exported) == sorted([
+        ("PDL ホスト", None), ("PDL まとめ", "shared"),
+    ])
+    reimported = await client.post("/api/alerts/rules/import", json={
+        "overwrite_existing": True, "delete_rules_not_in_import": True, "rules": exported,
+    })
+    assert reimported.status_code == 200
+    again = [{k: r[k] for k in fields} for r in (await client.get("/api/alerts/rules")).json()]
+    assert sorted(again, key=lambda r: r["name"]) == sorted(exported, key=lambda r: r["name"])
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("rule_type", "config", "status"), [
     ("metric_threshold", {"metric_key": "x", "threshold": 150}, 200),
     ("event_score", {"threshold": 150}, 422),
