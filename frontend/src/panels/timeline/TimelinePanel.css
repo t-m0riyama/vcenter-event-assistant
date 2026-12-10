@@ -85,6 +85,19 @@
   margin: 0;
 }
 
+/* 操作の行のボタンは、調査の見出しのボタンと同じ小さい形にして、1 行に収まりやすくする */
+.timeline-symptom-guide .btn {
+  max-width: 100%;
+  min-height: 32px;
+  padding-inline: var(--spacing-2);
+  font-size: var(--font-size-footnote);
+}
+
+/* 1 行の注意書きは、.hint の行長の上限で途中で折り返さないようにする */
+.timeline-symptom-guide__note {
+  max-width: none;
+}
+
 .timeline-symptom-guide__bar {
   display: flex;
   flex-wrap: wrap;
