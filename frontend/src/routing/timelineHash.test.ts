@@ -29,7 +29,7 @@ describe('timelineHash', () => {
     const hash = buildTimelineHash(FIXED)
     expect(hash).toContain('from=2026-03-22T00%3A00%3A00.000Z')
     expect(hash).toContain('entity_moid=host-10')
-    expect(parseTimelineHash(hash)).toEqual({ conditions: FIXED, issue: null })
+    expect(parseTimelineHash(hash)).toEqual({ conditions: FIXED, issue: null, symptom: null })
   })
 
   it('直近 N 時間は from / to を固定せず range=1h で表し、開き直すと直近 N 時間に戻る', () => {
@@ -69,7 +69,7 @@ describe('timelineHash', () => {
 
   it('範囲外の min_score と不明な sources は既定に落とす（issue にはしない）', () => {
     const parsed = parseTimelineHash('#/timeline?range=1h&min_score=500&sources=nope')
-    expect(parsed).toEqual({ conditions: DEFAULT_TIMELINE_CONDITIONS, issue: null })
+    expect(parsed).toEqual({ conditions: DEFAULT_TIMELINE_CONDITIONS, issue: null, symptom: null })
   })
 
   it('Z の無い from / to / anchor はローカル時刻ではなく UTC として読む', () => {
@@ -91,7 +91,7 @@ describe('timelineHash', () => {
     replaceTimelineHash(FIXED)
     expect(window.history.length).toBe(before)
     expect(window.location.search).toBe('?x=1')
-    expect(readTimelineHash()).toEqual({ conditions: FIXED, issue: null })
+    expect(readTimelineHash()).toEqual({ conditions: FIXED, issue: null, symptom: null })
   })
 
   it('イベント・ログ用の読み書きには影響しない', () => {
@@ -215,5 +215,34 @@ describe('timelineEntryHash', () => {
     const parsed = parseTimelineHash(timelineEntryHash({ at: future })!)!
     expect(parsed.issue).toBeNull()
     expect(parsed.conditions.range.mode).toBe('fixed')
+  })
+})
+
+describe('症状の id（Issue #554）', () => {
+  it('条件とは別に symptom を持ち、往復できる。null なら書かない', () => {
+    const hash = buildTimelineHash(FIXED, 'network')
+    expect(hash).toMatch(/&symptom=network$/)
+    const parsed = parseTimelineHash(hash)!
+    expect(parsed.symptom).toBe('network')
+    expect(parsed.issue).toBeNull()
+    expect(parsed.conditions).toEqual(FIXED)
+    expect(buildTimelineHash(FIXED, null)).toBe(buildTimelineHash(FIXED))
+    expect(buildTimelineHash(FIXED)).not.toContain('symptom')
+    expect(parseTimelineHash(buildTimelineHash(FIXED))!.symptom).toBeNull()
+  })
+
+  it('知らない症状の id は読まずに捨てる。条件は読み込む（案内が出ないだけで、調査の条件は変わらないため）', () => {
+    const parsed = parseTimelineHash(`${buildTimelineHash(FIXED)}&symptom=nope`)!
+    expect(parsed.symptom).toBeNull()
+    expect(parsed.issue).toBeNull()
+    expect(parsed.conditions).toEqual(FIXED)
+  })
+
+  it('replaceTimelineHash も症状を書く', () => {
+    window.history.replaceState(null, '', '/#/timeline')
+    replaceTimelineHash(FIXED, 'vm-slow')
+    expect(readTimelineHash()!.symptom).toBe('vm-slow')
+    replaceTimelineHash(FIXED, null)
+    expect(readTimelineHash()!.symptom).toBeNull()
   })
 })

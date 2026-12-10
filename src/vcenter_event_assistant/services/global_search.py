@@ -71,17 +71,31 @@ def _collation(session: AsyncSession) -> str:
     return "C" if session.get_bind().dialect.name == "postgresql" else "BINARY"
 
 
-async def search_all(session: AsyncSession, query: str, *, limit: int) -> SearchResponse:
-    """``query`` は前後の空白を除いて検証済みの語。``limit`` はグループごとの上限。"""
+async def search_all(
+    session: AsyncSession,
+    query: str,
+    *,
+    limit: int,
+    entity_types: Sequence[str] | None = None,
+) -> SearchResponse:
+    """``query`` は前後の空白を除いて検証済みの語。``limit`` はグループごとの上限。
+
+    ``entity_types`` は検証済みの ``SEARCHABLE_ENTITY_TYPES`` の部分。渡すと対象をその種類だけから探す
+    （上限と ``total`` もその種類で数える）。種別とインシデントは変えない。
+    """
     return SearchResponse(
         query=query,
-        entities=await _search_entities(session, query, limit),
+        entities=await _search_entities(
+            session, query, limit, SEARCHABLE_ENTITY_TYPES if entity_types is None else entity_types
+        ),
         event_types=await _search_event_types(session, query, limit),
         incidents=await _search_incidents(session, query, limit),
     )
 
 
-async def _search_entities(session: AsyncSession, query: str, limit: int) -> SearchEntityGroup:
+async def _search_entities(
+    session: AsyncSession, query: str, limit: int, entity_types: Sequence[str]
+) -> SearchEntityGroup:
     collation = _collation(session)
     name = func.coalesce(func.nullif(InventoryObject.name, ""), InventoryObject.moid)
     sort_name = name.collate(collation)
@@ -104,7 +118,7 @@ async def _search_entities(session: AsyncSession, query: str, limit: int) -> Sea
             )
             .join(VCenter, VCenter.id == InventoryObject.vcenter_id)
             .where(
-                InventoryObject.entity_type.in_(SEARCHABLE_ENTITY_TYPES),
+                InventoryObject.entity_type.in_(entity_types),
                 or_(contains_case_insensitive(name, query), moid_matches),
             )
             # 消えた対象は、同じ順位の今ある対象の後ろに置く。同じ名前は vCenter の名前で並べる
