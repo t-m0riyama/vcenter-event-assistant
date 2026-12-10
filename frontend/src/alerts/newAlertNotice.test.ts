@@ -116,6 +116,38 @@ describe('知らせの重複', () => {
   })
 })
 
+describe('発火の時刻と区間の一覧（ブランチ 1 の API）', () => {
+  /** 時刻と marks を返すサーバーの応答 */
+  function timed(latestId: number, latestAt: string, rows: Fired[]): DashboardAttention {
+    return { ...attention(latestId, null, rows, []), latest_fired_occurred_at: latestAt }
+  }
+
+  it('最新の行を消して同じ id が使い回されても、後の時刻の発火は知らせる', () => {
+    poll(timed(5, '2026-12-10T00:00:00Z', []))
+    const first = fired(6, { occurred_at: '2026-12-10T01:00:00Z' })
+    expect(poll(timed(6, '2026-12-10T01:00:00Z', [first]))).not.toBeNull()
+    expect(poll(timed(6, '2026-12-10T01:00:00Z', [first]))).toBeNull()
+    // 行 6 を消し、次の発火に id 6 が使い回された
+    const reused = fired(6, { rule_name: 'reused', occurred_at: '2026-12-10T02:00:00Z' })
+    expect(poll(timed(6, '2026-12-10T02:00:00Z', [reused]))?.title).toBe('アラートが発火しました: reused')
+    expect(poll(timed(6, '2026-12-10T02:00:00Z', [reused]))).toBeNull()
+  })
+
+  it('行に出なかった重大アラームの区間も、まとめて知らせたことにし、後で行に出ても繰り返さない', () => {
+    poll(attention(null, '2026-12-10T00:00:00Z'))
+    const at = (i: number) => `2026-12-10T00:01:${String(i).padStart(2, '0')}Z`
+    const all = Array.from({ length: 25 }, (_, i) => alarm(`a${i}`, at(i))).reverse() // 新しい順
+    const withMarks = (rows: Alarm[], open: Alarm[]): DashboardAttention => {
+      const att = attention(null, at(24), [], rows.slice(0, 20), { alarms: open.length })
+      return { ...att, new_red_alarms: { ...att.new_red_alarms!, marks: open.map((r) => ({ id: r.id, first_seen_at: r.first_seen_at })) } }
+    }
+    expect(poll(withMarks(all, all))?.title).toBe('新しいアラートが 20 件以上あります')
+    // 新しい 5 件が閉じ、行に出なかった古い 5 件が行に出る
+    const rest = all.slice(5)
+    expect(poll(withMarks(rest, rest))).toBeNull()
+  })
+})
+
 describe('まとめた知らせと行き先', () => {
   it('発火 1 件はルールの名前と対象で、起点付きのタイムラインへ', () => {
     poll(attention(5, null))

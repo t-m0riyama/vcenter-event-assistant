@@ -202,7 +202,7 @@ function latestOf(att: DashboardAttention): NoticeCursor {
 }
 
 /** 応答の区間の id と時刻。`marks`（500 件まで）があればそれを、古いサーバーなら行を使う。 */
-function alarmMarksOf(att: DashboardAttention): AlarmMark[] {
+export function alarmMarksOf(att: DashboardAttention): AlarmMark[] {
   const alarms = att.new_red_alarms
   if (!alarms) return []
   return alarms.marks

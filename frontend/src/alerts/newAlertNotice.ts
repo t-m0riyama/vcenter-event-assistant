@@ -2,8 +2,8 @@
  * 画面を開いている間の新しいアラートのデスクトップ通知（Issue #556）。件数（`newAlertCount.ts`）と同じ応答から、
  * まだ知らせていない行を 1 枚の通知にまとめる。
  *
- * 知らせた記憶（localStorage、利用者ごとに全タブで共有）: デスクトップ通知に使った最大の id・時刻と、遡った幅の
- * 中で知らせた区間。読み直し・ほかのタブで繰り返さない。設定が無効でも進める（後で有効にしても古い行を出さない）。
+ * 知らせた記憶（localStorage、利用者ごとに全タブで共有）: デスクトップ通知に使った発火の最大の id と時刻
+ * （件数と同じく、id か時刻のどちらかが後なら新しい）と、重大アラームの最後の時刻と遡った幅の中で知らせた区間。読み直し・ほかのタブで繰り返さない。設定が無効でも進める（後で有効にしても古い行を出さない）。
  * 設定（有効／無効）も利用者ごとに保存する（既定は無効）。
  */
 import type { DashboardAttention } from '../api/schemas'
@@ -11,9 +11,11 @@ import { buildAppHash } from '../routing/appHashRouting'
 import { timelineEntryHash } from '../routing/timelineHash'
 import {
   activeNewAlertScope,
+  alarmMarksOf,
   atMs,
   countFrom,
   coversAlarm,
+  isNewFired,
   laterCursor,
   readCursor,
   readOwned,
@@ -103,15 +105,19 @@ export function noticeFromAttention(att: DashboardAttention, result: CountResult
   const from = laterCursor(countFrom(scope), notified)
   const firedItems = newFired?.items ?? []
   const alarmItems = newAlarms?.items ?? []
-  const fired = firedItems.filter((row) => row.id > (from?.historyId ?? 0))
+  const fired = firedItems.filter((row) => isNewFired(from, row))
   const alarms = alarmItems.filter((row) => !coversAlarm(from, row))
   if (fired.length === 0 && alarms.length === 0) return null
 
-  const alarmsAt = alarms.reduce<string | null>((acc, row) => (atMs(row.first_seen_at) > atMs(acc) ? row.first_seen_at : acc), null)
+  // 区間は行（先頭 20 件）より多く返る marks で記憶する（行に出なかった分も、まとめた件数で知らせたことにする）
+  const marks = alarmMarksOf(att).filter((m) => !coversAlarm(from, { id: m.id, first_seen_at: m.at }))
+  const alarmsAt = marks.reduce<string | null>((acc, m) => (atMs(m.at) > atMs(acc) ? m.at : acc), null)
+  const firedAt = fired.reduce<string | null>((acc, row) => (atMs(row.occurred_at) > atMs(acc) ? row.occurred_at : acc), null)
   const next = laterCursor(notified, {
     historyId: Math.max(0, ...fired.map((row) => row.id)),
+    firedAt,
     alarmsAt,
-    alarms: alarms.map((row) => ({ id: row.id, at: row.first_seen_at })),
+    alarms: marks,
   })
   if (next !== null) writeCursor('local', NEW_ALERT_NOTIFIED_KEY, scope.user, next)
   // 応答の行は上限で切ってある。全部が未通知で、件数が行より多ければ、知らせる数は分からない
