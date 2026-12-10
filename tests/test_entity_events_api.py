@@ -170,6 +170,11 @@ async def test_rows_without_entity_moid_keep_the_shape_before_the_match_field(in
     patched = await inventory_client.patch(f"{EVENTS}/{ids['own']}", json={"user_comment": "memo"})
     assert patched.status_code == 200, patched.text
     assert set(patched.json()) == EVENT_ROW_KEYS
+    # 概要は直近 24 時間だけを数える。T0 は固定の日付なので、いまの時刻に近い行を足す
+    await add_event(
+        inventory_session, vc, datetime.now(timezone.utc) - timedelta(hours=1), key=30, primary=("host-1", "esx-1")
+    )
+    await inventory_session.commit()
     dashboard = (await inventory_client.get("/api/dashboard/summary")).json()
     assert dashboard["top_notable_events"]
     assert all("entity_match" not in row for row in dashboard["top_notable_events"])
