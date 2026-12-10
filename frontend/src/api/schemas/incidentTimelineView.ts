@@ -97,6 +97,23 @@ export const timelineNewEventTypeSchema = z.object({
 })
 export type TimelineNewEventType = z.infer<typeof timelineNewEventTypeSchema>
 
+/**
+ * 同じパターンと対象の過去の回数（Issue #574）。``status`` と ``reason`` は、値が増えても応答全体を読めなくならないよう
+ * 文字列で受ける。表示は ``panels/timeline/detectionHistory.ts`` が、知らない値を「分からない」として扱う。
+ */
+export const timelineDetectionHistorySchema = z.object({
+  // 'recorded' か 'not_recorded'
+  status: z.string(),
+  // not_recorded の理由: 'disabled'・'no_cursor'・'stale'・'before_recorded_since'
+  reason: z.string().nullish(),
+  count: z.number().int().min(0).nullish(),
+  last_first_utc: z.string().nullish(),
+  last_last_utc: z.string().nullish(),
+  recorded_since: z.string().nullish(),
+  window_days: z.number().int().nullish(),
+})
+export type TimelineDetectionHistory = z.infer<typeof timelineDetectionHistorySchema>
+
 export const timelineDetectedPatternSchema = z.object({
   pattern_id: z.string(),
   title: z.string(),
@@ -113,6 +130,8 @@ export const timelineDetectedPatternSchema = z.object({
   event_ids: z.array(z.number().int()).max(20),
   subject: z.literal('device').nullable().default(null),
   device_id: z.string().nullable().default(null),
+  // 過去の回数。保存済みの古い結果（キーが無い）とまとまりのメンバー（null）では無い。
+  history: timelineDetectionHistorySchema.nullish(),
 })
 export type TimelineDetectedPattern = z.infer<typeof timelineDetectedPatternSchema>
 
@@ -164,6 +183,8 @@ export const timelineDetectedPatternGroupSchema = z.object({
   relations_unobserved_hosts: z.number().int().min(0).nullish(),
   // PR G。デバイスのまとまりで、対応の表から分かったデータストア（名前は 10 件まで、total は切る前の数）。
   device_datastores: timelineDeviceDatastoresSchema.nullish(),
+  // Issue #574。2 台以上のまとまりとして記録された過去の回数。保存済みの古い結果では無い。
+  history: timelineDetectionHistorySchema.nullish(),
 })
 export type TimelineDetectedPatternGroup = z.infer<typeof timelineDetectedPatternGroupSchema>
 

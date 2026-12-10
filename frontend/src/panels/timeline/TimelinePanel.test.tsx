@@ -5758,6 +5758,58 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         expect(patterns.queryByText(/このデバイスに載っていた/)).not.toBeInTheDocument()
       })
     })
+
+    describe('過去の検知（Issue #574）', () => {
+      const SINCE = '2026-02-01T00:00:00Z'
+      const recorded = (count: number, extra: Record<string, unknown> = {}) => ({
+        status: 'recorded', reason: null, count, last_first_utc: count > 0 ? '2026-03-01T00:00:00Z' : null,
+        last_last_utc: count > 0 ? '2026-03-01T00:10:00Z' : null, recorded_since: SINCE, window_days: 90, ...extra,
+      })
+      const at = (iso: string) => formatIsoInTimeZone(iso, 'UTC', { omitSeconds: true })
+
+      it('単独の検知とまとまりに 1 行ずつ出し、まとまりは「まとまりとして」、メンバーは上位の検知の回数を添える', async () => {
+        localStorage.setItem(DISPLAY_TIME_ZONE_STORAGE_KEY, 'UTC')
+        setup()
+        renderTimeline()
+        const single = { ...DETECTED_PATTERN, history: recorded(2) }
+        await answer(0, populated({ highlights: {
+          ...populated().highlights,
+          // host-1 は上位の一覧にあり、回数を引ける。host-2・host-3 は引けない（何も出さない）。
+          detected_patterns: [{ ...members[0], history: recorded(3) }, single], detected_patterns_total: 4,
+          detected_pattern_rows: [group({ history: recorded(0) }), { kind: 'detection', detection: single }],
+          detected_pattern_rows_total: 2,
+        } }))
+        const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
+        const card = within(patterns.getByRole('group', { name: /^PDL デバイス naa\.600a のホスト 3 台 / }))
+        expect(card.getByText(`過去の検知: まとまりとしては、記録の始まり（${at(SINCE)}）以降では初めて`)).toBeVisible()
+        fireEvent.click(card.getByText('ホストごとの検知（3 件）'))
+        expect(card.getByText(`過去の検知: ${at(SINCE)} 以降に 3 回（前回 ${at('2026-03-01T00:00:00Z')}）`)).toBeVisible()
+        expect(card.getAllByText(/^過去の検知:/)).toHaveLength(2)
+        expect(patterns.getByText(`過去の検知: ${at(SINCE)} 以降に 2 回（前回 ${at('2026-03-01T00:00:00Z')}）`)).toBeVisible()
+        // 目安であることと、原因が同じとは限らないことは「説明」の中に書く。
+        expect(patterns.getAllByText(/原因が同じとは限りません/).length).toBeGreaterThan(0)
+        expect(patterns.queryByText(/0 回/)).not.toBeInTheDocument()
+      })
+
+      it('記録していないときは理由を出し、「初めて」と書かない', async () => {
+        setup()
+        renderTimeline()
+        const single = { ...DETECTED_PATTERN, history: { ...recorded(0), status: 'not_recorded', reason: 'stale', count: null } }
+        await answer(0, grouped([{ kind: 'detection', detection: single }], 1))
+        const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
+        expect(patterns.getByText('過去の検知: 検知の記録のジョブが動いていないため、過去の回数は分かりません')).toBeVisible()
+        expect(patterns.queryByText(/初めて/)).not.toBeInTheDocument()
+      })
+
+      it('history の無い結果（保存済みの古い結果）では出さない', async () => {
+        setup()
+        renderTimeline()
+        await answer(0, grouped([group(), { kind: 'detection', detection: DETECTED_PATTERN }], 2))
+        const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
+        expect(patterns.getByText('デバイス naa.600a のホスト 3 台')).toBeVisible()
+        expect(patterns.queryByText(/過去の検知/)).not.toBeInTheDocument()
+      })
+    })
   })
 
   it('検知が 0 件でも省いたパターンの名前を出し、更新しても定義を取り直さない', async () => {
@@ -7163,6 +7215,23 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       const card = within(target.getByRole('region', { name: '構成変更' }))
       expect(card.getByText('スナップショットの保存時点の構成変更')).toBeInTheDocument()
       expect(target.getByText('影響範囲・負荷の高い VM・構成の差分は、現在取得できる記録を参照しています。')).toBeInTheDocument()
+    })
+
+    it('保存した結果の過去の検知は、保存した時点の値と書く（Issue #574）', async () => {
+      const history = {
+        status: 'recorded', reason: null, count: 1, last_first_utc: '2026-03-01T00:00:00Z',
+        last_last_utc: '2026-03-01T00:10:00Z', recorded_since: '2026-02-01T00:00:00Z', window_days: 90,
+      }
+      const detection = { ...DETECTED_PATTERN, history }
+      await openSnapshot(listItem(), detailOf({
+        result: populated({ highlights: {
+          ...populated().highlights,
+          detected_patterns: [detection], detected_patterns_total: 1,
+          detected_pattern_rows: [{ kind: 'detection', detection }], detected_pattern_rows_total: 1,
+        } }),
+      }))
+      const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
+      expect(patterns.getByText(/^過去の検知: .* 以降に 1 回（前回 .*）（保存した時点の値）$/)).toBeVisible()
     })
 
     it('保存したホストと期間で現在の上位 VM を取得し、同じ区画に注記を表示する', async () => {
