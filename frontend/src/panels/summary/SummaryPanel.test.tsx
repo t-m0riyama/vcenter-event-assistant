@@ -25,7 +25,7 @@ const summary = {
   top_notable_events: [
     {
       id: 1, vcenter_id: VC, occurred_at: '2026-10-03T01:00:00Z', event_type: 'HostConnectionLostEvent',
-      message: 'ホストが切断', severity: 'warning', notable_score: 50, entity_name: 'esx01', entity_moid: 'host-10', user_comment: null,
+      message: 'ホストが切断', severity: 'warning', notable_score: 50, entity_name: 'esx01', entity_moid: 'host-10', entity_type: 'HostSystem', user_comment: null,
     },
     {
       id: 2, vcenter_id: VC2, occurred_at: '2026-10-03T02:00:00Z', event_type: 'VmPoweredOffEvent',
@@ -148,14 +148,13 @@ describe('要注意イベントの対象の列（Issue #543）', () => {
     expect(document.querySelector('.event-entity-cell__vcenter')).toBeNull()
   })
 
-  it('対象名から、その vCenter と moid で絞ったタイムラインを開く', async () => {
+  it('対象名から、その対象の詳細画面を開く。タイムラインは行の操作の列から開く（Issue #553 の PR H）', async () => {
     withVcenters([{ id: VC, name: 'vc-tokyo' }])
     show()
-    const link = await screen.findByRole('link', { name: /^esx01（.*1:00:00.*）の前後を、対象で絞ったタイムラインで開く$/ })
-    const p = linkParams(link)
-    expect(p.get('vcenter_id')).toBe(VC)
-    expect(p.get('entity')).toBe('esx01')
-    expect(p.get('entity_moid')).toBe('host-10')
+    const link = await screen.findByRole('link', { name: 'esx01 の詳細を開く' })
+    expect(link.getAttribute('href')).toBe(`#/entity/${VC}/host-10`)
+    const row = link.closest('tr')!
+    expect(within(row).getAllByRole('link', { name: /をタイムラインで見る$/ })).toHaveLength(1)
   })
 
   it('vCenter が 2 台以上のときは、対象の下に vCenter 名を添える', async () => {
@@ -175,7 +174,7 @@ describe('要注意イベントの対象の列（Issue #543）', () => {
         <SummaryPanel onError={onError} />
       </TimeZoneContext.Provider>,
     )
-    expect(await screen.findByRole('link', { name: /^esx01（.*）の前後を、対象で絞ったタイムラインで開く$/ })).toBeInTheDocument()
+    expect(await screen.findByRole('link', { name: 'esx01 の詳細を開く' })).toBeInTheDocument()
     await waitFor(() => expect(vi.mocked(apiGet).mock.calls.some(([p]) => p.startsWith('/api/vcenters'))).toBe(true))
     expect(document.querySelector('.event-entity-cell__vcenter')).toBeNull()
     expect(onError).not.toHaveBeenCalledWith(expect.stringContaining('boom'))

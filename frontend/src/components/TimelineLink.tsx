@@ -4,7 +4,7 @@ import { timelineEntryHash, type TimelineEntryInput } from '../routing/timelineH
 type Props = TimelineEntryInput & {
   /** どの行のリンクか分かる名前（対象名や時刻を含める）。 */
   readonly ariaLabel?: string
-  /** リンクの文字。既定は「タイムライン」（対象名のリンクでは対象名を渡す）。 */
+  /** リンクの文字。既定は「タイムライン」。 */
   readonly children?: ReactNode
   /** 省略して表示するときに全体を見せる title */
   readonly title?: string

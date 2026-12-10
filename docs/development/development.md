@@ -494,6 +494,7 @@ PR の説明に載せる画像は、`docs/images` を更新せずに `uv run pyt
 | `timeline-alarm-history.png` | タイムライン（「選択期間のアラーム」を開き、区間の状態・解消・期間より前の表示を撮る） |
 | `timeline-top-vms.png` | タイムライン（ESXi ホストで絞った「負荷の高い VM」、明るいテーマ） |
 | `timeline-top-vms-dark.png` | タイムライン（ESXi ホストで絞った「負荷の高い VM」、暗いテーマ） |
+| `entity-detail.png` | 対象の詳細（イベント一覧の対象名から demo-esxi-01 を開き、見出しとアラームとアラートの区画を撮る。タイムラインの手順の後に撮る） |
 | `settings-general.png` | 設定 → 一般 |
 | `settings-vcenters.png` | 設定 → vCenter |
 | `settings-score-rules.png` | 設定 → スコアルール |

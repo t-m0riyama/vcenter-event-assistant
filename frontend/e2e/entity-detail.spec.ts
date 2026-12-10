@@ -196,6 +196,144 @@ test('タイムラインから入り、ブラウザの戻る・タブ・画面�
   await expectFocusVisible(page)
 })
 
+test('イベント一覧の対象名から入り、「戻る」でイベント一覧に帰る。範囲外の種類の名前はリンクにしない（PR H）', async ({ page }) => {
+  await mockApis(page)
+  // 一覧の要求（moid で絞らないもの）にだけ答える。後から足した route が先に当たる
+  await page.route('**/api/events?*', (route) => (new URL(route.request().url()).searchParams.has('entity_moid')
+    ? route.fallback()
+    : route.fulfill({ json: { total: 2, items: [
+      { ...eventRow(1, 'HostConnectionLostEvent', 'primary'), entity_match: undefined },
+      { ...eventRow(2, 'VmFolderEvent', 'primary'), entity_name: 'Discovered virtual machine', entity_type: 'Folder', entity_moid: 'group-v3', entity_match: undefined },
+    ] } })))
+  await page.goto('/#/events')
+  const link = page.getByRole('link', { name: 'esx-01 の詳細を開く' })
+  await expect(link).toHaveAttribute('href', ENTITY_HASH)
+  // 範囲外の種類（フォルダ）は名前を文字だけで出す。行の「タイムライン」は残る
+  await expect(page.getByText('Discovered virtual machine')).toBeVisible()
+  await expect(page.getByRole('link', { name: /の詳細を開く$/ })).toHaveCount(1)
+  await expect(page.getByRole('link', { name: /をタイムラインで見る$/ })).toHaveCount(2)
+
+  await link.click()
+  await expect(page).toHaveURL(new RegExp(`${ENTITY_HASH}$`))
+  await expect(heading(page)).toBeFocused()
+  await expect(page.getByRole('combobox', { name: '期間' })).toHaveValue('24h')
+  await page.getByRole('button', { name: '戻る' }).click()
+  await expect(page).toHaveURL(/#\/events$/)
+  await expect(tabNav(page).getByRole('button', { name: 'イベント' })).toHaveAttribute('aria-current', 'page')
+})
+
+test('条件つきの URL で入ったイベント一覧で絞り込みとページを変え、詳細画面と往復しても残る（PR H のレビュー）', async ({ page }) => {
+  await mockApis(page)
+  await mockPagedEvents(page)
+  const LINKED = `#/events?vcenter_id=${VC}&from=2026-12-09T00:00:00.000Z&to=2026-12-09T06:00:00.000Z`
+  await page.goto(`/${LINKED}`)
+  const panel = page.locator('main .panel:visible')
+  const status = panel.getByRole('status').first()
+  await expect(status).toHaveText('全 120 件中 1–50 件を表示')
+  const entityFilter = panel.getByRole('textbox', { name: '対象（含む）' })
+  if (!(await entityFilter.isVisible())) await panel.getByText(/^絞り込み/).first().click()
+  await entityFilter.fill('esx')
+  await expect(status).toHaveText('全 120 件中 1–50 件を表示')
+  await panel.getByRole('navigation', { name: 'ページ切り替え（上）' }).getByRole('button', { name: '次へ' }).click()
+  await expect(status).toHaveText('全 120 件中 51–100 件を表示')
+
+  // 画面の「戻る」で帰る
+  await panel.getByRole('link', { name: 'esx-01 の詳細を開く' }).first().click()
+  await expect(heading(page)).toBeFocused()
+  await page.getByRole('button', { name: '戻る' }).click()
+  await expect(page).toHaveURL(new RegExp(`${LINKED.replace(/[?.]/g, '\\$&')}$`))
+  await expect(status).toHaveText('全 120 件中 51–100 件を表示')
+  await expect(entityFilter).toHaveValue('esx')
+  await expectFocusVisible(page)
+
+  // ブラウザの戻るで帰っても同じ
+  await panel.getByRole('link', { name: 'esx-01 の詳細を開く' }).first().click()
+  await expect(heading(page)).toBeVisible()
+  await page.goBack()
+  await expect(tabNav(page).getByRole('button', { name: 'イベント' })).toHaveAttribute('aria-current', 'page')
+  await expect(status).toHaveText('全 120 件中 51–100 件を表示')
+  await expect(entityFilter).toHaveValue('esx')
+})
+
+/** 横断検索（PR #623）の候補。対象は詳細画面（Shift+Enter）、種別はイベント一覧を開く。 */
+async function mockSearch(page: Page) {
+  await page.route('**/api/search?*', (route) => route.fulfill({ json: {
+    query: 'esx',
+    entities: { items: [{ vcenter_id: VC, vcenter_name: 'vc-main', moid: 'host-10', entity_type: 'HostSystem', name: 'esx-01', removed_at: null }], total: 1 },
+    event_types: { items: [{ event_type: 'HostConnectionLostEvent', description: null }], total: 1 },
+    incidents: { items: [], total: 0 },
+  } }))
+}
+
+/** 一覧の要求に、ページ（offset）ごとの行と 120 件の総数で答える。 */
+async function mockPagedEvents(page: Page) {
+  await page.route('**/api/events?*', (route) => {
+    const params = new URL(route.request().url()).searchParams
+    if (params.has('entity_moid')) return route.fallback()
+    const offset = Number(params.get('offset') ?? 0)
+    return route.fulfill({ json: { total: 120, items: Array.from({ length: 50 }, (_, i) => ({
+      ...eventRow(1, 'HostConnectionLostEvent', 'primary'), id: 1000 - offset - i, entity_match: undefined,
+    })) } })
+  })
+}
+
+test('横断検索で詳細画面を開いて戻っても、一覧の条件・絞り込み・ページが残る。詳細画面から同じ種別を選ぶと種別だけに戻す', async ({ page }) => {
+  await mockApis(page)
+  await mockSearch(page)
+  await mockPagedEvents(page)
+  await page.setViewportSize({ width: 1366, height: 768 })
+  const LINKED = `#/events?vcenter_id=${VC}&from=2026-12-09T00:00:00.000Z&to=2026-12-09T06:00:00.000Z`
+  await page.goto(`/${LINKED}`)
+  const panel = page.locator('main .panel:visible')
+  const status = panel.getByRole('status').first()
+  await expect(status).toHaveText('全 120 件中 1–50 件を表示')
+  const entityFilter = panel.getByRole('textbox', { name: '対象（含む）' })
+  if (!(await entityFilter.isVisible())) await panel.getByText(/^絞り込み/).first().click()
+  await entityFilter.fill('esx')
+  await panel.getByRole('navigation', { name: 'ページ切り替え（上）' }).getByRole('button', { name: '次へ' }).click()
+  await expect(status).toHaveText('全 120 件中 51–100 件を表示')
+
+  const search = page.getByRole('combobox', { name: '横断検索' })
+  const results = page.getByRole('listbox', { name: '検索結果' })
+  const openFromSearch = async (option: RegExp, shift: boolean) => {
+    await page.keyboard.press('ControlOrMeta+k')
+    await expect(search).toBeFocused()
+    await page.keyboard.type('esx')
+    await expect(results.getByRole('option', { name: option })).toBeVisible()
+    if (shift) {
+      await page.keyboard.press('ArrowDown')
+      await page.keyboard.press('Shift+Enter')
+    } else {
+      await results.getByRole('option', { name: option }).click()
+    }
+  }
+
+  // 対象の候補を Shift+Enter で詳細画面へ。画面の「戻る」で、入る前の一覧（条件・絞り込み・ページ）へ帰る
+  await openFromSearch(/esx-01/, true)
+  await expect(page).toHaveURL(new RegExp(`${ENTITY_HASH}$`))
+  await expect(heading(page)).toBeFocused()
+  await expect(search).toHaveValue('')
+  await page.getByRole('button', { name: '戻る' }).click()
+  await expect(page).toHaveURL(new RegExp(`${LINKED.replace(/[?.]/g, '\\$&')}$`))
+  await expect(status).toHaveText('全 120 件中 51–100 件を表示')
+  await expect(entityFilter).toHaveValue('esx')
+  await expectFocusVisible(page)
+
+  // 種別の候補で開いた一覧で絞り込みを足し、詳細画面へ移ってから同じ種別を選ぶと、種別だけの条件に戻す
+  await openFromSearch(/HostConnectionLostEvent/, false)
+  await expect(page).toHaveURL(/#\/events\?event_type=HostConnectionLostEvent&min_score=0$/)
+  const typeFilter = panel.getByLabel('種別（含む）')
+  await expect(typeFilter).toHaveValue('HostConnectionLostEvent')
+  await expect(entityFilter).toHaveValue('')
+  await entityFilter.fill('esx')
+  await openFromSearch(/esx-01/, true)
+  await expect(heading(page)).toBeFocused()
+  await openFromSearch(/HostConnectionLostEvent/, false)
+  await expect(page).toHaveURL(/#\/events\?event_type=HostConnectionLostEvent&min_score=0$/)
+  await expect(typeFilter).toHaveValue('HostConnectionLostEvent')
+  await expect(entityFilter).toHaveValue('')
+})
+
 test('タイムライン（条件つき）→ 詳細画面 →「タイムライン」のタブで、タイムラインの条件が URL ごと戻る', async ({ page }) => {
   await mockApis(page)
   await page.goto(`/${TIMELINE_HASH}`)

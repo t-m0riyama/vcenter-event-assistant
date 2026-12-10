@@ -129,7 +129,10 @@ export function LogsPanel({ onError, active = true }: { onError: (message: strin
 
   const [hashWriter] = useState(createQuietHashWriter)
   useEffect(() => {
-    const sync = () => {
+    const sync = (event: HashChangeEvent) => {
+      // 対象の詳細画面から入る前の URL へ戻ったときは取り込まない（イベント一覧と同じ。今は一覧から詳細画面へのリンクは
+      // 無いが、ブラウザの履歴やほかの画面の入口から往復しても絞り込みを消さない）
+      if (hashWriter.isReturnFromEntity(event, 'logs')) return
       // 「タイムラインの条件を使う」で自分で書いた URL（書き換えの通知・「戻る」で戻ったとき）は取り込まない。
       // 取り込むと、写したあとに入れたほかの絞り込み（本文など）を消してしまう
       if (hashWriter.isOwnHash()) return

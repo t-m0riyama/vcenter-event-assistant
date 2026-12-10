@@ -267,7 +267,6 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
               </td>
               <EventEntityCell
                 event={e}
-                timeZone={c.timeZone}
                 vcenterName={c.vcenterId ? undefined : vcenterNameOf(e.vcenter_id)}
               />
               <td>
