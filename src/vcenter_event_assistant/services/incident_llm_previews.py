@@ -6,7 +6,7 @@
 1. 定期ジョブ ``purge_llm_previews``（``jobs/scheduler.py``）が ``PREVIEW_PURGE_INTERVAL_SECONDS`` ごとに消す。
    アプリが動いている間は、期限から 1 分以内に消える。
 2. プレビューの作成と生成の要求が、先に ``purge_expired_llm_previews_committed`` で消してコミットする
-   （PR C2・D1 で呼ぶ）。``SCHEDULER_ENABLED=false`` でジョブが動かない構成でも、次の要求で消える。
+   （プレビューは PR D1、生成は PR D2 で呼ぶ）。``SCHEDULER_ENABLED=false`` でジョブが動かない構成でも、次の要求で消える。
 
 アプリが止まっている間はどちらも動かないので、行は次の起動のジョブの最初の実行まで残る。
 """
