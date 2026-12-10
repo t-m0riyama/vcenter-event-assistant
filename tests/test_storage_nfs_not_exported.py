@@ -71,13 +71,17 @@ VETTED_READERS: dict[str, frozenset[str]] = {
     }),
 }
 # まとまりに添えたデータストア（PR G の ``device_datastores``）を名前で参照してよいモジュール。
-# 調査資料の出力は、外すためだけに参照する。
+# 調査資料の出力は、外すためだけに参照する。Issue #555 の材料の分類（services.llm.incident_llm_material）は、
+# 生成でだけ名前を匿名化して渡すために参照する（2026-12-10 の利用者の決定。計画書
+# docs/plans/2026-12-08-llm-investigation-summary.md の 13.16 の U2）。名前が原文で出ないことは
+# tests/services/llm/test_incident_llm_material.py で固定している。チャットとダイジェストには渡さない。
 DEVICE_DATASTORES = re.compile(r"\bdevice_datastores\b")
 DEVICE_DATASTORES_ALLOWED = {
     "api.schemas.incident_timeline_view",
     "services.event_patterns.group_relations",
     "services.incident_timeline_export",
     "services.incident_timeline_view",
+    "services.llm.incident_llm_material",
 }
 # 表を読み書きするモジュール。守る側の入口から import でたどり着いてはいけない。
 READERS = {
@@ -220,6 +224,41 @@ def test_guarded_modules_do_not_reach_the_state_and_mapping_tables():
     for guarded in GUARDED:
         assert any(name == guarded or name.startswith(f"{guarded}.") for name in entries), guarded
     assert violations(entries, sources) == []
+
+
+# Issue #555 の材料のモジュール（データストアの名前などを匿名化して LLM に渡す）。チャット・ダイジェスト・
+# 通知・調査資料の出力から import で届かないことを固定する（計画書 2.7 の線引き）。届いてよい入口は
+# ``MATERIAL_ENTRIES`` に理由つきで足す（今は無い。生成の入口は PR D1・D2 で足す）。
+MATERIAL_MODULES = frozenset({"services.llm.incident_llm_material", "services.llm.incident_llm_values"})
+MATERIAL_ENTRIES: frozenset[str] = frozenset()
+
+
+def material_violations(entries: list[str], sources: dict[str, tuple[bool, str]]) -> list[str]:
+    found: list[str] = []
+    for entry in entries:
+        if entry in MATERIAL_MODULES or entry in MATERIAL_ENTRIES:
+            continue
+        reached = reachable([entry], sources)
+        found += [f"{module} reached from {entry}" for module in sorted(MATERIAL_MODULES) if module in reached]
+    return sorted(found)
+
+
+def test_guarded_modules_do_not_reach_the_llm_material():
+    sources = load_sources()
+    assert all(module in sources for module in MATERIAL_MODULES)
+    assert material_violations(guarded_entries(sources), sources) == []
+
+
+def test_material_violations_catch_an_import_from_chat():
+    sources = fake(
+        services__chat__x="from vcenter_event_assistant.services.llm import incident_llm_material",
+        services__llm__incident_llm_material="from vcenter_event_assistant.services.llm import incident_llm_values",
+        services__llm__incident_llm_values="",
+    )
+    assert material_violations(["services.chat.x"], sources) == [
+        "services.llm.incident_llm_material reached from services.chat.x",
+        "services.llm.incident_llm_values reached from services.chat.x",
+    ]
 
 
 # --- 照合そのものが、壊したときに落ちること ---
