@@ -54,6 +54,15 @@ def test_procedure_commands_match_the_plan_table():
     } == expected
 
 
+def test_pdl_procedure_points_to_the_device_lookup_before_the_commands():
+    """PDL の手順は、コマンドの前に、タイムラインのカードからデータストアと VM を引く段を持つ（Issue #562 の PR F1b）。"""
+    texts = [step.text for step in BUILTIN_PROCEDURES["pdl"]]
+    lookup = next(index for index, text in enumerate(texts) if "このデバイスのデータストアと VM" in text)
+    device = next(index for index, step in enumerate(BUILTIN_PROCEDURES["pdl"]) if "esxi.device" in step.command_ids)
+    assert lookup < device
+    assert not BUILTIN_PROCEDURES["pdl"][lookup].command_ids
+
+
 @pytest.fixture
 def disabled_app(monkeypatch):
     monkeypatch.setenv("VEA_DIAGNOSTICS_ENABLED", "false")

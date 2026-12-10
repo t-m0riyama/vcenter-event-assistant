@@ -283,3 +283,31 @@ export type StorageMountChange = StorageMountsResponse['changes'][number]
 export type EntityStatesResponse = z.infer<typeof entityStatesResponseSchema>
 export type EntityStateChangesResponse = z.infer<typeof entityStateChangesResponseSchema>
 export type VmAttentionResponse = z.infer<typeof vmAttentionResponseSchema>
+
+/**
+ * PDL の照会（Issue #562 の PR D の API。画面は PR F1b）。時点 `at` に、デバイスが載っていたデータストアと、
+ * それを使う VM。`vms` は `datastore_status` が `ok`・`stale` のときだけ意味を持つ。
+ */
+export const storageDeviceLookupResponseSchema = z.object({
+  vcenter_id: z.string(),
+  device_id: z.string(),
+  host_moid: z.string().nullable(),
+  at: isoOffsetDateTimeSchema,
+  datastore_status: z.enum(['ok', 'stale', 'not_recorded', 'unknown_device', 'host_required']),
+  datastores_recorded_since: observationSchema,
+  datastores_last_success_at: observationSchema,
+  datastores: z.array(z.object({
+    moid: z.string(),
+    name: z.string().nullable(),
+    scope: z.enum(['shared', 'local']),
+    valid_from: isoOffsetDateTimeSchema,
+    valid_to: observationSchema,
+  })),
+  vm_status: z.enum(['ok', 'stale', 'not_recorded']),
+  vms_recorded_since: observationSchema,
+  vms: z.object({
+    items: z.array(z.object({ moid: z.string(), name: z.string().nullable() })),
+    total: countSchema,
+  }),
+})
+export type StorageDeviceLookupResponse = z.infer<typeof storageDeviceLookupResponseSchema>
