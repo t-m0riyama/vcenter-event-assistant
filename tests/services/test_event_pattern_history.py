@@ -167,6 +167,38 @@ async def test_earlier_detection_lowers_first_utc():
 
 
 @pytest.mark.asyncio
+async def test_same_run_earlier_units_with_newer_ids_are_counted():
+    """同じ回で、時刻の早い単位ほど ID が新しい（追いつき）ときも、両方の単位を数える。"""
+    vid = await _vc()
+    await _flap(vid, "host-1", 69, 75, 80)  # ID が小さい
+    await _flap(vid, "host-1", 0, 5, 10)  # ID が大きい（遅れて届いた古い時刻）
+    await _record(vid, 100)
+    [row] = await _rows(vid)
+    assert _span(row) == (_at(0), _at(80))
+    assert row.event_count == 6
+    await _record(vid, 100)
+    [row] = await _rows(vid)
+    assert row.event_count == 6
+
+
+@pytest.mark.asyncio
+async def test_gap_exactly_the_width_is_one_row_and_one_minute_more_is_two():
+    vid = await _vc()
+    await _flap(vid, "host-1", 0, 5, 10)
+    await _record(vid, 20)
+    await _flap(vid, "host-1", 70, 75, 80)  # 10 + 60 分（幅）ちょうど
+    await _record(vid, 90)
+    [row] = await _rows(vid)
+    assert row.event_count == 6
+    other = await _vc("other")
+    await _flap(other, "host-1", 0, 5, 10)
+    await _record(other, 20)
+    await _flap(other, "host-1", 71, 76, 81)
+    await _record(other, 90)
+    assert [r.event_count for r in await _rows(other)] == [3, 3]
+
+
+@pytest.mark.asyncio
 async def test_far_detection_is_a_separate_row_and_old_rows_are_not_absorbed():
     vid = await _vc()
     await _flap(vid, "host-1", 0, 5, 10)
@@ -249,6 +281,25 @@ async def test_member_moids_union_counts_hosts_outside_the_display_sample():
     assert group.member_moids == hosts
     assert [m["moid"] for m in group.members] == shown
     assert _span(group) == (_at(0), _at(61))
+
+
+@pytest.mark.asyncio
+async def test_group_counts_the_old_events_of_a_host_that_joins_later():
+    """前の回に閾値に届いていなかったホストが加わると、その古い ID のイベントも数える。"""
+    vid = await _vc()
+    await _cluster(vid, ["host-1", "host-2", "host-3"])
+    await _flap(vid, "host-3", 0, 1)  # まだ 2 回で検知にならない（ID が小さい）
+    await _flap(vid, "host-1", 2, 3, 4)
+    await _flap(vid, "host-2", 5, 6, 7)
+    await _record(vid, 30)
+    [group] = await _rows(vid, unit_kind="cluster")
+    assert group.event_count == 6
+    await _flap(vid, "host-3", 8)
+    await _record(vid, 30)
+    await _record(vid, 30)
+    [group] = await _rows(vid, unit_kind="cluster")
+    assert group.event_count == 9
+    assert group.member_moids == ["host-1", "host-2", "host-3"]
 
 
 @pytest.mark.asyncio

@@ -11,7 +11,7 @@ import hashlib
 import logging
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from uuid import UUID
 
@@ -71,8 +71,35 @@ class _Unit:
     event_ids: tuple[int, ...]
     # 見本の候補の (イベントの ID, 対象の moid, 対象の名前)。対象ごとに時刻の順で最初と最後の 5 件。
     candidates: tuple[tuple[int, str, str | None], ...]
-    # まとまりだけ。moid の順の (moid, 名前)。
+    # まとまりだけ。moid の順の (moid, 名前) と、対象ごとのイベントの ID。
     members: tuple[tuple[str, str | None], ...] | None = None
+    member_event_ids: dict[str, tuple[int, ...]] | None = None
+
+
+@dataclass(slots=True)
+class _Counted:
+    """1 つの鍵の、この回で数えた状態（行の ID ごと）。
+
+    ``baseline`` は回の始まりの ``max_event_id``（この回で作った行は 0）。``ids`` はこの回で数えた ID。
+    同じ回で時刻の早い単位ほど ID が新しくても、数え落とさず二重にも数えない。
+    """
+
+    baseline: dict[int, int] = field(default_factory=dict)
+    ids: dict[int, set[int]] = field(default_factory=dict)
+
+    def see(self, row: EventPatternDetectionRecord) -> None:
+        self.baseline.setdefault(row.id, row.max_event_id)
+        self.ids.setdefault(row.id, set())
+
+    def fold(self, target: int, other: int) -> None:
+        self.baseline[target] = max(self.baseline[target], self.baseline.pop(other))
+        self.ids[target] |= self.ids.pop(other)
+
+    def add(self, row: int, candidates: Iterable[int], everything: Iterable[int]) -> int:
+        """``baseline`` より新しい ID と、``everything`` のうち、まだ数えていない ID の数。"""
+        new = ({i for i in candidates if i > self.baseline[row]} | set(everything)) - self.ids[row]
+        self.ids[row] |= new
+        return len(new)
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +135,9 @@ def _group_unit(g: DetectionGroup, relations: GroupRelations) -> _Unit:
     else:
         entity_type, name = None, g.display_device_id
     members = {m.entity_moid: m.entity_name for m in g.members}
+    member_event_ids: dict[str, set[int]] = defaultdict(set)
+    for m in g.members:
+        member_event_ids[m.entity_moid].update(m.event_ids)
     return _Unit(
         RecordKey(g.vcenter_id, g.pattern.id, g.scope.kind, g.scope.value, ""), g.pattern, entity_type,
         _clip(name, _NAME_LENGTH), g.first_utc, g.last_utc,
@@ -117,6 +147,7 @@ def _group_unit(g: DetectionGroup, relations: GroupRelations) -> _Unit:
             for m in g.members for event_id in _edges(m.event_ids)
         ),
         tuple(sorted(members.items())),
+        {moid: tuple(sorted(ids)) for moid, ids in member_event_ids.items()},
     )
 
 
@@ -153,15 +184,20 @@ def _merge_samples(*groups: Sequence[dict]) -> list[dict]:
 
 def _merge_members(
     row: EventPatternDetectionRecord, moids: Iterable[str], display: Iterable[dict],
-) -> None:
-    """数えるための moid は和集合（上限で止める）、表示の見本は先に入っていたものを残して足す。"""
+) -> list[str]:
+    """数えるための moid は和集合（上限で止める）、表示の見本は先に入っていたものを残して足す。
+
+    新しく加えた moid を返す。上限に達した後は加えないので、どれが新しいか分からず空になる。
+    """
     kept = list(row.member_moids or [])
     known = set(kept)
+    added: list[str] = []
     for moid in sorted(set(moids) - known):
         if len(kept) >= MEMBER_MOIDS_LIMIT:
             row.member_overflow = True
             break
         kept.append(moid)
+        added.append(moid)
     row.member_moids = sorted(kept)
     shown = list(row.members or [])
     seen = {m["moid"] for m in shown}
@@ -172,6 +208,7 @@ def _merge_members(
             shown.append(member)
             seen.add(member["moid"])
     row.members = shown
+    return added
 
 
 async def _overlapping_rows(
@@ -208,8 +245,11 @@ def _fold(target: EventPatternDetectionRecord, other: EventPatternDetectionRecor
 
 async def _write_unit(
     session: AsyncSession, unit: _Unit, facts: dict[int, tuple[datetime, str]], now: datetime,
+    counted: _Counted,
 ) -> None:
     rows = await _overlapping_rows(session, unit.key, unit.first_utc, unit.last_utc, _width(unit.pattern))
+    for row in rows:
+        counted.see(row)
     event_ids = unit.event_ids
     samples = _samples(unit, facts)
     display = [{"moid": moid, "name": name} for moid, name in unit.members or ()]
@@ -225,21 +265,27 @@ async def _write_unit(
             _merge_members(row, (moid for moid, _ in unit.members), display)
         session.add(row)
         await session.flush()
+        counted.baseline[row.id] = 0
+        counted.ids[row.id] = set(event_ids)
         return
     target, *others = rows
     for other in others:
         _fold(target, other)
+        counted.fold(target.id, other.id)
         await session.delete(other)
     # 消した行の first_utc に合わせる前に消しておく（一意の制約の衝突を避ける）。
     await session.flush()
     target.first_utc = min(as_utc(target.first_utc), unit.first_utc)
     target.last_utc = max(as_utc(target.last_utc), unit.last_utc)
-    # 数えるのは、数えた最大の ID より新しいイベントだけ（遅れて届いたものも 1 回だけ）。
-    target.event_count += len({event_id for event_id in event_ids if event_id > target.max_event_id})
+    added: list[str] = []
+    if unit.members is not None:
+        added = _merge_members(target, (moid for moid, _ in unit.members), display)
+    # 数えるのは、回の始まりに数えてあった最大の ID より新しいイベント（遅れて届いたものも 1 回だけ）と、
+    # まとまりに新しく加わった対象のイベントすべて（それまで数えていないことが確か）。
+    joined = (i for moid in added for i in (unit.member_event_ids or {}).get(moid, ()))
+    target.event_count += counted.add(target.id, event_ids, joined)
     target.max_event_id = max(target.max_event_id, *event_ids)
     target.samples = _merge_samples(target.samples, samples)
-    if unit.members is not None:
-        _merge_members(target, (moid for moid, _ in unit.members), display)
     target.entity_type = unit.entity_type or target.entity_type
     target.name_snapshot = unit.name or target.name_snapshot
     target.updated_at = now
@@ -299,11 +345,12 @@ async def record_detections_for_vcenter(
         by_key[unit.key].append(unit)
     written = failed = 0
     for key in sorted(by_key, key=lambda k: (k.pattern_id, k.unit_kind, k.subject_key, k.device_key)):
+        counted = _Counted()
         try:
             # 一意の違反（同時に動いた書き手）は、その鍵だけを戻して次の回に回す。
             async with session.begin_nested():
                 for unit in sorted(by_key[key], key=lambda u: (u.first_utc, u.last_utc)):
-                    await _write_unit(session, unit, facts, now)
+                    await _write_unit(session, unit, facts, now, counted)
             written += 1
         except IntegrityError as exc:
             failed += 1
