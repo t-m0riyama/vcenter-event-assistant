@@ -933,8 +933,10 @@ describe('この出来事を説明させる（Issue #557）', () => {
     const row = (await screen.findByText('HostConnectionLostEvent')).closest('tr')!
     const links = row.querySelector('.event-correlation-links') as HTMLElement
     const button = within(links).getByRole('button', { name: /HostConnectionLostEvent・esx01（.+）をチャットで説明させる/ })
-    // 行の高さを変えないよう、見える文は短い
-    expect(button).toHaveTextContent(/^説明$/)
+    // 行の高さを変えないよう、見える文は短い。障害パターンのカードの「説明」（説明文を開く）と別の語にする
+    expect(button).toHaveTextContent(/^解説$/)
+    // ボタンが出るときだけ、メッセージの列にボタンの分の幅を確保する
+    expect(row.closest('table')).toHaveClass('event-table--explain')
     fireEvent.click(button)
     expect(open).toHaveBeenCalledTimes(1)
     const handoff = open.mock.calls[0][0] as ChatHandoff
@@ -955,5 +957,6 @@ describe('この出来事を説明させる（Issue #557）', () => {
     const row = (await screen.findByText('HostConnectionLostEvent')).closest('tr')!
     expect(within(row).getByRole('link', { name: /タイムラインで見る/ })).toBeInTheDocument()
     expect(within(row).queryByRole('button', { name: /説明させる/ })).not.toBeInTheDocument()
+    expect(row.closest('table')).not.toHaveClass('event-table--explain')
   })
 })

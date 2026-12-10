@@ -707,7 +707,8 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       },
     }))
     const card = within(screen.getByRole('region', { name: '検知した障害パターン' })).getByText(DETECTED_PATTERN.title).closest('li')!
-    const button = within(card).getByRole('button', { name: 'この出来事を説明させる' })
+    const button = within(card).getByRole('button', { name: /^ホストの切断の繰り返し・esx-pattern（.+）をチャットで説明させる$/ })
+    expect(button).toHaveTextContent('この出来事を説明させる')
     expect(button).toHaveAccessibleDescription(expect.stringContaining('esx-pattern'))
     fireEvent.click(button)
     const handoff = open.mock.calls[0][0] as ChatHandoff
@@ -715,6 +716,28 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(handoff.draft).toContain(`- 種類: 障害パターン\n- 種別: ${DETECTED_PATTERN.title}\n- 対象: esx-pattern`)
     // パターンの説明文は入れない
     expect(handoff.draft).not.toContain(DETECTED_PATTERN.description)
+  })
+
+  it('障害パターンの対象の名前が無いときは、カードに出る moid を下書きに入れない（Issue #557）', async () => {
+    setup()
+    const open = vi.fn()
+    render(
+      <ExplainInChatContext.Provider value={open}>
+        <ThemeProvider><TimeZoneProvider><TimelinePanel onError={onError} /></TimeZoneProvider></ThemeProvider>
+      </ExplainInChatContext.Provider>,
+    )
+    await answer(0, populated({
+      highlights: {
+        ...populated().highlights,
+        detected_patterns: [{ ...DETECTED_PATTERN, entity_name: '' }],
+        detected_patterns_total: 1,
+      },
+    }))
+    const card = within(screen.getByRole('region', { name: '検知した障害パターン' })).getByText(DETECTED_PATTERN.title).closest('li')!
+    fireEvent.click(within(card).getByRole('button', { name: /^ホストの切断の繰り返し（.+）をチャットで説明させる$/ }))
+    const handoff = open.mock.calls[0][0] as ChatHandoff
+    expect(handoff.draft).not.toContain('- 対象:')
+    expect(handoff.draft).not.toContain('host-10')
   })
 
   it('取得した手掛かりが 0 件のとき、判定済みと未判定を区別する', async () => {

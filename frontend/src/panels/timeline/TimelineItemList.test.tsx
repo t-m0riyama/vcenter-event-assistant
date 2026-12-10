@@ -83,7 +83,8 @@ describe('関連する対象として一致した行の印', () => {
 })
 
 describe('この出来事を説明させる（Issue #557）', () => {
-  const renderWithChat = (open: ((h: ChatHandoff) => void) | null, items: TimelineViewItem[]) =>
+  const BUTTON = { name: /をチャットで説明させる$/ }
+  const renderWithChat = (open: ((h: ChatHandoff) => void) | null, items: TimelineViewItem[], showingSaved = false) =>
     render(
       <ExplainInChatContext.Provider value={open}>
         <TimelineItemList
@@ -99,6 +100,7 @@ describe('この出来事を説明させる（Issue #557）', () => {
           guideLoader={{ get: async () => null }}
           onFilterEntity={() => {}}
           onSetAnchor={() => {}}
+          showingSaved={showingSaved}
         />
       </ExplainInChatContext.Provider>,
     )
@@ -109,7 +111,9 @@ describe('この出来事を説明させる（Issue #557）', () => {
       ...base, title: 'タイトル', detail: '本文のメッセージ', count: 3, end_utc: '2026-03-22T01:10:00Z',
     }])
     const detail = screen.getByRole('region', { name: 'タイトル の詳細' })
-    fireEvent.click(within(detail).getByRole('button', { name: 'この出来事を説明させる' }))
+    const button = within(detail).getByRole('button', { name: /^VmMigratedEvent・web-01（.+）をチャットで説明させる$/ })
+    expect(button).toHaveTextContent('この出来事を説明させる')
+    fireEvent.click(button)
     const handoff = open.mock.calls[0][0] as ChatHandoff
     expect(handoff).toMatchObject({
       from: '2026-03-22T00:20:00.000Z', to: '2026-03-22T01:40:00.000Z', vcenterId: base.vcenter_id, origin: 'explain',
@@ -123,13 +127,32 @@ describe('この出来事を説明させる（Issue #557）', () => {
   it('イベント以外の行は、行の見出しを種別にする', () => {
     const open = vi.fn()
     renderWithChat(open, [{ ...base, id: 'alert:1', kind: 'alert', title: 'ホストの接続断', ref: { alert_rule_name: 'ホストの接続断' } }])
-    fireEvent.click(screen.getByRole('button', { name: 'この出来事を説明させる' }))
+    fireEvent.click(screen.getByRole('button', BUTTON))
     expect((open.mock.calls[0][0] as ChatHandoff).draft).toContain('- 種類: アラート\n- 種別: ホストの接続断')
+  })
+
+  it('名前の代わりに moid が入った行は、対象を下書きにも匿名化の登録にも入れない', () => {
+    const open = vi.fn()
+    renderWithChat(open, [{
+      ...base, id: 'metric:1', kind: 'metric', title: 'CPU 使用率が 90% 超', entity_name: 'host-42',
+      ref: { metric_key: 'host.cpu.usage_pct', entity_moid: 'host-42' },
+    }])
+    fireEvent.click(screen.getByRole('button', BUTTON))
+    const handoff = open.mock.calls[0][0] as ChatHandoff
+    expect(handoff.draft).not.toContain('host-42')
+    expect(handoff.entityName).toBeUndefined()
+  })
+
+  it('保存結果の表示中は、そのことをチャットに渡す', () => {
+    const open = vi.fn()
+    renderWithChat(open, [base], true)
+    fireEvent.click(screen.getByRole('button', BUTTON))
+    expect((open.mock.calls[0][0] as ChatHandoff).fromSavedSnapshot).toBe(true)
   })
 
   it('チャットを使えない利用者には出さない', () => {
     renderWithChat(null, [base])
     expect(screen.getByRole('button', { name: 'ここを起点にする' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'この出来事を説明させる' })).toBeNull()
+    expect(screen.queryByRole('button', BUTTON)).toBeNull()
   })
 })

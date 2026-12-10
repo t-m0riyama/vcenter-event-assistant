@@ -628,6 +628,67 @@ describe(
         await waitFor(() => expect(screen.getByPlaceholderText('質問を入力…')).toHaveValue(`書きかけの質問\n\n${DRAFT}`))
         expect(screen.getByRole('note', EXPLAIN_NOTE)).toHaveTextContent('以前の会話は前の期間のものです。')
       })
+
+      it('同じ質問がすでに下書きにあれば、もう一度は足さない（期間と注記は当てる）', async () => {
+        stubFetch()
+        const onApplied = vi.fn()
+        const tree = (h: ChatHandoffInput | null) => chatTree(vi.fn(), AUTH_DISABLED_ME, h, onApplied)
+        const view = render(tree(handoff({ origin: 'explain', draft: DRAFT })))
+        await waitFor(() => expect(screen.getByPlaceholderText('質問を入力…')).toHaveValue(DRAFT))
+        fireEvent.change(screen.getByLabelText('開始日'), { target: { value: '2026-04-01' } })
+        view.rerender(tree(handoff({ origin: 'explain', draft: DRAFT }, 2)))
+        await waitFor(() => expect(screen.getByLabelText('開始日')).toHaveValue('2026-03-22'))
+        expect(screen.getByPlaceholderText('質問を入力…')).toHaveValue(DRAFT)
+        expect(screen.getByRole('note', EXPLAIN_NOTE)).toBeInTheDocument()
+      })
+
+      it('保存結果の表示中に開いたときは、現在のデータで集計することを書く', async () => {
+        stubFetch()
+        renderChat(vi.fn(), AUTH_DISABLED_ME, handoff({ origin: 'explain', draft: DRAFT, fromSavedSnapshot: true }))
+        expect(await screen.findByRole('note', EXPLAIN_NOTE)).toHaveTextContent('チャットは現在のデータで集計します。')
+      })
+
+      it('注記は、範囲の出来事と vCenter の無い出来事でも事実のとおりに書く', async () => {
+        stubFetch()
+        renderChat(
+          vi.fn(),
+          AUTH_DISABLED_ME,
+          handoff({ origin: 'explain', draft: DRAFT, vcenterId: null, explainSpanned: true }),
+        )
+        const note = await screen.findByRole('note', EXPLAIN_NOTE)
+        expect(note).toHaveTextContent('始まりの 30 分前から終わりの 30 分後まで')
+        expect(note).toHaveTextContent('vCenter は指定なし（すべて）')
+        expect(note).not.toHaveTextContent('出来事の vCenter')
+        expect(note).not.toHaveTextContent('前後 30 分')
+      })
+
+      it('対象の名前を匿名化の登録として送信とプレビューに付け、開き直しても保ち、会話のクリアで外す', async () => {
+        stubFetch()
+        const first = renderChat(vi.fn(), AUTH_DISABLED_ME, handoff({ origin: 'explain', draft: DRAFT, entityName: 'vm-secret-01' }))
+        await waitFor(() => expect(screen.getByPlaceholderText('質問を入力…')).toHaveValue(DRAFT))
+        await clickWhenEnabled('プレビュー')
+        await waitFor(() => expect(previewPosts).toHaveLength(1))
+        expect(previewPosts[0].anonymize_entity_names).toEqual(['vm-secret-01'])
+        // 下書きの保存は入力のたびではなく少し待ってから行うので、名前と下書きの両方が保存されるのを待つ
+        await waitFor(() =>
+          expect(JSON.parse(sessionStorage.getItem(CHAT_PANEL_STORAGE_KEY) ?? '{}')).toMatchObject({
+            anonymizeEntityNames: ['vm-secret-01'],
+            draft: DRAFT,
+          }),
+        )
+        first.unmount()
+        renderChat()
+        await waitFor(() => expect(screen.getByPlaceholderText('質問を入力…')).toHaveValue(DRAFT))
+        await clickWhenEnabled('送信')
+        await waitFor(() => expect(chatPosts).toHaveLength(1))
+        expect(chatPosts[0].anonymize_entity_names).toEqual(['vm-secret-01'])
+        fireEvent.click(screen.getByRole('button', { name: '会話をクリア' }))
+        await answerConfirm('クリアする', '会話のクリア')
+        fireEvent.change(screen.getByPlaceholderText('質問を入力…'), { target: { value: '次の質問' } })
+        await clickWhenEnabled('送信')
+        await waitFor(() => expect(chatPosts).toHaveLength(2))
+        expect(chatPosts[1]).not.toHaveProperty('anonymize_entity_names')
+      })
     })
   })
 

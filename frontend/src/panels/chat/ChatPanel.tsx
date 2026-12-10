@@ -7,7 +7,7 @@ import { ChatMessagesList } from './ChatMessagesList'
 import { ChatPromptPreviewModal } from './ChatPromptPreviewModal'
 import type { ConfirmOptions } from '../../components/ConfirmDialog'
 import type { ChatHandoffInput } from '../../hooks/chatHandoff'
-import { EXPLAIN_HALF_WIDTH_MS } from '../../hooks/explainInChat'
+import { explainPeriodText } from '../../hooks/explainInChat'
 import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import { useChatPanelController } from '../../hooks/useChatPanelController'
 
@@ -83,8 +83,17 @@ export function ChatPanel({
 
       {c.handoffNote?.origin === 'explain' && (
         <div className="hint chat-panel__handoff-note" role="note" aria-label="出来事の説明の下書き">
-          <p>選んだ出来事の前後 {EXPLAIN_HALF_WIDTH_MS / 60_000} 分を期間に、出来事の vCenter を条件に入れ、質問の下書きを入れました。送信するまで LLM には送りません。</p>
+          <p>
+            選んだ出来事の{explainPeriodText(c.handoffNote.explainSpanned)}を期間にし、
+            {c.handoffNote.hasVcenter ? '出来事の vCenter を条件に入れて' : 'vCenter は指定なし（すべて）にして'}
+            、質問の下書きを入れました。送信するまで LLM には送りません。
+          </p>
           <p>チャットの集計は対象で絞りません（対象の名前は質問の文にだけ入ります）。</p>
+          {c.handoffNote.fromSavedSnapshot && (
+            <p>
+              保存済みのスナップショットを表示中でしたが、チャットは現在のデータで集計します。元のデータが保持期間を過ぎていると、内容が少ないか空になります。
+            </p>
+          )}
           {c.handoffNote.hadConversation && <p>以前の会話は前の期間のものです。</p>}
           <button type="button" className="btn btn--gray" onClick={c.dismissHandoffNote}>
             閉じる

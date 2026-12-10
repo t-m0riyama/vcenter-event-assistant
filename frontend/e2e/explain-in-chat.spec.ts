@@ -1,7 +1,7 @@
 import { expect, test } from './fixtures'
 import { openMainTab } from './helpers'
 
-/** イベントの行の「説明」から、下書きの入ったチャットを開く（Issue #557）。LLM への送信は利用者が押すまで出さない。 */
+/** イベントの行の「解説」から、下書きの入ったチャットを開く（Issue #557）。LLM への送信は利用者が押すまで出さない。 */
 const VC = '0f6f3d1e-5b0a-4d55-9d43-5a1f1b0e5557'
 const EVENT = {
   id: 557,
@@ -31,7 +31,9 @@ test('イベントの行から 1 回の操作で、種別・対象・時刻の�
   await page.goto('/')
   await openMainTab(page, 'イベント')
   const row = page.locator('main .panel:visible .events-list tbody tr').filter({ hasText: 'esx-557.example.local' })
-  await row.getByRole('button', { name: /vim\.event\.HostConnectionLostEvent・esx-557\.example\.local（.+）をチャットで説明させる/ }).click()
+  const button = row.getByRole('button', { name: /vim\.event\.HostConnectionLostEvent・esx-557\.example\.local（.+）をチャットで説明させる/ })
+  await expect(button).toHaveText('解説')
+  await button.click()
 
   await expect(page).toHaveURL(/#\/chat/)
   const draft = page.getByPlaceholder('質問を入力…')
@@ -57,5 +59,7 @@ test('イベントの行から 1 回の操作で、種別・対象・時刻の�
   await page.getByRole('button', { name: 'プレビュー' }).click()
   await expect.poll(() => previewBody).not.toBeNull()
   expect(previewBody).toMatchObject({ from: '2026-12-09T00:30:00.000Z', to: '2026-12-09T01:30:00.000Z', vcenter_id: VC })
+  // 対象の名前は、集計に出なくても匿名化するよう別の項目で渡す
+  expect(previewBody).toMatchObject({ anonymize_entity_names: ['esx-557.example.local'] })
   expect(llmRequests).toEqual(['/api/chat/preview'])
 })

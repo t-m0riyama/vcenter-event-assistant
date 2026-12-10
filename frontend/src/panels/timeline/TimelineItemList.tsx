@@ -37,6 +37,8 @@ type Props = {
   onSetAnchor: (timestampUtc: string) => void
   /** 渡すと、vCenter のある行に「グラフで開く」を出す。 */
   onOpenInMetrics?: (focus: MetricsFocus) => void
+  /** 保存結果（スナップショット）の表示中か。「この出来事を説明させる」でチャットに伝える。 */
+  showingSaved?: boolean
 }
 
 function rowDomId(id: string): string {
@@ -86,6 +88,7 @@ function ItemRow({
   onFilterEntity,
   onSetAnchor,
   onOpenInMetrics,
+  showingSaved,
 }: {
   item: TimelineViewItem
   timeZone: string
@@ -101,6 +104,7 @@ function ItemRow({
   onFilterEntity: Props['onFilterEntity']
   onSetAnchor: Props['onSetAnchor']
   onOpenInMetrics: Props['onOpenInMetrics']
+  showingSaved?: boolean
 }) {
   const metricsFocus = onOpenInMetrics ? metricsFocusForItem(item) : null
   const domId = rowDomId(item.id)
@@ -315,10 +319,12 @@ function ItemRow({
               subject={{
                 kind: KIND_LABELS[item.kind],
                 typeName: (item.kind === 'event' ? item.ref.event_type : null) || item.title,
-                entityName: item.entity_name,
+                // 名前の分からない行は、名前の欄に moid が入る（メトリクスの超過区間）。moid は下書きに入れない
+                entityName: item.entity_name !== item.ref.entity_moid ? item.entity_name : null,
                 at: item.timestamp_utc,
                 endAt: item.end_utc,
                 vcenterId: item.vcenter_id,
+                fromSavedSnapshot: showingSaved,
               }}
               timeZone={timeZone}
             />
@@ -346,6 +352,7 @@ export function TimelineItemList({
   onSetAnchor,
   onOpenInMetrics,
   onRevealed,
+  showingSaved = false,
 }: Props) {
   const lastNonce = useRef(0)
   useEffect(() => {
@@ -377,6 +384,7 @@ export function TimelineItemList({
           onFilterEntity={onFilterEntity}
           onSetAnchor={onSetAnchor}
           onOpenInMetrics={onOpenInMetrics}
+          showingSaved={showingSaved}
         />
       ))}
     </ol>

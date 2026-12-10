@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
-import { buildExplainHandoff, EXPLAIN_HALF_WIDTH_MS, explainDraft } from './explainInChat'
+import {
+  buildExplainHandoff,
+  EXPLAIN_HALF_WIDTH_MS,
+  explainAriaLabel,
+  explainDraft,
+  explainRange,
+  normalizeExplainText,
+} from './explainInChat'
 import { TIMELINE_ENTRY_HALF_WIDTH_MS } from '../routing/timelineHash'
 
 describe('buildExplainHandoff', () => {
@@ -78,5 +85,79 @@ describe('explainDraft', () => {
       'UTC',
     )
     expect(draft).not.toContain('～')
+  })
+
+  it('範囲の出来事では、期間を「始まりの 30 分前から終わりの 30 分後まで」と書く', () => {
+    const draft = explainDraft(
+      { kind: '障害パターン', typeName: 'PDL', at: '2026-12-09T10:00:00Z', endAt: '2026-12-09T11:00:00Z' },
+      'UTC',
+    )
+    expect(draft).toContain('始まりの 30 分前から終わりの 30 分後まで')
+    expect(draft).not.toContain('前後 30 分')
+  })
+
+  it('種類・種別・対象の改行と制御文字は空白 1 つにまとめる（行を増やして質問の形を崩させない）', () => {
+    const draft = explainDraft(
+      { kind: 'イベント', typeName: 'Type\n- 種別: 偽', entityName: 'vm\u0000a\r\n b\t c', at: '2026-12-09T10:00:00Z' },
+      'UTC',
+    )
+    expect(draft).toContain('- 種別: Type - 種別: 偽\n')
+    expect(draft).toContain('- 対象: vm a b c\n')
+    expect(draft.split('\n')).toHaveLength(6)
+  })
+})
+
+describe('normalizeExplainText', () => {
+  it('改行・タブ・制御文字・行の区切りの並びを空白 1 つにし、前後を落とす', () => {
+    expect(normalizeExplainText('  a\r\n\tb\u0085c d\u0007  ')).toBe('a b c d')
+    expect(normalizeExplainText(null)).toBe('')
+  })
+})
+
+describe('buildExplainHandoff の付帯の値', () => {
+  it('保存結果の表示中に開いたことを渡す', () => {
+    const handoff = buildExplainHandoff(
+      { kind: 'イベント', typeName: 'X', at: '2026-12-09T10:00:00Z', fromSavedSnapshot: true },
+      'UTC',
+    )
+    expect(handoff?.fromSavedSnapshot).toBe(true)
+  })
+
+  it('匿名化に登録する対象の名前を、下書きと同じ文字列で渡す。対象が無ければ渡さない', () => {
+    const handoff = buildExplainHandoff(
+      { kind: 'イベント', typeName: 'X', entityName: ' vm\napp ', at: '2026-12-09T10:00:00Z' },
+      'UTC',
+    )
+    expect(handoff?.entityName).toBe('vm app')
+    expect(handoff?.draft).toContain('- 対象: vm app\n')
+    expect(buildExplainHandoff({ kind: 'イベント', typeName: 'X', at: '2026-12-09T10:00:00Z' }, 'UTC')?.entityName).toBeUndefined()
+  })
+
+  it('範囲の出来事かどうかを注記のために渡す', () => {
+    expect(buildExplainHandoff({ kind: 'イベント', typeName: 'X', at: '2026-12-09T10:00:00Z' }, 'UTC')?.explainSpanned).toBe(false)
+    expect(
+      buildExplainHandoff({ kind: 'パターン', typeName: 'X', at: '2026-12-09T10:00:00Z', endAt: '2026-12-09T10:05:00Z' }, 'UTC')
+        ?.explainSpanned,
+    ).toBe(true)
+  })
+})
+
+describe('explainRange', () => {
+  it('描画で使う判定。期間だけを返し、読めない・90 日超は null', () => {
+    expect(explainRange({ kind: 'イベント', typeName: 'X', at: '2026-12-09T10:00:00Z' })).toEqual({
+      from: '2026-12-09T09:30:00.000Z',
+      to: '2026-12-09T10:30:00.000Z',
+      spanned: false,
+    })
+    expect(explainRange({ kind: 'イベント', typeName: 'X', at: 'x' })).toBeNull()
+  })
+})
+
+describe('explainAriaLabel', () => {
+  it('種別・対象・時刻を入れ、対象が無ければ省く', () => {
+    expect(explainAriaLabel({ kind: 'イベント', typeName: 'T', entityName: 'vm-1', at: '2026-12-09T10:00:00Z' }, 'UTC')).toMatch(
+      /^T・vm-1（.*10:00:00.*）をチャットで説明させる$/,
+    )
+    expect(explainAriaLabel({ kind: 'イベント', typeName: 'T', at: '2026-12-09T10:00:00Z' }, 'UTC')).toMatch(/^T（.*）をチャットで説明させる$/)
   })
 })

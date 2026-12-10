@@ -287,18 +287,17 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
               <SourceTimelineLink source={event} />
               {/*
                 紐付いたイベントの種別・対象・時刻だけを渡す。インシデントの件名・要約・メモ・担当者と、
-                イベントのメッセージ・運用メモは渡さない（Issue #555 の決定。Issue #557）。
+                イベントのメッセージ・運用メモは渡さない（Issue #555 の決定。Issue #557）。名前が無ければ moid も入れない。
               */}
               <ExplainInChatButton
                 subject={{
                   kind: 'イベント',
                   typeName: event.event_type,
-                  entityName: event.entity_name || event.entity_moid,
+                  entityName: event.entity_name,
                   at: event.occurred_at,
                   vcenterId: event.vcenter_id,
                 }}
                 timeZone={timeZone}
-                ariaLabel={`${[event.event_type, event.entity_name || event.entity_moid].filter(Boolean).join('・')}（${format(event.occurred_at)}）をチャットで説明させる`}
               />
               {canWrite && unlink('events', event.id)}
             </div>
