@@ -374,6 +374,85 @@ async def test_late_events_widen_the_window_down_to_the_event_retention():
     assert result is not None and result.window_from == _at(3015 - 120) and result.late_from is None
 
 
+_PDL_A = "Device naa.A has been removed or is permanently inaccessible"
+
+
+@pytest.mark.asyncio
+async def test_late_event_joins_a_device_group_with_a_host_recorded_before():
+    """遅れて届いた host-2 の PDL が、前の回に記録した host-1 の PDL と同じデバイスのまとまりになる（PR #657 の指摘）。"""
+    vid = await _vc()
+    await _seed(vid, [(0, PDL, "host-1", _PDL_A)])
+    await _record(vid, 30)
+    await _seed(vid, [(1, PDL, "host-2", _PDL_A)])
+    await _record(vid, 200)
+    await _record(vid, 205)
+    rows = await _rows(vid, pattern="pdl")
+    assert [(r.unit_kind, r.subject_key, r.device_key, r.event_count) for r in rows] == [
+        ("device", "naa.a", "", 2), ("entity", "host-1", "naa.a", 1), ("entity", "host-2", "naa.a", 1),
+    ]
+    assert rows[0].member_moids == ["host-1", "host-2"]
+
+
+async def _delete_events() -> None:
+    async with session_scope() as session:
+        await session.execute(delete(EventEntity))
+        await session.execute(delete(EventRecord))
+
+
+async def _cursor_id(vid: uuid.UUID) -> int:
+    async with session_scope() as session:
+        cursor = await session.get(EventPatternRecordCursor, vid)
+        assert cursor is not None
+        return cursor.last_event_id
+
+
+@pytest.mark.asyncio
+async def test_reused_event_ids_after_the_table_is_emptied_reset_the_cursor():
+    """SQLite は表が空になると id を使い回す。カーソルより小さい最大の id を見たら、カーソルを戻す（PR #657 の指摘）。"""
+    vid = await _vc()
+    await _flap(vid, "host-1", *range(8))
+    await _record(vid, 30)
+    await _delete_events()
+    # 使い回された小さい id で、窓より古い時刻のイベントが入る。
+    ids = await _flap(vid, "host-1", 1000, 1001, 1002)
+    ids += await _flap(vid, "host-2", 1003, 1004, 1005)
+    assert max(ids) < await _cursor_id(vid)
+    await _record(vid, 1300)
+    await _record(vid, 1305)
+    assert [(r.subject_key, r.event_count) for r in await _rows(vid)] == [
+        ("host-1", 8), ("host-1", 3), ("host-2", 3),
+    ]
+    assert await _cursor_id(vid) == max(ids)
+
+
+@pytest.mark.asyncio
+async def test_partial_deletion_keeps_the_cursor_and_ids_that_are_not_reused_still_count():
+    vid = await _vc()
+    first = await _flap(vid, "host-1", 0, 1, 2)
+    last = await _flap(vid, "host-1", 200, 201, 202)
+    await _record(vid, 230)
+    await _record(vid, 230, detection_record_window_minutes=300)
+    async with session_scope() as session:
+        await session.execute(delete(EventEntity).where(EventEntity.event_id.in_(first)))
+        await session.execute(delete(EventRecord).where(EventRecord.id.in_(first)))
+    await _record(vid, 235)
+    assert await _cursor_id(vid) == max(last)
+    # PostgreSQL のように id が戻らない場合: 全部消えた回はカーソルを戻し、その後の大きい id は普通に数える。
+    await _delete_events()
+    await _record(vid, 240)
+    assert await _cursor_id(vid) == 0
+    async with session_scope() as session:
+        session.add_all(
+            EventRecord(
+                id=100 + i, vcenter_id=vid, occurred_at=_at(m), event_type=LOST, vmware_key=next(_KEYS),
+                entities=[EventEntity(vcenter_id=vid, **_host("host-1"))],
+            )
+            for i, m in enumerate((203, 204, 205))
+        )
+    await _record(vid, 240)
+    assert [(r.subject_key, r.event_count) for r in await _rows(vid)] == [("host-1", 3), ("host-1", 6)]
+
+
 @pytest.mark.asyncio
 async def test_late_events_of_unrelated_types_do_not_widen_the_window():
     vid = await _vc()
