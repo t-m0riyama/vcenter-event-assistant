@@ -79,12 +79,17 @@ async def _vcenter(sessions: async_sessionmaker[AsyncSession]) -> uuid.UUID:
 
 
 async def test_unique_conflict_rolls_back_only_that_key(sessions, monkeypatch) -> None:
-    """一意の違反は鍵ごとのセーブポイントで戻り、ほかの鍵とカーソルは書かれる（PostgreSQL でも中断しない）。"""
+    """一意の違反は鍵ごとのセーブポイントで戻り、ほかの鍵は書かれる（PostgreSQL でも中断しない）。
+
+    戻した鍵がある回は、カーソルを進めない。
+    """
     vid = await _vcenter(sessions)
     async with sessions.begin() as session:
         await _seed(session, vid, "host-1", 0, 1, 2)
         await _seed(session, vid, "host-2", 0, 1, 2)
         assert await history.record_detections_for_vcenter(session, vid, settings=SETTINGS, now=_at(30))
+    async with sessions() as session:
+        first_cursor = (await session.get(EventPatternRecordCursor, vid)).last_event_id
     original = history._overlapping_rows
 
     async def miss_host_1(session, key, *args):
@@ -94,14 +99,15 @@ async def test_unique_conflict_rolls_back_only_that_key(sessions, monkeypatch) -
     async with sessions.begin() as session:
         await _seed(session, vid, "host-1", 3)
         await _seed(session, vid, "host-2", 3)
-        assert await history.record_detections_for_vcenter(session, vid, settings=SETTINGS, now=_at(30))
+        result = await history.record_detections_for_vcenter(session, vid, settings=SETTINGS, now=_at(30))
+        assert result is not None and result.failed_keys == 1
     async with sessions() as session:
         rows = (await session.scalars(
             select(EventPatternDetectionRecord).order_by(EventPatternDetectionRecord.subject_key)
         )).all()
         assert [(r.subject_key, r.event_count) for r in rows] == [("host-1", 3), ("host-2", 4)]
         cursor = await session.get(EventPatternRecordCursor, vid)
-        assert cursor is not None and cursor.last_event_id == max(r.max_event_id for r in rows)
+        assert cursor is not None and cursor.last_event_id == first_cursor < max(r.max_event_id for r in rows)
 
 
 async def test_postgres_skips_the_run_while_another_holds_the_lock() -> None:

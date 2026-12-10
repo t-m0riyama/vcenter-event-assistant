@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -317,7 +317,8 @@ async def record_detections_for_vcenter(
 ) -> RecordResult | None:
     """1 つの vCenter の窓の検知を記録し、カーソルを進める。確定は呼ぶ側（同じトランザクション）。
 
-    PostgreSQL では advisory lock を取れなければ何もせず None を返す。
+    PostgreSQL では advisory lock を取れなければ何もせず None を返す。鍵の書き込みを 1 つでも戻した回は、
+    カーソルを進めない（次の回に同じ範囲を読み直す）。
     """
     if session.get_bind().dialect.name == "postgresql":
         acquired = await session.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": RECORD_LOCK_KEY})
@@ -343,6 +344,19 @@ async def record_detections_for_vcenter(
     by_key: dict[RecordKey, list[_Unit]] = defaultdict(list)
     for unit in units:
         by_key[unit.key].append(unit)
+    # 鍵のセーブポイントより前に、必ず SQL を出す書き込みをしておく。pysqlite は SELECT の前に BEGIN を出さないので、
+    # これが無いと最初のセーブポイントが一番外のトランザクションになり、その RELEASE で確定してしまう。
+    # 読む前に書くと、問い合わせの間ずっと SQLite の書き込みのロックを持つので、鍵のループの直前にする。
+    if cursor is None:
+        cursor = EventPatternRecordCursor(vcenter_id=vcenter_id, last_event_id=0, recorded_since=now, updated_at=now)
+        session.add(cursor)
+        await session.flush()
+    else:
+        await session.execute(
+            update(EventPatternRecordCursor)
+            .where(EventPatternRecordCursor.vcenter_id == vcenter_id)
+            .values(updated_at=now)
+        )
     written = failed = 0
     for key in sorted(by_key, key=lambda k: (k.pattern_id, k.unit_kind, k.subject_key, k.device_key)):
         counted = _Counted()
@@ -359,19 +373,17 @@ async def record_detections_for_vcenter(
                 key.pattern_id, key.unit_kind, key.subject_key, type(exc).__name__,
             )
 
-    if cursor is None:
-        session.add(EventPatternRecordCursor(
-            vcenter_id=vcenter_id, last_event_id=max_id, recorded_since=now, updated_at=now,
-        ))
-    else:
+    if failed == 0:
         cursor.last_event_id = max(cursor.last_event_id, max_id)
-        cursor.updated_at = now
     await session.flush()
     return RecordResult(window_from, written, failed, tuple(omitted))
 
 
 async def record_all_vcenters(settings: Settings, *, now: datetime | None = None) -> None:
-    """有効な vCenter ごとに、別のトランザクションで記録する。取り消されたら、途中の vCenter は戻る。"""
+    """有効な vCenter ごとに、別のトランザクションで記録する。
+
+    取り消しや失敗のときは、その vCenter の書き込み（行とカーソル）をすべて戻し、記録の済んだ vCenter は残す。
+    """
     now = now or utcnow()
     async with session_scope(settings=settings) as session:
         vcenter_ids = list((await session.scalars(

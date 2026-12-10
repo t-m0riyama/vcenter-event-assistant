@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 
 from vcenter_event_assistant.db.models import (
     EventEntity,
@@ -386,6 +387,81 @@ async def test_deleting_the_vcenter_deletes_records_and_the_cursor():
     async with session_scope() as session:
         assert (await session.scalars(select(EventPatternDetectionRecord))).all() == []
         assert (await session.scalars(select(EventPatternRecordCursor))).all() == []
+
+
+async def _record_then_fail(vid: uuid.UUID, now_minute: float) -> None:
+    with pytest.raises(RuntimeError):
+        async with session_scope() as session:
+            await history.record_detections_for_vcenter(session, vid, settings=get_settings(), now=_at(now_minute))
+            raise RuntimeError("after the loop")
+
+
+@pytest.mark.asyncio
+async def test_outer_failure_leaves_no_rows_even_on_sqlite():
+    """SQLite でも、鍵ごとのセーブポイントの RELEASE で確定しない（外側が失敗すれば何も残らない）。"""
+    vid = await _vc()
+    await _flap(vid, "host-1", 0, 1, 2)
+    await _record_then_fail(vid, 30)
+    assert await _rows(vid) == []
+    async with session_scope() as session:
+        assert await session.get(EventPatternRecordCursor, vid) is None
+    # カーソルがあり、同じ now でもう一度動く回（カーソルの値が変わらなくても書いてから鍵に入る）。
+    await _record(vid, 30)
+    await _flap(vid, "host-2", 3, 4, 5)
+    await _record_then_fail(vid, 30)
+    assert [r.subject_key for r in await _rows(vid)] == ["host-1"]
+    await _record(vid, 30)
+    assert [(r.subject_key, r.event_count, len(r.samples)) for r in await _rows(vid)] == [
+        ("host-1", 3, 3), ("host-2", 3, 3),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_cancel_while_writing_the_second_key_leaves_nothing(monkeypatch):
+    vid = await _vc()
+    await _flap(vid, "host-1", 0, 1, 2)
+    await _flap(vid, "host-2", 3, 4, 5)
+    original = history._write_unit
+
+    async def cancel_on_host_2(session, unit, *args):
+        if unit.key.subject_key == "host-2":
+            raise asyncio.CancelledError
+        await original(session, unit, *args)
+
+    monkeypatch.setattr(history, "_write_unit", cancel_on_host_2)
+    with pytest.raises(asyncio.CancelledError):
+        await _record(vid, 30)
+    assert await _rows(vid) == []
+    async with session_scope() as session:
+        assert await session.get(EventPatternRecordCursor, vid) is None
+
+
+@pytest.mark.asyncio
+async def test_failed_key_does_not_advance_the_cursor(monkeypatch):
+    vid = await _vc()
+    await _record(vid, 0)
+    ids = await _flap(vid, "host-1", 10, 11, 12)
+    await _flap(vid, "host-2", 13, 14, 15)
+    original = history._write_unit
+
+    async def conflict_on_host_2(session, unit, *args):
+        if unit.key.subject_key == "host-2":
+            raise IntegrityError("INSERT", {}, Exception("unique"))
+        await original(session, unit, *args)
+
+    monkeypatch.setattr(history, "_write_unit", conflict_on_host_2)
+    result = await _record(vid, 30)
+    assert result is not None and (result.written_keys, result.failed_keys) == (1, 1)
+    assert [r.subject_key for r in await _rows(vid)] == ["host-1"]
+    async with session_scope() as session:
+        cursor = await session.get(EventPatternRecordCursor, vid)
+        assert cursor is not None and cursor.last_event_id == 0
+    monkeypatch.setattr(history, "_write_unit", original)
+    await _record(vid, 30)
+    assert [r.subject_key for r in await _rows(vid)] == ["host-1", "host-2"]
+    async with session_scope() as session:
+        cursor = await session.get(EventPatternRecordCursor, vid)
+        assert cursor is not None and cursor.last_event_id == max(ids) + 3
 
 
 @pytest.mark.asyncio
