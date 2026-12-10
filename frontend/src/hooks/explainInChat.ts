@@ -34,12 +34,49 @@ export type ExplainSubject = {
 export type ExplainRange = { from: string; to: string; spanned: boolean }
 
 /**
- * 改行・タブ・制御文字・行の区切りを含む空白の並びを空白 1 つにし、前後を落とす。
+ * 改行・タブ・制御文字・行の区切りの並びを空白 1 つにし、前後を落とす。
  * 名前に改行を入れて、下書きの行（「- 種別:」など）を増やせないようにする。
+ * 全角空白や空白の連続は残す（集計の原文と同じ綴りにして、匿名化で同じトークンにする）。
  */
 export function normalizeExplainText(text: string | null | undefined): string {
   // eslint-disable-next-line no-control-regex -- 制御文字をまとめるのが目的
-  return (text ?? '').replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, ' ').trim()
+  return (text ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim()
+}
+
+/** サーバー（チャットの要求の anonymize_entity_names）が受け付ける名前の長さと、断るトークンの形。 */
+const ANONYMIZE_NAME_MIN_CHARS = 2
+const ANONYMIZE_NAME_MAX_CHARS = 1024
+const LLM_TOKEN_RE = /__LM_[A-Z]+_\d+__/
+
+/**
+ * 匿名化に登録できる名前か（正規化した後の値で判定する）。2 文字未満は置換されず、トークンの形は
+ * 応答を元に戻す置換が連鎖するので、サーバーが 422 で断る。断られる名前は下書きに入れない。
+ */
+export function isAnonymizableEntityName(name: string): boolean {
+  return name.length >= ANONYMIZE_NAME_MIN_CHARS && name.length <= ANONYMIZE_NAME_MAX_CHARS && !LLM_TOKEN_RE.test(name)
+}
+
+/** 下書きに入れる対象の名前。名前が無いとき、匿名化に登録できないときは空。 */
+function draftEntityName(subject: ExplainSubject): string {
+  const name = normalizeExplainText(subject.entityName)
+  return name && isAnonymizableEntityName(name) ? name : ''
+}
+
+/**
+ * 匿名化の登録に名前を足す。上限なら、まだ使われていない名前（下書きにも、送る範囲の会話にも無い。古い順）を外す。
+ * どれもまだ使われていれば足さない（`added: false`。呼び出し側は対象の行を下書きに入れない）。
+ */
+export function registerAnonymizeEntityName(
+  names: readonly string[],
+  name: string,
+  isInUse: (name: string) => boolean,
+  max: number,
+): { names: string[]; added: boolean } {
+  if (names.includes(name)) return { names: [...names], added: true }
+  if (names.length < max) return { names: [...names, name], added: true }
+  const dropIndex = names.findIndex((n) => !isInUse(n))
+  if (dropIndex === -1) return { names: [...names], added: false }
+  return { names: [...names.slice(0, dropIndex), ...names.slice(dropIndex + 1), name], added: true }
 }
 
 function startAndEndMs(subject: ExplainSubject): { startMs: number; endMs: number } | null {
@@ -80,7 +117,7 @@ export function explainPeriodText(spanned: boolean): string {
 
 /** 質問の下書き。時刻は設定のタイムゾーンで書き、タイムゾーンの名前を添える。 */
 export function explainDraft(subject: ExplainSubject, timeZone: string): string {
-  const entity = normalizeExplainText(subject.entityName)
+  const entity = draftEntityName(subject)
   const times = startAndEndMs(subject)
   const spanned = times !== null && times.endMs > times.startMs
   return [
@@ -106,7 +143,7 @@ export function explainAriaLabel(subject: ExplainSubject, timeZone: string): str
 export function buildExplainHandoff(subject: ExplainSubject, timeZone: string): ChatHandoff | null {
   const range = explainRange(subject)
   if (!range) return null
-  const entityName = normalizeExplainText(subject.entityName)
+  const entityName = draftEntityName(subject)
   return {
     from: range.from,
     to: range.to,
@@ -116,7 +153,7 @@ export function buildExplainHandoff(subject: ExplainSubject, timeZone: string): 
     origin: 'explain',
     draft: explainDraft(subject, timeZone),
     explainSpanned: range.spanned,
-    // 下書きに入れた名前と同じ文字列を、匿名化に登録する
-    ...(entityName ? { entityName } : {}),
+    // 下書きに入れた名前と同じ文字列を、匿名化に登録する。登録の上限で足せないときは、対象の行の無い下書きを使う
+    ...(entityName ? { entityName, draftWithoutEntity: explainDraft({ ...subject, entityName: null }, timeZone) } : {}),
   }
 }

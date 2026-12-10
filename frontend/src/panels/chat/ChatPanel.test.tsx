@@ -689,6 +689,82 @@ describe(
         await waitFor(() => expect(chatPosts).toHaveLength(2))
         expect(chatPosts[1]).not.toHaveProperty('anonymize_entity_names')
       })
+
+      it('会話をクリアしても、下書きに残っている名前は匿名化の登録に残す', async () => {
+        stubFetch()
+        savedConversation()
+        const draft = '次の出来事について説明してください。\n- 対象: vm-secret-01'
+        renderChat(vi.fn(), AUTH_DISABLED_ME, handoff({ origin: 'explain', draft, entityName: 'vm-secret-01' }))
+        await waitFor(() => expect(screen.getByPlaceholderText('質問を入力…')).toHaveValue(`書きかけの質問\n\n${draft}`))
+        fireEvent.click(screen.getByRole('button', { name: '会話をクリア' }))
+        await answerConfirm('クリアする', '会話のクリア')
+        // 会話のクリアは下書きを消さない
+        expect(screen.getByPlaceholderText('質問を入力…')).toHaveValue(`書きかけの質問\n\n${draft}`)
+        await clickWhenEnabled('送信')
+        await waitFor(() => expect(chatPosts).toHaveLength(1))
+        expect(JSON.stringify(chatPosts[0].messages)).toContain('vm-secret-01')
+        expect(chatPosts[0].anonymize_entity_names).toEqual(['vm-secret-01'])
+      })
+
+      describe('匿名化の登録の上限（20 件）', () => {
+        const draftOf = (i: number) => `次の出来事について説明してください。\n- 対象: vm-n${i}`
+        const draftWithoutEntityOf = (i: number) => `次の出来事について説明してください。\n- 種別: t${i}`
+        const explainOf = (i: number) => ({
+          origin: 'explain' as const,
+          draft: draftOf(i),
+          draftWithoutEntity: draftWithoutEntityOf(i),
+          entityName: `vm-n${i}`,
+        })
+
+        async function openTwenty() {
+          const onApplied = vi.fn()
+          const tree = (h: ChatHandoffInput | null) => chatTree(vi.fn(), AUTH_DISABLED_ME, h, onApplied)
+          const view = render(tree(handoff(explainOf(0), 1)))
+          await waitFor(() => expect(onApplied).toHaveBeenCalledTimes(1))
+          for (let i = 1; i < 20; i++) {
+            view.rerender(tree(handoff(explainOf(i), i + 1)))
+            await waitFor(() => expect(onApplied).toHaveBeenCalledTimes(i + 1))
+          }
+          return { view, tree, onApplied }
+        }
+
+        it('どの名前もまだ下書きにあるときは、21 件目の対象の行を入れず、名前も足さず、注記で知らせる', async () => {
+          stubFetch()
+          const { view, tree, onApplied } = await openTwenty()
+          view.rerender(tree(handoff(explainOf(20), 21)))
+          await waitFor(() => expect(onApplied).toHaveBeenCalledTimes(21))
+          const draft = screen.getByPlaceholderText('質問を入力…') as HTMLTextAreaElement
+          expect(draft.value).toContain(draftWithoutEntityOf(20))
+          expect(draft.value).not.toContain('vm-n20')
+          expect(draft.value).toContain('vm-n0\n')
+          expect(screen.getByRole('note', EXPLAIN_NOTE)).toHaveTextContent('対象の名前は入れていません（匿名化の登録の上限）')
+          await clickWhenEnabled('送信')
+          await waitFor(() => expect(chatPosts).toHaveLength(1))
+          const names = chatPosts[0].anonymize_entity_names as string[]
+          expect(names).toHaveLength(20)
+          expect(names).toContain('vm-n0')
+          expect(names).not.toContain('vm-n20')
+        })
+
+        it('下書きにも会話にも無い名前から外して、21 件目の名前を入れる', async () => {
+          stubFetch()
+          const { view, tree, onApplied } = await openTwenty()
+          // 利用者が下書きから最初の出来事を消す
+          const box = screen.getByPlaceholderText('質問を入力…') as HTMLTextAreaElement
+          fireEvent.change(box, { target: { value: box.value.replace(draftOf(0), '') } })
+          view.rerender(tree(handoff(explainOf(20), 21)))
+          await waitFor(() => expect(onApplied).toHaveBeenCalledTimes(21))
+          expect(box.value).toContain(draftOf(20))
+          expect(screen.getByRole('note', EXPLAIN_NOTE)).not.toHaveTextContent('匿名化の登録の上限')
+          await clickWhenEnabled('送信')
+          await waitFor(() => expect(chatPosts).toHaveLength(1))
+          const names = chatPosts[0].anonymize_entity_names as string[]
+          expect(names).toHaveLength(20)
+          expect(names).not.toContain('vm-n0')
+          expect(names).toContain('vm-n1')
+          expect(names).toContain('vm-n20')
+        })
+      })
     })
   })
 

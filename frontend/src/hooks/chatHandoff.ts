@@ -20,6 +20,8 @@ export type ChatHandoff = {
   explainSpanned?: boolean
   /** 下書きに入れた対象の名前。匿名化が有効なとき、チャットの要求で対象として登録させる。 */
   entityName?: string
+  /** `entityName` があるときの、対象の行を省いた下書き。匿名化の登録の上限で名前を足せないときに使う。 */
+  draftWithoutEntity?: string
 }
 
 /** チャットのタブで一度だけ適用する条件。`nonce` が変わるたびに適用する（適用したら呼び出し側が消す）。 */

@@ -17,6 +17,7 @@ import {
   zonedRangePartsFromUtcIsoEndpoints,
 } from '../datetime/zonedRangeParts'
 import type { ChatHandoffInput } from './chatHandoff'
+import { registerAnonymizeEntityName } from './explainInChat'
 import type { SharedTimelineCondition, TimelineCopyResult } from './timelineConditionShare'
 import type { ChatExactRange } from '../preferences/chatPanelStorage'
 
@@ -31,6 +32,8 @@ export type ChatHandoffNote = {
   explainSpanned: boolean
   /** 出来事の vCenter を条件に入れたか（無ければ vCenter はすべて）。 */
   hasVcenter: boolean
+  /** 匿名化の登録の上限で、対象の名前を下書きに入れなかったか。 */
+  entityOmitted: boolean
 }
 import { useTimeZone } from '../datetime/useTimeZone'
 import { useRollingZonedRangeParts } from './useRollingZonedRangeParts'
@@ -190,6 +193,11 @@ export function useChatPanelController(
   }, [restoreRange, chatStorageScope])
 
   messagesRef.current = messages
+  // 引き継ぎと会話のクリアで、今の下書きと匿名化の登録を読む（効果を下書きの入力のたびに走らせない）
+  const draftRef = useRef(draft)
+  draftRef.current = draft
+  const anonymizeEntityNamesRef = useRef(anonymizeEntityNames)
+  anonymizeEntityNamesRef.current = anonymizeEntityNames
 
   // タイムラインからの引き継ぎ: 期間と vCenter だけを差し替える（下書き・会話・添付・ほかの条件は触らない）。
   // 保存済みの状態の読み込みより後に当てるため、読み込み完了を待つ。送信はしない。
@@ -199,7 +207,7 @@ export function useChatPanelController(
     appliedHandoffRef.current = handoff.nonce
     const {
       from, to, vcenterId: nextVcenterId, narrowedBy, fromSavedSnapshot, origin = 'timeline', draft: handoffDraft,
-      explainSpanned = false, entityName,
+      explainSpanned = false, entityName, draftWithoutEntity,
     } = handoff.focus
     const invalid = validateApiRange({ from, to })
     if (invalid) {
@@ -211,16 +219,33 @@ export function useChatPanelController(
     restoreRange(parts, null)
     setExactRange({ from, to, timeZone, parts })
     setVcenterId(nextVcenterId ?? '')
+    // 対象の名前を匿名化に登録する。上限で足せないときは、名前が原文のまま送られないよう対象の行の無い下書きにする。
+    let draftToAdd = handoffDraft
+    let entityOmitted = false
+    if (handoffDraft && entityName) {
+      const currentDraft = draftRef.current
+      const recent = trimChatMessagesToMax(messagesRef.current, CHAT_LLM_CONTEXT_MAX_MESSAGES)
+      const isInUse = (name: string) =>
+        currentDraft.includes(name) || recent.some((m) => m.content.includes(name))
+      const registered = registerAnonymizeEntityName(
+        anonymizeEntityNamesRef.current,
+        entityName,
+        isInUse,
+        CHAT_ANONYMIZE_ENTITY_NAMES_MAX,
+      )
+      if (registered.added) {
+        setAnonymizeEntityNames(registered.names)
+      } else {
+        entityOmitted = true
+        draftToAdd = draftWithoutEntity
+      }
+    }
     // 出来事の説明（Issue #557）: 質問の下書きを今の下書きの末尾に足す（同じ質問がすでにあれば足さない）。送信は利用者が行う。
-    if (handoffDraft) {
-      setDraft((current) => (current.includes(handoffDraft) ? current : appendChatSampleTextToDraft(current, handoffDraft)))
+    if (draftToAdd) {
+      const add = draftToAdd
+      setDraft((current) => (current.includes(add) ? current : appendChatSampleTextToDraft(current, add)))
       // 下書きを確かめて送れるよう、入力欄へ移る（タブの切り替えの描画の後）
       window.setTimeout(() => draftTextareaRef.current?.focus(), 0)
-    }
-    if (entityName) {
-      setAnonymizeEntityNames((names) =>
-        [...names.filter((name) => name !== entityName), entityName].slice(-CHAT_ANONYMIZE_ENTITY_NAMES_MAX),
-      )
     }
     setHandoffNote({
       origin,
@@ -229,6 +254,7 @@ export function useChatPanelController(
       hadConversation: messagesRef.current.length > 0,
       explainSpanned,
       hasVcenter: Boolean(nextVcenterId),
+      entityOmitted,
     })
     onHandoffApplied?.()
   }, [handoff, onError, onHandoffApplied, restoreRange, storageHydrated, timeZone])
@@ -535,7 +561,8 @@ export function useChatPanelController(
     setMessages([])
     setHandoffNote(null)
     setLastLlmContext(null)
-    setAnonymizeEntityNames([])
+    // 下書きに残っている名前は、送ったときに原文のまま届かないよう登録に残す
+    setAnonymizeEntityNames((names) => names.filter((name) => draftRef.current.includes(name)))
   }, [chatStorageScope])
 
   const closePreviewModal = useCallback(() => {

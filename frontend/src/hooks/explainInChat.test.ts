@@ -6,7 +6,9 @@ import {
   explainAriaLabel,
   explainDraft,
   explainRange,
+  isAnonymizableEntityName,
   normalizeExplainText,
+  registerAnonymizeEntityName,
 } from './explainInChat'
 import { TIMELINE_ENTRY_HALF_WIDTH_MS } from '../routing/timelineHash'
 
@@ -96,13 +98,14 @@ describe('explainDraft', () => {
     expect(draft).not.toContain('前後 30 分')
   })
 
-  it('種類・種別・対象の改行と制御文字は空白 1 つにまとめる（行を増やして質問の形を崩させない）', () => {
+  it('種類・種別・対象の改行と制御文字の並びは空白 1 つにする（行を増やして質問の形を崩させない）', () => {
     const draft = explainDraft(
       { kind: 'イベント', typeName: 'Type\n- 種別: 偽', entityName: 'vm\u0000a\r\n b\t c', at: '2026-12-09T10:00:00Z' },
       'UTC',
     )
     expect(draft).toContain('- 種別: Type - 種別: 偽\n')
-    expect(draft).toContain('- 対象: vm a b c\n')
+    // 改行・制御文字だけを空白にし、元からある空白は残す
+    expect(draft).toContain('- 対象: vm a b  c\n')
     expect(draft.split('\n')).toHaveLength(6)
   })
 })
@@ -110,7 +113,12 @@ describe('explainDraft', () => {
 describe('normalizeExplainText', () => {
   it('改行・タブ・制御文字・行の区切りの並びを空白 1 つにし、前後を落とす', () => {
     expect(normalizeExplainText('  a\r\n\tb\u0085c d\u0007  ')).toBe('a b c d')
+    expect(normalizeExplainText('a\u2028b')).toBe('a b')
     expect(normalizeExplainText(null)).toBe('')
+  })
+
+  it('全角空白と空白の連続はそのまま残す（集計の原文と同じ綴りにして、同じトークンにする）', () => {
+    expect(normalizeExplainText('本番\u3000DB  サーバ')).toBe('本番\u3000DB  サーバ')
   })
 })
 
@@ -131,6 +139,29 @@ describe('buildExplainHandoff の付帯の値', () => {
     expect(handoff?.entityName).toBe('vm app')
     expect(handoff?.draft).toContain('- 対象: vm app\n')
     expect(buildExplainHandoff({ kind: 'イベント', typeName: 'X', at: '2026-12-09T10:00:00Z' }, 'UTC')?.entityName).toBeUndefined()
+  })
+
+  it('対象の名前があるときは、対象の行を省いた下書きも渡す（匿名化の登録の上限のとき使う）', () => {
+    const handoff = buildExplainHandoff(
+      { kind: 'イベント', typeName: 'X', entityName: 'vm-app-01', at: '2026-12-09T10:00:00Z' },
+      'UTC',
+    )
+    expect(handoff?.draftWithoutEntity).toBeDefined()
+    expect(handoff?.draftWithoutEntity).not.toContain('- 対象:')
+    expect(handoff?.draftWithoutEntity).toContain('- 種別: X')
+    expect(buildExplainHandoff({ kind: 'イベント', typeName: 'X', at: '2026-12-09T10:00:00Z' }, 'UTC')?.draftWithoutEntity).toBeUndefined()
+  })
+
+  it('サーバーが断る名前（2 文字未満・トークンの形・1024 文字超）は、対象の行を入れず名前も渡さない', () => {
+    for (const name of ['a', ' b\n', '__LM_ENTITY_002__', 'vm-__LM_MOID_001__-x', 'x'.repeat(1025)]) {
+      const handoff = buildExplainHandoff({ kind: 'イベント', typeName: 'X', entityName: name, at: '2026-12-09T10:00:00Z' }, 'UTC')
+      expect(handoff?.draft).not.toContain('- 対象:')
+      expect(handoff?.entityName).toBeUndefined()
+      expect(handoff?.draftWithoutEntity).toBeUndefined()
+    }
+    expect(isAnonymizableEntityName('db')).toBe(true)
+    expect(isAnonymizableEntityName('x'.repeat(1024))).toBe(true)
+    expect(isAnonymizableEntityName('__LM_entity_1__')).toBe(true)
   })
 
   it('範囲の出来事かどうかを注記のために渡す', () => {
@@ -159,5 +190,23 @@ describe('explainAriaLabel', () => {
       /^T・vm-1（.*10:00:00.*）をチャットで説明させる$/,
     )
     expect(explainAriaLabel({ kind: 'イベント', typeName: 'T', at: '2026-12-09T10:00:00Z' }, 'UTC')).toMatch(/^T（.*）をチャットで説明させる$/)
+  })
+})
+
+describe('registerAnonymizeEntityName', () => {
+  const unused = () => false
+  it('登録済みの名前はそのまま、上限の内なら末尾に足す', () => {
+    expect(registerAnonymizeEntityName(['a1', 'b1'], 'a1', unused, 3)).toEqual({ names: ['a1', 'b1'], added: true })
+    expect(registerAnonymizeEntityName(['a1'], 'b1', unused, 3)).toEqual({ names: ['a1', 'b1'], added: true })
+  })
+
+  it('上限なら、まだ使われていない名前（古い順）を外して足す', () => {
+    const inUse = (n: string) => n === 'a1'
+    expect(registerAnonymizeEntityName(['a1', 'b1', 'c1'], 'd1', inUse, 3)).toEqual({ names: ['a1', 'c1', 'd1'], added: true })
+  })
+
+  it('上限で、どの名前もまだ使われているなら足さない（登録も変えない）', () => {
+    const inUse = () => true
+    expect(registerAnonymizeEntityName(['a1', 'b1'], 'c1', inUse, 2)).toEqual({ names: ['a1', 'b1'], added: false })
   })
 })

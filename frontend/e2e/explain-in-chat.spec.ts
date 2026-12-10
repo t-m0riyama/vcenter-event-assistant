@@ -51,8 +51,7 @@ test('イベントの行から 1 回の操作で、種別・対象・時刻の�
     previewBody = route.request().postDataJSON() as Record<string, unknown>
     await route.fulfill({ status: 500, json: { detail: 'stop' } })
   })
-  // 待っても送信・プレビューの通信は出ていない
-  await page.waitForTimeout(500)
+  // ここまでに送信・プレビューの通信は出ていない（下の、利用者が押した後の記録が最初の 1 件であることでも確かめる）
   expect(llmRequests).toEqual([])
 
   // 利用者が押したときに初めて出る（期間は前後 30 分）
@@ -61,5 +60,7 @@ test('イベントの行から 1 回の操作で、種別・対象・時刻の�
   expect(previewBody).toMatchObject({ from: '2026-12-09T00:30:00.000Z', to: '2026-12-09T01:30:00.000Z', vcenter_id: VC })
   // 対象の名前は、集計に出なくても匿名化するよう別の項目で渡す
   expect(previewBody).toMatchObject({ anonymize_entity_names: ['esx-557.example.local'] })
+  // 記録の最初で唯一の要求が、利用者の押したプレビュー。送信（/api/chat）は 1 件も出ていない
   expect(llmRequests).toEqual(['/api/chat/preview'])
+  expect(llmRequests.filter((p) => p === '/api/chat')).toHaveLength(0)
 })
