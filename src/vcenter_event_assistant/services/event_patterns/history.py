@@ -27,7 +27,7 @@ from vcenter_event_assistant.db.models import (
     VCenter,
 )
 from vcenter_event_assistant.db.session import session_scope
-from vcenter_event_assistant.services.event_patterns.definitions import EventPattern
+from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS, EventPattern
 from vcenter_event_assistant.services.event_patterns.detection import PatternDetection
 from vcenter_event_assistant.services.event_patterns.group_relations import (
     GroupRelations,
@@ -47,6 +47,10 @@ MEMBER_MOIDS_LIMIT = 500
 _LOOKUP_CHUNK = 500
 _ENTITY_TYPE_LENGTH = 64
 _NAME_LENGTH = 512
+# 窓を広げるかを決めるときに見る種別。パターンの手順に無い種別のイベントでは広げない。
+_STEP_EVENT_TYPES = tuple(sorted({
+    event_type for pattern in BUILTIN_PATTERNS for step in pattern.steps for event_type in step.event_types
+}))
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +112,10 @@ class RecordResult:
     written_keys: int
     failed_keys: int
     omitted: tuple[str, ...]
+    # 遅れて届いたイベントのために、いつもの窓とは別に読んだ範囲の始まり（読まなかった回は None）と、
+    # その範囲で行数の上限を超えたパターン。
+    late_from: datetime | None = None
+    late_omitted: tuple[str, ...] = ()
 
 
 def _width(pattern: EventPattern) -> timedelta:
@@ -292,24 +300,24 @@ async def _write_unit(
     await session.flush()
 
 
-async def _window_from(
+async def _late_from(
     session: AsyncSession, cursor: EventPatternRecordCursor | None, vcenter_id: UUID, max_id: int,
-    *, settings: Settings, now: datetime,
-) -> datetime:
-    """窓の始まり。前の回より後に入ったイベントが窓より古ければ、そこまで（保持期間を下限に）下げる。"""
-    window_from = now - timedelta(minutes=settings.detection_record_window_minutes)
+    window_from: datetime, *, settings: Settings, now: datetime,
+) -> datetime | None:
+    """前の回より後に入った、パターンの手順の種別のイベントが窓より古ければ、その時刻（保持期間を下限に）。"""
     if cursor is None:
-        return window_from
+        return None
     oldest = await session.scalar(
         select(func.min(EventRecord.occurred_at)).where(
             EventRecord.vcenter_id == vcenter_id,
             EventRecord.id > cursor.last_event_id,
             EventRecord.id <= max_id,
+            EventRecord.event_type.in_(_STEP_EVENT_TYPES),
         )
     )
     if oldest is None or as_utc(oldest) >= window_from:
-        return window_from
-    return max(as_utc(oldest), now - timedelta(days=settings.event_retention_days))
+        return None
+    return min(max(as_utc(oldest), now - timedelta(days=settings.event_retention_days)), window_from)
 
 
 async def record_detections_for_vcenter(
@@ -327,7 +335,8 @@ async def record_detections_for_vcenter(
     # 読む前の最大の ID をカーソルにする。読んでいる間に入ったイベントは次の回に拾う。
     max_id = await session.scalar(select(func.max(EventRecord.id)).where(EventRecord.vcenter_id == vcenter_id)) or 0
     cursor = await session.get(EventPatternRecordCursor, vcenter_id)
-    window_from = await _window_from(session, cursor, vcenter_id, max_id, settings=settings, now=now)
+    window_from = now - timedelta(minutes=settings.detection_record_window_minutes)
+    late_from = await _late_from(session, cursor, vcenter_id, max_id, window_from, settings=settings, now=now)
 
     detections, omitted = await query_event_patterns(session, window_from, now, vcenter_id=vcenter_id, entity_moid=None)
     if omitted:
@@ -335,6 +344,19 @@ async def record_detections_for_vcenter(
             "検知の記録: vCenter %s で行数の上限を超えたため、この回は記録しませんでした: %s",
             vcenter_id, ", ".join(omitted),
         )
+    late_omitted: list[str] = []
+    if late_from is not None and late_from < window_from:
+        # 遅れて届いた範囲は別に読む。上限を超えても、いつもの窓の検知は失わない。
+        late, late_omitted = await query_event_patterns(
+            session, late_from, window_from, vcenter_id=vcenter_id, entity_moid=None,
+        )
+        detections.extend(late)
+        if late_omitted:
+            logger.warning(
+                "検知の記録: vCenter %s で遅れて届いたイベントの範囲 %s〜%s が行数の上限を超えたため、"
+                "記録しませんでした（次の回からは読みません）: %s",
+                vcenter_id, late_from.isoformat(), window_from.isoformat(), ", ".join(late_omitted),
+            )
     relations = await read_group_relations_safely(session, detections, context="検知の記録", now=now)
     rows = group_detections(detections, relations.clusters, relations.local_devices)
     units = [_entity_unit(d) for d in detections]
@@ -376,7 +398,7 @@ async def record_detections_for_vcenter(
     if failed == 0:
         cursor.last_event_id = max(cursor.last_event_id, max_id)
     await session.flush()
-    return RecordResult(window_from, written, failed, tuple(omitted))
+    return RecordResult(window_from, written, failed, tuple(omitted), late_from, tuple(late_omitted))
 
 
 async def record_all_vcenters(settings: Settings, *, now: datetime | None = None) -> None:

@@ -345,11 +345,36 @@ async def test_late_events_widen_the_window_down_to_the_event_retention():
     await _flap(vid, "host-1", 2000, 2001, 2002)
     await _flap(vid, "host-2", 1500, 1501, 1502)
     result = await _record(vid, 3010, event_retention_days=1)
-    assert result is not None and result.window_from == _at(3010 - 24 * 60)
+    assert result is not None and result.window_from == _at(3010 - 120)
+    assert result.late_from == _at(3010 - 24 * 60)
     assert [r.subject_key for r in await _rows(vid)] == ["host-1"]
     # 次の回は窓を広げない。
     result = await _record(vid, 3015, event_retention_days=1)
-    assert result is not None and result.window_from == _at(3015 - 120)
+    assert result is not None and result.window_from == _at(3015 - 120) and result.late_from is None
+
+
+@pytest.mark.asyncio
+async def test_late_events_of_unrelated_types_do_not_widen_the_window():
+    vid = await _vc()
+    await _record(vid, 3000)
+    await _seed(vid, [(100, "vim.event.UserLoginSessionEvent", "host-1")])
+    result = await _record(vid, 3005)
+    assert result is not None and result.late_from is None
+
+
+@pytest.mark.asyncio
+async def test_late_range_over_the_row_limit_keeps_the_normal_window(monkeypatch, caplog):
+    """遅れて届いた範囲が行数の上限を超えても、いつもの窓の検知は記録し、省いた範囲を警告に残す。"""
+    vid = await _vc()
+    await _record(vid, 3000)
+    await _flap(vid, "host-1", 2000, 2001, 2002, 2003)
+    await _flap(vid, "host-2", 2950, 2951, 2952)
+    monkeypatch.setattr(query, "PATTERN_ROW_LIMIT", 3)
+    with caplog.at_level(logging.WARNING, logger=history.__name__):
+        result = await _record(vid, 3010)
+    assert result is not None and result.omitted == () and FLAPPING in result.late_omitted
+    assert [r.subject_key for r in await _rows(vid)] == ["host-2"]
+    assert _at(2000).isoformat() in caplog.text and _at(2890).isoformat() in caplog.text
 
 
 @pytest.mark.asyncio
