@@ -2582,6 +2582,12 @@
   font-weight: var(--font-weight-semibold);
 }
 
+/* 見出しに添える注記（今の値であること）。見出しより控えめにする。 */
+.timeline-path-changes__note {
+  font-weight: var(--font-weight-regular);
+  color: var(--color-text-secondary);
+}
+
 .timeline-path-changes li {
   font-size: var(--font-size-footnote);
 }

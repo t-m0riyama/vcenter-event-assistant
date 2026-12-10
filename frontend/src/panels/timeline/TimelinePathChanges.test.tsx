@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
@@ -49,8 +49,8 @@ const response = {
     lun('naa.600a', { path_states: { active: 1, dead: 1 } }),
     lun('t10.local1', { host_scoped: true, policy: 'VMW_PSP_FIXED', path_count: 1, path_states: { active: 1 } }),
   ],
-  luns_total: 2, paths_total: 3, hidden_path_names: 0,
-  changes: [change(2), lunChange(1)], changes_total: 2, hidden_change_names: 0,
+  luns_total: 2, paths_total: 3, hidden_path_names: 0, hidden_luns: 0,
+  changes: [change(2), lunChange(1)], changes_total: 2, hidden_change_names: 0, hidden_change_devices: 0, summary_over: 20,
 }
 
 function show(body: Record<string, unknown>, entityType: string | null = 'HostSystem') {
@@ -101,8 +101,16 @@ describe('pathChangeText', () => {
     [lunChange(1, { kind: 'summary', device_id: null, old_value: null, new_value: { removed: 30 } }),
       'LUN の記録が一度に 30 個無くなった（20 個を超えたので 1 行にまとめています）'],
     [lunChange(1, { new_value: { operational: ['ok'], policy: 'VMW_PSP_RR', path_count: 2 } }), 'LUN naa.600a の記録が変わった'],
+    // デバイス ID を返さなかった LUN の変化。
+    [lunChange(1, { device_id: null }), 'ID を出さない LUN: 動作状態 ok → lostCommunication、パス数 2 → 1'],
   ])('変化の文（%o）', (item, text) => {
-    expect(pathChangeText(item as Parameters<typeof pathChangeText>[0])).toBe(text)
+    expect(pathChangeText(item as Parameters<typeof pathChangeText>[0], 20)).toBe(text)
+  })
+
+  it('要約のしきい値は渡された値で書く', () => {
+    const summary = change(1, { kind: 'summary', path_name: null, adapter: null, device_id: null, old_value: null, new_value: { removed: 40 } })
+    expect(pathChangeText(summary as Parameters<typeof pathChangeText>[0], 30))
+      .toBe('パスの記録が一度に 40 本無くなった（30 本を超えたので 1 行にまとめています）')
   })
 })
 
@@ -118,15 +126,20 @@ describe('TimelinePathChanges', () => {
     expect(fetch).not.toHaveBeenCalled()
     open()
     const box = within(details())
-    await box.findByText('LUN（2 個・パス 3 本）')
+    await box.findByText('今の LUN（2 件・パス 3 本）')
     const url = new URL(fetch.mock.calls[0][0], 'http://localhost')
     expect(url.pathname).toBe('/api/inventory/storage/paths')
     expect(Object.fromEntries(url.searchParams)).toEqual({ vcenter_id: vcenterId, host_moid: 'host-1', from, to })
     expect(screen.getByText('パスと LUN の変化（2 件）', { selector: 'summary' })).toBeInTheDocument()
-    expect(shownItems(box.getByRole('list', { name: 'LUN（2 個・パス 3 本）' }))).toEqual([
+    const lunList = box.getByRole('list', { name: '今の LUN（2 件・パス 3 本）' })
+    expect(shownItems(lunList)).toEqual([
       'naa.600a: パス active 1・dead 1、動作状態 ok、ポリシー VMW_PSP_RR',
       't10.local1（このホストで区別するデバイス）: パス active 1、動作状態 ok、ポリシー VMW_PSP_FIXED',
     ])
+    // 今の値であること（期間の値ではない）を添え、デバイス ID は影響範囲の LUN のグループと同じ等幅で出す。
+    expect(box.getByText('（表示中の期間ではなく、最新の記録の値）')).toBeInTheDocument()
+    expect(Array.from(lunList.querySelectorAll('.timeline-impact__device')).map((el) => el.textContent))
+      .toEqual(['naa.600a', 't10.local1'])
     expect(shownItems(box.getByRole('list', { name: '期間中の変化（2 件）' }))).toEqual([
       `${time(at)}\u3000vmhba2:C0:T1:L1（LUN naa.600a）: 状態 active → dead`,
       `${time(at)}\u3000LUN naa.600a: 動作状態 ok → lostCommunication、パス数 2 → 1`,
@@ -148,29 +161,69 @@ describe('TimelinePathChanges', () => {
     expect(await box.findByText('今のパスのうち 2 本は、名前が vmhbaN:CN:TN:LN の形でないため、名前を出していません。'))
       .toBeInTheDocument()
     expect(box.getByText(
-      '表示中の変化のうち 1 件は、パスの名前が vmhbaN:CN:TN:LN の形でないため、名前の代わりにアダプターで出しています。',
+      '表示中の変化のうち 1 件は、パスの名前が vmhbaN:CN:TN:LN の形でないため、名前を出していません（アダプターが vmhbaN の形ならアダプターで、そうでなければ「名前を出さないパス」と出しています）。',
     )).toBeInTheDocument()
+  })
+
+  it('デバイス ID が想定の形でない LUN と変化は、ID を出さずに数を出す', async () => {
+    show({ ...response, hidden_luns: 3, hidden_change_devices: 2 })
+    open()
+    const box = within(details())
+    expect(await box.findByText('デバイス ID が想定の形でない LUN が 3 件あり、一覧に出していません。')).toBeInTheDocument()
+    expect(box.getByText('表示中の変化のうち 2 件は、デバイス ID が想定の形でないため、ID を出していません。')).toBeInTheDocument()
+  })
+
+  it('期間を変えたら、前の期間の LUN と変化を消して読み直し、前の期間の応答が後から届いても出さない', async () => {
+    const later = { from: '2026-03-23T00:00:00Z', to: '2026-03-23T01:00:00Z' }
+    let resolveFirst: (value: Response) => void = () => {}
+    let resolveSecond: (value: Response) => void = () => {}
+    const fetch = vi.fn<(url: string) => Promise<Response>>()
+      .mockResolvedValueOnce(jsonResponse(response))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveSecond = resolve }))
+    vi.stubGlobal('fetch', fetch)
+    const props = { vcenterId, entityMoid: 'host-1', entityType: 'HostSystem', timeZone }
+    const { rerender } = render(<TimelinePathChanges {...props} from={from} to={to} />)
+    open()
+    const box = within(details())
+    await box.findByText('今の LUN（2 件・パス 3 本）')
+    // 期間 1 → 期間 2 → 期間 3。期間 2 の応答は、期間 3 の応答より後に届く。
+    rerender(<TimelinePathChanges {...props} from={later.from} to={later.to} />)
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+    expect(box.queryByText('今の LUN（2 件・パス 3 本）')).toBeNull()
+    expect(box.queryByText('期間中の変化（2 件）')).toBeNull()
+    expect(details().querySelector('[aria-busy="true"]')).not.toBeNull()
+    const third = { from: '2026-03-24T00:00:00Z', to: '2026-03-24T01:00:00Z' }
+    rerender(<TimelinePathChanges {...props} from={third.from} to={third.to} />)
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
+    expect(new URL(fetch.mock.calls[2][0], 'http://localhost').searchParams.get('from')).toBe(third.from)
+    await act(async () => { resolveSecond(jsonResponse({ ...response, luns: [lun('naa.3')], luns_total: 1, paths_total: 1 })) })
+    await box.findByText('今の LUN（1 件・パス 1 本）')
+    await act(async () => { resolveFirst(jsonResponse({ ...response, luns: [lun('naa.2a'), lun('naa.2b'), lun('naa.2c')], luns_total: 3 })) })
+    await Promise.resolve()
+    expect(box.queryByText('今の LUN（3 件・パス 3 本）')).toBeNull()
+    expect(box.getByText('今の LUN（1 件・パス 1 本）')).toBeInTheDocument()
   })
 
   it('多い LUN と変化は 10 件を出して残りを畳み、中の折りたたみの開閉では読み直さない', async () => {
     const luns = Array.from({ length: 200 }, (_, index) => lun(`naa.${String(index).padStart(3, '0')}`))
-    const changes = Array.from({ length: 200 }, (_, index) => change(1000 - index))
+    const changes = Array.from({ length: 195 }, (_, index) => change(1000 - index))
     const fetch = show({ ...response, luns, luns_total: 230, changes, changes_total: 260 })
     open()
     const box = within(details())
-    const lunList = await box.findByRole('list', { name: 'LUN（230 個・パス 3 本）' })
+    const lunList = await box.findByRole('list', { name: '今の LUN（230 件・パス 3 本）' })
     expect(shownItems(lunList)).toHaveLength(10)
-    const moreLuns = box.getByText('ほか 190 個を表示', { selector: 'summary' })
+    const moreLuns = box.getByText('ほか 190 件を表示', { selector: 'summary' })
     expect(moreLuns.closest('details')!.querySelectorAll('li')).toHaveLength(190)
-    expect(box.getByText('ほか 30 個は一覧に出していません（一覧は 200 個まで）。')).toBeInTheDocument()
+    expect(box.getByText('ほか 30 件は一覧に出していません（一覧は 200 件まで）。')).toBeInTheDocument()
     expect(shownItems(box.getByRole('list', { name: '期間中の変化（260 件）' }))).toHaveLength(10)
-    expect(box.getByText('ほか 190 件を表示', { selector: 'summary' })).toBeInTheDocument()
-    expect(box.getByText('ほか 60 件は一覧に出していません（一覧は 200 件まで）。')).toBeInTheDocument()
+    expect(box.getByText('ほか 185 件を表示', { selector: 'summary' })).toBeInTheDocument()
+    expect(box.getByText('ほか 65 件は一覧に出していません（一覧は 195 件まで）。')).toBeInTheDocument()
     fireEvent.click(moreLuns)
     fireEvent(moreLuns.closest('details')!, new Event('toggle'))
     await Promise.resolve()
     expect(fetch).toHaveBeenCalledTimes(1)
-    expect(box.getByText('LUN（230 個・パス 3 本）')).toBeInTheDocument()
+    expect(box.getByText('今の LUN（230 件・パス 3 本）')).toBeInTheDocument()
   })
 
   // 記録の状態 × 一覧（full）の状態 × LUN と変化の件数。確かめていないものを「無い」と言い切らない。
@@ -178,6 +231,7 @@ describe('TimelinePathChanges', () => {
   const none = { luns: [], luns_total: 0, paths_total: 0, changes: [], changes_total: 0, paths_verified_at: null }
   const LUN_NONE = '最後に読んだ一覧（full）に、このホストの LUN はありませんでした。'
   const EMPTY = 'この期間に記録された変化はありません。'
+  const NOT_READ = 'このホストの LUN とパスの一覧（full）を読んだ記録は、今はありません。'
   it.each([
     ['無効・何も無い', { status: 'disabled', ...none, full_status: 'not_read', full_read_at: null },
       ['LUN とパスの記録は無効です。'], [LUN_NONE, EMPTY, /まだ読んでいません/]],
@@ -191,9 +245,14 @@ describe('TimelinePathChanges', () => {
       [`LUN とパスの一覧（full）は ${time(from)} から読み直していません（full の間隔は 60 分）。`, LUN_NONE, EMPTY], []],
     ['full の時刻が無い（確かめられなかったホスト）', { full_status: 'skipped', full_read_at: null, changes: [], changes_total: 0 },
       ['このホストの LUN とパスの一覧（full）を読んだ時刻の記録がありません（記録の回で、接続中でメンテナンスモードでないと確かめられなかったホストは、時刻を消します）。出している値は、その前に読んだときのものです。',
-        'LUN（2 個・パス 3 本）', EMPTY], [LUN_NONE]],
+        '今の LUN（2 件・パス 3 本）', EMPTY], [LUN_NONE]],
+    ['full の時刻が無く、LUN も無い', { ...none, full_status: 'skipped', full_read_at: null },
+      [/^このホストの LUN とパスの一覧（full）を読んだ時刻の記録がありません/, EMPTY], [LUN_NONE]],
     ['full の時刻も行も無い', { ...none, full_status: 'not_read', full_read_at: null },
-      ['このホストの LUN とパスの一覧（full）は、まだ読んでいません。', EMPTY], [LUN_NONE]],
+      [NOT_READ, EMPTY], [LUN_NONE, /まだ読んでいません/]],
+    // インベントリから消えたホストや vCenter の入れ替わりの後。過去の変化は残っている。
+    ['full の時刻も行も無いが、期間中の変化はある', { ...none, full_status: 'not_read', full_read_at: null, changes: [change(2)], changes_total: 1 },
+      [NOT_READ, '期間中の変化（1 件）'], [LUN_NONE, EMPTY, /まだ読んでいません/]],
     ['記録を始める前の期間を含む', { ...none, recorded_since: at },
       [LUN_NONE, `この期間に記録された変化はありません（記録は ${time(at)} から）。`], [EMPTY]],
   ] as const)('%s', async (_name, overrides, present, absent) => {

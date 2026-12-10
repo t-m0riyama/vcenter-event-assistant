@@ -65,11 +65,13 @@ from vcenter_event_assistant.db.models import (
     VCenter,
 )
 from vcenter_event_assistant.collectors.storage_path_values import (
+    REMOVAL_SUMMARY_OVER,
     STORAGE_LUN_KEY,
     STORAGE_PATH_KEY,
     STORAGE_PATH_RULES,
     path_name_shape,
 )
+from vcenter_event_assistant.device_ids import DEVICE_ID_PATTERN, STORAGE_ID_PREFIXES
 from vcenter_event_assistant.services.entity_state import ENTITY_STATE_RULES
 from vcenter_event_assistant.services.storage_mapping import (
     STORAGE_NFS_RULES,
@@ -112,7 +114,8 @@ KEY_LABELS = {
 }
 _KEYS = tuple(ENTITY_STATE_RULES)
 # key で指定したときだけ返す、ほかのジョブのキー（自分の収集の状態を持つ。Issue #562）。
-_STORAGE_KEYS = (*STORAGE_MOUNT_RULES, *STORAGE_NFS_RULES)
+# パスと LUN のキーは対象の名前を引くためだけに入れる（状態の API は _KNOWN_KEYS で受け付けない）。
+_STORAGE_KEYS = (*STORAGE_MOUNT_RULES, *STORAGE_NFS_RULES, *STORAGE_PATH_RULES)
 _ORDER = {key: index for index, key in enumerate((*_KEYS, *_STORAGE_KEYS))}
 # key を渡さないときに返すキー（要素の無いキー）。センサーの要素はホストごとに数百あるため、
 # key で指定したときだけ返す（Issue #561 のレビュー）。
@@ -891,12 +894,28 @@ async def get_storage_mounts(
 _ADAPTER = re.compile(r"vmhba\d+")
 
 
+_DEVICE_PREFIXES = tuple(f"{prefix}." for prefix in STORAGE_ID_PREFIXES)
+
+
 def _device(element: object) -> tuple[str | None, bool]:
-    """LUN の要素をデバイス ID と、ホストで修飾した要素か、に分ける（PR G の影響範囲と同じ分け方）。"""
+    """LUN の要素をデバイス ID と、ホストで修飾した要素か、に分ける（PR G の影響範囲と同じ分け方）。
+
+    デバイス ID の形（接頭辞が naa・eui・t10・mpx・vml で ``DEVICE_ID_PATTERN`` に合う）でなければ返さない
+    （収集の側でも形を確かめているが、守りを重ねる。IQN などの値を viewer に返さない）。
+    """
     if not isinstance(element, str) or not element:
         return None, False
-    _host, separator, device = element.partition("/")
-    return (device, True) if separator else (element, False)
+    host, separator, device = element.partition("/")
+    if separator and not host:
+        return None, False
+    candidate = device if separator else element
+    if (
+        DEVICE_ID_PATTERN.fullmatch(candidate) is None
+        or not candidate.lower().startswith(_DEVICE_PREFIXES)
+        or len(candidate) <= len("naa.")
+    ):
+        return None, False
+    return candidate, bool(separator)
 
 
 def _adapter(value: object) -> str | None:
@@ -997,12 +1016,16 @@ async def get_storage_paths(
         counts = path_states.setdefault(lun if isinstance(lun, str) else "", {})
         counts[path_state] = counts.get(path_state, 0) + 1
     luns = []
+    hidden_luns = 0
     for element, value, verified in lun_rows:
         device_id, host_scoped = _device(element)
+        if device_id is None:
+            hidden_luns += 1
+            continue
         operational = value.get("operational") if isinstance(value, dict) else None
         luns.append(
             StoragePathLun(
-                device_id=device_id or element,
+                device_id=device_id,
                 host_scoped=host_scoped,
                 operational=[item for item in operational if isinstance(item, str)]
                 if isinstance(operational, list)
@@ -1031,7 +1054,7 @@ async def get_storage_paths(
         )
     ).all()
     changes = []
-    hidden_changes = 0
+    hidden_changes = hidden_change_devices = 0
     for row in change_rows:
         old = _parsed(row.old_value, row.truncated)
         new = _parsed(row.new_value, row.truncated)
@@ -1039,11 +1062,14 @@ async def get_storage_paths(
         if row.key == STORAGE_PATH_KEY:
             name = _path_name(row.element)
             hidden_changes += row.kind != "summary" and name is None
-            device_id, host_scoped = _device(current.get("lun") if isinstance(current, dict) else None)
+            raw_device = current.get("lun") if isinstance(current, dict) else None
             adapter = _adapter(current)
         else:
             name, adapter = None, None
-            device_id, host_scoped = _device(row.element) if row.kind != "summary" else (None, False)
+            raw_device = row.element if row.kind != "summary" else None
+        device_id, host_scoped = _device(raw_device)
+        # 値はあるのにデバイス ID の形でないもの（返さずに数える）。
+        hidden_change_devices += isinstance(raw_device, str) and bool(raw_device) and device_id is None
         changes.append(
             StoragePathChangeItem(
                 id=row.id,
@@ -1071,9 +1097,12 @@ async def get_storage_paths(
         luns_total=len(luns),
         paths_total=paths_total,
         hidden_path_names=hidden_paths,
+        hidden_luns=hidden_luns,
         changes=changes,
         changes_total=changes_total,
         hidden_change_names=hidden_changes,
+        hidden_change_devices=hidden_change_devices,
+        summary_over=REMOVAL_SUMMARY_OVER,
         **recording.fields(),
     )
 

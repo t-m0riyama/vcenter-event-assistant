@@ -301,6 +301,7 @@ export const storagePathsResponseSchema = entityStateRecordingSchema.extend({
   luns_total: countSchema,
   paths_total: countSchema,
   hidden_path_names: countSchema,
+  hidden_luns: countSchema,
   changes: z.array(z.object({
     id: z.number().int(),
     key: z.enum(['path', 'lun']),
@@ -317,6 +318,9 @@ export const storagePathsResponseSchema = entityStateRecordingSchema.extend({
   })),
   changes_total: countSchema,
   hidden_change_names: countSchema,
+  hidden_change_devices: countSchema,
+  /** 一度に消えた要素がこの数を超えると、要約の 1 行にまとめる。 */
+  summary_over: countSchema,
 })
 
 export type StorageMountsResponse = z.infer<typeof storageMountsResponseSchema>

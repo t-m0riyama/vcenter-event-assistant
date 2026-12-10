@@ -28,17 +28,23 @@ function then(label: string, rest: string): string {
 
 const LUN_FIELDS = [['operational', '動作状態'], ['policy', 'ポリシー'], ['path_count', 'パス数']] as const
 
-/** パスか LUN の変化 1 件の文（事実だけ。値が切り詰められていたら中身を出さない）。 */
-export function pathChangeText(change: StoragePathChange): string {
+/**
+ * パスか LUN の変化 1 件の文（事実だけ。値が切り詰められていたら中身を出さない）。
+ * ``summaryOver`` は要約の 1 行にまとめるしきい値（応答の ``summary_over``）。
+ */
+export function pathChangeText(change: StoragePathChange, summaryOver: number): string {
   const isPath = change.key === 'path'
   if (change.kind === 'summary') {
     const removed = record(change.new_value)?.removed
     const count = typeof removed === 'number' ? removed : null
     return isPath
-      ? `パスの記録が一度に ${count ?? '複数'} 本無くなった（20 本を超えたので 1 行にまとめています）`
-      : `LUN の記録が一度に ${count ?? '複数'} 個無くなった（20 個を超えたので 1 行にまとめています）`
+      ? `パスの記録が一度に ${count ?? '複数'} 本無くなった（${summaryOver} 本を超えたので 1 行にまとめています）`
+      : `LUN の記録が一度に ${count ?? '複数'} 個無くなった（${summaryOver} 個を超えたので 1 行にまとめています）`
   }
-  const label = isPath ? pathLabel(change) : `LUN ${lunLabel(change.device_id ?? '（不明）', change.host_scoped)}`
+  // デバイス ID の形でない値は API が返さない（device_id が null）。
+  const label = isPath
+    ? pathLabel(change)
+    : change.device_id ? `LUN ${lunLabel(change.device_id, change.host_scoped)}` : 'ID を出さない LUN'
   if (change.kind === 'removed') return then(label, 'の記録が無くなった')
   if (change.truncated) return then(label, 'の記録が変わった（値が長いため、中身は出していません）')
   const before = record(change.old_value)

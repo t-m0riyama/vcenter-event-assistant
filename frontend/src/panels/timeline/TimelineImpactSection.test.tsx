@@ -96,13 +96,13 @@ describe('TimelineImpactSection', () => {
       status: 'ok', first_success_at: from, last_started_at: to, last_success_at: to, last_failure_at: null,
       last_error: null, last_warning: null, last_warning_at: null, target: host, recorded_since: from,
       full_interval_seconds: 3600, full_read_at: to, full_status: 'ok', paths_verified_at: to,
-      luns: [], luns_total: 0, paths_total: 0, hidden_path_names: 0,
+      luns: [], luns_total: 0, paths_total: 0, hidden_path_names: 0, hidden_luns: 0,
       changes: [{
         id: 1, key: 'path', kind: 'change', path_name: 'vmhba1:C0:T0:L1', adapter: 'vmhba1', device_id: 'naa.1',
         host_scoped: false, old_value: { state: 'active' }, new_value: { state: 'dead' }, truncated: false,
         changed_after: from, observed_at: at,
       }],
-      changes_total: 1, hidden_change_names: 0,
+      changes_total: 1, hidden_change_names: 0, hidden_change_devices: 0, summary_over: 20,
     }
     const pending: Array<(response: Response) => void> = []
     const pathUrls: string[] = []

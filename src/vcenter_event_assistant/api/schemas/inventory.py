@@ -471,7 +471,7 @@ class StorageMountsResponse(EntityStateRecording):
 
 
 class StoragePathLun(BaseModel):
-    """ホストの LUN の今の値（LUN の状態の 1 行）と、そのパスの状態ごとの本数（Issue #562 の PR F2）。"""
+    """ホストの LUN の今の値（``storage.lun`` の 1 行）と、そのパスの状態ごとの本数（Issue #562 の PR F2）。"""
 
     device_id: str
     # ホストで修飾した要素（naa.・eui. でないか、ホストがローカルと報告したデバイス）。
@@ -488,7 +488,7 @@ class StoragePathChangeItem(BaseModel):
     """パスか LUN の変化 1 件。値は状態の項目だけに絞る（パスの名前・接続先は入れない）。"""
 
     id: int
-    # パスの変化か、LUN の変化か。
+    # ``storage.path`` の変化は path、``storage.lun`` の変化は lun。
     key: Literal["path", "lun"]
     kind: Literal["change", "reboot", "removed", "summary"]
     # vmhbaN:CN:TN:LN の形（path_name_shape が runtime）の名前だけ。ほかの形（IQN・WWN を含みうる）は None。
@@ -532,10 +532,16 @@ class StoragePathsResponse(EntityStateRecording):
     changes_total: int
     # changes のうち、名前を返さなかったパスの変化の数。
     hidden_change_names: int
+    # 今の LUN の行のうち、デバイス ID の形でないため返さなかった数（luns_total には入れない）。
+    hidden_luns: int
+    # changes のうち、デバイス ID の形でないため device_id を返さなかった変化の数。
+    hidden_change_devices: int
+    # 一度に消えた要素がこの数を超えると、要約の 1 行（kind が summary）にまとめる。
+    summary_over: int
 
 
 # 証明書とライセンスの期限（Issue #565 の 2 つ目。計画書 3.9）。
-ExpirationKind =Literal["host_certificate", "license", "vcenter_certificate"]
+ExpirationKind = Literal["host_certificate", "license", "vcenter_certificate"]
 ExpirationState = Literal["expiring", "expired"]
 
 

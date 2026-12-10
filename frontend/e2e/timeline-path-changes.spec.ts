@@ -37,7 +37,7 @@ const impact = {
 
 const mounts = { ...recording, target: HOST, recorded_since: timestamp(-600), mounts: [], mounts_total: 0, changes: [], changes_total: 0 }
 
-/** LUN 200 個・変化 200 件（上限）で、全体はそれより多い応答。デバイス ID は長い。 */
+/** LUN 200 件（上限）・変化 195 件で、全体はそれより多い応答。デバイス ID は長い。 */
 const paths = {
   ...recording, target: HOST, recorded_since: timestamp(-600), full_interval_seconds: 3600,
   full_read_at: timestamp(40), full_status: 'ok', paths_verified_at: timestamp(55),
@@ -46,8 +46,8 @@ const paths = {
     operational: ['ok'], policy: 'VMW_PSP_RR', path_count: 4, path_states: { active: 2, standby: 1, dead: 1 },
     verified_at: timestamp(40),
   })),
-  luns_total: 230, paths_total: 920, hidden_path_names: 12,
-  changes: Array.from({ length: 200 }, (_, index) => ({
+  luns_total: 230, paths_total: 920, hidden_path_names: 12, hidden_luns: 0,
+  changes: Array.from({ length: 195 }, (_, index) => ({
     id: 1000 - index, key: index % 5 === 0 ? 'lun' : 'path', kind: 'change',
     path_name: index % 5 === 0 || index % 3 === 0 ? null : `vmhba${index % 4}:C0:T${index}:L1`,
     adapter: index % 5 === 0 ? null : `vmhba${index % 4}`,
@@ -56,7 +56,7 @@ const paths = {
     new_value: index % 5 === 0 ? { operational: ['lostCommunication'], policy: 'VMW_PSP_RR', path_count: 3 } : { state: 'dead' },
     truncated: false, changed_after: timestamp(10), observed_at: timestamp(20),
   })),
-  changes_total: 260, hidden_change_names: 53,
+  changes_total: 260, hidden_change_names: 53, hidden_change_devices: 0, summary_over: 20,
 }
 
 async function openTimeline(page: Page, width: number, height = 900) {
@@ -85,19 +85,19 @@ test('ホストの影響範囲の「パスと LUN の変化」を開くと、ホ
   const section = await openTimeline(page, 1366)
   expect(requests).toHaveLength(0)
   await section.getByText(SUMMARY, { exact: true }).click()
-  await expect(section.getByText('LUN（230 個・パス 920 本）')).toBeVisible()
+  await expect(section.getByText('今の LUN（230 件・パス 920 本）')).toBeVisible()
   expect(requests).toHaveLength(1)
   expect(requests[0].searchParams.get('vcenter_id')).toBe(VC)
   expect(requests[0].searchParams.get('host_moid')).toBe(HOST.moid)
   expect(requests[0].searchParams.has('from') && requests[0].searchParams.has('to')).toBe(true)
   await expect(section.getByText(`${SUMMARY}（260 件）`)).toBeVisible()
-  await expect(section.getByRole('list', { name: 'LUN（230 個・パス 920 本）' }).getByRole('listitem')).toHaveCount(10)
+  await expect(section.getByRole('list', { name: '今の LUN（230 件・パス 920 本）' }).getByRole('listitem')).toHaveCount(10)
   await expect(section.getByRole('list', { name: '期間中の変化（260 件）' }).getByRole('listitem')).toHaveCount(10)
   // 残りはキーボードで開ける。中の折りたたみの開閉では読み直さない。
-  const more = section.getByText('ほか 190 個を表示')
+  const more = section.getByText('ほか 190 件を表示')
   await more.focus()
   await page.keyboard.press('Enter')
-  await expect(section.getByRole('list', { name: 'LUN（230 個・パス 920 本）の残り' }).getByRole('listitem')).toHaveCount(190)
+  await expect(section.getByRole('list', { name: '今の LUN（230 件・パス 920 本）の残り' }).getByRole('listitem')).toHaveCount(190)
   expect(requests).toHaveLength(1)
   await expect(section.getByText('今のパスのうち 12 本は、名前が vmhbaN:CN:TN:LN の形でないため、名前を出していません。')).toBeVisible()
 })
@@ -127,7 +127,7 @@ for (const theme of ['light', 'dark'] as const) {
       })
       const closed = await measure()
       await details.locator('> summary').click()
-      await expect(section.getByText('LUN（230 個・パス 920 本）')).toBeVisible()
+      await expect(section.getByText('今の LUN（230 件・パス 920 本）')).toBeVisible()
       const opened = await measure()
       for (const more of await section.locator('.timeline-path-changes__more > summary').all()) await more.click()
       const expanded = await measure()
@@ -185,7 +185,7 @@ for (const width of [1366, 768]) {
     console.log(JSON.stringify({ width, height: 768, visibleRowsClosed: closed }))
     expect(closed).toBeGreaterThanOrEqual(1)
     await section.getByText(SUMMARY, { exact: true }).click()
-    await expect(section.getByText('LUN（230 個・パス 920 本）')).toBeVisible()
+    await expect(section.getByText('今の LUN（230 件・パス 920 本）')).toBeVisible()
     const opened = await count()
     console.log(JSON.stringify({ width, height: 768, visibleRowsOpened: opened }))
     expect(opened).toBeGreaterThanOrEqual(closed)

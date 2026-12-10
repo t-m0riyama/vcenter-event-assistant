@@ -6,7 +6,7 @@ import { ListState } from '../../components/ListState'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { useListLoad } from '../../hooks/useListLoad'
 import { getCollectionFailureState } from '../../utils/collectionFailureState'
-import { lunLabel, pathChangeText } from './pathChangeText'
+import { pathChangeText } from './pathChangeText'
 
 /** 畳まずに出す件数。残りは「ほか n を表示」の折りたたみに入れる（欄を伸ばしすぎない）。 */
 const SHOWN = 10
@@ -41,7 +41,8 @@ function freshnessNotes(paths: StoragePathsResponse, time: (at: string) => strin
   } else if (paths.full_status === 'skipped') {
     notes.push('このホストの LUN とパスの一覧（full）を読んだ時刻の記録がありません（記録の回で、接続中でメンテナンスモードでないと確かめられなかったホストは、時刻を消します）。出している値は、その前に読んだときのものです。')
   } else if (paths.full_status === 'not_read' && paths.status === 'ok') {
-    notes.push('このホストの LUN とパスの一覧（full）は、まだ読んでいません。')
+    // 消えたホストや vCenter の入れ替わりの後にも出る（過去の変化は残る）ので、「まだ読んでいない」と言い切らない。
+    notes.push('このホストの LUN とパスの一覧（full）を読んだ記録は、今はありません。')
   }
   if (paths.paths_verified_at) {
     notes.push(`パスの状態を最後に確かめた時刻: ${time(paths.paths_verified_at)}（light はパスの状態だけを確かめます。LUN とアダプターは一覧（full）を読んだときのものです）`)
@@ -49,18 +50,28 @@ function freshnessNotes(paths: StoragePathsResponse, time: (at: string) => strin
   return notes
 }
 
-/** LUN 1 個の文。パスの本数は、このホストのパスの記録を状態ごとに数えたもの。 */
-function lunText(lun: StoragePathsResponse['luns'][number]): string {
+/**
+ * LUN 1 個の行。パスの本数は、このホストのパスの記録を状態ごとに数えたもの。デバイス ID は影響範囲の LUN の
+ * グループと同じ等幅で出し、ホストで区別するデバイスはそれと分かるように添える。
+ */
+function lunText(lun: StoragePathsResponse['luns'][number]): ReactNode {
   const states = Object.entries(lun.path_states)
   const parts = [states.length > 0 ? `パス ${states.map(([state, count]) => `${state} ${count}`).join('・')}` : 'パスの記録なし']
   if (lun.operational) parts.push(`動作状態 ${lun.operational.join(',') || '（なし）'}`)
   if (lun.policy) parts.push(`ポリシー ${lun.policy}`)
-  return `${lunLabel(lun.device_id, lun.host_scoped)}: ${parts.join('、')}`
+  return (
+    <>
+      <span className="timeline-impact__device">{lun.device_id}</span>
+      {lun.host_scoped && '（このホストで区別するデバイス）'}: {parts.join('、')}
+    </>
+  )
 }
 
 /** 見出しと一覧。先頭の ``SHOWN`` 件だけを出し、残りは折りたたみに入れる（キーボードで開ける）。 */
-function FoldedList({ heading, rows, unit, total }: {
+function FoldedList({ heading, note, rows, unit, total }: {
   heading: string
+  /** 見出しに添える注記（一覧の名前には入れない）。 */
+  note?: string
   rows: readonly { key: string | number; label: ReactNode }[]
   /** 件数の単位（「件」「個」）。 */
   unit: string
@@ -71,7 +82,10 @@ function FoldedList({ heading, rows, unit, total }: {
   const rest = rows.slice(SHOWN)
   return (
     <>
-      <p className="timeline-path-changes__heading" id={headingId}>{heading}</p>
+      <p className="timeline-path-changes__heading">
+        <span id={headingId}>{heading}</span>
+        {note && <span className="timeline-path-changes__note">{note}</span>}
+      </p>
       <ul aria-labelledby={headingId}>
         {rows.slice(0, SHOWN).map((row) => <li key={row.key}>{row.label}</li>)}
       </ul>
@@ -101,15 +115,19 @@ function PathsResult({ paths, from, timeZone }: { paths: StoragePathsResponse; f
       {freshnessNotes(paths, time).map((text) => <p key={text} className="hint">{text}</p>)}
       {paths.luns_total > 0 ? (
         <FoldedList
-          heading={`LUN（${paths.luns_total} 個・パス ${paths.paths_total} 本）`}
+          heading={`今の LUN（${paths.luns_total} 件・パス ${paths.paths_total} 本）`}
+          note="（表示中の期間ではなく、最新の記録の値）"
           rows={paths.luns.map((lun) => ({ key: `${lun.device_id}:${lun.host_scoped}`, label: lunText(lun) }))}
-          unit="個"
+          unit="件"
           total={paths.luns_total}
         />
       ) : lunsKnown ? (
         // 一覧（full）を読めたホストだけ。読んでいない・時刻が無いときは「無い」と言わない。
         <p className="hint">最後に読んだ一覧（full）に、このホストの LUN はありませんでした。</p>
       ) : null}
+      {paths.hidden_luns > 0 && (
+        <p className="hint">デバイス ID が想定の形でない LUN が {paths.hidden_luns} 件あり、一覧に出していません。</p>
+      )}
       {paths.hidden_path_names > 0 && (
         <p className="hint">今のパスのうち {paths.hidden_path_names} 本は、名前が vmhbaN:CN:TN:LN の形でないため、名前を出していません。</p>
       )}
@@ -122,7 +140,7 @@ function PathsResult({ paths, from, timeZone }: { paths: StoragePathsResponse; f
               label: (
                 <>
                   <time dateTime={change.observed_at}>{time(change.observed_at)}</time>
-                  {'　'}{pathChangeText(change)}
+                  {'　'}{pathChangeText(change, paths.summary_over)}
                 </>
               ),
             }))}
@@ -131,7 +149,12 @@ function PathsResult({ paths, from, timeZone }: { paths: StoragePathsResponse; f
           />
           {paths.hidden_change_names > 0 && (
             <p className="hint">
-              表示中の変化のうち {paths.hidden_change_names} 件は、パスの名前が vmhbaN:CN:TN:LN の形でないため、名前の代わりにアダプターで出しています。
+              表示中の変化のうち {paths.hidden_change_names} 件は、パスの名前が vmhbaN:CN:TN:LN の形でないため、名前を出していません（アダプターが vmhbaN の形ならアダプターで、そうでなければ「名前を出さないパス」と出しています）。
+            </p>
+          )}
+          {paths.hidden_change_devices > 0 && (
+            <p className="hint">
+              表示中の変化のうち {paths.hidden_change_devices} 件は、デバイス ID が想定の形でないため、ID を出していません。
             </p>
           )}
         </>
