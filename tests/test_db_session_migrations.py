@@ -2380,3 +2380,106 @@ def test_incident_entity_indexes_match_the_model() -> None:
     for model, name in ((IncidentEvent, "ix_incident_events_entity"), (IncidentAlert, "ix_incident_alerts_entity")):
         indexes = {index.name: [c.name for c in index.columns] for index in model.__table__.indexes}
         assert indexes.get(name) == ["vcenter_id", "entity_moid"], indexes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+async def test_alert_event_pattern_units_migration_round_trip(tmp_path, backend) -> None:
+    """単位の表と、通知の対象の表記の列を足す（Issue #573 の PR F2）。既存の行は NULL のまま。"""
+    import os
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    from alembic import command
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from vcenter_event_assistant.db.alembic_runner import _run_with_connection, alembic_config
+    from vcenter_event_assistant.db.models import AlertEventPatternUnit, AlertHistory, AlertState
+
+    if backend == "postgres":
+        url = os.environ.get("VEA_TEST_POSTGRES_URL")
+        if not url:
+            pytest.skip("VEA_TEST_POSTGRES_URL must point to a dedicated test DB")
+    else:
+        url = f"sqlite+aiosqlite:///{tmp_path / 'pattern_units.db'}"
+    settings = get_settings().model_copy(update={"database_url": url})
+    cfg = alembic_config(settings=settings)
+    engine = create_async_engine(url)
+    before = "g553a1b2c3d4"
+    now = datetime(2026, 12, 9, 1, 2, 3, tzinfo=timezone.utc)
+
+    def migrate(conn, action, revision):
+        _run_with_connection(conn, cfg, lambda cc: action(cc, revision))
+
+    def schema(conn) -> tuple[dict, dict, dict | None]:
+        inspector = inspect(conn)
+        units = (
+            {c["name"]: c for c in inspector.get_columns("alert_event_pattern_units")}
+            if inspector.has_table("alert_event_pattern_units") else None
+        )
+        return (
+            {c["name"]: c for c in inspector.get_columns("alert_states")},
+            {c["name"]: c for c in inspector.get_columns("alert_history")},
+            units,
+        )
+
+    try:
+        async with engine.connect() as conn, conn.begin() as tx:
+            if backend == "postgres":
+                schema_name = f"pattern_units_{uuid4().hex}"
+                await conn.execute(text(f"CREATE SCHEMA {schema_name}"))
+                await conn.execute(text(f"SET LOCAL search_path TO {schema_name}"))
+            await conn.run_sync(migrate, command.upgrade, before)
+            states, history, units = await conn.run_sync(schema)
+            assert "resource_label" not in states and "resource_label" not in history and units is None
+            await conn.execute(text(
+                "INSERT INTO alert_rules (id, name, rule_type, is_enabled, config, created_at, alert_level, revision) "
+                "VALUES (1, 'r', 'event_pattern', true, '{}', :now, 'error', :rev)"
+            ), {"now": now, "rev": str(uuid4())})
+            await conn.execute(text(
+                "INSERT INTO alert_states (id, rule_id, state, context_key, fired_at) "
+                "VALUES (1, 1, 'firing', 'vc:host-1:pdl', :now)"
+            ), {"now": now})
+            await conn.execute(text(
+                "INSERT INTO alert_history (id, rule_id, alert_level, state, context_key, notified_at, occurred_at, "
+                "channel, delivery_status, attempt_count) "
+                "VALUES (1, 1, 'error', 'firing', 'vc:host-1:pdl', :now, :now, 'mock', 'pending', 0)"
+            ), {"now": now})
+            await conn.execute(text(
+                "INSERT INTO alert_notification_outbox (history_id, subject, body, from_address, to_address, "
+                "message_id, notification, created_at, expires_at, next_attempt_at) "
+                "VALUES (1, 's', 'b', 'f', 't', 'm-1', '{}', :now, :now, :now)"
+            ), {"now": now})
+            state_table, history_table = AlertState.__table__, AlertHistory.__table__
+            unit_table = AlertEventPatternUnit.__table__
+            for _ in range(2):
+                await conn.run_sync(migrate, command.upgrade, "head")
+                states, history, units = await conn.run_sync(schema)
+                assert states["resource_label"]["nullable"] and history["resource_label"]["nullable"]
+                assert units is not None and set(units) == {
+                    "id", "rule_id", "context_key", "group_key", "state", "fired_at", "resolved_at",
+                    "last_notified_at",
+                }
+                assert units["group_key"]["nullable"] and not units["fired_at"]["nullable"]
+                # 既存の行は NULL のまま（ホストの鍵の通知として読む）。
+                assert (await conn.execute(select(state_table.c.resource_label))).scalar_one() is None
+                assert (await conn.execute(select(history_table.c.resource_label))).scalar_one() is None
+                label = "クラスタ cl-01（ホスト 2 台）"
+                await conn.execute(state_table.update().values(resource_label=label))
+                await conn.execute(history_table.update().values(resource_label=label))
+                await conn.execute(unit_table.insert().values(
+                    rule_id=1, context_key="vc:host-1:pdl", group_key="vc:@cluster/domain-c1:pdl", state="firing",
+                    fired_at=now, last_notified_at=now,
+                ))
+                unit = (await conn.execute(select(unit_table))).one()
+                assert (unit.state, unit.fired_at.replace(tzinfo=timezone.utc)) == ("firing", now)
+                assert (await conn.execute(select(history_table.c.resource_label))).scalar_one() == label
+                await conn.run_sync(migrate, command.downgrade, before)
+                states, history, units = await conn.run_sync(schema)
+                assert "resource_label" not in states and "resource_label" not in history and units is None
+                # 列を消しても、通知履歴に紐付く配信待ちは消えない（表を作り直さない）。
+                assert await conn.scalar(text("SELECT count(*) FROM alert_notification_outbox")) == 1
+            await tx.rollback()
+    finally:
+        await engine.dispose()

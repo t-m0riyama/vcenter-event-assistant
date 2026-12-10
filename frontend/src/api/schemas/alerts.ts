@@ -42,7 +42,7 @@ export const alertRulesFileSchema = z
     for (let i = 0; i < data.rules.length; i += 1) {
       const { name: ruleName, rule_type, config } = data.rules[i]
       if (rule_type === 'event_pattern') {
-        const { pattern_ids, cooldown_minutes } = config
+        const { pattern_ids, cooldown_minutes, grouping } = config
         if (pattern_ids !== undefined && (
           !Array.isArray(pattern_ids) || pattern_ids.some((id) => typeof id !== 'string')
         )) {
@@ -53,6 +53,13 @@ export const alertRulesFileSchema = z
         )) {
           ctx.addIssue({ code: 'custom', message: 'cooldown_minutes', path: ['rules', i, 'config', 'cooldown_minutes'] })
         }
+        // 通知のまとめ方（Issue #573）。省略はホストごと。サーバーと同じく host・shared だけを受け付ける。
+        if (grouping !== undefined && grouping !== 'host' && grouping !== 'shared') {
+          ctx.addIssue({ code: 'custom', message: 'grouping', path: ['rules', i, 'config', 'grouping'] })
+        }
+      } else if (config.grouping !== undefined) {
+        // まとめ方は障害パターンのルールだけの設定（サーバーも 422 にする）。
+        ctx.addIssue({ code: 'custom', message: 'grouping_rule_type', path: ['rules', i, 'config', 'grouping'] })
       }
       if (seen.has(ruleName)) {
         ctx.addIssue({

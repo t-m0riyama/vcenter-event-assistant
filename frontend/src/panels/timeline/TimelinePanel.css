@@ -1965,6 +1965,11 @@
   font-size: var(--font-size-footnote);
 }
 
+/* データストアの名前など、区切りの無い長い値でも狭い幅ではみ出さない。 */
+.timeline-highlights__meta {
+  overflow-wrap: anywhere;
+}
+
 .timeline-highlights__type {
   font-family: var(--font-family-mono);
   font-size: var(--font-size-footnote);

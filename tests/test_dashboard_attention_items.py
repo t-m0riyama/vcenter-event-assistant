@@ -348,12 +348,12 @@ async def test_detected_patterns_survive_a_failed_relation_read(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
 ) -> None:
     """関係の読み取りが例外になっても概要は失敗させず、関係なしでまとめる（デバイスのまとまりだけ）。型の名前をログに残す。"""
-    from vcenter_event_assistant.services import dashboard_attention
+    from vcenter_event_assistant.services.event_patterns import group_relations
 
     async def broken(*_args: object, **_kwargs: object) -> object:
         raise RuntimeError("relations down")
 
-    monkeypatch.setattr(dashboard_attention, "read_group_relations", broken)
+    monkeypatch.setattr(group_relations, "_read_clusters", broken)
     now = datetime.now(timezone.utc)
     vid = await _vc("vc-broken-relations")
     await _inventory(vid, now, {f"host-{n}": "domain-c1" for n in (1, 2)})
@@ -363,7 +363,7 @@ async def test_detected_patterns_survive_a_failed_relation_read(
     for n in (1, 2):
         await _seed(vid, [(flap + timedelta(minutes=m), LOST, _host(f"host-{n}", f"esxi-{n}")) for m in (0, 5, 10)])
 
-    with caplog.at_level("WARNING", logger="vcenter_event_assistant.services.dashboard_attention"):
+    with caplog.at_level("WARNING", logger="vcenter_event_assistant.services.event_patterns.group_relations"):
         response = await client.get("/api/dashboard/detected-patterns")
     assert response.status_code == 200
     body = response.json()
