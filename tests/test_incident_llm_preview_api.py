@@ -196,7 +196,7 @@ async def test_preview_stores_exactly_what_it_shows(enabled, client, builds, cap
     vc = uuid4()
     incident_id = await _incident(started_at=now - timedelta(hours=2))
     await _add(_event(incident_id, vc, "host-1", at=now - timedelta(hours=1)))
-    with caplog.at_level(logging.INFO):
+    with caplog.at_level(logging.DEBUG):
         response = await _preview(client, incident_id)
     assert response.status_code == 200, response.text
     data = response.json()
@@ -214,7 +214,10 @@ async def test_preview_stores_exactly_what_it_shows(enabled, client, builds, cap
         assert original not in text
     assert {item["original"] for item in data["token_map"]} >= {HOST_NAME, VC_NAME, "host-1"}
     assert {item["token"]: item["original"] for item in data["token_map"]} == row.reverse_map
-    assert all(HOST_NAME not in r.getMessage() for r in caplog.records)
+    # アプリのロガーは DEBUG でも原文を出さない。第三者の aiosqlite は DEBUG で SQL のパラメータごと記録するので
+    # 対象から外す（LOG_LEVEL=DEBUG の SQLite での既知の挙動。計画書 9.4）。
+    app_records = [r for r in caplog.records if r.name.startswith("vcenter_event_assistant")]
+    assert all(HOST_NAME not in r.getMessage() for r in app_records)
     assert data["estimated_input_tokens"] == row.estimated_input_tokens > 0
     assert row.input_summary["sections"]["events"] == 1
     assert data["copies_only"] is False
@@ -259,15 +262,20 @@ async def test_preview_purges_expired_rows_of_every_owner(enabled, client, build
 
 
 async def test_preview_survives_a_failed_purge(enabled, client, builds, monkeypatch):
+    calls: list[int] = []
+
     async def broken(session, *, now=None):
+        calls.append(1)
         raise RuntimeError("purge failed")
 
     monkeypatch.setattr("vcenter_event_assistant.services.incident_llm_previews.purge_expired_llm_previews", broken)
     incident_id = await _incident(started_at=_now() - timedelta(hours=1))
     assert (await _preview(client, incident_id)).status_code == 200
+    assert calls == [1]
 
 
-async def test_upsert_failure_does_not_show_the_originals():
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_upsert_failure_does_not_show_the_originals(incident_db):
     """一時保存の書き込みが DB に拒まれても、例外の文と連鎖に対応表の原文を出さない（9.4）。"""
     from sqlalchemy.exc import IntegrityError
 
