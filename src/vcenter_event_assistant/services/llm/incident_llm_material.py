@@ -327,6 +327,9 @@ _SCOPE_HOSTS_RE = re.compile(r".*（ホスト ([0-9]+) 台）", re.DOTALL)
 # カスタムのコマンドの引数の値を、どの型の形か調べる順。
 _PARAMETER_SHAPES = ("vmnic", "vmk", "ipv4", "device")
 _PARAMETER_CATEGORIES = {"vmnic": "nic", "vmk": "nic", "ipv4": "ip", "device": "device"}
+# カスタムのコマンドの device の形は英数字のほぼ何でも通すので、ストレージの ID の接頭辞も求める
+# （ホスト名が DEVICE のトークンにならないように）。
+_STORAGE_PREFIXES = ("naa.", "eui.", "t10.", "mpx.", "vml.")
 # 出どころの ``template:<名前>`` の読み方（サーバーの定型の文の正規表現か、サーバーの解析の関数）。
 TEMPLATES: dict[str, object] = {
     "entry_body": _LINK_RE,
@@ -469,6 +472,16 @@ def _parameter(kind: str, value: str) -> Any:
     return _ident(_PARAMETER_CATEGORIES[kind], value) if matches else None
 
 
+def _custom_parameter(value: str) -> Any:
+    """カスタムのコマンドの引数の値を、形で型を決めてトークンにする。どの型にも一致しなければ None。"""
+    for kind in _PARAMETER_SHAPES:
+        if kind == "device" and not value.lower().startswith(_STORAGE_PREFIXES):
+            continue
+        if (token := _parameter(kind, value)) is not None:
+            return token
+    return None
+
+
 def _builtin_ref(run: IncidentDiagnosticRun) -> str | None:
     """組み込みのコマンドで、ID が今のカタログに有るときだけ ID を返す。"""
     known = run.command_kind == "builtin" and run.command_ref in values.COMMAND_TITLES
@@ -483,17 +496,16 @@ def _alert_scope(alert: IncidentAlert) -> EventPatternScope | None:
 def _changes(body: str) -> list[dict[str, Any]]:
     """状態・重大度・要約・開始の時刻の文を、サーバーが書く順に先頭から読む。
 
-    件名と担当の文の値は自由記述で、値の中に定型の文を書かれると本物の文と見分けられない。このため、
-    件名か担当の文に当たったら、そこから後ろは読まない（偽の変化を読まないため）。
+    件名と担当の文の値は自由記述で、値の中に定型の文を書かれると本物の文と見分けられない。サーバーは
+    件名と担当の文を末尾に書くので、そこから後ろは読まない（偽の変化を読まない）。書く順を変える前の行は
+    件名の文が先頭にあり、担当の文が要約より前にあるので、その文より後ろの変化は送らない。
+
+    読み終えた残りは、空か件名・担当の文の始まりでなければならない。そうでなければ何も送らない。
     """
     found: list[dict[str, Any]] = []
     position = 0
-    for field, label in values.INCIDENT_CHANGE_LABELS.items():
-        if field in _FREE_TEXT_CHANGES:
-            if body.startswith(f"{label}を「", position):
-                break
-            continue
-        match = _CHANGE_RES[field].match(body, position)
+    for field, pattern in _CHANGE_RES.items():
+        match = pattern.match(body, position)
         if match is None:
             continue
         position = match.end()
@@ -502,7 +514,9 @@ def _changes(body: str) -> list[dict[str, Any]]:
         else:
             old, new = (None if v == _UNSET else _STATUS_BY_LABEL.get(v, v) for v in (match[1], match[2]))
             found.append({"field": field, "from": old, "to": new})
-    return found
+    rest = body[position:]
+    free_text = tuple(f"{values.INCIDENT_CHANGE_LABELS[field]}を「" for field in _FREE_TEXT_CHANGES)
+    return found if not rest or rest.startswith(free_text) else []
 
 
 class _Builder:
@@ -549,7 +563,8 @@ class _Builder:
         readable: list[tuple[IncidentSnapshot, IncidentTimelineManualSnapshot]] = []
         unreadable = 0
         for link, snapshot in sorted(snapshots, key=lambda p: (_utc(p[1].created_at), str(p[1].id)), reverse=True):
-            if snapshot.result_payload is None:
+            if not snapshot.result_payload:
+                # 画面（routes/incident_timeline.py）と同じく、空の結果は「結果なし」として数えない。
                 continue
             try:
                 self._saved[id(snapshot)] = IncidentTimelineViewResponse.model_validate(snapshot.result_payload)
@@ -637,8 +652,9 @@ class _Builder:
 
     def _s_alert_name(self, value: str | None, owner: IncidentAlert) -> dict[str, Any]:
         if _alert_scope(owner) is None:
-            # 通知の写しには entity_type が無いので、対象の区分にする。
-            return {"entity_name": _ident("entity", value)}
+            # 通知の写しには entity_type が無い。moid がホスト（host-）ならホスト名、それ以外は対象の区分にする。
+            category = "host" if (owner.entity_moid or "").startswith("host-") else "entity"
+            return {"entity_name": _ident(category, value)}
         match = _SCOPE_HOSTS_RE.fullmatch(value or "")
         return {"scope_host_count": int(match[1])} if match else {}
 
@@ -654,6 +670,9 @@ class _Builder:
 
     def _s_params(self, value: dict[str, Any] | None, owner: IncidentDiagnosticRun) -> dict[str, Any]:
         params = {k: v for k, v in (value or {}).items() if isinstance(v, str)}
+        if owner.command_kind not in ("builtin", "custom"):
+            # 一覧に無い種類は、題と同じく引数も送らない。
+            return {}
         if owner.command_kind == "builtin":
             ref = _builtin_ref(owner)
             types_by_name = values.COMMAND_PARAMS[ref] if ref else {}
@@ -664,10 +683,7 @@ class _Builder:
             }
             return {"params": sent or None}
         # カスタムのコマンドは、値の形で型を決め、キーは送らない。どの型にも一致しない値は送らない。
-        shaped = [
-            token for v in params.values()
-            if (token := next((t for k in _PARAMETER_SHAPES if (t := _parameter(k, v)) is not None), None))
-        ]
+        shaped = [token for v in params.values() if (token := _custom_parameter(v)) is not None]
         return {"params": shaped or None}
 
     def _s_result_payload(self, value: object, owner: IncidentTimelineManualSnapshot) -> dict[str, Any]:

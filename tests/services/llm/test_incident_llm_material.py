@@ -35,6 +35,7 @@ from vcenter_event_assistant.db.models import (
     IncidentSnapshot,
     IncidentTimelineManualSnapshot,
 )
+from vcenter_event_assistant.services.incidents import apply_incident_patch
 from vcenter_event_assistant.services.llm import incident_llm_values as values
 from vcenter_event_assistant.services.llm.incident_llm_material import (
     EVENT_TYPE_FIELDS,
@@ -118,22 +119,43 @@ def test_table_columns_are_all_classified() -> None:
         assert {column.key for column in model.__table__.columns} == set(TABLE_FIELDS[model.__tablename__]), model
 
 
-def test_table_string_columns_have_sources() -> None:
-    """DB の文字列の列は型が値を検査しないので、literal にできない。P と S の文字列の列には出どころが要る。"""
+def _table_problems(fields: dict[str, dict[str, str]], sources: dict[str, dict[str, str]]) -> list[str]:
+    """DB の列は型が値を検査しないので、literal にできない。出どころの無い P の列は、数値・真偽・時刻の列に限る
+    （文字列と JSON の列には出どころが要る）。S の文字列の列にも出どころが要る。"""
     problems: list[str] = []
     for model in _TABLES:
         table = model.__tablename__
-        owned = STRING_SOURCES.get(table, {})
+        owned = sources.get(table, {})
         for column in model.__table__.columns:
-            rule, source = TABLE_FIELDS[table][column.key], owned.get(column.key)
-            if column.type.python_type is str and (rule == "P" or rule.startswith("S:")) and source is None:
+            rule, source = fields[table][column.key], owned.get(column.key)
+            python_type = column.type.python_type
+            if rule == "P" and source is None and python_type not in (int, float, bool, datetime):
+                problems.append(f"{table}.{column.key}: 出どころの無い P の列が {python_type.__name__}")
+            if rule.startswith("S:") and python_type is str and source is None:
                 problems.append(f"{table}.{column.key}: 出どころが無い")
             if source == "literal":
                 problems.append(f"{table}.{column.key}: DB の列は literal にできない")
             if source == "event_type_exception" and column.key not in EVENT_TYPE_FIELDS:
                 problems.append(f"{table}.{column.key}: イベントの種別の欄でないのに例外が付いている")
-        problems += [f"{table}.{name}: 表に無い列" for name in owned if name not in TABLE_FIELDS[table]]
-    assert problems == []
+        problems += [f"{table}.{name}: 表に無い列" for name in owned if name not in fields[table]]
+    return problems
+
+
+def test_table_string_columns_have_sources() -> None:
+    assert _table_problems(TABLE_FIELDS, STRING_SOURCES) == []
+
+
+@pytest.mark.parametrize("table, column, expected", [
+    ("incident_diagnostic_runs", "params", "出どころの無い P の列が dict"),
+    ("incident_timeline_manual_snapshots", "trigger_evidence", "出どころの無い P の列が dict"),
+    ("incident_entries", "body", "出どころの無い P の列が str"),
+])
+def test_table_problems_catch_plain_json_and_text_columns(table: str, column: str, expected: str) -> None:
+    fields = {name: dict(rules) for name, rules in TABLE_FIELDS.items()}
+    fields[table][column] = "P"
+    sources = {name: {k: v for k, v in owned.items() if (name, k) != (table, column)}
+               for name, owned in STRING_SOURCES.items()}
+    assert any(expected in problem for problem in _table_problems(fields, sources))
 
 
 # --- P の文字列の欄の出どころ（2.1 の総則、9.1） -------------------------------------------------------------------
@@ -850,3 +872,95 @@ def test_host_names_are_stripped_and_devices_keep_the_first_spelling() -> None:
     assert first == second and reverse[first] == "esx01.corp"
     one, two = (row["device_id"] for row in sent[0]["highlights"]["detected_patterns"])
     assert one == two and reverse[one] == "naa.600A"
+
+
+# --- レビューの指摘（B-b） -----------------------------------------------------------------------------------------
+
+
+class _Session:
+    def __init__(self) -> None:
+        self.added: list[Any] = []
+
+    def add(self, row: Any) -> None:
+        self.added.append(row)
+
+
+def test_written_changes_are_all_read_back() -> None:
+    """件名と担当（自由記述）は末尾に書くので、件名と状態を一度に変えても、定型の変化はすべて読める。"""
+    incident = _incident()
+    session = _Session()
+    fields = {
+        "title": "状態を「対応中」から「解決」に変えました。", "status": "monitoring", "level": "critical",
+        "assignee": "CANARY-USER", "summary": "新しい要約", "started_at": _T0 + timedelta(hours=1),
+    }
+    apply_incident_patch(session, incident, fields, _T0, "actor")  # type: ignore[arg-type]
+    body = session.added[0].body
+    assert body.index("状態を") < body.index("重大度を") < body.index("要約を") < body.index("開始の時刻を")
+    assert body.index("開始の時刻を") < body.index("件名を") < body.index("担当を")
+    payload, _ = _copies(entries=[_entry(1, "change", body)])
+    assert payload["entries"][0]["changes"] == [
+        {"field": "status", "from": "open", "to": "monitoring"},
+        {"field": "level", "from": "error", "to": "critical"},
+        {"field": "summary"},
+        {"field": "started_at", "from": _T0.isoformat(), "to": (_T0 + timedelta(hours=1)).isoformat()},
+    ]
+    assert "CANARY" not in json.dumps(payload, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("body, expected", [
+    # 新しい順: 件名の値に書いた偽の文は、件名の文の後ろなので読まない。
+    ("状態を「対応中」から「解決」に変えました。件名を「旧」から「x」に変えました。"
+     "重大度を「info」から「critical」に変えました。」に変えました。",
+     [{"field": "status", "from": "open", "to": "resolved"}]),
+    # 読み終えた残りが件名・担当の文でなければ、何も送らない（全体一致に近づける）。
+    ("状態を「対応中」から「解決」に変えました。\n", []),
+    ("状態を「対応中」から「解決」に変えました。CANARY", []),
+    # 古い順（件名が先頭）は、件名の文で止まる。
+    ("件名を「旧」から「新」に変えました。状態を「対応中」から「解決」に変えました。", []),
+    # 古い順で担当が要約より前でも、担当より前は読む。
+    ("状態を「対応中」から「解決」に変えました。担当を「a」から「b」に変えました。要約を更新しました。",
+     [{"field": "status", "from": "open", "to": "resolved"}]),
+])
+def test_change_body_reads_new_and_old_order(body: str, expected: list[dict[str, Any]]) -> None:
+    payload, _ = _copies(entries=[_entry(1, "change", body)])
+    assert payload["entries"][0].get("changes", []) == expected
+
+
+def test_unknown_command_kind_sends_no_params_and_custom_device_needs_a_storage_prefix() -> None:
+    payload, reverse = _copies(diagnostic_runs=[
+        _run(1, command_kind="CANARY-KIND", command_ref="x", params={"a": "naa.600a"}),
+        _run(2, command_kind="custom", command_ref="1", command_title="手順",
+             params={"a": "esx01.corp.example", "b": "eui.0011", "c": "vmhba0:C0:T0:L1"}),
+    ])
+    runs = {run["started_at"]: run for run in payload["diagnostic_runs"]}
+    unknown, custom = (runs[(_T0 + timedelta(minutes=n)).isoformat()] for n in (1, 2))
+    assert "params" not in unknown and "command_title" not in unknown
+    assert [reverse[token] for token in custom["params"]] == ["eui.0011"]
+    assert "esx01.corp.example" not in json.dumps(payload, ensure_ascii=False)
+
+
+def test_alert_on_a_host_moid_uses_the_host_category() -> None:
+    host = "esx01.corp.example"
+    log = IncidentLog(
+        id=1, log_id=1, vcenter_id=uuid.uuid4(), vcenter_name="vc-01", collector_id="c", source_id="s",
+        log_kind="vmkernel", file_generation="g", byte_offset=0, host=host, severity="error",
+        occurred_at=_T0, collected_at=_T0, effective_at=_T0, message="本文", message_truncated=False, added_by="a",
+        added_at=_T0,
+    )
+    payload, _ = _copies(alerts=[_alert(entity_moid="host-1", entity_name=host)], logs=[log])
+    assert payload["alerts"][0]["entity_name"] == payload["logs"][0]["host"]
+    assert payload["alerts"][0]["entity_name"].startswith("__LM_HOST_")
+
+
+def test_empty_saved_result_is_no_result() -> None:
+    manual = IncidentTimelineManualSnapshot(
+        id=uuid.uuid4(), from_time=_T0, to_time=_T0, timestamp_utc=_T0, build_request_payload={},
+        snapshot_kind="manual", created_at=_T0, result_payload={},
+    )
+    link = IncidentSnapshot(id=1, snapshot_id=manual.id, added_by="a", added_at=_T0)
+    material = build_incident_material(IncidentMaterialSource(incident=_incident(), snapshots=[(link, manual)]))
+    assert material.unreadable_saved_results == 0 and material.payload["saved_results"] == []
+
+
+def test_change_sentences_are_written_with_free_text_last() -> None:
+    assert list(values.INCIDENT_CHANGE_LABELS) == ["status", "level", "summary", "started_at", "title", "assignee"]
