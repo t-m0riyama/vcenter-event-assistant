@@ -27,6 +27,7 @@ from vcenter_event_assistant.api.schemas.dashboard import (
     NewFiredAlertRow,
     NewFiredAlerts,
     NewRedAlarmRow,
+    NewRedAlarmMark,
     NewRedAlarms,
 )
 from vcenter_event_assistant.api.schemas.base import UtcDateTime
@@ -134,6 +135,7 @@ async def _new_red_alarms(session: AsyncSession, after: datetime) -> NewRedAlarm
             )
             for row in alarms.rows
         ],
+        marks=[NewRedAlarmMark(id=row_id, first_seen_at=seen) for row_id, seen in alarms.marks],
     )
 
 

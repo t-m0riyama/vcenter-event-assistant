@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -268,10 +269,17 @@ async def read_new_fired(
     return NewFired(total=total, rows=[(item, targets[item.id]) for item in items])
 
 
+# 新しい重大アラームの区間の id と時刻（``marks``）を返す数の上限。行（``rows``）より多く返し、画面が遡った幅の中で
+# 見た区間を id で除けるようにする（行に入らなかった区間を数え続けないため）。
+NEW_ALARM_MARKS_LIMIT = 500
+
+
 @dataclass(frozen=True)
 class NewRedAlarms:
     total: int
     rows: list[VCenterAlarmInterval]
+    # (区間の id, 初めて見た時刻) を新しい順に上限まで
+    marks: list[tuple[uuid.UUID, datetime]]
 
 
 async def read_new_red_alarms(session: AsyncSession, after: datetime) -> NewRedAlarms:
@@ -279,7 +287,8 @@ async def read_new_red_alarms(session: AsyncSession, after: datetime) -> NewRedA
 
     基準ちょうどの区間は含めない（排他の境界）。区間の ``first_seen_at`` は保存の直前の時刻で、2 台の vCenter の
     保存が並ぶと、基準より前の時刻の区間が後から確定することがある。画面はそれを拾うため基準を少し遡らせて渡し、
-    重複は区間の id で除く。
+    重複は区間の id で除く。そのため行（上限 ``NEW_ALERT_ROWS_LIMIT``）とは別に、区間の id と時刻を
+    ``NEW_ALARM_MARKS_LIMIT`` まで返す。
     警告から重大に上がった区間は ``first_seen_at`` が動かないので含まない。
     ``last_seen_at`` は常に ``first_seen_at`` 以上なので、``last_seen_at > after`` を足しても結果は変わらず、
     その索引（``ix_vcenter_alarm_intervals_last_seen_at``）で引ける（全タブから 60 秒ごとに呼ばれる）。
@@ -299,4 +308,15 @@ async def read_new_red_alarms(session: AsyncSession, after: datetime) -> NewRedA
             )
         ).all()
     )
-    return NewRedAlarms(total=int(total or 0), rows=rows)
+    marks = [
+        (row_id, as_utc(seen))
+        for row_id, seen in (
+            await session.execute(
+                select(model.id, model.first_seen_at)
+                .where(*where)
+                .order_by(model.first_seen_at.desc(), model.id)
+                .limit(NEW_ALARM_MARKS_LIMIT)
+            )
+        ).all()
+    ]
+    return NewRedAlarms(total=int(total or 0), rows=rows, marks=marks)

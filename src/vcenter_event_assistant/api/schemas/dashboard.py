@@ -104,9 +104,26 @@ class NewRedAlarmRow(BaseModel):
         return _normalize_to_utc(v)
 
 
+class NewRedAlarmMark(BaseModel):
+    """新しい重大アラームの区間の id と、初めて見た時刻。"""
+
+    id: uuid.UUID
+    first_seen_at: datetime
+
+    @field_validator("first_seen_at", mode="before")
+    @classmethod
+    def seen_to_utc(cls, v: object) -> datetime:
+        return _normalize_to_utc(v)
+
+
 class NewRedAlarms(BaseModel):
     total: int
     items: list[NewRedAlarmRow]
+    marks: list[NewRedAlarmMark] = Field(
+        default_factory=list,
+        description="当てはまる区間の id と初めて見た時刻を、新しい順に 500 件まで（items より多い）。"
+        "画面が遡った幅の中で見た区間を id で除くのに使う",
+    )
 
 
 class DashboardAttention(BaseModel):

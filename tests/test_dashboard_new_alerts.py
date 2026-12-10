@@ -162,7 +162,7 @@ async def test_alarm_marker_with_cursor_does_not_go_before_cursor(client: AsyncC
     marker = datetime.fromisoformat(body["latest_alarm_seen_at"])
     assert marker.tzinfo is not None
     assert marker == after
-    assert body["new_red_alarms"] == {"total": 0, "items": []}
+    assert body["new_red_alarms"] == {"total": 0, "items": [], "marks": []}
 
     newer = BASE + timedelta(minutes=3)
     await _interval(vid, newer)
@@ -213,7 +213,7 @@ async def test_red_alarms_bound_is_exclusive_so_clients_can_look_back(client: As
 
     cursor = BASE + timedelta(minutes=2)
     body = (await client.get("/api/dashboard/attention", params={"red_alarms_after": cursor.isoformat()})).json()
-    assert body["new_red_alarms"] == {"total": 0, "items": []}
+    assert body["new_red_alarms"] == {"total": 0, "items": [], "marks": []}
 
     back = cursor - timedelta(minutes=5)
     body = (await client.get("/api/dashboard/attention", params={"red_alarms_after": back.isoformat()})).json()
@@ -336,6 +336,27 @@ async def test_new_fired_with_time_cursor_uses_indexes(client: AsyncClient) -> N
                 assert "ix_alert_history_state (state=? AND rowid>?)" in details, details
             elif "max(alert_history.occurred_at)" in statement:
                 assert "ix_alert_history_occurred_at" in details, details
+
+
+@pytest.mark.asyncio
+async def test_new_red_alarms_marks_list_every_interval_up_to_limit(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """行（``items``）は 20 件までだが、区間の id と初めて見た時刻（``marks``）は上限まで全部返す。
+    画面は、遡った幅の中で見た区間を id で除くのに使う（行に入らなかった区間を数え続けないため）。"""
+    from vcenter_event_assistant.services import dashboard_attention
+
+    vid = await _vcenter()
+    ids = [await _interval(vid, BASE + timedelta(seconds=i + 1)) for i in range(25)]
+    body = (await client.get("/api/dashboard/attention", params={"red_alarms_after": BASE.isoformat()})).json()
+    alarms = body["new_red_alarms"]
+    assert alarms["total"] == 25
+    assert len(alarms["items"]) == 20
+    assert [mark["id"] for mark in alarms["marks"]] == [str(i) for i in reversed(ids)]
+    assert datetime.fromisoformat(alarms["marks"][0]["first_seen_at"]) == BASE + timedelta(seconds=25)
+
+    monkeypatch.setattr(dashboard_attention, "NEW_ALARM_MARKS_LIMIT", 3)
+    body = (await client.get("/api/dashboard/attention", params={"red_alarms_after": BASE.isoformat()})).json()
+    assert body["new_red_alarms"]["total"] == 25
+    assert [mark["id"] for mark in body["new_red_alarms"]["marks"]] == [str(i) for i in reversed(ids[-3:])]
 
 
 @pytest.mark.asyncio
