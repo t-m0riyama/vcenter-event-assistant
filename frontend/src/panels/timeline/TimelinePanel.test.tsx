@@ -7655,8 +7655,11 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         expect(alarms.getByText('保存したアラーム')).toBeInTheDocument()
         expect(alarms.getByText('保存の時点の区間です（状態も保存の時点のもの）。全 3 件のうち 1 件を保存しています。')).toBeInTheDocument()
         expect(alarms.queryByText(/別途取得/)).not.toBeInTheDocument()
-        // グラフの帯も保存した区間で描く
-        expect(screen.getByRole('button', { name: /選択期間のアラームを見る（1 件）/ })).toBeInTheDocument()
+        // グラフの帯も保存した区間で描く。件数は保存した全件数で、上限で切れたことを添える
+        expect(screen.getByRole('button', { name: /選択期間のアラームを見る（3 件）/ })).toBeInTheDocument()
+        // 見出しの重大・警告は保存した分だけから数えたと分かるようにする（切れた分が警告かもしれない）
+        expect(screen.getByText(/警告 0 件（保存した 1 件から数えています。全 3 件）/)).toBeInTheDocument()
+        expect(screen.queryByText(/警告 0 件$/)).toBeNull()
         expect(calls.impact).not.toHaveBeenCalled()
         expect(calls.topVms).not.toHaveBeenCalled()
         expect(calls.alarms).not.toHaveBeenCalled()

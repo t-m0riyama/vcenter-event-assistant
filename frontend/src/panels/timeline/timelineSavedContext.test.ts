@@ -46,6 +46,9 @@ describe('保存した結果の 3 つの節の出し分け（Issue #578 の PR G
       .toEqual({ kind: 'absent', text: '対象の種類が分からないため入れていません。' })
     expect(savedContextSection(result({ omitted_sections: [] }), 'impact'))
       .toEqual({ kind: 'absent', text: '登録されていない vCenter のため入れていません。' })
+    // 期間のアラームが無い理由は分からないので、報告書と同じく「入れていません」とだけ書く
+    expect(savedContextSection(result({ omitted_sections: [] }), 'alarm_intervals'))
+      .toEqual({ kind: 'absent', text: '入れていません。' })
   })
 
   it('区間が 0 件のとき、観測の状態を書き、観測していなければ無かったとは言わない', () => {

@@ -13,6 +13,8 @@ export const SAVED_CONTEXT_TEXT = {
   omitted: '大きさの上限のため入れていません。',
   unknownType: '対象の種類が分からないため入れていません。',
   unregistered: '登録されていない vCenter のため入れていません。',
+  /** 期間のアラームが無い理由が分からない（報告書の「入れていません」と同じ） */
+  notIncluded: '入れていません。',
   unobserved: '観測していないため、アラームが無かったとは言えません。',
 } as const
 
@@ -34,6 +36,7 @@ export function savedContextSection(saved: IncidentTimelineViewResponse | null, 
   if (omitted.includes(name)) return { kind: 'omitted' }
   if (saved[name] != null) return { kind: 'saved' }
   if (name === 'impact') return { kind: 'absent', text: SAVED_CONTEXT_TEXT.unregistered }
+  if (name === 'alarm_intervals') return { kind: 'absent', text: SAVED_CONTEXT_TEXT.notIncluded }
   // 種類は影響範囲の対象からしか分からない（在庫に無い moid・影響範囲を外した結果）
   const entityType = saved.impact?.target.entity_type
   if (name === 'top_vms' && entityType != null && entityType !== 'HostSystem') return { kind: 'not_host' }

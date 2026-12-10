@@ -550,7 +550,9 @@ export function TimelinePanel({
   const alarmPage = savedAlarmPage ?? liveAlarmPage
   const savedImpact = savedContextSection(savedResult, 'impact')
   const savedTopVms = savedContextSection(savedResult, 'top_vms')
-  const alarmCount = (alarmPage.lastData?.red_count ?? 0) + (alarmPage.lastData?.yellow_count ?? 0)
+  // 保存した区間は上限で切れていることがあるので、件数は保存した全件数を使う
+  const alarmCount = fromSavedAlarms && savedIntervals ? savedIntervals.total
+    : (alarmPage.lastData?.red_count ?? 0) + (alarmPage.lastData?.yellow_count ?? 0)
   // アラームの欄の失敗は role="alert" で読み上げる。読み込みの失敗の帯（role="alert"）が出ている間だけ外し、同じ失敗を
   // 二重に読み上げない。アラームの要求は帯を出さないので、アラームだけが失敗したときは欄で読み上げる（frontend.md）
   const alarmAnnounceError = c.error === null
@@ -595,7 +597,11 @@ export function TimelinePanel({
   if (!alarmFilteredByMoid && (alarmEntityName || alarmScope.entityMoid)) {
     alarmLaneNotes.push('アラームは対象では絞っていません（vCenter と moid の指定が必要です）。')
   }
-  if (fromSavedAlarms) alarmLaneNotes.push('保存の時点の区間です。')
+  if (fromSavedAlarms) {
+    alarmLaneNotes.push(savedIntervals && savedIntervals.total > savedIntervals.items.length
+      ? `保存の時点の区間です（全 ${savedIntervals.total} 件のうち ${savedIntervals.items.length} 件を保存しています）。`
+      : '保存の時点の区間です。')
+  }
   else if (c.savedView) alarmLaneNotes.push('保存時点ではなく、現在の記録から取得しています。')
   const impactPeriod = c.impactTimelineState === 'ready' || c.impactTimelineState === 'unprocessable' ? {
     ...impactRange,

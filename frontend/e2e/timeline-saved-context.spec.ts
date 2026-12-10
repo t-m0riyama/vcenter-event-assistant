@@ -42,7 +42,7 @@ test('保存してから開き直すと、影響範囲・負荷の高い VM・�
     result: {
       ...view,
       impact: impactOf('guest-saved'), top_vms: topVmsOf('guest-saved'), omitted_sections: [],
-      alarm_intervals: { items: [interval('保存したアラーム')], total: 1, truncated: false, observations: [{ vcenter_id: VC, vcenter_name: 'vc-main', status: 'ready' }] },
+      alarm_intervals: { items: [interval('保存したアラーム')], total: 4, truncated: true, observations: [{ vcenter_id: VC, vcenter_name: 'vc-main', status: 'ready' }] },
     },
   }
   // 詳細のスキーマは読めない結果を null にするため、3 つの節まで読める形か確かめる。
@@ -87,8 +87,10 @@ test('保存してから開き直すと、影響範囲・負荷の高い VM・�
   const topVms = page.getByRole('region', { name: '負荷の高い VM', exact: true })
   await expect(topVms.getByText(/guest-saved/)).toBeVisible()
   await expect(topVms.getByText(/guest-now/)).toHaveCount(0)
-  // 見出しの件数も保存した区間から数える
-  await page.getByText('保存の時点・警告 0 件', { exact: true }).click()
+  // グラフの帯と件数も保存した区間から。上限で切れたことと、見出しの内訳が保存した分だけから数えたものと分かる
+  await expect(page.getByRole('button', { name: '選択期間のアラームを見る（4 件）' })).toBeVisible()
+  await expect(page.getByText('保存の時点の区間です（全 4 件のうち 1 件を保存しています）。')).toBeVisible()
+  await page.getByText('保存の時点・警告 0 件（保存した 1 件から数えています。全 4 件）', { exact: true }).click()
   const alarms = page.getByRole('region', { name: '選択期間のアラーム', exact: true })
   await expect(alarms.getByText('保存したアラーム')).toBeVisible()
   await expect(alarms.getByText('今のアラーム')).toHaveCount(0)

@@ -216,12 +216,15 @@ export function AlarmHistoryView({ page, period, periodLoading = false, showingS
 
   const warnings = `警告 ${data?.yellow_count ?? 0} 件`
   const fromSaved = saved?.kind === 'saved' || saved?.kind === 'message'
+  // 保存した区間が上限で切れているとき、重大・警告の件数は保存した分だけから数える（切れた分の内訳は分からない）
+  const savedSubset = saved?.kind === 'saved' && saved.intervals.total > rows.length
+    ? `（保存した ${rows.length} 件から数えています。全 ${saved.intervals.total} 件）` : ''
   const summary = saved?.kind === 'message' ? '保存した結果に入っていません'
     : !period ? '期間を確認してください'
     : periodLoading ? '読み込み中…'
       : error && !data ? '取得失敗'
         : !data ? '読み込み中…'
-          : `${red > 0 ? warnings : `重大 0 件・${warnings}`}${error ? '・更新失敗' : ''}`
+          : `${red > 0 ? warnings : `重大 0 件・${warnings}`}${error ? '・更新失敗' : ''}${savedSubset}`
   return (
     <details id={ALARM_HISTORY_ID} className="timeline-disclosure timeline-alarm-history">
       <summary>
