@@ -96,8 +96,21 @@ function storage(kind: StorageKind): Storage | null {
   }
 }
 
+/**
+ * 保存先に書けなかった値（ブラウザの方針で保存先が使えない・容量が足りない）。鍵ごとに、書けなかった最後の値と
+ * 持ち主を持ち、そのタブの中だけで代わりに使う（読み直すと消える）。書けるように戻ったら消し、保存先を読む
+ * （ほかのタブが書いた値を隠さない）。持ち主が違えば使わない（利用者が替わっても混ざらない）。
+ */
+const memoryFallback = new Map<string, { owner: string; value: unknown }>()
+
+function memoryKey(kind: StorageKind, key: string): string {
+  return `${kind}:${key}`
+}
+
 /** 持ち主が一致するときだけ値を返す。 */
 export function readOwned(kind: StorageKind, key: string, owner: string): unknown {
+  const memory = memoryFallback.get(memoryKey(kind, key))
+  if (memory !== undefined && memory.owner === owner) return memory.value
   try {
     const raw = storage(kind)?.getItem(key)
     if (!raw) return null
@@ -111,10 +124,15 @@ export function readOwned(kind: StorageKind, key: string, owner: string): unknow
 }
 
 export function writeOwned(kind: StorageKind, key: string, owner: string, value: unknown): void {
+  const k = memoryKey(kind, key)
   try {
-    storage(kind)?.setItem(key, JSON.stringify({ owner, value }))
+    const s = storage(kind)
+    if (s === null) throw new Error('storage unavailable')
+    s.setItem(key, JSON.stringify({ owner, value }))
+    memoryFallback.delete(k)
   } catch {
-    // 保存できないブラウザでは記憶しない（件数が読み直しで戻るだけ）
+    // 保存できないときは、このタブの中だけメモリで覚える（読み直すと消える）
+    memoryFallback.set(k, { owner, value })
   }
 }
 
@@ -146,14 +164,40 @@ export function writeCursor(kind: StorageKind, key: string, owner: string, curso
   writeOwned(kind, key, owner, cursor)
 }
 
+/** ミリ秒の精度の時刻。遡る幅の計算だけに使い、2 つの時刻の前後は `compareAt` で比べる。 */
 export function atMs(at: string | null): number {
   if (at === null) return -Infinity
   const ms = parseApiUtcInstantMs(at)
   return Number.isFinite(ms) ? ms : -Infinity
 }
 
-function laterAt(a: string | null, b: string | null): string | null {
-  return atMs(b) > atMs(a) ? b : a
+/** 秒より細かい桁を比べる桁数（API はマイクロ秒まで返す。余裕を持たせる） */
+const FRACTION_DIGITS = 12
+
+/** 秒までの時刻（ミリ秒）と、秒の小数部の桁（右を 0 で埋めた文字列）。読めなければ null。 */
+function splitAt(at: string): { seconds: number; fraction: string } | null {
+  const m = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:[.,](\d+))?(.*)$/.exec(at.trim())
+  if (m === null) return null
+  const seconds = parseApiUtcInstantMs(`${m[1]}${m[3]}`)
+  if (!Number.isFinite(seconds)) return null
+  return { seconds, fraction: (m[2] ?? '').slice(0, FRACTION_DIGITS).padEnd(FRACTION_DIGITS, '0') }
+}
+
+/**
+ * 2 つの時刻の前後（負なら a が前、0 なら同じ、正なら a が後）。サーバーの文字列の精度を落とさずに比べる
+ * （ミリ秒に丸めると、同じミリ秒の中の 2 つの発火の前後が分からず、読んだ行を数え続ける）。
+ * タイムゾーンの表記（`Z`・`+00:00`・無し）と小数の桁数の違いを扱う。null と読めない時刻は最も前。
+ */
+export function compareAt(a: string | null, b: string | null): number {
+  const x = a === null ? null : splitAt(a)
+  const y = b === null ? null : splitAt(b)
+  if (x === null || y === null) return x === null ? (y === null ? 0 : -1) : 1
+  if (x.seconds !== y.seconds) return x.seconds < y.seconds ? -1 : 1
+  return x.fraction < y.fraction ? -1 : x.fraction > y.fraction ? 1 : 0
+}
+
+export function laterAt(a: string | null, b: string | null): string | null {
+  return compareAt(b, a) > 0 ? b : a
 }
 
 /** 項目ごとに新しい方を取る。遡った幅の中の区間は両方を合わせる。 */
@@ -168,14 +212,14 @@ export function laterCursor(a: NoticeCursor | null, b: NoticeCursor | null): Not
     historyId: Math.max(a.historyId, b.historyId),
     firedAt: laterAt(a.firedAt, b.firedAt),
     alarmsAt,
-    alarms: [...byId.values()].sort((x, y) => atMs(y.at) - atMs(x.at)).slice(0, ALARM_MARKS_LIMIT),
+    alarms: [...byId.values()].sort((x, y) => compareAt(y.at, x.at)).slice(0, ALARM_MARKS_LIMIT),
   }
 }
 
 /** 発火の行が記憶より後か（API の条件と同じ: id が大きいか、発火の時刻が後）。 */
 export function isNewFired(cursor: NoticeCursor | null, row: Pick<FiredRow, 'id' | 'occurred_at'>): boolean {
   if (cursor === null) return true
-  return row.id > cursor.historyId || (cursor.firedAt !== null && atMs(row.occurred_at) > atMs(cursor.firedAt))
+  return row.id > cursor.historyId || (cursor.firedAt !== null && compareAt(row.occurred_at, cursor.firedAt) > 0)
 }
 
 export function sameCursor(a: NoticeCursor | null, b: NoticeCursor | null): boolean {
@@ -185,10 +229,8 @@ export function sameCursor(a: NoticeCursor | null, b: NoticeCursor | null): bool
 /** 記憶がこの区間を既に含むか（時刻が記憶以前で、遡った幅の中なら id で数えたことがあるもの）。 */
 export function coversAlarm(cursor: NoticeCursor | null, row: Pick<AlarmRow, 'id' | 'first_seen_at'>): boolean {
   if (cursor === null) return false
-  const at = atMs(row.first_seen_at)
-  const top = atMs(cursor.alarmsAt)
-  if (at > top) return false
-  if (at <= top - ALARM_LOOKBACK_MS) return true
+  if (compareAt(row.first_seen_at, cursor.alarmsAt) > 0) return false
+  if (atMs(row.first_seen_at) <= atMs(cursor.alarmsAt) - ALARM_LOOKBACK_MS) return true
   return cursor.alarms.some((m) => m.id === row.id)
 }
 
@@ -330,7 +372,7 @@ function newAlarmCount(att: DashboardAttention, from: NoticeCursor | null): numb
   const covered = marks.filter((m) => coversAlarm(from, { id: m.id, first_seen_at: m.at })).length
   const unreturned = Math.max(0, alarms.total - marks.length)
   const oldest = marks.at(-1)
-  const unreturnedCovered = unreturned > 0 && oldest !== undefined && atMs(oldest.at) <= atMs(from?.alarmsAt ?? null)
+  const unreturnedCovered = unreturned > 0 && oldest !== undefined && compareAt(oldest.at, from?.alarmsAt ?? null) <= 0
   return Math.max(0, alarms.total - covered - (unreturnedCovered ? unreturned : 0))
 }
 
@@ -369,4 +411,5 @@ export function beginNewAlertsView(source: NewAlertSource): (shown: boolean) => 
 export function resetNewAlertCountForTests(scope: NewAlertScope | null = null): void {
   activeScope = scope
   lastKnown = null
+  memoryFallback.clear()
 }
