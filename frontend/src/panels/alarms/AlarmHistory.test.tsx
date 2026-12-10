@@ -311,9 +311,12 @@ describe('保存した区間（Issue #578 の PR G2）', () => {
   const intervals = (items: unknown[], observations: unknown[], total = items.length) =>
     ({ items, total, truncated: total > items.length, observations }) as never
 
-  it('保存した区間を上限で切ったときは全件数を添え、別途取得とは書かない', () => {
-    render(wrap(<AlarmHistoryView showingSaved period={period} page={savedPage([interval()])} saved={{ kind: 'saved', intervals: intervals([interval()], [], 5) }} />))
-    expect(screen.getByText(/保存の時点・/)).toBeInTheDocument()
+  it('保存した区間を上限で切ったときは全件数を添え、重大・警告は保存した分から数えたと書き、別途取得とは書かない', () => {
+    const red = { path: null, data: page([interval()], { red_count: 1, yellow_count: 0 }), loading: false, error: false, lastData: null }
+    render(wrap(<AlarmHistoryView showingSaved period={period} page={red} saved={{ kind: 'saved', intervals: intervals([interval()], [], 5) }} />))
+    expect(screen.getByText('保存した 1 件のうち重大 1 件')).toBeInTheDocument()
+    expect(screen.getByText('保存の時点・保存した 1 件のうち警告 0 件（全 5 件）')).toBeInTheDocument()
+    expect(screen.queryByText(/重大アラーム/)).toBeNull()
     expect(screen.getByText('保存の時点の区間です（状態も保存の時点のもの）。全 5 件のうち 1 件を保存しています。')).toBeInTheDocument()
     expect(screen.queryByText(/別途取得/)).toBeNull()
   })
@@ -326,9 +329,25 @@ describe('保存した区間（Issue #578 の PR G2）', () => {
     expect(screen.queryByText(/発生していたアラームはありません/)).toBeNull()
   })
 
+  it('区間があり、観測していない vCenter があれば、入っていない区間があると書く', () => {
+    const observations = [{ vcenter_id: VC, vcenter_name: 'vc A', status: 'ready' }, { vcenter_id: 'v2', vcenter_name: 'vc B', status: 'stale' }]
+    render(wrap(<AlarmHistoryView showingSaved period={period} page={savedPage([interval()])} saved={{ kind: 'saved', intervals: intervals([interval()], observations) }} />))
+    expect(screen.getByText('アラームの観測（保存の時点）:')).toBeInTheDocument()
+    expect(screen.getByRole('list', { name: 'アラームの観測（保存の時点）' })).toHaveTextContent('vc A は観測中vc B は最新の観測が古い')
+    expect(screen.getByText('観測していない間の区間は入っていません。')).toBeInTheDocument()
+    expect(screen.getByText('Host CPU usage')).toBeInTheDocument()
+  })
+
+  it('全件数が保存した件数より少ない形でも、件数を矛盾させない', () => {
+    render(wrap(<AlarmHistoryView showingSaved period={period} page={savedPage([interval(), interval({ id: 'row-2' })])} saved={{ kind: 'saved', intervals: intervals([interval(), interval({ id: 'row-2' })], [], 1) }} />))
+    expect(screen.queryByText(/全 1 件/)).toBeNull()
+    expect(screen.queryByText(/保存した 2 件のうち/)).toBeNull()
+  })
+
   it('保存した結果に入っていない理由を出す', () => {
     render(wrap(<AlarmHistoryView showingSaved period={period} page={{ path: null, data: null, loading: false, error: false, lastData: null }} saved={{ kind: 'message', text: '大きさの上限のため入れていません。' }} />))
-    expect(screen.getByText('保存の時点・保存した結果に入っていません')).toBeInTheDocument()
+    expect(screen.getByText('保存した結果に入っていません', { exact: true })).toBeInTheDocument()
+    expect(screen.queryByText(/保存の時点・/)).toBeNull()
     expect(screen.getByText('大きさの上限のため入れていません。')).toBeInTheDocument()
   })
 })

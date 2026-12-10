@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { IncidentTimelineViewResponse } from '../../api/schemas'
 import { emptyViewResponse } from '../../test/timelineViewFixtures'
-import { alarmObservationText, SAVED_CONTEXT_TEXT, savedContextSection } from './timelineSavedContext'
+import { alarmObservationNote, SAVED_CONTEXT_TEXT, savedAlarmTotal, savedContextSection } from './timelineSavedContext'
 
 const impact = (entityType: string | null) => ({
   target: { moid: 'host-1', entity_type: entityType, name: 'esx-1' },
@@ -51,28 +51,51 @@ describe('保存した結果の 3 つの節の出し分け（Issue #578 の PR G
       .toEqual({ kind: 'absent', text: '入れていません。' })
   })
 
+  const ready = { vcenter_id: 'v1', vcenter_name: 'vc-1', status: 'ready' as const }
+  const pending = { vcenter_id: 'v2', vcenter_name: 'vc-2', status: 'pending' as const }
+
   it('区間が 0 件のとき、観測の状態を書き、観測していなければ無かったとは言わない', () => {
-    expect(alarmObservationText([{ vcenter_id: 'v1', vcenter_name: 'vc-1', status: 'ready' }])).toEqual([
-      '記録された区間はありません（アラームの観測（保存の時点）: vc-1 は観測中）。',
-    ])
-    expect(alarmObservationText([
-      { vcenter_id: 'v1', vcenter_name: 'vc-1', status: 'ready' },
-      { vcenter_id: 'v2', vcenter_name: 'vc-2', status: 'pending' },
-    ])).toEqual([
-      '記録された区間はありません（アラームの観測（保存の時点）: vc-1 は観測中、vc-2 はまだ観測していない）。',
-      '観測していないため、アラームが無かったとは言えません。',
-    ])
-    expect(alarmObservationText([])).toEqual([
-      '記録された区間はありません（アラームの観測（保存の時点）: 観測する vCenter がありません）。',
-      '観測していないため、アラームが無かったとは言えません。',
-    ])
+    expect(alarmObservationNote([ready], false)).toEqual({
+      lead: '記録された区間はありません（アラームの観測（保存の時点）: vc-1 は観測中）。', vcenters: [], after: [],
+    })
+    expect(alarmObservationNote([], false)).toEqual({
+      lead: '記録された区間はありません（アラームの観測（保存の時点）: 観測する vCenter がありません）。',
+      vcenters: [], after: ['観測していないため、アラームが無かったとは言えません。'],
+    })
+  })
+
+  it('vCenter が 2 つ以上なら、観測の状態を vCenter ごとに分けて並べる', () => {
+    expect(alarmObservationNote([ready, pending], false)).toEqual({
+      lead: '記録された区間はありません。アラームの観測（保存の時点）:',
+      vcenters: ['vc-1 は観測中', 'vc-2 はまだ観測していない'],
+      after: ['観測していないため、アラームが無かったとは言えません。'],
+    })
+  })
+
+  it('区間があり、観測していない vCenter があれば、報告書と同じく入っていない区間があると書く', () => {
+    expect(alarmObservationNote([{ ...pending, status: 'failed' }], true)).toEqual({
+      lead: 'アラームの観測（保存の時点）: vc-2 は取得に失敗している。観測していない間の区間は入っていません。', vcenters: [], after: [],
+    })
+    expect(alarmObservationNote([ready, pending], true)).toEqual({
+      lead: 'アラームの観測（保存の時点）:', vcenters: ['vc-1 は観測中', 'vc-2 はまだ観測していない'],
+      after: ['観測していない間の区間は入っていません。'],
+    })
+    // すべて観測中なら書かない
+    expect(alarmObservationNote([ready], true)).toBeNull()
+  })
+
+  it('全件数は保存した件数より少なく読まない', () => {
+    expect(savedAlarmTotal({ items: [{}, {}] as never, total: 1, truncated: false, observations: [] })).toBe(2)
+    expect(savedAlarmTotal({ items: [{}] as never, total: 5, truncated: true, observations: [] })).toBe(5)
   })
 
   it('出す文に「異常なし」と読める文が無い', () => {
     const texts = [
       ...Object.values(SAVED_CONTEXT_TEXT),
-      ...alarmObservationText([]),
-      ...alarmObservationText([{ vcenter_id: 'v1', vcenter_name: 'vc-1', status: 'ready' }]),
+      ...[[], [ready], [ready, pending]].flatMap((observations) => [false, true].flatMap((hasItems) => {
+        const note = alarmObservationNote(observations, hasItems)
+        return note ? [note.lead, ...note.vcenters, ...note.after] : []
+      })),
     ]
     for (const text of texts) {
       expect(text).not.toMatch(/異常(は)?(なし|ありません)|問題(は)?(なし|ありません)|^なし。?$|発生していたアラームはありません/)

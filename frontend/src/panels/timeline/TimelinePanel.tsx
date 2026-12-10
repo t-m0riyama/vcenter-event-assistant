@@ -63,7 +63,7 @@ import { useAlarmClues } from './useAlarmClues'
 import { TimelineConfigDiffSection } from './TimelineConfigDiffSection'
 import { SavedImpactSection, TimelineImpactSection } from './TimelineImpactSection'
 import { SavedTopVmsSection, TimelineTopVmsSection } from './TimelineTopVmsSection'
-import { SAVED_CONTEXT_TEXT, savedContextSection } from './timelineSavedContext'
+import { SAVED_CONTEXT_TEXT, savedAlarmTotal, savedContextSection } from './timelineSavedContext'
 import { TimelineItemList } from './TimelineItemList'
 import { TimelineAlarmLanes } from './TimelineAlarmLanes'
 import { TimelineItemMarkers, type ItemMarkerSelection } from './TimelineItemMarkers'
@@ -551,7 +551,7 @@ export function TimelinePanel({
   const savedImpact = savedContextSection(savedResult, 'impact')
   const savedTopVms = savedContextSection(savedResult, 'top_vms')
   // 保存した区間は上限で切れていることがあるので、件数は保存した全件数を使う
-  const alarmCount = fromSavedAlarms && savedIntervals ? savedIntervals.total
+  const alarmCount = fromSavedAlarms && savedIntervals ? savedAlarmTotal(savedIntervals)
     : (alarmPage.lastData?.red_count ?? 0) + (alarmPage.lastData?.yellow_count ?? 0)
   // アラームの欄の失敗は role="alert" で読み上げる。読み込みの失敗の帯（role="alert"）が出ている間だけ外し、同じ失敗を
   // 二重に読み上げない。アラームの要求は帯を出さないので、アラームだけが失敗したときは欄で読み上げる（frontend.md）
@@ -598,8 +598,8 @@ export function TimelinePanel({
     alarmLaneNotes.push('アラームは対象では絞っていません（vCenter と moid の指定が必要です）。')
   }
   if (fromSavedAlarms) {
-    alarmLaneNotes.push(savedIntervals && savedIntervals.total > savedIntervals.items.length
-      ? `保存の時点の区間です（全 ${savedIntervals.total} 件のうち ${savedIntervals.items.length} 件を保存しています）。`
+    alarmLaneNotes.push(savedIntervals && savedAlarmTotal(savedIntervals) > savedIntervals.items.length
+      ? `保存の時点の区間です（全 ${savedAlarmTotal(savedIntervals)} 件のうち ${savedIntervals.items.length} 件を保存しています）。`
       : '保存の時点の区間です。')
   }
   else if (c.savedView) alarmLaneNotes.push('保存時点ではなく、現在の記録から取得しています。')
@@ -1489,7 +1489,7 @@ export function TimelinePanel({
           {c.savedView && (
             <p className="hint">
               {savedImpact.kind === 'legacy' ? `影響範囲・負荷の高い VM・構成の差分は、現在取得できる記録を参照しています。${SAVED_CONTEXT_TEXT.legacy}`
-                : '影響範囲・負荷の高い VM は保存した結果から出しています。構成の差分は、現在取得できる記録を参照しています。'}
+                : '保存した結果を開いています。構成の差分は、現在取得できる記録を参照しています。'}
             </p>
           )}
           {savedImpact.kind === 'live' || savedImpact.kind === 'legacy' ? (

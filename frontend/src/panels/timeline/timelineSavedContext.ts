@@ -5,7 +5,8 @@ import type { IncidentTimelineViewResponse } from '../../api/schemas'
  * 文は調査資料の報告書（`services/incident_timeline_export.py`）の文とそろえる。
  */
 export type SavedContextName = 'impact' | 'top_vms' | 'alarm_intervals'
-type AlarmObservations = NonNullable<IncidentTimelineViewResponse['alarm_intervals']>['observations']
+type SavedAlarmIntervals = NonNullable<IncidentTimelineViewResponse['alarm_intervals']>
+type AlarmObservations = SavedAlarmIntervals['observations']
 
 export const SAVED_CONTEXT_TEXT = {
   /** `omitted_sections` の欄が無い保存。この機能の前の保存と、外した節の名前さえ入らなかった保存を区別できない */
@@ -16,6 +17,7 @@ export const SAVED_CONTEXT_TEXT = {
   /** 期間のアラームが無い理由が分からない（報告書の「入れていません」と同じ） */
   notIncluded: '入れていません。',
   unobserved: '観測していないため、アラームが無かったとは言えません。',
+  missingWhileUnobserved: '観測していない間の区間は入っていません。',
 } as const
 
 export type SavedContextSection =
@@ -51,11 +53,33 @@ const OBSERVATION_LABELS = {
   disabled: '観測していない（無効）',
 } as const
 
-/** 区間が 0 件のときの文。「アラームが無かった」とは書かず、観測の状態を添える。 */
-export function alarmObservationText(observations: AlarmObservations): string[] {
-  const observed = observations.map(({ vcenter_name: name, status }) => `${name} は${OBSERVATION_LABELS[status]}`).join('、')
-    || '観測する vCenter がありません'
-  const lines = [`記録された区間はありません（アラームの観測（保存の時点）: ${observed}）。`]
-  if (observations.length === 0 || observations.some(({ status }) => status !== 'ready')) lines.push(SAVED_CONTEXT_TEXT.unobserved)
-  return lines
+/** 保存した区間の全件数。保存した件数より少なくは読まない（件数を矛盾させない）。 */
+export function savedAlarmTotal(intervals: SavedAlarmIntervals): number {
+  return Math.max(intervals.total, intervals.items.length)
+}
+
+/** アラームの観測の状態の注記。`lead` の後に `vcenters` を箇条書きで並べ、`after` を続ける。 */
+export type AlarmObservationNote = { lead: string; vcenters: string[]; after: string[] }
+
+/**
+ * 保存した区間に添える観測の状態（報告書と同じ文）。区間が 0 件のときは「アラームが無かった」とは書かずに観測の状態を添え、
+ * 区間があっても観測していない vCenter があれば、その間の区間が入っていないと書く。書くことが無ければ null。
+ * vCenter が 2 つ以上なら、読みやすいよう vCenter ごとに分けて並べる（1 つなら報告書と同じ 1 文）。
+ */
+export function alarmObservationNote(observations: AlarmObservations, hasItems: boolean): AlarmObservationNote | null {
+  const unobserved = observations.length === 0 || observations.some(({ status }) => status !== 'ready')
+  if (hasItems && !unobserved) return null
+  const labels = observations.map(({ vcenter_name: name, status }) => `${name} は${OBSERVATION_LABELS[status]}`)
+  const split = labels.length > 1
+  const observed = labels[0] ?? '観測する vCenter がありません'
+  if (!hasItems) {
+    return {
+      lead: split ? '記録された区間はありません。アラームの観測（保存の時点）:' : `記録された区間はありません（アラームの観測（保存の時点）: ${observed}）。`,
+      vcenters: split ? labels : [],
+      after: unobserved ? [SAVED_CONTEXT_TEXT.unobserved] : [],
+    }
+  }
+  return split
+    ? { lead: 'アラームの観測（保存の時点）:', vcenters: labels, after: [SAVED_CONTEXT_TEXT.missingWhileUnobserved] }
+    : { lead: `アラームの観測（保存の時点）: ${observed}。${SAVED_CONTEXT_TEXT.missingWhileUnobserved}`, vcenters: [], after: [] }
 }

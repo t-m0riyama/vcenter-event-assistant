@@ -4,7 +4,7 @@ import { apiGet } from '../../api'
 import { ALARM_NARROW_CLEAR_WINDOW_MS, parseAlarmHistoryPage, type AlarmHistoryPage, type AlarmInterval } from '../../api/schemas/alarmHistory'
 import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
 import type { IncidentTimelineViewResponse } from '../../api/schemas'
-import { alarmObservationText, SAVED_CONTEXT_TEXT } from '../timeline/timelineSavedContext'
+import { alarmObservationNote, SAVED_CONTEXT_TEXT, savedAlarmTotal } from '../timeline/timelineSavedContext'
 import { useTimeZone } from '../../datetime/useTimeZone'
 import { timelineEntryHash } from '../../routing/timelineHash'
 import { AlarmFetchError } from './AlarmFetchError'
@@ -216,22 +216,25 @@ export function AlarmHistoryView({ page, period, periodLoading = false, showingS
 
   const warnings = `警告 ${data?.yellow_count ?? 0} 件`
   const fromSaved = saved?.kind === 'saved' || saved?.kind === 'message'
+  const savedTotal = saved?.kind === 'saved' ? savedAlarmTotal(saved.intervals) : 0
   // 保存した区間が上限で切れているとき、重大・警告の件数は保存した分だけから数える（切れた分の内訳は分からない）
-  const savedSubset = saved?.kind === 'saved' && saved.intervals.total > rows.length
-    ? `（保存した ${rows.length} 件から数えています。全 ${saved.intervals.total} 件）` : ''
+  const subset = saved?.kind === 'saved' && savedTotal > rows.length
+  const subsetPrefix = subset ? `保存した ${rows.length} 件のうち` : ''
   const summary = saved?.kind === 'message' ? '保存した結果に入っていません'
     : !period ? '期間を確認してください'
     : periodLoading ? '読み込み中…'
       : error && !data ? '取得失敗'
         : !data ? '読み込み中…'
-          : `${red > 0 ? warnings : `重大 0 件・${warnings}`}${error ? '・更新失敗' : ''}${savedSubset}`
+          : `${subsetPrefix}${red > 0 ? warnings : `重大 0 件・${warnings}`}${error ? '・更新失敗' : ''}${subset ? `（全 ${savedTotal} 件）` : ''}`
+  const observation = saved?.kind === 'saved' && !periodLoading && data
+    ? alarmObservationNote(saved.intervals.observations, rows.length > 0) : null
   return (
     <details id={ALARM_HISTORY_ID} className="timeline-disclosure timeline-alarm-history">
       <summary>
         <strong>選択期間のアラーム</strong>{' '}
-        {data && red > 0 && <span className="badge badge--critical">重大アラーム {red} 件</span>}{' '}
+        {data && red > 0 && <span className="badge badge--critical">{subset ? `${subsetPrefix}重大 ${red} 件` : `重大アラーム ${red} 件`}</span>}{' '}
         <span className="timeline-disclosure__note">
-          {fromSaved ? '保存の時点・' : showingSaved && '別途取得・'}{summary}
+          {saved?.kind === 'saved' ? '保存の時点・' : showingSaved && !fromSaved && '別途取得・'}{summary}
         </span>
       </summary>
       <section aria-label="選択期間のアラーム">
@@ -243,7 +246,7 @@ export function AlarmHistoryView({ page, period, periodLoading = false, showingS
         {saved?.kind === 'saved' && (
           <p className="hint">
             保存の時点の区間です（状態も保存の時点のもの）。
-            {saved.intervals.total > rows.length && `全 ${saved.intervals.total} 件のうち ${rows.length} 件を保存しています。`}
+            {subset && `全 ${savedTotal} 件のうち ${rows.length} 件を保存しています。`}
           </p>
         )}
         {saved?.kind === 'message' && <p>{saved.text}</p>}
@@ -258,10 +261,17 @@ export function AlarmHistoryView({ page, period, periodLoading = false, showingS
         ) : (
           <p role={announceError ? 'alert' : undefined}>選択期間のアラームを取得できませんでした。</p>
         ))}
+        {observation && (
+          <>
+            <p>{observation.lead}</p>
+            {observation.vcenters.length > 0 && (
+              <ul aria-label="アラームの観測（保存の時点）">{observation.vcenters.map((text) => <li key={text}>{text}</li>)}</ul>
+            )}
+            {observation.after.map((text) => <p key={text}>{text}</p>)}
+          </>
+        )}
         {!periodLoading && data && (rows.length === 0 ? (
-          saved?.kind === 'saved'
-            ? alarmObservationText(saved.intervals.observations).map((text) => <p key={text}>{text}</p>)
-            : <p>この期間に発生していたアラームはありません。</p>
+          saved?.kind !== 'saved' && <p>この期間に発生していたアラームはありません。</p>
         ) : layout === 'cards' ? (
           <ul className="alarm-history-cards" role="list">{rows.map(renderRow)}</ul>
         ) : (

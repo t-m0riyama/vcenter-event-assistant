@@ -90,9 +90,84 @@ test('保存してから開き直すと、影響範囲・負荷の高い VM・�
   // グラフの帯と件数も保存した区間から。上限で切れたことと、見出しの内訳が保存した分だけから数えたものと分かる
   await expect(page.getByRole('button', { name: '選択期間のアラームを見る（4 件）' })).toBeVisible()
   await expect(page.getByText('保存の時点の区間です（全 4 件のうち 1 件を保存しています）。')).toBeVisible()
-  await page.getByText('保存の時点・警告 0 件（保存した 1 件から数えています。全 4 件）', { exact: true }).click()
+  await expect(page.getByText('保存した 1 件のうち重大 1 件', { exact: true })).toBeVisible()
+  await page.getByText('保存の時点・保存した 1 件のうち警告 0 件（全 4 件）', { exact: true }).click()
   const alarms = page.getByRole('region', { name: '選択期間のアラーム', exact: true })
   await expect(alarms.getByText('保存したアラーム')).toBeVisible()
   await expect(alarms.getByText('今のアラーム')).toHaveCount(0)
   expect(live).toEqual([])
+})
+
+type Snap = { id: string; note: string; result: Record<string, unknown> }
+const snapId = (n: number) => `00000000-0000-4000-8000-0000000000${String(n).padStart(2, '0')}`
+const savedAll = (tag: string) => ({
+  impact: impactOf(`guest-saved-${tag}`), top_vms: topVmsOf(`guest-saved-${tag}`), omitted_sections: [],
+  alarm_intervals: { items: [interval(`保存アラーム-${tag}`)], total: 1, truncated: false, observations: [{ vcenter_id: VC, vcenter_name: 'vc-main', status: 'ready' }] },
+})
+
+test('保存した結果どうしの切り替えと、今の記録の取得中の切り替えで、前の値・前の応答が残らない', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 900 })
+  const range = { from: view.from_utc, to: view.to_utc }
+  const viewRequest = { ...range, vcenter_id: VC, entity_moid: HOST.moid }
+  const snaps: Snap[] = [
+    { id: snapId(1), note: 'A', result: savedAll('A') },
+    { id: snapId(2), note: 'B-欄なし', result: {} },
+    { id: snapId(3), note: 'C', result: savedAll('C') },
+    { id: snapId(4), note: 'D-外した', result: { omitted_sections: ['impact', 'top_vms', 'alarm_intervals'] } },
+  ]
+  const detailOf = (snap: Snap) => ({
+    snapshot_id: snap.id, ...range, timestamp_utc: view.to_utc, operator_note: snap.note,
+    build_request_payload: range, view_request: viewRequest, has_result: true, result: { ...view, ...snap.result },
+  })
+  // 今の記録は遅れて返す（届く前に保存した結果へ切り替える）
+  const slow = async () => { await new Promise((resolve) => setTimeout(resolve, 2000)) }
+  await page.route('**/api/incident-timeline/view', (route) => route.fulfill({ json: view }))
+  await page.route('**/api/inventory/impact?*', async (route) => { await slow(); await route.fulfill({ json: impactOf('guest-now') }).catch(() => {}) })
+  await page.route('**/api/inventory/top-vms?*', async (route) => { await slow(); await route.fulfill({ json: topVmsOf('guest-now') }).catch(() => {}) })
+  await page.route('**/api/alarms/history?*', async (route) => {
+    await slow()
+    await route.fulfill({ json: { items: [interval('今のアラーム')], next_cursor: null, red_count: 1, yellow_count: 0 } }).catch(() => {})
+  })
+  await page.route('**/api/incident-timeline/snapshots/manual?*', (route) => route.fulfill({
+    json: { items: snaps.map((snap) => ({ ...detailOf(snap), result: undefined })), total: snaps.length, limit: 20, offset: 0 },
+  }))
+  for (const snap of snaps) {
+    await page.route(`**/api/incident-timeline/snapshots/manual/${snap.id}`, (route) => route.fulfill({ json: detailOf(snap) }))
+  }
+  const impact = page.getByRole('region', { name: '影響範囲', exact: true })
+  const leftovers = (pattern: RegExp) => expect(page.locator('main').getByText(pattern)).toHaveCount(0)
+  const snapshots = page.getByRole('region', { name: 'スナップショット', exact: true })
+  const open = async (note: string) => {
+    const toggle = snapshots.getByRole('button', { name: 'スナップショット', exact: true })
+    if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click()
+    await snapshots.getByRole('button', { name: note, exact: true }).click()
+    await expect(page.getByRole('note', { name: '保存結果を表示中' })).toBeVisible()
+  }
+
+  // 今の表示の取得中に A を開く。遅れて届いた今の値は出ない
+  await page.goto(`/#/timeline?${new URLSearchParams({ ...range, vcenter_id: VC, entity_moid: HOST.moid })}`)
+  await open('A')
+  await expect(impact.getByRole('button', { name: 'guest-saved-A で絞る' })).toBeVisible()
+  await page.waitForTimeout(2500)
+  await leftovers(/guest-now|今のアラーム/)
+  // 欄の無い保存（今の記録を引く）の取得中に C へ。A の値も、B の遅れた応答も残らない
+  await open('B-欄なし')
+  await open('C')
+  await expect(impact.getByRole('button', { name: 'guest-saved-C で絞る' })).toBeVisible()
+  await page.waitForTimeout(2500)
+  await leftovers(/guest-now|今のアラーム|guest-saved-A|保存アラーム-A/)
+  // C から外した保存へ。C の値は残らない
+  await open('D-外した')
+  await expect(page.getByText('大きさの上限のため入れていません。')).toHaveCount(3)
+  await leftovers(/guest-saved-C|保存アラーム-C|guest-now/)
+  // 欄の無い保存は今の値を出し、A に戻すとその値は残らない
+  await open('B-欄なし')
+  await expect(impact.getByRole('button', { name: 'guest-now で絞る' })).toBeVisible({ timeout: 10_000 })
+  await open('A')
+  await expect(impact.getByRole('button', { name: 'guest-saved-A で絞る' })).toBeVisible()
+  await leftovers(/guest-now|今のアラーム/)
+  // 現在のデータで再集計すると、保存した値は残らない
+  await page.getByRole('button', { name: '現在のデータで再集計' }).click()
+  await expect(impact.getByRole('button', { name: 'guest-now で絞る' })).toBeVisible({ timeout: 10_000 })
+  await leftovers(/guest-saved-A|保存アラーム-A|保存の時点/)
 })

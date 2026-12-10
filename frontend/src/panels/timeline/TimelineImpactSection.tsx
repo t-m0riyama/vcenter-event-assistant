@@ -354,6 +354,10 @@ export function SavedImpactSection({ impact, message, vcenterId, timeZone, onFil
           <>
             <p className="hint">保存の時点の値です。時点は保存のときに決めたものです。</p>
             <ImpactBody impact={impact} vcenterId={vcenterId} timeZone={timeZone} onFilterEntity={onFilterEntity} />
+            <p className="hint">
+              マウントとパスの変化は保存していません。
+              最後の収集 {impact.last_success_at ? formatIsoInTimeZone(impact.last_success_at, timeZone) : '未収集'}（保存の時点）。
+            </p>
           </>
         ) : <p className="hint">{message}</p>}
       </div>
