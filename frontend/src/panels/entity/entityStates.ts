@@ -18,7 +18,7 @@ export type EntityStateReads = {
   readonly elementKeys: readonly ('host.sensor' | 'host.hardware_status')[]
   /**
    * そのホストに割り当てたライセンスを読むか（計画書 9 章の 22）。推す案 (b)〔ホストに割り当てたライセンスの名前と
-   * 期限を出す〕で実装。利用者の確認待ち。出さない場合は ``ENTITY_STATE_READS.host.assignedLicense`` を false。
+   * 期限を出す〕で実装。2026-12-10 に利用者が「出す」と決定。出さない設定にする場合は ``ENTITY_STATE_READS.host.assignedLicense`` を false。
    * 偽にすると、要求を送らず、{@link LICENSE_ELSEWHERE_NOTE} を出す。
    *
    * 制限: 収集は 1 つのホストに 2 つ目の割り当てがあると、その要素を ``<moid>#2`` と名付ける。この区画は要素を
