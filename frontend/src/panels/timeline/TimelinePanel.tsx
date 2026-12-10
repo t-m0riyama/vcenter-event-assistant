@@ -514,6 +514,9 @@ export function TimelinePanel({
     alarmRefreshRevision,
   )
   const alarmCount = (alarmPage.lastData?.red_count ?? 0) + (alarmPage.lastData?.yellow_count ?? 0)
+  // アラームの欄の失敗は role="alert" で読み上げる。読み込みの失敗の帯（role="alert"）が出ている間だけ外し、同じ失敗を
+  // 二重に読み上げない。アラームの要求は帯を出さないので、アラームだけが失敗したときは欄で読み上げる（frontend.md）
+  const alarmAnnounceError = c.error === null
   const clueConditions = c.loadedRequest ? pickAlarmClueConditions(c.loadedRequest) : null
   const alarmSelectionKey = JSON.stringify(clueConditions)
   // 選択中は、次のページを受け取るまで最後に取得できた候補を保つ。
@@ -1587,6 +1590,7 @@ export function TimelinePanel({
         periodLoading={alarmLoading}
         showingSaved={c.savedView !== null}
         layout={narrowWorkbench ? 'table' : 'cards'}
+        announceError={alarmAnnounceError}
       />
 
       {!targetFirst && workbenchTarget}
@@ -1790,8 +1794,8 @@ export function TimelinePanel({
       <section className="timeline-now" aria-labelledby={nowHeadingId}>
         <h2 id={nowHeadingId} className="timeline-group-title">今起きていること（期間に関係なし）</h2>
         <div className="timeline-now__panels">
-          <CurrentAlarms key={JSON.stringify([vcenterId, entityMoid, active])} vcenterId={vcenterId} entityMoid={entityMoid} active={active} refreshRevision={alarmRefreshRevision} showingSaved={c.savedView !== null} />
-          <RunningTasks key={JSON.stringify(['running-tasks', vcenterId, entityMoid, active])} vcenterId={vcenterId} entityMoid={entityMoid} active={active} refreshRevision={alarmRefreshRevision} showingSaved={c.savedView !== null} />
+          <CurrentAlarms key={JSON.stringify([vcenterId, entityMoid, active])} vcenterId={vcenterId} entityMoid={entityMoid} active={active} refreshRevision={alarmRefreshRevision} showingSaved={c.savedView !== null} announceError={alarmAnnounceError} />
+          <RunningTasks key={JSON.stringify(['running-tasks', vcenterId, entityMoid, active])} vcenterId={vcenterId} entityMoid={entityMoid} active={active} refreshRevision={alarmRefreshRevision} showingSaved={c.savedView !== null} announceError={alarmAnnounceError} />
         </div>
       </section>
       <h2 className="timeline-group-title">選んだ期間の出来事</h2>

@@ -158,14 +158,19 @@ export function SummaryPanel({ onError, active = true }: { onError: (e: string |
       ) : loadState === 'error' || !data ? (
         <p className="hint">概要を読み込めませんでした。上部のメッセージを確認してください。</p>
       ) : (
-        <SummaryBody data={data} vcenterNameOf={vcenterNameOf} />
+        <SummaryBody data={data} vcenterNameOf={vcenterNameOf} summaryFailed={bannerShown} />
       )}
     </div>
   )
 }
 
 /** 概要の本体（統計・要注意イベント・アラームとタスク・種別・ホスト）。 */
-function SummaryBody({ data, vcenterNameOf }: { data: Summary; vcenterNameOf: (vcenterId: string) => string | undefined }) {
+function SummaryBody({ data, vcenterNameOf, summaryFailed }: {
+  data: Summary
+  vcenterNameOf: (vcenterId: string) => string | undefined
+  /** 上の帯（本体の失敗）が出ているか。出ている間はアラームの欄の失敗を読み上げない */
+  summaryFailed: boolean
+}) {
   const { timeZone } = useTimeZone()
   const notableRows = asArray<EventRow>(data.top_notable_events)
   const topEventTypesRows = asArray<Summary['top_event_types_24h'][number]>(
@@ -277,8 +282,9 @@ function SummaryBody({ data, vcenterNameOf }: { data: Summary; vcenterNameOf: (v
 
       {/* 収集が無効なら、それぞれ 1 行の案内になる */}
       <div className="summary-panel__collections">
-        <AlarmSummary />
-        <RunningTaskSummary />
+        {/* 上の帯（本体の失敗）が出ている間だけ、欄の失敗の読み上げを外す（AttentionSection と同じ） */}
+        <AlarmSummary announceError={!summaryFailed} />
+        <RunningTaskSummary announceError={!summaryFailed} />
       </div>
 
       <details className="toolbar__filters-details summary-panel__event-type-details">

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { TimeZoneProvider } from '../../datetime/TimeZoneProvider'
 import { EntityDetailPanel } from './EntityDetailPanel'
-import { historySection, inventorySection, type EntitySection } from './entitySections'
+import { ENTITY_SECTIONS, historySection, inventorySection, type EntitySection, type EntitySectionProps } from './entitySections'
 
 const VC = '11111111-1111-4111-8111-111111111111'
 const OTHER_VC = '22222222-2222-4222-8222-222222222222'
@@ -66,19 +66,27 @@ function navigate(hash: string) {
   })
 }
 
+/** 見出しの挙動だけを見るテストでは区画を描かない（区画の要求で fetch の順番がずれないように）。区画は個別に渡す。 */
+const NO_SECTIONS: EntitySection[] = []
+
 function renderPanel(props: Partial<Parameters<typeof EntityDetailPanel>[0]> = {}) {
   const onBack = vi.fn()
   const view = render(
     <TimeZoneProvider>
-      <EntityDetailPanel active onBack={onBack} {...props} />
+      <EntityDetailPanel active onBack={onBack} sections={NO_SECTIONS} {...props} />
     </TimeZoneProvider>,
   )
   const rerender = (next: Partial<Parameters<typeof EntityDetailPanel>[0]>) => view.rerender(
     <TimeZoneProvider>
-      <EntityDetailPanel active onBack={onBack} {...props} {...next} />
+      <EntityDetailPanel active onBack={onBack} sections={NO_SECTIONS} {...props} {...next} />
     </TimeZoneProvider>,
   )
   return { ...view, onBack, rerender }
+}
+
+function setVisibility(state: DocumentVisibilityState) {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
+  document.dispatchEvent(new Event('visibilitychange'))
 }
 
 function heading() {
@@ -90,6 +98,8 @@ describe('EntityDetailPanel', () => {
     installFetch()
   })
   afterEach(() => {
+    vi.useRealTimers()
+    setVisibility('visible')
     vi.unstubAllGlobals()
     setHash('#/summary')
   })
@@ -146,6 +156,130 @@ describe('EntityDetailPanel', () => {
     expect(screen.queryByText('区画の中身')).not.toBeInTheDocument()
     expect(section).not.toHaveBeenCalled()
     expect(screen.queryByRole('button', { name: /再試行/ })).not.toBeInTheDocument()
+  })
+
+  it('見出しに、区画の応答から作った現在の重大アラームと発火中のアラートの件数を出す（PR C）', async () => {
+    setHash(`#/entity/${VC}/host-10`)
+    const reported: { report?: EntitySectionProps['reportCount'] } = {}
+    const sections: EntitySection[] = [{
+      id: 'alarms', title: 'アラームとアラート', appliesTo: historySection,
+      render: ({ reportCount }) => { reported.report = reportCount; return <p>区画</p> },
+    }]
+    renderPanel({ sections })
+    await answer(0, jsonResponse(summary()))
+    const facts = screen.getByRole('group', { name: '対象の情報' })
+    // 区画が知らせるまでは分からない（0 件と書かない）
+    expect(within(facts).getByText('現在の重大アラーム').nextSibling).toHaveTextContent('—')
+    expect(within(facts).getByText('発火中のアラート').nextSibling).toHaveTextContent('—')
+    act(() => {
+      reported.report?.('alarms', 2)
+      reported.report?.('alerts', 0)
+    })
+    expect(within(facts).getByText('現在の重大アラーム').nextSibling).toHaveTextContent('2 件')
+    expect(within(facts).getByText('発火中のアラート').nextSibling).toHaveTextContent('0 件')
+    // 自動更新で区画が新しくなると、見出しも同じ値になる
+    act(() => reported.report?.('alerts', 1))
+    expect(within(facts).getByText('発火中のアラート').nextSibling).toHaveTextContent('1 件')
+    // 取り直しに失敗した区画の件数は、前回の値だと分かるようにする
+    act(() => reported.report?.('alarms', 2, true))
+    expect(within(facts).getByText('現在の重大アラーム').nextSibling).toHaveTextContent('2 件（更新失敗・前回値）')
+  })
+
+  it('期間を 1 回だけ決めて全区画に渡し、見出しに絶対の期間を出す。見えるようになったら全区画の期間を進める', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(new Date('2026-12-09T06:00:00Z'))
+    const seen: Record<string, EntitySectionProps['period'][]> = { a: [], b: [] }
+    const sections: EntitySection[] = ['a', 'b'].map((id) => ({
+      id, title: id, appliesTo: historySection,
+      render: ({ period }) => { seen[id].push(period); return <p>{id}</p> },
+    }))
+    setHash(`#/entity/${VC}/host-10?range=6h`)
+    renderPanel({ sections })
+    await answer(0, jsonResponse(summary()))
+    expect(seen.a.at(-1)).toEqual({ from: '2026-12-09T00:00:00.000Z', to: '2026-12-09T06:00:00.000Z' })
+    expect(seen.b.at(-1)).toEqual(seen.a.at(-1))
+    expect(screen.getByText(/^対象の期間: .+ 〜 .+$/)).toBeInTheDocument()
+
+    act(() => setVisibility('hidden'))
+    act(() => { vi.setSystemTime(new Date('2026-12-09T06:10:00Z')) })
+    act(() => setVisibility('visible'))
+    expect(seen.a.at(-1)).toEqual({ from: '2026-12-09T00:10:00.000Z', to: '2026-12-09T06:10:00.000Z' })
+    expect(seen.b.at(-1)).toEqual(seen.a.at(-1))
+    vi.useRealTimers()
+  })
+
+  function stubSectionFetch() {
+    const urls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      urls.push(url)
+      return jsonResponse(url.startsWith('/api/entities/summary') ? summary()
+        : url.startsWith('/api/events') ? { total: 0, items: [] }
+        : url.startsWith('/api/entities/alerts') ? { enabled_rule_count: 0, items: [] }
+          : url.startsWith('/api/alarms/active') ? { vcenters: [], items: [], next_cursor: null }
+            : { items: [], next_cursor: null, red_count: 0, yellow_count: 0 })
+    }))
+    const count = (prefix: string) => urls.filter((url) => url.startsWith(prefix)).length
+    const lastWindow = (prefix: string) => {
+      const params = new URL(`http://x${urls.filter((url) => url.startsWith(prefix)).at(-1)}`).searchParams
+      return { from: params.get('from'), to: params.get('to') }
+    }
+    return { count, lastWindow }
+  }
+
+  it('隠れている間に間隔を過ぎても読まず、見えるようになったら全部分をちょうど 1 回、進めた期間で読み直す', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(new Date('2026-12-09T06:00:00Z'))
+    const { count, lastWindow } = stubSectionFetch()
+    setHash(`#/entity/${VC}/host-10?range=6h`)
+    renderPanel({ sections: ENTITY_SECTIONS })
+    await waitFor(() => expect(count('/api/entities/alerts')).toBe(1))
+    await waitFor(() => expect(count('/api/alarms/history')).toBe(1))
+    expect(lastWindow('/api/alarms/history')).toEqual({ from: '2026-12-09T00:00:00.000Z', to: '2026-12-09T06:00:00.000Z' })
+    act(() => setVisibility('hidden'))
+    await act(async () => { await vi.advanceTimersByTimeAsync(10 * 60_000) })
+    expect(count('/api/entities/alerts')).toBe(1)
+    const shownAt = Date.now()
+    act(() => setVisibility('visible'))
+    await waitFor(() => expect(count('/api/entities/alerts')).toBe(2))
+    await waitFor(() => expect(count('/api/alarms/history')).toBe(2))
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    expect(count('/api/entities/alerts')).toBe(2)
+    expect(count('/api/alarms/active')).toBe(2)
+    expect(count('/api/alarms/history')).toBe(2)
+    // 要求の期間が、見えるようになった時刻まで進んでいる（見出しの「対象の期間」と同じ窓）
+    expect(lastWindow('/api/alarms/history')).toEqual({
+      from: new Date(shownAt - 6 * 3_600_000).toISOString(), to: new Date(shownAt).toISOString(),
+    })
+    // 自動更新しないイベントと構成の差分の区画も、パネルが進めた同じ窓で読み直す
+    await waitFor(() => expect(count('/api/events')).toBe(2))
+    await waitFor(() => expect(count('/api/inventory/config-diffs')).toBe(2))
+    expect(lastWindow('/api/events')).toEqual(lastWindow('/api/alarms/history'))
+    expect(lastWindow('/api/inventory/config-diffs')).toEqual(lastWindow('/api/alarms/history'))
+    vi.useRealTimers()
+  })
+
+  it('詳細画面のタブを離れて戻ると、全部分をちょうど 1 回、進めた期間で読み直す', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(new Date('2026-12-09T06:00:00Z'))
+    const { count, lastWindow } = stubSectionFetch()
+    setHash(`#/entity/${VC}/host-10?range=6h`)
+    const { rerender } = renderPanel({ sections: ENTITY_SECTIONS })
+    await waitFor(() => expect(count('/api/alarms/history')).toBe(1))
+    await waitFor(() => expect(count('/api/entities/alerts')).toBe(1))
+    await waitFor(() => expect(count('/api/alarms/active')).toBe(1))
+    rerender({ active: false })
+    await act(async () => { await vi.advanceTimersByTimeAsync(3 * 60_000) })
+    expect(count('/api/entities/alerts')).toBe(1)
+    const shownAt = Date.now()
+    rerender({ active: true })
+    await waitFor(() => expect(count('/api/alarms/history')).toBe(2))
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    expect(count('/api/entities/alerts')).toBe(2)
+    expect(count('/api/alarms/active')).toBe(2)
+    expect(count('/api/alarms/history')).toBe(2)
+    expect(lastWindow('/api/alarms/history').to).toBe(new Date(shownAt).toISOString())
+    vi.useRealTimers()
   })
 
   it('vCenter 以外の 404（経路が無い古いサーバーなど）は、一般の失敗と同じく理由と再試行を出す', async () => {

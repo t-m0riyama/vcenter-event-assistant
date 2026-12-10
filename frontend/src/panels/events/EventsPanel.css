@@ -221,3 +221,19 @@ tr.event-row--action-required {
   }
 }
 
+/* 対象の moid の絞り込み（Issue #553 の対象の詳細画面からのリンク）。色は variables.css のトークンだけ */
+.events-entity-moid-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-2) var(--spacing-3);
+  margin: var(--spacing-2) 0;
+  font-size: var(--font-size-footnote);
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.events-entity-moid-filter code {
+  font-family: var(--font-family-mono);
+}
+

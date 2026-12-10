@@ -35,7 +35,8 @@ DETECTED_PATTERNS_WINDOW = timedelta(hours=24)
 # 障害パターンの判定を覚えておく秒数。概要を開いている画面の数だけ判定を走らせないため。
 DETECTED_PATTERNS_CACHE_SECONDS = 60
 
-_FIRING = (AlertState.state == "firing", AlertRule.is_enabled.is_(True))
+# 発火中のアラートの数え方。概要・タブの印・対象の詳細画面（``services/entity_alerts.py``）で同じにする。
+FIRING_ALERT_CONDITIONS = (AlertState.state == "firing", AlertRule.is_enabled.is_(True))
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +44,7 @@ logger = logging.getLogger(__name__)
 async def count_firing_alerts(session: AsyncSession) -> int:
     """有効なルールで発火中のアラートの数。タブの印（``/api/dashboard/attention``）と同じ数え方。"""
     result = await session.execute(
-        select(func.count()).select_from(AlertState).join(AlertRule, AlertRule.id == AlertState.rule_id).where(*_FIRING)
+        select(func.count()).select_from(AlertState).join(AlertRule, AlertRule.id == AlertState.rule_id).where(*FIRING_ALERT_CONDITIONS)
     )
     return int(result.scalar_one() or 0)
 
@@ -75,7 +76,7 @@ async def read_firing_alerts(session: AsyncSession, perf_sample_interval_seconds
         await session.execute(
             select(AlertState, AlertRule)
             .join(AlertRule, AlertRule.id == AlertState.rule_id)
-            .where(*_FIRING)
+            .where(*FIRING_ALERT_CONDITIONS)
             .order_by(level_rank, AlertState.fired_at.desc(), AlertState.id)
             .limit(ATTENTION_ROWS_LIMIT)
         )

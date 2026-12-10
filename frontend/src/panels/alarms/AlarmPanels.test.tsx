@@ -130,6 +130,149 @@ it('filters by current direct entity, and restarts pagination on 409', async () 
   expect(vi.mocked(apiGet).mock.calls[2][0]).not.toContain('cursor=')
 })
 
+it('dashboard: reports a failed first load without a stale table', async () => {
+  vi.mocked(apiGet).mockRejectedValueOnce(new Error('down'))
+  render(wrap(<AlarmSummary />))
+  expect(await screen.findByText('アラームを取得できませんでした。')).toBeInTheDocument()
+  expect(screen.queryByRole('table')).not.toBeInTheDocument()
+})
+
+it('timeline: reports a failed first load in the heading and the body', async () => {
+  vi.mocked(apiGet).mockRejectedValueOnce(new Error('down'))
+  render(wrap(<CurrentAlarms active vcenterId={source.vcenter_id} entityMoid="vm-1" />))
+  expect(await screen.findByText('取得失敗')).toBeInTheDocument()
+  expect(screen.getByText('アラームを取得できませんでした。')).toBeInTheDocument()
+  expect(screen.queryByRole('table')).not.toBeInTheDocument()
+})
+
+const alarmItem = (name: string) => ({
+  vcenter_id: source.vcenter_id, alarm_key: name, alarm_name: name, alarm_moid: 'alarm-1', entity_name: 'vm', entity_moid: 'vm-1',
+  entity_type: 'VirtualMachine', severity: 'red', triggered_at: '2026-01-01T00:00:00Z', acknowledged: false,
+})
+const readySource = { ...source, status: 'ready' }
+
+it('timeline: keeps the rows while refreshing and after a failed refresh, with a retry', async () => {
+  vi.mocked(apiGet)
+    .mockResolvedValueOnce({ vcenters: [readySource], items: [alarmItem('alarm A')], next_cursor: null })
+    .mockRejectedValueOnce(new Error('down'))
+    .mockResolvedValueOnce({ vcenters: [readySource], items: [alarmItem('alarm B')], next_cursor: null })
+  const view = render(wrap(<CurrentAlarms active vcenterId={source.vcenter_id} entityMoid="vm-1" refreshRevision={0} />))
+  await screen.findByText('alarm A')
+  view.rerender(wrap(<CurrentAlarms active vcenterId={source.vcenter_id} entityMoid="vm-1" refreshRevision={1} />))
+  expect(screen.getByText('alarm A')).toBeInTheDocument()
+  expect(await screen.findByText(/^更新に失敗しました（.+ の結果を表示しています）。$/)).toBeInTheDocument()
+  expect(screen.getByText('alarm A')).toBeInTheDocument()
+  // 見出しは前の結果の件数のまま（「取得失敗」にしない）。閉じていても失敗が分かるよう「更新失敗」を足す
+  expect(screen.queryByText('取得失敗')).not.toBeInTheDocument()
+  const summary = () => screen.getByText('alarm A').closest('details')!.querySelector('summary')!
+  expect(summary()).toHaveTextContent(/・更新失敗$/)
+  // 本体の失敗の帯と重ならない場所では、失敗を読み上げる（frontend.md）
+  expect(screen.getByText(/^更新に失敗しました/).closest('[role="alert"]')).not.toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '現在のアラームを再試行' }))
+  expect(await screen.findByText('alarm B')).toBeInTheDocument()
+  expect(screen.queryByText(/更新に失敗しました/)).not.toBeInTheDocument()
+  expect(screen.getByText('alarm B').closest('details')!.querySelector('summary')!).not.toHaveTextContent('更新失敗')
+})
+
+it('timeline: does not announce the failure where the panel failure banner already does', async () => {
+  vi.mocked(apiGet).mockRejectedValueOnce(new Error('down'))
+  render(wrap(<CurrentAlarms active vcenterId={source.vcenter_id} entityMoid="vm-1" announceError={false} />))
+  const text = await screen.findByText('アラームを取得できませんでした。')
+  expect(text.closest('[role="alert"]')).toBeNull()
+})
+
+it('reports a stale current critical count after a failed refresh', async () => {
+  vi.mocked(apiGet)
+    .mockResolvedValueOnce({ vcenters: [readySource], items: [alarmItem('alarm A')], next_cursor: null })
+    .mockRejectedValueOnce(new Error('down'))
+  const onCount = vi.fn()
+  const view = render(wrap(<CurrentAlarms active vcenterId={source.vcenter_id} entityMoid="vm-1" refreshRevision={0} onCurrentRedCount={onCount} />))
+  await waitFor(() => expect(onCount).toHaveBeenLastCalledWith(3, false))
+  view.rerender(wrap(<CurrentAlarms active vcenterId={source.vcenter_id} entityMoid="vm-1" refreshRevision={1} onCurrentRedCount={onCount} />))
+  await waitFor(() => expect(onCount).toHaveBeenLastCalledWith(3, true))
+})
+
+it('timeline: offers a retry after a failed first load', async () => {
+  vi.mocked(apiGet).mockRejectedValueOnce(new Error('down')).mockResolvedValueOnce({ vcenters: [readySource], items: [alarmItem('alarm A')], next_cursor: null })
+  render(wrap(<CurrentAlarms active vcenterId={source.vcenter_id} entityMoid="vm-1" />))
+  fireEvent.click(await screen.findByRole('button', { name: '現在のアラームを再試行' }))
+  expect(await screen.findByText('alarm A')).toBeInTheDocument()
+})
+
+it('timeline: a refresh after loading more returns to the first page', async () => {
+  vi.mocked(apiGet)
+    .mockResolvedValueOnce({ vcenters: [readySource], items: [alarmItem('alarm A')], next_cursor: 'c1' })
+    .mockResolvedValueOnce({ vcenters: [readySource], items: [alarmItem('alarm A2')], next_cursor: null })
+    .mockResolvedValueOnce({ vcenters: [readySource], items: [alarmItem('alarm A')], next_cursor: 'c1' })
+  const view = render(wrap(<CurrentAlarms active vcenterId={source.vcenter_id} entityMoid="vm-1" refreshRevision={0} />))
+  fireEvent.click(await screen.findByRole('button', { name: '続きを表示' }))
+  await screen.findByText('alarm A2')
+  view.rerender(wrap(<CurrentAlarms active vcenterId={source.vcenter_id} entityMoid="vm-1" refreshRevision={1} />))
+  // 取り直しの間は続きのページも残し、届いたら 1 ページ目に戻す
+  expect(screen.getByText('alarm A2')).toBeInTheDocument()
+  await waitFor(() => expect(screen.queryByText('alarm A2')).not.toBeInTheDocument())
+  expect(screen.getByText('alarm A')).toBeInTheDocument()
+  expect(await screen.findByRole('button', { name: '続きを表示' })).toBeInTheDocument()
+})
+
+it('timeline: links each row to the timeline around the trigger time with the vCenter and moid only', async () => {
+  vi.mocked(apiGet).mockResolvedValueOnce({ vcenters: [readySource], items: [alarmItem('alarm A')], next_cursor: null })
+  render(wrap(<CurrentAlarms active vcenterId={source.vcenter_id} entityMoid="vm-1" timelineLinks />))
+  const row = (await screen.findByText('alarm A')).closest('tr')!
+  const link = within(row).getByRole('link', { name: /alarm A.*タイムラインで開く/ })
+  const href = link.getAttribute('href')!
+  expect(href).toContain(`vcenter_id=${source.vcenter_id}`)
+  expect(href).toContain('entity_moid=vm-1')
+  expect(href).toContain('anchor=2026-01-01T00%3A00%3A00.000Z')
+  expect(href).not.toContain('entity=')
+})
+
+it('timeline: has no link column unless asked (the timeline screen keeps its table)', async () => {
+  vi.mocked(apiGet).mockResolvedValueOnce({ vcenters: [readySource], items: [alarmItem('alarm A')], next_cursor: null })
+  render(wrap(<CurrentAlarms active vcenterId={source.vcenter_id} entityMoid="vm-1" />))
+  const row = (await screen.findByText('alarm A')).closest('tr')!
+  expect(within(row).queryByRole('link')).not.toBeInTheDocument()
+})
+
+it('dashboard: keeps the counts after a failed automatic refresh', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    vi.mocked(apiGet)
+      .mockResolvedValueOnce({ status: 'ready', red_count: 4, yellow_count: 0, vcenters: [] })
+      .mockRejectedValueOnce(new Error('down'))
+    render(wrap(<AlarmSummary />))
+    await screen.findByText(/重大: 4/)
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(await screen.findByText(/^更新に失敗しました（.+ の結果を表示しています）。$/)).toBeInTheDocument()
+    expect(screen.getByText(/重大: 4/)).toBeInTheDocument()
+    expect(screen.queryByText('アラームを取得できませんでした。')).not.toBeInTheDocument()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('dashboard: shows the failure and a retry when a refresh after "disabled" fails (PR #631 Codex)', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    vi.mocked(apiGet)
+      .mockResolvedValueOnce({ status: 'disabled', red_count: 0, yellow_count: 0, vcenters: [] })
+      .mockRejectedValueOnce(new Error('down'))
+      .mockResolvedValueOnce({ status: 'ready', red_count: 2, yellow_count: 0, vcenters: [] })
+    render(wrap(<AlarmSummary />))
+    await screen.findByText('現在のアラーム: 収集は無効です（サーバーの設定）。')
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    // 「収集無効」は前回の結果。取り直しの失敗を隠さず、古い表示の注記と再試行を出す
+    const notice = await screen.findByText(/^更新に失敗しました（.+ の結果を表示しています）。$/)
+    expect(notice.closest('[role="alert"]')).not.toBeNull()
+    expect(screen.getByText('現在のアラーム: 収集は無効です（サーバーの設定）。')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'アラームを再試行' }))
+    expect(await screen.findByText(/正常.*重大: 2/)).toBeInTheDocument()
+    expect(screen.queryByText(/更新に失敗しました/)).not.toBeInTheDocument()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('says the current alarms are not the saved result when a saved result is open', async () => {
   vi.mocked(apiGet).mockResolvedValue({ vcenters: [{ ...source, status: 'ready' }], items: [], next_cursor: null })
   render(wrap(<CurrentAlarms active vcenterId="" entityMoid={null} showingSaved />))

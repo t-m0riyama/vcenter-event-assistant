@@ -5,6 +5,7 @@ import { ALARM_NARROW_CLEAR_WINDOW_MS, parseAlarmHistoryPage, type AlarmHistoryP
 import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
 import { useTimeZone } from '../../datetime/useTimeZone'
 import { timelineEntryHash } from '../../routing/timelineHash'
+import { AlarmFetchError } from './AlarmFetchError'
 import { ALARM_HISTORY_ID } from './alarmHistoryAnchor'
 import { useAlarmIntervals, type AlarmIntervalsState } from './useAlarmIntervals'
 
@@ -104,7 +105,7 @@ function AlarmHistoryRow({ item, layout, periodFromMs, showVcenter, timeZone }: 
   )
 }
 
-export function AlarmHistory({ vcenterId, entityMoid, period, loading: periodLoading = false, active, showingSaved = false, refreshRevision = 0 }: {
+export function AlarmHistory({ vcenterId, entityMoid, period, loading: periodLoading = false, active, showingSaved = false, refreshRevision = 0, keepRowsWhilePeriodAdvances = false, autoRefresh = true, announceError = true }: {
   vcenterId: string
   entityMoid: string | null
   /** 表示期間（UTC の ISO 8601）。API が受け付けない期間のときは null。 */
@@ -115,20 +116,33 @@ export function AlarmHistory({ vcenterId, entityMoid, period, loading: periodLoa
   /** 保存したスナップショットの結果を開いているか。区間は保存されないので、現在の記録から別途取得する。 */
   showingSaved?: boolean
   refreshRevision?: number
+  /**
+   * 期間だけが進んだ（vCenter・対象は同じ）とき、届くまで前の期間の行を残す（対象の詳細画面。パネルが期間を進める）。
+   * 進めた期間の取得に失敗したときも前の行を残し、更新の失敗として出す。
+   */
+  keepRowsWhilePeriodAdvances?: boolean
+  /** 自分の時計で自動更新するか（既定は真）。対象の詳細画面はパネルが期間を進めるので偽 */
+  autoRefresh?: boolean
+  announceError?: boolean
 }) {
-  const page = useAlarmIntervals({ vcenterId, entityMoid, period, loading: periodLoading, active }, refreshRevision)
-  return <AlarmHistoryView page={page} period={period} periodLoading={periodLoading} showingSaved={showingSaved} />
+  const page = useAlarmIntervals(
+    { vcenterId, entityMoid, period, loading: periodLoading, active, keepRowsWhilePeriodAdvances, autoRefresh },
+    refreshRevision,
+  )
+  return <AlarmHistoryView page={page} period={period} periodLoading={periodLoading} showingSaved={showingSaved} announceError={announceError} />
 }
 
 /** 選択期間のアラーム。1 ページ目は呼び出し元が取り（グラフの帯と共有する）、続きだけをここで取る。 */
-export function AlarmHistoryView({ page, period, periodLoading = false, showingSaved = false, layout = 'table' }: {
+export function AlarmHistoryView({ page, period, periodLoading = false, showingSaved = false, layout = 'table', announceError = true }: {
   page: AlarmIntervalsState
   period: { from: string; to: string } | null
   periodLoading?: boolean
   showingSaved?: boolean
   layout?: AlarmHistoryLayout
+  /** 失敗を読み上げるか。タイムラインの読み込みの失敗の帯が出ている間は偽（``AlarmFetchError``） */
+  announceError?: boolean
 }) {
-  const { path, data, error, loading } = page
+  const { path, data, error, loading, refreshing = false, lastSuccessAt = null, refresh } = page
   const { timeZone } = useTimeZone()
   const [extra, setExtra] = useState<Interval[]>([])
   const [cursor, setCursor] = useState<string | null>(null)
@@ -190,9 +204,9 @@ export function AlarmHistoryView({ page, period, periodLoading = false, showingS
   const warnings = `警告 ${data?.yellow_count ?? 0} 件`
   const summary = !period ? '期間を確認してください'
     : periodLoading ? '読み込み中…'
-      : error ? '取得失敗'
+      : error && !data ? '取得失敗'
         : !data ? '読み込み中…'
-          : red > 0 ? warnings : `重大 0 件・${warnings}`
+          : `${red > 0 ? warnings : `重大 0 件・${warnings}`}${error ? '・更新失敗' : ''}`
   return (
     <details id={ALARM_HISTORY_ID} className="timeline-disclosure timeline-alarm-history">
       <summary>
@@ -213,7 +227,11 @@ export function AlarmHistoryView({ page, period, periodLoading = false, showingS
             保存時点の内容ではなく、現在の記録から別途取得しています。区間が保持期間を過ぎて消えている場合は表示されません。
           </p>
         )}
-        {error && <p>選択期間のアラームを取得できませんでした。</p>}
+        {error && (refresh ? (
+          <AlarmFetchError noun="選択期間のアラーム" hasData={data !== null} lastSuccessAt={lastSuccessAt} refreshing={refreshing} onRetry={refresh} announceError={announceError} />
+        ) : (
+          <p role={announceError ? 'alert' : undefined}>選択期間のアラームを取得できませんでした。</p>
+        ))}
         {!periodLoading && data && (rows.length === 0 ? (
           <p>この期間に発生していたアラームはありません。</p>
         ) : layout === 'cards' ? (

@@ -17,12 +17,14 @@ function statusMessage(result: DiffResult | null): string | null {
   return total === 0 ? 'この期間に観測した構成の差分はありません' : null
 }
 
-export function TimelineConfigDiffSection({ query, timeZone, showingSaved, quiet = false }: {
+export function TimelineConfigDiffSection({ query, timeZone, showingSaved, quiet = false, headingLevel = 3 }: {
   query: InventoryConfigDiffQuery
   timeZone: string
   showingSaved: boolean
   /** 自動更新で期間だけが進んだ。取り直す間も「更新中…」を出さない（毎回読み上げない。Issue #547）。 */
   quiet?: boolean
+  /** 見出しのレベル。対象の詳細画面では区画の見出し（h3）の下に置くので 4 にする（Issue #553）。 */
+  headingLevel?: 3 | 4
 }) {
   const { vcenter_id, entity_moid, from, to } = query
   const [result, setResult] = useState<DiffResult | null>(null)
@@ -62,7 +64,9 @@ export function TimelineConfigDiffSection({ query, timeZone, showingSaved, quiet
 
   return (
     <section className="timeline-config-diffs" aria-labelledby={headingId}>
-      <h3 id={headingId} className="timeline-section-title">構成の差分</h3>
+      {headingLevel === 4
+        ? <h4 id={headingId} className="timeline-section-title">構成の差分</h4>
+        : <h3 id={headingId} className="timeline-section-title">構成の差分</h3>}
       <div className="timeline-config-diffs__content">
         <p className="hint timeline-config-diffs__status" role="status">{updating ? '構成の差分を更新中…' : statusMessage(result)}</p>
         {data && displayed && (
