@@ -49,7 +49,7 @@ describe('entitySections', () => {
   it('主なメトリクスの区画は、構成の記録にあるホスト・VM・データストアだけに出す（PR E、計画書 4.0）', () => {
     const ids = (kind: EntitySectionProps['kind'], inInventory: boolean) => sectionsFor({ kind, inInventory }).map((s) => s.id)
     for (const kind of ['host', 'vm', 'datastore'] as const) {
-      expect(ids(kind, true)).toEqual(['alarms', 'events', 'metrics', 'relations', 'incidents'])
+      expect(ids(kind, true)).toEqual(['alarms', 'events', 'metrics', 'relations', 'incidents', 'states'])
       expect(ids(kind, false)).toEqual(['alarms', 'events', 'incidents'])
     }
     for (const kind of ['cluster', 'network'] as const) expect(ids(kind, true)).toEqual(['alarms', 'events', 'relations', 'incidents'])
@@ -69,6 +69,17 @@ describe('entitySections', () => {
     expect(ids(null, false)).toContain('incidents')
     expect(ENTITY_SECTIONS.find((s) => s.id === 'relations')?.title).toBe('関係する対象')
     expect(ENTITY_SECTIONS.find((s) => s.id === 'incidents')?.title).toBe('紐付いている過去のインシデント（解決済みを含む）')
+  })
+
+  it('現在の状態の区画は、構成の記録にあるホスト・VM・データストアだけに、最後に出す（PR G、計画書 4・4.0）', () => {
+    const ids = (kind: EntitySectionProps['kind'], inInventory: boolean) => sectionsFor({ kind, inInventory }).map((s) => s.id)
+    for (const kind of ['host', 'vm', 'datastore'] as const) {
+      expect(ids(kind, true).at(-1)).toBe('states')
+      expect(ids(kind, false)).not.toContain('states')
+    }
+    for (const kind of ['cluster', 'network'] as const) expect(ids(kind, true)).not.toContain('states')
+    expect(ids(null, true)).not.toContain('states')
+    expect(ENTITY_SECTIONS.find((s) => s.id === 'states')?.title).toBe('現在の状態')
   })
 
   it('種類の区分で出す区画を選ぶ。種類が分からなければ履歴の区画だけ', () => {

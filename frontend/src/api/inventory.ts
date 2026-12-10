@@ -1,5 +1,7 @@
 import { apiGet } from '../api'
 import {
+  entityStateChangesResponseSchema,
+  entityStatesResponseSchema,
   inventoryConfigDiffResponseSchema,
   inventoryImpactResponseSchema,
   inventoryStatusResponseSchema,
@@ -10,6 +12,8 @@ import {
   type InventoryConfigDiffResponse,
   type InventoryImpactResponse,
   type InventoryStatusResponse,
+  type EntityStateChangesResponse,
+  type EntityStatesResponse,
 } from './schemas'
 
 /**
@@ -55,6 +59,33 @@ export async function getInventoryConfigDiffs(
 export async function getInventoryStatus(): Promise<InventoryStatusResponse> {
   const raw = await apiGet<unknown>('/api/inventory/status')
   return inventoryStatusResponseSchema.parse(raw)
+}
+
+/**
+ * 対象の記録した今の状態（Issue #564）。`key` を省くと要素の無いキーだけ。`element` は `key` と一緒のときだけ渡せる
+ * （ホストの詳細画面が `ServiceInstance` の `vcenter.license` から、そのホストの割り当てだけを読む）。
+ */
+export async function getEntityStates(query: {
+  vcenter_id: string
+  entity_moid: string
+  key?: string
+  element?: string
+}, signal?: AbortSignal): Promise<EntityStatesResponse> {
+  const params = new URLSearchParams()
+  for (const [name, value] of Object.entries(query)) if (value !== undefined) params.set(name, value)
+  const raw = await apiGet<unknown>(`/api/inventory/entity-states?${params}`, signal)
+  return entityStatesResponseSchema.parse(raw)
+}
+
+/** 期間に重なる状態の変化（新しい順に 200 件まで。続きは読まない）。 */
+export async function getEntityStateChanges(query: {
+  vcenter_id: string
+  entity_moid: string
+  from: string
+  to: string
+}, signal?: AbortSignal): Promise<EntityStateChangesResponse> {
+  const raw = await apiGet<unknown>(`/api/inventory/entity-state-changes?${new URLSearchParams(query)}`, signal)
+  return entityStateChangesResponseSchema.parse(raw)
 }
 
 /** ホスト（host_moid）かデータストア（datastore_moid）のマウントの状態と、期間中の変化（Issue #562）。 */

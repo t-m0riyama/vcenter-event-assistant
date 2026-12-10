@@ -290,8 +290,12 @@ async def get_entity_states(
     vcenter_id: UUID,
     moid: str,
     key: str | None = None,
+    element: str | None = None,
 ) -> EntityStatesResponse | None:
     """対象の今の状態を返す。key を渡すとそのキーの行だけ（センサーを読むとき。Issue #561）。
+
+    element を（key と一緒に）渡すと、その要素の行だけを返す（Issue #553 の PR G。ホストの詳細画面が
+    ``ServiceInstance`` の ``vcenter.license`` から、そのホストの割り当てだけを読む）。
 
     key を渡さないときは要素の無いキーだけを返す。要素を持つキー（``host.sensor``・
     ``host.hardware_status``）は key で指定したときだけ返す。
@@ -308,6 +312,7 @@ async def get_entity_states(
                 InventoryEntityState.vcenter_id == vcenter_id,
                 InventoryEntityState.moid == moid,
                 InventoryEntityState.key.in_(_PLAIN_KEYS if key is None else (key,)),
+                *(() if element is None else (InventoryEntityState.element == element,)),
             )
         )
     ).all()

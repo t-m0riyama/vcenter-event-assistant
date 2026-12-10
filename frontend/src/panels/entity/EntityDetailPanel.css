@@ -324,3 +324,100 @@
   margin: var(--spacing-2) 0 0;
   padding-inline-start: var(--spacing-4);
 }
+
+/* 現在の状態（PR G）。表は共通の .table を使い、ここでは区画の並びと折り返しだけを決める */
+.entity-states {
+  display: grid;
+  gap: var(--spacing-3);
+  min-width: 0;
+}
+
+.entity-states p {
+  margin: 0;
+}
+
+.entity-states .hint,
+.entity-states__notice {
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.entity-states__notice {
+  font-size: var(--font-size-footnote);
+}
+
+.entity-states__table td {
+  overflow-wrap: anywhere;
+}
+
+/* キーの名前は短いので折り返さず（共通の .table の th）、列の幅を名前の長さにする。残りの幅は値の列が使う */
+.entity-states__table th[scope='row'] {
+  width: 1%;
+}
+
+.entity-states__table .badge {
+  margin-inline-end: var(--spacing-1);
+}
+
+.entity-states__table .entity-states__nowrap {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
+.entity-states .entity-states__carried {
+  display: block;
+  margin-top: var(--spacing-1);
+  font-size: var(--font-size-footnote);
+  color: var(--color-text-secondary);
+}
+
+.entity-states__elements {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  gap: var(--spacing-3) var(--spacing-4);
+  min-width: 0;
+}
+
+.entity-states__element {
+  display: grid;
+  gap: var(--spacing-1);
+  align-content: start;
+  min-width: 0;
+}
+
+.entity-states__count {
+  font-size: var(--font-size-footnote);
+  color: var(--color-text-primary);
+}
+
+.entity-states__subtitle {
+  margin: 0 0 var(--spacing-2);
+  font-size: var(--font-size-footnote);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+}
+
+.entity-states__changes {
+  min-width: 0;
+}
+
+.entity-states__change-list {
+  display: grid;
+  gap: var(--spacing-1);
+  margin: var(--spacing-1) 0 0;
+  padding-inline-start: var(--spacing-4);
+  font-size: var(--font-size-footnote);
+  overflow-wrap: anywhere;
+}
+
+/* 21 件目からの古い変化（折りたたむ） */
+.entity-states__older {
+  margin-top: var(--spacing-2);
+}
+
+.entity-states__older summary {
+  cursor: pointer;
+  font-size: var(--font-size-footnote);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+}
