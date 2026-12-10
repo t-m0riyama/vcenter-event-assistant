@@ -9,6 +9,15 @@ from typing import Literal
 from pydantic import BaseModel
 
 IntervalState = Literal["open", "open_unknown", "cleared", "unknown"]
+ObservationStatus = Literal["disabled", "pending", "failed", "stale", "ready"]
+
+
+class AlarmObservation(BaseModel):
+    """vCenter ごとのアラームの観測の状態（区間が無いことを「アラームが無かった」と読ませないために残す）。"""
+
+    vcenter_id: uuid.UUID
+    vcenter_name: str
+    status: ObservationStatus
 
 
 class AlarmIntervalItem(BaseModel):

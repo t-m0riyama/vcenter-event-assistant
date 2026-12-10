@@ -10,10 +10,18 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from vcenter_event_assistant.api.schemas.base import UtcDateTime, to_utc_or_value_error
-from vcenter_event_assistant.api.schemas.alarms import AlarmIntervalItem
+from vcenter_event_assistant.api.schemas.alarms import AlarmIntervalItem, AlarmObservation
 from vcenter_event_assistant.api.schemas.inventory import (
     IncidentTimelineConfigDiff,
     InventoryImpactResponse,
@@ -511,6 +519,15 @@ class IncidentTimelineAlarmIntervals(BaseModel):
     items: list[AlarmIntervalItem]
     total: int
     truncated: bool
+    observations: list[AlarmObservation] = Field(
+        default_factory=list,
+        description="区間を読んだ範囲（絞った vCenter、絞っていなければすべて）のアラームの観測の状態。集めた時点の値",
+    )
+
+
+# サーバーが保存と出力をするときだけ入れる欄（Issue #578）。値が None なら直列化で外し、集めていない結果の
+# 大きさと形をこの PR の前と同じにする（保存する結果・出力の result.json・/view の応答のどれでも）。
+_CONTEXT_FIELDS = ("impact", "top_vms", "alarm_intervals", "omitted_sections")
 
 
 class IncidentTimelineViewResponse(BaseModel):
@@ -534,7 +551,7 @@ class IncidentTimelineViewResponse(BaseModel):
             "実際の件数は分からない。省いていなければ空の配列。"
         ),
     )
-    # 以下の 4 つは、サーバーが保存と出力をするときだけ入れる（Issue #578。/view では None）。
+    # 以下の 4 つは、サーバーが保存と出力をするときだけ入れる（Issue #578）。None なら直列化で欄ごと外す。
     impact: InventoryImpactResponse | None = Field(
         default=None,
         description="moid で絞ったときの対象の影響範囲（LUN のグループは入れない）。時点は起点、最初の兆候、期間の始まりの順",
@@ -543,12 +560,25 @@ class IncidentTimelineViewResponse(BaseModel):
         default=None, description="moid で絞った対象がホストのときの、原因の候補の VM（指標ごとに上位 5 台）"
     )
     alarm_intervals: IncidentTimelineAlarmIntervals | None = Field(
-        default=None, description="期間に重なるアラームの区間（moid で絞ったときはその対象だけ）"
+        default=None, description="期間に重なるアラームの区間（vCenter と moid で絞ったときはその対象だけ）"
     )
     omitted_sections: list[TimelineContextSection] | None = Field(
         default=None,
-        description="大きさの上限（8 MiB）のため入れなかった節。None は 3 つを集めていない結果（/view と、この機能の前の保存）",
+        description=(
+            "大きさの上限のため入れなかった節。空の配列は 3 つとも入れた結果。欄が無いのは 3 つを集めていない結果"
+            "（/view と、この機能の前の保存）か、外した節の名前さえ上限に収まらなかった保存"
+        ),
     )
+
+    # 戻り値の型は書かない（書くと OpenAPI の応答の型が任意の object になる）。
+    @model_serializer(mode="wrap")
+    def _drop_uncollected_context(self, handler: SerializerFunctionWrapHandler):
+        data = handler(self)
+        if isinstance(data, dict):
+            for name in _CONTEXT_FIELDS:
+                if getattr(self, name) is None:
+                    data.pop(name, None)
+        return data
 
 
 class IncidentTimelineAlarmCluesRequest(BaseModel):

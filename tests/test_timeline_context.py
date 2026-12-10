@@ -14,12 +14,16 @@ import uuid
 from datetime import timedelta
 from typing import Any
 from zipfile import ZipFile
+from zoneinfo import ZoneInfo
 
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import func, select
 
 from vcenter_event_assistant.api.routes import incident_timeline as route_module
+from vcenter_event_assistant.api.schemas.incident_timeline_view import (
+    IncidentTimelineViewRequest as ViewRequest,
+)
 from vcenter_event_assistant.api.schemas.incident_timeline_view import IncidentTimelineViewResponse
 from vcenter_event_assistant.auth.timeutil import utcnow
 from vcenter_event_assistant.collectors.inventory import InventoryObjectData, InventoryObservation
@@ -101,10 +105,23 @@ async def _save(client: AsyncClient, view: dict[str, object]) -> tuple[int, dict
         return response.status_code, row.result_payload, row.view_request_payload
 
 
+def _size(payload: dict[str, Any]) -> int:
+    return len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+
+
 def _base_size(payload: dict[str, Any]) -> int:
-    """3 つを足す前の結果の大きさ（保存と同じ数え方。足す前の結果では 4 つの欄は null）。"""
-    base = {**payload, **dict.fromkeys(SECTIONS)}
-    return len(json.dumps(base, ensure_ascii=False).encode("utf-8"))
+    """3 つを足す前の結果の大きさ（保存と同じ数え方）。足す前の結果に 4 つの欄は無い（この PR の前と同じ大きさ）。"""
+    return _size({key: value for key, value in payload.items() if key not in SECTIONS})
+
+
+def _names_size(payload: dict[str, Any]) -> int:
+    """足す前の結果に、外した 3 つの節の名前だけを入れた大きさ。"""
+    base = {key: value for key, value in payload.items() if key not in SECTIONS}
+    return _size({**base, "omitted_sections": ["impact", "top_vms", "alarm_intervals"]})
+
+
+def _section(report: str, heading: str) -> str:
+    return report.split(heading, 1)[1].split("\n## ", 1)[0]
 
 
 def _archive(content: bytes) -> dict[str, bytes]:
@@ -145,7 +162,7 @@ async def test_entity_name_only_has_no_impact_and_no_top_vms(client: AsyncClient
     vid = await _seed()
     status, payload, _ = await _save(client, _view(vid, entity="esx-1"))
     assert status == 201 and payload is not None
-    assert payload["impact"] is None and payload["top_vms"] is None
+    assert "impact" not in payload and "top_vms" not in payload
     # moid で絞っていなければ、vCenter の区間をすべて入れる
     assert payload["alarm_intervals"]["total"] == 2
     assert payload["omitted_sections"] == []
@@ -157,8 +174,10 @@ async def test_vm_target_has_impact_but_no_top_vms(client: AsyncClient) -> None:
     status, payload, _ = await _save(client, _view(vid, entity_moid="vm1"))
     assert status == 201 and payload is not None
     assert payload["impact"]["target"]["entity_type"] == "VirtualMachine"
-    assert payload["top_vms"] is None
+    assert "top_vms" not in payload
     assert payload["alarm_intervals"]["total"] == 0
+    # 区間が 0 件でも、絞った vCenter の観測の状態を残す
+    assert [item["vcenter_name"] for item in payload["alarm_intervals"]["observations"]] == ["vc-context"]
 
 
 @pytest.mark.asyncio
@@ -166,7 +185,16 @@ async def test_view_does_not_collect_sections(client: AsyncClient) -> None:
     vid = await _seed()
     response = await client.post("/api/incident-timeline/view", json=_view(vid, entity_moid="h1"))
     assert response.status_code == 200
-    assert all(response.json()[name] is None for name in SECTIONS)
+    # 4 つの欄は直列化で外す。/view の応答のバイト数はこの PR の前と同じ
+    assert not set(response.json()) & set(SECTIONS)
+
+
+def test_four_fields_are_optional_in_openapi() -> None:
+    from vcenter_event_assistant.main import create_app
+
+    schemas = create_app().openapi()["components"]["schemas"]
+    required = schemas["IncidentTimelineViewResponse"].get("required", [])
+    assert not set(required) & set(SECTIONS)
 
 
 @pytest.mark.asyncio
@@ -196,11 +224,44 @@ async def test_sections_that_do_not_fit_are_omitted_and_save_still_succeeds(
     _, payload, _ = await _save(client, _view(vid, entity_moid="h1"))
     assert payload is not None
     # 外した節の名前は入り、どの節も入らない大きさ
-    monkeypatch.setattr(route_module, "MAX_SNAPSHOT_RESULT_BYTES", _base_size(payload) + 40)
+    monkeypatch.setattr(route_module, "MAX_SNAPSHOT_RESULT_BYTES", _names_size(payload))
     status, small, _ = await _save(client, _view(vid, entity_moid="h1"))
     assert status == 201 and small is not None
     assert small["omitted_sections"] == ["impact", "top_vms", "alarm_intervals"]
-    assert small["impact"] is None and small["top_vms"] is None and small["alarm_intervals"] is None
+    assert not {"impact", "top_vms", "alarm_intervals"} & set(small)
+
+
+@pytest.mark.asyncio
+async def test_result_at_the_size_before_this_feature_still_saves_and_exports(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """この PR の前の数え方（4 つの欄が無い）でちょうど上限の結果は、今も保存・出力できる（名前さえ入らない境目）。"""
+    vid = await _seed()
+    _, payload, _ = await _save(client, _view(vid, entity_moid="h1"))
+    assert payload is not None
+    monkeypatch.setattr(route_module, "MAX_SNAPSHOT_RESULT_BYTES", _base_size(payload))
+    status, small, _ = await _save(client, _view(vid, entity_moid="h1"))
+    assert status == 201 and small is not None
+    assert not set(small) & set(SECTIONS)
+    assert _size(small) == _base_size(payload)
+    # 保存した結果の報告書は、この機能の前の保存と区別できないことをそのまま書く
+    snapshot_id = (await client.get(SAVE)).json()["items"][0]["snapshot_id"]
+    md = (await client.get(f"{SAVE}/{snapshot_id}/export", params={"format": "md"})).text
+    for heading in ("## 影響範囲", "## 原因の候補の VM", "## 期間のアラーム"):
+        assert _section(md, heading).strip() == "この機能の前の保存、または大きさの上限のため入れていません"
+
+    response = await client.post(EXPORT, params={"format": "zip"}, json=_view(vid, entity_moid="h1"))
+    result = json.loads(_archive(response.content)["result.json"])
+    base = export_module._json({key: value for key, value in result.items() if key not in SECTIONS})
+    monkeypatch.setattr(export_module, "RESULT_MAX_BYTES", len(base))
+    response = await client.post(EXPORT, params={"format": "zip"}, json=_view(vid, entity_moid="h1"))
+    assert response.status_code == 200, response.text
+    files = _archive(response.content)
+    assert files["result.json"] == base
+    # 今の表示の出力では、無い理由は大きさの上限しかない
+    report = files["report.md"].decode("utf-8")
+    for heading in ("## 影響範囲", "## 原因の候補の VM", "## 期間のアラーム"):
+        assert _section(report, heading).strip() == "大きさの上限のため入れていません"
 
 
 @pytest.mark.asyncio
@@ -227,7 +288,9 @@ async def test_current_export_omits_sections_over_limit_and_notes_it(
     result = json.loads(_archive(response.content)["result.json"])
     assert result["alarm_intervals"]["total"] == 1
 
-    monkeypatch.setattr(export_module, "RESULT_MAX_BYTES", _base_size(result) + 40)
+    monkeypatch.setattr(export_module, "RESULT_MAX_BYTES", len(export_module._json(
+        {**{k: v for k, v in result.items() if k not in SECTIONS}, "omitted_sections": ["impact", "top_vms", "alarm_intervals"]}
+    )))
     response = await client.post(EXPORT, params={"format": "zip"}, json=_view(vid, entity_moid="h1"))
     assert response.status_code == 200, response.text
     files = _archive(response.content)
@@ -237,7 +300,9 @@ async def test_current_export_omits_sections_over_limit_and_notes_it(
         section = report.split(heading, 1)[1].split("\n## ", 1)[0]
         assert "大きさの上限のため入れていません" in section
 
-    monkeypatch.setattr(export_module, "RESULT_MAX_BYTES", _base_size(result) - 1)
+    monkeypatch.setattr(export_module, "RESULT_MAX_BYTES", len(export_module._json(
+        {k: v for k, v in result.items() if k not in SECTIONS}
+    )) - 1)
     response = await client.post(EXPORT, params={"format": "zip"}, json=_view(vid, entity_moid="h1"))
     assert response.status_code == 413
 
@@ -258,7 +323,16 @@ async def test_report_has_three_sections(client: AsyncClient) -> None:
     response = await client.post(EXPORT, params={"format": "md"}, json=_view(vid, entity="esx-1"))
     report = response.text
     for heading in ("## 影響範囲", "## 原因の候補の VM"):
-        assert "moid で絞っていない" in report.split(heading, 1)[1].split("\n## ", 1)[0]
+        assert _section(report, heading).strip() == "対象を vCenter と moid で絞っていないため入れていません"
+    # 対象名だけで絞ったとき、アラームは対象で絞っていないことを先頭に書く（画面の注記と同じ）
+    alarms = _section(report, "## 期間のアラーム").strip()
+    assert alarms.startswith("アラームは対象では絞っていません（vCenter と moid の指定が必要です）。")
+    assert "` name-other `" in alarms
+    assert "すべての vCenter" not in alarms
+
+    view = {"from": _iso(FROM), "to": _iso(TO), "entity": "esx-1"}
+    alarms = _section((await client.post(EXPORT, params={"format": "md"}, json=view)).text, "## 期間のアラーム")
+    assert "アラームは対象では絞っていません（vCenter と moid の指定が必要です）。すべての vCenter の区間です。" in alarms
 
 
 @pytest.mark.asyncio
@@ -291,7 +365,7 @@ async def test_old_saved_result_without_sections_still_exports(client: AsyncClie
     response = await client.get(f"{SAVE}/{sid}/export", params={"format": "md"})
     assert response.status_code == 200, response.text
     for heading in ("## 影響範囲", "## 原因の候補の VM", "## 期間のアラーム"):
-        assert "この機能の前に保存した結果" in response.text.split(heading, 1)[1].split("\n## ", 1)[0]
+        assert _section(response.text, heading).strip() == "この機能の前の保存、または大きさの上限のため入れていません"
 
 
 @pytest.mark.asyncio
@@ -316,3 +390,169 @@ async def test_fit_counts_the_names_of_omitted_sections(client: AsyncClient) -> 
     fitted = fit_timeline_context(full, lambda result: size(result) <= limit - 1)
     assert fitted is not None
     assert fitted.impact is None and size(fitted) <= limit - 1
+
+
+# --- レビューの指摘（Issue #578 の PR G1）: 無い理由、0 件の書き方、区間の境界と並び、影響範囲の時点 ---
+
+
+async def _collected(client: AsyncClient, vid: uuid.UUID, **extra: object) -> IncidentTimelineViewResponse:
+    response = await client.post(EXPORT, params={"format": "zip"}, json=_view(vid, **extra))
+    assert response.status_code == 200, response.text
+    return IncidentTimelineViewResponse.model_validate_json(_archive(response.content)["result.json"])
+
+
+def _sections(result: IncidentTimelineViewResponse, request: ViewRequest | None, *, saved: bool) -> dict[str, str]:
+    text = "\n".join(export_module._context_sections(result, request, ZoneInfo("UTC"), "zip", saved=saved))
+    return {heading: _section(text, heading).strip() for heading in ("## 影響範囲", "## 原因の候補の VM", "## 期間のアラーム")}
+
+
+@pytest.mark.asyncio
+async def test_reason_for_missing_impact_and_top_vms(client: AsyncClient) -> None:
+    """節が無い理由を取り違えない（種類が分からないものを「ホストではない」と書かない）。"""
+    vid = await _seed()
+    host = await _collected(client, vid, entity_moid="h1")
+    vm = await _collected(client, vid, entity_moid="vm1")
+    unknown = await _collected(client, vid, entity_moid="host-unknown")
+    request = ViewRequest.model_validate(_view(vid, entity_moid="h1"))
+    by_name = ViewRequest.model_validate(_view(vid, entity="esx-1"))
+    without: dict[str, object] = {"impact": None, "top_vms": None}
+    cases: list[tuple[IncidentTimelineViewResponse, ViewRequest | None, bool, str | None, str | None]] = [
+        # (結果, 要求, 保存した結果か, 影響範囲の文, 原因 VM の文)
+        (host.model_copy(update={**without, "omitted_sections": None}), request, True,
+         "この機能の前の保存、または大きさの上限のため入れていません", None),
+        (host.model_copy(update={**without, "omitted_sections": None}), request, False,
+         "大きさの上限のため入れていません", None),
+        (host.model_copy(update={**without, "omitted_sections": ["impact", "top_vms"]}), request, True,
+         "大きさの上限のため入れていません", "大きさの上限のため入れていません"),
+        (host.model_copy(update=without), by_name, False,
+         "対象を vCenter と moid で絞っていないため入れていません", "対象を vCenter と moid で絞っていないため入れていません"),
+        (vm, request, False, None, "対象がホストではないため入れていません"),
+        (unknown, request, False, None, "対象の種類が分からないため入れていません"),
+        # 影響範囲を大きさの上限で外した結果では、種類が分からない
+        (vm.model_copy(update={"impact": None, "omitted_sections": ["impact"]}), request, False,
+         "大きさの上限のため入れていません", "対象の種類が分からないため入れていません"),
+        # 登録されていない vCenter（どちらも None で返る）
+        (host.model_copy(update=without), request, False,
+         "入れていません（登録されていない vCenter）", "対象の種類が分からないため入れていません"),
+        # 保存した条件が読めない
+        (host.model_copy(update=without), None, True,
+         "入れていません（保存した条件を読めないため、理由は分かりません）", "対象の種類が分からないため入れていません"),
+    ]
+    for result, req, saved, impact_text, top_text in cases:
+        texts = _sections(result, req, saved=saved)
+        if impact_text is not None:
+            assert texts["## 影響範囲"] == impact_text, (impact_text, texts)
+        if top_text is not None:
+            assert texts["## 原因の候補の VM"] == top_text, (top_text, texts)
+
+
+@pytest.mark.asyncio
+async def test_no_sentence_reads_as_nothing_happened(client: AsyncClient) -> None:
+    """0 件の節を「なし」とだけ書かない。観測していないときは、無かったとは言えないと書く。"""
+    vid = await _seed()
+    report = (await client.post(EXPORT, params={"format": "md"}, json=_view(vid, entity_moid="vm1"))).text
+    alarms = _section(report, "## 期間のアラーム")
+    # テストの設定ではアラームを観測していない（観測の記録が無い）
+    assert "記録された区間はありません（アラームの観測（出力の時点）: ` vc-context ` は" in alarms
+    assert "観測していないため、アラームが無かったとは言えません" in alarms
+    host_report = (await client.post(EXPORT, params={"format": "md"}, json=_view(vid, entity_moid="h1"))).text
+    assert "- ホストの最大値: 記録がありません（集めていない場合を含みます）" in _section(host_report, "## 原因の候補の VM")
+    for text in (report, host_report):
+        for heading in ("## 影響範囲", "## 原因の候補の VM", "## 期間のアラーム"):
+            for line in _section(text, heading).splitlines():
+                assert not re.search(r"(^|: )なし$|: 0 件$", line.strip()), (heading, line)
+    # 関係の無いグループは「記録された関係はありません」
+    assert "記録された関係はありません" in _section(report, "## 影響範囲")
+
+    # 観測が最新なら、注意の文は付けない
+    vm = await _collected(client, vid, entity_moid="vm1")
+    alarms_model = vm.alarm_intervals
+    assert alarms_model is not None and len(alarms_model.observations) == 1
+    ready = alarms_model.model_copy(
+        update={"observations": [alarms_model.observations[0].model_copy(update={"status": "ready"})]}
+    )
+    texts = _sections(
+        vm.model_copy(update={"alarm_intervals": ready}), ViewRequest.model_validate(_view(vid, entity_moid="vm1")),
+        saved=True,
+    )
+    assert texts["## 期間のアラーム"] == "記録された区間はありません（アラームの観測（保存の時点）: ` vc-context ` は観測中）"
+
+
+@pytest.mark.asyncio
+async def test_alarm_state_column_says_when_it_was_judged(client: AsyncClient) -> None:
+    vid = await _seed()
+    current = (await client.post(EXPORT, params={"format": "md"}, json=_view(vid, entity_moid="h1"))).text
+    assert "| 状態（出力の時点） |" in _section(current, "## 期間のアラーム")
+    await _save(client, _view(vid, entity_moid="h1"))
+    snapshot_id = (await client.get(SAVE)).json()["items"][0]["snapshot_id"]
+    saved = (await client.get(f"{SAVE}/{snapshot_id}/export", params={"format": "md"})).text
+    assert "| 状態（保存の時点） |" in _section(saved, "## 期間のアラーム")
+
+
+@pytest.mark.asyncio
+async def test_alarm_intervals_overlap_boundary_and_order(client: AsyncClient) -> None:
+    """期間の始まりちょうどに最後に確認した区間も入る。同じ重大度の中は発生の新しい順。"""
+    vid = await _seed()
+    edge = _interval(vid, "h1", minutes=-30, severity="yellow")
+    edge.last_seen_at = FROM
+    before = _interval(vid, "h1", minutes=-30, severity="yellow")
+    before.last_seen_at = FROM - timedelta(seconds=1)
+    async with session_scope() as session:
+        session.add_all([edge, before, _interval(vid, "h1", minutes=50, severity="yellow")])
+    async with session_scope() as session:
+        context = await collect_timeline_context(
+            session, require_settings(), vcenter_id=vid, entity_moid="h1", at=TO, from_time=FROM, to_time=TO
+        )
+    alarms = context.alarm_intervals
+    assert alarms is not None
+    ids = {item.id for item in alarms.items}
+    assert edge.id in ids and before.id not in ids
+    yellow = [item.triggered_at for item in alarms.items if item.max_severity == "yellow"]
+    assert len(yellow) == 2 and yellow[0] > yellow[1]
+
+
+@pytest.mark.asyncio
+async def test_impact_time_is_anchor_then_first_signal_then_start(client: AsyncClient) -> None:
+    """影響範囲の時点は、起点、最初の兆候、期間の始まりの順に選ぶ（期間の終わりではない）。"""
+    vid = await _seed()
+    # 期間の途中で vm1 がホスト h1 から外れる。時点によって VM のグループが変わる
+    moved = FROM + timedelta(minutes=70)
+    objects = {
+        "h1": InventoryObjectData("HostSystem", "esx-1"),
+        "vm1": InventoryObjectData("VirtualMachine", "guest-1"),
+        "c1": InventoryObjectData("ClusterComputeResource", "cluster-1"),
+    }
+    async with session_scope() as session:
+        await persist_inventory(
+            session, vid, InventoryObservation("vc", objects, {("host_cluster", "h1", "c1")}, set()),
+            observed_at=moved, started_at=moved,
+        )
+
+    def vms(result: IncidentTimelineViewResponse) -> list[str]:
+        assert result.impact is not None
+        return [
+            item.moid for group in result.impact.groups if group.relation == "vms" for item in group.items
+            if not item.removed
+        ]
+
+    anchor = FROM + timedelta(minutes=10)
+    with_anchor = await _collected(client, vid, entity_moid="h1", anchor=_iso(anchor))
+    assert with_anchor.impact is not None and with_anchor.impact.at == anchor
+    assert vms(with_anchor) == ["vm1"]
+    # 期間の終わりでは vm1 は外れている（時点で結果が変わることの確かめ）
+    async with session_scope() as session:
+        at_end = await collect_timeline_context(
+            session, require_settings(), vcenter_id=vid, entity_moid="h1", at=TO, from_time=FROM, to_time=TO
+        )
+    assert at_end.impact is not None and "vm1" not in [
+        item.moid for group in at_end.impact.groups if group.relation == "vms" for item in group.items
+        if not item.removed
+    ]
+
+    signal = await _collected(client, vid, entity_moid="h1")
+    first = signal.highlights.first_signal
+    assert first is not None and signal.impact is not None and signal.impact.at == first.timestamp_utc
+    assert vms(signal) == ["vm1"]
+
+    quiet = await _collected(client, vid, entity_moid="c1")
+    assert quiet.highlights.first_signal is None and quiet.impact is not None and quiet.impact.at == FROM

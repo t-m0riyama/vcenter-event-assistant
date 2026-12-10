@@ -8,18 +8,17 @@ from __future__ import annotations
 import uuid
 from collections.abc import Collection
 from datetime import datetime, timedelta
-from typing import Literal
 
 from sqlalchemy import case, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.api.schemas.alarms import AlarmIntervalItem, IntervalState
+from vcenter_event_assistant.api.schemas.alarms import ObservationStatus as ObservationStatus
 from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
 from vcenter_event_assistant.db.models import VCenter, VCenterAlarmInterval, VCenterAlarmSnapshot
 from vcenter_event_assistant.settings import Settings
 
 ALARM_INTERVAL_SECONDS = 120
-ObservationStatus = Literal["disabled", "pending", "failed", "stale", "ready"]
 
 
 def observation_status(
