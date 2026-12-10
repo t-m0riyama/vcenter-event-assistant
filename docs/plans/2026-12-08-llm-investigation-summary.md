@@ -158,7 +158,7 @@ JSON 全体に匿名化をかけて送る方式は採らない。1.2 のとお�
 | 区分 | 扱い | 例 |
 |---|---|---|
 | 識別子（I） | 値の全体を、区分ごとのトークンに置き換える（`token_for`）。同じ値は同じトークンになる | 対象名、moid、vCenter 名、ホスト名、デバイス ID、データストア名、人名 |
-| そのまま（P） | 列挙、数値、時刻、組み込みの定数だけ | 種別、重大度、件数、時刻、障害パターンの題と説明 |
+| そのまま（P） | 数値、真偽、時刻と、出どころを示せる文字列（下の総則）だけ | 重大度（型の Literal）、件数、時刻、障害パターンの題と説明（コードの定数） |
 | 送らない（N） | 欄ごと入れない | 件名、要約、本文、経過のメモ、機器の出力、内部の ID |
 
 区分を決める規則:
@@ -166,6 +166,13 @@ JSON 全体に匿名化をかけて送る方式は採らない。1.2 のとお�
 - **値の全体が 1 つの名前か ID である欄は I にする。** 匿名化の仕組み（全体の置換）で対応できるため、決定のとおり渡す。人名も I にする（Issue #555 の 2 つ目のコメントは、担当とメモを書いた利用者の名前を、匿名化できるものとして渡す対象にしている）。
 - **自由記述や、複数の値を含む文は N にする。** 登録した名前だけの置換では、登録していない固有名が残る。決定のとおり、渡さない（例外なし）。
 - **内部の ID（行の ID、外部キー、ハッシュ）は N にする。** 材料の中では、リクエストごとに振る短い ID（`E1`、`A2` など）で指す（5.3）。
+- **P の文字列の欄の総則（2026-12-10 の追補）。** P にできる文字列の欄は、値が次の 3 つの出どころのどれかであることを、コードで示せるものだけにする。
+  1. **型の列挙**: 材料を組み立てるときに使う pydantic の型の `Literal`（か `Enum`）の欄。型が値を検査するので、DB や保存した結果から読み直しても一覧の外の値は入らない。
+  2. **コードの定数**: コードの中の定数の表から、材料を組み立てるときに引いた値（障害パターンの題と説明、構成変更の名前、状態のキーの名前、組み込みの診断コマンドの題）。**応答や DB に入っている値をそのまま送らず、鍵（`pattern_id`、`kind`、`key`、`command_ref`）を一覧で確かめてから、今のコードの表から引き直して送る。**
+  3. **サーバーの定型**: サーバーが組み立てた定型の文を、正規表現の全体一致で読み、列挙の値だけを取り出したもの（経過の `change` と `link`。2.2）。
+- **それ以外の文字列（収集した値、プラグインの値、切り詰めただけの値、DB の文字列の列に入っている値）は、どの応答のどの欄を通っても、一覧の規則（一覧に有る値だけ P。無ければ N）か I か N にする。迷えば N。** 同じ値が別の応答の別の欄を通って出るとき（例: ホストの証明書の `status` が、`host.certificate` の値と `ExpirationItem.certificate_status` の両方に出る）も、欄ごとに同じ規則を当てる。サーバーが書いた値でも、DB の文字列の列（型の `Literal` で検査されない列）から読むものは、コードの列挙の型か定数の集合を一覧にして、一覧の規則で検査する。
+- **形の検査（正規表現）だけを通った値は P にしない。** `vmnicN`・`vmkN`・`vmhbaN` のような形の値も、利用者の入力か収集した値なので、I（区分 `nic`、`adapter`）にする。
+- **例外は `event_type` だけ**（利用者の決定。13.16 の U1。下の項）。
 - **プラグインや外部が任意の文字列を入れられる欄**（`metric_key`、`log_kind`、イベントの `severity`・`entity_type`、ログの `severity`。1.9）は、組み込みの値の一覧に有る値だけ P にし、無い値は N にする。一覧は 2.1.1。
 - **イベントの種別（`event_type`）は、例外として扱わず、利用者の決定（13.16 の U1）により、形を見ずにすべてそのまま P で送る。** プラグインは宣言なしに 512 字までの任意の文字列を入れられ（1.9）、vSphere の `eventTypeId` も外部の製品が付けうる。プレビューと利用者ガイドに、種別はそのまま送ること、プラグインや他社の製品が入れた文字列も含むことを書く（4.1、7.4）。
 - **定型の文は、正規表現で全体が一致したものだけを読む。** 一致しない値は N（経過の `link` と `change` の本文。2.2）。
@@ -185,6 +192,8 @@ I の区分（`token_for` に渡す名前）は、既存の `entity`、`moid`、
 | `path` | ストレージのパスの名前 |
 | `nfs_server`、`nfs_path` | NFS のサーバーの名前と、輸出のパス |
 | `command` | カスタムの診断コマンドの題 |
+| `nic` | 診断の引数の `vmnicN`・`vmkN` |
+| `adapter` | ストレージのアダプタの名前（`vmhbaN`） |
 
 区分 B（本文の中の名前だけを置換して送る）は、13.5 の決定（本文を送らない）により、材料には無い。このため置換の辞書は、識別子の欄のトークン化と、生成した文の逆変換にだけ使う。
 
@@ -199,7 +208,8 @@ I の区分（`token_for` に渡す名前）は、既存の `entity`、`moid`、
 | ログの `severity`（`IncidentLog.severity`） | `panic`、`critical`、`error`、`warning`、`info`、`debug`、`verbose` | `parser.py:7`、`:50-56`（`warn` は `warning` にそろえる） |
 | `log_kind` | `vmkernel`、`hostd`、`vpxa`、`vpxd` | `PRESETS`（`config.py:8-13`）。別のパッケージにあるので、アプリに写し、`PRESETS` と一致することをテストで固定する |
 | `metric_key` | 組み込みのメトリクスのキー | アプリの定義 |
-| 広げた材料の列挙の欄（`datastore_type`、`inaccessible_reason`、マルチパスの `policy` など） | vSphere の列挙の値 | PR B2〜B4 で、欄ごとに一覧を作る |
+| 広げた材料の列挙の欄（`datastore_type`、`inaccessible_reason`、マルチパスの `policy`、証明書の `status` など） | vSphere の列挙の値 | PR B2〜B4 で、欄ごとに一覧を作る |
+| DB の文字列の列に入るサーバーの列挙（インシデントの状態と重大度、経過の種類、通知の水準・状態・種類、診断の種類・製品・結果・エラーの符号、スナップショットの種類、状態のキー、構成変更の種類、障害パターンの ID、診断コマンドの ID と引数の名前、収集が書く定数（`vm.tools`・`vm.heartbeat` の `reason`、`host.hardware_status` の `category`、`vcenter.license` の `target`・`expiration`、`vcenter.certificate` の `source`）） | 型の `Literal` か、コードの定数の集合 | `IncidentStatus`、`IncidentLevel`・`EntryKind`（`api/schemas/incidents.py:15-16`。`llm` を足す）、通知の水準（`api/schemas/alerts.py:24`）と `AlertRuleType`（`:17`）、通知の状態（`firing`・`resolved`。`db/models.py:1088` の注記。PR B で定数にする）、`Product`・`ErrorCode`（`services/diagnostics/ssh.py:22-23`）、診断の種類と結果（`api/schemas/diagnostics.py:114`、`:126`）、スナップショットの種類（`api/schemas/chat.py:305`）、`ENTITY_STATE_RULES` のキー、`CONFIG_CHANGE_LABELS` のキー、組み込みの障害パターンの定義、診断のカタログ。一覧は型と定数から自動で作る（9.1） |
 
 重大度は、タイムラインの項目ではすでに正規化した `level`（`TimelineLevel`、`api/schemas/incident_timeline_view.py:20`）を P で送る。写しの `severity` は、一覧に有る値だけを送る。
 
@@ -207,7 +217,8 @@ I の区分（`token_for` に渡す名前）は、既存の `entity`、`moid`、
 
 | モデルと欄 | 区分 | 理由 |
 |---|---|---|
-| `Incident.status`、`level`、`started_at`、`resolved_at`、`created_at`、`updated_at` | P | 要約の骨組み |
+| `Incident.started_at`、`resolved_at`、`created_at`、`updated_at` | P | 要約の骨組み |
+| `Incident.status`、`level` | 一覧の規則（`IncidentStatus`、`IncidentLevel`） | DB の文字列の列から読むため（2.1 の総則） |
 | `Incident.title`（件名）、`summary`（要約） | N | 13.6 の決定。自由記述 |
 | `Incident.assignee`、`created_by`、`updated_by` | I（user） | 人名。値の全体を置き換える |
 | `Incident.id`、`revision` | N | 内部の値 |
@@ -219,10 +230,11 @@ I の区分（`token_for` に渡す名前）は、既存の `entity`、`moid`、
 | `IncidentEvent.entity_moid`（moid）、`vcenter_name`（vcenter）、`user_name`、`added_by`（user） | I | 値の全体を置き換える。`vcenter_name` は写しの値そのものを登録する（2.6） |
 | `IncidentEvent.message`、`user_comment` | N | 13.5 の決定（本文）。`user_comment` も自由記述 |
 | `IncidentEvent.event_id`、`vcenter_id`、`collector_id`、`vmware_key` | N | 内部の ID |
-| `IncidentAlert.alert_level`、`state`、`rule_type`、`occurred_at`、`added_at` | P | 列挙と時刻 |
+| `IncidentAlert.occurred_at`、`added_at` | P | 時刻 |
+| `IncidentAlert.alert_level`、`state`、`rule_type` | 一覧の規則（通知の水準の `Literal`、状態の定数、`AlertRuleType`） | DB の文字列の列（`db/models.py:1307-1309`）から読むため |
 | `IncidentAlert.rule_name` | N | 利用者が付けたルールの名前。自由記述 |
 | `IncidentAlert.entity_moid`（moid）、`vcenter_name`（vcenter）、`added_by`（user） | I | 同上 |
-| `IncidentAlert.context_key` と `entity_name`（共通の対象の鍵の通知） | `context_key` を `parse_event_pattern_context_key` と `parse_event_pattern_scope`（`services/alerting/alert_eval_common.py:47`、`:79`）で読めたら、`scope_kind` を P、値を I（`cluster` なら moid、`device` なら device）で送る。`entity_name` の末尾の「（ホスト n 台）」が全体一致で読めたら、n を P で送る。`entity_name` と `context_key` そのものは送らない | 写しの `entity_name` は「クラスタ cl01（ホスト 16 台）」「デバイス naa…（ホスト n 台）」の形（`services/alerting/alert_eval_event_pattern.py:188`、`alert_entity_resolution.py:321-328`、写すのは `services/incidents.py:399-401`）。全体を 1 つのトークンにすると、タイムラインの `scope.*` のトークンと結び付かず、台数も消える |
+| `IncidentAlert.context_key` と `entity_name`（共通の対象の鍵の通知） | `context_key` を `parse_event_pattern_context_key` と `parse_event_pattern_scope`（`services/alerting/alert_eval_common.py:47`、`:79`）で読めたら、`scope_kind` を P（読み取りの関数が返す `cluster`・`device` の定数。サーバーの定型）、値を I（`cluster` なら moid、`device` なら device）で送る。`entity_name` の末尾の「（ホスト n 台）」が全体一致で読めたら、n を P で送る。`entity_name` と `context_key` そのものは送らない | 写しの `entity_name` は「クラスタ cl01（ホスト 16 台）」「デバイス naa…（ホスト n 台）」の形（`services/alerting/alert_eval_event_pattern.py:188`、`alert_entity_resolution.py:321-328`、写すのは `services/incidents.py:399-401`）。全体を 1 つのトークンにすると、タイムラインの `scope.*` のトークンと結び付かず、台数も消える |
 | `IncidentAlert.entity_name`（上以外の通知） | I（host か entity。`IncidentEvent.entity_name` と同じ規則。種類が分からなければ entity） | 値の全体を置き換える |
 | `IncidentAlert.context_key`（上以外の通知） | N | 内部のキー（`services/alerting/alert_eval_common.py:92-94`） |
 | `IncidentAlert.alert_history_id`、`rule_id`、`vcenter_id` | N | 内部の ID |
@@ -232,21 +244,24 @@ I の区分（`token_for` に渡す名前）は、既存の `entity`、`moid`、
 | `IncidentLog.host`（host）、`vcenter_name`（vcenter）、`added_by`（user） | I | 値の全体を置き換える。`host` が IPv4 でも同じ |
 | `IncidentLog.message` | N | 13.5 の決定（ログの本文も本文として扱う） |
 | `IncidentLog.log_id`、`vcenter_id`、`collector_id`、`source_id`、`file_generation`、`byte_offset` | N | 内部の ID と位置 |
-| `IncidentEntry.kind`、`created_at`、`deleted_at` | P | 経過の種類と時刻 |
+| `IncidentEntry.created_at`、`deleted_at` | P | 時刻 |
+| `IncidentEntry.kind` | 一覧の規則（`EntryKind` と `llm`） | DB の列に検査制約が無い（1.4） |
 | `IncidentEntry.author`、`deleted_by` | I（user） | 人名 |
 | `IncidentEntry.body`（`kind` が `note`、`diagnostic`、改訂 6 で足す `llm`） | N | 自由記述。`diagnostic` にはコマンドの題とホスト名が文に入る（1.4）。診断の内容は、診断の実行の構造の欄から送る |
 | `IncidentEntry.body`（`kind` が `change`） | 本文を送らない。状態・重大度・開始の時刻の文だけを正規表現で読み、`{field, from, to}` の構造で P として送る（値は `STATUS_LABELS` の名前、`IncidentLevel` の値、ISO の時刻か「未設定」に限る）。「要約を更新しました。」は `{field: summary}` として送る。件名と担当の文は捨てる | 状態の変化は、この本文にしか残らない（1.4）。件名の値に定型の文を書かれても、読めるのは列挙と時刻の値だけで、自由記述は出ない |
 | `IncidentEntry.body`（`kind` が `link`） | 本文の全体が、定型の文（「{種類} n 件を追加しました。」「n 件は{理由}。」「{種類} 1 件の紐付けを外しました。」。種類と理由は定数の一覧）のつながりに一致したときだけ P。一致しなければ N | DB の値なので、形を確かめてから送る（`services/incidents.py:501-522`、`routes/incidents.py:362-365`） |
-| `IncidentDiagnosticRun.command_kind`、`product`、`executed`、`status`、`exit_status`、`error_code`、`elapsed_ms`、`started_at`、`finished_at`、`stdout_truncated`、`stderr_truncated`、`ssh_port` | P | 列挙、数値、時刻 |
-| `IncidentDiagnosticRun.command_ref`、`command_title` | 組み込みのコマンド（`command_kind` が `builtin`）は P。カスタムは `command_title` を I（command）、`command_ref` を N | 組み込みは定数。カスタムは admin が付けた名前と ID |
-| `IncidentDiagnosticRun.params` | 組み込みのコマンドは、カタログの引数の型で区分を決める。カスタムのコマンドは値の形で型を決める。型ごと: `vmnic`・`vmk` は P、`ipv4` は I（ip）、`device` は I（device）。どの型にも全体一致しない値は N。キーは組み込みのコマンドだけ P、カスタムは送らない（値だけを並べる） | 引数は 4 つの型のどれかに全体一致する値に限られる（`services/diagnostics/catalog.py:14-19`、`:70-76`）。保存した行には型が無い |
+| `IncidentDiagnosticRun.executed`、`exit_status`、`elapsed_ms`、`started_at`、`finished_at`、`stdout_truncated`、`stderr_truncated`、`ssh_port` | P | 数値、真偽、時刻 |
+| `IncidentDiagnosticRun.command_kind`、`product`、`status`、`error_code` | 一覧の規則（`builtin`・`custom`、`Product`、結果の `Literal`、`ErrorCode`） | DB の文字列の列（`db/models.py:1234-1250`）から読むため |
+| `IncidentDiagnosticRun.command_ref`、`command_title` | 組み込みのコマンド（`command_kind` が `builtin`）は、`command_ref` を一覧の規則（カタログの ID）で確かめ、題は DB の `command_title` を使わず、今のカタログから引き直して P で送る（コードの定数）。カタログに無い ID は両方 N。カスタムは `command_title` を I（command）、`command_ref` を N | 組み込みの題はカタログの定数。DB の値をそのまま送らない（2.1 の総則） |
+| `IncidentDiagnosticRun.params` | 組み込みのコマンドは、カタログの引数の型で区分を決める。カスタムのコマンドは値の形で型を決める。型ごと: `vmnic`・`vmk` は I（nic）、`ipv4` は I（ip）、`device` は I（device）。どの型にも全体一致しない値は N。キーは組み込みのコマンドだけ、カタログの引数の名前の一覧の規則で P、カスタムは送らない（値だけを並べる） | 引数は 4 つの型のどれかに全体一致する値に限られる（`services/diagnostics/catalog.py:14-19`、`:70-76`）。保存した行には型が無い |
 | `IncidentDiagnosticRun.host_name`、`ssh_host`（host）、`ssh_username`、`run_by`（user） | I | 値の全体を置き換える |
 | `IncidentDiagnosticRun.command_line`、`stdout`、`stderr` | N | 機器の出力と、引数を埋め込んだ文。固有名の位置が決まらない |
 | `IncidentDiagnosticRun.target_id` | N | 内部の ID |
 | `IncidentSnapshot.added_at` | P | 紐付けた時刻 |
 | `IncidentSnapshot.added_by` | I（user） | 人名 |
 | `IncidentSnapshot.snapshot_id` | N | 内部の ID（紐付けたスナップショットの行を指す） |
-| `IncidentTimelineManualSnapshot.from_time`、`to_time`、`timestamp_utc`、`snapshot_kind`、`created_at` | P | 期間、時刻、列挙 |
+| `IncidentTimelineManualSnapshot.from_time`、`to_time`、`timestamp_utc`、`created_at` | P | 期間、時刻 |
+| `IncidentTimelineManualSnapshot.snapshot_kind` | 一覧の規則（`manual`・`auto`） | DB の文字列の列（`db/models.py:1171`） |
 | `IncidentTimelineManualSnapshot.result_payload` | タイムラインの応答と同じ型（保存時の `POST /api/incident-timeline/view` の結果。`db/models.py:1175-1178`）なので、2.3 の表で欄を選ぶ。型として読めない結果は材料に入れず、プレビューに「読めなかった保存の結果 n 件」と出す | 材料に入れる範囲は 3.3 |
 | `IncidentTimelineManualSnapshot.operator_note`、`trigger_evidence`、`graph_context`、`build_request_payload`、`view_request_payload` | N | 自由記述（自動のスナップショットでは、ルール名とキーが入る。`services/incident_timeline_snapshot.py:93-106`）、画面の状態、要求の写し |
 | `IncidentTimelineManualSnapshot.id`、`trigger_id` | N | 内部の ID |
@@ -255,7 +270,7 @@ I の区分（`token_for` に渡す名前）は、既存の `entity`、`moid`、
 
 ### 2.3 タイムラインの手掛かり（`IncidentTimelineViewResponse`）の欄ごと
 
-`api/schemas/incident_timeline_view.py` の型による。欄は一つずつ分類し、分類表はテストで全欄を確かめる（9.1）。手掛かりの `title` と `detail` の出どころは、14 章の「確かめたこと」に書いた。`entity_type` の欄はどの型でも 2.1.1 の一覧の規則、`entity_name` の欄は 2.2 の `IncidentEvent.entity_name` と同じ規則（ホストなら host、それ以外は entity）による。
+`api/schemas/incident_timeline_view.py` の型による。保存した結果（3.3）も同じ型で読み直すので、`Literal` の欄は型が検査する。型が `str` の欄は、2.1 の総則で扱う。欄は一つずつ分類し、分類表はテストで全欄を確かめる（9.1）。手掛かりの `title` と `detail` の出どころは、14 章の「確かめたこと」に書いた。`entity_type` の欄はどの型でも 2.1.1 の一覧の規則、`entity_name` の欄は 2.2 の `IncidentEvent.entity_name` と同じ規則（ホストなら host、それ以外は entity）による。
 
 | 型と欄 | 区分 | 理由 |
 |---|---|---|
@@ -265,13 +280,15 @@ I の区分（`token_for` に渡す名前）は、既存の `entity`、`moid`、
 | `items[]`（`IncidentTimelineViewItem`）の `id` | N（材料の短い ID に置き換える） | 内部の値 |
 | `items[].title` | N（種別と件数、`ref` の欄から作る） | 通知はルール名、ログはホスト名を含む文 |
 | `items[].detail` | N | 13.5 の決定。メトリクスの `detail` は数値だけの文だが、同じ値を `ref` の欄（P）で送る |
-| `items[].kind`、`timestamp_utc`、`end_utc`、`level`、`score`、`count`、`config_change_kind`、`entity_match` | P | 列挙、時刻、数値 |
+| `items[].kind`、`timestamp_utc`、`end_utc`、`level`、`score`、`count`、`entity_match` | P | 型の `Literal`、時刻、数値 |
+| `items[].config_change_kind` | 一覧の規則（`CONFIG_CHANGE_LABELS` のキー） | 型は `str`。組み立てでは定数の表から引く（`rules/config_changes.py:242-244`）が、保存した結果から読み直すため |
 | `items[].entity_type` | 一覧の規則（2.1.1） | 1.9 |
 | `items[].entity_name` | I（ログの項目は `row.host` なので host。`services/incident_timeline_view.py:2605-2606`） | 値の全体を置き換える |
 | `items[].vcenter_name` | I（vcenter） | 同上 |
 | `items[].vcenter_id` | N | 内部の ID |
 | `items[].ref.event_type` | P（すべて。13.16 の U1） | 2.1 |
-| `items[].ref.alert_rule_type`、`alert_state`、`scope_kind`、`threshold_pct`、`peak_value`、`peak_at_utc`、`sample_count`、`continues_from_before`、`continues_after` | P | 種別、数値、時刻 |
+| `items[].ref.scope_kind`、`threshold_pct`、`peak_value`、`peak_at_utc`、`sample_count`、`continues_from_before`、`continues_after` | P | 型の `Literal`、数値、時刻 |
+| `items[].ref.alert_rule_type`、`alert_state` | 一覧の規則（`AlertRuleType`、通知の状態の定数） | 型は `str`。DB の通知の行の文字列をそのまま写している（`services/incident_timeline_view.py:2136-2137`） |
 | `items[].ref.metric_key` | 一覧の規則（2.1.1） | コレクタのプラグインが足すキーは任意の文字列になりうる |
 | `items[].ref.entity_moid` | I（moid） | 値の全体を置き換える |
 | `items[].ref.scope_value` | I（`scope_kind` が `cluster` なら moid、`device` なら device） | 共通の対象の鍵の値（クラスタの moid かデバイス ID。`services/alerting/alert_eval_common.py:79-89`） |
@@ -279,20 +296,21 @@ I の区分（`token_for` に渡す名前）は、既存の `entity`、`moid`、
 | `items[].ref.event_id`、`alert_history_id`、`alert_rule_id`、`log_id` | N | 内部の ID |
 | `highlights.first_signal` | `items[]` と同じ | 型が `IncidentTimelineViewItem` |
 | `highlights.top_entities[]`（`IncidentTimelineTopEntity`） | `entity_name`（host か entity）、`entity_moid`（moid）、`vcenter_name`（vcenter）は I。`entity_type` は一覧の規則。`item_count`、`first_seen_utc` は P。`vcenter_id` は N | 出来事の多い対象 |
-| `highlights.new_event_types[]`（`IncidentTimelineNewEventType`） | 全欄 P（`event_type`、`count`、`first_seen_utc`、`max_score`、`member_count`） | 種別名と数値 |
+| `highlights.new_event_types[]`（`IncidentTimelineNewEventType`） | 全欄 P（`event_type` は 13.16 の U1 の例外。`count`、`first_seen_utc`、`max_score`、`member_count`） | 種別名と数値 |
 | `highlights.new_log_patterns[]`（`IncidentTimelineNewLogPattern`） | `vcenter_name` は I（vcenter）、`hosts` は要素ごとに I（host）。`template`、`pattern_key` は N（ログの本文から作る）。`log_kind` は一覧の規則。`count`、`max_severity_rank`、`first_utc`、`first_seen_at`、`warning_first_seen_at` は P。`vcenter_id` は N | ログの型 |
 | `highlights.log_patterns_warming_up[]` | `vcenter_name`（vcenter）、`host`（host）は I。`log_kind` は一覧の規則。`warmup_ends_at` は P。`source_id`、`vcenter_id` は N | 準備中の一覧 |
 | `highlights.detected_pattern_rows[]`（単独の検知とまとまり。Issue #573） | 下の 3 行 | 障害パターンは、この欄から送る（3.3） |
-| 同上の `kind`、単独の検知の `detection`（`IncidentTimelineDetectedPattern`） | `kind` は P。`detection` は `pattern_id`、`title`、`description`、`level`、`first_utc`、`last_utc`、`event_count`、`subject` が P（題と説明は組み込みの 8 件すべてで文字列の定数。`services/event_patterns/definitions.py:50-`）。`entity_type` は一覧の規則。`vcenter_name`（vcenter）、`entity_name`（host か entity）、`entity_moid`（moid）、`device_id`（device）は I。`event_ids`、`vcenter_id` は N | `device_id` は本文か引数から取り出したデバイス ID の形の値だけ（`services/event_patterns/detection.py:26-27`、`device_ids.storage_device_id`）。値の全体を置き換えられる |
-| 同上の `group`（`IncidentTimelineDetectedPatternGroup`） | `pattern_id`、`title`、`description`、`level`、`host_count`、`first_utc`、`last_utc`、`event_count`、`members_total`、`relations_observed_at`、`relations_status`、`relations_unobserved_hosts` は P。`vcenter_name` は I（vcenter）。`scope.kind` は P、`scope.moid` は I（moid）、`scope.name` は I（entity）、`scope.device_id` は I（device）。`members[]` は `detection` と同じ。`group_id`、`vcenter_id` は N | `group_id` は応答の中だけの値 |
+| 同上の `kind`、単独の検知の `detection`（`IncidentTimelineDetectedPattern`） | `kind` は P。`detection` は `level`、`subject`（型の `Literal`）、`first_utc`、`last_utc`、`event_count` が P。`pattern_id` は一覧の規則（組み込みの障害パターンの ID）。`title`、`description` は応答の値を使わず、`pattern_id` から今の定義を引き直して P で送る（組み込みの 8 件すべてで文字列の定数。`services/event_patterns/definitions.py:50-`。型は `str` で、保存した結果から読み直すため。一覧に無い `pattern_id` は 3 つとも N）。`entity_type` は一覧の規則。`vcenter_name`（vcenter）、`entity_name`（host か entity）、`entity_moid`（moid）、`device_id`（device）は I。`event_ids`、`vcenter_id` は N | `device_id` は本文か引数から取り出したデバイス ID の形の値だけ（`services/event_patterns/detection.py:26-27`、`device_ids.storage_device_id`）。値の全体を置き換えられる |
+| 同上の `group`（`IncidentTimelineDetectedPatternGroup`） | `pattern_id`、`title`、`description` は `detection` と同じ（一覧の規則と、定義からの引き直し）。`level`、`host_count`、`first_utc`、`last_utc`、`event_count`、`members_total`、`relations_observed_at`、`relations_status`、`relations_unobserved_hosts` は P。`vcenter_name` は I（vcenter）。`scope.kind` は P、`scope.moid` は I（moid）、`scope.name` は I（entity）、`scope.device_id` は I（device）。`members[]` は `detection` と同じ。`group_id`、`vcenter_id` は N | `group_id` は応答の中だけの値 |
 | 同上の `group.candidate_datastores`、`group.device_datastores` | `total`、`stale` は P。`items[]` の `name` は I（datastore）、`moid` は I（moid） | 2026-12-10 の利用者の決定（13.16 の U2）で、匿名化して送る。Issue #573 の PR G の決定（LLM に渡さない）は、Issue #555 の生成に限って変わる（[detection-grouping](2026-12-09-detection-grouping.md) の PR G の項に注記した） |
 | `highlights.detected_patterns[]`、`detected_patterns_total` | 送らない（重複）。ただし `detected_pattern_rows` が None の保存の結果では、こちらを単独の検知の行として送る（3.3） | `detected_pattern_rows` と同じ検知を、まとめずに並べた欄。両方送ると数が重なる |
-| `highlights.detected_pattern_rows_total`、`omitted_patterns` | P | `omitted_patterns` は省いた障害パターンの `pattern.id`（組み込みの定数。`services/event_patterns/query.py:105-123`） |
-| `highlights.config_changes[]`（`IncidentTimelineConfigChange`） | `kind`、`label`（`CONFIG_CHANGE_LABELS[kind]` の定数。`services/incident_timeline_view.py:1549`）、時刻、`event_types`、`event_count`、`diffs_total`、`diffs_first_success_at`、`diffs_multiple_targets` は P。`entity_type` は一覧の規則。`vcenter_name`（vcenter）、`entity_name`（host か entity）、`entity_moid`（moid）は I。`user_names` は要素ごとに I（user）。`event_ids`、`vcenter_id` は N。`diffs` は N | `diffs`（`IncidentTimelineConfigDiff`、`api/schemas/inventory.py:160-176`）の `old_value`、`new_value` は任意の値（ポートグループ名、MAC など）。`element` も要素の名前を含む |
-| `highlights.unusual_event_types[]`（`IncidentTimelineUnusualEventType`） | `event_type`、`count`、`band`（`BaselineBand` の全欄）、`hour_start_utc` は P。`vcenter_name` は I（vcenter）。`vcenter_id` は N | 平常より多い種別 |
+| `highlights.detected_pattern_rows_total` | P | 数 |
+| `highlights.omitted_patterns` | 要素ごとに一覧の規則（組み込みの障害パターンの ID） | 省いた障害パターンの `pattern.id`（`services/event_patterns/query.py:105-123`）。型は `list[str]` |
+| `highlights.config_changes[]`（`IncidentTimelineConfigChange`） | `kind` は一覧の規則（`CONFIG_CHANGE_LABELS` のキー）。`label` は応答の値を使わず、`kind` から `CONFIG_CHANGE_LABELS` を引き直して P で送る（`services/incident_timeline_view.py:1549`）。`event_types` は P（13.16 の U1 の例外）。時刻、`event_count`、`diffs_total`、`diffs_first_success_at`、`diffs_multiple_targets` は P。`entity_type` は一覧の規則。`vcenter_name`（vcenter）、`entity_name`（host か entity）、`entity_moid`（moid）は I。`user_names` は要素ごとに I（user）。`event_ids`、`vcenter_id` は N。`diffs` は N | `diffs`（`IncidentTimelineConfigDiff`、`api/schemas/inventory.py:160-176`）の `old_value`、`new_value` は任意の値（ポートグループ名、MAC など）。`element` も要素の名前を含む |
+| `highlights.unusual_event_types[]`（`IncidentTimelineUnusualEventType`） | `event_type`（13.16 の U1 の例外）、`count`、`band`（`BaselineBand` の全欄）、`hour_start_utc` は P。`vcenter_name` は I（vcenter）。`vcenter_id` は N | 平常より多い種別 |
 | `highlights.unusual_metrics[]`（`IncidentTimelineUnusualMetric`） | `entity_name`（host か entity）、`entity_moid`（moid）、`vcenter_name`（vcenter）は I。`value`、`direction`、`band`、`hour_start_utc` は P。`metric_key` は一覧の規則。`vcenter_id` は N | 平常との差 |
 | `highlights.unusual_log_hosts[]`（`IncidentTimelineUnusualLogHost`） | `host`（host）、`vcenter_name`（vcenter）は I。`error_count`、`band`、`hour_start_utc` は P。`vcenter_id` は N | 平常より多いホスト |
-| `highlights` の状態と件数（`baseline_status`、`baseline_weeks`、`unusual_metrics_omitted`、`config_changes_total`、`config_change_counts`（キーは構成変更の種類の定数）、`config_changes_truncated`、`new_log_patterns_total`、`new_log_patterns_out_of_retention`、`log_patterns_backfill_pending`、`log_patterns_warming_up_total`、`unusual_*_total`） | P | 状態、件数、真偽 |
+| `highlights` の状態と件数（`baseline_status`、`baseline_weeks`、`unusual_metrics_omitted`、`config_changes_total`、`config_change_counts`（キーは一覧の規則。`CONFIG_CHANGE_LABELS` のキーに無いキーの件数は送らない）、`config_changes_truncated`、`new_log_patterns_total`、`new_log_patterns_out_of_retention`、`log_patterns_backfill_pending`、`log_patterns_warming_up_total`、`unusual_*_total`） | P | 状態、件数、真偽 |
 | 警報の手掛かり（`IncidentTimelineAlarmClues`、539〜599 行） | 材料に含めない（3.2）。含めるときの区分: `alarm_name` は N（vCenter の利用者が付けた名前）。`entity_moid`、`entity_name` は I。`from_utc`、`to_utc`、`anchor_utc`、件数、真偽、`member_scope`、`member_entity_types`、`member_omitted_reason` は P。`entity_type` は一覧の規則。`alarm_interval_id`、`vcenter_id` は N。`first_signal`、`member_first_signal`、`new_event_types`、`config_changes`、`omitted_sources` は上の区分に従う | 要求に `alarm_interval_id` が要り、インシデントからどの区間を選ぶかの規則が無い |
 
 ### 2.4 広げた材料の欄ごと（PR B2〜B4）
@@ -303,28 +321,29 @@ I の区分（`token_for` に渡す名前）は、既存の `entity`、`moid`、
 
 | 型と欄 | 区分 | 理由 |
 |---|---|---|
-| `EntityStateItem.key`、`key_label`、`truncated`、`verified_at`、`carried_over` | P | キーは `ENTITY_STATE_RULES`（`services/entity_state.py:141-`）の定数。ラベルも定数 |
+| `EntityStateItem.truncated`、`verified_at`、`carried_over` | P | 真偽と時刻 |
+| `EntityStateItem.key`、`key_label` | `key` は一覧の規則（`ENTITY_STATE_RULES` のキー。`services/entity_state.py:141-`）。`key_label` は応答の値を使わず、`key` から `KEY_LABELS` を引き直して P で送る | 型は `str`。DB のキーの列から読む（`KEY_LABELS.get(row.key, row.key)` は、表に無いキーではキーそのものを返す） |
 | `EntityStateItem.element` | 空の文字列なら P、それ以外は N | センサーは `{種類}/{名前}` か `id:{ID}`、ライセンスは割り当て先の ID を含む。名前は値の欄から I で送る |
 | `EntityStateItem.value`（キーごとの許可リスト） | 下の行 | 値は JSON。キーごとに欄を選び、許可していない欄と、一覧に無いキーの値は送らない。値の形は、収集の正規化の関数を全部読んで確かめた（14 章）。entity-state の計画書の「状態の値は LLM に渡さない」（640 行目）は、Issue #555 の生成に限って変わる |
 | `vm.power` の値 `{power_state}` | 一覧の規則（vSphere の電源の列挙） | `collectors/entity_state.py:222` |
-| `vm.tools` の値 `{running, version, reason}` | `running` は一覧の規則（Tools の動作の列挙）。`reason` は P（`POWERED_OFF`・`NOT_REPORTED` の定数か None）。`version` は数字だけの文字列なら P、それ以外は N | `:230-246`。`version` は Tools が報告する文字列で、形を固定できないため |
-| `vm.heartbeat` の値 `{status, reason}` | `status` は一覧の規則（ハートビートの色の列挙）。`reason` は P（定数か None） | `:235`、`:251-254` |
+| `vm.tools` の値 `{running, version, reason}` | `running` は一覧の規則（Tools の動作の列挙）。`reason` は一覧の規則（`POWERED_OFF`・`NOT_REPORTED` の定数）。`version` は文字列のままでは送らず、数字だけなら整数に直して数値として送り、それ以外は N | `:230-246`。`version` は Tools が報告する収集した値（2.1 の総則） |
+| `vm.heartbeat` の値 `{status, reason}` | `status` は一覧の規則（ハートビートの色の列挙）。`reason` は一覧の規則（定数） | `:235`、`:251-254` |
 | `vm.snapshots` の値 `{count, oldest_created_at}` | P | 数と時刻（`:204-207`） |
 | `host.boot` の値 `{boot_time}`、`host.maintenance` の値 `{in_maintenance}` | P | 時刻と真偽（`:288`、`:295`） |
 | `host.connection` の値 `{connection_state}`、`host.overall_status`・`datastore.overall_status` の値 `{status}` | 一覧の規則（接続の状態と、全体の状態の色の列挙） | `:273`、`:284`、`:305` |
 | `host.time` の値 `{skew_seconds, round_trip_seconds, uncertainty_seconds, exceeds, threshold_seconds}` | P | 数値と真偽（`measure_skew`、`:1149-1155`） |
 | `host.sensors` の値（要約）`{available, runtime, numeric_sensors, hardware_elements, dropped, non_hardware_sensors}` | P | 真偽と件数だけ（`_empty_reading`・`normalize_health_runtime`、`:505-517`、`:588-595`）。センサーの欄は持たない |
 | `host.sensor` の値 `{name, type, health, reading, unit_modifier, base_units, rate_units}` | `name` は I（sensor）。`health` は一覧の規則（ヘルスの状態のキーの列挙。`_status_key` で小文字）。`type`、`base_units`、`rate_units` は一覧の規則（vSphere のセンサーの種類と単位の列挙。種類は列挙に無い値も切ってそのまま保存するため、`:537-538`）。`reading`、`unit_modifier` は P | `normalize_health_runtime`（`:542-555`） |
-| `host.hardware_status` の値 `{category, name, status}` | `category` は P（`memory`・`cpu`・`storage` の定数。外の値は N）。`status` は一覧の規則（ヘルスの状態のキーの列挙）。`name` は I（sensor） | `normalize_health_runtime`（`:567-581`）。センサーの数値の欄は持たない。部品の名前は値の全体が名前 |
+| `host.hardware_status` の値 `{category, name, status}` | `category` は一覧の規則（`memory`・`cpu`・`storage` の定数）。`status` は一覧の規則（ヘルスの状態のキーの列挙）。`name` は I（sensor） | `normalize_health_runtime`（`:567-581`）。センサーの数値の欄は持たない。部品の名前は値の全体が名前 |
 | `host.ntp` の値 `{protocol, servers, server_count, running, policy, ptp_running}` | `servers` は要素ごとに I（ntp）。`protocol`、`policy` は一覧の規則（時刻の方式と、サービスの方針の列挙）。`server_count`、`running`、`ptp_running` は P | `normalize_ntp`（`:1096-1103`）。entity-state の計画書の「NTP サーバーの名前は LLM に渡さない」（463 行目）は、Issue #555 の生成に限って変わる |
 | `host.certificate` の値 `{not_after, status}` | `not_after` は P。`status` は一覧の規則（`unknown`・`good`・`expiring`・`expiringShortly`・`expirationImminent`・`expired`） | `normalize_certificate_info`（`:1479-1490`）。`subject` と `issuer` は保存していない（1.9） |
-| `vcenter.certificate` の値 `{not_after, source}` | `not_after` は P。`source` は P（定数 `tls_peer`。外の値は N） | `:2047-2050`。`status` の欄は無い |
-| `vcenter.license` の値 `{license_name, edition_key, evaluation, target, entity_name, expires_at, expiration}` | `license_name`、`edition_key` は I（license）。`entity_name` は I（host か entity）。`evaluation`、`expires_at` は P。`target` は P（`vcenter`・`host`・`cluster`・`other` の定数。`_target`、`:1800-1808`）。`expiration` は P（`date`・`none`・`unreadable` の定数） | `normalize_license_assignments`（`:1841-1849`）。ライセンスのキーは読まず保存しないので、材料に入る経路が無い（1.9） |
+| `vcenter.certificate` の値 `{not_after, source}` | `not_after` は P。`source` は一覧の規則（定数 `tls_peer`） | `:2047-2050`。`status` の欄は無い |
+| `vcenter.license` の値 `{license_name, edition_key, evaluation, target, entity_name, expires_at, expiration}` | `license_name`、`edition_key` は I（license）。`entity_name` は I（host か entity）。`evaluation`、`expires_at` は P。`target` は一覧の規則（`vcenter`・`host`・`cluster`・`other` の定数。`_target`、`:1800-1808`）。`expiration` は一覧の規則（`date`・`none`・`unreadable` の定数） | `normalize_license_assignments`（`:1841-1849`）。ライセンスのキーは読まず保存しないので、材料に入る経路が無い（1.9） |
 | `vcenter.licenses` の値（要約）`{assignments, dated, evaluation, unreadable, skipped, dropped, unassigned}` | P | 件数だけ（`:1869-1876`、`:2078`） |
 | 要約した値（`truncated` が真。上限を超えた値を規則の `summarize` が縮めたもの。`services/entity_state.py:109-123`、`:182-193`、`:200-`） | 上の同じキーの許可リストのうち、残った欄だけを送る。`truncated` は P。先頭だけにした名前（`name`、`license_name`）は、切った値の全体を I にする | 要約でも欄の名前は同じ |
-| `EntityStateChangeItem` | `entity_moid` は I（moid）、`entity_name` は I（host か entity）。`entity_type` は一覧の規則。`key`、`key_label`、`kind`、`truncated`、`occurred_at`、`changed_after`、`observed_at` は P。`element` は上と同じ。`old_value`、`new_value` は上のキーごとの許可リスト（`host.hardware_status` の変化も `{category, name, status}` の許可リストで読む）。`kind` が `summary` の行の値 `{removed}` は P（`services/entity_state.py:433-443`）。`truncated` が真の行の `old_value`、`new_value` は、JSON として読めない文字列のまま返る（`services/entity_state_views.py:372-376`）ので N。`id`、`vcenter_id` は N | 期間の中の変化 |
+| `EntityStateChangeItem` | `entity_moid` は I（moid）、`entity_name` は I（host か entity）。`entity_type` は一覧の規則。`key`、`key_label` は `EntityStateItem` と同じ（一覧の規則と引き直し）。`kind`（型の `Literal`）、`truncated`、`occurred_at`、`changed_after`、`observed_at` は P。`element` は上と同じ。`old_value`、`new_value` は上のキーごとの許可リスト（`host.hardware_status` の変化も `{category, name, status}` の許可リストで読む）。`kind` が `summary` の行の値 `{removed}` は P（`services/entity_state.py:433-443`）。`truncated` が真の行の `old_value`、`new_value` は、JSON として読めない文字列のまま返る（`services/entity_state_views.py:372-376`）ので N。`id`、`vcenter_id` は N | 期間の中の変化 |
 | `EntityStateRecording` の欄（`status`、時刻） | `status`、時刻は P。`last_error`、`last_warning` は N | 記録の状態。エラーの文は自由記述 |
-| `ExpirationItem` | `kind`、`state`、`expires_at`、`days_left`、`certificate_status`、`evaluation`、`assignee_kind`、`verified_at`、`carried_over` は P。`entity_type` は一覧の規則。`vcenter_name` は I（vcenter）、`entity_moid` は I（moid）、`entity_name`、`assignee_name` は I（host か entity）、`license_name`、`edition_key` は I（license）。`element`、`vcenter_id` は N | 証明書とライセンスの期限 |
+| `ExpirationItem` | `kind`、`state`（型の `Literal`）、`expires_at`、`days_left`、`evaluation`、`verified_at`、`carried_over` は P。`certificate_status` は `host.certificate` の `status` と同じ一覧の規則（`normalize_certificate_info` が切っただけの値を、`_expiration_item` が検査せずに写す。`services/entity_state_views.py:1203`）。`assignee_kind` は `vcenter.license` の `target` と同じ一覧の規則（`:1207`）。`entity_type` は一覧の規則。`vcenter_name` は I（vcenter）、`entity_moid` は I（moid）、`entity_name`、`assignee_name` は I（host か entity）、`license_name`、`edition_key` は I（license）。`element`、`vcenter_id` は N | 証明書とライセンスの期限 |
 
 #### 2.4.2 ストレージ（PR B3。`StorageMountsResponse`、`StoragePathsResponse`、`storage.nfs`、`DeviceLookupResponse`）
 
@@ -341,9 +360,9 @@ I の区分（`token_for` に渡す名前）は、既存の `entity`、`moid`、
 | `StoragePathLun.host_scoped`、`operational`、`path_count`、`path_states`、`verified_at` | P（`operational` の要素と `path_states` のキーは vSphere の列挙。一覧の規則） | 状態と数 |
 | `StoragePathLun.policy` | 一覧の規則（組み込みのマルチパスの方式） | 他社の方式は名前が任意 |
 | `StoragePathChangeItem.path_name` | I（path） | API は `vmhbaN:CN:TN:LN` の形のパスの名前だけを返し、ほかの形（IQN・WWN・アドレスを含む）は返さずに数える（`services/entity_state_views.py:970-974`）。返った値の全体を置き換える |
-| `StoragePathChangeItem.adapter` | P | `vmhbaN` の形。診断の `vmnic`・`vmk` と同じ扱い |
+| `StoragePathChangeItem.adapter` | I（adapter） | `vmhbaN` の形だけを返す（`_adapter`、`services/entity_state_views.py:921-923`）が、収集した値なので、形の検査だけでは P にしない（2.1 の総則） |
 | `StoragePathChangeItem.device_id` | I（device） | 値の全体 |
-| `StoragePathChangeItem.key`、`kind`、`host_scoped`、`truncated`、`changed_after`、`observed_at` | P | 列挙と時刻 |
+| `StoragePathChangeItem.key`、`kind`、`host_scoped`、`truncated`、`changed_after`、`observed_at` | P | 型の `Literal`、真偽、時刻 |
 | `StoragePathChangeItem.old_value`、`new_value` | API は状態の項目だけに絞って返す（`_states`、`services/entity_state_views.py:931-940`）。絞った後の欄も、今の値と同じ検査を当てる。`key` が `path` の値 `{state}` は一覧の規則（パスの状態の列挙。`path_states` のキーと同じ一覧）。`key` が `lun` の値 `{operational, policy, path_count}` は、`operational` の要素と `policy` を一覧の規則（`StoragePathLun` と同じ一覧。`policy` は組み込みのマルチパスの方式だけ）、`path_count` は整数なら P。`kind` が `summary` の値 `{removed}` は P | 他社のマルチパスの方式の名前は任意なので、履歴の値でも素通しにしない |
 | `StoragePathChangeItem.id` | N | 内部の ID |
 | `StoragePathsResponse` の件数と状態（`luns_total`、`paths_total`、`hidden_path_names`、`hidden_change_names`、`hidden_luns`、`hidden_change_devices`、`summary_over`、`full_status`、`full_interval_seconds`、`recorded_since`、`full_read_at`、`paths_verified_at`） | P | 数と状態と時刻 |
@@ -363,7 +382,7 @@ I の区分（`token_for` に渡す名前）は、既存の `entity`、`moid`、
 | 同上の `entity_type` | 一覧の規則 | 1.9 |
 | `InventoryImpactItem.removed`、`InventoryImpactGroup.relation`、`total` | P | 列挙と数 |
 | `InventoryChange.kind`、`at`、`action`、`InventoryChanges.total` | `kind` は一覧の規則（関係の種類の定数と `datastore_lun`）。`at`、`action`、`total` は P | 関係の種類（`services/inventory_impact.py:270-324`）と時刻 |
-| `InventoryChange` のうち `kind` が `datastore_lun` の行の `other` | `other.moid` は LUN の要素（`{ホストの moid}/{デバイス ID}` か `{デバイス ID}`）、`other.name` は「デバイス ID（ホスト名）」の組み合わせの文で、どちらも 1 つの名前ではない。`other.moid` を `_split_element`（`services/storage_mapping.py:716-719`）と同じ規則で分け、デバイス ID は I（device）、ホストの moid は I（moid）で送る。`other.name` は N。`other.entity_type` は P（定数 `StorageDevice`） | `add_impact_luns` がデータストアの起点のときに足す変化（`services/storage_mapping.py:893-905`） |
+| `InventoryChange` のうち `kind` が `datastore_lun` の行の `other` | `other.moid` は LUN の要素（`{ホストの moid}/{デバイス ID}` か `{デバイス ID}`）、`other.name` は「デバイス ID（ホスト名）」の組み合わせの文で、どちらも 1 つの名前ではない。`other.moid` を `_split_element`（`services/storage_mapping.py:716-719`）と同じ規則で分け、デバイス ID は I（device）、ホストの moid は I（moid）で送る。`other.name` は N。`other.entity_type` は送らず、`kind` が `datastore_lun` であることから、材料の側で定数 `StorageDevice` を付ける（コードの定数） | `add_impact_luns` がデータストアの起点のときに足す変化（`services/storage_mapping.py:893-905`） |
 | `InventoryImpactResponse.at`、`status`、`recorded_since`、`last_success_at`、`observed_before`、`observed_after` | P | 状態と時刻 |
 | `InventoryImpactLun.device_id` | I（device） | 値の全体 |
 | `InventoryImpactLun.host_moid` | I（moid） | 同上 |
@@ -796,6 +815,11 @@ LLM の出力の根拠は、材料の短い ID（`E1`、`A2` など、リクエ�
 - 材料の型の全欄を、型から機械的に列挙する。pydantic の型は `model_fields` で、DB の表は `Model.__table__.columns` でたどる。入れ子の型、判別子つきの共用体（`detected_pattern_rows` の `Annotated[... , Field(discriminator="kind")]`）、`dict[str, int]`、文字列の配列、任意の値（`JsonValue`）の欄をすべてたどる。分類表でまとめて書いた行（「全欄」「時刻」「`unusual_*_total`」など）は、欄の名前ごとに展開して持つ。
 - 欄の区分の表（2 章）に、列挙したすべての欄があることを確かめる。表に無い欄があればテストが落ちる。新しい欄の追加を見逃さないための仕組み。広げた材料（2.4）の値の JSON は、キーごとの許可リストに無いキーの値が出ないことを確かめる。
 - 送らない欄（区分 N）の全欄に、目印を入れた材料を作り、組み立てた送信用の構造と、その JSON に目印が無いことを確かめる。目印は欄の型に合わせる（文字列は `CANARY-NOTE-7f3a`、整数は 987654321、UUID は決めた値）。
+- **2.1 の総則を機械的に守る。** 分類表（コードの定数）で、P の文字列の欄ごとに「出どころの種類」を持たせる。種類は `literal`（型の `Literal`・`Enum`）、`constant`（コードの定数の表から鍵で引き直す。表の名前を持つ）、`template`（サーバーの定型の正規表現。正規表現の名前を持つ）、`event_type_exception`（13.16 の U1。`event_type` の欄だけ）の 4 つ。
+  - `literal` の欄は、型の注釈から `typing.get_args` で一覧を自動で作り、欄の型が本当に `Literal`・`Enum` であることを確かめる（型が `str` に変わったら落ちる）。
+  - `constant` の欄は、送る値が表から引き直した値であること（応答の値に目印を入れても出ず、表の値が出ること）を確かめる。
+  - 一覧の規則の欄は、一覧を型（`Literal`、`Enum`）かコードの定数から自動で作り、手で書いた一覧と食い違えば落ちる。
+  - 型の注釈が `str`（か `str` を含む）で、分類表で P なのに出どころの種類を持たない欄があれば、テストが落ちる。`event_type_exception` を `event_type` 以外の欄に付けても落ちる。
 - **P の文字列の欄に、一覧に無い目印を入れ、送信用の構造に出ないことを確かめる**（`event_type` は除く。13.16 の U1）。対象は、2.1.1 の一覧の規則の欄と、`link` の本文（定型の文に一致しない本文）、`change` の本文（件名の値に定型の文と目印を混ぜたもの。目印も件名の値も出ず、読めた列挙の値だけが出ること）、診断の引数（4 つの型に一致しない値）。
 - `event_type` に任意の長い文字列を入れると、そのまま送られること（13.16 の U1 の決定のとおり）。
 - I の欄の原文が、送信用の構造の JSON に現れないこと（トークンだけが現れること）を確かめる。広げた材料のデータストア名、センサー名、NTP サーバー名、ライセンスの名前、NFS のサーバーと輸出のパス、デバイス ID、パスの名前を含める。
