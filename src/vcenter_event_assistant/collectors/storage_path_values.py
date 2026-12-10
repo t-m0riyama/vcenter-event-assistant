@@ -77,6 +77,8 @@ class HostPathValues:
     # 記録しない LUN（disk でないなど）のパスの名前。light の名前と比べるときに除く（PR E2b）。
     # プロセスの中でだけ使い、ログと収集の状態には出さない。
     ignored_paths: frozenset[str] = frozenset()
+    # ``localDisk`` が None（分からない）の LUN の要素。共有とローカルの食い違いに数えない（PR E3 のレビュー）。
+    unknown_local: frozenset[str] = frozenset()
 
 
 def _lun_element(lun: LunReading, host_moid: str) -> str | None:
@@ -91,6 +93,7 @@ def host_values(host_moid: str, luns: Iterable[LunReading]) -> HostPathValues:
     """full の読み取りの LUN を、``storage.lun`` と ``storage.path`` の値にする。"""
     result = HostPathValues()
     ignored: set[str] = set()
+    unknown: set[str] = set()
     for lun in luns:
         element = None if lun.lun_type not in (None, "disk") else _lun_element(lun, host_moid)
         if element is None:
@@ -98,6 +101,8 @@ def host_values(host_moid: str, luns: Iterable[LunReading]) -> HostPathValues:
             ignored.update(path.name for path in lun.paths if path.name)
             continue
         result.luns += 1
+        if lun.local_disk is None:
+            unknown.add(element)
         result.values[STORAGE_LUN_KEY, element] = {
             "lun_type": mount_text(lun.lun_type),
             "operational": [mount_text(s) for s in lun.operational],
@@ -118,6 +123,7 @@ def host_values(host_moid: str, luns: Iterable[LunReading]) -> HostPathValues:
                 "adapter": mount_text(path.adapter),
             }
     result.ignored_paths = frozenset(ignored - {name for key, name in result.values if key == STORAGE_PATH_KEY})
+    result.unknown_local = frozenset(unknown)
     return result
 
 
@@ -156,11 +162,13 @@ class LightPlan:
     mismatched: dict[str, str] = field(default_factory=dict)
     # 食い違いが、前の full のあとと同じで、full を要求しないホスト。
     suppressed: set[str] = field(default_factory=set)
+    # 状態が変わったが、窓の中ですでに 2 回頼んでいるので full を頼まないホスト（呼び出し元が決める。PR E3）。
+    throttled: set[str] = field(default_factory=set)
 
     @property
     def requested(self) -> set[str]:
-        """full を要求するホスト。"""
-        return self.changed | (set(self.mismatched) - self.suppressed)
+        """full を要求するホスト（名前の食い違いは、状態の変化の間隔に関わらず頼む）。"""
+        return (self.changed - self.throttled) | (set(self.mismatched) - self.suppressed)
 
 
 def plan_light(
