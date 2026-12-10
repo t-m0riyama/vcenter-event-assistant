@@ -132,6 +132,16 @@ def _append_extra_vcenter_pairs(
             pairs.append(("vcenter", s))
 
 
+def _append_extra_entity_pairs(
+    pairs: list[tuple[str, str]],
+    extra_entity_strings: Sequence[str] | None,
+) -> None:
+    """集計に出ない対象の名前（説明させる下書きの対象など）を収集リストに追加（``entity`` カテゴリ）。"""
+    for s in extra_entity_strings or ():
+        if s:
+            pairs.append(("entity", s))
+
+
 def _apply_entity_fqdn_short_aliases(
     a: LlmAnonymizer, pairs: list[tuple[str, str]]
 ) -> None:
@@ -291,6 +301,7 @@ def anonymize_chat_for_llm(
     message_contents: list[str],
     *,
     extra_vcenter_strings: Sequence[str] | None = None,
+    extra_entity_strings: Sequence[str] | None = None,
     attachment_texts: Sequence[str] | None = None,
     attachment_filenames: Sequence[str] | None = None,
     incident_timeline: IncidentTimelinePayload | None = None,
@@ -299,6 +310,8 @@ def anonymize_chat_for_llm(
     チャット用: マージ済みペイロード・会話本文・テキスト添付を同一 ``LlmAnonymizer`` で匿名化する。
 
     ``extra_vcenter_strings`` により登録済み vCenter 名を会話本文からもトークン化する。
+    ``extra_entity_strings`` は集計に出ないことがある対象の名前（「この出来事を説明させる」の下書きの対象）で、
+    集計の ``entity_name`` と同じ扱いでトークン化する。本文に無ければ何も変えない。
     ``attachment_texts`` と ``attachment_filenames`` はテキスト添付の本文とファイル名。
     会話と同じトークン体系で処理する（画像は匿名化できない）。
     ``incident_timeline`` のメトリクスタイトルは、送信用の JSON でホスト名の部分だけを置換する。
@@ -320,6 +333,7 @@ def anonymize_chat_for_llm(
                         pairs.append(("entity", host))
                         metric_titles.append((item_json, host, span))
     _append_extra_vcenter_pairs(pairs, extra_vcenter_strings)
+    _append_extra_entity_pairs(pairs, extra_entity_strings)
     a = _register_pairs(pairs)
     out_payload = _anonymize_node(payload, a)
     if timeline_json is not None:
