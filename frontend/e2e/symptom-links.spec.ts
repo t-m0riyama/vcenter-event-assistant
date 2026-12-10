@@ -40,3 +40,29 @@ test('症状の案内から、見るところと手順を開き、0 件の案内
   await expect(page).toHaveURL(/#\/metrics/)
   await expect(page.getByRole('combobox', { name: 'メトリクスキー', exact: true })).toHaveValue('host.cpu.usage_pct')
 })
+
+test('手順を開いた後で、案内の「症状から調査を始める」で別の症状に替えると、手順を閉じて取り直し、新しい症状の手順だけを出す', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 })
+  await page.goto('/#/timeline?range=24h&symptom=host-down')
+  const guide = page.getByRole('region', { name: '症状の案内' })
+  await guide.getByRole('button', { name: '対応手順（4 件）' }).click()
+  const procedures = guide.getByRole('list', { name: '対応手順' })
+  await expect(procedures.getByRole('heading')).toHaveText([
+    'ホストの切断の繰り返し', 'ホストの切断後の再接続の失敗', 'HA によるフェイルオーバー', 'NIC のリンクの不安定',
+  ])
+
+  await guide.getByRole('button', { name: '症状から調査を始める' }).click()
+  const dialog = page.getByRole('dialog', { name: '症状から調査を始める' })
+  await dialog.getByRole('radio', { name: 'データストアにアクセスできない、容量が足りない' }).check()
+  await dialog.getByRole('button', { name: 'タイムラインを開く' }).click()
+  await expect(page).toHaveURL(/symptom=storage/)
+  await expect(guide).toContainText('症状「データストアにアクセスできない、容量が足りない」から調査しています')
+
+  // 前の症状の手順は閉じて捨て、件数は新しい症状のもの。開き直すと新しい症状の手順だけを出す
+  const toggle = guide.getByRole('button', { name: '対応手順（3 件）' })
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(procedures).toBeHidden()
+  await toggle.click()
+  await expect(procedures.getByRole('heading')).toHaveText(['APD のタイムアウト', 'APD の繰り返し', 'デバイスの恒久的な喪失（PDL）'])
+  await expect(guide).not.toContainText('HA によるフェイルオーバー')
+})

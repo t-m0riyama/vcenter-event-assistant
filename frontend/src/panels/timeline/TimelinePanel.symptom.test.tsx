@@ -329,3 +329,51 @@ describe('タイムラインの症状の入口と案内（Issue #554）', () => 
     expect(harness.calls).toHaveLength(1)
   })
 })
+
+describe('症状を替えたときの案内（Issue #554 の PR2）', () => {
+  const PROCEDURES = [
+    { pattern_id: 'host-conn-flapping', title: 'ホストの接続の繰り返し', steps: [{ text: '管理ネットワークを確かめる', commands: [] }] },
+    { pattern_id: 'ha-failover', title: 'HA のフェイルオーバー', steps: [{ text: 'HA の状態を確かめる', commands: [] }] },
+    { pattern_id: 'apd-timeout', title: 'APD のタイムアウト', steps: [{ text: 'パスを確かめる', commands: [] }] },
+    { pattern_id: 'pdl', title: 'PDL', steps: [{ text: 'デバイスを確かめる', commands: [] }] },
+  ]
+
+  it('手順と見るところを開いた後で別の症状の URL を開くと、閉じて件数を替え、開き直すと新しい症状の手順と項目だけを出す', async () => {
+    window.history.replaceState(null, '', `/${symptomTimelineHash(findSymptom('host-down')!, null)}`)
+    const procedureCalls: string[] = []
+    show(vi.fn(), {
+      setup: (h) => h.extra.set('/api/event-patterns/procedures', (url) => {
+        procedureCalls.push(url)
+        return jsonResponse(PROCEDURES)
+      }),
+    })
+    await answerWith(0, withItems())
+    const procedures = () => within(guideRegion()).getByRole('list', { name: '対応手順' })
+    fireEvent.click(within(guideRegion()).getByRole('button', { name: '対応手順（4 件）' }))
+    await waitFor(() => expect(within(procedures()).getAllByRole('heading').map((h) => h.textContent))
+      .toEqual(['ホストの接続の繰り返し', 'HA のフェイルオーバー']))
+    openChecks(guideRegion())
+
+    // 「症状から調査を始める」で選んだときと同じく、別の症状の URL を開く。
+    // どちらの症状も直近 24 時間・すべての種別なので、読み直さずに症状だけが替わり、案内は同じ部品のまま残る
+    window.history.replaceState(null, '', `/${symptomTimelineHash(findSymptom('storage')!, null)}`)
+    fireEvent(window, new HashChangeEvent('hashchange'))
+    await waitFor(() => expect(guideRegion()).toHaveTextContent('症状「データストアにアクセスできない、容量が足りない」から調査しています'))
+    expect(harness.calls).toHaveLength(1)
+    const guide = guideRegion()
+    const toggle = within(guide).getByRole('button', { name: '対応手順（3 件）' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(within(guide).queryByRole('list', { name: '対応手順' })).toBeNull()
+    expect(within(guide).getByRole('button', { name: /^見るところ/ })).toHaveAttribute('aria-expanded', 'false')
+    expect(guide).not.toHaveTextContent('HA のフェイルオーバー')
+
+    fireEvent.click(toggle)
+    await waitFor(() => expect(within(procedures()).getAllByRole('heading').map((h) => h.textContent)).toEqual(['APD のタイムアウト', 'PDL']))
+    expect(procedureCalls).toHaveLength(2)
+    expect(within(openChecks(guide)).getAllByRole('listitem').map((li) => li.textContent))
+      .toEqual(symptomView(findSymptom('storage')!, null).checks.map((c) => c.label))
+    // 確かめるメトリクスも、新しい症状のものだけ
+    expect(within(within(guide).getByRole('list', { name: '確かめるメトリクス' })).getAllByRole('button').map((b) => b.textContent))
+      .toEqual(['容量の使用率', 'ディスク遅延'])
+  })
+})

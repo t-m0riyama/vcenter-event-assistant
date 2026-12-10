@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { TimelineSymptomId } from '../../routing/timelineHash'
 import { jsonResponse } from '../../test/timelineViewFixtures'
-import { symptomTargetKind } from './symptoms'
+import { findSymptom, symptomTargetKind, symptomView } from './symptoms'
 import { TimelineSymptomGuide, type SymptomEmptyClues } from './TimelineSymptomGuide'
 
 const VC = '11111111-1111-4111-8111-111111111111'
@@ -246,5 +246,187 @@ describe('症状の案内の、手掛かりが 0 件のとき（Issue #554 の P
       expect(guide.textContent).not.toMatch(REASSURING)
       guide.parentElement!.remove()
     }
+  })
+})
+
+describe('症状・対象・期間を替えたとき、前の症状・条件の中身を案内に残さない（Issue #554 の PR2）', () => {
+  type Props = Parameters<typeof TimelineSymptomGuide>[0]
+  const base = (symptom: TimelineSymptomId, overrides: Partial<Props> = {}): Props => ({
+    symptom,
+    target: { kind: 'HostSystem', detailHref: null },
+    onClose: vi.fn(),
+    metrics: { ...period, vcenterId: VC, entityMoid: 'host-7', entityName: 'esx01' },
+    onOpenInMetrics: vi.fn(),
+    emptyClues: null,
+    onOpenCheck: vi.fn(),
+    ...overrides,
+  })
+  const guide = () => screen.getByRole('region', { name: '症状の案内' })
+  const headings = () => within(within(guide()).getByRole('list', { name: '対応手順' })).getAllByRole('heading').map((h) => h.textContent)
+  const ALL = [...PROCEDURES, { pattern_id: 'pdl', title: 'PDL', steps: [{ text: 'デバイスを確かめる', commands: [] }] }]
+
+  it('手順を開いた後で症状を替えると、手順を閉じて件数を替え、開き直すと新しい症状の手順を取り直す', async () => {
+    const fetchMock = stubProcedures(() => jsonResponse(ALL))
+    const { rerender } = render(<TimelineSymptomGuide {...base('host-down')} />)
+    fireEvent.click(within(guide()).getByRole('button', { name: '対応手順（4 件）' }))
+    expect(await within(guide()).findByRole('list', { name: '対応手順' })).toBeInTheDocument()
+    expect(headings()).toEqual(['ホストの接続の繰り返し', 'HA のフェイルオーバー'])
+    rerender(<TimelineSymptomGuide {...base('storage')} />)
+    const toggle = within(guide()).getByRole('button', { name: '対応手順（3 件）' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(within(guide()).queryByRole('list', { name: '対応手順' })).toBeNull()
+    fireEvent.click(toggle)
+    await waitFor(() => expect(headings()).toEqual(['APD のタイムアウト', 'PDL']))
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('手順の取得中に症状を替えると、前の症状の応答は捨て、新しい症状の手順だけを出す', async () => {
+    const pending: Array<(r: Response) => void> = []
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => String(input).endsWith('/api/event-patterns/procedures')
+      ? new Promise<Response>((resolve) => pending.push(resolve))
+      : Promise.resolve(new Response('not found', { status: 404 }))))
+    const { rerender } = render(<TimelineSymptomGuide {...base('host-down')} />)
+    fireEvent.click(within(guide()).getByRole('button', { name: '対応手順（4 件）' }))
+    rerender(<TimelineSymptomGuide {...base('storage')} />)
+    // 前の要求の応答が、症状を替えた後に届く
+    await act(async () => pending[0](jsonResponse(ALL)))
+    fireEvent.click(within(guide()).getByRole('button', { name: '対応手順（3 件）' }))
+    expect(within(guide()).getByText('対応手順を読み込み中…')).toBeInTheDocument()
+    expect(pending).toHaveLength(2)
+    await act(async () => pending[1](jsonResponse(ALL)))
+    expect(headings()).toEqual(['APD のタイムアウト', 'PDL'])
+    expect(guide()).not.toHaveTextContent('HA のフェイルオーバー')
+  })
+
+  it('見るところは、症状を替えると閉じ、開き直すと新しい症状の項目を出す。対象を替えたときは開いたまま項目を替える', () => {
+    const { rerender } = render(<TimelineSymptomGuide {...base('host-down')} />)
+    fireEvent.click(within(guide()).getByRole('button', { name: /^見るところ/ }))
+    const items = () => within(within(guide()).getByRole('list', { name: '見るところ' })).getAllByRole('listitem').map((li) => li.textContent)
+    expect(items()).toEqual(symptomView(findSymptom('host-down')!, 'HostSystem').checks.map((c) => c.label))
+    rerender(<TimelineSymptomGuide {...base('storage')} />)
+    const toggle = within(guide()).getByRole('button', { name: /^見るところ/ })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(within(guide()).queryByRole('list', { name: '見るところ' })).toBeNull()
+    fireEvent.click(toggle)
+    expect(items()).toEqual(symptomView(findSymptom('storage')!, 'HostSystem').checks.map((c) => c.label))
+    // 同じ症状で対象を替えたときは、開いたまま、新しい対象の種類の項目にする
+    rerender(<TimelineSymptomGuide {...base('storage', {
+      target: { kind: 'Datastore', detailHref: null },
+      metrics: { ...period, vcenterId: VC, entityMoid: 'datastore-5', entityName: 'ds01' },
+    })} />)
+    expect(items()).toEqual(symptomView(findSymptom('storage')!, 'Datastore').checks.map((c) => c.label))
+  })
+
+  it('確かめるメトリクスは、症状・対象・期間を替えると、新しいものだけで並べて開く', () => {
+    const onOpenInMetrics = vi.fn()
+    const { rerender } = render(<TimelineSymptomGuide {...base('host-down', { onOpenInMetrics })} />)
+    const names = () => within(within(guide()).getByRole('list', { name: '確かめるメトリクス' })).getAllByRole('button').map((b) => b.getAttribute('aria-label'))
+    expect(names()).toEqual(['CPU 使用率をグラフで開く（esx01）', 'メモリ使用率をグラフで開く（esx01）'])
+    const later = { from: '2026-03-24T00:00:00Z', to: '2026-03-25T00:00:00Z' }
+    rerender(<TimelineSymptomGuide {...base('storage', {
+      onOpenInMetrics,
+      target: { kind: 'Datastore', detailHref: null },
+      metrics: { ...later, vcenterId: VC, entityMoid: 'datastore-5', entityName: 'ds01' },
+    })} />)
+    expect(names()).toEqual(['容量の使用率をグラフで開く（すべてのデータストア）', 'ディスク遅延をグラフで開く（対象で絞らない）'])
+    fireEvent.click(within(guide()).getByRole('button', { name: '容量の使用率をグラフで開く（すべてのデータストア）' }))
+    // 新しい期間で、対象で絞らずに開く（前の対象のホストを渡さない）
+    expect(onOpenInMetrics).toHaveBeenCalledWith({ ...later, vcenterId: VC, markerUtc: null, metricKey: 'datastore.space.used_pct' })
+  })
+
+  it('0 件の案内は、0 件でなくなれば消し、注記と広げ方は新しい条件のものだけを出す', () => {
+    const collection = { ...period, vcenterId: null, vcenterCount: 0, sources: ['event' as const] }
+    const { rerender } = render(<TimelineSymptomGuide {...base('host-down', {
+      emptyClues: { notes: ['この条件ではログを読み込んでいません'], widen: { kind: 'limit' }, collection },
+    })} />)
+    const empty = () => within(guide()).queryByRole('region', { name: '手掛かりが見つからないとき' })
+    expect(empty()).toHaveTextContent('これ以上広げられません')
+    rerender(<TimelineSymptomGuide {...base('storage', { emptyClues: { notes: [], widen: { kind: 'list' }, collection } })} />)
+    expect(empty()).not.toHaveTextContent('この条件ではログを読み込んでいません')
+    expect(empty()).not.toHaveTextContent('これ以上広げられません')
+    expect(empty()).toHaveTextContent('出来事の一覧の「期間を広げる」で、期間を広げられます。')
+    rerender(<TimelineSymptomGuide {...base('storage')} />)
+    expect(empty()).toBeNull()
+  })
+
+  describe('収集の状態の注記', () => {
+    const OTHER = '22222222-2222-4222-8222-222222222222'
+    /** 直近の収集はどちらの vCenter も失敗。`hold` の vCenter の応答は、テストが返すまで待たせる。 */
+    function stubCollection(hold: string | null = null) {
+      const held: Array<() => void> = []
+      const calls: string[] = []
+      vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+        const url = String(input)
+        calls.push(url)
+        const respond = (): Response => {
+          if (url.startsWith('/api/plugins/collectors/event-spans')) return jsonResponse({ items: [], total: 0 })
+          if (url.startsWith('/api/plugins/collectors')) {
+            return jsonResponse({
+              collectors: [{
+                id: 'builtin.vcenter.events', display_name: 'vCenter Events', status: 'enabled', data_kinds: ['event'],
+                runs: [{ vcenter_id: VC, vcenter_name: 'vc-a', status: 'failed' }, { vcenter_id: OTHER, vcenter_name: 'vc-b', status: 'failed' }],
+              }],
+            })
+          }
+          if (url.startsWith('/api/metrics/catalog')) return jsonResponse({ metrics: [] })
+          return new Response('not found', { status: 404 })
+        }
+        if (hold && url.startsWith('/api/plugins/collectors/event-spans') && url.includes(`vcenter_id=${hold}`)) {
+          return new Promise<Response>((resolve) => held.push(() => resolve(respond())))
+        }
+        return Promise.resolve(respond())
+      }))
+      return { held, spans: () => calls.filter((u) => u.startsWith('/api/plugins/collectors/event-spans')) }
+    }
+    const clues = (vcenterId: string, range = period): SymptomEmptyClues => ({
+      notes: [], widen: { kind: 'list' }, collection: { ...range, vcenterId, vcenterCount: 2, sources: ['event'] },
+    })
+    const notes = () => within(within(guide()).getByRole('list', { name: '収集の状態' })).getAllByRole('listitem').map((li) => li.textContent)
+    const FAILED_A = 'vCenter Events（イベント）の直近の収集が失敗しています（vc-a）。'
+    const FAILED_B = 'vCenter Events（イベント）の直近の収集が失敗しています（vc-b）。'
+
+    it('vCenter を替えると取り直し、新しい vCenter の注記だけを出す', async () => {
+      const { spans } = stubCollection()
+      const { rerender } = render(<TimelineSymptomGuide {...base('unknown', { emptyClues: clues(VC) })} />)
+      await waitFor(() => expect(notes()).toEqual([FAILED_A]))
+      rerender(<TimelineSymptomGuide {...base('unknown', { emptyClues: clues(OTHER) })} />)
+      await waitFor(() => expect(notes()).toEqual([FAILED_B]))
+      expect(spans()).toHaveLength(2)
+    })
+
+    it('期間を替えると取り直し、新しい期間で引く', async () => {
+      const { spans } = stubCollection()
+      const { rerender } = render(<TimelineSymptomGuide {...base('unknown', { emptyClues: clues(VC) })} />)
+      await waitFor(() => expect(notes()).toEqual([FAILED_A]))
+      const later = { from: '2026-03-24T00:00:00Z', to: '2026-03-25T00:00:00Z' }
+      rerender(<TimelineSymptomGuide {...base('unknown', { emptyClues: clues(VC, later) })} />)
+      await waitFor(() => expect(spans()).toHaveLength(2))
+      expect(new URL(spans()[1], 'http://x').searchParams.get('from')).toBe(later.from)
+    })
+
+    it('取得中に vCenter を替えると、前の vCenter の応答は捨てる', async () => {
+      const { held } = stubCollection(VC)
+      const { rerender } = render(<TimelineSymptomGuide {...base('unknown', { emptyClues: clues(VC) })} />)
+      await waitFor(() => expect(held.length).toBeGreaterThan(0))
+      rerender(<TimelineSymptomGuide {...base('unknown', { emptyClues: clues(OTHER) })} />)
+      await waitFor(() => expect(notes()).toEqual([FAILED_B]))
+      await act(async () => { for (const respond of held.splice(0)) respond() })
+      expect(notes()).toEqual([FAILED_B])
+    })
+
+    it('同じ期間で症状を替えると、取り直さずに新しい症状の注記にする', async () => {
+      const { spans } = stubCollection()
+      const { rerender } = render(<TimelineSymptomGuide {...base('unknown', { emptyClues: clues(VC) })} />)
+      await waitFor(() => expect(notes()).toEqual([FAILED_A]))
+      rerender(<TimelineSymptomGuide {...base('vm-slow', {
+        target: { kind: 'VirtualMachine', detailHref: null },
+        metrics: { ...period, vcenterId: VC, entityMoid: 'vm-42', entityName: 'db-01' },
+        emptyClues: clues(VC),
+      })} />)
+      expect(notes()).toContain('VM の指標は、高負荷のホストで負荷の大きい VM だけを記録します。')
+      rerender(<TimelineSymptomGuide {...base('unknown', { emptyClues: clues(VC) })} />)
+      expect(notes()).toEqual([FAILED_A])
+      expect(spans()).toHaveLength(1)
+    })
   })
 })

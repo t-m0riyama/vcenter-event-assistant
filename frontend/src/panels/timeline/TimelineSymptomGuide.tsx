@@ -42,8 +42,9 @@ const typeLabel = (type: string) => ENTITY_TYPE_LABELS[type] ?? type
 /**
  * タイムラインの症状の案内（Issue #554）。症状から開いたときだけ、調査条件の上に出す。原因は判定しない。
  *
- * 一覧を押し下げないよう、ふだんは 1〜2 行にする。1 行目に症状の名前・確かめるメトリクス・「見るところ」と
- * 「対応手順」の開閉・入口・「案内を閉じる」を並べ、2 行目に短い注意書きを置く。見るところと対応手順は開閉の中に出し、
+ * 一覧を押し下げないよう、ふだんは操作の行（症状の名前・確かめるメトリクス・「見るところ」と「対応手順」の開閉・入口・
+ * 「案内を閉じる」。幅が足りなければ折り返す）と 1 行の注意書きだけにする。
+ * 症状・対象・期間を替えたとき、前の症状・条件で控えた中身は出さない（手順と見るところの開閉は症状ごと、収集の状態は期間・vCenter ごと）。見るところと対応手順は開閉の中に出し、
  * 対応手順は高さを決めて中でスクロールする。手掛かりが 0 件のときの案内は、出すときは開いたまま出す。
  * 見るところとメトリクスは、調査条件の対象の種類（moid の形）で出し分ける。条件を変えても残し、「案内を閉じる」で外す。
  */
@@ -64,10 +65,13 @@ export function TimelineSymptomGuide({
   /** 見るところの項目の行き先（手掛かりのタブ・区画）へ移る。 */
   onOpenCheck?: (place: Exclude<SymptomCheckPlace, null>) => void
 }) {
-  const [checksOpen, setChecksOpen] = useState(false)
+  // 見るところを開いた症状。別の症状に替えたら閉じる（対象だけを替えたときは開いたまま、項目を新しい対象の種類にする）
+  const [checksOpenFor, setChecksOpenFor] = useState<TimelineSymptomId | null>(null)
   const checksId = useId()
   const current = findSymptom(symptom)
   if (!current) return null
+  const checksOpen = checksOpenFor === current.id
+  const setChecksOpen = (open: boolean) => setChecksOpenFor(open ? current.id : null)
   const view = symptomView(current, target.kind)
   // 結果が無いあいだも名前は出し、押せなくする
   const links = symptomMetricLinks(view.metricKeys, metrics ?? NO_RESULT)
@@ -119,7 +123,11 @@ export function TimelineSymptomGuide({
             )}
           </div>
         )}
-        {current.procedurePatternIds.length > 0 && <SymptomProcedures patternIds={current.procedurePatternIds} />}
+        {/*
+          手順は症状ごとに絞って控えるので、症状を替えたら作り直す（開閉・取得した手順を捨てる）。
+          作り直すと前の要求は中止され、取得中に替えても前の症状の応答は入らない。
+        */}
+        {current.procedurePatternIds.length > 0 && <SymptomProcedures key={current.id} patternIds={current.procedurePatternIds} />}
         <SymptomStartButton onNavigate={onNavigate} buttonRef={startButtonRef} />
         <button type="button" className="btn btn--gray" onClick={onClose}>案内を閉じる</button>
       </div>
