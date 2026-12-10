@@ -26,7 +26,7 @@
 | A | 検知の記録の表と、記録のジョブ（Issue #574） | 未着手 |
 | B | 過去の回数を返す API（Issue #574） | 未着手 |
 | C | 過去の回数の画面（Issue #574） | 未着手 |
-| G1 | タイムラインの結果と出力に 3 つを足す: サービス・スキーマ・出力（Issue #578） | 未着手 |
+| G1 | タイムラインの結果と出力に 3 つを足す: サービス・スキーマ・出力（Issue #578） | 実装済み（レビュー待ち）。マイグレーションなし |
 | G2 | 同: 画面（Issue #578） | 未着手 |
 | D | 発火時の材料の表と、軽い行の作成（Issue #577） | 未着手 |
 | E1 | 発火時の材料を集めるジョブと、紐付けの条件（Issue #577） | 未着手 |
@@ -136,7 +136,7 @@ Issue の本文から読み替えたところが 2 つある（8.1 に決定と�
 
 - 影響範囲: `services/inventory_impact.py` の `get_inventory_impact(session, settings, *, vcenter_id, moid, at, from_time, to_time)`（445-489 行）。1 グループ 200 件まで（`_LIMIT`、34 行）。LUN のグループは API のルート（`api/routes/inventory.py:81-118`）で `add_impact_luns` が足し、「LLM と調査資料の出力に渡らないように」本体からは読まない。
 - 原因 VM: `services/top_vms.py` の `get_top_vms`。API は `GET /api/inventory/top-vms`（`api/routes/inventory.py:121-142`、既定 5 台・上限 20 台）。ホストが対象のときだけ意味がある。
-- アラームの区間: `GET /api/alarms/history`（`api/routes/alarms.py` の 278 行〜）。重なりの条件は `triggered_at < to` かつ `last_seen_at >= from`。1 ページずつ返す。
+- アラームの区間: `GET /api/alarms/history`（`api/routes/alarms.py` の 278 行〜）。重なりの条件は `triggered_at < to` かつ `last_seen_at >= from`。1 ページずつ返す。読み方はルートの関数の中にしか無く、サービスの関数は無かった。PR G1 で、観測の状態の判定と区間の 1 件の作り方を `services/alarm_intervals.py`、型を `api/schemas/alarms.py` に移し、ルートとタイムラインの結果で共有した（pyVmomi を読む `services/alarms.py` は経由しない）。
 - 実行中のタスク: `VCenterTaskSnapshot`（`db/models.py:132-146`）。vCenter ごとに最新の一覧だけを持つ（`items`・`truncated`・`dropped_count`、500 件まで）。過去の時点の一覧は残らない。
 - 対象の状態: Issue #564・Issue #561 の状態（`GET /api/inventory/entity-states`、`api/routes/inventory.py:178-210`。要素はキーごとに 1,000 件まで）と、Issue #562 のストレージのマウント・パス。状態の変化は 30 日、ストレージの対応は 30 日で消える。
 
@@ -419,7 +419,7 @@ Issue の本文から読み替えたところが 2 つある（8.1 に決定と�
 
 | 項目 | 入れる条件 | 中身 |
 |------|------|------|
-| `impact` | 要求で対象を moid（`entity_moid`）で絞ったとき。名前の部分一致（`entity`）だけで絞ったときは入れない | `get_inventory_impact` の結果（対象の時点は期間の終わり）。LUN のグループは入れない |
+| `impact` | 要求で対象を moid（`entity_moid`）で絞ったとき。名前の部分一致（`entity`）だけで絞ったときは入れない | `get_inventory_impact` の結果（対象の時点は、起点、最初の兆候、期間の始まりの順。画面の既定 `defaultImpactTime` にそろえた。PR G1 で「期間の終わり」から直した）。期間中の関係の変化も入る。LUN のグループは入れない |
 | `top_vms` | moid で絞った対象がホストのとき | `get_top_vms` の上位 5 台と、ホストの指標の最大値 |
 | `alarm_intervals` | いつも（moid で絞ったときはその対象だけ） | 期間に重なるアラームの区間。重大を先、発生の新しい順 |
 
@@ -436,7 +436,7 @@ Issue の本文から読み替えたところが 2 つある（8.1 に決定と�
 ### 5.3 8 MiB の上限
 
 - 足す 3 つに、節ごとの件数の上限を置く。影響範囲は 1 グループ 200 件（今の上限）、原因 VM は 5 台、アラームの区間は 200 件。切ったら、節に `total` と `truncated` を入れ、画面と報告書に「全 N 件のうち M 件」と出す。
-- 判定は、各経路の最後の判定と同じ数え方で測る。保存は `_json_utf8_size`（`api/routes/incident_timeline.py:84-85`）、今の表示の出力は `_json(...)` の長さ（`services/incident_timeline_export.py:782-784`）。
+- 判定は、各経路の最後の判定と同じ数え方で測る。保存は `_json_utf8_size`（`api/routes/incident_timeline.py:84-85`）、今の表示の出力は `_json(...)` の長さ（`services/incident_timeline_export.py:782-784`）。今の表示の出力の判定は ZIP のときだけで、Markdown と保存した結果の出力には判定が無い。PR G1 もこの分け方を変えず、Markdown の今の表示では 3 つをすべて入れる（報告書の表は 20 行まで）。
 - 先に、足す前の結果だけで判定する。超えていれば今と同じ扱い（手動の保存は 413、今の表示の出力は 413）。超えていなければ、影響範囲 → 原因 VM → アラームの区間の順に、足しても上限に収まる節だけを足す。足せなかった節は `omitted_sections` に名前を入れ、報告書の該当の節に「大きさの上限のため入れていません」と書く。`omitted_sections` の数バイトも含めて測る。こうすると、今まで通った要求は通り続ける。
 - 発火時の材料の `evidence_payload` も同じ考えで 8 MiB に収める（4.2）。
 
@@ -453,7 +453,7 @@ Issue の本文から読み替えたところが 2 つある（8.1 に決定と�
 
 ### 5.5 Issue #577 の材料との共通化
 
-- 影響範囲・原因 VM・アラームの区間を集める関数を、新しいサービス（例 `services/timeline_context.py`）に 1 つ置く。入力は `(session, settings, vcenter_id, entity_moid, entity_type, from, to)`、出力は 5.1 の 3 項目と、5.3 の件数の切り方を当てた結果。
+- 影響範囲・原因 VM・アラームの区間を集める関数を、新しいサービス `services/timeline_context.py` の `collect_timeline_context` に置いた（PR G1）。入力は `(session, settings, vcenter_id, entity_moid, at, from, to)`（対象の種類は影響範囲と原因 VM の関数が自分で引くので受け取らない。影響範囲の時点 `at` を受け取る）、出力は 5.1 の 3 項目（区間は 200 件で切り、`total`・`truncated` 付き）。5.3 の大きさの判定は `fit_timeline_context` で、経路ごとの測り方を渡す。
 - 手動の保存・出力（Issue #578）と、発火時の材料（Issue #577 の PR E1）の両方がこれを呼ぶ。PR G1 を PR D より先にすると、PR E1 は呼ぶだけになる（7 章の順）。
 
 ## 6. テスト

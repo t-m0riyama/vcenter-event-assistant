@@ -230,7 +230,9 @@
 
 - `GET /api/incident-timeline/snapshots/manual/{id}/export` は保存した結果を出力する。スナップショットが無ければ 404、結果が無いか現在のスキーマで読めなければ 409（`X-VEA-Error-Code: snapshot_result_missing`）を返す。
 - `POST /api/incident-timeline/export` は `/view` と同じ本文を受け付け、同じ条件で集計し直す。集計の 400・422・503 はそのまま返す。詳細は 2,000 文字で切って印を付ける。ZIP に入れる結果の JSON が 8 MiB を超えると 413 を返す。
+- 手動の保存（`POST /api/incident-timeline/snapshots/manual` の `view_request`）と今の表示の出力では、サーバーが結果に `impact`（moid で絞ったときの影響範囲。LUN のグループは入れない。時点は起点、最初の兆候、期間の始まりの順）・`top_vms`（対象がホストのとき、指標ごとに上位 5 台とホストの最大値）・`alarm_intervals`（期間に重なるアラームの区間。moid で絞ったときはその対象だけ。重大を先・発生の新しい順に 200 件まで、`total`・`truncated` 付き）を足す（Issue #578）。`/view` の応答では 4 つとも `null` で、集める指定は `view_request_payload` に残さない。8 MiB の判定は、まず足す前の結果で行い（超えれば今と同じ 413）、収まれば影響範囲 → 原因 VM → アラームの区間の順に、上限に収まる節だけを足す。足せなかった節は `omitted_sections` に名前を入れる（名前の分のバイトも含めて測る）。`omitted_sections` が `null` の結果は、3 つを集めていない結果（`/view` と、この機能の前の保存）である。3 つは LLM の材料・チャット・ダイジェスト・通知には渡さない。
 - クエリの `format` は `md` または `zip`。任意の `time_zone` は IANA タイムゾーン名で、既定は UTC、上限は 128 文字。不正な指定には 422 を返す。応答には `Content-Disposition: attachment` と `Cache-Control: no-store` が付く。
+- 報告書の節は、条件・（保存した結果では）メモ・概要・ハイライト・影響範囲・原因の候補の VM・期間のアラーム・注目すべき出来事の順。足した 3 つの節の表は 20 行までで、超えたら「全 N 件のうち 20 件。全件は result.json」と書く。節が無い理由（moid で絞っていない・対象がホストでない・大きさの上限・この機能の前に保存した結果）も書く。
 - Markdown は注目すべき出来事を最大 100 件載せる。ZIP には `report.md`、表示範囲の `items.csv`、件数の推移の `overview.csv`、`result.json`、`conditions.json` が入る。CSV は UTF-8 の BOM 付きで、時刻ごとに UTC からのずれを別の列に持つ。
 
 保存した結果を読み出すとき、DB から受け取った `result_payload` の JSON の解析はイベントループ上で行う。解析後のスキーマ検証と資料の生成は別スレッドで行う。
