@@ -23,6 +23,7 @@ from vcenter_event_assistant.db.models import (
     AlertHistory,
     DigestRecord,
     EventEntity,
+    EventPatternDetectionRecord,
     EventRecord,
     Incident,
     IncidentSnapshot,
@@ -355,6 +356,18 @@ async def purge_old_alarm_intervals(session: AsyncSession, *, settings: Settings
             VCenterAlarmInterval.ended_at.is_not(None),
             VCenterAlarmInterval.ended_at < cutoff,
         )
+    )
+    return res.rowcount or 0
+
+
+async def purge_old_detection_records(session: AsyncSession, *, settings: Settings) -> int:
+    """終わり（``last_utc``）から保持期間を超えた、障害パターンの検知の記録を削除する（Issue #574）。"""
+    days = settings.detection_record_retention_days
+    if days <= 0:
+        return 0
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    res = await session.execute(
+        delete(EventPatternDetectionRecord).where(EventPatternDetectionRecord.last_utc < cutoff)
     )
     return res.rowcount or 0
 

@@ -7,8 +7,9 @@
 | PR | 内容 | 状態 |
 |---|---|---|
 | A | 本書 | マージ済み（PR #585、決定は PR #597） |
-| B | 匿名化の拡張: 送る欄の許可リストと分類表（タイムラインの応答と写し）、識別子の区分の追加、組み込みの値の一覧、既存のチャットのゴールデン | 未着手 |
-| C1 | 表とマイグレーション（生成した文と、プレビューの一時保存）、期限切れの一時保存の削除のジョブ | 未着手 |
+| B-a | 匿名化の拡張（タイムラインの応答）: 送る欄の許可リストと分類表、識別子の区分の追加、組み込みの値の一覧、既存のチャットのゴールデン | PR #661 |
+| B-b | 匿名化の拡張（インシデントの写し）: 写しの表の分類表、`link`・`change` の本文と共通の対象の鍵の読み取り、診断の引数、保存した結果。経過の `change` の文の順を変える | PR #666 |
+| C1 | 表とマイグレーション（生成した文と、プレビューの一時保存）、期限切れの一時保存の削除のジョブ | PR #662（移行 `a555c1b2c3d4`） |
 | C2 | 保存・一覧・削除の API、権限、上限、チャットのタブ用の一覧 API、削除の監査 | 未着手 |
 | D1 | プレビュー: 期間・vCenter・対象の規則（対象を絞るかの切り替え）、材料の組み立て、一時保存、トークン数の見積もり、設定と `/config`（既定は偽） | 未着手 |
 | D2 | 生成: 一時保存の消費、LLM の呼び出し（トランザクションの外）、検証、モック、監査、実行の種類 | 未着手 |
@@ -211,7 +212,7 @@ I の区分（`token_for` に渡す名前）は、既存の `entity`、`moid`、
 | `log_kind` | `vmkernel`、`hostd`、`vpxa`、`vpxd` | `PRESETS`（`config.py:8-13`）。別のパッケージにあるので、アプリに写し、`PRESETS` と一致することをテストで固定する |
 | `metric_key` | 組み込みのメトリクスのキー | アプリの定義 |
 | 広げた材料の列挙の欄（`datastore_type`、`inaccessible_reason`、マルチパスの `policy`、証明書の `status` など） | vSphere の列挙の値 | PR B2〜B4 で、欄ごとに一覧を作る |
-| DB の文字列の列に入るサーバーの列挙（インシデントの状態と重大度、経過の種類、通知の水準・状態・種類、診断の種類・製品・結果・エラーの符号、スナップショットの種類、状態のキー、構成変更の種類、障害パターンの ID、診断コマンドの ID と引数の名前、収集が書く定数（`vm.tools`・`vm.heartbeat` の `reason`、`host.hardware_status` の `category`、`vcenter.license` の `target`・`expiration`、`vcenter.certificate` の `source`）） | 型の `Literal` か、コードの定数の集合 | `IncidentStatus`、`IncidentLevel`・`EntryKind`（`api/schemas/incidents.py:15-16`。`llm` を足す）、通知の水準（`api/schemas/alerts.py:24`）と `AlertRuleType`（`:17`）、通知の状態（`firing`・`resolved`。`db/models.py:1088` の注記。PR B で定数にする）、`Product`・`ErrorCode`（`services/diagnostics/ssh.py:22-23`）、診断の種類と結果（`api/schemas/diagnostics.py:114`、`:126`）、スナップショットの種類（`api/schemas/chat.py:305`）、`ENTITY_STATE_RULES` のキー、`CONFIG_CHANGE_LABELS` のキー、組み込みの障害パターンの定義、診断のカタログ。一覧は型と定数から自動で作る（9.1） |
+| DB の文字列の列に入るサーバーの列挙（インシデントの状態と重大度、経過の種類、通知の水準・状態・種類、診断の種類・製品・結果・エラーの符号、スナップショットの種類、状態のキー、構成変更の種類、障害パターンの ID、診断コマンドの ID と引数の名前、収集が書く定数（`vm.tools`・`vm.heartbeat` の `reason`、`host.hardware_status` の `category`、`vcenter.license` の `target`・`expiration`、`vcenter.certificate` の `source`）） | 型の `Literal` か、コードの定数の集合 | `IncidentStatus`、`IncidentLevel`・`EntryKind`（`api/schemas/incidents.py:15-16`。`llm` を足す）、通知の水準（`api/schemas/alerts.py:24`）と `AlertRuleType`（`:17`）、通知の状態（`firing`・`resolved`・`stale`。`db/models.py:1088` の注記と、`stale` を書く `services/alerting/alert_eval_metric.py:136`。材料の側の定数 `ALERT_STATES` に持ち、`services/alerting` の下で状態に書く値を洗うテストで一致を固定する。書く側の定数にはしていない）、`Product`・`ErrorCode`（`services/diagnostics/ssh.py:22-23`）、診断の種類と結果（`api/schemas/diagnostics.py:114`、`:126`）、スナップショットの種類（`api/schemas/chat.py:305`）、`ENTITY_STATE_RULES` のキー、`CONFIG_CHANGE_LABELS` のキー、組み込みの障害パターンの定義、診断のカタログ。一覧は型と定数から自動で作る（9.1） |
 
 重大度は、タイムラインの項目ではすでに正規化した `level`（`TimelineLevel`、`api/schemas/incident_timeline_view.py:20`）を P で送る。写しの `severity` は、一覧に有る値だけを送る。
 
@@ -233,7 +234,7 @@ I の区分（`token_for` に渡す名前）は、既存の `entity`、`moid`、
 | `IncidentEvent.message`、`user_comment` | N | 13.5 の決定（本文）。`user_comment` も自由記述 |
 | `IncidentEvent.event_id`、`vcenter_id`、`collector_id`、`vmware_key` | N | 内部の ID |
 | `IncidentAlert.occurred_at`、`added_at` | P | 時刻 |
-| `IncidentAlert.alert_level`、`state`、`rule_type` | 一覧の規則（通知の水準の `Literal`、状態の定数、`AlertRuleType`） | DB の文字列の列（`db/models.py:1307-1309`）から読むため |
+| `IncidentAlert.alert_level`、`state`、`rule_type` | 一覧の規則（通知の水準の `Literal`、状態の定数（`firing`・`resolved`・`stale`）、`AlertRuleType`） | DB の文字列の列（`db/models.py:1307-1309`）から読むため |
 | `IncidentAlert.rule_name` | N | 利用者が付けたルールの名前。自由記述 |
 | `IncidentAlert.entity_moid`（moid）、`vcenter_name`（vcenter）、`added_by`（user） | I | 同上 |
 | `IncidentAlert.context_key` と `entity_name`（共通の対象の鍵の通知） | `context_key` を `parse_event_pattern_context_key` と `parse_event_pattern_scope`（`services/alerting/alert_eval_common.py:47`、`:79`）で読めたら、`scope_kind` を P（読み取りの関数が返す `cluster`・`device` の定数。サーバーの定型）、値を I（`cluster` なら moid、`device` なら device）で送る。`entity_name` の末尾の「（ホスト n 台）」が全体一致で読めたら、n を P で送る。`entity_name` と `context_key` そのものは送らない | 写しの `entity_name` は「クラスタ cl01（ホスト 16 台）」「デバイス naa…（ホスト n 台）」の形（`services/alerting/alert_eval_event_pattern.py:188`、`alert_entity_resolution.py:321-328`、写すのは `services/incidents.py:399-401`）。全体を 1 つのトークンにすると、タイムラインの `scope.*` のトークンと結び付かず、台数も消える |
@@ -250,7 +251,7 @@ I の区分（`token_for` に渡す名前）は、既存の `entity`、`moid`、
 | `IncidentEntry.kind` | 一覧の規則（`EntryKind` と `llm`） | DB の列に検査制約が無い（1.4） |
 | `IncidentEntry.author`、`deleted_by` | I（user） | 人名 |
 | `IncidentEntry.body`（`kind` が `note`、`diagnostic`、改訂 6 で足す `llm`） | N | 自由記述。`diagnostic` にはコマンドの題とホスト名が文に入る（1.4）。診断の内容は、診断の実行の構造の欄から送る |
-| `IncidentEntry.body`（`kind` が `change`） | 本文を送らない。状態・重大度・開始の時刻の文だけを正規表現で読み、`{field, from, to}` の構造で P として送る（値は `STATUS_LABELS` の名前、`IncidentLevel` の値、ISO の時刻か「未設定」に限る）。「要約を更新しました。」は `{field: summary}` として送る。件名と担当の文は捨てる | 状態の変化は、この本文にしか残らない（1.4）。件名の値に定型の文を書かれても、読めるのは列挙と時刻の値だけで、自由記述は出ない |
+| `IncidentEntry.body`（`kind` が `change`） | 本文を送らない。状態・重大度・開始の時刻の文だけを正規表現で読み、`{field, from, to}` の構造で P として送る（値は `STATUS_LABELS` の名前、`IncidentLevel` の値、ISO の時刻か「未設定」に限る）。「要約を更新しました。」は `{field: summary}` として送る。件名と担当の文は捨てる。サーバーは文を「状態・重大度・要約・開始の時刻・件名・担当」の順に書く（PR B-b で順を変えた。`services/incidents.py` の `CHANGE_LABELS`）。読むときは先頭から定型の文を順に読み、件名か担当の文に当たったら、そこから後ろは読まない。読み終えた残りが空でも件名・担当の文の始まりでもなければ、何も送らない。順を変える前の行（件名の文が先頭、担当の文が要約より前）は、件名か担当の文より後ろの変化を送らない | 状態の変化は、この本文にしか残らない（1.4）。件名と担当の値は「」や 。を禁じていないので、値に定型の文を書かれると区切りが一意に決まらない。自由記述の文を末尾に置くことで、その前の定型の文は偽れず、すべて読める |
 | `IncidentEntry.body`（`kind` が `link`） | 本文の全体が、定型の文（「{種類} n 件を追加しました。」「n 件は{理由}。」「{種類} 1 件の紐付けを外しました。」。種類と理由は定数の一覧）のつながりに一致したときだけ P。一致しなければ N | DB の値なので、形を確かめてから送る（`services/incidents.py:501-522`、`routes/incidents.py:362-365`） |
 | `IncidentDiagnosticRun.executed`、`exit_status`、`elapsed_ms`、`started_at`、`finished_at`、`stdout_truncated`、`stderr_truncated`、`ssh_port` | P | 数値、真偽、時刻 |
 | `IncidentDiagnosticRun.command_kind`、`product`、`status`、`error_code` | 一覧の規則（`builtin`・`custom`、`Product`、結果の `Literal`、`ErrorCode`） | DB の文字列の列（`db/models.py:1234-1250`）から読むため |
@@ -481,6 +482,7 @@ Issue #579 は、機能追加で増える情報を、Issue #555 と Issue #557 �
 
 - 障害パターンは `detected_pattern_rows` から送り、`detected_patterns` は送らない（2.3）。保存した結果で `detected_pattern_rows` が None のとき（この欄より前に保存した結果。1.5.1）は、`detected_patterns` を単独の検知の行として送る。
 - `items[]` の 20 件の選び方: `highlights.first_signal` の項目を先に入れ、残りを `level` の高い順（`critical`、`error`、`warning`、`info`）、`score` の高い順（None は後ろ）、`timestamp_utc` の古い順、`id` の順に並べて先頭から取る。
+- 写しの選び方と並べる順（PR B-b）: イベントは `notable_score` の高い順に 50 件を選び、時刻の順に並べる。通知は `occurred_at` の古い順に 20 件、ログは `effective_at` の古い順に 20 件、診断は `started_at` の新しい順に 10 件、経過は `created_at` の新しい順に 50 行、保存した結果は作った時刻の新しい順に、読めたもの 3 件（`result_payload` が空のものは結果なしとして数えず、型に合わないものは読めない件数だけを送る）。通知とログを古い順に取ることは 13.9 の決定に無く、PR D1 のレビューで確かめる。
 - 経過、ログ、診断、保存した結果の上限は、13.9 の決定に無い値で、改訂 6 で決めた。利用者の決定と違うものではないが、PR D1 のレビューで確かめる。
 
 ### 3.4 広げた材料の読み方（PR B2〜B4）
@@ -590,7 +592,7 @@ Issue #579 は、機能追加で増える情報を、Issue #555 と Issue #557 �
 3. 読み取りの短いセッション（`session_scope`）で、インシデントの写しを読む。期間、vCenter、対象を決め（3.2）、`build_incident_timeline_view`（`services/incident_timeline_view.py:883`）を順に呼ぶ。ルートの処理は使わない。広げた材料（3.4。PR B2 から）も同じセッションで読む。
 4. 2 章の許可リストで送る構造を組み（3.3、3.4）、I の欄をトークンに置き換え、件数の上限で切り、トークン数を見積もる。切り詰めはプレビューの中で行う。
 5. 送信用の構造を正規化した JSON（キーを並べ、行の並びは時刻と ID で決める）の SHA-256 を `input_sha256` とする。
-6. 期限切れの一時保存を、全利用者の分だけ消す短いセッションを開き、コミットする（5.1.1）。続けて、書き込みの短いセッションで、一時保存の行（5.1.1）を作る。送信用の構造、対応表（トークン → 原文）、`kind`、`target_scope`、期間、`input_sha256`、作った利用者、有効期限を入れる。同じ利用者・同じインシデントの古い一時保存は、一意の制約での `ON CONFLICT DO UPDATE` で置き換える（新しい `preview_id` になる）。
+6. 期限切れの一時保存を、全利用者の分だけ消す短いセッションを開き、コミットする（5.1.1。`purge_expired_llm_previews_committed`）。呼ぶのは、この要求のセッションで書き込みを始める前に限る（書き込みのセッションの中で呼ばない。先に書き込みを始めていると、ファイルの SQLite では書き込みのロックを 30 秒待って失敗する）。削除に失敗しても要求は落とさず、警告を残して先へ進む（期限切れの行は、読む側が `expires_at` を見て使わないことと、60 秒ごとのジョブで守る）。続けて、書き込みの短いセッションで、一時保存の行（5.1.1）を作る。送信用の構造、対応表（トークン → 原文）、`refs`、`kind`、`target_scope`、期間、`input_sha256`、`input_summary`（欄の区分ごとの件数。生成のときに写す）、作った利用者、有効期限を入れる。同じ利用者・同じインシデントの古い一時保存は、一意の制約での `ON CONFLICT DO UPDATE` で置き換える（新しい `preview_id` になる）。
 7. 応答: `preview_id`、送る構造（匿名化後）、トークンと元の名前の対応表（画面に出すだけ。13.12）、送らなかった欄の一覧（区分 N、欄の名前だけ）、`input_sha256`、期間（90 日で切ったかどうかと、切る前の期間を含む）、`target_scope`、選んだ vCenter と選ばなかった vCenter、選んだ対象と選ばなかった対象、対象を特定できない写しの数、行数の上限で省いた vCenter と対象、読めなかった保存の結果の数、読めなかった材料、写しと保存した結果だけで作るかどうか（3.2）、見積もりの入力トークン数（13.10）、有効期限。
 8. 画面には、イベントの種別はそのまま送ること、プラグインや他社の製品が入れた文字列も含むことを、送る内容の近くに出す（13.16 の U1）。
 
@@ -603,10 +605,10 @@ Issue #579 は、機能追加で増える情報を、Issue #555 と Issue #557 �
 `POST /incidents/{id}/llm-texts`（operator）。本文は `preview_id` と `input_sha256`。
 
 1. **確かめる**: 4.1 の 1 と同じ順で、404、503、409 を返す。認証の依存関係のセッションを確定させる（4.1 の 2）。
-2. **期限切れの削除（短いセッション）**: 全利用者の期限切れの一時保存を消し、コミットする（5.1.1）。この後の手順が 409 になっても、削除は残る（`session_scope` は例外で rollback するため、別のセッションで先に確定させる。1.4）。
+2. **期限切れの削除（短いセッション）**: 全利用者の期限切れの一時保存を消し、コミットする（5.1.1）。この後の手順が 409 になっても、削除は残る（`session_scope` は例外で rollback するため、別のセッションで先に確定させる。1.4）。前提と失敗の扱いは 4.1 の 6 と同じ（書き込みを始める前に呼ぶ。失敗しても要求は落とさない）。
 3. **消費（書き込みの短いセッション）**: 先に件数の上限（5.2）を確かめる。上限に達していれば 409 を返し、一時保存は消費しない（利用者は古い文を削除してもらってから、同じプレビューで生成できる）。次に、一時保存の行を、`id`、インシデント、作った利用者、有効期限内であること、`input_sha256` の一致を条件に、`DELETE ... RETURNING` で取り出す。取り出せなければ 409（`preview_expired`。「プレビューをやり直してください」）。コミットして閉じる。
-4. **LLM の呼び出し（トランザクションもロックも持たない）**: 取り出した送信用の構造をそのまま送る。タイムアウトは 8 章。応答は 6 章の検証を通し、取り出した対応表で戻す。戻した後の文は、この段階では保存しない。トレースの metadata には、インシデントの ID と名前を入れない（8.4）。
-5. **書き込み（短いセッション）**: `lock_incident` で存在の確認とロックを取る（`services/incidents.py:260-270`）。revision は変えない。行が無ければ（生成の間に削除された）404 を返し、何も保存しない。件数の上限を再度確かめ、超えていれば 409 を返し、保存しない（消費した一時保存は戻らない）。`incident_llm_texts` の行を 1 つ追加し、コミットする。
+4. **LLM の呼び出し（トランザクションもロックも持たない）**: 取り出した送信用の構造をそのまま送る。タイムアウトは 8 章。応答は 6 章の検証を通し、取り出した対応表で戻す。戻すときは、すべてのトークンを 1 つの正規表現で 1 回だけ置き換え、置き換えた結果を再び置き換えない（連鎖しない）。チャットが使う既存の `deanonymize_text` は変えず、別の関数にする（PR D2。PR B のレビューで、原文にトークンの形の値があると別の値へ戻ることが見つかったため）。戻した後の文は、この段階では保存しない。トレースの metadata には、インシデントの ID と名前を入れない（8.4）。
+5. **書き込み（短いセッション）**: `lock_incident` で存在の確認とロックを取る（`services/incidents.py:260-270`）。revision は変えない。行が無ければ（生成の間に削除された）404 を返し、何も保存しない。件数の上限を再度確かめ、超えていれば 409 を返し、保存しない（消費した一時保存は戻らない）。`incident_llm_texts` の行を 1 つ追加し、コミットする。`input_summary` と `estimated_input_tokens` は、取り出した一時保存の値をそのまま写す。
 6. **監査**: コミットの後に `audit()` で記録する（8.4）。
 
 注意点:
@@ -640,7 +642,10 @@ Issue #579 は、機能追加で増える情報を、Issue #555 と Issue #557 �
 | `generated_by` | 文字列（256） | `incident_actor_name` の形式（`routes/incidents.py:105-113`） |
 | `generated_at` | 日時（タイムゾーン付き） | 生成日時 |
 
-- 索引: `(incident_id, generated_at)`、`generated_at`（チャットのタブの一覧）。
+- 索引: `(incident_id, generated_at)`、`(generated_at, id)`（チャットのタブの一覧。PR C2 で、同じ時刻の行も `id` で順を決めてカーソルでページを送る）。`incident_id` の列の「索引」は、先頭の列が同じ `(incident_id, generated_at)` で兼ね、`incident_id` だけの索引は作らない（PR C1 で決めた）。
+- 時刻の列（5.1.1 も同じ）は、保存の前に UTC にそろえる型 `UtcAwareDateTime`（`db/utc_datetime.py`）にする（PR C1 で決めた）。SQLite は tz 付きの値をその地域の壁時計の時刻のまま tz の無い文字列で保存して比べるため、日本時間の値を入れると、UTC の値との比べ方が 9 時間ずれる。tz の無い値は断る。DDL は `DateTime(timezone=True)` のまま。
+- 文字列の長さ（PR C1 で決めた）: `kind` は 32、`target_scope` は 16、`provider` は 64、`model` は 256。5.1.1 の `owner_key` は 512（`principal_owner_key` の名前の部分は 256 字まで）。
+- 必須の JSON の列（5.1.1 も同じ）は、`None` を JSON の `null` として保存しないよう `JSON(none_as_null=True)` にし、NOT NULL で止める。
 - 「インシデントに紐付かない調査の要約」は保存しない。`investigation_summary` は、インシデントの期間で生成したものに限る。
 
 ### 5.1.1 表 `incident_llm_previews`（プレビューの一時保存）
@@ -659,6 +664,7 @@ Issue #579 は、機能追加で増える情報を、Issue #555 と Issue #557 �
 | `reverse_map` | JSON | 対応表（トークン → 原文）。生成で戻すためと、プレビューの対応表（13.12）に使う |
 | `refs` | JSON | 材料の短い ID と、根拠の参照・`label`（5.3）の対応 |
 | `input_sha256` | 文字列（64 字） | `payload` のハッシュ |
+| `input_summary` | JSON | 欄の区分ごとの件数と、広げた材料の区画ごとの件数（本文は残さない）。プレビューで作り（4.1 の 6）、生成の行にそのまま写す（4.2 の 5）。PR C1 で足した |
 | `estimated_input_tokens` | 整数 | 見積もり（生成の行に写す） |
 | `created_at`、`expires_at` | 日時（タイムゾーン付き） | 有効期限は作ってから 15 分 |
 
@@ -667,12 +673,13 @@ Issue #579 は、機能追加で増える情報を、Issue #555 と Issue #557 �
   - 書き方は、既存の upsert と同じく、方言で `sqlalchemy.dialects.postgresql.insert` と `sqlalchemy.dialects.sqlite.insert` を切り替える（`api/routes/alerts.py:182-195`、`services/ingestion.py:50-68`）。SQLite と PostgreSQL のどちらも、一意の制約での `ON CONFLICT DO UPDATE` を 1 文で原子的に行う。並行の 2 つの要求は、PostgreSQL では一意の索引で、SQLite ではデータベースの書き込みのロックで直列になり、後の要求が前の行を置き換える。
   - 並行に、古い `preview_id` の消費と置き換えが走った場合: 消費が先なら、行は消えてから新しい行が入る。置き換えが先なら、消費は 409 になる。どちらでも 1 つのプレビューが 2 回使われることは無い。
   - 採らなかった案: 削除と挿入の前に `lock_incident` でインシデントの行をロックする。プレビューのたびに編集と待ち合い、制約で保証されないため。
-- 「有効期限」と「物理的な削除」は分けて扱う。
+- 「有効期限」と「行の削除」は分けて扱う。
   - 有効期限: `expires_at`（作ってから 15 分）。期限を過ぎた行は、生成で消費できない。
-  - 物理的な削除: 次の 2 つを併用し、上限を「有効期限から 1 分、ただしアプリが動いている間」とする。
+  - 行の削除: 次の 2 つを併用し、目安を「有効期限からおおむね 1 分、ただしアプリが動いている間」とする（書き込みのロックを待つと遅れ、失敗した回は次の回で消える）。
     1. 専用のジョブ `purge_llm_previews` を、60 秒ごとに回す（`expires_at <= now` の行を消す）。既存の保持期間の削除のジョブ（`purge_retention`）は `purge_interval_hours`（既定 6 時間、`settings.py:119-123`）ごとにしか回らないため（`jobs/scheduler.py:521-528`）、そこには入れない。登録は `setup_scheduler`（`jobs/scheduler.py:411-`）で、既存の間隔のジョブと同じく `_job_options_for_interval`（`:108-112`）を使う。起動直後に 1 回回す。
     2. プレビューを作るとき（4.1 の 6）と、生成するとき（4.2 の 2）に、専用の短いセッションで、全利用者の期限切れの行を消してコミットする。`scheduler_enabled` が偽のときは `setup_scheduler` 自体が呼ばれず（`main.py:216-217`）、ジョブが動かないため、その構成でも次の要求で消えるようにする。
 - 残る限界: アプリが止まっている間は、どの仕組みも動かないため、期限切れの行が残る。次に起動したときのジョブの最初の実行で消える。`scheduler_enabled` が偽の構成では、次のプレビューか生成の要求まで残る。
+- 消すのは行であり、原文の文字列は、SQLite のファイルの空き領域と、起動時の移行の前のバックアップ（停止中に残った期限切れの行も含む）には残りうる。PostgreSQL では VACUUM まで残る。SQLite の `secure_delete` は入れない（PR C1 のレビューで決めた）。対応表の原文（対象の名前など）は、同じ DB のほかの表（インベントリ、イベント、インシデントの写し）にもともと平文で入っていて新しい露出にならず、`secure_delete` は全表の削除を重くするため。
 - `reverse_map` には原文が入る。原文はインシデント、タイムライン、広げた材料の内容と同じで、行は上の上限で消える。対応表を残さない方針（12 章）の例外は、この一時保存の間だけである。生成した文の表（5.1）には対応表を入れない。
 
 ### 5.2 API
@@ -708,7 +715,7 @@ LLM の出力の根拠は、材料の短い ID（`E1`、`A2` など、リクエ�
 ### 5.4 マイグレーション
 
 - Alembic（`alembic/versions`）に、2 つの表（5.1 と 5.1.1）を作るリビジョンを 1 つ追加する（PR C1）。5.1.1 の表には、`(owner_key, incident_id)` の一意の制約（名前を付ける）と、`expires_at` の索引を作る。既存の表は変えない。
-- 親（`down_revision`）は、改訂 6 の時点の先頭 `a573a1b2c3d4`。並行して Issue #574 が別のマイグレーションを足す予定なので、親は PR C1 の着手のときに、その時点の先頭に付け替える。先頭の版を固定で書いたテストは無い（`tests/test_db_session_migrations.py:28-` は `get_alembic_head()` と比べる）。
+- 親（`down_revision`）は `a574a1b2c3d4`（Issue #574 の検知の記録の表。PR #657 が先にマージされたので、PR C1 のマージの前に付け替えた）。先頭の版を固定で書いたテストは無い（`tests/test_db_session_migrations.py:28-` は `get_alembic_head()` と比べる）。
 - 既存のインシデントには行が無いことが正常。
 - 戻す（downgrade）は 2 つの表を削除する。
 - 経過の新しい `kind`（5.5）は、列に検査制約が無いため（1.4）、マイグレーションを要らない。広げた材料（PR B2〜B4）も表を増やさない。
@@ -914,11 +921,13 @@ LLM の出力の根拠は、材料の短い ID（`E1`、`A2` など、リクエ�
 - 同じ利用者・同じインシデントでプレビューを 2 回すると、一時保存の行が 1 つだけ残り、`preview_id` が新しいものになること。古い `preview_id` での生成は 409 になり、LLM を呼ばないこと。インシデントを削除すると、一時保存の行も消えること。
 - 同じ利用者・同じインシデントのプレビューを並行に 2 つ送っても、一時保存の行が 1 つだけ残ること（SQLite と PostgreSQL の両方。PostgreSQL では、2 つのセッションを開き、先のセッションの upsert が終わってから後のセッションの upsert を始める。後の文は一意の索引で先のセッションの確定を待つので、待っている間に先のセッションをコミットし、そのあと後のセッションの完了とコミットを待つ）。残った行の `preview_id` は、どちらかの応答の値と一致し、もう一方の値での生成は 409 になること。
 - 違う利用者、または違うインシデントのプレビューは、互いに置き換えないこと。
-- 期限切れの行の物理的な削除（5.1.1）:
+- 期限切れの行の削除（5.1.1）:
   - `purge_llm_previews` のジョブが、期限切れの行を消し、期限内の行を残すこと。
   - `setup_scheduler` が、このジョブを 60 秒の間隔で、`purge_retention` とは別に登録すること。
   - スケジューラを動かさない状態（`scheduler_enabled` が偽）で、ほかの利用者の期限切れの行が、プレビューの作成で消えること。生成でも、成功と 409（`preview_expired`、件数の上限）のどれでも消えること（削除を先にコミットしているため）。
-  - 上のどれかの後に、期限切れの行の `reverse_map` の原文が DB に残っていないこと。
+  - 上のどれかの後に、期限切れの行（`reverse_map` の原文を含む）が表に残っていないこと（ファイルの空き領域とバックアップは対象外。5.1.1）。
+  - 要求のたびの削除が失敗しても、プレビューと生成の要求は落ちないこと（PR D1・D2）。
+- 一時保存の書き込み（upsert）と消費が失敗したときの記録: SQLAlchemy のエラーの文には、パラメータとして対応表の原文が出る。ログに出す前に `exc.hide_parameters = True` にする（前例 `db/secret_storage_migration.py`）。原文がログに出ないことをテストで確かめる（PR D1・D2）。
 - LLM の呼び出しの間、データベースの書き込みを止めないこと。呼び出しの間に別の書き込み（インシデントの編集）を走らせ、成功することを確かめる。
 - LLM の呼び出しの間、認証の依存関係のセッションを含め、トランザクションの途中の接続を持たないこと（PostgreSQL で、呼び出しの間に `pg_stat_activity` に `idle in transaction` の接続が無いことを確かめる）。
 - 呼び出しの間にインシデントを削除すると、404 を返し、何も保存されないこと（SQLite と PostgreSQL の両方）。
@@ -993,7 +1002,7 @@ LLM の出力の根拠は、材料の短い ID（`E1`、`A2` など、リクエ�
 | B | 許可リストの材料（2.2、2.3 の表を定数で持つ）、I の区分の追加、組み込みの値の一覧（2.1.1）、`link`・`change` の本文の読み取り、共通の対象の鍵の読み取り、ホスト名の区分のそろえ、vCenter の古い名前、既存のチャットのゴールデン、データストア名の型の説明 | 新規 `services/llm/incident_llm_material.py`（材料の分類と分類表）、新規 `services/llm/incident_llm_values.py`（組み込みの値の一覧）、`api/schemas/incident_timeline_view.py`（説明）、`services/event_patterns/group_relations.py`（説明）、`tests/services/llm/test_incident_llm_material.py`、`tests/services/llm/test_chat_anonymization_golden.py`、`tests/test_storage_nfs_not_exported.py`（9.1） | なし | 750〜900 | 9.1、9.2 |
 | C1 | 2 つの表（5.1、5.1.1）とマイグレーション、モデル、期限切れの一時保存の削除（60 秒ごとのジョブ、要求のたびの削除の関数）、連鎖の削除 | `db/models.py`、新規 `alembic/versions/<rev>_add_incident_llm_texts.py`、新規 `services/incident_llm_previews.py`、`jobs/scheduler.py`、テスト（`tests/test_incident_llm_previews_purge.py`、ジョブの登録は既存の `tests/test_scheduler_*.py` にならう、マイグレーションと連鎖の削除） | **あり**（2 つの表。親は着手のときの先頭。5.4） | 450〜600 | 9.4 の期限切れの物理的な削除、連鎖の削除、PostgreSQL |
 | C2 | 保存・一覧・1 件・削除の API、権限、上限、チャットのタブ用のまたぐ一覧（ページ送り）、削除の監査 | 新規 `api/routes/incident_llm_texts.py`、新規 `api/schemas/incident_llm_texts.py`、新規 `services/incident_llm_texts.py`、`main.py`（ルーターの登録）、テスト（`tests/test_incident_llm_texts_api.py`） | なし | 550〜700 | 9.5 の権限と削除、一覧のページ送り、PostgreSQL |
-| D1 | プレビュー: 期間・vCenter・対象の規則（3.2。`target_scope`、422 の区画の省略）、材料の組み立て（3.3。スナップショットの結果と古い結果の扱い、`items[]` の選び方）、トークン化、見積もり、一時保存の upsert、設定 `incident_llm_summary_enabled`（既定は偽）、`GET /config` の 3 つのキー | `settings.py`、`api/routes/config.py`、`api/schemas/config.py`、`api/routes/incident_llm_texts.py`、新規 `services/incident_llm_preview.py`、`services/llm/incident_llm_material.py`、`tests/test_storage_nfs_not_exported.py`（9.1）、テスト | なし | 850〜1,000 | 9.4 の一時保存と並行の upsert、9.4.1、9.5 の設定 |
+| D1 | プレビュー: 期間・vCenter・対象の規則（3.2。`target_scope`、422 の区画の省略）、材料の組み立て（3.3。スナップショットの結果と古い結果の扱い、`items[]` の選び方）、トークン化、見積もり、一時保存の upsert、設定 `incident_llm_summary_enabled`（既定は偽）、`GET /config` の 3 つのキー | `settings.py`、`api/routes/config.py`、`api/schemas/config.py`、`api/routes/incident_llm_texts.py`、新規 `services/incident_llm_preview.py`、`services/llm/incident_llm_material.py`、`tests/test_storage_nfs_not_exported.py`（9.1）、テスト | なし | 850〜1,000 | 9.4 の一時保存と並行の upsert、9.4.1、9.5 の設定。upsert の失敗のログに対応表の原文が出ないこと（`exc.hide_parameters = True`。9.4）。削除の関数の時刻の比べ方を PostgreSQL でも流すこと（CI の PostgreSQL のジョブに載るテスト） |
 | D2 | 生成: 期限切れの削除の先のコミット、上限の確認と一時保存の消費、LLM の呼び出し（トランザクションの外）、検証、逆変換、保存、モック、監査、`RunKind`、トレースの metadata、copilot_cli の整形 | `api/routes/incident_llm_texts.py`、新規 `services/incident_llm_generate.py`、新規 `services/llm/incident_llm_prompt.py`、`services/llm/llm_tracing.py`、`mocks/mock_llm.py`、`tests/test_storage_nfs_not_exported.py`（9.1）、テスト | なし | 750〜900 | 9.3、9.4 の消費・トランザクション・ロック、8 章の失敗 |
 | E1 | 画面（タイムライン）: インシデントの選択、対象の範囲の切り替え、プレビュー（送る内容・対応表・トークン数・省いた区画・種別の注記。プレビューの部品の汎用化） | `frontend/src/panels/timeline/TimelinePanel.tsx`、新規 `frontend/src/panels/timeline/TimelineLlmSummary.tsx`、新規 `frontend/src/panels/timeline/LlmPreview.tsx`、`frontend/src/panels/chat/ChatPromptPreviewModal.tsx`（汎用化）、新規 `frontend/src/api/incidentLlmTexts.ts` とスキーマ、`frontend/src/hooks/useAppConfig.ts`、テスト | なし | 550〜700 | 9.6 のプレビューの項目 |
 | E2 | 画面（タイムライン）: 生成、二重送信の防止、応答が不確かなときの扱い（`frontend.md:183-192`）、409 の案内、結果と根拠のリンク | `frontend/src/panels/timeline/TimelineLlmSummary.tsx`、新規 `frontend/src/panels/timeline/LlmResult.tsx`、`frontend/src/api/incidentLlmTexts.ts`、テスト | なし | 550〜700 | 9.6 の生成の項目 |
@@ -1027,7 +1036,7 @@ LLM の出力の根拠は、材料の短い ID（`E1`、`A2` など、リクエ�
 
 ## 12. 設計の要約
 
-- 保存する文は、匿名化を戻した後の文を保存する。対応表は生成した文の表に保存しない。対応表を DB に置くのは、プレビューの一時保存（5.1.1）の間だけ。有効期限は 15 分で、消費すると消える。使われなかった行も、専用のジョブと要求のたびの削除で、期限から 1 分以内に物理的に消す。
+- 保存する文は、匿名化を戻した後の文を保存する。対応表は生成した文の表に保存しない。対応表を DB に置くのは、プレビューの一時保存（5.1.1）の間だけ。有効期限は 15 分で、消費すると消える。使われなかった行も、専用のジョブと要求のたびの削除で、期限からおおむね 1 分で行を消す。限界: アプリが止まっている間は消えない。消した原文は SQLite のファイルの空き領域と移行の前のバックアップに残りうる（PostgreSQL では VACUUM まで）。同じ原文はほかの表にもともと平文で入っているため、`secure_delete` は入れない（5.1.1）。
 - 送る欄は、許可リストで決める（2 章）。値の全体が名前か ID の欄は置き換えて送り、自由記述は送らない。外から任意の文字列が入る欄は、組み込みの一覧に有る値だけを送る。イベントの種別だけは、利用者の決定でそのまま送る。JSON 全体には匿名化をかけない。
 - 材料の元は、タイムラインの応答と写し（B〜F）から、対象の状態・ストレージ・影響範囲・原因 VM（B2〜B4）へ広げる。読むのは対象の組（最大 5）について、件数の上限つきで読む。チャットとダイジェストには渡さない。
 - 対象を絞るかは、送る前に利用者が選ぶ。既定は絞らない（3.2）。
@@ -1079,6 +1088,7 @@ LLM の出力の根拠は、材料の短い ID（`E1`、`A2` など、リクエ�
 | U1 イベントの種別（`event_type`） | 形を見ずに、すべてそのまま送る（選択肢は「形が合うものだけ送る」「送らない」「すべて送る」）。プレビューと利用者ガイドに、種別はそのまま送ること、プラグインや他社の製品が入れた文字列も含むことを書く | 2.1、2.2、2.3、4.1 の 8、6.1、7.4、9.1 |
 | U2 他の計画書で「LLM に渡さない」とした情報 | Issue #555 の生成に限り、匿名化して送る。対象は、ストレージのマウント・LUN・パス・NFS（storage-paths）、対象の状態（センサー・NTP・証明書とライセンスなど。entity-state）、検知のまとまりのデータストア名（detection-grouping）。材料の元を広げても渡す。値の全体が名前か ID のものは I、ライセンスのキーは送らない、自由記述と置換できない文は N。チャットとダイジェストには渡さない | 2.4、2.5、2.7、3.4、9.1、10 章の B2〜B4。他の計画書に注記を足した（15 章） |
 
+- U1 の例外（2026-12-10、実装のレビューで決めた）: トークンと同じ形（`__LM_<区分>_<番号>__`）を含む値は、イベントの種別の欄でも送らない。LLM が本物のトークンと見分けられず、逆変換で別の値に戻るのを防ぐためで、U1 に対する唯一の例外とする。識別子の欄も、同じ形を含む原文はトークンにせず、送らず、対応表にも入れない。
 - U3（経過のメモと診断の出力）: Issue #555 の 2 つ目のコメントは、匿名化できれば渡す対象に挙げているが、自由記述と機器の出力で、登録した名前だけの置換では固有名が残るため、N のままにする（2.2。13.5 a と同じ理由づけ。依頼者の設計の判断）。
 
 ## 14. 確かめたこと、確かめられなかったこと

@@ -354,6 +354,7 @@
   - `EVENT_RETENTION_DAYS`
   - `METRIC_RETENTION_DAYS`
   - `COLLECTOR_RUN_RETENTION_DAYS`（収集の実行の履歴 `collector_runs` の保持。既定 30 日、0 で削除しない）
+  - `DETECTION_RECORD_RETENTION_DAYS`（障害パターンの検知の記録 `event_pattern_detection_records` の保持。既定 90 日、0 で削除しない）、`DETECTION_RECORD_INTERVAL_SECONDS`（記録のジョブの間隔。0 で止める）、`DETECTION_RECORD_WINDOW_MINUTES`（毎回読み直す窓）
 - ジョブ:
   - `SCHEDULER_ENABLED`
   - `ALERT_EVAL_INTERVAL_SECONDS`
@@ -422,6 +423,20 @@ uv run vcenter-event-assistant
 関係が変わった時刻と記録の時刻には、収集間隔と読み取り時間の分だけずれがあり得る。ファイルベースの復元で `instance_uuid` も戻る場合は、同じ接続先として収集を続ける。
 
 影響範囲と収集状態のルートは `api/routes/inventory.py` にあり、応答の形は `api/schemas/inventory.py` で定義する。`services/inventory_impact.py` は指定時刻の関係と前後の観測を読み、影響範囲の状態、一覧、期間内の変化を組み立てる。
+
+### 6.2 インシデントの LLM の文と、プレビューの一時保存
+
+Issue #555 の PR C1 で、表 2 つ（移行 `a555c1b2c3d4`）と、期限切れの一時保存を消すジョブを足した。API・プレビュー・生成は後続の PR で足す。正本は [計画書](../plans/2026-12-08-llm-investigation-summary.md) の 4 章・5.1・5.1.1・5.4 である。
+
+- **`incident_llm_texts`（`IncidentLlmText`）:** 1 回の生成につき 1 行。`sqlite_autoincrement` で ID を使い回さない。索引は `(incident_id, generated_at)` と `(generated_at, id)`（チャットのタブの一覧のページ送り）。`incident_id` だけの索引は、前者が先頭の列で兼ねるので作らない。
+- **`incident_llm_previews`（`IncidentLlmPreview`）:** `(owner_key, incident_id)` の一意の制約 `uq_incident_llm_previews_owner_incident` で、利用者とインシデントの組ごとに 1 行。`owner_key` は `principal_owner_key` の値（`String(512)`）。索引は `incident_id` と `expires_at`。`input_summary` はプレビューで作った欄の区分ごとの件数で、生成のときに `incident_llm_texts` へそのまま写す。
+- **時刻の列:** 2 つの表の時刻の列は `UtcAwareDateTime`（`db/utc_datetime.py`）で、保存と条件の値を UTC にそろえ、読み出しも UTC の tz 付きで返す。SQLite は tz 付きの値をその地域の壁時計の時刻のまま tz の無い文字列で保存して比べるため、日本時間の値を入れると 9 時間ずれる。tz の無い値は `ValueError`（`StatementError` に包まれる）で断る。DDL は `DateTime(timezone=True)` のまま。ほかの表には広げていない。
+- **共通:** `kind`（`investigation_summary`・`incident_summary_draft`・`report_draft`）と `target_scope`（`all`・`linked`）に検査制約を付ける。値の一覧は `db/models.py` の `INCIDENT_LLM_KINDS`・`INCIDENT_LLM_TARGET_SCOPES`。`incident_id` は `ON DELETE CASCADE` で、インシデントの削除（admin の削除、`purge_old_incidents`）で一緒に消える。
+- **JSON の列:** 必須の JSON の列（`body`・`evidence`・`input_summary`・`payload`・`reverse_map`・`refs`）は `JSON(none_as_null=True)` にした。既定の `JSON` は Python の `None` を JSON の `null` として保存し、NOT NULL を素通りするため。`None` を渡すと `IntegrityError` になる。
+- **期限切れの削除:** `services/incident_llm_previews.py` に、期限 `PREVIEW_TTL`（15 分）、間隔 `PREVIEW_PURGE_INTERVAL_SECONDS`（60 秒）、`purge_expired_llm_previews(session, now=...)`（`expires_at <= now` を全利用者の分だけ消す。コミットは呼び出し元）と、`purge_expired_llm_previews_committed()`（専用の短いセッションで消してコミットする。SAVEPOINT は使わない）を置く。後者は、プレビューと生成の要求で、その要求のセッションが書き込みを始める前に呼ぶ（書き込みのセッションの中で呼ぶと、ファイルの SQLite では書き込みのロックを 30 秒待って失敗する）。失敗しても例外の型の名前だけを警告に残して 0 を返し、要求を落とさない。`CancelledError` はそのまま伝える。`now` は tz 付きの値だけを受け付ける（tz の無い値は `ValueError`）。
+- **消した行の名残:** 消すのは行で、原文は SQLite のファイルの空き領域と起動時の移行の前のバックアップに残りうる（PostgreSQL では VACUUM まで）。`secure_delete` は使わない（同じ原文はほかの表にもともと平文で入っていて、全表の削除を重くするため）。
+- **ジョブ:** `jobs/scheduler.py` の `purge_llm_previews` を、`purge_retention` とは別に 60 秒ごと・起動直後に登録する（`max_instances=1`、`coalesce`）。停止で取り消されると削除はロールバックされ、次の実行で消える。`SCHEDULER_ENABLED=false` ではジョブが動かないので、要求のたびの削除に頼る。
+- **テスト:** `tests/test_incident_llm_previews_purge.py`（期限の境界、0 件、多数、取り消し、制約、連鎖の削除）、`tests/test_scheduler_job_options.py`（登録と間隔）、`tests/test_db_session_migrations.py` の `test_incident_llm_tables_migration_round_trip`（移行の上げ下げ。形は `__table__` から作って比べる。PostgreSQL でも CI の auth-postgres で流れる）。
 
 ## 7. 関連ドキュメント
 
