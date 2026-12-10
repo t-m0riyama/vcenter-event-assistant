@@ -17,14 +17,23 @@ import {
   zonedRangePartsFromUtcIsoEndpoints,
 } from '../datetime/zonedRangeParts'
 import type { ChatHandoffInput } from './chatHandoff'
+import { registerAnonymizeEntityName } from './explainInChat'
 import type { SharedTimelineCondition, TimelineCopyResult } from './timelineConditionShare'
 import type { ChatExactRange } from '../preferences/chatPanelStorage'
 
 /** 引き継ぎの注記に出す内容。 */
 export type ChatHandoffNote = {
+  /** 引き継ぎ元。`explain` は出来事からの「この出来事を説明させる」（Issue #557）。 */
+  origin: 'timeline' | 'explain'
   narrowedBy: string[]
   fromSavedSnapshot: boolean
   hadConversation: boolean
+  /** 説明させた出来事が範囲（まとめた行・障害パターン）か。 */
+  explainSpanned: boolean
+  /** 出来事の vCenter を条件に入れたか（無ければ vCenter はすべて）。 */
+  hasVcenter: boolean
+  /** 匿名化の登録の上限で、対象の名前を下書きに入れなかったか。 */
+  entityOmitted: boolean
 }
 import { useTimeZone } from '../datetime/useTimeZone'
 import { useRollingZonedRangeParts } from './useRollingZonedRangeParts'
@@ -32,6 +41,7 @@ import { readStoredChatMaxStoredMessages } from '../preferences/chatMaxStoredMes
 import { useChatMaxStoredMessages } from '../preferences/useChatMaxStoredMessages'
 import { useChatWebSearchPrefs } from '../preferences/useChatWebSearchPrefs'
 import {
+  CHAT_ANONYMIZE_ENTITY_NAMES_MAX,
   CHAT_LLM_CONTEXT_MAX_MESSAGES,
   clearChatPanelSnapshot,
   isActiveChatScope,
@@ -39,6 +49,7 @@ import {
   trimChatMessagesToMax,
   writeChatPanelSnapshot,
 } from '../preferences/chatPanelStorage'
+import { appendChatSampleTextToDraft } from '../panels/chat/appendChatSampleTextToDraft'
 import { asArray } from '../utils/asArray'
 import { toErrorMessage } from '../utils/errors'
 import { randomId } from '../utils/randomId'
@@ -99,6 +110,8 @@ export function useChatPanelController(
   const [handoffNote, setHandoffNote] = useState<ChatHandoffNote | null>(null)
   /** 引き継いだ期間の正確な端点。部品を編集するまで、送信でそのまま使う（分単位の部品に丸めない）。 */
   const [exactRange, setExactRange] = useState<ChatExactRange | null>(null)
+  /** 説明させた出来事の対象の名前（Issue #557）。会話と同じ寿命で持ち、送信とプレビューで匿名化に登録させる。 */
+  const [anonymizeEntityNames, setAnonymizeEntityNames] = useState<string[]>([])
   const appliedHandoffRef = useRef(0)
   const messagesRef = useRef<ChatMessage[]>([])
   const [debouncedDraft, setDebouncedDraft] = useState('')
@@ -170,6 +183,7 @@ export function useChatPanelController(
       setMessages(snap.messages)
       setDraft(snap.draft)
       setDebouncedDraft(snap.draft)
+      setAnonymizeEntityNames(snap.anonymizeEntityNames ?? [])
       setIncludePeriodMetricsCpu(snap.includePeriodMetricsCpu)
       setIncludePeriodMetricsMemory(snap.includePeriodMetricsMemory)
       setIncludePeriodMetricsDiskIo(snap.includePeriodMetricsDiskIo)
@@ -179,6 +193,11 @@ export function useChatPanelController(
   }, [restoreRange, chatStorageScope])
 
   messagesRef.current = messages
+  // 引き継ぎと会話のクリアで、今の下書きと匿名化の登録を読む（効果を下書きの入力のたびに走らせない）
+  const draftRef = useRef(draft)
+  draftRef.current = draft
+  const anonymizeEntityNamesRef = useRef(anonymizeEntityNames)
+  anonymizeEntityNamesRef.current = anonymizeEntityNames
 
   // タイムラインからの引き継ぎ: 期間と vCenter だけを差し替える（下書き・会話・添付・ほかの条件は触らない）。
   // 保存済みの状態の読み込みより後に当てるため、読み込み完了を待つ。送信はしない。
@@ -186,7 +205,10 @@ export function useChatPanelController(
     if (!storageHydrated || !handoff || handoff.nonce < 1) return
     if (appliedHandoffRef.current === handoff.nonce) return
     appliedHandoffRef.current = handoff.nonce
-    const { from, to, vcenterId: nextVcenterId, narrowedBy, fromSavedSnapshot } = handoff.focus
+    const {
+      from, to, vcenterId: nextVcenterId, narrowedBy, fromSavedSnapshot, origin = 'timeline', draft: handoffDraft,
+      explainSpanned = false, entityName, draftWithoutEntity,
+    } = handoff.focus
     const invalid = validateApiRange({ from, to })
     if (invalid) {
       onError(`タイムラインの期間をチャットに引き継げませんでした。${invalid}`)
@@ -197,7 +219,43 @@ export function useChatPanelController(
     restoreRange(parts, null)
     setExactRange({ from, to, timeZone, parts })
     setVcenterId(nextVcenterId ?? '')
-    setHandoffNote({ narrowedBy, fromSavedSnapshot, hadConversation: messagesRef.current.length > 0 })
+    // 対象の名前を匿名化に登録する。上限で足せないときは、名前が原文のまま送られないよう対象の行の無い下書きにする。
+    let draftToAdd = handoffDraft
+    let entityOmitted = false
+    if (handoffDraft && entityName) {
+      const currentDraft = draftRef.current
+      const recent = trimChatMessagesToMax(messagesRef.current, CHAT_LLM_CONTEXT_MAX_MESSAGES)
+      const isInUse = (name: string) =>
+        currentDraft.includes(name) || recent.some((m) => m.content.includes(name))
+      const registered = registerAnonymizeEntityName(
+        anonymizeEntityNamesRef.current,
+        entityName,
+        isInUse,
+        CHAT_ANONYMIZE_ENTITY_NAMES_MAX,
+      )
+      if (registered.added) {
+        setAnonymizeEntityNames(registered.names)
+      } else {
+        entityOmitted = true
+        draftToAdd = draftWithoutEntity
+      }
+    }
+    // 出来事の説明（Issue #557）: 質問の下書きを今の下書きの末尾に足す（同じ質問がすでにあれば足さない）。送信は利用者が行う。
+    if (draftToAdd) {
+      const add = draftToAdd
+      setDraft((current) => (current.includes(add) ? current : appendChatSampleTextToDraft(current, add)))
+      // 下書きを確かめて送れるよう、入力欄へ移る（タブの切り替えの描画の後）
+      window.setTimeout(() => draftTextareaRef.current?.focus(), 0)
+    }
+    setHandoffNote({
+      origin,
+      narrowedBy,
+      fromSavedSnapshot,
+      hadConversation: messagesRef.current.length > 0,
+      explainSpanned,
+      hasVcenter: Boolean(nextVcenterId),
+      entityOmitted,
+    })
     onHandoffApplied?.()
   }, [handoff, onError, onHandoffApplied, restoreRange, storageHydrated, timeZone])
 
@@ -247,6 +305,7 @@ export function useChatPanelController(
         includePeriodMetricsDiskIo,
         includePeriodMetricsNetworkIo,
         draft: debouncedDraft,
+        anonymizeEntityNames,
       },
       chatMaxStoredMessages,
     )
@@ -269,6 +328,7 @@ export function useChatPanelController(
     includePeriodMetricsDiskIo,
     includePeriodMetricsNetworkIo,
     debouncedDraft,
+    anonymizeEntityNames,
     onError,
     chatMaxStoredMessages,
   ])
@@ -305,6 +365,7 @@ export function useChatPanelController(
               }
             : {}),
           ...(nextAttachments.length > 0 ? { attachments: nextAttachments } : {}),
+          ...(anonymizeEntityNames.length > 0 ? { anonymize_entity_names: anonymizeEntityNames } : {}),
           messages: trimChatMessagesToMax(nextMessages, CHAT_LLM_CONTEXT_MAX_MESSAGES).map(
             ({ role, content, created_at, latency_ms, token_per_sec }) => ({
               role,
@@ -332,6 +393,7 @@ export function useChatPanelController(
       webSearchPrefs.aggressiveness,
       thresholdFields.metricThresholdCpuPct,
       thresholdFields.metricThresholdMemoryPct,
+      anonymizeEntityNames,
     ],
   )
 
@@ -499,6 +561,8 @@ export function useChatPanelController(
     setMessages([])
     setHandoffNote(null)
     setLastLlmContext(null)
+    // 下書きに残っている名前は、送ったときに原文のまま届かないよう登録に残す
+    setAnonymizeEntityNames((names) => names.filter((name) => draftRef.current.includes(name)))
   }, [chatStorageScope])
 
   const closePreviewModal = useCallback(() => {

@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SummaryPanel } from './SummaryPanel'
 import { TimeZoneContext } from '../../datetime/timeZoneContext'
@@ -442,5 +442,26 @@ describe('対処が必要なもの（Issue #542）', () => {
     await screen.findByText(/確かめた範囲で/)
     const calls = vi.mocked(apiGet).mock.calls.filter(([p]) => p.startsWith('/api/dashboard/firing-alerts'))
     expect(calls).toHaveLength(1)
+  })
+})
+
+describe('症状から調査を始める入口（Issue #554）', () => {
+  it('viewer にも「対処が必要なもの」の見出しの行に入口を出し、選んだ症状のタイムラインを onNavigate で開く', async () => {
+    const auth = { me: { username: 'u' }, hasRole: (role: string) => role === 'viewer', logout: vi.fn(), refresh: vi.fn() } as unknown as AuthContextValue
+    const onNavigate = vi.fn()
+    render(
+      <AuthContext.Provider value={auth}>
+        <TimeZoneContext.Provider value={{ timeZone: 'UTC', setTimeZone: vi.fn() }}>
+          <SummaryPanel onError={vi.fn()} onNavigate={onNavigate} />
+        </TimeZoneContext.Provider>
+      </AuthContext.Provider>,
+    )
+    const section = screen.getByRole('region', { name: '対処が必要なもの' })
+    const head = section.querySelector<HTMLElement>('.summary-attention__head')!
+    fireEvent.click(within(head).getByRole('button', { name: '症状から調査を始める' }))
+    const dialog = screen.getByRole('dialog', { name: '症状から調査を始める' })
+    fireEvent.click(within(dialog).getByRole('radio', { name: '何が起きたか分からない（アラートだけ受け取った）' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'タイムラインを開く' }))
+    expect(onNavigate).toHaveBeenCalledWith('#/timeline?range=6h&symptom=unknown')
   })
 })

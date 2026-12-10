@@ -36,6 +36,9 @@ const zonedRangePartsSchema = z.object({
   toTime: z.string(),
 })
 
+/** 匿名化に登録させる対象の名前の上限（サーバーの ChatRequest.anonymize_entity_names と同じ）。 */
+export const CHAT_ANONYMIZE_ENTITY_NAMES_MAX = 20
+
 /** タイムラインから引き継いだ期間の正確な端点。部品（分単位）を編集するまで、送信にそのまま使う。 */
 const exactRangeSchema = z.object({
   from: z.string(),
@@ -59,6 +62,11 @@ const chatPanelSnapshotSchema = z.object({
   includePeriodMetricsDiskIo: z.boolean(),
   includePeriodMetricsNetworkIo: z.boolean(),
   draft: z.string(),
+  /**
+   * 「この出来事を説明させる」で下書きに入れた対象の名前（Issue #557）。会話に残るあいだ、送信のたびに匿名化に登録させる。
+   * 前の版の保存データには無い（空として読む）。
+   */
+  anonymizeEntityNames: z.array(z.string()).max(CHAT_ANONYMIZE_ENTITY_NAMES_MAX).optional(),
 })
 
 export type ChatPanelSnapshot = z.infer<typeof chatPanelSnapshotSchema>

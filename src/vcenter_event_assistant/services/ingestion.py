@@ -24,6 +24,7 @@ from vcenter_event_assistant.db.models import (
     DigestRecord,
     EventEntity,
     EventPatternDetectionRecord,
+    EventPatternRecordCursor,
     EventRecord,
     Incident,
     IncidentSnapshot,
@@ -360,12 +361,27 @@ async def purge_old_alarm_intervals(session: AsyncSession, *, settings: Settings
     return res.rowcount or 0
 
 
-async def purge_old_detection_records(session: AsyncSession, *, settings: Settings) -> int:
-    """終わり（``last_utc``）から保持期間を超えた、障害パターンの検知の記録を削除する（Issue #574）。"""
+async def purge_old_detection_records(
+    session: AsyncSession, *, settings: Settings, now: datetime | None = None,
+) -> int:
+    """終わり（``last_utc``）から保持期間を超えた、障害パターンの検知の記録を削除する（Issue #574）。
+
+    消す前に、各 vCenter のカーソルの記録の始まり（``recorded_since``: それより後に終わった検知はすべて記録した
+    確かな下限）を締め切りまで進める（PR #668 の指摘）。締め切りより前に終わった行は消える（0 件でも消す対象）
+    ので、後から保持期間を延ばしたり 0（消さない）にしたりしても、消した過去を「記録した」と告げない。
+    締め切りが今の値より前なら動かさない。カーソルの無い vCenter には作らない。
+    カーソルを先に更新するのは、記録のジョブと同じ順（カーソル → 記録の行）でロックを取り、PostgreSQL で
+    互いに待ち合わないようにするため。削除と同じトランザクションで確定する（呼ぶ側）。
+    """
     days = settings.detection_record_retention_days
     if days <= 0:
         return 0
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=days)
+    await session.execute(
+        update(EventPatternRecordCursor)
+        .where(EventPatternRecordCursor.recorded_since < cutoff)
+        .values(recorded_since=cutoff)
+    )
     res = await session.execute(
         delete(EventPatternDetectionRecord).where(EventPatternDetectionRecord.last_utc < cutoff)
     )

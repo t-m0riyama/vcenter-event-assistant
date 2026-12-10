@@ -224,8 +224,10 @@ const noVcenterName = () => undefined
  * 概要の先頭の「対処が必要なもの」（Issue #542）。発火中のアラート・重大アラーム・直近 24 時間の障害パターン・
  * 未解決のインシデントの件数と先頭の行を出し、各行から起点付きのタイムラインかインシデントの詳細を開く。
  */
-export function AttentionSection({ active = true, summaryFailed = false, vcenterNameOf = noVcenterName }: {
+export function AttentionSection({ active = true, summaryFailed = false, vcenterNameOf = noVcenterName, headAction }: {
   active?: boolean
+  /** 見出しの行の右に置く操作（症状から調査を始める入口、Issue #554）。行を増やさないよう見出しと並べる。 */
+  headAction?: ReactNode
   /**
    * 概要の本体の取得が失敗し、上の帯が既に失敗を知らせているか。そのときは区画の失敗を alert として重ねず、
    * 区画の中に理由と「再試行」だけを出す。区画だけが失敗したときは、区画の中の alert で知らせる。
@@ -314,6 +316,7 @@ export function AttentionSection({ active = true, summaryFailed = false, vcenter
       <div className="summary-attention__head">
         <h2 id="summary-attention-title" className="summary-attention__title">対処が必要なもの</h2>
         {overall && <p className="summary-attention__overall">{overall}</p>}
+        {headAction && <div className="summary-attention__head-action">{headAction}</div>}
       </div>
       <div className="summary-attention__grid">
         <AttentionCard

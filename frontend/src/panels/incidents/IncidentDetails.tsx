@@ -6,6 +6,7 @@ import { alertStateLabel } from '../../alerts/alertStateLabel'
 import { useAuth } from '../../auth/useAuth'
 import { ScoreBadge, SeverityBadge } from '../../components/badges'
 import type { ConfirmOptions } from '../../components/ConfirmDialog'
+import { ExplainInChatButton } from '../../components/ExplainInChatButton'
 import { TimelineLink } from '../../components/TimelineLink'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { useTimeZone } from '../../datetime/useTimeZone'
@@ -284,6 +285,20 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
             {event.user_comment && <p className="incident-text">運用メモ{' '}{event.user_comment}</p>}
             <div className="incident-actions">
               <SourceTimelineLink source={event} />
+              {/*
+                紐付いたイベントの種別・対象・時刻だけを渡す。インシデントの件名・要約・メモ・担当者と、
+                イベントのメッセージ・運用メモは渡さない（Issue #555 の決定。Issue #557）。名前が無ければ moid も入れない。
+              */}
+              <ExplainInChatButton
+                subject={{
+                  kind: 'イベント',
+                  typeName: event.event_type,
+                  entityName: event.entity_name,
+                  at: event.occurred_at,
+                  vcenterId: event.vcenter_id,
+                }}
+                timeZone={timeZone}
+              />
               {canWrite && unlink('events', event.id)}
             </div>
           </li>

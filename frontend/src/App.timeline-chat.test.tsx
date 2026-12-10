@@ -128,3 +128,46 @@ describe('App: タイムラインからチャットへ', () => {
     expect(received).toEqual([])
   })
 })
+
+describe('App: イベントの行から「この出来事を説明させる」（Issue #557）', () => {
+  const EVENT = {
+    id: 7, vcenter_id: 'vc-1', occurred_at: '2026-10-03T01:00:00Z', event_type: 'HostConnectionLostEvent',
+    message: 'm', severity: 'warning', notable_score: 50, entity_name: 'esx01', entity_moid: 'host-10',
+  }
+  beforeEach(() => {
+    localStorage.clear()
+    received.length = 0
+    window.history.replaceState(null, '', '/#/events')
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes('/api/config')) {
+          return Promise.resolve(jsonResponse({ event_retention_days: 7, metric_retention_days: 7, perf_sample_interval_seconds: 300 }))
+        }
+        if (url.includes('/api/events?')) return Promise.resolve(jsonResponse({ items: [EVENT], total: 1 }))
+        return Promise.resolve(jsonResponse([]))
+      }),
+    )
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('operator は 1 回押すとチャットのタブに移り、期間・vCenter・下書きが渡る', async () => {
+    renderAs('operator')
+    const button = await screen.findByRole('button', { name: /HostConnectionLostEvent・esx01（.+）をチャットで説明させる/ }, { timeout: 10_000 })
+    fireEvent.click(button)
+    await waitFor(() => expect(window.location.hash).toBe('#/chat'))
+    expect(received).toHaveLength(1)
+    expect(received[0].focus).toMatchObject({
+      from: '2026-10-03T00:30:00.000Z', to: '2026-10-03T01:30:00.000Z', vcenterId: 'vc-1', origin: 'explain',
+    })
+    expect(received[0].focus.draft).toEqual(expect.stringContaining('HostConnectionLostEvent'))
+  })
+
+  it('viewer（チャットのタブが無い）には出さない', async () => {
+    renderAs('viewer')
+    await screen.findByRole('link', { name: /esx01（.+）をタイムラインで見る/ }, { timeout: 10_000 })
+    expect(within(tabNav()).queryByRole('button', { name: 'チャット' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /チャットで説明させる/ })).not.toBeInTheDocument()
+  })
+})

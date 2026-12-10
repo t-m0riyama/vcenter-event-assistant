@@ -5,6 +5,8 @@ import { TimeZoneContext } from '../../datetime/timeZoneContext'
 import { AT, INCIDENT_ID, INCIDENT_LIST, INCIDENT_TITLE } from '../../test/incidentFixtures'
 import { apiGet, apiPatch, apiPost } from '../../api'
 import { markExplicitNavigation } from '../../routing/quietHash'
+import { ExplainInChatContext } from '../../components/explainInChatContext'
+import type { ChatHandoff } from '../../hooks/chatHandoff'
 
 vi.mock('../../api', () => ({ apiGet: vi.fn(), apiPost: vi.fn(), apiPut: vi.fn(), apiPatch: vi.fn(), apiDelete: vi.fn() }))
 const autoRefresh = vi.hoisted(() => ({ enabled: false }))
@@ -904,5 +906,80 @@ describe('一覧の読み込み中と取得の失敗（Issue #500・#501）', ()
     rerender(panel(onError, false))
     rerender(panel(onError, true))
     expect(eventCalls()).toHaveLength(2)
+  })
+})
+
+describe('この出来事を説明させる（Issue #557）', () => {
+  function showWithChat(open: ((h: ChatHandoff) => void) | null) {
+    return render(
+      <ExplainInChatContext.Provider value={open}>{panel()}</ExplainInChatContext.Provider>,
+    )
+  }
+
+  it('行の操作の並びにあり、1 回押すと種別・対象・前後 30 分の期間・vCenter が入った下書きでチャットを開く', async () => {
+    vi.mocked(apiGet).mockImplementation(async (path: string) => {
+      if (path.startsWith('/api/vcenters')) return []
+      return {
+        total: 1,
+        items: [{
+          ...base, id: 1, event_type: 'HostConnectionLostEvent', occurred_at: '2026-10-03T01:00:00Z',
+          entity_name: 'esx01', entity_moid: 'host-10', entity_type: 'HostSystem',
+          message: '本文のメッセージ', user_comment: '運用メモの本文', user_name: 'admin@vsphere.local',
+        }],
+      }
+    })
+    const open = vi.fn()
+    showWithChat(open)
+    const row = (await screen.findByText('HostConnectionLostEvent')).closest('tr')!
+    const links = row.querySelector('.event-correlation-links') as HTMLElement
+    const button = within(links).getByRole('button', { name: /HostConnectionLostEvent・esx01（.+）をチャットで説明させる/ })
+    // 行の高さを変えないよう、見える文は短い。障害パターンのカードの「説明」（説明文を開く）と別の語にする
+    expect(button).toHaveTextContent(/^解説$/)
+    // ボタンが出るときだけ、メッセージの列にボタンの分の幅を確保する
+    expect(row.closest('table')).toHaveClass('event-table--explain')
+    fireEvent.click(button)
+    expect(open).toHaveBeenCalledTimes(1)
+    const handoff = open.mock.calls[0][0] as ChatHandoff
+    expect(handoff).toMatchObject({
+      from: '2026-10-03T00:30:00.000Z', to: '2026-10-03T01:30:00.000Z', vcenterId: VC, origin: 'explain',
+    })
+    expect(handoff.draft).toContain('- 種別: HostConnectionLostEvent')
+    expect(handoff.draft).toContain('- 対象: esx01')
+    expect(handoff.draft).toContain('（UTC）')
+    // 画面に出ている種別・対象・時刻だけを入れ、メッセージ・運用メモ・ユーザー名は入れない
+    expect(handoff.draft).not.toContain('本文のメッセージ')
+    expect(handoff.draft).not.toContain('運用メモの本文')
+    expect(handoff.draft).not.toContain('admin@vsphere.local')
+  })
+
+  it.each([
+    ['登録の上限のときの下書き', 'MARK-e1.example.local', 'draftWithoutEntity'],
+    ['サーバーが断る名前のときの下書き', 'MARK-e1__LM_ENTITY_001__', 'draft'],
+  ] as const)('対象の名前を入れられないとき、%sのどの欄にも名前が残らない', async (_label, name, key) => {
+    vi.mocked(apiGet).mockImplementation(async (path: string) => {
+      if (path.startsWith('/api/vcenters')) return []
+      return {
+        total: 1,
+        items: [{
+          ...base, id: 1, event_type: 'HostConnectionLostEvent', occurred_at: '2026-10-03T01:00:00Z',
+          entity_name: name, entity_moid: 'host-10', entity_type: 'HostSystem', message: `${name} is not responding`,
+        }],
+      }
+    })
+    const open = vi.fn()
+    showWithChat(open)
+    const row = (await screen.findByText('HostConnectionLostEvent')).closest('tr')!
+    fireEvent.click(within(row).getByRole('button', { name: /をチャットで説明させる$/ }))
+    const handoff = open.mock.calls[0][0] as ChatHandoff
+    expect(handoff[key]).toBeDefined()
+    expect(handoff[key]).not.toContain('MARK-e1')
+  })
+
+  it('チャットを使えない利用者（チャットの条件が無い）には出さない', async () => {
+    showWithChat(null)
+    const row = (await screen.findByText('HostConnectionLostEvent')).closest('tr')!
+    expect(within(row).getByRole('link', { name: /タイムラインで見る/ })).toBeInTheDocument()
+    expect(within(row).queryByRole('button', { name: /説明させる/ })).not.toBeInTheDocument()
+    expect(row.closest('table')).not.toHaveClass('event-table--explain')
   })
 })

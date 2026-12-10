@@ -16,6 +16,7 @@ import { vcenterNameLookup } from '../../events/vcenterNameLookup'
 import { withDotBreaks } from '../../events/withDotBreaks'
 import { ScoreBadge } from '../../components/badges'
 import { Sparkline } from '../../components/Sparkline'
+import { SymptomStartButton } from '../../components/SymptomStart'
 import { TimelineLink } from '../../components/TimelineLink'
 import { EventTypeGuideBody } from '../../events/EventTypeGuideBody'
 import { shouldHighlightEventRowForAction } from '../../events/eventTypeGuideHighlight'
@@ -53,7 +54,12 @@ function NoVCentersGuide({ canRegister }: { canRegister: boolean }) {
 }
 
 /** ダッシュボード概要パネル（対処が必要なもの・統計・要注目イベント）。 */
-export function SummaryPanel({ onError, active = true }: { onError: (e: string | null) => void; active?: boolean }) {
+export function SummaryPanel({ onError, active = true, onNavigate }: {
+  onError: (e: string | null) => void
+  active?: boolean
+  /** 症状から調査を始めるときの画面の移り方（App の横断検索と同じ）。無ければハッシュを書き換える。 */
+  onNavigate?: (hash: string) => void
+}) {
   const { hasRole } = useAuth()
   const { topNotableMinScore } = useSummaryTopNotableMinScore()
   const { autoRefreshEnabled, autoRefreshIntervalMinutes } = useAutoRefreshPreferences()
@@ -142,7 +148,8 @@ export function SummaryPanel({ onError, active = true }: { onError: (e: string |
   return (
     <div className="panel">
       {loadState === 'ready' && data?.vcenter_count === 0 && <NoVCentersGuide canRegister={hasRole('admin')} />}
-      <AttentionSection active={active} summaryFailed={bannerShown} vcenterNameOf={vcenterNameOf} />
+      <AttentionSection active={active} summaryFailed={bannerShown} vcenterNameOf={vcenterNameOf}
+        headAction={<SymptomStartButton onNavigate={onNavigate} />} />
       {/* 本体の区切り。下の「現在のアラーム」などの h3 が「対処が必要なもの」（h2）の下に入らないようにする */}
       <h2 className="visually-hidden">統計と一覧</h2>
       {loadState === 'loading' ? (

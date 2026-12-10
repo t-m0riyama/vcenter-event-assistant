@@ -21,6 +21,7 @@ from vcenter_event_assistant.db.models import EventPatternDetectionRecord, Event
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.event_patterns import history, query
 from vcenter_event_assistant.services.event_patterns.query import query_event_patterns
+from vcenter_event_assistant.services.ingestion import purge_old_detection_records
 from vcenter_event_assistant.settings import get_settings
 
 _LIMIT = query.PATTERN_ROW_LIMIT
@@ -223,3 +224,81 @@ async def test_counts_after_the_recording_start_match_the_answer_with_holes(seed
         assert got.count == expected, (seed, holes, stops, detection.first_utc, got, expected)
         checked += 1
     assert checked > 0, (seed, holes, stops)
+
+
+# --- 記録の削除と、設定を後から変えたとき（PR #668 の 2 回目の指摘） ---------------------------------------
+
+
+async def _purge(now_minute: float, **overrides) -> int:
+    settings = get_settings().model_copy(update=overrides)
+    async with session_scope() as session:
+        return await purge_old_detection_records(session, settings=settings, now=_at(now_minute))
+
+
+async def _cursor_since(vid) -> datetime | None:
+    async with session_scope() as session:
+        cursor = await session.get(EventPatternRecordCursor, vid)
+        return None if cursor is None else as_utc(cursor.recorded_since)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extended", [90, 0])
+async def test_extending_the_record_retention_after_a_purge_does_not_claim_the_purged_past(extended, monkeypatch):
+    """Codex の指摘の例。保持 7 日で消した後に 90 日（または 0 = 消さない）へ延ばしても、消した過去を記録したとは告げない。"""
+    vid = await _vc()
+    # イベントの保持期間は長くし、止めていた間の穴にしない（削除だけの話にする）。
+    await _flap(vid, "host-1", 0, 1, 2)
+    await _record(vid, 30, event_retention_days=30)
+    assert await _purge(10 * DAY, detection_record_retention_days=7) == 1
+    await _flap(vid, "host-1", 10 * DAY - 20, 10 * DAY - 19, 10 * DAY - 18)
+    await _record(vid, 10 * DAY, event_retention_days=30)
+    [(_, found)] = await _current(vid, 10 * DAY - 30, 10 * DAY, detection_record_retention_days=extended)
+    # 消した行（分 0〜2）より後、削除の締め切り（10 日 − 7 日）からを告げる。
+    assert (found.status, found.count, found.recorded_since) == ("recorded", 0, _at(3 * DAY))
+    assert await _unrecorded_after(vid, found.recorded_since, 10 * DAY, monkeypatch) == []
+
+
+@pytest.mark.asyncio
+async def test_purge_moves_the_recording_start_even_when_nothing_was_deleted_and_never_back():
+    """締め切りより前に終わった行は消す対象なので、0 件でも記録の始まりを締め切りに進める。後ろには戻さない。"""
+    vid = await _vc()
+    await _record(vid, 30)
+    assert await _purge(10 * DAY, detection_record_retention_days=7) == 0
+    assert await _cursor_since(vid) == _at(3 * DAY)
+    # 締め切りが今の値より前なら動かさない（保持期間を延ばした後の削除）。
+    assert await _purge(11 * DAY, detection_record_retention_days=30) == 0
+    assert await _cursor_since(vid) == _at(3 * DAY)
+    # 0 = 消さない、は何も消さず、記録の始まりも動かさない。
+    assert await _purge(40 * DAY, detection_record_retention_days=0) == 0
+    assert await _cursor_since(vid) == _at(3 * DAY)
+
+
+@pytest.mark.asyncio
+async def test_purge_without_a_cursor_creates_nothing():
+    vid = await _vc()
+    assert await _purge(10 * DAY, detection_record_retention_days=7) == 0
+    assert await _cursor_since(vid) is None
+
+
+@pytest.mark.asyncio
+async def test_shortening_the_record_retention_before_the_purge_runs_uses_the_retention_start():
+    """縮めた直後（削除がまだ走っていない）は、読む側が保持期間の始まりとの遅いほうを告げる。"""
+    vid = await _vc()
+    await _record(vid, 10 * DAY)
+    assert await _since(vid, detection_record_retention_days=90) == _at(10 * DAY - 120)
+    assert await _since(vid, detection_record_retention_days=1) == _at(10 * DAY - 120)
+    assert await _since(vid, detection_record_retention_days=0) == _at(10 * DAY - 120)
+    await _record(vid, 13 * DAY, event_retention_days=30)
+    assert await _since(vid, detection_record_retention_days=1) == _at(12 * DAY) + timedelta(minutes=1)
+
+
+@pytest.mark.asyncio
+async def test_hole_after_a_purge_never_moves_the_recording_start_back():
+    """窓（最大 7 日）が記録の保持期間より長いと、穴の回の窓の始まりが削除の締め切りより前になる。戻さない。"""
+    vid = await _vc()
+    await _record(vid, 30, detection_record_window_minutes=3 * DAY)
+    assert await _purge(10 * DAY, detection_record_retention_days=1) == 0
+    assert await _cursor_since(vid) == _at(9 * DAY)
+    # 前の回がイベントの保持期間（7 日）より前なので穴。窓の始まり（10 日 + 30 分 − 3 日）は締め切りより前。
+    await _record(vid, 10 * DAY + 30, detection_record_window_minutes=3 * DAY, event_retention_days=7)
+    assert await _cursor_since(vid) == _at(9 * DAY)

@@ -422,6 +422,63 @@ describe('useTimelineViewController', () => {
     expect(result.current.entityInput).toBe('vm-z')
   })
 
+  describe('症状の id（Issue #554）', () => {
+    const symptomHash = buildTimelineHash({
+      range: { mode: 'rolling', durationMs: 6 * 3_600_000 },
+      anchor: null, vcenterId: '', entity: '', entityMoid: null, minScore: 1,
+      sources: ['event', 'alert'], cpuThresholdPct: 80, memoryThresholdPct: 85,
+    }, 'task-failed')
+
+    it('URL の症状を読み、条件を変えても URL に残す。閉じると URL から消し、読み直さない', async () => {
+      window.history.replaceState(null, '', `/${symptomHash}`)
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      expect(result.current.symptom).toBe('task-failed')
+      expect(harness.calls[0].body).toMatchObject({ sources: ['event', 'alert'] })
+      act(() => result.current.widen())
+      await answer(1)
+      expect(window.location.hash).toContain('symptom=task-failed')
+      act(() => result.current.clearSymptom())
+      expect(result.current.symptom).toBeNull()
+      await waitFor(() => expect(window.location.hash).not.toContain('symptom'))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100)
+      })
+      expect(harness.calls).toHaveLength(2)
+    })
+
+    it('同じ条件に症状だけを足した URL を開くと、読み直さずに症状を取り込み、入口の回数を増やす', async () => {
+      const plain = symptomHash.replace('&symptom=task-failed', '')
+      window.history.replaceState(null, '', `/${plain}`)
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      expect(result.current.symptom).toBeNull()
+      const before = result.current.symptomNonce
+      act(() => {
+        window.history.replaceState(null, '', `/${symptomHash}`)
+        window.dispatchEvent(new HashChangeEvent('hashchange'))
+      })
+      expect(result.current.symptom).toBe('task-failed')
+      expect(result.current.symptomNonce).toBe(before + 1)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100)
+      })
+      expect(harness.calls).toHaveLength(1)
+    })
+
+    it('症状の無いほかの入口のリンクで開き直すと、症状を外す', async () => {
+      window.history.replaceState(null, '', `/${symptomHash}`)
+      const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+      await answer(0)
+      act(() => {
+        window.history.replaceState(null, '', `/${buildTimelineHash({ ...result.current.conditions, entity: 'vm-z' })}`)
+        window.dispatchEvent(new HashChangeEvent('hashchange'))
+      })
+      await answer(1)
+      expect(result.current.symptom).toBeNull()
+    })
+  })
+
   it('並び順は localStorage に覚える（キーは旧画面と同じ）', async () => {
     const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
     expect(result.current.sortOrder).toBe('desc')
@@ -809,6 +866,51 @@ describe('useTimelineViewController', () => {
       expect(result().savedView).toBeNull()
       expect(result().entry).toBe('anchor')
       expect(result().entryNonce).toBe(shown)
+    })
+
+    describe('症状（Issue #554）は、保存結果やスナップショットの条件へ移ると外す', () => {
+      const symptomHash = () => `/#/timeline?from=${RANGE.from}&to=${RANGE.to}&symptom=host-down`
+
+      it('スナップショットの条件で再集計すると、症状を外し URL からも消す', async () => {
+        window.history.replaceState(null, '', symptomHash())
+        open()
+        await answer(0)
+        expect(result().symptom).toBe('host-down')
+        act(() => result().applySnapshotConditions(RANGE, VC_A))
+        await answer(1)
+        expect(result().symptom).toBeNull()
+        expect(window.location.hash).not.toContain('symptom')
+      })
+
+      it('保存結果を表示すると、症状を外す', async () => {
+        window.history.replaceState(null, '', symptomHash())
+        open()
+        await answer(0)
+        act(() => result().showSavedResult(
+          { snapshotId: 'snap-1', note: 'メモ', savedAt: RANGE.to, result: emptyViewResponse() },
+          RANGE,
+        ))
+        expect(result().symptom).toBeNull()
+      })
+
+      it('保存時の条件へ戻すと、症状を外す', async () => {
+        window.history.replaceState(null, '', symptomHash())
+        open()
+        await answer(0)
+        act(() => result().applyViewRequest({ ...RANGE, anchor: ANCHOR }))
+        await answer(1)
+        expect(result().symptom).toBeNull()
+      })
+
+      it('同じ症状の URL を開き直すと、読み直さずに症状の回数を増やす（症状のタブを開き直すため）', async () => {
+        window.history.replaceState(null, '', symptomHash())
+        open()
+        await answer(0)
+        const before = result().symptomNonce
+        navigateTo(symptomHash().slice(1))
+        expect(result().symptom).toBe('host-down')
+        expect(result().symptomNonce).toBe(before + 1)
+      })
     })
 
     it('スナップショットの条件で再集計すると増える', async () => {

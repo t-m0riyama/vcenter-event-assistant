@@ -5,6 +5,7 @@ import type { TimelineViewItem } from '../../api/schemas'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { TimelineRowIncidentButton } from './TimelineIncidentButtons'
 import { ScoreBadge } from '../../components/badges'
+import { ExplainInChatButton } from '../../components/ExplainInChatButton'
 import type { GuideLoader } from './eventTypeGuideLoader'
 import { TimelineEventGuide } from './TimelineEventGuide'
 import { alertStateLabel } from '../../alerts/alertStateLabel'
@@ -36,6 +37,8 @@ type Props = {
   onSetAnchor: (timestampUtc: string) => void
   /** 渡すと、vCenter のある行に「グラフで開く」を出す。 */
   onOpenInMetrics?: (focus: MetricsFocus) => void
+  /** 保存結果（スナップショット）の表示中か。「この出来事を説明させる」でチャットに伝える。 */
+  showingSaved?: boolean
 }
 
 function rowDomId(id: string): string {
@@ -85,6 +88,7 @@ function ItemRow({
   onFilterEntity,
   onSetAnchor,
   onOpenInMetrics,
+  showingSaved,
 }: {
   item: TimelineViewItem
   timeZone: string
@@ -100,6 +104,7 @@ function ItemRow({
   onFilterEntity: Props['onFilterEntity']
   onSetAnchor: Props['onSetAnchor']
   onOpenInMetrics: Props['onOpenInMetrics']
+  showingSaved?: boolean
 }) {
   const metricsFocus = onOpenInMetrics ? metricsFocusForItem(item) : null
   const domId = rowDomId(item.id)
@@ -308,6 +313,21 @@ function ItemRow({
                 グラフ
               </button>
             ) : null}
+            {/* 種別は名前の混ざらない値だけ（explainTypeName）。見出し・メッセージは入れない */}
+            <ExplainInChatButton
+              className="btn btn--gray"
+              subject={{
+                kind: KIND_LABELS[item.kind],
+                typeName: explainTypeName(item),
+                // 名前の分からない行は、名前の欄に moid が入る（メトリクスの超過区間）。moid は下書きに入れない
+                entityName: item.entity_name !== item.ref.entity_moid ? item.entity_name : null,
+                at: item.timestamp_utc,
+                endAt: item.end_utc,
+                vcenterId: item.vcenter_id,
+                fromSavedSnapshot: showingSaved,
+              }}
+              timeZone={timeZone}
+            />
           </div>
         </div>
       ) : null}
@@ -316,6 +336,32 @@ function ItemRow({
 }
 
 /** 出来事の一覧（縦）。行を開くと詳細と操作が出る。 */
+/**
+ * 「この出来事を説明させる」の種別（Issue #557）。サーバーは行の見出し（title）に名前や自由記述を混ぜて作るので、
+ * 名前の混ざらない値だけを使う（incident_timeline_view.py の組み立てに合わせる）。
+ * - イベント: イベント種別（見出しも同じ）
+ * - アラート: 見出しは管理者の付けたルール名を含むので使わず、イベント種別か指標のキー。無ければ省く
+ * - メトリクス: 見出しは指標の名前（コードの定数）としきい値だけ
+ * - ログ: 見出しは「ホスト名 ログの種類」なので、ログの種類だけを取り出す
+ */
+function explainTypeName(item: TimelineViewItem): string | null {
+  const text = (value: unknown) => (typeof value === 'string' && value ? value : null)
+  switch (item.kind) {
+    case 'event':
+      return text(item.ref.event_type)
+    case 'alert':
+      return text(item.ref.event_type) ?? text(item.ref.metric_key)
+    case 'metric':
+      return item.title
+    case 'log': {
+      const host = item.entity_name
+      return host && item.title.startsWith(`${host} `) ? item.title.slice(host.length + 1) || null : null
+    }
+    default:
+      return null
+  }
+}
+
 export function TimelineItemList({
   items,
   timeZone,
@@ -332,6 +378,7 @@ export function TimelineItemList({
   onSetAnchor,
   onOpenInMetrics,
   onRevealed,
+  showingSaved = false,
 }: Props) {
   const lastNonce = useRef(0)
   useEffect(() => {
@@ -363,6 +410,7 @@ export function TimelineItemList({
           onFilterEntity={onFilterEntity}
           onSetAnchor={onSetAnchor}
           onOpenInMetrics={onOpenInMetrics}
+          showingSaved={showingSaved}
         />
       ))}
     </ol>

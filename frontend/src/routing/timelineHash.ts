@@ -63,8 +63,26 @@ function validIso(value: string): string | null {
   return Number.isFinite(ms) ? new Date(ms).toISOString() : null
 }
 
-/** URL を読んだ結果。`issue` があるときは、条件のうち読めなかった部分を既定にしてある。 */
-export type ParsedTimelineHash = { readonly conditions: TimelineConditions; readonly issue: string | null }
+/**
+ * 症状から調査を始めたときの症状の id（Issue #554）。表は `panels/timeline/symptoms.ts`。
+ * 読み込みの条件ではなく案内なので、{@link TimelineConditions} の外に持つ（変えても読み直さない）。
+ */
+export const TIMELINE_SYMPTOM_IDS = ['vm-slow', 'host-down', 'storage', 'task-failed', 'network', 'unknown'] as const
+export type TimelineSymptomId = (typeof TIMELINE_SYMPTOM_IDS)[number]
+
+export function isTimelineSymptomId(value: string | null | undefined): value is TimelineSymptomId {
+  return (TIMELINE_SYMPTOM_IDS as readonly (string | null | undefined)[]).includes(value)
+}
+
+/**
+ * URL を読んだ結果。`issue` があるときは、条件のうち読めなかった部分を既定にしてある。
+ * `symptom` は知らない id なら null にする（案内が出ないだけで条件は変わらないため、`issue` にはしない）。
+ */
+export type ParsedTimelineHash = {
+  readonly conditions: TimelineConditions
+  readonly issue: string | null
+  readonly symptom: TimelineSymptomId | null
+}
 
 function readRange(params: URLSearchParams, issues: string[]): TimelineRange {
   const rangeKey = params.get('range')
@@ -138,6 +156,7 @@ export function parseTimelineHash(hash: string): ParsedTimelineHash | null {
   const memoryThresholdPct = readThreshold(params, 'memory_threshold', DEFAULT_METRIC_THRESHOLD_MEMORY_PCT, issues)
 
   const minScoreRaw = Number(params.get('min_score'))
+  const rawSymptom = params.get('symptom')
   const sources = (params.get('sources') ?? '')
     .split(',')
     .filter((s): s is TimelineSourceKind => (TIMELINE_SOURCE_KINDS as readonly string[]).includes(s))
@@ -157,6 +176,7 @@ export function parseTimelineHash(hash: string): ParsedTimelineHash | null {
       memoryThresholdPct,
     },
     issue: issues.length > 0 ? issues.join(' ') : null,
+    symptom: isTimelineSymptomId(rawSymptom) ? rawSymptom : null,
   }
 }
 
@@ -167,9 +187,9 @@ export function readTimelineHash(): ParsedTimelineHash | null {
 
 /**
  * 条件を共有できるハッシュにする。既定値の項目は省略する。
- * 「直近 N 時間」は `range=1h` のように書き、`from` / `to` を固定しない。
+ * 「直近 N 時間」は `range=1h` のように書き、`from` / `to` を固定しない。症状の id は最後に足す。
  */
-export function buildTimelineHash(conditions: TimelineConditions): string {
+export function buildTimelineHash(conditions: TimelineConditions, symptom: TimelineSymptomId | null = null): string {
   const params = new URLSearchParams()
   const { range } = conditions
   if (range.mode === 'rolling') {
@@ -191,14 +211,15 @@ export function buildTimelineHash(conditions: TimelineConditions): string {
   if (conditions.memoryThresholdPct !== DEFAULT_METRIC_THRESHOLD_MEMORY_PCT) {
     params.set('memory_threshold', String(conditions.memoryThresholdPct))
   }
+  if (symptom) params.set('symptom', symptom)
   return `#/timeline?${params}`
 }
 
 const DEFAULT_PRESET_KEY = TIMELINE_ROLLING_PRESETS[0].key
 
 /** URL のハッシュを条件に合わせて書き換える（履歴は replace）。同じ値なら何もしない。 */
-export function replaceTimelineHash(conditions: TimelineConditions): void {
-  const next = buildTimelineHash(conditions)
+export function replaceTimelineHash(conditions: TimelineConditions, symptom: TimelineSymptomId | null = null): void {
+  const next = buildTimelineHash(conditions, symptom)
   if (window.location.hash === next) return
   const { pathname, search } = window.location
   window.history.replaceState(null, '', `${pathname}${search}${next}`)

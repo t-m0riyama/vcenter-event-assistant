@@ -10,6 +10,7 @@ import { TimelineConfigDiffList } from './TimelineConfigDiffList'
 import { TimelineDeviceLookup } from './TimelineDeviceLookup'
 import { TimelineCardIncidentButton, TimelineGroupIncidentButton } from './TimelineIncidentButtons'
 import { SeverityBadge } from '../../components/badges'
+import { ExplainInChatButton } from '../../components/ExplainInChatButton'
 import { correlationHash } from '../../routing/correlationRange'
 import { entityDetailHash } from '../../routing/entityHash'
 import { buildTimelineHash, DEFAULT_TIMELINE_CONDITIONS, type TimelineConditions } from '../../routing/timelineHash'
@@ -194,15 +195,15 @@ export function NewEventTypesCard({ types, timeZone, clueActions }: {
   )
 }
 
-function DetectedPatternItem({ pattern, history = pattern.history, saved, timeZone, onSetAnchor, clueActions }: {
+function DetectedPatternItem({ pattern, history = pattern.history, timeZone, onSetAnchor, clueActions, showingSaved }: {
   pattern: TimelineDetectedPattern
   /** 過去の回数。まとまりのメンバーは自分の history を持たないので、上位の検知から引いた値を渡す（Issue #574）。 */
   history?: TimelineDetectionHistory | null
-  /** 保存した結果を表示中か。過去の回数に「保存した時点の値」と添える。 */
-  saved: boolean
   timeZone: string
   onSetAnchor: Props['onSetAnchor']
   clueActions: ClueActions
+  /** 保存した結果を表示中か。過去の回数に「保存した時点の値」と添え、解説の下書きにも伝える。 */
+  showingSaved: boolean
 }) {
   const id = useId()
   const titleId = `${id}-title`
@@ -230,7 +231,7 @@ function DetectedPatternItem({ pattern, history = pattern.history, saved, timeZo
     pattern.device_id && firstEventId !== undefined ? `先頭イベント ID ${firstEventId}` : undefined,
   ].filter(Boolean).join('・') : undefined
   const link = clueActions.find(pattern)
-  const historyLine = detectionHistoryLine(history, { timeZone, saved })
+  const historyLine = detectionHistoryLine(history, { timeZone, saved: showingSaved })
   // 対象の詳細の「過去の障害パターンの検知」を、このパターンで絞って開く（Issue #574 の PR C2）
   const historyHref = pattern.vcenter_id && pattern.entity_moid
     ? entityDetailHash({ vcenterId: pattern.vcenter_id, moid: pattern.entity_moid, pattern: pattern.pattern_id })
@@ -288,6 +289,22 @@ function DetectedPatternItem({ pattern, history = pattern.history, saved, timeZo
           card={pattern}
           describedBy={deviceLabel ? descriptionIds : undefined}
           selectionSummary={selectionSummary}
+        />
+        {/* パターン名・対象・検知の期間だけを渡す（説明文は入れない。Issue #557） */}
+        <ExplainInChatButton
+          className="btn btn--gray timeline-highlights__link"
+          describedBy={descriptionIds}
+          subject={{
+            kind: '障害パターン',
+            typeName: pattern.title,
+            // カードは名前が無ければ moid を出すが、moid は下書きに入れない
+            entityName: pattern.entity_name,
+            at: pattern.first_utc,
+            endAt: pattern.last_utc,
+            vcenterId: pattern.vcenter_id,
+            fromSavedSnapshot: showingSaved,
+          }}
+          timeZone={timeZone}
         />
       </div>
     </li>
@@ -360,16 +377,16 @@ function deviceDatastoresLabel(group: TimelineDetectedPatternGroup): { text: str
   }
 }
 
-function DetectedPatternGroupItem({ group, memberHistory, saved, open, onToggle, timeZone, onSetAnchor, clueActions }: {
+function DetectedPatternGroupItem({ group, memberHistory, open, onToggle, timeZone, onSetAnchor, clueActions, showingSaved }: {
   group: TimelineDetectedPatternGroup
   /** メンバーの過去の回数を、上位の検知の一覧から引く（引けなければ null）。 */
   memberHistory: (member: TimelineDetectedPattern) => TimelineDetectionHistory | null
-  saved: boolean
   open: boolean
   onToggle: (open: boolean) => void
   timeZone: string
   onSetAnchor: Props['onSetAnchor']
   clueActions: ClueActions
+  showingSaved: boolean
 }) {
   const id = useId()
   const titleId = `${id}-title`
@@ -385,7 +402,7 @@ function DetectedPatternGroupItem({ group, memberHistory, saved, open, onToggle,
   const onDevice = deviceDatastoresLabel(group)
   const link = clueActions.find(group)
   const scopeLabel = patternGroupScopeLabel(group)
-  const historyLine = detectionHistoryLine(group.history, { timeZone, group: true, saved })
+  const historyLine = detectionHistoryLine(group.history, { timeZone, group: true, saved: showingSaved })
   const membersCut = group.members_total > group.members.length
   // 強調と追加が全ホストに及ばないとき（メンバーの上限・一覧の表示件数の上限）。畳んだままでは短い印だけを出し、説明は開いた中に置く。
   const partial = membersCut || Boolean(link?.missingAtLimit)
@@ -470,10 +487,10 @@ function DetectedPatternGroupItem({ group, memberHistory, saved, open, onToggle,
                 key={JSON.stringify([member.entity_moid, member.device_id, member.first_utc, member.event_ids[0] ?? member.last_utc])}
                 pattern={member}
                 history={memberHistory(member)}
-                saved={saved}
                 clueActions={clueActions}
                 timeZone={timeZone}
                 onSetAnchor={onSetAnchor}
+                showingSaved={showingSaved}
               />
             ))}
           </ul>
@@ -870,12 +887,12 @@ export function TimelineHighlights({
                       key={key}
                       group={row.group}
                       memberHistory={memberHistory}
-                      saved={showingSaved}
                       open={openGroups.has(key)}
                       onToggle={(open) => toggleGroup(key, open)}
                       clueActions={clueActions}
                       timeZone={timeZone}
                       onSetAnchor={onSetAnchor}
+                      showingSaved={showingSaved}
                     />
                   )
                 }
@@ -887,10 +904,10 @@ export function TimelineHighlights({
                       pattern.event_ids[0] ?? pattern.last_utc,
                     ])}
                     pattern={pattern}
-                    saved={showingSaved}
                     clueActions={clueActions}
                     timeZone={timeZone}
                     onSetAnchor={onSetAnchor}
+                    showingSaved={showingSaved}
                   />
                 )
               })}
