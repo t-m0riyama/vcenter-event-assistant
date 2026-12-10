@@ -5783,7 +5783,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         } }))
         const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
         const card = within(patterns.getByRole('group', { name: /^PDL デバイス naa\.600a のホスト 3 台 / }))
-        expect(card.getByText(`過去の検知: まとまりとしては、記録の始まり（${day(SINCE)}）以降の記録では初めて`)).toBeVisible()
+        expect(card.getByText(`過去の検知: まとまりとしては、${day(SINCE)} 以降の記録で初めて`)).toBeVisible()
         fireEvent.click(card.getByText('ホストごとの検知（3 件）'))
         expect(card.getByText(`過去の検知: ${day(SINCE)} 以降に約 3 回（前回 ${short('2026-03-01T00:00:00Z')}）`)).toBeVisible()
         expect(card.getAllByText(/^過去の検知:/)).toHaveLength(2)
@@ -5810,7 +5810,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         const single = { ...DETECTED_PATTERN, history: { ...recorded(0), status: 'not_recorded', reason: 'stale', count: null } }
         await answer(0, grouped([{ kind: 'detection', detection: single }], 1))
         const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
-        expect(patterns.getByText('過去の検知: 検知の記録のジョブが動いていないため、過去の回数は分かりません')).toBeVisible()
+        expect(patterns.getByText('過去の検知: 回数は不明（記録ジョブが動いていない）')).toBeVisible()
         expect(patterns.queryByText(/初めて/)).not.toBeInTheDocument()
       })
 
@@ -7244,7 +7244,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         } }),
       }))
       const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
-      expect(patterns.getByText(/^過去の検知: .* 以降に 1 回（目安。前回 .*）（保存した時点の値）$/)).toBeVisible()
+      expect(patterns.getByText(/^過去の検知（保存した時点）: .* 以降に 1 回（目安。前回 [^）]*）$/)).toBeVisible()
     })
 
     it('保存したホストと期間で現在の上位 VM を取得し、同じ区画に注記を表示する', async () => {
