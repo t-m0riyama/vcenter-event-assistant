@@ -8,9 +8,17 @@ const ALL_SOURCES: readonly TimelineSourceKind[] = ['event', 'alert', 'metric', 
 /**
  * 症状の案内の「手掛かりが 0 件」（Issue #554 の PR2）。0 件でなければ null。
  *
- * 0 件は、期間全体の手掛かり（`/view` の応答の highlights）の欄がどれも 0 件のこと。手掛かりのタブの件数に入る欄
- * （障害パターン・構成変更・影響の大きい対象・初出・平常比較）と最初の兆候を数える。一覧の行の数は見ない
- * （行があっても手掛かりが無ければ、期間を広げる操作は役に立つ）。
+ * 0 件は、期間全体の自動で見つけた手掛かり（`/view` の応答の highlights）がどれも 0 件のこと。数える欄は次のとおり。
+ *
+ * | 手掛かり | 応答の欄 |
+ * |---|---|
+ * | 障害パターン | `detected_patterns`・`detected_patterns_total`・`detected_pattern_rows_total` |
+ * | 構成変更 | `config_changes`・`config_changes_total` |
+ * | 初出のイベントの種類 | `new_event_types` |
+ * | 初出のログの型 | `new_log_patterns`・`new_log_patterns_total` |
+ * | 平常比較 | `unusual_event_types_total`・`unusual_metrics_total`・`unusual_log_hosts_total` |
+ *
+ * 最初の兆候（`first_signal`）と影響の大きい対象（`top_entities`）は数えない。一覧の行の数も見ない。
  *
  * 次のときは 0 件と扱わない。
  * - `settled` が偽（読み込み中・失敗・今の条件と違う結果・保存結果・対象が決まっていない）。
@@ -30,8 +38,6 @@ export function emptyClueNotes({ data, settled, sources, logsNotCollected }: {
   const h = data.highlights
   if (h.omitted_patterns.length > 0) return null
   const counts = [
-    h.first_signal ? 1 : 0,
-    h.top_entities.length,
     h.new_event_types.length,
     h.detected_patterns.length, h.detected_patterns_total, h.detected_pattern_rows_total ?? 0,
     h.config_changes?.length ?? 0, h.config_changes_total,

@@ -25,10 +25,8 @@ describe('症状の案内の「手掛かりが 0 件」（Issue #554 の PR2）'
     expect(emptyClueNotes({ ...base, data: view() })).toEqual({ notes: [] })
   })
 
-  it('手掛かりの欄が 1 件でもあれば 0 件と扱わない', () => {
+  it('自動で見つけた手掛かり（障害パターン・構成変更・初出・平常比較）が 1 件でもあれば 0 件と扱わない', () => {
     const one = [
-      { first_signal: { id: 'event:1', kind: 'event', timestamp_utc: '2026-03-22T00:10:00Z', level: 'warning', title: 'x', count: 1, ref: {} } },
-      { top_entities: [{ entity_name: 'esx01', item_count: 1, first_seen_utc: '2026-03-22T00:10:00Z' }] },
       { new_event_types: [{ event_type: 'X', count: 1, first_seen_utc: '2026-03-22T00:10:00Z', max_score: 10 }] },
       { detected_patterns_total: 1 },
       { detected_pattern_rows_total: 1 },
@@ -39,6 +37,16 @@ describe('症状の案内の「手掛かりが 0 件」（Issue #554 の PR2）'
       { unusual_log_hosts_total: 1 },
     ]
     for (const highlights of one) expect(emptyClueNotes({ ...base, data: view(highlights) })).toBeNull()
+  })
+
+  it('最初の兆候と影響の大きい対象は数えない', () => {
+    expect(emptyClueNotes({
+      ...base,
+      data: view({
+        first_signal: { id: 'event:1', kind: 'event', timestamp_utc: '2026-03-22T00:10:00Z', level: 'warning', title: 'x', count: 1, ref: {} },
+        top_entities: [{ entity_name: 'esx01', item_count: 1, first_seen_utc: '2026-03-22T00:10:00Z' }],
+      }),
+    })).toEqual({ notes: [] })
   })
 
   it('読み込み中・失敗・今の条件と違う結果・保存結果（settled が偽）と、結果が無いときは 0 件と扱わない', () => {

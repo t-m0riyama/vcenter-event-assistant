@@ -51,7 +51,8 @@ export function SymptomProcedures({ patternIds }: { patternIds: readonly string[
         対応手順（{patternIds.length} 件）
       </button>
       {open && (
-        <div id={panelId} className="timeline-symptom-guide__procedure-panel">
+        // 高さを決めて中でスクロールするので、キーボードでも動かせるようにする（CSS の注記を参照）
+        <div id={panelId} className="timeline-symptom-guide__procedure-panel" role="region" aria-label="対応手順の内容" tabIndex={0}>
           {load.status === 'loading' && <p className="hint" role="status">対応手順を読み込み中…</p>}
           {load.status === 'forbidden' && <p className="hint">対応手順を見る権限がありません。</p>}
           {load.status === 'failed' && (
