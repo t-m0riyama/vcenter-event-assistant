@@ -10,6 +10,7 @@ import { TimelineConfigDiffList } from './TimelineConfigDiffList'
 import { TimelineDeviceLookup } from './TimelineDeviceLookup'
 import { TimelineCardIncidentButton, TimelineGroupIncidentButton } from './TimelineIncidentButtons'
 import { SeverityBadge } from '../../components/badges'
+import { ExplainInChatButton } from '../../components/ExplainInChatButton'
 import { correlationHash } from '../../routing/correlationRange'
 import { buildTimelineHash, DEFAULT_TIMELINE_CONDITIONS, type TimelineConditions } from '../../routing/timelineHash'
 import { logSeverityForRank } from '../logs/logSeverity'
@@ -192,11 +193,12 @@ export function NewEventTypesCard({ types, timeZone, clueActions }: {
   )
 }
 
-function DetectedPatternItem({ pattern, timeZone, onSetAnchor, clueActions }: {
+function DetectedPatternItem({ pattern, timeZone, onSetAnchor, clueActions, showingSaved }: {
   pattern: TimelineDetectedPattern
   timeZone: string
   onSetAnchor: Props['onSetAnchor']
   clueActions: ClueActions
+  showingSaved: boolean
 }) {
   const id = useId()
   const titleId = `${id}-title`
@@ -266,6 +268,22 @@ function DetectedPatternItem({ pattern, timeZone, onSetAnchor, clueActions }: {
           card={pattern}
           describedBy={deviceLabel ? descriptionIds : undefined}
           selectionSummary={selectionSummary}
+        />
+        {/* パターン名・対象・検知の期間だけを渡す（説明文は入れない。Issue #557） */}
+        <ExplainInChatButton
+          className="btn btn--gray timeline-highlights__link"
+          describedBy={descriptionIds}
+          subject={{
+            kind: '障害パターン',
+            typeName: pattern.title,
+            // カードは名前が無ければ moid を出すが、moid は下書きに入れない
+            entityName: pattern.entity_name,
+            at: pattern.first_utc,
+            endAt: pattern.last_utc,
+            vcenterId: pattern.vcenter_id,
+            fromSavedSnapshot: showingSaved,
+          }}
+          timeZone={timeZone}
         />
       </div>
     </li>
@@ -338,13 +356,14 @@ function deviceDatastoresLabel(group: TimelineDetectedPatternGroup): { text: str
   }
 }
 
-function DetectedPatternGroupItem({ group, open, onToggle, timeZone, onSetAnchor, clueActions }: {
+function DetectedPatternGroupItem({ group, open, onToggle, timeZone, onSetAnchor, clueActions, showingSaved }: {
   group: TimelineDetectedPatternGroup
   open: boolean
   onToggle: (open: boolean) => void
   timeZone: string
   onSetAnchor: Props['onSetAnchor']
   clueActions: ClueActions
+  showingSaved: boolean
 }) {
   const id = useId()
   const titleId = `${id}-title`
@@ -440,6 +459,7 @@ function DetectedPatternGroupItem({ group, open, onToggle, timeZone, onSetAnchor
                 clueActions={clueActions}
                 timeZone={timeZone}
                 onSetAnchor={onSetAnchor}
+                showingSaved={showingSaved}
               />
             ))}
           </ul>
@@ -839,6 +859,7 @@ export function TimelineHighlights({
                       clueActions={clueActions}
                       timeZone={timeZone}
                       onSetAnchor={onSetAnchor}
+                      showingSaved={showingSaved}
                     />
                   )
                 }
@@ -853,6 +874,7 @@ export function TimelineHighlights({
                     clueActions={clueActions}
                     timeZone={timeZone}
                     onSetAnchor={onSetAnchor}
+                    showingSaved={showingSaved}
                   />
                 )
               })}
