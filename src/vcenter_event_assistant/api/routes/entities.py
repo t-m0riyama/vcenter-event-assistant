@@ -1,8 +1,9 @@
 """対象（VM・ホスト・データストア・クラスタ・ネットワーク）の詳細画面の読み取り（Issue #553）。"""
 
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.api.auth_deps import RequireViewer
@@ -11,10 +12,13 @@ from vcenter_event_assistant.api.query_validation import EntityMoidQuery
 from vcenter_event_assistant.api.schemas.entities import (
     EntityAlertRow,
     EntityAlertsResponse,
+    EntityIncidentsResponse,
     EntitySummaryResponse,
 )
+from vcenter_event_assistant.db.models import VCenter
 from vcenter_event_assistant.services.entity_alerts import read_entity_alerts
 from vcenter_event_assistant.services.entity_summary import get_entity_summary
+from vcenter_event_assistant.services.incidents import list_incidents
 from vcenter_event_assistant.settings import Settings
 
 router = APIRouter(prefix="/entities", tags=["entities"])
@@ -76,3 +80,29 @@ async def entity_alerts(
             for state, rule in result.rows
         ],
     )
+
+
+@router.get(
+    "/incidents",
+    dependencies=[RequireViewer],
+    response_model=EntityIncidentsResponse,
+    description=(
+        "対象を写したイベントか通知を紐付けたインシデント（解決済みを含む）。写しの (vcenter_id, entity_moid) の"
+        "完全一致で引く（イベントの写しは主な対象だけを持つ）。項目はインシデントの一覧と同じで、この対象に一致した"
+        "写しの数（entity_event_count・entity_alert_count）を足す。並びは一覧と同じく更新の新しい順。"
+        "vCenter が無ければ 404。"
+    ),
+)
+async def entity_incidents(
+    vcenter_id: UUID,
+    entity_moid: EntityMoidQuery,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    session: AsyncSession = Depends(get_session),
+) -> EntityIncidentsResponse:
+    if await session.get(VCenter, vcenter_id) is None:
+        raise HTTPException(status_code=404, detail="vCenter not found")
+    page = await list_incidents(
+        session, ["open", "monitoring", "resolved"], None, limit, offset, entity=(vcenter_id, entity_moid)
+    )
+    return EntityIncidentsResponse.from_page(page)

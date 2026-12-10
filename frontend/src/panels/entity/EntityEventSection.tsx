@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useId, useState } from 'react'
 
 import { getEntityEvents } from '../../api/entities'
 import type { EventRow } from '../../api/schemas'
@@ -7,12 +7,12 @@ import { ListState } from '../../components/ListState'
 import { TimelineLink } from '../../components/TimelineLink'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { useTimeZone } from '../../datetime/useTimeZone'
-import { useListLoad } from '../../hooks/useListLoad'
 import { correlationHash } from '../../routing/correlationRange'
 import { buildTimelineHash, DEFAULT_TIMELINE_CONDITIONS } from '../../routing/timelineHash'
 import { RelatedEntityMark } from '../timeline/RelatedEntityMark'
 import { TimelineConfigDiffSection } from '../timeline/TimelineConfigDiffSection'
 import type { EntitySectionProps } from './entitySections'
+import { useEntitySectionLoad } from './useEntitySectionLoad'
 
 /** 詳細画面のイベントのスコアの下限（計画書 9 章の 7）。タイムラインの既定と同じ。リンクにも渡す。 */
 export const ENTITY_EVENTS_MIN_SCORE = 1
@@ -63,7 +63,9 @@ function EntityEvents({ vcenterId, moid, active, period, refreshRevision }: Pick
   // 取得は呼んだときの描画の期間を読む（useListLoad は load の時点の条件を使う）
   const key = JSON.stringify([vcenterId, moid])
   const [state, setState] = useState<{ key: string; data: EventsResult } | null>(null)
-  const list = useListLoad<EventsResult>(
+  // パネルが期間を進めたら、前の行を残したまま取り直す（自動更新はしないが、パネルの期間に合わせる）。
+  // 前の期間の取得が進行中でも合流せず、新しい期間で取り直す（force）
+  const list = useEntitySectionLoad<EventsResult>(
     active
       ? {
           key,
@@ -74,19 +76,8 @@ function EntityEvents({ vcenterId, moid, active, period, refreshRevision }: Pick
         }
       : null,
     { onData: (data) => setState({ key, data }), onClear: () => setState(null) },
+    { refreshRevision },
   )
-  const listRef = useRef(list)
-  useLayoutEffect(() => {
-    listRef.current = list
-  })
-  // パネルが期間を進めたら、前の行を残したまま取り直す（自動更新はしないが、パネルの期間に合わせる）。
-  // 前の期間の取得が進行中でも合流せず、新しい期間で取り直す（force）
-  const seenRevision = useRef(refreshRevision)
-  useEffect(() => {
-    if (seenRevision.current === refreshRevision) return
-    seenRevision.current = refreshRevision
-    if (active) void listRef.current.load({ background: true, force: true })
-  }, [refreshRevision, active])
 
   const data = state?.key === key ? state.data : null
   const types = data ? topTypes(data.items) : []

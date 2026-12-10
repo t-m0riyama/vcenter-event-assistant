@@ -47,3 +47,28 @@ def test_baseline_metric_key_patterns_are_trimmed() -> None:
 def test_baseline_metric_keys_empty_raises(keys: str) -> None:
     with pytest.raises(ValidationError, match="BASELINE_METRIC_KEYS"):
         Settings(_env_file=None, baseline_metric_keys=keys)
+
+
+@pytest.mark.parametrize("patterns", ["host.*", "host.cpu.*, vm.cpu.ready_pct", "a_b*, x%y, host.mem.usage_pct"])
+def test_metric_key_is_aggregated_matches_the_rollup_condition(patterns: str) -> None:
+    """帯の応答の ``aggregated`` の判定と、集計の SQL の条件が同じ結果になる（Issue #553 の PR E、計画書 6.4）。
+
+    SQL は LIKE の特殊文字（``_``・``%``）を逃がして前方一致にするので、同じ文字を含むキーでも食い違わない。
+    """
+    import sqlalchemy as sa
+
+    from vcenter_event_assistant.services.baseline.rollup import metric_key_condition, metric_key_is_aggregated
+
+    settings = Settings(_env_file=None, baseline_metric_keys=patterns)
+    keys = [
+        "host.cpu.usage_pct", "host.mem.usage_pct", "host.mem.usage_pctx", "vm.cpu.ready_pct", "vm.cpu.ready",
+        "a_b", "a_bc", "axb", "aXbc", "x%y", "xzy", "x%yz", "host", "hostx.cpu", "datastore.space.used_pct",
+    ]
+    table = sa.table("t", sa.column("k", sa.String))
+    engine = sa.create_engine("sqlite://")
+    with engine.connect() as conn:
+        conn.execute(sa.text("CREATE TABLE t (k TEXT)"))
+        conn.execute(sa.text("INSERT INTO t (k) VALUES (:k)"), [{"k": key} for key in keys])
+        matched = set(conn.scalars(sa.select(table.c.k).where(metric_key_condition(settings, table.c.k))))
+    assert {key for key in keys if metric_key_is_aggregated(settings, key)} == matched
+    assert matched  # 何かは一致する（条件が常に偽で通っていないこと）

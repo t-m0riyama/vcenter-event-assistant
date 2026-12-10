@@ -50,6 +50,34 @@ async function mockApis(page: Page) {
     target: { moid: 'host-10', entity_type: 'HostSystem', name: 'esx-01' }, status: 'ok', total: 0, items: [],
     first_success_at: '2026-12-01T00:00:00Z', recorded_since: '2026-12-01T00:00:00Z', last_success_at: '2026-12-09T00:00:00Z',
   } }))
+  // 関係する対象と過去のインシデントの区画（PR F）。時点を渡さない詳細画面の要求にだけ答え、タイムラインの要求はサーバーに任せる
+  await page.route('**/api/inventory/impact?*', (route) => (new URL(route.request().url()).searchParams.has('at')
+    ? route.continue()
+    : route.fulfill({ json: hostImpact })))
+  await page.route('**/api/entities/incidents?*', (route) => route.fulfill({ json: targetIncidents }))
+}
+
+const hostImpact = {
+  target: { moid: 'host-10', entity_type: 'HostSystem', name: 'esx-01' },
+  at: '2026-12-09T00:00:00Z', status: 'ok', recorded_since: '2026-12-01T00:00:00Z', last_success_at: '2026-12-09T00:00:00Z',
+  observed_before: '2026-12-09T00:00:00Z', observed_after: null, changes: null,
+  groups: [
+    { relation: 'cluster', items: [{ moid: 'domain-c1', entity_type: 'ClusterComputeResource', name: 'cl01', removed: false }], total: 1 },
+    { relation: 'vms', items: [
+      { moid: 'vm-1', entity_type: 'VirtualMachine', name: 'vm-01', removed: false },
+      { moid: 'vm-2', entity_type: 'VirtualMachine', name: 'vm-02', removed: true },
+    ], total: 2 },
+  ],
+}
+const INCIDENT_ID = '33333333-3333-4333-8333-333333333333'
+const targetIncidents = {
+  total: 1,
+  items: [{
+    id: INCIDENT_ID, title: 'esx-01 の切断', status: 'resolved', level: 'critical', assignee: null,
+    started_at: null, resolved_at: '2026-12-08T02:00:00Z', created_by: 'u', updated_by: 'u',
+    created_at: '2026-12-08T01:00:00Z', updated_at: '2026-12-08T02:00:00Z', revision: '44444444-4444-4444-8444-444444444444',
+    event_count: 3, alert_count: 1, snapshot_count: 0, log_count: 0, entity_event_count: 2, entity_alert_count: 1,
+  }],
 }
 
 const eventRow = (id: number, eventType: string, entityMatch: 'primary' | 'related') => ({
@@ -278,6 +306,132 @@ test('イベントの区画: データストアでは構成の差分を読まず
   await expect(section.getByRole('region', { name: '構成の差分' })).toContainText('この種類（データストア・ネットワーク）の構成の差分は記録していません。')
   await expect(section.getByRole('region', { name: '直近のイベント' })).toContainText('スコア 1 以上のイベント: 2 件')
   expect(diffRequests).toBe(0)
+})
+
+const metricDef = (key: string, entityType: string) => ({
+  collector_id: 'builtin', key, display_name: key, unit: '%', entity_type: entityType, series_mode: 'entity', category: 'c', description: '',
+})
+
+/** メトリクスの区画（PR E）の API。値は期間の終わりの 1 時間前から 5 分ごとに、帯は host.cpu.usage_pct だけ集計の対象外にする。 */
+async function mockMetrics(page: Page) {
+  await page.route('**/api/metrics/catalog', (route) => route.fulfill({ json: { metrics: [
+    metricDef('host.cpu.usage_pct', 'HostSystem'), metricDef('host.mem.usage_pct', 'HostSystem'),
+    metricDef('host.cpu.ready_pct', 'HostSystem'), metricDef('host.disk.max_latency_ms', 'HostSystem'),
+    metricDef('vm.cpu.ready_pct', 'VirtualMachine'), metricDef('vm.mem.balloon_bytes', 'VirtualMachine'),
+    metricDef('vm.disk.latency_ms', 'VirtualMachine'), metricDef('datastore.space.used_pct', 'Datastore'),
+  ] } }))
+  await page.route('**/api/metrics?*', (route) => {
+    const params = new URL(route.request().url()).searchParams
+    const to = Date.parse(params.get('to')!)
+    const key = params.get('metric_key')!
+    const points = key === 'host.cpu.ready_pct' ? [] : Array.from({ length: 12 }, (_, i) => ({
+      sampled_at: new Date(to - (12 - i) * 300_000).toISOString(), value: 10 + i, entity_name: 'esx-01',
+      entity_moid: params.get('entity_moid'), metric_key: key, vcenter_id: VC,
+    }))
+    return route.fulfill({ json: { points, total: points.length } })
+  })
+  await page.route('**/api/metrics/baseline?*', (route) => {
+    const params = new URL(route.request().url()).searchParams
+    const hour = new Date(Math.floor(Date.parse(params.get('to')!) / 3_600_000) * 3_600_000 - 3_600_000).toISOString()
+    return route.fulfill({ json: params.get('metric_key') === 'host.cpu.usage_pct'
+      ? { enabled: true, weeks: 4, points: [], aggregated: false }
+      : { enabled: true, weeks: 4, points: [{ hour_start: hour, low: 8, median: 14, high: 20, weeks: 4 }] } })
+  })
+}
+
+test('メトリクスの区画: ホストは 4 つの指標と平常の帯を同じ期間で読み、帯の状態を書く（初回の要求は 9 本）', async ({ page }) => {
+  await mockApis(page)
+  await mockMetrics(page)
+  const metricRequests: URL[] = []
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (url.pathname.startsWith('/api/metrics')) metricRequests.push(url)
+  })
+  const sectionRequest = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/events'
+    && new URL(request.url()).searchParams.get('entity_moid') === 'host-10')
+  await page.goto(`/${ENTITY_HASH}?range=6h`)
+  const sectionWindow = new URL((await sectionRequest).url()).searchParams
+  const section = page.getByRole('region', { name: '主なメトリクス' })
+  await expect(section.getByRole('figure')).toHaveCount(4)
+  await expect(section.getByRole('figure', { name: 'CPU 使用率（%）' })).toContainText('この指標は、平常の帯を集計していません。')
+  await expect(section.getByRole('figure', { name: 'メモリ使用率（%）' })).toContainText('灰色の帯は平常の範囲（直近 4 週）です。')
+  await expect(section.getByRole('figure', { name: 'メモリ使用率（%）' })).toContainText('最新 21')
+  await expect(section.getByRole('figure', { name: 'CPU Ready（%）' }))
+    .toContainText('この期間は記録がありません（電源の入った VM が無いホストでは記録しません）。')
+  await expect(section.getByRole('figure', { name: 'ディスク遅延（ms）' })).toContainText('収集の窓の中の最大値です。平均ではありません。')
+  await expect.poll(() => metricRequests.length).toBe(9)
+  expect(metricRequests.filter((u) => u.pathname === '/api/metrics/catalog')).toHaveLength(1)
+  for (const url of metricRequests.filter((u) => u.pathname !== '/api/metrics/catalog')) {
+    // 区画は、イベントの区画と同じ期間で読む
+    expect([url.searchParams.get('from'), url.searchParams.get('to')]).toEqual([sectionWindow.get('from'), sectionWindow.get('to')])
+    expect(url.searchParams.get('entity_moid')).toBe('host-10')
+  }
+  await expect(section.locator('.recharts-surface')).toHaveCount(4)
+})
+
+test('メトリクスの区画: VM は 3 つの指標を読み、平常の帯は読まない（初回の要求は 4 本）', async ({ page }) => {
+  await mockApis(page)
+  await mockMetrics(page)
+  await page.route('**/api/entities/summary?*', (route) => route.fulfill({ json: {
+    ...summary, target: { ...summary.target, moid: 'vm-1', entity_type: 'VirtualMachine', name: 'vm-01' },
+  } }))
+  const metricRequests: URL[] = []
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (url.pathname.startsWith('/api/metrics')) metricRequests.push(url)
+  })
+  await page.goto(`/#/entity/${VC}/vm-1`)
+  const section = page.getByRole('region', { name: '主なメトリクス' })
+  await expect(section.getByRole('figure')).toHaveCount(3)
+  await expect(section).toContainText('VM の値は、負荷の高いホストの上位の VM だけを記録します。')
+  await expect.poll(() => metricRequests.length).toBe(4)
+  expect(metricRequests.filter((u) => u.pathname === '/api/metrics/baseline')).toHaveLength(0)
+})
+
+test('関係とインシデントの区画: 関係する対象から別の対象の詳細へ移れ、紐付いたインシデントと見出しの件数が合う（初回の要求はホストで 17 本）', async ({ page }) => {
+  await mockApis(page)
+  await mockMetrics(page)
+  const SECTION_PATHS = [
+    '/api/entities/summary', '/api/alarms/active', '/api/alarms/history', '/api/entities/alerts', '/api/events',
+    '/api/inventory/config-diffs', '/api/metrics/catalog', '/api/metrics', '/api/metrics/baseline',
+    '/api/inventory/impact', '/api/entities/incidents',
+  ]
+  const sectionRequests: URL[] = []
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (SECTION_PATHS.includes(url.pathname)) sectionRequests.push(url)
+  })
+  await page.goto(`/${ENTITY_HASH}?range=6h`)
+  const relations = page.getByRole('region', { name: '関係する対象' })
+  await expect(relations.getByRole('heading', { name: 'VM（2 件）' })).toBeVisible()
+  await expect(relations.getByRole('link', { name: 'vm-02' }).locator('..')).toContainText('（現在は見えない）')
+  const incidents = page.getByRole('region', { name: '紐付いている過去のインシデント（解決済みを含む）' })
+  const incidentLink = incidents.getByRole('link', { name: 'esx-01 の切断' })
+  await expect(incidentLink).toHaveAttribute('href', `#/incidents/${INCIDENT_ID}`)
+  await expect(incidents.getByRole('row', { name: /esx-01 の切断/ })).toContainText('イベント 2・通知 1')
+  const facts = page.getByRole('group', { name: '対象の情報' })
+  await expect(facts.getByText('紐付くインシデント').locator('xpath=following-sibling::dd')).toHaveText('1 件')
+  // 区画の初回の要求: 見出し 1・アラーム 3・イベント 2・メトリクス 9・関係 1・インシデント 1
+  await expect.poll(() => sectionRequests.length).toBe(17)
+  await page.waitForTimeout(500)
+  expect(sectionRequests).toHaveLength(17)
+  const impact = sectionRequests.find((u) => u.pathname === '/api/inventory/impact')!
+  expect(Object.fromEntries(impact.searchParams)).toEqual({ vcenter_id: VC, entity_moid: 'host-10' })
+
+  // 関係する対象のリンクで、その対象の詳細（同じ期間）へ移る。前の対象の関係は出さない
+  await page.route('**/api/entities/summary?*', (route) => route.fulfill({ json: {
+    ...summary, target: { ...summary.target, moid: 'vm-1', entity_type: 'VirtualMachine', name: 'vm-01' },
+  } }))
+  await page.route('**/api/inventory/impact?*', (route) => route.fulfill({ json: {
+    ...hostImpact, target: { moid: 'vm-1', entity_type: 'VirtualMachine', name: 'vm-01' },
+    groups: [{ relation: 'hosts', items: [{ moid: 'host-10', entity_type: 'HostSystem', name: 'esx-01', removed: false }], total: 1 }],
+  } }))
+  await relations.getByRole('link', { name: 'vm-01' }).click()
+  await expect(page).toHaveURL(new RegExp(`#/entity/${VC}/vm-1\\?range=6h$`))
+  await expect(page.getByRole('heading', { level: 2 })).toHaveText('対象の詳細: vm-01（VM）')
+  const vmRelations = page.getByRole('region', { name: '関係する対象' })
+  await expect(vmRelations.getByRole('link', { name: 'esx-01' })).toHaveAttribute('href', `${ENTITY_HASH}?range=6h`)
+  await expect(vmRelations.getByRole('link', { name: 'vm-02' })).toHaveCount(0)
 })
 
 test('読めない URL では問い合わせず、理由を出す', async ({ page }) => {

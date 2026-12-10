@@ -236,3 +236,91 @@
   font-weight: var(--font-weight-semibold);
   color: var(--color-text-primary);
 }
+
+/* ---- 主なメトリクスの区画（PR E）。グラフのタブの CSS（遅延読み込み）に頼らない ---- */
+.entity-metrics {
+  display: grid;
+  gap: var(--spacing-3);
+  min-width: 0;
+}
+
+.entity-metrics > .hint {
+  margin: 0;
+  color: var(--color-text-primary);
+}
+
+.entity-metrics__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
+  gap: var(--spacing-3) var(--spacing-4);
+  min-width: 0;
+}
+
+.entity-metric {
+  display: grid;
+  gap: var(--spacing-1);
+  align-content: start;
+  min-width: 0;
+  margin: 0;
+}
+
+.entity-metric__title {
+  font-size: var(--font-size-footnote);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.entity-metric__summary {
+  margin: 0;
+  font-size: var(--font-size-footnote);
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.entity-metric__chart {
+  min-width: 0;
+}
+
+.entity-metric .hint {
+  margin: 0;
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+}
+
+/* 関係する対象（PR F）。区分の一覧は ImpactGroupList の CSS */
+.entity-relations {
+  display: grid;
+  gap: var(--spacing-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.entity-relations .hint,
+.entity-relations p {
+  margin: 0;
+}
+
+.entity-relations__link {
+  overflow-wrap: anywhere;
+}
+
+/* 紐付いている過去のインシデント（PR F） */
+.entity-incidents {
+  min-width: 0;
+}
+
+.entity-incidents td {
+  overflow-wrap: anywhere;
+}
+
+/* 状態・開始・最終の更新は短く、途中で折ると読みにくいので折り返さない（件名と一致の数は折り返す） */
+.entity-incidents .entity-incidents__nowrap {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
+.entity-incidents__notes {
+  margin: var(--spacing-2) 0 0;
+  padding-inline-start: var(--spacing-4);
+}
