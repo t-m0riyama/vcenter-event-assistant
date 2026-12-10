@@ -142,7 +142,8 @@ describe('発火の時刻と区間の一覧（ブランチ 1 の API）', () => 
       const att = attention(null, at(24), [], rows.slice(0, 20), { alarms: open.length })
       return { ...att, new_red_alarms: { ...att.new_red_alarms!, marks: open.map((r) => ({ id: r.id, first_seen_at: r.first_seen_at })) } }
     }
-    expect(poll(withMarks(all, all))?.title).toBe('新しいアラートが 20 件以上あります')
+    // marks で全部の数が分かる（行に出ない 5 件も数える）
+    expect(poll(withMarks(all, all))?.title).toBe('新しいアラートが 25 件あります')
     // 新しい 5 件が閉じ、行に出なかった古い 5 件が行に出る
     const rest = all.slice(5)
     expect(poll(withMarks(rest, rest))).toBeNull()
@@ -169,6 +170,60 @@ describe('時刻の精度と保存先（Codex の指摘）', () => {
     poll(attention(5, null))
     expect(poll(attention(6, null, [fired(6)], []))).not.toBeNull()
     expect(poll(attention(6, null, [fired(6)], []))).toBeNull()
+  })
+})
+
+describe('行に出ない新しい行（PR #665 の Codex の指摘）', () => {
+  const at = (sec: number) => `2026-12-10T00:01:${String(sec).padStart(2, '0')}Z`
+  /** marks を付けた重大アラームの応答。行は first_seen_at の新しい順に 20 件まで（サーバーと同じ） */
+  function alarmsWithMarks(latest: string, open: Alarm[]): DashboardAttention {
+    const sorted = [...open].sort((x, y) => (x.first_seen_at < y.first_seen_at ? 1 : -1))
+    const att = attention(null, latest, [], sorted.slice(0, 20), { alarms: open.length })
+    return { ...att, new_red_alarms: { ...att.new_red_alarms!, marks: sorted.map((r) => ({ id: r.id, first_seen_at: r.first_seen_at })) } }
+  }
+
+  it('知らせた区間が 20 件開いたまま、遡る窓の中の古い区間が後から確定したら、件数だけで知らせて繰り返さない', () => {
+    poll(attention(null, '2026-12-10T00:00:00Z'))
+    const notified = Array.from({ length: 20 }, (_, i) => alarm(`a${i}`, at(30 + i)))
+    expect(poll(alarmsWithMarks(at(49), notified))?.title).toBe('新しいアラートが 20 件あります')
+    // 知らせた 20 件より前の時刻の区間が後から確定した。行（新しい順に 20 件）には出ず、marks にだけ出る
+    const late = alarm('late', at(10))
+    const n = poll(alarmsWithMarks(at(49), [...notified, late]))
+    expect(n).not.toBeNull()
+    expect(n!.title).toBe('新しいアラートが 1 件あります')
+    expect(n!.body).toBe('概要の「対処が必要なもの」で確認できます')
+    expect(n!.hash).toBe('#/summary')
+    expect(n!.tag).toBe('vea-new-alert-0-late')
+    expect(poll(alarmsWithMarks(at(49), [...notified, late]))).toBeNull()
+  })
+
+  it('知らせた発火の行が 20 件あり、より前の時刻の発火が後から作られたら、件数だけで知らせて繰り返さない', () => {
+    const timed = (latestId: number, rows: Fired[], total: number): DashboardAttention =>
+      ({ ...attention(latestId, null, rows, [], { fired: total }), latest_fired_occurred_at: at(49) })
+    poll({ ...attention(5, null), latest_fired_occurred_at: '2026-12-10T00:00:00Z' })
+    // id 6〜25、時刻は id の順（新しい順に並べる）
+    const rows = Array.from({ length: 20 }, (_, i) => fired(25 - i, { occurred_at: at(49 - i) }))
+    expect(poll(timed(25, rows, 20))?.title).toBe('新しいアラートが 20 件あります')
+    // 配信の順で作る行は id と時刻の順が入れ替わる。id 26 は時刻が最も前で、行（時刻の新しい順に 20 件）に出ない
+    const n = poll(timed(26, rows, 21))
+    expect(n).not.toBeNull()
+    expect(n!.title).toBe('新しいアラートが 1 件以上あります')
+    expect(n!.body).toBe('通知履歴で確認できます')
+    expect(n!.hash).toBe('#/alerts')
+    expect(n!.tag).toBe('vea-new-alert-26-')
+    expect(poll(timed(26, rows, 21))).toBeNull()
+  })
+
+  it('行に出る新しい行と出ない区間が混ざれば、名前に「ほか」を付けて数に入れる', () => {
+    poll(attention(null, '2026-12-10T00:00:00Z'))
+    const notified = Array.from({ length: 19 }, (_, i) => alarm(`a${i}`, at(30 + i)))
+    poll(alarmsWithMarks(at(48), notified))
+    const fresh = alarm('fresh', at(50))
+    const late = alarm('late', at(10))
+    const n = poll(alarmsWithMarks(at(50), [...notified, fresh, late]))!
+    expect(n.title).toBe('新しいアラートが 2 件あります')
+    expect(n.body).toBe('Host connection lost（esx-02） ほか')
+    expect(n.hash).toBe('#/summary')
   })
 })
 

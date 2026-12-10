@@ -21,6 +21,7 @@ import {
   readOwned,
   writeCursor,
   writeOwned,
+  type AlarmMark,
   type CountResult,
 } from './newAlertCount'
 
@@ -60,13 +61,21 @@ function alarmHash(row: AlarmRow): string | null {
   return timelineEntryHash({ at: row.triggered_at, vcenterId: row.vcenter_id, entity: row.entity_name, entityMoid: row.entity_moid })
 }
 
-function buildNotification(fired: FiredRow[], alarms: AlarmRow[], truncated: boolean): NewAlertNotification {
-  const tag = `vea-new-alert-${fired[0]?.id ?? 0}-${alarms[0]?.id ?? ''}`
-  if (fired.length === 1 && alarms.length === 0 && !truncated) {
+/**
+ * 行に出ない新しい分。行は上限（20 件）で切ってあり、知らせた行が上を占めると、後から確定した前の時刻の行は出ない。
+ * `firedId` はその発火の行の id（数は分からない。最大の id で分かる 1 件だけ）、`alarms` は marks で分かる区間。
+ */
+type Unlisted = { firedId: number | null; alarms: AlarmMark[] }
+
+function buildNotification(fired: FiredRow[], alarms: AlarmRow[], unlisted: Unlisted, truncated: boolean): NewAlertNotification {
+  const hidden = unlisted.alarms.length + (unlisted.firedId === null ? 0 : 1)
+  const tag = `vea-new-alert-${fired[0]?.id ?? unlisted.firedId ?? 0}-${alarms[0]?.id ?? unlisted.alarms[0]?.id ?? ''}`
+  const exact = !truncated && hidden === 0
+  if (fired.length === 1 && alarms.length === 0 && exact) {
     const row = fired[0]
     return { title: `アラートが発火しました: ${firedName(row)}`, body: firedTarget(row), tag, hash: firedHash(row) ?? buildAppHash('alerts') }
   }
-  if (alarms.length === 1 && fired.length === 0 && !truncated) {
+  if (alarms.length === 1 && fired.length === 0 && exact) {
     const row = alarms[0]
     return { title: `重大アラーム: ${row.alarm_name}`, body: row.entity_name, tag, hash: alarmHash(row) ?? buildAppHash('summary') }
   }
@@ -74,13 +83,18 @@ function buildNotification(fired: FiredRow[], alarms: AlarmRow[], truncated: boo
     ...fired.map((row) => `${firedName(row)}（${firedTarget(row)}）`),
     ...alarms.map((row) => `${row.alarm_name}（${row.entity_name}）`),
   ]
-  const more = names.length > BODY_NAMES_LIMIT ? ' ほか' : ''
+  // 発火したアラートがあれば通知履歴、重大アラームだけなら概要（「対処が必要なもの」に出る）
+  const toAlerts = fired.length > 0 || unlisted.firedId !== null
+  const more = names.length > BODY_NAMES_LIMIT || (names.length > 0 && hidden > 0) ? ' ほか' : ''
+  // 行に出ない分だけなら名前が無い。開く先を本文で示す
+  const body = names.length > 0
+    ? names.slice(0, BODY_NAMES_LIMIT).join('、') + more
+    : toAlerts ? '通知履歴で確認できます' : '概要の「対処が必要なもの」で確認できます'
   return {
-    title: `新しいアラートが ${names.length} 件${truncated ? '以上' : ''}あります`,
-    body: names.slice(0, BODY_NAMES_LIMIT).join('、') + more,
+    title: `新しいアラートが ${names.length + hidden} 件${truncated || unlisted.firedId !== null ? '以上' : ''}あります`,
+    body,
     tag,
-    // 発火したアラートがあれば通知履歴、重大アラームだけなら概要（「対処が必要なもの」に出る）
-    hash: buildAppHash(fired.length > 0 ? 'alerts' : 'summary'),
+    hash: buildAppHash(toAlerts ? 'alerts' : 'summary'),
   }
 }
 
@@ -107,24 +121,38 @@ export function noticeFromAttention(att: DashboardAttention, result: CountResult
   const alarmItems = newAlarms?.items ?? []
   const fired = firedItems.filter((row) => isNewFired(from, row))
   const alarms = alarmItems.filter((row) => !coversAlarm(from, row))
-  if (fired.length === 0 && alarms.length === 0) return null
+  // 区間は行（先頭 20 件）より多く返る marks で見る。知らせた区間が行を占めると、遡る窓の中で後から確定した
+  // 前の時刻の区間は marks にだけ出る。行が無いことで「知らせることが無い」と決めない
+  const allMarks = alarmMarksOf(att)
+  const marks = allMarks.filter((m) => !coversAlarm(from, { id: m.id, first_seen_at: m.at }))
+  const listedAlarmIds = new Set(alarmItems.map((row) => row.id))
+  // 発火の行は配信の順に作るので、id と時刻の順が入れ替わる。知らせた行が上を占めると、id が記憶より大きくても
+  // 時刻が前の行は行に出ない。最大の id（応答の基準）が記憶より大きく、行に無ければ、その行を知らせていない
+  const latestId = att.latest_fired_history_id ?? null
+  const unlisted: Unlisted = {
+    firedId: newFired && newFired.total > firedItems.length && latestId !== null && latestId > (from?.historyId ?? 0)
+      && !firedItems.some((row) => row.id === latestId)
+      ? latestId : null,
+    alarms: newAlarms ? marks.filter((m) => !listedAlarmIds.has(m.id)) : [],
+  }
+  if (fired.length === 0 && alarms.length === 0 && unlisted.firedId === null && unlisted.alarms.length === 0) return null
 
-  // 区間は行（先頭 20 件）より多く返る marks で記憶する（行に出なかった分も、まとめた件数で知らせたことにする）
-  const marks = alarmMarksOf(att).filter((m) => !coversAlarm(from, { id: m.id, first_seen_at: m.at }))
   // 時刻はサーバーの精度のまま比べる（ミリ秒に丸めると、同じミリ秒の中の前の時刻を記憶しうる）
   const alarmsAt = marks.reduce<string | null>((acc, m) => laterAt(acc, m.at), null)
   const firedAt = fired.reduce<string | null>((acc, row) => laterAt(acc, row.occurred_at), null)
   const next = laterCursor(notified, {
-    historyId: Math.max(0, ...fired.map((row) => row.id)),
+    // 行に出ない発火は、その id までを知らせたことにする（時刻は行の分だけ。行に出ない行の時刻は行より前）
+    historyId: Math.max(0, unlisted.firedId ?? 0, ...fired.map((row) => row.id)),
     firedAt,
     alarmsAt,
     alarms: marks,
   })
   if (next !== null) writeCursor('local', NEW_ALERT_NOTIFIED_KEY, scope.user, next)
-  // 応答の行は上限で切ってある。全部が未通知で、件数が行より多ければ、知らせる数は分からない
+  // 応答の行は上限で切ってある。発火は、全部が未通知で件数が行より多ければ、知らせる数は分からない。
+  // 区間は marks で数が分かる。marks も上限（500 件）で切れて、返った分が全部未通知のときだけ分からない
   const truncated = (fired.length === firedItems.length && (newFired?.total ?? 0) > firedItems.length)
-    || (alarms.length === alarmItems.length && (newAlarms?.total ?? 0) > alarmItems.length)
-  return buildNotification(fired, alarms, truncated)
+    || (marks.length === allMarks.length && (newAlarms?.total ?? 0) > allMarks.length)
+  return buildNotification(fired, alarms, unlisted, truncated)
 }
 
 /** デスクトップ通知の設定（既定は無効）。ログインした利用者ごと。 */
