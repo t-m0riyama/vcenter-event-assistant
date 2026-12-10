@@ -7,8 +7,9 @@
 | PR | 内容 | 状態 |
 |---|---|---|
 | A | 本書 | マージ済み（PR #585、決定は PR #597） |
-| B | 匿名化の拡張: 送る欄の許可リストと分類表（タイムラインの応答と写し）、識別子の区分の追加、組み込みの値の一覧、既存のチャットのゴールデン | 未着手 |
-| C1 | 表とマイグレーション（生成した文と、プレビューの一時保存）、期限切れの一時保存の削除のジョブ | 実装済み（移行 `a555c1b2c3d4`。PR は作成待ち） |
+| B-a | 匿名化の拡張（タイムラインの応答）: 送る欄の許可リストと分類表、識別子の区分の追加、組み込みの値の一覧、既存のチャットのゴールデン | PR #661 |
+| B-b | 匿名化の拡張（インシデントの写し）: 写しの表の分類表、`link`・`change` の本文と共通の対象の鍵の読み取り、診断の引数、保存した結果。経過の `change` の文の順を変える | PR #666 |
+| C1 | 表とマイグレーション（生成した文と、プレビューの一時保存）、期限切れの一時保存の削除のジョブ | PR #662（移行 `a555c1b2c3d4`） |
 | C2 | 保存・一覧・削除の API、権限、上限、チャットのタブ用の一覧 API、削除の監査 | 未着手 |
 | D1 | プレビュー: 期間・vCenter・対象の規則（対象を絞るかの切り替え）、材料の組み立て、一時保存、トークン数の見積もり、設定と `/config`（既定は偽） | 未着手 |
 | D2 | 生成: 一時保存の消費、LLM の呼び出し（トランザクションの外）、検証、モック、監査、実行の種類 | 未着手 |
@@ -211,7 +212,7 @@ I の区分（`token_for` に渡す名前）は、既存の `entity`、`moid`、
 | `log_kind` | `vmkernel`、`hostd`、`vpxa`、`vpxd` | `PRESETS`（`config.py:8-13`）。別のパッケージにあるので、アプリに写し、`PRESETS` と一致することをテストで固定する |
 | `metric_key` | 組み込みのメトリクスのキー | アプリの定義 |
 | 広げた材料の列挙の欄（`datastore_type`、`inaccessible_reason`、マルチパスの `policy`、証明書の `status` など） | vSphere の列挙の値 | PR B2〜B4 で、欄ごとに一覧を作る |
-| DB の文字列の列に入るサーバーの列挙（インシデントの状態と重大度、経過の種類、通知の水準・状態・種類、診断の種類・製品・結果・エラーの符号、スナップショットの種類、状態のキー、構成変更の種類、障害パターンの ID、診断コマンドの ID と引数の名前、収集が書く定数（`vm.tools`・`vm.heartbeat` の `reason`、`host.hardware_status` の `category`、`vcenter.license` の `target`・`expiration`、`vcenter.certificate` の `source`）） | 型の `Literal` か、コードの定数の集合 | `IncidentStatus`、`IncidentLevel`・`EntryKind`（`api/schemas/incidents.py:15-16`。`llm` を足す）、通知の水準（`api/schemas/alerts.py:24`）と `AlertRuleType`（`:17`）、通知の状態（`firing`・`resolved`。`db/models.py:1088` の注記。PR B で定数にする）、`Product`・`ErrorCode`（`services/diagnostics/ssh.py:22-23`）、診断の種類と結果（`api/schemas/diagnostics.py:114`、`:126`）、スナップショットの種類（`api/schemas/chat.py:305`）、`ENTITY_STATE_RULES` のキー、`CONFIG_CHANGE_LABELS` のキー、組み込みの障害パターンの定義、診断のカタログ。一覧は型と定数から自動で作る（9.1） |
+| DB の文字列の列に入るサーバーの列挙（インシデントの状態と重大度、経過の種類、通知の水準・状態・種類、診断の種類・製品・結果・エラーの符号、スナップショットの種類、状態のキー、構成変更の種類、障害パターンの ID、診断コマンドの ID と引数の名前、収集が書く定数（`vm.tools`・`vm.heartbeat` の `reason`、`host.hardware_status` の `category`、`vcenter.license` の `target`・`expiration`、`vcenter.certificate` の `source`）） | 型の `Literal` か、コードの定数の集合 | `IncidentStatus`、`IncidentLevel`・`EntryKind`（`api/schemas/incidents.py:15-16`。`llm` を足す）、通知の水準（`api/schemas/alerts.py:24`）と `AlertRuleType`（`:17`）、通知の状態（`firing`・`resolved`・`stale`。`db/models.py:1088` の注記と、`stale` を書く `services/alerting/alert_eval_metric.py:136`。材料の側の定数 `ALERT_STATES` に持ち、`services/alerting` の下で状態に書く値を洗うテストで一致を固定する。書く側の定数にはしていない）、`Product`・`ErrorCode`（`services/diagnostics/ssh.py:22-23`）、診断の種類と結果（`api/schemas/diagnostics.py:114`、`:126`）、スナップショットの種類（`api/schemas/chat.py:305`）、`ENTITY_STATE_RULES` のキー、`CONFIG_CHANGE_LABELS` のキー、組み込みの障害パターンの定義、診断のカタログ。一覧は型と定数から自動で作る（9.1） |
 
 重大度は、タイムラインの項目ではすでに正規化した `level`（`TimelineLevel`、`api/schemas/incident_timeline_view.py:20`）を P で送る。写しの `severity` は、一覧に有る値だけを送る。
 
@@ -233,7 +234,7 @@ I の区分（`token_for` に渡す名前）は、既存の `entity`、`moid`、
 | `IncidentEvent.message`、`user_comment` | N | 13.5 の決定（本文）。`user_comment` も自由記述 |
 | `IncidentEvent.event_id`、`vcenter_id`、`collector_id`、`vmware_key` | N | 内部の ID |
 | `IncidentAlert.occurred_at`、`added_at` | P | 時刻 |
-| `IncidentAlert.alert_level`、`state`、`rule_type` | 一覧の規則（通知の水準の `Literal`、状態の定数、`AlertRuleType`） | DB の文字列の列（`db/models.py:1307-1309`）から読むため |
+| `IncidentAlert.alert_level`、`state`、`rule_type` | 一覧の規則（通知の水準の `Literal`、状態の定数（`firing`・`resolved`・`stale`）、`AlertRuleType`） | DB の文字列の列（`db/models.py:1307-1309`）から読むため |
 | `IncidentAlert.rule_name` | N | 利用者が付けたルールの名前。自由記述 |
 | `IncidentAlert.entity_moid`（moid）、`vcenter_name`（vcenter）、`added_by`（user） | I | 同上 |
 | `IncidentAlert.context_key` と `entity_name`（共通の対象の鍵の通知） | `context_key` を `parse_event_pattern_context_key` と `parse_event_pattern_scope`（`services/alerting/alert_eval_common.py:47`、`:79`）で読めたら、`scope_kind` を P（読み取りの関数が返す `cluster`・`device` の定数。サーバーの定型）、値を I（`cluster` なら moid、`device` なら device）で送る。`entity_name` の末尾の「（ホスト n 台）」が全体一致で読めたら、n を P で送る。`entity_name` と `context_key` そのものは送らない | 写しの `entity_name` は「クラスタ cl01（ホスト 16 台）」「デバイス naa…（ホスト n 台）」の形（`services/alerting/alert_eval_event_pattern.py:188`、`alert_entity_resolution.py:321-328`、写すのは `services/incidents.py:399-401`）。全体を 1 つのトークンにすると、タイムラインの `scope.*` のトークンと結び付かず、台数も消える |
@@ -250,7 +251,7 @@ I の区分（`token_for` に渡す名前）は、既存の `entity`、`moid`、
 | `IncidentEntry.kind` | 一覧の規則（`EntryKind` と `llm`） | DB の列に検査制約が無い（1.4） |
 | `IncidentEntry.author`、`deleted_by` | I（user） | 人名 |
 | `IncidentEntry.body`（`kind` が `note`、`diagnostic`、改訂 6 で足す `llm`） | N | 自由記述。`diagnostic` にはコマンドの題とホスト名が文に入る（1.4）。診断の内容は、診断の実行の構造の欄から送る |
-| `IncidentEntry.body`（`kind` が `change`） | 本文を送らない。状態・重大度・開始の時刻の文だけを正規表現で読み、`{field, from, to}` の構造で P として送る（値は `STATUS_LABELS` の名前、`IncidentLevel` の値、ISO の時刻か「未設定」に限る）。「要約を更新しました。」は `{field: summary}` として送る。件名と担当の文は捨てる | 状態の変化は、この本文にしか残らない（1.4）。件名の値に定型の文を書かれても、読めるのは列挙と時刻の値だけで、自由記述は出ない |
+| `IncidentEntry.body`（`kind` が `change`） | 本文を送らない。状態・重大度・開始の時刻の文だけを正規表現で読み、`{field, from, to}` の構造で P として送る（値は `STATUS_LABELS` の名前、`IncidentLevel` の値、ISO の時刻か「未設定」に限る）。「要約を更新しました。」は `{field: summary}` として送る。件名と担当の文は捨てる。サーバーは文を「状態・重大度・要約・開始の時刻・件名・担当」の順に書く（PR B-b で順を変えた。`services/incidents.py` の `CHANGE_LABELS`）。読むときは先頭から定型の文を順に読み、件名か担当の文に当たったら、そこから後ろは読まない。読み終えた残りが空でも件名・担当の文の始まりでもなければ、何も送らない。順を変える前の行（件名の文が先頭、担当の文が要約より前）は、件名か担当の文より後ろの変化を送らない | 状態の変化は、この本文にしか残らない（1.4）。件名と担当の値は「」や 。を禁じていないので、値に定型の文を書かれると区切りが一意に決まらない。自由記述の文を末尾に置くことで、その前の定型の文は偽れず、すべて読める |
 | `IncidentEntry.body`（`kind` が `link`） | 本文の全体が、定型の文（「{種類} n 件を追加しました。」「n 件は{理由}。」「{種類} 1 件の紐付けを外しました。」。種類と理由は定数の一覧）のつながりに一致したときだけ P。一致しなければ N | DB の値なので、形を確かめてから送る（`services/incidents.py:501-522`、`routes/incidents.py:362-365`） |
 | `IncidentDiagnosticRun.executed`、`exit_status`、`elapsed_ms`、`started_at`、`finished_at`、`stdout_truncated`、`stderr_truncated`、`ssh_port` | P | 数値、真偽、時刻 |
 | `IncidentDiagnosticRun.command_kind`、`product`、`status`、`error_code` | 一覧の規則（`builtin`・`custom`、`Product`、結果の `Literal`、`ErrorCode`） | DB の文字列の列（`db/models.py:1234-1250`）から読むため |
@@ -481,6 +482,7 @@ Issue #579 は、機能追加で増える情報を、Issue #555 と Issue #557 �
 
 - 障害パターンは `detected_pattern_rows` から送り、`detected_patterns` は送らない（2.3）。保存した結果で `detected_pattern_rows` が None のとき（この欄より前に保存した結果。1.5.1）は、`detected_patterns` を単独の検知の行として送る。
 - `items[]` の 20 件の選び方: `highlights.first_signal` の項目を先に入れ、残りを `level` の高い順（`critical`、`error`、`warning`、`info`）、`score` の高い順（None は後ろ）、`timestamp_utc` の古い順、`id` の順に並べて先頭から取る。
+- 写しの選び方と並べる順（PR B-b）: イベントは `notable_score` の高い順に 50 件を選び、時刻の順に並べる。通知は `occurred_at` の古い順に 20 件、ログは `effective_at` の古い順に 20 件、診断は `started_at` の新しい順に 10 件、経過は `created_at` の新しい順に 50 行、保存した結果は作った時刻の新しい順に、読めたもの 3 件（`result_payload` が空のものは結果なしとして数えず、型に合わないものは読めない件数だけを送る）。通知とログを古い順に取ることは 13.9 の決定に無く、PR D1 のレビューで確かめる。
 - 経過、ログ、診断、保存した結果の上限は、13.9 の決定に無い値で、改訂 6 で決めた。利用者の決定と違うものではないが、PR D1 のレビューで確かめる。
 
 ### 3.4 広げた材料の読み方（PR B2〜B4）
@@ -605,7 +607,7 @@ Issue #579 は、機能追加で増える情報を、Issue #555 と Issue #557 �
 1. **確かめる**: 4.1 の 1 と同じ順で、404、503、409 を返す。認証の依存関係のセッションを確定させる（4.1 の 2）。
 2. **期限切れの削除（短いセッション）**: 全利用者の期限切れの一時保存を消し、コミットする（5.1.1）。この後の手順が 409 になっても、削除は残る（`session_scope` は例外で rollback するため、別のセッションで先に確定させる。1.4）。前提と失敗の扱いは 4.1 の 6 と同じ（書き込みを始める前に呼ぶ。失敗しても要求は落とさない）。
 3. **消費（書き込みの短いセッション）**: 先に件数の上限（5.2）を確かめる。上限に達していれば 409 を返し、一時保存は消費しない（利用者は古い文を削除してもらってから、同じプレビューで生成できる）。次に、一時保存の行を、`id`、インシデント、作った利用者、有効期限内であること、`input_sha256` の一致を条件に、`DELETE ... RETURNING` で取り出す。取り出せなければ 409（`preview_expired`。「プレビューをやり直してください」）。コミットして閉じる。
-4. **LLM の呼び出し（トランザクションもロックも持たない）**: 取り出した送信用の構造をそのまま送る。タイムアウトは 8 章。応答は 6 章の検証を通し、取り出した対応表で戻す。戻した後の文は、この段階では保存しない。トレースの metadata には、インシデントの ID と名前を入れない（8.4）。
+4. **LLM の呼び出し（トランザクションもロックも持たない）**: 取り出した送信用の構造をそのまま送る。タイムアウトは 8 章。応答は 6 章の検証を通し、取り出した対応表で戻す。戻すときは、すべてのトークンを 1 つの正規表現で 1 回だけ置き換え、置き換えた結果を再び置き換えない（連鎖しない）。チャットが使う既存の `deanonymize_text` は変えず、別の関数にする（PR D2。PR B のレビューで、原文にトークンの形の値があると別の値へ戻ることが見つかったため）。戻した後の文は、この段階では保存しない。トレースの metadata には、インシデントの ID と名前を入れない（8.4）。
 5. **書き込み（短いセッション）**: `lock_incident` で存在の確認とロックを取る（`services/incidents.py:260-270`）。revision は変えない。行が無ければ（生成の間に削除された）404 を返し、何も保存しない。件数の上限を再度確かめ、超えていれば 409 を返し、保存しない（消費した一時保存は戻らない）。`incident_llm_texts` の行を 1 つ追加し、コミットする。`input_summary` と `estimated_input_tokens` は、取り出した一時保存の値をそのまま写す。
 6. **監査**: コミットの後に `audit()` で記録する（8.4）。
 
@@ -1086,6 +1088,7 @@ LLM の出力の根拠は、材料の短い ID（`E1`、`A2` など、リクエ�
 | U1 イベントの種別（`event_type`） | 形を見ずに、すべてそのまま送る（選択肢は「形が合うものだけ送る」「送らない」「すべて送る」）。プレビューと利用者ガイドに、種別はそのまま送ること、プラグインや他社の製品が入れた文字列も含むことを書く | 2.1、2.2、2.3、4.1 の 8、6.1、7.4、9.1 |
 | U2 他の計画書で「LLM に渡さない」とした情報 | Issue #555 の生成に限り、匿名化して送る。対象は、ストレージのマウント・LUN・パス・NFS（storage-paths）、対象の状態（センサー・NTP・証明書とライセンスなど。entity-state）、検知のまとまりのデータストア名（detection-grouping）。材料の元を広げても渡す。値の全体が名前か ID のものは I、ライセンスのキーは送らない、自由記述と置換できない文は N。チャットとダイジェストには渡さない | 2.4、2.5、2.7、3.4、9.1、10 章の B2〜B4。他の計画書に注記を足した（15 章） |
 
+- U1 の例外（2026-12-10、実装のレビューで決めた）: トークンと同じ形（`__LM_<区分>_<番号>__`）を含む値は、イベントの種別の欄でも送らない。LLM が本物のトークンと見分けられず、逆変換で別の値に戻るのを防ぐためで、U1 に対する唯一の例外とする。識別子の欄も、同じ形を含む原文はトークンにせず、送らず、対応表にも入れない。
 - U3（経過のメモと診断の出力）: Issue #555 の 2 つ目のコメントは、匿名化できれば渡す対象に挙げているが、自由記述と機器の出力で、登録した名前だけの置換では固有名が残るため、N のままにする（2.2。13.5 a と同じ理由づけ。依頼者の設計の判断）。
 
 ## 14. 確かめたこと、確かめられなかったこと
