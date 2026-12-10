@@ -304,6 +304,27 @@ async def test_group_counts_the_old_events_of_a_host_that_joins_later():
 
 
 @pytest.mark.asyncio
+async def test_long_names_are_cut_in_samples_and_members():
+    vid = await _vc()
+    await _cluster(vid, ["host-1", "host-2"])
+    long_name = "n" * 1024
+    async with session_scope() as session:
+        session.add_all(
+            EventRecord(
+                vcenter_id=vid, occurred_at=_at(minute), event_type=LOST, vmware_key=next(_KEYS),
+                entities=[EventEntity(vcenter_id=vid, **_host(moid, long_name))],
+            )
+            for moid in ("host-1", "host-2") for minute in (0, 1, 2)
+        )
+    await _record(vid, 30)
+    entity = (await _rows(vid, unit_kind="entity"))[0]
+    [group] = await _rows(vid, unit_kind="cluster")
+    assert len(entity.name_snapshot) == 512
+    assert {len(s["name"]) for s in entity.samples + group.samples} == {256}
+    assert {len(m["name"]) for m in group.members} == {256}
+
+
+@pytest.mark.asyncio
 async def test_member_moids_stop_at_the_limit(monkeypatch):
     monkeypatch.setattr(history, "MEMBER_MOIDS_LIMIT", 3)
     vid = await _vc()

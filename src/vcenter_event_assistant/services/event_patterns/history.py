@@ -47,6 +47,8 @@ MEMBER_MOIDS_LIMIT = 500
 _LOOKUP_CHUNK = 500
 _ENTITY_TYPE_LENGTH = 64
 _NAME_LENGTH = 512
+# 見本と members の名前は短く切る（1 行の JSON を小さく保つ）。name_snapshot は _NAME_LENGTH のまま。
+_SAMPLE_NAME_LENGTH = 256
 # 窓を広げるかを決めるときに見る種別。パターンの手順に無い種別のイベントでは広げない。
 _STEP_EVENT_TYPES = tuple(sorted({
     event_type for pattern in BUILTIN_PATTERNS for step in pattern.steps for event_type in step.event_types
@@ -178,7 +180,10 @@ async def _event_facts(session: AsyncSession, units: Iterable[_Unit]) -> dict[in
 
 def _samples(unit: _Unit, facts: dict[int, tuple[datetime, str]]) -> list[dict]:
     return [
-        {"id": event_id, "at": facts[event_id][0].isoformat(), "type": facts[event_id][1], "moid": moid, "name": name}
+        {
+            "id": event_id, "at": facts[event_id][0].isoformat(), "type": facts[event_id][1], "moid": moid,
+            "name": _clip(name, _SAMPLE_NAME_LENGTH),
+        }
         for event_id, moid, name in unit.candidates if event_id in facts
     ]
 
@@ -260,7 +265,7 @@ async def _write_unit(
         counted.see(row)
     event_ids = unit.event_ids
     samples = _samples(unit, facts)
-    display = [{"moid": moid, "name": name} for moid, name in unit.members or ()]
+    display = [{"moid": moid, "name": _clip(name, _SAMPLE_NAME_LENGTH)} for moid, name in unit.members or ()]
     if not rows:
         row = EventPatternDetectionRecord(
             vcenter_id=unit.key.vcenter_id, pattern_id=unit.key.pattern_id, unit_kind=unit.key.unit_kind,
