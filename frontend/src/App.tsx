@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { IncidentTimelineManualSnapshotListItem } from './api/schemas'
 import type { ChatHandoff, ChatHandoffInput } from './hooks/chatHandoff'
+import { ExplainInChatContext } from './components/explainInChatContext'
 import type { MetricsFocus } from './hooks/metricsReplay'
 import { useAppConfig } from './hooks/useAppConfig'
 import { useAttentionStatus } from './hooks/useAttentionStatus'
@@ -112,7 +113,7 @@ export default function App() {
   const snapshotNonce = useRef(0)
   /** チャットのタブへ渡す期間・vCenter。`nonce` が変わるたびにチャット側で差し替える。 */
   const [chatHandoff, setChatHandoff] = useState<ChatHandoffInput | null>(null)
-  const [chatHandoffNonce, setChatHandoffNonce] = useState(0)
+  const chatHandoffNonce = useRef(0)
   const [appErr, setAppErr] = useState<string | null>(null)
   const [showHelp, setShowHelp] = useState(false)
   /** 対象の詳細に入る直前の画面の URL（Issue #553 の計画書 2.3）。URL を直接開いたときは null（「戻る」は概要へ）。 */
@@ -271,14 +272,13 @@ export default function App() {
 
   const openChatWithRange = useCallback(
     (focus: ChatHandoff) => {
-      const nonce = chatHandoffNonce + 1
-      setChatHandoffNonce(nonce)
+      const nonce = ++chatHandoffNonce.current
       setChatHandoff({ focus, nonce })
       setMountedMainTabs((prev) => (prev.has('chat') ? prev : new Set(prev).add('chat')))
       setTab('chat')
       setShowHelp(false)
     },
-    [chatHandoffNonce, setTab],
+    [setTab],
   )
   /** チャットが引き継ぎを適用したら消す（チャットが作り直されても、古い引き継ぎを当て直さない）。 */
   const clearChatHandoff = useCallback(() => setChatHandoff(null), [])
@@ -611,17 +611,20 @@ export default function App() {
             </div>
           )}
 
-          {visibleMainTabs.map(
-            (t) =>
-              mountedMainTabs.has(t.id) &&
-              t.id !== 'settings' && (
-                <div key={t.id} hidden={tab !== t.id} aria-hidden={tab !== t.id} {...{ [MAIN_TAB_PANEL_ATTRIBUTE]: t.id }}>
-                  <PanelShell panelLabel={t.panelLabel}>
-                    {(onError) => t.render(onError, tab === t.id)}
-                  </PanelShell>
-                </div>
-              ),
-          )}
+          {/* 「この出来事を説明させる」（Issue #557）はチャットのタブと同じ条件で出す */}
+          <ExplainInChatContext.Provider value={canChat ? openChatWithRange : null}>
+            {visibleMainTabs.map(
+              (t) =>
+                mountedMainTabs.has(t.id) &&
+                t.id !== 'settings' && (
+                  <div key={t.id} hidden={tab !== t.id} aria-hidden={tab !== t.id} {...{ [MAIN_TAB_PANEL_ATTRIBUTE]: t.id }}>
+                    <PanelShell panelLabel={t.panelLabel}>
+                      {(onError) => t.render(onError, tab === t.id)}
+                    </PanelShell>
+                  </div>
+                ),
+            )}
+          </ExplainInChatContext.Provider>
         </main>
       </div>
     </AppProviders>

@@ -1339,6 +1339,7 @@ export function TimelinePanel({
           onFilterEntity={narrowToEntity}
           onSetAnchor={c.setAnchor}
           onOpenInMetrics={onOpenInMetrics}
+          showingSaved={c.savedView !== null}
         />
       )) : unavailableResult}
     </section>
