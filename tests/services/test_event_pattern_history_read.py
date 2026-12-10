@@ -76,7 +76,7 @@ async def test_entity_and_cluster_count_past_rows_but_not_the_current_one():
     results = await _current(vid, 390, 420)
     host = _by(results, "entity", "host-1")
     assert (host.status, host.count, host.last_first_utc, host.last_last_utc) == ("recorded", 2, _at(200), _at(202))
-    # 記録の始まりは、最初の回の時刻から窓（2 時間）を引いた時刻（保持期間の始まりより後）。
+    # 記録の始まりは、最初の回が読んだ窓（2 時間）の始まり（保持期間の始まりより後）。
     assert host.recorded_since == _at(30 - 120) and host.window_days == 90
     group = _by(results, "cluster", "domain-c1")
     assert (group.count, group.last_first_utc, group.last_last_utc) == (2, _at(200), _at(205))
@@ -126,7 +126,7 @@ async def test_not_recorded_is_not_first_time():
     assert (found.status, found.count) == ("not_recorded", None)
     [(_, found)] = await _current(vid, 290, 320)
     assert (found.status, found.count) == ("recorded", 0)
-    # 記録の始まり（最初の回の時刻 310 − 窓 120 分）より前に始まった検知。
+    # 記録の始まり（最初の回の窓の始まり 310 − 120 分）より前に始まった検知。
     await _flap(vid, "host-2", 100, 101, 102)
     await _record(vid, 320)
     [(_, found)] = await _current(vid, 90, 120)
@@ -255,7 +255,7 @@ async def test_rows_over_the_limit_move_the_recording_start(monkeypatch):
     assert result is not None and result.late_omitted
     async with session_scope() as session:
         cursor = await session.get(EventPatternRecordCursor, late)
-        assert cursor is not None and as_utc(cursor.recorded_since) == _at(400)
+        assert cursor is not None and as_utc(cursor.recorded_since) == _at(400 - 120)
 
 
 @pytest.mark.asyncio

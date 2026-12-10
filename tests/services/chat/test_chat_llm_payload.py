@@ -497,6 +497,20 @@ def test_chat_payload_anonymizes_attachment_filenames_with_their_contents(enable
     assert deanonymize_text(attachment, reverse_map).count(body) == 2
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_chat_preview_anonymizes_extra_entity_strings_only_when_enabled(enabled: bool) -> None:
+    """説明させる下書きの対象の名前（Issue #557）。無効の設定では、これまでどおり置き換えない。"""
+    content = "- 対象: vm-secret-01"
+    _, conversation, _ = build_chat_preview(
+        context=_minimal_ctx(),
+        messages=[ChatMessage(role="user", content=content)],
+        extra_entity_strings=["vm-secret-01"],
+        settings=Settings(llm_anonymization_enabled=enabled),
+    )
+    expected = "- 対象: __LM_ENTITY_001__" if enabled else content
+    assert conversation[0].content == expected
+
+
 def test_estimate_chat_input_tokens_counts_attachments_and_images() -> None:
     base = estimate_chat_input_tokens("block", [])
     with_text = estimate_chat_input_tokens("block", [], "添付本文", 0)

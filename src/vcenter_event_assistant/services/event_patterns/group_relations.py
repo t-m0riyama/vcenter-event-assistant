@@ -279,7 +279,8 @@ def device_datastores(group: DetectionGroup, relations: GroupRelations) -> Devic
 
     対応が 1 件も無ければ None。名前は 10 件まで（``total`` は切る前の数）。名前の小文字・名前・moid の順。
     名前は今のもの（インベントリ・対応の表の最新の名前）。メンバーのどれかの時点で対応のジョブが止まっていたら ``stale``。
-    画面に出すだけで、通知・調査資料の出力・LLM には渡さない（計画書 6 章の PR G の決定）。
+    画面に出し、通知・調査資料の出力・チャット・ダイジェストには渡さない（計画書 6 章の PR G の決定）。LLM には、
+    Issue #555 の生成でだけ名前を匿名化して渡す（2026-12-10 の利用者の決定）。
     """
     if group.scope.kind != "device":
         return None

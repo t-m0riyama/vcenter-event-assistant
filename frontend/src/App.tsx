@@ -4,6 +4,7 @@ import type { ChatHandoff, ChatHandoffInput } from './hooks/chatHandoff'
 import type { MetricsFocus } from './hooks/metricsReplay'
 import { useAppConfig } from './hooks/useAppConfig'
 import { useAttentionStatus } from './hooks/useAttentionStatus'
+import { useDocumentTitleCount, useNewAlertCount } from './hooks/useNewAlertCount'
 import { useAppTabHashSync } from './hooks/useAppTabHashSync'
 import { buildAppHash, parseAppHash, TAB_ROW_IDS } from './routing/appHashRouting'
 import { hashOfUrl, markExplicitNavigation } from './routing/quietHash'
@@ -129,7 +130,10 @@ export default function App() {
   const canManageDiagnostics = isAdmin && retention?.diagnostics_enabled === true
   // ユーザー管理と認証ディレクトリは admin のみ。認証が無効なサーバではログインがないので出さない
   const canManageUsers = isAdmin && me.auth_enabled
-  const attention = useAttentionStatus()
+  const attentionStatus = useAttentionStatus()
+  const attention = attentionStatus.attention
+  // 新しいアラートの件数（Issue #556）をページのタイトルに出す。概要か通知履歴のパネルが読み込みを終えたら消える
+  useDocumentTitleCount(useNewAlertCount(attentionStatus))
 
   // タブに出すアテンションドット。概要=直近24hの要注意イベント、通知履歴=firing 中のアラート
   const tabAttention: Partial<Record<MainTabId, boolean>> = {
