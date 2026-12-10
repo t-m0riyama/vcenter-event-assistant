@@ -426,7 +426,7 @@ uv run vcenter-event-assistant
 
 ### 6.2 インシデントの LLM の文と、プレビューの一時保存
 
-Issue #555 の PR C1 で、表 2 つ（移行 `a555c1b2c3d4`）と、期限切れの一時保存を消すジョブを足した。API・プレビュー・生成は後続の PR で足す。正本は [計画書](../plans/2026-12-08-llm-investigation-summary.md) の 4 章・5.1・5.1.1・5.4 である。
+Issue #555 の PR C1 で、表 2 つ（移行 `a555c1b2c3d4`）と、期限切れの一時保存を消すジョブを足した。PR C2 で、生成した文の一覧・1 件・削除の API と、保存の関数を足した。プレビューと生成は後続の PR（D1・D2）で足す。正本は [計画書](../plans/2026-12-08-llm-investigation-summary.md) の 4 章・5.1・5.1.1・5.2・5.4 である。
 
 - **`incident_llm_texts`（`IncidentLlmText`）:** 1 回の生成につき 1 行。`sqlite_autoincrement` で ID を使い回さない。索引は `(incident_id, generated_at)` と `(generated_at, id)`（チャットのタブの一覧のページ送り）。`incident_id` だけの索引は、前者が先頭の列で兼ねるので作らない。
 - **`incident_llm_previews`（`IncidentLlmPreview`）:** `(owner_key, incident_id)` の一意の制約 `uq_incident_llm_previews_owner_incident` で、利用者とインシデントの組ごとに 1 行。`owner_key` は `principal_owner_key` の値（`String(512)`）。索引は `incident_id` と `expires_at`。`input_summary` はプレビューで作った欄の区分ごとの件数で、生成のときに `incident_llm_texts` へそのまま写す。
@@ -436,7 +436,15 @@ Issue #555 の PR C1 で、表 2 つ（移行 `a555c1b2c3d4`）と、期限切�
 - **期限切れの削除:** `services/incident_llm_previews.py` に、期限 `PREVIEW_TTL`（15 分）、間隔 `PREVIEW_PURGE_INTERVAL_SECONDS`（60 秒）、`purge_expired_llm_previews(session, now=...)`（`expires_at <= now` を全利用者の分だけ消す。コミットは呼び出し元）と、`purge_expired_llm_previews_committed()`（専用の短いセッションで消してコミットする。SAVEPOINT は使わない）を置く。後者は、プレビューと生成の要求で、その要求のセッションが書き込みを始める前に呼ぶ（書き込みのセッションの中で呼ぶと、ファイルの SQLite では書き込みのロックを 30 秒待って失敗する）。失敗しても例外の型の名前だけを警告に残して 0 を返し、要求を落とさない。`CancelledError` はそのまま伝える。`now` は tz 付きの値だけを受け付ける（tz の無い値は `ValueError`）。
 - **消した行の名残:** 消すのは行で、原文は SQLite のファイルの空き領域と起動時の移行の前のバックアップに残りうる（PostgreSQL では VACUUM まで）。`secure_delete` は使わない（同じ原文はほかの表にもともと平文で入っていて、全表の削除を重くするため）。
 - **ジョブ:** `jobs/scheduler.py` の `purge_llm_previews` を、`purge_retention` とは別に 60 秒ごと・起動直後に登録する（`max_instances=1`、`coalesce`）。停止で取り消されると削除はロールバックされ、次の実行で消える。`SCHEDULER_ENABLED=false` ではジョブが動かないので、要求のたびの削除に頼る。
-- **テスト:** `tests/test_incident_llm_previews_purge.py`（期限の境界、0 件、多数、取り消し、制約、連鎖の削除）、`tests/test_scheduler_job_options.py`（登録と間隔）、`tests/test_db_session_migrations.py` の `test_incident_llm_tables_migration_round_trip`（移行の上げ下げ。形は `__table__` から作って比べる。PostgreSQL でも CI の auth-postgres で流れる）。
+- **API（PR C2）:** `api/routes/incident_llm_texts.py`。どれも `/api` の下。
+  - `GET /incidents/{id}/llm-texts`（viewer）: インシデントの文の要点を新しい順（`generated_at`、同じなら `id` の降順）に、保存の上限の 200 件まで返す（`{"items": [...]}`）。要点は `id`・`incident_id`・`kind`・`target_scope`・`period_from`・`period_to`・`generated_by`・`generated_at`。インシデントが無ければ 404。
+  - `GET /incidents/{id}/llm-texts/{text_id}`（viewer）: 1 件。要点に `body`・`evidence`・`provider`・`model`・`estimated_input_tokens`・`output_chars` を足して返す。ほかのインシデントの文の id、無い id、整数の範囲の外の id は 404。
+  - `DELETE /incidents/{id}/llm-texts/{text_id}`（admin）: 行ごと消して 204。インシデントの行をロックしてから消し、確定してから監査 `incident.llm_text.delete`（`username`・`user_id`・`ip`・`incident_id`・`text_id`・`kind`）を残す。本文・根拠・件名・生成した人の名前は記録しない。404 のときは記録しない。インシデントの `updated_at` と `revision` は変えない（生成と同じ）。
+  - `GET /incident-llm-texts?cursor=&limit=`（operator。チャットのタブ）: インシデントをまたいで要点を新しい順に返し、`incident_title` と `incident_status` を足す（`{"items": [...], "next_cursor": ...}`）。`limit` は 1〜100（既定 50）。カーソルは前のページの最後の行の `(generated_at, id)` を URL に使える base64 の JSON にしたもので、索引 `ix_incident_llm_texts_generated_at_id` で引く。読めないカーソル（壊れた base64・JSON、型の違い、真偽、int4 の外の id、読めない時刻、UTC に直すと範囲を外れる時刻、512 字を超える値）は 422。送っている間に足された行（より新しい時刻）は続きのページに出ず、消された行は飛ばす。
+  - `input_sha256` と `input_summary` は、どの応答にも出さない。
+- **保存（PR C2）:** `services/incident_llm_texts.py` の `save_llm_text(session, row)`。公開の POST は無く、生成の処理（PR D2）だけが呼ぶ。`lock_incident` でインシデントの行をロックしてから件数を数え、`MAX_LLM_TEXTS_PER_INCIDENT`（200）に達していれば `LlmTextLimitReached`（符号 `incident_llm_text_limit`）、インシデントが無ければ `IncidentNotFound` を送出する。最初の文が書き込みなので、並行の保存は PostgreSQL では行のロック、SQLite では書き込みのロックで直列になり、SAVEPOINT は使わない。生成の前のロックしない確かめには `count_llm_texts` を使う。
+- **カーソル:** `encode_cursor`・`decode_cursor`・`InvalidCursor` は `services/page_cursor.py` に移した（対象の状態の API のモジュールからも同じものを import する）。状態の表を読むモジュールを import しないためである。
+- **テスト:** `tests/test_incident_llm_previews_purge.py`（期限の境界、0 件、多数、取り消し、制約、連鎖の削除）、`tests/test_scheduler_job_options.py`（登録と間隔）、`tests/test_db_session_migrations.py` の `test_incident_llm_tables_migration_round_trip`（移行の上げ下げ。形は `__table__` から作って比べる。PostgreSQL でも CI の auth-postgres で流れる）。`tests/test_incident_llm_texts_api.py`（ロールごとの権限、一覧の並びとページ送り、壊れたカーソル、上限の境界と並行、削除と監査、連鎖の削除。並行の保存は SQLite と PostgreSQL）。`tests/test_storage_nfs_not_exported.py` で、通知・調査資料の出力・チャット・ダイジェストなどの守る側の入口から、この 2 つのモジュールに import で届かないことを固定する。
 
 ## 7. 関連ドキュメント
 

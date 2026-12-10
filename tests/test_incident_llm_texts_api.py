@@ -1,0 +1,472 @@
+"""LLM が生成した文の保存・一覧・1 件・削除と、チャットのタブ用のまたぐ一覧（Issue #555 の PR C2）。"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+from datetime import datetime, timedelta, timezone
+from uuid import UUID, uuid4
+
+import pytest
+from sqlalchemy import func, select
+
+from vcenter_event_assistant.api.schemas.incident_llm_texts import IncidentLlmKind, IncidentLlmTargetScope
+from vcenter_event_assistant.db import session as db
+from vcenter_event_assistant.db.models import (
+    INCIDENT_LLM_KINDS,
+    INCIDENT_LLM_TARGET_SCOPES,
+    Incident,
+    IncidentLlmText,
+)
+from vcenter_event_assistant.services import incident_llm_texts as texts_service
+from vcenter_event_assistant.services.incident_llm_texts import (
+    LLM_TEXT_LIMIT_ERROR_CODE,
+    MAX_LLM_TEXTS_PER_INCIDENT,
+    IncidentNotFound,
+    LlmTextLimitReached,
+    count_llm_texts,
+    save_llm_text,
+)
+from vcenter_event_assistant.services.page_cursor import encode_cursor
+
+pytestmark = pytest.mark.asyncio
+
+ACROSS = "/api/incident-llm-texts"
+CANARY_BODY = "CANARY-BODY-7f3a"
+CANARY_EVIDENCE = "CANARY-EVIDENCE-7f3a"
+CANARY_TITLE = "CANARY-TITLE-7f3a"
+SUMMARY_KEYS = {
+    "id", "incident_id", "kind", "target_scope", "period_from", "period_to", "generated_by", "generated_at",
+}
+DETAIL_KEYS = SUMMARY_KEYS | {"body", "evidence", "provider", "model", "estimated_input_tokens", "output_chars"}
+ACROSS_KEYS = SUMMARY_KEYS | {"incident_title", "incident_status"}
+
+
+def _now() -> datetime:
+    # 日付をまたいでも落ちないよう、今の時刻からの相対の値で作る。
+    return datetime.now(timezone.utc).replace(microsecond=0)
+
+
+async def _incident(*, title: str = CANARY_TITLE, status: str = "open") -> UUID:
+    now = _now()
+    incident_id = uuid4()
+    async with db.session_scope() as session:
+        session.add(Incident(
+            id=incident_id, title=title, status=status, summary="", created_by="t", updated_by="t",
+            resolved_at=now if status == "resolved" else None, created_at=now, updated_at=now,
+        ))
+    return incident_id
+
+
+def _text(incident_id: UUID, *, generated_at: datetime | None = None, kind: str = "investigation_summary") -> IncidentLlmText:
+    at = generated_at or _now()
+    return IncidentLlmText(
+        incident_id=incident_id, kind=kind, target_scope="all",
+        body={"period_summary": [{"text": CANARY_BODY, "refs": ["E1"]}]},
+        period_from=at - timedelta(hours=2), period_to=at - timedelta(hours=1),
+        evidence=[{"ref": {"kind": "incident_event", "id": 1}, "label": CANARY_EVIDENCE}],
+        provider="openai_compatible", model="m", input_sha256="f" * 64, input_summary={"I": 1},
+        estimated_input_tokens=10, output_chars=20, generated_by="担当（op）", generated_at=at,
+    )
+
+
+async def _add(*rows: IncidentLlmText) -> list[int]:
+    async with db.session_scope() as session:
+        session.add_all(rows)
+        await session.flush()
+        return [row.id for row in rows]
+
+
+async def _count_all() -> int:
+    async with db.session_scope() as session:
+        return int(await session.scalar(select(func.count()).select_from(IncidentLlmText)) or 0)
+
+
+def _path(incident_id: UUID, text_id: int | None = None) -> str:
+    base = f"/api/incidents/{incident_id}/llm-texts"
+    return base if text_id is None else f"{base}/{text_id}"
+
+
+# --- 型と表の一覧の一致 ---
+
+
+async def test_schema_literals_match_the_table_constraints():
+    from typing import get_args
+
+    assert get_args(IncidentLlmKind) == INCIDENT_LLM_KINDS
+    assert get_args(IncidentLlmTargetScope) == INCIDENT_LLM_TARGET_SCOPES
+
+
+# --- 権限（認証なし・viewer・operator・admin × 各経路） ---
+
+
+@pytest.mark.parametrize(
+    ("role", "expected"),
+    [
+        (None, {"list": 401, "one": 401, "across": 401, "delete": 401}),
+        ("viewer", {"list": 200, "one": 200, "across": 403, "delete": 403}),
+        ("operator", {"list": 200, "one": 200, "across": 200, "delete": 403}),
+        ("admin", {"list": 200, "one": 200, "across": 200, "delete": 204}),
+    ],
+)
+async def test_routes_by_role(open_client, role, expected):
+    incident_id = await _incident()
+    [text_id] = await _add(_text(incident_id))
+    async with open_client(role) as client:
+        got = {
+            "list": (await client.get(_path(incident_id))).status_code,
+            "one": (await client.get(_path(incident_id, text_id))).status_code,
+            "across": (await client.get(ACROSS)).status_code,
+            "delete": (await client.delete(_path(incident_id, text_id))).status_code,
+        }
+    assert got == expected
+    assert await _count_all() == (0 if role == "admin" else 1)
+
+
+# --- インシデントごとの一覧と 1 件 ---
+
+
+async def test_incident_list_is_newest_first_summary_only(client):
+    incident_id = await _incident()
+    other = await _incident()
+    at = _now()
+    older, same_a, same_b = await _add(
+        _text(incident_id, generated_at=at - timedelta(minutes=5)),
+        _text(incident_id, generated_at=at),
+        _text(incident_id, generated_at=at, kind="report_draft"),
+    )
+    await _add(_text(other, generated_at=at + timedelta(minutes=1)))
+
+    response = await client.get(_path(incident_id))
+    assert response.status_code == 200
+    items = response.json()["items"]
+    # 同じ時刻の行は id の大きい順。ほかのインシデントの行は入らない。
+    assert [item["id"] for item in items] == [same_b, same_a, older]
+    assert all(set(item) == SUMMARY_KEYS for item in items)
+    assert items[0]["kind"] == "report_draft"
+    assert items[0]["generated_by"] == "担当（op）"
+    assert items[0]["generated_at"] == at.isoformat().replace("+00:00", "Z")
+    assert CANARY_BODY not in response.text and CANARY_EVIDENCE not in response.text
+    assert "f" * 64 not in response.text
+
+
+async def test_incident_list_of_incident_without_texts_is_empty(client):
+    incident_id = await _incident()
+    assert (await client.get(_path(incident_id))).json() == {"items": []}
+
+
+@pytest.mark.parametrize("incident", ["missing", "not-a-uuid"])
+async def test_incident_list_of_missing_incident_is_404(client, incident):
+    target = str(uuid4()) if incident == "missing" else incident
+    response = await client.get(f"/api/incidents/{target}/llm-texts")
+    assert response.status_code == 404
+
+
+async def test_get_one_returns_body_and_evidence(viewer_client):
+    incident_id = await _incident()
+    [text_id] = await _add(_text(incident_id))
+    response = await viewer_client.get(_path(incident_id, text_id))
+    assert response.status_code == 200
+    item = response.json()
+    assert set(item) == DETAIL_KEYS
+    assert item["body"] == {"period_summary": [{"text": CANARY_BODY, "refs": ["E1"]}]}
+    assert item["evidence"] == [{"ref": {"kind": "incident_event", "id": 1}, "label": CANARY_EVIDENCE}]
+    assert item["incident_id"] == str(incident_id)
+    assert (item["provider"], item["model"], item["estimated_input_tokens"], item["output_chars"]) == (
+        "openai_compatible", "m", 10, 20,
+    )
+    assert "f" * 64 not in response.text
+
+
+async def test_get_one_rejects_other_incident_missing_and_out_of_range_ids(client):
+    incident_id = await _incident()
+    other = await _incident()
+    [text_id] = await _add(_text(other))
+    for path in (
+        _path(incident_id, text_id),  # 別のインシデントの文
+        _path(incident_id, text_id + 1000),
+        _path(incident_id, 2**31),
+        _path(incident_id, 2**63),
+        _path(uuid4(), text_id),
+        f"/api/incidents/not-a-uuid/llm-texts/{text_id}",
+    ):
+        response = await client.get(path)
+        assert response.status_code == 404, path
+        assert CANARY_BODY not in response.text
+
+
+# --- 削除と監査 ---
+
+
+async def test_delete_removes_row_and_audits_without_body(client, caplog):
+    incident_id = await _incident()
+    [text_id, kept_id] = await _add(_text(incident_id), _text(incident_id))
+    async with db.session_scope() as session:
+        before = await session.get(Incident, incident_id)
+        assert before is not None
+        revision, updated_at = before.revision, before.updated_at
+
+    with caplog.at_level(logging.INFO, logger="vcenter_event_assistant.audit"):
+        response = await client.delete(_path(incident_id, text_id))
+    assert response.status_code == 204
+    records = [r.getMessage() for r in caplog.records if r.name == "vcenter_event_assistant.audit"]
+    assert len(records) == 1
+    [message] = records
+    assert "event=incident.llm_text.delete" in message
+    assert f"incident_id={incident_id}" in message
+    assert f"text_id={text_id}" in message
+    assert "kind=investigation_summary" in message
+    assert "username=test-admin" in message
+    for secret in (CANARY_BODY, CANARY_EVIDENCE, CANARY_TITLE, "担当", "f" * 64):
+        assert secret not in message
+
+    assert [item["id"] for item in (await client.get(_path(incident_id))).json()["items"]] == [kept_id]
+    # 削除は生成と同じく、インシデントの updated_at と revision を変えない。
+    async with db.session_scope() as session:
+        after = await session.get(Incident, incident_id)
+        assert after is not None
+        assert (after.revision, after.updated_at) == (revision, updated_at)
+
+
+async def test_delete_of_missing_or_other_incident_text_is_404_without_audit(client, caplog):
+    incident_id = await _incident()
+    other = await _incident()
+    [text_id] = await _add(_text(other))
+    with caplog.at_level(logging.INFO, logger="vcenter_event_assistant.audit"):
+        for path in (
+            _path(incident_id, text_id),
+            _path(incident_id, text_id + 1000),
+            _path(incident_id, 2**63),
+            _path(uuid4(), text_id),
+        ):
+            assert (await client.delete(path)).status_code == 404, path
+    assert not [r for r in caplog.records if r.name == "vcenter_event_assistant.audit"]
+    assert await _count_all() == 1
+
+
+async def test_deleting_the_incident_deletes_its_texts(client):
+    incident_id = await _incident()
+    other = await _incident()
+    await _add(_text(incident_id), _text(incident_id), _text(other))
+    assert (await client.delete(f"/api/incidents/{incident_id}")).status_code == 204
+    assert await _count_all() == 1
+    assert (await client.get(_path(incident_id))).status_code == 404
+
+
+# --- チャットのタブ用のまたぐ一覧 ---
+
+
+async def test_across_list_pages_newest_first_with_incident_title_and_status(operator_client):
+    first = await _incident(title="件名 1", status="resolved")
+    second = await _incident(title="件名 2")
+    at = _now()
+    ids = await _add(
+        _text(first, generated_at=at - timedelta(minutes=3)),
+        _text(second, generated_at=at - timedelta(minutes=2)),
+        _text(first, generated_at=at - timedelta(minutes=2)),
+        _text(second, generated_at=at - timedelta(minutes=2)),
+        _text(first, generated_at=at),
+    )
+    expected = [ids[4], ids[3], ids[2], ids[1], ids[0]]
+
+    seen: list[int] = []
+    cursor = None
+    pages = 0
+    while True:
+        params: dict[str, str | int] = {"limit": 2}
+        if cursor is not None:
+            params["cursor"] = cursor
+        response = await operator_client.get(ACROSS, params=params)
+        assert response.status_code == 200
+        page = response.json()
+        assert set(page) == {"items", "next_cursor"}
+        assert all(set(item) == ACROSS_KEYS for item in page["items"])
+        assert CANARY_BODY not in response.text and CANARY_EVIDENCE not in response.text
+        seen += [item["id"] for item in page["items"]]
+        pages += 1
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+    assert seen == expected
+    assert pages == 3
+
+    head = (await operator_client.get(ACROSS)).json()["items"][0]
+    assert (head["incident_id"], head["incident_title"], head["incident_status"]) == (str(first), "件名 1", "resolved")
+
+
+async def test_across_list_cursor_survives_rows_added_and_removed_while_paging(operator_client):
+    incident_id = await _incident()
+    at = _now()
+    ids = await _add(*[_text(incident_id, generated_at=at - timedelta(minutes=i)) for i in range(5)])
+
+    first = (await operator_client.get(ACROSS, params={"limit": 2})).json()
+    assert [item["id"] for item in first["items"]] == ids[:2]
+    # 送っている間に、新しい行が足され、次のページの先頭の行が消える。
+    [added] = await _add(_text(incident_id, generated_at=at + timedelta(minutes=1)))
+    async with db.session_scope() as session:
+        await session.delete(await session.get(IncidentLlmText, ids[2]))
+
+    rest: list[int] = []
+    cursor = first["next_cursor"]
+    while cursor is not None:
+        page = (await operator_client.get(ACROSS, params={"limit": 2, "cursor": cursor})).json()
+        rest += [item["id"] for item in page["items"]]
+        cursor = page["next_cursor"]
+    # 足した行は先頭より新しいので、続きのページには出ない。消した行は飛ばし、重複も抜けも無い。
+    assert rest == ids[3:]
+    assert added not in rest
+
+
+async def test_across_list_with_no_rows(operator_client):
+    assert (await operator_client.get(ACROSS)).json() == {"items": [], "next_cursor": None}
+
+
+def _raw_cursor(value: object) -> str:
+    return base64.urlsafe_b64encode(json.dumps(value).encode()).decode()
+
+
+@pytest.mark.parametrize(
+    "cursor",
+    [
+        "%%%",
+        "bm90IGpzb24",  # base64 だが JSON でない
+        _raw_cursor({"at": "x"}),
+        _raw_cursor(["2026-01-01T00:00:00+00:00"]),
+        _raw_cursor([1, 2]),
+        _raw_cursor(["2026-01-01T00:00:00+00:00", True]),
+        _raw_cursor(["2026-01-01T00:00:00+00:00", 0]),
+        _raw_cursor(["2026-01-01T00:00:00+00:00", 2**31]),
+        _raw_cursor(["2026-01-01T00:00:00+00:00", "1"]),
+        _raw_cursor(["not a time", 1]),
+        _raw_cursor(["0001-01-01T00:00:00+01:00", 1]),  # UTC に直すと範囲を外れる
+        "A" * 600,
+    ],
+)
+async def test_across_list_rejects_broken_cursor_with_422(operator_client, cursor):
+    response = await operator_client.get(ACROSS, params={"cursor": cursor})
+    assert response.status_code == 422
+
+
+async def test_across_list_cursor_without_offset_is_read_as_utc(operator_client):
+    incident_id = await _incident()
+    at = _now()
+    newer, older = await _add(
+        _text(incident_id, generated_at=at), _text(incident_id, generated_at=at - timedelta(minutes=1)),
+    )
+    naive = encode_cursor([at.replace(tzinfo=None).isoformat(), newer])
+    tokyo = encode_cursor([at.astimezone(timezone(timedelta(hours=9))).isoformat(), newer])
+    for cursor in (naive, tokyo):
+        page = (await operator_client.get(ACROSS, params={"cursor": cursor})).json()
+        assert [item["id"] for item in page["items"]] == [older]
+
+
+@pytest.mark.parametrize("limit", [0, 101, -1])
+async def test_across_list_rejects_out_of_range_limit(operator_client, limit):
+    assert (await operator_client.get(ACROSS, params={"limit": limit})).status_code == 422
+
+
+# --- 保存の関数（生成の処理だけが呼ぶ。公開の POST は PR D2） ---
+
+
+async def _fill(incident_id: UUID, count: int) -> None:
+    at = _now()
+    await _add(*[_text(incident_id, generated_at=at - timedelta(seconds=i + 1)) for i in range(count)])
+
+
+@pytest.mark.parametrize(("existing", "saved"), [(0, True), (199, True), (200, False), (201, False)])
+async def test_save_respects_the_limit_per_incident(existing, saved):
+    assert MAX_LLM_TEXTS_PER_INCIDENT == 200
+    incident_id = await _incident()
+    other = await _incident()
+    await _fill(incident_id, existing)
+    await _fill(other, 200)  # ほかのインシデントの行は数えない
+
+    async with db.session_scope(isolate_memory=True) as session:
+        if saved:
+            row = await save_llm_text(session, _text(incident_id))
+            assert row.id is not None
+        else:
+            with pytest.raises(LlmTextLimitReached) as caught:
+                await save_llm_text(session, _text(incident_id))
+            assert caught.value.code == LLM_TEXT_LIMIT_ERROR_CODE == "incident_llm_text_limit"
+    async with db.session_scope() as session:
+        assert await count_llm_texts(session, incident_id) == existing + (1 if saved else 0)
+
+
+async def test_save_to_missing_incident_raises_and_saves_nothing():
+    async with db.session_scope(isolate_memory=True) as session:
+        with pytest.raises(IncidentNotFound):
+            await save_llm_text(session, _text(uuid4()))
+    assert await _count_all() == 0
+
+
+async def test_save_does_not_change_incident_revision_or_updated_at():
+    incident_id = await _incident()
+    async with db.session_scope() as session:
+        before = await session.get(Incident, incident_id)
+        assert before is not None
+        revision, updated_at = before.revision, before.updated_at
+    async with db.session_scope(isolate_memory=True) as session:
+        await save_llm_text(session, _text(incident_id))
+    async with db.session_scope() as session:
+        after = await session.get(Incident, incident_id)
+        assert after is not None
+        assert (after.revision, after.updated_at) == (revision, updated_at)
+
+
+async def test_save_locks_the_incident_before_counting(monkeypatch):
+    """数える前にインシデントの行をロックする（並行の保存を直列にするため）。"""
+    calls: list[str] = []
+    real_lock, real_count = texts_service.lock_incident, texts_service.count_llm_texts
+
+    async def lock(session, incident_id, **kwargs):
+        calls.append("lock")
+        return await real_lock(session, incident_id, **kwargs)
+
+    async def count(session, incident_id):
+        calls.append("count")
+        return await real_count(session, incident_id)
+
+    monkeypatch.setattr(texts_service, "lock_incident", lock)
+    monkeypatch.setattr(texts_service, "count_llm_texts", count)
+    incident_id = await _incident()
+    async with db.session_scope(isolate_memory=True) as session:
+        await save_llm_text(session, _text(incident_id))
+    assert calls == ["lock", "count"]
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_concurrent_saves_do_not_exceed_the_limit(incident_db, monkeypatch):
+    incident_id = await _incident()
+    await _fill(incident_id, MAX_LLM_TEXTS_PER_INCIDENT - 1)
+    real_count = texts_service.count_llm_texts
+    counted = 0
+
+    async def count_then_wait_for_the_other(session, target):
+        # 数え終えたら、もう片方が数え終えるまで（ロックで待たされていれば時間切れまで）書くのを待つ。
+        # ロックが無いと、2 つとも 199 件と数えてから書き、上限を超える（か SQLite では書き込みがぶつかる）。
+        nonlocal counted
+        result = await real_count(session, target)
+        counted += 1
+        for _ in range(30):
+            if counted >= 2:
+                break
+            await asyncio.sleep(0.01)
+        return result
+
+    monkeypatch.setattr(texts_service, "count_llm_texts", count_then_wait_for_the_other)
+
+    async def save() -> str:
+        try:
+            async with db.session_scope(isolate_memory=True) as session:
+                await save_llm_text(session, _text(incident_id))
+        except LlmTextLimitReached:
+            return "limit"
+        return "saved"
+
+    results = await asyncio.gather(save(), save())
+    assert sorted(results) == ["limit", "saved"]
+    async with db.session_scope() as session:
+        assert await count_llm_texts(session, incident_id) == MAX_LLM_TEXTS_PER_INCIDENT

@@ -1,0 +1,87 @@
+"""LLM が生成した文の一覧・1 件・削除と、チャットのタブ用のまたぐ一覧（Issue #555 の PR C2）。
+
+見られるのは、インシデントを見られる viewer 以上（計画書 13.2）。またぐ一覧はチャットのタブの権限と同じ operator
+以上、削除は admin だけ（13.13）。保存の API（生成）は PR D2 で足す。
+"""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import APIRouter, HTTPException, Query, Request
+
+from vcenter_event_assistant.api.auth_deps import RequireAdmin, RequireOperator, RequireViewer
+from vcenter_event_assistant.api.routes.incidents import CurrentPrincipal, IncidentId, LockedIncident, ReadSession
+from vcenter_event_assistant.api.schemas.incident_llm_texts import (
+    IncidentLlmTextAcrossItem,
+    IncidentLlmTextAcrossPage,
+    IncidentLlmTextListResponse,
+    IncidentLlmTextRead,
+    IncidentLlmTextSummary,
+)
+from vcenter_event_assistant.auth.audit import audit
+from vcenter_event_assistant.services.incident_llm_texts import (
+    delete_incident_llm_text,
+    get_incident_llm_text,
+    incident_exists,
+    list_incident_llm_texts,
+    list_llm_texts_across,
+)
+from vcenter_event_assistant.services.page_cursor import InvalidCursor
+
+router = APIRouter(tags=["incident-llm-texts"])
+
+_TEXT_NOT_FOUND = "生成した文が見つかりません"
+
+
+@router.get("/incidents/{id}/llm-texts", dependencies=[RequireViewer])
+async def get_llm_texts(incident_id: IncidentId, session: ReadSession) -> IncidentLlmTextListResponse:
+    if not await incident_exists(session, incident_id):
+        raise HTTPException(status_code=404, detail="Incident not found")
+    rows = await list_incident_llm_texts(session, incident_id)
+    return IncidentLlmTextListResponse(items=[IncidentLlmTextSummary.model_validate(row) for row in rows])
+
+
+@router.get("/incidents/{id}/llm-texts/{text_id}", dependencies=[RequireViewer])
+async def get_llm_text(incident_id: IncidentId, text_id: int, session: ReadSession) -> IncidentLlmTextRead:
+    row = await get_incident_llm_text(session, incident_id, text_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=_TEXT_NOT_FOUND)
+    return IncidentLlmTextRead.model_validate(row)
+
+
+@router.delete("/incidents/{id}/llm-texts/{text_id}", dependencies=[RequireAdmin], status_code=204)
+async def delete_llm_text(
+    text_id: int, write: LockedIncident, principal: CurrentPrincipal, request: Request,
+) -> None:
+    """行ごと消す（計画書 13.13）。インシデントの ``updated_at`` と ``revision`` は、生成と同じく変えない。"""
+    kind = await delete_incident_llm_text(write.session, write.id, text_id)
+    if kind is None:
+        raise HTTPException(status_code=404, detail=_TEXT_NOT_FOUND)
+    # 確定してから記録する（``commit_audit`` と同じ順）。本文・根拠・件名・生成した人の名前は記録しない。
+    await write.session.commit()
+    audit(
+        "incident.llm_text.delete",
+        username=principal.username,
+        user_id=principal.user_id,
+        ip=request.client.host if request.client else None,
+        incident_id=write.id,
+        text_id=text_id,
+        kind=kind,
+    )
+
+
+@router.get("/incident-llm-texts", dependencies=[RequireOperator])
+async def get_llm_texts_across(
+    session: ReadSession,
+    cursor: Annotated[str | None, Query(max_length=512)] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> IncidentLlmTextAcrossPage:
+    try:
+        page = await list_llm_texts_across(session, cursor=cursor, limit=limit)
+    except InvalidCursor as exc:
+        raise HTTPException(status_code=422, detail="Invalid cursor") from exc
+    return IncidentLlmTextAcrossPage(
+        items=[IncidentLlmTextAcrossItem.model_validate(row) for row in page.rows],
+        next_cursor=page.next_cursor,
+    )
