@@ -45,6 +45,7 @@ from vcenter_event_assistant.services.investigation_export_format import (
     zip_bytes,
 )
 from vcenter_event_assistant.services.log_export import neutralize_csv_formula
+from vcenter_event_assistant.services.timeline_context import fit_timeline_context
 from vcenter_event_assistant.services.log_patterns.severity import severity_name
 
 ViewRequest = IncidentTimelineViewRequest | IncidentTimelineSavedViewRequest
@@ -640,10 +641,133 @@ def _report(
         lines.extend(("", "## メモ", "", _note(snapshot.operator_note)))
     lines.extend(("", "## 概要", "", *_overview(result)))
     lines.extend(("", "## ハイライト", "", *_highlights(result, zone)))
+    lines.extend(_context_sections(result, request, zone, export_format))
     lines.extend(
         ("", "## 注目すべき出来事", "", *_notable_table(result, zone, export_format))
     )
     return "\n".join(lines) + "\n"
+
+
+# 足した 3 つの節（Issue #578）。表は 20 行まで（インシデントの出力の TABLE_LIMIT と同じ書き方）。
+_CONTEXT_ROWS = 20
+_RELATIONS = {"cluster": "クラスタ", "hosts": "ホスト", "vms": "VM", "datastores": "データストア", "networks": "ネットワーク"}
+_IMPACT_STATUS = {
+    "ok": "記録あり",
+    "stale": "前後の観測の間（その間の変化は反映していない）",
+    "absent_at_time": "この時点の観測では対象が見えていない",
+    "not_recorded": "この時点の関係は記録されていない",
+    "unknown_target": "この対象の関係の記録が無い",
+    "unsupported_type": "この種類の対象の影響範囲は出せない",
+}
+_ALARM_STATES = {"open": "発生中", "open_unknown": "発生中（観測が最新でない）", "cleared": "解消", "unknown": "不明"}
+
+
+def _rows_note(total: int, saved: int, shown: int, export_format: ExportFormat) -> list[str]:
+    if total <= shown:
+        return []
+    where = "result.json" if export_format == "zip" else "ZIP の result.json"
+    note = f"全 {total} 件のうち {shown} 件。" + (f"全件は {where}" if saved >= total else f"保存した {saved} 件は {where}")
+    return ["", note]
+
+
+def _missing_section(
+    result: IncidentTimelineViewResponse, name: str, request: ViewRequest | None, not_applicable: str
+) -> list[str] | None:
+    """節が無い理由。入っていれば None。"""
+    if getattr(result, name) is not None:
+        return None
+    if result.omitted_sections is None:
+        return ["入れていません（この機能の前に保存した結果）"]
+    if name in result.omitted_sections:
+        return ["大きさの上限のため入れていません"]
+    if request is not None and request.entity_moid is None:
+        return ["対象を moid で絞っていないため入れていません"]
+    return [not_applicable]
+
+
+def _impact_section(
+    result: IncidentTimelineViewResponse, request: ViewRequest | None, zone: ZoneInfo, export_format: ExportFormat
+) -> list[str]:
+    missing = _missing_section(result, "impact", request, "入れていません（登録されていない vCenter）")
+    impact = result.impact
+    if missing is not None or impact is None:
+        return missing or []
+    target = impact.target
+    lines = [
+        f"- 対象: {_code(target.name)} / {_code(target.entity_type)} / {_code(target.moid)}",
+        f"- 時点: {_time(impact.at, zone)} / 記録の状態: {_IMPACT_STATUS[impact.status]}",
+    ]
+    if impact.changes is not None:
+        lines.append(f"- 期間中の関係の変化: {impact.changes.total} 件")
+    for group in impact.groups:
+        shown = group.items[:_CONTEXT_ROWS]
+        lines.extend(("", f"### {_RELATIONS[group.relation]}（{group.total} 件）", ""))
+        lines.extend(
+            f"- {_code(item.name)} / {_code(item.moid)}" + ("（この時点では外れている）" if item.removed else "")
+            for item in shown
+        )
+        if not shown:
+            lines.append("なし")
+        lines.extend(_rows_note(group.total, len(group.items), len(shown), export_format))
+    return lines
+
+
+def _top_vms_section(
+    result: IncidentTimelineViewResponse, request: ViewRequest | None, zone: ZoneInfo
+) -> list[str]:
+    missing = _missing_section(result, "top_vms", request, "対象がホストではないため入れていません")
+    top_vms = result.top_vms
+    if missing is not None or top_vms is None:
+        return missing or []
+    lines = [
+        f"- ホストの最大値: {_code(peak.metric_key)} {_compact(peak.peak_value)}（{_time(peak.peak_at_utc, zone)}）"
+        for peak in top_vms.host_peaks
+    ] or ["- ホストの最大値: なし"]
+    for metric in top_vms.metrics:
+        lines.extend(("", f"### {_code(metric.metric_key)}", ""))
+        lines.extend(
+            f"- {_code(vm.name or vm.vm_moid)} / 最大 {_compact(vm.peak_value)}（{_time(vm.peak_at_utc, zone)}）"
+            for vm in metric.vms
+        )
+        if not metric.vms:
+            lines.append("なし")
+    return lines
+
+
+def _alarm_section(
+    result: IncidentTimelineViewResponse, request: ViewRequest | None, zone: ZoneInfo, export_format: ExportFormat
+) -> list[str]:
+    missing = _missing_section(result, "alarm_intervals", request, "入れていません")
+    alarms = result.alarm_intervals
+    if missing is not None or alarms is None:
+        return missing or []
+    if not alarms.items:
+        return ["なし"]
+    shown = alarms.items[:_CONTEXT_ROWS]
+    lines = [
+        "| 重大度 | アラーム | 対象 | vCenter | 発生 | 最後に確認 | 解消 | 状態 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for item in shown:
+        name, entity, vcenter = (
+            _code(value, limit=_CELL_LIMIT, cell=True) for value in (item.alarm_name, item.entity_name, item.vcenter_name)
+        )
+        ended = _time(item.ended_at, zone) if item.ended_at is not None else "-"
+        lines.append(
+            f"| {'重大' if item.max_severity == 'red' else '警告'} | {name} | {entity} | {vcenter} | "
+            f"{_time(item.triggered_at, zone)} | {_time(item.last_seen_at, zone)} | {ended} | {_ALARM_STATES[item.state]} |"
+        )
+    return lines + _rows_note(alarms.total, len(alarms.items), len(shown), export_format)
+
+
+def _context_sections(
+    result: IncidentTimelineViewResponse, request: ViewRequest | None, zone: ZoneInfo, export_format: ExportFormat
+) -> list[str]:
+    return [
+        "", "## 影響範囲", "", *_impact_section(result, request, zone, export_format),
+        "", "## 原因の候補の VM", "", *_top_vms_section(result, request, zone),
+        "", "## 期間のアラーム", "", *_alarm_section(result, request, zone, export_format),
+    ]
 
 
 def _items_csv(result: IncidentTimelineViewResponse, zone: ZoneInfo) -> bytes:
@@ -779,9 +903,13 @@ def generate_investigation_export(
     result = _without_device_datastores(result)
 
     if export_format == "zip":
+        if snapshot is None:
+            # 足す前の結果で超えるなら今と同じく 413。収まるなら、上限に収まる節だけを足す（Issue #578、計画書 5.3）。
+            fitted = fit_timeline_context(result, lambda r: len(_json(r.model_dump(mode="json"))) <= RESULT_MAX_BYTES)
+            if fitted is None:
+                raise ExportResultTooLarge
+            result = fitted
         result_json = _json(result.model_dump(mode="json"))
-        if snapshot is None and len(result_json) > RESULT_MAX_BYTES:
-            raise ExportResultTooLarge
 
     report = _report(
         result,

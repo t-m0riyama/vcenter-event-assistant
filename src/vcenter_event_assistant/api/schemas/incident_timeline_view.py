@@ -13,7 +13,12 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from vcenter_event_assistant.api.schemas.base import UtcDateTime, to_utc_or_value_error
-from vcenter_event_assistant.api.schemas.inventory import IncidentTimelineConfigDiff
+from vcenter_event_assistant.api.schemas.alarms import AlarmIntervalItem
+from vcenter_event_assistant.api.schemas.inventory import (
+    IncidentTimelineConfigDiff,
+    InventoryImpactResponse,
+    InventoryTopVmsResponse,
+)
 from vcenter_event_assistant.services.event_patterns.definitions import PatternLevel, PatternSubject
 
 TimelineSource = Literal["event", "alert", "metric", "log"]
@@ -497,6 +502,17 @@ class IncidentTimelineOmittedSource(BaseModel):
     )
 
 
+TimelineContextSection = Literal["impact", "top_vms", "alarm_intervals"]
+
+
+class IncidentTimelineAlarmIntervals(BaseModel):
+    """期間に重なるアラームの区間（重大を先、発生の新しい順）。上限で切ったら ``truncated``。"""
+
+    items: list[AlarmIntervalItem]
+    total: int
+    truncated: bool
+
+
 class IncidentTimelineViewResponse(BaseModel):
     from_utc: datetime
     to_utc: datetime
@@ -517,6 +533,21 @@ class IncidentTimelineViewResponse(BaseModel):
             "log の俯瞰の件数（log_error）は返す。metric の俯瞰（metric_breach）は区間を作れないので 0 になり、"
             "実際の件数は分からない。省いていなければ空の配列。"
         ),
+    )
+    # 以下の 4 つは、サーバーが保存と出力をするときだけ入れる（Issue #578。/view では None）。
+    impact: InventoryImpactResponse | None = Field(
+        default=None,
+        description="moid で絞ったときの対象の影響範囲（LUN のグループは入れない）。時点は起点、最初の兆候、期間の始まりの順",
+    )
+    top_vms: InventoryTopVmsResponse | None = Field(
+        default=None, description="moid で絞った対象がホストのときの、原因の候補の VM（指標ごとに上位 5 台）"
+    )
+    alarm_intervals: IncidentTimelineAlarmIntervals | None = Field(
+        default=None, description="期間に重なるアラームの区間（moid で絞ったときはその対象だけ）"
+    )
+    omitted_sections: list[TimelineContextSection] | None = Field(
+        default=None,
+        description="大きさの上限（8 MiB）のため入れなかった節。None は 3 つを集めていない結果（/view と、この機能の前の保存）",
     )
 
 

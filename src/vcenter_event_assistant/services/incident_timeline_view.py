@@ -143,6 +143,7 @@ from vcenter_event_assistant.services.sql_time import (
     epoch_seconds_expr,
     truncate_to_second,
 )
+from vcenter_event_assistant.services.timeline_context import collect_timeline_context, with_timeline_context
 from vcenter_event_assistant.settings_binding import require_settings
 
 # 同時実行数の上限に達したときに、再試行までの目安として返す秒数（chat_context_payloads と同じ値）。
@@ -885,10 +886,13 @@ async def build_incident_timeline_view(
     body: IncidentTimelineViewRequest,
     *,
     owner_key: str,
+    collect_context: bool = False,
 ) -> IncidentTimelineViewResponse:
     """期間内のイベント・アラート・メトリクスの超過区間・エラーログを、個々の出来事として時刻順に返す。
 
     ``owner_key`` は同時実行数の上限（``aggregation_slot``）を利用者ごとに数えるための識別子。
+    ``collect_context`` は内部の引数で、真なら影響範囲・原因 VM・アラームの区間（Issue #578）も同じ枠の中で集める。
+    サーバーが保存と出力をするときだけ使い、画面の要求には項目を足さない（計画書 5.1）。
     """
     # DB 側の時間バケットは秒単位なので、期間は入口で 1 回だけ秒に揃え、以降すべてで同じ値を使う。
     ft = truncate_to_second(to_utc(body.from_time))
@@ -903,7 +907,7 @@ async def build_incident_timeline_view(
     settings = require_settings()
     try:
         with timeline_aggregation_slot(owner_key):
-            return await _build_in_slot(
+            result = await _build_in_slot(
                 session,
                 body,
                 ft,
@@ -914,6 +918,16 @@ async def build_incident_timeline_view(
                 metric_breach_sample_limit=settings.timeline_metric_breach_sample_limit,
                 config_retention_days=settings.inventory_config_retention_days,
             )
+            if not collect_context:
+                return result
+            # 影響範囲の時点は、画面の既定（起点、最初の兆候、期間の始まりの順。defaultImpactTime）にそろえる。
+            signal = result.highlights.first_signal
+            at = result.anchor_utc or (signal.timestamp_utc if signal is not None else None) or ft
+            context = await collect_timeline_context(
+                session, settings, vcenter_id=body.vcenter_id, entity_moid=body.entity_moid,
+                at=to_utc(at), from_time=ft, to_time=tt,
+            )
+            return with_timeline_context(result, context)
     except AggregationLimitExceeded as exc:
         raise HTTPException(
             status_code=422, detail=_limit_message(exc, entity_moid=body.entity_moid)
