@@ -335,7 +335,8 @@ I の区分（`token_for` に渡す名前）は、既存の `entity`、`moid`、
 | `StorageMountItem.datastore_name` | I（datastore） | storage-paths の計画書の「マウントの状態・変化は LLM に渡さない」（455 行目）は、Issue #555 の生成に限って変わる |
 | `StorageMountItem.datastore_type`、`inaccessible_reason` | 一覧の規則（vSphere の列挙） | 外の値は N |
 | `StorageMountItem.mounted`、`accessible`、`verified_at`、`carried_over` | P | 真偽と時刻 |
-| `StorageMountChangeItem` | 名前と moid は上と同じ。`kind`、`truncated`、`changed_after`、`observed_at` は P。`old_value`、`new_value` はマウントの値の許可リスト（`mounted`、`accessible`、`inaccessible_reason`）。`id` は N | 期間の中の変化 |
+| `StorageMountChangeItem` | 名前と moid は上と同じ。`kind`、`truncated`、`changed_after`、`observed_at` は P。`id` は N | 期間の中の変化 |
+| `StorageMountChangeItem.old_value`、`new_value` | `storage.mount` の値の許可リスト: `mounted`、`accessible`、`vmknic_active` は P（真偽か None）。`datastore_type`、`inaccessible_reason`、`access_mode`、`mount_failed_reason` は一覧の規則（今の値の `StorageMountItem` と同じ一覧）。`kind` が `summary` の値 `{removed}` は P。`truncated` が真の行の値は N | 変化の値は、今の値と違い、保存した値の全体を JSON のまま返す（`services/entity_state_views.py:873-874`、`_change_value`）。値の形は `mount_value`（`collectors/storage_paths.py:266-276`）で、今の値の 4 つの欄に加えて `access_mode`、`mount_failed_reason`、`vmknic_active` を持つ |
 | `StoragePathLun.device_id` | I（device） | 値の全体 |
 | `StoragePathLun.host_scoped`、`operational`、`path_count`、`path_states`、`verified_at` | P（`operational` の要素と `path_states` のキーは vSphere の列挙。一覧の規則） | 状態と数 |
 | `StoragePathLun.policy` | 一覧の規則（組み込みのマルチパスの方式） | 他社の方式は名前が任意 |
@@ -343,30 +344,35 @@ I の区分（`token_for` に渡す名前）は、既存の `entity`、`moid`、
 | `StoragePathChangeItem.adapter` | P | `vmhbaN` の形。診断の `vmnic`・`vmk` と同じ扱い |
 | `StoragePathChangeItem.device_id` | I（device） | 値の全体 |
 | `StoragePathChangeItem.key`、`kind`、`host_scoped`、`truncated`、`changed_after`、`observed_at` | P | 列挙と時刻 |
-| `StoragePathChangeItem.old_value`、`new_value` | 状態の欄だけ P（API が状態の項目だけを返す。`entity_state_views.py:970-974`） | 状態 |
+| `StoragePathChangeItem.old_value`、`new_value` | API は状態の項目だけに絞って返す（`_states`、`services/entity_state_views.py:931-940`）。絞った後の欄も、今の値と同じ検査を当てる。`key` が `path` の値 `{state}` は一覧の規則（パスの状態の列挙。`path_states` のキーと同じ一覧）。`key` が `lun` の値 `{operational, policy, path_count}` は、`operational` の要素と `policy` を一覧の規則（`StoragePathLun` と同じ一覧。`policy` は組み込みのマルチパスの方式だけ）、`path_count` は整数なら P。`kind` が `summary` の値 `{removed}` は P | 他社のマルチパスの方式の名前は任意なので、履歴の値でも素通しにしない |
 | `StoragePathChangeItem.id` | N | 内部の ID |
-| `StoragePathsResponse` の件数と状態（`luns_total`、`paths_total`、`hidden_path_names`、`hidden_change_names`、`hidden_luns`、`hidden_change_devices`、`summary_over`、`full_status`、時刻） | P | 数と状態 |
-| `storage.nfs` の値（`collectors/storage_mapping.py:116-129`） | `remote_host` と `remote_host_names` の要素は I（nfs_server）。`remote_path` は I（nfs_path）。`type`、`security_type`、`protocol_endpoint`、`remote_host_names_count` は P。`server_key` は N | storage-paths の計画書の N3（LLM には渡さない）は、Issue #555 の生成に限って変わる。`server_key` は `remote_host` から作る重複の値 |
-| `DeviceLookupResponse`（デバイスの照会） | `device_id` は I（device）、`host_moid` は I（moid）。`datastores[]` の `moid` は I（moid）、`name` は I（datastore）、`scope`、`valid_from`、`valid_to` は P。`vms.items[]` の `moid` は I（moid）、`name` は I（entity）。状態、件数、時刻は P。`vcenter_id` は N | storage-paths の計画書の「照会の結果は LLM に渡さない」（465 行目）は、Issue #555 の生成に限って変わる |
+| `StoragePathsResponse` の件数と状態（`luns_total`、`paths_total`、`hidden_path_names`、`hidden_change_names`、`hidden_luns`、`hidden_change_devices`、`summary_over`、`full_status`、`full_interval_seconds`、`recorded_since`、`full_read_at`、`paths_verified_at`） | P | 数と状態と時刻 |
+| `StorageMountsResponse`、`StoragePathsResponse` の `target`（`InventoryTarget`） | 2.4.3 の `InventoryTarget` と同じ | 対象 |
+| `StorageMountsResponse` の `mounts_total`、`changes_total`、`recorded_since` | P | 数と時刻 |
+| `StorageMountsResponse`、`StoragePathsResponse` の記録の欄（`status`、時刻、`last_error`、`last_warning`） | 2.4.1 の `EntityStateRecording` と同じ（エラーと警告の文は N） | 同じ記録の型 |
+| `storage.nfs` の値（`nfs_value`、`collectors/storage_mapping.py:116-129`） | `remote_host` と `remote_host_names` の要素は I（nfs_server）。`remote_path` は I（nfs_path）。`type`、`security_type` は一覧の規則（NFS の版と認証の方式の列挙。保存は文字列を切っただけ）。`protocol_endpoint`（真偽か None）、`remote_host_names_count` は P。要約した値（`_summarize_nfs`、`services/storage_mapping.py:86-97`）の `remote_path_omitted` は P。`server_key` は N | storage-paths の計画書の N3（LLM には渡さない）は、Issue #555 の生成に限って変わる。`server_key` は `remote_host` から作る重複の値 |
+| `DeviceLookupResponse`（デバイスの照会） | `device_id` は I（device）、`host_moid` は I（moid）。`datastores[]` の `moid` は I（moid）、`name` は I（datastore）、`scope`、`valid_from`、`valid_to` は P。`vms.items[]` の `moid` は I（moid）、`name` は I（entity）。`datastore_status`、`vm_status`、`at`、`datastores_recorded_since`、`datastores_last_success_at`、`vms_recorded_since`、`vms.total` は P。`vcenter_id` は N | storage-paths の計画書の「照会の結果は LLM に渡さない」（465 行目）は、Issue #555 の生成に限って変わる |
+| `ExpirationsResponse` の全体の欄（2.4.1 の期限を読む応答） | `warn_days`、`expiry_enabled`、`evaluated_at`、`counts`、`state_counts`、`total` は P。`next_cursor` は N（最初のページだけ読む）。`vcenters[]`（`ExpirationRecording`）は、`vcenter_name` が I（vcenter）、`vcenter_id` が N、ほかは 2.4.1 の `EntityStateRecording` と同じ | 2.4.1 の表は `ExpirationItem` だけだったので足した |
 
 #### 2.4.3 影響範囲と原因 VM（PR B4。`InventoryImpactResponse`、`InventoryTopVmsResponse`）
 
 | 型と欄 | 区分 | 理由 |
 |---|---|---|
-| `InventoryTarget`（`target`、`groups[].items[]`、`changes.items[].other`）の `moid` | I（moid） | 値の全体 |
+| `InventoryTarget`（`target`、`groups[].items[]`、`changes.items[].other`。`other` は下の `datastore_lun` の行を除く）の `moid` | I（moid） | 値の全体 |
 | 同上の `name` | I（host か entity） | 同上 |
 | 同上の `entity_type` | 一覧の規則 | 1.9 |
 | `InventoryImpactItem.removed`、`InventoryImpactGroup.relation`、`total` | P | 列挙と数 |
-| `InventoryChange.kind`、`at`、`action`、`InventoryChanges.total` | P | 関係の種類の列挙と時刻 |
+| `InventoryChange.kind`、`at`、`action`、`InventoryChanges.total` | `kind` は一覧の規則（関係の種類の定数と `datastore_lun`）。`at`、`action`、`total` は P | 関係の種類（`services/inventory_impact.py:270-324`）と時刻 |
+| `InventoryChange` のうち `kind` が `datastore_lun` の行の `other` | `other.moid` は LUN の要素（`{ホストの moid}/{デバイス ID}` か `{デバイス ID}`）、`other.name` は「デバイス ID（ホスト名）」の組み合わせの文で、どちらも 1 つの名前ではない。`other.moid` を `_split_element`（`services/storage_mapping.py:716-719`）と同じ規則で分け、デバイス ID は I（device）、ホストの moid は I（moid）で送る。`other.name` は N。`other.entity_type` は P（定数 `StorageDevice`） | `add_impact_luns` がデータストアの起点のときに足す変化（`services/storage_mapping.py:893-905`） |
 | `InventoryImpactResponse.at`、`status`、`recorded_since`、`last_success_at`、`observed_before`、`observed_after` | P | 状態と時刻 |
 | `InventoryImpactLun.device_id` | I（device） | 値の全体 |
 | `InventoryImpactLun.host_moid` | I（moid） | 同上 |
 | `InventoryImpactLun.host_name` | I（host） | 同上 |
 | `InventoryImpactLun.element` | N | デバイス ID とホストを組み合わせた要素。値は `device_id` と `host_*` から送る |
-| `InventoryImpactLuns.status`、`recorded_since`、`last_success_at`、`total` | P | 状態と数。storage-paths の計画書の「LUN のグループは LLM に渡さない」（517 行目）は、Issue #555 の生成に限って変わる |
+| `InventoryImpactLuns.status`、`recorded_since`、`last_success_at`、`total` | P | 状態と数。`luns` は `get_inventory_impact` だけでは入らず、`add_impact_luns` を呼んだときだけ入る（3.4）。storage-paths の計画書の「LUN のグループは LLM に渡さない」（517 行目）は、Issue #555 の生成に限って変わる |
 | `InventoryTopVmsResponse.host_moid` | I（moid） | 値の全体 |
 | `InventoryTopVmsResponse.is_host` | P | 真偽 |
-| `host_peaks[]`、`metrics[]` の `metric_key` | 一覧の規則 | 2.1.1 |
+| `host_peaks[]`（`HostMetricPeak`）、`metrics[]`（`TopVmMetric`）の `metric_key` | 一覧の規則 | 2.1.1 |
 | `host_peaks[]`、`metrics[]` の `peak_value`、`peak_at_utc` | P | 数値と時刻 |
 | `TopVm.vm_moid` | I（moid） | 値の全体 |
 | `TopVm.name` | I（entity） | 同上 |
@@ -475,7 +481,7 @@ Issue #579 は、機能追加で増える情報を、Issue #555 と Issue #557 �
 | LUN とパス（B3） | `get_storage_paths(vcenter_id, host_moid, from_time, to_time)` | 種類がホストの対象の組ごと、期間 | 対象ごとに、LUN 30 件と変化 30 件 |
 | NFS の接続先（B3） | `get_entity_states(vcenter_id, moid, key="storage.nfs")` | 種類がデータストアの対象の組ごと | 対象ごとに 1 件 |
 | デバイスの照会（B3） | `lookup_storage_device(vcenter_id, device_id, at, host_moid)` | 検知とまとまりのデバイス ID、`at` は検知の `first_utc` | デバイスは 5 つまで。データストア 10 件、VM 20 件 |
-| 影響範囲（B4） | `get_inventory_impact(vcenter_id, moid, at, from_time, to_time)` | 対象の組ごと、`at` は期間の始まり、期間 | 対象ごとに、関係の対象を合わせて 30 件、変化 20 件、LUN 20 件 |
+| 影響範囲（B4） | `get_inventory_impact(vcenter_id, moid, at, from_time, to_time)` の後に、同じ応答に `add_impact_luns(session, settings, result, vcenter_id, from_time, to_time)`（`services/storage_mapping.py:801`）を呼ぶ | 対象の組ごと、`at` は期間の始まり、期間 | `add_impact_luns` を呼んだ後に、対象ごとに、関係の対象を合わせて 30 件、変化 20 件（`add_impact_luns` が足した `datastore_lun` の変化を含む）、LUN 20 件で切る |
 | 原因 VM（B4） | `get_top_vms(vcenter_id, host_moid, from_time, to_time, limit=5)` | 種類がホストの対象の組ごと、期間 | 指標ごとに 5 台 |
 
 - **要素を持つキーを別に読む理由（事実）**: `get_entity_states` は、`key` を省くと要素の無いキー（`_PLAIN_KEYS`）だけを返し、要素を持つキー（`host.sensor`、`host.hardware_status`、`vcenter.license`）は `key` を指定したときだけ返す（`services/entity_state_views.py:122`、`:307-338`）。省いたままだと、期間の中に変化の無かった既存のハードウェアの故障が材料に入らない。
@@ -484,6 +490,10 @@ Issue #579 は、機能追加で増える情報を、Issue #555 と Issue #557 �
   2. `host.hardware_status` と `host.sensor` の要素のうち、状態（`status`、`health`）が `green` でないもの。`red`、`yellow`、それ以外（`unknown` と一覧に無い値）の順に、同じ順位ではハードウェアの状態をセンサーより先にし、要素の名前の順に並べて、残りの枠を埋める。
   3. 状態が `green` の要素は送らない。代わりに、キーごと・状態ごとの件数（P）と、枠を超えて送れなかった `green` でない要素の件数（P）を、対象の区画に付ける。要約のキー `host.sensors`（件数と真偽だけ）は 1 に含まれる。
 - **変化の 30 件の選び方（設計）**: 最初のページ（新しい順に 200 件。`PAGE_SIZE`、`services/entity_state_views.py:87`）から、要素の無いキーの変化、`host.hardware_status` と `host.sensor` の変化のうち新しい値か古い値の状態が `green` でないもの、`kind` が `summary`・`removed` のもの、残りの順に取り、各組の中は新しい順にする。ページの総数（`total`）と、選ばなかった件数を P で付ける。
+- **ルートが後から足す処理（事実と設計）**: 3.4 の関数のうち、API のルートが関数の結果に後から情報を足しているのは、影響範囲だけである。`get_inventory_impact` は LUN のグループを入れず（`luns` は None）、ルート（`api/routes/inventory.py:102-118`）が `add_impact_luns` で `luns` と、データストアが起点のときの LUN の変化（`changes` の `datastore_lun`）を足す。本体から直接呼んでも LUN が入らないことは、`tests/test_inventory_api.py:1553` の `test_impact_luns_are_added_only_by_route` が固定している。材料の読み方では、ルートと同じ順で `add_impact_luns` を呼び、件数の上限はその後に当てる。
+  - このテストは「本体を直接呼んでも LUN が入らない」ことを確かめるもので、材料のモジュールが `add_impact_luns` を呼んでも落ちない。名前と冒頭の注記（「今はルートだけが呼ぶ」）、`add_impact_luns` の説明（`services/storage_mapping.py:812-813`「影響範囲の API のルートだけが呼ぶ」）、ルートの注記（`api/routes/inventory.py:113-114`）は、PR B4 で「ルートと Issue #555 の材料だけが呼ぶ」に直す。
+  - 漏れ止めのテスト（1.8）では、`add_impact_luns` は `READERS` の `services.storage_mapping` にある。材料のモジュールからの到達は、PR B3 で `services.storage_mapping` の入口に足すもの（9.1）で許す。`services.inventory_impact` が `services.storage_mapping` を import しない（本体から対応の表を読まない）ことは変えない。
+  - ほかの関数（状態、変化、期限、マウント、パス、照会、原因 VM）のルートは、引数の検査だけで、結果に情報を足さない（`api/routes/inventory.py:122-142`、`:191-256`、`:326-452`）。照会のルートは、`device_id` が `DEVICE_ID_PATTERN` に全体一致すること、`host_moid` が `/` を含まないことを確かめてから呼ぶ（`:443-446`）。材料の読み方でも、同じ検査を通ったデバイス ID とホストの moid だけで呼ぶ。
 - 広げた材料は、対象ごとの区画にまとめ、2.4 の許可リストで欄を選ぶ。
 - 入力のトークン数の上限を超えるときは、広げた材料から先に切る（8.2）。
 - 読む関数は、どれも状態の表・対応の表・関係の表を読む。1.8 のテストへの載せ方は 9.1。
@@ -799,7 +809,7 @@ LLM の出力の根拠は、材料の短い ID（`E1`、`A2` など、リクエ�
   - PR D2: 生成のモジュール（`services/incident_llm_generate.py`）を `GUARDED` に足す。タイムラインを組み立て直さず、広げた材料も読まないので、`VETTED_READERS` には足さない。`group_relations` にも `READERS` にも届かないことを、このテストで固定する（4.0 の設計の確かめ）。
   - PR B2: 広げた材料を読むモジュール（新規 `services/incident_llm_inventory.py`）は、`READERS` の `services.entity_state_views` を読む。テストの仕組みを、`VETTED_READERS` に `READERS` のモジュールも載せられるように直し、`services.entity_state_views` の入口に `services.incident_llm_inventory` と `services.incident_llm_preview` だけを、理由を添えて足す。名前の照合（`ALLOWED`）にも、この 2 つと分類のモジュール（キーの名前を書くため）を足す。`services.chat`、`services.digest`、`services.llm` の既存のモジュール、通知、調査資料の出力から届かないことは変えない。テストの冒頭の説明（1〜19 行）を、「Issue #555 の生成の入口だけが、匿名化して渡すために読む」に直す。`api/schemas/inventory.py:405` の説明も同じく直す。
   - PR B3: 同じ仕組みで、`storage.nfs`・`storage.path`・`storage.lun` と、`services.storage_mapping`（`lookup_storage_device`）を入口に足す。storage-paths の計画書の 860 行目が求めていたテスト（接続先が渡らないこと）は、「接続先が原文で渡らず、トークンだけが渡ること」に変える。`services/storage_mapping.py:7`、`:615`、`:812` の説明を直す。
-  - PR B4: `services.inventory_impact`（関係の表と、`luns` のために対応の表を読む）と `services.top_vms` を入口に足す。
+  - PR B4: `services.inventory_impact`（関係の表）と `services.top_vms` を入口に足す。LUN のグループは `services.storage_mapping` の `add_impact_luns` で足す（3.4。到達は PR B3 で足した入口で許す）。`test_impact_luns_are_added_only_by_route` は変えずに通り、名前と注記、`services/storage_mapping.py:812-813` と `api/routes/inventory.py:113-114` の説明を直す。
   - どの PR でも、足した後にこのテストが通ること。
 
 ### 9.2 既存のチャットの結果が変わらないこと
@@ -851,6 +861,8 @@ LLM の出力の根拠は、材料の短い ID（`E1`、`A2` など、リクエ�
 - `items[]` の 20 件が 3.3 の順で選ばれ、`first_signal` が必ず入ること。
 - 広げた材料（PR B2〜B4）: 解決したインシデントでは今の値を読まず、期間の中の変化だけを読むこと。件数の上限（3.4）で切れること。記録が無効な環境では区画が省かれ、応答に入ること。トークン数の上限を超えたとき、広げた材料から先に切られること。
 - 対象の状態（PR B2）: 期間の中に変化の無い `host.hardware_status` の `red` の要素が、今の値に入ること。今の値の 30 件が 3.4 の順で埋まり、`green` の要素が送られず件数だけが付くこと。`host.hardware_status` の値と変化が `{category, name, status}` の許可リストで読まれ、`name` がトークンになり、一覧に無い `status` と `category` が出ないこと。`truncated` が真の変化の行の値が送られないこと。
+- ストレージ（PR B3）: マウントの変化の値の `access_mode`・`mount_failed_reason` と、LUN の変化の値の `policy` に一覧に無い目印を入れ、出ないこと（今の値と同じ検査が履歴にも当たること）。`storage.nfs` の `type`・`security_type` に一覧に無い目印を入れ、出ないこと。
+- 影響範囲（PR B4）: 材料に LUN のグループが入ること（`add_impact_luns` を呼ぶこと）。データストアが起点のとき、`datastore_lun` の変化の `other.name` が出ず、デバイス ID とホストの moid がトークンで出ること。件数の上限が LUN を足した後に当たること。
 
 ### 9.5 権限と設定
 
@@ -1004,6 +1016,8 @@ LLM の出力の根拠は、材料の短い ID（`E1`、`A2` など、リクエ�
 - 影響範囲、照会、原因 VM の応答の形（`api/schemas/inventory.py:22-157`）と、読む関数の引数（`services/inventory_impact.py:445`、`services/storage_mapping.py:598`、`services/top_vms.py:189`）。
 - 状態、マウント、パス、期限の応答の形（`api/schemas/inventory.py:304-599`）と、読む関数の引数（`services/entity_state_views.py:307`、`:379`、`:786`、`:962`、`:1228`）。パスの名前を `vmhbaN:CN:TN:LN` の形だけ返すこと（`:970-974`）。
 - 状態の値の形: `collectors/entity_state.py` の正規化の関数（`_normalize_vm`、`_normalize_host`、`_normalize_datastore`、`normalize_health_runtime`、`health_patch`、`normalize_ntp`、`measure_skew`、`normalize_certificate_info`、`normalize_license_assignments`、`VCenterRead` の証明書とライセンスの要約）を全部読み、キーごとの欄を 2.4.1 の表と突き合わせた。`host.hardware_status` は `{category, name, status}`（`:567-581`）、`host.sensors` は件数と真偽だけの要約（`:505-517`、`:588-595`）、`vcenter.certificate` は `{not_after, source}`（`:2047-2050`）。要約した値（`services/entity_state.py:109-123`）と、消えた要素をまとめた変化の行（`:433-443`）の形。NFS（`collectors/storage_mapping.py:116-129`）。ライセンスのキー、証明書の `subject` と `issuer` を保存しないこと。`get_entity_states` が `key` を省くと要素の無いキーだけを返すこと（`services/entity_state_views.py:122`、`:307-338`）。
+- ストレージ・影響範囲・原因 VM の応答の型の全欄（`api/schemas/inventory.py` を `model_fields` で列挙）と、値の形（`mount_value`、`collectors/storage_paths.py:266-276`。`nfs_value` と `_summarize_nfs`、`services/storage_mapping.py:86-97`。`_states`、`services/entity_state_views.py:931-940`）。マウントの変化の値は保存した値の全体を返し、パスと LUN の変化の値は状態の項目だけに絞って返すこと（`:873-874`、`:1082-1083`）。
+- API のルートが結果に後から足す処理: 影響範囲のルートだけが `add_impact_luns` で LUN のグループと `datastore_lun` の変化を足すこと（`api/routes/inventory.py:102-118`、`services/storage_mapping.py:801-905`、`tests/test_inventory_api.py:1553`）。ほかのルートは引数の検査だけであること。
 - プラグインの入力の型と上限（`packages/plugin-api/src/vcenter_event_assistant_plugin_api/__init__.py:100-159`、`limits.py:33-44`）、イベントの種別と重大度の取り方（`collectors/events.py:109-115`、`:141-143`）、ログの種類と重大度（`packages/remote-log-collector/src/vea_remote_log_collector/config.py:8-13`、`parser.py:7`、`:50-56`）。
 - 共通の対象の鍵の通知の写しの `entity_name` の形（`services/alerting/alert_eval_event_pattern.py:188`、`alert_entity_resolution.py:321-328`、`services/incidents.py:399-401`）と、鍵を読む関数（`alert_eval_common.py:47`、`:79`）。
 - インシデントの写しの型（`db/models.py:1160-1373`）、ログの写し（`services/incidents.py:344-363`）、通知の写し（`:366-403`）、書き込みのロック（`services/incidents.py:260-270`、`routes/incidents.py:124-142`）。
