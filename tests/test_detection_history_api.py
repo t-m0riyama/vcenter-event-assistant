@@ -6,8 +6,11 @@
 
 from __future__ import annotations
 
+import io
 import itertools
+import json
 import uuid
+import zipfile
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -22,6 +25,10 @@ from vcenter_event_assistant.db.models import (
     InventorySyncRun,
     InventorySyncState,
     VCenter,
+)
+from vcenter_event_assistant.api.schemas.incident_timeline_view import (
+    IncidentTimelineDetectedPattern,
+    IncidentTimelineDetectedPatternGroup,
 )
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.event_patterns import history
@@ -197,3 +204,48 @@ async def test_history_list_is_for_viewers(viewer_client, anon_client):
     assert (await viewer_client.get(URL, params={"vcenter_id": str(vid)})).status_code == 200
     assert (await anon_client.get(URL, params={"vcenter_id": str(vid)})).status_code == 401
     assert (await viewer_client.post(URL, json={})).status_code == 405
+
+
+@pytest.mark.asyncio
+async def test_saved_snapshot_keeps_the_history_of_the_save_time_and_exports_it_as_json(client):
+    """保存した結果の history は保存した時点の値のまま。ZIP の result.json には入り、Markdown には書かない。"""
+    vid = await _vc()
+    for start in (0, 400):
+        await _flap(vid, "host-1", start, start + 1, start + 2)
+        await _record(vid, start + 30)
+    window = {"from": _at(390).isoformat(), "to": _at(420).isoformat()}
+    saved = await client.post("/api/incident-timeline/snapshots/manual", json={
+        **window, "timestamp_utc": _at(420).isoformat(), "operator_note": "n",
+        "view_request": {**window, "sources": ["event"]},
+    })
+    assert saved.status_code == 201, saved.text
+    url = f"/api/incident-timeline/snapshots/manual/{saved.json()['snapshot_id']}"
+    async with session_scope() as session:
+        session.add(_row(vid, "host-1", 200, 202))
+    detail = (await client.get(url)).json()
+    [found] = [p["history"] for p in detail["result"]["highlights"]["detected_patterns"]
+               if p["pattern_id"] == FLAPPING]
+    assert found["count"] == 1
+    archive = await client.get(f"{url}/export", params={"format": "zip", "time_zone": "UTC"})
+    with zipfile.ZipFile(io.BytesIO(archive.content)) as zf:
+        result = json.loads(zf.read("result.json"))
+    assert [p["history"]["count"] for p in result["highlights"]["detected_patterns"]
+            if p["pattern_id"] == FLAPPING] == [1]
+    markdown = (await client.get(f"{url}/export", params={"format": "md", "time_zone": "UTC"})).text
+    assert "recorded_since" not in markdown and "記録の開始" not in markdown
+
+
+def test_results_saved_before_history_are_still_readable():
+    detection = dict(
+        pattern_id=FLAPPING, title="t", description="d", level="warning", vcenter_id=str(uuid.uuid4()),
+        entity_moid="host-1", first_utc="2026-03-22T00:00:00Z", last_utc="2026-03-22T00:10:00Z",
+        event_count=3, event_ids=[1, 2, 3],
+    )
+    assert IncidentTimelineDetectedPattern.model_validate(detection).history is None
+    group = IncidentTimelineDetectedPatternGroup.model_validate(dict(
+        group_id="g", pattern_id=FLAPPING, title="t", description="d", level="warning",
+        vcenter_id=detection["vcenter_id"], scope={"kind": "cluster", "moid": "domain-c1"}, host_count=2,
+        first_utc=detection["first_utc"], last_utc=detection["last_utc"], event_count=6,
+        members=[detection], members_total=2,
+    ))
+    assert group.history is None
