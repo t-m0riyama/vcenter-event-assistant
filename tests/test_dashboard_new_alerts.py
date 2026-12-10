@@ -122,6 +122,37 @@ async def test_new_fired_items_are_limited_but_total_counts_all(client: AsyncCli
 
 
 @pytest.mark.asyncio
+async def test_new_fired_items_are_newest_by_time_even_if_id_order_differs(client: AsyncClient) -> None:
+    """id の順と発火の時刻の順が入れ替わっていても（配信の順で行を作るため）、行は発火の時刻の新しい 20 件
+    （Codex の指摘）。区分ごとに先頭を切る前に、最後と同じ ``(occurred_at, id)`` の順で並べる。"""
+    rule_id = await _rule()
+    newest = await _history(rule_id, "firing", 100, "ctx-newest")  # 最初に入ったが、発火の時刻は最も新しい
+    later = [await _history(rule_id, "firing", i, f"ctx-{i}") for i in range(1, 22)]
+
+    fired = (await client.get("/api/dashboard/attention?fired_after_id=0")).json()["new_fired"]
+    assert fired["total"] == 22
+    ids = [item["id"] for item in fired["items"]]
+    assert ids == [newest, *reversed(later)][:20]
+
+
+@pytest.mark.asyncio
+async def test_new_fired_time_part_is_newest_by_time_and_id(client: AsyncClient) -> None:
+    """時刻の側（id は基準以下で、時刻が基準より後）でも、同じ時刻の行は id の大きい順で先頭の 20 件を選ぶ。"""
+    rule_id = await _rule()
+    same_time = [await _history(rule_id, "firing", 5, f"ctx-{i}") for i in range(22)]
+    cursor = same_time[-1]
+
+    fired = (
+        await client.get(
+            "/api/dashboard/attention",
+            params={"fired_after_id": cursor, "fired_after_at": (BASE + timedelta(minutes=1)).isoformat()},
+        )
+    ).json()["new_fired"]
+    assert fired["total"] == 22
+    assert [item["id"] for item in fired["items"]] == list(reversed(same_time))[:20]
+
+
+@pytest.mark.asyncio
 async def test_new_red_alarms_after_cursor_are_open_red_intervals_only(client: AsyncClient) -> None:
     """基準の時刻より後に初めて見えた、開いている重大のアラームだけを返す。"""
     vid = await _vcenter()
@@ -295,8 +326,10 @@ async def test_new_fired_time_cursor_does_not_count_old_rows_twice(client: Async
 async def test_new_fired_with_time_cursor_uses_indexes(client: AsyncClient) -> None:
     """id と時刻の組の基準でも、基準より後の範囲だけを索引で引く（全タブから 60 秒ごとに呼ばれる）。
 
-    - id の側: 状態の索引の中の ``rowid>?`` の範囲
-    - 時刻の側: ``occurred_at`` の索引の範囲（状態の索引で基準以前の発火の行を全部たどらない）
+    - id の側: 状態の索引の中の ``rowid>?`` の範囲。行を時刻の順に選ぶため、その範囲（基準より後の新しい行だけ）を
+      一時の木で並べ替える
+    - 時刻の側: ``occurred_at`` の索引の範囲（状態の索引で基準以前の発火の行を全部たどらない）。索引の順
+      （``occurred_at``・rowid）がそのまま ``(occurred_at, id)`` の順なので並べ替えない
     - 最大の時刻: 索引の端だけ（並べ替えの一時の木を作らない）
     """
     from sqlalchemy import event
@@ -329,7 +362,8 @@ async def test_new_fired_with_time_cursor_uses_indexes(client: AsyncClient) -> N
             plan = (await connection.exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", parameters)).fetchall()
             details = " ".join(str(row[-1]) for row in plan)
             assert "SCAN alert_history" not in details, details
-            assert "TEMP B-TREE" not in details or "occurred_at >" in statement, details
+            is_id_part_rows = "alert_history.id >" in statement and "count(" not in statement
+            assert "TEMP B-TREE" not in details or is_id_part_rows, details
             if "alert_history.occurred_at >" in statement:
                 assert "ix_alert_history_occurred_at (occurred_at>?)" in details, details
             elif "alert_history.id >" in statement:
