@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TimeZoneProvider } from '../../datetime/TimeZoneProvider'
 import { EntityDetailPanel } from './EntityDetailPanel'
 import { ENTITY_SECTIONS, historySection, inventorySection, type EntitySection, type EntitySectionProps } from './entitySections'
+import { REMOVED_STATES_NOTE } from './entityStates'
 
 const VC = '11111111-1111-4111-8111-111111111111'
 const OTHER_VC = '22222222-2222-4222-8222-222222222222'
@@ -88,6 +89,12 @@ function setVisibility(state: DocumentVisibilityState) {
   Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
   document.dispatchEvent(new Event('visibilitychange'))
 }
+
+const STATE_RECORDING = {
+  status: 'ok', first_success_at: '2026-12-01T00:00:00Z', last_started_at: '2026-12-09T05:55:00Z',
+  last_success_at: '2026-12-09T05:56:00Z', last_failure_at: null, last_error: null, last_warning: null, last_warning_at: null,
+}
+const STATE_TARGET = { moid: 'host-10', entity_type: 'HostSystem', name: 'esx-01' }
 
 function heading() {
   return screen.getByRole('heading', { level: 2 })
@@ -214,6 +221,8 @@ describe('EntityDetailPanel', () => {
       const url = String(input)
       urls.push(url)
       return jsonResponse(url.startsWith('/api/entities/summary') ? summary()
+        : url.startsWith('/api/inventory/entity-state-changes') ? { ...STATE_RECORDING, target: STATE_TARGET, recorded_since: '2026-12-01T00:00:00Z', items: [], total: 0, next_cursor: null }
+        : url.startsWith('/api/inventory/entity-states') ? { ...STATE_RECORDING, target: STATE_TARGET, items: [] }
         : url.startsWith('/api/events') ? { total: 0, items: [] }
         : url.startsWith('/api/entities/alerts') ? { enabled_rule_count: 0, items: [] }
           : url.startsWith('/api/alarms/active') ? { vcenters: [], items: [], next_cursor: null }
@@ -249,6 +258,9 @@ describe('EntityDetailPanel', () => {
     expect(count('/api/alarms/history')).toBe(2)
     // 見出しも 1 回だけ読み直す（消えた・戻ったを関係の区画に渡すため）
     expect(count('/api/entities/summary')).toBe(2)
+    // 現在の状態の区画（ホスト）は 5 本ずつ（今の値・センサー・ハードウェア・ライセンスの 4 本と変化の 1 本）
+    await waitFor(() => expect(count('/api/inventory/entity-states')).toBe(8))
+    expect(count('/api/inventory/entity-state-changes')).toBe(2)
     // 要求の期間が、見えるようになった時刻まで進んでいる（見出しの「対象の期間」と同じ窓）
     expect(lastWindow('/api/alarms/history')).toEqual({
       from: new Date(shownAt - 6 * 3_600_000).toISOString(), to: new Date(shownAt).toISOString(),
@@ -281,6 +293,8 @@ describe('EntityDetailPanel', () => {
     expect(count('/api/alarms/active')).toBe(2)
     expect(count('/api/alarms/history')).toBe(2)
     expect(count('/api/entities/summary')).toBe(2)
+    expect(count('/api/inventory/entity-states')).toBe(8)
+    expect(count('/api/inventory/entity-state-changes')).toBe(2)
     expect(lastWindow('/api/alarms/history').to).toBe(new Date(shownAt).toISOString())
     vi.useRealTimers()
   })
@@ -618,6 +632,82 @@ describe('EntityDetailPanel', () => {
       expect(heading()).toHaveTextContent('対象の詳細: esx-01（ホスト）')
       expect(screen.getByRole('group', { name: '対象の情報' })).toHaveTextContent('vc-main')
       expect(screen.queryByText('見出しを読み込み中…')).not.toBeInTheDocument()
+    })
+
+    it('自動更新では、見出しと現在の状態の区画を 1 回ずつ読み直し、状態の持ち越しの表示を読み込み中に戻さず更新する', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      vi.setSystemTime(new Date('2026-12-09T06:00:00Z'))
+      const urls: string[] = []
+      let carried = true
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        urls.push(url)
+        if (url.startsWith('/api/entities/summary')) return jsonResponse(summary())
+        if (url.startsWith('/api/inventory/entity-state-changes')) {
+          return jsonResponse({ ...STATE_RECORDING, target: STATE_TARGET, recorded_since: '2026-12-01T00:00:00Z', items: [], total: 0, next_cursor: null })
+        }
+        const key = new URL(`http://x${url}`).searchParams.get('key')
+        const items = key === null ? [{
+          key: 'host.connection', key_label: '接続の状態', element: '', value: { connection_state: 'connected' }, truncated: false,
+          verified_at: '2026-12-09T05:00:00Z', carried_over: carried,
+        }] : []
+        return jsonResponse({ ...STATE_RECORDING, target: STATE_TARGET, items })
+      }))
+      const count = (prefix: string) => urls.filter((url) => url.startsWith(prefix)).length
+      setHash(`#/entity/${VC}/host-10?range=6h`)
+      renderPanel({ sections: ENTITY_SECTIONS.filter((s) => s.id === 'states') })
+      expect(await screen.findByText(/^前回の値（今回は読めませんでした。/)).toBeInTheDocument()
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+      expect(count('/api/entities/summary')).toBe(1)
+      expect(count('/api/inventory/entity-states')).toBe(4)
+      expect(count('/api/inventory/entity-state-changes')).toBe(1)
+
+      carried = false
+      await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000) })
+      // 読み直しの間も今の状態の表を出したまま（読み込み中に戻らない）
+      expect(screen.getByRole('table', { name: '今の状態' })).toBeInTheDocument()
+      await waitFor(() => expect(screen.queryByText(/^前回の値（今回は読めませんでした。/)).not.toBeInTheDocument())
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+      expect(screen.queryByText('見出しを読み込み中…')).not.toBeInTheDocument()
+      expect(screen.queryByText(/現在の状態を読み込み中/)).not.toBeInTheDocument()
+      // 見出しの読み直しで区画を作り直さない（状態の区画は自分の読み直しの 1 回だけ）
+      expect(count('/api/entities/summary')).toBe(2)
+      expect(count('/api/inventory/entity-states')).toBe(8)
+      expect(count('/api/inventory/entity-state-changes')).toBe(2)
+    })
+
+    it('開いている間に対象が消えたら、現在の状態の区画は 1 行の注記に切り替わり、その後は状態を読まない', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      vi.setSystemTime(new Date('2026-12-09T06:00:00Z'))
+      const urls: string[] = []
+      let head = 0
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        urls.push(url)
+        if (url.startsWith('/api/entities/summary')) return jsonResponse(head++ === 0 ? summary() : REMOVED)
+        if (url.startsWith('/api/inventory/entity-state-changes')) {
+          return jsonResponse({ ...STATE_RECORDING, target: STATE_TARGET, recorded_since: '2026-12-01T00:00:00Z', items: [], total: 0, next_cursor: null })
+        }
+        return jsonResponse({ ...STATE_RECORDING, target: STATE_TARGET, items: [] })
+      }))
+      const count = (prefix: string) => urls.filter((url) => url.startsWith(prefix)).length
+      setHash(`#/entity/${VC}/host-10?range=6h`)
+      renderPanel({ sections: ENTITY_SECTIONS.filter((s) => s.id === 'states') })
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+      expect(count('/api/inventory/entity-states')).toBe(4)
+      expect(count('/api/inventory/entity-state-changes')).toBe(1)
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000) })
+      expect(await screen.findByText(REMOVED_STATES_NOTE)).toBeInTheDocument()
+      // 同じ自動更新で区画も並んで読み直す。見出しが消えたと知らせた後は読まない
+      const states = count('/api/inventory/entity-states')
+      const changes = count('/api/inventory/entity-state-changes')
+      expect(states).toBe(8)
+      expect(changes).toBe(2)
+      await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000) })
+      expect(count('/api/entities/summary')).toBe(3)
+      expect(count('/api/inventory/entity-states')).toBe(states)
+      expect(count('/api/inventory/entity-state-changes')).toBe(changes)
     })
 
     it('見出しの要求は、自動更新で 1 本増え、詳細画面のタブに戻ったときは 1 本だけ、期間の種類を変えても増えない', async () => {

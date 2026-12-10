@@ -11,6 +11,8 @@
   - APD で、本文のデバイス ID ではまとまりに入れなかった検知（相手のホストがいない）。ESXi の版で本文の形式が
     混ざっても、B2 のとおり同じクラスタでまとまるようにするため。PDL はデバイスが検知の単位なので、相手が
     いなくてもクラスタに落とさない。
+  - ``naa.``・``eui.`` でも、データストアと LUN の対応の表（Issue #562 の PR C）で、検知の ``first_utc`` の時点に
+    ホストで修飾した要素（ローカル）として記録されていたデバイス（PR G）。呼ぶ側が ``device_key`` の集合で渡す。
   クラスタは呼ぶ側が関係から引いて渡す（``group_relations.read_group_relations``）。渡さなければ B1 と同じ。
 - 時間の窓は上限つきの連鎖。同じパターン・vCenter・共通の対象の検知を ``first_utc`` の順に並べ、次の検知の
   ``first_utc`` が、まとまりの中で最も新しい ``first_utc`` から時間幅以内で、かつ最初のメンバーの
@@ -22,7 +24,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Container, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
@@ -91,6 +93,8 @@ class DetectionGroup:
 DetectionRow = PatternDetection | DetectionGroup
 # 検知の ``first_utc`` の時点のクラスタを引く鍵（vCenter・ホストの moid・``first_utc``）。
 type ClusterKey = tuple[UUID, str, datetime]
+# 対応の表でローカルと分かったデバイスを引く鍵（vCenter・ホストの moid・``first_utc``・小文字のデバイス ID）。
+type DeviceKey = tuple[UUID, str, datetime, str]
 
 
 def cluster_key(detection: PatternDetection) -> ClusterKey:
@@ -102,8 +106,7 @@ def _device_of(detection: PatternDetection) -> str | None:
     return detection.device_id if detection.device_id is not None else detection.group_device_id
 
 
-def shared_device_id(detection: PatternDetection) -> str | None:
-    """デバイスでまとめてよい ID（小文字）。``naa.``・``eui.`` 以外と、取れないときは None。"""
+def _prefixed_device(detection: PatternDetection) -> str | None:
     device = _device_of(detection)
     if device is None:
         return None
@@ -111,16 +114,40 @@ def shared_device_id(detection: PatternDetection) -> str | None:
     return device if device.startswith(SHAREABLE_DEVICE_PREFIXES) else None
 
 
-def _falls_to_cluster(detection: PatternDetection) -> bool:
+def device_key(detection: PatternDetection) -> DeviceKey | None:
+    """対応の表を引く鍵。接頭辞が ``naa.``・``eui.`` のデバイス ID が無ければ None（引かない）。"""
+    device = _prefixed_device(detection)
+    if device is None:
+        return None
+    return (detection.vcenter_id, detection.entity_moid, detection.first_utc, device)
+
+
+def shared_device_id(detection: PatternDetection, local_devices: Container[DeviceKey] = frozenset()) -> str | None:
+    """デバイスでまとめてよい ID（小文字）。
+
+    ``naa.``・``eui.`` 以外と、取れないときは None。``local_devices``（対応の表でローカルと分かったデバイスの
+    ``device_key``）に入る検知も None。
+    """
+    key = device_key(detection)
+    if key is None or key in local_devices:
+        return None
+    return key[3]
+
+
+def _falls_to_cluster(detection: PatternDetection, local_devices: Container[DeviceKey]) -> bool:
     """デバイスを見る前から、クラスタでまとめうる検知か（``cluster`` のパターンと、共有のデバイス ID が無い検知）。"""
     group_by = detection.pattern.group_by
-    return group_by == "cluster" or (group_by == "device_or_cluster" and shared_device_id(detection) is None)
+    return group_by == "cluster" or (
+        group_by == "device_or_cluster" and shared_device_id(detection, local_devices) is None
+    )
 
 
-def _device_bucket_key(detection: PatternDetection) -> tuple[str, UUID, str] | None:
+def _device_bucket_key(
+    detection: PatternDetection, local_devices: Container[DeviceKey],
+) -> tuple[str, UUID, str] | None:
     if detection.pattern.group_by != "device_or_cluster":
         return None
-    device = shared_device_id(detection)
+    device = shared_device_id(detection, local_devices)
     return (detection.pattern.id, detection.vcenter_id, device) if device is not None else None
 
 
@@ -133,10 +160,12 @@ class _DeviceSplit:
     cluster_pool: list[PatternDetection]
 
 
-def _split_by_device(detections: Sequence[PatternDetection]) -> _DeviceSplit:
+def _split_by_device(
+    detections: Sequence[PatternDetection], local_devices: Container[DeviceKey],
+) -> _DeviceSplit:
     buckets: dict[tuple[str, UUID, str], list[PatternDetection]] = defaultdict(list)
     for detection in detections:
-        key = _device_bucket_key(detection)
+        key = _device_bucket_key(detection, local_devices)
         if key is not None:
             buckets[key].append(detection)
     groups: list[DetectionGroup] = []
@@ -154,16 +183,18 @@ def _split_by_device(detections: Sequence[PatternDetection]) -> _DeviceSplit:
                     back_to_cluster.add(id(detection))
                 else:
                     singles.append(detection)
-    pool = [d for d in detections if _falls_to_cluster(d) or id(d) in back_to_cluster]
+    pool = [d for d in detections if _falls_to_cluster(d, local_devices) or id(d) in back_to_cluster]
     return _DeviceSplit(groups, singles, pool)
 
 
-def cluster_candidates(detections: Sequence[PatternDetection]) -> list[PatternDetection]:
+def cluster_candidates(
+    detections: Sequence[PatternDetection], local_devices: Container[DeviceKey] = frozenset(),
+) -> list[PatternDetection]:
     """クラスタでまとめうる検知のうち、同じパターン・vCenter に相異なるホストが 2 台以上あるもの。
 
     空なら、クラスタでまとまるものは無いので、関係を読まなくてよい。
     """
-    pool = _split_by_device(detections).cluster_pool
+    pool = _split_by_device(detections, local_devices).cluster_pool
     hosts: dict[tuple[str, UUID], set[str]] = defaultdict(set)
     for detection in pool:
         hosts[(detection.pattern.id, detection.vcenter_id)].add(detection.entity_moid)
@@ -190,17 +221,18 @@ def _display_head(row: DetectionRow) -> PatternDetection:
 
 def group_detections(
     detections: Sequence[PatternDetection], clusters: Mapping[ClusterKey, str] | None = None,
+    local_devices: Container[DeviceKey] = frozenset(),
 ) -> list[DetectionRow]:
     """検知をまとめ、単独の検知とまとまりを表示の順に並べて返す。
 
     ``clusters`` は、検知ごとの ``first_utc`` の時点のクラスタの moid（``cluster_key`` で引く）。無い検知は
-    クラスタでまとめない。
+    クラスタでまとめない。``local_devices`` は、対応の表でローカルと分かったデバイスの ``device_key``（PR G）。
 
     行の並びは、レベルの高い順、行の ``last_utc``（まとまりならメンバーの最大）の新しい順。同順位は、行の
     表示の順で先頭のメンバーの同順位の規則（``sort_detections_for_display``）で決める。こうすると、まとめる
     前の検知の上位 N 件は、どれも行の上位 N 件に、行かそのメンバーとして入る。
     """
-    split = _split_by_device(detections)
+    split = _split_by_device(detections, local_devices)
     rows: list[DetectionRow] = [*split.groups, *split.singles]
     in_split = {id(d) for d in split.singles} | {id(m) for g in split.groups for m in g.members}
     pool = {id(d) for d in split.cluster_pool}

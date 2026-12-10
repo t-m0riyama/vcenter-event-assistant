@@ -1039,6 +1039,7 @@ class AlertRule(Base):
     )
 
     states: Mapped[list["AlertState"]] = relationship(back_populates="rule", cascade="all, delete-orphan")
+    event_pattern_units: Mapped[list["AlertEventPatternUnit"]] = relationship(cascade="all, delete-orphan")
     history: Mapped[list["AlertHistory"]] = relationship(back_populates="rule", cascade="all, delete-orphan")
 
 
@@ -1059,8 +1060,35 @@ class AlertState(Base):
     last_notified_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # 障害パターンのルールで ``grouping: shared`` のとき、まとまりの鍵の行に写した今のメンバーの表記（台数つき）。
+    # 概要の発火中の行が出す。ホストの鍵とほかの種別は NULL（Issue #573 の PR F2）。
+    resource_label: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     rule: Mapped["AlertRule"] = relationship(back_populates="states")
+
+
+class AlertEventPatternUnit(Base):
+    """``grouping: shared`` の障害パターンのルールの、（ルール, パターン, ホスト）ごとの通知の状態。
+
+    ``host`` のルールの ``alert_states`` のホストの鍵の行と同じ列・同じ判定で、いつ通知するかを決める。
+    ``alert_states`` の行は、ここから写す（``services/alerting/alert_eval_event_pattern.py``、Issue #573 の PR F2）。
+    """
+
+    __tablename__ = "alert_event_pattern_units"
+    __table_args__ = (
+        UniqueConstraint("rule_id", "context_key", name="uq_alert_event_pattern_units_rule_id_context_key"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    rule_id: Mapped[int] = mapped_column(Integer, ForeignKey("alert_rules.id", ondelete="CASCADE"))
+    # ホストの鍵 ``{vcenter_id}:{ホストの moid}:{パターン}``。
+    context_key: Mapped[str] = mapped_column(String(512))
+    # 最後の評価で、この単位を写した ``alert_states`` の鍵（まとまりの鍵かホストの鍵）。手動の解消が引く。
+    group_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    state: Mapped[str] = mapped_column(String(32))  # firing / resolved
+    fired_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class AlertHistory(Base):
@@ -1074,6 +1102,9 @@ class AlertHistory(Base):
     alert_level: Mapped[str] = mapped_column(String(32), nullable=False, default="warning", index=True)
     state: Mapped[str] = mapped_column(String(32), index=True)
     context_key: Mapped[str] = mapped_column(String(512), index=True)
+    # 共通の対象の鍵（``@cluster/…``・``@device/…``）の通知を登録したときの表記（「クラスタ cl01（ホスト 16 台）」）。
+    # ホストの鍵とほかの種別の通知、列を足す前の行は NULL（Issue #573 の PR F2）。
+    resource_label: Mapped[str | None] = mapped_column(Text, nullable=True)
     # 通知履歴の一覧（降順）と保持期間の削除がこの列の順序・範囲で引く。タイムラインは occurred_at を使う。
     notified_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

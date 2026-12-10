@@ -19,6 +19,7 @@ from vcenter_event_assistant.api.schemas.incident_timeline_view import (
     IncidentTimelineDetectedPattern,
     IncidentTimelineDetectedPatternDetectionRow,
     IncidentTimelineDetectedPatternGroup,
+    IncidentTimelineDetectedPatternGroupRow,
     IncidentTimelineSavedViewRequest,
     IncidentTimelineViewItem,
     IncidentTimelineViewRequest,
@@ -705,6 +706,24 @@ def _with_cut_details(
     )
 
 
+def _without_device_datastores(result: IncidentTimelineViewResponse) -> IncidentTimelineViewResponse:
+    """デバイスのまとまりに添えたデータストア（PR G）を外す。画面にだけ出し、調査資料には入れない（計画書 6 章）。"""
+    rows = result.highlights.detected_pattern_rows
+    if rows is None or not any(
+        isinstance(row, IncidentTimelineDetectedPatternGroupRow) and row.group.device_datastores is not None
+        for row in rows
+    ):
+        return result
+    kept = [
+        row.model_copy(update={"group": row.group.model_copy(update={"device_datastores": None})})
+        if isinstance(row, IncidentTimelineDetectedPatternGroupRow) else row
+        for row in rows
+    ]
+    return result.model_copy(
+        update={"highlights": result.highlights.model_copy(update={"detected_pattern_rows": kept})}
+    )
+
+
 def _conditions_json(
     result: IncidentTimelineViewResponse,
     request: ViewRequest | None,
@@ -757,6 +776,7 @@ def generate_investigation_export(
         filename += f"-{str(snapshot.id)[:8]}"
     else:
         result = _with_cut_details(result)
+    result = _without_device_datastores(result)
 
     if export_format == "zip":
         result_json = _json(result.model_dump(mode="json"))

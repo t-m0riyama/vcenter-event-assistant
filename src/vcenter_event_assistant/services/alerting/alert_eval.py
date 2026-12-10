@@ -11,10 +11,10 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vcenter_event_assistant.db.models import AlertRule, AlertState
+from vcenter_event_assistant.db.models import AlertEventPatternUnit, AlertRule, AlertState
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.alerting.alert_eval_common import (
     MANUALLY_RESOLVABLE_RULE_TYPES,
@@ -154,6 +154,21 @@ class AlertEvaluator:
             now = datetime.now(timezone.utc)
             state.state = "resolved"
             state.resolved_at = now
+            # まとめるルール（Issue #573 の PR F2）では、この行に写した発火中の単位をすべて解消する。host の
+            # ルールのホストの鍵と同じく、単位は新しい検知が無いかぎり解消のまま。守りとして、行の鍵と同じホストの
+            # 鍵の単位も拾う（写した鍵が欠けていても、ホストの鍵の行の手動の解消が単位に届く）。
+            if rule.rule_type == "event_pattern":
+                units = await session.scalars(select(AlertEventPatternUnit).where(
+                    AlertEventPatternUnit.rule_id == rule_id,
+                    or_(
+                        AlertEventPatternUnit.group_key == context_key,
+                        AlertEventPatternUnit.context_key == context_key,
+                    ),
+                    AlertEventPatternUnit.state == "firing",
+                ))
+                for unit in units:
+                    unit.state = "resolved"
+                    unit.resolved_at = now
             await session.flush()
 
             target = "event pattern" if rule.rule_type == "event_pattern" else "event type"

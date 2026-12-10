@@ -5279,6 +5279,26 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     })).toBeInTheDocument()
   })
 
+  it('デバイスを特定できた PDL のカードにだけ、データストアと VM の照会を出す（Issue #562 の PR F1b）', async () => {
+    setup()
+    renderTimeline()
+    const pdl = { ...DETECTED_PATTERN, pattern_id: 'pdl', title: 'PDL',
+      subject: 'device', event_count: 1, last_utc: DETECTED_PATTERN.first_utc } as const
+    await answer(0, populated({ highlights: {
+      ...populated().highlights,
+      detected_patterns: [
+        { ...pdl, device_id: 'naa.a01', event_ids: [20] },
+        { ...pdl, device_id: null, event_ids: [22] },
+        DETECTED_PATTERN,
+      ],
+      detected_patterns_total: 3,
+    } }))
+    const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
+    const lookups = patterns.getAllByText('このデバイスのデータストアと VM', { selector: 'summary' })
+    expect(lookups).toHaveLength(1)
+    expect(lookups[0].closest('li')).toHaveTextContent('デバイス naa.a01')
+  })
+
   it('検知から「ここを起点にする」と、検知の最初の時刻で再集計する', async () => {
     setup()
     window.history.replaceState(null, '', '/#/timeline?from=2026-03-22T00:00:00Z&to=2026-03-22T01:00:00Z')
@@ -5700,6 +5720,42 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         await answer(2, grouped([cluster({ scope: { kind: 'cluster', moid: 'domain-c9', name: 'cl01', device_id: null } })], 1))
         expect(await screen.findByText('クラスタ cl01 のホスト 3 台')).toBeInTheDocument()
         expect(await hostsDetails()).not.toHaveAttribute('open')
+      })
+    })
+
+    describe('デバイスのまとまりのデータストア（PR G）', () => {
+      const LABEL = '検知の時点の記録で、このデバイスに載っていたデータストア（名前は今のもの）'
+      const datastores = (n: number) => Array.from({ length: n }, (_, i) => ({ moid: `datastore-${i}`, name: `vol-${i}` }))
+
+      it('対応の表で分かったデータストアの名前を出し、10 件を超えた分は件数にする', async () => {
+        setup()
+        renderTimeline()
+        await answer(0, grouped([
+          group({ device_datastores: { total: 2, items: datastores(2), stale: false } }),
+          group({
+            group_id: 'bbbbbbbbbbbbbbbb', scope: { kind: 'device', moid: null, name: null, device_id: 'naa.600b' },
+            device_datastores: { total: 12, items: datastores(10), stale: true },
+          }),
+        ], 2))
+        const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
+        const first = within(patterns.getByRole('group', { name: /^PDL デバイス naa\.600a のホスト 3 台 / }))
+        expect(first.getByText(`${LABEL}: vol-0、vol-1`)).toBeVisible()
+        expect(first.queryByText(/古い可能性があります/)).not.toBeInTheDocument()
+        const second = within(patterns.getByRole('group', { name: /^PDL デバイス naa\.600b のホスト 3 台 / }))
+        expect(second.getByText(`${LABEL}: ${datastores(10).map((d) => d.name).join('、')}、ほか 2 件`)).toBeVisible()
+        // 対応のジョブが止まっていたときは、事実だけを添える。
+        expect(second.getByText('対応の記録が止まっていたため、古い可能性があります')).toBeVisible()
+        // デバイスのまとまりなので、クラスタの候補とは書かない。
+        expect(patterns.queryByText(/候補のデータストア/)).not.toBeInTheDocument()
+      })
+
+      it('項目が無い・null の応答（前の結果）では出さない', async () => {
+        setup()
+        renderTimeline()
+        await answer(0, grouped([group({ device_datastores: null })], 1))
+        const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
+        expect(patterns.getByText('デバイス naa.600a のホスト 3 台')).toBeVisible()
+        expect(patterns.queryByText(/このデバイスに載っていた/)).not.toBeInTheDocument()
       })
     })
   })
@@ -9347,6 +9403,37 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         } }
       }
       const members = [member(1, 'host-1', [31, 35]), member(2, 'host-2', [32]), member(3, 'host-1', [33])]
+
+      it('ホストごとの検知のカードで、検知の最初の時刻・ホスト・vCenter で照会し、見出しには照会を出さない（Issue #562 の PR F1b）', async () => {
+        setup()
+        const lookup = vi.fn((url: string) => jsonResponse({
+          vcenter_id: VC, device_id: 'naa.600a', host_moid: null, at: new URL(url, 'http://localhost').searchParams.get('at'),
+          datastore_status: 'unknown_device', datastores_recorded_since: null, datastores_last_success_at: null,
+          datastores: [], vm_status: 'ok', vms_recorded_since: null, vms: { items: [], total: 0 },
+        }))
+        harness.extra.set('/api/inventory/storage/device-lookup?', lookup)
+        renderTimeline()
+        // 1 件目は最初と最後の時刻が違う。2 件目は対象がホストでない検知（ホストを渡さない）。
+        const spread = [
+          { ...member(1, 'host-1', [31]), last_utc: '2026-03-22T00:04:00Z' },
+          { ...member(2, 'ds-9', [32]), entity_type: 'Datastore', entity_name: 'ds-x' },
+        ]
+        await answer(0, groupResult(spread, 1))
+        const region = await screen.findByRole('region', { name: '検知した障害パターン' })
+        const group = region.querySelector('li.timeline-highlights__pattern-group')!
+        // まとまりの見出し（ホストごとの検知の折りたたみの外）には照会を出さない。
+        expect(group.querySelectorAll(':scope > div > details.timeline-device-lookup')).toHaveLength(0)
+        const lookups = within(region).getAllByText('このデバイスのデータストアと VM', { selector: 'summary' })
+        expect(lookups).toHaveLength(2)
+        for (const summary of lookups) expect(summary.closest('.timeline-highlights__pattern-members')).not.toBeNull()
+        for (const summary of lookups) fireEvent.click(summary)
+        await waitFor(() => expect(lookup).toHaveBeenCalledTimes(2))
+        const params = lookup.mock.calls.map(([url]) => Object.fromEntries(new URL(url, 'http://localhost').searchParams))
+        expect(params).toEqual([
+          { vcenter_id: VC, device_id: 'naa.600a', at: spread[0].first_utc, host_moid: 'host-1' },
+          { vcenter_id: VC, device_id: 'naa.600a', at: spread[1].first_utc },
+        ])
+      })
 
       it('見出しの追加は、ホストごとに最初の検知の先頭のイベントを 1 件ずつ送る', async () => {
         setup()

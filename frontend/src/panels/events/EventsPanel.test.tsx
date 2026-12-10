@@ -4,6 +4,7 @@ import { EventsPanel } from './EventsPanel'
 import { TimeZoneContext } from '../../datetime/timeZoneContext'
 import { AT, INCIDENT_ID, INCIDENT_LIST, INCIDENT_TITLE } from '../../test/incidentFixtures'
 import { apiGet, apiPatch, apiPost } from '../../api'
+import { markExplicitNavigation } from '../../routing/quietHash'
 
 vi.mock('../../api', () => ({ apiGet: vi.fn(), apiPost: vi.fn(), apiPut: vi.fn(), apiPatch: vi.fn(), apiDelete: vi.fn() }))
 const autoRefresh = vi.hoisted(() => ({ enabled: false }))
@@ -49,7 +50,7 @@ beforeEach(() => {
     return {
       total: 2,
       items: [
-        { ...base, id: 1, event_type: 'HostConnectionLostEvent', occurred_at: '2026-10-03T01:00:00Z', entity_name: 'esx01', entity_moid: 'host-10' },
+        { ...base, id: 1, event_type: 'HostConnectionLostEvent', occurred_at: '2026-10-03T01:00:00Z', entity_name: 'esx01', entity_moid: 'host-10', entity_type: 'HostSystem' },
         { ...base, id: 2, vcenter_id: VC2, event_type: 'VmPoweredOffEvent', occurred_at: '2026-10-03T02:00:00Z', entity_name: null, entity_moid: 'vm-20' },
       ],
     }
@@ -227,16 +228,12 @@ describe('対象の列（Issue #543）', () => {
     expect(within(unnamed).getAllByRole('cell')[cellIndex]).toHaveTextContent(/^—$/)
   })
 
-  it('対象名を押すと、その vCenter と moid で絞ったタイムラインを開く。行の「タイムライン」とは名前で区別する', async () => {
+  it('対象名を押すと、その対象の詳細画面を開く。タイムラインは行の「タイムライン」から開く（Issue #553 の PR H）', async () => {
     show()
     const row = (await screen.findByText('HostConnectionLostEvent')).closest('tr')!
-    // 名前は見える対象名で始まり、起点の時刻を含む（行き先の起点が違う同じ名前のリンクを区別する）
-    const entityLink = within(row).getByRole('link', { name: /^esx01（.*1:00:00.*）の前後を、対象で絞ったタイムラインで開く$/ })
-    const p = linkParams(entityLink)
-    expect(p.get('vcenter_id')).toBe(VC)
-    expect(p.get('entity')).toBe('esx01')
-    expect(p.get('entity_moid')).toBe('host-10')
-    // 既存の行のリンクは時刻を起点にした名前のまま、1 つだけ
+    const entityLink = within(row).getByRole('link', { name: 'esx01 の詳細を開く' })
+    expect(entityLink.getAttribute('href')).toBe(`#/entity/${VC}/host-10`)
+    // 行の「タイムライン」は時刻を起点にした名前のまま、1 つだけ
     expect(within(row).getAllByRole('link', { name: /をタイムラインで見る$/ })).toHaveLength(1)
   })
 
@@ -254,9 +251,7 @@ describe('対象の列（Issue #543）', () => {
     show()
     const named = (await screen.findByText('HostConnectionLostEvent')).closest('tr')!
     expect(await within(named).findByText('vc-tokyo', { selector: '.event-entity-cell__vcenter' })).toBeInTheDocument()
-    expect(within(named).getByRole('link', {
-      name: /^esx01（vCenter「vc-tokyo」、.*1:00:00.*）の前後を、対象で絞ったタイムラインで開く$/,
-    })).toBeInTheDocument()
+    expect(within(named).getByRole('link', { name: 'esx01（vCenter「vc-tokyo」）の詳細を開く' })).toBeInTheDocument()
     const unnamed = screen.getByText('VmPoweredOffEvent').closest('tr')!
     expect(within(unnamed).getByText('vc-osaka', { selector: '.event-entity-cell__vcenter' })).toBeInTheDocument()
   })
@@ -268,7 +263,7 @@ describe('対象の列（Issue #543）', () => {
     await screen.findByText('vc-tokyo', { selector: '.event-entity-cell__vcenter' })
     fireEvent.change(screen.getByRole('combobox', { name: 'vCenter' }), { target: { value: VC } })
     await waitFor(() => expect(document.querySelector('.event-entity-cell__vcenter')).toBeNull())
-    expect(screen.getByRole('link', { name: /^esx01（.*1:00:00.*）の前後を、対象で絞ったタイムラインで開く$/ })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'esx01 の詳細を開く' })).toBeInTheDocument()
   })
 
   it('運用メモを編集している行だけ、運用メモの列を広げるクラスを付ける', async () => {
@@ -369,6 +364,71 @@ describe('対象の moid の絞り込み（Issue #553 の対象の詳細画面�
     await waitFor(() => expect(lastEventQuery().get('to')).toBe('2026-10-03T03:00:00.000Z'))
     expect(lastEventQuery().has('entity_moid')).toBe(false)
     expect(screen.queryByText(/対象を moid/)).not.toBeInTheDocument()
+  })
+
+  describe('対象の詳細画面との往復（PR H のレビュー）', () => {
+    const ENTITY = `#/entity/${VC}/host-10`
+    // リンクを押したときと同じく hash を書き換え、本物の hashchange（oldURL つき）を待つ
+    const go = async (hash: string) => {
+      await act(async () => {
+        window.location.hash = hash
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+    }
+    const setup = async () => {
+      window.history.replaceState(null, '', '/#/summary')
+      await go(LINK.slice(1))
+      show()
+      await screen.findByText('HostConnectionLostEvent')
+      fireEvent.change(screen.getByRole('textbox', { name: '対象（含む）' }), { target: { value: 'esx0' } })
+      await waitFor(() => expect(lastEventQuery().get('entity_contains')).toBe('esx0'))
+    }
+
+    it('詳細画面から「戻る」（入る前の URL へ）で戻っても、URL の条件を取り込み直さず、あとから入れた絞り込みを残す', async () => {
+      await setup()
+      await go(ENTITY)
+      // 詳細画面の中で別の対象へ移ってから戻っても同じ
+      await go(`#/entity/${VC}/vm-1`)
+      const calls = vi.mocked(apiGet).mock.calls.length
+      await go(LINK.slice(1))
+      expect(screen.getByRole('textbox', { name: '対象（含む）' })).toHaveValue('esx0')
+      expect(lastEventQuery().get('entity_contains')).toBe('esx0')
+      expect(vi.mocked(apiGet).mock.calls.filter(([p]) => p.startsWith('/api/events')).length)
+        .toBe(vi.mocked(apiGet).mock.calls.slice(0, calls).filter(([p]) => p.startsWith('/api/events')).length)
+    })
+
+    it('詳細画面から別の条件のリンク（イベント一覧ですべて見る）で来たときは取り込む', async () => {
+      await setup()
+      await go(ENTITY)
+      await go(`#/events?vcenter_id=${VC}&from=2026-10-03T00:00:00.000Z&to=2026-10-03T03:00:00.000Z`)
+      expect(screen.getByRole('textbox', { name: '対象（含む）' })).toHaveValue('')
+      await waitFor(() => expect(lastEventQuery().get('to')).toBe('2026-10-03T03:00:00.000Z'))
+    })
+
+    it('詳細画面からほかのタブを経て、同じ URL のリンクで来たときは取り込む', async () => {
+      await setup()
+      await go(ENTITY)
+      await go('#/timeline')
+      await go(LINK.slice(1))
+      expect(screen.getByRole('textbox', { name: '対象（含む）' })).toHaveValue('')
+    })
+
+    it('詳細画面から横断検索で、入る前と同じ URL を選んだときは取り込む（選び直しは条件を開いたときに戻す）', async () => {
+      await setup()
+      await go(ENTITY)
+      // App の navigateFromSearch と同じく、ハッシュを書き換えてから、明示的に選んだ URL として印を付ける
+      await act(async () => {
+        window.location.hash = LINK.slice(1)
+        markExplicitNavigation(window.location.hash)
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+      expect(screen.getByRole('textbox', { name: '対象（含む）' })).toHaveValue('')
+      // 印は 1 回で消える。もう一度詳細画面へ入って戻ったときは、今までどおり戻りとして扱う
+      fireEvent.change(screen.getByRole('textbox', { name: '対象（含む）' }), { target: { value: 'esx1' } })
+      await go(ENTITY)
+      await go(LINK.slice(1))
+      expect(screen.getByRole('textbox', { name: '対象（含む）' })).toHaveValue('esx1')
+    })
   })
 
   it('絞っている間の CSV は、同じ moid（と期間・vCenter・スコア）で全件を取る', async () => {

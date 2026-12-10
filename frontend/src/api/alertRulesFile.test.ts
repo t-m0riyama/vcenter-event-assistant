@@ -99,3 +99,42 @@ it('インポートする障害パターン ID を初出順でまとめる', () 
   })
   expect(result.rules[0].config).toEqual({ pattern_ids: ['ha-failover', 'apd-timeout'], cooldown_minutes: 10 })
 })
+
+it('障害パターンの通知のまとめ方（grouping）を往復させ、知らない値は読み込まない', () => {
+  const rule = {
+    name: 'PDL', rule_type: 'event_pattern', is_enabled: true, alert_level: 'critical',
+    config: { pattern_ids: ['pdl'], cooldown_minutes: 10, grouping: 'shared' },
+  }
+  const file = (config: unknown, ruleType = 'event_pattern') => ({
+    format: 'vea-alert-rules', version: 1, rules: [{ ...rule, rule_type: ruleType, config }],
+  })
+  const exported = buildAlertRulesExportPayload([
+    { ...rule, rule_type: 'event_pattern', alert_level: 'critical', id: 1, created_at: '2026-12-09T00:00:00Z',
+      revision: '81d535f3-9d2b-4050-a276-284566833a48' },
+  ])
+  expect(exported.rules[0].config).toEqual(rule.config)
+  expect(alertRulesFileSchema.parse(JSON.parse(JSON.stringify(exported))).rules[0]).toEqual(rule)
+  // grouping の無いファイル（前の版のエクスポート）は、そのまま（勝手に足さない）。
+  expect(alertRulesFileSchema.parse(file({ pattern_ids: ['pdl'] })).rules[0].config).toEqual({ pattern_ids: ['pdl'] })
+  expect(alertRulesFileSchema.parse(file({ grouping: 'host' })).rules[0].config).toEqual({ grouping: 'host' })
+  for (const grouping of ['cluster', 'SHARED', '', null, 1, ['shared']]) {
+    const result = alertRulesFileSchema.safeParse(file({ grouping }))
+    expect(result.success, String(grouping)).toBe(false)
+    expect(result.error?.issues[0].path).toEqual(['rules', 0, 'config', 'grouping'])
+  }
+})
+
+it('障害パターン以外のルールに付けた grouping は読み込まない（サーバーと同じく 422 の前に止める）', () => {
+  for (const [ruleType, config] of [
+    ['metric_threshold', { metric_key: 'x', threshold: 80, grouping: 'shared' }],
+    ['event_score', { threshold: 60, grouping: 'host' }],
+  ] as const) {
+    const result = alertRulesFileSchema.safeParse({
+      format: 'vea-alert-rules', version: 1,
+      rules: [{ name: 'Other', rule_type: ruleType, is_enabled: true, alert_level: 'warning', config }],
+    })
+    expect(result.success, ruleType).toBe(false)
+    expect(result.error?.issues[0].message).toBe('grouping_rule_type')
+    expect(result.error?.issues[0].path).toEqual(['rules', 0, 'config', 'grouping'])
+  }
+})

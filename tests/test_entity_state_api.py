@@ -1791,3 +1791,141 @@ async def test_inventory_status_returns_paths_columns(state_client, state_sessio
         setattr(state_settings, flag, False)
         assert (await state_client.get(STATUS)).json()["paths_enabled"] is False, flag
         setattr(state_settings, flag, True)
+
+
+# --- 要素で引く（Issue #553 の PR G。ホストの詳細画面が、そのホストに割り当てたライセンスだけを読む） ---
+
+
+async def test_entity_states_can_be_filtered_by_element(state_client, state_session, fixed_now):
+    """``element`` を ``key`` と一緒に渡すと、その要素の行だけを返す（ほかのホスト・クラスタの割り当ては返さない）。"""
+    vc = await add_center(state_session)
+    await recorded(state_session, vc)
+    state_session.add_all([
+        license_row(vc, "host-10", "2027-01-01T00:00:00Z", entity_name="esx-10"),
+        license_row(vc, "host-11", "2027-02-01T00:00:00Z", entity_name="esx-11"),
+        license_row(vc, "domain-c1", None, target="cluster", entity_name="cl01"),
+    ])
+    await state_session.flush()
+
+    response = await get_states(state_client, vc, "ServiceInstance", key="vcenter.license", element="host-10")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "ok"
+    assert [(item["key"], item["key_label"], item["element"]) for item in body["items"]] == [
+        ("vcenter.license", "ライセンス", "host-10"),
+    ]
+    assert body["items"][0]["value"]["expires_at"] == "2027-01-01T00:00:00Z"
+    # 割り当てが無いホストは空（404 にしない）
+    empty = await get_states(state_client, vc, "ServiceInstance", key="vcenter.license", element="host-99")
+    assert empty.status_code == 200 and empty.json()["items"] == []
+    # 要素は key と一緒のときだけ。長さも確かめる
+    assert (await get_states(state_client, vc, "ServiceInstance", element="host-10")).status_code == 422
+    for element in ("", "x" * 513):
+        assert (await get_states(
+            state_client, vc, "ServiceInstance", key="vcenter.license", element=element,
+        )).status_code == 422, len(element)
+
+
+async def test_entity_state_element_rejects_control_characters(state_client, state_session):
+    """``element`` も moid と同じく、C0 の制御文字と DEL を 422 にする（NUL は PostgreSQL で 500 になる）。"""
+    vc = await add_center(state_session)
+    await recorded(state_session, vc)
+    for element in ("host\x00-10", "host\x1f", "host\x7f"):
+        response = await get_states(state_client, vc, "ServiceInstance", key="vcenter.license", element=element)
+        assert response.status_code == 422, repr(element)
+    # 512 文字ちょうどは受け付ける（列の長さ）
+    response = await get_states(state_client, vc, "ServiceInstance", key="vcenter.license", element="x" * 512)
+    assert response.status_code == 200, response.text
+
+
+async def test_entity_state_element_only_narrows_the_rows_of_the_key(state_client, state_session):
+    """``element`` は ``key`` の行を絞るだけで、キーごとに返す範囲（公開の範囲）を広げない。
+
+    - 要素を持つキー（センサー・マウント・NFS の接続先）でも、``key`` だけで返す行の部分集合になる。
+    - 要素の無いキーに、別のキーの要素の名前を渡しても、別のキーの行（NFS の接続先など）は返らない。
+    - ``key`` 無しの ``element`` は 422（要素を持つキーの行を、``key`` を指定せずに引けない）。
+    """
+    vc = await add_center(state_session)
+    await recorded(state_session, vc)
+    await mount_recorded(state_session, vc, started=T2)
+    state_session.add_all([
+        state_row(vc, "h1", "host.connection", {"connection_state": "connected"}, entity_type="HostSystem"),
+        state_row(vc, "h1", "host.sensor", {"health": "green"}, entity_type="HostSystem", element="sensor-a"),
+        state_row(vc, "h1", "host.sensor", {"health": "red"}, entity_type="HostSystem", element="datastore-1"),
+        mount_row(vc, "h1", "datastore-1"),
+        mount_row(vc, "h1", "datastore-2"),
+        state_row(vc, "h1", "storage.nfs", {"remote_host": "nfs.example", "remote_path": "/export"},
+                  entity_type="HostSystem", element="datastore-1"),
+    ])
+    await state_session.flush()
+
+    for key in ("host.connection", "host.sensor", "storage.mount", "storage.nfs"):
+        whole = (await get_states(state_client, vc, "h1", key=key)).json()
+        for element in ("sensor-a", "datastore-1", "datastore-2", "absent"):
+            narrowed = await get_states(state_client, vc, "h1", key=key, element=element)
+            assert narrowed.status_code == 200, (key, element, narrowed.text)
+            body = narrowed.json()
+            assert body["items"] == [item for item in whole["items"] if item["element"] == element], (key, element)
+            assert {item["key"] for item in body["items"]} <= {key}
+            # 収集の状態（どの記録の時刻か）は、key だけのときと同じ
+            assert {k: v for k, v in body.items() if k != "items"} == {
+                k: v for k, v in whole.items() if k != "items"
+            }, (key, element)
+    # 要素の無いキーに NFS の要素の名前を渡しても、NFS の接続先は返らない
+    plain = (await get_states(state_client, vc, "h1", key="host.connection", element="datastore-1")).json()
+    assert plain["items"] == []
+    assert "nfs.example" not in json.dumps(plain)
+    # key 無しの element は 422
+    assert (await get_states(state_client, vc, "h1", element="datastore-1")).status_code == 422
+
+
+async def test_entity_states_without_element_keep_the_same_query(state_client, state_session):
+    """``element`` を渡さない既存の呼び出しは、SQL に要素の条件を足さない（応答・索引の使い方が変わらない）。
+
+    ``element`` を渡したときは、一意の制約（vcenter_id・moid・key・element）の 4 列をすべて等号か IN で指定する
+    （既存の索引の先頭からの一致で引ける）。
+    """
+    from sqlalchemy import event
+
+    vc = await add_center(state_session)
+    await recorded(state_session, vc)
+    state_session.add_all([
+        state_row(vc, "h1", "host.connection", {"connection_state": "connected"}, entity_type="HostSystem"),
+        license_row(vc, "h1", "2027-01-01T00:00:00Z"),
+    ])
+    await state_session.flush()
+
+    import re
+
+    calls: list[list[str]] = []
+
+    def capture(_conn, _cursor, statement, _parameters, _context, _executemany):
+        if "FROM inventory_entity_states" in statement and "WHERE" in statement:
+            calls[-1].append(statement.split("WHERE", 1)[1])
+
+    async def read(moid, **params):
+        calls.append([])
+        return (await get_states(state_client, vc, moid, **params)).json()
+
+    def condition(column):
+        return re.compile(rf'inventory_entity_states\."?{column}"? (=|IN)')
+
+    engine = state_session.bind.sync_engine
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        plain = await read("h1")
+        keyed = await read("h1", key="host.connection")
+        narrowed = await read("ServiceInstance", key="vcenter.license", element="h1")
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+
+    assert [item["key"] for item in plain["items"]] == ["host.connection"]
+    assert [item["key"] for item in keyed["items"]] == ["host.connection"]
+    assert [item["element"] for item in narrowed["items"]] == ["h1"]
+    assert all(calls), calls
+    # element を渡さない呼び出しは、どの問い合わせにも要素の条件が無い（今までと同じ SQL）
+    for where in calls[0] + calls[1]:
+        assert not condition("element").search(where), where
+    # element を渡すと、行を読む問い合わせが一意の制約の 4 列をすべて指定する
+    assert any(all(condition(column).search(where) for column in ("vcenter_id", "moid", "key", "element"))
+               for where in calls[2]), calls[2]

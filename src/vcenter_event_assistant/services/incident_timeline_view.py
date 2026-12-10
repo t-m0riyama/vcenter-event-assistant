@@ -51,6 +51,7 @@ from vcenter_event_assistant.api.schemas.incident_timeline_view import (
     IncidentTimelineDetectedPatternDetectionRow,
     IncidentTimelineCandidateDatastore,
     IncidentTimelineCandidateDatastores,
+    IncidentTimelineDeviceDatastores,
     IncidentTimelineDetectedPatternGroup,
     IncidentTimelineDetectedPatternGroupRow,
     IncidentTimelineDetectedPatternRow,
@@ -125,8 +126,9 @@ from vcenter_event_assistant.services.event_patterns.detection import PatternDet
 from vcenter_event_assistant.services.event_patterns.group_relations import (
     CandidateDatastores,
     GroupRelations,
+    device_datastores,
     read_candidate_datastores,
-    read_group_relations,
+    read_group_relations_safely,
     relations_observation,
 )
 from vcenter_event_assistant.services.event_patterns.grouping import DetectionGroup, group_detections
@@ -1739,7 +1741,7 @@ def _detected_pattern_row(row: PatternDetection | DetectionGroup, ctx: _GroupCon
     names = ctx.names
     if not isinstance(row, DetectionGroup):
         return IncidentTimelineDetectedPatternDetectionRow(detection=_detected_pattern_item(row, names))
-    observed_at, status, unobserved, candidates = None, None, None, None
+    observed_at, status, unobserved, candidates, on_device = None, None, None, None, None
     if row.scope.kind == "cluster":
         observation = relations_observation(row, ctx.relations, ctx.stale_after)
         observed_at, status, unobserved = observation.observed_at, observation.status, observation.unobserved_hosts
@@ -1748,6 +1750,14 @@ def _detected_pattern_row(row: PatternDetection | DetectionGroup, ctx: _GroupCon
             candidates = IncidentTimelineCandidateDatastores(
                 total=found.total,
                 items=[IncidentTimelineCandidateDatastore(moid=moid, name=name) for moid, name in found.items],
+            )
+    else:
+        mapped = device_datastores(row, ctx.relations)
+        if mapped is not None:
+            on_device = IncidentTimelineDeviceDatastores(
+                total=mapped.total,
+                items=[IncidentTimelineCandidateDatastore(moid=moid, name=name) for moid, name in mapped.items],
+                stale=mapped.stale,
             )
     return IncidentTimelineDetectedPatternGroupRow(group=IncidentTimelineDetectedPatternGroup(
         group_id=row.group_id,
@@ -1768,6 +1778,7 @@ def _detected_pattern_row(row: PatternDetection | DetectionGroup, ctx: _GroupCon
         relations_observed_at=observed_at,
         relations_status=status,
         relations_unobserved_hosts=unobserved,
+        device_datastores=on_device,
     ))
 
 
@@ -1781,8 +1792,11 @@ async def _collect_detected_patterns(session: AsyncSession, scope: _Scope) -> _D
     kept = detections[:_DETECTED_PATTERNS_LIMIT]
     # まとめる前の検知（今の項目）は変えず、まとまりは別の項目で返す（Issue #573）。
     # クラスタは検知ごとの first_utc の時点の関係で引く（クラスタでまとまりうる検知が無ければ読まない）。
-    relations = await read_group_relations(session, detections)
-    rows = group_detections(detections, relations.clusters)
+    # 読み取りが例外でも、ビュー全体は返す（読めた分でまとめる）。データストアの名前を読むのは、この画面だけ。
+    relations = await read_group_relations_safely(
+        session, detections, context="タイムラインの障害パターン", with_datastores=True,
+    )
+    rows = group_detections(detections, relations.clusters, relations.local_devices)
     kept_rows = rows[:_DETECTED_PATTERNS_LIMIT]
     names = await _vcenter_names(session, {d.vcenter_id for d in kept} | {r.vcenter_id for r in kept_rows})
     ctx = _GroupContext(
@@ -2042,6 +2056,7 @@ async def _collect_alerts(session: AsyncSession, scope: _Scope) -> _Collected:
             AlertHistory.alert_level,
             AlertHistory.state,
             AlertHistory.context_key,
+            AlertHistory.resource_label,
             AlertHistory.rule_id,
             AlertRule.name.label("rule_name"),
             AlertRule.rule_type,
@@ -2150,7 +2165,8 @@ def _alert_entry(
                 if group_scope is not None:
                     ref["scope_kind"] = group_scope.kind
                     ref["scope_value"] = group_scope.value
-                    target = scope_labels.get((vcenter_id, group_scope)) or moid
+                    # 登録したときの表記（台数つき）があればそれを使い、通知した文面と同じにする（PR F2）。
+                    target = row.resource_label or scope_labels.get((vcenter_id, group_scope)) or moid
                 else:
                     target = moid
             else:

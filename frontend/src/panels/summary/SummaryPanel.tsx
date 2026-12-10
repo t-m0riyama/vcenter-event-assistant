@@ -255,7 +255,7 @@ function SummaryBody({ data, vcenterNameOf, summaryFailed }: {
                     '—'
                   )}
                 </td>
-                <EventEntityCell event={e} timeZone={timeZone} vcenterName={vcenterNameOf(e.vcenter_id)} />
+                <EventEntityCell event={e} vcenterName={vcenterNameOf(e.vcenter_id)} />
                 <td>
                   <ScoreBadge score={e.notable_score} />
                 </td>

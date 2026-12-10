@@ -29,6 +29,15 @@
   line-clamp: 2;
 }
 
+/* 詳細画面へのリンクにしない対象名（moid の無い行・範囲外の種類。Issue #553 の PR H）も、同じく 2 段までにする */
+.event-entity-cell__text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
 /* 対象名のリンクの下の余白（負の margin で打ち消した分）が vCenter 名に重ならないよう、そのぶん離す */
 .event-entity-cell__name + .event-entity-cell__vcenter {
   margin-top: var(--spacing-1);
