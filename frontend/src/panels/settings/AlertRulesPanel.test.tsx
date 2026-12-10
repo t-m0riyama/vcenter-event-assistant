@@ -3,6 +3,9 @@
  */
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { MUTATION_NETWORK_ERROR_MESSAGE } from '../../api'
+import { AUTH_DISABLED_ME, AuthContext } from '../../auth/authContext'
+import { roleAtLeast } from '../../auth/roles'
 import { AlertRulesPanel } from './AlertRulesPanel'
 
 function jsonResponse(data: unknown, status = 200, headers?: Record<string, string>): Response {
@@ -468,4 +471,205 @@ it('障害パターンを複数選択して作り、一覧の行でパターン�
   } finally {
     vi.unstubAllGlobals()
   }
+})
+
+describe('障害パターンの通知のまとめ方', () => {
+  const revision = '81d535f3-9d2b-4050-a276-284566833a48'
+  const HINT = 'まとめると、同じデバイス ID かクラスタの 2 台以上で検知したとき、そのまとまりの通知を 1 通にし、件名と本文にその名前とホストの台数を出します。通知するかどうかと時期は、ホストごとに通知するときと同じ判定で決まります。検知したホストが 1 台だけのときは、ホストごとの通知と同じです。'
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  function serve(initial: Record<string, unknown>[]) {
+    let rules = initial
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/metrics/catalog') return jsonResponse({ metrics: [] })
+      if (url === '/api/event-patterns') return jsonResponse([])
+      if (init?.method === 'POST') {
+        rules = [{
+          ...JSON.parse(String(init.body)), id: 1, is_enabled: true, created_at: '2026-12-09T00:00:00Z', revision,
+        }]
+        return jsonResponse(rules[0], 201)
+      }
+      if (init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body))
+        delete body.revision
+        rules = [{ ...rules[0], ...body, revision: '24cc5d8e-b239-4250-80fb-e6478ff2c8bc' }]
+        return jsonResponse(rules[0])
+      }
+      return jsonResponse(rules)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const bodies = (method: string) => fetchMock.mock.calls
+      .filter((c) => (c[1] as RequestInit | undefined)?.method === method)
+      .map((c) => JSON.parse(String((c[1] as RequestInit).body)))
+    return { bodies }
+  }
+
+  it('追加では障害パターンのときだけ選べ、まとめたときだけ grouping を送る', async () => {
+    const { bodies } = serve([])
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    fireEvent.change(await screen.findByLabelText('ルール名'), { target: { value: 'PDL' } })
+    expect(screen.queryByLabelText('通知のまとめ方')).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('タイプ'), { target: { value: 'event_pattern' } })
+    const grouping = screen.getByLabelText('通知のまとめ方')
+    expect(grouping).toHaveValue('host')
+    expect(grouping).toHaveAccessibleDescription(HINT)
+    // 説明は畳んでおき（編集行を伸ばさず、保存を画面の下へ押し出さない）、開けば読める。
+    const more = screen.getByText('まとめ方の説明').closest('details')!
+    expect(more).not.toHaveAttribute('open')
+    expect(more).toHaveTextContent(HINT)
+    expect(within(grouping).getAllByRole('option').map((o) => o.textContent)).toEqual([
+      'ホストごとに通知', '同じデバイス・同じクラスタのホストをまとめて通知',
+    ])
+    fireEvent.change(grouping, { target: { value: 'shared' } })
+    // 種別を変えたら欄を隠し、まとめ方は送らない。
+    fireEvent.change(screen.getByLabelText('タイプ'), { target: { value: 'event_score' } })
+    expect(screen.queryByLabelText('通知のまとめ方')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '追加' }))
+    await waitFor(() => expect(bodies('POST')).toHaveLength(1))
+    expect(bodies('POST')[0].config).toEqual({ threshold: 60, cooldown_minutes: 10 })
+  })
+
+  it('追加で「まとめて通知」を選ぶと grouping: shared を送り、一覧の条件に出す', async () => {
+    const { bodies } = serve([])
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    fireEvent.change(await screen.findByLabelText('ルール名'), { target: { value: 'PDL' } })
+    fireEvent.change(screen.getByLabelText('タイプ'), { target: { value: 'event_pattern' } })
+    // 選び直した値は、種別を行き来しても残る（送るのは障害パターンのときだけ）。
+    fireEvent.change(screen.getByLabelText('通知のまとめ方'), { target: { value: 'shared' } })
+    fireEvent.change(screen.getByLabelText('タイプ'), { target: { value: 'event_score' } })
+    fireEvent.change(screen.getByLabelText('タイプ'), { target: { value: 'event_pattern' } })
+    expect(screen.getByLabelText('通知のまとめ方')).toHaveValue('shared')
+    fireEvent.click(screen.getByRole('button', { name: '追加' }))
+    await waitFor(() => expect(bodies('POST')).toHaveLength(1))
+    expect(bodies('POST')[0].config).toEqual({ pattern_ids: [], cooldown_minutes: 10, grouping: 'shared' })
+    const row = await screen.findByLabelText('PDL、警告、障害パターン、有効')
+    expect(row).toHaveTextContent('すべてのパターン・まとめて通知')
+  })
+
+  it('grouping の無い既存のルールを開いて保存しても grouping を付けず、変えたときだけ送る', async () => {
+    const stored = {
+      id: 3, name: 'Storage', rule_type: 'event_pattern', is_enabled: true, alert_level: 'error',
+      config: { pattern_ids: [], cooldown_minutes: 10 }, created_at: '2026-10-01T00:00:00Z', revision,
+    }
+    const { bodies } = serve([stored])
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    const row = await screen.findByLabelText('Storage、エラー、障害パターン、有効')
+    expect(row).toHaveTextContent('すべてのパターン')
+    expect(row).not.toHaveTextContent('まとめて通知')
+    fireEvent.click(row)
+    const edit = within(row.closest('li')!)
+    const grouping = edit.getByLabelText('Storage の通知のまとめ方')
+    expect(grouping).toHaveValue('host')
+    expect(grouping).toHaveAccessibleDescription(HINT)
+    expect(edit.getByRole('button', { name: '保存' })).toBeDisabled()
+    // 一度変えて戻すと、変更なしに戻る。
+    fireEvent.change(grouping, { target: { value: 'shared' } })
+    fireEvent.change(grouping, { target: { value: 'host' } })
+    expect(edit.getByRole('button', { name: '保存' })).toBeDisabled()
+    fireEvent.change(edit.getByLabelText(/Storage の再通知間隔/), { target: { value: '20' } })
+    fireEvent.click(edit.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(bodies('PATCH')).toHaveLength(1))
+    expect(bodies('PATCH')[0]).toEqual({ revision, config: { pattern_ids: [], cooldown_minutes: 20 } })
+
+    const reopened = await screen.findByLabelText('Storage、エラー、障害パターン、有効')
+    const again = within(reopened.closest('li')!)
+    fireEvent.change(again.getByLabelText('Storage の通知のまとめ方'), { target: { value: 'shared' } })
+    fireEvent.click(again.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(bodies('PATCH')).toHaveLength(2))
+    expect(bodies('PATCH')[1]).toEqual({
+      revision: '24cc5d8e-b239-4250-80fb-e6478ff2c8bc',
+      config: { pattern_ids: [], cooldown_minutes: 20, grouping: 'shared' },
+    })
+    await waitFor(() => expect(reopened).toHaveTextContent('すべてのパターン・まとめて通知'))
+  })
+
+  const SHARED_RULE = {
+    id: 5, name: 'Grouped', rule_type: 'event_pattern', is_enabled: true, alert_level: 'error',
+    config: { pattern_ids: ['pdl'], cooldown_minutes: 10, grouping: 'shared', future_key: { keep: true } },
+    created_at: '2026-10-01T00:00:00Z', revision,
+  }
+
+  it('ホストごとに戻して保存すると grouping のキーを消し、知らないキーは残す', async () => {
+    const { bodies } = serve([SHARED_RULE])
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    const row = await screen.findByLabelText('Grouped、エラー、障害パターン、有効')
+    fireEvent.click(row)
+    const edit = within(row.closest('li')!)
+    fireEvent.change(edit.getByLabelText('Grouped の通知のまとめ方'), { target: { value: 'host' } })
+    fireEvent.click(edit.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(bodies('PATCH')).toHaveLength(1))
+    // 新規作成と同じく、ホストごとは設定に書かない（エクスポートに "host" が残らない）。
+    expect(bodies('PATCH')[0]).toEqual({
+      revision, config: { pattern_ids: ['pdl'], cooldown_minutes: 10, future_key: { keep: true } },
+    })
+  })
+
+  it('まとめ方だけを変えて保存しても、知らないキーを残す', async () => {
+    const { bodies } = serve([{ ...SHARED_RULE, config: { pattern_ids: [], cooldown_minutes: 10, future_key: 1 } }])
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    const row = await screen.findByLabelText('Grouped、エラー、障害パターン、有効')
+    fireEvent.click(row)
+    const edit = within(row.closest('li')!)
+    fireEvent.change(edit.getByLabelText('Grouped の通知のまとめ方'), { target: { value: 'shared' } })
+    fireEvent.click(edit.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(bodies('PATCH')).toHaveLength(1))
+    expect(bodies('PATCH')[0].config).toEqual({
+      pattern_ids: [], cooldown_minutes: 10, future_key: 1, grouping: 'shared',
+    })
+  })
+
+  it('viewer には選択を無効にして出す', async () => {
+    serve([SHARED_RULE])
+    const me = { ...AUTH_DISABLED_ME, auth_enabled: true, role: 'viewer' as const }
+    render(
+      <AuthContext.Provider value={{ me, hasRole: (r) => roleAtLeast(me.role, r), logout: async () => {} }}>
+        <AlertRulesPanel onError={vi.fn()} />
+      </AuthContext.Provider>,
+    )
+    const row = await screen.findByLabelText('Grouped、エラー、障害パターン、有効')
+    fireEvent.click(row)
+    const grouping = within(row.closest('li')!).getByLabelText('Grouped の通知のまとめ方')
+    expect(grouping).toHaveValue('shared')
+    expect(grouping).toBeDisabled()
+    expect(screen.queryByRole('button', { name: '追加' })).not.toBeInTheDocument()
+  })
+
+  it('保存の 422 と通信の失敗は onError に出し、選んだまとめ方を残す', async () => {
+    serve([SHARED_RULE])
+    const onError = vi.fn()
+    render(<AlertRulesPanel onError={onError} />)
+    const row = await screen.findByLabelText('Grouped、エラー、障害パターン、有効')
+    fireEvent.click(row)
+    const edit = within(row.closest('li')!)
+    const grouping = edit.getByLabelText('Grouped の通知のまとめ方')
+    fireEvent.change(grouping, { target: { value: 'host' } })
+
+    const realFetch = globalThis.fetch as ReturnType<typeof vi.fn>
+    realFetch.mockImplementationOnce(async () => jsonResponse(
+      { detail: 'config.grouping must be one of: host, shared' }, 422,
+    ))
+    fireEvent.click(edit.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(onError).toHaveBeenCalledWith('config.grouping must be one of: host, shared'))
+    expect(grouping).toHaveValue('host')
+
+    realFetch.mockImplementationOnce(async () => { throw new TypeError('Failed to fetch') })
+    fireEvent.click(edit.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(onError).toHaveBeenCalledWith(MUTATION_NETWORK_ERROR_MESSAGE))
+    expect(grouping).toHaveValue('host')
+    expect(edit.getByRole('button', { name: '保存' })).toBeEnabled()
+  })
+
+  it('障害パターン以外のルールには欄を出さない', async () => {
+    serve([{
+      id: 4, name: 'Score', rule_type: 'event_score', is_enabled: true, alert_level: 'warning',
+      config: { threshold: 60, cooldown_minutes: 10 }, created_at: '2026-10-01T00:00:00Z', revision,
+    }])
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    fireEvent.click(await screen.findByLabelText('Score、警告、イベントスコア、有効'))
+    expect(screen.queryByLabelText(/通知のまとめ方/)).not.toBeInTheDocument()
+  })
 })

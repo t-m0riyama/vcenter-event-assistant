@@ -127,4 +127,27 @@ describe('alertRuleDrafts', () => {
     drafts = applyAlertRuleEdit(drafts, rule({ alert_level: 'error' }), { alert_level: 'error' })
     expect(drafts).toEqual({})
   })
+
+  it('障害パターンのまとめ方は、設定に無ければホストごととして扱い、同じ値に戻したら下書きから外す', () => {
+    const pattern = rule({ rule_type: 'event_pattern', config: { pattern_ids: [], cooldown_minutes: 10 } })
+    expect(draftValues(pattern, undefined).grouping).toBe('host')
+    expect(draftValues(rule({ rule_type: 'event_pattern', config: { grouping: 'shared' } }), undefined).grouping)
+      .toBe('shared')
+    let drafts = applyAlertRuleEdit({}, pattern, { grouping: 'shared' })
+    expect(drafts[key].edits).toEqual({ grouping: 'shared' })
+    drafts = applyAlertRuleEdit(drafts, pattern, { grouping: 'host' })
+    expect(drafts).toEqual({})
+  })
+
+  it('まとめ方を編集中に、サーバが同じ値を明示したら競合にせず、同じ値に変わったら下書きを外す', () => {
+    const pattern = rule({ rule_type: 'event_pattern', config: { pattern_ids: [] } })
+    const drafts = applyAlertRuleEdit({}, pattern, { grouping: 'shared' })
+    const reloaded = rule({
+      rule_type: 'event_pattern', revision: recentRevision, config: { pattern_ids: [], grouping: 'host' },
+    })
+    // サーバで明示的に host にしただけ（値は同じ）なら競合にしない。
+    expect(reconcileAlertRuleDrafts(drafts, [reloaded])[key].conflict).toBe(false)
+    const sharedElsewhere = { ...reloaded, config: { pattern_ids: [], grouping: 'shared' } }
+    expect(reconcileAlertRuleDrafts(drafts, [sharedElsewhere])).toEqual({})
+  })
 })
