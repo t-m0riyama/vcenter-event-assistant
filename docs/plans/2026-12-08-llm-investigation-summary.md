@@ -122,7 +122,10 @@ Issue #555 の決定（コメント、2026-12-08）と、本書の 13 章の決�
 - `GUARDED`（104〜117 行）に挙げたパッケージ（`services.llm`、`services.chat`、`services.digest`、`services.incident_timeline_view`、調査資料の出力、通知、監査など）から import を推移的にたどり、状態の表・対応の表を読むモジュール（`READERS`、83〜91 行）に届かないことを確かめる。
 - `services.event_patterns.group_relations`（データストアの名前を読む）は、`VETTED_READERS`（65〜72 行）に挙げた入口からだけ届いてよい。新しい入口から届くとテストが落ちる。
 - `device_datastores` の名前を書いてよいモジュールは `DEVICE_DATASTORES_ALLOWED`（76〜81 行）に限る。
-- 本書の材料の組み立て（PR B）は `services.incident_timeline_view` を import するため、`group_relations` に届く。PR B で、そのモジュールを `VETTED_READERS` の入口に、理由を添えて足す（材料はデータストアの名前の欄を許可リストで落とす。2.3）。許可リストは欄を名前で選ぶので、`device_datastores` の名前は書かない（書く必要が出たら `DEVICE_DATASTORES_ALLOWED` に足す）。
+- このテストが見るのは、`GUARDED` のパッケージの下のモジュールだけである。
+- タイムラインの応答の型（`api/schemas/incident_timeline_view.py`）が import するのは、型の定義（`api.schemas.base`、`api.schemas.inventory`、`services.event_patterns.definitions`）だけである（7〜17 行）。`group_relations` には届かない。
+
+本書のモジュールをこのテストにどう載せるかは、9.1 と 10 章に書いた（設計）。
 
 ## 2. 匿名化の調査（送る欄の許可リスト）
 
@@ -144,6 +147,8 @@ JSON 全体に匿名化をかけて送る方式は採らない。1.2 のとお�
 - **自由記述や、複数の値を含む文は N にする。** 登録した名前だけの置換では、登録していない固有名が残る。決定のとおり、渡さない（例外なし）。
 - **内部の ID（行の ID、外部キー、ハッシュ）は N にする。** 材料の中では、リクエストごとに振る短い ID（`E1`、`A2` など）で指す（5.3）。
 - **プラグインが任意の値を入れられる種類の名前**（`metric_key`、`log_kind`）は、組み込みの値の一覧に有るものだけ P にし、無いものは N にする。
+- イベントの種別（`event_type`）は P にする。プラグインも値を入れられるが、種別は vSphere の型の名前か、プラグインが宣言する種別の名前で、障害パターンの判定や平常との比較が種別そのものを鍵にしている。組み込みの一覧を持てないため、`metric_key` と同じ規則は当てない（14 章の「確かめられなかったこと」に、プラグインの種別の実際の値を挙げた）。
+- **どの欄にも当てはまらない値は N にする。** 診断の引数で 4 つの型のどれにも全体一致しない値、読めないスナップショットの結果などがこれにあたる。
 
 I の区分（`token_for` に渡す名前）は、既存の `entity`、`moid`、`user`、`vcenter` に、`host`（ログのホスト名、診断の接続先）、`device`（ストレージのデバイス ID）、`ip`（診断の引数の IPv4）を足す。チャットの関数（`_COLLECT_KEYS`、`anonymize_chat_for_llm`）は変えない（9.2）。
 
@@ -157,33 +162,39 @@ I の区分（`token_for` に渡す名前）は、既存の `entity`、`moid`、
 | `Incident.title`（件名）、`summary`（要約） | N | 13.6 の決定。自由記述 |
 | `Incident.assignee`、`created_by`、`updated_by` | I（user） | 人名。値の全体を置き換える |
 | `Incident.id`、`revision` | N | 内部の値 |
+| 写しと経過のすべての表の `id`、`incident_id`（`IncidentEntry`、`IncidentEvent`、`IncidentAlert`、`IncidentLog`、`IncidentDiagnosticRun`、`IncidentSnapshot`） | N | 内部の ID と外部キー。写しの `id` は根拠の参照（5.3）に使うが送らない |
 | `IncidentEvent.event_type`、`severity`、`notable_score`、`occurred_at`、`entity_type`、`added_at` | P | 列挙、数値、時刻 |
 | `IncidentEvent.entity_name`（entity）、`entity_moid`（moid）、`vcenter_name`（vcenter）、`user_name`、`added_by`（user） | I | 値の全体を置き換える。`vcenter_name` は写しの値そのものを登録する（2.6） |
 | `IncidentEvent.message`、`user_comment` | N | 13.5 の決定（本文）。`user_comment` も自由記述 |
-| `IncidentEvent.id`、`event_id`、`vcenter_id`、`collector_id`、`vmware_key` | N | 内部の ID。`id` は根拠の参照（5.3）に使うが送らない |
+| `IncidentEvent.event_id`、`vcenter_id`、`collector_id`、`vmware_key` | N | 内部の ID |
 | `IncidentAlert.alert_level`、`state`、`rule_type`、`occurred_at`、`added_at` | P | 列挙と時刻 |
 | `IncidentAlert.rule_name` | N | 利用者が付けたルールの名前。自由記述 |
 | `IncidentAlert.entity_moid`（moid）、`vcenter_name`（vcenter）、`added_by`（user） | I | 同上 |
 | `IncidentAlert.entity_name` | I（entity） | 共通の対象の鍵（Issue #573）の通知では、moid の代わりに「クラスタ cl01」のような表記が入り、`entity_moid` は None（`services/incidents.py:366-403`）。値の全体を 1 つのトークンにする |
 | `IncidentAlert.context_key` | N | 内部のキー（`services/alerting/alert_eval_common.py:92-94`）。共通の対象の鍵では `@device/<デバイス ID>` を含む |
-| `IncidentAlert.id`、`alert_history_id`、`rule_id`、`vcenter_id` | N | 内部の ID |
+| `IncidentAlert.alert_history_id`、`rule_id`、`vcenter_id` | N | 内部の ID |
 | `IncidentLog.log_kind` | 組み込みの値（`vmkernel`、`hostd`、`vpxa`）は P、それ以外は N | 遠隔のログのコレクタの組み込みの種類（`packages/remote-log-collector/src/vea_remote_log_collector/config.py:10`）。プラグインが任意の値を宣言できる |
 | `IncidentLog.severity`、`occurred_at`、`collected_at`、`effective_at`、`message_truncated`、`added_at` | P | 列挙、時刻、真偽 |
 | `IncidentLog.host`（host）、`vcenter_name`（vcenter）、`added_by`（user） | I | 値の全体を置き換える。`host` が IPv4 でも同じ |
 | `IncidentLog.message` | N | 13.5 の決定（ログの本文も本文として扱う） |
-| `IncidentLog.id`、`log_id`、`vcenter_id`、`collector_id`、`source_id`、`file_generation`、`byte_offset` | N | 内部の ID と位置 |
+| `IncidentLog.log_id`、`vcenter_id`、`collector_id`、`source_id`、`file_generation`、`byte_offset` | N | 内部の ID と位置 |
 | `IncidentEntry.kind`、`created_at`、`deleted_at` | P | 経過の種類と時刻 |
 | `IncidentEntry.author`、`deleted_by` | I（user） | 人名 |
 | `IncidentEntry.body`（`kind` が `note`、`change`、`diagnostic`、改訂 6 で足す `llm`） | N | 自由記述。`change` には件名と担当の前後の値、`diagnostic` にはコマンドの題とホスト名が文に入る（1.4）。状態の変化は、構造の欄から作る |
 | `IncidentEntry.body`（`kind` が `link`） | P | 定型の文と件数だけ（`services/incidents.py:501-522`） |
 | `IncidentDiagnosticRun.command_kind`、`product`、`executed`、`status`、`exit_status`、`error_code`、`elapsed_ms`、`started_at`、`finished_at`、`stdout_truncated`、`stderr_truncated`、`ssh_port` | P | 列挙、数値、時刻 |
 | `IncidentDiagnosticRun.command_ref`、`command_title` | 組み込みのコマンド（`command_kind` が `builtin`）は P、カスタムは N | 組み込みは定数。カスタムは admin が付けた名前と ID |
-| `IncidentDiagnosticRun.params` | 値は型ごと: `vmnic`・`vmk` は P、`ipv4` は I（ip）、`device` は I（device）。キーは組み込みのコマンドだけ P、カスタムは送らない（値だけを並べる） | 引数は 4 つの型のどれかに全体一致する値に限られる（`services/diagnostics/catalog.py:14-19`、`:70-76`）。保存した行には型が無いので、値の形で型を決める |
+| `IncidentDiagnosticRun.params` | 値は型ごと: `vmnic`・`vmk` は P、`ipv4` は I（ip）、`device` は I（device）。4 つの型のどれにも全体一致しない値は N。キーは組み込みのコマンドだけ P、カスタムは送らない（値だけを並べる） | 引数は 4 つの型のどれかに全体一致する値に限られる（`services/diagnostics/catalog.py:14-19`、`:70-76`）。保存した行には型が無いので、値の形で型を決める |
 | `IncidentDiagnosticRun.host_name`、`ssh_host`（host）、`ssh_username`、`run_by`（user） | I | 値の全体を置き換える |
 | `IncidentDiagnosticRun.command_line`、`stdout`、`stderr` | N | 機器の出力と、引数を埋め込んだ文。固有名の位置が決まらない |
-| `IncidentDiagnosticRun.id`、`target_id` | N | 内部の ID |
-| `IncidentSnapshot` と、紐付けたスナップショットの `result_payload` | `result_payload` はタイムラインの応答と同じ型（保存時の `POST /api/incident-timeline/view` の結果。`db/models.py:1175-1178`）なので、2.3 の表で選ぶ。`from_time`、`to_time`、`timestamp_utc`、`snapshot_kind` は P | 材料に入れる範囲は 3.3 |
-| `IncidentTimelineManualSnapshot.operator_note`、`trigger_evidence`、`graph_context`、`build_request_payload`、`view_request_payload`、`trigger_id`、`added_by` 以外の ID | N | 自由記述（自動のスナップショットでは、ルール名とキーが入る。`services/incident_timeline_snapshot.py:93-106`）、画面の状態、要求の写し |
+| `IncidentDiagnosticRun.target_id` | N | 内部の ID |
+| `IncidentSnapshot.added_at` | P | 紐付けた時刻 |
+| `IncidentSnapshot.added_by` | I（user） | 人名 |
+| `IncidentSnapshot.snapshot_id` | N | 内部の ID（紐付けたスナップショットの行を指す） |
+| `IncidentTimelineManualSnapshot.from_time`、`to_time`、`timestamp_utc`、`snapshot_kind`、`created_at` | P | 期間、時刻、列挙 |
+| `IncidentTimelineManualSnapshot.result_payload` | タイムラインの応答と同じ型（保存時の `POST /api/incident-timeline/view` の結果。`db/models.py:1175-1178`）なので、2.3 の表で欄を選ぶ。型として読めない結果は材料に入れず、プレビューに「読めなかった保存の結果 n 件」と出す | 材料に入れる範囲は 3.3 |
+| `IncidentTimelineManualSnapshot.operator_note`、`trigger_evidence`、`graph_context`、`build_request_payload`、`view_request_payload` | N | 自由記述（自動のスナップショットでは、ルール名とキーが入る。`services/incident_timeline_snapshot.py:93-106`）、画面の状態、要求の写し |
+| `IncidentTimelineManualSnapshot.id`、`trigger_id` | N | 内部の ID |
 
 ### 2.3 タイムラインの手掛かり（`IncidentTimelineViewResponse`）の欄ごと
 
@@ -217,7 +228,7 @@ I の区分（`token_for` に渡す名前）は、既存の `entity`、`moid`、
 | 同上の `group.candidate_datastores`、`group.device_datastores` | `total`、`stale` は P。`items[]`（`moid`、`name`）は N（暫定。15 章の 1） | データストアの名前と moid は I で置き換えられるが、`device_datastores` は Issue #573 の PR G の決定で LLM に渡さないとしている（型の説明、`api/schemas/incident_timeline_view.py:320-325`） |
 | `highlights.detected_patterns[]`、`detected_patterns_total` | 送らない（重複） | `detected_pattern_rows` と同じ検知を、まとめずに並べた欄。両方送ると数が重なる |
 | `highlights.detected_pattern_rows_total`、`omitted_patterns` | P | `omitted_patterns` は省いた障害パターンの `pattern.id`（組み込みの定数。`services/event_patterns/query.py:105-123`） |
-| `highlights.config_changes[]`（`IncidentTimelineConfigChange`） | `kind`、`label`（`CONFIG_CHANGE_LABELS[kind]` の定数。`services/incident_timeline_view.py:1549`）、時刻、`event_types`、`event_count`、`diffs_total`、`diffs_first_success_at`、`diffs_multiple_targets` は P。`vcenter_name`（vcenter）、`entity_name`（entity）、`entity_moid`（moid）は I。`user_names` は要素ごとに I（user）。`event_ids`、`vcenter_id` は N。`diffs` は N | `diffs`（`IncidentTimelineConfigDiff`、`api/schemas/inventory.py:160-176`）の `old_value`、`new_value` は任意の値（ポートグループ名、MAC など）。`element` も要素の名前を含む |
+| `highlights.config_changes[]`（`IncidentTimelineConfigChange`） | `kind`、`label`（`CONFIG_CHANGE_LABELS[kind]` の定数。`services/incident_timeline_view.py:1549`）、`entity_type`、時刻、`event_types`、`event_count`、`diffs_total`、`diffs_first_success_at`、`diffs_multiple_targets` は P。`vcenter_name`（vcenter）、`entity_name`（entity）、`entity_moid`（moid）は I。`user_names` は要素ごとに I（user）。`event_ids`、`vcenter_id` は N。`diffs` は N | `diffs`（`IncidentTimelineConfigDiff`、`api/schemas/inventory.py:160-176`）の `old_value`、`new_value` は任意の値（ポートグループ名、MAC など）。`element` も要素の名前を含む |
 | `highlights.unusual_event_types[]`（`IncidentTimelineUnusualEventType`） | `event_type`、`count`、`band`（`BaselineBand` の全欄）、`hour_start_utc` は P。`vcenter_name` は I（vcenter）。`vcenter_id` は N | 平常より多い種別 |
 | `highlights.unusual_metrics[]`（`IncidentTimelineUnusualMetric`） | `entity_name`（entity）、`entity_moid`（moid）、`vcenter_name`（vcenter）は I。`value`、`direction`、`band`、`hour_start_utc` は P。`metric_key` は `items[].ref.metric_key` と同じ規則。`vcenter_id` は N | 平常との差 |
 | `highlights.unusual_log_hosts[]`（`IncidentTimelineUnusualLogHost`） | `host`（host）、`vcenter_name`（vcenter）は I。`error_count`、`band`、`hour_start_utc` は P。`vcenter_id` は N | 平常より多いホスト |
@@ -278,7 +289,7 @@ Issue #579 は、機能追加で増える情報を、Issue #555 と Issue #557 �
 - **対象の範囲は、プレビューの要求の `target_scope` で利用者が選ぶ（13.8）。** 値は `all`（絞らない。既定）と `linked`（紐付いた対象に絞る）。画面で切り替えたら、プレビューを作り直す。生成は、プレビューで決めた範囲で送る（生成の要求では選べない）。
 - **`all`（絞らない）**: 紐付けた写し（イベント、通知、ログ）の vCenter ごとに、`vcenter_id` を指定し、対象を指定せずにタイムラインを組み立てる（1 回の要求で複数の vCenter を指定できないため）。vCenter は 3 台までとし、超えたら写しの件数の多い順に 3 台を選ぶ。選ばなかった vCenter をプレビューに出す（13.8）。紐付けた写しが無ければ、vCenter を指定せずに 1 回組み立てる。
 - **`linked`（紐付いた対象に絞る）**: 対象ごとに、`vcenter_id` と `entity_moid`、名前があれば `entity` を指定して組み立てる（`entity` を渡すと、そのホストのログも入る。1.5.1）。
-  - 対象は、写しの `(vcenter_id, entity_moid)` の組。写しの件数の多い順に 5 つまでとし、超えた分をプレビューに出す。vCenter の 3 台の上限も同じく当てる（選んだ対象の vCenter が 3 台を超えたら、写しの多い vCenter の対象を残す）。
+  - 対象は、写しの `(vcenter_id, entity_moid)` の組。写しの件数の多い順に 5 つまでとし（5 は改訂 6 で決めた値。13.8 の決定に数は無い）、超えた分をプレビューに出す。vCenter の 3 台の上限も同じく当てる（選んだ対象の vCenter が 3 台を超えたら、写しの多い vCenter の対象を残す）。
   - moid の無い写し（古い行、共通の対象の鍵の通知）と、ログの写し（ホスト名だけ）は、対象の組にならない。プレビューに「対象を特定できない写し n 件」と出す。写しそのものは材料に入る（2.2）。
   - 対象ごとの組み立ては、順に呼ぶ（枠は呼び出しごとに取って返す。1.5.1）。結果は対象ごとの区画にする。まとめない。
   - 絞ったときの手掛かりの範囲は、タイムラインの画面で同じ対象に絞ったときと同じである（同じ関数を呼ぶ）。関連する対象として一致したイベント（`entity_match` が `related`）も入る。
@@ -594,7 +605,10 @@ LLM の出力の根拠は、材料の短い ID（`E1`、`A2` など、リクエ�
 - I の欄の原文が、送信用の構造の JSON に現れないこと（トークンだけが現れること）を確かめる。
 - 名前を変えた vCenter の写しの古い名前が、トークンに置き換わること（2.6）。
 - データストアの名前（`candidate_datastores`、`device_datastores`）と、NFS の接続先が送信用の構造に入らないこと（[storage-paths](2026-12-08-storage-paths.md) の 860 行目が、この PR でのテストを求めている）。
-- `tests/test_storage_nfs_not_exported.py` が、材料の組み立てのモジュールを足した後も通ること（1.8）。
+- `tests/test_storage_nfs_not_exported.py`（1.8）に、本書のモジュールを載せる。
+  - PR B: 材料の組み立て（`services/llm/incident_llm_material.py`）は `services.llm` の下に置くので、`GUARDED` に入る。応答の型だけを import し、`group_relations` には届かない（1.8）。分類表に `device_datastores` の欄の名前を書く（N として挙げる）ため、`DEVICE_DATASTORES_ALLOWED` に理由を添えて足す。
+  - PR D1・D2: タイムラインを組み立てて送るモジュール（`services/incident_llm_preview.py`、`services/incident_llm_generate.py`）は `GUARDED` のパッケージの外なので、`GUARDED` に足す。`build_incident_timeline_view` を呼ぶため `group_relations` に届く。`VETTED_READERS` の `group_relations` の入口に、理由（データストアの欄は許可リストで N にして送らない）を添えて足す。
+  - どの PR でも、足した後にこのテストが通ること。
 
 ### 9.2 既存のチャットの結果が変わらないこと
 
@@ -680,10 +694,10 @@ LLM の出力の根拠は、材料の短い ID（`E1`、`A2` など、リクエ�
 
 | PR | 内容 | 主に触るファイル | マイグレーション | 目安の行数 | 主なテスト |
 |---|---|---|---|---|---|
-| B | 許可リストの材料（2.2、2.3 の表を定数で持つ）、I の区分の追加、vCenter の古い名前、既存のチャットのゴールデン | 新規 `services/llm/incident_llm_material.py`（材料の組み立てと分類表）、`tests/services/llm/test_incident_llm_material.py`、`tests/services/llm/test_chat_anonymization_golden.py`、`tests/test_storage_nfs_not_exported.py`（`VETTED_READERS` に入口を足す） | なし | 650〜800 | 9.1、9.2 |
+| B | 許可リストの材料（2.2、2.3 の表を定数で持つ）、I の区分の追加、vCenter の古い名前、既存のチャットのゴールデン | 新規 `services/llm/incident_llm_material.py`（材料の組み立てと分類表）、`tests/services/llm/test_incident_llm_material.py`、`tests/services/llm/test_chat_anonymization_golden.py`、`tests/test_storage_nfs_not_exported.py`（`DEVICE_DATASTORES_ALLOWED` に足す。9.1） | なし | 650〜800 | 9.1、9.2 |
 | C | 2 つの表（5.1、5.1.1）、保存・一覧・削除の API、権限、上限、インシデントの削除との連動、期限切れの一時保存の削除（60 秒ごとのジョブ）、チャットのタブ用の一覧 API、削除の監査 | `db/models.py`、新規 `alembic/versions/<rev>_add_incident_llm_texts.py`、新規 `api/routes/incident_llm_texts.py`、新規 `api/schemas/incident_llm_texts.py`、新規 `services/incident_llm_texts.py`、`jobs/scheduler.py`、`main.py`（ルーターの登録）、テスト（`tests/test_incident_llm_texts_api.py`、`tests/test_incident_llm_previews_purge.py`。ジョブの登録は既存の `tests/test_scheduler_*.py` にならう） | **あり**（2 つの表。親は着手のときの先頭。5.4） | 650〜800 | 9.5 の権限と削除、連鎖の削除、9.4 の期限切れの物理的な削除、PostgreSQL |
-| D1 | プレビュー: 期間・vCenter・対象の規則（3.2。`target_scope`）、材料の組み立て（3.3。スナップショットの結果を含む）、トークン化、見積もり、一時保存の upsert、設定 `incident_llm_summary_enabled`（既定は偽）、`GET /config` の 3 つのキー | `settings.py`、`api/routes/config.py`、`api/schemas/config.py`、`api/routes/incident_llm_texts.py`、新規 `services/incident_llm_preview.py`、`services/llm/incident_llm_material.py`、テスト | なし | 800〜950 | 9.4 の一時保存と並行の upsert、9.4.1、9.5 の設定 |
-| D2 | 生成: 一時保存の消費、LLM の呼び出し（トランザクションの外）、検証、逆変換、保存、モック、監査、`RunKind`、copilot_cli の整形 | `api/routes/incident_llm_texts.py`、新規 `services/incident_llm_generate.py`、新規 `services/llm/incident_llm_prompt.py`、`services/llm/llm_tracing.py`、`mocks/mock_llm.py`、テスト | なし | 750〜900 | 9.3、9.4 の消費・トランザクション・ロック、8 章の失敗 |
+| D1 | プレビュー: 期間・vCenter・対象の規則（3.2。`target_scope`）、材料の組み立て（3.3。スナップショットの結果を含む）、トークン化、見積もり、一時保存の upsert、設定 `incident_llm_summary_enabled`（既定は偽）、`GET /config` の 3 つのキー | `settings.py`、`api/routes/config.py`、`api/schemas/config.py`、`api/routes/incident_llm_texts.py`、新規 `services/incident_llm_preview.py`、`services/llm/incident_llm_material.py`、`tests/test_storage_nfs_not_exported.py`（`GUARDED` と `VETTED_READERS` に足す。9.1）、テスト | なし | 800〜950 | 9.4 の一時保存と並行の upsert、9.4.1、9.5 の設定 |
+| D2 | 生成: 一時保存の消費、LLM の呼び出し（トランザクションの外）、検証、逆変換、保存、モック、監査、`RunKind`、copilot_cli の整形 | `api/routes/incident_llm_texts.py`、新規 `services/incident_llm_generate.py`、新規 `services/llm/incident_llm_prompt.py`、`services/llm/llm_tracing.py`、`mocks/mock_llm.py`、`tests/test_storage_nfs_not_exported.py`（`GUARDED` に足す。9.1）、テスト | なし | 750〜900 | 9.3、9.4 の消費・トランザクション・ロック、8 章の失敗 |
 | E | 画面（タイムライン）: インシデントの選択、対象の範囲の切り替え、プレビュー（送る内容・対応表・トークン数。プレビューの部品の汎用化）、生成、結果と根拠のリンク | `frontend/src/panels/timeline/TimelinePanel.tsx`、新規 `frontend/src/panels/timeline/TimelineLlmSummary.tsx`、`frontend/src/panels/chat/ChatPromptPreviewModal.tsx`（汎用化）、新規 `frontend/src/api/incidentLlmTexts.ts` とスキーマ、`frontend/src/hooks/useAppConfig.ts`、テスト | なし | 800〜950 | 9.6 |
 | G | 画面（チャットのタブ）: 保存した文の一覧（`useListLoad` と `ListState`）。機能の有効に関係なく、保存済みの行があれば出す | `frontend/src/panels/chat/ChatPanel.tsx`、新規 `frontend/src/panels/chat/SavedLlmTexts.tsx`、テスト | なし | 350〜450 | 一覧の読み込み、機能が無効・LLM 未設定のときも一覧が出ること |
 | F | 画面（インシデント）: 保存した文の表示と削除、要約欄と経過への写す操作、経過の `kind="llm"`（5.5）、既定を真にする、利用者ガイド、変更履歴 | `frontend/src/panels/incidents/IncidentDetails.tsx`、`frontend/src/api/incidents.ts`、`frontend/src/api/schemas/incidents.ts`、`api/routes/incidents.py`、`api/schemas/incidents.py`、`services/incident_export.py`、`settings.py`（既定）、`docs/userguide/incidents.md`・`timeline.md`・`chat.md`、`frontend/src/help/tabHelpContent.ts`、`CHANGELOG.md`、テスト | なし（`kind` に検査制約が無い。5.4） | 650〜800 | 9.5.1、9.6 の写す、既定の切り替え |
@@ -795,6 +809,7 @@ LLM の出力の根拠は、材料の短い ID（`E1`、`A2` など、リクエ�
 - `target_scope` が `linked` で、対象を 5 つ順に組み立てたときの所要時間（実データでの計測）。
 - 対象の範囲ごとの、見積もりのトークン数の実際の大きさ。
 - リバースプロキシの時間切れの値。
+- プラグインが宣言するイベントの種別（`event_type`）の実際の値（2.1 で P にした）。
 - 外部の LLM の規約（送った内容の保存、学習への利用）と、課金の仕組み。
 - 画面の確認（ブラウザでの表示）は行っていない。
 
