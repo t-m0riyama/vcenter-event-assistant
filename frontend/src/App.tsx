@@ -305,7 +305,7 @@ export default function App() {
         id: 'summary',
         label: '概要',
         panelLabel: '概要',
-        render: (onError, active) => <SummaryPanel onError={onError} active={active} />,
+        render: (onError, active) => <SummaryPanel onError={onError} active={active} onNavigate={navigateFromSearch} />,
       },
       {
         id: 'timeline',
@@ -321,6 +321,7 @@ export default function App() {
               onOpenSnapshotInMetrics={(item) => openMetricsReplay({ item })}
               onOpenInMetrics={(focus) => openMetricsReplay({ focus })}
               onOpenInChat={canChat ? openChatWithRange : undefined}
+              onNavigate={navigateFromSearch}
             />
           </Suspense>
         ),
@@ -410,6 +411,7 @@ export default function App() {
       clearChatHandoff,
       metricsReplayNonce,
       metricsReplaySource,
+      navigateFromSearch,
       openChatWithRange,
       openIncidentSnapshot,
       openMetricsReplay,
