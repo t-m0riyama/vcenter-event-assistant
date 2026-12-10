@@ -38,7 +38,12 @@ class DetectionRecordRead(BaseModel):
     name: str = Field(description="今のインベントリの名前、無ければ記録した時点の名前、それも無ければ subject_key")
     first_utc: datetime
     last_utc: datetime
-    event_count: int = Field(description="1 回分に数えたイベントの数（目安）")
+    event_count: int = Field(
+        description=(
+            "1 回分に数えたイベントの数（目安）。行が記録のジョブの読む範囲（窓の 4 時間前から）より前から続くときは"
+            "少なく、並びの起点が入れ替わったときやまとまりからホストが外れたときは多く出ることがある"
+        ),
+    )
     host_count: int | None = Field(default=None, description="まとまりだけ。見たホストの数（500 台まで）")
     host_overflow: bool = Field(default=False, description="まとまりのホストが 500 台の上限に達した")
 

@@ -511,7 +511,7 @@ async def record_detections_for_vcenter(
             async with session.begin_nested():
                 for unit in sorted(by_key[key], key=lambda u: (u.first_utc, u.last_utc)):
                     await _write_unit(session, unit, facts, now, counted)
-                await _settle_counts(session, counted, _width(by_key[key][0].pattern), now)
+                await _settle_counts(session, counted, detection_width(by_key[key][0].pattern), now)
             written += 1
         except IntegrityError as exc:
             failed += 1
