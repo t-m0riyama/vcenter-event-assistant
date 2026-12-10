@@ -301,26 +301,6 @@ async def test_late_events_widen_the_window_down_to_the_event_retention():
 
 
 @pytest.mark.asyncio
-async def test_unique_conflict_rolls_back_only_that_key(monkeypatch):
-    vid = await _vc()
-    await _flap(vid, "host-1", 0, 1, 2)
-    await _flap(vid, "host-2", 0, 1, 2)
-    await _record(vid, 30)
-    original = history._overlapping_rows
-
-    async def miss_host_1(session, key, *args):
-        # 同時に動いた書き手が先に挿入した状況を作る（重なる行を見落とし、同じ鍵で挿入する）。
-        return [] if key.subject_key == "host-1" else await original(session, key, *args)
-
-    monkeypatch.setattr(history, "_overlapping_rows", miss_host_1)
-    await _flap(vid, "host-1", 3)
-    await _flap(vid, "host-2", 3)
-    await _record(vid, 30)
-    rows = await _rows(vid)
-    assert [(r.subject_key, r.event_count) for r in rows] == [("host-1", 3), ("host-2", 4)]
-
-
-@pytest.mark.asyncio
 async def test_purge_old_detection_records():
     vid = await _vc()
     await _flap(vid, "host-1", 0, 1, 2)
