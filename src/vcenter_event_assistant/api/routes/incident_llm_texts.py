@@ -2,17 +2,23 @@
 
 見られるのは、インシデントを見られる viewer 以上（計画書 13.2）。またぐ一覧はチャットのタブの権限と同じ operator
 以上、削除は admin だけ（13.13）。保存の API（生成）は PR D2 で足す。
+
+プレビュー（PR D1。operator 以上）は、機能が無効なら 404、LLM が未設定なら 503、匿名化が無効なら 409 を返す
+（計画書 4.1 の 1）。認証のセッションを先に確定させてから、短いセッションで読み、一時保存に書く。
 """
 
 from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from vcenter_event_assistant.api.auth_deps import RequireAdmin, RequireOperator, RequireViewer
+from vcenter_event_assistant.api.auth_deps import RequireAdmin, RequireOperator, RequireViewer, principal_owner_key
+from vcenter_event_assistant.api.deps import get_app_settings
 from vcenter_event_assistant.api.routes.incidents import CurrentPrincipal, IncidentId, LockedIncident, ReadSession
 from vcenter_event_assistant.api.schemas.incident_llm_texts import (
+    IncidentLlmPreviewRequest,
+    IncidentLlmPreviewResponse,
     IncidentLlmTextAcrossItem,
     IncidentLlmTextAcrossPage,
     IncidentLlmTextListResponse,
@@ -20,6 +26,12 @@ from vcenter_event_assistant.api.schemas.incident_llm_texts import (
     IncidentLlmTextSummary,
 )
 from vcenter_event_assistant.auth.audit import audit
+from vcenter_event_assistant.services.incident_llm_preview import (
+    IncidentGone,
+    PreviewRefused,
+    create_preview,
+    not_sent_fields,
+)
 from vcenter_event_assistant.services.incident_llm_texts import (
     delete_incident_llm_text,
     get_incident_llm_text,
@@ -27,7 +39,9 @@ from vcenter_event_assistant.services.incident_llm_texts import (
     list_incident_llm_texts,
     list_llm_texts_across,
 )
+from vcenter_event_assistant.services.llm.llm_profile import is_chat_llm_configured
 from vcenter_event_assistant.services.page_cursor import InvalidCursor
+from vcenter_event_assistant.settings import Settings
 
 router = APIRouter(tags=["incident-llm-texts"])
 
@@ -84,4 +98,53 @@ async def get_llm_texts_across(
     return IncidentLlmTextAcrossPage(
         items=[IncidentLlmTextAcrossItem.model_validate(row) for row in page.rows],
         next_cursor=page.next_cursor,
+    )
+
+
+def require_llm_summary(settings: Settings) -> None:
+    """プレビューと生成の前の確かめ（計画書 4.1 の 1。生成の PR D2 も使う）。"""
+    if not settings.incident_llm_summary_enabled:
+        raise HTTPException(status_code=404, detail="Not Found")
+    if not is_chat_llm_configured(settings):
+        raise HTTPException(status_code=503, detail="LLM が未設定です。")
+    if not settings.llm_anonymization_enabled:
+        raise HTTPException(
+            status_code=409,
+            detail="LLM の匿名化が無効なため、インシデントの情報を送れません。",
+            headers={"X-VEA-Error-Code": "llm_anonymization_disabled"},
+        )
+
+
+@router.post("/incidents/{id}/llm-texts/preview", dependencies=[RequireOperator])
+async def preview_llm_text(
+    incident_id: IncidentId,
+    body: IncidentLlmPreviewRequest,
+    session: ReadSession,
+    principal: CurrentPrincipal,
+    settings: Annotated[Settings, Depends(get_app_settings)],
+) -> IncidentLlmPreviewResponse:
+    """送る構造・対応表・見積もりを返し、一時保存に入れる（計画書 4.1）。外部へは送らない。"""
+    require_llm_summary(settings)
+    # 認証の依存関係のセッションを、組み立てと書き込みの前に確定させる（4.1 の 2）。
+    await session.commit()
+    try:
+        preview = await create_preview(
+            incident_id=incident_id, kind=body.kind, target_scope=body.target_scope,
+            owner_key=principal_owner_key(principal), settings=settings,
+        )
+    except IncidentGone:
+        raise HTTPException(status_code=404, detail="Incident not found") from None
+    except PreviewRefused as exc:
+        raise HTTPException(status_code=409, detail=exc.detail, headers={"X-VEA-Error-Code": exc.code}) from None
+    row = preview.row
+    return IncidentLlmPreviewResponse(
+        preview_id=row.id, kind=body.kind, target_scope=body.target_scope, payload=row.payload,
+        token_map=[{"token": token, "original": original} for token, original in row.reverse_map.items()],
+        not_sent_fields=not_sent_fields(), input_sha256=row.input_sha256, period_from=row.period_from,
+        period_to=row.period_to, period_clipped_from=preview.period.clipped_from, vcenters=preview.vcenters,
+        vcenters_dropped=preview.vcenters_dropped, targets=[vars(t) for t in preview.targets],
+        targets_dropped=[vars(t) for t in preview.targets_dropped], unidentified_copies=preview.unidentified_copies,
+        omitted_sections=preview.omitted_sections, unreadable_saved_results=preview.unreadable_saved_results,
+        copies_only=preview.copies_only, estimated_input_tokens=row.estimated_input_tokens,
+        max_input_tokens=preview.max_input_tokens, token_trimmed=preview.token_trimmed, expires_at=row.expires_at,
     )
