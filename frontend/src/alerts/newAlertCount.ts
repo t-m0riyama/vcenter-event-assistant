@@ -2,8 +2,13 @@
  * 画面を開いている間の新しいアラートの件数（Issue #556）。ページのタイトルの先頭に出す。
  *
  * タブの印と同じ `GET /api/dashboard/attention`（全タブで 60 秒ごと）に基準を付けて問い合わせ、
- * 基準より後に発火したアラート（通知履歴の発火の行。新しさは id で見る）と、新しく見えた重大アラーム
- * （アプリの時計の `first_seen_at` で見る）を受け取る。
+ * 基準より後に発火したアラート（通知履歴の発火の行）と、新しく見えた重大アラーム（アプリの時計の
+ * `first_seen_at` で見る）を受け取る。
+ *
+ * 発火の基準は、行の id と発火の時刻（`occurred_at` の最大。アプリの時計）の組。SQLite は消した最大の id を次の
+ * 行に使い回し、DB を作り直すと id は 1 から始まる。時刻は戻らないので、どちらのときも id は基準以下で時刻が
+ * 基準より後の行として数えられる。このタブの控え（`lastKnown`）の発火の部分は、最大を取らず、最新の応答の値に
+ * 置き換える（行が消えると最新の id は下がる。古い控えで見ると、その後の行を見たことにしてしまうため）。
  *
  * 記憶は 2 つ。どちらも値に持ち主を入れ、ログインし直し・別の利用者では読まない（チャットの保存と同じ）。
  * - 基準（sessionStorage、ブラウザのタブごと・ログインのセッションごと）: このタブで最初に受けた応答の最新の
@@ -13,7 +18,8 @@
  *
  * 重大アラームの区間の `first_seen_at` は保存の直前の時刻なので、vCenter の保存が並ぶと、基準より前の時刻の
  * 区間が後から確定することがある。問い合わせは見た記憶の時刻から `ALARM_LOOKBACK_MS` 遡らせ（このタブの
- * 基準より前には遡らない）、遡った幅の中で見た区間は id で除く。
+ * 基準より前には遡らない）、遡った幅の中で見た区間は id で除く。区間の id は、行（20 件まで）とは別に API が
+ * `marks` で 500 件まで返す。それを超えた分は、返った中で最も古い区間より前とみなす。
  */
 import type { DashboardAttention, Me } from '../api/schemas'
 import { parseApiUtcInstantMs } from '../datetime/formatIsoInTimeZone'
@@ -22,21 +28,31 @@ export const NEW_ALERT_BASELINE_KEY = 'vea.new_alerts.baseline'
 export const NEW_ALERT_SEEN_KEY = 'vea.new_alerts.seen'
 /** 同じタブで「見た」を記録したときに window に出すイベント（ほかのタブは storage イベントで知る） */
 export const NEW_ALERTS_SEEN_EVENT = 'vea:new-alerts-seen'
+/**
+ * このタブで最初に件数を数えた応答を取り込んだときに window に出すイベント。読み直しの直後は、パネルの読み込みが
+ * 最初の応答より先に終わり、見たことにできない。表示中のパネルは、これを受けて表示を残したまま読み直す。
+ */
+export const NEW_ALERTS_KNOWN_EVENT = 'vea:new-alerts-known'
 
 /** 重大アラームの基準を遡らせる幅。区間の保存は vCenter から読んだ後の DB だけの短いトランザクションなので、十分に広い。 */
 export const ALARM_LOOKBACK_MS = 5 * 60_000
-/** 遡った幅の中で覚える区間の数の上限 */
-const ALARM_MARKS_LIMIT = 100
+/** 遡った幅の中で覚える区間の数の上限（API の `marks` の上限と同じ） */
+const ALARM_MARKS_LIMIT = 500
 const EPOCH = '1970-01-01T00:00:00Z'
 
 type AlarmRow = NonNullable<DashboardAttention['new_red_alarms']>['items'][number]
+type FiredRow = NonNullable<DashboardAttention['new_fired']>['items'][number]
 
 /** 区間の id と、初めて見た時刻（サーバーの文字列のまま） */
 export type AlarmMark = { readonly id: string; readonly at: string }
 
-/** 発火の行の id と、アラームの区間を初めて見た時刻。`alarms` は `alarmsAt` から遡った幅の中で既に数えた区間。 */
+/**
+ * 発火の行の id と発火の時刻、アラームの区間を初めて見た時刻。`alarms` は `alarmsAt` から遡った幅の中で既に数えた区間。
+ * 時刻はサーバーの文字列のまま持つ（送るときにミリ秒より細かい桁を落とさない）。`firedAt` が null なら id だけで比べる。
+ */
 export type NoticeCursor = {
   readonly historyId: number
+  readonly firedAt: string | null
   readonly alarmsAt: string | null
   readonly alarms: readonly AlarmMark[]
 }
@@ -102,15 +118,24 @@ export function writeOwned(kind: StorageKind, key: string, owner: string, value:
   }
 }
 
+function readableAt(v: unknown): v is string {
+  return typeof v === 'string' && Number.isFinite(parseApiUtcInstantMs(v))
+}
+
+/**
+ * 保存の値を読む。id は 0 以上の安全な整数、時刻は読めるものだけを受ける（壊れた値を送ると API が 422 を返し、
+ * タブの印が止まるため）。`firedAt` の無い値（前の形）は null として読む。
+ */
 function parseCursor(v: unknown): NoticeCursor | null {
   if (typeof v !== 'object' || v === null) return null
-  const { historyId, alarmsAt, alarms } = v as Record<string, unknown>
-  if (typeof historyId !== 'number' || !Number.isFinite(historyId)) return null
-  if (alarmsAt !== null && typeof alarmsAt !== 'string') return null
+  const { historyId, firedAt, alarmsAt, alarms } = v as Record<string, unknown>
+  if (typeof historyId !== 'number' || !Number.isSafeInteger(historyId) || historyId < 0) return null
+  if (firedAt !== undefined && firedAt !== null && !readableAt(firedAt)) return null
+  if (alarmsAt !== null && !readableAt(alarmsAt)) return null
   const marks = Array.isArray(alarms)
-    ? alarms.filter((m): m is AlarmMark => typeof m?.id === 'string' && typeof m?.at === 'string')
+    ? alarms.filter((m): m is AlarmMark => typeof m?.id === 'string' && readableAt(m?.at))
     : []
-  return { historyId, alarmsAt, alarms: marks }
+  return { historyId, firedAt: firedAt ?? null, alarmsAt, alarms: marks }
 }
 
 export function readCursor(kind: StorageKind, key: string, owner: string): NoticeCursor | null {
@@ -127,19 +152,30 @@ export function atMs(at: string | null): number {
   return Number.isFinite(ms) ? ms : -Infinity
 }
 
+function laterAt(a: string | null, b: string | null): string | null {
+  return atMs(b) > atMs(a) ? b : a
+}
+
 /** 項目ごとに新しい方を取る。遡った幅の中の区間は両方を合わせる。 */
 export function laterCursor(a: NoticeCursor | null, b: NoticeCursor | null): NoticeCursor | null {
   if (a === null) return b
   if (b === null) return a
-  const alarmsAt = atMs(b.alarmsAt) > atMs(a.alarmsAt) ? b.alarmsAt : a.alarmsAt
+  const alarmsAt = laterAt(a.alarmsAt, b.alarmsAt)
   const floor = atMs(alarmsAt) - ALARM_LOOKBACK_MS
   const byId = new Map<string, AlarmMark>()
   for (const m of [...a.alarms, ...b.alarms]) if (atMs(m.at) > floor) byId.set(m.id, m)
   return {
     historyId: Math.max(a.historyId, b.historyId),
+    firedAt: laterAt(a.firedAt, b.firedAt),
     alarmsAt,
     alarms: [...byId.values()].sort((x, y) => atMs(y.at) - atMs(x.at)).slice(0, ALARM_MARKS_LIMIT),
   }
+}
+
+/** 発火の行が記憶より後か（API の条件と同じ: id が大きいか、発火の時刻が後）。 */
+export function isNewFired(cursor: NoticeCursor | null, row: Pick<FiredRow, 'id' | 'occurred_at'>): boolean {
+  if (cursor === null) return true
+  return row.id > cursor.historyId || (cursor.firedAt !== null && atMs(row.occurred_at) > atMs(cursor.firedAt))
 }
 
 export function sameCursor(a: NoticeCursor | null, b: NoticeCursor | null): boolean {
@@ -157,17 +193,31 @@ export function coversAlarm(cursor: NoticeCursor | null, row: Pick<AlarmRow, 'id
 }
 
 function latestOf(att: DashboardAttention): NoticeCursor {
-  return { historyId: att.latest_fired_history_id ?? 0, alarmsAt: att.latest_alarm_seen_at ?? null, alarms: [] }
+  return {
+    historyId: att.latest_fired_history_id ?? 0,
+    firedAt: att.latest_fired_occurred_at ?? null,
+    alarmsAt: att.latest_alarm_seen_at ?? null,
+    alarms: [],
+  }
+}
+
+/** 応答の区間の id と時刻。`marks`（500 件まで）があればそれを、古いサーバーなら行を使う。 */
+function alarmMarksOf(att: DashboardAttention): AlarmMark[] {
+  const alarms = att.new_red_alarms
+  if (!alarms) return []
+  return alarms.marks
+    ? alarms.marks.map((m) => ({ id: m.id, at: m.first_seen_at }))
+    : alarms.items.map((row) => ({ id: row.id, at: row.first_seen_at }))
 }
 
 /** 応答で分かった最新。受け取った区間（遡った幅の中を含む）も、すべて分かっているものとして持つ。 */
 function knownOf(att: DashboardAttention): NoticeCursor {
-  const items = att.new_red_alarms?.items ?? []
+  const marks = alarmMarksOf(att)
   const latest = latestOf(att)
-  const top = items.reduce((acc, row) => (atMs(row.first_seen_at) > atMs(acc) ? row.first_seen_at : acc), latest.alarmsAt)
+  const top = marks.reduce<string | null>((acc, m) => laterAt(acc, m.at), latest.alarmsAt)
   return laterCursor(
     { ...latest, alarmsAt: top, alarms: [] },
-    { historyId: 0, alarmsAt: top, alarms: items.map((row) => ({ id: row.id, at: row.first_seen_at })) },
+    { historyId: 0, firedAt: null, alarmsAt: top, alarms: marks },
   )!
 }
 
@@ -200,7 +250,10 @@ export function attentionQuery(): string {
   let after: string
   if (back > floor) after = new Date(back).toISOString()
   else after = baseline.alarmsAt ?? EPOCH
-  return `?${new URLSearchParams({ fired_after_id: String(from.historyId), red_alarms_after: after })}`
+  const params = new URLSearchParams({ fired_after_id: String(from.historyId) })
+  if (from.firedAt !== null) params.set('fired_after_at', from.firedAt)
+  params.set('red_alarms_after', after)
+  return `?${params}`
 }
 
 export type CountResult = {
@@ -240,27 +293,45 @@ function clampHistoryId(kind: StorageKind, key: string, owner: string, to: numbe
 export function ingestAttention(att: DashboardAttention, sentQuery: string): CountResult {
   const scope = activeScope
   if (scope === null) return NO_COUNT
-  lastKnown = laterCursor(lastKnown, knownOf(att))
+  // 古いサーバー（項目が無い）の応答では基準を取らない（新しいサーバーに替わると過去の行を全部数えるため）
+  if (att.latest_fired_history_id === undefined && readBaseline(scope) === null) return NO_COUNT
+  const firstKnown = lastKnown === null
+  const known = knownOf(att)
+  // 発火の部分は最新の応答の値に置き換える（行が消えると下がる）。区間は遡った幅の中を合わせて持つ
+  lastKnown = { ...laterCursor(lastKnown, known)!, historyId: known.historyId, firedAt: known.firedAt }
   if (readBaseline(scope) === null) {
     writeCursor('session', NEW_ALERT_BASELINE_KEY, scope.session, latestOf(att))
     return { ...NO_COUNT, baseline: true }
   }
+  if (firstKnown) window.dispatchEvent(new Event(NEW_ALERTS_KNOWN_EVENT))
   const sent = sentFiredAfter(sentQuery)
   const latestFired = att.latest_fired_history_id
   if (att.new_fired && latestFired !== undefined && sent !== null && (latestFired ?? 0) < sent) {
     const to = latestFired ?? 0
     clampHistoryId('session', NEW_ALERT_BASELINE_KEY, scope.session, to)
     clampHistoryId('local', NEW_ALERT_SEEN_KEY, scope.user, to)
-    if (lastKnown !== null) lastKnown = { ...lastKnown, historyId: to }
     return { count: null, stale: true, rolledBackTo: to, baseline: false }
   }
   if (sentQuery !== attentionQuery()) return { count: null, stale: true, rolledBackTo: null, baseline: false }
 
   const from = countFrom(scope)
   const fired = att.new_fired?.total ?? 0
+  return { ...NO_COUNT, count: fired + newAlarmCount(att, from) }
+}
+
+/**
+ * 重大アラームの件数。遡った幅の中で既に数えた区間を id で除く。`marks` の上限を超えて返らなかった区間は、
+ * 返った中で最も古い区間より前とみなし、それを既に数えていれば除く（後から確定した区間を取りこぼしうる）。
+ */
+function newAlarmCount(att: DashboardAttention, from: NoticeCursor | null): number {
   const alarms = att.new_red_alarms
-  const alarmCount = alarms ? alarms.total - alarms.items.filter((row) => coversAlarm(from, row)).length : 0
-  return { ...NO_COUNT, count: fired + Math.max(0, alarmCount) }
+  if (!alarms) return 0
+  const marks = alarmMarksOf(att)
+  const covered = marks.filter((m) => coversAlarm(from, { id: m.id, first_seen_at: m.at })).length
+  const unreturned = Math.max(0, alarms.total - marks.length)
+  const oldest = marks.at(-1)
+  const unreturnedCovered = unreturned > 0 && oldest !== undefined && atMs(oldest.at) <= atMs(from?.alarmsAt ?? null)
+  return Math.max(0, alarms.total - covered - (unreturnedCovered ? unreturned : 0))
 }
 
 /** 見たことにする種類。通知履歴は発火したアラートだけ、概要は発火したアラートと重大アラーム。 */
@@ -288,8 +359,8 @@ export function beginNewAlertsView(source: NewAlertSource): (shown: boolean) => 
     markSeen(
       scope,
       source === 'fired'
-        ? { historyId: snapshot.historyId, alarmsAt: null, alarms: [] }
-        : { historyId: 0, alarmsAt: snapshot.alarmsAt, alarms: snapshot.alarms },
+        ? { historyId: snapshot.historyId, firedAt: snapshot.firedAt, alarmsAt: null, alarms: [] }
+        : { historyId: 0, firedAt: null, alarmsAt: snapshot.alarmsAt, alarms: snapshot.alarms },
     )
   }
 }

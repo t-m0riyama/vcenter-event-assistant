@@ -37,6 +37,43 @@ describe('useAttentionStatus', () => {
     expect(result.current.attention?.firing_alerts).toBe(2)
   })
 
+  it('応答に 60 秒より長くかかっても、次の間隔の要求に捨てられず反映する（レビューの指摘 3）', async () => {
+    vi.useFakeTimers()
+    try {
+      let calls = 0
+      vi.stubGlobal('fetch', vi.fn(() => {
+        calls += 1
+        const firing = calls
+        return new Promise<Response>((resolve) => setTimeout(() => resolve(new Response(body(firing), { status: 200 })), 70_000))
+      }))
+      const { result } = renderHook(() => useAttentionStatus())
+      for (let i = 0; i < 3; i++) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+      }
+      expect(calls).toBeGreaterThan(1)
+      expect(result.current.attention).not.toBeNull()
+      // 反映した応答より前に送った要求の応答は、その後に届いても反映しない
+      const shown = result.current.attention!.firing_alerts
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+      expect(result.current.attention!.firing_alerts).toBeGreaterThanOrEqual(shown)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('通信の失敗の後も、次の要求の応答は受ける', async () => {
+    let n = 0
+    vi.stubGlobal('fetch', vi.fn(() => {
+      n += 1
+      return n === 1 ? Promise.reject(new TypeError('network')) : Promise.resolve(new Response(body(3), { status: 200 }))
+    }))
+    const { result } = renderHook(() => useAttentionStatus())
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
+    expect(result.current.attention).toBeNull()
+    act(() => result.current.refresh())
+    await waitFor(() => expect(result.current.attention?.firing_alerts).toBe(3))
+  })
+
   it('応答に、その要求に付けた基準を組にして返す', async () => {
     sessionStorage.setItem('vea.new_alerts.baseline', JSON.stringify({ owner: 'auth-disabled', value: { historyId: 5, alarmsAt: null, alarms: [] } }))
     const urls: string[] = []

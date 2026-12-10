@@ -25,11 +25,13 @@ export type AttentionStatus = {
  *
  * 新しいアラートの件数（Issue #556）も同じ問い合わせに基準を付けて受け取る（通信を増やさない）。
  * ブラウザのタブが背面でも止めない（見ていない間に知らせるのが目的のため）。オフラインの間は送らない。
- * 要求には連番を付け、後から送った要求より遅れて届いた応答は捨てる（古い応答で記憶を戻さないため）。
+ * 要求には連番を付け、反映した最後の応答より前に送った要求の応答は捨てる（古い応答で記憶を戻さないため）。
+ * 進行中の要求より新しい要求を送っても、先に届いた方は反映する（応答に間隔より長くかかっても止まらない）。
  */
 export function useAttentionStatus(): AttentionStatus {
   const [response, setResponse] = useState<AttentionResponse | null>(null)
   const seqRef = useRef(0)
+  const appliedSeqRef = useRef(0)
 
   const load = useCallback(async () => {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return
@@ -39,7 +41,8 @@ export function useAttentionStatus(): AttentionStatus {
     try {
       const raw = await apiGet<unknown>(`/api/dashboard/attention${query}`)
       const attention = dashboardAttentionSchema.parse(raw)
-      if (seq !== seqRef.current) return
+      if (seq <= appliedSeqRef.current) return
+      appliedSeqRef.current = seq
       setResponse({ attention, query })
     } catch {
       // 補助表示のため無視（次回のポーリングで回復する）

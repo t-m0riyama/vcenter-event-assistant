@@ -3,13 +3,17 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DashboardAttention, Me } from '../api/schemas'
+import * as newAlertCount from './newAlertCount'
 import {
   attentionQuery,
   beginNewAlertsView,
   ingestAttention,
+  NEW_ALERT_BASELINE_KEY,
   NEW_ALERT_SEEN_KEY,
+  NEW_ALERTS_KNOWN_EVENT,
   NEW_ALERTS_SEEN_EVENT,
   newAlertScopeOf,
+  readCursor,
   resetNewAlertCountForTests,
   type NewAlertScope,
 } from './newAlertCount'
@@ -246,5 +250,228 @@ describe('後から確定した重大アラーム（指摘 7）', () => {
     expect(query().get('red_alarms_after')).toBe('2026-12-10T00:05:00.000Z')
     const late = alarm('late', '2026-12-10T00:07:00Z')
     expect(poll(attention(null, '2026-12-10T00:10:00Z', [], [a1, late])).count).toBe(1)
+  })
+})
+
+/**
+ * サーバーの見立て（ブランチ 2 のレビューの確かめを写したもの）。発火の行（id と発火の時刻）と、開いている
+ * 重大の区間を持ち、要求の基準で API と同じく答える（行は 20 件まで、区間の marks は全部）。
+ */
+class Server {
+  fired: { id: number; at: string }[] = []
+  alarms: Alarm[] = []
+  latestAlarm = '2026-12-10T00:00:00Z'
+  /** false なら発火の時刻を返さず、受け取らない（id だけで比べる） */
+  withTimes = true
+  fire(id: number, at: string) {
+    this.fired.push({ id, at })
+  }
+  answer(q: string): DashboardAttention {
+    const p = new URLSearchParams(q.startsWith('?') ? q.slice(1) : '')
+    const after = p.get('fired_after_id')
+    const afterAt = this.withTimes ? p.get('fired_after_at') : null
+    const alarmsAfter = p.get('red_alarms_after')
+    const base: DashboardAttention = {
+      notable_events_last_24h: 0, firing_alerts: 0,
+      latest_fired_history_id: this.fired.length ? Math.max(...this.fired.map((r) => r.id)) : null,
+      latest_fired_occurred_at: !this.withTimes ? undefined : this.fired.length
+        ? this.fired.reduce((acc, r) => (Date.parse(r.at) > Date.parse(acc) ? r.at : acc), this.fired[0].at)
+        : null,
+      latest_alarm_seen_at: this.latestAlarm,
+    }
+    if (after === null) return base
+    const f = this.fired
+      .filter((r) => r.id > Number(after) || (afterAt !== null && Date.parse(r.at) > Date.parse(afterAt)))
+      .sort((a, b) => b.id - a.id)
+    const al = this.alarms.filter((a) => Date.parse(a.first_seen_at) > Date.parse(alarmsAfter!))
+      .sort((x, y) => Date.parse(y.first_seen_at) - Date.parse(x.first_seen_at))
+    return {
+      ...base,
+      new_fired: { total: f.length, items: f.slice(0, 20).map((r) => ({ ...fired(r.id), occurred_at: r.at })) },
+      new_red_alarms: {
+        total: al.length, items: al.slice(0, 20), marks: al.map((a) => ({ id: a.id, first_seen_at: a.first_seen_at })),
+      },
+    }
+  }
+}
+
+type Mod = typeof newAlertCount
+
+function pollServer(m: Mod, s: Server) {
+  const q = m.attentionQuery()
+  return m.ingestAttention(s.answer(q), q)
+}
+
+/** 2 つのタブ。モジュールの控えは別、localStorage は共有、sessionStorage はタブごと。 */
+async function twoTabs() {
+  vi.resetModules()
+  const a = (await import('./newAlertCount')) as Mod
+  vi.resetModules()
+  const b = (await import('./newAlertCount')) as Mod
+  a.resetNewAlertCountForTests(SCOPE)
+  b.resetNewAlertCountForTests(SCOPE)
+  const session = { a: {} as Record<string, string>, b: {} as Record<string, string> }
+  let current: 'a' | 'b' | null = null
+  return (tab: 'a' | 'b'): Mod => {
+    if (current !== null) {
+      // sessionStorage に置くのは基準だけ
+      session[current] = {}
+      const v = sessionStorage.getItem(NEW_ALERT_BASELINE_KEY)
+      if (v !== null) session[current][NEW_ALERT_BASELINE_KEY] = v
+    }
+    sessionStorage.clear()
+    for (const [k, v] of Object.entries(session[tab])) sessionStorage.setItem(k, v)
+    current = tab
+    return tab === 'a' ? a : b
+  }
+}
+
+/** 01:00 から数えた分の時刻 */
+const at = (minutes: number) => new Date(Date.parse('2026-12-10T01:00:00Z') + minutes * 60_000).toISOString()
+
+describe('発火の基準は id と時刻の組（Codex の指摘・レビューの指摘 4）', () => {
+  it('基準に発火の時刻をサーバーの文字列のまま付け、見たら時刻も進める', () => {
+    const s = new Server()
+    s.fire(5, '2026-12-10T01:00:00.123456Z')
+    pollServer(newAlertCount, s)
+    expect(query().get('fired_after_at')).toBe('2026-12-10T01:00:00.123456Z')
+    s.fire(6, at(2))
+    expect(pollServer(newAlertCount, s).count).toBe(1)
+    beginNewAlertsView('fired')(true)
+    expect(query().get('fired_after_id')).toBe('6')
+    expect(query().get('fired_after_at')).toBe(at(2))
+    expect(pollServer(newAlertCount, s).count).toBe(0)
+  })
+
+  it('最新の行を消した後の発火が同じ id でも数え、見たら消える', () => {
+    const s = new Server()
+    s.fire(5, at(0))
+    pollServer(newAlertCount, s)
+    s.fire(6, at(1))
+    pollServer(newAlertCount, s)
+    beginNewAlertsView('fired')(true)
+    // 行 6 を消し、次の問い合わせの前に、次の発火が id 6 を使い回す
+    s.fired = s.fired.filter((r) => r.id !== 6)
+    s.fire(6, at(3))
+    expect(pollServer(newAlertCount, s).count).toBe(1)
+    beginNewAlertsView('fired')(true)
+    expect(pollServer(newAlertCount, s).count).toBe(0)
+  })
+
+  it('DB の作り直しの後、巻き戻しを受けなかったタブで見ても、その後の発火を数える', async () => {
+    const use = await twoTabs()
+    const s = new Server()
+    s.fire(1, at(1))
+    s.fire(2, at(2))
+    pollServer(use('b'), s) // B の基準 2（先に開いた）
+    for (let id = 3; id <= 52; id++) s.fire(id, at(id))
+    pollServer(use('a'), s) // A の基準 52
+    expect(pollServer(use('b'), s).count).toBe(50)
+    use('b').beginNewAlertsView('fired')(true)
+    expect(pollServer(use('b'), s).count).toBe(0)
+    // DB を作り直し、発火の行は 1..3（時刻はアプリの時計なので先へ進む）
+    s.fired = []
+    for (let id = 1; id <= 3; id++) s.fire(id, at(100 + id))
+    expect(pollServer(use('a'), s).rolledBackTo).toBe(3)
+    for (let id = 4; id <= 10; id++) s.fire(id, at(100 + id))
+    // 作り直した後の行 1..10 はどれも、見た記憶の時刻より後の発火（どの画面にもまだ出ていない）
+    expect(pollServer(use('b'), s).count).toBe(10)
+    use('b').beginNewAlertsView('fired')(true)
+    s.fire(11, at(111))
+    s.fire(12, at(112))
+    pollServer(use('a'), s)
+    expect(pollServer(use('a'), s).count).toBe(2)
+    expect(pollServer(use('b'), s).count).toBe(2)
+  })
+
+  it('発火の時刻が無くても、控えは最新の応答の id に置き換え、古い id で見たことにしない', async () => {
+    const use = await twoTabs()
+    const s = new Server()
+    s.withTimes = false
+    s.fire(1, at(1))
+    s.fire(2, at(2))
+    pollServer(use('b'), s)
+    for (let id = 3; id <= 52; id++) s.fire(id, at(id))
+    pollServer(use('a'), s)
+    expect(pollServer(use('b'), s).count).toBe(50)
+    use('b').beginNewAlertsView('fired')(true)
+    s.fired = []
+    for (let id = 1; id <= 3; id++) s.fire(id, at(100 + id))
+    expect(pollServer(use('a'), s).rolledBackTo).toBe(3)
+    for (let id = 4; id <= 10; id++) s.fire(id, at(100 + id))
+    expect(pollServer(use('b'), s).count).toBe(7)
+    // B の控えは最新の応答の 10。古い 52 で見ると、その後の行 11・12 を見たことにしてしまう
+    use('b').beginNewAlertsView('fired')(true)
+    s.fire(11, at(111))
+    s.fire(12, at(112))
+    pollServer(use('a'), s)
+    expect(pollServer(use('a'), s).count).toBe(2)
+  })
+})
+
+describe('重大アラームが 20 件を超えて一度に現れたとき（レビューの指摘 2）', () => {
+  it('行に入らなかった区間も、見たら数えない', () => {
+    const s = new Server()
+    pollServer(newAlertCount, s)
+    for (let i = 0; i < 25; i++) s.alarms.push(alarm(`a${i}`, `2026-12-10T00:01:${String(i).padStart(2, '0')}Z`))
+    s.latestAlarm = '2026-12-10T00:01:24Z'
+    expect(pollServer(newAlertCount, s).count).toBe(25)
+    beginNewAlertsView('alarms')(true)
+    expect(pollServer(newAlertCount, s).count).toBe(0)
+  })
+
+  it('marks の上限を超えた分は、返った中で最も古い区間より前とみなし、それを見ていれば数えない', () => {
+    poll(attention(null, '2026-12-10T00:00:00Z'))
+    const items = [alarm('a2', '2026-12-10T00:02:00Z'), alarm('a1', '2026-12-10T00:01:00Z')]
+    const capped = (): DashboardAttention => ({
+      ...attention(null, '2026-12-10T00:02:00Z', [], items),
+      new_red_alarms: { total: 600, items, marks: items.map((a) => ({ id: a.id, first_seen_at: a.first_seen_at })) },
+    })
+    expect(poll(capped()).count).toBe(600)
+    beginNewAlertsView('alarms')(true)
+    expect(poll(capped()).count).toBe(0)
+  })
+})
+
+describe('最初の応答を知らせる（レビューの指摘 1）', () => {
+  it('このタブで最初に件数を数えた応答で、表示中のパネルに読み直させるイベントを 1 回だけ出す', () => {
+    const listener = vi.fn()
+    window.addEventListener(NEW_ALERTS_KNOWN_EVENT, listener)
+    try {
+      poll(attention(5, null)) // 基準を取った応答では出さない
+      expect(listener).not.toHaveBeenCalled()
+      resetNewAlertCountForTests(SCOPE) // 読み直し
+      poll(attention(6, null, [fired(6)], []))
+      poll(attention(6, null, [fired(6)], []))
+      expect(listener).toHaveBeenCalledTimes(1)
+    } finally {
+      window.removeEventListener(NEW_ALERTS_KNOWN_EVENT, listener)
+    }
+  })
+})
+
+describe('古いサーバーと壊れた保存の値（レビューの軽い指摘）', () => {
+  it('latest_fired_history_id が無い応答では基準を取らない', () => {
+    expect(poll(attention(undefined, undefined))).toMatchObject({ count: 0, baseline: false })
+    expect(attentionQuery()).toBe('')
+    expect(sessionStorage.getItem(NEW_ALERT_BASELINE_KEY)).toBeNull()
+  })
+
+  it.each([
+    ['読めない時刻', { historyId: 5, alarmsAt: 'garbage', alarms: [] }],
+    ['負の id', { historyId: -1, alarmsAt: null, alarms: [] }],
+    ['整数でない id', { historyId: 1.5, alarmsAt: null, alarms: [] }],
+    ['読めない発火の時刻', { historyId: 5, firedAt: 'x', alarmsAt: null, alarms: [] }],
+  ])('%s の保存の値は読まない（基準を取り直し、タブの印を止めない）', (_name, value) => {
+    sessionStorage.setItem(NEW_ALERT_BASELINE_KEY, JSON.stringify({ owner: SCOPE.session, value }))
+    expect(attentionQuery()).toBe('')
+  })
+
+  it('区間の印のうち、時刻が読めないものは捨てる', () => {
+    sessionStorage.setItem(NEW_ALERT_BASELINE_KEY, JSON.stringify({
+      owner: SCOPE.session,
+      value: { historyId: 5, alarmsAt: '2026-12-10T00:00:00Z', alarms: [{ id: 'a', at: 'bad' }, { id: 'b', at: '2026-12-10T00:00:00Z' }] },
+    }))
+    expect(readCursor('session', NEW_ALERT_BASELINE_KEY, SCOPE.session)?.alarms).toEqual([{ id: 'b', at: '2026-12-10T00:00:00Z' }])
   })
 })
