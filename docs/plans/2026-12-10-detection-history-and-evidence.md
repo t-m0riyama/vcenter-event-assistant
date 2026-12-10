@@ -120,7 +120,8 @@
 
 ### 1.10 マイグレーション
 
-- 先頭は `alembic/versions/a573a1b2c3d4_add_alert_event_pattern_units.py`（親は `g553a1b2c3d4`）。テスト `tests/test_db_session_migrations.py` は、適用後の版が `get_alembic_head()` と一致することを見る。先頭が 2 つになると落ちる。
+- 先頭は `alembic/versions/a573a1b2c3d4_add_alert_event_pattern_units.py`（親は `g553a1b2c3d4`）。テスト `tests/test_db_session_migrations.py` は、適用後の版が `get_alembic_head()` と一致することを見る。`get_alembic_head`（`db/alembic_runner.py:33-44`）は、先頭が 1 つでなければ `RuntimeError` を出す。
+- 既存の表への列の追加は `op.batch_alter_table` を使う前例がある（`alembic/versions/f562a1b2c3d4_add_inventory_datastore_devices.py:36-43`）。この前例が足した列は外部キーを持たない。既存の表に外部キーつきの列を足した前例は、今回は見つけていない。
 
 ## 2. 既存の計画書が範囲外・後続とした箇所
 
@@ -245,7 +246,7 @@
 - 影響範囲・原因 VM・アラームの区間は、Issue #578 で手動の結果にも入れる 3 つと同じ形にし、作る関数を共通にする（5.5）。
 - 実行中のタスクと対象の状態は「今の値」しか残らない（1.8）。発火の直後に集めないと、後からは取れない。
 - 1 件の大きさの見積もり: タイムラインの結果は、項目 500 件で約 1〜2 MB（上限 8 MiB）。`evidence_payload` は、タスク 500 件 × 約 1 KB で約 0.5 MB、状態は約 0.5 MB で、合わせて約 1 MB が普通の最大。`evidence_payload` にも 8 MiB の上限を置き、超えたら対象の状態から先に外し、外したことを `evidence_payload.omitted` に書く。
-- DB の増え方の最悪: 1 件 9 MiB × 回数の上限（4.5 の推す案で、ルールと鍵ごとに 1 日 3 回）× 対象のルールの数。対象のルールが 5 件、鍵が各 10 個で毎日上限まで発火すると、1 日 150 件 × 9 MiB で約 1.3 GB、90 日で約 120 GB になる。現実の 1 件は 1〜3 MB で、発火も毎日ではないので、普通は 1 日数件・90 日で数 GB である。最悪を抑えるため、全体の上限（設定 `alert_evidence_max_per_day`、既定 50 件）を置き、超えた発火は軽い行の状態を `skipped`（理由は上限）にする。
+- DB の増え方の最悪: 1 件 9 MiB × 回数の上限（4.5 の推す案で、ルールと鍵ごとに 1 日 3 回）× 対象のルールの数。対象のルールが 5 件、鍵が各 10 個で毎日上限まで発火すると、1 日 150 件 × 9 MiB で約 1.3 GB、90 日で約 120 GB になる。最悪を抑えるため、全体の上限（設定 `alert_evidence_max_per_day`、既定 50 件）を置き、超えた発火は軽い行の状態を `skipped`（理由は上限）にする。上限をかけた後の最悪は、1 日 50 件 × 9 MiB で約 450 MB、90 日で約 40 GB である。1 件の大きさは測っていない（11 章）。1 件が 2 MB なら、上限まで発火し続けても 90 日で約 9 GB になる。
 
 ### 4.3 保存の時点と状態
 
@@ -259,6 +260,7 @@
 | `capture_attempts` | 集めた回数 |
 | `capture_error` | 最後の失敗の要約（500 文字まで） |
 | `evidence_payload` | JSON、NULL 可（4.2） |
+| `rule_id`・`context_key` | 4.5 の数え方のため。外部キーは付けない（ルールを消しても行は残す） |
 
 - `alert_history_id` を CASCADE にしないのは、`purge_retention` が通知履歴（90 日）をスナップショットより先に消すからである。CASCADE だと、インシデントに紐付いた材料まで消える。外部キーを付けないと、消えた通知の ID が残る。SET NULL なら、通知履歴が消えても材料と、インシデントとの紐付けは残る。通知履歴の要点は `trigger_evidence` に写っている。
 - 流れ:
@@ -278,7 +280,7 @@
 ### 4.5 繰り返しの発火の上限
 
 - 今の重複の判定（kind・from・to・timestamp・`trigger_id`）は、発火のたびに timestamp が変わるので上限にならない（1.3）。
-- 新しい規則: 同じルールと `context_key` の材料は、24 時間の窓で 3 件まで（設定 `alert_evidence_max_per_key_per_day`）。超えた発火は、行を `capture_status=skipped` で作り、`capture_error` に「上限」と書く（発火があったことは残す）。数えるのは `trigger_id` と `trigger_evidence.context_key` と `created_at`。
+- 新しい規則: 同じルールと `context_key` の材料は、24 時間の窓で 3 件まで（設定 `alert_evidence_max_per_key_per_day`）。超えた発火は、行を `capture_status=skipped` で作り、`capture_error` に「上限」と書く（発火があったことは残す）。数えるために、スナップショットの行に `rule_id`（整数、NULL 可、外部キーは付けない）と `context_key`（文字列、NULL 可）の列を足し、`(rule_id, context_key, created_at)` で数える。`trigger_evidence` の JSON の中は、SQLite と PostgreSQL で書き方が分かれるので引かない。`trigger_id` は鍵が長いとハッシュで切るので（`services/incident_timeline_snapshot.py:24-30`）、数える鍵には使わない。4.3 の表の列は、この 2 つを足して 8 つになる。
 - 全体の上限（4.2 の 50 件/日）も同じ形で数える。
 - 数える鍵（ルールと鍵ごとか、ルールだけか）と回数は 8 章 (f)。
 
@@ -356,7 +358,12 @@
 
 ## 6. テスト
 
-テストは SQLite で書く。CI の PostgreSQL のジョブ（`.github/workflows/ci.yml` の `auth-postgres`、237 行〜）は今 `tests/test_auth_postgres.py` だけを流す。PostgreSQL に関わる箇所（advisory lock、一意の制約の衝突、JSON の列）のテストは、PR A と PR D で同じジョブに足すかを、着手のときに決める。
+テストは SQLite で書く。CI の PostgreSQL のジョブ（`.github/workflows/ci.yml` の `auth-postgres`、237 行〜）は今 `tests/test_auth_postgres.py` だけを流す。PostgreSQL で確かめるものは次の 4 つ。1 つ目は SQLite には無い仕組みで、残りの 3 つは SQLite のテストに加えて PostgreSQL でも流す。推す案は、PR A と PR D で、これらを新しいテストのファイル（例 `tests/test_detection_history_postgres.py`）に書き、同じジョブで流すことである（8 章 (n)）。
+
+- 記録のジョブが advisory lock を取れないとき、その回を飛ばす（PR A）。
+- 一意の制約の衝突（同じ鍵と `first_utc` の挿入が重なる）で、その鍵だけ次の回に回す（PR A）。
+- 通知履歴を消したときの `alert_history_id` の SET NULL（PR D）。
+- 4.5 の数え方の問い合わせ（PR D）。
 
 - **重複しない保存（PR A）**: 同じ窓を 2 回記録しても行は 1 つで件数も同じ。窓をずらして続きの検知を記録すると、同じ行が延び、件数は増えたイベントの分だけ増える。幅より離れた検知は別の行になる。遅れて届いたイベント（時刻は古く ID は新しい）を 1 回だけ数える。`device_key` が空の行と、デバイスのある行が別に数えられる。まとまり（cluster・device）と単位が別に記録される。`omitted` のパターンは記録しない。
 - **直列（PR A）**: PostgreSQL で、advisory lock を取れないときにその回を飛ばす。
@@ -403,8 +410,8 @@
 
 ### PR D: 発火時の材料の行と、対象のルールの設定（約 700 行）
 
-- 触るファイル: `db/models.py`（スナップショットに 6 列）、`alembic/versions/`（新規）、`services/incident_timeline_snapshot.py`（`pending` の行と上限）、`services/alerting/notification_outbox.py`（`alert_history_id` を渡す）、ルールの `config` の検証、`settings.py`（2 つの上限）、`services/ingestion.py`（`evidence_payload` の削除）、テスト。
-- マイグレーション: あり（列の追加）。
+- 触るファイル: `db/models.py`（スナップショットに 8 列。4.3・4.5）、`alembic/versions/`（新規）、`services/incident_timeline_snapshot.py`（`pending` の行と上限）、`services/alerting/notification_outbox.py`（`alert_history_id` を渡す）、ルールの `config` の検証、`settings.py`（2 つの上限）、`services/ingestion.py`（`evidence_payload` の削除）、テスト。
+- マイグレーション: あり（列の追加）。`alert_history_id` は外部キーつきなので、`op.batch_alter_table` で足し、SQLite でも外部キー（SET NULL）が作られることをテストで確かめる（1.10）。索引は 2 つ足す。`alert_history_id`（4.8 の通知履歴からの引き当て）と、`(rule_id, context_key, created_at)`（4.5 の数え方）。
 - 主なテスト: 6 章の「失敗しても通知が出る」（軽い行の分）「上限」「保持期間」の材料の分。
 
 ### PR E: 発火時の材料を集めるジョブ（約 900 行）
@@ -444,6 +451,7 @@
 | (k) | 診断の結果を入れる出力 | ① インシデントの出力 ② タイムラインの出力にインシデントの ID を渡して入れる | ①。診断はインシデントに属し、インシデントの出力は既に診断の節を持つ（1.7） | ② はタイムラインの出力の要求と ZIP の形が変わり、8 MiB の上限を診断と取り合う |
 | (l) | 診断の出力を選べるロール | viewer 以上・operator 以上 | operator 以上。出力の中身が機微なため | viewer にするなら権限の分岐が無くなる |
 | (m) | 結果に 3 つを集める時点 | ① 保存と出力のときだけ（`include_context`）② タイムラインを開くたび | ①。自動更新の重さを変えない | ② は画面の区画が結果の値を使えるが、集計が毎回重くなる |
+| (n) | PostgreSQL でしか確かめられないテストの流し方 | ① CI の `auth-postgres` のジョブに新しいテストのファイルを足す ② SQLite のテストだけにする | ①。advisory lock は SQLite に無い。制約の衝突と外部キーの動きは、PostgreSQL でも確かめたい（6 章） | ② は 6 章の 4 つを確かめない |
 
 ## 9. 範囲外
 
