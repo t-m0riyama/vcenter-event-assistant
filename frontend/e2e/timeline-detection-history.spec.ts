@@ -119,12 +119,15 @@ for (const theme of ['light', 'dark'] as const) {
       })
       const heightAfter = (await after.single.boundingBox())!.height
       const groupAfter = (await after.group.boundingBox())!.height
-      // 操作の行（ここを起点にする など）の高さ。入口のリンクを足しても 1366・1280 で折り返さないこと（PR C2）
-      const actionsRows = await after.single.locator('.timeline-highlights__actions').evaluate((el) => {
+      // 一覧への入口は回数の行そのもので、操作の行（ここを起点にする など）には足さない（PR C2）。
+      // 操作の行の段の数は記録だけ（main の「この出来事を説明させる」（Issue #557）で 1280・1366 でも 2 段になりうる）
+      const actions = after.single.locator('.timeline-highlights__actions')
+      await expect(actions.locator('a[href*="#/entity"]')).toHaveCount(0)
+      const actionsRows = await actions.evaluate((el) => {
         const tops = new Set(Array.from(el.children).map((c) => Math.round(c.getBoundingClientRect().top)))
         return tops.size
       })
-      if (width >= 1280) expect(actionsRows).toBe(1)
+      console.log(JSON.stringify({ theme, width, actionsRows }))
       // まとまりのカードの行（レビューの C1-a）。今の文と、ほかの書き方に差し替えたときの行の数を測る
       const groupLine = after.group.getByText(/^過去の検知:/).first()
       const { lines: groupLines, widths: groupWidths } = await groupLine.evaluate((el, samples) => {
