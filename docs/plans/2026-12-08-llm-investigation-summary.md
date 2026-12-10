@@ -16,9 +16,11 @@
 | E2 | 画面（タイムライン）: 生成、応答が不確かなときの扱い、結果と根拠のリンク | 未着手 |
 | G | 画面（チャットのタブ）: 保存した文の一覧 | 未着手 |
 | F | 画面（インシデント）: 保存した文の表示、要約欄と経過への写す操作（経過の印）、既定を有効にする、利用者ガイド、変更履歴 | 未着手 |
-| B2 | 材料の追加: 対象の状態（センサー、時刻と NTP、証明書とライセンスを含む） | 未着手 |
-| B3 | 材料の追加: ストレージ（マウント、LUN とパス、NFS の接続先、デバイスの照会） | 未着手 |
-| B4 | 材料の追加: 影響範囲と原因 VM | 未着手 |
+| B2 | 材料の追加: 対象の状態（センサー、時刻と NTP、証明書とライセンスを含む）。読み方と欄の分類は着手のときに確定（下の注記） | 未着手 |
+| B3 | 材料の追加: ストレージ（マウント、LUN とパス、NFS の接続先、デバイスの照会）。読み方と欄の分類は着手のときに確定（下の注記） | 未着手 |
+| B4 | 材料の追加: 影響範囲と原因 VM。読み方と欄の分類は着手のときに確定（下の注記） | 未着手 |
+
+- 注記（PR B2・B3・B4）: 広げた材料の読み方と欄の分類（2.4・3.4）は、各 PR の着手のときに、その時点の main のコードで読み直して確定する。本書の 2.4・3.4 は着手の時点の出発点である。B〜F（今の材料）の設計はこの注記の対象外とする。
 
 対象は Issue #555（UXP-04）。障害調査の UX 改善レポート（[report.md](../reports/ux-troubleshooting/report.md) の UXP-04）の提案を、実装の前に計画にする。追跡は Issue #558、関連は Issue #557（UXP-06）と Issue #579（機能追加の提案の追跡）。Issue #579 は「登録しなかったもの」で、機能追加で増える情報を Issue #555 と Issue #557 の材料にすると定めている（2.5）。
 
@@ -486,8 +488,23 @@ Issue #579 は、機能追加で増える情報を、Issue #555 と Issue #557 �
 広げた材料は、タイムラインの応答と写しの外にある。どの関数を、どの対象と期間で、何件まで読むかを、次のとおり決める。値と上限は改訂 6 の追補で決めたもので、13 章の決定には無い。
 
 - **対象**: 3.2 の「対象の組」（最大 5）。`target_scope` が `all` でも `linked` でも同じ組を使う（状態とストレージは対象ごとの情報で、vCenter 全体を読むと件数が決まらないため）。期限（証明書とライセンス）と、`ServiceInstance` の下の状態（vCenter の今の値と変化、ホストとクラスタのライセンス）は、3.2 で選んだ vCenter（最大 3）ごとに読む。ライセンスは、読んだ行を要素の基で対象の組に配る。デバイスの照会は、タイムラインの検知とまとまりのデバイス ID（`device_id`、`scope.device_id`）について読む。
-- **時点**: 期間の中の変化は、いつも読む。今の値（状態、ライセンスの割り当て、NFS の接続先、マウント、LUN、期限）は、インシデントが解決していないときだけ読む（解決したインシデントでは、今の値は期間の時点の値と違いうるため）。
-  - 2 つの規則は、読む関数ではなく値の種類で分ける。今の値と変化を 1 回で返す関数（`get_storage_mounts`、`get_storage_paths`、`add_impact_luns`）は、解決したインシデントでも呼び、今の値の部分（`items`、`luns`）を捨てて変化だけを使う。
+- **時点**: 関数が返す値は、「今の値」「指定した時刻（`at`）の時点の値」「期間の中の変化」の 3 種類に分かれる。インシデントが解決したときに省くのは「今の値」だけで、`at` の時点の値と期間の中の変化は、解決したかに関係なく読む（解決したインシデントでは、今の値は期間の時点の値と違いうるため）。省く対象は次の表の「今の値」の列だけから決め、関数の単位では決めない。1 回で 2 種類以上を返す関数は、解決したインシデントでも呼び、「今の値」の欄だけを捨てる。
+  - 関数と欄ごとの時点（事実。コードで確かめた）:
+
+    | 関数 | 今の値（解決したら捨てる） | `at` の時点の値 | 期間の中の変化 |
+    |---|---|---|---|
+    | `get_entity_states`（`services/entity_state_views.py:307-356`） | `items`（状態の表の今の行。`verified_at` が最後に確かめた時刻） | なし | なし |
+    | `get_entity_state_changes`（`:379-445`） | なし | なし | `items`（`changed_after < to` かつ `observed_at > from` の行。`:403-411`） |
+    | `get_expirations`（`:1228-`） | `items`（要求の時刻 `utcnow` で判定。`:1249`） | なし | なし |
+    | `get_storage_mounts`（`:786-`） | `mounts`、`mounts_total` | なし | `changes`、`changes_total`（型は `api/schemas/inventory.py:460-470`） |
+    | `get_storage_paths`（`:962-`） | `luns`（パスは LUN ごとの状態別の本数 `path_states` として入る。`api/schemas/inventory.py:473-484`）と、今の行の数と時刻（`luns_total`、`paths_total`、`hidden_path_names`、`hidden_luns`、`full_read_at`、`full_status`、`paths_verified_at`。「ホストの LUN とパスの今の値」、`:971`。型は `api/schemas/inventory.py:511-536`） | なし | `changes`、`changes_total`、`hidden_change_names` と、変化の数の欄 |
+    | `lookup_storage_device`（`services/storage_mapping.py:598-`） | なし | `datastores`、`vms`（「`at` の時点で」、`:607`）。`at` は検知の `first_utc` | なし |
+    | `get_inventory_impact`（`services/inventory_impact.py:445-489`） | なし | `groups`（`_read_group(..., at, ...)`、`:464-468`）。`at` は期間の始まりで、記録の範囲に合わせて切り詰めた値が応答の `at` に入る（`:462`、`:474`） | `changes`（`:482-488`） |
+    | `add_impact_luns`（`services/storage_mapping.py:801-910`） | なし | `luns`（応答の `at` の時点の対応。`:815-816`、`:829`、`:857`） | `changes` に足す `datastore_lun`（`:859-870`、`:893-910`） |
+    | `get_top_vms`（`services/top_vms.py:189-`） | なし | なし | 期間の指標（`from_time`・`to_time`） |
+
+    - 解決したインシデントで捨てるのは、`get_entity_states` と `get_expirations` の全体（呼ばない）と、`get_storage_mounts` の `mounts`、`get_storage_paths` の `luns` とパスの今の状態だけである。影響範囲の `groups` と `luns`、照会の `datastores` と `vms` は過去の時点の値なので、捨てない。
+    - 改訂 6 の Codex の 4 回目の修正で、`add_impact_luns` の `luns` を今の値として捨てると書いたのは誤りで、5 回目の指摘で直した。
   - 今の値を省いても、同じ情報の履歴は省かない。対象の moid とは別の moid に保存される情報（`ServiceInstance` の下のライセンスと vCenter の証明書）も、変化は解決したインシデントで読む（下の「対象の moid の外に保存される情報」）。
   - 履歴を残さないキー（`host.connection`、`host.sensors`、`vcenter.licenses`。`services/entity_state.py:148`、`:154-159`、`:215-217` の `history=False`）は、変化の行が無い。解決したインシデントでは、これらは材料に入らない（事実。読み方では補えない）。
 - **読み方**: プレビューの読み取りの短いセッションの中で、サービスの関数を直接呼ぶ（API のルートは通さない）。各関数は、記録が無効なら None か `status` の無効を返す（`services/entity_state_views.py:133`、`services/storage_mapping.py:112`）。その場合は区画を省き、プレビューに「読めなかった材料（記録が無効）」として出す。
@@ -503,8 +520,8 @@ Issue #579 は、機能追加で増える情報を、Issue #555 と Issue #557 �
 | vCenter の今の値（B2） | `get_entity_states(vcenter_id, "ServiceInstance")`（`key` を省くと、要素の無い `vcenter.licenses` と `vcenter.certificate` が返る） | 選んだ vCenter ごと（解決していないときだけ） | vCenter ごとに 2 件 |
 | vCenter の変化（B2） | `get_entity_state_changes(vcenter_id, "ServiceInstance", from_time, to_time, cursor=None, key="vcenter.certificate")` と、同じ形の `key="vcenter.license"`（要素では絞らない）の 2 回 | 選んだ vCenter ごと、期間（解決したインシデントでも読む）。ライセンスは、`kind` が `summary` の行と、新しい値か古い値の `target` が `vcenter` の行（vCenter 自身の割り当て）だけを取る | vCenter ごとに 10 件（証明書の変化、ライセンスの `summary` の行、vCenter 自身の割り当ての変化の順に埋める。各組の中は新しい順） |
 | 期限（B2） | `get_expirations(vcenter_id, days=None, kind=None, cursor=None)` | 選んだ vCenter ごと（解決していないときだけ） | vCenter ごとに 20 件 |
-| マウント（B3） | `get_storage_mounts(vcenter_id, host_moid か datastore_moid, from_time, to_time)` | 種類がホストかデータストアの対象の組ごと、期間 | 対象ごとに、今の値 30 件と変化 30 件 |
-| LUN とパス（B3） | `get_storage_paths(vcenter_id, host_moid, from_time, to_time)` | 種類がホストの対象の組ごと、期間 | 対象ごとに、LUN 30 件と変化 30 件 |
+| マウント（B3） | `get_storage_mounts(vcenter_id, host_moid か datastore_moid, from_time, to_time)` | 種類がホストかデータストアの対象の組ごと、期間 | 対象ごとに、今の値 30 件（解決していないときだけ）と変化 30 件 |
+| LUN とパス（B3） | `get_storage_paths(vcenter_id, host_moid, from_time, to_time)` | 種類がホストの対象の組ごと、期間 | 対象ごとに、LUN 30 件（解決していないときだけ）と変化 30 件 |
 | NFS の接続先（B3） | `get_entity_states(vcenter_id, moid, key="storage.nfs")` | 種類がデータストアの対象の組ごと（解決していないときだけ） | 対象ごとに 1 件 |
 | デバイスの照会（B3） | `lookup_storage_device(vcenter_id, device_id, at, host_moid)` | 検知とまとまりのデバイス ID、`at` は検知の `first_utc` | デバイスは 5 つまで。データストア 10 件、VM 20 件 |
 | 影響範囲（B4） | `get_inventory_impact(vcenter_id, moid, at, from_time, to_time)` の後に、同じ応答に `add_impact_luns(session, settings, result, vcenter_id, from_time, to_time)`（`services/storage_mapping.py:801`）を呼ぶ | 対象の組ごと、`at` は期間の始まり、期間 | `add_impact_luns` を呼んだ後に、対象ごとに、関係の対象を合わせて 30 件、変化 20 件（`add_impact_luns` が足した `datastore_lun` の変化を含む）、LUN 20 件で切る |
@@ -917,7 +934,7 @@ LLM の出力の根拠は、材料の短い ID（`E1`、`A2` など、リクエ�
 - イベントの行が保持期間を過ぎた期間で、写しと保存した結果だけで作ることを応答に含めること。
 - 紐付けたスナップショットの結果のうち、新しい 3 件の `highlights` だけが材料に入ること。`detected_pattern_rows` が None の古い結果で、`detected_patterns` が単独の検知の行として入ること。読めない結果が省かれ、数が応答に入ること。
 - `items[]` の 20 件が 3.3 の順で選ばれ、`first_signal` が必ず入ること。
-- 広げた材料（PR B2〜B4）: 解決したインシデントでは今の値を読まず、期間の中の変化だけを読むこと。件数の上限（3.4）で切れること。記録が無効な環境では区画が省かれ、応答に入ること。トークン数の上限を超えたとき、広げた材料から先に切られること。
+- 広げた材料（PR B2〜B4）: 解決したインシデントでは、3.4 の「時点」の表の「今の値」の欄だけが入らず、期間の中の変化と `at` の時点の値（影響範囲の `groups` と `luns`、照会の `datastores` と `vms`）が入ること。件数の上限（3.4）で切れること。記録が無効な環境では区画が省かれ、応答に入ること。トークン数の上限を超えたとき、広げた材料から先に切られること。
 - 対象の状態（PR B2）: 期間の中に変化の無い `host.hardware_status` の `red` の要素が、今の値に入ること。今の値の 30 件が 3.4 の順で埋まり、`green` の要素が送られず件数だけが付くこと。`host.hardware_status` の値と変化が `{category, name, status}` の許可リストで読まれ、`name` がトークンになり、一覧に無い `status` と `category` が出ないこと。`truncated` が真の変化の行の値が送られないこと。
 - 対象の moid の外に保存される情報（PR B2、B3）:
   - `element_bases` が、基と一致する要素と `#2` の付いた要素を返し、基で始まるだけの別の moid（`host-1` に対する `host-10`）と、`LIKE` の特殊文字（`%`、`_`）を含む基で余計な行を返さないこと。
@@ -982,11 +999,12 @@ LLM の出力の根拠は、材料の短い ID（`E1`、`A2` など、リクエ�
 | E2 | 画面（タイムライン）: 生成、二重送信の防止、応答が不確かなときの扱い（`frontend.md:183-192`）、409 の案内、結果と根拠のリンク | `frontend/src/panels/timeline/TimelineLlmSummary.tsx`、新規 `frontend/src/panels/timeline/LlmResult.tsx`、`frontend/src/api/incidentLlmTexts.ts`、テスト | なし | 550〜700 | 9.6 の生成の項目 |
 | G | 画面（チャットのタブ）: 保存した文の一覧（`useListLoad` と `ListState`）。機能の有効に関係なく、保存済みの行があれば出す | `frontend/src/panels/chat/ChatPanel.tsx`、新規 `frontend/src/panels/chat/SavedLlmTexts.tsx`、テスト | なし | 350〜450 | 一覧の読み込み、機能が無効・LLM 未設定のときも一覧が出ること |
 | F | 画面（インシデント）: 保存した文の表示と削除、要約欄と経過への写す操作（4,000 字の扱い）、経過の `kind="llm"`（5.5）、調査資料の出力の数え方、既定を真にする、利用者ガイド、変更履歴 | `frontend/src/panels/incidents/IncidentDetails.tsx`、`frontend/src/api/incidents.ts`、`frontend/src/api/schemas/incidents.ts`、`api/routes/incidents.py`、`api/schemas/incidents.py`、`services/incident_export.py`（名前の表と概要の数え方）、`settings.py`（既定）、`docs/userguide/incidents.md`・`timeline.md`・`chat.md`、`frontend/src/help/tabHelpContent.ts`、`CHANGELOG.md`、テスト | なし（`kind` に検査制約が無い。5.4） | 700〜850 | 9.5.1、9.6 の写す、既定の切り替え |
-| B2 | 広げた材料: 対象の状態（今の値と変化）、センサー、時刻と NTP、証明書とライセンスの期限（2.4.1、3.4）。漏れ止めのテストの仕組みの直し | 新規 `services/incident_llm_inventory.py`、`services/llm/incident_llm_material.py`（キーごとの許可リスト）、`services/incident_llm_preview.py`、`api/schemas/inventory.py`（説明）、`tests/test_storage_nfs_not_exported.py`（9.1）、`docs/userguide/incidents.md`、`CHANGELOG.md`、テスト | なし | 800〜950 | 9.1 の広げた材料、9.4.1 の広げた材料 |
-| B3 | 広げた材料: ストレージ（マウント、LUN とパス、NFS の接続先、デバイスの照会）（2.4.2、3.4） | `services/incident_llm_inventory.py`、`services/llm/incident_llm_material.py`、`services/storage_mapping.py`（説明）、`tests/test_storage_nfs_not_exported.py`、`docs/userguide/incidents.md`、`CHANGELOG.md`、テスト | なし | 700〜850 | 9.1（NFS の接続先、パスの名前、データストア名が原文で出ないこと） |
-| B4 | 広げた材料: 影響範囲と原因 VM（2.4.3、3.4） | `services/incident_llm_inventory.py`、`services/llm/incident_llm_material.py`、`tests/test_storage_nfs_not_exported.py`、`docs/userguide/incidents.md`、`CHANGELOG.md`、テスト | なし | 500〜650 | 9.1、9.4.1 |
+| B2 | 広げた材料: 対象の状態（今の値と変化）、センサー、時刻と NTP、証明書とライセンスの期限（2.4.1、3.4）。漏れ止めのテストの仕組みの直し。読み方と欄の分類は着手のときの main で読み直して確定する（下の注記） | 新規 `services/incident_llm_inventory.py`、`services/llm/incident_llm_material.py`（キーごとの許可リスト）、`services/incident_llm_preview.py`、`api/schemas/inventory.py`（説明）、`tests/test_storage_nfs_not_exported.py`（9.1）、`docs/userguide/incidents.md`、`CHANGELOG.md`、テスト | なし | 800〜950 | 9.1 の広げた材料、9.4.1 の広げた材料 |
+| B3 | 広げた材料: ストレージ（マウント、LUN とパス、NFS の接続先、デバイスの照会）（2.4.2、3.4）。読み方と欄の分類は着手のときの main で読み直して確定する（下の注記） | `services/incident_llm_inventory.py`、`services/llm/incident_llm_material.py`、`services/storage_mapping.py`（説明）、`tests/test_storage_nfs_not_exported.py`、`docs/userguide/incidents.md`、`CHANGELOG.md`、テスト | なし | 700〜850 | 9.1（NFS の接続先、パスの名前、データストア名が原文で出ないこと） |
+| B4 | 広げた材料: 影響範囲と原因 VM（2.4.3、3.4）。読み方と欄の分類は着手のときの main で読み直して確定する（下の注記） | `services/incident_llm_inventory.py`、`services/llm/incident_llm_material.py`、`tests/test_storage_nfs_not_exported.py`、`docs/userguide/incidents.md`、`CHANGELOG.md`、テスト | なし | 500〜650 | 9.1、9.4.1 |
 
 - 順序は B → C1 → C2 → D1 → D2 → E1 → E2 → G → F → B2 → B3 → B4。
+- PR B2・B3・B4: 広げた材料の読み方と欄の分類（2.4・3.4）は、各 PR の着手のときに、その時点の main のコードで読み直して確定する。本書の 2.4・3.4 は着手の時点の出発点である。読み直しで変えた点は、その PR の説明と本書の改訂に書く。B〜F（今の材料）の設計はこの注記の対象外とする。
 - G を F より前に入れる。F で既定を有効にした時点で、チャットのタブからの参照が使えるようにするため。
 - 改訂 5 の D は、13.8 の切り替えとスナップショットの結果を足すと 1,000 行を超える見込みのため、D1（プレビュー）と D2（生成）に分けた。D1 だけでは生成できないが、プレビューの API は既定が偽の設定の下で単独で動き、テストが通る。
 - C は、表 2 つとマイグレーション、API 5 本、またぐ一覧のページ送り、60 秒ごとのジョブ、監査、PostgreSQL のテストを含むため、C1（表とジョブ）と C2（API）に分けた。E は、プレビューの部品の汎用化と、応答が不確かなときの扱いを含むため、E1（プレビュー）と E2（生成と結果）に分けた。
