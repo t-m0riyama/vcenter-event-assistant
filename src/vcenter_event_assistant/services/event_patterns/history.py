@@ -11,7 +11,7 @@ import hashlib
 import logging
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from uuid import UUID
 
@@ -89,6 +89,8 @@ class _Unit:
     # まとまりだけ。moid の順の (moid, 名前) と、対象ごとのイベントの ID。
     members: tuple[tuple[str, str | None], ...] | None = None
     member_event_ids: dict[str, tuple[int, ...]] | None = None
+    # この単位を作った読みの範囲（検知の last_utc の下限と、読んだ終わり）。行の範囲を覆うかを決める。
+    read: tuple[datetime, datetime] | None = None
 
 
 @dataclass(slots=True)
@@ -96,19 +98,31 @@ class _Counted:
     """1 つの鍵の、この回で数えた状態（行の ID ごと）。
 
     ``baseline`` は回の始まりの ``max_event_id``（この回で作った行は 0）。``ids`` はこの回で数えた ID。
-    同じ回で時刻の早い単位ほど ID が新しくても、数え落とさず二重にも数えない。
+    同じ回で時刻の早い単位ほど ID が新しくても、数え落とさず二重にも数えない。``seen`` はこの回で行に
+    まとまった単位のイベントの ID すべて、``reads`` はその単位を作った読みの範囲。
     """
 
     baseline: dict[int, int] = field(default_factory=dict)
     ids: dict[int, set[int]] = field(default_factory=dict)
+    seen: dict[int, set[int]] = field(default_factory=dict)
+    reads: dict[int, list[tuple[datetime, datetime]]] = field(default_factory=dict)
 
     def see(self, row: EventPatternDetectionRecord) -> None:
         self.baseline.setdefault(row.id, row.max_event_id)
         self.ids.setdefault(row.id, set())
+        self.seen.setdefault(row.id, set())
+        self.reads.setdefault(row.id, [])
 
     def fold(self, target: int, other: int) -> None:
         self.baseline[target] = max(self.baseline[target], self.baseline.pop(other))
         self.ids[target] |= self.ids.pop(other)
+        self.seen[target] |= self.seen.pop(other)
+        self.reads[target] += self.reads.pop(other)
+
+    def gather(self, row: int, unit: _Unit) -> None:
+        self.seen[row].update(unit.event_ids)
+        if unit.read is not None:
+            self.reads[row].append(unit.read)
 
     def add(self, row: int, candidates: Iterable[int], everything: Iterable[int]) -> int:
         """``baseline`` より新しい ID と、``everything`` のうち、まだ数えていない ID の数。"""
@@ -287,8 +301,10 @@ async def _write_unit(
             _merge_members(row, (moid for moid, _ in unit.members), display)
         session.add(row)
         await session.flush()
+        counted.see(row)
         counted.baseline[row.id] = 0
         counted.ids[row.id] = set(event_ids)
+        counted.gather(row.id, unit)
         return
     target, *others = rows
     for other in others:
@@ -306,11 +322,31 @@ async def _write_unit(
     # まとまりに新しく加わった対象のイベントすべて（それまで数えていないことが確か）。
     joined = (i for moid in added for i in (unit.member_event_ids or {}).get(moid, ()))
     target.event_count += counted.add(target.id, event_ids, joined)
+    counted.gather(target.id, unit)
     target.max_event_id = max(target.max_event_id, *event_ids)
     target.samples = _merge_samples(target.samples, samples)
     target.entity_type = unit.entity_type or target.entity_type
     target.name_snapshot = unit.name or target.name_snapshot
     target.updated_at = now
+    await session.flush()
+
+
+async def _settle_counts(
+    session: AsyncSession, counted: _Counted, width: timedelta, now: datetime,
+) -> None:
+    """読んだ範囲が行の範囲を覆う行は、件数をまとまった検知の ID の数まで上げる（下げない）。
+
+    行の範囲の前後の幅まで読んでいれば、その行に入る検知はこの回にすべて出ているので、ID の和集合が件数になる。
+    前の回に取り込み済みで、どの検知にも入っていなかったイベントが、後から届いたイベントで検知に入ったときも
+    数える（``max_event_id`` より古い ID は、足し算では数えられない）。覆えない行は足し算のまま。
+    """
+    for row_id, ids in counted.seen.items():
+        row = await session.get(EventPatternDetectionRecord, row_id)
+        if row is None or not ids:
+            continue
+        first, last = as_utc(row.first_utc), as_utc(row.last_utc)
+        if any(start <= first - width and (end >= now or last + width <= end) for start, end in counted.reads[row_id]):
+            row.event_count = max(row.event_count, len(ids))
     await session.flush()
 
 
@@ -369,10 +405,11 @@ async def record_detections_for_vcenter(
         )
     retention_floor = now - timedelta(days=settings.event_retention_days)
     # まとまりの入力は、窓より前に _GROUP_PAD だけ広げて別に読む。前の回に窓を出たほかのホストの検知とも
-    # まとまりを作る（窓の端をまたぐまとまりを、どの回も記録しない穴を塞ぐ）。対象ごとの行は今までどおり
-    # 窓の検知だけから作る。広げた読みで上限を超えたパターンは、窓の検知でまとめる。
+    # まとまりを作る（窓の端をまたぐまとまりを、どの回も記録しない穴を塞ぐ）。対象ごとの行も、
+    # この読みの窓に掛かる検知から作る（下の units）。広げた読みで上限を超えたパターンは、窓の検知を使う。
+    padded_from = max(window_from - _GROUP_PAD, retention_floor)
     padded, padded_omitted = await query_event_patterns(
-        session, max(window_from - _GROUP_PAD, retention_floor), now, vcenter_id=vcenter_id, entity_moid=None,
+        session, padded_from, now, vcenter_id=vcenter_id, entity_moid=None,
     )
     if padded_omitted:
         logger.warning(
@@ -387,13 +424,14 @@ async def record_detections_for_vcenter(
     ]
     late_omitted: list[str] = []
     late: list[PatternDetection] = []
+    late_read: tuple[datetime, datetime] | None = None
     if late_from is not None and late_from < window_from:
         # 遅れて届いた範囲は別に読む。上限を超えても、いつもの窓の検知は失わない。前後をまとまりの幅だけ広げ、
         # 前の回に記録したほかのホストの検知とも、まとまりを作る。いつもの窓と重なって同じ検知が 2 回出ても、
         # 行は重なりの規則で 1 つになり、件数は ID の集合で 1 回だけ数える。
+        late_read = (max(late_from - _GROUP_PAD, retention_floor), min(window_from + _GROUP_PAD, now))
         late, late_omitted = await query_event_patterns(
-            session, max(late_from - _GROUP_PAD, retention_floor), min(window_from + _GROUP_PAD, now),
-            vcenter_id=vcenter_id, entity_moid=None,
+            session, *late_read, vcenter_id=vcenter_id, entity_moid=None,
         )
         if late_omitted:
             logger.warning(
@@ -406,15 +444,24 @@ async def record_detections_for_vcenter(
     )
     # いつもの窓と遅れた範囲は別々にまとめる（同じ検知を 2 回入れると、同じホストが 2 回まとまりに入る）。
     # 広げた部分だけで閉じるまとまりは、前の回に記録してあるので書かない。
-    rows = [
+    window_read, padded_read = (window_from, now), (padded_from, now)
+    # 対象ごとの行は窓の検知から作る。広げた読みで出た同じ検知（窓に掛かるもの）を使い、行の範囲を覆う読みとして
+    # 件数を合わせる。広げた読みで上限を超えたパターンは、窓だけの読みの検知を使う。
+    units = [
         *(
-            row for row in group_detections(grouping_input, relations.clusters, relations.local_devices)
-            if row.last_utc >= window_from
+            replace(_entity_unit(d), read=padded_read)
+            for d in grouping_input if d.pattern.id not in fallback and d.last_utc >= window_from
         ),
-        *group_detections(late, relations.clusters, relations.local_devices),
+        *(replace(_entity_unit(d), read=window_read) for d in detections if d.pattern.id in fallback),
+        *(replace(_entity_unit(d), read=late_read) for d in late),
     ]
-    units = [_entity_unit(d) for d in [*detections, *late]]
-    units.extend(_group_unit(row, relations) for row in rows if isinstance(row, DetectionGroup))
+    for row in group_detections(grouping_input, relations.clusters, relations.local_devices):
+        if isinstance(row, DetectionGroup) and row.last_utc >= window_from:
+            read = window_read if row.pattern.id in fallback else padded_read
+            units.append(replace(_group_unit(row, relations), read=read))
+    for row in group_detections(late, relations.clusters, relations.local_devices):
+        if isinstance(row, DetectionGroup):
+            units.append(replace(_group_unit(row, relations), read=late_read))
     facts = await _event_facts(session, units)
 
     by_key: dict[RecordKey, list[_Unit]] = defaultdict(list)
@@ -453,6 +500,7 @@ async def record_detections_for_vcenter(
             async with session.begin_nested():
                 for unit in sorted(by_key[key], key=lambda u: (u.first_utc, u.last_utc)):
                     await _write_unit(session, unit, facts, now, counted)
+                await _settle_counts(session, counted, _width(by_key[key][0].pattern), now)
             written += 1
         except IntegrityError as exc:
             failed += 1

@@ -451,6 +451,41 @@ async def test_padded_read_over_the_row_limit_keeps_the_window(monkeypatch, capl
     assert "広げて読んだ範囲" in caplog.text
 
 
+RECONNECT_FAILED = "vim.event.HostReconnectionFailedEvent"
+
+
+@pytest.mark.asyncio
+async def test_late_event_completing_an_earlier_sequence_counts_the_waiting_event():
+    """遅れて届いたイベントが先の並びを完成させると、前の回に取り込み済みで数えていないイベントも数える（PR #657 の指摘）。"""
+    vid = await _vc()
+    await _seed(vid, [(0, LOST, "host-1"), (30, LOST, "host-1"), (35, RECONNECT_FAILED, "host-1")])
+    await _record(vid, 40)
+    [row] = await _rows(vid, pattern="host-reconnect-failed")
+    assert row.event_count == 2
+    await _seed(vid, [(20, RECONNECT_FAILED, "host-1")])
+    await _record(vid, 45)
+    await _record(vid, 50)
+    [row] = await _rows(vid, pattern="host-reconnect-failed")
+    assert _span(row) == (_at(0), _at(35))
+    assert row.event_count == 4
+
+
+@pytest.mark.asyncio
+async def test_event_below_the_threshold_counts_when_a_later_event_completes_the_repeat():
+    """閾値に届く前のイベントが、後から届いたイベントで検知の始まりに入るときも数える。"""
+    vid = await _vc()
+    await _flap(vid, "host-1", 0, 70, 80, 90)
+    await _record(vid, 100)
+    [row] = await _rows(vid)
+    before = row.event_count
+    # 分 0 のイベントは、どの検知にも入らないまま取り込み済み。分 20・40 が届くと、分 0 から続く検知になる。
+    await _flap(vid, "host-1", 20, 40)
+    await _record(vid, 105)
+    [row] = await _rows(vid)
+    assert _span(row) == (_at(0), _at(90))
+    assert (before, row.event_count) == (3, 6)
+
+
 async def _delete_events() -> None:
     async with session_scope() as session:
         await session.execute(delete(EventEntity))
@@ -678,9 +713,11 @@ async def test_cancelled_run_leaves_finished_vcenters_and_nothing_partial(monkey
 
 
 def _scenario(seed: int) -> list[tuple[int, str, str, str, int]]:
-    """``(分, 種別, ホスト, 本文, 届く分)`` の並び。クラスタの切断の繰り返しと、同じデバイスの PDL。
+    """``(分, 種別, ホスト, 本文, 届く分)`` の並び。クラスタの切断の繰り返しと再接続の失敗、同じデバイスの PDL。
 
-    ホストの始まりの差は、まとまる幅（60 分・5 分）の前後に散らす。3 割ほどは遅れて届く。
+    ホストの始まりの差は、まとまる幅（60 分・5 分）の前後に散らす。3 割ほどは遅れて届く。どの検知にも
+    入らないまま先に届くイベント（閾値に届く前の切断・相手の無い切断）と、後から届いてそれを検知に入れる
+    イベント（間を埋める切断・再接続の失敗）も混ぜる。
     """
     rng = random.Random(seed)
     events: list[tuple[int, str, str, str, int]] = []
@@ -690,14 +727,24 @@ def _scenario(seed: int) -> list[tuple[int, str, str, str, int]]:
         offsets = sorted(rng.sample(range(0, 61), 2))
         for minute in (first, first + offsets[0], first + offsets[1]):
             events.append((minute, LOST, f"host-{host}", "secret", minute))
+        if rng.random() < 0.5:
+            # 先に届く、閾値に届く前の切断と、遅れて届いて間を埋める切断。
+            stray = first - rng.choice((40, 61, 90))
+            events.append((stray, LOST, f"host-{host}", "secret", stray))
+            gap = stray + rng.choice((20, 30, 45))
+            events.append((gap, LOST, f"host-{host}", "secret", gap + rng.choice((5, 60, 200))))
+        if rng.random() < 0.7:
+            # 切断の後の再接続の失敗。遅れて届くと、先に取り込んだ切断で並びが完成する。
+            failed = first + rng.choice((1, 10, 25, 35))
+            events.append((failed, RECONNECT_FAILED, f"host-{host}", "secret", failed + rng.choice((0, 5, 60, 200))))
         start += rng.choice((20, 45, 60, 61, 90))
     pdl = rng.randrange(0, 200)
     for host in range(rng.randrange(2, 4)):
         events.append((pdl, PDL, f"host-{host}", _PDL_A, pdl))
         pdl += rng.choice((0, 3, 5, 6, 30))
     return [
-        (m, t, h, msg, m + rng.choice((0, 0, 0, 1, 30, 150, 400)) if rng.random() < 0.3 else m)
-        for m, t, h, msg, _ in events
+        (m, t, h, msg, arrival + rng.choice((0, 0, 0, 1, 30, 150, 400)) if rng.random() < 0.3 else arrival)
+        for m, t, h, msg, arrival in events
     ]
 
 
@@ -710,16 +757,21 @@ async def test_detections_that_group_together_are_recorded_together(seed, interv
     """まとまりうる 2 つの検知は、どこかの回で一緒にまとまりに入る（PR #657 の指摘）。行と件数は二重にならない。
 
     最後に全部の時間を一度に読んでまとめた結果を答えにし、間隔・窓・遅れて届く順を変えて確かめる。
+    件数は、先に取り込んだイベントが後から検知に入るときも落とさない（PR #657 の指摘）。並び（sequence）だけは、
+    遅れて届いた前の起点で、それまで検知にあったイベントが外れることがあり、外れたものも数えたまま残る
+    （件数を下げない）。そのため、並びは答え以上で、行の範囲にある手順の種別のイベントの数以下を確かめる。
     """
     vid = await _vc()
     await _cluster(vid, [f"host-{i}" for i in range(5)])
     pending = sorted(_scenario(seed), key=lambda e: e[4])
     end = max(e[4] for e in pending) + window + 2 * interval
+    seeded: list[tuple[int, str]] = []
     for now in range(interval, end, interval):
         due = [e for e in pending if e[4] <= now]
         pending = [e for e in pending if e[4] > now]
         if due:
             await _seed(vid, [(m, t, h, msg) for m, t, h, msg, _ in due])
+            seeded.extend((m, h) for m, t, h, _, _ in due if t in (LOST, RECONNECT_FAILED))
         await _record(vid, now, detection_record_window_minutes=window)
 
     async with session_scope() as session:
@@ -732,7 +784,7 @@ async def test_detections_that_group_together_are_recorded_together(seed, interv
         row for row in group_detections(detections, relations.clusters, relations.local_devices)
         if isinstance(row, DetectionGroup)
     ]
-    for pattern in (FLAPPING, "pdl"):
+    for pattern in (FLAPPING, "pdl", "host-reconnect-failed"):
         rows = await _rows(vid, pattern=pattern)
         recorded = [(r.unit_kind, r.subject_key, set(r.member_moids or [])) for r in rows if r.unit_kind != "entity"]
         for group in (g for g in groups if g.pattern.id == pattern):
@@ -742,8 +794,21 @@ async def test_detections_that_group_together_are_recorded_together(seed, interv
                     for kind, subject, members in recorded
                 ), (pattern, group.scope, a, b, recorded)
         # 件数は二重にも、落ちもしない。対象ごとの行は全部のイベントを 1 回ずつ、まとまりの行はメンバーのイベントを数える。
+        exact = pattern != "host-reconnect-failed"
+
+        def steps_in(row, hosts: set[str]) -> int:
+            first, last = _span(row)
+            return sum(1 for m, h in seeded if h in hosts and first <= _at(m) <= last)
+
+        def check(actual: int, answer: int, upper: int, label: object) -> None:
+            assert actual == answer if exact else answer <= actual <= upper, (label, actual, answer, upper)
+
+        entities = [r for r in rows if r.unit_kind == "entity"]
         expected = {i for d in detections if d.pattern.id == pattern for i in d.event_ids}
-        assert sum(r.event_count for r in rows if r.unit_kind == "entity") == len(expected)
+        check(
+            sum(r.event_count for r in entities), len(expected),
+            sum(steps_in(r, {r.subject_key}) for r in entities), pattern,
+        )
         for row in rows:
             if row.unit_kind == "entity":
                 continue
@@ -754,4 +819,4 @@ async def test_detections_that_group_together_are_recorded_together(seed, interv
                 if d.pattern.id == pattern and d.entity_moid in members and first <= d.first_utc and d.last_utc <= last
                 for i in d.event_ids
             }
-            assert row.event_count == len(mine), (pattern, row.subject_key, members)
+            check(row.event_count, len(mine), steps_in(row, members), (pattern, row.subject_key, members))
