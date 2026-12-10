@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import logging
+import random
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -28,6 +29,8 @@ from vcenter_event_assistant.db.models import (
 )
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.event_patterns import history, query
+from vcenter_event_assistant.services.event_patterns.group_relations import read_group_relations_safely
+from vcenter_event_assistant.services.event_patterns.grouping import DetectionGroup, group_detections
 from vcenter_event_assistant.services.ingestion import purge_old_detection_records
 from vcenter_event_assistant.settings import get_settings
 
@@ -393,6 +396,61 @@ async def test_late_event_joins_a_device_group_with_a_host_recorded_before():
     assert rows[0].member_moids == ["host-1", "host-2"]
 
 
+@pytest.mark.asyncio
+async def test_cluster_group_across_the_window_edge_is_recorded():
+    """窓の端をまたぐクラスタのまとまりも、どこかの回で記録する（PR #657 の指摘、history.py:362）。
+
+    host-2 の検知は分 125 の回で初めて全部そろうが、そのとき host-1 の検知（分 0〜2）はいつもの窓の外にある。
+    """
+    vid = await _vc()
+    await _cluster(vid, ["host-1", "host-2"])
+    await _flap(vid, "host-1", 0, 1, 2)
+    await _flap(vid, "host-2", 60, 90, 120)
+    for minute in range(5, 305, 5):
+        await _record(vid, minute)
+    [group] = await _rows(vid, unit_kind="cluster")
+    assert group.subject_key == "domain-c1"
+    assert group.member_moids == ["host-1", "host-2"]
+    assert _span(group) == (_at(0), _at(120))
+    assert group.event_count == 6
+    entities = await _rows(vid, unit_kind="entity")
+    assert [(r.subject_key, _span(r), r.event_count) for r in entities] == [
+        ("host-1", (_at(0), _at(2)), 3), ("host-2", (_at(60), _at(120)), 3),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_long_chain_ends_up_in_one_group_row():
+    """まとまりの最初と最後のメンバーが幅の 3 倍離れ、最後の検知が幅いっぱいでそろうとき（間隔 = 窓 = 30 分）。
+
+    分 270 の回で host-4 の検知が初めて出る。host-1（分 0〜2）と host-4 は、どの回でも同じ入力に入るとは
+    限らないが、間のホストで重なった行が 1 つになり、同じまとまりの行に入る。
+    """
+    vid = await _vc()
+    await _cluster(vid, ["host-1", "host-2", "host-3", "host-4"])
+    for host, start in (("host-1", 0), ("host-2", 60), ("host-3", 120)):
+        await _flap(vid, host, start, start + 1, start + 2)
+    await _flap(vid, "host-4", 180, 181, 240)
+    for minute in range(30, 400, 30):
+        await _record(vid, minute, detection_record_window_minutes=30)
+    groups = await _rows(vid, unit_kind="cluster")
+    assert any({"host-1", "host-4"} <= set(g.member_moids) for g in groups), [g.member_moids for g in groups]
+
+
+@pytest.mark.asyncio
+async def test_padded_read_over_the_row_limit_keeps_the_window(monkeypatch, caplog):
+    """まとまりのために広げた読みだけが上限を超えても、窓の検知は記録する。"""
+    monkeypatch.setattr(query, "PATTERN_ROW_LIMIT", 3)
+    vid = await _vc()
+    await _flap(vid, "host-1", 0, 1, 2)
+    await _flap(vid, "host-2", 200, 201, 202)
+    with caplog.at_level(logging.WARNING, logger=history.__name__):
+        result = await _record(vid, 210)
+    assert result is not None and result.omitted == ()
+    assert [r.subject_key for r in await _rows(vid)] == ["host-2"]
+    assert "広げて読んだ範囲" in caplog.text
+
+
 async def _delete_events() -> None:
     async with session_scope() as session:
         await session.execute(delete(EventEntity))
@@ -617,3 +675,83 @@ async def test_cancelled_run_leaves_finished_vcenters_and_nothing_partial(monkey
     await history.record_all_vcenters(get_settings(), now=_at(30))
     assert [r.event_count for r in await _rows(first)] == [3]
     assert [r.event_count for r in await _rows(second)] == [3]
+
+
+def _scenario(seed: int) -> list[tuple[int, str, str, str, int]]:
+    """``(分, 種別, ホスト, 本文, 届く分)`` の並び。クラスタの切断の繰り返しと、同じデバイスの PDL。
+
+    ホストの始まりの差は、まとまる幅（60 分・5 分）の前後に散らす。3 割ほどは遅れて届く。
+    """
+    rng = random.Random(seed)
+    events: list[tuple[int, str, str, str, int]] = []
+    start = rng.randrange(0, 30)
+    for host in range(rng.randrange(2, 5)):
+        first = start + rng.randrange(0, 4) * 5
+        offsets = sorted(rng.sample(range(0, 61), 2))
+        for minute in (first, first + offsets[0], first + offsets[1]):
+            events.append((minute, LOST, f"host-{host}", "secret", minute))
+        start += rng.choice((20, 45, 60, 61, 90))
+    pdl = rng.randrange(0, 200)
+    for host in range(rng.randrange(2, 4)):
+        events.append((pdl, PDL, f"host-{host}", _PDL_A, pdl))
+        pdl += rng.choice((0, 3, 5, 6, 30))
+    return [
+        (m, t, h, msg, m + rng.choice((0, 0, 0, 1, 30, 150, 400)) if rng.random() < 0.3 else m)
+        for m, t, h, msg, _ in events
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("seed", "interval", "window"), [
+    (seed, interval, window)
+    for seed in range(6) for interval, window in ((5, 120), (10, 30), (30, 30), (5, 60))
+])
+async def test_detections_that_group_together_are_recorded_together(seed, interval, window):
+    """まとまりうる 2 つの検知は、どこかの回で一緒にまとまりに入る（PR #657 の指摘）。行と件数は二重にならない。
+
+    最後に全部の時間を一度に読んでまとめた結果を答えにし、間隔・窓・遅れて届く順を変えて確かめる。
+    """
+    vid = await _vc()
+    await _cluster(vid, [f"host-{i}" for i in range(5)])
+    pending = sorted(_scenario(seed), key=lambda e: e[4])
+    end = max(e[4] for e in pending) + window + 2 * interval
+    for now in range(interval, end, interval):
+        due = [e for e in pending if e[4] <= now]
+        pending = [e for e in pending if e[4] > now]
+        if due:
+            await _seed(vid, [(m, t, h, msg) for m, t, h, msg, _ in due])
+        await _record(vid, now, detection_record_window_minutes=window)
+
+    async with session_scope() as session:
+        detections, omitted = await query.query_event_patterns(
+            session, _at(-1000), _at(end), vcenter_id=vid, entity_moid=None,
+        )
+        relations = await read_group_relations_safely(session, detections, context="test", now=_at(end))
+    assert omitted == []
+    groups = [
+        row for row in group_detections(detections, relations.clusters, relations.local_devices)
+        if isinstance(row, DetectionGroup)
+    ]
+    for pattern in (FLAPPING, "pdl"):
+        rows = await _rows(vid, pattern=pattern)
+        recorded = [(r.unit_kind, r.subject_key, set(r.member_moids or [])) for r in rows if r.unit_kind != "entity"]
+        for group in (g for g in groups if g.pattern.id == pattern):
+            for a, b in itertools.combinations(sorted({m.entity_moid for m in group.members}), 2):
+                assert any(
+                    kind == group.scope.kind and subject == group.scope.value and {a, b} <= members
+                    for kind, subject, members in recorded
+                ), (pattern, group.scope, a, b, recorded)
+        # 件数は二重にも、落ちもしない。対象ごとの行は全部のイベントを 1 回ずつ、まとまりの行はメンバーのイベントを数える。
+        expected = {i for d in detections if d.pattern.id == pattern for i in d.event_ids}
+        assert sum(r.event_count for r in rows if r.unit_kind == "entity") == len(expected)
+        for row in rows:
+            if row.unit_kind == "entity":
+                continue
+            members = set(row.member_moids or [])
+            first, last = _span(row)
+            mine = {
+                i for d in detections
+                if d.pattern.id == pattern and d.entity_moid in members and first <= d.first_utc and d.last_utc <= last
+                for i in d.event_ids
+            }
+            assert row.event_count == len(mine), (pattern, row.subject_key, members)

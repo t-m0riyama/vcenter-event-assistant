@@ -57,9 +57,11 @@ _SAMPLE_NAME_LENGTH = 256
 _STEP_EVENT_TYPES = tuple(sorted({
     event_type for pattern in BUILTIN_PATTERNS for step in pattern.steps for event_type in step.event_types
 }))
-# 遅れて届いた範囲を前後に広げて読む幅。まとまりは、最初のメンバーの開始から幅の 3 倍の中でつながるので、
-# 前の回に記録したほかのホストの検知も、まとまりの入力に入る。
-_GROUP_PAD = max(timedelta(minutes=p.within_minutes) for p in BUILTIN_PATTERNS) * GROUP_SPAN_FACTOR
+# まとまりの入力を読むときに、窓（と遅れて届いた範囲）の前後に足す幅。まとまりで隣り合うメンバーの first_utc は
+# 幅の中にあり、検知は最初のイベントから幅の中でそろうので、隣のホストの検知は「幅の 2 倍＋間隔－窓」の中に
+# last_utc がある。離れたメンバーは、間のメンバーで重なった行が 1 つになる。余裕を見て、まとまりの開始の幅の
+# 上限（幅の 3 倍）に幅を足した 4 倍にする（組み込みのパターンでは 240 分）。
+_GROUP_PAD = max(timedelta(minutes=p.within_minutes) for p in BUILTIN_PATTERNS) * (1 + GROUP_SPAN_FACTOR)
 
 
 @dataclass(frozen=True, slots=True)
@@ -365,6 +367,24 @@ async def record_detections_for_vcenter(
             "検知の記録: vCenter %s で行数の上限を超えたため、この回は記録しませんでした: %s",
             vcenter_id, ", ".join(omitted),
         )
+    retention_floor = now - timedelta(days=settings.event_retention_days)
+    # まとまりの入力は、窓より前に _GROUP_PAD だけ広げて別に読む。前の回に窓を出たほかのホストの検知とも
+    # まとまりを作る（窓の端をまたぐまとまりを、どの回も記録しない穴を塞ぐ）。対象ごとの行は今までどおり
+    # 窓の検知だけから作る。広げた読みで上限を超えたパターンは、窓の検知でまとめる。
+    padded, padded_omitted = await query_event_patterns(
+        session, max(window_from - _GROUP_PAD, retention_floor), now, vcenter_id=vcenter_id, entity_moid=None,
+    )
+    if padded_omitted:
+        logger.warning(
+            "検知の記録: vCenter %s でまとまりのために広げて読んだ範囲が行数の上限を超えたため、"
+            "窓の中の検知だけでまとめました: %s",
+            vcenter_id, ", ".join(padded_omitted),
+        )
+    fallback = set(padded_omitted)
+    grouping_input = [
+        *(d for d in padded if d.pattern.id not in fallback and d.pattern.id not in omitted),
+        *(d for d in detections if d.pattern.id in fallback),
+    ]
     late_omitted: list[str] = []
     late: list[PatternDetection] = []
     if late_from is not None and late_from < window_from:
@@ -372,8 +392,7 @@ async def record_detections_for_vcenter(
         # 前の回に記録したほかのホストの検知とも、まとまりを作る。いつもの窓と重なって同じ検知が 2 回出ても、
         # 行は重なりの規則で 1 つになり、件数は ID の集合で 1 回だけ数える。
         late, late_omitted = await query_event_patterns(
-            session, max(late_from - _GROUP_PAD, now - timedelta(days=settings.event_retention_days)),
-            min(window_from + _GROUP_PAD, now),
+            session, max(late_from - _GROUP_PAD, retention_floor), min(window_from + _GROUP_PAD, now),
             vcenter_id=vcenter_id, entity_moid=None,
         )
         if late_omitted:
@@ -382,10 +401,16 @@ async def record_detections_for_vcenter(
                 "記録しませんでした（次の回からは読みません）: %s",
                 vcenter_id, late_from.isoformat(), window_from.isoformat(), ", ".join(late_omitted),
             )
-    relations = await read_group_relations_safely(session, [*detections, *late], context="検知の記録", now=now)
+    relations = await read_group_relations_safely(
+        session, [*detections, *grouping_input, *late], context="検知の記録", now=now,
+    )
     # いつもの窓と遅れた範囲は別々にまとめる（同じ検知を 2 回入れると、同じホストが 2 回まとまりに入る）。
+    # 広げた部分だけで閉じるまとまりは、前の回に記録してあるので書かない。
     rows = [
-        *group_detections(detections, relations.clusters, relations.local_devices),
+        *(
+            row for row in group_detections(grouping_input, relations.clusters, relations.local_devices)
+            if row.last_utc >= window_from
+        ),
         *group_detections(late, relations.clusters, relations.local_devices),
     ]
     units = [_entity_unit(d) for d in [*detections, *late]]
