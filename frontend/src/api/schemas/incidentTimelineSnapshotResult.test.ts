@@ -39,17 +39,37 @@ describe('スナップショットの結果保存のスキーマ', () => {
   })
 
   it('影響範囲・原因 VM・アラームの区間を足した結果も、無い結果も読める（Issue #578 の PR G1）', () => {
+    // サーバーが保存する形（値の無い欄は外す。LUN は null）
     const added = {
       ...emptyViewResponse(),
-      impact: { target: { moid: 'host-1', entity_type: 'HostSystem', name: 'esx-1' }, groups: [] },
-      top_vms: null,
-      alarm_intervals: { items: [], total: 0, truncated: false },
+      impact: {
+        target: { moid: 'host-1', entity_type: 'HostSystem', name: 'esx-1' },
+        at: '2026-03-10T00:10:00+00:00',
+        status: 'ok',
+        recorded_since: '2026-03-01T00:00:00+00:00',
+        last_success_at: '2026-03-10T00:05:00+00:00',
+        observed_before: null,
+        observed_after: null,
+        groups: [{ relation: 'vms', items: [{ moid: 'vm-1', entity_type: 'VirtualMachine', name: 'guest-1', removed: false }], total: 1 }],
+        changes: { items: [], total: 0 },
+        luns: null,
+      },
+      alarm_intervals: {
+        items: [],
+        total: 0,
+        truncated: false,
+        observations: [{ vcenter_id: 'v1', vcenter_name: 'vc-1', status: 'pending' }],
+      },
       omitted_sections: ['top_vms'],
     }
     const parsed = incidentTimelineManualSnapshotDetailSchema.parse({ ...base, has_result: true, result: added })
-    expect(parsed.result?.total_items).toBe(0)
+    expect(parsed.result?.impact?.groups[0]?.items[0]?.name).toBe('guest-1')
+    expect(parsed.result?.top_vms).toBeUndefined()
+    expect(parsed.result?.alarm_intervals?.observations[0]?.status).toBe('pending')
+    expect(parsed.result?.omitted_sections).toEqual(['top_vms'])
     const legacy = incidentTimelineManualSnapshotDetailSchema.parse({ ...base, has_result: true, result: emptyViewResponse() })
     expect(legacy.result).not.toBeNull()
+    expect(legacy.result?.omitted_sections).toBeUndefined()
   })
 
   it.each([{}, { diffs: null, diffs_total: null }])('差分が追加される前の構成変更カードを読める（%j）', (fields) => {
