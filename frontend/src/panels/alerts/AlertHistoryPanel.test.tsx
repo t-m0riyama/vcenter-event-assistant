@@ -5,6 +5,7 @@ import { TimeZoneContext } from '../../datetime/timeZoneContext'
 import { answerConfirm } from '../../test/confirmDialog'
 import { AT, INCIDENT_DETAIL } from '../../test/incidentFixtures'
 import { apiDelete, apiGet, apiPost } from '../../api'
+import { NEW_ALERTS_KNOWN_EVENT } from '../../alerts/newAlertCount'
 
 vi.mock('../../api', () => ({ apiGet: vi.fn(), apiPost: vi.fn(), apiDelete: vi.fn() }))
 
@@ -635,5 +636,34 @@ describe('一覧の状態', () => {
     rerender(panel(onError, true))
     await waitFor(() => expect(vi.mocked(apiGet).mock.calls.length).toBe(calls + 1))
     expect(await screen.findByText('host-7')).toBeInTheDocument()
+  })
+
+  it('取得できていてもタブを離れて戻ったら、表示を残したまま取り直す（新しい発火を一覧に出し、件数を消すため）', async () => {
+    const onError = vi.fn()
+    vi.mocked(apiGet).mockResolvedValue({ total: 1, items: [okRow] })
+    const { rerender } = render(panel(onError))
+    expect(await screen.findByText('host-7')).toBeInTheDocument()
+    const calls = vi.mocked(apiGet).mock.calls.length
+    rerender(panel(onError, false))
+    vi.mocked(apiGet).mockResolvedValue({ total: 1, items: [{ ...okRow, context_key: 'host-8' }] })
+    rerender(panel(onError, true))
+    await waitFor(() => expect(vi.mocked(apiGet).mock.calls.length).toBe(calls + 1))
+    expect(await screen.findByText('host-8')).toBeInTheDocument()
+  })
+
+  it('件数の基準が分かったら、表示中だけ取り直す（開いたまま読み込み直したタブで件数を消すため）', async () => {
+    const onError = vi.fn()
+    vi.mocked(apiGet).mockResolvedValue({ total: 1, items: [okRow] })
+    const { rerender } = render(panel(onError, false))
+    await waitFor(() => expect(apiGet).toHaveBeenCalled())
+    const hiddenCalls = vi.mocked(apiGet).mock.calls.length
+    act(() => { window.dispatchEvent(new Event(NEW_ALERTS_KNOWN_EVENT)) })
+    expect(vi.mocked(apiGet).mock.calls.length).toBe(hiddenCalls)
+    rerender(panel(onError, true))
+    expect(await screen.findByText('host-7')).toBeInTheDocument()
+    const calls = vi.mocked(apiGet).mock.calls.length
+    act(() => { window.dispatchEvent(new Event(NEW_ALERTS_KNOWN_EVENT)) })
+    await waitFor(() => expect(vi.mocked(apiGet).mock.calls.length).toBe(calls + 1))
+    expect(screen.getByText('host-7')).toBeInTheDocument()
   })
 })

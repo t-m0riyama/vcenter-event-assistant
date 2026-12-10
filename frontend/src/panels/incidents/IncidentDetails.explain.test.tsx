@@ -85,6 +85,36 @@ describe('インシデントの詳細の「この出来事を説明させる」�
     expect(handoff.draft).not.toContain('- 対象:')
   })
 
+  it.each([
+    ['登録の上限のときの下書き', 'MARK-i1.example.local', 'draftWithoutEntity'],
+    ['サーバーが断る名前のときの下書き', 'MARK-i1__LM_ENTITY_001__', 'draft'],
+  ] as const)('対象の名前を入れられないとき、%sのどの欄にも名前が残らない', (_label, name, key) => {
+    const open = vi.fn()
+    const event = { ...INCIDENT_DETAIL.events[0], entity_name: name, message: `${name} の接続を失いました` }
+    render(
+      <AuthContext.Provider value={{ me: { ...AUTH_DISABLED_ME, role: 'operator' }, hasRole: () => true, logout: vi.fn(), refresh: vi.fn() }}>
+        <TimeZoneContext.Provider value={{ timeZone: 'UTC', setTimeZone: vi.fn() }}>
+          <ExplainInChatContext.Provider value={open}>
+            <IncidentDetails
+              incident={{ ...INCIDENT_DETAIL, events: [event] }}
+              active
+              canRunDiagnostics={false}
+              onDiagnosticDialog={vi.fn()}
+              onChange={vi.fn()}
+              onDeleted={vi.fn()}
+              onMissing={vi.fn()}
+              onOpenSnapshot={vi.fn()}
+            />
+          </ExplainInChatContext.Provider>
+        </TimeZoneContext.Provider>
+      </AuthContext.Provider>,
+    )
+    fireEvent.click(within(linkedEvent()).getByRole('button', { name: /をチャットで説明させる$/ }))
+    const handoff = open.mock.calls[0][0] as ChatHandoff
+    expect(handoff[key]).toBeDefined()
+    expect(handoff[key]).not.toContain('MARK-i1')
+  })
+
   it('紐付けた通知・ログ・スナップショットには出さない', () => {
     renderDetails(vi.fn())
     expect(screen.getAllByRole('button', { name: /チャットで説明させる/ })).toHaveLength(INCIDENT_DETAIL.events.length)

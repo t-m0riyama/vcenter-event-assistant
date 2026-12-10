@@ -164,6 +164,34 @@ describe('buildExplainHandoff の付帯の値', () => {
     expect(isAnonymizableEntityName('__LM_entity_1__')).toBe(true)
   })
 
+  it('長さはサーバー（Python の len）と同じくコードポイントで数える', () => {
+    // 補助面の 1 文字は UTF-16 では 2 単位だが 1 文字（サーバーは 422 で断る）
+    expect(isAnonymizableEntityName('😀')).toBe(false)
+    expect(isAnonymizableEntityName('😀😀')).toBe(true)
+    // 結合文字はコードポイントで 2 つ（サーバーも 2 文字と数えて受け付ける）
+    expect(isAnonymizableEntityName('e\u0301')).toBe(true)
+    // 1,024 文字の境界（補助面の文字で、UTF-16 では 2,048 単位）
+    expect(isAnonymizableEntityName('😀'.repeat(1024))).toBe(true)
+    expect(isAnonymizableEntityName('😀'.repeat(1025))).toBe(false)
+    expect(isAnonymizableEntityName('x'.repeat(1025))).toBe(false)
+  })
+
+  it('サロゲートの片割れを含む名前は断る（JSON で送ると壊れた文字になる）', () => {
+    expect(isAnonymizableEntityName('vm-\ud83d')).toBe(false)
+    expect(isAnonymizableEntityName('\ude00vm')).toBe(false)
+  })
+
+  it('トークンの形の数字は、サーバーの正規表現（Python の \\d）と同じく Unicode の数字も含める', () => {
+    expect(isAnonymizableEntityName('__LM_ENTITY_\u0663__')).toBe(false)
+    expect(isAnonymizableEntityName('__LM_ENTITY_\uff11__')).toBe(false)
+  })
+
+  it('下書きと引き継ぎも同じ判定に従う（補助面の 1 文字の名前は入れない）', () => {
+    const handoff = buildExplainHandoff({ kind: 'イベント', typeName: 'X', entityName: '😀', at: '2026-12-09T10:00:00Z' }, 'UTC')
+    expect(handoff?.entityName).toBeUndefined()
+    expect(handoff?.draft).not.toContain('- 対象:')
+  })
+
   it('範囲の出来事かどうかを注記のために渡す', () => {
     expect(buildExplainHandoff({ kind: 'イベント', typeName: 'X', at: '2026-12-09T10:00:00Z' }, 'UTC')?.explainSpanned).toBe(false)
     expect(

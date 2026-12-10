@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import './AttentionSection.css'
+import { beginNewAlertsView, NEW_ALERTS_KNOWN_EVENT, type NewAlertSource } from '../../alerts/newAlertCount'
 import { apiGet } from '../../api'
 import {
   dashboardDetectedPatternsSchema,
@@ -41,15 +42,34 @@ const parsePatterns = (raw: unknown): DashboardDetectedPatterns => dashboardDete
 const parseIncidents = (raw: unknown): IncidentList => incidentListSchema.parse(raw)
 
 /** 1 つの区画の取得。区画ごとに読み込み中・失敗・再試行を持ち、ほかの区画の失敗に巻き込まれない。 */
-function useAttentionLoad<T>(path: string, parse: (raw: unknown) => T) {
+function useAttentionLoad<T>(
+  path: string,
+  parse: (raw: unknown) => T,
+  /**
+   * 読み終えたら、新しいアラートの件数（Issue #556）のこの種類を見たことにする（表示中で、``when`` が真のときだけ）。
+   * ``when`` は、区画が新しいものをすべて出せたかを応答から判断する（一部の取得が失敗していれば見たことにしない）。
+   */
+  seen?: { source: NewAlertSource; shown: RefObject<boolean>; when?: (value: T) => boolean },
+) {
   const [data, setData] = useState<T | null>(null)
+  const source = seen?.source
+  const shown = seen?.shown
+  const when = seen?.when
   const query = useMemo(
-    () => ({ key: path, fetch: async (signal: AbortSignal) => parse(await apiGet<unknown>(path, signal)) }),
-    [path, parse],
+    () => ({
+      key: path,
+      fetch: async (signal: AbortSignal) => {
+        // 読み始めた時点で分かっていた新しいアラートまでを、読み終えたときに見たことにする
+        const markSeen = source ? beginNewAlertsView(source) : null
+        return { value: parse(await apiGet<unknown>(path, signal)), markSeen }
+      },
+    }),
+    [path, parse, source],
   )
   const list = useListLoad(query, {
-    onData: (next) => {
-      setData(next)
+    onData: ({ value, markSeen }) => {
+      setData(value)
+      markSeen?.(shown?.current === true && (when === undefined || when(value)))
     },
     onClear: () => setData(null),
   })
@@ -63,6 +83,12 @@ type AlarmView = {
   rows: ActiveAlarms['items']
   readyCount: number
   enabledCount: number
+}
+
+/** 有効な vCenter のアラームをすべて取得できたか。一部でも欠けていれば、重大アラームを見たことにしない */
+function allAlarmsChecked(data: ActiveAlarms): boolean {
+  const view = summarizeAlarms(data)
+  return view.state === 'checked' && view.readyCount === view.enabledCount
 }
 
 function summarizeAlarms(data: ActiveAlarms): AlarmView {
@@ -212,8 +238,16 @@ export function AttentionSection({ active = true, summaryFailed = false, vcenter
 }) {
   const { timeZone } = useTimeZone()
   const { autoRefreshEnabled, autoRefreshIntervalMinutes } = useAutoRefreshPreferences()
-  const alerts = useAttentionLoad('/api/dashboard/firing-alerts', parseFiring)
-  const alarms = useAttentionLoad('/api/alarms/active', parseActiveAlarms)
+  const activeRef = useRef(active)
+  useLayoutEffect(() => {
+    activeRef.current = active
+  })
+  const alerts = useAttentionLoad('/api/dashboard/firing-alerts', parseFiring, { source: 'fired', shown: activeRef })
+  const alarms = useAttentionLoad('/api/alarms/active', parseActiveAlarms, {
+    source: 'alarms',
+    shown: activeRef,
+    when: allAlarmsChecked,
+  })
   const patterns = useAttentionLoad('/api/dashboard/detected-patterns', parsePatterns)
   const incidents = useAttentionLoad(INCIDENTS_PATH, parseIncidents)
 
@@ -237,6 +271,17 @@ export function AttentionSection({ active = true, summaryFailed = false, vcenter
     }
     wasActiveRef.current = active
   }, [active])
+
+  // 開いたまま読み込み直したタブでは、件数の基準が分かる前に区画を読み終えて見たことにできない。
+  // 最初の応答で基準が分かったら、表示中なら発火と重大アラームの区画を表示を残したまま読み直す
+  useEffect(() => {
+    const onKnown = () => {
+      if (!activeRef.current) return
+      for (const list of loadsRef.current.slice(0, 2)) void list.load({ background: true, force: true })
+    }
+    window.addEventListener(NEW_ALERTS_KNOWN_EVENT, onKnown)
+    return () => window.removeEventListener(NEW_ALERTS_KNOWN_EVENT, onKnown)
+  }, [])
 
   const time = (iso: string) => formatIsoInTimeZone(iso, timeZone)
   const vcenterOf = (id: string | null | undefined) => (id ? vcenterNameOf(id) : undefined)

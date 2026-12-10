@@ -952,6 +952,29 @@ describe('この出来事を説明させる（Issue #557）', () => {
     expect(handoff.draft).not.toContain('admin@vsphere.local')
   })
 
+  it.each([
+    ['登録の上限のときの下書き', 'MARK-e1.example.local', 'draftWithoutEntity'],
+    ['サーバーが断る名前のときの下書き', 'MARK-e1__LM_ENTITY_001__', 'draft'],
+  ] as const)('対象の名前を入れられないとき、%sのどの欄にも名前が残らない', async (_label, name, key) => {
+    vi.mocked(apiGet).mockImplementation(async (path: string) => {
+      if (path.startsWith('/api/vcenters')) return []
+      return {
+        total: 1,
+        items: [{
+          ...base, id: 1, event_type: 'HostConnectionLostEvent', occurred_at: '2026-10-03T01:00:00Z',
+          entity_name: name, entity_moid: 'host-10', entity_type: 'HostSystem', message: `${name} is not responding`,
+        }],
+      }
+    })
+    const open = vi.fn()
+    showWithChat(open)
+    const row = (await screen.findByText('HostConnectionLostEvent')).closest('tr')!
+    fireEvent.click(within(row).getByRole('button', { name: /をチャットで説明させる$/ }))
+    const handoff = open.mock.calls[0][0] as ChatHandoff
+    expect(handoff[key]).toBeDefined()
+    expect(handoff[key]).not.toContain('MARK-e1')
+  })
+
   it('チャットを使えない利用者（チャットの条件が無い）には出さない', async () => {
     showWithChat(null)
     const row = (await screen.findByText('HostConnectionLostEvent')).closest('tr')!

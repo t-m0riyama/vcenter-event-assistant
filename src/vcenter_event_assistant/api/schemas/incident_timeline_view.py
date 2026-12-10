@@ -321,7 +321,8 @@ class IncidentTimelineDetectedPatternGroup(BaseModel):
         default=None,
         description="デバイスでまとめたときだけ。データストアと LUN の対応の表で、メンバーの first_utc の時点に、"
         "このデバイス（共有と分かったもの）が載っていたデータストア（名前は 10 件まで、total は切る前の数）。"
-        "対応が分からないときは None。画面にだけ出し、通知・調査資料の出力・LLM には渡さない",
+        "対応が分からないときは None。画面に出し、LLM には Issue #555 の生成でだけ名前を匿名化して渡す。"
+        "通知・調査資料の出力・チャット・ダイジェストには渡さない",
     )
 
 
