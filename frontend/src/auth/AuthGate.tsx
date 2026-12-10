@@ -17,6 +17,7 @@ import {
   type ChatStorageScope,
 } from '../preferences/chatPanelStorage'
 import { clearTimelineConditionShare } from '../hooks/timelineConditionShare'
+import { activateNewAlertScope, newAlertScopeOf } from '../alerts/newAlertCount'
 import { LoginScreen } from './LoginScreen'
 import { roleAtLeast } from './roles'
 import { setActivityReporter } from '../userActivity'
@@ -89,10 +90,13 @@ export function AuthGate({ children }: { readonly children: ReactNode }) {
         : AUTH_DISABLED_CHAT_OWNER
       const chatStorageScope = activateChatScope(owner)
       chatScopeRef.current = chatStorageScope
+      // 新しいアラートの件数の記憶（Issue #556）も、チャットと同じく利用者とセッションで分ける
+      activateNewAlertScope(newAlertScopeOf(next.me))
       setExpectedPrincipal(next.me.principal_id ?? null)
       setRawState({ ...next, chatStorageScope })
       return
     }
+    activateNewAlertScope(null)
     setExpectedPrincipal(null)
     setRawState(next)
   }, [])
@@ -100,6 +104,7 @@ export function AuthGate({ children }: { readonly children: ReactNode }) {
     operationRef.current += 1
     authenticatedRef.current = false
     releaseChatScope(chatScopeRef.current)
+    activateNewAlertScope(null)
     setExpectedPrincipal(null)
   }, [])
 

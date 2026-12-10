@@ -142,6 +142,7 @@ async def post_chat(
         incident_timeline=payloads.incident_timeline,
         runnable_config=llm_cfg,
         extra_vcenter_strings=vc_anon,
+        extra_entity_strings=body.anonymize_entity_names,
         settings=settings,
         enable_web_search=body.enable_web_search,
         web_search_scope=body.web_search_scope,
@@ -196,6 +197,7 @@ async def post_chat_preview(
         event_time_buckets=payloads.event_time_buckets,
         incident_timeline=payloads.incident_timeline,
         extra_vcenter_strings=vc_anon,
+        extra_entity_strings=body.anonymize_entity_names,
         settings=preview_settings,
         attachments=attachments,
     )

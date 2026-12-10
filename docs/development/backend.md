@@ -74,6 +74,8 @@
   グラフに重ねる平常の帯（`vcenter_id`・`entity_moid`・`metric_key`・`from`・`to` が必須、期間は 31 日まで。viewer 以上）。応答は `enabled`・`weeks`・`points`（時間帯ごとの `hour_start`・`low`・`median`・`high`・`weeks`）。指標が `BASELINE_METRIC_KEYS` の対象外のときだけ `aggregated: false` を足す（Issue #553 の PR E。対象のときは項目を出さず、足す前と同じ形。読む側は、無ければ真とみなす）。判定は集計（`services/baseline/rollup.py` の `metric_key_condition`）と同じ規則の `metric_key_is_aggregated` で行う。`aggregated` は判定を伝えるだけで帯の計算は変えないので、対象から外す前の集計が残っていれば `points` は返る。対象の詳細画面の **主なメトリクス** は、`aggregated: false` を「集計していない」、対象で `points` が空なら「記録が数週たまってから出る」と書き分ける。
 - `GET /api/dashboard/summary` — 利用者向けの説明は [summary.md](../userguide/summary.md)  
   直近24hの集約サマリー。
+- `GET /api/dashboard/attention` — タブの印と、新しいアラートの知らせ（Issue #556）  
+  直近 24 時間の要注意イベントの件数と発火中のアラートの件数、通知履歴の発火の行の最大の id（`latest_fired_history_id`）と行の `occurred_at` の最大（`latest_fired_occurred_at`）、アラームの区間を初めて見た時刻の最大（`latest_alarm_seen_at`、アプリの時計）。任意の `fired_after_id`（0 以上）を渡すと、その id より後の発火の行を `new_fired`（`total` と新しい順の先頭 20 件。対象は通知履歴と同じ方法で解決）で返す。`notified_at` は配信のやり直しで進むので、新しさは id で見る。SQLite は消した最大の id を次の行に使い回す（表に `sqlite_autoincrement` が無い）ため、通知履歴の最新の行を消した後の発火は基準と同じ id になりうる。これを補うため、応答の `latest_fired_occurred_at`（通知履歴の行の `occurred_at` の最大。発火・回復を評価したときのアプリの時計で、配信のやり直しでは動かない）を任意の `fired_after_at` に併せて渡すと、「id は基準以下だが、`occurred_at` が基準より後」の発火の行も加える（2 つの条件は重ならず、それぞれ `ix_alert_history_state` の id の範囲と `ix_alert_history_occurred_at` の範囲で引く）。`new_fired` の行は、`occurred_at`・id の新しい順の先頭 20 件（id の順と時刻の順は入れ替わりうるので、id の側も基準より後の範囲を時刻の順に並べ替えてから選ぶ）。任意の `red_alarms_after` を渡すと、その時刻より後（排他）に初めて見えた、開いている重大の区間を `new_red_alarms`（`total` と先頭 20 件。加えて `marks` に、当てはまる区間の `id` と `first_seen_at` を新しい順に 500 件まで）で返し、`latest_alarm_seen_at` は `last_seen_at` がその時刻より後の区間だけから取る（無ければ `red_alarms_after` そのもの。索引 `ix_vcenter_alarm_intervals_last_seen_at` で引き、表を全件読むのは基準の無い要求だけ）。区間の `first_seen_at` は保存の直前の時刻なので、vCenter の保存が並ぶと基準より前の時刻の区間が後から確定することがある。読む側は基準を少し遡らせて渡し、重複を区間の `id` で除いてよい（`items` に入らなかった区間も `marks` で除ける）。警告から重大に上がった区間は `first_seen_at` が動かないので含まない。`new_fired`・`new_red_alarms` は、同じ応答で返す基準（`latest_fired_history_id`・`latest_fired_occurred_at`〔`fired_after_at` を渡したときだけ〕・`latest_alarm_seen_at`）を先に読み、それ以下に区切る。基準を読んだ後に確定した行は次の問い合わせで返すので、応答の基準を次の要求に渡せば、同じ行を 2 回数えない。基準を渡さなければ `new_fired`・`new_red_alarms` は `null`。画面は全タブで約 60 秒ごとに呼ぶので、重い問い合わせを足さない。viewer 以上。
 - `GET /api/dashboard/firing-alerts` — 概要の「対処が必要なもの」（[summary.md](../userguide/summary.md#3-対処が必要なもの)）  
   発火中のアラートの件数（有効なルールの分）・有効なルールの件数と、レベルの高い順・新しい順の先頭 3 件（対象はアラートの通知履歴と同じ方法で解決）。viewer 以上。
 - `GET /api/dashboard/detected-patterns` — 同上  
@@ -176,7 +178,7 @@
   ダイジェストを手動生成。
 - `POST /api/chat`
 - `POST /api/chat/preview`  
-  期間コンテキスト付きチャットとプレビュー。利用者向けの説明は [chat.md](../userguide/chat.md) を参照する。
+  期間コンテキスト付きチャットとプレビュー。利用者向けの説明は [chat.md](../userguide/chat.md) を参照する。要求の `anonymize_entity_names`（省略でき、既定は空。最大 20 件）に入れた名前は、匿名化が有効なとき、期間の集計に出なくても対象の名前（区分 `entity`）として匿名化に登録する（Issue #557）。置き換えるのは、会話の本文などで綴りが一致した箇所だけである（大文字と小文字は区別する）。本文に現れない名前は何も変えない。各要素は前後の空白を除いて 2〜1024 文字で、2 文字未満の名前（置換の対象にならない）と、匿名化のトークンの形（`__LM_ENTITY_001__` のような `__LM_…__`）を含む名前（応答を元に戻す置換が連鎖する）は `422` で断る。匿名化が無効なら使わない。
 
 ### 2.6 タイムライン
 
