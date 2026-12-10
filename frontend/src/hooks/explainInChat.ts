@@ -11,14 +11,16 @@ export const EXPLAIN_HALF_WIDTH_MS = TIMELINE_ENTRY_HALF_WIDTH_MS
 const EXPLAIN_HALF_WIDTH_MINUTES = EXPLAIN_HALF_WIDTH_MS / 60_000
 
 /**
- * 説明を求める出来事。画面にすでに出ている種類・種別・対象の名前・時刻だけを持つ
- * （メッセージ・運用メモ・インシデントの件名やメモなどの自由記述は入れない）。
+ * 説明を求める出来事。下書きに入れてよいのは、種類（コードの定数）・種別（イベント種別・ログの種類・指標のキー・
+ * 組み込みのパターン名など、型の列挙やコードの定数から引いた文）・時刻と、匿名化に登録する対象の名前だけ。
+ * サーバーが名前や自由記述を混ぜて作る文（行の見出し・メッセージ・運用メモ・ルール名・インシデントの件名など）は入れない。
+ * 対象の名前を入れられないとき（登録の上限・サーバーが断る名前）に、ほかの欄から名前が漏れないようにするため。
  */
 export type ExplainSubject = {
   /** 出来事の種類（「イベント」「アラート」「障害パターン」など）。 */
   readonly kind: string
-  /** 種別（イベント種別・ルール名・パターン名など）。 */
-  readonly typeName: string
+  /** 種別（イベント種別・ログの種類・指標のキー・パターン名など）。無ければ種別の行を省く。 */
+  readonly typeName: string | null
   /** 対象の名前。名前が無いときは渡さない（moid は下書きに入れない）。 */
   readonly entityName?: string | null
   /** 出来事の時刻（まとめた行・パターンでは始まり）。`Z` が無ければ UTC として読む。 */
@@ -46,14 +48,20 @@ export function normalizeExplainText(text: string | null | undefined): string {
 /** サーバー（チャットの要求の anonymize_entity_names）が受け付ける名前の長さと、断るトークンの形。 */
 const ANONYMIZE_NAME_MIN_CHARS = 2
 const ANONYMIZE_NAME_MAX_CHARS = 1024
-const LLM_TOKEN_RE = /__LM_[A-Z]+_\d+__/
+// サーバーの `__LM_[A-Z]+_\d+__`。Python の `\d` は Unicode の数字にも当たるので `\p{Nd}` にする
+const LLM_TOKEN_RE = /__LM_[A-Z]+_\p{Nd}+__/u
+// 対になっていないサロゲート（JSON で送ると壊れた文字になり、サーバーが断る）
+const LONE_SURROGATE_RE = /\p{Surrogate}/u
 
 /**
  * 匿名化に登録できる名前か（正規化した後の値で判定する）。2 文字未満は置換されず、トークンの形は
  * 応答を元に戻す置換が連鎖するので、サーバーが 422 で断る。断られる名前は下書きに入れない。
+ * 長さはサーバー（Python の `len`）と同じくコードポイントで数える（補助面の 1 文字は UTF-16 では 2 単位）。
  */
 export function isAnonymizableEntityName(name: string): boolean {
-  return name.length >= ANONYMIZE_NAME_MIN_CHARS && name.length <= ANONYMIZE_NAME_MAX_CHARS && !LLM_TOKEN_RE.test(name)
+  if (LONE_SURROGATE_RE.test(name)) return false
+  const chars = [...name].length
+  return chars >= ANONYMIZE_NAME_MIN_CHARS && chars <= ANONYMIZE_NAME_MAX_CHARS && !LLM_TOKEN_RE.test(name)
 }
 
 /** 下書きに入れる対象の名前。名前が無いとき、匿名化に登録できないときは空。 */
@@ -118,12 +126,13 @@ export function explainPeriodText(spanned: boolean): string {
 /** 質問の下書き。時刻は設定のタイムゾーンで書き、タイムゾーンの名前を添える。 */
 export function explainDraft(subject: ExplainSubject, timeZone: string): string {
   const entity = draftEntityName(subject)
+  const typeName = normalizeExplainText(subject.typeName)
   const times = startAndEndMs(subject)
   const spanned = times !== null && times.endMs > times.startMs
   return [
     '次の出来事について、何が起きたのか、考えられる原因、次に確かめることを説明してください。',
     `- 種類: ${normalizeExplainText(subject.kind)}`,
-    `- 種別: ${normalizeExplainText(subject.typeName)}`,
+    ...(typeName ? [`- 種別: ${typeName}`] : []),
     ...(entity ? [`- 対象: ${entity}`] : []),
     `- 時刻: ${timeText(subject, timeZone)}（${timeZone}）`,
     `チャットの期間は、この時刻の${explainPeriodText(spanned)}にしています。`,
