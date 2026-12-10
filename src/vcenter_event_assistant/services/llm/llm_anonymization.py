@@ -22,6 +22,12 @@ _COLLECT_KEYS = {
     "vcenter_label": "vcenter",
 }
 
+# 登録した原文で本文を置換するときの最短の文字数（1 文字の原文は置換しない）
+MIN_REPLACEABLE_CHARS = 2
+
+# ``LlmAnonymizer.token_for`` が作るトークンの形。原文にこの形を含めると、応答を元に戻す置換が連鎖する。
+LLM_TOKEN_RE = re.compile(r"__LM_[A-Z]+_\d+__")
+
 # 文字列内 IPv4（簡易）
 _IPV4_RE = re.compile(
     r"(?<![0-9])"
@@ -213,7 +219,7 @@ def anonymize_plain_text(text: str, a: LlmAnonymizer) -> str:
                 claimed[position:end] = b"\x01" * len(original)
                 replacements.append((position, end, None))
             continue
-        if len(original) < 2:
+        if len(original) < MIN_REPLACEABLE_CHARS:
             continue
         search_from = 0
         while (start := text.find(original, search_from)) != -1:

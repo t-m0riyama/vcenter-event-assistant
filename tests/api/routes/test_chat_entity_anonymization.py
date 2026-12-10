@@ -119,8 +119,14 @@ async def test_post_chat_preview_without_entity_names_keeps_name(
         ["x" * 1025],
         [f"vm-{i}" for i in range(21)],
         ["   "],
+        # 置換は 2 文字未満の名前を飛ばすので、受け付けると黙って原文のまま送られる（PR #658 の Codex の指摘）
+        ["a"],
+        ["  a\n"],
+        # 匿名化のトークンの形を含む名前は、応答を元に戻す置換が連鎖する
+        ["__LM_ENTITY_002__"],
+        ["vm-__LM_MOID_001__-x"],
     ],
-    ids=["too-long", "too-many", "blank"],
+    ids=["too-long", "too-many", "blank", "one-char", "one-char-after-strip", "token", "token-inside"],
 )
 async def test_post_chat_preview_rejects_invalid_entity_names(
     client: AsyncClient,
@@ -132,3 +138,38 @@ async def test_post_chat_preview_rejects_invalid_entity_names(
 
     r = await client.post("/api/chat/preview", json=_chat_body(anonymize_entity_names=names))
     assert r.status_code == 422, r.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("names", [["a"], ["__LM_ENTITY_002__"]], ids=["one-char", "token"])
+async def test_post_chat_rejects_invalid_entity_names(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    names: list[str],
+) -> None:
+    """送信もプレビューと同じ名前を断る（LLM を呼ぶ前に 422）。"""
+    monkeypatch.setenv("LLM_DIGEST_API_KEY", "sk-test")
+    get_settings.cache_clear()
+    called = False
+
+    async def _fake_run(*a: object, **k: object) -> object:
+        nonlocal called
+        called = True
+        raise AssertionError("呼ばれない")
+
+    monkeypatch.setattr("vcenter_event_assistant.api.routes.chat.run_period_chat", _fake_run)
+    r = await client.post("/api/chat", json=_chat_body(anonymize_entity_names=names))
+    assert r.status_code == 422, r.text
+    assert called is False
+
+
+@pytest.mark.asyncio
+async def test_post_chat_preview_accepts_two_char_name(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2 文字は置換の対象になるので受け付ける（境目）。"""
+    monkeypatch.setenv("LLM_DIGEST_API_KEY", "sk-test")
+    get_settings.cache_clear()
+    r = await client.post("/api/chat/preview", json=_chat_body(anonymize_entity_names=["db"]))
+    assert r.status_code == 200, r.text
