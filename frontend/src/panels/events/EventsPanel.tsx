@@ -17,6 +17,7 @@ import { summarizeEventTextFilters } from '../../events/eventFilterSummary'
 import { ScoreBadge, SeverityBadge } from '../../components/badges'
 import { ListState } from '../../components/ListState'
 import { Pagination } from '../../components/Pagination'
+import { ExplainInChatButton } from '../../components/ExplainInChatButton'
 import { TimelineLink } from '../../components/TimelineLink'
 import { UseTimelineConditionButton } from '../../components/UseTimelineConditionButton'
 import { useEventsPanelController } from '../../hooks/useEventsPanelController'
@@ -288,6 +289,18 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
                     entityMoid={e.vcenter_id ? e.entity_moid : undefined}
                     ariaLabel={`${e.entity_name || e.event_type}（${formatIsoInTimeZone(e.occurred_at, c.timeZone)}）をタイムラインで見る`}
                   />
+                  {/*
+                    「この出来事を説明させる」（Issue #557）。新しい列は足さず、行の操作の並びに置く。
+                    行の高さを変えないよう見える文は「説明」に縮め、何をするかは読み上げの名前と title で伝える。
+                    狭い画面で 1 段に収まりやすいよう、文の長い「インシデントに追加」より前に置く。
+                  */}
+                  <ExplainInChatButton
+                    subject={{ kind: 'イベント', typeName: e.event_type, entityName: e.entity_name, at: e.occurred_at, vcenterId: e.vcenter_id }}
+                    timeZone={c.timeZone}
+                    ariaLabel={`${[e.event_type, e.entity_name].filter(Boolean).join('・')}（${formatIsoInTimeZone(e.occurred_at, c.timeZone)}）をチャットで説明させる`}
+                  >
+                    説明
+                  </ExplainInChatButton>
                   {canEditComment && (
                     <IncidentLinkButton compact source={{ kind: 'events', items: [{ id: e.id, occurred_at: e.occurred_at }] }} />
                   )}

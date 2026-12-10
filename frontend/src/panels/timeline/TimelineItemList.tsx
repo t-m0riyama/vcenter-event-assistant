@@ -5,6 +5,7 @@ import type { TimelineViewItem } from '../../api/schemas'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { TimelineRowIncidentButton } from './TimelineIncidentButtons'
 import { ScoreBadge } from '../../components/badges'
+import { ExplainInChatButton } from '../../components/ExplainInChatButton'
 import type { GuideLoader } from './eventTypeGuideLoader'
 import { TimelineEventGuide } from './TimelineEventGuide'
 import { alertStateLabel } from '../../alerts/alertStateLabel'
@@ -308,6 +309,19 @@ function ItemRow({
                 グラフ
               </button>
             ) : null}
+            {/* 種別はイベントならイベント種別、ほかは行の見出し（ルール名・指標・ホストとログの種類）。メッセージは入れない */}
+            <ExplainInChatButton
+              className="btn btn--gray"
+              subject={{
+                kind: KIND_LABELS[item.kind],
+                typeName: (item.kind === 'event' ? item.ref.event_type : null) || item.title,
+                entityName: item.entity_name,
+                at: item.timestamp_utc,
+                endAt: item.end_utc,
+                vcenterId: item.vcenter_id,
+              }}
+              timeZone={timeZone}
+            />
           </div>
         </div>
       ) : null}

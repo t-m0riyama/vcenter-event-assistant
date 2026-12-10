@@ -10,6 +10,7 @@ import { TimelineConfigDiffList } from './TimelineConfigDiffList'
 import { TimelineDeviceLookup } from './TimelineDeviceLookup'
 import { TimelineCardIncidentButton, TimelineGroupIncidentButton } from './TimelineIncidentButtons'
 import { SeverityBadge } from '../../components/badges'
+import { ExplainInChatButton } from '../../components/ExplainInChatButton'
 import { correlationHash } from '../../routing/correlationRange'
 import { buildTimelineHash, DEFAULT_TIMELINE_CONDITIONS, type TimelineConditions } from '../../routing/timelineHash'
 import { logSeverityForRank } from '../logs/logSeverity'
@@ -266,6 +267,20 @@ function DetectedPatternItem({ pattern, timeZone, onSetAnchor, clueActions }: {
           card={pattern}
           describedBy={deviceLabel ? descriptionIds : undefined}
           selectionSummary={selectionSummary}
+        />
+        {/* パターン名・対象・検知の期間だけを渡す（説明文は入れない。Issue #557） */}
+        <ExplainInChatButton
+          className="btn btn--gray timeline-highlights__link"
+          describedBy={descriptionIds}
+          subject={{
+            kind: '障害パターン',
+            typeName: pattern.title,
+            entityName: entity,
+            at: pattern.first_utc,
+            endAt: pattern.last_utc,
+            vcenterId: pattern.vcenter_id,
+          }}
+          timeZone={timeZone}
         />
       </div>
     </li>

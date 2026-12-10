@@ -30,6 +30,8 @@ import {
 } from '../../test/timelineViewFixtures'
 import { TimelinePanel } from './TimelinePanel'
 import { NEXT_ACTION_ANNOUNCE_DELAY_MS } from './useInvestigationSteps'
+import { ExplainInChatContext } from '../../components/explainInChatContext'
+import type { ChatHandoff } from '../../hooks/chatHandoff'
 
 const TEST_TIMEOUT_MS = 15_000
 const VC = '11111111-1111-4111-8111-111111111111'
@@ -687,6 +689,32 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(within(chronology).getByText('障害パターンはほかに 1 件あります。')).toBeVisible()
     expect(within(chronology).getByText('構成変更はほかに 2 件あります。')).toBeVisible()
     expect(within(chronology).getByText('取得範囲の上限により、古い構成変更は省きました。')).toBeVisible()
+  })
+
+  it('障害パターンのカードの「この出来事を説明させる」は、パターン名・対象・検知の期間の前後 30 分でチャットを開く（Issue #557）', async () => {
+    setup()
+    const open = vi.fn()
+    render(
+      <ExplainInChatContext.Provider value={open}>
+        <ThemeProvider><TimeZoneProvider><TimelinePanel onError={onError} /></TimeZoneProvider></ThemeProvider>
+      </ExplainInChatContext.Provider>,
+    )
+    await answer(0, populated({
+      highlights: {
+        ...populated().highlights,
+        detected_patterns: [{ ...DETECTED_PATTERN, first_utc: '2026-03-22T00:15:00Z', last_utc: '2026-03-22T00:17:00Z' }],
+        detected_patterns_total: 1,
+      },
+    }))
+    const card = within(screen.getByRole('region', { name: '検知した障害パターン' })).getByText(DETECTED_PATTERN.title).closest('li')!
+    const button = within(card).getByRole('button', { name: 'この出来事を説明させる' })
+    expect(button).toHaveAccessibleDescription(expect.stringContaining('esx-pattern'))
+    fireEvent.click(button)
+    const handoff = open.mock.calls[0][0] as ChatHandoff
+    expect(handoff).toMatchObject({ from: '2026-03-21T23:45:00.000Z', to: '2026-03-22T00:47:00.000Z', vcenterId: VC, origin: 'explain' })
+    expect(handoff.draft).toContain(`- 種類: 障害パターン\n- 種別: ${DETECTED_PATTERN.title}\n- 対象: esx-pattern`)
+    // パターンの説明文は入れない
+    expect(handoff.draft).not.toContain(DETECTED_PATTERN.description)
   })
 
   it('取得した手掛かりが 0 件のとき、判定済みと未判定を区別する', async () => {

@@ -1,7 +1,9 @@
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { timelineViewItemSchema, type TimelineViewItem } from '../../api/schemas'
+import { ExplainInChatContext } from '../../components/explainInChatContext'
+import type { ChatHandoff } from '../../hooks/chatHandoff'
 import { TimelineItemList } from './TimelineItemList'
 
 vi.mock('../../auth/useAuth', () => ({ useAuth: () => ({ hasRole: () => true }) }))
@@ -77,5 +79,57 @@ describe('関連する対象として一致した行の印', () => {
     expect(timelineViewItemSchema.parse({ ...raw, entity_match: 'related' }).entity_match).toBe('related')
     renderList([parsed])
     expect(screen.queryByText('関連')).toBeNull()
+  })
+})
+
+describe('この出来事を説明させる（Issue #557）', () => {
+  const renderWithChat = (open: ((h: ChatHandoff) => void) | null, items: TimelineViewItem[]) =>
+    render(
+      <ExplainInChatContext.Provider value={open}>
+        <TimelineItemList
+          items={items}
+          timeZone="UTC"
+          nearestAnchorId={null}
+          expandedIds={new Set(items.map((i) => i.id))}
+          highlightedIds={undefined}
+          cluesByRow={new Map()}
+          onGoToClue={() => {}}
+          onToggle={() => {}}
+          reveal={null}
+          guideLoader={{ get: async () => null }}
+          onFilterEntity={() => {}}
+          onSetAnchor={() => {}}
+        />
+      </ExplainInChatContext.Provider>,
+    )
+
+  it('開いた行の操作にあり、イベント種別・対象・まとめた期間の前後 30 分でチャットを開く。メッセージは入れない', () => {
+    const open = vi.fn()
+    renderWithChat(open, [{
+      ...base, title: 'タイトル', detail: '本文のメッセージ', count: 3, end_utc: '2026-03-22T01:10:00Z',
+    }])
+    const detail = screen.getByRole('region', { name: 'タイトル の詳細' })
+    fireEvent.click(within(detail).getByRole('button', { name: 'この出来事を説明させる' }))
+    const handoff = open.mock.calls[0][0] as ChatHandoff
+    expect(handoff).toMatchObject({
+      from: '2026-03-22T00:20:00.000Z', to: '2026-03-22T01:40:00.000Z', vcenterId: base.vcenter_id, origin: 'explain',
+    })
+    expect(handoff.draft).toContain('- 種類: イベント')
+    expect(handoff.draft).toContain('- 種別: VmMigratedEvent')
+    expect(handoff.draft).toContain('- 対象: web-01')
+    expect(handoff.draft).not.toContain('本文のメッセージ')
+  })
+
+  it('イベント以外の行は、行の見出しを種別にする', () => {
+    const open = vi.fn()
+    renderWithChat(open, [{ ...base, id: 'alert:1', kind: 'alert', title: 'ホストの接続断', ref: { alert_rule_name: 'ホストの接続断' } }])
+    fireEvent.click(screen.getByRole('button', { name: 'この出来事を説明させる' }))
+    expect((open.mock.calls[0][0] as ChatHandoff).draft).toContain('- 種類: アラート\n- 種別: ホストの接続断')
+  })
+
+  it('チャットを使えない利用者には出さない', () => {
+    renderWithChat(null, [base])
+    expect(screen.getByRole('button', { name: 'ここを起点にする' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'この出来事を説明させる' })).toBeNull()
   })
 })

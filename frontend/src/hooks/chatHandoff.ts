@@ -9,6 +9,13 @@ export type ChatHandoff = {
   narrowedBy: string[]
   /** 保存済みのスナップショットの表示中に渡したか。チャットは現在のデータを集計するので、注記で伝える。 */
   fromSavedSnapshot: boolean
+  /**
+   * 引き継ぎ元。省略はタイムラインの「この範囲をチャットで分析」。`explain` は出来事からの
+   * 「この出来事を説明させる」（Issue #557）で、注記の文を変える。
+   */
+  origin?: 'timeline' | 'explain'
+  /** 質問の下書き。今の下書きの末尾に足す（送信はしない）。 */
+  draft?: string
 }
 
 /** チャットのタブで一度だけ適用する条件。`nonce` が変わるたびに適用する（適用したら呼び出し側が消す）。 */

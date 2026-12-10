@@ -142,7 +142,7 @@ tr.event-row--action-required {
   box-shadow: inset 3px 0 0 var(--color-error-border);
 }
 
-/* 「前後5分のログ」「タイムライン」「インシデントに追加」を 1 段に並べ、狭いときだけ折り返す。
+/* 「前後5分のログ」「タイムライン」「説明」（Issue #557）「インシデントに追加」を 1 段に並べ、狭いときだけ折り返す。
  * 段落の既定の余白（上下 1em）は行を高くするので、メッセージとの間だけ空ける（Issue #508） */
 .event-correlation-links {
   display: flex;
@@ -153,7 +153,7 @@ tr.event-row--action-required {
 }
 
 /* 種別は点の後で折り返し（withDotBreaks）、メッセージの列に幅を回す。
- * 横幅に余裕があるときは、操作のリンク 3 つ（約 300px）が 1 段に収まる幅をメッセージの列に確保する。
+ * 横幅に余裕があるときは、操作のリンク 4 つ（約 340px）が 1 段に収まる幅をメッセージの列に確保する。
  * 狭い画面では確保すると表がはみ出すので、従来どおり折り返す。
  * 1200px は App.css の --app-content-max-width（1152px）に .app の左右の余白（--spacing-6 × 2）を足した幅。
  * これ以上では本体の幅が一定になる。どちらかを変えたら、ここも合わせる。
@@ -163,7 +163,7 @@ tr.event-row--action-required {
   min-width: 8rem;
 }
 
-/* 「対象」の列（Issue #543）の幅は、メッセージの列（操作のリンク 3 つを 1 段に収める幅）からは取らず、
+/* 「対象」の列（Issue #543）の幅は、メッセージの列（操作のリンクを 1 段に収める幅）からは取らず、
  * 2 段に折っても行が高くならない列から回す（幅はすべて border-box で、左右の余白 24px を含む）。
  * 自動の表の配置では、セルの max-width は効かないことがあるが width はその列の幅として扱われるので、
  * 対象の列は width で決め、中の block の要素（EventEntityCell.css）で段数と幅を抑える。
@@ -194,8 +194,10 @@ tr.event-row--action-required {
 }
 
 @media (min-width: 1200px) {
+  /* 20rem → 23rem（Issue #557 で「説明」を足した分）。ja-JP の 1366px の実測で、メッセージの列は 347px → 372px、
+   * 種別の列は 208px → 185px（下限の 11rem = 176px より広い）。リンクは 1 段のままで、行は高くならない */
   .event-message-cell {
-    min-width: 20rem;
+    min-width: 23rem;
   }
 
   /* 1200px 以上: 対象は 9rem（144px）。種別 16rem → 11rem（実測 271px → 212px）で、上の 1200px 未満の差し引きに

@@ -595,6 +595,40 @@ describe(
       expect(screen.getByLabelText('開始日')).not.toHaveValue('2026-01-01')
       expect(screen.queryByRole('note', NOTE)).not.toBeInTheDocument()
     })
+
+    describe('出来事の説明（Issue #557）', () => {
+      const EXPLAIN_NOTE = { name: '出来事の説明の下書き' }
+      const DRAFT = '次の出来事について説明してください。\n- 種別: vim.event.HostConnectionLostEvent'
+
+      it('期間・vCenter と質問の下書きが入り、送信もプレビューもしない。注記は説明の文にする', async () => {
+        stubFetch()
+        renderChat(vi.fn(), AUTH_DISABLED_ME, handoff({ origin: 'explain', draft: DRAFT }))
+        await waitFor(() => expect(screen.getByPlaceholderText('質問を入力…')).toHaveValue(DRAFT))
+        await waitFor(() => expect(screen.getByRole('combobox', { name: /vCenter/ })).toHaveValue(VC))
+        expect(screen.getByLabelText('開始時刻')).toHaveValue('02:00')
+        const note = screen.getByRole('note', EXPLAIN_NOTE)
+        expect(note).toHaveTextContent('質問の下書きを入れました。送信するまで LLM には送りません。')
+        expect(note).toHaveTextContent('チャットの集計は対象で絞りません')
+        expect(screen.queryByRole('note', NOTE)).not.toBeInTheDocument()
+        // 引き継ぎの後にしばらく待っても、送信・プレビューの要求は出ない
+        await new Promise((r) => setTimeout(r, 50))
+        expect(chatPosts).toHaveLength(0)
+        expect(previewPosts).toHaveLength(0)
+        // 利用者が送信すると、下書きのまま、引き継いだ期間で送る
+        await clickWhenEnabled('送信')
+        await waitFor(() => expect(chatPosts).toHaveLength(1))
+        expect(chatPosts[0]).toMatchObject({ vcenter_id: VC, from: FROM, to: TO })
+        expect(JSON.stringify(chatPosts[0].messages)).toContain('HostConnectionLostEvent')
+      })
+
+      it('書きかけの下書きは消さず、末尾に足す', async () => {
+        stubFetch()
+        savedConversation()
+        renderChat(vi.fn(), AUTH_DISABLED_ME, handoff({ origin: 'explain', draft: DRAFT }))
+        await waitFor(() => expect(screen.getByPlaceholderText('質問を入力…')).toHaveValue(`書きかけの質問\n\n${DRAFT}`))
+        expect(screen.getByRole('note', EXPLAIN_NOTE)).toHaveTextContent('以前の会話は前の期間のものです。')
+      })
+    })
   })
 
   it('「表示期間」の要約は、開き直しても「直近 N」か手入力かを保つ', async () => {

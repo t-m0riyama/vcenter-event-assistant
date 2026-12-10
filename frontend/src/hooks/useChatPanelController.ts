@@ -22,6 +22,8 @@ import type { ChatExactRange } from '../preferences/chatPanelStorage'
 
 /** 引き継ぎの注記に出す内容。 */
 export type ChatHandoffNote = {
+  /** 引き継ぎ元。`explain` は出来事からの「この出来事を説明させる」（Issue #557）。 */
+  origin: 'timeline' | 'explain'
   narrowedBy: string[]
   fromSavedSnapshot: boolean
   hadConversation: boolean
@@ -39,6 +41,7 @@ import {
   trimChatMessagesToMax,
   writeChatPanelSnapshot,
 } from '../preferences/chatPanelStorage'
+import { appendChatSampleTextToDraft } from '../panels/chat/appendChatSampleTextToDraft'
 import { asArray } from '../utils/asArray'
 import { toErrorMessage } from '../utils/errors'
 import { randomId } from '../utils/randomId'
@@ -186,7 +189,7 @@ export function useChatPanelController(
     if (!storageHydrated || !handoff || handoff.nonce < 1) return
     if (appliedHandoffRef.current === handoff.nonce) return
     appliedHandoffRef.current = handoff.nonce
-    const { from, to, vcenterId: nextVcenterId, narrowedBy, fromSavedSnapshot } = handoff.focus
+    const { from, to, vcenterId: nextVcenterId, narrowedBy, fromSavedSnapshot, origin = 'timeline', draft: handoffDraft } = handoff.focus
     const invalid = validateApiRange({ from, to })
     if (invalid) {
       onError(`タイムラインの期間をチャットに引き継げませんでした。${invalid}`)
@@ -197,7 +200,13 @@ export function useChatPanelController(
     restoreRange(parts, null)
     setExactRange({ from, to, timeZone, parts })
     setVcenterId(nextVcenterId ?? '')
-    setHandoffNote({ narrowedBy, fromSavedSnapshot, hadConversation: messagesRef.current.length > 0 })
+    // 出来事の説明（Issue #557）: 質問の下書きを今の下書きの末尾に足す。送信は利用者が行う。
+    if (handoffDraft) {
+      setDraft((current) => appendChatSampleTextToDraft(current, handoffDraft))
+      // 下書きを確かめて送れるよう、入力欄へ移る（タブの切り替えの描画の後）
+      window.setTimeout(() => draftTextareaRef.current?.focus(), 0)
+    }
+    setHandoffNote({ origin, narrowedBy, fromSavedSnapshot, hadConversation: messagesRef.current.length > 0 })
     onHandoffApplied?.()
   }, [handoff, onError, onHandoffApplied, restoreRange, storageHydrated, timeZone])
 
