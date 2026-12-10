@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { DesktopNotificationSetting } from './DesktopNotificationSetting'
 import './GeneralSettingsPanel.css'
 import { TimeZoneSelect } from '../../datetime/TimeZoneProvider'
 import {
@@ -198,6 +199,7 @@ export function GeneralSettingsPanel() {
           />
         </label>
       </div>
+      <DesktopNotificationSetting />
     </div>
   )
 }

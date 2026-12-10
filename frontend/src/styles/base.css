@@ -40,6 +40,15 @@ input[type='radio'] {
   white-space: nowrap;
 }
 
+/* 同じ見た目のボタン（「この出来事を説明させる」など。Issue #557）。ボタンの既定の枠・地・余白を消してリンクに揃える */
+button.timeline-link {
+  font: inherit;
+  background: transparent;
+  border: 0;
+  padding-inline: 0;
+  text-decoration: underline;
+}
+
 .timeline-link:hover {
   text-decoration-thickness: 2px;
 }
