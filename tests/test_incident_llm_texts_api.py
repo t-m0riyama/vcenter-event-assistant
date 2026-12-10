@@ -246,7 +246,8 @@ async def test_delete_of_missing_or_other_incident_text_is_404_without_audit(cli
     assert await _count_all() == 1
 
 
-async def test_deleting_the_incident_deletes_its_texts(client):
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_deleting_the_incident_deletes_its_texts(incident_db, client):
     incident_id = await _incident()
     other = await _incident()
     await _add(_text(incident_id), _text(incident_id), _text(other))
@@ -258,7 +259,8 @@ async def test_deleting_the_incident_deletes_its_texts(client):
 # --- チャットのタブ用のまたぐ一覧 ---
 
 
-async def test_across_list_pages_newest_first_with_incident_title_and_status(operator_client):
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_across_list_pages_newest_first_with_incident_title_and_status(incident_db, operator_client):
     first = await _incident(title="件名 1", status="resolved")
     second = await _incident(title="件名 2")
     at = _now()
@@ -296,7 +298,8 @@ async def test_across_list_pages_newest_first_with_incident_title_and_status(ope
     assert (head["incident_id"], head["incident_title"], head["incident_status"]) == (str(first), "件名 1", "resolved")
 
 
-async def test_across_list_cursor_survives_rows_added_and_removed_while_paging(operator_client):
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_across_list_cursor_survives_rows_added_and_removed_while_paging(incident_db, operator_client):
     incident_id = await _incident()
     at = _now()
     ids = await _add(*[_text(incident_id, generated_at=at - timedelta(minutes=i)) for i in range(5)])
