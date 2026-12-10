@@ -1067,6 +1067,58 @@ class AlertState(Base):
     rule: Mapped["AlertRule"] = relationship(back_populates="states")
 
 
+class EventPatternDetectionRecord(Base):
+    """障害パターンの検知かまとまりの、始まりから終わりまでの 1 回分（Issue #574）。
+
+    規則の正本は ``docs/plans/2026-12-10-detection-history-and-evidence.md`` の 3 章。書くのは
+    ``services/event_patterns/history.py`` だけ。``samples`` にイベントの本文は入れない。
+    """
+
+    __tablename__ = "event_pattern_detection_records"
+    __table_args__ = (
+        UniqueConstraint(
+            "vcenter_id", "pattern_id", "unit_kind", "subject_key", "device_key", "first_utc",
+            name="uq_event_pattern_detection_records_key_first",
+        ),
+        Index("ix_event_pattern_detection_records_subject", "vcenter_id", "subject_key", "last_utc"),
+        Index("ix_event_pattern_detection_records_pattern", "pattern_id", "last_utc"),
+        Index("ix_event_pattern_detection_records_last_utc", "last_utc"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    vcenter_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("vcenters.id", ondelete="CASCADE"))
+    pattern_id: Mapped[str] = mapped_column(String(64))
+    # entity（検知の単位）・cluster・device（まとまり）。
+    unit_kind: Mapped[str] = mapped_column(String(16))
+    subject_key: Mapped[str] = mapped_column(String(256))
+    # 一意の制約に NULL を入れないよう、デバイスの無い行は ''。
+    device_key: Mapped[str] = mapped_column(String(256), default="", server_default="")
+    entity_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    name_snapshot: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    first_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    event_count: Mapped[int] = mapped_column(Integer)
+    max_event_id: Mapped[int] = mapped_column(Integer)
+    samples: Mapped[list[dict]] = mapped_column(JSON)
+    # まとまりだけ。数えるための moid の全部（上限つき）と、表示の見本（名前つき）。
+    member_moids: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    member_overflow: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    members: Mapped[list[dict] | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class EventPatternRecordCursor(Base):
+    """vCenter ごとの、記録のジョブが処理し終えた ``events.id`` の最大と、記録を始めた時刻（Issue #574）。"""
+
+    __tablename__ = "event_pattern_record_cursors"
+
+    vcenter_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("vcenters.id", ondelete="CASCADE"), primary_key=True)
+    last_event_id: Mapped[int] = mapped_column(Integer)
+    recorded_since: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class AlertEventPatternUnit(Base):
     """``grouping: shared`` の障害パターンのルールの、（ルール, パターン, ホスト）ごとの通知の状態。
 
