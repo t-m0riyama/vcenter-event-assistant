@@ -27,6 +27,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from vcenter_event_assistant.db.base import Base
 from vcenter_event_assistant.db.encrypted_string import EncryptedString
+from vcenter_event_assistant.db.utc_datetime import UtcAwareDateTime
 
 
 class VCenter(Base):
@@ -1067,6 +1068,58 @@ class AlertState(Base):
     rule: Mapped["AlertRule"] = relationship(back_populates="states")
 
 
+class EventPatternDetectionRecord(Base):
+    """障害パターンの検知かまとまりの、始まりから終わりまでの 1 回分（Issue #574）。
+
+    規則の正本は ``docs/plans/2026-12-10-detection-history-and-evidence.md`` の 3 章。書くのは
+    ``services/event_patterns/history.py`` だけ。``samples`` にイベントの本文は入れない。
+    """
+
+    __tablename__ = "event_pattern_detection_records"
+    __table_args__ = (
+        UniqueConstraint(
+            "vcenter_id", "pattern_id", "unit_kind", "subject_key", "device_key", "first_utc",
+            name="uq_event_pattern_detection_records_key_first",
+        ),
+        Index("ix_event_pattern_detection_records_subject", "vcenter_id", "subject_key", "last_utc"),
+        Index("ix_event_pattern_detection_records_pattern", "pattern_id", "last_utc"),
+        Index("ix_event_pattern_detection_records_last_utc", "last_utc"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    vcenter_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("vcenters.id", ondelete="CASCADE"))
+    pattern_id: Mapped[str] = mapped_column(String(64))
+    # entity（検知の単位）・cluster・device（まとまり）。
+    unit_kind: Mapped[str] = mapped_column(String(16))
+    subject_key: Mapped[str] = mapped_column(String(256))
+    # 一意の制約に NULL を入れないよう、デバイスの無い行は ''。
+    device_key: Mapped[str] = mapped_column(String(256), default="", server_default="")
+    entity_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    name_snapshot: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    first_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    event_count: Mapped[int] = mapped_column(Integer)
+    max_event_id: Mapped[int] = mapped_column(Integer)
+    samples: Mapped[list[dict]] = mapped_column(JSON)
+    # まとまりだけ。数えるための moid の全部（上限つき）と、表示の見本（名前つき）。
+    member_moids: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    member_overflow: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    members: Mapped[list[dict] | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class EventPatternRecordCursor(Base):
+    """vCenter ごとの、記録のジョブが処理し終えた ``events.id`` の最大と、記録を始めた時刻（Issue #574）。"""
+
+    __tablename__ = "event_pattern_record_cursors"
+
+    vcenter_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("vcenters.id", ondelete="CASCADE"), primary_key=True)
+    last_event_id: Mapped[int] = mapped_column(Integer)
+    recorded_since: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class AlertEventPatternUnit(Base):
     """``grouping: shared`` の障害パターンのルールの、（ルール, パターン, ホスト）ごとの通知の状態。
 
@@ -1371,6 +1424,91 @@ class IncidentSnapshot(Base):
     )
     added_by: Mapped[str] = mapped_column(String(256))
     added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+#: LLM が書く文の種類と、対象の範囲（Issue #555。計画書 5.1）。2 つの表の時刻の列は ``UtcAwareDateTime``
+#: で UTC にそろえて保存する（SQLite で、UTC 以外の tz の値が文字列の比べ方でずれないように）。
+INCIDENT_LLM_KINDS = ("investigation_summary", "incident_summary_draft", "report_draft")
+INCIDENT_LLM_TARGET_SCOPES = ("all", "linked")
+# 必須の JSON の列。既定の JSON 型は None を JSON の null として保存し、NOT NULL を素通りするため、
+# None を SQL の NULL にして NOT NULL で止める。
+_REQUIRED_JSON = JSON(none_as_null=True)
+
+
+def _in_list(column: str, values: tuple[str, ...]) -> str:
+    return f"{column} IN ({', '.join(repr(v) for v in values)})"
+
+
+class IncidentLlmText(Base):
+    """インシデントに紐付けて生成した LLM の文。1 回の生成につき 1 行で、上書きしない（Issue #555）。
+
+    インシデントを消すと（admin の削除、``INCIDENT_RETENTION_DAYS`` による削除）、外部キーの連鎖で消える。
+    ``sqlite_autoincrement`` で、消した文の ID を別の文に使い回さない。
+    """
+
+    __tablename__ = "incident_llm_texts"
+    __table_args__ = (
+        CheckConstraint(_in_list("kind", INCIDENT_LLM_KINDS), name="ck_incident_llm_texts_kind"),
+        CheckConstraint(_in_list("target_scope", INCIDENT_LLM_TARGET_SCOPES), name="ck_incident_llm_texts_target_scope"),
+        # 先頭の列が incident_id なので、外部キーの連鎖の削除にも使える（incident_id だけの索引は作らない）。
+        Index("ix_incident_llm_texts_incident_id_generated_at", "incident_id", "generated_at"),
+        # チャットのタブの一覧（PR C2）を (generated_at, id) の新しい順でページ送りする。
+        Index("ix_incident_llm_texts_generated_at_id", "generated_at", "id"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    incident_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("incidents.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(32))
+    target_scope: Mapped[str] = mapped_column(String(16))
+    body: Mapped[dict[str, object]] = mapped_column(_REQUIRED_JSON)
+    period_from: Mapped[datetime] = mapped_column(UtcAwareDateTime())
+    period_to: Mapped[datetime] = mapped_column(UtcAwareDateTime())
+    evidence: Mapped[list[dict[str, object]]] = mapped_column(_REQUIRED_JSON)
+    provider: Mapped[str] = mapped_column(String(64))
+    model: Mapped[str] = mapped_column(String(256))
+    input_sha256: Mapped[str] = mapped_column(String(64))
+    input_summary: Mapped[dict[str, object]] = mapped_column(_REQUIRED_JSON)
+    estimated_input_tokens: Mapped[int] = mapped_column(Integer)
+    output_chars: Mapped[int] = mapped_column(Integer)
+    generated_by: Mapped[str] = mapped_column(String(256))
+    generated_at: Mapped[datetime] = mapped_column(UtcAwareDateTime())
+
+
+class IncidentLlmPreview(Base):
+    """LLM に送る前のプレビューの一時保存。利用者とインシデントの組ごとに最大 1 行（Issue #555。計画書 5.1.1）。
+
+    ``reverse_map`` にはトークンの原文が入る。生成で消費するか、``expires_at`` を過ぎたら
+    ``purge_llm_previews`` のジョブ（60 秒ごと）か、要求のたびの削除で行を消す。消した原文は、SQLite のファイルの
+    空き領域と移行の前のバックアップには残りうる（PostgreSQL では VACUUM まで）。``input_summary`` は、プレビューで
+    作った欄の区分ごとの件数で、生成のときに ``incident_llm_texts`` へそのまま写す。
+    """
+
+    __tablename__ = "incident_llm_previews"
+    __table_args__ = (
+        UniqueConstraint("owner_key", "incident_id", name="uq_incident_llm_previews_owner_incident"),
+        CheckConstraint(_in_list("kind", INCIDENT_LLM_KINDS), name="ck_incident_llm_previews_kind"),
+        CheckConstraint(
+            _in_list("target_scope", INCIDENT_LLM_TARGET_SCOPES), name="ck_incident_llm_previews_target_scope",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    incident_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("incidents.id", ondelete="CASCADE"), index=True)
+    # ``principal_owner_key`` の値（``user:<id>`` か ``<認証元>:<名前>``）。
+    owner_key: Mapped[str] = mapped_column(String(512))
+    kind: Mapped[str] = mapped_column(String(32))
+    target_scope: Mapped[str] = mapped_column(String(16))
+    period_from: Mapped[datetime] = mapped_column(UtcAwareDateTime())
+    period_to: Mapped[datetime] = mapped_column(UtcAwareDateTime())
+    payload: Mapped[dict[str, object]] = mapped_column(_REQUIRED_JSON)
+    reverse_map: Mapped[dict[str, str]] = mapped_column(_REQUIRED_JSON)
+    refs: Mapped[dict[str, object]] = mapped_column(_REQUIRED_JSON)
+    input_sha256: Mapped[str] = mapped_column(String(64))
+    input_summary: Mapped[dict[str, object]] = mapped_column(_REQUIRED_JSON)
+    estimated_input_tokens: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(UtcAwareDateTime())
+    expires_at: Mapped[datetime] = mapped_column(UtcAwareDateTime(), index=True)
 
 
 class PluginConfigurationDraft(Base):
