@@ -3,6 +3,8 @@ import { useEffect, useRef, useState } from 'react'
 import { apiGet } from '../../api'
 import { ALARM_NARROW_CLEAR_WINDOW_MS, parseAlarmHistoryPage, type AlarmHistoryPage, type AlarmInterval } from '../../api/schemas/alarmHistory'
 import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
+import type { IncidentTimelineViewResponse } from '../../api/schemas'
+import { alarmObservationText, SAVED_CONTEXT_TEXT } from '../timeline/timelineSavedContext'
 import { useTimeZone } from '../../datetime/useTimeZone'
 import { timelineEntryHash } from '../../routing/timelineHash'
 import { AlarmFetchError } from './AlarmFetchError'
@@ -113,7 +115,7 @@ export function AlarmHistory({ vcenterId, entityMoid, period, loading: periodLoa
   /** タイムラインの読み込みが終わるまで（期間と対象が確定するまで）は要求しない。 */
   loading?: boolean
   active: boolean
-  /** 保存したスナップショットの結果を開いているか。区間は保存されないので、現在の記録から別途取得する。 */
+  /** 保存したスナップショットの結果を開いているか。区間を保存していない結果（`saved` が無いか legacy）は、現在の記録から別途取得する。 */
   showingSaved?: boolean
   refreshRevision?: number
   /**
@@ -132,8 +134,18 @@ export function AlarmHistory({ vcenterId, entityMoid, period, loading: periodLoa
   return <AlarmHistoryView page={page} period={period} periodLoading={periodLoading} showingSaved={showingSaved} announceError={announceError} />
 }
 
+/**
+ * 保存した結果を開いているときの区間の出どころ（Issue #578 の PR G2）。
+ * `saved` は保存した区間（`page` は保存した区間から作ったもの）、`message` は保存した結果に入っていない理由、
+ * `legacy` は欄が無い保存（今までどおり現在の記録から別途取得する）。
+ */
+export type SavedAlarmSource =
+  | { kind: 'saved'; intervals: NonNullable<IncidentTimelineViewResponse['alarm_intervals']> }
+  | { kind: 'message'; text: string }
+  | { kind: 'legacy' }
+
 /** 選択期間のアラーム。1 ページ目は呼び出し元が取り（グラフの帯と共有する）、続きだけをここで取る。 */
-export function AlarmHistoryView({ page, period, periodLoading = false, showingSaved = false, layout = 'table', announceError = true }: {
+export function AlarmHistoryView({ page, period, periodLoading = false, showingSaved = false, layout = 'table', announceError = true, saved }: {
   page: AlarmIntervalsState
   period: { from: string; to: string } | null
   periodLoading?: boolean
@@ -141,6 +153,7 @@ export function AlarmHistoryView({ page, period, periodLoading = false, showingS
   layout?: AlarmHistoryLayout
   /** 失敗を読み上げるか。タイムラインの読み込みの失敗の帯が出ている間は偽（``AlarmFetchError``） */
   announceError?: boolean
+  saved?: SavedAlarmSource
 }) {
   const { path, data, error, loading, refreshing = false, lastSuccessAt = null, refresh } = page
   const { timeZone } = useTimeZone()
@@ -202,7 +215,9 @@ export function AlarmHistoryView({ page, period, periodLoading = false, showingS
   }
 
   const warnings = `警告 ${data?.yellow_count ?? 0} 件`
-  const summary = !period ? '期間を確認してください'
+  const fromSaved = saved?.kind === 'saved' || saved?.kind === 'message'
+  const summary = saved?.kind === 'message' ? '保存した結果に入っていません'
+    : !period ? '期間を確認してください'
     : periodLoading ? '読み込み中…'
       : error && !data ? '取得失敗'
         : !data ? '読み込み中…'
@@ -213,7 +228,7 @@ export function AlarmHistoryView({ page, period, periodLoading = false, showingS
         <strong>選択期間のアラーム</strong>{' '}
         {data && red > 0 && <span className="badge badge--critical">重大アラーム {red} 件</span>}{' '}
         <span className="timeline-disclosure__note">
-          {showingSaved && '別途取得・'}{summary}
+          {fromSaved ? '保存の時点・' : showingSaved && '別途取得・'}{summary}
         </span>
       </summary>
       <section aria-label="選択期間のアラーム">
@@ -222,8 +237,16 @@ export function AlarmHistoryView({ page, period, periodLoading = false, showingS
           アプリが 2 分ごとに取得した結果から作った区間です。収集を始める前の状態と、収集が止まっていた間の変化は分かりません。
           重大・警告から gray・green に下がった場合も、解消として扱います。
         </p>
-        {showingSaved && (
+        {saved?.kind === 'saved' && (
           <p className="hint">
+            保存の時点の区間です（状態も保存の時点のもの）。
+            {saved.intervals.total > rows.length && `全 ${saved.intervals.total} 件のうち ${rows.length} 件を保存しています。`}
+          </p>
+        )}
+        {saved?.kind === 'message' && <p>{saved.text}</p>}
+        {showingSaved && !fromSaved && (
+          <p className="hint">
+            {saved?.kind === 'legacy' && SAVED_CONTEXT_TEXT.legacy}
             保存時点の内容ではなく、現在の記録から別途取得しています。区間が保持期間を過ぎて消えている場合は表示されません。
           </p>
         )}
@@ -233,7 +256,9 @@ export function AlarmHistoryView({ page, period, periodLoading = false, showingS
           <p role={announceError ? 'alert' : undefined}>選択期間のアラームを取得できませんでした。</p>
         ))}
         {!periodLoading && data && (rows.length === 0 ? (
-          <p>この期間に発生していたアラームはありません。</p>
+          saved?.kind === 'saved'
+            ? alarmObservationText(saved.intervals.observations).map((text) => <p key={text}>{text}</p>)
+            : <p>この期間に発生していたアラームはありません。</p>
         ) : layout === 'cards' ? (
           <ul className="alarm-history-cards" role="list">{rows.map(renderRow)}</ul>
         ) : (

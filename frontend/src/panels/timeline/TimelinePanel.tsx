@@ -1,5 +1,5 @@
 import './TimelinePanel.css'
-import { AlarmHistoryView } from '../alarms/AlarmHistory'
+import { AlarmHistoryView, type SavedAlarmSource } from '../alarms/AlarmHistory'
 import { openAlarmHistory } from '../alarms/alarmHistoryAnchor'
 import { useAlarmIntervals } from '../alarms/useAlarmIntervals'
 import { CurrentAlarms } from '../alarms/AlarmPanels'
@@ -61,8 +61,9 @@ import { detectedPatternRows } from './clueSummary'
 import { AlarmClueCards } from './AlarmClueCards'
 import { useAlarmClues } from './useAlarmClues'
 import { TimelineConfigDiffSection } from './TimelineConfigDiffSection'
-import { TimelineImpactSection } from './TimelineImpactSection'
-import { TimelineTopVmsSection } from './TimelineTopVmsSection'
+import { SavedImpactSection, TimelineImpactSection } from './TimelineImpactSection'
+import { SavedTopVmsSection, TimelineTopVmsSection } from './TimelineTopVmsSection'
+import { SAVED_CONTEXT_TEXT, savedContextSection } from './timelineSavedContext'
 import { TimelineItemList } from './TimelineItemList'
 import { TimelineAlarmLanes } from './TimelineAlarmLanes'
 import { TimelineItemMarkers, type ItemMarkerSelection } from './TimelineItemMarkers'
@@ -520,14 +521,35 @@ export function TimelinePanel({
     }
     : { vcenterId, entityMoid, period: impactRange }
   const alarmPeriod = c.urlIssue || validateApiRange(alarmScope.period) !== null ? null : alarmScope.period
+  // 保存した結果に区間があれば、その区間を表とグラフの帯に使い、現在の記録を引き直さない（Issue #578 の PR G2）
+  const savedResult = c.savedView ? data : null
+  const savedAlarmSection = savedContextSection(savedResult, 'alarm_intervals')
+  const savedIntervals = savedResult?.alarm_intervals
+  const savedAlarms: SavedAlarmSource | undefined = savedAlarmSection.kind === 'saved' && savedIntervals
+    ? { kind: 'saved', intervals: savedIntervals }
+    : savedAlarmSection.kind === 'legacy' ? { kind: 'legacy' }
+      : savedAlarmSection.kind === 'live' ? undefined
+        : { kind: 'message', text: savedAlarmSection.kind === 'absent' ? savedAlarmSection.text : SAVED_CONTEXT_TEXT.omitted }
+  const fromSavedAlarms = savedAlarms !== undefined && savedAlarms.kind !== 'legacy'
+  const savedAlarmPage = useMemo(() => {
+    if (!fromSavedAlarms) return null
+    const items = savedIntervals?.items ?? []
+    const red = items.filter(({ max_severity: severity }) => severity === 'red').length
+    const page = savedIntervals ? { items, next_cursor: null, red_count: red, yellow_count: items.length - red } : null
+    return { path: null, data: page, error: false, loading: false, lastData: page, lastArrivedData: page }
+  }, [fromSavedAlarms, savedIntervals])
   // 表とグラフの帯で、同じ 1 ページ目を使う（同じ要求を二重に出さない）
-  const alarmPage = useAlarmIntervals(
+  const liveAlarmPage = useAlarmIntervals(
     {
-      vcenterId: alarmScope.vcenterId, entityMoid: alarmScope.entityMoid, period: alarmPeriod, loading: alarmLoading, active,
+      vcenterId: alarmScope.vcenterId, entityMoid: alarmScope.entityMoid, period: alarmPeriod, loading: alarmLoading,
+      active: active && savedAlarmPage === null,
       keepWhilePeriodAdvances: c.quietRefresh,
     },
     alarmRefreshRevision,
   )
+  const alarmPage = savedAlarmPage ?? liveAlarmPage
+  const savedImpact = savedContextSection(savedResult, 'impact')
+  const savedTopVms = savedContextSection(savedResult, 'top_vms')
   const alarmCount = (alarmPage.lastData?.red_count ?? 0) + (alarmPage.lastData?.yellow_count ?? 0)
   // アラームの欄の失敗は role="alert" で読み上げる。読み込みの失敗の帯（role="alert"）が出ている間だけ外し、同じ失敗を
   // 二重に読み上げない。アラームの要求は帯を出さないので、アラームだけが失敗したときは欄で読み上げる（frontend.md）
@@ -573,7 +595,8 @@ export function TimelinePanel({
   if (!alarmFilteredByMoid && (alarmEntityName || alarmScope.entityMoid)) {
     alarmLaneNotes.push('アラームは対象では絞っていません（vCenter と moid の指定が必要です）。')
   }
-  if (c.savedView) alarmLaneNotes.push('保存時点ではなく、現在の記録から取得しています。')
+  if (fromSavedAlarms) alarmLaneNotes.push('保存の時点の区間です。')
+  else if (c.savedView) alarmLaneNotes.push('保存時点ではなく、現在の記録から取得しています。')
   const impactPeriod = c.impactTimelineState === 'ready' || c.impactTimelineState === 'unprocessable' ? {
     ...impactRange,
     anchor: c.conditions.anchor,
@@ -1457,17 +1480,32 @@ export function TimelinePanel({
           <p className="hint timeline-target-sections__detail">
             <a href={entityDetailHash({ vcenterId, moid: entityMoid, range: entityRangeOf(c.conditions.range) })}>対象の詳細を開く</a>
           </p>
-          {c.savedView && <p className="hint">影響範囲・負荷の高い VM・構成の差分は、現在取得できる記録を参照しています。</p>}
-          <TimelineImpactSection
-            vcenterId={vcenterId}
-            entityMoid={entityMoid}
-            period={impactPeriod}
-            timelineFailed={c.impactTimelineState === 'failed'}
-            timeZone={c.timeZone}
-            quiet={c.quietRefresh}
-            onFilterEntity={narrowToEntity}
-            onChangeTime={() => markDone('impact')}
-          />
+          {c.savedView && (
+            <p className="hint">
+              {savedImpact.kind === 'legacy' ? `影響範囲・負荷の高い VM・構成の差分は、現在取得できる記録を参照しています。${SAVED_CONTEXT_TEXT.legacy}`
+                : '影響範囲・負荷の高い VM は保存した結果から出しています。構成の差分は、現在取得できる記録を参照しています。'}
+            </p>
+          )}
+          {savedImpact.kind === 'live' || savedImpact.kind === 'legacy' ? (
+            <TimelineImpactSection
+              vcenterId={vcenterId}
+              entityMoid={entityMoid}
+              period={impactPeriod}
+              timelineFailed={c.impactTimelineState === 'failed'}
+              timeZone={c.timeZone}
+              quiet={c.quietRefresh}
+              onFilterEntity={narrowToEntity}
+              onChangeTime={() => markDone('impact')}
+            />
+          ) : (
+            <SavedImpactSection
+              impact={savedImpact.kind === 'saved' ? savedResult?.impact ?? null : null}
+              message={savedImpact.kind === 'absent' ? savedImpact.text : SAVED_CONTEXT_TEXT.omitted}
+              vcenterId={vcenterId}
+              timeZone={c.timeZone}
+              onFilterEntity={narrowToEntity}
+            />
+          )}
           {configDiffQuery?.vcenter_id === vcenterId && configDiffQuery.entity_moid === entityMoid && (
             <TimelineConfigDiffSection
               key={JSON.stringify([vcenterId, entityMoid])}
@@ -1488,16 +1526,26 @@ export function TimelinePanel({
               onSetAnchor={c.setAnchor}
             />
           )}
-          <TimelineTopVmsSection
-            key={JSON.stringify(['top-vms', vcenterId, entityMoid])}
-            vcenterId={vcenterId}
-            hostMoid={entityMoid}
-            period={impactPeriod}
-            timelineFailed={c.impactTimelineState === 'failed'}
-            timeZone={c.timeZone}
-            quiet={c.quietRefresh}
-            onOpenInMetrics={onOpenInMetrics}
-          />
+          {savedTopVms.kind === 'live' || savedTopVms.kind === 'legacy' ? (
+            <TimelineTopVmsSection
+              key={JSON.stringify(['top-vms', vcenterId, entityMoid])}
+              vcenterId={vcenterId}
+              hostMoid={entityMoid}
+              period={impactPeriod}
+              timelineFailed={c.impactTimelineState === 'failed'}
+              timeZone={c.timeZone}
+              quiet={c.quietRefresh}
+              onOpenInMetrics={onOpenInMetrics}
+            />
+          ) : savedTopVms.kind !== 'not_host' && (
+            <SavedTopVmsSection
+              data={savedTopVms.kind === 'saved' ? savedResult?.top_vms ?? null : null}
+              message={savedTopVms.kind === 'absent' ? savedTopVms.text : SAVED_CONTEXT_TEXT.omitted}
+              vcenterId={vcenterId}
+              timeZone={c.timeZone}
+              onOpenInMetrics={onOpenInMetrics}
+            />
+          )}
         </>
       ) : !data || (vcenterId && entityMoid) ? unavailableResult : unresolvedEntity ? (
         <div className="timeline-result-explanation">
@@ -1607,6 +1655,7 @@ export function TimelinePanel({
         showingSaved={c.savedView !== null}
         layout={narrowWorkbench ? 'table' : 'cards'}
         announceError={alarmAnnounceError}
+        saved={savedAlarms}
       />
 
       {!targetFirst && workbenchTarget}

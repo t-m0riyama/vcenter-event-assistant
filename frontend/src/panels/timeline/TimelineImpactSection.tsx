@@ -272,6 +272,22 @@ function ImpactResult({
   if (placeholder || !result || 'error' in result) return <>{placeholder}{mountChanges}</>
 
   const { impact } = result
+  return (
+    <>
+      <ImpactBody impact={impact} vcenterId={vcenterId} timeZone={timeZone} onFilterEntity={onFilterEntity} />
+      {mountChanges}
+      <p className="hint">
+        最後の収集 {impact.last_success_at ? formatIsoInTimeZone(impact.last_success_at, timeZone) : '未収集'}。
+        観測の時刻は実際の変化から最大で収集の間隔だけずれることがあります。
+      </p>
+    </>
+  )
+}
+
+/** 影響範囲の 1 つの結果（対象・グループ・期間中の変化）。今の取得と保存した結果（Issue #578 の PR G2）で共有する。 */
+function ImpactBody({ impact, vcenterId, timeZone, onFilterEntity }: Omit<ImpactTargetProps, 'entityMoid'> & {
+  impact: InventoryImpactResponse
+}) {
   const { changes } = impact
   const luns = showLunGroup(impact) ? impact.luns : null
   // データストアが起点で LUN を返すサーバーは、LUN の付け外しも変化に数える。
@@ -280,7 +296,6 @@ function ImpactResult({
 
   return (
     <>
-      <>
       <p className="hint">
         {impact.target.name} の関係（<time dateTime={impact.at}>{formatIsoInTimeZone(impact.at, timeZone)}</time>）
       </p>
@@ -315,12 +330,33 @@ function ImpactResult({
           ) : <p className="hint">記録された変化はありません。</p>}
         </details>
       )}
-      </>
-      {mountChanges}
-      <p className="hint">
-        最後の収集 {impact.last_success_at ? formatIsoInTimeZone(impact.last_success_at, timeZone) : '未収集'}。
-        観測の時刻は実際の変化から最大で収集の間隔だけずれることがあります。
-      </p>
     </>
+  )
+}
+
+/**
+ * 保存した結果の影響範囲（Issue #578 の PR G2）。API で引き直さず、保存した値だけを出す（時点は保存のときに決めたもの）。
+ * マウントとパスの変化は保存していないので出さない。
+ */
+export function SavedImpactSection({ impact, message, vcenterId, timeZone, onFilterEntity }: Omit<ImpactTargetProps, 'entityMoid'> & {
+  impact: InventoryImpactResponse | null
+  /** 値が無いときの理由 */
+  message: string
+}) {
+  const headingId = useId()
+  return (
+    <section className="timeline-impact" aria-labelledby={headingId}>
+      <div className="timeline-impact__head">
+        <h3 id={headingId} className="timeline-section-title">影響範囲</h3>
+      </div>
+      <div className="timeline-impact__content">
+        {impact ? (
+          <>
+            <p className="hint">保存の時点の値です。時点は保存のときに決めたものです。</p>
+            <ImpactBody impact={impact} vcenterId={vcenterId} timeZone={timeZone} onFilterEntity={onFilterEntity} />
+          </>
+        ) : <p className="hint">{message}</p>}
+      </div>
+    </section>
   )
 }
