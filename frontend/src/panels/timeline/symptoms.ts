@@ -6,6 +6,9 @@ import {
   type TimelineSourceKind,
   type TimelineSymptomId,
 } from '../../routing/timelineHash'
+import type { MetricsFocus } from '../../hooks/metricsReplay'
+import { metricName } from '../../metrics/metricLabels'
+import { metricTargetKind, moidTargetKind } from '../../metrics/metricTarget'
 import type { ClueTab } from './clueLinks'
 
 /**
@@ -13,7 +16,7 @@ import type { ClueTab } from './clueLinks'
  *
  * - 症状は Issue #554 の決定（2026-12-08）の 6 つ。条件はコードの中に持ち、JSON での入れ替えはしない。
  * - 期間は「直近 N 時間」のプリセットだけを使う（開くたびに今から数え、共有した URL も同じ意味になる）。
- * - 確かめるメトリクスは `KNOWN_METRIC_KEYS` のキー、対応手順は組み込みの障害パターンの id だけを指す（テストで固定）。
+ * - 確かめるメトリクスは日本語の名前（`metricLabels`）のあるキー、対応手順は組み込みの障害パターンの id だけを指す（テストで固定）。
  * - 文は症状の手掛かりの「見るところ」を示すだけで、原因を判定しない。
  */
 export type Symptom = {
@@ -50,7 +53,8 @@ export const SYMPTOMS: readonly Symptom[] = [
     sources: ['event', 'alert', 'metric'],
     clueTab: 'comparison',
     checks: ['自動で見つけた手掛かりの「初出と平常比較」', '出来事の一覧のメトリクスの超過', '負荷の高い VM（ホストで絞ったとき）'],
-    metricKeys: ['host.cpu.usage_pct', 'host.mem.usage_pct', 'host.disk.usage_kbps'],
+    // VM の対象で絞れるのは VM の指標（vm.）だけ。VM の指標は高負荷のホストで上位に入った VM だけを記録する
+    metricKeys: ['vm.cpu.ready_pct', 'vm.mem.balloon_bytes', 'vm.disk.latency_ms'],
     procedurePatternIds: [],
   },
   {
@@ -74,7 +78,7 @@ export const SYMPTOMS: readonly Symptom[] = [
     sources: ALL_SOURCES,
     clueTab: 'detection',
     checks: ['自動で見つけた手掛かりの「検知と変更」の障害パターン', '絞った対象の影響範囲（ストレージのマウントとパス）'],
-    metricKeys: ['datastore.space.used_pct', 'host.disk.usage_kbps'],
+    metricKeys: ['datastore.space.used_pct', 'host.disk.max_latency_ms'],
     procedurePatternIds: ['apd-timeout', 'apd-repeated', 'pdl'],
   },
   {
@@ -136,4 +140,34 @@ export function symptomTimelineHash(symptom: Symptom, target: SymptomTarget | nu
     entity: target?.name.trim() ?? '',
     entityMoid: target?.moid ?? null,
   }, symptom.id)
+}
+
+/** 症状の案内でグラフを開くときの、読み込んだ結果の期間・vCenter・対象。 */
+export type SymptomMetricScope = {
+  readonly from: string
+  readonly to: string
+  readonly vcenterId: string | null
+  readonly entityMoid: string | null
+  readonly entityName: string | null
+}
+
+export type SymptomMetricLink = { readonly key: string; readonly name: string; readonly narrowed: boolean; readonly focus: MetricsFocus }
+
+/**
+ * 症状で確かめるメトリクスをグラフで開く条件（Issue #554 の PR2）。期間と vCenter は読み込んだ結果のもの。
+ * グラフの対象は VM とホストで、同じ種類の指標と組で使う。対象で絞るのは、vCenter があり、moid の種類
+ * （`vm-`・`host-`）と指標の種類（`vm.`・`host.`）が同じときだけ。グラフは種類の分からない moid を VM として扱うので、
+ * データストアなどの moid は渡さない。
+ */
+export function symptomMetricLinks(symptom: Symptom, scope: SymptomMetricScope): SymptomMetricLink[] {
+  const targetKind = scope.vcenterId ? moidTargetKind(scope.entityMoid) : null
+  return symptom.metricKeys.map((key) => {
+    const narrowed = targetKind !== null && targetKind === metricTargetKind(key)
+    const focus: MetricsFocus = { from: scope.from, to: scope.to, vcenterId: scope.vcenterId, markerUtc: null, metricKey: key }
+    if (narrowed && scope.entityMoid) {
+      focus.entityMoid = scope.entityMoid
+      focus.entityName = scope.entityName || scope.entityMoid
+    }
+    return { key, name: metricName(key) ?? key, narrowed, focus }
+  })
 }

@@ -53,6 +53,7 @@ import { useTimelineExportActivity } from './useTimelineExportActivity'
 import { ConfigChangesCard, TimelineHighlights } from './TimelineHighlights'
 import { findSymptom } from './symptoms'
 import { TimelineSymptomGuide } from './TimelineSymptomGuide'
+import { emptyClueNotes } from './symptomEmptyClues'
 import { SymptomStartButton } from '../../components/SymptomStart'
 import { buildClueLinks, findClueLink, type ClueActions, type ClueTab } from './clueLinks'
 import { matchHighlight, needsPatternEventTypes, pressedRows, type HighlightDescription, type HighlightRule } from './clueRows'
@@ -693,6 +694,20 @@ export function TimelinePanel({
     c.resultSettled && resultMatchesConditions && data !== null) {
     setEntryResult({ nonce: c.entryNonce, nearest: nearestAnchorId })
   }
+  // 症状の案内（Issue #554 の PR2）。メトリクスは読み込んだ結果の期間・vCenter・対象で開き、0 件は期間全体の手掛かりで数える
+  const symptomMetricScope = c.symptom && data ? {
+    from: data.from_utc,
+    to: data.to_utc,
+    vcenterId: (c.savedView ? c.conditions.vcenterId : c.loadedRequest?.vcenter_id) || null,
+    entityMoid: resultEntityMoid ?? null,
+    entityName: resultEntity?.trim() || null,
+  } : null
+  const symptomEmptyClues = c.symptom ? emptyClueNotes({
+    data,
+    settled: !c.loading && c.error === null && resultMatchesConditions && c.savedView === null && !unresolvedEntity,
+    sources: resultSources,
+    logsNotCollected,
+  }) : null
   const markDone: typeof markDoneNow = (key, options) => {
     if (resultMatchesConditions) markDoneNow(key, options)
   }
@@ -1797,7 +1812,15 @@ export function TimelinePanel({
         />
         {!c.symptom && <SymptomStartButton onNavigate={onNavigate} className="btn btn--gray timeline-lead__symptom" />}
       </div>
-      <TimelineSymptomGuide symptom={c.symptom} onClose={c.clearSymptom} onNavigate={onNavigate} />
+      <TimelineSymptomGuide
+        symptom={c.symptom}
+        onClose={c.clearSymptom}
+        onNavigate={onNavigate}
+        metrics={symptomMetricScope}
+        onOpenInMetrics={onOpenInMetrics}
+        emptyClues={symptomEmptyClues}
+        onWiden={c.widen}
+      />
       <TimelineConditionBar
         ref={conditionsRef}
         headingRef={conditionsHeading}

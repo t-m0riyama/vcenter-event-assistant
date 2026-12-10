@@ -81,13 +81,92 @@
   margin: 0;
 }
 
-.timeline-symptom-guide__checks p {
-  font-weight: var(--font-weight-semibold);
+/*
+ * 1024px 以上では 2 列に並べ、一覧を押し下げる量を抑える（Issue #554 の PR2）。
+ * 0 件の案内があれば右の列に置き、無ければメトリクスを右の列に置く。
+ */
+@media (min-width: 1024px) {
+  .timeline-symptom-guide {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas:
+      'head head'
+      'checks metrics'
+      'actions actions';
+    column-gap: var(--spacing-4);
+    align-items: start;
+  }
+
+  .timeline-symptom-guide--empty {
+    grid-template-areas:
+      'head head'
+      'checks empty'
+      'metrics empty'
+      'actions actions';
+  }
+
+  .timeline-symptom-guide__head { grid-area: head; }
+  .timeline-symptom-guide__checks { grid-area: checks; }
+  .timeline-symptom-guide__metrics { grid-area: metrics; }
+  .timeline-symptom-guide__empty { grid-area: empty; }
+  .timeline-symptom-guide__actions { grid-area: actions; }
 }
 
 .timeline-symptom-guide__checks ul {
   margin: var(--spacing-1) 0 0;
   padding-left: var(--spacing-6);
+}
+
+/* 確かめるメトリクスは 1 行に並べ、幅が足りなければ折り返す（Issue #554 の PR2） */
+.timeline-symptom-guide__metrics ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-2);
+  margin: var(--spacing-1) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.timeline-symptom-guide__metrics p,
+.timeline-symptom-guide__checks p {
+  font-weight: var(--font-weight-semibold);
+}
+
+.timeline-symptom-guide__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--spacing-1);
+  padding: var(--spacing-2) var(--spacing-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-background);
+}
+
+.timeline-symptom-guide__empty ul,
+.timeline-symptom-guide__procedure-panel ol {
+  margin: 0;
+  padding-left: var(--spacing-6);
+}
+
+/* 開閉のボタンは操作の行に並べ、開いた手順は行の下に全幅で出す */
+.timeline-symptom-guide__procedures {
+  display: contents;
+}
+
+.timeline-symptom-guide__procedure-panel {
+  flex-basis: 100%;
+}
+
+.timeline-symptom-guide__procedure-panel > ul {
+  margin: var(--spacing-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.timeline-symptom-guide__procedure-panel h4 {
+  margin: var(--spacing-2) 0 var(--spacing-1);
+  font-size: var(--font-size-body);
 }
 
 .timeline-symptom-guide__actions {
