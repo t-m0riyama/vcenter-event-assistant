@@ -1,0 +1,301 @@
+/**
+ * 画面を開いている間の新しいアラートの件数（Issue #556）。ページのタイトルの先頭に出す。
+ *
+ * タブの印と同じ `GET /api/dashboard/attention`（全タブで 60 秒ごと）に基準を付けて問い合わせ、
+ * 基準より後に発火したアラート（通知履歴の発火の行。新しさは id で見る）と、新しく見えた重大アラーム
+ * （アプリの時計の `first_seen_at` で見る）を受け取る。
+ *
+ * 記憶は 2 つ。どちらも値に持ち主を入れ、ログインし直し・別の利用者では読まない（チャットの保存と同じ）。
+ * - 基準（sessionStorage、ブラウザのタブごと・ログインのセッションごと）: このタブで最初に受けた応答の最新の
+ *   id・時刻。開く前（ログアウトしていた間を含む）の行は数えない。読み直しても残る。
+ * - 見た（localStorage、利用者ごとに全タブで共有）: 概要か通知履歴のパネルが読み込みを終えたときに、
+ *   読み始めた時点で分かっていた最新。件数はこれより後を数える。
+ *
+ * 重大アラームの区間の `first_seen_at` は保存の直前の時刻なので、vCenter の保存が並ぶと、基準より前の時刻の
+ * 区間が後から確定することがある。問い合わせは見た記憶の時刻から `ALARM_LOOKBACK_MS` 遡らせ（このタブの
+ * 基準より前には遡らない）、遡った幅の中で見た区間は id で除く。
+ */
+import type { DashboardAttention, Me } from '../api/schemas'
+import { parseApiUtcInstantMs } from '../datetime/formatIsoInTimeZone'
+
+export const NEW_ALERT_BASELINE_KEY = 'vea.new_alerts.baseline'
+export const NEW_ALERT_SEEN_KEY = 'vea.new_alerts.seen'
+/** 同じタブで「見た」を記録したときに window に出すイベント（ほかのタブは storage イベントで知る） */
+export const NEW_ALERTS_SEEN_EVENT = 'vea:new-alerts-seen'
+
+/** 重大アラームの基準を遡らせる幅。区間の保存は vCenter から読んだ後の DB だけの短いトランザクションなので、十分に広い。 */
+export const ALARM_LOOKBACK_MS = 5 * 60_000
+/** 遡った幅の中で覚える区間の数の上限 */
+const ALARM_MARKS_LIMIT = 100
+const EPOCH = '1970-01-01T00:00:00Z'
+
+type AlarmRow = NonNullable<DashboardAttention['new_red_alarms']>['items'][number]
+
+/** 区間の id と、初めて見た時刻（サーバーの文字列のまま） */
+export type AlarmMark = { readonly id: string; readonly at: string }
+
+/** 発火の行の id と、アラームの区間を初めて見た時刻。`alarms` は `alarmsAt` から遡った幅の中で既に数えた区間。 */
+export type NoticeCursor = {
+  readonly historyId: number
+  readonly alarmsAt: string | null
+  readonly alarms: readonly AlarmMark[]
+}
+
+/** 記憶の持ち主。基準はログインのセッションごと、見た記憶は利用者ごと。 */
+export type NewAlertScope = { readonly user: string; readonly session: string }
+
+let activeScope: NewAlertScope | null = null
+/** このタブが最後に受けた応答で分かっている最新（パネルが読み始めた時点の控えに使う） */
+let lastKnown: NoticeCursor | null = null
+
+/** ログインした利用者から持ち主を決める。認証が無効なサーバーでは 1 人として扱う。 */
+export function newAlertScopeOf(me: Me): NewAlertScope | null {
+  if (!me.auth_enabled) return { user: 'auth-disabled', session: 'auth-disabled' }
+  const principal = me.principal_id
+  if (!principal) return null
+  // principal_id は「利用者の id:セッションの id」
+  const user = principal.split(':')[0]
+  return user ? { user: `user:${user}`, session: `session:${principal}` } : null
+}
+
+/** ログイン・ログアウト・利用者の切り替えで呼ぶ（AuthGate）。持ち主が無い間は数えない。 */
+export function activateNewAlertScope(scope: NewAlertScope | null): void {
+  if (scope?.user === activeScope?.user && scope?.session === activeScope?.session) return
+  activeScope = scope
+  lastKnown = null
+}
+
+export function activeNewAlertScope(): NewAlertScope | null {
+  return activeScope
+}
+
+export type StorageKind = 'local' | 'session'
+
+function storage(kind: StorageKind): Storage | null {
+  try {
+    const s = kind === 'local' ? globalThis.localStorage : globalThis.sessionStorage
+    return s ?? null
+  } catch {
+    return null
+  }
+}
+
+/** 持ち主が一致するときだけ値を返す。 */
+export function readOwned(kind: StorageKind, key: string, owner: string): unknown {
+  try {
+    const raw = storage(kind)?.getItem(key)
+    if (!raw) return null
+    const v: unknown = JSON.parse(raw)
+    if (typeof v !== 'object' || v === null) return null
+    const record = v as Record<string, unknown>
+    return record.owner === owner ? record.value ?? null : null
+  } catch {
+    return null
+  }
+}
+
+export function writeOwned(kind: StorageKind, key: string, owner: string, value: unknown): void {
+  try {
+    storage(kind)?.setItem(key, JSON.stringify({ owner, value }))
+  } catch {
+    // 保存できないブラウザでは記憶しない（件数が読み直しで戻るだけ）
+  }
+}
+
+function parseCursor(v: unknown): NoticeCursor | null {
+  if (typeof v !== 'object' || v === null) return null
+  const { historyId, alarmsAt, alarms } = v as Record<string, unknown>
+  if (typeof historyId !== 'number' || !Number.isFinite(historyId)) return null
+  if (alarmsAt !== null && typeof alarmsAt !== 'string') return null
+  const marks = Array.isArray(alarms)
+    ? alarms.filter((m): m is AlarmMark => typeof m?.id === 'string' && typeof m?.at === 'string')
+    : []
+  return { historyId, alarmsAt, alarms: marks }
+}
+
+export function readCursor(kind: StorageKind, key: string, owner: string): NoticeCursor | null {
+  return parseCursor(readOwned(kind, key, owner))
+}
+
+export function writeCursor(kind: StorageKind, key: string, owner: string, cursor: NoticeCursor): void {
+  writeOwned(kind, key, owner, cursor)
+}
+
+export function atMs(at: string | null): number {
+  if (at === null) return -Infinity
+  const ms = parseApiUtcInstantMs(at)
+  return Number.isFinite(ms) ? ms : -Infinity
+}
+
+/** 項目ごとに新しい方を取る。遡った幅の中の区間は両方を合わせる。 */
+export function laterCursor(a: NoticeCursor | null, b: NoticeCursor | null): NoticeCursor | null {
+  if (a === null) return b
+  if (b === null) return a
+  const alarmsAt = atMs(b.alarmsAt) > atMs(a.alarmsAt) ? b.alarmsAt : a.alarmsAt
+  const floor = atMs(alarmsAt) - ALARM_LOOKBACK_MS
+  const byId = new Map<string, AlarmMark>()
+  for (const m of [...a.alarms, ...b.alarms]) if (atMs(m.at) > floor) byId.set(m.id, m)
+  return {
+    historyId: Math.max(a.historyId, b.historyId),
+    alarmsAt,
+    alarms: [...byId.values()].sort((x, y) => atMs(y.at) - atMs(x.at)).slice(0, ALARM_MARKS_LIMIT),
+  }
+}
+
+export function sameCursor(a: NoticeCursor | null, b: NoticeCursor | null): boolean {
+  return JSON.stringify(a) === JSON.stringify(b)
+}
+
+/** 記憶がこの区間を既に含むか（時刻が記憶以前で、遡った幅の中なら id で数えたことがあるもの）。 */
+export function coversAlarm(cursor: NoticeCursor | null, row: Pick<AlarmRow, 'id' | 'first_seen_at'>): boolean {
+  if (cursor === null) return false
+  const at = atMs(row.first_seen_at)
+  const top = atMs(cursor.alarmsAt)
+  if (at > top) return false
+  if (at <= top - ALARM_LOOKBACK_MS) return true
+  return cursor.alarms.some((m) => m.id === row.id)
+}
+
+function latestOf(att: DashboardAttention): NoticeCursor {
+  return { historyId: att.latest_fired_history_id ?? 0, alarmsAt: att.latest_alarm_seen_at ?? null, alarms: [] }
+}
+
+/** 応答で分かった最新。受け取った区間（遡った幅の中を含む）も、すべて分かっているものとして持つ。 */
+function knownOf(att: DashboardAttention): NoticeCursor {
+  const items = att.new_red_alarms?.items ?? []
+  const latest = latestOf(att)
+  const top = items.reduce((acc, row) => (atMs(row.first_seen_at) > atMs(acc) ? row.first_seen_at : acc), latest.alarmsAt)
+  return laterCursor(
+    { ...latest, alarmsAt: top, alarms: [] },
+    { historyId: 0, alarmsAt: top, alarms: items.map((row) => ({ id: row.id, at: row.first_seen_at })) },
+  )!
+}
+
+function readBaseline(scope: NewAlertScope): NoticeCursor | null {
+  return readCursor('session', NEW_ALERT_BASELINE_KEY, scope.session)
+}
+
+function readSeen(scope: NewAlertScope): NoticeCursor | null {
+  return readCursor('local', NEW_ALERT_SEEN_KEY, scope.user)
+}
+
+/** 件数を数える起点。このタブの基準と、見た記憶の新しい方。基準が無ければ（最初の応答の前）null。 */
+export function countFrom(scope: NewAlertScope | null = activeScope): NoticeCursor | null {
+  if (scope === null) return null
+  const baseline = readBaseline(scope)
+  return baseline === null ? null : laterCursor(baseline, readSeen(scope))
+}
+
+/** attention の問い合わせに付ける基準（`?` から）。持ち主が無いか、このタブで最初の応答を受ける前は空文字。 */
+export function attentionQuery(): string {
+  const scope = activeScope
+  if (scope === null) return ''
+  const baseline = readBaseline(scope)
+  const from = countFrom(scope)
+  if (baseline === null || from === null) return ''
+  // 遡るのは見た記憶の時刻から。このタブの基準より前には遡らない（開く前の区間を数えない）。
+  // 基準そのものを送るときは、サーバーの文字列のまま送る（ミリ秒より細かい桁を落とすと、基準ちょうどの区間が入る）
+  const back = atMs(from.alarmsAt) - ALARM_LOOKBACK_MS
+  const floor = atMs(baseline.alarmsAt)
+  let after: string
+  if (back > floor) after = new Date(back).toISOString()
+  else after = baseline.alarmsAt ?? EPOCH
+  return `?${new URLSearchParams({ fired_after_id: String(from.historyId), red_alarms_after: after })}`
+}
+
+export type CountResult = {
+  /** タイトルに出す件数。`stale` なら null（前の件数のまま、問い合わせ直す） */
+  readonly count: number | null
+  /** 送った基準が今の記憶と違う（見た記憶が進んだ・巻き戻した）。応答の件数は使わず問い合わせ直す */
+  readonly stale: boolean
+  /** 発火の行の記憶を戻した先（DB の作り直しなど）。戻していなければ null */
+  readonly rolledBackTo: number | null
+  /** 最初の応答で基準を取った */
+  readonly baseline: boolean
+}
+
+const NO_COUNT: CountResult = { count: 0, stale: false, rolledBackTo: null, baseline: false }
+
+/** 送った基準の発火の行の id。基準を付けていなければ null。 */
+function sentFiredAfter(sentQuery: string): number | null {
+  if (!sentQuery.startsWith('?')) return null
+  const raw = new URLSearchParams(sentQuery.slice(1)).get('fired_after_id')
+  const n = raw === null ? NaN : Number(raw)
+  return Number.isFinite(n) ? n : null
+}
+
+function clampHistoryId(kind: StorageKind, key: string, owner: string, to: number): void {
+  const current = readCursor(kind, key, owner)
+  if (current !== null && current.historyId > to) writeCursor(kind, key, owner, { ...current, historyId: to })
+}
+
+/**
+ * attention の応答を取り込み、タイトルに出す件数を返す。`sentQuery` はその要求に付けた基準（`attentionQuery()` の値）。
+ *
+ * - このタブで最初の応答なら基準にし、0 件とする。
+ * - サーバーが基準を解して答え（`new_fired` がある）、最新の発火の id が送った基準より小さいときだけ、記憶を
+ *   その id まで戻す（DB の作り直し）。ほかのタブの古い応答や、項目の無い古いサーバーの応答では戻さない。
+ * - 送った基準が今の記憶と違えば（見た記憶が進んだ後に届いた応答）、件数は使わない。
+ */
+export function ingestAttention(att: DashboardAttention, sentQuery: string): CountResult {
+  const scope = activeScope
+  if (scope === null) return NO_COUNT
+  lastKnown = laterCursor(lastKnown, knownOf(att))
+  if (readBaseline(scope) === null) {
+    writeCursor('session', NEW_ALERT_BASELINE_KEY, scope.session, latestOf(att))
+    return { ...NO_COUNT, baseline: true }
+  }
+  const sent = sentFiredAfter(sentQuery)
+  const latestFired = att.latest_fired_history_id
+  if (att.new_fired && latestFired !== undefined && sent !== null && (latestFired ?? 0) < sent) {
+    const to = latestFired ?? 0
+    clampHistoryId('session', NEW_ALERT_BASELINE_KEY, scope.session, to)
+    clampHistoryId('local', NEW_ALERT_SEEN_KEY, scope.user, to)
+    if (lastKnown !== null) lastKnown = { ...lastKnown, historyId: to }
+    return { count: null, stale: true, rolledBackTo: to, baseline: false }
+  }
+  if (sentQuery !== attentionQuery()) return { count: null, stale: true, rolledBackTo: null, baseline: false }
+
+  const from = countFrom(scope)
+  const fired = att.new_fired?.total ?? 0
+  const alarms = att.new_red_alarms
+  const alarmCount = alarms ? alarms.total - alarms.items.filter((row) => coversAlarm(from, row)).length : 0
+  return { ...NO_COUNT, count: fired + Math.max(0, alarmCount) }
+}
+
+/** 見たことにする種類。通知履歴は発火したアラートだけ、概要は発火したアラートと重大アラーム。 */
+export type NewAlertSource = 'fired' | 'alarms'
+
+function markSeen(scope: NewAlertScope, part: NoticeCursor): void {
+  const seen = readSeen(scope)
+  const next = laterCursor(seen, part)
+  if (next === null || sameCursor(seen, next)) return
+  writeCursor('local', NEW_ALERT_SEEN_KEY, scope.user, next)
+  window.dispatchEvent(new Event(NEW_ALERTS_SEEN_EVENT))
+}
+
+/**
+ * パネルが読み込みを始めるときに呼び、読み込みを終えたら返した関数を呼ぶ。読み始めた時点で分かっていた
+ * 最新を、パネルを表示していて（`shown`）ページが見えていれば、見たことにする。
+ * 読み込みの後に届いた行は画面にまだ出ていないので、見たことにしない。
+ */
+export function beginNewAlertsView(source: NewAlertSource): (shown: boolean) => void {
+  const scope = activeScope
+  const snapshot = lastKnown
+  return (shown) => {
+    if (!shown || scope === null || snapshot === null || scope !== activeScope) return
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+    markSeen(
+      scope,
+      source === 'fired'
+        ? { historyId: snapshot.historyId, alarmsAt: null, alarms: [] }
+        : { historyId: 0, alarmsAt: snapshot.alarmsAt, alarms: snapshot.alarms },
+    )
+  }
+}
+
+/** テスト用: タブの中の控えを捨てる（読み直しを再現する）。 */
+export function resetNewAlertCountForTests(scope: NewAlertScope | null = null): void {
+  activeScope = scope
+  lastKnown = null
+}

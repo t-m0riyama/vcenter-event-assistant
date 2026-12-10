@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { beginNewAlertsView } from '../../alerts/newAlertCount'
 import { apiGet, apiPost, apiDelete } from '../../api'
 import { useTimeZone } from '../../datetime/useTimeZone'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
@@ -90,15 +91,23 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
     setSelectedIds(new Set())
   }
 
-  const listQuery = useMemo((): ListQuery<HistoryResponse> => {
+  const activeRef = useRef(active)
+  useLayoutEffect(() => {
+    activeRef.current = active
+  })
+  const listQuery = useMemo((): ListQuery<{ data: HistoryResponse; markSeen: ((shown: boolean) => void) | null }> => {
     const params = new URLSearchParams({ limit: String(pageSize), offset: String((page - 1) * pageSize) })
     return {
       key: params.toString(),
-      fetch: (signal) => apiGet<HistoryResponse>(`/api/alerts/history?${params}`, signal),
+      fetch: async (signal) => {
+        // 先頭のページを読み終えたら、読み始めた時点で分かっていた新しい発火（Issue #556）を見たことにする
+        const markSeen = page === 1 ? beginNewAlertsView('fired') : null
+        return { data: await apiGet<HistoryResponse>(`/api/alerts/history?${params}`, signal), markSeen }
+      },
     }
   }, [page, pageSize])
   const list = useListLoad(listQuery, {
-    onData: (data) => {
+    onData: ({ data, markSeen }) => {
       // 削除などで今のページが範囲の外になったら、残っている最後のページに戻す（ページが必ず変わるので取り直しになる）
       const lastPage = Math.max(1, Math.ceil(data.total / pageSize))
       if (page > lastPage) {
@@ -107,6 +116,7 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
       }
       setHistory(data.items)
       setTotal(data.total)
+      markSeen?.(activeRef.current)
       // 定期更新や手動更新で行がずれても、選択は表示中の ID だけに保つ。
       const visibleIds = new Set(data.items.map((item) => item.id))
       setSelectedIds((prev) => {
@@ -128,7 +138,7 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
     },
     onStart: () => onError(null),
   })
-  const { status, load, reloadIfFailed } = list
+  const { status, load } = list
   const loading = status === 'loading'
 
   // 定期の再取得。表示を残したまま取り直し、同じ条件の取得が進行中ならその結果を待つ
@@ -137,12 +147,13 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
     return () => clearInterval(timer)
   }, [load])
 
-  // 失敗したままタブを離れて戻ったら取り直す（開き直した瞬間だけ）
+  // タブを離れて戻ったら、表示を残したまま取り直す（開き直した瞬間だけ。失敗していれば再試行になる）。
+  // 入った時点の新しい発火を一覧に出し、タイトルの件数（Issue #556）を消すため
   const wasActiveRef = useRef(active)
   useEffect(() => {
-    if (active && !wasActiveRef.current) reloadIfFailed()
+    if (active && !wasActiveRef.current) void load({ background: true })
     wasActiveRef.current = active
-  }, [active, reloadIfFailed])
+  }, [active, load])
 
   /**
    * 解消・削除・「再読み込み」の後の取り直し。表示を残したまま、進行中の取得には合流せずに取り直す

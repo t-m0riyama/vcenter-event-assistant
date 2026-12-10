@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import './AttentionSection.css'
+import { beginNewAlertsView, type NewAlertSource } from '../../alerts/newAlertCount'
 import { apiGet } from '../../api'
 import {
   dashboardDetectedPatternsSchema,
@@ -41,15 +42,30 @@ const parsePatterns = (raw: unknown): DashboardDetectedPatterns => dashboardDete
 const parseIncidents = (raw: unknown): IncidentList => incidentListSchema.parse(raw)
 
 /** 1 つの区画の取得。区画ごとに読み込み中・失敗・再試行を持ち、ほかの区画の失敗に巻き込まれない。 */
-function useAttentionLoad<T>(path: string, parse: (raw: unknown) => T) {
+function useAttentionLoad<T>(
+  path: string,
+  parse: (raw: unknown) => T,
+  /** 読み終えたら、新しいアラートの件数（Issue #556）のこの種類を見たことにする（表示中のときだけ） */
+  seen?: { source: NewAlertSource; shown: RefObject<boolean> },
+) {
   const [data, setData] = useState<T | null>(null)
+  const source = seen?.source
+  const shown = seen?.shown
   const query = useMemo(
-    () => ({ key: path, fetch: async (signal: AbortSignal) => parse(await apiGet<unknown>(path, signal)) }),
-    [path, parse],
+    () => ({
+      key: path,
+      fetch: async (signal: AbortSignal) => {
+        // 読み始めた時点で分かっていた新しいアラートまでを、読み終えたときに見たことにする
+        const markSeen = source ? beginNewAlertsView(source) : null
+        return { value: parse(await apiGet<unknown>(path, signal)), markSeen }
+      },
+    }),
+    [path, parse, source],
   )
   const list = useListLoad(query, {
-    onData: (next) => {
-      setData(next)
+    onData: ({ value, markSeen }) => {
+      setData(value)
+      markSeen?.(shown?.current === true)
     },
     onClear: () => setData(null),
   })
@@ -210,8 +226,12 @@ export function AttentionSection({ active = true, summaryFailed = false, vcenter
 }) {
   const { timeZone } = useTimeZone()
   const { autoRefreshEnabled, autoRefreshIntervalMinutes } = useAutoRefreshPreferences()
-  const alerts = useAttentionLoad('/api/dashboard/firing-alerts', parseFiring)
-  const alarms = useAttentionLoad('/api/alarms/active', parseActiveAlarms)
+  const activeRef = useRef(active)
+  useLayoutEffect(() => {
+    activeRef.current = active
+  })
+  const alerts = useAttentionLoad('/api/dashboard/firing-alerts', parseFiring, { source: 'fired', shown: activeRef })
+  const alarms = useAttentionLoad('/api/alarms/active', parseActiveAlarms, { source: 'alarms', shown: activeRef })
   const patterns = useAttentionLoad('/api/dashboard/detected-patterns', parsePatterns)
   const incidents = useAttentionLoad(INCIDENTS_PATH, parseIncidents)
 
