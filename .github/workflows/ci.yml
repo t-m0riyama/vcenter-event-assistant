@@ -310,7 +310,8 @@ jobs:
         run: >-
           uv run --no-sync pytest -q tests/services/test_aggregation_dialects.py tests/services/test_inventory.py
           tests/services/test_event_pattern_group_relations.py
-          tests/test_inventory_api.py tests/test_entities_api.py tests/test_global_search_api.py
+          tests/test_inventory_api.py tests/test_entities_api.py tests/test_entity_events_api.py
+          tests/test_global_search_api.py
           tests/services/test_inventory_config.py tests/services/test_entity_state.py
           tests/test_entity_state_api.py tests/services/test_storage_mount_persist.py
           tests/services/test_storage_mapping_persist.py tests/services/test_storage_paths_sync.py

@@ -206,6 +206,15 @@ export function EventsPanel({ onError, active = true }: { onError: (e: string | 
           </div>
         </details>
       </div>
+      {c.filterEntityMoid && c.vcenterId && (
+        <p className="events-entity-moid-filter">
+          <span>
+            対象を moid <code>{c.filterEntityMoid}</code> で絞っています（関連する対象として出たイベントを含みます。期間の終わりの時刻ちょうどのイベントは含みません）。
+            {c.filterEntityMoidName && `moid の無い古いイベントは、対象名「${c.filterEntityMoidName}」で拾います（大文字と小文字を区別しない完全一致。タイムラインと同じ）。`}
+          </span>
+          <button type="button" className="btn btn--gray" onClick={c.clearFilterEntityMoid}>対象の絞り込みを外す</button>
+        </p>
+      )}
       <ListState
         list={c}
         noun="イベント"

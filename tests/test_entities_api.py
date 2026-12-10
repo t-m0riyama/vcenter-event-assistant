@@ -92,6 +92,16 @@ async def test_summary_validates_moid_length(inventory_client, inventory_session
     assert (await summary(inventory_client, vc, "x" * 256)).status_code == 200
 
 
+async def test_entity_moid_with_control_characters_is_422(inventory_client, inventory_session):
+    """C0 の制御文字と DEL を含む moid は 422（見出しとアラートの API。共通の検証 ``api/query_validation.py``）。"""
+    vc = await add_center(inventory_session)
+    for moid in ("host\x0010", "host\x0a10", "host\x1f", "host\x7f"):
+        assert (await summary(inventory_client, vc, moid)).status_code == 422, repr(moid)
+        assert (await alerts(inventory_client, vc, moid)).status_code == 422, repr(moid)
+    # 制御文字でない記号や空白は通す（moid は vCenter が決める。コロンを含むこともある）
+    assert (await summary(inventory_client, vc, "host-10:a b")).status_code == 200
+
+
 async def test_summary_supports_five_kinds(inventory_client, inventory_session):
     """VM・ホスト・データストア・クラスタ・ネットワーク（3 つの型）はどれも ok になる。"""
     session = inventory_session

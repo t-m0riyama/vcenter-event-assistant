@@ -85,6 +85,14 @@ describe('buildEventListSearchParams', () => {
     expect(q.has('entity_contains')).toBe(false)
   })
 
+  it('sends the target moid only with a vCenter (Issue #553)', () => {
+    const args = { limit: 50, offset: 0, range: {} }
+    const withVc = buildEventListSearchParams({ ...args, filters: { ...emptyFilters, vcenterId: 'vc-1', filterEntityMoid: ' host-10 ' } })
+    expect(withVc.get('entity_moid')).toBe('host-10')
+    const noVc = buildEventListSearchParams({ ...args, filters: { ...emptyFilters, filterEntityMoid: 'host-10' } })
+    expect(noVc.has('entity_moid')).toBe(false)
+  })
+
   it('adds from and to when provided', () => {
     const q = buildEventListSearchParams({
       limit: 200,

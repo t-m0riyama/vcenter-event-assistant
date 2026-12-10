@@ -214,6 +214,7 @@ describe('EntityDetailPanel', () => {
       const url = String(input)
       urls.push(url)
       return jsonResponse(url.startsWith('/api/entities/summary') ? summary()
+        : url.startsWith('/api/events') ? { total: 0, items: [] }
         : url.startsWith('/api/entities/alerts') ? { enabled_rule_count: 0, items: [] }
           : url.startsWith('/api/alarms/active') ? { vcenters: [], items: [], next_cursor: null }
             : { items: [], next_cursor: null, red_count: 0, yellow_count: 0 })
@@ -250,6 +251,11 @@ describe('EntityDetailPanel', () => {
     expect(lastWindow('/api/alarms/history')).toEqual({
       from: new Date(shownAt - 6 * 3_600_000).toISOString(), to: new Date(shownAt).toISOString(),
     })
+    // 自動更新しないイベントと構成の差分の区画も、パネルが進めた同じ窓で読み直す
+    await waitFor(() => expect(count('/api/events')).toBe(2))
+    await waitFor(() => expect(count('/api/inventory/config-diffs')).toBe(2))
+    expect(lastWindow('/api/events')).toEqual(lastWindow('/api/alarms/history'))
+    expect(lastWindow('/api/inventory/config-diffs')).toEqual(lastWindow('/api/alarms/history'))
     vi.useRealTimers()
   })
 

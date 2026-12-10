@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 
 import type { EntityKind, EntityRangeKey } from '../../routing/entityHash'
 import { EntityAlarmSection } from './EntityAlarmSection'
+import { EntityEventSection } from './EntityEventSection'
 import type { EntityPeriodRange } from './useEntityPeriod'
 
 /**
@@ -67,6 +68,8 @@ export function inventorySection(...kinds: readonly EntityKind[]): (target: Enti
 export const ENTITY_SECTIONS: readonly EntitySection[] = [
   // 現在のアラーム・発火中のアラート・期間のアラームの区間（PR C、計画書 6.1）。moid だけで引けるので、いつも出す
   { id: 'alarms', title: 'アラームとアラート', appliesTo: historySection, render: (props) => <EntityAlarmSection {...props} /> },
+  // 直近のイベントと構成の差分（PR D、計画書 6.2・6.3）。イベントは moid だけで引けるので、いつも出す。構成の差分は区画の中で種類を見る
+  { id: 'events', title: '直近のイベントと構成の差分', appliesTo: historySection, render: (props) => <EntityEventSection {...props} /> },
 ]
 
 export function sectionsFor(target: EntitySectionTarget, sections: readonly EntitySection[] = ENTITY_SECTIONS): EntitySection[] {

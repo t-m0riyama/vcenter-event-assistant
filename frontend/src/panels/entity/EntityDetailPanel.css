@@ -133,6 +133,103 @@
   min-width: 0;
 }
 
+/* ---- 直近のイベントと構成の差分の区画（PR D）。タイムラインの CSS（遅延読み込み）に頼らない ---- */
+.entity-events {
+  display: grid;
+  gap: var(--spacing-3);
+  min-width: 0;
+}
+
+.entity-events > .hint,
+.entity-events__list .hint {
+  margin: 0 0 var(--spacing-1);
+  color: var(--color-text-primary);
+}
+
+.entity-events__list {
+  min-width: 0;
+}
+
+.entity-events__count {
+  margin: 0 0 var(--spacing-1);
+  font-size: var(--font-size-footnote);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+}
+
+.entity-events__types {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-1) var(--spacing-4);
+  margin: 0 0 var(--spacing-2);
+  padding: 0;
+  list-style: none;
+  font-size: var(--font-size-footnote);
+  overflow-wrap: anywhere;
+}
+
+.entity-events__type {
+  overflow-wrap: anywhere;
+}
+
+.entity-events__more {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-1) var(--spacing-4);
+  margin: var(--spacing-2) 0 0;
+}
+
+.entity-events .timeline-row__kind {
+  font-size: var(--font-size-caption1);
+  color: var(--color-text-secondary);
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-sm);
+  padding: 0 var(--spacing-1);
+  white-space: nowrap;
+}
+
+.entity-events .timeline-config-diffs {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.entity-events .timeline-config-diffs .timeline-section-title {
+  margin: 0 0 var(--spacing-2);
+  font-size: var(--font-size-footnote);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+}
+
+.entity-events .timeline-config-diffs .hint {
+  margin: 0 0 var(--spacing-1);
+  color: var(--color-text-primary);
+}
+
+.entity-events .timeline-config-diffs__status:empty {
+  margin: 0;
+}
+
+.entity-events .timeline-config-diff-list {
+  padding-inline-start: var(--spacing-4);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.entity-events .timeline-config-diff-list summary {
+  cursor: pointer;
+}
+
+.entity-events .timeline-config-diff-list__time {
+  font-size: var(--font-size-footnote);
+  color: var(--color-text-primary);
+}
+
+.entity-events .timeline-config-diff-list__values {
+  margin-block: var(--spacing-2);
+  padding-inline-start: var(--spacing-2);
+  border-inline-start: 1px solid var(--color-border);
+}
+
 .entity-alarms__subtitle {
   margin: 0 0 var(--spacing-2);
   font-size: var(--font-size-footnote);

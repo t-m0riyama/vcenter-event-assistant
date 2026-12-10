@@ -42,6 +42,25 @@ async function mockApis(page: Page) {
   }))
   await page.route('**/api/alarms/history?*', (route) => route.fulfill({ json: { items: [], next_cursor: null, red_count: 0, yellow_count: 0 } }))
   await page.route('**/api/entities/alerts?*', (route) => route.fulfill({ json: firingAlerts }))
+  // イベントと構成の差分の区画（PR D）。moid で絞った要求だけに答え、ほかの画面の一覧はサーバーに任せる
+  await page.route('**/api/events?*', (route) => (new URL(route.request().url()).searchParams.get('entity_moid') === 'host-10'
+    ? route.fulfill({ json: targetEvents })
+    : route.continue()))
+  await page.route('**/api/inventory/config-diffs?*', (route) => route.fulfill({ json: {
+    target: { moid: 'host-10', entity_type: 'HostSystem', name: 'esx-01' }, status: 'ok', total: 0, items: [],
+    first_success_at: '2026-12-01T00:00:00Z', recorded_since: '2026-12-01T00:00:00Z', last_success_at: '2026-12-09T00:00:00Z',
+  } }))
+}
+
+const eventRow = (id: number, eventType: string, entityMatch: 'primary' | 'related') => ({
+  id, vcenter_id: VC, occurred_at: `2026-12-09T0${id}:00:00Z`, event_type: eventType, message: 'm', severity: 'warning',
+  notable_score: 30, notable_tags: [], user_name: null, entity_name: entityMatch === 'primary' ? 'esx-01' : 'vm-01',
+  entity_type: 'HostSystem', entity_moid: entityMatch === 'primary' ? 'host-10' : 'vm-1', user_comment: null,
+  type_guide: null, entity_match: entityMatch,
+})
+const targetEvents = {
+  total: 2,
+  items: [eventRow(2, 'VmMigratedEvent', 'related'), eventRow(1, 'HostConnectionLostEvent', 'primary')],
 }
 
 /** フォーカスが body に落ちていない（隠れたパネルの中でもない）ことを確かめる。 */
@@ -208,6 +227,57 @@ test('アラームの区画: 発火中のアラートの取得に失敗したら
   await firing.getByRole('button', { name: '発火中のアラートを再試行' }).click()
   await expect(firing.getByRole('row', { name: /CPU 高負荷/ })).toBeVisible()
   await expect(page.getByRole('group', { name: '対象の情報' })).toContainText('発火中のアラート1 件')
+})
+
+test('イベントの区画: 対象の件数・種類・関連の印を出し、イベント一覧とタイムラインを対象で絞って開ける', async ({ page }) => {
+  await mockApis(page)
+  const sectionRequest = page.waitForRequest((request) => {
+    const url = new URL(request.url())
+    return url.pathname === '/api/events' && url.searchParams.get('entity_moid') === 'host-10'
+  })
+  await page.goto(`/${ENTITY_HASH}?range=6h`)
+  const sectionWindow = new URL((await sectionRequest).url()).searchParams
+  const section = page.getByRole('region', { name: '直近のイベントと構成の差分' })
+  const events = section.getByRole('region', { name: '直近のイベント' })
+  await expect(events).toContainText('スコア 1 以上のイベント: 2 件')
+  await expect(events.getByRole('row', { name: /VmMigratedEvent/ })).toContainText('関連')
+  await expect(section.getByRole('region', { name: '構成の差分' })).toContainText('この期間に観測した構成の差分はありません')
+
+  const timeline = new URLSearchParams((await events.getByRole('link', { name: 'タイムラインですべて見る' }).getAttribute('href'))!.split('?')[1])
+  // タイムラインも区画と同じ固定の窓で開く
+  expect(Object.fromEntries(timeline)).toEqual({
+    from: sectionWindow.get('from'), to: sectionWindow.get('to'), vcenter_id: VC, entity_moid: 'host-10', min_score: '1',
+  })
+
+  const listRequest = page.waitForRequest((request) => {
+    const url = new URL(request.url())
+    return url.pathname === '/api/events' && url.searchParams.get('entity_moid') === 'host-10'
+  })
+  await events.getByRole('link', { name: 'イベント一覧ですべて見る' }).click()
+  await expect(page).toHaveURL(/#\/events\?.*entity_moid=host-10/)
+  const sent = new URL((await listRequest).url()).searchParams
+  expect(sent.get('vcenter_id')).toBe(VC)
+  expect(sent.get('min_score')).toBe('1')
+  await expect(page.getByText(/対象を moid host-10 で絞っています/)).toBeVisible()
+  await expect(page.getByRole('row', { name: /HostConnectionLostEvent/ })).toBeVisible()
+  await page.getByRole('button', { name: '対象の絞り込みを外す' }).click()
+  await expect(page.getByText(/対象を moid host-10 で絞っています/)).toHaveCount(0)
+})
+
+test('イベントの区画: データストアでは構成の差分を読まず、記録していないことを書く', async ({ page }) => {
+  await mockApis(page)
+  let diffRequests = 0
+  page.on('request', (request) => {
+    if (request.url().includes('/api/inventory/config-diffs')) diffRequests += 1
+  })
+  await page.route('**/api/entities/summary?*', (route) => route.fulfill({ json: {
+    ...summary, target: { ...summary.target, entity_type: 'Datastore', name: 'ds-01' },
+  } }))
+  await page.goto(`/${ENTITY_HASH}`)
+  const section = page.getByRole('region', { name: '直近のイベントと構成の差分' })
+  await expect(section.getByRole('region', { name: '構成の差分' })).toContainText('この種類（データストア・ネットワーク）の構成の差分は記録していません。')
+  await expect(section.getByRole('region', { name: '直近のイベント' })).toContainText('スコア 1 以上のイベント: 2 件')
+  expect(diffRequests).toBe(0)
 })
 
 test('読めない URL では問い合わせず、理由を出す', async ({ page }) => {

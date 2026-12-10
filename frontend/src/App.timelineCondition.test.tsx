@@ -77,7 +77,7 @@ describe('App: タイムラインの条件を使う（Issue #549）', () => {
     window.history.replaceState(null, '', '/')
   })
 
-  it('イベント: 同じ期間（終わりは 1ms 前）・vCenter・対象名で 1 回だけ読み込み、URL も合わせる', async () => {
+  it('イベント: 同じ期間（moid で写すので終わりはそのまま）・vCenter・対象の moid で 1 回だけ読み込み、URL も合わせる', async () => {
     await loadTimeline()
     openTab('イベント')
     const button = await enabledButton()
@@ -89,16 +89,21 @@ describe('App: タイムラインの条件を使う（Issue #549）', () => {
     const query = eventRequests().at(-1)!
     expect(query.get('vcenter_id')).toBe(VC)
     expect(query.get('from')).toBe(FROM)
-    expect(query.get('to')).toBe(TO_INCLUSIVE)
-    expect(query.get('entity_contains')).toBe('web-01')
+    expect(query.get('to')).toBe(TO)
+    expect(query.get('entity_moid')).toBe('vm-42')
+    expect(query.get('entity_contains')).toBeNull()
+    // moid の無い古いイベントは、タイムラインと同じく名前で拾う
+    expect(query.get('entity')).toBe('web-01')
     await new Promise((r) => setTimeout(r, 50))
     expect(eventRequests().length).toBe(before + 1)
     expect(window.location.hash).toMatch(/^#\/events\?/)
     const hash = new URLSearchParams(window.location.hash.split('?')[1])
     expect(hash.get('vcenter_id')).toBe(VC)
     expect(hash.get('from')).toBe(FROM)
-    expect(hash.get('to')).toBe(TO_INCLUSIVE)
-    expect(visibleNotice(button)).toHaveTextContent('写した: 期間・vCenter・対象。対象は名前に「web-01」を含むもの（似た名前も含む）。')
+    expect(hash.get('to')).toBe(TO)
+    expect(hash.get('entity_moid')).toBe('vm-42')
+    expect(hash.get('entity')).toBe('web-01')
+    expect(visibleNotice(button)).toHaveTextContent('写した: 期間・vCenter・対象。対象は moid（vm-42）で一致するものと、moid の無い古いイベントのうち対象名が「web-01」のもの（関連する対象を含む。タイムラインと同じ）。')
   })
 
   it('イベント: 写したあとログのタブへ移り、写した URL に戻っても、写したあとに入れた絞り込みを消さない', async () => {
@@ -114,8 +119,10 @@ describe('App: タイムラインの条件を使う（Issue #549）', () => {
     navigate(copied)
     await new Promise((r) => setTimeout(r, 50))
     expect(screen.getByLabelText('種別（含む）')).toHaveValue('Host')
-    expect(screen.getByLabelText('対象（含む）')).toHaveValue('web-01')
+    expect(screen.getByLabelText('対象（含む）')).toHaveValue('')
+    expect(screen.getByText(/対象を moid/)).toHaveTextContent('vm-42')
     expect(eventRequests().at(-1)?.get('event_type_contains')).toBe('Host')
+    expect(eventRequests().at(-1)?.get('entity_moid')).toBe('vm-42')
   })
 
   it('ログ: 同じ期間（終わりは 1ms 前）・vCenter で 1 回だけ読み込み、対象は写していないと言う', async () => {
