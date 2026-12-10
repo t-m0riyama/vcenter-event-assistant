@@ -485,30 +485,64 @@ Issue #579 は、機能追加で増える情報を、Issue #555 と Issue #557 �
 
 広げた材料は、タイムラインの応答と写しの外にある。どの関数を、どの対象と期間で、何件まで読むかを、次のとおり決める。値と上限は改訂 6 の追補で決めたもので、13 章の決定には無い。
 
-- **対象**: 3.2 の「対象の組」（最大 5）。`target_scope` が `all` でも `linked` でも同じ組を使う（状態とストレージは対象ごとの情報で、vCenter 全体を読むと件数が決まらないため）。期限（証明書とライセンス）だけは、3.2 で選んだ vCenter（最大 3）ごとに読む。デバイスの照会は、タイムラインの検知とまとまりのデバイス ID（`device_id`、`scope.device_id`）について読む。
-- **時点**: 期間の中の変化は、いつも読む。今の値（状態、マウント、LUN、期限）は、インシデントが解決していないときだけ読む（解決したインシデントでは、今の値は期間の時点の値と違いうるため）。
+- **対象**: 3.2 の「対象の組」（最大 5）。`target_scope` が `all` でも `linked` でも同じ組を使う（状態とストレージは対象ごとの情報で、vCenter 全体を読むと件数が決まらないため）。期限（証明書とライセンス）と、`ServiceInstance` の下の状態（vCenter の今の値と変化、ホストとクラスタのライセンス）は、3.2 で選んだ vCenter（最大 3）ごとに読む。ライセンスは、読んだ行を要素の基で対象の組に配る。デバイスの照会は、タイムラインの検知とまとまりのデバイス ID（`device_id`、`scope.device_id`）について読む。
+- **時点**: 期間の中の変化は、いつも読む。今の値（状態、ライセンスの割り当て、NFS の接続先、マウント、LUN、期限）は、インシデントが解決していないときだけ読む（解決したインシデントでは、今の値は期間の時点の値と違いうるため）。
+  - 2 つの規則は、読む関数ではなく値の種類で分ける。今の値と変化を 1 回で返す関数（`get_storage_mounts`、`get_storage_paths`、`add_impact_luns`）は、解決したインシデントでも呼び、今の値の部分（`items`、`luns`）を捨てて変化だけを使う。
+  - 今の値を省いても、同じ情報の履歴は省かない。対象の moid とは別の moid に保存される情報（`ServiceInstance` の下のライセンスと vCenter の証明書）も、変化は解決したインシデントで読む（下の「対象の moid の外に保存される情報」）。
+  - 履歴を残さないキー（`host.connection`、`host.sensors`、`vcenter.licenses`。`services/entity_state.py:148`、`:154-159`、`:215-217` の `history=False`）は、変化の行が無い。解決したインシデントでは、これらは材料に入らない（事実。読み方では補えない）。
 - **読み方**: プレビューの読み取りの短いセッションの中で、サービスの関数を直接呼ぶ（API のルートは通さない）。各関数は、記録が無効なら None か `status` の無効を返す（`services/entity_state_views.py:133`、`services/storage_mapping.py:112`）。その場合は区画を省き、プレビューに「読めなかった材料（記録が無効）」として出す。
 
 | 材料（PR） | 関数 | 対象と引数 | 件数の上限 |
 |---|---|---|---|
 | 状態の今の値: 要素の無いキー（B2） | `get_entity_states(vcenter_id, moid)` | 対象の組ごと（解決していないときだけ） | 対象ごとに 30 件を、下の要素を持つキーと分け合う（下の「今の値の 30 件の分け方」） |
 | 状態の今の値: ハードウェアの状態とセンサー（B2） | `get_entity_states(vcenter_id, moid, key="host.hardware_status")` と `get_entity_states(vcenter_id, moid, key="host.sensor")` の 2 回 | 種類がホストの対象の組ごと（解決していないときだけ） | 同上 |
-| 状態の今の値: ホストのライセンス（B2） | `get_entity_states(vcenter_id, "ServiceInstance", key="vcenter.license", element=<ホストの moid>)` | 種類がホストの対象の組ごと（解決していないときだけ） | 対象ごとに 1 件（同上の 30 件に含める） |
-| 状態の変化（B2） | `get_entity_state_changes(vcenter_id, moid, from_time, to_time, cursor=None)` | 対象の組ごと、期間 | 対象ごとに 30 件（最初のページの 200 件から、下の「変化の 30 件の選び方」で選ぶ） |
+| 状態の今の値: ホストとクラスタのライセンス（B2） | `get_entity_states(vcenter_id, "ServiceInstance", key="vcenter.license", element_bases=<その vCenter の、種類がホストかクラスタの対象の moid>)`（`element_bases` は PR B2 で足す。下の「要素の基で絞る引数」） | 選んだ vCenter ごとに 1 回（解決していないときだけ）。返った行を、要素の基（`#` の前）で対象に配る | 対象ごとに 5 件（同上の 30 件に含める） |
+| 状態の変化（B2） | `get_entity_state_changes(vcenter_id, moid, from_time, to_time, cursor=None)` | 対象の組ごと、期間 | 対象ごとに 30 件を、下の 2 行と分け合う（最初のページの 200 件から、下の「変化の 30 件の選び方」で選ぶ） |
+| 状態の変化: ホストとクラスタのライセンス（B2） | `get_entity_state_changes(vcenter_id, "ServiceInstance", from_time, to_time, cursor=None, key="vcenter.license", element_bases=<その vCenter の、種類がホストかクラスタの対象の moid>)` | 選んだ vCenter ごとに 1 回、期間（解決したインシデントでも読む）。返った行を、要素の基で対象に配る | 対象ごとに 5 件（上の行の 30 件に含める） |
+| 状態の変化: NFS の接続先（B3） | `get_entity_state_changes(vcenter_id, moid, from_time, to_time, cursor=None, key="storage.nfs")` | 種類がデータストアの対象の組ごと、期間（解決したインシデントでも読む） | 対象ごとに 5 件（状態の変化の 30 件に含める） |
+| vCenter の今の値（B2） | `get_entity_states(vcenter_id, "ServiceInstance")`（`key` を省くと、要素の無い `vcenter.licenses` と `vcenter.certificate` が返る） | 選んだ vCenter ごと（解決していないときだけ） | vCenter ごとに 2 件 |
+| vCenter の変化（B2） | `get_entity_state_changes(vcenter_id, "ServiceInstance", from_time, to_time, cursor=None, key="vcenter.certificate")` と、同じ形の `key="vcenter.license"`（要素では絞らない）の 2 回 | 選んだ vCenter ごと、期間（解決したインシデントでも読む）。ライセンスは、`kind` が `summary` の行と、新しい値か古い値の `target` が `vcenter` の行（vCenter 自身の割り当て）だけを取る | vCenter ごとに 10 件（証明書の変化、ライセンスの `summary` の行、vCenter 自身の割り当ての変化の順に埋める。各組の中は新しい順） |
 | 期限（B2） | `get_expirations(vcenter_id, days=None, kind=None, cursor=None)` | 選んだ vCenter ごと（解決していないときだけ） | vCenter ごとに 20 件 |
 | マウント（B3） | `get_storage_mounts(vcenter_id, host_moid か datastore_moid, from_time, to_time)` | 種類がホストかデータストアの対象の組ごと、期間 | 対象ごとに、今の値 30 件と変化 30 件 |
 | LUN とパス（B3） | `get_storage_paths(vcenter_id, host_moid, from_time, to_time)` | 種類がホストの対象の組ごと、期間 | 対象ごとに、LUN 30 件と変化 30 件 |
-| NFS の接続先（B3） | `get_entity_states(vcenter_id, moid, key="storage.nfs")` | 種類がデータストアの対象の組ごと | 対象ごとに 1 件 |
+| NFS の接続先（B3） | `get_entity_states(vcenter_id, moid, key="storage.nfs")` | 種類がデータストアの対象の組ごと（解決していないときだけ） | 対象ごとに 1 件 |
 | デバイスの照会（B3） | `lookup_storage_device(vcenter_id, device_id, at, host_moid)` | 検知とまとまりのデバイス ID、`at` は検知の `first_utc` | デバイスは 5 つまで。データストア 10 件、VM 20 件 |
 | 影響範囲（B4） | `get_inventory_impact(vcenter_id, moid, at, from_time, to_time)` の後に、同じ応答に `add_impact_luns(session, settings, result, vcenter_id, from_time, to_time)`（`services/storage_mapping.py:801`）を呼ぶ | 対象の組ごと、`at` は期間の始まり、期間 | `add_impact_luns` を呼んだ後に、対象ごとに、関係の対象を合わせて 30 件、変化 20 件（`add_impact_luns` が足した `datastore_lun` の変化を含む）、LUN 20 件で切る |
 | 原因 VM（B4） | `get_top_vms(vcenter_id, host_moid, from_time, to_time, limit=5)` | 種類がホストの対象の組ごと、期間 | 指標ごとに 5 台 |
 
 - **要素を持つキーを別に読む理由（事実）**: `get_entity_states` は、`key` を省くと要素の無いキー（`_PLAIN_KEYS`）だけを返し、要素を持つキー（`host.sensor`、`host.hardware_status`、`vcenter.license`）は `key` を指定したときだけ返す（`services/entity_state_views.py:122`、`:307-338`）。省いたままだと、期間の中に変化の無かった既存のハードウェアの故障が材料に入らない。
+- **対象の moid の外に保存される情報（事実）**: 状態の変化を読む `get_entity_state_changes` は、`change.moid == moid` と、`key` を省けば `ENTITY_STATE_RULES` のキー（`_KEYS`）で絞り、要素では絞れない（`services/entity_state_views.py:115`、`:379-411`）。対象の moid で読むと、次の情報が落ちる。
+  - ライセンスの割り当て（`vcenter.license`）は、moid が `ServiceInstance`（`VCENTER_MOID`、`services/entity_state.py:132`）、要素が割り当て先の entityId で保存される。entityId は vCenter の `instanceUuid`、ホストの moid、クラスタの moid のどれかで、同じ割り当て先が重なると 2 つ目から `#2`、`#3` を付ける（`collectors/entity_state.py:1800-1808`、`:1811-1865`）。値の `target` は `vcenter`・`host`・`cluster`・`other` のどれか（`:1845`）。今の値を `element=<ホストの moid>` の完全一致で読むと、`#2` 以降が落ちる。同じ読み方は、ホストの詳細画面（`frontend/src/panels/entity/EntityStateSection.tsx:93`）にもある（この計画では直さない）。
+  - vCenter の証明書（`vcenter.certificate`）は `ServiceInstance` の要素の無い行で、履歴を残す（`services/entity_state.py:219`）。今の値は期限（`get_expirations`）で読むが、変化はどの対象の読み方にも入らない。
+  - NFS の接続先（`storage.nfs`）は、データストアの moid の行で履歴を残す（`services/storage_mapping.py:99-105`、`history` は既定の真）。`_KEYS` に無いので、`key` を省いた変化の読み取りには入らない（`services/entity_state_views.py:10-12`、`:115`）。`key="storage.nfs"` を渡せば読める（`:408`）。
+- **要素の基で絞る引数（設計）**: PR B2 で、`get_entity_states` と `get_entity_state_changes` に `element_bases: Sequence[str] | None = None` を足す。渡すと、要素が基のどれかと一致する行か、基に `#` を続けた文字列で始まる行だけを返す（`element IN (基) OR element LIKE 基 || '#%'`。`LIKE` の特殊文字はエスケープする。SQLAlchemy の `startswith(..., autoescape=True)`）。絞りを問い合わせの中で行うのは、`ServiceInstance` の下のライセンスの変化を読んでから材料のモジュールで絞ると、ほかのホストの割り当ての変化が多い期間に、最初のページ（200 件）から対象の行が押し出されるため。`get_entity_state_changes` の `element` の完全一致の引数は足さない（今の値の `element` は変えない）。API のルートには出さない。
+- **vCenter 自身のライセンスの変化（設計）**: vCenter 自身の割り当ての要素（`instanceUuid`）は、材料のモジュールが読む関数の結果に無い（状態の収集の記録の `state_instance_uuid` には入るが、読む関数を増やさない）。そこで vCenter の変化の行では、`key="vcenter.license"` の最初のページから、新しい値か古い値の `target` が `vcenter` の行だけを取る。`truncated` が真の行は `target` を読めないので取らず、件数（P）だけを付ける。ページの総数（`total`）が 200 を超えたときは、「vCenter 自身の割り当ての変化を読み切れていない」印（P）を付ける。
+  - 1 回の収集で 20 件を超える割り当てが消えたときは、要素ごとの `removed` の行を書かず、要素が空の `kind="summary"` の行（値は `{removed}`）を 1 件だけ書く（`services/entity_state.py:139`、`:206`、`:428-444`）。この行は `element_bases` の絞りに掛からないので、対象の区画には入らない。vCenter の変化の行で、`target` の行より先に取る（対象の割り当ての消えが、この要約に含まれうるため）。
+- **キーごとの保存先と、対象の種類ごとに読めるか（事実と設計）**: 「今」は今の値、「履歴」は期間の中の変化。〇は 3.4 の表の読み方で読めるもの、－はその種類の対象には保存されないもの。（改）は改訂 6 の Codex の 4 回目の指摘で読み方を足したもの。
+
+  | キー | 保存先の moid と要素 | 対象がホスト | 対象が VM | 対象がデータストア | 対象がクラスタ |
+  |---|---|---|---|---|---|
+  | `vm.power`・`vm.tools`・`vm.heartbeat`・`vm.snapshots` | VM の moid、要素なし | － | 今〇・履歴〇 | － | － |
+  | `host.boot`・`host.maintenance`・`host.overall_status`・`host.time`・`host.ntp`・`host.certificate` | ホストの moid、要素なし | 今〇・履歴〇 | － | － | － |
+  | `host.connection`・`host.sensors` | ホストの moid、要素なし（履歴を残さない） | 今〇・履歴なし | － | － | － |
+  | `host.hardware_status`・`host.sensor` | ホストの moid、要素は部品・センサー | 今〇（`key=` で 2 回）・履歴〇（`key` を省いた読み取りに入る） | － | － | － |
+  | `datastore.overall_status` | データストアの moid、要素なし | － | － | 今〇・履歴〇 | － |
+  | `vcenter.license`（ホスト・クラスタへの割り当て） | `ServiceInstance`、要素は割り当て先の moid（重なりは `#N`） | 今〇（改。`#N` を含める）・履歴〇（改） | － | － | 今〇（改）・履歴〇（改） |
+  | `vcenter.license`（vCenter 自身への割り当て）・`vcenter.certificate` | `ServiceInstance`、要素は `instanceUuid`・なし | 対象ではなく vCenter ごと: 今は期限（期限が近いか切れたものだけ）と vCenter の今の値の行（証明書だけ）で〇（改）、履歴は vCenter の変化の行で〇（改） | 同左 | 同左 | 同左 |
+  | `vcenter.licenses` | `ServiceInstance`、要素なし（履歴を残さない） | 対象ではなく vCenter ごと: 今は vCenter の今の値の行で〇（改）、履歴なし | 同左 | 同左 | 同左 |
+  | `storage.mount` | ホストの moid、要素はデータストアの moid | 今〇・履歴〇（`host_moid`） | － | 今〇・履歴〇（`datastore_moid` で要素を引く。`services/entity_state_views.py:811`、`:820`） | － |
+  | `storage.nfs` | データストアの moid、要素なし | － | － | 今〇・履歴〇（改） | － |
+  | `storage.lun`・`storage.path` | ホストの moid、要素はデバイス ID など | 今〇・履歴〇（`get_storage_paths`） | 影響範囲の LUN（`add_impact_luns`） | 影響範囲の LUN と `datastore_lun` の変化（`add_impact_luns`） | 影響範囲の LUN（`add_impact_luns`） |
+
+  - VM とクラスタの対象は、表の外の情報（VM が載るホストの状態、クラスタのホストの状態）を読まない。それらは影響範囲（B4）の関係の対象として名前と種類だけが入る。読む対象を広げるのは、この計画の範囲の外にする。
+  - クラスタの対象は、自分の moid の状態の行を持たない（`ENTITY_STATE_RULES` にクラスタのキーが無い）。`get_entity_states` と `get_entity_state_changes` を対象の moid で呼ぶと空が返る。区画にはライセンスと影響範囲だけが入る。
 - **今の値の 30 件の分け方（設計）**: 対象ごとに 30 件を、次の順で埋める。
-  1. 要素の無いキーの全件（ホストは最大 8 キー、VM は 4 キー、データストアは 1 キー。`services/entity_state.py:141-`）と、ホストのライセンスの 1 件。
+  1. 要素の無いキーの全件（ホストは最大 8 キー、VM は 4 キー、データストアは 1 キー。`services/entity_state.py:141-`）と、ホストかクラスタのライセンスの割り当て（要素の基が対象の moid のもの。`#N` を含め、要素の順に 5 件まで。超えた件数を P で付ける）。
   2. `host.hardware_status` と `host.sensor` の要素のうち、状態（`status`、`health`）が `green` でないもの。`red`、`yellow`、それ以外（`unknown` と一覧に無い値）の順に、同じ順位ではハードウェアの状態をセンサーより先にし、要素の名前の順に並べて、残りの枠を埋める。
   3. 状態が `green` の要素は送らない。代わりに、キーごと・状態ごとの件数（P）と、枠を超えて送れなかった `green` でない要素の件数（P）を、対象の区画に付ける。要約のキー `host.sensors`（件数と真偽だけ）は 1 に含まれる。
 - **変化の 30 件の選び方（設計）**: 最初のページ（新しい順に 200 件。`PAGE_SIZE`、`services/entity_state_views.py:87`）から、要素の無いキーの変化、`host.hardware_status` と `host.sensor` の変化のうち新しい値か古い値の状態が `green` でないもの、`kind` が `summary`・`removed` のもの、残りの順に取り、各組の中は新しい順にする。ページの総数（`total`）と、選ばなかった件数を P で付ける。
+  - 30 件の枠は、対象の moid の変化と、対象の外に保存される変化（ホストとクラスタのライセンス、データストアの NFS の接続先）で分け合う。先に外の変化を新しい順に 5 件まで取り（ライセンスと NFS は同じ対象に重ならない）、残りの枠（25 件以上）を対象の moid の変化で上の順に埋める。外の変化が 5 件に満たなければ、余りは対象の moid の変化に回す。上限を 5 件にするのは、割り当ての付け替えが続く期間に、対象自身の状態の変化を押し出さないため。外の変化も、読んだ総数と選ばなかった件数を P で付ける。
+  - ライセンスの変化は、vCenter ごとに 1 回の呼び出しで、その vCenter のホストとクラスタの対象（最大 5）の分をまとめて読む。最初のページ（200 件）に収まらないときは、対象ごとに `element_bases` を 1 つにして読み直す（対象ごとの 5 件を、ほかの対象の行に押し出されないようにするため）。
 - **ルートが後から足す処理（事実と設計）**: 3.4 の関数のうち、API のルートが関数の結果に後から情報を足しているのは、影響範囲だけである。`get_inventory_impact` は LUN のグループを入れず（`luns` は None）、ルート（`api/routes/inventory.py:102-118`）が `add_impact_luns` で `luns` と、データストアが起点のときの LUN の変化（`changes` の `datastore_lun`）を足す。本体から直接呼んでも LUN が入らないことは、`tests/test_inventory_api.py:1553` の `test_impact_luns_are_added_only_by_route` が固定している。材料の読み方では、ルートと同じ順で `add_impact_luns` を呼び、件数の上限はその後に当てる。
   - このテストは「本体を直接呼んでも LUN が入らない」ことを確かめるもので、材料のモジュールが `add_impact_luns` を呼んでも落ちない。名前と冒頭の注記（「今はルートだけが呼ぶ」）、`add_impact_luns` の説明（`services/storage_mapping.py:812-813`「影響範囲の API のルートだけが呼ぶ」）、ルートの注記（`api/routes/inventory.py:113-114`）は、PR B4 で「ルートと Issue #555 の材料だけが呼ぶ」に直す。
   - 漏れ止めのテスト（1.8）では、`add_impact_luns` は `READERS` の `services.storage_mapping` にある。材料のモジュールからの到達は、PR B3 で `services.storage_mapping` の入口に足すもの（9.1）で許す。`services.inventory_impact` が `services.storage_mapping` を import しない（本体から対応の表を読まない）ことは変えない。
@@ -885,6 +919,14 @@ LLM の出力の根拠は、材料の短い ID（`E1`、`A2` など、リクエ�
 - `items[]` の 20 件が 3.3 の順で選ばれ、`first_signal` が必ず入ること。
 - 広げた材料（PR B2〜B4）: 解決したインシデントでは今の値を読まず、期間の中の変化だけを読むこと。件数の上限（3.4）で切れること。記録が無効な環境では区画が省かれ、応答に入ること。トークン数の上限を超えたとき、広げた材料から先に切られること。
 - 対象の状態（PR B2）: 期間の中に変化の無い `host.hardware_status` の `red` の要素が、今の値に入ること。今の値の 30 件が 3.4 の順で埋まり、`green` の要素が送られず件数だけが付くこと。`host.hardware_status` の値と変化が `{category, name, status}` の許可リストで読まれ、`name` がトークンになり、一覧に無い `status` と `category` が出ないこと。`truncated` が真の変化の行の値が送られないこと。
+- 対象の moid の外に保存される情報（PR B2、B3）:
+  - `element_bases` が、基と一致する要素と `#2` の付いた要素を返し、基で始まるだけの別の moid（`host-1` に対する `host-10`）と、`LIKE` の特殊文字（`%`、`_`）を含む基で余計な行を返さないこと。
+  - ホストの対象で、`ServiceInstance` の下のライセンスの今の値と変化が、要素の基で対象の区画に入ること（`#2` の割り当てを含む）。ほかのホストの割り当ての変化を 200 件より多く入れても、対象の行が入ること。
+  - クラスタの対象で、ライセンスの今の値と変化が区画に入ること。
+  - データストアの対象で、`storage.nfs` の変化が区画に入ること。
+  - 解決したインシデントで、ライセンスと NFS の接続先と vCenter の証明書の変化が入り、それらの今の値と vCenter の今の値が入らないこと。
+  - vCenter の変化の行に、`vcenter.certificate` の変化と、`target` が `vcenter` のライセンスの変化と、`kind="summary"` のライセンスの行が入り、ホストとクラスタの割り当ての変化が入らないこと。`truncated` の行が数だけになること。
+  - 変化の 30 件のうち、外の変化が 5 件を超えないこと。外の変化が少ないとき、余りが対象の moid の変化に回ること。
 - ストレージ（PR B3）: マウントの変化の値の `access_mode`・`mount_failed_reason` と、LUN の変化の値の `policy` に一覧に無い目印を入れ、出ないこと（今の値と同じ検査が履歴にも当たること）。`storage.nfs` の `type`・`security_type` に一覧に無い目印を入れ、出ないこと。
 - 影響範囲（PR B4）: 材料に LUN のグループが入ること（`add_impact_luns` を呼ぶこと）。データストアが起点のとき、`datastore_lun` の変化の `other.name` が出ず、デバイス ID とホストの moid がトークンで出ること。件数の上限が LUN を足した後に当たること。
 
@@ -1041,6 +1083,7 @@ LLM の出力の根拠は、材料の短い ID（`E1`、`A2` など、リクエ�
 - 状態、マウント、パス、期限の応答の形（`api/schemas/inventory.py:304-599`）と、読む関数の引数（`services/entity_state_views.py:307`、`:379`、`:786`、`:962`、`:1228`）。パスの名前を `vmhbaN:CN:TN:LN` の形だけ返すこと（`:970-974`）。
 - 状態の値の形: `collectors/entity_state.py` の正規化の関数（`_normalize_vm`、`_normalize_host`、`_normalize_datastore`、`normalize_health_runtime`、`health_patch`、`normalize_ntp`、`measure_skew`、`normalize_certificate_info`、`normalize_license_assignments`、`VCenterRead` の証明書とライセンスの要約）を全部読み、キーごとの欄を 2.4.1 の表と突き合わせた。`host.hardware_status` は `{category, name, status}`（`:567-581`）、`host.sensors` は件数と真偽だけの要約（`:505-517`、`:588-595`）、`vcenter.certificate` は `{not_after, source}`（`:2047-2050`）。要約した値（`services/entity_state.py:109-123`）と、消えた要素をまとめた変化の行（`:433-443`）の形。NFS（`collectors/storage_mapping.py:116-129`）。ライセンスのキー、証明書の `subject` と `issuer` を保存しないこと。`get_entity_states` が `key` を省くと要素の無いキーだけを返すこと（`services/entity_state_views.py:122`、`:307-338`）。
 - ストレージ・影響範囲・原因 VM の応答の型の全欄（`api/schemas/inventory.py` を `model_fields` で列挙）と、値の形（`mount_value`、`collectors/storage_paths.py:266-276`。`nfs_value` と `_summarize_nfs`、`services/storage_mapping.py:86-97`。`_states`、`services/entity_state_views.py:931-940`）。マウントの変化の値は保存した値の全体を返し、パスと LUN の変化の値は状態の項目だけに絞って返すこと（`:873-874`、`:1082-1083`）。
+- 状態の保存先と読み方（改訂 6 の Codex の 4 回目の指摘で確かめた）: `get_entity_state_changes` は moid とキーで絞り、要素の引数を持たないこと（`services/entity_state_views.py:379-411`）。`key` を省くと `ENTITY_STATE_RULES` のキーだけを返し、`storage.nfs` を含まないこと（`:115`、`:408`）。ライセンスの割り当ては `ServiceInstance` の下に、割り当て先の entityId（vCenter の `instanceUuid`、ホストかクラスタの moid）を要素にして保存され、重なりに `#N` が付くこと（`collectors/entity_state.py:1800-1865`）。20 件を超える割り当ての消えが、要素の空の `summary` の行 1 件になること（`services/entity_state.py:139`、`:428-444`）。履歴を残さないキー（`:148`、`:154-159`、`:215-217`）。`storage.mount` がデータストア側を要素で引くこと（`services/entity_state_views.py:811`、`:820`）。`storage.nfs` が履歴を残すこと（`services/storage_mapping.py:99-105`）。ホストの詳細画面がライセンスを要素の完全一致で読むこと（`frontend/src/panels/entity/EntityStateSection.tsx:93`）。
 - API のルートが結果に後から足す処理: 影響範囲のルートだけが `add_impact_luns` で LUN のグループと `datastore_lun` の変化を足すこと（`api/routes/inventory.py:102-118`、`services/storage_mapping.py:801-905`、`tests/test_inventory_api.py:1553`）。ほかのルートは引数の検査だけであること。
 - プラグインの入力の型と上限（`packages/plugin-api/src/vcenter_event_assistant_plugin_api/__init__.py:100-159`、`limits.py:33-44`）、イベントの種別と重大度の取り方（`collectors/events.py:109-115`、`:141-143`）、ログの種類と重大度（`packages/remote-log-collector/src/vea_remote_log_collector/config.py:8-13`、`parser.py:7`、`:50-56`）。
 - 共通の対象の鍵の通知の写しの `entity_name` の形（`services/alerting/alert_eval_event_pattern.py:188`、`alert_entity_resolution.py:321-328`、`services/incidents.py:399-401`）と、鍵を読む関数（`alert_eval_common.py:47`、`:79`）。
