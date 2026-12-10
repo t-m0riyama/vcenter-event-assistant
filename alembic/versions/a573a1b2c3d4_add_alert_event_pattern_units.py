@@ -1,7 +1,7 @@
 """障害パターンのルールの単位ごとの通知の状態の表と、通知の対象の表記の列を追加する（Issue #573 の PR F2）。
 
 Revision ID: a573a1b2c3d4
-Revises: h562a1b2c3d4
+Revises: g553a1b2c3d4
 
 - ``alert_event_pattern_units``: ``grouping: shared`` のルールの、（ルール, パターン, ホスト）ごとの通知の状態。
   ``host`` のルールのホストの鍵の行と同じ列（``state``・``fired_at``・``resolved_at``・``last_notified_at``）と、
@@ -19,7 +19,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "a573a1b2c3d4"
-down_revision = "h562a1b2c3d4"
+down_revision = "g553a1b2c3d4"
 branch_labels = None
 depends_on = None
 

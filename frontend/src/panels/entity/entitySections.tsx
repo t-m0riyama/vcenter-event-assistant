@@ -3,6 +3,9 @@ import type { ReactNode } from 'react'
 import type { EntityKind, EntityRangeKey } from '../../routing/entityHash'
 import { EntityAlarmSection } from './EntityAlarmSection'
 import { EntityEventSection } from './EntityEventSection'
+import { EntityIncidentSection } from './EntityIncidentSection'
+import { EntityMetricSection } from './EntityMetricSection'
+import { EntityRelationSection } from './EntityRelationSection'
 import type { EntityPeriodRange } from './useEntityPeriod'
 
 /**
@@ -31,14 +34,27 @@ export type EntitySectionProps = EntitySectionTarget & {
   /** 詳細画面が表示中か。隠れている間は読み込みを止める。 */
   readonly active: boolean
   /**
+   * 性能の収集の間隔（秒。サーバーの設定 ``perf_sample_interval_seconds``）。メトリクスの区画が ``limit`` を決めるのに使う。
+   * 設定を読む前は null（区画は下限の 60 秒とみなす）。
+   */
+  readonly perfSampleIntervalSeconds?: number | null
+  /**
    * 見出しに出す件数を知らせる（計画書 4.1。件数は見出しの API ではなく区画の応答から作り、自動更新で食い違わない）。
    * 分からないときは null。``stale`` は、取り直しに失敗して前回の値を出しているとき真。
    */
   readonly reportCount?: (key: EntityCountKey, count: number | null, stale: boolean) => void
+  /**
+   * 見出しの対象が今の一覧から消えた時刻（summary の ``target.removed_at``）。消えていなければ null。
+   * 関係の区画は、これがあれば影響範囲を読まず、消えた時刻の前後のタイムラインへ案内する。
+   */
+  readonly removedAt?: string | null
 }
 
-/** 見出しに出す件数の種類。``alarms`` は現在の重大アラーム、``alerts`` は発火中のアラート。 */
-export type EntityCountKey = 'alarms' | 'alerts'
+/**
+ * 見出しに出す件数の種類。``alarms`` は現在の重大アラーム、``alerts`` は発火中のアラート、``incidents`` は
+ * 紐付いている過去のインシデント（解決済みを含む）。
+ */
+export type EntityCountKey = 'alarms' | 'alerts' | 'incidents'
 
 /**
  * 区画の定義。区画を足すときは ``ENTITY_SECTIONS`` に 1 行を足す。
@@ -70,6 +86,22 @@ export const ENTITY_SECTIONS: readonly EntitySection[] = [
   { id: 'alarms', title: 'アラームとアラート', appliesTo: historySection, render: (props) => <EntityAlarmSection {...props} /> },
   // 直近のイベントと構成の差分（PR D、計画書 6.2・6.3）。イベントは moid だけで引けるので、いつも出す。構成の差分は区画の中で種類を見る
   { id: 'events', title: '直近のイベントと構成の差分', appliesTo: historySection, render: (props) => <EntityEventSection {...props} /> },
+  // 主なメトリクス（PR E、計画書 6.4）。指標は構成の記録にある対象の、ホスト・VM・データストアだけにある
+  { id: 'metrics', title: '主なメトリクス', appliesTo: inventorySection('host', 'vm', 'datastore'), render: (props) => <EntityMetricSection {...props} /> },
+  // 関係する対象（PR F、計画書 6.5）。影響範囲は構成の記録に無い対象（unknown_target・not_recorded）では空を返すので、記録のある対象だけ
+  {
+    id: 'relations',
+    title: '関係する対象',
+    appliesTo: inventorySection('host', 'vm', 'datastore', 'cluster', 'network'),
+    render: (props) => <EntityRelationSection {...props} />,
+  },
+  // 紐付いている過去のインシデント（PR F、計画書 6.6）。写しの moid で引くので、いつも出す
+  {
+    id: 'incidents',
+    title: '紐付いている過去のインシデント（解決済みを含む）',
+    appliesTo: historySection,
+    render: (props) => <EntityIncidentSection {...props} />,
+  },
 ]
 
 export function sectionsFor(target: EntitySectionTarget, sections: readonly EntitySection[] = ENTITY_SECTIONS): EntitySection[] {

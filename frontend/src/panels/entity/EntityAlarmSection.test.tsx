@@ -146,6 +146,22 @@ it('reports the current critical alarm and firing alert counts for the header', 
   await waitFor(() => expect(reportCount).toHaveBeenCalledWith('alarms', 1, false))
 })
 
+it('reads each part once in the advanced period when the detail tab comes back (not twice)', async () => {
+  route()
+  const { update } = renderSection()
+  await within(alertsRegion()).findByText('CPU 高負荷')
+  await waitFor(() => expect(calls('/api/alarms/history')).toHaveLength(1))
+  update({ active: false })
+  const later = { from: '2026-12-09T00:10:00.000Z', to: '2026-12-09T06:10:00.000Z' }
+  update({ active: true, period: later, refreshRevision: 1 })
+  await waitFor(() => expect(calls('/api/alarms/history')).toHaveLength(2))
+  await act(async () => { await new Promise((r) => setTimeout(r, 50)) })
+  expect(calls('/api/alarms/active')).toHaveLength(2)
+  expect(calls('/api/entities/alerts')).toHaveLength(2)
+  expect(calls('/api/alarms/history')).toHaveLength(2)
+  expect(String(calls('/api/alarms/history')[1][0])).toContain(encodeURIComponent(later.from).replace(/%3A/g, '%3A'))
+})
+
 it('does not request anything while the detail tab is hidden', () => {
   route()
   renderSection({ active: false })
