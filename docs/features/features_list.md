@@ -173,6 +173,7 @@ vCenter Event Assistant のフロントエンドは、以下のタブなどで�
 | `poll_perf` | **Interval** | vCenter からホストメトリクス定期サンプリング（CPU/メモリ%） → DB挿入 | `perf_sample_interval_seconds` (既定300秒) | ❌ | **pyVmomi** (`quickStats`) |
 | `inventory_sync` | **Interval** | 有効な vCenter の管理対象と関係を収集し、変化の履歴を保存 | `inventory_sync_interval_seconds`（既定 600 秒） | ❌ | pyVmomi（PropertyCollector） |
 | `purge_metrics` | **Interval** | 期限切れイベント・メトリクス・インベントリ履歴などを削除 | 6時間ごと | ❌ | DB |
+| `purge_llm_previews` | **Interval** | 期限（15 分）を過ぎた LLM のプレビューの一時保存を削除（Issue #555） | 60 秒ごと（起動直後にも 1 回） | ❌ | DB |
 | `digest_daily` | **Cron** | 日次ダイジェスト生成（テンプレート + オプション: LLM要約） | `DIGEST_DAILY_CRON` (既定`0 7 * * *`) | ✅ **オプション** | DB (イベント・メトリクス) + LLM |
 | `digest_weekly` | **Cron** | 週次ダイジェスト生成 | `DIGEST_WEEKLY_CRON` (既定`0 8 * * 0`) | ✅ **オプション** | DB + LLM |
 | `digest_monthly` | **Cron** | 月次ダイジェスト生成 | `DIGEST_MONTHLY_CRON` (既定`5 0 1 * *`) | ✅ **オプション** | DB + LLM |
@@ -198,6 +199,8 @@ vCenter Event Assistant のフロントエンドは、以下のタブなどで�
 | **incident_alerts** | 紐付けた通知履歴の写し | id, incident_id, alert_history_id, rule_id, occurred_at, context_key | 解除またはインシデントの削除まで保持 |
 | **incident_logs** | 紐付けたログの写し（本文は 2,000 文字まで） | id, incident_id, log_id, vcenter_id, source_id, log_kind, file_generation, byte_offset, effective_at | 解除またはインシデントの削除まで保持 |
 | **incident_snapshots** | 保存済みスナップショットとの紐付け | id, incident_id, snapshot_id, added_by, added_at | 解除または参照先の削除まで保持。紐付けがある間はスナップショットの行と保存結果を自動削除しない |
+| **incident_llm_texts** | インシデントに紐付けて生成した LLM の文（Issue #555。機能は未提供） | id, incident_id, kind, target_scope, body, period_from/to, evidence, provider, model, input_sha256, generated_by, generated_at | インシデントの削除に連動 |
+| **incident_llm_previews** | LLM に送る前のプレビューの一時保存（利用者とインシデントの組ごとに 1 行。匿名化の対応表を含む） | id, incident_id, owner_key, kind, target_scope, payload, reverse_map, refs, input_sha256, input_summary, expires_at | 期限（15 分）を過ぎたら `purge_llm_previews` が削除。インシデントの削除に連動 |
 | **ssh_credentials**, **ssh_connections** | SSH の鍵と接続先 | id, purpose（`logs` または `diagnostics`）, credential_id, revision | 接続先で使用中の鍵は削除不可 |
 | **diagnostic_targets** | 診断対象と接続先の紐付け | vcenter_id, product, host_moid, host_name, ssh_connection_id, revision | 手動削除または vCenter 削除まで保持 |
 | **diagnostic_commands** | 追加の診断コマンド | product, title, description, template, param_definitions, revision | 手動削除まで保持 |

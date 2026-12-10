@@ -41,6 +41,10 @@ from vcenter_event_assistant.services.digest.digest_window import (
     zoned_previous_week_window,
     zoned_yesterday_window,
 )
+from vcenter_event_assistant.services.incident_llm_previews import (
+    PREVIEW_PURGE_INTERVAL_SECONDS,
+    purge_expired_llm_previews,
+)
 from vcenter_event_assistant.services.ingest_runner import (
     run_ingest_events,
     run_ingest_metrics,
@@ -214,6 +218,21 @@ async def purge_retention(settings: Settings) -> None:
                 logger.info("cleared old incident timeline snapshot results count=%s", n_sr)
     except Exception:
         logger.exception("purge failed")
+
+
+async def purge_llm_previews(settings: Settings) -> None:
+    """期限切れの LLM のプレビューの一時保存を消す（Issue #555）。
+
+    対応表の原文が DB に残る時間を短くするため、``purge_retention`` とは別に 60 秒ごとに回す。
+    停止で取り消されたときは、コミットの前ならロールバックされ、次の実行で消える。
+    """
+    try:
+        async with session_scope(settings=settings) as session:
+            count = await purge_expired_llm_previews(session, now=utcnow())
+        if count:
+            logger.info("purged expired llm previews count=%s", count)
+    except Exception:
+        logger.exception("llm preview purge failed")
 
 
 async def evaluate_alerts(settings: Settings) -> None:
@@ -554,6 +573,17 @@ def setup_scheduler(app: "FastAPI", settings: Settings, *, registry=None) -> Asy
         id="purge_metrics",
         kwargs={"settings": settings},
         **_job_options_for_interval(purge_interval_seconds),
+    )
+    # 期限切れのプレビューの一時保存（Issue #555）。保持期間の削除（既定 6 時間ごと）とは別に、
+    # 期限から 1 分以内に消すため 60 秒ごとに回し、起動直後にも 1 回回す。
+    scheduler.add_job(
+        purge_llm_previews,
+        "interval",
+        seconds=PREVIEW_PURGE_INTERVAL_SECONDS,
+        id="purge_llm_previews",
+        next_run_time=utcnow(),
+        kwargs={"settings": settings},
+        **_job_options_for_interval(PREVIEW_PURGE_INTERVAL_SECONDS),
     )
     scheduler.add_job(
         log_pattern_backfill,
