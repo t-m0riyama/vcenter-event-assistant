@@ -300,7 +300,8 @@ async def test_entity_states_return_values_carry_over_and_failure(state_client, 
     state_session.add_all([
         *rows,
         state_row(vc, "h1", "host.boot", {"boot_time": "2026-12-01T03:00:00Z"}, entity_type="HostSystem"),
-        state_row(vc, "vm", "storage.lun", {"x": 1}, element="naa.1"),  # ほかのジョブのキーは返さない
+        # ほかのジョブのキーは返さない（対象の名前を引くときは使うので、名前は同じ対象の行に揃える）。
+        state_row(vc, "vm", "storage.lun", {"x": 1}, element="naa.1", name="guest"),
         *vm_rows(other, "vm"),
     ])
     await state_session.flush()
@@ -1929,3 +1930,342 @@ async def test_entity_states_without_element_keep_the_same_query(state_client, s
     # element を渡すと、行を読む問い合わせが一意の制約の 4 列をすべて指定する
     assert any(all(condition(column).search(where) for column in ("vcenter_id", "moid", "key", "element"))
                for where in calls[2]), calls[2]
+
+
+# --- ホストのパスと LUN（Issue #562 の PR F2。storage.path・storage.lun） ---
+
+PATHS = "/api/inventory/storage/paths"
+# 名前の形が vmhbaN:CN:TN:LN でないパス（iSCSI の UID の形）。API に返してはいけない。
+# full の間隔（既定 3600 秒）とジョブの間隔の和より新しい full の時刻。
+RECENT = NOW - timedelta(minutes=10)
+IQN_PATH = "iqn.1998-01.com.vmware:esx-secret-01-0123,iqn.2001-05.com.example:target-SECRET,t,1-naa.600b"
+
+
+async def get_paths(client, vc, **params):
+    return await client.get(PATHS, params={"vcenter_id": str(vc), **params})
+
+
+async def paths_recorded(session, vc, *, first=T0, started=T2, full=None, **columns):
+    from vcenter_event_assistant.db.models import InventoryStorageSyncState
+
+    state = InventoryStorageSyncState(
+        vcenter_id=vc,
+        paths_instance_uuid="vc",
+        paths_first_success_at=first,
+        paths_last_started_at=started,
+        paths_last_success_at=started + timedelta(seconds=5),
+        paths_full_read_at={moid: at.isoformat() for moid, at in (full or {}).items()},
+        **columns,
+    )
+    session.add(state)
+    await session.flush()
+    return state
+
+
+def lun_row(vc, element, *, operational=("ok",), policy="VMW_PSP_RR", path_count=2, verified=T2, moid="h1"):
+    return state_row(
+        vc, moid, "storage.lun",
+        {"lun_type": "disk", "operational": list(operational), "policy": policy, "path_count": path_count},
+        verified=verified, entity_type="HostSystem", name="esx-1", element=element,
+    )
+
+
+def path_row(vc, name, lun, *, state="active", adapter="vmhba1", verified=T2, moid="h1"):
+    return state_row(
+        vc, moid, "storage.path", {"state": state, "lun": lun, "adapter": adapter},
+        verified=verified, entity_type="HostSystem", name="esx-1", element=name,
+    )
+
+
+def path_change(vc, after, observed, element, old, new, *, key="storage.path", kind="change", **options):
+    return change_row(
+        vc, after, observed, moid="h1", key=key, entity_type="HostSystem", entity_name="esx-1",
+        element=element, kind=kind,
+        old_value=None if old is None else json.dumps(old), new_value=None if new is None else json.dumps(new),
+        **options,
+    )
+
+
+async def paths_center(session):
+    """ホスト h1 の LUN 2 つ（共有とホストで区別するデバイス）・パス 3 本と、その変化。"""
+    vc = await add_center(session)
+    await persist_inventory(
+        session, vc,
+        InventoryObservation("vc", {"h1": InventoryObjectData("HostSystem", "esx-1")}, set(), set()),
+        observed_at=T0, started_at=T0,
+    )
+    await paths_recorded(session, vc, full={"h1": RECENT})
+    light = T2 + timedelta(minutes=1)
+    session.add_all([
+        lun_row(vc, "naa.600a"),
+        lun_row(vc, "h1/t10.local1", policy="VMW_PSP_FIXED", path_count=1),
+        path_row(vc, "vmhba1:C0:T0:L1", "naa.600a", verified=light),
+        path_row(vc, "vmhba2:C0:T1:L1", "naa.600a", state="dead", adapter="vmhba2"),
+        path_row(vc, IQN_PATH, "h1/t10.local1", adapter="vmhba64"),
+        # パスでないキー・ほかのホストの行は混ぜない。
+        state_row(vc, "h1", "storage.mount", {"mounted": True}, entity_type="HostSystem", element="datastore-1"),
+        path_row(vc, "vmhba1:C0:T0:L9", "naa.600z", moid="h2"),
+    ])
+    session.add_all([
+        path_change(vc, T0, T1, "vmhba2:C0:T1:L1",
+                    {"state": "active", "lun": "naa.600a", "adapter": "vmhba2"},
+                    {"state": "dead", "lun": "naa.600a", "adapter": "vmhba2"}),
+        path_change(vc, T0, T1 + timedelta(minutes=1), IQN_PATH,
+                    {"state": "active", "lun": "h1/t10.local1", "adapter": "vmhba64"},
+                    {"state": "dead", "lun": "h1/t10.local1", "adapter": "vmhba64"}),
+        path_change(vc, T1, T2, "vmhba3:C0:T0:L1",
+                    {"state": "active", "lun": "naa.600a", "adapter": "vmhba3"}, None, kind="removed"),
+        path_change(vc, T1, T2 + timedelta(minutes=1), "", None, {"removed": 25}, kind="summary"),
+        path_change(vc, T0, T1 + timedelta(minutes=2), "naa.600a",
+                    {"lun_type": "disk", "operational": ["ok"], "policy": "VMW_PSP_RR", "path_count": 2},
+                    {"lun_type": "disk", "operational": ["lostCommunication"], "policy": "VMW_PSP_RR",
+                     "path_count": 1},
+                    key="storage.lun"),
+        # 切り詰めた値（要約に元の要素＝パスの名前の先頭が残る）は、中身を返さない。
+        change_row(vc, T0, T1 + timedelta(minutes=3), moid="h1", key="storage.path", entity_type="HostSystem",
+                   entity_name="esx-1", element="vmhba1:C0:T0:L1",
+                   old_value=f'{{"truncated":true,"element":"{IQN_PATH[:60]}"', new_value="{}", truncated=True),
+        # アダプターが vmhbaN の形でない値（接続先の名前を含みうる）は、アダプターを返さない。
+        path_change(vc, T0, T1 - timedelta(seconds=30), "vmhba5:C0:T0:L1",
+                    {"state": "active", "lun": "naa.600a", "adapter": "iqn.2001-05.com.example:SECRET-hba"},
+                    {"state": "dead", "lun": "naa.600a", "adapter": "iqn.2001-05.com.example:SECRET-hba"}),
+        # パスと LUN でない変化は混ぜない。
+        change_row(vc, T0, T1, moid="h1", key="storage.mount", entity_type="HostSystem", entity_name="esx-1",
+                   element="datastore-1"),
+    ])
+    await session.flush()
+    return vc
+
+
+async def test_storage_paths_requires_viewer(viewer_client, anon_client):
+    async with session_scope() as session:
+        vc = await add_center(session)
+    query = {"vcenter_id": str(vc), "host_moid": "h1"}
+    assert (await viewer_client.get(PATHS, params=query)).status_code == 200
+    assert (await anon_client.get(PATHS, params=query)).status_code == 401
+
+
+async def test_storage_paths_validates_query(state_client, state_session):
+    vc = await add_center(state_session)
+    assert (await get_paths(state_client, uuid4(), host_moid="h1")).status_code == 404
+    assert (await get_paths(state_client, vc)).status_code == 422
+    for bad in ("h\x00", "h\x1f", "h\x7f", "", "x" * 257):
+        assert (await get_paths(state_client, vc, host_moid=bad)).status_code == 422, repr(bad)
+    assert (await get_paths(state_client, vc, host_moid="h1", **{"from": iso(T0)})).status_code == 422
+    assert (await get_paths(state_client, vc, host_moid="h1", **{"from": iso(T2), "to": iso(T0)})).status_code == 422
+
+
+async def test_storage_paths_by_host(state_client, state_session, state_settings, fixed_now):
+    state_settings.storage_paths_enabled = True
+    vc = await paths_center(state_session)
+    response = await get_paths(state_client, vc, host_moid="h1", **{"from": iso(T0), "to": iso(NOW)})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ok" and body["last_started_at"] == iso(T2)
+    assert body["target"] == {"moid": "h1", "entity_type": "HostSystem", "name": "esx-1"}
+    assert body["recorded_since"] == iso(T0)
+    # LUN はデバイス ID の順。ホストで区別するデバイスは、要素のホストの部分を外して印を付ける。
+    assert [
+        (lun["device_id"], lun["host_scoped"], lun["operational"], lun["policy"], lun["path_count"],
+         lun["path_states"])
+        for lun in body["luns"]
+    ] == [
+        ("naa.600a", False, ["ok"], "VMW_PSP_RR", 2, {"active": 1, "dead": 1}),
+        ("t10.local1", True, ["ok"], "VMW_PSP_FIXED", 1, {"active": 1}),
+    ]
+    assert body["luns_total"] == 2 and body["paths_total"] == 3
+    # 名前の形が vmhbaN:CN:TN:LN でないパスの本数（名前は返さない）。
+    assert body["hidden_path_names"] == 1
+    # 新しさ: LUN とパスの一覧（full）はホストごとの full の時刻、パスの状態は行の verified_at の最新
+    # （light で新しくなった行を含む）。
+    assert body["full_read_at"] == iso(RECENT) and body["full_status"] == "ok"
+    assert body["paths_verified_at"] == iso(T2 + timedelta(minutes=1))
+    assert body["full_interval_seconds"] == state_settings.storage_paths_full_interval_seconds
+    # 変化は新しい順。パスと LUN のキーだけ。名前の形が runtime でないパスは名前を返さず、アダプターだけ。
+    assert [
+        (c["key"], c["kind"], c["path_name"], c["adapter"], c["device_id"], c["host_scoped"], c["old_value"],
+         c["new_value"])
+        for c in body["changes"]
+    ] == [
+        ("path", "summary", None, None, None, False, None, {"removed": 25}),
+        ("path", "removed", "vmhba3:C0:T0:L1", "vmhba3", "naa.600a", False, {"state": "active"}, None),
+        ("path", "change", "vmhba1:C0:T0:L1", None, None, False, None, None),
+        ("lun", "change", None, None, "naa.600a", False,
+         {"operational": ["ok"], "policy": "VMW_PSP_RR", "path_count": 2},
+         {"operational": ["lostCommunication"], "policy": "VMW_PSP_RR", "path_count": 1}),
+        ("path", "change", None, "vmhba64", "t10.local1", True, {"state": "active"}, {"state": "dead"}),
+        ("path", "change", "vmhba2:C0:T1:L1", "vmhba2", "naa.600a", False,
+         {"state": "active"}, {"state": "dead"}),
+        ("path", "change", "vmhba5:C0:T0:L1", None, "naa.600a", False, {"state": "active"}, {"state": "dead"}),
+    ]
+    assert body["changes"][2]["truncated"] is True
+    assert body["changes_total"] == 7
+    assert body["hidden_change_names"] == 1
+    # 名前の形が runtime でないパスの名前（IQN・ターゲット）は、応答のどこにも入らない。
+    assert "iqn" not in response.text.lower() and "SECRET" not in response.text
+    # 期間の外の変化は返さない（幅が重なるものだけ）。
+    late = (await get_paths(state_client, vc, host_moid="h1", **{"from": iso(T2 + timedelta(minutes=5)),
+                                                                  "to": iso(NOW)})).json()
+    assert late["changes"] == [] and late["changes_total"] == 0 and late["hidden_change_names"] == 0
+    state_settings.storage_paths_enabled = False
+
+
+async def test_storage_paths_status_and_full_freshness(state_client, state_session, state_settings, fixed_now):
+    state_settings.storage_paths_enabled = True
+    vc = await add_center(state_session)
+    empty = (await get_paths(state_client, vc, host_moid="h1")).json()
+    assert empty["status"] == "not_recorded" and empty["recorded_since"] is None
+    assert empty["full_status"] == "not_read" and empty["full_read_at"] is None
+    assert empty["luns"] == [] and empty["changes"] == [] and empty["paths_verified_at"] is None
+    assert (empty["luns_total"], empty["paths_total"], empty["changes_total"]) == (0, 0, 0)
+    await paths_recorded(state_session, vc, full={"h1": T0 - timedelta(minutes=1), "h3": RECENT})
+    state_session.add_all([
+        lun_row(vc, "naa.1", moid="h1"), path_row(vc, "vmhba1:C0:T0:L1", "naa.1", moid="h1"),
+        lun_row(vc, "naa.2", moid="h2"), path_row(vc, "vmhba1:C0:T0:L2", "naa.2", moid="h2"),
+    ])
+    await state_session.flush()
+    # full の時刻が full の間隔とジョブの間隔の和より古い。
+    delayed = (await get_paths(state_client, vc, host_moid="h1")).json()
+    assert delayed["full_status"] == "delayed" and delayed["full_read_at"] == iso(T0 - timedelta(minutes=1))
+    # 行があるのに full の時刻が無い（接続中でメンテナンスモードでないと確かめられなかったホスト）。
+    skipped = (await get_paths(state_client, vc, host_moid="h2")).json()
+    assert skipped["full_status"] == "skipped" and skipped["full_read_at"] is None
+    assert [lun["device_id"] for lun in skipped["luns"]] == ["naa.2"]
+    assert (await get_paths(state_client, vc, host_moid="h3")).json()["full_status"] == "ok"
+    state_settings.storage_paths_enabled = False
+    assert (await get_paths(state_client, vc, host_moid="h1")).json()["status"] == "disabled"
+
+
+async def test_storage_paths_limit_and_total(state_client, state_session, fixed_now):
+    vc = await add_center(state_session)
+    await paths_recorded(state_session, vc, full={"h1": T2})
+    for index in range(203):
+        state_session.add(lun_row(vc, f"naa.{index:03d}"))
+        state_session.add(path_change(
+            vc, T1, T1 + timedelta(seconds=index + 1), f"vmhba1:C0:T0:L{index}",
+            {"state": "active", "lun": f"naa.{index:03d}", "adapter": "vmhba1"},
+            {"state": "dead", "lun": f"naa.{index:03d}", "adapter": "vmhba1"},
+        ))
+    await state_session.flush()
+    body = (await get_paths(state_client, vc, host_moid="h1")).json()
+    assert body["luns_total"] == 203 and len(body["luns"]) == 200
+    assert body["luns"][0]["device_id"] == "naa.000"
+    assert body["changes_total"] == 203 and len(body["changes"]) == 200
+    assert body["changes"][0]["path_name"] == "vmhba1:C0:T0:L202"
+
+
+async def test_storage_paths_query_count_does_not_grow(state_client, state_session, fixed_now):
+    from sqlalchemy import event
+
+    vc = await paths_center(state_session)
+    statements: list[str] = []
+    engine = state_session.bind.sync_engine
+
+    def record(_conn, _cursor, statement, *_args):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        await get_paths(state_client, vc, host_moid="h1")
+        few = len(statements)
+        for index in range(30):
+            state_session.add(lun_row(vc, f"naa.x{index}"))
+            state_session.add(path_row(vc, f"vmhba9:C0:T0:L{index}", f"naa.x{index}"))
+        await state_session.flush()
+        statements.clear()
+        await get_paths(state_client, vc, host_moid="h1")
+        assert len(statements) == few
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+
+def test_storage_paths_full_status_boundary():
+    """full の時刻の新しさのしきい値は、full の間隔とジョブの間隔の和（ちょうどは ok）。"""
+    from types import SimpleNamespace
+
+    from vcenter_event_assistant.services.entity_state_views import _full_status
+
+    settings = SimpleNamespace(storage_paths_full_interval_seconds=3600, storage_paths_interval_seconds=300)
+    limit = timedelta(seconds=3900)
+    assert _full_status(NOW - limit, True, NOW, settings) == "ok"
+    assert _full_status(NOW - limit - timedelta(seconds=1), True, NOW, settings) == "delayed"
+    # full の間隔だけを過ぎても、ジョブの間隔の分は待つ。
+    assert _full_status(NOW - timedelta(seconds=3601), True, NOW, settings) == "ok"
+    assert _full_status(None, True, NOW, settings) == "skipped"
+    assert _full_status(None, False, NOW, settings) == "not_read"
+
+
+def test_storage_paths_adapter_and_device_shapes():
+    """アダプターは vmhbaN だけ、デバイス ID は接頭辞（naa・eui・t10・mpx・vml）と形が合うものだけを返す。"""
+    from vcenter_event_assistant.services.entity_state_views import _adapter, _device
+
+    assert _adapter({"adapter": "vmhba64"}) == "vmhba64"
+    for bad in ("vmhba1:iqn.2001-05.com.example:SECRET", "xvmhba1", "vmhba", "vmhba1 ", None, 1):
+        assert _adapter({"adapter": bad}) is None, bad
+    assert _device("naa.600a") == ("naa.600a", False)
+    assert _device("h1/t10.local1") == ("t10.local1", True)
+    assert _device("h1/MPX.vmhba0:C0:T0:L0") == ("MPX.vmhba0:C0:T0:L0", True)
+    for bad in ("a/b/c", "h1/naa.1/x", "iqn.1998-01.com.example:SECRET", "h1/iqn.1998-01.com.example:SECRET",
+                "naa.", "naa.x y", "/naa.1", "", None, "naa." + "1" * 200):
+        assert _device(bad) == (None, False), bad
+
+
+async def test_storage_paths_hides_unexpected_device_ids(state_client, state_session, fixed_now):
+    """デバイス ID の形でない LUN の要素・パスの lun は返さずに数える（守りを重ねる）。"""
+    vc = await add_center(state_session)
+    await paths_recorded(state_session, vc, full={"h1": RECENT})
+    state_session.add_all([
+        lun_row(vc, "naa.1"),
+        lun_row(vc, "iqn.1998-01.com.example:SECRET-lun"),
+        lun_row(vc, "a/b/c"),
+        path_row(vc, "vmhba1:C0:T0:L1", "naa.1"),
+        path_change(vc, T0, T1, "vmhba1:C0:T0:L2",
+                    {"state": "active", "lun": "iqn.1998-01.com.example:SECRET-lun", "adapter": "vmhba1"},
+                    {"state": "dead", "lun": "iqn.1998-01.com.example:SECRET-lun", "adapter": "vmhba1"}),
+        path_change(vc, T0, T1 + timedelta(minutes=1), "a/b/c",
+                    {"operational": ["ok"]}, {"operational": ["off"]}, key="storage.lun"),
+        path_change(vc, T0, T1 + timedelta(minutes=2), "naa.1",
+                    {"operational": ["ok"]}, {"operational": ["off"]}, key="storage.lun"),
+    ])
+    await state_session.flush()
+    response = await get_paths(state_client, vc, host_moid="h1", **{"from": iso(T0), "to": iso(NOW)})
+    body = response.json()
+    assert [lun["device_id"] for lun in body["luns"]] == ["naa.1"]
+    assert body["luns_total"] == 1 and body["hidden_luns"] == 2
+    assert [c["device_id"] for c in body["changes"]] == ["naa.1", None, None]
+    assert body["hidden_change_devices"] == 2
+    assert "SECRET" not in response.text and "a/b/c" not in response.text
+    assert body["summary_over"] == 20
+
+
+async def test_storage_paths_change_window_edges(state_client, state_session, fixed_now):
+    """期間の端: 期間の始まりちょうどに観測した行と、終わりちょうどより後に変わりえた行は返さない。"""
+    vc = await add_center(state_session)
+    await paths_recorded(state_session, vc, full={"h1": RECENT})
+
+    def at_edge(name, after, observed):
+        return path_change(vc, after, observed, name,
+                           {"state": "active", "lun": "naa.1", "adapter": "vmhba1"},
+                           {"state": "dead", "lun": "naa.1", "adapter": "vmhba1"})
+
+    second = timedelta(seconds=1)
+    state_session.add_all([
+        at_edge("vmhba1:C0:T0:L1", T0 - timedelta(minutes=5), T0),  # 観測が始まりちょうど
+        at_edge("vmhba1:C0:T0:L2", T0 - timedelta(minutes=5), T0 + second),  # 始まりの直後
+        at_edge("vmhba1:C0:T0:L3", T2, T2 + timedelta(minutes=5)),  # 変わりえた時刻が終わりちょうど
+        at_edge("vmhba1:C0:T0:L4", T2 - second, T2 + timedelta(minutes=5)),  # 終わりの直前
+    ])
+    await state_session.flush()
+    body = (await get_paths(state_client, vc, host_moid="h1", **{"from": iso(T0), "to": iso(T2)})).json()
+    assert sorted(c["path_name"] for c in body["changes"]) == ["vmhba1:C0:T0:L2", "vmhba1:C0:T0:L4"]
+    assert body["changes_total"] == 2
+
+
+async def test_storage_paths_target_name_from_path_rows(state_client, state_session, fixed_now):
+    """インベントリに無いホストでも、パスの行に写した名前を使う（moid にしない）。"""
+    vc = await add_center(state_session)
+    await paths_recorded(state_session, vc, full={"h1": RECENT})
+    state_session.add(path_row(vc, "vmhba1:C0:T0:L1", "naa.1"))
+    await state_session.flush()
+    body = (await get_paths(state_client, vc, host_moid="h1")).json()
+    assert body["target"] == {"moid": "h1", "entity_type": "HostSystem", "name": "esx-1"}

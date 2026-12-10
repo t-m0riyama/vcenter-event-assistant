@@ -8,8 +8,10 @@ import {
   inventoryTopVmsResponseSchema,
   storageDeviceLookupResponseSchema,
   storageMountsResponseSchema,
+  storagePathsResponseSchema,
   type StorageDeviceLookupResponse,
   type StorageMountsResponse,
+  type StoragePathsResponse,
   type InventoryTopVmsResponse,
   type InventoryConfigDiffResponse,
   type InventoryImpactResponse,
@@ -91,6 +93,15 @@ export async function getEntityStateChanges(query: {
 }
 
 /** ホスト（host_moid）かデータストア（datastore_moid）のマウントの状態と、期間中の変化（Issue #562）。 */
+/** ホストのパスと LUN の今の値と、期間中の変化（Issue #562 の PR F2）。 */
+export async function getStoragePaths(
+  query: { vcenter_id: string; host_moid: string; from: string; to: string },
+  signal?: AbortSignal,
+): Promise<StoragePathsResponse> {
+  const raw = await apiGet<unknown>(`/api/inventory/storage/paths?${new URLSearchParams(query)}`, signal)
+  return storagePathsResponseSchema.parse(raw)
+}
+
 export async function getStorageMounts(
   query: { vcenter_id: string; from: string; to: string } & ({ host_moid: string } | { datastore_moid: string }),
   signal?: AbortSignal,

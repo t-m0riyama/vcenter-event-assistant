@@ -76,6 +76,68 @@ describe('TimelineImpactSection', () => {
     }
   })
 
+  it.each([
+    ['HostSystem', true], ['Datastore', false], ['VirtualMachine', false], [null, false],
+  ])('起点が %s ならパスと LUN の変化の欄をマウントの変化の後に出す（%s。Issue #562 の PR F2）', async (entityType, shown) => {
+    show({ target: { ...vm, entity_type: entityType }, changes: { items: [], total: 0 } })
+    await screen.findByText(/の関係（/)
+    const summary = screen.queryByText('パスと LUN の変化')
+    expect(Boolean(summary)).toBe(shown)
+    if (summary) {
+      const mounts = screen.getByText('マウントの変化')
+      expect(mounts.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    }
+    // 開くまで読まない（影響範囲の 1 回だけ）。
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1)
+  })
+
+  it('パスと LUN の変化の欄を開くと、起点のホストと期間で読み、影響範囲を読み直す間も欄を保つ', async () => {
+    const paths = {
+      status: 'ok', first_success_at: from, last_started_at: to, last_success_at: to, last_failure_at: null,
+      last_error: null, last_warning: null, last_warning_at: null, target: host, recorded_since: from,
+      full_interval_seconds: 3600, full_read_at: to, full_status: 'ok', paths_verified_at: to,
+      luns: [], luns_total: 0, paths_total: 0, hidden_path_names: 0, hidden_luns: 0,
+      changes: [{
+        id: 1, key: 'path', kind: 'change', path_name: 'vmhba1:C0:T0:L1', adapter: 'vmhba1', device_id: 'naa.1',
+        host_scoped: false, old_value: { state: 'active' }, new_value: { state: 'dead' }, truncated: false,
+        changed_after: from, observed_at: at,
+      }],
+      changes_total: 1, hidden_change_names: 0, hidden_change_devices: 0, summary_over: 20,
+    }
+    const pending: Array<(response: Response) => void> = []
+    const pathUrls: string[] = []
+    let impacts = 0
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      if (String(input).includes('/storage/paths')) {
+        pathUrls.push(String(input))
+        return Promise.resolve(jsonResponse(paths))
+      }
+      impacts += 1
+      if (impacts === 1) return Promise.resolve(jsonResponse({ ...impact, target: host }))
+      return new Promise<Response>((resolve) => pending.push(resolve))
+    }))
+    render(<TimelineImpactSection
+      vcenterId={vcenterId} entityMoid="host-2" period={{ from, to, defaultAt: at, anchor: null }}
+      timeZone={timeZone} onFilterEntity={vi.fn()}
+    />)
+    const details = (await screen.findByText('パスと LUN の変化')).closest('details')!
+    details.open = true
+    fireEvent(details, new Event('toggle'))
+    await within(details).findByText(/vmhba1:C0:T0:L1/)
+    expect(pathUrls).toHaveLength(1)
+    expect(Object.fromEntries(new URL(pathUrls[0], 'http://localhost').searchParams))
+      .toEqual({ vcenter_id: vcenterId, host_moid: 'host-2', from, to })
+    fireEvent.change(screen.getByLabelText('影響範囲の時点'), { target: { value: 'end' } })
+    expect(await screen.findByText('影響範囲を読み込み中…')).toBeInTheDocument()
+    expect(details.isConnected).toBe(true)
+    expect(details.open).toBe(true)
+    await act(async () => pending[0](jsonResponse({ ...impact, target: host })))
+    await screen.findByText(/esx-02 の関係/)
+    expect(details.isConnected).toBe(true)
+    expect(details.open).toBe(true)
+    expect(pathUrls).toHaveLength(1)
+  })
+
   it('未収集のとき設定の vCenter 一覧に案内する', async () => {
     show({ status: 'not_recorded', recorded_since: null })
     expect(await screen.findByText(/まだ関係を収集していません/)).toBeInTheDocument()
@@ -212,8 +274,8 @@ describe('TimelineImpactSection', () => {
     if (shown) {
       expect(screen.getByRole('heading', { level: 4, name: 'LUN（0 件）' })).toBeInTheDocument()
     } else {
-      // NFS だけを使うホスト・VM で、毎回「LUN（0 件）」を出さない。
-      expect(screen.queryByText(/LUN/)).not.toBeInTheDocument()
+      // NFS だけを使うホスト・VM で、毎回「LUN（0 件）」を出さない（「パスと LUN の変化」の欄の見出しは別）。
+      expect(screen.queryByText(/LUN/, { ignore: 'script, style, .timeline-path-changes > summary' })).not.toBeInTheDocument()
       expect(document.querySelector('.timeline-impact__groups')).not.toBeInTheDocument()
     }
   })
