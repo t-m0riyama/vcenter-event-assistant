@@ -868,6 +868,51 @@ describe('useTimelineViewController', () => {
       expect(result().entryNonce).toBe(shown)
     })
 
+    describe('症状（Issue #554）は、保存結果やスナップショットの条件へ移ると外す', () => {
+      const symptomHash = () => `/#/timeline?from=${RANGE.from}&to=${RANGE.to}&symptom=host-down`
+
+      it('スナップショットの条件で再集計すると、症状を外し URL からも消す', async () => {
+        window.history.replaceState(null, '', symptomHash())
+        open()
+        await answer(0)
+        expect(result().symptom).toBe('host-down')
+        act(() => result().applySnapshotConditions(RANGE, VC_A))
+        await answer(1)
+        expect(result().symptom).toBeNull()
+        expect(window.location.hash).not.toContain('symptom')
+      })
+
+      it('保存結果を表示すると、症状を外す', async () => {
+        window.history.replaceState(null, '', symptomHash())
+        open()
+        await answer(0)
+        act(() => result().showSavedResult(
+          { snapshotId: 'snap-1', note: 'メモ', savedAt: RANGE.to, result: emptyViewResponse() },
+          RANGE,
+        ))
+        expect(result().symptom).toBeNull()
+      })
+
+      it('保存時の条件へ戻すと、症状を外す', async () => {
+        window.history.replaceState(null, '', symptomHash())
+        open()
+        await answer(0)
+        act(() => result().applyViewRequest({ ...RANGE, anchor: ANCHOR }))
+        await answer(1)
+        expect(result().symptom).toBeNull()
+      })
+
+      it('同じ症状の URL を開き直すと、読み直さずに症状の回数を増やす（症状のタブを開き直すため）', async () => {
+        window.history.replaceState(null, '', symptomHash())
+        open()
+        await answer(0)
+        const before = result().symptomNonce
+        navigateTo(symptomHash().slice(1))
+        expect(result().symptom).toBe('host-down')
+        expect(result().symptomNonce).toBe(before + 1)
+      })
+    })
+
     it('スナップショットの条件で再集計すると増える', async () => {
       open()
       await answer(0)
