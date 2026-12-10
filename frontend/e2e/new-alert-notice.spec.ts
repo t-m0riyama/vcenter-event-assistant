@@ -63,3 +63,61 @@ test('新しい発火が出たらページのタイトルに件数が出て、�
   await expect(page).toHaveTitle(title)
   await expect.poll(() => urls.at(-1)).toContain('fired_after_id=6')
 })
+
+test('有効にすると、新しい発火をデスクトップ通知で 1 回だけ知らせる', async ({ page, context }) => {
+  await context.grantPermissions(['notifications'])
+  await page.addInitScript(() => {
+    // ヘッドレスの Chromium は、許可しても Notification.permission が denied を返す。許可を求めた結果
+    // （grantPermissions で granted になる）を差し替えの側で持つ
+    const Real = window.Notification
+    const created: { title: string; body?: string; tag?: string }[] = []
+    ;(window as unknown as { __notifications: typeof created }).__notifications = created
+    let permission = (sessionStorage.getItem('e2e.permission') as NotificationPermission | null) ?? 'default'
+    class FakeNotification {
+      static get permission() { return permission }
+      static async requestPermission() {
+        permission = await Real.requestPermission()
+        sessionStorage.setItem('e2e.permission', permission)
+        return permission
+      }
+      onclick: (() => void) | null = null
+      constructor(title: string, options?: NotificationOptions) {
+        created.push({ title, body: options?.body, tag: options?.tag })
+      }
+      close() {}
+    }
+    Object.defineProperty(window, 'Notification', { value: FakeNotification, configurable: true })
+  })
+  const server = { fired: [] as (typeof FIRED)[] }
+  await routeAttention(page, server, [])
+
+  const attentionResponse = () => page.waitForResponse((r) => r.url().includes('/api/dashboard/attention'))
+  const poll = () => Promise.all([
+    attentionResponse(),
+    page.evaluate(() => window.dispatchEvent(new Event('online'))),
+  ])
+  const notifications = () => page.evaluate(() => (window as unknown as { __notifications: unknown[] }).__notifications)
+
+  await Promise.all([attentionResponse(), page.goto('/#/settings/general')])
+  const checkbox = page.getByRole('checkbox', { name: '新しいアラートをデスクトップに通知する' })
+  await expect(checkbox).not.toBeChecked()
+  // 許可を求める間は非同期なので、check() ではなく押してから待つ
+  await checkbox.click()
+  await expect(checkbox).toBeChecked()
+  await expect(page.getByText('ブラウザの許可: 許可されています。')).toBeVisible()
+
+  await openMainTab(page, 'イベント')
+  await poll()
+  server.fired = [FIRED]
+  await poll()
+  await expect.poll(notifications).toEqual([{ title: 'アラートが発火しました: E2E のルール', body: 'esx-e2e', tag: 'vea-new-alert-6-' }])
+  // 同じ発火は、次の問い合わせでも知らせない
+  await poll()
+  expect(await notifications()).toHaveLength(1)
+
+  // 読み直しても繰り返さない（読み直しで控えは空に戻るので、読み直した後の問い合わせで確かめる）
+  await Promise.all([attentionResponse(), page.reload()])
+  await poll()
+  await expect(page).toHaveTitle(/^\(1\) /)
+  expect(await notifications()).toEqual([])
+})

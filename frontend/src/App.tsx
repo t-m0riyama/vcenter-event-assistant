@@ -133,8 +133,6 @@ export default function App() {
   const canManageUsers = isAdmin && me.auth_enabled
   const attentionStatus = useAttentionStatus()
   const attention = attentionStatus.attention
-  // 新しいアラートの件数（Issue #556）をページのタイトルに出す。概要か通知履歴のパネルが読み込みを終えたら消える
-  useDocumentTitleCount(useNewAlertCount(attentionStatus))
 
   // タブに出すアテンションドット。概要=直近24hの要注意イベント、通知履歴=firing 中のアラート
   const tabAttention: Partial<Record<MainTabId, boolean>> = {
@@ -201,6 +199,10 @@ export default function App() {
     setShowHelp(false)
     setFocusNonce((n) => n + 1)
   }, [])
+
+  // 新しいアラートの件数（Issue #556）をページのタイトルに出し、設定が有効ならデスクトップにも通知する。
+  // 概要か通知履歴のパネルが読み込みを終えたら件数は消える。通知を押すと、横断検索の候補と同じく開く
+  useDocumentTitleCount(useNewAlertCount(attentionStatus, navigateFromSearch))
 
   useEffect(() => {
     // 押した「戻る」は隠れた詳細画面に残り、そのままだとフォーカスが body に落ちる。移った先のパネルの見出しへ移し、
