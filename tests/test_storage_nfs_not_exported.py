@@ -71,13 +71,17 @@ VETTED_READERS: dict[str, frozenset[str]] = {
     }),
 }
 # まとまりに添えたデータストア（PR G の ``device_datastores``）を名前で参照してよいモジュール。
-# 調査資料の出力は、外すためだけに参照する。
+# 調査資料の出力は、外すためだけに参照する。Issue #555 の材料の分類（services.llm.incident_llm_material）は、
+# 生成でだけ名前を匿名化して渡すために参照する（2026-12-10 の利用者の決定。計画書
+# docs/plans/2026-12-08-llm-investigation-summary.md の 13.16 の U2）。名前が原文で出ないことは
+# tests/services/llm/test_incident_llm_material.py で固定している。チャットとダイジェストには渡さない。
 DEVICE_DATASTORES = re.compile(r"\bdevice_datastores\b")
 DEVICE_DATASTORES_ALLOWED = {
     "api.schemas.incident_timeline_view",
     "services.event_patterns.group_relations",
     "services.incident_timeline_export",
     "services.incident_timeline_view",
+    "services.llm.incident_llm_material",
 }
 # 表を読み書きするモジュール。守る側の入口から import でたどり着いてはいけない。
 READERS = {
