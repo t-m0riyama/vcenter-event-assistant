@@ -8,16 +8,20 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
-from vcenter_event_assistant.db.models import AlertRule, AlertState
+from vcenter_event_assistant.auth.timeutil import as_utc
+from vcenter_event_assistant.db.models import AlertHistory, AlertRule, AlertState, VCenterAlarmInterval
 from vcenter_event_assistant.services.alert_history_read import (
     AlertHistoryTarget,
     AlertTargetSource,
+    resolve_alert_history_targets,
     resolve_alert_targets,
 )
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
@@ -177,3 +181,165 @@ async def detected_patterns_last_24h(session: AsyncSession) -> DetectedPatterns:
         )
         _cache = (time.monotonic(), result)
         return result
+
+
+# 新しいアラートの知らせ（Issue #556）で一度に返す行の数。件数は total で別に数える。
+NEW_ALERT_ROWS_LIMIT = 20
+
+
+async def latest_fired_history_id(session: AsyncSession) -> int | None:
+    """通知履歴の発火の行の最大の id。``notified_at`` は配信のやり直しで進むので、新しさは id で見る。"""
+    return await session.scalar(select(func.max(AlertHistory.id)).where(AlertHistory.state == "firing"))
+
+
+async def latest_fired_occurred_at(session: AsyncSession) -> datetime | None:
+    """通知履歴の行の、遷移の時刻（``occurred_at``）の最大。
+
+    ``occurred_at`` は発火・回復を評価したときのアプリの時計で、配信のやり直しでは動かない。行は配信の順に作るので、
+    id の順と入れ替わることがある。そのため最大の id の行の時刻ではなく、時刻の最大を基準にする
+    （基準以前の行を新しいと数えないため）。状態で絞らないのは、索引の端を読むだけで済ませるため
+    （回復の行の時刻が基準になっても、基準が少し後ろへ寄るだけで、基準以前の行を数えないことは変わらない）。
+    """
+    latest = await session.scalar(select(func.max(AlertHistory.occurred_at)))
+    return None if latest is None else as_utc(latest)
+
+
+async def latest_alarm_seen_at(session: AsyncSession, after: datetime | None = None) -> datetime | None:
+    """アラームの区間を初めて見た時刻（アプリの時計）の最大。
+
+    基準 ``after`` を渡したときは、``last_seen_at > after`` の区間だけから取り、無ければ ``after`` を返す。
+    ``last_seen_at`` は常に ``first_seen_at`` 以上なので、基準より後に見えた区間を取りこぼさず、
+    その索引（``ix_vcenter_alarm_intervals_last_seen_at``）で引ける。全件を読むのは基準の無い要求
+    （ブラウザのタブの最初の 1 回）だけになる。アラームの時刻はアプリの時計なので、DB を作り直しても戻らない。
+    """
+    model = VCenterAlarmInterval
+    if after is None:
+        return await session.scalar(select(func.max(model.first_seen_at)))
+    latest = await session.scalar(select(func.max(model.first_seen_at)).where(model.last_seen_at > after))
+    # SQLite の集計は時刻の型を落として naive で返る
+    return after if latest is None else max(as_utc(latest), as_utc(after))
+
+
+@dataclass(frozen=True)
+class NewFired:
+    total: int
+    rows: list[tuple[AlertHistory, AlertHistoryTarget]]
+
+
+async def read_new_fired(
+    session: AsyncSession,
+    after_id: int,
+    perf_sample_interval_seconds: int,
+    after_at: datetime | None = None,
+    *,
+    upto_id: int | None,
+    upto_at: datetime | None,
+) -> NewFired:
+    """基準より後の発火の行の数と、新しい順の先頭の行。対象は通知履歴と同じ関数で解決する。
+
+    新しい行は「id が基準の id より大きい」行。基準の発火の時刻 ``after_at`` を渡したときは、「id は基準以下だが、
+    発火の時刻が基準より後」の行も加える。SQLite は消した最大の id を次の行に使い回す（表に
+    ``sqlite_autoincrement`` が無い）ため、通知履歴の最新の行を消した後の発火は、基準と同じ id になりうる。
+    2 つの条件は重ならないので、それぞれ主キーと ``occurred_at`` の索引で引いて足す。
+
+    行は発火の時刻の新しい順（同じ時刻は id の大きい順）の先頭。id の順と時刻の順は入れ替わりうる（配信の順で
+    行を作る）ので、どちらの区分も先頭を切る前に同じ ``(occurred_at, id)`` の順で並べる。id の側は基準より後の
+    範囲（新しい行だけ）を主キーで引いてから並べ替える。
+
+    同じ応答で返す基準（``upto_id`` = ``latest_fired_history_id``、``upto_at`` = ``latest_fired_occurred_at``）を
+    先に読んで渡し、結果をその基準で上から区切る。基準を読んだ後に確定した行は、次の問い合わせ（この基準より後）で
+    数える。区切らないと、その行を返しながら基準はその行より前になり、次の問い合わせでもう一度数える。
+    ``upto_at`` で区切るのは ``after_at`` を渡したときだけ（id だけの基準の読み手は、時刻の条件で拾い直さないため）。
+    """
+    if upto_id is None:
+        # 基準を読んだ時点で発火の行が無い。その後の行は、次の問い合わせで数える
+        return NewFired(total=0, rows=[])
+    firing = AlertHistory.state == "firing"
+    newest_first = (AlertHistory.occurred_at.desc(), AlertHistory.id.desc())
+    upper = (AlertHistory.occurred_at <= upto_at,) if after_at is not None and upto_at is not None else ()
+    parts = [(firing, AlertHistory.id > after_id, AlertHistory.id <= upto_id, *upper)]
+    if after_at is not None:
+        # 状態と id は式にして索引を使わせず、``occurred_at`` の索引の範囲（基準より後）だけで引かせる。
+        # 状態の索引を選ばれると、基準以前の発火の行を全部たどることになる
+        time_part = (
+            (AlertHistory.state + "") == "firing",
+            (AlertHistory.id + 0) <= after_id,
+            AlertHistory.occurred_at > after_at,
+            *upper,
+        )
+        parts.append(time_part)
+    total = 0
+    items: list[AlertHistory] = []
+    for where in parts:
+        total += int(await session.scalar(select(func.count()).select_from(AlertHistory).where(*where)) or 0)
+        items.extend(
+            (
+                await session.scalars(
+                    select(AlertHistory)
+                    .options(selectinload(AlertHistory.rule))
+                    .where(*where)
+                    .order_by(*newest_first)
+                    .limit(NEW_ALERT_ROWS_LIMIT)
+                )
+            ).all()
+        )
+    items.sort(key=lambda item: (as_utc(item.occurred_at), item.id), reverse=True)
+    items = items[:NEW_ALERT_ROWS_LIMIT]
+    targets = await resolve_alert_history_targets(session, items, perf_sample_interval_seconds)
+    return NewFired(total=total, rows=[(item, targets[item.id]) for item in items])
+
+
+# 新しい重大アラームの区間の id と時刻（``marks``）を返す数の上限。行（``rows``）より多く返し、画面が遡った幅の中で
+# 見た区間を id で除けるようにする（行に入らなかった区間を数え続けないため）。
+NEW_ALARM_MARKS_LIMIT = 500
+
+
+@dataclass(frozen=True)
+class NewRedAlarms:
+    total: int
+    rows: list[VCenterAlarmInterval]
+    # (区間の id, 初めて見た時刻) を新しい順に上限まで
+    marks: list[tuple[uuid.UUID, datetime]]
+
+
+async def read_new_red_alarms(session: AsyncSession, after: datetime, *, upto: datetime) -> NewRedAlarms:
+    """基準の時刻より後に初めて見えた、開いている重大のアラームの区間。
+
+    基準ちょうどの区間は含めない（排他の境界）。区間の ``first_seen_at`` は保存の直前の時刻で、2 台の vCenter の
+    保存が並ぶと、基準より前の時刻の区間が後から確定することがある。画面はそれを拾うため基準を少し遡らせて渡し、
+    重複は区間の id で除く。そのため行（上限 ``NEW_ALERT_ROWS_LIMIT``）とは別に、区間の id と時刻を
+    ``NEW_ALARM_MARKS_LIMIT`` まで返す。
+    警告から重大に上がった区間は ``first_seen_at`` が動かないので含まない。
+    同じ応答で返す基準 ``upto``（``latest_alarm_seen_at``）を先に読んで渡し、``first_seen_at`` がそれ以下の区間だけを
+    返す（基準を読んだ後に見えた区間は、次の問い合わせで返す。区切らないと、次の問い合わせでもう一度数える）。
+    ``last_seen_at`` は常に ``first_seen_at`` 以上なので、``last_seen_at > after`` を足しても結果は変わらず、
+    その索引（``ix_vcenter_alarm_intervals_last_seen_at``）で引ける（全タブから 60 秒ごとに呼ばれる）。
+    """
+    model = VCenterAlarmInterval
+    where = (
+        model.last_seen_at > after,
+        model.first_seen_at > after,
+        model.first_seen_at <= upto,
+        model.ended_at.is_(None),
+        model.last_severity == "red",
+    )
+    total = await session.scalar(select(func.count()).select_from(model).where(*where))
+    rows = list(
+        (
+            await session.scalars(
+                select(model).where(*where).order_by(model.first_seen_at.desc(), model.id).limit(NEW_ALERT_ROWS_LIMIT)
+            )
+        ).all()
+    )
+    marks = [
+        (row_id, as_utc(seen))
+        for row_id, seen in (
+            await session.execute(
+                select(model.id, model.first_seen_at)
+                .where(*where)
+                .order_by(model.first_seen_at.desc(), model.id)
+                .limit(NEW_ALARM_MARKS_LIMIT)
+            )
+        ).all()
+    ]
+    return NewRedAlarms(total=int(total or 0), rows=rows, marks=marks)
