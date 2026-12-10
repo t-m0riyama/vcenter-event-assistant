@@ -196,7 +196,8 @@ export function EntityDetailPanel({
 
   const changeRange = (range: EntityRangeKey) => {
     if (!parsed.ok) return
-    const next = entityDetailHash({ vcenterId: parsed.vcenterId, moid: parsed.moid, range })
+    // パターンの絞り（過去の検知の区画）は期間と関係ないので残す
+    const next = entityDetailHash({ vcenterId: parsed.vcenterId, moid: parsed.moid, range, pattern: parsed.pattern })
     if (active && window.location.hash !== next) {
       const { pathname, search } = window.location
       window.history.replaceState(null, '', `${pathname}${search}${next}`)

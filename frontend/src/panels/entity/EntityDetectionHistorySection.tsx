@@ -1,13 +1,17 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
-import { getDetectionHistory } from '../../api/eventPatterns'
+import { ApiError } from '../../api'
+import { getDetectionHistory, getEventPatternTitle } from '../../api/eventPatterns'
 import type { DetectionHistoryPage, DetectionRecord } from '../../api/schemas/eventPatterns'
 import { ListState } from '../../components/ListState'
-import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
+import {
+  formatIsoDateOnlyInTimeZone, formatIsoInTimeZone, parseApiUtcInstantMs,
+} from '../../datetime/formatIsoInTimeZone'
 import { useTimeZone } from '../../datetime/useTimeZone'
 import { toErrorMessage } from '../../utils/errors'
 import { entityDetailHash } from '../../routing/entityHash'
 import { buildTimelineHash, DEFAULT_TIMELINE_CONDITIONS, TIMELINE_ENTRY_HALF_WIDTH_MS } from '../../routing/timelineHash'
+import { historyDate } from '../timeline/detectionHistory'
 import { LEVEL_BADGE_CLASS, LEVEL_LABELS } from '../timeline/timelineLabels'
 import type { EntitySectionProps } from './entitySections'
 import { useEntitySectionLoad } from './useEntitySectionLoad'
@@ -20,6 +24,17 @@ const NOT_RECORDED_TEXT: Record<string, string> = {
 }
 const NOT_RECORDED_FALLBACK = '記録していないため、一覧がすべてとは限りません。'
 export const PAGING_NOTE = 'ページを送る間に記録が延びると、行が抜けることがあります。抜けが気になるときは先頭から読み直してください。'
+export const HOLDING_NOTE = '続きを読んだ一覧を残すため、自動の読み直しを止めています。「先頭から読み直す」で再開します。'
+
+/** 始まり ～ 終わり。終わりが始まりと同じ日（設定のタイムゾーン）なら、終わりは時刻だけにする。 */
+function spanText(first: string, last: string, timeZone: string): string {
+  const start = formatIsoInTimeZone(first, timeZone)
+  const sameDay = formatIsoDateOnlyInTimeZone(first, timeZone) === formatIsoDateOnlyInTimeZone(last, timeZone)
+  const lastMs = parseApiUtcInstantMs(last)
+  if (!sameDay || !Number.isFinite(lastMs)) return `${start} ～ ${formatIsoInTimeZone(last, timeZone)}`
+  const end = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium', timeZone }).format(new Date(lastMs))
+  return `${start} ～ ${end}`
+}
 
 type Level = keyof typeof LEVEL_LABELS
 const isLevel = (value: string | null | undefined): value is Level => value != null && value in LEVEL_LABELS
@@ -42,7 +57,14 @@ function timelineHref(row: DetectionRecord, vcenterId: string, moid: string): st
   })
 }
 
-type Loaded = { key: string; head: DetectionHistoryPage; items: DetectionRecord[]; next: string | null; pages: number }
+/** 絞ったパターンを API が知らない（422）。再試行しても直らないので、すべてのパターンの表示を勧める。 */
+const UNKNOWN_PATTERN = { unknownPattern: true } as const
+type Fetched = DetectionHistoryPage | typeof UNKNOWN_PATTERN
+
+type Loaded = {
+  key: string; head: DetectionHistoryPage | null; items: DetectionRecord[]; next: string | null; pages: number
+  unknownPattern: boolean
+}
 
 /**
  * 対象の詳細画面の「過去の障害パターンの検知」の区画（Issue #574 の PR C2、計画書 3.6）。
@@ -62,40 +84,63 @@ export function EntityDetectionHistorySection({
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   // 続きを読み足した後は、パネルの読み直しの番号を止める（読み直すと 1 ページ目だけに戻るため）。
   // 止めたのと同じ条件（対象と絞り）の間だけ効かせ、「すべてのパターンを表示」などで条件が変わったら止めない
-  const scope = JSON.stringify([vcenterId, moid, pattern])
-  const [frozen, setFrozen] = useState<{ scope: string; revision: number } | null>(null)
-  const frozenRevision = frozen?.scope === scope ? frozen.revision : null
+  const [frozen, setFrozen] = useState<{ key: string; revision: number } | null>(null)
   const [more, setMore] = useState<{ key: string; status: 'loading' | 'error'; error?: string } | null>(null)
+  // 続きの読み込みの番号。新しい 1 ページ目が届いたら進め、それより前に頼んだ続きを捨てる
+  // （絞りを替えて同じ条件に戻ったとき、古い続きを新しい 1 ページ目に足さない）
   const moreSeq = useRef(0)
+  const [announce, setAnnounce] = useState<{ key: string; text: string } | null>(null)
+  const [title, setTitle] = useState<{ pattern: string; title: string | null } | null>(null)
+  const sectionRef = useRef<HTMLDivElement>(null)
+  const focusedFor = useRef<string | null>(null)
 
-  const list = useEntitySectionLoad<DetectionHistoryPage>(
+  const data = loaded?.key === key ? loaded : null
+  const moreState = more?.key === key ? more : null
+  // 続きを読み足した一覧（または読み足している途中）を出している間だけ、パネルの読み直しの番号を止める
+  // （読み直すと 1 ページ目だけに戻るため）。条件が変わって 1 ページ目に戻ったら止めない
+  const holding = data !== null && (data.pages > 1 || moreState?.status === 'loading')
+  const frozenRevision = holding && frozen?.key === key ? frozen.revision : null
+
+  const list = useEntitySectionLoad<Fetched>(
     active
-      ? { key, fetch: (signal) => getDetectionHistory({ vcenter_id: vcenterId, entity_moid: moid, pattern }, signal) }
+      ? {
+          key,
+          fetch: async (signal) => {
+            try {
+              return await getDetectionHistory({ vcenter_id: vcenterId, entity_moid: moid, pattern }, signal)
+            } catch (error) {
+              if (pattern && error instanceof ApiError && error.status === 422) return UNKNOWN_PATTERN
+              throw error
+            }
+          },
+        }
       : null,
     {
       onData: (page) => {
-        setLoaded({ key, head: page, items: page.items, next: page.next_cursor ?? null, pages: 1 })
+        moreSeq.current += 1
+        setLoaded('unknownPattern' in page
+          ? { key, head: null, items: [], next: null, pages: 1, unknownPattern: true }
+          : { key, head: page, items: page.items, next: page.next_cursor ?? null, pages: 1, unknownPattern: false })
         setMore(null)
+        setAnnounce(null)
       },
       onClear: () => setLoaded(null),
     },
     { refreshRevision: frozenRevision ?? refreshRevision },
   )
 
-  const data = loaded?.key === key ? loaded : null
-  const moreState = more?.key === key ? more : null
-
   const loadMore = async () => {
     if (!data?.next || moreState?.status === 'loading') return
     const seq = ++moreSeq.current
     setMore({ key, status: 'loading' })
-    setFrozen((current) => (current?.scope === scope ? current : { scope, revision: refreshRevision }))
+    setFrozen((current) => (holding && current?.key === key ? current : { key, revision: refreshRevision }))
     try {
       const page = await getDetectionHistory({ vcenter_id: vcenterId, entity_moid: moid, pattern, cursor: data.next })
       if (seq !== moreSeq.current) return
       setLoaded((current) => current && current.key === key
         ? { ...current, items: [...current.items, ...page.items], next: page.next_cursor ?? null, pages: current.pages + 1 }
         : current)
+      setAnnounce({ key, text: `${page.items.length} 件を読み足しました（表示中 ${data.items.length + page.items.length} 件）。` })
       setMore(null)
     } catch (error) {
       if (seq !== moreSeq.current) return
@@ -107,31 +152,61 @@ export function EntityDetectionHistorySection({
     moreSeq.current += 1
     setMore(null)
     setFrozen(null)
+    setAnnounce(null)
     setRestart((n) => n + 1)
   }
+
+  const rowTitle = pattern ? data?.items.find((r) => r.pattern_id === pattern)?.title ?? null : null
+  // 0 件で行から題を引けないときは、パターンの一覧から引く（引けなければ ID のまま）
+  const needTitle = pattern !== null && data !== null && !data.unknownPattern && rowTitle === null
+  useEffect(() => {
+    if (!needTitle || !pattern) return
+    const controller = new AbortController()
+    getEventPatternTitle(pattern, controller.signal)
+      .then((found) => { if (!controller.signal.aborted) setTitle({ pattern, title: found }) })
+      .catch(() => { if (!controller.signal.aborted) setTitle({ pattern, title: null }) })
+    return () => controller.abort()
+  }, [needTitle, pattern])
+
+  // パターンで絞って開いたとき（カードの回数の行から来たとき）は、読み込んだ後に区画を画面に入れ、
+  // 区画の見出しに焦点を置く。条件ごとに 1 回だけ（読み直しや続きでは動かさない）。絞っていなければ何もしない
+  const focusScope = pattern ? JSON.stringify([vcenterId, moid, pattern]) : null
+  const ready = data !== null
+  useEffect(() => {
+    if (!focusScope || !ready || focusedFor.current === focusScope) return
+    focusedFor.current = focusScope
+    const section = sectionRef.current?.closest('section')
+    const heading = section?.querySelector<HTMLElement>('h2, h3')
+    heading?.focus({ preventScroll: true })
+    section?.scrollIntoView?.({ block: 'start' })
+  }, [focusScope, ready])
 
   const head = data?.head
   const recorded = head?.status === 'recorded'
   const notRecordedText = head && !recorded ? NOT_RECORDED_TEXT[head.reason ?? ''] ?? NOT_RECORDED_FALLBACK : null
-  const empty = recorded
-    ? head?.recorded_since
-      ? `記録の始まり（${formatIsoInTimeZone(head.recorded_since, timeZone)}）以降、この対象の障害パターンの検知は記録されていません。`
-      : 'この対象の障害パターンの検知は記録されていません。'
-    : '記録された検知はありません。'
+  const empty = data?.unknownPattern
+    ? `このパターンは知らない ID です（${pattern}）。すべてのパターンを表示してください。`
+    : recorded
+      ? head?.recorded_since
+        ? `記録の始まり（${historyDate(head.recorded_since, timeZone)}）以降、この対象の障害パターンの検知は記録されていません。`
+        : 'この対象の障害パターンの検知は記録されていません。'
+      : '記録された検知はありません。'
   const retention = [
     eventRetentionDays != null && `イベントは ${eventRetentionDays} 日で消えます。`,
     head?.window_days != null && `記録は ${head.window_days} 日残ります。`,
   ].filter(Boolean).join('')
-  const patternTitle = pattern ? data?.items.find((r) => r.pattern_id === pattern)?.title ?? pattern : null
+  const patternTitle = rowTitle ?? (title?.pattern === pattern ? title.title : null) ?? pattern
+  const allPatterns = <a href={entityDetailHash({ vcenterId, moid, range })}>すべてのパターンを表示</a>
 
   return (
-    <div className="entity-detections">
-      {pattern && (
+    <div className="entity-detections" ref={sectionRef}>
+      {pattern && !data?.unknownPattern && (
         <p className="entity-detections__filter">
           {`パターン「${patternTitle}」の検知だけを出しています。`}{' '}
-          <a href={entityDetailHash({ vcenterId, moid, range })}>すべてのパターンを表示</a>
+          {allPatterns}
         </p>
       )}
+      {pattern && data?.unknownPattern && <p className="entity-detections__filter">{allPatterns}</p>}
       {notRecordedText && <p className="entity-detections__warning">{notRecordedText}</p>}
       <ListState
         list={list}
@@ -164,11 +239,15 @@ export function EntityDetectionHistorySection({
                         )}
                         <span>{row.title}</span>
                       </td>
-                      <td>{`${formatIsoInTimeZone(row.first_utc, timeZone)} ～ ${formatIsoInTimeZone(row.last_utc, timeZone)}`}</td>
+                      <td>{spanText(row.first_utc, row.last_utc, timeZone)}</td>
                       <td className="entity-detections__num">{row.event_count}</td>
                       <td className="entity-detections__device">{row.device_id ?? '—'}</td>
                       <td className="entity-detections__nowrap">
-                        {href ? <a href={href}>その時刻のタイムライン</a> : '—'}
+                        {href ? (
+                          <a href={href} aria-label={`その時刻のタイムライン（${formatIsoInTimeZone(row.first_utc, timeZone)} から）`}>
+                            その時刻のタイムライン
+                          </a>
+                        ) : '—'}
                       </td>
                     </tr>
                   )
@@ -200,7 +279,9 @@ export function EntityDetectionHistorySection({
           )}
         </div>
       )}
+      <p className="visually-hidden" role="status">{announce?.key === key ? announce.text : ''}</p>
       <ul className="hint entity-detections__notes">
+        {holding && <li>{HOLDING_NOTE}</li>}
         {data && (data.next || data.pages > 1) && <li>{PAGING_NOTE}</li>}
         {retention && <li>{retention}</li>}
         <li>件数はその回にまとめたイベントの数です。まとまり（2 台以上）の記録は含みません。</li>

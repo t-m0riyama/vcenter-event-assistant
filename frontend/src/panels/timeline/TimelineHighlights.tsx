@@ -247,15 +247,22 @@ function DetectedPatternItem({ pattern, history = pattern.history, saved, timeZo
         {pattern.vcenter_name ? <>・<span>{pattern.vcenter_name}</span></> : null}
         ・<span>{eventCount}</span>
       </p>
-      {historyLine && <p className="timeline-highlights__meta" title={historyLine.detail}>{historyLine.text}</p>}
+      {historyLine && (
+        <p className="timeline-highlights__meta">
+          {/* 回数の行そのものを一覧への入口にする（行を増やさない）。名前にはホスト名を足し、並んだ同じ文を見分ける */}
+          {historyHref ? (
+            <a href={historyHref} title={historyLine.detail} aria-label={`${historyLine.text}（${entity} の過去の検知の一覧を開く）`}>
+              {historyLine.text}
+            </a>
+          ) : <span title={historyLine.detail}>{historyLine.text}</span>}
+        </p>
+      )}
       {deviceLabel && <p className="timeline-highlights__meta" id={deviceId}>{deviceLabel}</p>}
       <p className="timeline-highlights__meta" id={timeId}>{time}</p>
       <details>
         <summary aria-describedby={descriptionIds}>説明</summary>
         <p className="timeline-highlights__meta">{pattern.description}</p>
         {historyLine && <p className="timeline-highlights__meta">{`${historyLine.detail}${DETECTION_HISTORY_NOTE}`}</p>}
-        {/* 操作の行に置くと 1366px でも折り返してカードが 1 行分高くなるため、「説明」の中に置く */}
-        {historyHref && <p className="timeline-highlights__meta"><a href={historyHref}>過去の検知を見る</a></p>}
       </details>
       {pattern.subject === 'device' && pattern.device_id && (
         <TimelineDeviceLookup

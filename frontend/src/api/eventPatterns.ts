@@ -1,5 +1,11 @@
 import { apiGet } from '../api'
-import { detectionHistoryPageSchema, type DetectionHistoryPage } from './schemas/eventPatterns'
+import { detectionHistoryPageSchema, eventPatternsResponseSchema, type DetectionHistoryPage } from './schemas/eventPatterns'
+
+/** パターンの題（``GET /api/event-patterns``）。知らない ID は null。 */
+export async function getEventPatternTitle(patternId: string, signal?: AbortSignal): Promise<string | null> {
+  const catalog = eventPatternsResponseSchema.parse(await apiGet<unknown>('/api/event-patterns', signal))
+  return catalog.find((p) => p.id === patternId)?.title ?? null
+}
 
 /** 対象の障害パターンの検知の記録（終わりの新しい順、50 件ずつ。Issue #574）。登録されていない vCenter は 404。 */
 export async function getDetectionHistory(

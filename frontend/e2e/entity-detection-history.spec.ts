@@ -58,9 +58,9 @@ async function openFromCard(page: Page, requests: URL[]) {
   const params = new URLSearchParams({ from: response.from_utc, to: response.to_utc })
   await page.goto('about:blank')
   await page.goto(`/#/timeline?${params}`)
-  const card = page.getByRole('region', { name: '検知した障害パターン' }).getByRole('listitem').filter({ hasText: 'esx-01' }).first()
-  await card.getByText('説明', { exact: true }).click()
-  await card.getByRole('link', { name: '過去の検知を見る' }).click()
+  // 回数の行そのものが入口（名前は見えている文とホスト名）
+  await page.getByRole('region', { name: '検知した障害パターン' })
+    .getByRole('link', { name: /^過去の検知: .*（esx-01 の過去の検知の一覧を開く）$/ }).click()
   const section = page.getByRole('region', { name: '過去の障害パターンの検知' })
   await expect(section.getByRole('table')).toBeVisible()
   return section
@@ -70,6 +70,12 @@ test('カードの「過去の検知を見る」から、そのパターンで�
   const requests: URL[] = []
   const section = await openFromCard(page, requests)
   await expect(page).toHaveURL(new RegExp(`#/entity/${VC}/host-10\\?(.*&)?pattern=host-conn-flapping`))
+  // 入口から開いたら、読み込んだ後に区画を画面に入れ、区画の見出しに焦点を置く（レビューの E2）
+  const heading = section.getByRole('heading', { name: '過去の障害パターンの検知' })
+  await expect(heading).toBeFocused()
+  const box = (await section.boundingBox())!
+  expect(box.y).toBeGreaterThanOrEqual(0)
+  expect(box.y).toBeLessThan(page.viewportSize()!.height)
   expect(requests[0].searchParams.get('entity_moid')).toBe('host-10')
   expect(requests[0].searchParams.get('pattern')).toBe('host-conn-flapping')
   await expect(section.getByText('パターン「ホストの切断の繰り返し」の検知だけを出しています。')).toBeVisible()
@@ -86,6 +92,22 @@ test('カードの「過去の検知を見る」から、そのパターンで�
   await expect.poll(() => requests.length).toBe(4)
   expect(requests[3].searchParams.get('pattern')).toBeNull()
   expect(requests[3].searchParams.get('cursor')).toBeNull()
+})
+
+test('パターンで絞った詳細で期間を変えても絞りを保ち、読み直しても同じ絞りで開く（レビューの E1）', async ({ page }) => {
+  const requests: URL[] = []
+  await mockApis(page, requests)
+  await page.goto('about:blank')
+  await page.goto(`/#/entity/${VC}/host-10?pattern=host-conn-flapping`)
+  const section = page.getByRole('region', { name: '過去の障害パターンの検知' })
+  await expect(section.getByText(/の検知だけを出しています/)).toBeVisible()
+  await page.getByRole('combobox', { name: '期間' }).selectOption('6h')
+  await expect(page).toHaveURL(new RegExp(`#/entity/${VC}/host-10\\?range=6h&pattern=host-conn-flapping$`))
+  await expect(section.getByText(/の検知だけを出しています/)).toBeVisible()
+  await page.reload()
+  await expect(section.getByRole('table')).toBeVisible()
+  await expect(section.getByText(/の検知だけを出しています/)).toBeVisible()
+  expect(requests.every((url) => url.searchParams.get('pattern') === 'host-conn-flapping')).toBe(true)
 })
 
 for (const theme of ['light', 'dark'] as const) {

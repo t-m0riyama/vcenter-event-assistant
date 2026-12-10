@@ -1,8 +1,9 @@
 import type { ReactNode } from 'react'
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { apiGet } from '../../api'
+import { ApiError, apiGet } from '../../api'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
+import { historyDate } from '../timeline/detectionHistory'
 import { TimeZoneContext } from '../../datetime/timeZoneContext'
 import { parseTimelineHash } from '../../routing/timelineHash'
 import { EntityDetectionHistorySection } from './EntityDetectionHistorySection'
@@ -29,14 +30,40 @@ const page = (overrides: Record<string, unknown> = {}) => ({
 
 type Answer = unknown | Error
 let answers: Answer[] = []
+/** パターンの一覧（``GET /api/event-patterns``）。0 件のときの題を引く。 */
+const CATALOG = [{
+  id: 'host-conn-flapping', title: 'ホストの切断の繰り返し', description: '', level: 'error', kind: 'repeat',
+  steps: [{ event_types: ['x'] }], within_minutes: 10, min_count: 3, subject: null,
+}]
+let catalog: unknown = CATALOG
 function respond(...values: Answer[]) {
   answers = values
-  vi.mocked(apiGet).mockImplementation(async () => {
+  vi.mocked(apiGet).mockImplementation(async (path: string) => {
+    if (path === '/api/event-patterns') {
+      if (catalog instanceof Error) throw catalog
+      return catalog
+    }
     const value = answers.length > 1 ? answers.shift() : answers[0]
     if (value instanceof Error) throw value
     return value
   })
 }
+type Deferred = { promise: Promise<unknown>; resolve: (value: unknown) => void }
+const deferred = (): Deferred => {
+  let resolve!: (value: unknown) => void
+  const promise = new Promise((res) => { resolve = res })
+  return { promise, resolve }
+}
+/** 要求の URL で答えを決める（遅れて届く応答の再現に使う）。 */
+function route(answer: (path: string, n: number) => unknown) {
+  let n = 0
+  vi.mocked(apiGet).mockImplementation(async (path: string) => {
+    if (path === '/api/event-patterns') return CATALOG
+    n += 1
+    return answer(path, n)
+  })
+}
+const timeOnly = (iso: string) => new Intl.DateTimeFormat(undefined, { timeStyle: 'medium', timeZone: 'UTC' }).format(new Date(iso))
 const calls = () => vi.mocked(apiGet).mock.calls.map(([p]) => String(p)).filter((p) => p.startsWith('/api/event-patterns/history'))
 const query = (n: number) => Object.fromEntries(new URLSearchParams(calls()[n].split('?')[1]))
 const wrap = (child: ReactNode) => <TimeZoneContext.Provider value={{ timeZone: 'UTC', setTimeZone: vi.fn() }}>{child}</TimeZoneContext.Provider>
@@ -50,13 +77,16 @@ const renderSection = (overrides: Partial<EntitySectionProps> = {}) => render(wr
 beforeEach(() => {
   vi.resetAllMocks()
   seq = 0
+  catalog = CATALOG
   vi.useFakeTimers({ shouldAdvanceTime: true })
   vi.setSystemTime(NOW)
 })
 afterEach(() => vi.useRealTimers())
 
 it('対象の検知の記録を新しい順の表で出し、件数は目安、行からその時刻のタイムラインを開ける', async () => {
-  respond(page({ items: [row({ device_id: 'naa.600a', pattern_id: 'pdl', title: 'PDL', level: 'critical' }), row()] }))
+  respond(page({ items: [
+    row({ device_id: 'naa.600a', pattern_id: 'pdl', title: 'PDL', level: 'critical', first_utc: '2026-11-30T23:50:00Z' }), row(),
+  ] }))
   renderSection()
   const table = await screen.findByRole('table')
   expect(query(0)).toEqual({ vcenter_id: VC, entity_moid: 'host-1' })
@@ -64,11 +94,18 @@ it('対象の検知の記録を新しい順の表で出し、件数は目安、�
   const [, pdl, flap] = within(table).getAllByRole('row')
   expect(within(pdl).getByText('PDL')).toBeInTheDocument()
   expect(within(pdl).getByText('naa.600a')).toBeInTheDocument()
+  // 日をまたぐ回は終わりも日付から、同じ日なら終わりは時刻だけ
+  expect(within(pdl).getByText(
+    `${formatIsoInTimeZone('2026-11-30T23:50:00Z', 'UTC')} ～ ${formatIsoInTimeZone('2026-12-01T01:20:00Z', 'UTC')}`,
+  )).toBeInTheDocument()
   expect(within(flap).getByText(
-    `${formatIsoInTimeZone('2026-12-01T01:00:00Z', 'UTC')} ～ ${formatIsoInTimeZone('2026-12-01T01:20:00Z', 'UTC')}`,
+    `${formatIsoInTimeZone('2026-12-01T01:00:00Z', 'UTC')} ～ ${timeOnly('2026-12-01T01:20:00Z')}`,
   )).toBeInTheDocument()
   expect(within(flap).getByText('4')).toBeInTheDocument()
-  const link = within(flap).getByRole('link', { name: /タイムライン/ })
+  // 同じ名前のリンクが並ぶので、始まりの日時を名前に入れる
+  const link = within(flap).getByRole('link', {
+    name: `その時刻のタイムライン（${formatIsoInTimeZone('2026-12-01T01:00:00Z', 'UTC')} から）`,
+  })
   const parsed = parseTimelineHash(link.getAttribute('href')!)?.conditions
   expect(parsed).toMatchObject({ vcenterId: VC, entityMoid: 'host-1', anchor: '2026-12-01T01:00:00.000Z' })
   expect(parsed?.range).toEqual({ mode: 'fixed', from: '2026-12-01T00:30:00.000Z', to: '2026-12-01T01:50:00.000Z' })
@@ -93,15 +130,52 @@ it('続きを読み込み、先頭から読み直すと 1 ページ目に戻る�
   renderSection()
   await screen.findByRole('table')
   expect(screen.getByText(/ページを送る間に記録が延びると、行が抜けることがあります/)).toBeInTheDocument()
+  expect(screen.queryByText(/自動の読み直しを止めています/)).not.toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: '続きを読み込む' }))
   expect(await screen.findByText('2 ページ目')).toBeInTheDocument()
   expect(query(1)).toEqual({ vcenter_id: VC, entity_moid: 'host-1', cursor: 'c1' })
   expect(screen.getAllByRole('row')).toHaveLength(3)
+  // 増えた行の数を読み上げで知らせ、自動の読み直しを止めていることを書く
+  expect(screen.getByRole('status')).toHaveTextContent('1 件を読み足しました（表示中 2 件）。')
+  expect(screen.getByText(/続きを読んだ一覧を残すため、自動の読み直しを止めています/)).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: '続きを読み込む' })).not.toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: '先頭から読み直す' }))
   expect(await screen.findByText('読み直し')).toBeInTheDocument()
   expect(query(2)).toEqual({ vcenter_id: VC, entity_moid: 'host-1' })
   expect(screen.queryByText('2 ページ目')).not.toBeInTheDocument()
+  expect(screen.queryByText(/自動の読み直しを止めています/)).not.toBeInTheDocument()
+})
+
+it('絞りを外して同じパターンに戻ると、1 ページ目だけなので自動の読み直しを止めない（レビューの R3）', async () => {
+  route((path, n) => (path.includes('cursor=')
+    ? page({ items: [row({ title: '2 ページ目' })] })
+    : page({ items: [row({ title: `1 ページ目 ${n}` })], next_cursor: 'c1' })))
+  const view = renderSection({ pattern: 'host-conn-flapping' })
+  await screen.findByText('1 ページ目 1')
+  fireEvent.click(screen.getByRole('button', { name: '続きを読み込む' }))
+  await screen.findByText('2 ページ目')
+  view.rerender(wrap(<EntityDetectionHistorySection {...props({ pattern: null, refreshRevision: 1 })} />))
+  await screen.findByText('1 ページ目 3')
+  view.rerender(wrap(<EntityDetectionHistorySection {...props({ pattern: 'host-conn-flapping', refreshRevision: 1 })} />))
+  await screen.findByText('1 ページ目 4')
+  view.rerender(wrap(<EntityDetectionHistorySection {...props({ pattern: 'host-conn-flapping', refreshRevision: 2 })} />))
+  expect(await screen.findByText('1 ページ目 5')).toBeInTheDocument()
+})
+
+it('続きの読み込み中に絞りを替えて戻っても、古い続きを新しい 1 ページ目に足さない（レビューの R2・M8）', async () => {
+  const slow = deferred()
+  route((path, n) => (path.includes('cursor=') ? slow.promise : page({ items: [row({ title: `1 ページ目 ${n}` })], next_cursor: 'c1' })))
+  const view = renderSection({ pattern: 'host-conn-flapping' })
+  await screen.findByText('1 ページ目 1')
+  fireEvent.click(screen.getByRole('button', { name: '続きを読み込む' }))
+  view.rerender(wrap(<EntityDetectionHistorySection {...props({ pattern: null })} />))
+  await screen.findByText('1 ページ目 3')
+  view.rerender(wrap(<EntityDetectionHistorySection {...props({ pattern: 'host-conn-flapping' })} />))
+  await screen.findByText('1 ページ目 4')
+  await act(async () => { slow.resolve(page({ items: [row({ title: '古い続き' })] })) })
+  expect(screen.queryByText('古い続き')).not.toBeInTheDocument()
+  expect(screen.getAllByRole('row')).toHaveLength(2)
+  expect(screen.getByRole('button', { name: '続きを読み込む' })).toBeInTheDocument()
 })
 
 it('続きを読んだ後は自動の読み直しで 1 ページ目に戻さず、絞りを外したら読み直しを止めない', async () => {
@@ -149,9 +223,65 @@ it.each([
 it('記録しているときの 0 件は、記録の始まりの日時を添えて出す', async () => {
   respond(page({ items: [] }))
   renderSection()
+  // 記録の始まりは、タイムラインのカードと同じ形（設定のタイムゾーンの日付）
   expect(await screen.findByText(
-    `記録の始まり（${formatIsoInTimeZone(SINCE, 'UTC')}）以降、この対象の障害パターンの検知は記録されていません。`,
+    `記録の始まり（${historyDate(SINCE, 'UTC')}）以降、この対象の障害パターンの検知は記録されていません。`,
   )).toBeInTheDocument()
+})
+
+it('パターンで絞って 0 件のときは、パターンの一覧から題を引いて出す（引けなければ ID）', async () => {
+  respond(page({ items: [] }))
+  const view = renderSection({ pattern: 'host-conn-flapping' })
+  expect(await screen.findByText('パターン「ホストの切断の繰り返し」の検知だけを出しています。')).toBeInTheDocument()
+  view.unmount()
+  catalog = new Error('boom')
+  renderSection({ pattern: 'host-conn-flapping' })
+  expect(await screen.findByText(/以降、この対象の障害パターンの検知は記録されていません/)).toBeInTheDocument()
+  expect(screen.getByText('パターン「host-conn-flapping」の検知だけを出しています。')).toBeInTheDocument()
+})
+
+it('知らないパターンの ID（422）は再試行ではなく、すべてのパターンの表示を勧める（レビューの R4）', async () => {
+  respond(new ApiError('unknown pattern', 422, null, null, 'unknown pattern'))
+  renderSection({ pattern: 'no-such-pattern' })
+  expect(await screen.findByText('このパターンは知らない ID です（no-such-pattern）。すべてのパターンを表示してください。'))
+    .toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /再試行/ })).not.toBeInTheDocument()
+  expect(screen.queryByText('パターン「no-such-pattern」の検知だけを出しています。')).not.toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'すべてのパターンを表示' })).toHaveAttribute('href', `#/entity/${VC}/host-1?range=24h`)
+  // 絞っていないときの 422 は、ほかの失敗と同じく再試行を出す
+  respond(new ApiError('bad', 422, null, null, 'bad'))
+  renderSection()
+  expect(await screen.findByRole('button', { name: '障害パターンの検知の記録を再試行' })).toBeInTheDocument()
+})
+
+function renderInFrame(overrides: Partial<EntitySectionProps> = {}) {
+  const scrolled = vi.fn()
+  const view = render(wrap(
+    <section aria-labelledby="h">
+      <h3 id="h" tabIndex={-1}>過去の障害パターンの検知</h3>
+      <EntityDetectionHistorySection {...props(overrides)} />
+    </section>,
+  ))
+  const section = view.container.querySelector('section')!
+  section.scrollIntoView = scrolled
+  return { ...view, scrolled, heading: screen.getByRole('heading', { name: '過去の障害パターンの検知' }) }
+}
+
+it('パターンで絞って開いたときは、読み込んだ後に区画へ移り、区画の見出しに焦点を置く（レビューの E2）', async () => {
+  respond(page())
+  const { scrolled, heading } = renderInFrame({ pattern: 'host-conn-flapping' })
+  await screen.findByRole('table')
+  await waitFor(() => expect(heading).toHaveFocus())
+  expect(scrolled).toHaveBeenCalledTimes(1)
+})
+
+it('パターンが無いときは、区画へ移らず焦点も動かさない', async () => {
+  respond(page())
+  const { scrolled, heading } = renderInFrame()
+  await screen.findByRole('table')
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+  expect(heading).not.toHaveFocus()
+  expect(scrolled).not.toHaveBeenCalled()
 })
 
 it('壊れた応答と失敗は、一覧の位置に理由と再試行を出す', async () => {

@@ -88,7 +88,8 @@ for (const theme of ['light', 'dark'] as const) {
       const groupBefore = (await before.group.boundingBox())!.height
       const after = await open(page, width, true)
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
-      const line = after.single.getByText(/^過去の検知:/)
+      // 回数の行（C2 では行の中がリンク）。段落の高さと余白を測る
+      const line = after.single.getByText(/^過去の検知:/).locator('xpath=ancestor-or-self::p[1]')
       const metrics = await line.evaluate((el) => {
         const parse = (value: string) => (value.match(/[\d.]+/g) ?? []).map(Number)
         const luminance = ([r, g, b]: number[]) => {
