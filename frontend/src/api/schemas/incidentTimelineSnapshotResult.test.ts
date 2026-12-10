@@ -38,6 +38,20 @@ describe('スナップショットの結果保存のスキーマ', () => {
     expect(drifted.result).toBeNull()
   })
 
+  it('影響範囲・原因 VM・アラームの区間を足した結果も、無い結果も読める（Issue #578 の PR G1）', () => {
+    const added = {
+      ...emptyViewResponse(),
+      impact: { target: { moid: 'host-1', entity_type: 'HostSystem', name: 'esx-1' }, groups: [] },
+      top_vms: null,
+      alarm_intervals: { items: [], total: 0, truncated: false },
+      omitted_sections: ['top_vms'],
+    }
+    const parsed = incidentTimelineManualSnapshotDetailSchema.parse({ ...base, has_result: true, result: added })
+    expect(parsed.result?.total_items).toBe(0)
+    const legacy = incidentTimelineManualSnapshotDetailSchema.parse({ ...base, has_result: true, result: emptyViewResponse() })
+    expect(legacy.result).not.toBeNull()
+  })
+
   it.each([{}, { diffs: null, diffs_total: null }])('差分が追加される前の構成変更カードを読める（%j）', (fields) => {
     const detail = incidentTimelineManualSnapshotDetailSchema.parse({
       ...base, has_result: true, result: emptyViewResponse({

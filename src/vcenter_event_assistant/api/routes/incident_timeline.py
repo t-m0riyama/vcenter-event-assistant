@@ -91,11 +91,6 @@ def _storage_payload(result: IncidentTimelineViewResponse) -> dict[str, object]:
     return cast(dict[str, object], _truncate_details_for_storage(result.model_dump(mode="json")))
 
 
-def _fits_in_snapshot(result: IncidentTimelineViewResponse) -> bool:
-    """保存と同じ数え方（detail を切った後の JSON の UTF-8 のバイト数）で上限に収まるか。"""
-    return _json_utf8_size(_storage_payload(result)) <= MAX_SNAPSHOT_RESULT_BYTES
-
-
 def _normalize_utc_datetime(value: datetime) -> datetime:
     """SQLite 等で tzinfo が落ちた日時を UTC として補正する。"""
     if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
@@ -260,13 +255,23 @@ async def post_manual_snapshot(
         )
         view_request_payload = body.view_request.model_dump(mode="json", by_alias=True)
         # 足す前の結果で超えるなら今と同じく 413。収まるなら、上限に収まる節だけを足す（計画書 5.3）。
-        fitted = fit_timeline_context(result, _fits_in_snapshot)
+        # 収まった最後の候補の保存用の形を覚え、保存に使う（8 MiB の結果を直列化し直さない）。
+        measured: list[tuple[IncidentTimelineViewResponse, dict[str, object]]] = []
+
+        def fits(candidate: IncidentTimelineViewResponse) -> bool:
+            payload = _storage_payload(candidate)
+            if _json_utf8_size(payload) > MAX_SNAPSHOT_RESULT_BYTES:
+                return False
+            measured[:] = [(candidate, payload)]
+            return True
+
+        fitted = fit_timeline_context(result, fits)
         if fitted is None:
             raise HTTPException(
                 status_code=413,
                 detail="保存する結果が大きすぎます。期間を狭めるか、種別を減らしてからもう一度保存してください。",
             )
-        result_payload = _storage_payload(fitted)
+        result_payload = measured[0][1] if measured and measured[0][0] is fitted else _storage_payload(fitted)
         from_time, to_time = body.view_request.from_time, body.view_request.to_time
         # 旧形式の表示（結果を読めないときの再集計）用に、条件を build_request_payload にも写す。
         build_request_payload = build_request_payload or IncidentTimelineBuildRequest(

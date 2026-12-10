@@ -118,11 +118,15 @@ def fit_timeline_context(
     外した節の名前（``omitted_sections``）も含めて測る。各段では、まだ決めていない節も外したものとして名前を
     入れて測るので、後から名前が増えて上限を超えることは無い。名前さえ入らないときは、足す前の結果を返す。
     """
+    collected = [name for name in SECTION_ORDER if getattr(result, name) is not None]
+    # ふつうは全部入りが収まる。そのときは 1 回測るだけにする（全部入りが収まれば足す前の結果も収まる）。
+    full = result.model_copy(update={"omitted_sections": []})
+    if fits(full):
+        return full
     blank: dict[str, object] = {name: None for name in (*SECTION_ORDER, "omitted_sections")}
     base = result.model_copy(update=blank)
     if not fits(base):
         return None
-    collected = [name for name in SECTION_ORDER if getattr(result, name) is not None]
     fitted = base.model_copy(update={"omitted_sections": collected})
     if not fits(fitted):
         return base
