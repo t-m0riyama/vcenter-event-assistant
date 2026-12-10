@@ -26,6 +26,12 @@ import { parseApiUtcInstantMs } from '../datetime/formatIsoInTimeZone'
 
 export const NEW_ALERT_BASELINE_KEY = 'vea.new_alerts.baseline'
 export const NEW_ALERT_SEEN_KEY = 'vea.new_alerts.seen'
+/**
+ * デスクトップ通知で知らせた記憶（`newAlertNotice.ts`）。進めるのは通知の側だが、DB の作り直しで id を戻すのは
+ * ここ（`ingestAttention`）で、基準・見た記憶と一緒に行う。巻き戻しの応答は古い応答として捨てて問い合わせ直す
+ * ので、通知の側に渡すと戻しそこなう。
+ */
+export const NEW_ALERT_NOTIFIED_KEY = 'vea.new_alerts.notified'
 /** 同じタブで「見た」を記録したときに window に出すイベント（ほかのタブは storage イベントで知る） */
 export const NEW_ALERTS_SEEN_EVENT = 'vea:new-alerts-seen'
 /**
@@ -352,6 +358,8 @@ export function ingestAttention(att: DashboardAttention, sentQuery: string): Cou
     const to = latestFired ?? 0
     clampHistoryId('session', NEW_ALERT_BASELINE_KEY, scope.session, to)
     clampHistoryId('local', NEW_ALERT_SEEN_KEY, scope.user, to)
+    // 知らせた記憶も戻す（戻さないと、使い回された小さい id の発火を件数では数えるのに知らせない）
+    clampHistoryId('local', NEW_ALERT_NOTIFIED_KEY, scope.user, to)
     return { count: null, stale: true, rolledBackTo: to, baseline: false }
   }
   if (sentQuery !== attentionQuery()) return { count: null, stale: true, rolledBackTo: null, baseline: false }

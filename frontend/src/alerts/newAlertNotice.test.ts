@@ -47,10 +47,15 @@ function attention(
   }
 }
 
-/** 今の基準で問い合わせ、件数と通知の両方に取り込む（App と同じ順） */
+/**
+ * 今の基準で問い合わせ、件数と通知の両方に取り込む（`useNewAlertCount` と同じ順）。古い応答（`stale`）なら
+ * フックと同じく通知を作らない（フックはそこで問い合わせ直す）。
+ */
 function poll(att: DashboardAttention) {
   const sent = attentionQuery()
-  return noticeFromAttention(att, ingestAttention(att, sent))
+  const result = ingestAttention(att, sent)
+  if (result.stale) return null
+  return noticeFromAttention(att, result)
 }
 
 beforeEach(() => {

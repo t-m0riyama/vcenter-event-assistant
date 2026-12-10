@@ -17,6 +17,7 @@ import {
   isNewFired,
   laterAt,
   laterCursor,
+  NEW_ALERT_NOTIFIED_KEY,
   readCursor,
   readOwned,
   writeCursor,
@@ -25,7 +26,7 @@ import {
   type CountResult,
 } from './newAlertCount'
 
-export const NEW_ALERT_NOTIFIED_KEY = 'vea.new_alerts.notified'
+export { NEW_ALERT_NOTIFIED_KEY }
 export const DESKTOP_NOTIFICATION_ENABLED_KEY = 'vea.desktop_notifications_enabled'
 
 /** まとめた通知の本文に名前を並べる数 */
@@ -100,18 +101,14 @@ function buildNotification(fired: FiredRow[], alarms: AlarmRow[], unlisted: Unli
 
 /**
  * attention の応答（件数に取り込んだ後の結果と組で）から、まだ知らせていない行を知らせる内容にし、知らせた
- * 記憶を進める。基準を取った最初の応答と、記憶を戻した応答では知らせない（戻したときは知らせた記憶も戻す）。
+ * 記憶を進める。基準を取った最初の応答と、古い応答（記憶を戻した応答を含む）では知らせない（知らせた記憶は `ingestAttention` が基準と一緒に戻す）。
  */
 export function noticeFromAttention(att: DashboardAttention, result: CountResult): NewAlertNotification | null {
   const scope = activeNewAlertScope()
   if (scope === null || result.baseline) return null
+  // 巻き戻した応答は古い応答として捨てる。知らせた記憶は ingestAttention が戻してある
+  if (result.stale || result.rolledBackTo !== null) return null
   const notified = readCursor('local', NEW_ALERT_NOTIFIED_KEY, scope.user)
-  if (result.rolledBackTo !== null) {
-    if (notified !== null && notified.historyId > result.rolledBackTo) {
-      writeCursor('local', NEW_ALERT_NOTIFIED_KEY, scope.user, { ...notified, historyId: result.rolledBackTo })
-    }
-    return null
-  }
   const newFired = att.new_fired
   const newAlarms = att.new_red_alarms
   if (!newFired && !newAlarms) return null
