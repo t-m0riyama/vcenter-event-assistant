@@ -73,6 +73,18 @@
   text-align: left;
 }
 
+/* 削除済みは、ボタンの名前に含めて読み上げにも入れ、見た目は弱い文字にする */
+.symptom-start__removed {
+  margin-inline-start: var(--spacing-2);
+  font-weight: normal;
+  color: var(--color-text-secondary);
+}
+
+/* ヒントの最後の 1 文字だけが次の行に残らないようにする */
+.symptom-start .hint {
+  text-wrap: pretty;
+}
+
 .symptom-start__error {
   display: flex;
   flex-wrap: wrap;

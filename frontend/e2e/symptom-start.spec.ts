@@ -4,8 +4,11 @@ import { expect, test } from './fixtures'
 
 const VC = '11111111-1111-4111-8111-111111111111'
 
-test('概要で症状と対象を選ぶと、症状の条件のタイムラインが 1 回の操作で開き、案内が出る。案内を閉じると URL から症状が消える', async ({ page }) => {
-  await page.route('**/api/search?*', (route) => route.fulfill({
+test('概要で症状と対象を選ぶと、症状の条件のタイムラインが 1 回の操作で開き、案内が出る。案内を閉じると URL から症状が消え、フォーカスは要約の行の入口へ移る', async ({ page }) => {
+  const searchedTypes: string[][] = []
+  await page.route('**/api/search?*', (route) => {
+    searchedTypes.push(new URL(route.request().url()).searchParams.getAll('entity_types'))
+    return route.fulfill({
     json: {
       query: 'db',
       entities: {
@@ -18,7 +21,8 @@ test('概要で症状と対象を選ぶと、症状の条件のタイムライ�
       event_types: { items: [], total: 0 },
       incidents: { items: [], total: 0 },
     },
-  }))
+    })
+  })
   await page.setViewportSize({ width: 1366, height: 768 })
   await page.goto('/#/summary')
 
@@ -28,8 +32,9 @@ test('概要で症状と対象を選ぶと、症状の条件のタイムライ�
   await dialog.getByRole('radio', { name: 'VM が遅い' }).check()
   await dialog.getByRole('searchbox', { name: /対象を探す/ }).fill('db')
   const candidates = dialog.getByRole('list', { name: '対象の候補' })
-  // VM が遅いでは VM だけを候補にする
-  await expect(candidates.getByRole('button')).toHaveText(['db-01（VM・vc-a）'])
+  // VM が遅いでは VM とホストだけをサーバーで探す
+  await expect(candidates.getByRole('button')).toHaveText(['db-01（VM・vc-a）', 'db-host（ホスト・vc-a）'])
+  expect(searchedTypes.at(-1)).toEqual(['VirtualMachine', 'HostSystem'])
   await candidates.getByRole('button', { name: 'db-01（VM・vc-a）' }).click()
   await dialog.getByRole('button', { name: 'タイムラインを開く' }).click()
 
@@ -54,4 +59,6 @@ test('概要で症状と対象を選ぶと、症状の条件のタイムライ�
   await expect(guide).toBeHidden()
   await expect(page).not.toHaveURL(/symptom=/)
   await expect(page).toHaveURL(/entity_moid=vm-42/)
+  // 閉じたら、要約の行に戻る入口へフォーカスを移す
+  await expect(page.locator('.timeline-lead').getByRole('button', { name: '症状から調査を始める' })).toBeFocused()
 })

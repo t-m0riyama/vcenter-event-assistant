@@ -6,6 +6,7 @@ import { CurrentAlarms } from '../alarms/AlarmPanels'
 import { RunningTasks } from '../alarms/RunningTasks'
 
 import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react'
+import { flushSync } from 'react-dom'
 
 import { apiGet } from '../../api'
 import type { IncidentTimelineManualSnapshotListItem } from '../../api/schemas'
@@ -51,7 +52,7 @@ import { TimelineEvidenceSection, type RecordedEvidence } from './TimelineEviden
 import { TIMELINE_VIEWER_REASON } from './timelineEvidence'
 import { useTimelineExportActivity } from './useTimelineExportActivity'
 import { ConfigChangesCard, TimelineHighlights } from './TimelineHighlights'
-import { findSymptom } from './symptoms'
+import { findSymptom, symptomTargetKind } from './symptoms'
 import { TimelineSymptomGuide } from './TimelineSymptomGuide'
 import { emptyClueNotes } from './symptomEmptyClues'
 import { SymptomStartButton } from '../../components/SymptomStart'
@@ -345,6 +346,7 @@ export function TimelinePanel({
   const alarmPickerRef = useRef<HTMLSelectElement>(null)
   const [clueTab, setClueTab] = useState<ClueTab>('detection')
   // 症状から開いたら（同じ症状を選び直したときも）、その症状で最初に見る手掛かりのタブを開く（Issue #554）。
+  const symptomStartRef = useRef<HTMLButtonElement>(null)
   const [appliedSymptomNonce, setAppliedSymptomNonce] = useState(0)
   if (c.symptomNonce !== appliedSymptomNonce) {
     setAppliedSymptomNonce(c.symptomNonce)
@@ -1810,11 +1812,23 @@ export function TimelinePanel({
             navigate(2, 'clues')
           }}
         />
-        {!c.symptom && <SymptomStartButton onNavigate={onNavigate} className="btn btn--gray timeline-lead__symptom" />}
+        {!c.symptom && (
+          <SymptomStartButton onNavigate={onNavigate} className="btn btn--gray timeline-lead__symptom" buttonRef={symptomStartRef} />
+        )}
       </div>
       <TimelineSymptomGuide
         symptom={c.symptom}
-        onClose={c.clearSymptom}
+        target={{
+          kind: symptomTargetKind(c.conditions.entityMoid),
+          detailHref: c.conditions.vcenterId && c.conditions.entityMoid
+            ? entityDetailHash({ vcenterId: c.conditions.vcenterId, moid: c.conditions.entityMoid, range: entityRangeOf(c.conditions.range) })
+            : null,
+        }}
+        onClose={() => {
+          // 閉じると案内の中のボタンが消えるので、要約の行に戻る入口へフォーカスを移す
+          flushSync(() => c.clearSymptom())
+          symptomStartRef.current?.focus()
+        }}
         onNavigate={onNavigate}
         metrics={symptomMetricScope}
         onOpenInMetrics={onOpenInMetrics}

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type RefObject } from 'react'
 
 import type { SearchEntity } from '../api/schemas'
 import { SEARCH_QUERY_MAX_LENGTH, SEARCH_QUERY_MIN_LENGTH, searchAll } from '../api/search'
@@ -16,8 +16,11 @@ type Candidate = SymptomTarget & { readonly entityType: string; readonly vcenter
 type Search =
   | { readonly status: 'idle' }
   | { readonly status: 'loading' }
-  | { readonly status: 'ready'; readonly candidates: readonly Candidate[] }
+  | { readonly status: 'ready'; readonly candidates: readonly Candidate[]; readonly total: number }
   | { readonly status: 'error'; readonly message: string }
+
+/** 問い合わせた語と、その結果。語が今の入力と違えば、結果を出さない（入力を変えたらすぐ前の候補を消す）。 */
+type Fetched = { readonly query: string; readonly search: Search }
 
 function typeLabel(entityType: string): string {
   return ENTITY_TYPE_LABELS[entityType] ?? entityType
@@ -28,8 +31,9 @@ function candidateLabel(candidate: Candidate): string {
 }
 
 function toCandidates(items: readonly SearchEntity[], symptom: Symptom): Candidate[] {
+  // サーバーで症状の種類に絞って探す。古いサーバーが絞らずに返しても、ほかの種類は出さない
   return items
-    .filter((item) => symptom.targetTypes.includes(item.entity_type))
+    .filter((item) => (symptom.targetTypes as readonly string[]).includes(item.entity_type))
     .map((item) => ({
       vcenterId: item.vcenter_id,
       moid: item.moid,
@@ -40,7 +44,7 @@ function toCandidates(items: readonly SearchEntity[], symptom: Symptom): Candida
     }))
 }
 
-/** 症状の対象を名前の一部で探す欄（横断検索の `/api/search` の対象の候補を、症状の対象の種類で絞る）。 */
+/** 症状の対象を名前の一部で探す欄（横断検索の `/api/search` で、症状の対象の種類の対象だけを探す）。 */
 function TargetPicker({ symptom, target, onPick }: {
   symptom: Symptom
   target: Candidate | null
@@ -48,22 +52,27 @@ function TargetPicker({ symptom, target, onPick }: {
 }) {
   const inputId = useId()
   const [query, setQuery] = useState('')
-  const [fetched, setSearch] = useState<Search>({ status: 'idle' })
+  const [fetched, setFetched] = useState<Fetched>({ query: '', search: { status: 'idle' } })
   const [retry, setRetry] = useState(0)
   const trimmed = query.trim()
   const tooShort = [...trimmed].length < SEARCH_QUERY_MIN_LENGTH
-  // 短い語では問い合わせず、前の結果も出さない
-  const search: Search = tooShort ? { status: 'idle' } : fetched
+  // 短い語では問い合わせず、前の結果も出さない。語を変えたら、新しい結果が届くまで「検索中」にする
+  const search: Search = tooShort ? { status: 'idle' } : fetched.query === trimmed ? fetched.search : { status: 'loading' }
   const types = symptom.targetTypes.map(typeLabel).join('・')
 
   useEffect(() => {
     if (tooShort) return
     const controller = new AbortController()
     const timer = window.setTimeout(() => {
-      setSearch({ status: 'loading' })
-      searchAll(trimmed, controller.signal).then(
-        (data) => { if (!controller.signal.aborted) setSearch({ status: 'ready', candidates: toCandidates(data.entities.items, symptom) }) },
-        (error: unknown) => { if (!controller.signal.aborted) setSearch({ status: 'error', message: toErrorMessage(error) }) },
+      setFetched({ query: trimmed, search: { status: 'loading' } })
+      searchAll(trimmed, controller.signal, symptom.targetTypes).then(
+        (data) => {
+          if (controller.signal.aborted) return
+          setFetched({ query: trimmed, search: { status: 'ready', candidates: toCandidates(data.entities.items, symptom), total: data.entities.total } })
+        },
+        (error: unknown) => {
+          if (!controller.signal.aborted) setFetched({ query: trimmed, search: { status: 'error', message: toErrorMessage(error) } })
+        },
       )
     }, DEBOUNCE_MS)
     return () => {
@@ -95,13 +104,16 @@ function TargetPicker({ symptom, target, onPick }: {
       <p className="hint">対象を選ばずに開くと、すべての vCenter のすべての対象で開きます。</p>
       <div aria-live="polite">
         {search.status === 'loading' && <p className="hint">検索中…</p>}
-        {search.status === 'ready' && search.candidates.length === 0 && (
+        {search.status === 'ready' && search.total === 0 && (
           <p className="hint">名前に「{trimmed}」を含む{types}は見つかりません。名前を見直してください。</p>
+        )}
+        {search.status === 'ready' && search.total > search.candidates.length && (
+          <p className="hint">候補が多いので、名前をもっと入れてください（{search.total} 件のうち {search.candidates.length} 件を表示）。</p>
         )}
       </div>
       {search.status === 'error' && (
         <div className="symptom-start__error">
-          <p className="field-error">対象を検索できませんでした。{search.message}</p>
+          <p className="field-error" role="alert">対象を検索できませんでした。{search.message}</p>
           <button type="button" className="btn btn--gray" onClick={() => setRetry((n) => n + 1)}>対象の検索を再試行</button>
         </div>
       )}
@@ -111,8 +123,8 @@ function TargetPicker({ symptom, target, onPick }: {
             <li key={`${candidate.vcenterId}:${candidate.moid}`}>
               <button type="button" className="btn btn--gray" onClick={() => onPick(candidate)}>
                 {candidateLabel(candidate)}
+                {candidate.removed && <span className="symptom-start__removed">削除済み</span>}
               </button>
-              {candidate.removed && <span className="hint">削除済み</span>}
             </li>
           ))}
         </ul>
@@ -146,7 +158,7 @@ function SymptomStartDialog({ onOpen, onClose }: { onOpen: (hash: string) => voi
   const choose = (next: Symptom) => {
     setSymptomId(next.id)
     clear('symptom')
-    if (target && !next.targetTypes.includes(target.entityType)) setTarget(null)
+    if (target && !(next.targetTypes as readonly string[]).includes(target.entityType)) setTarget(null)
   }
 
   const submit = (event: FormEvent) => {
@@ -221,12 +233,15 @@ function navigateToHash(hash: string) {
  * 症状から調査を始める入口（Issue #554）。概要とタイムラインに置く。
  * `onNavigate` は App の画面の移り方（履歴に残し、移った先の見出しへフォーカスを移す）。無ければハッシュを書き換える。
  */
-export function SymptomStartButton({ onNavigate, className = 'btn btn--gray' }: {
+export function SymptomStartButton({ onNavigate, className = 'btn btn--gray', buttonRef: outerRef }: {
   onNavigate?: (hash: string) => void
   className?: string
+  /** ボタンの要素（外からフォーカスを移すとき）。無ければ中で持つ。 */
+  buttonRef?: RefObject<HTMLButtonElement | null>
 }) {
   const [open, setOpen] = useState(false)
-  const buttonRef = useRef<HTMLButtonElement>(null)
+  const innerRef = useRef<HTMLButtonElement>(null)
+  const buttonRef = outerRef ?? innerRef
   return (
     <>
       <button ref={buttonRef} type="button" className={className} aria-haspopup="dialog" onClick={() => setOpen(true)}>

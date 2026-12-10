@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { TimelineSymptomId } from '../../routing/timelineHash'
 import { jsonResponse } from '../../test/timelineViewFixtures'
+import { symptomTargetKind } from './symptoms'
 import { TimelineSymptomGuide } from './TimelineSymptomGuide'
 
 const VC = '11111111-1111-4111-8111-111111111111'
@@ -29,11 +30,13 @@ function show(symptom: TimelineSymptomId, options: {
 } = {}) {
   const onOpenInMetrics = vi.fn()
   const onWiden = vi.fn()
+  const metrics = options.metrics === undefined ? { ...period, vcenterId: VC, entityMoid: 'host-7', entityName: 'esx01' } : options.metrics
   render(
     <TimelineSymptomGuide
       symptom={symptom}
+      target={{ kind: symptomTargetKind(metrics?.entityMoid), detailHref: null }}
       onClose={vi.fn()}
-      metrics={options.metrics === undefined ? { ...period, vcenterId: VC, entityMoid: 'host-7', entityName: 'esx01' } : options.metrics}
+      metrics={metrics}
       onOpenInMetrics={onOpenInMetrics}
       emptyClues={options.emptyClues ?? null}
       onWiden={onWiden}
@@ -93,14 +96,14 @@ describe('症状の案内の対応手順（Issue #554 の PR2）', () => {
   it('開くと手順を取得し、表の順に手順と診断コマンドの名前を出して、実行はインシデントからと添える。閉じて開き直しても取り直さない', async () => {
     const fetchMock = stubProcedures(() => jsonResponse(PROCEDURES))
     const { guide } = show('host-down')
-    const toggle = within(guide).getByRole('button', { name: '対応手順（3 件）' })
+    const toggle = within(guide).getByRole('button', { name: '対応手順（4 件）' })
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
     expect(fetchMock).not.toHaveBeenCalled()
     fireEvent.click(toggle)
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
     expect(within(guide).getByText('対応手順を読み込み中…')).toBeInTheDocument()
     const panel = await within(guide).findByRole('list', { name: '対応手順' })
-    // 表の順（host-conn-flapping → host-reconnect-failed → ha-failover）。応答に無いものは出さない
+    // 表の順（host-conn-flapping → host-reconnect-failed → ha-failover → nic-link-flapping）。応答に無いものは出さない
     expect(within(panel).getAllByRole('heading').map((h) => h.textContent)).toEqual(['ホストの接続の繰り返し', 'HA のフェイルオーバー'])
     expect(panel).toHaveTextContent('管理ネットワークを確かめる')
     expect(panel).toHaveTextContent('診断コマンド: NIC の一覧')
@@ -126,7 +129,7 @@ describe('症状の案内の対応手順（Issue #554 の PR2）', () => {
   it('権限が無いときは、その旨だけを出し、再試行は出さない', async () => {
     stubProcedures(() => jsonResponse({ detail: 'forbidden' }, 403))
     const { guide } = show('host-down')
-    fireEvent.click(within(guide).getByRole('button', { name: '対応手順（3 件）' }))
+    fireEvent.click(within(guide).getByRole('button', { name: '対応手順（4 件）' }))
     await waitFor(() => expect(guide).toHaveTextContent('対応手順を見る権限がありません。'))
     expect(within(guide).queryByRole('button', { name: '対応手順を再試行' })).toBeNull()
   })
