@@ -288,6 +288,58 @@ it('timeline: refetches when the refresh revision changes', async () => {
   expect(apiGet).toHaveBeenCalledTimes(2)
 })
 
+it('timeline: keeps the rows while refreshing and after a failed refresh, with a retry', async () => {
+  vi.mocked(apiGet)
+    .mockResolvedValueOnce(page([task({ operation: 'before' })]))
+    .mockRejectedValueOnce(new Error('down'))
+    .mockResolvedValueOnce(page([task({ operation: 'after' })]))
+  const view = renderTasks({ refreshRevision: 0 })
+  await screen.findByText('before')
+  view.rerender(wrap(<RunningTasks active vcenterId="" entityMoid={null} refreshRevision={1} />))
+  expect(screen.getByText('before')).toBeInTheDocument()
+  expect(await screen.findByText(/^更新に失敗しました（.+ の結果を表示しています）。$/)).toBeInTheDocument()
+  expect(screen.getByText('before')).toBeInTheDocument()
+  expect(screen.queryByText('取得失敗')).not.toBeInTheDocument()
+  expect(screen.getByText('before').closest('details')!.querySelector('summary')!).toHaveTextContent(/・更新失敗$/)
+  expect(screen.getByText(/^更新に失敗しました/).closest('[role="alert"]')).not.toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '実行中のタスクを再試行' }))
+  expect(await screen.findByText('after')).toBeInTheDocument()
+  expect(screen.getByText('after').closest('details')!.querySelector('summary')!).not.toHaveTextContent('更新失敗')
+})
+
+it('timeline: does not announce the failure where the panel failure banner already does', async () => {
+  vi.mocked(apiGet).mockRejectedValueOnce(new Error('down'))
+  render(wrap(<RunningTasks active vcenterId="" entityMoid={null} announceError={false} />))
+  const text = await screen.findByText(/実行中のタスクを取得できませんでした。/)
+  expect(text.closest('[role="alert"]')).toBeNull()
+})
+
+it('dashboard: keeps the counts after a failed automatic refresh', async () => {
+  vi.mocked(apiGet).mockResolvedValueOnce(summary({ running_count: 7 })).mockRejectedValueOnce(new Error('down'))
+  render(wrap(<RunningTaskSummary />))
+  await screen.findByText(/実行中: 7/)
+  await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000) })
+  expect(await screen.findByText(/^更新に失敗しました（.+ の結果を表示しています）。$/)).toBeInTheDocument()
+  expect(screen.getByText(/実行中: 7/)).toBeInTheDocument()
+  expect(screen.queryByText('実行中のタスクを取得できませんでした。')).not.toBeInTheDocument()
+})
+
+it('dashboard: shows the failure and a retry when a refresh after "disabled" fails (PR #631 Codex)', async () => {
+  vi.mocked(apiGet)
+    .mockResolvedValueOnce(summary({ status: 'disabled', vcenters: [] }))
+    .mockRejectedValueOnce(new Error('down'))
+    .mockResolvedValueOnce(summary({ running_count: 5 }))
+  render(wrap(<RunningTaskSummary />))
+  await screen.findByText('実行中のタスク: 収集は無効です（サーバーの設定）。')
+  await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000) })
+  const notice = await screen.findByText(/^更新に失敗しました（.+ の結果を表示しています）。$/)
+  expect(notice.closest('[role="alert"]')).not.toBeNull()
+  expect(screen.getByText('実行中のタスク: 収集は無効です（サーバーの設定）。')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '実行中のタスクを再試行' }))
+  expect(await screen.findByText(/実行中: 5/)).toBeInTheDocument()
+  expect(screen.queryByText(/更新に失敗しました/)).not.toBeInTheDocument()
+})
+
 it('timeline: does not request while the tab is inactive', () => {
   renderTasks({ active: false })
   expect(apiGet).not.toHaveBeenCalled()

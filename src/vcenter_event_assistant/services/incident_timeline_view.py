@@ -37,7 +37,6 @@ from sqlalchemy import (
     select,
     text,
     tuple_,
-    union_all,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -73,7 +72,6 @@ from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
 from vcenter_event_assistant.db.models import (
     AlertHistory,
     AlertRule,
-    RELATED_ENTITY_ROLE_PREDICATE,
     EventEntity,
     EventRecord,
     InventoryConfigDiff,
@@ -107,20 +105,22 @@ from vcenter_event_assistant.services.alerting.alert_entity_resolution import (
     resolve_metric_entities_at,
 )
 from vcenter_event_assistant.services.alerting.alert_eval_common import (
-    EventPatternScope,
-    event_pattern_context_key,
-    event_pattern_scope_key,
     is_reserved_moid,
-    metric_context_key,
     parse_event_pattern_context_key,
     parse_event_pattern_scope,
 )
+from vcenter_event_assistant.services.alerting.entity_alert_keys import entity_alert_condition
 from vcenter_event_assistant.services.chat.aggregation_limiter import (
     AggregationBusy,
     AggregationLimitExceeded,
     aggregation_slot,
 )
 from vcenter_event_assistant.services.chat.chat_period_metrics import METRIC_CPU, METRIC_MEM
+from vcenter_event_assistant.services.entity_event_filter import (
+    entity_event_match,
+    entity_match_column,
+    primary_entity_match,
+)
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
 from vcenter_event_assistant.services.event_patterns.detection import PatternDetection
 from vcenter_event_assistant.services.event_patterns.group_relations import (
@@ -244,7 +244,6 @@ _ALERT_LEVELS: frozenset[str] = frozenset({"critical", "error", "warning"})
 
 EntityMatch = Literal["primary", "related", "member"]
 # 関連する対象の照合で子の表を引く部分索引（モデルと移行 c572e1a7d0b4 で作る）
-_RELATED_MOID_INDEX = "ix_event_entities_related_moid"
 
 
 # --- 内部表現 ---------------------------------------------------------------------------
@@ -1819,71 +1818,17 @@ async def _collect_detected_patterns(session: AsyncSession, scope: _Scope) -> _D
 def _primary_entity_match(scope: _Scope, events: Any = EventRecord) -> ColumnElement[bool] | None:
     """moid で絞るとき、イベントの主な対象（events の列）が一致する条件。moid で絞らないときは None。
 
-    moid の無い古い行は、対象名（大文字と小文字だけを無視した完全一致）で拾う。``events`` は events の表か別名。
+    条件は ``services/entity_event_filter.py`` の共通の関数で作る（``GET /api/events`` と同じ）。
     """
-    entity, entity_moid = scope.entity, scope.entity_moid
-    if entity_moid is None:
-        return None
-    match_moid: ColumnElement[bool] = events.entity_moid == entity_moid
-    if entity:
-        match_moid = or_(
-            match_moid,
-            and_(
-                or_(events.entity_moid.is_(None), events.entity_moid == ""),
-                equals_case_insensitive(events.entity_name, entity),
-            ),
-        )
-    return match_moid
+    return primary_entity_match(scope.entity_moid, scope.entity, events)
 
 
 def _entity_moid_match(scope: _Scope) -> ColumnElement[bool] | None:
     """moid で絞るときのイベントの条件。主な対象の一致に、関連する対象（子の表）の一致を足す（Issue #572）。
 
-    主な対象で一致するイベントの id と、子の表で同じ vCenter と moid を持つイベントの id を UNION ALL にし、
-    相関のない ``events.id IN (...)`` 1 つにする（重なった id は IN の照合に影響しない）。
-    主な対象の枝は ``_primary_entity_match`` の OR を単純な条件ごとの枝に分け、どの枝も events の索引
-    ``(vcenter_id, entity_moid)`` で引けるようにする（OR のままだと SQLite は vCenter の全イベントを読む）。
-    子の表の枝は、所属の役割（``MEMBERSHIP_ENTITY_ROLES``）を除いた部分索引 ``ix_event_entities_related_moid``
-    で引く。条件は索引と同じ文字列（``RELATED_ENTITY_ROLE_PREDICATE``）にする。所属の行を索引ごと除くので、
-    クラスタで絞っても子の表の全行を読まない。
-    実際の計画（10 万件で確認）: SQLite は events を ``(vcenter_id, occurred_at)`` の索引で期間を読み、各行の id を
-    副問い合わせの結果（各枝は上の索引で引く）と照合する。PostgreSQL は各枝を索引で読み（子の表は Index Only
-    Scan）、id の重複を HashAggregate で除いたあと、id ごとに ``events_pkey`` を引いて期間と vCenter を Filter で
-    確かめる。そのため PostgreSQL の時間は、id の数（主な対象と関連する対象の行の合計）にほぼ比例する。
-    子の表の枝には期間の条件が無いので、id の数は保持期間の全体で数える。
-    ``主な対象の条件 OR id IN (子の表)`` の形にすると、PostgreSQL は OR の中の副問い合わせを索引の
-    BitmapOr に入れられず、vCenter の期間内のイベントをすべて読む（10 万件で変更前の約 10 倍になった）。
-    相関のある EXISTS は行ごとに子の表を引き、JOIN は子の行の数だけイベントが重なる。
-    PostgreSQL 専用の ``id = ANY(ARRAY(...))`` も試したが、読む行の数が同じなので時間はほぼ変わらなかった。
-
-    moid は vCenter の中でしか一意でないので、vCenter の指定が無いときは子の表を使わない（別の vCenter の
-    同じ moid を拾わない）。/view は moid に vCenter を必須にし、手掛かりの vCenter はアラームの区間の列（NULL 不可）。
+    本体と、索引・計画の説明は ``entity_event_filter.entity_event_match`` にある（Issue #553 で共通にした）。
     """
-    primary = _primary_entity_match(scope)
-    vcenter_id, entity_moid, entity = scope.vcenter_id, scope.entity_moid, scope.entity
-    if primary is None or vcenter_id is None:
-        return primary
-    own = aliased(EventRecord, name="primary_events")
-    branches = [select(own.id).where(own.vcenter_id == vcenter_id, own.entity_moid == entity_moid)]
-    if entity:
-        # moid の無い古い行（NULL と空文字）を名前で拾う。_primary_entity_match と同じ条件を枝に分けたもの
-        branches += [
-            select(own.id).where(
-                own.vcenter_id == vcenter_id, missing, equals_case_insensitive(own.entity_name, entity)
-            )
-            for missing in (own.entity_moid.is_(None), own.entity_moid == "")
-        ]
-    branches.append(
-        select(EventEntity.event_id)
-        .where(
-            EventEntity.vcenter_id == vcenter_id,
-            EventEntity.entity_moid == entity_moid,
-            text(f"event_entities.{RELATED_ENTITY_ROLE_PREDICATE}"),
-        )
-        # 統計の無い SQLite は、同じ先頭列の ix_event_entities_vcenter_id_entity_moid を選び、所属の行まで読む
-        .with_hint(EventEntity.__table__, indexed_by(_RELATED_MOID_INDEX), dialect_name="sqlite")
-    )
-    return EventRecord.id.in_(union_all(*branches))
+    return entity_event_match(scope.vcenter_id, scope.entity_moid, scope.entity)
 
 
 def _event_filters(
@@ -1916,10 +1861,8 @@ def _event_list_columns(scope: _Scope) -> tuple[Any, ...]:
     Python で比べ直すと、名前の一致（SQLite の lower は ASCII だけを変える）が WHERE とずれうる。
     子の表には主な対象も入るので、「主な対象の条件が真なら primary、偽なら related」の一方向で決める。
     """
-    primary = _primary_entity_match(scope)
-    if primary is None or scope.vcenter_id is None:
-        return _EVENT_LIST_COLUMNS
-    return (*_EVENT_LIST_COLUMNS, case((primary, literal("primary")), else_=literal("related")).label("entity_match"))
+    column = entity_match_column(scope.vcenter_id, scope.entity_moid, scope.entity)
+    return _EVENT_LIST_COLUMNS if column is None else (*_EVENT_LIST_COLUMNS, column)
 
 
 async def _collect_events(session: AsyncSession, scope: _Scope) -> _Collected:
@@ -2128,18 +2071,7 @@ async def _collect_alerts(session: AsyncSession, scope: _Scope) -> _Collected:
         .limit(scope.max_rows + 1)
     )
     if scope.entity_moid is not None and scope.vcenter_id is not None:
-        stmt = stmt.where(
-            or_(
-                and_(
-                    AlertRule.rule_type == "metric_threshold",
-                    AlertHistory.context_key == metric_context_key(scope.vcenter_id, scope.entity_moid),
-                ),
-                and_(
-                    AlertRule.rule_type == "event_pattern",
-                    AlertHistory.context_key.in_(_event_pattern_keys_of(scope.vcenter_id, scope.entity_moid)),
-                ),
-            )
-        )
+        stmt = stmt.where(entity_alert_condition(AlertHistory.context_key, scope.vcenter_id, scope.entity_moid))
     elif scope.vcenter_id is not None:
         # 対象を持つアラートは、行数の上限より前に vCenter で絞る。
         # event_score は vCenter にまたがる情報として残す。
@@ -2189,21 +2121,6 @@ async def _collect_alerts(session: AsyncSession, scope: _Scope) -> _Collected:
         scope.bucket_count,
     )
     return _Collected(entries=entries, overview={"alert": counts})
-
-
-def _event_pattern_keys_of(vcenter_id: uuid.UUID, entity_moid: str) -> list[str]:
-    """対象で絞ったタイムラインに出す event_pattern の鍵（ホストの鍵と、その moid をクラスタとする鍵）。"""
-    if is_reserved_moid(entity_moid):
-        return []
-    cluster = EventPatternScope("cluster", entity_moid)
-    return [
-        key
-        for pattern in BUILTIN_PATTERNS
-        for key in (
-            event_pattern_context_key(vcenter_id, entity_moid, pattern.id),
-            event_pattern_scope_key(vcenter_id, cluster, pattern.id),
-        )
-    ]
 
 
 def _alert_entry(

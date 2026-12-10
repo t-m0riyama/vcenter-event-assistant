@@ -14,9 +14,11 @@ from vcenter_event_assistant.api.auth_deps import RequireOperator, RequireViewer
 from vcenter_event_assistant.api.datetime_utils import to_utc
 from vcenter_event_assistant.api.schemas.base import UtcDateTime
 from vcenter_event_assistant.api.deps import get_app_settings, get_session
+from vcenter_event_assistant.api.query_validation import OptionalEntityMoidQuery
 from vcenter_event_assistant.api.schemas import (
     EventDetailRead,
     EventListResponse,
+    EventListRow,
     EventRateBucket,
     EventRateSeriesResponse,
     EventRead,
@@ -28,6 +30,7 @@ from vcenter_event_assistant.services.event_repository import (
     event_rate_bucket_count,
     get_event_rate_series,
 )
+from vcenter_event_assistant.services.entity_event_filter import entity_event_match, entity_match_column
 from vcenter_event_assistant.services.incidents import fits_integer_id
 from vcenter_event_assistant.services.event_type_guide_attach import attach_type_guides_to_event_reads
 from vcenter_event_assistant.services.sql_like import contains_case_insensitive as _contains_case_insensitive
@@ -119,16 +122,37 @@ async def list_events(
     message_contains: str | None = Query(default=None),
     comment_contains: str | None = Query(default=None),
     entity_contains: str | None = Query(default=None),
+    entity_moid: OptionalEntityMoidQuery = None,
+    entity: str | None = Query(default=None, max_length=1024),
     limit: int = Query(default=100, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ) -> EventListResponse:
+    """イベントの一覧（新しい順）。
+
+    ``entity_moid`` を渡すと、その対象を主な対象か関連する対象に持つイベントに絞り、各行に ``entity_match`` を付ける
+    （Issue #553。条件はタイムラインと同じ ``services/entity_event_filter.py``）。moid は vCenter の中でしか一意で
+    ないので ``vcenter_id`` が必要（無ければ 422）。そのときだけ期間の終わりを含まない（``[from, to)``。タイムラインと
+    同じ）。渡さないときの終わりを含む（``<= to``）既存の挙動は変えない。
+    ``entity``（対象の名前）は ``entity_moid`` と一緒に渡し、moid の無い古い行を名前の完全一致（大文字と小文字を
+    区別しない）で拾う。タイムラインの ``entity`` と同じ意味で、タイムラインの条件を写した一覧がタイムラインと
+    同じイベントを出すために使う（PR #632 の指摘）。名前の部分一致は ``entity_contains``。
+    """
+    if entity_moid is not None and vcenter_id is None:
+        raise HTTPException(status_code=422, detail="対象の moid（entity_moid）で絞るときは、vCenter（vcenter_id）も指定してください。")
+    rescue_name = _strip_query(entity)
+    if rescue_name is not None and entity_moid is None:
+        raise HTTPException(status_code=422, detail="対象の名前（entity）は、対象の moid（entity_moid）と一緒に指定してください。")
     conditions = []
     if vcenter_id is not None:
         conditions.append(EventRecord.vcenter_id == vcenter_id)
     if from_time is not None:
         conditions.append(EventRecord.occurred_at >= to_utc(from_time))
     if to_time is not None:
-        conditions.append(EventRecord.occurred_at <= to_utc(to_time))
+        end = to_utc(to_time)
+        conditions.append(EventRecord.occurred_at < end if entity_moid is not None else EventRecord.occurred_at <= end)
+    moid_match = entity_event_match(vcenter_id, entity_moid, rescue_name)
+    if moid_match is not None:
+        conditions.append(moid_match)
     if min_score is not None:
         conditions.append(EventRecord.notable_score >= min_score)
 
@@ -153,13 +177,23 @@ async def list_events(
         count_q = count_q.where(*conditions)
     total = int((await session.execute(count_q)).scalar_one() or 0)
 
-    q = select(EventRecord)
+    match_column = entity_match_column(vcenter_id, entity_moid, rescue_name)
+    q = select(EventRecord) if match_column is None else select(EventRecord, match_column)
     if conditions:
         q = q.where(*conditions)
-    q = q.order_by(EventRecord.occurred_at.desc()).offset(offset).limit(limit)
+    # 同じ時刻の行の順を決める（ページの境目で行が重なったり抜けたりしないように）
+    q = q.order_by(EventRecord.occurred_at.desc(), EventRecord.id.desc()).offset(offset).limit(limit)
     res = await session.execute(q)
-    rows = list(res.scalars().all())
-    items = await attach_type_guides_to_event_reads(session, rows)
+    if match_column is None:
+        pairs = [(record, None) for record in res.scalars().all()]
+    else:
+        pairs = [(row[0], row[1]) for row in res.all()]
+    reads = await attach_type_guides_to_event_reads(session, [record for record, _ in pairs])
+    # entity_match は moid で絞ったときだけ入り、None の行は鍵ごと出ない（EventListRow）
+    items = [
+        EventListRow.model_validate({**read.model_dump(), "entity_match": match})
+        for read, (_, match) in zip(reads, pairs, strict=True)
+    ]
 
     return EventListResponse(
         items=items,

@@ -899,14 +899,17 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     fireEvent.change(await screen.findByRole('combobox', { name: '手掛かりを探すアラーム' }), { target: { value: ALARM_ID } })
     await screen.findByRole('region', { name: 'アラームの手掛かり' })
     await act(async () => vi.advanceTimersByTimeAsync(5 * 60_000))
-    expect(await screen.findByText('選択期間のアラームを取得できませんでした。')).toBeInTheDocument()
+    // 取り直しの失敗では前の結果を残し、失敗の文を添える（Issue #553 の PR C で変えた挙動）
+    expect(await screen.findByText(/^更新に失敗しました（.+ の結果を表示しています）。$/)).toBeInTheDocument()
     expect(history).toHaveBeenCalledTimes(2)
     expect(alarmPicker()).toHaveValue(ALARM_ID)
     expect(screen.getByRole('region', { name: 'アラームの手掛かり' })).toBeInTheDocument()
     expect(clues).toHaveBeenCalledTimes(1)
   })
 
-  it('アラーム候補の更新失敗中に期間全体へ戻すと、手掛かりの見出しにフォーカスする', async () => {
+  // Issue #553 の PR C から、同じ範囲の取り直しの失敗では前の候補を残す。選択欄は消えず、選択欄にフォーカスする
+  // （改修の前は候補が消え、見出しにフォーカスしていた）
+  it('アラーム候補の更新失敗中に期間全体へ戻すと、残した候補の選択欄にフォーカスする', async () => {
     const { history } = setupAlarmClues()
     history.mockImplementationOnce(() => alarmHistoryResponse()).mockImplementation(() => jsonResponse({}, 500))
     renderTimeline()
@@ -914,13 +917,13 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     fireEvent.change(await screen.findByRole('combobox', { name: '手掛かりを探すアラーム' }), { target: { value: ALARM_ID } })
     await screen.findByRole('region', { name: 'アラームの手掛かり' })
     await act(async () => vi.advanceTimersByTimeAsync(5 * 60_000))
-    await screen.findByText('選択期間のアラームを取得できませんでした。')
+    await screen.findByText(/^更新に失敗しました（.+ の結果を表示しています）。$/)
     const reset = screen.getByRole('button', { name: '期間全体の手掛かりに戻す' })
     reset.focus()
     fireEvent.click(reset)
-    expect(screen.queryByRole('combobox', { name: '手掛かりを探すアラーム' })).not.toBeInTheDocument()
     expect(screen.getByRole('region', { name: '期間全体の手掛かり' })).toBeVisible()
-    expect(screen.getByRole('heading', { name: '自動で見つけた手掛かり' })).toHaveFocus()
+    expect(alarmPicker()).toHaveValue('')
+    expect(alarmPicker()).toHaveFocus()
   })
 
   it('直近 1 時間を更新して期間がずれても、同じアラームの選択を保つ', async () => {
@@ -3301,9 +3304,14 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(screen.getAllByRole('button', { name: '再読み込み' })).toEqual([retry])
       expect(screen.queryByRole('button', { name: '調査条件へ移動' })).not.toBeInTheDocument()
       expect(harness.calls).toHaveLength(failedCallCount)
+      // 読み込みの失敗の帯が出ている間は、アラームの欄の失敗（このテストではアラームの要求も失敗する）を読み上げない
+      expect(screen.getAllByRole('alert')).toHaveLength(1)
+      expect(screen.getAllByText('アラームを取得できませんでした。').length).toBeGreaterThan(0)
       fireEvent.click(retry)
       await answer(failedCallCount)
-      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      expect(document.querySelector('.timeline-error')).toBeNull()
+      // 帯が消えたあとも失敗しているアラームの欄は、欄の中で読み上げる（アラームの要求は帯を出さない）
+      await waitFor(() => expect(screen.getAllByRole('alert').map((el) => el.textContent).join('')).toMatch(/アラームを取得できませんでした。/))
     },
   )
 
