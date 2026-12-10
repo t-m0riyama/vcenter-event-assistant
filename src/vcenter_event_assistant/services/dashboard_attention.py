@@ -235,10 +235,14 @@ async def read_new_fired(
     発火の時刻が基準より後」の行も加える。SQLite は消した最大の id を次の行に使い回す（表に
     ``sqlite_autoincrement`` が無い）ため、通知履歴の最新の行を消した後の発火は、基準と同じ id になりうる。
     2 つの条件は重ならないので、それぞれ主キーと ``occurred_at`` の索引で引いて足す。
+
+    行は発火の時刻の新しい順（同じ時刻は id の大きい順）の先頭。id の順と時刻の順は入れ替わりうる（配信の順で
+    行を作る）ので、どちらの区分も先頭を切る前に同じ ``(occurred_at, id)`` の順で並べる。id の側は基準より後の
+    範囲（新しい行だけ）を主キーで引いてから並べ替える。
     """
     firing = AlertHistory.state == "firing"
-    # (条件, 並べる順)。それぞれの条件の索引の順で先頭を取る
-    parts = [((firing, AlertHistory.id > after_id), AlertHistory.id.desc())]
+    newest_first = (AlertHistory.occurred_at.desc(), AlertHistory.id.desc())
+    parts = [(firing, AlertHistory.id > after_id)]
     if after_at is not None:
         # 状態と id は式にして索引を使わせず、``occurred_at`` の索引の範囲（基準より後）だけで引かせる。
         # 状態の索引を選ばれると、基準以前の発火の行を全部たどることになる
@@ -247,10 +251,10 @@ async def read_new_fired(
             (AlertHistory.id + 0) <= after_id,
             AlertHistory.occurred_at > after_at,
         )
-        parts.append((time_part, AlertHistory.occurred_at.desc()))
+        parts.append(time_part)
     total = 0
     items: list[AlertHistory] = []
-    for where, order in parts:
+    for where in parts:
         total += int(await session.scalar(select(func.count()).select_from(AlertHistory).where(*where)) or 0)
         items.extend(
             (
@@ -258,7 +262,7 @@ async def read_new_fired(
                     select(AlertHistory)
                     .options(selectinload(AlertHistory.rule))
                     .where(*where)
-                    .order_by(order)
+                    .order_by(*newest_first)
                     .limit(NEW_ALERT_ROWS_LIMIT)
                 )
             ).all()
