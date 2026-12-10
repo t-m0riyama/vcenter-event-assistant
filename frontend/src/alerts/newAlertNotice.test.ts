@@ -3,8 +3,9 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DashboardAttention } from '../api/schemas'
-import { attentionQuery, beginNewAlertsView, ingestAttention, resetNewAlertCountForTests } from './newAlertCount'
+import { attentionQuery, beginNewAlertsView, ingestAttention, readCursor, resetNewAlertCountForTests } from './newAlertCount'
 import {
+  NEW_ALERT_NOTIFIED_KEY,
   desktopNotificationState,
   noticeFromAttention,
   readDesktopNotificationEnabled,
@@ -145,6 +146,29 @@ describe('発火の時刻と区間の一覧（ブランチ 1 の API）', () => 
     // 新しい 5 件が閉じ、行に出なかった古い 5 件が行に出る
     const rest = all.slice(5)
     expect(poll(withMarks(rest, rest))).toBeNull()
+  })
+})
+
+describe('時刻の精度と保存先（Codex の指摘）', () => {
+  const T1 = '2026-12-10T01:00:00.123100Z'
+  const T2 = '2026-12-10T01:00:00.123900Z'
+
+  it('同じミリ秒の中の発火と区間は、後の時刻を知らせた記憶にする（行の順によらない）', () => {
+    poll({ ...attention(5, '2026-12-10T00:00:00Z'), latest_fired_occurred_at: '2026-12-10T00:00:00Z' })
+    const rows = [fired(6, { occurred_at: T1 }), fired(7, { occurred_at: T2 })]
+    const alarms = [alarm('a1', T1), alarm('a2', T2)]
+    const att = { ...attention(7, T2, rows, alarms), latest_fired_occurred_at: T2 }
+    expect(poll(att)).not.toBeNull()
+    const notified = readCursor('local', NEW_ALERT_NOTIFIED_KEY, SCOPE.user)
+    expect(notified?.firedAt).toBe(T2)
+    expect(notified?.alarmsAt).toBe(T2)
+  })
+
+  it('localStorage に書けなくても、そのタブでは同じ発火を繰り返し知らせない', () => {
+    vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new DOMException('quota', 'QuotaExceededError') })
+    poll(attention(5, null))
+    expect(poll(attention(6, null, [fired(6)], []))).not.toBeNull()
+    expect(poll(attention(6, null, [fired(6)], []))).toBeNull()
   })
 })
 

@@ -12,10 +12,10 @@ import { timelineEntryHash } from '../routing/timelineHash'
 import {
   activeNewAlertScope,
   alarmMarksOf,
-  atMs,
   countFrom,
   coversAlarm,
   isNewFired,
+  laterAt,
   laterCursor,
   readCursor,
   readOwned,
@@ -111,8 +111,9 @@ export function noticeFromAttention(att: DashboardAttention, result: CountResult
 
   // 区間は行（先頭 20 件）より多く返る marks で記憶する（行に出なかった分も、まとめた件数で知らせたことにする）
   const marks = alarmMarksOf(att).filter((m) => !coversAlarm(from, { id: m.id, first_seen_at: m.at }))
-  const alarmsAt = marks.reduce<string | null>((acc, m) => (atMs(m.at) > atMs(acc) ? m.at : acc), null)
-  const firedAt = fired.reduce<string | null>((acc, row) => (atMs(row.occurred_at) > atMs(acc) ? row.occurred_at : acc), null)
+  // 時刻はサーバーの精度のまま比べる（ミリ秒に丸めると、同じミリ秒の中の前の時刻を記憶しうる）
+  const alarmsAt = marks.reduce<string | null>((acc, m) => laterAt(acc, m.at), null)
+  const firedAt = fired.reduce<string | null>((acc, row) => laterAt(acc, row.occurred_at), null)
   const next = laterCursor(notified, {
     historyId: Math.max(0, ...fired.map((row) => row.id)),
     firedAt,
