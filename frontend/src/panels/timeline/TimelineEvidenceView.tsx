@@ -56,8 +56,13 @@ const FAILURE_TEXT = {
  * 何も出さない。区画の時刻は報告書の行と同じ書き方
  * （{@link formatReportTime}）にそろえる。チャット（LLM）には渡さない（この区画の中だけで使う）。
  */
-export function TimelineEvidenceView({ snapshotId, item, label, timeZone, onClose }: {
+export function TimelineEvidenceView({ snapshotId, item, label, timeZone, onClose, opened }: {
   snapshotId: string | null
+  /**
+   * このスナップショットを開いた頼みの回数（{@link SnapshotOpen} の n）。開き直すたびに今の材料を読み直す（一覧の行は
+   * 読み込んだときの状態のままなので、それだけでは収集が終わっても読み直さない）。
+   */
+  opened?: number
   /** 一覧の項目。一覧に無い（読み込む前・21 件目以降・ほかのタブから開いた）ときは undefined で、そのときは読んでみる。 */
   item: Pick<IncidentTimelineManualSnapshotListItem, 'capture_status' | 'evidence_saved'> | undefined
   /** どのスナップショットの材料か（見出しに添える）。条件を変えて一覧が変わっても、区画の持ち主が分かるように。 */
@@ -68,9 +73,9 @@ export function TimelineEvidenceView({ snapshotId, item, label, timeZone, onClos
 }) {
   const [reloads, setReloads] = useState(0)
   const wanted = snapshotId !== null && (item === undefined || item.capture_status != null)
-  // 一覧の収集の状態が進んだら・読み直しを押したら、読み直す
+  // 一覧の収集の状態が進んだら・開き直したら・読み直しを押したら、読み直す
   const key = wanted
-    ? [snapshotId, timeZone, item?.capture_status ?? '', String(item?.evidence_saved ?? ''), reloads].join('\n')
+    ? [snapshotId, timeZone, item?.capture_status ?? '', String(item?.evidence_saved ?? ''), opened ?? '', reloads].join('\n')
     : null
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   useEffect(() => {

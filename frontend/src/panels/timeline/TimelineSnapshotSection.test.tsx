@@ -124,6 +124,27 @@ describe('スナップショットの発火時の材料（Issue #577 の PR F2b�
     expect(await screen.findByRole('region', { name: /発火時の材料/ })).toBeInTheDocument()
   })
 
+  it('区画を閉じずに同じ行を押し直したら、材料を読み直す（収集が終わった後に、まだ集めていると出し続けない）', async () => {
+    const partial = { ...evidence, capture_status: 'partial', lines: ['- 材料の状態: まだ集めています。'] }
+    vi.mocked(apiGet).mockResolvedValue(partial)
+    show([item('2', '途中', { capture_status: 'partial', evidence_saved: true })], '2')
+    const region = await screen.findByRole('region', { name: /発火時の材料/ })
+    expect(await within(region).findByText('材料の状態: まだ集めています。')).toBeInTheDocument()
+    // 一覧の行は古いまま（partial）。サーバでは収集が終わった
+    vi.mocked(apiGet).mockResolvedValue(evidence)
+    fireEvent.click(screen.getByRole('button', { name: '途中' }))
+    expect(await within(screen.getByRole('region', { name: /発火時の材料/ })).findByText('材料の状態: 集めました。')).toBeInTheDocument()
+    expect(apiGet).toHaveBeenCalledTimes(2)
+  })
+
+  it('外から同じスナップショットを開き直したときも、材料を読み直す', async () => {
+    vi.mocked(apiGet).mockResolvedValue(evidence)
+    const { openFromOutside } = show([item('2', '完了', { capture_status: 'complete', evidence_saved: true })], '2', false)
+    await screen.findByText('材料の状態: 集めました。')
+    openFromOutside('2')
+    await vi.waitFor(() => expect(apiGet).toHaveBeenCalledTimes(2))
+  })
+
   it('材料の行が無いと分かっている手動の行を選んでも読まない', () => {
     show([item('1', '手動', { snapshot_kind: 'manual', has_result: true })], '1')
     expect(apiGet).not.toHaveBeenCalled()

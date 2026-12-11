@@ -36,6 +36,8 @@ describe('TimelineEvidenceView', () => {
     show()
     // 一覧に無く呼び名の無いときは、発火の時刻で持ち主を示す
     const region = await screen.findByRole('region', { name: '発火時の材料（発火 2026/03/01 09:00:00 +09:00）' })
+    // 区画は読み込み中から出る（負荷が高いと、出た直後はまだ読み込み中）
+    await waitFor(() => expect(region).toHaveAttribute('aria-busy', 'false'))
     expect(vi.mocked(apiGet).mock.calls[0][0]).toBe(`/api/incident-timeline/snapshots/manual/${SNAP}/evidence?time_zone=Asia%2FTokyo`)
     const items = within(region).getAllByRole('listitem')
     expect(items[0]).toHaveTextContent(/^材料の状態: 材料とタイムラインを集めました。$/)
@@ -63,6 +65,8 @@ describe('TimelineEvidenceView', () => {
     }))
     show()
     const region = await screen.findByRole('region', { name: /発火時の材料/ })
+    // 区画は読み込み中から出る（負荷が高いと、出た直後はまだ読み込み中）
+    await waitFor(() => expect(region).toHaveAttribute('aria-busy', 'false'))
     expect(within(region).queryByRole('table')).toBeNull()
     expect(region).toHaveTextContent('発火時の対象の状態は、形式が想定と違うため表にできませんでした。')
     expect(region).not.toHaveTextContent('発火時の実行中のタスクは')

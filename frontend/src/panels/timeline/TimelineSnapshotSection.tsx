@@ -92,6 +92,8 @@ export function TimelineSnapshotSection({ snapshots: s, exportActivity, canSaveN
         label={selected ? snapshotLabel(selected, timeZone) : undefined}
         timeZone={timeZone}
         onClose={{ label: '閉じる', run: closeEvidence }}
+        // 開き直すたびに材料を読み直す（区画を閉じずに同じ行を押し直したときも）
+        opened={opened?.id === s.selectedId ? opened.n : undefined}
       />
       {s.open ? (
         <div id="timeline-snapshots-body">

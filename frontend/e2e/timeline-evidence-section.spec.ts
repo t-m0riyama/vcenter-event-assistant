@@ -91,3 +91,34 @@ test('スナップショットの一覧から材料の区画を開き、読み�
   await expect(evidence.getByRole('listitem').first()).toBeVisible()
   await expect(notice).toBeFocused()
 })
+
+test('集めている途中の材料を開き、収集が終わってから区画を閉じずに同じ行を押し直すと、今の材料を読み直す', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 900 })
+  await routeEvidence(page, [])
+  // 後から足した差し替えが先に効く。一覧の行は集めている途中のまま、材料の応答だけを途中で変える
+  const partial = { ...item, capture_status: 'partial' }
+  await page.route('**/api/incident-timeline/snapshots/manual?*', (route) => route.fulfill({ json: { items: [partial], total: 1, limit: 20, offset: 0 } }))
+  let status = 'partial'
+  let calls = 0
+  await page.route(`**/api/incident-timeline/snapshots/manual/${SNAP}/evidence?*`, (route) => {
+    calls += 1
+    return route.fulfill({ json: {
+      snapshot_id: SNAP, capture_status: status, capture_error: null, fired_at: view.to_utc, captured_at: view.to_utc,
+      has_material: true, lines: [status === 'partial' ? '- 材料の状態: まだ集めています。' : '- 材料の状態: 材料とタイムラインを集めました。'],
+      running_tasks: null, entity_states: null,
+    } })
+  })
+
+  await page.goto('/#/timeline')
+  await page.getByRole('button', { name: 'スナップショット', exact: true }).click()
+  const row = page.getByRole('button', { name: 'CPU 高負荷の発火', exact: true })
+  await row.click()
+  const evidence = page.getByRole('region', { name: '発火時の材料（CPU 高負荷の発火）' })
+  await expect(evidence.getByRole('listitem').first()).toHaveText('材料の状態: まだ集めています。')
+  expect(calls).toBe(1)
+
+  status = 'complete'
+  await row.click()
+  await expect(evidence.getByRole('listitem').first()).toHaveText('材料の状態: 材料とタイムラインを集めました。')
+  expect(calls).toBe(2)
+})
