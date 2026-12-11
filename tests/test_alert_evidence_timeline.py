@@ -264,6 +264,19 @@ async def test_other_failures_are_counted_and_fail_on_the_third(caplog) -> None:
     assert "secret" not in caplog.text and "RuntimeError" in caplog.text
 
 
+async def test_complete_row_never_keeps_an_error_text() -> None:
+    """``capture_error`` は ``failed``・``skipped`` の理由だけ。途中の失敗の文も、``complete`` にするときに消す。"""
+    now = _now()
+    capture_id = await _partial(now, vcenter_id=None)
+    later = now + timedelta(minutes=31)
+    with patch.object(alert_evidence, "build_incident_timeline_view", side_effect=RuntimeError("x")):
+        await capture_alert_evidence(_settings(), now=later)
+    assert (await _row(capture_id)).capture_error is not None
+    assert (await capture_alert_evidence(_settings(), now=later)).second_stage == "complete"
+    row = await _row(capture_id)
+    assert (row.capture_status, row.capture_error, row.capture_attempts) == ("complete", None, 1)
+
+
 async def test_third_failure_without_material_clears_the_payload() -> None:
     now = _now()
     capture_id = await _partial(now, vcenter_id=None, evidence=EMPTY)
