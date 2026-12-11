@@ -51,6 +51,7 @@
 
 ### 追加
 
+- アラートの発火の時点の材料を残す表 `alert_evidence_captures`（移行あり）と、その設定 `ALERT_EVIDENCE_MAX_PER_KEY_PER_DAY`（既定 3）・`ALERT_EVIDENCE_MAX_PER_DAY`（既定 50）・`ALERT_EVIDENCE_AFTER_MINUTES`（既定 30）・`ALERT_EVIDENCE_DEADLINE_HOURS`（既定 6）を足した（Issue #577 の PR D。準備だけ）。ルールの API は `config.capture_evidence` を作成・変更・読み込みのどれでも 422 で断るので、今の版では材料の行は作られず、通知と自動のスナップショットは今までと同じ。材料を集めるジョブは後続の PR で足す。`INCIDENT_TIMELINE_SNAPSHOT_RESULT_RETENTION_DAYS` が 0 でないときは、保存結果と同じ条件で材料も消す。[バックエンド運用ガイド](docs/operations/backend-operations.md)
 - **インシデントの調査資料の出力に、診断の出力を選んで入れられるようにした**（Issue #578）。詳細の「調査資料を出力」の横のチェック「診断の出力を含める」（既定はオフ、viewer 以上）か、`GET /api/incidents/{id}/export` の `include_diagnostic_output=true` で、報告書に実行ごとの標準出力・標準エラーの先頭 4 KiB、ZIP の `diagnostics/` に全文が入る。出力の合計は 4 MiB までで、入らなかった実行は報告書と `incident.json` の `diagnostic_output` に書く。引数を付けない出力は今までと同じ。チャット（LLM）には渡さない。
 - `LOG_LEVEL=DEBUG` でも、DB のドライバ（`aiosqlite`・`asyncpg`・`sqlalchemy.engine`）の SQL の記録は出さないようにした（Issue #555）。これまでは DEBUG で、実行した SQL とパラメータがログに出ていた。SQL の記録が要るときは、ロガーのレベルを個別に変える。[バックエンド運用ガイド](docs/operations/backend-operations.md)
 - インシデントの LLM の要約の、送る内容のプレビューの API `POST /api/incidents/{id}/llm-texts/preview`（operator）と設定 `INCIDENT_LLM_SUMMARY_ENABLED`（既定 `false`）を足した（Issue #555 の PR D1）。プレビューは匿名化した送る構造・トークンと元の名前の対応・見積もりのトークン数を返し、15 分の一時保存に入れる。外部へは送らない。`GET /api/config` に `incident_llm_summary_enabled`・`incident_llm_summary_available`・`incident_llm_summary_timeout_seconds` を足した。[バックエンドガイド](docs/development/backend.md#62-インシデントの-llm-の文とプレビューの一時保存)

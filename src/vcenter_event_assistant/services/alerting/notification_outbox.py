@@ -10,6 +10,7 @@ from email.utils import make_msgid
 from email.message import EmailMessage
 
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import StatementError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.alert_levels import alert_level_label_ja
@@ -19,6 +20,7 @@ from vcenter_event_assistant.db.models import (
     AlertRule,
     AlertState,
 )
+from vcenter_event_assistant.db.redacted_errors import redact_statement_error, without_values
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.alerting.alert_entity_resolution import (
     event_pattern_scope_label,
@@ -40,6 +42,10 @@ from vcenter_event_assistant.services.alerting.notification.renderer import (
     NotificationRenderer,
 )
 from vcenter_event_assistant.services.incident_timeline_snapshot import (
+    AlertEvidenceTarget,
+    add_alert_evidence_capture,
+    alert_evidence_target,
+    alert_rule_captures_evidence,
     persist_alert_rule_firing_snapshot,
 )
 from vcenter_event_assistant.settings import Settings
@@ -72,26 +78,105 @@ def notification_models(
     )
 
 
+async def _evidence_rule_config(session: AsyncSession, rule_id: int) -> dict | None:
+    """材料を集めるルール（``config.capture_evidence`` が真）なら、その ``config`` を返す（Issue #577）。
+
+    読めないとき（ルールが消えた・読み取りの失敗）は集めない。読み取りの失敗でスナップショットを道連れにしないよう、
+    別のセーブポイントで読む。
+    """
+    try:
+        async with session.begin_nested():
+            config = await session.scalar(select(AlertRule.config).where(AlertRule.id == rule_id))
+    except Exception:
+        logger.exception("Alert evidence rule lookup failed rule_id=%s", rule_id)
+        return None
+    return config if alert_rule_captures_evidence(config) else None
+
+
+def _evidence_failure(exc: BaseException) -> str:
+    """材料の失敗をログに書く文。例外の型と、読み取れたときの制約の名前だけ（SQL に送った値は書かない）。"""
+    if isinstance(exc, StatementError):
+        return str(redact_statement_error(exc).orig)
+    return type(exc).__name__
+
+
+def _evidence_target(pending: PendingAlertNotification, config: dict) -> AlertEvidenceTarget | None:
+    """材料の対象を計算する。失敗したら材料を集めない（None）。スナップショットと通知は止めない。"""
+    try:
+        return alert_evidence_target(
+            rule_type=pending.rule_type,
+            context_key=pending.context_key,
+            rule_config=config,
+            fired_at=as_utc(pending.fired_at),
+        )
+    except Exception as exc:
+        logger.error(
+            "Alert evidence target failed rule_id=%s context_key=%s error=%s",
+            pending.rule_id,
+            pending.context_key,
+            _evidence_failure(exc),
+        )
+        return None
+
+
 async def save_snapshot(
     session: AsyncSession,
     pending: PendingAlertNotification,
     settings: Settings,
     to_time: datetime,
+    *,
+    history_id: int | None = None,
+    now: datetime | None = None,
 ) -> None:
-    """A snapshot failure must neither poison its transaction nor prevent delivery."""
+    """A snapshot failure must neither poison its transaction nor prevent delivery.
+
+    材料を集めるルール（Issue #577）なら、スナップショットの行に続けて材料の空の行も作る。材料の行は内側の
+    セーブポイントで作り、失敗してもスナップショットと通知は残す。``history_id`` は材料の行が指す通知履歴。
+    """
     if pending.state != "firing":
         return
     rule, state = notification_models(pending)
     try:
         async with session.begin_nested():
-            await persist_alert_rule_firing_snapshot(
+            config = await _evidence_rule_config(session, pending.rule_id)
+            target = None if config is None else _evidence_target(pending, config)
+            snapshot = await persist_alert_rule_firing_snapshot(
                 session=session,
                 rule=rule,
                 state=state,
                 details=str(pending.extra_context.get("details", "")),
                 to_time=to_time,
                 lookback_hours=settings.alert_snapshot_lookback_hours,
+                evidence_target=target,
             )
+            # 表示の条件（view_request_payload）を作れた行だけに材料の行を付ける。作れなかったときは、
+            # persist の側で今までと同じスナップショットにしている。
+            if target is not None and snapshot is not None and snapshot.view_request_payload is not None:
+                # スナップショットを先に書いてから、材料の行を内側のセーブポイントで書く（失敗を内側で戻す）。
+                await session.flush()
+                try:
+                    async with session.begin_nested():
+                        await add_alert_evidence_capture(
+                            session,
+                            snapshot=snapshot,
+                            rule_id=pending.rule_id,
+                            context_key=pending.context_key,
+                            fired_at=as_utc(pending.fired_at),
+                            alert_history_id=history_id,
+                            settings=settings,
+                            now=now or utc_now(),
+                        )
+                        await without_values(session.flush())
+                except Exception as exc:
+                    # 元の例外の文と traceback（exc_info）は出さない。SQLAlchemy の文の [parameters: ...] に、
+                    # 鍵・時刻などの送った値が入るため。context_key は、下の「Alert snapshot failed」と同じ水準で
+                    # 残す（通知の対象を見分けるため。今までのログにも出ている値で、新しく漏らすものは無い）。
+                    logger.error(
+                        "Alert evidence capture row failed rule_id=%s context_key=%s error=%s",
+                        pending.rule_id,
+                        pending.context_key,
+                        _evidence_failure(exc),
+                    )
     except Exception:
         logger.exception(
             "Alert snapshot failed rule_id=%s context_key=%s state=%s",
@@ -177,7 +262,7 @@ async def enqueue_notification(
         logger.warning("%s is not set. Skipping email notification.", missing)
         # Automatic incident evidence must still exist when email is disabled.
         await session.flush()
-        await save_snapshot(session, pending, settings, now)
+        await save_snapshot(session, pending, settings, now, history_id=history.id, now=now)
         return
 
     rule, state = notification_models(pending)
@@ -317,7 +402,12 @@ async def _deliver_one(history_id: int, settings: Settings) -> str | None:
                     }
                 )
                 await save_snapshot(
-                    session, pending, snapshot_settings, as_utc(row.created_at)
+                    session,
+                    pending,
+                    snapshot_settings,
+                    as_utc(row.created_at),
+                    history_id=history_id,
+                    now=now,
                 )
         except Exception:
             logger.exception("Snapshot transaction failed history_id=%s", history_id)
