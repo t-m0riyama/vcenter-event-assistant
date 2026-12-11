@@ -19,20 +19,21 @@ export const EVIDENCE_EXPORT_NOTE = 'LLM には渡しませんが、調査資料
 /**
  * 残る期間。行はスナップショットの保持（retention_days）で消え、中身は結果の保持（result_retention_days）で先に消える
  * （どちらもインシデントに紐付いたものは対象外。ingestion の purge_old_incident_timeline_snapshot(s|_results)）。
+ * 紐付けはインシデントの削除（INCIDENT_RETENTION_DAYS を含む）で消えるので、「インシデントを消すまで」と書く。
  */
 function keptText(settings: AlertEvidenceSettings | null | undefined): string {
-  if (!settings) return '保存したものは、タイムラインのスナップショットと同じ期間残り、インシデントに紐付けたものは消えません。'
+  if (!settings) return '保存したものは、タイムラインのスナップショットと同じ期間残り、インシデントに紐付けたものはインシデントを消すまで残ります。'
   const rows = settings.retention_days
   const contents = settings.result_retention_days ?? 0
   // 中身の期間が行の期間より短いときだけ、中身の期間を書く（行が先に消えるなら、中身も一緒に消える）。
   if (contents > 0 && (rows === 0 || contents < rows)) {
     return rows === 0
-      ? `保存したものの中身は ${contents} 日で消え、保存したことと状態だけが残ります（インシデントに紐付けたものは中身も残ります）。`
-      : `保存したものの中身は ${contents} 日で消え、保存したことと状態も ${rows} 日で消えます（インシデントに紐付けたものは残ります）。`
+      ? `保存したものの中身は ${contents} 日で消え、保存したことと状態だけが残ります（インシデントに紐付けたものは、インシデントを消すまで中身も残ります）。`
+      : `保存したものの中身は ${contents} 日で消え、保存したことと状態も ${rows} 日で消えます（インシデントに紐付けたものは、インシデントを消すまで残ります）。`
   }
   return rows === 0
     ? '保存したものは、保持期間で削除しません。'
-    : `保存したものは ${rows} 日で消え、インシデントに紐付けたものは残ります。`
+    : `保存したものは ${rows} 日で消え、インシデントに紐付けたものはインシデントを消すまで残ります。`
 }
 
 /** 何を保存するかの説明。数はサーバーの設定から入れる（読めないときは数を書かない）。 */
