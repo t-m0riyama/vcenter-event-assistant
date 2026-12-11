@@ -227,7 +227,15 @@ async def export_incident(
 
 
 async def _diagnostic_outputs(session: AsyncSession, incident_id: UUID) -> dict[int, DiagnosticOutput]:
-    """診断の実行の出力を、詳細とは別に読む。詳細の API の型には出力を持たせない。"""
+    """診断の実行の出力を、詳細とは別に読む。詳細の API の型には出力を持たせない。
+
+    大きさだけを先に DB で数えて、入れる実行の本文だけを読む形にはしない（PR H のレビューで検討した）。
+    - 読む量には上限がある。実行は 1 インシデント 100 件まで（``diagnostics/runs.py``）、1 件は受け取った先頭
+      64 KiB と 16 KiB まで保存するので、全件でも約 8 MiB（保存結果の上限と同じ桁）で、出力は同時に作る数も絞っている。
+    - DB の側で UTF-8 のバイト数を安く同じ値で取る方法が無い。PostgreSQL の ``octet_length`` は DB の文字コードの
+      バイト数（UTF-8 とは限らない）で、SQLite は ``length(CAST(… AS BLOB))`` と方言ごとに書き分けが要る。値がずれると、
+      上限の判断と、報告書に書くバイト数・ZIP に入れる中身が食い違う。上限は Python で数えた UTF-8 のバイト数に当てる。
+    """
     rows = await session.execute(
         select(IncidentDiagnosticRun.id, IncidentDiagnosticRun.stdout, IncidentDiagnosticRun.stderr)
         .where(IncidentDiagnosticRun.incident_id == incident_id)

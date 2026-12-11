@@ -287,7 +287,9 @@ def _output_lines(
         lines.extend((f"先頭 4 KiB。{what}は {where} diagnostics/{run.id}-{stream}.txt にあります。", ""))
     if saved_truncated:
         lines.extend((
-            f"保存のときに先頭 {saved_limit // 1024} KiB で切り詰めたため、それより後の出力は残っていません。", "",
+            # 上限は受け取ったバイト数に当てる。読めない UTF-8 の置き換えで、保存した文字列は少し超えうる。
+            f"保存のときに、受け取った出力の先頭 {saved_limit // 1024} KiB だけを残したため、"
+            "それより後の出力は残っていません。", "",
         ))
     return lines
 
@@ -360,8 +362,15 @@ def _report(
 ) -> str:
     summary = note_block(incident.summary) if incident.summary.strip() else "なし"
     header = _header(incident, zone, exported_at)
-    if plan is not None:
+    if plan is not None and plan.included:
         header.append("診断の出力（IP・WWN・利用者名を含むことがあります）が入っています。")
+    elif plan is not None:
+        # 含める指定でも、入れた出力が無いことを書く。「異常なし」とは読ませない。
+        header.append(
+            "診断の出力を含める指定で出力しましたが、入れた出力はありません（理由は「診断の実行」の節にあります）。"
+            if incident.diagnostic_runs
+            else "診断の出力を含める指定で出力しましたが、診断の実行が無いため、入れた出力はありません。"
+        )
     lines = [
         *header,
         "", "## 概要", "", *_overview(incident),

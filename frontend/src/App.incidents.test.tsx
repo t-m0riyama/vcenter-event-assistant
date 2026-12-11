@@ -4,6 +4,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
+import { TimelineExportControls } from './panels/timeline/TimelineExportControls'
 import { AUTH_DISABLED_ME, AuthContext } from './auth/authContext'
 import type { Role } from './api/schemas'
 import { answerConfirm } from './test/confirmDialog'
@@ -1848,6 +1849,87 @@ describe('App のインシデント画面', () => {
       await waitFor(() => expect(option).toBeDisabled())
       finish(new Response(new Blob(['x']), { status: 200 }))
       await waitFor(() => expect(option).toBeEnabled())
+    })
+
+    describe('診断の出力のチェックを戻す（Issue #578 のレビュー）', () => {
+      const otherId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+      const otherTitle = '別のインシデント B'
+
+      beforeEach(() => {
+        vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+        const original = fetchMock.getMockImplementation()!
+        fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+          const path = new URL(String(input), location.href).pathname
+          if (path === `/api/incidents/${otherId}`) return Promise.resolve(jsonResponse({ ...INCIDENT_DETAIL, id: otherId, title: otherTitle }))
+          if (path === `/api/incidents/${otherId}/procedures`) return Promise.resolve(jsonResponse([]))
+          if (path === `/api/incidents/${otherId}/export`) return exportResponse()
+          return original(input, init)
+        })
+      })
+
+      const allExportUrls = () => fetchMock.mock.calls
+        .map(([url]) => new URL(String(url), location.href))
+        .filter((url) => url.pathname.endsWith('/export'))
+
+      it('A で診断の出力を選んでから B を開くとオフで、B の出力に引数を付けず、A に戻ってもオフ', async () => {
+        renderApp('viewer')
+        await screen.findByRole('heading', { name: INCIDENT_TITLE })
+        fireEvent.click(screen.getByRole('checkbox', diagnosticOption))
+        expect(screen.getByRole('checkbox', diagnosticOption)).toBeChecked()
+        act(() => { location.hash = `#/incidents/${otherId}` })
+        await screen.findByRole('heading', { name: otherTitle })
+        expect(screen.getByRole('checkbox', diagnosticOption)).not.toBeChecked()
+        fireEvent.click(screen.getByRole('button', markdownButton))
+        await waitFor(() => expect(allExportUrls()).toHaveLength(1))
+        expect(allExportUrls()[0].pathname).toBe(`/api/incidents/${otherId}/export`)
+        expect(allExportUrls()[0].searchParams.has('include_diagnostic_output')).toBe(false)
+        act(() => { location.hash = detailHash })
+        await screen.findByRole('heading', { name: INCIDENT_TITLE })
+        expect(screen.getByRole('checkbox', diagnosticOption)).not.toBeChecked()
+      })
+
+      it('一覧に戻って同じインシデントを開き直すと診断の出力はオフ', async () => {
+        renderApp('viewer')
+        await screen.findByRole('heading', { name: INCIDENT_TITLE })
+        fireEvent.click(screen.getByRole('checkbox', diagnosticOption))
+        fireEvent.click(screen.getByRole('button', { name: '一覧に戻る' }))
+        fireEvent.click(await screen.findByRole('link', { name: INCIDENT_TITLE }))
+        await screen.findByRole('heading', { name: INCIDENT_TITLE })
+        expect(screen.getByRole('checkbox', diagnosticOption)).not.toBeChecked()
+      })
+
+      it('ほかのタブへ移って戻ると診断の出力はオフ', async () => {
+        renderApp('viewer')
+        await screen.findByRole('heading', { name: INCIDENT_TITLE })
+        fireEvent.click(screen.getByRole('checkbox', diagnosticOption))
+        fireEvent.click(tab('タイムライン'))
+        fireEvent.click(tab('インシデント'))
+        await screen.findByRole('heading', { name: INCIDENT_TITLE })
+        expect(screen.getByRole('checkbox', diagnosticOption)).not.toBeChecked()
+        fireEvent.click(screen.getByRole('button', markdownButton))
+        await waitFor(() => expect(allExportUrls()).toHaveLength(1))
+        expect(allExportUrls()[0].searchParams.has('include_diagnostic_output')).toBe(false)
+      })
+
+      it('部品を作り直さずに対象が替わっても、診断の出力はオフに戻る（親の key に頼らない）', () => {
+        const activity = { active: null, claim: () => true, release: () => {} }
+        const controls = (incidentId: string) => (
+          <TimelineExportControls
+            activity={activity}
+            source={{ incidentId }}
+            sourceLabel="インシデント"
+            timeZone="UTC"
+            diagnosticOutputOption
+          />
+        )
+        const { rerender } = render(controls(INCIDENT_ID))
+        fireEvent.click(screen.getByRole('checkbox', diagnosticOption))
+        expect(screen.getByRole('checkbox', diagnosticOption)).toBeChecked()
+        rerender(controls(otherId))
+        expect(screen.getByRole('checkbox', diagnosticOption)).not.toBeChecked()
+        rerender(controls(INCIDENT_ID))
+        expect(screen.getByRole('checkbox', diagnosticOption)).not.toBeChecked()
+      })
     })
 
     it.each([

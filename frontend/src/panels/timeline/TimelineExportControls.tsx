@@ -52,6 +52,7 @@ export function TimelineExportControls({
   unavailableReason,
   showLabel = true,
   diagnosticOutputOption = false,
+  visible = true,
   onExported,
 }: {
   /** ダウンロードを始められたとき。 */
@@ -64,15 +65,25 @@ export function TimelineExportControls({
   showLabel?: boolean
   /** インシデントの出力だけ: 診断の出力を含めるかのチェックを出す（Issue #578）。既定はオフ。 */
   diagnosticOutputOption?: boolean
+  /** 置いたタブが見えているか。見えなくなったら、診断の出力のチェックをオフに戻す（Issue #578）。 */
+  visible?: boolean
 }) {
   const sourceKey = source && ('snapshotId' in source ? source.snapshotId : 'incidentId' in source ? source.incidentId : source.request)
   // 表示する結果が切り替わったら、前の出力の通知を消す。同じ結果を開き直した場合も表示しない。
   const sourceVersion = useMemo(() => ({ sourceKey }), [sourceKey])
   const [feedback, setFeedback] = useState<{ sourceVersion: typeof sourceVersion; message: string; failed: boolean } | null>(null)
   const status = feedback?.sourceVersion === sourceVersion ? feedback : null
-  // 別のインシデントを開いたら、チェックはオフに戻す。
+  // チェックは、選んだときの出力の対象（sourceVersion）に結び付けて持つ。別のインシデントを開いたら、部品を
+  // 作り直さなくても（親の key に頼らなくても）オフに戻る。同じインシデントに戻っても、作り直した sourceVersion は
+  // 前のものと違うのでオフのまま。
   const [diagnosticOutputFor, setDiagnosticOutputFor] = useState<typeof sourceVersion | null>(null)
   const includeDiagnosticOutput = diagnosticOutputOption && diagnosticOutputFor === sourceVersion
+  // タブを離れたら（visible が偽になったら）オフに戻す。描画の中で前の値と比べて戻す（React の推奨の形）。
+  const [wasVisible, setWasVisible] = useState(visible)
+  if (wasVisible !== visible) {
+    setWasVisible(visible)
+    if (!visible) setDiagnosticOutputFor(null)
+  }
   const pending = useRef<AbortController | null>(null)
   const ownerId = useId()
   const reasonId = `${ownerId}-reason`

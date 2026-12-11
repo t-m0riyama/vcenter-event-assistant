@@ -151,8 +151,9 @@ async def test_output_cut_when_saved_is_not_called_full_text(client):
     report = (await _export(client, incident_id, "zip", include_diagnostic_output="true")).content
     text = _files(report)["report.md"].decode()
     assert f"先頭 4 KiB。保存した分は ZIP の diagnostics/{run_id}-stdout.txt にあります。" in text
-    assert "保存のときに先頭 64 KiB で切り詰めたため、それより後の出力は残っていません。" in text
-    assert "保存のときに先頭 16 KiB で切り詰めたため、それより後の出力は残っていません。" in text
+    # 保存の上限は受け取ったバイト数に当てる。読めない UTF-8 を置き換えると、保存した文字列は少し超えうる。
+    assert "保存のときに、受け取った出力の先頭 64 KiB だけを残したため、それより後の出力は残っていません。" in text
+    assert "保存のときに、受け取った出力の先頭 16 KiB だけを残したため、それより後の出力は残っていません。" in text
     assert "全文" not in _section(text, "診断の実行").split("### ", 1)[1]
 
 
@@ -213,3 +214,38 @@ async def test_no_runs_with_flag_keeps_none(client, export_format):
     response = await _export(client, incident_id, export_format, include_diagnostic_output="true")
     report = response.text if export_format == "md" else _files(response.content)["report.md"].decode()
     assert _section(report, "診断の実行").strip() == "なし"
+
+
+INCLUDED_NOTICE = "診断の出力（IP・WWN・利用者名を含むことがあります）が入っています。"
+
+
+async def test_notice_does_not_claim_output_when_none_fits(client, monkeypatch):
+    """入れた出力が 1 件も無いときは「入っています」と書かず、無いことと理由の場所を書く（「異常なし」と読ませない）。"""
+    monkeypatch.setattr(incident_export, "DIAGNOSTIC_OUTPUT_LIMIT", 3)
+    incident_id = await _create(client)
+    await _run(incident_id, 0, stdout="a" * 10, stderr="")
+    for export_format in ("md", "zip"):
+        response = await _export(client, incident_id, export_format, include_diagnostic_output="true")
+        report = response.text if export_format == "md" else _files(response.content)["report.md"].decode()
+        head = report.split("\n## ", 1)[0]
+        assert INCLUDED_NOTICE not in report
+        assert "診断の出力を含める指定で出力しましたが、入れた出力はありません（理由は「診断の実行」の節にあります）。" in head
+        assert "異常" not in head
+
+
+async def test_notice_without_runs_says_there_is_no_run(client):
+    incident_id = await _create(client)
+    report = (await _export(client, incident_id, "md", include_diagnostic_output="true")).text
+    head = report.split("\n## ", 1)[0]
+    assert INCLUDED_NOTICE not in report
+    assert "診断の出力を含める指定で出力しましたが、診断の実行が無いため、入れた出力はありません。" in head
+
+
+async def test_notice_is_kept_when_some_output_is_included(client, monkeypatch):
+    monkeypatch.setattr(incident_export, "DIAGNOSTIC_OUTPUT_LIMIT", 5)
+    incident_id = await _create(client)
+    await _run(incident_id, 0, stdout="ok", stderr="")
+    await _run(incident_id, 1, stdout="b" * 10, stderr="")
+    report = (await _export(client, incident_id, "md", include_diagnostic_output="true")).text
+    assert INCLUDED_NOTICE in report.split("\n## ", 1)[0]
+    assert "入れた出力はありません" not in report
