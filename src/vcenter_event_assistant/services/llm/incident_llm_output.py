@@ -146,7 +146,12 @@ def validate_output(
     for rank, suspect in enumerate(body["suspects"], start=1):
         body["suspects"][rank - 1] = {"rank": rank, **suspect}
     used = list(dict.fromkeys(ref for section in SECTIONS for s in body[section] for ref in s["refs"]))
-    rows = {row["id"]: row for row in _rows(payload) if isinstance(row.get("id"), str) and row["id"] in allowed}
+    # 同じ ID の行が何度も出るとき（手掛かりの中の項目など）は、時刻のある最初の行を使う。
+    rows: dict[str, dict[str, Any]] = {}
+    for row in _rows(payload):
+        key = row.get("id")
+        if isinstance(key, str) and key in allowed and (key not in rows or not _time_of(rows[key]) and _time_of(row)):
+            rows[key] = row
     evidence = [_evidence(ref, refs[ref], rows.get(ref, {})) for ref in used]
     chars = sum(len(s["text"]) for section in SECTIONS for s in body[section])
     return GeneratedText(body, evidence, count, chars)
@@ -165,9 +170,13 @@ def _sentence(sentence: _Sentence, allowed: set[str], reverse_map: dict[str, str
     return {"text": text[:MAX_SENTENCE_CHARS], "refs": refs, "truncated": len(text) > MAX_SENTENCE_CHARS}
 
 
+def _time_of(row: dict[str, Any]) -> str | None:
+    return next((row[key] for key in _TIME_KEYS if isinstance(row.get(key), str)), None)
+
+
 def _evidence(short_id: str, ref: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
     """根拠を 5.3 の形にする。``label`` は送った行の時刻・種類・イベントの種別だけで作る（名前は入れない）。"""
-    at = next((row[key] for key in _TIME_KEYS if isinstance(row.get(key), str)), None)
+    at = _time_of(row)
     parts = [at[:16].replace("T", " ") + " UTC" if at else None, _KIND_LABELS.get(ref.get("kind"), "材料")]
     if isinstance(row.get("event_type"), str):
         parts.append(row["event_type"])

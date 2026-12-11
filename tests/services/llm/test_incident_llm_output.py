@@ -157,6 +157,15 @@ def test_control_characters_are_removed_and_markup_is_kept_as_text() -> None:
     assert saved == "<b>[リンク](javascript:x)</b>[31m\n次の行"
 
 
+def test_evidence_uses_the_row_with_a_time_when_an_id_repeats() -> None:
+    payload = {"highlights": {"first_signal": {"id": "T1"}},
+               "items": [{"id": "T1", "timestamp_utc": "2026-12-08T10:14:00Z"}, {"id": "T1"}]}
+    raw = json.dumps({"period_summary": [{"text": "t", "refs": ["T1"]}]})
+    [evidence] = output.validate_output(raw, payload=payload, refs=REFS, reverse_map={}).evidence
+    assert evidence["occurred_at_utc"] == "2026-12-08T10:14:00Z"
+    assert evidence["label"] == "2026-12-08 10:14 UTC タイムラインの項目"
+
+
 def test_sent_ref_ids_are_read_from_the_structure() -> None:
     assert output.sent_ref_ids(PAYLOAD, REFS) == {"E1", "E10", "A1", "T1"}
 
