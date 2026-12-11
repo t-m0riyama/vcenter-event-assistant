@@ -33,6 +33,7 @@ from vcenter_event_assistant.db.models import (
 from vcenter_event_assistant.services import incident_llm_preview as preview_service
 from vcenter_event_assistant.services.incident_llm_previews import purge_expired_llm_previews
 from vcenter_event_assistant.settings import get_settings
+from tests.test_incident_llm_preview_canaries import context_canaries, context_fields
 
 pytestmark = pytest.mark.asyncio
 
@@ -506,11 +507,30 @@ async def test_a_section_over_the_row_limit_is_omitted_and_busy_is_503(enabled, 
 # --- 保存した結果、トークンの上限 ---
 
 
+async def test_context_fields_in_a_section_are_not_sent(enabled, client, monkeypatch):
+    """区画の応答に PR #671 の 4 欄が入っても送らない（分類は N。今のタイムラインの組み立ては 4 欄を入れない）。"""
+    now = _now()
+    incident_id = await _incident(started_at=now - timedelta(hours=1))
+
+    async def fake(session, body, *, owner_key):
+        return _response(body.from_time, body.to_time, **context_fields("LIVE", now))
+
+    monkeypatch.setattr(preview_service, "build_incident_timeline_view", fake)
+    data = (await _preview(client, incident_id)).json()
+    assert len(data["payload"]["timelines"]) == 1
+    [row] = await _rows()
+    sent = json.dumps([row.payload, row.refs, row.input_summary], default=str, ensure_ascii=False)
+    assert [c for c in context_canaries("LIVE") if c in sent] == []
+    assert not {"impact", "top_vms", "alarm_intervals", "omitted_sections"} & set(row.payload["timelines"][0])
+
+
 async def test_saved_results_are_read_and_unreadable_ones_are_counted(enabled, client, builds):
     now = _now()
     incident_id = await _incident(started_at=now - timedelta(hours=1))
     good, bad = uuid4(), uuid4()
-    result = json.loads(_response(now - timedelta(hours=1), now).model_dump_json())
+    # PR #671（Issue #578 の G1）が保存の結果に足す 4 欄（本物の型に合う値）。分類は N なので、入っていても送らない。
+    result = json.loads(_response(now - timedelta(hours=1), now, **context_fields("CTX", now)).model_dump_json())
+    assert {"impact", "top_vms", "alarm_intervals", "omitted_sections"} <= set(result)
     snapshots = [
         IncidentTimelineManualSnapshot(id=sid, from_time=now, to_time=now, timestamp_utc=now, operator_note="CANARY-NOTE",
                                        build_request_payload={}, result_payload=payload, created_at=now)
@@ -521,7 +541,9 @@ async def test_saved_results_are_read_and_unreadable_ones_are_counted(enabled, c
     data = (await _preview(client, incident_id)).json()
     assert len(data["payload"]["saved_results"]) == 1
     assert data["unreadable_saved_results"] == 1
-    assert "CANARY-NOTE" not in json.dumps(data["payload"])
+    [row] = await _rows()
+    sent = json.dumps([row.payload, row.refs, row.input_summary], default=str, ensure_ascii=False)
+    assert [c for c in ("CANARY-NOTE", *context_canaries("CTX")) if c in sent] == []
 
 
 def _set_limit(monkeypatch, tokens: int) -> None:

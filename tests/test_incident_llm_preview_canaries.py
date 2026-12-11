@@ -75,6 +75,59 @@ ENTITIES = [
 ]
 
 
+def context_fields(prefix: str, now: datetime) -> dict[str, Any]:
+    """PR #671（Issue #578 の G1）が保存の結果に足す 4 欄を、本物の型に合う値で作る（名前・moid・vCenter 名は目印）。
+
+    分類表ではどれも N（送らない）。``IncidentTimelineViewResponse`` で読めること（「読めない」に回らないこと）を
+    呼び出し側で確かめる。
+    """
+    vc = str(uuid4())
+    target = {"moid": f"{prefix}-moid-target", "entity_type": "HostSystem", "name": f"{prefix}-IMPACT-TARGET"}
+    return {
+        "impact": {
+            "target": target, "at": now, "status": "ok", "recorded_since": now, "last_success_at": now,
+            "observed_before": now, "observed_after": None,
+            "groups": [{"relation": "vms", "total": 1, "items": [
+                {"moid": f"{prefix}-moid-vm", "entity_type": "VirtualMachine", "name": f"{prefix}-IMPACT-VM",
+                 "removed": False}]}],
+            "changes": {"total": 1, "items": [{"kind": "host_vm", "other": {
+                "moid": f"{prefix}-moid-other", "entity_type": "VirtualMachine", "name": f"{prefix}-IMPACT-OTHER"},
+                "at": now, "action": "opened"}]},
+        },
+        "top_vms": {
+            "host_moid": f"{prefix}-moid-target", "is_host": True,
+            "host_peaks": [{"metric_key": "host.cpu.usage_pct", "peak_value": 90.0, "peak_at_utc": now}],
+            "metrics": [{"metric_key": "vm.cpu.usage_pct", "vms": [
+                {"vm_moid": f"{prefix}-moid-topvm", "name": f"{prefix}-TOPVM", "peak_value": 80.0, "peak_at_utc": now,
+                 "points": 3}]}],
+        },
+        "alarm_intervals": {
+            "total": 1, "truncated": False,
+            "items": [{
+                "id": str(uuid4()), "vcenter_id": vc, "vcenter_name": f"{prefix}-ALARM-VC", "alarm_key": "alarm-1",
+                "alarm_name": f"{prefix}-ALARM-NAME", "alarm_moid": f"{prefix}-moid-alarm",
+                "entity_name": f"{prefix}-ALARM-ENTITY", "entity_moid": f"{prefix}-moid-alarm-entity",
+                "entity_type": "HostSystem", "triggered_at": now, "last_triggered_at": now, "first_seen_at": now,
+                "last_seen_at": now, "ended_at": None, "end_reason": None, "gap_count": 0, "max_severity": "red",
+                "last_severity": "red", "acknowledged": None, "state": "open",
+            }],
+            "observations": [{"vcenter_id": vc, "vcenter_name": f"{prefix}-OBS-VC", "status": "ready"}],
+        },
+        "omitted_sections": [],
+    }
+
+
+def context_canaries(prefix: str) -> list[str]:
+    """``context_fields`` に入れた目印（moid を含む）。"""
+    return [f"{prefix}-{suffix}" for suffix in (
+        "moid-target", "IMPACT-TARGET", "moid-vm", "IMPACT-VM", "moid-other", "IMPACT-OTHER", "moid-topvm", "TOPVM",
+        "ALARM-VC", "ALARM-NAME", "moid-alarm", "ALARM-ENTITY", "OBS-VC",
+    )]
+
+
+CANARIES += context_canaries("CANARY-CTX")
+
+
 @pytest.fixture
 def enabled(monkeypatch):
     monkeypatch.setenv("INCIDENT_LLM_SUMMARY_ENABLED", "true")
@@ -149,6 +202,7 @@ async def _seed() -> UUID:
             finished_at=now, run_by="CANARY-CREATOR",
         ))
         saved = IncidentTimelineViewResponse.model_validate(dict(
+            **context_fields("CANARY-CTX", now),
             from_utc=now - timedelta(hours=1), to_utc=now, bucket_seconds=60, overview=[], items=[], truncated=False,
             total_items=0, highlights={
                 "top_entities": [{"entity_name": "CANARY-SAVED-ENT", "entity_moid": "vm-canary-777",
@@ -207,6 +261,7 @@ async def test_canaries_do_not_reach_what_is_sent(enabled, client, scope):
     # 材料が実際に入っていること（空の構造で通っていないこと）。
     assert len(row.payload["timelines"]) == (1 if scope == "all" else 5)
     assert all(row.payload[key] for key in ("events", "alerts", "logs", "diagnostic_runs", "entries", "saved_results"))
+    assert len(row.payload["saved_results"]) == 1 and data["unreadable_saved_results"] == 0
     assert row.payload["timelines"][0]["items"]
     # トークンの形を含む名前は、対応表にも入らない。
     assert "evil__LM_HOST_001__name" not in {item["original"] for item in data["token_map"]}

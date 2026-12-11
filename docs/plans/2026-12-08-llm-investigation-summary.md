@@ -621,7 +621,7 @@ PR D1 で決めたこと（本文に記述が無かった点。2026-12-11）:
   - 確かめる順: 1 の確かめは依存関係（`_llm_summary_gate`）にし、本文の検査より前に行う。機能が無効なら、本文の欄が不正でも 404 を返す。ただし本文が JSON として読めないときは、FastAPI が依存関係より前に 422 を返す（変えない）。
   - 途中の削除: 一時保存の書き込みが整合性の違反で失敗したら、インシデントの有無を読み直し、無ければ 404 にする。ほかの違反はそのまま 500 にする（値は `without_values` で落ちている）。
   - 有限でない数: 出どころの無い数の欄（P）の NaN と無限大は送らない（`_scalar`。JSON の値として正しくないため）。
-  - PR #671 の後に足す確かめ: PR #671（Issue #578 の G1）が保存の結果に足す `impact`・`top_vms`・`alarm_intervals`・`omitted_sections` は、分類表で N（送らない）になる。PR #671 が main に入った後、保存した結果に本物の型に合う値で目印を入れ、`saved_results` が 1 件のまま目印が出ないことを `tests/test_incident_llm_preview_canaries.py` で確かめる。D1 の時点では、偽の形の値は型に合わず結果全体が「読めない」に回るため、テストに入れない。
+  - PR #671 の 4 欄の確かめ（PR #671 を取り込んで足した。2026-12-11）: PR #671（Issue #578 の G1）が保存の結果に足す `impact`・`top_vms`・`alarm_intervals`・`omitted_sections` は、分類表で N（送らない）である。本物の型に合う値（名前・moid・vCenter 名に目印）を保存した結果に入れ、`saved_results` が 1 件のまま（「読めない」に回らない）、送る構造・`refs`・`input_summary` に目印が出ないことを確かめる（`tests/test_incident_llm_preview_api.py` と `tests/test_incident_llm_preview_canaries.py`）。保存した結果は `highlights` だけを送るので、分類が効くのは区画の応答のほうである。区画の応答に 4 欄が入っても送らないことも確かめる（今のタイムラインの組み立ては 4 欄を入れない）。
 
 ### 4.2 生成
 
