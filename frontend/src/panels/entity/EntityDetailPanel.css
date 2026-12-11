@@ -325,6 +325,52 @@
   padding-inline-start: var(--spacing-4);
 }
 
+/* 過去の障害パターンの検知（Issue #574 の PR C2） */
+.entity-detections {
+  min-width: 0;
+}
+
+.entity-detections td {
+  overflow-wrap: anywhere;
+}
+
+.entity-detections .entity-detections__num {
+  text-align: end;
+  white-space: nowrap;
+}
+
+.entity-detections .entity-detections__nowrap {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
+.entity-detections__filter,
+.entity-detections__warning {
+  margin: 0 0 var(--spacing-2);
+}
+
+.entity-detections__warning {
+  font-weight: 600;
+}
+
+.entity-detections__paging {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-2);
+  margin-top: var(--spacing-2);
+}
+
+.entity-detections__more-error {
+  margin: 0;
+  flex-basis: 100%;
+}
+
+.entity-detections__notes {
+  margin: var(--spacing-2) 0 0;
+  padding-inline-start: var(--spacing-4);
+}
+
 /* 現在の状態（PR G）。表は共通の .table を使い、ここでは区画の並びと折り返しだけを決める */
 .entity-states {
   display: grid;

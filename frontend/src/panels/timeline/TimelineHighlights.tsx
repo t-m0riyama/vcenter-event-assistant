@@ -1,7 +1,7 @@
 import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import type {
   TimelineConfigChange, TimelineDetectedPattern, TimelineDetectedPatternGroup, TimelineDetectedPatternRow,
-  TimelineHighlights as Highlights, TimelineViewItem,
+  TimelineDetectionHistory, TimelineHighlights as Highlights, TimelineViewItem,
 } from '../../api/schemas'
 import type { AlarmClueConditions } from '../../api/schemas/incidentTimelineAlarmClues'
 import type { TimelineNewLogPattern } from '../../api/schemas/logPatterns'
@@ -12,12 +12,14 @@ import { TimelineCardIncidentButton, TimelineGroupIncidentButton } from './Timel
 import { SeverityBadge } from '../../components/badges'
 import { ExplainInChatButton } from '../../components/ExplainInChatButton'
 import { correlationHash } from '../../routing/correlationRange'
+import { entityDetailHash } from '../../routing/entityHash'
 import { buildTimelineHash, DEFAULT_TIMELINE_CONDITIONS, type TimelineConditions } from '../../routing/timelineHash'
 import { logSeverityForRank } from '../logs/logSeverity'
 import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
 import { chronologicalClues } from './clueTimeline'
 import { detectedPatternRows, patternGroupScopeLabel, summarizeDetectedPatterns } from './clueSummary'
 import { ClueRowActions } from './ClueRowActions'
+import { DETECTION_HISTORY_NOTE, detectionHistoryLine, memberHistoryFinder } from './detectionHistory'
 import { clueFocusProps, patternGroupScope, type ClueActions, type ClueTab } from './clueLinks'
 import { RelatedEntityMark } from './RelatedEntityMark'
 import { CONFIG_CHANGE_LABELS, KIND_LABELS, LEVEL_BADGE_CLASS, LEVEL_LABELS, titleStartsWithEntity } from './timelineLabels'
@@ -193,11 +195,14 @@ export function NewEventTypesCard({ types, timeZone, clueActions }: {
   )
 }
 
-function DetectedPatternItem({ pattern, timeZone, onSetAnchor, clueActions, showingSaved }: {
+function DetectedPatternItem({ pattern, history = pattern.history, timeZone, onSetAnchor, clueActions, showingSaved }: {
   pattern: TimelineDetectedPattern
+  /** 過去の回数。まとまりのメンバーは自分の history を持たないので、上位の検知から引いた値を渡す（Issue #574）。 */
+  history?: TimelineDetectionHistory | null
   timeZone: string
   onSetAnchor: Props['onSetAnchor']
   clueActions: ClueActions
+  /** 保存した結果を表示中か。過去の回数に「保存した時点の値」と添え、解説の下書きにも伝える。 */
   showingSaved: boolean
 }) {
   const id = useId()
@@ -226,6 +231,11 @@ function DetectedPatternItem({ pattern, timeZone, onSetAnchor, clueActions, show
     pattern.device_id && firstEventId !== undefined ? `先頭イベント ID ${firstEventId}` : undefined,
   ].filter(Boolean).join('・') : undefined
   const link = clueActions.find(pattern)
+  const historyLine = detectionHistoryLine(history, { timeZone, saved: showingSaved })
+  // 対象の詳細の「過去の障害パターンの検知」を、このパターンで絞って開く（Issue #574 の PR C2）
+  const historyHref = pattern.vcenter_id && pattern.entity_moid
+    ? entityDetailHash({ vcenterId: pattern.vcenter_id, moid: pattern.entity_moid, pattern: pattern.pattern_id })
+    : null
 
   return (
     <li {...clueFocusProps(link)}>
@@ -238,11 +248,22 @@ function DetectedPatternItem({ pattern, timeZone, onSetAnchor, clueActions, show
         {pattern.vcenter_name ? <>・<span>{pattern.vcenter_name}</span></> : null}
         ・<span>{eventCount}</span>
       </p>
+      {historyLine && (
+        <p className="timeline-highlights__meta">
+          {/* 回数の行そのものを一覧への入口にする（行を増やさない）。名前にはホスト名を足し、並んだ同じ文を見分ける */}
+          {historyHref ? (
+            <a href={historyHref} title={historyLine.detail} aria-label={`${historyLine.text}（${entity} の過去の検知の一覧を開く）`}>
+              {historyLine.text}
+            </a>
+          ) : <span title={historyLine.detail}>{historyLine.text}</span>}
+        </p>
+      )}
       {deviceLabel && <p className="timeline-highlights__meta" id={deviceId}>{deviceLabel}</p>}
       <p className="timeline-highlights__meta" id={timeId}>{time}</p>
       <details>
         <summary aria-describedby={descriptionIds}>説明</summary>
         <p className="timeline-highlights__meta">{pattern.description}</p>
+        {historyLine && <p className="timeline-highlights__meta">{`${historyLine.detail}${DETECTION_HISTORY_NOTE}`}</p>}
       </details>
       {pattern.subject === 'device' && pattern.device_id && (
         <TimelineDeviceLookup
@@ -356,8 +377,10 @@ function deviceDatastoresLabel(group: TimelineDetectedPatternGroup): { text: str
   }
 }
 
-function DetectedPatternGroupItem({ group, open, onToggle, timeZone, onSetAnchor, clueActions, showingSaved }: {
+function DetectedPatternGroupItem({ group, memberHistory, open, onToggle, timeZone, onSetAnchor, clueActions, showingSaved }: {
   group: TimelineDetectedPatternGroup
+  /** メンバーの過去の回数を、上位の検知の一覧から引く（引けなければ null）。 */
+  memberHistory: (member: TimelineDetectedPattern) => TimelineDetectionHistory | null
   open: boolean
   onToggle: (open: boolean) => void
   timeZone: string
@@ -379,6 +402,7 @@ function DetectedPatternGroupItem({ group, open, onToggle, timeZone, onSetAnchor
   const onDevice = deviceDatastoresLabel(group)
   const link = clueActions.find(group)
   const scopeLabel = patternGroupScopeLabel(group)
+  const historyLine = detectionHistoryLine(group.history, { timeZone, group: true, saved: showingSaved })
   const membersCut = group.members_total > group.members.length
   // 強調と追加が全ホストに及ばないとき（メンバーの上限・一覧の表示件数の上限）。畳んだままでは短い印だけを出し、説明は開いた中に置く。
   const partial = membersCut || Boolean(link?.missingAtLimit)
@@ -406,6 +430,7 @@ function DetectedPatternGroupItem({ group, open, onToggle, timeZone, onSetAnchor
           {group.vcenter_name ? <>・<span>{group.vcenter_name}</span></> : null}
           ・<span>{`${group.event_count} 件`}</span>
         </p>
+        {historyLine && <p className="timeline-highlights__meta" title={historyLine.detail}>{historyLine.text}</p>}
         <p className="timeline-highlights__meta" id={timeId}>{time}</p>
         {observed && !observed.quiet ? <p className="timeline-highlights__meta">{observed.text}</p> : null}
         {candidates ? <p className="timeline-highlights__meta">{candidates}</p> : null}
@@ -417,6 +442,11 @@ function DetectedPatternGroupItem({ group, open, onToggle, timeZone, onSetAnchor
           <summary aria-describedby={describedBy}>説明</summary>
           <p className="timeline-highlights__meta">{group.description}</p>
           {observed?.quiet ? <p className="timeline-highlights__meta">{observed.text}</p> : null}
+          {historyLine && (
+            <p className="timeline-highlights__meta">
+              {`${historyLine.detail}${DETECTION_HISTORY_NOTE}まとまりの回数は、2 台以上のまとまりとして記録された回数です。ホストごとの回数は「ホストごとの検知」に出します（上位の検知に入ったホストだけ）。`}
+            </p>
+          )}
         </details>
         {/* 見出しの操作は 2 つだけにし、畳んだ高さを抑える（Issue #573 の PR D）。一覧の強調は「ホストごとの検知」の中に置く。 */}
         <div className="timeline-highlights__actions">
@@ -456,6 +486,7 @@ function DetectedPatternGroupItem({ group, open, onToggle, timeZone, onSetAnchor
               <DetectedPatternItem
                 key={JSON.stringify([member.entity_moid, member.device_id, member.first_utc, member.event_ids[0] ?? member.last_utc])}
                 pattern={member}
+                history={memberHistory(member)}
                 clueActions={clueActions}
                 timeZone={timeZone}
                 onSetAnchor={onSetAnchor}
@@ -728,6 +759,7 @@ export function TimelineHighlights({
   // まとまりを 1 行とした一覧（Issue #573）。行の項目が無い古い結果では、今の検知を 1 件ずつの行にする。
   const { rows: patternRows } = detectedPatternRows(highlights)
   const groupKeys = patternGroupKeys(patternRows)
+  const memberHistory = memberHistoryFinder(highlights.detected_patterns)
   const omitted = highlights.omitted_patterns
   const {
     total: patternTotal, count: patternCount, evaluated: patternsEvaluated, noSavedRecord: noSavedPatterns,
@@ -854,6 +886,7 @@ export function TimelineHighlights({
                     <DetectedPatternGroupItem
                       key={key}
                       group={row.group}
+                      memberHistory={memberHistory}
                       open={openGroups.has(key)}
                       onToggle={(open) => toggleGroup(key, open)}
                       clueActions={clueActions}
