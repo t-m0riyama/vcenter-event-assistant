@@ -86,14 +86,47 @@ export function TimelineTopVmsSection({
   if (!result) return null
   if ('error' in result) return <p className="hint" role="status">{result.error}</p>
 
-  const { host_peaks, metrics } = result.data
+  return (
+    <TopVmsSection>
+      <TopVmsBody data={result.data} vcenterId={vcenterId} timeZone={timeZone} onOpenInMetrics={onOpenInMetrics} />
+    </TopVmsSection>
+  )
+}
+
+/**
+ * 保存した結果の負荷の高い VM（Issue #578 の PR G2）。API で引き直さず、保存した値だけを出す。
+ * 対象がホストではないと分かっているときは、今の表示と同じく欄を出さない（呼び出し元が描かない）。
+ */
+export function SavedTopVmsSection({ data, message, vcenterId, timeZone, onOpenInMetrics }: TopVmsDisplay & {
+  data: InventoryTopVmsResponse | null
+  /** 値が無いときの理由 */
+  message: string
+  vcenterId: string
+}) {
+  return (
+    <TopVmsSection>
+      {data ? (
+        <>
+          <p className="hint">保存の時点の値です。</p>
+          <TopVmsBody data={data} vcenterId={vcenterId} timeZone={timeZone} onOpenInMetrics={onOpenInMetrics} />
+        </>
+      ) : <p className="hint">{message}</p>}
+    </TopVmsSection>
+  )
+}
+
+function TopVmsBody({ data, vcenterId, timeZone, onOpenInMetrics }: TopVmsDisplay & {
+  data: InventoryTopVmsResponse
+  vcenterId: string
+}) {
+  const { host_peaks, metrics } = data
   const peaks = new Map(host_peaks.map(({ metric_key, peak_value }) => [metric_key, peak_value]))
   const orderOf = (key: string) => vmMetricOrder.get(key) ?? VM_METRICS.length
   const groups = metrics.filter(({ vms }) => vms.length > 0)
     .sort((a, b) => orderOf(a.metric_key) - orderOf(b.metric_key))
 
   return (
-    <TopVmsSection>
+    <>
       <p className="hint">
         ホストの期間中の最大値：
         {HOST_PEAKS.map(([key, label]) => {
@@ -148,7 +181,7 @@ export function TimelineTopVmsSection({
           })}
         </div>
       )}
-    </TopVmsSection>
+    </>
   )
 }
 

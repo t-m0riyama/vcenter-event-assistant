@@ -6,7 +6,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { jsonResponse } from '../../test/timelineViewFixtures'
-import { TimelineTopVmsSection } from './TimelineTopVmsSection'
+import { SavedTopVmsSection, TimelineTopVmsSection } from './TimelineTopVmsSection'
 
 const from = '2026-03-22T00:00:00Z'
 const to = '2026-03-22T01:00:00Z'
@@ -175,5 +175,25 @@ describe('TimelineTopVmsSection', () => {
     expect(group.getByText(/CPU Ready 6\.56% ／ ディスク遅延 12\.3 ms$/)).toBeVisible()
     expect(group.getByText(/^app-a 2\.63%/)).toBeVisible()
     expect(group.getByText(/^app-a 2\.63 ms/)).toBeVisible()
+  })
+})
+
+describe('SavedTopVmsSection（Issue #578 の PR G2）', () => {
+  const fetch = vi.fn()
+  beforeEach(() => vi.stubGlobal('fetch', fetch.mockReset()))
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('保存した値を出し、API を呼ばない', () => {
+    render(<SavedTopVmsSection {...scope} data={vmResponse('app-saved')} message="" />)
+    const section = within(screen.getByRole('region', { name: heading }))
+    expect(section.getByText('保存の時点の値です。')).toBeInTheDocument()
+    expect(section.getByText(/app-saved/)).toBeInTheDocument()
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('値が無いときは理由を出す', () => {
+    render(<SavedTopVmsSection {...scope} data={null} message="大きさの上限のため入れていません。" />)
+    expect(within(screen.getByRole('region', { name: heading })).getByText('大きさの上限のため入れていません。')).toBeInTheDocument()
+    expect(fetch).not.toHaveBeenCalled()
   })
 })
