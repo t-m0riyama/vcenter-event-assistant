@@ -19,7 +19,8 @@ from fastapi import Depends
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
-from sqlalchemy import func, select, text, update
+from sqlalchemy import delete, func, select, text, update
+from sqlalchemy.exc import OperationalError
 
 from vcenter_event_assistant.db import session as db
 from vcenter_event_assistant.db.models import Incident, IncidentLlmPreview, IncidentLlmText
@@ -38,6 +39,20 @@ pytestmark = pytest.mark.asyncio
 enabled = preview_api.enabled
 builds = preview_api.builds
 CANARY = "CANARY-LLM-ERROR-9f2c"
+#: LLM の出力の目印。保存した文には出てよいが、ログと監査には出ない。
+OUT = "OUTCANARY-7788"
+
+
+@pytest.fixture(autouse=True)
+async def _no_leftover_generation():
+    """切断のテストや止まった変異で残った生成のタスクを、上限つきで止める（次のテストを止めない）。"""
+    yield
+    tasks = list(generate_service._tasks)
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.wait(tasks, timeout=5)
+    generate_service._running.clear()
 
 
 class FakeLlm:
@@ -111,7 +126,7 @@ async def _prepared(client, *, scope: str = "all") -> tuple[UUID, dict[str, Any]
 
 
 #: 1 つの要求を待つ上限。時間切れや取り消しが効かないときに、テストが止まったままにならず落ちるようにする。
-WAIT_SECONDS = 10
+WAIT_SECONDS = 5
 
 
 async def _generate(client, incident_id: UUID, preview: dict[str, Any], **override: Any):
@@ -131,6 +146,21 @@ async def _texts() -> list[IncidentLlmText]:
 
 def _audits(caplog) -> list[str]:
     return [r.getMessage() for r in caplog.records if r.name == "vcenter_event_assistant.audit"]
+
+
+def _assert_no_material(caplog, preview: dict[str, Any], *extra: str) -> None:
+    """監査を含むすべてのロガーに、トークン・材料の区切り・LLM の出力の目印・元の名前が出ないこと（8.4）。"""
+    assert "__LM_" in json.dumps(preview["payload"]), "材料にトークンが無いと確かめにならない"
+    logs = "\n".join(f"[{r.name}] {r.getMessage()} {r.exc_text or ''}" for r in caplog.records)
+    # 1〜3 字の名前（テストの利用者の ``t`` など）は、ほかの語の一部と区別できないので外す。
+    originals = [t["original"] for t in preview["token_map"] if len(t["original"]) >= 4]
+    assert HOST_NAME in originals or HOST_NAME not in json.dumps(preview["token_map"], ensure_ascii=False)
+    assert [m for m in ("__LM_", "<<<材料", OUT, CANARY, *originals, *extra) if m in logs] == []
+
+
+def _reply_with_host(preview: dict[str, Any]) -> Callable[[str], str]:
+    [host] = [t["token"] for t in preview["token_map"] if t["original"] == HOST_NAME]
+    return lambda material: json.dumps({"period_summary": [{"text": f"{host} が切断 {OUT}", "refs": ["E1"]}]})
 
 
 async def _fill(incident_id: UUID, n: int) -> None:
@@ -157,9 +187,8 @@ async def test_generation_sends_the_previewed_payload_and_saves(enabled, client,
         raise AssertionError("生成ではタイムラインを組み立て直さない")
 
     monkeypatch.setattr(preview_service, "build_incident_timeline_view", no_rebuild)
-    [host] = [t["token"] for t in preview["token_map"] if t["original"] == HOST_NAME]
-    llm.reply = lambda material: json.dumps({"period_summary": [{"text": f"{host} が切断", "refs": ["E1"]}]})
-    with caplog.at_level(logging.INFO):
+    llm.reply = _reply_with_host(preview)
+    with caplog.at_level(logging.DEBUG):
         response = await _generate(client, incident_id, preview)
     assert response.status_code == 201, response.text
     [contents] = llm.calls
@@ -171,7 +200,8 @@ async def test_generation_sends_the_previewed_payload_and_saves(enabled, client,
     [row] = await _texts()
     assert data["id"] == row.id and data["body"] == row.body and data["kind"] == "investigation_summary"
     stored = json.dumps([row.body, row.evidence], ensure_ascii=False)
-    assert "__LM_" not in stored and row.body["period_summary"][0]["text"] == f"{HOST_NAME} が切断"
+    assert "__LM_" not in stored and row.body["period_summary"][0]["text"] == f"{HOST_NAME} が切断 {OUT}"
+    assert data["dropped_sentences"] == 0
     assert row.input_sha256 == preview["input_sha256"]
     assert row.estimated_input_tokens == preview["estimated_input_tokens"]
     # 何をもとに作ったか（区画ごとの件数・外した区画・写しだけか）を、プレビューから写す。
@@ -185,7 +215,7 @@ async def test_generation_sends_the_previewed_payload_and_saves(enabled, client,
         assert after is not None and (after.revision, after.updated_at) == (revision, updated_at)
     [audit] = [a for a in _audits(caplog) if "incident.llm_text.generate " in a + " "]
     assert "sentences=" in audit and f"input_sha256={preview['input_sha256']}" in audit
-    assert HOST_NAME not in "\n".join(r.getMessage() for r in caplog.records)
+    _assert_no_material(caplog, preview)
     assert llm.configs[0]["metadata"]["run_kind"] == "incident_summary"
 
 
@@ -209,7 +239,9 @@ async def test_a_preview_is_consumed_once_even_concurrently(incident_db, enabled
 
 
 @pytest.mark.parametrize("case", ["expired", "other_owner", "other_incident", "hash", "replaced"])
-async def test_unusable_previews_are_409_without_calling_the_llm(enabled, client, operator_client, builds, llm, case):
+async def test_unusable_previews_are_409_without_calling_the_llm(
+    enabled, client, operator_client, builds, llm, caplog, case,
+):
     incident_id, preview = await _prepared(client)
     target, override, caller = incident_id, {}, client
     if case == "expired":
@@ -223,7 +255,20 @@ async def test_unusable_previews_are_409_without_calling_the_llm(enabled, client
         override = {"input_sha256": "0" * 64}
     else:
         await _preview(client, incident_id, kind="report_draft")
-    response = await _generate(caller, target, preview, **override)
+    with caplog.at_level(logging.DEBUG):
+        response = await _generate(caller, target, preview, **override)
+    assert response.status_code == 409 and response.headers["X-VEA-Error-Code"] == "preview_expired"
+    assert llm.calls == [] and await _count(IncidentLlmText) == 0
+    _assert_no_material(caplog, preview)
+
+
+async def test_the_taken_payload_is_checked_against_the_hash(enabled, client, builds, llm):
+    """取り出した ``payload`` のハッシュが ``input_sha256`` と違えば（行の書き換え）、送らずに断る（4.2 の 4）。"""
+    incident_id, preview = await _prepared(client)
+    changed = {**preview["payload"], "events": []}
+    async with db.session_scope() as session:
+        await session.execute(update(IncidentLlmPreview).values(payload=changed))
+    response = await _generate(client, incident_id, preview)
     assert response.status_code == 409 and response.headers["X-VEA-Error-Code"] == "preview_expired"
     assert llm.calls == [] and await _count(IncidentLlmText) == 0
 
@@ -243,8 +288,9 @@ async def test_an_expired_preview_is_refused_even_if_the_purge_failed(enabled, c
     assert llm.calls == [] and await _count(IncidentLlmPreview) == 1
 
 
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
 async def test_a_preview_consumed_between_the_check_and_the_take_is_not_sent_twice(
-    enabled, client, builds, llm, monkeypatch,
+    incident_db, enabled, client, builds, llm, monkeypatch,
 ):
     """確かめた後、取り出す前に、ほかの要求が同じプレビューを消費して確定させた場合（交互に入った場合を手で作る）。"""
     monkeypatch.setattr(generate_service, "MAX_CONCURRENT_PER_OWNER", 2)
@@ -264,6 +310,28 @@ async def test_a_preview_consumed_between_the_check_and_the_take_is_not_sent_twi
     assert inner[0].status_code == 201
     assert outer.status_code == 409 and outer.headers["X-VEA-Error-Code"] == "preview_expired"
     assert len(llm.calls) == 1 and await _count(IncidentLlmText) == 1
+
+
+@pytest.mark.parametrize("incident_db", ["postgres"], indirect=True)
+async def test_a_take_waiting_on_the_row_lock_gets_nothing(incident_db, enabled, client, builds, llm, monkeypatch):
+    """ほかの取り出しが行を消して確定する前に取り出しに入ると、行のロックを待ち、確定の後は 0 行で断る。"""
+    incident_id, preview = await _prepared(client)
+    real_take = generate_service._take
+    seen: dict[str, bool] = {}
+
+    async def take(request, settings):
+        async with db.session_scope(isolate_memory=True) as other:
+            await other.execute(delete(IncidentLlmPreview).where(IncidentLlmPreview.id == request.preview_id))
+            waiting = asyncio.create_task(real_take(request, settings))
+            await asyncio.sleep(0.5)
+            seen["waited"] = not waiting.done()
+        return await asyncio.wait_for(waiting, 5)
+
+    monkeypatch.setattr(generate_service, "_take", take)
+    response = await _generate(client, incident_id, preview)
+    assert seen["waited"], "行のロックを待っていない"
+    assert response.status_code == 409 and response.headers["X-VEA-Error-Code"] == "preview_expired"
+    assert llm.calls == []
 
 
 async def test_the_limit_is_checked_before_consuming(enabled, client, builds, llm):
@@ -362,14 +430,14 @@ async def test_no_transaction_is_held_during_the_call(incident_db, enabled, open
 async def test_failures_return_fixed_messages(enabled, client, builds, llm, caplog, monkeypatch, case, status, code):
     incident_id, preview = await _prepared(client)
     if case == "error":
-        llm.error = RuntimeError(f"bad request {CANARY} {HOST_NAME}")
+        llm.error = RuntimeError(f"bad request {CANARY} {OUT} {HOST_NAME} __LM_HOST_001__ <<<材料")
     elif case == "timeout":
         monkeypatch.setattr(generate_service, "llm_timeout_seconds", lambda settings: 0.05)
         llm.release = asyncio.Event()
     elif case == "invalid":
-        llm.reply = lambda material: f"not json {CANARY}"
+        llm.reply = lambda material: f"not json {CANARY} {OUT}"
     else:
-        llm.reply = lambda material: json.dumps({"period_summary": [{"text": CANARY, "refs": ["Z9"]}]})
+        llm.reply = lambda material: json.dumps({"period_summary": [{"text": f"{CANARY} {OUT}", "refs": ["Z9"]}]})
     with caplog.at_level(logging.DEBUG):
         response = await _generate(client, incident_id, preview)
     assert response.status_code == status and response.headers["X-VEA-Error-Code"] == code
@@ -377,8 +445,8 @@ async def test_failures_return_fixed_messages(enabled, client, builds, llm, capl
     assert detail in generate_service.FAILURE_MESSAGES.values()
     if case == "ungrounded":
         assert "問題が無かったという意味ではありません" in detail
-    logs = "\n".join(r.getMessage() + (r.exc_text or "") for r in caplog.records)
-    assert CANARY not in logs + response.text and HOST_NAME not in logs
+    assert CANARY not in response.text and OUT not in response.text
+    _assert_no_material(caplog, preview)
     assert any(f"reason={code}" in a and "generate_failed" in a for a in _audits(caplog))
     assert await _count(IncidentLlmText) == 0
     # 送った後の失敗では、一時保存は戻らない。プレビューからやり直す（4.2 の注意点）。
@@ -386,11 +454,32 @@ async def test_failures_return_fixed_messages(enabled, client, builds, llm, capl
     assert (await _generate(client, incident_id, preview)).headers["X-VEA-Error-Code"] == "preview_expired"
 
 
+async def test_an_unexpected_error_is_a_fixed_message(enabled, client, builds, llm, caplog, monkeypatch):
+    """保存の時点の DB の失敗など、想定外の例外も決まった文と符号で返し、例外の文は出さない。"""
+    incident_id, preview = await _prepared(client)
+    llm.reply = _reply_with_host(preview)
+
+    async def broken(session, row):
+        raise OperationalError(f"UPDATE incidents {CANARY}", {"p": HOST_NAME}, Exception("database is locked"))
+
+    monkeypatch.setattr(generate_service, "save_llm_text", broken)
+    with caplog.at_level(logging.DEBUG):
+        response = await _generate(client, incident_id, preview)
+    assert response.status_code == 500
+    assert response.headers["X-VEA-Error-Code"] == "incident_llm_generate_error"
+    assert response.json()["detail"] == generate_service.FAILURE_MESSAGES["incident_llm_generate_error"]
+    assert "プレビューからやり直してください" in response.text and CANARY not in response.text
+    assert any("reason=OperationalError" in a for a in _audits(caplog))
+    _assert_no_material(caplog, preview, "database is locked")
+    assert not generate_service._running and await _count(IncidentLlmText) == 0
+
+
 async def test_a_disconnected_request_still_saves(enabled, client, builds, llm, caplog):
     """利用者が切断しても LLM への要求は止めず、返った文を保存する（画面は一覧を読み直す。4.2）。"""
     incident_id, preview = await _prepared(client)
     llm.release = asyncio.Event()
-    with caplog.at_level(logging.INFO):
+    llm.reply = _reply_with_host(preview)
+    with caplog.at_level(logging.DEBUG):
         request = asyncio.create_task(_generate(client, incident_id, preview))
         await asyncio.wait_for(llm.started.wait(), 5)
         request.cancel()
@@ -403,20 +492,48 @@ async def test_a_disconnected_request_still_saves(enabled, client, builds, llm, 
             await asyncio.sleep(0.05)
     assert await _count(IncidentLlmText) == 1
     assert any("incident.llm_text.generate " in a + " " for a in _audits(caplog))
+    _assert_no_material(caplog, preview)
 
 
-async def test_one_generation_per_user_at_a_time(enabled, client, operator_client, builds, llm):
+async def test_a_cancelled_generation_is_audited_without_material(enabled, client, builds, llm, caplog):
+    """停止で生成のタスクが取り消されたときも、監査とログに材料と出力が出ない。"""
+    incident_id, preview = await _prepared(client)
+    llm.release = asyncio.Event()
+    with caplog.at_level(logging.DEBUG):
+        request = asyncio.create_task(_generate(client, incident_id, preview))
+        await asyncio.wait_for(llm.started.wait(), 5)
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        [inner] = list(generate_service._tasks)
+        inner.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(inner, 5)
+    assert any("reason=cancelled" in a for a in _audits(caplog))
+    _assert_no_material(caplog, preview)
+    assert not generate_service._running
+
+
+async def test_one_generation_per_user_at_a_time(enabled, client, operator_client, builds, llm, caplog):
     first_incident, first = await _prepared(client)
     second_incident, second = await _prepared(client)
     llm.release = asyncio.Event()
     running = asyncio.create_task(_generate(client, first_incident, first))
     await asyncio.wait_for(llm.started.wait(), 5)
-    busy = await _generate(client, second_incident, second)
+    with caplog.at_level(logging.DEBUG):
+        busy = await _generate(client, second_incident, second)
     assert busy.status_code == 429 and busy.headers["X-VEA-Error-Code"] == "incident_llm_generate_busy"
+    _assert_no_material(caplog, second)
     # ほかの利用者は待たない。断った要求の一時保存は残る。
     other_incident, other = await _prepared(operator_client)
     other_task = asyncio.create_task(_generate(operator_client, other_incident, other))
-    await asyncio.sleep(0.05)
+
+    async def both_called() -> None:
+        while len(llm.calls) < 2:
+            await asyncio.sleep(0.01)
+
+    # 1 人目の生成が終わる前に、ほかの利用者の LLM が呼ばれる。
+    await asyncio.wait_for(both_called(), 5)
     llm.release.set()
     assert (await running).status_code == 201 and (await other_task).status_code == 201
     assert (await _generate(client, second_incident, second)).status_code == 201
@@ -480,8 +597,9 @@ async def test_canaries_do_not_reach_the_final_request(enabled, client, llm, cap
     sent = json.dumps([contents, llm.configs], default=str, ensure_ascii=False)
     assert [c for c in (*CANARIES, "sk-CANARY-KEY") if c in sent] == []
     assert prompt.material_of(contents[-1]) == canonical_payload_json(preview["payload"])
-    logs = "\n".join(r.getMessage() for r in caplog.records if r.name.startswith("vcenter_event_assistant"))
+    logs = "\n".join(f"{r.getMessage()} {r.exc_text or ''}" for r in caplog.records)
     assert [c for c in (*CANARIES, "sk-CANARY-KEY") if c in logs] == []
+    _assert_no_material(caplog, preview)
 
 
 async def test_mock_mode_uses_the_incident_mock() -> None:

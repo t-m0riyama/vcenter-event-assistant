@@ -24,6 +24,7 @@ from vcenter_event_assistant.api.routes.incidents import (
 )
 from vcenter_event_assistant.api.schemas.incident_llm_texts import (
     IncidentLlmGenerateRequest,
+    IncidentLlmGenerateResponse,
     IncidentLlmPreviewRequest,
     IncidentLlmPreviewResponse,
     IncidentLlmTextAcrossItem,
@@ -176,7 +177,7 @@ async def generate_llm_text_route(
     principal: CurrentPrincipal,
     request: Request,
     settings: Annotated[Settings, Depends(get_app_settings)],
-) -> IncidentLlmTextRead:
+) -> IncidentLlmGenerateResponse:
     """プレビューの一時保存を 1 回だけ使って LLM に送り、生成した文を保存する（計画書 4.2）。"""
     # 認証の依存関係のセッションを先に確定させ、LLM を呼ぶ間はトランザクションを持たない（9.4）。
     await session.commit()
@@ -187,9 +188,10 @@ async def generate_llm_text_route(
         ip=request.client.host if request.client else None,
     )
     try:
-        row = await generate_llm_text(generate, settings)
+        result = await generate_llm_text(generate, settings)
     except GenerateRefused as exc:
         raise HTTPException(
             status_code=exc.status, detail=exc.detail, headers={"X-VEA-Error-Code": exc.code},
         ) from None
-    return IncidentLlmTextRead.model_validate(row)
+    read = IncidentLlmTextRead.model_validate(result.row)
+    return IncidentLlmGenerateResponse(**read.model_dump(), dropped_sentences=result.dropped_sentences)

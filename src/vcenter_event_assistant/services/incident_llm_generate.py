@@ -72,10 +72,12 @@ FAILURE_MESSAGES = {
     "incident_llm_no_grounded_text": "根拠の行を示せる文を LLM が返さなかったため、保存しませんでした。"
     f"問題が無かったという意味ではありません。{_AGAIN}",
     "incident_gone": "インシデントが見つかりません。",
+    "incident_llm_generate_error": f"生成に失敗しました。生成した文はありません。{_AGAIN}",
 }
 _STATUS = {
     "incident_llm_generate_busy": 429, "incident_llm_timeout": 504, "incident_llm_failed": 502,
     "incident_llm_invalid_output": 502, "incident_llm_no_grounded_text": 422, "incident_gone": 404,
+    "incident_llm_generate_error": 500,
 }
 
 _running: Counter[str] = Counter()
@@ -106,6 +108,13 @@ class GenerateRequest:
 
 
 @dataclass(frozen=True)
+class GenerateResult:
+    row: IncidentLlmText
+    #: 出力の項目のうち保存しなかった数（``GeneratedText.dropped_sentences``）。
+    dropped_sentences: int
+
+
+@dataclass(frozen=True)
 class _Consumed:
     kind: str
     target_scope: str
@@ -124,7 +133,7 @@ def llm_timeout_seconds(settings: Settings) -> float:
     return resolve_llm_profile(settings, purpose="chat").timeout_seconds
 
 
-async def generate_llm_text(request: GenerateRequest, settings: Settings) -> IncidentLlmText:
+async def generate_llm_text(request: GenerateRequest, settings: Settings) -> GenerateResult:
     """生成して保存した行を返す。断るときと失敗したときは ``GenerateRefused``。"""
     await purge_expired_llm_previews_committed(settings=settings)
     if _running[request.owner_key] >= MAX_CONCURRENT_PER_OWNER:
@@ -145,7 +154,7 @@ def _finished(task: asyncio.Task[Any]) -> None:
         task.exception()
 
 
-async def _run(request: GenerateRequest, settings: Settings) -> IncidentLlmText:
+async def _run(request: GenerateRequest, settings: Settings) -> GenerateResult:
     consumed: _Consumed | None = None
     try:
         consumed = await _consume(request, settings)
@@ -162,8 +171,9 @@ async def _run(request: GenerateRequest, settings: Settings) -> IncidentLlmText:
         _audit_failed(request, consumed, "cancelled")
         raise
     except Exception as exc:
+        # 想定外の例外（保存の時点の DB の失敗など）も決まった文で返す。例外の文は応答とログに出さない。
         _audit_failed(request, consumed, type(exc).__name__)
-        raise
+        raise GenerateRefused("incident_llm_generate_error") from None
     finally:
         _running[request.owner_key] -= 1
         if _running[request.owner_key] <= 0:
@@ -172,7 +182,7 @@ async def _run(request: GenerateRequest, settings: Settings) -> IncidentLlmText:
         "incident.llm_text.generate", **_audit_fields(request, consumed),
         provider=provider, model=model, sentences=generated.sentence_count,
     )
-    return row
+    return GenerateResult(row, generated.dropped_sentences)
 
 
 def _conditions(request: GenerateRequest) -> tuple[Any, ...]:

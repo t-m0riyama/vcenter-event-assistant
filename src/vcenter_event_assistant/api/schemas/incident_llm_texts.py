@@ -111,6 +111,12 @@ class IncidentLlmPreviewResponse(BaseModel):
     expires_at: UtcDateTime
 
 
+class IncidentLlmGenerateResponse(IncidentLlmTextRead):
+    """生成の応答（PR D2b）。保存した 1 件に、出力の項目のうち保存しなかった数を足す（保存はしない）。"""
+
+    dropped_sentences: int
+
+
 class IncidentLlmGenerateRequest(BaseModel):
     """生成の要求（PR D2b。計画書 4.2）。プレビューで受け取った ``preview_id`` と ``input_sha256`` だけを送る。"""
 
