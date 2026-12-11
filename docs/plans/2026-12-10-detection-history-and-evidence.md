@@ -26,14 +26,16 @@
 | A | 検知の記録の表と、記録のジョブ（Issue #574） | PR #657 |
 | B | 過去の回数を返す API（Issue #574） | 実装済み（レビューの指摘を反映。PR は未作成） |
 | C1 | 過去の回数の画面: タイムラインのカード（Issue #574） | PR #673（マージ済み） |
-| C2 | 過去の回数の画面: 対象の詳細画面の過去の検知の一覧（Issue #574） | 実装済み（PR は未作成） |
+| C2 | 過去の回数の画面: 対象の詳細画面の過去の検知の一覧（Issue #574） | PR #677（マージ済み） |
 | G1 | タイムラインの結果と出力に 3 つを足す: サービス・スキーマ・出力（Issue #578） | PR #671（マージ済み）。マイグレーションなし |
 | G2 | 同: 画面（Issue #578） | PR #674（マージ済み）。マイグレーションなし |
-| D | 発火時の材料の表と、軽い行の作成（Issue #577） | 実装済み（レビュー済み）。マイグレーションあり（`a577d1b2c3d4`、親は `a555c1b2c3d4`）。決めたことは 7 章の PR D |
-| E1 | 発火時の材料を集めるジョブと、紐付けの条件（Issue #577） | 未着手 |
+| D | 発火時の材料の表と、軽い行の作成（Issue #577） | PR #678（マージ済み）。マイグレーションあり（`a577d1b2c3d4`、親は `a555c1b2c3d4`）。決めたことは 7 章の PR D |
+| E1a | 発火時の材料を集めるジョブの 1 段目と期限（Issue #577） | PR #680。マイグレーションなし。決めたことは 7 章の PR E1a |
+| E1b | 2 段目（タイムライン）と紐付けの条件（Issue #577） | 実装済み（PR は未作成）。マイグレーションあり（`a577e1b2c3d4`、親は `a577d1b2c3d4`）。決めたことは 7 章の PR E1b |
+| E1c | `capture_evidence` の受け付け（Issue #577） | 未着手（E1b から分けた） |
 | E2 | 自動の行の出力と報告書（Issue #577） | 未着手 |
 | F | 発火時の材料の画面（Issue #577） | 未着手 |
-| H | インシデントの出力に診断の結果を選んで入れる（Issue #578） | 実装済み（PR 作成前。5.4 の「H で決めたこと」） |
+| H | インシデントの出力に診断の結果を選んで入れる（Issue #578） | PR #676（マージ済み。5.4 の「H で決めたこと」） |
 
 ## Context
 
@@ -345,7 +347,8 @@ Issue の本文から読み替えたところが 2 つある（8.1 に決定と�
 | `capture_due_at` | タイムラインを集める時刻（`fired_at + 30 分`。8.1 の (d)） |
 | `deadline_at` | 集め終える期限（`fired_at + 6 時間`） |
 | `capture_attempts` | 失敗した回数 |
-| `capture_error` | 最後の失敗、または skipped の理由の要約（500 文字まで） |
+| `capture_error` | `failed` と `skipped` の理由の要約（500 文字まで）。`pending`・`partial` では途中の失敗の文が入りうるが、`complete` の行では必ず NULL（PR E1b） |
+| `requested_from`・`requested_to` | 2 段目で求めた期間（PR E1b で追加、NULL 可）。`complete` の行だけに入る。スナップショットの期間（実際に集めた期間）との食い違いで、狭めたことが分かる |
 | `evidence_payload` | JSON、NULL 可（4.2） |
 | `created_at`・`updated_at` | |
 
@@ -358,7 +361,7 @@ Issue の本文から読み替えたところが 2 つある（8.1 に決定と�
   4. **期限**: `deadline_at`（発火から 6 時間）を過ぎた `pending`・`partial` の行は `failed`（理由は期限切れ）にする。集め終えた部分は残す。期限の前なら、遅れても集める（捨てない）。
   5. **失敗の分け方**（`build_incident_timeline_view` は `HTTPException` を投げる。1.6）:
      - 503（集計の枠が空いていない）: 回数を増やさず、次の回に回す。
-     - 422（行数の上限）・400: 決まって失敗するので、すぐ `failed` にする。
+     - 422（行数の上限）: 期間の始まりを発火の 30 分前に寄せて 1 段だけ狭めて集め直し、それでも超えたら `failed` にする（PR E1b）。400 は、すぐ `failed` にする。
      - 結果が 8 MiB を超えたとき（5.3 で足した節を外しても超えるとき）: 結果は保存せず、`failed`（理由は大きさ）にする。`evidence_payload` は残す。
      - そのほかの例外: `capture_error` に書き、`capture_attempts` を増やす。3 回で `failed`。
 - ジョブは評価のトランザクションの外、配信とも別のジョブで動く。配信の `_delivery_lock` も取らない。だから材料の収集が遅くても、通知は遅れない。
@@ -525,7 +528,9 @@ PR ごとの主なテスト。
 | G1 | 3 つを集めるサービス・スキーマ・保存と出力 | 約 750 | なし |
 | G2 | 3 つの画面の出し分け | 約 450 | なし |
 | D | 発火時の材料の表と、軽い行の作成・上限 | 約 700 | あり |
-| E1 | 材料を集めるジョブと、紐付けの条件 | 約 900 | なし |
+| E1a | 材料を集めるジョブの 1 段目と期限 | 約 900 | なし |
+| E1b | 2 段目・紐付けの条件 | 約 1,000 | あり |
+| E1c | `capture_evidence` の受け付け | 約 400（見込み） | なし |
 | E2 | 自動の行の出力・報告書・`evidence.json` | 約 400 | なし |
 | F | 発火時の材料の画面と API の項目 | 約 800 | なし |
 | H | インシデントの出力に診断の結果を選んで入れる | 約 500 | なし |
@@ -606,9 +611,68 @@ PR ごとの主なテスト。
 
 ### PR E1: 材料を集めるジョブと、紐付けの条件（約 900 行）
 
+- **2026-12-11 に E1a と E1b に分けた**（1 つでは 1,000 行を超える見込みのため）。E1a はジョブ・期限・1 段目、E1b は 2 段目・紐付けの条件・`capture_evidence` の受け付け（最後に足す）。E1a の間もルールの API は `capture_evidence` を 422 で断るので、行は作られず、ジョブは空振りする。
+
 - 触るファイル: `services/alert_evidence.py`（新規。2 段の収集・期限・失敗の分け方）、`jobs/scheduler.py`、`services/timeline_context.py` を呼ぶ、`services/incidents.py`（`reference_snapshot` の条件）、ルールの `config` の検証（`capture_evidence` を受け付ける）、テスト。
 - 主なテスト: 6 章の「2 段の収集」「失敗しても通知が出る」（収集の分）「紐付け」。
 - **PR D のレビューの申し送り:** PR D の間はルールの API が `config.capture_evidence` を作成・変更・読み込みのどれでも 422 で断る。DB に直接 `capture_evidence` を入れたルールがあると、画面の編集（`config` を全部送る PATCH）も 422 になる。PR D では有効にする経路が無いので実害は無いが、`capture_evidence` を受け付ける PR（E1、または F）で、この 422 を外して解消する。受け付けるときは、既定オフ・権限・監査・楽観ロックを既存のルールの編集にそろえる。
+
+### PR E1a: 材料を集めるジョブの 1 段目と期限
+
+- 触ったファイル: `services/alert_evidence.py`（新規）、`services/running_tasks.py`（新規。ルートから観測を移した）、`api/routes/running_tasks.py`、`services/timeline_context.py`（区間の読み取りを `read_alarm_intervals` として公開）、`jobs/scheduler.py`（`collect_alert_evidence`、60 秒ごと）、テスト（`tests/test_alert_evidence_job.py`、`tests/test_scheduler_job_options.py`、`tests/test_storage_nfs_not_exported.py` の一覧）。
+- **PR E1a で決めたこと**:
+  - **計画書と違えたこと 1（集める場所）**: 影響範囲・原因 VM・アラームの区間を、1 段目で `evidence_payload` の 3 つの節 `impact`・`top_vms`・`alarm_intervals` にも残す（4.2 の表は結果だけに置いていた。4.3 の 2 は 1 段目で集めるとしていた）。障害パターンと `event_score` の行は vCenter だけか絞らずにタイムラインを集めるので、2 段目が行数の上限（422）に当たりやすく、結果だけに置くと失われるため。影響範囲の時点は発火の時刻、区間の期間はスナップショットの期間。2 段目でも結果に入れるかは E1b で決める。
+  - **3 つの節に分けた（レビューで直した）**: 1 つの `context` の節では、対象が無いときにも「集めた」になり、`event_score` では全 vCenter の区間を読んでいた。節ごとに `collected`・`not_collected`（理由）・`failed` を持たせる。影響範囲は vCenter と対象が要る。原因 VM は対象がホストのときだけ（在庫に無い・ホストでないは「ホストのときだけ」）。区間は vCenter が分からないときは集めない（理由は「vCenter が分からない」）。vCenter が分かり対象が無いときは、その vCenter の区間だけ。vCenter が消えたときはどの節も「vCenter が見つかりません」。
+  - **計画書と違えたこと 2（パスと LUN）**: Issue #562 のマウントの状態は残すが、LUN とパス（IQN・WWN・デバイス ID）と NFS の接続先は集めない。材料は PR E2 で調査資料の出力に入り、Issue #562 の線引き（`tests/test_storage_nfs_not_exported.py`）でこれらは出力に渡さないため。状態の変化も `ENTITY_STATE_RULES` のキーだけ（ストレージのキーは入らない）。
+  - **計画書と違えたこと 3（検知の記録）**: 1 件ではなく、同じ鍵（vCenter・パターン・単位の種類・対象）の記録のうち発火の時刻までに始まったものを、新しい順に 20 件までと総数、vCenter の記録の状態（3.5 の `recording`・`recorded_since`・理由）で残す。通知の鍵にはデバイスの ID が無いので、デバイスを問わずに引く（デバイスが主語のパターンでは別のデバイスの記録も入る。行に `device_key` を残す）。記録のジョブは 5 分ごとなので、今の 1 回分はまだ記録されていないことがある。過去の回数（3.5 の幅で数える）は画面（PR F）で記録から数える。
+  - **計画書と違えたこと 4（状態の変化の件数）**: 状態の変化は API の 1 ページ（200 件）までにし、`total` と `next_cursor` を残す（4.2 は 500 件）。
+  - **材料の対象**（`evidence_subject`）: `metric_threshold` はタイムラインと同じ対象。`event_pattern` は鍵から決め、ホストの鍵はそのホスト、`@cluster/` はそのクラスタ、`@device/` は対象を決めない（4.6）。ほかの種類とルールが消えた行は、スナップショットの vCenter だけ。
+  - **節ごとの状態**: `evidence_payload` の節（`running_tasks`・`entity_states`・`state_changes`・`storage`・`impact`・`top_vms`・`alarm_intervals`・`detection_records`）は、それぞれ `{"status": "collected", "data": ...}`・`{"status": "not_collected", "reason": ...}`・`{"status": "failed", "reason": ...}` のどれか。集めていない理由（vCenter が分からない、対象を 1 つに決められない、vCenter が消えた、障害パターンでない、ホストかデータストアでない、対象の種類が分からない（在庫に無い）、ホストでない、大きさの上限）を書き、「何も無かった」と読ませない。実行中のタスクは vCenter の観測の状態（`stale` など）も残す。最上位に `schema_version`（1）・`fired_at`・`captured_at`（行ごとに取る）・`late`（`capture_due_at` を過ぎて集めたときの `delay_seconds`、それ以外は null）・`omitted`。実行中のタスクと今の状態は集めた時点の値なので、節に `as_of`（集めた時刻）を書く。
+  - **状態の変化の切り方**: 200 件を超えたら、画面の API と同じく新しい側の 200 件を残し、`order: newest_first` と `truncated: true` を書く（発火の時刻に近い側を残す案は、API の並びを逆にする問い合わせが要るので採らない。切れたことと向きは材料に残る）。
+  - **検知の記録の状態が無いとき**: `recording` を null にし、理由（記録が始まっていない可能性）を書く。どの場合も「今の 1 回分はまだ記録されていないことがある」の注記を付ける。
+  - **大きさ**: 手動の保存と同じ測り方（`json.dumps(..., ensure_ascii=False)` の UTF-8 のバイト数）で 8 MiB に収め、超えたら 状態の変化 → マウント → 今の状態 → 検知の記録 → 影響範囲 → 原因 VM → アラームの区間 → 実行中のタスク の順に節を外し、`omitted` に名前を書く。全部外しても超えるなら材料を保存せず（`partial` には進める）、`evidence_payload` に小さな印 `{"schema_version": 1, "too_large": true, "omitted": [全部の節]}` を残す（PR #680 のレビューで直した。最初は `capture_error` に注記を書いていたが、`capture_error` は `failed`・`skipped` の理由だけに使い、`complete` で消えるため。NULL だと保持期間の掃除で消した行と見分けられない）。印には集めた節が無いので `has_material` は False で、上限に数えず、期限切れ・失敗の文も「材料なし」の側になる（そのとき印は NULL にする）。
+  - **1 回の実行**: 先に期限切れを閉じる（先に読み、当たる行があるときだけ UPDATE する。0 行の UPDATE でも SQLite は書き込みのロックを取るため、空の回は SELECT だけで終える。レビューで直した）。`pending` を `created_at` の古い順に 5 件まで、行ごとに時間の予算（30 秒）を確かめて集める。節ごとに短い読み取りのセッションで集め、書き込みは最後に別の短いセッションで 1 回だけにする（集計のあいだ SQLite の書き込みのロックを持たない）。書き込みは状態が `pending` のままのときだけ（`partial` にする）。時間の予算は行の前にだけ確かめ、行の途中では止めない。集計の数は書き込みの行数で数える（先に閉じられた行は数えない）。
+  - **失敗**: 節の失敗はその節だけ（`failed` と例外の型の名前）で、行は `partial` に進む。ただし集めた節が 1 つも無く、失敗した節があるときは行の失敗にする（レビューで直した。材料の無い `partial` を作らない）。行の失敗（読み取り・書き込み）は SQL の `capture_attempts + 1` で数えて `pending` のまま次の回に回し、3 回で `failed`。数えるのは `pending` の行だけ。取り消し（停止）と一時的な DB の失敗（SQLite の `database is locked`、PostgreSQL の SQLSTATE `40001`・`40P01`・`55P03`）はそのまま次の回に回し、回数を増やさない。
+    - **節の読み取りの一時的な失敗**（PR #680 の Codex の指摘で直した）: 節の失敗に変える前に `is_transient` で見分け、節に `transient: true` の印を付けて（文は今までどおり型の名前だけ）判断まで運ぶ。一時的な失敗の節が 1 つでもあれば、その回は保存せず、数えずに次の回へ回す（取り直す機会を捨てない）。ただし `capture_due_at` を過ぎてもロックが続くなら、集められた節だけで `partial` に進める（一時的な失敗の節は `failed` と印のまま。2 段目を止めないため）。回数ではなく時刻で区切るのは、続いた回数を数える列が無く、`capture_due_at` の後は 2 段目が待っているためである。集めた節が 1 つも無いうちは（一時的でない失敗の節が混ざっていても）進めず数えず、期限（`deadline_at`）まで取り直す。期限まで続けば、期限切れ（材料なし）になる。一時的な失敗の節が無く、集めた節も無いときだけ、今までどおり行の失敗として数える。書き込みの失敗は値を落とす前に一時的かを見分ける（`without_values` で作り直した文は型の名前だけで、ロックかを読めないため）。PostgreSQL の分け方は方言の写し方を読んで決めたもので、PostgreSQL では流していない。`capture_error` は決まった文と例外の型の名前だけ（「1 段目の収集に失敗しました（型）。」）。
+  - **期限**: `deadline_at` を過ぎた `pending`・`partial` を `failed` にする。文は状態ではなく `evidence_payload` に `collected` の節があるかで分ける（レビューで直した）。ある行は「期限切れ: 期限までにタイムラインを集められませんでした。1 段目の材料は残しています。」で材料を残す。無い行は「期限切れ: 期限までに材料を集められませんでした。この行に材料はありません（何も無かったという意味ではありません）。」で、理由だけの材料は SQL の NULL にする（PR D の `count_alert_evidence_captures` は `evidence_payload` が残る `failed` を数えるので、実質の空を上限に数えない）。E1a には 2 段目が無いので、`partial` の行は期限で `failed` になる（API が断るので行は作られない）。
+  - **ログ**: 行の ID・ルールの ID・節の名前・例外の型の名前とその連鎖（`__cause__`・`__context__`）の型の名前だけを書く（`RuntimeError<-OSError` の形）。鍵（vCenter の UUID と moid）・対象の名前・SQL のパラメータは書かない。書き込みは `without_values` で包む。
+  - **import**: サービスはルートを import しない（レビューで直した）。実行中のタスクの観測（ルートの `_observations`）を `services/running_tasks.py` の `running_task_observations` に移し、ルートはそれを使う（ルートの振る舞いは変えない）。アラームの観測の状態はもとから `services/alarm_intervals.py` にあり、ルートの `_status` は別名だった。`services.alert_evidence` は状態の表を読むので、`tests/test_storage_nfs_not_exported.py` の `READERS` に入れ、守る側の入口（通知・出力・LLM など）から import で届かないことを固定した。`notification_outbox` はこのモジュールを import しない。
+- **E1b への申し送り**:
+  - 2 段目の 422（行数の上限）: 期間を 1 段だけ狭めて（例: 発火の前 30 分から `capture_due_at` まで）集め直し、それでも超えたら `failed`（理由に「行数の上限」と、1 段目の材料は残していることを書く）にする案を推す。狭めたときは両方の期間を残す。E1b の着手のときに決める。
+  - `event_score` の鍵は `event_type` だけなので、上限（4.5）は vCenter と対象をまたいで分け合う。
+  - 2 段目でスナップショットの `to_time` を延ばすと、自動の行の重複の判定（from・to・timestamp・`trigger_id`）の鍵が変わる。同じ発火で `save_snapshot` をもう一度呼んでも 1 件のままになることをテストで確かめる。
+  - `capture_evidence` を受け付けるのは E1c にする（E1b から分けた。既定オフ・admin 限定・監査・楽観ロックは今のルールの編集のまま）。
+  - 2 段目は `evidence_payload` を上書きしない（1 段目の材料と `schema_version` をそのまま残し、タイムラインの結果はスナップショットの `result_payload` に置く）。
+  - 2 段目の書き込みも、0 行の UPDATE を出さない（対象の行を先に読む）。一時的な DB の失敗は数えない。
+  - サービスはルートを import しない（`api.routes.incident_timeline` の `_storage_payload` などは、使うならサービスに移す）。
+
+### PR E1b: 2 段目（タイムライン）と紐付けの条件
+
+- **2026-12-11 に E1b と E1c に分けた**（求めた期間の列のマイグレーションを足して 1,000 行に近づいたため）。E1b は 2 段目・紐付けの条件・マイグレーション、E1c は `capture_evidence` の受け付け（既定オフ・admin 限定・監査・楽観ロック、設定の全体の PATCH と出力・読み込みでの扱い）。E1b の間もルールの API は `capture_evidence` を 422 で断るので、行は作られない（テストは DB に直接ルールを入れる）。
+- 触ったファイル: `services/alert_evidence.py`（2 段目）、`services/incident_timeline_storage.py`（新規。保存の形 `storage_payload`・大きさ `json_utf8_size`・上限 `MAX_SNAPSHOT_RESULT_BYTES` をルートから移した）、`api/routes/incident_timeline.py`（移した関数を使う。振る舞いは変えない）、`services/incident_timeline_snapshot.py`（重複の判定）、`services/incidents.py`（`reference_snapshot`）、`db/models.py`・`alembic/versions/a577e1b2c3d4_add_alert_evidence_requested_window.py`（`requested_from`・`requested_to`）、`jobs/scheduler.py`（ログに `second_stage`）、テスト（`tests/test_alert_evidence_timeline.py`、`tests/test_alert_evidence_end_to_end.py`、`tests/test_db_session_migrations.py`）、`.github/workflows/ci.yml`（PostgreSQL の手順に端から端までのテストを足す）。
+- **PR E1b で決めたこと**:
+  - **2 段目は `evidence_payload` に書かない**。1 段目の材料・`omitted`・`schema_version` はそのまま残す。タイムラインの結果はスナップショットの `result_payload` に、手動の保存と同じ形・同じ切り詰め・同じ 8 MiB の判定で置く（`fit_timeline_context` で節を外して収める）。影響範囲・原因 VM・アラームの区間は、結果にも入る（手動の保存と同じ集計なので）。
+  - **期間**: 求めた期間は `[元の from, max(元の to, capture_due_at)]`（縮めない）。スナップショットの `from_time`・`to_time`・`view_request_payload`・`build_request_payload` は、**実際に集めた期間**にそろえる（狭めたときに、画面と報告書が「求めた期間の全部を見た」と読まないように）。求めた期間は材料の行の `requested_from`・`requested_to` に置く。
+  - **422（行数の上限）**: 始まりを `max(元の from, fired_at - 30 分)` に寄せて 1 段だけ狭め、集め直す。狭められない（始まりが既に 30 分前より後）か、狭めても 422 なら `failed`。狭めたかどうかは、`requested_from` とスナップショットの `from_time` の食い違いで決まる。文や印は持たせない（E2 と F が、この食い違いから文を作る）。
+  - **`capture_error` は `failed` と `skipped` の理由だけ**。`complete` にするときは NULL にする（途中の失敗の文も消す）。テストで固定した。
+  - **失敗の文は材料の有無で分ける**: 集めた節（`collected`）が 1 つでもある行は「…。1 段目の材料は残しています。」、無い行は「…。この行に材料はありません（何も無かったという意味ではありません）。」とし、材料の無い行の `evidence_payload` は SQL の NULL にする（上限に数えない。期限切れと同じ）。3 回目の失敗で `failed` にするときも同じ。**`failed` は「材料が無い」という意味ではない**: 2 段目の失敗では、1 段目の材料が残っていることが多い。
+  - **失敗の分け方**: 503 は回数を増やさない（`busy`）。行数の上限・大きさ・条件の不正はすぐ `failed`（回数は増やさない）。一時的な DB の失敗（E1a と同じ見分け方）は回数を増やさない。そのほかは回数を増やし、3 回で `failed`。取り消しはそのまま伝える。
+  - **書き込み**: 状態を条件にした UPDATE（`partial` のときだけ）で `complete` にし、1 行動いたときだけ、同じトランザクションでスナップショットを書く。集めている間に期限切れで閉じられたら、スナップショットに触らない。書き込みは `_write` を通す（値を落とす前にロックを見分ける）。対象の行は先に読むので、空の回は読み取りだけで終わる。
+  - **重複の判定**: 材料の行がある自動の行は、期間で比べない（`timestamp_utc` と `trigger_id` だけ）。2 段目で期間を変えた後に同じ発火で `save_snapshot` を呼んでも 1 件のまま（端から端までのテストで確かめた）。
+  - **紐付けの条件（4.8）**: 結果があるか、材料の行が `pending`・`partial`・`complete` か、`evidence_payload` が残っていれば紐付けられる。材料の無い `failed`・`skipped` と、結果の無い自動の行は今までどおり `no_result`。
+  - **通知を待たせない**: 配信は材料のジョブを呼ばない。材料のジョブが落ちても、評価と配信は続く（端から端までのテストで確かめた。テストはジョブの関数 `collect_alert_evidence` を通す）。
+  - **2 段目を動かす時刻（レビューで決めた）**: `capture_due_at` の直後ではなく、取り込みの遅れの分だけ待つ。選び出しは `capture_due_at + 余裕 <= now`。余裕は `max(EVENT_POLL_INTERVAL_SECONDS, PERF_SAMPLE_INTERVAL_SECONDS) + 60 秒`（既定で 360 秒）で、`Settings.alert_evidence_second_stage_margin_seconds` の 1 か所で計算する。期間の終わりは `capture_due_at` のまま（余裕の分は延ばさない）。起動時に `ALERT_EVIDENCE_AFTER_MINUTES × 60 + 余裕 < ALERT_EVIDENCE_DEADLINE_HOURS × 3600` を確かめ、満たさなければ起動しない（既定の間隔では、期限 6 時間に対して後ろの幅は 353 分まで）。
+  - **期間は秒にそろえる（レビューで決めた）**: 発火の時刻には秒未満が付くので、2 段目の期間（求めた期間・狭めた期間）は秒に切り捨てる。スナップショットの 4 つの欄（`from_time`・`to_time`・`view_request_payload`・`build_request_payload`）・`requested_from`・`requested_to`・結果の `from_utc`・`to_utc` が一致する。
+  - **1 段目が大きすぎた印（レビューで決めた。E1a のブランチで直した）**: 全部の節を外しても大きすぎた 1 段目は、`evidence_payload` に `{"schema_version": 1, "too_large": true, "omitted": [全部の節]}` を残す。`complete` でも残る。`has_material` は False なので、2 段目が失敗したときは「材料なし」の文にし、印は NULL にする。
+  - **自動のスナップショットの結果を LLM に渡さない（レビューで決めた）**: 材料の行のあるスナップショットは、インシデントに紐付いていても、インシデントの LLM の材料（`saved_results`）に入れない（9 章の「材料を LLM に渡すことは範囲外」と、Issue #555 の「迷えば渡さない」）。`services/incident_llm_preview.py` の `read_copies` で除き、結果のあったものの数だけをプレビューの応答の `excluded_alert_evidence_results` に返す（名前は出さない。`unreadable_saved_results` と同じ流儀）。渡すかは別に決める。目印のテスト（`tests/test_incident_llm_preview_canaries.py`）で、自動の行の結果と材料の目印が、送る構造・対応表・`refs`・`input_summary` に出ないことを確かめた。
+  - **1 段目の 3 回目の文**: 2 段目と同じく `failure_text` にそろえた（「失敗: 1 段目の収集に失敗しました（型）。この行に材料はありません（…）。」）。途中（`pending`）の文は今までどおり。
+  - **先頭の行で詰まること（事実として書く）**: 2 段目は 1 回に 1 件で、`capture_due_at` の古い順に選ぶ。503（集計の枠）と一時的な DB の失敗は数えないので、その行は次の回も先頭で選ばれ、後ろの行は待つ。ただし、どちらの原因も行ごとではなく全体のもの（枠の取り合い・DB のロック）なので、先頭を飛ばしても後ろの行も同じ理由で失敗しやすい。数える失敗は 3 回で `failed` になって外れるので、永く詰まるのは全体の原因が続く間だけで、期限（6 時間）で必ず外れる。列を足さずに後ろへ回す形（`updated_at` を書く）は、ロックの最中に書き込みが要るので採らなかった。
+- **後続への申し送り（レビューで明記）**:
+  - (a) **E1c**: 設定の全体の PATCH（画面が `config` を全部送る）・エクスポート・インポートで、`capture_evidence` が黙って外れない・付かないこと。テストで固定する。
+  - (b) **LLM**: 上の「自動のスナップショットの結果を LLM に渡さない」は、Issue #555 の側で渡すかを決めるまでの扱い。
+  - (c) **E2・F**: 狭めたかの判定は、`as_utc` を通した `requested_from` とスナップショットの `from_time` で比べる（結果の `from_utc` とは比べない）。秒にそろえてあるので、等しければ狭めていない。
+  - (d) **F・E2**: 詳細の API は、2 段目の後は自動の行にも `result` を返す（F で画面を確かめる）。調査資料の出力は、自動の行には今も 409（E2 で変える）。
+  - (e) **F**: `pending` のうちにインシデントに紐付けて、後で材料の無い `failed` になった行は、空の紐付けが残る。F で「集めきれなかった」と見せる。
 
 ### PR E2: 自動の行の出力・報告書・`evidence.json`（約 400 行）
 

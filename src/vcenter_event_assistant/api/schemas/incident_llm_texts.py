@@ -104,6 +104,8 @@ class IncidentLlmPreviewResponse(BaseModel):
     unidentified_copies: int
     omitted_sections: list[IncidentLlmOmittedSection]
     unreadable_saved_results: int
+    #: 発火時の材料の行のある自動のスナップショットで、結果があるのに渡さなかった数（Issue #577 の PR E1b）。
+    excluded_alert_evidence_results: int = 0
     copies_only: bool
     estimated_input_tokens: int
     max_input_tokens: int
