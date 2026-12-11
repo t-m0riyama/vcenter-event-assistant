@@ -46,7 +46,7 @@ export async function getIncidentLlmText(incidentId: string, textId: number, sig
 
 /**
  * 集計の枠の取り合い（`aggregation_busy` の 503。タイムラインの読み込みや自動更新と重なった）か。
- * LLM が未設定の 503 には符号が無いので、これでは真にならない。
+ * LLM が未設定の 503（`llm_not_configured`）と、符号の無い 503 は真にならない。
  */
 export function isAggregationBusy(error: unknown): boolean {
   return error instanceof ApiError && error.status === 503 && error.errorCode === 'aggregation_busy'
@@ -54,6 +54,8 @@ export function isAggregationBusy(error: unknown): boolean {
 
 const anonymizationDisabled = '匿名化が無効のため、送る内容を作れません。管理者に LLM の匿名化の設定を確かめてもらってください。'
 const llmUnset = 'LLM が設定されていないため、送る内容を作れません。'
+/** 画面を開いた後に機能が無効にされた（404）。設定を読み直すまで区画は出たままなので、管理者に確かめてもらう。 */
+const featureDisabled = 'LLM の要約は無効になっています。管理者に確かめてください。'
 
 /** プレビューの断る応答を、符号（`X-VEA-Error-Code`）と状態ごとの決まった文にする（backend.md 6.2）。 */
 export function incidentLlmPreviewErrorMessage(error: unknown): string {
@@ -69,10 +71,10 @@ export function incidentLlmPreviewErrorMessage(error: unknown): string {
   if (error.status === 404) {
     return error.detail === 'Incident not found'
       ? 'インシデントが見つかりません。削除された可能性があります。一覧を読み直してください。'
-      : 'LLM の要約は無効になっています。'
+      : featureDisabled
   }
   if (error.status === 503) {
-    return error.detail === 'LLM が未設定です。'
+    return error.errorCode === 'llm_not_configured'
       ? llmUnset
       : '集計の処理が混み合っています。タイムラインの読み込みと同じ枠を使うので、読み込みが終わってから再度お試しください。'
   }
@@ -104,10 +106,12 @@ const REMAKE_MESSAGES: Record<string, string> = {
   incident_llm_generate_error: `生成に失敗しました。${NOTHING}`,
   incident_llm_no_grounded_text: '根拠の行を示せる文を LLM が返さなかったため、保存しませんでした。問題が無かったという意味ではありません。',
   incident_gone: 'インシデントが見つかりません。削除された可能性があります。',
+  incident_llm_text_limit_after_generate:
+    '生成した文を保存する前に、このインシデントの文が上限（200 件）に達したため、保存していません。古い文を削除してから（削除は admin の操作です）、',
 }
 
 export function incidentLlmGenerateFailure(error: unknown): IncidentLlmGenerateFailure {
-  if (!(error instanceof ApiError) || (error.status >= 500 && error.errorCode === null && error.detail !== 'LLM が未設定です。')) {
+  if (!(error instanceof ApiError) || (error.status >= 500 && error.errorCode === null)) {
     return { outcome: 'uncertain', message: '' }
   }
   const code = error.errorCode ?? ''
@@ -125,7 +129,7 @@ export function incidentLlmGenerateFailure(error: unknown): IncidentLlmGenerateF
       message: `要求が多すぎます。生成はチャットと同じ回数の枠（1 分あたり）を使っています。${waitText(error)}待ってから再度お試しください。`,
     }
   }
-  if (error.status === 503) return { outcome: 'keep', message: llmUnset.replace('送る内容を作れません', '生成できません') }
-  if (error.status === 404) return { outcome: 'remake', message: `LLM の要約は無効になっています。` }
+  if (code === 'llm_not_configured') return { outcome: 'keep', message: llmUnset.replace('送る内容を作れません', '生成できません') }
+  if (error.status === 404) return { outcome: 'remake', message: featureDisabled }
   return { outcome: error.status >= 500 ? 'remake' : 'keep', message: error.message }
 }

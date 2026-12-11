@@ -8,10 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+from contextlib import contextmanager
 import hashlib
 import json
 import logging
-from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID, uuid4
@@ -203,9 +203,8 @@ async def test_preview_is_503_without_llm(monkeypatch, client, builds):
     monkeypatch.setenv("INCIDENT_LLM_SUMMARY_ENABLED", "true")
     get_settings.cache_clear()
     incident_id = await _incident(started_at=_now() - timedelta(hours=1))
-    r = await _preview(client, incident_id)
-    assert r.status_code == 503
-    assert r.headers.get("x-vea-error-code") is None
+    response = await _preview(client, incident_id)
+    assert response.status_code == 503 and response.headers["X-VEA-Error-Code"] == "llm_not_configured"
 
 
 async def test_preview_is_409_with_anonymization_off(enabled, monkeypatch, client, builds):
@@ -245,11 +244,18 @@ async def test_preview_stores_exactly_what_it_shows(enabled, client, builds, cap
     vc = uuid4()
     incident_id = await _incident(started_at=now - timedelta(hours=2))
     await _add(_event(incident_id, vc, "host-1", at=now - timedelta(hours=1)))
+    before = _now()
     with caplog.at_level(logging.DEBUG):
         response = await _preview(client, incident_id)
+    after = _now()
     assert response.status_code == 200, response.text
     data = response.json()
     [row] = await _rows()
+    # 画面は端末の時計のずれを除くため、期限をサーバーの今（server_time）との差で数える（PR E2a-0）。
+    server_time = datetime.fromisoformat(data["server_time"].replace("Z", "+00:00"))
+    assert data["server_time"].endswith("Z") and before <= server_time <= after + timedelta(seconds=1)  # _now は秒に切り捨てる
+    expires_at = datetime.fromisoformat(data["expires_at"].replace("Z", "+00:00"))
+    assert timedelta(minutes=14) < expires_at - server_time <= timedelta(minutes=15)
     # 画面に出す送る構造は、一時保存の行（生成で送る値）と同じで、ハッシュは同じ文字列から作る。
     assert data["payload"] == row.payload
     text = preview_service.canonical_payload_json(data["payload"])
@@ -525,7 +531,7 @@ async def test_a_section_over_the_row_limit_is_omitted_and_busy_is_503(enabled, 
 
 
 async def test_busy_aggregation_is_503_with_a_code_and_retry_after(enabled, client, monkeypatch):
-    """集計の枠の取り合いの 503 は符号 ``aggregation_busy`` を付け、LLM が未設定の 503（符号なし）と見分けられる。"""
+    """集計の枠の取り合いの 503 は符号 ``aggregation_busy`` を付け、LLM が未設定の 503（``llm_not_configured``）と見分けられる。"""
     now = _now()
     incident_id = await _incident(started_at=now - timedelta(hours=1))
     await _add(_event(incident_id, uuid4(), "host-1", at=now))

@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { ApiError } from '../../api'
+import { ApiError, NetworkError } from '../../api'
 import { AUTH_DISABLED_ME, AuthContext } from '../../auth/authContext'
 import { INCIDENT_ID, INCIDENT_LIST, INCIDENT_TITLE } from '../../test/incidentFixtures'
 import { PREVIEW, VCENTER_ID } from '../../test/incidentLlmFixtures'
@@ -24,7 +24,9 @@ vi.mock('../../api/incidentLlmTexts', async (importOriginal) => ({
 
 const CONFIRM = { name: '送る内容を確かめる' }
 const BUSY = new ApiError('混み合っています', 503, 'aggregation_busy', 5)
-const fresh = () => ({ ...PREVIEW, expires_at: new Date(Date.now() + 15 * 60_000).toISOString() })
+const fresh = () => ({
+  ...PREVIEW, server_time: new Date().toISOString(), expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
+})
 
 function view(timelineLoading: boolean) {
   return (
@@ -81,7 +83,8 @@ describe('TimelineLlmSummary の混み合い（503）への対策', () => {
   })
 
   it.each([
-    ['LLM が未設定の 503（符号なし）', new ApiError('LLM が未設定です。', 503, null, null, 'LLM が未設定です。')],
+    ['LLM が未設定の 503', new ApiError('LLM が未設定です。', 503, 'llm_not_configured', null, 'LLM が未設定です。')],
+    ['符号の無い 503', new ApiError('使えません', 503, null, null)],
     ['レート制限（429）', new ApiError('多すぎます', 429, null, 15)],
   ])('%s ではやり直さない', async (_label, error) => {
     await renderSelected()
@@ -153,5 +156,23 @@ describe('TimelineLlmSummary の混み合い（503）への対策', () => {
     expect(api.previewIncidentLlmText).toHaveBeenLastCalledWith(
       INCIDENT_ID, { kind: 'investigation_summary', target_scope: 'linked' }, expect.any(AbortSignal),
     )
+  })
+
+  it('応答が届かなかったインシデントでは、タイムラインの読み込みが終わっても作らず、案内は不確かな旨を出す', async () => {
+    const { rerender } = await renderSelected()
+    api.previewIncidentLlmText.mockResolvedValue(fresh())
+    fireEvent.click(screen.getByRole('button', CONFIRM))
+    await advance(0)
+    api.generateIncidentLlmText.mockRejectedValue(new NetworkError(new TypeError('Failed to fetch'), true))
+    fireEvent.click(screen.getByRole('button', { name: 'LLM に送る' }))
+    await advance(0)
+    rerender(view(true))
+    const button = screen.getByRole('button', CONFIRM)
+    expect(button).toBeDisabled()
+    expect(button).toHaveAccessibleDescription(/前の生成が保存されたかが分かるまで/)
+    rerender(view(false))
+    await advance(5_000)
+    expect(api.previewIncidentLlmText).toHaveBeenCalledTimes(1)
+    expect(button).toBeDisabled()
   })
 })

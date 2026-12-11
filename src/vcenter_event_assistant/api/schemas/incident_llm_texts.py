@@ -1,7 +1,8 @@
 """LLM が生成した文の応答（Issue #555 の PR C2）。
 
 一覧は要点だけで、本文（``body``）と根拠（``evidence``）は 1 件の取得（``IncidentLlmTextRead``）だけで返す。
-``input_sha256`` と ``input_summary`` は応答に出さない。
+``input_summary`` は応答に出さない。``input_sha256`` は送った材料の SHA-256（材料そのものではない）で、応答が
+届かなかった生成の文を、画面がプレビューの指紋と照らして見分けるために要点にも入れる（PR E2a-0）。
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ class IncidentLlmTextSummary(BaseModel):
     period_to: UtcDateTime
     generated_by: str
     generated_at: UtcDateTime
+    input_sha256: str
 
 
 class IncidentLlmTextRead(IncidentLlmTextSummary):
@@ -111,6 +113,8 @@ class IncidentLlmPreviewResponse(BaseModel):
     max_input_tokens: int
     token_trimmed: dict[str, int]
     expires_at: UtcDateTime
+    #: 応答を作ったときのサーバーの時刻。画面は ``expires_at`` との差で残り時間を数え、端末の時計のずれを除く。
+    server_time: UtcDateTime
 
 
 class IncidentLlmGenerateResponse(IncidentLlmTextRead):

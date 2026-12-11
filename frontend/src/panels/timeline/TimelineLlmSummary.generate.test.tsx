@@ -31,7 +31,9 @@ vi.mock('../../utils/abortSignals', async (importOriginal) => {
 const SEND = { name: 'LLM に送る' }
 const SUMMARY = { ...GENERATED, body: undefined, evidence: undefined }
 const ME = { ...AUTH_DISABLED_ME, auth_enabled: true, username: 'alice', realm: 'local' }
-const fresh = (minutes = 15) => ({ ...PREVIEW, expires_at: new Date(Date.now() + minutes * 60_000).toISOString() })
+const fresh = (minutes = 15) => ({
+  ...PREVIEW, server_time: new Date().toISOString(), expires_at: new Date(Date.now() + minutes * 60_000).toISOString(),
+})
 
 async function renderWithPreview(preview = fresh()) {
   api.previewIncidentLlmText.mockResolvedValue(preview)
@@ -179,7 +181,7 @@ describe('TimelineLlmSummary の送る操作', () => {
     await renderWithPreview(fresh(14.5))
     expect(screen.getByText(/プレビューの残りは約 15 分/)).toBeInTheDocument()
     vi.clearAllMocks()
-    api.previewIncidentLlmText.mockResolvedValue({ ...PREVIEW, expires_at: new Date(Date.now() + 200).toISOString() })
+    api.previewIncidentLlmText.mockResolvedValue({ ...fresh(), expires_at: new Date(Date.now() + 200).toISOString() })
     fireEvent.click(screen.getByRole('button', { name: '送る内容を確かめる' }))
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('プレビューの期限が切れました'), { timeout: 3000 })
     expect(screen.queryByRole('region', { name: '送る内容の確認' })).toBeNull()
