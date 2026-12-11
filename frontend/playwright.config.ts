@@ -41,14 +41,23 @@ const baseURL =
 const useExistingServerOnly = process.env.PLAYWRIGHT_USE_EXISTING_SERVER === '1'
 
 /**
+ * インシデントの LLM の要約（Issue #555）の E2E だけは、機能を有効にした別のサーバーで流す。モックのモード
+ * （外部の LLM を呼ばない）で、認証は無効にする（ログインの状態を分けずに済み、認証が無効のときの注記も確かめられる）。
+ * ほかの spec のサーバーの設定は変えない。
+ */
+const llmPort = process.env.E2E_LLM_PORT ?? String(Number(port) + 1)
+const llmBaseURL = process.env.E2E_LLM_BASE_URL?.replace(/\/$/, '') ?? `http://127.0.0.1:${llmPort}`
+const LLM_SPEC = /incident-llm-summary\.spec\.ts/
+const screenshotsIgnore = process.env.E2E_RUN_SCREENSHOTS_SPEC === '1' ? [] : ['**/screenshots.spec.ts']
+
+/**
  * E2E は `frontend/dist` を uvicorn が同一オリジンで配信する前提。
  * `npm run e2e` が先に `npm run build` を実行する。
  */
 export default defineConfig({
   testDir: './e2e',
   /** `screenshots.spec.ts` はドキュメント用でシード DB を前提とする。`npm run e2e` では除外し、`capture_ui_screenshots.py` / `npm run screenshots*` が `E2E_RUN_SCREENSHOTS_SPEC=1` を付けて実行する。 */
-  testIgnore:
-    process.env.E2E_RUN_SCREENSHOTS_SPEC === '1' ? [] : ['**/screenshots.spec.ts'],
+  testIgnore: screenshotsIgnore,
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
@@ -64,11 +73,18 @@ export default defineConfig({
       name: 'chromium',
       use: { ...devices['Desktop Chrome'], storageState: AUTH_STATE_FILE },
       dependencies: ['setup'],
+      // プロジェクトの testIgnore は全体の指定を上書きするので、スクリーンショットの除外も並べる。
+      testIgnore: [...screenshotsIgnore, LLM_SPEC],
+    },
+    {
+      name: 'llm-summary',
+      testMatch: LLM_SPEC,
+      use: { ...devices['Desktop Chrome'], baseURL: llmBaseURL },
     },
   ],
   webServer: useExistingServerOnly
     ? undefined
-    : {
+    : [{
         command: `DATABASE_URL=sqlite+aiosqlite:///:memory: SCHEDULER_ENABLED=false uv run uvicorn vcenter_event_assistant.main:create_app --factory --host 127.0.0.1 --port ${port}`,
         cwd: repoRoot,
         url: `${baseURL}/health`,
@@ -79,5 +95,11 @@ export default defineConfig({
           VEA_BOOTSTRAP_ADMIN_USERNAME: E2E_USERNAME,
           VEA_BOOTSTRAP_ADMIN_PASSWORD: E2E_PASSWORD,
         },
-      },
+      }, {
+        command: `DATABASE_URL=sqlite+aiosqlite:///:memory: SCHEDULER_ENABLED=false MOCK_MODE=true VEA_AUTH_ENABLED=false INCIDENT_LLM_SUMMARY_ENABLED=true uv run uvicorn vcenter_event_assistant.main:create_app --factory --host 127.0.0.1 --port ${llmPort}`,
+        cwd: repoRoot,
+        url: `${llmBaseURL}/health`,
+        reuseExistingServer: !process.env.CI,
+        timeout: 120 * 1000,
+      }],
 })

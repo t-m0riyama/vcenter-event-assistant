@@ -26,6 +26,7 @@ import { useTimelineViewController } from '../../hooks/useTimelineViewController
 import { useIntervalWhenEnabled } from '../../hooks/useIntervalWhenEnabled'
 import { AutoRefreshPreferencesContext } from '../../preferences/autoRefreshPreferencesContext'
 import { IncidentLinkDialogProvider, type IncidentLinked } from '../incidents/IncidentLinkDialog'
+import { TimelineLlmSummary } from './TimelineLlmSummary'
 import { TimelineAutoRefreshNotice } from './TimelineAutoRefreshNotice'
 import { TimelineClueSummary } from './TimelineClueSummary'
 import { TimelineConditionBar } from './TimelineConditionBar'
@@ -152,6 +153,7 @@ export function TimelinePanel({
   onOpenInMetrics,
   onOpenInChat,
   onNavigate,
+  incidentLlmSummary = false,
   active = true,
 }: {
   onError: (e: string | null) => void
@@ -166,6 +168,8 @@ export function TimelinePanel({
   active?: boolean
   /** 症状から調査を始めるときの画面の移り方（App の横断検索と同じ）。無ければハッシュを書き換える。 */
   onNavigate?: (hash: string) => void
+  /** インシデントの LLM の要約の区画を出すか（operator 以上で、機能が使えるとき。Issue #555）。 */
+  incidentLlmSummary?: boolean
 }) {
   const canChat = useAuth().hasRole('operator')
   /** 保存結果から外れる直前に呼ぶ（4.3）。最新の描画で数えた調査の跡で、要確認を付けるかを決める。 */
@@ -1994,6 +1998,7 @@ export function TimelinePanel({
             onRecorded={markRecorded}
           />
         </div>
+        {incidentLlmSummary && <TimelineLlmSummary vcenters={c.vcenters} timeZone={c.timeZone} />}
       </section>
       <TimelineAutoRefreshNotice active={active} update={c.autoRefreshUpdate} failed={c.autoRefreshFailed}
         loadedAt={autoRefreshLoadedAt} onReload={reloadFromAutoRefresh} />
