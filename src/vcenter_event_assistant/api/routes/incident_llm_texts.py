@@ -34,6 +34,7 @@ from vcenter_event_assistant.api.schemas.incident_llm_texts import (
     IncidentLlmTextSummary,
 )
 from vcenter_event_assistant.auth.audit import audit
+from vcenter_event_assistant.auth.timeutil import utcnow
 from vcenter_event_assistant.services.incident_llm_generate import (
     GenerateRefused,
     GenerateRequest,
@@ -119,7 +120,10 @@ def require_llm_summary(settings: Settings) -> None:
     if not settings.incident_llm_summary_enabled:
         raise HTTPException(status_code=404, detail="Not Found")
     if not is_chat_llm_configured(settings):
-        raise HTTPException(status_code=503, detail="LLM が未設定です。")
+        # 符号で、集計の枠の取り合いなどのほかの 503 と見分ける（画面は文の一致で見分けない）。
+        raise HTTPException(
+            status_code=503, detail="LLM が未設定です。", headers={"X-VEA-Error-Code": "llm_not_configured"},
+        )
     if not settings.llm_anonymization_enabled:
         raise HTTPException(
             status_code=409,
@@ -165,6 +169,7 @@ async def preview_llm_text(
         excluded_alert_evidence_results=preview.excluded_alert_evidence_results,
         copies_only=preview.copies_only, estimated_input_tokens=row.estimated_input_tokens,
         max_input_tokens=preview.max_input_tokens, token_trimmed=preview.token_trimmed, expires_at=row.expires_at,
+        server_time=utcnow(),
     )
 
 

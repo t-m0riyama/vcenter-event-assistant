@@ -34,6 +34,7 @@ SUMMARY_COLUMNS = (
     IncidentLlmText.id,
     IncidentLlmText.incident_id,
     IncidentLlmText.kind,
+    IncidentLlmText.input_sha256,
     IncidentLlmText.target_scope,
     IncidentLlmText.period_from,
     IncidentLlmText.period_to,

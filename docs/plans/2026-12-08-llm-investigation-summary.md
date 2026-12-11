@@ -15,6 +15,7 @@
 | D2a | 生成の部品: 指示の文、出力の検証、逆変換、根拠の変換、モック、実行の種類、copilot_cli の整形 | PR #679。決めたことは 6.4 の末尾 |
 | D2b | 生成の API: 一時保存の消費、LLM の呼び出し（トランザクションの外）、保存、監査、同時実行とレート制限 | 実装済み（ブランチ `t-m0riyama/uxp-04-d2b-generate-api`）。決めたことは 4.2 の末尾 |
 | E1 | 画面（タイムライン）: インシデントの選択、対象を絞るかの切り替え、プレビュー（対応表とトークン数） | 実装済み（ブランチ `t-m0riyama/uxp-04-e1-preview-ui`）。決めたことは 4.2 の末尾の「E1 で決めたこと」 |
+| E2a-0 | サーバー: 文の要点と 1 件に `input_sha256`、保存の時点の上限の符号 `incident_llm_text_limit_after_generate`、LLM が未設定の 503 の符号 `llm_not_configured`、プレビューの `server_time`、集計の枠の取り合いの 503 の符号 `aggregation_busy`（E2a のレビューの指摘から、サーバーの分を先に分けた） | 実装済み（ブランチ `t-m0riyama/uxp-04-e2a0-server-codes`） |
 | E2 | 画面（タイムライン）: 生成、応答が不確かなときの扱い、結果と根拠のリンク | 未着手 |
 | G | 画面（チャットのタブ）: 保存した文の一覧 | 未着手 |
 | F | 画面（インシデント）: 保存した文の表示、要約欄と経過への写す操作（経過の印）、既定を有効にする、利用者ガイド、変更履歴 | 未着手 |
@@ -649,7 +650,7 @@ PR D2b で決めたこと（本文に記述が無かった点。2026-12-11）:
 - **応答**: 成功は 201 で、1 件の取得と同じ形（`IncidentLlmTextRead`）を返す。要求の本文は `preview_id` と `input_sha256`（小文字の 16 進 64 桁）だけで、ほかのキーは 422。
 - **断る・失敗の符号と文**: 利用者に返す文は `services/incident_llm_generate.py` の `FAILURE_MESSAGES` の決まった文だけにし、LLM の出力と例外の文は入れない。符号は `X-VEA-Error-Code` で返す。
   - 409 `preview_expired`（食い違い・期限切れ・ほかの利用者・ほかのインシデント・消費済み）。
-  - 409 `incident_llm_text_limit`（消費の前と保存の時点）。
+  - 409 `incident_llm_text_limit`（消費の前）と 409 `incident_llm_text_limit_after_generate`（保存の時点。LLM を呼んだ後で、一時保存は消費済み。PR E2a-0 で符号を分けた）。
   - 409 `incident_llm_input_too_large`（本文に無い追加。一時保存の見積もりが今の `llm_chat_max_input_tokens` を超えるとき。プレビューの後に設定を下げた場合だけ起きる。消費しない）。
   - 429 `incident_llm_generate_busy`（下の同時実行）。
   - 504 `incident_llm_timeout`、502 `incident_llm_failed`、502 `incident_llm_invalid_output`（読めない出力）、422 `incident_llm_no_grounded_text`（検証で全部の文を捨てた。8.1）、404（生成の間にインシデントが削除された）。
@@ -771,7 +772,7 @@ PR D2b で決めたこと（本文に記述が無かった点。2026-12-11）:
 - PR C2 で決めたこと（本文に記述が無かった点。2026-12-11）:
   - 保存の入口: 公開の POST は D2 で生成と一緒に足す。C2 は保存の関数 `save_llm_text`（`services/incident_llm_texts.py`。`lock_incident` でロックしてから数えて足す）と、ロックしない件数の関数 `count_llm_texts`（4.2 の 3 の事前の確かめ）までにした。外から任意の文を保存できる入口を、生成より先に作らないため。
   - 上限の 409 の符号は `incident_llm_text_limit`（`X-VEA-Error-Code`。経過の `incident_entry_limit` にならう）。画面が `preview_expired` と案内を分けられる（9.6）。
-  - 応答の形: 2 つの一覧は要点だけ（`id`・`incident_id`・`kind`・`target_scope`・`period_from`・`period_to`・`generated_by`・`generated_at`。またぐ一覧は `incident_title`・`incident_status` を足す）。本文（`body`）と根拠（`evidence`）は 1 件の取得だけで返し、`provider`・`model`・`estimated_input_tokens`・`output_chars` も 1 件にだけ足す。`input_sha256` と `input_summary` はどの応答にも出さない（監査と費用の目安の値）。インシデントごとの一覧は、保存の上限の 200 件までをページ送りなしで返す。またぐ一覧は `limit` が 1〜100（既定 50）。
+  - 応答の形: 2 つの一覧は要点だけ（`id`・`incident_id`・`kind`・`target_scope`・`period_from`・`period_to`・`generated_by`・`generated_at`・`input_sha256`。またぐ一覧は `incident_title`・`incident_status` を足す）。本文（`body`）と根拠（`evidence`）は 1 件の取得だけで返し、`provider`・`model`・`estimated_input_tokens`・`output_chars` も 1 件にだけ足す。`input_summary` はどの応答にも出さない（費用の目安の値）。`input_sha256` は、PR E2a-0 で要点と 1 件の応答に入れた（送った材料の SHA-256 で、材料そのものではない。生成の応答が届かなかったとき、画面が送ったプレビューの指紋と同じ文だけを探すため）。インシデントごとの一覧は、保存の上限の 200 件までをページ送りなしで返す。またぐ一覧は `limit` が 1〜100（既定 50）。
   - 削除はインシデントの `updated_at` と `revision` を変えない（4.2 の生成と同じ。編集中の利用者を 409 にしないため）。インシデントの行をロックしてから消し、確定してから監査に記録する。
   - カーソルの関数（`encode_cursor`・`decode_cursor`・`InvalidCursor`）を `services/page_cursor.py` に移した。`services.entity_state_views` は漏れ止めのテストの `READERS` に入っているので、D2 の生成のモジュール（`GUARDED` に入る。9.1）から保存の関数を import したときに届かないようにするため。
 - 要約欄への写しは、API を増やさない。画面で要約の入力欄へ文を入れ、利用者が既存の `PATCH /incidents/{id}` で保存する。経過の自動の記録は、既存のとおり「要約を更新しました。」の `change` の行になる（1.4）。
