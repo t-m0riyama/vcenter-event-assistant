@@ -52,7 +52,8 @@ async def _capture(
         session.add(snapshot)
         await session.flush()
         row = AlertEvidenceCapture(
-            snapshot_id=snapshot.id, rule_id=rule.id, context_key="vim.event.X", capture_status=status,
+            snapshot_id=snapshot.id, rule_id=rule.id, rule_type="event_score", context_key="vim.event.X",
+            capture_status=status,
             fired_at=fired, capture_due_at=fired + timedelta(minutes=30),
             deadline_at=fired + timedelta(hours=deadline_hours), capture_attempts=0, created_at=now, updated_at=now,
         )
