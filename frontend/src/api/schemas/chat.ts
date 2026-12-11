@@ -228,6 +228,26 @@ export type IncidentTimelineManualSnapshotCreateResponse = z.infer<
   typeof incidentTimelineManualSnapshotCreateResponseSchema
 >
 
+export const alertEvidenceStatusSchema = z.enum(['pending', 'partial', 'complete', 'failed', 'skipped'])
+export type AlertEvidenceStatus = z.infer<typeof alertEvidenceStatusSchema>
+
+/**
+ * 発火時の材料を画面で読む応答（``GET .../snapshots/manual/{id}/evidence``、Issue #577 の PR F2a）。
+ * 表にする 2 つの節は形を決めずに受け取り、画面で節ごとに読む（1 つの節が読めなくても行は出す）。
+ */
+export const alertEvidenceViewSchema = z.object({
+  snapshot_id: z.string(),
+  capture_status: alertEvidenceStatusSchema,
+  capture_error: z.string().nullable(),
+  fired_at: isoOffsetDateTimeSchema,
+  captured_at: isoOffsetDateTimeSchema.nullable(),
+  has_material: z.boolean(),
+  lines: z.array(z.string()),
+  running_tasks: z.record(z.string(), z.unknown()).nullable().optional(),
+  entity_states: z.record(z.string(), z.unknown()).nullable().optional(),
+})
+export type AlertEvidenceView = z.infer<typeof alertEvidenceViewSchema>
+
 export const incidentTimelineManualSnapshotListItemSchema = z.object({
   snapshot_id: z.string().min(1),
   from: isoOffsetDateTimeSchema,
@@ -249,6 +269,16 @@ export const incidentTimelineManualSnapshotListItemSchema = z.object({
   created_at: isoOffsetDateTimeSchema.nullable().optional(),
   /** 保存した view のリクエスト。読めない形のときは null として扱う。 */
   view_request: incidentTimelineViewRequestSchema.nullable().optional().catch(null),
+  /**
+   * 発火時の材料の状態（Issue #577）。材料の行の無いスナップショットと古いサーバは null・無し。
+   * 知らない値は null として扱い、一覧全体を壊さない。
+   */
+  capture_status: alertEvidenceStatusSchema.nullable().optional().catch(null),
+  capture_error: z.string().nullable().optional().catch(null),
+  /** 材料の行が残っているか（開いて確かめられるか）。どの節も集めていない行でも true（「材料あり」ではない）。 */
+  evidence_saved: z.boolean().optional().default(false).catch(false),
+  /** インシデントに紐付けられるか。返さない古いサーバでは無い。 */
+  linkable: z.boolean().optional().catch(undefined),
 })
 
 export type IncidentTimelineManualSnapshotListItem = z.infer<

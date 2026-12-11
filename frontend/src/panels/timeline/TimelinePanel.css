@@ -2667,6 +2667,50 @@
   font-size: var(--font-size-footnote);
 }
 
+/* 発火時の材料の印（Issue #577）。終わった収集は中立の色、それ以外は注意の色 */
+.timeline-snapshots__badge--neutral {
+  border-color: var(--color-text-secondary);
+  color: var(--color-text-secondary);
+}
+
+.timeline-snapshots__reason {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+/* 発火時の材料（Issue #577）。スナップショットの区画の見出しの下 */
+.timeline-evidence {
+  margin-block: var(--spacing-2);
+}
+
+.timeline-evidence__title {
+  margin: 0;
+}
+
+.timeline-evidence__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-2);
+}
+
+.timeline-evidence__read {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-1);
+}
+
+.timeline-evidence__lines {
+  margin-block: var(--spacing-1);
+  overflow-wrap: anywhere;
+}
+
+.timeline-evidence caption {
+  text-align: start;
+  font-weight: 600;
+}
+
 .timeline-saved-banner__hint {
   color: var(--color-text-secondary);
   font-size: var(--font-size-footnote);

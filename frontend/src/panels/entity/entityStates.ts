@@ -83,8 +83,12 @@ export function recordingNotice({ status, last_success_at: success, last_failure
   return null
 }
 
-export function carriedOverNote(verifiedAt: string, timeZone: string): string {
-  return `前回の値（今回は読めませんでした。最後に確かめた時刻: ${formatIsoInTimeZone(verifiedAt, timeZone)}）`
+/** 時刻の書き方。既定は画面の書き方で、発火時の材料の区画は報告書の書き方（``formatReportTime``）を渡す。 */
+export type TimeFormatter = (iso: string, timeZone: string) => string
+const screenTime: TimeFormatter = (iso, timeZone) => formatIsoInTimeZone(iso, timeZone)
+
+export function carriedOverNote(verifiedAt: string, timeZone: string, formatTime: TimeFormatter = screenTime): string {
+  return `前回の値（今回は読めませんでした。最後に確かめた時刻: ${formatTime(verifiedAt, timeZone)}）`
 }
 
 /**
@@ -138,18 +142,18 @@ function daysLeft(iso: unknown, nowMs: number): number | null {
   return days >= 0 ? Math.floor(days) : -Math.max(1, Math.floor(-days))
 }
 
-function expiryText(iso: unknown, timeZone: string, nowMs: number): string {
+function expiryText(iso: unknown, timeZone: string, nowMs: number, formatTime: TimeFormatter): string {
   if (typeof iso !== 'string') return '期限を読めません'
   const left = daysLeft(iso, nowMs)
   const rest = left === null ? '' : left < 0 ? `（${-left} 日前に切れました）` : `（あと ${left} 日）`
-  return `期限 ${formatIsoInTimeZone(iso, timeZone)}${rest}`
+  return `期限 ${formatTime(iso, timeZone)}${rest}`
 }
 
 const seconds = (value: unknown) => (typeof value === 'number' ? `${Math.abs(value)} 秒` : '不明')
 
 /** キーごとの値の書き方。部品の無いキーは ``null`` を返し、呼ぶ側が JSON の文字列にする。 */
-function describe(key: string, v: Obj, timeZone: string, nowMs: number): string | null {
-  const time = (iso: unknown) => (typeof iso === 'string' ? formatIsoInTimeZone(iso, timeZone) : '不明')
+function describe(key: string, v: Obj, timeZone: string, nowMs: number, formatTime: TimeFormatter = screenTime): string | null {
+  const time = (iso: unknown) => (typeof iso === 'string' ? formatTime(iso, timeZone) : '不明')
   switch (key) {
     case 'vm.power':
       return POWER[String(v.power_state)] ?? String(v.power_state)
@@ -197,10 +201,10 @@ function describe(key: string, v: Obj, timeZone: string, nowMs: number): string 
       return parts.filter(Boolean).join('・')
     }
     case 'host.certificate':
-      return v.not_after ? expiryText(v.not_after, timeZone, nowMs) : `期限を読めません（vCenter の判定: ${String(v.status ?? '不明')}）`
+      return v.not_after ? expiryText(v.not_after, timeZone, nowMs, formatTime) : `期限を読めません（vCenter の判定: ${String(v.status ?? '不明')}）`
     case 'vcenter.license': {
       const name = v.license_name ? String(v.license_name) : '名前なし'
-      const expiry = v.expiration === 'none' ? '期限なし' : v.expiration === 'unreadable' ? '期限を読めません' : expiryText(v.expires_at, timeZone, nowMs)
+      const expiry = v.expiration === 'none' ? '期限なし' : v.expiration === 'unreadable' ? '期限を読めません' : expiryText(v.expires_at, timeZone, nowMs, formatTime)
       return `${name}${v.evaluation ? '（評価版）' : ''}・${expiry}`
     }
     // 要素の値（変化の行に出る）。名前は変化の行の見出しに付けるので、ここでは健全性だけを書く
@@ -221,11 +225,13 @@ const isGenericSummary = (v: Obj) => v.truncated === true && 'hash' in v && 'byt
  * 値の書き方。書き方を決めていない値（部品の無いキー・形の違う値）は、生の値を出さない（名前やアドレスが
  * 入りうるので）。
  */
-export function formatStateValue(key: string, value: unknown, timeZone: string, nowMs: number): string {
+export function formatStateValue(
+  key: string, value: unknown, timeZone: string, nowMs: number, formatTime: TimeFormatter = screenTime,
+): string {
   if (value === null || value === undefined) return '—'
   if (!isObj(value)) return UNDESCRIBED_VALUE
   if (isGenericSummary(value)) return OMITTED_VALUE
-  return describe(key, value, timeZone, nowMs) ?? UNDESCRIBED_VALUE
+  return describe(key, value, timeZone, nowMs, formatTime) ?? UNDESCRIBED_VALUE
 }
 
 /**
