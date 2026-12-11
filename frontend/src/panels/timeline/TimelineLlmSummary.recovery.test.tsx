@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ZodError } from 'zod'
 
-import { NetworkError } from '../../api'
+import { ApiError, NetworkError } from '../../api'
 import { INCIDENT_LLM_OLD_SERVER } from '../../api/incidentLlmTexts'
 import type { Me } from '../../api/schemas'
 import { AUTH_DISABLED_ME, AuthContext } from '../../auth/authContext'
@@ -416,6 +416,232 @@ describe('TimelineLlmSummary の応答が届かなかった生成の続き', () 
       await advance(0)
       expect(box()).toBeInTheDocument()
       expect(screen.getByRole('button', CONFIRM)).toBeDisabled()
+    })
+  })
+
+  describe('3 回目のレビュー', () => {
+    /** 偽の時計のまま部品を付け直し、同じインシデントを選ぶ（ページの読み直し・再ログイン）。 */
+    async function remount(me: Me) {
+      const view = render(ui(me))
+      await advance(0)
+      fireEvent.change(screen.getByRole('combobox', SELECT), { target: { value: INCIDENT_ID } })
+      await advance(0)
+      return view
+    }
+    const rewriteStored = (patch: (value: Record<string, unknown>) => Record<string, unknown>) => {
+      const key = sessionStorage.key(0)!
+      sessionStorage.setItem(key, JSON.stringify(patch(JSON.parse(sessionStorage.getItem(key)!) as Record<string, unknown>)))
+      return key
+    }
+    const sendHint = () => screen.getByRole('button', SEND).parentElement as HTMLElement
+    const DOUBLE_SEND = 'この画面では送った後の案内をブラウザに残せないため、送った後にページを読み直すと案内が消え、二重に送ることがあります。'
+
+    it('送っている最中に部品が外れても（読み直し・ログアウト）、送る前に残した値で箱が戻り、同じ規則で探す（R1）', async () => {
+      const view = await renderWithPreview()
+      api.generateIncidentLlmText.mockImplementationOnce(hang)
+      fireEvent.click(screen.getByRole('button', SEND))
+      await advance(1000)
+      expect(storedText()).not.toBe('')
+      view.unmount()
+      await remount(ALICE_AGAIN)
+      expect(box()).toHaveTextContent('前に送った生成は、応答を受け取る前にこの画面が閉じられたか、応答が届かなかったため、生成できたかは分かりません。')
+      expect(screen.getByRole('button', CONFIRM)).toBeDisabled()
+      expect(againEnabled()).toBe(false)
+      const calls = searches()
+      await advance(DEADLINE_MS)
+      expect(searches()).toBe(calls + 1)
+      expect(againEnabled()).toBe(true)
+    })
+
+    it.each([
+      ['成功', () => Promise.resolve(GENERATED)],
+      ['確かな失敗で確認を残す（429）', () => Promise.reject(new ApiError('x', 429, null, 15))],
+      ['確かな失敗で作り直す（期限切れの 409）', () => Promise.reject(new ApiError('x', 409, 'preview_expired'))],
+    ])('結果が確かなとき（%s）は、送る前に残した値を消す', async (_label, outcome) => {
+      await renderWithPreview()
+      const gate = deferred<void>()
+      api.generateIncidentLlmText.mockImplementationOnce(() => gate.promise.then(outcome))
+      fireEvent.click(screen.getByRole('button', SEND))
+      await advance(0)
+      expect(storedText()).not.toBe('')
+      await act(async () => gate.resolve())
+      await advance(0)
+      expect(storedText()).toBe('')
+      expect(screen.queryByText(/生成できたかは分かりません/)).toBeNull()
+    })
+
+    it('文は保存されたが応答を受け取る前にタブが落ちた（値が残った）ときは、戻した後の探索で見つかって解ける', async () => {
+      const view = await renderWithPreview()
+      api.generateIncidentLlmText.mockImplementationOnce(hang)
+      fireEvent.click(screen.getByRole('button', SEND))
+      await advance(0)
+      view.unmount()
+      api.listIncidentLlmTexts.mockResolvedValue([match(51, '2026-03-22T01:06:00Z')])
+      await remount(ALICE)
+      await advance(DEADLINE_MS)
+      expect(screen.getByText(/応答は届きませんでしたが、保存した文が見つかりました/)).toBeInTheDocument()
+      expect(storedText()).toBe('')
+      expect(screen.getByRole('button', CONFIRM)).toBeEnabled()
+    })
+
+    it.each([
+      ['ストレージに書けない', () => { vi.spyOn(sessionStorage, 'setItem').mockImplementation(() => { throw new DOMException('quota', 'QuotaExceededError') }) }, ALICE],
+      ['利用者を見分けられない（古いサーバー）', () => {}, { ...ALICE, principal_id: null }],
+    ])('%sときは、送る前に、読み直すと二重に送ることがある旨を出す', async (_label, prepare, me) => {
+      prepare()
+      await renderWithPreview(me)
+      expect(sendHint()).toHaveTextContent(DOUBLE_SEND)
+    })
+
+    it('ストレージに書けるときは、送る前の二重に送る注意を出さない', async () => {
+      await renderWithPreview()
+      expect(sendHint()).not.toHaveTextContent(DOUBLE_SEND)
+      expect(storedText()).toBe('')
+    })
+
+    it('表示名が変わっても、利用者名で今回の文を見分ける（R12）', async () => {
+      const view = await renderWithPreview()
+      await sendAndLose()
+      view.unmount()
+      api.listIncidentLlmTexts.mockResolvedValue([match(41, '2026-03-22T01:06:00Z')])
+      await remount({ ...ALICE, display_name: '新しい表示名' })
+      await advance(DEADLINE_MS)
+      expect(screen.getByText(/応答は届きませんでしたが、保存した文が見つかりました/)).toBeInTheDocument()
+    })
+
+    it('表示名が同じでも、利用者名が違う文は今回の文と見なさない', async () => {
+      await renderWithPreview()
+      api.listIncidentLlmTexts.mockResolvedValueOnce([]).mockResolvedValueOnce([
+        { ...SUMMARY, id: 61, generated_by: 'アリスの表示名（bob-name）' },
+        { ...SUMMARY, id: 62, generated_by: 'xalice-name' },
+        { ...SUMMARY, id: 63, generated_by: 'アリスの表示名（xalice-name）' },
+      ])
+      api.generateIncidentLlmText.mockRejectedValueOnce(LOST())
+      fireEvent.click(screen.getByRole('button', SEND))
+      await advance(0)
+      expect(screen.queryByText(/保存した文が見つかりました/)).toBeNull()
+      expect(screen.queryAllByRole('button', CHOICE)).toHaveLength(0)
+      expect(box()).toHaveTextContent('まだ見つかりません。')
+    })
+
+    it('表示名の無い利用者の文（生成した人が利用者名だけ）も見分ける', async () => {
+      await renderWithPreview(BOB)
+      api.listIncidentLlmTexts.mockResolvedValueOnce([]).mockResolvedValueOnce([{ ...SUMMARY, id: 64, generated_by: 'bob-name' }])
+      api.generateIncidentLlmText.mockRejectedValueOnce(LOST())
+      fireEvent.click(screen.getByRole('button', SEND))
+      await advance(0)
+      expect(screen.getByText(/応答は届きませんでしたが、保存した文が見つかりました/)).toBeInTheDocument()
+    })
+
+    it('送った時刻が 5 分より先の未来の値は捨てる（R3）', async () => {
+      const view = await renderWithPreview()
+      await sendAndLose()
+      view.unmount()
+      const far = Date.now() + 10 * 365 * 24 * 3600_000
+      const key = rewriteStored((value) => ({ ...value, sent_at: far, deadline: far }))
+      await remount(ALICE)
+      expect(screen.queryByText(/生成できたかは分かりません/)).toBeNull()
+      expect(screen.getByRole('button', CONFIRM)).toBeEnabled()
+      expect(sessionStorage.getItem(key)).toBeNull()
+    })
+
+    it('送った時刻が 5 分以内の未来（端末の時計のずれ）の値は戻す', async () => {
+      const view = await renderWithPreview()
+      await sendAndLose()
+      view.unmount()
+      rewriteStored((value) => ({ ...value, sent_at: Date.now() + 4 * 60_000 }))
+      await remount(ALICE)
+      expect(box()).toBeInTheDocument()
+    })
+
+    it('生成が終わるはずの時刻は、送った時刻＋設定の時間切れ＋60 秒より先にしない（R3b）', async () => {
+      const view = await renderWithPreview()
+      await sendAndLose()
+      view.unmount()
+      rewriteStored((value) => ({ ...value, deadline: Date.now() + 10 * 365 * 24 * 3600_000 }))
+      await remount(ALICE)
+      expect(againEnabled()).toBe(false)
+      const calls = searches()
+      await advance(DEADLINE_MS)
+      expect(searches()).toBe(calls + 1)
+      expect(againEnabled()).toBe(true)
+    })
+
+    it('候補から選んで読んでいる間に時刻が来ても重ねて探さず、読み終えたら解ける（R8）', async () => {
+      await renderWithPreview()
+      api.listIncidentLlmTexts.mockResolvedValueOnce([]).mockResolvedValueOnce([match(41, '2026-03-22T01:06:00Z'), match(42, '2026-03-22T01:07:00Z')])
+      api.generateIncidentLlmText.mockRejectedValueOnce(LOST())
+      fireEvent.click(screen.getByRole('button', SEND))
+      await advance(DEADLINE_MS - 1000)
+      const slow = deferred<unknown>()
+      api.getIncidentLlmText.mockReturnValueOnce(slow.promise)
+      fireEvent.click(screen.getAllByRole('button', CHOICE)[0])
+      const calls = searches()
+      await advance(2000)
+      expect(searches()).toBe(calls)
+      expect(screen.getByRole('button', { name: '探しています…' })).toBeDisabled()
+      await act(async () => slow.resolve({ ...GENERATED, id: 41 }))
+      await advance(0)
+      expect(screen.queryByText(/生成できたかは分かりません/)).toBeNull()
+      expect(storedText()).toBe('')
+      await advance(DEADLINE_MS)
+      expect(searches()).toBe(calls)
+    })
+
+    it('候補を読めなかった後に時刻が来ていたら、そのあと 1 回だけ探す', async () => {
+      await renderWithPreview()
+      api.listIncidentLlmTexts.mockResolvedValueOnce([]).mockResolvedValueOnce([match(41, '2026-03-22T01:06:00Z'), match(42, '2026-03-22T01:07:00Z')])
+      api.generateIncidentLlmText.mockRejectedValueOnce(LOST())
+      fireEvent.click(screen.getByRole('button', SEND))
+      await advance(DEADLINE_MS - 1000)
+      let fail!: (error: unknown) => void
+      api.getIncidentLlmText.mockReturnValueOnce(new Promise((_resolve, reject) => { fail = reject }))
+      fireEvent.click(screen.getAllByRole('button', CHOICE)[0])
+      const calls = searches()
+      await advance(2000)
+      await act(async () => fail(new ApiError('x', 500, null)))
+      await advance(0)
+      expect(searches()).toBe(calls + 1)
+    })
+
+    it('時刻が来たときに探している探索が 1 件を見つけたら、読むのは 1 回で、その後に探さない', async () => {
+      await renderWithPreview()
+      const slow = deferred<unknown[]>()
+      api.listIncidentLlmTexts.mockResolvedValueOnce([]).mockReturnValueOnce(slow.promise)
+      api.generateIncidentLlmText.mockRejectedValueOnce(LOST())
+      fireEvent.click(screen.getByRole('button', SEND))
+      await advance(DEADLINE_MS + 1000)
+      const calls = searches()
+      await act(async () => slow.resolve([match(71, '2026-03-22T01:06:00Z')]))
+      await advance(0)
+      expect(screen.getByText(/応答は届きませんでしたが、保存した文が見つかりました/)).toBeInTheDocument()
+      expect(api.getIncidentLlmText).toHaveBeenCalledTimes(1)
+      expect(searches()).toBe(calls)
+    })
+
+    it('見つけた 1 件の本文を読めなかったときは、一覧ではなく文を読めなかった旨を出す', async () => {
+      await renderWithPreview()
+      api.listIncidentLlmTexts.mockResolvedValueOnce([]).mockResolvedValueOnce([match(81, '2026-03-22T01:06:00Z')])
+      api.getIncidentLlmText.mockRejectedValueOnce(new ApiError('サーバーの失敗', 500, null))
+      api.generateIncidentLlmText.mockRejectedValueOnce(LOST())
+      fireEvent.click(screen.getByRole('button', SEND))
+      await advance(0)
+      expect(box()).toHaveTextContent('条件の合う文が 1 件見つかりましたが、読めませんでした。')
+      expect(box()).not.toHaveTextContent('一覧を読めませんでした')
+      expect(againEnabled()).toBe(false)
+    })
+
+    it('時刻の後に空で送り直す準備ができた後でも、探し直して 1 件の本文を読めなければ送り直す準備はさせない', async () => {
+      await renderWithPreview()
+      await sendAndLose()
+      await advance(DEADLINE_MS)
+      expect(againEnabled()).toBe(true)
+      api.listIncidentLlmTexts.mockResolvedValueOnce([match(91, '2026-03-22T01:06:00Z')])
+      api.getIncidentLlmText.mockRejectedValueOnce(new ApiError('サーバーの失敗', 500, null))
+      fireEvent.click(screen.getByRole('button', { name: '保存されたかを確かめる' }))
+      await advance(0)
+      expect(box()).toHaveTextContent('条件の合う文が 1 件見つかりましたが、読めませんでした。')
+      expect(againEnabled()).toBe(false)
     })
   })
 })

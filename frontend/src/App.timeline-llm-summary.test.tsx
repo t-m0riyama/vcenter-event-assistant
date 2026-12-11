@@ -62,7 +62,8 @@ describe('App: タイムラインの LLM の要約の区画（Issue #555 の PR 
   it('operator には区画を出し、インシデントの一覧を読む', async () => {
     renderAs('operator')
     expect(await screen.findByRole('region', { name: SECTION }, { timeout: 10_000 })).toBeInTheDocument()
-    expect(sectionRequests().length).toBeGreaterThan(0)
+    // 区画が出てから一覧を読む要求が出るまでに間があるので、待つ（負荷が高いと 1 回落ちた）。
+    await waitFor(() => expect(sectionRequests().length).toBeGreaterThan(0), { timeout: 10_000 })
   })
 
   it('タイムラインを読み込んでいる間は「送る内容を確かめる」を押せず、読み終えると押せる', async () => {
