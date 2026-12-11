@@ -546,6 +546,19 @@ def test_overview_is_capped_by_the_server(span: timedelta) -> None:
     assert overview_bucket_count(_T0, _T0 + span, choose_bucket_seconds(_T0, _T0 + span)) <= 120
 
 
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_non_finite_numbers_are_not_sent(bad: float) -> None:
+    """有限でない数（NaN・無限大）は送らない。JSON の値として正しくなく、LLM にも意味が無い。"""
+    metric = {
+        "vcenter_id": str(uuid.uuid4()), "entity_moid": "host-1", "metric_key": "host.cpu.usage_pct", "value": bad,
+        "direction": "high", "band": {"low": bad, "median": 1.5, "high": 2.0, "weeks": 4},
+    }
+    [timeline], _ = _build(_response(highlights={"unusual_metrics": [metric]}))
+    json.dumps(timeline, allow_nan=False)  # 有限でない数が残ると ValueError
+    [sent] = timeline["highlights"]["unusual_metrics"]
+    assert sent["band"]["median"] == 1.5 and sent["band"]["weeks"] == 4
+
+
 def test_datastore_names_are_tokenized() -> None:
     group = {
         "group_id": "g", "pattern_id": "pdl", "title": "PDL", "description": "d", "level": "critical",

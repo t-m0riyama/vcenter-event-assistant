@@ -140,6 +140,7 @@ EXPECTED: dict[tuple[str, str], str] = {
     ("GET", "/api/incidents/{id}/llm-texts/{text_id}"): VIEWER,
     ("DELETE", "/api/incidents/{id}/llm-texts/{text_id}"): ADMIN,
     ("GET", "/api/incident-llm-texts"): OPERATOR,
+    ("POST", "/api/incidents/{id}/llm-texts/preview"): OPERATOR,
     # アラート
     ("GET", "/api/alerts/rules"): VIEWER,
     ("POST", "/api/alerts/rules"): ADMIN,
