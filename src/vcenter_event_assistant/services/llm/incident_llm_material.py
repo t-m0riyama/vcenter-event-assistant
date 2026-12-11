@@ -131,12 +131,13 @@ TIMELINE_FIELDS: dict[str, dict[str, str]] = {
     "IncidentTimelineDetectedPattern": {
         "pattern_id": "V:pattern_id", "title": "C:pattern_title", "description": "C:pattern_description",
         **_rules("P", "level", "first_utc", "last_utc", "event_count", "subject"),
-        **_rules("N", "vcenter_id", "event_ids"),
+        # 過去の回数（Issue #574）は LLM に渡さない（計画書 docs/plans/2026-12-10-detection-history-and-evidence.md の 3.5）。
+        **_rules("N", "vcenter_id", "event_ids", "history"),
         "vcenter_name": "I:vcenter", "entity_moid": "I:moid", "entity_name": "E", "entity_type": "V:entity_type",
         "device_id": "I:device",
     },
     "IncidentTimelineDetectedPatternGroup": {
-        **_rules("N", "group_id", "vcenter_id"),
+        **_rules("N", "group_id", "vcenter_id", "history"),
         "pattern_id": "V:pattern_id", "title": "C:pattern_title", "description": "C:pattern_description",
         **_rules("P", "level", "host_count", "first_utc", "last_utc", "event_count", "members_total",
                  "relations_observed_at", "relations_status", "relations_unobserved_hosts"),

@@ -364,7 +364,8 @@ async def test_late_events_widen_the_window_down_to_the_event_retention():
     await _record(vid, 3000)
     async with session_scope() as session:
         cursor = await session.get(EventPatternRecordCursor, vid)
-        assert cursor is not None and cursor.recorded_since.replace(tzinfo=timezone.utc) == _at(3000)
+        # 記録の始まりは確かな下限そのもの（最初の回は窓を読むので窓の始まり。PR #668）
+        assert cursor is not None and cursor.recorded_since.replace(tzinfo=timezone.utc) == _at(3000 - 120)
     # 窓（2 時間）より古い時刻で、新しい ID のイベントが追いつきで入る。片方はイベントの保持（1 日）より古い。
     await _flap(vid, "host-1", 2000, 2001, 2002)
     await _flap(vid, "host-2", 1500, 1501, 1502)
