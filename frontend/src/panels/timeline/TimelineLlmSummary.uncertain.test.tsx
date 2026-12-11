@@ -185,7 +185,7 @@ describe('TimelineLlmSummary の応答が不確かなときと期限', () => {
         { ...SUMMARY, id: 12, generated_at: '2026-03-22T01:07:00Z' },
         { ...SUMMARY, id: 11, generated_at: '2026-03-22T01:06:00Z' },
       ])
-      expect(screen.getByText('条件の合う文が 2 件あります。どれが今回の文かは分かりません。')).toBeInTheDocument()
+      expect(screen.getByText('条件の合う文が 2 件あります。どれが今回の文かは分かりません（古い順に出します）。')).toBeInTheDocument()
       expect(api.getIncidentLlmText).not.toHaveBeenCalled()
       expect(screen.queryByRole('region', RESULT)).toBeNull()
       const choices = screen.getAllByRole('button', { name: /^この文を開く/ })

@@ -3068,6 +3068,16 @@
   text-align: start;
 }
 
+/* 11 件目からは開くと出す（再レビューの軽い指摘）。 */
+.timeline-llm-summary__more {
+  margin: 0 0 var(--spacing-2);
+}
+
+.timeline-llm-summary__more > summary {
+  cursor: pointer;
+  margin-bottom: var(--spacing-2);
+}
+
 .timeline-llm-summary__uncertain-actions {
   display: flex;
   flex-wrap: wrap;
