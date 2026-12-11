@@ -879,7 +879,8 @@ def timeline_aggregation_slot(owner_key: str, *, per_owner_limit: int | None = N
         raise HTTPException(
             status_code=503,
             detail="集計の処理が混み合っています。しばらく待ってから再度お試しください。",
-            headers={"Retry-After": str(_BUSY_RETRY_AFTER_SECONDS)},
+            # 符号で、LLM が未設定などのほかの 503 と見分ける（LLM の要約のプレビューは、これだけをやり直す）。
+            headers={"Retry-After": str(_BUSY_RETRY_AFTER_SECONDS), "X-VEA-Error-Code": "aggregation_busy"},
         ) from None
 
 
