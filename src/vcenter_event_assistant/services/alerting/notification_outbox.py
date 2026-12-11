@@ -78,19 +78,36 @@ def notification_models(
     )
 
 
-async def _evidence_rule_config(session: AsyncSession, rule_id: int) -> dict | None:
-    """材料を集めるルール（``config.capture_evidence`` が真）なら、その ``config`` を返す（Issue #577）。
+@dataclass(frozen=True)
+class _EvidenceRule:
+    """材料を集めるルールの、行に写す値（作った時点の種類と作成の時刻）。"""
 
-    読めないとき（ルールが消えた・読み取りの失敗）は集めない。読み取りの失敗でスナップショットを道連れにしないよう、
-    別のセーブポイントで読む。
+    config: dict
+    rule_type: str
+    created_at: datetime
+
+
+async def _evidence_rule(session: AsyncSession, rule_id: int, settings: Settings) -> _EvidenceRule | None:
+    """材料を集めるルール（``config.capture_evidence`` が真）なら、その設定・種類・作成の時刻を返す（Issue #577）。
+
+    読めないとき（ルールが消えた・読み取りの失敗）は集めない。``ALERT_EVIDENCE_MAX_PER_DAY`` が 0 のときも集めない
+    （全体を止める。行を作らず、スナップショットは今までと同じ形）。読み取りの失敗でスナップショットを道連れに
+    しないよう、別のセーブポイントで読む。
     """
+    if settings.alert_evidence_max_per_day == 0:
+        return None
     try:
         async with session.begin_nested():
-            config = await session.scalar(select(AlertRule.config).where(AlertRule.id == rule_id))
+            row = (await session.execute(
+                select(AlertRule.config, AlertRule.rule_type, AlertRule.created_at).where(AlertRule.id == rule_id)
+            )).one_or_none()
     except Exception:
         logger.exception("Alert evidence rule lookup failed rule_id=%s", rule_id)
         return None
-    return config if alert_rule_captures_evidence(config) else None
+    if row is None or not alert_rule_captures_evidence(row.config):
+        return None
+    # SQLite が返す tz の無い作成の時刻は UTC とみなす（行の列は UtcAwareDateTime で、tz の無い値を断る）。
+    return _EvidenceRule(row.config, row.rule_type, as_utc(row.created_at))
 
 
 def _evidence_failure(exc: BaseException) -> str:
@@ -138,8 +155,8 @@ async def save_snapshot(
     rule, state = notification_models(pending)
     try:
         async with session.begin_nested():
-            config = await _evidence_rule_config(session, pending.rule_id)
-            target = None if config is None else _evidence_target(pending, config)
+            evidence_rule = await _evidence_rule(session, pending.rule_id, settings)
+            target = None if evidence_rule is None else _evidence_target(pending, evidence_rule.config)
             snapshot = await persist_alert_rule_firing_snapshot(
                 session=session,
                 rule=rule,
@@ -151,7 +168,10 @@ async def save_snapshot(
             )
             # 表示の条件（view_request_payload）を作れた行だけに材料の行を付ける。作れなかったときは、
             # persist の側で今までと同じスナップショットにしている。
-            if target is not None and snapshot is not None and snapshot.view_request_payload is not None:
+            if (
+                evidence_rule is not None and target is not None and snapshot is not None
+                and snapshot.view_request_payload is not None
+            ):
                 # スナップショットを先に書いてから、材料の行を内側のセーブポイントで書く（失敗を内側で戻す）。
                 await session.flush()
                 try:
@@ -165,6 +185,8 @@ async def save_snapshot(
                             alert_history_id=history_id,
                             settings=settings,
                             now=now or utc_now(),
+                            rule_type=evidence_rule.rule_type,
+                            rule_created_at=evidence_rule.created_at,
                         )
                         await without_values(session.flush())
                 except Exception as exc:

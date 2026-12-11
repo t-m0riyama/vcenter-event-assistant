@@ -210,3 +210,62 @@ async def test_limits_apply_to_rules_set_through_the_api(client: AsyncClient) ->
     assert last.capture_status == "skipped"
     assert last.capture_error is not None and "全体" in last.capture_error
 
+
+async def _named_rule(client: AsyncClient, name: str, rule_type: str = "metric_threshold", **config) -> dict:
+    base = {
+        "metric_threshold": {"metric_key": "cpu", "threshold": 90},
+        "event_pattern": {"pattern_ids": ["pdl"]},
+        "event_score": {"threshold": 60},
+    }[rule_type]
+    response = await client.post("/api/alerts/rules", json={
+        "name": name, "rule_type": rule_type, "alert_level": "critical", "config": {**base, **config},
+    })
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+async def test_limit_of_a_deleted_rule_does_not_apply_to_a_new_rule(client: AsyncClient) -> None:
+    """消したルールの行は、作り直したルールの上限に数えない（SQLite はルールの ID を使い回すことがある）。"""
+    vc = await _vcenter()
+    old = await _named_rule(client, "Old", capture_evidence=True)
+    start = _now() - timedelta(minutes=30)
+    for minute in range(3):
+        await _fire(_settings(), old, f"{vc}:host-1", start + timedelta(minutes=minute))
+    assert (await client.delete(f"/api/alerts/rules/{old['id']}")).status_code == 204
+    new = await _named_rule(client, "New", capture_evidence=True)
+    await _fire(_settings(), new, f"{vc}:host-1", start + timedelta(minutes=10))
+    latest = (await _captures())[-1]
+    assert (latest.capture_status, latest.capture_error) == ("pending", None)
+
+
+async def test_open_row_of_a_deleted_rule_keeps_its_rule_type(client: AsyncClient) -> None:
+    """消したルールの途中の行は、作った時点の種類で集める（同じ ID の別の種類のルールの種類を使わない）。"""
+    settings = _settings()
+    vc = await _vcenter()
+    old = await _named_rule(client, "OldPattern", "event_pattern", capture_evidence=True)
+    fired = _now()
+    await _fire(settings, old, f"{vc}:host-1:pdl", fired)
+    assert (await client.delete(f"/api/alerts/rules/{old['id']}")).status_code == 204
+    await _named_rule(client, "NewMetric")
+    await _run_job(settings, fired)
+    (capture,) = await _captures()
+    assert capture.rule_type == "event_pattern"
+    assert capture.capture_status == "partial"
+    # 障害パターンのときだけ集める節。種類を取り違えると「障害パターンのルールのときだけ」の理由になる。
+    assert capture.evidence_payload["detection_records"].get("reason") != alert_evidence.NOT_PATTERN
+
+
+async def test_zero_overall_limit_creates_no_rows_and_finishes_open_ones(client: AsyncClient) -> None:
+    """``ALERT_EVIDENCE_MAX_PER_DAY=0`` は全体を止める: 行を作らない（skipped も作らない）。途中の行は最後まで集める。"""
+    vc = await _vcenter()
+    rule = await _api_rule(client)
+    fired = _now() - timedelta(minutes=5)
+    await _fire(_settings(), rule, f"{vc}:host-1", fired)
+    stopped = _settings(alert_evidence_max_per_day=0)
+    await _fire(stopped, rule, f"{vc}:host-1", fired + timedelta(minutes=1))
+    async with session_scope() as session:
+        assert len((await session.scalars(select(IncidentTimelineManualSnapshot))).all()) == 2
+    (capture,) = await _captures()
+    await _run_job(stopped, as_utc(capture.fired_at))
+    assert (await _captures())[0].capture_status == "partial"
+

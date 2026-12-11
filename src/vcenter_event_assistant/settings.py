@@ -649,7 +649,8 @@ class AlertSettingsMixin(BaseModel):
         default=3, ge=1, le=100, description="同じルールと鍵の材料を、24 時間の窓で何件まで集めるか。",
     )
     alert_evidence_max_per_day: int = Field(
-        default=50, ge=1, le=1000, description="全体の材料を、24 時間の窓で何件まで集めるか。",
+        default=50, ge=0, le=1000,
+        description="全体の材料を、24 時間の窓で何件まで集めるか。0 は全体を止める（材料の行を作らない。集めている途中の行は最後まで集める）。",
     )
     alert_evidence_after_minutes: int = Field(
         default=30, ge=1, le=360, description="発火の後ろの幅（分）。この時刻を過ぎてからタイムラインを集める。",

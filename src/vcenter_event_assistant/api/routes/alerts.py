@@ -2,10 +2,11 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Annotated, get_args
+from typing import Annotated, Any, get_args
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from sqlalchemy import ColumnElement, case, delete, desc, func, literal, select, true, update
+from sqlalchemy import Boolean, ColumnElement, case, delete, desc, func, literal, select, update
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -96,20 +97,41 @@ def _audit_capture_evidence(actor: AuditActor, operation: str, **fields: object)
     )
 
 
+class StoredCaptureEvidence(ColumnElement[bool]):
+    """保存した ``alert_rules.config`` の ``capture_evidence`` が、JSON の真偽の ``true`` か（方言ごとに組む）。
+
+    数値の 1・文字列の ``"true"``・null・欄なしは偽。PostgreSQL は型を先に見るので、文字列を真偽に読み替える
+    失敗（500）を起こさない。SQLite は ``json_type`` が ``'true'`` を返すのが JSON の true のときだけ。
+    """
+
+    type = Boolean()
+    inherit_cache = True
+
+
+@compiles(StoredCaptureEvidence, "sqlite")
+def _stored_capture_evidence_sqlite(element: StoredCaptureEvidence, compiler: Any, **kw: Any) -> str:
+    return f"(json_type(alert_rules.config, '$.{CAPTURE_EVIDENCE}') = 'true')"
+
+
+@compiles(StoredCaptureEvidence, "postgresql")
+def _stored_capture_evidence_postgresql(element: StoredCaptureEvidence, compiler: Any, **kw: Any) -> str:
+    value = f"CAST(alert_rules.config AS json) -> '{CAPTURE_EVIDENCE}'"
+    return f"(json_typeof({value}) = 'boolean' AND ({value})::text = 'true')"
+
+
 def config_update_value(config: dict) -> ColumnElement:
     """変更（PATCH）で書く ``config`` の値。``capture_evidence`` を送らなかったときは、今の値を保つ（PR E1c）。
 
     外すのは明示の ``false`` だけにする（欄を知らないクライアントの編集で、黙って外れないように）。今の値は
-    更新文の中で読む（更新前に読むと、SQLite の同時更新で書き込み待ちと競合する）。``as_boolean`` は方言ごとの
-    JSON の読み方（PostgreSQL は ``->>``、SQLite は ``JSON_EXTRACT``）に直る。欄が無いと NULL で、else に落ちる。
+    更新文の中で読む（更新前に読むと、SQLite の同時更新で書き込み待ちと競合する）。保つのは保存した値が JSON の
+    真偽の ``true`` のときだけで（``StoredCaptureEvidence``）、ほかは else に落ちる（オフ）。
     """
     config_type = AlertRule.__table__.c.config.type
     sent = literal(config, type_=config_type)
     if CAPTURE_EVIDENCE in config:
         return sent
     return case(
-        (AlertRule.config[CAPTURE_EVIDENCE].as_boolean() == true(),
-         literal({**config, CAPTURE_EVIDENCE: True}, type_=config_type)),
+        (StoredCaptureEvidence(), literal({**config, CAPTURE_EVIDENCE: True}, type_=config_type)),
         else_=sent,
     )
 
@@ -224,12 +246,19 @@ async def patch_alert_rule(
     )
 
 @router.delete("/rules/{rule_id}", dependencies=[RequireAdmin], status_code=status.HTTP_204_NO_CONTENT)
-async def delete_alert_rule(rule_id: int, session: AsyncSession = Depends(get_session)):
+async def delete_alert_rule(
+    rule_id: int, session: AsyncSession = Depends(get_session), actor: AuditActor = Actor,
+):
     rule = await session.get(AlertRule, rule_id)
     if not rule:
         raise HTTPException(status_code=404, detail="Alert rule not found")
+    capturing = alert_rule_captures_evidence(rule.config)
     await session.delete(rule)
     await session.flush()
+    if capturing:
+        # 材料を集める設定だったルールの削除も残す（数だけ。名前は書かない）。
+        await session.commit()
+        _audit_capture_evidence(actor, "delete", rule_id=rule_id, deleted=1)
 
 
 @router.post("/rules/import", dependencies=[RequireAdmin], response_model=AlertRulesImportResponse)
@@ -270,18 +299,26 @@ async def import_alert_rules(
             statement = statement.on_conflict_do_nothing(index_elements=[AlertRule.name])
         await session.execute(statement)
 
+    deleted = 0
     if body.delete_rules_not_in_import:
-        await session.execute(delete(AlertRule).where(~AlertRule.name.in_(names_in_file)))
+        outside = ~AlertRule.name.in_(names_in_file)
+        configs_outside = (await session.scalars(select(AlertRule.config).where(outside))).all()
+        deleted = sum(1 for config in configs_outside if alert_rule_captures_evidence(config))
+        await session.execute(delete(AlertRule).where(outside))
 
     rules_count = (await session.execute(select(func.count()).select_from(AlertRule))).scalar_one()
     # 読み込みはファイルを正とする置き換え（欄の無い古い形はオフ）。切り替わったルールの数を監査に残す。
     after = await _capturing_names(session, names_in_file)
-    if before != after:
+    enabled, disabled = len(after - before), len(before - after)
+    if before != after or deleted:
         await session.commit()
-        _audit_capture_evidence(
-            actor, "import", enabled=len(after - before), disabled=len(before - after),
-        )
-    return AlertRulesImportResponse(rules_count=rules_count)
+    if before != after:
+        _audit_capture_evidence(actor, "import", enabled=enabled, disabled=disabled)
+    if deleted:
+        _audit_capture_evidence(actor, "delete", deleted=deleted)
+    return AlertRulesImportResponse(
+        rules_count=rules_count, capture_evidence_enabled=enabled, capture_evidence_disabled=disabled,
+    )
 
 
 async def _capturing_names(session: AsyncSession, names: list[str]) -> set[str]:
