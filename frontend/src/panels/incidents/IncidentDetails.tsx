@@ -197,6 +197,8 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
         source={{ incidentId: incident.id }}
         sourceLabel="インシデント"
         timeZone={timeZone}
+        diagnosticOutputOption
+        visible={active}
       />
       {error && <p className="error-banner" role="alert">{error}</p>}
       {feedback && <p className="hint" role="status">{feedback}</p>}
