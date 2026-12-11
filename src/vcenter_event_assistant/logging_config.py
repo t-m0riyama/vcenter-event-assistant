@@ -19,6 +19,15 @@ _DATE_FMT = "%Y-%m-%d %H:%M:%S"
 _ROTATE_BYTES = 10 * 1024 * 1024
 _ROTATE_BACKUP = 5
 
+#: DB のドライバのロガー。DEBUG では実行した SQL をパラメータごと記録し、LLM の対応表の原文や本文が出るので、
+#: ``LOG_LEVEL`` にかかわらず固定する（Issue #555 の PR D1。計画書 9.4）。
+DB_DRIVER_LOGGERS: dict[str, dict[str, Any]] = {
+    "aiosqlite": {"level": "INFO"},
+    "asyncpg": {"level": "INFO"},
+    # SQLAlchemy は INFO で SQL、DEBUG で行を記録する（echo を使わなくても、レベルが下がると出る）。
+    "sqlalchemy.engine": {"level": "WARNING"},
+}
+
 
 def _ensure_parent_dir(path: str) -> None:
     """ログファイルの親ディレクトリを作成する（存在すれば何もしない）。"""
@@ -51,6 +60,7 @@ def build_logging_dict(settings: Settings) -> dict[str, Any]:
             "propagate": True,
         },
         "vcenter_event_assistant.audit": {"level": "INFO", "propagate": True},
+        **{name: dict(spec) for name, spec in DB_DRIVER_LOGGERS.items()},
         "uvicorn": {
             "handlers": ["console"],
             "level": level,
@@ -165,6 +175,7 @@ def build_worker_logging_dict(settings: Settings, *, stream: Any) -> dict[str, A
                 "level": plugin_level,
                 "propagate": True,
             },
+            **{name: dict(spec) for name, spec in DB_DRIVER_LOGGERS.items()},
         },
         "root": {"handlers": ["stream"], "level": level},
     }

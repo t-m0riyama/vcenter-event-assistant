@@ -105,6 +105,7 @@
 
 - 本番は `APP_LOG_FILE` と `UVICORN_LOG_FILE` を分離設定する
 - `LOG_LEVEL` は通常 `INFO`、調査時のみ一時的に `DEBUG`
+- DB のドライバのロガー（`aiosqlite`・`asyncpg` は INFO、`sqlalchemy.engine` は WARNING）は、`LOG_LEVEL` にかかわらず固定する。`DEBUG` でも、実行した SQL とそのパラメータ（LLM の対応表の原文や生成した文の本文を含む）はログに出ない。コレクタワーカーのログの構成も同じ。
 
 #### HTTP リクエスト本文の上限
 

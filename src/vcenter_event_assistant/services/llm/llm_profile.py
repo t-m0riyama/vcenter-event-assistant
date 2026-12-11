@@ -53,6 +53,15 @@ def is_chat_llm_configured(settings: Settings) -> bool:
     )
 
 
+def incident_llm_summary_available(settings: Settings) -> bool:
+    """インシデントの LLM の要約（Issue #555）を使えるか。機能が有効で、LLM が設定済みで、匿名化が有効。"""
+    return bool(
+        settings.incident_llm_summary_enabled
+        and is_chat_llm_configured(settings)
+        and settings.llm_anonymization_enabled
+    )
+
+
 def chat_provider_supports_images(settings: Settings) -> bool:
     """チャット LLM に画像を渡せるプロバイダか。
 
