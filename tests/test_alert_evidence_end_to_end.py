@@ -1,6 +1,6 @@
 """発火時の材料の端から端まで（Issue #577 の PR E1b）。SQLite と PostgreSQL の両方で流す。
 
-ルールを材料を集める形にし（受け付けの API は E1c なので DB に直接入れる）、評価 → 配信 → 1 段目 → 2 段目 →
+ルールを材料を集める形にし（DB に直接入れる。API の入口からの版は ``test_alert_evidence_api_flow.py``）、評価 → 配信 → 1 段目 → 2 段目 →
 ``complete`` までを、本体のコードの経路で通す。CI の PostgreSQL の手順が ``-k postgres`` で流す（``incident_db``
 が ``VEA_TEST_POSTGRES_URL`` を読み、無ければ skip）。
 """
