@@ -13,9 +13,10 @@ from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import and_, case, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,6 +40,11 @@ from vcenter_event_assistant.services.event_patterns.grouping import (
     group_detections,
 )
 from vcenter_event_assistant.services.event_patterns.query import query_event_patterns
+from vcenter_event_assistant.services.event_patterns.record_bound import (
+    events_kept_from,
+    recording_lower_bound,
+    safe_event_floor,
+)
 from vcenter_event_assistant.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -143,7 +149,8 @@ class RecordResult:
     late_omitted: tuple[str, ...] = ()
 
 
-def _width(pattern: EventPattern) -> timedelta:
+def detection_width(pattern: EventPattern) -> timedelta:
+    """同じ 1 回分とみなす時間の幅。occurrence は ``collapse_seconds``、ほかは ``within_minutes``。"""
     if pattern.kind == "occurrence":
         return timedelta(seconds=pattern.collapse_seconds)
     return timedelta(minutes=pattern.within_minutes)
@@ -153,10 +160,19 @@ def _clip(value: str | None, length: int) -> str | None:
     return value[:length] if value else None
 
 
+def entity_key(d: PatternDetection) -> RecordKey:
+    """検知の単位の鍵。デバイスが主語のパターンはデバイス ID（小文字）も鍵に入れる。"""
+    return RecordKey(d.vcenter_id, d.pattern.id, "entity", d.entity_moid, d.device_id.lower() if d.device_id else "")
+
+
+def group_key(g: DetectionGroup) -> RecordKey:
+    """まとまりの鍵。クラスタは moid、デバイスは小文字のデバイス ID。"""
+    return RecordKey(g.vcenter_id, g.pattern.id, g.scope.kind, g.scope.value, "")
+
+
 def _entity_unit(d: PatternDetection) -> _Unit:
-    device = d.device_id.lower() if d.device_id else ""
     return _Unit(
-        RecordKey(d.vcenter_id, d.pattern.id, "entity", d.entity_moid, device), d.pattern,
+        entity_key(d), d.pattern,
         _clip(d.entity_type, _ENTITY_TYPE_LENGTH), _clip(d.entity_name, _NAME_LENGTH), d.first_utc, d.last_utc,
         d.event_ids, tuple((event_id, d.entity_moid, d.entity_name) for event_id in _edges(d.event_ids)),
     )
@@ -172,7 +188,7 @@ def _group_unit(g: DetectionGroup, relations: GroupRelations) -> _Unit:
     for m in g.members:
         member_event_ids[m.entity_moid].update(m.event_ids)
     return _Unit(
-        RecordKey(g.vcenter_id, g.pattern.id, g.scope.kind, g.scope.value, ""), g.pattern, entity_type,
+        group_key(g), g.pattern, entity_type,
         _clip(name, _NAME_LENGTH), g.first_utc, g.last_utc,
         tuple(event_id for m in g.members for event_id in m.event_ids),
         tuple(
@@ -283,7 +299,7 @@ async def _write_unit(
     session: AsyncSession, unit: _Unit, facts: dict[int, tuple[datetime, str]], now: datetime,
     counted: _Counted,
 ) -> None:
-    rows = await _overlapping_rows(session, unit.key, unit.first_utc, unit.last_utc, _width(unit.pattern))
+    rows = await _overlapping_rows(session, unit.key, unit.first_utc, unit.last_utc, detection_width(unit.pattern))
     for row in rows:
         counted.see(row)
     event_ids = unit.event_ids
@@ -353,10 +369,14 @@ async def _settle_counts(
 async def _late_from(
     session: AsyncSession, after_id: int | None, vcenter_id: UUID, max_id: int,
     window_from: datetime, *, settings: Settings, now: datetime,
-) -> datetime | None:
-    """前の回より後に入った、パターンの手順の種別のイベントが窓より古ければ、その時刻（保持期間を下限に）。"""
+) -> tuple[datetime | None, datetime | None]:
+    """前の回より後に入った、パターンの手順の種別のイベントが窓より古ければ、読む範囲の始まり（保持期間を下限に）。
+
+    2 つ目は、その一番古い時刻（切る前）。消えたイベントの期間に掛かるかは、読み終えてから
+    ``safe_event_floor`` と比べる（削除のジョブが読んでいる間に進めることがある）。
+    """
     if after_id is None:
-        return None
+        return None, None
     oldest = await session.scalar(
         select(func.min(EventRecord.occurred_at)).where(
             EventRecord.vcenter_id == vcenter_id,
@@ -366,8 +386,37 @@ async def _late_from(
         )
     )
     if oldest is None or as_utc(oldest) >= window_from:
-        return None
-    return min(max(as_utc(oldest), now - timedelta(days=settings.event_retention_days)), window_from)
+        return None, None
+    floor = now - timedelta(days=settings.event_retention_days)
+    return min(max(as_utc(oldest), floor), window_from), as_utc(oldest)
+
+
+def _holes(
+    cursor: EventPatternRecordCursor | None, *, late_clipped: bool, late_omitted: Sequence[str],
+    omitted: Sequence[str], retention_floor: datetime,
+) -> list[str]:
+    """前の回の続きを読めなかった理由（無ければ空）。あれば、記録の始まりをこの回の時刻にする（PR B）。
+
+    前の回より後に起きたイベントは前の回より新しい ID を持つので、窓より古くても遅れて届いた範囲で読む。
+    読めないのは、保持期間の削除で消えたか（前の回が保持期間の下限より前）、下限で切ったか、行数の上限で
+    省いたときだけ。いつもの窓で省いたパターンは、そのパターンだけの話だが、カーソルは vCenter ごとなので
+    全体を進める（安全側）。
+    """
+    reasons: list[str] = []
+    if cursor is None:
+        # 最初の回でも、窓を行数の上限で省いたら、窓を読めたとは言えない（PR #668 の指摘）
+        if omitted:
+            reasons.append("窓を行数の上限で省いた: " + ", ".join(omitted))
+        return reasons
+    if as_utc(cursor.updated_at) < retention_floor:
+        reasons.append("前の回がイベントの保持期間より前")
+    if late_clipped:
+        reasons.append("遅れて届いた範囲を保持期間で切った")
+    if late_omitted:
+        reasons.append("遅れて届いた範囲を行数の上限で省いた: " + ", ".join(late_omitted))
+    if omitted:
+        reasons.append("窓を行数の上限で省いた: " + ", ".join(omitted))
+    return reasons
 
 
 async def record_detections_for_vcenter(
@@ -395,7 +444,9 @@ async def record_detections_for_vcenter(
         )
     after_id = None if cursor is None else 0 if reset else cursor.last_event_id
     window_from = now - timedelta(minutes=settings.detection_record_window_minutes)
-    late_from = await _late_from(session, after_id, vcenter_id, max_id, window_from, settings=settings, now=now)
+    late_from, late_oldest = await _late_from(
+        session, after_id, vcenter_id, max_id, window_from, settings=settings, now=now,
+    )
 
     detections, omitted = await query_event_patterns(session, window_from, now, vcenter_id=vcenter_id, entity_moid=None)
     if omitted:
@@ -463,6 +514,20 @@ async def record_detections_for_vcenter(
         if isinstance(row, DetectionGroup):
             units.append(replace(_group_unit(row, relations), read=late_read))
     facts = await _event_facts(session, units)
+    # イベントが残っている始まりは、読み終えてから決める（読んでいる間に削除が確定しても、その締め切りが見える）。
+    # 消えたイベントは、それより問い合わせの幅だけ後までに終わる検知を作れなくする。
+    kept_from = await events_kept_from(session, vcenter_id, settings=settings, now=now)
+    safe_floor = safe_event_floor(kept_from)
+    late_clipped = late_oldest is not None and late_oldest < safe_floor
+    holes = _holes(
+        cursor, late_clipped=late_clipped, late_omitted=late_omitted, omitted=omitted,
+        retention_floor=safe_floor,
+    )
+    if holes:
+        logger.warning(
+            "検知の記録: vCenter %s で読めなかった範囲があるため、記録の始まりをこの回に進めます: %s",
+            vcenter_id, ", ".join(holes),
+        )
 
     by_key: dict[RecordKey, list[_Unit]] = defaultdict(list)
     for unit in units:
@@ -470,15 +535,31 @@ async def record_detections_for_vcenter(
     # 鍵のセーブポイントより前に、必ず SQL を出す書き込みをしておく。pysqlite は SELECT の前に BEGIN を出さないので、
     # これが無いと最初のセーブポイントが一番外のトランザクションになり、その RELEASE で確定してしまう。
     # 読む前に書くと、問い合わせの間ずっと SQLite の書き込みのロックを持つので、鍵のループの直前にする。
+    # 記録の始まり（recorded_since）は、それより後に終わった検知をすべて記録したと言える確かな下限そのもの
+    # （読む側は窓を引かない。PR #668 の指摘: 省いた回の時刻から窓を引くと、省いた窓そのものを「記録した」と
+    # 告げてしまう）。窓を読めた回は、窓の始まりより後に終わった検知をすべて記録している（問い合わせは窓の前を
+    # 幅だけ読み、窓に掛かる検知を返す）ので窓の始まり。窓を行数の上限で省いた回は、その回の時刻。
+    # 穴が遅れた範囲・保持期間だけなら、穴より前が確かでないだけなので、窓の始まりに進める。
+    # 下限の規則（記録の保持期間・イベントが残っている始まり）は record_bound.recording_lower_bound に集める。
+    certain_from = recording_lower_bound(
+        now if omitted else window_from, now=now, settings=settings, events_kept_from=kept_from,
+    )
     if cursor is None:
-        cursor = EventPatternRecordCursor(vcenter_id=vcenter_id, last_event_id=0, recorded_since=now, updated_at=now)
+        cursor = EventPatternRecordCursor(
+            vcenter_id=vcenter_id, last_event_id=0, recorded_since=certain_from, updated_at=now,
+        )
         session.add(cursor)
         await session.flush()
     else:
         await session.execute(
             update(EventPatternRecordCursor)
             .where(EventPatternRecordCursor.vcenter_id == vcenter_id)
-            .values(updated_at=now)
+            # 記録の始まりは後ろに戻さない（窓が記録の保持期間より長いと、窓の始まりが削除の締め切りより前になる）。
+            # 削除のジョブが同時に進めた値も、読み直さずに SQL の中で比べて守る。
+            .values(updated_at=now, **({"recorded_since": case(
+                (EventPatternRecordCursor.recorded_since < certain_from, certain_from),
+                else_=EventPatternRecordCursor.recorded_since,
+            )} if holes else {}))
         )
         if reset:
             # 戻る前の ID で数えた行は、その ID のイベントがもう無い。使い回された ID を数え落とさないよう、
@@ -500,7 +581,7 @@ async def record_detections_for_vcenter(
             async with session.begin_nested():
                 for unit in sorted(by_key[key], key=lambda u: (u.first_utc, u.last_utc)):
                     await _write_unit(session, unit, facts, now, counted)
-                await _settle_counts(session, counted, _width(by_key[key][0].pattern), now)
+                await _settle_counts(session, counted, detection_width(by_key[key][0].pattern), now)
             written += 1
         except IntegrityError as exc:
             failed += 1
@@ -535,3 +616,137 @@ async def record_all_vcenters(settings: Settings, *, now: datetime | None = None
         if result is None:
             logger.info("検知の記録: ほかのトランザクションがロックを持っているため、この回を飛ばしました")
             return
+
+
+# --- 読み取り（Issue #574 の PR B） --------------------------------------------------------------
+
+
+# カーソルの updated_at がこれより古ければ、ジョブが動いていないとみなす（間隔の 3 倍と 15 分の長いほう）。
+STALE_INTERVAL_FACTOR = 3
+STALE_MIN = timedelta(minutes=15)
+
+type NotRecordedReason = Literal["disabled", "no_cursor", "stale", "before_recorded_since"]
+
+
+def stale_after(settings: Settings) -> timedelta:
+    return max(timedelta(seconds=settings.detection_record_interval_seconds) * STALE_INTERVAL_FACTOR, STALE_MIN)
+
+
+@dataclass(frozen=True, slots=True)
+class RecordingState:
+    """vCenter の記録の状態。``recorded_since`` は回数を数えられる範囲の始まり（それより後に終わった検知は記録済み）。
+
+    ``reason`` は記録していない理由（``disabled``: 間隔 0、``no_cursor``: まだ 1 回も記録していない、
+    ``stale``: カーソルが ``stale_after`` より古い）。記録しているときは None。
+    """
+
+    recording: bool
+    recorded_since: datetime | None
+    window_days: int | None
+    reason: NotRecordedReason | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DetectionHistory:
+    """今の検知より前の、同じ鍵の記録の回数。記録していないときは ``count`` が None（0 回と区別する）。"""
+
+    status: Literal["recorded", "not_recorded"]
+    count: int | None
+    last_first_utc: datetime | None
+    last_last_utc: datetime | None
+    recorded_since: datetime | None
+    window_days: int | None
+    # 記録していない理由（RecordingState の理由と、検知が記録の始まりより前の ``before_recorded_since``）。
+    reason: NotRecordedReason | None = None
+
+
+async def recording_states(
+    session: AsyncSession, vcenter_ids: Iterable[UUID], *, settings: Settings, now: datetime,
+) -> dict[UUID, RecordingState]:
+    """vCenter ごとの記録の状態を 1 本で読む。
+
+    数えられる範囲の始まりは、カーソルの ``recorded_since``（確かな下限そのもの。最初の回は窓の始まり、
+    読めない範囲があった回はその回の時刻）と、保持期間の始まりの遅いほう。窓は引かない（PR #668 の指摘）。ジョブを止めている（間隔 0）、カーソルがまだ無い、
+    カーソルが ``stale_after`` より古い（ジョブが動いていない）vCenter は ``recording`` が偽。プロセスの
+    ``SCHEDULER_ENABLED`` は見ず、DB のカーソルで決める（ジョブはほかのプロセスで動くことがある）。
+    """
+    ids = set(vcenter_ids)
+    window_days = settings.detection_record_retention_days or None
+    disabled = settings.detection_record_interval_seconds == 0
+    states = {vid: RecordingState(False, None, window_days, "disabled" if disabled else "no_cursor") for vid in ids}
+    if disabled or not ids:
+        return states
+    for vid, started, updated in (await session.execute(
+        select(
+            EventPatternRecordCursor.vcenter_id, EventPatternRecordCursor.recorded_since,
+            EventPatternRecordCursor.updated_at,
+        )
+        .where(EventPatternRecordCursor.vcenter_id.in_(sorted(ids)))
+    )).all():
+        # 読む側はイベントの保持期間を見ない（記録の行はイベントより長く残す）。記録の保持期間だけで切り上げる。
+        since = recording_lower_bound(as_utc(started), now=now, settings=settings)
+        if as_utc(updated) < now - stale_after(settings):
+            states[vid] = RecordingState(False, since, window_days, "stale")
+        else:
+            states[vid] = RecordingState(True, since, window_days)
+    return states
+
+
+async def read_detection_history(
+    session: AsyncSession, items: Sequence[PatternDetection | DetectionGroup], *, settings: Settings, now: datetime,
+) -> list[DetectionHistory]:
+    """検知とまとまりごとに、同じ鍵の記録のうち ``last_utc < first_utc - 幅`` の行を数える（items と同じ順）。
+
+    今の 1 回分（同じ回の前半を含む）は数えない。記録の行は全部の鍵をまとめて 1 本で読む。
+    記録の始まりより前に始まった検知は、過去を数えられないので記録していないとして返す。
+    """
+    keyed = [
+        (group_key(item) if isinstance(item, DetectionGroup) else entity_key(item),
+         item.first_utc, item.first_utc - detection_width(item.pattern))
+        for item in items
+    ]
+    states = await recording_states(session, {key.vcenter_id for key, _, _ in keyed}, settings=settings, now=now)
+
+    def counted(key: RecordKey, first_utc: datetime) -> RecordingState | None:
+        state = states[key.vcenter_id]
+        ok = state.recording and state.recorded_since is not None and first_utc >= state.recorded_since
+        return state if ok else None
+
+    wanted = [(key, cutoff, state) for key, first, cutoff in keyed if (state := counted(key, first)) is not None]
+    spans: dict[RecordKey, list[tuple[datetime, datetime]]] = defaultdict(list)
+    if wanted:
+        record = EventPatternDetectionRecord
+        keys = sorted({key for key, _, _ in wanted}, key=lambda k: (str(k.vcenter_id), k.pattern_id, k.unit_kind,
+                                                                     k.subject_key, k.device_key))
+        for vid, pattern_id, unit_kind, subject_key, device_key, first_utc, last_utc in (await session.execute(
+            select(record.vcenter_id, record.pattern_id, record.unit_kind, record.subject_key, record.device_key,
+                   record.first_utc, record.last_utc)
+            .where(
+                or_(*(and_(
+                    record.vcenter_id == k.vcenter_id, record.pattern_id == k.pattern_id,
+                    record.unit_kind == k.unit_kind, record.subject_key == k.subject_key,
+                    record.device_key == k.device_key,
+                ) for k in keys)),
+                record.last_utc >= min(state.recorded_since for _, _, state in wanted if state.recorded_since),
+                record.last_utc < max(cutoff for _, cutoff, _ in wanted),
+            )
+        )).all():
+            spans[RecordKey(vid, pattern_id, unit_kind, subject_key, device_key)].append(
+                (as_utc(first_utc), as_utc(last_utc)),
+            )
+
+    results: list[DetectionHistory] = []
+    for key, first, cutoff in keyed:
+        state = states[key.vcenter_id]
+        if counted(key, first) is None:
+            reason = state.reason if not state.recording else "before_recorded_since"
+            results.append(DetectionHistory(
+                "not_recorded", None, None, None, state.recorded_since, state.window_days, reason,
+            ))
+            continue
+        since = state.recorded_since
+        assert since is not None
+        past = [span for span in spans.get(key, ()) if since <= span[1] < cutoff]
+        latest = max(past, key=lambda span: span[1], default=(None, None))
+        results.append(DetectionHistory("recorded", len(past), latest[0], latest[1], since, state.window_days))
+    return results

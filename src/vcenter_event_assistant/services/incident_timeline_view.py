@@ -17,7 +17,7 @@ import uuid
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Literal, cast
@@ -56,6 +56,7 @@ from vcenter_event_assistant.api.schemas.incident_timeline_view import (
     IncidentTimelineDetectedPatternGroupRow,
     IncidentTimelineDetectedPatternRow,
     IncidentTimelineDetectedPatternScope,
+    IncidentTimelineDetectionHistory,
     IncidentTimelineHighlights,
     IncidentTimelineItemRef,
     IncidentTimelineNewEventType,
@@ -131,6 +132,7 @@ from vcenter_event_assistant.services.event_patterns.group_relations import (
     read_group_relations_safely,
     relations_observation,
 )
+from vcenter_event_assistant.services.event_patterns.history import DetectionHistory, read_detection_history
 from vcenter_event_assistant.services.event_patterns.grouping import DetectionGroup, group_detections
 from vcenter_event_assistant.services.event_patterns.query import query_event_patterns, sort_detections_for_display
 from vcenter_event_assistant.services.inventory_config_diffs import config_recorded_since, read_config_diffs
@@ -143,6 +145,7 @@ from vcenter_event_assistant.services.sql_time import (
     epoch_seconds_expr,
     truncate_to_second,
 )
+from vcenter_event_assistant.services.timeline_context import collect_timeline_context, with_timeline_context
 from vcenter_event_assistant.settings_binding import require_settings
 
 # 同時実行数の上限に達したときに、再試行までの目安として返す秒数（chat_context_payloads と同じ値）。
@@ -885,10 +888,13 @@ async def build_incident_timeline_view(
     body: IncidentTimelineViewRequest,
     *,
     owner_key: str,
+    collect_context: bool = False,
 ) -> IncidentTimelineViewResponse:
     """期間内のイベント・アラート・メトリクスの超過区間・エラーログを、個々の出来事として時刻順に返す。
 
     ``owner_key`` は同時実行数の上限（``aggregation_slot``）を利用者ごとに数えるための識別子。
+    ``collect_context`` は内部の引数で、真なら影響範囲・原因 VM・アラームの区間（Issue #578）も同じ枠の中で集める。
+    サーバーが保存と出力をするときだけ使い、画面の要求には項目を足さない（計画書 5.1）。
     """
     # DB 側の時間バケットは秒単位なので、期間は入口で 1 回だけ秒に揃え、以降すべてで同じ値を使う。
     ft = truncate_to_second(to_utc(body.from_time))
@@ -903,7 +909,7 @@ async def build_incident_timeline_view(
     settings = require_settings()
     try:
         with timeline_aggregation_slot(owner_key):
-            return await _build_in_slot(
+            result = await _build_in_slot(
                 session,
                 body,
                 ft,
@@ -914,6 +920,16 @@ async def build_incident_timeline_view(
                 metric_breach_sample_limit=settings.timeline_metric_breach_sample_limit,
                 config_retention_days=settings.inventory_config_retention_days,
             )
+            if not collect_context:
+                return result
+            # 影響範囲の時点は、画面の既定（起点、最初の兆候、期間の始まりの順。defaultImpactTime）にそろえる。
+            signal = result.highlights.first_signal
+            at = result.anchor_utc or (signal.timestamp_utc if signal is not None else None) or ft
+            context = await collect_timeline_context(
+                session, settings, vcenter_id=body.vcenter_id, entity_moid=body.entity_moid,
+                at=to_utc(at), from_time=ft, to_time=tt,
+            )
+            return with_timeline_context(result, context)
     except AggregationLimitExceeded as exc:
         raise HTTPException(
             status_code=422, detail=_limit_message(exc, entity_moid=body.entity_moid)
@@ -1699,7 +1715,13 @@ class _DetectedPatterns:
     omitted: list[str]
 
 
-def _detected_pattern_item(d: PatternDetection, names: Mapping[uuid.UUID, str]) -> IncidentTimelineDetectedPattern:
+def _history_item(found: DetectionHistory | None) -> IncidentTimelineDetectionHistory | None:
+    return None if found is None else IncidentTimelineDetectionHistory(**asdict(found))
+
+
+def _detected_pattern_item(
+    d: PatternDetection, names: Mapping[uuid.UUID, str], found: DetectionHistory | None = None,
+) -> IncidentTimelineDetectedPattern:
     return IncidentTimelineDetectedPattern(
         pattern_id=d.pattern.id,
         title=d.pattern.title,
@@ -1716,6 +1738,7 @@ def _detected_pattern_item(d: PatternDetection, names: Mapping[uuid.UUID, str]) 
         event_ids=list(d.event_ids[:_DETECTED_PATTERN_EVENT_IDS_LIMIT]),
         subject=d.pattern.subject,
         device_id=d.device_id,
+        history=_history_item(found),
     )
 
 
@@ -1727,6 +1750,8 @@ class _GroupContext:
     relations: GroupRelations
     candidates: Mapping[str, CandidateDatastores]
     stale_after: timedelta
+    # 過去の回数。検知とまとまりのオブジェクトの id() で引く（メンバーには付けない）。
+    history: Mapping[int, DetectionHistory]
 
 
 def _group_scope(row: DetectionGroup, ctx: _GroupContext) -> IncidentTimelineDetectedPatternScope:
@@ -1740,7 +1765,9 @@ def _group_scope(row: DetectionGroup, ctx: _GroupContext) -> IncidentTimelineDet
 def _detected_pattern_row(row: PatternDetection | DetectionGroup, ctx: _GroupContext) -> IncidentTimelineDetectedPatternRow:
     names = ctx.names
     if not isinstance(row, DetectionGroup):
-        return IncidentTimelineDetectedPatternDetectionRow(detection=_detected_pattern_item(row, names))
+        return IncidentTimelineDetectedPatternDetectionRow(
+            detection=_detected_pattern_item(row, names, ctx.history.get(id(row))),
+        )
     observed_at, status, unobserved, candidates, on_device = None, None, None, None, None
     if row.scope.kind == "cluster":
         observation = relations_observation(row, ctx.relations, ctx.stale_after)
@@ -1779,6 +1806,7 @@ def _detected_pattern_row(row: PatternDetection | DetectionGroup, ctx: _GroupCon
         relations_status=status,
         relations_unobserved_hosts=unobserved,
         device_datastores=on_device,
+        history=_history_item(ctx.history.get(id(row))),
     ))
 
 
@@ -1799,15 +1827,19 @@ async def _collect_detected_patterns(session: AsyncSession, scope: _Scope) -> _D
     rows = group_detections(detections, relations.clusters, relations.local_devices)
     kept_rows = rows[:_DETECTED_PATTERNS_LIMIT]
     names = await _vcenter_names(session, {d.vcenter_id for d in kept} | {r.vcenter_id for r in kept_rows})
+    # 返す検知とまとまりの過去の回数を、まとめて 1 本で引く（Issue #574 の PR B）。
+    shown = list({id(item): item for item in [*kept, *kept_rows]}.values())
+    found = await read_detection_history(session, shown, settings=require_settings(), now=utcnow())
     ctx = _GroupContext(
         names=names,
         relations=relations,
         # 候補のデータストアは、返すまとまりのうち、クラスタでまとめたストレージのまとまりだけ。
         candidates=await read_candidate_datastores(session, [r for r in kept_rows if isinstance(r, DetectionGroup)]),
         stale_after=timedelta(seconds=2 * require_settings().inventory_sync_interval_seconds),
+        history={id(item): f for item, f in zip(shown, found, strict=True)},
     )
     return _DetectedPatterns(
-        patterns=[_detected_pattern_item(d, names) for d in kept],
+        patterns=[_detected_pattern_item(d, names, ctx.history.get(id(d))) for d in kept],
         total=len(detections),
         rows=[_detected_pattern_row(r, ctx) for r in kept_rows],
         rows_total=len(rows),

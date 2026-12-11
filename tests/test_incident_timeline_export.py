@@ -324,6 +324,10 @@ async def test_saved_report_and_archive(viewer_client: AsyncClient) -> None:
         "メモ",
         "概要",
         "ハイライト",
+        # Issue #578 で足した節。この保存の結果には無いので、理由を書く。
+        "影響範囲",
+        "原因の候補の VM",
+        "期間のアラーム",
         "注目すべき出来事",
     ]
     for fragment in (
