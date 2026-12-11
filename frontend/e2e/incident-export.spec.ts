@@ -33,3 +33,30 @@ test('インシデントの詳細から調査資料を Markdown で出力でき�
   expect(exportUrl!.searchParams.get('time_zone')).toBe('Asia/Tokyo')
   await expect(page.getByText('調査資料のダウンロードを開始しました。')).toBeVisible()
 })
+
+test('診断の出力を含めるチェックを入れたときだけ、引数を付けて出力する（Issue #578）', async ({ page }) => {
+  const title = `E2E 診断の出力 ${Date.now()}`
+  const created = await page.request.post('/api/incidents', {
+    data: { title },
+    headers: { 'X-Requested-With': 'XMLHttpRequest' },
+  })
+  expect(created.status()).toBe(201)
+  const { incident: { id } } = (await created.json()) as { incident: { id: string } }
+
+  await page.goto(`/#/incidents/${id}`)
+  await expect(page.getByRole('heading', { name: title })).toBeVisible()
+  const option = page.getByRole('checkbox', { name: '診断の出力を含める（IP・WWN・利用者名を含むことがあります）' })
+  await expect(option).not.toBeChecked()
+  await option.check()
+  const requestPromise = page.waitForRequest((request) => new URL(request.url()).pathname === `/api/incidents/${id}/export`)
+  const downloadPromise = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'インシデントの調査資料を Markdown で出力' }).click()
+  const url = new URL((await requestPromise).url())
+  expect(url.searchParams.get('include_diagnostic_output')).toBe('true')
+  const download = await downloadPromise
+  expect(await download.failure()).toBeNull()
+  const text = await readFile((await download.path())!, 'utf8')
+  // 診断の実行が無いインシデントなので、入れた出力が無いことを書く（「入っています」とは書かない）。
+  expect(text).toContain('診断の出力を含める指定で出力しましたが、診断の実行が無いため、入れた出力はありません。')
+  expect(text).not.toContain('診断の出力（IP・WWN・利用者名を含むことがあります）が入っています。')
+})

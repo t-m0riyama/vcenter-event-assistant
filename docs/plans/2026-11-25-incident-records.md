@@ -562,6 +562,7 @@ PostgreSQL では、紐付けと保持期間による削除が順番に進むよ
 - **報告書の表に出すもの:** 実行の時刻、コマンドの表題、ホスト名、結果（成功・失敗・エラー）、終了コード、エラーの区分（`error_code`。結果がエラーの行で理由を読めるように）。
 - **`incident.json` に入るもの:** 上に加えて、実行の ID、コマンドの ID（`command_ref`）、製品（`product`）、終わった時刻（`finished_at`）、実行した人（`run_by`）。列は `DIAGNOSTIC_RUN_FIELDS` で決める。経過の診断の記録（「診断『…』を … で実行した」）と同じ範囲である。
 - 出力（`stdout`・`stderr`）、コマンドライン（`command_line`）、引数（`params`）、接続先（`ssh_host`・`ssh_port`・`ssh_username`）、対象の ID は入れない。報告書に「画面の診断の結果で確かめてください」と書く。
+  - 2026-12-11 の変更（Issue #578）: 出力（`stdout`・`stderr`）だけは、`include_diagnostic_output` を選んだときに入れる（既定は入れない）。決定と形は [検知の記録と根拠](2026-12-10-detection-history-and-evidence.md) の 5.4。コマンドライン・引数・接続先・対象の ID は、選んでも入れない。
 
 ### 無害化と共有
 
