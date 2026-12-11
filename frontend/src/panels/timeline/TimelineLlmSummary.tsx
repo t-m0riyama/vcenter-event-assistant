@@ -366,7 +366,7 @@ export function TimelineLlmSummary({ vcenters, timeoutSeconds, timeZone = 'UTC',
         <>
           <LlmPreview preview={preview} incidentLabel={incidentChoiceLabel(selected, timeZone)} authEnabled={authEnabled}
             vcenterName={vcenterName} timeZone={timeZone} />
-          <div className="timeline-llm-summary__action">
+          <div className="timeline-llm-summary__action timeline-llm-summary__action--send">
             <button type="button" className="btn btn--filled" disabled={sending || over} onClick={() => void generate()}>
               {sending ? '送っています…' : 'LLM に送る'}
             </button>

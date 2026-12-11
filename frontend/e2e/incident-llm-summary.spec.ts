@@ -1,10 +1,11 @@
 import { expect, test } from './fixtures'
 
 /**
- * インシデントの LLM の要約の送る内容の確認（Issue #555 の PR E1）。機能を有効にした専用のサーバー（モックのモード、
- * 認証は無効。playwright.config.ts の llm-summary プロジェクト）で、画面から本物のプレビューの API までを通す。
- * プレビューは外部の LLM を呼ばない。
+ * インシデントの LLM の要約（Issue #555 の PR E1・E2）。機能を有効にした専用のサーバー（モックのモード、
+ * 認証は無効。playwright.config.ts の llm-summary プロジェクト）で、画面から本物のプレビューと生成の API までを通す。
+ * 生成はモックの LLM（材料の ID を根拠にした決まった文）を呼び、外部の LLM は呼ばない。
  */
+const HEADERS = { 'X-Requested-With': 'XMLHttpRequest' }
 test.beforeAll(async ({ request }) => {
   // 向け先が、機能を有効にして認証を無効にしたサーバーかを確かめる（別のサーバーにつながっていたら分かる文で落とす）。
   const config = (await (await request.get('/api/config')).json()) as { incident_llm_summary_available?: boolean }
@@ -18,7 +19,7 @@ test('タイムラインでインシデントを選び、送る内容と対応�
   const startedAt = new Date(Date.now() - 60 * 60 * 1000).toISOString()
   const created = await page.request.post('/api/incidents', {
     data: { title, started_at: startedAt },
-    headers: { 'X-Requested-With': 'XMLHttpRequest' },
+    headers: HEADERS,
   })
   expect(created.status()).toBe(201)
   const { incident: { id } } = (await created.json()) as { incident: { id: string } }
@@ -31,7 +32,7 @@ test('タイムラインでインシデントを選び、送る内容と対応�
   const viewLoaded = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/incident-timeline/view')
   await page.goto('/#/timeline')
   await viewLoaded
-  const section = page.getByRole('region', { name: 'LLM で要約（送る内容の確認）' })
+  const section = page.getByRole('region', { name: 'LLM で要約', exact: true })
   await expect(section).toBeVisible()
   // 同じ件名を見分けられるよう、選択肢に開始の時刻と短い ID を添える。
   await expect(section.locator('option', { hasText: new RegExp(`^対応中: ${title}（開始 .+・ID ${id.slice(0, 8)}）$`) })).toHaveCount(1)
@@ -47,7 +48,7 @@ test('タイムラインでインシデントを選び、送る内容と対応�
   await expect(review).toContainText('イベントの種別は置き換えずにそのまま送ります')
   await expect(review).toContainText(`インシデント: ${title}（開始 `)
   await expect(review).toContainText('同じインシデントでは、後に作ったプレビューが前のプレビューを無効にします')
-  await expect(section).toContainText('この操作では LLM に送りません。この版では、まだ生成できません。')
+  await expect(section).toContainText('この操作では LLM に送りません。')
   // 要求は種類と範囲だけで、対応表は送らない。
   expect(bodies).toEqual([{ kind: 'investigation_summary', target_scope: 'all' }])
 
@@ -59,4 +60,58 @@ test('タイムラインでインシデントを選び、送る内容と対応�
     { kind: 'investigation_summary', target_scope: 'all' },
     { kind: 'investigation_summary', target_scope: 'linked' },
   ])
+})
+
+test('送る内容を確かめて LLM に送り、根拠の付いた結果を出す。保存した文は読み直しても残る', async ({ page }) => {
+  const title = `E2E LLM の生成 ${Date.now()}`
+  const created = await page.request.post('/api/incidents', {
+    data: { title, started_at: new Date(Date.now() - 60 * 60 * 1000).toISOString() }, headers: HEADERS,
+  })
+  expect(created.status()).toBe(201)
+  const { incident: { id } } = (await created.json()) as { incident: { id: string } }
+  // モックの種のイベントを 1 件紐付ける（モックの LLM は材料の行の ID を根拠にする）。
+  const events = (await (await page.request.get('/api/events?limit=1')).json()) as { items: { id: number; occurred_at: string }[] }
+  expect(events.items.length, 'モックのモードの種のイベントがありません').toBe(1)
+  const [event] = events.items
+  const linked = await page.request.post(`/api/incidents/${id}/events`, {
+    data: { items: [{ id: event.id, occurred_at: event.occurred_at }] }, headers: HEADERS,
+  })
+  expect(linked.ok()).toBe(true)
+
+  const generateBodies: unknown[] = []
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === `/api/incidents/${id}/llm-texts`) {
+      generateBodies.push(request.postDataJSON())
+    }
+  })
+  const viewLoaded = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/incident-timeline/view')
+  await page.goto('/#/timeline')
+  await viewLoaded
+  const section = page.getByRole('region', { name: 'LLM で要約', exact: true })
+  await section.getByRole('combobox', { name: 'インシデント' }).selectOption(id)
+  await section.getByRole('button', { name: '送る内容を確かめる' }).click()
+  await expect(section.getByRole('region', { name: '送る内容の確認' })).toBeVisible()
+  const send = section.getByRole('button', { name: 'LLM に送る' })
+  await expect(section).toContainText('対応表は送りません。送った後は取り消せません。プレビューの残りは約 15 分')
+  await send.click()
+
+  const result = section.getByRole('region', { name: 'LLM の文（調査の要約）' })
+  await expect(result).toBeVisible()
+  await expect(section.getByRole('region', { name: '送る内容の確認' })).toHaveCount(0)
+  await expect(send).toHaveCount(0)
+  await expect(result.getByRole('list', { name: '期間のまとめ' })).toContainText('（モック）')
+  await expect(result).toContainText('原因を断定するものではありません')
+  await expect(result).toContainText('モデル: ')
+  // 根拠は紐付けたイベントの行。時刻があるのでタイムラインへのリンクになる。
+  await expect(result.getByRole('link', { name: /^根拠 .*イベント.*をタイムラインで見る$/ }).first()).toHaveAttribute('href', /^#\/timeline/)
+  // 送るのはプレビューの ID と指紋だけ。
+  expect(generateBodies).toHaveLength(1)
+  expect(Object.keys(generateBodies[0] as object).sort()).toEqual(['input_sha256', 'preview_id'])
+
+  // 読み直しても、保存した文はサーバーに残る（画面の一覧はインシデントの詳細の PR で足す）。
+  await page.reload()
+  const saved = (await (await page.request.get(`/api/incidents/${id}/llm-texts`)).json()) as { items: { id: number; kind: string }[] }
+  expect(saved.items.map(({ kind }) => kind)).toEqual(['investigation_summary'])
+  const text = (await (await page.request.get(`/api/incidents/${id}/llm-texts/${saved.items[0].id}`)).json()) as { body: { period_summary: { text: string }[] } }
+  expect(text.body.period_summary[0].text).toContain('（モック）')
 })

@@ -3035,6 +3035,59 @@
   margin: 0;
 }
 
+/* 送る操作（PR E2）。確認の欄のすぐ後に置く。 */
+.timeline-llm-summary__action--send {
+  margin-top: var(--spacing-3);
+}
+
+.timeline-llm-summary__uncertain {
+  margin-top: var(--spacing-3);
+  padding: var(--spacing-3) var(--spacing-4);
+  border: 1px solid var(--color-warning-text);
+  border-radius: var(--radius-control);
+  background: var(--color-warning-surface);
+}
+
+.timeline-llm-summary__uncertain p {
+  margin: 0 0 var(--spacing-2);
+}
+
+.llm-result {
+  margin-top: var(--spacing-3);
+}
+
+.llm-result h4,
+.llm-result h5 {
+  margin: var(--spacing-2) 0;
+}
+
+.llm-result__caution {
+  margin: var(--spacing-2) 0;
+  color: var(--color-warning-text);
+}
+
+.llm-result ol {
+  margin: 0;
+  padding-left: var(--spacing-6);
+}
+
+.llm-result li + li {
+  margin-top: var(--spacing-2);
+}
+
+/* 文は LLM の出力なので、長い語（URL やトークンの名残）でも枠をはみ出さない。改行は文のまま出す。 */
+.llm-result__text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.llm-result__refs {
+  margin: var(--spacing-1) 0 0;
+  font-size: var(--font-size-footnote);
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 1023px) {
   .llm-preview__columns {
     grid-template-columns: minmax(0, 1fr);
