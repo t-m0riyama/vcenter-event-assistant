@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { Profiler } from 'react'
+import { Profiler, useEffect, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { TimelineDetectedPattern, TimelineViewItem } from '../../api/schemas'
@@ -6977,6 +6977,63 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       } finally {
         vi.stubGlobal('IntersectionObserver', original)
       }
+    })
+
+    describe('スナップショットを開く頼みの入口（Issue #577 の PR F2b-1）', () => {
+      const evidenceView = {
+        snapshot_id: SNAPSHOT_ID, capture_status: 'complete', capture_error: null,
+        fired_at: '2026-03-10T03:30:00Z', captured_at: '2026-03-10T03:35:00Z', has_material: true,
+        lines: ['- 材料の状態: 材料とタイムラインを集めました。'], running_tasks: null, entity_states: null,
+      }
+      /** インシデントの「タイムラインで開く」（App の snapshotToOpen）を真似る親。 */
+      const renderWithHandoff = () => {
+        let openFromIncident: (id: string) => void = () => {}
+        const register = (open: (id: string) => void) => { openFromIncident = open }
+        function Host() {
+          const [request, setRequest] = useState<{ id: string; nonce: number } | null>(null)
+          useEffect(() => register((id) => setRequest((previous) => ({ id, nonce: (previous?.nonce ?? 0) + 1 }))), [])
+          return <TimelinePanel onError={onError} snapshotToOpen={request} onSnapshotOpenRequested={() => setRequest(null)} />
+        }
+        render(<ThemeProvider><TimeZoneProvider><Host /></TimeZoneProvider></ThemeProvider>)
+        return { openFromIncident: (id: string) => act(() => openFromIncident(id)) }
+      }
+
+      it('一覧の行から開いて閉じた後、インシデントから同じスナップショットを開くと、区画をまた出して知らせへフォーカスを移す', async () => {
+        setup({ snapshots: [listItem({ capture_status: 'complete', evidence_saved: true })] })
+        harness.extra.set(`/api/incident-timeline/snapshots/manual/${SNAPSHOT_ID}/evidence?`, () => jsonResponse(evidenceView))
+        harness.extra.set(`/api/incident-timeline/snapshots/manual/${SNAPSHOT_ID}`, () => jsonResponse(detailOf()))
+        const { openFromIncident } = renderWithHandoff()
+        await answer(0, emptyViewResponse())
+        fireEvent.click(screen.getByRole('button', { name: /スナップショット/ }))
+        fireEvent.click(await screen.findByRole('button', { name: '結果つきメモ' }))
+        const region = await screen.findByRole('region', { name: /^発火時の材料/ })
+        await within(region).findAllByRole('listitem')
+        fireEvent.click(within(region).getByRole('button', { name: '閉じる' }))
+        expect(screen.queryByRole('region', { name: /^発火時の材料/ })).toBeNull()
+        await openFromIncident(SNAPSHOT_ID)
+        const again = await screen.findByRole('region', { name: /^発火時の材料/ })
+        await within(again).findAllByRole('listitem')
+        const note = await screen.findByRole('note', { name: '保存結果を表示中' })
+        await waitFor(() => expect(note).toHaveFocus())
+      })
+
+      it('一覧の行から開くたびに、知らせの文が前と同じでも、知らせへフォーカスを移す', async () => {
+        setup({ snapshots: [listItem()] })
+        harness.extra.set(`/api/incident-timeline/snapshots/manual/${SNAPSHOT_ID}`, () => jsonResponse(detailOf({ has_result: false, result: null })))
+        renderTimeline()
+        await answer(0, emptyViewResponse())
+        const toggle = screen.getByRole('button', { name: /スナップショット/ })
+        fireEvent.click(toggle)
+        const row = await screen.findByRole('button', { name: '結果つきメモ' })
+        fireEvent.click(row)
+        await answer(1, emptyViewResponse())
+        const note = await screen.findByRole('note', { name: '読み込みの注記' })
+        await waitFor(() => expect(note).toHaveFocus())
+        // ほかへ移ってから同じ行を押し直す（知らせの文は同じ）
+        act(() => row.focus())
+        fireEvent.click(row)
+        await waitFor(() => expect(screen.getByRole('note', { name: '読み込みの注記' })).toHaveFocus())
+      })
     })
 
     it('保存結果は知らせだけを強調し、操作で外したあと同じ保存結果を開き直すと強調し直す', async () => {

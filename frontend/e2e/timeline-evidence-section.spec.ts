@@ -1,9 +1,10 @@
-import { expect, test } from './fixtures'
+import { expect, test, type Page } from './fixtures'
 import { VIEW_RESPONSE_EXAMPLE } from '../src/test/timelineViewFixtures'
+import { INCIDENT_DETAIL, INCIDENT_ID } from '../src/test/incidentFixtures'
 
 /**
  * タイムラインのスナップショットの一覧から、発火時の材料の区画を開いて読み直し、閉じる（Issue #577 の PR F2b-1）。
- * 材料の行は通知が実際に発火しないと作られないため、一覧・スナップショット・材料の応答は差し替える。
+ * 材料の行は通知が実際に発火しないと作られないため、一覧・スナップショット・材料・インシデントの応答は差し替える。
  */
 const view = VIEW_RESPONSE_EXAMPLE
 const VC = '11111111-1111-4111-8111-111111111111'
@@ -14,10 +15,9 @@ const item = {
   snapshot_kind: 'auto', build_request_payload: range, view_request: { ...range, vcenter_id: VC }, has_result: false,
   capture_status: 'complete', capture_error: null, evidence_saved: true, linkable: true,
 }
+const TASKS = 105
 
-test('スナップショットの一覧から材料の区画を開き、読み直して、閉じると行へ戻る', async ({ page }) => {
-  await page.setViewportSize({ width: 1366, height: 900 })
-  const evidenceCalls: string[] = []
+async function routeEvidence(page: Page, evidenceCalls: string[]) {
   await page.route('**/api/incident-timeline/view', (route) => route.fulfill({ json: view }))
   await page.route('**/api/incident-timeline/snapshots/manual?*', (route) => route.fulfill({ json: { items: [item], total: 1, limit: 20, offset: 0 } }))
   await page.route(`**/api/incident-timeline/snapshots/manual/${SNAP}`, (route) => route.fulfill({ json: { ...item, result: null } }))
@@ -27,12 +27,27 @@ test('スナップショットの一覧から材料の区画を開き、読み�
       snapshot_id: SNAP, capture_status: 'complete', capture_error: null, fired_at: view.to_utc, captured_at: view.to_utc,
       timeline_collected: true, narrowed: false, has_result: false, has_material: true,
       lines: ['- 材料の状態: 材料とタイムラインを集めました。'],
-      running_tasks: { status: 'collected', as_of: view.to_utc, data: { vcenter: {}, items: [
-        { operation: 'VirtualMachine.migrate', state: 'running', entity_moid: 'vm-1', entity_type: 'VirtualMachine', entity_name: 'guest-evidence', started_at: view.from_utc, progress: 30 },
-      ] } },
+      running_tasks: { status: 'collected', as_of: view.to_utc, data: { vcenter: {}, items: Array.from({ length: TASKS }, (_, index) => (
+        { operation: 'VirtualMachine.migrate', state: 'running', entity_moid: `vm-${index}`, entity_type: 'VirtualMachine', entity_name: `guest-${index}`, started_at: view.from_utc, progress: 30 }
+      )) } },
       entity_states: null,
     } })
   })
+  // インシデントの詳細の「紐付いたスナップショット」から同じスナップショットを開く経路
+  const detail = { ...INCIDENT_DETAIL, snapshots: [{ id: 1, snapshot_id: SNAP, operator_note: item.operator_note, snapshot_kind: 'auto', from_time: range.from, to_time: range.to, created_at: view.to_utc, has_result: false }] }
+  await page.route(/\/api\/incidents(\/|\?|$)/, (route) => {
+    const { pathname } = new URL(route.request().url())
+    if (pathname === '/api/incidents') return route.fulfill({ json: { items: [{ ...detail, event_count: 1, alert_count: 1, snapshot_count: 1, log_count: 0 }], total: 1 } })
+    if (pathname === `/api/incidents/${INCIDENT_ID}`) return route.fulfill({ json: detail })
+    if (pathname.endsWith('/procedures')) return route.fulfill({ json: [] })
+    return route.fulfill({ json: { items: [], total: 0 } })
+  })
+}
+
+test('スナップショットの一覧から材料の区画を開き、読み直して、閉じると行へ戻る。インシデントから開き直すとまた出る', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 900 })
+  const evidenceCalls: string[] = []
+  await routeEvidence(page, evidenceCalls)
 
   await page.goto('/#/timeline')
   await page.getByRole('button', { name: 'スナップショット', exact: true }).click()
@@ -42,17 +57,37 @@ test('スナップショットの一覧から材料の区画を開き、読み�
 
   const evidence = page.getByRole('region', { name: '発火時の材料（CPU 高負荷の発火）' })
   await expect(evidence.getByRole('listitem').first()).toHaveText('材料の状態: 材料とタイムラインを集めました。')
-  await expect(evidence.getByRole('table', { name: /^発火時の実行中のタスク（\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d [+-]\d\d:\d\d の値。今の値ではありません）$/ }))
-    .toContainText('guest-evidence (VirtualMachine, vm-1)')
+  const tasks = evidence.getByRole('table', { name: /^発火時の実行中のタスク（\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d [+-]\d\d:\d\d の値。今の値ではありません）$/ })
+  await expect(tasks).toContainText('guest-0 (VirtualMachine, vm-0)')
   expect(evidenceCalls.every((zone) => zone !== '')).toBe(true)
-  // 一覧の行を押したときは、区画へフォーカスを移さない（保存結果の知らせへ移る今までの動きのまま）
+  // 一覧の行から開いたときは、区画へは移らず、読み込みの知らせへフォーカスを移す（インシデントから開いたときと同じ）
+  const notice = page.getByRole('note', { name: '読み込みの注記' })
+  await expect(notice).toBeFocused()
   await expect(evidence.locator(':focus')).toHaveCount(0)
 
+  // 「読み直す」をキーボードで押すと読み直し、フォーカスは同じボタンに残る
   const before = evidenceCalls.length
-  await evidence.getByRole('button', { name: '読み直す' }).click()
+  const reload = evidence.getByRole('button', { name: '読み直す' })
+  await reload.focus()
+  await page.keyboard.press('Enter')
   await expect.poll(() => evidenceCalls.length).toBe(before + 1)
+  await expect(evidence.getByRole('listitem').first()).toBeVisible()
+  await expect(reload).toBeFocused()
+
+  // 「ほか N 件を表示」を押すと、新しく出た最初の行へフォーカスが移る
+  const more = evidence.getByRole('button', { name: 'ほか 5 件を表示' })
+  await more.focus()
+  await page.keyboard.press('Enter')
+  await expect(tasks.getByRole('row').nth(101)).toBeFocused()
+  await expect(tasks.getByRole('row').nth(101)).toContainText('guest-100')
 
   await evidence.getByRole('button', { name: '閉じる' }).click()
   await expect(evidence).toHaveCount(0)
   await expect(row).toBeFocused()
+
+  // 閉じた後、インシデントの「タイムラインで開く」から同じスナップショットを開くと、区画がまた出る
+  await page.evaluate((id) => { window.location.hash = `#/incidents/${id}` }, INCIDENT_ID)
+  await page.getByRole('button', { name: 'タイムラインで開く' }).first().click()
+  await expect(evidence.getByRole('listitem').first()).toBeVisible()
+  await expect(notice).toBeFocused()
 })

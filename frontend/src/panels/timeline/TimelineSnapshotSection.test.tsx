@@ -1,9 +1,11 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { useEffect, useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiGet } from '../../api'
 import { incidentTimelineManualSnapshotListItemSchema, type IncidentTimelineManualSnapshotListItem } from '../../api/schemas'
 import type { useTimelineSnapshots } from '../../hooks/useTimelineSnapshots'
 import { IncidentLinkDialogProvider } from '../incidents/IncidentLinkDialog'
+import type { SnapshotOpen } from './TimelineEvidenceView'
 import { TimelineSnapshotSection } from './TimelineSnapshotSection'
 
 vi.mock('../../api', async (importOriginal) => ({ ...(await importOriginal<typeof import('../../api')>()), apiGet: vi.fn() }))
@@ -21,11 +23,19 @@ function show(
     open, setOpen: vi.fn(), items, listLoaded: true, listFailed: false, selectedId, select: vi.fn(),
     operatorNote: '', setOperatorNote: vi.fn(), saving: false, save: vi.fn(),
   } as unknown as ReturnType<typeof useTimelineSnapshots>
-  return render(
-    <IncidentLinkDialogProvider active>
-      <TimelineSnapshotSection snapshots={snapshots} exportActivity={{ active: null, claim: vi.fn(), release: vi.fn() }} canSaveNow={false} timeZone="UTC" />
-    </IncidentLinkDialogProvider>,
-  )
+  // TimelinePanel の開く頼みの入口（一覧の行・インシデントから。開くたびに n を進める）を真似る
+  let openRequest: (id: string) => void = () => {}
+  const register = (open: (id: string) => void) => { openRequest = open }
+  function Host() {
+    const [opened, setOpened] = useState<SnapshotOpen | null>(selectedId ? { id: selectedId, n: 1 } : null)
+    useEffect(() => register((id) => setOpened((previous) => ({ id, n: (previous?.n ?? 0) + 1 }))), [])
+    return (
+      <TimelineSnapshotSection snapshots={snapshots} exportActivity={{ active: null, claim: vi.fn(), release: vi.fn() }} canSaveNow={false} timeZone="UTC"
+        opened={opened} onOpen={(source) => openRequest(source.snapshot_id)} />
+    )
+  }
+  const view = render(<IncidentLinkDialogProvider active><Host /></IncidentLinkDialogProvider>)
+  return { ...view, openFromOutside: (id: string) => act(() => openRequest(id)) }
 }
 const row = (note: string) => screen.getByRole('button', { name: note }).closest('li')!
 
@@ -106,9 +116,12 @@ describe('スナップショットの発火時の材料（Issue #577 の PR F2b�
     fireEvent.click(screen.getByRole('button', { name: '完了' }))
     expect(await screen.findByRole('region', { name: /発火時の材料/ })).toBeInTheDocument()
     unmount()
-    show([item('2', '完了', { capture_status: 'complete', evidence_saved: true })], '2', false)
+    const { openFromOutside } = show([item('2', '完了', { capture_status: 'complete', evidence_saved: true })], '2', false)
     fireEvent.click(await screen.findByRole('button', { name: '閉じる' }))
     expect(screen.getByRole('button', { name: /スナップショット/ })).toHaveFocus()
+    // 閉じた後、インシデントなど外から同じスナップショットを開く頼みが来たら、また出す
+    openFromOutside('2')
+    expect(await screen.findByRole('region', { name: /発火時の材料/ })).toBeInTheDocument()
   })
 
   it('材料の行が無いと分かっている手動の行を選んでも読まない', () => {

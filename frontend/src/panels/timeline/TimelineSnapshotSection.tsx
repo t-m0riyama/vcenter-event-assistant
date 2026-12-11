@@ -4,7 +4,7 @@ import { ButtonWithDisabledReason } from '../../components/ButtonWithDisabledRea
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import type { useTimelineSnapshots } from '../../hooks/useTimelineSnapshots'
 import { useRef, useState } from 'react'
-import { TimelineEvidenceView } from './TimelineEvidenceView'
+import { TimelineEvidenceView, type SnapshotOpen } from './TimelineEvidenceView'
 import { TimelineExportControls, type TimelineExportActivity } from './TimelineExportControls'
 import { TimelineIncidentButton } from './TimelineIncidentButtons'
 import { TIMELINE_VIEWER_REASON } from './timelineEvidence'
@@ -22,6 +22,10 @@ type Props = {
   shownSnapshotId?: string | null
   /** スナップショットを保存できたときと、表示中の保存結果の調査資料を出力できたとき。 */
   onRecorded?: () => void
+  /** 今の開く頼み（一覧の行・インシデントから。開くたびに n が進む）。まだ開いていなければ null。 */
+  opened: SnapshotOpen | null
+  /** 一覧の行を押したときの開く頼み。どの経路も TimelinePanel の同じ入口を通る。 */
+  onOpen: (item: IncidentTimelineManualSnapshotListItem) => void
 }
 
 type Item = IncidentTimelineManualSnapshotListItem
@@ -52,18 +56,17 @@ function linkable(item: Item): boolean {
 }
 
 /** 画面下部の折りたたみ（既定は閉じる）。手動スナップショットの保存・一覧・グラフで開く。 */
-export function TimelineSnapshotSection({ snapshots: s, exportActivity, canSaveNow, showingSaved = false, shownSnapshotId = null, timeZone, onOpenSnapshotInMetrics, onRecorded }: Props) {
+export function TimelineSnapshotSection({ snapshots: s, exportActivity, canSaveNow, showingSaved = false, shownSnapshotId = null, timeZone, onOpenSnapshotInMetrics, onRecorded, opened, onOpen }: Props) {
   // 手動スナップショットの保存は operator 以上（閲覧は viewer でもできる）
   const canSave = useAuth().hasRole('operator')
-  // 一覧の行を押した回数。閉じた区画は、同じ回のあいだ出さない（押し直せばまた出す）
-  const [opens, setOpens] = useState(0)
-  const [closedAt, setClosedAt] = useState<string | null>(null)
-  const openedAt = `${s.selectedId ?? ''}\n${opens}`
+  // 閉じた区画は、同じ開く頼みのあいだ出さない（一覧の行・インシデントのどこから開き直しても、また出す）
+  const [closedOpen, setClosedOpen] = useState<number | null>(null)
+  const closed = opened !== null && closedOpen === opened.n
   const toggle = useRef<HTMLButtonElement>(null)
   const list = useRef<HTMLUListElement>(null)
   const selected = s.items.find((item) => item.snapshot_id === s.selectedId)
   const closeEvidence = () => {
-    setClosedAt(openedAt)
+    if (opened) setClosedOpen(opened.n)
     // 開いた行へ戻す。一覧を畳んでいる・行が無いときは、スナップショットの見出し
     const row = list.current?.querySelector<HTMLElement>(`[data-snapshot-id="${CSS.escape(s.selectedId ?? '')}"]`)
     ;(row ?? toggle.current)?.focus()
@@ -84,7 +87,7 @@ export function TimelineSnapshotSection({ snapshots: s, exportActivity, canSaveN
       </h3>
       {/* 一覧を畳んでも（ほかのタブから開いても）見えるよう、折りたたみの外に置く */}
       <TimelineEvidenceView
-        snapshotId={closedAt === openedAt ? null : s.selectedId}
+        snapshotId={closed ? null : s.selectedId}
         item={selected}
         label={selected ? snapshotLabel(selected, timeZone) : undefined}
         timeZone={timeZone}
@@ -144,10 +147,7 @@ export function TimelineSnapshotSection({ snapshots: s, exportActivity, canSaveN
                       className="btn btn--gray"
                       aria-pressed={s.selectedId === item.snapshot_id}
                       data-snapshot-id={item.snapshot_id}
-                      onClick={() => {
-                        setOpens((n) => n + 1)
-                        void s.select(item)
-                      }}
+                      onClick={() => onOpen(item)}
                     >
                       {item.operator_note}
                     </button>{' '}

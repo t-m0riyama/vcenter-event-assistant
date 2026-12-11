@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { z } from 'zod'
 import { ApiError, apiGet } from '../../api'
 import { alertEvidenceViewSchema, type AlertEvidenceView, type IncidentTimelineManualSnapshotListItem } from '../../api/schemas'
@@ -34,6 +34,12 @@ const statesSchema = z.object({
 
 /** 実行中のタスクの表に一度に出す行の数。超えた分は押して出す。 */
 export const TASK_ROW_LIMIT = 100
+
+/**
+ * スナップショットを開く頼み（一覧の行・インシデントから）。TimelinePanel の 1 つの入口で作り、開くたびに n を進める。
+ * 閉じた材料の区画は、n が進んだら（どこから開き直しても）また出す。
+ */
+export type SnapshotOpen = { id: string; n: number }
 
 /** 読み込みの結果。missing は材料の行が無い（手動の保存など）、gone はスナップショットそのものが無い。 */
 type Outcome = { view: AlertEvidenceView } | { error: 'missing' | 'gone' | 'failed' }
@@ -91,17 +97,23 @@ export function TimelineEvidenceView({ snapshotId, item, label, timeZone, onClos
   // 一覧に無い（条件を変えた・21 件目以降）ときも持ち主が分かるよう、呼び名が無ければ発火の時刻を添える
   const owner = label ?? (view ? `発火 ${formatReportTime(view.fired_at, timeZone)}` : undefined)
   return (
-    <section className="timeline-evidence" aria-labelledby="timeline-evidence-title">
+    <section className="timeline-evidence" aria-labelledby="timeline-evidence-title" aria-busy={current === null}>
       <div className="timeline-evidence__head">
         <h4 id="timeline-evidence-title" className="timeline-evidence__title">
           発火時の材料{owner ? `（${owner}）` : ''}
         </h4>
-        {current && (
-          <span className="timeline-evidence__read">
-            <button type="button" className="btn btn--gray" onClick={() => setReloads((n) => n + 1)}>読み直す</button>{' '}
-            <span className="hint">読んだ時刻 {formatReportTime(current.readAt, timeZone)}</span>
-          </span>
-        )}
+        <span className="timeline-evidence__read">
+          {/* 読み込み中も同じボタンを残し（押せないことは aria-disabled で示す）、押した後もフォーカスを保つ */}
+          <button
+            type="button"
+            className="btn btn--gray"
+            aria-disabled={current === null}
+            onClick={() => { if (current !== null) setReloads((n) => n + 1) }}
+          >
+            読み直す
+          </button>{' '}
+          {current && <span className="hint">読んだ時刻 {formatReportTime(current.readAt, timeZone)}</span>}
+        </span>
         {onClose && <button type="button" className="btn btn--gray" onClick={onClose.run}>{onClose.label}</button>}
       </div>
       {!outcome ? <p className="hint">読み込み中…</p> : !view ? <p className="hint">{FAILURE_TEXT[(outcome as { error: keyof typeof FAILURE_TEXT }).error]}</p> : (
@@ -135,6 +147,14 @@ function Unreadable({ title }: { title: string }) {
 
 function TasksTable({ section, timeZone }: { section: unknown; timeZone: string }) {
   const [showAll, setShowAll] = useState(false)
+  // 「ほか N 件を表示」を押したら、ボタンが消えるので、新しく出た最初の行へフォーカスを移す
+  const firstMore = useRef<HTMLTableRowElement>(null)
+  const moved = useRef(false)
+  useEffect(() => {
+    if (!showAll || moved.current) return
+    moved.current = true
+    firstMore.current?.focus()
+  }, [showAll])
   const read = readSection(section, tasksSchema)
   const title = '発火時の実行中のタスク'
   if (read === null) return null
@@ -152,7 +172,7 @@ function TasksTable({ section, timeZone }: { section: unknown; timeZone: string 
             {shown.map((task, index) => {
               const start = task.state === 'running' ? task.started_at : task.queued_at
               return (
-                <tr key={index}>
+                <tr key={index} {...(showAll && index === TASK_ROW_LIMIT ? { ref: firstMore, tabIndex: -1 } : {})}>
                   <td>{task.operation}</td>
                   <td>{task.entity_moid ? `${task.entity_name ?? task.entity_moid} (${task.entity_type ?? '不明'}, ${task.entity_moid})` : '—'}</td>
                   <td>{task.state === 'running' ? '実行中' : task.state === 'queued' ? '待ち行列' : task.state}</td>

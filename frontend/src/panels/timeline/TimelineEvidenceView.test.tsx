@@ -110,9 +110,37 @@ describe('TimelineEvidenceView', () => {
     show()
     const tasks = await screen.findByRole('table', { name: /実行中のタスク/ })
     expect(within(tasks).getAllByRole('row')).toHaveLength(TASK_ROW_LIMIT + 1)
-    fireEvent.click(screen.getByRole('button', { name: 'ほか 5 件を表示' }))
+    const more = screen.getByRole('button', { name: 'ほか 5 件を表示' })
+    more.focus()
+    fireEvent.click(more)
     expect(within(tasks).getAllByRole('row')).toHaveLength(TASK_ROW_LIMIT + 6)
     expect(screen.queryByRole('button', { name: /ほか/ })).toBeNull()
+    // 押したボタンは消えるので、新しく出た最初の行（見出しの行を除いて TASK_ROW_LIMIT + 1 行目）へフォーカスを移す
+    await waitFor(() => expect(within(tasks).getAllByRole('row')[TASK_ROW_LIMIT + 1]).toHaveFocus())
+  })
+
+  it('「読み直す」は読み込み中も同じボタンを残し（押せないと示す）、押した後もフォーカスを保つ', async () => {
+    let finish: (value: unknown) => void = () => {}
+    vi.mocked(apiGet).mockResolvedValueOnce(view()).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    show()
+    const region = await screen.findByRole('region', { name: /発火時の材料/ })
+    await within(region).findAllByRole('listitem')
+    const reload = within(region).getByRole('button', { name: '読み直す' })
+    reload.focus()
+    fireEvent.click(reload)
+    await waitFor(() => expect(region).toHaveTextContent('読み込み中…'))
+    expect(region).toHaveAttribute('aria-busy', 'true')
+    expect(reload).toBeInTheDocument()
+    expect(reload).toHaveAttribute('aria-disabled', 'true')
+    expect(reload).toHaveFocus()
+    // 読み込み中に押しても、もう 1 回は読まない
+    fireEvent.click(reload)
+    expect(apiGet).toHaveBeenCalledTimes(2)
+    finish(view({ lines: ['- 読み直した'] }))
+    await waitFor(() => expect(region).toHaveTextContent('読み直した'))
+    expect(region).toHaveAttribute('aria-busy', 'false')
+    expect(reload).toHaveAttribute('aria-disabled', 'false')
+    expect(reload).toHaveFocus()
   })
 
   it('一覧で材料の行が無いと分かっているスナップショットは読まない', async () => {
