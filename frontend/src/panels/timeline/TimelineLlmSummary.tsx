@@ -350,7 +350,9 @@ export function TimelineLlmSummary({
       const waiting = queued.current
       queued.current = null
       if (waiting) {
-        start(waiting)
+        // 待たせた間にタイムラインの読み込みが始まっていたら、読み込みが終わってから送る（同じ集計の枠を取り合わない）。
+        if (timelineLoadingRef.current) afterTimeline.current = waiting
+        else start(waiting)
         return
       }
       if (generation.current !== mine) return

@@ -150,6 +150,30 @@ describe('TimelineLlmSummary の混み合い（503）への対策', () => {
     expect(screen.queryByRole('region', { name: '送る内容の確認' })).toBeNull()
   })
 
+  it('作っている間に範囲を切り替えて待ちに入った作り直しは、前のプレビューが片付いた時点でタイムラインを読み込んでいれば、終わってから 1 回だけ送る', async () => {
+    const { rerender } = await renderSelected()
+    let finish!: (value: unknown) => void
+    api.previewIncidentLlmText.mockReturnValueOnce(new Promise((resolve) => { finish = resolve })).mockResolvedValue(fresh())
+    fireEvent.click(screen.getByRole('button', CONFIRM))
+    await advance(0)
+    fireEvent.click(screen.getByRole('radio', { name: '紐付いた対象に絞る' }))
+    await advance(600)
+    expect(api.previewIncidentLlmText).toHaveBeenCalledTimes(1)
+    rerender(view(true))
+    await act(async () => finish(fresh()))
+    await advance(5_000)
+    expect(api.previewIncidentLlmText).toHaveBeenCalledTimes(1)
+    rerender(view(false))
+    await advance(0)
+    expect(api.previewIncidentLlmText).toHaveBeenCalledTimes(2)
+    expect(api.previewIncidentLlmText).toHaveBeenLastCalledWith(
+      INCIDENT_ID, { kind: 'investigation_summary', target_scope: 'linked' }, expect.any(AbortSignal),
+    )
+    await advance(5_000)
+    expect(api.previewIncidentLlmText).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('region', { name: '送る内容の確認' })).toBeInTheDocument()
+  })
+
   it('やり直しを待つ間に範囲を切り替えたら、待ちを止めて新しい範囲ですぐ作る', async () => {
     await renderSelected()
     api.previewIncidentLlmText.mockRejectedValueOnce(BUSY).mockResolvedValueOnce(fresh())
