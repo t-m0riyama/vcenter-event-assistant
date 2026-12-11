@@ -11,6 +11,7 @@ import itertools
 import hashlib
 import json
 import logging
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID, uuid4
@@ -31,6 +32,8 @@ from vcenter_event_assistant.db.models import (
     IncidentTimelineManualSnapshot,
 )
 from vcenter_event_assistant.services import incident_llm_preview as preview_service
+from vcenter_event_assistant.services import incident_timeline_view as timeline_view_module
+from vcenter_event_assistant.services.chat.aggregation_limiter import AggregationBusy
 from vcenter_event_assistant.services.incident_llm_previews import purge_expired_llm_previews
 from vcenter_event_assistant.settings import get_settings
 from tests.test_incident_llm_preview_canaries import context_canaries, context_fields
@@ -200,7 +203,9 @@ async def test_preview_is_503_without_llm(monkeypatch, client, builds):
     monkeypatch.setenv("INCIDENT_LLM_SUMMARY_ENABLED", "true")
     get_settings.cache_clear()
     incident_id = await _incident(started_at=_now() - timedelta(hours=1))
-    assert (await _preview(client, incident_id)).status_code == 503
+    r = await _preview(client, incident_id)
+    assert r.status_code == 503
+    assert r.headers.get("x-vea-error-code") is None
 
 
 async def test_preview_is_409_with_anonymization_off(enabled, monkeypatch, client, builds):
@@ -517,6 +522,24 @@ async def test_a_section_over_the_row_limit_is_omitted_and_busy_is_503(enabled, 
     assert len(data["payload"]["timelines"]) == 1 and data["payload"]["events_total"] == 3
     status["code"] = 503
     assert (await _preview(client, incident_id)).status_code == 503
+
+
+async def test_busy_aggregation_is_503_with_a_code_and_retry_after(enabled, client, monkeypatch):
+    """集計の枠の取り合いの 503 は符号 ``aggregation_busy`` を付け、LLM が未設定の 503（符号なし）と見分けられる。"""
+    now = _now()
+    incident_id = await _incident(started_at=now - timedelta(hours=1))
+    await _add(_event(incident_id, uuid4(), "host-1", at=now))
+
+    @contextmanager
+    def busy(*args: Any, **kwargs: Any):
+        raise AggregationBusy()
+        yield
+
+    monkeypatch.setattr(timeline_view_module, "aggregation_slot", busy)
+    r = await _preview(client, incident_id)
+    assert r.status_code == 503
+    assert r.headers.get("x-vea-error-code") == "aggregation_busy"
+    assert r.headers.get("retry-after")
 
 
 # --- 保存した結果、トークンの上限 ---

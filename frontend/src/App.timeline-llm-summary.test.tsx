@@ -1,7 +1,7 @@
 /**
  * @vitest-environment happy-dom
  */
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Me, Role } from './api/schemas'
 import { AuthContext } from './auth/authContext'
@@ -11,7 +11,7 @@ vi.mock('./panels/metrics/MetricsPanel', () => ({ MetricsPanel: () => <div /> })
 vi.mock('./panels/chat/ChatPanel', () => ({ ChatPanel: () => <div /> }))
 
 import App from './App'
-import { INCIDENT_LIST } from './test/incidentFixtures'
+import { INCIDENT_ID, INCIDENT_LIST, INCIDENT_TITLE } from './test/incidentFixtures'
 import { emptyViewResponse, jsonResponse } from './test/timelineViewFixtures'
 
 const SECTION = 'LLM で要約'
@@ -29,11 +29,14 @@ function renderAs(role: Role) {
 /** 区画が読むインシデントの一覧（解決済みも含める問い合わせ）か、プレビューの要求か。 */
 /** `GET /config` が時間切れのキーを返すか（古いサーバーは返さない）。 */
 let timeoutKey = true
+/** タイムラインの読み込みを止めておく（null なら止めない）。 */
+let holdView: Promise<void> | null = null
 const sectionRequests = () => urls.filter((url) => url.includes('/llm-texts') || (url.includes('/api/incidents?') && url.includes('status=resolved')))
 
 describe('App: タイムラインの LLM の要約の区画（Issue #555 の PR E1）', () => {
   beforeEach(() => {
     timeoutKey = true
+    holdView = null
     localStorage.clear()
     urls.length = 0
     window.history.replaceState(null, '', '/#/timeline')
@@ -47,7 +50,9 @@ describe('App: タイムラインの LLM の要約の区画（Issue #555 の PR 
           ...(timeoutKey && { incident_llm_summary_timeout_seconds: 120 }),
         }))
       }
-      if (url.endsWith('/api/incident-timeline/view') && init?.method === 'POST') return Promise.resolve(jsonResponse(emptyViewResponse()))
+      if (url.endsWith('/api/incident-timeline/view') && init?.method === 'POST') {
+        return (holdView ?? Promise.resolve()).then(() => jsonResponse(emptyViewResponse()))
+      }
       if (url.includes('/api/incidents?')) return Promise.resolve(jsonResponse(INCIDENT_LIST))
       return Promise.resolve(jsonResponse([]))
     }))
@@ -58,6 +63,21 @@ describe('App: タイムラインの LLM の要約の区画（Issue #555 の PR 
     renderAs('operator')
     expect(await screen.findByRole('region', { name: SECTION }, { timeout: 10_000 })).toBeInTheDocument()
     expect(sectionRequests().length).toBeGreaterThan(0)
+  })
+
+  it('タイムラインを読み込んでいる間は「送る内容を確かめる」を押せず、読み終えると押せる', async () => {
+    let release!: () => void
+    holdView = new Promise((resolve) => { release = resolve })
+    renderAs('operator')
+    const section = await screen.findByRole('region', { name: SECTION }, { timeout: 10_000 })
+    const incident = within(section).getByRole('combobox', { name: 'インシデント' })
+    await waitFor(() => expect(within(incident).getByRole('option', { name: new RegExp(INCIDENT_TITLE) })).toBeInTheDocument())
+    fireEvent.change(incident, { target: { value: INCIDENT_ID } })
+    const confirm = within(section).getByRole('button', { name: '送る内容を確かめる' })
+    expect(confirm).toBeDisabled()
+    expect(confirm).toHaveAccessibleDescription(/タイムラインを読み込んでいる間は作れません/)
+    release()
+    await waitFor(() => expect(confirm).toBeEnabled(), { timeout: 10_000 })
   })
 
   it('時間切れのキーを返さないサーバーでは、operator にも区画を出さない', async () => {

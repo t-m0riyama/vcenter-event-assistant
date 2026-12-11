@@ -44,6 +44,14 @@ export async function getIncidentLlmText(incidentId: string, textId: number, sig
   return incidentLlmTextSchema.parse(await apiGet<unknown>(`${textsPath(incidentId)}/${textId}`, signal))
 }
 
+/**
+ * 集計の枠の取り合い（`aggregation_busy` の 503。タイムラインの読み込みや自動更新と重なった）か。
+ * LLM が未設定の 503 には符号が無いので、これでは真にならない。
+ */
+export function isAggregationBusy(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 503 && error.errorCode === 'aggregation_busy'
+}
+
 const anonymizationDisabled = '匿名化が無効のため、送る内容を作れません。管理者に LLM の匿名化の設定を確かめてもらってください。'
 const llmUnset = 'LLM が設定されていないため、送る内容を作れません。'
 

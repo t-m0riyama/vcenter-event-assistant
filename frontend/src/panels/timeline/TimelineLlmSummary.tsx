@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useEffectEvent, useId, useRef, useState } from 'react'
 
-import { ApiError } from '../../api'
+import { ApiError, waitForRetryAfter } from '../../api'
 import {
   generateIncidentLlmText, getIncidentLlmText, incidentLlmGenerateFailure, incidentLlmPreviewErrorMessage,
-  listIncidentLlmTexts, previewIncidentLlmText,
+  isAggregationBusy, listIncidentLlmTexts, previewIncidentLlmText,
 } from '../../api/incidentLlmTexts'
 import { listIncidents } from '../../api/incidents'
 import type { IncidentList } from '../../api/schemas/incidents'
@@ -26,6 +26,8 @@ const STATUSES = ['open', 'monitoring', 'resolved'] as const
  * すばやく切り替えても最後の選択で 1 回だけ送る。
  */
 const REMAKE_DELAY_MS = 500
+/** 集計の枠の取り合い（503）のとき、プレビューの作成をやり直すまで待つ秒数。やり直しは 1 回だけ。 */
+const BUSY_RETRY_SECONDS = 1.5
 
 type Choice = { incidentId: string; kind: IncidentLlmKind; scope: IncidentLlmTargetScope }
 type Item = IncidentList['items'][number]
@@ -55,7 +57,9 @@ function incidentChoiceLabel(item: Item, timeZone: string): string {
  * 生成は取り消せない（frontend.md の取り消せない操作）。送っている間は選択を止め、応答が届かなければ同じプレビューで
  * 送り直させず、送る前からあった文を除いて保存した文を探す。
  */
-export function TimelineLlmSummary({ vcenters, timeoutSeconds, timeZone = 'UTC', active = true, incidentsRevision = 0 }: {
+export function TimelineLlmSummary({
+  vcenters, timeoutSeconds, timeZone = 'UTC', active = true, incidentsRevision = 0, timelineLoading = false,
+}: {
   vcenters: readonly { id: string; name: string }[]
   /** サーバーの LLM の時間切れ（`GET /config` の `incident_llm_summary_timeout_seconds`）。画面はこれに 60 秒を足して待つ。 */
   timeoutSeconds: number
@@ -64,6 +68,8 @@ export function TimelineLlmSummary({ vcenters, timeoutSeconds, timeZone = 'UTC',
   active?: boolean
   /** 変わったら一覧を読み直す（タイムラインからインシデントを作ったときなど）。 */
   incidentsRevision?: number
+  /** タイムラインを読み込んでいる間は、同じ集計の枠を取り合うので、プレビューを作らない。 */
+  timelineLoading?: boolean
 }) {
   const { me } = useAuth()
   const authEnabled = me.auth_enabled
@@ -74,6 +80,8 @@ export function TimelineLlmSummary({ vcenters, timeoutSeconds, timeZone = 'UTC',
   const [choice, setChoice] = useState<Choice>({ incidentId: '', kind: 'investigation_summary', scope: 'all' })
   const [preview, setPreview] = useState<IncidentLlmPreview | null>(null)
   const [loading, setLoading] = useState(false)
+  /** 集計の枠の取り合い（503）で、やり直しを待っている。 */
+  const [retrying, setRetrying] = useState(false)
   const [error, setError] = useState<string | null>(null)
   /** 残り時間の目安の起点。プレビューを受け取ったときと、その後 1 分ごとに今の時刻にする。 */
   const [now, setNow] = useState(0)
@@ -92,6 +100,12 @@ export function TimelineLlmSummary({ vcenters, timeoutSeconds, timeZone = 'UTC',
   /** 進行中の要求が終わったら送る、最新の選択。 */
   const queued = useRef<Choice | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** やり直しの待ち。選び直したら止める。 */
+  const retryWait = useRef<AbortController | null>(null)
+  /** タイムラインの読み込みが終わってから送る、範囲の切り替えによる作り直し。 */
+  const afterTimeline = useRef<Choice | null>(null)
+  const timelineLoadingRef = useRef(timelineLoading)
+  useEffect(() => { timelineLoadingRef.current = timelineLoading }, [timelineLoading])
   /** 一覧を読み終えたときに、その時点の選択と照らし合わせるため。 */
   const choiceRef = useRef(choice)
   useEffect(() => { choiceRef.current = choice }, [choice])
@@ -99,10 +113,13 @@ export function TimelineLlmSummary({ vcenters, timeoutSeconds, timeZone = 'UTC',
   function discard({ keepError = false } = {}) {
     generation.current += 1
     queued.current = null
+    afterTimeline.current = null
+    retryWait.current?.abort()
     if (timer.current !== null) clearTimeout(timer.current)
     timer.current = null
     setPreview(null)
     setLoading(false)
+    setRetrying(false)
     setResult(null)
     setUncertain(null)
     setSearchNote(null)
@@ -152,6 +169,7 @@ export function TimelineLlmSummary({ vcenters, timeoutSeconds, timeZone = 'UTC',
     return () => {
       controller.abort()
       inflight.current?.abort()
+      retryWait.current?.abort()
       if (timer.current !== null) clearTimeout(timer.current)
     }
   }, [])
@@ -180,6 +198,7 @@ export function TimelineLlmSummary({ vcenters, timeoutSeconds, timeZone = 'UTC',
     inflight.current = controller
     const settle = (apply: () => void) => {
       inflight.current = null
+      setRetrying(false)
       const waiting = queued.current
       queued.current = null
       if (waiting) {
@@ -190,7 +209,24 @@ export function TimelineLlmSummary({ vcenters, timeoutSeconds, timeZone = 'UTC',
       apply()
       setLoading(false)
     }
-    previewIncidentLlmText(next.incidentId, { kind: next.kind, target_scope: next.scope }, controller.signal).then(
+    const request = () => previewIncidentLlmText(next.incidentId, { kind: next.kind, target_scope: next.scope }, controller.signal)
+    // 集計の枠の取り合い（503）だけ、少し待って 1 回やり直す。待つ間に選び直したら、待ちを止めて捨てる（世代）。
+    const attempt = request().catch(async (err: unknown) => {
+      if (!isAggregationBusy(err) || generation.current !== mine) throw err
+      const wait = new AbortController()
+      retryWait.current = wait
+      setRetrying(true)
+      try {
+        await waitForRetryAfter(BUSY_RETRY_SECONDS, wait.signal)
+      } catch {
+        throw err
+      } finally {
+        if (retryWait.current === wait) retryWait.current = null
+      }
+      // 選び直すと discard() が待ちを止めるので、ここまで来たのは同じ世代のときだけ。
+      return request()
+    })
+    attempt.then(
       (data) => settle(() => {
         setPreview(data)
         setNow(Date.now())
@@ -224,9 +260,20 @@ export function TimelineLlmSummary({ vcenters, timeoutSeconds, timeZone = 'UTC',
     setLoading(true)
     timer.current = setTimeout(() => {
       timer.current = null
-      send(next)
+      // タイムラインを読み込んでいる間は、終わってから送る（同じ集計の枠を取り合わない）。
+      if (timelineLoadingRef.current) afterTimeline.current = next
+      else send(next)
     }, REMAKE_DELAY_MS)
   }
+
+  const sendAfterTimeline = useEffectEvent(() => {
+    const next = afterTimeline.current
+    afterTimeline.current = null
+    if (next) send(next)
+  })
+  useEffect(() => {
+    if (!timelineLoading) sendAfterTimeline()
+  }, [timelineLoading])
 
   /** 応答が届かなかった生成の文を、保存した文の一覧から探す。見つかれば 1 件を読んで出す。 */
   const search = async (target: Uncertain) => {
@@ -304,7 +351,9 @@ export function TimelineLlmSummary({ vcenters, timeoutSeconds, timeZone = 'UTC',
   const over = preview !== null && preview.estimated_input_tokens > preview.max_input_tokens
   const remaining = preview ? Math.max(0, Math.ceil((Date.parse(preview.expires_at) - now) / 60_000)) : 0
   const status = sending ? 'LLM に送っています。' : result ? 'LLM の文を表示しました。'
-    : loading ? '送る内容を作っています。' : preview ? '送る内容を表示しました。' : ''
+    : retrying ? '混み合っていたため、やり直しを待っています。'
+      : loading ? '送る内容を作っています。' : preview ? '送る内容を表示しました。' : ''
+  const confirmHintId = `${headingId}-confirm-hint`
 
   return (
     <section className="timeline-records__frame timeline-llm-summary" aria-labelledby={headingId}>
@@ -353,11 +402,18 @@ export function TimelineLlmSummary({ vcenters, timeoutSeconds, timeZone = 'UTC',
         </p>
       )}
       <div className="timeline-llm-summary__action">
-        <button type="button" className="btn btn--filled" disabled={loading || sending || choice.incidentId === ''}
-          onClick={() => { if (!loading && !sendingRef.current) send(choice) }}>
-          {loading ? '作っています…' : '送る内容を確かめる'}
+        <button type="button" className="btn btn--filled"
+          disabled={loading || sending || timelineLoading || choice.incidentId === ''} aria-describedby={confirmHintId}
+          onClick={() => { if (!loading && !sendingRef.current && !timelineLoading) send(choice) }}>
+          {retrying ? 'やり直しています…' : loading ? '作っています…' : '送る内容を確かめる'}
         </button>
-        <p className="hint">この操作では LLM に送りません。</p>
+        <p className="hint" id={confirmHintId}>
+          {retrying
+            ? '集計が混み合っていたため、少し待ってからもう一度作ります。'
+            : timelineLoading
+              ? 'タイムラインを読み込んでいる間は作れません（同じ集計の枠を使うため）。読み込みが終わると押せます。'
+              : 'この操作では LLM に送りません。'}
+        </p>
       </div>
       <p className="visually-hidden" role="status">{status}</p>
       {error && <p className="error-banner" role="alert">{error}</p>}
