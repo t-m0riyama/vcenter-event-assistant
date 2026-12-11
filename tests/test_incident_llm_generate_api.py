@@ -53,6 +53,13 @@ async def _no_leftover_generation():
     if tasks:
         await asyncio.wait(tasks, timeout=5)
     generate_service._running.clear()
+    # 取り出しのセッションの中で LLM を呼ぶ変異（M10）では、取り消された接続の close が戻らず、conftest の
+    # 後片付けが止まる。ここで上限つきで片付け、止まったら DB を捨てて落とす（conftest の後片付けは空振りになる）。
+    try:
+        await asyncio.wait_for(db.reset_db(), 5)
+    except TimeoutError:
+        db._engine = db._isolated_memory_engine = db._session_factory = None
+        pytest.fail("DB の後片付けが 5 秒で終わらない（生成が DB の接続を持ったまま止まった）")
 
 
 class FakeLlm:
@@ -69,6 +76,10 @@ class FakeLlm:
         self.calls.append(contents)
         self.started.set()
         if self.during is not None:
+            # 取り出しのセッションを持ったまま LLM を呼ぶと（変異 M10）、ここでの書き込みが SQLite のロックを待って
+            # 止まり、取り消された接続の後片付けも戻らない。書き込む前に、取り出し用のプールの接続が返っていることを見る。
+            isolated = db._isolated_memory_engine
+            assert isolated is None or isolated.pool.checkedout() == 0, "LLM を呼ぶ間に DB の接続を持っている"
             await self.during()
         if self.release is not None:
             await self.release.wait()
