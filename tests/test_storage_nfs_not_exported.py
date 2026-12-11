@@ -233,13 +233,18 @@ MATERIAL_MODULES = frozenset({"services.llm.incident_llm_material", "services.ll
 MATERIAL_ENTRIES: frozenset[str] = frozenset()
 
 
-def material_violations(entries: list[str], sources: dict[str, tuple[bool, str]]) -> list[str]:
+def material_violations(
+    entries: list[str],
+    sources: dict[str, tuple[bool, str]],
+    modules: frozenset[str] = MATERIAL_MODULES,
+    allowed_entries: frozenset[str] = MATERIAL_ENTRIES,
+) -> list[str]:
     found: list[str] = []
     for entry in entries:
-        if entry in MATERIAL_MODULES or entry in MATERIAL_ENTRIES:
+        if entry in modules or entry in allowed_entries:
             continue
         reached = reachable([entry], sources)
-        found += [f"{module} reached from {entry}" for module in sorted(MATERIAL_MODULES) if module in reached]
+        found += [f"{module} reached from {entry}" for module in sorted(modules) if module in reached]
     return sorted(found)
 
 
@@ -247,6 +252,28 @@ def test_guarded_modules_do_not_reach_the_llm_material():
     sources = load_sources()
     assert all(module in sources for module in MATERIAL_MODULES)
     assert material_violations(guarded_entries(sources), sources) == []
+
+
+# Issue #555 の生成した文（戻した後の本文と根拠）を読み書きするモジュール（PR C2）。チャット・ダイジェスト・
+# 通知・調査資料の出力から import で届かないことを固定する（生成した文は、インシデントの詳細とチャットのタブの
+# 一覧の API だけで見せる。計画書 5.2）。届いてよい入口は ``LLM_TEXT_ENTRIES`` に理由つきで足す（今は無い。
+# 生成のモジュール（PR D2 の services.incident_llm_generate。計画書 9.1 で GUARDED に足す）は保存の関数を呼ぶので、
+# D2 でここに足す）。
+LLM_TEXT_MODULES = frozenset({"services.incident_llm_texts", "api.schemas.incident_llm_texts"})
+LLM_TEXT_ENTRIES: frozenset[str] = frozenset()
+
+
+def test_guarded_modules_do_not_reach_the_llm_texts():
+    sources = load_sources()
+    assert all(module in sources for module in LLM_TEXT_MODULES)
+    entries = guarded_entries(sources)
+    assert material_violations(entries, sources, LLM_TEXT_MODULES, LLM_TEXT_ENTRIES) == []
+
+
+def test_llm_text_modules_do_not_reach_the_state_and_mapping_tables():
+    """生成の処理（PR D2。守る側の入口に入る）が保存の関数を import しても、表を読むモジュールに届かない。"""
+    sources = load_sources()
+    assert violations(sorted(LLM_TEXT_MODULES), sources) == []
 
 
 def test_material_violations_catch_an_import_from_chat():

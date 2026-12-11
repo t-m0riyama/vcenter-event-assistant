@@ -79,6 +79,8 @@ TIMELINE_FIELDS: dict[str, dict[str, str]] = {
         **_rules("P", "from_utc", "to_utc", "anchor_utc", "bucket_seconds", "truncated", "total_items",
                  "config_change_items_total", "config_change_items_shown", "config_change_items_truncated"),
         "overview": "M+", "items": "S:items", "highlights": "M", "omitted_sources": "M",
+        # 影響範囲・原因 VM・アラームの区間（Issue #578）は送らない（計画書 docs/plans/2026-12-10-detection-history-and-evidence.md の 9 章）。
+        **_rules("N", "impact", "top_vms", "alarm_intervals", "omitted_sections"),
     },
     "IncidentTimelineOverviewBucket": _rules(
         "P", "bucket_start_utc", "event_total", "event_notable", "alert", "metric_breach", "log_error",

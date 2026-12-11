@@ -2,7 +2,8 @@ import { z } from 'zod'
 
 import { isoOffsetDateTimeSchema } from './base'
 import { eventPatternLevelSchema } from './eventPatterns'
-import { timelineConfigDiffSchema } from './inventory'
+import { alarmIntervalSchema } from './alarmHistory'
+import { inventoryImpactResponseSchema, inventoryTopVmsResponseSchema, timelineConfigDiffSchema } from './inventory'
 import { timelineNewLogPatternSchema } from './logPatterns'
 
 /**
@@ -327,6 +328,23 @@ export const incidentTimelineViewResponseSchema = z.object({
   config_change_items_truncated: z.boolean().default(false),
   highlights: timelineHighlightsSchema,
   omitted_sources: z.array(timelineOmittedSourceSchema).default([]),
+  /**
+   * サーバーが保存と出力のときだけ入れる 3 つと、大きさの上限で外した節（Issue #578 の PR G1）。
+   * `/view` の応答と集めていない結果には欄が無い。`omitted_sections` は空なら 3 つとも入れた結果。
+   */
+  impact: inventoryImpactResponseSchema.optional(),
+  top_vms: inventoryTopVmsResponseSchema.optional(),
+  alarm_intervals: z.object({
+    items: z.array(alarmIntervalSchema),
+    total: z.number().int().min(0),
+    truncated: z.boolean(),
+    observations: z.array(z.object({
+      vcenter_id: z.string(),
+      vcenter_name: z.string(),
+      status: z.enum(['disabled', 'pending', 'failed', 'stale', 'ready']),
+    })).default([]),
+  }).optional(),
+  omitted_sections: z.array(z.enum(['impact', 'top_vms', 'alarm_intervals'])).optional(),
 })
 export type IncidentTimelineViewResponse = z.infer<typeof incidentTimelineViewResponseSchema>
 

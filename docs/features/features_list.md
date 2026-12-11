@@ -17,7 +17,7 @@ vCenter Event Assistant のフロントエンドは、以下のタブなどで�
 | `metrics` | **📈 グラフ** | CPU/メモリ等メトリクスの時系列グラフ、vCenter・メトリクス・期間選択、ズーム・凡例操作 | ❌ | Recharts、24h/7日/30日プリセット |
 | `digests` | **📄 ダイジェスト** | ダイジェスト一覧・検索、Markdown表示、手動実行（日次/週次/月次）、ダウンロード | ✅ **オプション** | LLM要約は設定で有効/無効 |
 | `chat` | **💬 チャット** | LLM との期間別対話、メトリクス・イベント・コンテキスト含める、会話履歴（最大200件） | ✅ **必須** | LangChain / Copilot CLI対応 |
-| `timeline` | **タイムライン** | 期間・対象・種別で絞り込み、出来事の俯瞰、スナップショットの保存・出力。影響範囲に、マウントの変化と、ホストのパスと LUN の変化（パスの名前は vmhbaN:CN:TN:LN の形だけ） | ❌ | Recharts、URL ハッシュによる条件共有 |
+| `timeline` | **タイムライン** | 期間・対象・種別で絞り込み、出来事の俯瞰、スナップショットの保存・出力（調査資料に影響範囲・原因の候補の VM・期間のアラームの区間を含む）。影響範囲に、マウントの変化と、ホストのパスと LUN の変化（パスの名前は vmhbaN:CN:TN:LN の形だけ） | ❌ | Recharts、URL ハッシュによる条件共有 |
 | `incidents` | **インシデント** | 状態・件名で検索、担当・要約・経過の記録、イベント・通知・スナップショットの紐付け | ❌ | REST API、Zod、URL ハッシュによる詳細共有 |
 | `settings` | **⚙️ 設定** | テーマ・タイムゾーン、vCenter登録、ガイド・ルール・プロンプト管理 | ❌ | CRUD + JSON操作 |
 | （タブなし。`#/entity/<vCenter>/<moid>`） | **対象の詳細** | 1 つの対象（ホスト・VM・クラスタ・データストア・ネットワーク）の見出しと、アラームとアラート・直近のイベントと構成の差分・主なメトリクス・関係する対象・紐付いている過去のインシデント・現在の状態の区画。期間（1 / 6 / 24 時間）と自動更新で読み直す。タイムラインの影響範囲と、イベント一覧・概要の対象名から開く | ❌ | REST API、URL ハッシュ。[利用者ガイド](../userguide/entity-detail.md) |
@@ -141,6 +141,9 @@ vCenter Event Assistant のフロントエンドは、以下のタブなどで�
 | `DELETE` | `/incidents/{id}` | インシデントの削除 | admin |
 | `POST` | `/incidents/{id}/entries` | 経過のメモの追加 | operator |
 | `DELETE` | `/incidents/{id}/entries/{entry_id}` | 経過の本文の削除 | admin |
+| `GET` | `/incidents/{id}/llm-texts`, `/incidents/{id}/llm-texts/{text_id}` | LLM が生成した文の一覧（要点）と 1 件（本文と根拠）（Issue #555） | viewer |
+| `DELETE` | `/incidents/{id}/llm-texts/{text_id}` | LLM が生成した文の削除（監査に記録） | admin |
+| `GET` | `/incident-llm-texts` | LLM が生成した文の、インシデントをまたぐ一覧（チャットのタブ用。カーソルでページ送り） | operator |
 | `POST` | `/incidents/{id}/{events,alerts,snapshots}` | イベント・通知・スナップショットの紐付け | operator |
 | `DELETE` | `/incidents/{id}/{events,alerts,snapshots}/{link_id}` | 紐付けの解除 | operator |
 
@@ -199,7 +202,7 @@ vCenter Event Assistant のフロントエンドは、以下のタブなどで�
 | **incident_alerts** | 紐付けた通知履歴の写し | id, incident_id, alert_history_id, rule_id, occurred_at, context_key | 解除またはインシデントの削除まで保持 |
 | **incident_logs** | 紐付けたログの写し（本文は 2,000 文字まで） | id, incident_id, log_id, vcenter_id, source_id, log_kind, file_generation, byte_offset, effective_at | 解除またはインシデントの削除まで保持 |
 | **incident_snapshots** | 保存済みスナップショットとの紐付け | id, incident_id, snapshot_id, added_by, added_at | 解除または参照先の削除まで保持。紐付けがある間はスナップショットの行と保存結果を自動削除しない |
-| **incident_llm_texts** | インシデントに紐付けて生成した LLM の文（Issue #555。機能は未提供） | id, incident_id, kind, target_scope, body, period_from/to, evidence, provider, model, input_sha256, generated_by, generated_at | インシデントの削除に連動 |
+| **incident_llm_texts** | インシデントに紐付けて生成した LLM の文（Issue #555。1 インシデント 200 件まで。生成は未提供） | id, incident_id, kind, target_scope, body, period_from/to, evidence, provider, model, input_sha256, generated_by, generated_at | インシデントの削除に連動 |
 | **incident_llm_previews** | LLM に送る前のプレビューの一時保存（利用者とインシデントの組ごとに 1 行。匿名化の対応表を含む） | id, incident_id, owner_key, kind, target_scope, payload, reverse_map, refs, input_sha256, input_summary, expires_at | 期限（15 分）を過ぎたら `purge_llm_previews` が削除。インシデントの削除に連動 |
 | **ssh_credentials**, **ssh_connections** | SSH の鍵と接続先 | id, purpose（`logs` または `diagnostics`）, credential_id, revision | 接続先で使用中の鍵は削除不可 |
 | **diagnostic_targets** | 診断対象と接続先の紐付け | vcenter_id, product, host_moid, host_name, ssh_connection_id, revision | 手動削除または vCenter 削除まで保持 |

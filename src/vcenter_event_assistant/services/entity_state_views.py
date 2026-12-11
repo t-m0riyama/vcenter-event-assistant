@@ -16,11 +16,8 @@
 
 from __future__ import annotations
 
-import base64
-import binascii
 import json
 import re
-from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, cast, get_args
@@ -73,6 +70,8 @@ from vcenter_event_assistant.collectors.storage_path_values import (
 )
 from vcenter_event_assistant.device_ids import DEVICE_ID_PATTERN, STORAGE_ID_PREFIXES
 from vcenter_event_assistant.services.entity_state import ENTITY_STATE_RULES
+# InvalidCursor は api/routes/inventory.py が捕まえるので、ここからも同じクラスを出す。
+from vcenter_event_assistant.services.page_cursor import InvalidCursor, decode_cursor, encode_cursor
 from vcenter_event_assistant.services.storage_mapping import (
     STORAGE_NFS_RULES,
     storage_mapping_enabled,
@@ -126,41 +125,12 @@ _HOST_ATTENTION_KEYS = ("host.time", "host.ntp")
 HOST_ATTENTION_REASONS: tuple[HostAttentionReason, ...] = get_args(HostAttentionReason)
 
 
-class InvalidCursor(ValueError):
-    """続きを取るためのカーソルが読めない。"""
-
-
 def inventory_state_enabled(settings: Settings) -> bool:
     return (
         settings.scheduler_enabled
         and settings.inventory_sync_enabled
         and settings.inventory_state_enabled
     )
-
-
-_MAX_ROW_ID = 2**31 - 1
-
-
-def encode_cursor(position: Sequence[Any]) -> str:
-    return base64.urlsafe_b64encode(json.dumps(list(position)).encode()).decode()
-
-
-def decode_cursor(cursor: str, types: tuple[type, ...]) -> list[Any]:
-    """``alarms.py`` のカーソルと同じ形（URL に使える base64 の JSON の配列）を読む。"""
-    try:
-        position = json.loads(base64.b64decode(cursor, altchars=b"-_", validate=True))
-    except (binascii.Error, ValueError, UnicodeDecodeError) as exc:
-        raise InvalidCursor from exc
-    if not isinstance(position, list) or len(position) != len(types):
-        raise InvalidCursor
-    for value, kind in zip(position, types, strict=True):
-        # bool は int の部分型なので、数の位置に真偽が来たら拒む。
-        if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
-            raise InvalidCursor
-        # 数は行の id にだけ使う。DB の整数（int4）に入らない値は、問い合わせの前に拒む。
-        if kind is int and not 1 <= value <= _MAX_ROW_ID:
-            raise InvalidCursor
-    return position
 
 
 @dataclass(frozen=True)
