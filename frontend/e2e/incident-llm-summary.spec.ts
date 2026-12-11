@@ -1,11 +1,32 @@
+import type { Page, Response } from '@playwright/test'
+
 import { expect, test } from './fixtures'
 
 /**
  * インシデントの LLM の要約（Issue #555 の PR E1・E2）。機能を有効にした専用のサーバー（モックのモード、
  * 認証は無効。playwright.config.ts の llm-summary プロジェクト）で、画面から本物のプレビューと生成の API までを通す。
  * 生成はモックの LLM（材料の ID を根拠にした決まった文）を呼び、外部の LLM は呼ばない。
+ *
+ * プレビューはタイムラインの読み込みと同じ回数の枠（1 分あたり 20 回）を使う。認証が無効なサーバーでは全員が同じ枠を
+ * 分け合うので、この spec を続けて何度も流すと 429 に当たることがある。そのときは失敗の文に状態の番号と符号が出る。
  */
 const HEADERS = { 'X-Requested-With': 'XMLHttpRequest' }
+
+/**
+ * 「送る内容を確かめる」を押し、プレビューの応答を待つ。既定の 5 秒の `toBeVisible` ではなく応答そのものを待ち、
+ * 失敗の応答なら状態の番号と符号（`X-VEA-Error-Code`）を失敗の文に出す。
+ */
+async function makePreview(page: Page, section: ReturnType<Page['getByRole']>, id: string): Promise<Response> {
+  const answered = page.waitForResponse((response) => response.request().method() === 'POST'
+    && new URL(response.url()).pathname === `/api/incidents/${id}/llm-texts/preview`)
+  await section.getByRole('button', { name: '送る内容を確かめる' }).click()
+  const response = await answered
+  return response
+}
+
+async function expectPreviewOk(response: Response) {
+  expect(response.ok(), `プレビューの応答が ${response.status()}（符号 ${response.headers()['x-vea-error-code'] ?? 'なし'}）でした`).toBe(true)
+}
 test.beforeAll(async ({ request }) => {
   // 向け先が、機能を有効にして認証を無効にしたサーバーかを確かめる（別のサーバーにつながっていたら分かる文で落とす）。
   const config = (await (await request.get('/api/config')).json()) as { incident_llm_summary_available?: boolean }
@@ -38,7 +59,7 @@ test('タイムラインでインシデントを選び、送る内容と対応�
   await expect(section.locator('option', { hasText: new RegExp(`^対応中: ${title}（開始 .+・ID ${id.slice(0, 8)}）$`) })).toHaveCount(1)
   await section.getByRole('combobox', { name: 'インシデント' }).selectOption(id)
   await expect(section.getByRole('radio', { name: '対象を絞らない' })).toBeChecked()
-  await section.getByRole('button', { name: '送る内容を確かめる' }).click()
+  await expectPreviewOk(await makePreview(page, section, id))
 
   const review = section.getByRole('region', { name: '送る内容の確認' })
   await expect(review).toBeVisible()
@@ -89,7 +110,7 @@ test('送る内容を確かめて LLM に送り、根拠の付いた結果を出
   await viewLoaded
   const section = page.getByRole('region', { name: 'LLM で要約', exact: true })
   await section.getByRole('combobox', { name: 'インシデント' }).selectOption(id)
-  await section.getByRole('button', { name: '送る内容を確かめる' }).click()
+  await expectPreviewOk(await makePreview(page, section, id))
   await expect(section.getByRole('region', { name: '送る内容の確認' })).toBeVisible()
   const send = section.getByRole('button', { name: 'LLM に送る' })
   await expect(section).toContainText('対応表は送りません。送った後は取り消せません。送るたびに LLM の費用がかかります。プレビューの残りは約 15 分')

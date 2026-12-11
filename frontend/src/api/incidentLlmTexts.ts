@@ -1,3 +1,5 @@
+import { ZodError } from 'zod'
+
 import { ApiError, apiGet, apiPost, apiQuery } from '../api'
 import { toErrorMessage } from '../utils/errors'
 import type { AppConfig } from './schemas'
@@ -52,6 +54,19 @@ export function isAggregationBusy(error: unknown): boolean {
   return error instanceof ApiError && error.status === 503 && error.errorCode === 'aggregation_busy'
 }
 
+/** 保存した文の一覧・1 件・プレビューを読む要求を待つ時間（frontend.md の時間切れ）。 */
+export const INCIDENT_LLM_READ_TIMEOUT_MS = 30_000
+const READ_TIMEOUT = '30 秒以内に応答がありませんでした。'
+/** 応答の形が合わない（`input_sha256`・`server_time` を返さない古いサーバー）。検査の細目は出さない。 */
+export const INCIDENT_LLM_OLD_SERVER = 'サーバーの版が古いため、この機能は使えません。管理者にサーバーの更新を確かめてもらってください。'
+
+/** 読む要求（一覧・1 件）の失敗の文。時間切れと応答の形の違いは、決まった文にする。 */
+export function incidentLlmReadErrorMessage(error: unknown): string {
+  if (error instanceof DOMException && error.name === 'TimeoutError') return READ_TIMEOUT
+  if (error instanceof ZodError) return INCIDENT_LLM_OLD_SERVER
+  return toErrorMessage(error)
+}
+
 const anonymizationDisabled = '匿名化が無効のため、送る内容を作れません。管理者に LLM の匿名化の設定を確かめてもらってください。'
 const llmUnset = 'LLM が設定されていないため、送る内容を作れません。'
 /** 画面を開いた後に機能が無効にされた（404）。設定を読み直すまで区画は出たままなので、管理者に確かめてもらう。 */
@@ -59,7 +74,7 @@ const featureDisabled = 'LLM の要約は無効になっています。管理者
 
 /** プレビューの断る応答を、符号（`X-VEA-Error-Code`）と状態ごとの決まった文にする（backend.md 6.2）。 */
 export function incidentLlmPreviewErrorMessage(error: unknown): string {
-  if (!(error instanceof ApiError)) return toErrorMessage(error)
+  if (!(error instanceof ApiError)) return incidentLlmReadErrorMessage(error)
   switch (error.errorCode) {
     case 'llm_anonymization_disabled':
       return anonymizationDisabled

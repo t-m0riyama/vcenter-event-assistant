@@ -77,8 +77,8 @@ describe('TimelineLlmSummary の送る操作', () => {
     expect(api.generateIncidentLlmText).toHaveBeenCalledExactlyOnceWith(
       INCIDENT_ID, { preview_id: PREVIEW.preview_id, input_sha256: PREVIEW.input_sha256 }, expect.any(AbortSignal),
     )
-    // 画面の時間切れは、設定の時間切れに 60 秒を足したもの。
-    expect(api.timeoutSignal).toHaveBeenCalledExactlyOnceWith(180_000)
+    // 画面の時間切れは、設定の時間切れに 60 秒を足したもの。送る前の一覧を読む要求は 30 秒。
+    expect(api.timeoutSignal.mock.calls).toEqual([[30_000], [180_000]])
   })
 
   it('送っている間は二度押しで送らず、選択と確かめる操作を止め、取り消せないことを出す', async () => {
