@@ -357,6 +357,39 @@ class IncidentTimelineManualSnapshotListItem(BaseModel):
     has_result: bool = Field(default=False, description="保存時点の view の結果を持つか（結果そのものは載せない）")
     view_request: IncidentTimelineSavedViewRequest | None = None
     created_at: datetime | None = Field(default=None, description="サーバが保存した日時（UTC）")
+    # 発火時の材料の行（Issue #577 の PR F2a）。材料の行の無いスナップショットは null・false。
+    capture_status: Literal["pending", "partial", "complete", "failed", "skipped"] | None = None
+    capture_error: str | None = Field(
+        default=None,
+        description="材料の行の理由（skipped・failed の理由。pending・partial でも、やり直し中の直近の失敗が入る）",
+    )
+    evidence_saved: bool = Field(
+        default=False,
+        description="材料の行（evidence_payload）が保存されて残っているか。大きすぎた印（too_large）や、どの節も集めていない行でも trueなので「材料がある」の意味ではない（開いて確かめられる、の意味）。材料そのものは載せない",
+    )
+    linkable: bool = Field(default=False, description="インシデントに紐付けられるか（紐付けと同じ条件。結果があるか、材料の行が pending・partial・complete か、材料の行が残っていれば true。skipped と、材料の行の残っていない failed は false）")
+
+
+class AlertEvidenceView(BaseModel):
+    """発火時の材料を画面で読む応答（PR F2a）。``lines`` は報告書（PR E2）と同じ書式の行。"""
+
+    snapshot_id: str
+    capture_status: Literal["pending", "partial", "complete", "failed", "skipped"]
+    capture_error: str | None
+    fired_at: datetime
+    captured_at: datetime | None = Field(description="1 段目の材料を集めた時刻。材料が無い・形式を知らないときは null")
+    timeline_collected: bool = Field(description="2 段目（タイムライン）を集め終えたか")
+    narrowed: bool | None = Field(description="2 段目で期間の始まりを狭めたか。言えないときは null")
+    has_result: bool
+    has_material: bool = Field(description="集めた節（status が collected）が 1 つでもあるか（報告書と同じ定義）")
+    lines: list[str] = Field(
+        description=(
+            "報告書の「発火時の材料」と同じ行。各行は Markdown の箇条書きの 1 行（先頭が「- 」）で、値はコードスパン"
+            "で囲む。画面は安全化した GFM の部品で描く（HTML として挿入しない）"
+        ),
+    )
+    running_tasks: dict[str, object] | None = Field(description="実行中のタスクの節（状態・理由・集めた時点・値）")
+    entity_states: dict[str, object] | None = Field(description="対象の今の状態の節（状態・理由・集めた時点・値）")
 
 
 class IncidentTimelineManualSnapshotDetail(IncidentTimelineManualSnapshotListItem):
