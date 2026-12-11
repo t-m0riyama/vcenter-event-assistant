@@ -35,7 +35,7 @@ function withAuth(children: ReactNode, authEnabled: boolean) {
 }
 
 async function renderReady(authEnabled = true) {
-  const view = render(withAuth(<TimelineLlmSummary vcenters={VCENTERS} />, authEnabled))
+  const view = render(withAuth(<TimelineLlmSummary vcenters={VCENTERS} timeoutSeconds={120} />, authEnabled))
   await screen.findByRole('option', { name: new RegExp(INCIDENT_TITLE) })
   fireEvent.change(screen.getByRole('combobox', { name: 'インシデント' }), { target: { value: INCIDENT_ID } })
   return view
@@ -68,7 +68,7 @@ describe('TimelineLlmSummary', () => {
     expect(api.listIncidents).toHaveBeenCalledWith(expect.objectContaining({ statuses: ['open', 'monitoring', 'resolved'] }))
     expect(scopeRadio('all')).toBeChecked()
     // ここでは送らないことを、ボタンの近くに書く。
-    expect(screen.getByText('この操作では LLM に送りません。この版では、まだ生成できません。')).toBeInTheDocument()
+    expect(screen.getByText('この操作では LLM に送りません。')).toBeInTheDocument()
     pressPreview()
     expect(screen.getByRole('status')).toHaveTextContent('送る内容を作っています。')
     await screen.findByRole('region', REVIEW)
@@ -85,7 +85,7 @@ describe('TimelineLlmSummary', () => {
       items: [base, { ...base, id: otherId, started_at: '2026-03-01T09:00:00Z' }],
       total: 2,
     })
-    render(withAuth(<TimelineLlmSummary vcenters={VCENTERS} timeZone="UTC" />, true))
+    render(withAuth(<TimelineLlmSummary vcenters={VCENTERS} timeoutSeconds={120} timeZone="UTC" />, true))
     const other = await screen.findByRole('option', { name: /ID 99999999/ })
     expect(other).toHaveTextContent(`${INCIDENT_TITLE}（開始 `)
     expect(screen.getByRole('option', { name: /ID 11111111/ })).toBeInTheDocument()
@@ -289,24 +289,24 @@ describe('TimelineLlmSummary', () => {
 
   it('インシデントの一覧を読めなければ理由を出し、読み直せる', async () => {
     api.listIncidents.mockRejectedValueOnce(new ApiError('一覧を読めませんでした。', 500, null))
-    render(withAuth(<TimelineLlmSummary vcenters={VCENTERS} />, true))
+    render(withAuth(<TimelineLlmSummary vcenters={VCENTERS} timeoutSeconds={120} />, true))
     expect(await screen.findByRole('alert')).toHaveTextContent('一覧を読めませんでした。')
     fireEvent.click(screen.getByRole('button', { name: 'インシデントの一覧を読み直す' }))
     expect(await screen.findByRole('option', { name: new RegExp(INCIDENT_TITLE) })).toBeInTheDocument()
   })
 
   it('タブが表に出たとき・知らせを受けたとき・ボタンで一覧を読み直し、新しいインシデントを選べる', async () => {
-    const view = render(withAuth(<TimelineLlmSummary vcenters={VCENTERS} active />, true))
+    const view = render(withAuth(<TimelineLlmSummary vcenters={VCENTERS} timeoutSeconds={120} active />, true))
     await screen.findByRole('option', { name: new RegExp(INCIDENT_TITLE) })
     expect(api.listIncidents).toHaveBeenCalledTimes(1)
-    view.rerender(withAuth(<TimelineLlmSummary vcenters={VCENTERS} active={false} />, true))
+    view.rerender(withAuth(<TimelineLlmSummary vcenters={VCENTERS} timeoutSeconds={120} active={false} />, true))
     expect(api.listIncidents).toHaveBeenCalledTimes(1)
     const created = { ...INCIDENT_LIST.items[0], id: '88888888-8888-4888-8888-888888888888', title: '作ったばかり' }
     api.listIncidents.mockResolvedValue({ items: [created, ...INCIDENT_LIST.items], total: 2 })
-    view.rerender(withAuth(<TimelineLlmSummary vcenters={VCENTERS} active />, true))
+    view.rerender(withAuth(<TimelineLlmSummary vcenters={VCENTERS} timeoutSeconds={120} active />, true))
     expect(await screen.findByRole('option', { name: /作ったばかり/ })).toBeInTheDocument()
     expect(api.listIncidents).toHaveBeenCalledTimes(2)
-    view.rerender(withAuth(<TimelineLlmSummary vcenters={VCENTERS} active incidentsRevision={1} />, true))
+    view.rerender(withAuth(<TimelineLlmSummary vcenters={VCENTERS} timeoutSeconds={120} active incidentsRevision={1} />, true))
     await waitFor(() => expect(api.listIncidents).toHaveBeenCalledTimes(3))
     fireEvent.click(screen.getByRole('button', { name: 'インシデントの一覧を読み直す' }))
     await waitFor(() => expect(api.listIncidents).toHaveBeenCalledTimes(4))

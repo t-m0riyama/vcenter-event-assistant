@@ -1,13 +1,19 @@
-import { ApiError, apiQuery } from '../api'
+import { ApiError, apiGet, apiPost, apiQuery } from '../api'
 import { toErrorMessage } from '../utils/errors'
 import type { AppConfig } from './schemas'
 import {
-  incidentLlmPreviewRequestSchema, incidentLlmPreviewSchema, type IncidentLlmPreviewRequest,
+  incidentLlmGeneratedSchema, incidentLlmGenerateRequestSchema, incidentLlmPreviewRequestSchema, incidentLlmPreviewSchema,
+  incidentLlmTextSchema, incidentLlmTextSummarySchema, type IncidentLlmGenerateRequest, type IncidentLlmPreviewRequest,
 } from './schemas/incidentLlmTexts'
 
-/** 送る内容の確認と生成の操作を出すか。operator 以上で、`GET /config` の `incident_llm_summary_available` が真のときだけ（計画書 7.2）。 */
-export function incidentLlmSummaryUsable(config: AppConfig | null, isOperator: boolean): boolean {
-  return isOperator && config?.incident_llm_summary_available === true
+/**
+ * 送る内容の確認と生成の操作を出すか。operator 以上で、`GET /config` の `incident_llm_summary_available` が真で、
+ * 時間切れ（`incident_llm_summary_timeout_seconds`）を返すときだけ（計画書 7.2・9.6）。出さないときは null。
+ */
+export function incidentLlmSummarySettings(config: AppConfig | null, isOperator: boolean): { timeoutSeconds: number } | null {
+  const timeoutSeconds = config?.incident_llm_summary_timeout_seconds
+  if (!isOperator || config?.incident_llm_summary_available !== true || timeoutSeconds === undefined) return null
+  return { timeoutSeconds }
 }
 
 const textsPath = (incidentId: string) => `/api/incidents/${encodeURIComponent(incidentId)}/llm-texts`
@@ -21,12 +27,32 @@ export async function previewIncidentLlmText(incidentId: string, body: IncidentL
   return incidentLlmPreviewSchema.parse(raw)
 }
 
+/** プレビューを LLM に送って文を作り、保存する（変更の要求。計画書 9.6）。送るのはプレビューの ID と指紋だけ。 */
+export async function generateIncidentLlmText(incidentId: string, body: IncidentLlmGenerateRequest, signal?: AbortSignal) {
+  const raw = await apiPost<unknown>(textsPath(incidentId), incidentLlmGenerateRequestSchema.parse(body), undefined, signal)
+  return incidentLlmGeneratedSchema.parse(raw)
+}
+
+/** インシデントの保存した文の要点（新しい順）。 */
+export async function listIncidentLlmTexts(incidentId: string, signal?: AbortSignal) {
+  const raw = await apiGet<unknown>(textsPath(incidentId), signal)
+  return incidentLlmTextSummarySchema.array().parse((raw as { items?: unknown } | null)?.items)
+}
+
+/** 保存した文の 1 件（本文と根拠）。 */
+export async function getIncidentLlmText(incidentId: string, textId: number, signal?: AbortSignal) {
+  return incidentLlmTextSchema.parse(await apiGet<unknown>(`${textsPath(incidentId)}/${textId}`, signal))
+}
+
+const anonymizationDisabled = '匿名化が無効のため、送る内容を作れません。管理者に LLM の匿名化の設定を確かめてもらってください。'
+const llmUnset = 'LLM が設定されていないため、送る内容を作れません。'
+
 /** プレビューの断る応答を、符号（`X-VEA-Error-Code`）と状態ごとの決まった文にする（backend.md 6.2）。 */
 export function incidentLlmPreviewErrorMessage(error: unknown): string {
   if (!(error instanceof ApiError)) return toErrorMessage(error)
   switch (error.errorCode) {
     case 'llm_anonymization_disabled':
-      return '匿名化が無効のため、送る内容を作れません。管理者に LLM の匿名化の設定を確かめてもらってください。'
+      return anonymizationDisabled
     case 'incident_llm_period_unknown':
       return 'インシデントの期間を決められません。インシデントに開始の時刻を入れるか、イベントなどを紐付けてから作り直してください。'
     case 'incident_llm_no_targets':
@@ -39,12 +65,59 @@ export function incidentLlmPreviewErrorMessage(error: unknown): string {
   }
   if (error.status === 503) {
     return error.detail === 'LLM が未設定です。'
-      ? 'LLM が設定されていないため、送る内容を作れません。'
+      ? llmUnset
       : '集計の処理が混み合っています。タイムラインの読み込みと同じ枠を使うので、読み込みが終わってから再度お試しください。'
   }
   if (error.status === 429) {
-    const wait = error.retryAfterSeconds !== null ? `${Math.ceil(error.retryAfterSeconds)} 秒ほど` : 'しばらく'
-    return `要求が多すぎます。タイムラインの読み込みや調査資料の出力と同じ回数の枠を使っています。${wait}待ってから再度お試しください。`
+    return `要求が多すぎます。タイムラインの読み込みや調査資料の出力と同じ回数の枠を使っています。${waitText(error)}待ってから再度お試しください。`
   }
   return error.message
+}
+
+const waitText = (error: ApiError) =>
+  error.retryAfterSeconds !== null ? `${Math.ceil(error.retryAfterSeconds)} 秒ほど` : 'しばらく'
+
+/**
+ * 生成の失敗の扱い。`keep` はプレビューを残す（一時保存を使っていない）、`remake` はプレビューを捨てて作り直させる
+ * （使った・使えない）、`uncertain` は応答が確かでない（通信の切断・画面の時間切れ・符号の無い 5xx）ので、
+ * 同じ画面から再送させず、保存した文を探す（frontend.md の取り消せない操作）。
+ */
+export type IncidentLlmGenerateFailure = { outcome: 'keep' | 'remake' | 'uncertain'; message: string }
+
+const REMAKE = '「送る内容を確かめる」で作り直してください。'
+const NOTHING = '生成した文はありません。'
+/** 一時保存を使った後の断る応答（サーバーの `FAILURE_MESSAGES` と同じ符号）。 */
+const REMAKE_MESSAGES: Record<string, string> = {
+  preview_expired: 'プレビューの期限が切れたか、すでに使われています。',
+  incident_llm_input_too_large: '送る内容が入力の上限を超えています。「紐付いた対象に絞る」などで減らしてから、',
+  incident_llm_timeout: `LLM の応答が時間内に返りませんでした。${NOTHING}`,
+  incident_llm_failed: `LLM の呼び出しに失敗しました。${NOTHING}`,
+  incident_llm_invalid_output: `LLM の応答を読めませんでした。${NOTHING}`,
+  incident_llm_generate_error: `生成に失敗しました。${NOTHING}`,
+  incident_llm_no_grounded_text: '根拠の行を示せる文を LLM が返さなかったため、保存しませんでした。問題が無かったという意味ではありません。',
+  incident_gone: 'インシデントが見つかりません。削除された可能性があります。',
+}
+
+export function incidentLlmGenerateFailure(error: unknown): IncidentLlmGenerateFailure {
+  if (!(error instanceof ApiError) || (error.status >= 500 && error.errorCode === null && error.detail !== 'LLM が未設定です。')) {
+    return { outcome: 'uncertain', message: '' }
+  }
+  const code = error.errorCode ?? ''
+  if (code in REMAKE_MESSAGES) return { outcome: 'remake', message: `${REMAKE_MESSAGES[code]}${REMAKE}` }
+  if (code === 'incident_llm_text_limit') {
+    return { outcome: 'keep', message: 'このインシデントの保存した文が上限（200 件）に達しているため、生成できません。古い文の削除が必要です（削除は admin の操作です）。' }
+  }
+  if (code === 'llm_anonymization_disabled') return { outcome: 'keep', message: anonymizationDisabled }
+  if (code === 'incident_llm_generate_busy') {
+    return { outcome: 'keep', message: 'ほかの生成を実行中です（同じ利用者の生成は同時に 1 件まで）。終わってから再度お試しください。' }
+  }
+  if (error.status === 429) {
+    return {
+      outcome: 'keep',
+      message: `要求が多すぎます。生成はチャットと同じ回数の枠（1 分あたり）を使っています。${waitText(error)}待ってから再度お試しください。`,
+    }
+  }
+  if (error.status === 503) return { outcome: 'keep', message: llmUnset.replace('送る内容を作れません', '生成できません') }
+  if (error.status === 404) return { outcome: 'remake', message: `LLM の要約は無効になっています。` }
+  return { outcome: error.status >= 500 ? 'remake' : 'keep', message: error.message }
 }

@@ -153,7 +153,7 @@ export function TimelinePanel({
   onOpenInMetrics,
   onOpenInChat,
   onNavigate,
-  incidentLlmSummary = false,
+  incidentLlmSummary = null,
   active = true,
 }: {
   onError: (e: string | null) => void
@@ -168,8 +168,8 @@ export function TimelinePanel({
   active?: boolean
   /** 症状から調査を始めるときの画面の移り方（App の横断検索と同じ）。無ければハッシュを書き換える。 */
   onNavigate?: (hash: string) => void
-  /** インシデントの LLM の要約の区画を出すか（operator 以上で、機能が使えるとき。Issue #555）。 */
-  incidentLlmSummary?: boolean
+  /** インシデントの LLM の要約の区画の設定（operator 以上で、機能が使えるときだけ。null なら出さない。Issue #555）。 */
+  incidentLlmSummary?: { timeoutSeconds: number } | null
 }) {
   const canChat = useAuth().hasRole('operator')
   /** 保存結果から外れる直前に呼ぶ（4.3）。最新の描画で数えた調査の跡で、要確認を付けるかを決める。 */
@@ -2002,7 +2002,8 @@ export function TimelinePanel({
           />
         </div>
         {incidentLlmSummary && (
-          <TimelineLlmSummary vcenters={c.vcenters} timeZone={c.timeZone} active={active} incidentsRevision={incidentsRevision} />
+          <TimelineLlmSummary vcenters={c.vcenters} timeoutSeconds={incidentLlmSummary.timeoutSeconds} timeZone={c.timeZone}
+            active={active} incidentsRevision={incidentsRevision} />
         )}
       </section>
       <TimelineAutoRefreshNotice active={active} update={c.autoRefreshUpdate} failed={c.autoRefreshFailed}
