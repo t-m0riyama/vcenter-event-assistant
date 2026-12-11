@@ -542,9 +542,11 @@ async def test_some_transient_sections_move_to_partial_after_capture_due_at(make
     vcenter_id = await _vcenter()
     capture_id, _ = await _capture(now=now, vcenter_id=vcenter_id, entity_moid="host-1")
     with _fail_sections(make, ["get_inventory_impact"]):
-        await capture_alert_evidence(_settings(), now=now + timedelta(minutes=31))
+        summary = await capture_alert_evidence(_settings(), now=now + timedelta(minutes=31))
+    assert summary.first_stage == 1
     row = await _row(capture_id)
-    assert (row.capture_status, row.capture_attempts) == ("partial", 0)
+    # 同じ回で 2 段目も動きうる（E1b）ので、1 段目を越えたことだけを見る。
+    assert row.capture_status in ("partial", "complete") and row.capture_attempts == 0
     impact = row.evidence_payload["impact"]
     assert impact["status"] == "failed" and impact["transient"] is True
     assert "secret" not in impact["reason"]
