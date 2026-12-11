@@ -48,6 +48,12 @@ const useExistingServerOnly = process.env.PLAYWRIGHT_USE_EXISTING_SERVER === '1'
 const llmPort = process.env.E2E_LLM_PORT ?? String(Number(port) + 1)
 const llmBaseURL = process.env.E2E_LLM_BASE_URL?.replace(/\/$/, '') ?? `http://127.0.0.1:${llmPort}`
 const LLM_SPEC = /incident-llm-summary\.spec\.ts/
+/**
+ * 既に起動済みのサーバーに向けるとき（`PLAYWRIGHT_USE_EXISTING_SERVER=1`）は、LLM の要約のサーバーを起動しない。
+ * `E2E_LLM_BASE_URL` か `E2E_LLM_PORT` で向け先を渡したときだけ、この spec を流す（無いと空のポートへ向かって落ちる）。
+ */
+const runLlmSummary =
+  !useExistingServerOnly || !!process.env.E2E_LLM_BASE_URL || !!process.env.E2E_LLM_PORT
 const screenshotsIgnore = process.env.E2E_RUN_SCREENSHOTS_SPEC === '1' ? [] : ['**/screenshots.spec.ts']
 
 /**
@@ -76,11 +82,13 @@ export default defineConfig({
       // プロジェクトの testIgnore は全体の指定を上書きするので、スクリーンショットの除外も並べる。
       testIgnore: [...screenshotsIgnore, LLM_SPEC],
     },
-    {
-      name: 'llm-summary',
-      testMatch: LLM_SPEC,
-      use: { ...devices['Desktop Chrome'], baseURL: llmBaseURL },
-    },
+    ...(runLlmSummary
+      ? [{
+          name: 'llm-summary',
+          testMatch: LLM_SPEC,
+          use: { ...devices['Desktop Chrome'], baseURL: llmBaseURL },
+        }]
+      : []),
   ],
   webServer: useExistingServerOnly
     ? undefined
