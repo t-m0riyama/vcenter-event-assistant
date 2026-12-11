@@ -26,6 +26,7 @@ import { useTimelineViewController } from '../../hooks/useTimelineViewController
 import { useIntervalWhenEnabled } from '../../hooks/useIntervalWhenEnabled'
 import { AutoRefreshPreferencesContext } from '../../preferences/autoRefreshPreferencesContext'
 import { IncidentLinkDialogProvider, type IncidentLinked } from '../incidents/IncidentLinkDialog'
+import { TimelineLlmSummary } from './TimelineLlmSummary'
 import { TimelineAutoRefreshNotice } from './TimelineAutoRefreshNotice'
 import { TimelineClueSummary } from './TimelineClueSummary'
 import { TimelineConditionBar } from './TimelineConditionBar'
@@ -152,6 +153,7 @@ export function TimelinePanel({
   onOpenInMetrics,
   onOpenInChat,
   onNavigate,
+  incidentLlmSummary = false,
   active = true,
 }: {
   onError: (e: string | null) => void
@@ -166,6 +168,8 @@ export function TimelinePanel({
   active?: boolean
   /** 症状から調査を始めるときの画面の移り方（App の横断検索と同じ）。無ければハッシュを書き換える。 */
   onNavigate?: (hash: string) => void
+  /** インシデントの LLM の要約の区画を出すか（operator 以上で、機能が使えるとき。Issue #555）。 */
+  incidentLlmSummary?: boolean
 }) {
   const canChat = useAuth().hasRole('operator')
   /** 保存結果から外れる直前に呼ぶ（4.3）。最新の描画で数えた調査の跡で、要確認を付けるかを決める。 */
@@ -826,6 +830,7 @@ export function TimelinePanel({
   }, [shownSnapshotId])
   // 世代を保つ「現在のデータで再集計」でも、操作の始めと終わりで表示中の保存結果を照らし合わせる。
   const recordEpoch = stepsState.epoch
+  const [incidentsRevision, setIncidentsRevision] = useState(0)
   const markRecorded = () => {
     if (currentSnapshotId.current === shownSnapshotId) {
       markDone('record', { epoch: recordEpoch })
@@ -833,6 +838,8 @@ export function TimelinePanel({
   }
   const markLinked = (link: IncidentLinked) => {
     const { source, incidentId } = link
+    // 作ったインシデントを LLM の要約の区画ですぐ選べるよう、一覧を読み直させる。
+    if (link.created) setIncidentsRevision((n) => n + 1)
     if (!source) return
     if (source.label) {
       const key = JSON.stringify([incidentId, source])
@@ -1994,6 +2001,9 @@ export function TimelinePanel({
             onRecorded={markRecorded}
           />
         </div>
+        {incidentLlmSummary && (
+          <TimelineLlmSummary vcenters={c.vcenters} timeZone={c.timeZone} active={active} incidentsRevision={incidentsRevision} />
+        )}
       </section>
       <TimelineAutoRefreshNotice active={active} update={c.autoRefreshUpdate} failed={c.autoRefreshFailed}
         loadedAt={autoRefreshLoadedAt} onReload={reloadFromAutoRefresh} />

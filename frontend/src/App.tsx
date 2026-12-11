@@ -4,6 +4,7 @@ import type { ChatHandoff, ChatHandoffInput } from './hooks/chatHandoff'
 import { ExplainInChatContext } from './components/explainInChatContext'
 import type { MetricsFocus } from './hooks/metricsReplay'
 import { useAppConfig } from './hooks/useAppConfig'
+import { incidentLlmSummaryUsable } from './api/incidentLlmTexts'
 import { useAttentionStatus } from './hooks/useAttentionStatus'
 import { useDocumentTitleCount, useNewAlertCount } from './hooks/useNewAlertCount'
 import { useAppTabHashSync } from './hooks/useAppTabHashSync'
@@ -322,6 +323,7 @@ export default function App() {
               onOpenInMetrics={(focus) => openMetricsReplay({ focus })}
               onOpenInChat={canChat ? openChatWithRange : undefined}
               onNavigate={navigateFromSearch}
+              incidentLlmSummary={incidentLlmSummaryUsable(retention, canChat)}
             />
           </Suspense>
         ),
@@ -416,8 +418,7 @@ export default function App() {
       openChatWithRange,
       openIncidentSnapshot,
       openMetricsReplay,
-      retention?.perf_sample_interval_seconds,
-      retention?.event_retention_days,
+      retention,
       snapshotToOpen,
     ],
   )
