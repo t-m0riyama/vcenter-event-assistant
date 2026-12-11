@@ -1561,6 +1561,12 @@ class AlertEvidenceCapture(Base):
     # 行数の上限で狭めたかは、この期間との食い違いで決まる。2 段目に進んでいない行は NULL。
     requested_from: Mapped[datetime | None] = mapped_column(UtcAwareDateTime(), nullable=True)
     requested_to: Mapped[datetime | None] = mapped_column(UtcAwareDateTime(), nullable=True)
+    # 行を作った時点のルールの種類と作成の時刻（移行 a577f1b2c3d4）。SQLite の ``alert_rules`` は
+    # ``sqlite_autoincrement`` ではなく、消したルールの ID を新しいルールが使い回すことがある。ジョブは種類をここから
+    # 読み（ルールの表を引かない）、上限は ``rule_id`` とこの時刻の組で数える（消したルールの行を数えない）。
+    # 移行の前に消えたルールの行は NULL。
+    rule_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    rule_created_at: Mapped[datetime | None] = mapped_column(UtcAwareDateTime(), nullable=True)
 
 
 class PluginConfigurationDraft(Base):

@@ -2929,3 +2929,113 @@ async def test_alert_evidence_requested_window_migration_round_trip(tmp_path, ba
             await tx.rollback()
     finally:
         await engine.dispose()
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+async def test_alert_evidence_rule_copy_migration_round_trip(tmp_path, backend) -> None:
+    """材料の行に、作った時点のルールの種類と作成の時刻を写す（Issue #577 の PR E1c のレビュー）。
+
+    既にある行は今のルールから埋め、ルールが消えた行は NULL のまま。表は作り直さないので、ルールの表と、ルールを
+    ON DELETE CASCADE で参照する通知の状態の行は残る。埋めた時刻は、アプリが同じルールについて書く値と比べて等しい。
+    """
+    import os
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    from alembic import command
+    from sqlalchemy import event, func, select
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from vcenter_event_assistant.db.alembic_runner import _run_with_connection, alembic_config
+    from vcenter_event_assistant.db.models import (
+        AlertEvidenceCapture,
+        AlertRule,
+        AlertState,
+        IncidentTimelineManualSnapshot,
+    )
+
+    if backend == "postgres":
+        url = os.environ.get("VEA_TEST_POSTGRES_URL")
+        if not url:
+            pytest.skip("VEA_TEST_POSTGRES_URL must point to a dedicated test DB")
+    else:
+        url = f"sqlite+aiosqlite:///{tmp_path / 'alert_evidence_rule_copy.db'}"
+    settings = get_settings().model_copy(update={"database_url": url})
+    cfg = alembic_config(settings=settings)
+    engine = create_async_engine(url)
+    if backend == "sqlite":
+
+        @event.listens_for(engine.sync_engine, "connect")
+        def _enable_foreign_keys(dbapi_connection, _record) -> None:
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+    # 親を付け替えたら、ここも付け替える（マイグレーションの down_revision と同じ値）。
+    before = "a577e1b2c3d4"
+    added = {"rule_type", "rule_created_at"}
+    model = AlertEvidenceCapture.__table__
+    rules = AlertRule.__table__
+    states = AlertState.__table__
+    snapshots = IncidentTimelineManualSnapshot.__table__
+    now = datetime(2026, 12, 11, 1, 2, 3, tzinfo=timezone.utc)
+    created = datetime(2026, 12, 1, 4, 5, 6, 789000, tzinfo=timezone.utc)
+
+    def migrate(conn, action, revision):
+        _run_with_connection(conn, cfg, lambda cc: action(cc, revision))
+
+    def columns(conn):
+        return {c["name"]: c["nullable"] for c in inspect(conn).get_columns(model.name)}
+
+    def indexes(conn):
+        return {i["name"] for i in inspect(conn).get_indexes(model.name)}
+
+    try:
+        async with engine.connect() as conn, conn.begin() as tx:
+            if backend == "postgres":
+                schema = f"alert_evidence_rule_copy_{uuid4().hex}"
+                await conn.execute(text(f"CREATE SCHEMA {schema}"))
+                await conn.execute(text(f"SET LOCAL search_path TO {schema}"))
+            await conn.run_sync(migrate, command.upgrade, before)
+            assert not added & set(await conn.run_sync(columns))
+            before_indexes = await conn.run_sync(indexes)
+            await conn.execute(rules.insert().values(
+                id=7, name="r", rule_type="event_pattern", is_enabled=True, alert_level="critical",
+                config={"capture_evidence": True}, revision=uuid4(), created_at=created,
+            ))
+            await conn.execute(states.insert().values(rule_id=7, context_key="k", state="firing", fired_at=now))
+            ids = {}
+            for rule_id in (7, 8):  # 8 は消えたルール
+                snapshot_id = uuid4()
+                await conn.execute(snapshots.insert().values(
+                    id=snapshot_id, from_time=now, to_time=now, timestamp_utc=now, operator_note="auto",
+                    build_request_payload={}, snapshot_kind="auto", created_at=now,
+                ))
+                ids[rule_id] = uuid4()
+                await conn.execute(model.insert().values(
+                    id=ids[rule_id], snapshot_id=snapshot_id, rule_id=rule_id, context_key="k",
+                    capture_status="pending", fired_at=now, capture_due_at=now, deadline_at=now, capture_attempts=0,
+                    created_at=now, updated_at=now,
+                ))
+            for _ in range(2):
+                await conn.run_sync(migrate, command.upgrade, "head")
+                got = await conn.run_sync(columns)
+                assert got == {c.name: c.nullable for c in model.columns}
+                assert {got[name] for name in added} == {True}
+                assert await conn.run_sync(indexes) == before_indexes
+                kept = (await conn.execute(model.select().where(model.c.id == ids[7]))).one()
+                assert kept.rule_type == "event_pattern"
+                # アプリの上限の比べ方（UtcAwareDateTime の値で等しいか）で、埋めた時刻が一致する。
+                assert await conn.scalar(
+                    select(func.count()).select_from(model).where(model.c.rule_created_at == created)
+                ) == 1
+                gone = (await conn.execute(model.select().where(model.c.id == ids[8]))).one()
+                assert (gone.rule_type, gone.rule_created_at) == (None, None)
+                assert await conn.scalar(text("SELECT count(*) FROM alert_rules")) == 1
+                assert await conn.scalar(text("SELECT count(*) FROM alert_states")) == 1
+                await conn.run_sync(migrate, command.downgrade, before)
+                assert not added & set(await conn.run_sync(columns))
+                assert await conn.scalar(text("SELECT count(*) FROM alert_evidence_captures")) == 2
+            await tx.rollback()
+    finally:
+        await engine.dispose()

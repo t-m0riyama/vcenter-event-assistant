@@ -222,3 +222,65 @@ async def test_rejected_or_conflicting_changes_are_not_audited(client: AsyncClie
     assert (await _patch(client, rule, config={**rule["config"], "capture_evidence": False})).status_code == 409
     assert (await _patch(client, turned.json(), config={"capture_evidence": False})).status_code == 422
     assert _audit_lines(caplog) == []
+
+
+# ---- レビューの指摘（保つ式・読み込みの応答・削除の監査）-------------------------------------------------
+
+
+@pytest.mark.parametrize(("stored", "kept"), [
+    (True, True), (False, False), (None, False), ("true", False), (1, False), ("abc", False), ("absent", False),
+])
+async def test_only_a_stored_json_true_is_kept_by_a_config_without_the_key(client: AsyncClient, stored, kept) -> None:
+    """欄の無い config の変更で保つのは、保存した値が JSON の真偽の true のときだけ（両方の方言で同じ意味）。
+
+    数値の 1・文字列・null は保たない（オフ）。PostgreSQL で文字列を真偽に読み替える失敗（500）も出さない。
+    """
+    from sqlalchemy import update
+
+    from vcenter_event_assistant.db.models import AlertRule
+    from vcenter_event_assistant.db.session import session_scope
+
+    rule = await _create(client, name=f"Stored {stored!r}")
+    config = dict(CONFIGS["metric_threshold"]) if stored == "absent" else {
+        **CONFIGS["metric_threshold"], "capture_evidence": stored,
+    }
+    async with session_scope() as session:
+        await session.execute(update(AlertRule).where(AlertRule.id == rule["id"]).values(config=config))
+    response = await _patch(client, rule, config={"metric_key": "cpu", "threshold": 70})
+    assert response.status_code == 200, response.text
+    expected = {"metric_key": "cpu", "threshold": 70, **({"capture_evidence": True} if kept else {})}
+    assert response.json()["config"] == expected
+
+
+async def test_import_response_has_the_switched_counts(client: AsyncClient) -> None:
+    """読み込みの応答に、材料を集める設定が切り替わったルールの数を返す（画面での表示は PR F）。"""
+    await _create(client, name="On", capture_evidence=True)
+    await _create(client, name="Off")
+    rules = [_entry("metric_threshold", "On"), _entry("metric_threshold", "Off", capture_evidence=True),
+             _entry("event_score", "Added", capture_evidence=True)]
+    response = await client.post("/api/alerts/rules/import", json={"rules": rules})
+    assert response.status_code == 200, response.text
+    assert response.json() == {"rules_count": 3, "capture_evidence_enabled": 2, "capture_evidence_disabled": 1}
+    again = await client.post("/api/alerts/rules/import", json={"rules": rules})
+    assert again.json() == {"rules_count": 3, "capture_evidence_enabled": 0, "capture_evidence_disabled": 0}
+
+
+async def test_deleting_capturing_rules_is_audited_with_counts_only(client: AsyncClient, caplog) -> None:
+    """材料を集める設定だったルールの削除（DELETE と、読み込みの消す指定）を、数だけで監査に残す。"""
+    secret = await _create(client, name="Secret-delete-name", capture_evidence=True)
+    plain = await _create(client, name="Plain-delete")
+    await _create(client, name="Gone-by-import", capture_evidence=True)
+    await _create(client, name="Gone-plain")
+    caplog.set_level("INFO", logger=AUDIT)
+    caplog.clear()
+    assert (await client.delete(f"/api/alerts/rules/{plain['id']}")).status_code == 204
+    assert _audit_lines(caplog) == []  # 集めない設定のルールは残さない
+    assert (await client.delete(f"/api/alerts/rules/{secret['id']}")).status_code == 204
+    body = {"delete_rules_not_in_import": True, "rules": [_entry("event_score", "Kept")]}
+    assert (await client.post("/api/alerts/rules/import", json=body)).status_code == 200
+    lines = _audit_lines(caplog)
+    assert len(lines) == 2
+    assert f"operation=delete rule_id={secret['id']} deleted=1" in lines[0]
+    assert "operation=delete deleted=1" in lines[1]
+    text = "\n".join(lines)
+    assert "Secret-delete-name" not in text and "Gone-by-import" not in text

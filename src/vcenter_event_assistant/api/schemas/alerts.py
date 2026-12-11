@@ -110,6 +110,9 @@ class AlertRulesImportResponse(BaseModel):
     """インポート適用後のアラートルール件数。"""
 
     rules_count: int
+    # 材料を集める設定（Issue #577 の config.capture_evidence）が、この読み込みで入った・外れたルールの数。
+    capture_evidence_enabled: int = 0
+    capture_evidence_disabled: int = 0
 
 
 class AlertHistoryRead(BaseModel):

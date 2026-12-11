@@ -989,7 +989,16 @@ def test_config_update_keeping_capture_evidence_compiles_for_each_dialect(dialec
     statement = update(AlertRule).values(config=config_update_value({"threshold": 1}))
     compiled = str(statement.compile(dialect=(postgresql if dialect == "postgresql" else sqlite).dialect()))
     assert "CASE" in compiled
-    assert ("->>" in compiled) if dialect == "postgresql" else ("JSON_EXTRACT" in compiled.upper())
+    # 保つのは保存した値が JSON の真偽の true のときだけ（数値の 1・文字列は保たない。PostgreSQL は型を先に見て、
+    # 文字列を真偽に読み替える CAST の失敗を起こさない）。SQLite は実際に流すテストで、PostgreSQL は CI で確かめる。
+    expected = (
+        "CASE WHEN (json_typeof(CAST(alert_rules.config AS json) -> 'capture_evidence') = 'boolean' "
+        "AND (CAST(alert_rules.config AS json) -> 'capture_evidence')::text = 'true') THEN"
+        if dialect == "postgresql"
+        else "CASE WHEN (json_type(alert_rules.config, '$.capture_evidence') = 'true') THEN"
+    )
+    assert expected in compiled
+    assert "AS BOOLEAN" not in compiled
     # 欄を送ったときは、そのまま置き換える（今の値を読まない）。
     sent = update(AlertRule).values(config=config_update_value({"capture_evidence": False}))
     assert "CASE" not in str(sent.compile(dialect=sqlite.dialect()))

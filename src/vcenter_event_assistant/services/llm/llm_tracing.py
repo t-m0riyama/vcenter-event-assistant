@@ -11,7 +11,8 @@ from langsmith import Client
 from vcenter_event_assistant.services.llm.llm_profile import resolve_llm_profile
 from vcenter_event_assistant.settings import Settings
 
-RunKind = Literal["period_chat", "digest"]
+# incident_summary は Issue #555 のインシデントの生成。用途はチャット（LLM_CHAT_*）を使う（計画書 6.4）。
+RunKind = Literal["period_chat", "digest", "incident_summary"]
 
 
 def build_llm_runnable_config(
