@@ -52,6 +52,10 @@ ALLOWED = {
     "services.storage_paths",
     "settings",
     "services.event_patterns.group_relations",
+    # 発火時の材料（Issue #577 の PR E1a）。今の状態（要素の無いキー）・状態の変化（ENTITY_STATE_RULES のキー）・
+    # マウントの状態だけを evidence_payload に残し、LUN とパスと NFS の接続先は読まない（材料は PR E2 で
+    # 調査資料の出力に入る）。守る側の入口から import で届かないことは READERS で固定する。
+    "services.alert_evidence",
 }
 # 守る側の入口から届いてよい、対応の表を読むモジュール（決めた理由つき）。名前の照合からも外す。
 # - group_relations（Issue #573 の PR G）: 検知の時点の対応の表で、デバイスがローカルか共有かを決め、共有なら
@@ -86,6 +90,7 @@ DEVICE_DATASTORES_ALLOWED = {
 # 表を読み書きするモジュール。守る側の入口から import でたどり着いてはいけない。
 READERS = {
     "api.routes.inventory",
+    "services.alert_evidence",
     "services.entity_state_views",
     "services.inventory",
     "services.storage_jobs",

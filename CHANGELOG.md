@@ -51,6 +51,7 @@
 
 ### 追加
 
+- 発火時の材料を集めるジョブ `collect_alert_evidence`（60 秒ごと）の 1 段目と期限を足した（Issue #577 の PR E1a）。材料の行の実行中のタスク・対象の状態・影響範囲・アラームの区間・検知の記録を集める。ルールの API は今も `capture_evidence` を断るので、今の版では行が無く、ジョブは何もしない。タイムラインの結果を集める 2 段目は後続の PR で足す。[バックエンドガイド](docs/development/backend.md#63-アラートの発火時の材料の行)
 - アラートの発火の時点の材料を残す表 `alert_evidence_captures`（移行あり）と、その設定 `ALERT_EVIDENCE_MAX_PER_KEY_PER_DAY`（既定 3）・`ALERT_EVIDENCE_MAX_PER_DAY`（既定 50）・`ALERT_EVIDENCE_AFTER_MINUTES`（既定 30）・`ALERT_EVIDENCE_DEADLINE_HOURS`（既定 6）を足した（Issue #577 の PR D。準備だけ）。ルールの API は `config.capture_evidence` を作成・変更・読み込みのどれでも 422 で断るので、今の版では材料の行は作られず、通知と自動のスナップショットは今までと同じ。材料を集めるジョブは後続の PR で足す。`INCIDENT_TIMELINE_SNAPSHOT_RESULT_RETENTION_DAYS` が 0 でないときは、保存結果と同じ条件で材料も消す。[バックエンド運用ガイド](docs/operations/backend-operations.md)
 - インシデントの LLM が生成した文の一覧・1 件・削除の API を足した（Issue #555 の PR C2）。`GET /api/incidents/{id}/llm-texts`（viewer。要点だけ）、`GET /api/incidents/{id}/llm-texts/{text_id}`（viewer。本文と根拠）、`DELETE /api/incidents/{id}/llm-texts/{text_id}`（admin。監査 `incident.llm_text.delete` に記録し、本文は記録しない）、`GET /api/incident-llm-texts`（operator。インシデントをまたぐ一覧で、カーソルでページを送る）。文を作る生成はまだ無いので、今は行が作られず、一覧は空である。保存は 1 インシデント 200 件まで。[バックエンドガイド](docs/development/backend.md#62-インシデントの-llm-の文とプレビューの一時保存)
 - タイムラインの調査資料（報告書と ZIP の `result.json`）に、影響範囲・原因の候補の VM・期間のアラームの区間を足した（Issue #578 の PR G1）。手動でスナップショットを保存したときと、今の表示を出力したときにサーバーが集め、保存した結果にも残る。影響範囲と原因の候補の VM は、vCenter と対象の moid で絞ったときだけ入る。結果の 8 MiB の上限は、足す前の結果で判定し（今と同じ 413）、入りきらない節だけを外して `omitted_sections` と報告書に書く。画面の表示（保存した値の出し分け）は後続の PR G2。[タイムライン機能ガイド](docs/userguide/timeline.md)
