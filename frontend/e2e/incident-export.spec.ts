@@ -56,5 +56,7 @@ test('診断の出力を含めるチェックを入れたときだけ、引数�
   const download = await downloadPromise
   expect(await download.failure()).toBeNull()
   const text = await readFile((await download.path())!, 'utf8')
-  expect(text).toContain('診断の出力（IP・WWN・利用者名を含むことがあります）が入っています。')
+  // 診断の実行が無いインシデントなので、入れた出力が無いことを書く（「入っています」とは書かない）。
+  expect(text).toContain('診断の出力を含める指定で出力しましたが、診断の実行が無いため、入れた出力はありません。')
+  expect(text).not.toContain('診断の出力（IP・WWN・利用者名を含むことがあります）が入っています。')
 })
