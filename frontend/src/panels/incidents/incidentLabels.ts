@@ -1,4 +1,12 @@
 import type { IncidentStatus } from '../../api/schemas/incidents'
+import type { IncidentLlmKind } from '../../api/schemas/incidentLlmTexts'
+
+/** LLM で作る文の種類（Issue #555）。 */
+export const INCIDENT_LLM_KIND_LABELS: Record<IncidentLlmKind, string> = {
+  investigation_summary: '調査の要約',
+  incident_summary_draft: '要約欄の下書き',
+  report_draft: '報告書の下書き',
+}
 
 export const INCIDENT_STATUS_LABELS: Record<IncidentStatus, string> = {
   open: '対応中',

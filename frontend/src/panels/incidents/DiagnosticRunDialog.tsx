@@ -7,6 +7,7 @@ import {
   type DiagnosticPreviewInput, type DiagnosticRun, type DiagnosticTarget,
 } from '../../api/schemas/diagnostics'
 import type { IncidentDetail } from '../../api/schemas/incidents'
+import { anySignal, timeoutSignal } from '../../utils/abortSignals'
 import { toErrorMessage } from '../../utils/errors'
 import { useAuth } from '../../auth/useAuth'
 import { incidentActorName } from './incidentLabels'
@@ -38,28 +39,6 @@ const recoveryInterval = 5_000
 // サーバーとブラウザの時計のずれを見込む幅。同じ接続先は同時に 1 本しか走らないので、
 // 数分さかのぼっても別の実行と取り違えることはほとんどない。
 const clockSkewAllowance = 5 * 60_000
-
-/** `AbortSignal.any` が無いブラウザでも、どれかが中止されたら中止されるシグナルを返す。 */
-function anySignal(signals: AbortSignal[]): AbortSignal {
-  if (typeof AbortSignal.any === 'function') return AbortSignal.any(signals)
-  const controller = new AbortController()
-  for (const item of signals) {
-    if (item.aborted) {
-      controller.abort(item.reason)
-      break
-    }
-    item.addEventListener('abort', () => controller.abort(item.reason), { once: true })
-  }
-  return controller.signal
-}
-
-/** `AbortSignal.timeout` が無いブラウザでも、`ms` 後に中止されるシグナルを返す。 */
-function timeoutSignal(ms: number): AbortSignal {
-  if (typeof AbortSignal.timeout === 'function') return AbortSignal.timeout(ms)
-  const controller = new AbortController()
-  setTimeout(() => controller.abort(new DOMException('signal timed out', 'TimeoutError')), ms)
-  return controller.signal
-}
 
 function describesUncertainRun(error: unknown) {
   return !(error instanceof ApiError) || (error.status >= 500 && error.errorCode === null)

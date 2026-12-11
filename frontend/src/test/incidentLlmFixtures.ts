@@ -1,4 +1,5 @@
-import type { IncidentLlmPreview } from '../api/schemas/incidentLlmTexts'
+import type { IncidentLlmGenerated, IncidentLlmPreview } from '../api/schemas/incidentLlmTexts'
+import { INCIDENT_ID } from './incidentFixtures'
 
 /** 元の名前の目印。対応表の欄にだけ出て、送る内容の欄には出ない。 */
 export const ORIGINAL_HOST = 'esx-original-01.example.test'
@@ -29,5 +30,36 @@ export const PREVIEW: IncidentLlmPreview = {
   estimated_input_tokens: 1234,
   max_input_tokens: 8000,
   token_trimmed: { timelines: 0, saved_results: 0 },
+  server_time: '2026-03-22T01:00:00Z',
   expires_at: '2026-03-22T01:15:00Z',
+}
+
+/** 生成の応答。戻した名前（元の名前）を含む文と、時刻のある根拠・無い根拠。 */
+export const GENERATED: IncidentLlmGenerated = {
+  id: 7,
+  incident_id: INCIDENT_ID,
+  kind: 'investigation_summary',
+  target_scope: 'all',
+  period_from: PREVIEW.period_from,
+  period_to: PREVIEW.period_to,
+  generated_by: 'alice',
+  generated_at: '2026-03-22T01:05:00Z',
+  input_sha256: PREVIEW.input_sha256,
+  body: {
+    period_summary: [{ text: `${ORIGINAL_HOST} の接続が切れました。`, refs: ['E1'], truncated: false }],
+    suspects: [{ text: '管理ネットワークの断を疑います。', refs: ['E1', 'S1'], truncated: true }],
+    next_checks: [],
+  },
+  evidence: [
+    {
+      id: 'E1', ref: { kind: 'incident_event', id: 11 }, label: '2026-03-22 00:10 UTC イベント vim.event.HostConnectionLostEvent',
+      occurred_at_utc: '2026-03-22T00:10:00+00:00',
+    },
+    { id: 'S1', ref: { kind: 'incident_snapshot', id: 3 }, label: '保存した結果', occurred_at_utc: null },
+  ],
+  provider: 'openai',
+  model: 'gpt-test',
+  estimated_input_tokens: 1234,
+  output_chars: 40,
+  dropped_sentences: 2,
 }
