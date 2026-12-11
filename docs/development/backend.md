@@ -474,7 +474,7 @@ Issue #577 の PR D で、表 `alert_evidence_captures`（`AlertEvidenceCapture`
   - **失敗:** 節の失敗はその節だけにとどめる。ただし集めた節が 1 つも無く、失敗した節があるときは、行の失敗として数え（`pending` のまま）、3 回で `failed` にする。数えるのは SQL の `capture_attempts + 1` で、`pending` の行だけ。`database is locked` などの一時的な DB の失敗と、取り消しは数えない。
   - **大きさ:** 8 MiB を超えたら、状態の節から外して `omitted` に名前を書く（実行中のタスクを最後まで残す）。全部外しても超えるなら材料を保存せず、`capture_error` に理由を書く。
   - **材料の有無:** `capture_status` が `failed` でも材料が無いとは限らない。有無は `evidence_payload` と節の状態で見る。期限切れのとき、集めた節が残る行は「1 段目の材料は残しています」の文にし、集めた節が無い行は材料（理由だけ）を消して別の文にする（上限に数えない）。
-  - **ログ:** 行の ID・ルールの ID・例外の型の名前とその連鎖の型の名前だけを書く。書き込みは `without_values` で包む。
+  - **ログ:** 行の ID・ルールの ID・例外の型の名前とその連鎖の型の名前だけを書く。書き込みは `_write` で包む（`without_values` と同じく値を落とすが、その前に一時的な失敗かを見分け、`TransientDatabaseError` にする。作り直した後の文は型の名前だけで、ロックかどうかを読めないため）。一時的と見なすのは、SQLite の `database is locked`・`database is busy` と、PostgreSQL の SQLSTATE `40001`・`40P01`・`55P03`（asyncpg の方言は `DBAPIError` に写し、`orig.sqlstate` に残す）。
   - **層:** サービスはルートを import しない。実行中のタスクの観測は `services/running_tasks.py`、アラームの区間の読み取りは `services/timeline_context.py` の `read_alarm_intervals` にあり、ルートもこれを使う。
 - **保持期間:** スナップショットの保存結果の削除（`purge_old_incident_timeline_snapshot_results`）が、同じ条件の材料の `evidence_payload` も SQL の NULL にする（行と状態は残す）。
 - **テスト:** `tests/test_alert_evidence_capture.py`、`tests/test_alert_evidence_job.py`（ジョブ）、`tests/test_alert_evidence_postgres.py`（SET NULL と数え方。PostgreSQL は CI の auth-postgres で流れる）、`tests/test_alerts_api.py` の `test_capture_evidence_is_rejected_on_create_patch_and_import`、`tests/test_db_session_migrations.py` の `test_alert_evidence_captures_migration_round_trip`。

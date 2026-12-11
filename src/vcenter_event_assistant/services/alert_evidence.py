@@ -27,7 +27,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import case, func, null, select, update
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DBAPIError, StatementError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.api.schemas.incident_timeline_view import IncidentTimelineViewRequest
@@ -38,7 +38,7 @@ from vcenter_event_assistant.db.models import (
     EventPatternDetectionRecord,
     IncidentTimelineManualSnapshot,
 )
-from vcenter_event_assistant.db.redacted_errors import without_values
+from vcenter_event_assistant.db.redacted_errors import redact_statement_error
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.alerting.alert_eval_common import (
     RESERVED_MOID_PREFIX,
@@ -104,13 +104,38 @@ def error_names(exc: BaseException) -> str:
 _TRANSIENT_SQLSTATES = {"40001", "40P01", "55P03"}
 
 
+class TransientDatabaseError(Exception):
+    """一時的な DB の失敗（値は持たない。元の DB の例外の型の名前だけ）。"""
+
+
 def is_transient(exc: BaseException) -> bool:
-    if not isinstance(exc, OperationalError):
+    """SQLite のロック（``database is locked``）と、PostgreSQL の直列化の失敗・デッドロック・ロックの待ちの打ち切り。
+
+    asyncpg の方言はこれらを ``DBAPIError`` に写し、``orig.sqlstate`` に SQLSTATE を残す。
+    """
+    if isinstance(exc, TransientDatabaseError):
+        return True
+    if not isinstance(exc, DBAPIError):
         return False
     orig = exc.orig
     code = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
     text = str(orig).lower()
     return code in _TRANSIENT_SQLSTATES or "database is locked" in text or "database is busy" in text
+
+
+async def _write(operation: Awaitable[Any]) -> Any:
+    """書き込みを待つ。一時的な失敗は ``TransientDatabaseError`` に、ほかは ``without_values`` と同じく値を落とす。
+
+    ``without_values`` は文を型の名前に作り直すので、先に一時的かを見分ける。どちらも ``except`` の外で送出し、
+    連鎖（値を含みうる）を切る。
+    """
+    try:
+        return await operation
+    except StatementError as exc:
+        failure: Exception = (
+            TransientDatabaseError(type(exc.orig).__name__) if is_transient(exc) else redact_statement_error(exc)
+        )
+    raise failure
 
 
 # ---- 対象 ---------------------------------------------------------------------------------------
@@ -494,7 +519,7 @@ async def _save_first_stage(
     else:
         values.update(evidence_payload=payload, capture_error=None)
     async with session_scope(settings=settings) as session:
-        result = await without_values(session.execute(
+        result = await _write(session.execute(
             update(AlertEvidenceCapture)
             .where(AlertEvidenceCapture.id == capture_id, AlertEvidenceCapture.capture_status == "pending")
             .values(**values)
@@ -506,7 +531,7 @@ async def _count_failure(settings: Settings, capture_id: uuid.UUID, exc: BaseExc
     """行の失敗を数える（SQL の ``capture_attempts + 1``）。3 回で ``failed``。``pending`` でない行には触らない。"""
     attempts = AlertEvidenceCapture.capture_attempts + 1
     async with session_scope(settings=settings) as session:
-        await without_values(session.execute(
+        await _write(session.execute(
             update(AlertEvidenceCapture)
             .where(AlertEvidenceCapture.id == capture_id, AlertEvidenceCapture.capture_status == "pending")
             .values(
@@ -568,7 +593,7 @@ async def expire_overdue_captures(session: AsyncSession, *, now: datetime) -> in
             values["capture_error"] = EXPIRED_EMPTY
             if evidence is not None:
                 values["evidence_payload"] = null()
-        result = await without_values(session.execute(
+        result = await _write(session.execute(
             update(capture).where(capture.id == capture_id, capture.capture_status == status).values(**values)
         ))
         count += int(getattr(result, "rowcount", 0) or 0)

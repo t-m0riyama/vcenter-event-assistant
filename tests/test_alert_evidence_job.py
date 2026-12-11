@@ -592,6 +592,51 @@ async def test_database_locked_is_not_counted() -> None:
     assert (row.capture_status, row.capture_attempts, row.capture_error) == ("pending", 0, None)
 
 
+async def test_database_locked_from_the_real_update_is_not_counted(caplog) -> None:
+    """本物の書き込みの経路（文の失敗を作り直す前）で、ロックを一時的な失敗と見分ける。値はログに出さない。"""
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    now = _now()
+    capture_id, _ = await _capture(now=now, vcenter_id=None)
+    real = AsyncSession.execute
+
+    async def execute(self, statement, *args, **kwargs):
+        if getattr(statement, "is_update", False):
+            raise OperationalError("UPDATE secret-value", {"p": "secret-value"}, Exception("database is locked"))
+        return await real(self, statement, *args, **kwargs)
+
+    caplog.set_level(logging.WARNING)
+    with patch.object(AsyncSession, "execute", execute):
+        for _ in range(3):
+            assert (await capture_alert_evidence(_settings(), now=now)).failed == 1
+    row = await _row(capture_id)
+    assert (row.capture_status, row.capture_attempts, row.capture_error) == ("pending", 0, None)
+    assert "error=TransientDatabaseError" in caplog.text
+    assert "secret-value" not in caplog.text
+
+
+async def test_other_database_errors_from_the_real_update_are_counted_without_values(caplog) -> None:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    now = _now()
+    capture_id, _ = await _capture(now=now, vcenter_id=None)
+    real = AsyncSession.execute
+    calls = {"n": 0}
+
+    async def execute(self, statement, *args, **kwargs):
+        if getattr(statement, "is_update", False) and calls["n"] == 0:
+            calls["n"] += 1
+            raise OperationalError("UPDATE secret-value", {"p": "secret-value"}, Exception("disk I/O error"))
+        return await real(self, statement, *args, **kwargs)
+
+    caplog.set_level(logging.WARNING)
+    with patch.object(AsyncSession, "execute", execute):
+        await capture_alert_evidence(_settings(), now=now)
+    row = await _row(capture_id)
+    assert (row.capture_status, row.capture_attempts) == ("pending", 1)
+    assert "secret-value" not in caplog.text and "secret-value" not in (row.capture_error or "")
+
+
 async def test_logs_name_the_chained_exceptions(caplog) -> None:
     now = _now()
     capture_id, _ = await _capture(now=now, vcenter_id=None)
