@@ -4,13 +4,25 @@ from __future__ import annotations
 
 import hashlib
 import re
+import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.api.schemas.chat import IncidentTimelineBuildRequest
-from vcenter_event_assistant.db.models import AlertRule, AlertState, IncidentTimelineManualSnapshot
+from vcenter_event_assistant.api.schemas.incident_timeline_view import IncidentTimelineViewRequest
+from vcenter_event_assistant.db.models import (
+    AlertEvidenceCapture,
+    AlertRule,
+    AlertState,
+    IncidentTimelineManualSnapshot,
+)
+from vcenter_event_assistant.services.alerting.alert_entity_resolution import metric_probe
+from vcenter_event_assistant.services.alerting.alert_eval_common import parse_event_pattern_context_key
+from vcenter_event_assistant.settings import Settings
 
 _CONTEXT_SLUG_RE = re.compile(r"[^a-z0-9]+")
 
@@ -54,10 +66,16 @@ async def persist_alert_rule_firing_snapshot(
     details: str,
     to_time: datetime,
     lookback_hours: int,
-) -> None:
-    """AlertRule の firing 時に auto スナップショットを 1 件保存する（重複はスキップ）。"""
+    evidence_target: AlertEvidenceTarget | None = None,
+) -> IncidentTimelineManualSnapshot | None:
+    """AlertRule の firing 時に auto スナップショットを 1 件保存し、作った行を返す（重複・firing でないときは None）。
+
+    ``evidence_target`` は発火時の材料を集めるルール（Issue #577）のときだけ渡す。そのときは、通知の対象で絞った
+    ``view_request_payload`` も保存し、``build_request_payload`` の ``vcenter_id`` も合わせる。渡さないときの行は
+    今までと同じ（``view_request_payload`` は保存しない）。
+    """
     if state.state != "firing":
-        return
+        return None
 
     fired_at = state.fired_at
     if fired_at.tzinfo is None:
@@ -68,6 +86,8 @@ async def persist_alert_rule_firing_snapshot(
         to_time=to_time,
         lookback_hours=lookback_hours,
     )
+    if evidence_target is not None:
+        build_body.vcenter_id = evidence_target.vcenter_id
     trigger_id = format_alert_rule_trigger_id(rule_id=rule.id, context_key=state.context_key)
     normalized_timestamp = fired_at.astimezone(timezone.utc)
 
@@ -83,25 +103,154 @@ async def persist_alert_rule_firing_snapshot(
         )
     )
     if exists.scalar_one_or_none() is not None:
-        return
+        return None
 
-    session.add(
-        IncidentTimelineManualSnapshot(
+    snapshot = IncidentTimelineManualSnapshot(
+        from_time=build_body.from_time,
+        to_time=build_body.to_time,
+        timestamp_utc=normalized_timestamp,
+        operator_note=f"自動スナップショット: {rule.name} ({state.context_key})",
+        build_request_payload=build_body.model_dump(mode="json", by_alias=True, exclude_none=True),
+        snapshot_kind="auto",
+        trigger_id=trigger_id,
+        trigger_evidence={
+            "trigger_type": "alert_rule",
+            "rule_id": rule.id,
+            "rule_name": rule.name,
+            "context_key": state.context_key,
+            "state": state.state,
+            "fired_at_utc": normalized_timestamp.isoformat().replace("+00:00", "Z"),
+            "details": details,
+        },
+    )
+    if evidence_target is not None:
+        # None を代入すると JSON の null が入るので、渡されたときだけ設定する（モデルの注記）。
+        snapshot.view_request_payload = IncidentTimelineViewRequest(
             from_time=build_body.from_time,
             to_time=build_body.to_time,
-            timestamp_utc=normalized_timestamp,
-            operator_note=f"自動スナップショット: {rule.name} ({state.context_key})",
-            build_request_payload=build_body.model_dump(mode="json", by_alias=True, exclude_none=True),
-            snapshot_kind="auto",
-            trigger_id=trigger_id,
-            trigger_evidence={
-                "trigger_type": "alert_rule",
-                "rule_id": rule.id,
-                "rule_name": rule.name,
-                "context_key": state.context_key,
-                "state": state.state,
-                "fired_at_utc": normalized_timestamp.isoformat().replace("+00:00", "Z"),
-                "details": details,
-            },
+            vcenter_id=evidence_target.vcenter_id,
+            entity_moid=evidence_target.entity_moid,
+            anchor_time=normalized_timestamp,
+        ).model_dump(mode="json", by_alias=True)
+    session.add(snapshot)
+    return snapshot
+
+
+# ---- 発火時の材料（Issue #577。計画書 4.3〜4.6） -------------------------------------------------
+
+#: 上限に数える状態。``failed`` は材料か結果が残るときだけ数える（4.5）。
+EVIDENCE_COUNTED_STATUSES = ("pending", "partial", "complete")
+_ENTITY_MOID_MAX = 256  # ``IncidentTimelineViewRequest.entity_moid`` の上限
+
+
+@dataclass(frozen=True)
+class AlertEvidenceTarget:
+    """材料のタイムラインを絞る対象（4.6）。どちらも None なら絞らない。"""
+
+    vcenter_id: uuid.UUID | None
+    entity_moid: str | None
+
+
+def alert_evidence_target(
+    *, rule_type: str, context_key: str, rule_config: Any, fired_at: datetime,
+) -> AlertEvidenceTarget:
+    """通知の対象から、材料のタイムラインを絞る条件を作る。DB は読まない。
+
+    - ``metric_threshold``: 指標の対象（vCenter と moid）。通知履歴の「タイムラインで見る」と同じ。
+    - ``event_pattern``: vCenter だけで絞り、moid では絞らない（ホストの鍵も、まとまりの鍵も）。moid で絞ると
+      検知に使ったイベント（HA のフェイルオーバーのクラスタのイベントなど）が一覧から消える。通知履歴の
+      「タイムラインで見る」も同じ理由で moid を渡さない（``AlertHistoryPanel.tsx``）。計画書 4.6 を改めた。
+    - そのほかの種類と、鍵を読めない行: 絞らない。
+    """
+    if rule_type == "metric_threshold":
+        probe = metric_probe(context_key, rule_config, fired_at)
+        if probe is not None:
+            vcenter_id, moid = probe[0], probe[1]
+            return AlertEvidenceTarget(vcenter_id, moid if len(moid) <= _ENTITY_MOID_MAX else None)
+    elif rule_type == "event_pattern":
+        parsed = parse_event_pattern_context_key(context_key)
+        if parsed is not None:
+            return AlertEvidenceTarget(parsed[0], None)
+    return AlertEvidenceTarget(None, None)
+
+
+def alert_rule_captures_evidence(rule_config: Any) -> bool:
+    """ルールの ``config.capture_evidence`` が真（True そのもの）のときだけ材料を集める。既定はオフ（8.1 の (b)）。"""
+    return isinstance(rule_config, dict) and rule_config.get("capture_evidence") is True
+
+
+async def count_alert_evidence_captures(
+    session: AsyncSession,
+    *,
+    since: datetime,
+    rule_id: int | None = None,
+    context_key: str | None = None,
+) -> int:
+    """``since`` 以後に作った材料の行のうち、上限に数えるものの数（4.5）。
+
+    数えるのは ``pending``・``partial``・``complete`` と、``evidence_payload`` かスナップショットの
+    ``result_payload`` が残る ``failed``。``skipped`` と、材料も結果も空の ``failed`` は数えない。
+    ``rule_id`` と ``context_key`` を渡すと、そのルールと鍵だけを数える。
+    """
+    capture = AlertEvidenceCapture
+    snapshot = IncidentTimelineManualSnapshot
+    stmt = (
+        select(func.count())
+        .select_from(capture)
+        .join(snapshot, snapshot.id == capture.snapshot_id)
+        .where(
+            capture.created_at >= since,
+            or_(
+                capture.capture_status.in_(EVIDENCE_COUNTED_STATUSES),
+                and_(
+                    capture.capture_status == "failed",
+                    or_(capture.evidence_payload.is_not(None), snapshot.result_payload.is_not(None)),
+                ),
+            ),
         )
     )
+    if rule_id is not None:
+        stmt = stmt.where(capture.rule_id == rule_id, capture.context_key == context_key)
+    return int(await session.scalar(stmt) or 0)
+
+
+async def add_alert_evidence_capture(
+    session: AsyncSession,
+    *,
+    snapshot: IncidentTimelineManualSnapshot,
+    rule_id: int,
+    context_key: str,
+    fired_at: datetime,
+    alert_history_id: int | None,
+    settings: Settings,
+    now: datetime,
+) -> AlertEvidenceCapture:
+    """発火時の材料の空の行を作る（4.3 の流れの 1）。上限（4.5）を超えていれば ``skipped`` で作る。
+
+    ここでは集計しない。材料は ``pending`` の行を別のジョブ（PR E1）が集める。``snapshot`` は flush 済みであること。
+    """
+    fired = fired_at if fired_at.tzinfo is not None else fired_at.replace(tzinfo=timezone.utc)
+    since = now - timedelta(hours=24)
+    per_key = settings.alert_evidence_max_per_key_per_day
+    overall = settings.alert_evidence_max_per_day
+    reason: str | None = None
+    if await count_alert_evidence_captures(session, since=since, rule_id=rule_id, context_key=context_key) >= per_key:
+        reason = f"上限: 同じルールと対象の材料は 24 時間に {per_key} 件まで"
+    elif await count_alert_evidence_captures(session, since=since) >= overall:
+        reason = f"上限: 材料は全体で 24 時間に {overall} 件まで"
+    row = AlertEvidenceCapture(
+        snapshot_id=snapshot.id,
+        alert_history_id=alert_history_id,
+        rule_id=rule_id,
+        context_key=context_key,
+        capture_status="pending" if reason is None else "skipped",
+        fired_at=fired,
+        capture_due_at=fired + timedelta(minutes=settings.alert_evidence_after_minutes),
+        deadline_at=fired + timedelta(hours=settings.alert_evidence_deadline_hours),
+        capture_attempts=0,
+        capture_error=reason,
+        created_at=now,
+        updated_at=now,
+    )
+    session.add(row)
+    return row

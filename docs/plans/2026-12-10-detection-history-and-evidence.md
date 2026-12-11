@@ -28,7 +28,7 @@
 | C | 過去の回数の画面（Issue #574） | 未着手 |
 | G1 | タイムラインの結果と出力に 3 つを足す: サービス・スキーマ・出力（Issue #578） | 実装済み（レビュー待ち）。マイグレーションなし |
 | G2 | 同: 画面（Issue #578） | 未着手 |
-| D | 発火時の材料の表と、軽い行の作成（Issue #577） | 未着手 |
+| D | 発火時の材料の表と、軽い行の作成（Issue #577） | 実装済み（レビュー待ち）。マイグレーションあり（`a577d1b2c3d4`、親は `a555c1b2c3d4`）。決めたことは 7 章の PR D |
 | E1 | 発火時の材料を集めるジョブと、紐付けの条件（Issue #577） | 未着手 |
 | E2 | 自動の行の出力と報告書（Issue #577） | 未着手 |
 | F | 発火時の材料の画面（Issue #577） | 未着手 |
@@ -148,7 +148,7 @@ Issue の本文から読み替えたところが 2 つある（8.1 に決定と�
 
 ### 1.10 マイグレーションと停止
 
-- 先頭は `alembic/versions/a573a1b2c3d4_add_alert_event_pattern_units.py`（親は `g553a1b2c3d4`）。テスト `tests/test_db_session_migrations.py` は、適用後の版が `get_alembic_head()` と一致することを見る。`get_alembic_head`（`db/alembic_runner.py:33-44`）は、先頭が 1 つでなければ `RuntimeError` を出す。
+- 先頭は `alembic/versions/a573a1b2c3d4_add_alert_event_pattern_units.py`（親は `g553a1b2c3d4`）（計画を書いた時点。PR D の着手のときの先頭は Issue #555 の `a555c1b2c3d4` で、PR D の `a577d1b2c3d4` はそれを親にした）。テスト `tests/test_db_session_migrations.py` は、適用後の版が `get_alembic_head()` と一致することを見る。`get_alembic_head`（`db/alembic_runner.py:33-44`）は、先頭が 1 つでなければ `RuntimeError` を出す。
 - 既存の表への列の追加は `op.batch_alter_table` を使う前例がある（`alembic/versions/f562a1b2c3d4_add_inventory_datastore_devices.py:36-43`）。この前例が足した列は外部キーを持たない。
 - 本書の新しい表は、どれも `op.create_table` で作る。既存の表は変えない（4.1 の理由）。
 - 停止のとき、定期ジョブの終わりは 10 秒待ち、その後は取り消して 5 秒待つ（`jobs/scheduler.py:339-344`）。
@@ -389,8 +389,7 @@ Issue の本文から読み替えたところが 2 つある（8.1 に決定と�
 - PR D を単独でマージしても `pending` の行が溜まらないよう、PR D の間は、ルールの API が `capture_evidence` を受け付けない（422）。受け付けるのは、集めるジョブが入る PR E1 からにする。
 - 材料の対象は通知の対象である。
   - `metric_threshold` は指標の対象（`services/alert_history_read.py` の `_target`、77-107 行）。
-  - `event_pattern` のホストの鍵は、そのホスト。
-  - まとまりの鍵（`@cluster/…`・`@device/…`）は、タイムラインは対象で絞らずにクラスタかデバイスの全体。影響範囲は、クラスタのときそのクラスタ。
+  - `event_pattern` は、ホストの鍵もまとまりの鍵（`@cluster/…`・`@device/…`）も、タイムラインは vCenter だけで絞り、moid では絞らない（**PR D で改めた**。元は「ホストの鍵はそのホスト」）。moid で絞ると、検知に使ったイベントが一覧に出ないことがある（`ha-failover` の対象はクラスタで、ホストの moid で絞ると HA のイベントが消える。event-patterns の計画書の 248・298 行）。通知履歴の「タイムラインで見る」も同じ理由で、障害パターンの行は moid を渡さない（`AlertHistoryPanel.tsx`）。影響範囲（PR E1）は、ホストの鍵のときそのホスト、まとまりの鍵がクラスタのときそのクラスタのまま。
   - 対象が解けない行は、タイムラインは対象で絞らず、影響範囲は集めない。
 
 ### 4.7 保持期間
@@ -500,7 +499,7 @@ PR ごとの主なテスト。
   - G1 → D → E1 → E2 → F（Issue #577）。
   - H（Issue #578 の診断）は独立で、いつでも出せる。
 - ロードマップの順（Issue #574 → Issue #577 → Issue #578）と違い、G1 を D より前に置く。5.5 の共通の関数を先に作るためである。
-- マイグレーションは PR A（2 つの表）と PR D（1 つの表）にある。どちらも `op.create_table` だけで、既存の表は変えない。並行する Issue #555 も足す予定なので、**親（`down_revision`）は着手のときに、その時点の先頭に付け替える**。今の先頭は `a573a1b2c3d4`（1.10）。
+- マイグレーションは PR A（2 つの表）と PR D（1 つの表）にある。どちらも `op.create_table` だけで、既存の表は変えない。並行する Issue #555 も足す予定なので、**親（`down_revision`）は着手のときに、その時点の先頭に付け替える**。今の先頭は `a573a1b2c3d4`（1.10）（計画を書いた時点。PR D は `a555c1b2c3d4` を親にした）。
 - PR D を単独でマージしても `pending` の行は作られない。ルールの API が `capture_evidence` を受け付けるのは PR E1 からである（4.6）。
 
 | PR | 内容 | 目安の行数 | マイグレーション |
@@ -545,6 +544,18 @@ PR ごとの主なテスト。
 
 - 触るファイル: `db/models.py`（新しい表）、`alembic/versions/`（新規、`create_table`）、`services/incident_timeline_snapshot.py`（材料の行・上限・`view_request_payload` の保存）、`services/alerting/notification_outbox.py`（`alert_history_id` を渡す）、ルールの `config` の検証（`capture_evidence` を 422 で断る）、`settings.py`（2 つの上限・後ろの幅・期限）、`services/ingestion.py`（`evidence_payload` の削除）、テスト、PostgreSQL のテスト。
 - 主なテスト: 6 章の「失敗しても通知が出る」（軽い行の分）「上限」「保持期間」の材料の分と、PostgreSQL の 2 つ。
+- **PR D で決めたこと**（計画に無かったもの）:
+  - **計画書と違えたこと**: `event_pattern` のタイムラインは moid で絞らない（4.6 を改めた。理由は 4.6）。PR D は API から届かないので、PR E1 の前なら戻せる。
+  - `metric_threshold` の対象は vCenter と moid だけで絞り、名前（`entity`）は入れない（名前を引く問い合わせを発火の経路に足さない）。moid が `IncidentTimelineViewRequest` の上限（256 文字）を超えるときは vCenter だけで絞る。そのほかの種類（`event_score` など）と鍵を読めない行は絞らない。
+  - `view_request_payload` の期間は、スナップショットの行と同じ（発火の `lookback` 時間前から通知の時刻まで）。`anchor` は発火の時刻。`build_request_payload` には `vcenter_id` だけを合わせる。後ろの幅（30 分）まで延ばすのは PR E1 の 2 段目（4.3 の 3）。
+  - `capture_evidence` は値が `true` そのもののときだけ集める。API は `false` も含めて、キーがあれば 422 にする（PR E1 までに保存した値が残らないように）。読み込み（import）と変更（PATCH、版が合うとき）も同じ。
+  - 材料の行は `save_snapshot` の外側のセーブポイントの中で、スナップショットを flush した後に、内側のセーブポイントで作る。内側の失敗（上限の数え方の問い合わせを含む）はログに残して戻し、スナップショット・通知履歴・配信は続ける。ルールの `config` は別のセーブポイントで読み、読めない（ルールが消えた・失敗）ときは材料を集めず、スナップショットは今までどおり作る。材料を集めないルールでは、増えるのはこの読み取り 1 本だけで、スナップショットの行は今までと同じ（`view_request_payload` は入れない）。
+  - 時刻の列は `UtcAwareDateTime`（DDL は `DateTime(timezone=True)` と同じ）。上限は `created_at` を 24 時間の窓で比べ、SQLite では文字列として比べるので、UTC にそろえて保存する必要がある。PR A の表は比べ方が違う（時刻の範囲の重なりを ID と組み合わせて読む）ので、既存の形のまま。
+  - `capture_status` に CHECK 制約（`ck_alert_evidence_captures_status`）を付けた。`snapshot_id` の一意は名前つき（`uq_alert_evidence_captures_snapshot_id`）。ORM の関係（relationship）は付けず、消すときの SET NULL と CASCADE は DB の外部キーに任せる。
+  - `skipped` の理由（`capture_error`）は「上限: 同じルールと対象の材料は 24 時間に N 件まで」「上限: 材料は全体で 24 時間に N 件まで」。先にルールと鍵の上限を見る。
+  - 期限の設定の名前は `alert_evidence_deadline_hours`（既定 6、1〜48）。`alert_evidence_after_minutes`（既定 30、1〜360）より長くないと起動しない。上限は `alert_evidence_max_per_key_per_day`（3、1〜100）と `alert_evidence_max_per_day`（50、1〜1000）。
+  - 材料の行の `created_at` は、通知の経路の今の時刻（`enqueue_notification` と `_deliver_one` の `now`）。
+  - 保存結果の保持期間で材料を消す UPDATE は、`purge_old_incident_timeline_snapshot_results` の戻り値（件数）に入れない（スナップショットの結果の件数のまま）。
 
 ### PR E1: 材料を集めるジョブと、紐付けの条件（約 900 行）
 

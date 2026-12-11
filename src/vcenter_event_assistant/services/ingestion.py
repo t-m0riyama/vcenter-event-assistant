@@ -20,6 +20,7 @@ from vcenter_event_assistant_plugin_api.vmware import entity_priority
 from vcenter_event_assistant.collectors.events import fetch_events_blocking
 from vcenter_event_assistant.collectors.perf import sample_hosts_blocking
 from vcenter_event_assistant.db.models import (
+    AlertEvidenceCapture,
     AlertHistory,
     DigestRecord,
     EventEntity,
@@ -447,6 +448,9 @@ async def purge_old_incident_timeline_snapshot_results(session: AsyncSession, *,
     インシデントに紐付いたものは対象外。行・``view_request_payload``・運用メモは残す。消したあとは ``has_result`` が false になり、
     画面は保存した条件で再集計する。1 回の UPDATE で済ませ、結果の本体は読まない。
     ``None`` を値にすると JSON の null が入るので、``null()`` で SQL の NULL にする。
+
+    同じ条件のスナップショットに付いた発火時の材料（Issue #577）の ``evidence_payload`` も NULL にする。行と
+    ``capture_status`` は残す（計画書 4.7）。返す件数はスナップショットの結果を消した行の数だけ。
     """
     days = settings.incident_timeline_snapshot_result_retention_days
     if days <= 0:
@@ -460,6 +464,15 @@ async def purge_old_incident_timeline_snapshot_results(session: AsyncSession, *,
             IncidentTimelineManualSnapshot.result_payload.is_not(None),
         )
         .values(result_payload=null())
+        .execution_options(synchronize_session=False)
+    )
+    old_unlinked = select(IncidentTimelineManualSnapshot.id).where(
+        IncidentTimelineManualSnapshot.created_at < cutoff, _SNAPSHOT_IS_UNLINKED,
+    )
+    await session.execute(
+        update(AlertEvidenceCapture)
+        .where(AlertEvidenceCapture.snapshot_id.in_(old_unlinked), AlertEvidenceCapture.evidence_payload.is_not(None))
+        .values(evidence_payload=null())
         .execution_options(synchronize_session=False)
     )
     return res.rowcount or 0

@@ -973,3 +973,32 @@ async def test_event_pattern_normalizes_duplicate_ids_before_create_patch_and_im
     assert imported.status_code == 200
     [stored] = (await client.get("/api/alerts/rules")).json()
     assert stored["config"] == {**config, "pattern_ids": ids}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [True, False])
+@pytest.mark.parametrize(
+    ("rule_type", "config"),
+    [
+        ("metric_threshold", {"metric_key": "cpu", "threshold": 90}),
+        ("event_pattern", {"pattern_ids": ["pdl"], "cooldown_minutes": 10}),
+        ("event_score", {"threshold": 60}),
+    ],
+)
+async def test_capture_evidence_is_rejected_on_create_patch_and_import(client: AsyncClient, rule_type, config, value):
+    """発火時の材料（Issue #577）は、集めるジョブが入るまで（PR E1）作成・変更・読み込みのどれでも 422。
+
+    変更は版が合っているときの 422（409 ではない）を確かめる。
+    """
+    rule = {"name": f"Evidence {rule_type}", "rule_type": rule_type, "alert_level": "warning", "config": config}
+    invalid = {**rule, "config": {**config, "capture_evidence": value}}
+    assert (await client.post("/api/alerts/rules", json=invalid)).status_code == 422
+    assert (await client.post("/api/alerts/rules/import", json={"rules": [invalid]})).status_code == 422
+    created = await client.post("/api/alerts/rules", json=rule)
+    assert created.status_code == 201
+    stored = created.json()
+    patched = await client.patch(
+        f"/api/alerts/rules/{stored['id']}", json={"revision": stored["revision"], "config": invalid["config"]},
+    )
+    assert patched.status_code == 422
+    assert [r["config"] for r in (await client.get("/api/alerts/rules")).json()] == [config]

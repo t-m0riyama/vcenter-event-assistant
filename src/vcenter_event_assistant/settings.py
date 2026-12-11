@@ -644,6 +644,25 @@ class AlertSettingsMixin(BaseModel):
         le=168,
         description="AlertRule firing スナップショットの from_time を fired_at から遡る時間（時間単位）。",
     )
+    # 発火時の材料（Issue #577）。ルールの config.capture_evidence が真のルールだけが対象。
+    alert_evidence_max_per_key_per_day: int = Field(
+        default=3, ge=1, le=100, description="同じルールと鍵の材料を、24 時間の窓で何件まで集めるか。",
+    )
+    alert_evidence_max_per_day: int = Field(
+        default=50, ge=1, le=1000, description="全体の材料を、24 時間の窓で何件まで集めるか。",
+    )
+    alert_evidence_after_minutes: int = Field(
+        default=30, ge=1, le=360, description="発火の後ろの幅（分）。この時刻を過ぎてからタイムラインを集める。",
+    )
+    alert_evidence_deadline_hours: int = Field(
+        default=6, ge=1, le=48, description="発火からこの時間を過ぎても集め終えない材料は failed（期限切れ）にする。",
+    )
+
+    @model_validator(mode="after")
+    def validate_alert_evidence_window(self) -> "AlertSettingsMixin":
+        if self.alert_evidence_after_minutes >= self.alert_evidence_deadline_hours * 60:
+            raise ValueError("ALERT_EVIDENCE_AFTER_MINUTES must be shorter than ALERT_EVIDENCE_DEADLINE_HOURS")
+        return self
     alert_event_eval_lookback_hours: int = Field(
         default=1,
         ge=1,
