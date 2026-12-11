@@ -167,6 +167,23 @@ async def run_copilot_cli_chat_completion(
     )
 
 
+async def run_copilot_cli_incident_completion(
+    settings: Settings,
+    *,
+    system_prompt: str,
+    prompt: str,
+) -> str:
+    """
+    インシデントの生成（Issue #555）用。チャットの整形を使わず、指示の文と材料をそのまま渡す。ツールは使わない。
+    """
+    return await _run_copilot_cli_completion_base(
+        settings,
+        purpose="chat",
+        system_prompt=system_prompt,
+        prompt=prompt,
+    )
+
+
 async def run_copilot_cli_digest_completion(
     settings: Settings,
     *,

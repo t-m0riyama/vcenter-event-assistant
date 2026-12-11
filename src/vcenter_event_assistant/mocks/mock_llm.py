@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
@@ -76,3 +78,43 @@ def build_mock_chat_model(*, purpose: str = "chat") -> BaseChatModel:
     """ダイジェスト／チャット向けの固定応答モデルを返す。"""
     text = _MOCK_DIGEST_REPLY if purpose == "digest" else _MOCK_CHAT_REPLY
     return MockChatModel(response_text=text)
+
+
+# 材料の行の ``id``（E1・A2・T3 など）と、名前を置き換えたトークン。
+_MATERIAL_ID = re.compile(r'"id":"([A-Z]\d+)"')
+_TOKEN = re.compile(r"__LM_[A-Z0-9_]+?_\d+__")
+
+
+def mock_incident_summary_reply(material: str) -> str:
+    """材料の ID を読み、検証（Issue #555 の計画書 6.2）を通る JSON を返す。ID が無ければ根拠の無い文になる。"""
+    ids = list(dict.fromkeys(_MATERIAL_ID.findall(material)))
+    token = next(iter(_TOKEN.findall(material)), "対象")
+    reply = {
+        "period_summary": [{"text": f"（モック）{token} に関わる出来事が {len(ids)} 件あります。", "refs": ids[:3]}],
+        "suspects": [{"rank": 1, "text": "（モック）最初の出来事を疑います。", "refs": ids[:1]}],
+        "next_checks": [{"text": "（モック）根拠の行を確かめてください。", "refs": ids[-1:]}],
+    }
+    return json.dumps(reply, ensure_ascii=False)
+
+
+class MockIncidentSummaryModel(BaseChatModel):
+    """インシデントの生成のモック。最後の文（材料を含む）から ID を読んで返す。外部の LLM は呼ばない。"""
+
+    @property
+    def _llm_type(self) -> str:
+        return "vea-mock-incident-summary"
+
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        _ = stop, run_manager, kwargs
+        text = mock_incident_summary_reply(str(messages[-1].content) if messages else "")
+        return ChatResult(generations=[ChatGeneration(message=AIMessage(content=text))])
+
+
+def build_mock_incident_summary_model() -> BaseChatModel:
+    return MockIncidentSummaryModel()
