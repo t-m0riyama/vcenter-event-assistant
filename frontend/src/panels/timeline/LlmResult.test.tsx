@@ -42,6 +42,28 @@ describe('LlmResult', () => {
     expect(screen.getByText('LLM の出力のうち 2 件は、根拠が無い・形が崩れていたため表示していません。')).toBeInTheDocument()
   })
 
+  it('文の無い区画は、検証で捨てた項目があればそれも書く（見つからなかったのとは分ける）。数の分からない文では書かない', () => {
+    const { unmount } = render(<LlmResult text={GENERATED} dropped={2} timeZone="UTC" />)
+    expect(screen.getByText('次に確かめること').parentElement).toHaveTextContent('この区画の文はありません（検証で捨てた項目があります）。')
+    unmount()
+    render(<LlmResult text={GENERATED} dropped={null} timeZone="UTC" />)
+    expect(screen.getByText('次に確かめること').parentElement).toHaveTextContent('この区画の文はありません。')
+    expect(screen.queryByText(/表示していません/)).toBeNull()
+  })
+
+  it('根拠のリンクは今のタイムラインの条件を置き換えることを、本文とリンクの title で知らせる', () => {
+    render(<LlmResult text={GENERATED} dropped={0} timeZone="UTC" />)
+    const result = screen.getByRole('region', { name: 'LLM の文（調査の要約）' })
+    expect(result).toHaveTextContent('根拠のリンクを開くと、今のタイムラインの期間と条件を、その行の時刻の前後に置き換えます')
+    const link = within(result).getAllByRole('link')[0]
+    expect(link).toHaveAttribute('title', expect.stringContaining('今のタイムラインの条件を置き換えます'))
+  })
+
+  it('見出しは読み上げの移動先にできる（tabIndex=-1）', () => {
+    render(<LlmResult text={GENERATED} dropped={0} timeZone="UTC" />)
+    expect(screen.getByRole('heading', { name: 'LLM の文（調査の要約）' })).toHaveAttribute('tabindex', '-1')
+  })
+
   it('Markdown のリンクや HTML を含む文も、文字のまま出してリンクや要素にしない', () => {
     const text = {
       ...GENERATED,

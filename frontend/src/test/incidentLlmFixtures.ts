@@ -30,6 +30,7 @@ export const PREVIEW: IncidentLlmPreview = {
   estimated_input_tokens: 1234,
   max_input_tokens: 8000,
   token_trimmed: { timelines: 0, saved_results: 0 },
+  server_time: '2026-03-22T01:00:00Z',
   expires_at: '2026-03-22T01:15:00Z',
 }
 
@@ -43,6 +44,7 @@ export const GENERATED: IncidentLlmGenerated = {
   period_to: PREVIEW.period_to,
   generated_by: 'alice',
   generated_at: '2026-03-22T01:05:00Z',
+  input_sha256: PREVIEW.input_sha256,
   body: {
     period_summary: [{ text: `${ORIGINAL_HOST} の接続が切れました。`, refs: ['E1'], truncated: false }],
     suspects: [{ text: '管理ネットワークの断を疑います。', refs: ['E1', 'S1'], truncated: true }],

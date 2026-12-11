@@ -32,6 +32,11 @@ describe('previewIncidentLlmText', () => {
     )
   })
 
+  it('サーバーの時刻（server_time）の無い応答は失敗にする（期限を端末の時計のずれを除いて数えるため）', async () => {
+    api.apiQuery.mockResolvedValue({ ...PREVIEW, server_time: undefined })
+    await expect(previewIncidentLlmText(INCIDENT_ID, { kind: 'report_draft', target_scope: 'all' })).rejects.toThrow()
+  })
+
   it('形の合わない応答は失敗にする', async () => {
     api.apiQuery.mockResolvedValue({ ...PREVIEW, input_sha256: 'not-a-hash' })
     await expect(previewIncidentLlmText(INCIDENT_ID, { kind: 'report_draft', target_scope: 'all' })).rejects.toThrow()
@@ -47,8 +52,10 @@ describe('incidentLlmPreviewErrorMessage', () => {
     [error(409, 'incident_llm_period_unknown'), 'インシデントの期間を決められません'],
     [error(409, 'incident_llm_no_targets'), '紐付いた対象がありません'],
     [error(404, null, 'Incident not found'), 'インシデントが見つかりません'],
-    [error(404, null, 'Not Found'), 'LLM の要約は無効になっています'],
-    [error(503, null, 'LLM が未設定です。'), 'LLM が設定されていない'],
+    [error(404, null, 'Not Found'), 'LLM の要約は無効になっています。管理者に確かめてください'],
+    [error(503, 'llm_not_configured'), 'LLM が設定されていない'],
+    // 文の一致では見分けない（符号 llm_not_configured だけ。PR E2a-0）。
+    [error(503, null, 'LLM が未設定です。'), 'タイムラインの読み込みと同じ枠'],
     [error(503, null, 'busy'), 'タイムラインの読み込みと同じ枠を使うので、読み込みが終わってから'],
     [error(429, null, null, 30), '30 秒ほど待ってから'],
     [error(429, null, null, null), 'タイムラインの読み込みや調査資料の出力と同じ回数の枠'],
@@ -100,7 +107,7 @@ describe('generateIncidentLlmText と listIncidentLlmTexts', () => {
     const summary = { ...GENERATED, body: undefined, evidence: undefined, dropped_sentences: undefined }
     api.apiGet.mockResolvedValue({ items: [summary] })
     const [item] = await listIncidentLlmTexts(INCIDENT_ID)
-    expect(item).toMatchObject({ id: GENERATED.id, kind: GENERATED.kind, generated_by: 'alice' })
+    expect(item).toMatchObject({ id: GENERATED.id, kind: GENERATED.kind, generated_by: 'alice', input_sha256: PREVIEW.input_sha256 })
     expect(api.apiGet).toHaveBeenCalledWith(`/api/incidents/${INCIDENT_ID}/llm-texts`, undefined)
   })
 })
@@ -119,21 +126,27 @@ describe('incidentLlmGenerateFailure', () => {
     [error(500, 'incident_llm_generate_error'), 'remake', '生成に失敗しました。生成した文はありません'],
     [error(422, 'incident_llm_no_grounded_text'), 'remake', '問題が無かったという意味ではありません'],
     [error(404, 'incident_gone'), 'remake', 'インシデントが見つかりません'],
+    // 保存の時点の上限: 一時保存を使い LLM も呼んだ後なので作り直させる（PR E2a-0 で符号を分けた）。
+    [error(409, 'incident_llm_text_limit_after_generate'), 'remake', '上限（200 件）に達したため、保存していません'],
+    [error(404, null, 'Not Found'), 'remake', 'LLM の要約は無効になっています。管理者に確かめてください'],
     // 一時保存を使っていない: プレビューを残す。
     [error(409, 'incident_llm_text_limit'), 'keep', '上限（200 件）'],
     [error(409, 'llm_anonymization_disabled'), 'keep', '匿名化が無効'],
     [error(429, 'incident_llm_generate_busy'), 'keep', '同時に 1 件まで'],
     [error(429, null, null, 20), 'keep', 'チャットと同じ回数の枠'],
-    [error(503, null, 'LLM が未設定です。'), 'keep', 'LLM が設定されていない'],
+    [error(503, 'llm_not_configured'), 'keep', 'LLM が設定されていない'],
     // 応答が確かでない: 再送させずに探す。
     [new NetworkError(new TypeError('Failed to fetch'), true), 'uncertain', ''],
     [error(502, null), 'uncertain', ''],
+    // 符号の無い 503 は、文が「LLM が未設定です。」でも応答が確かでないとする（文の一致では見分けない）。
+    [error(503, null, 'LLM が未設定です。'), 'uncertain', ''],
     [new DOMException('signal timed out', 'TimeoutError'), 'uncertain', ''],
   ])('断る応答と失敗を、プレビューの扱いごとに分ける（%#）', (err, outcome, text) => {
     const failure = incidentLlmGenerateFailure(err)
     expect(failure.outcome).toBe(outcome)
     expect(failure.message).toContain(text)
-    if (outcome === 'remake') expect(failure.message).toContain('「送る内容を確かめる」で作り直してください')
+    // 機能が無効（404）のときは、作り直しても通らないので作り直しを勧めない。
+    if (outcome === 'remake' && !text.includes('管理者')) expect(failure.message).toContain('「送る内容を確かめる」で作り直してください')
   })
 
   it('429 の待ち時間を書く', () => {

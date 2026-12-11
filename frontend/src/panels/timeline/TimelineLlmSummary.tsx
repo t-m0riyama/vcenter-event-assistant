@@ -9,6 +9,7 @@ import { listIncidents } from '../../api/incidents'
 import type { IncidentList } from '../../api/schemas/incidents'
 import {
   INCIDENT_LLM_KINDS, type IncidentLlmKind, type IncidentLlmPreview, type IncidentLlmTargetScope, type IncidentLlmText,
+  type IncidentLlmTextSummary,
 } from '../../api/schemas/incidentLlmTexts'
 import { useAuth } from '../../auth/useAuth'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
@@ -27,17 +28,47 @@ const STATUSES = ['open', 'monitoring', 'resolved'] as const
  */
 const REMAKE_DELAY_MS = 500
 
+/**
+ * 応答が届かなかった生成で、サーバーの生成が終わるはずの時刻までの余裕。設定の時間切れ（LLM の呼び出し）に、
+ * 材料を読む・保存する時間を見込んで足す（画面が応答を待つ時間と同じ）。
+ */
+const SERVER_MARGIN_SECONDS = 60
+
+/** 保存した文の一覧の画面はまだ無い（計画書の PR F・G）。 */
+const SAVED_NOTE = 'この版では、画面を離れたり読み直したりすると、保存した文は画面から開けません（API でだけ読めます）。'
+
 type Choice = { incidentId: string; kind: IncidentLlmKind; scope: IncidentLlmTargetScope }
 type Item = IncidentList['items'][number]
-/** 応答が届かなかった生成。送る前からあった文を除き、同じ種類・範囲・期間・生成した人の文を探す。 */
+/**
+ * 応答が届かなかった生成（インシデントごと）。保存した文が見つかるか、生成が終わるはずの時刻（`deadline`、端末の時計）を
+ * 過ぎてから探して見つからず利用者が送り直す準備を選ぶまで、そのインシデントでは送る内容を作らせない（二重に送らない）。
+ */
 type Uncertain = {
   incidentId: string
+  /** 送る前からあった文。 */
   before: ReadonlySet<number>
-  preview: Pick<IncidentLlmPreview, 'kind' | 'target_scope' | 'period_from' | 'period_to'>
+  preview: Pick<IncidentLlmPreview, 'kind' | 'period_from' | 'period_to' | 'input_sha256'>
   generatedBy: string | null
+  deadline: number
+  /** 時刻を過ぎた（「最大 N 秒」の文を消し、時刻を過ぎて探した結果で送り直す準備を許す）。 */
+  passed: boolean
+  /** 時刻を過ぎてから探し、見つからなかった。 */
+  emptyAfterDeadline: boolean
+  note: string | null
+  /** 条件の合う文が 2 件以上（古い順）。どれが今回の文かは決めつけず、利用者に選ばせる。 */
+  matches: readonly IncidentLlmTextSummary[]
 }
 
 const sameInstant = (a: string, b: string) => Date.parse(a) === Date.parse(b)
+
+/** 今回の文の条件: 送る前に無く、送ったプレビューと指紋・種類・期間が同じで、認証が有効なら生成した人も同じ。 */
+const isMatch = (target: Uncertain) => (item: IncidentLlmTextSummary) => !target.before.has(item.id)
+  && item.input_sha256 === target.preview.input_sha256 && item.kind === target.preview.kind
+  && sameInstant(item.period_from, target.preview.period_from) && sameInstant(item.period_to, target.preview.period_to)
+  && (target.generatedBy === null || item.generated_by === target.generatedBy)
+
+const oldestFirst = (a: IncidentLlmTextSummary, b: IncidentLlmTextSummary) =>
+  Date.parse(a.generated_at) - Date.parse(b.generated_at) || a.id - b.id
 
 /** 同じ件名を見分けられるよう、開始の時刻（無ければ作成の時刻）と短い ID を添える。 */
 function incidentChoiceLabel(item: Item, timeZone: string): string {
@@ -52,8 +83,8 @@ function incidentChoiceLabel(item: Item, timeZone: string): string {
  * プレビューの要求は同時に 1 件まで。取り消してもサーバーの組み立ては止まらないので、作っている間の新しい要求は待たせ、
  * 終わってから最新の選択で 1 回だけ送る。古い世代の応答は捨てる。
  *
- * 生成は取り消せない（frontend.md の取り消せない操作）。送っている間は選択を止め、応答が届かなければ同じプレビューで
- * 送り直させず、送る前からあった文を除いて保存した文を探す。
+ * 生成は取り消せない（frontend.md の取り消せない操作）。送っている間は選択を止め、応答が届かなければ、そのインシデントでは
+ * 送る内容を作らせずに、送ったプレビューと同じ指紋の文を探す（`Uncertain`）。
  */
 export function TimelineLlmSummary({ vcenters, timeoutSeconds, timeZone = 'UTC', active = true, incidentsRevision = 0 }: {
   vcenters: readonly { id: string; name: string }[]
@@ -73,16 +104,32 @@ export function TimelineLlmSummary({ vcenters, timeoutSeconds, timeZone = 'UTC',
   const [listRevision, setListRevision] = useState(0)
   const [choice, setChoice] = useState<Choice>({ incidentId: '', kind: 'investigation_summary', scope: 'all' })
   const [preview, setPreview] = useState<IncidentLlmPreview | null>(null)
+  /** プレビューの期限（端末の時計）。受け取った時刻に、サーバーの `expires_at` と `server_time` の差を足す（時計のずれを除く）。 */
+  const [previewDeadline, setPreviewDeadline] = useState(0)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   /** 残り時間の目安の起点。プレビューを受け取ったときと、その後 1 分ごとに今の時刻にする。 */
   const [now, setNow] = useState(0)
   const [sending, setSending] = useState(false)
   const sendingRef = useRef(false)
-  const [result, setResult] = useState<{ text: IncidentLlmText; dropped: number; recovered: boolean } | null>(null)
-  const [uncertain, setUncertain] = useState<Uncertain | null>(null)
+  const [result, setResult] = useState<{ text: IncidentLlmText; dropped: number | null; recovered: boolean } | null>(null)
+  /** 応答が届かなかった生成（インシデントの ID ごと）。選び直しても、この画面を開いている間は残す。 */
+  const [uncertainById, setUncertainById] = useState<Readonly<Record<string, Uncertain>>>({})
+  const uncertain = uncertainById[choice.incidentId] ?? null
   const [searching, setSearching] = useState(false)
-  const [searchNote, setSearchNote] = useState<string | null>(null)
+  /** 次の描画の後に読み上げの位置を移す先。 */
+  const focusNext = useRef<'result' | 'error' | 'uncertain' | 'confirm' | null>(null)
+  const resultHeading = useRef<HTMLHeadingElement>(null)
+  const errorRef = useRef<HTMLParagraphElement>(null)
+  const uncertainRef = useRef<HTMLDivElement>(null)
+  const confirmRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    const target = focusNext.current
+    if (target === null) return
+    focusNext.current = null
+    const refs = { result: resultHeading, error: errorRef, uncertain: uncertainRef, confirm: confirmRef }
+    refs[target].current?.focus()
+  })
   /** 部品を外したときに、生成と探す要求を止める。 */
   const lifecycle = useRef(new AbortController())
   /** 選び直すたびに進める世代。古い世代の応答は画面に出さない。 */
@@ -95,6 +142,8 @@ export function TimelineLlmSummary({ vcenters, timeoutSeconds, timeZone = 'UTC',
   /** 一覧を読み終えたときに、その時点の選択と照らし合わせるため。 */
   const choiceRef = useRef(choice)
   useEffect(() => { choiceRef.current = choice }, [choice])
+  const uncertainByIdRef = useRef(uncertainById)
+  useEffect(() => { uncertainByIdRef.current = uncertainById }, [uncertainById])
 
   function discard({ keepError = false } = {}) {
     generation.current += 1
@@ -104,10 +153,21 @@ export function TimelineLlmSummary({ vcenters, timeoutSeconds, timeZone = 'UTC',
     setPreview(null)
     setLoading(false)
     setResult(null)
-    setUncertain(null)
-    setSearchNote(null)
     if (!keepError) setError(null)
   }
+
+  const updateUncertain = (incidentId: string, patch: (current: Uncertain) => Partial<Uncertain> | null) =>
+    setUncertainById((all) => {
+      const current = all[incidentId]
+      if (!current) return all
+      const next = patch(current)
+      if (next === null) {
+        const rest = { ...all }
+        delete rest[incidentId]
+        return rest
+      }
+      return { ...all, [incidentId]: { ...current, ...next } }
+    })
 
   // タブが表に出たときに読み直す（初めの描画では読み直さない）。前の値を状態に持ち、描画の中で比べる。
   const [wasActive, setWasActive] = useState(active)
@@ -166,12 +226,29 @@ export function TimelineLlmSummary({ vcenters, timeoutSeconds, timeZone = 'UTC',
   useEffect(() => {
     if (!preview) return
     const tick = setInterval(() => setNow(Date.now()), 60_000)
-    const end = setTimeout(expire, Math.max(0, Date.parse(preview.expires_at) - Date.now()))
+    const end = setTimeout(expire, Math.max(0, previewDeadline - Date.now()))
     return () => {
       clearInterval(tick)
       clearTimeout(end)
     }
-  }, [preview])
+  }, [preview, previewDeadline])
+
+  // 応答が届かなかった生成で、サーバーの生成が終わるはずの時刻を過ぎたら、1 回だけ自動で探す（選んでいるインシデントだけ）。
+  const reachDeadline = useEffectEvent((target: Uncertain) => {
+    updateUncertain(target.incidentId, () => ({ passed: true }))
+    void search({ ...target, passed: true })
+  })
+  const waiting = uncertain !== null && !uncertain.passed ? uncertain : null
+  const waitingId = waiting?.incidentId
+  const waitingDeadline = waiting?.deadline
+  useEffect(() => {
+    if (waitingId === undefined || waitingDeadline === undefined) return
+    const end = setTimeout(() => {
+      const target = uncertainByIdRef.current[waitingId]
+      if (target) reachDeadline(target)
+    }, Math.max(0, waitingDeadline - Date.now()))
+    return () => clearTimeout(end)
+  }, [waitingId, waitingDeadline])
 
 
   const start = (next: Choice) => {
@@ -192,8 +269,10 @@ export function TimelineLlmSummary({ vcenters, timeoutSeconds, timeZone = 'UTC',
     }
     previewIncidentLlmText(next.incidentId, { kind: next.kind, target_scope: next.scope }, controller.signal).then(
       (data) => settle(() => {
+        const at = Date.now()
         setPreview(data)
-        setNow(Date.now())
+        setPreviewDeadline(at + Date.parse(data.expires_at) - Date.parse(data.server_time))
+        setNow(at)
       }),
       (err: unknown) => settle(() => {
         setError(incidentLlmPreviewErrorMessage(err))
@@ -206,8 +285,6 @@ export function TimelineLlmSummary({ vcenters, timeoutSeconds, timeZone = 'UTC',
   const send = (next: Choice) => {
     setPreview(null)
     setResult(null)
-    setUncertain(null)
-    setSearchNote(null)
     setError(null)
     setLoading(true)
     if (inflight.current) queued.current = next
@@ -217,7 +294,8 @@ export function TimelineLlmSummary({ vcenters, timeoutSeconds, timeZone = 'UTC',
   const choose = (patch: Partial<Choice>) => {
     const next = { ...choice, ...patch }
     // 対象の範囲だけを替えたときは、見ていた（作っていた・断られた）プレビューを新しい範囲で作り直す（計画書 13.8）。
-    const remake = patch.scope !== undefined && next.incidentId !== '' && (preview !== null || loading || error !== null)
+    const remake = patch.scope !== undefined && next.incidentId !== '' && !(next.incidentId in uncertainById)
+      && (preview !== null || loading || error !== null)
     discard()
     setChoice(next)
     if (!remake) return
@@ -228,35 +306,66 @@ export function TimelineLlmSummary({ vcenters, timeoutSeconds, timeZone = 'UTC',
     }, REMAKE_DELAY_MS)
   }
 
-  /** 応答が届かなかった生成の文を、保存した文の一覧から探す。見つかれば 1 件を読んで出す。 */
+  /** 選んだ（見つけた）保存した文を読んで出し、不確かな状態を解く。 */
+  const open = async (target: Uncertain, id: number, signal: AbortSignal) => {
+    const text = await getIncidentLlmText(target.incidentId, id, signal)
+    setResult({ text, dropped: null, recovered: true })
+    updateUncertain(target.incidentId, () => null)
+    focusNext.current = 'result'
+  }
+
+  /**
+   * 応答が届かなかった生成の文を、保存した文の一覧から探す。条件の合う文が 1 件なら読んで出し、2 件以上なら選ばせる。
+   * 探している間は選択を止めるので、結果は選んでいるインシデントのもの。
+   */
   const search = async (target: Uncertain) => {
     const signal = lifecycle.current.signal
     setSearching(true)
-    setSearchNote(null)
     try {
-      const items = await listIncidentLlmTexts(target.incidentId, signal)
-      const found = items.find((item) => !target.before.has(item.id) && item.kind === target.preview.kind
-        && item.target_scope === target.preview.target_scope
-        && sameInstant(item.period_from, target.preview.period_from) && sameInstant(item.period_to, target.preview.period_to)
-        && (target.generatedBy === null || item.generated_by === target.generatedBy))
-      if (found) {
-        const text = await getIncidentLlmText(target.incidentId, found.id, signal)
-        setResult({ text, dropped: 0, recovered: true })
-        setUncertain(null)
+      const matches = (await listIncidentLlmTexts(target.incidentId, signal)).filter(isMatch(target)).sort(oldestFirst)
+      const passed = target.passed || Date.now() >= target.deadline
+      if (matches.length === 1) {
+        await open(target, matches[0].id, signal)
+      } else if (matches.length > 1) {
+        updateUncertain(target.incidentId, () => ({ matches, note: null, passed }))
       } else {
-        setSearchNote('まだ見つかりません。サーバーで生成が続いているときは、少し待ってからもう一度確かめてください。')
+        updateUncertain(target.incidentId, () => ({
+          matches: [], passed, emptyAfterDeadline: passed,
+          note: passed ? 'まだ見つかりません。' : 'まだ見つかりません。サーバーで生成が続いているときは、少し待ってからもう一度確かめてください。',
+        }))
       }
     } catch (err) {
-      if (!signal.aborted) setSearchNote(`保存した文の一覧を読めませんでした。${toErrorMessage(err)}`)
+      if (!signal.aborted) {
+        updateUncertain(target.incidentId, () => ({ note: `保存した文の一覧を読めませんでした。${toErrorMessage(err)}`, emptyAfterDeadline: false }))
+      }
     } finally {
       if (!signal.aborted) setSearching(false)
     }
   }
 
+  const pick = async (target: Uncertain, id: number) => {
+    const signal = lifecycle.current.signal
+    setSearching(true)
+    try {
+      await open(target, id, signal)
+    } catch (err) {
+      if (!signal.aborted) updateUncertain(target.incidentId, () => ({ note: `保存した文を読めませんでした。${toErrorMessage(err)}` }))
+    } finally {
+      if (!signal.aborted) setSearching(false)
+    }
+  }
+
+  /** 生成が終わるはずの時刻を過ぎて探しても無かったので、このインシデントで送る内容を作れるようにする（利用者が選ぶ）。 */
+  const prepareAgain = () => {
+    updateUncertain(choice.incidentId, () => null)
+    focusNext.current = 'confirm'
+  }
+
   /** プレビューを LLM に送る。送る前からあった文を控えておき、応答が届かなかったときに探す手掛かりにする。 */
   const generate = async () => {
-    if (!preview || sendingRef.current) return
+    if (!preview || sendingRef.current || choice.incidentId in uncertainById) return
     const incidentId = choice.incidentId
+    const deadline = previewDeadline
     const signal = lifecycle.current.signal
     sendingRef.current = true
     setSending(true)
@@ -269,6 +378,7 @@ export function TimelineLlmSummary({ vcenters, timeoutSeconds, timeZone = 'UTC',
         if (!signal.aborted) setError(`保存した文の一覧を読めないため、送りませんでした。${toErrorMessage(err)}`)
         return
       }
+      const sentAt = Date.now()
       try {
         const text = await generateIncidentLlmText(
           incidentId, { preview_id: preview.preview_id, input_sha256: preview.input_sha256 },
@@ -276,21 +386,35 @@ export function TimelineLlmSummary({ vcenters, timeoutSeconds, timeZone = 'UTC',
         )
         setPreview(null)
         setResult({ text, dropped: text.dropped_sentences, recovered: false })
+        focusNext.current = 'result'
       } catch (err) {
         if (signal.aborted) return
         const failure = incidentLlmGenerateFailure(err)
         if (failure.outcome === 'keep') {
-          setError(failure.message)
+          // 送っている間は期限で消さないので、送り終えた時点で確かめ直す（期限切れのプレビューを送れる形で残さない）。
+          if (Date.now() < deadline) {
+            setError(failure.message)
+            return
+          }
+          setPreview(null)
+          setError(`${failure.message}プレビューの期限も切れました。「送る内容を確かめる」で作り直してください。`)
+          focusNext.current = 'error'
           return
         }
         setPreview(null)
         if (failure.outcome === 'remake') {
           setError(failure.message)
+          focusNext.current = 'error'
           if (err instanceof ApiError && err.errorCode === 'incident_gone') reloadList()
           return
         }
-        const target = { incidentId, before, preview, generatedBy: authEnabled ? incidentActorName(me) : null }
-        setUncertain(target)
+        const target: Uncertain = {
+          incidentId, before, preview, generatedBy: authEnabled ? incidentActorName(me) : null,
+          deadline: sentAt + (timeoutSeconds + SERVER_MARGIN_SECONDS) * 1000, passed: false, emptyAfterDeadline: false,
+          note: null, matches: [],
+        }
+        setUncertainById((all) => ({ ...all, [incidentId]: target }))
+        focusNext.current = 'uncertain'
         void search(target)
       }
     } finally {
@@ -302,7 +426,8 @@ export function TimelineLlmSummary({ vcenters, timeoutSeconds, timeZone = 'UTC',
   const vcenterName = (id: string) => vcenters.find((v) => v.id === id)?.name ?? id
   const selected = list?.items.find((item) => item.id === choice.incidentId)
   const over = preview !== null && preview.estimated_input_tokens > preview.max_input_tokens
-  const remaining = preview ? Math.max(0, Math.ceil((Date.parse(preview.expires_at) - now) / 60_000)) : 0
+  const remaining = preview ? Math.max(0, Math.ceil((previewDeadline - now) / 60_000)) : 0
+  const locked = sending || searching
   const status = sending ? 'LLM に送っています。' : result ? 'LLM の文を表示しました。'
     : loading ? '送る内容を作っています。' : preview ? '送る内容を表示しました。' : ''
 
@@ -317,7 +442,7 @@ export function TimelineLlmSummary({ vcenters, timeoutSeconds, timeZone = 'UTC',
           <p className="error-banner" role="alert">{listError}</p>
         ) : (
           <label>インシデント
-            <select value={choice.incidentId} disabled={list === null || sending} aria-busy={list === null}
+            <select value={choice.incidentId} disabled={list === null || locked} aria-busy={list === null}
               onChange={(event) => choose({ incidentId: event.target.value })}>
               <option value="">
                 {list === null ? '読み込み中…' : list.items.length === 0 ? 'インシデントはありません' : '選択してください'}
@@ -330,13 +455,13 @@ export function TimelineLlmSummary({ vcenters, timeoutSeconds, timeZone = 'UTC',
             </select>
           </label>
         )}
-        <button type="button" className="btn btn--gray" disabled={sending} onClick={reloadList}>インシデントの一覧を読み直す</button>
+        <button type="button" className="btn btn--gray" disabled={locked} onClick={reloadList}>インシデントの一覧を読み直す</button>
         <label>種類
-          <select value={choice.kind} disabled={sending} onChange={(event) => choose({ kind: event.target.value as IncidentLlmKind })}>
+          <select value={choice.kind} disabled={locked} onChange={(event) => choose({ kind: event.target.value as IncidentLlmKind })}>
             {INCIDENT_LLM_KINDS.map((kind) => <option key={kind} value={kind}>{INCIDENT_LLM_KIND_LABELS[kind]}</option>)}
           </select>
         </label>
-        <fieldset className="timeline-llm-summary__scope" disabled={sending}>
+        <fieldset className="timeline-llm-summary__scope" disabled={locked}>
           <legend>対象の範囲</legend>
           {(['all', 'linked'] as const).map((scope) => (
             <label key={scope}>
@@ -353,14 +478,18 @@ export function TimelineLlmSummary({ vcenters, timeoutSeconds, timeZone = 'UTC',
         </p>
       )}
       <div className="timeline-llm-summary__action">
-        <button type="button" className="btn btn--filled" disabled={loading || sending || choice.incidentId === ''}
-          onClick={() => { if (!loading && !sendingRef.current) send(choice) }}>
+        <button type="button" className="btn btn--filled" ref={confirmRef}
+          disabled={loading || locked || choice.incidentId === '' || uncertain !== null}
+          onClick={() => { if (!loading && !sendingRef.current && !(choice.incidentId in uncertainById)) send(choice) }}>
           {loading ? '作っています…' : '送る内容を確かめる'}
         </button>
-        <p className="hint">この操作では LLM に送りません。</p>
+        <p className="hint">
+          {uncertain ? '前の生成が保存されたかが分かるまで、このインシデントでは送る内容を作れません（下の案内を見てください）。'
+            : 'この操作では LLM に送りません。'}
+        </p>
       </div>
       <p className="visually-hidden" role="status">{status}</p>
-      {error && <p className="error-banner" role="alert">{error}</p>}
+      {error && <p className="error-banner" role="alert" ref={errorRef} tabIndex={-1}>{error}</p>}
       {preview && selected && (
         <>
           <LlmPreview preview={preview} incidentLabel={incidentChoiceLabel(selected, timeZone)} authEnabled={authEnabled}
@@ -371,29 +500,57 @@ export function TimelineLlmSummary({ vcenters, timeoutSeconds, timeZone = 'UTC',
             </button>
             <p className="hint">
               {sending
-                ? `送っています。応答まで最大 ${timeoutSeconds + 60} 秒ほどかかります。この画面を離れても、サーバーでは生成が続き、文は保存されます（取り消せません）。`
+                ? `送っています。応答まで最大 ${timeoutSeconds + SERVER_MARGIN_SECONDS} 秒ほどかかります。この画面を離れても、サーバーでは生成が続き、文は保存されます（取り消せません）。${SAVED_NOTE}`
                 : over
                   ? '見積もりの入力トークン数が上限を超えているため、送れません。減らし方は上の「見積もりの入力トークン数」を見てください。'
-                  : `上の「LLM に送る内容」を LLM に送ります。対応表は送りません。送った後は取り消せません。プレビューの残りは約 ${remaining} 分です（端末の時計で数えた目安）。`}
+                  : `上の「LLM に送る内容」を LLM に送ります。対応表は送りません。送った後は取り消せません。送るたびに LLM の費用がかかります。プレビューの残りは約 ${remaining} 分です。`}
             </p>
           </div>
         </>
       )}
       {uncertain && (
-        <div className="timeline-llm-summary__uncertain" role="alert">
+        <div className="timeline-llm-summary__uncertain" role="alert" ref={uncertainRef} tabIndex={-1}>
           <p>
-            {`応答が届かなかったため、生成できたかは分かりません。サーバーでは LLM への要求が続いていて、最大 ${timeoutSeconds} 秒ほどで文が保存されることがあります。同じプレビューでは送り直せません。保存した文を探して確かめてください。`}
+            {uncertain.passed
+              ? '応答が届かなかったため、生成できたかは分かりません。サーバーの生成が終わるはずの時刻を過ぎました。'
+              : `応答が届かなかったため、生成できたかは分かりません。サーバーでは LLM への要求が続いていることがあり、送ってから最大 ${timeoutSeconds + SERVER_MARGIN_SECONDS} 秒ほどで文が保存されることがあります。`}
+            {'二重に送らないよう、保存されたかが分かるまで、このインシデントでは送る内容を作れません。保存した文を探して確かめてください。'}
           </p>
-          {searchNote && <p>{searchNote}</p>}
-          <button type="button" className="btn btn--gray" disabled={searching} onClick={() => void search(uncertain)}>
-            {searching ? '探しています…' : '保存されたかを確かめる'}
-          </button>
+          {uncertain.note && <p>{uncertain.note}</p>}
+          {uncertain.matches.length > 1 && (
+            <>
+              <p>{`条件の合う文が ${uncertain.matches.length} 件あります。どれが今回の文かは分かりません。`}</p>
+              <ul className="timeline-llm-summary__matches">
+                {uncertain.matches.map((item) => (
+                  <li key={item.id}>
+                    <button type="button" className="btn btn--gray" disabled={searching} onClick={() => void pick(uncertain, item.id)}>
+                      {`この文を開く: 生成 ${formatIsoInTimeZone(item.generated_at, timeZone)}（${item.generated_by}）`}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          <div className="timeline-llm-summary__uncertain-actions">
+            <button type="button" className="btn btn--gray" disabled={searching} onClick={() => void search(uncertain)}>
+              {searching ? '探しています…' : '保存されたかを確かめる'}
+            </button>
+            <button type="button" className="btn btn--gray" disabled={searching || !uncertain.emptyAfterDeadline} onClick={prepareAgain}>
+              見つからないので、もう一度送る準備をする
+            </button>
+          </div>
+          <p className="hint">
+            {uncertain.emptyAfterDeadline
+              ? '送る準備をして送ると、もう一度 LLM に送ることになり、前の要求がサーバーで処理されていた場合は、LLM の費用と回数の枠（チャットと同じ 1 分あたりの枠）を 2 回分使うことがあります。'
+              : '生成が終わるはずの時刻を過ぎてから探して見つからなかったときに、もう一度送る準備ができます。送るともう一度 LLM に送ることになり、LLM の費用と回数の枠を 2 回分使うことがあります。'}
+          </p>
         </div>
       )}
       {result && (
         <>
           {result.recovered && <p className="hint">応答は届きませんでしたが、保存した文が見つかりました。</p>}
-          <LlmResult text={result.text} dropped={result.dropped} timeZone={timeZone} />
+          <LlmResult text={result.text} dropped={result.dropped} timeZone={timeZone} headingRef={resultHeading} />
+          <p className="hint">{`この文は保存しました。${SAVED_NOTE}`}</p>
         </>
       )}
     </section>

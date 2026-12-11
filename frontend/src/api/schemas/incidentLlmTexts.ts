@@ -47,6 +47,8 @@ export const incidentLlmPreviewSchema = z.object({
   estimated_input_tokens: count,
   max_input_tokens: count,
   token_trimmed: z.record(z.string(), count),
+  /** 応答を作ったときのサーバーの時刻。期限の残りは `expires_at` との差で数える（端末の時計のずれを除く。PR E2a-0）。 */
+  server_time: isoUtcDateTimeSchema,
   expires_at: isoUtcDateTimeSchema,
 })
 export type IncidentLlmPreview = z.infer<typeof incidentLlmPreviewSchema>
@@ -67,6 +69,8 @@ export const incidentLlmTextSummarySchema = z.object({
   period_to: isoUtcDateTimeSchema,
   generated_by: z.string(),
   generated_at: isoUtcDateTimeSchema,
+  /** 送った材料の指紋（プレビューの `input_sha256` と同じ値。PR E2a-0）。応答が届かなかった生成の文を見分けるのに使う。 */
+  input_sha256: z.string().regex(/^[0-9a-f]{64}$/),
 })
 export type IncidentLlmTextSummary = z.infer<typeof incidentLlmTextSummarySchema>
 
