@@ -374,3 +374,7 @@ def test_logging_dicts_quiet_the_db_drivers() -> None:
         assert loggers["aiosqlite"]["level"] == "INFO"
         assert loggers["asyncpg"]["level"] == "INFO"
         assert loggers["sqlalchemy.engine"]["level"] == "WARNING"
+        # LLM のクライアントは DEBUG で要求と応答の本文を出すので、INFO に固定する（PR D2b。計画書 8.4）。
+        for name in ("openai", "httpx", "httpcore", "langsmith", "langchain_core", "langchain_openai",
+                     "langchain_google_genai", "google_genai", "google", "copilot"):
+            assert loggers[name]["level"] == "INFO", name

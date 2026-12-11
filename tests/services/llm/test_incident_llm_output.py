@@ -304,12 +304,27 @@ def test_sections_have_their_own_limits() -> None:
     result = _validate({"period_summary": many, "suspects": suspects, "next_checks": many})
     assert {k: len(v) for k, v in result.body.items()} == output.SECTION_LIMITS
     assert sum(output.SECTION_LIMITS.values()) == output.MAX_SENTENCES == result.sentence_count == 12
+    # 区画の上限を超えた分も、捨てた項目に数える（20 + 20 + 20 − 12）。
+    assert result.dropped_sentences == 48
 
 
 def test_duplicate_sentences_are_kept_once() -> None:
     result = _validate({"period_summary": [{"text": "同じ", "refs": ["E1"]}, {"text": " 同じ ", "refs": ["A1"]}],
                         "next_checks": [{"text": "同じ", "refs": ["E1"]}]})
     assert _texts(result) == ["同じ"]
+    assert result.dropped_sentences == 2
+
+
+def test_dropped_sentences_count_every_kind_of_drop() -> None:
+    """根拠の誤り・根拠なし・名残・空の文を、捨てた項目の数に入れる（利用者に見せる数。6.2）。"""
+    result = _validate({"period_summary": [
+        {"text": "残る", "refs": ["E1"]},
+        {"text": "根拠の誤り", "refs": ["Z9"]},
+        {"text": "根拠なし", "refs": []},
+        {"text": "__LM_HOST_999__ を見る", "refs": ["E1"]},
+        {"text": "  ", "refs": ["E1"]},
+    ]})
+    assert (result.sentence_count, result.dropped_sentences) == (1, 4)
 
 
 def test_control_characters_are_removed_and_markup_is_kept_as_text() -> None:
@@ -461,7 +476,8 @@ async def test_copilot_gets_the_dedicated_prompt(monkeypatch) -> None:
     monkeypatch.setattr(copilot_cli_llm, "_run_copilot_cli_completion_base", fake)
     system, user = prompt.build_prompt("report_draft", "{}")
     assert await copilot_cli_llm.run_copilot_cli_incident_completion(Settings(), system_prompt=system, prompt=user) == "ok"
-    assert calls == [{"purpose": "chat", "system_prompt": system, "prompt": user}]
+    # ツールは渡さず、終わったらセッションのデータを消す（PR D2b のレビュー）。
+    assert calls == [{"purpose": "chat", "system_prompt": system, "prompt": user, "delete_session_data": True}]
 
 
 # --- モック（6.4） ---

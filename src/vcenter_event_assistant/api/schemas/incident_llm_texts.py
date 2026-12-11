@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from vcenter_event_assistant.api.schemas.base import UtcDateTime
 from vcenter_event_assistant.services.incidents import IncidentStatus
@@ -111,3 +111,18 @@ class IncidentLlmPreviewResponse(BaseModel):
     max_input_tokens: int
     token_trimmed: dict[str, int]
     expires_at: UtcDateTime
+
+
+class IncidentLlmGenerateResponse(IncidentLlmTextRead):
+    """生成の応答（PR D2b）。保存した 1 件に、出力の項目のうち保存しなかった数を足す（保存はしない）。"""
+
+    dropped_sentences: int
+
+
+class IncidentLlmGenerateRequest(BaseModel):
+    """生成の要求（PR D2b。計画書 4.2）。プレビューで受け取った ``preview_id`` と ``input_sha256`` だけを送る。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    preview_id: UUID
+    input_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")

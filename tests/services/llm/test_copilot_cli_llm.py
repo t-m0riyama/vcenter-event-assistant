@@ -355,3 +355,60 @@ def test_llm_failure_detail_guides_copilot_model_unavailable() -> None:
     detail = _llm_failure_detail_for_user(exc)
     assert "gpt-4o-mini" in detail
     assert "LLM_CHAT_MODEL" in detail
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_incident_completion_deletes_the_session_data(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, fails: bool,
+) -> None:
+    """生成（Issue #555）では、ディスクに残るセッションのデータ（匿名化した材料と出力）を消す。失敗しても消す。"""
+    import logging
+
+    from vcenter_event_assistant.services.llm.copilot_cli_llm import run_copilot_cli_incident_completion
+
+    calls: list[str] = []
+
+    class _FakeSession:
+        session_id = "s-1"
+
+        class _Data:
+            content = "応答"
+
+        async def send_and_wait(self, *_a: object, **_k: object) -> object:
+            if fails:
+                raise TimeoutError("idle")
+            return type("Ev", (), {"data": self._Data()})()
+
+        async def disconnect(self) -> None:
+            calls.append("disconnect")
+
+    class _FakeClient:
+        async def __aenter__(self) -> _FakeClient:
+            return self
+
+        async def __aexit__(self, *_exc: object) -> None:
+            calls.append("stop")
+
+        async def create_session(self, **_kwargs: object) -> _FakeSession:
+            return _FakeSession()
+
+        async def delete_session(self, session_id: str) -> None:
+            calls.append(f"delete:{session_id}")
+            raise RuntimeError("delete failed CANARY-COPILOT")
+
+    monkeypatch.setattr(
+        "vcenter_event_assistant.services.llm.copilot_cli_llm.CopilotClient", lambda *_a, **_k: _FakeClient(),
+    )
+    s = Settings(
+        database_url="sqlite+aiosqlite:///:memory:", llm_chat_provider="copilot_cli",  # type: ignore[arg-type]
+        llm_chat_api_key="ghp_test", llm_chat_model="gpt-4.1",
+    )
+    with caplog.at_level(logging.DEBUG):
+        if fails:
+            with pytest.raises(TimeoutError):
+                await run_copilot_cli_incident_completion(s, system_prompt="sys", prompt="p")
+        else:
+            assert await run_copilot_cli_incident_completion(s, system_prompt="sys", prompt="p") == "応答"
+    # 削除の失敗は要求を落とさない（元の結果か例外のまま）。ログには例外の型の名前だけを出す。
+    assert calls == ["disconnect", "delete:s-1", "stop"]
+    assert "CANARY-COPILOT" not in caplog.text and "RuntimeError" in caplog.text

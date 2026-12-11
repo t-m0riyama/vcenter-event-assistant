@@ -67,16 +67,26 @@
 
 #### LLM のプレビューの一時保存の削除
 
-インシデントの LLM の文（Issue #555）は、送る前のプレビューを表 `incident_llm_previews` に一時保存する。行には匿名化の対応表（トークンと元の名前）が入るため、期限を過ぎた行を消す。画面と API はまだ無く、今は行が作られない。
+インシデントの LLM の文（Issue #555）は、送る前のプレビューを表 `incident_llm_previews` に一時保存する。行には匿名化の対応表（トークンと元の名前）が入るため、期限を過ぎた行を消す。画面はまだ無い。
 
 - 期限は作ってから 15 分。期限を過ぎた行は生成に使えない。期限と間隔は固定で、環境変数は無い。
 - `purge_llm_previews` が 60 秒ごとに、全利用者の期限切れの行を消す。起動直後にも 1 回動く。アプリが動いている間は、期限からおおむね 1 分で消える（ほかの書き込みのロックを待つと遅れ、失敗した回は次の回で消える）。同時に動くのは 1 つまで。
 - 消すのは行で、元の名前の文字列は、SQLite のファイルの空き領域と、起動時の移行の前のバックアップ（停止中に残った期限切れの行も含む）には残りうる。PostgreSQL では VACUUM まで残る。SQLite の `secure_delete` は使わない。同じ名前は、インベントリやイベントなどほかの表にもともと平文で入っていて新しい露出にならず、`secure_delete` は全表の削除を重くするため。
 - アプリの停止では、ほかの定期ジョブと同じく 10 秒待ち、終わらなければ取り消す。取り消された回の削除はロールバックされ、次に起動したときの最初の実行で消える。
-- `SCHEDULER_ENABLED=false` ではこのジョブも動かない。その構成では、プレビューの作成と生成の要求が、先に期限切れの行を消してコミットする（プレビューは Issue #555 の PR D1、生成は PR D2 で入る）。次の要求が来るまでは行が残る。要求の先頭の削除が失敗しても要求は失敗にせず、`could not purge expired llm previews; continuing error_type=...` の警告を残す（期限切れの行は生成に使われない）。
+- `SCHEDULER_ENABLED=false` ではこのジョブも動かない。その構成では、プレビューの作成と生成の要求が、先に期限切れの行を消してコミットする。次の要求が来るまでは行が残る。要求の先頭の削除が失敗しても要求は失敗にせず、`could not purge expired llm previews; continuing error_type=...` の警告を残す（期限切れの行は生成に使われない）。
 - アプリが止まっている間は、どちらも動かないので行が残る。
 - ログ: 消したときは `purged expired llm previews count=...`、失敗したときは `llm preview purge failed`。
 - インシデントを消すと（admin の削除、`INCIDENT_RETENTION_DAYS` による削除）、そのインシデントのプレビューと、生成した文（`incident_llm_texts`）も一緒に消える。
+
+#### インシデントの LLM の生成
+
+`POST /api/incidents/{id}/llm-texts`（Issue #555 の PR D2b）は、プレビューの一時保存を 1 回だけ使って LLM に送り、生成した文を保存する。`INCIDENT_LLM_SUMMARY_ENABLED`（既定 `false`）が偽の間は使えない。
+
+- 費用と負荷の上限: 同じ利用者の生成は、1 つのプロセスで同時に 1 件まで。レート制限はチャットと同じ枠（60 秒）を分け合う。全体の同時実行と、1 日の件数の上限は無い。複数のワーカーで動かすと、利用者ごとの同時実行の上限はワーカーの数の倍になる。
+- 保存の上限（1 インシデント 200 件）は、LLM を呼ぶ前と保存の時点の 2 回確かめる。上限まで残り 1 件のときに別々の利用者が同時に生成すると、LLM は 2 回呼ばれ、後から保存する側は 409（`incident_llm_text_limit`）になって文は保存されない。
+- 時間切れはチャットの LLM の `timeout_seconds` と同じ。利用者が画面を閉じても LLM への要求は止めず、返った文を保存する。アプリの停止で取り消された生成は何も保存せず、監査に `incident.llm_text.generate_failed`（`reason=cancelled`）が残る。
+- 想定外の失敗（保存の時点の DB の失敗など）は 500（`incident_llm_generate_error`）になり、ログと監査には例外の型の名前だけが残る。
+- copilot_cli: 生成が終わると、CLI のセッションを切断したうえで `delete_session` でセッションのデータの削除を要求する（SDK の説明では、切断だけではディスクのセッションのデータが残る）。削除に失敗したときは `could not delete copilot cli session data error_type=...` の警告を残し、CLI の保存先に匿名化した材料と出力が残ることがある。本物の CLI で削除されることは確かめていない。また、SDK はクライアントを閉じるとき CLI のプロセスの終了を同期で最大 5 秒待つので、その間はアプリのほかの処理が止まる（生成の取り消しのときも同じ）。
 
 ### 2.4 設定依存の監視ポイント
 
@@ -107,6 +117,7 @@
 - 本番は `APP_LOG_FILE` と `UVICORN_LOG_FILE` を分離設定する
 - `LOG_LEVEL` は通常 `INFO`、調査時のみ一時的に `DEBUG`
 - DB のドライバのロガー（`aiosqlite`・`asyncpg` は INFO、`sqlalchemy.engine` は WARNING）は、`LOG_LEVEL` にかかわらず固定する。`DEBUG` でも、実行した SQL とそのパラメータ（LLM の対応表の原文や生成した文の本文を含む）はログに出ない。コレクタワーカーのログの構成も同じ。
+- LLM のクライアントのロガー（`openai`・`httpx`・`httpcore`・`urllib3`・`langsmith`・`langchain`・`langchain_core`・`langchain_openai`・`langchain_google_genai`・`google_genai`・`google`・`copilot`）も、`LOG_LEVEL` にかかわらず INFO に固定する。`DEBUG` でも、チャットとインシデントの LLM の生成で送る要求と応答の本文（匿名化した材料と指示の文、LLM の出力）はログに出ない。`httpx` の INFO は要求の行（方法・URL・状態）だけを出す。環境変数 `OPENAI_LOG` は設定しない（openai のライブラリは、これを `debug` にすると import の時点で自分のロガーを DEBUG にする）。
 
 #### HTTP リクエスト本文の上限
 

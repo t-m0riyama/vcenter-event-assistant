@@ -147,6 +147,8 @@ _RATE_LIMITED_PATTERNS: tuple[tuple[str, tuple[str, ...], str, int], ...] = tupl
         ("GET", "/api/incidents/*/export", "incident_timeline_view", 60),
         # LLM の要約のプレビュー（Issue #555）は、タイムラインを区画の数（最大 5）だけ組み立てる。
         ("POST", "/api/incidents/*/llm-texts/preview", "incident_timeline_view", 60),
+        # 生成（PR D2b）は外部の LLM を呼ぶので、チャットと同じ枠で数える。
+        ("POST", "/api/incidents/*/llm-texts", "chat", 60),
     )
 )
 
