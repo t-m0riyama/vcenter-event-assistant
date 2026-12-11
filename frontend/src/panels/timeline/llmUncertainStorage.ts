@@ -13,6 +13,8 @@ import { INCIDENT_LLM_KINDS } from '../../api/schemas/incidentLlmTexts'
 const PREFIX = 'vea.incidentLlmUncertain.v1'
 /** これより古い値は捨てる（サーバーの生成はとうに終わっており、探す手掛かりとしても古い）。 */
 export const UNCERTAIN_STORAGE_MAX_AGE_MS = 24 * 3600_000
+/** 送った時刻がこれより先の未来の値は捨てる（書き換えられた値で、そのタブで送れないままにしない）。端末の時計のずれは許す。 */
+export const UNCERTAIN_STORAGE_FUTURE_MS = 5 * 60_000
 
 const storedSchema = z.object({
   sent_at: z.number(),
@@ -37,6 +39,19 @@ export function uncertainStorageOwner(me: Pick<Me, 'auth_enabled' | 'principal_i
 
 const keyOf = (owner: string, incidentId: string) => `${PREFIX}:${owner}:${incidentId}`
 
+/** 送る前に、残せるかを確かめる（残せないなら、読み直すと二重に送ることがある旨を送る前に出す）。 */
+export function uncertainStorageWritable(owner: string | null): boolean {
+  if (owner === null) return false
+  try {
+    const probe = `${PREFIX}:probe`
+    globalThis.sessionStorage.setItem(probe, '1')
+    globalThis.sessionStorage.removeItem(probe)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** 書けたら true。ストレージが使えない（無い・容量・禁止）ときは false。 */
 export function saveUncertain(owner: string | null, incidentId: string, value: StoredUncertain): boolean {
   if (owner === null) return false
@@ -48,7 +63,7 @@ export function saveUncertain(owner: string | null, incidentId: string, value: S
   }
 }
 
-/** 戻す。壊れた値と古い値は消して null を返す。 */
+/** 戻す。壊れた値・古い値・送った時刻が先の未来の値は消して null を返す。 */
 export function loadUncertain(owner: string | null, incidentId: string, now: number): StoredUncertain | null {
   if (owner === null) return null
   const key = keyOf(owner, incidentId)
@@ -56,7 +71,8 @@ export function loadUncertain(owner: string | null, incidentId: string, now: num
     const raw = globalThis.sessionStorage.getItem(key)
     if (raw === null) return null
     const parsed = storedSchema.safeParse(JSON.parse(raw))
-    if (parsed.success && now - parsed.data.sent_at <= UNCERTAIN_STORAGE_MAX_AGE_MS) return parsed.data
+    if (parsed.success && now - parsed.data.sent_at <= UNCERTAIN_STORAGE_MAX_AGE_MS
+      && parsed.data.sent_at <= now + UNCERTAIN_STORAGE_FUTURE_MS) return parsed.data
   } catch {
     // JSON として読めない値は、下で消す。
   }

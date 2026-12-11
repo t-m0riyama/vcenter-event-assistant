@@ -1,7 +1,7 @@
 /**
  * @vitest-environment happy-dom
  */
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Me, Role } from './api/schemas'
 import { AuthContext } from './auth/authContext'
@@ -57,7 +57,8 @@ describe('App: タイムラインの LLM の要約の区画（Issue #555 の PR 
   it('operator には区画を出し、インシデントの一覧を読む', async () => {
     renderAs('operator')
     expect(await screen.findByRole('region', { name: SECTION }, { timeout: 10_000 })).toBeInTheDocument()
-    expect(sectionRequests().length).toBeGreaterThan(0)
+    // 区画が出てから一覧を読む要求が出るまでに間があるので、待つ（負荷が高いと 1 回落ちた）。
+    await waitFor(() => expect(sectionRequests().length).toBeGreaterThan(0), { timeout: 10_000 })
   })
 
   it('時間切れのキーを返さないサーバーでは、operator にも区画を出さない', async () => {
