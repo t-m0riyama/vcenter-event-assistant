@@ -5869,6 +5869,20 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         const detail = `記録の始まり ${formatIsoInTimeZone(SINCE, 'UTC', { omitSeconds: true })}。`
         expect(line.getAttribute('title')).toContain(detail)
         expect(patterns.getAllByText((content) => content.includes(detail)).length).toBeGreaterThan(1)
+        // 単独の検知とメンバーの回数の行そのものが、そのパターンで絞った対象の詳細の一覧へのリンク（Issue #574 の PR C2）。
+        // 名前は見えている文にホスト名を足す（同じ文の行が並んでも見分ける）。まとまりの行はリンクにしない。
+        const singleLink = patterns.getByRole('link', {
+          name: `${line.textContent}（${DETECTED_PATTERN.entity_name} の過去の検知の一覧を開く）`,
+        })
+        expect(singleLink).toBe(line.closest('a'))
+        expect(singleLink).toHaveAttribute(
+          'href', `#/entity/${VC}/${DETECTED_PATTERN.entity_moid}?pattern=${DETECTED_PATTERN.pattern_id}`,
+        )
+        expect(card.getByRole('link', { name: /^過去の検知: .*（esx-a の過去の検知の一覧を開く）$/ }))
+          .toHaveAttribute('href', `#/entity/${VC}/host-1?pattern=${members[0].pattern_id}`)
+        expect(card.getAllByRole('link', { name: /^過去の検知:/ })).toHaveLength(1)
+        expect(card.getByText(/^過去の検知: まとまりとしては/).closest('a')).toBeNull()
+        expect(patterns.queryByRole('link', { name: '過去の検知を見る' })).not.toBeInTheDocument()
         // 目安であることと、原因が同じとは限らないことは「説明」の中に書く。
         expect(patterns.getAllByText(/原因が同じとは限りません/).length).toBeGreaterThan(0)
         expect(patterns.queryByText(/0 回/)).not.toBeInTheDocument()
@@ -5882,6 +5896,9 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
         expect(patterns.getByText('過去の検知: 回数は不明（記録ジョブが動いていない）')).toBeVisible()
         expect(patterns.queryByText(/初めて/)).not.toBeInTheDocument()
+        // 記録していなくても、止める前の行が残っていることがあるので一覧へのリンクにする（PR C2）
+        expect(patterns.getByText('過去の検知: 回数は不明（記録ジョブが動いていない）').closest('a'))
+          .toHaveAttribute('href', `#/entity/${VC}/${DETECTED_PATTERN.entity_moid}?pattern=${DETECTED_PATTERN.pattern_id}`)
       })
 
       it('history の無い結果（保存済みの古い結果）では出さない', async () => {
@@ -5890,7 +5907,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         await answer(0, grouped([group(), { kind: 'detection', detection: DETECTED_PATTERN }], 2))
         const patterns = within(await screen.findByRole('region', { name: '検知した障害パターン' }))
         expect(patterns.getByText('デバイス naa.600a のホスト 3 台')).toBeVisible()
-        expect(patterns.queryByText(/過去の検知/)).not.toBeInTheDocument()
+        expect(patterns.queryByText(/^過去の検知:/)).not.toBeInTheDocument()
       })
     })
   })

@@ -397,6 +397,7 @@ export default function App() {
               active={active}
               onBack={backFromEntity}
               perfSampleIntervalSeconds={retention?.perf_sample_interval_seconds ?? null}
+              eventRetentionDays={retention?.event_retention_days ?? null}
             />
           </Suspense>
         ),
@@ -416,6 +417,7 @@ export default function App() {
       openIncidentSnapshot,
       openMetricsReplay,
       retention?.perf_sample_interval_seconds,
+      retention?.event_retention_days,
       snapshotToOpen,
     ],
   )

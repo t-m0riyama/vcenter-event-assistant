@@ -103,7 +103,15 @@ DROP_ORDER = (
 
 EXPIRED_EMPTY = "期限切れ: 期限までに材料を集められませんでした。この行に材料はありません（何も無かったという意味ではありません）。"
 EXPIRED_PARTIAL = "期限切れ: 期限までにタイムラインを集められませんでした。1 段目の材料は残しています。"
-EVIDENCE_TOO_LARGE = "1 段目の材料が大きさの上限（8 MiB）を超えたため、保存していません。"
+
+
+def too_large_marker() -> dict[str, Any]:
+    """1 段目の材料が、全部の節を外しても大きさの上限を超えたときに残す印。
+
+    材料は保存しないが、NULL（保持期間の掃除で消した行）と見分けられるようにする。集めた節は無いので
+    ``has_material`` は False（上限に数えず、期限切れ・失敗の文も「材料なし」の側）。``capture_error`` は使わない。
+    """
+    return {"schema_version": SCHEMA_VERSION, "too_large": True, "omitted": list(SECTIONS)}
 
 
 #: 2 段目の失敗の理由（材料の有無の文は ``failure_text`` で足す）。
@@ -243,7 +251,14 @@ def not_collected(reason: str) -> dict[str, Any]:
 
 
 def section_failed(exc: BaseException) -> dict[str, Any]:
-    return {"status": "failed", "reason": f"集める処理が失敗しました（{type(exc).__name__}）。"}
+    """失敗した節。文は型の名前だけ。一時的な DB の失敗（``is_transient``）なら ``transient`` を付ける。
+
+    一時的かどうかは、ここ（値を捨てる前）で見分けて節に載せ、``collect_first_stage`` の判断まで運ぶ。
+    """
+    section: dict[str, Any] = {"status": "failed", "reason": f"集める処理が失敗しました（{type(exc).__name__}）。"}
+    if is_transient(exc):
+        section["transient"] = True
+    return section
 
 
 def has_material(evidence: Any) -> bool:
@@ -473,6 +488,10 @@ class AllSectionsFailed(Exception):
     """集めた節が 1 つも無く、失敗した節がある（行の失敗として数え、``pending`` のまま次の回に回す）。"""
 
 
+class TransientSections(TransientDatabaseError):
+    """節の読み取りが一時的な DB の失敗に当たった。この回は保存せず、数えずに次の回に回す。"""
+
+
 async def collect_first_stage(
     settings: Settings, work: _Work, *, now: datetime, rule_type: str | None,
 ) -> dict[str, Any]:
@@ -510,6 +529,12 @@ async def collect_first_stage(
         ),
     }
     statuses = {payload[name]["status"] for name in SECTIONS}
+    transient = any(payload[name].get("transient") for name in SECTIONS)
+    # 一時的な失敗の節が 1 つでもあれば、取り直す機会を捨てない（保存せず、数えずに次の回へ）。ただし
+    # capture_due_at を過ぎてもロックが続くなら、集められた節だけで進める（2 段目を止めないため）。集めた節が
+    # 1 つも無いうちは進めず、期限（deadline_at）まで取り直す。
+    if transient and ("collected" not in statuses or now < work.due_at):
+        raise TransientSections()
     if "collected" not in statuses and "failed" in statuses:
         raise AllSectionsFailed()
     return payload
@@ -546,13 +571,12 @@ async def _save_first_stage(
 ) -> int:
     """``pending`` のままの行だけを ``partial`` にする。戻り値は書いた行の数（先に閉じられていれば 0）。
 
-    ``payload`` が None（全部外しても大きさの上限を超えた）なら材料は保存せず、理由を ``capture_error`` に残す。
+    ``payload`` が None（全部外しても大きさの上限を超えた）なら材料は保存せず、``too_large_marker`` の印を残す。
     """
-    values: dict[str, Any] = {"capture_status": "partial", "updated_at": now}
-    if payload is None:
-        values["capture_error"] = EVIDENCE_TOO_LARGE
-    else:
-        values.update(evidence_payload=payload, capture_error=None)
+    values: dict[str, Any] = {
+        "capture_status": "partial", "updated_at": now, "capture_error": None,
+        "evidence_payload": too_large_marker() if payload is None else payload,
+    }
     async with session_scope(settings=settings) as session:
         result = await _write(session.execute(
             update(AlertEvidenceCapture)

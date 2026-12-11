@@ -405,6 +405,20 @@ describe('EntityDetailPanel', () => {
     expect(calls).toHaveLength(1)
   })
 
+  it('パターンで絞って開いた詳細で期間を変えても、URL の pattern を残し、区画に渡し続ける（レビューの E1）', async () => {
+    const probe: EntitySection = {
+      id: 'probe', title: '絞り', appliesTo: historySection,
+      render: ({ pattern, range }) => <p>絞り {String(pattern)} {range}</p>,
+    }
+    setHash(`#/entity/${VC}/host-10?pattern=host-conn-flapping`)
+    renderPanel({ sections: [probe] })
+    await answer(0, jsonResponse(summary()))
+    expect(await screen.findByText('絞り host-conn-flapping 24h')).toBeInTheDocument()
+    fireEvent.change(screen.getByRole('combobox', { name: '期間' }), { target: { value: '6h' } })
+    expect(window.location.hash).toBe(`#/entity/${VC}/host-10?range=6h&pattern=host-conn-flapping`)
+    expect(await screen.findByText('絞り host-conn-flapping 6h')).toBeInTheDocument()
+  })
+
   it('「タイムラインで見る」は同じ vCenter・対象・期間でタイムラインを開く', async () => {
     setHash(`#/entity/${VC}/host-10?range=6h`)
     renderPanel()
