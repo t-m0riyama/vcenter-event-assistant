@@ -31,6 +31,7 @@ MAX_RAW_OUTPUT_CHARS = 60_000
 #: 根拠の ``label`` の字数（5.3）。
 MAX_LABEL_CHARS = 80
 _ELLIPSIS = "…"
+_DECODER = json.JSONDecoder()
 
 # 改行とタブのほかの制御文字（C0・C1）と、双方向の制御文字は保存しない。
 _CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f؜‎‏‪-‮⁦-⁩]")
@@ -157,13 +158,16 @@ def _rows(node: Any) -> Any:
 
 
 def _parse(raw: str) -> _Output:
-    """最初の ``{`` から最後の ``}`` までを JSON として読む（囲み・前置き・後書き・BOM を許す）。形は厳しく見る。"""
+    """最初の ``{`` から、それに対応する ``}`` までを JSON として読む（囲み・前置き・後書き・BOM を許す）。
+
+    後ろの文は読まない（後書きに ``}`` があってもよい）。形は厳しく見る。
+    """
     if len(raw) > MAX_RAW_OUTPUT_CHARS:
         raise OutputInvalid("output too long")
-    start, end = raw.find("{"), raw.rfind("}")
+    start = raw.find("{")
     try:
-        if 0 <= start < end:
-            return _Output.model_validate(json.loads(raw[start:end + 1]))
+        if start >= 0:
+            return _Output.model_validate(_DECODER.raw_decode(raw, start)[0])
     except (ValueError, ValidationError, RecursionError):
         # 例外の文に出力の中身が入るので、連鎖させない。深い入れ子は RecursionError になる。
         pass

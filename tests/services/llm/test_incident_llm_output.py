@@ -127,6 +127,28 @@ def test_token_categories_are_listed_in_one_place() -> None:
         LlmAnonymizer().token_for("unknown_kind", "x")
 
 
+def test_every_category_the_material_uses_is_listed() -> None:
+    """材料の分類が使う区分が、すべて一覧にあること（一覧に無いと ``token_for`` が断り、プレビューが失敗する）。
+
+    出力のモジュールは材料を import できない（漏れ止めの規則）ので、一覧を材料から作らず、このテストで確かめる。
+    """
+    import inspect
+    import re as re_module
+
+    from vcenter_event_assistant.services.llm import incident_llm_material as material
+    from vcenter_event_assistant.services.llm.llm_anonymization import TOKEN_CATEGORIES
+
+    source = inspect.getsource(material)
+    used = set(re_module.findall(r'"I:([a-z_]+)"', source))
+    used |= set(re_module.findall(r'_ident\("([a-z_]+)"', source))
+    used |= set(re_module.findall(r'token_for\("([a-z_]+)"', source))
+    used |= set(re_module.findall(r'category = "([a-z_]+)"', source))
+    used |= set(material._PARAMETER_CATEGORIES.values())
+    used |= {material._entity_category(t) for t in (*material.values.HOST_ENTITY_TYPES, "VirtualMachine", None)}
+    assert {"host", "moid", "datastore", "nic", "command"} <= used
+    assert used <= TOKEN_CATEGORIES, sorted(used - TOKEN_CATEGORIES)
+
+
 # --- 検証（6.2、9.3） ---
 
 
@@ -166,6 +188,7 @@ def test_unreadable_output_fails(raw: str) -> None:
 
 @pytest.mark.parametrize("wrap", [
     "```json\n{}\n```", "```JSON\n{}\n```", "```\n{}\n```", "```json {}```", "```json\n{}\n```\n以上です。",
+    "```json\n{}\n```\n補足: {E1} を参照",
     "以下です。\n{}", "\ufeff{}", "{}\n\n",
 ])
 def test_the_json_object_is_read_from_surrounding_text(wrap: str) -> None:
