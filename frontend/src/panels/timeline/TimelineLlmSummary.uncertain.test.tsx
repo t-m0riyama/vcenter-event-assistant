@@ -149,6 +149,14 @@ describe('TimelineLlmSummary の応答が不確かなときと期限', () => {
     await advance(DEADLINE_MS)
     expect(screen.getByText(/保存した文の一覧を読めませんでした/)).toBeInTheDocument()
     expect(screen.getByRole('button', AGAIN)).toBeDisabled()
+    // 一度は空と分かって押せるようになっても、探し直して読めなければ、また押せなくする。
+    fireEvent.click(screen.getByRole('button', CHECK))
+    await advance(0)
+    expect(screen.getByRole('button', AGAIN)).toBeEnabled()
+    api.listIncidentLlmTexts.mockRejectedValueOnce(new ApiError('x', 500, null))
+    fireEvent.click(screen.getByRole('button', CHECK))
+    await advance(0)
+    expect(screen.getByRole('button', AGAIN)).toBeDisabled()
   })
 
   it('探すのは、送ったプレビューと指紋・種類・期間・生成した人が同じで、送る前に無かった文だけ', async () => {
