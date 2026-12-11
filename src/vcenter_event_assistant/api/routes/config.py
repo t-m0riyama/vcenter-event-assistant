@@ -12,6 +12,8 @@ from vcenter_event_assistant.services.chat.chat_web_search import (
 )
 from vcenter_event_assistant.services.llm.llm_profile import (
     chat_provider_supports_images,
+    incident_llm_summary_available,
+    resolve_llm_profile,
 )
 from vcenter_event_assistant.settings import Settings
 
@@ -36,4 +38,7 @@ async def get_app_config(
         diagnostics_enabled=settings.diagnostics_enabled,
         baseline_enabled=settings.baseline_enabled,
         baseline_weeks=settings.baseline_weeks,
+        incident_llm_summary_enabled=settings.incident_llm_summary_enabled,
+        incident_llm_summary_available=incident_llm_summary_available(settings),
+        incident_llm_summary_timeout_seconds=resolve_llm_profile(settings, purpose="chat").timeout_seconds,
     )
