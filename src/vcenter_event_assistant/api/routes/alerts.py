@@ -3,12 +3,18 @@ import uuid
 from collections.abc import AsyncIterator
 from typing import Annotated, get_args
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import case, delete, desc, func, literal, select, update
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from sqlalchemy import ColumnElement, case, delete, desc, func, literal, select, true, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
-from vcenter_event_assistant.api.auth_deps import RequireAdmin, RequireOperator, RequireViewer
+from vcenter_event_assistant.api.auth_deps import (
+    Principal,
+    RequireAdmin,
+    RequireOperator,
+    RequireViewer,
+    get_current_principal,
+)
 from vcenter_event_assistant.api.deps import get_app_settings, get_session
 from vcenter_event_assistant.api.import_guards import reject_empty_destructive_import
 from vcenter_event_assistant.api.schemas import (
@@ -22,11 +28,13 @@ from vcenter_event_assistant.api.schemas.alerts import (
     ensure_alert_rule_config_json,
     validate_alert_rule_config,
 )
+from vcenter_event_assistant.auth.audit import audit
 from vcenter_event_assistant.db.models import AlertRule, AlertHistory, AlertState
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.alert_history_read import AlertHistoryTarget, resolve_alert_history_targets
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
 from vcenter_event_assistant.services.alerting.alert_eval_common import MANUALLY_RESOLVABLE_RULE_TYPES
+from vcenter_event_assistant.services.incident_timeline_snapshot import alert_rule_captures_evidence
 from vcenter_event_assistant.settings import Settings
 
 router = APIRouter(prefix="/alerts", tags=["alerts"])
@@ -52,6 +60,42 @@ async def list_alert_rules(session: AsyncSession = Depends(get_session)):
     res = await session.execute(select(AlertRule).order_by(AlertRule.name.asc()))
     return list(res.scalars().all())
 
+CAPTURE_EVIDENCE = "capture_evidence"
+
+
+def _audit_capture_evidence(request: Request, principal: Principal, operation: str, **fields: object) -> None:
+    """発火時の材料（Issue #577）の設定を、確定の後に監査ログへ残す（PR E1c）。
+
+    ルールの ID と値（読み込みは切り替わった数）だけを書く。ルールの名前・``config`` のほかの値は書かない。
+    """
+    audit(
+        "alert_rule.capture_evidence",
+        username=principal.username,
+        user_id=principal.user_id,
+        ip=request.client.host if request.client else None,
+        operation=operation,
+        **fields,
+    )
+
+
+def config_update_value(config: dict) -> ColumnElement:
+    """変更（PATCH）で書く ``config`` の値。``capture_evidence`` を送らなかったときは、今の値を保つ（PR E1c）。
+
+    外すのは明示の ``false`` だけにする（欄を知らないクライアントの編集で、黙って外れないように）。今の値は
+    更新文の中で読む（更新前に読むと、SQLite の同時更新で書き込み待ちと競合する）。``as_boolean`` は方言ごとの
+    JSON の読み方（PostgreSQL は ``->>``、SQLite は ``JSON_EXTRACT``）に直る。欄が無いと NULL で、else に落ちる。
+    """
+    config_type = AlertRule.__table__.c.config.type
+    sent = literal(config, type_=config_type)
+    if CAPTURE_EVIDENCE in config:
+        return sent
+    return case(
+        (AlertRule.config[CAPTURE_EVIDENCE].as_boolean() == true(),
+         literal({**config, CAPTURE_EVIDENCE: True}, type_=config_type)),
+        else_=sent,
+    )
+
+
 def _config_for_save(body: AlertRuleCreate) -> dict:
     try:
         ensure_alert_rule_config_json(body.config)
@@ -61,7 +105,12 @@ def _config_for_save(body: AlertRuleCreate) -> dict:
 
 
 @router.post("/rules", dependencies=[RequireAdmin], response_model=AlertRuleRead, status_code=status.HTTP_201_CREATED)
-async def create_alert_rule(body: AlertRuleCreate, session: AsyncSession = Depends(get_session)):
+async def create_alert_rule(
+    body: AlertRuleCreate,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    principal: Principal = Depends(get_current_principal),
+):
     config = _config_for_save(body)
     # 同名のルールがないかチェック
     res = await session.execute(select(AlertRule.id).where(AlertRule.name == body.name))
@@ -83,6 +132,9 @@ async def create_alert_rule(body: AlertRuleCreate, session: AsyncSession = Depen
             raise HTTPException(status_code=409, detail="Alert rule with this name already exists") from exc
         raise
     await session.refresh(rule)
+    if CAPTURE_EVIDENCE in config:
+        await session.commit()
+        _audit_capture_evidence(request, principal, "create", rule_id=rule.id, enabled=config[CAPTURE_EVIDENCE])
     return rule
 
 async def _alert_rule_update_session(
@@ -96,7 +148,9 @@ async def _alert_rule_update_session(
 async def patch_alert_rule(
     rule_id: int,
     body: AlertRuleUpdate,
+    request: Request,
     session: AsyncSession = Depends(_alert_rule_update_session, scope="function"),
+    principal: Principal = Depends(get_current_principal),
 ):
     changes = body.model_dump(exclude={"revision"}, exclude_none=True)
     criteria = [AlertRule.id == rule_id, AlertRule.revision == body.revision]
@@ -106,6 +160,7 @@ async def patch_alert_rule(
             ensure_alert_rule_config_json(body.config)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        value = config_update_value(body.config)
         for rule_type in get_args(AlertRuleType):
             try:
                 config = validate_alert_rule_config(rule_type, body.config)
@@ -114,11 +169,8 @@ async def patch_alert_rule(
                 continue
             if config != body.config:
                 # 対象の種類と版を更新文で確かめてから、その種類の正規化を適用する。
-                config_type = AlertRule.__table__.c.config.type
-                changes["config"] = case(
-                    (AlertRule.rule_type == rule_type, literal(config, type_=config_type)),
-                    else_=literal(body.config, type_=config_type),
-                )
+                value = case((AlertRule.rule_type == rule_type, config_update_value(config)), else_=value)
+        changes["config"] = value
         if config_errors:
             criteria.append(AlertRule.rule_type.not_in(list(config_errors)))
     # 更新前に読み取ると、SQLite の同時更新で書き込み待ちと競合する。
@@ -135,6 +187,11 @@ async def patch_alert_rule(
             raise HTTPException(status_code=409, detail="Alert rule with this name already exists") from exc
         raise
     if rule is not None:
+        if body.config is not None and CAPTURE_EVIDENCE in body.config:
+            await session.commit()
+            _audit_capture_evidence(
+                request, principal, "update", rule_id=rule.id, enabled=body.config[CAPTURE_EVIDENCE],
+            )
         return rule
 
     existing = (await session.execute(
@@ -162,7 +219,9 @@ async def delete_alert_rule(rule_id: int, session: AsyncSession = Depends(get_se
 @router.post("/rules/import", dependencies=[RequireAdmin], response_model=AlertRulesImportResponse)
 async def import_alert_rules(
     body: AlertRulesImportRequest,
+    request: Request,
     session: AsyncSession = Depends(get_session),
+    principal: Principal = Depends(get_current_principal),
 ) -> AlertRulesImportResponse:
     configs = [_config_for_save(rule) for rule in body.rules]
     names_in_file = [rule.name for rule in body.rules]
@@ -184,6 +243,7 @@ async def import_alert_rules(
     else:
         from sqlalchemy.dialects.sqlite import insert as dialect_insert
 
+    before = await _capturing_names(session, names_in_file)
     for imported_rule, config in zip(body.rules, configs, strict=True):
         values = imported_rule.model_dump(exclude={"name", "config"})
         values["config"] = config
@@ -199,7 +259,20 @@ async def import_alert_rules(
         await session.execute(delete(AlertRule).where(~AlertRule.name.in_(names_in_file)))
 
     rules_count = (await session.execute(select(func.count()).select_from(AlertRule))).scalar_one()
+    # 読み込みはファイルを正とする置き換え（欄の無い古い形はオフ）。切り替わったルールの数を監査に残す。
+    after = await _capturing_names(session, names_in_file)
+    if before != after:
+        await session.commit()
+        _audit_capture_evidence(
+            request, principal, "import", enabled=len(after - before), disabled=len(before - after),
+        )
     return AlertRulesImportResponse(rules_count=rules_count)
+
+
+async def _capturing_names(session: AsyncSession, names: list[str]) -> set[str]:
+    """名前のうち、材料を集める設定（``capture_evidence`` が True）のルールの名前。"""
+    rows = await session.execute(select(AlertRule.name, AlertRule.config).where(AlertRule.name.in_(names)))
+    return {name for name, config in rows if alert_rule_captures_evidence(config)}
 
 def _history_item_to_read(
     item: AlertHistory, target: AlertHistoryTarget, firing_keys: set[tuple[int, str]],

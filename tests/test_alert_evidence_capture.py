@@ -1,6 +1,7 @@
 """発火時の材料の軽い行（Issue #577 の PR D）。作る条件・上限・失敗の切り離し・保持期間。
 
-材料を集めるルールは、API が ``capture_evidence`` を断るので（PR D の間）、DB に直接入れて作る。
+材料を集めるルールは DB に直接入れて作る（API の受け付けは PR E1c。そちらは ``test_alert_evidence_rules_api.py``・
+``test_alert_evidence_api_flow.py``）。
 """
 
 from __future__ import annotations
