@@ -92,11 +92,14 @@ test('送る内容を確かめて LLM に送り、根拠の付いた結果を出
   await section.getByRole('button', { name: '送る内容を確かめる' }).click()
   await expect(section.getByRole('region', { name: '送る内容の確認' })).toBeVisible()
   const send = section.getByRole('button', { name: 'LLM に送る' })
-  await expect(section).toContainText('対応表は送りません。送った後は取り消せません。プレビューの残りは約 15 分')
+  await expect(section).toContainText('対応表は送りません。送った後は取り消せません。送るたびに LLM の費用がかかります。プレビューの残りは約 15 分')
   await send.click()
 
   const result = section.getByRole('region', { name: 'LLM の文（調査の要約）' })
   await expect(result).toBeVisible()
+  // 送り終えたら、読み上げの位置を結果の見出しへ移す。
+  await expect(result.getByRole('heading', { name: 'LLM の文（調査の要約）' })).toBeFocused()
+  await expect(section).toContainText('この文は保存しました。この版では、画面を離れたり読み直したりすると')
   await expect(section.getByRole('region', { name: '送る内容の確認' })).toHaveCount(0)
   await expect(send).toHaveCount(0)
   await expect(result.getByRole('list', { name: '期間のまとめ' })).toContainText('（モック）')
@@ -117,8 +120,12 @@ test('送る内容を確かめて LLM に送り、根拠の付いた結果を出
 
   // 読み直しても、保存した文はサーバーに残る（画面の一覧はインシデントの詳細の PR で足す）。
   await page.reload()
-  const saved = (await (await page.request.get(`/api/incidents/${id}/llm-texts`)).json()) as { items: { id: number; kind: string }[] }
+  const saved = (await (await page.request.get(`/api/incidents/${id}/llm-texts`)).json()) as {
+    items: { id: number; kind: string; input_sha256: string }[]
+  }
   expect(saved.items.map(({ kind }) => kind)).toEqual(['investigation_summary'])
+  // 要点の指紋は、送ったプレビューの指紋と同じ（応答が届かなかったときに画面が探す手掛かり）。
+  expect(saved.items[0].input_sha256).toBe((generateBodies[0] as { input_sha256: string }).input_sha256)
   const text = (await (await page.request.get(`/api/incidents/${id}/llm-texts/${saved.items[0].id}`)).json()) as { body: { period_summary: { text: string }[] } }
   expect(text.body.period_summary[0].text).toContain('（モック）')
 })
