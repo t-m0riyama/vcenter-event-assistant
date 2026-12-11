@@ -25,6 +25,14 @@ _COLLECT_KEYS = {
 # 登録した原文で本文を置換するときの最短の文字数（1 文字の原文は置換しない）
 MIN_REPLACEABLE_CHARS = 2
 
+#: トークンの区分（小文字）。チャットの匿名化と、インシデントの材料（``incident_llm_material``）で使うものを
+#: ここに集める。``token_for`` は一覧に無い区分を断るので、区分を足すときはここに足す。生成の出力の検証
+#: （``incident_llm_output``）は、この一覧の区分名でトークンの名残を探す。
+TOKEN_CATEGORIES = frozenset({
+    "vcenter", "entity", "moid", "user", "ip",  # チャット
+    "host", "datastore", "device", "nic", "command",  # インシデントの材料
+})
+
 # ``LlmAnonymizer.token_for`` が作るトークンの形。原文にこの形を含めると、応答を元に戻す置換が連鎖する。
 LLM_TOKEN_RE = re.compile(r"__LM_[A-Z]+_\d+__")
 
@@ -65,6 +73,8 @@ class LlmAnonymizer:
         if not value:
             return ""
         cat_key = category.strip().lower()
+        if cat_key not in TOKEN_CATEGORIES:
+            raise ValueError("unknown token category")
         if cat_key == "entity" and self.has_registered_moid(value):
             cat_key = "moid"
         cat_upper = cat_key.upper()
