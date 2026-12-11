@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import uuid
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from functools import partial
-from typing import cast
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -43,8 +41,13 @@ from vcenter_event_assistant.api.schemas.incident_timeline_view import (
     IncidentTimelineViewResponse,
 )
 from vcenter_event_assistant.db.models import IncidentTimelineManualSnapshot, VCenter
+from vcenter_event_assistant.services.incident_timeline_storage import (
+    json_utf8_size as _json_utf8_size,
+)
+from vcenter_event_assistant.services.incident_timeline_storage import (
+    storage_payload as _storage_payload,
+)
 from vcenter_event_assistant.services.incident_timeline_export import (
-    DETAIL_MAX_CHARS,
     RESULT_MAX_BYTES,
     ExportFormat,
     SavedSnapshotSource,
@@ -60,35 +63,8 @@ from vcenter_event_assistant.services.incident_timeline_view import (
 router = APIRouter(prefix="/incident-timeline", tags=["incident-timeline"])
 logger = logging.getLogger(__name__)
 
-# 保存する結果の各行の detail の文字数の上限（超えたら切って印を付ける。保存用のコピーだけに適用する）。
-SNAPSHOT_DETAIL_MAX_CHARS = DETAIL_MAX_CHARS
-_DETAIL_CUT_MARK = "…（保存時に切り詰めました）"
-# 保存する結果の JSON（UTF-8）のバイト数の上限。超えたら保存せず 413 にする。
+# 保存する結果の JSON（UTF-8）のバイト数の上限。超えたら保存せず 413 にする（テストが差し替えるので、この名前で持つ）。
 MAX_SNAPSHOT_RESULT_BYTES = RESULT_MAX_BYTES
-
-
-def _truncate_details_for_storage(value: object) -> object:
-    """結果の中の ``detail``（文字列）をすべて上限で切る。行・``highlights.first_signal`` など同じ形の場所に効く。"""
-    if isinstance(value, dict):
-        return {
-            key: (
-                item[:SNAPSHOT_DETAIL_MAX_CHARS] + _DETAIL_CUT_MARK
-                if key == "detail" and isinstance(item, str) and len(item) > SNAPSHOT_DETAIL_MAX_CHARS
-                else _truncate_details_for_storage(item)
-            )
-            for key, item in value.items()
-        }
-    if isinstance(value, list):
-        return [_truncate_details_for_storage(item) for item in value]
-    return value
-
-
-def _json_utf8_size(value: object) -> int:
-    return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
-
-
-def _storage_payload(result: IncidentTimelineViewResponse) -> dict[str, object]:
-    return cast(dict[str, object], _truncate_details_for_storage(result.model_dump(mode="json")))
 
 
 def _normalize_utc_datetime(value: datetime) -> datetime:

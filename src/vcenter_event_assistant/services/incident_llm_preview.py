@@ -34,6 +34,7 @@ from vcenter_event_assistant.api.schemas.incident_timeline_view import (
 )
 from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
 from vcenter_event_assistant.db.models import (
+    AlertEvidenceCapture,
     Incident,
     IncidentAlert,
     IncidentDiagnosticRun,
@@ -103,6 +104,8 @@ class IncidentCopies:
     logs: Sequence[IncidentLog] = ()
     diagnostic_runs: Sequence[IncidentDiagnosticRun] = ()
     snapshots: Sequence[tuple[IncidentSnapshot, IncidentTimelineManualSnapshot]] = ()
+    #: 発火時の材料の行のある自動のスナップショットで、結果があるのに渡さなかった数（Issue #577 の PR E1b）。
+    excluded_alert_evidence_results: int = 0
 
 
 @dataclass
@@ -119,6 +122,7 @@ class Preview:
     copies_only: bool
     max_input_tokens: int
     token_trimmed: dict[str, int] = field(default_factory=dict)
+    excluded_alert_evidence_results: int = 0
 
 
 @lru_cache(maxsize=1)
@@ -146,10 +150,21 @@ async def read_copies(session: AsyncSession, incident_id: UUID) -> IncidentCopie
         return list((await session.scalars(select(model).where(model.incident_id == incident_id))).all())
 
     snapshots = await session.execute(
-        select(IncidentSnapshot, IncidentTimelineManualSnapshot)
+        select(IncidentSnapshot, IncidentTimelineManualSnapshot, AlertEvidenceCapture.id)
         .join(IncidentTimelineManualSnapshot, IncidentTimelineManualSnapshot.id == IncidentSnapshot.snapshot_id)
+        .outerjoin(AlertEvidenceCapture, AlertEvidenceCapture.snapshot_id == IncidentTimelineManualSnapshot.id)
         .where(IncidentSnapshot.incident_id == incident_id)
     )
+    # 発火時の材料の行のある自動のスナップショットは、結果も材料も LLM に渡さない（Issue #577 の計画書 10 章の
+    # 「材料を LLM に渡すことは範囲外」と、Issue #555 の「迷えば渡さない」）。渡すかは別に決める。結果のあった
+    # ものの数だけを返す（名前は出さない）。
+    kept: list[tuple[IncidentSnapshot, IncidentTimelineManualSnapshot]] = []
+    excluded = 0
+    for link, snapshot, capture_id in snapshots.tuples():
+        if capture_id is None:
+            kept.append((link, snapshot))
+        elif snapshot.result_payload:
+            excluded += 1
     return IncidentCopies(
         incident=incident,
         entries=await rows(IncidentEntry),
@@ -157,7 +172,8 @@ async def read_copies(session: AsyncSession, incident_id: UUID) -> IncidentCopie
         alerts=await rows(IncidentAlert),
         logs=await rows(IncidentLog),
         diagnostic_runs=await rows(IncidentDiagnosticRun),
-        snapshots=[(link, snapshot) for link, snapshot in snapshots.tuples()],
+        snapshots=kept,
+        excluded_alert_evidence_results=excluded,
     )
 
 
@@ -371,5 +387,6 @@ async def create_preview(
         vcenters_dropped=vcenters_dropped if target_scope == "all" else [], targets=targets,
         targets_dropped=targets_dropped, unidentified_copies=unidentified, omitted_sections=omitted,
         unreadable_saved_results=material.unreadable_saved_results, copies_only=copies_only,
+        excluded_alert_evidence_results=copies.excluded_alert_evidence_results,
         max_input_tokens=settings.llm_chat_max_input_tokens, token_trimmed=trimmed,
     )

@@ -2838,3 +2838,94 @@ async def test_alert_evidence_captures_migration_round_trip(tmp_path, backend) -
             await tx.rollback()
     finally:
         await engine.dispose()
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+async def test_alert_evidence_requested_window_migration_round_trip(tmp_path, backend) -> None:
+    """材料の行に求めた期間の 2 列を足す（Issue #577 の PR E1b）。既存の行は残り、列は NULL から始まる。
+
+    表は作り直さないので、索引もそのまま。戻すと 2 列だけが消え、行は残る。
+    """
+    import os
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    from alembic import command
+    from sqlalchemy import event
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from vcenter_event_assistant.db.alembic_runner import _run_with_connection, alembic_config
+    from vcenter_event_assistant.db.models import AlertEvidenceCapture, IncidentTimelineManualSnapshot
+
+    if backend == "postgres":
+        url = os.environ.get("VEA_TEST_POSTGRES_URL")
+        if not url:
+            pytest.skip("VEA_TEST_POSTGRES_URL must point to a dedicated test DB")
+    else:
+        url = f"sqlite+aiosqlite:///{tmp_path / 'alert_evidence_window.db'}"
+    settings = get_settings().model_copy(update={"database_url": url})
+    cfg = alembic_config(settings=settings)
+    engine = create_async_engine(url)
+    if backend == "sqlite":
+
+        @event.listens_for(engine.sync_engine, "connect")
+        def _enable_foreign_keys(dbapi_connection, _record) -> None:
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+    # 親を付け替えたら、ここも付け替える（マイグレーションの down_revision と同じ値）。
+    before = "a577d1b2c3d4"
+    added = {"requested_from", "requested_to"}
+    model = AlertEvidenceCapture.__table__
+    snapshots = IncidentTimelineManualSnapshot.__table__
+    now = datetime(2026, 12, 11, 1, 2, 3, tzinfo=timezone.utc)
+
+    def migrate(conn, action, revision):
+        _run_with_connection(conn, cfg, lambda cc: action(cc, revision))
+
+    def columns(conn):
+        return {c["name"]: c["nullable"] for c in inspect(conn).get_columns(model.name)}
+
+    def indexes(conn):
+        return {i["name"] for i in inspect(conn).get_indexes(model.name)}
+
+    try:
+        async with engine.connect() as conn, conn.begin() as tx:
+            if backend == "postgres":
+                schema = f"alert_evidence_window_{uuid4().hex}"
+                await conn.execute(text(f"CREATE SCHEMA {schema}"))
+                await conn.execute(text(f"SET LOCAL search_path TO {schema}"))
+            await conn.run_sync(migrate, command.upgrade, before)
+            assert not added & set(await conn.run_sync(columns))
+            before_indexes = await conn.run_sync(indexes)
+            snapshot_id, capture_id = uuid4(), uuid4()
+            await conn.execute(snapshots.insert().values(
+                id=snapshot_id, from_time=now, to_time=now, timestamp_utc=now, operator_note="auto",
+                build_request_payload={}, snapshot_kind="auto", created_at=now,
+            ))
+            # 前の版の列だけで入れる（移行の前からある行）。
+            await conn.execute(model.insert().values(
+                id=capture_id, snapshot_id=snapshot_id, rule_id=1, context_key="k", capture_status="partial",
+                fired_at=now, capture_due_at=now, deadline_at=now, capture_attempts=0, created_at=now,
+                updated_at=now,
+            ))
+            for _ in range(2):
+                await conn.run_sync(migrate, command.upgrade, "head")
+                got = await conn.run_sync(columns)
+                assert got == {c.name: c.nullable for c in model.columns}
+                assert {got[name] for name in added} == {True}
+                assert await conn.run_sync(indexes) == before_indexes
+                row = (await conn.execute(model.select().where(model.c.id == capture_id))).one()
+                assert (row.requested_from, row.requested_to) == (None, None)
+                await conn.execute(model.update().where(model.c.id == capture_id).values(
+                    requested_from=now, requested_to=now,
+                ))
+                row = (await conn.execute(model.select().where(model.c.id == capture_id))).one()
+                assert row.requested_from == now and row.requested_to == now
+                await conn.run_sync(migrate, command.downgrade, before)
+                assert not added & set(await conn.run_sync(columns))
+                assert await conn.scalar(text("SELECT count(*) FROM alert_evidence_captures")) == 1
+            await tx.rollback()
+    finally:
+        await engine.dispose()

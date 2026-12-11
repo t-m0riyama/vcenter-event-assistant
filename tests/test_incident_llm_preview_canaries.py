@@ -23,6 +23,7 @@ from sqlalchemy import select
 from vcenter_event_assistant.api.schemas.incident_timeline_view import IncidentTimelineViewResponse
 from vcenter_event_assistant.db import session as db
 from vcenter_event_assistant.db.models import (
+    AlertEvidenceCapture,
     AlertHistory,
     AlertRule,
     EventRecord,
@@ -270,6 +271,57 @@ async def test_canaries_do_not_reach_what_is_sent(enabled, client, scope):
 async def _rows() -> list[IncidentLlmPreview]:
     async with db.session_scope() as session:
         return list((await session.scalars(select(IncidentLlmPreview))).all())
+
+
+async def _link_auto_snapshot(incident_id: UUID) -> None:
+    """発火時の材料の行のある自動のスナップショット（結果に目印）を、インシデントに紐付ける。"""
+    now = _now()
+    snapshot_id = uuid4()
+    saved = IncidentTimelineViewResponse.model_validate(dict(
+        **context_fields("CANARY-AUTO-CTX", now),
+        from_utc=now - timedelta(hours=1), to_utc=now, bucket_seconds=60, overview=[], items=[], truncated=False,
+        total_items=0, highlights={
+            "top_entities": [{"entity_name": "CANARY-AUTO-ENT", "entity_moid": "vm-canary-auto",
+                              "entity_type": "VirtualMachine", "vcenter_name": "CANARY-AUTO-VC", "item_count": 3,
+                              "first_seen_utc": now}],
+        },
+    ))
+    async with db.session_scope() as s:
+        s.add(IncidentTimelineManualSnapshot(
+            id=snapshot_id, from_time=now, to_time=now, timestamp_utc=now, operator_note="auto",
+            snapshot_kind="auto", build_request_payload={}, result_payload=json.loads(saved.model_dump_json()),
+            created_at=now - timedelta(minutes=1)))
+        await s.flush()
+        s.add(AlertEvidenceCapture(
+            snapshot_id=snapshot_id, rule_id=1, context_key=EVENT_TYPE, capture_status="complete", fired_at=now,
+            capture_due_at=now, deadline_at=now, capture_attempts=0, created_at=now, updated_at=now,
+            evidence_payload={"schema_version": 1, "running_tasks": {"status": "collected", "data": {
+                "note": "CANARY-AUTO-EVIDENCE"}}},
+        ))
+        s.add(IncidentSnapshot(incident_id=incident_id, snapshot_id=snapshot_id, added_by="u", added_at=now))
+
+
+AUTO_CANARIES = ["CANARY-AUTO-ENT", "vm-canary-auto", "CANARY-AUTO-VC", "CANARY-AUTO-EVIDENCE",
+                 *context_canaries("CANARY-AUTO-CTX")]
+
+
+async def test_results_of_alert_evidence_snapshots_are_not_sent(enabled, client):
+    """発火時の材料の行のある自動のスナップショットの結果は、LLM の材料に渡さない（Issue #577 の PR E1b）。
+
+    除いた件数だけを応答に出す（名前は出さない）。目印は、送る構造・対応表・``refs``・``input_summary`` に出ない。
+    """
+    incident_id = await _seed()
+    await _link_auto_snapshot(incident_id)
+    response = await client.post(f"/api/incidents/{incident_id}/llm-texts/preview",
+                                 json={"kind": "investigation_summary", "target_scope": "all"})
+    assert response.status_code == 200, response.text
+    data = response.json()
+    [row] = await _rows()
+    everything = json.dumps([row.payload, row.refs, row.input_summary, data["token_map"]], default=str,
+                            ensure_ascii=False)
+    assert [c for c in AUTO_CANARIES if c in everything] == []
+    assert len(row.payload["saved_results"]) == 1  # 手動の保存は今までどおり送る
+    assert (data["unreadable_saved_results"], data["excluded_alert_evidence_results"]) == (0, 1)
 
 
 @pytest.mark.parametrize("level", ["INFO", "DEBUG"])

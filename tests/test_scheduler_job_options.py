@@ -26,6 +26,7 @@ _INTERVAL_JOB_IDS = frozenset(
         "purge_metrics",
         "purge_llm_previews",
         "record_event_pattern_detections",
+        "collect_alert_evidence",
     },
 )
 
@@ -40,6 +41,7 @@ _INTERVAL_JOB_MISFIRE = {
     "purge_metrics": 6 * 3600 // 2,  # default 6h / 2
     "purge_llm_previews": 30,  # 60s / 2
     "record_event_pattern_detections": 150,  # default 300s / 2
+    "collect_alert_evidence": 30,  # 60s / 2
 }
 
 
@@ -288,3 +290,31 @@ async def test_detection_record_job_follows_its_interval_and_stops_at_zero(caplo
         assert "detection_record_window_minutes" in caplog.text
     finally:
         scheduler.shutdown(wait=False)
+
+
+@pytest.mark.asyncio
+async def test_alert_evidence_job_runs_every_minute_apart_from_delivery() -> None:
+    """発火時の材料のジョブ（Issue #577）は、評価・配信とは別のジョブで 60 秒ごと。"""
+    scheduler = setup_scheduler(MagicMock(), Settings())
+    try:
+        job = scheduler.get_job("collect_alert_evidence")
+        assert job is not None
+        assert job.trigger.interval.total_seconds() == 60
+        assert (job.max_instances, job.coalesce) == (1, True)
+        assert job.func.__name__ == "collect_alert_evidence"
+    finally:
+        scheduler.shutdown(wait=False)
+
+
+@pytest.mark.asyncio
+async def test_alert_evidence_job_logs_only_the_error_type(caplog, monkeypatch) -> None:
+    from vcenter_event_assistant.jobs import scheduler as scheduler_module
+
+    async def boom(_settings):
+        raise RuntimeError("vc-uuid:host-secret-moid")
+
+    monkeypatch.setattr(scheduler_module, "capture_alert_evidence", boom)
+    caplog.set_level(logging.ERROR)
+    await scheduler_module.collect_alert_evidence(Settings())
+    assert "alert evidence run failed error=RuntimeError" in caplog.text
+    assert "host-secret-moid" not in caplog.text

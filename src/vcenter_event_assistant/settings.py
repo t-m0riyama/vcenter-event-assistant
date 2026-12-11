@@ -1140,6 +1140,25 @@ class Settings(
         extra="ignore",
     )
 
+    @property
+    def alert_evidence_second_stage_margin_seconds(self) -> int:
+        """発火時の材料の 2 段目を ``capture_due_at`` からさらに待つ秒数（Issue #577 の PR E1b）。
+
+        イベントと指標の取り込みの間隔の大きいほう + 60 秒。後ろの幅のイベントと指標が取り込まれてから集める。
+        """
+        return max(self.event_poll_interval_seconds, self.perf_sample_interval_seconds) + 60
+
+    @model_validator(mode="after")
+    def validate_alert_evidence_margin(self) -> "Settings":
+        """後ろの幅と 2 段目の余裕を足しても、期限より前に 2 段目が動けること。"""
+        start = self.alert_evidence_after_minutes * 60 + self.alert_evidence_second_stage_margin_seconds
+        if start >= self.alert_evidence_deadline_hours * 3600:
+            raise ValueError(
+                "ALERT_EVIDENCE_AFTER_MINUTES plus the ingestion margin (the longer of EVENT_POLL_INTERVAL_SECONDS "
+                "and PERF_SAMPLE_INTERVAL_SECONDS, plus 60 seconds) must be shorter than ALERT_EVIDENCE_DEADLINE_HOURS"
+            )
+        return self
+
 
 @lru_cache
 def get_settings() -> Settings:

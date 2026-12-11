@@ -46,6 +46,7 @@
 - `log_pattern_backfill`（ログの型の埋め戻しと追いつき、5 分ごと。1 回で最大 50,000 行）
 - `purge_metrics`（古いログ・型の台帳など、保持期限を超えたデータの削除。既定は 6 時間ごと）
 - `purge_llm_previews`（期限切れの LLM のプレビューの一時保存の削除。60 秒ごと、起動直後にも 1 回。[下記](#llm-のプレビューの一時保存の削除)）
+- `collect_alert_evidence`（アラートの発火時の材料を集める。60 秒ごと。[発火時の材料](#発火時の材料の行)）
 - `digest_daily` / `digest_weekly` / `digest_monthly`（有効化時のみ）
 
 正常サイン:
@@ -193,6 +194,8 @@
 - `perf poll failed`
 - `inventory sync failed`
 - `alert evaluation job failed`
+- `alert evidence run failed`（発火時の材料のジョブの 1 回全体の失敗。`error=` は例外の型の名前と、その連鎖の型の名前）
+- `Alert evidence first stage failed`（材料の行 1 件の 1 段目の失敗。3 回で行を失敗にする。`database is locked` などの一時的な失敗は回数に数えない）
 - `purge failed`
 - `daily digest job failed` / `weekly digest job failed` / `monthly digest job failed`
 
@@ -338,19 +341,25 @@
 
 `INCIDENT_TIMELINE_SNAPSHOT_RESULT_RETENTION_DAYS` が 0 でないときは、同じ条件（紐付いていない・作成時刻が古い）の自動のスナップショットに付いた発火時の材料（表 `alert_evidence_captures` の `evidence_payload`、Issue #577）も同じジョブで消す。材料の行と収集の状態は残す。
 
+<a id="発火時の材料の行"></a>
+
 **発火時の材料（Issue #577、準備中）:**
 
-アラートのルールごとに、発火の時点の材料（前後のタイムライン・実行中のタスク・対象の状態など）を残す機能の準備。今の版では、ルールの API が `config.capture_evidence` を 422 で断るので、材料の行は作られない（集めるジョブが入る版から使える）。次の設定は、その版のための値である。
+アラートのルールごとに、発火の時点の材料（前後のタイムライン・実行中のタスク・対象の状態など）を残す機能の準備。集めるジョブ `collect_alert_evidence`（60 秒ごと）は入っているが、ルールの API が `config.capture_evidence` を 422 で断るので、今の版では材料の行が作られず、ジョブは読み取りの問い合わせ 2 本だけで終わる（書き込みのトランザクションは始めない）。次の設定は、受け付けを足す版のための値である。
 
 | 設定 | 既定 | 説明 |
 |------|------|------|
 | `ALERT_EVIDENCE_MAX_PER_KEY_PER_DAY` | 3 | 同じルールと対象の材料を 24 時間の窓で何件まで集めるか（1〜100）。超えた発火は材料の行を `skipped`（理由は上限）で作る |
 | `ALERT_EVIDENCE_MAX_PER_DAY` | 50 | 全体の材料を 24 時間の窓で何件まで集めるか（1〜1000） |
 | `ALERT_EVIDENCE_AFTER_MINUTES` | 30 | 発火の後ろの幅（分、1〜360）。この時刻を過ぎてからタイムラインを集める |
-| `ALERT_EVIDENCE_DEADLINE_HOURS` | 6 | 発火からこの時間（1〜48）を過ぎても集め終えない材料は失敗（期限切れ）にする。`ALERT_EVIDENCE_AFTER_MINUTES` より長くする（短いと起動しない） |
+| `ALERT_EVIDENCE_DEADLINE_HOURS` | 6 | 発火からこの時間（1〜48）を過ぎても集め終えない材料は失敗（期限切れ）にする。`ALERT_EVIDENCE_AFTER_MINUTES` に取り込みの間隔の分（下の 2 段目の待ち）を足した時間より長くする（短いと起動しない。既定の間隔では、6 時間に対して `ALERT_EVIDENCE_AFTER_MINUTES` は 353 分まで） |
 
+- 集め方は 2 段。発火の直後に実行中のタスク・状態などを集め（1 段目）、`ALERT_EVIDENCE_AFTER_MINUTES` を過ぎ、さらに取り込みの間隔の分（`EVENT_POLL_INTERVAL_SECONDS` と `PERF_SAMPLE_INTERVAL_SECONDS` の大きいほう + 60 秒。既定で 6 分）待ってから、前後のタイムラインを 1 回に 1 件だけ集める（2 段目。期間の終わりは `ALERT_EVIDENCE_AFTER_MINUTES` の時刻のまま。手動でタイムラインを開くのと同じ重さで、集計の枠を 1 つ使う）。タイムラインが行数の上限に当たると、期間の始まりを発火の 30 分前に寄せて 1 度だけ集め直す。
+- 状態が `failed` でも、材料が無いとは限らない（2 段目の失敗では 1 段目の材料が残っていることが多い）。失敗の理由の文に、材料を残しているかを書く。
+- 移行 `a577e1b2c3d4` は `alert_evidence_captures` に NULL 可の列を 2 つ（`requested_from`・`requested_to`、2 段目で求めた期間）足すだけで、既存の行は書き換えない。
 - 上限に数えるのは、集めている途中か集め終えた行と、材料か結果が残る失敗の行。上限で外した行（`skipped`）と、材料も結果も空の失敗の行は数えない。複数のプロセスで動かすと、上限を少し超えうる。
 - 材料の行は自動のスナップショットと同じ保持期間（`INCIDENT_TIMELINE_SNAPSHOT_RETENTION_DAYS`）で消え、インシデントに紐付いたものは残る。通知履歴が先に消えても材料は残る（通知履歴への参照だけが外れる）。
+- 大きさの見積もり（実測ではない）: 材料の上限は 1 件 8 MiB だが、タイムラインの結果を含めて 1 件 0.5〜1 MB 程度を見込む。全体の上限（既定 50 件/日）まで毎日集め、保持期間を 90 日にすると、最悪で 2〜4.5 GB 程度になる。ディスクの見積もりでは、上限と保持期間をこの目安で掛け合わせる。
 
 **SQLite と PostgreSQL の選び方:**
 

@@ -62,13 +62,13 @@ async def collect_timeline_context(
             session, vcenter_id=vcenter_id, host_moid=entity_moid, from_time=from_time, to_time=to_time
         )
         top_vms = vms if vms is not None and vms.is_host else None
-    alarm_intervals = await _alarm_intervals(
+    alarm_intervals = await read_alarm_intervals(
         session, settings, vcenter_id=vcenter_id, entity_moid=entity_moid, from_time=from_time, to_time=to_time
     )
     return TimelineContext(impact=impact, top_vms=top_vms, alarm_intervals=alarm_intervals)
 
 
-async def _alarm_intervals(
+async def read_alarm_intervals(
     session: AsyncSession,
     settings: Settings,
     *,

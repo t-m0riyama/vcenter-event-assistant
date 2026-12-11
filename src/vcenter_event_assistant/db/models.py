@@ -1557,6 +1557,10 @@ class AlertEvidenceCapture(Base):
     evidence_payload: Mapped[dict[str, object] | None] = mapped_column(_REQUIRED_JSON)
     created_at: Mapped[datetime] = mapped_column(UtcAwareDateTime())
     updated_at: Mapped[datetime] = mapped_column(UtcAwareDateTime())
+    # 2 段目（タイムライン）が求めた期間（PR E1b、移行 a577e1b2c3d4）。集めた期間はスナップショットの期間の欄にあり、
+    # 行数の上限で狭めたかは、この期間との食い違いで決まる。2 段目に進んでいない行は NULL。
+    requested_from: Mapped[datetime | None] = mapped_column(UtcAwareDateTime(), nullable=True)
+    requested_to: Mapped[datetime | None] = mapped_column(UtcAwareDateTime(), nullable=True)
 
 
 class PluginConfigurationDraft(Base):
