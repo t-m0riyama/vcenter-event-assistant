@@ -1,31 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ChatPreviewResponse } from '../../api/schemas'
-
-function renderWithHighlights(text: string) {
-  const regex = /(__LM_[A-Z]+_[0-9]{3}__)/g
-  const parts = text.split(regex)
-  return parts.map((part, i) => {
-    if (regex.test(part)) {
-      // mark is used for highlighted text
-      return (
-        <mark
-          key={i}
-          className="anonymized-token"
-          style={{
-            backgroundColor: 'var(--color-primary-fill)',
-            color: 'var(--color-on-primary)',
-            padding: '2px 4px',
-            borderRadius: '4px',
-            fontWeight: 'bold',
-          }}
-        >
-          {part}
-        </mark>
-      )
-    }
-    return part
-  })
-}
+import { AnonymizedText } from '../../components/AnonymizedText'
 
 /** 送信前プロンプトプレビューモーダル。 */
 export function ChatPromptPreviewModal({
@@ -113,7 +88,7 @@ export function ChatPromptPreviewModal({
         <div className="chat-prompt-preview-modal__content" style={{ maxHeight: '60vh', overflowY: 'auto' }}>
           {activeTab === 'context' && (
             <pre className="code-block" style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
-              {renderWithHighlights(preview.context_block)}
+              <AnonymizedText text={preview.context_block} />
             </pre>
           )}
 
@@ -139,7 +114,7 @@ export function ChatPromptPreviewModal({
                         <strong>{msg.role === 'user' ? '👤 あなた' : '🤖 アシスタント'}</strong>
                       </div>
                       <pre style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-all', fontFamily: 'inherit' }}>
-                        {renderWithHighlights(msg.content)}
+                        <AnonymizedText text={msg.content} />
                       </pre>
                     </li>
                   ))}

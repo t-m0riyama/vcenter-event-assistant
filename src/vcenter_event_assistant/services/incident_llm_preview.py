@@ -382,10 +382,14 @@ async def create_preview(
             if await session.get(Incident, incident_id) is None:
                 raise IncidentGone from None
         raise
+    # 範囲ごとに、選び方に使ったほうだけを返す。絞らないときは vCenter ごとの区画で、対象では選ばない
+    # （5 つを超えた対象の行も区画に入る）。絞るときは対象ごとの区画で、vCenter では選ばない。
+    linked = target_scope == "linked"
     return Preview(
-        row=IncidentLlmPreview(**values), period=period, vcenters=vcenters if target_scope == "all" else [],
-        vcenters_dropped=vcenters_dropped if target_scope == "all" else [], targets=targets,
-        targets_dropped=targets_dropped, unidentified_copies=unidentified, omitted_sections=omitted,
+        row=IncidentLlmPreview(**values), period=period, vcenters=[] if linked else vcenters,
+        vcenters_dropped=[] if linked else vcenters_dropped, targets=targets if linked else [],
+        targets_dropped=targets_dropped if linked else [], unidentified_copies=unidentified if linked else 0,
+        omitted_sections=omitted,
         unreadable_saved_results=material.unreadable_saved_results, copies_only=copies_only,
         excluded_alert_evidence_results=copies.excluded_alert_evidence_results,
         max_input_tokens=settings.llm_chat_max_input_tokens, token_trimmed=trimmed,
