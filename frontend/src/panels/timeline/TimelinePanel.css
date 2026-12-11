@@ -3035,6 +3035,49 @@
   margin: 0;
 }
 
+.llm-result {
+  margin-top: var(--spacing-3);
+}
+
+.llm-result h4,
+.llm-result h5 {
+  margin: var(--spacing-2) 0;
+}
+
+.llm-result__caution {
+  margin: var(--spacing-2) 0;
+  color: var(--color-warning-text);
+}
+
+.llm-result ol {
+  margin: 0;
+  padding-left: var(--spacing-6);
+}
+
+.llm-result li + li {
+  margin-top: var(--spacing-2);
+}
+
+/* 文は LLM の出力なので、長い語（URL やトークンの名残）でも枠をはみ出さない。改行は文のまま出す。 */
+.llm-result__text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.llm-result__refs {
+  margin: var(--spacing-1) 0 0;
+  font-size: var(--font-size-footnote);
+  overflow-wrap: anywhere;
+}
+
+/* 根拠のラベルは長い（時刻・種類・イベントの種別）ので、共通の 1 行の指定を外して折り返す（E2a のレビュー L5）。 */
+.llm-result__refs .timeline-link {
+  display: inline;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 1023px) {
   .llm-preview__columns {
     grid-template-columns: minmax(0, 1fr);
