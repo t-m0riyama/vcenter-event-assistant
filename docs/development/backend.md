@@ -464,8 +464,20 @@ Issue #577 の PR D で、表 `alert_evidence_captures`（`AlertEvidenceCapture`
 - **作る処理:** `services/alerting/notification_outbox.py` の `save_snapshot`。外側のセーブポイントでスナップショットを書いて flush し、材料の行は内側のセーブポイントで作る。材料の行の flush は `db/redacted_errors.py` の `without_values` で包み、失敗はログに例外の型と制約の名前だけを書く（traceback を出さない。SQLAlchemy の文の `[parameters: ...]` に鍵と時刻が入るため）。材料の対象の計算（`alert_evidence_target`）と表示の条件（`IncidentTimelineViewRequest`）の失敗も、材料を集めないだけにして、スナップショット（今までと同じ形）と通知は止めない。
 - **対象（計画書 4.6）:** `services/incident_timeline_snapshot.py` の `alert_evidence_target`。`metric_threshold` は指標の対象の vCenter と moid、`event_pattern` は vCenter だけ、ほかは絞らない。スナップショットの `view_request_payload` に、スナップショットと同じ期間・対象・`anchor_time`（発火の時刻）を保存する。
 - **上限（計画書 4.5）:** `add_alert_evidence_capture`。作った時刻から 24 時間に、同じルールと鍵で `ALERT_EVIDENCE_MAX_PER_KEY_PER_DAY` 件、全体で `ALERT_EVIDENCE_MAX_PER_DAY` 件まで。超えたら `skipped` の行と理由を残す。数えるのは `pending`・`partial`・`complete` と、材料か保存結果が残る `failed`。
+- **集めるジョブ（PR E1a）:** `jobs/scheduler.py` の `collect_alert_evidence`（60 秒ごと、`max_instances=1`）が `services/alert_evidence.py` の `capture_alert_evidence` を呼ぶ。2 段目（タイムラインの結果）は PR E1b で足す。
+  - **1 回の実行:** 先に `deadline_at` を過ぎた `pending`・`partial` を読み、当たる行があるときだけ `failed` にする（0 行の UPDATE でも SQLite は書き込みのロックを取るので、空の回は読むだけで終える）。それから `pending` を古い順に 5 件まで集めて `partial` にする。
+  - **時間の予算（30 秒）:** 行に取りかかる前にだけ確かめる。行の途中では止めないので、最後の行が予算を越えて続くことがある（1 行は節ごとの短い読み取りと 1 回の書き込み）。予算を越えたら残りの行は次の回に回す。
+  - **節:** `running_tasks`（実行中のタスク）・`entity_states`（今の状態）・`state_changes`（状態の変化）・`storage`（マウントの状態だけ。LUN とパスと NFS の接続先は集めない）・`impact`（影響範囲。対象の時点は発火の時刻）・`top_vms`（原因 VM。対象がホストのときだけ）・`alarm_intervals`（アラームの区間。vCenter が分からないときは集めない）・`detection_records`（障害パターンの検知の記録）。節ごとに `collected`・`not_collected`（理由）・`failed`（型の名前）を持つ。vCenter が消えた・対象の種類が分からない（在庫に無い）などは `not_collected` に理由を書く。
+  - **今の値:** `running_tasks` と `entity_states` は集めた時点の値なので、`as_of` に集めた時刻を書く。`captured_at` は行ごとに取り、`capture_due_at` を過ぎて集めたときは `late.delay_seconds`（発火からの遅れ）を書く。`schema_version`（今は 1）を最上位に持つ。
+  - **状態の変化:** 期間の始まりから集めた時刻までを、画面の API と同じ 1 ページ（新しい順、200 件）だけ読む。切れたときは `truncated` を true にし、`order` に `newest_first` と書く（発火の時刻に近い側を残すのではなく、新しい側を残す）。
+  - **検知の記録:** 記録の状態が無いときは理由を書き、記録のジョブ（5 分ごと）のため今の 1 回分がまだ記録されていないことがある、という注記を付ける。
+  - **失敗:** 節の失敗はその節だけにとどめる。ただし集めた節が 1 つも無く、失敗した節があるときは、行の失敗として数え（`pending` のまま）、3 回で `failed` にする。数えるのは SQL の `capture_attempts + 1` で、`pending` の行だけ。`database is locked` などの一時的な DB の失敗と、取り消しは数えない。節の読み取りの一時的な失敗は、節に `transient: true` を付けて運び、1 つでもあればその回は保存せず数えずに次の回へ回す。`capture_due_at` を過ぎても続くなら、集めた節があればそれだけで `partial` に進める。集めた節が無いうちは期限まで取り直す。
+  - **大きさ:** 8 MiB を超えたら、状態の節から外して `omitted` に名前を書く（実行中のタスクを最後まで残す）。全部外しても超えるなら材料を保存せず、`evidence_payload` に印 `{"schema_version": 1, "too_large": true, "omitted": [全部の節]}` を残す（NULL と見分けるため。`has_material` は False なので上限に数えない。`capture_error` は使わない）。
+  - **材料の有無:** `capture_status` が `failed` でも材料が無いとは限らない。有無は `evidence_payload` と節の状態で見る。期限切れのとき、集めた節が残る行は「1 段目の材料は残しています」の文にし、集めた節が無い行は材料（理由だけ）を消して別の文にする（上限に数えない）。
+  - **ログ:** 行の ID・ルールの ID・例外の型の名前とその連鎖の型の名前だけを書く。書き込みは `_write` で包む（`without_values` と同じく値を落とすが、その前に一時的な失敗かを見分け、`TransientDatabaseError` にする。作り直した後の文は型の名前だけで、ロックかどうかを読めないため）。一時的と見なすのは、SQLite の `database is locked`・`database is busy` と、PostgreSQL の SQLSTATE `40001`・`40P01`・`55P03`（asyncpg の方言は `DBAPIError` に写し、`orig.sqlstate` に残す）。
+  - **層:** サービスはルートを import しない。実行中のタスクの観測は `services/running_tasks.py`、アラームの区間の読み取りは `services/timeline_context.py` の `read_alarm_intervals` にあり、ルートもこれを使う。
 - **保持期間:** スナップショットの保存結果の削除（`purge_old_incident_timeline_snapshot_results`）が、同じ条件の材料の `evidence_payload` も SQL の NULL にする（行と状態は残す）。
-- **テスト:** `tests/test_alert_evidence_capture.py`、`tests/test_alert_evidence_postgres.py`（SET NULL と数え方。PostgreSQL は CI の auth-postgres で流れる）、`tests/test_alerts_api.py` の `test_capture_evidence_is_rejected_on_create_patch_and_import`、`tests/test_db_session_migrations.py` の `test_alert_evidence_captures_migration_round_trip`。
+- **テスト:** `tests/test_alert_evidence_capture.py`、`tests/test_alert_evidence_job.py`（ジョブ）、`tests/test_alert_evidence_postgres.py`（SET NULL と数え方。PostgreSQL は CI の auth-postgres で流れる）、`tests/test_alerts_api.py` の `test_capture_evidence_is_rejected_on_create_patch_and_import`、`tests/test_db_session_migrations.py` の `test_alert_evidence_captures_migration_round_trip`。
 
 ## 7. 関連ドキュメント
 

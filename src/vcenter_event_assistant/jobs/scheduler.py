@@ -24,6 +24,9 @@ from vcenter_event_assistant.auth.service import session_policy
 from vcenter_event_assistant.auth.sessions import purge_expired_sessions
 from vcenter_event_assistant.auth.timeutil import utcnow
 from vcenter_event_assistant.db.session import session_scope
+from vcenter_event_assistant.services.alert_evidence import JOB_INTERVAL_SECONDS as ALERT_EVIDENCE_INTERVAL_SECONDS
+from vcenter_event_assistant.services.alert_evidence import capture_alert_evidence
+from vcenter_event_assistant.services.alert_evidence import error_names as evidence_error_names
 from vcenter_event_assistant.services.alarms import ALARM_INTERVAL_SECONDS, AlarmPoller
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
 from vcenter_event_assistant.services.baseline.rollup import (
@@ -233,6 +236,22 @@ async def purge_llm_previews(settings: Settings) -> None:
             logger.info("purged expired llm previews count=%s", count)
     except Exception:
         logger.exception("llm preview purge failed")
+
+
+async def collect_alert_evidence(settings: Settings) -> None:
+    """発火時の材料を集める（Issue #577）。評価と配信とは別のジョブで、通知を待たせない。
+
+    取り消し（停止）はそのまま伝える（行は確定前のまま残り、次の起動で拾う）。
+    """
+    try:
+        summary = await capture_alert_evidence(settings)
+        if summary.expired or summary.first_stage or summary.failed:
+            logger.info(
+                "alert evidence run expired=%s first_stage=%s failed=%s",
+                summary.expired, summary.first_stage, summary.failed,
+            )
+    except Exception as exc:
+        logger.error("alert evidence run failed error=%s", evidence_error_names(exc))
 
 
 async def evaluate_alerts(settings: Settings) -> None:
@@ -584,6 +603,16 @@ def setup_scheduler(app: "FastAPI", settings: Settings, *, registry=None) -> Asy
         next_run_time=utcnow(),
         kwargs={"settings": settings},
         **_job_options_for_interval(PREVIEW_PURGE_INTERVAL_SECONDS),
+    )
+    # 発火時の材料（Issue #577）。期限切れも pending も無ければ読み取りの問い合わせ 2 本だけで終わり、
+    # 書き込みのトランザクションは始めない（SQLite の書き込みのロックを取らない）。
+    scheduler.add_job(
+        collect_alert_evidence,
+        "interval",
+        seconds=ALERT_EVIDENCE_INTERVAL_SECONDS,
+        id="collect_alert_evidence",
+        kwargs={"settings": settings},
+        **_job_options_for_interval(ALERT_EVIDENCE_INTERVAL_SECONDS),
     )
     scheduler.add_job(
         log_pattern_backfill,

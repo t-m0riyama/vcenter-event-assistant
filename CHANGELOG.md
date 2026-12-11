@@ -51,6 +51,7 @@
 
 ### 追加
 
+- 発火時の材料を集めるジョブ `collect_alert_evidence`（60 秒ごと）の 1 段目と期限を足した（Issue #577 の PR E1a）。材料の行の実行中のタスク・対象の状態・状態の変化・ストレージ・影響範囲・原因 VM・アラームの区間・検知の記録を、節ごとに状態（集めた・集めていない・失敗）と理由を付けて集める。ルールの API は今も `capture_evidence` を断るので、今の版では行が無く、ジョブは 60 秒ごとに読み取りの問い合わせ 2 本だけで終わる（書き込みのトランザクションは始めない）。タイムラインの結果を集める 2 段目は後続の PR で足す。[バックエンドガイド](docs/development/backend.md#63-アラートの発火時の材料の行)
 - アラートの発火の時点の材料を残す表 `alert_evidence_captures`（移行あり）と、その設定 `ALERT_EVIDENCE_MAX_PER_KEY_PER_DAY`（既定 3）・`ALERT_EVIDENCE_MAX_PER_DAY`（既定 50）・`ALERT_EVIDENCE_AFTER_MINUTES`（既定 30）・`ALERT_EVIDENCE_DEADLINE_HOURS`（既定 6）を足した（Issue #577 の PR D。準備だけ）。ルールの API は `config.capture_evidence` を作成・変更・読み込みのどれでも 422 で断るので、今の版では材料の行は作られず、通知と自動のスナップショットは今までと同じ。材料を集めるジョブは後続の PR で足す。`INCIDENT_TIMELINE_SNAPSHOT_RESULT_RETENTION_DAYS` が 0 でないときは、保存結果と同じ条件で材料も消す。[バックエンド運用ガイド](docs/operations/backend-operations.md)
 - **インシデントの調査資料の出力に、診断の出力を選んで入れられるようにした**（Issue #578）。詳細の「調査資料を出力」の横のチェック「診断の出力を含める」（既定はオフ、viewer 以上）か、`GET /api/incidents/{id}/export` の `include_diagnostic_output=true` で、報告書に実行ごとの標準出力・標準エラーの先頭 4 KiB、ZIP の `diagnostics/` に全文が入る。出力の合計は 4 MiB までで、入らなかった実行は報告書と `incident.json` の `diagnostic_output` に書く。引数を付けない出力は今までと同じ。チャット（LLM）には渡さない。
 - `LOG_LEVEL=DEBUG` でも、DB のドライバ（`aiosqlite`・`asyncpg`・`sqlalchemy.engine`）の SQL の記録は出さないようにした（Issue #555）。これまでは DEBUG で、実行した SQL とパラメータがログに出ていた。SQL の記録が要るときは、ロガーのレベルを個別に変える。[バックエンド運用ガイド](docs/operations/backend-operations.md)
