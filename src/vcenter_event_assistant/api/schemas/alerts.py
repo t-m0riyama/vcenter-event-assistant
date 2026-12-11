@@ -35,6 +35,10 @@ def ensure_alert_rule_config_json(config: dict) -> None:
 
 def validate_alert_rule_config(rule_type: str, cfg: dict) -> dict:
     """種類に応じて検証し、保存用の設定を返す。"""
+    # 発火時の材料（Issue #577）は、集めるジョブが入るまで（PR E1）受け付けない。false も断る（意味を決めるのは
+    # PR E1 で、それまで保存した値が残らないようにする）。計画書 4.6。
+    if "capture_evidence" in cfg:
+        raise ValueError("config.capture_evidence is not supported yet")
     # まとめ方（Issue #573 の PR F）は障害パターンのルールだけの設定。ほかの種類では効かないので受け付けない。
     if rule_type != "event_pattern" and "grouping" in cfg:
         raise ValueError("config.grouping is only for event_pattern rules")

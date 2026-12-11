@@ -2686,3 +2686,155 @@ async def test_incident_llm_tables_migration_round_trip(tmp_path, backend) -> No
             await tx.rollback()
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+async def test_alert_evidence_captures_migration_round_trip(tmp_path, backend) -> None:
+    """発火時の材料の表を足す（Issue #577 の PR D）。既存の表は変えず、インシデントとスナップショットの紐付けは残る。
+
+    通知履歴を消すと ``alert_history_id`` が NULL になり、スナップショットを消すと行が消える。
+    """
+    import os
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    from alembic import command
+    from sqlalchemy import CheckConstraint, ForeignKeyConstraint, UniqueConstraint, event
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from vcenter_event_assistant.db.alembic_runner import _run_with_connection, alembic_config
+    from vcenter_event_assistant.db.models import (
+        AlertEvidenceCapture,
+        AlertHistory,
+        AlertRule,
+        Incident,
+        IncidentSnapshot,
+        IncidentTimelineManualSnapshot,
+    )
+
+    if backend == "postgres":
+        url = os.environ.get("VEA_TEST_POSTGRES_URL")
+        if not url:
+            pytest.skip("VEA_TEST_POSTGRES_URL must point to a dedicated test DB")
+    else:
+        url = f"sqlite+aiosqlite:///{tmp_path / 'alert_evidence.db'}"
+    settings = get_settings().model_copy(update={"database_url": url})
+    cfg = alembic_config(settings=settings)
+    engine = create_async_engine(url)
+    if backend == "sqlite":
+
+        @event.listens_for(engine.sync_engine, "connect")
+        def _enable_foreign_keys(dbapi_connection, _record) -> None:
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+    # 親を付け替えたら、ここも付け替える（マイグレーションの down_revision と同じ値）。
+    before = "a555c1b2c3d4"
+    model = AlertEvidenceCapture.__table__
+    snapshots = IncidentTimelineManualSnapshot.__table__
+    links = IncidentSnapshot.__table__
+
+    def migrate(conn, action, revision):
+        _run_with_connection(conn, cfg, lambda cc: action(cc, revision))
+
+    def check_schema(conn, *, has_table):
+        inspector = inspect(conn)
+        if not has_table:
+            assert not inspector.has_table(model.name)
+            return
+        columns = {c["name"]: c["nullable"] for c in inspector.get_columns(model.name)}
+        assert columns == {c.name: c.nullable for c in model.columns}
+        assert {
+            i["name"]: tuple(i["column_names"])
+            for i in inspector.get_indexes(model.name) if not i.get("duplicates_constraint")
+        } == {i.name: tuple(c.name for c in i.columns) for i in model.indexes}
+        assert {
+            u["name"]: tuple(u["column_names"]) for u in inspector.get_unique_constraints(model.name)
+        } == {c.name: tuple(col.name for col in c.columns) for c in model.constraints if isinstance(c, UniqueConstraint)}
+        assert {
+            k["referred_table"]: k["options"].get("ondelete") for k in inspector.get_foreign_keys(model.name)
+        } == {c.referred_table.name: c.ondelete for c in model.constraints if isinstance(c, ForeignKeyConstraint)}
+        assert {c["name"] for c in inspector.get_check_constraints(model.name)} == {
+            c.name for c in model.constraints if isinstance(c, CheckConstraint)
+        }
+
+    now = datetime(2026, 12, 11, 1, 2, 3, tzinfo=timezone.utc)
+
+    async def add_snapshot(conn):
+        snapshot_id = uuid4()
+        await conn.execute(snapshots.insert().values(
+            id=snapshot_id, from_time=now, to_time=now, timestamp_utc=now, operator_note="auto",
+            build_request_payload={}, snapshot_kind="auto", created_at=now,
+        ))
+        return snapshot_id
+
+    def capture_row(snapshot_id, history_id, **overrides):
+        return {
+            "id": uuid4(), "snapshot_id": snapshot_id, "alert_history_id": history_id, "rule_id": 1,
+            "context_key": "k", "capture_status": "pending", "fired_at": now, "capture_due_at": now,
+            "deadline_at": now, "capture_attempts": 0, "created_at": now, "updated_at": now, **overrides,
+        }
+
+    async def link_count(conn):
+        return await conn.scalar(text("SELECT count(*) FROM incident_snapshots"))
+
+    try:
+        async with engine.connect() as conn, conn.begin() as tx:
+            if backend == "postgres":
+                schema = f"alert_evidence_{uuid4().hex}"
+                await conn.execute(text(f"CREATE SCHEMA {schema}"))
+                await conn.execute(text(f"SET LOCAL search_path TO {schema}"))
+            await conn.run_sync(migrate, command.upgrade, before)
+            await conn.run_sync(check_schema, has_table=False)
+            # 移行の前からある紐付けが、移行の前後で消えないこと（計画書 6 章）。
+            incident_id = uuid4()
+            await conn.execute(Incident.__table__.insert().values(
+                id=incident_id, title="E", status="open", summary="", created_by="t", updated_by="t",
+                created_at=now, updated_at=now, revision=uuid4(),
+            ))
+            linked = await add_snapshot(conn)
+            await conn.execute(links.insert().values(
+                incident_id=incident_id, snapshot_id=linked, added_by="t", added_at=now,
+            ))
+            assert await link_count(conn) == 1
+            for _ in range(2):
+                await conn.run_sync(migrate, command.upgrade, "head")
+                await conn.run_sync(check_schema, has_table=True)
+                assert await get_applied_alembic_revision(conn) == get_alembic_head(settings=settings)
+                assert await link_count(conn) == 1
+                rule_id = (await conn.execute(AlertRule.__table__.insert().values(
+                    name=f"r-{uuid4().hex}", rule_type="event_score", config={}, alert_level="warning",
+                    is_enabled=True, revision=uuid4(),
+                ).returning(AlertRule.__table__.c.id))).scalar_one()
+                history_id = (await conn.execute(AlertHistory.__table__.insert().values(
+                    rule_id=rule_id, alert_level="warning", state="firing", context_key="k", notified_at=now,
+                    occurred_at=now, channel="none", delivery_status="skipped", attempt_count=0,
+                ).returning(AlertHistory.__table__.c.id))).scalar_one()
+                kept = await add_snapshot(conn)
+                await conn.execute(model.insert().values(**capture_row(kept, history_id)))
+                gone = await add_snapshot(conn)
+                await conn.execute(model.insert().values(**capture_row(gone, None)))
+                # 先に書き込みを流してから SAVEPOINT に入る（Issue #660）。
+                with pytest.raises(IntegrityError):
+                    async with conn.begin_nested():
+                        await conn.execute(model.insert().values(**capture_row(kept, None)))
+                broken = await add_snapshot(conn)
+                with pytest.raises(IntegrityError):
+                    async with conn.begin_nested():
+                        await conn.execute(model.insert().values(**capture_row(broken, None, capture_status="x")))
+                await conn.execute(AlertHistory.__table__.delete().where(AlertHistory.__table__.c.id == history_id))
+                remaining = (await conn.execute(
+                    model.select().where(model.c.snapshot_id == kept)
+                )).one()
+                assert remaining.alert_history_id is None
+                await conn.execute(snapshots.delete().where(snapshots.c.id == gone))
+                assert await conn.scalar(text("SELECT count(*) FROM alert_evidence_captures")) == 1
+                await conn.run_sync(migrate, command.downgrade, before)
+                await conn.run_sync(check_schema, has_table=False)
+                assert await link_count(conn) == 1
+            await tx.rollback()
+    finally:
+        await engine.dispose()

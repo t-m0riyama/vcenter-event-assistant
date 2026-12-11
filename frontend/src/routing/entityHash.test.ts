@@ -19,6 +19,26 @@ describe('entityDetailHash', () => {
   })
 })
 
+describe('過去の検知のパターン（Issue #574 の PR C2）', () => {
+  it('パターンを渡したときだけ付け、読むと同じパターンに戻る', () => {
+    const hash = entityDetailHash({ vcenterId: VC, moid: 'host-1', range: '24h', pattern: 'host-conn-flapping' })
+    expect(hash).toBe(`#/entity/${VC}/host-1?range=24h&pattern=host-conn-flapping`)
+    expect(entityFromHash(hash)).toEqual({
+      ok: true, vcenterId: VC, moid: 'host-1', range: '24h', rangeIssue: null, pattern: 'host-conn-flapping',
+    })
+    expect(entityDetailHash({ vcenterId: VC, moid: 'host-1', pattern: 'pdl' })).toBe(`#/entity/${VC}/host-1?pattern=pdl`)
+    expect(entityFromHash(`#/entity/${VC}/host-1?pattern=pdl`)).toMatchObject({ range: '24h', pattern: 'pdl' })
+  })
+
+  it('パターンの形でない値は読まない（絞らずに開く）', () => {
+    for (const raw of ['', 'a b', 'x'.repeat(65), '%E6%97%A5']) {
+      const parsed = entityFromHash(`#/entity/${VC}/host-1?pattern=${raw}`)
+      expect(parsed).toMatchObject({ ok: true })
+      expect(parsed && parsed.ok && parsed.pattern).toBeFalsy()
+    }
+  })
+})
+
 describe('entityFromHash', () => {
   it('対象の詳細でない URL は null', () => {
     expect(entityFromHash('#/timeline')).toBeNull()
