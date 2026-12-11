@@ -85,6 +85,9 @@ export type AlertRulesFile = z.infer<typeof alertRulesFileSchema>
 /** `POST /api/alerts/rules/import` のレスポンス */
 export const alertRulesImportResponseSchema = z.object({
   rules_count: z.number(),
+  /** 発火時の材料の保存（Issue #577）が、この読み込みで入った・外れたルールの数。古いサーバーには無い。 */
+  capture_evidence_enabled: z.number().int().nonnegative().default(0),
+  capture_evidence_disabled: z.number().int().nonnegative().default(0),
 })
 
 export type AlertRulesImportResponse = z.infer<typeof alertRulesImportResponseSchema>

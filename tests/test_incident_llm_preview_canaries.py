@@ -16,6 +16,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID, uuid4
+from zipfile import ZipFile
 
 import pytest
 from sqlalchemy import select
@@ -322,6 +323,13 @@ async def test_results_of_alert_evidence_snapshots_are_not_sent(enabled, client)
     assert [c for c in AUTO_CANARIES if c in everything] == []
     assert len(row.payload["saved_results"]) == 1  # 手動の保存は今までどおり送る
     assert (data["unreadable_saved_results"], data["excluded_alert_evidence_results"]) == (0, 1)
+    # 同じ材料は、インシデントの調査資料の出力（ZIP の evidence/）には入る（Issue #577 の PR E2）。出力に入れても、
+    # LLM の材料には届かない。
+    exported = await client.get(f"/api/incidents/{incident_id}/export", params={"format": "zip"})
+    assert exported.status_code == 200, exported.text
+    with ZipFile(io.BytesIO(exported.content)) as archive:
+        evidence = [archive.read(name) for name in archive.namelist() if name.startswith("evidence/")]
+    assert len(evidence) == 1 and b"CANARY-AUTO-EVIDENCE" in evidence[0]
 
 
 @pytest.mark.parametrize("level", ["INFO", "DEBUG"])
