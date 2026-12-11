@@ -31,7 +31,7 @@ from vcenter_event_assistant.settings import Settings, get_settings
 from tests import test_incident_llm_preview_api as preview_api
 from tests.test_incident_llm_preview_canaries import CANARIES, _seed
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.needs_loopback]
 enabled = preview_api.enabled
 OUT = "OUTCANARY-5150"
 API_KEY = "sk-REAL-CLIENT-KEY"
