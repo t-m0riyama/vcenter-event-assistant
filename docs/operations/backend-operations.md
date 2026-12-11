@@ -46,6 +46,7 @@
 - `log_pattern_backfill`（ログの型の埋め戻しと追いつき、5 分ごと。1 回で最大 50,000 行）
 - `purge_metrics`（古いログ・型の台帳など、保持期限を超えたデータの削除。既定は 6 時間ごと）
 - `purge_llm_previews`（期限切れの LLM のプレビューの一時保存の削除。60 秒ごと、起動直後にも 1 回。[下記](#llm-のプレビューの一時保存の削除)）
+- `collect_alert_evidence`（アラートの発火時の材料を集める。60 秒ごと。[発火時の材料](#発火時の材料の行)）
 - `digest_daily` / `digest_weekly` / `digest_monthly`（有効化時のみ）
 
 正常サイン:
@@ -105,6 +106,7 @@
 
 - 本番は `APP_LOG_FILE` と `UVICORN_LOG_FILE` を分離設定する
 - `LOG_LEVEL` は通常 `INFO`、調査時のみ一時的に `DEBUG`
+- DB のドライバのロガー（`aiosqlite`・`asyncpg` は INFO、`sqlalchemy.engine` は WARNING）は、`LOG_LEVEL` にかかわらず固定する。`DEBUG` でも、実行した SQL とそのパラメータ（LLM の対応表の原文や生成した文の本文を含む）はログに出ない。コレクタワーカーのログの構成も同じ。
 
 #### HTTP リクエスト本文の上限
 
@@ -181,6 +183,8 @@
 - `perf poll failed`
 - `inventory sync failed`
 - `alert evaluation job failed`
+- `alert evidence run failed`（発火時の材料のジョブの 1 回全体の失敗。`error=` は例外の型の名前と、その連鎖の型の名前）
+- `Alert evidence first stage failed`（材料の行 1 件の 1 段目の失敗。3 回で行を失敗にする。`database is locked` などの一時的な失敗は回数に数えない）
 - `purge failed`
 - `daily digest job failed` / `weekly digest job failed` / `monthly digest job failed`
 
@@ -326,9 +330,11 @@
 
 `INCIDENT_TIMELINE_SNAPSHOT_RESULT_RETENTION_DAYS` が 0 でないときは、同じ条件（紐付いていない・作成時刻が古い）の自動のスナップショットに付いた発火時の材料（表 `alert_evidence_captures` の `evidence_payload`、Issue #577）も同じジョブで消す。材料の行と収集の状態は残す。
 
+<a id="発火時の材料の行"></a>
+
 **発火時の材料（Issue #577、準備中）:**
 
-アラートのルールごとに、発火の時点の材料（前後のタイムライン・実行中のタスク・対象の状態など）を残す機能の準備。今の版では、ルールの API が `config.capture_evidence` を 422 で断るので、材料の行は作られない（集めるジョブが入る版から使える）。次の設定は、その版のための値である。
+アラートのルールごとに、発火の時点の材料（前後のタイムライン・実行中のタスク・対象の状態など）を残す機能の準備。集めるジョブ `collect_alert_evidence`（60 秒ごと）は入っているが、ルールの API が `config.capture_evidence` を 422 で断るので、今の版では材料の行が作られず、ジョブは読み取りの問い合わせ 2 本だけで終わる（書き込みのトランザクションは始めない）。次の設定は、受け付けを足す版のための値である。
 
 | 設定 | 既定 | 説明 |
 |------|------|------|
@@ -339,6 +345,7 @@
 
 - 上限に数えるのは、集めている途中か集め終えた行と、材料か結果が残る失敗の行。上限で外した行（`skipped`）と、材料も結果も空の失敗の行は数えない。複数のプロセスで動かすと、上限を少し超えうる。
 - 材料の行は自動のスナップショットと同じ保持期間（`INCIDENT_TIMELINE_SNAPSHOT_RETENTION_DAYS`）で消え、インシデントに紐付いたものは残る。通知履歴が先に消えても材料は残る（通知履歴への参照だけが外れる）。
+- 大きさの見積もり（実測ではない）: 材料の上限は 1 件 8 MiB だが、タイムラインの結果を含めて 1 件 0.5〜1 MB 程度を見込む。全体の上限（既定 50 件/日）まで毎日集め、保持期間を 90 日にすると、最悪で 2〜4.5 GB 程度になる。ディスクの見積もりでは、上限と保持期間をこの目安で掛け合わせる。
 
 **SQLite と PostgreSQL の選び方:**
 

@@ -21,21 +21,25 @@ from vcenter_event_assistant.db.models import AlertEvidenceCapture, IncidentSnap
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services import alert_evidence
 from vcenter_event_assistant.services.alert_evidence import (
+    MATERIAL_NONE,
     NARROW_BEFORE,
     ROW_LIMIT_FAILED,
-    ROW_LIMIT_NARROWED,
     TIMELINE_INVALID,
     TIMELINE_TOO_LARGE,
     capture_alert_evidence,
+    failure_text,
 )
+from vcenter_event_assistant.services.incident_timeline_snapshot import count_alert_evidence_captures
 from vcenter_event_assistant.services.incidents import reference_snapshot
 
 REAL_BUILD = alert_evidence.build_incident_timeline_view
 MATERIAL = {"captured_at": "x", "omitted": ["storage"], "running_tasks": {"status": "collected", "data": []}}
+#: 集めた節の無い材料（event_score で vCenter が分からない行など）。
+EMPTY = {"captured_at": "x", "running_tasks": {"status": "not_collected", "reason": "r"}}
 
 
-async def _partial(now, **kwargs) -> uuid.UUID:
-    capture_id, _ = await _capture(now=now, status="partial", evidence=dict(MATERIAL), **kwargs)
+async def _partial(now, *, evidence: dict | None = None, **kwargs) -> uuid.UUID:
+    capture_id, _ = await _capture(now=now, status="partial", evidence=dict(evidence or MATERIAL), **kwargs)
     return capture_id
 
 
@@ -92,14 +96,13 @@ async def test_timeline_completes_and_extends_the_period_to_capture_due_at() -> 
     assert (snapshot.build_request_payload["from"], snapshot.build_request_payload["to"]) == (view["from"], view["to"])
     # 結果は手動の保存と同じ形で、アラームの区間（Issue #578 の 3 つ）も入る。
     assert snapshot.result_payload is not None and "alarm_intervals" in snapshot.result_payload
-    timeline = row.evidence_payload["timeline"]
-    assert timeline == {"status": "collected", "data": {
-        "requested": {"from": view["from"], "to": view["to"]}, "collected": {"from": view["from"], "to": view["to"]},
-        "narrowed": False,
-    }}
-    # 1 段目の材料と、1 段目で外した節の名前は残す。
-    assert row.evidence_payload["running_tasks"] == MATERIAL["running_tasks"]
-    assert row.evidence_payload["omitted"] == ["storage"]
+    assert (_t(snapshot.result_payload["from_utc"]), _t(snapshot.result_payload["to_utc"])) == (
+        as_utc(before.from_time), due,
+    )
+    # 求めた期間は材料の行に残す。狭めていないので、スナップショットの期間と同じ。
+    assert (as_utc(row.requested_from), as_utc(row.requested_to)) == (as_utc(before.from_time), due)
+    # 2 段目は evidence_payload に書かない（1 段目の材料と、1 段目で外した節の名前はそのまま）。
+    assert row.evidence_payload == MATERIAL
 
 
 async def test_timeline_does_not_shrink_a_later_end() -> None:
@@ -177,10 +180,12 @@ async def test_row_limit_narrows_once_and_records_both_periods() -> None:
     assert (as_utc(snapshot.from_time), as_utc(snapshot.to_time)) == (narrowed_from, row.capture_due_at)
     assert _t(snapshot.view_request_payload["from"]) == narrowed_from
     assert _t(snapshot.build_request_payload["from"]) == narrowed_from
-    data = row.evidence_payload["timeline"]["data"]
-    assert data["narrowed"] is True and data["reason"] == ROW_LIMIT_NARROWED
-    assert data["requested"]["from"] == calls[0][0].isoformat()
-    assert data["collected"] == {"from": narrowed_from.isoformat(), "to": row.capture_due_at.isoformat()}
+    assert _t(snapshot.result_payload["from_utc"]) == narrowed_from
+    # 求めた期間は行に残り、スナップショットの期間との食い違いで狭めたことが分かる（文は持たない）。
+    assert (as_utc(row.requested_from), as_utc(row.requested_to)) == (calls[0][0], row.capture_due_at)
+    assert as_utc(row.requested_from) < as_utc(snapshot.from_time)
+    assert row.capture_error is None
+    assert row.evidence_payload == MATERIAL
 
 
 async def test_row_limit_after_narrowing_fails_and_keeps_material() -> None:
@@ -191,10 +196,28 @@ async def test_row_limit_after_narrowing_fails_and_keeps_material() -> None:
     assert build.await_count == 2
     assert summary.second_stage == "failed"
     row = await _row(capture_id)
-    assert (row.capture_status, row.capture_error, row.capture_attempts) == ("failed", ROW_LIMIT_FAILED, 0)
-    assert row.evidence_payload["running_tasks"] == MATERIAL["running_tasks"]
-    assert row.evidence_payload["timeline"] == {"status": "failed", "reason": ROW_LIMIT_FAILED}
+    assert (row.capture_status, row.capture_error, row.capture_attempts) == (
+        "failed", failure_text(ROW_LIMIT_FAILED, True), 0,
+    )
+    assert "1 段目の材料は残しています" in row.capture_error
+    assert row.evidence_payload == MATERIAL
+    assert (row.requested_from, row.requested_to) == (None, None)
     assert (await _snapshot(capture_id)).result_payload is None
+
+
+async def test_row_limit_without_material_says_so_and_is_not_counted() -> None:
+    """event_score で vCenter が分からない行（集めた節が無い）が 2 回とも 422 なら、「残しています」と書かない。"""
+    now = _now()
+    capture_id = await _partial(now, vcenter_id=None, rule_type="event_score", evidence=EMPTY)
+    with patch.object(alert_evidence, "build_incident_timeline_view", side_effect=_raising(422)):
+        await capture_alert_evidence(_settings(), now=now + timedelta(minutes=31))
+    row = await _row(capture_id)
+    assert (row.capture_status, row.capture_error, row.evidence_payload) == (
+        "failed", failure_text(ROW_LIMIT_FAILED, False), None,
+    )
+    assert "残しています" not in row.capture_error and MATERIAL_NONE in row.capture_error
+    async with session_scope() as session:
+        assert await count_alert_evidence_captures(session, since=now - timedelta(hours=1)) == 0
 
 
 async def test_bad_request_fails_at_once() -> None:
@@ -203,7 +226,10 @@ async def test_bad_request_fails_at_once() -> None:
     with patch.object(alert_evidence, "build_incident_timeline_view", side_effect=_raising(400)):
         await capture_alert_evidence(_settings(), now=now + timedelta(minutes=31))
     row = await _row(capture_id)
-    assert (row.capture_status, row.capture_error, row.capture_attempts) == ("failed", TIMELINE_INVALID, 0)
+    assert (row.capture_status, row.capture_error, row.capture_attempts) == (
+        "failed", failure_text(TIMELINE_INVALID, True), 0,
+    )
+    assert row.evidence_payload == MATERIAL
 
 
 async def test_too_large_result_is_not_saved_and_keeps_material() -> None:
@@ -212,8 +238,8 @@ async def test_too_large_result_is_not_saved_and_keeps_material() -> None:
     with patch.object(alert_evidence, "MAX_SNAPSHOT_RESULT_BYTES", 10):
         await capture_alert_evidence(_settings(), now=now + timedelta(minutes=31))
     row = await _row(capture_id)
-    assert (row.capture_status, row.capture_error) == ("failed", TIMELINE_TOO_LARGE)
-    assert row.evidence_payload["running_tasks"] == MATERIAL["running_tasks"]
+    assert (row.capture_status, row.capture_error) == ("failed", failure_text(TIMELINE_TOO_LARGE, True))
+    assert row.evidence_payload == MATERIAL
     snapshot = await _snapshot(capture_id)
     assert snapshot.result_payload is None
     assert as_utc(snapshot.to_time) == now  # 保存しないときは期間も変えない
@@ -227,12 +253,50 @@ async def test_other_failures_are_counted_and_fail_on_the_third(caplog) -> None:
     with patch.object(alert_evidence, "build_incident_timeline_view", side_effect=RuntimeError("secret-value")):
         for expected in ("partial", "partial", "failed"):
             assert (await capture_alert_evidence(_settings(), now=later)).second_stage == "retry"
-            assert (await _row(capture_id)).capture_status == expected
+            row = await _row(capture_id)
+            assert row.capture_status == expected
+            if expected == "partial":
+                assert row.capture_error == "2 段目（タイムライン）の収集に失敗しました（RuntimeError）。"
     row = await _row(capture_id)
     assert row.capture_attempts == 3
-    assert row.capture_error == "2 段目（タイムライン）の収集に失敗しました（RuntimeError）。"
+    assert row.capture_error == failure_text("失敗: 2 段目（タイムライン）の収集に失敗しました（RuntimeError）。", True)
     assert row.evidence_payload == MATERIAL
     assert "secret" not in caplog.text and "RuntimeError" in caplog.text
+
+
+async def test_third_failure_without_material_clears_the_payload() -> None:
+    now = _now()
+    capture_id = await _partial(now, vcenter_id=None, evidence=EMPTY)
+    later = now + timedelta(minutes=31)
+    with patch.object(alert_evidence, "build_incident_timeline_view", side_effect=RuntimeError("x")):
+        for _ in range(2):
+            await capture_alert_evidence(_settings(), now=later)
+            assert (await _row(capture_id)).evidence_payload == EMPTY
+        await capture_alert_evidence(_settings(), now=later)
+    row = await _row(capture_id)
+    assert (row.capture_status, row.evidence_payload) == ("failed", None)
+    assert row.capture_error is not None and MATERIAL_NONE in row.capture_error
+
+
+async def test_database_locked_in_the_second_stage_is_not_counted() -> None:
+    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    now = _now()
+    capture_id = await _partial(now, vcenter_id=None)
+    real = AsyncSession.execute
+
+    async def execute(self, statement, *args, **kwargs):
+        if getattr(statement, "is_update", False):
+            raise OperationalError("UPDATE", {}, Exception("database is locked"))
+        return await real(self, statement, *args, **kwargs)
+
+    with patch.object(AsyncSession, "execute", execute):
+        for _ in range(3):
+            assert (await capture_alert_evidence(_settings(), now=now + timedelta(minutes=31))).second_stage == "retry"
+    row = await _row(capture_id)
+    assert (row.capture_status, row.capture_attempts, row.capture_error) == ("partial", 0, None)
+    assert row.evidence_payload == MATERIAL
 
 
 async def test_cancellation_is_not_counted() -> None:

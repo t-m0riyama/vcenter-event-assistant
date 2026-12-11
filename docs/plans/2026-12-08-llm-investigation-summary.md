@@ -10,8 +10,8 @@
 | B-a | 匿名化の拡張（タイムラインの応答）: 送る欄の許可リストと分類表、識別子の区分の追加、組み込みの値の一覧、既存のチャットのゴールデン | PR #661 |
 | B-b | 匿名化の拡張（インシデントの写し）: 写しの表の分類表、`link`・`change` の本文と共通の対象の鍵の読み取り、診断の引数、保存した結果。経過の `change` の文の順を変える | PR #666 |
 | C1 | 表とマイグレーション（生成した文と、プレビューの一時保存）、期限切れの一時保存の削除のジョブ | PR #662（移行 `a555c1b2c3d4`） |
-| C2 | 保存・一覧・削除の API、権限、上限、チャットのタブ用の一覧 API、削除の監査 | 実装済み（ブランチ `t-m0riyama/uxp-04-c2-texts-api`。PR は未作成）。保存は関数だけで、公開の POST は D2（5.2 の注記） |
-| D1 | プレビュー: 期間・vCenter・対象の規則（対象を絞るかの切り替え）、材料の組み立て、一時保存、トークン数の見積もり、設定と `/config`（既定は偽） | 未着手 |
+| C2 | 保存・一覧・削除の API、権限、上限、チャットのタブ用の一覧 API、削除の監査 | PR #672。保存は関数だけで、公開の POST は D2（5.2 の注記） |
+| D1 | プレビュー: 期間・vCenter・対象の規則（対象を絞るかの切り替え）、材料の組み立て、一時保存、トークン数の見積もり、設定と `/config`（既定は偽） | 実装済み（ブランチ `t-m0riyama/uxp-04-d1-preview-api`。PR は未作成）。決めたことは 4.1 の末尾 |
 | D2 | 生成: 一時保存の消費、LLM の呼び出し（トランザクションの外）、検証、モック、監査、実行の種類 | 未着手 |
 | E1 | 画面（タイムライン）: インシデントの選択、対象を絞るかの切り替え、プレビュー（対応表とトークン数） | 未着手 |
 | E2 | 画面（タイムライン）: 生成、応答が不確かなときの扱い、結果と根拠のリンク | 未着手 |
@@ -600,6 +600,29 @@ Issue #579 は、機能追加で増える情報を、Issue #555 と Issue #557 �
 
 プレビューは外部へ送らない。一時保存の行を作るが、利用者には見えず、送り直しても同じ利用者・同じインシデントの古い行を置き換えるだけで、二重の登録にならない。このため、フロントは問い合わせとして `apiQuery` で呼ぶ（`frontend.md:198`）。
 
+PR D1 で決めたこと（本文に記述が無かった点。2026-12-11）:
+
+- 場所: `services/incident_llm_preview.py`（`create_preview`）と、`api/routes/incident_llm_texts.py` の `POST /incidents/{id}/llm-texts/preview`。1 の確かめは `require_llm_summary` にまとめ、生成（PR D2）も使う。匿名化が無効の 409 の符号は `llm_anonymization_disabled`。
+- 断る応答: インシデントが無ければ 404。期間を決められない（開始の時刻も写しも無い、または終わりが始まり以前）ときは 409 `incident_llm_period_unknown`。`linked` で絞る対象（moid のあるイベントと通知の写し）が無いときは 409 `incident_llm_no_targets`。符号は `X-VEA-Error-Code` に入れる。タイムラインの組み立ての 503（混雑）はプレビュー全体を 503 にし、422（行数の上限）はその区画だけ省く（3.2）。
+- 区画の作り方: `all` は vCenter ごとに 1 区画（写しの多い順に 3 つ）。写しに vCenter が無ければ、vCenter で絞らない区画を 1 つ作る。`linked` は対象（vCenter と moid の組）ごとに 1 区画で、写しの多い順に 5 つ。選んだ対象が 4 つ以上の vCenter にまたがるときは、写しの多い 3 つの vCenter の対象だけを残す。対象の名前はイベントの写しを通知の写しより優先する。「対象を特定できない写し」は、ログの写しと、moid か vCenter の無いイベント・通知の写しの数である。`linked` のとき、応答の `vcenters`・`vcenters_dropped` は空にする。
+- 区画の印: 送る構造の `timelines` の各区画に、どの vCenter・対象の区画かを示す欄は足さない（`vcenter_id` は区分 N。区画の中の行の vCenter と対象の名前はトークンで出る）。
+- 切り詰め（8.2）: 広げた材料はまだ無いので、手掛かりの区画を後ろ（写しの少ない vCenter・対象）から丸ごと外し、次に保存した結果を古い側から外す。区画の中の行の数は減らさない（3.3 の件数の上限で既に切ってある）。外した数を応答の `token_trimmed` に出す。外せる区画が尽きても上限を超えるときは、断らずにそのまま返す（応答の `estimated_input_tokens` と `max_input_tokens` で画面が判断する。生成で断るかは PR D2 で決める）。外した区画にだけ出ていたトークンは対応表から外す。`refs` は外さない（LLM には送らない値。PR D2 で根拠の ID を受け付けるときは、送った構造に出る ID だけにする）。
+- 送る値と画面の値: 応答の `payload` は一時保存の行の `payload` と同じ値で、`input_sha256` は同じ正規化した JSON（`canonical_payload_json`。`ensure_ascii=False`・キーを並べる・区切りに空白を入れない）の SHA-256 である。見積もりのトークン数も同じ文字列で数える。
+- 対応表: 7 と 13.12 の決定のとおり、応答の `token_map`（トークンと原文の組の一覧）で画面に返す。ログと監査には出さない（テストで確かめる）。
+- `input_summary`: `{"sections": {区画: 件数}, "identifiers": {識別子の区分: 件数}}`。原文とトークンは入れない。
+- 「写しと保存した結果だけで作る」（応答の `copies_only`）: 期間の終わりが、イベントの保持期間（`EVENT_RETENTION_DAYS`）より前のとき真。
+- 「読めなかった材料」は、今は読めなかった保存の結果の数（`unreadable_saved_results`）だけである。広げた材料（PR B2〜B4）で足す。
+- 一時保存の書き込み（upsert）は `without_values`（9.4）で包む。読み取りと書き込みの間にインシデントが削除されたときは、外部キーの違反で失敗する（特別には扱わない。プレビューをやり直すと 404 になる）。
+- 時刻: インシデントの時刻は UTC で比べ、期間の前後は秒にそろえて判定する。応答の時刻は UTC（`Z`）で返す。
+- レビューを受けて決めたこと（2026-12-11）:
+  - 並べる順: 写しの数が同じ vCenter は、vCenter の名前（写しに残る、最も新しい写しの名前）の順、名前も同じなら ID の順にする。対象は、写しの数、vCenter の名前、対象の名前、moid の順にする（ID の文字列の順は、利用者が画面で追えないため使わない）。名前の無いものは後ろにする。
+  - 対象の名前: 最も新しいイベントの写し（同じ時刻なら id の大きいほう）の名前にする。イベントの写しに名前が無いときだけ、最も新しい通知の写しの名前を使う。DB の返す並びに依らない。
+  - レート制限: `POST /incidents/*/llm-texts/preview` は、タイムラインの表示と同じ枠（`incident_timeline_view`、60 秒）で数える（`main.py` の `_RATE_LIMITED_PATTERNS`）。区画の数（最大 5）だけタイムラインを組み立てるため。
+  - 確かめる順: 1 の確かめは依存関係（`_llm_summary_gate`）にし、本文の検査より前に行う。機能が無効なら、本文の欄が不正でも 404 を返す。ただし本文が JSON として読めないときは、FastAPI が依存関係より前に 422 を返す（変えない）。
+  - 途中の削除: 一時保存の書き込みが整合性の違反で失敗したら、インシデントの有無を読み直し、無ければ 404 にする。ほかの違反はそのまま 500 にする（値は `without_values` で落ちている）。
+  - 有限でない数: 出どころの無い数の欄（P）の NaN と無限大は送らない（`_scalar`。JSON の値として正しくないため）。
+  - PR #671 の 4 欄の確かめ（PR #671 を取り込んで足した。2026-12-11）: PR #671（Issue #578 の G1）が保存の結果に足す `impact`・`top_vms`・`alarm_intervals`・`omitted_sections` は、分類表で N（送らない）である。本物の型に合う値（名前・moid・vCenter 名に目印）を保存した結果に入れ、`saved_results` が 1 件のまま（「読めない」に回らない）、送る構造・`refs`・`input_summary` に目印が出ないことを確かめる（`tests/test_incident_llm_preview_api.py` と `tests/test_incident_llm_preview_canaries.py`）。保存した結果は `highlights` だけを送るので、分類が効くのは区画の応答のほうである。区画の応答に 4 欄が入っても送らないことも確かめる（今のタイムラインの組み立ては 4 欄を入れない）。
+
 ### 4.2 生成
 
 `POST /incidents/{id}/llm-texts`（operator）。本文は `preview_id` と `input_sha256`。
@@ -935,6 +958,7 @@ LLM の出力の根拠は、材料の短い ID（`E1`、`A2` など、リクエ�
   - 要求のたびの削除が失敗しても、プレビューと生成の要求は落ちないこと（PR D1・D2）。
 - 一時保存の書き込み（upsert）と消費が失敗したときの記録: SQLAlchemy のエラーの文には、パラメータとして対応表の原文が出る。ログに出す前に `exc.hide_parameters = True` にする（前例 `db/secret_storage_migration.py`）。原文がログに出ないことをテストで確かめる（PR D1・D2）。
 - 生成した文の保存（`save_llm_text`）が失敗したときも当てる（PR C2）: 送る値に本文・根拠・`input_sha256`・生成した人の名前が入る。`hide_parameters` だけでは足りない。PostgreSQL（asyncpg）は検査制約・NOT NULL の違反の文に `DETAIL: Failing row contains (...)` で行の値を入れ、SQLAlchemy の asyncpg の方言はその文を自分の例外の文に写して、元の例外を `__cause__` に残すため（手元の `.venv` の asyncpg と SQLAlchemy のソースで確かめた）。そこで `db/redacted_errors.py` の `without_values` で包み、同じ種類の例外を、元の DB の例外の型の名前と制約の名前だけの文で作り直して、`except` の外で送出する（連鎖を切る）。例外の `str`・`repr` と連鎖した例外（`__cause__`・`__context__`）に値が出ないことを、SQLite の実際の違反と、PostgreSQL の形を模した例外の 2 つで確かめる（`test_save_failure_message_hides_body_evidence_and_fingerprint`、`test_save_failure_hides_the_failing_row_postgres_puts_in_detail`）。PR D1・D2 の一時保存の upsert と消費も、この関数で包む（上の行の `hide_parameters` だけでは、対応表の原文が `DETAIL` に出る）。削除・一覧・1 件の取得の文が DB に渡す値は id と時刻だけで、本文・根拠は渡さない。
+- DEBUG のログ（PR D1。2026-12-11）: `LOG_LEVEL=DEBUG` では、DB のドライバのロガーが実行した SQL をパラメータごと記録し、一時保存の対応表の原文や生成した文の本文がログに出る（SQLite の `aiosqlite` で確かめた）。アプリとコレクタのワーカーのログの構成（`logging_config.py` の `DB_DRIVER_LOGGERS`）で、`aiosqlite`・`asyncpg` を INFO、`sqlalchemy.engine` を WARNING に固定し、`LOG_LEVEL` にかかわらず SQL とパラメータを出さない。INFO と DEBUG の両方で、プレビューの要求のログに目印が出ないことをテストで確かめる（`tests/test_incident_llm_preview_canaries.py`）。
 - LLM の呼び出しの間、データベースの書き込みを止めないこと。呼び出しの間に別の書き込み（インシデントの編集）を走らせ、成功することを確かめる。
 - LLM の呼び出しの間、認証の依存関係のセッションを含め、トランザクションの途中の接続を持たないこと（PostgreSQL で、呼び出しの間に `pg_stat_activity` に `idle in transaction` の接続が無いことを確かめる）。
 - 呼び出しの間にインシデントを削除すると、404 を返し、何も保存されないこと（SQLite と PostgreSQL の両方）。

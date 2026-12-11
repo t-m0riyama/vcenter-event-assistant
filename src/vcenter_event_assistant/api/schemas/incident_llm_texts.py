@@ -53,3 +53,59 @@ class IncidentLlmTextAcrossItem(IncidentLlmTextSummary):
 class IncidentLlmTextAcrossPage(BaseModel):
     items: list[IncidentLlmTextAcrossItem]
     next_cursor: str | None
+
+
+class IncidentLlmPreviewRequest(BaseModel):
+    """プレビューの要求（PR D1。計画書 4.1）。期間は送らない（インシデントから決める）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: IncidentLlmKind
+    target_scope: IncidentLlmTargetScope = "all"
+
+
+class IncidentLlmTokenMapItem(BaseModel):
+    """トークンと元の名前の対応（画面に出すだけで、LLM には送らない。計画書 13.12）。"""
+
+    token: str
+    original: str
+
+
+class IncidentLlmPreviewTarget(BaseModel):
+    vcenter_id: UUID
+    entity_moid: str
+    entity_name: str | None
+
+
+class IncidentLlmOmittedSection(BaseModel):
+    """行数の上限（422）で省いた区画。"""
+
+    vcenter_id: UUID | None
+    entity_moid: str | None
+
+
+class IncidentLlmPreviewResponse(BaseModel):
+    """``payload`` は一時保存した送る構造と同じ値。``input_sha256`` はその正規化した JSON の SHA-256。"""
+
+    preview_id: UUID
+    kind: IncidentLlmKind
+    target_scope: IncidentLlmTargetScope
+    payload: dict[str, JsonValue]
+    token_map: list[IncidentLlmTokenMapItem]
+    not_sent_fields: dict[str, list[str]]
+    input_sha256: str
+    period_from: UtcDateTime
+    period_to: UtcDateTime
+    period_clipped_from: UtcDateTime | None
+    vcenters: list[UUID]
+    vcenters_dropped: list[UUID]
+    targets: list[IncidentLlmPreviewTarget]
+    targets_dropped: list[IncidentLlmPreviewTarget]
+    unidentified_copies: int
+    omitted_sections: list[IncidentLlmOmittedSection]
+    unreadable_saved_results: int
+    copies_only: bool
+    estimated_input_tokens: int
+    max_input_tokens: int
+    token_trimmed: dict[str, int]
+    expires_at: UtcDateTime

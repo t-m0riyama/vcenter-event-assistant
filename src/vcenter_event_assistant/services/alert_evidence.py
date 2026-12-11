@@ -4,13 +4,19 @@
 だけを作り（PR D）、ここで「今の値しか残らないもの」を集めて ``partial`` にし（1 段目）、``capture_due_at`` を
 過ぎたらタイムラインの結果をスナップショットに書いて ``complete`` にする（2 段目）。
 
-- 1 回の実行: 先に期限切れを ``failed`` にし、``pending`` の行を古い順に 5 件まで集め、時間の予算が残っていれば
-  2 段目を 1 件だけ集める。
-- ``failed`` は「材料が無い」という意味ではない（1 段目の材料が残ることがある）。材料の有無は ``evidence_payload``
-  と節ごとの状態で見る。
+- 1 回の実行: 先に期限切れを ``failed`` にし、それから ``pending`` の行を古い順に 5 件まで、時間の予算の中で集め、
+  予算が残っていれば 2 段目を 1 件だけ集める。
+- 2 段目は ``evidence_payload`` に書かない（1 段目の材料をそのまま残す）。集めた期間はスナップショットの期間の欄に、
+  求めた期間は ``requested_from``・``requested_to`` に置く。行数の上限で狭めたかは、この 2 つの食い違いで決まる。
+- ``capture_error`` は ``failed``・``skipped`` の理由と、``pending``・``partial`` の行の直近の失敗だけに使う
+  （``complete`` の行では NULL）。``failed`` は「材料が無い」という意味ではない。有無は ``evidence_payload`` と節の
+  状態で見る。
+  期限切れが無いときは読むだけで、書き込みのトランザクションを始めない（SQLite の書き込みのロックを取らない）。
 - 集める処理は、行ごと・節ごとに短い読み取りのセッションで行う。書き込みは最後に別の短いセッションで 1 回だけにし、
   集計のあいだ書き込みのロック（SQLite）を持たない（評価と配信の書き込みを待たせない）。
 - 節ごとに状態（集めた・集めていない・失敗）と理由を持つ。材料が無いことを「何も無かった」と読ませない。
+- ``evidence_payload`` は、``collected`` の節が 1 つでもあるときだけ ``failed`` の行に残す（材料の無い ``failed`` を
+  上限に数えない。PR D の ``count_alert_evidence_captures``）。
 - ログ・``capture_error`` には、行の ID・ルールの ID・例外の型の名前だけを書く。鍵（vCenter の UUID と moid）・
   対象の名前・SQL のパラメータは書かない（DB の失敗は ``without_values`` で値を落とす）。
 """
@@ -28,15 +34,10 @@ from typing import Any
 
 from fastapi import HTTPException
 from pydantic import ValidationError
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, null, select, update
+from sqlalchemy.exc import DBAPIError, StatementError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vcenter_event_assistant.api.routes.incident_timeline import (
-    MAX_SNAPSHOT_RESULT_BYTES,
-    _json_utf8_size,
-    _storage_payload,
-)
-from vcenter_event_assistant.api.routes.running_tasks import _observations as running_task_observations
 from vcenter_event_assistant.api.schemas.incident_timeline_view import (
     IncidentTimelineViewRequest,
     IncidentTimelineViewResponse,
@@ -48,7 +49,7 @@ from vcenter_event_assistant.db.models import (
     EventPatternDetectionRecord,
     IncidentTimelineManualSnapshot,
 )
-from vcenter_event_assistant.db.redacted_errors import without_values
+from vcenter_event_assistant.db.redacted_errors import redact_statement_error
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.alerting.alert_eval_common import (
     RESERVED_MOID_PREFIX,
@@ -61,48 +62,115 @@ from vcenter_event_assistant.services.entity_state_views import (
     get_storage_mounts,
 )
 from vcenter_event_assistant.services.event_patterns.history import recording_states
+from vcenter_event_assistant.services.incident_timeline_storage import (
+    MAX_SNAPSHOT_RESULT_BYTES,
+    json_utf8_size,
+    storage_payload,
+)
 from vcenter_event_assistant.services.incident_timeline_view import build_incident_timeline_view
-from vcenter_event_assistant.services.timeline_context import collect_timeline_context, fit_timeline_context
+from vcenter_event_assistant.services.inventory_impact import get_inventory_impact
+from vcenter_event_assistant.services.running_tasks import running_task_observations
+from vcenter_event_assistant.services.timeline_context import fit_timeline_context, read_alarm_intervals
+from vcenter_event_assistant.services.top_vms import get_top_vms
 from vcenter_event_assistant.settings import Settings
 
 logger = logging.getLogger(__name__)
 
+SCHEMA_VERSION = 1
 FIRST_STAGE_BATCH = 5
 SECOND_STAGE_BATCH = 1
-MAX_ATTEMPTS = 3
 #: タイムラインの集計の枠を取る所有者の鍵（4.3。利用者と別に数える）。
 OWNER_KEY = "system:alert-evidence"
 #: 行数の上限（422）のとき、1 段だけ狭める期間の始まり（発火の何分前から）。
 NARROW_BEFORE = timedelta(minutes=30)
+MAX_ATTEMPTS = 3
 RUN_BUDGET_SECONDS = 30.0
 JOB_INTERVAL_SECONDS = 60
 EVIDENCE_MAX_BYTES = 8 * 1024 * 1024
 DETECTION_RECORD_LIMIT = 20
 _ENTITY_MOID_MAX = 256
 
-#: 大きさの上限で外す順（計画書 4.2: 対象の状態から先に外す）。
-DROP_ORDER = ("state_changes", "storage", "entity_states", "detection_records", "context", "running_tasks")
+#: 節の名前（``evidence_payload`` の最上位で、状態を持つもの）。
+SECTIONS = (
+    "running_tasks", "entity_states", "state_changes", "storage", "impact", "top_vms", "alarm_intervals",
+    "detection_records",
+)
+#: 大きさの上限で外す順（計画書 4.2: 対象の状態から先に外し、今しか取れない実行中のタスクを最後まで残す）。
+DROP_ORDER = (
+    "state_changes", "storage", "entity_states", "detection_records", "impact", "top_vms", "alarm_intervals",
+    "running_tasks",
+)
 
 EXPIRED_EMPTY = "期限切れ: 期限までに材料を集められませんでした。この行に材料はありません（何も無かったという意味ではありません）。"
 EXPIRED_PARTIAL = "期限切れ: 期限までにタイムラインを集められませんでした。1 段目の材料は残しています。"
+EVIDENCE_TOO_LARGE = "1 段目の材料が大きさの上限（8 MiB）を超えたため、保存していません。"
 
 
-ROW_LIMIT_NARROWED = (
-    "タイムラインの行数の上限のため、期間を発火の 30 分前から集める時刻までに狭めて集めました"
-    "（求めた期間の全部は見ていません）。"
-)
-ROW_LIMIT_FAILED = (
-    "失敗: タイムラインの行数の上限のため、期間を狭めても集められませんでした。1 段目の材料は残しています。"
-)
-TIMELINE_TOO_LARGE = (
-    "失敗: タイムラインの結果が大きさの上限（8 MiB）を超えたため、保存していません。1 段目の材料は残しています。"
-)
-TIMELINE_INVALID = "失敗: タイムラインの条件が正しくないため、集められませんでした。1 段目の材料は残しています。"
+#: 2 段目の失敗の理由（材料の有無の文は ``failure_text`` で足す）。
+ROW_LIMIT_FAILED = "失敗: タイムラインの行数の上限のため、期間を狭めても集められませんでした。"
+TIMELINE_TOO_LARGE = "失敗: タイムラインの結果が大きさの上限（8 MiB）を超えたため、保存していません。"
+TIMELINE_INVALID = "失敗: タイムラインの条件が正しくないため、集められませんでした。"
+MATERIAL_KEPT = "1 段目の材料は残しています。"
+MATERIAL_NONE = "この行に材料はありません（何も無かったという意味ではありません）。"
+
+
+def failure_text(reason: str, material: bool) -> str:
+    return reason + (MATERIAL_KEPT if material else MATERIAL_NONE)
 
 
 def _attempt_error(exc: BaseException, *, stage: int = 1) -> str:
     label = "1 段目" if stage == 1 else "2 段目（タイムライン）"
     return f"{label}の収集に失敗しました（{type(exc).__name__}）。"
+
+
+def error_names(exc: BaseException) -> str:
+    """例外の型の名前と、その連鎖（``__cause__``・``__context__``）の型の名前。値は含めない。"""
+    names = [type(exc).__name__]
+    current: BaseException | None = exc
+    while len(names) < 4:
+        current = None if current is None else (current.__cause__ or current.__context__)
+        if current is None:
+            break
+        names.append(type(current).__name__)
+    return "<-".join(names)
+
+
+#: 一時的な DB の失敗（ロック・直列化の失敗）。回数に数えず、次の回に回す（計画書 4.3 の 5）。
+_TRANSIENT_SQLSTATES = {"40001", "40P01", "55P03"}
+
+
+class TransientDatabaseError(Exception):
+    """一時的な DB の失敗（値は持たない。元の DB の例外の型の名前だけ）。"""
+
+
+def is_transient(exc: BaseException) -> bool:
+    """SQLite のロック（``database is locked``）と、PostgreSQL の直列化の失敗・デッドロック・ロックの待ちの打ち切り。
+
+    asyncpg の方言はこれらを ``DBAPIError`` に写し、``orig.sqlstate`` に SQLSTATE を残す。
+    """
+    if isinstance(exc, TransientDatabaseError):
+        return True
+    if not isinstance(exc, DBAPIError):
+        return False
+    orig = exc.orig
+    code = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    text = str(orig).lower()
+    return code in _TRANSIENT_SQLSTATES or "database is locked" in text or "database is busy" in text
+
+
+async def _write(operation: Awaitable[Any]) -> Any:
+    """書き込みを待つ。一時的な失敗は ``TransientDatabaseError`` に、ほかは ``without_values`` と同じく値を落とす。
+
+    ``without_values`` は文を型の名前に作り直すので、先に一時的かを見分ける。どちらも ``except`` の外で送出し、
+    連鎖（値を含みうる）を切る。
+    """
+    try:
+        return await operation
+    except StatementError as exc:
+        failure: Exception = (
+            TransientDatabaseError(type(exc.orig).__name__) if is_transient(exc) else redact_statement_error(exc)
+        )
+    raise failure
 
 
 # ---- 対象 ---------------------------------------------------------------------------------------
@@ -161,8 +229,13 @@ def evidence_subject(
 # ---- 節 -----------------------------------------------------------------------------------------
 
 
-def collected(data: Any) -> dict[str, Any]:
-    return {"status": "collected", "data": data}
+def collected(data: Any, *, as_of: str | None = None) -> dict[str, Any]:
+    """集めた節。``as_of`` は「集めた時点の今の値」（実行中のタスク・今の状態）の時刻。"""
+    section: dict[str, Any] = {"status": "collected"}
+    if as_of is not None:
+        section["as_of"] = as_of
+    section["data"] = data
+    return section
 
 
 def not_collected(reason: str) -> dict[str, Any]:
@@ -173,12 +246,25 @@ def section_failed(exc: BaseException) -> dict[str, Any]:
     return {"status": "failed", "reason": f"集める処理が失敗しました（{type(exc).__name__}）。"}
 
 
+def has_material(evidence: Any) -> bool:
+    """``collected`` の節が 1 つでもあるか（材料の有無は ``capture_status`` ではなく、これで見る）。"""
+    return isinstance(evidence, dict) and any(
+        isinstance(evidence.get(name), dict) and evidence[name].get("status") == "collected" for name in SECTIONS
+    )
+
+
 NO_VCENTER = "通知の対象から vCenter が分からないため、集めていません（何も無かったという意味ではありません）。"
 NO_ENTITY = "通知の対象を 1 つの対象に決められないため、集めていません（何も無かったという意味ではありません）。"
 VCENTER_GONE = "vCenter が見つかりません（削除されたため、集めていません）。"
 NOT_PATTERN = "障害パターンのルールのときだけ集めます。"
 NO_RECORD_KEY = "通知の鍵から検知の記録の鍵を決められないため、集めていません。"
 NOT_STORAGE = "対象がホストかデータストアのときだけ集めます。"
+NO_ENTITY_TYPE = "対象の種類が分からないため（在庫に無いなど）、集めていません。"
+STATES_UNREADABLE = "対象の状態を読めなかったため、対象の種類が分からず、集めていません。"
+NOT_HOST = "対象がホストのときだけ集めます。"
+NO_RECORDING_STATE = "vCenter の記録の状態が見つかりませんでした（記録が始まっていない可能性があります）。"
+RECORD_LAG_NOTE = "記録のジョブは 5 分ごとのため、今の 1 回分はまだ記録されていないことがあります。"
+STATE_CHANGES_ORDER = "newest_first"
 TOO_LARGE = "材料の大きさの上限（8 MiB）のため、入れていません。"
 
 
@@ -189,6 +275,7 @@ class _Work:
     capture_id: uuid.UUID
     rule_id: int
     fired_at: datetime
+    due_at: datetime
     from_time: datetime
     to_time: datetime
     subject: EvidenceSubject
@@ -205,18 +292,21 @@ async def _running_tasks(session: AsyncSession, settings: Settings, work: _Work,
     if not vcenters:
         return not_collected(VCENTER_GONE)
     # vCenter の観測の状態（stale・failed など）も残す。一覧が空でも「タスクが無かった」とは限らない。
-    return collected({"vcenter": _dump(vcenters[0]), "items": [_dump(item) for item in items]})
+    return collected(
+        {"vcenter": _dump(vcenters[0]), "items": [_dump(item) for item in items]}, as_of=now.isoformat(),
+    )
 
 
-async def _entity_states(session: AsyncSession, settings: Settings, work: _Work) -> dict[str, Any]:
+async def _entity_states(session: AsyncSession, settings: Settings, work: _Work, now: datetime) -> dict[str, Any]:
     subject = work.subject
     if subject.vcenter_id is None or subject.entity_moid is None:
         return not_collected(NO_ENTITY)
     result = await get_entity_states(session, settings, vcenter_id=subject.vcenter_id, moid=subject.entity_moid)
-    return not_collected(VCENTER_GONE) if result is None else collected(_dump(result))
+    return not_collected(VCENTER_GONE) if result is None else collected(_dump(result), as_of=now.isoformat())
 
 
 async def _state_changes(session: AsyncSession, settings: Settings, work: _Work, now: datetime) -> dict[str, Any]:
+    """期間の始まりから集めた時刻までの変化。API の 1 ページ（新しい順の 200 件）までで、切れたら ``next_cursor``。"""
     subject = work.subject
     if subject.vcenter_id is None or subject.entity_moid is None:
         return not_collected(NO_ENTITY)
@@ -224,7 +314,9 @@ async def _state_changes(session: AsyncSession, settings: Settings, work: _Work,
         session, settings, vcenter_id=subject.vcenter_id, moid=subject.entity_moid,
         from_time=work.from_time, to_time=max(now, work.to_time), cursor=None,
     )
-    return not_collected(VCENTER_GONE) if result is None else collected(_dump(result))
+    if result is None:
+        return not_collected(VCENTER_GONE)
+    return collected({**_dump(result), "order": STATE_CHANGES_ORDER, "truncated": result.next_cursor is not None})
 
 
 async def _storage(
@@ -233,6 +325,8 @@ async def _storage(
     subject = work.subject
     if subject.vcenter_id is None or subject.entity_moid is None:
         return not_collected(NO_ENTITY)
+    if entity_type is None:
+        return not_collected(NO_ENTITY_TYPE)
     # マウントの状態だけを残す。LUN とパス（IQN・WWN・デバイス ID）と NFS の接続先は、材料が調査資料の出力
     # （PR E2）に入るので集めない（Issue #562 の線引き。tests/test_storage_nfs_not_exported.py）。
     if entity_type not in ("HostSystem", "Datastore"):
@@ -246,18 +340,51 @@ async def _storage(
     return not_collected(VCENTER_GONE) if mounts is None else collected({"mounts": _dump(mounts)})
 
 
-async def _context(session: AsyncSession, settings: Settings, work: _Work) -> dict[str, Any]:
-    """影響範囲・原因 VM・アラームの区間（5.5 の共通の関数）。影響範囲は発火の時刻で引く。"""
+async def _impact(session: AsyncSession, settings: Settings, work: _Work) -> dict[str, Any]:
+    """影響範囲（5.5 と同じ関数）。対象の時点は発火の時刻。LUN のグループは入れない。"""
     subject = work.subject
-    context = await collect_timeline_context(
-        session, settings, vcenter_id=subject.vcenter_id, entity_moid=subject.entity_moid,
+    if subject.vcenter_id is None:
+        return not_collected(NO_VCENTER)
+    if subject.entity_moid is None:
+        return not_collected(NO_ENTITY)
+    impact = await get_inventory_impact(
+        session, settings, vcenter_id=subject.vcenter_id, moid=subject.entity_moid,
         at=work.fired_at, from_time=work.from_time, to_time=work.to_time,
     )
-    return collected({
-        "impact": None if context.impact is None else _dump(context.impact),
-        "top_vms": None if context.top_vms is None else _dump(context.top_vms),
-        "alarm_intervals": None if context.alarm_intervals is None else _dump(context.alarm_intervals),
-    })
+    if impact is None:
+        return not_collected(VCENTER_GONE)
+    impact.luns = None
+    return collected(_dump(impact))
+
+
+async def _top_vms(session: AsyncSession, work: _Work) -> dict[str, Any]:
+    subject = work.subject
+    if subject.vcenter_id is None:
+        return not_collected(NO_VCENTER)
+    if subject.entity_moid is None:
+        return not_collected(NO_ENTITY)
+    vms = await get_top_vms(
+        session, vcenter_id=subject.vcenter_id, host_moid=subject.entity_moid,
+        from_time=work.from_time, to_time=work.to_time,
+    )
+    if vms is None:
+        return not_collected(VCENTER_GONE)
+    return collected(_dump(vms)) if vms.is_host else not_collected(NOT_HOST)
+
+
+async def _alarm_intervals(session: AsyncSession, settings: Settings, work: _Work) -> dict[str, Any]:
+    """期間に重なるアラームの区間。vCenter が分からないときは集めない（全 vCenter の区間を、この発火の材料と
+    して残さない）。対象が決まっていればその対象だけ、決まっていなければその vCenter の区間。"""
+    subject = work.subject
+    if subject.vcenter_id is None:
+        return not_collected(NO_VCENTER)
+    intervals = await read_alarm_intervals(
+        session, settings, vcenter_id=subject.vcenter_id, entity_moid=subject.entity_moid,
+        from_time=work.from_time, to_time=work.to_time,
+    )
+    if not intervals.observations:
+        return not_collected(VCENTER_GONE)
+    return collected(_dump(intervals))
 
 
 async def _detection_records(
@@ -266,7 +393,6 @@ async def _detection_records(
     """障害パターンのルールのとき、同じ鍵の検知の記録（発火の時刻までに始まったもの）と記録の状態（3.5）。
 
     デバイスが主語のパターンの記録はデバイスの ID も鍵に持つが、通知の鍵には無いので、デバイスを問わずに引く。
-    記録のジョブは 5 分ごとなので、今の 1 回分はまだ記録されていないことがある。
     """
     if rule_type != "event_pattern":
         return not_collected(NOT_PATTERN)
@@ -285,11 +411,12 @@ async def _detection_records(
         select(record).where(*scope).order_by(record.last_utc.desc(), record.id.desc()).limit(DETECTION_RECORD_LIMIT)
     )).all()
     return collected({
-        "recording": None if state is None else {
+        "recording": {"recording": None, "reason": NO_RECORDING_STATE} if state is None else {
             "recording": state.recording,
             "recorded_since": None if state.recorded_since is None else state.recorded_since.isoformat(),
             "reason": state.reason,
         },
+        "note": RECORD_LAG_NOTE,
         "total": total,
         "truncated": total > len(rows),
         "records": [
@@ -315,7 +442,7 @@ async def _run_section(settings: Settings, capture_id: uuid.UUID, name: str, sec
             return await section(session)
     except Exception as exc:
         logger.warning(
-            "Alert evidence section failed capture_id=%s section=%s error=%s", capture_id, name, type(exc).__name__,
+            "Alert evidence section failed capture_id=%s section=%s error=%s", capture_id, name, error_names(exc),
         )
         return section_failed(exc)
 
@@ -325,10 +452,10 @@ def evidence_size(payload: dict[str, Any]) -> int:
     return len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
 
 
-def fit_evidence(payload: dict[str, Any], limit: int) -> dict[str, Any]:
+def fit_evidence(payload: dict[str, Any], limit: int) -> dict[str, Any] | None:
     """上限を超えたら ``DROP_ORDER`` の順に節を外し、外した名前を ``omitted`` に書く（計画書 4.2）。
 
-    前に外した名前（2 段目で ``timeline`` を足すときの 1 段目の分）は残す。
+    前に外した名前は残す。全部外しても超えるなら None（保存しない）。
     """
     fitted = dict(payload)
     omitted: list[str] = list(payload.get("omitted") or [])
@@ -339,34 +466,53 @@ def fit_evidence(payload: dict[str, Any], limit: int) -> dict[str, Any]:
             fitted[name] = not_collected(TOO_LARGE)
             omitted.append(name)
     fitted["omitted"] = omitted
-    return fitted
+    return fitted if evidence_size(fitted) <= limit else None
 
 
-async def collect_first_stage(settings: Settings, work: _Work, *, now: datetime, rule_type: str | None) -> dict[str, Any]:
-    """今の値しか残らないもの（実行中のタスク・対象の状態）と、影響範囲・区間・検知の記録を集める。"""
+class AllSectionsFailed(Exception):
+    """集めた節が 1 つも無く、失敗した節がある（行の失敗として数え、``pending`` のまま次の回に回す）。"""
+
+
+async def collect_first_stage(
+    settings: Settings, work: _Work, *, now: datetime, rule_type: str | None,
+) -> dict[str, Any]:
+    """今の値しか残らないもの（実行中のタスク・対象の状態）と、影響範囲・区間・検知の記録を集める。
+
+    ``now`` はこの行を集めた時刻（``captured_at``）。``capture_due_at`` を過ぎて集めたときは ``late`` に遅れを書く。
+    """
 
     async def section(name: str, body: Section) -> dict[str, Any]:
         return await _run_section(settings, work.capture_id, name, body)
 
-    states = await section("entity_states", lambda s: _entity_states(s, settings, work))
+    states = await section("entity_states", lambda s: _entity_states(s, settings, work, now))
     entity_type = (states.get("data") or {}).get("target", {}).get("entity_type")
+    if states["status"] == "collected":
+        storage = await section("storage", lambda s: _storage(s, settings, work, now, entity_type))
+    elif states["status"] == "not_collected":
+        storage = states
+    else:
+        storage = not_collected(STATES_UNREADABLE)
+    late = now > work.due_at
     payload: dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
         "fired_at": work.fired_at.isoformat(),
         "captured_at": now.isoformat(),
+        "late": {"delay_seconds": int((now - work.fired_at).total_seconds())} if late else None,
         "running_tasks": await section("running_tasks", lambda s: _running_tasks(s, settings, work, now)),
         "entity_states": states,
         "state_changes": await section("state_changes", lambda s: _state_changes(s, settings, work, now)),
-        "storage": (
-            await section("storage", lambda s: _storage(s, settings, work, now, entity_type))
-            if states["status"] == "collected" else states if states["status"] == "not_collected"
-            else not_collected("対象の種類を読めなかったため、集めていません。")
-        ),
-        "context": await section("context", lambda s: _context(s, settings, work)),
+        "storage": storage,
+        "impact": await section("impact", lambda s: _impact(s, settings, work)),
+        "top_vms": await section("top_vms", lambda s: _top_vms(s, work)),
+        "alarm_intervals": await section("alarm_intervals", lambda s: _alarm_intervals(s, settings, work)),
         "detection_records": await section(
             "detection_records", lambda s: _detection_records(s, settings, work, now, rule_type),
         ),
     }
-    return fit_evidence(payload, EVIDENCE_MAX_BYTES)
+    statuses = {payload[name]["status"] for name in SECTIONS}
+    if "collected" not in statuses and "failed" in statuses:
+        raise AllSectionsFailed()
+    return payload
 
 
 async def _read_work(settings: Settings, capture_id: uuid.UUID) -> tuple[_Work, str | None] | None:
@@ -389,65 +535,89 @@ async def _read_work(settings: Settings, capture_id: uuid.UUID) -> tuple[_Work, 
         )
         work = _Work(
             capture_id=capture.id, rule_id=capture.rule_id, fired_at=as_utc(capture.fired_at),
-            from_time=as_utc(snapshot.from_time), to_time=as_utc(snapshot.to_time), subject=subject,
+            due_at=as_utc(capture.capture_due_at), from_time=as_utc(snapshot.from_time),
+            to_time=as_utc(snapshot.to_time), subject=subject,
         )
         return work, rule_type
 
 
-async def _save_first_stage(settings: Settings, capture_id: uuid.UUID, payload: dict[str, Any], now: datetime) -> None:
+async def _save_first_stage(
+    settings: Settings, capture_id: uuid.UUID, payload: dict[str, Any] | None, now: datetime,
+) -> int:
+    """``pending`` のままの行だけを ``partial`` にする。戻り値は書いた行の数（先に閉じられていれば 0）。
+
+    ``payload`` が None（全部外しても大きさの上限を超えた）なら材料は保存せず、理由を ``capture_error`` に残す。
+    """
+    values: dict[str, Any] = {"capture_status": "partial", "updated_at": now}
+    if payload is None:
+        values["capture_error"] = EVIDENCE_TOO_LARGE
+    else:
+        values.update(evidence_payload=payload, capture_error=None)
     async with session_scope(settings=settings) as session:
-        await without_values(session.execute(
+        result = await _write(session.execute(
             update(AlertEvidenceCapture)
             .where(AlertEvidenceCapture.id == capture_id, AlertEvidenceCapture.capture_status == "pending")
-            .values(evidence_payload=payload, capture_status="partial", capture_error=None, updated_at=now)
+            .values(**values)
         ))
+        return int(getattr(result, "rowcount", 0) or 0)
 
 
 async def _count_failure(
-    settings: Settings, capture_id: uuid.UUID, exc: BaseException, now: datetime, *, status: str = "pending",
+    settings: Settings, capture_id: uuid.UUID, exc: BaseException, now: datetime, *,
+    status: str = "pending", material: bool = False,
 ) -> None:
-    """行の失敗を数える。3 回で ``failed``（集めた材料は残す）。値を落とすため、DB の失敗は型の名前だけを残す。"""
+    """行の失敗を数える（SQL の ``capture_attempts + 1``）。3 回で ``failed``。``status`` でない行には触らない。
+
+    2 段目（``partial``）の 3 回目は、材料の有無（``material``）で文を分け、材料の無い行は ``evidence_payload`` を
+    SQL の NULL にする（期限切れと同じ。上限に数えない）。
+    """
+    capture = AlertEvidenceCapture
+    attempts = capture.capture_attempts + 1
+    last = attempts >= MAX_ATTEMPTS
+    stage = 1 if status == "pending" else 2
+    values: dict[str, Any] = {
+        "capture_attempts": attempts, "updated_at": now,
+        "capture_status": case((last, "failed"), else_=status),
+        "capture_error": _attempt_error(exc, stage=stage),
+    }
+    if stage == 2:
+        final = failure_text(f"失敗: {_attempt_error(exc, stage=2)}", material)
+        values["capture_error"] = case((last, final), else_=_attempt_error(exc, stage=2))
+        if not material:
+            values["evidence_payload"] = case((last, null()), else_=capture.evidence_payload)
     async with session_scope(settings=settings) as session:
-        attempts = await session.scalar(
-            select(AlertEvidenceCapture.capture_attempts).where(
-                AlertEvidenceCapture.id == capture_id, AlertEvidenceCapture.capture_status == status,
-            )
-        )
-        if attempts is None:
-            return
-        attempts += 1
-        await without_values(session.execute(
-            update(AlertEvidenceCapture)
-            .where(AlertEvidenceCapture.id == capture_id, AlertEvidenceCapture.capture_status == status)
-            .values(
-                capture_attempts=attempts, capture_error=_attempt_error(exc, stage=1 if status == "pending" else 2),
-                updated_at=now, capture_status="failed" if attempts >= MAX_ATTEMPTS else status,
-            )
+        await _write(session.execute(
+            update(capture).where(capture.id == capture_id, capture.capture_status == status).values(**values)
         ))
 
 
-async def _first_stage_one(settings: Settings, capture_id: uuid.UUID, rule_id: int, now: datetime) -> bool:
-    """1 件を集めて ``partial`` にする。集めた（または消えていた）なら True、行の失敗なら False。"""
+async def _first_stage_one(settings: Settings, capture_id: uuid.UUID, rule_id: int, now: datetime) -> str:
+    """1 件を集めて ``partial`` にする。戻り値は ``done``（書いた）・``gone``（先に閉じられた）・``failed``。
+
+    行の失敗は回数を増やす（3 回で ``failed``）。一時的な DB の失敗（ロック）は数えない。
+    """
     try:
         read = await _read_work(settings, capture_id)
         if read is None:
-            return True
+            return "gone"
         work, rule_type = read
         payload = await collect_first_stage(settings, work, now=now, rule_type=rule_type)
-        await _save_first_stage(settings, capture_id, payload, now)
-        return True
+        saved = await _save_first_stage(settings, capture_id, fit_evidence(payload, EVIDENCE_MAX_BYTES), now)
+        return "done" if saved == 1 else "gone"
     except Exception as exc:
         logger.error(
             "Alert evidence first stage failed capture_id=%s rule_id=%s error=%s",
-            capture_id, rule_id, type(exc).__name__,
+            capture_id, rule_id, error_names(exc),
         )
+        if is_transient(exc):
+            return "failed"
         try:
             await _count_failure(settings, capture_id, exc, now)
         except Exception as count_exc:
             logger.error(
-                "Alert evidence failure count failed capture_id=%s error=%s", capture_id, type(count_exc).__name__,
+                "Alert evidence failure count failed capture_id=%s error=%s", capture_id, error_names(count_exc),
             )
-        return False
+        return "failed"
 
 
 # ---- 2 段目 -------------------------------------------------------------------------------------
@@ -473,14 +643,12 @@ class _TimelineWork:
     due_at: datetime
     view: IncidentTimelineViewRequest
     build_request: dict[str, Any]
-    evidence: dict[str, Any] | None
+    material: bool
 
 
-def _window(view: IncidentTimelineViewRequest) -> dict[str, str]:
-    return {"from": as_utc(view.from_time).isoformat(), "to": as_utc(view.to_time).isoformat()}
-
-
-def _with_window(view: IncidentTimelineViewRequest, *, from_time: datetime, to_time: datetime) -> IncidentTimelineViewRequest:
+def _with_window(
+    view: IncidentTimelineViewRequest, *, from_time: datetime, to_time: datetime,
+) -> IncidentTimelineViewRequest:
     """期間を差し替えて検証し直す（90 日の上限などに当たれば ``ValidationError``）。"""
     raw = view.model_dump(mode="json", by_alias=True)
     return IncidentTimelineViewRequest.model_validate(
@@ -508,6 +676,7 @@ async def _read_second(settings: Settings, capture_id: uuid.UUID) -> _TimelineWo
         if row is None:
             return None
         capture, snapshot = row
+        material = has_material(capture.evidence_payload)
         try:
             view = IncidentTimelineViewRequest.model_validate(snapshot.view_request_payload or {
                 "from": as_utc(snapshot.from_time), "to": as_utc(snapshot.to_time),
@@ -517,7 +686,7 @@ async def _read_second(settings: Settings, capture_id: uuid.UUID) -> _TimelineWo
         return _TimelineWork(
             capture_id=capture.id, snapshot_id=snapshot.id, fired_at=as_utc(capture.fired_at),
             due_at=as_utc(capture.capture_due_at), view=view, build_request=dict(snapshot.build_request_payload or {}),
-            evidence=capture.evidence_payload,
+            material=material,
         )
 
 
@@ -535,8 +704,8 @@ async def _build_timeline(settings: Settings, view: IncidentTimelineViewRequest)
     measured: list[tuple[IncidentTimelineViewResponse, dict[str, object]]] = []
 
     def fits(candidate: IncidentTimelineViewResponse) -> bool:
-        payload = _storage_payload(candidate)
-        if _json_utf8_size(payload) > MAX_SNAPSHOT_RESULT_BYTES:
+        payload = storage_payload(candidate)
+        if json_utf8_size(payload) > MAX_SNAPSHOT_RESULT_BYTES:
             return False
         measured[:] = [(candidate, payload)]
         return True
@@ -544,20 +713,24 @@ async def _build_timeline(settings: Settings, view: IncidentTimelineViewRequest)
     fitted = fit_timeline_context(result, fits)
     if fitted is None:
         raise _Permanent(TIMELINE_TOO_LARGE)
-    return measured[0][1] if measured and measured[0][0] is fitted else _storage_payload(fitted)
+    return measured[0][1] if measured and measured[0][0] is fitted else storage_payload(fitted)
 
 
-async def collect_timeline(
-    settings: Settings, work: _TimelineWork,
-) -> tuple[IncidentTimelineViewRequest, dict[str, object], dict[str, Any]]:
-    """タイムラインを集める。行数の上限なら 1 段だけ狭めて集め直す。戻り値は（集めた期間の要求・結果・節）。"""
+@dataclass(frozen=True)
+class CollectedTimeline:
+    requested: IncidentTimelineViewRequest
+    collected: IncidentTimelineViewRequest
+    result: dict[str, object]
+
+
+async def collect_timeline(settings: Settings, work: _TimelineWork) -> CollectedTimeline:
+    """タイムラインを集める。行数の上限（422）なら 1 段だけ狭めて集め直し、それでも超えたら失敗にする。"""
     try:
         requested = requested_view(work.view, work.due_at)
     except ValidationError:
         raise _Permanent(TIMELINE_INVALID) from None
-    section: dict[str, Any] = {"requested": _window(requested), "narrowed": False}
     try:
-        return requested, await _build_timeline(settings, requested), collected({**section, "collected": _window(requested)})
+        return CollectedTimeline(requested, requested, await _build_timeline(settings, requested))
     except HTTPException:
         pass  # 422（行数の上限）。下で 1 段だけ狭める。
     try:
@@ -567,74 +740,75 @@ async def collect_timeline(
     if narrowed.from_time == requested.from_time:
         raise _Permanent(ROW_LIMIT_FAILED)
     try:
-        payload = await _build_timeline(settings, narrowed)
+        return CollectedTimeline(requested, narrowed, await _build_timeline(settings, narrowed))
     except HTTPException:
         raise _Permanent(ROW_LIMIT_FAILED) from None
-    return narrowed, payload, collected({
-        **section, "narrowed": True, "collected": _window(narrowed), "reason": ROW_LIMIT_NARROWED,
-    })
-
-
-def _with_timeline(evidence: dict[str, Any] | None, section: dict[str, Any]) -> dict[str, Any] | None:
-    """材料に ``timeline`` の節を足す。材料の無い行には足さない（上限の数え方で材料ありと数えないため）。"""
-    if evidence is None:
-        return None
-    return fit_evidence({**evidence, "timeline": section}, EVIDENCE_MAX_BYTES)
 
 
 async def _save_second_stage(
-    settings: Settings, work: _TimelineWork, view: IncidentTimelineViewRequest, result: dict[str, object],
-    section: dict[str, Any], now: datetime,
-) -> None:
+    settings: Settings, work: _TimelineWork, timeline: CollectedTimeline, now: datetime,
+) -> bool:
     """材料の行を ``partial`` から ``complete`` にし、同じトランザクションでスナップショットに結果を書く。
 
     スナップショットの期間・``view_request_payload``・``build_request_payload`` は、実際に集めた期間にそろえる
-    （狭めたときに、画面と報告書が「求めた期間の全部を見た」と読まないように）。
+    （狭めたときに、画面と報告書が「求めた期間の全部を見た」と読まないように）。求めた期間は材料の行に残す。
+    ``evidence_payload`` には触らない。
     """
-    window = _window(view)
-    values: dict[str, Any] = {"capture_status": "complete", "capture_error": None, "updated_at": now}
-    evidence = _with_timeline(work.evidence, section)
-    if evidence is not None:
-        values["evidence_payload"] = evidence
+    view, requested = timeline.collected, timeline.requested
+    dumped = view.model_dump(mode="json", by_alias=True)
+    window = {"from": dumped["from"], "to": dumped["to"]}
     async with session_scope(settings=settings) as session:
-        moved = await without_values(session.execute(
+        moved = await _write(session.execute(
             update(AlertEvidenceCapture)
             .where(AlertEvidenceCapture.id == work.capture_id, AlertEvidenceCapture.capture_status == "partial")
-            .values(**values)
+            .values(
+                capture_status="complete", capture_error=None, updated_at=now,
+                requested_from=as_utc(requested.from_time), requested_to=as_utc(requested.to_time),
+            )
         ))
         if int(getattr(moved, "rowcount", 0) or 0) != 1:
-            return  # 期限切れなどで先に閉じられた。スナップショットには触らない。
-        await without_values(session.execute(
+            return False  # 期限切れなどで先に閉じられた。スナップショットには触らない。
+        await _write(session.execute(
             update(IncidentTimelineManualSnapshot)
             .where(IncidentTimelineManualSnapshot.id == work.snapshot_id)
             .values(
-                from_time=view.from_time, to_time=view.to_time, result_payload=result,
-                view_request_payload=view.model_dump(mode="json", by_alias=True),
+                from_time=as_utc(view.from_time), to_time=as_utc(view.to_time), result_payload=timeline.result,
+                view_request_payload=dumped,
                 build_request_payload={**work.build_request, **window},
             )
         ))
+        return True
 
 
 async def _fail_second_stage(
-    settings: Settings, work: _TimelineWork | None, capture_id: uuid.UUID, reason: str, now: datetime,
+    settings: Settings, capture_id: uuid.UUID, reason: str, material: bool, now: datetime,
 ) -> None:
-    values: dict[str, Any] = {"capture_status": "failed", "capture_error": reason, "updated_at": now}
-    if work is not None:
-        evidence = _with_timeline(work.evidence, {"status": "failed", "reason": reason})
-        if evidence is not None:
-            values["evidence_payload"] = evidence
+    """すぐ ``failed`` にする。文は材料の有無で分け、材料の無い行は ``evidence_payload`` を消す（上限に数えない）。"""
+    values: dict[str, Any] = {
+        "capture_status": "failed", "capture_error": failure_text(reason, material), "updated_at": now,
+    }
+    if not material:
+        values["evidence_payload"] = null()
     async with session_scope(settings=settings) as session:
-        await without_values(session.execute(
+        await _write(session.execute(
             update(AlertEvidenceCapture)
             .where(AlertEvidenceCapture.id == capture_id, AlertEvidenceCapture.capture_status == "partial")
             .values(**values)
         ))
 
 
+async def _material_of(settings: Settings, capture_id: uuid.UUID) -> bool:
+    async with session_scope(settings=settings) as session:
+        evidence = await session.scalar(
+            select(AlertEvidenceCapture.evidence_payload).where(AlertEvidenceCapture.id == capture_id)
+        )
+    return has_material(evidence)
+
+
 async def _second_stage_one(settings: Settings, capture_id: uuid.UUID, rule_id: int, now: datetime) -> str:
     """1 件のタイムラインを集める。戻り値は ``complete``・``failed``・``busy``・``retry``・``gone``。
 
-    503 は回数を増やさない。行数の上限（狭めても超える）・大きさ・条件は、すぐ ``failed``（材料は残す）。
+    503 と一時的な DB の失敗は回数を増やさない。行数の上限（狭めても超える）・大きさ・条件は、すぐ ``failed``。
     そのほかの例外は回数を増やし、3 回で ``failed``。取り消しはそのまま伝える。
     """
     work: _TimelineWork | None = None
@@ -642,30 +816,33 @@ async def _second_stage_one(settings: Settings, capture_id: uuid.UUID, rule_id: 
         work = await _read_second(settings, capture_id)
         if work is None:
             return "gone"
-        view, result, section = await collect_timeline(settings, work)
-        await _save_second_stage(settings, work, view, result, section, now)
-        return "complete"
+        timeline = await collect_timeline(settings, work)
+        return "complete" if await _save_second_stage(settings, work, timeline, now) else "gone"
     except _Busy:
         return "busy"
     except _Permanent as exc:
         logger.warning("Alert evidence timeline failed capture_id=%s rule_id=%s", capture_id, rule_id)
         try:
-            await _fail_second_stage(settings, work, capture_id, exc.reason, now)
+            material = work.material if work is not None else await _material_of(settings, capture_id)
+            await _fail_second_stage(settings, capture_id, exc.reason, material, now)
         except Exception as fail_exc:
             logger.error(
-                "Alert evidence failure save failed capture_id=%s error=%s", capture_id, type(fail_exc).__name__,
+                "Alert evidence failure save failed capture_id=%s error=%s", capture_id, error_names(fail_exc),
             )
         return "failed"
     except Exception as exc:
         logger.error(
             "Alert evidence second stage failed capture_id=%s rule_id=%s error=%s",
-            capture_id, rule_id, type(exc).__name__,
+            capture_id, rule_id, error_names(exc),
         )
+        if is_transient(exc):
+            return "retry"
         try:
-            await _count_failure(settings, capture_id, exc, now, status="partial")
+            material = work.material if work is not None else await _material_of(settings, capture_id)
+            await _count_failure(settings, capture_id, exc, now, status="partial", material=material)
         except Exception as count_exc:
             logger.error(
-                "Alert evidence failure count failed capture_id=%s error=%s", capture_id, type(count_exc).__name__,
+                "Alert evidence failure count failed capture_id=%s error=%s", capture_id, error_names(count_exc),
             )
         return "retry"
 
@@ -674,14 +851,27 @@ async def _second_stage_one(settings: Settings, capture_id: uuid.UUID, rule_id: 
 
 
 async def expire_overdue_captures(session: AsyncSession, *, now: datetime) -> int:
-    """期限（``deadline_at``）を過ぎた ``pending``・``partial`` を ``failed`` にする。集めた材料は残す（4.3 の 4）。"""
+    """期限（``deadline_at``）を過ぎた ``pending``・``partial`` を ``failed`` にする（4.3 の 4）。
+
+    先に読み、当たる行があるときだけ書く（0 行でも UPDATE は SQLite の書き込みのロックを取るため）。理由の文は、
+    集めた節が残るかで分ける。集めた節の無い材料（理由だけ）は消し、上限に数えない。
+    """
     capture = AlertEvidenceCapture
+    rows = (await session.execute(
+        select(capture.id, capture.capture_status, capture.evidence_payload)
+        .where(capture.capture_status.in_(("pending", "partial")), capture.deadline_at <= now)
+    )).all()
     count = 0
-    for status, reason in (("pending", EXPIRED_EMPTY), ("partial", EXPIRED_PARTIAL)):
-        result = await without_values(session.execute(
-            update(capture)
-            .where(capture.capture_status == status, capture.deadline_at <= now)
-            .values(capture_status="failed", capture_error=reason, updated_at=now)
+    for capture_id, status, evidence in rows:
+        values: dict[str, Any] = {"capture_status": "failed", "updated_at": now}
+        if has_material(evidence):
+            values["capture_error"] = EXPIRED_PARTIAL
+        else:
+            values["capture_error"] = EXPIRED_EMPTY
+            if evidence is not None:
+                values["evidence_payload"] = null()
+        result = await _write(session.execute(
+            update(capture).where(capture.id == capture_id, capture.capture_status == status).values(**values)
         ))
         count += int(getattr(result, "rowcount", 0) or 0)
     return count
@@ -701,13 +891,18 @@ async def capture_alert_evidence(
     now: datetime | None = None,
     budget_seconds: float = RUN_BUDGET_SECONDS,
     clock: Callable[[], float] = time.monotonic,
+    wallclock: Callable[[], datetime] | None = None,
 ) -> EvidenceRunSummary:
-    """1 回の実行。期限切れを先に閉じ、``pending`` を古い順に 5 件まで集め（時間の予算を超えたら次の回へ）、
-    予算が残っていれば ``capture_due_at`` を過ぎた ``partial`` を古い順に 1 件だけ 2 段目に進める。
+    """1 回の実行。期限切れを先に閉じ、``pending`` を古い順に 5 件まで集める。
 
-    通知の評価・配信とは別のジョブで、配信のロックも取らない。取り消し（停止）はそのまま伝え、回数を増やさない。
+    時間の予算は行の前に確かめる（行の途中では止めない）。予算を超えたら残りは次の回へ。``captured_at`` は行ごとに
+    ``wallclock`` で取る（``now`` を渡したときは既定でその値）。通知の評価・配信とは別のジョブで、配信のロックも
+    取らない。取り消し（停止）はそのまま伝え、回数を増やさない。
     """
-    now = as_utc(now or utcnow())
+    given = now
+    now = as_utc(given) if given is not None else utcnow()
+    run_now = now
+    wall = wallclock or ((lambda: run_now) if given is not None else utcnow)
     started = clock()
     async with session_scope(settings=settings) as session:
         expired = await expire_overdue_captures(session, now=now)
@@ -722,10 +917,9 @@ async def capture_alert_evidence(
     for capture_id, rule_id in targets:
         if clock() - started > budget_seconds:
             break
-        if await _first_stage_one(settings, capture_id, rule_id, now):
-            done += 1
-        else:
-            failed += 1
+        outcome = await _first_stage_one(settings, capture_id, rule_id, as_utc(wall()))
+        done += outcome == "done"
+        failed += outcome == "failed"
     second: str | None = None
     if clock() - started <= budget_seconds:
         async with session_scope(settings=settings) as session:
@@ -736,5 +930,5 @@ async def capture_alert_evidence(
                 .limit(SECOND_STAGE_BATCH)
             )).all()
         for capture_id, rule_id in due:
-            second = await _second_stage_one(settings, capture_id, rule_id, now)
+            second = await _second_stage_one(settings, capture_id, rule_id, as_utc(wall()))
     return EvidenceRunSummary(expired=expired, first_stage=done, failed=failed, second_stage=second)

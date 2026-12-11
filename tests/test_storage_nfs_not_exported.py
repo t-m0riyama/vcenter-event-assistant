@@ -72,6 +72,9 @@ VETTED_READERS: dict[str, frozenset[str]] = {
         "services.alerting.alert_eval_event_pattern",
         "services.incident_timeline_view",
         "services.incident_timeline_export",
+        # Issue #555 の PR D1: プレビューはタイムラインを組み立てて送る（build_incident_timeline_view を呼ぶ）。
+        # データストアの名前は材料の分類表（incident_llm_material）でトークンに置き換え、原文は送らない。
+        "services.incident_llm_preview",
     }),
 }
 # まとまりに添えたデータストア（PR G の ``device_datastores``）を名前で参照してよいモジュール。
@@ -123,6 +126,8 @@ GUARDED = (
     "services.research",
     "auth.audit",
     "api.diagnostics_audit",
+    # Issue #555 の PR D1: LLM に送る構造を組み立てるプレビュー（計画書 9.1）。
+    "services.incident_llm_preview",
 )
 
 
@@ -233,9 +238,12 @@ def test_guarded_modules_do_not_reach_the_state_and_mapping_tables():
 
 # Issue #555 の材料のモジュール（データストアの名前などを匿名化して LLM に渡す）。チャット・ダイジェスト・
 # 通知・調査資料の出力から import で届かないことを固定する（計画書 2.7 の線引き）。届いてよい入口は
-# ``MATERIAL_ENTRIES`` に理由つきで足す（今は無い。生成の入口は PR D1・D2 で足す）。
+# ``MATERIAL_ENTRIES`` に理由つきで足す（PR D1 でプレビューを足した。生成の入口は PR D2 で足す）。
 MATERIAL_MODULES = frozenset({"services.llm.incident_llm_material", "services.llm.incident_llm_values"})
-MATERIAL_ENTRIES: frozenset[str] = frozenset()
+MATERIAL_ENTRIES: frozenset[str] = frozenset({
+    # PR D1: 材料を組み立て、匿名化した構造を一時保存に入れる（Issue #555 の生成の入口）。
+    "services.incident_llm_preview",
+})
 
 
 def material_violations(
