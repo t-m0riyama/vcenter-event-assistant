@@ -175,35 +175,53 @@ async def _run(request: GenerateRequest, settings: Settings) -> IncidentLlmText:
     return row
 
 
-async def _consume(request: GenerateRequest, settings: Settings) -> _Consumed:
-    """件数の上限を確かめてから、条件に合う一時保存を 1 回だけ取り出して確定させる（4.2 の 3）。"""
-    conditions = (
+def _conditions(request: GenerateRequest) -> tuple[Any, ...]:
+    """使ってよい一時保存の条件（4.2 の 3）。期限は、先の削除が失敗していても、ここで確かめる。"""
+    return (
         IncidentLlmPreview.id == request.preview_id,
         IncidentLlmPreview.incident_id == request.incident_id,
         IncidentLlmPreview.owner_key == request.owner_key,
         IncidentLlmPreview.expires_at > utcnow(),
         IncidentLlmPreview.input_sha256 == request.input_sha256,
     )
+
+
+async def _consume(request: GenerateRequest, settings: Settings) -> _Consumed:
+    """消費の前に断るものを確かめてから、一時保存を 1 回だけ取り出す（4.2 の 3）。"""
+    await _precheck(request, settings)
+    return await _take(request, settings)
+
+
+async def _precheck(request: GenerateRequest, settings: Settings) -> None:
+    """件数の上限と入力の上限を、消費せずに確かめる（読むだけの短いセッション）。"""
     async with session_scope(settings=settings, isolate_memory=True) as session:
         if await count_llm_texts(session, request.incident_id) >= MAX_LLM_TEXTS_PER_INCIDENT:
             raise GenerateRefused(LLM_TEXT_LIMIT_ERROR_CODE)
-        row = await session.scalar(select(IncidentLlmPreview).where(*conditions))
-        if row is None:
-            raise GenerateRefused("preview_expired")
-        if row.estimated_input_tokens > settings.llm_chat_max_input_tokens:
-            raise GenerateRefused("incident_llm_input_too_large")
-        consumed = _Consumed(
-            kind=row.kind, target_scope=row.target_scope, period_from=row.period_from, period_to=row.period_to,
-            payload=row.payload, reverse_map=row.reverse_map, refs=row.refs, input_sha256=row.input_sha256,
-            input_summary=row.input_summary, estimated_input_tokens=row.estimated_input_tokens,
+        tokens = await session.scalar(
+            select(IncidentLlmPreview.estimated_input_tokens).where(*_conditions(request))
         )
-        # 並行の消費は、PostgreSQL では行のロックで、SQLite では書き込みのロックで直列になり、後の側は 0 行になる。
-        deleted = await without_values(session.scalars(
-            delete(IncidentLlmPreview).where(*conditions).returning(IncidentLlmPreview.id)
-        ))
-        if deleted.first() is None:
-            raise GenerateRefused("preview_expired")
-    return consumed
+    if tokens is None:
+        raise GenerateRefused("preview_expired")
+    if tokens > settings.llm_chat_max_input_tokens:
+        raise GenerateRefused("incident_llm_input_too_large")
+
+
+async def _take(request: GenerateRequest, settings: Settings) -> _Consumed:
+    """条件つきの ``DELETE ... RETURNING`` で取り出して確定させる。送る値は、消した行から返った値だけを使う。
+
+    並行の要求は、PostgreSQL では行のロックで、SQLite では書き込みのロックで直列になり、後の側は 0 行になる。
+    """
+    table = IncidentLlmPreview.__table__
+    statement = delete(table).where(*_conditions(request)).returning(
+        table.c.kind, table.c.target_scope, table.c.period_from, table.c.period_to, table.c.payload,
+        table.c.reverse_map, table.c.refs, table.c.input_sha256, table.c.input_summary,
+        table.c.estimated_input_tokens,
+    )
+    async with session_scope(settings=settings, isolate_memory=True) as session:
+        row = (await without_values(session.execute(statement))).mappings().first()
+    if row is None:
+        raise GenerateRefused("preview_expired")
+    return _Consumed(**row)
 
 
 async def _call(settings: Settings, kind: str, material: str) -> tuple[str, str, str]:

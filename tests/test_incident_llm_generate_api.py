@@ -110,9 +110,13 @@ async def _prepared(client, *, scope: str = "all") -> tuple[UUID, dict[str, Any]
     return incident_id, response.json()
 
 
+#: 1 つの要求を待つ上限。時間切れや取り消しが効かないときに、テストが止まったままにならず落ちるようにする。
+WAIT_SECONDS = 10
+
+
 async def _generate(client, incident_id: UUID, preview: dict[str, Any], **override: Any):
     body = {"preview_id": preview["preview_id"], "input_sha256": preview["input_sha256"], **override}
-    return await client.post(_path(incident_id), json=body)
+    return await asyncio.wait_for(client.post(_path(incident_id), json=body), WAIT_SECONDS)
 
 
 async def _count(model: Any) -> int:
@@ -222,6 +226,44 @@ async def test_unusable_previews_are_409_without_calling_the_llm(enabled, client
     response = await _generate(caller, target, preview, **override)
     assert response.status_code == 409 and response.headers["X-VEA-Error-Code"] == "preview_expired"
     assert llm.calls == [] and await _count(IncidentLlmText) == 0
+
+
+async def test_an_expired_preview_is_refused_even_if_the_purge_failed(enabled, client, builds, llm, monkeypatch):
+    """期限切れの削除は失敗しても要求を落とさない。そのときも、期限の条件で断る（4.2 の 2・3）。"""
+    incident_id, preview = await _prepared(client)
+    async with db.session_scope() as session:
+        await session.execute(update(IncidentLlmPreview).values(expires_at=_now() - timedelta(seconds=1)))
+
+    async def purge_failed(**kw: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(generate_service, "purge_expired_llm_previews_committed", purge_failed)
+    response = await _generate(client, incident_id, preview)
+    assert response.status_code == 409 and response.headers["X-VEA-Error-Code"] == "preview_expired"
+    assert llm.calls == [] and await _count(IncidentLlmPreview) == 1
+
+
+async def test_a_preview_consumed_between_the_check_and_the_take_is_not_sent_twice(
+    enabled, client, builds, llm, monkeypatch,
+):
+    """確かめた後、取り出す前に、ほかの要求が同じプレビューを消費して確定させた場合（交互に入った場合を手で作る）。"""
+    monkeypatch.setattr(generate_service, "MAX_CONCURRENT_PER_OWNER", 2)
+    incident_id, preview = await _prepared(client)
+    real_take = generate_service._take
+    inner: list[Any] = []
+    entered: list[bool] = []
+
+    async def take(request, settings):
+        if not entered:  # 外側の要求だけが割り込ませる（内側の要求はそのまま取り出す）
+            entered.append(True)
+            inner.append(await _generate(client, incident_id, preview))
+        return await real_take(request, settings)
+
+    monkeypatch.setattr(generate_service, "_take", take)
+    outer = await _generate(client, incident_id, preview)
+    assert inner[0].status_code == 201
+    assert outer.status_code == 409 and outer.headers["X-VEA-Error-Code"] == "preview_expired"
+    assert len(llm.calls) == 1 and await _count(IncidentLlmText) == 1
 
 
 async def test_the_limit_is_checked_before_consuming(enabled, client, builds, llm):
