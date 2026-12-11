@@ -159,6 +159,7 @@ def test_failed_without_material_is_not_read_as_nothing():
     text = _text(_source(capture_status="failed", capture_error=alert_evidence.EXPIRED_EMPTY, evidence_payload=None))
     assert "- 材料の状態: 集めきれませんでした（失敗）。" in text
     assert f"この行に材料はありません（{NOT_NOTHING}）。" in text
+    assert "下の節に書きます" not in text  # 理由の文（EXPIRED_EMPTY）にも同じ文があるので、逆側も見る
     assert "実行中のタスク" not in text
 
 
