@@ -292,6 +292,138 @@ it('壊れた応答と失敗は、一覧の位置に理由と再試行を出す'
   expect(await screen.findByRole('table')).toBeInTheDocument()
 })
 
+// --- 飛んでいる要求の応答が、後から始めた操作の結果を上書きしない（PR #677 の Codex の指摘） ---------------
+
+type Pending = { path: string; resolve: (value: unknown) => void; reject: (error: unknown) => void }
+/** 履歴の要求をすべて手で解決する（届く順を入れ替える）。 */
+function manual(): Pending[] {
+  const pending: Pending[] = []
+  vi.mocked(apiGet).mockImplementation((path: string) => {
+    if (path === '/api/event-patterns') return Promise.resolve(CATALOG)
+    return new Promise((resolve, reject) => { pending.push({ path: String(path), resolve, reject }) })
+  })
+  return pending
+}
+const settle = async (p: Pending, value: unknown) => {
+  await act(async () => { if (value instanceof Error) p.reject(value); else p.resolve(value) })
+}
+/** 表の行のパターンの題（印の後の文字）。 */
+const titles = () => screen.queryAllByRole('row').slice(1)
+  .map((r) => within(r).getAllByRole('cell')[0].querySelector('span:last-of-type')?.textContent)
+const first = () => page({ items: [row({ title: '1 ページ目' })], next_cursor: 'c1' })
+
+it.each([['読み直しが先'], ['続きが先']])(
+  '自動の読み直しが飛んでいる間に続きを押すと、読み直しの応答で読み足しを戻さない（%s）',
+  async (order) => {
+    const pending = manual()
+    const view = renderSection()
+    await waitFor(() => expect(pending).toHaveLength(1))
+    await settle(pending[0], first())
+    await screen.findByText('1 ページ目')
+    view.rerender(wrap(<EntityDetectionHistorySection {...props({ refreshRevision: 1 })} />))
+    await waitFor(() => expect(pending).toHaveLength(2))
+    fireEvent.click(screen.getByRole('button', { name: '続きを読み込む' }))
+    await waitFor(() => expect(pending).toHaveLength(3))
+    expect(pending[2].path).toContain('cursor=c1')
+    const refresh = () => settle(pending[1], page({ items: [row({ title: '読み直し' })], next_cursor: 'c1' }))
+    const more = () => settle(pending[2], page({ items: [row({ title: '2 ページ目' })] }))
+    if (order === '読み直しが先') { await refresh(); await more() } else { await more(); await refresh() }
+    expect(titles()).toEqual(['1 ページ目', '2 ページ目'])
+    expect(screen.getByText(/自動の読み直しを止めています/)).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('1 件を読み足しました（表示中 2 件）。')
+  },
+)
+
+it('自動の読み直しが失敗で返っても、その後に始めた続きの一覧に失敗を出さない', async () => {
+  const pending = manual()
+  const view = renderSection()
+  await waitFor(() => expect(pending).toHaveLength(1))
+  await settle(pending[0], first())
+  view.rerender(wrap(<EntityDetectionHistorySection {...props({ refreshRevision: 1 })} />))
+  await waitFor(() => expect(pending).toHaveLength(2))
+  fireEvent.click(screen.getByRole('button', { name: '続きを読み込む' }))
+  await waitFor(() => expect(pending).toHaveLength(3))
+  await settle(pending[1], new Error('boom'))
+  await settle(pending[2], page({ items: [row({ title: '2 ページ目' })] }))
+  expect(titles()).toEqual(['1 ページ目', '2 ページ目'])
+  expect(screen.queryByText(/障害パターンの検知の記録を取得できませんでした/)).not.toBeInTheDocument()
+})
+
+it.each([['読み直しが先'], ['続きが先']])(
+  '続きの読み込み中に「先頭から読み直す」を押すと、古い続きを足さない（%s）',
+  async (order) => {
+    const pending = manual()
+    renderSection()
+    await waitFor(() => expect(pending).toHaveLength(1))
+    await settle(pending[0], first())
+    fireEvent.click(await screen.findByRole('button', { name: '続きを読み込む' }))
+    await waitFor(() => expect(pending).toHaveLength(2))
+    await settle(pending[1], page({ items: [row({ title: '2 ページ目' })], next_cursor: 'c2' }))
+    fireEvent.click(await screen.findByRole('button', { name: '続きを読み込む' }))
+    await waitFor(() => expect(pending).toHaveLength(3))
+    fireEvent.click(screen.getByRole('button', { name: '先頭から読み直す' }))
+    await waitFor(() => expect(pending).toHaveLength(4))
+    const more = () => settle(pending[2], page({ items: [row({ title: '古い続き' })] }))
+    const reload = () => settle(pending[3], page({ items: [row({ title: '読み直し' })], next_cursor: 'c1' }))
+    if (order === '読み直しが先') { await reload(); await more() } else { await more(); await reload() }
+    expect(titles()).toEqual(['読み直し'])
+    expect(screen.queryByText(/自動の読み直しを止めています/)).not.toBeInTheDocument()
+  },
+)
+
+it('続きの読み込み中に対象を替えて戻っても、古い続きを前の一覧に足して見せない', async () => {
+  const pending = manual()
+  const view = renderSection()
+  await waitFor(() => expect(pending).toHaveLength(1))
+  await settle(pending[0], first())
+  fireEvent.click(await screen.findByRole('button', { name: '続きを読み込む' }))
+  await waitFor(() => expect(pending).toHaveLength(2))
+  view.rerender(wrap(<EntityDetectionHistorySection {...props({ moid: 'host-2' })} />))
+  await waitFor(() => expect(pending).toHaveLength(3))
+  // 別の対象の 1 ページ目が届く前に、前の対象の続きが届く
+  await settle(pending[1], page({ items: [row({ title: '古い続き' })] }))
+  view.rerender(wrap(<EntityDetectionHistorySection {...props({ moid: 'host-1' })} />))
+  await waitFor(() => expect(pending).toHaveLength(4))
+  expect(screen.queryByText('古い続き')).not.toBeInTheDocument()
+  await settle(pending[3], page({ items: [row({ title: '戻った 1 ページ目' })] }))
+  expect(titles()).toEqual(['戻った 1 ページ目'])
+})
+
+it.each([['離れている間'], ['戻った後']])(
+  '続きの読み込み中にタブを離れて戻ると、1 ページ目を読み直し、古い続きを足さない（続きが届くのは%s）',
+  async (when) => {
+    const pending = manual()
+    const view = renderSection()
+    await waitFor(() => expect(pending).toHaveLength(1))
+    await settle(pending[0], first())
+    fireEvent.click(await screen.findByRole('button', { name: '続きを読み込む' }))
+    await waitFor(() => expect(pending).toHaveLength(2))
+    view.rerender(wrap(<EntityDetectionHistorySection {...props({ active: false })} />))
+    const more = () => settle(pending[1], page({ items: [row({ title: '古い続き' })] }))
+    if (when === '離れている間') await more()
+    view.rerender(wrap(<EntityDetectionHistorySection {...props({ active: true })} />))
+    await waitFor(() => expect(pending).toHaveLength(3))
+    expect(screen.queryByText('古い続き')).not.toBeInTheDocument()
+    await settle(pending[2], page({ items: [row({ title: '戻った 1 ページ目' })] }))
+    if (when === '戻った後') await more()
+    expect(titles()).toEqual(['戻った 1 ページ目'])
+  },
+)
+
+it('続きを 2 回続けて押しても、1 ページ分だけ読み足す', async () => {
+  const pending = manual()
+  renderSection()
+  await waitFor(() => expect(pending).toHaveLength(1))
+  await settle(pending[0], first())
+  const button = await screen.findByRole('button', { name: '続きを読み込む' })
+  fireEvent.click(button)
+  fireEvent.click(button)
+  await waitFor(() => expect(pending).toHaveLength(2))
+  await settle(pending[1], page({ items: [row({ title: '2 ページ目' })] }))
+  expect(pending).toHaveLength(2)
+  expect(titles()).toEqual(['1 ページ目', '2 ページ目'])
+})
+
 it('隠れている間は読まない', async () => {
   respond(page())
   renderSection({ active: false })

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { ApiError } from '../../api'
 import { getDetectionHistory, getEventPatternTitle } from '../../api/eventPatterns'
@@ -59,7 +59,9 @@ function timelineHref(row: DetectionRecord, vcenterId: string, moid: string): st
 
 /** 絞ったパターンを API が知らない（422）。再試行しても直らないので、すべてのパターンの表示を勧める。 */
 const UNKNOWN_PATTERN = { unknownPattern: true } as const
-type Fetched = DetectionHistoryPage | typeof UNKNOWN_PATTERN
+/** 頼んだ後に利用者が続きを読み始めた（または先頭から読み直した）1 ページ目の応答。一覧に反映しない。 */
+const SUPERSEDED = { superseded: true } as const
+type Fetched = DetectionHistoryPage | typeof UNKNOWN_PATTERN | typeof SUPERSEDED
 
 type Loaded = {
   key: string; head: DetectionHistoryPage | null; items: DetectionRecord[]; next: string | null; pages: number
@@ -89,6 +91,15 @@ export function EntityDetectionHistorySection({
   // 続きの読み込みの番号。新しい 1 ページ目が届いたら進め、それより前に頼んだ続きを捨てる
   // （絞りを替えて同じ条件に戻ったとき、古い続きを新しい 1 ページ目に足さない）
   const moreSeq = useRef(0)
+  // 利用者が一覧の土台を変えた回数（続きを読み始めた・先頭から読み直した）。1 ページ目の取得は頼んだときの値を覚え、
+  // 届いたときに変わっていれば捨てる（自動の読み直しは飛び始めたら止められず、応答が読み足した一覧を 1 ページ目に
+  // 戻してしまうため。失敗の応答も、読み足した一覧に失敗を出さない。PR #677 の指摘）
+  const pageEpoch = useRef(0)
+  // 今表示している条件（隠れている間は null）。続きの応答が届いたとき、頼んだ条件のままかを確かめる
+  const shownKey = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    shownKey.current = active ? key : null
+  })
   const [announce, setAnnounce] = useState<{ key: string; text: string } | null>(null)
   const [title, setTitle] = useState<{ pattern: string; title: string | null } | null>(null)
   const sectionRef = useRef<HTMLDivElement>(null)
@@ -106,9 +117,12 @@ export function EntityDetectionHistorySection({
       ? {
           key,
           fetch: async (signal) => {
+            const epoch = pageEpoch.current
             try {
-              return await getDetectionHistory({ vcenter_id: vcenterId, entity_moid: moid, pattern }, signal)
+              const page = await getDetectionHistory({ vcenter_id: vcenterId, entity_moid: moid, pattern }, signal)
+              return pageEpoch.current === epoch ? page : SUPERSEDED
             } catch (error) {
+              if (pageEpoch.current !== epoch) return SUPERSEDED
               if (pattern && error instanceof ApiError && error.status === 422) return UNKNOWN_PATTERN
               throw error
             }
@@ -117,6 +131,7 @@ export function EntityDetectionHistorySection({
       : null,
     {
       onData: (page) => {
+        if ('superseded' in page) return
         moreSeq.current += 1
         setLoaded('unknownPattern' in page
           ? { key, head: null, items: [], next: null, pages: 1, unknownPattern: true }
@@ -132,18 +147,26 @@ export function EntityDetectionHistorySection({
   const loadMore = async () => {
     if (!data?.next || moreState?.status === 'loading') return
     const seq = ++moreSeq.current
+    pageEpoch.current += 1
     setMore({ key, status: 'loading' })
     setFrozen((current) => (holding && current?.key === key ? current : { key, revision: refreshRevision }))
+    // 応答が届いたときに条件を替えていた・隠れていたら、その一覧には足さない（戻ったときに、古い続きを足した
+    // 一覧を読み直しの前に見せない）。戻ると 1 ページ目を読み直す
+    const abandoned = () => {
+      if (shownKey.current === key) return false
+      setMore((current) => (current?.key === key ? null : current))
+      return true
+    }
     try {
       const page = await getDetectionHistory({ vcenter_id: vcenterId, entity_moid: moid, pattern, cursor: data.next })
-      if (seq !== moreSeq.current) return
+      if (seq !== moreSeq.current || abandoned()) return
       setLoaded((current) => current && current.key === key
         ? { ...current, items: [...current.items, ...page.items], next: page.next_cursor ?? null, pages: current.pages + 1 }
         : current)
       setAnnounce({ key, text: `${page.items.length} 件を読み足しました（表示中 ${data.items.length + page.items.length} 件）。` })
       setMore(null)
     } catch (error) {
-      if (seq !== moreSeq.current) return
+      if (seq !== moreSeq.current || abandoned()) return
       setMore({ key, status: 'error', error: toErrorMessage(error) })
     }
   }
