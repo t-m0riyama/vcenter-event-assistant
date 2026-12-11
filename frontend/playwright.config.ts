@@ -107,7 +107,8 @@ export default defineConfig({
         command: `DATABASE_URL=sqlite+aiosqlite:///:memory: SCHEDULER_ENABLED=false MOCK_MODE=true VEA_AUTH_ENABLED=false INCIDENT_LLM_SUMMARY_ENABLED=true uv run uvicorn vcenter_event_assistant.main:create_app --factory --host 127.0.0.1 --port ${llmPort}`,
         cwd: repoRoot,
         url: `${llmBaseURL}/health`,
-        reuseExistingServer: !process.env.CI,
+        // 隣の番号のポートで別の作業ツリーのサーバーが動いていても、黙ってつながらない（起動できずに落ちる）。
+        reuseExistingServer: false,
         timeout: 120 * 1000,
       }],
 })

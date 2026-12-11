@@ -41,6 +41,8 @@ export const incidentLlmPreviewSchema = z.object({
   unidentified_copies: count,
   omitted_sections: z.object({ vcenter_id: z.string().nullable(), entity_moid: z.string().nullable() }).array(),
   unreadable_saved_results: count,
+  /** 発火時の材料の行のある自動のスナップショットで、渡さなかった結果の数（Issue #577 の PR E1b。古いサーバーは返さない）。 */
+  excluded_alert_evidence_results: count.default(0),
   copies_only: z.boolean(),
   estimated_input_tokens: count,
   max_input_tokens: count,

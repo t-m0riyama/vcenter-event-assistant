@@ -40,11 +40,11 @@ export function incidentLlmPreviewErrorMessage(error: unknown): string {
   if (error.status === 503) {
     return error.detail === 'LLM が未設定です。'
       ? 'LLM が設定されていないため、送る内容を作れません。'
-      : 'サーバーが混み合っています。時間をおいて再度お試しください。'
+      : '集計の処理が混み合っています。タイムラインの読み込みと同じ枠を使うので、読み込みが終わってから再度お試しください。'
   }
   if (error.status === 429) {
     const wait = error.retryAfterSeconds !== null ? `${Math.ceil(error.retryAfterSeconds)} 秒ほど` : 'しばらく'
-    return `要求が多すぎます。${wait}待ってから再度お試しください。`
+    return `要求が多すぎます。タイムラインの読み込みや調査資料の出力と同じ回数の枠を使っています。${wait}待ってから再度お試しください。`
   }
   return error.message
 }

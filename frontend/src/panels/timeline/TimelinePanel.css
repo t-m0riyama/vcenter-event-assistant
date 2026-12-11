@@ -3018,6 +3018,23 @@
   overflow-wrap: anywhere;
 }
 
+/* トークンは折り返すと別のトークンに読み違えるので、1 行で出す（はみ出す分は表の枠の中でスクロール）。 */
+.llm-preview__map-table td.llm-preview__token {
+  overflow-wrap: normal;
+  white-space: nowrap;
+}
+
+.timeline-llm-summary__action {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-2) var(--spacing-3);
+  align-items: center;
+}
+
+.timeline-llm-summary__action .hint {
+  margin: 0;
+}
+
 @media (max-width: 1023px) {
   .llm-preview__columns {
     grid-template-columns: minmax(0, 1fr);

@@ -44,8 +44,9 @@ describe('incidentLlmPreviewErrorMessage', () => {
     [error(404, null, 'Incident not found'), 'インシデントが見つかりません'],
     [error(404, null, 'Not Found'), 'LLM の要約は無効になっています'],
     [error(503, null, 'LLM が未設定です。'), 'LLM が設定されていない'],
-    [error(503, null, 'busy'), 'サーバーが混み合っています'],
+    [error(503, null, 'busy'), 'タイムラインの読み込みと同じ枠を使うので、読み込みが終わってから'],
     [error(429, null, null, 30), '30 秒ほど待ってから'],
+    [error(429, null, null, null), 'タイムラインの読み込みや調査資料の出力と同じ回数の枠'],
   ])('符号と状態ごとに決まった文にする（%#）', (err, expected) => {
     expect(incidentLlmPreviewErrorMessage(err)).toContain(expected)
   })

@@ -830,6 +830,7 @@ export function TimelinePanel({
   }, [shownSnapshotId])
   // 世代を保つ「現在のデータで再集計」でも、操作の始めと終わりで表示中の保存結果を照らし合わせる。
   const recordEpoch = stepsState.epoch
+  const [incidentsRevision, setIncidentsRevision] = useState(0)
   const markRecorded = () => {
     if (currentSnapshotId.current === shownSnapshotId) {
       markDone('record', { epoch: recordEpoch })
@@ -837,6 +838,8 @@ export function TimelinePanel({
   }
   const markLinked = (link: IncidentLinked) => {
     const { source, incidentId } = link
+    // 作ったインシデントを LLM の要約の区画ですぐ選べるよう、一覧を読み直させる。
+    if (link.created) setIncidentsRevision((n) => n + 1)
     if (!source) return
     if (source.label) {
       const key = JSON.stringify([incidentId, source])
@@ -1998,7 +2001,9 @@ export function TimelinePanel({
             onRecorded={markRecorded}
           />
         </div>
-        {incidentLlmSummary && <TimelineLlmSummary vcenters={c.vcenters} timeZone={c.timeZone} />}
+        {incidentLlmSummary && (
+          <TimelineLlmSummary vcenters={c.vcenters} timeZone={c.timeZone} active={active} incidentsRevision={incidentsRevision} />
+        )}
       </section>
       <TimelineAutoRefreshNotice active={active} update={c.autoRefreshUpdate} failed={c.autoRefreshFailed}
         loadedAt={autoRefreshLoadedAt} onReload={reloadFromAutoRefresh} />

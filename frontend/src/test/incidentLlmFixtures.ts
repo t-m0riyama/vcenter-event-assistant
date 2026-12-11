@@ -24,6 +24,7 @@ export const PREVIEW: IncidentLlmPreview = {
   unidentified_copies: 0,
   omitted_sections: [],
   unreadable_saved_results: 0,
+  excluded_alert_evidence_results: 0,
   copies_only: false,
   estimated_input_tokens: 1234,
   max_input_tokens: 8000,
