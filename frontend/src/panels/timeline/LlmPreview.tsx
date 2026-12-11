@@ -13,14 +13,16 @@ function previewNotes(preview: IncidentLlmPreview, vcenterName: (id: string) => 
   if (preview.period_clipped_from) {
     notes.push(`期間が 90 日を超えるため、終わりから 90 日に切りました（元の始まり: ${formatIsoInTimeZone(preview.period_clipped_from, timeZone)}）。`)
   }
-  if (preview.vcenters_dropped.length > 0) {
-    notes.push(`送らなかった vCenter: ${preview.vcenters_dropped.map(vcenterName).join('、')}（写しの多い 3 台までを送ります）。`)
+  // 範囲で変わるのはタイムラインの区画だけで、インシデントの写しはどちらでも送る（計画書 3.2）。
+  // 絞らないときは vCenter ごと、絞るときは対象ごとに区画を作るので、選び方に使ったほうの注記だけを出す。
+  if (preview.target_scope === 'all' && preview.vcenters_dropped.length > 0) {
+    notes.push(`タイムラインの区画を作らなかった vCenter: ${preview.vcenters_dropped.map(vcenterName).join('、')}（写しの多い 3 台まで作ります。写しは送ります）。`)
   }
-  if (preview.targets_dropped.length > 0) {
-    notes.push(`送らなかった対象: ${preview.targets_dropped.map((t) => t.entity_name ?? t.entity_moid).join('、')}（写しの多い対象から送ります）。`)
+  if (preview.target_scope === 'linked' && preview.targets_dropped.length > 0) {
+    notes.push(`タイムラインの区画を作らなかった対象: ${preview.targets_dropped.map((t) => t.entity_name ?? t.entity_moid).join('、')}（写しの多い 5 つまで作ります。写しは送ります）。`)
   }
   if (preview.target_scope === 'linked' && preview.unidentified_copies > 0) {
-    notes.push(`対象を特定できない写し ${number(preview.unidentified_copies)} 件（ログと、対象の無いイベント・通知）は、絞った材料に入りません。`)
+    notes.push(`対象を特定できない写し ${number(preview.unidentified_copies)} 件（ログと、対象の無いイベント・通知）からは、タイムラインの区画を作りません（写しは送ります）。`)
   }
   if (preview.omitted_sections.length > 0) {
     notes.push(`行数が多すぎて省いた区画: ${number(preview.omitted_sections.length)}`)

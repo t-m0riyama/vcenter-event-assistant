@@ -438,6 +438,21 @@ async def test_all_scope_builds_one_section_per_vcenter_up_to_three(enabled, cli
     assert data["vcenters"] == [str(vc) for vc in vcs[:3]] and data["vcenters_dropped"] == [str(vcs[3])]
     assert [(b["vcenter_id"], b["entity_moid"]) for b in builds] == [(vc, None) for vc in vcs[:3]]
     assert len(data["payload"]["timelines"]) == 3
+    # 絞らないときは対象で選ばない（区画は vCenter ごと）ので、対象の選択と特定できない写しは返さない。
+    assert data["targets"] == [] and data["targets_dropped"] == [] and data["unidentified_copies"] == 0
+
+
+async def test_all_scope_does_not_report_dropped_targets(enabled, client, builds):
+    """対象が 5 つを超えても、絞らないときは対象を落とさない（落ちた対象の行も vCenter の区画で送られる）。"""
+    now = _now()
+    vc = uuid4()
+    incident_id = await _incident(started_at=now - timedelta(hours=2))
+    await _add(*[_event(incident_id, vc, f"host-{i}", at=now) for i in range(7)], _log(incident_id, vc, at=now))
+    data = (await _preview(client, incident_id)).json()
+    assert data["targets"] == [] and data["targets_dropped"] == [] and data["unidentified_copies"] == 0
+    assert [b["entity_moid"] for b in builds] == [None]
+    [row] = await _rows()
+    assert row.input_summary["targets_dropped"] == 0
 
 
 async def test_all_scope_without_copies_builds_one_section_for_every_vcenter(enabled, client, builds):
