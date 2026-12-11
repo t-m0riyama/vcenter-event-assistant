@@ -25,6 +25,7 @@ LLM が本物のトークンと見分けられず、戻すときに別の値へ�
 
 from __future__ import annotations
 
+import math
 import re
 import types
 from collections import Counter
@@ -435,6 +436,9 @@ def _scalar(value: Any) -> Any:
     """出どころの無い P の欄の値。数値・真偽・時刻だけを送り、文字列・配列・辞書・入れ子の型は落とす。"""
     if isinstance(value, datetime):
         return _utc(value).isoformat()
+    if isinstance(value, float) and not math.isfinite(value):
+        # NaN・無限大は JSON の値として正しくなく、LLM にも意味が無いので送らない。
+        return None
     if isinstance(value, int | float | bool):
         return value
     return None

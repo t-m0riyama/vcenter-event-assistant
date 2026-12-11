@@ -21,3 +21,7 @@ class AppConfigResponse(BaseModel):
     diagnostics_enabled: bool = False
     baseline_enabled: bool = False
     baseline_weeks: int = 4
+    # Issue #555。available は、機能が有効で、LLM が設定済みで、匿名化が有効のとき真（計画書 7.1）。
+    incident_llm_summary_enabled: bool = False
+    incident_llm_summary_available: bool = False
+    incident_llm_summary_timeout_seconds: float = 0
