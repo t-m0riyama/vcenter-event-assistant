@@ -3,7 +3,8 @@
 LLM の出力は信用しない。JSON として読み、形を確かめ、根拠の ID は送った構造に出る ID だけを受け付ける。
 逆変換は、対応表のトークンだけを 1 つの正規表現で 1 回だけ置き換え、置き換えた結果を再び置き換えない
 （チャットの ``deanonymize_text`` は変えない）。対応表に無いトークンの形や、崩れたトークン（大文字小文字・
-分かち書き・全角・``_`` の欠け）が残る文は捨てる。本文は文字列として保存し、Markdown と HTML は解釈しない。
+区切りの字の欠けや取り違え・全角・ゼロ幅の字・似た形の字）が残る文は捨てる。本文は文字列として保存し、
+Markdown と HTML は解釈しない。文を字数で切るときは、戻した名前を途中で切らない。
 """
 
 from __future__ import annotations
@@ -11,25 +12,35 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, StrictInt, StrictStr, ValidationError
 
-#: 文ごとの字数（戻した後の文で数える）と、全体の文の数（13.9）。
+from vcenter_event_assistant.services.llm.llm_anonymization import TOKEN_CATEGORIES
+
+#: 項目ごとの字数（戻した後の文で、Python の文字の数で数える）。切ったときは末尾の「…」も含める。
 MAX_SENTENCE_CHARS = 300
-MAX_SENTENCES = 12
-#: 読む前の出力の字数の上限。12 文 × 300 字に、JSON の形と根拠の ID を足しても十分に収まる大きさ。
+#: 区画ごとの項目の数。合計が全体の上限（13.9 の 12）。
+SECTION_LIMITS = {"period_summary": 4, "suspects": 5, "next_checks": 3}
+MAX_SENTENCES = sum(SECTION_LIMITS.values())
+SECTIONS = tuple(SECTION_LIMITS)
+#: 読む前の出力の字数の上限。12 項目 × 300 字に、JSON の形と根拠の ID を足しても十分に収まる大きさ。
 MAX_RAW_OUTPUT_CHARS = 60_000
 #: 根拠の ``label`` の字数（5.3）。
 MAX_LABEL_CHARS = 80
-SECTIONS = ("period_summary", "suspects", "next_checks")
+_ELLIPSIS = "…"
 
-# 置き換えた後のトークンの名残。NFKC で全角をそろえ、大文字小文字を問わずに探す。
-_REMNANT = re.compile(r"_\s*lm\s*_|(?<![a-z0-9])lm_[a-z0-9_]*?\d+\s*__", re.IGNORECASE)
-# 改行とタブのほかの制御文字（端末の装飾や NUL）は保存しない。
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
-_FENCE = re.compile(r"\A\s*```[a-zA-Z]*\s*\n(.*)\n\s*```\s*\Z", re.DOTALL)
+# 改行とタブのほかの制御文字（C0・C1）と、双方向の制御文字は保存しない。
+_CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f؜‎‏‪-‮⁦-⁩]")
+_SURROGATE = re.compile("[\ud800-\udfff]")
+# ギリシャ文字とキリル文字の、ラテン文字に似た字（名残の判定でだけ使う）。
+_HOMOGLYPHS = str.maketrans(
+    "АВЕКМНОРСТХаеорсухΑΒΕΖΗΙΚΜΝΟΡΤΥΧοιν",
+    "ABEKMHOPCTXaeopcyxABEZHIKMNOPTYXoiv",
+)
+_GREEK_CYRILLIC = "Ͱ-ϿЀ-ӿ"
 _TIME_KEYS = ("occurred_at", "effective_at", "timestamp_utc", "started_at", "created_at", "added_at")
 _KIND_LABELS = {
     "incident_event": "イベント",
@@ -68,8 +79,10 @@ class _Output(BaseModel):
 
 @dataclass(frozen=True)
 class GeneratedText:
-    body: dict[str, list[dict[str, Any]]]
-    evidence: list[dict[str, Any]]
+    """保存する本文と根拠。``repr`` に本文と根拠を出さない（ログに出さないため）。"""
+
+    body: dict[str, list[dict[str, Any]]] = field(repr=False)
+    evidence: list[dict[str, Any]] = field(repr=False)
     sentence_count: int
     output_chars: int
 
@@ -78,18 +91,49 @@ def restore_tokens(text: str, reverse_map: dict[str, str]) -> str | None:
     """対応表のトークンを原文に戻す。崩れたトークンや対応表に無いトークンが残れば None。
 
     名残の確かめは、対応表のトークンを外した LLM の文で行う（原文に ``__LM_`` が入っていても捨てない）。
+    トークンの前後に字が付いていても（``x__LM_HOST_001__y``）戻す。
     """
+    segments = _restore_segments(text, reverse_map)
+    return None if segments is None else "".join(value for value, _ in segments)
+
+
+def _restore_segments(text: str, reverse_map: dict[str, str]) -> list[tuple[str, bool]] | None:
+    """``(文字列, 戻した名前か)`` の並びにする。名残があれば None。"""
     pattern = _token_pattern(reverse_map)
-    rest = pattern.sub("\x00", text) if pattern else text
-    if _REMNANT.search(unicodedata.normalize("NFKC", rest)):
+    pieces = pattern.split(text) if pattern else [text]
+    # split は区切り（トークン）を奇数番目に返す。
+    if _remnant(reverse_map).search(_fold("\x00".join(pieces[0::2]))):
         return None
-    return pattern.sub(lambda m: reverse_map[m[0]], text) if pattern else text
+    return [(reverse_map[piece] if odd else piece, bool(odd)) for odd, piece in ((i % 2, p) for i, p in enumerate(pieces))
+            if piece]
 
 
 def _token_pattern(reverse_map: dict[str, str]) -> re.Pattern[str] | None:
     if not reverse_map:
         return None
-    return re.compile("|".join(re.escape(token) for token in sorted(reverse_map, key=len, reverse=True)))
+    return re.compile("(" + "|".join(re.escape(token) for token in sorted(reverse_map, key=len, reverse=True)) + ")")
+
+
+def _fold(text: str) -> str:
+    """名残を探すための形にそろえる。NFKD で互換の字（全角・数学用の字）をそろえて結合文字を分け、書式の文字と
+    結合文字を消し、似た形の字をラテン文字にする。"""
+    decomposed = unicodedata.normalize("NFKD", text)
+    kept = "".join(ch for ch in decomposed if unicodedata.category(ch) not in ("Cf", "Mn", "Me"))
+    return kept.translate(_HOMOGLYPHS).lower()
+
+
+def _remnant(reverse_map: dict[str, str]) -> re.Pattern[str]:
+    """``lm`` と区分名と数字が、区切りの字（``_`` や記号）だけを挟んで並ぶ形。
+
+    区分名は既知の一覧（``TOKEN_CATEGORIES``）と対応表のトークンから取る。``lm`` の 2 字は、ギリシャ文字か
+    キリル文字に置き換わっていても名残とする（似た形の字の表に無い字も拾う）。
+    """
+    categories = set(TOKEN_CATEGORIES)
+    for token in reverse_map:
+        middle = token.strip("_")[len("LM_"):]
+        categories.add(middle.rsplit("_", 1)[0].lower())
+    names = "|".join(r"[\W_]*".join(map(re.escape, c.split("_"))) for c in sorted(categories, key=len, reverse=True))
+    return re.compile(rf"[l{_GREEK_CYRILLIC}][m{_GREEK_CYRILLIC}][\W_]*(?:{names})[\W_]*\d")
 
 
 def sent_ref_ids(payload: Any, refs: dict[str, Any]) -> set[str]:
@@ -113,13 +157,15 @@ def _rows(node: Any) -> Any:
 
 
 def _parse(raw: str) -> _Output:
+    """最初の ``{`` から最後の ``}`` までを JSON として読む（囲み・前置き・後書き・BOM を許す）。形は厳しく見る。"""
     if len(raw) > MAX_RAW_OUTPUT_CHARS:
         raise OutputInvalid("output too long")
-    fenced = _FENCE.match(raw)
+    start, end = raw.find("{"), raw.rfind("}")
     try:
-        return _Output.model_validate(json.loads(fenced[1] if fenced else raw))
-    except (ValueError, ValidationError):
-        # 例外の文に出力の中身が入るので、連鎖させない。
+        if 0 <= start < end:
+            return _Output.model_validate(json.loads(raw[start:end + 1]))
+    except (ValueError, ValidationError, RecursionError):
+        # 例外の文に出力の中身が入るので、連鎖させない。深い入れ子は RecursionError になる。
         pass
     raise OutputInvalid("output is not the expected json")
 
@@ -131,16 +177,17 @@ def validate_output(
     parsed = _parse(raw)
     allowed = sent_ref_ids(payload, refs)
     body: dict[str, list[dict[str, Any]]] = {section: [] for section in SECTIONS}
-    count = 0
+    seen: set[str] = set()
     suspects = sorted(parsed.suspects, key=lambda s: (s.rank is None, s.rank or 0))
     for section, sentences in zip(SECTIONS, (parsed.period_summary, suspects, parsed.next_checks)):
         for sentence in sentences:
-            if count >= MAX_SENTENCES:
+            if len(body[section]) >= SECTION_LIMITS[section]:
                 break
             kept = _sentence(sentence, allowed, reverse_map)
-            if kept is not None:
+            if kept is not None and kept["text"] not in seen:
+                seen.add(kept["text"])
                 body[section].append(kept)
-                count += 1
+    count = sum(len(body[section]) for section in SECTIONS)
     if count == 0:
         raise NoGroundedText
     for rank, suspect in enumerate(body["suspects"], start=1):
@@ -161,24 +208,84 @@ def _sentence(sentence: _Sentence, allowed: set[str], reverse_map: dict[str, str
     refs = list(dict.fromkeys(sentence.refs))
     if not refs or any(ref not in allowed for ref in refs):
         return None
-    restored = restore_tokens(sentence.text, reverse_map)
-    if restored is None:
+    segments = _restore_segments(sentence.text, reverse_map)
+    if segments is None:
         return None
-    text = _CONTROL.sub("", restored).strip()
-    if not text:
+    segments = [(_CONTROL.sub("", value), is_name) for value, is_name in segments]
+    if any(_SURROGATE.search(value) for value, _ in segments):
+        # 片割れのサロゲートは UTF-8 にできず、保存した行が読めなくなる。
         return None
-    return {"text": text[:MAX_SENTENCE_CHARS], "refs": refs, "truncated": len(text) > MAX_SENTENCE_CHARS}
+    segments = _strip(segments)
+    if not segments:
+        return None
+    text, truncated = _cut(segments, MAX_SENTENCE_CHARS)
+    return {"text": text, "refs": refs, "truncated": truncated}
+
+
+def _strip(segments: list[tuple[str, bool]]) -> list[tuple[str, bool]]:
+    """前後の空白を除く（戻した名前の中の空白には触れない）。"""
+    segments = [s for s in segments if s[0]]
+    if segments and not segments[0][1]:
+        segments[0] = (segments[0][0].lstrip(), False)
+    if segments and not segments[-1][1]:
+        segments[-1] = (segments[-1][0].rstrip(), False)
+    return [s for s in segments if s[0]]
+
+
+def _cut(segments: list[tuple[str, bool]], limit: int) -> tuple[str, bool]:
+    """``limit`` 字に収める。戻した名前は丸ごと入れるか外し、結合する字の並びの途中でも切らない。"""
+    whole = "".join(value for value, _ in segments)
+    if len(whole) <= limit:
+        return whole, False
+    budget = limit - len(_ELLIPSIS)
+    kept = ""
+    for value, is_name in segments:
+        room = budget - len(kept)
+        if len(value) <= room:
+            kept += value
+            continue
+        if not is_name:
+            kept += value[:_safe_cut(value, room)]
+        break
+    return kept.rstrip() + _ELLIPSIS, True
+
+
+def _safe_cut(value: str, index: int) -> int:
+    """``value[:index]`` の切れ目を、結合文字・異体字セレクタ・肌の色・ゼロ幅の接合子の手前まで戻す。"""
+    while 0 < index < len(value) and (_joins(value[index]) or value[index - 1] == "‍"):
+        index -= 1
+    return index
+
+
+def _joins(ch: str) -> bool:
+    return (
+        unicodedata.category(ch) in ("Mn", "Me", "Mc")
+        or ch == "‍"
+        or "︀" <= ch <= "️"
+        or "\U0001f3fb" <= ch <= "\U0001f3ff"
+        or "\U000e0100" <= ch <= "\U000e01ef"
+    )
 
 
 def _time_of(row: dict[str, Any]) -> str | None:
     return next((row[key] for key in _TIME_KEYS if isinstance(row.get(key), str)), None)
 
 
+def _utc(value: str | None) -> datetime | None:
+    if value is None:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
+
+
 def _evidence(short_id: str, ref: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
-    """根拠を 5.3 の形にする。``label`` は送った行の時刻・種類・イベントの種別だけで作る（名前は入れない）。"""
-    at = _time_of(row)
-    parts = [at[:16].replace("T", " ") + " UTC" if at else None, _KIND_LABELS.get(ref.get("kind"), "材料")]
+    """根拠を 5.3 の形にする。``label`` は送った行の時刻（UTC）・種類・イベントの種別だけで作る（名前は入れない）。"""
+    at = _utc(_time_of(row))
+    parts = [at.strftime("%Y-%m-%d %H:%M UTC") if at else None, _KIND_LABELS.get(ref.get("kind"), "材料")]
     if isinstance(row.get("event_type"), str):
-        parts.append(row["event_type"])
+        parts.append(_SURROGATE.sub("", _CONTROL.sub("", row["event_type"])))
     label = " ".join(p for p in parts if p)[:MAX_LABEL_CHARS]
-    return {"id": short_id, "ref": dict(ref), "label": label, "occurred_at_utc": at}
+    return {"id": short_id, "ref": dict(ref), "label": label, "occurred_at_utc": at.isoformat() if at else None}
