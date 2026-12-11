@@ -16,7 +16,7 @@ from unittest.mock import patch
 import pytest
 from sqlalchemy import event, select
 from sqlalchemy.engine import Engine
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DBAPIError, OperationalError
 
 from vcenter_event_assistant.db.models import (
     AlertEvidenceCapture,
@@ -36,7 +36,9 @@ from vcenter_event_assistant.services.alert_evidence import (
     RecordKeyPrefix,
     capture_alert_evidence,
     evidence_subject,
+    expire_overdue_captures,
     fit_evidence,
+    has_material,
 )
 from vcenter_event_assistant.services.incident_timeline_snapshot import count_alert_evidence_captures
 from vcenter_event_assistant.settings import get_settings
@@ -438,12 +440,16 @@ async def test_expiry_without_collected_sections_drops_the_payload_and_is_not_co
         assert await count_alert_evidence_captures(session, since=now - timedelta(hours=1)) == 0
 
 
+#: 節が読む関数（検知の記録は、このルールでは集めないので入れない）。
+SECTION_SOURCES = (
+    "running_task_observations", "get_entity_states", "get_entity_state_changes", "get_inventory_impact",
+    "get_top_vms", "read_alarm_intervals",
+)
+
+
 def _fail_all_sections() -> ExitStack:
     stack = ExitStack()
-    for name in (
-        "running_task_observations", "get_entity_states", "get_entity_state_changes", "get_inventory_impact",
-        "get_top_vms", "read_alarm_intervals",
-    ):
+    for name in SECTION_SOURCES:
         stack.enter_context(patch.object(alert_evidence, name, side_effect=RuntimeError("down")))
     return stack
 
@@ -464,6 +470,93 @@ async def test_all_sections_failed_counts_as_a_row_failure() -> None:
     assert (row.capture_status, row.capture_attempts, row.evidence_payload) == ("failed", 3, None)
     async with session_scope() as session:
         assert await count_alert_evidence_captures(session, since=now - timedelta(hours=1)) == 0
+
+
+class _PgLockError(Exception):
+    """asyncpg の例外の形（``sqlstate`` を持つ）。"""
+
+    sqlstate = "55P03"
+
+
+def _sqlite_locked() -> Exception:
+    return OperationalError("SELECT secret-value", {"p": "secret-value"}, Exception("database is locked"))
+
+
+def _pg_locked() -> Exception:
+    return DBAPIError("SELECT secret-value", {"p": "secret-value"}, _PgLockError("lock timeout"))
+
+
+TRANSIENT_FORMS = pytest.mark.parametrize("make", [_sqlite_locked, _pg_locked], ids=["sqlite", "postgres"])
+
+
+def _fail_sections(make, names=SECTION_SOURCES) -> ExitStack:
+    stack = ExitStack()
+    for name in names:
+        stack.enter_context(patch.object(alert_evidence, name, side_effect=make()))
+    return stack
+
+
+@TRANSIENT_FORMS
+async def test_transient_sections_are_not_counted(make, caplog) -> None:
+    """節の読み取りがロックに当たっただけなら、何回でも数えず ``pending`` のまま次の回に回す。"""
+    now = _now()
+    vcenter_id = await _vcenter()
+    capture_id, _ = await _capture(now=now, vcenter_id=vcenter_id, entity_moid="host-1")
+    caplog.set_level(logging.WARNING)
+    with _fail_sections(make):
+        for later in (now, now + timedelta(minutes=31), now + timedelta(hours=1)):
+            summary = await capture_alert_evidence(_settings(), now=later)
+            assert summary.first_stage == 0
+    row = await _row(capture_id)
+    assert (row.capture_status, row.capture_attempts, row.capture_error, row.evidence_payload) == (
+        "pending", 0, None, None,
+    )
+    assert "secret" not in caplog.text
+
+
+@TRANSIENT_FORMS
+async def test_some_transient_sections_defer_before_capture_due_at(make) -> None:
+    """一部の節だけがロックに当たっても、``capture_due_at`` の前はその回を保存せず、取り直す機会を残す。"""
+    now = _now()
+    vcenter_id = await _vcenter()
+    capture_id, _ = await _capture(now=now, vcenter_id=vcenter_id, entity_moid="host-1")
+    with _fail_sections(make, ["get_inventory_impact"]):
+        await capture_alert_evidence(_settings(), now=now)
+    row = await _row(capture_id)
+    assert (row.capture_status, row.capture_attempts, row.evidence_payload) == ("pending", 0, None)
+    await capture_alert_evidence(_settings(), now=now)
+    row = await _row(capture_id)
+    assert row.capture_status == "partial"
+    assert row.evidence_payload["impact"]["status"] == "collected"
+
+
+@TRANSIENT_FORMS
+async def test_some_transient_sections_move_to_partial_after_capture_due_at(make) -> None:
+    """``capture_due_at`` を過ぎてもロックが続くなら、集められた節だけで ``partial`` に進める（2 段目を止めない）。"""
+    now = _now()
+    vcenter_id = await _vcenter()
+    capture_id, _ = await _capture(now=now, vcenter_id=vcenter_id, entity_moid="host-1")
+    with _fail_sections(make, ["get_inventory_impact"]):
+        await capture_alert_evidence(_settings(), now=now + timedelta(minutes=31))
+    row = await _row(capture_id)
+    assert (row.capture_status, row.capture_attempts) == ("partial", 0)
+    impact = row.evidence_payload["impact"]
+    assert impact["status"] == "failed" and impact["transient"] is True
+    assert "secret" not in impact["reason"]
+    assert row.evidence_payload["running_tasks"]["status"] == "collected"
+
+
+@TRANSIENT_FORMS
+@pytest.mark.parametrize("minutes", [0, 31])
+async def test_transient_mixed_with_other_failures_is_not_counted(make, minutes) -> None:
+    """集めた節が無く、ロックの節と一時的でない失敗の節が混ざるときも、ロックが解ければ取れるので数えない。"""
+    now = _now()
+    vcenter_id = await _vcenter()
+    capture_id, _ = await _capture(now=now, vcenter_id=vcenter_id, entity_moid="host-1")
+    with _fail_all_sections(), _fail_sections(make, ["get_inventory_impact"]):
+        await capture_alert_evidence(_settings(), now=now + timedelta(minutes=minutes))
+    row = await _row(capture_id)
+    assert (row.capture_status, row.capture_attempts, row.evidence_payload) == ("pending", 0, None)
 
 
 async def test_some_sections_failed_still_moves_to_partial() -> None:
@@ -661,8 +754,21 @@ async def test_too_large_after_dropping_everything_is_not_saved() -> None:
     with patch.object(alert_evidence, "EVIDENCE_MAX_BYTES", 10):
         await capture_alert_evidence(_settings(), now=now)
     row = await _row(capture_id)
-    assert (row.capture_status, row.evidence_payload) == ("partial", None)
-    assert row.capture_error == alert_evidence.EVIDENCE_TOO_LARGE
+    # 材料は保存せず、NULL ではなく小さな印を残す（保持期間の掃除で消した行と見分けるため）。
+    # capture_error は failed・skipped の理由だけなので、ここには書かない。
+    assert row.capture_status == "partial"
+    assert row.evidence_payload == {
+        "schema_version": 1, "too_large": True, "omitted": list(alert_evidence.SECTIONS),
+    }
+    assert row.capture_error is None
+    assert not has_material(row.evidence_payload)
+    # 期限切れでは「材料なし」の側の文になり、上限に数えない。
+    async with session_scope() as session:
+        await expire_overdue_captures(session, now=now + timedelta(hours=7))
+    row = await _row(capture_id)
+    assert (row.capture_status, row.capture_error, row.evidence_payload) == ("failed", EXPIRED_EMPTY, None)
+    async with session_scope() as session:
+        assert await count_alert_evidence_captures(session, since=now - timedelta(hours=1)) == 0
 
 
 def test_fit_keeps_running_tasks_to_the_last() -> None:

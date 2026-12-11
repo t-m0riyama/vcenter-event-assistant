@@ -471,8 +471,8 @@ Issue #577 の PR D で、表 `alert_evidence_captures`（`AlertEvidenceCapture`
   - **今の値:** `running_tasks` と `entity_states` は集めた時点の値なので、`as_of` に集めた時刻を書く。`captured_at` は行ごとに取り、`capture_due_at` を過ぎて集めたときは `late.delay_seconds`（発火からの遅れ）を書く。`schema_version`（今は 1）を最上位に持つ。
   - **状態の変化:** 期間の始まりから集めた時刻までを、画面の API と同じ 1 ページ（新しい順、200 件）だけ読む。切れたときは `truncated` を true にし、`order` に `newest_first` と書く（発火の時刻に近い側を残すのではなく、新しい側を残す）。
   - **検知の記録:** 記録の状態が無いときは理由を書き、記録のジョブ（5 分ごと）のため今の 1 回分がまだ記録されていないことがある、という注記を付ける。
-  - **失敗:** 節の失敗はその節だけにとどめる。ただし集めた節が 1 つも無く、失敗した節があるときは、行の失敗として数え（`pending` のまま）、3 回で `failed` にする。数えるのは SQL の `capture_attempts + 1` で、`pending` の行だけ。`database is locked` などの一時的な DB の失敗と、取り消しは数えない。
-  - **大きさ:** 8 MiB を超えたら、状態の節から外して `omitted` に名前を書く（実行中のタスクを最後まで残す）。全部外しても超えるなら材料を保存せず、`capture_error` に理由を書く。
+  - **失敗:** 節の失敗はその節だけにとどめる。ただし集めた節が 1 つも無く、失敗した節があるときは、行の失敗として数え（`pending` のまま）、3 回で `failed` にする。数えるのは SQL の `capture_attempts + 1` で、`pending` の行だけ。`database is locked` などの一時的な DB の失敗と、取り消しは数えない。節の読み取りの一時的な失敗は、節に `transient: true` を付けて運び、1 つでもあればその回は保存せず数えずに次の回へ回す。`capture_due_at` を過ぎても続くなら、集めた節があればそれだけで `partial` に進める。集めた節が無いうちは期限まで取り直す。
+  - **大きさ:** 8 MiB を超えたら、状態の節から外して `omitted` に名前を書く（実行中のタスクを最後まで残す）。全部外しても超えるなら材料を保存せず、`evidence_payload` に印 `{"schema_version": 1, "too_large": true, "omitted": [全部の節]}` を残す（NULL と見分けるため。`has_material` は False なので上限に数えない。`capture_error` は使わない）。
   - **材料の有無:** `capture_status` が `failed` でも材料が無いとは限らない。有無は `evidence_payload` と節の状態で見る。期限切れのとき、集めた節が残る行は「1 段目の材料は残しています」の文にし、集めた節が無い行は材料（理由だけ）を消して別の文にする（上限に数えない）。
   - **ログ:** 行の ID・ルールの ID・例外の型の名前とその連鎖の型の名前だけを書く。書き込みは `_write` で包む（`without_values` と同じく値を落とすが、その前に一時的な失敗かを見分け、`TransientDatabaseError` にする。作り直した後の文は型の名前だけで、ロックかどうかを読めないため）。一時的と見なすのは、SQLite の `database is locked`・`database is busy` と、PostgreSQL の SQLSTATE `40001`・`40P01`・`55P03`（asyncpg の方言は `DBAPIError` に写し、`orig.sqlstate` に残す）。
   - **層:** サービスはルートを import しない。実行中のタスクの観測は `services/running_tasks.py`、アラームの区間の読み取りは `services/timeline_context.py` の `read_alarm_intervals` にあり、ルートもこれを使う。
