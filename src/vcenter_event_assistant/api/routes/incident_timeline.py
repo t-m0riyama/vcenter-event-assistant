@@ -8,6 +8,7 @@ import uuid
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from functools import partial
+from typing import cast
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -49,6 +50,7 @@ from vcenter_event_assistant.services.incident_timeline_export import (
     SavedSnapshotSource,
     generate_investigation_export,
 )
+from vcenter_event_assistant.services.timeline_context import fit_timeline_context
 from vcenter_event_assistant.services.incident_timeline_view import (
     build_alarm_clues,
     build_incident_timeline_view,
@@ -83,6 +85,10 @@ def _truncate_details_for_storage(value: object) -> object:
 
 def _json_utf8_size(value: object) -> int:
     return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+
+
+def _storage_payload(result: IncidentTimelineViewResponse) -> dict[str, object]:
+    return cast(dict[str, object], _truncate_details_for_storage(result.model_dump(mode="json")))
 
 
 def _normalize_utc_datetime(value: datetime) -> datetime:
@@ -201,7 +207,7 @@ async def post_incident_timeline_export(
 ) -> Response:
     zone = export_time_zone(time_zone)
     owner_key = principal_owner_key(principal)
-    result = await build_incident_timeline_view(session, body, owner_key=owner_key)
+    result = await build_incident_timeline_view(session, body, owner_key=owner_key, collect_context=True)
     aggregated_at = datetime.now(timezone.utc)
     # 集計が枠を返してから生成用に取り直す。間に await を入れない。
     # 入れると、集計を終えた後に 503 になる窓ができる。
@@ -243,16 +249,29 @@ async def post_manual_snapshot(
     if body.view_request is not None:
         # 結果はサーバ側で集計する。同時実行の上限（503）と行数の上限（422）は view と同じ関数の中で効き、
         # 失敗したら例外のままここを抜けるので、スナップショットは保存されない。
+        # 影響範囲・原因 VM・アラームの区間（Issue #578）も集める。集める指定は要求（view_request_payload）に残さない。
         result = await build_incident_timeline_view(
-            session, body.view_request, owner_key=principal_owner_key(principal)
+            session, body.view_request, owner_key=principal_owner_key(principal), collect_context=True
         )
         view_request_payload = body.view_request.model_dump(mode="json", by_alias=True)
-        result_payload = _truncate_details_for_storage(result.model_dump(mode="json"))
-        if _json_utf8_size(result_payload) > MAX_SNAPSHOT_RESULT_BYTES:
+        # 足す前の結果で超えるなら今と同じく 413。収まるなら、上限に収まる節だけを足す（計画書 5.3）。
+        # 収まった最後の候補の保存用の形を覚え、保存に使う（8 MiB の結果を直列化し直さない）。
+        measured: list[tuple[IncidentTimelineViewResponse, dict[str, object]]] = []
+
+        def fits(candidate: IncidentTimelineViewResponse) -> bool:
+            payload = _storage_payload(candidate)
+            if _json_utf8_size(payload) > MAX_SNAPSHOT_RESULT_BYTES:
+                return False
+            measured[:] = [(candidate, payload)]
+            return True
+
+        fitted = fit_timeline_context(result, fits)
+        if fitted is None:
             raise HTTPException(
                 status_code=413,
                 detail="保存する結果が大きすぎます。期間を狭めるか、種別を減らしてからもう一度保存してください。",
             )
+        result_payload = measured[0][1] if measured and measured[0][0] is fitted else _storage_payload(fitted)
         from_time, to_time = body.view_request.from_time, body.view_request.to_time
         # 旧形式の表示（結果を読めないときの再集計）用に、条件を build_request_payload にも写す。
         build_request_payload = build_request_payload or IncidentTimelineBuildRequest(
