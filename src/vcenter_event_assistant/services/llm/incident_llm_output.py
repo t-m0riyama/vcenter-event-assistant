@@ -36,6 +36,8 @@ _DECODER = json.JSONDecoder()
 # 改行とタブのほかの制御文字（C0・C1）と、双方向の制御文字は保存しない。
 _CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f؜‎‏‪-‮⁦-⁩]")
 _SURROGATE = re.compile("[\ud800-\udfff]")
+#: 名残の判定で無視する字の種類（制御・書式・結合文字）。``_CONTROL`` の字はすべてこのどれかに入る。
+_FOLD_IGNORED = frozenset({"Cc", "Cf", "Mn", "Me"})
 # ギリシャ文字とキリル文字の、ラテン文字に似た字（名残の判定でだけ使う）。
 _HOMOGLYPHS = str.maketrans(
     "АВЕКМНОРСТХаеорсухΑΒΕΖΗΙΚΜΝΟΡΤΥΧοιν",
@@ -99,14 +101,27 @@ def restore_tokens(text: str, reverse_map: dict[str, str]) -> str | None:
 
 
 def _restore_segments(text: str, reverse_map: dict[str, str]) -> list[tuple[str, bool]] | None:
-    """``(文字列, 戻した名前か)`` の並びにする。名残があれば None。"""
+    """``(文字列, 戻した名前か)`` の並びにする。名残があれば None。
+
+    LLM の文の側は、保存の前に消す字（``_CONTROL``）を先に消してから名残を見る（消す → 名残を見る）。
+    消した結果がトークンの形になるもの（対応表にある正しいトークンになる場合も）は戻さずに捨てる。
+    戻した名前の区間は名残の検査から外し、名前の字はここでは変えない。
+    """
     pattern = _token_pattern(reverse_map)
     pieces = pattern.split(text) if pattern else [text]
-    # split は区切り（トークン）を奇数番目に返す。
-    if _remnant(reverse_map).search(_fold("\x00".join(pieces[0::2]))):
-        return None
-    return [(reverse_map[piece] if odd else piece, bool(odd)) for odd, piece in ((i % 2, p) for i, p in enumerate(pieces))
-            if piece]
+    remnant = _remnant(reverse_map)
+    segments: list[tuple[str, bool]] = []
+    # split は区切り（トークン）を奇数番目に返す。LLM の文の区間は 1 つずつ確かめ、区間をまたいでつながない。
+    for index, piece in enumerate(pieces):
+        if index % 2:
+            segments.append((reverse_map[piece], True))
+            continue
+        piece = _CONTROL.sub("", piece)
+        if remnant.search(_fold(piece)):
+            return None
+        if piece:
+            segments.append((piece, False))
+    return segments
 
 
 def _token_pattern(reverse_map: dict[str, str]) -> re.Pattern[str] | None:
@@ -116,10 +131,13 @@ def _token_pattern(reverse_map: dict[str, str]) -> re.Pattern[str] | None:
 
 
 def _fold(text: str) -> str:
-    """名残を探すための形にそろえる。NFKD で互換の字（全角・数学用の字）をそろえて結合文字を分け、書式の文字と
-    結合文字を消し、似た形の字をラテン文字にする。"""
+    """名残を探すための形にそろえる。NFKD で互換の字（全角・数学用の字）をそろえて結合文字を分け、制御文字
+    （改行とタブも）・書式の文字・結合文字を無視し、似た形の字をラテン文字にする。
+
+    保存の前に消す字（``_CONTROL``）は Cc と Cf の部分集合なので、ここで無視する字に必ず含まれる。
+    """
     decomposed = unicodedata.normalize("NFKD", text)
-    kept = "".join(ch for ch in decomposed if unicodedata.category(ch) not in ("Cf", "Mn", "Me"))
+    kept = "".join(ch for ch in decomposed if unicodedata.category(ch) not in _FOLD_IGNORED)
     return kept.translate(_HOMOGLYPHS).lower()
 
 
@@ -215,6 +233,7 @@ def _sentence(sentence: _Sentence, allowed: set[str], reverse_map: dict[str, str
     segments = _restore_segments(sentence.text, reverse_map)
     if segments is None:
         return None
+    # LLM の文の側は ``_restore_segments`` で消してある。戻した名前の制御文字も保存しない。
     segments = [(_CONTROL.sub("", value), is_name) for value, is_name in segments]
     if any(_SURROGATE.search(value) for value, _ in segments):
         # 片割れのサロゲートは UTF-8 にできず、保存した行が読めなくなる。

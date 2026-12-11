@@ -95,6 +95,51 @@ def test_restore_refuses_broken_or_unknown_tokens(text: str) -> None:
     assert output.restore_tokens(text, REVERSE) is None
 
 
+#: 保存の前に消す字（C0・C1・DEL・双方向の制御）と、名残の判定で無視する字（改行・タブ・ゼロ幅・結合文字）。
+#: どれをトークンの中に挟んでも、消すか無視するとトークンの形になるので、戻さずに捨てる（LLM が崩したものを直さない）。
+DROPPED_CHARS = [
+    "\x00", "\x01", "\x08", "\t", "\n", "\x0b", "\x0c", "\r", "\x1b", "\x1f", "\x7f", "\x80", "\x85", "\x9f",
+    "\u061c", "\u200e", "\u200f", "\u202a", "\u202e", "\u2066", "\u2069", "\u200b", "\u2060", "\ufeff", "\u0301",
+]
+
+
+@pytest.mark.parametrize("char", DROPPED_CHARS, ids=lambda c: f"U+{ord(c):04X}")
+@pytest.mark.parametrize("token", [HOST, NFS])
+def test_tokens_broken_by_dropped_characters_are_refused_at_every_position(token: str, char: str) -> None:
+    """``__``・``LM``・区分名・数字の中と境目のどこに挟んでも、戻さずに捨てる（消した後に名残を見る）。"""
+    for i in range(1, len(token)):
+        broken = token[:i] + char + token[i:]
+        assert output.restore_tokens(f"{broken} を見る", REVERSE) is None, i
+        result = _validate({"period_summary": [{"text": f"{broken} を見る", "refs": ["E1"]},
+                                               {"text": "残る文", "refs": ["E1"]}]})
+        assert _texts(result) == ["残る文"], i
+
+
+def test_tokens_broken_by_random_dropped_characters_are_refused() -> None:
+    import random
+
+    rng = random.Random(555)
+    for _ in range(2000):
+        token = rng.choice([HOST, NFS, "__LM_HOST_009__", "__LM_DATASTORE_012__"])
+        chars = list(token)
+        for _ in range(rng.randint(1, 4)):
+            chars.insert(rng.randint(1, len(chars) - 1), rng.choice(DROPPED_CHARS))
+        broken = "".join(chars)
+        assert output.restore_tokens(f"前 {broken} 後", REVERSE) is None, [hex(ord(c)) for c in broken]
+
+
+def test_every_character_removed_before_saving_is_ignored_when_looking_for_remnants() -> None:
+    """消す字の一覧と、名残の判定で無視する字の一覧が食い違わない（消した後にできるトークンの形を見逃さない）。"""
+    import unicodedata
+
+    removed = [chr(c) for c in range(0x110000) if not 0xD800 <= c <= 0xDFFF and output._CONTROL.match(chr(c))]
+    assert removed and all(unicodedata.category(ch) in output._FOLD_IGNORED for ch in removed)
+
+
+def test_dropped_characters_around_a_token_still_restore_it() -> None:
+    assert output.restore_tokens(f"\x00{HOST}\u202e と {NFS}\x85", REVERSE) == "esx01.example.jp と nfs01.example.jp"
+
+
 @pytest.mark.parametrize(("text", "expected"), [
     ("esx.problem.vmfs_lm_heartbeat が出た", None),  # ``_lm_`` を含むだけのイベントの種別
     ("VIM_LM_LICENSE が出た", None),
@@ -271,6 +316,13 @@ def test_control_characters_are_removed_and_markup_is_kept_as_text() -> None:
     text = "<b>[リンク](javascript:x)</b>\x00\x1b[31m\u202e\u2066\x85\n次の行\t"
     [saved] = _texts(_validate({"period_summary": [{"text": text, "refs": ["E1"]}]}))
     assert saved == "<b>[リンク](javascript:x)</b>[31m\n次の行"
+
+
+def test_control_characters_inside_a_restored_name_are_not_saved() -> None:
+    """戻した名前の中の制御文字も保存しない（名前のほかの字は変えない）。"""
+    reverse = {HOST: "esx\x1b01\u202e.例.jp", NFS: "nfs01"}
+    [saved] = _texts(_validate({"period_summary": [{"text": f"{HOST} を見る", "refs": ["E1"]}]}, reverse))
+    assert saved == "esx01.例.jp を見る"
 
 
 def test_lone_surrogates_are_dropped_and_what_is_saved_encodes() -> None:
