@@ -364,6 +364,7 @@
 - ジョブ:
   - `SCHEDULER_ENABLED`
   - `ALERT_EVAL_INTERVAL_SECONDS`
+  - 発火時の材料（Issue #577。6.3）: `ALERT_EVIDENCE_MAX_PER_KEY_PER_DAY`（既定 3、1〜100）、`ALERT_EVIDENCE_MAX_PER_DAY`（既定 50、1〜1000）、`ALERT_EVIDENCE_AFTER_MINUTES`（既定 30、1〜360）、`ALERT_EVIDENCE_DEADLINE_HOURS`（既定 6、1〜48）。`AFTER_MINUTES` は `DEADLINE_HOURS` × 60 より短くないと起動で断る
   - `DIGEST_DAILY_*`, `DIGEST_WEEKLY_*`, `DIGEST_MONTHLY_*`
   - **非推奨（v0.3.0 削除予定）**: `DIGEST_SCHEDULER_ENABLED`, `DIGEST_CRON` — 日次ダイジェスト向けレガシー名。実効値は `effective_digest_daily_*` で新設定と合成される。移行先は `DIGEST_DAILY_ENABLED` / `DIGEST_DAILY_CRON`。レガシーが有効なとき起動ログに WARNING が出る。
 - デモ・開発:
@@ -453,6 +454,18 @@ Issue #555 の PR C1 で、表 2 つ（移行 `a555c1b2c3d4`）と、期限切�
 - **設定（PR D1）:** `INCIDENT_LLM_SUMMARY_ENABLED`（既定 `false`）。`GET /config` に `incident_llm_summary_enabled`・`incident_llm_summary_available`（有効・LLM が設定済み・匿名化が有効）・`incident_llm_summary_timeout_seconds`（チャットのプロファイルの時間切れ）を足した。
 - **カーソル:** `encode_cursor`・`decode_cursor`・`InvalidCursor` は `services/page_cursor.py` に移した（対象の状態の API のモジュールからも同じものを import する）。状態の表を読むモジュールを import しないためである。
 - **テスト:** `tests/test_incident_llm_preview_canaries.py`（本物の組み立てで目印が送る構造に出ないこと、送る文字列の形、DB のドライバのログ）、`tests/test_incident_llm_preview_api.py`（プレビューの権限・断る応答・区画・期間・一時保存・並行・削除の失敗・送る値と画面の値の一致）、`tests/test_incident_llm_previews_purge.py`（期限の境界、0 件、多数、取り消し、制約、連鎖の削除）、`tests/test_scheduler_job_options.py`（登録と間隔）、`tests/test_db_session_migrations.py` の `test_incident_llm_tables_migration_round_trip`（移行の上げ下げ。形は `__table__` から作って比べる。PostgreSQL でも CI の auth-postgres で流れる）。`tests/test_incident_llm_texts_api.py`（ロールごとの権限、一覧の並びとページ送り、壊れたカーソル、上限の境界と並行、削除と監査、連鎖の削除。並行の保存は SQLite と PostgreSQL）。`tests/test_storage_nfs_not_exported.py` で、通知・調査資料の出力・チャット・ダイジェストなどの守る側の入口から、この 2 つのモジュールに import で届かないことを固定する。
+
+### 6.3 アラートの発火時の材料の行
+
+Issue #577 の PR D で、表 `alert_evidence_captures`（`AlertEvidenceCapture`、移行 `a577d1b2c3d4`）と、発火のときに軽い行を作る処理を足した。材料を集めるジョブは後続の PR E1 で足す。正本は [計画書](../plans/2026-12-10-detection-history-and-evidence.md) の 4 章と、PR D の「PR D で決めたこと」である。
+
+- **有効にする条件:** ルールの `config.capture_evidence` が `True` そのもののときだけ（既定はオフ）。PR D の間は、ルールの API（作成・変更・読み込み）が `capture_evidence` を 422 で断るので、行は作られない。
+- **表:** 自動のスナップショット 1 件につき 1 行（`uq_alert_evidence_captures_snapshot_id`）。`snapshot_id` は `ON DELETE CASCADE`（スナップショットの保持期間の削除で一緒に消える。インシデントに紐付いたスナップショットは消えないので、材料も残る）、`alert_history_id` は `ON DELETE SET NULL`（通知履歴を消しても材料とインシデントの紐付けは残る）。ORM の relationship は持たない。`capture_status` は `pending`・`partial`・`complete`・`failed`・`skipped` で、検査制約 `ck_alert_evidence_captures_status` を付ける。時刻の列は `UtcAwareDateTime`、`evidence_payload` は `JSON(none_as_null=True)`。索引は `alert_history_id`、`(rule_id, context_key, created_at)`（上限の数え方）、`(capture_status, capture_due_at)`（後続のジョブ）。
+- **作る処理:** `services/alerting/notification_outbox.py` の `save_snapshot`。外側のセーブポイントでスナップショットを書いて flush し、材料の行は内側のセーブポイントで作る。材料の行の flush は `db/redacted_errors.py` の `without_values` で包み、失敗はログに例外の型と制約の名前だけを書く（traceback を出さない。SQLAlchemy の文の `[parameters: ...]` に鍵と時刻が入るため）。材料の対象の計算（`alert_evidence_target`）と表示の条件（`IncidentTimelineViewRequest`）の失敗も、材料を集めないだけにして、スナップショット（今までと同じ形）と通知は止めない。
+- **対象（計画書 4.6）:** `services/incident_timeline_snapshot.py` の `alert_evidence_target`。`metric_threshold` は指標の対象の vCenter と moid、`event_pattern` は vCenter だけ、ほかは絞らない。スナップショットの `view_request_payload` に、スナップショットと同じ期間・対象・`anchor_time`（発火の時刻）を保存する。
+- **上限（計画書 4.5）:** `add_alert_evidence_capture`。作った時刻から 24 時間に、同じルールと鍵で `ALERT_EVIDENCE_MAX_PER_KEY_PER_DAY` 件、全体で `ALERT_EVIDENCE_MAX_PER_DAY` 件まで。超えたら `skipped` の行と理由を残す。数えるのは `pending`・`partial`・`complete` と、材料か保存結果が残る `failed`。
+- **保持期間:** スナップショットの保存結果の削除（`purge_old_incident_timeline_snapshot_results`）が、同じ条件の材料の `evidence_payload` も SQL の NULL にする（行と状態は残す）。
+- **テスト:** `tests/test_alert_evidence_capture.py`、`tests/test_alert_evidence_postgres.py`（SET NULL と数え方。PostgreSQL は CI の auth-postgres で流れる）、`tests/test_alerts_api.py` の `test_capture_evidence_is_rejected_on_create_patch_and_import`、`tests/test_db_session_migrations.py` の `test_alert_evidence_captures_migration_round_trip`。
 
 ## 7. 関連ドキュメント
 

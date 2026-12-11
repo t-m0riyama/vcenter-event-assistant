@@ -1515,6 +1515,50 @@ class IncidentLlmPreview(Base):
     expires_at: Mapped[datetime] = mapped_column(UtcAwareDateTime(), index=True)
 
 
+#: 発火時の材料の収集の状態（Issue #577。計画書 4.3）。
+ALERT_EVIDENCE_CAPTURE_STATUSES = ("pending", "partial", "complete", "failed", "skipped")
+
+
+class AlertEvidenceCapture(Base):
+    """アラートの発火の時点の材料と、その収集の状態（Issue #577。計画書 4.3）。自動のスナップショット 1 行に最大 1 行。
+
+    発火の経路は材料の空の行（``pending``、上限を超えたら ``skipped``）だけを作り、材料は別のジョブが集める。
+    スナップショットが消えると CASCADE で消える。通知履歴が消えても行は残り、``alert_history_id`` が NULL になる。
+    ``rule_id``・``context_key`` は上限の数え方（4.5）のためで、ルールを消しても行は残すので外部キーを付けない。
+    ORM の関係（relationship）は付けない（消すときの NULL と CASCADE は DB の外部キーに任せる）。
+    時刻の列は ``UtcAwareDateTime``: 上限は ``created_at`` を 24 時間の窓で比べ、SQLite では文字列として比べるため、
+    UTC にそろえて保存しないと時差の分だけずれる。``evidence_payload`` は ``none_as_null`` で、None は SQL の NULL。
+    """
+
+    __tablename__ = "alert_evidence_captures"
+    __table_args__ = (
+        UniqueConstraint("snapshot_id", name="uq_alert_evidence_captures_snapshot_id"),
+        CheckConstraint(
+            _in_list("capture_status", ALERT_EVIDENCE_CAPTURE_STATUSES), name="ck_alert_evidence_captures_status",
+        ),
+        Index("ix_alert_evidence_captures_alert_history_id", "alert_history_id"),
+        Index("ix_alert_evidence_captures_rule_key_created", "rule_id", "context_key", "created_at"),
+        Index("ix_alert_evidence_captures_status_due", "capture_status", "capture_due_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    snapshot_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("incident_timeline_manual_snapshots.id", ondelete="CASCADE"),
+    )
+    alert_history_id: Mapped[int | None] = mapped_column(ForeignKey("alert_history.id", ondelete="SET NULL"))
+    rule_id: Mapped[int] = mapped_column(Integer)
+    context_key: Mapped[str] = mapped_column(String(512))
+    capture_status: Mapped[str] = mapped_column(String(16))
+    fired_at: Mapped[datetime] = mapped_column(UtcAwareDateTime())
+    capture_due_at: Mapped[datetime] = mapped_column(UtcAwareDateTime())
+    deadline_at: Mapped[datetime] = mapped_column(UtcAwareDateTime())
+    capture_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    capture_error: Mapped[str | None] = mapped_column(String(500))
+    evidence_payload: Mapped[dict[str, object] | None] = mapped_column(_REQUIRED_JSON)
+    created_at: Mapped[datetime] = mapped_column(UtcAwareDateTime())
+    updated_at: Mapped[datetime] = mapped_column(UtcAwareDateTime())
+
+
 class PluginConfigurationDraft(Base):
     __tablename__ = "plugin_configuration_drafts"
     plugin_id: Mapped[str] = mapped_column(String(64), primary_key=True)
