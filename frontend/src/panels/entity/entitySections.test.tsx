@@ -41,7 +41,7 @@ describe('entitySections', () => {
 
   it('イベントと構成の差分の区画も、種類と構成の記録によらず出す（PR D。構成の差分は区画の中で種類を見る）', () => {
     for (const kind of ['vm', 'host', 'datastore', 'cluster', 'network', null] as const) {
-      expect(sectionsFor({ kind, inInventory: false }).map((s) => s.id)).toEqual(['alarms', 'events', 'incidents'])
+      expect(sectionsFor({ kind, inInventory: false }).map((s) => s.id)).toEqual(['alarms', 'events', 'detections', 'incidents'])
     }
     expect(ENTITY_SECTIONS.find((s) => s.id === 'events')?.title).toBe('直近のイベントと構成の差分')
   })
@@ -49,11 +49,11 @@ describe('entitySections', () => {
   it('主なメトリクスの区画は、構成の記録にあるホスト・VM・データストアだけに出す（PR E、計画書 4.0）', () => {
     const ids = (kind: EntitySectionProps['kind'], inInventory: boolean) => sectionsFor({ kind, inInventory }).map((s) => s.id)
     for (const kind of ['host', 'vm', 'datastore'] as const) {
-      expect(ids(kind, true)).toEqual(['alarms', 'events', 'metrics', 'relations', 'incidents', 'states'])
-      expect(ids(kind, false)).toEqual(['alarms', 'events', 'incidents'])
+      expect(ids(kind, true)).toEqual(['alarms', 'events', 'detections', 'metrics', 'relations', 'incidents', 'states'])
+      expect(ids(kind, false)).toEqual(['alarms', 'events', 'detections', 'incidents'])
     }
-    for (const kind of ['cluster', 'network'] as const) expect(ids(kind, true)).toEqual(['alarms', 'events', 'relations', 'incidents'])
-    expect(ids(null, true)).toEqual(['alarms', 'events', 'incidents'])
+    for (const kind of ['cluster', 'network'] as const) expect(ids(kind, true)).toEqual(['alarms', 'events', 'detections', 'relations', 'incidents'])
+    expect(ids(null, true)).toEqual(['alarms', 'events', 'detections', 'incidents'])
     expect(ENTITY_SECTIONS.find((s) => s.id === 'metrics')?.title).toBe('主なメトリクス')
   })
 

@@ -40,10 +40,22 @@ export function entityRangeOf(range: TimelineRange): EntityRangeKey | null {
   return TIMELINE_ROLLING_PRESETS.find((preset) => preset.durationMs === range.durationMs)?.key ?? null
 }
 
-/** 対象の詳細の URL。期間は渡したときだけ付ける（省くと 24h で開く）。 */
-export function entityDetailHash(target: { vcenterId: string; moid: string; range?: EntityRangeKey | null }): string {
+/** 過去の検知の一覧を絞るパターンの ID の形（組み込みのパターンの ID。API の ``pattern`` と同じ 64 文字まで）。 */
+const PATTERN_RE = /^[a-z0-9][a-z0-9-]{0,63}$/
+
+/**
+ * 対象の詳細の URL。期間は渡したときだけ付ける（省くと 24h で開く）。
+ * ``pattern`` は、過去の障害パターンの検知の区画をそのパターンで絞って開くとき（Issue #574 の PR C2）。
+ */
+export function entityDetailHash(target: {
+  vcenterId: string; moid: string; range?: EntityRangeKey | null; pattern?: string | null
+}): string {
   const base = `${ENTITY_HASH_PREFIX}/${encodeURIComponent(target.vcenterId)}/${encodeURIComponent(target.moid)}`
-  return target.range ? `${base}?range=${target.range}` : base
+  const params = new URLSearchParams()
+  if (target.range) params.set('range', target.range)
+  if (target.pattern) params.set('pattern', target.pattern)
+  const query = params.toString()
+  return query ? `${base}?${query}` : base
 }
 
 export type ParsedEntityHash =
@@ -54,6 +66,8 @@ export type ParsedEntityHash =
     readonly range: EntityRangeKey
     /** 知らない期間を 24h に直したときの理由。 */
     readonly rangeIssue: string | null
+    /** 過去の検知の区画を絞るパターン。無い・形が違うときは持たない（絞らずに開く）。 */
+    readonly pattern?: string
   }
   | { readonly ok: false; readonly reason: string }
 
@@ -75,16 +89,20 @@ export function entityFromHash(hash: string): ParsedEntityHash | null {
   if (!UUID_RE.test(vcenterId)) return { ok: false, reason: 'vCenter の ID が UUID の形ではありません。' }
   if (moid === '') return { ok: false, reason: '対象の moid がありません。' }
   if (moid.length > MOID_MAX_LENGTH) return { ok: false, reason: `対象の moid が ${MOID_MAX_LENGTH} 文字を超えています。` }
-  const rawRange = new URLSearchParams(match[3] ?? '').get('range')
+  const params = new URLSearchParams(match[3] ?? '')
+  const rawPattern = params.get('pattern')
+  const pattern = rawPattern !== null && PATTERN_RE.test(rawPattern) ? { pattern: rawPattern } : {}
+  const rawRange = params.get('range')
   if (rawRange === null || rawRange === '') {
-    return { ok: true, vcenterId, moid, range: DEFAULT_ENTITY_RANGE, rangeIssue: null }
+    return { ok: true, vcenterId, moid, range: DEFAULT_ENTITY_RANGE, rangeIssue: null, ...pattern }
   }
-  if (isRangeKey(rawRange)) return { ok: true, vcenterId, moid, range: rawRange, rangeIssue: null }
+  if (isRangeKey(rawRange)) return { ok: true, vcenterId, moid, range: rawRange, rangeIssue: null, ...pattern }
   return {
     ok: true,
     vcenterId,
     moid,
     range: DEFAULT_ENTITY_RANGE,
     rangeIssue: `期間の指定（${rawRange}）は使えないため、直近 24 時間で表示しています。`,
+    ...pattern,
   }
 }
