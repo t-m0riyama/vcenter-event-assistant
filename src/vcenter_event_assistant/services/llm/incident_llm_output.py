@@ -88,6 +88,8 @@ class GeneratedText:
     evidence: list[dict[str, Any]] = field(repr=False)
     sentence_count: int
     output_chars: int
+    #: 出力の項目のうち保存しなかった数（根拠の誤り・名残・空・重複・区画の上限を超えた分）。
+    dropped_sentences: int = 0
 
 
 def restore_tokens(text: str, reverse_map: dict[str, str]) -> str | None:
@@ -223,7 +225,8 @@ def validate_output(
             rows[key] = row
     evidence = [_evidence(ref, refs[ref], rows.get(ref, {})) for ref in used]
     chars = sum(len(s["text"]) for section in SECTIONS for s in body[section])
-    return GeneratedText(body, evidence, count, chars)
+    total = len(parsed.period_summary) + len(parsed.suspects) + len(parsed.next_checks)
+    return GeneratedText(body, evidence, count, chars, total - count)
 
 
 def _sentence(sentence: _Sentence, allowed: set[str], reverse_map: dict[str, str]) -> dict[str, Any] | None:

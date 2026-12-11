@@ -128,6 +128,8 @@ GUARDED = (
     "api.diagnostics_audit",
     # Issue #555 の PR D1: LLM に送る構造を組み立てるプレビュー（計画書 9.1）。
     "services.incident_llm_preview",
+    # Issue #555 の PR D2b: 一時保存の構造を LLM に送り、戻した文を保存する生成（計画書 9.1）。
+    "services.incident_llm_generate",
 )
 
 
@@ -269,11 +271,12 @@ def test_guarded_modules_do_not_reach_the_llm_material():
 
 # Issue #555 の生成した文（戻した後の本文と根拠）を読み書きするモジュール（PR C2）。チャット・ダイジェスト・
 # 通知・調査資料の出力から import で届かないことを固定する（生成した文は、インシデントの詳細とチャットのタブの
-# 一覧の API だけで見せる。計画書 5.2）。届いてよい入口は ``LLM_TEXT_ENTRIES`` に理由つきで足す（今は無い。
-# 生成のモジュール（PR D2 の services.incident_llm_generate。計画書 9.1 で GUARDED に足す）は保存の関数を呼ぶので、
-# D2 でここに足す）。
+# 一覧の API だけで見せる。計画書 5.2）。届いてよい入口は ``LLM_TEXT_ENTRIES`` に理由つきで足す。
 LLM_TEXT_MODULES = frozenset({"services.incident_llm_texts", "api.schemas.incident_llm_texts"})
-LLM_TEXT_ENTRIES: frozenset[str] = frozenset()
+LLM_TEXT_ENTRIES: frozenset[str] = frozenset({
+    # PR D2b: 生成した文を ``save_llm_text`` で保存する（件数の上限もここで確かめる）。読み出しには使わない。
+    "services.incident_llm_generate",
+})
 
 
 def test_guarded_modules_do_not_reach_the_llm_texts():
@@ -281,6 +284,18 @@ def test_guarded_modules_do_not_reach_the_llm_texts():
     assert all(module in sources for module in LLM_TEXT_MODULES)
     entries = guarded_entries(sources)
     assert material_violations(entries, sources, LLM_TEXT_MODULES, LLM_TEXT_ENTRIES) == []
+
+
+def test_generation_does_not_reach_the_timeline_or_the_material():
+    """生成（PR D2b）は一時保存の構造だけを送る。タイムラインの組み立て・まとまりの読み手・材料の組み立て・
+    表を読むモジュールのどれにも届かない（材料を組み立て直さない。計画書 4.2 の 4・9.1）。"""
+    sources = load_sources()
+    reached = reachable(["services.incident_llm_generate"], sources)
+    forbidden = {
+        *MATERIAL_MODULES, *READERS, *VETTED_READERS, "services.incident_llm_preview",
+        "services.incident_timeline_view",
+    }
+    assert sorted(forbidden & set(reached)) == []
 
 
 def test_llm_text_modules_do_not_reach_the_state_and_mapping_tables():
