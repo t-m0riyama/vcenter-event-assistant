@@ -51,6 +51,7 @@ export function TimelineExportControls({
   timeZone,
   unavailableReason,
   showLabel = true,
+  diagnosticOutputOption = false,
   onExported,
 }: {
   /** ダウンロードを始められたとき。 */
@@ -61,12 +62,17 @@ export function TimelineExportControls({
   timeZone: string
   unavailableReason?: string
   showLabel?: boolean
+  /** インシデントの出力だけ: 診断の出力を含めるかのチェックを出す（Issue #578）。既定はオフ。 */
+  diagnosticOutputOption?: boolean
 }) {
   const sourceKey = source && ('snapshotId' in source ? source.snapshotId : 'incidentId' in source ? source.incidentId : source.request)
   // 表示する結果が切り替わったら、前の出力の通知を消す。同じ結果を開き直した場合も表示しない。
   const sourceVersion = useMemo(() => ({ sourceKey }), [sourceKey])
   const [feedback, setFeedback] = useState<{ sourceVersion: typeof sourceVersion; message: string; failed: boolean } | null>(null)
   const status = feedback?.sourceVersion === sourceVersion ? feedback : null
+  // 別のインシデントを開いたら、チェックはオフに戻す。
+  const [diagnosticOutputFor, setDiagnosticOutputFor] = useState<typeof sourceVersion | null>(null)
+  const includeDiagnosticOutput = diagnosticOutputOption && diagnosticOutputFor === sourceVersion
   const pending = useRef<AbortController | null>(null)
   const ownerId = useId()
   const reasonId = `${ownerId}-reason`
@@ -83,6 +89,7 @@ export function TimelineExportControls({
     pending.current = controller
     setFeedback({ sourceVersion, message: '出力しています…', failed: false })
     const query = new URLSearchParams({ format, time_zone: timeZone })
+    if (includeDiagnosticOutput) query.set('include_diagnostic_output', 'true')
     try {
       const { blob, filename } = 'snapshotId' in source
         ? await apiFetchBlob(`/api/incident-timeline/snapshots/manual/${encodeURIComponent(source.snapshotId)}/export?${query}`, { signal })
@@ -129,6 +136,17 @@ export function TimelineExportControls({
           {exporting === value ? '出力中…' : formatLabel}
         </button>
       ))}
+      {diagnosticOutputOption && (
+        <label className="timeline-export__option">
+          <input
+            type="checkbox"
+            checked={includeDiagnosticOutput}
+            disabled={!source || activity.active !== null}
+            onChange={(event) => setDiagnosticOutputFor(event.target.checked ? sourceVersion : null)}
+          />
+          診断の出力を含める（IP・WWN・利用者名を含むことがあります）
+        </label>
+      )}
       {unavailableReason && <span id={reasonId} className="timeline-export__message">{unavailableReason}</span>}
       <span
         id={statusId}

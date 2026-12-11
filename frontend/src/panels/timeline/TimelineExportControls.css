@@ -11,6 +11,12 @@
   font-size: var(--font-size-footnote);
 }
 
+.timeline-export__option {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-1);
+}
+
 .timeline-export__message {
   color: var(--color-text-secondary);
   overflow-wrap: anywhere;

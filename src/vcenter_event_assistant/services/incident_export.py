@@ -6,7 +6,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -14,6 +15,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel
 
 from vcenter_event_assistant.api.datetime_utils import to_utc
+from vcenter_event_assistant.api.schemas.diagnostics import DiagnosticRunRead
 from vcenter_event_assistant.api.schemas.incidents import (
     AlertLinkRead,
     EventLinkRead,
@@ -31,6 +33,7 @@ from vcenter_event_assistant.services.investigation_export_format import (
     note_block,
     zip_bytes,
 )
+from vcenter_event_assistant.services.diagnostics.ssh import STDERR_LIMIT, STDOUT_LIMIT
 from vcenter_event_assistant.services.log_export import neutralize_csv_formula
 
 # 報告書の表に載せる件数（古い順の先頭）。全件は ZIP の CSV と incident.json に入れる。
@@ -55,6 +58,50 @@ DIAGNOSTIC_RUN_FIELDS = (
     "finished_at",
     "run_by",
 )
+# 選んだときだけ入れる診断の出力（Issue #578）。合計の上限は stdout と stderr の UTF-8 のバイト数で測る。
+# 100 件 × 80 KiB で約 7.8 MiB になりうるので、新しい実行から順に、収まるものだけを入れる。
+DIAGNOSTIC_OUTPUT_LIMIT = 4 * 1024 * 1024
+# 報告書に載せる、1 つの出力の先頭のバイト数。全文は ZIP の diagnostics/ に入れる。
+DIAGNOSTIC_MARKDOWN_HEAD = 4 * 1024
+
+
+@dataclass(frozen=True)
+class DiagnosticOutput:
+    """診断の実行 1 件の出力。詳細の API の型には持たせず、出力を選んだときだけ別に読んで渡す。"""
+
+    stdout: str
+    stderr: str
+
+
+@dataclass(frozen=True)
+class _OutputPlan:
+    """出力を入れる実行と、上限のため入れない実行。報告書と ZIP で同じものを使う。"""
+
+    outputs: Mapping[int, DiagnosticOutput]
+    included: frozenset[int]
+
+    @property
+    def omitted(self) -> int:
+        return len(self.outputs) - len(self.included)
+
+
+def _output_size(output: DiagnosticOutput) -> int:
+    return len(output.stdout.encode("utf-8")) + len(output.stderr.encode("utf-8"))
+
+
+def _plan_outputs(runs: Sequence[DiagnosticRunRead], outputs: Mapping[int, DiagnosticOutput]) -> _OutputPlan:
+    """新しい実行から順に、合計が上限に収まるものを選ぶ。入らない実行は飛ばし、収まる古い実行は入れる。"""
+    remaining = DIAGNOSTIC_OUTPUT_LIMIT
+    included: set[int] = set()
+    for run in sorted(runs, key=lambda run: (run.started_at, run.id), reverse=True):
+        output = outputs.get(run.id)
+        if output is None:
+            continue
+        size = _output_size(output)
+        if size <= remaining:
+            included.add(run.id)
+            remaining -= size
+    return _OutputPlan({run.id: outputs[run.id] for run in runs if run.id in outputs}, frozenset(included))
 
 
 def _cell(value: str | None) -> str:
@@ -218,15 +265,80 @@ def _snapshots(incident: IncidentDetail, zone: ZoneInfo) -> list[str]:
     return lines
 
 
-def _diagnostics(incident: IncidentDetail, zone: ZoneInfo) -> list[str]:
+def _output_lines(
+    run: DiagnosticRunRead,
+    stream: str,
+    text: str,
+    saved_truncated: bool,
+    saved_limit: int,
+    export_format: ExportFormat,
+) -> list[str]:
+    label = "標準出力" if stream == "stdout" else "標準エラー"
+    data = text.encode("utf-8")
+    lines = [f"{label}（{len(data)} バイト）", ""]
+    if not data:
+        # 0 件を「何も無かった」と読ませない。記録された量だけを書く。
+        return [*lines, "記録された出力は 0 バイトです。", ""]
+    head = data[:DIAGNOSTIC_MARKDOWN_HEAD].decode("utf-8", "ignore")
+    lines.extend((note_block(head), ""))
+    if len(data) > DIAGNOSTIC_MARKDOWN_HEAD:
+        where = "ZIP の" if export_format == "zip" else "ZIP で出力したときの"
+        what = "保存した分" if saved_truncated else "全文"
+        lines.extend((f"先頭 4 KiB。{what}は {where} diagnostics/{run.id}-{stream}.txt にあります。", ""))
+    if saved_truncated:
+        lines.extend((
+            f"保存のときに先頭 {saved_limit // 1024} KiB で切り詰めたため、それより後の出力は残っていません。", "",
+        ))
+    return lines
+
+
+def _diagnostic_outputs(
+    incident: IncidentDetail, zone: ZoneInfo, export_format: ExportFormat, plan: _OutputPlan,
+) -> list[str]:
+    lines: list[str] = []
+    for run in incident.diagnostic_runs:
+        output = plan.outputs.get(run.id)
+        if output is None:
+            continue
+        lines.extend((
+            "",
+            f"### 実行 ID {run.id}: {format_time(run.started_at, zone)} {_cell(run.command_title)}"
+            f"（{_cell(run.host_name)}）",
+            "",
+        ))
+        if run.id not in plan.included:
+            lines.extend(("出力の合計の上限のため、この実行の出力は入れていません。画面の診断の結果で確かめてください。", ""))
+            continue
+        if run.executed is False:
+            lines.extend(("コマンドを実行する前に終わりました。", ""))
+        lines.extend(_output_lines(run, "stdout", output.stdout, run.stdout_truncated, STDOUT_LIMIT, export_format))
+        lines.extend(_output_lines(run, "stderr", output.stderr, run.stderr_truncated, STDERR_LIMIT, export_format))
+    return lines
+
+
+def _diagnostics(
+    incident: IncidentDetail, zone: ZoneInfo, export_format: ExportFormat, plan: _OutputPlan | None,
+) -> list[str]:
     if not incident.diagnostic_runs:
         return ["なし"]
-    lines = [
-        "コマンドの出力、コマンドライン、接続先は入れていません。画面の診断の結果で確かめてください。",
+    if plan is None:
+        lines = ["コマンドの出力、コマンドライン、接続先は入れていません。画面の診断の結果で確かめてください。"]
+    else:
+        lines = [
+            "コマンドライン、接続先は入れていません。",
+            "出力は、1 件ごとに標準出力と標準エラーの先頭 4 KiB までです。"
+            + ("全文は ZIP の diagnostics/ にあります。" if export_format == "zip" else "全文は ZIP の出力に入れます。"),
+        ]
+        if plan.omitted:
+            lines.append(
+                f"出力の合計の上限（4 MiB）のため、{plan.omitted} 件の実行の出力を入れていません。"
+                "新しい実行から順に、収まるものを入れています。"
+            )
+    lines.extend((
         "",
         "| 実行の時刻 | コマンド | ホスト | 結果 | 終了コード | エラーの区分 |",
         "| --- | --- | --- | --- | --- | --- |",
-    ]
+    ))
     # エラーの区分（error_code）は、結果がエラーの行で理由を読めるように出す。
     lines.extend(
         f"| {format_time(run.started_at, zone)} | {_cell(run.command_title)} | {_cell(run.host_name)} | "
@@ -234,13 +346,24 @@ def _diagnostics(incident: IncidentDetail, zone: ZoneInfo) -> list[str]:
         f"{_cell(run.error_code)} |"
         for run in incident.diagnostic_runs
     )
+    if plan is not None:
+        lines.extend(_diagnostic_outputs(incident, zone, export_format, plan))
     return lines
 
 
-def _report(incident: IncidentDetail, export_format: ExportFormat, zone: ZoneInfo, exported_at: datetime) -> str:
+def _report(
+    incident: IncidentDetail,
+    export_format: ExportFormat,
+    zone: ZoneInfo,
+    exported_at: datetime,
+    plan: _OutputPlan | None,
+) -> str:
     summary = note_block(incident.summary) if incident.summary.strip() else "なし"
+    header = _header(incident, zone, exported_at)
+    if plan is not None:
+        header.append("診断の出力（IP・WWN・利用者名を含むことがあります）が入っています。")
     lines = [
-        *_header(incident, zone, exported_at),
+        *header,
         "", "## 概要", "", *_overview(incident),
         "", "## 要約", "", summary,
         "", "## 経過", "", *_entries(incident, zone),
@@ -248,7 +371,7 @@ def _report(incident: IncidentDetail, export_format: ExportFormat, zone: ZoneInf
         "", "## 紐付けた通知", "", *_alerts(incident, zone, export_format),
         "", "## 紐付けたログ", "", *_logs(incident, zone, export_format),
         "", "## 紐付けたスナップショット", "", *_snapshots(incident, zone),
-        "", "## 診断の実行", "", *_diagnostics(incident, zone),
+        "", "## 診断の実行", "", *_diagnostics(incident, zone, export_format, plan),
     ]
     return "\n".join(lines).rstrip("\n") + "\n"
 
@@ -300,16 +423,51 @@ _LOG_COLUMNS = (
 )
 
 
-def _incident_json(incident: IncidentDetail, zone: ZoneInfo, exported_at: datetime) -> bytes:
+def _incident_json(
+    incident: IncidentDetail, zone: ZoneInfo, exported_at: datetime, plan: _OutputPlan | None,
+) -> bytes:
     data = incident.model_dump(mode="json", exclude={"diagnostic_runs"})
     data["diagnostic_runs"] = [
         run.model_dump(mode="json", include=set(DIAGNOSTIC_RUN_FIELDS)) for run in incident.diagnostic_runs
     ]
-    return json_bytes({
+    document: dict[str, Any] = {
         "exported_at": to_utc(exported_at).isoformat().replace("+00:00", "Z"),
         "time_zone": zone.key,
         "incident": data,
-    })
+    }
+    if plan is not None:
+        # 出力の本文は diagnostics/ のファイルに置き、ここには入れたかどうかと大きさだけを書く。
+        document["diagnostic_output"] = {
+            "limit_bytes": DIAGNOSTIC_OUTPUT_LIMIT,
+            "runs": [
+                {
+                    "id": run.id,
+                    "included": run.id in plan.included,
+                    "stdout_bytes": len(plan.outputs[run.id].stdout.encode("utf-8")),
+                    "stderr_bytes": len(plan.outputs[run.id].stderr.encode("utf-8")),
+                    "stdout_truncated": run.stdout_truncated,
+                    "stderr_truncated": run.stderr_truncated,
+                }
+                for run in incident.diagnostic_runs
+                if run.id in plan.outputs
+            ],
+        }
+    return json_bytes(document)
+
+
+def _diagnostic_files(incident: IncidentDetail, plan: _OutputPlan | None) -> list[tuple[str, bytes]]:
+    """入れる実行の出力を、全文（保存の上限まで）のファイルにする。0 バイトの出力はファイルを作らない。"""
+    if plan is None:
+        return []
+    files: list[tuple[str, bytes]] = []
+    for run in incident.diagnostic_runs:
+        if run.id not in plan.included:
+            continue
+        output = plan.outputs[run.id]
+        for stream, text in (("stdout", output.stdout), ("stderr", output.stderr)):
+            if text:
+                files.append((f"diagnostics/{run.id}-{stream}.txt", text.encode("utf-8")))
+    return files
 
 
 def generate_incident_export(
@@ -317,16 +475,21 @@ def generate_incident_export(
     export_format: ExportFormat,
     zone: ZoneInfo,
     exported_at: datetime,
+    diagnostic_outputs: Mapping[int, DiagnosticOutput] | None = None,
 ) -> tuple[str, bytes]:
-    """インシデントの詳細から、添付ファイルの名前と中身を作る。ファイル名は ASCII だけ（件名は使わない）。"""
+    """インシデントの詳細から、添付ファイルの名前と中身を作る。ファイル名は ASCII だけ（件名は使わない）。
+
+    ``diagnostic_outputs`` は、診断の出力を入れると選んだときだけ渡す（実行の ID ごと）。None なら入れない。
+    """
     local = to_utc(exported_at).astimezone(zone)
     filename = f"incident-{local:%Y%m%d-%H%M%S}-{str(incident.id)[:8]}"
-    report = _report(incident, export_format, zone, exported_at).encode("utf-8")
+    plan = None if diagnostic_outputs is None else _plan_outputs(incident.diagnostic_runs, diagnostic_outputs)
+    report = _report(incident, export_format, zone, exported_at, plan).encode("utf-8")
     if export_format == "md":
         return f"{filename}.md", report
     files = (
         ("report.md", report),
-        ("incident.json", _incident_json(incident, zone, exported_at)),
+        ("incident.json", _incident_json(incident, zone, exported_at, plan)),
         ("events.csv", _links_csv(incident.events, _EVENT_COLUMNS, frozenset({"occurred_at", "added_at"}), zone)),
         ("alerts.csv", _links_csv(incident.alerts, _ALERT_COLUMNS, frozenset({"occurred_at", "added_at"}), zone)),
         (
@@ -336,5 +499,6 @@ def generate_incident_export(
                 frozenset({"effective_at", "occurred_at", "collected_at", "added_at"}), zone,
             ),
         ),
+        *_diagnostic_files(incident, plan),
     )
     return f"{filename}.zip", zip_bytes(files, local)

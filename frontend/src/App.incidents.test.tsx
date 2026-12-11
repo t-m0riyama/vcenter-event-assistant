@@ -1811,6 +1811,45 @@ describe('App のインシデント画面', () => {
       await waitFor(() => expect(click).toHaveBeenCalledTimes(2))
     })
 
+    const diagnosticOption = { name: '診断の出力を含める（IP・WWN・利用者名を含むことがあります）' }
+
+    it.each(['viewer', 'operator', 'admin'] as const)('%s も診断の出力を選べ、既定はオフで、選んだときだけ引数を付ける（Issue #578）', async (role) => {
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+      renderApp(role)
+      const markdown = await screen.findByRole('button', markdownButton)
+      const option = screen.getByRole('checkbox', diagnosticOption)
+      expect(option).not.toBeChecked()
+      expect(option).toBeEnabled()
+      // チェックは出力の操作のまとまりの中に置く。スナップショットの出力には付けない。
+      expect(screen.getByRole('group', { name: 'インシデントの調査資料を出力' })).toContainElement(option)
+      expect(screen.getAllByRole('checkbox', diagnosticOption)).toHaveLength(1)
+
+      fireEvent.click(markdown)
+      await waitFor(() => expect(exportRequests()).toHaveLength(1))
+      await waitFor(() => expect(markdown).toBeEnabled())
+      fireEvent.click(option)
+      expect(option).toBeChecked()
+      fireEvent.click(markdown)
+      await waitFor(() => expect(exportRequests()).toHaveLength(2))
+      const [plain, withOutput] = exportRequests()
+      expect(Object.fromEntries(plain.url.searchParams)).toEqual({ format: 'md', time_zone: 'America/New_York' })
+      expect(Object.fromEntries(withOutput.url.searchParams)).toEqual({
+        format: 'md', time_zone: 'America/New_York', include_diagnostic_output: 'true',
+      })
+    })
+
+    it('出力のあいだは診断の出力のチェックを変えられない', async () => {
+      let finish: (response: Response) => void = () => {}
+      exportResponse = () => new Promise((resolve) => { finish = resolve })
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+      renderApp('viewer')
+      fireEvent.click(await screen.findByRole('button', markdownButton))
+      const option = screen.getByRole('checkbox', diagnosticOption)
+      await waitFor(() => expect(option).toBeDisabled())
+      finish(new Response(new Blob(['x']), { status: 200 }))
+      await waitFor(() => expect(option).toBeEnabled())
+    })
+
     it.each([
       [404, 'インシデントが見つかりません。削除されたか、保持期間が過ぎた可能性があります。'],
       [422, '出力条件を確認してください。time_zone に有効な IANA タイムゾーン名を指定してください'],
