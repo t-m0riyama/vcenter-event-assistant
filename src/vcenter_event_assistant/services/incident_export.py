@@ -7,13 +7,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.api.datetime_utils import to_utc
 from vcenter_event_assistant.api.schemas.diagnostics import DiagnosticRunRead
@@ -27,6 +28,10 @@ from vcenter_event_assistant.services.alert_evidence_report import (
     EvidenceSource,
     evidence_document,
     evidence_lines,
+    read_evidence_payload,
+    read_evidence_sources,
+    read_triggers_without_capture,
+    timeline_collected,
     trigger_lines,
 )
 from vcenter_event_assistant.services.investigation_export_format import (
@@ -76,27 +81,53 @@ EVIDENCE_LIMIT = 8 * 1024 * 1024
 
 
 @dataclass(frozen=True)
-class _EvidencePlan:
-    """ZIP に入れる材料のファイルと、上限のため入れないもの。報告書と incident.json で同じものを使う。"""
+class EvidencePlan:
+    """ZIP に入れる材料のファイルと、上限のため入れないもの。報告書と incident.json で同じものを使う。
 
-    sources: Mapping[UUID, EvidenceSource]
-    documents: Mapping[UUID, bytes]
-    included: frozenset[UUID]
-    limit: int
+    ``sources`` は材料（``evidence_payload``）を持たない行（材料は ``read_incident_evidence`` が 1 件ずつ読んで、報告書の
+    行 ``lines`` と、入れるものだけのファイル ``documents`` にしてから手放す）。``documents`` は入れないものが None。
+    ``triggers`` は材料の行の無いスナップショットのアラートの根拠。
+    """
+
+    sources: Mapping[UUID, EvidenceSource] = field(default_factory=dict)
+    documents: Mapping[UUID, bytes | None] = field(default_factory=dict)
+    sizes: Mapping[UUID, int] = field(default_factory=dict)
+    lines: Mapping[UUID, tuple[str, ...]] = field(default_factory=dict)
+    triggers: Mapping[UUID, dict[str, Any]] = field(default_factory=dict)
+    included: frozenset[UUID] = frozenset()
+    limit: int = EVIDENCE_LIMIT
 
 
-def _plan_evidence(sources: Mapping[UUID, EvidenceSource]) -> _EvidencePlan:
-    documents = {sid: json_bytes(evidence_document(source)) for sid, source in sources.items()}
+async def read_incident_evidence(
+    session: AsyncSession, snapshot_ids: Sequence[UUID], zone: ZoneInfo,
+) -> EvidencePlan:
+    """紐付けたスナップショットの材料を、新しい発火から 1 件ずつ読んで、報告書の行とファイルにする。
+
+    材料は 1 件 8 MiB までありうるので、全件を同時に持たない。大きさは DB では測らない（``_diagnostic_outputs`` と同じ
+    理由: 方言ごとにバイト数の取り方が違い、Python で数えた UTF-8 のバイト数とずれる）。報告書には入れないものの節の
+    要約も書くので、材料は全件を 1 回ずつ読む。
+    """
+    sources = await read_evidence_sources(session, snapshot_ids, with_payload=False)
+    triggers = await read_triggers_without_capture(session, [sid for sid in snapshot_ids if sid not in sources])
     limit = EVIDENCE_LIMIT
+    documents: dict[UUID, bytes | None] = {}
+    sizes: dict[UUID, int] = {}
+    lines: dict[UUID, tuple[str, ...]] = {}
     included: set[UUID] = set()
     total = 0
     newest = sorted(sources.values(), key=lambda s: (to_utc(s.fired_at), str(s.snapshot_id)), reverse=True)
-    for source in newest:
-        size = len(documents[source.snapshot_id])
+    for light in newest:
+        sid = light.snapshot_id
+        source = replace(light, evidence_payload=await read_evidence_payload(session, sid))
+        document = json_bytes(evidence_document(source))
+        lines[sid] = tuple(evidence_lines(source, zone, document=f"evidence/{sid}.json"))
+        size = sizes[sid] = len(document)
+        documents[sid] = None
         if total + size <= limit:
-            included.add(source.snapshot_id)
+            included.add(sid)
+            documents[sid] = document
             total += size
-    return _EvidencePlan(sources, documents, frozenset(included), limit)
+    return EvidencePlan(sources, documents, sizes, lines, triggers, frozenset(included), limit)
 
 
 @dataclass(frozen=True)
@@ -281,7 +312,7 @@ def _logs(incident: IncidentDetail, zone: ZoneInfo, export_format: ExportFormat)
     return lines
 
 
-def _snapshots(incident: IncidentDetail, zone: ZoneInfo, evidence: _EvidencePlan) -> list[str]:
+def _snapshots(incident: IncidentDetail, zone: ZoneInfo, evidence: EvidencePlan) -> list[str]:
     if not incident.snapshots:
         return ["なし"]
     lines = [
@@ -299,26 +330,41 @@ def _snapshots(incident: IncidentDetail, zone: ZoneInfo, evidence: _EvidencePlan
     return lines + _evidence_sections(incident, zone, evidence)
 
 
-def _evidence_sections(incident: IncidentDetail, zone: ZoneInfo, plan: _EvidencePlan) -> list[str]:
-    """発火で作った行の、アラートの根拠と発火時の材料（報告書には件数と時刻だけ）。"""
-    if not plan.sources:
+def _evidence_sections(incident: IncidentDetail, zone: ZoneInfo, plan: EvidencePlan) -> list[str]:
+    """発火で作った行の、アラートの根拠と発火時の材料（報告書には件数と時刻だけ）。並びは紐付けた順。"""
+    if not plan.sources and not plan.triggers:
         return []
-    lines = ["", "発火で作ったスナップショットの材料の全体は、ZIP の出力の evidence/ に 1 件ずつ入れます。"]
-    omitted = [sid for sid in plan.sources if sid not in plan.included]
+    lines: list[str] = []
+    if plan.sources:
+        lines += [
+            "", "発火で作ったスナップショットの材料の全体は、ZIP の出力の evidence/ に 1 件ずつ入れます"
+            "（合計の上限まで、新しい発火から順に、収まるものだけ）。",
+        ]
+    omitted = [s.snapshot_id for s in incident.snapshots if s.snapshot_id in plan.sources and s.snapshot_id not in plan.included]
     if omitted:
         lines.append(
             f"材料のファイルは合計の上限（{plan.limit} バイト）のため、次の {len(omitted)} 件を ZIP に入れていません: "
             + "、".join(code_span(str(sid)) for sid in omitted)
         )
     for snapshot in incident.snapshots:
+        trigger = plan.triggers.get(snapshot.snapshot_id)
+        if trigger is not None:
+            lines.extend((
+                "", f"### 発火時の材料（{code_span(str(snapshot.snapshot_id))}）", "",
+                "アラートの根拠:", "", *trigger_lines(trigger, zone),
+                "", "材料: このスナップショットには材料の行がありません（材料を保存する設定ではなかった発火など）。",
+            ))
+            continue
         source = plan.sources.get(snapshot.snapshot_id)
         if source is None:
             continue
         lines.extend((
             "", f"### 発火時の材料（{code_span(str(snapshot.snapshot_id))}）", "",
             "アラートの根拠:", "", *trigger_lines(source.trigger_evidence, zone),
-            "", "材料:", "", *evidence_lines(source, zone),
+            "", "材料:", "", *plan.lines[source.snapshot_id],
         ))
+        if timeline_collected(source) and source.has_result:
+            lines.append("- タイムラインは、このスナップショットの調査資料の出力で出せます。")
     return lines
 
 
@@ -416,7 +462,7 @@ def _report(
     zone: ZoneInfo,
     exported_at: datetime,
     plan: _OutputPlan | None,
-    evidence: _EvidencePlan,
+    evidence: EvidencePlan,
 ) -> str:
     summary = note_block(incident.summary) if incident.summary.strip() else "なし"
     header = _header(incident, zone, exported_at)
@@ -492,7 +538,7 @@ _LOG_COLUMNS = (
 
 def _incident_json(
     incident: IncidentDetail, zone: ZoneInfo, exported_at: datetime, plan: _OutputPlan | None,
-    evidence: _EvidencePlan,
+    evidence: EvidencePlan,
 ) -> bytes:
     data = incident.model_dump(mode="json", exclude={"diagnostic_runs"})
     data["diagnostic_runs"] = [
@@ -524,14 +570,16 @@ def _incident_json(
         # 材料の本文は evidence/ のファイルに置き、ここには入れたかどうかと大きさだけを書く。
         document["alert_evidence"] = {
             "limit_bytes": evidence.limit,
+            # 紐付けた順（報告書と同じ）。
             "snapshots": [
                 {
                     "snapshot_id": str(sid),
-                    "capture_status": source.capture_status,
+                    "capture_status": evidence.sources[sid].capture_status,
                     "included": sid in evidence.included,
-                    "bytes": len(evidence.documents[sid]),
+                    "bytes": evidence.sizes[sid],
                 }
-                for sid, source in evidence.sources.items()
+                for sid in (snapshot.snapshot_id for snapshot in incident.snapshots)
+                if sid in evidence.sources
             ],
         }
     return json_bytes(document)
@@ -552,23 +600,30 @@ def _diagnostic_files(incident: IncidentDetail, plan: _OutputPlan | None) -> lis
     return files
 
 
+def _document(plan: EvidencePlan, snapshot_id: UUID) -> bytes:
+    document = plan.documents[snapshot_id]
+    if document is None:
+        raise ValueError("入れないと決めた材料のファイルを書こうとしました")
+    return document
+
+
 def generate_incident_export(
     incident: IncidentDetail,
     export_format: ExportFormat,
     zone: ZoneInfo,
     exported_at: datetime,
     diagnostic_outputs: Mapping[int, DiagnosticOutput] | None = None,
-    alert_evidence: Mapping[UUID, EvidenceSource] | None = None,
+    alert_evidence: EvidencePlan | None = None,
 ) -> tuple[str, bytes]:
     """インシデントの詳細から、添付ファイルの名前と中身を作る。ファイル名は ASCII だけ（件名は使わない）。
 
     ``diagnostic_outputs`` は、診断の出力を入れると選んだときだけ渡す（実行の ID ごと）。None なら入れない。
-    ``alert_evidence`` は、紐付けたスナップショットの発火時の材料の行（スナップショットの ID ごと。Issue #577）。
+    ``alert_evidence`` は、紐付けたスナップショットの発火時の材料（``read_incident_evidence``。Issue #577）。
     """
     local = to_utc(exported_at).astimezone(zone)
     filename = f"incident-{local:%Y%m%d-%H%M%S}-{str(incident.id)[:8]}"
     plan = None if diagnostic_outputs is None else _plan_outputs(incident.diagnostic_runs, diagnostic_outputs)
-    evidence = _plan_evidence(alert_evidence or {})
+    evidence = alert_evidence or EvidencePlan()
     report = _report(incident, export_format, zone, exported_at, plan, evidence).encode("utf-8")
     if export_format == "md":
         return f"{filename}.md", report
@@ -586,7 +641,7 @@ def generate_incident_export(
         ),
         *_diagnostic_files(incident, plan),
         *(
-            (f"evidence/{snapshot.snapshot_id}.json", evidence.documents[snapshot.snapshot_id])
+            (f"evidence/{snapshot.snapshot_id}.json", _document(evidence, snapshot.snapshot_id))
             for snapshot in incident.snapshots
             if snapshot.snapshot_id in evidence.included
         ),

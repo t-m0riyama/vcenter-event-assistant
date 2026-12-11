@@ -57,8 +57,11 @@ from vcenter_event_assistant.db.models import (
 )
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.diagnostics.procedures import read_procedure_candidates
-from vcenter_event_assistant.services.alert_evidence_report import read_evidence_sources
-from vcenter_event_assistant.services.incident_export import DiagnosticOutput, generate_incident_export
+from vcenter_event_assistant.services.incident_export import (
+    DiagnosticOutput,
+    generate_incident_export,
+    read_incident_evidence,
+)
 from vcenter_event_assistant.services.incidents import (
     LINK_NAMES,
     MAX_NOTES,
@@ -215,7 +218,8 @@ async def export_incident(
         detail = IncidentDetail.from_details(await read_incident_detail(session, incident))
         outputs = await _diagnostic_outputs(session, incident_id) if include_diagnostic_output else None
         # 発火時の材料（Issue #577 の PR E2）。詳細の API の型には持たせず、出力のときだけ別に読む。
-        evidence = await read_evidence_sources(session, [snapshot.snapshot_id for snapshot in detail.snapshots])
+        # 材料は 1 件ずつ読んで報告書の行とファイルにし、全件を同時に持たない。
+        evidence = await read_incident_evidence(session, [snapshot.snapshot_id for snapshot in detail.snapshots], zone)
         # 生成のあいだ DB の接続を握らないよう、読み終えたらトランザクションを終えてプールに返す。
         # これより後はセッションの行に触れない（expire_on_commit=False なので、触れても読み直さない）。
         await session.commit()
