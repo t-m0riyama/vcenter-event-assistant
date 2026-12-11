@@ -33,6 +33,7 @@ from vcenter_event_assistant.api.schemas.alerts import (
 from vcenter_event_assistant.auth.audit import audit
 from vcenter_event_assistant.db.models import AlertRule, AlertHistory, AlertState
 from vcenter_event_assistant.db.session import session_scope
+from vcenter_event_assistant.services.alert_evidence_report import CaptureState, read_capture_states
 from vcenter_event_assistant.services.alert_history_read import AlertHistoryTarget, resolve_alert_history_targets
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
 from vcenter_event_assistant.services.alerting.alert_eval_common import MANUALLY_RESOLVABLE_RULE_TYPES
@@ -328,9 +329,15 @@ async def _capturing_names(session: AsyncSession, names: list[str]) -> set[str]:
 
 def _history_item_to_read(
     item: AlertHistory, target: AlertHistoryTarget, firing_keys: set[tuple[int, str]],
+    evidence: CaptureState | None = None,
 ) -> AlertHistoryRead:
     rule_type = item.rule.rule_type if item.rule else ""
     return AlertHistoryRead(
+        evidence_snapshot_id=str(evidence.snapshot_id) if evidence else None,
+        evidence_status=evidence.capture_status if evidence else None,
+        evidence_reason=evidence.capture_error if evidence else None,
+        evidence_saved=evidence.evidence_saved if evidence else False,
+        evidence_linkable=evidence.linkable if evidence else False,
         id=item.id,
         rule_id=item.rule_id,
         rule_name=item.rule.name if item.rule else None,
@@ -395,8 +402,13 @@ async def list_alert_history(
         firing_keys = {(row.rule_id, row.context_key) for row in firing_res.all()}
 
     targets = await resolve_alert_history_targets(session, items, settings.perf_sample_interval_seconds)
+    # 発火時の材料の行（PR F2a）。ページの ID で 1 本だけ引き、材料そのものは読まない。
+    evidence = {
+        state.alert_history_id: state
+        for state in await read_capture_states(session, history_ids=[item.id for item in items])
+    }
     return AlertHistoryListResponse(
-        items=[_history_item_to_read(item, targets[item.id], firing_keys) for item in items],
+        items=[_history_item_to_read(item, targets[item.id], firing_keys, evidence.get(item.id)) for item in items],
         total=total,
     )
 

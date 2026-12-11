@@ -459,7 +459,9 @@ export default function App() {
         label: 'アラート',
         panelLabel: 'アラート設定',
         adminOnlyEdit: true,
-        render: (onError, active) => <AlertRulesPanel onError={onError} active={active} />,
+        render: (onError, active) => (
+          <AlertRulesPanel onError={onError} active={active} evidenceSettings={retention?.alert_evidence ?? null} />
+        ),
       },
       {
         id: 'plugins',
@@ -498,7 +500,7 @@ export default function App() {
         ),
       },
     ],
-    [],
+    [retention?.alert_evidence],
   )
 
   const visibleSettingsSubTabs = settingsSubTabs.filter(

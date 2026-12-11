@@ -116,6 +116,7 @@ EXPECTED: dict[tuple[str, str], str] = {
     ("POST", "/api/incident-timeline/snapshots/manual"): OPERATOR,
     ("GET", "/api/incident-timeline/snapshots/manual"): VIEWER,
     ("GET", "/api/incident-timeline/snapshots/manual/{snapshot_id}"): VIEWER,
+    ("GET", "/api/incident-timeline/snapshots/manual/{snapshot_id}/evidence"): VIEWER,
     ("GET", "/api/incident-timeline/snapshots/manual/{id}/export"): VIEWER,
     # インシデント
     ("GET", "/api/incidents"): VIEWER,

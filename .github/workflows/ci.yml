@@ -282,7 +282,7 @@ jobs:
           VEA_TEST_POSTGRES_URL: postgresql+asyncpg://vea_ci:vea_ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/vea_ci
 
       - name: Verify alert evidence captures
-        run: uv run --no-sync pytest -q tests/test_alert_evidence_postgres.py tests/test_alert_evidence_job_postgres.py tests/test_alert_evidence_end_to_end.py tests/test_alert_evidence_rules_api.py tests/test_alert_evidence_api_flow.py -k postgres
+        run: uv run --no-sync pytest -q tests/test_alert_evidence_postgres.py tests/test_alert_evidence_job_postgres.py tests/test_alert_evidence_end_to_end.py tests/test_alert_evidence_rules_api.py tests/test_alert_evidence_api_flow.py tests/test_alert_evidence_view_api.py -k postgres
         env:
           VEA_TEST_POSTGRES_URL: postgresql+asyncpg://vea_ci:vea_ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/vea_ci
 
