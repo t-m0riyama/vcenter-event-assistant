@@ -29,6 +29,12 @@ export const appConfigSchema = z.object({
   /** 平常時との比較の集計が有効か。旧サーバ互換で optional */
   baseline_enabled: z.boolean().optional(),
   baseline_weeks: z.number().optional(),
+  /** インシデントの LLM の要約（Issue #555）。キーの無い古いサーバーの応答は「無効」として扱う。 */
+  incident_llm_summary_enabled: z.boolean().optional(),
+  /** 機能が有効で、LLM が設定済みで、匿名化が有効か。偽なら生成の操作を出さない。 */
+  incident_llm_summary_available: z.boolean().optional(),
+  /** LLM の実際の時間切れ（秒）。画面の時間切れに使う（PR E2）。 */
+  incident_llm_summary_timeout_seconds: z.number().optional(),
 })
 
 export type AppConfig = z.infer<typeof appConfigSchema>

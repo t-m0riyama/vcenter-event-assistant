@@ -2933,3 +2933,110 @@
 .timeline-auto-refresh__button {
   min-height: 44px;
 }
+
+/* インシデントの LLM の要約（Issue #555 の PR E1）。記録の区画の格子の外に、全幅で置く。 */
+.timeline-llm-summary {
+  margin-top: var(--spacing-3);
+}
+
+.timeline-llm-summary__fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-3);
+  align-items: flex-end;
+  margin-bottom: var(--spacing-3);
+}
+
+.timeline-llm-summary__fields > label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-1);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.timeline-llm-summary__fields select {
+  max-width: 100%;
+}
+
+.timeline-llm-summary__scope {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-1) var(--spacing-3);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.timeline-llm-summary__scope label {
+  display: inline-flex;
+  gap: var(--spacing-1);
+  align-items: center;
+  min-height: 44px;
+}
+
+.llm-preview {
+  margin-top: var(--spacing-3);
+}
+
+.llm-preview h4,
+.llm-preview h5 {
+  margin: var(--spacing-2) 0;
+}
+
+.llm-preview__facts,
+.llm-preview__notes {
+  margin: var(--spacing-2) 0;
+  padding-left: var(--spacing-6);
+}
+
+.llm-preview__over {
+  display: block;
+  color: var(--color-warning-text);
+}
+
+.llm-preview__columns {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: var(--spacing-3);
+}
+
+.llm-preview__payload {
+  max-height: 28rem;
+  margin: 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.llm-preview__map-table {
+  width: 100%;
+}
+
+.llm-preview__map-table td {
+  overflow-wrap: anywhere;
+}
+
+/* トークンは折り返すと別のトークンに読み違えるので、1 行で出す（はみ出す分は表の枠の中でスクロール）。 */
+.llm-preview__map-table td.llm-preview__token {
+  overflow-wrap: normal;
+  white-space: nowrap;
+}
+
+.timeline-llm-summary__action {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-2) var(--spacing-3);
+  align-items: center;
+}
+
+.timeline-llm-summary__action .hint {
+  margin: 0;
+}
+
+@media (max-width: 1023px) {
+  .llm-preview__columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
