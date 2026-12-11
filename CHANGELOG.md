@@ -51,6 +51,7 @@
 
 ### 追加
 
+- **インシデントの調査資料の出力に、診断の出力を選んで入れられるようにした**（Issue #578）。詳細の「調査資料を出力」の横のチェック「診断の出力を含める」（既定はオフ、viewer 以上）か、`GET /api/incidents/{id}/export` の `include_diagnostic_output=true` で、報告書に実行ごとの標準出力・標準エラーの先頭 4 KiB、ZIP の `diagnostics/` に全文が入る。出力の合計は 4 MiB までで、入らなかった実行は報告書と `incident.json` の `diagnostic_output` に書く。引数を付けない出力は今までと同じ。チャット（LLM）には渡さない。
 - `LOG_LEVEL=DEBUG` でも、DB のドライバ（`aiosqlite`・`asyncpg`・`sqlalchemy.engine`）の SQL の記録は出さないようにした（Issue #555）。これまでは DEBUG で、実行した SQL とパラメータがログに出ていた。SQL の記録が要るときは、ロガーのレベルを個別に変える。[バックエンド運用ガイド](docs/operations/backend-operations.md)
 - インシデントの LLM の要約の、送る内容のプレビューの API `POST /api/incidents/{id}/llm-texts/preview`（operator）と設定 `INCIDENT_LLM_SUMMARY_ENABLED`（既定 `false`）を足した（Issue #555 の PR D1）。プレビューは匿名化した送る構造・トークンと元の名前の対応・見積もりのトークン数を返し、15 分の一時保存に入れる。外部へは送らない。`GET /api/config` に `incident_llm_summary_enabled`・`incident_llm_summary_available`・`incident_llm_summary_timeout_seconds` を足した。[バックエンドガイド](docs/development/backend.md#62-インシデントの-llm-の文とプレビューの一時保存)
 - 保存した結果をタイムラインで開いたとき、影響範囲・負荷の高い VM・選択期間のアラームを、保存した結果の値で出すようにした（Issue #578 の PR G2）。現在の記録は引き直さず、欄に保存の時点の値と書く。アラームの横棒と見出しの件数も保存した区間から数える。値が無いときは「大きさの上限のため入れていません」などの理由を、区間が 0 件のときは保存の時点の観測の状態を出す。この機能の前に保存した結果は、今までどおり現在の記録から取得し、保存した結果に入っていないことを添える。[タイムライン機能ガイド](docs/userguide/timeline.md#保存した結果の影響範囲負荷の高い-vmアラーム)
