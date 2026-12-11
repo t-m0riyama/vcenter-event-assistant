@@ -310,8 +310,7 @@ export function TimelineLlmSummary({ vcenters, timeoutSeconds, timeZone = 'UTC',
     <section className="timeline-records__frame timeline-llm-summary" aria-labelledby={headingId}>
       <h3 id={headingId} className="timeline-section-title">LLM で要約</h3>
       <p className="hint">
-        インシデントに紐付けた記録を匿名化して LLM に送る内容を作り、確かめてから送ります。
-        LLM の文は原因を断定するものではありません。
+        {'インシデントに紐付けた記録を匿名化して LLM に送る内容を作り、確かめてから送ります。LLM の文は原因を断定するものではありません。'}
       </p>
       <div className="timeline-llm-summary__fields">
         {listError ? (
@@ -383,8 +382,7 @@ export function TimelineLlmSummary({ vcenters, timeoutSeconds, timeZone = 'UTC',
       {uncertain && (
         <div className="timeline-llm-summary__uncertain" role="alert">
           <p>
-            応答が届かなかったため、生成できたかは分かりません。サーバーでは LLM への要求が続いていて、最大 {timeoutSeconds} 秒ほどで
-            文が保存されることがあります。同じプレビューでは送り直せません。保存した文を探して確かめてください。
+            {`応答が届かなかったため、生成できたかは分かりません。サーバーでは LLM への要求が続いていて、最大 ${timeoutSeconds} 秒ほどで文が保存されることがあります。同じプレビューでは送り直せません。保存した文を探して確かめてください。`}
           </p>
           {searchNote && <p>{searchNote}</p>}
           <button type="button" className="btn btn--gray" disabled={searching} onClick={() => void search(uncertain)}>

@@ -103,10 +103,17 @@ test('送る内容を確かめて LLM に送り、根拠の付いた結果を出
   await expect(result).toContainText('原因を断定するものではありません')
   await expect(result).toContainText('モデル: ')
   // 根拠は紐付けたイベントの行。時刻があるのでタイムラインへのリンクになる。
-  await expect(result.getByRole('link', { name: /^根拠 .*イベント.*をタイムラインで見る$/ }).first()).toHaveAttribute('href', /^#\/timeline/)
+  const evidenceLink = result.getByRole('link', { name: /^根拠 .*をタイムラインで見る$/ }).first()
+  await expect(evidenceLink).toHaveAttribute('href', /^#\/timeline/)
   // 送るのはプレビューの ID と指紋だけ。
   expect(generateBodies).toHaveLength(1)
   expect(Object.keys(generateBodies[0] as object).sort()).toEqual(['input_sha256', 'preview_id'])
+
+  // 根拠のリンクでタイムラインを開き直しても、結果は消えない（保存した文の画面の一覧はまだ無いため）。
+  const reopened = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/incident-timeline/view')
+  await evidenceLink.click()
+  await reopened
+  await expect(result).toBeVisible()
 
   // 読み直しても、保存した文はサーバーに残る（画面の一覧はインシデントの詳細の PR で足す）。
   await page.reload()
