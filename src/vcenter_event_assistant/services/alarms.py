@@ -28,10 +28,11 @@ from vcenter_event_assistant.db.models import (
     VCenterTaskSnapshot,
 )
 from vcenter_event_assistant.db.session import session_scope
+# 間隔は区間の読み方（観測の状態の判定）と共有する。ここからも今までどおり import できるようにする。
+from vcenter_event_assistant.services.alarm_intervals import ALARM_INTERVAL_SECONDS as ALARM_INTERVAL_SECONDS
 from vcenter_event_assistant.settings import Settings
 
 logger = logging.getLogger(__name__)
-ALARM_INTERVAL_SECONDS = 120
 _TIMEOUT_SECONDS = 30
 _LEASE_DURATION = timedelta(seconds=60)
 _CAPACITY = 2

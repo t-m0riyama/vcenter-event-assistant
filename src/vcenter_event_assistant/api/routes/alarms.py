@@ -6,12 +6,12 @@ import base64
 import hashlib
 import json
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.api.auth_deps import RequireViewer
@@ -23,11 +23,16 @@ from vcenter_event_assistant.db.models import (
     VCenterAlarmInterval,
     VCenterAlarmSnapshot,
 )
-from vcenter_event_assistant.services.alarms import ALARM_INTERVAL_SECONDS
+from vcenter_event_assistant.api.schemas.alarms import AlarmIntervalItem
+from vcenter_event_assistant.services.alarm_intervals import (
+    ObservationStatus,
+    interval_item,
+    observation_status as _status,
+    severity_rank as _severity_rank,
+)
 from vcenter_event_assistant.settings import Settings
 
 router = APIRouter(prefix="/alarms", tags=["alarms"], dependencies=[RequireViewer])
-ObservationStatus = Literal["disabled", "pending", "failed", "stale", "ready"]
 _PAGE_SIZE = 50
 
 
@@ -64,20 +69,6 @@ class AlarmPage(BaseModel):
     vcenters: list[VCenterStatus]
     items: list[AlarmItem]
     next_cursor: str | None
-
-
-def _status(
-    enabled: bool, failed: bool, last_success: datetime | None, now: datetime
-) -> ObservationStatus:
-    if not enabled:
-        return "disabled"
-    if failed:
-        return "failed"
-    if last_success is None:
-        return "pending"
-    if now - last_success > timedelta(seconds=2 * ALARM_INTERVAL_SECONDS):
-        return "stale"
-    return "ready"
 
 
 async def _observations(
@@ -224,42 +215,12 @@ async def active_alarms(
     return AlarmPage(vcenters=vcenters, items=page, next_cursor=next_cursor)
 
 
-IntervalState = Literal["open", "open_unknown", "cleared", "unknown"]
-
-
-class AlarmIntervalItem(BaseModel):
-    id: uuid.UUID
-    vcenter_id: uuid.UUID
-    vcenter_name: str
-    alarm_key: str
-    alarm_name: str
-    alarm_moid: str
-    entity_name: str
-    entity_moid: str
-    entity_type: str
-    triggered_at: datetime
-    last_triggered_at: datetime
-    first_seen_at: datetime
-    last_seen_at: datetime
-    ended_at: datetime | None
-    end_reason: Literal["cleared", "unknown"] | None
-    gap_count: int
-    max_severity: Literal["red", "yellow"]
-    last_severity: Literal["red", "yellow"]
-    acknowledged: bool | None
-    state: IntervalState
-
-
 class AlarmHistoryPage(BaseModel):
     items: list[AlarmIntervalItem]
     next_cursor: str | None
     # 期間に重なる区間の数（severity で絞る前）。1 ページ目だけ返し、続きのページでは null。
     red_count: int | None
     yellow_count: int | None
-
-
-def _severity_rank():
-    return case((VCenterAlarmInterval.max_severity == "red", 0), else_=1)
 
 
 def _decode_history_cursor(cursor: str) -> tuple[int, datetime, uuid.UUID]:
@@ -348,36 +309,7 @@ async def alarm_history(
         row.vcenter_id: row.status
         for row in (await _observations(session, settings, vcenter_id))[0]
     }
-    items = []
-    for row, name in rows:
-        if row.ended_at is not None:
-            state: IntervalState = "cleared" if row.end_reason == "cleared" else "unknown"
-        else:
-            state = "open" if statuses.get(row.vcenter_id) == "ready" else "open_unknown"
-        items.append(
-            AlarmIntervalItem(
-                id=row.id,
-                vcenter_id=row.vcenter_id,
-                vcenter_name=name,
-                alarm_key=row.alarm_key,
-                alarm_name=row.alarm_name,
-                alarm_moid=row.alarm_moid,
-                entity_name=row.entity_name,
-                entity_moid=row.entity_moid,
-                entity_type=row.entity_type,
-                triggered_at=as_utc(row.triggered_at),
-                last_triggered_at=as_utc(row.last_triggered_at),
-                first_seen_at=as_utc(row.first_seen_at),
-                last_seen_at=as_utc(row.last_seen_at),
-                ended_at=as_utc(row.ended_at) if row.ended_at else None,
-                end_reason=row.end_reason,
-                gap_count=row.gap_count,
-                max_severity=row.max_severity,
-                last_severity=row.last_severity,
-                acknowledged=row.acknowledged,
-                state=state,
-            )
-        )
+    items = [interval_item(row, name, statuses.get(row.vcenter_id)) for row, name in rows]
     next_cursor = None
     if more:
         last = rows[-1][0]
