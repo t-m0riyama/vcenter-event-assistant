@@ -36,6 +36,8 @@ export const appConfigSchema = z.object({
     before_hours: z.number(),
     after_minutes: z.number(),
     retention_days: z.number(),
+    /** 材料の中身の保持（結果の保持と同じ）。0 は消さない。この欄の無い古いサーバーでは 0 とみなす */
+    result_retention_days: z.number().optional(),
   }).nullish(),
 })
 

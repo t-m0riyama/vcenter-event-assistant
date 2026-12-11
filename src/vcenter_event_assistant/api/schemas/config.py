@@ -13,6 +13,8 @@ class AlertEvidenceConfig(BaseModel):
     before_hours: int
     after_minutes: int
     retention_days: int
+    # 結果の保持（INCIDENT_TIMELINE_SNAPSHOT_RESULT_RETENTION_DAYS）。0 でないと、紐付いていない材料の中身も消える。
+    result_retention_days: int
 
 
 class AppConfigResponse(BaseModel):

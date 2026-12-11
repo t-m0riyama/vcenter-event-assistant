@@ -48,5 +48,6 @@ async def get_app_config(
             before_hours=settings.alert_snapshot_lookback_hours,
             after_minutes=settings.alert_evidence_after_minutes,
             retention_days=settings.incident_timeline_snapshot_retention_days,
+            result_retention_days=settings.incident_timeline_snapshot_result_retention_days,
         ),
     )
