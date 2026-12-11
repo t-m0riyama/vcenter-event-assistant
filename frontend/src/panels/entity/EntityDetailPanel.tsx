@@ -110,7 +110,9 @@ function StatusMessage({ data, timeZone }: { data: EntitySummaryResponse; timeZo
  * 開いている対象と期間は URL（`#/entity/<vCenter>/<moid>?range=`）だけで決める。表示中の URL の変更だけを読み、
  * 期間の変更は表示中だけ URL に書く（ほかのタブのパネルと同じ守り）。隠れている間は読み込まない。
  */
-export function EntityDetailPanel({ active, onBack, sections = ENTITY_SECTIONS, perfSampleIntervalSeconds = null }: {
+export function EntityDetailPanel({
+  active, onBack, sections = ENTITY_SECTIONS, perfSampleIntervalSeconds = null, eventRetentionDays = null,
+}: {
   active: boolean
   /** 「戻る」。入る直前の画面（無ければ概要）へ移すのは App が持つ。 */
   onBack: () => void
@@ -118,6 +120,8 @@ export function EntityDetailPanel({ active, onBack, sections = ENTITY_SECTIONS, 
   sections?: readonly EntitySection[]
   /** 性能の収集の間隔（秒）。App が設定（`/api/config`）から渡す。読む前は null。 */
   perfSampleIntervalSeconds?: number | null
+  /** イベントの保持期間（日）。過去の検知の区画の説明に使う。読む前は null。 */
+  eventRetentionDays?: number | null
 }) {
   const { timeZone } = useTimeZone()
   const [parsed, setParsed] = useState<ParsedEntityHash>(readHash)
@@ -192,7 +196,8 @@ export function EntityDetailPanel({ active, onBack, sections = ENTITY_SECTIONS, 
 
   const changeRange = (range: EntityRangeKey) => {
     if (!parsed.ok) return
-    const next = entityDetailHash({ vcenterId: parsed.vcenterId, moid: parsed.moid, range })
+    // パターンの絞り（過去の検知の区画）は期間と関係ないので残す
+    const next = entityDetailHash({ vcenterId: parsed.vcenterId, moid: parsed.moid, range, pattern: parsed.pattern })
     if (active && window.location.hash !== next) {
       const { pathname, search } = window.location
       window.history.replaceState(null, '', `${pathname}${search}${next}`)
@@ -304,6 +309,8 @@ export function EntityDetailPanel({ active, onBack, sections = ENTITY_SECTIONS, 
           refreshRevision={period.revision}
           active={active}
           perfSampleIntervalSeconds={perfSampleIntervalSeconds}
+          eventRetentionDays={eventRetentionDays}
+          pattern={parsed.pattern ?? null}
           removedAt={data.target.removed_at}
         />
       )}

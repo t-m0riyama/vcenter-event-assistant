@@ -6,7 +6,8 @@ function EntitySectionFrame({ section, props }: { section: EntitySection; props:
   const headingId = useId()
   return (
     <section className="entity-detail__section" aria-labelledby={headingId}>
-      <h3 id={headingId} className="entity-detail__section-title">{section.title}</h3>
+      {/* tabIndex は区画から見出しへ焦点を移すため（パターンで絞って開いたときの過去の検知の区画） */}
+      <h3 id={headingId} className="entity-detail__section-title" tabIndex={-1}>{section.title}</h3>
       {section.render(props)}
     </section>
   )

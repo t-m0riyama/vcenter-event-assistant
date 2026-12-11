@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 
 import type { EntityKind, EntityRangeKey } from '../../routing/entityHash'
 import { EntityAlarmSection } from './EntityAlarmSection'
+import { EntityDetectionHistorySection } from './EntityDetectionHistorySection'
 import { EntityEventSection } from './EntityEventSection'
 import { EntityIncidentSection } from './EntityIncidentSection'
 import { EntityMetricSection } from './EntityMetricSection'
@@ -49,6 +50,10 @@ export type EntitySectionProps = EntitySectionTarget & {
    * 関係の区画は、これがあれば影響範囲を読まず、消えた時刻の前後のタイムラインへ案内する。
    */
   readonly removedAt?: string | null
+  /** 過去の検知の区画を絞るパターン（URL の ``pattern``。Issue #574 の PR C2）。 */
+  readonly pattern?: string | null
+  /** イベントの保持期間（日。サーバーの設定 ``event_retention_days``）。読む前は null。 */
+  readonly eventRetentionDays?: number | null
 }
 
 /**
@@ -87,6 +92,13 @@ export const ENTITY_SECTIONS: readonly EntitySection[] = [
   { id: 'alarms', title: 'アラームとアラート', appliesTo: historySection, render: (props) => <EntityAlarmSection {...props} /> },
   // 直近のイベントと構成の差分（PR D、計画書 6.2・6.3）。イベントは moid だけで引けるので、いつも出す。構成の差分は区画の中で種類を見る
   { id: 'events', title: '直近のイベントと構成の差分', appliesTo: historySection, render: (props) => <EntityEventSection {...props} /> },
+  // 過去の障害パターンの検知（Issue #574 の PR C2、計画書 3.6）。記録は moid で引くので、いつも出す
+  {
+    id: 'detections',
+    title: '過去の障害パターンの検知',
+    appliesTo: historySection,
+    render: (props) => <EntityDetectionHistorySection {...props} />,
+  },
   // 主なメトリクス（PR E、計画書 6.4）。指標は構成の記録にある対象の、ホスト・VM・データストアだけにある
   { id: 'metrics', title: '主なメトリクス', appliesTo: inventorySection('host', 'vm', 'datastore'), render: (props) => <EntityMetricSection {...props} /> },
   // 関係する対象（PR F、計画書 6.5）。影響範囲は構成の記録に無い対象（unknown_target・not_recorded）では空を返すので、記録のある対象だけ
