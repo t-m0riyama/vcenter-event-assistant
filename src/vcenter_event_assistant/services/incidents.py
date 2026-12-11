@@ -10,7 +10,7 @@ from sqlite3 import SQLITE_CONSTRAINT_FOREIGNKEY, SQLITE_CONSTRAINT_UNIQUE
 from typing import Literal, Protocol, TypeVar
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, func, or_, select, text, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer, joinedload
@@ -33,6 +33,7 @@ from vcenter_event_assistant.db.models import (
     VCenter,
 )
 from vcenter_event_assistant.services.alert_history_read import resolve_alert_history_targets
+from vcenter_event_assistant.services.snapshot_links import snapshot_linkable
 from vcenter_event_assistant.services.sql_like import contains_case_insensitive
 
 MAX_NOTES = 1000
@@ -417,30 +418,30 @@ async def add_alert_links(
 
 
 async def reference_snapshot(session: AsyncSession, source: UUID) -> IncidentSnapshot | LinkOutcome:
-    """結果か発火時の材料のどちらかがあれば紐付けられる（Issue #577 の計画書 4.8）。
+    """結果か発火時の材料のどちらかがあれば紐付けられる（Issue #577 の計画書 4.8。条件は ``snapshot_linkable``）。
 
-    材料の行が ``pending``・``partial``・``complete`` か、``evidence_payload`` が残っていれば受け付ける（集めている
-    途中の行も先に紐付けられ、紐付いた行は保持期間で消えない）。材料の無い ``skipped`` と、結果の無い自動の行は
-    今までどおり ``no_result``。
+    集めている途中の行も先に紐付けられ、紐付いた行は保持期間で消えない。材料の無い ``skipped`` と、結果の無い
+    自動の行は今までどおり ``no_result``。結果と材料は読まず、残っているかだけを DB で判定する。
     """
     snapshot = IncidentTimelineManualSnapshot
     capture = AlertEvidenceCapture
-    has_material = await session.scalar(
-        select(
-            or_(
-                snapshot.result_payload.is_not(None),
-                # 材料の行が無いとき（外部結合で NULL）に式全体が NULL にならないよう、行の有無と組む。
-                and_(capture.id.is_not(None), capture.capture_status.in_(("pending", "partial", "complete"))),
-                capture.evidence_payload.is_not(None),
+    row = (
+        await session.execute(
+            select(
+                snapshot.result_payload.is_not(None), capture.capture_status, capture.evidence_payload.is_not(None),
             )
+            .select_from(snapshot)
+            .outerjoin(capture, capture.snapshot_id == snapshot.id)
+            .where(snapshot.id == source)
         )
-        .select_from(snapshot)
-        .outerjoin(capture, capture.snapshot_id == snapshot.id)
-        .where(snapshot.id == source)
-    )
-    if has_material is None:
+    ).first()
+    if row is None:
         return "not_found"
-    if not has_material:
+    has_result, capture_status, evidence_saved = row
+    # 材料の行が無いとき（外部結合で NULL）、状態は None。保存の有無の式は方言によらず真偽で返る。
+    if not snapshot_linkable(
+        has_result=bool(has_result), capture_status=capture_status, evidence_saved=bool(evidence_saved),
+    ):
         return "no_result"
     return IncidentSnapshot(snapshot_id=source)
 
