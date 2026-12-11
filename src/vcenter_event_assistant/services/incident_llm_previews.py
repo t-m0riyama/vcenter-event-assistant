@@ -17,8 +17,10 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,6 +36,15 @@ logger = logging.getLogger(__name__)
 PREVIEW_TTL = timedelta(minutes=15)
 #: 期限切れの行を消すジョブの間隔（秒）。
 PREVIEW_PURGE_INTERVAL_SECONDS = 60
+
+
+def canonical_payload_json(payload: dict[str, Any]) -> str:
+    """送る構造の文字列。キーを並べ、余分な空白を入れない。プレビューのハッシュと、生成で送る材料の元。
+
+    生成（``incident_llm_generate``）がタイムラインの組み立てに届かないよう、プレビューのモジュールではなく
+    ここに置く（計画書 9.1）。
+    """
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
 def _utc(now: datetime | None) -> datetime:

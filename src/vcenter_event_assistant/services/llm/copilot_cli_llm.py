@@ -66,6 +66,7 @@ async def _run_copilot_cli_completion_base(
     prompt: str,
     tools: list[Tool] | None = None,
     timeout_extra: float = 0.0,
+    delete_session_data: bool = False,
 ) -> str:
     prof = resolve_llm_profile(settings, purpose=purpose)
     if prof.provider != "copilot_cli":
@@ -132,11 +133,26 @@ async def _run_copilot_cli_completion_base(
                 prompt, timeout=prof.timeout_seconds + timeout_extra
             )
         finally:
-            await session.disconnect()
+            try:
+                await session.disconnect()
+            finally:
+                if delete_session_data:
+                    await _delete_session_data(client, session)
         text = _extract_assistant_text(ev)
         if not text:
             raise ValueError("Copilot CLI から応答本文を取得できませんでした")
         return text
+
+
+async def _delete_session_data(client: CopilotClient, session: object) -> None:
+    """ディスクに残るセッションのデータ（会話の履歴など）を消す。``disconnect`` だけでは残る（SDK の説明）。
+
+    失敗しても呼び出しの結果は変えず、例外の型の名前だけを警告に残す（例外の文は出さない）。
+    """
+    try:
+        await client.delete_session(getattr(session, "session_id"))
+    except Exception as exc:
+        logger.warning("could not delete copilot cli session data error_type=%s", type(exc).__name__)
 
 
 async def run_copilot_cli_chat_completion(
@@ -175,12 +191,14 @@ async def run_copilot_cli_incident_completion(
 ) -> str:
     """
     インシデントの生成（Issue #555）用。チャットの整形を使わず、指示の文と材料をそのまま渡す。ツールは使わない。
+    匿名化した材料と出力を CLI の保存先に残さないよう、終わったらセッションのデータを消す。
     """
     return await _run_copilot_cli_completion_base(
         settings,
         purpose="chat",
         system_prompt=system_prompt,
         prompt=prompt,
+        delete_session_data=True,
     )
 
 
