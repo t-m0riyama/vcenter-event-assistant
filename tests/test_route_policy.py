@@ -48,6 +48,7 @@ EXPECTED: dict[tuple[str, str], str] = {
     # config / ルール類
     ("GET", "/api/config"): VIEWER,
     ("GET", "/api/event-patterns"): VIEWER,
+    ("GET", "/api/event-patterns/history"): VIEWER,
     ("GET", "/api/event-patterns/procedures"): VIEWER,
     ("GET", "/api/event-score-rules"): VIEWER,
     ("POST", "/api/event-score-rules"): ADMIN,
