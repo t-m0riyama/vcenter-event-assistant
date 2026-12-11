@@ -173,6 +173,51 @@ describe('incidentTimelineViewResponseSchema', () => {
     expect(wide.highlights.detected_pattern_rows).toHaveLength(1)
   })
 
+  it('過去の回数（history）を読み、キーの無い保存済みの結果も読める（Issue #574）', () => {
+    const detection = {
+      pattern_id: 'flap', title: 'F', description: '', level: 'warning', vcenter_id: 'vc-1',
+      entity_moid: 'host-1', first_utc: '2026-03-22T00:00:00Z', last_utc: '2026-03-22T00:05:00Z',
+      event_count: 3, event_ids: [1, 2, 3],
+    }
+    const group = {
+      group_id: 'g', pattern_id: 'flap', title: 'F', description: '', level: 'warning', vcenter_id: 'vc-1',
+      scope: { kind: 'cluster', moid: 'domain-c1' }, host_count: 2, first_utc: '2026-03-22T00:00:00Z',
+      last_utc: '2026-03-22T00:05:00Z', event_count: 6, members: [detection, { ...detection, entity_moid: 'host-2' }],
+      members_total: 2,
+    }
+    // キーそのものが無い（history を足す前に保存したスナップショット）。
+    const old = incidentTimelineViewResponseSchema.parse({
+      ...VIEW_RESPONSE_EXAMPLE,
+      highlights: {
+        detected_patterns: [detection],
+        detected_pattern_rows: [{ kind: 'detection', detection }, { kind: 'group', group }],
+      },
+    })
+    expect(old.highlights.detected_patterns[0].history).toBeUndefined()
+    const [oldSingle, oldGroup] = old.highlights.detected_pattern_rows ?? []
+    expect(oldSingle.kind === 'detection' && oldSingle.detection.history).toBeUndefined()
+    expect(oldGroup.kind === 'group' && oldGroup.group.history).toBeUndefined()
+    expect(oldGroup.kind === 'group' && oldGroup.group.members[0].history).toBeUndefined()
+    const history = {
+      status: 'recorded', reason: null, count: 2, last_first_utc: '2026-03-01T00:00:00Z',
+      last_last_utc: '2026-03-01T00:10:00Z', recorded_since: '2026-02-01T00:00:00Z', window_days: 90,
+    }
+    const parsed = incidentTimelineViewResponseSchema.parse({
+      ...VIEW_RESPONSE_EXAMPLE,
+      highlights: {
+        detected_patterns: [{ ...detection, history }],
+        detected_pattern_rows: [
+          { kind: 'detection', detection: { ...detection, history } },
+          // 知らない状態・理由でも、応答全体は読める。
+          { kind: 'group', group: { ...group, history: { ...history, status: 'later', reason: 'new', count: null } } },
+        ],
+      },
+    })
+    expect(parsed.highlights.detected_patterns[0].history).toMatchObject({ status: 'recorded', count: 2 })
+    const [, newGroup] = parsed.highlights.detected_pattern_rows ?? []
+    expect(newGroup.kind === 'group' && newGroup.group.history?.status).toBe('later')
+  })
+
   it('パターン一覧でデバイスの発生を読める', () => {
     const [pattern] = eventPatternsResponseSchema.parse([{
       id: 'pdl',

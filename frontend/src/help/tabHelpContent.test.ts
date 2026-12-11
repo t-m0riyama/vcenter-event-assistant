@@ -76,6 +76,13 @@ describe('tabHelpContent', () => {
     expect(summary).toContain('通知するかどうかと時期は変わりません')
   })
 
+  it('タイムラインのヘルプで障害パターンの過去の回数を説明する（Issue #574）', () => {
+    const { summary } = MAIN_TAB_HELP.timeline
+    expect(summary).toContain('過去の回数')
+    expect(summary).toContain('記録していないときは理由を出し')
+    expect(summary).toContain('2 台以上のまとまりとして記録された回数')
+  })
+
   it('timeline help mentions metric breach intervals and error logs', () => {
     const { summary } = MAIN_TAB_HELP.timeline
     expect(summary).toContain('メトリクス')
