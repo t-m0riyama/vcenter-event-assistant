@@ -245,10 +245,10 @@ async def collect_alert_evidence(settings: Settings) -> None:
     """
     try:
         summary = await capture_alert_evidence(settings)
-        if summary.expired or summary.first_stage or summary.failed:
+        if summary.expired or summary.first_stage or summary.failed or summary.second_stage:
             logger.info(
-                "alert evidence run expired=%s first_stage=%s failed=%s",
-                summary.expired, summary.first_stage, summary.failed,
+                "alert evidence run expired=%s first_stage=%s failed=%s second_stage=%s",
+                summary.expired, summary.first_stage, summary.failed, summary.second_stage,
             )
     except Exception as exc:
         logger.error("alert evidence run failed error=%s", evidence_error_names(exc))

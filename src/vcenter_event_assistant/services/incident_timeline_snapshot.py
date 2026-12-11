@@ -110,16 +110,21 @@ async def persist_alert_rule_firing_snapshot(
     trigger_id = format_alert_rule_trigger_id(rule_id=rule.id, context_key=state.context_key)
     normalized_timestamp = fired_at.astimezone(timezone.utc)
 
+    model = IncidentTimelineManualSnapshot
     exists = await session.execute(
-        select(IncidentTimelineManualSnapshot.id).where(
+        select(model.id).where(
             and_(
-                IncidentTimelineManualSnapshot.snapshot_kind == "auto",
-                IncidentTimelineManualSnapshot.from_time == build_body.from_time,
-                IncidentTimelineManualSnapshot.to_time == build_body.to_time,
-                IncidentTimelineManualSnapshot.timestamp_utc == normalized_timestamp,
-                IncidentTimelineManualSnapshot.trigger_id == trigger_id,
+                model.snapshot_kind == "auto",
+                model.timestamp_utc == normalized_timestamp,
+                model.trigger_id == trigger_id,
+                or_(
+                    and_(model.from_time == build_body.from_time, model.to_time == build_body.to_time),
+                    # 材料の行のある行は、2 段目（PR E1b）で期間を延ばす・狭めるので、期間では比べない。
+                    # 同じ発火（時刻と trigger_id）で保存し直しても 1 件のままにする。
+                    model.id.in_(select(AlertEvidenceCapture.snapshot_id)),
+                ),
             )
-        )
+        ).limit(1)
     )
     if exists.scalar_one_or_none() is not None:
         return None

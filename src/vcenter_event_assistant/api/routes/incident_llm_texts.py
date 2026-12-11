@@ -149,6 +149,7 @@ async def preview_llm_text(
         vcenters_dropped=preview.vcenters_dropped, targets=[vars(t) for t in preview.targets],
         targets_dropped=[vars(t) for t in preview.targets_dropped], unidentified_copies=preview.unidentified_copies,
         omitted_sections=preview.omitted_sections, unreadable_saved_results=preview.unreadable_saved_results,
+        excluded_alert_evidence_results=preview.excluded_alert_evidence_results,
         copies_only=preview.copies_only, estimated_input_tokens=row.estimated_input_tokens,
         max_input_tokens=preview.max_input_tokens, token_trimmed=preview.token_trimmed, expires_at=row.expires_at,
     )

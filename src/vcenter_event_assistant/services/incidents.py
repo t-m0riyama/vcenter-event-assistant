@@ -10,7 +10,7 @@ from sqlite3 import SQLITE_CONSTRAINT_FOREIGNKEY, SQLITE_CONSTRAINT_UNIQUE
 from typing import Literal, Protocol, TypeVar
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer, joinedload
@@ -18,6 +18,7 @@ from sqlalchemy.orm import defer, joinedload
 from vcenter_event_assistant.auth.timeutil import as_utc
 from vcenter_event_assistant.db.constraints import is_constraint
 from vcenter_event_assistant.db.models import (
+    AlertEvidenceCapture,
     AlertHistory,
     EventRecord,
     Incident,
@@ -416,13 +417,30 @@ async def add_alert_links(
 
 
 async def reference_snapshot(session: AsyncSession, source: UUID) -> IncidentSnapshot | LinkOutcome:
+    """結果か発火時の材料のどちらかがあれば紐付けられる（Issue #577 の計画書 4.8）。
+
+    材料の行が ``pending``・``partial``・``complete`` か、``evidence_payload`` が残っていれば受け付ける（集めている
+    途中の行も先に紐付けられ、紐付いた行は保持期間で消えない）。材料の無い ``skipped`` と、結果の無い自動の行は
+    今までどおり ``no_result``。
+    """
     snapshot = IncidentTimelineManualSnapshot
-    has_result = await session.scalar(
-        select(snapshot.result_payload.is_not(None)).where(snapshot.id == source)
+    capture = AlertEvidenceCapture
+    has_material = await session.scalar(
+        select(
+            or_(
+                snapshot.result_payload.is_not(None),
+                # 材料の行が無いとき（外部結合で NULL）に式全体が NULL にならないよう、行の有無と組む。
+                and_(capture.id.is_not(None), capture.capture_status.in_(("pending", "partial", "complete"))),
+                capture.evidence_payload.is_not(None),
+            )
+        )
+        .select_from(snapshot)
+        .outerjoin(capture, capture.snapshot_id == snapshot.id)
+        .where(snapshot.id == source)
     )
-    if has_result is None:
+    if has_material is None:
         return "not_found"
-    if not has_result:
+    if not has_material:
         return "no_result"
     return IncidentSnapshot(snapshot_id=source)
 

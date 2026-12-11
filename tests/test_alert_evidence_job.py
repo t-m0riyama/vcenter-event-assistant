@@ -302,6 +302,10 @@ async def test_row_failure_counts_attempts_and_fails_on_the_third(caplog) -> Non
         await capture_alert_evidence(_settings(), now=now)
     row = await _row(capture_id)
     assert (row.capture_status, row.capture_attempts, row.evidence_payload) == ("failed", 3, None)
+    # 3 回目（failed）の文は、材料の有無の文にそろえる（1 段目の行には材料が無い）。
+    assert row.capture_error == (
+        "失敗: 1 段目の収集に失敗しました（RuntimeError）。この行に材料はありません（何も無かったという意味ではありません）。"
+    )
     assert f"capture_id={capture_id} rule_id={rule_id} error=RuntimeError" in caplog.text
     assert "host-secret-moid" not in caplog.text
     assert str(VC) not in caplog.text
@@ -357,10 +361,15 @@ async def test_expiry_runs_before_collecting_and_keeps_partial_material() -> Non
 
 
 async def test_rows_before_the_deadline_are_kept_even_if_late() -> None:
+    """期限の前なら遅れても集める。``capture_due_at`` も過ぎていれば、同じ回で 2 段目まで進む（PR E1b）。"""
     now = _now()
     capture_id, _ = await _capture(now=now, vcenter_id=None, deadline_hours=1)
-    await capture_alert_evidence(_settings(), now=now + timedelta(minutes=58))
-    assert (await _row(capture_id)).capture_status == "partial"
+    later = now + timedelta(minutes=58)
+    summary = await capture_alert_evidence(_settings(), now=later)
+    assert (summary.first_stage, summary.second_stage) == (1, "complete")
+    row = await _row(capture_id)
+    assert row.capture_status == "complete"
+    assert row.evidence_payload["captured_at"] == later.isoformat()
 
 
 # ---- 大きさ -------------------------------------------------------------------------------------
@@ -537,9 +546,11 @@ async def test_some_transient_sections_move_to_partial_after_capture_due_at(make
     vcenter_id = await _vcenter()
     capture_id, _ = await _capture(now=now, vcenter_id=vcenter_id, entity_moid="host-1")
     with _fail_sections(make, ["get_inventory_impact"]):
-        await capture_alert_evidence(_settings(), now=now + timedelta(minutes=31))
+        summary = await capture_alert_evidence(_settings(), now=now + timedelta(minutes=31))
+    assert summary.first_stage == 1
     row = await _row(capture_id)
-    assert (row.capture_status, row.capture_attempts) == ("partial", 0)
+    # 同じ回で 2 段目も動きうる（E1b）ので、1 段目を越えたことだけを見る。
+    assert row.capture_status in ("partial", "complete") and row.capture_attempts == 0
     impact = row.evidence_payload["impact"]
     assert impact["status"] == "failed" and impact["transient"] is True
     assert "secret" not in impact["reason"]
@@ -630,7 +641,8 @@ async def test_late_collection_is_marked_and_captured_at_is_per_row() -> None:
     first, _ = await _capture(now=now, vcenter_id=None, created_offset=0)
     second, _ = await _capture(now=now, vcenter_id=None, created_offset=1)
     late = now + timedelta(minutes=40)  # capture_due_at（発火の 30 分後）を過ぎている
-    times = iter([late, late + timedelta(seconds=7)])
+    # 3 つ目からは 2 段目の行の時刻（2 段目もこの実行で動く）。
+    times = iter([late, late + timedelta(seconds=7), *[late + timedelta(seconds=9)] * 3])
     await capture_alert_evidence(_settings(), now=late, wallclock=lambda: next(times))
     a = (await _row(first)).evidence_payload
     b = (await _row(second)).evidence_payload

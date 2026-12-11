@@ -16,6 +16,7 @@ from vcenter_event_assistant.db.models import EventEntity, EventRecord, Incident
 from vcenter_event_assistant.api.routes import incident_timeline as route_module
 from vcenter_event_assistant.db.session import get_engine, session_scope
 from vcenter_event_assistant.services.chat.aggregation_limiter import aggregation_slot
+from vcenter_event_assistant.services.incident_timeline_storage import truncate_details_for_storage
 from vcenter_event_assistant.settings_binding import require_settings
 
 T0 = datetime(2026, 3, 22, 0, 0, 0, tzinfo=timezone.utc)
@@ -360,7 +361,7 @@ async def test_long_details_are_cut_in_the_stored_copy_only(client: AsyncClient)
         assert len(item["detail"]) < 2100
         assert item["detail"] != "あ" * 2000  # 切ったことが分かる印が付く
     # 短い detail はそのまま
-    assert route_module._truncate_details_for_storage({"detail": "short"}) == {"detail": "short"}
+    assert truncate_details_for_storage({"detail": "short"}) == {"detail": "short"}
 
 
 @pytest.mark.asyncio
