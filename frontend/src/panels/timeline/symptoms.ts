@@ -6,6 +6,9 @@ import {
   type TimelineSourceKind,
   type TimelineSymptomId,
 } from '../../routing/timelineHash'
+import type { MetricsFocus } from '../../hooks/metricsReplay'
+import { metricName } from '../../metrics/metricLabels'
+import { metricTargetKind, moidTargetKind } from '../../metrics/metricTarget'
 import type { ClueTab } from './clueLinks'
 
 /**
@@ -231,4 +234,34 @@ export function symptomTimelineHash(symptom: Symptom, target: SymptomTarget | nu
     entity: target?.name.trim() ?? '',
     entityMoid: target?.moid ?? null,
   }, symptom.id)
+}
+
+/** 症状の案内でグラフを開くときの、読み込んだ結果の期間・vCenter・対象。 */
+export type SymptomMetricScope = {
+  readonly from: string
+  readonly to: string
+  readonly vcenterId: string | null
+  readonly entityMoid: string | null
+  readonly entityName: string | null
+}
+
+export type SymptomMetricLink = { readonly key: string; readonly name: string; readonly narrowed: boolean; readonly focus: MetricsFocus }
+
+/**
+ * 症状で確かめるメトリクスをグラフで開く条件（Issue #554 の PR2）。期間と vCenter は読み込んだ結果のもの。
+ * メトリクスは `symptomView` で選んだ対象の種類の分を渡す。グラフの対象は VM とホストで、同じ種類の指標と組で使う。対象で絞るのは、vCenter があり、moid の種類
+ * （`vm-`・`host-`）と指標の種類（`vm.`・`host.`）が同じときだけ。グラフは種類の分からない moid を VM として扱うので、
+ * データストアなどの moid は渡さない。
+ */
+export function symptomMetricLinks(metricKeys: readonly string[], scope: SymptomMetricScope): SymptomMetricLink[] {
+  const targetKind = scope.vcenterId ? moidTargetKind(scope.entityMoid) : null
+  return metricKeys.map((key) => {
+    const narrowed = targetKind !== null && targetKind === metricTargetKind(key)
+    const focus: MetricsFocus = { from: scope.from, to: scope.to, vcenterId: scope.vcenterId, markerUtc: null, metricKey: key }
+    if (narrowed && scope.entityMoid) {
+      focus.entityMoid = scope.entityMoid
+      focus.entityName = scope.entityName || scope.entityMoid
+    }
+    return { key, name: metricName(key) ?? key, narrowed, focus }
+  })
 }

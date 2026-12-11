@@ -27,6 +27,7 @@ import {
   conditionsFromViewRequest,
   resolveTimelineRange,
   widenRange,
+  widenRangeBackward,
   type ResolvedRange,
   type TimelineSortOrder,
 } from '../panels/timeline/timelineModel'
@@ -794,6 +795,16 @@ export function useTimelineViewController(
     setChangeNotice('undoZoom', leftSaved)
   }, [rangeHistory, changeConditionsNow, setChangeNotice])
 
+  /** 広げた期間ですぐ読み直し、下書きの期間の差分は捨てる（6.4）。 */
+  const applyWidenedRange = useCallback((nextRange: TimelineRange) => {
+    setRangeInputError(null)
+    setRangeHistory([])
+    if (draftRef.current.range) dropDraftFields(['range'])
+    setChangeNotice(null)
+    // 下書きの期間の差分を捨てる操作なので、入力中の期間も捨てる（6.4）。
+    changeConditionsNow((c) => ({ ...c, range: nextRange }), { typedRange: 'discard' })
+  }, [changeConditionsNow, dropDraftFields, setChangeNotice])
+
   /** 0 件のときの「期間を広げる」。すぐ読み直し、下書きの期間の差分は捨てる（6.4）。 */
   const widen = useCallback(() => {
     const range = conditionsRef.current.range
@@ -806,13 +817,14 @@ export function useTimelineViewController(
       const widened = widenRange(resolveTimelineRange(range, Date.now()), range)
       return { mode: 'fixed', from: widened.from, to: widened.to }
     })()
-    setRangeInputError(null)
-    setRangeHistory([])
-    if (draftRef.current.range) dropDraftFields(['range'])
-    setChangeNotice(null)
-    // 下書きの期間の差分を捨てる操作なので、入力中の期間も捨てる（6.4）。
-    changeConditionsNow((c) => ({ ...c, range: nextRange }), { typedRange: 'discard' })
-  }, [changeConditionsNow, dropDraftFields, setChangeNotice])
+    applyWidenedRange(nextRange)
+  }, [applyWidenedRange])
+
+  /** 症状の案内の「期間を前へ広げる」。終わりを保ち、始まりだけを広げる（`widenRangeBackward`）。上限なら何もしない。 */
+  const widenBackward = useCallback(() => {
+    const nextRange = widenRangeBackward(conditionsRef.current.range, Date.now())
+    if (nextRange) applyWidenedRange(nextRange)
+  }, [applyWidenedRange])
 
   const draftConditions = useMemo(
     () => applyConditionDraft(conditions, normalizeConditionDraft(conditions, draft)),
@@ -1224,6 +1236,9 @@ export function useTimelineViewController(
     zoomTo,
     undoZoom,
     widen,
+    widenBackward,
+    // 幅は直近 N 時間なら長さ、固定なら端の差で決まり、今の時刻に依らない
+    canWidenBackward: widenRangeBackward(conditions.range, 0) !== null,
     setVcenterId,
     setMinScore,
     setCpuThreshold,
