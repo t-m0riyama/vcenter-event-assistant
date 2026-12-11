@@ -357,6 +357,27 @@ class IncidentTimelineManualSnapshotListItem(BaseModel):
     has_result: bool = Field(default=False, description="保存時点の view の結果を持つか（結果そのものは載せない）")
     view_request: IncidentTimelineSavedViewRequest | None = None
     created_at: datetime | None = Field(default=None, description="サーバが保存した日時（UTC）")
+    # 発火時の材料の行（Issue #577 の PR F2a）。材料の行の無いスナップショットは null・false。
+    capture_status: Literal["pending", "partial", "complete", "failed", "skipped"] | None = None
+    capture_error: str | None = Field(default=None, description="材料の行の理由（skipped・failed の理由、やり直し中の直近の失敗）")
+    has_evidence: bool = Field(default=False, description="材料（evidence_payload）が残っているか（材料そのものは載せない）")
+
+
+class AlertEvidenceView(BaseModel):
+    """発火時の材料を画面で読む応答（PR F2a）。``lines`` は報告書（PR E2）と同じ書式の行。"""
+
+    snapshot_id: str
+    capture_status: Literal["pending", "partial", "complete", "failed", "skipped"]
+    capture_error: str | None
+    fired_at: datetime
+    captured_at: datetime | None = Field(description="1 段目の材料を集めた時刻。材料が無い・形式を知らないときは null")
+    timeline_collected: bool = Field(description="2 段目（タイムライン）を集め終えたか")
+    narrowed: bool | None = Field(description="2 段目で期間の始まりを狭めたか。言えないときは null")
+    has_result: bool
+    has_material: bool
+    lines: list[str] = Field(description="報告書の「発火時の材料」と同じ行（Markdown のコードスパンを含む）")
+    running_tasks: dict[str, object] | None = Field(description="実行中のタスクの節（状態・理由・集めた時点・値）")
+    entity_states: dict[str, object] | None = Field(description="対象の今の状態の節（状態・理由・集めた時点・値）")
 
 
 class IncidentTimelineManualSnapshotDetail(IncidentTimelineManualSnapshotListItem):

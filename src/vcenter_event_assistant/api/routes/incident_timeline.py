@@ -29,6 +29,7 @@ from vcenter_event_assistant.api.schemas.chat import (
     IncidentTimelineGraphContext,
     IncidentTimelineManualSnapshotCreateRequest,
     IncidentTimelineManualSnapshotCreateResponse,
+    AlertEvidenceView,
     IncidentTimelineManualSnapshotDetail,
     IncidentTimelineManualSnapshotListItem,
     IncidentTimelineManualSnapshotListResponse,
@@ -41,7 +42,13 @@ from vcenter_event_assistant.api.schemas.incident_timeline_view import (
     IncidentTimelineViewResponse,
 )
 from vcenter_event_assistant.db.models import IncidentTimelineManualSnapshot, VCenter
-from vcenter_event_assistant.services.alert_evidence_report import EvidenceSource, read_evidence_sources
+from vcenter_event_assistant.services.alert_evidence_report import (
+    CaptureState,
+    EvidenceSource,
+    evidence_view,
+    read_capture_states,
+    read_evidence_sources,
+)
 from vcenter_event_assistant.services.incident_timeline_storage import (
     json_utf8_size as _json_utf8_size,
 )
@@ -135,8 +142,13 @@ def _result_for_response(snapshot: IncidentTimelineManualSnapshot) -> IncidentTi
         return None
 
 
-def _list_item(snapshot: IncidentTimelineManualSnapshot, *, has_result: bool) -> IncidentTimelineManualSnapshotListItem:
+def _list_item(
+    snapshot: IncidentTimelineManualSnapshot, *, has_result: bool, capture: CaptureState | None = None,
+) -> IncidentTimelineManualSnapshotListItem:
     return IncidentTimelineManualSnapshotListItem(
+        capture_status=capture.capture_status if capture else None,
+        capture_error=capture.capture_error if capture else None,
+        has_evidence=capture.has_material if capture else False,
         snapshot_id=str(snapshot.id),
         from_time=_normalize_utc_datetime(snapshot.from_time),
         to_time=_normalize_utc_datetime(snapshot.to_time),
@@ -310,7 +322,13 @@ async def get_manual_snapshots(
         .limit(limit)
         .offset(offset)
     )
-    items = [_list_item(row, has_result=bool(has_result)) for row, has_result in result.all()]
+    rows = result.all()
+    # 材料の行の状態（PR F2a）。ページの ID で 1 本だけ引き、材料そのものは読まない。
+    captures = {
+        state.snapshot_id: state
+        for state in await read_capture_states(session, snapshot_ids=[row.id for row, _ in rows])
+    }
+    items = [_list_item(row, has_result=bool(has_result), capture=captures.get(row.id)) for row, has_result in rows]
     return IncidentTimelineManualSnapshotListResponse(
         items=items,
         total=total,
@@ -331,8 +349,36 @@ async def get_manual_snapshot(
     row = await _get_snapshot(session, _parse_snapshot_id(snapshot_id))
     # 保存時のスキーマで読めない結果は「結果なし」として返し、画面が再集計に落ちられるようにする。
     result = _result_for_response(row)
-    base = _list_item(row, has_result=result is not None)
+    capture = next(iter(await read_capture_states(session, snapshot_ids=[row.id])), None)
+    base = _list_item(row, has_result=result is not None, capture=capture)
     return IncidentTimelineManualSnapshotDetail(**base.model_dump(), result=result)
+
+
+@router.get(
+    "/snapshots/manual/{snapshot_id}/evidence",
+    dependencies=[RequireViewer],
+    response_model=AlertEvidenceView,
+)
+async def get_manual_snapshot_evidence(
+    snapshot_id: str,
+    time_zone: str = Query(default="UTC", max_length=128),
+    session: AsyncSession = Depends(get_session),
+) -> AlertEvidenceView:
+    """発火時の材料（Issue #577 の PR F2a）。結果の無い行（集めている途中・失敗・上限で外した行）も読める。
+
+    詳細（``GET .../{snapshot_id}``）には足さない。画面は結果の無い行の詳細を読まず、結果のある行では大きい結果と
+    一緒に読むことになるため。行は報告書と同じ書式で、画面の表示のタイムゾーンで書く。
+    """
+    zone = export_time_zone(time_zone)
+    row = await _get_snapshot(session, _parse_snapshot_id(snapshot_id))
+    source = (await read_evidence_sources(session, [row.id])).get(row.id)
+    if source is None:
+        raise HTTPException(
+            status_code=404,
+            detail="このスナップショットには発火時の材料の行がありません",
+            headers={"X-VEA-Error-Code": "snapshot_evidence_missing"},
+        )
+    return AlertEvidenceView.model_validate(evidence_view(source, zone))
 
 
 def _parse_snapshot_id(snapshot_id: str) -> uuid.UUID:

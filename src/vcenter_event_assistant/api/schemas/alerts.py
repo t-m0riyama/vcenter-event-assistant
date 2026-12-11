@@ -146,6 +146,12 @@ class AlertHistoryRead(BaseModel):
     last_attempt_at: datetime | None = None
     next_attempt_at: datetime | None = None
     can_resolve: bool = False
+    # 発火時の材料の行（Issue #577 の PR F2a）。通知に結び付いた行が無ければ null・false（再通知・回復の行など）。
+    # 理由は材料の行の ``capture_error``（``skipped``・``failed`` の理由。やり直し中の行では直近の失敗）。
+    evidence_snapshot_id: str | None = None
+    evidence_status: Literal["pending", "partial", "complete", "failed", "skipped"] | None = None
+    evidence_reason: str | None = None
+    evidence_has_material: bool = False
 
     @model_validator(mode="before")
     @classmethod

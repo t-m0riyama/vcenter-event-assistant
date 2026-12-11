@@ -133,6 +133,69 @@ async def read_triggers_without_capture(
     return {sid: trigger for sid, trigger in rows.tuples() if isinstance(trigger, dict)}
 
 
+@dataclass(frozen=True)
+class CaptureState:
+    """材料の行の状態だけ（材料そのものは読まない）。通知履歴とスナップショットの一覧の行に添える（PR F2a）。"""
+
+    snapshot_id: uuid.UUID
+    alert_history_id: int | None
+    capture_status: str
+    capture_error: str | None
+    # 材料（``evidence_payload``）が残っているか。大きすぎた印も材料として数える（開くと、そう書く）。
+    has_material: bool
+
+
+async def read_capture_states(
+    session: AsyncSession, *, snapshot_ids: Iterable[uuid.UUID] = (), history_ids: Iterable[int] = (),
+) -> list[CaptureState]:
+    """スナップショットの ID か通知履歴の ID で引いた材料の行の状態。1 ページの ID で 1 本の問い合わせ。"""
+    sids, hids = list(snapshot_ids), list(history_ids)
+    if not sids and not hids:
+        return []
+    capture = AlertEvidenceCapture
+    condition = capture.snapshot_id.in_(sids) if sids else capture.alert_history_id.in_(hids)
+    rows = await session.execute(
+        select(
+            capture.snapshot_id, capture.alert_history_id, capture.capture_status, capture.capture_error,
+            capture.evidence_payload.is_not(None),
+        ).where(condition)
+    )
+    return [
+        CaptureState(sid, history_id, status, error, bool(has_material))
+        for sid, history_id, status, error, has_material in rows.tuples()
+    ]
+
+
+#: 画面の材料の行で、材料の全体の置き場所として書く名前（報告書では ZIP の中のファイルの名前）。
+SCREEN_DOCUMENT = "調査資料の出力（ZIP）"
+#: 画面が表で見せる節（今の値しか残らない 2 つ。計画書 4.8 の「発火時の状態」）。
+SCREEN_SECTIONS = ("running_tasks", "entity_states")
+
+
+def evidence_view(source: EvidenceSource, zone: ZoneInfo) -> dict[str, Any]:
+    """画面に返す材料（PR F2a）。行は報告書と同じ書式で作り、表にする 2 つの節だけを値で返す。
+
+    形式の版を知らない材料は、節を返さない（読み違えないため。行がそう書く）。
+    """
+    payload = source.evidence_payload
+    data = payload if isinstance(payload, dict) and payload.get("schema_version") == SCHEMA_VERSION else {}
+    sections = {name: _dict(data.get(name)) or None for name in SCREEN_SECTIONS}
+    captured = _parse_time(data.get("captured_at"))
+    return {
+        "snapshot_id": str(source.snapshot_id),
+        "capture_status": source.capture_status,
+        "capture_error": source.capture_error,
+        "fired_at": _utc_text(source.fired_at),
+        "captured_at": _utc_text(captured),
+        "timeline_collected": timeline_collected(source),
+        "narrowed": narrowed(source),
+        "has_result": source.has_result,
+        "has_material": payload is not None,
+        "lines": evidence_lines(source, zone, document=SCREEN_DOCUMENT),
+        **sections,
+    }
+
+
 def _utc_text(value: datetime | None) -> str | None:
     return None if value is None else to_utc(value).isoformat().replace("+00:00", "Z")
 
