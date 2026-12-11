@@ -1,7 +1,7 @@
 """LLM が生成した文の一覧・1 件・削除と、チャットのタブ用のまたぐ一覧（Issue #555 の PR C2）。
 
 見られるのは、インシデントを見られる viewer 以上（計画書 13.2）。またぐ一覧はチャットのタブの権限と同じ operator
-以上、削除は admin だけ（13.13）。保存の API（生成）は PR D2 で足す。
+以上、削除は admin だけ（13.13）。生成（PR D2b。operator 以上）はプレビューの一時保存を消費して保存する（4.2）。
 
 プレビュー（PR D1。operator 以上）は、機能が無効なら 404、LLM が未設定なら 503、匿名化が無効なら 409 を返す
 （計画書 4.1 の 1）。認証のセッションを先に確定させてから、短いセッションで読み、一時保存に書く。
@@ -15,8 +15,15 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from vcenter_event_assistant.api.auth_deps import RequireAdmin, RequireOperator, RequireViewer, principal_owner_key
 from vcenter_event_assistant.api.deps import get_app_settings
-from vcenter_event_assistant.api.routes.incidents import CurrentPrincipal, IncidentId, LockedIncident, ReadSession
+from vcenter_event_assistant.api.routes.incidents import (
+    CurrentPrincipal,
+    IncidentId,
+    LockedIncident,
+    ReadSession,
+    incident_actor_name,
+)
 from vcenter_event_assistant.api.schemas.incident_llm_texts import (
+    IncidentLlmGenerateRequest,
     IncidentLlmPreviewRequest,
     IncidentLlmPreviewResponse,
     IncidentLlmTextAcrossItem,
@@ -26,6 +33,11 @@ from vcenter_event_assistant.api.schemas.incident_llm_texts import (
     IncidentLlmTextSummary,
 )
 from vcenter_event_assistant.auth.audit import audit
+from vcenter_event_assistant.services.incident_llm_generate import (
+    GenerateRefused,
+    GenerateRequest,
+    generate_llm_text,
+)
 from vcenter_event_assistant.services.incident_llm_preview import (
     IncidentGone,
     PreviewRefused,
@@ -152,3 +164,32 @@ async def preview_llm_text(
         copies_only=preview.copies_only, estimated_input_tokens=row.estimated_input_tokens,
         max_input_tokens=preview.max_input_tokens, token_trimmed=preview.token_trimmed, expires_at=row.expires_at,
     )
+
+
+@router.post(
+    "/incidents/{id}/llm-texts", dependencies=[RequireOperator, Depends(_llm_summary_gate)], status_code=201,
+)
+async def generate_llm_text_route(
+    incident_id: IncidentId,
+    body: IncidentLlmGenerateRequest,
+    session: ReadSession,
+    principal: CurrentPrincipal,
+    request: Request,
+    settings: Annotated[Settings, Depends(get_app_settings)],
+) -> IncidentLlmTextRead:
+    """プレビューの一時保存を 1 回だけ使って LLM に送り、生成した文を保存する（計画書 4.2）。"""
+    # 認証の依存関係のセッションを先に確定させ、LLM を呼ぶ間はトランザクションを持たない（9.4）。
+    await session.commit()
+    generate = GenerateRequest(
+        incident_id=incident_id, preview_id=body.preview_id, input_sha256=body.input_sha256,
+        owner_key=principal_owner_key(principal), generated_by=incident_actor_name(principal),
+        username=principal.username, user_id=principal.user_id,
+        ip=request.client.host if request.client else None,
+    )
+    try:
+        row = await generate_llm_text(generate, settings)
+    except GenerateRefused as exc:
+        raise HTTPException(
+            status_code=exc.status, detail=exc.detail, headers={"X-VEA-Error-Code": exc.code},
+        ) from None
+    return IncidentLlmTextRead.model_validate(row)

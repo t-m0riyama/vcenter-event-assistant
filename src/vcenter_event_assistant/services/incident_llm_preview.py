@@ -12,7 +12,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import uuid
 from collections import Counter
 from collections.abc import Sequence
@@ -49,6 +48,7 @@ from vcenter_event_assistant.db.redacted_errors import without_values
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.incident_llm_previews import (
     PREVIEW_TTL,
+    canonical_payload_json,
     purge_expired_llm_previews_committed,
 )
 from vcenter_event_assistant.services.incident_timeline_view import build_incident_timeline_view
@@ -119,11 +119,6 @@ class Preview:
     copies_only: bool
     max_input_tokens: int
     token_trimmed: dict[str, int] = field(default_factory=dict)
-
-
-def canonical_payload_json(payload: dict[str, Any]) -> str:
-    """送る構造の文字列。キーを並べ、余分な空白を入れない。生成（PR D2）もこの文字列を送る。"""
-    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
 @lru_cache(maxsize=1)
@@ -292,11 +287,15 @@ def _trim_to_budget(payload: dict[str, Any], max_tokens: int) -> tuple[int, dict
     return tokens, trimmed
 
 
-def _input_summary(payload: dict[str, Any], reverse_map: dict[str, str]) -> dict[str, Any]:
-    """欄の区分ごとの件数（本文は残さない）。生成の行にそのまま写す（4.2 の 5）。"""
+def _input_summary(payload: dict[str, Any], reverse_map: dict[str, str], built: dict[str, Any]) -> dict[str, Any]:
+    """欄の区分ごとの件数と、組み立ての事情（本文と名前は残さない）。生成の行にそのまま写す（4.2 の 5）。
+
+    ``built`` は、外した区画の数・切り詰めた区画の数・写しだけで作ったか・読めなかった保存の結果の数など、
+    保存した文が何をもとに作られたかを後から確かめるための数と真偽（PR D2b で足した）。
+    """
     sections = {key: len(value) for key, value in payload.items() if isinstance(value, list)}
     identifiers = Counter(token[len("__LM_"):].rstrip("_").rsplit("_", 1)[0].lower() for token in reverse_map)
-    return {"sections": sections, "identifiers": dict(sorted(identifiers.items()))}
+    return {"sections": sections, "identifiers": dict(sorted(identifiers.items())), **built}
 
 
 async def upsert_preview(session: AsyncSession, values: dict[str, Any]) -> None:
@@ -343,12 +342,19 @@ async def create_preview(
     text = canonical_payload_json(payload)
     # 切った区画にだけ出ていたトークンは、対応表から外す（トークンは前後の ``__`` で区切れる）。
     reverse_map = {token: value for token, value in material.reverse_map.items() if token in text}
+    copies_only = period.end <= now - timedelta(days=settings.event_retention_days)
+    built = {
+        "omitted_sections": len(omitted), "token_trimmed": trimmed, "copies_only": copies_only,
+        "unreadable_saved_results": material.unreadable_saved_results, "period_clipped": period.clipped_from is not None,
+        "vcenters_dropped": len(vcenters_dropped) if target_scope == "all" else 0,
+        "targets_dropped": len(targets_dropped) if target_scope == "linked" else 0,
+    }
     values = {
         "id": uuid.uuid4(), "incident_id": incident_id, "owner_key": owner_key, "kind": kind,
         "target_scope": target_scope, "period_from": period.start, "period_to": period.end, "payload": payload,
         "reverse_map": reverse_map, "refs": material.refs,
         "input_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
-        "input_summary": _input_summary(payload, reverse_map), "estimated_input_tokens": tokens,
+        "input_summary": _input_summary(payload, reverse_map, built), "estimated_input_tokens": tokens,
         "created_at": now, "expires_at": now + PREVIEW_TTL,
     }
     try:
@@ -360,11 +366,10 @@ async def create_preview(
             if await session.get(Incident, incident_id) is None:
                 raise IncidentGone from None
         raise
-    retention_edge = now - timedelta(days=settings.event_retention_days)
     return Preview(
         row=IncidentLlmPreview(**values), period=period, vcenters=vcenters if target_scope == "all" else [],
         vcenters_dropped=vcenters_dropped if target_scope == "all" else [], targets=targets,
         targets_dropped=targets_dropped, unidentified_copies=unidentified, omitted_sections=omitted,
-        unreadable_saved_results=material.unreadable_saved_results, copies_only=period.end <= retention_edge,
+        unreadable_saved_results=material.unreadable_saved_results, copies_only=copies_only,
         max_input_tokens=settings.llm_chat_max_input_tokens, token_trimmed=trimmed,
     )
