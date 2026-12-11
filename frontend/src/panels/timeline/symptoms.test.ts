@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 
 import { metricName } from '../../metrics/metricLabels'
 import { parseTimelineHash } from '../../routing/timelineHash'
-import { findSymptom, SYMPTOMS, symptomTargetKind, symptomTimelineHash, symptomView, type SymptomTargetKind } from './symptoms'
+import {
+  findSymptom, SYMPTOMS, symptomMetricLinks, symptomTargetKind, symptomTimelineHash, symptomView, type SymptomTargetKind,
+} from './symptoms'
 
 const VC = '11111111-1111-4111-8111-111111111111'
 
@@ -147,5 +149,47 @@ describe('症状を選んで開くタイムラインの URL', () => {
     expect(parsed.symptom).toBe('unknown')
     expect(parsed.conditions).toMatchObject({ vcenterId: '', entity: '', entityMoid: null })
     expect(parsed.conditions.sources).toEqual(['event', 'alert', 'metric', 'log'])
+  })
+})
+
+describe('症状で確かめるメトリクスをグラフで開く条件（Issue #554 の PR2）', () => {
+  const period = { from: '2026-03-22T00:00:00Z', to: '2026-03-22T06:00:00Z' }
+  const keysOf = (id: string, kind: SymptomTargetKind) => symptomView(findSymptom(id)!, kind).metricKeys
+
+  it('対象の種類と指標の種類が合うときだけ、対象で絞る', () => {
+    const links = symptomMetricLinks(keysOf('network', 'HostSystem'), { ...period, vcenterId: VC, entityMoid: 'host-7', entityName: 'esx01' })
+    expect(links.map(({ key, name, narrowed }) => [key, name, narrowed])).toEqual([
+      ['host.net.errors_rx_total', '受信エラー', true],
+      ['host.net.errors_tx_total', '送信エラー', true],
+      ['host.net.dropped_rx_total', '受信ドロップ', true],
+      ['host.net.dropped_tx_total', '送信ドロップ', true],
+    ])
+    expect(links[0].focus).toEqual({
+      ...period, vcenterId: VC, markerUtc: null, metricKey: 'host.net.errors_rx_total', entityMoid: 'host-7', entityName: 'esx01',
+    })
+  })
+
+  it('VM の対象にホストの指標を開くとき、データストアの指標のとき、対象が無いときは、対象を渡さない', () => {
+    const vm = symptomMetricLinks(keysOf('network', 'VirtualMachine'), { ...period, vcenterId: VC, entityMoid: 'vm-42', entityName: 'db-01' })
+    expect(vm.every(({ narrowed, focus }) => !narrowed && focus.entityMoid === undefined && focus.vcenterId === VC)).toBe(true)
+    const ds = symptomMetricLinks(keysOf('storage', 'Datastore'), { ...period, vcenterId: VC, entityMoid: 'datastore-3', entityName: 'ds01' })
+    expect(ds.map(({ key, narrowed }) => [key, narrowed])).toEqual([
+      ['datastore.space.used_pct', false],
+      ['host.disk.max_latency_ms', false],
+    ])
+    expect(ds[0].focus.entityMoid).toBeUndefined()
+    const none = symptomMetricLinks(keysOf('host-down', null), { ...period, vcenterId: null, entityMoid: null, entityName: null })
+    expect(none.map(({ narrowed, focus }) => [narrowed, focus.vcenterId, focus.entityMoid])).toEqual([
+      [false, null, undefined], [false, null, undefined],
+    ])
+  })
+
+  it('vCenter が「すべて」なら、moid があっても対象で絞らない（moid は vCenter の中でだけ一意）', () => {
+    const links = symptomMetricLinks(keysOf('host-down', 'HostSystem'), { ...period, vcenterId: null, entityMoid: 'host-7', entityName: 'esx01' })
+    expect(links.every(({ narrowed }) => !narrowed)).toBe(true)
+  })
+
+  it('メトリクスの無い症状は空', () => {
+    expect(symptomMetricLinks(keysOf('unknown', null), { ...period, vcenterId: VC, entityMoid: null, entityName: null })).toEqual([])
   })
 })

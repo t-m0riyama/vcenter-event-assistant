@@ -25,6 +25,7 @@ import {
   sortTimelineItems,
   unknownTimelineItemSources,
   widenRange,
+  widenRangeBackward,
 } from './timelineModel'
 
 function item(id: string, ts: string, extra: Partial<TimelineViewItem> = {}): TimelineViewItem {
@@ -259,6 +260,26 @@ describe('timelineModel', () => {
     })
     const huge = widenRange({ from: '2026-01-01T00:00:00.000Z', to: '2026-03-30T00:00:00.000Z' }, { mode: 'fixed', from: '', to: '' })
     expect(validateApiRange(huge)).toBeNull()
+  })
+
+  it('期間を前へ広げる（症状の案内）: 直近は次のプリセット、ほかは終わりを保って始まりだけを 2 倍の幅へ', () => {
+    const now = Date.parse('2026-03-22T12:00:00.000Z')
+    expect(widenRangeBackward({ mode: 'rolling', durationMs: 3_600_000 }, now)).toEqual({ mode: 'rolling', durationMs: 6 * 3_600_000 })
+    expect(widenRangeBackward({ mode: 'rolling', durationMs: 24 * 3_600_000 }, now)).toEqual({
+      mode: 'fixed', from: '2026-03-20T12:00:00.000Z', to: '2026-03-22T12:00:00.000Z',
+    })
+    const fixed = { mode: 'fixed', from: '2026-03-22T00:00:00.000Z', to: '2026-03-22T01:00:00.000Z' } as const
+    expect(widenRangeBackward(fixed, now)).toEqual({ mode: 'fixed', from: '2026-03-21T23:00:00.000Z', to: '2026-03-22T01:00:00.000Z' })
+  })
+
+  it('期間を前へ広げる: 上限の 90 日で止め、上限に達していれば null', () => {
+    const now = Date.parse('2026-03-22T12:00:00.000Z')
+    const sixtyDays = { mode: 'fixed', from: '2026-01-21T00:00:00.000Z', to: '2026-03-22T00:00:00.000Z' } as const
+    const capped = widenRangeBackward(sixtyDays, now)
+    expect(capped).toMatchObject({ mode: 'fixed', to: '2026-03-22T00:00:00.000Z' })
+    expect(capped && capped.mode === 'fixed' && validateApiRange(capped)).toBeNull()
+    expect(capped && capped.mode === 'fixed' && Date.parse(capped.to) - Date.parse(capped.from)).toBe(90 * 86_400_000)
+    expect(widenRangeBackward(capped!, now)).toBeNull()
   })
 
   it('起点に最も近い行（区間は区間までの距離）。起点が無ければ null', () => {

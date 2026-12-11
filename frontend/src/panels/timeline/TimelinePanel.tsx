@@ -53,7 +53,9 @@ import { TIMELINE_VIEWER_REASON } from './timelineEvidence'
 import { useTimelineExportActivity } from './useTimelineExportActivity'
 import { ConfigChangesCard, TimelineHighlights } from './TimelineHighlights'
 import { findSymptom, symptomTargetKind } from './symptoms'
-import { TimelineSymptomGuide } from './TimelineSymptomGuide'
+import { TimelineSymptomGuide, type SymptomEmptyClues } from './TimelineSymptomGuide'
+import type { SymptomCheckPlace } from './symptoms'
+import { emptyClueNotes } from './symptomEmptyClues'
 import { SymptomStartButton } from '../../components/SymptomStart'
 import { buildClueLinks, findClueLink, type ClueActions, type ClueTab } from './clueLinks'
 import { matchHighlight, needsPatternEventTypes, pressedRows, type HighlightDescription, type HighlightRule } from './clueRows'
@@ -343,6 +345,7 @@ export function TimelinePanel({
   const conditionsHeading = useRef<HTMLHeadingElement>(null)
   const statusRef = useRef<HTMLSpanElement>(null)
   const highlightsHeading = useRef<HTMLHeadingElement>(null)
+  const nowHeading = useRef<HTMLHeadingElement>(null)
   const alarmPickerRef = useRef<HTMLSelectElement>(null)
   const [clueTab, setClueTab] = useState<ClueTab>('detection')
   // 症状から開いたら（同じ症状を選び直したときも）、その症状で最初に見る手掛かりのタブを開く（Issue #554）。
@@ -724,6 +727,33 @@ export function TimelinePanel({
     c.resultSettled && resultMatchesConditions && data !== null) {
     setEntryResult({ nonce: c.entryNonce, nearest: nearestAnchorId })
   }
+  // 症状の案内（Issue #554 の PR2）。メトリクスは読み込んだ結果の期間・vCenter・対象で開き、0 件は期間全体の手掛かりで数える
+  const symptomMetricScope = c.symptom && data ? {
+    from: data.from_utc,
+    to: data.to_utc,
+    vcenterId: (c.savedView ? c.conditions.vcenterId : c.loadedRequest?.vcenter_id) || null,
+    entityMoid: resultEntityMoid ?? null,
+    entityName: resultEntity?.trim() || null,
+  } : null
+  const symptomEmptyNotes = c.symptom ? emptyClueNotes({
+    data,
+    settled: !c.loading && c.error === null && resultMatchesConditions && c.savedView === null && !unresolvedEntity,
+    sources: resultSources,
+    logsNotCollected,
+  }) : null
+  // 一覧も空なら、一覧の「期間を広げる」（下の空の状態）があるので、案内にはボタンを重ねない
+  const listOffersWiden = data !== null && data.items.length === 0 && omittedMessages.length === 0 && !logsNotCollected
+  const symptomEmptyClues: SymptomEmptyClues | null = symptomEmptyNotes && data ? {
+    notes: symptomEmptyNotes.notes,
+    widen: !c.canWidenBackward ? { kind: 'limit' } : listOffersWiden ? { kind: 'list' } : { kind: 'backward', onWiden: c.widenBackward },
+    collection: {
+      from: data.from_utc,
+      to: data.to_utc,
+      vcenterId: c.loadedRequest?.vcenter_id || null,
+      vcenterCount: c.vcentersLoaded ? c.vcenters.length : null,
+      sources: resultSources,
+    },
+  } : null
   const markDone: typeof markDoneNow = (key, options) => {
     if (resultMatchesConditions) markDoneNow(key, options)
   }
@@ -1708,6 +1738,24 @@ export function TimelinePanel({
     }
   }
   const forwardStep = nextAction.forward
+  /** 症状の案内の「見るところ」の行き先へ移る。手掛かりはタブを開き、ほかは区画の見出しへ。 */
+  const openSymptomCheck = (place: Exclude<SymptomCheckPlace, null>) => {
+    switch (place) {
+      case 'clue-detection':
+      case 'clue-comparison':
+        if (selectedAlarm) selectAlarm('')
+        setClueTab(place === 'clue-detection' ? 'detection' : 'comparison')
+        return navigate(2, 'clues')
+      case 'now': return goTo(nowHeading.current)
+      case 'overview': return navigate(2, 'overview')
+      case 'list': return navigate(3, 'items')
+      // 影響範囲・負荷の高い VM・構成の差分は、どれも「絞った対象の影響範囲と変更」の区画にある
+      case 'impact':
+      case 'top-vms':
+      case 'config-diff':
+        return navigate(3, 'target')
+    }
+  }
   // 結果の知らせ（読み込みの状態・エラー・保存結果や再集計の注記・入口）が替わったら、落ち着くまで読み上げない。
   const announcementQuietKey = JSON.stringify([
     statusText, c.error?.message ?? null, investigationResult, c.entryNonce, c.savedView?.snapshotId ?? null, c.notice,
@@ -1870,6 +1918,10 @@ export function TimelinePanel({
           symptomStartRef.current?.focus()
         }}
         onNavigate={onNavigate}
+        metrics={symptomMetricScope}
+        onOpenInMetrics={onOpenInMetrics}
+        emptyClues={symptomEmptyClues}
+        onOpenCheck={openSymptomCheck}
       />
       <TimelineConditionBar
         ref={conditionsRef}
@@ -1884,7 +1936,7 @@ export function TimelinePanel({
       />
 
       <section className="timeline-now" aria-labelledby={nowHeadingId}>
-        <h2 id={nowHeadingId} className="timeline-group-title">今起きていること（期間に関係なし）</h2>
+        <h2 id={nowHeadingId} ref={nowHeading} tabIndex={-1} className="timeline-group-title">今起きていること（期間に関係なし）</h2>
         <div className="timeline-now__panels">
           <CurrentAlarms key={JSON.stringify([vcenterId, entityMoid, active])} vcenterId={vcenterId} entityMoid={entityMoid} active={active} refreshRevision={alarmRefreshRevision} showingSaved={c.savedView !== null} announceError={alarmAnnounceError} />
           <RunningTasks key={JSON.stringify(['running-tasks', vcenterId, entityMoid, active])} vcenterId={vcenterId} entityMoid={entityMoid} active={active} refreshRevision={alarmRefreshRevision} showingSaved={c.savedView !== null} announceError={alarmAnnounceError} />

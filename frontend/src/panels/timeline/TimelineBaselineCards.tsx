@@ -11,6 +11,7 @@ import type {
 } from '../../api/schemas/incidentTimelineView'
 import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
 import { correlationHash } from '../../routing/correlationRange'
+import { UNJUDGED_SUMMARY } from './baselineSummary'
 
 type Period = { from: string; to: string }
 
@@ -22,12 +23,6 @@ const UNJUDGED_TEXT: Record<Exclude<BaselineStatus, 'ok'>, string> = {
 }
 const OLD_SNAPSHOT_TEXT = '判定していません（この機能の前に保存した結果）'
 
-const UNJUDGED_SUMMARY: Record<Exclude<BaselineStatus, 'ok'>, string> = {
-  disabled: '平常との比較は無効',
-  warming_up: '平常との比較はならし中',
-  window_too_long: '平常との比較は未判定（期間が長い）',
-  out_of_range: '平常との比較は未判定（保持期間外）',
-}
 
 /** 整数は小数点なし、それ以外は小数 1 桁までで表す（書き出しの _compact と同じ）。 */
 function compact(value: number): string {
