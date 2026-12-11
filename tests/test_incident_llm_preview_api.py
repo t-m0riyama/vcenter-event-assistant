@@ -16,8 +16,8 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
-from fastapi import HTTPException
-from sqlalchemy import func, select
+from fastapi import Depends, HTTPException
+from sqlalchemy import delete, func, select
 
 from vcenter_event_assistant.api.schemas.incident_timeline_view import IncidentTimelineViewResponse
 from vcenter_event_assistant.db import session as db
@@ -150,6 +150,49 @@ async def test_preview_is_404_while_the_feature_is_off(client, builds):
     incident_id = await _incident(started_at=_now() - timedelta(hours=1))
     assert (await _preview(client, incident_id)).status_code == 404
     assert builds == [] and await _rows() == []
+
+
+@pytest.mark.parametrize("body", [{"kind": "bogus"}, {"kind": "report_draft", "extra": 1}])
+async def test_preview_is_404_before_checking_the_body_while_the_feature_is_off(client, builds, body):
+    incident_id = await _incident(started_at=_now() - timedelta(hours=1))
+    assert (await client.post(_path(incident_id), json=body)).status_code == 404
+
+
+async def test_preview_rate_limit_shares_the_timeline_bucket() -> None:
+    """プレビューはタイムラインを区画の数だけ組み立てるので、タイムラインの表示と同じ枠で数える（8 章）。"""
+    from vcenter_event_assistant.main import _rate_limit_spec
+
+    assert _rate_limit_spec("POST", "/api/incidents/abc/llm-texts/preview") == ("incident_timeline_view", 60)
+    assert _rate_limit_spec("POST", "/api/incidents//llm-texts/preview") is None
+    assert _rate_limit_spec("GET", "/api/incidents/abc/llm-texts/preview") is None
+
+
+async def test_auth_session_is_committed_before_the_preview_is_built(enabled, open_client, monkeypatch):
+    """認証の依存関係のセッションを確定させてから組み立てる（4.1 の 2。ファイルの SQLite で書き込みを塞がない）。"""
+    from vcenter_event_assistant.api import deps
+    from vcenter_event_assistant.api.routes import incident_llm_texts as route
+    from vcenter_event_assistant.main import create_app
+
+    app = create_app()
+    sessions: list[Any] = []
+
+    async def recording_session(settings=Depends(deps.get_app_settings)):
+        async for session in deps.get_session(settings):
+            sessions.append(session)
+            yield session
+
+    open_transactions: list[bool] = []
+
+    async def fake_create_preview(**kw: Any):
+        open_transactions.extend(session.in_transaction() for session in sessions)
+        raise preview_service.IncidentGone
+
+    app.dependency_overrides[deps.get_session] = recording_session
+    monkeypatch.setattr(route, "create_preview", fake_create_preview)
+    incident_id = await _incident(started_at=_now() - timedelta(hours=1))
+    async with open_client("operator", app=app) as c:
+        assert (await _preview(c, incident_id)).status_code == 404
+    assert open_transactions == [False]
 
 
 async def test_preview_is_503_without_llm(monkeypatch, client, builds):
@@ -305,6 +348,21 @@ async def test_upsert_failure_does_not_show_the_originals(incident_db):
 
 
 @pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_preview_of_an_incident_deleted_while_building_is_404(incident_db, enabled, client, monkeypatch):
+    """読んだ後、書く前にインシデントが消えたら、外部キーの違反を 404 にする（行は残らない）。"""
+    incident_id = await _incident(started_at=_now() - timedelta(hours=1))
+
+    async def deleting(session, body, *, owner_key):
+        async with db.session_scope(isolate_memory=True) as other:
+            await other.execute(delete(Incident).where(Incident.id == incident_id))
+        return _response(body.from_time, body.to_time)
+
+    monkeypatch.setattr(preview_service, "build_incident_timeline_view", deleting)
+    assert (await _preview(client, incident_id)).status_code == 404
+    assert await _rows() == []
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
 async def test_purge_compares_jst_times_in_utc(incident_db):
     """日本時間で書いた期限と日本時間の ``now`` を、UTC にそろえて比べる（PostgreSQL でも流す）。"""
     incident_id = await _incident()
@@ -453,9 +511,6 @@ async def test_saved_results_are_read_and_unreadable_ones_are_counted(enabled, c
     incident_id = await _incident(started_at=now - timedelta(hours=1))
     good, bad = uuid4(), uuid4()
     result = json.loads(_response(now - timedelta(hours=1), now).model_dump_json())
-    # PR #671（Issue #578 の G1）が保存の結果に足す欄。分類は「送らない」なので、入っていても送らない。
-    result |= {"impact": {"vms": ["CANARY-IMPACT"]}, "top_vms": [{"name": "CANARY-TOPVM"}],
-               "alarm_intervals": [{"name": "CANARY-ALARM"}], "omitted_sections": ["CANARY-OMITTED"]}
     snapshots = [
         IncidentTimelineManualSnapshot(id=sid, from_time=now, to_time=now, timestamp_utc=now, operator_note="CANARY-NOTE",
                                        build_request_payload={}, result_payload=payload, created_at=now)
@@ -466,36 +521,129 @@ async def test_saved_results_are_read_and_unreadable_ones_are_counted(enabled, c
     data = (await _preview(client, incident_id)).json()
     assert len(data["payload"]["saved_results"]) == 1
     assert data["unreadable_saved_results"] == 1
-    sent = json.dumps(data["payload"])
-    for canary in ("CANARY-NOTE", "CANARY-IMPACT", "CANARY-TOPVM", "CANARY-ALARM", "CANARY-OMITTED"):
-        assert canary not in sent
+    assert "CANARY-NOTE" not in json.dumps(data["payload"])
 
 
-async def test_sections_are_trimmed_to_the_token_limit(enabled, monkeypatch, client):
-    monkeypatch.setenv("LLM_CHAT_MAX_INPUT_TOKENS", "512")
+def _set_limit(monkeypatch, tokens: int) -> None:
+    assert tokens >= 512, tokens  # 設定の下限
+    monkeypatch.setenv("LLM_CHAT_MAX_INPUT_TOKENS", str(tokens))
     get_settings.cache_clear()
+
+
+def _tokens_without(payload: dict[str, Any], **drop: int) -> int:
+    """区画（``timelines``・``saved_results``）を後ろから ``drop`` の数だけ外したときの見積もり。"""
+    trimmed = dict(payload)
+    for key, n in drop.items():
+        trimmed[key] = trimmed[key][: len(trimmed[key]) - n]
+    return preview_service.estimate_tokens(preview_service.canonical_payload_json(trimmed))
+
+
+def _assert_hash_and_map(row: IncidentLlmPreview) -> None:
+    """ハッシュと見積もりは切り詰めた後の送る構造から作り、対応表は送る構造に出るトークンだけ。"""
+    text = preview_service.canonical_payload_json(row.payload)
+    assert hashlib.sha256(text.encode()).hexdigest() == row.input_sha256
+    assert preview_service.estimate_tokens(text) == row.estimated_input_tokens
+    assert all(token in text for token in row.reverse_map)
+
+
+@pytest.mark.parametrize("dropped", [1, 2])
+async def test_sections_are_trimmed_from_the_quietest_vcenter(enabled, monkeypatch, client, dropped):
     now = _now()
     vcs = [uuid4() for _ in range(3)]
     incident_id = await _incident(started_at=now - timedelta(hours=1))
-    await _add(*[_event(incident_id, vc, f"host-{i}", at=now) for i, vc in enumerate(vcs)])
+    # 写しの数を 3・2・1 にして、区画の順（写しの多い vCenter から）を決める。
+    await _add(*[_event(incident_id, vc, f"host-{i}", at=now) for i, vc in enumerate(vcs) for _ in range(3 - i)])
 
     async def fake(session, body, *, owner_key):
-        # 区画ごとに、その区画にだけ出る名前を 1 つ持たせる。
-        item = {"id": "event:1", "kind": "event", "timestamp_utc": now, "level": "error", "title": "t",
-                "entity_name": f"TRIM-ONLY-{body.vcenter_id}"}
-        return _response(body.from_time, body.to_time, items=[item], total_items=1)
+        # 区画ごとに、その区画にだけ出る名前を持たせる。
+        items = [{"id": f"event:{n}", "kind": "event", "timestamp_utc": now, "level": "error", "title": "t",
+                  "entity_name": f"TRIM-ONLY-{body.vcenter_id}-{n}"} for n in range(5)]
+        return _response(body.from_time, body.to_time, items=items, total_items=len(items))
 
     monkeypatch.setattr(preview_service, "build_incident_timeline_view", fake)
+    full = (await _preview(client, incident_id)).json()
+    assert len(full["payload"]["timelines"]) == 3 and full["token_trimmed"] == {"timelines": 0, "saved_results": 0}
+    _set_limit(monkeypatch, _tokens_without(full["payload"], timelines=dropped))
     data = (await _preview(client, incident_id)).json()
-    assert data["token_trimmed"]["timelines"] > 0
-    assert data["max_input_tokens"] == 512
+    assert data["token_trimmed"] == {"timelines": dropped, "saved_results": 0}
     [row] = await _rows()
-    assert row.payload == data["payload"]
-    # 切った区画にだけ出ていたトークンは、対応表に残さない。
-    text = preview_service.canonical_payload_json(row.payload)
-    assert all(token in text for token in row.reverse_map)
-    kept = {f"TRIM-ONLY-{vc}" for vc in vcs[: len(row.payload["timelines"])]}
-    assert {v for v in row.reverse_map.values() if v.startswith("TRIM-ONLY-")} == kept
+    assert row.payload == data["payload"] and len(row.payload["timelines"]) == 3 - dropped
+    _assert_hash_and_map(row)
+    # 残った区画の名前は対応表に残り、外した区画にだけ出た名前は残らない。
+    names = {v.rsplit("-", 1)[0] for v in row.reverse_map.values() if v.startswith("TRIM-ONLY-")}
+    assert names == {f"TRIM-ONLY-{vc}" for vc in vcs[: 3 - dropped]}
+
+
+async def test_saved_results_are_trimmed_from_the_oldest(enabled, monkeypatch, client, builds):
+    now = _now()
+    incident_id = await _incident(started_at=now - timedelta(hours=1))
+    saved = []
+    for age in (2, 1):  # 古いほうを先に足す
+        result = _response(now - timedelta(hours=1), now, highlights={"top_entities": [
+            {"entity_name": f"SAVED-{age}-{k}", "entity_type": "HostSystem", "item_count": 1, "first_seen_utc": now}
+            for k in range(10)]})
+        saved.append(IncidentTimelineManualSnapshot(
+            id=uuid4(), from_time=now, to_time=now, timestamp_utc=now, operator_note="", build_request_payload={},
+            result_payload=json.loads(result.model_dump_json()), created_at=now - timedelta(hours=age)))
+    await _add(*saved)
+    await _add(*[IncidentSnapshot(incident_id=incident_id, snapshot_id=s.id, added_by="t", added_at=now) for s in saved])
+    full = (await _preview(client, incident_id)).json()
+    assert len(full["payload"]["saved_results"]) == 2
+    _set_limit(monkeypatch, _tokens_without(full["payload"], timelines=1, saved_results=1))
+    data = (await _preview(client, incident_id)).json()
+    assert data["token_trimmed"] == {"timelines": 1, "saved_results": 1}
+    [row] = await _rows()
+    _assert_hash_and_map(row)
+    assert {v.rsplit("-", 1)[0] for v in row.reverse_map.values() if v.startswith("SAVED-")} == {"SAVED-1"}
+
+
+async def test_trimming_everything_still_returns_the_rest(enabled, monkeypatch, client, builds):
+    _set_limit(monkeypatch, 512)
+    now = _now()
+    incident_id = await _incident(started_at=now - timedelta(hours=1))
+    await _add(*[_event(incident_id, uuid4(), f"host-{i}", at=now) for i in range(30)])
+    data = (await _preview(client, incident_id)).json()
+    assert data["payload"]["timelines"] == [] and data["estimated_input_tokens"] > 512
+    [row] = await _rows()
+    _assert_hash_and_map(row)
+
+
+async def test_equal_counts_are_ordered_by_vcenter_and_entity_names(enabled, client, builds):
+    """写しの数が同じときは、vCenter の名前、対象の名前の順に並べる（ID の順にしない）。"""
+    now = _now()
+    vcs = sorted((uuid4() for _ in range(4)), key=str, reverse=True)  # ID の順と名前の順を逆にする
+    incident_id = await _incident(started_at=now - timedelta(hours=1))
+    rows = []
+    for n, vc in enumerate(vcs):
+        row = _event(incident_id, vc, f"host-{n}", at=now, name=f"esx-{9 - n}")
+        row.vcenter_name = f"vc-{n}"
+        rows.append(row)
+    await _add(*rows)
+    data = (await _preview(client, incident_id)).json()
+    assert data["vcenters"] == [str(vc) for vc in vcs[:3]] and data["vcenters_dropped"] == [str(vcs[3])]
+    data = (await _preview(client, incident_id, target_scope="linked")).json()
+    assert [t["vcenter_id"] for t in data["targets"]] == [str(vc) for vc in vcs[:3]]
+
+    same_vc = uuid4()
+    other = await _incident(started_at=now - timedelta(hours=1))
+    await _add(*[_event(other, same_vc, f"host-{n}", at=now, name=name) for n, name in enumerate(["b", "c", "a"])])
+    data = (await _preview(client, other, target_scope="linked")).json()
+    assert [t["entity_name"] for t in data["targets"]] == ["a", "b", "c"]
+
+
+def test_target_name_comes_from_the_latest_event_by_time_then_id() -> None:
+    """同じ対象の名前は、最も新しいイベント（同じ時刻なら id の大きいほう）の名前。DB の並びに依らない。"""
+    now = _now()
+    vc, incident_id = uuid4(), uuid4()
+    events = [_event(incident_id, vc, "host-1", at=now, name=name) for name in ("old", "new", "older")]
+    for row, row_id, at in zip(events, (1, 2, 3), (now, now, now - timedelta(minutes=1))):
+        row.id, row.occurred_at = row_id, at
+    alert = IncidentAlert(id=9, vcenter_id=vc, entity_moid="host-1", entity_name="alert",
+                          occurred_at=now + timedelta(days=1))
+    for order in (events, events[::-1]):
+        copies = preview_service.IncidentCopies(incident=Incident(), events=order, alerts=[alert])
+        [target], _, _ = preview_service.choose_targets(copies)
+        assert target.entity_name == "new"
 
 
 async def test_preview_with_the_real_timeline_builder(enabled, client):

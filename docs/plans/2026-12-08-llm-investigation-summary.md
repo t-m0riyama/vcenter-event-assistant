@@ -614,6 +614,14 @@ PR D1 で決めたこと（本文に記述が無かった点。2026-12-11）:
 - 「読めなかった材料」は、今は読めなかった保存の結果の数（`unreadable_saved_results`）だけである。広げた材料（PR B2〜B4）で足す。
 - 一時保存の書き込み（upsert）は `without_values`（9.4）で包む。読み取りと書き込みの間にインシデントが削除されたときは、外部キーの違反で失敗する（特別には扱わない。プレビューをやり直すと 404 になる）。
 - 時刻: インシデントの時刻は UTC で比べ、期間の前後は秒にそろえて判定する。応答の時刻は UTC（`Z`）で返す。
+- レビューを受けて決めたこと（2026-12-11）:
+  - 並べる順: 写しの数が同じ vCenter は、vCenter の名前（写しに残る、最も新しい写しの名前）の順、名前も同じなら ID の順にする。対象は、写しの数、vCenter の名前、対象の名前、moid の順にする（ID の文字列の順は、利用者が画面で追えないため使わない）。名前の無いものは後ろにする。
+  - 対象の名前: 最も新しいイベントの写し（同じ時刻なら id の大きいほう）の名前にする。イベントの写しに名前が無いときだけ、最も新しい通知の写しの名前を使う。DB の返す並びに依らない。
+  - レート制限: `POST /incidents/*/llm-texts/preview` は、タイムラインの表示と同じ枠（`incident_timeline_view`、60 秒）で数える（`main.py` の `_RATE_LIMITED_PATTERNS`）。区画の数（最大 5）だけタイムラインを組み立てるため。
+  - 確かめる順: 1 の確かめは依存関係（`_llm_summary_gate`）にし、本文の検査より前に行う。機能が無効なら、本文の欄が不正でも 404 を返す。ただし本文が JSON として読めないときは、FastAPI が依存関係より前に 422 を返す（変えない）。
+  - 途中の削除: 一時保存の書き込みが整合性の違反で失敗したら、インシデントの有無を読み直し、無ければ 404 にする。ほかの違反はそのまま 500 にする（値は `without_values` で落ちている）。
+  - 有限でない数: 出どころの無い数の欄（P）の NaN と無限大は送らない（`_scalar`。JSON の値として正しくないため）。
+  - PR #671 の後に足す確かめ: PR #671（Issue #578 の G1）が保存の結果に足す `impact`・`top_vms`・`alarm_intervals`・`omitted_sections` は、分類表で N（送らない）になる。PR #671 が main に入った後、保存した結果に本物の型に合う値で目印を入れ、`saved_results` が 1 件のまま目印が出ないことを `tests/test_incident_llm_preview_canaries.py` で確かめる。D1 の時点では、偽の形の値は型に合わず結果全体が「読めない」に回るため、テストに入れない。
 
 ### 4.2 生成
 
@@ -950,7 +958,7 @@ LLM の出力の根拠は、材料の短い ID（`E1`、`A2` など、リクエ�
   - 要求のたびの削除が失敗しても、プレビューと生成の要求は落ちないこと（PR D1・D2）。
 - 一時保存の書き込み（upsert）と消費が失敗したときの記録: SQLAlchemy のエラーの文には、パラメータとして対応表の原文が出る。ログに出す前に `exc.hide_parameters = True` にする（前例 `db/secret_storage_migration.py`）。原文がログに出ないことをテストで確かめる（PR D1・D2）。
 - 生成した文の保存（`save_llm_text`）が失敗したときも当てる（PR C2）: 送る値に本文・根拠・`input_sha256`・生成した人の名前が入る。`hide_parameters` だけでは足りない。PostgreSQL（asyncpg）は検査制約・NOT NULL の違反の文に `DETAIL: Failing row contains (...)` で行の値を入れ、SQLAlchemy の asyncpg の方言はその文を自分の例外の文に写して、元の例外を `__cause__` に残すため（手元の `.venv` の asyncpg と SQLAlchemy のソースで確かめた）。そこで `db/redacted_errors.py` の `without_values` で包み、同じ種類の例外を、元の DB の例外の型の名前と制約の名前だけの文で作り直して、`except` の外で送出する（連鎖を切る）。例外の `str`・`repr` と連鎖した例外（`__cause__`・`__context__`）に値が出ないことを、SQLite の実際の違反と、PostgreSQL の形を模した例外の 2 つで確かめる（`test_save_failure_message_hides_body_evidence_and_fingerprint`、`test_save_failure_hides_the_failing_row_postgres_puts_in_detail`）。PR D1・D2 の一時保存の upsert と消費も、この関数で包む（上の行の `hide_parameters` だけでは、対応表の原文が `DETAIL` に出る）。削除・一覧・1 件の取得の文が DB に渡す値は id と時刻だけで、本文・根拠は渡さない。
-- DEBUG のログ（PR D1 で確かめた。2026-12-11）: `LOG_LEVEL=DEBUG` で SQLite を使うと、第三者のロガー `aiosqlite` が実行した SQL をパラメータごと記録するので、一時保存の対応表の原文と、生成した文の本文がログに出る（C2 の保存とほかの表の書き込みも同じ）。アプリのロガーは DEBUG でも原文を出さないことをテストで確かめる。本番は DEBUG で動かさない前提とし、`aiosqlite` のロガーの抑止はこの機能では行わない（全体の記録の方針の話のため、別に決める）。
+- DEBUG のログ（PR D1。2026-12-11）: `LOG_LEVEL=DEBUG` では、DB のドライバのロガーが実行した SQL をパラメータごと記録し、一時保存の対応表の原文や生成した文の本文がログに出る（SQLite の `aiosqlite` で確かめた）。アプリとコレクタのワーカーのログの構成（`logging_config.py` の `DB_DRIVER_LOGGERS`）で、`aiosqlite`・`asyncpg` を INFO、`sqlalchemy.engine` を WARNING に固定し、`LOG_LEVEL` にかかわらず SQL とパラメータを出さない。INFO と DEBUG の両方で、プレビューの要求のログに目印が出ないことをテストで確かめる（`tests/test_incident_llm_preview_canaries.py`）。
 - LLM の呼び出しの間、データベースの書き込みを止めないこと。呼び出しの間に別の書き込み（インシデントの編集）を走らせ、成功することを確かめる。
 - LLM の呼び出しの間、認証の依存関係のセッションを含め、トランザクションの途中の接続を持たないこと（PostgreSQL で、呼び出しの間に `pg_stat_activity` に `idle in transaction` の接続が無いことを確かめる）。
 - 呼び出しの間にインシデントを削除すると、404 を返し、何も保存されないこと（SQLite と PostgreSQL の両方）。

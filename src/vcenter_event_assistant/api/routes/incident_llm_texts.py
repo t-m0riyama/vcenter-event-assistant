@@ -115,7 +115,12 @@ def require_llm_summary(settings: Settings) -> None:
         )
 
 
-@router.post("/incidents/{id}/llm-texts/preview", dependencies=[RequireOperator])
+def _llm_summary_gate(settings: Annotated[Settings, Depends(get_app_settings)]) -> None:
+    """依存関係として、本文の検査より前に確かめる（機能が無効なら、本文が不正でも 404）。"""
+    require_llm_summary(settings)
+
+
+@router.post("/incidents/{id}/llm-texts/preview", dependencies=[RequireOperator, Depends(_llm_summary_gate)])
 async def preview_llm_text(
     incident_id: IncidentId,
     body: IncidentLlmPreviewRequest,
@@ -124,7 +129,6 @@ async def preview_llm_text(
     settings: Annotated[Settings, Depends(get_app_settings)],
 ) -> IncidentLlmPreviewResponse:
     """送る構造・対応表・見積もりを返し、一時保存に入れる（計画書 4.1）。外部へは送らない。"""
-    require_llm_summary(settings)
     # 認証の依存関係のセッションを、組み立てと書き込みの前に確定させる（4.1 の 2）。
     await session.commit()
     try:

@@ -26,6 +26,7 @@ import tiktoken
 from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.api.schemas.incident_timeline_view import (
@@ -183,6 +184,11 @@ def decide_period(copies: IncidentCopies, now: datetime) -> Period:
     return Period(start, end, None)
 
 
+def _newest_first(rows: Sequence[Any], time_of: Any) -> list[Any]:
+    """時刻の新しい順、同じ時刻なら id の大きい順（DB の返す並びに依らない）。"""
+    return sorted(rows, key=lambda r: (as_utc(time_of(r)), r.id if r.id is not None else -1), reverse=True)
+
+
 def _vcenter_counts(copies: IncidentCopies) -> Counter[UUID]:
     counts: Counter[UUID] = Counter()
     for row in (*copies.events, *copies.alerts, *copies.logs):
@@ -191,13 +197,30 @@ def _vcenter_counts(copies: IncidentCopies) -> Counter[UUID]:
     return counts
 
 
-def _ranked(counts: Counter[Any]) -> list[Any]:
-    """件数の多い順。同じ件数は値の文字列の順（並びを毎回同じにする）。"""
-    return sorted(counts, key=lambda key: (-counts[key], str(key)))
+def _vcenter_names(copies: IncidentCopies) -> dict[UUID, str]:
+    """vCenter の名前は、写しに残る名前のうち最も新しい写しのもの（並べる順にだけ使い、送らない）。"""
+    names: dict[UUID, str] = {}
+    rows = [*_newest_first(copies.events, lambda r: r.occurred_at), *_newest_first(copies.alerts, lambda r: r.occurred_at),
+            *_newest_first(copies.logs, lambda r: r.effective_at)]
+    for row in rows:
+        if row.vcenter_id is not None and row.vcenter_name:
+            names.setdefault(row.vcenter_id, row.vcenter_name)
+    return names
+
+
+def _name_key(name: str | None) -> tuple[bool, str]:
+    """名前の順。名前の無いものは後ろ。"""
+    return (name is None, name or "")
+
+
+def _ranked_vcenters(copies: IncidentCopies) -> list[UUID]:
+    """写しの多い順。同じ数なら vCenter の名前の順、名前も同じなら ID の順（利用者が画面で追える順）。"""
+    counts, names = _vcenter_counts(copies), _vcenter_names(copies)
+    return sorted(counts, key=lambda vc: (-counts[vc], _name_key(names.get(vc)), str(vc)))
 
 
 def choose_vcenters(copies: IncidentCopies) -> tuple[list[UUID], list[UUID]]:
-    ranked = _ranked(_vcenter_counts(copies))
+    ranked = _ranked_vcenters(copies)
     return ranked[:MAX_VCENTERS], ranked[MAX_VCENTERS:]
 
 
@@ -209,18 +232,24 @@ def choose_targets(copies: IncidentCopies) -> tuple[list[Target], list[Target], 
     counts: Counter[tuple[UUID, str]] = Counter()
     names: dict[tuple[UUID, str], str] = {}
     unidentified = len(copies.logs)
-    for row in sorted((*copies.events, *copies.alerts), key=lambda r: as_utc(r.occurred_at)):
+    # 名前は最も新しいイベントの写しのもの。共通の対象の鍵の通知の entity_name は対象の名前ではないので、
+    # イベントの名前が無いときだけ、最も新しい通知の写しの名前を使う。
+    for row in (*_newest_first(copies.events, lambda r: r.occurred_at),
+                *_newest_first(copies.alerts, lambda r: r.occurred_at)):
         if row.vcenter_id is None or not row.entity_moid:
             unidentified += 1
             continue
         key = (row.vcenter_id, row.entity_moid)
         counts[key] += 1
-        # 共通の対象の鍵の通知の entity_name は対象の名前ではないので、イベントの名前を優先する。
-        if row.entity_name and (isinstance(row, IncidentEvent) or key not in names):
-            names[key] = row.entity_name
-    ranked = _ranked(counts)
+        if row.entity_name:
+            names.setdefault(key, row.entity_name)
+    vcenter_names = _vcenter_names(copies)
+    # 写しの多い順。同じ数なら vCenter の名前、対象の名前、moid の順。
+    ranked = sorted(counts, key=lambda key: (
+        -counts[key], _name_key(vcenter_names.get(key[0])), _name_key(names.get(key)), key[1], str(key[0]),
+    ))
     chosen, dropped = ranked[:MAX_TARGETS], ranked[MAX_TARGETS:]
-    vcenter_rank = _ranked(_vcenter_counts(copies))
+    vcenter_rank = _ranked_vcenters(copies)
     if len({vc for vc, _ in chosen}) > MAX_VCENTERS:
         kept_vcenters = [vc for vc in vcenter_rank if vc in {v for v, _ in chosen}][:MAX_VCENTERS]
         dropped = [key for key in chosen if key[0] not in kept_vcenters] + dropped
@@ -322,8 +351,15 @@ async def create_preview(
         "input_summary": _input_summary(payload, reverse_map), "estimated_input_tokens": tokens,
         "created_at": now, "expires_at": now + PREVIEW_TTL,
     }
-    async with session_scope(settings=settings, isolate_memory=True) as session:
-        await upsert_preview(session, values)
+    try:
+        async with session_scope(settings=settings, isolate_memory=True) as session:
+            await upsert_preview(session, values)
+    except IntegrityError:
+        # 読んだ後にインシデントが削除されると、外部キーの違反になる。そのときだけ 404 にする。
+        async with session_scope(settings=settings) as session:
+            if await session.get(Incident, incident_id) is None:
+                raise IncidentGone from None
+        raise
     retention_edge = now - timedelta(days=settings.event_retention_days)
     return Preview(
         row=IncidentLlmPreview(**values), period=period, vcenters=vcenters if target_scope == "all" else [],
