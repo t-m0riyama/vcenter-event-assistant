@@ -1,6 +1,7 @@
 from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from typing import Annotated, get_args
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -63,16 +64,33 @@ async def list_alert_rules(session: AsyncSession = Depends(get_session)):
 CAPTURE_EVIDENCE = "capture_evidence"
 
 
-def _audit_capture_evidence(request: Request, principal: Principal, operation: str, **fields: object) -> None:
+@dataclass(frozen=True)
+class AuditActor:
+    """監査に書く操作した人（名前・ID・接続元）。"""
+
+    username: str
+    user_id: uuid.UUID | None
+    ip: str | None
+
+
+async def _audit_actor(request: Request, principal: Principal = Depends(get_current_principal)) -> AuditActor:
+    return AuditActor(principal.username, principal.user_id, request.client.host if request.client else None)
+
+
+# ルートの引数の最後に置く（既定値つきにして、ルートを直接呼ぶテストの引数の並びを変えない）。
+Actor = Depends(_audit_actor)
+
+
+def _audit_capture_evidence(actor: AuditActor, operation: str, **fields: object) -> None:
     """発火時の材料（Issue #577）の設定を、確定の後に監査ログへ残す（PR E1c）。
 
     ルールの ID と値（読み込みは切り替わった数）だけを書く。ルールの名前・``config`` のほかの値は書かない。
     """
     audit(
         "alert_rule.capture_evidence",
-        username=principal.username,
-        user_id=principal.user_id,
-        ip=request.client.host if request.client else None,
+        username=actor.username,
+        user_id=actor.user_id,
+        ip=actor.ip,
         operation=operation,
         **fields,
     )
@@ -107,9 +125,8 @@ def _config_for_save(body: AlertRuleCreate) -> dict:
 @router.post("/rules", dependencies=[RequireAdmin], response_model=AlertRuleRead, status_code=status.HTTP_201_CREATED)
 async def create_alert_rule(
     body: AlertRuleCreate,
-    request: Request,
     session: AsyncSession = Depends(get_session),
-    principal: Principal = Depends(get_current_principal),
+    actor: AuditActor = Actor,
 ):
     config = _config_for_save(body)
     # 同名のルールがないかチェック
@@ -134,7 +151,7 @@ async def create_alert_rule(
     await session.refresh(rule)
     if CAPTURE_EVIDENCE in config:
         await session.commit()
-        _audit_capture_evidence(request, principal, "create", rule_id=rule.id, enabled=config[CAPTURE_EVIDENCE])
+        _audit_capture_evidence(actor, "create", rule_id=rule.id, enabled=config[CAPTURE_EVIDENCE])
     return rule
 
 async def _alert_rule_update_session(
@@ -148,9 +165,8 @@ async def _alert_rule_update_session(
 async def patch_alert_rule(
     rule_id: int,
     body: AlertRuleUpdate,
-    request: Request,
     session: AsyncSession = Depends(_alert_rule_update_session, scope="function"),
-    principal: Principal = Depends(get_current_principal),
+    actor: AuditActor = Actor,
 ):
     changes = body.model_dump(exclude={"revision"}, exclude_none=True)
     criteria = [AlertRule.id == rule_id, AlertRule.revision == body.revision]
@@ -190,7 +206,7 @@ async def patch_alert_rule(
         if body.config is not None and CAPTURE_EVIDENCE in body.config:
             await session.commit()
             _audit_capture_evidence(
-                request, principal, "update", rule_id=rule.id, enabled=body.config[CAPTURE_EVIDENCE],
+                actor, "update", rule_id=rule.id, enabled=body.config[CAPTURE_EVIDENCE],
             )
         return rule
 
@@ -219,9 +235,8 @@ async def delete_alert_rule(rule_id: int, session: AsyncSession = Depends(get_se
 @router.post("/rules/import", dependencies=[RequireAdmin], response_model=AlertRulesImportResponse)
 async def import_alert_rules(
     body: AlertRulesImportRequest,
-    request: Request,
     session: AsyncSession = Depends(get_session),
-    principal: Principal = Depends(get_current_principal),
+    actor: AuditActor = Actor,
 ) -> AlertRulesImportResponse:
     configs = [_config_for_save(rule) for rule in body.rules]
     names_in_file = [rule.name for rule in body.rules]
@@ -264,7 +279,7 @@ async def import_alert_rules(
     if before != after:
         await session.commit()
         _audit_capture_evidence(
-            request, principal, "import", enabled=len(after - before), disabled=len(before - after),
+            actor, "import", enabled=len(after - before), disabled=len(before - after),
         )
     return AlertRulesImportResponse(rules_count=rules_count)
 
