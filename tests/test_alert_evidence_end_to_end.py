@@ -27,7 +27,7 @@ from vcenter_event_assistant.db.models import (
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.jobs import scheduler
 from vcenter_event_assistant.services import alert_evidence
-from vcenter_event_assistant.services.alert_evidence import capture_alert_evidence
+from vcenter_event_assistant.services.alert_evidence import second_stage_margin
 from vcenter_event_assistant.services.alerting import notification_outbox as outbox
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
 from vcenter_event_assistant.services.alerting.notification.delivery_outcome import NotificationDeliveryOutcome
@@ -81,21 +81,23 @@ async def test_firing_to_complete(incident_db) -> None:
     capture = await _one(AlertEvidenceCapture)
     assert capture.capture_status == "pending"
 
-    first = await capture_alert_evidence(settings, now=as_utc(capture.fired_at))
-    assert (first.first_stage, first.second_stage) == (1, None)
+    # ジョブの関数（スケジューラが 60 秒ごとに呼ぶもの）を通す。時刻はジョブが読む今の時刻を差し替えて進める。
+    with patch.object(alert_evidence, "utcnow", return_value=as_utc(capture.fired_at)):
+        await scheduler.collect_alert_evidence(settings)
     capture = await _one(AlertEvidenceCapture)
     assert capture.capture_status == "partial"
     assert capture.evidence_payload is not None and capture.evidence_payload["schema_version"] == 1
     material = capture.evidence_payload
 
     due = as_utc(capture.capture_due_at)
-    second = await capture_alert_evidence(settings, now=due + timedelta(minutes=1))
-    assert second.second_stage == "complete"
+    with patch.object(alert_evidence, "utcnow", return_value=due + second_stage_margin(settings)):
+        await scheduler.collect_alert_evidence(settings)
     capture = await _one(AlertEvidenceCapture)
     snapshot = await _one(IncidentTimelineManualSnapshot)
     assert (capture.capture_status, capture.capture_error, capture.capture_attempts) == ("complete", None, 0)
     assert capture.evidence_payload == material  # 2 段目は材料に書かない
-    assert as_utc(capture.requested_to) == due == as_utc(snapshot.to_time)
+    # 期間は秒にそろえる（発火の時刻には秒未満が付く）。終わりは capture_due_at（余裕の分は延ばさない）。
+    assert as_utc(capture.requested_to) == due.replace(microsecond=0) == as_utc(snapshot.to_time)
     assert as_utc(capture.requested_from) == as_utc(snapshot.from_time)
     assert snapshot.result_payload is not None
     assert snapshot.view_request_payload["entity_moid"] == "host-1"

@@ -475,13 +475,24 @@ async def test_snapshot_retention_job_keeps_linked_and_recent_evidence() -> None
     assert old_unlinked not in {row.id for row in await _all(IncidentTimelineManualSnapshot)}
 
 
-@pytest.mark.parametrize(("after", "deadline"), [(360, 6), (61, 1)])
+# 既定の取り込みの間隔（イベント 120 秒・指標 300 秒）では、2 段目の余裕は 360 秒（6 分）。
+@pytest.mark.parametrize(("after", "deadline"), [(360, 6), (61, 1), (354, 6), (55, 1)])
 def test_evidence_window_rejects_after_not_shorter_than_deadline(after: int, deadline: int) -> None:
     with pytest.raises(ValueError, match="ALERT_EVIDENCE_AFTER_MINUTES"):
         Settings(alert_evidence_after_minutes=after, alert_evidence_deadline_hours=deadline)
 
 
-@pytest.mark.parametrize(("after", "deadline"), [(359, 6), (30, 1)])
+@pytest.mark.parametrize(("after", "deadline"), [(353, 6), (30, 1), (53, 1)])
 def test_evidence_window_accepts_after_shorter_than_deadline(after: int, deadline: int) -> None:
     settings = Settings(alert_evidence_after_minutes=after, alert_evidence_deadline_hours=deadline)
     assert (settings.alert_evidence_after_minutes, settings.alert_evidence_deadline_hours) == (after, deadline)
+
+
+def test_evidence_window_counts_the_ingestion_margin() -> None:
+    """2 段目の余裕は、イベントと指標の取り込みの間隔の大きいほう + 60 秒。期限の検証にも入る。"""
+    with pytest.raises(ValueError, match="ALERT_EVIDENCE_AFTER_MINUTES"):
+        Settings(alert_evidence_after_minutes=30, alert_evidence_deadline_hours=1, event_poll_interval_seconds=1741)
+    settings = Settings(
+        alert_evidence_after_minutes=30, alert_evidence_deadline_hours=1, event_poll_interval_seconds=1739,
+    )
+    assert settings.alert_evidence_second_stage_margin_seconds == 1799

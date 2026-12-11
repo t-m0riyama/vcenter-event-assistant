@@ -302,6 +302,10 @@ async def test_row_failure_counts_attempts_and_fails_on_the_third(caplog) -> Non
         await capture_alert_evidence(_settings(), now=now)
     row = await _row(capture_id)
     assert (row.capture_status, row.capture_attempts, row.evidence_payload) == ("failed", 3, None)
+    # 3 回目（failed）の文は、材料の有無の文にそろえる（1 段目の行には材料が無い）。
+    assert row.capture_error == (
+        "失敗: 1 段目の収集に失敗しました（RuntimeError）。この行に材料はありません（何も無かったという意味ではありません）。"
+    )
     assert f"capture_id={capture_id} rule_id={rule_id} error=RuntimeError" in caplog.text
     assert "host-secret-moid" not in caplog.text
     assert str(VC) not in caplog.text

@@ -136,4 +136,4 @@ async def test_row_failures_count_up_and_fail_on_the_third_postgres(incident_db)
         await capture_alert_evidence(_settings(), now=now)
     row = await _row(capture_id)
     assert (row.capture_status, row.capture_attempts) == ("failed", 3)
-    assert row.capture_error == "1 段目の収集に失敗しました（RuntimeError）。"
+    assert row.capture_error == alert_evidence.failure_text("失敗: 1 段目の収集に失敗しました（RuntimeError）。", False)

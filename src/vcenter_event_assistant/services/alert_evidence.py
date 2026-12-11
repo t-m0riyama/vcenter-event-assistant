@@ -599,16 +599,15 @@ async def _count_failure(
     attempts = capture.capture_attempts + 1
     last = attempts >= MAX_ATTEMPTS
     stage = 1 if status == "pending" else 2
+    attempt = _attempt_error(exc, stage=stage)
     values: dict[str, Any] = {
         "capture_attempts": attempts, "updated_at": now,
         "capture_status": case((last, "failed"), else_=status),
-        "capture_error": _attempt_error(exc, stage=stage),
+        # 3 回目（failed）の文は、材料の有無の文にそろえる（1 段目の行には材料が無い）。
+        "capture_error": case((last, failure_text(f"失敗: {attempt}", material)), else_=attempt),
     }
-    if stage == 2:
-        final = failure_text(f"失敗: {_attempt_error(exc, stage=2)}", material)
-        values["capture_error"] = case((last, final), else_=_attempt_error(exc, stage=2))
-        if not material:
-            values["evidence_payload"] = case((last, null()), else_=capture.evidence_payload)
+    if stage == 2 and not material:
+        values["evidence_payload"] = case((last, null()), else_=capture.evidence_payload)
     async with session_scope(settings=settings) as session:
         await _write(session.execute(
             update(capture).where(capture.id == capture_id, capture.capture_status == status).values(**values)
@@ -670,13 +669,26 @@ class _TimelineWork:
     material: bool
 
 
+def second_stage_margin(settings: Settings) -> timedelta:
+    """2 段目を ``capture_due_at`` からさらに待つ幅（取り込みの遅れの分。期間の終わりは延ばさない）。"""
+    return timedelta(seconds=settings.alert_evidence_second_stage_margin_seconds)
+
+
+def _whole_seconds(value: datetime) -> datetime:
+    return as_utc(value).replace(microsecond=0)
+
+
 def _with_window(
     view: IncidentTimelineViewRequest, *, from_time: datetime, to_time: datetime,
 ) -> IncidentTimelineViewRequest:
-    """期間を差し替えて検証し直す（90 日の上限などに当たれば ``ValidationError``）。"""
+    """期間を差し替えて検証し直す（90 日の上限などに当たれば ``ValidationError``）。
+
+    期間は秒に切り捨てる。発火の時刻に秒未満が付いていても、スナップショットの 4 つの欄・求めた期間・結果の
+    期間を一致させ、狭めたかどうか（求めた期間とスナップショットの期間の食い違い）を秒未満で誤らないため。
+    """
     raw = view.model_dump(mode="json", by_alias=True)
     return IncidentTimelineViewRequest.model_validate(
-        {**raw, "from": as_utc(from_time).isoformat(), "to": as_utc(to_time).isoformat()}
+        {**raw, "from": _whole_seconds(from_time).isoformat(), "to": _whole_seconds(to_time).isoformat()}
     )
 
 
@@ -946,10 +958,13 @@ async def capture_alert_evidence(
         failed += outcome == "failed"
     second: str | None = None
     if clock() - started <= budget_seconds:
+        # capture_due_at の直後は、後ろの幅のイベントと指標がまだ取り込まれていないことがある。取り込みの間隔の
+        # 分だけ待ってから集める（期間の終わりは capture_due_at のまま）。
+        ready = now - second_stage_margin(settings)
         async with session_scope(settings=settings) as session:
             due = (await session.execute(
                 select(AlertEvidenceCapture.id, AlertEvidenceCapture.rule_id)
-                .where(AlertEvidenceCapture.capture_status == "partial", AlertEvidenceCapture.capture_due_at <= now)
+                .where(AlertEvidenceCapture.capture_status == "partial", AlertEvidenceCapture.capture_due_at <= ready)
                 .order_by(AlertEvidenceCapture.capture_due_at, AlertEvidenceCapture.id)
                 .limit(SECOND_STAGE_BATCH)
             )).all()

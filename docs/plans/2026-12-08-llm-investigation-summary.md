@@ -478,7 +478,7 @@ Issue #579 は、機能追加で増える情報を、Issue #555 と Issue #557 �
 | 写し: ログ | `IncidentLog`（本文を除く） | 20 件（改訂 6 で決めた値。13.9 の決定の後に増えた写しのため、通知と同じ数にした） |
 | 写し: 診断 | `IncidentDiagnosticRun`（2.2 の欄） | 新しい順に 10 件（同上） |
 | 手掛かり | タイムラインの応答（vCenter ごと、または対象ごとの区画）。`highlights` と `items[]` | 手掛かりは種類ごとに 20 件（13.9）。`items[]` は手掛かりの 1 種類として 20 件 |
-| 保存した結果 | 紐付けたスナップショットのうち `result_payload` のあるもの。`highlights` だけ | 新しい順に 3 件。中の手掛かりは種類ごとに 20 件（同上） |
+| 保存した結果 | 紐付けたスナップショットのうち `result_payload` のあるもの。`highlights` だけ。アラートの発火時の材料の行のある自動のスナップショットは除き、数だけを `excluded_alert_evidence_results` に返す（Issue #577 の PR E1b。渡すかは後で別に決める） | 新しい順に 3 件。中の手掛かりは種類ごとに 20 件（同上） |
 
 - 障害パターンは `detected_pattern_rows` から送り、`detected_patterns` は送らない（2.3）。保存した結果で `detected_pattern_rows` が None のとき（この欄より前に保存した結果。1.5.1）は、`detected_patterns` を単独の検知の行として送る。
 - `items[]` の 20 件の選び方: `highlights.first_signal` の項目を先に入れ、残りを `level` の高い順（`critical`、`error`、`warning`、`info`）、`score` の高い順（None は後ろ）、`timestamp_utc` の古い順、`id` の順に並べて先頭から取る。
