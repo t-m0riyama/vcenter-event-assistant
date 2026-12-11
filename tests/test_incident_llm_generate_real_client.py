@@ -36,6 +36,11 @@ enabled = preview_api.enabled
 OUT = "OUTCANARY-5150"
 API_KEY = "sk-REAL-CLIENT-KEY"
 STATE: dict[str, Any] = {}
+#: 時間切れの試験で LLM の時間切れにする秒数。負荷が高いと、偽のサーバーが応答の見出しを返すまでに 0.5 秒を超えることがあり、
+#: そのときは要求が届く前に時間切れになって httpx の行も出ない。見出しを返すまでの余裕を十分に取る。
+SLOW_TIMEOUT_SECONDS = 3.0
+#: 起きたことを待つ上限（固定の時間で待たず、イベントが立つまで待つ。立たなければ失敗）。
+EVENT_WAIT_SECONDS = 60.0
 
 
 def _chunk(content: str | None, finish: str | None = None) -> str:
@@ -55,12 +60,15 @@ async def _completions(request: Request) -> Response:
         return JSONResponse({"error": {"message": f"bad request {OUT} echo: {user[:4000]}"}}, status_code=400)
     if mode == "slow":
         async def slow():
+            # 接続が切られるまで送り続ける（自然に終わって「切れた」と数えないよう、上限は試験の待ちより長くする）。
             try:
-                for _ in range(300):
+                yield ": keep\n\n"
+                STATE["streaming"].set()
+                for _ in range(int(EVENT_WAIT_SECONDS * 2 / 0.1)):
                     await asyncio.sleep(0.1)
                     yield ": keep\n\n"
             finally:
-                STATE["disconnected"] = True
+                STATE["disconnected"].set()
         return StreamingResponse(slow(), media_type="text/event-stream")
     if mode == "invalid":
         reply = f"not json {OUT}"
@@ -111,7 +119,7 @@ def debug_levels():
 
 @pytest.fixture
 def real_llm(monkeypatch, server, enabled, debug_levels):
-    STATE.update(mode="ok", requests=[], disconnected=False)
+    STATE.update(mode="ok", requests=[], streaming=threading.Event(), disconnected=threading.Event())
     monkeypatch.setenv("LLM_CHAT_PROVIDER", "openai_compatible")
     monkeypatch.setenv("LLM_CHAT_BASE_URL", server + "/v1")
     monkeypatch.setenv("LLM_CHAT_API_KEY", API_KEY)
@@ -133,7 +141,7 @@ async def _run(client, caplog) -> tuple[Any, str, list[str]]:
     with caplog.at_level(logging.DEBUG):
         response = await asyncio.wait_for(client.post(
             f"/api/incidents/{incident_id}/llm-texts",
-            json={"preview_id": preview["preview_id"], "input_sha256": preview["input_sha256"]}), 20)
+            json={"preview_id": preview["preview_id"], "input_sha256": preview["input_sha256"]}), EVENT_WAIT_SECONDS)
     logs = "\n".join(f"[{r.name}] {r.getMessage()} {r.exc_text or ''}" for r in caplog.records)
     # 外部のロガーの記録も捕まえていること（空振りでないこと）を、httpx の INFO の行で確かめる。
     assert "[httpx] HTTP Request: POST http://127.0.0.1:" in logs
@@ -163,12 +171,10 @@ async def test_failures_log_no_material_or_output(real_llm, client, caplog, mode
 
 async def test_timeout_logs_nothing_and_closes_the_connection(real_llm, client, caplog, monkeypatch):
     STATE["mode"] = "slow"
-    monkeypatch.setattr(generate_service, "llm_timeout_seconds", lambda settings: 0.5)
+    monkeypatch.setattr(generate_service, "llm_timeout_seconds", lambda settings: SLOW_TIMEOUT_SECONDS)
     response, logs, originals = await _run(client, caplog)
+    assert STATE["streaming"].is_set(), "偽のサーバーが送り始める前に時間切れになった"
     assert response.status_code == 504
     assert _leaks(logs, originals) == []
-    for _ in range(50):
-        if STATE["disconnected"]:
-            break
-        await asyncio.sleep(0.1)
-    assert STATE["disconnected"]
+    # 接続を閉じたことは、偽のサーバーの送る処理が終わったこと（イベント）で待つ。
+    assert await asyncio.to_thread(STATE["disconnected"].wait, EVENT_WAIT_SECONDS)
