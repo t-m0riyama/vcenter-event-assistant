@@ -107,6 +107,49 @@ describe('TimelineLlmSummary の混み合い（503）への対策', () => {
     expect(screen.getByRole('button', CONFIRM)).toBeEnabled()
   })
 
+  it('作っている間に選び直してから混み合いの 503 が返っても、古い選択ではやり直さない', async () => {
+    await renderSelected()
+    let fail!: (error: unknown) => void
+    api.previewIncidentLlmText.mockReturnValueOnce(new Promise((_resolve, reject) => { fail = reject }))
+    fireEvent.click(screen.getByRole('button', CONFIRM))
+    await advance(0)
+    fireEvent.change(screen.getByRole('combobox', { name: '種類' }), { target: { value: 'report_draft' } })
+    await act(async () => fail(BUSY))
+    expect(screen.queryByRole('button', { name: 'やり直しています…' })).toBeNull()
+    await advance(10_000)
+    expect(api.previewIncidentLlmText).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', CONFIRM)).toBeEnabled()
+  })
+
+  it('やり直しの直前にタイムラインを読み込んでいれば、読み込みが終わるまで待ってから作り直す', async () => {
+    const { rerender } = await renderSelected()
+    api.previewIncidentLlmText.mockRejectedValueOnce(BUSY).mockResolvedValueOnce(fresh())
+    fireEvent.click(screen.getByRole('button', CONFIRM))
+    await advance(0)
+    rerender(view(true))
+    await advance(10_000)
+    expect(api.previewIncidentLlmText).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: 'やり直しています…' })).toBeDisabled()
+    rerender(view(false))
+    await advance(0)
+    expect(api.previewIncidentLlmText).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('region', { name: '送る内容の確認' })).toBeInTheDocument()
+  })
+
+  it('タイムラインの読み込みが終わるのを待つ間に選び直したら、古い選択ではやり直さない', async () => {
+    const { rerender } = await renderSelected()
+    api.previewIncidentLlmText.mockRejectedValueOnce(BUSY)
+    fireEvent.click(screen.getByRole('button', CONFIRM))
+    await advance(0)
+    rerender(view(true))
+    await advance(2_000)
+    fireEvent.change(screen.getByRole('combobox', { name: '種類' }), { target: { value: 'report_draft' } })
+    rerender(view(false))
+    await advance(10_000)
+    expect(api.previewIncidentLlmText).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('region', { name: '送る内容の確認' })).toBeNull()
+  })
+
   it('やり直しを待つ間に範囲を切り替えたら、待ちを止めて新しい範囲ですぐ作る', async () => {
     await renderSelected()
     api.previewIncidentLlmText.mockRejectedValueOnce(BUSY).mockResolvedValueOnce(fresh())

@@ -177,7 +177,36 @@ export function TimelineLlmSummary({
   /** タイムラインの読み込みが終わってから送る、範囲の切り替えによる作り直し。 */
   const afterTimeline = useRef<Choice | null>(null)
   const timelineLoadingRef = useRef(timelineLoading)
-  useEffect(() => { timelineLoadingRef.current = timelineLoading }, [timelineLoading])
+  /** タイムラインの読み込みが終わるのを待っている、やり直しの続き。 */
+  const timelineIdle = useRef(new Set<() => void>())
+  useEffect(() => {
+    timelineLoadingRef.current = timelineLoading
+    if (timelineLoading) return
+    const waiting = [...timelineIdle.current]
+    timelineIdle.current.clear()
+    for (const resume of waiting) resume()
+  }, [timelineLoading])
+  /** タイムラインを読み込んでいれば、終わるまで待つ。`signal` が止まったら投げる。 */
+  const untilTimelineIdle = (signal: AbortSignal) => new Promise<void>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason)
+      return
+    }
+    if (!timelineLoadingRef.current) {
+      resolve()
+      return
+    }
+    const onAbort = () => {
+      timelineIdle.current.delete(resume)
+      reject(signal.reason)
+    }
+    const resume = () => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }
+    timelineIdle.current.add(resume)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
   /** 一覧を読み終えたときに、その時点の選択と照らし合わせるため。 */
   const choiceRef = useRef(choice)
   useEffect(() => { choiceRef.current = choice }, [choice])
@@ -330,6 +359,7 @@ export function TimelineLlmSummary({
     }
     const request = () => previewIncidentLlmText(next.incidentId, { kind: next.kind, target_scope: next.scope }, controller.signal)
     // 集計の枠の取り合い（503）だけ、少し待って 1 回やり直す。待つ間に選び直したら、待ちを止めて捨てる（世代）。
+    // 503 が返る前に選び直したときは止める待ちがまだ無いので、待ちを始める前にも世代を見る。
     const attempt = request().catch(async (err: unknown) => {
       if (!isAggregationBusy(err) || generation.current !== mine) throw err
       const wait = new AbortController()
@@ -337,6 +367,8 @@ export function TimelineLlmSummary({
       setRetrying(true)
       try {
         await waitForRetryAfter(BUSY_RETRY_SECONDS, wait.signal)
+        // 待つ間にタイムラインの読み込みが始まっていたら、終わるまで待つ（同じ集計の枠を取り合わない）。
+        await untilTimelineIdle(wait.signal)
       } catch {
         throw err
       } finally {
