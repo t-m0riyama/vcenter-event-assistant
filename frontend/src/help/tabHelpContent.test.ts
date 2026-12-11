@@ -76,6 +76,14 @@ describe('tabHelpContent', () => {
     expect(summary).toContain('通知するかどうかと時期は変わりません')
   })
 
+  it('アラート設定のヘルプで発火の時点の材料の保存を説明する（Issue #577）', () => {
+    const { summary } = resolveTabHelp('settings', 'alerts')
+    expect(summary).toContain('「発火の時点の材料を保存する」')
+    expect(summary).toContain('既定はオフ')
+    expect(summary).toContain('チャット（LLM）には渡しません')
+    expect(summary).toContain('ALERT_EVIDENCE_MAX_PER_DAY=0')
+  })
+
   it('タイムラインのヘルプで障害パターンの過去の回数を説明する（Issue #574）', () => {
     const { summary } = MAIN_TAB_HELP.timeline
     expect(summary).toContain('過去の回数')

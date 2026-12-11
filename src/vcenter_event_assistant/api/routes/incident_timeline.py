@@ -41,6 +41,7 @@ from vcenter_event_assistant.api.schemas.incident_timeline_view import (
     IncidentTimelineViewResponse,
 )
 from vcenter_event_assistant.db.models import IncidentTimelineManualSnapshot, VCenter
+from vcenter_event_assistant.services.alert_evidence_report import EvidenceSource, read_evidence_sources
 from vcenter_event_assistant.services.incident_timeline_storage import (
     json_utf8_size as _json_utf8_size,
 )
@@ -357,9 +358,15 @@ def _generate_saved_export(
     export_format: ExportFormat,
     zone: ZoneInfo,
     exported_at: datetime,
+    evidence: EvidenceSource | None = None,
 ) -> tuple[str, bytes]:
-    """保存した結果を読み、再集計せずに資料を作る。"""
-    result = _result_for_response(row) if row.snapshot_kind == "manual" else None
+    """保存した結果を読み、再集計せずに資料を作る。
+
+    自動の行（発火で作った行）も、結果があれば出力する（Issue #577 の PR E2）。アラートの根拠と、発火時の材料の
+    行（``evidence``）を報告書と ``evidence.json`` に入れる。結果の無い行は、材料があっても 409（材料は
+    インシデントの出力で出す）。
+    """
+    result = _result_for_response(row)
     if result is None:
         raise HTTPException(
             status_code=409,
@@ -369,8 +376,11 @@ def _generate_saved_export(
             ),
             headers={"X-VEA-Error-Code": "snapshot_result_missing"},
         )
+    auto = row.snapshot_kind == "auto"
     snapshot = SavedSnapshotSource(
-        row.id, row.created_at or row.timestamp_utc, row.operator_note
+        row.id, row.created_at or row.timestamp_utc, row.operator_note,
+        trigger_evidence=row.trigger_evidence if auto and isinstance(row.trigger_evidence, dict) else None,
+        evidence=evidence,
     )
     return generate_investigation_export(
         result,
@@ -399,12 +409,14 @@ async def get_manual_snapshot_export(
     with ExitStack() as slot:
         slot.enter_context(timeline_aggregation_slot(principal_owner_key(principal)))
         row = await _get_snapshot(session, snapshot_id)
+        # 材料の行は、セッションの中で読んで値に移す（スレッドの中で遅延読み込みをしない）。
+        evidence = (await read_evidence_sources(session, [row.id])).get(row.id)
         # 要求の終了でセッションが閉じても、読み込んだ列をスレッドから参照できるようにする。
         session.expunge(row)
         return await run_export(
             slot,
             partial(
-                _generate_saved_export, row, format, zone, datetime.now(timezone.utc)
+                _generate_saved_export, row, format, zone, datetime.now(timezone.utc), evidence
             ),
             format,
             "Incident timeline",

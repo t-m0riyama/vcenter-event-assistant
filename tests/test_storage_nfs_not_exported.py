@@ -128,6 +128,9 @@ GUARDED = (
     "api.diagnostics_audit",
     # Issue #555 の PR D1: LLM に送る構造を組み立てるプレビュー（計画書 9.1）。
     "services.incident_llm_preview",
+    # Issue #577 の PR E2: 発火時の材料を調査資料の出力（タイムライン・インシデント）に入れる書式。材料は
+    # services.alert_evidence が集める（READERS）。書式はそれを import せず、保存した材料だけを読む。
+    "services.alert_evidence_report",
     # Issue #555 の PR D2b: 一時保存の構造を LLM に送り、戻した文を保存する生成（計画書 9.1）。
     "services.incident_llm_generate",
 )
@@ -284,6 +287,23 @@ def test_guarded_modules_do_not_reach_the_llm_texts():
     assert all(module in sources for module in LLM_TEXT_MODULES)
     entries = guarded_entries(sources)
     assert material_violations(entries, sources, LLM_TEXT_MODULES, LLM_TEXT_ENTRIES) == []
+
+
+# 発火時の材料（Issue #577）を出力に入れる書式。LLM・チャット・ダイジェスト・通知から import で届かないことを
+# 固定する（材料は LLM に渡さない。PR E1b の決定）。届いてよいのは調査資料の出力の入口だけ。
+EVIDENCE_MODULES = frozenset({"services.alert_evidence_report"})
+EVIDENCE_ENTRIES = frozenset({
+    "services.alert_evidence_report",
+    "services.incident_export",
+    "services.incident_timeline_export",
+})
+
+
+def test_guarded_modules_other_than_exports_do_not_reach_the_evidence_report():
+    sources = load_sources()
+    assert all(module in sources for module in EVIDENCE_MODULES)
+    entries = guarded_entries(sources)
+    assert material_violations(entries, sources, EVIDENCE_MODULES, EVIDENCE_ENTRIES) == []
 
 
 def test_generation_does_not_reach_the_timeline_or_the_material():

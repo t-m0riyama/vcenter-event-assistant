@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 from collections.abc import Iterable
+from typing import Any
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import chain
@@ -27,6 +28,12 @@ from vcenter_event_assistant.api.schemas.incident_timeline_view import (
     TimelineSource,
 )
 from vcenter_event_assistant.rules.config_changes import CONFIG_CHANGE_LABELS
+from vcenter_event_assistant.services.alert_evidence_report import (
+    EvidenceSource,
+    evidence_document,
+    evidence_lines,
+    trigger_lines,
+)
 from vcenter_event_assistant.services.incident_timeline_view import (
     OVERVIEW_FIELDS,
     select_without_anchor,
@@ -125,6 +132,9 @@ class SavedSnapshotSource:
     id: UUID
     saved_at: datetime
     operator_note: str
+    # 自動のスナップショット（発火で作った行）のアラートの根拠と、発火時の材料の行（Issue #577 の PR E2）。
+    trigger_evidence: dict[str, Any] | None = None
+    evidence: EvidenceSource | None = None
 
 
 def _vcenter_name(
@@ -637,6 +647,11 @@ def _report(
     lines.extend(
         ("", "## 条件", "", *_conditions(result, request, zone, current_vcenter_name))
     )
+    if snapshot is not None and snapshot.trigger_evidence is not None:
+        lines.extend(("", "## アラートの根拠", "", *trigger_lines(snapshot.trigger_evidence, zone)))
+    if snapshot is not None and snapshot.evidence is not None:
+        lines.extend(("", "## 発火時の材料", "", *evidence_lines(snapshot.evidence, zone)))
+        lines.append("- 材料の全体は、ZIP の出力の evidence.json に入れます（報告書には件数と時刻だけを書きます）。")
     if snapshot is not None:
         lines.extend(("", "## メモ", "", _note(snapshot.operator_note)))
     lines.extend(("", "## 概要", "", *_overview(result)))
@@ -1001,7 +1016,7 @@ def generate_investigation_export(
     if export_format == "md":
         return f"{filename}.md", report
 
-    files = (
+    files: tuple[tuple[str, bytes], ...] = (
         ("report.md", report),
         ("items.csv", _items_csv(result, zone)),
         ("overview.csv", _overview_csv(result, zone)),
@@ -1013,4 +1028,6 @@ def generate_investigation_export(
             ),
         ),
     )
+    if snapshot is not None and snapshot.evidence is not None:
+        files += (("evidence.json", _json(evidence_document(snapshot.evidence))),)
     return f"{filename}.zip", zip_bytes(files, local)
