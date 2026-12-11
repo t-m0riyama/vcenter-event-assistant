@@ -40,6 +40,11 @@ from vcenter_event_assistant.services.event_patterns.grouping import (
     group_detections,
 )
 from vcenter_event_assistant.services.event_patterns.query import query_event_patterns
+from vcenter_event_assistant.services.event_patterns.record_bound import (
+    events_kept_from,
+    recording_lower_bound,
+    safe_event_floor,
+)
 from vcenter_event_assistant.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -364,13 +369,14 @@ async def _settle_counts(
 async def _late_from(
     session: AsyncSession, after_id: int | None, vcenter_id: UUID, max_id: int,
     window_from: datetime, *, settings: Settings, now: datetime,
-) -> tuple[datetime | None, bool]:
-    """前の回より後に入った、パターンの手順の種別のイベントが窓より古ければ、その時刻（保持期間を下限に）。
+) -> tuple[datetime | None, datetime | None]:
+    """前の回より後に入った、パターンの手順の種別のイベントが窓より古ければ、読む範囲の始まり（保持期間を下限に）。
 
-    2 つ目は、保持期間の下限で切ったか（それより古いイベントを読めない）。
+    2 つ目は、その一番古い時刻（切る前）。消えたイベントの期間に掛かるかは、読み終えてから
+    ``safe_event_floor`` と比べる（削除のジョブが読んでいる間に進めることがある）。
     """
     if after_id is None:
-        return None, False
+        return None, None
     oldest = await session.scalar(
         select(func.min(EventRecord.occurred_at)).where(
             EventRecord.vcenter_id == vcenter_id,
@@ -380,9 +386,9 @@ async def _late_from(
         )
     )
     if oldest is None or as_utc(oldest) >= window_from:
-        return None, False
+        return None, None
     floor = now - timedelta(days=settings.event_retention_days)
-    return min(max(as_utc(oldest), floor), window_from), as_utc(oldest) < floor
+    return min(max(as_utc(oldest), floor), window_from), as_utc(oldest)
 
 
 def _holes(
@@ -438,7 +444,7 @@ async def record_detections_for_vcenter(
         )
     after_id = None if cursor is None else 0 if reset else cursor.last_event_id
     window_from = now - timedelta(minutes=settings.detection_record_window_minutes)
-    late_from, late_clipped = await _late_from(
+    late_from, late_oldest = await _late_from(
         session, after_id, vcenter_id, max_id, window_from, settings=settings, now=now,
     )
 
@@ -508,9 +514,14 @@ async def record_detections_for_vcenter(
         if isinstance(row, DetectionGroup):
             units.append(replace(_group_unit(row, relations), read=late_read))
     facts = await _event_facts(session, units)
+    # イベントが残っている始まりは、読み終えてから決める（読んでいる間に削除が確定しても、その締め切りが見える）。
+    # 消えたイベントは、それより問い合わせの幅だけ後までに終わる検知を作れなくする。
+    kept_from = await events_kept_from(session, vcenter_id, settings=settings, now=now)
+    safe_floor = safe_event_floor(kept_from)
+    late_clipped = late_oldest is not None and late_oldest < safe_floor
     holes = _holes(
         cursor, late_clipped=late_clipped, late_omitted=late_omitted, omitted=omitted,
-        retention_floor=retention_floor,
+        retention_floor=safe_floor,
     )
     if holes:
         logger.warning(
@@ -529,7 +540,10 @@ async def record_detections_for_vcenter(
     # 告げてしまう）。窓を読めた回は、窓の始まりより後に終わった検知をすべて記録している（問い合わせは窓の前を
     # 幅だけ読み、窓に掛かる検知を返す）ので窓の始まり。窓を行数の上限で省いた回は、その回の時刻。
     # 穴が遅れた範囲・保持期間だけなら、穴より前が確かでないだけなので、窓の始まりに進める。
-    certain_from = now if omitted else window_from
+    # 下限の規則（記録の保持期間・イベントが残っている始まり）は record_bound.recording_lower_bound に集める。
+    certain_from = recording_lower_bound(
+        now if omitted else window_from, now=now, settings=settings, events_kept_from=kept_from,
+    )
     if cursor is None:
         cursor = EventPatternRecordCursor(
             vcenter_id=vcenter_id, last_event_id=0, recorded_since=certain_from, updated_at=now,
@@ -669,9 +683,8 @@ async def recording_states(
         )
         .where(EventPatternRecordCursor.vcenter_id.in_(sorted(ids)))
     )).all():
-        since = as_utc(started)
-        if window_days is not None:
-            since = max(since, now - timedelta(days=window_days))
+        # 読む側はイベントの保持期間を見ない（記録の行はイベントより長く残す）。記録の保持期間だけで切り上げる。
+        since = recording_lower_bound(as_utc(started), now=now, settings=settings)
         if as_utc(updated) < now - stale_after(settings):
             states[vid] = RecordingState(False, since, window_days, "stale")
         else:
