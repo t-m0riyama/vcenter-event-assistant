@@ -3,12 +3,18 @@ import uuid
 from collections.abc import AsyncIterator
 from typing import Annotated, get_args
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import case, delete, desc, func, literal, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
-from vcenter_event_assistant.api.auth_deps import RequireAdmin, RequireOperator, RequireViewer
+from vcenter_event_assistant.api.auth_deps import (
+    Principal,
+    RequireAdmin,
+    RequireOperator,
+    RequireViewer,
+    get_current_principal,
+)
 from vcenter_event_assistant.api.deps import get_app_settings, get_session
 from vcenter_event_assistant.api.import_guards import reject_empty_destructive_import
 from vcenter_event_assistant.api.schemas import (
@@ -22,6 +28,7 @@ from vcenter_event_assistant.api.schemas.alerts import (
     ensure_alert_rule_config_json,
     validate_alert_rule_config,
 )
+from vcenter_event_assistant.auth.audit import audit
 from vcenter_event_assistant.db.models import AlertRule, AlertHistory, AlertState
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.alert_history_read import AlertHistoryTarget, resolve_alert_history_targets
@@ -52,6 +59,21 @@ async def list_alert_rules(session: AsyncSession = Depends(get_session)):
     res = await session.execute(select(AlertRule).order_by(AlertRule.name.asc()))
     return list(res.scalars().all())
 
+def _audit_capture_evidence(request: Request, principal: Principal, operation: str, **fields: object) -> None:
+    """発火時の材料（Issue #577）の設定を送った操作を、確定の後に監査ログへ残す。
+
+    ルールの名前・鍵・``config`` のほかの値は書かない（ルールの ID と ``capture_evidence`` の値だけ）。
+    """
+    audit(
+        "alert_rule.capture_evidence",
+        username=principal.username,
+        user_id=principal.user_id,
+        ip=request.client.host if request.client else None,
+        operation=operation,
+        **fields,
+    )
+
+
 def _config_for_save(body: AlertRuleCreate) -> dict:
     try:
         ensure_alert_rule_config_json(body.config)
@@ -61,7 +83,12 @@ def _config_for_save(body: AlertRuleCreate) -> dict:
 
 
 @router.post("/rules", dependencies=[RequireAdmin], response_model=AlertRuleRead, status_code=status.HTTP_201_CREATED)
-async def create_alert_rule(body: AlertRuleCreate, session: AsyncSession = Depends(get_session)):
+async def create_alert_rule(
+    body: AlertRuleCreate,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    principal: Principal = Depends(get_current_principal),
+):
     config = _config_for_save(body)
     # 同名のルールがないかチェック
     res = await session.execute(select(AlertRule.id).where(AlertRule.name == body.name))
@@ -83,6 +110,9 @@ async def create_alert_rule(body: AlertRuleCreate, session: AsyncSession = Depen
             raise HTTPException(status_code=409, detail="Alert rule with this name already exists") from exc
         raise
     await session.refresh(rule)
+    if "capture_evidence" in config:
+        await session.commit()
+        _audit_capture_evidence(request, principal, "create", rule_id=rule.id, enabled=config["capture_evidence"])
     return rule
 
 async def _alert_rule_update_session(
@@ -96,7 +126,9 @@ async def _alert_rule_update_session(
 async def patch_alert_rule(
     rule_id: int,
     body: AlertRuleUpdate,
+    request: Request,
     session: AsyncSession = Depends(_alert_rule_update_session, scope="function"),
+    principal: Principal = Depends(get_current_principal),
 ):
     changes = body.model_dump(exclude={"revision"}, exclude_none=True)
     criteria = [AlertRule.id == rule_id, AlertRule.revision == body.revision]
@@ -135,6 +167,11 @@ async def patch_alert_rule(
             raise HTTPException(status_code=409, detail="Alert rule with this name already exists") from exc
         raise
     if rule is not None:
+        if body.config is not None and "capture_evidence" in body.config:
+            await session.commit()
+            _audit_capture_evidence(
+                request, principal, "update", rule_id=rule.id, enabled=body.config["capture_evidence"],
+            )
         return rule
 
     existing = (await session.execute(
@@ -162,7 +199,9 @@ async def delete_alert_rule(rule_id: int, session: AsyncSession = Depends(get_se
 @router.post("/rules/import", dependencies=[RequireAdmin], response_model=AlertRulesImportResponse)
 async def import_alert_rules(
     body: AlertRulesImportRequest,
+    request: Request,
     session: AsyncSession = Depends(get_session),
+    principal: Principal = Depends(get_current_principal),
 ) -> AlertRulesImportResponse:
     configs = [_config_for_save(rule) for rule in body.rules]
     names_in_file = [rule.name for rule in body.rules]
@@ -199,6 +238,14 @@ async def import_alert_rules(
         await session.execute(delete(AlertRule).where(~AlertRule.name.in_(names_in_file)))
 
     rules_count = (await session.execute(select(func.count()).select_from(AlertRule))).scalar_one()
+    # 読み込みは名前で上書きするので ID を数えず、送った件数だけを残す（鍵の無いルールは上書きでオフになる）。
+    if any("capture_evidence" in config for config in configs):
+        await session.commit()
+        _audit_capture_evidence(
+            request, principal, "import",
+            enabled_rules=sum(1 for config in configs if config.get("capture_evidence") is True),
+            disabled_rules=sum(1 for config in configs if config.get("capture_evidence") is False),
+        )
     return AlertRulesImportResponse(rules_count=rules_count)
 
 def _history_item_to_read(

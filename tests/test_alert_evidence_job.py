@@ -336,10 +336,15 @@ async def test_expiry_runs_before_collecting_and_keeps_partial_material() -> Non
 
 
 async def test_rows_before_the_deadline_are_kept_even_if_late() -> None:
+    """期限の前なら遅れても集める。``capture_due_at`` も過ぎていれば、同じ回で 2 段目まで進む（PR E1b）。"""
     now = _now()
     capture_id, _ = await _capture(now=now, vcenter_id=None, deadline_hours=1)
-    await capture_alert_evidence(_settings(), now=now + timedelta(minutes=58))
-    assert (await _row(capture_id)).capture_status == "partial"
+    later = now + timedelta(minutes=58)
+    summary = await capture_alert_evidence(_settings(), now=later)
+    assert (summary.first_stage, summary.second_stage) == (1, "complete")
+    row = await _row(capture_id)
+    assert row.capture_status == "complete"
+    assert row.evidence_payload["captured_at"] == later.isoformat()
 
 
 # ---- 大きさ -------------------------------------------------------------------------------------
