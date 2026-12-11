@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import uuid
 from dataclasses import dataclass
@@ -23,6 +24,8 @@ from vcenter_event_assistant.db.models import (
 from vcenter_event_assistant.services.alerting.alert_entity_resolution import metric_probe
 from vcenter_event_assistant.services.alerting.alert_eval_common import parse_event_pattern_context_key
 from vcenter_event_assistant.settings import Settings
+
+logger = logging.getLogger(__name__)
 
 _CONTEXT_SLUG_RE = re.compile(r"[^a-z0-9]+")
 
@@ -86,8 +89,24 @@ async def persist_alert_rule_firing_snapshot(
         to_time=to_time,
         lookback_hours=lookback_hours,
     )
+    view_request_payload: dict[str, Any] | None = None
     if evidence_target is not None:
-        build_body.vcenter_id = evidence_target.vcenter_id
+        try:
+            view_request_payload = IncidentTimelineViewRequest(
+                from_time=build_body.from_time,
+                to_time=build_body.to_time,
+                vcenter_id=evidence_target.vcenter_id,
+                entity_moid=evidence_target.entity_moid,
+                anchor_time=fired_at.astimezone(timezone.utc),
+            ).model_dump(mode="json", by_alias=True)
+        except Exception as exc:
+            # 材料の条件を作れないときは、材料を集めない今までのスナップショットにする（材料の失敗は
+            # スナップショットと通知を止めない）。値は書かず、例外の型だけ残す。
+            logger.error(
+                "Alert evidence view request failed rule_id=%s error=%s", rule.id, type(exc).__name__,
+            )
+        else:
+            build_body.vcenter_id = evidence_target.vcenter_id
     trigger_id = format_alert_rule_trigger_id(rule_id=rule.id, context_key=state.context_key)
     normalized_timestamp = fired_at.astimezone(timezone.utc)
 
@@ -123,15 +142,9 @@ async def persist_alert_rule_firing_snapshot(
             "details": details,
         },
     )
-    if evidence_target is not None:
-        # None を代入すると JSON の null が入るので、渡されたときだけ設定する（モデルの注記）。
-        snapshot.view_request_payload = IncidentTimelineViewRequest(
-            from_time=build_body.from_time,
-            to_time=build_body.to_time,
-            vcenter_id=evidence_target.vcenter_id,
-            entity_moid=evidence_target.entity_moid,
-            anchor_time=normalized_timestamp,
-        ).model_dump(mode="json", by_alias=True)
+    if view_request_payload is not None:
+        # None を代入すると JSON の null が入るので、作れたときだけ設定する（モデルの注記）。
+        snapshot.view_request_payload = view_request_payload
     session.add(snapshot)
     return snapshot
 

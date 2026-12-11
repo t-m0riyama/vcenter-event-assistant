@@ -10,6 +10,7 @@ from email.utils import make_msgid
 from email.message import EmailMessage
 
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import StatementError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.alert_levels import alert_level_label_ja
@@ -19,6 +20,7 @@ from vcenter_event_assistant.db.models import (
     AlertRule,
     AlertState,
 )
+from vcenter_event_assistant.db.redacted_errors import redact_statement_error, without_values
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.alerting.alert_entity_resolution import (
     event_pattern_scope_label,
@@ -40,6 +42,7 @@ from vcenter_event_assistant.services.alerting.notification.renderer import (
     NotificationRenderer,
 )
 from vcenter_event_assistant.services.incident_timeline_snapshot import (
+    AlertEvidenceTarget,
     add_alert_evidence_capture,
     alert_evidence_target,
     alert_rule_captures_evidence,
@@ -90,6 +93,32 @@ async def _evidence_rule_config(session: AsyncSession, rule_id: int) -> dict | N
     return config if alert_rule_captures_evidence(config) else None
 
 
+def _evidence_failure(exc: BaseException) -> str:
+    """材料の失敗をログに書く文。例外の型と、読み取れたときの制約の名前だけ（SQL に送った値は書かない）。"""
+    if isinstance(exc, StatementError):
+        return str(redact_statement_error(exc).orig)
+    return type(exc).__name__
+
+
+def _evidence_target(pending: PendingAlertNotification, config: dict) -> AlertEvidenceTarget | None:
+    """材料の対象を計算する。失敗したら材料を集めない（None）。スナップショットと通知は止めない。"""
+    try:
+        return alert_evidence_target(
+            rule_type=pending.rule_type,
+            context_key=pending.context_key,
+            rule_config=config,
+            fired_at=as_utc(pending.fired_at),
+        )
+    except Exception as exc:
+        logger.error(
+            "Alert evidence target failed rule_id=%s context_key=%s error=%s",
+            pending.rule_id,
+            pending.context_key,
+            _evidence_failure(exc),
+        )
+        return None
+
+
 async def save_snapshot(
     session: AsyncSession,
     pending: PendingAlertNotification,
@@ -110,6 +139,7 @@ async def save_snapshot(
     try:
         async with session.begin_nested():
             config = await _evidence_rule_config(session, pending.rule_id)
+            target = None if config is None else _evidence_target(pending, config)
             snapshot = await persist_alert_rule_firing_snapshot(
                 session=session,
                 rule=rule,
@@ -117,14 +147,11 @@ async def save_snapshot(
                 details=str(pending.extra_context.get("details", "")),
                 to_time=to_time,
                 lookback_hours=settings.alert_snapshot_lookback_hours,
-                evidence_target=None if config is None else alert_evidence_target(
-                    rule_type=pending.rule_type,
-                    context_key=pending.context_key,
-                    rule_config=config,
-                    fired_at=as_utc(pending.fired_at),
-                ),
+                evidence_target=target,
             )
-            if config is not None and snapshot is not None:
+            # 表示の条件（view_request_payload）を作れた行だけに材料の行を付ける。作れなかったときは、
+            # persist の側で今までと同じスナップショットにしている。
+            if target is not None and snapshot is not None and snapshot.view_request_payload is not None:
                 # スナップショットを先に書いてから、材料の行を内側のセーブポイントで書く（失敗を内側で戻す）。
                 await session.flush()
                 try:
@@ -139,12 +166,16 @@ async def save_snapshot(
                             settings=settings,
                             now=now or utc_now(),
                         )
-                        await session.flush()
-                except Exception:
-                    logger.exception(
-                        "Alert evidence capture row failed rule_id=%s context_key=%s",
+                        await without_values(session.flush())
+                except Exception as exc:
+                    # 元の例外の文と traceback（exc_info）は出さない。SQLAlchemy の文の [parameters: ...] に、
+                    # 鍵・時刻などの送った値が入るため。context_key は、下の「Alert snapshot failed」と同じ水準で
+                    # 残す（通知の対象を見分けるため。今までのログにも出ている値で、新しく漏らすものは無い）。
+                    logger.error(
+                        "Alert evidence capture row failed rule_id=%s context_key=%s error=%s",
                         pending.rule_id,
                         pending.context_key,
+                        _evidence_failure(exc),
                     )
     except Exception:
         logger.exception(

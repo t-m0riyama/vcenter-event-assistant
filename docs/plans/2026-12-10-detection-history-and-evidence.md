@@ -562,7 +562,7 @@ PR ごとの主なテスト。
   - `metric_threshold` の対象は vCenter と moid だけで絞り、名前（`entity`）は入れない（名前を引く問い合わせを発火の経路に足さない）。moid が `IncidentTimelineViewRequest` の上限（256 文字）を超えるときは vCenter だけで絞る。そのほかの種類（`event_score` など）と鍵を読めない行は絞らない。
   - `view_request_payload` の期間は、スナップショットの行と同じ（発火の `lookback` 時間前から通知の時刻まで）。`anchor` は発火の時刻。`build_request_payload` には `vcenter_id` だけを合わせる。後ろの幅（30 分）まで延ばすのは PR E1 の 2 段目（4.3 の 3）。
   - `capture_evidence` は値が `true` そのもののときだけ集める。API は `false` も含めて、キーがあれば 422 にする（PR E1 までに保存した値が残らないように）。読み込み（import）と変更（PATCH、版が合うとき）も同じ。
-  - 材料の行は `save_snapshot` の外側のセーブポイントの中で、スナップショットを flush した後に、内側のセーブポイントで作る。内側の失敗（上限の数え方の問い合わせを含む）はログに残して戻し、スナップショット・通知履歴・配信は続ける。ルールの `config` は別のセーブポイントで読み、読めない（ルールが消えた・失敗）ときは材料を集めず、スナップショットは今までどおり作る。材料を集めないルールでは、増えるのはこの読み取り 1 本だけで、スナップショットの行は今までと同じ（`view_request_payload` は入れない）。
+  - 材料の行は `save_snapshot` の外側のセーブポイントの中で、スナップショットを flush した後に、内側のセーブポイントで作る。内側の失敗（上限の数え方の問い合わせを含む）はログに残して戻し、スナップショット・通知履歴・配信は続ける。ルールの `config` は別のセーブポイントで読み、読めない（ルールが消えた・失敗）ときは材料を集めず、スナップショットは今までどおり作る。材料の対象の計算と表示の条件（`view_request_payload`）の構築で例外が出たときも、材料を集めないだけにし、スナップショットは今までと同じ形で作る（レビューで直した）。材料の行の flush は `without_values` で包み、失敗のログは例外の型と制約の名前だけにする（traceback を出さない。`context_key` は「Alert snapshot failed」と同じ水準で残す）。材料を集めないルールでは、増えるのはこの読み取り 1 本だけで、スナップショットの行は今までと同じ（`view_request_payload` は入れない）。
   - 時刻の列は `UtcAwareDateTime`（DDL は `DateTime(timezone=True)` と同じ）。上限は `created_at` を 24 時間の窓で比べ、SQLite では文字列として比べるので、UTC にそろえて保存する必要がある。PR A の表は比べ方が違う（時刻の範囲の重なりを ID と組み合わせて読む）ので、既存の形のまま。
   - `capture_status` に CHECK 制約（`ck_alert_evidence_captures_status`）を付けた。`snapshot_id` の一意は名前つき（`uq_alert_evidence_captures_snapshot_id`）。ORM の関係（relationship）は付けず、消すときの SET NULL と CASCADE は DB の外部キーに任せる。
   - `skipped` の理由（`capture_error`）は「上限: 同じルールと対象の材料は 24 時間に N 件まで」「上限: 材料は全体で 24 時間に N 件まで」。先にルールと鍵の上限を見る。
@@ -574,6 +574,7 @@ PR ごとの主なテスト。
 
 - 触るファイル: `services/alert_evidence.py`（新規。2 段の収集・期限・失敗の分け方）、`jobs/scheduler.py`、`services/timeline_context.py` を呼ぶ、`services/incidents.py`（`reference_snapshot` の条件）、ルールの `config` の検証（`capture_evidence` を受け付ける）、テスト。
 - 主なテスト: 6 章の「2 段の収集」「失敗しても通知が出る」（収集の分）「紐付け」。
+- **PR D のレビューの申し送り:** PR D の間はルールの API が `config.capture_evidence` を作成・変更・読み込みのどれでも 422 で断る。DB に直接 `capture_evidence` を入れたルールがあると、画面の編集（`config` を全部送る PATCH）も 422 になる。PR D では有効にする経路が無いので実害は無いが、`capture_evidence` を受け付ける PR（E1、または F）で、この 422 を外して解消する。受け付けるときは、既定オフ・権限・監査・楽観ロックを既存のルールの編集にそろえる。
 
 ### PR E2: 自動の行の出力・報告書・`evidence.json`（約 400 行）
 

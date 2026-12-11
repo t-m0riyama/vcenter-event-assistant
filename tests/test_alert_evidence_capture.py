@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
@@ -34,8 +35,12 @@ from vcenter_event_assistant.services.incident_timeline_snapshot import (
     alert_evidence_target,
     count_alert_evidence_captures,
 )
-from vcenter_event_assistant.services.ingestion import purge_old_incident_timeline_snapshot_results
-from vcenter_event_assistant.settings import get_settings
+from vcenter_event_assistant.services import incident_timeline_snapshot
+from vcenter_event_assistant.services.ingestion import (
+    purge_old_incident_timeline_snapshot_results,
+    purge_old_incident_timeline_snapshots,
+)
+from vcenter_event_assistant.settings import Settings, get_settings
 
 T0 = datetime(2026, 3, 22, 12, 0, tzinfo=timezone.utc)
 VC = uuid.UUID("11111111-2222-3333-4444-555555555555")
@@ -180,17 +185,62 @@ async def test_rule_deleted_before_delivery_still_saves_the_snapshot(smtp_settin
 # ---- 失敗しても通知が出る -------------------------------------------------------------------------
 
 
-async def _broken_capture(session, **_kwargs):
-    await session.execute(text("SELECT * FROM missing_evidence_table"))
+async def _broken_capture(session, **kwargs):
+    """材料の行を、flush で落ちる形（CHECK 違反）で書く。外側のトランザクションを壊す失敗にするため。
+
+    flush の失敗はセッションを使えなくするので、内側のセーブポイントが無いと、スナップショットまで消える。
+    """
+    session.add(AlertEvidenceCapture(
+        snapshot_id=kwargs["snapshot"].id, rule_id=kwargs["rule_id"], context_key=kwargs["context_key"],
+        capture_status="bogus", fired_at=T0, capture_due_at=T0, deadline_at=T0, capture_attempts=0,
+        created_at=T0, updated_at=T0,
+    ))
+    await session.flush()
 
 
-async def test_capture_failure_keeps_snapshot_and_history_when_smtp_is_unset(no_smtp_settings) -> None:
+async def test_capture_failure_keeps_snapshot_and_history_when_smtp_is_unset(no_smtp_settings, caplog) -> None:
     await _seed_firing_rule(capture=True)
+    caplog.set_level(logging.ERROR)
     with patch.object(outbox, "add_alert_evidence_capture", side_effect=_broken_capture):
         summary = await AlertEvaluator(no_smtp_settings).evaluate_all()
     assert summary.firings == 1
     assert len(await _all(AlertHistory)) == 1
     assert len(await _all(IncidentTimelineManualSnapshot)) == 1
+    assert await _all(AlertEvidenceCapture) == []
+    # ログは例外の型と制約の名前だけ。SQL に送った値（時刻・状態）と元の例外の文は出さない。
+    (record,) = [r for r in caplog.records if "evidence capture" in r.getMessage()]
+    assert record.exc_info is None
+    assert "ck_alert_evidence_captures_status" in record.getMessage()
+    assert "IntegrityError" in record.getMessage()
+    for value in ("bogus", "2026-03-22", "[parameters", "INSERT"):
+        assert value not in caplog.text
+
+
+async def test_target_failure_keeps_snapshot_and_history(no_smtp_settings) -> None:
+    """材料の対象の計算で例外が出ても、材料を集めないだけで、スナップショットと通知の履歴は残す。"""
+    await _seed_firing_rule(capture=True)
+    with patch.object(outbox, "alert_evidence_target", side_effect=RuntimeError("boom")):
+        summary = await AlertEvaluator(no_smtp_settings).evaluate_all()
+    assert summary.firings == 1
+    assert len(await _all(AlertHistory)) == 1
+    (snapshot,) = await _all(IncidentTimelineManualSnapshot)
+    assert snapshot.view_request_payload is None
+    assert set(snapshot.build_request_payload) == LEGACY_BUILD_KEYS
+    assert await _all(AlertEvidenceCapture) == []
+
+
+async def test_view_request_failure_keeps_snapshot_as_before(no_smtp_settings) -> None:
+    """表示の条件を作れないときも、今までと同じスナップショットを残し、材料の行は作らない。"""
+    await _seed_firing_rule(capture=True)
+    with patch.object(
+        incident_timeline_snapshot, "IncidentTimelineViewRequest", side_effect=ValueError("bad view"),
+    ):
+        summary = await AlertEvaluator(no_smtp_settings).evaluate_all()
+    assert summary.firings == 1
+    assert len(await _all(AlertHistory)) == 1
+    (snapshot,) = await _all(IncidentTimelineManualSnapshot)
+    assert snapshot.view_request_payload is None
+    assert set(snapshot.build_request_payload) == LEGACY_BUILD_KEYS
     assert await _all(AlertEvidenceCapture) == []
 
 
@@ -401,3 +451,37 @@ async def test_result_retention_off_keeps_evidence() -> None:
         assert await purge_old_incident_timeline_snapshot_results(session, settings=get_settings()) == 0
     (row,) = await _all(AlertEvidenceCapture)
     assert row.evidence_payload == {"tasks": []}
+
+
+async def test_snapshot_retention_job_keeps_linked_and_recent_evidence() -> None:
+    """スナップショットの保持期間のジョブで、古くて紐付いていない材料の行だけが一緒に消える（CASCADE）。"""
+    settings = get_settings().model_copy(update={"incident_timeline_snapshot_retention_days": 90})
+    now = datetime.now(timezone.utc)
+    old_unlinked, _ = await _capture_with_history(created_at=now - timedelta(days=91))
+    old_linked, _ = await _capture_with_history(created_at=now - timedelta(days=91))
+    recent, _ = await _capture_with_history(created_at=now - timedelta(days=1))
+    async with session_scope() as session:
+        incident = Incident(
+            title="i", status="open", summary="", created_by="t", updated_by="t", created_at=now, updated_at=now,
+        )
+        session.add(incident)
+        await session.flush()
+        session.add(IncidentSnapshot(incident_id=incident.id, snapshot_id=old_linked, added_by="t", added_at=now))
+    async with session_scope() as session:
+        assert await purge_old_incident_timeline_snapshots(session, settings=settings) == 1
+    assert sorted(str(row.snapshot_id) for row in await _all(AlertEvidenceCapture)) == sorted(
+        [str(old_linked), str(recent)],
+    )
+    assert old_unlinked not in {row.id for row in await _all(IncidentTimelineManualSnapshot)}
+
+
+@pytest.mark.parametrize(("after", "deadline"), [(360, 6), (61, 1)])
+def test_evidence_window_rejects_after_not_shorter_than_deadline(after: int, deadline: int) -> None:
+    with pytest.raises(ValueError, match="ALERT_EVIDENCE_AFTER_MINUTES"):
+        Settings(alert_evidence_after_minutes=after, alert_evidence_deadline_hours=deadline)
+
+
+@pytest.mark.parametrize(("after", "deadline"), [(359, 6), (30, 1)])
+def test_evidence_window_accepts_after_shorter_than_deadline(after: int, deadline: int) -> None:
+    settings = Settings(alert_evidence_after_minutes=after, alert_evidence_deadline_hours=deadline)
+    assert (settings.alert_evidence_after_minutes, settings.alert_evidence_deadline_hours) == (after, deadline)
