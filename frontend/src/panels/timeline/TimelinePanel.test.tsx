@@ -7314,7 +7314,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       const target = within(await screen.findByRole('region', { name: '絞った対象の影響範囲と変更' }))
       const card = within(target.getByRole('region', { name: '構成変更' }))
       expect(card.getByText('スナップショットの保存時点の構成変更')).toBeInTheDocument()
-      expect(target.getByText('影響範囲・負荷の高い VM・構成の差分は、現在取得できる記録を参照しています。')).toBeInTheDocument()
+      expect(target.getByText(/^影響範囲・負荷の高い VM・構成の差分は、現在取得できる記録を参照しています。/)).toBeInTheDocument()
     })
 
     it('保存した結果の過去の検知は、保存した時点の値と書く（Issue #574）', async () => {
@@ -7349,7 +7349,7 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         target.getByRole('region', { name: '構成変更' }).getAttribute('aria-labelledby'),
         ranking.getAttribute('aria-labelledby'),
       ])
-      expect(target.getByText('影響範囲・負荷の高い VM・構成の差分は、現在取得できる記録を参照しています。')).toBeVisible()
+      expect(target.getByText(/^影響範囲・負荷の高い VM・構成の差分は、現在取得できる記録を参照しています。/)).toBeVisible()
       expect(topVms).toHaveBeenCalledWith(expect.stringContaining('host_moid=host-10'), expect.anything())
       expect(topVms).toHaveBeenCalledWith(expect.stringContaining('from=2026-03-10T00%3A00%3A00'), expect.anything())
     })
@@ -7693,6 +7693,129 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         expect(last.searchParams.get('from')).toBe('2026-03-10T00:00:00.000Z')
         expect(last.searchParams.get('to')).toBe('2026-03-10T03:00:00.000Z')
         expect(last.searchParams.get('vcenter_id')).toBe(VC)
+      })
+    })
+
+    describe('保存した結果の影響範囲・原因 VM・期間のアラーム（Issue #578 の PR G2）', () => {
+      const savedInterval = {
+        id: 'iv-1', vcenter_id: VC, vcenter_name: 'vc-main', alarm_key: 'k', alarm_name: '保存したアラーム', alarm_moid: 'alarm-1',
+        entity_name: 'esx-saved', entity_moid: 'host-1', entity_type: 'HostSystem',
+        triggered_at: '2026-03-22T00:30:00+00:00', last_triggered_at: '2026-03-22T00:30:00+00:00',
+        first_seen_at: '2026-03-22T00:30:00+00:00', last_seen_at: '2026-03-22T00:40:00+00:00',
+        ended_at: null, end_reason: null, gap_count: 0, max_severity: 'red', last_severity: 'red', acknowledged: false, state: 'open',
+      }
+      const savedImpact = {
+        target: { moid: 'host-1', entity_type: 'HostSystem', name: 'esx-saved' },
+        at: '2026-03-10T00:10:00+00:00', status: 'ok', recorded_since: '2026-03-01T00:00:00+00:00',
+        last_success_at: '2026-03-10T00:05:00+00:00', observed_before: null, observed_after: null,
+        groups: [{ relation: 'vms', items: [{ moid: 'vm-saved', entity_type: 'VirtualMachine', name: 'guest-saved', removed: false }], total: 1 }],
+        changes: { items: [], total: 0 }, luns: null,
+      }
+      const savedTopVms = {
+        host_moid: 'host-1', is_host: true,
+        host_peaks: [{ metric_key: 'host.cpu.usage_pct', peak_value: 91, peak_at_utc: '2026-03-10T00:20:00+00:00' }],
+        metrics: [{ metric_key: 'vm.cpu.usage_pct', vms: [{ vm_moid: 'vm-saved', name: 'guest-saved', peak_value: 88, peak_at_utc: '2026-03-10T00:20:00+00:00', points: 3 }] }],
+      }
+      const savedWith = (extra: Record<string, unknown>) => detailOf({
+        view_request: { ...viewRequest, entity: null, entity_moid: 'host-1' },
+        result: { ...populated(), ...extra },
+      })
+      const live = () => {
+        const calls = { impact: vi.fn(() => jsonResponse(savedImpact)), topVms: vi.fn(() => jsonResponse(savedTopVms)), alarms: vi.fn(() => jsonResponse({ items: [], next_cursor: null, red_count: 0, yellow_count: 0 })) }
+        return calls
+      }
+      const openSaved = async (detail: unknown, calls: ReturnType<typeof live>) => {
+        await openSnapshot(listItem({ view_request: { ...viewRequest, entity: null, entity_moid: 'host-1' } }), detail, {
+          impact: calls.impact, topVms: calls.topVms,
+        })
+        harness.extra.set('/api/alarms/history', calls.alarms)
+        await screen.findByRole('note', { name: '保存結果を表示中' })
+      }
+
+      it('3 つとも保存した値で出し、今の記録を引き直さない', async () => {
+        const calls = live()
+        await openSaved(savedWith({
+          impact: savedImpact, top_vms: savedTopVms, omitted_sections: [],
+          alarm_intervals: { items: [savedInterval], total: 3, truncated: true, observations: [{ vcenter_id: VC, vcenter_name: 'vc-main', status: 'ready' }] },
+        }), calls)
+        const impact = within(await screen.findByRole('region', { name: '影響範囲' }))
+        expect(impact.getByText(/保存の時点の値です/)).toBeInTheDocument()
+        expect(impact.getByRole('button', { name: 'guest-saved で絞る' })).toBeInTheDocument()
+        // 保存していないマウントとパスの変化は、黙って消さずに書く。最後の収集は保存した値の時刻
+        expect(impact.getByText(/^マウントとパスの変化は保存していません。/)).toBeInTheDocument()
+        expect(impact.getByText(/最後の収集 \S.*:05:00.*（保存の時点）/)).toBeInTheDocument()
+        expect(screen.getByText(/^保存した結果を開いています。構成の差分は、現在取得できる記録を参照しています。$/)).toBeInTheDocument()
+        const topVms = within(screen.getByRole('region', { name: '負荷の高い VM' }))
+        expect(topVms.getByText(/guest-saved/)).toBeInTheDocument()
+        const alarms = within(screen.getByRole('region', { name: '選択期間のアラーム' }))
+        expect(alarms.getByText('保存したアラーム')).toBeInTheDocument()
+        expect(alarms.getByText('保存の時点の区間です（状態も保存の時点のもの）。全 3 件のうち 1 件を保存しています。')).toBeInTheDocument()
+        expect(alarms.queryByText(/別途取得/)).not.toBeInTheDocument()
+        // グラフの帯も保存した区間で描く。件数は保存した全件数で、上限で切れたことを添える
+        expect(screen.getByRole('button', { name: /選択期間のアラームを見る（3 件）/ })).toBeInTheDocument()
+        expect(screen.getByText('保存の時点の区間です（全 3 件のうち 1 件を保存しています）。')).toBeInTheDocument()
+        // 見出しの重大・警告は保存した分だけから数えたと分かるようにする（切れた分が警告かもしれない）
+        expect(screen.getByText('保存した 1 件のうち重大 1 件')).toBeInTheDocument()
+        expect(screen.getByText('保存の時点・保存した 1 件のうち警告 0 件（全 3 件）')).toBeInTheDocument()
+        expect(screen.queryByText(/重大アラーム/)).toBeNull()
+        expect(calls.impact).not.toHaveBeenCalled()
+        expect(calls.topVms).not.toHaveBeenCalled()
+        expect(calls.alarms).not.toHaveBeenCalled()
+      })
+
+      it('切れていない区間は帯に保存の時点と書き、観測していない vCenter があれば入っていない区間があると書く', async () => {
+        const calls = live()
+        await openSaved(savedWith({
+          impact: savedImpact, top_vms: savedTopVms, omitted_sections: [],
+          // 全件数が保存した件数より少ない形でも、件数を矛盾させない
+          alarm_intervals: { items: [savedInterval], total: 0, truncated: false, observations: [{ vcenter_id: VC, vcenter_name: 'vc-main', status: 'failed' }] },
+        }), calls)
+        expect(await screen.findByText('保存の時点の区間です。')).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: /選択期間のアラームを見る（1 件）/ })).toBeInTheDocument()
+        expect(screen.getByText('重大アラーム 1 件')).toBeInTheDocument()
+        expect(screen.getByText('保存の時点・警告 0 件')).toBeInTheDocument()
+        const alarms = within(screen.getByRole('region', { name: '選択期間のアラーム' }))
+        expect(alarms.getByText('保存したアラーム')).toBeInTheDocument()
+        expect(alarms.getByText('アラームの観測（保存の時点）: vc-main は取得に失敗している。観測していない間の区間は入っていません。')).toBeInTheDocument()
+        expect(alarms.queryByText(/全 0 件/)).toBeNull()
+        expect(calls.alarms).not.toHaveBeenCalled()
+      })
+
+      it('外した節・0 件・種類が分からない対象を、異常が無かったとは読めない文で出す', async () => {
+        const calls = live()
+        await openSaved(savedWith({
+          impact: { ...savedImpact, target: { ...savedImpact.target, entity_type: null } },
+          omitted_sections: [],
+          alarm_intervals: { items: [], total: 0, truncated: false, observations: [{ vcenter_id: VC, vcenter_name: 'vc-main', status: 'disabled' }] },
+        }), calls)
+        expect(await screen.findByText('対象の種類が分からないため入れていません。')).toBeInTheDocument()
+        const alarms = within(screen.getByRole('region', { name: '選択期間のアラーム' }))
+        expect(alarms.getByText('記録された区間はありません（アラームの観測（保存の時点）: vc-main は観測していない（無効））。')).toBeInTheDocument()
+        expect(alarms.getByText('観測していないため、アラームが無かったとは言えません。')).toBeInTheDocument()
+        expect(alarms.queryByText(/発生していたアラームはありません/)).not.toBeInTheDocument()
+        expect(calls.alarms).not.toHaveBeenCalled()
+      })
+
+      it('大きさの上限で外した節は理由だけを出し、引き直さない', async () => {
+        const calls = live()
+        await openSaved(savedWith({ omitted_sections: ['impact', 'top_vms', 'alarm_intervals'] }), calls)
+        await waitFor(() => expect(screen.getAllByText('大きさの上限のため入れていません。')).toHaveLength(3))
+        // 値の無い欄があっても、区画の注記は値があるとは言い切らない
+        expect(screen.getByText('保存した結果を開いています。構成の差分は、現在取得できる記録を参照しています。')).toBeInTheDocument()
+        expect(screen.getByText('保存した結果に入っていません', { exact: true })).toBeInTheDocument()
+        expect(calls.impact).not.toHaveBeenCalled()
+        expect(calls.topVms).not.toHaveBeenCalled()
+        expect(calls.alarms).not.toHaveBeenCalled()
+      })
+
+      it('欄が無い保存は今までどおり現在の記録から取り、保存した結果に無い理由を添える', async () => {
+        const calls = live()
+        await openSaved(savedWith({}), calls)
+        await waitFor(() => expect(calls.impact).toHaveBeenCalled())
+        await waitFor(() => expect(calls.alarms).toHaveBeenCalled())
+        expect(screen.getByText(/影響範囲・負荷の高い VM・構成の差分は、現在取得できる記録を参照しています。この機能の前の保存、または大きさの上限のため、保存した結果に入っていません。/)).toBeInTheDocument()
+        const alarms = within(screen.getByRole('region', { name: '選択期間のアラーム' }))
+        expect(alarms.getByText(/この機能の前の保存、または大きさの上限のため、保存した結果に入っていません。/)).toBeInTheDocument()
       })
     })
 
