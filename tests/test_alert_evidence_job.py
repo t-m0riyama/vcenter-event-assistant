@@ -8,11 +8,15 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
+from sqlalchemy.engine import Engine
+from sqlalchemy.exc import OperationalError
 
 from vcenter_event_assistant.db.models import (
     AlertEvidenceCapture,
@@ -34,6 +38,7 @@ from vcenter_event_assistant.services.alert_evidence import (
     evidence_subject,
     fit_evidence,
 )
+from vcenter_event_assistant.services.incident_timeline_snapshot import count_alert_evidence_captures
 from vcenter_event_assistant.settings import get_settings
 
 VC = uuid.UUID("11111111-2222-3333-4444-555555555555")
@@ -152,20 +157,29 @@ async def test_first_stage_collects_sections_and_moves_to_partial() -> None:
     row = await _row(capture_id)
     assert row.capture_status == "partial"
     payload = row.evidence_payload
+    assert payload["schema_version"] == alert_evidence.SCHEMA_VERSION
     assert payload["captured_at"] == now.isoformat()
     assert payload["fired_at"] == (now - timedelta(minutes=1)).isoformat()
+    assert payload["late"] is None
     assert payload["omitted"] == []
     tasks = payload["running_tasks"]
     assert tasks["status"] == "collected"
     assert [item["task_key"] for item in tasks["data"]["items"]] == ["task-1"]
     assert tasks["data"]["vcenter"]["status"] == "ready"
-    for name in ("entity_states", "state_changes", "context"):
+    # 今の値（実行中のタスク・今の状態）は、集めた時点の値であることを as_of で示す。
+    assert tasks["as_of"] == now.isoformat()
+    assert payload["entity_states"]["as_of"] == now.isoformat()
+    assert "context" not in payload
+    for name in ("entity_states", "state_changes", "impact", "alarm_intervals"):
         assert payload[name]["status"] == "collected", name
-    # 対象の種類が分からない（インベントリに無い）ので、ストレージは集めない（理由を書く）。
-    assert payload["storage"] == {"status": "not_collected", "reason": alert_evidence.NOT_STORAGE}
+    assert payload["state_changes"]["data"]["order"] == "newest_first"
+    assert payload["state_changes"]["data"]["truncated"] is False
+    # 対象の種類が分からない（在庫に無い）ので、ストレージは集めない（専用の理由を書く）。
+    assert payload["storage"] == {"status": "not_collected", "reason": alert_evidence.NO_ENTITY_TYPE}
+    assert payload["top_vms"] == {"status": "not_collected", "reason": alert_evidence.NOT_HOST}
     assert payload["detection_records"] == {"status": "not_collected", "reason": alert_evidence.NOT_PATTERN}
     # 区間は 0 件でも観測の状態を持つ（「無かった」と読ませない）。
-    assert payload["context"]["data"]["alarm_intervals"]["observations"][0]["vcenter_id"] == str(vcenter_id)
+    assert payload["alarm_intervals"]["data"]["observations"][0]["vcenter_id"] == str(vcenter_id)
 
 
 async def test_first_stage_without_vcenter_states_why_nothing_was_collected() -> None:
@@ -173,7 +187,8 @@ async def test_first_stage_without_vcenter_states_why_nothing_was_collected() ->
     capture_id, _ = await _capture(now=now, rule_type="event_score", context_key="vim.event.X", vcenter_id=None)
     await capture_alert_evidence(_settings(), now=now)
     payload = (await _row(capture_id)).evidence_payload
-    assert payload["running_tasks"] == {"status": "not_collected", "reason": alert_evidence.NO_VCENTER}
+    for name in ("running_tasks", "impact", "top_vms", "alarm_intervals"):
+        assert payload[name] == {"status": "not_collected", "reason": alert_evidence.NO_VCENTER}, name
     for name in ("entity_states", "state_changes", "storage"):
         assert payload[name] == {"status": "not_collected", "reason": alert_evidence.NO_ENTITY}, name
     assert "何も無かったという意味ではありません" in alert_evidence.NO_VCENTER
@@ -186,6 +201,7 @@ async def test_first_stage_reads_detection_records_of_the_same_key() -> None:
     async with session_scope() as session:
         for subject, device, first in (
             ("host-9", "", fired - timedelta(days=3)),
+            ("host-9", "naa.0", fired),  # 発火と同じ時刻に始まった記録は入れる
             ("host-9", "naa.1", fired - timedelta(days=1)),
             ("host-9", "", fired + timedelta(minutes=5)),  # 発火より後に始まった記録は入れない
             ("host-8", "", fired - timedelta(days=2)),  # 別の対象
@@ -200,8 +216,8 @@ async def test_first_stage_reads_detection_records_of_the_same_key() -> None:
     await capture_alert_evidence(_settings(), now=now)
     section = (await _row(capture_id)).evidence_payload["detection_records"]
     assert section["status"] == "collected"
-    assert section["data"]["total"] == 2
-    assert [r["device_key"] for r in section["data"]["records"]] == ["naa.1", ""]
+    assert section["data"]["total"] == 3
+    assert [r["device_key"] for r in section["data"]["records"]] == ["naa.0", "naa.1", ""]
     assert section["data"]["recording"]["recording"] is False
 
 
@@ -317,11 +333,14 @@ async def test_save_failure_keeps_values_out_of_the_error(caplog) -> None:
 # ---- 期限 ---------------------------------------------------------------------------------------
 
 
+KEPT = {"captured_at": "x", "running_tasks": {"status": "collected", "data": {}}}
+
+
 async def test_expiry_runs_before_collecting_and_keeps_partial_material() -> None:
     now = _now()
     overdue_pending, _ = await _capture(now=now, vcenter_id=None, deadline_hours=0)
     overdue_partial, _ = await _capture(
-        now=now, vcenter_id=None, status="partial", deadline_hours=0, evidence={"captured_at": "x"},
+        now=now, vcenter_id=None, status="partial", deadline_hours=0, evidence=KEPT,
     )
     on_time, _ = await _capture(now=now, vcenter_id=None)
     summary = await capture_alert_evidence(_settings(), now=now)
@@ -330,7 +349,7 @@ async def test_expiry_runs_before_collecting_and_keeps_partial_material() -> Non
     assert (first.capture_status, first.capture_error, first.evidence_payload) == ("failed", EXPIRED_EMPTY, None)
     second = await _row(overdue_partial)
     assert (second.capture_status, second.capture_error) == ("failed", EXPIRED_PARTIAL)
-    assert second.evidence_payload == {"captured_at": "x"}
+    assert second.evidence_payload == KEPT
     assert (await _row(on_time)).capture_status == "partial"
     assert "何も無かったという意味ではありません" in EXPIRED_EMPTY
 
@@ -358,3 +377,278 @@ def test_fit_drops_state_sections_first_and_names_them() -> None:
     assert fitted["running_tasks"] == big
     assert alert_evidence.evidence_size(fitted) <= 3000
     assert fit_evidence(payload, 10**6)["omitted"] == []
+
+
+# ---- レビューの指摘（PR E1a） ----------------------------------------------------------------------
+
+
+def _statements(kind: str | None = None) -> tuple[list[str], object]:
+    statements: list[str] = []
+
+    def listen(conn, cursor, statement, parameters, context, executemany):
+        verb = statement.split()[0].upper()
+        if kind is None or verb == kind:
+            statements.append(verb)
+
+    return statements, listen
+
+
+async def test_empty_run_only_reads() -> None:
+    """期限切れも pending も無い回は読むだけ（0 行の UPDATE でも SQLite は書き込みのロックを取る）。"""
+    statements, listen = _statements()
+    event.listen(Engine, "before_cursor_execute", listen)
+    try:
+        summary = await capture_alert_evidence(_settings(), now=_now())
+    finally:
+        event.remove(Engine, "before_cursor_execute", listen)
+    assert (summary.expired, summary.first_stage, summary.failed) == (0, 0, 0)
+    assert statements and set(statements) == {"SELECT"}
+
+
+async def test_expiry_writes_only_the_matching_rows() -> None:
+    now = _now()
+    overdue, _ = await _capture(now=now, vcenter_id=None, status="partial", deadline_hours=0, evidence=KEPT)
+    statements, listen = _statements("UPDATE")
+    event.listen(Engine, "before_cursor_execute", listen)
+    try:
+        assert (await capture_alert_evidence(_settings(), now=now)).expired == 1
+    finally:
+        event.remove(Engine, "before_cursor_execute", listen)
+    assert len(statements) == 1
+    assert (await _row(overdue)).capture_status == "failed"
+
+
+async def test_deadline_equal_to_now_expires() -> None:
+    now = _now()
+    capture_id, _ = await _capture(now=now, vcenter_id=None, deadline_hours=0)
+    # deadline_at は fired_at（now の 1 分前）。ちょうど期限の時刻でも閉じる。
+    await capture_alert_evidence(_settings(), now=now - timedelta(minutes=1))
+    assert (await _row(capture_id)).capture_status == "failed"
+
+
+async def test_expiry_without_collected_sections_drops_the_payload_and_is_not_counted() -> None:
+    now = _now()
+    empty = {"captured_at": "x", "running_tasks": {"status": "not_collected", "reason": "r"}}
+    capture_id, _ = await _capture(now=now, vcenter_id=None, status="partial", deadline_hours=0, evidence=empty)
+    await capture_alert_evidence(_settings(), now=now)
+    row = await _row(capture_id)
+    assert (row.capture_status, row.capture_error, row.evidence_payload) == ("failed", EXPIRED_EMPTY, None)
+    assert "残しています" not in EXPIRED_EMPTY
+    async with session_scope() as session:
+        assert await count_alert_evidence_captures(session, since=now - timedelta(hours=1)) == 0
+
+
+def _fail_all_sections() -> ExitStack:
+    stack = ExitStack()
+    for name in (
+        "running_task_observations", "get_entity_states", "get_entity_state_changes", "get_inventory_impact",
+        "get_top_vms", "read_alarm_intervals",
+    ):
+        stack.enter_context(patch.object(alert_evidence, name, side_effect=RuntimeError("down")))
+    return stack
+
+
+async def test_all_sections_failed_counts_as_a_row_failure() -> None:
+    now = _now()
+    vcenter_id = await _vcenter()
+    capture_id, _ = await _capture(now=now, vcenter_id=vcenter_id, entity_moid="host-1")
+    with _fail_all_sections():
+        summary = await capture_alert_evidence(_settings(), now=now)
+        assert (summary.first_stage, summary.failed) == (0, 1)
+        row = await _row(capture_id)
+        assert (row.capture_status, row.capture_attempts, row.evidence_payload) == ("pending", 1, None)
+        assert row.capture_error == "1 段目の収集に失敗しました（AllSectionsFailed）。"
+        for _ in range(2):
+            await capture_alert_evidence(_settings(), now=now)
+    row = await _row(capture_id)
+    assert (row.capture_status, row.capture_attempts, row.evidence_payload) == ("failed", 3, None)
+    async with session_scope() as session:
+        assert await count_alert_evidence_captures(session, since=now - timedelta(hours=1)) == 0
+
+
+async def test_some_sections_failed_still_moves_to_partial() -> None:
+    now = _now()
+    vcenter_id = await _vcenter()
+    capture_id, _ = await _capture(now=now, vcenter_id=vcenter_id, entity_moid="host-1")
+    with patch.object(alert_evidence, "get_inventory_impact", side_effect=RuntimeError("x")):
+        await capture_alert_evidence(_settings(), now=now)
+    row = await _row(capture_id)
+    assert row.capture_status == "partial"
+    assert row.evidence_payload["impact"]["status"] == "failed"
+
+
+async def test_alarm_intervals_stay_within_the_vcenter_of_the_key() -> None:
+    """障害パターンのデバイスの鍵（対象なし）でも、区間はその vCenter だけ。ほかの vCenter は入れない。"""
+    now = _now()
+    vcenter_id = await _vcenter()
+    async with session_scope() as session:
+        session.add(VCenter(name="other-vc", host="other-vc", username="u", password="p"))
+    capture_id, _ = await _capture(
+        now=now, rule_type="event_pattern", context_key=f"{vcenter_id}:@device/naa.1:pdl", vcenter_id=vcenter_id,
+    )
+    await capture_alert_evidence(_settings(), now=now)
+    payload = (await _row(capture_id)).evidence_payload
+    observations = payload["alarm_intervals"]["data"]["observations"]
+    assert [o["vcenter_id"] for o in observations] == [str(vcenter_id)]
+    assert payload["impact"] == {"status": "not_collected", "reason": alert_evidence.NO_ENTITY}
+    assert payload["top_vms"] == {"status": "not_collected", "reason": alert_evidence.NO_ENTITY}
+
+
+async def test_unknown_vcenter_collects_no_alarm_intervals() -> None:
+    now = _now()
+    await _vcenter()
+    capture_id, _ = await _capture(now=now, rule_type="event_score", context_key="vim.event.X", vcenter_id=None)
+    with patch.object(alert_evidence, "read_alarm_intervals", wraps=alert_evidence.read_alarm_intervals) as read:
+        await capture_alert_evidence(_settings(), now=now)
+    read.assert_not_called()
+    payload = (await _row(capture_id)).evidence_payload
+    assert payload["alarm_intervals"] == {"status": "not_collected", "reason": alert_evidence.NO_VCENTER}
+
+
+async def test_deleted_vcenter_is_stated() -> None:
+    now = _now()
+    capture_id, _ = await _capture(now=now, vcenter_id=uuid.uuid4(), entity_moid="host-1")
+    await capture_alert_evidence(_settings(), now=now)
+    payload = (await _row(capture_id)).evidence_payload
+    for name in ("running_tasks", "entity_states", "state_changes", "impact", "top_vms", "alarm_intervals"):
+        assert payload[name] == {"status": "not_collected", "reason": alert_evidence.VCENTER_GONE}, name
+
+
+async def test_impact_is_taken_at_the_fire_time_and_state_changes_up_to_now() -> None:
+    now = _now()
+    vcenter_id = await _vcenter()
+    capture_id, _ = await _capture(now=now, vcenter_id=vcenter_id, entity_moid="host-1")
+    later = now + timedelta(minutes=10)
+    with (
+        patch.object(alert_evidence, "get_inventory_impact", wraps=alert_evidence.get_inventory_impact) as impact,
+        patch.object(
+            alert_evidence, "get_entity_state_changes", wraps=alert_evidence.get_entity_state_changes,
+        ) as changes,
+    ):
+        await capture_alert_evidence(_settings(), now=later)
+    assert impact.await_args.kwargs["at"] == now - timedelta(minutes=1)
+    # スナップショットの to は now。集めたのは 10 分後なので、変化はそこまで読む。
+    assert changes.await_args.kwargs["to_time"] == later
+    assert (await _row(capture_id)).capture_status == "partial"
+
+
+async def test_late_collection_is_marked_and_captured_at_is_per_row() -> None:
+    now = _now()
+    first, _ = await _capture(now=now, vcenter_id=None, created_offset=0)
+    second, _ = await _capture(now=now, vcenter_id=None, created_offset=1)
+    late = now + timedelta(minutes=40)  # capture_due_at（発火の 30 分後）を過ぎている
+    times = iter([late, late + timedelta(seconds=7)])
+    await capture_alert_evidence(_settings(), now=late, wallclock=lambda: next(times))
+    a = (await _row(first)).evidence_payload
+    b = (await _row(second)).evidence_payload
+    assert a["captured_at"] == late.isoformat()
+    assert b["captured_at"] == (late + timedelta(seconds=7)).isoformat()
+    assert a["late"] == {"delay_seconds": 41 * 60}
+
+
+async def test_row_closed_while_collecting_is_left_alone() -> None:
+    """読んだあとに閉じられた行は上書きしない（保存の WHERE pending）。数にも入れない。"""
+    now = _now()
+    capture_id, _ = await _capture(now=now, vcenter_id=None)
+    real = alert_evidence.collect_first_stage
+
+    async def close_then_collect(*args, **kwargs):
+        async with session_scope() as session:
+            row = await session.get(AlertEvidenceCapture, capture_id)
+            row.capture_status = "failed"
+        return await real(*args, **kwargs)
+
+    with patch.object(alert_evidence, "collect_first_stage", side_effect=close_then_collect):
+        summary = await capture_alert_evidence(_settings(), now=now)
+    assert (summary.first_stage, summary.failed) == (0, 0)
+    row = await _row(capture_id)
+    assert (row.capture_status, row.evidence_payload) == ("failed", None)
+
+
+async def test_failure_count_leaves_a_closed_row_alone() -> None:
+    now = _now()
+    capture_id, _ = await _capture(now=now, vcenter_id=None)
+
+    async def close_then_fail(*args, **kwargs):
+        async with session_scope() as session:
+            row = await session.get(AlertEvidenceCapture, capture_id)
+            row.capture_status = "complete"
+        raise RuntimeError("x")
+
+    with patch.object(alert_evidence, "collect_first_stage", side_effect=close_then_fail):
+        await capture_alert_evidence(_settings(), now=now)
+    row = await _row(capture_id)
+    assert (row.capture_status, row.capture_attempts, row.capture_error) == ("complete", 0, None)
+
+
+async def test_database_locked_is_not_counted() -> None:
+    now = _now()
+    capture_id, _ = await _capture(now=now, vcenter_id=None)
+    locked = OperationalError("UPDATE", None, Exception("database is locked"))
+    with patch.object(alert_evidence, "_save_first_stage", side_effect=locked):
+        for _ in range(3):
+            await capture_alert_evidence(_settings(), now=now)
+    row = await _row(capture_id)
+    assert (row.capture_status, row.capture_attempts, row.capture_error) == ("pending", 0, None)
+
+
+async def test_logs_name_the_chained_exceptions(caplog) -> None:
+    now = _now()
+    capture_id, _ = await _capture(now=now, vcenter_id=None)
+
+    def boom(*args, **kwargs):
+        try:
+            raise OSError("secret-value")
+        except OSError as exc:
+            raise RuntimeError("secret-value") from exc
+
+    caplog.set_level(logging.WARNING)
+    with patch.object(alert_evidence, "collect_first_stage", side_effect=boom):
+        await capture_alert_evidence(_settings(), now=now)
+    assert f"capture_id={capture_id}" in caplog.text
+    assert "error=RuntimeError<-OSError" in caplog.text
+    assert "secret-value" not in caplog.text
+
+
+async def test_too_large_after_dropping_everything_is_not_saved() -> None:
+    now = _now()
+    capture_id, _ = await _capture(now=now, vcenter_id=None)
+    with patch.object(alert_evidence, "EVIDENCE_MAX_BYTES", 10):
+        await capture_alert_evidence(_settings(), now=now)
+    row = await _row(capture_id)
+    assert (row.capture_status, row.evidence_payload) == ("partial", None)
+    assert row.capture_error == alert_evidence.EVIDENCE_TOO_LARGE
+
+
+def test_fit_keeps_running_tasks_to_the_last() -> None:
+    big = {"status": "collected", "data": "x" * 1000}
+    payload = {"fired_at": "f", **{name: dict(big) for name in alert_evidence.SECTIONS}}
+    fitted = fit_evidence(payload, 2500)
+    assert fitted is not None
+    assert fitted["omitted"] == list(alert_evidence.DROP_ORDER[:-1])
+    assert fitted["running_tasks"] == big
+    assert alert_evidence.DROP_ORDER[-2:] == ("alarm_intervals", "running_tasks")
+    assert fit_evidence(payload, 500) is None
+
+
+async def test_detection_records_without_recording_state_say_why() -> None:
+    now = _now()
+    vcenter_id = await _vcenter()
+    capture_id, _ = await _capture(
+        now=now, rule_type="event_pattern", context_key=f"{vcenter_id}:host-9:apd", vcenter_id=vcenter_id,
+    )
+
+    async def none(*args, **kwargs):
+        return {}
+
+    with patch.object(alert_evidence, "recording_states", side_effect=none):
+        await capture_alert_evidence(_settings(), now=now)
+    data = (await _row(capture_id)).evidence_payload["detection_records"]["data"]
+    assert data["recording"] == {"recording": None, "reason": alert_evidence.NO_RECORDING_STATE}
+    assert data["note"] == alert_evidence.RECORD_LAG_NOTE
+
+
+def test_services_do_not_import_routes() -> None:
+    services = Path(alert_evidence.__file__).parent
+    for name in ("alert_evidence.py", "running_tasks.py"):
+        assert "vcenter_event_assistant.api.routes" not in (services / name).read_text(encoding="utf-8"), name

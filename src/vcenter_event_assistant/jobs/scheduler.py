@@ -26,6 +26,7 @@ from vcenter_event_assistant.auth.timeutil import utcnow
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.alert_evidence import JOB_INTERVAL_SECONDS as ALERT_EVIDENCE_INTERVAL_SECONDS
 from vcenter_event_assistant.services.alert_evidence import capture_alert_evidence
+from vcenter_event_assistant.services.alert_evidence import error_names as evidence_error_names
 from vcenter_event_assistant.services.alarms import ALARM_INTERVAL_SECONDS, AlarmPoller
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
 from vcenter_event_assistant.services.baseline.rollup import (
@@ -250,7 +251,7 @@ async def collect_alert_evidence(settings: Settings) -> None:
                 summary.expired, summary.first_stage, summary.failed,
             )
     except Exception as exc:
-        logger.error("alert evidence run failed error=%s", type(exc).__name__)
+        logger.error("alert evidence run failed error=%s", evidence_error_names(exc))
 
 
 async def evaluate_alerts(settings: Settings) -> None:
@@ -603,7 +604,8 @@ def setup_scheduler(app: "FastAPI", settings: Settings, *, registry=None) -> Asy
         kwargs={"settings": settings},
         **_job_options_for_interval(PREVIEW_PURGE_INTERVAL_SECONDS),
     )
-    # 発火時の材料（Issue #577）。行が無ければ軽い問い合わせ 2 本で終わる。
+    # 発火時の材料（Issue #577）。期限切れも pending も無ければ読み取りの問い合わせ 2 本だけで終わり、
+    # 書き込みのトランザクションは始めない（SQLite の書き込みのロックを取らない）。
     scheduler.add_job(
         collect_alert_evidence,
         "interval",
