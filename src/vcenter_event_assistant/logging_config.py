@@ -28,6 +28,21 @@ DB_DRIVER_LOGGERS: dict[str, dict[str, Any]] = {
     "sqlalchemy.engine": {"level": "WARNING"},
 }
 
+#: LLM のクライアントのロガー。DEBUG では送る要求（匿名化した材料と指示の文）や応答を記録するものがあるので
+#: （``openai._base_client`` の ``Request options`` など）、``LOG_LEVEL`` にかかわらず INFO 以上に固定する
+#: （Issue #555 の PR D2b。計画書 8.4）。親子は ``.`` で決まるため、トップの名前を 1 つずつ書く。
+#: ``httpx`` の INFO は要求の行（方法・URL・状態）だけで、本文は出さない。
+LLM_CLIENT_LOGGERS: dict[str, dict[str, Any]] = {
+    name: {"level": "INFO"}
+    for name in (
+        "openai", "httpx", "httpcore", "urllib3", "langsmith", "langchain", "langchain_core", "langchain_openai",
+        "langchain_google_genai", "google_genai", "google", "copilot",
+    )
+}
+
+#: ``LOG_LEVEL`` にかかわらず固定するロガー。
+FIXED_LEVEL_LOGGERS: dict[str, dict[str, Any]] = {**DB_DRIVER_LOGGERS, **LLM_CLIENT_LOGGERS}
+
 
 def _ensure_parent_dir(path: str) -> None:
     """ログファイルの親ディレクトリを作成する（存在すれば何もしない）。"""
@@ -60,7 +75,7 @@ def build_logging_dict(settings: Settings) -> dict[str, Any]:
             "propagate": True,
         },
         "vcenter_event_assistant.audit": {"level": "INFO", "propagate": True},
-        **{name: dict(spec) for name, spec in DB_DRIVER_LOGGERS.items()},
+        **{name: dict(spec) for name, spec in FIXED_LEVEL_LOGGERS.items()},
         "uvicorn": {
             "handlers": ["console"],
             "level": level,
@@ -175,7 +190,7 @@ def build_worker_logging_dict(settings: Settings, *, stream: Any) -> dict[str, A
                 "level": plugin_level,
                 "propagate": True,
             },
-            **{name: dict(spec) for name, spec in DB_DRIVER_LOGGERS.items()},
+            **{name: dict(spec) for name, spec in FIXED_LEVEL_LOGGERS.items()},
         },
         "root": {"handlers": ["stream"], "level": level},
     }
