@@ -97,6 +97,18 @@ describe('TimelineLlmSummary の送る操作', () => {
     expect(screen.getByRole('combobox', { name: 'インシデント' })).toBeEnabled()
   })
 
+  it('描画が追いつく前に 2 回押しても 1 回しか送らない', async () => {
+    await renderWithPreview()
+    api.generateIncidentLlmText.mockReturnValueOnce(deferred<typeof GENERATED>().promise)
+    const send = screen.getByRole('button', SEND)
+    await act(async () => {
+      send.click()
+      send.click()
+    })
+    expect(api.generateIncidentLlmText).toHaveBeenCalledTimes(1)
+    expect(api.listIncidentLlmTexts).toHaveBeenCalledTimes(1)
+  })
+
   it('見積もりが上限を超えたプレビューは送れず、理由を出す', async () => {
     await renderWithPreview({ ...fresh(), estimated_input_tokens: 9000, max_input_tokens: 8000 })
     expect(screen.getByRole('button', SEND)).toBeDisabled()
@@ -126,10 +138,10 @@ describe('TimelineLlmSummary の送る操作', () => {
     api.listIncidentLlmTexts
       .mockResolvedValueOnce([{ ...SUMMARY, id: 3 }])
       .mockResolvedValueOnce([
+        { ...SUMMARY, id: 3 },
         { ...SUMMARY, id: 9, generated_by: 'bob' },
         { ...SUMMARY, id: 8, kind: 'report_draft' },
         { ...SUMMARY, id: 7 },
-        { ...SUMMARY, id: 3 },
       ])
     api.generateIncidentLlmText.mockRejectedValueOnce(new NetworkError(new TypeError('Failed to fetch'), true))
     api.getIncidentLlmText.mockResolvedValue(GENERATED)
