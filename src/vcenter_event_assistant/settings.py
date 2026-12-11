@@ -946,6 +946,13 @@ class LlmSettingsMixin(BaseModel):
     llm_copilot_cli_path: str | None = Field(default=None)
     llm_copilot_cli_session_auth: bool = Field(default=False)
     llm_anonymization_enabled: bool = Field(default=True)
+    incident_llm_summary_enabled: bool = Field(
+        default=False,
+        description=(
+            "``INCIDENT_LLM_SUMMARY_ENABLED``。インシデントの LLM の要約（Issue #555）のプレビューと生成を有効にする。"
+            "偽のとき、プレビューと生成は 404 で、保存した文の一覧は読める。"
+        ),
+    )
 
     langsmith_tracing_enabled: bool = Field(default=False)
     langsmith_api_key: str | None = Field(default=None)

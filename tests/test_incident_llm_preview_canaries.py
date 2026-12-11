@@ -1,0 +1,316 @@
+"""プレビューの送る構造の全体を目印で確かめる（Issue #555 の PR D1。計画書 2 章・9.1・9.4）。
+
+本物の組み立て（``build_incident_timeline_view``）を通し、インシデントの写し・経過・診断・保存した結果・
+イベントの表・ログの表に目印を入れる。目印は、送る構造・``refs``・``input_summary`` に 1 つも出ない。
+送る構造の文字列は、トークン・時刻・材料の短い ID・決まった一覧の値・イベントの種別のどれかに限る
+（新しい欄が分類表を通らずに素通りしたら落ちる）。
+"""
+
+from __future__ import annotations
+
+import io
+import itertools
+import json
+import logging
+import re
+from datetime import datetime, timedelta, timezone
+from typing import Any
+from uuid import UUID, uuid4
+
+import pytest
+from sqlalchemy import select
+
+from vcenter_event_assistant.api.schemas.incident_timeline_view import IncidentTimelineViewResponse
+from vcenter_event_assistant.db import session as db
+from vcenter_event_assistant.db.models import (
+    AlertHistory,
+    AlertRule,
+    EventRecord,
+    Incident,
+    IncidentAlert,
+    IncidentDiagnosticRun,
+    IncidentEntry,
+    IncidentEvent,
+    IncidentLlmPreview,
+    IncidentLog,
+    IncidentSnapshot,
+    IncidentTimelineManualSnapshot,
+    LogRecord,
+    VCenter,
+)
+from vcenter_event_assistant.services import incident_llm_preview as preview_service
+from vcenter_event_assistant.settings import get_settings
+
+pytestmark = pytest.mark.asyncio
+_KEYS = itertools.count(10_000)
+TOKEN = re.compile(r"__LM_[A-Z0-9_]+_\d+__")
+TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(\+00:00|Z)")
+SHORT_ID = re.compile(r"[A-Z]\d+")
+FIELD_NAME = re.compile(r"[a-z][a-z0-9_]*")
+# イベントの種別はそのまま送る（13.16 の U1）。目印は入れない（通知の context_key もイベントの種別）。
+EVENT_TYPE_KEYS = {"event_type", "event_types", "context_key"}
+# 送ってよい決まった値（型の Literal と、材料の一覧の値）。目印の材料に出るものだけを並べる。
+LISTED_VALUES = {
+    "HostSystem", "VirtualMachine", "Datastore", "error", "critical", "warning", "info", "firing", "event_score",
+    "open", "note", "change", "custom", "esxi", "succeeded", "event", "alert", "log", "metric", "manual",
+    "vmkernel", "primary", "host", "ok",
+}
+
+EVENT_TYPE = "VmFailedToPowerOnEvent"
+CANARIES = [
+    "CANARY-VCNAME", "canary-vchost.example.jp", "CANARY-VCUSER",
+    "CANARY-ENT-HOST.example.jp", "CANARY-ENT-VM", "CANARY-EVMSG", "10.99.88.77", "00:50:56:aa:bb:cc",
+    "CANARY-USER@vsphere.local", "CANARY-DS", "canary@mail.example", "https://canary.example/x",
+    "CANARY-TITLE", "CANARY-SUMMARY", "CANARY-ASSIGNEE", "CANARY-CREATOR", "CANARY-NOTE",
+    "CANARY-RULE", "CANARY-LOGHOST", "CANARY-LOGMSG", "CANARY-CMDLINE", "CANARY-CMDREF", "CANARY-CMDTITLE",
+    "CANARY-PARAM", "CANARY-STDOUT", "CANARY-STDERR", "CANARY-SSHUSER", "CANARY-DIAGHOST", "CANARY-OPNOTE",
+    "CANARY-SAVED-ENT", "CANARY-SAVED-VC", "CANARY-SAVED-USER", "CANARY-LABEL", "CANARY-COPY-VC", "CANARY-ALERTNAME",
+    "CANARY-COMMENT", "CANARY-FAULT", "vm-canary-777", "host-canary-1", "esx1-canary", "ＣＡＮＡＲＹ全角",
+]
+# イベントの対象（名前・種類・moid）。トークンの形を含む名前は送らない。
+ENTITIES = [
+    ("CANARY-ENT-HOST.example.jp", "HostSystem", "host-canary-1"), ("CANARY-ENT-VM", "VirtualMachine", "vm-canary-777"),
+    ("esx1-canary", "HostSystem", "host-2"), ("ＣＡＮＡＲＹ全角", "VirtualMachine", "vm-7"),
+    ("evil__LM_HOST_001__name", "VirtualMachine", "vm-9"), ("Datastore CANARY-DS", "Datastore", "datastore-1"),
+]
+
+
+def context_fields(prefix: str, now: datetime) -> dict[str, Any]:
+    """PR #671（Issue #578 の G1）が保存の結果に足す 4 欄を、本物の型に合う値で作る（名前・moid・vCenter 名は目印）。
+
+    分類表ではどれも N（送らない）。``IncidentTimelineViewResponse`` で読めること（「読めない」に回らないこと）を
+    呼び出し側で確かめる。
+    """
+    vc = str(uuid4())
+    target = {"moid": f"{prefix}-moid-target", "entity_type": "HostSystem", "name": f"{prefix}-IMPACT-TARGET"}
+    return {
+        "impact": {
+            "target": target, "at": now, "status": "ok", "recorded_since": now, "last_success_at": now,
+            "observed_before": now, "observed_after": None,
+            "groups": [{"relation": "vms", "total": 1, "items": [
+                {"moid": f"{prefix}-moid-vm", "entity_type": "VirtualMachine", "name": f"{prefix}-IMPACT-VM",
+                 "removed": False}]}],
+            "changes": {"total": 1, "items": [{"kind": "host_vm", "other": {
+                "moid": f"{prefix}-moid-other", "entity_type": "VirtualMachine", "name": f"{prefix}-IMPACT-OTHER"},
+                "at": now, "action": "opened"}]},
+        },
+        "top_vms": {
+            "host_moid": f"{prefix}-moid-target", "is_host": True,
+            "host_peaks": [{"metric_key": "host.cpu.usage_pct", "peak_value": 90.0, "peak_at_utc": now}],
+            "metrics": [{"metric_key": "vm.cpu.usage_pct", "vms": [
+                {"vm_moid": f"{prefix}-moid-topvm", "name": f"{prefix}-TOPVM", "peak_value": 80.0, "peak_at_utc": now,
+                 "points": 3}]}],
+        },
+        "alarm_intervals": {
+            "total": 1, "truncated": False,
+            "items": [{
+                "id": str(uuid4()), "vcenter_id": vc, "vcenter_name": f"{prefix}-ALARM-VC", "alarm_key": "alarm-1",
+                "alarm_name": f"{prefix}-ALARM-NAME", "alarm_moid": f"{prefix}-moid-alarm",
+                "entity_name": f"{prefix}-ALARM-ENTITY", "entity_moid": f"{prefix}-moid-alarm-entity",
+                "entity_type": "HostSystem", "triggered_at": now, "last_triggered_at": now, "first_seen_at": now,
+                "last_seen_at": now, "ended_at": None, "end_reason": None, "gap_count": 0, "max_severity": "red",
+                "last_severity": "red", "acknowledged": None, "state": "open",
+            }],
+            "observations": [{"vcenter_id": vc, "vcenter_name": f"{prefix}-OBS-VC", "status": "ready"}],
+        },
+        "omitted_sections": [],
+    }
+
+
+def context_canaries(prefix: str) -> list[str]:
+    """``context_fields`` に入れた目印（moid を含む）。"""
+    return [f"{prefix}-{suffix}" for suffix in (
+        "moid-target", "IMPACT-TARGET", "moid-vm", "IMPACT-VM", "moid-other", "IMPACT-OTHER", "moid-topvm", "TOPVM",
+        "ALARM-VC", "ALARM-NAME", "moid-alarm", "ALARM-ENTITY", "OBS-VC",
+    )]
+
+
+CANARIES += context_canaries("CANARY-CTX")
+
+
+@pytest.fixture
+def enabled(monkeypatch):
+    monkeypatch.setenv("INCIDENT_LLM_SUMMARY_ENABLED", "true")
+    monkeypatch.setenv("LLM_DIGEST_API_KEY", "sk-test")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc).replace(microsecond=0)
+
+
+async def _seed() -> UUID:
+    now = _now()
+    vc, incident_id, snapshot_id = uuid4(), uuid4(), uuid4()
+    message = "CANARY-EVMSG 10.99.88.77 00:50:56:aa:bb:cc canary@mail.example https://canary.example/x"
+    async with db.session_scope() as s:
+        s.add(VCenter(id=vc, name="CANARY-VCNAME", host="canary-vchost.example.jp", port=443, username="CANARY-VCUSER",
+                      password="p"))
+        await s.flush()
+        for i, (name, etype, moid) in enumerate(ENTITIES):
+            s.add(EventRecord(
+                vcenter_id=vc, occurred_at=now - timedelta(minutes=30 - i), event_type=EVENT_TYPE, message=message,
+                severity="error", user_name="CANARY-USER@vsphere.local", entity_name=name, entity_type=etype,
+                entity_moid=moid, vmware_key=next(_KEYS), notable_score=90, user_comment="CANARY-COMMENT",
+                arguments={"ds": "CANARY-DS"}, fault_type="CANARY-FAULT",
+            ))
+        s.add(LogRecord(vcenter_id=vc, collector_id="c", source_id="s", host="CANARY-LOGHOST", log_kind="vmkernel",
+                        file_generation="g", byte_offset=1, occurred_at=now - timedelta(minutes=10), collected_at=now,
+                        effective_at=now - timedelta(minutes=10), severity="error", message="CANARY-LOGMSG 10.99.88.77"))
+        rule = AlertRule(name="CANARY-RULE", rule_type="event_score", alert_level="critical", config={})
+        s.add(rule)
+        await s.flush()
+        s.add(AlertHistory(rule_id=rule.id, alert_level="critical", state="firing", context_key=EVENT_TYPE,
+                           notified_at=now - timedelta(minutes=5), channel="none"))
+        s.add(Incident(id=incident_id, title="CANARY-TITLE", status="open", summary="CANARY-SUMMARY",
+                       assignee="CANARY-ASSIGNEE", created_by="CANARY-CREATOR", updated_by="CANARY-CREATOR",
+                       started_at=now - timedelta(hours=1), created_at=now, updated_at=now))
+        await s.flush()
+        s.add_all([
+            IncidentEntry(incident_id=incident_id, kind="note", body="CANARY-NOTE esx1-canary 10.99.88.77",
+                          author="CANARY-CREATOR", created_at=now),
+            IncidentEntry(incident_id=incident_id, kind="change", body="件名を「CANARY-TITLE」から「CANARY-TITLE2」に変えました。",
+                          author="CANARY-CREATOR", created_at=now),
+        ])
+        for i, (name, etype, moid) in enumerate(ENTITIES):
+            s.add(IncidentEvent(
+                incident_id=incident_id, event_id=i + 1, vcenter_id=vc, collector_id="events", vmware_key=next(_KEYS),
+                vcenter_name="CANARY-COPY-VC", occurred_at=now - timedelta(minutes=30 - i), event_type=EVENT_TYPE,
+                severity="error", notable_score=90, entity_type=etype, entity_name=name, entity_moid=moid,
+                user_name="CANARY-USER@vsphere.local", message="CANARY-EVMSG 10.99.88.77", user_comment="CANARY-COMMENT",
+                added_by="CANARY-CREATOR", added_at=now,
+            ))
+        s.add(IncidentAlert(incident_id=incident_id, alert_history_id=1, rule_id=rule.id, rule_name="CANARY-RULE",
+                            rule_type="event_score", alert_level="critical", state="firing", context_key=EVENT_TYPE,
+                            occurred_at=now - timedelta(minutes=5), vcenter_id=vc, vcenter_name="CANARY-COPY-VC",
+                            entity_moid="host-canary-1", entity_name="CANARY-ALERTNAME", added_by="CANARY-CREATOR",
+                            added_at=now))
+        s.add(IncidentLog(incident_id=incident_id, log_id=1, vcenter_id=vc, vcenter_name="CANARY-COPY-VC",
+                          collector_id="c", source_id="s", log_kind="vmkernel", file_generation="g",
+                          byte_offset=next(_KEYS), host="CANARY-LOGHOST", severity="error",
+                          occurred_at=now - timedelta(minutes=10), collected_at=now,
+                          effective_at=now - timedelta(minutes=10), message="CANARY-LOGMSG", message_truncated=False,
+                          added_by="CANARY-CREATOR", added_at=now))
+        s.add(IncidentDiagnosticRun(
+            incident_id=incident_id, command_kind="custom", command_ref="CANARY-CMDREF", command_title="CANARY-CMDTITLE",
+            command_line="CANARY-CMDLINE 10.99.88.77", executed=True, params={"a": "CANARY-PARAM", "ip": "10.99.88.77"},
+            product="esxi", host_name="CANARY-DIAGHOST", ssh_host="CANARY-DIAGHOST", ssh_port=22,
+            ssh_username="CANARY-SSHUSER", status="succeeded", exit_status=0, stdout="CANARY-STDOUT",
+            stderr="CANARY-STDERR", stdout_truncated=False, stderr_truncated=False, elapsed_ms=1, started_at=now,
+            finished_at=now, run_by="CANARY-CREATOR",
+        ))
+        saved = IncidentTimelineViewResponse.model_validate(dict(
+            **context_fields("CANARY-CTX", now),
+            from_utc=now - timedelta(hours=1), to_utc=now, bucket_seconds=60, overview=[], items=[], truncated=False,
+            total_items=0, highlights={
+                "top_entities": [{"entity_name": "CANARY-SAVED-ENT", "entity_moid": "vm-canary-777",
+                                  "entity_type": "VirtualMachine", "vcenter_name": "CANARY-SAVED-VC", "item_count": 3,
+                                  "first_seen_utc": now}],
+                "config_changes": [{"kind": "vm_reconfigured", "label": "CANARY-LABEL", "first_utc": now, "last_utc": now,
+                                    "user_names": ["CANARY-SAVED-USER"], "entity_name": "CANARY-SAVED-ENT",
+                                    "event_types": [EVENT_TYPE]}],
+            },
+        ))
+        s.add(IncidentTimelineManualSnapshot(
+            id=snapshot_id, from_time=now, to_time=now, timestamp_utc=now, operator_note="CANARY-OPNOTE",
+            build_request_payload={"entity": "CANARY-SAVED-ENT"}, result_payload=json.loads(saved.model_dump_json()),
+            created_at=now))
+        await s.flush()
+        s.add(IncidentSnapshot(incident_id=incident_id, snapshot_id=snapshot_id, added_by="CANARY-CREATOR", added_at=now))
+    return incident_id
+
+
+def _unexpected_strings(node: Any, key: str = "", path: str = "") -> list[tuple[str, str]]:
+    """送る構造の文字列（辞書の鍵を含む）のうち、許した形でないものを返す。"""
+    found: list[tuple[str, str]] = []
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if not (FIELD_NAME.fullmatch(k) or TOKEN.fullmatch(k)):
+                found.append((f"{path}.{k}", k))
+            found += _unexpected_strings(v, k, f"{path}.{k}")
+    elif isinstance(node, list):
+        for i, v in enumerate(node):
+            found += _unexpected_strings(v, key, f"{path}[{i}]")
+    elif isinstance(node, str):
+        allowed = (
+            TOKEN.fullmatch(node) or TIME.fullmatch(node) or SHORT_ID.fullmatch(node) or node in LISTED_VALUES
+            or (key in EVENT_TYPE_KEYS and node == EVENT_TYPE)
+        )
+        if not allowed:
+            found.append((path, node))
+    return found
+
+
+@pytest.mark.parametrize("scope", ["all", "linked"])
+async def test_canaries_do_not_reach_what_is_sent(enabled, client, scope):
+    incident_id = await _seed()
+    response = await client.post(f"/api/incidents/{incident_id}/llm-texts/preview",
+                                 json={"kind": "investigation_summary", "target_scope": scope})
+    assert response.status_code == 200, response.text
+    data = response.json()
+    [row] = (await _rows())
+    text = preview_service.canonical_payload_json(row.payload)
+    assert row.payload == data["payload"]
+    assert [c for c in CANARIES if c in text] == []
+    side = json.dumps([row.refs, row.input_summary], default=str, ensure_ascii=False)
+    assert [c for c in CANARIES if c in side] == []
+    unexpected = _unexpected_strings(row.payload)
+    assert not unexpected, json.dumps(unexpected, ensure_ascii=False)
+    # 材料が実際に入っていること（空の構造で通っていないこと）。
+    assert len(row.payload["timelines"]) == (1 if scope == "all" else 5)
+    assert all(row.payload[key] for key in ("events", "alerts", "logs", "diagnostic_runs", "entries", "saved_results"))
+    assert len(row.payload["saved_results"]) == 1 and data["unreadable_saved_results"] == 0
+    assert row.payload["timelines"][0]["items"]
+    # トークンの形を含む名前は、対応表にも入らない。
+    assert "evil__LM_HOST_001__name" not in {item["original"] for item in data["token_map"]}
+
+
+async def _rows() -> list[IncidentLlmPreview]:
+    async with db.session_scope() as session:
+        return list((await session.scalars(select(IncidentLlmPreview))).all())
+
+
+@pytest.mark.parametrize("level", ["INFO", "DEBUG"])
+async def test_db_drivers_do_not_log_values_at_any_level(enabled, client, monkeypatch, level):
+    """``LOG_LEVEL=DEBUG`` でも、DB のドライバ（aiosqlite・asyncpg・SQLAlchemy）は SQL とパラメータを記録しない（9.4）。"""
+    from vcenter_event_assistant.logging_config import configure_logging
+
+    incident_id = await _seed()
+    monkeypatch.setenv("LOG_LEVEL", level)
+    get_settings.cache_clear()
+    buffer = io.StringIO()
+    handler = logging.StreamHandler(buffer)
+    root = logging.getLogger()
+    saved = (root.level, {name: logging.getLogger(name).level for name in _DRIVER_LOGGERS})
+    configure_logging(get_settings())
+    root.addHandler(handler)
+    try:
+        response = await client.post(f"/api/incidents/{incident_id}/llm-texts/preview",
+                                     json={"kind": "investigation_summary"})
+        assert response.status_code == 200
+    finally:
+        root.removeHandler(handler)
+        root.setLevel(saved[0])
+        for name, value in saved[1].items():
+            logging.getLogger(name).setLevel(value)
+    out = buffer.getvalue()
+    assert [c for c in ("CANARY-ENT-HOST.example.jp", "CANARY-VCNAME", "CANARY-TITLE") if c in out] == []
+    assert "INSERT INTO" not in out and "SELECT " not in out
+
+
+_DRIVER_LOGGERS = ("aiosqlite", "asyncpg", "sqlalchemy.engine", "sqlalchemy.pool", "sqlalchemy.dialects")
+
+
+def test_logging_dicts_quiet_the_db_drivers() -> None:
+    """アプリとコレクタのワーカーのログの構成の両方で、DB のドライバのロガーを INFO より上にしない。"""
+    from vcenter_event_assistant.logging_config import build_logging_dict, build_worker_logging_dict
+    from vcenter_event_assistant.settings import Settings
+
+    settings = Settings(log_level="DEBUG")
+    for config in (build_logging_dict(settings), build_worker_logging_dict(settings, stream=io.StringIO())):
+        loggers = config["loggers"]
+        assert loggers["aiosqlite"]["level"] == "INFO"
+        assert loggers["asyncpg"]["level"] == "INFO"
+        assert loggers["sqlalchemy.engine"]["level"] == "WARNING"

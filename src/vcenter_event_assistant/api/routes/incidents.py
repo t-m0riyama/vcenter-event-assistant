@@ -57,7 +57,7 @@ from vcenter_event_assistant.db.models import (
 )
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.diagnostics.procedures import read_procedure_candidates
-from vcenter_event_assistant.services.incident_export import generate_incident_export
+from vcenter_event_assistant.services.incident_export import DiagnosticOutput, generate_incident_export
 from vcenter_event_assistant.services.incidents import (
     LINK_NAMES,
     MAX_NOTES,
@@ -194,8 +194,12 @@ async def export_incident(
     format: ExportFormat,
     session: ReadSession,
     time_zone: Annotated[str, Query(max_length=128)] = "UTC",
+    include_diagnostic_output: bool = False,
 ) -> Response:
     """経過と紐付けたイベント・通知・ログなどを、調査資料（Markdown か ZIP）として出力する。
+
+    ``include_diagnostic_output`` が真のときだけ、診断の実行の出力（stdout・stderr）を入れる（Issue #578）。
+    権限は出力と同じ viewer 以上。viewer は診断の結果の API でも出力を読めるので、分けない。
 
     同時に作る数は、インシデントの出力だけの枠（``incident_export_slot``）で抑え、空きが無ければ 503 を返す。
     タイムラインの集計をしないので、集計の枠（``timeline_aggregation_slot``）は取らない。取ると、
@@ -208,16 +212,35 @@ async def export_incident(
         incident = await _get_incident(session, incident_id)
         # 読み込んだ行は Pydantic の値に移してから渡す。スレッドの中で遅延読み込みが起きないようにする。
         detail = IncidentDetail.from_details(await read_incident_detail(session, incident))
+        outputs = await _diagnostic_outputs(session, incident_id) if include_diagnostic_output else None
         # 生成のあいだ DB の接続を握らないよう、読み終えたらトランザクションを終えてプールに返す。
         # これより後はセッションの行に触れない（expire_on_commit=False なので、触れても読み直さない）。
         await session.commit()
         return await run_export(
             slot,
-            partial(generate_incident_export, detail, format, zone, utcnow()),
+            partial(generate_incident_export, detail, format, zone, utcnow(), outputs),
             format,
             "Incident",
-            str(incident_id),
+            # 出力の本文や名前は書かず、入れたかどうかだけを残す。
+            f"{incident_id} diagnostic_output={'included' if outputs is not None else 'excluded'}",
         )
+
+
+async def _diagnostic_outputs(session: AsyncSession, incident_id: UUID) -> dict[int, DiagnosticOutput]:
+    """診断の実行の出力を、詳細とは別に読む。詳細の API の型には出力を持たせない。
+
+    大きさだけを先に DB で数えて、入れる実行の本文だけを読む形にはしない（PR H のレビューで検討した）。
+    - 読む量には上限がある。実行は 1 インシデント 100 件まで（``diagnostics/runs.py``）、1 件は受け取った先頭
+      64 KiB と 16 KiB まで保存するので、全件でも約 8 MiB（保存結果の上限と同じ桁）で、出力は同時に作る数も絞っている。
+    - DB の側で UTF-8 のバイト数を安く同じ値で取る方法が無い。PostgreSQL の ``octet_length`` は DB の文字コードの
+      バイト数（UTF-8 とは限らない）で、SQLite は ``length(CAST(… AS BLOB))`` と方言ごとに書き分けが要る。値がずれると、
+      上限の判断と、報告書に書くバイト数・ZIP に入れる中身が食い違う。上限は Python で数えた UTF-8 のバイト数に当てる。
+    """
+    rows = await session.execute(
+        select(IncidentDiagnosticRun.id, IncidentDiagnosticRun.stdout, IncidentDiagnosticRun.stderr)
+        .where(IncidentDiagnosticRun.incident_id == incident_id)
+    )
+    return {run_id: DiagnosticOutput(stdout, stderr) for run_id, stdout, stderr in rows.tuples()}
 
 
 @router.get("/{id}", dependencies=[RequireViewer])
