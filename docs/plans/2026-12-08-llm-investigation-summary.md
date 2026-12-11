@@ -10,7 +10,7 @@
 | B-a | 匿名化の拡張（タイムラインの応答）: 送る欄の許可リストと分類表、識別子の区分の追加、組み込みの値の一覧、既存のチャットのゴールデン | PR #661 |
 | B-b | 匿名化の拡張（インシデントの写し）: 写しの表の分類表、`link`・`change` の本文と共通の対象の鍵の読み取り、診断の引数、保存した結果。経過の `change` の文の順を変える | PR #666 |
 | C1 | 表とマイグレーション（生成した文と、プレビューの一時保存）、期限切れの一時保存の削除のジョブ | PR #662（移行 `a555c1b2c3d4`） |
-| C2 | 保存・一覧・削除の API、権限、上限、チャットのタブ用の一覧 API、削除の監査 | 未着手 |
+| C2 | 保存・一覧・削除の API、権限、上限、チャットのタブ用の一覧 API、削除の監査 | 実装済み（ブランチ `t-m0riyama/uxp-04-c2-texts-api`。PR は未作成）。保存は関数だけで、公開の POST は D2（5.2 の注記） |
 | D1 | プレビュー: 期間・vCenter・対象の規則（対象を絞るかの切り替え）、材料の組み立て、一時保存、トークン数の見積もり、設定と `/config`（既定は偽） | 未着手 |
 | D2 | 生成: 一時保存の消費、LLM の呼び出し（トランザクションの外）、検証、モック、監査、実行の種類 | 未着手 |
 | E1 | 画面（タイムライン）: インシデントの選択、対象を絞るかの切り替え、プレビュー（対応表とトークン数） | 未着手 |
@@ -696,6 +696,12 @@ Issue #579 は、機能追加で増える情報を、Issue #555 と Issue #557 �
 
 - 1 インシデントあたりの上限は 200 件（13.9）。超えると 409 を返す（4.2 の 3、5）。
 - 個別の一覧は viewer が見られる（13.2）。チャットのタブの一覧は operator 以上（タブの権限）。
+- PR C2 で決めたこと（本文に記述が無かった点。2026-12-11）:
+  - 保存の入口: 公開の POST は D2 で生成と一緒に足す。C2 は保存の関数 `save_llm_text`（`services/incident_llm_texts.py`。`lock_incident` でロックしてから数えて足す）と、ロックしない件数の関数 `count_llm_texts`（4.2 の 3 の事前の確かめ）までにした。外から任意の文を保存できる入口を、生成より先に作らないため。
+  - 上限の 409 の符号は `incident_llm_text_limit`（`X-VEA-Error-Code`。経過の `incident_entry_limit` にならう）。画面が `preview_expired` と案内を分けられる（9.6）。
+  - 応答の形: 2 つの一覧は要点だけ（`id`・`incident_id`・`kind`・`target_scope`・`period_from`・`period_to`・`generated_by`・`generated_at`。またぐ一覧は `incident_title`・`incident_status` を足す）。本文（`body`）と根拠（`evidence`）は 1 件の取得だけで返し、`provider`・`model`・`estimated_input_tokens`・`output_chars` も 1 件にだけ足す。`input_sha256` と `input_summary` はどの応答にも出さない（監査と費用の目安の値）。インシデントごとの一覧は、保存の上限の 200 件までをページ送りなしで返す。またぐ一覧は `limit` が 1〜100（既定 50）。
+  - 削除はインシデントの `updated_at` と `revision` を変えない（4.2 の生成と同じ。編集中の利用者を 409 にしないため）。インシデントの行をロックしてから消し、確定してから監査に記録する。
+  - カーソルの関数（`encode_cursor`・`decode_cursor`・`InvalidCursor`）を `services/page_cursor.py` に移した。`services.entity_state_views` は漏れ止めのテストの `READERS` に入っているので、D2 の生成のモジュール（`GUARDED` に入る。9.1）から保存の関数を import したときに届かないようにするため。
 - 要約欄への写しは、API を増やさない。画面で要約の入力欄へ文を入れ、利用者が既存の `PATCH /incidents/{id}` で保存する。経過の自動の記録は、既存のとおり「要約を更新しました。」の `change` の行になる（1.4）。
 
 ### 5.3 根拠の参照と紐付けの解除
@@ -928,6 +934,7 @@ LLM の出力の根拠は、材料の短い ID（`E1`、`A2` など、リクエ�
   - 上のどれかの後に、期限切れの行（`reverse_map` の原文を含む）が表に残っていないこと（ファイルの空き領域とバックアップは対象外。5.1.1）。
   - 要求のたびの削除が失敗しても、プレビューと生成の要求は落ちないこと（PR D1・D2）。
 - 一時保存の書き込み（upsert）と消費が失敗したときの記録: SQLAlchemy のエラーの文には、パラメータとして対応表の原文が出る。ログに出す前に `exc.hide_parameters = True` にする（前例 `db/secret_storage_migration.py`）。原文がログに出ないことをテストで確かめる（PR D1・D2）。
+- 生成した文の保存（`save_llm_text`）が失敗したときも当てる（PR C2）: 送る値に本文・根拠・`input_sha256`・生成した人の名前が入る。`hide_parameters` だけでは足りない。PostgreSQL（asyncpg）は検査制約・NOT NULL の違反の文に `DETAIL: Failing row contains (...)` で行の値を入れ、SQLAlchemy の asyncpg の方言はその文を自分の例外の文に写して、元の例外を `__cause__` に残すため（手元の `.venv` の asyncpg と SQLAlchemy のソースで確かめた）。そこで `db/redacted_errors.py` の `without_values` で包み、同じ種類の例外を、元の DB の例外の型の名前と制約の名前だけの文で作り直して、`except` の外で送出する（連鎖を切る）。例外の `str`・`repr` と連鎖した例外（`__cause__`・`__context__`）に値が出ないことを、SQLite の実際の違反と、PostgreSQL の形を模した例外の 2 つで確かめる（`test_save_failure_message_hides_body_evidence_and_fingerprint`、`test_save_failure_hides_the_failing_row_postgres_puts_in_detail`）。PR D1・D2 の一時保存の upsert と消費も、この関数で包む（上の行の `hide_parameters` だけでは、対応表の原文が `DETAIL` に出る）。削除・一覧・1 件の取得の文が DB に渡す値は id と時刻だけで、本文・根拠は渡さない。
 - LLM の呼び出しの間、データベースの書き込みを止めないこと。呼び出しの間に別の書き込み（インシデントの編集）を走らせ、成功することを確かめる。
 - LLM の呼び出しの間、認証の依存関係のセッションを含め、トランザクションの途中の接続を持たないこと（PostgreSQL で、呼び出しの間に `pg_stat_activity` に `idle in transaction` の接続が無いことを確かめる）。
 - 呼び出しの間にインシデントを削除すると、404 を返し、何も保存されないこと（SQLite と PostgreSQL の両方）。
@@ -1001,9 +1008,9 @@ LLM の出力の根拠は、材料の短い ID（`E1`、`A2` など、リクエ�
 |---|---|---|---|---|---|
 | B | 許可リストの材料（2.2、2.3 の表を定数で持つ）、I の区分の追加、組み込みの値の一覧（2.1.1）、`link`・`change` の本文の読み取り、共通の対象の鍵の読み取り、ホスト名の区分のそろえ、vCenter の古い名前、既存のチャットのゴールデン、データストア名の型の説明 | 新規 `services/llm/incident_llm_material.py`（材料の分類と分類表）、新規 `services/llm/incident_llm_values.py`（組み込みの値の一覧）、`api/schemas/incident_timeline_view.py`（説明）、`services/event_patterns/group_relations.py`（説明）、`tests/services/llm/test_incident_llm_material.py`、`tests/services/llm/test_chat_anonymization_golden.py`、`tests/test_storage_nfs_not_exported.py`（9.1） | なし | 750〜900 | 9.1、9.2 |
 | C1 | 2 つの表（5.1、5.1.1）とマイグレーション、モデル、期限切れの一時保存の削除（60 秒ごとのジョブ、要求のたびの削除の関数）、連鎖の削除 | `db/models.py`、新規 `alembic/versions/<rev>_add_incident_llm_texts.py`、新規 `services/incident_llm_previews.py`、`jobs/scheduler.py`、テスト（`tests/test_incident_llm_previews_purge.py`、ジョブの登録は既存の `tests/test_scheduler_*.py` にならう、マイグレーションと連鎖の削除） | **あり**（2 つの表。親は着手のときの先頭。5.4） | 450〜600 | 9.4 の期限切れの物理的な削除、連鎖の削除、PostgreSQL |
-| C2 | 保存・一覧・1 件・削除の API、権限、上限、チャットのタブ用のまたぐ一覧（ページ送り）、削除の監査 | 新規 `api/routes/incident_llm_texts.py`、新規 `api/schemas/incident_llm_texts.py`、新規 `services/incident_llm_texts.py`、`main.py`（ルーターの登録）、テスト（`tests/test_incident_llm_texts_api.py`） | なし | 550〜700 | 9.5 の権限と削除、一覧のページ送り、PostgreSQL |
+| C2 | 保存の関数・一覧・1 件・削除の API、権限、上限、チャットのタブ用のまたぐ一覧（ページ送り）、削除の監査（公開の保存の POST は D2。5.2 の注記） | 新規 `api/routes/incident_llm_texts.py`、新規 `api/schemas/incident_llm_texts.py`、新規 `services/incident_llm_texts.py`、新規 `services/page_cursor.py`（カーソルを移した）、`services/entity_state_views.py`、`main.py`（ルーターの登録）、テスト（`tests/test_incident_llm_texts_api.py`、`tests/test_route_policy.py`、`tests/test_storage_nfs_not_exported.py`） | なし | 550〜700 | 9.5 の権限と削除、一覧のページ送り、PostgreSQL |
 | D1 | プレビュー: 期間・vCenter・対象の規則（3.2。`target_scope`、422 の区画の省略）、材料の組み立て（3.3。スナップショットの結果と古い結果の扱い、`items[]` の選び方）、トークン化、見積もり、一時保存の upsert、設定 `incident_llm_summary_enabled`（既定は偽）、`GET /config` の 3 つのキー | `settings.py`、`api/routes/config.py`、`api/schemas/config.py`、`api/routes/incident_llm_texts.py`、新規 `services/incident_llm_preview.py`、`services/llm/incident_llm_material.py`、`tests/test_storage_nfs_not_exported.py`（9.1）、テスト | なし | 850〜1,000 | 9.4 の一時保存と並行の upsert、9.4.1、9.5 の設定。upsert の失敗のログに対応表の原文が出ないこと（`exc.hide_parameters = True`。9.4）。削除の関数の時刻の比べ方を PostgreSQL でも流すこと（CI の PostgreSQL のジョブに載るテスト） |
-| D2 | 生成: 期限切れの削除の先のコミット、上限の確認と一時保存の消費、LLM の呼び出し（トランザクションの外）、検証、逆変換、保存、モック、監査、`RunKind`、トレースの metadata、copilot_cli の整形 | `api/routes/incident_llm_texts.py`、新規 `services/incident_llm_generate.py`、新規 `services/llm/incident_llm_prompt.py`、`services/llm/llm_tracing.py`、`mocks/mock_llm.py`、`tests/test_storage_nfs_not_exported.py`（9.1）、テスト | なし | 750〜900 | 9.3、9.4 の消費・トランザクション・ロック、8 章の失敗 |
+| D2 | 生成（公開の `POST /incidents/{id}/llm-texts`。保存は C2 の `save_llm_text`。`tests/test_storage_nfs_not_exported.py` の `LLM_TEXT_ENTRIES` に生成のモジュールを足す）: 期限切れの削除の先のコミット、上限の確認と一時保存の消費、LLM の呼び出し（トランザクションの外）、検証、逆変換、保存、モック、監査、`RunKind`、トレースの metadata、copilot_cli の整形 | `api/routes/incident_llm_texts.py`、新規 `services/incident_llm_generate.py`、新規 `services/llm/incident_llm_prompt.py`、`services/llm/llm_tracing.py`、`mocks/mock_llm.py`、`tests/test_storage_nfs_not_exported.py`（9.1）、テスト | なし | 750〜900 | 9.3、9.4 の消費・トランザクション・ロック、8 章の失敗 |
 | E1 | 画面（タイムライン）: インシデントの選択、対象の範囲の切り替え、プレビュー（送る内容・対応表・トークン数・省いた区画・種別の注記。プレビューの部品の汎用化） | `frontend/src/panels/timeline/TimelinePanel.tsx`、新規 `frontend/src/panels/timeline/TimelineLlmSummary.tsx`、新規 `frontend/src/panels/timeline/LlmPreview.tsx`、`frontend/src/panels/chat/ChatPromptPreviewModal.tsx`（汎用化）、新規 `frontend/src/api/incidentLlmTexts.ts` とスキーマ、`frontend/src/hooks/useAppConfig.ts`、テスト | なし | 550〜700 | 9.6 のプレビューの項目 |
 | E2 | 画面（タイムライン）: 生成、二重送信の防止、応答が不確かなときの扱い（`frontend.md:183-192`）、409 の案内、結果と根拠のリンク | `frontend/src/panels/timeline/TimelineLlmSummary.tsx`、新規 `frontend/src/panels/timeline/LlmResult.tsx`、`frontend/src/api/incidentLlmTexts.ts`、テスト | なし | 550〜700 | 9.6 の生成の項目 |
 | G | 画面（チャットのタブ）: 保存した文の一覧（`useListLoad` と `ListState`）。機能の有効に関係なく、保存済みの行があれば出す | `frontend/src/panels/chat/ChatPanel.tsx`、新規 `frontend/src/panels/chat/SavedLlmTexts.tsx`、テスト | なし | 350〜450 | 一覧の読み込み、機能が無効・LLM 未設定のときも一覧が出ること |
