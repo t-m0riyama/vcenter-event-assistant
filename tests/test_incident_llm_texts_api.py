@@ -39,6 +39,7 @@ CANARY_EVIDENCE = "CANARY-EVIDENCE-7f3a"
 CANARY_TITLE = "CANARY-TITLE-7f3a"
 SUMMARY_KEYS = {
     "id", "incident_id", "kind", "target_scope", "period_from", "period_to", "generated_by", "generated_at",
+    "input_sha256",
 }
 DETAIL_KEYS = SUMMARY_KEYS | {"body", "evidence", "provider", "model", "estimated_input_tokens", "output_chars"}
 ACROSS_KEYS = SUMMARY_KEYS | {"incident_title", "incident_status"}
@@ -145,11 +146,11 @@ async def test_incident_list_is_newest_first_summary_only(client):
     # 同じ時刻の行は id の大きい順。ほかのインシデントの行は入らない。
     assert [item["id"] for item in items] == [same_b, same_a, older]
     assert all(set(item) == SUMMARY_KEYS for item in items)
+    assert all(item["input_sha256"] == "f" * 64 for item in items)
     assert items[0]["kind"] == "report_draft"
     assert items[0]["generated_by"] == "担当（op）"
     assert items[0]["generated_at"] == at.isoformat().replace("+00:00", "Z")
     assert CANARY_BODY not in response.text and CANARY_EVIDENCE not in response.text
-    assert "f" * 64 not in response.text
 
 
 async def test_incident_list_of_incident_without_texts_is_empty(client):
@@ -175,11 +176,13 @@ async def test_incident_list_returns_at_most_the_limit_newest_first(client):
     assert oldest not in ids
 
 
-# 一覧が読む列。本文・根拠・入力の指紋と要約は、要点の一覧では DB からも読まない。
+# 一覧が読む列。本文・根拠・入力の要約は、要点の一覧では DB からも読まない。入力の指紋（``input_sha256``）は
+# 材料の SHA-256 で材料そのものではないので、応答が届かなかった生成の文を画面が見分けるために返す（PR E2a-0）。
 SUMMARY_COLUMN_NAMES = {
     "id", "incident_id", "kind", "target_scope", "period_from", "period_to", "generated_by", "generated_at",
+    "input_sha256",
 }
-NOT_IN_LISTS = ("body", "evidence", "input_sha256", "input_summary", "provider", "model")
+NOT_IN_LISTS = ("body", "evidence", "input_summary", "provider", "model")
 
 
 async def test_list_queries_read_only_the_summary_columns(client):
@@ -231,7 +234,7 @@ async def test_get_one_returns_body_and_evidence(viewer_client):
     assert (item["provider"], item["model"], item["estimated_input_tokens"], item["output_chars"]) == (
         "openai_compatible", "m", 10, 20,
     )
-    assert "f" * 64 not in response.text
+    assert item["input_sha256"] == "f" * 64
 
 
 async def test_get_one_rejects_other_incident_missing_and_out_of_range_ids(client):

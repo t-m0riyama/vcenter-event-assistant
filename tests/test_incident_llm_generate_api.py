@@ -366,7 +366,10 @@ async def test_the_limit_reached_during_the_call_saves_nothing(enabled, client, 
 
     llm.during = fill
     response = await _generate(client, incident_id, preview)
-    assert response.status_code == 409 and response.headers["X-VEA-Error-Code"] == "incident_llm_text_limit"
+    # 消費の前の上限（同じプレビューで送り直せる）と分け、消費して LLM も呼んだ後だと分かる符号にする。
+    assert response.status_code == 409
+    assert response.headers["X-VEA-Error-Code"] == "incident_llm_text_limit_after_generate"
+    assert "保存していません" in response.json()["detail"]
     assert await _count(IncidentLlmText) == 200 and await _count(IncidentLlmPreview) == 0
 
 
@@ -561,7 +564,8 @@ async def test_generation_is_503_without_llm_and_409_without_anonymization(monke
     monkeypatch.setenv("INCIDENT_LLM_SUMMARY_ENABLED", "true")
     get_settings.cache_clear()
     body = {"preview_id": str(uuid4()), "input_sha256": "0" * 64}
-    assert (await client.post(_path(uuid4()), json=body)).status_code == 503
+    unset = await client.post(_path(uuid4()), json=body)
+    assert unset.status_code == 503 and unset.headers["X-VEA-Error-Code"] == "llm_not_configured"
     monkeypatch.setenv("LLM_DIGEST_API_KEY", "sk-test")
     monkeypatch.setenv("LLM_ANONYMIZATION_ENABLED", "false")
     get_settings.cache_clear()

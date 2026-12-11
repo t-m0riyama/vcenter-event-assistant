@@ -64,6 +64,8 @@ FAILURE_MESSAGES = {
     "preview_expired": f"プレビューの期限が切れたか、すでに使われています。{_AGAIN}",
     LLM_TEXT_LIMIT_ERROR_CODE: f"このインシデントの生成した文が上限（{MAX_LLM_TEXTS_PER_INCIDENT} 件）に達しています。"
     "古い文を削除してから生成してください。",
+    "incident_llm_text_limit_after_generate": "生成した文を保存する前に、このインシデントの文が上限"
+    f"（{MAX_LLM_TEXTS_PER_INCIDENT} 件）に達したため、保存していません。古い文を削除してから、{_AGAIN}",
     "incident_llm_input_too_large": "送る内容が入力の上限を超えています。対象を絞ってプレビューを作り直してください。",
     "incident_llm_generate_busy": "生成を実行中です。終わってから再度お試しください。",
     "incident_llm_timeout": f"LLM の応答が時間内に返りませんでした。生成した文はありません。{_AGAIN}",
@@ -294,7 +296,8 @@ async def _save(
     except IncidentNotFound:
         code = "incident_gone"
     except LlmTextLimitReached:
-        code = LLM_TEXT_LIMIT_ERROR_CODE
+        # 一時保存を消費して LLM も呼んだ後。消費の前の上限（同じプレビューで送り直せる）と符号を分ける。
+        code = "incident_llm_text_limit_after_generate"
     raise GenerateRefused(code)
 
 
