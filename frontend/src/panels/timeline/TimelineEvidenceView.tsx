@@ -103,14 +103,14 @@ export function TimelineEvidenceView({ snapshotId, item, label, timeZone, onClos
           発火時の材料{owner ? `（${owner}）` : ''}
         </h4>
         <span className="timeline-evidence__read">
-          {/* 読み込み中も同じボタンを残し（押せないことは aria-disabled で示す）、押した後もフォーカスを保つ */}
+          {/* 読み込み中も同じボタンを残し（disabled にするとフォーカスが落ちるので aria-disabled と文言で示す）、押した後もフォーカスを保つ */}
           <button
             type="button"
             className="btn btn--gray"
-            aria-disabled={current === null}
+            aria-disabled={current === null ? 'true' : undefined}
             onClick={() => { if (current !== null) setReloads((n) => n + 1) }}
           >
-            読み直す
+            {current === null ? '読み込み中…' : '読み直す'}
           </button>{' '}
           {current && <span className="hint">読んだ時刻 {formatReportTime(current.readAt, timeZone)}</span>}
         </span>

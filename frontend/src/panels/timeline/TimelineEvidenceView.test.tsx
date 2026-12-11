@@ -132,6 +132,7 @@ describe('TimelineEvidenceView', () => {
     expect(region).toHaveAttribute('aria-busy', 'true')
     expect(reload).toBeInTheDocument()
     expect(reload).toHaveAttribute('aria-disabled', 'true')
+    expect(reload).toHaveTextContent('読み込み中…')
     expect(reload).toHaveFocus()
     // 読み込み中に押しても、もう 1 回は読まない
     fireEvent.click(reload)
@@ -139,7 +140,8 @@ describe('TimelineEvidenceView', () => {
     finish(view({ lines: ['- 読み直した'] }))
     await waitFor(() => expect(region).toHaveTextContent('読み直した'))
     expect(region).toHaveAttribute('aria-busy', 'false')
-    expect(reload).toHaveAttribute('aria-disabled', 'false')
+    expect(reload).not.toHaveAttribute('aria-disabled')
+    expect(reload).toHaveTextContent('読み直す')
     expect(reload).toHaveFocus()
   })
 
