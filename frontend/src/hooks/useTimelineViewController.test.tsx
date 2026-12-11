@@ -1627,4 +1627,18 @@ describe('useTimelineViewController', () => {
     act(() => result.current.widen())
     expect(result.current.conditions.range.mode).toBe('fixed')
   })
+
+  it('期間を前へ広げる（症状の案内）: 終わりを保って始まりだけを広げ、上限の 90 日に達したら広げられない', async () => {
+    const { result } = renderHook(() => useTimelineViewController(onError), { wrapper })
+    await answer(0)
+    act(() => { result.current.setFixedRange({ from: '2026-03-21T10:00:00.000Z', to: '2026-03-21T11:00:00.000Z' }); result.current.commitDraft() })
+    await answer(1)
+    expect(result.current.canWidenBackward).toBe(true)
+    act(() => result.current.widenBackward())
+    expect(result.current.conditions.range).toEqual({ mode: 'fixed', from: '2026-03-21T09:00:00.000Z', to: '2026-03-21T11:00:00.000Z' })
+    await answer(2)
+    act(() => { result.current.setFixedRange({ from: '2025-12-21T11:00:00.000Z', to: '2026-03-21T11:00:00.000Z' }); result.current.commitDraft() })
+    await answer(3)
+    expect(result.current.canWidenBackward).toBe(false)
+  })
 })

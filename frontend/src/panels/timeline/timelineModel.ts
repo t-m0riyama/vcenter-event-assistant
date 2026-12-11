@@ -17,6 +17,7 @@ import {
 } from '../../hooks/periodMetricThresholdDefaults'
 import {
   DEFAULT_TIMELINE_MIN_SCORE,
+  TIMELINE_ROLLING_PRESETS,
   TIMELINE_SOURCE_KINDS,
   type TimelineConditions,
   type TimelineRange,
@@ -116,6 +117,23 @@ export function widenRange(current: ResolvedRange, range: TimelineRange): Resolv
   if (range.mode === 'rolling') return { from: iso(to - target), to: iso(to) }
   const pad = (target - span) / 2
   return { from: iso(from - pad), to: iso(to + pad) }
+}
+
+/**
+ * 症状の案内の「期間を前へ広げる」（Issue #554）。終わりを保ち、始まりだけを前へ広げる。
+ * 直近 N 時間は次のプリセット（1 → 6 → 24 時間）、それを超えるときと固定の期間は、今の幅の 2 倍（上限 90 日）の固定の期間にする。
+ * 幅がすでに上限なら null。一覧の「期間を広げる」（`widenRange`）は、固定の期間を前後へ広げるので別にしている。
+ */
+export function widenRangeBackward(range: TimelineRange, nowMs: number): TimelineRange | null {
+  if (range.mode === 'rolling') {
+    const next = TIMELINE_ROLLING_PRESETS.find((preset) => preset.durationMs > range.durationMs)
+    if (next) return { mode: 'rolling', durationMs: next.durationMs }
+  }
+  const current = resolveTimelineRange(range, nowMs)
+  const to = parseApiUtcInstantMs(current.to)
+  const span = to - parseApiUtcInstantMs(current.from)
+  if (span >= API_RANGE_MAX_SPAN_MS) return null
+  return { mode: 'fixed', from: iso(to - Math.min(span * 2, API_RANGE_MAX_SPAN_MS)), to: current.to }
 }
 
 /** 起点に最も近い行の id（区間のある行は区間までの距離）。起点が無い・行が無いときは null。 */
