@@ -61,6 +61,7 @@ from vcenter_event_assistant.services.incident_timeline_export import (
     SavedSnapshotSource,
     generate_investigation_export,
 )
+from vcenter_event_assistant.services.snapshot_links import snapshot_linkable
 from vcenter_event_assistant.services.timeline_context import fit_timeline_context
 from vcenter_event_assistant.services.incident_timeline_view import (
     build_alarm_clues,
@@ -144,11 +145,17 @@ def _result_for_response(snapshot: IncidentTimelineManualSnapshot) -> IncidentTi
 
 def _list_item(
     snapshot: IncidentTimelineManualSnapshot, *, has_result: bool, capture: CaptureState | None = None,
+    result_stored: bool | None = None,
 ) -> IncidentTimelineManualSnapshotListItem:
+    """``result_stored`` は結果の列が残っているか（詳細では、読めない結果も残っていれば紐付けられる）。"""
+    stored = has_result if result_stored is None else result_stored
     return IncidentTimelineManualSnapshotListItem(
         capture_status=capture.capture_status if capture else None,
         capture_error=capture.capture_error if capture else None,
-        has_evidence=capture.has_material if capture else False,
+        evidence_saved=capture.evidence_saved if capture else False,
+        linkable=capture.linkable if capture else snapshot_linkable(
+            has_result=stored, capture_status=None, evidence_saved=False,
+        ),
         snapshot_id=str(snapshot.id),
         from_time=_normalize_utc_datetime(snapshot.from_time),
         to_time=_normalize_utc_datetime(snapshot.to_time),
@@ -350,7 +357,9 @@ async def get_manual_snapshot(
     # 保存時のスキーマで読めない結果は「結果なし」として返し、画面が再集計に落ちられるようにする。
     result = _result_for_response(row)
     capture = next(iter(await read_capture_states(session, snapshot_ids=[row.id])), None)
-    base = _list_item(row, has_result=result is not None, capture=capture)
+    base = _list_item(
+        row, has_result=result is not None, capture=capture, result_stored=row.result_payload is not None,
+    )
     return IncidentTimelineManualSnapshotDetail(**base.model_dump(), result=result)
 
 
@@ -370,9 +379,16 @@ async def get_manual_snapshot_evidence(
     一緒に読むことになるため。行は報告書と同じ書式で、画面の表示のタイムゾーンで書く。
     """
     zone = export_time_zone(time_zone)
-    row = await _get_snapshot(session, _parse_snapshot_id(snapshot_id))
-    source = (await read_evidence_sources(session, [row.id])).get(row.id)
+    sid = _parse_snapshot_id(snapshot_id)
+    # 材料の行から読む（タイムラインの結果は読まず、残っているかだけを見る）。行が無いときだけ、スナップショットの
+    # 有無を ID だけで引いて 404 を分ける。
+    source = (await read_evidence_sources(session, [sid])).get(sid)
     if source is None:
+        exists = await session.scalar(
+            select(IncidentTimelineManualSnapshot.id).where(IncidentTimelineManualSnapshot.id == sid)
+        )
+        if exists is None:
+            raise HTTPException(status_code=404, detail="スナップショットが見つかりません")
         raise HTTPException(
             status_code=404,
             detail="このスナップショットには発火時の材料の行がありません",

@@ -730,7 +730,8 @@ PR ごとの主なテスト。
 - **F2a で決めたこと（2026-12-11）:**
   - **材料は別の API で返す**（4.8 と違えた）: `GET /api/incident-timeline/snapshots/manual/{snapshot_id}/evidence`。4.8 は詳細に `evidence` を足すとしていたが、画面（`useTimelineSnapshots`）は結果の無い行（`pending`・`partial`・`failed`）の詳細を読まない。材料が要るのはその行で、結果のある行では 8 MiB までの結果と一緒に読むことになる。
   - **画面の文は報告書と同じ書式で作る**: API が `evidence_lines` の行を返し、画面はそれを出す（E2 の報告書と画面で文を二重に持たない）。表にするのは実行中のタスクと対象の今の状態（今の値しか残らない 2 つ）だけで、ほかの節は行だけ。テストで、インシデントの報告書の行と同じことを確かめる。
-  - 通知履歴には `evidence_snapshot_id`・`evidence_status` に加えて、理由（`evidence_reason`）と材料の有無（`evidence_has_material`。`failed` でも押せるかを決める）を足した。スナップショットの一覧にも理由と有無（`capture_error`・`has_evidence`）を足した（`skipped` の理由を画面で見せるため。E2 の申し送り）。
+  - 通知履歴には `evidence_snapshot_id`・`evidence_status` に加えて、理由（`evidence_reason`）と、材料の行が残っているか（`evidence_saved`）・紐付けられるか（`evidence_linkable`）を足した。スナップショットの一覧と詳細にも理由・残っているか・紐付けられるか（`capture_error`・`evidence_saved`・`linkable`）を足した（`skipped` の理由を画面で見せるため。E2 の申し送り）。
+  - **レビューで直したこと（2026-12-11）**: 最初は残っているかを `evidence_has_material`・`has_evidence` と呼び、材料を読む API の `has_material` も `evidence_payload IS NOT NULL` にしていた。E1a〜E2 の `has_material`（集めた節が 1 つでもあるか）と意味が違うため、材料を読む API の `has_material` を E2 の定義に合わせ、一覧と通知履歴の欄は `evidence_saved` に改めた（大きすぎた印や、どの節も集めていない行でも true。「材料あり」の意味では使わず、開いて確かめられる、の意味）。紐付けられるかは画面で組み立てず、紐付け（`reference_snapshot`）と同じ関数（`services/snapshot_links.py`）でサーバーが返す。材料を読む API は、詳細と同じ読み方（`session.get`）でタイムラインの結果（`result_payload`）まで読んでいたので、材料の行から読み、行が無いときだけスナップショットの ID を引いて 404 を分けるようにした。知らない形式の文の「全体は 調査資料の出力（ZIP） を見て」の余分な空白も外した（ファイルの名前のときは空白を残す）。
 
 ### PR H: インシデントの出力に診断の結果を選んで入れる（約 500 行）
 

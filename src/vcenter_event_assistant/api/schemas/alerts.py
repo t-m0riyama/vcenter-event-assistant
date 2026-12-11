@@ -147,11 +147,16 @@ class AlertHistoryRead(BaseModel):
     next_attempt_at: datetime | None = None
     can_resolve: bool = False
     # 発火時の材料の行（Issue #577 の PR F2a）。通知に結び付いた行が無ければ null・false（再通知・回復の行など）。
-    # 理由は材料の行の ``capture_error``（``skipped``・``failed`` の理由。やり直し中の行では直近の失敗）。
+    # 理由は材料の行の ``capture_error``（``skipped``・``failed`` の理由。``pending``・``partial`` でも、やり直し中の
+    # 行では直近の失敗が入る。理由があることは失敗を意味しない）。
     evidence_snapshot_id: str | None = None
     evidence_status: Literal["pending", "partial", "complete", "failed", "skipped"] | None = None
     evidence_reason: str | None = None
-    evidence_has_material: bool = False
+    evidence_saved: bool = Field(
+        default=False,
+        description="材料の行（evidence_payload）が保存されて残っているか。大きすぎた印（too_large）や、どの節も集めていない行でも trueなので「材料がある」の意味ではない（開いて確かめられる、の意味）。材料そのものは載せない",
+    )
+    evidence_linkable: bool = Field(default=False, description="インシデントに紐付けられるか（紐付けと同じ条件。結果があるか、材料の行が pending・partial・complete か、材料の行が残っていれば true。skipped と、材料の行の残っていない failed は false）")
 
     @model_validator(mode="before")
     @classmethod

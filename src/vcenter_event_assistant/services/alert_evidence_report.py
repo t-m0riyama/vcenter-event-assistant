@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vcenter_event_assistant.api.datetime_utils import to_utc
 from vcenter_event_assistant.db.models import AlertEvidenceCapture, IncidentTimelineManualSnapshot
 from vcenter_event_assistant.services.investigation_export_format import CELL_LIMIT, code_span, format_time
+from vcenter_event_assistant.services.snapshot_links import snapshot_linkable
 
 #: 節の名前と報告書の見出し（集める側の ``alert_evidence.SECTIONS`` と同じ順）。
 SECTION_LABELS = {
@@ -141,28 +142,43 @@ class CaptureState:
     alert_history_id: int | None
     capture_status: str
     capture_error: str | None
-    # 材料（``evidence_payload``）が残っているか。大きすぎた印も材料として数える（開くと、そう書く）。
-    has_material: bool
+    # 材料の行（``evidence_payload``）が残っているか。大きすぎた印や、どの節も集めていない行でも真なので、
+    # 「材料がある」の意味では使わない（それは材料を読む API の ``has_material``）。
+    evidence_saved: bool
+    # スナップショットにタイムラインの結果が残っているか（紐付けられるかの判定に使う）。
+    has_result: bool
+
+    @property
+    def linkable(self) -> bool:
+        """インシデントに紐付けられるか（紐付けと同じ ``snapshot_linkable``）。"""
+        return snapshot_linkable(
+            has_result=self.has_result, capture_status=self.capture_status, evidence_saved=self.evidence_saved,
+        )
 
 
 async def read_capture_states(
     session: AsyncSession, *, snapshot_ids: Iterable[uuid.UUID] = (), history_ids: Iterable[int] = (),
 ) -> list[CaptureState]:
-    """スナップショットの ID か通知履歴の ID で引いた材料の行の状態。1 ページの ID で 1 本の問い合わせ。"""
+    """スナップショットの ID か通知履歴の ID で引いた材料の行の状態。1 ページの ID で 1 本の問い合わせ。
+
+    材料とタイムラインの結果は読まず、残っているかだけを SQL の ``IS NOT NULL`` で見る。
+    """
     sids, hids = list(snapshot_ids), list(history_ids)
     if not sids and not hids:
         return []
-    capture = AlertEvidenceCapture
+    capture, snapshot = AlertEvidenceCapture, IncidentTimelineManualSnapshot
     condition = capture.snapshot_id.in_(sids) if sids else capture.alert_history_id.in_(hids)
     rows = await session.execute(
         select(
             capture.snapshot_id, capture.alert_history_id, capture.capture_status, capture.capture_error,
-            capture.evidence_payload.is_not(None),
-        ).where(condition)
+            capture.evidence_payload.is_not(None), snapshot.result_payload.is_not(None),
+        )
+        .join(snapshot, snapshot.id == capture.snapshot_id)
+        .where(condition)
     )
     return [
-        CaptureState(sid, history_id, status, error, bool(has_material))
-        for sid, history_id, status, error, has_material in rows.tuples()
+        CaptureState(sid, history_id, status, error, bool(saved), bool(has_result))
+        for sid, history_id, status, error, saved, has_result in rows.tuples()
     ]
 
 
@@ -190,7 +206,7 @@ def evidence_view(source: EvidenceSource, zone: ZoneInfo) -> dict[str, Any]:
         "timeline_collected": timeline_collected(source),
         "narrowed": narrowed(source),
         "has_result": source.has_result,
-        "has_material": payload is not None,
+        "has_material": _has_material(payload),
         "lines": evidence_lines(source, zone, document=SCREEN_DOCUMENT),
         **sections,
     }
@@ -372,6 +388,11 @@ def _section_line(name: str, section: object, zone: ZoneInfo) -> str:
     return f"- {label}: 状態が分かりません（{code_span(str(status))}）。"
 
 
+def _spaced(document: str) -> str:
+    """文の中の置き場所。ファイルの名前（ASCII）は前後に空白を置き、日本語の名前は詰める。"""
+    return f" {document} " if document.isascii() else document
+
+
 def _has_material(payload: dict[str, Any] | None) -> bool:
     return isinstance(payload, dict) and any(
         _dict(payload.get(name)).get("status") == "collected" for name in SECTION_LABELS
@@ -460,7 +481,7 @@ def evidence_lines(source: EvidenceSource, zone: ZoneInfo, *, document: str = "e
         version = payload.get("schema_version")
         lines.append(
             f"- この出力が知らない形式（schema_version {code_span(str(version))}）の材料です。"
-            f"節の要約は書きません。全体は {document} を見てください（{NOT_NOTHING}）。"
+            f"節の要約は書きません。全体は{_spaced(document)}を見てください（{NOT_NOTHING}）。"
         )
         return lines
     if payload is None:

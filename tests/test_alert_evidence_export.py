@@ -648,7 +648,7 @@ async def test_real_flow_writes_each_stage(client, viewer_client):
     # 画面の API（PR F2a）: 通知履歴の発火の行が材料の行を指し、画面の行は報告書の行と同じ文。
     history = (await viewer_client.get("/api/alerts/history")).json()["items"]
     firing = [item for item in history if item["state"] == "firing"]
-    assert [(item["evidence_snapshot_id"], item["evidence_status"], item["evidence_has_material"])
+    assert [(item["evidence_snapshot_id"], item["evidence_status"], item["evidence_saved"])
             for item in firing] == [(str(sid), "complete", True)]
     view = (await viewer_client.get(f"/api/incident-timeline/snapshots/manual/{sid}/evidence")).json()
     start = complete.index(view["lines"][0])
