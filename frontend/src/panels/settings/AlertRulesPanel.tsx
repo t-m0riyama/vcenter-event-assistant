@@ -202,7 +202,7 @@ export function AlertRulesPanel({
   const [newCooldown, setNewCooldown] = useState(10)
   const [newGrouping, setNewGrouping] = useState<AlertRuleGrouping>('host')
   const [newCaptureEvidence, setNewCaptureEvidence] = useState(false)
-  /** 読み込みで材料の保存が切り替わったルールの数の文（次の読み込みを送るときに消す）。 */
+  /** 読み込みで材料の保存が切り替わったルールの数の文（次のファイルを選んだときに消す）。 */
   const [importNote, setImportNote] = useState<string | null>(null)
   const stopped = evidenceStopped(evidenceSettings)
   const [patterns, setPatterns] = useState<EventPattern[]>([])
@@ -262,11 +262,8 @@ export function AlertRulesPanel({
     confirm,
     formatFileParseError: formatAlertRulesFileParseError,
     formatImportApiError: formatAlertRulesImportApiError,
-    onError: (msg) => {
-      // 送る直前に null で呼ばれる。前の読み込みの結果の文は、ここで消す。
-      if (msg === null) setImportNote(null)
-      onError(msg ?? '')
-    },
+    // 前の読み込みの結果の文は、ファイルを選んだ時点で消す（下の input の onChange）。
+    onError: (msg) => onError(msg ?? ''),
     onImportResult: (response) => {
       const counts = alertRulesImportResponseSchema.parse(response)
       setImportNote(importEvidenceNote(counts.capture_evidence_enabled, counts.capture_evidence_disabled))
@@ -438,10 +435,14 @@ export function AlertRulesPanel({
       else delete nextConfig.grouping
       configEdited = true
     }
-    // 外すときは false を送る（欄の無い config では、サーバーが今の値を保つため）。
+    // チェックを変えたときだけ true / false を送る（外すときは false。欄の無い config では、サーバーが今の値を
+    // 保つ）。変えていなければキーを消す。今の値を写して送ると、触っていない変更が監査の記録に残る。
+    // 外して戻したときは、下書きが項目ごと消している（applyAlertRuleEdit）。
     if (edits.capture_evidence !== undefined) {
       nextConfig.capture_evidence = edits.capture_evidence
       configEdited = true
+    } else {
+      delete nextConfig.capture_evidence
     }
     if (configEdited) body.config = nextConfig
 
@@ -520,7 +521,11 @@ export function AlertRulesPanel({
                   accept="application/json,.json"
                   className="hidden-file-input"
                   aria-label="アラートルール JSON を選択"
-                  onChange={(event) => void onImportFileChange(event)}
+                  onChange={(event) => {
+                    // 選んだ時点で前の結果の文を消す（読めないファイルや取り消しで送らないときも残さない）。
+                    setImportNote(null)
+                    void onImportFileChange(event)
+                  }}
                 />
                 <button
                   type="button"
@@ -666,11 +671,12 @@ export function AlertRulesPanel({
       )}
 
       {needsPatterns && patternLoadFailed && <p className="hint" role="status">障害パターンの一覧を取得できませんでした。</p>}
+
+      <h2>一覧</h2>
+      {/* 追加のフォームの一部に見えないよう、一覧の見出しの下に出す。 */}
       {stopped && rules.some((rule) => capturesEvidence(rule.config)) && (
         <p className="hint alert-rule-evidence__stopped">{EVIDENCE_STOPPED_TEXT}</p>
       )}
-
-      <h2>一覧</h2>
       {rules.length > 0 && (
         <p className="hint settings-list__hint">
           {canEdit

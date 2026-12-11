@@ -676,7 +676,13 @@ describe('障害パターンの通知のまとめ方', () => {
 
 describe('発火の時点の材料を保存する（Issue #577）', () => {
   const revision = '81d535f3-9d2b-4050-a276-284566833a48'
-  const SETTINGS = { max_per_day: 50, max_per_key_per_day: 3, before_hours: 2, after_minutes: 30, retention_days: 90 }
+  const SETTINGS = {
+    max_per_day: 50, max_per_key_per_day: 3, before_hours: 2, after_minutes: 30, retention_days: 90, result_retention_days: 0,
+  }
+  const EXPORT_NOTE = 'LLM には渡しませんが、調査資料の出力には入ります。'
+  const PRIVACY = '保存したものはチャット（LLM）には渡しません。調査資料の出力（ZIP）には入ります。対象の名前や状態が含まれます。'
+  const STOPPED = 'サーバーの設定（ALERT_EVIDENCE_MAX_PER_DAY=0）で、発火時の材料の保存はすべて止まっています。'
+    + 'チェックを入れたルールでも、新しい発火の材料は保存しません（集めている途中の材料は最後まで集めます）。'
   const METRIC = {
     id: 8, name: 'CPU', rule_type: 'metric_threshold', is_enabled: true, alert_level: 'error',
     config: { metric_key: 'host.cpu.usage_pct', threshold: 90, capture_evidence: true, future_key: 1 },
@@ -707,6 +713,12 @@ describe('発火の時点の材料を保存する（Issue #577）', () => {
       if (init?.method === 'PATCH') {
         const body = JSON.parse(String(init.body))
         delete body.revision
+        // サーバーと同じく、capture_evidence の無い config では保存した true を保つ（config_update_value）。
+        const current = rules.find((rule) => String(url).endsWith(`/${rule.id}`))
+        if (body.config && !('capture_evidence' in body.config)
+          && (current?.config as Record<string, unknown> | undefined)?.capture_evidence === true) {
+          body.config = { ...body.config, capture_evidence: true }
+        }
         rules = rules.map((rule) => (String(url).endsWith(`/${rule.id}`)
           ? { ...rule, ...body, revision: '24cc5d8e-b239-4250-80fb-e6478ff2c8bc' } : rule))
         return jsonResponse(rules.find((rule) => String(url).endsWith(`/${rule.id}`)))
@@ -728,12 +740,15 @@ describe('発火の時点の材料を保存する（Issue #577）', () => {
     expect(check).not.toBeChecked()
     // 説明は畳む。閉じていても読み上げる。イベントスコアはタイムラインだけ。
     expect(screen.getByText('保存するものの説明').closest('details')).not.toHaveAttribute('open')
+    // 調査資料の出力に入ることは、畳んだ説明の外にも 1 行で出す。
+    expect(screen.getByText(EXPORT_NOTE).closest('details')).toBeNull()
     expect(check).toHaveAccessibleDescription(
-      'イベントスコアのルールでは、発火の 2 時間前から 30 分後までのタイムラインだけを保存します（対象で絞らず、すべての vCenter の分です）。'
-      + '実行中のタスクや対象の状態は保存しませんが、発火ごとに 1 日の上限を 1 件使います。'
-      + '保存したものは 90 日で消え、インシデントに紐付けたものは残ります。'
+      `${EXPORT_NOTE} `
+      + 'イベントスコアのルールでは、発火の 2 時間前から 30 分後までのタイムラインだけを保存します（対象で絞らず、すべての vCenter の分です）。'
+      + '実行中のタスクや対象の状態は保存しませんが、発火ごとに 24 時間の上限を 1 件使います。'
+      + '保存したものは 90 日で消え、インシデントに紐付けたものはインシデントを消すまで残ります。'
       + '保存は全体で 24 時間に 50 件まで、同じルールと対象で 24 時間に 3 件までです（超えた発火は保存しません）。'
-      + '保存したものはチャット（LLM）には渡しません。',
+      + PRIVACY,
     )
     fireEvent.click(screen.getByRole('button', { name: '追加' }))
     await waitFor(() => expect(bodies('POST')).toHaveLength(1))
@@ -742,7 +757,7 @@ describe('発火の時点の材料を保存する（Issue #577）', () => {
     fireEvent.change(screen.getByPlaceholderText('例: 高負荷CPUアラート'), { target: { value: 'Second' } })
     fireEvent.change(screen.getByLabelText('タイプ'), { target: { value: 'metric_threshold' } })
     expect(screen.getByRole('checkbox', { name: '発火の時点の材料を保存する' })).toHaveAccessibleDescription(
-      /^発火の約 1 分後に、実行中のタスク・対象の状態・影響範囲などをその時点の値で保存し、後で発火の 2 時間前から 30 分後までのタイムラインを保存します。/,
+      /^LLM には渡しませんが、調査資料の出力には入ります。 発火の約 1 分後に、実行中のタスク・対象の状態・影響範囲などをその時点の値で保存し、後で発火の 2 時間前から 30 分後までのタイムラインを保存します。/,
     )
     fireEvent.click(screen.getByRole('checkbox', { name: '発火の時点の材料を保存する' }))
     fireEvent.click(screen.getByRole('button', { name: '追加' }))
@@ -764,19 +779,22 @@ describe('発火の時点の材料を保存する（Issue #577）', () => {
     expect(screen.queryByText(/すべて止まっています/)).not.toBeInTheDocument()
   })
 
-  it('外すと false を送り、ほかの設定と知らないキーを残す。ほかの項目だけの変更でも設定を落とさない', async () => {
+  it('外すと false を送り、ほかの設定と知らないキーを残す。ほかの項目だけの変更では capture_evidence を送らない', async () => {
     const { bodies } = serve([METRIC])
     render(<AlertRulesPanel onError={vi.fn()} evidenceSettings={SETTINGS} />)
     const row = await screen.findByLabelText('CPU、エラー、メトリクスしきい値、有効、材料を保存')
     fireEvent.click(row)
     const edit = within(row.closest('li')!)
     fireEvent.change(edit.getByLabelText('CPU のしきい値'), { target: { value: '80' } })
+    // 外して戻しても、変えていないのと同じ（送らない。監査の記録に触っていない変更を残さない）。
+    const first = edit.getByRole('checkbox', { name: 'CPU の発火の時点の材料を保存する' })
+    fireEvent.click(first)
+    fireEvent.click(first)
     fireEvent.click(edit.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(bodies('PATCH')).toHaveLength(1))
-    expect(bodies('PATCH')[0].config).toEqual({
-      metric_key: 'host.cpu.usage_pct', threshold: 80, capture_evidence: true, future_key: 1,
-    })
+    expect(bodies('PATCH')[0].config).toEqual({ metric_key: 'host.cpu.usage_pct', threshold: 80, future_key: 1 })
 
+    // 読み直しても入ったまま（サーバーが今の値を保つ）。
     const again = await screen.findByLabelText('CPU、エラー、メトリクスしきい値、有効、材料を保存')
     const scope = within(again.closest('li')!)
     const check = scope.getByRole('checkbox', { name: 'CPU の発火の時点の材料を保存する' })
@@ -793,6 +811,27 @@ describe('発火の時点の材料を保存する（Issue #577）', () => {
       config: { metric_key: 'host.cpu.usage_pct', threshold: 80, capture_evidence: false, future_key: 1 },
     })
     expect(await screen.findByLabelText('CPU、エラー、メトリクスしきい値、有効')).not.toHaveTextContent('材料を保存')
+  })
+
+  it('入っていないルールは、ほかの項目だけの変更で送らず、入れたときだけ true を送る', async () => {
+    const OFF = { ...METRIC, config: { metric_key: 'host.cpu.usage_pct', threshold: 90 } }
+    const { bodies } = serve([OFF])
+    render(<AlertRulesPanel onError={vi.fn()} evidenceSettings={SETTINGS} />)
+    const row = await screen.findByLabelText('CPU、エラー、メトリクスしきい値、有効')
+    fireEvent.click(row)
+    const edit = within(row.closest('li')!)
+    fireEvent.change(edit.getByLabelText('CPU のしきい値'), { target: { value: '80' } })
+    fireEvent.click(edit.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(bodies('PATCH')).toHaveLength(1))
+    expect(bodies('PATCH')[0].config).toEqual({ metric_key: 'host.cpu.usage_pct', threshold: 80 })
+
+    const again = await screen.findByLabelText('CPU、エラー、メトリクスしきい値、有効')
+    const scope = within(again.closest('li')!)
+    fireEvent.click(scope.getByRole('checkbox', { name: 'CPU の発火の時点の材料を保存する' }))
+    fireEvent.click(scope.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(bodies('PATCH')).toHaveLength(2))
+    expect(bodies('PATCH')[1].config).toEqual({ metric_key: 'host.cpu.usage_pct', threshold: 80, capture_evidence: true })
+    expect(await screen.findByLabelText('CPU、エラー、メトリクスしきい値、有効、材料を保存')).toBeInTheDocument()
   })
 
   it('viewer にはチェックを無効にして出す', async () => {
@@ -814,13 +853,46 @@ describe('発火の時点の材料を保存する（Issue #577）', () => {
     serve([METRIC])
     render(<AlertRulesPanel onError={vi.fn()} evidenceSettings={{ ...SETTINGS, max_per_day: 0, retention_days: 0 }} />)
     const row = await screen.findByLabelText('CPU、エラー、メトリクスしきい値、有効、材料を保存（全体で停止中）')
-    expect(screen.getByText(/ALERT_EVIDENCE_MAX_PER_DAY=0）で、発火時の材料の保存はすべて止まっています/, { selector: '.alert-rule-evidence__stopped' })).toBeInTheDocument()
+    const notice = screen.getByText(STOPPED, { selector: '.alert-rule-evidence__stopped' })
+    // 追加のフォームの一部に見えないよう、一覧の見出しの下に出す。
+    expect(screen.getByRole('heading', { name: '一覧' }).compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(notice.closest('form')).toBeNull()
     fireEvent.click(row)
     const scope = within(row.closest('li')!)
     expect(scope.getByText('全体で止まっているため、今は保存しません。')).toBeInTheDocument()
     expect(scope.getByRole('checkbox', { name: 'CPU の発火の時点の材料を保存する' })).toHaveAccessibleDescription(
-      /保存したものは、保持期間で削除しません。保存したものはチャット（LLM）には渡しません。 サーバーの設定（ALERT_EVIDENCE_MAX_PER_DAY=0）で、発火時の材料の保存はすべて止まっています。チェックを入れたルールでも保存しません。$/,
+      new RegExp(`保存したものは、保持期間で削除しません。${PRIVACY}${STOPPED.replace(/[()（）=]/g, '.')}$`),
     )
+  })
+
+  it('止まっていても、チェックを入れたルールが無ければ一覧の上に出さない', async () => {
+    serve([{ ...METRIC, config: { metric_key: 'host.cpu.usage_pct', threshold: 90 } }])
+    render(<AlertRulesPanel onError={vi.fn()} evidenceSettings={{ ...SETTINGS, max_per_day: 0 }} />)
+    await screen.findByLabelText('CPU、エラー、メトリクスしきい値、有効')
+    expect(screen.queryByText(STOPPED)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    [90, 0, '保存したものは 90 日で消え、インシデントに紐付けたものはインシデントを消すまで残ります。'],
+    [0, 0, '保存したものは、保持期間で削除しません。'],
+    [0, 14, '保存したものの中身は 14 日で消え、保存したことと状態だけが残ります（インシデントに紐付けたものは、インシデントを消すまで中身も残ります）。'],
+    [90, 14, '保存したものの中身は 14 日で消え、保存したことと状態も 90 日で消えます（インシデントに紐付けたものは、インシデントを消すまで残ります）。'],
+    // 行が先に消えるときは、行の期間だけを書く。
+    [30, 30, '保存したものは 30 日で消え、インシデントに紐付けたものはインシデントを消すまで残ります。'],
+    [30, 60, '保存したものは 30 日で消え、インシデントに紐付けたものはインシデントを消すまで残ります。'],
+  ])('残る期間は、行の保持 %i 日と中身の保持 %i 日から書く', async (rows, contents, expected) => {
+    serve([])
+    render(<AlertRulesPanel onError={vi.fn()} evidenceSettings={{ ...SETTINGS, retention_days: rows, result_retention_days: contents }} />)
+    const check = await screen.findByRole('checkbox', { name: '発火の時点の材料を保存する' })
+    expect(check).toHaveAccessibleDescription(new RegExp(`件使います。${expected.replace(/[()（）]/g, '.')}保存は全体で`))
+  })
+
+  it('古いサーバー（中身の保持が無い）では、行の保持だけで書く', async () => {
+    serve([])
+    const old = { max_per_day: 50, max_per_key_per_day: 3, before_hours: 2, after_minutes: 30, retention_days: 90 }
+    render(<AlertRulesPanel onError={vi.fn()} evidenceSettings={old} />)
+    expect(await screen.findByRole('checkbox', { name: '発火の時点の材料を保存する' }))
+      .toHaveAccessibleDescription(/保存したものは 90 日で消え、インシデントに紐付けたものはインシデントを消すまで残ります。/)
   })
 
   it('設定を読めないときは、数を書かずに説明する', async () => {
@@ -828,11 +900,14 @@ describe('発火の時点の材料を保存する（Issue #577）', () => {
     render(<AlertRulesPanel onError={vi.fn()} />)
     fireEvent.change(await screen.findByLabelText('タイプ'), { target: { value: 'event_pattern' } })
     expect(screen.getByRole('checkbox', { name: '発火の時点の材料を保存する' })).toHaveAccessibleDescription(
-      '発火の約 1 分後に、実行中のタスク・対象の状態・影響範囲などをその時点の値で保存し、後で発火の前後のタイムラインを保存します。'
-      + '保存したものは、タイムラインのスナップショットと同じ期間残り、インシデントに紐付けたものは消えません。'
-      + '保存する件数には、全体と、同じルールと対象ごとの上限があります。保存したものはチャット（LLM）には渡しません。',
+      `${EXPORT_NOTE} `
+      + '発火の約 1 分後に、実行中のタスク・対象の状態・影響範囲などをその時点の値で保存し、後で発火の前後のタイムラインを保存します。'
+      + '保存したものは、タイムラインのスナップショットと同じ期間残り、インシデントに紐付けたものはインシデントを消すまで残ります。'
+      + `保存する件数には、全体と、同じルールと対象ごとの上限があります。${PRIVACY}`,
     )
   })
+
+  const UNDO = '戻すには、ルールの行を開いてチェックを入れ直し、保存します。'
 
   function ruleFile(): File {
     return new File(
@@ -847,9 +922,11 @@ describe('発火の時点の材料を保存する（Issue #577）', () => {
 
   it.each([
     [{ rules_count: 2, capture_evidence_enabled: 2, capture_evidence_disabled: 1 },
-      '読み込みで、発火の時点の材料の保存が 2 件のルールで入りました、1 件のルールで外れました（ファイルで true になっていないルールは、保存しない設定になります）。'],
+      '読み込みで、発火の時点の材料の保存が 2 件のルールで入りました、1 件のルールで外れました（ファイルで true になっていないルールは、保存しない設定になります）。'
+      + UNDO],
     [{ rules_count: 2, capture_evidence_enabled: 0, capture_evidence_disabled: 3 },
-      '読み込みで、発火の時点の材料の保存が 3 件のルールで外れました（ファイルで true になっていないルールは、保存しない設定になります）。'],
+      '読み込みで、発火の時点の材料の保存が 3 件のルールで外れました（ファイルで true になっていないルールは、保存しない設定になります）。'
+      + UNDO],
     [{ rules_count: 2, capture_evidence_enabled: 1, capture_evidence_disabled: 0 },
       '読み込みで、発火の時点の材料の保存が 1 件のルールで入りました。'],
     [{ rules_count: 2, capture_evidence_enabled: 0, capture_evidence_disabled: 0 }, null],
@@ -877,5 +954,17 @@ describe('発火の時点の材料を保存する（Issue #577）', () => {
     realFetch.mockImplementationOnce(async () => jsonResponse({ detail: 'bad' }, 422))
     fireEvent.change(input, { target: { files: [ruleFile()] } })
     await waitFor(() => expect(screen.queryByText(/1 件のルールで外れました/)).not.toBeInTheDocument())
+  })
+
+  it('ファイルを選んだ時点で、前の結果の文を消す（読めないファイルで送らないときも）', async () => {
+    serve([], { rules_count: 1, capture_evidence_enabled: 0, capture_evidence_disabled: 1 })
+    const onError = vi.fn()
+    render(<AlertRulesPanel onError={onError} evidenceSettings={SETTINGS} />)
+    const input = await screen.findByLabelText('アラートルール JSON を選択')
+    fireEvent.change(input, { target: { files: [ruleFile()] } })
+    expect(await screen.findByText(/1 件のルールで外れました/)).toBeInTheDocument()
+    fireEvent.change(input, { target: { files: [new File(['{'], 'broken.json', { type: 'application/json' })] } })
+    expect(screen.queryByText(/1 件のルールで外れました/)).not.toBeInTheDocument()
+    await waitFor(() => expect(onError).toHaveBeenLastCalledWith(expect.stringMatching(/./)))
   })
 })

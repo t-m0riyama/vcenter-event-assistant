@@ -25,15 +25,26 @@ test('ルールの材料の保存を入れて追加し、外すと false で保�
   await page.getByLabel('ルール名', { exact: true }).fill(name)
   const check = page.getByRole('checkbox', { name: '発火の時点の材料を保存する', exact: true })
   await expect(check).not.toBeChecked()
+  // 調査資料の出力に入ることは、畳んだ説明を開かなくても見える。
+  await expect(page.getByText('LLM には渡しませんが、調査資料の出力には入ります。')).toBeVisible()
   // 説明は畳んであるが、チェックの説明としては読み上げる（数はサーバーの設定から）。
   await expect(check).toHaveAccessibleDescription(new RegExp(
-    `^イベントスコアのルールでは、発火の ${evidence.before_hours} 時間前から ${evidence.after_minutes} 分後までのタイムラインだけを保存します`,
+    `^LLM には渡しませんが、調査資料の出力には入ります。 イベントスコアのルールでは、発火の ${evidence.before_hours} 時間前から ${evidence.after_minutes} 分後までのタイムラインだけを保存します`,
   ))
   await check.check()
   await page.getByRole('button', { name: '追加' }).click()
   await expect(summary).toContainText('材料を保存')
   expect(await stored()).toMatchObject({ capture_evidence: true })
 
+  await page.reload()
+  await expect(summary).toContainText('材料を保存')
+  await summary.click()
+  // しきい値だけを変えて保存すると、capture_evidence を送らず（監査に残さない）、入ったまま残る。
+  await page.getByLabel(`${name} のしきい値`).fill('70')
+  const patch = page.waitForRequest((request) => request.method() === 'PATCH' && request.url().includes('/api/alerts/rules/'))
+  await page.getByRole('button', { name: '保存' }).click()
+  expect(Object.keys((await patch).postDataJSON().config)).not.toContain('capture_evidence')
+  await expect.poll(stored).toMatchObject({ threshold: 70, capture_evidence: true })
   await page.reload()
   await expect(summary).toContainText('材料を保存')
   await summary.click()

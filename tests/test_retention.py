@@ -277,13 +277,16 @@ async def test_get_app_config_reports_alert_evidence_settings(
     assert r.status_code == 200
     assert r.json()["alert_evidence"] == {
         "max_per_day": 50, "max_per_key_per_day": 3, "before_hours": 2, "after_minutes": 30, "retention_days": 90,
+        "result_retention_days": 0,
     }
 
     monkeypatch.setenv("ALERT_EVIDENCE_MAX_PER_DAY", "0")
     monkeypatch.setenv("INCIDENT_TIMELINE_SNAPSHOT_RETENTION_DAYS", "0")
+    # 結果の保持は材料の中身（evidence_payload）も消す（purge_old_incident_timeline_snapshot_results）。
+    monkeypatch.setenv("INCIDENT_TIMELINE_SNAPSHOT_RESULT_RETENTION_DAYS", "14")
     get_settings.cache_clear()
     data = (await client.get("/api/config")).json()["alert_evidence"]
-    assert (data["max_per_day"], data["retention_days"]) == (0, 0)
+    assert (data["max_per_day"], data["retention_days"], data["result_retention_days"]) == (0, 0, 14)
 
 
 @pytest.mark.asyncio

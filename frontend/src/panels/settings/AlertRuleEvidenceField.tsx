@@ -1,6 +1,6 @@
 import { useId } from 'react'
 import type { AlertRuleRow } from '../../api/schemas'
-import { evidenceHint, evidenceStopped, type AlertEvidenceSettings } from './alertRuleEvidence'
+import { EVIDENCE_EXPORT_NOTE, evidenceHint, evidenceStopped, type AlertEvidenceSettings } from './alertRuleEvidence'
 
 /**
  * ルールの「発火の時点の材料を保存する」のチェック（Issue #577）。既定はオフで、admin だけが変えられる（呼び出し側が
@@ -15,6 +15,7 @@ export function AlertRuleEvidenceField({ checked, ruleType, ruleName, settings, 
   onChange: (checked: boolean) => void
 }) {
   const hintId = useId()
+  const noteId = useId()
   return (
     <div className="form-grid__field alert-rule-evidence">
       <label className="check">
@@ -23,11 +24,12 @@ export function AlertRuleEvidenceField({ checked, ruleType, ruleName, settings, 
           checked={checked}
           disabled={disabled}
           aria-label={ruleName ? `${ruleName} の発火の時点の材料を保存する` : undefined}
-          aria-describedby={hintId}
+          aria-describedby={`${noteId} ${hintId}`}
           onChange={(e) => onChange(e.target.checked)}
         />
         発火の時点の材料を保存する
       </label>
+      <p id={noteId} className="hint alert-rule-evidence__export">{EVIDENCE_EXPORT_NOTE}</p>
       {checked && evidenceStopped(settings) && (
         <p className="hint alert-rule-evidence__stopped">全体で止まっているため、今は保存しません。</p>
       )}
