@@ -24,6 +24,7 @@ from vcenter_event_assistant.db.models import (
     DigestRecord,
     EventEntity,
     EventPatternDetectionRecord,
+    EventPatternRecordCursor,
     EventRecord,
     Incident,
     IncidentSnapshot,
@@ -41,6 +42,7 @@ from vcenter_event_assistant.plugins.builtin import EventsCollector, _event
 from vcenter_event_assistant.rules.notable import clamp_notable_total, score_event
 from vcenter_event_assistant.auth.timeutil import as_utc
 from vcenter_event_assistant.services.baseline.dirty import DirtyKey, dirty_keys, mark_dirty_hours, upsert_dirty_hours
+from vcenter_event_assistant.services.event_patterns.record_bound import recording_lower_bound, remember_event_purge
 from vcenter_event_assistant.services.event_scores import load_event_score_delta_map
 from vcenter_event_assistant.settings import Settings
 
@@ -304,7 +306,7 @@ async def ingest_metrics_for_vcenter(
     return inserted
 
 
-async def purge_old_events(session: AsyncSession, *, settings: Settings) -> int:
+async def purge_old_events(session: AsyncSession, *, settings: Settings, now: datetime | None = None) -> int:
     """保持期間を超えたイベント行を削除する。
 
     Args:
@@ -313,8 +315,11 @@ async def purge_old_events(session: AsyncSession, *, settings: Settings) -> int:
     Returns:
         削除した行数。
     """
-    cutoff = datetime.now(timezone.utc) - timedelta(days=settings.event_retention_days)
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=settings.event_retention_days)
     res = await session.execute(delete(EventRecord).where(EventRecord.occurred_at < cutoff))
+    # 検知の記録が、消したイベントの期間を「記録した」と告げないよう、締め切りを残す（PR #668。保持期間を
+    # 後から延ばしても、設定の値からは消した期間が分からない）。削除と同じトランザクション。
+    await remember_event_purge(session, cutoff)
     return res.rowcount or 0
 
 
@@ -360,12 +365,30 @@ async def purge_old_alarm_intervals(session: AsyncSession, *, settings: Settings
     return res.rowcount or 0
 
 
-async def purge_old_detection_records(session: AsyncSession, *, settings: Settings) -> int:
-    """終わり（``last_utc``）から保持期間を超えた、障害パターンの検知の記録を削除する（Issue #574）。"""
+async def purge_old_detection_records(
+    session: AsyncSession, *, settings: Settings, now: datetime | None = None,
+) -> int:
+    """終わり（``last_utc``）から保持期間を超えた、障害パターンの検知の記録を削除する（Issue #574）。
+
+    消す前に、各 vCenter のカーソルの記録の始まり（``recorded_since``: それより後に終わった検知はすべて記録した
+    確かな下限）を締め切りまで進める（PR #668 の指摘）。締め切りより前に終わった行は消える（0 件でも消す対象）
+    ので、後から保持期間を延ばしたり 0（消さない）にしたりしても、消した過去を「記録した」と告げない。
+    締め切りが今の値より前なら動かさない。カーソルの無い vCenter には作らない。
+    カーソルを先に更新するのは、記録のジョブと同じ順（カーソル → 記録の行）でロックを取り、PostgreSQL で
+    互いに待ち合わないようにするため。削除と同じトランザクションで確定する（呼ぶ側）。
+    """
     days = settings.detection_record_retention_days
     if days <= 0:
         return 0
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    now = now or datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=days)
+    # 下限の規則は record_bound に集める（記録の保持期間の始まり = 締め切り）。
+    bound = recording_lower_bound(cutoff, now=now, settings=settings)
+    await session.execute(
+        update(EventPatternRecordCursor)
+        .where(EventPatternRecordCursor.recorded_since < bound)
+        .values(recorded_since=bound)
+    )
     res = await session.execute(
         delete(EventPatternDetectionRecord).where(EventPatternDetectionRecord.last_utc < cutoff)
     )

@@ -242,6 +242,34 @@ class IncidentTimelineNewEventType(BaseModel):
     )
 
 
+class IncidentTimelineDetectionHistory(BaseModel):
+    """同じパターン・対象の、今の検知より前の記録の回数（Issue #574 の PR B）。"""
+
+    status: Literal["recorded", "not_recorded"] = Field(
+        description="not_recorded は、記録のジョブを止めている・記録がまだ無い・ジョブが動いていない・記録の始まりより"
+        "前の検知。このとき count は None で、0 回（初めて）とは読まない",
+    )
+    reason: Literal["disabled", "no_cursor", "stale", "before_recorded_since"] | None = Field(
+        default=None,
+        description="not_recorded の理由。disabled は記録のジョブを止めている（間隔 0）、no_cursor はこの vCenter の"
+        "記録がまだ無い、stale は記録の最後の回が間隔の 3 倍（15 分以上）より前、before_recorded_since は検知が"
+        "記録の始まりより前に始まった。recorded のときは None",
+    )
+    count: int | None = Field(
+        default=None, ge=0,
+        description="recorded_since から今の検知の前（first_utc − 幅より前に終わった行）までの回数。まとまりは、"
+        "同じ共通の対象で 2 台以上のまとまりとして記録された回数で、1 台だけで起きた回は数えない",
+    )
+    last_first_utc: datetime | None = Field(default=None, description="そのうち最も新しい 1 回分の始まり")
+    last_last_utc: datetime | None = Field(default=None, description="そのうち最も新しい 1 回分の終わり")
+    recorded_since: datetime | None = Field(
+        default=None,
+        description="回数を数えられる範囲の始まり。これより後に終わった検知はすべて記録した確かな下限（最初の回は"
+        "窓の始まり、読めない範囲があった回は窓の始まりかその回の時刻）と、保持期間の始まりの遅いほう",
+    )
+    window_days: int | None = Field(default=None, description="記録の保持期間（日）。0（消さない）なら None")
+
+
 class IncidentTimelineDetectedPattern(BaseModel):
     pattern_id: str
     title: str
@@ -258,6 +286,10 @@ class IncidentTimelineDetectedPattern(BaseModel):
     event_ids: list[int]
     subject: PatternSubject | None = None
     device_id: str | None = None
+    history: IncidentTimelineDetectionHistory | None = Field(
+        default=None,
+        description="過去の回数（Issue #574 の PR B）。まとまりのメンバーと、前の結果では None",
+    )
 
 
 class IncidentTimelineDetectedPatternScope(BaseModel):
@@ -336,6 +368,9 @@ class IncidentTimelineDetectedPatternGroup(BaseModel):
         "このデバイス（共有と分かったもの）が載っていたデータストア（名前は 10 件まで、total は切る前の数）。"
         "対応が分からないときは None。画面に出し、LLM には Issue #555 の生成でだけ名前を匿名化して渡す。"
         "通知・調査資料の出力・チャット・ダイジェストには渡さない",
+    )
+    history: IncidentTimelineDetectionHistory | None = Field(
+        default=None, description="まとまりの過去の回数（Issue #574 の PR B）。前の結果では None",
     )
 
 

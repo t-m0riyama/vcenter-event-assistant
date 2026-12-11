@@ -1110,7 +1110,11 @@ class EventPatternDetectionRecord(Base):
 
 
 class EventPatternRecordCursor(Base):
-    """vCenter ごとの、記録のジョブが処理し終えた ``events.id`` の最大と、記録を始めた時刻（Issue #574）。"""
+    """vCenter ごとの、記録のジョブが処理し終えた ``events.id`` の最大と、記録の始まり（Issue #574）。
+
+    ``recorded_since`` は、それより後に終わった検知をすべて記録したと言える確かな下限（最初の回と、窓を読めた
+    穴の回は窓の始まり、窓を行数の上限で省いた回はその回の時刻）。読む側は窓を引かない（PR #668）。
+    """
 
     __tablename__ = "event_pattern_record_cursors"
 
