@@ -29,6 +29,14 @@ export const appConfigSchema = z.object({
   /** 平常時との比較の集計が有効か。旧サーバ互換で optional */
   baseline_enabled: z.boolean().optional(),
   baseline_weeks: z.number().optional(),
+  /** 発火時の材料（Issue #577）の設定。ルールの画面の説明と、全体の停止（max_per_day が 0）に使う。旧サーバ互換で optional */
+  alert_evidence: z.object({
+    max_per_day: z.number(),
+    max_per_key_per_day: z.number(),
+    before_hours: z.number(),
+    after_minutes: z.number(),
+    retention_days: z.number(),
+  }).nullish(),
 })
 
 export type AppConfig = z.infer<typeof appConfigSchema>

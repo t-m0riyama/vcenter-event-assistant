@@ -673,3 +673,209 @@ describe('障害パターンの通知のまとめ方', () => {
     expect(screen.queryByLabelText(/通知のまとめ方/)).not.toBeInTheDocument()
   })
 })
+
+describe('発火の時点の材料を保存する（Issue #577）', () => {
+  const revision = '81d535f3-9d2b-4050-a276-284566833a48'
+  const SETTINGS = { max_per_day: 50, max_per_key_per_day: 3, before_hours: 2, after_minutes: 30, retention_days: 90 }
+  const METRIC = {
+    id: 8, name: 'CPU', rule_type: 'metric_threshold', is_enabled: true, alert_level: 'error',
+    config: { metric_key: 'host.cpu.usage_pct', threshold: 90, capture_evidence: true, future_key: 1 },
+    created_at: '2026-10-01T00:00:00Z', revision,
+  }
+  const PLAIN = {
+    id: 9, name: 'Score', rule_type: 'event_score', is_enabled: true, alert_level: 'warning',
+    config: { threshold: 60, cooldown_minutes: 10, capture_evidence: 'true' }, created_at: '2026-10-01T00:00:00Z', revision,
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  function serve(initial: Record<string, unknown>[], importResponse: unknown = { rules_count: 1 }) {
+    let rules = initial
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/metrics/catalog') return jsonResponse({ metrics: [] })
+      if (url === '/api/event-patterns') return jsonResponse([])
+      if (url === '/api/alerts/rules/import') return jsonResponse(importResponse)
+      if (init?.method === 'POST') {
+        rules = [...rules, {
+          ...JSON.parse(String(init.body)), id: 1, is_enabled: true, created_at: '2026-12-09T00:00:00Z', revision,
+        }]
+        return jsonResponse(rules[rules.length - 1], 201)
+      }
+      if (init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body))
+        delete body.revision
+        rules = rules.map((rule) => (String(url).endsWith(`/${rule.id}`)
+          ? { ...rule, ...body, revision: '24cc5d8e-b239-4250-80fb-e6478ff2c8bc' } : rule))
+        return jsonResponse(rules.find((rule) => String(url).endsWith(`/${rule.id}`)))
+      }
+      return jsonResponse(rules)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const bodies = (method: string) => fetchMock.mock.calls
+      .filter((c) => (c[1] as RequestInit | undefined)?.method === method && c[0] !== '/api/alerts/rules/import')
+      .map((c) => JSON.parse(String((c[1] as RequestInit).body)))
+    return { bodies }
+  }
+
+  it('追加では既定でオフで送らず、入れたときだけ capture_evidence: true を送る。説明は設定の数を使う', async () => {
+    const { bodies } = serve([])
+    render(<AlertRulesPanel onError={vi.fn()} evidenceSettings={SETTINGS} />)
+    fireEvent.change(await screen.findByPlaceholderText('例: 高負荷CPUアラート'), { target: { value: 'First' } })
+    const check = screen.getByRole('checkbox', { name: '発火の時点の材料を保存する' })
+    expect(check).not.toBeChecked()
+    // 説明は畳む。閉じていても読み上げる。イベントスコアはタイムラインだけ。
+    expect(screen.getByText('保存するものの説明').closest('details')).not.toHaveAttribute('open')
+    expect(check).toHaveAccessibleDescription(
+      'イベントスコアのルールでは、発火の 2 時間前から 30 分後までのタイムラインだけを保存します（対象で絞らず、すべての vCenter の分です）。'
+      + '実行中のタスクや対象の状態は保存しませんが、発火ごとに 1 日の上限を 1 件使います。'
+      + '保存したものは 90 日で消え、インシデントに紐付けたものは残ります。'
+      + '保存は全体で 24 時間に 50 件まで、同じルールと対象で 24 時間に 3 件までです（超えた発火は保存しません）。'
+      + '保存したものはチャット（LLM）には渡しません。',
+    )
+    fireEvent.click(screen.getByRole('button', { name: '追加' }))
+    await waitFor(() => expect(bodies('POST')).toHaveLength(1))
+    expect(bodies('POST')[0].config).toEqual({ threshold: 60, cooldown_minutes: 10 })
+
+    fireEvent.change(screen.getByPlaceholderText('例: 高負荷CPUアラート'), { target: { value: 'Second' } })
+    fireEvent.change(screen.getByLabelText('タイプ'), { target: { value: 'metric_threshold' } })
+    expect(screen.getByRole('checkbox', { name: '発火の時点の材料を保存する' })).toHaveAccessibleDescription(
+      /^発火の約 1 分後に、実行中のタスク・対象の状態・影響範囲などをその時点の値で保存し、後で発火の 2 時間前から 30 分後までのタイムラインを保存します。/,
+    )
+    fireEvent.click(screen.getByRole('checkbox', { name: '発火の時点の材料を保存する' }))
+    fireEvent.click(screen.getByRole('button', { name: '追加' }))
+    await waitFor(() => expect(bodies('POST')).toHaveLength(2))
+    expect(bodies('POST')[1].config).toEqual({ metric_key: 'host.cpu.usage_pct', threshold: 60, capture_evidence: true })
+    // 追加の後はオフに戻す。
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: '発火の時点の材料を保存する' })).not.toBeChecked())
+  })
+
+  it('一覧で保存するルールに印を付け、true そのものでない値には付けない', async () => {
+    serve([METRIC, PLAIN])
+    render(<AlertRulesPanel onError={vi.fn()} evidenceSettings={SETTINGS} />)
+    const row = await screen.findByLabelText('CPU、エラー、メトリクスしきい値、有効、材料を保存')
+    expect(row).toHaveTextContent('材料を保存')
+    const plain = screen.getByLabelText('Score、警告、イベントスコア、有効')
+    expect(plain).not.toHaveTextContent('材料を保存')
+    fireEvent.click(plain)
+    expect(within(plain.closest('li')!).getByRole('checkbox', { name: 'Score の発火の時点の材料を保存する' })).not.toBeChecked()
+    expect(screen.queryByText(/すべて止まっています/)).not.toBeInTheDocument()
+  })
+
+  it('外すと false を送り、ほかの設定と知らないキーを残す。ほかの項目だけの変更でも設定を落とさない', async () => {
+    const { bodies } = serve([METRIC])
+    render(<AlertRulesPanel onError={vi.fn()} evidenceSettings={SETTINGS} />)
+    const row = await screen.findByLabelText('CPU、エラー、メトリクスしきい値、有効、材料を保存')
+    fireEvent.click(row)
+    const edit = within(row.closest('li')!)
+    fireEvent.change(edit.getByLabelText('CPU のしきい値'), { target: { value: '80' } })
+    fireEvent.click(edit.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(bodies('PATCH')).toHaveLength(1))
+    expect(bodies('PATCH')[0].config).toEqual({
+      metric_key: 'host.cpu.usage_pct', threshold: 80, capture_evidence: true, future_key: 1,
+    })
+
+    const again = await screen.findByLabelText('CPU、エラー、メトリクスしきい値、有効、材料を保存')
+    const scope = within(again.closest('li')!)
+    const check = scope.getByRole('checkbox', { name: 'CPU の発火の時点の材料を保存する' })
+    expect(check).toBeChecked()
+    fireEvent.click(check)
+    // 一度外して戻すと、変更なしに戻る。
+    fireEvent.click(check)
+    expect(scope.getByRole('button', { name: '保存' })).toBeDisabled()
+    fireEvent.click(check)
+    fireEvent.click(scope.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(bodies('PATCH')).toHaveLength(2))
+    expect(bodies('PATCH')[1]).toEqual({
+      revision: '24cc5d8e-b239-4250-80fb-e6478ff2c8bc',
+      config: { metric_key: 'host.cpu.usage_pct', threshold: 80, capture_evidence: false, future_key: 1 },
+    })
+    expect(await screen.findByLabelText('CPU、エラー、メトリクスしきい値、有効')).not.toHaveTextContent('材料を保存')
+  })
+
+  it('viewer にはチェックを無効にして出す', async () => {
+    serve([METRIC])
+    const me = { ...AUTH_DISABLED_ME, auth_enabled: true, role: 'viewer' as const }
+    render(
+      <AuthContext.Provider value={{ me, hasRole: (r) => roleAtLeast(me.role, r), logout: async () => {} }}>
+        <AlertRulesPanel onError={vi.fn()} evidenceSettings={SETTINGS} />
+      </AuthContext.Provider>,
+    )
+    const row = await screen.findByLabelText('CPU、エラー、メトリクスしきい値、有効、材料を保存')
+    fireEvent.click(row)
+    const check = within(row.closest('li')!).getByRole('checkbox', { name: 'CPU の発火の時点の材料を保存する' })
+    expect(check).toBeChecked()
+    expect(check).toBeDisabled()
+  })
+
+  it('全体が止まっている（上限 0）ときは、チェックがあっても保存しないことを一覧・印・欄で知らせる', async () => {
+    serve([METRIC])
+    render(<AlertRulesPanel onError={vi.fn()} evidenceSettings={{ ...SETTINGS, max_per_day: 0, retention_days: 0 }} />)
+    const row = await screen.findByLabelText('CPU、エラー、メトリクスしきい値、有効、材料を保存（全体で停止中）')
+    expect(screen.getByText(/ALERT_EVIDENCE_MAX_PER_DAY=0）で、発火時の材料の保存はすべて止まっています/, { selector: '.alert-rule-evidence__stopped' })).toBeInTheDocument()
+    fireEvent.click(row)
+    const scope = within(row.closest('li')!)
+    expect(scope.getByText('全体で止まっているため、今は保存しません。')).toBeInTheDocument()
+    expect(scope.getByRole('checkbox', { name: 'CPU の発火の時点の材料を保存する' })).toHaveAccessibleDescription(
+      /保存したものは、保持期間で削除しません。保存したものはチャット（LLM）には渡しません。 サーバーの設定（ALERT_EVIDENCE_MAX_PER_DAY=0）で、発火時の材料の保存はすべて止まっています。チェックを入れたルールでも保存しません。$/,
+    )
+  })
+
+  it('設定を読めないときは、数を書かずに説明する', async () => {
+    serve([])
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    fireEvent.change(await screen.findByLabelText('タイプ'), { target: { value: 'event_pattern' } })
+    expect(screen.getByRole('checkbox', { name: '発火の時点の材料を保存する' })).toHaveAccessibleDescription(
+      '発火の約 1 分後に、実行中のタスク・対象の状態・影響範囲などをその時点の値で保存し、後で発火の前後のタイムラインを保存します。'
+      + '保存したものは、タイムラインのスナップショットと同じ期間残り、インシデントに紐付けたものは消えません。'
+      + '保存する件数には、全体と、同じルールと対象ごとの上限があります。保存したものはチャット（LLM）には渡しません。',
+    )
+  })
+
+  function ruleFile(): File {
+    return new File(
+      [JSON.stringify({
+        format: 'vea-alert-rules', version: 1,
+        rules: [{ name: 'CPU', rule_type: 'metric_threshold', is_enabled: true, alert_level: 'error', config: { metric_key: 'm', threshold: 1 } }],
+      })],
+      'rules.json',
+      { type: 'application/json' },
+    )
+  }
+
+  it.each([
+    [{ rules_count: 2, capture_evidence_enabled: 2, capture_evidence_disabled: 1 },
+      '読み込みで、発火の時点の材料の保存が 2 件のルールで入りました、1 件のルールで外れました（ファイルで true になっていないルールは、保存しない設定になります）。'],
+    [{ rules_count: 2, capture_evidence_enabled: 0, capture_evidence_disabled: 3 },
+      '読み込みで、発火の時点の材料の保存が 3 件のルールで外れました（ファイルで true になっていないルールは、保存しない設定になります）。'],
+    [{ rules_count: 2, capture_evidence_enabled: 1, capture_evidence_disabled: 0 },
+      '読み込みで、発火の時点の材料の保存が 1 件のルールで入りました。'],
+    [{ rules_count: 2, capture_evidence_enabled: 0, capture_evidence_disabled: 0 }, null],
+    [{ rules_count: 2 }, null],
+  ])('読み込みの結果に、材料の保存が切り替わった数を出す（%j）', async (response, expected) => {
+    serve([], response)
+    render(<AlertRulesPanel onError={vi.fn()} evidenceSettings={SETTINGS} />)
+    fireEvent.change(await screen.findByLabelText('アラートルール JSON を選択'), { target: { files: [ruleFile()] } })
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledWith('/api/alerts/rules/import', expect.any(Object)))
+    if (expected === null) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(screen.queryByText(/材料の保存が/)).not.toBeInTheDocument()
+    } else {
+      expect(await screen.findByRole('status')).toHaveTextContent(expected)
+    }
+  })
+
+  it('次の読み込みを送るときに、前の結果の文を消す', async () => {
+    serve([], { rules_count: 1, capture_evidence_enabled: 0, capture_evidence_disabled: 1 })
+    render(<AlertRulesPanel onError={vi.fn()} evidenceSettings={SETTINGS} />)
+    const input = await screen.findByLabelText('アラートルール JSON を選択')
+    fireEvent.change(input, { target: { files: [ruleFile()] } })
+    expect(await screen.findByText(/1 件のルールで外れました/)).toBeInTheDocument()
+    const realFetch = globalThis.fetch as ReturnType<typeof vi.fn>
+    realFetch.mockImplementationOnce(async () => jsonResponse({ detail: 'bad' }, 422))
+    fireEvent.change(input, { target: { files: [ruleFile()] } })
+    await waitFor(() => expect(screen.queryByText(/1 件のルールで外れました/)).not.toBeInTheDocument())
+  })
+})

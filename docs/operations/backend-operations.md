@@ -334,7 +334,7 @@
 
 **発火時の材料（Issue #577）:**
 
-アラートのルールごとに、発火の時点の材料（前後のタイムライン・実行中のタスク・対象の状態など）を残す機能。ルールごとの設定で、新しいルールも既存のルールも既定はオフ（設定の画面は次の版で足す）。対象のルールが無いあいだ、集めるジョブ `collect_alert_evidence`（60 秒ごと）は読み取りの問い合わせ 2 本だけで終わる（書き込みのトランザクションは始めない）。
+アラートのルールごとに、発火の時点の材料（前後のタイムライン・実行中のタスク・対象の状態など）を残す機能。ルールごとの設定で、新しいルールも既存のルールも既定はオフ（設定 → アラートのルールのチェック「発火の時点の材料を保存する」。admin だけ。利用者ガイドの alerts.md §4）。対象のルールが無いあいだ、集めるジョブ `collect_alert_evidence`（60 秒ごと）は読み取りの問い合わせ 2 本だけで終わる（書き込みのトランザクションは始めない）。
 
 | 設定 | 既定 | 説明 |
 |------|------|------|
@@ -354,7 +354,7 @@
 - 監査ログ（イベント `alert_rule.capture_evidence`）に残るもの: 作成と変更で `capture_evidence` を送ったとき（値が変わらなくても残る。`operation=create` / `update`、ルールの ID と送った値）、読み込みで切り替わったルールがあるとき（`operation=import`、`enabled=` と `disabled=` の数）、材料を集める設定のルールを消したとき（`operation=delete`。削除の API ではルールの ID と `deleted=1`、読み込みの消す指定では `deleted=` の数だけ）。ルールの名前と `config` のほかの値は書かない。読み込みの応答にも、切り替わった数（`capture_evidence_enabled`・`capture_evidence_disabled`）が入る。
 - 無効に戻すと新しい材料は作らず、集めている途中のものは最後まで集める。止め方:
   - すべてを止める: `ALERT_EVIDENCE_MAX_PER_DAY=0` にして再起動する。
-  - ルールごとに止める: `GET /api/alerts/rules` の応答で `config.capture_evidence` が `true` のルールを探し、そのルールの `config` に `"capture_evidence": false` を入れて `PATCH /api/alerts/rules/{id}` で送る（admin。`revision` も送る）。
+  - ルールごとに止める: 設定 → アラートで、印「材料を保存」の付いた行を開き、チェックを外して保存する。API では、`GET /api/alerts/rules` の応答で `config.capture_evidence` が `true` のルールを探し、そのルールの `config` に `"capture_evidence": false` を入れて `PATCH /api/alerts/rules/{id}` で送る（admin。`revision` も送る）。
 - ジョブのログの読み方:
   - `alert evidence run expired= first_stage= failed= second_stage=`: 何かを処理した回だけ出る。`expired` は期限切れで失敗にした行の数、`first_stage` は 1 段目を集め終えた行の数、`failed` は 1 段目で失敗した行の数（一時的な失敗で次の回にやり直す分も含む）、`second_stage` は 2 段目の 1 件の結果（`complete`・`failed`・`busy`（集計の枠の空き待ち）・`retry`（次の回にやり直す）・`gone`（先に閉じられた）、動かさなかった回は `None`）。
   - `alert evidence run failed error=`: 1 回全体の失敗。`error=` は例外の型の名前の連鎖。続くときは DB の状態を確かめる。

@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends
 from vcenter_event_assistant.api.auth_deps import RequireViewer
 from vcenter_event_assistant.api.deps import get_app_settings
 from vcenter_event_assistant.api.schemas import AppConfigResponse
+from vcenter_event_assistant.api.schemas.config import AlertEvidenceConfig
 from vcenter_event_assistant.services.chat.chat_web_search import (
     chat_web_search_available,
 )
@@ -41,4 +42,11 @@ async def get_app_config(
         incident_llm_summary_enabled=settings.incident_llm_summary_enabled,
         incident_llm_summary_available=incident_llm_summary_available(settings),
         incident_llm_summary_timeout_seconds=resolve_llm_profile(settings, purpose="chat").timeout_seconds,
+        alert_evidence=AlertEvidenceConfig(
+            max_per_day=settings.alert_evidence_max_per_day,
+            max_per_key_per_day=settings.alert_evidence_max_per_key_per_day,
+            before_hours=settings.alert_snapshot_lookback_hours,
+            after_minutes=settings.alert_evidence_after_minutes,
+            retention_days=settings.incident_timeline_snapshot_retention_days,
+        ),
     )

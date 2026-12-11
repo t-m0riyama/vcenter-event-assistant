@@ -35,6 +35,8 @@ export type UseSettingsJsonImportExportConfig<TFile> = {
   formatImportApiError: (err: unknown) => string
   onError: (msg: string | null) => void
   onImportComplete: () => Promise<void>
+  /** 応答の形を確かめた後、一覧を読み直す前に応答を渡す（読み込みの結果を出す画面だけ）。 */
+  onImportResult?: (response: unknown) => void
   /** テストで差し替え可能にするため optional。未指定時は downloadJsonFile を使用。 */
   downloadJsonFile?: (filename: string, value: unknown) => void
   /** テストで差し替え可能にするため optional。未指定時は apiPost を使用。 */
@@ -72,6 +74,7 @@ export function useSettingsJsonImportExport<TFile>(
     formatImportApiError,
     onError,
     onImportComplete,
+    onImportResult,
     downloadJsonFile: downloadJsonFileFn = downloadJsonFile,
     apiPost: apiPostFn = apiPost,
   } = config
@@ -120,12 +123,14 @@ export function useSettingsJsonImportExport<TFile>(
       onError(null)
       try {
         const raw = await apiPostFn(importPath, buildImportRequestBody(parsed.data, importOptions))
+        let response: unknown
         try {
-          importResponseSchema.parse(raw)
+          response = importResponseSchema.parse(raw)
         } catch {
           onError(UNPARSEABLE_IMPORT_RESPONSE_MESSAGE)
           return
         }
+        onImportResult?.(response)
         await onImportComplete()
       } catch (err) {
         onError(formatImportApiError(err))
@@ -145,6 +150,7 @@ export function useSettingsJsonImportExport<TFile>(
       importResponseSchema,
       onError,
       onImportComplete,
+      onImportResult,
       overwriteExisting,
     ],
   )
