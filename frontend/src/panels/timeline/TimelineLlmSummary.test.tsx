@@ -115,7 +115,7 @@ describe('TimelineLlmSummary', () => {
     expect(review).toHaveTextContent('1 回だけ')
   })
 
-  it('期間の切り詰め・送らなかった vCenter と対象・省いた区画・写しだけを出す', async () => {
+  it('期間の切り詰め・区画を作らなかった対象・省いた区画・写しだけを出す（紐付いた対象に絞るとき）', async () => {
     api.previewIncidentLlmText.mockResolvedValue({
       ...PREVIEW,
       target_scope: 'linked',
@@ -134,12 +134,27 @@ describe('TimelineLlmSummary', () => {
     pressPreview()
     const review = await screen.findByRole('region', REVIEW)
     for (const text of [
-      '90 日を超えるため', '送らなかった vCenter: vc-branch', '送らなかった対象: esx-dropped', '対象を特定できない写し 2 件',
+      '90 日を超えるため', '区画を作らなかった対象: esx-dropped', '対象を特定できない写し 2 件', 'からは、タイムラインの区画を作りません（写しは送ります）',
       '行数が多すぎて省いた区画: 1', '区画 1 件と保存した結果 2 件を外しました', '読めなかった保存の結果 1 件',
       '自動のスナップショットの結果 3 件は送りません', '写しと保存した結果だけで作りました',
       '上限を超えています。すでに紐付いた対象に絞っています。',
     ]) expect(review).toHaveTextContent(text)
     expect(review).not.toHaveTextContent('で減らせます')
+    // 絞るときは vCenter で選ばないので、vCenter の注記は出さない（サーバーも空で返す）。
+    expect(review).not.toHaveTextContent('区画を作らなかった vCenter')
+  })
+
+  it('対象を絞らないときは区画を作らなかった vCenter を出し、対象の注記は出さない（vCenter ごとの区画で送るため）', async () => {
+    api.previewIncidentLlmText.mockResolvedValue({
+      ...PREVIEW,
+      vcenters_dropped: [DROPPED_VCENTER_ID],
+      targets_dropped: [{ vcenter_id: VCENTER_ID, entity_moid: 'host-9', entity_name: 'esx-dropped' }],
+    })
+    await renderReady()
+    pressPreview()
+    const review = await screen.findByRole('region', REVIEW)
+    expect(review).toHaveTextContent('区画を作らなかった vCenter: vc-branch（写しの多い 3 台まで作ります。写しは送ります）')
+    expect(review).not.toHaveTextContent('区画を作らなかった対象')
   })
 
   it('当てはまらない注記は出さない（対象を絞らないときの特定できない写し、0 件の読めなかった結果）', async () => {
@@ -148,7 +163,7 @@ describe('TimelineLlmSummary', () => {
     pressPreview()
     const review = await screen.findByRole('region', REVIEW)
     expect(review.querySelector('.llm-preview__notes')).toBeNull()
-    for (const text of ['対象を特定できない写し', '読めなかった保存の結果', '自動のスナップショット', '写しと保存した結果だけ', '送らなかった']) {
+    for (const text of ['対象を特定できない写し', '読めなかった保存の結果', '自動のスナップショット', '写しと保存した結果だけ', '区画を作らなかった']) {
       expect(review).not.toHaveTextContent(text)
     }
     expect(review).toHaveTextContent('上限を超えています。「紐付いた対象に絞る」で減らせます。')

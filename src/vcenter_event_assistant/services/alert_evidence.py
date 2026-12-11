@@ -45,7 +45,6 @@ from vcenter_event_assistant.api.schemas.incident_timeline_view import (
 from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
 from vcenter_event_assistant.db.models import (
     AlertEvidenceCapture,
-    AlertRule,
     EventPatternDetectionRecord,
     IncidentTimelineManualSnapshot,
 )
@@ -543,9 +542,10 @@ async def collect_first_stage(
 async def _read_work(settings: Settings, capture_id: uuid.UUID) -> tuple[_Work, str | None] | None:
     async with session_scope(settings=settings) as session:
         row = (await session.execute(
-            select(AlertEvidenceCapture, IncidentTimelineManualSnapshot, AlertRule.rule_type)
+            # 種類は行に写した値を読む（ルールの表は引かない。消したルールの ID を、SQLite では別の種類の新しい
+            # ルールが使い回すことがあるため）。移行の前に消えたルールの行は None（種類で決まる節は集めない）。
+            select(AlertEvidenceCapture, IncidentTimelineManualSnapshot, AlertEvidenceCapture.rule_type)
             .join(IncidentTimelineManualSnapshot, IncidentTimelineManualSnapshot.id == AlertEvidenceCapture.snapshot_id)
-            .outerjoin(AlertRule, AlertRule.id == AlertEvidenceCapture.rule_id)
             .where(AlertEvidenceCapture.id == capture_id, AlertEvidenceCapture.capture_status == "pending")
         )).one_or_none()
         if row is None:

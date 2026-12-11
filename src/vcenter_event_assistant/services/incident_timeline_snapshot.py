@@ -203,12 +203,14 @@ async def count_alert_evidence_captures(
     since: datetime,
     rule_id: int | None = None,
     context_key: str | None = None,
+    rule_created_at: datetime | None = None,
 ) -> int:
     """``since`` 以後に作った材料の行のうち、上限に数えるものの数（4.5）。
 
     数えるのは ``pending``・``partial``・``complete`` と、``evidence_payload`` かスナップショットの
     ``result_payload`` が残る ``failed``。``skipped`` と、材料も結果も空の ``failed`` は数えない。
-    ``rule_id`` と ``context_key`` を渡すと、そのルールと鍵だけを数える。
+    ``rule_id`` と ``context_key`` を渡すと、そのルールと鍵だけを数える。``rule_created_at`` も渡すと、その時刻に
+    作ったルールの行だけを数える（SQLite で ID を使い回した、消したルールの行を数えない）。
     """
     capture = AlertEvidenceCapture
     snapshot = IncidentTimelineManualSnapshot
@@ -229,6 +231,8 @@ async def count_alert_evidence_captures(
     )
     if rule_id is not None:
         stmt = stmt.where(capture.rule_id == rule_id, capture.context_key == context_key)
+        if rule_created_at is not None:
+            stmt = stmt.where(capture.rule_created_at == rule_created_at)
     return int(await session.scalar(stmt) or 0)
 
 
@@ -242,17 +246,22 @@ async def add_alert_evidence_capture(
     alert_history_id: int | None,
     settings: Settings,
     now: datetime,
+    rule_type: str | None = None,
+    rule_created_at: datetime | None = None,
 ) -> AlertEvidenceCapture:
     """発火時の材料の空の行を作る（4.3 の流れの 1）。上限（4.5）を超えていれば ``skipped`` で作る。
 
     ここでは集計しない。材料は ``pending`` の行を別のジョブ（PR E1）が集める。``snapshot`` は flush 済みであること。
+    ``rule_type``・``rule_created_at`` は、行を作った時点のルールの種類と作成の時刻（行に写す）。
     """
     fired = fired_at if fired_at.tzinfo is not None else fired_at.replace(tzinfo=timezone.utc)
     since = now - timedelta(hours=24)
     per_key = settings.alert_evidence_max_per_key_per_day
     overall = settings.alert_evidence_max_per_day
     reason: str | None = None
-    if await count_alert_evidence_captures(session, since=since, rule_id=rule_id, context_key=context_key) >= per_key:
+    if await count_alert_evidence_captures(
+        session, since=since, rule_id=rule_id, context_key=context_key, rule_created_at=rule_created_at,
+    ) >= per_key:
         reason = f"上限: 同じルールと対象の材料は 24 時間に {per_key} 件まで"
     elif await count_alert_evidence_captures(session, since=since) >= overall:
         reason = f"上限: 材料は全体で 24 時間に {overall} 件まで"
@@ -267,6 +276,8 @@ async def add_alert_evidence_capture(
         deadline_at=fired + timedelta(hours=settings.alert_evidence_deadline_hours),
         capture_attempts=0,
         capture_error=reason,
+        rule_type=rule_type,
+        rule_created_at=rule_created_at,
         created_at=now,
         updated_at=now,
     )

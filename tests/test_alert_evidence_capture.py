@@ -1,6 +1,7 @@
 """発火時の材料の軽い行（Issue #577 の PR D）。作る条件・上限・失敗の切り離し・保持期間。
 
-材料を集めるルールは、API が ``capture_evidence`` を断るので（PR D の間）、DB に直接入れて作る。
+材料を集めるルールは DB に直接入れて作る（API の受け付けは PR E1c。そちらは ``test_alert_evidence_rules_api.py``・
+``test_alert_evidence_api_flow.py``）。
 """
 
 from __future__ import annotations
@@ -486,6 +487,16 @@ def test_evidence_window_rejects_after_not_shorter_than_deadline(after: int, dea
 def test_evidence_window_accepts_after_shorter_than_deadline(after: int, deadline: int) -> None:
     settings = Settings(alert_evidence_after_minutes=after, alert_evidence_deadline_hours=deadline)
     assert (settings.alert_evidence_after_minutes, settings.alert_evidence_deadline_hours) == (after, deadline)
+
+
+@pytest.mark.parametrize(("value", "accepted"), [(-1, False), (0, True), (1, True), (1000, True), (1001, False)])
+def test_overall_limit_accepts_zero_to_stop_everything(value: int, accepted: bool) -> None:
+    """``ALERT_EVIDENCE_MAX_PER_DAY`` は 0〜1000。0 はすべてを止める（行を作らない）。"""
+    if accepted:
+        assert Settings(alert_evidence_max_per_day=value).alert_evidence_max_per_day == value
+    else:
+        with pytest.raises(ValueError, match="alert_evidence_max_per_day"):
+            Settings(alert_evidence_max_per_day=value)
 
 
 def test_evidence_window_counts_the_ingestion_margin() -> None:
