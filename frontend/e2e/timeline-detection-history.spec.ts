@@ -88,7 +88,8 @@ for (const theme of ['light', 'dark'] as const) {
       const groupBefore = (await before.group.boundingBox())!.height
       const after = await open(page, width, true)
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
-      const line = after.single.getByText(/^過去の検知:/)
+      // 回数の行（C2 では行の中がリンク）。段落の高さと余白を測る
+      const line = after.single.getByText(/^過去の検知:/).locator('xpath=ancestor-or-self::p[1]')
       const metrics = await line.evaluate((el) => {
         const parse = (value: string) => (value.match(/[\d.]+/g) ?? []).map(Number)
         const luminance = ([r, g, b]: number[]) => {
@@ -118,6 +119,15 @@ for (const theme of ['light', 'dark'] as const) {
       })
       const heightAfter = (await after.single.boundingBox())!.height
       const groupAfter = (await after.group.boundingBox())!.height
+      // 一覧への入口は回数の行そのもので、操作の行（ここを起点にする など）には足さない（PR C2）。
+      // 操作の行の段の数は記録だけ（main の「この出来事を説明させる」（Issue #557）で 1280・1366 でも 2 段になりうる）
+      const actions = after.single.locator('.timeline-highlights__actions')
+      await expect(actions.locator('a[href*="#/entity"]')).toHaveCount(0)
+      const actionsRows = await actions.evaluate((el) => {
+        const tops = new Set(Array.from(el.children).map((c) => Math.round(c.getBoundingClientRect().top)))
+        return tops.size
+      })
+      console.log(JSON.stringify({ theme, width, actionsRows }))
       // まとまりのカードの行（レビューの C1-a）。今の文と、ほかの書き方に差し替えたときの行の数を測る
       const groupLine = after.group.getByText(/^過去の検知:/).first()
       const { lines: groupLines, widths: groupWidths } = await groupLine.evaluate((el, samples) => {
@@ -137,7 +147,7 @@ for (const theme of ['light', 'dark'] as const) {
         el.textContent = original
         return { lines: result, widths }
       }, GROUP_SAMPLES)
-      results.push({ theme, width, heightBefore, heightAfter, groupBefore, groupAfter, groupLines, ...metrics })
+      results.push({ theme, width, heightBefore, heightAfter, groupBefore, groupAfter, actionsRows, groupLines, ...metrics })
       console.log(`detection-history-group-lines ${theme} ${width} ${JSON.stringify({ groupLines, groupWidths })}`)
       // まとまりの行も 1366・1280 では 1 行（どの書き方でも）。足す高さは 1 行分まで
       if (width >= 1280) for (const lines of Object.values(groupLines)) expect(lines).toBe(1)

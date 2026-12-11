@@ -12,6 +12,7 @@ import { TimelineCardIncidentButton, TimelineGroupIncidentButton } from './Timel
 import { SeverityBadge } from '../../components/badges'
 import { ExplainInChatButton } from '../../components/ExplainInChatButton'
 import { correlationHash } from '../../routing/correlationRange'
+import { entityDetailHash } from '../../routing/entityHash'
 import { buildTimelineHash, DEFAULT_TIMELINE_CONDITIONS, type TimelineConditions } from '../../routing/timelineHash'
 import { logSeverityForRank } from '../logs/logSeverity'
 import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
@@ -231,6 +232,10 @@ function DetectedPatternItem({ pattern, history = pattern.history, timeZone, onS
   ].filter(Boolean).join('・') : undefined
   const link = clueActions.find(pattern)
   const historyLine = detectionHistoryLine(history, { timeZone, saved: showingSaved })
+  // 対象の詳細の「過去の障害パターンの検知」を、このパターンで絞って開く（Issue #574 の PR C2）
+  const historyHref = pattern.vcenter_id && pattern.entity_moid
+    ? entityDetailHash({ vcenterId: pattern.vcenter_id, moid: pattern.entity_moid, pattern: pattern.pattern_id })
+    : null
 
   return (
     <li {...clueFocusProps(link)}>
@@ -243,7 +248,16 @@ function DetectedPatternItem({ pattern, history = pattern.history, timeZone, onS
         {pattern.vcenter_name ? <>・<span>{pattern.vcenter_name}</span></> : null}
         ・<span>{eventCount}</span>
       </p>
-      {historyLine && <p className="timeline-highlights__meta" title={historyLine.detail}>{historyLine.text}</p>}
+      {historyLine && (
+        <p className="timeline-highlights__meta">
+          {/* 回数の行そのものを一覧への入口にする（行を増やさない）。名前にはホスト名を足し、並んだ同じ文を見分ける */}
+          {historyHref ? (
+            <a href={historyHref} title={historyLine.detail} aria-label={`${historyLine.text}（${entity} の過去の検知の一覧を開く）`}>
+              {historyLine.text}
+            </a>
+          ) : <span title={historyLine.detail}>{historyLine.text}</span>}
+        </p>
+      )}
       {deviceLabel && <p className="timeline-highlights__meta" id={deviceId}>{deviceLabel}</p>}
       <p className="timeline-highlights__meta" id={timeId}>{time}</p>
       <details>
