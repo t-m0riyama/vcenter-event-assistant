@@ -36,7 +36,7 @@
 - `GET /health`  
   ヘルスチェック（`{"status":"ok"}`）。
 - `GET /api/config`  
-  保持日数やサンプリング間隔などの公開設定を返します。
+  保持日数やサンプリング間隔などの公開設定を返します。`alert_evidence` は発火時の材料（Issue #577）の設定（`max_per_day`・`max_per_key_per_day`・`before_hours`・`after_minutes`・`retention_days`・`result_retention_days`）で、ルールの画面の説明と、全体の停止（`max_per_day` が 0）の表示に使います。
 
 ### 2.2 vCenter 管理
 

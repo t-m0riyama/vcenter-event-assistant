@@ -30,6 +30,7 @@ import './AlertRulesPanel.css'
 import { SettingsListRow } from '../../components/SettingsListRow'
 import {
   applyAlertRuleEdit,
+  capturesEvidence,
   discardAlertRuleDraft,
   draftKey,
   draftValues,
@@ -44,6 +45,13 @@ import {
   type EditDraft,
 } from './alertRuleDrafts'
 import { SEVERITY_LABELS } from '../../events/severityLabels'
+import { AlertRuleEvidenceField } from './AlertRuleEvidenceField'
+import {
+  EVIDENCE_STOPPED_TEXT,
+  evidenceStopped,
+  importEvidenceNote,
+  type AlertEvidenceSettings,
+} from './alertRuleEvidence'
 
 const ALERT_LEVEL_LABELS: Record<AlertLevel, string> = SEVERITY_LABELS
 
@@ -161,10 +169,13 @@ const ALERT_LEVEL_BADGE_CLASS: Record<AlertLevel, string> = {
 export function AlertRulesPanel({
   onError,
   active = true,
+  evidenceSettings = null,
 }: {
   onError: (msg: string) => void
   /** サブタブが表示中か。隠れたら削除の確認を取りやめにする */
   active?: boolean
+  /** 発火時の材料の設定（`/api/config` の `alert_evidence`）。説明の数と、全体の停止に使う */
+  evidenceSettings?: AlertEvidenceSettings | null
 }) {
   const { confirm, dialog: confirmDialog } = useConfirmDialog(active)
   // 追加・変更・削除・インポートは admin だけ。エクスポートは operator 以上で、viewer には出さない
@@ -190,6 +201,10 @@ export function AlertRulesPanel({
   const [newPatternIds, setNewPatternIds] = useState<string[]>([])
   const [newCooldown, setNewCooldown] = useState(10)
   const [newGrouping, setNewGrouping] = useState<AlertRuleGrouping>('host')
+  const [newCaptureEvidence, setNewCaptureEvidence] = useState(false)
+  /** 読み込みで材料の保存が切り替わったルールの数の文（次のファイルを選んだときに消す）。 */
+  const [importNote, setImportNote] = useState<string | null>(null)
+  const stopped = evidenceStopped(evidenceSettings)
   const [patterns, setPatterns] = useState<EventPattern[]>([])
   const [patternLoadFailed, setPatternLoadFailed] = useState(false)
   const needsPatterns = newType === 'event_pattern' || rules.some((rule) => rule.rule_type === 'event_pattern')
@@ -247,7 +262,12 @@ export function AlertRulesPanel({
     confirm,
     formatFileParseError: formatAlertRulesFileParseError,
     formatImportApiError: formatAlertRulesImportApiError,
+    // 前の読み込みの結果の文は、ファイルを選んだ時点で消す（下の input の onChange）。
     onError: (msg) => onError(msg ?? ''),
+    onImportResult: (response) => {
+      const counts = alertRulesImportResponseSchema.parse(response)
+      setImportNote(importEvidenceNote(counts.capture_evidence_enabled, counts.capture_evidence_disabled))
+    },
     onImportComplete: fetchRules,
   })
 
@@ -278,6 +298,8 @@ export function AlertRulesPanel({
           if (newGrouping === 'shared') config.grouping = 'shared'
           break
       }
+      // 入れたときだけ送る（既定はオフ。送らなければ今までのルールと同じ設定）。
+      if (newCaptureEvidence) config.capture_evidence = true
 
       await apiPost('/api/alerts/rules', {
         name: newName.trim(),
@@ -286,6 +308,7 @@ export function AlertRulesPanel({
         config,
       })
       setNewName('')
+      setNewCaptureEvidence(false)
       fetchRules()
     } catch (e) {
       onError(toErrorMessage(e))
@@ -354,6 +377,7 @@ export function AlertRulesPanel({
     if (draft.is_enabled !== rule.is_enabled) return true
     if (rule.rule_type === 'event_pattern' && !samePatternIds(rule.config.pattern_ids ?? [], draft.pattern_ids)) return true
     if (rule.rule_type === 'event_pattern' && groupingOf(rule.config) !== draft.grouping) return true
+    if (capturesEvidence(rule.config) !== draft.capture_evidence) return true
     if (rule.rule_type !== 'event_pattern' && Number(rule.config.threshold ?? 0) !== draft.threshold) return true
     if (rule.rule_type === 'metric_threshold') return (rule.config.metric_key ?? '') !== draft.metric_key
     return Number(rule.config.cooldown_minutes ?? 10) !== draft.cooldown_minutes
@@ -410,6 +434,15 @@ export function AlertRulesPanel({
       if (edits.grouping === 'shared') nextConfig.grouping = 'shared'
       else delete nextConfig.grouping
       configEdited = true
+    }
+    // チェックを変えたときだけ true / false を送る（外すときは false。欄の無い config では、サーバーが今の値を
+    // 保つ）。変えていなければキーを消す。今の値を写して送ると、触っていない変更が監査の記録に残る。
+    // 外して戻したときは、下書きが項目ごと消している（applyAlertRuleEdit）。
+    if (edits.capture_evidence !== undefined) {
+      nextConfig.capture_evidence = edits.capture_evidence
+      configEdited = true
+    } else {
+      delete nextConfig.capture_evidence
     }
     if (configEdited) body.config = nextConfig
 
@@ -475,6 +508,7 @@ export function AlertRulesPanel({
               </fieldset>
             </>
           )}
+          {importNote && <p className="hint" role="status">{importNote}</p>}
           <div className="score-rules-file-actions">
             <button type="button" className="btn btn--gray" onClick={exportToFile}>
               ファイルにエクスポート
@@ -487,7 +521,11 @@ export function AlertRulesPanel({
                   accept="application/json,.json"
                   className="hidden-file-input"
                   aria-label="アラートルール JSON を選択"
-                  onChange={(event) => void onImportFileChange(event)}
+                  onChange={(event) => {
+                    // 選んだ時点で前の結果の文を消す（読めないファイルや取り消しで送らないときも残さない）。
+                    setImportNote(null)
+                    void onImportFileChange(event)
+                  }}
                 />
                 <button
                   type="button"
@@ -617,6 +655,12 @@ export function AlertRulesPanel({
                   {addErrors.fieldError('threshold')}
                 </div>
               )}
+              <AlertRuleEvidenceField
+                checked={newCaptureEvidence}
+                ruleType={newType}
+                settings={evidenceSettings}
+                onChange={setNewCaptureEvidence}
+              />
             </div>
 
             <button type="submit" className="btn btn--filled">
@@ -629,6 +673,10 @@ export function AlertRulesPanel({
       {needsPatterns && patternLoadFailed && <p className="hint" role="status">障害パターンの一覧を取得できませんでした。</p>}
 
       <h2>一覧</h2>
+      {/* 追加のフォームの一部に見えないよう、一覧の見出しの下に出す。 */}
+      {stopped && rules.some((rule) => capturesEvidence(rule.config)) && (
+        <p className="hint alert-rule-evidence__stopped">{EVIDENCE_STOPPED_TEXT}</p>
+      )}
       {rules.length > 0 && (
         <p className="hint settings-list__hint">
           {canEdit
@@ -655,6 +703,8 @@ export function AlertRulesPanel({
             const changed = isDraftChanged(r, draft)
             const level = r.alert_level as AlertLevel
             const typeLabel = RULE_TYPE_LABELS[r.rule_type]
+            const captures = capturesEvidence(r.config)
+            const evidenceLabel = stopped ? '材料を保存（全体で停止中）' : '材料を保存'
             let condition: string
             switch (r.rule_type) {
               case 'event_score':
@@ -677,13 +727,14 @@ export function AlertRulesPanel({
                     <span className={ALERT_LEVEL_BADGE_CLASS[level]}>{ALERT_LEVEL_LABELS[level]}</span>
                     <span className="settings-row__badge">{typeLabel}</span>
                     {r.is_enabled ? null : <span className="settings-row__badge">無効</span>}
+                    {captures ? <span className="settings-row__badge">{evidenceLabel}</span> : null}
                     {conflict ? (
                       <span className="settings-row__badge settings-row__badge--caution">ほかの操作で変更あり</span>
                     ) : null}
                   </>
                 }
                 preview={condition}
-                ariaLabel={`${r.name}、${ALERT_LEVEL_LABELS[level]}、${typeLabel}、${r.is_enabled ? '有効' : '無効'}${conflict ? '、ほかの操作で変更あり' : ''}`}
+                ariaLabel={`${r.name}、${ALERT_LEVEL_LABELS[level]}、${typeLabel}、${r.is_enabled ? '有効' : '無効'}${captures ? `、${evidenceLabel}` : ''}${conflict ? '、ほかの操作で変更あり' : ''}`}
               >
                 <div className="settings-row__fields">
                   <label>
@@ -767,6 +818,14 @@ export function AlertRulesPanel({
                       onChange={(grouping) => updateDraft(r, { grouping })}
                     />
                   )}
+                  <AlertRuleEvidenceField
+                    checked={draft.capture_evidence}
+                    ruleType={r.rule_type}
+                    ruleName={r.name}
+                    settings={evidenceSettings}
+                    disabled={!editable}
+                    onChange={(capture_evidence) => updateDraft(r, { capture_evidence })}
+                  />
                   {r.rule_type === 'event_pattern' && (
                     <PatternSelection
                       catalog={patternTitles}

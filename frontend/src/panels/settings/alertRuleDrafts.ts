@@ -30,6 +30,8 @@ export interface EditDraft {
   cooldown_minutes: number
   pattern_ids: string[]
   grouping: AlertRuleGrouping
+  /** 発火の時点の材料を保存するか（Issue #577）。設定の値が JSON の true のときだけ真。 */
+  capture_evidence: boolean
 }
 
 export interface AlertRuleDraftSource {
@@ -46,6 +48,7 @@ export interface AlertRuleDraftSource {
     cooldown_minutes?: number
     pattern_ids?: string[]
     grouping?: unknown
+    capture_evidence?: unknown
   }
 }
 
@@ -72,6 +75,11 @@ export function groupingOf(config: AlertRuleDraftSource['config']): AlertRuleGro
   return config.grouping === 'shared' ? 'shared' : 'host'
 }
 
+/** 発火の時点の材料を保存する設定か。サーバーが集めるのと同じく、値が true そのもののときだけ真。 */
+export function capturesEvidence(config: AlertRuleDraftSource['config']): boolean {
+  return config.capture_evidence === true
+}
+
 /** サーバのルールを、編集欄に出す値の形にする。 */
 export function editValuesFromRule(rule: AlertRuleDraftSource): EditDraft {
   return {
@@ -83,6 +91,7 @@ export function editValuesFromRule(rule: AlertRuleDraftSource): EditDraft {
     cooldown_minutes: Number(rule.config.cooldown_minutes ?? 10),
     pattern_ids: rule.config.pattern_ids ?? [],
     grouping: groupingOf(rule.config),
+    capture_evidence: capturesEvidence(rule.config),
   }
 }
 
