@@ -46,6 +46,14 @@ export async function getIncidentLlmText(incidentId: string, textId: number, sig
   return incidentLlmTextSchema.parse(await apiGet<unknown>(`${textsPath(incidentId)}/${textId}`, signal))
 }
 
+/**
+ * 集計の枠の取り合い（`aggregation_busy` の 503。タイムラインの読み込みや自動更新と重なった）か。
+ * LLM が未設定の 503（`llm_not_configured`）と、符号の無い 503 は真にならない。
+ */
+export function isAggregationBusy(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 503 && error.errorCode === 'aggregation_busy'
+}
+
 /** 保存した文の一覧・1 件・プレビューを読む要求を待つ時間（frontend.md の時間切れ）。 */
 export const INCIDENT_LLM_READ_TIMEOUT_MS = 30_000
 const READ_TIMEOUT = '30 秒以内に応答がありませんでした。'

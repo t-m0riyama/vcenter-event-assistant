@@ -2019,7 +2019,7 @@ export function TimelinePanel({
         </div>
         {incidentLlmSummary && (
           <TimelineLlmSummary vcenters={c.vcenters} timeoutSeconds={incidentLlmSummary.timeoutSeconds} timeZone={c.timeZone}
-            active={active} incidentsRevision={incidentsRevision} />
+            active={active} incidentsRevision={incidentsRevision} timelineLoading={c.loading} />
         )}
       </section>
       <TimelineAutoRefreshNotice active={active} update={c.autoRefreshUpdate} failed={c.autoRefreshFailed}
