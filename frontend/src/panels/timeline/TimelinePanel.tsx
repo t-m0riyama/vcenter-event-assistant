@@ -72,6 +72,7 @@ import { TimelineAlarmLanes } from './TimelineAlarmLanes'
 import { TimelineItemMarkers, type ItemMarkerSelection } from './TimelineItemMarkers'
 import { TimelineOverviewChart } from './TimelineOverviewChart'
 import { TimelineSnapshotSection } from './TimelineSnapshotSection'
+import type { SnapshotOpen } from './TimelineEvidenceView'
 import { KIND_LABELS } from './timelineLabels'
 import {
   createTimelineColumnTracker,
@@ -255,12 +256,21 @@ export function TimelinePanel({
   })
   const requestedSnapshot = useRef<number | null>(null)
   const { select: selectSnapshot } = snapshots
+  // スナップショットを開く頼みの入口（一覧の行・インシデントから）。どの経路も同じ処理を通り、開くたびに n を進める
+  // （閉じた材料の区画をまた出す・保存結果の知らせへフォーカスを移す）
+  const [snapshotOpen, setSnapshotOpen] = useState<SnapshotOpen | null>(null)
+  const openSnapshot = useCallback((source: IncidentTimelineManualSnapshotListItem | string) => {
+    const id = typeof source === 'string' ? source : source.snapshot_id
+    setSnapshotOpen((previous) => ({ id, n: (previous?.n ?? 0) + 1 }))
+    void selectSnapshot(source)
+  }, [selectSnapshot])
   useEffect(() => {
     if (!active || !snapshotToOpen || requestedSnapshot.current === snapshotToOpen.nonce) return
     requestedSnapshot.current = snapshotToOpen.nonce
-    void selectSnapshot(snapshotToOpen.id)
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- ほかのタブからの頼みを、一覧の行と同じ入口で受ける
+    openSnapshot(snapshotToOpen.id)
     onSnapshotOpenRequested?.()
-  }, [active, snapshotToOpen, selectSnapshot, onSnapshotOpenRequested])
+  }, [active, snapshotToOpen, openSnapshot, onSnapshotOpenRequested])
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(new Set())
   const [itemFilter, setItemFilter] = useState<TimelineItemFilter>('all')
   const [reveal, setReveal] = useState<{ id: string; nonce: number; expand: boolean; block?: 'center' } | null>(null)
@@ -479,12 +489,16 @@ export function TimelinePanel({
     fallback?.focus({ preventScroll: true })
   })
 
+  const focusedOpen = useRef(0)
   useEffect(() => {
     const snapshot = c.savedView ?? c.notice
-    if (!active || focusedSnapshot.current === snapshot) return
+    // 開き直したとき（知らせの文が前と同じでも）も、知らせへ移す。一覧の行・インシデントのどちらから開いても同じ
+    const opened = snapshotOpen?.n ?? 0
+    if (!active || (focusedSnapshot.current === snapshot && focusedOpen.current === opened)) return
     focusedSnapshot.current = snapshot
+    focusedOpen.current = opened
     if (snapshot) snapshotBanner.current?.focus()
-  }, [active, c.savedView, c.notice])
+  }, [active, c.savedView, c.notice, snapshotOpen])
   const setSnapshotBanner = useCallback((element: HTMLElement | null) => {
     snapshotBanner.current = element
   }, [])
@@ -1999,6 +2013,8 @@ export function TimelinePanel({
             timeZone={c.timeZone}
             onOpenSnapshotInMetrics={onOpenSnapshotInMetrics}
             onRecorded={markRecorded}
+            opened={snapshotOpen}
+            onOpen={openSnapshot}
           />
         </div>
         {incidentLlmSummary && (
