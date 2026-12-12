@@ -25,7 +25,10 @@ function createStorageMock(store: Record<string, string>) {
     removeItem: vi.fn((key: string) => {
       delete store[key]
     }),
-    length: 0,
+    // 入っている件数を返す（常に 0 だと、length で空を確かめるテストが空振りする）。
+    get length() {
+      return Object.keys(store).length
+    },
     key: vi.fn((index: number) => Object.keys(store)[index] || null),
   }
 }
