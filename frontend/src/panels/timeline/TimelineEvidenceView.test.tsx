@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, apiGet } from '../../api'
 import { TASK_ROW_LIMIT, TimelineEvidenceView } from './TimelineEvidenceView'
@@ -223,5 +223,99 @@ describe('TimelineEvidenceView', () => {
     // 前の時間帯で書いた行は、読み直すあいだ出さない
     expect(screen.getByRole('region', { name: /発火時の材料/ })).toHaveTextContent('読み込み中…')
     await waitFor(() => expect(apiGet).toHaveBeenLastCalledWith('/api/incident-timeline/snapshots/manual/second/evidence?time_zone=UTC', expect.anything()))
+  })
+
+  it('通知履歴から開いたら見出しへフォーカスを移し、同じ頼みのあいだは奪い直さない。開き直したらまた移す', async () => {
+    vi.mocked(apiGet).mockResolvedValue(view())
+    const props = { snapshotId: SNAP, item: undefined, timeZone: 'Asia/Tokyo', fromAlertHistory: true }
+    const { rerender } = render(<TimelineEvidenceView {...props} opened={1} />)
+    const heading = screen.getByRole('heading', { name: /発火時の材料/ })
+    expect(heading).toHaveFocus()
+    await screen.findAllByRole('listitem')
+    expect(heading).toHaveFocus()
+    const reload = screen.getByRole('button', { name: '読み直す' })
+    reload.focus()
+    fireEvent.click(reload)
+    rerender(<TimelineEvidenceView {...props} timeZone="UTC" opened={1} />)
+    await screen.findAllByRole('listitem')
+    expect(reload).toHaveFocus()
+    rerender(<TimelineEvidenceView {...props} opened={2} />)
+    expect(heading).toHaveFocus()
+  })
+
+  describe('通知履歴から開いた見出しの位置', () => {
+    let resized: () => void
+    let disconnect: ReturnType<typeof vi.fn>
+    beforeEach(() => {
+      disconnect = vi.fn()
+      vi.stubGlobal('ResizeObserver', class {
+        constructor(callback: () => void) { resized = callback }
+        observe() {}
+        disconnect = disconnect
+      })
+      vi.mocked(apiGet).mockReturnValue(new Promise(() => {}))
+    })
+    afterEach(() => {
+      vi.unstubAllGlobals()
+      vi.restoreAllMocks()
+    })
+
+    const open = () => {
+      const scroll = vi.fn()
+      Element.prototype.scrollIntoView = scroll
+      const rect = vi.spyOn(HTMLHeadingElement.prototype, 'getBoundingClientRect')
+      const at = (top: number) => rect.mockReturnValue({ top, bottom: top + 20 } as DOMRect)
+      at(847)
+      const view = show({ fromAlertHistory: true, opened: 1 })
+      const heading = screen.getByRole('heading', { name: /発火時の材料/ })
+      heading.style.scrollMarginTop = '105px'
+      return { ...view, scroll, at, heading }
+    }
+
+    it('開いたら、見えていても画面の上へ出し、上の欄の読み込みで動いたら（固定の見出しの裏も）その位置へ戻す', () => {
+      const { scroll, at } = open()
+      expect(scroll).toHaveBeenCalledExactlyOnceWith({ block: 'start' })
+      at(105)
+      resized()
+      expect(scroll).toHaveBeenCalledTimes(1)
+      for (const top of [5000, 600, 60]) {
+        scroll.mockClear()
+        at(top)
+        resized()
+        expect(scroll).toHaveBeenCalledExactlyOnceWith({ block: 'start' })
+      }
+    })
+
+    it.each(['wheel', 'touchmove', 'pointerdown', 'keydown'])('利用者が操作したら（%s）、後は戻さない', (type) => {
+      open()
+      expect(disconnect).not.toHaveBeenCalled()
+      fireEvent(document.body, new Event(type, { bubbles: true }))
+      expect(disconnect).toHaveBeenCalled()
+    })
+
+    it('フォーカスが見出しから離れていたら、戻さずにやめる', () => {
+      const { scroll, at } = open()
+      scroll.mockClear()
+      act(() => screen.getByRole('button', { name: '読み込み中…' }).focus())
+      at(5000)
+      resized()
+      expect(scroll).not.toHaveBeenCalled()
+      expect(disconnect).toHaveBeenCalled()
+    })
+
+    it('区画を外したらやめる', () => {
+      const { unmount } = open()
+      unmount()
+      expect(disconnect).toHaveBeenCalled()
+    })
+  })
+
+  it('通知履歴から開いたときは、材料の行が無い（404・一覧で無いと分かっている）こともそうと書く', async () => {
+    vi.mocked(apiGet).mockRejectedValue(new ApiError('not found', 404, 'snapshot_evidence_missing'))
+    const back = vi.fn()
+    show({ fromAlertHistory: true, opened: 1, item: { capture_status: null }, onClose: { label: '通知履歴に戻る', run: back } })
+    expect(await screen.findByText('このスナップショットには、発火時の材料の記録がありません。')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '通知履歴に戻る' }))
+    expect(back).toHaveBeenCalledOnce()
   })
 })

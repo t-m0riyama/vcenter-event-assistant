@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode, type RefObject } from 'react'
 import './ListState.css'
 import { formatIsoInTimeZone } from '../datetime/formatIsoInTimeZone'
 import type { ListLoad } from '../hooks/useListLoad'
@@ -25,6 +25,8 @@ type Props = {
   announceError?: boolean
   /** 「再試行」のボタンの名前（同じ画面に再試行が並ぶとき、どれのものか分かるようにする。既定は見た目の文字のまま） */
   retryLabel?: string
+  /** 容器（フォーカスを受けられる）。画面が一覧へフォーカスを移すときに渡す。 */
+  containerRef?: RefObject<HTMLDivElement | null>
   /** 行があるときに出す一覧（表など） */
   children: ReactNode
 }
@@ -36,12 +38,13 @@ type Props = {
  * - 失敗は一覧の位置に理由と「再試行」を出す。残した一覧があれば取得時刻を添える。
  * - 再試行で回復したら、消えたボタンの代わりに容器へフォーカスを移す。失敗したままならボタンに残す。
  */
-export function ListState({ list, noun, hasRows, timeZone, empty, invalid = '期間を直すと一覧を表示します。', className, announceError = true, retryLabel, children }: Props) {
+export function ListState({ list, noun, hasRows, timeZone, empty, invalid = '期間を直すと一覧を表示します。', className, announceError = true, retryLabel, containerRef: givenRef, children }: Props) {
   const { status, listError, fetchedAt, retrying, retry } = list
   const loading = status === 'loading'
   const failed = status === 'error'
 
-  const containerRef = useRef<HTMLDivElement>(null)
+  const ownRef = useRef<HTMLDivElement>(null)
+  const containerRef = givenRef ?? ownRef
   const retryButtonRef = useRef<HTMLButtonElement>(null)
   const retryFocusRef = useRef(false)
   useEffect(() => {
@@ -52,7 +55,7 @@ export function ListState({ list, noun, hasRows, timeZone, empty, invalid = '期
       // ボタンが一度消えて出直した（ページの補正の後の失敗など）。出直したボタンへ戻す
       retryButtonRef.current?.focus()
     }
-  }, [retrying, status])
+  }, [retrying, status, containerRef])
 
   return (
     <div

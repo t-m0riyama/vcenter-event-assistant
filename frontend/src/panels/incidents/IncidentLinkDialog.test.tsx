@@ -316,3 +316,144 @@ it('同じ名前の候補は番号で見分け、2 件目で失敗したらど�
   expect(errors).not.toHaveBeenCalledWith(expect.stringContaining('same key'), expect.anything(), expect.anything())
   errors.mockRestore()
 })
+
+describe('通知と発火時の材料をまとめて紐付ける（Issue #577 の PR F2b-2）', () => {
+  const alertSource = { kind: 'alerts', items: [{ id: 42, occurred_at: AT }] } as const
+  const evidence = { snapshotId: SNAPSHOT_ID, linkable: true }
+  const alertResult = (result: string) => ({ added: 1, results: [{ id: 42, result }] })
+  const snapshotResult = (result: string) => ({ added: 1, results: [{ id: SNAPSHOT_ID, result }] })
+
+  beforeEach(() => {
+    // mockResolvedValueOnce の使い残しを次のテストへ持ち越さない
+    for (const mock of Object.values(api)) mock.mockReset()
+    HTMLDialogElement.prototype.showModal ??= function showModal(this: HTMLDialogElement) { this.open = true }
+    api.listIncidents.mockResolvedValue(INCIDENT_LIST)
+  })
+
+  const open = (props: { evidence?: { snapshotId: string; linkable: boolean } } = { evidence }) => {
+    const onLinked = vi.fn()
+    const view = render(
+      <IncidentLinkDialogProvider active onLinked={onLinked}>
+        <IncidentLinkButton source={{ ...alertSource, items: [...alertSource.items] }} {...props} />
+      </IncidentLinkDialogProvider>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'インシデントに追加' }))
+    return { ...view, onLinked, dialog: within(screen.getByRole('dialog', { name: 'インシデントに追加' })) }
+  }
+
+  it('作成は 1 本の要求に材料の ID も入れ、結果を通知と材料で分けて書く', async () => {
+    api.createIncident.mockResolvedValue({
+      incident: INCIDENT_DETAIL,
+      link_results: { events: [], alerts: alertResult('added').results, snapshots: snapshotResult('added').results, logs: [] },
+    })
+    const { dialog, onLinked } = open()
+    await submitLink(dialog, true)
+    expect(await dialog.findByRole('status')).toHaveTextContent('インシデントを作成しました。通知: 1 件を追加しました。発火時の材料: 追加しました')
+    expect(api.createIncident).toHaveBeenCalledExactlyOnceWith({ title: '件名', alerts: alertSource.items, snapshot_ids: [SNAPSHOT_ID] })
+    expect(api.addIncidentLinks).not.toHaveBeenCalled()
+    expect(onLinked).toHaveBeenCalledOnce()
+  })
+
+  it('追加は通知を送った後に材料を 2 本目として送り、知らせは 1 回だけにする', async () => {
+    api.addIncidentLinks.mockResolvedValueOnce(alertResult('added')).mockResolvedValueOnce(snapshotResult('already_linked'))
+    const { dialog, onLinked } = open()
+    await submitLink(dialog, false)
+    expect(await dialog.findByRole('status')).toHaveTextContent('通知: 1 件を追加しました。発火時の材料: すでに紐付いています')
+    expect(api.addIncidentLinks.mock.calls).toEqual([
+      [INCIDENT_ID, alertSource], [INCIDENT_ID, { kind: 'snapshots', ids: [SNAPSHOT_ID] }],
+    ])
+    expect(onLinked).toHaveBeenCalledOnce()
+  })
+
+  it.each([['追加', false], ['作成', true]] as const)('%sで通知が紐付かず材料だけが紐付いても、紐付いたと数える', async (_name, create) => {
+    api.addIncidentLinks.mockResolvedValueOnce(alertResult('not_found')).mockResolvedValueOnce(snapshotResult('added'))
+    api.createIncident.mockResolvedValue({
+      incident: INCIDENT_DETAIL,
+      link_results: { events: [], alerts: alertResult('not_found').results, snapshots: snapshotResult('added').results, logs: [] },
+    })
+    const { dialog, onLinked } = open()
+    await submitLink(dialog, create)
+    expect(await dialog.findByRole('status')).toHaveTextContent('通知: 1 件は見つかりませんでした。発火時の材料: 追加しました')
+    expect(onLinked).toHaveBeenCalledOnce()
+  })
+
+  it('材料の 2 本目が失敗しても、通知は紐付いたことと失敗の理由を結果に書き、送り直させない', async () => {
+    api.addIncidentLinks.mockResolvedValueOnce(alertResult('added')).mockRejectedValueOnce(new NetworkError(new TypeError('Failed to fetch'), true))
+    const { dialog, onLinked } = open()
+    await submitLink(dialog, false)
+    const status = await dialog.findByRole('status')
+    expect(status).toHaveTextContent(`通知: 1 件を追加しました。発火時の材料: 送信に失敗しました。${MUTATION_NETWORK_ERROR_MESSAGE}`)
+    expect(dialog.queryByRole('alert')).toBeNull()
+    expect(dialog.queryByRole('button', { name: '追加' })).toBeNull()
+    expect(onLinked).toHaveBeenCalledOnce()
+  })
+
+  it('通知の 1 本目が失敗したら、材料は送らず理由を出す', async () => {
+    api.addIncidentLinks.mockRejectedValueOnce(new Error('失敗の理由'))
+    const { dialog, onLinked } = open()
+    await submitLink(dialog, false)
+    expect(await dialog.findByRole('alert')).toHaveTextContent('失敗の理由')
+    expect(api.addIncidentLinks).toHaveBeenCalledOnce()
+    expect(onLinked).not.toHaveBeenCalled()
+  })
+
+  it('通知の応答を待つ間にパネルが外れたら、材料は送らない', async () => {
+    let finish: (value: unknown) => void = () => {}
+    api.addIncidentLinks.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    const { dialog, unmount, onLinked } = open()
+    await submitLink(dialog, false)
+    unmount()
+    await act(async () => { finish(alertResult('added')) })
+    expect(api.addIncidentLinks).toHaveBeenCalledOnce()
+    expect(onLinked).toHaveBeenCalledOnce()
+  })
+
+  it('送信中にダイアログだけが閉じられても（Esc の二度押し）、材料まで送って結果を見せる', async () => {
+    let finish: (value: unknown) => void = () => {}
+    api.addIncidentLinks.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+      .mockResolvedValueOnce(snapshotResult('added'))
+    const { dialog } = open()
+    await submitLink(dialog, false)
+    // 取り消せない cancel の後の close を真似る
+    const closeByBrowser = () => {
+      const element = screen.getByRole<HTMLDialogElement>('dialog')
+      element.close()
+      fireEvent(element, new Event('close'))
+    }
+    closeByBrowser()
+    await act(async () => { finish(alertResult('added')) })
+    expect(api.addIncidentLinks).toHaveBeenCalledTimes(2)
+    expect(within(screen.getByRole('dialog')).getByRole('status')).toHaveTextContent('通知: 1 件を追加しました。発火時の材料: 追加しました')
+    closeByBrowser()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('材料が残っていない（no_result）ときは、材料に合った文で書く', async () => {
+    api.addIncidentLinks.mockResolvedValueOnce(alertResult('added')).mockResolvedValueOnce(snapshotResult('no_result'))
+    const { dialog } = open()
+    await submitLink(dialog, false)
+    const status = await dialog.findByRole('status')
+    expect(status).toHaveTextContent('発火時の材料: 材料が残っていないため、紐付けませんでした')
+    expect(status).not.toHaveTextContent('保存した結果')
+  })
+
+  it.each([['追加', false], ['作成', true]] as const)('%sで、材料の行があっても紐付けを受け付けないときは、材料を送らず結果に書く', async (_name, create) => {
+    api.addIncidentLinks.mockResolvedValue(alertResult('added'))
+    api.createIncident.mockResolvedValue({
+      incident: INCIDENT_DETAIL, link_results: { events: [], alerts: alertResult('added').results, snapshots: [], logs: [] },
+    })
+    const { dialog } = open({ evidence: { snapshotId: SNAPSHOT_ID, linkable: false } })
+    await submitLink(dialog, create)
+    expect(await dialog.findByRole('status')).toHaveTextContent('通知: 1 件を追加しました。発火時の材料は紐付けませんでした')
+    if (create) expect(api.createIncident).toHaveBeenCalledWith({ title: '件名', alerts: alertSource.items })
+    else expect(api.addIncidentLinks).toHaveBeenCalledOnce()
+  })
+
+  it('材料の行の無い通知では、材料についての文を出さない', async () => {
+    api.addIncidentLinks.mockResolvedValue(alertResult('added'))
+    const { dialog } = open({})
+    await submitLink(dialog, false)
+    expect((await dialog.findByRole('status')).textContent).toBe('1 件を追加しました')
+    expect(api.addIncidentLinks).toHaveBeenCalledOnce()
+  })
+})
