@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { beginNewAlertsView, NEW_ALERTS_KNOWN_EVENT } from '../../alerts/newAlertCount'
 import { apiGet, apiPost, apiDelete } from '../../api'
 import { useTimeZone } from '../../datetime/useTimeZone'
@@ -49,6 +49,13 @@ interface AlertHistory {
   last_attempt_at: string | null
   next_attempt_at: string | null
   can_resolve: boolean
+  /** 発火時の材料（Issue #577）の行。材料の行の無い通知は null。古いサーバの応答には、下の 4 つとも無い。 */
+  evidence_snapshot_id?: string | null
+  evidence_status?: 'pending' | 'partial' | 'complete' | 'failed' | 'skipped' | null
+  /** ``skipped``・``failed`` の理由。``pending``・``partial`` では、やり直し中の直近の失敗。 */
+  evidence_reason?: string | null
+  /** インシデントに紐付けられるか（サーバが紐付けと同じ条件で返す）。 */
+  evidence_linkable?: boolean
 }
 
 /** 行の対象の表示名。共通の対象の鍵ならその表記、それ以外は対象名。 */
@@ -74,7 +81,15 @@ function historyDeleteEffect(queued: boolean): string {
 /**
  * メール通知の履歴一覧（ルール名・レベル・発火/回復・結果）を表示するパネル。
  */
-export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: string | null) => void; active?: boolean }) {
+export function AlertHistoryPanel({ onError, active = true, onOpenEvidence, evidenceReturn = null, onEvidenceReturned }: {
+  onError: (msg: string | null) => void
+  active?: boolean
+  /** 発火時の材料をタイムラインの区画で開く。通知の行の ID は、戻るときの行き先に使う。 */
+  onOpenEvidence?: (snapshotId: string, alertId: number) => void
+  /** 材料の区画の「通知履歴に戻る」で戻ってきた通知の行の ID。その行のボタンへフォーカスを移したら onEvidenceReturned を呼ぶ。 */
+  evidenceReturn?: number | null
+  onEvidenceReturned?: () => void
+}) {
   const { confirm, dialog: confirmDialog } = useConfirmDialog(active)
   const { hasRole } = useAuth()
   const canResolve = hasRole('operator')
@@ -164,6 +179,29 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
     window.addEventListener(NEW_ALERTS_KNOWN_EVENT, onKnown)
     return () => window.removeEventListener(NEW_ALERTS_KNOWN_EVENT, onKnown)
   }, [load])
+
+  const listRef = useRef<HTMLDivElement>(null)
+  /** 戻った行。戻った直後の取り直しで行が消えたら、フォーカスが落ちないよう一覧へ移す。 */
+  const returnedRef = useRef<number | null>(null)
+  useEffect(() => {
+    if (!active || evidenceReturn === null) return
+    const button = evidenceButton(listRef.current, evidenceReturn)
+    returnedRef.current = evidenceReturn
+    if (button) {
+      button.focus({ preventScroll: true })
+      // 固定のタブの裏に隠れないよう、中央に出す
+      button.scrollIntoView?.({ block: 'center' })
+    } else {
+      focusList(listRef.current)
+    }
+    onEvidenceReturned?.()
+  }, [active, evidenceReturn, onEvidenceReturned])
+  useLayoutEffect(() => {
+    const returned = returnedRef.current
+    if (returned === null) return
+    returnedRef.current = null
+    if (document.activeElement === document.body && !evidenceButton(listRef.current, returned)) focusList(listRef.current)
+  }, [history])
 
   /**
    * 解消・削除・「再読み込み」の後の取り直し。表示を残したまま、進行中の取得には合流せずに取り直す
@@ -328,9 +366,9 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
         </button>
       </div>
 
-      <ListState list={list} noun="通知履歴" hasRows={history.length > 0} timeZone={timeZone} empty="通知履歴はありません。">
+      <ListState containerRef={listRef} list={list} noun="通知履歴" hasRows={history.length > 0} timeZone={timeZone} empty="通知履歴はありません。">
         <div className="table-container table-scroll">
-          <table className="alert-history-table">
+          <table className="alert-history-table" tabIndex={-1} aria-label="通知履歴">
             <thead>
               <tr>
                 {canDelete && (
@@ -429,6 +467,14 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
                         entityMoid={h.vcenter_id && h.rule_type !== 'event_pattern' ? h.entity_moid : undefined}
                         ariaLabel={`${h.rule_name || `Rule #${h.rule_id}`}・${targetName(h) || h.context_key}（${formatIsoInTimeZone(h.occurred_at ?? h.notified_at, timeZone)}）をタイムラインで見る`}
                       />
+                      {h.evidence_snapshot_id && onOpenEvidence && (
+                        <AlertEvidenceButton
+                          item={h}
+                          label={`発火時の材料を開く: ${h.rule_name || `Rule #${h.rule_id}`}・${targetName(h) || h.context_key}（${formatIsoInTimeZone(h.occurred_at ?? h.notified_at, timeZone)}）`}
+                          snapshotId={h.evidence_snapshot_id}
+                          onOpen={onOpenEvidence}
+                        />
+                      )}
                       {canResolve && <AlertIncidentActions item={h} />}
                       {canDelete && (
                         <button
@@ -453,15 +499,59 @@ export function AlertHistoryPanel({ onError, active = true }: { onError: (msg: s
   )
 }
 
+function evidenceButton(list: HTMLElement | null, alertId: number) {
+  return list?.querySelector<HTMLElement>(`[data-evidence-alert="${alertId}"]`)
+}
+
+/** 一覧の表へ。行が 1 つも無く表が無ければ、一覧の容器へ（空・失敗の文がある）。 */
+function focusList(list: HTMLElement | null) {
+  ;(list?.querySelector('table') ?? list)?.focus()
+}
+
+/**
+ * 発火時の材料を開くボタン（Issue #577）。材料の行があればいつでも押せる（材料が残っていないことは、開いた区画が書く）。
+ * 集めなかった・集めきれなかった理由は、見える文字でボタンの下に出す。
+ */
+function AlertEvidenceButton({ item, snapshotId, label, onOpen }: {
+  item: AlertHistory
+  snapshotId: string
+  label: string
+  onOpen: (snapshotId: string, alertId: number) => void
+}) {
+  const reasonId = useId()
+  // 集めている途中の行の理由は、やり直し中の直近の失敗（終わった失敗と読ませない）
+  const retrying = item.evidence_status === 'pending' || item.evidence_status === 'partial'
+  const reason = item.evidence_reason && (retrying ? `前の試みの失敗: ${item.evidence_reason}（やり直しています）` : item.evidence_reason)
+  // 理由の有無で入れ物を変えない（取り直しで理由が付いた・消えたときに、ボタンが作り直されてフォーカスが落ちる）
+  return (
+    <div className={reason ? 'alert-history-evidence alert-history-evidence--reason' : 'alert-history-evidence'}>
+      <button
+        type="button"
+        className="timeline-link"
+        data-evidence-alert={item.id}
+        aria-label={label}
+        aria-describedby={reason ? reasonId : undefined}
+        onClick={() => onOpen(snapshotId, item.id)}
+      >
+        発火時の材料
+      </button>
+      {reason && <p className="hint" id={reasonId}>{reason}</p>}
+    </div>
+  )
+}
+
 function AlertIncidentActions({ item }: { item: AlertHistory }) {
   if (!item.occurred_at) return null
   const source: IncidentLinkSource = { kind: 'alerts', items: [{ id: item.id, occurred_at: item.occurred_at }] }
   const ruleName = item.rule_name || `ルール #${item.rule_id}`
   const draftTitle = `${ruleName} — ${targetName(item) || item.context_key}`.slice(0, 200)
+  const evidence = item.evidence_snapshot_id
+    ? { snapshotId: item.evidence_snapshot_id, linkable: item.evidence_linkable === true }
+    : undefined
   return (
     <>
-      <IncidentLinkButton compact source={source} draftTitle={draftTitle} />
-      <IncidentLinkButton compact source={source} draftTitle={draftTitle} createOnly />
+      <IncidentLinkButton compact source={source} evidence={evidence} draftTitle={draftTitle} />
+      <IncidentLinkButton compact source={source} evidence={evidence} draftTitle={draftTitle} createOnly />
     </>
   )
 }

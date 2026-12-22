@@ -6,7 +6,7 @@ import { incidentHash } from '../../routing/incidentHash'
 import { Pagination } from '../../components/Pagination'
 import { ButtonWithDisabledReason } from '../../components/ButtonWithDisabledReason'
 import { toErrorMessage } from '../../utils/errors'
-import { createdLinkResults, formatIncidentLinkResults } from './incidentLinkResults'
+import { createdLinkResults, formatAlertAndEvidenceResults, formatIncidentLinkResults, type EvidenceOutcome, type LinkEvidence } from './incidentLinkResults'
 import './IncidentsPanel.css'
 
 // 表示名はダイアログを開いた時点の証跡を示す。API の要求には元の ID と時刻を送る。
@@ -25,6 +25,8 @@ export type LinkBatchItem = { source: LinkSource; notice?: string; summary: stri
 
 type LinkSelection = {
   source?: LinkSource
+  /** 通知（`source` が alerts）と一緒に紐付ける発火時の材料。材料の行の無い通知では渡さない。 */
+  evidence?: LinkEvidence
   /**
    * まとめて追加する証跡。1 件ずつ順に送り（API は 1 件のときと同じ）、それぞれの結果を出す。
    * 2 件目以降で失敗したら止め、残りは送らない（反映が分からない要求を同じ画面から再送させない）。
@@ -46,6 +48,15 @@ const IncidentLinkContext = createContext<((selection: LinkSelection) => void) |
 /** 1 件でもインシデントに紐付いた（追加した、またはすでに紐付いていた）か。 */
 function isLinked(results: readonly { result: string }[]) {
   return results.some(({ result }) => result === 'added' || result === 'already_linked')
+}
+
+/** 発火時の材料を既存のインシデントに紐付ける。失敗は投げずに理由を返す。 */
+async function addEvidence(incidentId: string, snapshotId: string): Promise<EvidenceOutcome> {
+  try {
+    return { results: (await addIncidentLinks(incidentId, { kind: 'snapshots', ids: [snapshotId] })).results }
+  } catch (err) {
+    return { error: toErrorMessage(err) }
+  }
 }
 
 /** インシデントの作成・追加が済んだことの知らせ。 */
@@ -124,7 +135,7 @@ export function IncidentLinkButton({ compact = false, describedBy, disabledReaso
 }
 
 function IncidentLinkDialog({
-  active, source, batch, onSubmitted, notice, selectionSummary, draftTitle = '', createOnly = false, onClose, onCreated, onLinked,
+  active, source, evidence, batch, onSubmitted, notice, selectionSummary, draftTitle = '', createOnly = false, onClose, onCreated, onLinked,
 }: LinkSelection & { active: boolean; onClose: () => void; onLinked?: (link: IncidentLinked) => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const mounted = useRef(false)
@@ -186,7 +197,9 @@ function IncidentLinkDialog({
       } else if (create) {
         const links = source?.kind === 'snapshots' ? { snapshot_ids: source.ids }
           : source ? { [source.kind]: source.items } : {}
-        const { incident, link_results } = await createIncident({ title, ...links })
+        const { incident, link_results } = await createIncident({
+          title, ...links, ...(evidence?.linkable ? { snapshot_ids: [evidence.snapshotId] } : {}),
+        })
         const results = createdLinkResults(link_results)
         if (isLinked(results)) onLinked?.({ incidentId: incident.id, source, created: true })
         if (!mounted.current) return
@@ -195,14 +208,21 @@ function IncidentLinkDialog({
           return
         }
         const message = source
-          ? `インシデントを作成しました。${formatIncidentLinkResults(results)}`
+          ? `インシデントを作成しました。${evidence
+            ? formatAlertAndEvidenceResults(link_results.alerts, { results: link_results.snapshots })
+            : formatIncidentLinkResults(results)}`
           : 'インシデントを作成しました。'
         setDone({ id: incident.id, message })
       } else if (source) {
         const { results } = await addIncidentLinks(selectedId, source)
-        if (isLinked(results)) onLinked?.({ incidentId: selectedId, source, created: false })
+        // 通知は届いているので、材料の失敗は投げずに結果へ書く。パネルが外れたら（結果を見せる先が無い）送らない
+        const outcome = evidence?.linkable && mounted.current ? await addEvidence(selectedId, evidence.snapshotId) : {}
+        if (isLinked([...results, ...(outcome.results ?? [])])) onLinked?.({ incidentId: selectedId, source, created: false })
         if (!mounted.current) return
-        setDone({ id: selectedId, message: formatIncidentLinkResults(results) })
+        setDone({
+          id: selectedId,
+          message: evidence ? formatAlertAndEvidenceResults(results, outcome) : formatIncidentLinkResults(results),
+        })
       }
     } catch (err) {
       if (mounted.current) setError(toErrorMessage(err))
@@ -269,7 +289,11 @@ function IncidentLinkDialog({
       className="dialog incident-dialog"
       aria-labelledby={headingId}
       aria-describedby={selectionSummary || (batch && batch.length > 0) ? summaryId : undefined}
-      onClose={onClose}
+      onClose={(event) => {
+        // ブラウザは 2 回目の Esc を取り消させずに閉じる。送信中なら出し直し、送り終えた結果を見せる（DiagnosticRunDialog と同じ）
+        if (busy) event.currentTarget.showModal()
+        else onClose()
+      }}
       onCancel={(event) => { if (busy) event.preventDefault() }}
     >
       <form onSubmit={(event) => void submit(event)}>

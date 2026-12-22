@@ -22,10 +22,12 @@ type Props = {
   shownSnapshotId?: string | null
   /** スナップショットを保存できたときと、表示中の保存結果の調査資料を出力できたとき。 */
   onRecorded?: () => void
-  /** 今の開く頼み（一覧の行・インシデントから。開くたびに n が進む）。まだ開いていなければ null。 */
+  /** 今の開く頼み（一覧の行・インシデント・通知履歴から。開くたびに n が進む）。まだ開いていなければ null。 */
   opened: SnapshotOpen | null
   /** 一覧の行を押したときの開く頼み。どの経路も TimelinePanel の同じ入口を通る。 */
   onOpen: (item: IncidentTimelineManualSnapshotListItem) => void
+  /** 通知履歴から開いた材料の区画の「通知履歴に戻る」。 */
+  onBackToAlertHistory?: (alertId: number) => void
 }
 
 type Item = IncidentTimelineManualSnapshotListItem
@@ -56,7 +58,7 @@ function linkable(item: Item): boolean {
 }
 
 /** 画面下部の折りたたみ（既定は閉じる）。手動スナップショットの保存・一覧・グラフで開く。 */
-export function TimelineSnapshotSection({ snapshots: s, exportActivity, canSaveNow, showingSaved = false, shownSnapshotId = null, timeZone, onOpenSnapshotInMetrics, onRecorded, opened, onOpen }: Props) {
+export function TimelineSnapshotSection({ snapshots: s, exportActivity, canSaveNow, showingSaved = false, shownSnapshotId = null, timeZone, onOpenSnapshotInMetrics, onRecorded, opened, onOpen, onBackToAlertHistory }: Props) {
   // 手動スナップショットの保存は operator 以上（閲覧は viewer でもできる）
   const canSave = useAuth().hasRole('operator')
   // 閉じた区画は、同じ開く頼みのあいだ出さない（一覧の行・インシデントのどこから開き直しても、また出す）
@@ -64,9 +66,16 @@ export function TimelineSnapshotSection({ snapshots: s, exportActivity, canSaveN
   const closed = opened !== null && closedOpen === opened.n
   const toggle = useRef<HTMLButtonElement>(null)
   const list = useRef<HTMLUListElement>(null)
-  const selected = s.items.find((item) => item.snapshot_id === s.selectedId)
+  // 通知履歴から開いたときは、詳細を読めず選択が元へ戻っても、頼まれたスナップショットの区画（と戻る操作）を残す
+  const alertId = opened?.alertId
+  const shownId = opened && alertId !== undefined ? opened.id : s.selectedId
+  const selected = s.items.find((item) => item.snapshot_id === shownId)
   const closeEvidence = () => {
     if (opened) setClosedOpen(opened.n)
+    if (alertId !== undefined) {
+      onBackToAlertHistory?.(alertId)
+      return
+    }
     // 開いた行へ戻す。一覧を畳んでいる・行が無いときは、スナップショットの見出し
     const row = list.current?.querySelector<HTMLElement>(`[data-snapshot-id="${CSS.escape(s.selectedId ?? '')}"]`)
     ;(row ?? toggle.current)?.focus()
@@ -87,13 +96,14 @@ export function TimelineSnapshotSection({ snapshots: s, exportActivity, canSaveN
       </h3>
       {/* 一覧を畳んでも（ほかのタブから開いても）見えるよう、折りたたみの外に置く */}
       <TimelineEvidenceView
-        snapshotId={closed ? null : s.selectedId}
+        snapshotId={closed ? null : shownId}
         item={selected}
         label={selected ? snapshotLabel(selected, timeZone) : undefined}
         timeZone={timeZone}
-        onClose={{ label: '閉じる', run: closeEvidence }}
+        onClose={{ label: alertId === undefined ? '閉じる' : '通知履歴に戻る', run: closeEvidence }}
+        fromAlertHistory={alertId !== undefined}
         // 開き直すたびに材料を読み直す（区画を閉じずに同じ行を押し直したときも）
-        opened={opened?.id === s.selectedId ? opened.n : undefined}
+        opened={opened?.id === shownId ? opened.n : undefined}
       />
       {s.open ? (
         <div id="timeline-snapshots-body">

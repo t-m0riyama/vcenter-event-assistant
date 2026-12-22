@@ -72,7 +72,7 @@ import { TimelineAlarmLanes } from './TimelineAlarmLanes'
 import { TimelineItemMarkers, type ItemMarkerSelection } from './TimelineItemMarkers'
 import { TimelineOverviewChart } from './TimelineOverviewChart'
 import { TimelineSnapshotSection } from './TimelineSnapshotSection'
-import type { SnapshotOpen } from './TimelineEvidenceView'
+import type { SnapshotOpen, SnapshotToOpen } from './TimelineEvidenceView'
 import { KIND_LABELS } from './timelineLabels'
 import {
   createTimelineColumnTracker,
@@ -151,6 +151,7 @@ export function TimelinePanel({
   onOpenSnapshotInMetrics,
   snapshotToOpen,
   onSnapshotOpenRequested,
+  onBackToAlertHistory,
   onOpenInMetrics,
   onOpenInChat,
   onNavigate,
@@ -158,8 +159,10 @@ export function TimelinePanel({
   active = true,
 }: {
   onError: (e: string | null) => void
-  snapshotToOpen?: { id: string; nonce: number } | null
+  snapshotToOpen?: SnapshotToOpen | null
   onSnapshotOpenRequested?: () => void
+  /** 材料の区画の「通知履歴に戻る」。開いたときの通知の行の ID を渡す。 */
+  onBackToAlertHistory?: (alertId: number) => void
   onOpenSnapshotInMetrics?: (item: IncidentTimelineManualSnapshotListItem) => void
   /** 行から「グラフで開く」。期間・vCenter・起点の目印を渡す。 */
   onOpenInMetrics?: (focus: MetricsFocus) => void
@@ -256,19 +259,19 @@ export function TimelinePanel({
   })
   const requestedSnapshot = useRef<number | null>(null)
   const { select: selectSnapshot } = snapshots
-  // スナップショットを開く頼みの入口（一覧の行・インシデントから）。どの経路も同じ処理を通り、開くたびに n を進める
-  // （閉じた材料の区画をまた出す・保存結果の知らせへフォーカスを移す）
+  // スナップショットを開く頼みの入口（一覧の行・インシデント・通知履歴から）。どの経路も同じ処理を通り、開くたびに n を進める
+  // （閉じた材料の区画をまた出す・保存結果の知らせへフォーカスを移す。通知履歴からは材料の区画の見出しへ移す）
   const [snapshotOpen, setSnapshotOpen] = useState<SnapshotOpen | null>(null)
-  const openSnapshot = useCallback((source: IncidentTimelineManualSnapshotListItem | string) => {
+  const openSnapshot = useCallback((source: IncidentTimelineManualSnapshotListItem | string, alertId?: number) => {
     const id = typeof source === 'string' ? source : source.snapshot_id
-    setSnapshotOpen((previous) => ({ id, n: (previous?.n ?? 0) + 1 }))
+    setSnapshotOpen((previous) => ({ id, n: (previous?.n ?? 0) + 1, alertId }))
     void selectSnapshot(source)
   }, [selectSnapshot])
   useEffect(() => {
     if (!active || !snapshotToOpen || requestedSnapshot.current === snapshotToOpen.nonce) return
     requestedSnapshot.current = snapshotToOpen.nonce
     // eslint-disable-next-line react-hooks/set-state-in-effect -- ほかのタブからの頼みを、一覧の行と同じ入口で受ける
-    openSnapshot(snapshotToOpen.id)
+    openSnapshot(snapshotToOpen.id, snapshotToOpen.alertId)
     onSnapshotOpenRequested?.()
   }, [active, snapshotToOpen, openSnapshot, onSnapshotOpenRequested])
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(new Set())
@@ -492,12 +495,13 @@ export function TimelinePanel({
   const focusedOpen = useRef(0)
   useEffect(() => {
     const snapshot = c.savedView ?? c.notice
-    // 開き直したとき（知らせの文が前と同じでも）も、知らせへ移す。一覧の行・インシデントのどちらから開いても同じ
+    // 開き直したとき（知らせの文が前と同じでも）も、知らせへ移す。一覧の行・インシデントのどちらから開いても同じ。
+    // 通知履歴から開いたときは材料の区画の見出しへ移すので、後から届く知らせに奪わせない
     const opened = snapshotOpen?.n ?? 0
     if (!active || (focusedSnapshot.current === snapshot && focusedOpen.current === opened)) return
     focusedSnapshot.current = snapshot
     focusedOpen.current = opened
-    if (snapshot) snapshotBanner.current?.focus()
+    if (snapshot && snapshotOpen?.alertId === undefined) snapshotBanner.current?.focus()
   }, [active, c.savedView, c.notice, snapshotOpen])
   const setSnapshotBanner = useCallback((element: HTMLElement | null) => {
     snapshotBanner.current = element
@@ -2014,7 +2018,8 @@ export function TimelinePanel({
             onOpenSnapshotInMetrics={onOpenSnapshotInMetrics}
             onRecorded={markRecorded}
             opened={snapshotOpen}
-            onOpen={openSnapshot}
+            onOpen={(item) => openSnapshot(item)}
+            onBackToAlertHistory={onBackToAlertHistory}
           />
         </div>
         {incidentLlmSummary && (
