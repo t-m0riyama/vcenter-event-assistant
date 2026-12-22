@@ -217,44 +217,75 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
     copyBodyRef.current?.focus()
   }
 
+  /**
+   * 応答が届かず、写せたかが分からない写し（文の ID ごと）。`before` は最初に送る前からあった経過の行、`bodies` は送った文。
+   * 写しは admin でないと消せないので、二重に写さないよう、写すのをやめても、次に同じ文を写すときに先に確かめる。
+   */
+  const unsettledCopies = useRef(new Map<number, { before: Set<number>; bodies: string[] }>())
+
   const submitCopy = (draft: LlmEntryDraft) => void run(async () => {
-    setCopying(true)
-    setCopyDraft({ ...draft, error: null })
-    const before = new Set(incident.entries.map(({ id }) => id))
+    const { textId, body } = draft
+    const readSignal = () => timeoutSignal(INCIDENT_LLM_READ_TIMEOUT_MS)
     const fail = (error: string) => setCopyDraft({ ...draft, error })
-    const done = (entryId: number) => {
+    const done = (entryId: number, message: string) => {
       // 待つ間にほかの操作へ移っていたら、フォーカスを動かさない。
       const focused = document.activeElement
       if (focused === null || focused === document.body || copyFormRef.current?.contains(focused)) revealEntry.current = entryId
       setCopyDraft(null)
-      setFeedback('経過へ写しました。')
+      setFeedback(message)
     }
+    const unsettled = unsettledCopies.current
+    const retrying = unsettled.has(textId)
+    const attempt = unsettled.get(textId) ?? { before: new Set(incident.entries.map(({ id }) => id)), bodies: [] }
+    /** 不確かだった写しが経過にあれば片付けて true。今の文と同じ行を先に見る。 */
+    const settle = (entries: IncidentDetail['entries']): boolean => {
+      const saved = entries.filter((entry) => entry.kind === 'llm' && !attempt.before.has(entry.id)
+        && attempt.bodies.includes(entry.body) && entry.author === incidentActorName(me))
+      const found = saved.find((entry) => entry.body === body) ?? saved[0]
+      if (!found) return false
+      attempt.before.add(found.id)
+      attempt.bodies.splice(attempt.bodies.indexOf(found.body), 1)
+      if (attempt.bodies.length === 0) unsettled.delete(textId)
+      if (found.body === body) done(found.id, '前に送った文が、経過に保存されていました。')
+      else fail('直す前の文が、経過に保存されていました。直した文も写すときは、もう一度「経過へ写す」を押してください。')
+      return true
+    }
+    setCopying(true)
+    setCopyDraft({ ...draft, error: null })
     try {
-      const entry = await addIncidentEntry(incident.id, draft.body, draft.textId, timeoutSignal(INCIDENT_LLM_READ_TIMEOUT_MS))
-      done(entry.id)
+      if (retrying) {
+        let fresh: IncidentDetail
+        try {
+          fresh = await reload(false, readSignal())
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 404) throw err
+          fail(`前に送った文が保存されたかを確かめられないため、送りませんでした。${incidentLlmReadErrorMessage(err)}`)
+          return
+        }
+        if (settle(fresh.entries)) return
+      }
+      const entry = await addIncidentEntry(incident.id, body, textId, readSignal())
+      attempt.before.add(entry.id)
+      done(entry.id, '経過へ写しました。')
       onChange({ ...incident, entries: [...incident.entries, entry] })
       try {
-        await reload()
+        await reload(false, readSignal())
       } catch (err) {
         if (err instanceof ApiError && err.status === 404) throw err
         setError('経過へ写しました。最新の経過を読み込めませんでした。')
       }
     } catch (err) {
-      const uncertain = !(err instanceof ApiError) || (err.status >= 500 && err.errorCode === null)
-      if (uncertain) {
-        // 応答が届かなくても保存されていることがあるので、写した行を探す（二重に写さない）。
-        const fresh = await reload().catch((reason: unknown) => {
+      if (!(err instanceof ApiError) || (err.status >= 500 && err.errorCode === null)) {
+        attempt.bodies.push(body)
+        unsettled.set(textId, attempt)
+        const fresh = await reload(false, readSignal()).catch((reason: unknown) => {
           if (reason instanceof ApiError && reason.status === 404) throw reason
           return null
         })
-        const saved = fresh?.entries.find((entry) => entry.kind === 'llm' && !before.has(entry.id)
-          && entry.body === draft.body && entry.author === incidentActorName(me))
-        if (saved) done(saved.id)
-        else {
-          fail(`写せたかを確かめられませんでした。${incidentLlmReadErrorMessage(err)}${fresh
-            ? '経過を読み直しましたが、この文の行はまだありません。サーバーで処理が続いていることがあるので、少し待って「一覧を読み直す」で経過を確かめてから、もう一度写してください。'
-            : '経過も読み直せませんでした。経過にこの文の行が無いことを確かめてから、もう一度写してください。'}`)
-        }
+        if (fresh && settle(fresh.entries)) return
+        fail(`写せたかを確かめられませんでした。${incidentLlmReadErrorMessage(err)}${
+          fresh ? '経過を読み直しましたが、この文の行はまだありません。' : '経過も読み直せませんでした。'
+        }サーバーで処理が続いていることがあるので、少し待ってください。もう一度「経過へ写す」を押すと、先に経過を確かめ、この文の行が無いときだけ送ります。`)
       } else if (err.errorCode === 'incident_llm_text_not_found') {
         fail('写す元の文が見つかりません。削除された可能性があるため、LLM の文の写しとしては保存できません。残すときは、この文を下の「メモ」の欄へ貼り付けてください（「LLM の文（写し）」の印は付きません）。')
         setTextsRevision((n) => n + 1)

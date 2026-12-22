@@ -37,7 +37,8 @@ const text = (id: number, items: ReturnType<typeof evidence>[] = GENERATED.evide
   body: { period_summary: [{ text: '接続が切れました。', refs: items.map((item) => item.id) }], suspects: [], next_checks: [] },
 })
 
-type Reply = Response | Promise<Response> | Error
+/** `hang` は、要求が止められるまで応答しない（止められた理由で失敗する）。 */
+type Reply = Response | Promise<Response> | Error | 'hang'
 let lists: Reply[]
 let texts: Reply[]
 let deletes: Reply[]
@@ -99,6 +100,9 @@ beforeEach(() => {
     const reply = method === 'DELETE' ? deletes.shift() : method === 'POST' ? posts.shift() : method === 'PATCH' ? patches.shift() : url === LIST ? lists.shift() : url.startsWith(LIST) ? texts.shift()
       : url === `/api/incidents/${INCIDENT_ID}` ? details.shift() ?? detail ?? json(DETAIL) : json([])
     if (reply instanceof Error) return Promise.reject(reply)
+    if (reply === 'hang') {
+      return new Promise((_, reject) => { init?.signal?.addEventListener('abort', () => reject(init.signal!.reason as Error)) })
+    }
     return Promise.resolve(reply ?? json({ detail: 'モックの応答が無い' }, 500))
   }))
 })
@@ -468,6 +472,143 @@ describe('文を写す（計画書 5.5・6.3。operator 以上）', () => {
     expect(callsTo(ENTRIES, 'POST')).toHaveLength(1)
   })
 
+  it('応答が切れた後に保存が終わっていたら、押し直しても送らず、保存された行へ移る', async () => {
+    await start()
+    toEntry()
+    posts = [new TypeError('Failed to fetch')]
+    details = [json(DETAIL), json({ ...DETAIL, entries: [...DETAIL.entries, entry(9, PERIOD)] })]
+    submit()
+    expect(await screen.findByRole('alert')).toHaveTextContent('もう一度「経過へ写す」を押すと、先に経過を確かめ')
+    submit()
+    await waitFor(() => expect(document.getElementById(`incident-${INCIDENT_ID}-entry-9`)).toHaveFocus())
+    expect(callsTo(ENTRIES, 'POST')).toHaveLength(1)
+    expect(screen.getByText('前に送った文が、経過に保存されていました。')).toHaveAttribute('role', 'status')
+  })
+
+  it('やめて同じ文を入れ直しても、前の写しを確かめてから送る', async () => {
+    await start()
+    toEntry()
+    posts = [new TypeError('Failed to fetch')]
+    details = [json(DETAIL), json({ ...DETAIL, entries: [...DETAIL.entries, entry(9, PERIOD)] })]
+    submit()
+    await screen.findByRole('alert')
+    fireEvent.click(button('写すのをやめる'))
+    toEntry()
+    submit()
+    await screen.findByText('前に送った文が、経過に保存されていました。')
+    expect(callsTo(ENTRIES, 'POST')).toHaveLength(1)
+  })
+
+  it('押し直したときも行が無ければ送る。経過を読めなければ送らない', async () => {
+    await start()
+    toEntry()
+    posts = [new TypeError('Failed to fetch'), json(entry(9, PERIOD), 201)]
+    details = [json(DETAIL), json({ detail: '落ちた' }, 500), json(DETAIL), json({ ...DETAIL, entries: [...DETAIL.entries, entry(9, PERIOD)] })]
+    submit()
+    await screen.findByRole('alert')
+    submit()
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('確かめられないため、送りませんでした。'))
+    expect(callsTo(ENTRIES, 'POST')).toHaveLength(1)
+    submit()
+    await waitFor(() => expect(document.getElementById(`incident-${INCIDENT_ID}-entry-9`)).toHaveFocus())
+    expect(callsTo(ENTRIES, 'POST')).toHaveLength(2)
+  })
+
+  it('直してから押し直し、直す前の文が保存されていたら、直した文は送らずに残して知らせる', async () => {
+    await start()
+    toEntry()
+    posts = [new TypeError('Failed to fetch'), json(entry(10, '直した文'), 201)]
+    details = [json(DETAIL), json({ ...DETAIL, entries: [...DETAIL.entries, entry(9, PERIOD)] })]
+    submit()
+    await screen.findByRole('alert')
+    fireEvent.change(copyField(), { target: { value: '直した文' } })
+    submit()
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('直す前の文が、経過に保存されていました。'))
+    expect(copyField()).toHaveValue('直した文')
+    expect(callsTo(ENTRIES, 'POST')).toHaveLength(1)
+    submit()
+    await waitFor(() => expect(callsTo(ENTRIES, 'POST')).toHaveLength(2))
+  })
+
+  it.each([
+    ['送る前からあった自分の同じ文', [...DETAIL.entries, entry(8, PERIOD)], []],
+    ['後から足された、印の無い同じ文', DETAIL.entries, [{ ...entry(9, PERIOD), kind: 'note' as const }]],
+  ])('%s は、写した行としない', async (_name, had, added) => {
+    await start('operator', [1], { ...DETAIL, entries: had as IncidentDetail['entries'] })
+    toEntry()
+    posts = [new TypeError('Failed to fetch')]
+    details = [json({ ...DETAIL, entries: [...had, ...added] })]
+    submit()
+    expect(await screen.findByRole('alert')).toHaveTextContent('写せたかを確かめられませんでした。')
+  })
+
+  it('符号の無い 5xx は不確かとして経過を探し、符号のある失敗では探さない', async () => {
+    await start()
+    toEntry()
+    posts = [json({ detail: 'x' }, 502)]
+    details = [json({ ...DETAIL, entries: [...DETAIL.entries, entry(9, PERIOD)] })]
+    submit()
+    await waitFor(() => expect(document.getElementById(`incident-${INCIDENT_ID}-entry-9`)).toHaveFocus())
+    toEntry('疑う点')
+    calls = []
+    posts = [json({ detail: '形が違う' }, 422)]
+    submit()
+    await screen.findByRole('alert')
+    expect(callsTo(`/api/incidents/${INCIDENT_ID}`)).toHaveLength(0)
+  })
+
+  it.each([
+    ['写した後', () => json(entry(9, PERIOD), 201), '経過へ写しました。最新の経過を読み込めませんでした。'],
+    ['応答が切れた後', () => new TypeError('Failed to fetch'), '経過も読み直せませんでした。'],
+  ])('%sの読み直しが返らなくても、30 秒で諦めて操作を戻す', async (_name, reply, message) => {
+    await start()
+    toEntry()
+    const controllers: AbortController[] = []
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
+      controllers.push(new AbortController())
+      return controllers.at(-1)!.signal
+    })
+    posts = [reply()]
+    details = ['hang']
+    submit()
+    await waitFor(() => expect(timeout.mock.calls).toEqual([[30_000], [30_000]]))
+    expect(screen.getByRole('textbox', { name: 'メモ' })).toBeDisabled()
+    await act(async () => controllers[1].abort(new DOMException('signal timed out', 'TimeoutError')))
+    expect(await screen.findByRole('alert')).toHaveTextContent(message)
+    expect(screen.getByRole('textbox', { name: 'メモ' })).toBeEnabled()
+    expect(button('編集')).toBeEnabled()
+    const cancel = screen.queryByRole('button', { name: '写すのをやめる' })
+    if (cancel) {
+      fireEvent.click(cancel)
+      expect(screen.queryByRole('textbox', { name: '経過に写す文' })).not.toBeInTheDocument()
+    }
+    timeout.mockRestore()
+  })
+
+  it('写した後の読み直しでインシデントが消えていたら（404）、一覧へ戻す', async () => {
+    await start()
+    toEntry()
+    posts = [json(entry(9, PERIOD), 201)]
+    details = [json({ detail: 'Incident not found' }, 404)]
+    submit()
+    await waitFor(() => expect(onMissing).toHaveBeenCalled())
+  })
+
+  it('書き込みの間は、写す操作もやめる操作も効かない', async () => {
+    await start()
+    toEntry()
+    const wait = deferred()
+    posts = [wait.promise]
+    submit()
+    toEntry('疑う点')
+    toSummary()
+    fireEvent.click(button('写すのをやめる'))
+    expect(copyField()).toHaveValue(PERIOD)
+    expect(screen.queryByRole('textbox', { name: '要約' })).not.toBeInTheDocument()
+    await wait.resolve(json(entry(9, PERIOD), 201))
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: '経過に写す文' })).not.toBeInTheDocument())
+  })
+
   it('やめると欄を閉じ、経過の見出しへ移る', async () => {
     await start()
     toEntry()
@@ -513,6 +654,16 @@ describe('文を写す（計画書 5.5・6.3。operator 以上）', () => {
     expect(summaryField().value).toContain('書きかけ')
   })
 
+  it('要約欄はちょうど 20,000 字まで保存できる', async () => {
+    await start()
+    fireEvent.click(button('編集'))
+    fireEvent.change(summaryField(), { target: { value: 'あ'.repeat(20_000) } })
+    expect(summaryField()).toHaveAccessibleDescription('残り 0 字')
+    patches = [json({ ...DETAIL, summary: 'あ'.repeat(20_000) })]
+    fireEvent.click(button('保存'))
+    await waitFor(() => expect(callsTo(`/api/incidents/${INCIDENT_ID}`, 'PATCH')).toHaveLength(1))
+  })
+
   it('要約欄が 20,000 字を超えたら、切らずに保存を止める', async () => {
     await start('operator', [1], { ...DETAIL, summary: 'あ'.repeat(19_990) })
     toSummary()
@@ -532,6 +683,8 @@ describe('文を写す（計画書 5.5・6.3。operator 以上）', () => {
     expect(draftHandle.current!.hasDraft()).toBe(true)
     fireEvent.click(button('写すのをやめる'))
     expect(draftHandle.current!.hasDraft()).toBe(false)
+  })
+})
 
 describe('「一覧を読み直す」と詳細の読み直し', () => {
   const panel = (active = true) => (

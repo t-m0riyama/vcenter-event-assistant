@@ -711,14 +711,14 @@ export function TimelineLlmSummary({
         {'インシデントに紐付けた記録を匿名化して LLM に送る内容を作り、確かめてから送ります。LLM の文は原因を断定するものではありません。'}
       </p>
       <div className="timeline-llm-summary__fields">
-        {listError ? (
-          <p className="error-banner" role="alert">{listError}</p>
-        ) : (
+        {listError && <p className="error-banner" role="alert">{listError}</p>}
+        {/* 一覧を読めなくても、詳細から渡されたインシデントがあれば、何を選んでいるかを見せる。 */}
+        {(!listError || given) && (
           <label>インシデント
-            <select value={choice.incidentId} disabled={(list === null && !given) || locked} aria-busy={list === null}
+            <select value={choice.incidentId} disabled={(list === null && !given) || locked} aria-busy={list === null && !listError}
               onChange={(event) => choose({ incidentId: event.target.value })}>
               <option value="">
-                {list === null ? '読み込み中…' : list.items.length === 0 ? 'インシデントはありません' : '選択してください'}
+                {list === null ? (listError ? '選択してください' : '読み込み中…') : list.items.length === 0 ? 'インシデントはありません' : '選択してください'}
               </option>
               {options.map((item) => (
                 <option key={item.id} value={item.id}>

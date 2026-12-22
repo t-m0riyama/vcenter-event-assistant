@@ -258,6 +258,43 @@ describe('インシデントの詳細から開く（Issue #555 の PR F2b）', (
     expect(screen.getByRole('region', { name: 'LLM の文（調査の要約）' })).toBeInTheDocument()
   })
 
+  it('一覧を読めなくても、渡されたインシデントが選ばれていることを見せる', async () => {
+    api.listIncidents.mockRejectedValue(new Error('incidents offline'))
+    render(tree({ incidentToSelect: OLD }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('incidents offline')
+    expect(select()).toHaveValue(OLD.id)
+    expect(within(select()).getByRole('option', { name: /50 件より古い件名/ })).toBeInTheDocument()
+    expect(select()).toBeEnabled()
+    expect(select()).toHaveAttribute('aria-busy', 'false')
+    expect(within(select()).queryByRole('option', { name: '読み込み中…' })).toBeNull()
+  })
+
+  /** 渡されたインシデントのプレビューを作り、送る。 */
+  const sendGiven = async (incident: typeof OLD | (typeof INCIDENT_LIST.items)[number]) => {
+    const view = render(tree({ incidentToSelect: incident }))
+    view.rerender(tree())
+    fireEvent.click(screen.getByRole('button', { name: '送る内容を確かめる' }))
+    fireEvent.click(await screen.findByRole('button', SEND))
+    return view
+  }
+
+  it('保存した文を探している間も、選択を替えない', async () => {
+    api.listIncidentLlmTexts.mockResolvedValueOnce([]).mockReturnValueOnce(deferred<never[]>().promise)
+    api.generateIncidentLlmText.mockRejectedValueOnce(new NetworkError(new TypeError('x'), true))
+    const view = await sendGiven(INCIDENT_LIST.items[0])
+    await screen.findByRole('button', { name: '探しています…' })
+    view.rerender(tree({ incidentToSelect: OLD }))
+    expect(await screen.findByText(/「50 件より古い件名」に切り替えていません/)).toBeInTheDocument()
+    expect(select()).toHaveValue(INCIDENT_ID)
+  })
+
+  it('生成の間に消えていたら（incident_gone）、渡されたインシデントも選択肢から外す', async () => {
+    api.generateIncidentLlmText.mockRejectedValueOnce(new ApiError('x', 404, 'incident_gone'))
+    await sendGiven(OLD)
+    await waitFor(() => expect(select()).toHaveValue(''))
+    expect(screen.queryByRole('option', { name: /50 件より古い件名/ })).toBeNull()
+  })
+
   it('同じインシデントを渡し直しても、見ているプレビューを捨てない', async () => {
     const view = render(tree({ incidentToSelect: INCIDENT_LIST.items[0] }))
     view.rerender(tree())
