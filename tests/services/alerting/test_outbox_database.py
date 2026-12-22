@@ -337,9 +337,11 @@ async def _event_score_rule(settings) -> tuple[int, AlertEvaluator]:
         return rule.id, AlertEvaluator(settings)
 
 
-async def _ingest_score_event(settings, key: int, occurred_at: datetime, score: int = 70) -> None:
+async def _ingest_score_event(
+    settings, key: int, occurred_at: datetime, score: int = 70, *, vcenter_name: str = "vc"
+) -> None:
     async with session_scope(settings=settings) as session:
-        vcenter = (await session.scalars(select(VCenter))).one()
+        vcenter = (await session.scalars(select(VCenter).where(VCenter.name == vcenter_name))).one()
         session.add(
             EventRecord(
                 vcenter_id=vcenter.id, occurred_at=occurred_at, event_type=_SCORE_EVENT,
@@ -401,6 +403,29 @@ async def test_event_score_refires_for_an_event_before_the_resolve_ingested_afte
     assert await _score_state_and_history(settings) == ("firing", ["firing", "resolved", "firing"])
     async with session_scope(settings=settings) as session:
         assert (await session.scalars(select(AlertState))).one().resolved_at is None
+
+
+@pytest.mark.parametrize(
+    ("vcenter_name", "behind"),
+    [("late", timedelta(minutes=3)), ("vc", timedelta(0))],
+    ids=["other-vcenter-older", "same-time"],
+)
+async def test_event_score_does_not_refire_for_a_late_event_at_or_before_the_counted_time(
+    database, vcenter_name, behind
+):
+    """今の基準の限界: 数え終えた時刻以前のイベントは、解消の後に初めて届いても発火しない（Issue #698）。"""
+    settings, _ = database
+    rule_id, evaluator = await _event_score_rule(settings)
+    async with session_scope(settings=settings) as session:
+        session.add(VCenter(name="late", host="late.test", username="u", password="p"))
+    counted = utc_now() - timedelta(minutes=5)
+    await _ingest_score_event(settings, 1, counted)
+    await evaluator.evaluate_all()
+    await evaluator.resolve_event_alert_manually(rule_id, _SCORE_EVENT)
+    await _ingest_score_event(settings, 2, counted - behind, score=90, vcenter_name=vcenter_name)
+
+    assert (await evaluator.evaluate_all()).firings == 0
+    assert await _score_state_and_history(settings) == ("resolved", ["firing", "resolved"])
 
 
 async def test_event_score_counted_time_does_not_go_back(database):
@@ -495,6 +520,8 @@ async def test_event_score_updates_the_state_row_once(database, renotify):
         if statement.startswith("UPDATE alert_states"):
             updates.append(statement)
 
+    async with session_scope(settings=settings) as session:
+        notified_before = as_utc((await session.scalars(select(AlertState))).one().last_notified_at)
     engine = get_engine(settings=settings).sync_engine
     event.listen(engine, "before_cursor_execute", record)
     try:
@@ -505,6 +532,8 @@ async def test_event_score_updates_the_state_row_once(database, renotify):
     async with session_scope(settings=settings) as session:
         state = (await session.scalars(select(AlertState))).one()
         assert (state.state, as_utc(state.fired_at)) == ("firing", newer)
+        # 再通知の間隔は last_notified_at から数える。通知したときだけ進む。
+        assert (as_utc(state.last_notified_at) > notified_before) is renotify
         histories = list(await session.scalars(select(AlertHistory).order_by(AlertHistory.id)))
     assert len(histories) == (2 if renotify else 1)
     if renotify:
