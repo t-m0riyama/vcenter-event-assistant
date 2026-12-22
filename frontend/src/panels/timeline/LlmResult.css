@@ -46,3 +46,8 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+
+/* 詳細の行へ移る根拠はボタンなので、折り返したときに中央へ寄せない。 */
+.llm-result__refs button {
+  text-align: start;
+}

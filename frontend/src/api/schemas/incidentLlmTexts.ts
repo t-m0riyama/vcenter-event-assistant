@@ -112,6 +112,7 @@ export const incidentLlmTextSchema = incidentLlmTextSummarySchema.extend({
   output_chars: count,
 })
 export type IncidentLlmText = z.infer<typeof incidentLlmTextSchema>
+export type IncidentLlmEvidence = IncidentLlmText['evidence'][number]
 
 /** 生成の応答。保存しなかった出力の項目の数（`dropped_sentences`）を足したもの。 */
 export const incidentLlmGeneratedSchema = incidentLlmTextSchema.extend({ dropped_sentences: count })

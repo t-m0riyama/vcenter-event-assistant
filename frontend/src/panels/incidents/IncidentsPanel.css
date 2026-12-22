@@ -65,6 +65,21 @@
   overflow-wrap: anywhere;
 }
 
+/* 根拠や候補の理由から移った行。上に固定したタブの裏に隠さず、フォーカスがある間だけ、どの行かを示す（Issue #555）。 */
+.incident-records > li[tabindex] {
+  scroll-margin-block: calc(var(--main-tabs-height, 44px) + var(--spacing-2)) var(--spacing-2);
+}
+
+.incident-records > li[data-revealed] {
+  outline: 2px solid var(--color-accent-text);
+  outline-offset: 1px;
+  background: var(--color-primary-50);
+}
+
+.incident-llm-texts {
+  margin-block: var(--spacing-4);
+}
+
 .incident-actions {
   display: flex;
   flex-wrap: wrap;
