@@ -904,3 +904,38 @@ async def test_concurrent_copies_do_not_exceed_the_limit(incident_db, open_clien
     finally:
         if engine is not None:
             await engine.dispose()
+
+
+@pytest.mark.parametrize("operation", ["create", "patch", "change"])
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_summary_write_failure_hides_the_values(incident_db, client, caplog, operation):
+    """DB が要約欄の保存（PATCH）か作成を拒んだとき、要約と件名を例外の文にもログにも出さない。
+
+    要約欄には、LLM の文の写し（元に戻した名前が入る）を利用者が保存する（計画書 5.5）。``change`` は、変えた項目の
+    値を書く経過の行が拒まれた場合。
+    """
+    import traceback
+
+    from sqlalchemy import text as sql
+    from sqlalchemy.exc import DBAPIError
+
+    incident_id = await _incident()
+    revision = (await client.get(f"/api/incidents/{incident_id}")).json()["revision"]
+    summary, title = f"{CANARY_COPY} esx-secret.example", "件名 vm-secret.example"
+    # ロックの更新文（revision だけを書く）は通し、値の書き込みだけを拒む。
+    refused = {"create": "INSERT ON incidents", "patch": "UPDATE OF summary ON incidents",
+               "change": "INSERT ON incident_entries"}[operation]
+    async with db.session_scope() as session:
+        if session.get_bind().dialect.name == "postgresql":
+            summary += "\u0000"  # PostgreSQL の文字列に入れられない（3 つとも incidents への書き込みが落ちる）
+        else:
+            await session.execute(sql(f"CREATE TRIGGER refuse_write BEFORE {refused} BEGIN SELECT RAISE(ABORT, 'refused'); END"))
+    payload = {"title": title, "summary": summary}
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(DBAPIError) as caught:
+            if operation == "create":
+                await client.post("/api/incidents", json=payload)
+            else:
+                await client.patch(f"/api/incidents/{incident_id}", json={**payload, "revision": revision})
+    shown = _exception_texts(caught.value) + "".join(traceback.format_exception(caught.value)) + caplog.text
+    assert CANARY_COPY not in shown and "esx-secret" not in shown and "vm-secret" not in shown

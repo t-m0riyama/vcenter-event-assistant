@@ -275,7 +275,8 @@ async def create_incident(
         created_by=actor, updated_by=actor, created_at=now, updated_at=now,
     )
     session.add(incident)
-    await session.flush()
+    # 件名と要約（LLM の文の写しには元に戻した名前が入る）を、書き込みの失敗の例外とログに出さない（add_entry と同じ）。
+    await without_values(session.flush())
     events = await add_links(session, incident.id, IncidentEvent, body.events, copy_event, actor, now)
     alerts = await add_alert_links(
         session, incident.id, body.alerts, settings.perf_sample_interval_seconds, actor, now,
@@ -307,6 +308,8 @@ async def patch_incident(
     incident = await _get_incident(session, write.id)
     fields = {field: getattr(body, field) for field in body.model_fields_set - {"revision"}}
     apply_incident_patch(session, incident, fields, write.now, write.actor)
+    # 後の読み取りの自動の flush で書かれると包めないので、先にここで書く。
+    await without_values(session.flush())
     return IncidentDetail.from_details(await read_incident_detail(session, incident))
 
 
