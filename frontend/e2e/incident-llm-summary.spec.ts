@@ -120,7 +120,7 @@ test('送る内容を確かめて LLM に送り、根拠の付いた結果を出
   await expect(result).toBeVisible()
   // 送り終えたら、読み上げの位置を結果の見出しへ移す。
   await expect(result.getByRole('heading', { name: 'LLM の文（調査の要約）' })).toBeFocused()
-  await expect(section).toContainText('この文は保存しました。この版では、画面を離れたり読み直したりすると')
+  await expect(section).toContainText('この文は保存しました。保存した文は、画面を離れたり読み直したりした後も、チャットのタブの「保存した要約」で読めます。')
   await expect(section.getByRole('region', { name: '送る内容の確認' })).toHaveCount(0)
   await expect(send).toHaveCount(0)
   await expect(result.getByRole('list', { name: '期間のまとめ' })).toContainText('（モック）')
@@ -133,13 +133,13 @@ test('送る内容を確かめて LLM に送り、根拠の付いた結果を出
   expect(generateBodies).toHaveLength(1)
   expect(Object.keys(generateBodies[0] as object).sort()).toEqual(['input_sha256', 'preview_id'])
 
-  // 根拠のリンクでタイムラインを開き直しても、結果は消えない（保存した文の画面の一覧はまだ無いため）。
+  // 根拠のリンクでタイムラインを開き直しても、結果は消えない。
   const reopened = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/incident-timeline/view')
   await evidenceLink.click()
   await reopened
   await expect(result).toBeVisible()
 
-  // 読み直しても、保存した文はサーバーに残る（画面の一覧はインシデントの詳細の PR で足す）。
+  // 読み直しても、保存した文はサーバーに残る（チャットのタブの一覧の E2E は PR F2 で足す）。
   await page.reload()
   const saved = (await (await page.request.get(`/api/incidents/${id}/llm-texts`)).json()) as {
     items: { id: number; kind: string; input_sha256: string }[]

@@ -35,6 +35,7 @@ import {
 } from './chatMessagesListScroll'
 import type { ChatHandoffInput } from '../../hooks/chatHandoff'
 import { answerConfirm } from '../../test/confirmDialog'
+import { GENERATED } from '../../test/incidentLlmFixtures'
 import { ChatPanel } from './ChatPanel'
 
 /**
@@ -222,7 +223,7 @@ describe(
     const draft = screen.getByPlaceholderText('質問を入力…')
     fireEvent.change(draft, { target: { value: '保存しない下書き' } })
     fireEvent.keyDown(draft, { key: 'Enter' })
-    await waitFor(() => expect(fetchMock.mock.calls).toHaveLength(2)) // 設定と vCenter の取得のみ。
+    await waitFor(() => expect(fetchMock.mock.calls).toHaveLength(3)) // 設定・vCenter・保存した要約の一覧の取得のみ。
     expect(sessionStorage.getItem(CHAT_PANEL_STORAGE_KEY)).toBeNull()
   })
 
@@ -303,6 +304,29 @@ describe(
     },
     15_000,
   )
+
+  it.each([
+    ['LLM の要約の機能が無効', { incident_llm_summary_enabled: false, incident_llm_summary_available: false }],
+    ['機能は有効で LLM が未設定', { incident_llm_summary_enabled: true, incident_llm_summary_available: false }],
+  ])('%sでも、保存した要約の一覧を会話と別の区画に出す（Issue #555 の PR G）', async (_name, config) => {
+    // 送信できない（セッションを識別できない）ときも出す。
+    chatStorageScope = activateChatScope(null)
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/api/config')) {
+        return Promise.resolve(jsonResponse({ event_retention_days: 7, metric_retention_days: 7, perf_sample_interval_seconds: 300, ...config }))
+      }
+      if (url === '/api/incident-llm-texts') {
+        return Promise.resolve(jsonResponse({ items: [{ ...GENERATED, incident_title: '保存した件名', incident_status: 'open' }], next_cursor: null }))
+      }
+      return Promise.resolve(jsonResponse([]))
+    }))
+    renderChat(vi.fn(), { ...AUTH_DISABLED_ME, auth_enabled: true, username: 'alice', realm: 'local' })
+    const section = await screen.findByRole('region', { name: '保存した要約' })
+    expect(within(section).getByRole('link', { name: /保存した件名/ })).toBeInTheDocument()
+    expect(messagesListElement()).not.toHaveTextContent('保存した件名')
+    expect(screen.getByRole('button', { name: '送信' })).toBeDisabled()
+  })
 
   describe('タイムラインからの引き継ぎ', () => {
     const VC = '11111111-1111-4111-8111-111111111111'

@@ -5,7 +5,8 @@ import { toErrorMessage } from '../utils/errors'
 import type { AppConfig } from './schemas'
 import {
   incidentLlmGeneratedSchema, incidentLlmGenerateRequestSchema, incidentLlmPreviewRequestSchema, incidentLlmPreviewSchema,
-  incidentLlmTextSchema, incidentLlmTextSummarySchema, type IncidentLlmGenerateRequest, type IncidentLlmPreviewRequest,
+  incidentLlmTextAcrossPageSchema, incidentLlmTextSchema, incidentLlmTextSummarySchema, type IncidentLlmGenerateRequest,
+  type IncidentLlmPreviewRequest, type IncidentLlmTextAcrossPage,
 } from './schemas/incidentLlmTexts'
 
 /**
@@ -39,6 +40,20 @@ export async function generateIncidentLlmText(incidentId: string, body: Incident
 export async function listIncidentLlmTexts(incidentId: string, signal?: AbortSignal) {
   const raw = await apiGet<unknown>(textsPath(incidentId), signal)
   return incidentLlmTextSummarySchema.array().parse((raw as { items?: unknown } | null)?.items)
+}
+
+/**
+ * インシデントをまたぐ保存した文の一覧（新しい順。`cursor` は前のページの `next_cursor`）。
+ * 経路の無い古いサーバー（404）では null を返す。
+ */
+export async function listIncidentLlmTextsAcross(cursor: string | null, signal?: AbortSignal): Promise<IncidentLlmTextAcrossPage | null> {
+  const query = cursor === null ? '' : `?${new URLSearchParams({ cursor })}`
+  try {
+    return incidentLlmTextAcrossPageSchema.parse(await apiGet<unknown>(`/api/incident-llm-texts${query}`, signal))
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null
+    throw error
+  }
 }
 
 /** 保存した文の 1 件（本文と根拠）。 */
