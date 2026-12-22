@@ -147,6 +147,8 @@ describe('App のロールによる出し分け', () => {
     const menu = within(mainNav()).getByRole('menu')
     expect(within(menu).queryByRole('menuitemradio', { name: 'チャット' })).not.toBeInTheDocument()
     expect(within(menu).getByRole('menuitemradio', { name: '概要' })).toHaveAttribute('aria-checked', 'true')
+    // 保存した要約のまたぐ一覧は operator 以上の API なので、viewer では呼ばない（Issue #555 の PR G）。
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/api/incident-llm-texts'))).toEqual([])
   })
 
   it('operator にはチャットタブを出す', async () => {
