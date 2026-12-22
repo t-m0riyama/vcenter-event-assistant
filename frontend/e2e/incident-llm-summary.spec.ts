@@ -27,6 +27,10 @@ async function makePreview(page: Page, section: ReturnType<Page['getByRole']>, i
 async function expectPreviewOk(response: Response) {
   expect(response.ok(), `プレビューの応答が ${response.status()}（符号 ${response.headers()['x-vea-error-code'] ?? 'なし'}）でした`).toBe(true)
 }
+// 認証が無効なサーバーでは全員が同じ集計の枠（同時に 1 件）を分け合う。並べて流すと、ほかのテストの読み込みと取り合って
+// 503（aggregation_busy）になるので、このファイルの中では 1 つずつ流す。
+test.describe.configure({ mode: 'default' })
+
 test.beforeAll(async ({ request }) => {
   // 向け先が、機能を有効にして認証を無効にしたサーバーかを確かめる（別のサーバーにつながっていたら分かる文で落とす）。
   const config = (await (await request.get('/api/config')).json()) as { incident_llm_summary_available?: boolean }
