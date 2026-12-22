@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
 
 from vcenter_event_assistant.api.schemas.base import UtcDateTime
 from vcenter_event_assistant.api.schemas.diagnostics import DiagnosticRunRead
@@ -105,7 +105,7 @@ class EntryCreate(IncidentRequest):
     """
 
     body: str = Field(max_length=4000)
-    llm_text_id: int | None = None
+    llm_text_id: StrictInt | None = None
 
     @field_validator("body")
     @classmethod

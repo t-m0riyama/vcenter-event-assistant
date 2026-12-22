@@ -56,6 +56,7 @@ from vcenter_event_assistant.db.models import (
     IncidentLog,
     IncidentSnapshot,
 )
+from vcenter_event_assistant.db.redacted_errors import without_values
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.diagnostics.procedures import read_procedure_candidates
 from vcenter_event_assistant.services.incident_export import (
@@ -346,8 +347,10 @@ async def add_entry(
         author=write.actor,
     )
     write.session.add(entry)
+    # 本文（写しには元に戻した名前が入る）を、書き込みの失敗の例外とログに出さない。次の文の自動の flush で
+    # 書かれると包めないので、先にここで書く。
+    await without_values(write.session.flush())
     await mark_incident_updated(write.session, write.id, write.now, write.actor)
-    await write.session.flush()
     if text is not None:
         # 行には元の文の ID を残さないので、どの文から写したかは監査にだけ残す。確定してから、本文なしで記録する。
         await write.session.commit()

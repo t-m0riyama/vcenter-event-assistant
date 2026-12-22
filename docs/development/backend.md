@@ -463,10 +463,11 @@ Issue #555 の PR C1 で、表 2 つ（移行 `a555c1b2c3d4`）と、期限切�
   - レート制限はチャットと同じ枠（`chat`、60 秒）を分け合う（`main.py` の `_RATE_LIMITED_PATTERNS`）。
   - ログ・監査・例外の文・応答に、材料・対応表・LLM の出力・API キーを出さない。例外は型の名前だけを残す。`LOG_LEVEL` にかかわらず、LLM のクライアントのロガー（`openai`・`httpx`・`httpcore`・`urllib3`・`langsmith`・`langchain`・`langchain_core`・`langchain_openai`・`langchain_google_genai`・`google_genai`・`google`・`copilot`）は INFO に固定する（`logging_config.py` の `LLM_CLIENT_LOGGERS`）。openai のライブラリは DEBUG で要求の本文を出すため。
 - **経過への写し（PR F1）:** 既存の `POST /incidents/{id}/entries`（operator）の本文に、任意の `llm_text_id`（整数）を足した。
-  - 指定すると、同じインシデントの文があることを確かめ、`kind: "llm"` の行として保存する。省くか `null` なら、今までどおり `kind: "note"`。印はサーバーが付けるので、手で書いたメモには付かない。`body` は利用者が編集した後の文で、そのまま保存する（生成した文との一致は確かめない）。上限の 4,000 字を超えると 422 で、切らない。
+  - 指定すると、同じインシデントの文があることを確かめ、`kind: "llm"` の行として保存する。省くか `null` なら、今までどおり `kind: "note"`。印はサーバーが付け、`llm_text_id` を添えない限り付かない。id は JSON の整数だけを受け、`true`・`"1"`・`1.0` は 422。`body` は利用者が編集した後の文で、そのまま保存する（生成した文との一致は確かめない）。上限の 4,000 字を超えると 422 で、切らない。
   - 文が無い、削除済み、ほかのインシデントの文、整数の範囲の外の id は 404（`X-VEA-Error-Code: incident_llm_text_not_found`）。インシデントが無いときの 404 には符号を付けない。
   - 件数の上限（1,000 件。409 `incident_entry_limit`）は、`note` と `llm` を合わせて数える（`services/incidents.py` の `NOTE_KINDS`）。同じ文を何度写しても、そのたびに 1 行できる。
   - 行には元の文の id を残さず、応答にも出さない。どの文から写したかは、確定の後に残す監査 `incident.llm_text.copy`（`username`・`user_id`・`ip`・`incident_id`・`text_id`・`entry_id`・`kind`。本文は記録しない）でだけたどれる。元の文を削除しても、写した行は残る。
+  - DB への書き込みの失敗（500）では、例外の文とログに本文を出さない（`without_values`。普通のメモも同じ）。
   - 写しの本文は、もう一度 LLM に送らない。生成の材料には、メモと同じく、行の種類・時刻・書いた人のトークンだけが入る。
   - `INCIDENT_LLM_SUMMARY_ENABLED` に関係なく使える（保存済みの文を写すだけで、LLM を呼ばない）。
   - 要約欄への写しには専用の API が無い。画面が文を入力欄に入れ、既存の `PATCH /incidents/{id}` で保存する。

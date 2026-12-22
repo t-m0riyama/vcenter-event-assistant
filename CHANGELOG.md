@@ -48,6 +48,7 @@
 - **`POST /api/incident-timeline/view` は最小スコアに満たない構成変更も一覧に返すようになった。** 追加した行の枠は別に設けているため、`len(items)` が `item_limit` や `total_items` を超えることがある。
   - 影響するのは、応答のイベント行がすべて最小スコア以上だとみなす処理や、一覧の長さを `item_limit` や `total_items` と比較するスクリプト。
   - 対処は、構成変更の種類を `config_change_kind` で確認し、追加した行を見分ける場合は `score` と最小スコアを比較する。追加した行の表示件数は `config_change_items_shown` を使い、従来の行の表示件数は `len(items)` からこの値を引く。
+- **インシデントの経過へ LLM の文を写した後で前の版に戻すときは、先に SQL を流す**（Issue #555 の PR F1）。前の版は経過の種類 `llm` を読めず、写した行のあるインシデントの詳細・出力・編集が 500 になる。戻す前に `UPDATE incident_entries SET kind='note' WHERE kind='llm'` を流す（写しの印は失われる）。[バックエンド運用ガイドの 5.5](docs/operations/backend-operations.md#55-ロールバック手順最小)
 
 ### 追加
 

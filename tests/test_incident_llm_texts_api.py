@@ -20,6 +20,7 @@ from vcenter_event_assistant.db.models import (
     Incident,
     IncidentEntry,
     IncidentLlmText,
+    User,
 )
 from vcenter_event_assistant.services import incident_llm_texts as texts_service
 from vcenter_event_assistant.services.incident_llm_texts import (
@@ -633,6 +634,13 @@ def _audits(caplog) -> list[str]:
     return [r.getMessage() for r in caplog.records if r.name == "vcenter_event_assistant.audit"]
 
 
+async def _user_id(username: str) -> object:
+    async with db.session_scope() as session:
+        found = await session.scalar(select(User.id).where(User.username == username))
+    assert found is not None
+    return found
+
+
 async def _entries(incident_id: UUID) -> list[IncidentEntry]:
     async with db.session_scope() as session:
         return list(await session.scalars(
@@ -668,9 +676,11 @@ async def test_copy_to_entries_is_marked_by_the_server(incident_db, operator_cli
     [message] = first_audits
     for part in (
         "event=incident.llm_text.copy", "username=test-operator", f"incident_id={incident_id}",
-        f"text_id={text_id}", f"entry_id={entry['id']}", "kind=investigation_summary",
+        f"text_id={text_id}", f"entry_id={entry['id']}", "kind=investigation_summary", "ip=127.0.0.1",
+        f"user_id={await _user_id('test-operator')}",
     ):
-        assert part in message
+        # 項目の名前ごと照らす（ほかの項目の一部に当たらないように、空白で区切る）。
+        assert part in message.split(" ")
     for secret in (CANARY_COPY, CANARY_BODY, CANARY_EVIDENCE, CANARY_TITLE):
         assert secret not in message
 
@@ -738,6 +748,9 @@ async def test_notes_and_copies_share_one_limit(client):
         ])
     path = _entries_path(incident_id)
     assert (await client.post(path, json={"body": "最後の 1 件", "llm_text_id": text_id})).status_code == 201
+    # 上限に達していても、文が無いことを先に返す。
+    missing = await client.post(path, json={"body": "超過", "llm_text_id": text_id + 1000})
+    assert (missing.status_code, missing.headers["X-VEA-Error-Code"]) == (404, "incident_llm_text_not_found")
     for extra in ({}, {"llm_text_id": text_id}):
         response = await client.post(path, json={"body": "超過", **extra})
         assert response.status_code == 409
@@ -804,3 +817,90 @@ async def test_copy_whose_commit_fails_leaves_no_entry_and_no_audit(client, capl
             await client.post(_entries_path(incident_id), json={"body": "写し", "llm_text_id": text_id})
     monkeypatch.undo()
     assert _audits(caplog) == [] and await _entries(incident_id) == []
+
+
+@pytest.mark.parametrize("value", [True, False, "1", 1.0, 1.5, [1]])
+async def test_copy_text_id_must_be_an_integer(client, value):
+    """``true``・``"1"``・``1.0`` を、ID が 1 の文と読まない。"""
+    incident_id = await _incident()
+    assert await _add(_text(incident_id)) == [1]
+    response = await client.post(_entries_path(incident_id), json={"body": "写し", "llm_text_id": value})
+    assert response.status_code == 422
+    assert await _entries(incident_id) == []
+
+
+@pytest.mark.parametrize("kind", ["llm", "note"])
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_entry_write_failure_hides_the_body(incident_db, client, caplog, kind):
+    """DB が経過の行を拒んだとき、本文（写しには元に戻した名前が入る）を、例外の文にもログにも出さない。
+
+    例外はそのまま上がり、サーバーが 500 と例外の全文（連鎖を含む）をログに出す。保存の関数 ``save_llm_text`` と
+    同じく、型の名前だけにする。
+    """
+    import traceback
+
+    from sqlalchemy import text as sql
+    from sqlalchemy.exc import DBAPIError
+
+    incident_id = await _incident()
+    [text_id] = await _add(_text(incident_id))
+    body = f"{CANARY_COPY} esx-secret.example"
+    async with db.session_scope() as session:
+        if session.get_bind().dialect.name == "postgresql":
+            body += "\u0000"  # PostgreSQL の文字列に入れられない
+        else:
+            await session.execute(sql(
+                "CREATE TRIGGER refuse_entries BEFORE INSERT ON incident_entries "
+                "BEGIN SELECT RAISE(ABORT, 'refused'); END"
+            ))
+    payload = {"body": body} | ({"llm_text_id": text_id} if kind == "llm" else {})
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(DBAPIError) as caught:
+            await client.post(_entries_path(incident_id), json=payload)
+    shown = _exception_texts(caught.value) + "".join(traceback.format_exception(caught.value)) + caplog.text
+    assert CANARY_COPY not in shown and "esx-secret" not in shown
+    assert _audits(caplog) == [] and await _entries(incident_id) == []
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_concurrent_copies_do_not_exceed_the_limit(incident_db, open_client, monkeypatch, tmp_path, request):
+    """999 件から同時に 6 本送っても、1 本だけ入る（インシデントの行のロック）。SQLite はファイルの DB で確かめる。"""
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from vcenter_event_assistant.api.routes import incidents as route
+    from vcenter_event_assistant.db.base import Base
+    from vcenter_event_assistant.services.incidents import MAX_NOTES
+
+    engine = None
+    if request.node.callspec.params["incident_db"] == "sqlite":
+        engine = db._sqlite_engine(f"sqlite+aiosqlite:///{tmp_path / 'copies.db'}")
+        monkeypatch.setattr(db, "_session_factory", async_sessionmaker(engine, expire_on_commit=False))
+        monkeypatch.setattr(db, "_isolated_memory_engine", None)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+    real_mark = route.mark_incident_updated
+
+    async def mark_slowly(*args):
+        # 数えてから確定するまでを延ばす。ロックが無いと、待つ間にほかの要求も 999 件と数える。
+        await asyncio.sleep(0.05)
+        await real_mark(*args)
+
+    try:
+        incident_id = await _incident()
+        [text_id] = await _add(_text(incident_id))
+        async with db.session_scope() as session:
+            session.add_all([
+                IncidentEntry(incident_id=incident_id, kind="llm", body="x", author="t", created_at=_now())
+                for _ in range(MAX_NOTES - 1)
+            ])
+        monkeypatch.setattr(route, "mark_incident_updated", mark_slowly)
+        async with open_client("operator") as client:
+            responses = await asyncio.gather(*[
+                client.post(_entries_path(incident_id), json={"body": "写し", "llm_text_id": text_id})
+                for _ in range(6)
+            ])
+        assert sorted(r.status_code for r in responses) == [201] + [409] * 5
+        assert len(await _entries(incident_id)) == MAX_NOTES
+    finally:
+        if engine is not None:
+            await engine.dispose()
