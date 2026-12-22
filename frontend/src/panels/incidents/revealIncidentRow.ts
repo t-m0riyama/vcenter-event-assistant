@@ -9,6 +9,8 @@ export function revealIncidentRow(rowId: string): void {
   if (!row) return
   row.focus({ preventScroll: true })
   row.scrollIntoView({ block: 'nearest' })
+  // 隠れた画面などでフォーカスを移せなければ、外すきっかけ（blur）が来ないので、印を付けない。
+  if (document.activeElement !== row) return
   row.dataset.revealed = ''
   row.addEventListener('blur', () => { delete row.dataset.revealed }, { once: true })
 }

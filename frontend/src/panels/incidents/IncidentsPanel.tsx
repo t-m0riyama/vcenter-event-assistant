@@ -13,6 +13,7 @@ import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import { useListLoad, type ListQuery } from '../../hooks/useListLoad'
 import { incidentHash, incidentIdFromHash, replaceIncidentHash } from '../../routing/incidentHash'
 import { parseAppHash } from '../../routing/appHashRouting'
+import { anySignal, timeoutSignal } from '../../utils/abortSignals'
 import { toErrorMessage } from '../../utils/errors'
 import { IncidentDetails, type IncidentDraftHandle } from './IncidentDetails'
 import { keepEditedFields } from './incidentDetailRefresh'
@@ -21,6 +22,9 @@ import { INCIDENT_STATUS_BADGES, INCIDENT_STATUS_LABELS } from './incidentLabels
 import './IncidentsPanel.css'
 
 type DetailExit = 'deleted' | 'missing'
+
+/** 表示中の詳細を裏で読み直す要求を待つ時間。 */
+const REFRESH_TIMEOUT_MS = 30_000
 
 const STATUSES = ['open', 'monitoring', 'resolved'] as const
 type StatusFilter = IncidentStatus | 'unresolved' | 'all'
@@ -272,27 +276,36 @@ function IncidentDetailView({ ref, id, active, canRunDiagnostics, onBack, onOpen
   const hasDetail = detail !== null
   useImperativeHandle(ref, () => ({ hasDraft: () => draftRef.current?.hasDraft() ?? false }), [])
 
+  /**
+   * 表示中の詳細を、操作を止めずに裏で読み直す。読めなければ表示中の内容を残して false を返す（後の読み直し・書き込み・
+   * 画面の移動で捨てた応答は、失敗としない）。
+   */
+  const refreshing = useRef<AbortController | null>(null)
+  const refresh = useCallback(async (): Promise<boolean> => {
+    refreshing.current?.abort()
+    const controller = new AbortController()
+    refreshing.current = controller
+    const generation = writeGeneration.current
+    // 読み直しのあいだに保存・メモ・解除が始まったか終わったなら、この応答は書き込みより古いかもしれないので捨てる。
+    const discarded = () => controller.signal.aborted || writeGeneration.current !== generation
+    try {
+      const data = await getIncident(id, anySignal([controller.signal, timeoutSignal(REFRESH_TIMEOUT_MS)]))
+      if (!discarded()) setDetail((current) => current && draftRef.current?.hasDraft() ? keepEditedFields(current, data) : data)
+    } catch (err) {
+      if (discarded()) return true
+      if (!(err instanceof ApiError) || err.status !== 404) return false
+      setExit('missing')
+    }
+    return true
+  }, [id])
+
   // 詳細はタブを離れても残すので、ほかのタブで紐付けを足しても古いままになる。タブに戻ったら読み直す。
   useEffect(() => {
     const returned = active && !wasActive.current
     wasActive.current = active
-    if (!returned || !hasDetail) return
-    const controller = new AbortController()
-    const generation = writeGeneration.current
-    void getIncident(id, controller.signal).then(
-      (data) => {
-        // 読み直しのあいだに保存・メモ・解除が始まったか終わったなら、この応答は書き込みより古いかもしれないので捨てる。
-        if (controller.signal.aborted || writeGeneration.current !== generation) return
-        setDetail((current) => current && draftRef.current?.hasDraft() ? keepEditedFields(current, data) : data)
-      },
-      (err: unknown) => {
-        if (controller.signal.aborted || writeGeneration.current !== generation) return
-        if (err instanceof ApiError && err.status === 404) setExit('missing')
-        // そのほかの失敗では、表示中の内容をそのまま残す。
-      },
-    )
-    return () => controller.abort()
-  }, [active, hasDetail, id])
+    if (returned && hasDetail) void refresh()
+    return () => refreshing.current?.abort()
+  }, [active, hasDetail, refresh])
 
   useEffect(() => {
     if (!active || detail || error || exit) return
@@ -323,6 +336,7 @@ function IncidentDetailView({ ref, id, active, canRunDiagnostics, onBack, onOpen
           canRunDiagnostics={canRunDiagnostics}
           onDiagnosticDialog={onDiagnosticDialog}
           onChange={setDetail}
+          onRefresh={refresh}
           onWrite={() => { writeGeneration.current += 1 }}
           onDeleted={() => setExit('deleted')}
           onMissing={() => setExit('missing')}

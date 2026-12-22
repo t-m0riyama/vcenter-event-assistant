@@ -108,13 +108,15 @@ function incidentDeleteConfirm(title: string): ConfirmOptions {
 export type IncidentDraftHandle = { hasDraft: () => boolean }
 type IncidentEditorHandle = IncidentDraftHandle & { insertSummary: (text: string) => void }
 
-export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDiagnosticDialog, onChange, onDeleted, onMissing, onOpenSnapshot, onSummarize, onWrite }: {
+export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDiagnosticDialog, onChange, onRefresh, onDeleted, onMissing, onOpenSnapshot, onSummarize, onWrite }: {
   ref?: Ref<IncidentDraftHandle>
   incident: IncidentDetail
   active: boolean
   canRunDiagnostics: boolean
   onDiagnosticDialog: (open: boolean) => void
   onChange: (detail: IncidentDetail) => void
+  /** 詳細を、操作を止めずに裏で読み直す。読めなければ false。 */
+  onRefresh: () => Promise<boolean>
   /** 書き込みの始めと終わりに呼ぶ。親は、これより前に始めた読み直しの応答を捨てる。 */
   onWrite?: () => void
   onDeleted: () => void
@@ -357,7 +359,7 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
 
       <IncidentLlmTexts key={incident.id} incident={incident} active={active} canDelete={canDelete} timeZone={timeZone}
         revision={textsRevision} busy={busy} onCopy={canWrite ? (...args) => void copyLlmText(...args) : undefined}
-        onReload={() => void run(async () => { await reload() })} onMissing={onMissing} />
+        onReload={onRefresh} onMissing={onMissing} />
 
       <IncidentDiagnostics incident={incident} active={active} canRun={canRunDiagnostics} writeBusy={busy}
         format={format} refresh={(signal) => reload(false, signal)} onWrite={onWrite}
