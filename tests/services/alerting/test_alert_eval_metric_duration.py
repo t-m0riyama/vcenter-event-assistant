@@ -250,9 +250,11 @@ def _before_a1(state: str | None, value: float | None) -> tuple[str | None, str 
     {"for_minutes": -5, "resolve_minutes": 1441},
 ])
 async def test_without_durations_moves_exactly_as_before(config) -> None:
+    """状態・時刻・通知の本文・問い合わせの数が、A1 より前と同じ。"""
     bench = await make_bench(config)
     rng = random.Random(576)
     state: str | None = None
+    fired_at = resolved_at = None
     values: list[float | None] = []
     for _ in range(40):
         values.insert(0, rng.choice([HIGH, 90.0, LOW, None]))
@@ -261,8 +263,22 @@ async def test_without_durations_moves_exactly_as_before(config) -> None:
         with sample_selects() as captured:
             sent = await bench.evaluate(points)
         state, notified = _before_a1(state, values[0])
+        details = {
+            "firing": f"Metric {KEY} reached {values[0]} (threshold: 90.0) on ESXi-host-1",
+            "resolved": f"Metric {KEY} dropped to {values[0]} (threshold: 90.0) on ESXi-host-1",
+            "stale": f"Metric {KEY} data for {bench.vcenter_id}:host-1 is older than 900s; evaluation paused.",
+        }
+        if notified == "firing":
+            fired_at, resolved_at = bench.now, None
+        elif notified:
+            resolved_at = bench.now if notified == "resolved" else None
         row = await bench.state()
-        assert (row.state if row else None, [n.state for n in sent]) == (state, [notified] if notified else [])
+        assert [(n.state, n.extra_context) for n in sent] == (
+            [(notified, {"details": details[notified]})] if notified else []
+        )
+        assert (row and (row.state, as_utc(row.fired_at), row.resolved_at and as_utc(row.resolved_at))) == (
+            state and (state, fired_at, resolved_at)
+        )
         # さかのぼって読む問い合わせは出さない。
         assert len(captured) == 1
 
