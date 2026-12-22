@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useId, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { ApiError, apiGet, apiPost, apiPatch, apiDelete } from '../../api'
 import {
   alertRuleRowSchema,
@@ -34,6 +35,7 @@ import {
   discardAlertRuleDraft,
   draftKey,
   draftValues,
+  editValuesFromRule,
   markAlertRuleDraftConflict,
   reconcileAlertRuleDrafts,
   groupingOf,
@@ -45,6 +47,18 @@ import {
   type EditDraft,
 } from './alertRuleDrafts'
 import { SEVERITY_LABELS } from '../../events/severityLabels'
+import { AlertRuleDurationFields } from './AlertRuleDurationFields'
+import {
+  DURATION_FIELDS,
+  DURATION_LABELS,
+  durationErrors,
+  durationServerErrors,
+  durationSummary,
+  sameDuration,
+  setDuration,
+  type DurationField,
+  type DurationTexts,
+} from './alertRuleDurations'
 import { AlertRuleEvidenceField } from './AlertRuleEvidenceField'
 import {
   EVIDENCE_STOPPED_TEXT,
@@ -130,7 +144,7 @@ function GroupingSelect({ value, ruleName, disabled, onChange }: {
   )
 }
 
-const ADD_FIELDS = ['name', 'metric_key', 'cooldown', 'threshold'] as const
+const ADD_FIELDS = ['name', 'metric_key', 'cooldown', 'threshold', ...DURATION_FIELDS] as const
 type AddField = (typeof ADD_FIELDS)[number]
 
 /** 追加の入力の理由（欄の直下に出す）。サーバーの AlertRuleCreate と同じ規則 */
@@ -140,6 +154,7 @@ function validateAlertRuleAdd(input: {
   metricKey: string
   threshold: number
   cooldown: number
+  durations: DurationTexts
 }): FieldErrors<AddField> {
   const errors: FieldErrors<AddField> = {}
   if (input.name.trim() === '') errors.name = 'ルール名を入力してください。'
@@ -152,8 +167,13 @@ function validateAlertRuleAdd(input: {
   } else if (input.type === 'event_score' && (input.threshold < 0 || input.threshold > 100)) {
     errors.threshold = 'スコアのしきい値は 0〜100 で入力してください。'
   }
+  if (input.type === 'metric_threshold') Object.assign(errors, durationErrors(input.durations))
   return errors
 }
+
+const sameDurations = (left: DurationTexts, right: DurationTexts) => DURATION_FIELDS.every((field) => left[field] === right[field])
+
+const rowDurationId = (key: string, field: DurationField) => `alert-rule-${key}-${field}`
 
 /** レベルのバッジの色（通知履歴と同じ。クリティカルは赤、エラーは黄、警告は無彩色）。 */
 const ALERT_LEVEL_BADGE_CLASS: Record<AlertLevel, string> = {
@@ -202,6 +222,15 @@ export function AlertRulesPanel({
   const [newCooldown, setNewCooldown] = useState(10)
   const [newGrouping, setNewGrouping] = useState<AlertRuleGrouping>('host')
   const [newCaptureEvidence, setNewCaptureEvidence] = useState(false)
+  const [newDurations, setNewDurations] = useState<DurationTexts>({ for_minutes: '', resolve_minutes: '' })
+  /** 今の追加の欄の値（応答を待つ間に変わったかを確かめる）。 */
+  const latestAdd = useRef({ type: newType, durations: newDurations })
+  useEffect(() => {
+    latestAdd.current = { type: newType, durations: newDurations }
+  }, [newType, newDurations])
+  const adding = useRef(false)
+  /** 行の保存で受けた時間の条件の 422。送った値のままの間だけ出す（直せば消える）。 */
+  const [rowServerErrors, setRowServerErrors] = useState<Record<string, { sent: DurationTexts; errors: FieldErrors<DurationField> } | null>>({})
   /** 読み込みで材料の保存が切り替わったルールの数の文（次のファイルを選んだときに消す）。 */
   const [importNote, setImportNote] = useState<string | null>(null)
   const stopped = evidenceStopped(evidenceSettings)
@@ -273,16 +302,25 @@ export function AlertRulesPanel({
 
   const addErrors = useFieldErrors(ADD_FIELDS)
 
+  /** 欄に結び付けられない（値が変わった・ほかの欄を操作している）ときに、時間の条件の理由を上の帯に出す。 */
+  const reportDurationErrors = (prefix: string, errors: FieldErrors<DurationField>) => {
+    const field = DURATION_FIELDS.find((name) => errors[name])
+    if (field) onError(`${prefix}${DURATION_LABELS[field]}: ${errors[field]}`)
+  }
+
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (adding.current) return
     const errors = validateAlertRuleAdd({
       name: newName,
       type: newType,
       metricKey: newMetricKey,
       threshold: newThreshold,
       cooldown: newCooldown,
+      durations: newDurations,
     })
     if (addErrors.show(errors)) return
+    adding.current = true
     try {
       let config: AlertRuleDraftSource['config']
       switch (newType) {
@@ -291,6 +329,7 @@ export function AlertRulesPanel({
           break
         case 'metric_threshold':
           config = { metric_key: newMetricKey.trim(), threshold: newThreshold }
+          for (const field of DURATION_FIELDS) config = setDuration(config, field, newDurations[field])
           break
         case 'event_pattern':
           config = { pattern_ids: newPatternIds, cooldown_minutes: newCooldown }
@@ -311,7 +350,12 @@ export function AlertRulesPanel({
       setNewCaptureEvidence(false)
       fetchRules()
     } catch (e) {
-      onError(toErrorMessage(e))
+      const durations = durationServerErrors(e, newDurations)
+      if (!durations) onError(toErrorMessage(e))
+      else if (latestAdd.current.type === newType && sameDurations(latestAdd.current.durations, newDurations)) addErrors.show(durations)
+      else reportDurationErrors('', durations)
+    } finally {
+      adding.current = false
     }
   }
 
@@ -379,8 +423,22 @@ export function AlertRulesPanel({
     if (rule.rule_type === 'event_pattern' && groupingOf(rule.config) !== draft.grouping) return true
     if (capturesEvidence(rule.config) !== draft.capture_evidence) return true
     if (rule.rule_type !== 'event_pattern' && Number(rule.config.threshold ?? 0) !== draft.threshold) return true
-    if (rule.rule_type === 'metric_threshold') return (rule.config.metric_key ?? '') !== draft.metric_key
+    if (rule.rule_type === 'metric_threshold') {
+      const stored = editValuesFromRule(rule)
+      return stored.metric_key !== draft.metric_key || DURATION_FIELDS.some((field) => !sameDuration(stored[field], draft[field]))
+    }
     return Number(rule.config.cooldown_minutes ?? 10) !== draft.cooldown_minutes
+  }
+
+  /** 行の欄に理由を出して移る。ほかの場所を操作しているか、行が閉じて移れないときは、上の帯でも知らせる。 */
+  const showRowDurationErrors = (rule: AlertRule, sent: DurationTexts, errors: FieldErrors<DurationField>) => {
+    const key = draftKey(rule)
+    flushSync(() => setRowServerErrors((prev) => ({ ...prev, [key]: { sent, errors } })))
+    const first = DURATION_FIELDS.find((field) => errors[field])
+    const target = first && document.getElementById(rowDurationId(key, first))
+    const focused = document.activeElement
+    if (target && (!focused || focused === document.body || target.closest('li')?.contains(focused))) target.focus()
+    if (!target || document.activeElement !== target) reportDurationErrors(`${rule.name} の`, errors)
   }
 
   const handleSaveEdit = async (rule: AlertRule) => {
@@ -410,7 +468,7 @@ export function AlertRulesPanel({
     if (edits.name !== undefined) body.name = nextName
     if (edits.alert_level !== undefined) body.alert_level = edits.alert_level
     if (edits.is_enabled !== undefined) body.is_enabled = edits.is_enabled
-    const nextConfig: AlertRule['config'] = { ...rule.config }
+    let nextConfig: AlertRule['config'] = { ...rule.config }
     let configEdited = false
     if (edits.threshold !== undefined) {
       nextConfig.threshold = edits.threshold
@@ -419,6 +477,23 @@ export function AlertRulesPanel({
     if (rule.rule_type === 'metric_threshold' && edits.metric_key !== undefined) {
       nextConfig.metric_key = edits.metric_key.trim()
       configEdited = true
+    }
+    if (rule.rule_type === 'metric_threshold') {
+      const stored = editValuesFromRule(rule)
+      for (const field of DURATION_FIELDS) {
+        if (sameDuration(stored[field], draft[field])) continue
+        nextConfig = setDuration(nextConfig, field, draft[field])
+        configEdited = true
+      }
+      // 設定を送ると、触っていない時間も確かめられて 422 になる。名前などだけの変更では送らないので、止めない。
+      const invalid = DURATION_FIELDS.find((field) => durationErrors(draft)[field])
+      if (configEdited && invalid) {
+        document.getElementById(rowDurationId(key, invalid))?.focus()
+        return
+      }
+    } else {
+      // 前の版で入った時間のキーは、ほかの種類では効かず、残すと 422 になる。欄が無いので、設定を送るときに外す。
+      for (const field of DURATION_FIELDS) delete nextConfig[field]
     }
     if (rule.rule_type !== 'metric_threshold' && edits.cooldown_minutes !== undefined) {
       nextConfig.cooldown_minutes = edits.cooldown_minutes
@@ -446,6 +521,7 @@ export function AlertRulesPanel({
     }
     if (configEdited) body.config = nextConfig
 
+    setRowServerErrors((prev) => ({ ...prev, [key]: null }))
     setRuleBusy(key, true)
     try {
       const response = await apiPatch<unknown>(`/api/alerts/rules/${rule.id}`, body)
@@ -459,7 +535,9 @@ export function AlertRulesPanel({
       if (e instanceof ApiError && (e.status === 404 || (e.status === 409 && e.errorCode === 'alert_rule_stale'))) {
         setDrafts((prev) => markAlertRuleDraftConflict(prev, rule))
       } else {
-        onError(toErrorMessage(e))
+        const errors = durationServerErrors(e, draft)
+        if (errors) showRowDurationErrors(rule, draft, errors)
+        else onError(toErrorMessage(e))
       }
     } finally {
       setRuleBusy(key, false)
@@ -573,6 +651,7 @@ export function AlertRulesPanel({
                     addErrors.clear('metric_key')
                     addErrors.clear('cooldown')
                     addErrors.clear('threshold')
+                    for (const field of DURATION_FIELDS) addErrors.clear(field)
                   }}
                 >
                   {Object.entries(RULE_TYPE_LABELS).map(([type, label]) => (
@@ -655,6 +734,17 @@ export function AlertRulesPanel({
                   {addErrors.fieldError('threshold')}
                 </div>
               )}
+              {newType === 'metric_threshold' && (
+                <AlertRuleDurationFields
+                  values={newDurations}
+                  errors={addErrors.errors}
+                  fieldId={addErrors.fieldId}
+                  onChange={(field, text) => {
+                    setNewDurations((prev) => ({ ...prev, [field]: text }))
+                    addErrors.clear(field)
+                  }}
+                />
+              )}
               <AlertRuleEvidenceField
                 checked={newCaptureEvidence}
                 ruleType={newType}
@@ -699,6 +789,7 @@ export function AlertRulesPanel({
             const draft = draftValues(r, entry)
             const conflict = entry?.conflict ?? false
             const busy = busyRows.has(key)
+            const serverError = rowServerErrors[key]
             const editable = canEdit && !busy
             const changed = isDraftChanged(r, draft)
             const level = r.alert_level as AlertLevel
@@ -711,7 +802,7 @@ export function AlertRulesPanel({
                 condition = `スコア ${r.config.threshold} 以上`
                 break
               case 'metric_threshold':
-                condition = `${r.config.metric_key} ≥ ${r.config.threshold}`
+                condition = `${r.config.metric_key} ≥ ${r.config.threshold}${durationSummary(r.config)}`
                 break
               case 'event_pattern':
                 condition = r.config.pattern_ids?.map((id) => patternTitles.get(id) ?? id).join('、') || 'すべてのパターン'
@@ -816,6 +907,19 @@ export function AlertRulesPanel({
                       ruleName={r.name}
                       disabled={!editable}
                       onChange={(grouping) => updateDraft(r, { grouping })}
+                    />
+                  )}
+                  {r.rule_type === 'metric_threshold' && (
+                    <AlertRuleDurationFields
+                      values={draft}
+                      errors={{
+                        ...(serverError && sameDurations(serverError.sent, draft) ? serverError.errors : {}),
+                        ...durationErrors(draft, editValuesFromRule(r), canEdit),
+                      }}
+                      fieldId={(field) => rowDurationId(key, field)}
+                      ruleName={r.name}
+                      readOnly={!editable}
+                      onChange={(field, text) => updateDraft(r, { [field]: text })}
                     />
                   )}
                   <AlertRuleEvidenceField

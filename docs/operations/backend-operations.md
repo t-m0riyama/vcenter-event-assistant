@@ -900,7 +900,7 @@ uv run --project <worktree> python <worktree>/scripts/probe_storage_paths.py '<v
 対処の例:
 
 - 待たずに知らせたいルールは、`for_minutes` を短くするか外す（API の説明は [バックエンド開発ガイドの 2.4](../development/backend.md#24-ルールガイドアラート)）
-- ルールの編集や読み込みが 422 になり、`detail` に `for_minutes` か `resolve_minutes` が出るとき: 使えない値が残っている（前の版は知らない項目を断らなかった。保存の後に `METRIC_RETENTION_DAYS` を短くしたルールも当たる）。画面は `config` を丸ごと送り直すので、しきい値だけの変更でも断られる。名前・レベル・有効だけの変更は通る。この版の画面には欄が無く、画面からは外せない。API でキーを外す:
+- ルールの編集や読み込みが 422 になり、`detail` に `for_minutes` か `resolve_minutes` が出るとき: 使えない値が残っている（前の版は知らない項目を断らなかった。保存の後に `METRIC_RETENTION_DAYS` を短くしたルールも当たる）。画面は `config` を丸ごと送り直すので、しきい値だけの変更でも断られる。名前・レベル・有効だけの変更は通る。設定 → アラートでそのルールの行を開き、**発火までの時間（分）**・**解消までの時間（分）** の理由が出ている欄を空にして（または短い時間に直して）保存する。メトリクス以外の種類のルールには欄が無いが、しきい値・再通知間隔などを変えて保存するとキーが外れる。画面を使わないときは、API でキーを外す:
   1. `GET /api/alerts/rules` で、そのルールの `id`・`revision`・`config` を控える
   2. `config` から `for_minutes`・`resolve_minutes` を除き、残りの項目をすべて入れて `PATCH /api/alerts/rules/{id}` を admin で送る（`config` は丸ごと置き換わる）。例: `{"revision": "<控えた値>", "config": {"metric_key": "host.cpu.usage_pct", "threshold": 90}}`
 - 書き出したファイルに使えない値のルールが 1 件でもあると、読み込みは全体が 422 になり、どのルールも変わらない。ファイルのそのルールの `config` からキーを消して、読み込み直す

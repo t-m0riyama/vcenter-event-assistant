@@ -15,6 +15,7 @@
  */
 
 import type { AlertRuleRow } from '../../api/schemas'
+import { durationText } from './alertRuleDurations'
 
 export type AlertLevel = 'critical' | 'error' | 'warning'
 
@@ -32,6 +33,9 @@ export interface EditDraft {
   grouping: AlertRuleGrouping
   /** 発火の時点の材料を保存するか（Issue #577）。設定の値が JSON の true のときだけ真。 */
   capture_evidence: boolean
+  /** 続いた時間の条件（Issue #576）。欄の文字のまま持つ（`alertRuleDurations.ts`）。 */
+  for_minutes: string
+  resolve_minutes: string
 }
 
 export interface AlertRuleDraftSource {
@@ -49,6 +53,8 @@ export interface AlertRuleDraftSource {
     pattern_ids?: string[]
     grouping?: unknown
     capture_evidence?: unknown
+    for_minutes?: unknown
+    resolve_minutes?: unknown
   }
 }
 
@@ -92,6 +98,8 @@ export function editValuesFromRule(rule: AlertRuleDraftSource): EditDraft {
     pattern_ids: rule.config.pattern_ids ?? [],
     grouping: groupingOf(rule.config),
     capture_evidence: capturesEvidence(rule.config),
+    for_minutes: durationText(rule.config.for_minutes),
+    resolve_minutes: durationText(rule.config.resolve_minutes),
   }
 }
 
