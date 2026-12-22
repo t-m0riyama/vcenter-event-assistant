@@ -22,6 +22,11 @@
   margin-top: var(--spacing-2);
 }
 
+/* 生成した人の名前は長くなりうるので、区切りが無くても折り返す（ページを横にはみ出させない）。 */
+.llm-result__meta {
+  overflow-wrap: anywhere;
+}
+
 /* 文は LLM の出力なので、長い語（URL やトークンの名残）でも枠をはみ出さない。改行は文のまま出す。 */
 .llm-result__text {
   margin: 0;

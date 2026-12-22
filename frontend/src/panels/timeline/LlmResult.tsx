@@ -36,7 +36,7 @@ export function LlmResult({ text, dropped, timeZone, headingRef }: {
       <p className="llm-result__caution">
         {'LLM が書いた文です。原因を断定するものではありません。名前は、LLM が書いたトークンを元の名前に戻したもので、取り違えは検出できません。根拠の行のリンクで確かめてください。'}
       </p>
-      <p className="hint">
+      <p className="hint llm-result__meta">
         モデル: {text.provider} / {text.model}・生成: {formatIsoInTimeZone(text.generated_at, timeZone)}（{text.generated_by}）
       </p>
       {dropped !== null && dropped > 0 && (

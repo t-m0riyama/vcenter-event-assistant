@@ -22,6 +22,11 @@ const textErrorMessage = (error: unknown) => error instanceof ApiError && error.
   ? 'この文は見つかりません。削除された可能性があります。「一覧を読み直す」で確かめてください。'
   : incidentLlmReadErrorMessage(error)
 
+/** 続きの失敗の文。カーソルを断られた（422）ときは、同じカーソルで押し直しても直らないので、読み直しを案内する。 */
+const moreErrorMessage = (error: unknown) => error instanceof ApiError && error.status === 422
+  ? 'この続きは読めなくなりました。「一覧を読み直す」で先頭から読み直してください。'
+  : incidentLlmReadErrorMessage(error)
+
 /** 一覧の 1 行。開いたときに本文を読む。開閉と本文は行が持つので、一覧を読み直しても、残っている行は開いたままになる。 */
 function SavedLlmTextRow({ item, timeZone, toggleId }: { item: IncidentLlmTextAcrossItem; timeZone: string; toggleId: string }) {
   const regionId = useId()
@@ -32,7 +37,11 @@ function SavedLlmTextRow({ item, timeZone, toggleId }: { item: IncidentLlmTextAc
   const [loading, setLoading] = useState(false)
   const request = useRef<AbortController | null>(null)
   const heading = useRef<HTMLHeadingElement>(null)
-  /** 再試行で読めると「再試行」のボタンが消えるので、読み上げの位置を文の見出しへ移す。 */
+  const retryButton = useRef<HTMLButtonElement>(null)
+  /**
+   * 再試行で読めると「再試行」のボタンが消えるので、読み上げの位置を文の見出しへ移す。応答が届いたときに、まだその
+   * ボタンにフォーカスがあるときだけ移す（待つ間に移った入力欄などから奪わない）。
+   */
   const focusHeading = useRef(false)
   useEffect(() => () => request.current?.abort(), [])
   useEffect(() => {
@@ -48,11 +57,11 @@ function SavedLlmTextRow({ item, timeZone, toggleId }: { item: IncidentLlmTextAc
     try {
       const data = await getIncidentLlmText(item.incident_id, item.id, readSignal(controller.signal))
       if (controller.signal.aborted) return
+      focusHeading.current = retryButton.current !== null && document.activeElement === retryButton.current
       setText(data)
       setError(null)
     } catch (err) {
       if (controller.signal.aborted) return
-      focusHeading.current = false
       setError(textErrorMessage(err))
     }
     setLoading(false)
@@ -61,7 +70,6 @@ function SavedLlmTextRow({ item, timeZone, toggleId }: { item: IncidentLlmTextAc
   const toggle = () => {
     if (open) {
       request.current?.abort()
-      focusHeading.current = false
       setLoading(false)
       setError(null)
       setOpen(false)
@@ -107,14 +115,11 @@ function SavedLlmTextRow({ item, timeZone, toggleId }: { item: IncidentLlmTextAc
             <div className="error-banner" role="alert">
               <p>文を取得できませんでした。{error}</p>
               <button
+                ref={retryButton}
                 type="button"
                 className="btn btn--gray"
                 aria-disabled={loading ? 'true' : undefined}
-                onClick={() => {
-                  if (loading) return
-                  focusHeading.current = true
-                  void read()
-                }}
+                onClick={() => { if (!loading) void read() }}
               >
                 {loading ? '文を読み込み中…' : '文の取得を再試行'}
               </button>
@@ -162,12 +167,17 @@ export const SavedLlmTexts = memo(function SavedLlmTexts({ active, timeZone }: {
     document.getElementById(id)?.focus()
   }, [loaded])
 
-  const list = useListLoad<Loaded>(
+  /** 「一覧を読み直す」を押した。次の取得が受け取り、読めたら知らせる（タブに戻ったときの自動の読み直しでは知らせない）。 */
+  const announceReload = useRef(false)
+
+  const list = useListLoad<Loaded & { announce: boolean }>(
     active
       ? {
           key: 'saved-llm-texts',
           fetch: async (signal) => {
             // 読み直しの間に続きの応答を足さない（読み直した一覧に、古い続きが重なる）。
+            const announce = announceReload.current
+            announceReload.current = false
             moreRequest.current?.abort()
             setMore({ loading: false, error: null })
             const read: IncidentLlmTextAcrossItem[] = []
@@ -175,21 +185,21 @@ export const SavedLlmTexts = memo(function SavedLlmTexts({ active, timeZone }: {
             try {
               do {
                 const page = await listIncidentLlmTextsAcross(cursor, readSignal(signal))
-                if (page === null) return { ...EMPTY, unsupported: true }
+                if (page === null) return { ...EMPTY, unsupported: true, announce: false }
                 read.push(...page.items)
                 cursor = page.next_cursor
               } while (cursor !== null && read.length < items.length)
             } catch (err) {
               throw new Error(incidentLlmReadErrorMessage(err), { cause: err })
             }
-            return { items: read, next: cursor, unsupported: false }
+            return { items: read, next: cursor, unsupported: false, announce }
           },
         }
       : null,
     {
-      onData: (data) => {
+      onData: ({ announce: tell, ...data }) => {
         setLoaded(data)
-        setAnnounce('')
+        setAnnounce(tell ? `一覧を読み直しました（${data.items.length} 件）。` : '')
       },
       onClear: () => setLoaded(EMPTY),
     },
@@ -214,7 +224,7 @@ export const SavedLlmTexts = memo(function SavedLlmTexts({ active, timeZone }: {
       setAnnounce(`${page.items.length} 件を読み足しました（表示中 ${items.length + page.items.length} 件）。`)
     } catch (err) {
       if (controller.signal.aborted) return
-      setMore({ loading: false, error: incidentLlmReadErrorMessage(err) })
+      setMore({ loading: false, error: moreErrorMessage(err) })
     }
   }
 
@@ -230,7 +240,12 @@ export const SavedLlmTexts = memo(function SavedLlmTexts({ active, timeZone }: {
           type="button"
           className="btn btn--gray"
           aria-disabled={reloading ? 'true' : undefined}
-          onClick={() => { if (!reloading) void list.retry() }}
+          onClick={() => {
+            if (reloading) return
+            announceReload.current = true
+            setAnnounce('')
+            void list.retry()
+          }}
         >
           {reloading ? '一覧を読み込み中…' : '一覧を読み直す'}
         </button>
