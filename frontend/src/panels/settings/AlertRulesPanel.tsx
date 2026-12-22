@@ -348,6 +348,7 @@ export function AlertRulesPanel({
       })
       setNewName('')
       setNewCaptureEvidence(false)
+      setNewDurations({ for_minutes: '', resolve_minutes: '' })
       fetchRules()
     } catch (e) {
       const durations = durationServerErrors(e, newDurations)
@@ -485,12 +486,6 @@ export function AlertRulesPanel({
         nextConfig = setDuration(nextConfig, field, draft[field])
         configEdited = true
       }
-      // 設定を送ると、触っていない時間も確かめられて 422 になる。名前などだけの変更では送らないので、止めない。
-      const invalid = DURATION_FIELDS.find((field) => durationErrors(draft)[field])
-      if (configEdited && invalid) {
-        document.getElementById(rowDurationId(key, invalid))?.focus()
-        return
-      }
     } else {
       // 前の版で入った時間のキーは、ほかの種類では効かず、残すと 422 になる。欄が無いので、設定を送るときに外す。
       for (const field of DURATION_FIELDS) delete nextConfig[field]
@@ -519,7 +514,15 @@ export function AlertRulesPanel({
     } else {
       delete nextConfig.capture_evidence
     }
-    if (configEdited) body.config = nextConfig
+    if (configEdited) {
+      // 設定を送ると、触っていない時間も確かめられて 422 になる。名前などだけの変更では送らないので、止めない。
+      const invalid = rule.rule_type === 'metric_threshold' && DURATION_FIELDS.find((field) => durationErrors(draft)[field])
+      if (invalid) {
+        document.getElementById(rowDurationId(key, invalid))?.focus()
+        return
+      }
+      body.config = nextConfig
+    }
 
     setRowServerErrors((prev) => ({ ...prev, [key]: null }))
     setRuleBusy(key, true)

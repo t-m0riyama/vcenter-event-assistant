@@ -87,6 +87,8 @@ describe('続いた時間の条件: 追加（Issue #576 の A2）', () => {
     expect(bodies('POST')[0].config).toEqual({ ...METRIC, for_minutes: 10, resolve_minutes: 5 })
     expect(await screen.findByLabelText('CPU、警告、メトリクスしきい値、有効'))
       .toHaveTextContent('host.cpu.usage_pct ≥ 90・10 分続いたら発火・しきい値未満が 5 分続いたら解消')
+    // 次のルールに、前の時間の条件を引き継がない。
+    expect(forField).toHaveValue('')
   })
 
   it.each(['', '0'])('%j は送らない（今までのルールと同じ設定にする）', async (value) => {
@@ -247,6 +249,16 @@ describe('続いた時間の条件: 編集', () => {
     fireEvent.click(save(edit))
     await waitFor(() => expect(bodies('PATCH')).toHaveLength(1))
     expect(bodies('PATCH')[0].config).toEqual({ ...config, cooldown_minutes: 20, future_key: 1 })
+  })
+
+  it('使えない値が残ったまま材料の保存だけを変えたときも、送らずに欄へ移る', async () => {
+    const bodies = serve([rule({ ...METRIC, for_minutes: '10' })])
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    const { edit } = await openRow(/^CPU、/)
+    fireEvent.click(edit.getByRole('checkbox', { name: /材料を保存する/ }))
+    fireEvent.click(save(edit))
+    expect(edit.getByLabelText('CPU の発火までの時間（分）')).toHaveFocus()
+    expect(bodies('PATCH')).toHaveLength(0)
   })
 
   it('保持期間の 422 を欄に出し、値を直すと消える', async () => {
