@@ -8,8 +8,8 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from alembic import command
 from fastapi import HTTPException
-from sqlalchemy import select, text
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy import event, select, text
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from vcenter_event_assistant.api.routes.alerts import import_alert_rules, patch_alert_rule
 from vcenter_event_assistant.api.schemas.alerts import AlertRulesImportRequest, AlertRuleUpdate
@@ -29,6 +29,7 @@ from vcenter_event_assistant.db.session import get_engine, init_db, reset_db, se
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
 from vcenter_event_assistant.services.alerting.alert_eval_common import (
     PendingAlertNotification,
+    as_utc,
 )
 from vcenter_event_assistant.services.alerting import notification_outbox as outbox
 from vcenter_event_assistant.services.alerting.notification.email_channel import (
@@ -421,3 +422,90 @@ async def test_event_score_counted_time_does_not_go_back(database):
     await set_threshold(60)
     assert (await evaluator.evaluate_all()).firings == 0
     assert await _score_state_and_history(settings) == ("resolved", ["firing", "resolved"])
+
+
+def _after_state_read(monkeypatch, action) -> None:
+    """次に ``alert_states`` を読んだ直後（書く前）に、``action`` を 1 回だけ別のセッションで確定させる。"""
+    original = AsyncSession.execute
+    pending = [action]
+
+    async def execute(self, statement, *args, **kwargs):
+        result = await original(self, statement, *args, **kwargs)
+        if pending and str(statement).startswith("SELECT alert_states."):
+            await pending.pop()()
+        return result
+
+    monkeypatch.setattr(AsyncSession, "execute", execute)
+
+
+async def _firing_with_an_uncounted_event(settings, *, renotify: bool) -> tuple[int, AlertEvaluator, datetime]:
+    """発火中の行と、まだ数えていない新しいイベント。``renotify`` なら再通知の間隔を過ぎている。"""
+    rule_id, evaluator = await _event_score_rule(settings)
+    await _ingest_score_event(settings, 1, utc_now() - timedelta(minutes=30))
+    await evaluator.evaluate_all()
+    if renotify:
+        async with session_scope(settings=settings) as session:
+            state = (await session.scalars(select(AlertState))).one()
+            state.last_notified_at = utc_now() - timedelta(minutes=20)
+    newer = utc_now() - timedelta(minutes=1)
+    await _ingest_score_event(settings, 2, newer)
+    return rule_id, evaluator, newer
+
+
+@pytest.mark.parametrize("renotify", [True, False], ids=["renotify", "absorb"])
+async def test_event_score_defers_when_manual_resolve_commits_after_its_read(database, monkeypatch, renotify):
+    """評価が読んだ後に手動の解消が確定したら、書かずに次の評価に回し、そこで発火して通知する（Issue #698）。"""
+    settings, _ = database
+    rule_id, evaluator, newer = await _firing_with_an_uncounted_event(settings, renotify=renotify)
+    _after_state_read(monkeypatch, lambda: evaluator.resolve_event_alert_manually(rule_id, _SCORE_EVENT))
+
+    assert (await evaluator.evaluate_all()).firings == 0
+    assert await _score_state_and_history(settings) == ("resolved", ["firing", "resolved"])
+    async with session_scope(settings=settings) as session:
+        assert as_utc((await session.scalars(select(AlertState))).one().fired_at) < newer
+
+    assert (await evaluator.evaluate_all()).firings == 1
+    assert await _score_state_and_history(settings) == ("firing", ["firing", "resolved", "firing"])
+
+
+@pytest.mark.parametrize("renotify", [True, False], ids=["renotify", "absorb"])
+async def test_event_score_evaluation_commits_before_the_manual_resolve_writes(database, monkeypatch, renotify):
+    """手動の解消が読んだ後に評価が確定したら、評価の後に解消した形になり、同じイベントで再発火しない。"""
+    settings, _ = database
+    rule_id, evaluator, newer = await _firing_with_an_uncounted_event(settings, renotify=renotify)
+    _after_state_read(monkeypatch, evaluator.evaluate_all)
+
+    await evaluator.resolve_event_alert_manually(rule_id, _SCORE_EVENT)
+    expected = ("resolved", ["firing", *(["firing"] if renotify else []), "resolved"])
+    assert await _score_state_and_history(settings) == expected
+    async with session_scope(settings=settings) as session:
+        assert as_utc((await session.scalars(select(AlertState))).one().fired_at) == newer
+    assert (await evaluator.evaluate_all()).firings == 0
+    assert await _score_state_and_history(settings) == expected
+
+
+@pytest.mark.parametrize("renotify", [True, False], ids=["renotify", "absorb"])
+async def test_event_score_updates_the_state_row_once(database, renotify):
+    """条件つきの UPDATE の後に、ORM の flush が条件なしの UPDATE を重ねない。"""
+    settings, _ = database
+    _, evaluator, newer = await _firing_with_an_uncounted_event(settings, renotify=renotify)
+    updates: list[str] = []
+
+    def record(_conn, _cursor, statement, *_args) -> None:
+        if statement.startswith("UPDATE alert_states"):
+            updates.append(statement)
+
+    engine = get_engine(settings=settings).sync_engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        await evaluator.evaluate_all()
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert len(updates) == 1 and "alert_states.state = " in updates[0]
+    async with session_scope(settings=settings) as session:
+        state = (await session.scalars(select(AlertState))).one()
+        assert (state.state, as_utc(state.fired_at)) == ("firing", newer)
+        histories = list(await session.scalars(select(AlertHistory).order_by(AlertHistory.id)))
+    assert len(histories) == (2 if renotify else 1)
+    if renotify:
+        assert as_utc(histories[-1].occurred_at) == newer
