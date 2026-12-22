@@ -367,9 +367,10 @@ export function AlertRulesPanel({
       if (e instanceof DOMException && e.name === 'TimeoutError') onError(new NetworkError(e, true).message)
       else if (!durations) onError(toErrorMessage(e))
       else if (latestAdd.current.type === newType && sameDurations(latestAdd.current.durations, newDurations)) {
-        const focus = mayMoveFocus(addForm.current)
-        addErrors.show(durations, { focus })
-        if (!focus) reportDurationErrors('', durations)
+        addErrors.show(durations, { focus: mayMoveFocus(addForm.current) })
+        // 移らなかったとき（ほかの場所を操作している、サブタブが隠れている）は、上の帯でも知らせる。
+        const first = DURATION_FIELDS.find((field) => durations[field])
+        if (first && document.activeElement?.id !== addErrors.fieldId(first)) reportDurationErrors('', durations)
       } else reportDurationErrors('', durations)
     } finally {
       setAdding(false)

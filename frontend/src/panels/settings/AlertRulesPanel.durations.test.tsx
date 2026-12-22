@@ -203,6 +203,20 @@ describe('続いた時間の条件: 追加（Issue #576 の A2）', () => {
     expect(field).toHaveAttribute('aria-invalid', 'true')
   })
 
+  it('サブタブを隠していて欄へ移れないときは、上の帯でも知らせる', async () => {
+    const onError = vi.fn()
+    serve([], () => jsonResponse({ detail: RETENTION }, 422))
+    render(<AlertRulesPanel onError={onError} />)
+    await fillMetric()
+    const field = screen.getByLabelText('発火までの時間（分）')
+    change(field, '1440')
+    // 表示されていない欄の focus() は、ブラウザでは何もしない。
+    field.focus = () => {}
+    add()
+    await waitFor(() => expect(onError).toHaveBeenCalledWith(`発火までの時間（分）: ${LIMIT}`))
+    expect(field).toHaveAttribute('aria-invalid', 'true')
+  })
+
   it('送信中はボタンを無効にして知らせ、待つ間に打った値は成功しても消さない', async () => {
     let release: (response: Response | undefined) => void = () => {}
     serve([], () => new Promise<Response | undefined>((resolve) => { release = resolve }) as Promise<Response>)
