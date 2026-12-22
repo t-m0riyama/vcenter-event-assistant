@@ -1137,7 +1137,7 @@ ESXi では診断用アカウントに Administrator ロールと Shell Access �
 | 1 回の時間 | チャットの LLM の時間切れ（`LLM_CHAT_TIMEOUT_SECONDS`、無ければ `LLM_DIGEST_TIMEOUT_SECONDS`） |
 | 保存する文 | 1 つのインシデントに 200 件。達すると、古い文を消すまで送れない |
 
-だれがいつ送ったかは、監査ログの `incident.llm_text.generate`（失敗は `incident.llm_text.generate_failed`）で確かめられる。利用者・インシデントの ID・プロバイダ・モデルを記録し、送った内容と生成した文は記録しない。
+生成して保存できたときは、監査ログの `incident.llm_text.generate` に、利用者・インシデントの ID・プロバイダ・モデルが残る。断ったときと失敗したときは `incident.llm_text.generate_failed` に理由（`reason`）が残る。こちらには、LLM に送る前に断った要求（実行中、期限切れ、件数の上限など）も、送った後の失敗も入る。どちらにも、送った内容と生成した文は記録しない。
 
 ### 前の版に戻すとき
 
